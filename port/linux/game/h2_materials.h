@@ -165,6 +165,8 @@ struct h2_material
 	float bump_scale[2];
 	float detail_scale[2];
 	float secondary_scale[2];
+	/* (a template with one, its base map's: 1 none) */
+	float base_scale[2];
 	boolean blended;
 	unsigned long specular_color, specular_glancing_color;
 	unsigned char lightmap_type;

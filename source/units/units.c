@@ -7841,6 +7841,23 @@ void unit_damage_aftermath(
 		damage_flags,
 		_object_being_damaged_body_depleted_bit);
 	feigned = FALSE;
+#ifdef HALO_LINUX
+	/* port: Halo 2's skulls (port/linux/game/h2_skulls.c). Ghost: a character is
+	pinged softly at most. Black Eye: a player's melee on an enemy gives shield.
+	Grunt Birthday Party: a Grunt's head shot */
+	{
+		extern boolean h2_skull_on(short skull);
+		extern void h2_skulls_melee_hit(long attacker_unit_index);
+		extern void h2_skulls_grunt_killed(long unit_index, unsigned long damage_flags);
+
+		if (unit->unit.actor_index != NONE && h2_skull_on(7))
+			damage_flags &= ~FLAG(_object_being_damaged_force_hard_ping_bit);
+		if (damage_definition->category == 6)
+			h2_skulls_melee_hit(damage_data->owner_object_index);
+		if (lethal)
+			h2_skulls_grunt_killed(unit_index, damage_flags);
+	}
+#endif
 
 	(void)body_damage_multiplier;
 

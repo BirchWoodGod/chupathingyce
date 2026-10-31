@@ -74,6 +74,33 @@ typedef char verify_sky_render_lighting_size[sizeof(struct render_lighting) == 0
 
 /* ---------- prototypes */
 
+#ifdef HALO_LINUX
+/* (port) two Halo 2 skies stand turned in the tag test against the same tags
+at the same cameras, model and sun together: Headlong's half a turn (its sun at
+yaw 295 where its light says 115), Street Sweeper's a quarter (image correlation
+0.93 at 90 degrees, 0.03 at 0). Not their flags, nodes or the scenario: Ivory Tower
+has the same flags and none. Measured, the rule not found: h2maps AUDIT */
+static real h2_sky_turn(
+	void)
+{
+	static long scenario_index = NONE;
+	static real turn;
+
+	if (scenario_index != global_scenario_index)
+	{
+		char const *name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : "";
+
+		scenario_index = global_scenario_index;
+		turn = 0.f;
+		if (!strncmp(name, "h2\\", 3) && strstr(name, "headlong"))
+			turn = _pi;
+		else if (!strncmp(name, "h2\\", 3) && strstr(name, "street_sweeper"))
+			turn = _pi / 2.f;
+	}
+	return turn;
+}
+#endif
+
 void lights_queue_lens_flare(
 	long lens_flare_index,
 	real_point3d const *position,
@@ -230,6 +257,19 @@ void render_sky(
 					else
 					{
 						vector3d_from_euler_angles2d(&direction, &light->direction);
+#ifdef HALO_LINUX
+						{
+							real turn = h2_sky_turn();
+
+							if (turn != 0.f)
+							{
+								real_euler_angles2d turned = light->direction;
+
+								turned.yaw += turn;
+								vector3d_from_euler_angles2d(&direction, &turned);
+							}
+						}
+#endif
 					}
 
 					{
@@ -259,6 +299,19 @@ void render_sky(
 			view_matrix.position.x = render.camera.position.x * 0.9990234375f;
 			view_matrix.position.y = render.camera.position.y * 0.9990234375f;
 			view_matrix.position.z = render.camera.position.z * 0.9990234375f;
+#ifdef HALO_LINUX
+			{
+				real turn = h2_sky_turn();
+
+				if (turn != 0.f)
+				{
+					view_matrix.forward.i = cosine(turn);
+					view_matrix.forward.j = sine(turn);
+					view_matrix.left.i = -sine(turn);
+					view_matrix.left.j = cosine(turn);
+				}
+			}
+#endif
 			{
 				/* port: no more nodes than node_matrices holds (a map's count) */
 				long node_count = MIN(model->nodes.count, MAXIMUM_NODES_PER_ANIMATION);

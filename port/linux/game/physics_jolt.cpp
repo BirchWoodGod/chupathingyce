@@ -32,9 +32,12 @@ the caller's thread.
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Constraints/SixDOFConstraint.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Ragdoll/Ragdoll.h>
 #include <Jolt/Skeleton/Skeleton.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -146,7 +149,8 @@ namespace layers
 	const ObjectLayer MOVING = 1;
 	const ObjectLayer UNIT = 2;
 	const ObjectLayer RAGDOLL = 3;
-	const uint COUNT = 4;
+	const ObjectLayer PROXY = 4;
+	const uint COUNT = 5;
 }
 
 namespace broad
@@ -176,7 +180,7 @@ public:
 	{
 		if (layer == layers::MOVING || layer == layers::RAGDOLL)
 			return true;
-		if (layer == layers::UNIT)
+		if (layer == layers::UNIT || layer == layers::PROXY)
 			return broad_layer == broad::MOVING;
 		return broad_layer == broad::MOVING;
 	}
@@ -188,7 +192,12 @@ public:
 	bool ShouldCollide(ObjectLayer a, ObjectLayer b) const override
 	{
 		/* (the props and the ragdolls meet everything; the level and the
-		units only those) */
+		units only those; a ragdoll not another: Halo 2's characters' bodies
+		have the flags "no collisions w/self" and "only collide w/env") */
+		if (a == layers::RAGDOLL && b == layers::RAGDOLL)
+			return false;
+		if (a == layers::PROXY || b == layers::PROXY)
+			return a == layers::RAGDOLL || b == layers::RAGDOLL;
 		return a == layers::MOVING || b == layers::MOVING || a == layers::RAGDOLL || b == layers::RAGDOLL;
 	}
 };
@@ -209,6 +218,9 @@ class contacts final : public ContactListener
 {
 	static void hull_contact(const Body &a, const Body &b, const ContactManifold &manifold, ContactSettings &settings, bool added)
 	{
+		/* (a ragdoll's body is only the picture: no note, no damage) */
+		if (a.GetObjectLayer() == layers::RAGDOLL || b.GetObjectLayer() == layers::RAGDOLL)
+			return;
 		int slot_a = (int)a.GetUserData() - 1, slot_b = (int)b.GetUserData() - 1;
 		bool hull_a = a.GetObjectLayer() == layers::MOVING && slot_a >= 0, hull_b = b.GetObjectLayer() == layers::MOVING && slot_b >= 0;
 
@@ -253,6 +265,15 @@ class contacts final : public ContactListener
 	}
 	static void one_way(const Body &a, const Body &b, ContactSettings &settings)
 	{
+		/* (a part against the level: its shape's material with the level's,
+		the square root of the product, as the hulls) */
+		if ((a.GetObjectLayer() == layers::RAGDOLL) != (b.GetObjectLayer() == layers::RAGDOLL))
+		{
+			const Body &part = a.GetObjectLayer() == layers::RAGDOLL ? a : b;
+
+			settings.mCombinedFriction = sqrtf(part.GetFriction() * hull.level_friction);
+			settings.mCombinedRestitution = sqrtf(part.GetRestitution() * hull.level_restitution);
+		}
 		if (a.GetObjectLayer() == layers::RAGDOLL && b.GetObjectLayer() == layers::MOVING)
 		{
 			settings.mInvMassScale2 = 0.f;
@@ -351,7 +372,7 @@ struct step_window
 	unsigned long long active_sum = 0;
 	int active_max = 0;
 	int ragdolls_max = 0;
-	unsigned long long active_layer[4] = { 0, 0, 0, 0 };
+	unsigned long long active_layer[5] = { 0, 0, 0, 0, 0 };
 } window;
 
 struct ragdoll_map
@@ -361,11 +382,22 @@ struct ragdoll_map
 	bool merged = false;
 };
 
+/* (a rigid ragdoll's joint: the tag's limits and friction, the settle schedule's
+base) */
+struct rig_joint
+{
+	Constraint *constraint;
+	bool hinge;
+	float limits[6];
+	float friction;
+};
+
 struct world
 {
 	contacts contact_listener;
 	std::vector<Ref<Ragdoll>> ragdolls;
 	std::vector<std::vector<ragdoll_map>> ragdoll_maps;
+	std::vector<std::vector<rig_joint>> rig_joints;
 	unsigned int ragdoll_groups = 0;
 	layer_interface layer_map;
 	object_vs_broad broad_filter;
@@ -593,9 +625,9 @@ int physics_jolt_add_body(struct physics_jolt_body_desc const *desc)
 		return -1;
 	}
 	EMotionType motion = desc->motion == PHYSICS_JOLT_DYNAMIC ? EMotionType::Dynamic :
-		desc->motion == PHYSICS_JOLT_KINEMATIC ? EMotionType::Kinematic : EMotionType::Static;
+		desc->motion == PHYSICS_JOLT_KINEMATIC || desc->motion == PHYSICS_JOLT_PROXY ? EMotionType::Kinematic : EMotionType::Static;
 	ObjectLayer layer = desc->motion == PHYSICS_JOLT_DYNAMIC ? layers::MOVING :
-		desc->motion == PHYSICS_JOLT_KINEMATIC ? layers::UNIT : layers::STATIC;
+		desc->motion == PHYSICS_JOLT_KINEMATIC ? layers::UNIT : desc->motion == PHYSICS_JOLT_PROXY ? layers::PROXY : layers::STATIC;
 	BodyCreationSettings body(shape, RVec3(vec(desc->position)), quat(desc->rotation), motion, layer);
 	body.mFriction = desc->friction;
 	body.mRestitution = desc->restitution;
@@ -1156,7 +1188,210 @@ int physics_jolt_ragdoll_create(struct physics_jolt_ragdoll_part const *parts, i
 	}
 	the_world->ragdolls.push_back(ragdoll);
 	the_world->ragdoll_maps.push_back(std::move(map));
+	the_world->rig_joints.emplace_back();
 	return (int)the_world->ragdolls.size() - 1;
+}
+
+/* ---------- a character's rigid ragdoll */
+
+static Quat quat_of_row(float const *q) { return Quat(q[0], q[1], q[2], q[3]).Normalized(); }
+
+static inline float pin_angle(float value)
+{
+	const float most = 3.05f;
+	return value > most ? most : (value < -most ? -most : value);
+}
+
+int physics_jolt_rig_create(struct physics_jolt_rig_body const *in, int count)
+{
+	if (!the_world || count <= 0)
+		return -1;
+	Ref<Skeleton> skeleton = new Skeleton;
+	Ref<RagdollSettings> settings = new RagdollSettings;
+	char name[16];
+
+	for (int body = 0; body < count; body++)
+	{
+		if (in[body].parent >= body)
+			return -1;
+		snprintf(name, sizeof(name), "p%d", body);
+		skeleton->AddJoint(name, in[body].parent);
+	}
+	settings->mSkeleton = skeleton;
+	settings->mParts.resize(count);
+	std::vector<ragdoll_map> map(count);
+	for (int body = 0; body < count; body++)
+	{
+		struct physics_jolt_rig_body const *b = &in[body];
+		RagdollSettings::Part &part = settings->mParts[body];
+		RefConst<Shape> shape;
+
+		map[body].body = body;
+		if (b->box)
+		{
+			float small = std::min(b->half[0], std::min(b->half[1], b->half[2]));
+			shape = new RotatedTranslatedShape(vec(b->box_centre), quat_of_row(b->box_rotation),
+				new BoxShape(vec(b->half), small < 0.04f ? small * 0.5f : 0.02f));
+		}
+		else
+		{
+			Vec3 low = vec(b->bottom), high = vec(b->top), along = high - low;
+			float length = along.Length();
+
+			if (length < 0.002f)
+				shape = new RotatedTranslatedShape(low, Quat::sIdentity(), new SphereShape(b->radius));
+			else
+				shape = new RotatedTranslatedShape((low + high) * 0.5f, Quat::sFromTo(Vec3::sAxisY(), along / length),
+					new CapsuleShape(length * 0.5f, b->radius));
+		}
+		part.SetShape(shape);
+		part.mPosition = RVec3(vec(b->position));
+		part.mRotation = quat_of_row(b->rotation);
+		part.mMotionType = EMotionType::Dynamic;
+		part.mObjectLayer = layers::RAGDOLL;
+		part.mFriction = b->friction;
+		part.mRestitution = b->restitution;
+		part.mLinearDamping = b->linear_damping;
+		part.mAngularDamping = b->angular_damping;
+		part.mMaxLinearVelocity = 60.f;
+		part.mMotionQuality = b->linear_cast ? EMotionQuality::LinearCast : EMotionQuality::Discrete;
+		part.mOverrideMassProperties = EOverrideMassProperties::MassAndInertiaProvided;
+		part.mMassPropertiesOverride.mMass = b->mass;
+		{
+			Mat44 inertia = Mat44::sIdentity();
+			for (int c = 0; c < 3; c++)
+				inertia.SetColumn3(c, Vec3(b->inertia[c], b->inertia[3 + c], b->inertia[6 + c]));
+			part.mMassPropertiesOverride.mInertia = inertia;
+		}
+		if (b->parent < 0 || b->joint == PHYSICS_JOLT_RIG_JOINT_NONE)
+			continue;
+		Quat turn_parent = quat_of_row(in[b->parent].rotation), turn = quat_of_row(b->rotation);
+		Vec3 pivot = vec(b->position);
+		if (b->joint == PHYSICS_JOLT_RIG_JOINT_HINGE)
+		{
+			Ref<HingeConstraintSettings> hinge = new HingeConstraintSettings;
+			Vec3 axis1 = (turn_parent * vec(&b->parent_axes[0])).Normalized();
+			Vec3 axis2 = (turn * vec(&b->axes[0])).Normalized();
+			Vec3 normal1 = turn_parent * vec(&b->parent_axes[3]);
+			Vec3 normal2 = turn * vec(&b->axes[3]);
+
+			normal1 = (normal1 - axis1 * axis1.Dot(normal1)).Normalized();
+			normal2 = (normal2 - axis2 * axis2.Dot(normal2)).Normalized();
+			hinge->mPoint1 = hinge->mPoint2 = RVec3(pivot);
+			hinge->mHingeAxis1 = axis1;
+			hinge->mHingeAxis2 = axis2;
+			hinge->mNormalAxis1 = normal1;
+			hinge->mNormalAxis2 = normal2;
+			hinge->mLimitsMin = std::min(0.f, pin_angle(b->limits[0]));
+			hinge->mLimitsMax = std::max(0.f, pin_angle(b->limits[1]));
+			hinge->mMaxFrictionTorque = b->joint_friction;
+			part.mToParent = hinge;
+		}
+		else
+		{
+			Ref<SixDOFConstraintSettings> joint = new SixDOFConstraintSettings;
+			Vec3 x1 = (turn_parent * vec(&b->parent_axes[0])).Normalized();
+			Vec3 x2 = (turn * vec(&b->axes[0])).Normalized();
+			Vec3 y1 = turn_parent * vec(&b->parent_axes[3]);
+			Vec3 y2 = turn * vec(&b->axes[3]);
+
+			y1 = (y1 - x1 * x1.Dot(y1)).Normalized();
+			y2 = (y2 - x2 * x2.Dot(y2)).Normalized();
+			joint->mPosition1 = joint->mPosition2 = RVec3(pivot);
+			joint->mAxisX1 = x1;
+			joint->mAxisY1 = y1;
+			joint->mAxisX2 = x2;
+			joint->mAxisY2 = y2;
+			joint->mSwingType = ESwingType::Pyramid;
+			joint->MakeFixedAxis(SixDOFConstraintSettings::TranslationX);
+			joint->MakeFixedAxis(SixDOFConstraintSettings::TranslationY);
+			joint->MakeFixedAxis(SixDOFConstraintSettings::TranslationZ);
+			for (int axis = 0; axis < 3; axis++)
+			{
+				SixDOFConstraintSettings::EAxis which = (SixDOFConstraintSettings::EAxis)(SixDOFConstraintSettings::RotationX + axis);
+				joint->SetLimitedAxis(which, pin_angle(b->limits[2 * axis]), pin_angle(b->limits[2 * axis + 1]));
+				joint->mMaxFriction[which] = b->joint_friction;
+			}
+			part.mToParent = joint;
+		}
+	}
+	{
+		Array<Mat44> joints(count);
+		for (int body = 0; body < count; body++)
+			joints[body] = Mat44::sTranslation(vec(in[body].position));
+		settings->DisableParentChildCollisions(joints.data(), 0.f);
+		/* (Halo 2's flag on these bodies, "no collisions w/self") */
+		GroupFilterTable *table = const_cast<GroupFilterTable *>(
+			static_cast<GroupFilterTable const *>(settings->mParts[0].mCollisionGroup.GetGroupFilter()));
+		if (table)
+		{
+			for (int a = 0; a < count; a++)
+				for (int b = a + 1; b < count; b++)
+					table->DisableCollision(a, b);
+		}
+	}
+	settings->CalculateBodyIndexToConstraintIndex();
+	settings->CalculateConstraintIndexToBodyIdxPair();
+	Ref<Ragdoll> ragdoll = settings->CreateRagdoll(++the_world->ragdoll_groups, 0, &the_world->system);
+	if (!ragdoll)
+		return -1;
+	ragdoll->AddToPhysicsSystem(EActivation::Activate);
+	BodyInterface &bodies = the_world->system.GetBodyInterfaceNoLock();
+	for (int body = 0; body < count; body++)
+		bodies.SetLinearVelocity(ragdoll->GetBodyID(body), vec(in[body].velocity));
+	/* (the limits as the tag has them, for the settle schedule) */
+	std::vector<rig_joint> joints;
+	for (int body = 0; body < count; body++)
+	{
+		if (in[body].parent < 0 || in[body].joint == PHYSICS_JOLT_RIG_JOINT_NONE)
+			continue;
+		rig_joint joint;
+		joint.hinge = in[body].joint == PHYSICS_JOLT_RIG_JOINT_HINGE;
+		std::memcpy(joint.limits, in[body].limits, sizeof(joint.limits));
+		joint.friction = in[body].joint_friction;
+		joint.constraint = ragdoll->GetConstraint((int)joints.size());
+		joints.push_back(joint);
+	}
+	for (size_t slot = 0; slot < the_world->ragdolls.size(); slot++)
+	{
+		if (!the_world->ragdolls[slot])
+		{
+			the_world->ragdolls[slot] = ragdoll;
+			the_world->ragdoll_maps[slot] = std::move(map);
+			the_world->rig_joints[slot] = std::move(joints);
+			return (int)slot;
+		}
+	}
+	the_world->ragdolls.push_back(ragdoll);
+	the_world->ragdoll_maps.push_back(std::move(map));
+	the_world->rig_joints.push_back(std::move(joints));
+	return (int)the_world->ragdolls.size() - 1;
+}
+
+void physics_jolt_rig_settle(int ragdoll, float scale)
+{
+	if (!ragdoll_get(ragdoll))
+		return;
+	for (rig_joint &joint : the_world->rig_joints[ragdoll])
+	{
+		if (joint.hinge)
+		{
+			HingeConstraint *hinge = static_cast<HingeConstraint *>(joint.constraint);
+
+			hinge->SetLimits(std::min(0.f, pin_angle(joint.limits[0] * scale)), std::max(0.f, pin_angle(joint.limits[1] * scale)));
+			hinge->SetMaxFrictionTorque(joint.friction * scale);
+		}
+		else
+		{
+			SixDOFConstraint *six = static_cast<SixDOFConstraint *>(joint.constraint);
+
+			six->SetRotationLimits(
+				Vec3(pin_angle(joint.limits[0] * scale), pin_angle(joint.limits[2] * scale), pin_angle(joint.limits[4] * scale)),
+				Vec3(pin_angle(joint.limits[1] * scale), pin_angle(joint.limits[3] * scale), pin_angle(joint.limits[5] * scale)));
+			for (int axis = 0; axis < 3; axis++)
+				six->SetMaxFriction((SixDOFConstraintSettings::EAxis)(SixDOFConstraintSettings::RotationX + axis), joint.friction * scale);
+		}
+	}
 }
 
 void physics_jolt_ragdoll_destroy(int ragdoll)
@@ -1167,6 +1402,7 @@ void physics_jolt_ragdoll_destroy(int ragdoll)
 	r->RemoveFromPhysicsSystem();
 	the_world->ragdolls[ragdoll] = nullptr;
 	the_world->ragdoll_maps[ragdoll].clear();
+	the_world->rig_joints[ragdoll].clear();
 }
 
 void physics_jolt_ragdoll_get_part(int ragdoll, int part, float position[3], float rotation[4])

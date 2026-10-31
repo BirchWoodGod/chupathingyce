@@ -507,3 +507,21 @@ void h2_vehicle_boost_local_update(long unit_index)
 		(h2_vehicle_physics_definition(parent->definition_index) &&
 		TEST_FLAG(h2_vehicle_physics_definition(parent->definition_index)->vehicle_flags, 17)));
 }
+
+/* the Banshee's "wingtips" (0 .. 1, a contrail's fifth function, object_get_function_value): how hard it turns
+at speed, its wingtip contrails' scale. Halo 2's input is wingtip_contrail_new,
+which the decomp does not name: this is what the tag test shows, a white line off
+a tip in a hard banked turn at speed and none flying straight (its turn's
+acceleration, 10 wu/s/s full) */
+real h2_vehicle_wingtip_value(long vehicle_index)
+{
+	struct object_datum *object = (struct object_datum *)object_get(vehicle_index);
+	real speed = 30.0f * magnitude3d(&object->object.translational_velocity);
+	real turn = 30.0f * magnitude3d(&object->object.angular_velocity);
+	real value = speed * turn / 10.0f;
+
+	/* (Halo 2's function is off with its driver seat power) */
+	if (((struct unit_datum *)object)->unit.driver_object_index == NONE)
+		return 0.0f;
+	return value > 1.0f ? 1.0f : value;
+}

@@ -69,6 +69,7 @@ void ragdolls_props_jolt_step(void);
 need be whatever engine the props are on; a tick's step, once; a body's
 rotation from its forward and up, and back */
 boolean ragdolls_props_hull_world(void);
+void ragdolls_props_rigid_ragdolls_tick(void);
 void ragdolls_props_hull_step(void);
 void ragdolls_props_jolt_quaternion(real_vector3d const *forward, real_vector3d const *up, float q[4]);
 void ragdolls_props_jolt_axes(float const q[4], real_vector3d *forward, real_vector3d *up);

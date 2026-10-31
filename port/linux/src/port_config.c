@@ -139,6 +139,12 @@ static const struct config_setting config_settings[] =
 	{ "display.interpolation", _config_boolean, "true", "HALO_INTERPOLATION", _environment_value, _platform_all,
 		"Draw a frame for every display refresh, blending between the game's 30\n"
 		"ticks a second; false keeps the original 30 frames a second." },
+	/* (port/linux/game/h2_skulls.c; the Campaign screen's Skulls row, the Vita's
+	settings panel's Skulls row) */
+	{ "game.h2_skulls", _config_integer, "0", "HALO_H2_SKULLS", _environment_value, _platform_all,
+		"Halo 2's skulls on, a mask: 1 Envy, 2 Grunt Birthday Party, 4 Assassins,\n"
+		"8 Thunderstorm, 16 Famine, 32 IWHBYD, 64 Blind, 128 Ghost, 256 Black Eye,\n"
+		"512 Catch, 1024 Sputnik, 2048 Iron, 4096 Mythic, 8192 Anger, 16384 Whuppopotamus." },
 	/* (port/linux/game/first_person_legs.c, from OpenCE; the Vita's settings
 	panel's First-person legs row, Graphics > First person. Live) */
 	{ "display.first_person_legs", _config_boolean, "true", "HALO_FIRST_PERSON_LEGS", _environment_value, _platform_all,

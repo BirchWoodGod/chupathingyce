@@ -2034,6 +2034,16 @@ static void projectile_collision(
 		reflect_vector3d(&direction, &collision->plane.n, &marker_forwards[_effect_vector_reflected]);
 		for (marker_index = 0; marker_index < NUMBER_OF_EFFECT_MARKERS; marker_index++)
 			marker_points[marker_index] = collision->point;
+#ifdef HALO_LINUX
+		/* port: a hit on water: its effect just above the surface, on its
+		air side - on the plane an "air only" particle (Halo 2's liquid
+		impacts' every emitter) counted as under it and was not made */
+		if (collision->type == _collision_result_media)
+		{
+			for (marker_index = 0; marker_index < NUMBER_OF_EFFECT_MARKERS; marker_index++)
+				marker_points[marker_index].z += 0.02f * (collision->plane.n.k >= 0.0f ? 1.0f : -1.0f);
+		}
+#endif
 
 		if (impact_velocity > 1.0f / 120.0f)
 		{

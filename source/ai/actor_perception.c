@@ -2757,6 +2757,17 @@ short actor_audibility_at_point(
 		real_vector3d direction;
 		real distance_squared;
 
+#ifdef HALO_LINUX
+		/* port: Halo 2's "That's Just... Wrong" skull (h2_skulls.c): AI hears further.
+		Halo 2's rule is a target size given to its sight, not this: an approximation */
+		{
+			extern boolean h2_skull_on(short skull);
+
+			if (h2_skull_on(14))
+				maximum_distance *= 2.0f;
+		}
+#endif
+
 		vector_from_points3d(
 			&position->head_position,
 			source_position,

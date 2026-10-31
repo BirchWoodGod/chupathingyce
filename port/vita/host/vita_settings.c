@@ -672,6 +672,9 @@ static struct setting settings[] = {
 		"The game the hub opens on, set as you pick one", 0, PAGE_MENUS },
 	{ "Open the game hub", NULL, 0, 0, { NULL }, { NULL }, "Switch between Halo CE and Halo 2 from the main menu", 0,
 		PAGE_MENUS, KIND_ACTION, ACTION_HUB },
+	/* (Halo 2's skulls, h2_skulls.c: the Campaign screen's row chooses them one by one; on Menus: the Game tab is a screen high) */
+	{ "Halo 2 skulls", "HALO_H2_SKULLS", 0, 2, { "0", "32767" }, { "Off", "All" },
+		"All Halo 2 skulls on, or pick them on the Campaign screen", 0, PAGE_MENUS },
 	/* (Forge and File Share for the original menus - the owner: everything
 	in the overlay -: the Forge page, under Menus (Interface; it was Game's
 	last row, under Updates, insider.21), shown with Menu style Halo CE; the

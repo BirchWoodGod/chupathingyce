@@ -363,8 +363,9 @@ static struct tag_schema_field const object_attachment_fields[] =
 	TAG_SCHEMA_REFERENCE(struct object_attachment_definition, type,
 		TAG_SCHEMA_GROUPS('ligh', 'mgs2', 'cont', 'pctl', 'effe', 'lsnd')),
 	TAG_SCHEMA_STRING(struct object_attachment_definition, marker_name),
+	/* (+ 1: a Halo 2 Banshee's "wingtips", object_get_function_value) */
 	TAG_SCHEMA_ENUM(struct object_attachment_definition, primary_scale_function_reference,
-		NUMBER_OF_OBJECT_FUNCTION_REFERENCES, 0),
+		NUMBER_OF_OBJECT_FUNCTION_REFERENCES + 1, 0),
 	TAG_SCHEMA_ENUM(struct object_attachment_definition, secondary_scale_function_reference,
 		NUMBER_OF_OBJECT_FUNCTION_REFERENCES, 0),
 	TAG_SCHEMA_ENUM(struct object_attachment_definition, change_color_reference,

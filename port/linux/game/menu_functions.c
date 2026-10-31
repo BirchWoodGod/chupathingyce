@@ -77,6 +77,7 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 */
 
 #include "cseries.h"
+#include "h2_skulls.h"
 #include "interface/ui_widget.h"
 #include "tag_files/tag_groups.h"
 #include "text/text_group.h"
@@ -476,6 +477,9 @@ enum
 	_function_h3_h2_mission_set,
 	_function_h3_h2_mission_page_up,
 	_function_h3_h2_mission_page_down,
+	/* (its Skulls row, Halo 2's: left/right the skull, A on or off) */
+	_function_h3_campaign_skull_step,
+	_function_h3_campaign_skull_toggle,
 };
 
 /* in port_game_data_input_names' order */
@@ -1521,6 +1525,10 @@ static boolean h3_h2_mission_open(void);
 /* (port h3 campaign mission step: the MISSION row's Cross) Halo CE's: the
 picker opens (TRUE); Halo 2's: FALSE, and the row's "otherwise" opens
 SELECT MISSION, the list of Halo 2's missions */
+static short h3_campaign_skull;
+
+/* (port h3 campaign mission step: the MISSION row) Halo CE's: the picker
+opens (TRUE); Halo 2's: the next mission here, the picker not opened */
 static boolean h3_campaign_mission_step(void)
 {
 	if (!h3_campaign_h2())
@@ -1933,6 +1941,17 @@ static void h3_campaign_update(struct widget_instance *widget)
 	snprintf(text, sizeof(text), "%s: %s", T("DIFFICULTY"), T(h3_difficulty_names[h3_campaign.difficulty]));
 	h3_capitals(text);
 	text_show(named(screen, "difficulty_row"), text);
+	/* (Halo 2's skulls: one plain row, h2_skulls.c) */
+	if (named(screen, "skull_row"))
+	{
+		if (h3_campaign_h2())
+			snprintf(text, sizeof(text), "%s: %s %s (%d %s)", T("SKULLS"), h2_skull_name(h3_campaign_skull),
+				h2_skull_chosen(h3_campaign_skull) ? T("ON") : T("OFF"), (int)h2_skulls_chosen_count(), T("ON"));
+		else
+			text[0] = 0;
+		h3_capitals(text);
+		text_show(named(screen, "skull_row"), text);
+	}
 	/* (as the Xbox's: the saved game's level on its difficulty goes on from
 	its checkpoint; on another difficulty, starting replaces it - the
 	warning; another level starts at its start) */
@@ -20862,6 +20881,12 @@ boolean pc_menu_event_function_invoke(
 	case _function_h3_h2_mission_page_down:
 		h3_h2m.page = function_index == _function_h3_h2_mission_page_up ? -1 : 1;
 		return TRUE;
+	case _function_h3_campaign_skull_step:
+		h3_campaign_skull = (short)((h3_campaign_skull + 1) % NUMBER_OF_H2_SKULLS);
+		return FALSE;
+	case _function_h3_campaign_skull_toggle:
+		h2_skull_choose(h3_campaign_skull, !h2_skull_chosen(h3_campaign_skull));
+		return FALSE;
 	case _function_forge_lobby_init:
 		h3_forge_lobby_initialize();
 		/* (the first time this run, MAP focused, as before NETWORK came

@@ -869,6 +869,13 @@ void first_person_weapon_render_update(
 				player_control_get_zoom_level(render.local_player_index)==NONE;
 
 #ifdef HALO_LINUX
+			{
+				/* port: Halo 2's Blind skull (h2_skulls.c): no first person weapon */
+				extern boolean h2_skull_on(short skull);
+
+				if (h2_skull_on(6))
+					visible= FALSE;
+			}
 			if (visible==first_person_weapon->visible ||
 				!first_person_weapon_defer_visibility(render.local_player_index))
 #endif
