@@ -9,10 +9,12 @@ config.toml. Plain C: the keys' names are SDL's, handed in
 (port/vita/tests/key_bindings_test.c).
 
 The defaults are Halo: The Master Chief Collection's for Halo: CE on PC, as
-the owner asked ("like MCC"): the mouse fires (left) and zooms (right), G
-throws a grenade, F is melee, E the action (enter, pick up, hold to swap)
+the owner asked ("like MCC"), but for the grenade: the mouse fires (left) and
+the right button throws a grenade (G too) - the grenade is the left trigger,
+which fires the left gun when dual wielding, so a mouse player needs it on a
+mouse button -; zoom is Z and the middle button (which no longer switches grenades: H); F is melee, E the action (enter, pick up, hold to swap)
 and R reload - apart, as on PC, where the Xbox's X does both -, Q the
-flashlight, Tab and the wheel switch weapons, H (or the middle button)
+flashlight, Tab and the wheel switch weapons, H
 switches grenades, Ctrl crouches, Space jumps, Backspace shows the scores;
 Escape pauses (fixed, as the menus'
 back).
@@ -41,12 +43,12 @@ static const struct
 	{ "jump", "JUMP", "Space" },
 	{ "crouch", "CROUCH", "Left Ctrl, C" },
 	{ "fire", "FIRE", "Mouse Left" },
-	{ "zoom", "ZOOM", "Mouse Right, Z" },
-	{ "throw_grenade", "THROW GRENADE", "G" },
+	{ "zoom", "ZOOM", "Z, Mouse Middle" },
+	{ "throw_grenade", "THROW GRENADE", "Mouse Right, G" },
 	{ "melee", "MELEE", "F, Mouse 4" },
 	{ "reload", "RELOAD", "R" },
 	{ "switch_weapon", "SWITCH WEAPON", "Tab, Wheel" },
-	{ "switch_grenade", "SWITCH GRENADE", "H, Mouse Middle" },
+	{ "switch_grenade", "SWITCH GRENADE", "H" },
 	{ "action", "ACTION", "E" },
 	{ "flashlight", "FLASHLIGHT", "Q" },
 	{ "scoreboard", "SCOREBOARD", "Backspace" },
@@ -61,6 +63,12 @@ static const char *const old_defaults[][HALO_BIND_ACTION_COUNT] =
 	{
 		"W", "S", "A", "D", "Space, Return", "Left Ctrl, C", "Mouse Left", "Z, Mouse Middle",
 		"Mouse Right, G", "F, Backspace, Mouse 4", "E, R", "Tab, Wheel", "X", "E, R", "Q", "F1",
+	},
+	/* 1.1.1-insider.25 to 1.2.0's first builds: MCC's, the right button
+	zooming and G throwing, the middle button switching grenades */
+	{
+		NULL, NULL, NULL, NULL, NULL, NULL, NULL, "Mouse Right, Z",
+		"G", NULL, NULL, NULL, "H, Mouse Middle", NULL, NULL, NULL,
 	},
 };
 

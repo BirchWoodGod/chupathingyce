@@ -957,25 +957,65 @@ static void h2_emblem_rgb_to_real(unsigned long rgb, real_rgb_color *color)
 	color->blue = (real)(rgb & 255) / 255.0f;
 }
 
-/* a player's unit its Halo 2 colours (function_7f790: in a team game the
-primary the team's and the secondary the player's primary), over what the
-biped's variant chose: change colours C and D (h2_biped.c) */
-static void h2_emblem_armour_colours(struct player_datum *player, struct h2_emblem const *emblem)
+/* the colour a player's armour wears as its primary: the swatch the player
+chose in the one colour list - the profile's (this machine's player), what
+its machine told the host (another player of this build: its extended
+colour), else the game's record of its colour (Halo CE's eighteen) - exactly,
+not the nearest of Halo 2's eighteen, which has no black, no silver and no
+sky blue: BLACK came out sage green. FALSE: the player has none known (a
+random colour kept, a bot): the appearance's own colour */
+static boolean h2_emblem_player_swatch(long player_index, struct player_datum *player, unsigned long *rgb)
 {
-	struct object_datum *object = object_try_and_get_and_verify_type(player->unit_index, _object_mask_unit);
-	real_rgb_color primary, secondary;
-	struct h2_emblem clean = *emblem;
+	short color = NONE;
 
-	if (!object || !h2_emblem_valid(&clean))
-		return;
-	if (game_engine_has_teams() && player->team_index >= 0 && player->team_index < H2_EMBLEM_TEAMS)
+	if (bots_player_is_bot(player_index))
+		return FALSE;
+	if (player->local_player_index != NONE)
 	{
-		h2_emblem_rgb_to_real(h2_emblem.header.teams[player->team_index], &primary);
-		h2_emblem_rgb_to_real(h2_emblem.header.colors[clean.colors[0]], &secondary);
+		long profile_index = player->local_player_index == 0 ? player_models_first_profile() :
+			player_ui_get_active_player_profile_index(player->local_player_index);
+		struct player_profile profile;
+
+		if (profile_index != NONE && player_profile_get(profile_index, &profile))
+			color = player_cosmetics_profile_color(profile_index, profile.primary_color_index);
 	}
 	else
 	{
-		h2_emblem_rgb_to_real(h2_emblem.header.colors[clean.colors[0]], &primary);
+		color = player_cosmetics_icon_color(player->network_player_data.icon_index);
+		if (color == NONE)
+			color = player->network_player_data.primary_color_index;
+	}
+	if (color < 0 || color >= PLAYER_COSMETICS_COLORS)
+		return FALSE;
+	*rgb = player_cosmetics_color_rgb(color);
+	return TRUE;
+}
+
+/* a player's unit its Halo 2 colours (function_7f790: in a team game the
+primary the team's and the secondary the player's primary), over what the
+biped's variant chose: change colours C and D (h2_biped.c) */
+static void h2_emblem_armour_colours(long player_index, struct player_datum *player, struct h2_emblem const *emblem)
+{
+	struct object_datum *object = object_try_and_get_and_verify_type(player->unit_index, _object_mask_unit);
+	real_rgb_color primary, secondary, own;
+	struct h2_emblem clean = *emblem;
+	unsigned long swatch;
+
+	if (!object || !h2_emblem_valid(&clean))
+		return;
+	/* (the player's own primary: its swatch, as chosen; else the appearance's) */
+	if (h2_emblem_player_swatch(player_index, player, &swatch))
+		h2_emblem_rgb_to_real(swatch, &own);
+	else
+		h2_emblem_rgb_to_real(h2_emblem.header.colors[clean.colors[0]], &own);
+	if (game_engine_has_teams() && player->team_index >= 0 && player->team_index < H2_EMBLEM_TEAMS)
+	{
+		h2_emblem_rgb_to_real(h2_emblem.header.teams[player->team_index], &primary);
+		secondary = own;
+	}
+	else
+	{
+		primary = own;
 		h2_emblem_rgb_to_real(h2_emblem.header.colors[clean.colors[1]], &secondary);
 	}
 	object->object.base_change_colors[2] = object->object.outgoing_change_colors[2] = primary;
@@ -1044,7 +1084,7 @@ void h2_emblem_update(void)
 				h2_emblem_player(iterator.datum_index, &emblem);
 				h2_emblem_look_of(&emblem, H2_EMBLEM_ARMOUR, &look);
 				h2_emblem_object_bind(player->unit_index, &look);
-				h2_emblem_armour_colours(player, &emblem);
+				h2_emblem_armour_colours(iterator.datum_index, player, &emblem);
 			}
 		}
 	}
