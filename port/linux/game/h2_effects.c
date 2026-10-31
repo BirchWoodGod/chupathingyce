@@ -2893,7 +2893,9 @@ H2_ALIGN static short h2fx_glint_for(struct build *build, long lens, char const 
 	m->repeat = 1;
 	m->attached = TRUE;
 	m->spins = TRUE;   /* (turned any way, as it was) */
-	m->radius[0] = m->radius[1] = radius * h2_particle_style_size_scale();
+	/* (a flare's radius is its width, as this engine's particle's is half
+	it: the Banshee's wing lights twice the tag test's) */
+	m->radius[0] = m->radius[1] = 0.5f * radius * h2_particle_style_size_scale();
 	m->tint[0][0] = m->tint[1][0] = brightness > 0.0f ? (brightness > 1.0f ? 1.0f : brightness) : 1.0f;
 	for (k = 0; k < 3; k++)
 		m->tint[0][1 + k] = m->tint[1][1 + k] = tint[k];
