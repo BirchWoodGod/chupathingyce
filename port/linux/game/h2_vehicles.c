@@ -4395,6 +4395,48 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 				write16(region_at(r, root + 0x320), 13);        /* (vehicle function C in: the boost, vehicles.c) */
 			}
 		}
+		/* (its change colours, the Banshee's plates - a change colour shader,
+		its body purple by primary, its pod by secondary: Halo 2's object
+		tag's by variant, C and D as a biped's (h2_biped.c), A and B white.
+		None, the plates were the base map's bare white: tan and pink in the
+		sun. Human vehicles keep the stand-in's) */
+		if (h2v_kinds[v->kind].placed_only && strncmp(v->name, "warthog", 7) && strncmp(v->name, "scorpion", 8))
+		{
+			struct h2_change_colours *cc = malloc(sizeof(*cc));
+			long tag = h2_cache_tag_find(build->cache, 'vehi', h2v_kinds[v->kind].pieces[0].render_model);
+
+			if (cc && h2_change_colours_read(build->cache, tag, cc) && cc->count[2] > 0)
+			{
+				int slots = cc->count[3] ? 4 : 3, k;
+				unsigned long colours = region_block(r, root + offsetof(struct unit_definition, object.change_colors), slots, 0x2C);
+
+				for (k = 0; k < slots && !r->b.failed; k++)
+				{
+					long count = k >= 2 ? cc->count[k] : 1, p;
+					unsigned long permutations = region_block(r, colours + 0x2C * (unsigned long)k + 0x20, count, 0x1C);
+					int j;
+
+					for (j = 0; j < 3 && !r->b.failed; j++)
+					{
+						writef(region_at(r, colours + 0x2C * (unsigned long)k + 8 + 4 * (unsigned long)j), 1.0f);
+						writef(region_at(r, colours + 0x2C * (unsigned long)k + 0x14 + 4 * (unsigned long)j), 1.0f);
+					}
+					for (p = 0; p < count && !r->b.failed; p++)
+					{
+						unsigned char *o = region_at(r, permutations + 0x1C * (unsigned long)p);
+
+						writef(o, k >= 2 ? cc->permutations[k][p].weight : 1.0f);
+						for (j = 0; j < 3; j++)
+						{
+							writef(o + 4 + 4 * j, k >= 2 ? cc->permutations[k][p].lower[j] : 1.0f);
+							writef(o + 0x10 + 4 * j, k >= 2 ? cc->permutations[k][p].upper[j] : 1.0f);
+						}
+					}
+				}
+				platform_log("h2 vehicles: %s: change colours C %d, D %d permutations", v->name, (int)cc->count[2], (int)cc->count[3]);
+			}
+			free(cc);
+		}
 		/* (the Scorpion stand-in's own headlight, by C: off with Halo 2's where
 		flashlights_allowed is, h2_level.c) */
 		if (!strncmp(v->name, "scorpion", 8))

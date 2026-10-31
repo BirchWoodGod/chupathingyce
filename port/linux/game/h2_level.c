@@ -95,6 +95,10 @@ void platform_log(char const *format, ...);
 enum
 {
 	/* the Halo 2 structure BSP tag's fields (above) */
+	H2_MAXIMUM_BREAKABLES = 128,
+	STRUCTURE_MATERIAL_BREAKABLE = 0xAC,    /* (struct structure_material's) */
+	STRUCTURE_BSP_BREAKABLES = 0x16C,       /* (struct structure_bsp's) */
+	STRUCTURE_COLLISION_MATERIAL_TYPE = 0x12,   /* (struct structure_collision_material's) */
 	H2_SBSP_COLLISION_MATERIALS = 0x0C,
 	H2_SBSP_COLLISION_BSP = 0x14,
 	H2_SBSP_VEHICLE_FLOOR = 0x1C,
@@ -378,6 +382,7 @@ struct material
 {
 	short shader;
 	short atlas;
+	short breakable_plus1;      /* (a breakable pane's: its index + 1, 0 none - structure_render.c hides it broken) */
 	struct bytes vertices;          /* compressed, 32 bytes each */
 	struct bytes lightmap_vertices; /* compressed, 8 each */
 	struct bytes triangles;         /* 3 words each */
@@ -518,6 +523,11 @@ struct build
 	long sidecar_count, sidecar_capacity;
 	unsigned long sidecar_bytes;
 	struct h2_level_build_result *result;
+	/* (the BSP's breakable panes: breakables_read) */
+	unsigned long breakables_sbsp;
+	short breakable_count;
+	short breakable_plus1;      /* (the pane geometry_add is adding + 1) */
+	struct { long seed; float bounds[6]; } breakables[H2_MAXIMUM_BREAKABLES];
 	unsigned long sbsp;
 	unsigned long lightmap;
 	unsigned long lightmap_group;
@@ -6053,9 +6063,32 @@ plasma_done:;
 
 						unsigned long channels[3];
 
-						made = !illum_templates[illum_entry].three ? bitmap_for(build, b) :
-							three_channel_colours(colours, colour_count, illum_templates[illum_entry].channels, channels) ?
-								three_channel_colours_bitmap(build, b, channels) : three_channel_glow_bitmap(build, b, colour);
+						{
+							boolean has_channels = illum_templates[illum_entry].three &&
+								three_channel_colours(colours, colour_count, illum_templates[illum_entry].channels, channels);
+
+							/* (the vehicles' blown open metal: MCC's constants are
+							its colours at full, which an animated brightness holds
+							at 0, 0.3 and 0.15 (the tag test's shaders, its damaged
+							Ghost's tears dark). Drawn at full a hull's tears glowed
+							solid gold) */
+							if (has_channels && strstr(name, "blown_open_self_illum"))
+							{
+								static float const brightness[3] = { 0.0f, 0.3f, 0.15f };
+								int q, w;
+
+								for (q = 0; q < 3; q++)
+								{
+									unsigned long dimmed = 0;
+
+									for (w = 0; w < 3; w++)
+										dimmed |= (unsigned long)((float)((channels[q] >> (8 * w)) & 255) * brightness[q]) << (8 * w);
+									channels[q] = dimmed;
+								}
+							}
+							made = !illum_templates[illum_entry].three ? bitmap_for(build, b) :
+								has_channels ? three_channel_colours_bitmap(build, b, channels) : three_channel_glow_bitmap(build, b, colour);
+						}
 						if (made != NONE && build->bitmaps[made].type == 0)
 						{
 							s->illum_bitmap = made;
@@ -6744,7 +6777,8 @@ H2_ALIGN static struct material *material_for(struct build *build, short shader,
 	for (i = build->ce_material_count - 1; i >= 0; i--)
 	{
 		m = &build->materials[i];
-		if (m->shader == shader && m->atlas == atlas && m->decorator == build->adding_decorators)
+		if (m->shader == shader && m->atlas == atlas && m->decorator == build->adding_decorators &&
+			m->breakable_plus1 == build->breakable_plus1)
 		{
 			if (m->vertex_count + vertices <= MAXIMUM_MATERIAL_VERTICES &&
 				m->triangle_count + triangles <= MAXIMUM_MATERIAL_SURFACES)
@@ -6770,13 +6804,186 @@ H2_ALIGN static struct material *material_for(struct build *build, short shader,
 	m->shader = shader;
 	m->atlas = atlas;
 	m->decorator = build->adding_decorators;
+	m->breakable_plus1 = build->breakable_plus1;
 
 	return m;
 }
 
 /* a section's parts added to the materials, in cluster, transformed by
 matrix (forward, left, up, position, scale) when it is an instance's */
+H2_ALIGN static void geometry_add_whole(struct build *build, struct section const *s, short cluster, float const *matrix,
+	struct placed_page const *page);
+
+/* a Halo 2 shader's material's name's type, this engine's, NONE as it is
+(h2_effects.c's table) */
+H2_ALIGN static short h2fx_surface_material(char const *name);
+
+H2_ALIGN static short collision_material_type(struct build *build, long shader_tag)
+{
+	struct h2_cache_tag t;
+	char name[64];
+
+	if (shader_tag == NONE || getenv("HALO_H2_NO_SURFACE_MATERIALS") || !h2_cache_tag_get(build->cache, shader_tag, &t) ||
+		!h2_cache_string(build->cache, h2_cache_read32(build->cache, t.address + 8), name, sizeof(name)))
+	{
+		return NONE;
+	}
+	return h2fx_surface_material(name);
+}
+
+/* whether a BSP collision surface's material breaks: not a shader of Halo 2's
+brittle_glass_for_unbreakable, which has no breakable surface (globals'
+materials) - Ivory Tower's windows, though keyed */
+H2_ALIGN static boolean collision_surface_breaks(struct build *build, long surface)
+{
+	struct h2_cache *cache = build->cache;
+	long count = 0, material_count = 0, i;
+	unsigned long surfaces = 0, materials = 0, bsp = h2_cache_read32(cache, build->sbsp + H2_SBSP_COLLISION_BSP + 4);
+	unsigned char const *s;
+	struct h2_cache_tag t;
+	char name[64];
+	long tag;
+
+	if (!h2_cache_block(cache, bsp + 8 * 5, 8, &count, &surfaces) || surface < 0 || surface >= count ||
+		!(s = h2_cache_at(cache, surfaces + 8 * (unsigned long)surface, 8)) ||
+		!h2_cache_block(cache, build->sbsp + H2_SBSP_COLLISION_MATERIALS, H2_COLLISION_MATERIAL_SIZE, &material_count, &materials))
+	{
+		return TRUE;
+	}
+	i = (short)read16(s + 6);
+	if (i < 0 || i >= material_count)
+		return TRUE;
+	tag = h2_cache_reference(cache, materials + H2_COLLISION_MATERIAL_SIZE * (unsigned long)i + 0x0C);
+	if (tag == NONE)
+		tag = h2_cache_reference(cache, materials + H2_COLLISION_MATERIAL_SIZE * (unsigned long)i);
+	if (tag == NONE || !h2_cache_tag_get(cache, tag, &t) || !h2_cache_string(cache, h2_cache_read32(cache, t.address + 8), name, sizeof(name)))
+		return TRUE;
+	return strstr(name, "unbreakable") == NULL;
+}
+
+/* the BSP's breakable panes (its breakable surface key table, 0x20C, 0x20
+each: instance, -1 the structure's own; its index; the collision surface it
+seeds from; its bounds), for geometry_add and bsp_write */
+H2_ALIGN static void breakables_read(struct build *build)
+{
+	long count = 0, i;
+	unsigned long keys = 0;
+
+	if (build->breakables_sbsp == build->sbsp)
+		return;
+	build->breakables_sbsp = build->sbsp;
+	build->breakable_count = 0;
+	if (getenv("HALO_H2_NO_BREAKABLE") || !h2_cache_block(build->cache, build->sbsp + 0x20C, 0x20, &count, &keys))
+		return;
+	for (i = 0; i < count && build->breakable_count < H2_MAXIMUM_BREAKABLES; i++)
+	{
+		unsigned char const *p = h2_cache_at(build->cache, keys + 0x20 * (unsigned long)i, 0x20);
+		short index = p ? (short)read16(p + 2) : NONE;
+		int k;
+
+		if (getenv("HALO_H2_DEBUG") && p)
+			fprintf(stderr, "h2 level: breakable key instance %d index %d seed %ld %.2f %.2f %.2f breaks %d\n", (short)read16(p), (int)index, (long)read32(p + 4), readf(p + 8), readf(p + 16), readf(p + 24), (int)collision_surface_breaks(build, (long)read32(p + 4)));
+		if (!p || (short)read16(p) != NONE || index < 0 || index >= H2_MAXIMUM_BREAKABLES ||
+			!collision_surface_breaks(build, (long)read32(p + 4)))
+		{
+			continue;
+		}
+		if (index >= build->breakable_count)
+			build->breakable_count = index + 1;
+		build->breakables[index].seed = (long)read32(p + 4);
+		for (k = 0; k < 6; k++)
+			build->breakables[index].bounds[k] = readf(p + 8 + 4 * k);
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: pane %d at %.2f..%.2f %.2f..%.2f %.2f..%.2f\n", (int)index, build->breakables[index].bounds[0],
+				build->breakables[index].bounds[1], build->breakables[index].bounds[2], build->breakables[index].bounds[3],
+				build->breakables[index].bounds[4], build->breakables[index].bounds[5]);
+	}
+	if (build->breakable_count)
+		platform_log("h2 level: %ld breakable panes", (long)build->breakable_count);
+}
+
+/* a section's parts added to the materials: a level's own surfaces split
+by breakable pane - a triangle inside a pane's bounds in a material of the
+pane's, hidden as it breaks (Halo 2's panes are part of a cluster's mesh) */
 H2_ALIGN static void geometry_add(struct build *build, struct section const *s, short cluster, float const *matrix,
+	struct placed_page const *page)
+{
+	long p;
+
+	breakables_read(build);
+	if (matrix || !build->breakable_count)
+	{
+		geometry_add_whole(build, s, cluster, matrix, page);
+		return;
+	}
+	for (p = 0; p < s->part_count; p++)
+	{
+		struct section_part const *part = &s->parts[p];
+		struct section one = *s;
+		struct section_part only = *part;
+		long count = part->count - part->count % 3, t, pane;
+		unsigned short *subset;
+		short *owner;
+
+		one.parts = &only;
+		one.part_count = 1;
+		if (part->first < 0 || count < 3 || part->first + count > s->index_count ||
+			(subset = malloc((unsigned long)count * sizeof(*subset))) == NULL)
+		{
+			geometry_add_whole(build, &one, cluster, NULL, page);
+			continue;
+		}
+		owner = calloc((unsigned long)count / 3, sizeof(*owner));
+		for (t = 0; owner && t < count / 3; t++)
+		{
+			for (pane = 0; pane < build->breakable_count && !owner[t]; pane++)
+			{
+				float const *b = build->breakables[pane].bounds;
+				int v, k, inside = 1;
+
+				for (v = 0; v < 3 && inside; v++)
+				{
+					long n = s->indices[part->first + 3 * t + v];
+
+					for (k = 0; k < 3 && n < s->vertex_count; k++)
+					{
+						float c = s->positions[3 * n + k];
+
+						if (c < b[2 * k] - 0.03f || c > b[2 * k + 1] + 0.03f)
+							inside = 0;
+					}
+				}
+				if (inside)
+					owner[t] = (short)(pane + 1);
+			}
+		}
+		one.indices = subset;
+		only.first = 0;
+		for (pane = 0; pane <= build->breakable_count; pane++)
+		{
+			long used = 0;
+
+			for (t = 0; t < count / 3; t++)
+			{
+				if ((owner ? owner[t] : 0) == pane)
+				{
+					memcpy(subset + used, s->indices + part->first + 3 * t, 3 * sizeof(*subset));
+					used += 3;
+				}
+			}
+			if (!used)
+				continue;
+			only.count = used;
+			build->breakable_plus1 = (short)pane;
+			geometry_add_whole(build, &one, cluster, NULL, page);
+			build->breakable_plus1 = 0;
+		}
+		free(owner);
+		free(subset);
+	}
+}
+
+H2_ALIGN static void geometry_add_whole(struct build *build, struct section const *s, short cluster, float const *matrix,
 	struct placed_page const *page)
 {
 	long p;
@@ -8196,6 +8403,15 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		if (shader == NONE)
 			shader = 0;
 		region_reference(r, field + 20 * i, build->shaders[shader].group, ids->first_shader + ((unsigned long)shader << 16) + shader);
+		/* (its runtime material, what a hit reads: its Halo 2 shader's
+		material's type. Left 0 every hit on the level was dirt: sand, metal,
+		glass and liquid surfaces alike) */
+		{
+			short type = collision_material_type(build, shader_tag);
+
+			if (type != NONE)
+				write16(region_at(r, field + 20 * i + STRUCTURE_COLLISION_MATERIAL_TYPE), type);
+		}
 	}
 
 	/* the collision BSP */
@@ -8459,6 +8675,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				o = region_at(r, materials + 256 * (n - i));
 				write32(o + 0x14, material_first[n]);
 				write32(o + 0x18, m->triangle_count);
+				write16(o + STRUCTURE_MATERIAL_BREAKABLE, (short)(m->breakable_plus1 - 1));
 				if (getenv("HALO_H2_FIND") && strstr(build->shaders[m->shader].path, getenv("HALO_H2_FIND")) && m->vertex_count)
 					fprintf(stderr, "h2 level: found %s at %.1f %.1f %.1f (%ld triangles)\n", build->shaders[m->shader].path,
 						m->centroid[0] / m->vertex_count, m->centroid[1] / m->vertex_count, m->centroid[2] / m->vertex_count, (long)m->triangle_count);
@@ -8604,6 +8821,30 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				region_reference(r, palette + 0x50UL * (unsigned long)k + 0x20, 'snde', 0xFFFFFFFFUL);
 			}
 			environment_palette_count = palette_count;
+		}
+	}
+	/* (its breakable panes: their centres and radii, what a blast and the
+	shards read. The collision surfaces carry their flag and index as they
+	are, collision_convert; with none here they broke nothing) */
+	breakables_read(build);
+	if (build->breakable_count)
+	{
+		unsigned long table = region_block(r, root + STRUCTURE_BSP_BREAKABLES, build->breakable_count, 0x30);
+
+		for (i = 0; i < build->breakable_count && !r->b.failed; i++)
+		{
+			float const *b = build->breakables[i].bounds;
+			unsigned char *o = region_at(r, table + 0x30 * (unsigned long)i);
+			float half[3];
+			int k;
+
+			for (k = 0; k < 3; k++)
+			{
+				half[k] = 0.5f * (b[2 * k + 1] - b[2 * k]);
+				writef(o + 4 * k, 0.5f * (b[2 * k + 1] + b[2 * k]));
+			}
+			writef(o + 0xC, sqrtf(half[0] * half[0] + half[1] * half[1] + half[2] * half[2]));
+			write32(o + 0x10, (unsigned long)build->breakables[i].seed);
 		}
 	}
 	field = region_block(r, root + 0x134, build->cluster_count, 104);
@@ -8867,7 +9108,11 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				continue;
 			o = region_at(r, planes + 0x20UL * (unsigned long)n);
 			write16(o, n);
-			write16(o + 2, -1);
+			/* (its runtime material: water, for a water fog's - a line that
+			crosses the plane hits it, collisions.c, and a bullet, grenade or
+			wading foot gets the liquid material's effects. NONE, shots passed
+			through the sea without a splash) */
+			write16(o + 2, build->planar_fogs[fog].water ? 28 : -1);
 			memcpy(o + 4, p + 4, 16);
 			o = region_at(r, regions + 0x28UL * (unsigned long)n);
 			write16(o + 0x24, n);
