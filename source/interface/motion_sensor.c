@@ -1101,6 +1101,19 @@ static boolean should_draw_object(
 			motion_sensor_object_moving), not this engine's squared test */
 			if (h2_hud_motion_sensor(NULL, &minimum_speed))
 			{
+				/* (a player's unit - his biped, or the vehicle he drives or
+				guns -: Halo 2's 1.05 x the globals' sneak forward speed, a
+				crouched walk below it; port/linux/game/h2_hud.c) */
+				extern int h2_hud_motion_sensor_player_speed(real *per_tick);
+				real player_speed;
+				long rider = object_index;
+
+				if (vehicle_try_and_get(object_index))
+				{
+					rider = unit->unit.driver_object_index != NONE ? unit->unit.driver_object_index : unit->unit.gunner_object_index;
+				}
+				if (rider != NONE && player_index_from_unit_index(rider) != NONE && h2_hud_motion_sensor_player_speed(&player_speed))
+					minimum_speed = player_speed;
 				velocity.k *= 0.33f;
 				moving = (boolean)(
 					magnitude_squared3d(&velocity) >= minimum_speed * minimum_speed ||
@@ -1160,6 +1173,13 @@ static void render_blip(
 			(real_vector2d const *)&blip_position,
 			1.0f / distance,
 			(real_vector2d *)&blip_position);
+		/* port: a Halo 2 level's blips sit at their distance's own fraction
+		of the range (Halo 2's sample: (offset / range + 1) * 32 on its 64
+		unit disc - unknown_1a1c3e.cpp motion_sensor_build_sample), not this
+		engine's 0.7 power that moves the far ones out */
+		if (h2_hud_motion_sensor(NULL, NULL))
+			distance_scale = distance / motion_sensor_range();
+		else
 		distance_scale = (real)pow(
 			distance / motion_sensor_range(),
 			0.7);

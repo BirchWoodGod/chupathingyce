@@ -722,6 +722,17 @@ static void prioritize_sounds(
 
 extern struct data_array *looping_sound_data;
 extern struct data_array *sound_data;
+#ifdef HALO_LINUX
+/* port: a Halo 2 level's distance falloff (port/linux/game/h2_sound.c sets
+it): the channels are told the sounds' maximum distances, and the SDL mixer
+plays Halo 2's law - inverse distance to nothing at the maximum (its
+sound_get_distance_gain) - in place of DirectSound's held beyond FLT_MAX */
+boolean sound_distance_falloff_halo2 = FALSE;
+#define SOUND_PLATFORM_MAXIMUM_DISTANCE(definition_index) \
+	(sound_distance_falloff_halo2 ? sound_definition_get_maximum_distance(definition_index) : FLT_MAX)
+#else
+#define SOUND_PLATFORM_MAXIMUM_DISTANCE(definition_index) FLT_MAX
+#endif
 extern struct sound_channel_datum sound_channels[MAXIMUM_SOUND_CHANNELS];
 extern boolean loud_dialog_hack;
 extern boolean debug_looping_sound;
@@ -2426,7 +2437,7 @@ static void update_channel_for_impulse_sound(
 		properties.pitch = sound->pitch * pitch_range->playback_rate;
 		properties.minimum_distance = sound_definition_get_minimum_distance(
 			sound->definition_index);
-		properties.maximum_distance = FLT_MAX;
+		properties.maximum_distance = SOUND_PLATFORM_MAXIMUM_DISTANCE(sound->definition_index);
 		properties.cone_inside_angle = definition->inner_cone_angle;
 		properties.cone_outside_angle = definition->outer_cone_angle;
 		properties.cone_outside_gain = definition->outer_cone_gain;
@@ -3086,7 +3097,7 @@ static void update_channel_for_looping_sound(
 
 	properties.minimum_distance = sound_definition_get_minimum_distance(
 		sound->definition_index);
-	properties.maximum_distance = FLT_MAX;
+	properties.maximum_distance = SOUND_PLATFORM_MAXIMUM_DISTANCE(sound->definition_index);
 	properties.cone_inside_angle = definition->inner_cone_angle;
 	properties.cone_outside_angle = definition->outer_cone_angle;
 	properties.cone_outside_gain = definition->outer_cone_gain;

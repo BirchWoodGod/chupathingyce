@@ -346,14 +346,24 @@ static boolean multiplayer_sounds_level_is_halo2(
 }
 #endif
 
+void game_engine_play_h2_announcement(char const *h2_name);
+
 void game_engine_play_multiplayer_sound(
 	long sound_index)
 {
 #ifdef HALO_LINUX
 	/* port: a Halo 2 level's kills and sprees are said by its own announcer
-	(game_engine_h2_kill_announcements), not by the stock count of them */
+	(port/linux/game/h2_hud.c's events), not by the stock count of them */
 	if (multiplayer_sounds_level_is_halo2())
 	{
+		/* (its game type lines Halo 2's own: the multiplayer globals'
+		events' announcer sounds - kind, event - from the player's map,
+		port/linux/game/h2_hud.c; a sound Halo 2 has not: nothing) */
+		extern char const *h2_hud_mp_event_sound(int kind, int event);
+		enum { general = 0, slayer = 2, ctf = 3, oddball = 4, king = 5, juggernaut = 6 };
+		int kind = NONE, event = NONE;
+		char const *name;
+
 		switch (sound_index)
 		{
 		case _multiplayer_sound_double_kill:
@@ -361,6 +371,40 @@ void game_engine_play_multiplayer_sound(
 		case _multiplayer_sound_killtacular:
 		case _multiplayer_sound_running_riot:
 		case _multiplayer_sound_killing_spree:
+			return;
+		case _multiplayer_sound_play_ball: kind = oddball, event = 4; break;
+		case _multiplayer_sound_game_over: kind = general, event = 19; break;
+		case _multiplayer_sound_one_minute_to_win: kind = general, event = 7; break;
+		case _multiplayer_sound_30_seconds_to_win: kind = general, event = 9; break;
+		case _multiplayer_sound_red_team_minute_to_win:
+		case _multiplayer_sound_blue_team_minute_to_win: kind = general, event = 8; break;
+		case _multiplayer_sound_red_team_30_seconds_to_win:
+		case _multiplayer_sound_blue_team_30_seconds_to_win: kind = general, event = 10; break;
+		case _multiplayer_sound_blue_team_has_the_flag:
+		case _multiplayer_sound_red_team_has_the_flag: kind = ctf, event = 1; break;
+		case _multiplayer_sound_blue_team_flag_returned:
+		case _multiplayer_sound_red_team_flag_returned: kind = ctf, event = 3; break;
+		case _multiplayer_sound_blue_team_score:
+		case _multiplayer_sound_red_team_score: kind = ctf, event = 5; break;
+		case _multiplayer_sound_flag_failure: kind = ctf, event = 7; break;
+		case _multiplayer_sound_oddball:
+		case _multiplayer_sound_team_oddball: kind = oddball, event = 0; break;
+		case _multiplayer_sound_slayer:
+		case _multiplayer_sound_team_slayer: kind = slayer, event = 0; break;
+		case _multiplayer_sound_capture_the_flag:
+		case _multiplayer_sound_blue_team_ctf:
+		case _multiplayer_sound_red_team_ctf: kind = ctf, event = 0; break;
+		case _multiplayer_sound_king_of_the_hill:
+		case _multiplayer_sound_team_king_of_the_hill: kind = king, event = 0; break;
+		case _multiplayer_sound_hill_move: kind = king, event = 4; break;
+		case _multiplayer_sound_hill_contested: kind = king, event = 2; break;
+		case _multiplayer_sound_hill_controlled: kind = king, event = 1; break;
+		default: break;
+		}
+		if (kind != NONE)
+		{
+			if ((name = h2_hud_mp_event_sound(kind, event)) != NULL)
+				game_engine_play_h2_announcement(name);
 			return;
 		}
 	}
@@ -422,53 +466,9 @@ void game_engine_play_h2_announcement(
 	return;
 }
 
-/* port: Halo 2's kill and spree lines (the multiplayer globals' flavor events:
-double kill, triple kill, killtacular, kill frenzy, killtrocity, killimanjaro
-for 2 to 7 kills inside the 4 seconds the statistics give a multiple kill, and
-killing spree, running riot, in the zone, untouchable, un-frikin-believable
-for 5, 10, 15, 20, 25 in a row) for the local player who made the kill. The
-"broke killing spree" events have no sound in the globals: nothing to say. */
-void game_engine_h2_kill_announcements(
-	long killing_player_index,
-	short multiple_kills,
-	short kills_in_a_row)
-{
-	static char const *const multiple_names[] =
-	{
-		"double_kill", "triple_kill", "killtacular", "kill_frenzy", "killtrocity", "killimanjaro",
-	};
-	static char const *const spree_names[] =
-	{
-		"killing_spree", "running_riot", "in_the_zone", "untouchable", "un_frikin_believable",
-	};
-	char name[128];
-	short local;
-	boolean mine = FALSE;
-
-	if (!multiplayer_sounds_level_is_halo2())
-		return;
-	for (local = 0; local < 4; local++)
-	{
-		if (local_player_get_player_index(local) == killing_player_index)
-			mine = TRUE;
-	}
-	if (!mine)
-		return;
-	if (multiple_kills >= 2)
-	{
-		long i = multiple_kills - 2 < (long)NUMBEROF(multiple_names) ? multiple_kills - 2 : (long)NUMBEROF(multiple_names) - 1;
-
-		snprintf(name, sizeof(name), "dialog\\multiplayer\\flavor\\%s", multiple_names[i]);
-		game_engine_play_h2_announcement(name);
-	}
-	if (kills_in_a_row >= 5 && kills_in_a_row <= 25 && kills_in_a_row % 5 == 0)
-	{
-		snprintf(name, sizeof(name), "dialog\\multiplayer\\flavor\\%s", spree_names[kills_in_a_row / 5 - 1]);
-		game_engine_play_h2_announcement(name);
-	}
-
-	return;
-}
+/* (Halo 2's kill and spree lines - its multiplayer globals' flavor events,
+one a kill - are told by port/linux/game/h2_hud.c's h2_hud_player_killed,
+with their text, from the player's own map) */
 #endif
 
 void game_engine_intialize_queued_sounds(

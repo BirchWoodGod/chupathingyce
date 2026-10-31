@@ -538,6 +538,86 @@ long unspatialized_impulse_sound_new(
 		0);
 }
 
+/* port: the three above at a gain as well as a scale - a Halo 2 looping
+sound's track gain for the sound scenery and machine loops port/linux/game/
+h2_sound.c plays as impulse sounds (the scale picks the definition's gain
+modifiers, the gain multiplies the result: sound_manager.c) */
+long object_impulse_sound_new_gain(
+	long object_index,
+	long definition_index,
+	short node_index,
+	real_point3d const *position,
+	real_vector3d const *forward,
+	real scale,
+	real gain)
+{
+	struct sound_attachment_data attachment_data;
+	struct sound_source source;
+	long sound_index = NONE;
+
+	attachment_data.position = *position;
+	attachment_data.forward = *forward;
+	source.spatialization_mode = _sound_spatialization_mode_absolute;
+	source.gain = gain;
+	attachment_data.node_index = node_index;
+	source.location.game_location.cluster_index = NONE;
+	if (track_object_impulse_sound(object_index, &attachment_data, &source))
+	{
+		source.scale = scale;
+		sound_index = sound_new_impulse(
+			definition_index,
+			&source,
+			object_index,
+			track_object_impulse_sound,
+			&attachment_data,
+			sizeof(attachment_data));
+	}
+
+	return sound_index;
+}
+
+long unattached_impulse_sound_new_gain(
+	long definition_index,
+	struct sound_location const *location,
+	real scale,
+	real gain)
+{
+	struct sound_source source;
+
+	source.location = *location;
+	source.scale = scale;
+	source.spatialization_mode = _sound_spatialization_mode_absolute;
+	source.gain = gain;
+
+	return sound_new_impulse(
+		definition_index,
+		&source,
+		NONE,
+		NULL,
+		NULL,
+		0);
+}
+
+long unspatialized_impulse_sound_new_gain(
+	long definition_index,
+	real scale,
+	real gain)
+{
+	struct sound_source source;
+
+	source.spatialization_mode = _sound_spatialization_mode_none;
+	source.scale = scale;
+	source.gain = gain;
+
+	return sound_new_impulse(
+		definition_index,
+		&source,
+		NONE,
+		NULL,
+		NULL,
+		0);
+}
+
 /* port: a co-op host sends its scripts' sounds to its clients
 (port/linux/game/network_coop.c; the kinds are in network_distributed.h) */
 enum
@@ -841,6 +921,20 @@ long unattached_looping_sound_start(
 	}
 
 	return looping_sound_index;
+}
+
+/* port: the background sound's looping sound (NONE: none playing), and
+whether a looping sound is active (port/linux/game/h2_sound.c's dump) */
+long game_sound_background_looping_sound_index(
+	void)
+{
+	return game_sound_globals ? game_sound_globals->music_looping_sound_index : NONE;
+}
+
+short game_looping_sound_state(
+	long looping_sound_index)
+{
+	return looping_sound_index != NONE ? game_looping_sound_get(looping_sound_index)->state : -1;
 }
 
 void game_sound_update(

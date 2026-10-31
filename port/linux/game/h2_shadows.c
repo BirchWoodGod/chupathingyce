@@ -164,6 +164,17 @@ static boolean h2_shadows_level_is_resolved(
 
 /* ---------- public code */
 
+/* (rasterizer_xbox_water.c: the level's sun, toward it, unit - the sea's
+specular glitter; FALSE if none was found yet) */
+boolean h2_shadows_sun_get(
+	real_vector3d *toward)
+{
+	if (!h2_shadows_globals.sun_found)
+		return FALSE;
+	*toward = h2_shadows_globals.sun;
+	return TRUE;
+}
+
 boolean h2_shadows_sun_from_cache(
 	struct h2_cache *cache,
 	float *yaw,

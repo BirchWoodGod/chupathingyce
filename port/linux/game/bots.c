@@ -4884,8 +4884,14 @@ static boolean bots_shortcuts_enabled(void)
 too), a roaming place, an enemy last seen */
 static boolean bots_shortcut_goal_kind(struct bots_bot const *bot)
 {
+	/* (port: and an item - a weapon or a powerup - on a Halo 2 level, as a
+	player takes Coagulation's base teleporter out to the ridge for the
+	sniper rifle there; on this engine's own maps the items stay as they
+	were, fetched the walked way: Blood Gulch's bots went through its
+	teleporter for the rockets beside the flag before, and left the
+	Warthogs) */
 	return bot->goal_kind == _bots_goal_objective || bot->goal_kind == _bots_goal_roam ||
-		bot->goal_kind == _bots_goal_enemy;
+		bot->goal_kind == _bots_goal_enemy || (bot->goal_kind == _bots_goal_item && h2_rules_level());
 }
 
 /* whether the way through (to the entrance and from the exit) is short
@@ -4925,7 +4931,7 @@ static boolean bots_shortcut_same_goal(struct bots_bot *bot, real_point3d const 
 static char const *bots_goal_kind_name(short kind)
 {
 	return kind == _bots_goal_objective ? " (objective)" : kind == _bots_goal_roam ? " (roaming)" :
-		kind == _bots_goal_enemy ? " (an enemy)" : "";
+		kind == _bots_goal_enemy ? " (an enemy)" : kind == _bots_goal_item ? " (an item)" : "";
 }
 
 /* the times a teleporter sent a bot, however it came to it */
@@ -5164,6 +5170,13 @@ static void bots_shortcut_weigh(struct bots_bot *bot, struct bots_search *search
 		search->purpose != _bots_search_for_path || search->radius > BOTS_PATH_RADIUS || !bots_shortcut_goal_kind(bot) ||
 		bot->goal_serial == bot->shortcut_weighed_serial || now < bot->shortcut_weigh_tick)
 	{
+		/* (debug) HALO_BOT_SHORTCUT_LOG=2: why a search's answer weighed none */
+		if (getenv("HALO_BOT_SHORTCUT_LOG") && atoi(getenv("HALO_BOT_SHORTCUT_LOG")) >= 2 && bots_globals.teleporter_shortcuts &&
+			bot->goal_serial != bot->shortcut_weighed_serial && now >= bot->shortcut_weigh_tick)
+		{
+			platform_log("bots: shortcut bot %ld weighs none: phase %d purpose %d radius %.2f goal %s", bot_index + 1,
+				(int)bot->shortcut_phase, (int)search->purpose, (double)search->radius, bots_goal_kind_name(bot->goal_kind));
+		}
 		return;
 	}
 	/* (the search went to the goal itself, not a lane's waypoint; never a
@@ -5175,6 +5188,13 @@ static void bots_shortcut_weigh(struct bots_bot *bot, struct bots_search *search
 		(tactics->lane != 0 && !tactics->lane_given_up) ||
 		(now - bot->spawn_tick < TICKS_PER_SECOND * BOTS_VEHICLE_FRESH_SECONDS && bots_shortcut_vehicle_near(&search->start_point)))
 	{
+		if (getenv("HALO_BOT_SHORTCUT_LOG") && atoi(getenv("HALO_BOT_SHORTCUT_LOG")) >= 2)
+		{
+			platform_log("bots: shortcut bot %ld weighs none: search goal %.1f off, role %d, lane %d%s, %ld s from spawn%s",
+				bot_index + 1, (double)bots_distance3d(&search->goal_point, &bot->goal_point), (int)tactics->role,
+				(int)tactics->lane, tactics->lane_given_up ? " (given up)" : "", (now - bot->spawn_tick) / TICKS_PER_SECOND,
+				bots_shortcut_vehicle_near(&search->start_point) ? ", a vehicle near" : "");
+		}
 		return;
 	}
 	bot->shortcut_weigh_tick = now + TICKS_PER_SECOND * BOTS_SHORTCUT_WEIGH_SECONDS;

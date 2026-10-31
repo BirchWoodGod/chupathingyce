@@ -2638,6 +2638,94 @@ static boolean h2_multiplayer_event_message(
 	wchar_t *buffer,
 	long buffer_size);
 
+/* port: a Halo 2 level's game type lines (port/linux/game/h2_hud.c: Halo
+2's multiplayer globals' ctf, oddball and juggernaut events, their texts
+from the player's map) in place of this engine's CTF and Oddball messages,
+each as this engine routes it to a player: the message's audience is Halo
+2's (you: the cause player; ally: the cause team; enemy: the effect team -
+the flag's; the rest everyone), the flag's team the other team of the
+player it names. TRUE with an empty buffer: Halo 2 has no such line (the
+ticks of a held flag or ball: nothing shown) */
+static boolean h2_game_type_message(
+	long player_index,
+	long message,
+	long message_data,
+	wchar_t *buffer,
+	long buffer_size)
+{
+	extern boolean h2_rules_level(void);
+	extern int h2_hud_mp_event_line(int kind, int event, int audience, long cause_player_index, long effect_player_index,
+		long effect_team, wchar_t *out, long out_count);
+	enum { kind_general = 0, kind_slayer = 2, kind_ctf = 3, kind_oddball = 4, kind_juggernaut = 6 };
+	enum { cause_player = 0, cause_team = 1, effect_player = 2, effect_team = 3, all = 4 };
+	long engine = global_variant.game_engine_index;
+	struct player_datum *player = player_try_and_get(player_index);
+	struct player_datum *other = message_data != NONE ? player_try_and_get(message_data) : NULL;
+	int kind = NONE, event = NONE, audience = all;
+	long cause = message_data, flag_team = NONE;
+
+	if (!player || !h2_rules_level() || !game_engine)
+		return FALSE;
+	if (engine == game_engine_ctf)
+	{
+		/* (a flag's team: the other team of the one who has it or returned it) */
+		if (other)
+			flag_team = other->team_index == 0 ? 1 : 0;
+		kind = kind_ctf;
+		switch (message)
+		{
+		case 0x1F: event = 5, audience = cause_player; break;             /* you scored */
+		case 0x20: case 0x21: event = 5; break;                             /* enemy / good guys scored */
+		case 0x22: event = 1, audience = cause_player; break;             /* you have the flag */
+		case 0x27: event = 1, audience = cause_team; break;               /* good guys have the flag */
+		case 0x24: event = 1, audience = effect_team; break;              /* enemy has the flag */
+		case 0x23: event = 3, audience = cause_player; break;             /* you returned the flag */
+		case 0x26: case 0x28: event = 3; break;                             /* enemy / good guys returned the flag */
+		case 0x29: event = 4, audience = effect_team; cause = NONE; break; /* your flag was returned */
+		case 0x2A: event = 4; cause = NONE; flag_team = player->team_index == 0 ? 1 : 0; break; /* enemy flag was returned */
+		case 0x2C: event = 6, audience = all; break;                        /* you are on attack: offense */
+		case 0x2D: event = 6, audience = cause_team; break;               /* you are on defense */
+		case 0x25: buffer[0] = 0; return TRUE;                              /* enemy has the flag tick */
+		default: return FALSE;
+		}
+	}
+	else if (engine == game_engine_oddball)
+	{
+		switch (message)
+		{
+		case 30: case 31: case 32: kind = kind_oddball, event = 2; break;     /* you / ally / enemy has the ball */
+		case 36: kind = kind_oddball, event = 4; cause = NONE; break;         /* ball was reset */
+		case 33: kind = kind_juggernaut, event = 1, audience = cause_player; break; /* you are it */
+		case 34: case 35: kind = kind_juggernaut, event = 1; break;           /* ally / enemy is it */
+		case 37: case 38: case 39: buffer[0] = 0; return TRUE;                /* the ticks */
+		default: return FALSE;
+		}
+	}
+	else
+		return FALSE;
+	if (kind == NONE || event == NONE)
+		return FALSE;
+	if (!h2_hud_mp_event_line(kind, event, audience, cause, NONE, flag_team, buffer, buffer_size))
+	{
+		/* (no line for that audience: everyone's, if any) */
+		if (audience == all || !h2_hud_mp_event_line(kind, event, all, cause, NONE, flag_team, buffer, buffer_size))
+			return FALSE;
+	}
+	if (getenv("HALO_H2_EVENT_LOG"))
+	{
+		char text[128];
+		long i;
+
+		for (i = 0; i < 127 && buffer[i]; i++)
+			text[i] = buffer[i] < 0x80 ? (char)buffer[i] : '?';
+		text[i] = 0;
+		platform_log("h2 hud: game type message %d -> kind %d event %d audience %d for player %d", (int)message, kind, event, audience,
+			(int)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index));
+		platform_log("h2 hud: game type line: %s", text);
+	}
+	return TRUE;
+}
+
 static boolean multiplayer_message_internal(
 	long player_index,
 	long message,
@@ -2649,6 +2737,8 @@ static boolean multiplayer_message_internal(
 
 	/* port: a Halo 2 level's kill lines are Halo 2's own */
 	if (h2_multiplayer_event_message(player_index, message, message_data, buffer, buffer_size))
+		return TRUE;
+	if (h2_game_type_message(player_index, message, message_data, buffer, buffer_size))
 		return TRUE;
 
 	if (game_engine->format_message)
@@ -2694,6 +2784,8 @@ static void multiplayer_message(
 			NUMBEROF(buffer)))
 		{
 			buffer[NUMBEROF(buffer) - 1] = 0;
+			/* port: (an empty line: Halo 2 shows none for it, h2_game_type_message) */
+			if (buffer[0])
 			hud_print_message(player->local_player_index, buffer);
 		}
 	}
@@ -4387,6 +4479,7 @@ void game_engine_player_killed(
 	boolean same_player;
 	boolean valid_players;
 	long message = NONE;
+	boolean h2_level = FALSE;
 
 	match_assert(
 		"c:\\halo\\SOURCE\\game\\game_engine.c",
@@ -4452,7 +4545,26 @@ void game_engine_player_killed(
 	dead_player->respawn_timer = MAX(dead_player->respawn_timer, 90);
 	dead_player = player_get(dead_player_index);
 
-	if (!dead_player->quit_out_of_game)
+	/* port: a Halo 2 level's kill told as Halo 2 tells it (its own lines
+	and announcer from the player's map, port/linux/game/h2_hud.c), not as
+	this engine's messages */
+	{
+		extern boolean h2_rules_level(void);
+
+		h2_level = h2_rules_level();
+	}
+	if (h2_level && !dead_player->quit_out_of_game)
+	{
+		extern void h2_hud_player_killed(long killing_player_index, long killing_object_index, long dead_player_index,
+			int friendly_fire, short multiple_kills, short kills_in_a_row, short victim_kills_in_a_row);
+		extern short game_statistics_victim_kills_in_a_row;
+		struct player_datum *killing_player = killing_player_index != NONE ? player_get(killing_player_index) : NULL;
+
+		h2_hud_player_killed(killing_player_index, killing_object_index, dead_player_index, friendly_fire,
+			killing_player ? killing_player->statistics.multiple_kills : 0, killing_player ? killing_player->statistics.kills_in_a_row : 0,
+			game_statistics_victim_kills_in_a_row);
+	}
+	else if (!dead_player->quit_out_of_game)
 	{
 		if (killing_player_index == NONE)
 		{
@@ -4483,28 +4595,6 @@ void game_engine_player_killed(
 			message =
 				_game_engine_message_killed_by_player + (friendly_fire != FALSE);
 
-#ifdef HALO_LINUX
-		/* port: Halo 2's announcer says it to a local player who killed a
-		teammate, was killed by one, or killed himself (port/linux/game/h2_sound.c) */
-		{
-			extern void game_engine_play_h2_announcement(char const *h2_name);
-			short local;
-
-			for (local = 0; local < 4; local++)
-			{
-				long local_index = local_player_get_player_index(local);
-
-				if (local_index == NONE)
-					continue;
-				if (message == _game_engine_message_killed_by_self && local_index == dead_player_index)
-					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\suicide");
-				else if (message == _game_engine_message_killed_by_friendly_fire && local_index == killing_player_index)
-					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\betrayal");
-				else if (message == _game_engine_message_killed_by_friendly_fire && local_index == dead_player_index)
-					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\betrayed");
-			}
-		}
-#endif
 		game_show_score_extended(
 			dead_player_index,
 			message,
@@ -4524,7 +4614,11 @@ void game_engine_player_killed(
 		}
 	}
 
-	if (message == _game_engine_message_killed_by_friendly_fire)
+	if (h2_level)
+	{
+		/* (told above, Halo 2's way) */
+	}
+	else if (message == _game_engine_message_killed_by_friendly_fire)
 	{
 		if (killing_player_index != NONE)
 		{
@@ -4552,16 +4646,6 @@ void game_engine_player_killed(
 		struct player_datum *killing_player =
 			player_get(killing_player_index);
 
-#ifdef HALO_LINUX
-		{
-			extern void game_engine_h2_kill_announcements(long killing_player_index, short multiple_kills, short kills_in_a_row);
-
-			game_engine_h2_kill_announcements(
-				killing_player_index,
-				killing_player->statistics.multiple_kills,
-				killing_player->statistics.kills_in_a_row);
-		}
-#endif
 		if (killing_player->statistics.multiple_kills >= 4)
 		{
 			message = _game_engine_message_multi_kill;

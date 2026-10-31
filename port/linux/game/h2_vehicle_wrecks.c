@@ -608,19 +608,29 @@ void h2_vehicle_wrecks_respawn(void)
 		struct object_datum *object;
 		long spawn, vehicle;
 
-		if (wreck->vehicle == NONE || wreck->died == NONE || now - wreck->died < H2_WRECK_RESPAWN_TICKS)
+		if (wreck->vehicle == NONE || wreck->died == NONE)
 			continue;
-		/* (its placement's Halo 2 spawn time, h2_rules.c: Zanzibar's are
-		all 30 s, the default) */
+		/* (its placement's Halo 2 spawn time, h2_rules.c - Zanzibar's are
+		all 30 s, Coagulation's Warthogs 75 s -, else 30 s, Halo 2's default
+		(upstream halo2-decompiled unknown_157450.cpp function_15ac50)) */
 		{
 			extern long h2_rules_vehicle_respawn_ticks(long definition_index, real_point3d const *home, long ticks);
 			struct object_datum *dead = object_try_and_get(wreck->vehicle);
 			long home = dead ? h2_wrecks_slot(h2_wrecks.spawns, sizeof(struct h2_wreck_spawn), wreck->vehicle, FALSE) : NONE;
+			long ticks = home != NONE ? h2_rules_vehicle_respawn_ticks(dead->definition_index,
+				&h2_wrecks.spawns[home].position, H2_WRECK_RESPAWN_TICKS) : H2_WRECK_RESPAWN_TICKS;
 
-			if (home != NONE && now - wreck->died < h2_rules_vehicle_respawn_ticks(dead->definition_index,
-				&h2_wrecks.spawns[home].position, H2_WRECK_RESPAWN_TICKS))
-			{
+			if (now - wreck->died < ticks)
 				continue;
+			/* (Halo 2's rule as its timer runs out, upstream halo2-decompiled
+			unknown_157450.cpp function_15ae70: a vehicle to be destroyed for
+			the new one is left while anyone sits in it or a player stands
+			near it, the timer tried again a second later - h2_rules.c) */
+			{
+				extern boolean h2_rules_vehicle_respawn_held(long vehicle_index);
+
+				if (dead && h2_rules_vehicle_respawn_held(wreck->vehicle))
+					continue;
 			}
 		}
 		vehicle = wreck->vehicle;

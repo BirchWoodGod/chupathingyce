@@ -35,8 +35,11 @@ at its place, as positioned impulse sounds that start again as the last one
 ends (a looping sound has no object in this port to be attached to), and the
 machines' loops (the fan's blades, the wheels) at the machines' places, and
 on a multiplayer level a named machine's attached looping sounds on the
-machine itself while it exists (Terminal's trains' passing sound); the
-level's ambience bed (the Zanzibar sound) is played unspatialized.
+machine itself while it exists (Terminal's trains' passing sound). Each is
+played at its looping sound's track gain, and at the placement's override
+distance bounds where the scenario sets them (Halo 2's sound scenery: a
+vessel sound tag for each sound and distances). The level's ambience bed is
+the clusters' background sounds (below), as on a campaign level.
 
 Everything this file keeps comes in one block of the Custom Edition memory,
 freed as the level goes: the sources (a permutation's stream, sorted by the
@@ -75,6 +78,7 @@ tag of the level (name, class, permutations, rate) and each row's outcome.
 #include "tag_files/tag_files.h"
 #include "cache/cache_files.h"
 #include "sound/sound_definitions.h"
+#include "sound/sound_environment_definitions.h"
 #include "sound/sound_classes.h"
 #include "sound/game_sound.h"
 #include "scenario/scenario.h"
@@ -168,16 +172,6 @@ static char const *const dat_names[DAT_COUNT] =
 	"sounds_neutral.dat", "sounds_en.dat", "sounds_sp.dat", "sounds_de.dat", "sounds_fr.dat", "sounds_it.dat"
 };
 
-/* the Halo 2 sounds of the level's ambience bed, played unspatialized (the
-background sound palette's "zanzibar ambience" and "ocean waves": which
-cluster hears which is not converted) */
-static char const *const bed_names[] =
-{
-	"ambience\\zanzibar\\zanzibar\\loop",
-	"ambience\\zanzibar\\zanzibar_ocean_loop\\track1\\loop",
-	NULL
-};
-
 /* a machine of the scenario (its palette tag's name has this) and the loop it
 plays; the object animation code triggers the rest (h2_sound_machine_event) */
 static struct
@@ -234,6 +228,11 @@ struct row
 	float trim_db;
 	/* (ROW_SCRIPT_GROUP) which 32 of the scripts' sounds */
 	long group;
+	/* (an emitter's vessel) its key - the sound's name with its override
+	distances, which the vessel's tag is given (0: the sound's own) */
+	char const *key;
+	float distance_minimum;
+	float distance_maximum;
 };
 
 /* (h2_scripts.c) the level's scripts' sounds, as the maps name them
@@ -375,6 +374,9 @@ struct pending_sound
 	struct h2_snd snd;
 	struct h2_snd_playback playback;
 	boolean have_playback;
+	/* (block 2's: what the sound's scale adds) */
+	struct h2_snd_scale scale;
+	boolean have_scale;
 	int out_channels;
 	long out_rate;
 	long permutation_first;
@@ -423,9 +425,12 @@ enum
 struct loop_plan
 {
 	char name[160];
-	/* (a cluster's background sound) its palette entry's name */
+	/* (a cluster's background sound) its palette entry's name, and the
+	scale the entry plays it at (its interior scale where its flags say so:
+	"zanzibar ambience inside" at 0.4; else 1) */
 	char palette_name[32];
 	boolean palette;
+	real scale;
 	unsigned long flags;
 	long track_count;
 	struct
@@ -445,7 +450,8 @@ struct loop
 	long tag_index;
 };
 
-/* a background sound palette entry's name and its looping sound tag */
+/* a background sound palette entry's name and its looping sound tag; a
+sound environment palette entry's name and its sound environment tag */
 struct palette_loop
 {
 	char name[32];
@@ -463,15 +469,14 @@ struct emitter
 	boolean unspatialized;
 	real period_minimum;
 	real period_maximum;
-	/* the ambience bed: 1 heard outside, 2 inside */
-	int bed_side;
 	double next_time;
 	/* (a named machine's loop, emitter_plan's) its object name's index + 1,
-	the object it plays on now and its sound (NONE: none), its gain */
+	the object it plays on now and its sound (NONE: none) */
 	short follow_name;
 	long object_index;
 	long sound_index;
-	real scale;
+	/* its looping sound's track gain, as a scale of the amplitude */
+	real gain;
 };
 
 /* ---------- globals */
@@ -511,9 +516,10 @@ static struct
 	long loop_count;
 	struct palette_loop palette_loops[MAXIMUM_LOOPS];
 	long palette_loop_count;
+	struct palette_loop palette_environments[MAXIMUM_LOOPS];
+	long palette_environment_count;
 	double time;
 	char ambience_name[40];
-	boolean inside;
 	unsigned long random;
 	/* a pool sound's sound tags handed out so far */
 	long pool_used;
@@ -1069,12 +1075,36 @@ static void dump_stand_ins(void)
 fields as this engine's from +24: the distances): the class a Halo 2 sound is
 of gives the distances its playback record leaves out. `minimum` and
 `maximum` (SOUND_CLASS_COUNT each) are 0 where there is none. */
-static void sound_classes_read(struct h2_caches const *caches, float *minimum, float *maximum)
+/* Halo 2's sound classes (shared.map's sound\sound_classes, 0x78 a class):
+each one's distance bounds at +24 and gain bounds (dB) at +32 - the gain a
+sound of the class plays at, its lower bound at scale 0 and its upper at
+scale 1 (Halo 2's sound_definition_gain_lower/upper add them to the sound's
+own gain modifiers: halo2-upstream-work src/unknown_218c60.cpp; the sound's
+scale picks between them, src/unknown_124f90.cpp function_1251e0) */
+struct h2_sound_classes
+{
+	float minimum[SOUND_CLASS_COUNT];
+	float maximum[SOUND_CLASS_COUNT];
+	float gain_lower_db[SOUND_CLASS_COUNT];
+	float gain_upper_db[SOUND_CLASS_COUNT];
+	/* its sounds at once of one tag (+0) and of one tag from one object
+	(+2), its preemption time (ms, +4), its priority (+12) */
+	short per_tag[SOUND_CLASS_COUNT];
+	short per_object[SOUND_CLASS_COUNT];
+	long preemption[SOUND_CLASS_COUNT];
+	short priority[SOUND_CLASS_COUNT];
+	boolean read;
+};
+
+/* (the level's: h2_sound_classes_halo2 sets this engine's classes from it) */
+static struct h2_sound_classes classes;
+
+static void sound_classes_read(struct h2_caches const *caches, struct h2_sound_classes *classes)
 {
 	long c;
+	float *minimum = classes->minimum, *maximum = classes->maximum;
 
-	memset(minimum, 0, SOUND_CLASS_COUNT * sizeof(float));
-	memset(maximum, 0, SOUND_CLASS_COUNT * sizeof(float));
+	memset(classes, 0, sizeof(*classes));
 	for (c = 0; c < 2; c++)
 	{
 		long count, i;
@@ -1108,7 +1138,17 @@ static void sound_classes_read(struct h2_caches const *caches, float *minimum, f
 						minimum[k] = u.value;
 						u.bits = (unsigned long)p[28] | (unsigned long)p[29] << 8 | (unsigned long)p[30] << 16 | (unsigned long)p[31] << 24;
 						maximum[k] = u.value;
+						u.bits = (unsigned long)p[32] | (unsigned long)p[33] << 8 | (unsigned long)p[34] << 16 | (unsigned long)p[35] << 24;
+						classes->gain_lower_db[k] = u.value >= -64.f && u.value <= 12.f ? u.value : 0.f;
+						u.bits = (unsigned long)p[36] | (unsigned long)p[37] << 8 | (unsigned long)p[38] << 16 | (unsigned long)p[39] << 24;
+						classes->gain_upper_db[k] = u.value >= -64.f && u.value <= 12.f ? u.value : 0.f;
+						classes->per_tag[k] = (short)(p[0] | p[1] << 8);
+						classes->per_object[k] = (short)(p[2] | p[3] << 8);
+						classes->preemption[k] = (long)((unsigned long)p[4] | (unsigned long)p[5] << 8 | (unsigned long)p[6] << 16 |
+							(unsigned long)p[7] << 24);
+						classes->priority[k] = (short)(p[12] | p[13] << 8);
 					}
+					classes->read = TRUE;
 					return;
 				}
 			}
@@ -1117,10 +1157,10 @@ static void sound_classes_read(struct h2_caches const *caches, float *minimum, f
 }
 
 /* the scenery and machines of the level's scenario made emitters: each
-sound scenery placement's looping sound tag (a Halo 2 'lsnd': its loop sound
-or its detail sounds, found by their tag references, a detail's period the two
-floats after it), each machine's loop; `add_vessel_name` is told the Halo 2
-sounds the emitters play (they need pool sounds) */
+sound scenery placement's looping sound tag (a Halo 2 'lsnd': its tracks'
+loop sounds at the tracks' gains, or its detail sounds, found by their tag
+references, a detail's period the two floats after it), each machine's loop;
+the emitters' sounds become vessel rows (they need pool sounds) */
 struct emitter_plan
 {
 	/* the Halo 2 sound (the maps' name without "sound\\"), where, how */
@@ -1130,14 +1170,88 @@ struct emitter_plan
 	boolean unspatialized;
 	real period_minimum;
 	real period_maximum;
-	/* the ambience bed: 1 heard outside, 2 inside */
-	int bed_side;
 	/* (a named machine's attached loop) its Halo 2 object name's index + 1:
 	played on that object while it exists, not at a place; 0 none */
 	short follow_name;
-	/* (that) the track's gain, as a scale */
-	real scale;
+	/* its looping sound's track gain (dB; a detail's 0: Halo 2's details have
+	none) */
+	real gain_db;
+	/* the placement's override distance bounds (0: the sound's own) */
+	real distance_minimum;
+	real distance_maximum;
+	/* its vessel's key (plan_vessel_key) */
+	char key[200];
 };
+
+/* the vessel key of a plan's sound: its name, and its override distances
+when it has them (a vessel sound tag for each sound and distances, as the
+distances are the tag's) */
+static void plan_vessel_key(struct emitter_plan const *plan, char *out, size_t size)
+{
+	if (plan->distance_minimum > 0.f && plan->distance_maximum > plan->distance_minimum)
+		snprintf(out, size, "%s@%.1f-%.1f", bare(plan->name), plan->distance_minimum, plan->distance_maximum);
+	else
+		snprintf(out, size, "%s", bare(plan->name));
+}
+
+/* a looping sound's tracks' loop sounds and gains (dB): the tracks at 0x24,
+0x58 each, the gain at +8, the loop's reference at +0x1C */
+struct lsnd_track
+{
+	long sound;
+	float gain_db;
+};
+
+static long lsnd_tracks_read(struct h2_cache const *cache, long lsnd, struct lsnd_track *out, long maximum)
+{
+	struct h2_cache_tag l;
+	long tracks, count = 0;
+	unsigned long track;
+
+	if (lsnd == NONE || !h2_cache_tag_get(cache, lsnd, &l) || l.group_tag != 'lsnd' || !l.address ||
+		!h2_cache_block(cache, l.address + 0x24, 0x58, &tracks, &track))
+	{
+		return 0;
+	}
+	for (; tracks > 0 && count < maximum; tracks--, track += 0x58)
+	{
+		union { unsigned long bits; float value; } gain;
+		long loop = h2_cache_reference(cache, track + 0x1C);
+
+		if (loop == NONE)
+			continue;
+		gain.bits = h2_cache_read32(cache, track + 8);
+		out[count].sound = loop;
+		out[count].gain_db = gain.value > -64.f && gain.value < 12.f ? gain.value : 0.f;
+		count++;
+	}
+	return count;
+}
+
+/* the gain (dB) of the track of a looping sound of the map that plays
+`sound` as its loop (the machines' loops, named here without their looping
+sounds); 0 if none does */
+static float loop_gain_of_sound(struct h2_cache const *cache, long sound)
+{
+	long count = h2_cache_tag_count(cache), i;
+
+	for (i = 0; i < count; i++)
+	{
+		struct h2_cache_tag t;
+		struct lsnd_track tracks[4];
+		long n, k;
+
+		if (!h2_cache_tag_get(cache, i, &t) || t.group_tag != 'lsnd')
+			continue;
+		n = lsnd_tracks_read(cache, i, tracks, 4);
+		for (k = 0; k < n; k++)
+		{
+			if (tracks[k].sound == sound)
+				return tracks[k].gain_db;
+		}
+	}
+	return 0.f;
+}
 
 /* the tags of `group` a tag refers to (references are a group and a handle, found by scanning its bytes) */
 static long tag_references(struct h2_cache const *cache, long tag_index, unsigned long group, long *out, long maximum)
@@ -1170,36 +1284,24 @@ static long tag_references(struct h2_cache const *cache, long tag_index, unsigne
 	return count;
 }
 
-static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan *plans, long maximum)
+static void plan_clear(struct emitter_plan *plan)
+{
+	memset(plan, 0, sizeof(*plan));
+}
+
+static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan *plans, long maximum, boolean dump)
 {
 	struct h2_cache_tag scenario;
 	long count = 0, n, i;
 	unsigned long elements, palette;
 	long palette_count;
-	long b;
 
 	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario))
 		return 0;
-	/* the bed */
-	for (b = 0; bed_names[b] && count < maximum; b++)
-	{
-		snprintf(plans[count].name, sizeof(plans[count].name), "S:%s", bed_names[b]);
-		plans[count].loop = TRUE;
-		plans[count].unspatialized = TRUE;
-		plans[count].bed_side = 1;
-		plans[count].period_minimum = plans[count].period_maximum = 0;
-		memset(&plans[count].position, 0, sizeof(plans[count].position));
-		count++;
-	}
-	/* (and the inside's: the in-building hum, where the background sound says the listener is inside) */
-	snprintf(plans[count].name, sizeof(plans[count].name), "S:%s", "ambience\\device_machines\\zanzibar_inbuilding\\inbuilding\\loop");
-	plans[count].loop = TRUE;
-	plans[count].unspatialized = TRUE;
-	plans[count].bed_side = 2;
-	plans[count].period_minimum = plans[count].period_maximum = 0;
-	memset(&plans[count].position, 0, sizeof(plans[count].position));
-	count++;
-	/* the sound scenery: placements (position at +8) of palette entries (a tag reference at +0) */
+	/* the sound scenery: placements (0x50 each: the object placement's 0x34 -
+	position at +8 -, then the volume type at 0x34, the height at 0x38, the
+	override distance bounds at 0x3C, the override cone angles at 0x44 and
+	outer cone gain at 0x4C) of palette entries (a tag reference at +0) */
 	if (h2_cache_block(cache, scenario.address + 0xE0, 0x28, &palette_count, &palette) &&
 		h2_cache_block(cache, scenario.address + 0xD8, 0x50, &n, &elements))
 	{
@@ -1211,6 +1313,9 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 			struct h2_cache_tag t;
 			unsigned char const *bytes;
 			unsigned long o;
+			union { unsigned long bits; float value; } minimum, maximum_distance;
+			struct lsnd_track tracks[4];
+			long track_count;
 
 			if (!p)
 				continue;
@@ -1232,6 +1337,12 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 			{
 				continue;
 			}
+			minimum.bits = (unsigned long)p[0x3C] | (unsigned long)p[0x3D] << 8 | (unsigned long)p[0x3E] << 16 | (unsigned long)p[0x3F] << 24;
+			maximum_distance.bits = (unsigned long)p[0x40] | (unsigned long)p[0x41] << 8 | (unsigned long)p[0x42] << 16 |
+				(unsigned long)p[0x43] << 24;
+			if (!(minimum.value > 0.f && maximum_distance.value > minimum.value && maximum_distance.value < 1000.f))
+				minimum.value = maximum_distance.value = 0.f;
+			track_count = lsnd_tracks_read(cache, lsnd, tracks, 4);
 			for (o = 0; o + 16 <= t.size; o += 4)
 			{
 				unsigned long group = (unsigned long)bytes[o] | (unsigned long)bytes[o + 1] << 8 | (unsigned long)bytes[o + 2] << 16 |
@@ -1244,6 +1355,8 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 					long snd = h2_cache_tag_from_handle(cache, handle);
 					char const *name = snd != NONE ? h2_cache_tag_name(cache, snd) : "";
 					union { unsigned long bits; float value; } lo, hi;
+					long k;
+					boolean track = FALSE;
 
 					if (strncmp(name, "sound\\", 6))
 						continue;
@@ -1251,14 +1364,26 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 						(unsigned long)bytes[o + 11] << 24;
 					hi.bits = (unsigned long)bytes[o + 12] | (unsigned long)bytes[o + 13] << 8 | (unsigned long)bytes[o + 14] << 16 |
 						(unsigned long)bytes[o + 15] << 24;
-					if (strstr(name, "inbuilding"))
+					plan_clear(&plans[count]);
+					/* (a track's loop, at the track's gain; else a detail, played at
+					random times - a track's in, out and alternates are not played) */
+					for (k = 0; k < track_count; k++)
+					{
+						if (tracks[k].sound == snd)
+						{
+							plans[count].gain_db = tracks[k].gain_db;
+							track = TRUE;
+						}
+					}
+					if (!track && strstr(name, "\\loop"))
 						continue;
 					snprintf(plans[count].name, sizeof(plans[count].name), "%s", name + 6);
 					memcpy(&plans[count].position, p + 8, 12);
 					plans[count].unspatialized = FALSE;
-					plans[count].bed_side = 0;
-					plans[count].loop = strstr(name, "\\loop") != NULL;
-					if (plans[count].loop)
+					plans[count].loop = track;
+					plans[count].distance_minimum = minimum.value;
+					plans[count].distance_maximum = maximum_distance.value;
+					if (track)
 					{
 						plans[count].period_minimum = plans[count].period_maximum = 0;
 					}
@@ -1281,7 +1406,7 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 	}
 	/* the scenery's and crates' attached looping sounds (an object's
 	attachments of a looping sound: a gravity lift's hum, Coagulation's
-	base) at its place: each one's loop */
+	base) at its place: each one's tracks' loops at their gains */
 	{
 		static struct { unsigned long placements, size, palette; } const kinds[] =
 		{
@@ -1317,20 +1442,21 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 				loop_count = tag_references(cache, object, 'lsnd', loops, 4);
 				for (l = 0; l < loop_count && count < maximum; l++)
 				{
-					long tracks[4], track_count = tag_references(cache, loops[l], 'snd!', tracks, 4), t;
+					struct lsnd_track tracks[4];
+					long track_count = lsnd_tracks_read(cache, loops[l], tracks, 4), t;
 
 					for (t = 0; t < track_count && count < maximum; t++)
 					{
-						char const *name = h2_cache_tag_name(cache, tracks[t]);
+						char const *name = h2_cache_tag_name(cache, tracks[t].sound);
 
-						if (strncmp(name, "sound\\", 6) || !strstr(name, "\\loop"))
+						if (strncmp(name, "sound\\", 6))
 							continue;
+						plan_clear(&plans[count]);
 						snprintf(plans[count].name, sizeof(plans[count].name), "%s", name + 6);
 						memcpy(&plans[count].position, p + 8, 12);
 						plans[count].loop = TRUE;
-						plans[count].bed_side = 0;
 						plans[count].unspatialized = FALSE;
-						plans[count].period_minimum = plans[count].period_maximum = 0;
+						plans[count].gain_db = tracks[t].gain_db;
 						count++;
 					}
 				}
@@ -1380,33 +1506,30 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 						for (a = 0; a < attachment_count && count < maximum; a++)
 						{
 							unsigned long q = attachments + 0x18UL * (unsigned long)a;
-							long lsnd = h2_cache_reference(cache, q), tracks;
+							long lsnd = h2_cache_reference(cache, q);
 							struct h2_cache_tag l;
-							unsigned long track;
+							struct lsnd_track tracks[4];
+							long track_count, t_index;
 
 							if (lsnd == NONE || !h2_cache_tag_get(cache, lsnd, &l) || l.group_tag != 'lsnd' ||
-								h2_cache_read32(cache, q + 0xC) || h2_cache_read32(cache, q + 0x10) || h2_cache_read32(cache, q + 0x14) ||
-								!h2_cache_block(cache, l.address + 0x24, 0x58, &tracks, &track))
+								h2_cache_read32(cache, q + 0xC) || h2_cache_read32(cache, q + 0x10) || h2_cache_read32(cache, q + 0x14))
 							{
 								continue;
 							}
-							for (; tracks > 0 && count < maximum; tracks--, track += 0x58)
+							track_count = lsnd_tracks_read(cache, lsnd, tracks, 4);
+							for (t_index = 0; t_index < track_count && count < maximum; t_index++)
 							{
-								long loop = h2_cache_reference(cache, track + 0x1C);
-								char const *name = loop != NONE ? h2_cache_tag_name(cache, loop) : "";
-								union { unsigned long bits; float value; } gain;
+								char const *name = h2_cache_tag_name(cache, tracks[t_index].sound);
 
 								if (strncmp(name, "sound\\", 6))
 									continue;
-								gain.bits = h2_cache_read32(cache, track + 8);
+								plan_clear(&plans[count]);
 								snprintf(plans[count].name, sizeof(plans[count].name), "%s", name + 6);
 								memcpy(&plans[count].position, p + 8, 12);
 								plans[count].loop = TRUE;
-								plans[count].bed_side = 0;
 								plans[count].unspatialized = FALSE;
-								plans[count].period_minimum = plans[count].period_maximum = 0;
 								plans[count].follow_name = (short)(name_index + 1);
-								plans[count].scale = (real)pow(10.0, (double)gain.value / 20.0);
+								plans[count].gain_db = tracks[t_index].gain_db;
 								count++;
 							}
 						}
@@ -1416,17 +1539,32 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 				{
 					if (strstr(h2_cache_tag_name(cache, object), machine_loops[m].machine))
 					{
+						char name[192];
+						long snd;
+
+						plan_clear(&plans[count]);
 						snprintf(plans[count].name, sizeof(plans[count].name), "%s", machine_loops[m].loop);
 						memcpy(&plans[count].position, p + 8, 12);
 						plans[count].loop = TRUE;
-						plans[count].bed_side = 0;
 						plans[count].unspatialized = FALSE;
-						plans[count].period_minimum = plans[count].period_maximum = 0;
+						/* (at the gain of the looping sound of the map that plays it) */
+						snprintf(name, sizeof(name), "sound\\%s", machine_loops[m].loop);
+						snd = h2_cache_tag_find(cache, 'snd!', name);
+						plans[count].gain_db = snd != NONE ? loop_gain_of_sound(cache, snd) : 0.f;
 						count++;
 						break;
 					}
 				}
 			}
+		}
+	}
+	if (dump)
+	{
+		for (i = 0; i < count; i++)
+		{
+			platform_log("h2 sound: emitter plan %ld: %s at %.1f %.1f %.1f %s, %.1f dB, distances %.1f-%.1f%s", i, plans[i].name,
+				plans[i].position.x, plans[i].position.y, plans[i].position.z, plans[i].loop ? "loop" : "details", plans[i].gain_db,
+				plans[i].distance_minimum, plans[i].distance_maximum, plans[i].distance_minimum > 0.f ? " (the placement's)" : " (the sound's)");
 		}
 	}
 	return count;
@@ -1569,8 +1707,11 @@ static long loop_plans_read(
 		else if (dump)
 			platform_log("h2 music: the scripts' looping sound %s is not in the maps", names[i]);
 	}
-	/* (a campaign level's clusters' background sounds: Zanzibar keeps its bed, played here) */
-	if (scenario && scenario->type == _scenario_type_solo && caches->cache[0] && !setting("HALO_H2_NO_BACKGROUND_SOUNDS", 0))
+	/* the clusters' background sounds (the level's ambience bed: Zanzibar's
+	"zanzibar ambience" and "ocean waves", each the looping sound its palette
+	entry names, at its tracks' gains - Halo 2 plays the listener's cluster's,
+	as this engine does) */
+	if (scenario && caches->cache[0] && !setting("HALO_H2_NO_BACKGROUND_SOUNDS", 0))
 	{
 		struct h2_cache *cache = caches->cache[0];
 		long bsp_count = h2_cache_structure_count(cache), b;
@@ -1606,13 +1747,29 @@ static long loop_plans_read(
 				if (j < count)
 					continue;
 				memset(&plans[count], 0, sizeof(plans[count]));
-				snprintf(plans[count].name, sizeof(plans[count].name), "%s", lsnd_name);
+				/* (the entry's scale: its interior scale, where its scale flags
+				(0x48) say so (bit 0), as "zanzibar ambience inside" plays
+				the outside's sound at 0.4; one looping sound tag a scale) */
+				{
+					unsigned long flags = h2_cache_read32(cache, e + 0x48);
+					union { unsigned long bits; float value; } interior;
+
+					interior.bits = h2_cache_read32(cache, e + 0x4C);
+					plans[count].scale = (flags & 1) && interior.value >= 0.f && interior.value < 1.f ? interior.value : 1.f;
+				}
+				if (plans[count].scale != 1.f)
+					snprintf(plans[count].name, sizeof(plans[count].name), "%s@%.2f", lsnd_name, plans[count].scale);
+				else
+					snprintf(plans[count].name, sizeof(plans[count].name), "%s", lsnd_name);
 				memcpy(plans[count].palette_name, palette_name, 32);
 				plans[count].palette = TRUE;
 				if (loop_plan_read(caches, 0, lsnd, &plans[count], music_names, music_count, dump))
 				{
 					if (dump)
-						platform_log("h2 music: structure BSP %ld background sound \"%s\": %s", b, palette_name, lsnd_name);
+					{
+						platform_log("h2 music: structure BSP %ld background sound \"%s\": %s at scale %.2f", b, palette_name, lsnd_name,
+							plans[count].scale);
+					}
 					count++;
 				}
 			}
@@ -1670,10 +1827,33 @@ static void palette_update(void)
 	struct structure_bsp *bsp;
 	long e;
 
-	if (!h2_sound_globals.palette_loop_count || global_structure_bsp_tag_index_get() == NONE ||
-		!(bsp = global_structure_bsp_get()))
+	if ((!h2_sound_globals.palette_loop_count && !h2_sound_globals.palette_environment_count) ||
+		global_structure_bsp_tag_index_get() == NONE || !(bsp = global_structure_bsp_get()))
 	{
 		return;
+	}
+	for (e = 0; e < bsp->sound_environment_palette.count; e++)
+	{
+		struct structure_sound_environment_palette_entry *entry =
+			TAG_BLOCK_GET_ELEMENT(&bsp->sound_environment_palette, e, struct structure_sound_environment_palette_entry);
+		long k;
+
+		if (entry->sound_environment.index != NONE)
+			continue;
+		for (k = 0; k < h2_sound_globals.palette_environment_count; k++)
+		{
+			if (!strncmp((char const *)entry->unused0, h2_sound_globals.palette_environments[k].name, 31))
+			{
+				entry->sound_environment.group_tag = SOUND_ENVIRONMENT_TAG;
+				entry->sound_environment.name = (char *)tag_get_name(h2_sound_globals.palette_environments[k].tag_index);
+				entry->sound_environment.name_length = (long)strlen(entry->sound_environment.name);
+				entry->sound_environment.index = h2_sound_globals.palette_environments[k].tag_index;
+				if (setting("HALO_H2_MUSIC_DUMP", 0))
+					platform_log("h2 sound: sound environment \"%.31s\" of %s is %s", h2_sound_globals.palette_environments[k].name,
+						tag_get_name(global_structure_bsp_tag_index_get()), tag_get_name(entry->sound_environment.index));
+				break;
+			}
+		}
 	}
 	for (e = 0; e < bsp->background_sound_palette.count; e++)
 	{
@@ -1706,6 +1886,127 @@ static void loop_reference(struct tag_reference *reference, long tag_index)
 	reference->name = tag_index != NONE ? (char *)tag_get_name(tag_index) : NULL;
 	reference->name_length = reference->name ? (long)strlen(reference->name) : 0;
 	reference->index = tag_index;
+}
+
+/* the structure BSPs' sound environment palettes (0xDC of a Halo 2 sbsp,
+0x48 an entry: its name, its reverb's reference at 0x20): each entry's name
+given one of the level's sound environment tags (H2_SOUND_ENVIRONMENT_NAME),
+which is given Halo 2's reverb - the same I3DL2 fields as this engine's
+(priority, room intensity and its HF, rolloff, decay time and HF ratio,
+reflections and reverb intensities and delays, diffusion, density, HF
+reference). This engine plays a cluster's background sound only where its
+sound environment is one (scenario_get_sound_environment), and sets the
+reverb for the platform (the PC's SDL mixer renders none). Returns the
+entries given */
+static long environments_make(struct h2_caches const *caches, boolean dump)
+{
+	struct h2_cache *cache = caches->cache[0];
+	long bsp_count, b, given = 0, made = 0;
+	long sources[H2_SOUND_ENVIRONMENT_TAGS];
+	long tags[H2_SOUND_ENVIRONMENT_TAGS];
+
+	if (!cache)
+		return 0;
+	bsp_count = h2_cache_structure_count(cache);
+	for (b = 0; b < bsp_count; b++)
+	{
+		long sbsp = h2_cache_structure_tag(cache, b), palette_count, k;
+		struct h2_cache_tag t;
+		unsigned long palette;
+
+		if (sbsp == NONE || !h2_cache_tag_get(cache, sbsp, &t) || !t.address ||
+			!h2_cache_block(cache, t.address + 0xDC, 0x48, &palette_count, &palette))
+		{
+			continue;
+		}
+		for (k = 0; k < palette_count && h2_sound_globals.palette_environment_count < MAXIMUM_LOOPS; k++)
+		{
+			unsigned long e = palette + 0x48UL * (unsigned long)k;
+			char const *entry_name = (char const *)h2_cache_at(cache, e, 32);
+			long snde = h2_cache_reference(cache, e + 0x20), j, m;
+			struct h2_cache_tag source;
+			char palette_name[32];
+
+			if (!entry_name || snde == NONE || !h2_cache_tag_get(cache, snde, &source) || source.group_tag != 'snde' || !source.address)
+			{
+				if (dump)
+				{
+					platform_log("h2 sound: sound environment palette entry \"%.31s\": its reverb (tag %ld, group %08lx, address %08lx) not read",
+						entry_name ? entry_name : "", snde, snde != NONE && h2_cache_tag_get(cache, snde, &source) ? source.group_tag : 0UL,
+						snde != NONE && h2_cache_tag_get(cache, snde, &source) ? source.address : 0UL);
+				}
+				continue;
+			}
+			memcpy(palette_name, entry_name, 32);
+			palette_name[31] = 0;
+			for (j = 0; j < h2_sound_globals.palette_environment_count && strcmp(h2_sound_globals.palette_environments[j].name, palette_name); j++)
+				;
+			if (j < h2_sound_globals.palette_environment_count)
+				continue;
+			/* (one tag a reverb) */
+			for (m = 0; m < made && sources[m] != snde; m++)
+				;
+			if (m >= made)
+			{
+				char name[64];
+				long tag_index;
+				struct sound_environment_definition *definition;
+				unsigned char const *p;
+				long at;
+
+				if (made >= H2_SOUND_ENVIRONMENT_TAGS)
+					continue;
+				snprintf(name, sizeof(name), H2_SOUND_ENVIRONMENT_NAME, made);
+				tag_index = tag_loaded(SOUND_ENVIRONMENT_TAG, name);
+				if (tag_index == NONE || !(definition = (struct sound_environment_definition *)tag_get(SOUND_ENVIRONMENT_TAG, tag_index)))
+					break;
+				/* (Halo 2's fields from its priority on - its first four
+				bytes this engine's unknown, or none: the layout whose decay
+				time and room intensity are in their ranges) */
+				p = (unsigned char const *)h2_cache_at(cache, source.address, 0x40);
+				for (at = 4; p && at >= 0; at -= 4)
+				{
+					union { unsigned long bits; float value; } room, decay;
+
+					room.bits = (unsigned long)p[at + 4] | (unsigned long)p[at + 5] << 8 | (unsigned long)p[at + 6] << 16 | (unsigned long)p[at + 7] << 24;
+					decay.bits = (unsigned long)p[at + 16] | (unsigned long)p[at + 17] << 8 | (unsigned long)p[at + 18] << 16 |
+						(unsigned long)p[at + 19] << 24;
+					if (room.value <= 0.f && room.value >= -100.f && decay.value >= 0.1f && decay.value <= 20.f)
+					{
+						definition->priority = (short)(p[at] | p[at + 1] << 8);
+						memcpy(&definition->room_intensity, p + at + 4, 12 * sizeof(real));
+						/* (Halo 2's intensities are decibels; this engine's are
+						gains, none above 1 - its DirectSound layer asserts it) */
+						definition->room_intensity = db_to_gain(definition->room_intensity > 0.f ? 0.f : definition->room_intensity);
+						definition->room_intensity_hf = db_to_gain(definition->room_intensity_hf > 0.f ? 0.f : definition->room_intensity_hf);
+						definition->reflections_intensity =
+							db_to_gain(definition->reflections_intensity > 0.f ? 0.f : definition->reflections_intensity);
+						definition->reverb_intensity = db_to_gain(definition->reverb_intensity > 0.f ? 0.f : definition->reverb_intensity);
+						break;
+					}
+				}
+				if (dump)
+				{
+					platform_log("h2 sound: sound environment %s is %s: priority %d, room %.3f/%.3f, rolloff %.2f, decay %.2f s (HF %.2f), "
+						"reflections %.4f at %.3f s, reverb %.3f at %.3f s, diffusion %.2f, density %.2f, HF %.0f Hz%s (gains of Halo 2's decibels)", name,
+						h2_cache_tag_name(cache, snde), (int)definition->priority, definition->room_intensity, definition->room_intensity_hf,
+						definition->room_rolloff, definition->decay_time, definition->decay_hf_ratio, definition->reflections_intensity,
+						definition->reflections_delay, definition->reverb_intensity, definition->reverb_delay, definition->diffusion,
+						definition->density, definition->hf_reference, at < 0 ? " (no layout fit: left empty)" : "");
+				}
+				sources[made] = snde;
+				tags[made] = tag_index;
+				made++;
+			}
+			memcpy(h2_sound_globals.palette_environments[h2_sound_globals.palette_environment_count].name, palette_name, 32);
+			h2_sound_globals.palette_environments[h2_sound_globals.palette_environment_count].tag_index = tags[m];
+			h2_sound_globals.palette_environment_count++;
+			given++;
+		}
+	}
+	if (given)
+		platform_log("h2 sound: %ld sound environment palette entries given %ld reverbs of Halo 2's", given, made);
+	return given;
 }
 
 /* the plans made the level's looping sound tags (H2_SOUND_LOOP_NAME): Halo
@@ -1764,6 +2065,18 @@ static void loops_make(
 			/* (Halo 2's bits as this engine's: 0 fade in at start, 1 fade out at stop, 2 crossfade to the alternate loop) */
 			track->flags = plan->tracks[k].flags & 7;
 			track->gain = db_to_gain(plan->tracks[k].gain_db);
+			/* (a palette entry's scale, which this engine's background sound
+			has not (it starts at 1): the loop sound's gain at it over its
+			gain at 1, in the track's gain - Halo 2's function_1251e0 picks
+			between the sound's gain bounds by the scale) */
+			if (plan->palette && plan->scale != 1.f && sounds[_loop_loop] != NONE)
+			{
+				struct sound_definition const *loop_sound = sound_definition_get(sounds[_loop_loop]);
+				real at_scale = (loop_sound->one_gain_modifier - loop_sound->zero_gain_modifier) * plan->scale + loop_sound->zero_gain_modifier;
+
+				if (loop_sound->one_gain_modifier > 0.f)
+					track->gain *= at_scale / loop_sound->one_gain_modifier;
+			}
 			if (track->gain > 1.f)
 				track->gain = 1.f;
 			track->fade_in_duration = plan->tracks[k].fade_in;
@@ -1821,7 +2134,7 @@ void h2_sounds_map_loaded(
 	unsigned long arena_bytes, offset;
 	char why[160];
 	boolean dump = setting("HALO_H2_SOUND_DUMP", 0) != 0;
-	float class_minimum[SOUND_CLASS_COUNT], class_maximum[SOUND_CLASS_COUNT];
+	float const *class_minimum = classes.minimum, *class_maximum = classes.maximum;
 	long pool_tags[MAXIMUM_POOL];
 	long pool_count_tags = 0, pool_next = 0, script_sounds_carried = 0;
 	long plan_count = 0;
@@ -1921,7 +2234,7 @@ void h2_sounds_map_loaded(
 
 	opened_at = vita_host_time_us();
 	sound_names = sound_names_make(&caches, &sound_name_count);
-	sound_classes_read(&caches, class_minimum, class_maximum);
+	sound_classes_read(&caches, &classes);
 	named_at = vita_host_time_us();
 	pending = (struct pending_sound *)calloc(MAXIMUM_ROWS, sizeof(*pending));
 	pending_permutations = (struct pending_permutation *)calloc(MAXIMUM_ROWS * H2_SOUND_RANGE_PERMUTATIONS, sizeof(*pending_permutations));
@@ -1985,7 +2298,7 @@ void h2_sounds_map_loaded(
 			cursor = end ? end + 1 : NULL;
 		}
 	}
-	plan_count = emitter_plans_read(caches.cache[0], plans, MAXIMUM_EMITTERS);
+	plan_count = emitter_plans_read(caches.cache[0], plans, MAXIMUM_EMITTERS, dump);
 	/* the looping sounds (the scripts', the clusters') and the sounds their
 	tracks play, each a row of its own (ROW_MUSIC: the music sound tags) */
 	loop_plans = (struct loop_plan *)calloc(MAXIMUM_LOOPS, sizeof(*loop_plans));
@@ -2015,14 +2328,6 @@ void h2_sounds_map_loaded(
 				music_tags[music_tag_count++] = tag_index;
 		}
 	}
-	if (dump)
-	{
-		long q;
-
-		for (q = 0; q < plan_count; q++)
-			platform_log("h2 sound: emitter plan %ld: %s at %.1f %.1f %.1f %s", q, plans[q].name, plans[q].position.x,
-				plans[q].position.y, plans[q].position.z, plans[q].loop ? "loop" : "details");
-	}
 	{
 		long p, r;
 
@@ -2030,14 +2335,21 @@ void h2_sounds_map_loaded(
 		{
 			boolean known = FALSE;
 
+			plan_vessel_key(&plans[p], plans[p].key, sizeof(plans[p].key));
 			for (r = 0; r < row_count && !known; r++)
-				known = rows[r].kind == ROW_VESSEL && rows[r].h2 && !strcmp(bare(rows[r].h2), bare(plans[p].name));
+			{
+				known = rows[r].kind == ROW_VESSEL && rows[r].h2 &&
+					!strcmp(rows[r].key ? rows[r].key : bare(rows[r].h2), plans[p].key);
+			}
 			if (!known && row_count < MAXIMUM_ROWS - 1)
 			{
 				rows[row_count].kind = ROW_VESSEL;
 				rows[row_count].ce = NULL;
 				rows[row_count].h2 = plans[p].name;
 				rows[row_count].trim_db = 0.f;
+				rows[row_count].key = plans[p].key;
+				rows[row_count].distance_minimum = plans[p].distance_minimum;
+				rows[row_count].distance_maximum = plans[p].distance_maximum;
 				row_count++;
 			}
 		}
@@ -2299,6 +2611,7 @@ void h2_sounds_map_loaded(
 					first_candidate_cache = which;
 					p->snd = snd;
 					p->have_playback = h2_gestalt_playback(caches.gestalt[which], snd.playback_index, &p->playback);
+					p->have_scale = h2_gestalt_scale(caches.gestalt[which], snd.scale_index, &p->scale);
 				}
 				/* (the group's distances: the widest of its lines') */
 				{
@@ -2419,6 +2732,7 @@ void h2_sounds_map_loaded(
 				first_candidate_cache = which;
 				p->snd = snd;
 				p->have_playback = h2_gestalt_playback(caches.gestalt[which], snd.playback_index, &p->playback);
+				p->have_scale = h2_gestalt_scale(caches.gestalt[which], snd.scale_index, &p->scale);
 			}
 			for (r = 0; r < snd.range_count && !(first_only[n] && r > 0); r++)
 			{
@@ -2516,7 +2830,7 @@ void h2_sounds_map_loaded(
 		{
 			struct vessel *v = &h2_sound_globals.vessels[h2_sound_globals.vessel_count++];
 
-			snprintf(v->name, sizeof(v->name), "%s", bare(row->h2));
+			snprintf(v->name, sizeof(v->name), "%s", row->key ? row->key : bare(row->h2));
 			v->tag_index = tag_index;
 			/* (its class: the vessels are copies of the announcer's sound;
 			an Elite's pain and death are a unit's dialogue) */
@@ -2699,30 +3013,71 @@ void h2_sounds_map_loaded(
 					minimum = p->group_minimum;
 					maximum = p->group_maximum;
 				}
+				/* (a sound scenery placement's override distance bounds: Halo 2's
+				sound_get_minimum_distance takes a sound's override first,
+				halo2-upstream-work src/unknown_124f90.cpp) */
+				if (rows[p->row].distance_minimum > 0.f && rows[p->row].distance_maximum > rows[p->row].distance_minimum)
+				{
+					minimum = rows[p->row].distance_minimum;
+					maximum = rows[p->row].distance_maximum;
+				}
 				if (minimum > 0.f && setting("HALO_H2_SOUND_DISTANCES", 1))
 				{
 					d->minimum_distance = minimum;
 					d->maximum_distance = maximum;
 				}
 			}
-			if (p->have_playback)
+			/* Halo 2's gain for the sound (halo2-upstream-work src/unknown_124f90.cpp
+			function_126000 and function_1251e0, src/unknown_218c60.cpp): its
+			playback parameters' gain base, plus, picked by its scale (0 to 1)
+			between the lower and upper bound, its class's gain bounds added to
+			its own gain modifier bounds - in decibels, all of them. Here: the
+			gain base is the definition's gain modifier, the bounds its scale
+			modifiers (this engine's sound_scale_value picks between them the same
+			way); its class's gain bounds come from shared.map's sound_classes
+			(HALO_H2_SOUND_MIX=0 leaves them out: a test's). Its pitch modifiers
+			the same (cents added, ratios here); its skip fraction the playback
+			parameters' */
 			{
-				struct h2_snd_playback const *pb = &p->playback;
-				/* (a trim of Halo 2's mix: the sound class sets the rest; a value far below it
-				is the field's default, not a trim) */
-				float gain_db = pb->gain_db < -20.f || pb->gain_db > 6.f ? 0.f : pb->gain_db < -12.f ? -12.f : pb->gain_db;
+				struct h2_snd_playback const *pb = p->have_playback ? &p->playback : NULL;
+				float gain_db = pb && pb->gain_db >= -64.f && pb->gain_db <= 12.f ? pb->gain_db : 0.f;
+				float lower_db = 0.f, upper_db = 0.f;
+				boolean mix = setting("HALO_H2_SOUND_MIX", 1) != 0;
 
-				d->skip_fraction = pb->skip_fraction > 0.f && pb->skip_fraction < 1.f ? pb->skip_fraction : 0.f;
-				d->gain_modifier = db_to_gain(gain_db + trim);
-				if (pb->pitch_lower_cents || pb->pitch_upper_cents)
+				if (mix && classes.read && p->snd.sound_class < SOUND_CLASS_COUNT)
 				{
-					d->random_pitch_bounds.lower = cents_to_ratio(pb->pitch_lower_cents);
-					d->random_pitch_bounds.upper = cents_to_ratio(pb->pitch_upper_cents);
+					lower_db = classes.gain_lower_db[p->snd.sound_class];
+					upper_db = classes.gain_upper_db[p->snd.sound_class];
 				}
-			}
-			else
-			{
-				d->gain_modifier = db_to_gain(trim);
+				if (mix && p->have_scale && p->scale.gain_lower_db >= -64.f && p->scale.gain_lower_db <= 12.f &&
+					p->scale.gain_upper_db >= -64.f && p->scale.gain_upper_db <= 12.f)
+				{
+					lower_db += p->scale.gain_lower_db;
+					upper_db += p->scale.gain_upper_db;
+				}
+				/* (none above 1: this engine's channels take no more - a Halo 2
+				sound above 0 dB plays at 0) */
+				d->gain_modifier = db_to_gain(gain_db + trim > 0.f ? 0.f : gain_db + trim);
+				d->zero_gain_modifier = db_to_gain(lower_db > 0.f ? 0.f : lower_db);
+				d->one_gain_modifier = db_to_gain(upper_db > 0.f ? 0.f : upper_db);
+				d->zero_pitch_modifier = 1.f;
+				d->one_pitch_modifier = 1.f;
+				if (p->have_scale && (p->scale.pitch_lower_cents || p->scale.pitch_upper_cents))
+				{
+					d->zero_pitch_modifier = cents_to_ratio(p->scale.pitch_lower_cents);
+					d->one_pitch_modifier = cents_to_ratio(p->scale.pitch_upper_cents);
+				}
+				if (pb)
+				{
+					d->skip_fraction = pb->skip_fraction > 0.f && pb->skip_fraction < 1.f ? pb->skip_fraction : 0.f;
+					d->zero_skip_fraction_modifier = 1.f;
+					d->one_skip_fraction_modifier = 1.f;
+					if (pb->pitch_lower_cents || pb->pitch_upper_cents)
+					{
+						d->random_pitch_bounds.lower = cents_to_ratio(pb->pitch_lower_cents);
+						d->random_pitch_bounds.upper = cents_to_ratio(pb->pitch_upper_cents);
+					}
+				}
 			}
 			/* (milliseconds: the multiplayer announcer queue waits the longest permutation's length) */
 			d->longest_permutation_length = (long)((unsigned long long)(longest / ((uint32_t)XBOX_ADPCM_BLOCK_BYTES * (uint32_t)p->out_channels)) *
@@ -2730,12 +3085,18 @@ void h2_sounds_map_loaded(
 			applied++;
 			if (dump)
 			{
-				platform_log("h2 sound: %s <- %s: %ld permutations, %d ch %ld Hz, class %d, codec %d, dist %.2f-%.2f (the engine's class: "
-					"%.2f-%.2f) gain %.3f pitch %.3f-%.3f, longest %ld ms (Halo 2's own frames)",
-					tag_get_name(p->tag_index), rows[p->row].h2, p->permutation_count, p->out_channels, p->out_rate, (int)p->snd.sound_class,
-					(int)p->snd.codec, d->minimum_distance, d->maximum_distance,
-					sound_class_get(d->sound_class)->minimum_distance, sound_class_get(d->sound_class)->maximum_distance,
-					d->gain_modifier, d->random_pitch_bounds.lower, d->random_pitch_bounds.upper, d->longest_permutation_length);
+					platform_log("h2 sound: %s <- %s: %ld permutations, %d ch %ld Hz, class %d, codec %d, dist %.2f-%.2f (the engine's class: "
+						"%.2f-%.2f) gain %.3f (scale 0 %.3f, 1 %.3f: class %.1f..%.1f dB, own %.1f..%.1f dB, skip %.2f x %.2f..%.2f) pitch %.3f-%.3f, "
+						"longest %ld ms (Halo 2's own frames)",
+						tag_get_name(p->tag_index), rows[p->row].h2, p->permutation_count, p->out_channels, p->out_rate, (int)p->snd.sound_class,
+						(int)p->snd.codec, d->minimum_distance, d->maximum_distance,
+						sound_class_get(d->sound_class)->minimum_distance, sound_class_get(d->sound_class)->maximum_distance,
+						d->gain_modifier, d->zero_gain_modifier, d->one_gain_modifier,
+						p->snd.sound_class < SOUND_CLASS_COUNT ? classes.gain_lower_db[p->snd.sound_class] : 0.f,
+						p->snd.sound_class < SOUND_CLASS_COUNT ? classes.gain_upper_db[p->snd.sound_class] : 0.f,
+						p->have_scale ? p->scale.gain_lower_db : 0.f, p->have_scale ? p->scale.gain_upper_db : 0.f,
+						d->skip_fraction, p->have_scale ? p->scale.skip_lower : 0.f, p->have_scale ? p->scale.skip_upper : 0.f,
+						d->random_pitch_bounds.lower, d->random_pitch_bounds.upper, d->longest_permutation_length);
 			}
 		}
 	}
@@ -2747,25 +3108,42 @@ void h2_sounds_map_loaded(
 		{
 			long v;
 
-			for (v = 0; v < h2_sound_globals.vessel_count; v++)
+			/* (its vessel: the one of its key - the sound at its distances -,
+			else, the pool short, the sound's own) */
+			for (v = 0; v < h2_sound_globals.vessel_count &&
+				strcmp(h2_sound_globals.vessels[v].name, plans[p].key); v++)
+				;
+			if (v >= h2_sound_globals.vessel_count)
 			{
-				if (!strcmp(h2_sound_globals.vessels[v].name, bare(plans[p].name)))
-				{
-					struct emitter *e = &h2_sound_globals.emitters[h2_sound_globals.emitter_count++];
+				for (v = 0; v < h2_sound_globals.vessel_count &&
+					strcmp(h2_sound_globals.vessels[v].name, bare(plans[p].name)); v++)
+					;
+			}
+			if (v < h2_sound_globals.vessel_count)
+			{
+				struct emitter *e = &h2_sound_globals.emitters[h2_sound_globals.emitter_count++];
 
-					e->vessel = v;
-					e->position = plans[p].position;
-					e->loop = plans[p].loop;
-					e->unspatialized = plans[p].unspatialized;
-					e->bed_side = plans[p].bed_side;
-					e->period_minimum = plans[p].period_minimum;
-					e->period_maximum = plans[p].period_maximum;
-					/* (spread: the scenery does not all start at once) */
-					e->next_time = random_unit() * (e->loop ? 0.5 : (double)e->period_minimum);
-					e->follow_name = plans[p].follow_name;
-					e->object_index = e->sound_index = NONE;
-					e->scale = plans[p].scale;
-					break;
+				e->vessel = v;
+				e->position = plans[p].position;
+				e->loop = plans[p].loop;
+				e->unspatialized = plans[p].unspatialized;
+				e->period_minimum = plans[p].period_minimum;
+				e->period_maximum = plans[p].period_maximum;
+				/* (spread: the scenery does not all start at once) */
+				e->next_time = random_unit() * (e->loop ? 0.5 : (double)e->period_minimum);
+				e->follow_name = plans[p].follow_name;
+				e->object_index = e->sound_index = NONE;
+				e->gain = db_to_gain(plans[p].gain_db);
+				if (e->gain > 1.f)
+					e->gain = 1.f;
+				if (dump)
+				{
+					struct sound_definition const *d = sound_definition_get(h2_sound_globals.vessels[v].tag_index);
+
+					platform_log("h2 sound: emitter %ld: %s (%s) at %.1f %.1f %.1f, %s, gain %.1f dB x scale 1 %.1f dB, distances %.1f-%.1f",
+						h2_sound_globals.emitter_count - 1, plans[p].name, tag_get_name(h2_sound_globals.vessels[v].tag_index),
+						e->position.x, e->position.y, e->position.z, e->loop ? "loop" : "details", plans[p].gain_db,
+						20.0 * log10((double)(d->gain_modifier * d->one_gain_modifier) + 1e-9), d->minimum_distance, d->maximum_distance);
 				}
 			}
 		}
@@ -2774,8 +3152,10 @@ void h2_sounds_map_loaded(
 	its tracks the music sound tags carrying their sounds */
 	h2_sound_globals.loop_count = 0;
 	h2_sound_globals.palette_loop_count = 0;
+	h2_sound_globals.palette_environment_count = 0;
 	if (loop_tracks)
 		loops_make(loop_plans, loop_plan_count, music_names, loop_tracks, dump);
+	environments_make(&caches, dump);
 	if (loop_plan_count)
 	{
 		platform_log("h2 sound: the looping sounds' tracks play %ld Halo 2 sounds, %ld of them carried (%ld music sound tags)%s", music_count,
@@ -2820,6 +3200,34 @@ void h2_sounds_map_loaded(
 				d->gain_modifier = 0.f;
 		}
 	}
+	/* (test: HALO_H2_SOUND_SOLO_CLASS="<class>,<class>,..." - every sound
+	not of those classes (this engine's numbers, Halo 2's for the first 36)
+	silent, to measure a class's part of the mix) */
+	if (getenv("HALO_H2_SOUND_SOLO_CLASS"))
+	{
+		struct tag_iterator iterator;
+		long tag_index;
+		char const *list = getenv("HALO_H2_SOUND_SOLO_CLASS");
+
+		tag_iterator_new(&iterator, SOUND_DEFINITION_TAG);
+		while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+		{
+			struct sound_definition *d = (struct sound_definition *)tag_get(SOUND_DEFINITION_TAG, tag_index);
+			char const *cursor = list;
+			boolean kept = FALSE;
+
+			while (*cursor && !kept)
+			{
+				kept = atoi(cursor) == d->sound_class;
+				while (*cursor && *cursor != ',')
+					cursor++;
+				if (*cursor == ',')
+					cursor++;
+			}
+			if (!kept)
+				d->gain_modifier = 0.f;
+		}
+	}
 	custom_edition_sounds_h2_loaded();
 	{
 		unsigned long inflated = 0, evicted = 0;
@@ -2861,17 +3269,21 @@ done:
 		h2_sound_globals.emitter_count = 0;
 		h2_sound_globals.loop_count = 0;
 		h2_sound_globals.palette_loop_count = 0;
+		h2_sound_globals.palette_environment_count = 0;
+	h2_sound_globals.palette_environment_count = 0;
 		close_files();
 	}
 }
 
-/* Halo 2's own sound classes' limits where they are not this engine's
-(shared.map's sound\sound_classes, 0x78 a class: its sounds at once of one
-tag, and of one tag from one object): a weapon's fire 8 and 2 (Halo 1's 4
+/* Halo 2's own sound classes' limits (shared.map's sound\sound_classes,
+0x78 a class: its sounds at once of one tag and of one tag from one object,
+its preemption time and priority) set on this engine's classes of the same
+numbers (0 to 35, and 44 to 47, the dialogue's) while a Halo 2 level's
+sounds are loaded; Halo 1's again after. A weapon's fire 8 and 2 (Halo 1's 4
 and 1) - a battle rifle's burst sound, a second long, plays on as the next
 burst starts (with one an object, each burst cut the last off: choppy), as
-an SMG's and plasma rifle's shots overlap -, its reloads the same. Set
-while a Halo 2 level's sounds are loaded; Halo 1's again after
+an SMG's and plasma rifle's shots overlap -, a vehicle's engine 8 and 3,
+footsteps 4 and 2. Without the table (an old map), the two classes below
 (HALO_SOUND_TRACE=1 logs a sound cutting its own off) */
 static struct
 {
@@ -2882,8 +3294,17 @@ static struct
 	{ 6, 8, 2 },    /* weapon_reload */
 };
 #define H2_SOUND_CLASS_LIMIT_COUNT ((long)(sizeof(h2_sound_class_limits) / sizeof(h2_sound_class_limits[0])))
-static short h2_sound_class_saved[H2_SOUND_CLASS_LIMIT_COUNT][2];
+static struct sound_class_definition h2_sound_class_saved[SOUND_CLASS_COUNT];
 static boolean h2_sound_class_limits_set = FALSE;
+
+static boolean h2_sound_class_shared(long c)
+{
+	/* (sound_classes.c: a class this engine has not is unnamed - its
+	sound_class_get asserts) */
+	extern char const *sound_class_names[];
+
+	return (c <= 35 || (c >= 44 && c <= 47)) && sound_class_names[c] && sound_class_names[c][0];
+}
 
 static void h2_sound_classes_halo2(boolean halo2)
 {
@@ -2892,21 +3313,49 @@ static void h2_sound_classes_halo2(boolean halo2)
 	/* (HALO_H2_SOUND_CLASSES=0 keeps Halo 1's: a test's) */
 	if (halo2 == h2_sound_class_limits_set || (halo2 && !setting("HALO_H2_SOUND_CLASSES", 1)))
 		return;
-	for (i = 0; i < H2_SOUND_CLASS_LIMIT_COUNT; i++)
+	if (halo2)
 	{
-		struct sound_class_definition *definition = sound_class_get(h2_sound_class_limits[i].sound_class);
-
-		if (halo2)
+		for (i = 0; i < SOUND_CLASS_COUNT; i++)
 		{
-			h2_sound_class_saved[i][0] = definition->maximum_number_per_definition;
-			h2_sound_class_saved[i][1] = definition->maximum_number_per_object;
-			definition->maximum_number_per_definition = h2_sound_class_limits[i].per_definition;
-			definition->maximum_number_per_object = h2_sound_class_limits[i].per_object;
+			if (h2_sound_class_shared(i))
+				h2_sound_class_saved[i] = *sound_class_get((short)i);
+		}
+		if (classes.read)
+		{
+			for (i = 0; i < SOUND_CLASS_COUNT; i++)
+			{
+				struct sound_class_definition *definition;
+
+				if (!h2_sound_class_shared(i) || classes.per_tag[i] < 1 || classes.per_tag[i] > 16 || classes.per_object[i] < 1 ||
+					classes.per_object[i] > 16)
+				{
+					continue;
+				}
+				definition = sound_class_get((short)i);
+				definition->maximum_number_per_definition = classes.per_tag[i];
+				definition->maximum_number_per_object = classes.per_object[i];
+				if (classes.preemption[i] >= 0 && classes.preemption[i] < 10000)
+					definition->preemption_time = classes.preemption[i];
+				definition->priority = classes.priority[i];
+			}
 		}
 		else
 		{
-			definition->maximum_number_per_definition = h2_sound_class_saved[i][0];
-			definition->maximum_number_per_object = h2_sound_class_saved[i][1];
+			for (i = 0; i < H2_SOUND_CLASS_LIMIT_COUNT; i++)
+			{
+				struct sound_class_definition *definition = sound_class_get(h2_sound_class_limits[i].sound_class);
+
+				definition->maximum_number_per_definition = h2_sound_class_limits[i].per_definition;
+				definition->maximum_number_per_object = h2_sound_class_limits[i].per_object;
+			}
+		}
+	}
+	else
+	{
+		for (i = 0; i < SOUND_CLASS_COUNT; i++)
+		{
+			if (h2_sound_class_shared(i))
+				*sound_class_get((short)i) = h2_sound_class_saved[i];
 		}
 	}
 	h2_sound_class_limits_set = halo2;
@@ -2917,6 +3366,17 @@ static void h2_sound_classes_halo2(boolean halo2)
 		extern long sound_steal_fade_milliseconds;
 
 		sound_steal_fade_milliseconds = halo2 ? setting("HALO_SOUND_STEAL_FADE_MS", 80) : 0;
+	}
+	/* (and Halo 2's distance falloff - inverse distance to nothing at the
+	maximum distance, its sound_get_distance_gain - in the sound manager and
+	the SDL mixer; HALO_H2_SOUND_FALLOFF=0 keeps DirectSound's, held beyond
+	the maximum: a test's) */
+	{
+		extern boolean sound_distance_falloff_halo2;
+		extern int dsound_sdl_falloff_halo2;
+
+		sound_distance_falloff_halo2 = halo2 && setting("HALO_H2_SOUND_FALLOFF", 1);
+		dsound_sdl_falloff_halo2 = sound_distance_falloff_halo2;
 	}
 }
 
@@ -2940,6 +3400,7 @@ void h2_sounds_unloaded(void)
 	h2_sound_globals.emitter_count = 0;
 	h2_sound_globals.loop_count = 0;
 	h2_sound_globals.palette_loop_count = 0;
+	h2_sound_globals.palette_environment_count = 0;
 	h2_sound_globals.loaded = FALSE;
 	h2_sound_classes_halo2(FALSE);
 }
@@ -3039,7 +3500,7 @@ static double permutation_seconds(struct sound_definition const *d, long k)
 seconds it lasts, 0 if it could not be heard (too far) */
 /* a vessel's sound played on an object (at its origin) at a gain: its
 length in seconds, 0 when not played; its sound index */
-static double object_fire(long tag_index, long object_index, real scale, long *sound_index)
+static double object_fire(long tag_index, long object_index, real gain, long *sound_index)
 {
 	struct sound_definition *d;
 	struct sound_pitch_range *range;
@@ -3060,7 +3521,7 @@ static double object_fire(long tag_index, long object_index, real scale, long *s
 	if (k >= range->permutations.count)
 		k = range->permutations.count - 1;
 	range->forced_permutation_index = (short)k;
-	*sound_index = object_impulse_sound_new(object_index, tag_index, 0, &origin, &forward, scale);
+	*sound_index = object_impulse_sound_new_gain(object_index, tag_index, 0, &origin, &forward, 1.f, gain);
 	if (*sound_index == NONE)
 	{
 		range->forced_permutation_index = NONE;
@@ -3069,7 +3530,7 @@ static double object_fire(long tag_index, long object_index, real scale, long *s
 	return permutation_seconds(d, k);
 }
 
-static double vessel_fire(long tag_index, real_point3d const *position, boolean unspatialized)
+static double vessel_fire(long tag_index, real_point3d const *position, boolean unspatialized, real gain)
 {
 	struct sound_definition *d;
 	struct sound_pitch_range *range;
@@ -3090,7 +3551,7 @@ static double vessel_fire(long tag_index, real_point3d const *position, boolean 
 	range->forced_permutation_index = (short)k;
 	if (unspatialized)
 	{
-		sound = unspatialized_impulse_sound_new(tag_index, 1.f);
+		sound = unspatialized_impulse_sound_new_gain(tag_index, 1.f, gain);
 	}
 	else
 	{
@@ -3107,7 +3568,7 @@ static double vessel_fire(long tag_index, real_point3d const *position, boolean 
 			range->forced_permutation_index = NONE;
 			return 0.0;
 		}
-		sound = unattached_impulse_sound_new(tag_index, &location, 1.f);
+		sound = unattached_impulse_sound_new_gain(tag_index, &location, 1.f, gain);
 	}
 	if (sound == NONE)
 	{
@@ -3175,17 +3636,25 @@ void h2_sounds_update(
 		return;
 	}
 	h2_sound_globals.time += (double)dt;
+	/* (the dump: the listener's cluster's background sound, which this
+	engine plays - the bed; game_sound.c) */
+	if (setting("HALO_H2_SOUND_DUMP", 0))
 	{
+		extern long game_sound_background_looping_sound_index(void);
+		extern short game_looping_sound_state(long looping_sound_index);
 		char const *name = listener_ambience();
-		int inside = strstr(name, "inside") != NULL || strstr(name, "indoor") != NULL;
+		static double said_at = -10.0;
 
-		if (strncmp(name, h2_sound_globals.ambience_name, sizeof(h2_sound_globals.ambience_name) - 1))
+		if (strncmp(name, h2_sound_globals.ambience_name, sizeof(h2_sound_globals.ambience_name) - 1) ||
+			h2_sound_globals.time - said_at >= 10.0)
 		{
+			long index = game_sound_background_looping_sound_index();
+
 			snprintf(h2_sound_globals.ambience_name, sizeof(h2_sound_globals.ambience_name), "%s", name);
-			if (setting("HALO_H2_SOUND_DUMP", 0))
-				platform_log("h2 sound: the listener's background sound is \"%s\" (%s)", name, inside ? "inside" : "outside");
+			platform_log("h2 sound: the listener's background sound is \"%s\" at %.1f s (looping sound %08lx, state %d)", name,
+				h2_sound_globals.time, (unsigned long)index, (int)game_looping_sound_state(index));
+			said_at = h2_sound_globals.time;
 		}
-		h2_sound_globals.inside = inside;
 	}
 	for (i = 0; i < h2_sound_globals.emitter_count; i++)
 	{
@@ -3208,24 +3677,28 @@ void h2_sounds_update(
 			}
 			if (object_index == NONE || h2_sound_globals.time < e->next_time)
 				continue;
-			length = object_fire(h2_sound_globals.vessels[e->vessel].tag_index, object_index, e->scale, &e->sound_index);
+			length = object_fire(h2_sound_globals.vessels[e->vessel].tag_index, object_index, e->gain, &e->sound_index);
 			if (setting("HALO_H2_SOUND_DUMP", 0))
 			{
 				platform_log("h2 sound: %s on %08lx (name %d) at %.1f s: %.1f s long, gain %.2f", h2_sound_globals.vessels[e->vessel].name,
-					(unsigned long)object_index, (int)e->follow_name - 1, h2_sound_globals.time, length, e->scale);
+					(unsigned long)object_index, (int)e->follow_name - 1, h2_sound_globals.time, length, e->gain);
 			}
 			e->next_time = h2_sound_globals.time + (length > 0.0 ? length - 0.04 : 0.3);
 			continue;
 		}
 		if (h2_sound_globals.time < e->next_time)
 			continue;
-		/* (the bed has an outside and an inside: the other is not started) */
-		if (e->bed_side && e->bed_side != (h2_sound_globals.inside ? 2 : 1))
+		length = vessel_fire(h2_sound_globals.vessels[e->vessel].tag_index, &e->position, e->unspatialized, e->gain);
+		/* (HALO_H2_SOUND_DUMP=2: each start, with the camera's distance) */
+		if (setting("HALO_H2_SOUND_DUMP", 0) >= 2)
 		{
-			e->next_time = h2_sound_globals.time + 0.25;
-			continue;
+			struct observer_result const *camera = observer_get_camera(0);
+			real x = camera->position.x - e->position.x, y = camera->position.y - e->position.y, z = camera->position.z - e->position.z;
+
+			platform_log("h2 sound: emitter %ld %s at %.1f s: %s, %.1f s long, gain %.2f, %.1f away", i,
+				h2_sound_globals.vessels[e->vessel].name, h2_sound_globals.time, length > 0.0 ? "started" : "not heard", length, e->gain,
+				sqrt(x * x + y * y + z * z));
 		}
-		length = vessel_fire(h2_sound_globals.vessels[e->vessel].tag_index, &e->position, e->unspatialized);
 		if (length <= 0.0)
 		{
 			/* (out of hearing: looked at again soon) */
@@ -3250,7 +3723,7 @@ boolean h2_sound_play_at(
 {
 	long tag_index = h2_sound_vessel(h2_name);
 
-	return tag_index != NONE && position && vessel_fire(tag_index, position, FALSE) > 0.0;
+	return tag_index != NONE && position && vessel_fire(tag_index, position, FALSE, 1.f) > 0.0;
 }
 
 /* a Halo 2 sound played unspatialized (a radio line: heard wherever its
