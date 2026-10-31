@@ -2077,6 +2077,13 @@ static void h2_hud_mp_load(void)
 	}
 }
 
+/* (a level's load) the events read now: at the game's first event they cost
+the game thread a second at the start of every game */
+void h2_hud_mp_preload(void)
+{
+	h2_hud_mp_load();
+}
+
 static void h2_hud_mp_append(wchar_t *out, long out_count, wchar_t const *text)
 {
 	h2_hud_wide_append(out, out_count, text);

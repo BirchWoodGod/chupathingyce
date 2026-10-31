@@ -125,7 +125,7 @@ plasma rifle, a mild purple sheen) */
 its reflection added whole by Halo 2, here within the lit reflection -
 chosen against the Xbox's 04a: the plasma rifle's prongs' violet sheen;
 HALO_H2_MODEL_ENV_PASS) */
-#define H2_MODEL_ENVIRONMENT_PASS_GAIN 1.5f
+#define H2_MODEL_ENVIRONMENT_PASS_GAIN 1.0f
 
 /* ---------- private code */
 
