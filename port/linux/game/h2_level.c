@@ -7949,6 +7949,9 @@ H2_ALIGN static void planar_fogs_gather(struct build *build)
 
 /* (h2_effects.c) the BSP's weather: palette, clusters' entries, polyhedra */
 H2_ALIGN void h2_effects_weather_bsp_write(struct build *build, struct region *r, unsigned long root, unsigned long clusters, long cluster_count);
+/* (h2_effects.c) a scenario sky's sun: its lens flare's index among the
+effects' tags, its direction (yaw, pitch); FALSE none */
+H2_ALIGN boolean h2_effects_sky_light(long scenario_sky, long *lens_tag_index, float direction[2]);
 
 /* (a cluster's base sky, as bsp_write writes it: its visible sky's (else
 its sky's) among the level's, NONE none) */
@@ -16172,6 +16175,32 @@ H2_ALIGN static boolean h2_level_build_made(
 					/* (its bloom override, for h2_bloom.c) */
 					if (base_sky >= 0)
 						sky_bloom_override(build, which, o + H2_BLOOM_SKY_OFFSET);
+
+					/* (its sun: Halo 2's sky tag's light with a lens flare -
+					Coagulation's sun_earthcity at yaw 5 pitch 28 - as this
+					engine's sky light (0xC4, 0x74: its lens flare 0, its
+					direction 0x68), which render_sky.c puts 1023.875 along the
+					direction and draws with the frame's lens flares; the lens
+					flare tag is h2_effects.c's, among the effects' tags) */
+					if (base_sky >= 0)
+					{
+						long lens_index;
+						float direction[2];
+
+						if (h2_effects_sky_light(which, &lens_index, direction))
+						{
+							unsigned long lights = region_block(&tags, root + 0xC4, 1, 0x74);
+
+							if (tags.b.failed)
+								break;
+							region_reference(&tags, lights, 'lens', tag_id(fx_first + lens_index));
+							o = region_at(&tags, root);
+							writef(region_at(&tags, lights + 0x68), direction[0]);
+							writef(region_at(&tags, lights + 0x6C), direction[1]);
+							platform_log("h2 level: sky %ld (scenario sky %d): its sun's lens flare at yaw %.0f pitch %.0f", k4, which,
+								direction[0] * 57.29578f, direction[1] * 57.29578f);
+						}
+					}
 
 					/* (its outdoor ambient: this engine's sky's outdoor ambient
 					radiosity colour (0x48, its power 0x54 one), which only
