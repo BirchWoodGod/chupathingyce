@@ -6662,6 +6662,9 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* ("@timelimit M": this game's time limit, minutes: the HUD's time left) */
+		else if (!strncmp(commands[index].command, "@timelimit ", 11))
+			((struct game_variant_options *)game_variant_options_get())->time_limit = (short)atoi(commands[index].command + 11);
 		/* ("@ctf [away T]": game_engine_ctf.c's) */
 		else if (!strncmp(commands[index].command, "@ctf", 4))
 		{
