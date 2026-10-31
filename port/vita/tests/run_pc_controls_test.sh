@@ -52,11 +52,11 @@ trap 'test_out_done $status' EXIT
 checks=(
 	"W|move_forward" "S|move_backward" "A|strafe_left" "D|strafe_right"
 	"Space|jump" "Left Ctrl|crouch" "C|crouch"
-	"Mouse Left|fire" "Mouse Right|zoom" "Z|zoom"
-	"G|throw_grenade" "F|melee" "Mouse 4|melee"
+	"Mouse Left|fire" "Mouse Middle|zoom" "Z|zoom"
+	"Mouse Right|throw_grenade" "G|throw_grenade" "F|melee" "Mouse 4|melee"
 	"R|reload" "E|action (nothing to act on: no reload)"
 	"Tab|switch_weapon" "Wheel Up|switch_weapon" "Wheel Down|switch_weapon"
-	"H|switch_grenade" "Mouse Middle|switch_grenade"
+	"H|switch_grenade"
 	"Q|flashlight"
 	"X|-" "Left Shift|-"
 )
@@ -152,7 +152,7 @@ for case in $cases; do
 	rebound)
 		# (the player's V for the grenade; two of an earlier version's defaults,
 		# which become MCC's: Z and the middle button zoomed, X switched grenades)
-		config_text=$'[controls.keyboard]\nthrow_grenade = "V"\nzoom = "Z, Mouse Middle"\nswitch_grenade = "X"\n'
+		config_text=$'[controls.keyboard]\nthrow_grenade = "V"\nzoom = "Mouse Right, Z"\nswitch_grenade = "X"\n'
 		run rebound 40 "L150:@hold G 300;L195:@hold V 300;L240:@hold X 300;L285:@hold H 300" HALO_MENU_STYLE=halo3
 		ended rebound
 		log="$out/rebound/run.log"
@@ -160,9 +160,9 @@ for case in $cases; do
 		[ -z "$(fired "$log" G)" ] && echo "PASS: rebound: G does nothing" || fail "rebound: G still fired $(fired "$log" G)"
 		grep -aq 'throw_grenade = "V"' "$out/rebound/config.toml" && echo "PASS: rebound: the player's binding kept" ||
 			fail "rebound: config.toml lost the player's binding"
-		grep -aq 'zoom = "Mouse Right, Z"' "$out/rebound/config.toml" &&
-			grep -aq 'switch_grenade = "H, Mouse Middle"' "$out/rebound/config.toml" &&
-			echo "PASS: rebound: an earlier version's defaults migrated to MCC's" ||
+		grep -aq 'zoom = "Z, Mouse Middle"' "$out/rebound/config.toml" &&
+			grep -aq 'switch_grenade = "H"' "$out/rebound/config.toml" &&
+			echo "PASS: rebound: an earlier version's defaults migrated to the new ones" ||
 			fail "rebound: the earlier defaults were not migrated"
 		[ -z "$(fired "$log" X)" ] && fired "$log" H | grep -qx switch_grenade &&
 			echo "PASS: rebound: H switches grenades, X no longer" || fail "rebound: X/H after the migration" ;;
@@ -195,7 +195,7 @@ for case in $cases; do
 		grep -aq "controls: MOUSE SENSITIVITY 1.05" "$log" && grep -aq "mouse_sensitivity = 1.050" "$out/$case/config.toml" &&
 			echo "PASS: $case: the sensitivity stepped and kept" || fail "$case: the sensitivity"
 		grep -aq 'throw_grenade = "G"' "$out/$case/config.toml" && grep -aq 'melee = "F, Mouse 4"' "$out/$case/config.toml" &&
-			echo "PASS: $case: Y put the MCC defaults back" || fail "$case: the defaults were not put back" ;;
+			echo "PASS: $case: Y put the defaults back" || fail "$case: the defaults were not put back" ;;
 	*)
 		echo "unknown case $case"; status=1 ;;
 	esac

@@ -13,7 +13,7 @@ art is the Halo 3 set's own (tools/halo3_menu_art.py). -->
 		<string text="KEYBOARD &amp; MOUSE"/>
 		<string text="This PC's keys and mouse, for every profile. Changes are kept at once."/>
 		<string text="SHOW"/>
-		<string text="RESET TO MCC DEFAULTS"/>
+		<string text="RESET TO DEFAULTS"/>
 		<string text="Bind"/>
 		<string text="Clear"/>
 		<string text="Defaults"/>

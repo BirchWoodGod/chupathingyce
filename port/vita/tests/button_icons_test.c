@@ -117,7 +117,7 @@ static void test_keys(void)
 		{ Y, HALO_KEY_TAB, HALO_KEY_TAB, "Y: Tab (switch weapons)" },
 		{ BLACK, HALO_KEY_H, HALO_KEY_X, "Black: H in play (switch grenades), X in the menus" },
 		{ WHITE, HALO_KEY_Q, HALO_KEY_Q, "White: Q (flashlight)" },
-		{ LT, HALO_KEY_G, HALO_KEY_G, "left trigger: G (throw a grenade, as MCC)" },
+		{ LT, HALO_KEY_RMB, HALO_KEY_G, "left trigger: the right button in play (the grenade, the left gun when dual wielding), G in the menus" },
 		{ RT, HALO_KEY_LMB, -1, "right trigger: left mouse button in play, none in the menus" },
 		{ UP, HALO_KEY_UP, HALO_KEY_UP, "D-pad up: the up arrow" },
 		{ DOWN, HALO_KEY_DOWN, HALO_KEY_DOWN, "D-pad down: the down arrow" },
@@ -126,7 +126,7 @@ static void test_keys(void)
 		{ START, HALO_KEY_ESC, HALO_KEY_SPACE, "Start: Escape in play (the pause menu), Space in the menus" },
 		{ BACK, HALO_KEY_BACKSPACE, HALO_KEY_F1, "Back: Backspace in play (the scores), F1 in the menus" },
 		{ LS, HALO_KEY_CTRL, HALO_KEY_CTRL, "left stick click: Ctrl (crouch)" },
-		{ RS, HALO_KEY_RMB, HALO_KEY_Z, "right stick click: the right button in play (zoom, as MCC), Z in the menus" },
+		{ RS, HALO_KEY_Z, HALO_KEY_Z, "right stick click: Z (zoom; the middle button is the second key)" },
 		{ LEFT_STICK, HALO_KEY_WASD, HALO_KEY_WASD, "the left stick: W A S D" },
 		{ RIGHT_STICK, HALO_KEY_MOUSE, -1, "the right stick: the mouse in play, none in the menus" },
 	};

@@ -7,14 +7,14 @@
      Halo PC heading (bitmaps.map's header_profile_controls_settings), rows on its option
      backgrounds with the action in blue capitals at the left and its two keys beside it, the
      chosen key between > <; SHOW picks the rows (left and right); A binds (the next key or mouse
-     button: Escape cancels, Delete clears), X clears, Y the MCC defaults. The layout follows
+     button: Escape cancels, Delete clears), X clears, Y the defaults. The layout follows
      ChupathingyCE's Controls Setup (GPL-3.0); no picture of it is ours to ship: every one is the
      player's (art.xml). -->
 <menus>
 	<bitmap name="ce/keys/header_art" resource="ui\shell\main_menu\settings_select\player_setup\player_profile_edit\controls_setup\header_profile_controls_settings"/>
 	<strings name="ce/keys_text">
 		<string text="SHOW:"/>
-		<string text="RESET TO MCC DEFAULTS"/>
+		<string text="RESET TO DEFAULTS"/>
 		<string text="KEYBOARD &amp; MOUSE"/>
 		<string text="FIRST KEY"/>
 		<string text="SECOND KEY"/>

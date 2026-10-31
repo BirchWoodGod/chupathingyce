@@ -15,7 +15,7 @@ Halo 3 one. The art is this folder's own and the Halo 3 set's. -->
 		<string text="KEYBOARD &amp; MOUSE"/>
 		<string text="This PC's keys and mouse, for every profile. Changes are kept at once."/>
 		<string text="SHOW"/>
-		<string text="RESET TO MCC DEFAULTS"/>
+		<string text="RESET TO DEFAULTS"/>
 		<string text="Close"/>
 		<string text="Bind"/>
 		<string text="Clear"/>
