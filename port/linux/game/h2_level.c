@@ -277,6 +277,12 @@ struct shader
 	one_alpha_env glass: its reflection's colours facing and glancing (r,
 	g, b, a), its cube map cube_bitmap, its alpha blend map bitmap */
 	float shell_colors[2][4];
+	/* (one_alpha_env on Halo 2's pass: default_transparent_one_sided's
+	environment colour, alpha blend colour, opacity, brightness facing and
+	glancing, and its specular map - h2w_glass_fill, h2_weapons.c) */
+	boolean glass_pass;
+	float glass_environment[3], glass_alpha_blend[3], glass_opacity, glass_brightness[2];
+	short glass_specular_bitmap;
 	float noise_scale[2], noise_velocity[2][3];
 	/* ('spla') Halo 2's plasma_shield pass itself (h2_plasma_shield.h), for
 	the desktop's program */
@@ -5351,13 +5357,10 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 
 		/* (glass - one_alpha_env: windows, canopies, the Covenant's glassy
 		domes: this engine's glass (sgla, the kit's camouflage shell's copy):
-		its cube's reflection tinted facing and glancing, added, over its
-		alpha blend map blended; drawn as one map it was a flat multiply.
-		Opt-in, HALO_H2_GLASS: Zanzibar's window panes came out pale and
-		opaque, its dark smoked panel solid - this engine's glass draws its
-		diffuse map not as Halo 2's alpha blend does; not yet matched) */
+		h2w_glass_fill reads Halo 2's pass for it (the renderer's
+		h2_glass_fragment_source). HALO_H2_GLASS_OFF: a flat multiply as before) */
 		if (strstr(template_name, "\\transparent\\one_alpha_env") && !strstr(template_name, "one_alpha_env_") &&
-			getenv("HALO_H2_GLASS") && glass_cube_own(build, t.address) && h2w_glass_fill(build, tag, s))
+			!getenv("HALO_H2_GLASS_OFF") && glass_cube_own(build, t.address) && h2w_glass_fill(build, tag, s))
 		{
 			if (getenv("HALO_H2_DEBUG"))
 				platform_log("h2 level: glass %s: reflection %.2f %.2f %.2f to %.2f %.2f %.2f, cube %ld, alpha blend map %ld",

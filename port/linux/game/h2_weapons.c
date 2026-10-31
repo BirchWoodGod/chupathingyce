@@ -1065,6 +1065,7 @@ H2_ALIGN static boolean h2w_glass_fill(struct build *build, long shader_tag, str
 		return FALSE;
 	}
 	sh->group = 'sgla';
+	sh->glass_specular_bitmap = NONE;
 	for (i = 0; i < bitmap_count; i++)
 	{
 		long b = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * i));
@@ -1076,6 +1077,8 @@ H2_ALIGN static boolean h2w_glass_fill(struct build *build, long shader_tag, str
 			sh->cube_bitmap = made;
 		else if (i == 2 && !bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 0)
 			sh->bitmap = made;
+		else if (i == 1 && !bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 0)
+			sh->glass_specular_bitmap = made;
 	}
 	for (c = 0; c < 3; c++)
 	{
@@ -1083,20 +1086,27 @@ H2_ALIGN static boolean h2w_glass_fill(struct build *build, long shader_tag, str
 		sh->shell_colors[1][c] = h2w_read_real(cache, vertices + 0x10 + 4 * c);
 	}
 	sh->shell_colors[0][3] = sh->shell_colors[1][3] = 1.0f;
-	/* (its alpha blend map in Halo 2's alpha blend colour - the second pixel
-	constant, Zanzibar's glass's pale blue-green ADD1D6 - as the map's
-	colour: a DXT5's) */
+	/* (Halo 2's pass, default_transparent_one_sided: pixel constants
+	environment colour, alpha blend colour, the opacity in the third's top
+	byte; vertex constants 2 and 3 the brightness facing and glancing, in w) */
 	{
 		long pixel_count;
 		unsigned long pixels;
 
-		if (sh->bitmap != NONE && build->bitmaps[sh->bitmap].format == 16 &&
-			h2_cache_block(cache, definitions + 0xC, 4, &pixel_count, &pixels) && pixel_count > 1)
+		if (h2_cache_block(cache, definitions + 0xC, 4, &pixel_count, &pixels) && pixel_count >= 3 && vertex_count >= 4)
 		{
-			unsigned long colour = h2_cache_read32(cache, pixels + 4);
+			unsigned long environment = h2_cache_read32(cache, pixels);
+			unsigned long alpha_blend = h2_cache_read32(cache, pixels + 4);
 
-			build->bitmaps[sh->bitmap].tint = (unsigned short)((((colour >> 16) & 255) >> 3) << 11 |
-				(((colour >> 8) & 255) >> 2) << 5 | ((colour & 255) >> 3));
+			for (c = 0; c < 3; c++)
+			{
+				sh->glass_environment[c] = ((environment >> (16 - 8 * c)) & 255) / 255.0f;
+				sh->glass_alpha_blend[c] = ((alpha_blend >> (16 - 8 * c)) & 255) / 255.0f;
+			}
+			sh->glass_opacity = (h2_cache_read32(cache, pixels + 8) >> 24) / 255.0f;
+			sh->glass_brightness[0] = h2w_read_real(cache, vertices + 0x20 + 12);
+			sh->glass_brightness[1] = h2w_read_real(cache, vertices + 0x30 + 12);
+			sh->glass_pass = TRUE;
 		}
 	}
 	return TRUE;
@@ -1308,7 +1318,22 @@ H2_ALIGN static boolean h2w_shell_shader_write(struct region *r, unsigned long i
 	region_reference(r, root + 0xC0, 0, 0xFFFFFFFFUL);
 	writef(region_at(r, root + 0x154), 1.0f);
 	region_reference(r, root + 0x158, sh->bitmap != NONE ? 'bitm' : 0, sh->bitmap != NONE ? tag_id(bitmap_first + sh->bitmap) : 0xFFFFFFFFUL);
-	region_reference(r, root + 0x16C, 0, 0xFFFFFFFFUL);
+	region_reference(r, root + 0x16C, sh->glass_pass && sh->glass_specular_bitmap != NONE ? 'bitm' : 0,
+		sh->glass_pass && sh->glass_specular_bitmap != NONE ? tag_id(bitmap_first + sh->glass_specular_bitmap) : 0xFFFFFFFFUL);
+	/* (Halo 2's pass beside the CE fields, in the padding before the tint
+	colour: the renderer's h2_glass_fragment_source) */
+	if (sh->glass_pass)
+	{
+		memcpy(region_at(r, root + 0x2C), "H2GL", 4);
+		for (c = 0; c < 3; c++)
+		{
+			writef(region_at(r, root + 0x30 + 4 * c), sh->glass_environment[c]);
+			writef(region_at(r, root + 0x3C + 4 * c), sh->glass_alpha_blend[c]);
+		}
+		writef(region_at(r, root + 0x48), sh->glass_opacity);
+		writef(region_at(r, root + 0x4C), sh->glass_brightness[0]);
+		writef(region_at(r, root + 0x50), sh->glass_brightness[1]);
+	}
 	return TRUE;
 }
 

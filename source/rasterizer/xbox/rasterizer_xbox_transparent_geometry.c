@@ -302,6 +302,44 @@ static char const h2_plasma_mask_offset_fragment_source[] =
 	"	fragment_color = vec4(c, 0.0);\n"
 	"}\n";
 
+/* (port) Halo 2's one_alpha_env glass: default_transparent_one_sided (H2EK
+combiner text, Zanzibar's panes):
+  T0 = cube x environment_color; T3 = alpha map x alpha_blend_color, T3a = its alpha x opacity
+  R0 = T0 specular_map; T3a = T3a D1a; R0 = R0 D1a + T3 T3a; R0a = T3a D0a
+  SRCCOLOR = D0a R0 D0, SRCALPHA = R0a; blended src + dst (1 - srcalpha)
+D0 the tint facing to glancing, D0a the brightness facing to glancing, both by
+N.V (transparent_generic_reflection); D1a one here. tex0 the alpha map, tex1
+the specular map, tex3 the cube; h2u[1] the environment colour, w the opacity,
+h2u[2] the alpha blend colour, h2u[3] the tint, w the brightness, h2u[4] the
+glancing ones */
+static char const h2_glass_fragment_source[] =
+	"#version 450 core\n"
+	"in vec4 xD0;\n"
+	"in vec4 xD1;\n"
+	"in vec4 xT0;\n"
+	"in vec4 xT1;\n"
+	"in vec4 xT2;\n"
+	"in vec4 xT3;\n"
+	"in float xFog;\n"
+	"layout(location = 0) out vec4 fragment_color;\n"
+	"uniform sampler2D tex0;\n"
+	"uniform sampler2D tex1;\n"
+	"uniform samplerCube tex3;\n"
+	"uniform vec4 texture_scale[4];\n"
+	"uniform vec4 h2u[5];\n"
+	"void main()\n"
+	"{\n"
+	"	vec4 t3 = texture(tex0, xT0.xy * texture_scale[0].xy);\n"
+	"	vec4 t1 = texture(tex1, xT0.xy * texture_scale[0].xy);\n"
+	"	vec3 t0 = texture(tex3, xT3.xyz).rgb * h2u[1].rgb;\n"
+	"	float nv = clamp(abs(dot(normalize(xT1.xyz), normalize(xT2.xyz))), 0.0, 1.0);\n"
+	"	vec3 d0 = mix(h2u[4].rgb, h2u[3].rgb, nv);\n"
+	"	float d0a = mix(h2u[4].a, h2u[3].a, nv);\n"
+	"	float t3a = t3.a * h2u[1].a;\n"
+	"	vec3 r0 = t0 * t1.rgb + t3.rgb * h2u[2].rgb * t3a;\n"
+	"	fragment_color = vec4(d0a * r0 * d0, t3a * d0a);\n"
+	"}\n";
+
 /* (the program is set for one chicago draw: cleared after it) */
 static boolean h2_plasma_program_set;
 
@@ -3346,6 +3384,71 @@ void rasterizer_transparent_geometry_group_draw(
 							short reflection_type = glass->reflection_type;
 							long result;
 
+#ifdef HALO_LINUX
+							/* (port) Halo 2's glass: one draw of its pass (its fields in
+							the padding: h2w_shell_shader_write) */
+							if (halo_custom_fragment_program && !csmemcmp(glass->reserved_before_tint_color, "H2GL", 4))
+							{
+								float const *values = (float const *)(glass->reserved_before_tint_color + 4);
+								float glass_uniforms[4][4];
+								struct pixel_shader_definition pixel_shader;
+								int glass_channel;
+								real vsh_constants__texscale[3][4];
+
+								csmemset(glass_uniforms, 0, sizeof(glass_uniforms));
+								for (glass_channel = 0; glass_channel < 3; glass_channel++)
+								{
+									glass_uniforms[0][glass_channel] = values[glass_channel];
+									glass_uniforms[1][glass_channel] = values[3 + glass_channel];
+								}
+								glass_uniforms[0][3] = values[6];
+								glass_uniforms[2][0] = glass->reflection_view_perpendicular_color.red;
+								glass_uniforms[2][1] = glass->reflection_view_perpendicular_color.green;
+								glass_uniforms[2][2] = glass->reflection_view_perpendicular_color.blue;
+								glass_uniforms[2][3] = values[7];
+								glass_uniforms[3][0] = glass->reflection_view_parallel_color.red;
+								glass_uniforms[3][1] = glass->reflection_view_parallel_color.green;
+								glass_uniforms[3][2] = glass->reflection_view_parallel_color.blue;
+								glass_uniforms[3][3] = values[8];
+								rasterizer_set_texture(0, 0, 0, glass->diffuse_map.index, group->shader_permutation_index);
+								rasterizer_set_texture(1, 0, 0, glass->diffuse_detail_map.index != NONE ? glass->diffuse_detail_map.index : glass->diffuse_map.index,
+									group->shader_permutation_index);
+								rasterizer_set_texture(3, 2, 0, glass->reflection_map.index, group->shader_permutation_index);
+								for (glass_channel = 0; glass_channel < 4; glass_channel += glass_channel == 1 ? 2 : 1)
+								{
+									SetTextureStageStateSmart(glass_channel, D3DTSS_ADDRESSU, glass_channel == 3 ? D3DTADDRESS_CLAMP : D3DTADDRESS_WRAP);
+									SetTextureStageStateSmart(glass_channel, D3DTSS_ADDRESSV, glass_channel == 3 ? D3DTADDRESS_CLAMP : D3DTADDRESS_WRAP);
+									SetTextureStageStateSmart(glass_channel, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+									SetTextureStageStateSmart(glass_channel, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+									SetTextureStageStateSmart(glass_channel, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
+								}
+								SetRenderStateSmart(D3DRS_CULLMODE,
+									TEST_FLAG(glass->flags, _shader_transparent_glass_flag_two_sided_bit) ? D3DCULL_NONE : D3DCULL_CCW);
+								SetRenderStateSmart(D3DRS_COLORWRITEENABLE,
+									D3DCOLORWRITEENABLE_RED|D3DCOLORWRITEENABLE_GREEN|D3DCOLORWRITEENABLE_BLUE);
+								SetRenderStateSmart(D3DRS_ALPHABLENDENABLE, TRUE);
+								SetRenderStateSmart(D3DRS_SRCBLEND, D3DBLEND_ONE);
+								SetRenderStateSmart(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+								SetRenderStateSmart(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+								SetRenderStateSmart(D3DRS_ALPHATESTENABLE, FALSE);
+								rasterizer_set_vertex_shader_permutation(TRANSPARENT_GEOMETRY_VERTEX_SHADER_GLASS_REFLECTION, vertex_type,
+									_shader_transparent_glass_reflection_type_flat_cube_map);
+								csmemset(vsh_constants__texscale, 0, sizeof(vsh_constants__texscale));
+								vsh_constants__texscale[0][0] = group->model_base_map_scale.i;
+								vsh_constants__texscale[0][1] = group->model_base_map_scale.j;
+								vsh_constants__texscale[0][2] = 320.0f;
+								vsh_constants__texscale[0][3] = 240.0f;
+								IDirect3DDevice8_SetVertexShaderConstant(global_d3d_device, VSH_CONSTANTS__TEXSCALE_OFFSET,
+									vsh_constants__texscale, VSH_CONSTANTS__TEXSCALE_COUNT);
+								csmemset(&pixel_shader, 0, sizeof(pixel_shader));
+								pixel_shader.texture_modes = 0x01 | (0x01 << 5) | (0x01 << 10) | (0x01 << 15);
+								rasterizer_set_pixel_shader(&pixel_shader);
+								halo_custom_fragment_program(h2_glass_fragment_source, &glass_uniforms[0][0], 4);
+								rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
+								halo_custom_fragment_program(NULL, NULL, 0);
+								break;
+							}
+#endif
 							if (reflection_type ==
 								_shader_transparent_glass_reflection_type_dynamic_mirror)
 							{
