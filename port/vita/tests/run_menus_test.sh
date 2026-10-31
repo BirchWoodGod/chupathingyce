@@ -1728,7 +1728,7 @@ for case in $cases; do
 			echo "--- h3spartan"; echo "SKIP: no HALO_TEST_PROFILE, or no MCC Halo 3 maps"; continue
 		fi
 		spartan_pad="$h3pad down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:3000 a wait:150:6000"
-		spartan_pad="$spartan_pad down:150:600 down:150:600 down:150:600 right:150:500 wait:150:7000 b wait:150:3000 b wait:150:3000"
+		spartan_pad="$spartan_pad down:150:600 down:150:600 down:150:600 wait:150:1500 right:150:500 wait:150:7000 b wait:150:3000 b wait:150:3000"
 		profile_from=$HALO_TEST_PROFILE run h3spartan "$menus_data" 50 "$spartan_pad" HALO_MENU_STYLE=halo3 HALO_H3_MODELS=1 \
 			"HALO_CONTENT_ROOT=${h3_shared%/halo3/maps/shared.map}"
 		log=$out/h3spartan/run.log
