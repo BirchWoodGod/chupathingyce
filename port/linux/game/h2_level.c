@@ -1491,6 +1491,38 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 				}
 			}
 		}
+		else if ((type == 0x04 || type == 0x06) && !s->positions)
+		{
+			/* (skinned, 20 bytes: its position, four node bytes, four weight
+			bytes - a scenery's tentacles and chutes. Each vertex on its
+			heaviest node: this builder's parts are rigid) */
+			long k;
+
+			n = (long)(bs / 20);
+			if (!s->vertex_count)
+				s->vertex_count = n;
+			if (n == s->vertex_count && (s->positions = malloc((unsigned long)n * 12)) != NULL)
+			{
+				for (k = 0; k < n; k++)
+					memcpy(s->positions + 3 * k, b + 20 * k, 12);
+				buffer_sizes[0] = (unsigned long)n * 12;
+				if ((s->nodes = malloc((unsigned long)n + 1)) != NULL)
+				{
+					for (k = 0; k < n; k++)
+					{
+						unsigned char const *v = b + 20 * k;
+						int heaviest = 0, w;
+
+						for (w = 1; w < 4; w++)
+						{
+							if (v[16 + w] > v[16 + heaviest])
+								heaviest = w;
+						}
+						s->nodes[k] = node_map && v[12 + heaviest] < node_map_size ? node_map[v[12 + heaviest]] : v[12 + heaviest];
+					}
+				}
+			}
+		}
 		else if (type == 0x01)
 		{
 			n = (long)(bs / 12);
