@@ -368,6 +368,9 @@ struct decal_made
 	float lifetime[2], decay[2];
 	boolean effect;             /* (an effect's decal, h2_effects.c: a sprite sheet's, its own type) */
 	float extent;               /* (an effect's) its largest sprite across in pixels; 0 its bitmap's width */
+	short chain;                /* (fix/h2-decals) its "next decal in chain" (0x08): build->decals', NONE none */
+	short overlap_limit;        /* (fix/h2-decals) its "max overlapping count" (0x06): decals.c's overlap rule */
+	float overlap_scale;        /* (fix/h2-decals) its "radius overlap rejection" (0x18) */
 };
 
 /* a CE lightmap material being built */
@@ -10695,12 +10698,81 @@ it a sprite). The structure BSPs place them: their runtime decals (0xF4,
 16 bytes each, this engine's layout) and each cluster's first and count
 (0x7C, 0x7E) - bsp_write (halo2-decomp unknown_23aa70.cpp: Halo 2 makes a
 cluster's when it comes into view, as structure_runtime_decals.c does) */
+/* one of the scenario's decal tags made this engine's (build->decals'
+index, NONE if it cannot be), its "next decal in chain" (0x08) made after it
+and named: Halo 2 places the whole chain (halo2-decomp unknown_17d9a0.cpp
+0x17ee20), as this engine's decals.c does */
+H2_ALIGN static short decals_gather_one(struct build *build, long tag, int depth)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	unsigned char h[0xAC];
+	unsigned char const *at;
+	struct decal_made *d, *grown;
+	long bitmap_tag, bitmap, chain, n;
+	short index;
+	int c;
+
+	if (tag == NONE || depth > 8)
+		return NONE;
+	for (n = 0; n < build->decal_count && (build->decals[n].h2_tag != tag || build->decals[n].effect); n++)
+		;
+	if (n < build->decal_count)
+		return (short)n;
+	if (build->decal_count >= 1024 || !h2_cache_tag_get(cache, tag, &t) || !(at = h2_cache_at(cache, t.address, sizeof(h))))
+		return NONE;
+	memcpy(h, at, sizeof(h));
+	bitmap_tag = h2_cache_reference(cache, t.address + 0x88);
+	bitmap = bitmap_tag != NONE ? bitmap_for(build, bitmap_tag) : NONE;
+	if (bitmap == NONE || build->bitmaps[bitmap].type != 0)
+	{
+		platform_log("h2 level: decal %s: no bitmap it draws, left out", h2_cache_tag_name(cache, tag));
+		return NONE;
+	}
+	grown = realloc(build->decals, (size_t)(build->decal_count + 1) * sizeof(*build->decals));
+	if (!grown)
+		return NONE;
+	build->decals = grown;
+	index = (short)build->decal_count++;
+	d = &build->decals[index];
+	memset(d, 0, sizeof(*d));
+	d->h2_tag = tag;
+	d->bitmap = bitmap;
+	d->chain = NONE;
+	d->flags = (unsigned short)read16(h);
+	d->type = (short)read16(h + 2);
+	d->layer = (short)read16(h + 4);
+	d->overlap_limit = (short)read16(h + 6);
+	d->radius[0] = readf(h + 0x10);
+	d->radius[1] = readf(h + 0x14);
+	d->overlap_scale = readf(h + 0x18);
+	for (c = 0; c < 3; c++)
+	{
+		d->color[0][c] = readf(h + 0x1C + 4 * c);
+		d->color[1][c] = readf(h + 0x28 + 4 * c);
+	}
+	d->lifetime[0] = readf(h + 0x34);
+	d->lifetime[1] = readf(h + 0x38);
+	d->decay[0] = readf(h + 0x3C);
+	d->decay[1] = readf(h + 0x40);
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 level: decal %s: flags %x type %d layer %d radius %.3f..%.3f overlap %d x %.2f, %s %dx%d format %d\n",
+			h2_cache_tag_name(cache, tag), d->flags, d->type, d->layer, d->radius[0], d->radius[1], d->overlap_limit, d->overlap_scale,
+			build->bitmaps[bitmap].path, build->bitmaps[bitmap].width, build->bitmaps[bitmap].height,
+			build->bitmaps[bitmap].format);
+	/* (its chain: made after it - build->decals may move) */
+	chain = h2_cache_reference(cache, t.address + 0x08);
+	if (chain != NONE && chain != tag)
+		build->decals[index].chain = decals_gather_one(build, chain, depth + 1);
+	return index;
+}
+
 H2_ALIGN static void decals_gather(struct build *build)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag scenario;
 	unsigned long palette;
-	long count, k, n;
+	long count, k;
 
 	build->decal_palette_count = 0;
 	if (getenv("HALO_H2_NO_DECALS") || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
@@ -10710,63 +10782,8 @@ H2_ALIGN static void decals_gather(struct build *build)
 	}
 	if (count > MAXIMUM_DECAL_PALETTE)
 		count = MAXIMUM_DECAL_PALETTE;
-	build->decals = calloc((size_t)count, sizeof(*build->decals));
-	if (!build->decals)
-		return;
 	for (k = 0; k < count; k++)
-	{
-		long tag = h2_cache_reference(cache, palette + 8UL * (unsigned long)k);
-		struct h2_cache_tag t;
-		unsigned char h[0xAC];
-		unsigned char const *at;
-		struct decal_made *d;
-		long bitmap_tag, bitmap;
-		int c;
-
-		build->decal_palette[k] = NONE;
-		if (tag == NONE)
-			continue;
-		for (n = 0; n < build->decal_count && build->decals[n].h2_tag != tag; n++)
-			;
-		if (n < build->decal_count)
-		{
-			build->decal_palette[k] = (short)n;
-			continue;
-		}
-		if (!h2_cache_tag_get(cache, tag, &t) || !(at = h2_cache_at(cache, t.address, sizeof(h))))
-			continue;
-		memcpy(h, at, sizeof(h));
-		bitmap_tag = h2_cache_reference(cache, t.address + 0x88);
-		bitmap = bitmap_tag != NONE ? bitmap_for(build, bitmap_tag) : NONE;
-		if (bitmap == NONE || build->bitmaps[bitmap].type != 0)
-		{
-			platform_log("h2 level: decal %s: no bitmap it draws, left out", h2_cache_tag_name(cache, tag));
-			continue;
-		}
-		d = &build->decals[build->decal_count];
-		d->h2_tag = tag;
-		d->bitmap = bitmap;
-		d->flags = (unsigned short)read16(h);
-		d->type = (short)read16(h + 2);
-		d->layer = (short)read16(h + 4);
-		d->radius[0] = readf(h + 0x10);
-		d->radius[1] = readf(h + 0x14);
-		for (c = 0; c < 3; c++)
-		{
-			d->color[0][c] = readf(h + 0x1C + 4 * c);
-			d->color[1][c] = readf(h + 0x28 + 4 * c);
-		}
-		d->lifetime[0] = readf(h + 0x34);
-		d->lifetime[1] = readf(h + 0x38);
-		d->decay[0] = readf(h + 0x3C);
-		d->decay[1] = readf(h + 0x40);
-		if (getenv("HALO_H2_DEBUG"))
-			fprintf(stderr, "h2 level: decal %s: flags %x type %d layer %d radius %.3f..%.3f, %s %dx%d format %d\n",
-				h2_cache_tag_name(cache, tag), d->flags, d->type, d->layer, d->radius[0], d->radius[1],
-				build->bitmaps[bitmap].path, build->bitmaps[bitmap].width, build->bitmaps[bitmap].height,
-				build->bitmaps[bitmap].format);
-		build->decal_palette[k] = (short)build->decal_count++;
-	}
+		build->decal_palette[k] = decals_gather_one(build, h2_cache_reference(cache, palette + 8UL * (unsigned long)k), 0);
 	build->decal_palette_count = count;
 	platform_log("h2 level: %ld decal palette entries, %ld decals made", count, build->decal_count);
 }
@@ -17408,7 +17425,10 @@ H2_ALIGN static boolean h2_level_build_made(
 			if (tags.b.failed)
 				break;
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (decal_first + i) + 20), tags.link + root);
-			region_reference(&tags, root + 0x08, 'deca', 0xFFFFFFFFUL);
+			/* (its chain: Halo 2's next decal in chain, placed after it -
+			the plasma burn's inner and outer glows) */
+			region_reference(&tags, root + 0x08, 'deca',
+				d->chain != NONE && d->chain < build->decal_count ? tag_id(decal_first + d->chain) : 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0xD8, 'bitm', tag_id(bitmap_first + d->bitmap));
 			if (tags.b.failed)
 				break;
@@ -17429,6 +17449,10 @@ H2_ALIGN static boolean h2_level_build_made(
 				write16(o + 0x04, ce_layers[layer]);
 				writef(o + 0x18, d->radius[0]);
 				writef(o + 0x1C, d->radius[1] > d->radius[0] ? d->radius[1] : d->radius[0]);
+				/* (Halo 2's overlap rule, in words a Halo CE decal leaves
+				unused: decals.c's decal_h2_overlap_allows) */
+				write16(o + 0x20, d->overlap_limit);
+				writef(o + 0x24, d->overlap_scale);
 				writef(o + 0x2C, 1.0f);
 				writef(o + 0x30, 1.0f);
 				for (c = 0; c < 3; c++)

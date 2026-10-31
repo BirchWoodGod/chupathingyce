@@ -6740,14 +6740,24 @@ static void main_test_commands_update(
 				ray.i = camera->forward.i * ahead;
 				ray.j = camera->forward.j * ahead;
 				ray.k = camera->forward.k * ahead;
-				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+				/* (fix/h2-decals: the sceneries and machines too - a Halo 2
+				level's instanced geometry -, the effect facing along the
+				view, so an impact's decal meets what the view met; the
+				object met is logged) */
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+						FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit),
 					&camera->position, &ray, NONE, &collision))
 				{
 					reach = ahead * collision.t - 0.05f;
+					platform_log("test command: effect's view met %s at %.2f %.2f %.2f",
+						collision.type == _collision_result_object ? tag_get_name(object_get(collision.object_index)->definition_index) : "the structure",
+						collision.point.x, collision.point.y, collision.point.z);
 				}
 				x = camera->position.x + camera->forward.i * reach;
 				y = camera->position.y + camera->forward.j * reach;
 				z = camera->position.z + camera->forward.k * reach + up;
+				yaw = (float)(atan2(camera->forward.j, camera->forward.i) / 0.0174533);
+				pitch = (float)(asin(camera->forward.k) / 0.0174533);
 			}
 			if (on_ground || sscanf(commands[index].command + 8, "%95s %f %f %f %f %f", name, &x, &y, &z, &yaw, &pitch) >= 4)
 			{
