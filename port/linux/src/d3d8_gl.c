@@ -393,7 +393,7 @@ static struct
 {
 	const char *source, *compiled_source;
 	GLuint fragment;
-	float uniforms[8][4];
+	float uniforms[16][4];
 	int uniform_count;
 } custom_fragment;
 
@@ -1252,8 +1252,8 @@ static void custom_program_set(const char *vertex_source, const char *fragment_s
 static void custom_fragment_set(const char *source, const float *uniforms, int vec4_count)
 {
 	custom_fragment.source = source;
-	if (vec4_count > 7)
-		vec4_count = 7;
+	if (vec4_count > 15)
+		vec4_count = 15;
 	custom_fragment.uniform_count = source ? vec4_count + 1 : 0;
 	if (source && uniforms && vec4_count > 0)
 		memcpy(&custom_fragment.uniforms[1][0], uniforms, sizeof(float) * 4 * (size_t)vec4_count);
