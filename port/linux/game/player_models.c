@@ -703,8 +703,11 @@ void player_models_map_loaded(
 	char why[SCENE_PACK_WHY_SIZE];
 
 	player_models.unit_tag_index = NONE;
-	if (!player_models_enabled() || !scenario || scenario->type != SCENARIO_TYPE_MULTIPLAYER || game_connection() != _game_connection_local)
+	if (!scenario || scenario->type != SCENARIO_TYPE_MULTIPLAYER ||
+		(!getenv("HALO_H3_PLAY") && (!player_models_enabled() || game_connection() != _game_connection_local)))
+	{
 		return;
+	}
 	/* (a Halo 2 level: Halo 2's Spartan or Elite, h2_player_models.c; a Custom
 	Edition biped has none of its animations or seats) */
 	if (!strncmp(tag_get_name(scenario_index), "h2\\", 3))
@@ -712,8 +715,14 @@ void player_models_map_loaded(
 	player_models_scan(FALSE);
 	model_index = player_models_profile_choice(player_models_first_profile());
 	pack = player_models_pack(model_index);
+	/* (HALO_H3_PLAY, a test's: Halo 3's Spartan whatever the profile chose) */
+	if (getenv("HALO_H3_PLAY") && h3_spartan_offered())
+	{
+		for (model_index = 0; model_index < player_models.count && !model_is_h3_spartan(&player_models.models[model_index]); model_index++);
+		pack = player_models_pack(model_index);
+	}
 	/* (Halo 3's Spartan is shown, not played yet: each level its own game's) */
-	if (pack && model_is_h3_spartan(&player_models.models[model_index]))
+	else if (pack && model_is_h3_spartan(&player_models.models[model_index]))
 		pack = NULL;
 	if (!pack)
 	{
@@ -752,6 +761,12 @@ long player_models_unit(
 
 	/* (a Halo 2 level's: Halo 2's Spartan or Elite - h2_player_models.c) */
 	unit_definition_index = h2_player_models_unit(player_index, unit_definition_index);
+	/* (HALO_H3_PLAY=all, a test's: every player, the bots a camera can see) */
+	if (getenv("HALO_H3_PLAY") && !strcmp(getenv("HALO_H3_PLAY"), "all") && player && player_models.unit_tag_index != NONE &&
+		scene_packs_owner(player_models.unit_tag_index))
+	{
+		return player_models.unit_tag_index;
+	}
 	if (!player_models_enabled() || player_models.unit_tag_index == NONE || !player || player->local_player_index != 0 ||
 		game_connection() != _game_connection_local || !scene_packs_owner(player_models.unit_tag_index))
 	{
@@ -785,7 +800,7 @@ const char *player_models_panel_name(int index)
 
 int player_models_panel_enabled(void)
 {
-	return player_models_enabled() ? 1 : 0;
+	return player_models_listed() ? 1 : 0;
 }
 
 int player_models_panel_chosen(void)

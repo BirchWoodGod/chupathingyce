@@ -556,8 +556,11 @@ H3_ALIGN static boolean multipurpose_make(struct h3_spartan *spartan, char const
 		{
 			unsigned char const *t = c + 4 * ((y * ch / side) * cw + x * cw / side);
 			unsigned long specular = b[4 * ((y * bh / side) * bw + x * bw / side) + 3] >> 4;
+			/* (blue the colour change, the secondary colour's mask with the
+			primary's: a profile has the one colour here - the shoulders and
+			stripes in it too, not left white) */
 			unsigned long red = t[0] >> 4, green = t[1] >> 4;
-			unsigned long pixel = (green << 12) | (specular << 8) | red;
+			unsigned long pixel = (green << 12) | (specular << 8) | (red > green ? red : green);
 			unsigned long at = 2 * morton(x, y);
 
 			out[at] = (unsigned char)pixel;
@@ -1013,6 +1016,13 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 				if (source < 0 || source >= node_count)
 					break;
 			}
+		}
+		if (getenv("HALO_H3_DEBUG"))
+		{
+			unsigned char own[MODE_NODE_SIZE];
+
+			if (h3_cache_read(cache, nodes + MODE_NODE_SIZE * (unsigned long)i, MODE_NODE_SIZE, own))
+				platform_log("h3 spartan: node %s: %s", h3_cache_string(cache, read32(own)), skeleton->names[target]);
 		}
 		node_map_make(inverse, skeleton->inverse[target], target, &maps[i]);
 	}

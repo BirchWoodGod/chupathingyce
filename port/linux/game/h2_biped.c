@@ -38,6 +38,7 @@ the owner's shared.map; Assembly's Halo 2 plugins as a guide):
 
 #include "cseries.h"
 #include "h2_biped.h"
+#include "h3_spartan.h"
 #include "h2_animation.h"
 #include "h2_cache.h"
 #include "h2_damage.h"
@@ -2358,6 +2359,162 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 	return TRUE;
 }
 
+#ifndef HALO_VITA
+/* (HALO_H3_ON_H2, the stretch test of Halo 3's Spartan on a Halo 2 level:
+h3_spartan.c) the model's geometry and shaders Halo 3's, on Halo 2's own
+nodes, graph, markers and collision: the regions' first permutation draws it
+all, the others nothing */
+H2_ALIGN static boolean h3_spartan_wear(struct h2_biped_host const *host, struct made_biped *biped)
+{
+	struct h3_spartan_skeleton *skeleton = malloc(sizeof(*skeleton));
+	struct h3_spartan *h3 = NULL;
+	char why[H3_SPARTAN_WHY_SIZE];
+	long g, p, n, r, j;
+	float largest = 0.0f;
+	long made[H3_SPARTAN_MAXIMUM_BITMAPS];
+
+	if (!skeleton)
+		return FALSE;
+	memset(skeleton, 0, sizeof(*skeleton));
+	skeleton->node_count = biped->node_count;
+	for (n = 0; n < biped->node_count && n < H3_SPARTAN_MAXIMUM_NODES; n++)
+	{
+		memcpy(skeleton->names[n], biped->node_names[n], 32);
+		skeleton->parents[n] = biped->node_parent[n];
+		memcpy(skeleton->inverse[n], biped->node_inverse[n], 52);
+	}
+	h3 = h3_spartan_read(skeleton, getenv("HALO_H3_LOOK"), why, sizeof(why));
+	free(skeleton);
+	if (!h3)
+	{
+		platform_log("h2 bipeds: %s: Halo 3's Spartan not worn: %s", biped->name, why);
+		return FALSE;
+	}
+	for (g = 0; g < biped->geometry_count; g++)
+	{
+		for (p = 0; p < biped->geometries[g].part_count; p++)
+		{
+			free(biped->geometries[g].parts[p].vertices);
+			free(biped->geometries[g].parts[p].strip);
+		}
+	}
+	free(biped->geometries);
+	biped->geometries = calloc(2, sizeof(*biped->geometries));
+	if (!biped->geometries)
+	{
+		h3_spartan_free(h3);
+		biped->geometry_count = 0;
+		return FALSE;
+	}
+	biped->geometry_count = 2;
+	for (n = 0; n < h3->bitmap_count; n++)
+	{
+		struct h3_spartan_bitmap *b = &h3->bitmaps[n];
+		char path[256];
+
+		snprintf(path, sizeof(path), "h3\\characters\\bitmaps\\%s", b->name);
+		made[n] = host->bitmap_made(host->context, path, b->width, b->height, b->format, b->mipmaps, b->pixels, b->size);
+		b->pixels = NULL;
+	}
+	for (n = 0; n < h3->material_count; n++)
+	{
+		struct made_shader *s = &biped->shaders[n];
+
+		memset(s, 0, sizeof(*s));
+		s->h2_shader = NONE;
+		s->h2_diffuse = NONE;
+		s->base_bitmap = h3->materials[n].base_bitmap != NONE ? made[h3->materials[n].base_bitmap] : NONE;
+		s->multipurpose_bitmap = h3->materials[n].multipurpose_bitmap != NONE ? made[h3->materials[n].multipurpose_bitmap] : NONE;
+		s->detail_bitmap = s->cube_bitmap = s->bump_bitmap = NONE;
+		s->change_colour = s->multipurpose_bitmap != NONE;
+		snprintf(s->name, sizeof(s->name), "%s", h3->materials[n].name);
+	}
+	biped->shader_count = h3->material_count;
+	for (n = 0; n < MAXIMUM_MATERIALS; n++)
+		biped->material_shader[n] = NONE;
+	for (p = 0; p < h3->part_count; p++)
+	{
+		for (n = 0; n < h3->parts[p].vertex_count; n++)
+		{
+			float u = fabsf(h3->parts[p].vertices[n].uv[0]), v = fabsf(h3->parts[p].vertices[n].uv[1]);
+
+			largest = u > largest ? u : largest;
+			largest = v > largest ? v : largest;
+		}
+	}
+	for (biped->uv_scale = 1.0f; biped->uv_scale < largest; biped->uv_scale *= 2.0f)
+		;
+	biped->radius = h3->radius;
+	for (p = 0; p < h3->part_count && p < MAXIMUM_PARTS; p++)
+	{
+		struct h3_spartan_part const *in = &h3->parts[p];
+		struct made_part *part = &biped->geometries[0].parts[p];
+		long strip_count = 0;
+		double centroid[3] = { 0.0, 0.0, 0.0 };
+		long votes[MAXIMUM_NODES];
+		int k;
+
+		memset(votes, 0, sizeof(votes));
+		part->shader = in->material;
+		part->vertex_count = in->vertex_count;
+		part->vertices = malloc((unsigned long)in->vertex_count * VERTEX_SIZE);
+		part->strip = malloc((unsigned long)in->triangle_count * 6 * sizeof(unsigned short) + 8);
+		if (!part->vertices || !part->strip)
+		{
+			h3_spartan_free(h3);
+			return FALSE;
+		}
+		for (n = 0; n < in->vertex_count; n++)
+		{
+			struct h3_spartan_vertex const *v = &in->vertices[n];
+			unsigned char *o = part->vertices + VERTEX_SIZE * n;
+
+			for (k = 0; k < 3; k++)
+			{
+				writef(o + 4 * k, v->position[k]);
+				centroid[k] += v->position[k];
+			}
+			write32(o + 12, compress_vector(v->normal));
+			write32(o + 16, compress_vector(v->binormal));
+			write32(o + 20, compress_vector(v->tangent));
+			write16(o + 24, compress_real(v->uv[0] / biped->uv_scale));
+			write16(o + 26, compress_real(v->uv[1] / biped->uv_scale));
+			o[28] = (unsigned char)(3 * v->nodes[0]);
+			o[29] = (unsigned char)(3 * v->nodes[1]);
+			write16(o + 30, compress_real(v->weight));
+			votes[v->nodes[0] < MAXIMUM_NODES ? v->nodes[0] : 0]++;
+		}
+		for (n = 0; n < in->triangle_count; n++)
+			strip_triangle(part->strip, &strip_count, in->triangles[3 * n], in->triangles[3 * n + 1], in->triangles[3 * n + 2]);
+		part->strip_count = strip_count;
+		for (k = 0; k < 3; k++)
+			part->centroid[k] = (float)(centroid[k] / (in->vertex_count ? in->vertex_count : 1));
+		part->centroid_node = 0;
+		for (k = 1; k < biped->node_count; k++)
+		{
+			if (votes[k] > votes[part->centroid_node])
+				part->centroid_node = (short)k;
+		}
+		biped->geometries[0].part_count++;
+		biped->geometries[0].triangles += in->triangle_count;
+		biped->geometries[0].vertices += in->vertex_count;
+	}
+	for (r = 0; r < biped->region_count; r++)
+	{
+		for (j = 0; j < biped->regions[r].permutation_count; j++)
+		{
+			int level;
+
+			for (level = 0; level < H2_BIPED_DETAIL_LEVELS; level++)
+				biped->regions[r].permutations[j].geometry[level] = r == 0 ? 0 : 1;
+		}
+	}
+	platform_log("h2 bipeds: %s wears Halo 3's Spartan: %ld triangles, %ld vertices", biped->name, h3->triangles, h3->vertices);
+	h3_spartan_free(h3);
+	return TRUE;
+}
+#endif
+
 H2_ALIGN static void biped_free(struct made_biped *biped)
 {
 	long g, p;
@@ -3713,6 +3870,10 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			biped_free(biped);
 			continue;
 		}
+#ifndef HALO_VITA
+		if (b == H2_BIPED_SPARTAN && getenv("HALO_H3_ON_H2"))
+			h3_spartan_wear(host, biped);
+#endif
 		/* (a hologram - Halo 2's hlmt's hologram shader at 0xF0: the Heretic
 		leader's, Regret's -: each of its shaders drawn as it, its own map's
 		brightness in the hologram's tint, added) */

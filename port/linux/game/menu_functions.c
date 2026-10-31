@@ -5953,7 +5953,8 @@ static void h3_custom_spartan_preview(struct widget_instance *screen, short colo
 	if (!h3_custom.preview_asked)
 	{
 		if (h3_scenes_enabled() && (scene = h3_scene_of(screen, name, sizeof(name), NULL)) != NULL &&
-			menu_scene_spartan_show(scene, halo_menu_style_online() ? online_custom_spartan_placement() :
+			menu_scene_spartan_show(scene, getenv("HALO_TEST_PREVIEW_PLACEMENT") ? getenv("HALO_TEST_PREVIEW_PLACEMENT") :
+				halo_menu_style_online() ? online_custom_spartan_placement() :
 				h3_custom.flame_listed ? H3_CUSTOM_SPARTAN_FLAME_PLACEMENT : H3_CUSTOM_SPARTAN_PLACEMENT, shown_color))
 		{
 			h3_custom.preview_asked = TRUE;
