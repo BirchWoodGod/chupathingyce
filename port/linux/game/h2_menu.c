@@ -3485,14 +3485,20 @@ static void h2_pcr_type_values(struct carnage_report const *report, struct carna
 	}
 }
 
-/* the medal page's names: from the highest kind down, the chains' and the
-sprees' highest alone, at most eight (fill_row of list 459500) */
-static void h2_pcr_medal_names(struct carnage_report_row const *row, char *text, long size)
+/* the medal page's medals: from the highest kind down, the chains' and the
+sprees' highest alone, at most eight (fill_row of list 459500). Each of
+Halo 2's medal strings is one character of the player's fonts, its picture
+(U+E065..U+E091: MCC's h2_fonts; the menu file's report font keeps them);
+a player's map or font without them shows the name in words */
+static void h2_pcr_medal_row(struct h2_menu_frame const *frame, unsigned char font, struct carnage_report_row const *row, real left,
+	real top, real red, real green, real blue)
 {
+	struct h2_menu_file_font const *file_font = &h2_menu.file->fonts[font];
+	struct bitmap_data *page = h2_menu_bitmap(h2_menu.font_tags[font]);
 	boolean chain = FALSE, spree = FALSE;
 	int medal, shown = 0;
+	real pen = left;
 
-	text[0] = 0;
 	for (medal = H2_MEDAL_COUNT - 1; medal >= 0 && shown < 8; medal--)
 	{
 		if (!row->h2.counts[medal])
@@ -3509,7 +3515,31 @@ static void h2_pcr_medal_names(struct carnage_report_row const *row, char *text,
 				continue;
 			chain = TRUE;
 		}
-		snprintf(text + strlen(text), (size_t)size - strlen(text), "%s%s", shown ? " " : "", h2_medals_words(medal));
+		{
+			unsigned char const *words = (unsigned char const *)h2_medals_words(medal);
+			long character = (words[0] & 0xF0) == 0xE0 && words[1] && words[2] ?
+				((long)(words[0] & 0x0F) << 12) | ((long)(words[1] & 0x3F) << 6) | (long)(words[2] & 0x3F) : NONE;
+			long slot = character - H2_MENU_FIRST_MEDAL_CHARACTER;
+			struct h2_menu_file_glyph const *g = slot >= 0 && slot < H2_MENU_MEDAL_GLYPHS ? &file_font->medals[slot] : NULL;
+
+			if (g && g->width && page)
+			{
+				real x0 = frame->x + pen * frame->scale, y0 = frame->y - top * frame->scale;
+
+				h2_menu_quad(page, x0, y0, x0 + (real)g->width * frame->scale, y0 + (real)g->height * frame->scale,
+					(real)g->x / (real)file_font->page_width, (real)g->y / (real)file_font->page_height,
+					(real)(g->x + g->width) / (real)file_font->page_width, (real)(g->y + g->height) / (real)file_font->page_height,
+					h2_menu_color(1.0f, 1.0f, 1.0f, 1.0f), H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
+				pen += (real)g->width + 8.0f;
+			}
+			else
+			{
+				char const *fallback = h2_medal_fallback_words(medal);
+
+				h2_menu_lobby_text(frame, font, 1, (short)top, (short)pen, (short)(top - 40.0f), (short)(pen + 170.0f), red, green, blue, fallback);
+				pen += 170.0f;
+			}
+		}
 		shown++;
 	}
 }
@@ -3841,8 +3871,7 @@ int h2_menu_postgame_draw(void)
 		case H2_PCR_TAB_MEDALS:
 			snprintf(text, sizeof(text), "%ld", row->h2_known ? row->h2_medal_total : 0L);
 			h2_menu_lobby_text(&frame, body, 2, (short)top, -200, (short)(top - 40.0f), -60, red, green, blue, text);
-			h2_pcr_medal_names(row, text, sizeof(text));
-			h2_menu_lobby_text(&frame, body, 1, (short)top, -30, (short)(top - 40.0f), 600, red, green, blue, text);
+			h2_pcr_medal_row(&frame, h2_menu_font_named("conduit-13"), row, -30.0f, top, red, green, blue);
 			break;
 		}
 	}

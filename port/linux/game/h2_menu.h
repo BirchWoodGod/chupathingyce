@@ -29,7 +29,7 @@ enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
 	H2_MENU_ART_SIGNATURE = 0x72613268,    /* 'h2ar' */
-	H2_MENU_FILE_VERSION = 14,
+	H2_MENU_FILE_VERSION = 16,
 	H2_MENU_MAXIMUM_BITMAPS = 512,
 	H2_MENU_MAXIMUM_TEXTS = 96,
 	H2_MENU_MAXIMUM_ITEMS = 32,
@@ -46,6 +46,10 @@ enum
 	H2_MENU_FIRST_GLYPH = 32,
 	H2_MENU_GLYPHS = 100,
 	H2_MENU_FIRST_ICON = 0x80,
+	/* (Halo 2's medals: the fonts' characters U+E065..U+E091 - the postgame
+	string list's medal strings are these -, in the report's font alone) */
+	H2_MENU_FIRST_MEDAL_CHARACTER = 0xE065,
+	H2_MENU_MEDAL_GLYPHS = 45,
 	H2_MENU_WORDS = 64,
 	H2_MENU_DESCRIPTION = 256,
 	/* the virtual keyboard's keys (the Xbox's: 49) */
@@ -156,6 +160,7 @@ struct h2_menu_file_font
 	short ascent, descent, leading;
 	unsigned short page_width, page_height;
 	struct h2_menu_file_glyph glyphs[H2_MENU_GLYPHS];
+	struct h2_menu_file_glyph medals[H2_MENU_MEDAL_GLYPHS];
 };
 
 struct h2_menu_file_animation
