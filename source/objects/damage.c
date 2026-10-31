@@ -149,6 +149,10 @@ real h2_skulls_vitality_scale(long object_index);
 #endif
 
 #ifdef HALO_LINUX
+void platform_log(char const *format, ...);
+#endif
+
+#ifdef HALO_LINUX
 /* network_game_globals.c's */
 boolean network_game_distributed_client(void);
 /* port/linux/game/network_damage.c's */

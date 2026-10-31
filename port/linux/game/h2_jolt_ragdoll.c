@@ -403,9 +403,14 @@ boolean h2_jolt_ragdolls_enabled(void)
 
 	if (on < 0)
 	{
-		char const *hulls = getenv("HALO_H2_JOLT_HULLS"), *own = getenv("HALO_H2_JOLT_RAGDOLLS");
+		char const *own = getenv("HALO_H2_JOLT_RAGDOLLS");
 
-		on = (hulls && atoi(hulls) != 0) && !(own && atoi(own) == 0);
+		/* (on the PC; the Vita's cost is not measured: only by the variable) */
+#ifdef HALO_VITA
+		on = own && atoi(own) != 0;
+#else
+		on = !(own && atoi(own) == 0);
+#endif
 		if (on)
 			platform_log("h2 ragdolls: rigid ragdolls on Jolt");
 	}

@@ -321,7 +321,7 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
             defines, f"-I{vita_include}", f"-I{port_include}",
             # the headers of the port's own game units (port/linux/game)
             f"-iquote {Path(config['game_sources'])}", includes, sdk_flags,
-            "-DHALO_JOLT=1" if getattr(sln, "jolt", False) else "",
+            "-DHALO_JOLT=1" if getattr(sln, "jolt_vita", False) else "",
         ])
         for obj in proj.objects:
             name = str(obj.file_path).replace(os.sep, "/")
@@ -413,10 +413,10 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
     for name in LIBMSPACK_SOURCES:
         add(LIBMSPACK_DIR / name, "vita_host_cc", " ".join([host_cflags, *LIBMSPACK_FLAGS, "-w"]))
 
-    # (configure.py --jolt, an evaluation) Jolt Physics with the SDK's g++,
+    # (configure.py --jolt) Jolt Physics with the SDK's g++,
     # through Jolt's JPH_PLATFORM_BLUE hook (port/third_party/jolt_vita), and
     # the props' C face on it; Jolt's 32-bit ARM path is scalar (no NEON)
-    if getattr(sln, "jolt", False):
+    if getattr(sln, "jolt_vita", False):
         jolt_flags = " ".join(HOST_FLAGS + ["-std=c++17", "-fno-rtti", "-fno-exceptions", "-ffp-contract=off",
                                             "-fno-strict-aliasing", "-DJPH_PLATFORM_BLUE", *JOLT_DEFINES,
                                             "-Iport/third_party/jolt_vita", f"-I{JOLT_DIR}", "-w"])
@@ -434,7 +434,7 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
     sfo = BUILD / "param.sfo"
     vpk = BUILD / "halo.vpk"
     n.build(outputs=elf, rule="vita_link", inputs=objects,
-            variables={"libs": ("-lstdc++ " if getattr(sln, "jolt", False) else "") +
+            variables={"libs": ("-lstdc++ " if getattr(sln, "jolt_vita", False) else "") +
                        " ".join(f"-l{lib}" for lib in VITA_LIBRARIES)})
     n.build(outputs=velf, rule="vita_velf", inputs=elf)
     n.build(outputs=eboot, rule="vita_eboot", inputs=velf)

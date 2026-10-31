@@ -67,7 +67,8 @@ def symbol_table(objects: List[str]) -> Dict[str, Set[str]]:
 
 def main() -> None:
     with open(sys.argv[1], "r", encoding="utf-8") as response:
-        objects = [path for line in response for path in shlex.split(line)]
+        # (the C++ library Jolt's objects link, an archive: not ours to check)
+        objects = [path for line in response for path in shlex.split(line) if not path.endswith(".a")]
     symbols = symbol_table(objects)
     # global definitions only: a file-local static copy (t, d, ...) cannot
     # satisfy a reference from another object
