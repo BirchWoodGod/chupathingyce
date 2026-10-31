@@ -2274,8 +2274,21 @@ H2_ALIGN static void variants_read(struct h2_cache *cache)
 					short permutation;
 
 					h2_cache_string(cache, h2_cache_read32(cache, permutations + 0x20 * k), permutation_name, sizeof(permutation_name));
+					/* (no name of its own: its first state's - states at 0xC,
+					0x18 each, the permutation's name first -: Johnson's hat, a
+					pilot's helmet and visor, MCC's Outskirts intro) */
+					if (!permutation_name[0])
+					{
+						long state_count;
+						unsigned long states;
+
+						if (h2_cache_block(cache, permutations + 0x20 * k + 0xC, 0x18, &state_count, &states) && state_count > 0)
+							h2_cache_string(cache, h2_cache_read32(cache, states), permutation_name, sizeof(permutation_name));
+					}
 					permutation = model_permutation_find(TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region),
 						permutation_name[0] ? permutation_name : "none");
+					if (getenv("HALO_H2_AI_DEBUG"))
+						platform_log("h2 ai: %s variant %s region %s permutation %s: %d", ce_name, v->name, region_name, permutation_name, (int)permutation);
 					if (permutation != NONE)
 						v->regions[v->region_count].choices[v->regions[v->region_count].choice_count++] = (signed char)permutation;
 				}
@@ -2385,6 +2398,9 @@ H2_ALIGN void h2_ai_object_variant(
 		return;
 	for (b = 0; b < RT_VARIANT_BIPEDS && !(rt_variant_bipeds[b].count && rt_variant_bipeds[b].definition == object->definition_index); b++)
 		;
+	if (getenv("HALO_H2_CINEMATIC_LOG"))
+		platform_log("h2 variant: %s placed %d, table %d of %d", tag_get_name(object->definition_index), (int)variant_number, (int)b,
+			b < RT_VARIANT_BIPEDS ? (int)rt_variant_bipeds[b].count : 0);
 	if (b == RT_VARIANT_BIPEDS)
 		return;
 	if (variant_number > 0 && variant_number <= rt_variant_bipeds[b].count)
