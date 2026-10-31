@@ -1447,7 +1447,21 @@ boolean cache_files_precache_failed(
 		{
 			void platform_show_message(char const *title, char const *message);
 			char message[480];
+			/* (port: said once: a host's own client asks for the same map again as it joins
+			its game, and failed the same way a moment after the host's own try, the dialog
+			twice; the same map within 20 s is the one already told) */
+			static char said_map[64];
+			static unsigned long said_at;
+			unsigned long now = system_milliseconds();
 
+			if (said_at && !csstrcasecmp(said_map, name) && (long)(now - said_at) < 20000)
+			{
+				platform_log("map: %s's failure was just told", name);
+				return TRUE;
+			}
+			csstrncpy(said_map, name, sizeof(said_map) - 1);
+			said_map[sizeof(said_map) - 1] = 0;
+			said_at = now ? now : 1;
 			snprintf(message, sizeof(message), T("Couldn't load %s: %s."), custom_edition_maps_level_title(map_name), why);
 			platform_show_message(T("Halo: map"), message);
 		}
