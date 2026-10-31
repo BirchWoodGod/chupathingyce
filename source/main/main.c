@@ -6274,6 +6274,11 @@ static void main_test_commands_update(
 
 			if (sscanf(commands[index].command + 6, "%ld %63s %d", &player_absolute_index, name, &frame) >= 2)
 			{
+				char *plus;
+
+				/* (Halo CE's names have spaces: "stand+rifle+idle") */
+				for (plus = strchr(name, '+'); plus; plus = strchr(plus, '+'))
+					*plus = ' ';
 				data_iterator_new(&iterator, player_data);
 				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 				{

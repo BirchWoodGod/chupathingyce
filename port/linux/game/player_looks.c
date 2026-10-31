@@ -42,6 +42,7 @@ take tag room, and a game of many looks keeps the first few.
 #include "memory/data.h"
 #include "models/model_definitions.h"
 #include "models/models.h"
+#include "models/model_animation_definitions.h"
 #include "objects/objects.h"
 #include "objects/object_definitions.h"
 #include "units/units.h"
@@ -82,6 +83,7 @@ unsigned long long vita_host_time_us(void);
 #define PLAYER_LOOKS_FILE "t:\\player_looks.txt"
 #define PLAYER_LOOKS_TEMPORARY "t:\\player_looks.tmp"
 #define CE_SPARTAN_PACK "ce_spartan"
+#define H2_GRIP_ANIMATION "combat:rifle:idle"
 
 enum
 {
@@ -118,13 +120,17 @@ static char const *const part_regions[2][PLAYER_LOOK_PARTS] =
 /* ---------- structures */
 
 /* a pack's model drawn on a biped's model's nodes: each of the pack model's the
-biped's */
+biped's. A node the biped has none of (a Halo 2 Spartan's toes and fingers on
+Halo CE's) is carried by the nearest ancestor the biped has: fixed[], its way from
+that node, as its own game's held pose has it (node_map_make) */
 struct worn_node_map
 {
 	long biped_model;
 	short nodes[MAXIMUM_DRAWN_NODES];
 	short node_count;
 	boolean identity;
+	boolean carried[MAXIMUM_DRAWN_NODES];
+	real_matrix4x3 fixed[MAXIMUM_DRAWN_NODES];
 };
 
 struct worn_look
@@ -137,6 +143,10 @@ struct worn_look
 	Elite: each its map, not one made again on every draw. The renderer's) */
 	struct worn_node_map maps[MAXIMUM_WORN_BIPEDS];
 	short next_map;
+	/* (written before model_tag) the model's own game's hold of a rifle, each node
+	from its parent: what its fingers do where the biped has none (grip_read) */
+	boolean grip_read;
+	real_orientation grip[MAXIMUM_DRAWN_NODES];
 };
 
 /* ---------- globals */
@@ -599,7 +609,7 @@ static void look_text(struct player_look const *look, char *text, long size)
 
 	text[0] = 0;
 	if (catalog_get(model))
-		snprintf(text, (size_t)size, "model=%s,armoury=1", model == PLAYER_LOOK_MODEL_H3_ELITE ? "elite" : "spartan");
+		snprintf(text, (size_t)size, "model=%s,armoury=1,hands=2", model == PLAYER_LOOK_MODEL_H3_ELITE ? "elite" : "spartan");
 }
 
 /* what of a Halo 3 model's armoury a look draws: each of its slots' choice
@@ -726,7 +736,7 @@ static boolean look_pack_of(struct player_look const *look, boolean halo2_level,
 
 		if (halo2_level || !level || (elite && !preview))
 			return FALSE;
-		snprintf(pack->name, sizeof(pack->name), "%s", elite ? "h2_elite_look" : "h2_spartan_look");
+		snprintf(pack->name, sizeof(pack->name), "%s", elite ? PLAYER_LOOK_PACK_H2_ELITE : PLAYER_LOOK_PACK_H2_SPARTAN);
 		pack->level = level;
 		pack->elite = elite;
 		return TRUE;
@@ -1313,6 +1323,27 @@ static void lobby_update(void)
 
 static void panel_update(void);
 
+#ifndef HALO_VITA
+/* a pack's Halo 2 model's hold of a rifle: its graph's idle's first frame */
+static void grip_read(struct worn_look *worn, struct object_definition const *definition)
+{
+	real_orientation orientations[MAXIMUM_NODES_PER_ANIMATION];
+	struct model const *model = model_definition_get(definition->object.model.index);
+	long graph_index = definition->object.animation_graph.index;
+	short animation_index = graph_index != NONE ? animation_graph_get_animation_by_name(graph_index, H2_GRIP_ANIMATION) : (short)NONE;
+	struct animation const *animation;
+
+	if (animation_index == NONE || model->nodes.count > MAXIMUM_DRAWN_NODES)
+		return;
+	animation = TAG_BLOCK_GET_ELEMENT(&animation_graph_definition_get(graph_index)->animations, animation_index, struct animation);
+	if (animation->node_count != model->nodes.count)
+		return;
+	animation_get_node_orientations(model, animation, 0, orientations);
+	memcpy(worn->grip, orientations, (unsigned long)model->nodes.count * sizeof(worn->grip[0]));
+	worn->grip_read = TRUE;
+}
+#endif
+
 void player_looks_update(void)
 {
 	short index, pass, local_players = 0;
@@ -1390,6 +1421,7 @@ void player_looks_update(void)
 			{
 				struct object_definition const *definition = (struct object_definition const *)tag_get('bipd', roots[0]);
 
+				grip_read(worn, definition);
 				__atomic_store_n(&worn->model_tag, definition->object.model.index, __ATOMIC_RELEASE);
 				platform_log("player looks: %s loaded: model %08lx", worn->pack, (unsigned long)definition->object.model.index);
 			}
@@ -1421,7 +1453,17 @@ static void node_key(char const *name, char *key, long size)
 }
 
 /* each of the worn model's nodes the same name's of the biped's model, else its
-nearest ancestor's that has one */
+nearest ancestor's that has one. The games' skeletons keep one convention (a
+bone along its node's forward axis, knees and elbows about up: only their default
+poses differ), so that a node of the same name needs nothing: the renderer's
+node matrix times the node's own default inverse puts its vertices where its
+own game's default pose has them about that node, whatever the other game's is.
+Not so for a node drawn on an ancestor: the ancestor's matrix with the node's
+own inverse would turn it by the angle between the two, a toe by 90 degrees,
+a finger by 120, and move it to the ancestor's joint. It has to be drawn as the
+ancestor, at the place it keeps from the ancestor: matrix = ancestor's * the way
+from it. That way is the model's held pose (grip_read), a hand closed on a weapon,
+or with no such pose its default pose, ancestor's inverse * the node's default */
 static boolean node_map_make(struct worn_look const *worn, struct worn_node_map *map, long biped_model)
 {
 	struct model const *from = model_definition_get(worn->model_tag), *to = model_definition_get(biped_model);
@@ -1456,7 +1498,32 @@ static boolean node_map_make(struct worn_look const *worn, struct worn_node_map 
 			up = from_nodes[up].parent_node_index;
 		}
 		map->nodes[i] = found;
-		if (found != i)
+		map->carried[i] = up != i && up != NONE;
+		if (map->carried[i])
+		{
+			if (worn->grip_read)
+			{
+				short walk;
+
+				matrix4x3_from_orientation(&map->fixed[i], &worn->grip[i]);
+				for (walk = from_nodes[i].parent_node_index; walk != up; walk = from_nodes[walk].parent_node_index)
+				{
+					real_matrix4x3 local, way;
+
+					matrix4x3_from_orientation(&local, &worn->grip[walk]);
+					matrix4x3_multiply(&local, &map->fixed[i], &way);
+					map->fixed[i] = way;
+				}
+			}
+			else
+			{
+				real_matrix4x3 bind;
+
+				matrix4x3_inverse(&from_nodes[i].runtime_default_inverse_matrix, &bind);
+				matrix4x3_multiply(&from_nodes[up].runtime_default_inverse_matrix, &bind, &map->fixed[i]);
+			}
+		}
+		if (found != i || map->carried[i])
 			map->identity = FALSE;
 	}
 	map->node_count = from->nodes.count;
@@ -1569,7 +1636,12 @@ void player_looks_draw(long object_index, long *model_index, real_matrix4x3 cons
 				short index;
 
 				for (index = 0; index < map->node_count; index++)
-					drawn_nodes[index] = (*node_matrices)[map->nodes[index]];
+				{
+					if (map->carried[index])
+						matrix4x3_multiply(&(*node_matrices)[map->nodes[index]], &map->fixed[index], &drawn_nodes[index]);
+					else
+						drawn_nodes[index] = (*node_matrices)[map->nodes[index]];
+				}
 				*node_matrices = drawn_nodes;
 			}
 			*model_index = model_tag;
