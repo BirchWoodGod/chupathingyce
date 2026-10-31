@@ -222,15 +222,6 @@ struct physics_jolt_rig_body
 int physics_jolt_rig_create(struct physics_jolt_rig_body const *bodies, int count);
 /* each joint's limits and friction times scale (Halo 2's settle schedule) */
 void physics_jolt_rig_settle(int ragdoll, float scale);
-/* the joints' angles now (a hinge: 1, a ragdoll joint: 3), the log's: parts[joint] radians */
-int physics_jolt_rig_angles(int ragdoll, int joint, float angles[3]);
-/* an impulse (N s) on a part at its centre of mass, keeping it awake */
-void physics_jolt_ragdoll_add_impulse(int ragdoll, int part, float const impulse[3]);
-/* a part's centre of mass and velocity */
-void physics_jolt_ragdoll_motion(int ragdoll, int part, float position[3], float linear[3], float angular[3]);
-void physics_jolt_ragdoll_add_angular_impulse(int ragdoll, int part, float const impulse[3]);
-float physics_jolt_ragdoll_part_mass(int ragdoll, int part);
-
 /* (collision_steps <= 0: HALO_JOLT_STEPS, else the default) */
 void physics_jolt_step(float dt, int collision_steps);
 /* (frame_timing.c: a "jolt-timing:" line, the steps since the last) */

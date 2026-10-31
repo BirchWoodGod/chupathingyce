@@ -1822,8 +1822,9 @@ static void ragdoll_sleep(
 #endif
 	if (ragdolls_log_level())
 	{
-		platform_log("ragdolls: %08lx (%s) asleep: %s (%ld ticks)", (unsigned long)ragdoll->object_index,
-			ragdoll_object_name(ragdoll->object_index), why, ragdoll->age);
+		platform_log("ragdolls: %08lx (%s) asleep: %s (%ld ticks) at %.3f %.3f %.3f", (unsigned long)ragdoll->object_index,
+			ragdoll_object_name(ragdoll->object_index), why, ragdoll->age, (double)ragdoll->particles[0].position.x,
+			(double)ragdoll->particles[0].position.y, (double)ragdoll->particles[0].position.z);
 	}
 }
 
@@ -3862,7 +3863,7 @@ void ragdolls_tick(
 	ragdoll_stats.most_awake = MAX(ragdoll_stats.most_awake, awake);
 	ragdoll_stats.most_kept = MAX(ragdoll_stats.most_kept, kept);
 #ifdef HALO_JOLT
-	if (ragdolls_props_jolt_world())
+	if (physics_jolt_exists())
 	{
 		struct physics_jolt_stats jolt;
 		short jolt_awake = 0;
@@ -4411,9 +4412,9 @@ void ragdolls_test_command(
 					damage.multiplier = 8.f;
 				/* (at its feet, a little beside it) */
 				damage.origin = target->object.position;
-				damage.origin.x += ragdoll_h2_rules() ? 1.f : 0.15f;
-				damage.origin.y += 0.1f;
-				damage.origin.z += 0.05f;
+				damage.origin.x += ragdoll_h2_rules() ? 0.f : 0.15f;
+				damage.origin.y += ragdoll_h2_rules() ? -1.f : 0.1f;
+				damage.origin.z += ragdoll_h2_rules() ? 0.5f : 0.05f;
 				damage.epicenter = damage.origin;
 				scenario_location_from_point(&damage.location, &damage.origin);
 				damage.scale = 1.f;

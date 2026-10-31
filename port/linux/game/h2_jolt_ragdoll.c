@@ -13,10 +13,9 @@ The physics model (phmo; a character's is at its biped's model 0x34, its hlmt's
 - rigid bodies 0x38, 0xA0 each: node +0, region +2, permutation +4, flags +0x18,
   linear damping +0x24, angular damping +0x28, shape type +0x38 and index +0x3A,
   mass +0x40, centre of mass +0x50, inertia rows +0x60, +0x70, +0x80;
-- pills 0x58, 0x60 each: friction +0xC, restitution +0x10, volume +0x14, radius
-  +0x38, bottom +0x40, top +0x50;
-- boxes 0x60, 0xB0 each: friction +0xC, restitution +0x10, volume +0x14, half
-  extents +0x40, axes +0x70, +0x80, +0x90, translation +0xA0;
+- pills 0x58, 0x60 each: friction +0xC, restitution +0x10, radius +0x38, bottom
+  +0x40, top +0x50;
+- boxes 0x60, 0xB0 each: friction +0xC, restitution +0x10, half extents +0x40, axes +0x70, +0x80, +0x90, translation +0xA0;
 - nodes 0xC8, 0xC each: name +0, parent +6;
 - node edges 0x30, 0x24 each: nodes +4 and +6, constraints +8 (0xC each: type +0
   - 1 limited hinge, 2 ragdoll -, index +2, friction +8);
@@ -29,8 +28,8 @@ The physics model (phmo; a character's is at its biped's model 0x34, its hlmt's
 Every body of the Spartan and the Elite has the flags "no collisions w/self" and
 "only collide w/env", so no part meets another part or another body.
 
-A joint's frame: forward is the bone's way toward the parent, up the swing axis
-the plane limit holds, left the third. What the data says:
+A joint's frame: forward is the bone's way toward the parent, up the axis the
+plane limit turns about, left the third. What the data says:
 - plane: a turn about up, positive taking forward toward left. The thighs' are
   mirrored (left -90..0, right 0..90: the leg goes out, never across), the head's
   -90..20 (up is the neck's side axis: the chin comes down, the head goes back 20
@@ -226,7 +225,6 @@ static boolean h2jr_rig_read(struct h2_cache const *cache, unsigned long phmo, c
 		}
 		out->friction = h2jr_real(cache, shape + 0xC);
 		out->restitution = h2jr_real(cache, shape + 0x10);
-		out->volume = h2jr_real(cache, shape + 0x14);
 	}
 	memset(joints, 0, sizeof(joints));
 	for (k = 0; k < ragdoll_count + hinge_count && joint_count < H2_JOLT_RAGDOLL_MAXIMUM_BODIES; k++)

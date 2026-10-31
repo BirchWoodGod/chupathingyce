@@ -16,7 +16,6 @@ has it; HALO_H2_JOLT_HULLS=1 turns it on with the rigid hulls.
 #define H2_JOLT_RAGDOLL_MAXIMUM_BODIES 16
 
 struct h2_cache;
-struct physics_jolt_rig_body;
 
 /* one body of a physics model, in its node's frame, world units */
 struct h2_jolt_ragdoll_body
@@ -32,7 +31,6 @@ struct h2_jolt_ragdoll_body
 	real centre[3];				/* its centre of mass */
 	real inertia[9];			/* kg wu^2 about its centre of mass */
 	real friction, restitution, linear_damping, angular_damping;
-	real volume;				/* wu^3, its shape's */
 	real parent_axes[6], axes[6];	/* the joint's axes (physics_jolt_rig_body's) */
 	real limits[6];				/* radians (physics_jolt_rig_body's) */
 	real joint_friction;		/* kg wu^2 / s^2 */
