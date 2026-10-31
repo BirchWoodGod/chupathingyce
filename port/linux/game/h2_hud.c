@@ -1951,6 +1951,10 @@ static void h2_hud_mp_append(wchar_t *out, long out_count, wchar_t const *text)
 
 /* an event's line with its names put in */
 /* (effect_team: the team #effect_team names - a flag's -; NONE the effect player's) */
+/* (h2_hud_mp_event_named) the name an event's "#territory_name" stands for
+while it is told ("" none) */
+static wchar_t h2_hud_mp_extra_name[32];
+
 static void h2_hud_mp_line(struct h2_hud_mp_event const *event, long cause_player_index, long effect_player_index, long effect_team, wchar_t *out, long out_count)
 {
 	wchar_t const *text = event->text;
@@ -1975,6 +1979,8 @@ static void h2_hud_mp_line(struct h2_hud_mp_event const *event, long cause_playe
 			name = cause && cause->team_index >= 0 && cause->team_index < 2 ? h2_hud_mp.team_names[cause->team_index] : L"", skip = 11;
 		else if (!wcsncmp(text, L"#effect_team", 12))
 			name = effect_team >= 0 && effect_team < 2 ? h2_hud_mp.team_names[effect_team] : L"", skip = 12;
+		else if (!wcsncmp(text, L"#territory_name", 15))
+			name = h2_hud_mp_extra_name, skip = 15;
 		if (name)
 		{
 			out[length] = 0;
@@ -2130,6 +2136,27 @@ void h2_hud_mp_event(int kind, int event, long cause_player_index, long effect_p
 		}
 		game_engine_play_h2_announcement(sound);
 	}
+}
+
+/* (h2_territories.c) the number of Halo 2's multiplayer events read for
+the level (0: none - not a Halo 2 level, or no multiplayer globals) */
+long h2_hud_mp_event_count(void)
+{
+	h2_hud_mp_load();
+	return h2_hud_mp.count;
+}
+
+/* (h2_territories.c) a Halo 2 multiplayer event told as above, its
+"#territory_name" the name given (the territories' events) */
+void h2_hud_mp_event_named(int kind, int event, long cause_player_index, long effect_player_index, wchar_t const *name)
+{
+	long i;
+
+	for (i = 0; name && name[i] && i < (long)NUMBEROF(h2_hud_mp_extra_name) - 1; i++)
+		h2_hud_mp_extra_name[i] = name[i];
+	h2_hud_mp_extra_name[i] = 0;
+	h2_hud_mp_event(kind, event, cause_player_index, effect_player_index);
+	h2_hud_mp_extra_name[0] = 0;
 }
 
 /* (game_engine.c) a Halo 2 level's kill told as Halo 2 tells it: the kill

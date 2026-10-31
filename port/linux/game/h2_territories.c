@@ -74,6 +74,9 @@ byte distributed_player_to_byte(long player_index);
 long distributed_player_from_byte(byte player_index);
 boolean h2_rules_level(void);
 void game_engine_play_h2_announcement(char const *h2_name);
+/* h2_hud.c's: Halo 2's multiplayer events, the count read for the level */
+void h2_hud_mp_event_named(int kind, int event, long cause_player_index, long effect_player_index, wchar_t const *name);
+long h2_hud_mp_event_count(void);
 long h2_sound_vessel(char const *h2_name);
 
 /* ---------- constants */
@@ -485,6 +488,28 @@ static void h2t_holder_changed(long territory, long previous, long holder)
 	wchar_t text[96];
 	wchar_t side[48];
 
+	/* Halo 2's own lines (h2_hud.c: the multiplayer globals' territories
+	events from the player's map, each to its audience with its announcer
+	line): the side that held it "You lost #territory_name" (2 a free for
+	all's effect player, 5 a team's effect team), then the taker's "You
+	control #territory_name" / "#cause_player took #territory_name" /
+	"#cause_team controls #territory_name" (1, 4) - or, holding every one,
+	"#cause_player controls all territories!" (3, 6). The territory's name
+	is not in the map's flags (no name on Halo 2's netgame flags): its
+	number, "Territory N", stands in */
+	if (h2_rules_level() && h2_hud_mp_event_count() > 0)
+	{
+		boolean teams = game_engine_has_teams();
+		wchar_t name[32];
+
+		usnprintf(name, NUMBEROF(name), L"Territory %d", (int)territory + 1);
+		name[NUMBEROF(name) - 1] = 0;
+		if (previous != NONE && !h2t_same_side(previous, holder))
+			h2_hud_mp_event_named(7, teams ? 5 : 2, NONE, previous, name);
+		if (holder != NONE)
+			h2_hud_mp_event_named(7, h2t_side_holds_all(holder) ? (teams ? 6 : 3) : (teams ? 4 : 1), holder, NONE, name);
+		return;
+	}
 	data_iterator_new(&iterator, player_data);
 	while (data_iterator_next(&iterator))
 	{
