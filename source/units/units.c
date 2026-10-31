@@ -3467,6 +3467,16 @@ boolean unit_enter_seat(
 				object_compute_node_matrices_recursive(unit_index);
 			}
 		}
+#ifdef HALO_LINUX
+		/* port: (a Halo 2 level) a boarding seat taken: Halo 2's event and
+		medal (port/linux/game/h2_medals.c, function_15e7f0) */
+		if (unit->unit.player_index != NONE && unit_seat_boarding_target(target_unit_index, seat_index) != NONE)
+		{
+			extern void h2_medals_boarded(long player_index);
+
+			h2_medals_boarded(unit->unit.player_index);
+		}
+#endif
 
 		ai_handle_enter_vehicle(unit_index, target_unit_index);
 		unit_unzoom(unit_index);

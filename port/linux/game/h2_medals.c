@@ -24,8 +24,18 @@ from the decompilation (halo2-decomp, GPL-3.0-or-later):
   + 1) are the report's player page.
 - The kills between each pair of players (function_197160: the killer's
   kill of the victim, when hostile) are its "killed" and "killed by" page.
-Vehicle destroyed (medal 10), boarding (11) and the bomb's (21-23) have no
-award in the code at hand (boarding and Assault are not here): never given.
+- A vehicle boarded (counter 0xb, unknown_157450.cpp function_15e7f0): a
+  player's unit entering a seat with Halo 2's boarding seat flag (bit 11),
+  with the general event 44.
+- King's kills on the hill and from it (unknown_2bd960.cpp c_game_engine_a::v0:
+  statistics 0x1c, the victim on the hill, and 0x1b, the killer on it, neither
+  a betrayal nor a suicide), Territories' taken and lost (territory_set_holder:
+  0x2b the new holder, 0x2c the old).
+- A vehicle destroyed (medal 10): no award in the Xbox build (no call of
+  function_1970a0 gives it), but MCC's halo2.dll names it (read as a string,
+  _game_results_medal_new_destroy_opponents_vehicle_killing_driver): given by
+  that name alone, to the killer of an opponent driving a vehicle that died.
+The bomb's (21-23): no Assault here, never given.
 
 Counted where the game is run (the host, a local game); a joiner is sent
 the host's records in the distributed netcode's own message
@@ -59,13 +69,21 @@ rate limited (h2_medals_protocol.c, fuzzed by net_fuzz_h2_medals.c).
 
 enum
 {
-	/* the entries of one message (a datagram's room: 48 bytes each) */
+	/* the entries of one message (a datagram's room: 52 bytes each) */
 	H2_MEDALS_ENTRIES_PER_MESSAGE = 16,
 	/* the host's sends: a change at most this often, every player once in
 	H2_MEDALS_REFRESH_TICKS */
 	H2_MEDALS_SEND_TICKS = 15,
 	H2_MEDALS_REFRESH_TICKS = 60,
 	H2_MEDALS_REFRESH_PLAYERS = 8,
+	/* (type_counts: King's, Territories') */
+	H2_MEDALS_TYPE_ON_HILL = 0,
+	H2_MEDALS_TYPE_FROM_HILL = 1,
+	H2_MEDALS_TYPE_TERRITORIES_TAKEN = 0,
+	H2_MEDALS_TYPE_TERRITORIES_LOST = 1,
+	/* (Halo 2's game events, multiplayer_globals' general list) */
+	H2_HUD_EVENTS_GENERAL = 0,
+	H2_HUD_GENERAL_BOARDED_VEHICLE = 44,
 };
 
 typedef char h2_medals_players_check[H2_MEDALS_PLAYERS == HALO_PORT_MAXIMUM_NETWORK_PLAYERS ? 1 : -1];
@@ -80,6 +98,8 @@ static struct
 	boolean present[H2_MEDALS_PLAYERS];
 	/* who carried a flag at the last tick (a carrier's death this tick) */
 	boolean carrying[H2_MEDALS_PLAYERS];
+	/* the vehicle each drove at the last tick (a driver's death with it) */
+	long driving[H2_MEDALS_PLAYERS];
 	/* the host's sends: each record's checksum as last sent, the refresh cursor */
 	unsigned long sent[H2_MEDALS_PLAYERS];
 	short cursor;
@@ -98,6 +118,7 @@ struct h2_medals_message
 void platform_log(char const *format, ...);
 /* (h2_hud.c) a postgame string of the level's HUD file by its id's name */
 char const *h2_hud_word(char const *id);
+void h2_hud_mp_event(int kind, int event, long cause_player_index, long effect_player_index);
 
 /* ---------- private code */
 
@@ -154,6 +175,27 @@ static boolean h2_medals_unit_carries_flag(long unit_index)
 	return FALSE;
 }
 
+/* the vehicle a player's unit drives, NONE for none */
+static long h2_medals_unit_driving(long unit_index)
+{
+	struct unit_datum *unit = unit_index != NONE ? unit_try_and_get(unit_index) : NULL;
+
+	if (!unit || unit->object.parent_object_index == NONE || !unit_try_and_get(unit->object.parent_object_index) ||
+		object_get(unit->object.parent_object_index)->object.type != _object_type_vehicle ||
+		!unit_seat_is_driver(unit->object.parent_object_index, unit->unit.parent_seat_index))
+	{
+		return NONE;
+	}
+	return unit->object.parent_object_index;
+}
+
+static boolean h2_medals_vehicle_dead(long vehicle_index)
+{
+	struct object_datum *vehicle = vehicle_index != NONE ? object_try_and_get(vehicle_index) : NULL;
+
+	return vehicle && TEST_FLAG(vehicle->object.damage_flags, _object_dead_bit);
+}
+
 static unsigned long h2_medals_checksum(struct h2_medal_record const *record)
 {
 	unsigned char const *bytes = (unsigned char const *)record;
@@ -177,6 +219,7 @@ void h2_medals_game_start(void)
 {
 	memset(&h2_medals, 0, sizeof(h2_medals));
 	h2_medals_table_reset(&h2_medals.taken);
+	memset(h2_medals.driving, 0xFF, sizeof(h2_medals.driving));
 	if (!h2_medals_level())
 		return;
 	h2_medals.counting = h2_medals_runs_game();
@@ -204,6 +247,7 @@ void h2_medals_update(void)
 		if (alive && h2_medals.records[absolute].life_ticks < 0x7FFFFFFFUL)
 			h2_medals.records[absolute].life_ticks++;
 		h2_medals.carrying[absolute] = alive && h2_medals_unit_carries_flag(player->unit_index);
+		h2_medals.driving[absolute] = alive ? h2_medals_unit_driving(player->unit_index) : NONE;
 	}
 }
 
@@ -260,6 +304,13 @@ void h2_medals_player_killed(long killing_player_index, long dead_player_index, 
 	{
 		h2_medals_award(killing_player_index, H2_MEDAL_FLAG_CARRIER_KILL);
 	}
+	/* the opponent's vehicle destroyed, the driver with it (MCC's name of
+	the medal; the last tick's driver: the wreck may have thrown him out) */
+	if (dead_absolute >= 0 && dead_absolute < H2_MEDALS_PLAYERS &&
+		(h2_medals_vehicle_dead(h2_medals.driving[dead_absolute]) || h2_medals_vehicle_dead(h2_medals_unit_driving(dead->unit_index))))
+	{
+		h2_medals_award(killing_player_index, H2_MEDAL_KILLED_VEHICLE);
+	}
 	/* the longest spree (statistic 12), the kills of each (function_197160) */
 	if (kills_in_a_row > (short)record->best_spree)
 		record->best_spree = (unsigned short)kills_in_a_row;
@@ -279,6 +330,54 @@ void h2_medals_flag_returned(long player_index)
 {
 	if (h2_medals.counting && h2_medals_level())
 		h2_medals_award(player_index, H2_MEDAL_FLAG_RETURN);
+}
+
+void h2_medals_boarded(long player_index)
+{
+	/* (the event's line and announcer on every machine; the count on the host's) */
+	if (!h2_medals_level() || player_index == NONE)
+		return;
+	h2_hud_mp_event(H2_HUD_EVENTS_GENERAL, H2_HUD_GENERAL_BOARDED_VEHICLE, player_index, NONE);
+	if (h2_medals.counting)
+		h2_medals_award(player_index, H2_MEDAL_BOARDED_VEHICLE);
+}
+
+static void h2_medals_type_count(long player_index, int which)
+{
+	struct h2_medal_record *record = h2_medals_own(player_index);
+
+	if (!record)
+		return;
+	if (record->type_counts[which] < 0xFFFF)
+		record->type_counts[which]++;
+	h2_medals.due = TRUE;
+	if (getenv("HALO_H2_MEDAL_LOG"))
+		platform_log("h2 medals: player %ld: objective count %d (%d)", (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index), which,
+			(int)record->type_counts[which]);
+}
+
+void h2_medals_king_kill(long killing_player_index, long dead_player_index, boolean friendly_fire, boolean killer_on_hill,
+	boolean dead_on_hill)
+{
+	if (!h2_medals.counting || !h2_medals_level() || friendly_fire || killing_player_index == NONE ||
+		killing_player_index == dead_player_index)
+	{
+		return;
+	}
+	if (dead_on_hill)
+		h2_medals_type_count(killing_player_index, H2_MEDALS_TYPE_ON_HILL);
+	if (killer_on_hill)
+		h2_medals_type_count(killing_player_index, H2_MEDALS_TYPE_FROM_HILL);
+}
+
+void h2_medals_territory_changed(long previous_player_index, long holder_player_index)
+{
+	if (!h2_medals.counting || !h2_medals_level())
+		return;
+	if (previous_player_index != NONE && player_try_and_get(previous_player_index))
+		h2_medals_type_count(previous_player_index, H2_MEDALS_TYPE_TERRITORIES_LOST);
+	if (holder_player_index != NONE && player_try_and_get(holder_player_index))
+		h2_medals_type_count(holder_player_index, H2_MEDALS_TYPE_TERRITORIES_TAKEN);
 }
 
 boolean h2_medals_active(void)

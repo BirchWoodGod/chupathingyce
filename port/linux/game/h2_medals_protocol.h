@@ -68,7 +68,10 @@ once to a machine that has loaded) */
 
 /* a player's record: each medal's count (capped), the longest spree, the
 ticks spent alive (the report's average life), kills of each of the first
-sixteen players */
+sixteen players, and the game type's two counts of the report's player
+page that this engine does not keep itself: King's kills on the hill and
+from it (Halo 2's statistics 28 and 27), Territories' taken and lost (43
+and 44) */
 struct h2_medal_record
 {
 	uint8_t counts[H2_MEDAL_COUNT];
@@ -76,9 +79,10 @@ struct h2_medal_record
 	uint16_t pad;
 	uint32_t life_ticks;
 	uint8_t kills_of[H2_MEDALS_VERSUS];
+	uint16_t type_counts[2];
 };
 
-/* the host's entry for one player (48 bytes) */
+/* the host's entry for one player (52 bytes) */
 struct h2_medals_net_entry
 {
 	uint8_t version;
@@ -87,9 +91,10 @@ struct h2_medals_net_entry
 	uint32_t life_ticks;
 	uint8_t counts[H2_MEDAL_COUNT];
 	uint8_t kills_of[H2_MEDALS_VERSUS];
+	uint16_t type_counts[2];
 };
 
-typedef char h2_medals_net_entry_size_check[sizeof(struct h2_medals_net_entry) == 48 ? 1 : -1];
+typedef char h2_medals_net_entry_size_check[sizeof(struct h2_medals_net_entry) == 52 ? 1 : -1];
 
 struct h2_medals_rate
 {

@@ -7,7 +7,7 @@ takes them. The handler itself (h2_medals.c h2_medals_network_handle) only
 passes the entries here, after the distributed netcode's size check, and
 only from the host.
 
-An input is a list of 48-byte entries, each after a byte that says the
+An input is a list of 52-byte entries, each after a byte that says the
 milliseconds since the last one in tens. Checked after every entry:
 whatever came in, every record the table knows is of a player in range,
 nothing is known of a player no entry named, a decoded entry's record is
@@ -94,7 +94,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 /* (without libFuzzer too) inputs from a fixed seed, many near a valid entry */
 int net_fuzz_checks(void)
 {
-	static uint8_t input[49 * 64];
+	static uint8_t input[(1 + sizeof(struct h2_medals_net_entry)) * 64];
 	uint32_t state = 0x6A09E667u;
 	int round;
 
@@ -104,12 +104,12 @@ int net_fuzz_checks(void)
 
 		for (i = 0; i < count; i++)
 		{
-			uint8_t *at = input + 49 * i;
+			uint8_t *at = input + (1 + sizeof(struct h2_medals_net_entry)) * i;
 			int k;
 
 			state = state * 1664525u + 1013904223u;
 			at[0] = (uint8_t)(state >> 24);
-			for (k = 0; k < 48; k++)
+			for (k = 0; k < (int)sizeof(struct h2_medals_net_entry); k++)
 			{
 				state = state * 1664525u + 1013904223u;
 				at[1 + k] = (uint8_t)(state >> 16);
@@ -128,13 +128,15 @@ int net_fuzz_checks(void)
 				}
 				record.best_spree = (uint16_t)(state >> 8);
 				record.life_ticks = state;
+				record.type_counts[0] = (uint16_t)(state >> 4);
+				record.type_counts[1] = (uint16_t)(state >> 14);
 				h2_medals_net_encode(&entry, (int)((state >> 8) & 127), &record);
 				memcpy(at + 1, &entry, sizeof(entry));
 				if (!(state & 7))
-					at[1 + (state >> 12) % 48] = (uint8_t)(state >> 20);
+					at[1 + (state >> 12) % sizeof(entry)] = (uint8_t)(state >> 20);
 			}
 		}
-		LLVMFuzzerTestOneInput(input, (size_t)(49 * count));
+		LLVMFuzzerTestOneInput(input, (1 + sizeof(struct h2_medals_net_entry)) * (size_t)count);
 	}
 	/* a seed for the fuzzer, and the plain cases */
 	{
@@ -147,12 +149,17 @@ int net_fuzz_checks(void)
 		record.counts[H2_MEDAL_5_KILLS_IN_A_ROW] = 1;
 		record.best_spree = 7;
 		record.life_ticks = 1800;
+		record.type_counts[0] = 2;
+		record.type_counts[1] = 1;
 		h2_medals_net_encode(&entry, 2, &record);
 		seed[0] = 5;
 		memcpy(seed + 1, &entry, sizeof(entry));
 		LLVMFuzzerTestOneInput(seed, sizeof(seed));
-		if (!h2_medals_table_get(&table, 2))
+		if (!h2_medals_table_get(&table, 2) || h2_medals_table_get(&table, 2)->type_counts[0] != 2 ||
+			h2_medals_table_get(&table, 2)->type_counts[1] != 1)
+		{
 			return 1;
+		}
 		entry.player = 200;
 		memcpy(seed + 1, &entry, sizeof(entry));
 		LLVMFuzzerTestOneInput(seed, sizeof(seed));

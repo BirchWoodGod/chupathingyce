@@ -29,6 +29,13 @@ void h2_medals_player_killed(long killing_player_index, long dead_player_index, 
 /* (game_engine_ctf.c) a flag taken from its stand or returned */
 void h2_medals_flag_grabbed(long player_index);
 void h2_medals_flag_returned(long player_index);
+/* (units.c unit_enter_seat) a player's unit took a vehicle's boarding seat */
+void h2_medals_boarded(long player_index);
+/* (game_engine_king.c) a King kill, either player on the hill */
+void h2_medals_king_kill(long killing_player_index, long dead_player_index, boolean friendly_fire, boolean killer_on_hill,
+	boolean dead_on_hill);
+/* (h2_territories.c) a territory's holder changed (NONE: neutral) */
+void h2_medals_territory_changed(long previous_player_index, long holder_player_index);
 
 /* whether a Halo 2 level's game is counted (or a joiner has the host's) */
 boolean h2_medals_active(void);

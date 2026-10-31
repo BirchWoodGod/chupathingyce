@@ -3944,8 +3944,21 @@ void game_engine_nonplayer_post_rasterize(
 			{
 				rectangle2d window_bounds;
 				long local_player_index;
+#ifdef HALO_LINUX
+				/* port: Halo 2's report fills the display: not the 640
+				columns this window is centred in on a wide screen
+				(render.c's halo_screen_ui_offset) */
+				boolean h2_menu_postgame_wanted(void);
+				boolean h2_report = h2_menu_postgame_wanted();
 
+				if (h2_report)
+					halo_screen_ui_offset(FALSE);
 				game_engine_post_rasterize_post_game();
+				if (h2_report)
+					halo_screen_ui_offset(TRUE);
+#else
+				game_engine_post_rasterize_post_game();
+#endif
 				window_bounds.x0 = 0;
 				window_bounds.x1 = 640;
 				window_bounds.y0 = 0;

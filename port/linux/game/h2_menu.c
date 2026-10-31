@@ -3460,13 +3460,16 @@ static void h2_pcr_type_values(struct carnage_report const *report, struct carna
 		snprintf(second, (size_t)size, "%d", (int)row->h2.counts[H2_MEDAL_FLAG_GRAB]);
 		break;
 	case game_engine_oddball:
-		snprintf(first, (size_t)size, "%ld", row->objective[0]);
-		snprintf(second, (size_t)size, "%ld", row->objective[1]);
+		/* (kills_on_ball, statistic 26, the carrier killed; kills_from_ball,
+		25, a kill with the ball: unknown_2bc1b0.cpp's 0x1a and 0x19) */
+		snprintf(first, (size_t)size, "%ld", row->objective[1]);
+		snprintf(second, (size_t)size, "%ld", row->objective[0]);
 		break;
 	case game_engine_king:
-		/* (no count of the hill's or the territories' kills here) */
-		snprintf(first, (size_t)size, "0");
-		snprintf(second, (size_t)size, "0");
+		/* (h2_medals.c: King's kills on the hill and from it, Territories'
+		taken and lost) */
+		snprintf(first, (size_t)size, "%d", (int)row->h2.type_counts[0]);
+		snprintf(second, (size_t)size, "%d", (int)row->h2.type_counts[1]);
 		break;
 	default:
 	{
@@ -3691,11 +3694,11 @@ int h2_menu_postgame_draw(void)
 		h2_menu_quad(bitmap, frame.x - half * frame.scale, top, frame.x + half * frame.scale, bottom, 0.0f, 0.0f, 1.0f, 1.0f,
 			h2_menu_color(0.72f * fade, 0.0f, 0.0f, 0.0f), H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
 		/* (the bars' bands: the header's and the buttons') */
-		h2_menu_quad(bitmap, frame.x - half * frame.scale, frame.y - (H2_MENU_TOP_BAR_Y + 34.0f) * frame.scale,
-			frame.x + half * frame.scale, frame.y - (H2_MENU_TOP_BAR_Y - 34.0f) * frame.scale, 0.0f, 0.0f, 1.0f, 1.0f,
+		h2_menu_quad(bitmap, frame.x - half * frame.scale, frame.y - (H2_PCR_TOP_BAR_Y + 34.0f) * frame.scale,
+			frame.x + half * frame.scale, frame.y - (H2_PCR_TOP_BAR_Y - 34.0f) * frame.scale, 0.0f, 0.0f, 1.0f, 1.0f,
 			h2_menu_color(0.55f * fade, 0.04f, 0.09f, 0.16f), H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
-		h2_menu_quad(bitmap, frame.x - half * frame.scale, frame.y - (H2_MENU_BOTTOM_BAR_Y + 34.0f) * frame.scale,
-			frame.x + half * frame.scale, frame.y - (H2_MENU_BOTTOM_BAR_Y - 34.0f) * frame.scale, 0.0f, 0.0f, 1.0f, 1.0f,
+		h2_menu_quad(bitmap, frame.x - half * frame.scale, frame.y - (H2_PCR_BOTTOM_BAR_Y + 34.0f) * frame.scale,
+			frame.x + half * frame.scale, frame.y - (H2_PCR_BOTTOM_BAR_Y - 34.0f) * frame.scale, 0.0f, 0.0f, 1.0f, 1.0f,
 			h2_menu_color(0.55f * fade, 0.04f, 0.09f, 0.16f), H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
 	}
 	/* the header, the buttons */
@@ -3802,10 +3805,9 @@ int h2_menu_postgame_draw(void)
 			h2_menu_lobby_text(&frame, body, 2, (short)top, 375, (short)(top - 40.0f), 600, red, green, blue, row->score[0] ? row->score : "0");
 			break;
 		case H2_PCR_TAB_PLAYER:
-			if (report->teams)
-				text[0] = 0;
-			else
-				h2_pcr_place_text(row->place, row->tied, text, sizeof(text));
+			/* (the player's own standing, a team game's too: texte0 of the
+			player rows, unknown_232d43.cpp) */
+			h2_pcr_place_text(row->place, row->tied, text, sizeof(text));
 			h2_pcr_type_values(report, row, first, second, sizeof(first));
 			h2_menu_lobby_text(&frame, body, 2, (short)top, -150, (short)(top - 40.0f), 0, red, green, blue, text);
 			h2_menu_lobby_text(&frame, body, 2, (short)top, 0, (short)(top - 40.0f), 200, red, green, blue, first);

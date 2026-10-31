@@ -51,6 +51,7 @@ void h2_medals_net_encode(struct h2_medals_net_entry *entry, int player, struct 
 	entry->life_ticks = record->life_ticks;
 	memcpy(entry->counts, record->counts, sizeof(entry->counts));
 	memcpy(entry->kills_of, record->kills_of, sizeof(entry->kills_of));
+	memcpy(entry->type_counts, record->type_counts, sizeof(entry->type_counts));
 }
 
 int h2_medals_net_decode(struct h2_medals_net_entry const *entry, int *player, struct h2_medal_record *record)
@@ -63,6 +64,7 @@ int h2_medals_net_decode(struct h2_medals_net_entry const *entry, int *player, s
 	record->life_ticks = entry->life_ticks;
 	memcpy(record->counts, entry->counts, sizeof(record->counts));
 	memcpy(record->kills_of, entry->kills_of, sizeof(record->kills_of));
+	memcpy(record->type_counts, entry->type_counts, sizeof(record->type_counts));
 	return 1;
 }
 
