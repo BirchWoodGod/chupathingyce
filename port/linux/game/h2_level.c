@@ -11096,6 +11096,13 @@ H2_ALIGN static void plane_add_body(struct build *build, short cluster, float x0
 		memcpy(bounds, b, sizeof(bounds));
 	else
 		bounds[0] = x0, bounds[1] = x1, bounds[2] = y0, bounds[3] = y1;
+	/* (a sheet smaller than the level - Headlong's harbour - only its own
+	area: the rows below always crossed the level's whole bounds) */
+	if (x0 > bounds[0] - 20.0f || x1 < bounds[1] + 20.0f || y0 > bounds[2] - 20.0f || y1 < bounds[3] + 20.0f)
+	{
+		bounds[0] = x0 + 20.0f, bounds[1] = x1 - 20.0f;
+		bounds[2] = y0 + 20.0f, bounds[3] = y1 - 20.0f;
+	}
 	for (k = 0; k < 4; k++)
 		xs[columns++] = x0 + (bounds[0] - 20.0f - x0) * k / 4, ys[rows++] = y0 + (bounds[2] - 20.0f - y0) * k / 4;
 	for (k = 0; k <= grid; k++)
@@ -11828,6 +11835,22 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 		/* (at its height: the shore's foam bands, a little above, drawn over it) */
 		if (getenv("HALO_H2_WATER_HEIGHT"))
 			height = (float)atof(getenv("HALO_H2_WATER_HEIGHT"));
+		/* (a sheet of a place, not a sea to the horizon: its middle and half
+		sizes at 0x90: Headlong's harbour, 0 -35 and 29 by 29 - as a sea it
+		flooded the streets below its height; the tag test's bay ends so,
+		read from a camera over the level. Zanzibar's, all 0, has none) */
+		{
+			unsigned char const *area = h2_cache_at(cache, waters + 0xAC * i + 0x90, 16);
+
+			if (area && readf(area + 8) > 0.0f && readf(area + 12) > 0.0f)
+			{
+				x0 = readf(area) - readf(area + 8);
+				x1 = readf(area) + readf(area + 8);
+				y0 = readf(area + 4) - readf(area + 12);
+				y1 = readf(area + 4) + readf(area + 12);
+				platform_log("h2 level: water %ld: at %.2f, a sheet %.1f..%.1f by %.1f..%.1f", i, height, x0, x1, y0, y1);
+			}
+		}
 		if (getenv("HALO_H2_DEBUG"))
 			fprintf(stderr, "h2 level: water %ld: at %.2f\n", i, height);
 		{
