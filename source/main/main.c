@@ -6659,7 +6659,9 @@ static void main_test_commands_update(
 				}
 			}
 		}
-		else if (!strncmp(commands[index].command, "@weapon ", 8))
+		/* "@give P name": as "@weapon", but the weapons P holds stay: the new one
+		in its hands, the one it held on its back or hip (the third-person tests) */
+		else if (!strncmp(commands[index].command, "@weapon ", 8) || !strncmp(commands[index].command, "@give ", 6))
 		{
 			long player_absolute_index = NONE;
 			char name[64];
@@ -6669,8 +6671,10 @@ static void main_test_commands_update(
 			struct data_iterator iterator;
 			struct player_datum *player;
 
+			boolean keep = commands[index].command[1] == 'g';
+
 			name[0] = '\0';
-			if (sscanf(commands[index].command + 8, "%ld %63[^;]", &player_absolute_index, name) == 2)
+			if (sscanf(commands[index].command + (keep ? 6 : 8), "%ld %63[^;]", &player_absolute_index, name) == 2)
 			{
 				char *slash;
 
@@ -6716,7 +6720,7 @@ static void main_test_commands_update(
 
 					/* (every weapon, the one in its hands too, which
 					unit_delete_all_weapons leaves) */
-					for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
+					for (slot = 0; !keep && slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
 					{
 						if (unit->unit.weapon_object_indices[slot] != NONE)
 						{
@@ -6724,15 +6728,18 @@ static void main_test_commands_update(
 							unit->unit.weapon_object_indices[slot] = NONE;
 						}
 					}
-					unit->unit.current_weapon_index = NONE;
-					unit->unit.desired_weapon_index = NONE;
+					if (!keep)
+					{
+						unit->unit.current_weapon_index = NONE;
+						unit->unit.desired_weapon_index = NONE;
+					}
 					object_placement_data_new(&placement, definition_index, NONE);
 					placement.position = object_get(player->unit_index)->object.position;
 					weapon_index = object_new(&placement);
 					platform_log("test command: player %ld (machine %ld) given %s: %s", player_absolute_index,
 						(long)player->network_player_data.machine_index, tag_get_name(definition_index),
 						weapon_index != NONE && unit_add_weapon_to_inventory(player->unit_index, weapon_index,
-							_unit_add_weapon_replace) ? "held" : "not taken");
+							keep ? _unit_add_weapon_normal : _unit_add_weapon_replace) ? "held" : "not taken");
 					/* (why not: the unit, its seat's label and the weapon's) */
 					if (weapon_index != NONE && object_get(weapon_index)->object.parent_object_index != player->unit_index)
 						platform_log("test command: unit %s (parent %lx), weapon label '%s', connected %d, usable %d",
