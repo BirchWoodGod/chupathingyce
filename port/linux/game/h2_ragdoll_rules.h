@@ -20,8 +20,8 @@ of every ragdoll joint's limits - a ragdoll constraint's twist, cone and
 plane, a limited hinge's range - and of its friction, `seconds` after the
 biped went limp: 1 + (1 - min(0.8 seconds, 1)) x 2, 1, 1.333 or 1.666 (by
 the biped's index), so a body falls loose for 1.25 seconds, its joints
-reaching their tags' limits and friction then (the multiplayer Spartan's
-and Elite's joints have no friction in their tags: 0) */
+reaching their tags' limits and friction then (the Spartan's and Elite's
+joints: 0 in their ragdoll constraints, 0.25 in their node edges) */
 real h2_ragdoll_settle_scale(
 	long biped_index,
 	real seconds);
@@ -50,7 +50,7 @@ boolean h2_ragdoll_death_push(
 	void *context,
 	real_vector3d *changes);
 
-/* (the bipd's +0x258, Halo 2's Spartan 1.2 and Elite 1.3: held to 0.7) */
+/* (the bipd's "head shot acc scale" +0x258, Halo 2's Spartan 1.2 and Elite 1.3: held to 0.7) */
 #define H2_RAGDOLL_PUSH_SCALE_MAXIMUM 0.7f
 
 #endif

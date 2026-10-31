@@ -116,6 +116,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 
 #include "ragdolls_solver.h"
 #include "ragdolls_props.h"
+#include "h2_jolt_ragdoll.h"
 #ifdef HALO_JOLT
 #include "physics_jolt.h"
 #include "h2_jolt_hull.h"
@@ -1485,6 +1486,7 @@ void ragdolls_props_map_loaded(
 					}
 				}
 			}
+			h2_jolt_ragdoll_map_loaded(cache, shared);
 			h2_cache_close(shared);
 		}
 		platform_log("h2 physics: %d physics materials from shared.map's globals", (int)props_materials.count);
@@ -4120,7 +4122,7 @@ static void props_jolt_vehicles(
 			if (free_slot == NONE)
 				continue;
 			memset(&desc, 0, sizeof(desc));
-			desc.motion = PHYSICS_JOLT_KINEMATIC;
+			desc.motion = props_jolt_on() ? PHYSICS_JOLT_KINEMATIC : PHYSICS_JOLT_PROXY;
 			desc.points = points;
 			desc.point_count = props_jolt_model_points(iterator.index, points, PROPS_JOLT_HULL_POINTS);
 			desc.convex_radius = 0.05f;
@@ -4316,6 +4318,65 @@ boolean ragdolls_props_hull_ignores(
 }
 
 #ifdef HALO_JOLT
+/* (the props on the ragdolls' solver: a kinematic body each, where the solver
+has it, for what else is in the world to meet: the rigid ragdolls) */
+static void props_jolt_proxies(
+	void)
+{
+	static float points[3 * PROPS_JOLT_HULL_POINTS];
+	short index;
+
+	for (index = 0; index < props.count; index++)
+	{
+		struct props_prop *prop = &props.props[index];
+		struct object_datum *object = object_try_and_get(prop->object_index);
+		float position[3], rotation[4];
+
+		if (prop->state == _prop_free || !object)
+		{
+			if (prop->jolt_body != NONE)
+				physics_jolt_remove_body(prop->jolt_body);
+			prop->jolt_body = NONE;
+			continue;
+		}
+		props_jolt_metres(&object->object.position, position);
+		ragdolls_props_jolt_quaternion(&object->object.forward, &object->object.up, rotation);
+		if (prop->jolt_body == NONE)
+		{
+			struct physics_jolt_body_desc desc;
+
+			memset(&desc, 0, sizeof(desc));
+			desc.motion = PHYSICS_JOLT_PROXY;
+			desc.points = points;
+			desc.point_count = props_jolt_model_points(prop->object_index, points, PROPS_JOLT_HULL_POINTS);
+			desc.convex_radius = 0.02f;
+			desc.cylinder_axis = -1;
+			memcpy(desc.position, position, sizeof(position));
+			memcpy(desc.rotation, rotation, sizeof(rotation));
+			desc.friction = 0.6f;
+			if (desc.point_count >= 4)
+				prop->jolt_body = physics_jolt_add_body(&desc);
+			prop->jolt_position = object->object.position;
+		}
+		else if (prop->state == _prop_awake || object->object.position.x != prop->jolt_position.x ||
+			object->object.position.y != prop->jolt_position.y || object->object.position.z != prop->jolt_position.z)
+		{
+			physics_jolt_move_kinematic(prop->jolt_body, position, rotation, 1.f / TICKS_PER_SECOND);
+			prop->jolt_position = object->object.position;
+		}
+	}
+}
+
+/* (ragdolls.c, a tick with a rigid ragdoll in the world: what moves in it) */
+void ragdolls_props_rigid_ragdolls_tick(
+	void)
+{
+	if (props_jolt_on() || !props_jolt.built || !physics_jolt_exists())
+		return;
+	props_jolt_vehicles();
+	props_jolt_proxies();
+}
+
 boolean ragdolls_props_hull_world(
 	void)
 {
