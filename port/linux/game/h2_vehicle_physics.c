@@ -157,6 +157,8 @@ struct h2vp_vehicle
 	unsigned char airborne_ticks;
 	unsigned char contact_ticks;
 	unsigned char upside_down_ticks;
+	/* (a rigid hull's: ticks by the game's at-rest rule) */
+	unsigned char rest_ticks;
 	/* (the Ghost's ground, f3010) */
 	real ground;
 	/* (the e-brake held, this tick) */
@@ -1776,6 +1778,16 @@ boolean h2_vehicle_physics_update(
 		real per_mass = (real)(TICKS_PER_SECOND * TICKS_PER_SECOND) / physics->mass;
 
 		physics_hull_state(vehicle_index, mass_points, passive, touching_mask, &s->last_velocity, &last_angular_velocity, &extra_force, &extra_torque);
+		/* (at rest by the game's rule for a whole second, the wheels' spring
+		and the solver settled: a hull perched for a tick is not) */
+		if (TEST_FLAG(vehicle->object.flags, _object_at_rest_bit))
+		{
+			s->rest_ticks = (unsigned char)MIN(s->rest_ticks + 1, 0xFF);
+			if (s->rest_ticks < TICKS_PER_SECOND)
+				vehicle->object.flags &= ~FLAG(_object_at_rest_bit);
+		}
+		else
+			s->rest_ticks = 0;
 		h2vp_scale(&extra_force, per_mass);
 		h2vp_scale(&extra_torque, per_mass);
 		h2_jolt_hull_push(vehicle_index, &extra_force, &extra_torque);

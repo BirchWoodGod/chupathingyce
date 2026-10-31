@@ -54,6 +54,8 @@ void platform_log(char const *format, ...);
 
 #ifdef HALO_JOLT
 
+long h2_cinematics_object_time(long object_index);
+
 #include "physics_jolt.h"
 
 #define H2JH_METRES 3.048f
@@ -282,6 +284,17 @@ static void h2jh_sync(struct h2jh_hull *hull, struct object_datum *object)
 		hull->position = object->object.position;
 		hull->forward = object->object.forward;
 		hull->up = object->object.up;
+		/* (put somewhere: its velocities the object's, not what the solver
+		gave it where it was) */
+		{
+			float linear[3], angular[3];
+
+			h2jh_velocities_to_body(hull, object, linear, angular);
+			physics_jolt_set_velocity(hull->body, linear, angular);
+			hull->velocity = object->object.translational_velocity;
+			hull->angular_velocity = object->object.angular_velocity;
+		}
+		return;
 	}
 	if (dv.i != 0.0f || dv.j != 0.0f || dv.k != 0.0f || dw.i != 0.0f || dw.j != 0.0f || dw.k != 0.0f)
 	{
@@ -331,6 +344,10 @@ boolean h2_jolt_hull_begin(long vehicle_index, struct h2vp_definition const *d, 
 		return hull != NULL;
 	}
 	hull->updated_tick = game_time_get();
+	if (h2jh_log() >= 3)
+		platform_log("h2 hull %08lx t%ld: out %d resting %d flags %lx parent %lx at %.2f %.2f %.2f", (unsigned long)vehicle_index, (long)game_time_get(), (int)hull->out_of_world,
+			(int)hull->resting, (unsigned long)object->object.flags, (unsigned long)object->object.parent_object_index, (double)object->object.position.x, (double)object->object.position.y,
+			(double)object->object.position.z);
 	if (hull->out_of_world)
 		return TRUE;
 	/* (its contacts of the last step: Halo 2's rule, h2_collision_damage.c) */
@@ -365,6 +382,12 @@ boolean h2_jolt_hull_begin(long vehicle_index, struct h2vp_definition const *d, 
 	hull->up = up;
 	hull->velocity = velocity;
 	hull->angular_velocity = spin;
+	if (h2jh_log() >= 2)
+	{
+		platform_log("h2 hull %08lx t%ld: at %.3f %.3f %.3f velocity %.2f %.2f %.2f wu/s spin %.1f %.1f %.1f deg/s up %.3f %.3f %.3f", (unsigned long)vehicle_index,
+			(long)game_time_get(), (double)at.x, (double)at.y, (double)at.z, (double)(velocity.i * 30.0f), (double)(velocity.j * 30.0f), (double)(velocity.k * 30.0f),
+			(double)RADIANS_TO_DEGREES(spin.i * 30.0f), (double)RADIANS_TO_DEGREES(spin.j * 30.0f), (double)RADIANS_TO_DEGREES(spin.k * 30.0f), (double)up.i, (double)up.j, (double)up.k);
+	}
 	physics_hull_move(vehicle_index, &at, &forward, &up, &velocity, &spin);
 	object->object.translational_velocity = velocity;
 	object->object.angular_velocity = spin;
@@ -444,8 +467,10 @@ void h2_jolt_hulls_before_step(void)
 			hull->object = NONE;
 			continue;
 		}
-		/* (riding on another object - a Pelican's cargo -: out of the world) */
-		if (object->object.parent_object_index != NONE || TEST_FLAG(object->object.flags, _object_no_collisions_bit))
+		/* (riding on another object - a Pelican's cargo -, or moved by a
+		cinematic's animation: out of the world) */
+		if (object->object.parent_object_index != NONE || TEST_FLAG(object->object.flags, _object_no_collisions_bit) ||
+			h2_cinematics_object_time(hull->object) != NONE)
 		{
 			if (!hull->out_of_world)
 			{
