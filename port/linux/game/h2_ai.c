@@ -2109,6 +2109,8 @@ static struct
 	short actor_location[RT_MAXIMUM_ACTORS];
 	/* (h2_ai_actor_output) a driver's ticks pressing on without moving, and
 	its ticks backing off from what stops it */
+	short foot_stuck[RT_MAXIMUM_ACTORS];
+	long foot_jumps;
 	short drive_stuck[RT_MAXIMUM_ACTORS], drive_reverse[RT_MAXIMUM_ACTORS];
 	/* (a driver this engine drives: its ticks without a path to its command
 	script's point) */
@@ -5065,7 +5067,16 @@ H2_ALIGN static void object_damage_damage_section_evaluate(short function_index,
 	if (!a)
 		return;
 	object = count > 2 && a[0] != NONE ? object_try_and_get(a[0]) : NULL;
-	if (object && argument_real(a[2]) >= 0.999f &&
+	/* (a vehicle's: its Halo 2 section takes it - the insertion pods' door, 500,
+	off with its ejection effect, as 03a, 06a and 08a's scripts open them) */
+	if (object && object->object.type == _object_type_vehicle)
+	{
+		extern boolean h2_vehicle_damage_section(long vehicle_index, char const *name);
+
+		if (argument_real(a[2]) >= 0.999f && !h2_vehicle_damage_section(a[0], (char const *)a[1]))
+			platform_log("h2 ai: %s has no damage section %s", tag_get_name(object->definition_index), (char const *)a[1]);
+	}
+	else if (object && argument_real(a[2]) >= 0.999f &&
 		!TEST_FLAG(_object_mask_unit, object->object.type) && object->object.type != _object_type_vehicle)
 	{
 		rt.sections_broken++;
@@ -6042,6 +6053,55 @@ H2_ALIGN void h2_ai_actor_output(
 	if (!rt.loaded)
 		return;
 	actor = actor_get(actor_index);
+	/* (on foot, pressing along its path and not moving for a second - a kerb this
+	engine's paths cross but its biped does not step up, 03a's Elites out of their
+	pods stood at the fort's slab for good -: a jump. Halo 2 crosses these by its
+	sector links' jump and hoist hints, which this engine's paths do not have) */
+	if (actor->meta.unit_index != NONE && (unit = object_try_and_get(actor->meta.unit_index)) != NULL &&
+		unit->object.parent_object_index == NONE && unit->object.type == _object_type_biped &&
+		DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+		real_vector3d const *v = &unit->object.translational_velocity;
+
+		if (actor->control.moving && actor->control.path.path.valid && v->i * v->i + v->j * v->j < 0.0004f)
+		{
+			if (++rt.foot_stuck[absolute] >= 30)
+			{
+				real_vector3d to, down = { 0.0f, 0.0f, -1.6f };
+				real length;
+				real_point3d from;
+				struct collision_result collision;
+
+				rt.foot_stuck[absolute] = 0;
+				vector_from_points3d(&unit->object.position, &actor->control.moving_towards_point, &to);
+				to.k = 0.0f;
+				length = (real)sqrt(to.i * to.i + to.j * to.j);
+				/* (a kerb ahead - the ground half a metre or so on stands above its feet:
+				up on it, as Halo 2's hoist does; else a jump) */
+				if (length > 0.01f)
+				{
+					from.x = unit->object.position.x + 0.7f * to.i / length;
+					from.y = unit->object.position.y + 0.7f * to.j / length;
+					from.z = unit->object.position.z + 1.3f;
+					if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+						FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit), &from, &down, actor->meta.unit_index, &collision) &&
+						collision.point.z > unit->object.position.z + 0.15f && collision.point.z < unit->object.position.z + 1.1f)
+					{
+						real_point3d on = collision.point;
+
+						on.z += 0.02f;
+						object_set_position(actor->meta.unit_index, &on, NULL, NULL);
+						rt.foot_jumps++;
+					}
+					else
+						actor_unit_control_jump(actor_index);
+				}
+			}
+		}
+		else
+			rt.foot_stuck[absolute] = 0;
+	}
 	if (actor->meta.unit_index == NONE || !(unit = object_try_and_get(actor->meta.unit_index)) || unit->object.parent_object_index == NONE)
 		return;
 	/* (cs_vehicle_boost true: as a player holds its boost - h2_vehicle_boost.c) */
@@ -6315,6 +6375,20 @@ void h2_ai_test_actors(void)
 			c ? c->move_point.x : 0.0f, c ? c->move_point.y : 0.0f, c ? c->move_point.z : 0.0f,
 			actor->meta.variant_definition_index != NONE ? tag_get_name(actor->meta.variant_definition_index) : "?",
 			unit ? unit->object.maximum_body_vitality : 0.0f, unit ? unit->object.maximum_shield_vitality : 0.0f);
+		if (unit && unit->object.type == _object_type_biped)
+		{
+			struct biped_datum *b = (struct biped_datum *)unit;
+
+			platform_log("h2 ai:   towards %.2f %.2f %.2f step %d of %d stuck %d jumps %ld", actor->control.moving_towards_point.x, actor->control.moving_towards_point.y,
+				actor->control.moving_towards_point.z, (int)actor->control.path.path.step_index, (int)actor->control.path.path.step_count,
+				(int)rt.foot_stuck[DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) % RT_MAXIMUM_ACTORS], rt.foot_jumps);
+			platform_log("h2 ai:   unit dmg %lx uflags %lx stun %d custom %d seat %d unit flags %lx at rest %d cluster %d v %.3f %.3f %.3f throttle %.2f %.2f %.2f output %.2f %.2f biped flags %lx airborne %d anim %d/%d frame %d",
+				(unsigned long)unit->object.damage_flags, (unsigned long)b->unit.flags, (int)b->unit.body_stun_ticks, (int)b->unit.animation.state, (int)b->unit.parent_seat_index, (unsigned long)unit->object.flags, TEST_FLAG(unit->object.flags, _object_at_rest_bit) != 0, (int)unit->object.location.cluster_index,
+				unit->object.translational_velocity.i, unit->object.translational_velocity.j, unit->object.translational_velocity.k,
+				b->unit.throttle.i, b->unit.throttle.j, b->unit.throttle.k, actor->output.throttle.i, actor->output.throttle.j,
+				(unsigned long)b->biped.flags, (int)b->biped.airborne_ticks, (int)unit->object.animation.state.index, (int)b->unit.animation.state,
+				(int)unit->object.animation.state.frame_index);
+		}
 	}
 }
 
