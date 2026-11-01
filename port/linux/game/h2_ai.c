@@ -6998,6 +6998,49 @@ void h2_ai_test_command(char const *text)
 	squad's first actor's collision material named MATERIAL (a Hunter's
 	"armor" or "skin"), as a projectile's impact does (the shots to kill
 	tests: object_cause_damage, the model's damage table path) */
+	/* ("rays": a bullet's line at the squad's first actor from 8 sides, chest high
+	and at the head: the collision material each lands on) */
+	if (!strcmp(verb, "rays"))
+	{
+		long actors[RT_MAXIMUM_ACTORS];
+
+		if (actors_of(squad, actors, RT_MAXIMUM_ACTORS) > 0)
+		{
+			long unit_index = actor_get(actors[0])->meta.unit_index;
+			struct object_datum *unit = object_get(unit_index);
+			struct collision_model const *collision_model = collision_model_definition_get(object_definition_get(unit->definition_index)->object.collision_model.index);
+			real_point3d at;
+			real heights[3] = { 0.25f, 0.45f, 0.65f };
+			int a, h;
+
+			object_get_origin(unit_index, &at);
+			platform_log("h2 ai: rays: facing %.2f %.2f", unit->object.forward.i, unit->object.forward.j);
+			for (h = 0; h < 3; h++)
+			{
+				for (a = 0; a < 8; a++)
+				{
+					real base = (real)atan2(unit->object.forward.j, unit->object.forward.i) + (real)a * 0.7853982f;
+					real_point3d from = at;
+					real_vector3d way;
+					struct collision_result result;
+
+					from.x += 2.0f * (real)cos(base), from.y += 2.0f * (real)sin(base), from.z += heights[h];
+					way.i = at.x - from.x, way.j = at.y - from.y, way.k = 0.0f;
+					if (collision_test_vector(FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_bipeds_bit) | FLAG(_collision_test_front_facing_surfaces_bit), &from, &way, NONE, &result) &&
+						result.object_index == unit_index)
+					{
+						struct damage_resistance_material const *dm = result.material_index >= 0 && result.material_index < collision_model->resistance.materials.count ?
+							TAG_BLOCK_GET_ELEMENT(&collision_model->resistance.materials, result.material_index, struct damage_resistance_material) : NULL;
+
+						platform_log("h2 ai: rays: height %.2f from %d deg: material %d %s", heights[h], a * 45, (int)result.material_index, dm ? dm->name : "?");
+					}
+					else
+						platform_log("h2 ai: rays: height %.2f from %d deg: misses", heights[h], a * 45);
+				}
+			}
+		}
+		return;
+	}
 	if (!strcmp(verb, "hit"))
 	{
 		char weapon_name[64], material_name[64];
