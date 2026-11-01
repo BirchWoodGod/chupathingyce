@@ -6886,8 +6886,27 @@ H2_ALIGN void h2_ai_actor_output(
 						rt.foot_route_free[absolute] = TRUE;
 						rt.foot_advances++;
 					}
-					else if (getenv("HALO_H2_AI_DEBUG"))
-						platform_log("h2 ai: charge without a route: from sector %ld to %ld", nav_locate(n, &unit->object.position), nav_locate(n, &r->target));
+					else
+					{
+						/* (no way on the mesh - its sectors joined by links narrower than
+						a search's width - and a clear line: straight on) */
+						real_vector3d line;
+						real_point3d eye = unit->object.position;
+
+						eye.z += 0.5f;
+						vector_from_points3d(&eye, &prop->body_position, &line);
+						if (!flier_line_blocked(&eye, &line, actor->meta.unit_index))
+						{
+							r->points[0] = r->target;
+							r->kinds[0] = 0;
+							r->count = 1;
+							r->index = 0;
+							rt.foot_route_until[absolute] = game_time_get() + 45;
+							rt.foot_route_free[absolute] = TRUE;
+						}
+						else if (getenv("HALO_H2_AI_DEBUG"))
+							platform_log("h2 ai: charge without a route: from sector %ld to %ld", nav_locate(n, &unit->object.position), nav_locate(n, &r->target));
+					}
 				}
 			}
 			else if (n && prop->line_of_sight != _ai_line_of_sight_clear && prop->line_of_sight != _ai_line_of_sight_occluded)
