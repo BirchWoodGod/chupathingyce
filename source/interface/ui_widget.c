@@ -6821,7 +6821,8 @@ static void widget_instance_render_recursive(
 			/* (port: a map's own picture - a Custom Edition map's, a Halo 2
 			map's (h2_map_picture.c) - drawn whole into the widget, scaled) */
 			boolean fit = h2_emblem_picture || custom_edition_picture ||
-				menu_tags_bitmap_fits_widget(definition->background_bitmap.index);
+				menu_tags_bitmap_fits_widget(definition->background_bitmap.index) ||
+				(definition->flags & (1UL << 15)) != 0;
 
 			if (margin > 0 && bounds.x0 <= 0 && bounds.x1 >= 640)
 			{
@@ -6913,6 +6914,27 @@ static void widget_instance_render_recursive(
 	}
 	if (render_children)
 	{
+#ifdef HALO_LINUX
+		/* port: "clip_children" (menu_tags.c): its children are drawn inside its own bounds alone, cut to them */
+		rectangle2d children_clip;
+		rectangle2d *clip_for_children = clip_rect;
+
+		if (definition->flags & (1UL << 15))
+		{
+			children_clip.x0 = (short)(definition->bounds.x0 + offset.x);
+			children_clip.x1 = (short)(definition->bounds.x1 + offset.x);
+			children_clip.y0 = (short)(definition->bounds.y0 + offset.y);
+			children_clip.y1 = (short)(definition->bounds.y1 + offset.y);
+			if (clip_rect)
+			{
+				children_clip.x0 = MAX(children_clip.x0, clip_rect->x0);
+				children_clip.x1 = MIN(children_clip.x1, clip_rect->x1);
+				children_clip.y0 = MAX(children_clip.y0, clip_rect->y0);
+				children_clip.y1 = MIN(children_clip.y1, clip_rect->y1);
+			}
+			clip_for_children = &children_clip;
+		}
+#endif
 		for (child = widget->child; child; child = child->next)
 		{
 			focus = child == widget->focused_child;
@@ -6921,7 +6943,11 @@ static void widget_instance_render_recursive(
 				widget->type == _ui_widget_type_column_list);
 			widget_instance_render_recursive(
 				child,
+#ifdef HALO_LINUX
+				clip_for_children,
+#else
 				clip_rect,
+#endif
 				offset,
 				focus,
 				use_nifty_plasma_fx);

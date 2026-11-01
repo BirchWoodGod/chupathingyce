@@ -2454,26 +2454,8 @@ static void h3_campaign_update(struct widget_instance *widget)
 		snprintf(text, sizeof(text), "%s %s %s\n%s", h3_campaign_h2() ? h3_campaign_h2_name() : T(h3_level_names[h3_campaign.level]),
 			T("on"), T(h3_difficulty_names[h3_campaign.difficulty]), coop ? T("Co-op at Mission Start") :
 			resumes ? T("at Last Checkpoint") : T("at Mission Start"));
-		/* (Halo 2's mission: its own short description; Halo CE's: where the game starts) */
-		if (h3_campaign_h2())
-		{
-			char description[260];
-
-			if (!h2_level_description(cache_files_map_directory(), h3_h2_levels[h3_campaign.h2_levels[h3_campaign.h2_mission]].file,
-				description, sizeof(description)))
-				snprintf(description, sizeof(description), "%s", T("Halo 2's mission, from your own files."));
-			h3_dialog_text_wrapped(named(screen, "caption"), description);
-		}
-		else
-		{
-			char caption[96];
-
-			snprintf(caption, sizeof(caption), "%s", coop ? T("Co-op at Mission Start") : resumes ? T("at Last Checkpoint") :
-				T("at Mission Start"));
-			if (caption[0] >= 'a' && caption[0] <= 'z')
-				caption[0] = (char)(caption[0] - 'a' + 'A');
-			text_show(named(screen, "caption"), caption);
-		}
+		/* (Halo 3's two lines under the banner, both games: "<mission> on <difficulty>", "at Mission Start") */
+		text_show(named(screen, "caption"), text);
 		/* (said when it changes: the tests read it) */
 		{
 			static char said[192];
@@ -2502,17 +2484,18 @@ static void h3_campaign_update(struct widget_instance *widget)
 	}
 	/* (the level pictures are Halo CE's; a Halo 2 mission's is its own map
 	shot, read from the player's map - h2_map_picture.c) */
+	text_show(named(screen, "edit_prompt"), T("Edit Campaign Options"));
 	if ((found = named(screen, "picture")) != NULL)
 	{
 		found->animation.current_frame_index = h3_campaign_h2() ?
 			h2_map_picture_frame(h3_h2_levels[h3_campaign.h2_levels[h3_campaign.h2_mission]].file, TRUE) : h3_campaign.level;
 		widget_instance_set_visibility_recursive(found, TRUE);
 	}
-	/* (the difficulty's badge is Halo CE's picture's: none on Halo 2's, which has none) */
+	/* (the difficulty's badge, on the banner's left, both games: it follows the difficulty) */
 	if ((found = named(screen, "emblem")) != NULL)
 	{
 		found->animation.current_frame_index = h3_campaign.difficulty;
-		widget_instance_set_visibility_recursive(found, !h3_campaign_h2());
+		widget_instance_set_visibility_recursive(found, TRUE);
 	}
 }
 
@@ -4346,6 +4329,9 @@ static struct
 	its maps' indices (map_cursor and map_view are rows of it) */
 	short map_kinds[H3_MAXIMUM_MAPS];
 	boolean folders_on;
+	/* (the games level, as the game variants' categories: the rows are the folders, a row 1000 + the kind; Cross
+	enters one, Circle comes back; the picker opens inside the game of the lobby's map) */
+	boolean folder_top;
 	short folder;
 	short folder_rows[H3_MAXIMUM_MAPS];
 	short folder_row_count;
@@ -4829,11 +4815,23 @@ static char const *h3_mp_folder_name(short kind)
 
 /* the folder open's maps: their indices, in the list's order (every map
 with no folder level) */
+#define H3_MP_FOLDER_ROW 1000
+
 static void h3_mp_folder_rows_make(void)
 {
 	short index;
 
 	h3_mp.folder_row_count = 0;
+	if (h3_mp.folders_on && h3_mp.folder_top)
+	{
+		/* (the games: a row for each folder with maps, 1000 + its kind) */
+		for (index = 0; index < NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS; index++)
+		{
+			if (h3_mp.folder_counts[index] > 0)
+				h3_mp.folder_rows[h3_mp.folder_row_count++] = (short)(H3_MP_FOLDER_ROW + index);
+		}
+		return;
+	}
 	for (index = 0; index < h3_mp.map_count; index++)
 	{
 		if (!h3_mp.folders_on || h3_mp.map_kinds[index] == h3_mp.folder)
@@ -4862,6 +4860,7 @@ static void h3_mp_folder_open(short kind)
 	short index;
 
 	h3_mp.folder = kind;
+	h3_mp.folder_top = FALSE;
 	h3_mp_folder_rows_make();
 	h3_mp.map_cursor = 0;
 	for (index = 0; index < h3_mp.folder_row_count; index++)
@@ -4947,6 +4946,7 @@ static void h3_mp_maps_read(void)
 				folders += h3_mp.folder_counts[kind] > 0 ? 1 : 0;
 			h3_mp.folders_on = folders >= 2;
 			h3_mp.folder = h3_mp.map_kinds[chosen];
+			h3_mp.folder_top = FALSE;
 		}
 		h3_mp_folder_rows_make();
 		h3_mp.map_cursor = 0;
@@ -4984,20 +4984,12 @@ static void h3_mp_maps_update(struct widget_instance *list)
 		h3_mp_variants_update(list);
 		return;
 	}
-	/* (inside a folder: the triggers step to the next folder, not a page) */
-	if (h3_mp.folders_on && h3_mp.map_page)
-	{
-		h3_mp_folder_open(h3_mp_folder_step(h3_mp.folder, h3_mp.map_page));
-		h3_mp.map_page = 0;
-	}
-	if (h3_mp.folders_on)
+	if (h3_mp.folders_on && !h3_mp.folder_top)
 	{
 		char title[96];
 
-		/* ("SELECT MAP: HALO 2   L/R: HALO CE": the folder open, the one the
-		triggers step to) */
-		snprintf(title, sizeof(title), T("%s: %s   L/R: %s"), T("SELECT MAP"), h3_mp_folder_name(h3_mp.folder),
-			h3_mp_folder_name(h3_mp_folder_step(h3_mp.folder, 1)));
+		/* ("SELECT MAP: HALO 2": inside a game; Circle goes back to the games) */
+		snprintf(title, sizeof(title), "%s: %s", T("SELECT MAP"), h3_mp_folder_name(h3_mp.folder));
 		text_show(named(screen, "title"), title);
 	}
 	else
@@ -5027,6 +5019,15 @@ static void h3_mp_maps_update(struct widget_instance *list)
 		child->disabled = !shown;
 		if (!shown)
 			continue;
+		if (map >= H3_MP_FOLDER_ROW)
+		{
+			snprintf(text, sizeof(text), "%s (%d)", h3_mp_folder_name((short)(map - H3_MP_FOLDER_ROW)),
+				(int)h3_mp.folder_counts[map - H3_MP_FOLDER_ROW]);
+			text_show(child, text);
+			if (index == h3_mp.map_view.row)
+				focus = child;
+			continue;
+		}
 		snprintf(text, sizeof(text), "%s", h3_mp.map_names[map]);
 		h3_capitals(text);
 		/* (one of the Xbox's maps whose file is not there, or cannot be
@@ -5046,10 +5047,24 @@ static void h3_mp_maps_update(struct widget_instance *list)
 	}
 	if (focus && focus != list->focused_child)
 		ui_widget_port_give_focus(list, focus);
-	if (target >= 0 && target < h3_mp.folder_row_count)
+	h3_scroll_arrows(screen, &h3_mp.map_view, h3_mp.folder_row_count);
+	if (target >= 0 && target < h3_mp.folder_row_count && h3_mp.folder_rows[target] >= H3_MP_FOLDER_ROW)
+	{
+		/* (a game: no picture, no map's text) */
+		if ((found = named(screen, "map_picture")) != NULL)
+			widget_instance_set_visibility_recursive(found, FALSE);
+		if ((found = named(screen, "map_text")) != NULL)
+			widget_instance_set_visibility_recursive(found, FALSE);
+		if ((found = named(screen, "map_why")) != NULL)
+			widget_instance_set_visibility_recursive(found, FALSE);
+	}
+	else if (target >= 0 && target < h3_mp.folder_row_count)
 	{
 		short map = h3_mp.folder_rows[target];
 		char said[288];
+
+		if ((found = named(screen, "map_picture")) != NULL)
+			widget_instance_set_visibility_recursive(found, TRUE);
 		char why[160];
 		boolean playable = map_check(h3_mp.map_paths[map], why, sizeof(why)) == _map_check_playable;
 
@@ -5143,6 +5158,12 @@ static boolean h3_mp_map_set(struct widget_instance *widget)
 	if (row < 0 || row >= h3_mp.folder_row_count)
 		return TRUE;
 	index = h3_mp.folder_rows[row];
+	/* (a game: its maps, the picker stays) */
+	if (index >= H3_MP_FOLDER_ROW)
+	{
+		h3_mp_folder_open((short)(index - H3_MP_FOLDER_ROW));
+		return FALSE;
+	}
 	/* (a map that cannot be played: not chosen, the picker stays on it, its
 	reason shown) */
 	if (map_check(h3_mp.map_paths[index], why, sizeof(why)) != _map_check_playable)
@@ -12633,6 +12654,24 @@ static boolean h3_mp_maps_back(void)
 			if (h3_mp.folder_rows[index] == h3_mp.pick_index)
 				h3_mp.map_cursor = index;
 		}
+		h3_mp.pick_refocus = TRUE;
+		h3_mp.map_said[0] = 0;
+		return FALSE;
+	}
+	/* (inside a game, back to the games - the picker stays) */
+	if (h3_mp.folders_on && !h3_mp.folder_top)
+	{
+		short kind = h3_mp.folder;
+
+		h3_mp.folder_top = TRUE;
+		h3_mp_folder_rows_make();
+		h3_mp.map_cursor = 0;
+		for (index = 0; index < h3_mp.folder_row_count; index++)
+		{
+			if (h3_mp.folder_rows[index] == H3_MP_FOLDER_ROW + kind)
+				h3_mp.map_cursor = index;
+		}
+		browser_view_reset(&h3_mp.map_view);
 		h3_mp.pick_refocus = TRUE;
 		h3_mp.map_said[0] = 0;
 		return FALSE;

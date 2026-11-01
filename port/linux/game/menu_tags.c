@@ -338,6 +338,9 @@ static char const *const widget_flag_names[] =
 	"left_right_tabs_children", "up_down_tabs_items", "left_right_tabs_items", "no_focused_child",
 	"pass_unhandled_to_all_children", "render_any_controller", "pass_handled_to_all_children",
 	"main_menu_if_no_history", "tag_controller_index", "nifty_fx", "no_history",
+	/* (port) its children drawn only inside its own bounds - a picture larger than the window it shows through -, and
+	its own bitmap, if it has one, drawn whole into its bounds, scaled (the flags are 16 bits: one flag for both) */
+	"clip_children",
 };
 
 static char const *const widget_type_names[] = { "container", "text", "spinner", "column_list" };
