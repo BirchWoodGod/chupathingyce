@@ -5974,6 +5974,9 @@ H2_ALIGN void h2_ai_actor_orders(
 			}
 		}
 	}
+	/* (a sniper crouches where it stands: the real engine's, 03a, firing from a knee) */
+	if (actor->meta.definition_index != NONE && strstr(tag_get_name(actor->meta.definition_index), "jackal_sniper"))
+		actor->orders.move.stationary_crouch = TRUE;
 	/* (below active a Halo 2 actor is in its patrol mode (mode 1 here: asleep, kept), its relaxed stance and
 	walk - the H2EK's tag build: "patrol", combat status 1, a Jackal at 0.4 wu/s
 	against combat's 2; this engine's alert seat, h2_animation.c) */
