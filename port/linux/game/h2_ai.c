@@ -5755,6 +5755,14 @@ H2_ALIGN void h2_ai_actor_orders(
 				_actor_movement_type_combat : _actor_movement_type_alert;
 		}
 	}
+	/* (below active a Halo 2 actor is in its patrol mode (mode 1 here: asleep, kept), its relaxed stance and
+	walk - the H2EK's tag build: "patrol", combat status 1, a Jackal at 0.4 wu/s
+	against combat's 2; this engine's alert seat, h2_animation.c) */
+	if (actor->orders.move.override_movement_type == NONE && actor->state.mode != 1 &&
+		actor_combat_status(actor_index) < 3)
+	{
+		actor->orders.move.override_movement_type = _actor_movement_type_alert;
+	}
 	/* (ai_suppress_combat) */
 	if (DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS &&
 		(rt.combat_suppressed[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) / 32] >> (DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % 32)) & 1)
@@ -6397,6 +6405,36 @@ void h2_ai_test_actors(void)
 			c ? c->move_point.x : 0.0f, c ? c->move_point.y : 0.0f, c ? c->move_point.z : 0.0f,
 			actor->meta.variant_definition_index != NONE ? tag_get_name(actor->meta.variant_definition_index) : "?",
 			unit ? unit->object.maximum_body_vitality : 0.0f, unit ? unit->object.maximum_shield_vitality : 0.0f);
+		if (unit && unit->object.type == _object_type_biped)
+		{
+			struct unit_datum *u = unit_get(actor->meta.unit_index);
+			struct animation_graph *graph = u->object.animation.animation_graph_index != NONE ?
+				animation_graph_definition_get(u->object.animation.animation_graph_index) : NULL;
+			short index = u->object.animation.state.index;
+
+			if (graph && index >= 0 && index < graph->animations.count)
+			{
+				struct animation const *a = TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation);
+				real dx = 0.0f;
+				short f;
+
+				for (f = 0; a->frame_info_type > 0 && f < a->frame_count; f++)
+				{
+					float const *p = (float const *)animation_get_frame_info(a, f, a->frame_info_type == 1 ? 8 : a->frame_info_type == 2 ? 12 : 16);
+
+					dx += p[0];
+				}
+				platform_log("h2 ai:   its %d frames, info type %d, root dx %.3f a loop, loop frame %d; velocity %.3f wu/s",
+					(int)a->frame_count, (int)a->frame_info_type, dx, (int)a->private_loop_frame_index,
+					30.0f * (real)sqrt(unit->object.translational_velocity.i * unit->object.translational_velocity.i +
+						unit->object.translational_velocity.j * unit->object.translational_velocity.j));
+			}
+			platform_log("h2 ai:   animation %d (%s) frame %d, seat %d class %d type %d base seat %d state %d",
+				(int)index, graph && index >= 0 && index < graph->animations.count ?
+				TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation)->name : "?",
+				(int)u->object.animation.state.frame_index, (int)u->unit.animation.seat_index, (int)u->unit.animation.weapon_index, (int)u->unit.animation.weapon_type_index,
+				(int)u->unit.animation.base_seat_index, (int)u->unit.animation.state);
+		}
 	}
 }
 
