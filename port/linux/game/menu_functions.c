@@ -2172,10 +2172,16 @@ static void h3_campaign_update(struct widget_instance *widget)
 	/* (EXTRAS: one plain row that opens the list; how many of what it holds are on) */
 	if (named(screen, "extras_row"))
 	{
+		/* (nothing shown that does nothing: the skulls are Halo 2's alone, so on Halo CE the row says so
+		and is not taken) */
 		snprintf(text, sizeof(text), "%s: ", T("EXTRAS"));
-		snprintf(text + strlen(text), sizeof(text) - strlen(text), T("%d ON"), (int)h3_extras_on_total());
+		if (h3_campaign_h2())
+			snprintf(text + strlen(text), sizeof(text) - strlen(text), T("%d ON"), (int)h3_extras_on_total());
+		else
+			snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s", T("HALO 2 ONLY"));
 		h3_capitals(text);
 		text_show(named(screen, "extras_row"), text);
+		named(screen, "extras_row")->disabled = !h3_campaign_h2();
 	}
 	/* (as the Xbox's: the saved game's level on its difficulty goes on from
 	its checkpoint; on another difficulty, starting replaces it - the
@@ -7926,7 +7932,10 @@ under or above; the focus back on the grid's row) */
 			/* (up or down by where the list put the focus among the shown
 			rows, wrapping: Up from the first row lands on the last, which
 			is a row up, not down) */
-			boolean down = (focused_slot - grid_slot + slot) % slot == 1;
+			/* (the nearer way round: a row the list skips - one that is shown but cannot take the focus -
+			made Down land two rows on, which "exactly one on" took for Up) */
+			short forward = (focused_slot - grid_slot + slot) % slot, back = (grid_slot - focused_slot + slot) % slot;
+			boolean down = forward <= back;
 			short cells = visors ? PLAYER_COSMETICS_VISORS : ONLINE_CUSTOM_GRID_CELLS;
 			short at = visors ? h3_custom.visor : (short)(h3_custom_color_of(profile) + 1);
 
