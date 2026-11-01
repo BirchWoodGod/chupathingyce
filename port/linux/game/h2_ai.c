@@ -6335,6 +6335,28 @@ H2_ALIGN void h2_ai_actor_output(
 			actor->orders.move.destination.destination_type, c ? c->move_surface : -2L, actor->control.path.path.valid, actor->control.moving);
 }
 
+/* (the test driver, main.c) the next point of Halo 2's walking mesh from one place
+towards another, at least 1.5 wu on; FALSE: none */
+H2_ALIGN boolean h2_ai_test_route(real_point3d const *from, real_point3d const *to, real_point3d *next)
+{
+	struct rt_nav *n = global_structure_bsp_index >= 0 && global_structure_bsp_index < RT_MAXIMUM_FRAME_BSPS ?
+		rt.nav[global_structure_bsp_index] : NULL;
+	real_point3d points[RT_ROUTE_POINTS];
+	short count, k;
+
+	if (!n || (count = nav_path(n, from, to, 1.0f, points, RT_ROUTE_POINTS)) <= 0)
+		return FALSE;
+	for (k = 0; k < count - 1; k++)
+	{
+		real dx = points[k].x - from->x, dy = points[k].y - from->y;
+
+		if (dx * dx + dy * dy > 1.5f * 1.5f)
+			break;
+	}
+	*next = points[k];
+	return TRUE;
+}
+
 /* (test command "@actors"): every living actor - its squad, unit, place, what
 carries it, its action and its command script: where a mission's waited-on
 character really is */
