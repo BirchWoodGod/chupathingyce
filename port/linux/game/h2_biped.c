@@ -190,6 +190,7 @@ struct made_shader
 	the plasma shader's padding for the desktop's program) */
 	boolean shield_pass_read;
 	struct h2_plasma_shield_pass shield_pass;
+	short level_shader;         /* (plasma_mask_offset - a Jackal's shield -: the level's own shader of it, h2_level.c draws the pass; NONE) */
 	/* (Halo 2's overshield - the model's damage info's overshield shader:
 	a plasma over the whole biped while its shields are overcharged, its
 	colour by the overshield's amount, drawn as the object's modifier shader
@@ -1432,6 +1433,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		return NONE;
 	s = &biped->shaders[biped->shader_count];
 	memset(s, 0, sizeof(*s));
+	s->level_shader = NONE;
 	s->h2_shader = h2_shader;
 	s->base_bitmap = s->multipurpose_bitmap = NONE;
 	s->detail_bitmap = s->cube_bitmap = s->bump_bitmap = NONE;
@@ -1528,6 +1530,11 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		shader_tint(cache, h2_shader, tint);
 		if (mask != NONE)
 			diffuse = mask;
+		/* (plasma_mask_offset - a Jackal's shield, its noises through its
+		mask -: the level's shader of it, whose pass the PC draws as Halo 2's;
+		the Vita's has none, and keeps this tinted mask) */
+		if (strstr(template_name, "\\plasma_mask_offset") && host->level_shader)
+			s->level_shader = host->level_shader(host->context, h2_shader);
 		if (strstr(template_name, "\\plasma_shield"))
 		{
 			s->plasma = TRUE;
@@ -2748,7 +2755,8 @@ H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct mad
 	{
 		if (shader_slot[i] != NONE)
 			host->reference(c, shaders + CE_MODEL_SHADER_SIZE * shader_slot[i],
-				biped->shaders[i].plasma ? 'spla' : biped->shaders[i].transparent ? 'schi' : 'soso',
+				biped->shaders[i].level_shader != NONE ? 'schi' : biped->shaders[i].plasma ? 'spla' : biped->shaders[i].transparent ? 'schi' : 'soso',
+				biped->shaders[i].level_shader != NONE ? host->level_shader_id(host->context, biped->shaders[i].level_shader) :
 				host->tag_id(c, biped->first_tag + _tag_shaders + i));
 	}
 	/* geometries: parts, their vertices and strips in the tag data, a

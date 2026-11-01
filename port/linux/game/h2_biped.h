@@ -153,6 +153,10 @@ struct h2_biped_host
 	void (*set_root)(void *context, long index, unsigned long offset);
 	unsigned long (*bitmap_tag_id)(void *context, long bitmap);
 	long (*kit_find)(void *context, unsigned long group, char const *name);
+	/* the level's own converted shader of a Halo 2 shader (gathering: NONE
+	if it has none), and that shader's tag id (writing) */
+	short (*level_shader)(void *context, long h2_shader);
+	unsigned long (*level_shader_id)(void *context, short level_shader);
 
 	/* (writing) this engine's collision BSP at field from Halo 2's at h2
 	(its eight blocks), its surfaces' material material (NONE: theirs) */
