@@ -100,6 +100,11 @@ static struct
 	long kind_count;
 	struct h2vb_kind kinds[H2VB_MAXIMUM_KINDS];
 	volatile int local_driving;     /* (the input's: the local player drives a boosting vehicle) */
+	/* the Warthog's "jump" input: ticks it has been braked (h2_vehicle_tail_value) */
+	struct { long vehicle; long ticks; } brakes[H2VB_MAXIMUM_VEHICLES];
+	/* game_can_use_flashlights: flashlights_allowed's flag, and when it was set */
+	boolean flashlights;
+	long flashlights_time;
 } h2vb = { NONE };
 
 /* ---------- private code */
@@ -118,8 +123,11 @@ static void h2vb_level(void)
 	{
 		h2vb.vehicles[i].vehicle = NONE;
 		h2vb.hatches[i].vehicle = NONE;
+		h2vb.brakes[i].vehicle = NONE;
 	}
 	h2vb.kind_count = 0;
+	h2vb.flashlights = FALSE;
+	h2vb.flashlights_time = 0;
 }
 
 static void h2vb_hatch_update(long unit_index, struct unit_datum *unit);
@@ -238,6 +246,44 @@ static void h2vb_sound_update(long slot, long vehicle_index, boolean boosting)
 
 /* ---------- public code */
 
+/* the ticks a Warthog has been braked, vehicles.cpp's function_f5bf0: its
+handbrake (the jump button) held, or at over 1 wu/s its throttle against the way
+it moves. A vehicle with neither has no slot */
+static void h2vb_brake_update(long unit_index, struct unit_datum *unit)
+{
+	boolean braking = TEST_FLAG(unit->unit.control_flags, _unit_control_jump_bit);
+	long i, slot = NONE;
+
+	if (!braking && unit->unit.throttle.i != 0.0f && 30.0f * magnitude3d(&unit->object.translational_velocity) > 1.0f)
+	{
+		real along = dot_product3d(&unit->object.translational_velocity, &unit->object.forward);
+
+		braking = (unit->unit.throttle.i < 0.0f && along > 0.0f) || (unit->unit.throttle.i > 0.0f && along < 0.0f);
+	}
+	for (i = 0; i < H2VB_MAXIMUM_VEHICLES && slot == NONE; i++)
+	{
+		if (h2vb.brakes[i].vehicle == unit_index)
+			slot = i;
+	}
+	if (!braking)
+	{
+		if (slot != NONE)
+			h2vb.brakes[slot].vehicle = NONE;
+		return;
+	}
+	for (i = 0; i < H2VB_MAXIMUM_VEHICLES && slot == NONE; i++)
+	{
+		if (h2vb.brakes[i].vehicle == NONE)
+		{
+			slot = i;
+			h2vb.brakes[i].vehicle = unit_index;
+			h2vb.brakes[i].ticks = 0;
+		}
+	}
+	if (slot != NONE && h2vb.brakes[slot].ticks < 0xFE)
+		h2vb.brakes[slot].ticks++;
+}
+
 /* (units.c, each unit's update) a boosting vehicle's power from its
 driver's controls; its triggers let go while it boosts */
 void h2_vehicle_boost_update(long unit_index)
@@ -253,7 +299,10 @@ void h2_vehicle_boost_update(long unit_index)
 		return;
 	unit = (struct unit_datum *)object_try_and_get(unit_index);
 	if (unit && unit->object.type == _object_type_vehicle)
+	{
 		h2vb_hatch_update(unit_index, unit);
+		h2vb_brake_update(unit_index, unit);
+	}
 	if (!unit || unit->object.type != _object_type_vehicle || (slot = h2vb_slot(unit_index, TRUE)) == NONE)
 		return;
 	kind = &h2vb.kinds[h2vb.vehicles[slot].kind];
@@ -506,6 +555,51 @@ void h2_vehicle_boost_local_update(long unit_index)
 		((struct unit_datum *)parent)->unit.driver_object_index == unit_index && (h2vb_kind_of(parent->definition_index) != NONE ||
 		(h2_vehicle_physics_definition(parent->definition_index) &&
 		TEST_FLAG(h2_vehicle_physics_definition(parent->definition_index)->vehicle_flags, 17)));
+}
+
+/* a vehicle's "jump" (0 or 1, the Warthog's tail lights' sixth function,
+object_get_function_value): vehicles.cpp's 0x4000580 and function_f5d70, the
+first half second of a brake or while the handbrake is held. The tag test's
+Warthog shows its red flares with the jump button held and none after */
+real h2_vehicle_tail_value(long vehicle_index)
+{
+	struct unit_datum *unit = (struct unit_datum *)object_get(vehicle_index);
+	long i;
+
+	if (TEST_FLAG(unit->unit.control_flags, _unit_control_jump_bit))
+		return 1.0f;
+	for (i = 0; i < H2VB_MAXIMUM_VEHICLES; i++)
+	{
+		if (h2vb.brakes[i].vehicle == vehicle_index)
+			return h2vb.brakes[i].ticks < 15 ? 1.0f : 0.0f;
+	}
+	return 0.0f;
+}
+
+void h2_vehicle_flashlights_set(boolean allowed)
+{
+	h2vb_level();
+	if (h2vb.flashlights != allowed)
+	{
+		h2vb.flashlights = allowed;
+		h2vb.flashlights_time = game_time_get();
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 vehicles: flashlights %s", allowed ? "allowed" : "not allowed");
+	}
+}
+
+/* a headlight's (the seventh function): driver_seat_power by flashlights_allowed,
+unknown_0bffa0.cpp's function_c18e0's second's fade to the flag */
+real h2_vehicle_flashlight_value(long vehicle_index)
+{
+	struct unit_datum *unit = (struct unit_datum *)object_get(vehicle_index);
+	real time, fade;
+
+	h2vb_level();
+	time = (real)(game_time_get() - h2vb.flashlights_time) / 30.0f;
+	time = PIN(time, 0.0f, 1.0f);
+	fade = h2vb.flashlights ? time : 1.0f - time;
+	return fade * unit->unit.seat_power[0];
 }
 
 /* the Banshee's "wingtips" (0 .. 1, a contrail's fifth function, object_get_function_value): how hard it turns

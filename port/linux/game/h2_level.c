@@ -5026,22 +5026,24 @@ H2_ALIGN static short vehicle_input_fade_source(struct build *build, char const 
 	return 0;
 }
 
-/* whether a function of Halo 2's vehicles is scaled by flashlights_allowed,
-off on a multiplayer level: the Warthog's headlights, the Scorpion's headlight,
-the Ghost's and Wraith's antigrav light and boost light. That input
-(unknown_0bb760.cpp, 0x130006bb) is unknown_0bffa0.cpp's function_c18e0, a
-second's fade to g_5107e8's flag, false from every level's start: no code of
-the decompilation sets it, and units turn their flashlights off while it is
-clear (unit_object_type.cpp). MCC's driven Warthog on Zanzibar has no pool
-of light ahead of it (owner2/20261023065129). A campaign level keeps them: its
-flashlight works, by a setter not found.
+/* whether a function of Halo 2's vehicles is scaled by flashlights_allowed:
+the Warthog's headlights, the Scorpion's headlight, the Ghost's and Wraith's
+antigrav light and boost light. That input (unknown_0bb760.cpp, 0x130006bb) is
+unknown_0bffa0.cpp's function_c18e0, a second's fade to g_5107e8's flag, false
+from every level's start. The script function game_can_use_flashlights sets it
+(the tag test's console: its Warthog's lamps come on and go off with it), and
+only some campaign levels call it, Outskirts' for its dark areas. So on a level
+none of whose scripts calls it those parts are not made
+(h2_vehicle_function_flashlight_scaled); on one that does they go by the flag
+(_gated, h2_vehicle_flashlight_value). MCC's driven Warthog on Zanzibar has no
+pool of light ahead of it (owner2/20261023065129).
 HALO_H2_FLASHLIGHTS_ALLOWED keeps them everywhere */
-H2_ALIGN boolean h2_vehicle_function_flashlight_scaled(struct build *build, char const *function_name)
+H2_ALIGN static boolean vehicle_function_flashlight_input(struct build *build, char const *function_name)
 {
 	struct h2_cache *cache = build->cache;
 	long i;
 
-	if (!build->multiplayer || !function_name[0] || getenv("HALO_H2_FLASHLIGHTS_ALLOWED"))
+	if (!function_name[0] || getenv("HALO_H2_FLASHLIGHTS_ALLOWED"))
 		return FALSE;
 	for (i = 0; i < h2_cache_tag_count(cache); i++)
 	{
@@ -5069,6 +5071,18 @@ H2_ALIGN boolean h2_vehicle_function_flashlight_scaled(struct build *build, char
 		}
 	}
 	return FALSE;
+}
+
+H2_ALIGN boolean h2_vehicle_function_flashlight_gated(struct build *build, char const *function_name)
+{
+	return !build->multiplayer && vehicle_function_flashlight_input(build, function_name) &&
+		h2_scripts_call(build->cache, "game_can_use_flashlights");
+}
+
+H2_ALIGN boolean h2_vehicle_function_flashlight_scaled(struct build *build, char const *function_name)
+{
+	return vehicle_function_flashlight_input(build, function_name) &&
+		!h2_vehicle_function_flashlight_gated(build, function_name);
 }
 
 /* whether a shader lit by self_illum_color has no light: Halo 2's
@@ -6022,7 +6036,30 @@ plasma_done:;
 				added was a white block on every lamp. Not drawn: its faint
 				reflection (env_brightness) left out) */
 				if (strstr(template_name, "\\transparent\\two_add_env_illum"))
+				{
+					long d_count, b_count, k2;
+					unsigned long d_at, b_at;
+
+					/* (its alpha_blend_map, the hull's map, where it has one:
+					its alpha the lamp's mask as the lit panels' below, the
+					tag test's Warthog's red tail lamps) */
 					s->bitmap = NONE;
+					if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &d_count, &d_at) && d_count > 0 &&
+						h2_cache_block(build->cache, d_at + 4, 0xC, &b_count, &b_at))
+					{
+						for (k2 = 0; k2 < b_count && s->bitmap == NONE; k2++)
+						{
+							long candidate = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, b_at + 0xC * k2));
+							long made = candidate != NONE ? bitmap_for(build, candidate) : NONE;
+
+							if (made != NONE && build->bitmaps[made].type == 0 && !strstr(h2_cache_tag_name(build->cache, candidate), "default_"))
+							{
+								s->bitmap = made;
+								s->blend = 7;
+							}
+						}
+					}
+				}
 				else if (strstr(template_name, "_add"))
 					s->blend = 3;
 				if (getenv("HALO_H2_DEBUG"))
