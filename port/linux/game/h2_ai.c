@@ -4981,6 +4981,9 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 	{
 		tolerance = MAX(tolerance, 2.0f);
 	}
+	/* (a Hunter, charging, led over the mesh: it is wide, its point at a wall) */
+	if (actor_alive(c->actor_index) && actor_get(c->actor_index)->state.action == _actor_action_charge)
+		tolerance = MAX(tolerance, 1.5f);
 	if (distance_squared(&origin, &point) <= tolerance * tolerance ||
 		(origin.x - point.x) * (origin.x - point.x) + (origin.y - point.y) * (origin.y - point.y) <= tolerance * tolerance * 0.5f)
 	{
@@ -6647,8 +6650,45 @@ H2_ALIGN void h2_ai_actor_output(
 	{
 		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
 		real_vector3d const *v = &unit->object.translational_velocity;
+		if (getenv("HALO_H2_AI_TRACE") && game_time_get() % 30 == 0)
+			platform_log("h2 ai: foot %x moving %d status %d target %x next %ld until %ld enc %x squad %d action %d", (unsigned)actor_index, (int)actor->control.moving, (int)actor->state.combat_status,
+				(unsigned)actor->target.target_prop_index, rt.foot_advance_next[absolute], rt.foot_route_until[absolute], (unsigned)actor->meta.encounter_index, (int)actor->meta.squad_index, (int)actor->state.action);
 
 		/* (following Halo 2's own sectors round what stopped it - below) */
+		/* (a command script's move this engine does not make - an always-charging
+		Hunter's, charge holds it, 03a's stood out the 30 seconds of its cs_go_to -:
+		over the mesh) */
+		{
+			struct rt_command_script *move = command_script_of_actor(actor_index);
+
+			if (move && (move->flags & CS_MOVE) && !actor->control.moving && actor->state.action == _actor_action_charge &&
+				rt.foot_route_until[absolute] <= game_time_get() && global_structure_bsp_index >= 0 && global_structure_bsp_index < RT_MAXIMUM_FRAME_BSPS &&
+				rt.nav[global_structure_bsp_index])
+			{
+				struct rt_nav *n = rt.nav[global_structure_bsp_index];
+
+				if (!rt.routes[absolute])
+					rt.routes[absolute] = calloc(1, sizeof(struct rt_route));
+				if (rt.routes[absolute])
+				{
+					struct rt_route *r = rt.routes[absolute];
+
+					r->target = move->move_point;
+					r->time = game_time_get();
+					r->index = 0;
+					r->failed = FALSE;
+					n->use_hops = TRUE;
+					r->count = nav_path(n, &unit->object.position, &r->target, 1.0f, r->points, RT_ROUTE_POINTS);
+					n->use_hops = FALSE;
+					memcpy(r->kinds, n->kinds, sizeof(r->kinds));
+					if (r->count >= 1)
+					{
+						rt.foot_route_until[absolute] = game_time_get() + 60;
+						rt.foot_route_free[absolute] = TRUE;
+					}
+				}
+			}
+		}
 		/* (it knows where its target is, cannot see it and this engine finds it no
 		way - a ledge joined to the ground below only by Halo 2's jump links: 03a's first
 		Elites stood on theirs, the real ones walk down to their order's nearest
@@ -6656,7 +6696,7 @@ H2_ALIGN void h2_ai_actor_output(
 		if (!actor->control.moving && actor->state.combat_status >= 4 && actor->target.target_prop_index != NONE &&
 			rt.foot_route_until[absolute] <= game_time_get() && game_time_get() >= rt.foot_advance_next[absolute] &&
 			(actor->state.action == _actor_action_fight || actor->state.action == _actor_action_uncover || actor->state.action == _actor_action_guard ||
-				actor->state.action == _actor_action_search) &&
+				actor->state.action == _actor_action_search || actor->state.action == _actor_action_charge) &&
 			!command_script_of_actor(actor_index) && actor->meta.encounter_index != NONE && actor->meta.squad_index != NONE &&
 			!getenv("HALO_H2_AI_NO_FOOT_ROUTES"))
 		{
@@ -6665,7 +6705,35 @@ H2_ALIGN void h2_ai_actor_output(
 				rt.nav[global_structure_bsp_index] : NULL;
 
 			rt.foot_advance_next[absolute] = game_time_get() + 90;
-			if (n && prop->line_of_sight != _ai_line_of_sight_clear && prop->line_of_sight != _ai_line_of_sight_occluded)
+			if (n && actor->state.action == _actor_action_charge)
+			{
+				/* (a charge goes at its target, and this engine's found it no way -
+				a Hunter stood 8 wu off for good) */
+				if (!rt.routes[absolute])
+					rt.routes[absolute] = calloc(1, sizeof(struct rt_route));
+				if (rt.routes[absolute] && distance_squared(&unit->object.position, &prop->body_position) > 2.0f * 2.0f)
+				{
+					struct rt_route *r = rt.routes[absolute];
+
+					r->target = prop->body_position;
+					r->time = game_time_get();
+					r->index = 0;
+					r->failed = FALSE;
+					n->use_hops = TRUE;
+					r->count = nav_path(n, &unit->object.position, &r->target, 1.0f, r->points, RT_ROUTE_POINTS);
+					n->use_hops = FALSE;
+					memcpy(r->kinds, n->kinds, sizeof(r->kinds));
+					if (r->count >= 1)
+					{
+						rt.foot_route_until[absolute] = game_time_get() + 90;
+						rt.foot_route_free[absolute] = TRUE;
+						rt.foot_advances++;
+					}
+					else if (getenv("HALO_H2_AI_DEBUG"))
+						platform_log("h2 ai: charge without a route: from sector %ld to %ld", nav_locate(n, &unit->object.position), nav_locate(n, &r->target));
+				}
+			}
+			else if (n && prop->line_of_sight != _ai_line_of_sight_clear && prop->line_of_sight != _ai_line_of_sight_occluded)
 			{
 				struct encounter_definition *encounter = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters,
 					DATUM_INDEX_TO_ABSOLUTE_INDEX(actor->meta.encounter_index), struct encounter_definition);
