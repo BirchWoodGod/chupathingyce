@@ -7014,6 +7014,25 @@ void h2_ai_test_actors(void)
 
 			if (actor->emotions.berserk)
 				platform_log("h2 ai:   berserk, action %d", (int)actor->state.action);
+			if (actor->state.flying && local_player_get_player_index(0) != NONE && player_get(local_player_get_player_index(0))->unit_index != NONE)
+			{
+				real_point3d to;
+				real_vector3d way;
+				struct collision_result result;
+				long player_unit = player_get(local_player_get_player_index(0))->unit_index;
+
+				object_get_origin(player_unit, &to);
+				to.z += 0.5f;
+				vector_from_points3d(&actor->input.position.head_position, &to, &way);
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_bit) | FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_back_facing_surfaces_bit),
+					&actor->input.position.head_position, &way, actor->meta.unit_index, &result))
+				{
+					platform_log("h2 ai:   line to the player from %.1f %.1f %.1f: hits at t %.2f type %d object %s", actor->input.position.head_position.x, actor->input.position.head_position.y,
+						actor->input.position.head_position.z, result.t, (int)result.type, result.type == _collision_result_object && result.object_index != NONE ? tag_get_name(object_get(result.object_index)->definition_index) : "-");
+				}
+				else
+					platform_log("h2 ai:   line to the player clear");
+			}
 			if (actor->state.action == _actor_action_flee)
 				platform_log("h2 ai:   flee panic %d surprised %d stimuli panic %d shield %.2f hide %.2f", (int)actor->state.action_data.flee.panic_type, (int)actor->stimuli.was_surprised,
 					(int)actor->stimuli.panic_type, actor->input.shield_vitality, actor_definition_get(actor->meta.definition_index)->defensive.shield_fraction_hide);
