@@ -3531,7 +3531,7 @@ void lights_prepare_for_object_static(
 			/* (the mark of a cinematic's lights: h2_material_model_pass_program;
 			green, a hull's rather than a body's or what it holds) */
 			lighting->shadow_color.blue = 1.0009765625f;
-			if (!TEST_FLAG(_object_mask_biped | _object_mask_weapon, FLAG(object_get(object_index)->object.type)))
+			if (!((_object_mask_biped | _object_mask_weapon) & FLAG(object_get(object_index)->object.type)))
 				lighting->shadow_color.green = 1.0009765625f;
 			lighting->reflection_tint_color.alpha = 1.0f;
 			lighting->reflection_tint_color.red = lighting->reflection_tint_color.green = lighting->reflection_tint_color.blue = 1.0f;
