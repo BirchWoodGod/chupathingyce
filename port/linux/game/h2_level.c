@@ -6226,14 +6226,15 @@ plasma_done:;
 					platform_log("h2 level: %s: glass tint %06lx, bitmap %ld", h2_cache_tag_name(build->cache, tag), colour, (long)s->bitmap);
 			}
 		}
-		/* (the foam's own alpha is its shape; Halo 2 has a mask over it as
-		well: three quarters of it, HALO_H2_FOAM_ALPHA - a quarter (the milky
-		beach fix) left the shore's white bands all but gone, the owner's
-		real shots have them plain) */
+		/* (the foam's own alpha is its shape, its mask's over it whole -
+		clouds_simple_transparent: alpha map times mask, alpha blended, no
+		scale. Three quarters, then a quarter (the milky beach fix), left the
+		shore's white bands thin against the tag build; HALO_H2_FOAM_ALPHA a
+		test) */
 		if (foam && s->sky_bitmap2 != NONE && build->bitmaps[s->sky_bitmap2].format == 16)
-			build->bitmaps[s->sky_bitmap2].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.75f;
+			build->bitmaps[s->sky_bitmap2].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 1.0f;
 		else if (foam && s->bitmap != NONE && build->bitmaps[s->bitmap].format == 16)
-			build->bitmaps[s->bitmap].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.75f;
+			build->bitmaps[s->bitmap].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 1.0f;
 	transparent_done:
 		/* (a vehicle's lit parts and glows, by the function its parameters read) */
 		s->fade_source = shader_vehicle_fade_source(build, &t, tag);
