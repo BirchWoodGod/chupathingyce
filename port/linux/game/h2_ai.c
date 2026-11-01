@@ -7084,6 +7084,22 @@ void h2_ai_test_command(char const *text)
 		if (!strcmp(TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, i, struct hs_script)->name, script_name))
 			script = i;
 	}
+	/* ("whichbsp x y z": the BSPs whose mesh has a sector at the point) */
+	if (!strcmp(verb, "whichbsp"))
+	{
+		real_point3d point;
+		short b;
+
+		if (sscanf(text, "%*s %f %f %f", &point.x, &point.y, &point.z) == 3)
+		{
+			for (b = 0; b < RT_MAXIMUM_FRAME_BSPS; b++)
+			{
+				if (rt.nav[b] && nav_locate(rt.nav[b], &point) != NONE)
+					platform_log("h2 ai: @aitest: point %.1f %.1f %.1f on bsp %d", point.x, point.y, point.z, (int)b);
+			}
+		}
+		return;
+	}
 	if (squad == NONE && !(!strcmp(verb, "hit") && !strncmp(squad_name, "obj:", 4)))
 	{
 		platform_log("h2 ai: @aitest: no squad %s", squad_name);
