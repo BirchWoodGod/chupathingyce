@@ -248,6 +248,8 @@ struct shader
 	/* (senv) Halo 2's environment cube and its tints, its glow map and colour */
 	long cube_bitmap, illum_bitmap, multipurpose_bitmap;
 	long illum_three_tag;       /* (illum_3_channel) the Halo 2 glow map illum_bitmap was coloured from, or NONE */
+	unsigned long illum_three_low[3], illum_three_high[3];   /* (its channels, each flash's two colours) */
+	float illum_three_period;   /* (a flash's seconds, 0 none) */
 	short fade_source;          /* (schi) its framebuffer fade source: 3 the object's C out (the Ghost's boost glow) */
 	float detail_alpha;         /* (a model's material) its detail map's mean alpha - the specular mask's part; < 0 unknown */
 	boolean glow_by_object;     /* (soso) its glow the object's change colour A (an explosive's: whiter as it is hurt) */
@@ -3865,10 +3867,10 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 				cut from a 2048 dome with cloud edges in it: the same offset
 				swung each ripple between a cream cloud and the blue between,
 				a cell texture over the whole near sea (rounds 4-6). A box blur
-				of HALO_H2_WATER_SKY_BLUR texels each way (default 12: ~8 degrees; at 6 the cells still read in the near sea, runs/r6f vs r6g; ~4
+				of HALO_H2_WATER_SKY_BLUR texels each way (default 2, the bump's tilt halved: 12 washed the map out, the blocks were the map's horizon band under a full tilt; at 6 the cells still read in the near sea, runs/r6f vs r6g; ~4
 				degrees), wrapping in azimuth, clamped in elevation) */
 				{
-					long radius = getenv("HALO_H2_WATER_SKY_BLUR") ? atol(getenv("HALO_H2_WATER_SKY_BLUR")) : 12;
+					long radius = getenv("HALO_H2_WATER_SKY_BLUR") ? atol(getenv("HALO_H2_WATER_SKY_BLUR")) : 2;
 					unsigned char *pass = radius > 0 ? malloc((unsigned long)AZ * EL * 4) : NULL;
 
 					if (pass)
@@ -4313,17 +4315,26 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 			Headlong's adprojector_bldgfacade, "evacuation alert": an object's
 			shader glows by its base map through the multipurpose mask, and
 			the mask was left out for three channels, so the grey base stood
-			lit, no sign. Its base the coloured glow. Halo 2 flashes channels
-			b and c each 2.5 s; held here at their constants) */
+			lit, no sign. Its base the coloured glow, channels Halo 2 flashes
+			at the mean of their two colours - or, on the PC, the pass below) */
 			if (s->group == 'senv' && !s->in_bsp && s->illum_three_tag != NONE && s->multipurpose_bitmap == NONE &&
-				s->bitmap != NONE && strstr(build->bitmaps[s->bitmap].path, "gray_50_percent") && !getenv("HALO_H2_THREE_GLOW_OLD"))
+				s->plasma_illum_bitmap == NONE && s->bitmap != NONE && strstr(build->bitmaps[s->bitmap].path, "gray_50_percent") && !getenv("HALO_H2_THREE_GLOW_OLD"))
 			{
-				long glow_mask = multipurpose_from_glow(build, s->illum_three_tag);
+				long raw = s->illum_three_period > 0.0f && h2_caps_tier() != _h2_caps_tier_vita ? bitmap_for(build, s->illum_three_tag) : NONE;
 
-				if (glow_mask != NONE)
+				/* (where there is a program for it, the additive pass draws
+				the channels as they flash: rasterizer_xbox_models.c) */
+				if (raw != NONE)
+					s->plasma_illum_bitmap = raw;
+				else
 				{
-					s->bitmap = s->illum_bitmap;
-					s->multipurpose_bitmap = glow_mask;
+					long glow_mask = multipurpose_from_glow(build, s->illum_three_tag);
+
+					if (glow_mask != NONE)
+					{
+						s->bitmap = s->illum_bitmap;
+						s->multipurpose_bitmap = glow_mask;
+					}
 				}
 			}
 			/* (its bump map, for the per-pixel pass: rasterizer_xbox_models.c) */
@@ -4741,13 +4752,18 @@ H2_ALIGN static boolean three_channel_colours(unsigned long const *colours, long
 /* a channel colour Halo 2 flashes (a periodic colour animation: its colours
 at 4 and 16 of the function's data, the shader's constant the first - Headlong's
 "evacuation alert", channels b and c 0x400000 to red and to yellow each
-2.5 s) held at the two's mean: a map that is not animated */
-H2_ALIGN static void three_channel_flash_mean(struct build *build, unsigned long shader_address, unsigned long channels[3])
+2.5 s): high its other colour, period its seconds; channels left at their
+two's mean, for a shader that cannot flash */
+H2_ALIGN static void three_channel_flash_read(struct build *build, unsigned long shader_address, unsigned long channels[3],
+	unsigned long high[3], float *period)
 {
 	struct h2_cache *cache = build->cache;
 	long definition_count, property_count, k, c;
 	unsigned long definitions, properties;
 
+	*period = 0.0f;
+	for (c = 0; c < 3; c++)
+		high[c] = channels[c];
 	if (!h2_cache_block(cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
 		!h2_cache_block(cache, definitions + 0x3C, 0x14, &property_count, &properties))
 	{
@@ -4757,19 +4773,19 @@ H2_ALIGN static void three_channel_flash_mean(struct build *build, unsigned long
 	{
 		unsigned char const *property = h2_cache_at(cache, properties + 0x14 * k, 0x14);
 		unsigned char const *data = property && read32(property + 0xC) >= 20 ? h2_cache_at(cache, read32(property + 0x10), 20) : NULL;
-		unsigned long low, high;
+		unsigned long low, other;
 
 		if (!data || data[0] != 3 || !(data[1] & 0x20))
 			continue;
 		low = read32(data + 4) & 0xFFFFFF;
-		high = read32(data + 16) & 0xFFFFFF;
+		other = read32(data + 16) & 0xFFFFFF;
 		for (c = 0; c < 3; c++)
 		{
-			if (channels[c] == low && low != high)
+			if (channels[c] == low && high[c] == low && low != other)
 			{
-				channels[c] = (((low >> 16) + (high >> 16)) / 2) << 16 | (((low >> 8 & 255) + (high >> 8 & 255)) / 2) << 8 |
-					((low & 255) + (high & 255)) / 2;
-				low = high = 0xFFFFFFFFUL;  /* (one channel a property) */
+				high[c] = other;
+				memcpy(period, property + 8, 4);
+				break;
 			}
 		}
 	}
@@ -6394,8 +6410,21 @@ plasma_done:;
 									channels[q] = dimmed;
 								}
 							}
-							if (has_channels && !s->in_bsp)
-								three_channel_flash_mean(build, t.address, channels);
+							if (has_channels)
+							{
+								int q, w;
+
+								three_channel_flash_read(build, t.address, channels, s->illum_three_high, &s->illum_three_period);
+								for (q = 0; q < 3; q++)
+								{
+									unsigned long mean = 0;
+
+									s->illum_three_low[q] = channels[q];
+									for (w = 0; w < 3; w++)
+										mean |= ((((channels[q] >> (8 * w)) & 255) + ((s->illum_three_high[q] >> (8 * w)) & 255)) / 2) << (8 * w);
+									channels[q] = mean;
+								}
+							}
 							made = !illum_templates[illum_entry].three ? bitmap_for(build, b) :
 								has_channels ? three_channel_colours_bitmap(build, b, channels) : three_channel_glow_bitmap(build, b, colour);
 						}
@@ -15014,10 +15043,18 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 				free(out);
 		}
 	}
-	/* (a detail map: this engine doubles a detail (biased multiply), Halo
-	2's average a half - its colours scaled so they average a half: each
-	DXT block's two colour ends; 32-bit texels each) */
-	if ((b->neutral && !getenv("HALO_H2_DETAIL_AS_IS")) || b->colour_scale > 0.0f)
+	/* (a detail map: both doubled as they are - Halo 2's pass is
+	2 base detail, unscaled, so a detail averaging above a half lifts its
+	surface: Containment's snow and rock read 1.3 times darker with theirs
+	scaled to a half, and all but Relic of eight maps measured closer to
+	the tag build as they are. The classic tier, with no overbright
+	lightmap, still scales them (its detail colours to average a half:
+	each DXT block's two colour ends; 32-bit texels each);
+	HALO_H2_DETAIL_NEUTRAL=1 scales in any tier) */
+	boolean detail_neutral = b->neutral && !getenv("HALO_H2_DETAIL_AS_IS") &&
+		(h2_lighting_tier() != _h2_lighting_tier_h2 || getenv("HALO_H2_DETAIL_NEUTRAL"));
+
+	if (detail_neutral || b->colour_scale > 0.0f)
 	{
 		unsigned long k, stride = b->format == 14 ? 8 : (b->format == 15 || b->format == 16) ? 16 : 0, colour = stride == 16 ? 8 : 0;
 		double sum = 0.0;
@@ -15071,7 +15108,7 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 			0.25 0.1 0 by default: whole up close, gone from a distance, where a
 			detail tiled 32 times a base map (the cliffs' slate) reads as a
 			grid over the rock) */
-			if (b->neutral && !getenv("HALO_H2_DETAIL_AS_IS"))
+			if (detail_neutral)
 			{
 				float fade[16] = { 1.0f, 0.5f, 0.25f, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 				char const *text = getenv("HALO_H2_DETAIL_FADE");
@@ -17874,9 +17911,15 @@ H2_ALIGN static boolean h2_level_build_made(
 
 				region_reference(&tags, root + 0xBC, 'bitm', tag_id(bitmap_first + sh->plasma_illum_bitmap));
 				o = region_at(&tags, root);
-				memcpy(o + H2_MODEL_PLASMA_ILLUM_MAGIC_OFFSET, "H2PI", 4);
+				memcpy(o + H2_MODEL_PLASMA_ILLUM_MAGIC_OFFSET, sh->illum_three_period > 0.0f ? "H2TC" : "H2PI", 4);
 				for (c = 0; c < 3; c++)
-					write32(o + H2_MODEL_PLASMA_ILLUM_COLOUR_OFFSET + 4 * c, sh->plasma_illum_colours[c]);
+					write32(o + H2_MODEL_PLASMA_ILLUM_COLOUR_OFFSET + 4 * c, sh->illum_three_period > 0.0f ? sh->illum_three_low[c] : sh->plasma_illum_colours[c]);
+				if (sh->illum_three_period > 0.0f)
+				{
+					for (c = 0; c < 3; c++)
+						write32(o + H2_MODEL_THREE_FLASH_HIGH_OFFSET + 4 * c, sh->illum_three_high[c]);
+					writef(o + H2_MODEL_THREE_FLASH_PERIOD_OFFSET, sh->illum_three_period);
+				}
 			}
 			write16(o + 0x22, 7);
 			write16(o + 0x24, 4);
