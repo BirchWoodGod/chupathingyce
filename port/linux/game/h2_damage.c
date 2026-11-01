@@ -80,6 +80,46 @@ static struct
 	{ "elite", "objects\\characters\\elite\\elite_mp", { _material_elite, _material_elite_energy_shield } },
 };
 
+/* the armor classes of Halo 2's characters that are none of the species
+(the Hunter, Brute, Grunt, Jackal, Marine, Drone, Sentinel, Enforcer, Flood,
+the campaign's Elite and Prophets...): a class is one pair of armors of the
+damage table (a global material's general and specific armor, damage.cpp
+function_d5bc0), each named here by a global material that has it. The
+level builder gives each collision material of such a character its class
+(h2_biped.c, damage_resistance_material.pad = class + 1) and each damage
+effect made from Halo 2's the damage table's multiplier for every class
+(struct h2_class_modifiers, damage.c): this engine's material types are too
+few for them (the surfaces, species and vehicles hold most). The classes
+are the pairs the characters' hlmts name, 18 of the 24 */
+static char const *const h2d_class_materials[] =
+{
+	"energy_shield_thin_cov",                   /* 0: the Elite's, Prophets', Master Chief's shields */
+	"soft_organic_flesh_grunt",                 /* 1: Grunt, Jackal, Marine, Drone flesh */
+	"soft_tough_armor_hum_kevlar",              /* 2: the Marine's armor: no armor, x1 */
+	"hard_metal_thick_for",                     /* 3: the Enforcer's metal */
+	"tough_organic_flesh_brute",                /* 4: Brute flesh and armor */
+	"energy_holo_cov",                          /* 5: holograms */
+	"hard_metal_thin_cov_elite",                /* 6: Elite, Marine, Prophet armor */
+	"tough_organic_flesh_brute_tartarus",       /* 7 */
+	"hard_metal_thin_cov_grunt",                /* 8: the Grunt's pack */
+	"tough_floodflesh",                         /* 9: Flood combat, carrier and infection forms */
+	"hard_floodflesh_juggernaut",               /* 10 */
+	"energy_shield_thick_cov_jackal",           /* 11: the Jackal's shield */
+	"hard_metal_thin_for_sentinel_enforcer",    /* 12 */
+	"energy_shield_invincible",                 /* 13 */
+	"brittle_elec_for_sentinel",                /* 14 */
+	"hard_metal_solid_cov_hunter",              /* 15: the Hunter's armor */
+	"soft_organic_flesh_hunter",                /* 16: the Hunter's belly and back */
+	"hard_metal_thin_for_sentinel",             /* 17: the Sentinels' metal */
+};
+
+/* the material type of this engine's a class's collision material takes for
+its hit effects (the Hunter's own; NONE: the stock model's) */
+short h2_damage_class_effect_type(short armor_class)
+{
+	return armor_class == 15 ? _material_hunter_armor : armor_class == 16 ? _material_hunter_skin : NONE;
+}
+
 /* Halo 2's vehicles' armor (their hlmt's damage info's material, the damage
 table's armor by it) on this engine's: each vehicle's collision materials
 take one material type (h2_vehicles.c), its own, whose material modifiers a
@@ -252,6 +292,41 @@ H2_ALIGN boolean h2_damage_info_read(struct h2_cache *cache, long object_tag, st
 	return info->found;
 }
 
+/* whether a Halo 2 object's model's damage section of a material (by its
+string id) is flagged "ignores shields": the hlmt's materials at 0x58 (0x14 each:
+name, the section at 6), its damage info's sections at 0xBC (0x38 each: flags at
+4, 0x100). The Jackal's body and head, Regret's: a hit there goes to the body,
+whatever shield the object has; that shield is for the sections without it
+(the Jackal's arm shield) */
+H2_ALIGN boolean h2_damage_material_ignores_shields(
+	struct h2_cache *cache,
+	long object_tag,
+	unsigned long material_name)
+{
+	struct h2_cache_tag t, model;
+	long model_tag, material_count, info_count, section_count, i;
+	unsigned long materials, info, sections;
+
+	if (!h2_cache_tag_get(cache, object_tag, &t) ||
+		(model_tag = h2_cache_reference(cache, t.address + H2D_OBJECT_MODEL)) == NONE || !h2_cache_tag_get(cache, model_tag, &model) ||
+		!h2_cache_block(cache, model.address + 0x58, 0x14, &material_count, &materials) ||
+		!h2_cache_block(cache, model.address + H2D_HLMT_DAMAGE_INFO, H2D_DAMAGE_INFO_SIZE, &info_count, &info) || info_count < 1 ||
+		!h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
+	{
+		return FALSE;
+	}
+	for (i = 0; i < material_count; i++)
+	{
+		if (h2_cache_read32(cache, materials + 0x14 * i) == material_name)
+		{
+			short section = (short)(h2_cache_read32(cache, materials + 0x14 * i + 4) >> 16);
+
+			return section >= 0 && section < section_count && (h2_cache_read32(cache, sections + 0x38 * section + 4) & 0x100) != 0;
+		}
+	}
+	return FALSE;
+}
+
 /* a Halo 2 model's (hlmt) damage info */
 H2_ALIGN static boolean h2d_model_info_read(struct h2_cache *cache, long model_tag, struct h2_damage_info *info)
 {
@@ -283,6 +358,32 @@ H2_ALIGN float h2_damage_multiplier(struct h2_cache *cache, long damage_tag, uns
 	groups[0] = h2_cache_read32(cache, d.address + H2D_DAMAGE_GENERAL);
 	groups[1] = h2_cache_read32(cache, d.address + H2D_DAMAGE_SPECIFIC);
 	return h2d_table(cache, globals, groups, armor);
+}
+
+H2_ALIGN static unsigned long h2d_material_named(struct h2_cache *cache, char const *name);
+
+/* a global material's armors (string ids) */
+H2_ALIGN static boolean h2d_class_armor(struct h2_cache *cache, unsigned long material, unsigned long armor[2])
+{
+	return h2d_armor(cache, h2d_globals(cache), material, armor);
+}
+
+/* a global material's named by its string id: its class */
+H2_ALIGN short h2_damage_armor_class(struct h2_cache *cache, unsigned long global_material)
+{
+	unsigned long armor[2], representative[2];
+	long k;
+
+	if (!global_material || !h2d_class_armor(cache, global_material, armor))
+		return NONE;
+	for (k = 0; k < (long)NUMBEROF(h2d_class_materials); k++)
+	{
+		unsigned long id = h2d_material_named(cache, h2d_class_materials[k]);
+
+		if (id && h2d_class_armor(cache, id, representative) && representative[0] == armor[0] && representative[1] == armor[1])
+			return (short)k;
+	}
+	return NONE;
 }
 
 short h2_damage_vehicle_material_type(char const *name)
@@ -367,6 +468,27 @@ H2_ALIGN boolean h2_damage_modifiers_write(struct h2_cache *cache, long damage_t
 		write_real((char *)modifiers + sizeof(float) * h2d_vehicles[v].material_type, multiplier);
 		if (getenv("HALO_H2_DEBUG"))
 			platform_log("h2 damage: %s on the %s: x%.2f", h2_cache_tag_name(cache, damage_tag), h2d_vehicles[v].name, multiplier);
+	}
+	/* (the characters' armor classes: the damage effect's own bytes, struct
+	h2_class_modifiers, past the modifiers' place in the definition) */
+	{
+		unsigned short *classes = (unsigned short *)((char *)modifiers - offsetof(struct damage_effect_definition, damage.material_modifiers) +
+			H2_CLASS_MODIFIERS_OFFSET + offsetof(struct h2_class_modifiers, multiplier));
+		unsigned long magic = H2_CLASS_MODIFIERS_MAGIC;
+		long k;
+
+		memcpy((char *)classes - offsetof(struct h2_class_modifiers, multiplier), &magic, sizeof(magic));
+		for (k = 0; k < (long)NUMBEROF(h2d_class_materials); k++)
+		{
+			unsigned long material = h2d_material_named(cache, h2d_class_materials[k]);
+			float multiplier = material ? h2_damage_multiplier(cache, damage_tag, material) : 1.0f;
+			long fixed = (long)(multiplier * 1024.0f + 0.5f);
+
+			classes[k] = (unsigned short)(fixed < 0 ? 0 : fixed > 65535 ? 65535 : fixed);
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 damage: %s on class %ld (%s): x%.2f", h2_cache_tag_name(cache, damage_tag), k, h2d_class_materials[k], multiplier);
+		}
+		written = TRUE;
 	}
 	for (s = 0; s < NUMBER_OF_H2_DAMAGE_SPECIES; s++)
 	{

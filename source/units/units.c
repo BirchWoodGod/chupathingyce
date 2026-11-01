@@ -3387,6 +3387,12 @@ boolean unit_enter_seat(
 				4245,
 				unit->object.parent_object_index==NONE);
 
+			/* port: (Halo 2's dual wielding) a unit getting into any seat, or
+			boarding, lets go of its left weapon first - a real item with its
+			rounds, where it stands; the right one stays (dual_wield.c; the
+			client lets go and the host drops it) */
+			dual_wield_drop_left(unit_index);
+
 			object_get_origin(unit_index, &origin);
 			object_get_marker_by_name(
 				target_unit_index,
@@ -6232,12 +6238,6 @@ boolean unit_update(
 		/* (port/linux/game/h2_vehicle_boost.c: Halo 2's Ghost boost) */
 		h2_vehicle_boost_update(unit_index);
 		h2_vehicle_boost_local_update(unit_index);
-		/* (port/linux/game/h2_vehicle_physics.c: a turret's seat's yaw limits) */
-		{
-			extern void h2_vehicle_seat_aim_limits(long unit_index);
-
-			h2_vehicle_seat_aim_limits(unit_index);
-		}
 	}
 
 	++unit->unit.timer;
@@ -6585,6 +6585,14 @@ boolean unit_update(
 					}
 				}
 			}
+		}
+
+		/* port: a Halo 2 turret's aim limits, on what its rider asked for this
+		tick, before its aim turns toward it (port/linux/game/h2_vehicle_physics.c) */
+		{
+			extern void h2_vehicle_seat_aim_limits(long unit_index);
+
+			h2_vehicle_seat_aim_limits(unit_index);
 		}
 
 		unit_verify_vectors(unit_index, "unit-update-prevectors");

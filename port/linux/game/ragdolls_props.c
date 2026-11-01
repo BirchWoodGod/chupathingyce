@@ -3522,6 +3522,7 @@ static boolean props_jolt_on(
 
 #define PROPS_JOLT_METRES 3.048f
 #define PROPS_JOLT_VEHICLES 32
+#define PROPS_JOLT_MACHINE_PARTS 64
 #define PROPS_JOLT_HULL_POINTS 256
 
 static struct
@@ -3539,6 +3540,17 @@ static struct
 		int body;
 		boolean seen;
 	} vehicles[PROPS_JOLT_VEHICLES];
+	/* (a machine's collision nodes: meshes only the ragdolls meet; not in the
+	level's, they move) */
+	struct
+	{
+		long object_index;
+		short node;
+		int body;
+		real_point3d position;
+		real_vector3d forward, up;
+	} machine_parts[PROPS_JOLT_MACHINE_PARTS];
+	short machine_part_count;
 	unsigned long long build_us;
 	unsigned long stepped_tick;
 } props_jolt;
@@ -3633,8 +3645,13 @@ static int props_jolt_model_points(long object_index, float *points, int most)
 	for (node_index = 0; node_index < model->nodes.count; node_index++)
 	{
 		struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_index, struct collision_node);
-		real_matrix4x3 const *matrix = object_get_node_matrix(object_index, node_index);
+		real_matrix4x3 const *matrix;
 
+		/* (the collision model can have more nodes than the object:
+		Outskirts' insertion pod halted here) */
+		if (!object_has_node(object_index, node_index))
+			continue;
+		matrix = object_get_node_matrix(object_index, node_index);
 		for (bsp_index = 0; bsp_index < node->bsps.count; bsp_index++)
 		{
 			struct collision_bsp const *bsp = TAG_BLOCK_GET_ELEMENT(&node->bsps, bsp_index, struct collision_bsp);
@@ -3843,6 +3860,8 @@ static long props_jolt_level_mesh(
 		{
 			struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_index, struct collision_node);
 
+			if (!object_has_node(iterator.index, node_index))
+				continue;
 			for (bsp_index = 0; bsp_index < node->bsps.count; bsp_index++)
 			{
 				props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&node->bsps, bsp_index, struct collision_bsp),
@@ -4356,18 +4375,93 @@ static void props_jolt_proxies(
 			desc.friction = 0.6f;
 			if (desc.point_count >= 4)
 				prop->jolt_body = physics_jolt_add_body(&desc);
-			prop->jolt_position = object->object.position;
 		}
-		else if (prop->state == _prop_awake || object->object.position.x != prop->jolt_position.x ||
-			object->object.position.y != prop->jolt_position.y || object->object.position.z != prop->jolt_position.z)
-		{
+		else
 			physics_jolt_move_kinematic(prop->jolt_body, position, rotation, 1.f / TICKS_PER_SECOND);
-			prop->jolt_position = object->object.position;
+	}
+}
+
+/* (the rigid ragdolls' world) each machine's parts where the machine has them */
+static void props_jolt_machines(
+	void)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+	short index;
+
+	object_iterator_new(&iterator, _object_mask_machine, 0);
+	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+	{
+		struct object_definition const *definition = object_definition_get(object->definition_index);
+		struct collision_model const *model;
+		short node_index;
+
+		if (definition->object.collision_model.index == NONE)
+			continue;
+		model = collision_model_definition_get(definition->object.collision_model.index);
+		for (node_index = 0; node_index < model->nodes.count; node_index++)
+		{
+			struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_index, struct collision_node);
+			real_matrix4x3 const *matrix;
+			short slot = NONE;
+			float position[3], rotation[4];
+
+			if (!node->bsps.count || !object_has_node(iterator.index, node_index))
+				continue;
+			for (index = 0; index < props_jolt.machine_part_count && slot == NONE; index++)
+			{
+				if (props_jolt.machine_parts[index].object_index == iterator.index && props_jolt.machine_parts[index].node == node_index)
+					slot = index;
+			}
+			matrix = object_get_node_matrix(iterator.index, node_index);
+			props_jolt_metres(&matrix->position, position);
+			ragdolls_props_jolt_quaternion(&matrix->forward, &matrix->up, rotation);
+			if (slot == NONE)
+			{
+				struct props_jolt_mesh mesh;
+				short bsp_index;
+
+				if (props_jolt.machine_part_count >= PROPS_JOLT_MACHINE_PARTS)
+					continue;
+				memset(&mesh, 0, sizeof(mesh));
+				for (bsp_index = 0; bsp_index < node->bsps.count; bsp_index++)
+					props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&node->bsps, bsp_index, struct collision_bsp), NULL);
+				slot = props_jolt.machine_part_count++;
+				props_jolt.machine_parts[slot].object_index = iterator.index;
+				props_jolt.machine_parts[slot].node = node_index;
+				props_jolt.machine_parts[slot].body = physics_jolt_add_proxy_mesh(mesh.vertices, (int)mesh.vertex_count, mesh.triangles,
+					(int)mesh.triangle_count, position, rotation);
+				props_jolt.machine_parts[slot].position = matrix->position;
+				props_jolt.machine_parts[slot].forward = matrix->forward;
+				props_jolt.machine_parts[slot].up = matrix->up;
+				if (props_log_level())
+					platform_log("h2 physics: jolt: machine %08lx %s node %d at %.2f %.2f %.2f: a mesh of %ld triangles only ragdolls meet",
+						(unsigned long)iterator.index, tag_get_name(object->definition_index), (int)node_index, (double)matrix->position.x,
+						(double)matrix->position.y, (double)matrix->position.z, mesh.triangle_count);
+				free(mesh.vertices);
+				free(mesh.triangles);
+				continue;
+			}
+			if (props_jolt.machine_parts[slot].body != NONE)
+			{
+				if (props_log_level() >= 2 && props_jolt.machine_parts[slot].position.z != matrix->position.z &&
+					props.ticks % 30 == 0)
+				{
+					platform_log("h2 physics: jolt: machine %08lx node %d at %.3f %.3f %.3f", (unsigned long)iterator.index, (int)node_index,
+						(double)matrix->position.x, (double)matrix->position.y, (double)matrix->position.z);
+				}
+				/* (each tick: a part that stopped has its velocity taken off too) */
+				physics_jolt_move_kinematic(props_jolt.machine_parts[slot].body, position, rotation, 1.f / TICKS_PER_SECOND);
+				props_jolt.machine_parts[slot].position = matrix->position;
+				props_jolt.machine_parts[slot].forward = matrix->forward;
+				props_jolt.machine_parts[slot].up = matrix->up;
+			}
 		}
 	}
 }
 
-/* (ragdolls.c, a tick with a rigid ragdoll in the world: what moves in it) */
+/* (ragdolls.c, a tick with a rigid ragdoll in the world, and once as a level
+starts: what moves in it) */
 void ragdolls_props_rigid_ragdolls_tick(
 	void)
 {
@@ -4375,6 +4469,7 @@ void ragdolls_props_rigid_ragdolls_tick(
 		return;
 	props_jolt_vehicles();
 	props_jolt_proxies();
+	props_jolt_machines();
 }
 
 boolean ragdolls_props_hull_world(

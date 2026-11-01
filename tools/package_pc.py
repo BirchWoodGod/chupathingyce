@@ -50,6 +50,7 @@ BESIDE_EXECUTABLE = ("brokers.txt", "brokers_crossplay.txt", "relays.txt")
 LICENSES = {
     "LICENSE.txt": "LICENSE",
     "extract-xiso-LICENSE.txt": "port/third_party/extract-xiso/LICENSE.TXT",
+    "Jolt-LICENSE.txt": "port/third_party/jolt/LICENSE",
     "mbedtls-LICENSE.txt": "port/third_party/mbedtls/LICENSE",
     "libmspack-COPYING.LIB.txt": "port/third_party/libmspack/COPYING.LIB",
     "miniupnpc-LICENSE.txt": "port/third_party/miniupnpc/LICENSE",

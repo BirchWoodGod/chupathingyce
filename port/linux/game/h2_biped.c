@@ -49,6 +49,7 @@ the owner's shared.map; Assembly's Halo 2 plugins as a guide):
 #include "game/game_globals.h"
 #include "h2_player_physics.h"
 #include "objects/object_definitions.h"
+#include "objects/damage_effect_definitions.h"
 #include "units/unit_definitions.h"
 #include "units/biped_definitions.h"
 #include "physics/collision_model_definitions.h"
@@ -190,6 +191,7 @@ struct made_shader
 	the plasma shader's padding for the desktop's program) */
 	boolean shield_pass_read;
 	struct h2_plasma_shield_pass shield_pass;
+	short level_shader;         /* (plasma_mask_offset - a Jackal's shield -: the level's own shader of it, h2_level.c draws the pass; NONE) */
 	/* (Halo 2's overshield - the model's damage info's overshield shader:
 	a plasma over the whole biped while its shields are overcharged, its
 	colour by the overshield's amount, drawn as the object's modifier shader
@@ -1432,6 +1434,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		return NONE;
 	s = &biped->shaders[biped->shader_count];
 	memset(s, 0, sizeof(*s));
+	s->level_shader = NONE;
 	s->h2_shader = h2_shader;
 	s->base_bitmap = s->multipurpose_bitmap = NONE;
 	s->detail_bitmap = s->cube_bitmap = s->bump_bitmap = NONE;
@@ -1528,6 +1531,11 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		shader_tint(cache, h2_shader, tint);
 		if (mask != NONE)
 			diffuse = mask;
+		/* (plasma_mask_offset - a Jackal's shield, its noises through its
+		mask -: the level's shader of it, whose pass the PC draws as Halo 2's;
+		the Vita's has none, and keeps this tinted mask) */
+		if (strstr(template_name, "\\plasma_mask_offset") && host->level_shader)
+			s->level_shader = host->level_shader(host->context, h2_shader);
 		if (strstr(template_name, "\\plasma_shield"))
 		{
 			s->plasma = TRUE;
@@ -2748,7 +2756,8 @@ H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct mad
 	{
 		if (shader_slot[i] != NONE)
 			host->reference(c, shaders + CE_MODEL_SHADER_SIZE * shader_slot[i],
-				biped->shaders[i].plasma ? 'spla' : biped->shaders[i].transparent ? 'schi' : 'soso',
+				biped->shaders[i].level_shader != NONE ? 'schi' : biped->shaders[i].plasma ? 'spla' : biped->shaders[i].transparent ? 'schi' : 'soso',
+				biped->shaders[i].level_shader != NONE ? host->level_shader_id(host->context, biped->shaders[i].level_shader) :
 				host->tag_id(c, biped->first_tag + _tag_shaders + i));
 	}
 	/* geometries: parts, their vertices and strips in the tag data, a
@@ -2903,6 +2912,39 @@ H2_ALIGN static void damage_write(struct h2_biped_host const *host, struct made_
 		info.shield_vitality, info.shield_stun_time, info.shield_recharge_time);
 }
 
+/* a material of the collision model's (its resistance) of one more: a copy of
+the stock one `base`, named `name`, of Halo 2's armor class `armor_class`
+(damage_resistance_material.pad, class + 1; h2_damage.h), no leak, no scale
+(Halo 2's damage table does that), its hit effects' material type `type`
+(NONE: the stock one's); its index, NONE: failed */
+H2_ALIGN static short material_append(struct h2_biped_host const *host, unsigned long root, short base, short armor_class, short type,
+	char const *name)
+{
+	void *c = host->context;
+	unsigned long field = root + offsetof(struct collision_model, resistance.materials);
+	long count = (long)read32(host->at(c, field));
+	unsigned long old = read32(host->at(c, field + 4));
+	unsigned long copy;
+	struct damage_resistance_material *m;
+
+	if (count < 2 || base >= count || old < host->link)
+		return NONE;
+	copy = host->block(c, field, count + 1, sizeof(struct damage_resistance_material));
+	if (host->failed(c))
+		return NONE;
+	memmove(host->at(c, copy), host->at(c, old - host->link), sizeof(struct damage_resistance_material) * (size_t)count);
+	m = (struct damage_resistance_material *)host->at(c, copy + sizeof(struct damage_resistance_material) * (unsigned long)count);
+	*m = *(struct damage_resistance_material *)host->at(c, copy + sizeof(struct damage_resistance_material) * (unsigned long)base);
+	snprintf(m->name, sizeof(m->name), "%s", name);
+	if (type != NONE)
+		m->material_type = type;
+	m->pad = (word)(armor_class + 1);
+	m->shield_leak_fraction = 0.0f;
+	m->shield_damage_multiplier = 1.0f;
+	m->body_damage_multiplier = 1.0f;
+	return (short)count;
+}
+
 /* the collision model: the stock biped's (its vitality, shields, materials
 and region), its nodes Halo 2's with Halo 2's collision BSPs on them (their
 surfaces' materials the stock one's of the same name: head, else body) */
@@ -2917,6 +2959,7 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	unsigned long regions, h2_materials;
 	short material_map[MAXIMUM_MATERIALS];
 	short material_region[MAXIMUM_MATERIALS];
+	short species = h2_damage_species_named(biped->name);
 	float region_threshold[CE_DAMAGE_REGIONS];
 	boolean damage_regions = FALSE;
 	long node_bsps[MAXIMUM_NODES];
@@ -2956,9 +2999,10 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	damage_write(host, biped, root);
 	/* Halo 2's materials: the stock model's by name; a "shield" (the
 	Jackal's arm shield: Halo 2's damage section "shield", absorbs body
-	damage, no vitality of its own - it takes every hit and is not broken)
-	one more material of this engine's, a hit on it hurting nothing, its
-	impacts an energy shield's */
+	damage: it draws on the object's shield vitality, the character's 40,
+	and the body takes nothing) one more material of this engine's, its
+	impacts an energy shield's. The sections that ignore shields - the
+	Jackal's body and head - go to the body at once: below */
 	for (i = 0; i < MAXIMUM_MATERIALS; i++)
 		material_map[i] = 1;
 	if (h2_cache_block(cache, t.address + 0x14, 4, &material_count, &h2_materials))
@@ -2971,6 +3015,45 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 
 			name_of(cache, h2_cache_read32(cache, h2_materials + 4 * i), name, sizeof(name));
 			material_map[i] = strstr(name, "head") ? 0 : strstr(name, "leg") ? 2 : 1;
+			/* (a character's armor classes: the model's materials by name -> global
+			material -> its class, a material of its own for each (base, class), whose
+			hits take the damage table's multiplier for the class, h2_damage.h) */
+			if (species == NONE && !getenv("HALO_H2_DAMAGE_AS_IS"))
+			{
+				struct h2_cache_tag h;
+				long hm_count;
+				unsigned long hm_block;
+
+				if (h2_cache_tag_get(cache, biped->h2_hlmt_tag, &h) && h2_cache_block(cache, h.address + 0x58, 0x14, &hm_count, &hm_block))
+				{
+					long m2;
+
+					for (m2 = 0; m2 < hm_count; m2++)
+					{
+						char other[64];
+
+						name_of(cache, h2_cache_read32(cache, hm_block + 0x14 * (unsigned long)m2), other, sizeof(other));
+						if (!strcmp(name, other))
+						{
+							short armor_class = h2_damage_armor_class(cache, h2_cache_read32(cache, hm_block + 0x14 * (unsigned long)m2 + 0xC));
+							short base = material_map[i];
+
+							if (getenv("HALO_H2_DEBUG"))
+								platform_log("h2 bipeds: %s: material %s: class %d", biped->name, name, (int)armor_class);
+							if (armor_class != NONE && base >= 0 && base < 3)
+							{
+								short made = material_append(host, root, base, armor_class, h2_damage_class_effect_type(armor_class), name);
+
+								platform_log("h2 bipeds: %s: its %s a material of its own (%d), armor class %d", biped->name, name, (int)made,
+									(int)armor_class);
+								if (made != NONE)
+									material_map[i] = made;
+							}
+							break;
+						}
+					}
+				}
+			}
 			if (!strcmp(name, "shield"))
 			{
 				if (shield_material == NONE)
@@ -2992,7 +3075,7 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 						snprintf(m->name, sizeof(m->name), "shield");
 						m->material_type = 30;      /* (the Elite's energy shield's impacts) */
 						m->shield_leak_fraction = 0.0f;
-						m->shield_damage_multiplier = 0.0f;
+						m->shield_damage_multiplier = 1.0f;
 						m->body_damage_multiplier = 0.0f;
 						shield_material = (short)count;
 						platform_log("h2 bipeds: %s: its shield a material of its own (%d): hits on it absorbed", biped->name, shield_material);
@@ -3000,6 +3083,75 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 				}
 				if (shield_material != NONE)
 					material_map[i] = shield_material;
+			}
+		}
+		/* (a model whose sections ignore shields - model_damage_info's flag:
+		the Jackal's body and head -: every material but its arm shield's lets
+		all the damage through to the body, so the shield is hit only there,
+		and shows only there. Its shield comes back as its character says, the
+		model's own times 0: vitality's shield recharge delay 0x48 and time 0x4C) */
+		if (shield_material != NONE && material_count > 0 &&
+			h2_damage_material_ignores_shields(cache, biped->h2_biped_tag, h2_cache_read32(cache, h2_materials)))
+		{
+			long count = (long)read32(host->at(c, root + offsetof(struct collision_model, resistance.materials)));
+			unsigned long block = read32(host->at(c, root + offsetof(struct collision_model, resistance.materials) + 4));
+			long character = h2_cache_tag_find(cache, 'char', "objects\\characters\\jackal\\ai\\jackal");
+			struct h2_cache_tag t2;
+
+			for (i = 0; i < count && block >= host->link; i++)
+			{
+				if (i != shield_material)
+					((struct damage_resistance_material *)host->at(c, block - host->link + sizeof(struct damage_resistance_material) * i))->shield_leak_fraction = 1.0f;
+			}
+			if (character != NONE && h2_cache_tag_get(cache, character, &t2))
+			{
+				long vitality_count;
+				unsigned long vitality;
+
+				if (h2_cache_block(cache, t2.address + 0x3C, 0x70, &vitality_count, &vitality) && vitality_count > 0)
+				{
+					unsigned long delay_bits = h2_cache_read32(cache, vitality + 0x48), time_bits = h2_cache_read32(cache, vitality + 0x4C);
+					float delay, time;
+
+					unsigned long resistance = root + offsetof(struct collision_model, resistance);
+
+					memcpy(&delay, &delay_bits, 4);
+					memcpy(&time, &time_bits, 4);
+					writef(host->at(c, resistance + offsetof(struct damage_resistance, shield_stun_time)), delay);
+					writef(host->at(c, resistance + offsetof(struct damage_resistance, shield_recharge_time)), time);
+					writef(host->at(c, resistance + offsetof(struct damage_resistance, runtime_shield_recharge_velocity)),
+						time > 0.0f ? 1.0f / (time * 30.0f) : 0.0f);
+				}
+			}
+			platform_log("h2 bipeds: %s: its body and head ignore its shield", biped->name);
+		}
+	}
+	/* a splash's (an explosion's) hits: the damage info's indirect material's class
+	(damage.c: the model's indirect damage material), the body's of it; a
+	shield: its shield material's class */
+	if (species == NONE && !getenv("HALO_H2_DAMAGE_AS_IS"))
+	{
+		struct h2_damage_info indirect;
+
+		if (h2_damage_info_read(cache, biped->h2_biped_tag, &indirect))
+		{
+			short armor_class = h2_damage_armor_class(cache, indirect.body_material);
+			short shield_class = h2_damage_armor_class(cache, indirect.shield_material);
+
+			if (armor_class != NONE)
+			{
+				short index = material_append(host, root, 1, armor_class, h2_damage_class_effect_type(armor_class), "indirect");
+
+				if (index != NONE)
+				{
+					write16(host->at(c, root + offsetof(struct collision_model, resistance.indirect_damage_material_index)), index);
+					platform_log("h2 bipeds: %s: its indirect damage on its material %d (armor class %d)", biped->name, (int)index, (int)armor_class);
+				}
+			}
+			if (shield_class != NONE)
+			{
+				write16(host->at(c, root + offsetof(struct collision_model, resistance.pad0)), shield_class + 1);
+				platform_log("h2 bipeds: %s: its shield armor class %d", biped->name, (int)shield_class);
 			}
 		}
 	}
@@ -3352,7 +3504,7 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 			}
 			if (bounding > 0.1f && bounding < 8.0f)
 				writef(o + offsetof(struct biped_definition, object.bounding_radius), bounding);
-			if (physics_flags & 0x10)
+			if ((physics_flags & 0x10) || !strcmp(biped->name, "bugger"))
 			{
 				struct biped_definition *d = (struct biped_definition *)o;
 				float const *f = (float const *)(h + physics + 0x68);
@@ -4600,6 +4752,10 @@ H2_ALIGN boolean h2_bipeds_tag_flies(
 
 	if (h2_object_tag == NONE || !h2_cache_tag_get(cache, h2_object_tag, &t))
 		return FALSE;
+	/* (a Drone: its physics say ground, its character "has flying mode", "perch";
+	its biped carries the flight's numbers all the same) */
+	if (t.group_tag == 'bipd' && strstr(h2_cache_tag_name(cache, h2_object_tag), "\\bugger\\"))
+		return TRUE;
 	if (t.group_tag == 'bipd' && t.size >= 0x268)
 		return (h2_cache_read32(cache, t.address + 0x264) & 0x10) != 0;
 	if (t.group_tag == 'crea' && t.size >= 0xD8)

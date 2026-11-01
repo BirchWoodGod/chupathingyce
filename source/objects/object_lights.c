@@ -3469,7 +3469,14 @@ void lights_prepare_for_object_static(
 			float primary[3], float secondary_direction[3], float secondary[3]);
 		float ambient[3], directions[2][3], colours[2][3];
 
-		if (h2_scripts_cinematic_lighting(object_index, ambient, directions[0], colours[0], directions[1], colours[1]))
+		struct object_definition const *lit_definition = object_definition_get(object->definition_index);
+
+		/* (a PRT model - the Scarab - is lit by its BSP's lighting environment
+		whatever the cutscene's lights: 03a's Scarab stood black against them,
+		grey in MCC, f0130) */
+		if (!(lit_definition->object.model.index != NONE &&
+				(model_definition_get(lit_definition->object.model.index)->flags & 0x80000000UL) && h2_lighting_overbright()) &&
+			h2_scripts_cinematic_lighting(object_index, ambient, directions[0], colours[0], directions[1], colours[1]))
 		{
 			static float gain = -1.0f;
 			int k, c;
@@ -3489,7 +3496,9 @@ void lights_prepare_for_object_static(
 				}
 			}
 			lighting->shadow_vector = lighting->distant_lights[0].direction;
-			lighting->shadow_color.red = lighting->shadow_color.green = lighting->shadow_color.blue = 1.0f;
+			lighting->shadow_color.red = lighting->shadow_color.green = 1.0f;
+			/* (the mark of a cinematic's lights: h2_material_model_pass_program) */
+			lighting->shadow_color.blue = 1.0009765625f;
 			lighting->reflection_tint_color.alpha = 1.0f;
 			lighting->reflection_tint_color.red = lighting->reflection_tint_color.green = lighting->reflection_tint_color.blue = 1.0f;
 			return;

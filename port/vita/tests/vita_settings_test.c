@@ -188,6 +188,8 @@ static const char *const test_forge_maps[3][2] = {
 };
 /* (a look's rows: player_looks.h; none offered here, as with no other game's files) */
 int player_looks_panel_offered(int row) { (void)row; return 0; }
+static int test_secondary_locked;
+int player_looks_panel_secondary_locked(void) { return test_secondary_locked; }
 int player_looks_panel_count(int row) { (void)row; return 1; }
 const char *player_looks_panel_name(int row, int index) { (void)row; (void)index; return ""; }
 int player_looks_panel_chosen(int row) { (void)row; return 0; }
@@ -3129,6 +3131,37 @@ static void test_player_model_row(void)
 	(void)line;
 	test_model_count = 1;
 	test_model_chosen = 0;
+}
+
+/* Armor color 2 for a Halo CE model: one change colour, so a line that says so
+and that the pad does not stop on; the row again for another model */
+static void test_secondary_lock(void)
+{
+	char line[128];
+	int index, stopped = 0;
+
+	if (menu_visible)
+		open_panel();
+	test_emblem_offered = 1;
+	test_secondary_locked = 1;
+	open_panel();
+	check(to_tab("Game") && open_page("Appearance"), "Halo CE model: Appearance opens");
+	check(strstr(menu, "Armor color 2: Halo CE has one color") != NULL && !strstr(menu, "Armor color 2\x02"),
+		"Halo CE model: Armor color 2 is a line saying why, not a row");
+	for (index = 0; index < 40; index++)
+	{
+		if (!strncmp(menu_line(menu_selected, line, sizeof(line)), "Armor color 2", 13))
+			stopped = 1;
+		press(VITA_BUTTON_DOWN);
+	}
+	check(!stopped, "Halo CE model: the pad never stops on Armor color 2, going down the whole page");
+	test_secondary_locked = 0;
+	press(VITA_BUTTON_UP);
+	check(strstr(menu, "\nArmor color 2\x02") && to_line("Armor color 2"),
+		"another model: Armor color 2 is a row again, and chosen");
+	check(to_line("Armor color\x02"), "the page's first row chosen again");
+	open_panel();
+	test_emblem_offered = 0;
 }
 
 /* CUSTOMIZATION's check mark in the panel (h2_emblem.h): the row where the
@@ -6617,6 +6650,7 @@ int main(void)
 	test_save_off_thread();
 	test_save_any_thread();
 	test_settings_load_safe();
+	test_secondary_lock();
 	printf("-- %d of %d checks failed\n", failures, checks);
 	return failures ? 1 : 0;
 }

@@ -428,6 +428,24 @@ static char const model_pass_fragment_source[] =
 	"layout(location = 0) out vec4 fragment_color;\n"
 	"void main()\n"
 	"{\n"
+	"	if (h2u[8].z > 3.5)\n"
+	"	{\n"
+	"		vec3 base = texture(tex0, xT0.xy * texture_scale[0].xy).rgb;\n"
+	"		float shade = dot(base, vec3(0.299, 0.587, 0.114));\n"
+	"		vec3 want = h2u[6].rgb * shade;\n"
+	"		if (h2u[8].z < 4.5)\n"
+	"		{\n"
+	/* (times 2 by the blend: the drawn visor's own light, shine and reflection kept) */
+	"			fragment_color = vec4(clamp(0.5 * want / max(base, vec3(0.03)), 0.0, 1.0), 1.0);\n"
+	"			return;\n"
+	"		}\n"
+	/* (what the multiplication - at most 2x - cannot reach: lit by the lights, added) */
+	"		vec3 nv = normalize(texture(tex1, xT0.xy * h2u[8].xy * texture_scale[1].xy).rgb * 2.0 - 1.0);\n"
+	"		vec3 m0 = normalize(xL0), m1 = normalize(xL1);\n"
+	"		vec3 lit = h2u[4].rgb * max(nv.z, 0.0) + h2u[1].rgb * max(dot(nv, m0), 0.0) + h2u[3].rgb * max(dot(nv, m1), 0.0);\n"
+	"		fragment_color = vec4(lit * max(want - 2.0 * base, vec3(0.0)), 1.0);\n"
+	"		return;\n"
+	"	}\n"
 	"	if (h2u[8].z > 2.5)\n"
 	"	{\n"
 	"		fragment_color = vec4(mix(vec3(1.0), h2u[6].rgb, texture(tex0, xT0.xy * texture_scale[0].xy).a), 1.0);\n"
@@ -588,6 +606,8 @@ boolean h2_material_model_pass_wanted(
 		compressed_vertices && h2_materials_tier() == _h2_materials_full;
 }
 
+boolean h2_material_model_pass_cinematic;
+
 void h2_material_model_pass_program(
 	struct h2_model_material_extension const *extension,
 	float const (*light_directions)[3],
@@ -669,6 +689,19 @@ void h2_material_model_pass_program(
 		}
 		uniforms[2][3] = sky;
 	}
+	/* (a cinematic's lights: its primary alone is specular - hs_doc: "shadowing
+	diffuse and specular", the secondary "non-shadowing diffuse" - warm in 03a,
+	MCC's gold Pelican; with the secondary's blue it was silver. Their strength
+	a fit, HALO_H2_CINEMATIC_SPECULAR: f0085 and f0109 of the Outskirts footage) */
+	if (h2_material_model_pass_cinematic)
+	{
+		static float cinematic = -1.0f;
+
+		if (cinematic < 0.0f)
+			cinematic = getenv("HALO_H2_CINEMATIC_SPECULAR") ? (float)atof(getenv("HALO_H2_CINEMATIC_SPECULAR")) : 2.33f;
+		uniforms[2][3] = 0.0f;
+		uniforms[6][3] *= cinematic;
+	}
 	/* (the shader's specular type: the highlight's curve) */
 	uniforms[7][3] = (float)extension->specular_type;
 	memcpy(&uniforms[8][0], &extension->bump_scale[0], sizeof(float));
@@ -710,6 +743,12 @@ void h2_material_model_pass_program(
 	{
 		for (c = 0; c < 3; c++)
 			uniforms[6][c] = ambient_color[c];
+	}
+	/* (a visor's: its colour comes in the camera's place) */
+	if (mode == _h2_model_pass_visor || mode == _h2_model_pass_visor_add)
+	{
+		for (c = 0; c < 3; c++)
+			uniforms[6][c] = camera_position[c];
 	}
 	h2_materials_custom_program(model_pass_vertex_source, model_pass_fragment_source, &uniforms[0][0],
 		H2_MODEL_PASS_UNIFORMS);

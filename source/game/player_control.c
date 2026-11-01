@@ -1078,6 +1078,13 @@ static void handle_one_player_input(
 				input.facing_delta.pitch);
 #ifdef HALO_LINUX
 			player_control_angle_step_ticks = 1.f;
+			/* (a Halo 2 turret's rider's view stops where its aim does:
+			port/linux/game/h2_vehicle_physics.c) */
+			{
+				extern void h2_vehicle_seat_view_limits(long unit_index, real_euler_angles2d *angles);
+
+				h2_vehicle_seat_view_limits(player->unit_index, &player->desired_angles);
+			}
 #endif
 		}
 

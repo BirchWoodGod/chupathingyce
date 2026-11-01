@@ -4713,6 +4713,15 @@ boolean actor_action_try_to_seek_cover(
 	struct actor_datum *actor = actor_get(actor_index);
 	boolean result = FALSE;
 
+#ifdef HALO_LINUX
+	/* (a Halo 2 style without "cover": a sniper's) */
+	{
+		extern boolean h2_ai_actor_style_no_cover(long actor_index);
+
+		if (h2_ai_actor_style_no_cover(actor_index))
+			return FALSE;
+	}
+#endif
 	if (action_flee_setup(
 		actor_index,
 		_actor_panic_none,

@@ -519,9 +519,9 @@ struct build
 	struct h2_cache *cache;
 	unsigned long explosion_effect_id;  /* (the kit's frag grenade explosion: explosive objects') */
 	/* (the PC tier's sidecar being made: h2_texture_sidecar.h) */
-	long sidecar_bump_tags[256];
-	unsigned long sidecar_bump_offsets[256], sidecar_bump_sizes[256];
-	struct bitmap sidecar_bump_made[256];
+	long sidecar_bump_tags[512];
+	unsigned long sidecar_bump_offsets[512], sidecar_bump_sizes[512];
+	struct bitmap sidecar_bump_made[512];
 	long sidecar_bump_count;
 	FILE *sidecar;
 	unsigned long sidecar_at, sidecar_crc;
@@ -628,6 +628,7 @@ struct build
 	collision model's and scenery's index among them, NONE: none) */
 	long instance_count;
 	struct instance { short definition; float matrix[13]; } *instances;
+	unsigned char *definition_dumped;   /* (HALO_H2_ALIGN_DUMP) */
 	long definition_count;
 	unsigned long definitions;
 	short *definition_scenery;
@@ -654,6 +655,10 @@ struct build
 	short scenery_split;
 	short sea_floor_plus1;      /* (the sea floor's shader + 1: made once) */
 	long object_limit;          /* (objects' kinds: 99, a campaign level's MAXIMUM_LEVEL_OBJECTS) */
+	/* (a campaign level's objects' bump maps, PC tier: placeholders as a
+	multiplayer level's, the 8 MB budget the structure's alone - Outskirts' BSPs
+	spent it all, and no object had the per-pixel light pass) */
+	boolean bump_placeholder_models;
 	/* (the scenario's decals - signs, warning labels, hazard stripes: its
 	decal palette's tags made this engine's, decals_gather; the BSPs'
 	runtime decals name the palette's entries) */
@@ -4141,7 +4146,7 @@ H2_ALIGN static long bump_bitmap_make(struct build *build, long tag)
 	same, with or without the sidecar - its pixels the Halo 2 bump map's,
 	full size, as the PC tier's sidecar gives them (h2_texture_sidecar.c);
 	HALO_H2_BUMP_IN_FILE: P8 in the file at its size limit, as before) */
-	if (build->multiplayer && h2_cache_is_mcc(build->cache) && !getenv("HALO_H2_BUMP_IN_FILE"))
+	if ((build->multiplayer || build->bump_placeholder_models) && h2_cache_is_mcc(build->cache) && !getenv("HALO_H2_BUMP_IN_FILE"))
 	{
 		unsigned char *flat;
 		char placeholder[256];
@@ -4289,7 +4294,11 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 
 			/* (its bump map, for the per-pixel pass: rasterizer_xbox_models.c) */
 			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->bump_bitmap == NONE)
+			{
+				build->bump_placeholder_models = h2_caps_tier() != _h2_caps_tier_vita;
 				s->bump_bitmap = bump_bitmap_make(build, s->material.bump_tag);
+				build->bump_placeholder_models = FALSE;
+			}
 			/* (an alpha tested one's base map with its cut-out: the model
 			shader tests the base map's alpha - alpha_base_make) */
 			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->alpha_tested && s->bitmap != NONE &&
@@ -8050,6 +8059,35 @@ H2_ALIGN static void collision_translate(struct region *r, unsigned long field, 
 	free(visited);
 }
 
+/* the yaw, pitch and roll a scenario object's placement holds for forward,
+left and up: the inverse of the matrix this engine's
+vectors3d_from_euler_angles3d builds (matrix4x3_rotation_from_angles), the
+same as Halo 2's (0x141ce0, halo2-decomp src/unknown_141590.cpp; its
+vectors' row order forward, left, up). There forward's z is not the sine of
+pitch but up's -x is: reading forward as (cos yaw cos pitch, sin yaw cos
+pitch, sin pitch) turned every instance both yawed and tilted to another
+place than the structure drew it (Gemini's and Sweeper's by up to 250 world
+units at their far corners; the rocks of Zanzibar and Coagulation by 25) */
+H2_ALIGN static void angles_from_vectors(float const forward[3], float const left[3], float const up[3], float angles[3])
+{
+	/* (an arctangent, not an arcsine: a slab stood on end, pitch 90 degrees -
+	Zanzibar's wall tops -, in floats comes out of an arcsine 0.02 degrees
+	short, its yaw and roll then the noise of two near-zero numbers) */
+	float cosine_pitch = sqrtf(forward[0] * forward[0] + left[0] * left[0]);
+
+	angles[1] = atan2f(-up[0], cosine_pitch);
+	if (cosine_pitch > 0.001f)
+	{
+		angles[0] = atan2f(-left[0], forward[0]);
+		angles[2] = atan2f(-up[1], up[2]);
+	}
+	else
+	{
+		angles[0] = atan2f(forward[1], left[1]);
+		angles[2] = 0.0f;
+	}
+}
+
 /* a scenario object's collision model (r at root, 664 bytes) from Halo 2's
 (regions 0x1C, 0xC each; permutations at 4, 0x14; BSPs at 4, 0x44: node
 at 0, the BSP at 4): one node, region and permutation holding the first
@@ -11353,19 +11391,13 @@ H2_ALIGN static void objects_gather(struct build *build)
 					float cy = cosf(grown->rotation[0]), sy = sinf(grown->rotation[0]);
 					float cp = cosf(grown->rotation[1]), sp = sinf(grown->rotation[1]);
 					float cr = cosf(grown->rotation[2]), sr = sinf(grown->rotation[2]);
-					float f[3], l0[3], u0[3], l[3], u[3];
+					float f[3], l[3], u[3];
 					int a;
 
-					f[0] = cy * cp; f[1] = sy * cp; f[2] = sp;
-					l0[0] = -sy; l0[1] = cy; l0[2] = 0.0f;
-					u0[0] = f[1] * l0[2] - f[2] * l0[1];
-					u0[1] = f[2] * l0[0] - f[0] * l0[2];
-					u0[2] = f[0] * l0[1] - f[1] * l0[0];
-					for (a = 0; a < 3; a++)
-						l[a] = cr * l0[a] + sr * u0[a];
-					u[0] = f[1] * l[2] - f[2] * l[1];
-					u[1] = f[2] * l[0] - f[0] * l[2];
-					u[2] = f[0] * l[1] - f[1] * l[0];
+					/* (as matrix4x3_rotation_from_angles, and Halo 2's 0x141ce0) */
+					f[0] = cy * cp; f[1] = sy * cr - cy * sp * sr; f[2] = cy * sp * cr + sy * sr;
+					l[0] = -sy * cp; l[1] = sy * sp * sr + cy * cr; l[2] = cy * sr - sy * sp * cr;
+					u[0] = -sp; u[1] = -cp * sr; u[2] = cp * cr;
 					for (a = 0; a < 3; a++)
 						grown->position[a] += c[0] * f[a] + c[1] * l[a] + c[2] * u[a];
 				}
@@ -12582,7 +12614,35 @@ H2_ALIGN static boolean level_gather(struct build *build)
 			instance_out->definition = definition;
 			memcpy(instance_out->matrix, matrix, sizeof(matrix));
 		}
+		/* (HALO_H2_ALIGN_DUMP: each instance's matrix and its
+		definition's drawn vertices, tools/h2/collision_align.py's) */
+		if (getenv("HALO_H2_ALIGN_DUMP"))
+		{
+			FILE *dump = fopen(H2_LEVEL_FOLDER "\\align.txt", "a");
+
+			if (dump)
+			{
+				long v;
+
+				fprintf(dump, "I %ld %d", i, (int)definition);
+				for (k = 0; k < 13; k++)
+					fprintf(dump, " %.6f", matrix[k]);
+				fprintf(dump, "\n");
+				if (!build->definition_dumped)
+					build->definition_dumped = calloc(definition_count + 1, 1);
+				if (build->definition_dumped && !build->definition_dumped[definition])
+				{
+					build->definition_dumped[definition] = 1;
+					fprintf(dump, "D %d %ld\n", (int)definition, s->vertex_count);
+					for (v = 0; v < s->vertex_count; v++)
+						fprintf(dump, "%.5f %.5f %.5f\n", s->positions[3 * v], s->positions[3 * v + 1], s->positions[3 * v + 2]);
+				}
+				fclose(dump);
+			}
+		}
 	}
+	free(build->definition_dumped);
+	build->definition_dumped = NULL;
 	for (i = 0; i < definition_count && definition_sections; i++)
 		section_free(&definition_sections[i]);
 	free(definition_sections);
@@ -12787,6 +12847,7 @@ static struct
 	/* (Halo 2's Sentinel Beam: made from the kit's plasma rifle, its
 	heat, battery and beam Halo 2's - h2_weapons.c) */
 	{ "sentinel_beam", 'weap', "weapons\\plasma rifle\\plasma rifle" },
+	{ "scarab_main_gun", 'weap', "weapons\\plasma rifle\\plasma rifle" },
 	/* (the campaign's: its Pelicans - their guns and pods none - and the
 	Prophets' thrones, made by h2_vehicles.c where a level has one) */
 	{ "pelican_", 'vehi', "h2\\not made" },
@@ -13099,6 +13160,7 @@ static long netgame_item_stand_in(char const *name)
 		{ "active_camouflage", "invisibility" },
 		{ "over_shield", "overshield" },
 		{ "sentinel_aggressor_beam", "sentinel_beam" },
+		{ "scarab_main_gun_handheld", "scarab_main_gun" },
 	};
 	long i;
 
@@ -13533,6 +13595,7 @@ struct biped_host_context
 	unsigned long instances;
 	long kit_count;
 	long bitmap_first;
+	unsigned long shader_first_id;  /* (the level's first shader's tag id) */
 };
 
 H2_ALIGN static long biped_host_bitmap_for(void *context, long h2_tag)
@@ -13632,7 +13695,13 @@ H2_ALIGN static boolean biped_host_collision_convert(void *context, unsigned lon
 
 H2_ALIGN static long biped_host_bump_for(void *context, long h2_tag)
 {
-	return bump_bitmap_make(((struct biped_host_context *)context)->build, h2_tag);
+	struct build *build = ((struct biped_host_context *)context)->build;
+	long made;
+
+	build->bump_placeholder_models = h2_caps_tier() != _h2_caps_tier_vita;
+	made = bump_bitmap_make(build, h2_tag);
+	build->bump_placeholder_models = FALSE;
+	return made;
 }
 
 H2_ALIGN static float biped_host_mean_alpha(void *context, long h2_tag)
@@ -13668,6 +13737,21 @@ H2_ALIGN static boolean biped_host_spill_get(void *context, void *bytes, unsigne
 	return spill_get(bytes, size, offset);
 }
 
+H2_ALIGN static short biped_host_level_shader(void *context, long h2_shader)
+{
+	struct biped_host_context *c = (struct biped_host_context *)context;
+	short shader = shader_index(c->build, h2_shader);
+
+	return shader != NONE && c->build->shaders[shader].plasma_pass ? shader : NONE;
+}
+
+H2_ALIGN static unsigned long biped_host_level_shader_id(void *context, short level_shader)
+{
+	struct biped_host_context *c = (struct biped_host_context *)context;
+
+	return c->shader_first_id + ((unsigned long)level_shader << 16) + level_shader;
+}
+
 H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_host_context *context)
 {
 	memset(host, 0, sizeof(*host));
@@ -13691,6 +13775,8 @@ H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_ho
 	host->set_root = biped_host_set_root;
 	host->bitmap_tag_id = biped_host_bitmap_tag_id;
 	host->kit_find = biped_host_kit_find;
+	host->level_shader = biped_host_level_shader;
+	host->level_shader_id = biped_host_level_shader_id;
 	host->collision_convert = biped_host_collision_convert;
 	if (context->tags)
 		host->link = context->tags->link;
@@ -14858,7 +14944,7 @@ H2_ALIGN static void sidecar_bump(struct build *build, struct bitmap const *plac
 		;
 	if (k == build->sidecar_bump_count)
 	{
-		if (k >= 256 || !bitmap_describe(build, source, &full) || full.format != 11)
+		if (k >= 512 || !bitmap_describe(build, source, &full) || full.format != 11)
 			return;
 		full.usage = 5;
 		if (!bitmap_pixels(build, &full, maximum, &p, &got))
@@ -17037,7 +17123,7 @@ H2_ALIGN static boolean h2_level_build_made(
 				struct instance const *instance = &build->instances[i];
 				float const *f = instance->matrix, *l = instance->matrix + 3;
 				unsigned char *o;
-				float yaw, pitch, roll, left0[3], up0[3];
+				float angles[3];
 				short n, machine;
 
 				if (instance->definition < 0 || instance->definition >= build->definition_count ||
@@ -17055,16 +17141,10 @@ H2_ALIGN static boolean h2_level_build_made(
 				writef(o + 12, instance->matrix[10]);
 				writef(o + 16, instance->matrix[11]);
 				/* its forward, left, up as yaw, pitch, roll */
-				yaw = atan2f(f[1], f[0]);
-				pitch = asinf(f[2] > 1.0f ? 1.0f : f[2] < -1.0f ? -1.0f : f[2]);
-				left0[0] = -sinf(yaw); left0[1] = cosf(yaw); left0[2] = 0.0f;
-				up0[0] = f[1] * left0[2] - f[2] * left0[1];
-				up0[1] = f[2] * left0[0] - f[0] * left0[2];
-				up0[2] = f[0] * left0[1] - f[1] * left0[0];
-				roll = atan2f(l[0] * up0[0] + l[1] * up0[1] + l[2] * up0[2], l[0] * left0[0] + l[1] * left0[1] + l[2] * left0[2]);
-				writef(o + 0x14, yaw);
-				writef(o + 0x18, pitch);
-				writef(o + 0x1C, roll);
+				angles_from_vectors(f, l, instance->matrix + 6, angles);
+				writef(o + 0x14, angles[0]);
+				writef(o + 0x18, angles[1]);
+				writef(o + 0x1C, angles[2]);
 				if (machine)
 				{
 					/* (a machine: no power or position group) */
@@ -17986,6 +18066,7 @@ H2_ALIGN static boolean h2_level_build_made(
 			biped_context.instances = instances;
 			biped_context.kit_count = kit_count;
 			biped_context.bitmap_first = bitmap_first;
+			biped_context.shader_first_id = tag_id(shader_first);
 			biped_host_make(&written, &biped_context);
 			written.vertex_table = biped_host.vertex_table;
 			written.index_table = biped_host.index_table;
@@ -18010,6 +18091,7 @@ H2_ALIGN static boolean h2_level_build_made(
 			biped_context.instances = instances;
 			biped_context.kit_count = kit_count;
 			biped_context.bitmap_first = bitmap_first;
+			biped_context.shader_first_id = tag_id(shader_first);
 			biped_host_make(&written, &biped_context);
 			lookup_context.bipeds = bipeds;
 			lookup_context.cache = build->cache;

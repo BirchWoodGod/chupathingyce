@@ -4690,7 +4690,7 @@ static void main_test_camera(char const *arguments);
 /* (@biped's last biped made, @bipedcam's) */
 static long main_test_biped = NONE;
 /* (@vspawn's last vehicle made, "@enter P last seat"'s) */
-static long main_test_vehicle = NONE;
+long main_test_vehicle = NONE;
 static void main_test_field_of_view(void);
 static boolean main_test_trigger_volume(char const *name, boolean stand);
 static void main_test_goto(char const *command);
@@ -4763,9 +4763,18 @@ static void main_host_commands_update(
 	}
 }
 
+#if !defined(HALO_VITA) && !defined(HALO_RELEASE)
+static void main_test_drive(void);
+#endif
+
 static void main_test_commands_update(
 	void)
 {
+#if !defined(HALO_VITA) && !defined(HALO_RELEASE)
+	if (getenv("HALO_TEST_DRIVE"))
+		main_test_drive();
+#endif
+
 	static boolean pan_active;
 	static boolean flamecam_active;
 	static float flamecam[2];
@@ -4985,6 +4994,10 @@ static void main_test_commands_update(
 				platform_log("where %lx %s at %.2f %.2f %.2f", (unsigned long)iterator.index,
 					tag_get_name(object->definition_index), object->object.position.x, object->object.position.y,
 					object->object.position.z);
+				platform_log("where %lx frame %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.4f", (unsigned long)iterator.index,
+					object->object.position.x, object->object.position.y, object->object.position.z,
+					object->object.forward.i, object->object.forward.j, object->object.forward.k,
+					object->object.up.i, object->object.up.j, object->object.up.k, object->object.scale);
 				/* (a device: its position and power, the Halo 2 machines' tests) */
 				if (TEST_FLAG(_object_mask_device, object->object.type))
 					platform_log("where %lx device position %.3f power %.3f, %s, cluster %d, type %d, groups %d/%d, bounds %.2f %.2f %.2f r %.2f", (unsigned long)iterator.index,
@@ -5087,6 +5100,20 @@ static void main_test_commands_update(
 					(double)RADIANS_TO_DEGREES(acos(PIN(object->object.up.k, -1.0f, 1.0f))), (double)object->object.body_vitality,
 					(double)object->object.maximum_body_vitality,
 					TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "");
+				/* (its aim from its forward, degrees: the turrets' limits) */
+				{
+					struct unit_datum *unit = (struct unit_datum *)object;
+					real_vector3d left;
+					real_vector3d const *aim = &unit->unit.aiming_vector, *look = &unit->unit.looking_vector;
+					real_vector3d const *forward = &object->object.forward, *up = &object->object.up;
+
+					cross_product3d(up, forward, &left);
+					platform_log("vstat %lx aim yaw %.1f pitch %.1f, look yaw %.1f pitch %.1f", (unsigned long)iterator.index,
+						(double)RADIANS_TO_DEGREES(atan2(dot_product3d(aim, &left), dot_product3d(aim, forward))),
+						(double)RADIANS_TO_DEGREES(asin(PIN(dot_product3d(aim, up), -1.0f, 1.0f))),
+						(double)RADIANS_TO_DEGREES(atan2(dot_product3d(look, &left), dot_product3d(look, forward))),
+						(double)RADIANS_TO_DEGREES(asin(PIN(dot_product3d(look, up), -1.0f, 1.0f))));
+				}
 				platform_log("vstat %lx functions out %.2f %.2f %.2f %.2f", (unsigned long)iterator.index,
 					(double)object->object.outgoing_function_values[0], (double)object->object.outgoing_function_values[1],
 					(double)object->object.outgoing_function_values[2], (double)object->object.outgoing_function_values[3]);
@@ -7917,6 +7944,194 @@ the e1 threads' volumes. 05b: Regret (temple_center_start waits on his deaths):
 his gravity throne's seat boarded as the player's action does, again every
 step, and the action pressed to board */
 static boolean main_test_boss_fight_seen;
+
+#if !defined(HALO_VITA) && !defined(HALO_RELEASE)
+/* port: (HALO_TEST_DRIVE=1) a driven player: the pad and the look alone - no
+deathless, no teleport, no kills. It aims at the nearest enemy in sight and fires,
+walks Halo 2's walking mesh to the volume the mission's own threads wait on, jumps
+when it stops getting anywhere, and logs what it is doing: what would stop a human */
+static void main_test_drive(
+	void)
+{
+	long hs_runtime_waited_volumes(short *volumes, char const **scripts, long maximum);
+	boolean h2_ai_test_route(real_point3d const *from, real_point3d const *to, real_point3d *next);
+	void test_input_hold_pad(float lx, float ly, float rx, float ry, int trigger, int reads);
+	static long last_time = -1000, progress_time;
+	static real_point3d progress_at;
+	static long last_report;
+	static long deaths, unit_seen = NONE;
+	long player_index = local_player_get_player_index(0);
+	struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+	struct object_datum *unit = player && player->unit_index != NONE ? object_try_and_get(player->unit_index) : NULL;
+	long now = game_time_get();
+	real_point3d eye, goal = { 0.f, 0.f, 0.f }, next = { 0.f, 0.f, 0.f };
+	short volumes[64];
+	char const *scripts[64];
+	long count, k, enemy = NONE;
+	real best = 25.f * 25.f;
+	real yaw, stick_x = 0.f, stick_y = 0.f;
+	int buttons = 0;
+	char const *goal_name = "(enemy)";
+	boolean have_goal = FALSE;
+	struct object_iterator iterator;
+	struct object_datum *object;
+
+	if (!game_in_progress() || !player)
+		return;
+	if (now < last_time)
+		last_time = now - 1000;
+	if (now - last_time < 4)
+		return;
+	last_time = now;
+	if (!unit || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+	{
+		if (unit_seen != NONE)
+		{
+			deaths++;
+			platform_log("drive: the player died at tick %ld (%ld deaths)", now, deaths);
+			unit_seen = NONE;
+		}
+		return;
+	}
+	unit_seen = player->unit_index;
+	if (cinematic_in_progress())
+		return;
+	object_get_origin(player->unit_index, &eye);
+	eye.z += 0.6f;
+	/* (the nearest enemy in sight) */
+	object_iterator_new(&iterator, _object_mask_biped, 0);
+	while ((object = object_iterator_next(&iterator)) != NULL)
+	{
+		real_vector3d d;
+		real squared;
+
+		if (iterator.index == player->unit_index || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
+			!game_team_is_enemy((short)player->team_index, object->object.owner_team_index))
+		{
+			continue;
+		}
+		vector_from_points3d(&eye, &object->object.bounding_sphere_center, &d);
+		squared = magnitude_squared3d(&d);
+		if (squared < best)
+		{
+			struct collision_result collision;
+
+			if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit), &eye, &d, NONE, &collision))
+			{
+				best = squared;
+				enemy = iterator.index;
+			}
+		}
+	}
+	/* (what the mission waits on: its own threads' volumes, the housekeeping last) */
+	count = hs_runtime_waited_volumes(volumes, scripts, 64);
+	{
+		real nearest = 1.0e12f;
+
+		for (k = 0; k < count; k++)
+		{
+			struct scenario_trigger_volume *volume;
+			real_matrix4x3 matrix;
+			real_point3d middle, centre;
+			real squared;
+
+			if (strstr(scripts[k], "music") || strstr(scripts[k], "breadcrumb") || strstr(scripts[k], "kill") || strstr(scripts[k], "flavor") ||
+				strstr(scripts[k], "_amb") || strstr(scripts[k], "dialog") || strstr(scripts[k], "reminder"))
+			{
+				continue;
+			}
+			volume = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->trigger_volumes, volumes[k], struct scenario_trigger_volume);
+			middle.x = volume->extents.i / 2.0f, middle.y = volume->extents.j / 2.0f, middle.z = volume->extents.k / 2.0f;
+			matrix4x3_from_point_and_vectors(&matrix, &volume->position, &volume->forward, &volume->up);
+			matrix4x3_transform_point(&matrix, &middle, &centre);
+			squared = distance_squared3d(&centre, &unit->object.position);
+			if (strstr(volume->name, "mission_end"))
+				squared += 1.0e9f;
+			if (squared > 9.0f && squared < nearest)
+			{
+				nearest = squared;
+				goal = centre;
+				goal_name = volume->name;
+				have_goal = TRUE;
+			}
+		}
+	}
+	if (!have_goal && enemy != NONE)
+	{
+		goal = object_get(enemy)->object.bounding_sphere_center;
+		have_goal = TRUE;
+	}
+	yaw = player_control_get(0)->desired_angles.yaw;
+	if (have_goal)
+	{
+		real dx, dy, angle, length;
+
+		if (!h2_ai_test_route(&unit->object.position, &goal, &next))
+		{
+			next = goal;
+			goal_name = "(no route)";
+		}
+		dx = next.x - unit->object.position.x;
+		dy = next.y - unit->object.position.y;
+		length = (real)sqrt(dx * dx + dy * dy);
+		/* (a route that ends here - a ledge the mesh does not leave -: straight on) */
+		if (length < 1.0f)
+		{
+			next = goal;
+			dx = next.x - unit->object.position.x;
+			dy = next.y - unit->object.position.y;
+			length = (real)sqrt(dx * dx + dy * dy);
+		}
+		if (length > 0.05f)
+		{
+			angle = (real)atan2(dy, dx);
+			if (enemy == NONE)
+			{
+				player_control_get(0)->desired_angles.yaw = angle < 0.f ? angle + 2.f * _pi : angle;
+				player_control_get(0)->desired_angles.pitch = 0.f;
+				yaw = angle;
+			}
+			stick_y = (real)cos(angle - yaw);
+			stick_x = (real)sin(yaw - angle);
+		}
+	}
+	if (enemy != NONE)
+	{
+		real_vector3d d;
+
+		vector_from_points3d(&eye, &object_get(enemy)->object.bounding_sphere_center, &d);
+		if (normalize3d(&d) > 0.f && valid_real_normal3d(&d))
+		{
+			real angle = (real)atan2(d.j, d.i);
+
+			player_control_get(0)->desired_angles.yaw = angle < 0.f ? angle + 2.f * _pi : angle;
+			player_control_get(0)->desired_angles.pitch = (real)asin(PIN(d.k, -0.98f, 0.98f));
+			buttons |= 1;
+		}
+	}
+	/* (getting nowhere for 2 s, and no one to fight: a jump, a step aside) */
+	if (distance_squared3d(&progress_at, &unit->object.position) > 1.f)
+	{
+		progress_at = unit->object.position;
+		progress_time = now;
+	}
+	else if (now - progress_time > 60 && enemy == NONE)
+	{
+		buttons |= 8;
+		if ((now / 60) & 1)
+			stick_x = stick_x > 0.f ? -1.f : 1.f;
+	}
+	test_input_hold_pad(stick_x, stick_y, 0.f, 0.f, buttons, 5);
+	if (now - last_report >= 300 || now < last_report)
+	{
+		last_report = now;
+		platform_log("drive: tick %ld at %.1f %.1f %.1f bsp %d next %.1f %.1f goal %s (%.1f %.1f %.1f) shield %.2f body %.2f enemy %s, stopped %ld ticks, deaths %ld",
+			now, unit->object.position.x, unit->object.position.y, unit->object.position.z, (int)global_structure_bsp_index, next.x, next.y, goal_name,
+			have_goal ? goal.x : 0.f, have_goal ? goal.y : 0.f, have_goal ? goal.z : 0.f, unit->object.shield_vitality, unit->object.body_vitality,
+			enemy != NONE ? tag_get_name(object_get(enemy)->definition_index) : "none", now - progress_time, deaths);
+	}
+}
+#endif
 
 static boolean main_test_autoplay_boss(
 	void)

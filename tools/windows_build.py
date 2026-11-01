@@ -22,7 +22,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .linux_build import (MBEDTLS_DIR, ZLIB_DIR, ZLIB_SOURCES, ZLIB_DEFINES, LINUX_PROFILE, MINIUPNPC_DIR, OPTIMISATION, WINDOWS_PROFILE, XDK_INCLUDE, lto_mode,
+from .linux_build import (JOLT_DEFINES, JOLT_DIR, jolt_sources, MBEDTLS_DIR, ZLIB_DIR, ZLIB_SOURCES, ZLIB_DEFINES, LINUX_PROFILE, MINIUPNPC_DIR, OPTIMISATION, WINDOWS_PROFILE, XDK_INCLUDE, lto_mode,
                           LIBOGG_INCLUDE, ogg_sound_cflags, ogg_sound_sources,
                           march_flag, miniupnpc_sources, pgo_mode, compile_launcher, musl_math_cflags,
                           musl_math_sources, pgo_profile, profile_use_flags, version_defines, xdk_headers)
@@ -429,6 +429,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
                 f"-iquote {LINUX_DIR / 'include'}",
                 # the headers of the port's own game units (port/linux/game)
                 f"-iquote {Path(linux_config['game_sources'])}",
+                "-DHALO_JOLT=1" if getattr(sln, "jolt", False) else "",
                 # the POSIX threads over Windows threads
                 # (port/windows/src/win32_posix.c) the native ports' threads
                 # use (pthread.h, sched.h): after the C runtime, whose
@@ -526,6 +527,15 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         # (port/include/halo_math.h)
         for source in musl_math_sources():
             add_object(source, musl_math_cflags(abi))
+        # Jolt and its C face (not with configure.py --no-jolt)
+        if getattr(sln, "jolt", False):
+            jolt_flags = " ".join(["--target=i686-pc-windows-msvc", *xwin_cflags, march_flag(sln), "-msse2",
+                                   "-std=c++17", OPTIMISATION, "-g", "-gcodeview", "-fno-rtti", "-fno-exceptions",
+                                   "-D_HAS_EXCEPTIONS=0", "-ffp-contract=off", "-fno-strict-aliasing", *JOLT_DEFINES,
+                                   f"-I{JOLT_DIR}", "-w"])
+            for source in jolt_sources():
+                add_object(source, jolt_flags)
+            add_object(Path(linux_config["game_sources"]) / "physics_jolt.cpp", jolt_flags)
         # the host hooks the game declares weak in several units, first:
         # lld-link takes a second weak external of a name for a duplicate
         # symbol unless the definition came before it

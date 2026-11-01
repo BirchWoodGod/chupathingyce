@@ -86,6 +86,10 @@ short h2_damage_species_named(char const *name);
 /* the material type this engine's tags give a species' body or shield */
 short h2_damage_player_material_type(short species, short layer);
 
+/* whether a material (its string id) of a Halo 2 object's model is of a damage
+section that ignores shields */
+boolean h2_damage_material_ignores_shields(struct h2_cache *cache, long object_tag, unsigned long material_name);
+
 /* a Halo 2 object's (bipd, vehi...: its model at +0x34) damage info */
 boolean h2_damage_info_read(struct h2_cache *cache, long object_tag, struct h2_damage_info *info);
 
@@ -112,6 +116,12 @@ boolean h2_damage_effect_write(struct h2_cache *cache, long damage_tag, void *de
 /* (the game) a damage effect's Halo 2 multiplier on a prop's thick or thin
 metal; 1: not made from a Halo 2 one */
 real h2_damage_metal_multiplier(long definition_index, boolean thin);
+
+/* the armor class (0..23) of Halo 2's global material (a string id) that a
+character's collision material takes (h2_damage.c); NONE: none */
+short h2_damage_armor_class(struct h2_cache *cache, unsigned long global_material);
+/* the material type its hit effects take (the Hunter's armor, skin); NONE: the stock model's */
+short h2_damage_class_effect_type(short armor_class);
 
 /* the material type a converted vehicle's collision materials take (by its
 netgame name's beginning: "warthog", "ghost", "h_turret_ap"), its armor's

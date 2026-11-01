@@ -149,6 +149,10 @@ real h2_skulls_vitality_scale(long object_index);
 #endif
 
 #ifdef HALO_LINUX
+void platform_log(char const *format, ...);
+#endif
+
+#ifdef HALO_LINUX
 /* network_game_globals.c's */
 boolean network_game_distributed_client(void);
 /* port/linux/game/network_damage.c's */
@@ -407,6 +411,16 @@ static void object_destroy_region(
 	short region_index);
 static void damage_material_type_error(
 	short material_type);
+
+/* port: a Halo 2 damage effect's armor class multipliers (the damage definition
+is the one in its damage effect), NULL: none */
+static struct h2_class_modifiers const *damage_class_modifiers(struct damage_definition const *definition)
+{
+	struct h2_class_modifiers const *modifiers = (struct h2_class_modifiers const *)((char const *)definition -
+		offsetof(struct damage_effect_definition, damage) + H2_CLASS_MODIFIERS_OFFSET);
+
+	return modifiers->magic == H2_CLASS_MODIFIERS_MAGIC ? modifiers : NULL;
+}
 
 /* ---------- globals */
 
@@ -993,7 +1007,13 @@ static void object_damage_shield(
 				"damage_resistance->shield_material_type>=0 && damage_resistance->shield_material_type<NUMBER_OF_MATERIAL_TYPES");
 			/* port: a material the modifiers have, or no modifier (a map's type;
 			retail's are 0-30) */
-			if (VALID_INDEX(damage_resistance->shield_material_type, NUMBER_OF_MATERIAL_TYPES))
+			if (damage_resistance->pad0 > 0 && damage_resistance->pad0 <= H2_MAXIMUM_ARMOR_CLASSES &&
+				damage_class_modifiers(damage_definition) != NULL)
+			{
+				/* port: a Halo 2 character's shield armor class (h2_damage.c) */
+				actual_shield_damage *= damage_class_modifiers(damage_definition)->multiplier[damage_resistance->pad0 - 1] * (1.0f / 1024.0f);
+			}
+			else if (VALID_INDEX(damage_resistance->shield_material_type, NUMBER_OF_MATERIAL_TYPES))
 			{
 				actual_shield_damage *= damage_definition->material_modifiers[
 					damage_resistance->shield_material_type];
@@ -1434,7 +1454,13 @@ static void object_damage_body(
 		"damage_material->type>=0 && damage_material->type<NUMBER_OF_MATERIAL_TYPES");
 	/* port: a material the modifiers have, or no modifier (a map's type;
 	retail's are 0-32) */
-	if (VALID_INDEX(damage_material->material_type, NUMBER_OF_MATERIAL_TYPES))
+	if (damage_material->pad > 0 && damage_material->pad <= H2_MAXIMUM_ARMOR_CLASSES &&
+		damage_class_modifiers(damage_definition) != NULL)
+	{
+		/* port: a Halo 2 character's armor class (h2_damage.c) */
+		actual_damage *= damage_class_modifiers(damage_definition)->multiplier[damage_material->pad - 1] * (1.0f / 1024.0f);
+	}
+	else if (VALID_INDEX(damage_material->material_type, NUMBER_OF_MATERIAL_TYPES))
 	{
 		actual_damage *= damage_definition->material_modifiers[damage_material->material_type];
 	}

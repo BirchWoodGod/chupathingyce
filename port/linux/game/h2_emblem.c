@@ -984,6 +984,10 @@ static boolean h2_emblem_player_swatch(long player_index, struct player_datum *p
 
 		if (profile_index != NONE && player_profile_get(profile_index, &profile))
 			color = player_cosmetics_profile_color(profile_index, profile.primary_color_index);
+		/* (RANDOM: the colour the host gave - the one every other machine draws this player in - not
+		the appearance's own, which only this machine would show) */
+		if (color == NONE)
+			color = player->network_player_data.primary_color_index;
 	}
 	else
 	{
@@ -1165,7 +1169,28 @@ static char const *h2_emblem_name(long index)
 	if (!h2_emblem_load())
 		return "";
 	name = h2_emblem.header.names[code && !strcmp(code, "es") ? 1 : 0][index];
-	return name[0] ? name : h2_emblem.header.names[0][index];
+	if (!name[0])
+		name = h2_emblem.header.names[0][index];
+	if (!name[0])
+	{
+		/* (the file was made without mainmenu.map's lists - the names are read from it once, when the
+		file is made: a number, "COLOR 5", rather than a blank row. Two threads read these: the
+		menus' and the panel's - each its own rotating strings) */
+		static char numbered[2][8][H2_EMBLEM_NAME_SIZE];
+		static unsigned long next;
+		char *text;
+		unsigned long slot = __atomic_fetch_add(&next, 1, __ATOMIC_RELAXED) % 16;
+
+		text = numbered[slot / 8][slot % 8];
+		if (index < H2_EMBLEM_FOREGROUNDS)
+			snprintf(text, H2_EMBLEM_NAME_SIZE, "%s %ld", T("ICON"), index + 1);
+		else if (index < H2_EMBLEM_FOREGROUNDS + H2_EMBLEM_BACKGROUNDS)
+			snprintf(text, H2_EMBLEM_NAME_SIZE, "%s %ld", T("BACKGROUND"), index - H2_EMBLEM_FOREGROUNDS + 1);
+		else
+			snprintf(text, H2_EMBLEM_NAME_SIZE, "%s %ld", T("COLOR"), index - H2_EMBLEM_FOREGROUNDS - H2_EMBLEM_BACKGROUNDS + 1);
+		return text;
+	}
+	return name;
 }
 
 char const *h2_emblem_foreground_name(short index)

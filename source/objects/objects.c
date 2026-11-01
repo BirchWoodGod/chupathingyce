@@ -64,6 +64,7 @@ void platform_log(const char *format, ...);
 #include "objects/widgets/widgets.h"
 #include "physics/collision_bsp.h"
 #include "physics/collision_model_definitions.h"
+#include "physics/collision_bsp_definitions.h"
 #include "physics/collision_models.h"
 #include "physics/collision_usage.h"
 #include "physics/collisions.h"
@@ -2106,6 +2107,68 @@ void object_delete(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port: a Halo 2 level's collision carrier (no model, a collision model: an
+instance of the structure's, h2_level.c) whose origin and middle are both in
+solid ground still shows some face to the open: the cluster just in front of
+the first of its surfaces that has one, so the collision tests find it */
+static boolean object_carrier_location(
+	long object_index,
+	struct location *location)
+{
+	extern boolean h2_rules_level(void);
+	struct object_datum *object = object_get(object_index);
+	struct object_definition *definition = object_definition_get(object->definition_index);
+	struct collision_model *collision;
+	struct collision_node *node;
+	struct collision_bsp *bsp;
+	real_matrix4x3 const *matrix;
+	long i;
+
+	if (!h2_rules_level() || definition->object.model.index!=NONE || definition->object.collision_model.index==NONE)
+		return FALSE;
+	collision = collision_model_definition_get(definition->object.collision_model.index);
+	if (collision->nodes.count<1)
+		return FALSE;
+	node = TAG_BLOCK_GET_ELEMENT(&collision->nodes, 0, struct collision_node);
+	if (node->bsps.count<1)
+		return FALSE;
+	bsp = TAG_BLOCK_GET_ELEMENT(&node->bsps, 0, struct collision_bsp);
+	matrix = object_get_node_matrix(object_index, 0);
+	for (i = 0; i<bsp->surfaces.count; i++)
+	{
+		struct collision_surface *surface = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, i, struct collision_surface);
+		real_plane3d *plane = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes, surface->plane_designator & 0x7FFFFFFF, real_plane3d);
+		real side = surface->plane_designator<0 ? -0.05f : 0.05f;
+		real_point3d middle = { 0.f, 0.f, 0.f }, world;
+		long edge_index = surface->first_edge_index, count = 0;
+
+		do
+		{
+			struct collision_edge *edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, struct collision_edge);
+			int which = edge->surface_indices[0]==i ? 0 : 1;
+			struct collision_vertex *vertex = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[which], struct collision_vertex);
+
+			middle.x += vertex->point.x;
+			middle.y += vertex->point.y;
+			middle.z += vertex->point.z;
+			count++;
+			edge_index = edge->edge_indices[which];
+		}
+		while (edge_index!=surface->first_edge_index && count<256);
+		middle.x = middle.x/count + plane->n.i*side;
+		middle.y = middle.y/count + plane->n.j*side;
+		middle.z = middle.z/count + plane->n.k*side;
+		matrix4x3_transform_point(matrix, &middle, &world);
+		scenario_location_from_point(location, &world);
+		if (location->cluster_index!=NONE)
+			return TRUE;
+	}
+
+	return FALSE;
+}
+#endif
+
 void object_reconnect_to_map(
 	long object_index,
 	struct location const *location)
@@ -2146,6 +2209,15 @@ void object_reconnect_to_map(
 			if (bounding_sphere_location.cluster_index==NONE)
 			{
 				scenario_location_from_point(&bounding_sphere_location, &object->object.position);
+#ifdef HALO_LINUX
+				if (bounding_sphere_location.cluster_index==NONE)
+				{
+					struct location carrier;
+
+					if (object_carrier_location(object_index, &carrier))
+						bounding_sphere_location = carrier;
+				}
+#endif
 			}
 		}
 
@@ -4785,8 +4857,11 @@ void objects_scripting_attach(
 		{
 			boolean h2_scripts_level(void);
 
+			/* (not a gun at a trigger marker: the Scarab's, a hidden weapon the
+			scripts fire, weapon_hold_trigger, that goes where it goes) */
 			if (h2_scripts_level() && TEST_FLAG(_object_mask_item, object_get(child_object_index)->object.type) &&
-				!TEST_FLAG(_object_mask_unit, object_get(parent_object_index)->object.type))
+				!TEST_FLAG(_object_mask_unit, object_get(parent_object_index)->object.type) &&
+				!(parent_marker_name && strstr(parent_marker_name, "trigger")))
 			{
 				object_detach(child_object_index);
 				object_get(child_object_index)->object.translational_velocity = *global_zero_vector3d;
