@@ -2001,6 +2001,18 @@ static void rasterizer_model_h2_plasma_illum(
 	real wave = (real)sin(global_frame_parameters.game_time_sec * 6.2831853f);
 
 	csmemcpy(colours, (unsigned char const *)shader_model + H2_MODEL_PLASMA_ILLUM_COLOUR_OFFSET, sizeof(colours));
+	/* (a three-channel glow that flashes, 'H2TC': each channel its low colour
+	half the period, its other the rest - Halo 2's function is periodic,
+	its bounds -18 and 18 clamped to 0 and 1) */
+	if (!csmemcmp((unsigned char const *)shader_model + H2_MODEL_PLASMA_ILLUM_MAGIC_OFFSET, "H2TC", 4))
+	{
+		real period;
+
+		csmemcpy(&period, (unsigned char const *)shader_model + H2_MODEL_THREE_FLASH_PERIOD_OFFSET, sizeof(period));
+		if (period > 0.0f && sin(global_frame_parameters.game_time_sec * 6.2831853f / period) > 0.0f)
+			csmemcpy(colours, (unsigned char const *)shader_model + H2_MODEL_THREE_FLASH_HIGH_OFFSET, sizeof(colours));
+		wave = 16.0f;
+	}
 	rasterizer_set_texture(0, 0, 1, shader_model->model.multipurpose_map.index, shader_permutation_index);
 	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
@@ -2066,9 +2078,10 @@ static void rasterizer_model_h2_pass(
 
 	/* (a cinematic's lights: object_lights.c's mark) */
 	{
-		extern boolean h2_material_model_pass_cinematic;
+		extern boolean h2_material_model_pass_cinematic, h2_material_model_pass_cinematic_hull;
 
 		h2_material_model_pass_cinematic = lighting->shadow_color.blue == 1.0009765625f;
+		h2_material_model_pass_cinematic_hull = lighting->shadow_color.green == 1.0009765625f;
 	}
 	for (light_index = 0; light_index < light_count; light_index++)
 	{
@@ -3345,7 +3358,8 @@ void _rasterizer_model_draw(
 #endif
 				/* (port: Halo 2's plasma self-illumination - h2_materials.h) */
 				if (h2_material_plasma_illum_available() &&
-					!csmemcmp((unsigned char const *)shader_model + H2_MODEL_PLASMA_ILLUM_MAGIC_OFFSET, "H2PI", 4) &&
+					(!csmemcmp((unsigned char const *)shader_model + H2_MODEL_PLASMA_ILLUM_MAGIC_OFFSET, "H2PI", 4) ||
+						!csmemcmp((unsigned char const *)shader_model + H2_MODEL_PLASMA_ILLUM_MAGIC_OFFSET, "H2TC", 4)) &&
 					(vertex_buffer ? vertex_buffer->type : rasterizer_dynamic_vertices_get_type(dynamic_vertex_buffer_index)) ==
 						_rasterizer_vertex_type_model_compressed)
 				{

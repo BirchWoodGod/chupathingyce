@@ -769,6 +769,32 @@ H2_ALIGN long h2_scripts_effect_tags(struct h2_cache *cache, long *tags, long ma
 	return found;
 }
 
+boolean h2_scripts_call(struct h2_cache *cache, char const *function_name)
+{
+	static char scenario_name[256];
+	static boolean called;
+	struct h2_cache_tag scenario;
+	char why[128];
+	unsigned long string_bytes = 0, at;
+	unsigned char *strings;
+	size_t length = strlen(function_name);
+
+	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario))
+		return FALSE;
+	/* (asked for each of a level's vehicles' functions: the last answer kept) */
+	if (!strcmp(scenario_name, h2_cache_tag_name(cache, h2_cache_scenario_tag(cache))))
+		return called;
+	snprintf(scenario_name, sizeof(scenario_name), "%s", h2_cache_tag_name(cache, h2_cache_scenario_tag(cache)));
+	called = FALSE;
+	if ((strings = strings_read(cache, scenario.address, &string_bytes, why, sizeof(why))) != NULL)
+	{
+		for (at = 0; at + length < string_bytes && !called; at += strlen((char const *)strings + at) + 1)
+			called = !strcmp((char const *)strings + at, function_name);
+		free(strings);
+	}
+	return called;
+}
+
 H2_ALIGN boolean h2_scripts_write(
 	struct h2_cache *cache,
 	struct h2_objanim_host const *host,
@@ -1112,6 +1138,18 @@ H2_ALIGN static void switch_bsp_evaluate(short function_index, long thread_index
 	hs_return(thread_index, 0);
 }
 
+extern void h2_vehicle_flashlights_set(boolean allowed);
+
+H2_ALIGN static void game_can_use_flashlights_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	h2_vehicle_flashlights_set(argument_boolean(a, 0));
+	hs_return(thread_index, 0);
+}
+
 H2_ALIGN static void structure_bsp_index_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	long *a = arguments_get(function_index, thread_index, initialize);
@@ -1438,6 +1476,21 @@ H2_ALIGN static void sound_impulse_start_evaluate(short function_index, long thr
 	}
 	if (tag_index != NONE)
 	{
+		/* (sound_impulse_start_effect radio_*: Halo 2's radio filter - radio_3d
+		the speaker's own voice near it, as h2_ai.c's lines) */
+		struct h2_function *function = function_from_index(function_index);
+
+		if (function && function->definition.parameter_count > 3 && a[3] && (char const *)a[3] != (char const *)NONE &&
+			!strncmp((char const *)a[3], "radio_default", 13))
+		{
+			long i;
+
+			for (i = 0; i < h2_scripts_globals.sound_count; i++)
+			{
+				if (h2_scripts_globals.sounds[i].handle == (unsigned long)a[0])
+					h2_sound_radio_mark(h2_scripts_globals.sounds[i].name, tag_index);
+			}
+		}
 		script_sound_play(tag_index, a[1], argument_real(a, 2));
 		h2_scripts_globals.sounds_played++;
 	}
@@ -3263,6 +3316,7 @@ static struct native_function const native_functions[] =
 	{ "print", _hs_type_void, print_evaluate, 1, { _hs_type_string } },
 	{ "pin", _hs_type_real, pin_evaluate, 3, { _hs_type_real, _hs_type_real, _hs_type_real } },
 	{ "switch_bsp", _hs_type_void, switch_bsp_evaluate, 1, { _hs_type_short_integer } },
+	{ "game_can_use_flashlights", _hs_type_void, game_can_use_flashlights_evaluate, 1, { _hs_type_boolean } },
 	{ "switch_bsp_by_name", _hs_type_void, switch_bsp_evaluate, 1, { _hs_type_short_integer } },
 	{ "structure_bsp_index", _hs_type_short_integer, structure_bsp_index_evaluate, 0, { 0 } },
 	{ "list_count_not_dead", _hs_type_short_integer, list_count_not_dead_evaluate, 1, { _hs_type_object_list } },
@@ -3475,7 +3529,6 @@ static char const *const no_op_prefixes[] =
 	weather is this file's: weather_evaluate) */
 	"flock_", "player_training_activate_", "cinematic_start_movie", "cinematic_outro_start",
 	"cinematic_set_far_clip_distance", "weapon_enable_warthog_chaingun_light", "drop",
-	"game_can_use_flashlights",
 };
 
 static short stand_in_kind(char const *name)

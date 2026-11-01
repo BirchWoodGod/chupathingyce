@@ -1040,6 +1040,12 @@ void set_random_seed(
 
 #ifdef HALO_LINUX
 void game_loading_screen_end(void);
+boolean h2_loading_begin(void);
+void h2_loading_end(void);
+void h2_loading_prepare(char const *map_name);
+boolean game_loading_screen_h2_begin(char const *map_name);
+void game_loading_screen_h2_hooks(boolean on);
+void game_loading_screen_h2_wait(void);
 #endif
 
 boolean game_load(
@@ -1060,6 +1066,12 @@ boolean game_load(
 
 	random_seed_debug_log(TRUE);
 	csmemcpy(&game_globals->options, options, sizeof(*options));
+#ifdef HALO_LINUX
+	/* (a Halo 2 level's own loading screen, up from the cache copy loop
+	when there was one, its frames drawn through the load's progress hooks) */
+	if (game_loading_screen_h2_begin(options->map_name))
+		game_loading_screen_h2_hooks(TRUE);
+#endif
 	if (scenario_load(options->map_name))
 	{
 		game_globals->map_loaded = TRUE;
@@ -1201,12 +1213,72 @@ static struct
 	/* the progress bar drawn (a picture to show), or the pregame render's
 	frame alone */
 	boolean progress_bar;
+	/* Halo 2's loading screen (h2_loading.c) instead */
+	boolean h2;
 	int thread;
 	unsigned long long started_us;
 	unsigned long long last_us;
 	unsigned long long longest_us;
 	unsigned long frames;
 } game_loading_screen;
+
+/* (port) Halo 2's loading screen begun for a map about to load by the
+cache copy loop (game_precache_new_map) or game_load, whichever comes first:
+FALSE leaves everything as it was - Halo 2's is for a Halo 2 level alone
+(h2_loading.c) - and the screen stays up until game_load ends it, its frames
+drawn by the copy loop, then by the load's hooks (game_loading_screen_frame) */
+boolean game_loading_screen_h2_begin(
+	char const *map_name)
+{
+#ifndef HALO_DEDICATED_SERVER
+	struct game_runtime_globals_prefix *globals = game_globals;
+
+	if (game_loading_screen.active)
+	{
+		return game_loading_screen.h2;
+	}
+	h2_loading_prepare(map_name);
+	csmemset(&game_loading_screen, 0, sizeof(game_loading_screen));
+	if (!h2_loading_begin())
+	{
+		return FALSE;
+	}
+	game_loading_screen.active = TRUE;
+	game_loading_screen.h2 = TRUE;
+	game_loading_screen.thread = halo_thread_index();
+	game_loading_screen.started_us = tick_now();
+	game_loading_screen.last_us = game_loading_screen.started_us;
+	globals->map_load_in_progress = TRUE;
+	globals->loading_progress = 0.0f;
+	{
+		/* (tests: HALO_H2_LOADING_PRE="0.25,0.6" HALO_H2_LOADING_HOLD_MS=n
+		holds the screen up n milliseconds at each of these progresses
+		before the load goes on, its frames drawn, to be seen) */
+		char const *pre = getenv("HALO_H2_LOADING_PRE"), *hold = getenv("HALO_H2_LOADING_HOLD_MS");
+
+		while (pre && *pre && hold)
+		{
+			char *end;
+			real at = (real)strtod(pre, &end);
+			unsigned long long until = tick_now() + (unsigned long long)atol(hold) * 1000;
+
+			if (end == pre)
+				break;
+			globals->loading_progress = at;
+			while (tick_now() < until)
+			{
+				main_pregame_render();
+				main_present_frame();
+			}
+			pre = *end == ',' ? end + 1 : end;
+		}
+		globals->loading_progress = 0.0f;
+	}
+	return TRUE;
+#else
+	return FALSE;
+#endif
+}
 
 void game_loading_screen_begin(
 	void)
@@ -1257,7 +1329,13 @@ void game_loading_screen_frame(
 		game_loading_screen.longest_us = now - game_loading_screen.last_us;
 	}
 	game_loading_screen.drawing = TRUE;
-	if (game_loading_screen.progress_bar)
+	if (game_loading_screen.h2)
+	{
+		extern int halo_profile_loading_frames;
+
+		halo_profile_loading_frames = TRUE;
+	}
+	if (game_loading_screen.progress_bar || game_loading_screen.h2)
 	{
 		globals->loading_progress = PIN(progress, 0.0f, 1.0f);
 	}
@@ -1276,6 +1354,40 @@ boolean game_loading_screen_up_here(
 	void)
 {
 	return game_loading_screen.active && halo_thread_index() == game_loading_screen.thread;
+}
+
+/* (port) the load's progress hooks (tag_validate.c, tag_relocate.h) drawing
+Halo 2's loading screen as the level's tags are read: there is no count to go
+by on this path, so its progress rises from 60% toward 97%, slower as it goes */
+extern void (*tag_validate_progress)(void);
+extern void (*halo_tag_relocate_progress)(void);
+
+static unsigned long long game_loading_screen_h2_load_us;
+
+static void game_loading_screen_h2_tick(
+	void)
+{
+	unsigned long long elapsed_ms = (tick_now() - game_loading_screen_h2_load_us) / 1000;
+	real progress = 0.97f - 0.37f * (real)exp(-(real)elapsed_ms / 5000.0f);
+
+	game_loading_screen_frame(MAX(progress, game_globals->loading_progress));
+}
+
+/* (cache_files.c's wait for the tags to read: a frame when one is due) */
+void game_loading_screen_h2_wait(
+	void)
+{
+	if (game_loading_screen.active && game_loading_screen.h2)
+		game_loading_screen_h2_tick();
+}
+
+void game_loading_screen_h2_hooks(
+	boolean on)
+{
+	if (on)
+		game_loading_screen_h2_load_us = tick_now();
+	tag_validate_progress = on ? game_loading_screen_h2_tick : NULL;
+	halo_tag_relocate_progress = on ? game_loading_screen_h2_tick : NULL;
 }
 
 void game_loading_screen_end(
@@ -1300,6 +1412,24 @@ void game_loading_screen_end(
 	if (game_loading_screen.progress_bar)
 	{
 		progress_bar_end();
+		globals->map_load_in_progress = FALSE;
+		globals->loading_progress = 1.0f;
+	}
+	if (game_loading_screen.h2)
+	{
+		game_loading_screen_h2_hooks(FALSE);
+		/* (tests: HALO_H2_LOADING_HOLD_MS=n keeps Halo 2's screen up n
+		milliseconds after the level is in, its frames drawn, to be seen) */
+		char const *hold = getenv("HALO_H2_LOADING_HOLD_MS");
+		unsigned long long until = tick_now() + (hold ? (unsigned long long)atol(hold) * 1000 : 0);
+
+		globals->loading_progress = 1.0f;
+		while (tick_now() < until)
+		{
+			main_pregame_render();
+			main_present_frame();
+		}
+		h2_loading_end();
 		globals->map_load_in_progress = FALSE;
 		globals->loading_progress = 1.0f;
 	}
@@ -1399,6 +1529,9 @@ void game_precache_new_map(
 	boolean blocking)
 {
 	long map_status;
+#ifdef HALO_LINUX
+	boolean h2_screen = FALSE;
+#endif
 
 	if (!cache_files_precache_map_loaded(map_name))
 	{
@@ -1455,17 +1588,31 @@ void game_precache_new_map(
 				cache_files_precache_in_progress() &&
 					cache_files_precache_is_copying_map(map_name));
 			ui_widget_load_progress_widget();
+#ifdef HALO_LINUX
+			/* port: a Halo 2 level's copy shows Halo 2's loading screen
+			(h2_loading.c), which stays up through game_load's read of it:
+			the copy is the first 60% */
+			h2_screen = game_loading_screen_h2_begin(map_name);
+			if (!h2_screen)
+#endif
 			progress_bar_begin(global_scenario_index != NONE);
 			do
 			{
 				map_status = cache_files_precache_map_status(
 					&game_globals->loading_progress);
+#ifdef HALO_LINUX
+				if (h2_screen)
+					game_globals->loading_progress *= 0.6f;
+#endif
 				main_pregame_render();
 				main_rasterizer_throttle();
 				main_present_frame();
 			}
 			while (!map_status);
 
+#ifdef HALO_LINUX
+			if (!h2_screen)
+#endif
 			progress_bar_end();
 			ui_widgets_close_all();
 #ifdef HALO_LINUX
@@ -1480,6 +1627,8 @@ void game_precache_new_map(
 					display_error_damaged_media_reason("the menus' map %s could not be copied to the map cache", map_name);
 					display_error_damaged_media();
 				}
+				if (h2_screen)
+					game_loading_screen_end();
 				globals = game_globals;
 				globals->map_load_in_progress = FALSE;
 				globals->loading_progress = 0.0f;
@@ -1496,8 +1645,20 @@ void game_precache_new_map(
 				0x11A,
 				cache_files_precache_map_loaded(map_name));
 			globals = game_globals;
-			globals->map_load_in_progress = FALSE;
-			globals->loading_progress = 1.0f;
+#ifdef HALO_LINUX
+			if (h2_screen)
+			{
+				/* (Halo 2's screen stays up and loading: game_load; the map
+				is copied) */
+				globals->map_load_in_progress = FALSE;
+				globals->loading_progress = 0.6f;
+			}
+			else
+#endif
+			{
+				globals->map_load_in_progress = FALSE;
+				globals->loading_progress = 1.0f;
+			}
 		}
 	}
 

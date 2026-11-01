@@ -57,6 +57,10 @@ enum
 	channels a, b and c's colours, X8R8G8B8) */
 	H2_MODEL_PLASMA_ILLUM_MAGIC_OFFSET = 0xB4,
 	H2_MODEL_PLASMA_ILLUM_COLOUR_OFFSET = 0x90,
+	/* ('H2TC' for the magic: a three-channel glow that flashes - the colours
+	its low ones, each channel's other colour and the flash's seconds here) */
+	H2_MODEL_THREE_FLASH_HIGH_OFFSET = 0xF0,
+	H2_MODEL_THREE_FLASH_PERIOD_OFFSET = 0xB8,
 };
 
 /* the extension's flags */

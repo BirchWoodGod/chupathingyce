@@ -1420,6 +1420,14 @@ void hud_draw_screen(
 				place of this engine's unit and weapon HUD */
 				extern int h2_hud_draw(short local_player_index, long unit_index);
 				boolean halo2_hud = h2_hud_draw(render.local_player_index, player->unit_index);
+#ifdef HALO_LINUX
+				if (halo2_hud)
+				{
+					extern void h2_font_ensure(void);
+
+					h2_font_ensure();
+				}
+#endif
 
 				if (!halo2_hud)
 					hud_render_weapon_interface(player);

@@ -383,8 +383,16 @@ void device_preprocess_node_orientations(
 					real position = TEST_FLAG(device->device.flags, _device_position_reversed_bit)
 						? 1.0f - device->device.position
 						: device->device.position;
+#ifdef HALO_LINUX
+					/* port: a Halo 2 looping position whose last frame is not its
+					first: position is a ratio of the frames less one, it snaps
+					back (H2_DEVICE_POSITION_SNAPS_BIT, h2_objanim.c) */
+					boolean snaps = (definition->device.flags >> H2_DEVICE_POSITION_SNAPS_BIT) & 1;
+#else
+					boolean snaps = FALSE;
+#endif
 					real frame_index = position *
-						(TEST_FLAG(definition->device.flags, _device_position_loops_bit)
+						(TEST_FLAG(definition->device.flags, _device_position_loops_bit) && !snaps
 							? (real)animation->frame_count
 							: (real)(animation->frame_count - 1));
 

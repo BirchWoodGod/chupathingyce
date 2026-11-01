@@ -536,6 +536,7 @@ static char const model_plasma_illum_fragment_source[] =
 	"	float s1 = basic < 0.5 ? 0.0 : e * e;\n"
 	"	e = 2.0 * s1 - 1.0;\n"
 	"	float s2 = s1 < 0.5 ? 0.0 : e * e;\n"
+	"	if (time > 1.5) s2 = 1.0;\n"     /* (a three-channel glow's pass: no plasma) */
 	"	vec3 c = s2 * h2u[0].rgb * t.r + t.g * h2u[1].rgb + t.b * h2u[2].rgb;\n"
 	"	fragment_color = vec4(clamp(c, 0.0, 1.0), 0.0);\n"
 	"}\n";
@@ -606,7 +607,7 @@ boolean h2_material_model_pass_wanted(
 		compressed_vertices && h2_materials_tier() == _h2_materials_full;
 }
 
-boolean h2_material_model_pass_cinematic;
+boolean h2_material_model_pass_cinematic, h2_material_model_pass_cinematic_hull;
 
 void h2_material_model_pass_program(
 	struct h2_model_material_extension const *extension,
@@ -692,7 +693,9 @@ void h2_material_model_pass_program(
 	/* (a cinematic's lights: its primary alone is specular - hs_doc: "shadowing
 	diffuse and specular", the secondary "non-shadowing diffuse" - warm in 03a,
 	MCC's gold Pelican; with the secondary's blue it was silver. Their strength
-	a fit, HALO_H2_CINEMATIC_SPECULAR: f0085 and f0109 of the Outskirts footage) */
+	a fit to a hull, HALO_H2_CINEMATIC_SPECULAR: f0085 and f0109 of the Outskirts
+	footage - on a body it blew a Jackal's arm white: as it is, MCC's Marines the
+	same either way) */
 	if (h2_material_model_pass_cinematic)
 	{
 		static float cinematic = -1.0f;
@@ -700,7 +703,8 @@ void h2_material_model_pass_program(
 		if (cinematic < 0.0f)
 			cinematic = getenv("HALO_H2_CINEMATIC_SPECULAR") ? (float)atof(getenv("HALO_H2_CINEMATIC_SPECULAR")) : 2.33f;
 		uniforms[2][3] = 0.0f;
-		uniforms[6][3] *= cinematic;
+		if (h2_material_model_pass_cinematic_hull)
+			uniforms[6][3] *= cinematic;
 	}
 	/* (the shader's specular type: the highlight's curve) */
 	uniforms[7][3] = (float)extension->specular_type;

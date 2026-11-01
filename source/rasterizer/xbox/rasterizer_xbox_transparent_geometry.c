@@ -332,7 +332,10 @@ static char const h2_glass_fragment_source[] =
 	"	vec4 t3 = texture(tex0, xT0.xy * texture_scale[0].xy);\n"
 	"	vec4 t1 = texture(tex1, xT0.xy * texture_scale[0].xy);\n"
 	"	vec3 t0 = texture(tex3, xT3.xyz).rgb * h2u[1].rgb;\n"
-	"	float nv = clamp(abs(dot(normalize(xT1.xyz), normalize(xT2.xyz))), 0.0, 1.0);\n"
+	/* (N.V: this vertex program hands neither on, xT1 and xT2 are nothing, which
+	read as glancing always: every pane its dark blue glancing tint. Taken as
+	seen nearly square on) */
+	"	float nv = 0.85;\n"
 	"	vec3 d0 = mix(h2u[4].rgb, h2u[3].rgb, nv);\n"
 	"	float d0a = mix(h2u[4].a, h2u[3].a, nv);\n"
 	"	float t3a = t3.a * h2u[1].a;\n"
@@ -348,9 +351,7 @@ no alpha map:
   R1 = R0a medium + (1 - R0a) wide; two more sharpenings
   R0 = R1 basic + R0a sharp; colour = basic D0a x R0, added.
 tex0 and tex1 the noises at their scales, the second sliding along v;
-h2u[1..3] medium, wide, sharp; h2u[4] the scales, the slide. Opt-in
-(HALO_H2_PARTICLE_PLASMA, h2_effects.c): the rings still come out white, the
-noises flat - AUDIT 13b */
+h2u[1..3] medium, wide, sharp; h2u[4] the scales, the slide */
 static char const h2_particle_plasma_fragment_source[] =
 	"#version 450 core\n"
 	"in vec4 xD0;\n"
@@ -367,10 +368,13 @@ static char const h2_particle_plasma_fragment_source[] =
 	"uniform vec4 h2u[5];\n"
 	"void main()\n"
 	"{\n"
+	/* (the noises at their full size and wrapped by hand: a particle's maps are
+	clamped, and at scale 6 the mesh's v, about 3, read one edge texel - flat
+	noise, the difference nothing, white rings) */
 	"	vec2 uv = xT0.xy * max(texture_scale[0].xy, vec2(1.0));\n"
-	"	vec4 t0 = texture(tex0, uv * h2u[4].x);\n"
-	"	vec4 t1 = texture(tex1, (uv + vec2(0.0, h2u[4].z)) * h2u[4].y);\n"
-	"	float n0 = max(t0.b, t0.a), n1 = max(t1.b, t1.a);\n"   /* (a sheet keeps a monochrome map in its alpha) */
+	"	vec4 t0 = textureLod(tex0, fract(uv * h2u[4].x), 0.0);\n"
+	"	vec4 t1 = textureLod(tex1, fract((uv + vec2(0.0, h2u[4].z)) * h2u[4].y), 0.0);\n"
+	"	float n0 = min(t0.b, t0.a), n1 = min(t1.b, t1.a);\n"   /* (a sheet keeps a monochrome map in its alpha, its colour white; a DXT1 noise's alpha is 1) */
 	"	float r0b = clamp(n0 - (n1 - 0.5), -1.0, 1.0);\n"
 	"	float r0a = clamp(n1 - (n0 - 0.5), -1.0, 1.0);\n"
 	"	float basic = clamp(4.0 * (r0a < 0.5 ? r0a * r0a : r0b * r0b), -1.0, 1.0);\n"
@@ -2029,8 +2033,9 @@ void rasterizer_transparent_geometry_group_draw(
 								if (halo_custom_fragment_program && TEST_FLAG(shader_effect->flags, 12) &&
 									shader_effect->secondary_map.index != NONE)
 								{
-									unsigned long const *colours = (unsigned long const *)shader_effect->reserved_before_secondary_map;
-									float const *scales = (float const *)(shader_effect->reserved_before_secondary_map + 12);
+									/* (h2_effects.c: around the particle style's samples) */
+									unsigned long const *colours = (unsigned long const *)(shader_effect->reserved_after_secondary_map_zsprite_radius_scale + 8);
+									unsigned short const *scales = (unsigned short const *)(shader_effect->reserved_before_secondary_map + 24);
 									float plasma_uniforms[4][4];
 									int channel, k;
 
@@ -2040,8 +2045,8 @@ void rasterizer_transparent_geometry_group_draw(
 											plasma_uniforms[k][channel] = ((colours[k] >> (16 - 8 * channel)) & 255) / 255.0f;
 										plasma_uniforms[k][3] = 0.0f;
 									}
-									plasma_uniforms[3][0] = scales[0];
-									plasma_uniforms[3][1] = scales[1];
+									plasma_uniforms[3][0] = scales[0] / 256.0f;
+									plasma_uniforms[3][1] = scales[1] / 256.0f;
 									plasma_uniforms[3][2] = global_frame_parameters.game_time_sec / 0.5f;
 									plasma_uniforms[3][3] = 0.0f;
 									halo_custom_fragment_program(h2_particle_plasma_fragment_source, &plasma_uniforms[0][0], 4);

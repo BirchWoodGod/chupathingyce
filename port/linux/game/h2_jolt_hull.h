@@ -23,6 +23,7 @@ whole mass, given to the body before the next step */
 void h2_jolt_hull_push(long vehicle_index, real_vector3d const *acceleration, real_vector3d const *turning);
 
 /* (physics.c, ragdolls_props.c) whether the object has a hull */
+void h2_jolt_hull_kick(long vehicle_index, real_vector3d const *acceleration, real_vector3d const *turning);
 boolean h2_jolt_hull_of(long object_index);
 /* (game_time.c) a tick's step, if nothing else stepped the world this tick */
 void h2_jolt_hulls_tick(void);

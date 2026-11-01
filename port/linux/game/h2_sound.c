@@ -480,6 +480,7 @@ struct emitter
 };
 
 /* ---------- globals */
+static long radio_permutation_count;   /* (h2_sound_permutation_radio) */
 
 static double permutation_seconds(struct sound_definition const *d, long k);
 void platform_log(const char *format, ...);
@@ -3402,6 +3403,7 @@ void h2_sounds_unloaded(void)
 	h2_sound_globals.palette_loop_count = 0;
 	h2_sound_globals.palette_environment_count = 0;
 	h2_sound_globals.loaded = FALSE;
+	radio_permutation_count = 0;
 	h2_sound_classes_halo2(FALSE);
 }
 
@@ -3732,12 +3734,62 @@ boolean h2_sound_play_at(
 	return tag_index != NONE && position && vessel_fire(tag_index, position, FALSE, 1.f) > 0.0;
 }
 
+/* the permutations radio lines have played as (dsound_sdl.c filters them) */
+static void const *radio_permutations[1024];
+static long radio_permutation_count;
+
+boolean h2_sound_permutation_radio(void const *permutation)
+{
+	long k;
+
+	for (k = 0; permutation && k < radio_permutation_count; k++)
+	{
+		if (radio_permutations[k] == permutation)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void radio_permutation_mark(void const *permutation)
+{
+	if (getenv("HALO_H2_CINEMATIC_LOG"))
+		platform_log("h2 sound: radio permutation %p marked", permutation);
+	if (!h2_sound_permutation_radio(permutation) && radio_permutation_count < (long)NUMBEROF(radio_permutations))
+		radio_permutations[radio_permutation_count++] = permutation;
+}
+
+/* a script's sound_impulse_start_effect radio_*: every permutation of its tag
+that its name's line may be, as h2_sound_play_on_object picks it */
+void h2_sound_radio_mark(char const *h2_name, long tag_index)
+{
+	struct sound_definition *d = tag_index != NONE ? (struct sound_definition *)tag_get(SOUND_DEFINITION_TAG, tag_index) : NULL;
+	struct sound_pitch_range *range;
+	long v, k;
+
+	if (!d || d->pitch_ranges.count < 1)
+		return;
+	range = TAG_BLOCK_GET_ELEMENT(&d->pitch_ranges, 0, struct sound_pitch_range);
+	for (v = 0; v < h2_sound_globals.vessel_count; v++)
+	{
+		if (h2_sound_globals.vessels[v].tag_index == tag_index && !strcmp(h2_sound_globals.vessels[v].name, bare(h2_name)) &&
+			h2_sound_globals.vessels[v].permutation != NONE && h2_sound_globals.vessels[v].permutation < range->permutations.count)
+		{
+			radio_permutation_mark(TAG_BLOCK_GET_ELEMENT(&range->permutations, h2_sound_globals.vessels[v].permutation,
+				struct sound_permutation));
+			return;
+		}
+	}
+	for (k = 0; k < range->permutations.count; k++)
+		radio_permutation_mark(TAG_BLOCK_GET_ELEMENT(&range->permutations, k, struct sound_permutation));
+}
+
 /* a Halo 2 sound played unspatialized (a radio line: heard wherever its
 speaker is), its permutation as h2_sound_play_on_object picks it */
 long h2_sound_play_unspatialized(
 	char const *h2_name,
 	real *seconds)
 {
+	h2_sound_radio_mark(h2_name, h2_sound_vessel(h2_name));
 	return h2_sound_play_on_object(h2_name, H2_SOUND_UNSPATIALIZED, seconds);
 }
 

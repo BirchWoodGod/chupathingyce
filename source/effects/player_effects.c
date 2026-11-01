@@ -1288,6 +1288,10 @@ void player_effect_start(
 			}
 		}
 #endif
+		/* (port) a shake past a blast's reach (total_damage below 0, damage.c):
+		shaken, not flashed: every Halo 2 blast tinted the screen 18 wu away */
+		if (total_damage < 0.0f)
+			screen_flash = NULL;
 		if (screen_flash)
 		{
 			player_effect_update_screen_flash(

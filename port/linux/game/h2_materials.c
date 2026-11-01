@@ -88,7 +88,11 @@ static struct material_template const material_templates[] =
 	{ "tex_bump", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_no_alpha", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_shiny", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_shiny, FALSE },
-	{ "tex_bump_alpha_test", 0, 3, -1, -1, -1, 0, -1, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	/* (its bump map has no scale of its own: constant 0 is 16, the detail's
+	default, on every one - read as the bump's, this engine's cut-out, in the bump
+	map, repeated 16 times: Sanctuary's vines, Waterworks' bush_vine, Desolation's,
+	Zanzibar's spindle_grate shredded into tiny pieces) */
+	{ "tex_bump_alpha_test", 0, 3, -1, -1, -1, -1, -1, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_alpha_test_single_pass", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_alpha_test_clamped_single_pass", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_detail_keep", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },

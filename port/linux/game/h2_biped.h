@@ -116,6 +116,9 @@ struct h2_biped_host
 	long (*bitmap_for)(void *context, long h2_tag);
 	long (*bitmap_made)(void *context, char const *path, unsigned short width, unsigned short height,
 		unsigned short format, unsigned short mipmaps, unsigned char *pixels, unsigned long size);
+	/* a Halo 2 base map with the cut-out of its bump map's alpha in its own
+	alpha, as this engine's model shader tests it, or NONE */
+	long (*alpha_base_for)(void *context, long base_tag, long bump_tag);
 	/* (h2_materials.h) a Halo 2 bump map as this engine's (P8), within the
 	level's bump budget, or NONE */
 	long (*bump_for)(void *context, long h2_tag);

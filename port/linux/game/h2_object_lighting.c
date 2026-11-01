@@ -267,3 +267,68 @@ boolean h2_lighting_surface_at_point(
 	}
 	return found;
 }
+
+/* the highest render triangle under a point, up to depth below it, facing up:
+what a ray to the collision can pass through. A cinematic BSP's collision is
+a floor under its streets - 03a's intro's at z -1, the road six units above
+it -, so its objects took their light from under the road. FALSE: none */
+boolean h2_lighting_surface_below_point(
+	real_point3d const *point,
+	real depth,
+	real above,
+	short *lightmap_index,
+	short *material_index,
+	long *surface_index,
+	real *s,
+	real *t,
+	real *height)
+{
+	struct structure_bsp *structure = global_structure_bsp_get();
+	boolean found = FALSE;
+	real best = above;
+	long c, r, i;
+
+	if (!structure || !h2_lighting_overbright())
+		return FALSE;
+	if (grid.structure != structure || grid.surface_count != structure->surfaces.count)
+		grid_build(structure);
+	if (!grid.first)
+		return FALSE;
+	c = (long)((point->x - grid.x0) / GRID_CELL_SIZE);
+	r = (long)((point->y - grid.y0) / GRID_CELL_SIZE);
+	if (point->x < grid.x0 || point->y < grid.y0 || c >= grid.columns || r >= grid.rows)
+		return FALSE;
+	for (i = grid.first[r * grid.columns + c]; i < grid.first[r * grid.columns + c + 1]; i++)
+	{
+		struct grid_triangle const *g = &grid.triangles[i];
+		struct structure_lightmap *lightmap = TAG_BLOCK_GET_ELEMENT(&structure->lightmaps, g->lightmap, struct structure_lightmap);
+		struct structure_material *material = TAG_BLOCK_GET_ELEMENT(&lightmap->materials, g->material, struct structure_material);
+		real_point3d p[3], at;
+		real_vector3d e1, e2, n;
+		real z, u, v;
+
+		triangle_points(structure, material, g->surface, p);
+		e1.i = p[1].x - p[0].x, e1.j = p[1].y - p[0].y, e1.k = p[1].z - p[0].z;
+		e2.i = p[2].x - p[0].x, e2.j = p[2].y - p[0].y, e2.k = p[2].z - p[0].z;
+		n.i = e1.j * e2.k - e1.k * e2.j;
+		n.j = e1.k * e2.i - e1.i * e2.k;
+		n.k = e1.i * e2.j - e1.j * e2.i;
+		if (fabsf(n.k) < 1e-6f)
+			continue;
+		z = p[0].z - ((point->x - p[0].x) * n.i + (point->y - p[0].y) * n.j) / n.k;
+		if (z <= best || z > point->z || z < point->z - depth)
+			continue;
+		at.x = point->x, at.y = point->y, at.z = z;
+		if (!point_in_triangle3d(&at, &p[0], &p[1], &p[2], &u, &v))
+			continue;
+		best = z;
+		*lightmap_index = g->lightmap;
+		*material_index = g->material;
+		*surface_index = g->surface;
+		*s = u;
+		*t = v;
+		*height = z;
+		found = TRUE;
+	}
+	return found;
+}

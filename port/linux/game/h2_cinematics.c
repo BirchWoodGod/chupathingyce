@@ -108,6 +108,8 @@ struct object_animation
 	struct place anchor;
 	long start_time;
 	boolean loop;
+	/* (a unit in a cutscene: spared the scene's blasts until its track ends) */
+	boolean spared;
 };
 
 /* ---------- globals */
@@ -1404,6 +1406,44 @@ long h2_cinematics_object_time(long object_index)
 	return NONE;
 }
 
+/* the cluster a running cutscene's camera is in, NONE (players.c's PVS) */
+short h2_cinematics_camera_cluster(void)
+{
+	static long time = NONE;
+	static short cluster = NONE;
+
+	if (!h2_cine.camera_active || !h2_cine.camera.frame_count)
+		return NONE;
+	if (time != game_time_get())
+	{
+		real_point3d position;
+		real_vector3d forward, up;
+		real field_of_view;
+		struct location location;
+
+		time = game_time_get();
+		cluster = NONE;
+		if (h2_cinematics_camera_frame(&position, &forward, &up, &field_of_view))
+		{
+			scenario_location_from_point(&location, &position);
+			cluster = location.cluster_index;
+		}
+	}
+	return cluster;
+}
+
+/* an animated object let go */
+H2_ALIGN static void object_animation_release(struct object_animation *a)
+{
+	struct object_datum *object = a->spared ? object_try_and_get(a->object_index) : NULL;
+
+	if (object)
+		SET_FLAG(object->object.damage_flags, _object_cannot_take_damage_bit, FALSE);
+	track_free(&a->track);
+	free(a->node_map);
+	*a = h2_cine.objects[--h2_cine.object_count];
+}
+
 /* an object's animation stopped (unit_stop_custom_animation, a deleted
 object) */
 void h2_cinematics_object_stop(long object_index)
@@ -1414,9 +1454,7 @@ void h2_cinematics_object_stop(long object_index)
 	{
 		if (h2_cine.objects[i].object_index == object_index)
 		{
-			track_free(&h2_cine.objects[i].track);
-			free(h2_cine.objects[i].node_map);
-			h2_cine.objects[i] = h2_cine.objects[--h2_cine.object_count];
+			object_animation_release(&h2_cine.objects[i]);
 			return;
 		}
 	}
@@ -1510,10 +1548,17 @@ void h2_cinematics_update(void)
 
 		if (!object_try_and_get(a->object_index) || (!a->loop && elapsed > a->track.frame_count + 30))
 		{
-			track_free(&a->track);
-			free(a->node_map);
-			*a = h2_cine.objects[--h2_cine.object_count];
+			object_animation_release(a);
 			continue;
+		}
+		/* (nothing in a cutscene's scripts hurts its actors but what plays
+		around them: 05a's Jackal, in a track to the shot's end, died to a
+		pod's blast at its frame 90 and lay there through his close-up) */
+		if (h2_cine.camera_active && !a->spared && object_try_and_get_and_verify_type(a->object_index, _object_mask_unit) &&
+			!TEST_FLAG(object_get(a->object_index)->object.damage_flags, _object_cannot_take_damage_bit))
+		{
+			SET_FLAG(object_get(a->object_index)->object.damage_flags, _object_cannot_take_damage_bit, TRUE);
+			a->spared = TRUE;
 		}
 		place_compose(&a->anchor, &a->track.frames[a->in_place ? 0 : track_frame(&a->track, a->start_time, a->loop)], &place);
 		if (valid_real_vector3d_axes2(&place.forward, &place.up) && fabsf(place.position.x) < 5000.0f &&

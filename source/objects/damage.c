@@ -728,9 +728,17 @@ void object_destroy(
 		if (object_destroy_depth < (short)NUMBEROF(object_destroy_nesting))
 			object_destroy_nesting[object_destroy_depth++] = object_index;
 #endif
-		damage_effect_new_on_object(
-			collision_model->resistance.body_destroyed_effect.index,
-			object_index);
+		{
+			/* port: an explosive object's blast on the ground where it stood:
+			on the object it went with it, its fireball not drawn (Halo 2's
+			"force unattached effects") */
+			extern boolean h2_explosive_blast(long object_index, long effect_index);
+
+			if (!h2_explosive_blast(object_index, collision_model->resistance.body_destroyed_effect.index))
+				damage_effect_new_on_object(
+					collision_model->resistance.body_destroyed_effect.index,
+					object_index);
+		}
 #ifdef HALO_LINUX
 		if (object_destroy_depth > 0 && object_destroy_nesting[object_destroy_depth - 1] == object_index)
 			object_destroy_depth--;
@@ -1526,6 +1534,13 @@ static void object_damage_body(
 		/* port: a Halo 2 level's body regeneration stunned */
 		if (actual_damage > 0.f)
 			h2_damage_body_damaged(object_index, actual_damage * maximum_body_vitality);
+		/* port: a Halo 2 level's explosive object's stages (port/linux/game/h2_vehicle_wrecks.c) */
+		if (actual_damage > 0.f && !TEST_FLAG(_object_mask_unit, object->object.type))
+		{
+			extern void h2_explosive_damaged(long object_index);
+
+			h2_explosive_damaged(object_index);
+		}
 		/* port: a Halo 2 level's vehicle's damage sections - its model's
 		regions dented, torn, thrown off (port/linux/game/h2_vehicle_damage.c) */
 		if (object->object.type == _object_type_vehicle)
@@ -2412,9 +2427,9 @@ void area_of_effect_cause_damage(
 				vector_from_points3d(&damage->origin, &root->object.bounding_sphere_center, &shake_damage.direction);
 				if (normalize3d(&shake_damage.direction) <= 0.0f)
 					shake_damage.direction = damage->direction;
-				network_damage_player_effect(player_index, &shake_damage, 0.0f);
+				network_damage_player_effect(player_index, &shake_damage, -1.0f);
 				if (!network_damage_replaying_kill())
-					player_effect_start(player_index, &shake_damage, &shake_damage.direction, shake_scale, 0.0f);
+					player_effect_start(player_index, &shake_damage, &shake_damage.direction, shake_scale, -1.0f);
 				if (getenv("HALO_H2_SHAKE_LOG"))
 				{
 					void platform_log(char const *format, ...);

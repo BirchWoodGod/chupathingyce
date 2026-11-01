@@ -1422,7 +1422,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	struct made_shader *s;
 	long i, count;
 	unsigned long properties, definitions;
-	long diffuse = NONE, change_colour = NONE, illum = NONE, template_tag;
+	long diffuse = NONE, change_colour = NONE, illum = NONE, template_tag, bump_tag = NONE;
 	char const *template_name;
 
 	for (i = 0; i < biped->shader_count; i++)
@@ -1473,6 +1473,10 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	at 4, 0xC each - named as one) */
 	if (h2_cache_block(cache, t.address + 0x0C, 0x50, &count, &properties) && count > 0)
 		diffuse = h2_cache_reference(cache, properties);
+	/* (one_alpha_env - a Jackal's eyes: its alpha_blend_map, not the specular
+	map the first property holds, a white noise over the eye) */
+	if (diffuse != NONE && strstr(template_name, "one_alpha_env") && strstr(h2_cache_tag_name(cache, diffuse), "specular"))
+		diffuse = NONE;
 	if (h2_cache_block(cache, t.address + 0x20, 0x7C, &count, &definitions) && count > 0)
 	{
 		long bitmap_count;
@@ -1485,6 +1489,9 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 				long bitmap = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * i));
 				char const *name = bitmap != NONE ? h2_cache_tag_name(cache, bitmap) : "";
 				size_t length = strlen(name);
+
+				if (bump_tag == NONE && strstr(name, "_bump"))
+					bump_tag = bitmap;
 
 				if (bitmap == NONE)
 					continue;
@@ -1499,7 +1506,8 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 					change_colour = bitmap;
 				}
 				if (diffuse == NONE && !strstr(name, "default_") && !strstr(name, "_bump") && !strstr(name, "detail") &&
-					!strstr(name, "reflection") && !strstr(name, "rasterizer") && !(s->alpha_tested && bitmap == change_colour))
+					!strstr(name, "reflection") && !strstr(name, "rasterizer") && !strstr(name, "specular") &&
+					!(s->alpha_tested && bitmap == change_colour))
 				{
 					diffuse = bitmap;
 				}
@@ -1511,7 +1519,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	holograms, glows - their map's own colour, added) (the postprocess
 	definition's at 0xC, 4 bytes each, a r g b): a Jackal's shield its
 	plasma's blue) */
-	if (s->transparent && !s->alpha_blended && strstr(template_name, "\\plasma") &&
+	if (s->transparent && !s->alpha_blended && (strstr(template_name, "\\plasma") || strstr(template_name, "one_add_illum")) &&
 		h2_cache_block(cache, t.address + 0x20, 0x7C, &count, &definitions) && count > 0)
 	{
 		long bitmap_count, mask = NONE;
@@ -1571,6 +1579,20 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	}
 	else if (diffuse != NONE)
 		s->base_bitmap = host->bitmap_for(host->context, diffuse);
+	/* (opaque ..._alpha_test: tex_bump_env_alpha_test, a Jackal's crest and
+	teeth over his head's map: cut out by its bump map's alpha - the head's
+	base alpha is its specular mask -, drawn whole they were solid cards) */
+	if (diffuse != NONE && !s->transparent && strstr(template_name, "\\opaque\\") && strstr(template_name, "alpha_test") &&
+		bump_tag != NONE && host->alpha_base_for)
+	{
+		long cut = host->alpha_base_for(host->context, diffuse, bump_tag);
+
+		if (cut != NONE)
+		{
+			s->base_bitmap = cut;
+			s->alpha_tested = TRUE;
+		}
+	}
 	/* (Cortana - transparent\\cortana, its pass
 	cortana_default_transparent_one_sided: alpha_blend_map (the third map,
 	cortana_alpha) times alpha_blend_color (the second pixel constant) over
@@ -2359,6 +2381,48 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 					snprintf(biped->markers[biped->marker_count].name, sizeof(biped->markers[0].name), "%s", aliases[a][1]);
 					biped->marker_count++;
 				}
+			}
+		}
+		/* (a biped's gun marker its tag's own - right_hand_node, preferred_gun_node:
+		the Jackal's "left_hand_jackal", the Brute's "right_hand_brute". On the model's
+		plain hand a Jackal's rifle lay along its back) */
+		{
+			static char const *const guns[][2] = { { "jackal", "left hand jackal" }, { "brute", "right hand brute" } };
+			long a, k, found;
+
+			for (a = 0; a < (long)(sizeof(guns) / sizeof(guns[0])); a++)
+			{
+				if (strcmp(biped->name, guns[a][0]))
+					continue;
+				found = NONE;
+				for (k = 0; k < biped->marker_count; k++)
+				{
+					if (!strcmp(biped->markers[k].name, guns[a][1]))
+						found = k;
+				}
+				if (found != NONE)
+				{
+					long at = NONE;
+
+					for (k = 0; k < biped->marker_count; k++)
+					{
+						if (!strcmp(biped->markers[k].name, "right hand"))
+							at = k;
+					}
+					if (at == NONE && biped->marker_count < MAXIMUM_MARKERS)
+						at = biped->marker_count++;
+					if (at != NONE)
+					{
+						biped->markers[at] = biped->markers[found];
+						snprintf(biped->markers[at].name, sizeof(biped->markers[0].name), "right hand");
+					}
+				}
+				platform_log("h2 bipeds: %s: gun marker %s %s", biped->name, guns[a][1], found != NONE ? "used" : "not in the model");
+			}
+			if (getenv("HALO_H2_AI_DEBUG"))
+			{
+				for (k = 0; k < biped->marker_count; k++)
+					platform_log("h2 bipeds: %s: marker %s", biped->name, biped->markers[k].name);
 			}
 		}
 		qsort(biped->markers, (size_t)biped->marker_count, sizeof(biped->markers[0]), marker_compare);
@@ -3664,6 +3728,11 @@ objects.c picks the object's variant's) - else C Halo 2's default armour,
 olive (the stock multiplayer biped's left C black: a black Spartan) -
 change colour block (0x2C each), permutations (0x1C: weight, lower, upper)) */
 	if (!getenv("HALO_H2_BIPED_STOCK_COLOURS"))
+	/* (a campaign character carries nothing of its own: an actor's weapon is
+	its variant's, a scene's its script's. The stand-in's rifle stood in 03a's
+	pilots' and spotter's hands) */
+	if (strstr(h2_cache_scenario_path(host->cache), "\\solo\\") && strcmp(biped->name, "spartan"))
+		host->block(c, root + offsetof(struct biped_definition, unit.initial_weapons), 0, 36);
 	{
 		static float const defaults[3][3] = { { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f }, { 0.36f, 0.40f, 0.22f } };
 		struct h2_change_colours *h2 = malloc(sizeof(*h2));

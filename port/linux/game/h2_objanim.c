@@ -37,6 +37,7 @@ How each piece becomes this engine's:
 
 #include "cseries.h"
 #include "h2_objanim.h"
+#include "devices/device_definitions.h"
 #include "h2_cache.h"
 #include "h2_sound.h"
 #include "objects/objects.h"
@@ -184,6 +185,7 @@ struct h2_objanim
 	boolean has_graph;          /* (Halo 2's model names a graph) */
 	boolean animated;
 	short frame_count, h2_frame_count, codec;
+	boolean position_snaps;     /* (a looping position) no frame from its last to its first */
 	unsigned long rotation_flags, translation_flags, scale_flags;
 	short frame_size;
 	unsigned char *frames;
@@ -737,6 +739,17 @@ H2_ALIGN static boolean animation_make(struct h2_objanim *anim, struct h2_cache 
 		}
 		if (same)
 			frames--;
+		/* (its last frame not its first - Ivory Tower's elevator: each
+		platform rises one floor, holds, then is at its start again, the
+		next one in its place -: Halo 2's position is a ratio of the frames
+		less one, no frame between last and first, set_frame_ratio 0x1c6620,
+		halo2-decomp src/unknown_1c62f0.cpp; played as a wrap the platform
+		sank back through its rider in a third of a second) */
+		else
+		{
+			anim->position_snaps = TRUE;
+			platform_log("h2 objanim: %s: its looping position snaps from last frame to first", anim->name);
+		}
 	}
 	anim->frame_count = frames;
 	/* the frames (each node: rotation, translation, scale as its flags
@@ -1226,7 +1239,11 @@ H2_ALIGN struct h2_objanim *h2_objanim_make(
 		anim->collision_response = read16(p + MACHINE_COLLISION_RESPONSE);
 		anim->elevator_node = read16(p + MACHINE_ELEVATOR_NODE);
 		anim->collision_damage_scale = readf(p + OBJECT_APPLY_COLLISION_DAMAGE_SCALE);
-		if (!(anim->collision_damage_scale > 0.0f && anim->collision_damage_scale < 1e6f))
+		/* (a scale of 1 is every ordinary machine's in MCC's tags - Ivory
+		Tower's elevator, Zanzibar's wheel and gates: Halo 2's contact is
+		collision damage by speed times it, nothing a slow machine does. Only
+		Terminal's trains, 100, kill by touch: h2_machine_riders.c) */
+		if (!(anim->collision_damage_scale > 1.0f && anim->collision_damage_scale < 1e6f))
 			anim->collision_damage_scale = 0.0f;
 	}
 	else
@@ -1507,7 +1524,7 @@ H2_ALIGN void h2_objanim_write_device(
 
 	/* the device: its position loops (a gear's always: this engine's
 	turns a gear by its position), the times, the runtime rates */
-	write32(o + CE_DEVICE, loops ? 1 : 0);
+	write32(o + CE_DEVICE, (loops ? 1 : 0) | (anim->position_snaps ? 1UL << H2_DEVICE_POSITION_SNAPS_BIT : 0));
 	writef(o + CE_DEVICE + 0x04, anim->power_speed > 0.0f ? 1.0f / anim->power_speed : 0.0f);
 	writef(o + CE_DEVICE + 0x08, anim->power_acceleration > 0.0f && anim->power_speed > 0.0f ? anim->power_speed / anim->power_acceleration : 0.0f);
 	writef(o + CE_DEVICE + 0x0C, anim->position_speed > 0.0f ? 1.0f / anim->position_speed : 0.0f);
