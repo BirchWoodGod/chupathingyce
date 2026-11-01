@@ -3728,6 +3728,11 @@ objects.c picks the object's variant's) - else C Halo 2's default armour,
 olive (the stock multiplayer biped's left C black: a black Spartan) -
 change colour block (0x2C each), permutations (0x1C: weight, lower, upper)) */
 	if (!getenv("HALO_H2_BIPED_STOCK_COLOURS"))
+	/* (a campaign character carries nothing of its own: an actor's weapon is
+	its variant's, a scene's its script's. The stand-in's rifle stood in 03a's
+	pilots' and spotter's hands) */
+	if (strstr(h2_cache_scenario_path(host->cache), "\\solo\\") && strcmp(biped->name, "spartan"))
+		host->block(c, root + offsetof(struct biped_definition, unit.initial_weapons), 0, 36);
 	{
 		static float const defaults[3][3] = { { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f }, { 0.36f, 0.40f, 0.22f } };
 		struct h2_change_colours *h2 = malloc(sizeof(*h2));

@@ -628,8 +628,10 @@ struct build
 	unsigned long palettes;
 	unsigned long pages;
 	long page_count;
-	struct placed_page { long page, palette; short atlas; long x, y, w, h; } *placed;
+	struct placed_page { long page, palette; short atlas; long x, y, w, h; unsigned char bright[3]; } *placed;
 	long placed_count, placed_capacity;
+	struct placed_page light_pages[64];   /* (page_of_cluster_light's) */
+	long light_page_count;
 	float lightmap_scale;
 	long lightmap_shift;
 	float lightmap_gamma;       /* (the response: scale * light^gamma) */
@@ -6986,6 +6988,79 @@ H2_ALIGN static void lightmap_texel_write(struct build *build, float *texel, uns
 
 /* an H2 page in its palette, placed in an atlas (scaled), or the neutral
 patch */
+/* the mean of a placed page's brightest tenth of texels: its sunlit light */
+H2_ALIGN static void page_bright_measure(struct build *build, struct placed_page *p)
+{
+	unsigned long histogram[256], total = 0, wanted, sum[3] = { 0, 0, 0 }, n = 0;
+	unsigned char const *rgb = p->atlas != NONE ? build->atlases[p->atlas].rgb : NULL;
+	long x, y, threshold;
+
+	p->bright[0] = p->bright[1] = p->bright[2] = 0;
+	if (!rgb)
+		return;
+	memset(histogram, 0, sizeof(histogram));
+	for (y = 0; y < p->h; y++)
+	{
+		for (x = 0; x < p->w; x++)
+		{
+			unsigned char const *c = rgb + 3 * ((p->y + y) * LIGHTMAP_ATLAS + p->x + x);
+
+			histogram[MAX(c[0], MAX(c[1], c[2]))]++;
+			total++;
+		}
+	}
+	wanted = total / 10 + 1;
+	for (threshold = 255; threshold > 0 && n < wanted; threshold--)
+		n += histogram[threshold];
+	n = 0;
+	for (y = 0; y < p->h; y++)
+	{
+		for (x = 0; x < p->w; x++)
+		{
+			unsigned char const *c = rgb + 3 * ((p->y + y) * LIGHTMAP_ATLAS + p->x + x);
+
+			if (MAX(c[0], MAX(c[1], c[2])) > threshold)
+			{
+				sum[0] += c[0], sum[1] += c[1], sum[2] += c[2];
+				n++;
+			}
+		}
+	}
+	if (n)
+	{
+		p->bright[0] = (unsigned char)(sum[0] / n);
+		p->bright[1] = (unsigned char)(sum[1] / n);
+		p->bright[2] = (unsigned char)(sum[2] / n);
+	}
+}
+
+/* a small page of that light, for an instance with no page of its own */
+H2_ALIGN static struct placed_page *page_of_cluster_light(struct build *build, unsigned char const rgb[3])
+{
+	struct placed_page *made = build->light_pages;
+	long i, x, y;
+	short a;
+
+	for (i = 0; i < build->light_page_count; i++)
+	{
+		if (!memcmp(made[i].bright, rgb, 3))
+			return &made[i];
+	}
+	if (build->light_page_count >= 64 || (a = atlas_place(build, 8, 8, &x, &y)) == NONE)
+		return page_neutral(build);
+	made += build->light_page_count;
+	made->atlas = a;
+	made->x = x;
+	made->y = y;
+	made->w = made->h = 8;
+	made->page = 0x40000000L + build->light_page_count;   /* (past every page: its incident directions kept) */
+	memcpy(made->bright, rgb, 3);
+	for (i = 0; i < 64; i++)
+		memcpy(build->atlases[a].rgb + 3 * ((y + i / 8) * LIGHTMAP_ATLAS + x + i % 8), rgb, 3);
+	build->light_page_count++;
+	return made;
+}
+
 H2_ALIGN static struct placed_page *page_place(struct build *build, long page, long palette)
 {
 	long i, x, y, w, h;
@@ -7132,6 +7207,7 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 	p->y = y;
 	p->w = w;
 	p->h = h;
+	page_bright_measure(build, p);
 	build->lightmap_page_count++;
 
 	return p;
@@ -12711,6 +12787,8 @@ H2_ALIGN static boolean level_gather(struct build *build)
 	long definition_count, instance_count;
 	unsigned long cluster_info = 0, instance_info = 0;
 	long cluster_info_count = 0, instance_info_count = 0;
+	static unsigned char cluster_light[512][3];
+	static boolean cluster_light_known[512];
 	struct section *definition_sections;
 	boolean *definition_read;
 	short sky_cluster = NONE;
@@ -12776,6 +12854,8 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		build->leaf_cluster[i] = read16(h2_cache_at(cache, elements + 8 * i, 2));
 
 	/* the lightmap's pages for clusters and instances */
+	memset(cluster_light_known, 0, sizeof(cluster_light_known));
+	build->light_page_count = 0;
 	if (lightmaps_begin(build))
 	{
 		h2_cache_block(cache, build->lightmap_group + 0x28, 4, &cluster_info_count, &cluster_info);
@@ -12798,6 +12878,11 @@ H2_ALIGN static boolean level_gather(struct build *build)
 			unsigned char const *info = h2_cache_at(cache, cluster_info + 4 * i, 4);
 
 			page = page_place(build, read16(info), (signed char)info[2]);
+		}
+		if (i < 512)
+		{
+			cluster_light_known[i] = page->page >= 0;
+			memcpy(cluster_light[i], page->bright, 3);
 		}
 		if (section_read(build, clusters + H2_CLUSTER_SIZE * i, &s))
 		{
@@ -13032,6 +13117,12 @@ H2_ALIGN static boolean level_gather(struct build *build)
 
 			page = page_place(build, read16(info), (signed char)info[2]);
 		}
+		/* (no page of its own - 03a's four concrete blocks by the snipers, 48
+		vertices each: Halo 2's maps give them incident directions and no colour
+		we can read; flat grey they stood in the sun. Their cluster's sunlit
+		light, and their own directions) */
+		if (page->page < 0 && cluster >= 0 && cluster < 512 && cluster_light_known[cluster])
+			page = page_of_cluster_light(build, cluster_light[cluster]);
 		build->instance_incident = page->page >= 0 ?
 			h2_lighting_instance_incident(cache, build->lightmap_group, i, s->vertex_count) : NULL;
 		geometry_add(build, s, cluster, matrix, page);
