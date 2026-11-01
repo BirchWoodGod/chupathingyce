@@ -709,7 +709,7 @@ at the location, by its acceleration scale (unknown_175bd0.cpp's function_179fb0
 The Ghost's hull_destroyed_initial_damage holds them, at accel_left and
 accel_right, up its wings: a little for its first 6 s, then 0.4 for 1.75 s - it
 lifts and tumbles. The size is the tag test's Ghost's: it rose 1.2 wu in those
-1.75 s, 0.8 a tick being about 20 wu/s/s there */
+1.75 s, 0.8 a tick being about 16 wu/s/s there */
 void h2_vehicle_effect_push(long object_index, real_point3d const *point, real_vector3d const *forward,
 	real acceleration, real inner_cone, real outer_cone)
 {
@@ -735,11 +735,11 @@ void h2_vehicle_effect_push(long object_index, real_point3d const *point, real_v
 	direction.i = forward->i * (real)cos(angle) + (side.i * (real)cos(spin) + up.i * (real)sin(spin)) * s;
 	direction.j = forward->j * (real)cos(angle) + (side.j * (real)cos(spin) + up.j * (real)sin(spin)) * s;
 	direction.k = forward->k * (real)cos(angle) + (side.k * (real)cos(spin) + up.k * (real)sin(spin)) * s;
-	scale_vector3d(&direction, acceleration * object_definition_get(object->definition_index)->object.acceleration_scale * 25.0f, &velocity);
-	/* (its turning, about its middle, as a ball of 0.25 wu) */
+	scale_vector3d(&direction, acceleration * object_definition_get(object->definition_index)->object.acceleration_scale * 20.0f, &velocity);
+	/* (its turning, about its middle, as a ball of 0.4 wu) */
 	vector_from_points3d(&object->object.position, point, &arm);
 	cross_product3d(&arm, &velocity, &turn);
-	scale_vector3d(&turn, 1.0f / (0.25f * 0.25f), &turn);
+	scale_vector3d(&turn, 1.0f / (0.4f * 0.4f), &turn);
 	object->object.flags &= ~FLAG(_object_at_rest_bit);
 	if (h2_jolt_hull_of(object_index))
 		h2_jolt_hull_kick(object_index, &velocity, &turn);

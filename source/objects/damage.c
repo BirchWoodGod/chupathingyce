@@ -2412,9 +2412,9 @@ void area_of_effect_cause_damage(
 				vector_from_points3d(&damage->origin, &root->object.bounding_sphere_center, &shake_damage.direction);
 				if (normalize3d(&shake_damage.direction) <= 0.0f)
 					shake_damage.direction = damage->direction;
-				network_damage_player_effect(player_index, &shake_damage, 0.0f);
+				network_damage_player_effect(player_index, &shake_damage, -1.0f);
 				if (!network_damage_replaying_kill())
-					player_effect_start(player_index, &shake_damage, &shake_damage.direction, shake_scale, 0.0f);
+					player_effect_start(player_index, &shake_damage, &shake_damage.direction, shake_scale, -1.0f);
 				if (getenv("HALO_H2_SHAKE_LOG"))
 				{
 					void platform_log(char const *format, ...);
