@@ -1732,6 +1732,14 @@ H2_ALIGN boolean h2_ai_write(
 				e->team_index = s->team_ce;
 			}
 			SET_FLAG(e->flags, 0, TRUE);   /* (not initially created: the scripts place its squads) */
+			/* (a flier's positions are 3D: this engine's flying actors take no
+			others - Sentinels and Drones hung where they were placed, "flying but
+			placed in a non-3d-firing-position encounter") */
+			if (ai->squad_count > 0 && first >= 0 && ai->squads[first].character != NONE &&
+				ai->characters[ai->squads[first].character].flies)
+			{
+				SET_FLAG(e->flags, _encounter_3d_firing_positions_bit, TRUE);
+			}
 			e->version = 0;
 			e->manual_structure_bsp_reference_index = bsp;
 			e->runtime_structure_bsp_reference_index = bsp;
@@ -2132,6 +2140,7 @@ static struct
 	struct { short x, y, z; long seconds; short bsp; short action; char what[24]; char blocked[24]; real_point3d to; } stuck_places[64];
 	short stuck_place_count;
 	long stuck_seconds, moving_seconds;
+	long positions_given_up;
 	boolean trigger_test_logged;
 	boolean dialogue_off, dialogue_switched_off;
 	long scene_switches;
@@ -6227,7 +6236,7 @@ H2_ALIGN static void stuck_report(void)
 
 	if (!getenv("HALO_H2_AI_STUCK"))
 		return;
-	platform_log("h2 ai: stuck: %ld actor seconds of %ld moving, %d places", rt.stuck_seconds, rt.moving_seconds, (int)rt.stuck_place_count);
+	platform_log("h2 ai: stuck: %ld actor seconds of %ld moving, %d places, %ld positions given up", rt.stuck_seconds, rt.moving_seconds, (int)rt.stuck_place_count, rt.positions_given_up);
 	for (n = 0; n < 16; n++)
 	{
 		short best = NONE;
@@ -6313,6 +6322,21 @@ H2_ALIGN void h2_ai_actor_output(
 				vector_from_points3d(&unit->object.position, &actor->control.moving_towards_point, &to);
 				to.k = 0.0f;
 				length = (real)sqrt(to.i * to.i + to.j * to.j);
+				/* (a firing position close by that it cannot reach - inside or
+				hard against an instance, which this engine's paths do not see:
+				03a's Grunts walked on the spot before one, 90% of a run's
+				time stuck -: given up for another. This engine's actions give a
+				position up only once there; Halo 2's sectors never send it) */
+				if (length < 3.0f && actor->firing_positions.current_position_index != NONE)
+				{
+					actor_discard_firing_position(actor_index, actor->firing_positions.current_position_index, FALSE);
+					actor->firing_positions.current_position_index = NONE;
+					if (actor->state.action == _actor_action_guard)
+						actor->state.action_data.guard.find_new_guard_position = TRUE;
+					actor_move_halt(actor_index);
+					rt.positions_given_up++;
+					length = 0.0f;
+				}
 				/* (a kerb ahead - the ground half a metre or so on stands above its feet:
 				up on it, as Halo 2's hoist does; else a jump) */
 				if (length > 0.01f)

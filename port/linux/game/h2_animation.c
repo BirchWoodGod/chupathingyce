@@ -2025,6 +2025,18 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 			if (!strcmp(string(graph, h2_cache_read32(cache, modes + MODE_SIZE * m), mode_name, sizeof(mode_name)), mode_labels[i].h2))
 				mode_addresses[i] = modes + MODE_SIZE * m;
 		}
+		/* (a flier's standing seat is its flight mode - a Drone's: its combat
+		and patrol are for when it perches, which this engine's flying actors do not) */
+		if (!strcmp(mode_labels[i].h2, "combat"))
+		{
+			for (m = 0; m < mode_count; m++)
+			{
+				char mode_name[64];
+
+				if (!strcmp(string(graph, h2_cache_read32(cache, modes + MODE_SIZE * m), mode_name, sizeof(mode_name)), "flight"))
+					mode_addresses[i] = modes + MODE_SIZE * m;
+			}
+		}
 		if (!strcmp(mode_labels[i].h2, "combat"))
 			combat = mode_addresses[i];
 		/* (boarding's modes: the PC tier's) */
