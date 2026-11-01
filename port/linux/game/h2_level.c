@@ -4300,8 +4300,10 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 				build->bump_placeholder_models = FALSE;
 			}
 			/* (an alpha tested one's base map with its cut-out: the model
-			shader tests the base map's alpha - alpha_base_make) */
-			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->alpha_tested && s->bitmap != NONE &&
+			shader tests the base map's alpha - alpha_base_make. A shader the
+			structure draws with too as well: 03a's palms, scenery and
+			instances both, were solid cards as objects) */
+			if (s->group == 'senv' && s->material.known && s->alpha_tested && s->bitmap != NONE &&
 				build->bitmaps[s->bitmap].h2_tag == s->material.base_tag && !getenv("HALO_H2_NO_ALPHA_BUMP"))
 			{
 				long made = alpha_base_make(build, s->material.base_tag, s->material.bump_tag, s->material.alpha_test_tag);
