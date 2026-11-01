@@ -292,6 +292,41 @@ H2_ALIGN boolean h2_damage_info_read(struct h2_cache *cache, long object_tag, st
 	return info->found;
 }
 
+/* whether a Halo 2 object's model's damage section of a material (by its
+string id) is flagged "ignores shields": the hlmt's materials at 0x58 (0x14 each:
+name, the section at 6), its damage info's sections at 0xBC (0x38 each: flags at
+4, 0x100). The Jackal's body and head, Regret's: a hit there goes to the body,
+whatever shield the object has; that shield is for the sections without it
+(the Jackal's arm shield) */
+H2_ALIGN boolean h2_damage_material_ignores_shields(
+	struct h2_cache *cache,
+	long object_tag,
+	unsigned long material_name)
+{
+	struct h2_cache_tag t, model;
+	long model_tag, material_count, info_count, section_count, i;
+	unsigned long materials, info, sections;
+
+	if (!h2_cache_tag_get(cache, object_tag, &t) ||
+		(model_tag = h2_cache_reference(cache, t.address + H2D_OBJECT_MODEL)) == NONE || !h2_cache_tag_get(cache, model_tag, &model) ||
+		!h2_cache_block(cache, model.address + 0x58, 0x14, &material_count, &materials) ||
+		!h2_cache_block(cache, model.address + H2D_HLMT_DAMAGE_INFO, H2D_DAMAGE_INFO_SIZE, &info_count, &info) || info_count < 1 ||
+		!h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
+	{
+		return FALSE;
+	}
+	for (i = 0; i < material_count; i++)
+	{
+		if (h2_cache_read32(cache, materials + 0x14 * i) == material_name)
+		{
+			short section = (short)(h2_cache_read32(cache, materials + 0x14 * i + 4) >> 16);
+
+			return section >= 0 && section < section_count && (h2_cache_read32(cache, sections + 0x38 * section + 4) & 0x100) != 0;
+		}
+	}
+	return FALSE;
+}
+
 /* a Halo 2 model's (hlmt) damage info */
 H2_ALIGN static boolean h2d_model_info_read(struct h2_cache *cache, long model_tag, struct h2_damage_info *info)
 {

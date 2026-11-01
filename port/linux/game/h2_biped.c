@@ -191,6 +191,7 @@ struct made_shader
 	the plasma shader's padding for the desktop's program) */
 	boolean shield_pass_read;
 	struct h2_plasma_shield_pass shield_pass;
+	short level_shader;         /* (plasma_mask_offset - a Jackal's shield -: the level's own shader of it, h2_level.c draws the pass; NONE) */
 	/* (Halo 2's overshield - the model's damage info's overshield shader:
 	a plasma over the whole biped while its shields are overcharged, its
 	colour by the overshield's amount, drawn as the object's modifier shader
@@ -1433,6 +1434,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		return NONE;
 	s = &biped->shaders[biped->shader_count];
 	memset(s, 0, sizeof(*s));
+	s->level_shader = NONE;
 	s->h2_shader = h2_shader;
 	s->base_bitmap = s->multipurpose_bitmap = NONE;
 	s->detail_bitmap = s->cube_bitmap = s->bump_bitmap = NONE;
@@ -1529,6 +1531,11 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		shader_tint(cache, h2_shader, tint);
 		if (mask != NONE)
 			diffuse = mask;
+		/* (plasma_mask_offset - a Jackal's shield, its noises through its
+		mask -: the level's shader of it, whose pass the PC draws as Halo 2's;
+		the Vita's has none, and keeps this tinted mask) */
+		if (strstr(template_name, "\\plasma_mask_offset") && host->level_shader)
+			s->level_shader = host->level_shader(host->context, h2_shader);
 		if (strstr(template_name, "\\plasma_shield"))
 		{
 			s->plasma = TRUE;
@@ -2749,7 +2756,8 @@ H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct mad
 	{
 		if (shader_slot[i] != NONE)
 			host->reference(c, shaders + CE_MODEL_SHADER_SIZE * shader_slot[i],
-				biped->shaders[i].plasma ? 'spla' : biped->shaders[i].transparent ? 'schi' : 'soso',
+				biped->shaders[i].level_shader != NONE ? 'schi' : biped->shaders[i].plasma ? 'spla' : biped->shaders[i].transparent ? 'schi' : 'soso',
+				biped->shaders[i].level_shader != NONE ? host->level_shader_id(host->context, biped->shaders[i].level_shader) :
 				host->tag_id(c, biped->first_tag + _tag_shaders + i));
 	}
 	/* geometries: parts, their vertices and strips in the tag data, a
@@ -2991,9 +2999,10 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	damage_write(host, biped, root);
 	/* Halo 2's materials: the stock model's by name; a "shield" (the
 	Jackal's arm shield: Halo 2's damage section "shield", absorbs body
-	damage, no vitality of its own - it takes every hit and is not broken)
-	one more material of this engine's, a hit on it hurting nothing, its
-	impacts an energy shield's */
+	damage: it draws on the object's shield vitality, the character's 40,
+	and the body takes nothing) one more material of this engine's, its
+	impacts an energy shield's. The sections that ignore shields - the
+	Jackal's body and head - go to the body at once: below */
 	for (i = 0; i < MAXIMUM_MATERIALS; i++)
 		material_map[i] = 1;
 	if (h2_cache_block(cache, t.address + 0x14, 4, &material_count, &h2_materials))
@@ -3066,7 +3075,7 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 						snprintf(m->name, sizeof(m->name), "shield");
 						m->material_type = 30;      /* (the Elite's energy shield's impacts) */
 						m->shield_leak_fraction = 0.0f;
-						m->shield_damage_multiplier = 0.0f;
+						m->shield_damage_multiplier = 1.0f;
 						m->body_damage_multiplier = 0.0f;
 						shield_material = (short)count;
 						platform_log("h2 bipeds: %s: its shield a material of its own (%d): hits on it absorbed", biped->name, shield_material);
@@ -3075,6 +3084,46 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 				if (shield_material != NONE)
 					material_map[i] = shield_material;
 			}
+		}
+		/* (a model whose sections ignore shields - model_damage_info's flag:
+		the Jackal's body and head -: every material but its arm shield's lets
+		all the damage through to the body, so the shield is hit only there,
+		and shows only there. Its shield comes back as its character says, the
+		model's own times 0: vitality's shield recharge delay 0x48 and time 0x4C) */
+		if (shield_material != NONE && material_count > 0 &&
+			h2_damage_material_ignores_shields(cache, biped->h2_biped_tag, h2_cache_read32(cache, h2_materials)))
+		{
+			long count = (long)read32(host->at(c, root + offsetof(struct collision_model, resistance.materials)));
+			unsigned long block = read32(host->at(c, root + offsetof(struct collision_model, resistance.materials) + 4));
+			long character = h2_cache_tag_find(cache, 'char', "objects\\characters\\jackal\\ai\\jackal");
+			struct h2_cache_tag t2;
+
+			for (i = 0; i < count && block >= host->link; i++)
+			{
+				if (i != shield_material)
+					((struct damage_resistance_material *)host->at(c, block - host->link + sizeof(struct damage_resistance_material) * i))->shield_leak_fraction = 1.0f;
+			}
+			if (character != NONE && h2_cache_tag_get(cache, character, &t2))
+			{
+				long vitality_count;
+				unsigned long vitality;
+
+				if (h2_cache_block(cache, t2.address + 0x3C, 0x70, &vitality_count, &vitality) && vitality_count > 0)
+				{
+					unsigned long delay_bits = h2_cache_read32(cache, vitality + 0x48), time_bits = h2_cache_read32(cache, vitality + 0x4C);
+					float delay, time;
+
+					unsigned long resistance = root + offsetof(struct collision_model, resistance);
+
+					memcpy(&delay, &delay_bits, 4);
+					memcpy(&time, &time_bits, 4);
+					writef(host->at(c, resistance + offsetof(struct damage_resistance, shield_stun_time)), delay);
+					writef(host->at(c, resistance + offsetof(struct damage_resistance, shield_recharge_time)), time);
+					writef(host->at(c, resistance + offsetof(struct damage_resistance, runtime_shield_recharge_velocity)),
+						time > 0.0f ? 1.0f / (time * 30.0f) : 0.0f);
+				}
+			}
+			platform_log("h2 bipeds: %s: its body and head ignore its shield", biped->name);
 		}
 	}
 	/* a splash's (an explosion's) hits: the damage info's indirect material's class

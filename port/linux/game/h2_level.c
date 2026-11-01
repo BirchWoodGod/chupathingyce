@@ -13595,6 +13595,7 @@ struct biped_host_context
 	unsigned long instances;
 	long kit_count;
 	long bitmap_first;
+	unsigned long shader_first_id;  /* (the level's first shader's tag id) */
 };
 
 H2_ALIGN static long biped_host_bitmap_for(void *context, long h2_tag)
@@ -13736,6 +13737,21 @@ H2_ALIGN static boolean biped_host_spill_get(void *context, void *bytes, unsigne
 	return spill_get(bytes, size, offset);
 }
 
+H2_ALIGN static short biped_host_level_shader(void *context, long h2_shader)
+{
+	struct biped_host_context *c = (struct biped_host_context *)context;
+	short shader = shader_index(c->build, h2_shader);
+
+	return shader != NONE && c->build->shaders[shader].plasma_pass ? shader : NONE;
+}
+
+H2_ALIGN static unsigned long biped_host_level_shader_id(void *context, short level_shader)
+{
+	struct biped_host_context *c = (struct biped_host_context *)context;
+
+	return c->shader_first_id + ((unsigned long)level_shader << 16) + level_shader;
+}
+
 H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_host_context *context)
 {
 	memset(host, 0, sizeof(*host));
@@ -13759,6 +13775,8 @@ H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_ho
 	host->set_root = biped_host_set_root;
 	host->bitmap_tag_id = biped_host_bitmap_tag_id;
 	host->kit_find = biped_host_kit_find;
+	host->level_shader = biped_host_level_shader;
+	host->level_shader_id = biped_host_level_shader_id;
 	host->collision_convert = biped_host_collision_convert;
 	if (context->tags)
 		host->link = context->tags->link;
@@ -18048,6 +18066,7 @@ H2_ALIGN static boolean h2_level_build_made(
 			biped_context.instances = instances;
 			biped_context.kit_count = kit_count;
 			biped_context.bitmap_first = bitmap_first;
+			biped_context.shader_first_id = tag_id(shader_first);
 			biped_host_make(&written, &biped_context);
 			written.vertex_table = biped_host.vertex_table;
 			written.index_table = biped_host.index_table;
@@ -18072,6 +18091,7 @@ H2_ALIGN static boolean h2_level_build_made(
 			biped_context.instances = instances;
 			biped_context.kit_count = kit_count;
 			biped_context.bitmap_first = bitmap_first;
+			biped_context.shader_first_id = tag_id(shader_first);
 			biped_host_make(&written, &biped_context);
 			lookup_context.bipeds = bipeds;
 			lookup_context.cache = build->cache;

@@ -86,6 +86,10 @@ short h2_damage_species_named(char const *name);
 /* the material type this engine's tags give a species' body or shield */
 short h2_damage_player_material_type(short species, short layer);
 
+/* whether a material (its string id) of a Halo 2 object's model is of a damage
+section that ignores shields */
+boolean h2_damage_material_ignores_shields(struct h2_cache *cache, long object_tag, unsigned long material_name);
+
 /* a Halo 2 object's (bipd, vehi...: its model at +0x34) damage info */
 boolean h2_damage_info_read(struct h2_cache *cache, long object_tag, struct h2_damage_info *info);
 

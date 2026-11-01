@@ -559,8 +559,10 @@ H2_ALIGN static short character_gather(struct h2_ai *ai, long tag)
 	return ai->character_count++;
 }
 
-/* a character's weapons properties for a weapon (that weapon's entry up
-the chain, else the first there is; 0 none) */
+/* a character's weapons properties for a weapon (that weapon's entry up the
+chain; 0 none: function_1e5280 has no fallback. A sniper's beam rifle has no
+entry anywhere: given a plasma pistol's, it backed away from a player 5 wu off
+and did not fire, the real one stands and hits in 8.4 s) */
 H2_ALIGN static unsigned long character_weapon_properties(struct h2_ai const *ai, struct character const *c, long weapon)
 {
 	short i;
@@ -573,11 +575,6 @@ H2_ALIGN static unsigned long character_weapon_properties(struct h2_ai const *ai
 			if (h2_cache_reference(ai->cache, c->weapons[i] + H2C_WEAPON_SIZE * k + 4) == weapon)
 				return c->weapons[i] + H2C_WEAPON_SIZE * k;
 		}
-	}
-	for (i = 0; i < c->chain_length; i++)
-	{
-		if (c->weapon_counts[i] > 0)
-			return c->weapons[i];
 	}
 	return 0;
 }
@@ -1176,6 +1173,11 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		a->defensive.hide_time_upper_bound = readf_or(cache, v ? v + 0x08 : 0, 6.0f);
 		a->defensive.hide_target_not_visible_time = 1.0f;
 		a->defensive.shield_fraction_hide = readf_or(cache, v ? v + 0x10 : 0, 0.0f);
+		/* (a sniper's style has no cover behaviour, and it has no shield: this engine's
+		"shield <= hide fraction", true at 0 and 0, sent it running from a player
+		5 wu off where the real one stands and fires) */
+		if (strstr(c->name, "jackal_sniper"))
+			a->defensive.shield_fraction_hide = -1.0f;
 		a->defensive.shield_fraction_emerge_attack = readf_or(cache, v ? v + 0x18 : 0, 1.0f);
 		a->defensive.shield_fraction_emerge_pursue = 1.0f;
 		a->defensive.defensive_threshold_attacking = readf_or(cache, v ? v + 0x1C : 0, 4.0f);
@@ -1732,6 +1734,14 @@ H2_ALIGN boolean h2_ai_write(
 				e->team_index = s->team_ce;
 			}
 			SET_FLAG(e->flags, 0, TRUE);   /* (not initially created: the scripts place its squads) */
+			/* (a flier's positions are 3D: this engine's flying actors take no
+			others - Sentinels and Drones hung where they were placed, "flying but
+			placed in a non-3d-firing-position encounter") */
+			if (ai->squad_count > 0 && first >= 0 && ai->squads[first].character != NONE &&
+				ai->characters[ai->squads[first].character].flies)
+			{
+				SET_FLAG(e->flags, _encounter_3d_firing_positions_bit, TRUE);
+			}
 			e->version = 0;
 			e->manual_structure_bsp_reference_index = bsp;
 			e->runtime_structure_bsp_reference_index = bsp;
@@ -1934,6 +1944,7 @@ enum
 	/* an order's flags (the H2EK's names) */
 	H2_ORDER_FOLLOW_CLOSEST_PLAYER = 0x10,
 	H2_ORDER_FOLLOW_SQUAD = 0x20,
+	H2_ORDER_INHIBIT_VEHICLE_USE = 0x100,
 	RT_MAXIMUM_ORDER_AREAS = 32,
 	RT_FOLLOW_TICKS = 60,         /* (function_203bf0's 2 seconds) */
 	RT_MAXIMUM_ACTIVE_AREAS = 10, /* (function_204450) */
@@ -1999,9 +2010,27 @@ struct rt_nav_link
 	unsigned short left, right;
 };
 
+/* (a pathfinding hint a route may take between sectors no link joins, 0x14 each
+at pathfinding data 0x38: type, next, 8 shorts. Jump link (1): vertices 0 1 the
+top edge, 2 3 the bottom one. Hoist link (5): 0 a sector, vertices 1 the bottom,
+2 the top, 3 the facing; 4 its height, 2 or 4) */
+enum { RT_HOP_JUMP = 1, RT_HOP_HOIST = 5 };
+
+struct rt_nav_hop
+{
+	long from, to, next;
+	real_point3d a, e;
+	short type;
+};
+
 struct rt_nav
 {
 	long sector_count, link_count, vertex_count;
+	long hop_count;
+	long *first_hop;
+	struct rt_nav_hop *hops;
+	boolean use_hops;         /* (a route on foot: not a driver's) */
+	unsigned char kinds[64];  /* (the last route's: a hop's type at its take-off) */
 	long *first_link;
 	struct rt_nav_link *links;
 	real_point3d *vertices;
@@ -2022,6 +2051,7 @@ struct rt_route
 {
 	real_point3d target;
 	real_point3d points[RT_ROUTE_POINTS];
+	unsigned char kinds[64];
 	short count, index;
 	long time;
 	boolean failed;
@@ -2128,7 +2158,22 @@ static struct
 	unsigned long combat_suppressed[RT_MAXIMUM_ACTORS / 32 + 1];
 	long placed, killed_seen, command_scripts_run, command_scripts_waiting_max, orders_set, orders_unknown;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
-	long turrets_deployed, script_grenades, units_attached, follow_updates;
+	long turrets_deployed, script_grenades, units_attached, follow_updates, player_vehicle_boardings;
+	/* (HALO_H2_AI_STUCK: actors on foot that mean to move and do not, by place) */
+	struct { real_point3d at; long time; short stuck; } stuck_watch[RT_MAXIMUM_ACTORS];
+	struct { short x, y, z; long seconds; short bsp; short action; char what[24]; char blocked[24]; real_point3d to; } stuck_places[64];
+	short stuck_place_count;
+	long stuck_seconds, moving_seconds;
+	long positions_given_up;
+	short squad_peak[MAXIMUM_SQUADS];
+	long last_men;
+	long foot_route_until[RT_MAXIMUM_ACTORS];
+	real_point3d foot_route_from[RT_MAXIMUM_ACTORS];
+	long foot_route_started[RT_MAXIMUM_ACTORS];
+	long foot_routes, foot_route_failures, foot_hops, foot_hoists;
+	long fliers_moved;
+	real_point3d flier_goals[RT_MAXIMUM_ACTORS];
+	long flier_goal_times[RT_MAXIMUM_ACTORS];
 	boolean trigger_test_logged;
 	boolean dialogue_off, dialogue_switched_off;
 	long scene_switches;
@@ -2722,17 +2767,21 @@ H2_ALIGN static short dialogue_play(char const *line, long object_index)
 
 /* ---------- the runtime: the level read */
 
+H2_ALIGN static void stuck_report(void);
+
 H2_ALIGN void h2_ai_dispose_from_old_map(
 	void)
 {
 	short i;
 
 	if (rt.loaded)
+		stuck_report();
+	if (rt.loaded)
 		platform_log("h2 ai: %s left: %ld squads placed, %ld died (%ld by players, %ld by the AI), players killed %ld, %ld command scripts run, %ld orders given (%ld unknown), %ld orders ended, "
-			"cs_go_to %ld arrived %ld timed out; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard",
+			"cs_go_to %ld arrived %ld timed out; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard",
 			rt.map_name, rt.placed, rt.deaths, rt.kills_by_player, rt.kills_by_ai, rt.player_deaths,
 			rt.command_scripts_run, rt.orders_set, rt.orders_unknown,
-			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
+			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
 			rt_dialogue.played, rt_dialogue.not_played);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
@@ -5769,6 +5818,50 @@ H2_ALIGN void h2_ai_actor_orders(
 				_actor_movement_type_combat : _actor_movement_type_alert;
 		}
 	}
+	/* (below active a Halo 2 actor is in its patrol mode (mode 1 here: asleep, kept), its relaxed stance and
+	walk - the H2EK's tag build: "patrol", combat status 1, a Jackal at 0.4 wu/s
+	against combat's 2; this engine's alert seat, h2_animation.c) */
+	if (actor->orders.move.override_movement_type == NONE && actor->state.mode != 1 &&
+		actor_combat_status(actor_index) < 3)
+	{
+		actor->orders.move.override_movement_type = _actor_movement_type_alert;
+	}
+	/* (a flier with a target and nowhere to go - a Drone: Halo 2 flocks them round
+	it, Sentinels hold their 3D areas; this engine's 3D positions do not serve
+	them -: a point near the target, its weapon's combat range out, by the
+	character's own range, a new one every 2 seconds. NOT Halo 2's flocking) */
+	if (actor->state.flying && actor->target.target_prop_index != NONE && !command_script_of_actor(actor_index) &&
+		game_time_get() % 60 == (DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) & 31) * 2)
+	{
+		struct prop_datum *prop = (struct prop_datum *)datum_try_and_get(prop_data, actor->target.target_prop_index);
+
+		if (prop && prop->unit_index != NONE && object_try_and_get(prop->unit_index))
+		{
+			struct actor_variant_definition const *variant = actor_variant_definition_get(actor->meta.variant_definition_index);
+			real_point3d at, from;
+			real_vector3d to;
+			real range = 0.5f * (variant->ranged_combat.combat_range_lower_bound + variant->ranged_combat.combat_range_upper_bound);
+			real length, angle = 0.8f * (real_seed_random(get_global_random_seed_address()) - 0.5f);
+
+			object_get_origin(prop->unit_index, &at);
+			object_get_origin(actor->meta.unit_index, &from);
+			to.i = from.x - at.x, to.j = from.y - at.y, to.k = 0.0f;
+			length = (real)sqrt(to.i * to.i + to.j * to.j);
+			if (length > 0.01f)
+			{
+				real c = (real)cos(angle), sn = (real)sin(angle);
+				real x = to.i / length, y = to.j / length;
+				real_point3d point;
+
+				point.x = at.x + range * (c * x - sn * y);
+				point.y = at.y + range * (sn * x + c * y);
+				point.z = at.z + 1.0f + real_seed_random(get_global_random_seed_address()) * 1.5f;
+				rt.flier_goals[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS] = point;
+				rt.flier_goal_times[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS] = game_time_get();
+				rt.fliers_moved++;
+			}
+		}
+	}
 	/* (ai_suppress_combat) */
 	if (DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS &&
 		(rt.combat_suppressed[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) / 32] >> (DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % 32)) & 1)
@@ -6014,6 +6107,299 @@ H2_ALIGN boolean h2_ai_firing_position_allowed(
 	return (rt.squads[s].active_areas >> position->unresolved[1]) & 1;
 }
 
+boolean h2_ai_vehicle_reserved(long vehicle_index);
+
+/* the local player's vehicle: an actor goes to it (halo2-upstream-work
+unknown_1b8c80.cpp, function_1b9640, slot test 0x4d, "enter_friendly_vehicle"):
+an actor on foot with no command script, not an enemy of the player, boards the
+player's outermost vehicle if a seat is free for it and the vehicle is alive
+enough (function_1ba990: its health 0.5 at least), within 12 wu - twice that
+if it is the actor's own squad's - and not running away (speed^2 0.25 at most
+a tick). An order that inhibits vehicle use keeps its squad out */
+H2_ALIGN static void player_vehicle_boarding_update(void)
+{
+	long player = local_player_get_player_index(0), unit, vehicle, parent;
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+	struct object_datum *object;
+	real_point3d at;
+	real_vector3d const *v;
+
+	if (player == NONE || (unit = player_get(player)->unit_index) == NONE || !object_try_and_get(unit))
+		return;
+	vehicle = object_get(unit)->object.parent_object_index;
+	if (vehicle == NONE)
+		return;
+	if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
+		platform_log("h2 ai: boarding pass: vehicle %lx vitality %.2f speed2 %.3f", (unsigned long)vehicle, object_get(vehicle)->object.body_vitality,
+			object_get(vehicle)->object.translational_velocity.i * object_get(vehicle)->object.translational_velocity.i);
+	while ((parent = object_get(vehicle)->object.parent_object_index) != NONE)
+		vehicle = parent;
+	object = object_get(vehicle);
+	if (object->object.type != _object_type_vehicle || object->object.body_vitality < 0.5f)
+		return;
+	v = &object->object.translational_velocity;
+	if (v->i * v->i + v->j * v->j + v->k * v->k > 0.25f)
+		return;
+	object_get_origin(vehicle, &at);
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		short s;
+		real_point3d origin;
+		real radius = 12.0f;
+
+		if (actor->meta.unit_index == NONE || !object_try_and_get(actor->meta.unit_index) || actor->meta.swarm ||
+			object_get(actor->meta.unit_index)->object.parent_object_index != NONE ||
+			actor->state.action == _actor_action_vehicle || command_script_of_actor(iterator.datum_index) ||
+			game_team_is_enemy(object_get(actor->meta.unit_index)->object.owner_team_index, object_get(unit)->object.owner_team_index))
+		{
+			continue;
+		}
+		s = actor_h2_squad(iterator.datum_index);
+		if (s != NONE)
+		{
+			if (rt.squads[s].order >= 0 && rt.squads[s].order < rt.order_count &&
+				(rt.orders[rt.squads[s].order].flags & H2_ORDER_INHIBIT_VEHICLE_USE))
+			{
+				continue;
+			}
+			if (rt.squads[s].last_vehicle == vehicle)
+				radius = 24.0f;
+		}
+		object_get_origin(actor->meta.unit_index, &origin);
+		if (distance_squared(&origin, &at) >= radius * radius)
+			continue;
+		if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
+			platform_log("h2 ai: boarding pass: actor %lx in range, action %d", (unsigned long)iterator.datum_index, (int)actor->state.action);
+		if (actor_action_try_to_enter_vehicle(iterator.datum_index, vehicle, "", NONE, 0, NULL))
+			rt.player_vehicle_boardings++;
+		else if (getenv("HALO_H2_AI_DEBUG"))
+		{
+			short seats[16], n = vehicle_scripting_find_available_seats(vehicle, "", NONE, seats, 16), k;
+			extern boolean unit_has_animation_to_enter_seat(long unit_index, long vehicle_index, short seat_index);
+
+			for (k = 0; k < n; k++)
+				platform_log("h2 ai: boarding: actor %lx seat %d of %d: animation %d reserved %d", (unsigned long)iterator.datum_index, seats[k], n,
+					(int)unit_has_animation_to_enter_seat(actor->meta.unit_index, vehicle, seats[k]), (int)h2_ai_vehicle_reserved(vehicle));
+			if (!n)
+				platform_log("h2 ai: boarding: actor %lx no seats", (unsigned long)iterator.datum_index);
+		}
+	}
+}
+
+/* a Jackal's arm shield shows while it has shield left: its model's variants
+have region shield permutation "active" in state "shielded", else "inactive"
+(the model tag's minor and major). The shieldless (a sniper's) has no shield */
+H2_ALIGN static void jackal_shields_update(void)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct object_datum *object = actor->meta.unit_index != NONE ? object_try_and_get(actor->meta.unit_index) : NULL;
+
+		if (object && object->object.maximum_shield_vitality > 0.0f && strstr(tag_get_name(object->definition_index), "jackal"))
+		{
+			struct object_definition *definition = object_definition_get(object->definition_index);
+			struct model *model = definition->object.model.index != NONE ? model_definition_get(definition->object.model.index) : NULL;
+			short region = model ? model_region_find(model, "shield") : NONE;
+			short permutation = region != NONE ? model_permutation_find(TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region),
+				object->object.shield_vitality > 0.0f ? "active" : "inactive") : NONE;
+
+			if (permutation != NONE)
+				object->object.region_permutations[region] = (byte)permutation;
+		}
+	}
+}
+
+/* (HALO_H2_AI_STUCK=1) each 2 seconds: an actor on foot with a path that is
+moving has come less than 0.1 wu since the last look: its place, to the wu,
+gathered - the log's "stuck place" lines at the level's end, the most first:
+which firing positions, sectors or instances hold actors up */
+H2_ALIGN static void stuck_update(void)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
+		struct object_datum *unit = actor->meta.unit_index != NONE ? object_try_and_get(actor->meta.unit_index) : NULL;
+		real_point3d at;
+
+		if (absolute >= RT_MAXIMUM_ACTORS || !unit || unit->object.parent_object_index != NONE || actor->state.flying ||
+			!actor->meta.active || actor->meta.dormant)
+		{
+			continue;
+		}
+		object_get_origin(actor->meta.unit_index, &at);
+		/* (only what a player could see: a unit far off is deactivated, its
+		actor planning on with the body frozen, which is not a stuck actor) */
+		{
+			long player = local_player_get_player_index(0);
+			struct object_datum *body = player != NONE && player_get(player)->unit_index != NONE ? object_try_and_get(player_get(player)->unit_index) : NULL;
+			real_point3d seen;
+
+			if (!body)
+				continue;
+			object_get_origin(player_get(player)->unit_index, &seen);
+			if (distance_squared(&at, &seen) > 35.0f * 35.0f)
+			{
+				rt.stuck_watch[absolute].at = at;
+				continue;
+			}
+		}
+		if (actor->control.moving && actor->control.path.path.valid)
+		{
+			rt.moving_seconds += 2;
+			if (distance_squared(&at, &rt.stuck_watch[absolute].at) < 0.1f * 0.1f)
+			{
+				short k;
+				short x = (short)floor(at.x), y = (short)floor(at.y), z = (short)floor(at.z);
+
+				rt.stuck_seconds += 2;
+				for (k = 0; k < rt.stuck_place_count; k++)
+				{
+					if (rt.stuck_places[k].x == x && rt.stuck_places[k].y == y && rt.stuck_places[k].z == z && rt.stuck_places[k].bsp == global_structure_bsp_index)
+						break;
+				}
+				if (k == rt.stuck_place_count && k < (short)NUMBEROF(rt.stuck_places))
+				{
+					char const *name = tag_get_name(unit->definition_index), *last = strrchr(name, '\\');
+
+					rt.stuck_place_count++;
+					rt.stuck_places[k].x = x, rt.stuck_places[k].y = y, rt.stuck_places[k].z = z;
+					rt.stuck_places[k].bsp = (short)global_structure_bsp_index;
+					rt.stuck_places[k].action = (short)actor->state.action;
+					rt.stuck_places[k].seconds = 0;
+					snprintf(rt.stuck_places[k].what, sizeof(rt.stuck_places[k].what), "%s", last ? last + 1 : name);
+					/* (what stands before it, by the way it is going) */
+					{
+						struct collision_result collision;
+						real_vector3d to = { actor->control.moving_towards_point.x - at.x, actor->control.moving_towards_point.y - at.y, 0.0f };
+						real length = (real)sqrt(to.i * to.i + to.j * to.j);
+						real_point3d from = at;
+
+						from.z += 0.3f;
+						rt.stuck_places[k].blocked[0] = 0;
+						if (length > 0.01f)
+						{
+							to.i *= 1.0f / length, to.j *= 1.0f / length;
+							if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+								&from, &to, actor->meta.unit_index, &collision))
+							{
+								if (collision.type == _collision_result_object && collision.object_index != NONE)
+								{
+									char const *hit = tag_get_name(object_get(collision.object_index)->definition_index), *hit_last = strrchr(hit, '\\');
+
+									snprintf(rt.stuck_places[k].blocked, sizeof(rt.stuck_places[k].blocked), "%s", hit_last ? hit_last + 1 : hit);
+								}
+								else
+									snprintf(rt.stuck_places[k].blocked, sizeof(rt.stuck_places[k].blocked), "structure");
+							}
+							else
+								snprintf(rt.stuck_places[k].blocked, sizeof(rt.stuck_places[k].blocked), "open");
+						}
+						rt.stuck_places[k].to = actor->control.moving_towards_point;
+					}
+				}
+				if (k < (short)NUMBEROF(rt.stuck_places))
+					rt.stuck_places[k].seconds += 2;
+				if (k < (short)NUMBEROF(rt.stuck_places) && rt.stuck_places[k].seconds % 40 == 2)
+				{
+					real_vector3d const *v = &unit->object.translational_velocity;
+
+					platform_log("h2 ai: stuck %x at %.2f %.2f %.2f vel %.3f %.3f %.3f action %d position %d towards %.2f %.2f %.2f step %d of %d at_dest %d count %d throttle %.2f %.2f facing %.2f %.2f want %.2f type %d",
+						(unsigned)iterator.datum_index, at.x, at.y, at.z, v->i, v->j, v->k, (int)actor->state.action, (int)actor->firing_positions.current_position_index,
+						actor->control.moving_towards_point.x, actor->control.moving_towards_point.y, actor->control.moving_towards_point.z,
+						(int)actor->control.path.path.step_index, (int)actor->control.path.path.step_count, (int)actor->control.path.at_destination,
+						(int)rt.foot_stuck[absolute], actor->output.throttle.i, actor->output.throttle.j, actor->input.facing_vector.i, actor->input.facing_vector.j,
+						(actor->control.moving_towards_point.x - at.x) * actor->input.facing_vector.i + (actor->control.moving_towards_point.y - at.y) * actor->input.facing_vector.j,
+						(int)actor->output.movement_type);
+				}
+			}
+		}
+		rt.stuck_watch[absolute].at = at;
+	}
+}
+
+H2_ALIGN static void stuck_report(void)
+{
+	short k, n;
+
+	if (!getenv("HALO_H2_AI_STUCK"))
+		return;
+	platform_log("h2 ai: stuck: %ld actor seconds of %ld moving, %d places, %ld positions given up, %ld sector routes, %ld without, %ld jumps, %ld hoists, %ld kerb lifts", rt.stuck_seconds, rt.moving_seconds, (int)rt.stuck_place_count, rt.positions_given_up, rt.foot_routes, rt.foot_route_failures, rt.foot_hops, rt.foot_hoists, rt.foot_jumps);
+	for (n = 0; n < 16; n++)
+	{
+		short best = NONE;
+
+		for (k = 0; k < rt.stuck_place_count; k++)
+		{
+			if (rt.stuck_places[k].seconds > 0 && (best == NONE || rt.stuck_places[k].seconds > rt.stuck_places[best].seconds))
+				best = k;
+		}
+		if (best == NONE)
+			break;
+		platform_log("h2 ai: stuck place bsp %d at %d %d %d: %ld actor seconds, first %s action %d, going to %.1f %.1f %.1f, before it %s", (int)rt.stuck_places[best].bsp, rt.stuck_places[best].x,
+			rt.stuck_places[best].y, rt.stuck_places[best].z, rt.stuck_places[best].seconds, rt.stuck_places[best].what, (int)rt.stuck_places[best].action,
+			rt.stuck_places[best].to.x, rt.stuck_places[best].to.y, rt.stuck_places[best].to.z, rt.stuck_places[best].blocked);
+		rt.stuck_places[best].seconds = 0;
+	}
+}
+
+/* brute.style's last_man_berserk: the last Brute of a squad of more, with an
+enemy, goes berserk (no code of it is decompiled: the name and the style's
+list are all there is; brute_no_berserk's orders and Tartarus are not told
+apart from the plain style but for Tartarus himself) */
+H2_ALIGN static void brutes_last_man_update(void)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		char const *name = actor->meta.definition_index != NONE ? tag_get_name(actor->meta.definition_index) : "";
+		short squad;
+
+		if (!strstr(name, "\\brute") || strstr(name, "tartarus") || actor->meta.swarm)
+			continue;
+		squad = actor_h2_squad(iterator.datum_index);
+		if (squad != NONE && squad < MAXIMUM_SQUADS)
+		{
+			long others[RT_MAXIMUM_ACTORS];
+			short count = actors_of(squad, others, RT_MAXIMUM_ACTORS);
+
+			rt.squad_peak[squad] = MAX(rt.squad_peak[squad], count);
+			if (count == 1 && rt.squad_peak[squad] > 1 && !actor->emotions.berserk && actor->target.target_prop_index != NONE)
+			{
+				actor_berserk(iterator.datum_index, TRUE);
+				rt.last_men++;
+				if (getenv("HALO_H2_AI_DEBUG"))
+					platform_log("h2 ai: last man berserk: squad %d", (int)squad);
+			}
+		}
+	}
+}
+
+/* (actor_action_try_to_seek_cover) whether the actor's Halo 2 style lacks the
+cover behaviour - a sniper's: jackal_sniper.style has fight, engage and retreats, no
+cover, cover peek or perch */
+H2_ALIGN boolean h2_ai_actor_style_no_cover(long actor_index)
+{
+	struct actor_datum *actor;
+
+	if (!rt.loaded)
+		return FALSE;
+	actor = actor_get(actor_index);
+	return actor->meta.definition_index != NONE && strstr(tag_get_name(actor->meta.definition_index), "jackal_sniper") != NULL;
+}
+
 /* whether a Halo 2 campaign level's AI runs (source/ai's hooks) */
 H2_ALIGN boolean h2_ai_running(
 	void)
@@ -6057,6 +6443,33 @@ H2_ALIGN void h2_ai_actor_output(
 	if (!rt.loaded)
 		return;
 	actor = actor_get(actor_index);
+	/* (a flier with a goal - h2_ai_actor_orders -: steered at it, as a dropship is:
+	this engine's paths need a surface a flier has not) */
+	if (actor->state.flying && actor->meta.unit_index != NONE && (unit = object_try_and_get(actor->meta.unit_index)) != NULL &&
+		unit->object.parent_object_index == NONE)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS;
+
+		if (rt.flier_goal_times[absolute] > 0 && game_time_get() - rt.flier_goal_times[absolute] < 90 && !command_script_of_actor(actor_index))
+		{
+			real_point3d at;
+			real_vector3d way;
+			real length;
+
+			object_get_origin(actor->meta.unit_index, &at);
+			way.i = rt.flier_goals[absolute].x - at.x, way.j = rt.flier_goals[absolute].y - at.y, way.k = rt.flier_goals[absolute].z - at.z;
+			length = (real)sqrt(way.i * way.i + way.j * way.j + way.k * way.k);
+			if (length > 0.5f)
+			{
+				/* (a throttle is the unit's own: forward, left, up) */
+				real_vector3d const *f = &actor->input.facing_vector;
+
+				actor->output.throttle.i = 0.99f * (way.i * f->i + way.j * f->j) / length;
+				actor->output.throttle.j = 0.99f * (way.j * f->i - way.i * f->j) / length;
+				actor->output.throttle.k = 0.99f * way.k / length;
+			}
+		}
+	}
 	/* (on foot, pressing along its path and not moving for a second - a kerb this
 	engine's paths cross but its biped does not step up, 03a's Elites out of their
 	pods stood at the fort's slab for good -: a jump. Halo 2 crosses these by its
@@ -6068,9 +6481,103 @@ H2_ALIGN void h2_ai_actor_output(
 		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
 		real_vector3d const *v = &unit->object.translational_velocity;
 
-		if (actor->control.moving && actor->control.path.path.valid && v->i * v->i + v->j * v->j < 0.0004f)
+		/* (following Halo 2's own sectors round what stopped it - below) */
+		if (actor->control.moving && rt.foot_route_until[absolute] > game_time_get() && rt.routes[absolute] && rt.routes[absolute]->count > 0)
+		{
+			struct rt_route *r = rt.routes[absolute];
+			real_point3d at = unit->object.position;
+
+			while (r->index < r->count - 1)
+			{
+				real dx = r->points[r->index].x - at.x, dy = r->points[r->index].y - at.y;
+
+				if (dx * dx + dy * dy > 0.5f * 0.5f)
+					break;
+				/* (at a jump's top edge: off it. At a hoist's foot: up, Halo 2 plays
+				its hoist animation here - this does not yet) */
+				if (r->kinds[r->index] == RT_HOP_JUMP)
+				{
+					actor_unit_control_jump(actor_index);
+					rt.foot_hops++;
+				}
+				else if (r->kinds[r->index] == RT_HOP_HOIST)
+				{
+					real_point3d on = r->points[r->index + 1];
+
+					on.z += 0.02f;
+					object_set_position(actor->meta.unit_index, &on, NULL, NULL);
+					at = on;
+					rt.foot_hoists++;
+				}
+				r->index++;
+			}
+			{
+				real dx = r->points[r->index].x - at.x, dy = r->points[r->index].y - at.y;
+				real length = (real)sqrt(dx * dx + dy * dy);
+
+				if (length > 0.25f)
+				{
+					/* (a throttle is the unit's own: forward, left) */
+					real_vector3d const *f = &actor->input.facing_vector;
+
+					actor->output.throttle.i = 0.99f * (dx * f->i + dy * f->j) / length;
+					actor->output.throttle.j = 0.99f * (dy * f->i - dx * f->j) / length;
+					actor->output.throttle.k = 0.0f;
+				}
+				else
+					rt.foot_route_until[absolute] = 0;
+			}
+		}
+		else if (actor->control.moving && actor->control.path.path.valid && v->i * v->i + v->j * v->j < 0.0004f &&
+			(actor->output.throttle.i != 0.0f || actor->output.throttle.j != 0.0f))
 		{
 			if (++rt.foot_stuck[absolute] >= 30)
+			{
+				struct rt_nav *n = global_structure_bsp_index >= 0 && global_structure_bsp_index < RT_MAXIMUM_FRAME_BSPS ?
+					rt.nav[global_structure_bsp_index] : NULL;
+
+				/* (Halo 2's paths run on its sectors, which go round its instanced
+				geometry; this engine's run through it: pressing against one, three
+				seconds along Halo 2's route to where it is going) */
+				if (getenv("HALO_H2_AI_NO_FOOT_ROUTES"))
+					n = NULL;
+				/* (a route that left it where the last one did - through something the
+				mesh has too -: not again, the position goes) */
+				if (distance_squared(&unit->object.position, &rt.foot_route_from[absolute]) < 1.0f && game_time_get() - rt.foot_route_started[absolute] < 300)
+					n = NULL;
+				if (n && !rt.routes[absolute])
+					rt.routes[absolute] = calloc(1, sizeof(struct rt_route));
+				if (n && rt.routes[absolute])
+				{
+					struct rt_route *r = rt.routes[absolute];
+
+					r->target = actor->control.path.destination.point;
+					r->time = game_time_get();
+					r->index = 0;
+					r->failed = FALSE;
+					n->use_hops = TRUE;
+					r->count = nav_path(n, &unit->object.position, &r->target, 1.0f, r->points, RT_ROUTE_POINTS);
+					n->use_hops = FALSE;
+					memcpy(r->kinds, n->kinds, sizeof(r->kinds));
+					if (r->count > 1)
+					{
+						rt.foot_route_until[absolute] = game_time_get() + 150;
+						rt.foot_route_from[absolute] = unit->object.position;
+						rt.foot_route_started[absolute] = game_time_get();
+						rt.foot_stuck[absolute] = 0;
+						rt.foot_routes++;
+					}
+					else
+					{
+						rt.foot_route_failures++;
+						if (getenv("HALO_H2_AI_STUCK"))
+							platform_log("h2 ai: no foot route from %.1f %.1f %.1f (sector %ld) to %.1f %.1f %.1f (sector %ld), %d points", unit->object.position.x,
+								unit->object.position.y, unit->object.position.z, nav_locate(n, &unit->object.position), r->target.x, r->target.y, r->target.z,
+								nav_locate(n, &r->target), (int)r->count);
+					}
+				}
+			}
+			if (rt.foot_stuck[absolute] >= 30)
 			{
 				real_vector3d to, down = { 0.0f, 0.0f, -1.6f };
 				real length;
@@ -6081,6 +6588,21 @@ H2_ALIGN void h2_ai_actor_output(
 				vector_from_points3d(&unit->object.position, &actor->control.moving_towards_point, &to);
 				to.k = 0.0f;
 				length = (real)sqrt(to.i * to.i + to.j * to.j);
+				/* (a firing position close by that it cannot reach - inside or
+				hard against an instance, which this engine's paths do not see:
+				03a's Grunts walked on the spot before one, 90% of a run's
+				time stuck -: given up for another. This engine's actions give a
+				position up only once there; Halo 2's sectors never send it) */
+				if (length < 3.0f && actor->firing_positions.current_position_index != NONE)
+				{
+					actor_discard_firing_position(actor_index, actor->firing_positions.current_position_index, FALSE);
+					actor->firing_positions.current_position_index = NONE;
+					if (actor->state.action == _actor_action_guard)
+						actor->state.action_data.guard.find_new_guard_position = TRUE;
+					actor_move_halt(actor_index);
+					rt.positions_given_up++;
+					length = 0.0f;
+				}
 				/* (a kerb ahead - the ground half a metre or so on stands above its feet:
 				up on it, as Halo 2's hoist does; else a jump) */
 				if (length > 0.01f)
@@ -6378,8 +6900,8 @@ void h2_ai_test_actors(void)
 		real_point3d origin;
 
 		object_get_origin(player_get(local_player_get_player_index(0))->unit_index, &origin);
-		platform_log("h2 ai: player at %.2f %.2f %.2f shield %.2f body %.2f", origin.x, origin.y, origin.z,
-			player->object.shield_vitality, player->object.body_vitality);
+		platform_log("h2 ai: player at %.2f %.2f %.2f shield %.2f body %.2f parent %lx", origin.x, origin.y, origin.z,
+			player->object.shield_vitality, player->object.body_vitality, (unsigned long)player->object.parent_object_index);
 	}
 	data_iterator_new(&iterator, actor_data);
 	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
@@ -6403,8 +6925,50 @@ void h2_ai_test_actors(void)
 			unit ? unit->object.maximum_body_vitality : 0.0f, unit ? unit->object.maximum_shield_vitality : 0.0f);
 		if (unit && unit->object.type == _object_type_biped)
 		{
+			struct unit_datum *u = unit_get(actor->meta.unit_index);
+			struct animation_graph *graph = u->object.animation.animation_graph_index != NONE ?
+				animation_graph_definition_get(u->object.animation.animation_graph_index) : NULL;
+			short index = u->object.animation.state.index;
+
+			if (graph && index >= 0 && index < graph->animations.count)
+			{
+				struct animation const *a = TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation);
+				real dx = 0.0f;
+				short f;
+
+				for (f = 0; a->frame_info_type > 0 && f < a->frame_count; f++)
+				{
+					float const *p = (float const *)animation_get_frame_info(a, f, a->frame_info_type == 1 ? 8 : a->frame_info_type == 2 ? 12 : 16);
+
+					dx += p[0];
+				}
+				platform_log("h2 ai:   its %d frames, info type %d, root dx %.3f a loop, loop frame %d; body %.3f shield %.3f; velocity %.3f wu/s",
+					(int)a->frame_count, (int)a->frame_info_type, dx, (int)a->private_loop_frame_index, unit->object.body_vitality, unit->object.shield_vitality,
+					30.0f * (real)sqrt(unit->object.translational_velocity.i * unit->object.translational_velocity.i +
+						unit->object.translational_velocity.j * unit->object.translational_velocity.j));
+			}
+			platform_log("h2 ai:   animation %d (%s) frame %d, seat %d class %d type %d base seat %d state %d",
+				(int)index, graph && index >= 0 && index < graph->animations.count ?
+				TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation)->name : "?",
+				(int)u->object.animation.state.frame_index, (int)u->unit.animation.seat_index, (int)u->unit.animation.weapon_index, (int)u->unit.animation.weapon_type_index,
+				(int)u->unit.animation.base_seat_index, (int)u->unit.animation.state);
+		}
+		if (unit && unit->object.type == _object_type_biped)
+		{
 			struct biped_datum *b = (struct biped_datum *)unit;
 
+			if (actor->emotions.berserk)
+				platform_log("h2 ai:   berserk, action %d", (int)actor->state.action);
+			if (actor->state.action == _actor_action_flee)
+				platform_log("h2 ai:   flee panic %d surprised %d stimuli panic %d shield %.2f hide %.2f", (int)actor->state.action_data.flee.panic_type, (int)actor->stimuli.was_surprised,
+					(int)actor->stimuli.panic_type, actor->input.shield_vitality, actor_definition_get(actor->meta.definition_index)->defensive.shield_fraction_hide);
+			{
+				long held = unit_inventory_get_weapon(actor->meta.unit_index, ((struct unit_datum *)unit)->unit.current_weapon_index);
+				struct object_datum *w = held != NONE ? object_try_and_get(held) : NULL;
+
+				platform_log("h2 ai:   weapon %s; fire state %d target type %d visible %d", w ? tag_get_name(w->definition_index) : "none",
+					(int)actor->control.fire_state, (int)actor->control.current_fire_target_type, actor->target.target_prop_index != NONE ? (int)prop_get(actor->target.target_prop_index)->visibility : -1);
+			}
 			platform_log("h2 ai:   towards %.2f %.2f %.2f step %d of %d stuck %d jumps %ld", actor->control.moving_towards_point.x, actor->control.moving_towards_point.y,
 				actor->control.moving_towards_point.z, (int)actor->control.path.path.step_index, (int)actor->control.path.path.step_count,
 				(int)rt.foot_stuck[DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) % RT_MAXIMUM_ACTORS], rt.foot_jumps);
@@ -6436,6 +7000,16 @@ void h2_ai_test_command(char const *text)
 	fields = (short)sscanf(text, "%15s %63s %63s", verb, squad_name, script_name);
 	if (fields < 2)
 		return;
+	if (!strcmp(verb, "stuck"))
+	{
+		short k;
+
+		stuck_report();
+		for (k = 0; k < rt.stuck_place_count; k++)
+			rt.stuck_places[k].seconds = 0;
+		rt.stuck_place_count = 0;
+		return;
+	}
 	if (!strcmp(verb, "stop"))
 	{
 		extern void hs_runtime_end_script(char const *name);
@@ -6463,6 +7037,49 @@ void h2_ai_test_command(char const *text)
 	squad's first actor's collision material named MATERIAL (a Hunter's
 	"armor" or "skin"), as a projectile's impact does (the shots to kill
 	tests: object_cause_damage, the model's damage table path) */
+	/* ("rays": a bullet's line at the squad's first actor from 8 sides, chest high
+	and at the head: the collision material each lands on) */
+	if (!strcmp(verb, "rays"))
+	{
+		long actors[RT_MAXIMUM_ACTORS];
+
+		if (actors_of(squad, actors, RT_MAXIMUM_ACTORS) > 0)
+		{
+			long unit_index = actor_get(actors[0])->meta.unit_index;
+			struct object_datum *unit = object_get(unit_index);
+			struct collision_model const *collision_model = collision_model_definition_get(object_definition_get(unit->definition_index)->object.collision_model.index);
+			real_point3d at;
+			real heights[3] = { 0.25f, 0.45f, 0.65f };
+			int a, h;
+
+			object_get_origin(unit_index, &at);
+			platform_log("h2 ai: rays: facing %.2f %.2f", unit->object.forward.i, unit->object.forward.j);
+			for (h = 0; h < 3; h++)
+			{
+				for (a = 0; a < 8; a++)
+				{
+					real base = (real)atan2(unit->object.forward.j, unit->object.forward.i) + (real)a * 0.7853982f;
+					real_point3d from = at;
+					real_vector3d way;
+					struct collision_result result;
+
+					from.x += 2.0f * (real)cos(base), from.y += 2.0f * (real)sin(base), from.z += heights[h];
+					way.i = at.x - from.x, way.j = at.y - from.y, way.k = 0.0f;
+					if (collision_test_vector(FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_bipeds_bit) | FLAG(_collision_test_front_facing_surfaces_bit), &from, &way, NONE, &result) &&
+						result.object_index == unit_index)
+					{
+						struct damage_resistance_material const *dm = result.material_index >= 0 && result.material_index < collision_model->resistance.materials.count ?
+							TAG_BLOCK_GET_ELEMENT(&collision_model->resistance.materials, result.material_index, struct damage_resistance_material) : NULL;
+
+						platform_log("h2 ai: rays: height %.2f from %d deg: material %d %s", heights[h], a * 45, (int)result.material_index, dm ? dm->name : "?");
+					}
+					else
+						platform_log("h2 ai: rays: height %.2f from %d deg: misses", heights[h], a * 45);
+				}
+			}
+		}
+		return;
+	}
 	if (!strcmp(verb, "hit"))
 	{
 		char weapon_name[64], material_name[64];
@@ -7897,6 +8514,8 @@ static void nav_free(struct rt_nav *n)
 		return;
 	free(n->first_link);
 	free(n->links);
+	free(n->first_hop);
+	free(n->hops);
 	free(n->vertices);
 	free(n->bounds);
 	free(n->cost);
@@ -8019,6 +8638,92 @@ H2_ALIGN static void nav_read(struct h2_cache *cache)
 			}
 		}
 		rt.nav[b] = n;
+		{
+			long hint_count = 0, hop_room = 0, h;
+			unsigned long hints = 0;
+
+			n->first_hop = malloc(sizeof(long) * (size_t)sector_count);
+			if (n->first_hop)
+				memset(n->first_hop, 0xFF, sizeof(long) * (size_t)sector_count);
+			if (n->first_hop && h2_cache_block(cache, data + 0x38, 0x14, &hint_count, &hints))
+			{
+				for (h = 0; h < hint_count; h++)
+				{
+					unsigned char const *p = h2_cache_at(cache, hints + 0x14 * (unsigned long)h, 0x14);
+
+					if (p && (get16(p) == RT_HOP_JUMP || get16(p) == RT_HOP_HOIST))
+						hop_room += 2;
+				}
+				n->hops = hop_room ? malloc(sizeof(*n->hops) * (size_t)hop_room) : NULL;
+				for (h = 0; n->hops && h < hint_count; h++)
+				{
+					unsigned char const *p = h2_cache_at(cache, hints + 0x14 * (unsigned long)h, 0x14);
+					short type = p ? get16(p) : 0;
+					real_point3d bottom, top;
+					long sectors_of[2];
+
+					if (type == RT_HOP_JUMP)
+					{
+						long v[4];
+						short q;
+
+						for (q = 0; q < 4; q++)
+						{
+							v[q] = (unsigned short)get16(p + 4 + 2 * q);
+							if (v[q] >= vertex_count)
+								break;
+						}
+						if (q < 4)
+							continue;
+						top.x = 0.5f * (n->vertices[v[0]].x + n->vertices[v[1]].x), top.y = 0.5f * (n->vertices[v[0]].y + n->vertices[v[1]].y),
+							top.z = 0.5f * (n->vertices[v[0]].z + n->vertices[v[1]].z);
+						bottom.x = 0.5f * (n->vertices[v[2]].x + n->vertices[v[3]].x), bottom.y = 0.5f * (n->vertices[v[2]].y + n->vertices[v[3]].y),
+							bottom.z = 0.5f * (n->vertices[v[2]].z + n->vertices[v[3]].z);
+					}
+					else if (type == RT_HOP_HOIST)
+					{
+						long v0 = (unsigned short)get16(p + 6), v1 = (unsigned short)get16(p + 8);
+
+						if (v0 >= vertex_count || v1 >= vertex_count)
+							continue;
+						bottom = n->vertices[v0], top = n->vertices[v1];
+					}
+					else
+						continue;
+					sectors_of[0] = nav_locate(n, &top), sectors_of[1] = nav_locate(n, &bottom);
+					if (sectors_of[0] == NONE || sectors_of[1] == NONE || sectors_of[0] == sectors_of[1])
+						continue;
+					/* (a jump goes down; a hoist goes up, and down) */
+					{
+						struct rt_nav_hop *hop = &n->hops[n->hop_count];
+
+						hop->from = sectors_of[0], hop->to = sectors_of[1], hop->a = top, hop->e = bottom, hop->type = RT_HOP_JUMP;
+						hop->next = n->first_hop[hop->from], n->first_hop[hop->from] = n->hop_count++;
+					}
+					if (type == RT_HOP_HOIST)
+					{
+						struct rt_nav_hop *hop = &n->hops[n->hop_count];
+
+						hop->from = sectors_of[1], hop->to = sectors_of[0], hop->a = bottom, hop->e = top, hop->type = RT_HOP_HOIST;
+						hop->next = n->first_hop[hop->from], n->first_hop[hop->from] = n->hop_count++;
+					}
+				}
+			}
+			if (getenv("HALO_H2_AI_DEBUG"))
+				platform_log("h2 ai: bsp %ld: %ld pathfinding hints, %ld hops", b, hint_count, n->hop_count);
+		}
+		if (getenv("HALO_H2_AI_DEBUG"))
+		{
+			long hinted = 0, by_flag[16] = { 0 };
+
+			for (k = 0; k < link_count; k++)
+			{
+				if (n->links[k].hint != NONE)
+					hinted++;
+				by_flag[n->links[k].flags & 15]++;
+			}
+			platform_log("h2 ai: bsp %ld: %ld links hinted; flags 0-3 %ld %ld %ld %ld", b, hinted, by_flag[0], by_flag[1], by_flag[2], by_flag[3]);
+		}
 		platform_log("h2 ai: bsp %ld: navigation mesh of %ld sectors (%ld broken rings), %ld links, %ld vertices", b, sector_count, broken,
 			link_count, vertex_count);
 	}
@@ -8151,6 +8856,31 @@ static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d c
 				}
 			}
 		}
+		/* (a jump, a hoist: the parent, -2 - its index) */
+		if (n->use_hops && n->first_hop)
+		{
+			long h;
+
+			for (h = n->first_hop[current]; h != NONE; h = n->hops[h].next)
+			{
+				struct rt_nav_hop const *hop = &n->hops[h];
+				real cost;
+
+				if (n->state[hop->to] == 2)
+					continue;
+				cost = n->cost[current] + 2.0f + (real)sqrt((hop->a.x - here.x) * (hop->a.x - here.x) + (hop->a.y - here.y) * (hop->a.y - here.y)) +
+					(real)sqrt((hop->a.x - hop->e.x) * (hop->a.x - hop->e.x) + (hop->a.y - hop->e.y) * (hop->a.y - hop->e.y));
+				if (n->state[hop->to] == 1 && cost >= n->cost[hop->to])
+					continue;
+				n->cost[hop->to] = cost;
+				n->parent[hop->to] = -2 - h;
+				if (n->state[hop->to] != 1 && heap_count < n->sector_count)
+				{
+					n->state[hop->to] = 1;
+					n->heap[heap_count++] = hop->to;
+				}
+			}
+		}
 	}
 	/* (the goal out of reach: the sector nearest it reached, its centre the
 	route's end) */
@@ -8170,12 +8900,29 @@ static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d c
 		if (link == NONE)
 			break;
 		crossed[crossed_count++] = link;
+		if (link <= -2)
+		{
+			k = n->hops[-2 - link].from;
+			continue;
+		}
 		l = &n->links[link];
 		k = l->left == k ? l->right : l->left;
 	}
-	for (q = crossed_count - 1; q >= 0 && count < room - 1; q--)
+	memset(n->kinds, 0, sizeof(n->kinds));
+	for (q = crossed_count - 1; q >= 0 && count < room - 2; q--)
 	{
-		struct rt_nav_link const *l = &n->links[crossed[q]];
+		struct rt_nav_link const *l;
+
+		if (crossed[q] <= -2)
+		{
+			struct rt_nav_hop const *hop = &n->hops[-2 - crossed[q]];
+
+			n->kinds[count] = (unsigned char)hop->type;
+			out[count++] = hop->a;
+			out[count++] = hop->e;
+			continue;
+		}
+		l = &n->links[crossed[q]];
 		real_point3d const *a = &n->vertices[l->vertices[0] < n->vertex_count ? l->vertices[0] : 0];
 		real_point3d const *e = &n->vertices[l->vertices[1] < n->vertex_count ? l->vertices[1] : 0];
 
@@ -9682,6 +10429,14 @@ H2_ALIGN void h2_ai_update(
 		rt.dialogue_switched_off = rt.dialogue_off || dialogue_held;
 		ai_globals_dialogue_triggers_enabled(!rt.dialogue_switched_off);
 	}
+	if (game_time_get() % 15 == 0)
+		player_vehicle_boarding_update();
+	if (game_time_get() % 6 == 0)
+		jackal_shields_update();
+	if (game_time_get() % 60 == 0 && getenv("HALO_H2_AI_STUCK"))
+		stuck_update();
+	if (game_time_get() % 30 == 7)
+		brutes_last_man_update();
 	flyers_update();
 	ground_cargo_update();
 	flood_update();

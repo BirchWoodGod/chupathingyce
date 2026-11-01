@@ -92,7 +92,7 @@ enum
 	MAXIMUM_CLASSES = H2_CAPS_MAXIMUM_SEAT_CLASSES,
 	MAXIMUM_TYPES = H2_CAPS_MAXIMUM_CLASS_TYPES,
 	/* (mode_labels' first: combat, crouch, the stock vehicles' seats) */
-	ESSENTIAL_MODES = 6,
+	ESSENTIAL_MODES = 7,
 
 	/* (a slot left out on purpose: slots_fill fills NONE slots alone) */
 	SLOT_SKIPPED = -2,
@@ -1346,6 +1346,10 @@ static struct
 {
 	{ "combat", { "stand", "alert", NULL } },
 	{ "crouch", { "crouch", NULL } },
+	/* (Halo 2's relaxed stance and walk, a character's: this engine's alert
+	seat, which an actor not yet in combat uses; a graph with no patrol mode, a
+	player's, keeps combat's as that seat) */
+	{ "patrol", { "alert", NULL } },
 	{ "warthog_d", { "warthog_d", "W-driver", NULL } },
 	{ "warthog_g", { "warthog_g", "W-gunner", NULL } },
 	{ "warthog_p", { "warthog_p", "W-passenger", "W-rider", NULL } },
@@ -1433,6 +1437,11 @@ static struct
 } const type_aliases[] =
 {
 	{ "ar", "rifle", "smg" },
+	/* (a graph with no type of the weapon's holds it by its class's "any", as Halo 2
+	does: a Jackal has no "csr" and this engine then refuses the weapon, every
+	sniper Jackal stood unarmed) */
+	{ "csr", "rifle", NULL },
+	{ "cb", "rifle", NULL },
 	{ "f", "flag", NULL },
 	{ "b", "ball", NULL },
 	{ "ft", "support", NULL },
@@ -1964,6 +1973,7 @@ static struct
 {
 	{ "combat", "unarmed rifle pistol missile flag ball" },
 	{ "crouch", "unarmed rifle pistol missile flag ball" },
+	{ "patrol", "unarmed rifle pistol missile" },
 	{ "warthog_d", "*" },
 	{ "warthog_g", "*" },
 	{ "warthog_p", "unarmed rifle pistol missile" },
@@ -2019,6 +2029,18 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 
 			if (!strcmp(string(graph, h2_cache_read32(cache, modes + MODE_SIZE * m), mode_name, sizeof(mode_name)), mode_labels[i].h2))
 				mode_addresses[i] = modes + MODE_SIZE * m;
+		}
+		/* (a flier's standing seat is its flight mode - a Drone's: its combat
+		and patrol are for when it perches, which this engine's flying actors do not) */
+		if (!strcmp(mode_labels[i].h2, "combat"))
+		{
+			for (m = 0; m < mode_count; m++)
+			{
+				char mode_name[64];
+
+				if (!strcmp(string(graph, h2_cache_read32(cache, modes + MODE_SIZE * m), mode_name, sizeof(mode_name)), "flight"))
+					mode_addresses[i] = modes + MODE_SIZE * m;
+			}
 		}
 		if (!strcmp(mode_labels[i].h2, "combat"))
 			combat = mode_addresses[i];
@@ -2124,7 +2146,18 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 
 		for (l = 1; l < 4 && mode_labels[graph->seats[s].mode_label].labels[l] && graph->seat_count < SEATS_LIMIT; l++)
 		{
-			struct ce_seat *alias = &graph->seats[graph->seat_count++];
+			struct ce_seat *alias;
+			long k;
+
+			/* (a seat of that label its own already: patrol's alert) */
+			for (k = 0; k < i; k++)
+			{
+				if (!strcmp(graph->seats[k].label, mode_labels[graph->seats[s].mode_label].labels[l]))
+					break;
+			}
+			if (k < i)
+				continue;
+			alias = &graph->seats[graph->seat_count++];
 
 			*alias = graph->seats[s];
 			snprintf(alias->label, sizeof(alias->label), "%s", mode_labels[graph->seats[s].mode_label].labels[l]);
