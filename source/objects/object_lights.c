@@ -3293,7 +3293,25 @@ boolean lights_distant_lighting_at_point(
 			struct structure_lightmap *lightmap;
 			struct structure_material *material;
 			struct shader *shader;
+#ifdef HALO_LINUX
+			boolean over_floor = FALSE;
+#endif
 
+#ifdef HALO_LINUX
+			/* (port) a Halo 2 level's rendered ground, above a collision floor
+			(h2_object_lighting.c) */
+			if (raycasts == &lightmap_sample_raycast_down)
+			{
+				real height;
+
+				if (h2_lighting_surface_below_point(position, 10.0f, collision_point.z + 0.5f, &lightmap_index, &material_index,
+					&surface_index, &s, &t, &height))
+				{
+					collision_point.z = height;
+					over_floor = TRUE;
+				}
+			}
+#endif
 			structure_bsp = global_structure_bsp_get();
 			lightmap = TAG_BLOCK_GET_ELEMENT(
 				&structure_bsp->lightmaps,
@@ -3350,6 +3368,19 @@ boolean lights_distant_lighting_at_point(
 						/* (port) a Halo 2 level's texel is half its light
 						(h2_lighting.h) */
 						h2_lighting_object_lightmap_color(lightmap_color.n);
+						/* (a cinematic BSP's street: its full sun, 1.16 on 03a's
+						road, whitened the Warthogs; a fit to MCC's frame) */
+						if (over_floor)
+						{
+							real top = MAX(lightmap_color.red, MAX(lightmap_color.green, lightmap_color.blue));
+
+							if (top > 0.35f)
+							{
+								lightmap_color.red *= 0.35f / top;
+								lightmap_color.green *= 0.35f / top;
+								lightmap_color.blue *= 0.35f / top;
+							}
+						}
 #endif
 						environment_vertex_compressed_get_normal(
 							structure_material_get_vertex(material, surface->vertex_indices[0]),

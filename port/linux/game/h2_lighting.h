@@ -173,6 +173,8 @@ point - its lightmap, material, surface and its s, t in it; FALSE if none */
 union real_point3d;
 boolean h2_lighting_surface_at_point(union real_point3d const *point, short *lightmap_index, short *material_index,
 	long *surface_index, float *s, float *t);
+boolean h2_lighting_surface_below_point(union real_point3d const *point, float depth, float above, short *lightmap_index,
+	short *material_index, long *surface_index, float *s, float *t, float *height);
 
 /* (the GL renderer, d3d8_gl.c) the modulate-2x blend's alpha multiplied
 once (set around the overbright texture pass) */
