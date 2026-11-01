@@ -4435,9 +4435,9 @@ H2_ALIGN static void h2fx_particle_write(struct region *r, unsigned long root, s
 		int k;
 
 		for (k = 0; k < 3; k++)
-			write32(p + PART_SHADER_RESERVED + 4 * k, m->plasma_colours[k]);
-		writef(p + PART_SHADER_RESERVED + 12, m->plasma_scale[0]);
-		writef(p + PART_SHADER_RESERVED + 16, m->plasma_scale[1]);
+			write32(p + PART_SHADER_RESERVED_AFTER + 4 * k, m->plasma_colours[k]);
+		writef(p + PART_SHADER_RESERVED_AFTER + 12, m->plasma_scale[0]);
+		writef(p + PART_SHADER_RESERVED_AFTER + 16, m->plasma_scale[1]);
 		region_reference(r, root + PART_SHADER_SECONDARY_MAP, 'bitm', tag_id(h2fx_bitmap_first + h2fx.sheets[m->plasma_sheet].images[0]));
 		p = region_at(r, root);
 	}

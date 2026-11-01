@@ -370,7 +370,10 @@ static char const h2_particle_plasma_fragment_source[] =
 	"	vec2 uv = xT0.xy * max(texture_scale[0].xy, vec2(1.0));\n"
 	"	vec4 t0 = texture(tex0, uv * h2u[4].x);\n"
 	"	vec4 t1 = texture(tex1, (uv + vec2(0.0, h2u[4].z)) * h2u[4].y);\n"
-	"	float n0 = max(t0.b, t0.a), n1 = max(t1.b, t1.a);\n"   /* (a sheet keeps a monochrome map in its alpha) */
+	/* (the noise a map's blue; a sheet keeps a monochrome map in its alpha,
+	and a map with none is 1 there - max() of the two was flat 1 everywhere,
+	so the noises cancelled and every ring came out solid) */
+	"	float n0 = t0.a > 0.999 ? t0.b : t0.a, n1 = t1.a > 0.999 ? t1.b : t1.a;\n"
 	"	float r0b = clamp(n0 - (n1 - 0.5), -1.0, 1.0);\n"
 	"	float r0a = clamp(n1 - (n0 - 0.5), -1.0, 1.0);\n"
 	"	float basic = clamp(4.0 * (r0a < 0.5 ? r0a * r0a : r0b * r0b), -1.0, 1.0);\n"
@@ -2029,8 +2032,10 @@ void rasterizer_transparent_geometry_group_draw(
 								if (halo_custom_fragment_program && TEST_FLAG(shader_effect->flags, 12) &&
 									shader_effect->secondary_map.index != NONE)
 								{
-									unsigned long const *colours = (unsigned long const *)shader_effect->reserved_before_secondary_map;
-									float const *scales = (float const *)(shader_effect->reserved_before_secondary_map + 12);
+									/* (the words before the secondary map are the engine's own by
+									now, all ones: the noises read at NaN - flat, white rings) */
+									unsigned long const *colours = (unsigned long const *)shader_effect->reserved_after_secondary_map_zsprite_radius_scale;
+									float const *scales = (float const *)(shader_effect->reserved_after_secondary_map_zsprite_radius_scale + 12);
 									float plasma_uniforms[4][4];
 									int channel, k;
 
