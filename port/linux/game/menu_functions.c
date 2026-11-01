@@ -2454,26 +2454,8 @@ static void h3_campaign_update(struct widget_instance *widget)
 		snprintf(text, sizeof(text), "%s %s %s\n%s", h3_campaign_h2() ? h3_campaign_h2_name() : T(h3_level_names[h3_campaign.level]),
 			T("on"), T(h3_difficulty_names[h3_campaign.difficulty]), coop ? T("Co-op at Mission Start") :
 			resumes ? T("at Last Checkpoint") : T("at Mission Start"));
-		/* (Halo 2's mission: its own short description; Halo CE's: where the game starts) */
-		if (h3_campaign_h2())
-		{
-			char description[260];
-
-			if (!h2_level_description(cache_files_map_directory(), h3_h2_levels[h3_campaign.h2_levels[h3_campaign.h2_mission]].file,
-				description, sizeof(description)))
-				snprintf(description, sizeof(description), "%s", T("Halo 2's mission, from your own files."));
-			h3_dialog_text_wrapped(named(screen, "caption"), description);
-		}
-		else
-		{
-			char caption[96];
-
-			snprintf(caption, sizeof(caption), "%s", coop ? T("Co-op at Mission Start") : resumes ? T("at Last Checkpoint") :
-				T("at Mission Start"));
-			if (caption[0] >= 'a' && caption[0] <= 'z')
-				caption[0] = (char)(caption[0] - 'a' + 'A');
-			text_show(named(screen, "caption"), caption);
-		}
+		/* (Halo 3's two lines under the banner, both games: "<mission> on <difficulty>", "at Mission Start") */
+		text_show(named(screen, "caption"), text);
 		/* (said when it changes: the tests read it) */
 		{
 			static char said[192];
@@ -2502,17 +2484,18 @@ static void h3_campaign_update(struct widget_instance *widget)
 	}
 	/* (the level pictures are Halo CE's; a Halo 2 mission's is its own map
 	shot, read from the player's map - h2_map_picture.c) */
+	text_show(named(screen, "edit_prompt"), T("Edit Campaign Options"));
 	if ((found = named(screen, "picture")) != NULL)
 	{
 		found->animation.current_frame_index = h3_campaign_h2() ?
 			h2_map_picture_frame(h3_h2_levels[h3_campaign.h2_levels[h3_campaign.h2_mission]].file, TRUE) : h3_campaign.level;
 		widget_instance_set_visibility_recursive(found, TRUE);
 	}
-	/* (the difficulty's badge is Halo CE's picture's: none on Halo 2's, which has none) */
+	/* (the difficulty's badge, on the banner's left, both games: it follows the difficulty) */
 	if ((found = named(screen, "emblem")) != NULL)
 	{
 		found->animation.current_frame_index = h3_campaign.difficulty;
-		widget_instance_set_visibility_recursive(found, !h3_campaign_h2());
+		widget_instance_set_visibility_recursive(found, TRUE);
 	}
 }
 
