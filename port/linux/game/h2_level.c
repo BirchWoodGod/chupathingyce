@@ -5441,6 +5441,26 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				build->bitmaps[s->bitmap].alpha = 190;
 		}
 	}
+	else if (diffuse != NONE && strlen(template_name) > 13 && !strcmp(template_name + strlen(template_name) - 13, "\\opaque\\illum") &&
+		!strncmp(h2_cache_tag_name(build->cache, tag), "objects\\", 8))
+	{
+		/* (an object's light card - default_self_illumination_single_pass:
+		SRCCOLOR its map times self_illum_color, SRCALPHA that colour's dot
+		with itself: a black texel leaves what is behind. The Pelican's
+		running lights, solid here, were black squares on its hull. A
+		scenery's - a capital ship's hull - stays solid) */
+		long definition_count, constant_count;
+		unsigned long definitions, constants, colour = 0xFFFFFFUL;
+
+		if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+			h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 0)
+			colour = h2_cache_read32(build->cache, constants) & 0xFFFFFFUL;
+		s->bitmap = colour != 0xFFFFFFUL ? tinted_bitmap(build, diffuse, colour) : bitmap_for(build, diffuse);
+		if (s->bitmap == NONE)
+			s->bitmap = bitmap_for(build, diffuse);
+		s->group = 'schi';
+		s->blend = 3;   /* added */
+	}
 	else if (overlay && diffuse != NONE)
 	{
 		/* (an overlay: Halo 2's overlay pass - SRCCOLOR the base map (times
