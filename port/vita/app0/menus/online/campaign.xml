@@ -64,10 +64,10 @@ the Online style (menu_tags.c: online/ for h3/). -->
 	<widget name="online/campaign/rule2" left="8" top="151" width="250" height="2" bitmap="h3/rule"/>
 	<widget name="online/campaign/ready" type="text" left="16" top="154" width="240" height="18" font="h3/font_item" color="#FFE6ECF2" text_y="1" string_list="h3/campaign_text" string_index="3"/>
 	<widget name="online/campaign/ready_sub" type="text" left="16" top="170" width="240" height="30" font="h3/font_small" color="#FF9FB6CC" text_y="1"/>
-	<widget name="online/campaign/picture" left="16" top="180" width="230" height="187" bitmap="h3/sp_levels"/>
-	<widget name="online/campaign/emblem" left="22" top="186" width="44" height="48" bitmap="h3/difficulty"/>
-	<widget name="online/campaign/caption" type="text" left="16" top="372" width="240" height="40" font="h3/font_item" color="#FFEEF2F6" text_y="1"/>
-	<widget name="online/campaign/warning" type="text" left="16" top="414" width="240" height="36" font="h3/font_small" color="#FFF0B070" text_y="1"/>
+	<widget name="online/campaign/picture" left="16" top="172" width="170" height="138" bitmap="h3/sp_levels"/>
+	<widget name="online/campaign/emblem" left="22" top="178" width="44" height="48" bitmap="h3/difficulty"/>
+	<widget name="online/campaign/caption" type="text" left="16" top="316" width="240" height="40" font="h3/font_item" color="#FFEEF2F6" text_y="1"/>
+	<widget name="online/campaign/warning" type="text" left="16" top="364" width="240" height="36" font="h3/font_small" color="#FFF0B070" text_y="1"/>
 
 	<widget name="online/campaign/screen" flags="pass_unhandled_to_focused_child" scene="load_campaign -15 5 0 -20 25 0 50"
 		backdrop="load_campaign -54.0 -47.0 47.2 102 18 0 70"
