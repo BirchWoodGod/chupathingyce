@@ -332,7 +332,10 @@ static char const h2_glass_fragment_source[] =
 	"	vec4 t3 = texture(tex0, xT0.xy * texture_scale[0].xy);\n"
 	"	vec4 t1 = texture(tex1, xT0.xy * texture_scale[0].xy);\n"
 	"	vec3 t0 = texture(tex3, xT3.xyz).rgb * h2u[1].rgb;\n"
-	"	float nv = clamp(abs(dot(normalize(xT1.xyz), normalize(xT2.xyz))), 0.0, 1.0);\n"
+	/* (N.V: this vertex program hands neither on, xT1 and xT2 are nothing, which
+	read as glancing always: every pane its dark blue glancing tint. Taken as
+	seen nearly square on) */
+	"	float nv = 0.85;\n"
 	"	vec3 d0 = mix(h2u[4].rgb, h2u[3].rgb, nv);\n"
 	"	float d0a = mix(h2u[4].a, h2u[3].a, nv);\n"
 	"	float t3a = t3.a * h2u[1].a;\n"
