@@ -2165,6 +2165,8 @@ static struct
 	short stuck_place_count;
 	long stuck_seconds, moving_seconds;
 	long positions_given_up;
+	short squad_peak[MAXIMUM_SQUADS];
+	long last_men;
 	long foot_route_until[RT_MAXIMUM_ACTORS];
 	real_point3d foot_route_from[RT_MAXIMUM_ACTORS];
 	long foot_route_started[RT_MAXIMUM_ACTORS];
@@ -6350,6 +6352,41 @@ H2_ALIGN static void stuck_report(void)
 	}
 }
 
+/* brute.style's last_man_berserk: the last Brute of a squad of more, with an
+enemy, goes berserk (no code of it is decompiled: the name and the style's
+list are all there is; brute_no_berserk's orders and Tartarus are not told
+apart from the plain style but for Tartarus himself) */
+H2_ALIGN static void brutes_last_man_update(void)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		char const *name = actor->meta.definition_index != NONE ? tag_get_name(actor->meta.definition_index) : "";
+		short squad;
+
+		if (!strstr(name, "\\brute") || strstr(name, "tartarus") || actor->meta.swarm)
+			continue;
+		squad = actor_h2_squad(iterator.datum_index);
+		if (squad != NONE && squad < MAXIMUM_SQUADS)
+		{
+			long others[RT_MAXIMUM_ACTORS];
+			short count = actors_of(squad, others, RT_MAXIMUM_ACTORS);
+
+			rt.squad_peak[squad] = MAX(rt.squad_peak[squad], count);
+			if (count == 1 && rt.squad_peak[squad] > 1 && !actor->emotions.berserk && actor->target.target_prop_index != NONE)
+			{
+				actor_berserk(iterator.datum_index, TRUE);
+				rt.last_men++;
+				if (getenv("HALO_H2_AI_DEBUG"))
+					platform_log("h2 ai: last man berserk: squad %d", (int)squad);
+			}
+		}
+	}
+}
+
 /* (actor_action_try_to_seek_cover) whether the actor's Halo 2 style lacks the
 cover behaviour - a sniper's: jackal_sniper.style has fight, engage and retreats, no
 cover, cover peek or perch */
@@ -6920,6 +6957,8 @@ void h2_ai_test_actors(void)
 		{
 			struct biped_datum *b = (struct biped_datum *)unit;
 
+			if (actor->emotions.berserk)
+				platform_log("h2 ai:   berserk, action %d", (int)actor->state.action);
 			if (actor->state.action == _actor_action_flee)
 				platform_log("h2 ai:   flee panic %d surprised %d stimuli panic %d shield %.2f hide %.2f", (int)actor->state.action_data.flee.panic_type, (int)actor->stimuli.was_surprised,
 					(int)actor->stimuli.panic_type, actor->input.shield_vitality, actor_definition_get(actor->meta.definition_index)->defensive.shield_fraction_hide);
@@ -10396,6 +10435,8 @@ H2_ALIGN void h2_ai_update(
 		jackal_shields_update();
 	if (game_time_get() % 60 == 0 && getenv("HALO_H2_AI_STUCK"))
 		stuck_update();
+	if (game_time_get() % 30 == 7)
+		brutes_last_man_update();
 	flyers_update();
 	ground_cargo_update();
 	flood_update();
