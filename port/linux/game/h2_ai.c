@@ -2005,9 +2005,27 @@ struct rt_nav_link
 	unsigned short left, right;
 };
 
+/* (a pathfinding hint a route may take between sectors no link joins, 0x14 each
+at pathfinding data 0x38: type, next, 8 shorts. Jump link (1): vertices 0 1 the
+top edge, 2 3 the bottom one. Hoist link (5): 0 a sector, vertices 1 the bottom,
+2 the top, 3 the facing; 4 its height, 2 or 4) */
+enum { RT_HOP_JUMP = 1, RT_HOP_HOIST = 5 };
+
+struct rt_nav_hop
+{
+	long from, to, next;
+	real_point3d a, e;
+	short type;
+};
+
 struct rt_nav
 {
 	long sector_count, link_count, vertex_count;
+	long hop_count;
+	long *first_hop;
+	struct rt_nav_hop *hops;
+	boolean use_hops;         /* (a route on foot: not a driver's) */
+	unsigned char kinds[64];  /* (the last route's: a hop's type at its take-off) */
 	long *first_link;
 	struct rt_nav_link *links;
 	real_point3d *vertices;
@@ -2028,6 +2046,7 @@ struct rt_route
 {
 	real_point3d target;
 	real_point3d points[RT_ROUTE_POINTS];
+	unsigned char kinds[64];
 	short count, index;
 	long time;
 	boolean failed;
@@ -2141,6 +2160,8 @@ static struct
 	short stuck_place_count;
 	long stuck_seconds, moving_seconds;
 	long positions_given_up;
+	long foot_route_until[RT_MAXIMUM_ACTORS];
+	long foot_routes, foot_route_failures, foot_hops, foot_hoists;
 	long fliers_moved;
 	real_point3d flier_goals[RT_MAXIMUM_ACTORS];
 	long flier_goal_times[RT_MAXIMUM_ACTORS];
@@ -6207,6 +6228,22 @@ H2_ALIGN static void stuck_update(void)
 			continue;
 		}
 		object_get_origin(actor->meta.unit_index, &at);
+		/* (only what a player could see: a unit far off is deactivated, its
+		actor planning on with the body frozen, which is not a stuck actor) */
+		{
+			long player = local_player_get_player_index(0);
+			struct object_datum *body = player != NONE && player_get(player)->unit_index != NONE ? object_try_and_get(player_get(player)->unit_index) : NULL;
+			real_point3d seen;
+
+			if (!body)
+				continue;
+			object_get_origin(player_get(player)->unit_index, &seen);
+			if (distance_squared(&at, &seen) > 35.0f * 35.0f)
+			{
+				rt.stuck_watch[absolute].at = at;
+				continue;
+			}
+		}
 		if (actor->control.moving && actor->control.path.path.valid)
 		{
 			rt.moving_seconds += 2;
@@ -6267,11 +6304,13 @@ H2_ALIGN static void stuck_update(void)
 				{
 					real_vector3d const *v = &unit->object.translational_velocity;
 
-					platform_log("h2 ai: stuck %x at %.2f %.2f %.2f vel %.3f %.3f %.3f action %d position %d towards %.2f %.2f %.2f step %d of %d at_dest %d count %d throttle %.2f %.2f",
+					platform_log("h2 ai: stuck %x at %.2f %.2f %.2f vel %.3f %.3f %.3f action %d position %d towards %.2f %.2f %.2f step %d of %d at_dest %d count %d throttle %.2f %.2f facing %.2f %.2f want %.2f type %d",
 						(unsigned)iterator.datum_index, at.x, at.y, at.z, v->i, v->j, v->k, (int)actor->state.action, (int)actor->firing_positions.current_position_index,
 						actor->control.moving_towards_point.x, actor->control.moving_towards_point.y, actor->control.moving_towards_point.z,
 						(int)actor->control.path.path.step_index, (int)actor->control.path.path.step_count, (int)actor->control.path.at_destination,
-						(int)rt.foot_stuck[absolute], actor->output.throttle.i, actor->output.throttle.j);
+						(int)rt.foot_stuck[absolute], actor->output.throttle.i, actor->output.throttle.j, actor->input.facing_vector.i, actor->input.facing_vector.j,
+						(actor->control.moving_towards_point.x - at.x) * actor->input.facing_vector.i + (actor->control.moving_towards_point.y - at.y) * actor->input.facing_vector.j,
+						(int)actor->output.movement_type);
 				}
 			}
 		}
@@ -6285,7 +6324,7 @@ H2_ALIGN static void stuck_report(void)
 
 	if (!getenv("HALO_H2_AI_STUCK"))
 		return;
-	platform_log("h2 ai: stuck: %ld actor seconds of %ld moving, %d places, %ld positions given up", rt.stuck_seconds, rt.moving_seconds, (int)rt.stuck_place_count, rt.positions_given_up);
+	platform_log("h2 ai: stuck: %ld actor seconds of %ld moving, %d places, %ld positions given up, %ld sector routes, %ld without, %ld jumps, %ld hoists, %ld kerb lifts", rt.stuck_seconds, rt.moving_seconds, (int)rt.stuck_place_count, rt.positions_given_up, rt.foot_routes, rt.foot_route_failures, rt.foot_hops, rt.foot_hoists, rt.foot_jumps);
 	for (n = 0; n < 16; n++)
 	{
 		short best = NONE;
@@ -6365,9 +6404,12 @@ H2_ALIGN void h2_ai_actor_output(
 			length = (real)sqrt(way.i * way.i + way.j * way.j + way.k * way.k);
 			if (length > 0.5f)
 			{
-				actor->output.throttle.i = way.i / length;
-				actor->output.throttle.j = way.j / length;
-				actor->output.throttle.k = way.k / length;
+				/* (a throttle is the unit's own: forward, left, up) */
+				real_vector3d const *f = &actor->input.facing_vector;
+
+				actor->output.throttle.i = 0.99f * (way.i * f->i + way.j * f->j) / length;
+				actor->output.throttle.j = 0.99f * (way.j * f->i - way.i * f->j) / length;
+				actor->output.throttle.k = 0.99f * way.k / length;
 			}
 		}
 	}
@@ -6382,9 +6424,97 @@ H2_ALIGN void h2_ai_actor_output(
 		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
 		real_vector3d const *v = &unit->object.translational_velocity;
 
-		if (actor->control.moving && actor->control.path.path.valid && v->i * v->i + v->j * v->j < 0.0004f)
+		/* (following Halo 2's own sectors round what stopped it - below) */
+		if (actor->control.moving && rt.foot_route_until[absolute] > game_time_get() && rt.routes[absolute] && rt.routes[absolute]->count > 0)
+		{
+			struct rt_route *r = rt.routes[absolute];
+			real_point3d at = unit->object.position;
+
+			while (r->index < r->count - 1)
+			{
+				real dx = r->points[r->index].x - at.x, dy = r->points[r->index].y - at.y;
+
+				if (dx * dx + dy * dy > 0.5f * 0.5f)
+					break;
+				/* (at a jump's top edge: off it. At a hoist's foot: up, Halo 2 plays
+				its hoist animation here - this does not yet) */
+				if (r->kinds[r->index] == RT_HOP_JUMP)
+				{
+					actor_unit_control_jump(actor_index);
+					rt.foot_hops++;
+				}
+				else if (r->kinds[r->index] == RT_HOP_HOIST)
+				{
+					real_point3d on = r->points[r->index + 1];
+
+					on.z += 0.02f;
+					object_set_position(actor->meta.unit_index, &on, NULL, NULL);
+					at = on;
+					rt.foot_hoists++;
+				}
+				r->index++;
+			}
+			{
+				real dx = r->points[r->index].x - at.x, dy = r->points[r->index].y - at.y;
+				real length = (real)sqrt(dx * dx + dy * dy);
+
+				if (length > 0.25f)
+				{
+					/* (a throttle is the unit's own: forward, left) */
+					real_vector3d const *f = &actor->input.facing_vector;
+
+					actor->output.throttle.i = 0.99f * (dx * f->i + dy * f->j) / length;
+					actor->output.throttle.j = 0.99f * (dy * f->i - dx * f->j) / length;
+					actor->output.throttle.k = 0.0f;
+				}
+				else
+					rt.foot_route_until[absolute] = 0;
+			}
+		}
+		else if (actor->control.moving && actor->control.path.path.valid && v->i * v->i + v->j * v->j < 0.0004f &&
+			(actor->output.throttle.i != 0.0f || actor->output.throttle.j != 0.0f))
 		{
 			if (++rt.foot_stuck[absolute] >= 30)
+			{
+				struct rt_nav *n = global_structure_bsp_index >= 0 && global_structure_bsp_index < RT_MAXIMUM_FRAME_BSPS ?
+					rt.nav[global_structure_bsp_index] : NULL;
+
+				/* (Halo 2's paths run on its sectors, which go round its instanced
+				geometry; this engine's run through it: pressing against one, three
+				seconds along Halo 2's route to where it is going) */
+				if (getenv("HALO_H2_AI_NO_FOOT_ROUTES"))
+					n = NULL;
+				if (n && !rt.routes[absolute])
+					rt.routes[absolute] = calloc(1, sizeof(struct rt_route));
+				if (n && rt.routes[absolute])
+				{
+					struct rt_route *r = rt.routes[absolute];
+
+					r->target = actor->control.path.destination.point;
+					r->time = game_time_get();
+					r->index = 0;
+					r->failed = FALSE;
+					n->use_hops = TRUE;
+					r->count = nav_path(n, &unit->object.position, &r->target, 1.0f, r->points, RT_ROUTE_POINTS);
+					n->use_hops = FALSE;
+					memcpy(r->kinds, n->kinds, sizeof(r->kinds));
+					if (r->count > 1)
+					{
+						rt.foot_route_until[absolute] = game_time_get() + 150;
+						rt.foot_stuck[absolute] = 0;
+						rt.foot_routes++;
+					}
+					else
+					{
+						rt.foot_route_failures++;
+						if (getenv("HALO_H2_AI_STUCK"))
+							platform_log("h2 ai: no foot route from %.1f %.1f %.1f (sector %ld) to %.1f %.1f %.1f (sector %ld), %d points", unit->object.position.x,
+								unit->object.position.y, unit->object.position.z, nav_locate(n, &unit->object.position), r->target.x, r->target.y, r->target.z,
+								nav_locate(n, &r->target), (int)r->count);
+					}
+				}
+			}
+			if (rt.foot_stuck[absolute] >= 30)
 			{
 				real_vector3d to, down = { 0.0f, 0.0f, -1.6f };
 				real length;
@@ -8160,6 +8290,8 @@ static void nav_free(struct rt_nav *n)
 		return;
 	free(n->first_link);
 	free(n->links);
+	free(n->first_hop);
+	free(n->hops);
 	free(n->vertices);
 	free(n->bounds);
 	free(n->cost);
@@ -8282,6 +8414,92 @@ H2_ALIGN static void nav_read(struct h2_cache *cache)
 			}
 		}
 		rt.nav[b] = n;
+		{
+			long hint_count = 0, hop_room = 0, h;
+			unsigned long hints = 0;
+
+			n->first_hop = malloc(sizeof(long) * (size_t)sector_count);
+			if (n->first_hop)
+				memset(n->first_hop, 0xFF, sizeof(long) * (size_t)sector_count);
+			if (n->first_hop && h2_cache_block(cache, data + 0x38, 0x14, &hint_count, &hints))
+			{
+				for (h = 0; h < hint_count; h++)
+				{
+					unsigned char const *p = h2_cache_at(cache, hints + 0x14 * (unsigned long)h, 0x14);
+
+					if (p && (get16(p) == RT_HOP_JUMP || get16(p) == RT_HOP_HOIST))
+						hop_room += 2;
+				}
+				n->hops = hop_room ? malloc(sizeof(*n->hops) * (size_t)hop_room) : NULL;
+				for (h = 0; n->hops && h < hint_count; h++)
+				{
+					unsigned char const *p = h2_cache_at(cache, hints + 0x14 * (unsigned long)h, 0x14);
+					short type = p ? get16(p) : 0;
+					real_point3d bottom, top;
+					long sectors_of[2];
+
+					if (type == RT_HOP_JUMP)
+					{
+						long v[4];
+						short q;
+
+						for (q = 0; q < 4; q++)
+						{
+							v[q] = (unsigned short)get16(p + 4 + 2 * q);
+							if (v[q] >= vertex_count)
+								break;
+						}
+						if (q < 4)
+							continue;
+						top.x = 0.5f * (n->vertices[v[0]].x + n->vertices[v[1]].x), top.y = 0.5f * (n->vertices[v[0]].y + n->vertices[v[1]].y),
+							top.z = 0.5f * (n->vertices[v[0]].z + n->vertices[v[1]].z);
+						bottom.x = 0.5f * (n->vertices[v[2]].x + n->vertices[v[3]].x), bottom.y = 0.5f * (n->vertices[v[2]].y + n->vertices[v[3]].y),
+							bottom.z = 0.5f * (n->vertices[v[2]].z + n->vertices[v[3]].z);
+					}
+					else if (type == RT_HOP_HOIST)
+					{
+						long v0 = (unsigned short)get16(p + 6), v1 = (unsigned short)get16(p + 8);
+
+						if (v0 >= vertex_count || v1 >= vertex_count)
+							continue;
+						bottom = n->vertices[v0], top = n->vertices[v1];
+					}
+					else
+						continue;
+					sectors_of[0] = nav_locate(n, &top), sectors_of[1] = nav_locate(n, &bottom);
+					if (sectors_of[0] == NONE || sectors_of[1] == NONE || sectors_of[0] == sectors_of[1])
+						continue;
+					/* (a jump goes down; a hoist goes up, and down) */
+					{
+						struct rt_nav_hop *hop = &n->hops[n->hop_count];
+
+						hop->from = sectors_of[0], hop->to = sectors_of[1], hop->a = top, hop->e = bottom, hop->type = RT_HOP_JUMP;
+						hop->next = n->first_hop[hop->from], n->first_hop[hop->from] = n->hop_count++;
+					}
+					if (type == RT_HOP_HOIST)
+					{
+						struct rt_nav_hop *hop = &n->hops[n->hop_count];
+
+						hop->from = sectors_of[1], hop->to = sectors_of[0], hop->a = bottom, hop->e = top, hop->type = RT_HOP_HOIST;
+						hop->next = n->first_hop[hop->from], n->first_hop[hop->from] = n->hop_count++;
+					}
+				}
+			}
+			if (getenv("HALO_H2_AI_DEBUG"))
+				platform_log("h2 ai: bsp %ld: %ld pathfinding hints, %ld hops", b, hint_count, n->hop_count);
+		}
+		if (getenv("HALO_H2_AI_DEBUG"))
+		{
+			long hinted = 0, by_flag[16] = { 0 };
+
+			for (k = 0; k < link_count; k++)
+			{
+				if (n->links[k].hint != NONE)
+					hinted++;
+				by_flag[n->links[k].flags & 15]++;
+			}
+			platform_log("h2 ai: bsp %ld: %ld links hinted; flags 0-3 %ld %ld %ld %ld", b, hinted, by_flag[0], by_flag[1], by_flag[2], by_flag[3]);
+		}
 		platform_log("h2 ai: bsp %ld: navigation mesh of %ld sectors (%ld broken rings), %ld links, %ld vertices", b, sector_count, broken,
 			link_count, vertex_count);
 	}
@@ -8414,6 +8632,31 @@ static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d c
 				}
 			}
 		}
+		/* (a jump, a hoist: the parent, -2 - its index) */
+		if (n->use_hops && n->first_hop)
+		{
+			long h;
+
+			for (h = n->first_hop[current]; h != NONE; h = n->hops[h].next)
+			{
+				struct rt_nav_hop const *hop = &n->hops[h];
+				real cost;
+
+				if (n->state[hop->to] == 2)
+					continue;
+				cost = n->cost[current] + 2.0f + (real)sqrt((hop->a.x - here.x) * (hop->a.x - here.x) + (hop->a.y - here.y) * (hop->a.y - here.y)) +
+					(real)sqrt((hop->a.x - hop->e.x) * (hop->a.x - hop->e.x) + (hop->a.y - hop->e.y) * (hop->a.y - hop->e.y));
+				if (n->state[hop->to] == 1 && cost >= n->cost[hop->to])
+					continue;
+				n->cost[hop->to] = cost;
+				n->parent[hop->to] = -2 - h;
+				if (n->state[hop->to] != 1 && heap_count < n->sector_count)
+				{
+					n->state[hop->to] = 1;
+					n->heap[heap_count++] = hop->to;
+				}
+			}
+		}
 	}
 	/* (the goal out of reach: the sector nearest it reached, its centre the
 	route's end) */
@@ -8433,12 +8676,29 @@ static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d c
 		if (link == NONE)
 			break;
 		crossed[crossed_count++] = link;
+		if (link <= -2)
+		{
+			k = n->hops[-2 - link].from;
+			continue;
+		}
 		l = &n->links[link];
 		k = l->left == k ? l->right : l->left;
 	}
-	for (q = crossed_count - 1; q >= 0 && count < room - 1; q--)
+	memset(n->kinds, 0, sizeof(n->kinds));
+	for (q = crossed_count - 1; q >= 0 && count < room - 2; q--)
 	{
-		struct rt_nav_link const *l = &n->links[crossed[q]];
+		struct rt_nav_link const *l;
+
+		if (crossed[q] <= -2)
+		{
+			struct rt_nav_hop const *hop = &n->hops[-2 - crossed[q]];
+
+			n->kinds[count] = (unsigned char)hop->type;
+			out[count++] = hop->a;
+			out[count++] = hop->e;
+			continue;
+		}
+		l = &n->links[crossed[q]];
 		real_point3d const *a = &n->vertices[l->vertices[0] < n->vertex_count ? l->vertices[0] : 0];
 		real_point3d const *e = &n->vertices[l->vertices[1] < n->vertex_count ? l->vertices[1] : 0];
 
