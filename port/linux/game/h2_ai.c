@@ -1781,6 +1781,9 @@ H2_ALIGN boolean h2_ai_write(
 #include "hs/hs_scenario_definitions.h"
 #include "hs/object_lists.h"
 #include "objects/objects.h"
+#include "objects/damage.h"
+#include "items/projectile_definitions.h"
+#include "physics/collision_model_definitions.h"
 #include "physics/collisions.h"
 #include "scenario/scenario.h"
 #include "units/units.h"
@@ -6951,7 +6954,7 @@ void h2_ai_test_command(char const *text)
 	int count = 0;
 	short fields;
 
-	if (!rt.loaded)
+	if (!rt.loaded && strncmp(text, "hit obj:", 8))
 		return;
 	count = NONE;
 	verb[0] = squad_name[0] = script_name[0] = 0;
@@ -6985,9 +6988,115 @@ void h2_ai_test_command(char const *text)
 		if (!strcmp(TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, i, struct hs_script)->name, script_name))
 			script = i;
 	}
-	if (squad == NONE)
+	if (squad == NONE && !(!strcmp(verb, "hit") && !strncmp(squad_name, "obj:", 4)))
 	{
 		platform_log("h2 ai: @aitest: no squad %s", squad_name);
+		return;
+	}
+	/* "hit SQUAD WEAPON MATERIAL COUNT": COUNT hits of the Halo 2 weapon WEAPON's
+	(a name in its tag's) first trigger's projectile's impact damage on the
+	squad's first actor's collision material named MATERIAL (a Hunter's
+	"armor" or "skin"), as a projectile's impact does (the shots to kill
+	tests: object_cause_damage, the model's damage table path) */
+	if (!strcmp(verb, "hit"))
+	{
+		char weapon_name[64], material_name[64];
+		int hits = 1, h;
+		long actors[RT_MAXIMUM_ACTORS], tag_index, weapon_tag = NONE;
+		struct tag_iterator tags;
+
+		weapon_name[0] = material_name[0] = 0;
+		sscanf(text, "%*s %*s %63s %63s %d", weapon_name, material_name, &hits);
+		tag_iterator_new(&tags, 'weap');
+		while ((tag_index = tag_iterator_next(&tags)) != NONE && weapon_tag == NONE)
+		{
+			if (!strncmp(tag_get_name(tag_index), "h2\\", 3) && strstr(tag_get_name(tag_index), weapon_name))
+				weapon_tag = tag_index;
+		}
+		/* ("obj:NAME": the first living biped whose tag's name has NAME in it,
+		one "@biped" made, in place of a squad's actor) */
+		long object_unit = NONE;
+
+		if (!strncmp(squad_name, "obj:", 4))
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			object_iterator_new(&iterator, _object_mask_biped, 0);
+			while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				if (object_unit == NONE && strstr(tag_get_name(object->definition_index), squad_name + 4) &&
+					object->object.body_vitality > 0.0f && !TEST_FLAG(object->object.flags, _object_outside_of_map_bit))
+					object_unit = iterator.index;
+			}
+		}
+		if (weapon_tag != NONE && (object_unit != NONE || (squad != NONE && actors_of(squad, actors, RT_MAXIMUM_ACTORS) > 0)))
+		{
+			struct weapon_definition const *weapon = (struct weapon_definition const *)tag_get('weap', weapon_tag);
+			long unit_index = object_unit != NONE ? object_unit : actor_get(actors[0])->meta.unit_index;
+			struct object_datum *unit = object_get(unit_index);
+			struct collision_model const *collision = collision_model_definition_get(object_definition_get(unit->definition_index)->object.collision_model.index);
+			short material = NONE, m;
+			long projectile = weapon->weapon.triggers.count ? TAG_BLOCK_GET_ELEMENT(&weapon->weapon.triggers, 0, struct weapon_trigger_definition)->projectile.index : NONE;
+			struct projectile_definition const *projectile_definition = projectile != NONE ? (struct projectile_definition const *)tag_get('proj', projectile) : NULL;
+
+			for (m = 0; m < collision->resistance.materials.count; m++)
+			{
+				if (!strcmp(TAG_BLOCK_GET_ELEMENT(&collision->resistance.materials, m, struct damage_resistance_material)->name, material_name))
+					material = m;
+			}
+			if (projectile_definition && material != NONE)
+			{
+				real shield = unit->object.shield_vitality, body = unit->object.body_vitality;
+				short n = 0;
+
+				for (h = 0; h < hits && unit->object.body_vitality > 0.0f; h++)
+				{
+					struct damage_data damage;
+
+					damage_data_new(&damage, projectile_definition->projectile.impact_damage.index);
+					SET_FLAG(damage.flags, _damage_from_weapon_bit, TRUE);
+					damage.scale = 1.0f;
+					damage.owner_object_index = local_player_get_player_index(0) != NONE ? player_get(local_player_get_player_index(0))->unit_index : NONE;
+					object_get_origin(unit_index, &damage.origin);
+					damage.epicenter = damage.origin;
+					set_real_vector3d(&damage.direction, 1.0f, 0.0f, 0.0f);
+					object_cause_damage(&damage, unit_index, NONE, NONE, material, NULL);
+					n++;
+				}
+				platform_log("h2 ai: @aitest: hit %s on %s: %d hits, %s: shield %.3f -> %.3f body %.3f -> %.3f (max %.1f %.1f)",
+					tag_get_name(weapon_tag), squad_name, (int)n, material_name, shield, unit->object.shield_vitality, body,
+					unit->object.body_vitality, unit->object.maximum_shield_vitality, unit->object.maximum_body_vitality);
+			}
+			else
+			{
+				platform_log("h2 ai: @aitest: hit: no projectile or material %s (%d materials)", material_name, (int)collision->resistance.materials.count);
+			for (m = 0; m < collision->resistance.materials.count; m++)
+			{
+				struct damage_resistance_material const *dm = TAG_BLOCK_GET_ELEMENT(&collision->resistance.materials, m, struct damage_resistance_material);
+
+				platform_log("h2 ai: @aitest:   material %d %s type %d shield x%.2f body x%.2f", (int)m, dm->name, (int)dm->material_type,
+					dm->shield_damage_multiplier, dm->body_damage_multiplier);
+			}
+			}
+		}
+		else
+			platform_log("h2 ai: @aitest: hit: no weapon %s or no actor", weapon_name);
+		return;
+	}
+	/* "board SQUAD": the squad's first actor put in the driver's seat of the
+	vehicle "@vspawn" made last (a lock-on test's enemy driver) */
+	if (!strcmp(verb, "board"))
+	{
+		extern long main_test_vehicle;
+		long actors[RT_MAXIMUM_ACTORS];
+
+		if (main_test_vehicle != NONE && object_try_and_get(main_test_vehicle) && actors_of(squad, actors, RT_MAXIMUM_ACTORS) > 0)
+		{
+			long unit_index = actor_get(actors[0])->meta.unit_index;
+
+			platform_log("h2 ai: @aitest: board %s: %s", squad_name, unit_enter_seat(unit_index, main_test_vehicle, 0) ? "in" : "not in");
+		}
 		return;
 	}
 	if (!strcmp(verb, "place"))

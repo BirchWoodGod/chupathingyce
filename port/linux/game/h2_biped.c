@@ -49,6 +49,7 @@ the owner's shared.map; Assembly's Halo 2 plugins as a guide):
 #include "game/game_globals.h"
 #include "h2_player_physics.h"
 #include "objects/object_definitions.h"
+#include "objects/damage_effect_definitions.h"
 #include "units/unit_definitions.h"
 #include "units/biped_definitions.h"
 #include "physics/collision_model_definitions.h"
@@ -2911,6 +2912,39 @@ H2_ALIGN static void damage_write(struct h2_biped_host const *host, struct made_
 		info.shield_vitality, info.shield_stun_time, info.shield_recharge_time);
 }
 
+/* a material of the collision model's (its resistance) of one more: a copy of
+the stock one `base`, named `name`, of Halo 2's armor class `armor_class`
+(damage_resistance_material.pad, class + 1; h2_damage.h), no leak, no scale
+(Halo 2's damage table does that), its hit effects' material type `type`
+(NONE: the stock one's); its index, NONE: failed */
+H2_ALIGN static short material_append(struct h2_biped_host const *host, unsigned long root, short base, short armor_class, short type,
+	char const *name)
+{
+	void *c = host->context;
+	unsigned long field = root + offsetof(struct collision_model, resistance.materials);
+	long count = (long)read32(host->at(c, field));
+	unsigned long old = read32(host->at(c, field + 4));
+	unsigned long copy;
+	struct damage_resistance_material *m;
+
+	if (count < 2 || base >= count || old < host->link)
+		return NONE;
+	copy = host->block(c, field, count + 1, sizeof(struct damage_resistance_material));
+	if (host->failed(c))
+		return NONE;
+	memmove(host->at(c, copy), host->at(c, old - host->link), sizeof(struct damage_resistance_material) * (size_t)count);
+	m = (struct damage_resistance_material *)host->at(c, copy + sizeof(struct damage_resistance_material) * (unsigned long)count);
+	*m = *(struct damage_resistance_material *)host->at(c, copy + sizeof(struct damage_resistance_material) * (unsigned long)base);
+	snprintf(m->name, sizeof(m->name), "%s", name);
+	if (type != NONE)
+		m->material_type = type;
+	m->pad = (word)(armor_class + 1);
+	m->shield_leak_fraction = 0.0f;
+	m->shield_damage_multiplier = 1.0f;
+	m->body_damage_multiplier = 1.0f;
+	return (short)count;
+}
+
 /* the collision model: the stock biped's (its vitality, shields, materials
 and region), its nodes Halo 2's with Halo 2's collision BSPs on them (their
 surfaces' materials the stock one's of the same name: head, else body) */
@@ -2925,6 +2959,7 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	unsigned long regions, h2_materials;
 	short material_map[MAXIMUM_MATERIALS];
 	short material_region[MAXIMUM_MATERIALS];
+	short species = h2_damage_species_named(biped->name);
 	float region_threshold[CE_DAMAGE_REGIONS];
 	boolean damage_regions = FALSE;
 	long node_bsps[MAXIMUM_NODES];
@@ -2980,6 +3015,45 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 
 			name_of(cache, h2_cache_read32(cache, h2_materials + 4 * i), name, sizeof(name));
 			material_map[i] = strstr(name, "head") ? 0 : strstr(name, "leg") ? 2 : 1;
+			/* (a character's armor classes: the model's materials by name -> global
+			material -> its class, a material of its own for each (base, class), whose
+			hits take the damage table's multiplier for the class, h2_damage.h) */
+			if (species == NONE && !getenv("HALO_H2_DAMAGE_AS_IS"))
+			{
+				struct h2_cache_tag h;
+				long hm_count;
+				unsigned long hm_block;
+
+				if (h2_cache_tag_get(cache, biped->h2_hlmt_tag, &h) && h2_cache_block(cache, h.address + 0x58, 0x14, &hm_count, &hm_block))
+				{
+					long m2;
+
+					for (m2 = 0; m2 < hm_count; m2++)
+					{
+						char other[64];
+
+						name_of(cache, h2_cache_read32(cache, hm_block + 0x14 * (unsigned long)m2), other, sizeof(other));
+						if (!strcmp(name, other))
+						{
+							short armor_class = h2_damage_armor_class(cache, h2_cache_read32(cache, hm_block + 0x14 * (unsigned long)m2 + 0xC));
+							short base = material_map[i];
+
+							if (getenv("HALO_H2_DEBUG"))
+								platform_log("h2 bipeds: %s: material %s: class %d", biped->name, name, (int)armor_class);
+							if (armor_class != NONE && base >= 0 && base < 3)
+							{
+								short made = material_append(host, root, base, armor_class, h2_damage_class_effect_type(armor_class), name);
+
+								platform_log("h2 bipeds: %s: its %s a material of its own (%d), armor class %d", biped->name, name, (int)made,
+									(int)armor_class);
+								if (made != NONE)
+									material_map[i] = made;
+							}
+							break;
+						}
+					}
+				}
+			}
 			if (!strcmp(name, "shield"))
 			{
 				if (shield_material == NONE)
@@ -3050,6 +3124,35 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 				}
 			}
 			platform_log("h2 bipeds: %s: its body and head ignore its shield", biped->name);
+		}
+	}
+	/* a splash's (an explosion's) hits: the damage info's indirect material's class
+	(damage.c: the model's indirect damage material), the body's of it; a
+	shield: its shield material's class */
+	if (species == NONE && !getenv("HALO_H2_DAMAGE_AS_IS"))
+	{
+		struct h2_damage_info indirect;
+
+		if (h2_damage_info_read(cache, biped->h2_biped_tag, &indirect))
+		{
+			short armor_class = h2_damage_armor_class(cache, indirect.body_material);
+			short shield_class = h2_damage_armor_class(cache, indirect.shield_material);
+
+			if (armor_class != NONE)
+			{
+				short index = material_append(host, root, 1, armor_class, h2_damage_class_effect_type(armor_class), "indirect");
+
+				if (index != NONE)
+				{
+					write16(host->at(c, root + offsetof(struct collision_model, resistance.indirect_damage_material_index)), index);
+					platform_log("h2 bipeds: %s: its indirect damage on its material %d (armor class %d)", biped->name, (int)index, (int)armor_class);
+				}
+			}
+			if (shield_class != NONE)
+			{
+				write16(host->at(c, root + offsetof(struct collision_model, resistance.pad0)), shield_class + 1);
+				platform_log("h2 bipeds: %s: its shield armor class %d", biped->name, (int)shield_class);
+			}
 		}
 	}
 	/* (the collision model's nodes: the model's of the same names - a node

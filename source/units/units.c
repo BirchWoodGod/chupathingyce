@@ -3387,6 +3387,12 @@ boolean unit_enter_seat(
 				4245,
 				unit->object.parent_object_index==NONE);
 
+			/* port: (Halo 2's dual wielding) a unit getting into any seat, or
+			boarding, lets go of its left weapon first - a real item with its
+			rounds, where it stands; the right one stays (dual_wield.c; the
+			client lets go and the host drops it) */
+			dual_wield_drop_left(unit_index);
+
 			object_get_origin(unit_index, &origin);
 			object_get_marker_by_name(
 				target_unit_index,

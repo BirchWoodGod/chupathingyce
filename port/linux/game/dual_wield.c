@@ -207,7 +207,14 @@ void dual_wield_drop_left(long unit_index)
 	object_set_visibility(weapon_index, TRUE);
 	unit_drop_weapon_item(unit_index, weapon_index);
 	if (dual_wield_log())
-		platform_log("dual wield: unit %08lx dropped its left weapon", (unsigned long)unit_index);
+	{
+		struct weapon_datum *dropped = weapon_try_and_get(weapon_index);
+
+		platform_log("dual wield: unit %08lx dropped its left weapon %08lx (%s, rounds %d/%d, on the ground: %s), its right weapon %08lx stays",
+			(unsigned long)unit_index, (unsigned long)weapon_index, dropped ? tag_get_name(dropped->definition_index) : "gone",
+			dropped ? (int)dropped->weapon.magazines[0].rounds_loaded : 0, dropped ? (int)dropped->weapon.magazines[0].rounds_total : 0,
+			dropped && dropped->object.parent_object_index == NONE ? "yes" : "no", (unsigned long)unit_get_current_weapon_index(unit_index));
+	}
 	if (weapon_try_and_get(weapon_index) && !weapon_can_be_fired(weapon_index))
 		object_delete(weapon_index);
 }
