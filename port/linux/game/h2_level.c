@@ -5483,6 +5483,23 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 0)
 			colour = h2_cache_read32(build->cache, constants) & 0xFFFFFFUL;
 		s->bitmap = colour != 0xFFFFFFUL ? tinted_bitmap(build, diffuse, colour) : bitmap_for(build, diffuse);
+		/* (its map's scale, vertex constant 2 - decal_letters' 1 by 2: read as
+		1 Headlong's "27" and stripes drew other rows of the sheet) */
+		{
+			long scale_count = 0;
+			unsigned long scales = 0;
+
+			if (definition_count > 0 && h2_cache_block(build->cache, definitions + 0x14, 0x10, &scale_count, &scales) && scale_count > 2)
+			{
+				unsigned char const *c = h2_cache_at(build->cache, scales + 0x10 * 2, 16);
+
+				if (c && readf(c) > 0.0f && readf(c + 4) > 0.0f && readf(c) <= 16.0f && readf(c + 4) <= 16.0f && readf(c + 12) == 0.0f)
+				{
+					s->base_scale[0] = readf(c);
+					s->base_scale[1] = readf(c + 4);
+				}
+			}
+		}
 		if (s->bitmap == NONE)
 			s->bitmap = bitmap_for(build, diffuse);
 		s->group = 'schi';
@@ -5503,7 +5520,12 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		domes: this engine's glass (sgla, the kit's camouflage shell's copy):
 		h2w_glass_fill reads Halo 2's pass for it (the renderer's
 		h2_glass_fragment_source). HALO_H2_GLASS_OFF: a flat multiply as before) */
-		if (strstr(template_name, "\\transparent\\one_alpha_env") && !strstr(template_name, "one_alpha_env_") &&
+		if (((strstr(template_name, "\\transparent\\one_alpha_env") && !strstr(template_name, "one_alpha_env_")) ||
+			/* (their illuminated twins, the same maps and constants first:
+			Foundation's chamber glass - a flat tint sheet here -, Elongation's
+			windows - a multiply, black) */
+			strstr(template_name, "\\transparent\\one_alpha_env_illum") || strstr(template_name, "\\transparent\\two_alpha_env_illum") ||
+			strstr(template_name, "\\transparent\\roadsign_glass")) &&
 			!getenv("HALO_H2_GLASS_OFF") && glass_cube_own(build, t.address) && h2w_glass_fill(build, tag, s))
 		{
 			if (getenv("HALO_H2_DEBUG"))
@@ -11990,7 +12012,7 @@ H2_ALIGN static void decorators_add(struct build *build)
 					if (type != 0)
 					{
 						for (k = 0; k < 3; k++)
-							texel[k] *= 0.4f;
+							texel[k] = 0.1f + texel[k] * 0.4f;
 					}
 					x = cell_index % columns;
 					y = cell_index / columns;
@@ -12004,8 +12026,11 @@ H2_ALIGN static void decorators_add(struct build *build)
 						place; its height the permutation's size, by the class's scale
 						- HALO_H2_DECORATOR_QUAD_SCALE to try another) */
 						float const *sprite = set->sprites[shader_pass][((data >> 8) & 255) % set->sprite_count[shader_pass]];
-						float class_scale = readf(c + 8);
-						float height = scale * (class_scale > 0.0f ? class_scale : 1.0f);
+						/* (its height the permutation's size by the sprite's share of its
+						sheet's height: the plate's sprites are drawn to one scale - grass
+						0.875 of the sheet, Sanctuary's salal 0.62; by the size alone they
+						stood twice the tag test's) */
+						float height = scale * (sprite[3] > sprite[2] ? sprite[3] - sprite[2] : 1.0f);
 						float width, u0 = sprite[0], u1 = sprite[1], v0 = sprite[2], v1 = sprite[3];
 						int quad, corner;
 
