@@ -90,7 +90,7 @@ HALO_H2_EFFECTS_DEBUG=1 logs each one, and each emitter left out and why.
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 50,   /* (50 (fix/h2-rocket-hunter): cloth impacts on type 24, the Hunter armor and skin types 12, 13 their own; 49 (fix/h2-vehicle-fx r2): effect limit, water contacts; 48 (fix/h2-map-parity): level objects' marker names spaced; 47 (fix/h2-vehicle-fx): boost flares, glass by name, every shader's material; 46: glints, a looped emitter's chance, the Banshee's wingtip contrails; 45 (fix/h2-sky-weather): the weather's plates on, their planes' fields; 44: decals merged; 43 (fix/h2-sky-weather): lens flares' sun flag, corona rotation function and reflection flags, up to 12 reflections, the skies' sun flares; 42 (fix/h2-mapfx-11): particle_plasma models, shader flag 12; 41 (fix/h2-mapfx-11): each sprite 2 x its size along its longer side, inputs A and B at 1; 40 (h2bugs): lights black at no intensity, vehicles' attachments off where flashlights_allowed is; 39: 38 (fix/h2-weapons-11): light volumes' x-buffer spacing and iterations kept, their radius world units with no view floor; 38 (h2glow): a vehicle attachment scaled by no function of its vehicle left out, the Warthog's "jump" tail lights; 37 (fix/h2-weapons-11): light volumes in world units with Halo 2's radius floor (1/32 of the view); 36 (fix/h2-weapons-11): vehicle guns' firing effects Halo 2's own; 35 (h2animfx): emitters' emission shapes (line, disc, tube, halo) placed by effects.c, attached particle systems; 34 (h2fx2): impacts' "forward" this engine's negative incident (Halo 2's bullet holes made), particle systems' sort bias; 33 (h2fxparts): sprites that do not spin upright, vertically authored oriented ones along their height; 32 (h2fxparts): no tint from the ground's texture (HALO_H2_DIFFUSE_TINT); 31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 51,   /* (51 (h2cine): an effect's light volumes as sprites; 50 (fix/h2-rocket-hunter): cloth impacts on type 24, the Hunter armor and skin types 12, 13 their own; 49 (fix/h2-vehicle-fx r2): effect limit, water contacts; 48 (fix/h2-map-parity): level objects' marker names spaced; 47 (fix/h2-vehicle-fx): boost flares, glass by name, every shader's material; 46: glints, a looped emitter's chance, the Banshee's wingtip contrails; 45 (fix/h2-sky-weather): the weather's plates on, their planes' fields; 44: decals merged; 43 (fix/h2-sky-weather): lens flares' sun flag, corona rotation function and reflection flags, up to 12 reflections, the skies' sun flares; 42 (fix/h2-mapfx-11): particle_plasma models, shader flag 12; 41 (fix/h2-mapfx-11): each sprite 2 x its size along its longer side, inputs A and B at 1; 40 (h2bugs): lights black at no intensity, vehicles' attachments off where flashlights_allowed is; 39: 38 (fix/h2-weapons-11): light volumes' x-buffer spacing and iterations kept, their radius world units with no view floor; 38 (h2glow): a vehicle attachment scaled by no function of its vehicle left out, the Warthog's "jump" tail lights; 37 (fix/h2-weapons-11): light volumes in world units with Halo 2's radius floor (1/32 of the view); 36 (fix/h2-weapons-11): vehicle guns' firing effects Halo 2's own; 35 (h2animfx): emitters' emission shapes (line, disc, tube, halo) placed by effects.c, attached particle systems; 34 (h2fx2): impacts' "forward" this engine's negative incident (Halo 2's bullet holes made), particle systems' sort bias; 33 (h2fxparts): sprites that do not spin upright, vertically authored oriented ones along their height; 32 (h2fxparts): no tint from the ground's texture (HALO_H2_DIFFUSE_TINT); 31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 420,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 2400,   /* (each a particle tag; Containment makes 1305. The Vita's capped tier stops at 1200) */
@@ -2425,6 +2425,82 @@ H2_ALIGN static short h2fx_decal_for(struct build *build, long tag)
 	return (short)n;
 }
 
+/* (h2fx_parts_read) a light volume an effect fires - 05a's pods' retro rockets,
+the white ring about each: this engine's effects make no widgets, so a sprite
+of the volume's look at its place, attached, its widest radius: what a volume
+is seen as end on. Its life a fit to the walkthrough's ring, 1.5 s */
+H2_ALIGN static void h2fx_volume_emitter(struct build *build, struct h2fx_effect *e, short event, long tag, short location)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	struct h2fx_emitter *m;
+	struct h2fx_function radius, brightness, color;
+	unsigned long volumes;
+	long count, k;
+	short sheet;
+	float widest, alpha, rgb[3];
+
+	if (!h2_cache_tag_get(cache, tag, &t) || t.group_tag != 'MGS2' || !h2_cache_block(cache, t.address + 8, 0x98, &count, &volumes) ||
+		count < 1)
+	{
+		return;
+	}
+	sheet = h2fx_sheet_for(build, h2_cache_reference(cache, volumes + 4));
+	if (sheet == NONE && h2_cache_reference(cache, volumes + 4) == NONE)
+		sheet = h2fx_sheet_for(build, h2_cache_tag_find(cache, 'bitm', "effects\\bitmaps\\lens_flares\\light_volume"));
+	if (sheet == NONE || !h2fx_room((void **)&h2fx.emitters, &h2fx.emitter_capacity, h2fx.emitter_count, 64,
+			h2fx.tier == H2_PARTICLE_STYLE_TIER_CAPPED ? H2FX_MAXIMUM_EMITTERS_CAPPED : H2FX_MAXIMUM_EMITTERS, sizeof(*h2fx.emitters)))
+	{
+		return;
+	}
+	h2fx_function_data(cache, volumes + 0x18, &radius);
+	h2fx_function_data(cache, volumes + 0x20, &brightness);
+	h2fx_function_data(cache, volumes + 0x28, &color);
+	widest = h2fx_scalar(&radius, 0.0f, 0.0f, 0.0f);
+	if (h2fx_scalar(&radius, 1.0f, 0.0f, 0.0f) > widest)
+		widest = h2fx_scalar(&radius, 1.0f, 0.0f, 0.0f);
+	alpha = h2fx_clamp01(h2fx_scalar(&brightness, 0.0f, 0.0f, 1.0f));
+	h2fx_rgb(&color, 0.0f, 0.0f, rgb);
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 effects: %s: light volume part %s: radius %.2f alpha %.2f colour %.2f %.2f %.2f\n", e->name,
+			h2_cache_tag_name(cache, tag), widest, alpha, rgb[0], rgb[1], rgb[2]);
+	if (widest <= 0.0f)
+		return;
+	m = &h2fx.emitters[h2fx.emitter_count++];
+	memset(m, 0, sizeof(*m));
+	m->effect = (short)(e - h2fx.effects);
+	m->event = event;
+	m->prt3 = NONE;
+	m->mesh = NONE;
+	m->plasma_sheet = NONE;
+	m->death_h2 = m->collision_h2 = m->death_target = m->collision_target = NONE;
+	m->child = NONE;
+	snprintf(m->name, sizeof(m->name), "volume %s", tag_short_name(h2_cache_tag_name(cache, tag)));
+	m->sheet = sheet;
+	m->blend = 3;
+	m->sequence_count = 1;
+	m->flags = 1UL << 9;
+	m->life[0] = m->life[1] = 1.5f;
+	m->physics = _h2fx_physics_drift;
+	m->count[0] = m->count[1] = 1;
+	m->repeat = 1;
+	m->attached = TRUE;
+	m->spins = TRUE;
+	m->location = location;
+	m->radius[0] = m->radius[1] = widest * h2_particle_style_size_scale();
+	m->tint[0][0] = m->tint[1][0] = alpha > 0.0f ? alpha : 1.0f;
+	for (k = 0; k < 3; k++)
+		m->tint[0][1 + k] = m->tint[1][1 + k] = rgb[k];
+	m->style.flags = H2_PARTICLE_STYLE_SCALE | H2_PARTICLE_STYLE_ALPHA | H2_PARTICLE_STYLE_COLOR;
+	for (k = 0; k < H2_PARTICLE_STYLE_SAMPLES; k++)
+	{
+		m->style.scale[k] = 1.0f;
+		m->style.alpha[k] = 1.0f - (float)k / (float)H2_PARTICLE_STYLE_SAMPLES;
+		m->style.color[k][0] = m->style.color[k][1] = m->style.color[k][2] = 1.0f;
+	}
+	e->emitter_count++;
+}
+
 /* an event's parts (at parts, count of them) that Halo 2 makes and this
 engine can: its lights (and lens flares as lights) and decals, kept as the
 effect's parts (h2fx.parts) of this engine's event */
@@ -2446,6 +2522,13 @@ H2_ALIGN static void h2fx_parts_read(struct build *build, struct h2fx_effect *e,
 		if (reference == NONE || !h2_cache_tag_get(cache, reference, &t))
 			continue;
 		group = t.group_tag;
+		if (group == 'MGS2')
+		{
+			location = h2fx_read_short(cache, q + 4);
+			h2fx_volume_emitter(build, e, event, reference,
+				location >= 0 && location < location_count && location < H2FX_MAXIMUM_LOCATIONS ? location_map[location] : 0);
+			continue;
+		}
 		if (group == 'ligh' || group == 'lens')
 		{
 			index = h2fx_light_for(build, reference);
