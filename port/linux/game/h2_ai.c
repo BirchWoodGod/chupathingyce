@@ -4893,6 +4893,7 @@ static real distance_squared(real_point3d const *a, real_point3d const *b)
 /* the running command script's actor's unit's position (FALSE: none) */
 static long actor_flown_vehicle(long actor_index);
 static boolean vehicle_scripted_flier(long vehicle_index);
+static real vehicle_definition_real(long vehicle_index, unsigned long offset, real fallback);
 
 static boolean command_script_unit_origin(struct rt_command_script const *c, real_point3d *origin)
 {
@@ -7127,7 +7128,9 @@ H2_ALIGN void h2_ai_actor_output(
 				rt.drive_pathless[absolute] = 0;
 			return;
 		}
-		if (++rt.drive_pathless[absolute] < 30)
+		/* (a scene's driver ignoring obstacles waits for nothing: 03a's Warthogs
+		sat 45 ticks of a shot) */
+		if (++rt.drive_pathless[absolute] < 30 && !(c->flags & CS_IGNORE_OBSTACLES))
 			return;
 		if (rt.drive_pathless[absolute] == 30)
 			rt.drives_taken_over++;
@@ -7258,9 +7261,16 @@ H2_ALIGN void h2_ai_actor_output(
 				rt.drive_stuck[absolute] = 0;
 		}
 	}
-	/* (cs_vehicle_speed: hs_doc, its vehicle's speed a fraction of its top) */
-	if (c && c->speed > 0.0f)
-		throttle *= c->speed;
+	/* (cs_vehicle_speed: hs_doc, its vehicle's speed a fraction of its top: held
+	there, not a smaller throttle - at 0.9 03a's Warthogs never left first gear,
+	whose change up is past 0.9 of its range: 0.134 a tick against 0.23) */
+	if (c && c->speed > 0.0f && c->speed < 1.0f)
+	{
+		real_vector3d const *v = &vehicle->object.translational_velocity;
+
+		if ((real)sqrt(v->i * v->i + v->j * v->j) > c->speed * vehicle_definition_real(unit->object.parent_object_index, 0x2F8, 0.25f))
+			throttle = 0.0f;
+	}
 	actor->output.throttle.i = MAX(-1.0f, MIN(1.0f, throttle));
 	actor->output.throttle.j = actor->output.throttle.k = 0.0f;
 	actor->output.facing_vector = to;
