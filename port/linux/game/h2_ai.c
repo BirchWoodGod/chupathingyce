@@ -6089,6 +6089,33 @@ H2_ALIGN static void player_vehicle_boarding_update(void)
 	}
 }
 
+/* a Jackal's arm shield shows while it has shield left: its model's variants
+have region shield permutation "active" in state "shielded", else "inactive"
+(the model tag's minor and major). The shieldless (a sniper's) has no shield */
+H2_ALIGN static void jackal_shields_update(void)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct object_datum *object = actor->meta.unit_index != NONE ? object_try_and_get(actor->meta.unit_index) : NULL;
+
+		if (object && object->object.maximum_shield_vitality > 0.0f && strstr(tag_get_name(object->definition_index), "jackal"))
+		{
+			struct object_definition *definition = object_definition_get(object->definition_index);
+			struct model *model = definition->object.model.index != NONE ? model_definition_get(definition->object.model.index) : NULL;
+			short region = model ? model_region_find(model, "shield") : NONE;
+			short permutation = region != NONE ? model_permutation_find(TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region),
+				object->object.shield_vitality > 0.0f ? "active" : "inactive") : NONE;
+
+			if (permutation != NONE)
+				object->object.region_permutations[region] = (byte)permutation;
+		}
+	}
+}
+
 /* whether a Halo 2 campaign level's AI runs (source/ai's hooks) */
 H2_ALIGN boolean h2_ai_running(
 	void)
@@ -6424,8 +6451,8 @@ void h2_ai_test_actors(void)
 
 					dx += p[0];
 				}
-				platform_log("h2 ai:   its %d frames, info type %d, root dx %.3f a loop, loop frame %d; velocity %.3f wu/s",
-					(int)a->frame_count, (int)a->frame_info_type, dx, (int)a->private_loop_frame_index,
+				platform_log("h2 ai:   its %d frames, info type %d, root dx %.3f a loop, loop frame %d; body %.3f shield %.3f; velocity %.3f wu/s",
+					(int)a->frame_count, (int)a->frame_info_type, dx, (int)a->private_loop_frame_index, unit->object.body_vitality, unit->object.shield_vitality,
 					30.0f * (real)sqrt(unit->object.translational_velocity.i * unit->object.translational_velocity.i +
 						unit->object.translational_velocity.j * unit->object.translational_velocity.j));
 			}
@@ -9512,6 +9539,8 @@ H2_ALIGN void h2_ai_update(
 	}
 	if (game_time_get() % 15 == 0)
 		player_vehicle_boarding_update();
+	if (game_time_get() % 6 == 0)
+		jackal_shields_update();
 	flyers_update();
 	ground_cargo_update();
 	flood_update();
