@@ -2125,6 +2125,11 @@ static struct
 	long placed, killed_seen, command_scripts_run, command_scripts_waiting_max, orders_set, orders_unknown;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
 	long turrets_deployed, script_grenades, units_attached, follow_updates, player_vehicle_boardings;
+	/* (HALO_H2_AI_STUCK: actors on foot that mean to move and do not, by place) */
+	struct { real_point3d at; long time; short stuck; } stuck_watch[RT_MAXIMUM_ACTORS];
+	struct { short x, y, z; long seconds; short bsp; short action; char what[24]; } stuck_places[64];
+	short stuck_place_count;
+	long stuck_seconds, moving_seconds;
 	boolean trigger_test_logged;
 	boolean dialogue_off, dialogue_switched_off;
 	long scene_switches;
@@ -2717,11 +2722,15 @@ H2_ALIGN static short dialogue_play(char const *line, long object_index)
 
 /* ---------- the runtime: the level read */
 
+H2_ALIGN static void stuck_report(void);
+
 H2_ALIGN void h2_ai_dispose_from_old_map(
 	void)
 {
 	short i;
 
+	if (rt.loaded)
+		stuck_report();
 	if (rt.loaded)
 		platform_log("h2 ai: %s left: %ld squads placed, %ld died (%ld by players, %ld by the AI), players killed %ld, %ld command scripts run, %ld orders given (%ld unknown), %ld orders ended, "
 			"cs_go_to %ld arrived %ld timed out; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard",
@@ -6116,6 +6125,82 @@ H2_ALIGN static void jackal_shields_update(void)
 	}
 }
 
+/* (HALO_H2_AI_STUCK=1) each 2 seconds: an actor on foot with a path that is
+moving has come less than 0.1 wu since the last look: its place, to the wu,
+gathered - the log's "stuck place" lines at the level's end, the most first:
+which firing positions, sectors or instances hold actors up */
+H2_ALIGN static void stuck_update(void)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
+		struct object_datum *unit = actor->meta.unit_index != NONE ? object_try_and_get(actor->meta.unit_index) : NULL;
+		real_point3d at;
+
+		if (absolute >= RT_MAXIMUM_ACTORS || !unit || unit->object.parent_object_index != NONE || actor->state.flying)
+			continue;
+		object_get_origin(actor->meta.unit_index, &at);
+		if (actor->control.moving && actor->control.path.path.valid)
+		{
+			rt.moving_seconds += 2;
+			if (distance_squared(&at, &rt.stuck_watch[absolute].at) < 0.1f * 0.1f)
+			{
+				short k;
+				short x = (short)floor(at.x), y = (short)floor(at.y), z = (short)floor(at.z);
+
+				rt.stuck_seconds += 2;
+				for (k = 0; k < rt.stuck_place_count; k++)
+				{
+					if (rt.stuck_places[k].x == x && rt.stuck_places[k].y == y && rt.stuck_places[k].z == z && rt.stuck_places[k].bsp == global_structure_bsp_index)
+						break;
+				}
+				if (k == rt.stuck_place_count && k < (short)NUMBEROF(rt.stuck_places))
+				{
+					char const *name = tag_get_name(unit->definition_index), *last = strrchr(name, '\\');
+
+					rt.stuck_place_count++;
+					rt.stuck_places[k].x = x, rt.stuck_places[k].y = y, rt.stuck_places[k].z = z;
+					rt.stuck_places[k].bsp = (short)global_structure_bsp_index;
+					rt.stuck_places[k].action = (short)actor->state.action;
+					rt.stuck_places[k].seconds = 0;
+					snprintf(rt.stuck_places[k].what, sizeof(rt.stuck_places[k].what), "%s", last ? last + 1 : name);
+				}
+				if (k < (short)NUMBEROF(rt.stuck_places))
+					rt.stuck_places[k].seconds += 2;
+			}
+		}
+		rt.stuck_watch[absolute].at = at;
+	}
+}
+
+H2_ALIGN static void stuck_report(void)
+{
+	short k, n;
+
+	if (!getenv("HALO_H2_AI_STUCK"))
+		return;
+	platform_log("h2 ai: stuck: %ld actor seconds of %ld moving, %d places", rt.stuck_seconds, rt.moving_seconds, (int)rt.stuck_place_count);
+	for (n = 0; n < 16; n++)
+	{
+		short best = NONE;
+
+		for (k = 0; k < rt.stuck_place_count; k++)
+		{
+			if (rt.stuck_places[k].seconds > 0 && (best == NONE || rt.stuck_places[k].seconds > rt.stuck_places[best].seconds))
+				best = k;
+		}
+		if (best == NONE)
+			break;
+		platform_log("h2 ai: stuck place bsp %d at %d %d %d: %ld actor seconds, first %s action %d", (int)rt.stuck_places[best].bsp, rt.stuck_places[best].x,
+			rt.stuck_places[best].y, rt.stuck_places[best].z, rt.stuck_places[best].seconds, rt.stuck_places[best].what, (int)rt.stuck_places[best].action);
+		rt.stuck_places[best].seconds = 0;
+	}
+}
+
 /* whether a Halo 2 campaign level's AI runs (source/ai's hooks) */
 H2_ALIGN boolean h2_ai_running(
 	void)
@@ -6483,6 +6568,16 @@ void h2_ai_test_command(char const *text)
 	fields = (short)sscanf(text, "%15s %63s %63s", verb, squad_name, script_name);
 	if (fields < 2)
 		return;
+	if (!strcmp(verb, "stuck"))
+	{
+		short k;
+
+		stuck_report();
+		for (k = 0; k < rt.stuck_place_count; k++)
+			rt.stuck_places[k].seconds = 0;
+		rt.stuck_place_count = 0;
+		return;
+	}
 	if (!strcmp(verb, "stop"))
 	{
 		extern void hs_runtime_end_script(char const *name);
@@ -9541,6 +9636,8 @@ H2_ALIGN void h2_ai_update(
 		player_vehicle_boarding_update();
 	if (game_time_get() % 6 == 0)
 		jackal_shields_update();
+	if (game_time_get() % 60 == 0 && getenv("HALO_H2_AI_STUCK"))
+		stuck_update();
 	flyers_update();
 	ground_cargo_update();
 	flood_update();
