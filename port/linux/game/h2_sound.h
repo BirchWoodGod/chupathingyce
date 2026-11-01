@@ -117,6 +117,7 @@ once on an object (its root node: it moves with it); the sound (sound_stop_impul
 none or it cannot be heard; *seconds its length */
 /* (h2_sound_play_on_object's object for a sound heard unspatialized) */
 #define H2_SOUND_UNSPATIALIZED (-2L)
+void h2_sound_radio_mark(char const *h2_name, long tag_index);
 
 /* a Halo 2 sound played unspatialized - a radio line -: the sound, NONE if
 it could not be (its length in seconds) */

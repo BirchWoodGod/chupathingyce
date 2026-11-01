@@ -108,6 +108,9 @@ struct sdl_stream
 	double cursor;
 	/* the last frame of the previous packet, for interpolating across packets */
 	float previous[2];
+	/* (Halo 2's radio lines) this voice through the filter, its state */
+	BOOL radio;
+	float radio_state[2][4][2];
 	/* gains the mixer is ramping from, to avoid clicks */
 	float current_left, current_right;
 	BOOL gains_valid;
@@ -861,11 +864,100 @@ static float verify_reference[VERIFY_FRAMES * OUTPUT_CHANNELS], verify_voice[VER
 static volatile double verify_largest_difference, verify_largest_cursor_difference;
 static volatile unsigned long verify_voices, verify_state_mismatches, verify_samples_different;
 
+/* Halo 2's radio_default (sound\\global_fx, filter type "both", mono): the Xbox
+voice filter's two at once, a DLS2 resonant low-pass and a parametric EQ, each
+at 1000-1600 Hz and 13 dB; the bounds' middle, the EQ's width 1 taken as a Q of
+1. The peak is 26 dB over the band: its level brought back by RADIO_LEVEL, a
+guess no footage isolates (mission radio lines sit over music and gunfire) */
+#define RADIO_FREQUENCY 1300.0f
+#define RADIO_DECIBELS 13.0f
+#define RADIO_LEVEL 0.25f
+#define RADIO_CHUNK 1024
+
+struct radio_section { float b0, b1, b2, a1, a2; };
+
+static void radio_sections(struct radio_section sections[2])
+{
+	float w = 2.0f * 3.14159265f * RADIO_FREQUENCY / (float)OUTPUT_RATE, c = cosf(w), s = sinf(w);
+	float q = powf(10.0f, RADIO_DECIBELS / 20.0f), alpha = s / (2.0f * q), a0 = 1.0f + alpha;
+	float gain = powf(10.0f, RADIO_DECIBELS / 40.0f), eq_alpha = s / 2.0f;
+
+	sections[0].b0 = (1.0f - c) * 0.5f / a0, sections[0].b1 = (1.0f - c) / a0, sections[0].b2 = sections[0].b0;
+	sections[0].a1 = -2.0f * c / a0, sections[0].a2 = (1.0f - alpha) / a0;
+	a0 = 1.0f + eq_alpha / gain;
+	sections[1].b0 = (1.0f + eq_alpha * gain) / a0, sections[1].b1 = -2.0f * c / a0, sections[1].b2 = (1.0f - eq_alpha * gain) / a0;
+	sections[1].a1 = -2.0f * c / a0, sections[1].a2 = (1.0f - eq_alpha / gain) / a0;
+}
+
+static void radio_filter(struct sdl_stream *stream, float *samples, unsigned long frames)
+{
+	static struct radio_section sections[2];
+	static BOOL ready;
+	unsigned long frame;
+	int channel, section;
+
+	if (!ready)
+	{
+		radio_sections(sections);
+		ready = TRUE;
+	}
+	for (frame = 0; frame < frames; frame++)
+	{
+		for (channel = 0; channel < OUTPUT_CHANNELS; channel++)
+		{
+			float x = samples[frame * OUTPUT_CHANNELS + channel];
+
+			for (section = 0; section < 2; section++)
+			{
+				struct radio_section const *q = &sections[section];
+				float *z = stream->radio_state[channel][section];
+				float y = q->b0 * x + z[0];
+
+				z[0] = q->b1 * x - q->a1 * y + z[1];
+				z[1] = q->b2 * x - q->a2 * y;
+				x = y;
+			}
+			samples[frame * OUTPUT_CHANNELS + channel] = x * RADIO_LEVEL;
+		}
+	}
+}
+
+void dsound_sdl_stream_set_radio(LPDIRECTSOUNDSTREAM stream, int radio)
+{
+	struct sdl_stream *record = (struct sdl_stream *)stream;
+
+	if (record && record->radio != (radio != 0))
+	{
+		record->radio = radio != 0;
+		memset(record->radio_state, 0, sizeof(record->radio_state));
+		if (getenv("HALO_H2_CINEMATIC_LOG"))
+			platform_log("audio: stream %p radio filter %s", (void *)record, radio ? "on" : "off");
+	}
+}
+
 static void mix_one_voice(struct sdl_stream *stream, float *output, unsigned long frames)
 {
 	struct voice_mix_parameters parameters;
 
 	voice_mix_parameters(stream, &parameters);
+	if (stream->radio && !getenv("HALO_H2_NO_RADIO_FILTER"))
+	{
+		static float radio_voice[RADIO_CHUNK * OUTPUT_CHANNELS];
+
+		while (frames)
+		{
+			unsigned long chunk = frames < RADIO_CHUNK ? frames : RADIO_CHUNK, k;
+
+			memset(radio_voice, 0, chunk * OUTPUT_CHANNELS * sizeof(float));
+			mix_voice(stream, &parameters, radio_voice, chunk);
+			radio_filter(stream, radio_voice, chunk);
+			for (k = 0; k < chunk * OUTPUT_CHANNELS; k++)
+				output[k] += radio_voice[k];
+			output += chunk * OUTPUT_CHANNELS;
+			frames -= chunk;
+		}
+		return;
+	}
 	if (audio_verify <= 0 || frames > VERIFY_FRAMES)
 	{
 		mix_voice(stream, &parameters, output, frames);

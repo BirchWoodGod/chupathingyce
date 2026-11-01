@@ -2581,6 +2581,15 @@ static boolean dsound_channel_queue_packet(
 
 				if (packet.dwMaxSize)
 				{
+#ifdef HALO_LINUX
+					/* (port) a Halo 2 radio line's filter (h2_sound.c) */
+					{
+						extern void dsound_sdl_stream_set_radio(LPDIRECTSOUNDSTREAM stream, int radio);
+						extern boolean h2_sound_permutation_radio(void const *permutation);
+
+						dsound_sdl_stream_set_radio(channel->stream, h2_sound_permutation_radio(channel->playing_permutation));
+					}
+#endif
 					result= IDirectSoundStream_Process(channel->stream, &packet, NULL);
 
 					if (result>=0)

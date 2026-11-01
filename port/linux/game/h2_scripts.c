@@ -1476,6 +1476,21 @@ H2_ALIGN static void sound_impulse_start_evaluate(short function_index, long thr
 	}
 	if (tag_index != NONE)
 	{
+		/* (sound_impulse_start_effect radio_*: Halo 2's radio filter - radio_3d
+		the speaker's own voice near it, as h2_ai.c's lines) */
+		struct h2_function *function = function_from_index(function_index);
+
+		if (function && function->definition.parameter_count > 3 && a[3] && (char const *)a[3] != (char const *)NONE &&
+			!strncmp((char const *)a[3], "radio_default", 13))
+		{
+			long i;
+
+			for (i = 0; i < h2_scripts_globals.sound_count; i++)
+			{
+				if (h2_scripts_globals.sounds[i].handle == (unsigned long)a[0])
+					h2_sound_radio_mark(h2_scripts_globals.sounds[i].name, tag_index);
+			}
+		}
 		script_sound_play(tag_index, a[1], argument_real(a, 2));
 		h2_scripts_globals.sounds_played++;
 	}
