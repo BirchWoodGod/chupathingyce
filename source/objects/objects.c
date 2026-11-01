@@ -1820,6 +1820,22 @@ boolean object_get_function_value(
 		*value_reference = h2_vehicle_wingtip_value(object_index);
 		result = TRUE;
 	}
+	/* port: the Warthog's "jump" tail lights and the lights scaled by
+	flashlights_allowed: h2_vehicle_boost.c */
+	else if (function_index==5)
+	{
+		extern real h2_vehicle_tail_value(long vehicle_index);
+
+		*value_reference = h2_vehicle_tail_value(object_index);
+		result = TRUE;
+	}
+	else if (function_index==6)
+	{
+		extern real h2_vehicle_flashlight_value(long vehicle_index);
+
+		*value_reference = h2_vehicle_flashlight_value(object_index);
+		result = TRUE;
+	}
 #endif
 	else
 	{

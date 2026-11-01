@@ -83,6 +83,9 @@ things in, written into the scenario being made at scenario_root (host:
 h2_objanim.h's, the builder's tag region). An empty script node array when
 not wanted (a multiplayer level), the map has none or they cannot be
 copied (FALSE, why) */
+/* whether a level's scripts name a script function (its string table) */
+boolean h2_scripts_call(struct h2_cache *cache, char const *function_name);
+
 boolean h2_scripts_write(
 	struct h2_cache *cache,
 	struct h2_objanim_host const *host,
