@@ -2100,6 +2100,7 @@ struct rt_nav
 	long *first_hop;
 	struct rt_nav_hop *hops;
 	boolean use_hops;         /* (a route on foot: not a driver's) */
+	long search_limit;        /* (sectors a search may take, then the nearest reached; 0: all) */
 	unsigned char kinds[64];  /* (the last route's: a hop's type at its take-off) */
 	long *first_link;
 	struct rt_nav_link *links;
@@ -2134,6 +2135,7 @@ static long nav_locate(struct rt_nav const *n, real_point3d const *point);
 H2_ALIGN static void flood_read(struct h2_cache *cache);
 H2_ALIGN static void flood_feign_read(struct h2_cache *cache);
 static void flood_ready(void);
+static void foot_route_search(struct rt_nav *n, struct rt_route *r, real_point3d const *from);
 static boolean flier_line_blocked(real_point3d const *from, real_vector3d const *line, long ignore);
 
 struct rt_command_script
@@ -2243,7 +2245,14 @@ static struct
 	long foot_advance_next[RT_MAXIMUM_ACTORS];
 	boolean foot_route_free[RT_MAXIMUM_ACTORS];
 	long foot_advances, foot_returns;
+	long foot_search_tick, foot_searches_refused;
+	short foot_searches_this_tick;
+	boolean route_timing;
+	long route_searches, route_microseconds, route_worst, route_tick, route_tick_sum, route_worst_tick, route_tick_count, route_worst_tick_count;
 	boolean order_camo[RT_MAXIMUM_ACTORS];
+	long surprise_actor[RT_MAXIMUM_ACTORS], surprise_start[RT_MAXIMUM_ACTORS], surprises;
+	char surprise_state[RT_MAXIMUM_ACTORS];
+	boolean surprise_walking[RT_MAXIMUM_ACTORS];
 	real_point3d foot_route_from[RT_MAXIMUM_ACTORS];
 	long foot_route_started[RT_MAXIMUM_ACTORS];
 	long foot_routes, foot_route_failures, foot_hops, foot_hoists;
@@ -5968,6 +5977,53 @@ H2_ALIGN void h2_ai_actor_orders(
 			}
 		}
 	}
+	/* Halo 2's "surprise" behaviour, as the real engine shows it (no code of it
+	read): 03a, live mission and trials, a Jackal pair and a Hunter, first
+	in contact with a still player at 8 wu or under, status 8, walk to it at
+	patrol pace (0.43, 0.6 wu/s) and hold their fire, for some 20 seconds, then
+	fight at about 1 wu. Marked mine, not seen: only against a player, only
+	within 10 wu, and over once the target shoots or hurts them. Grunts: first
+	hit 25.6 s, closing to 0.7 wu, its stack not seen */
+	if (actor->target.target_prop_index != NONE && actor->meta.unit_index != NONE && !command_script_of_actor(actor_index) &&
+		DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS && !getenv("HALO_H2_AI_NO_SURPRISE"))
+	{
+		char const *name = actor->meta.definition_index != NONE ? tag_get_name(actor->meta.definition_index) : "";
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+		struct prop_datum *prop = prop_get(actor->target.target_prop_index);
+
+		if (rt.surprise_actor[absolute] != actor_index)
+		{
+			rt.surprise_actor[absolute] = actor_index;
+			rt.surprise_state[absolute] = 0;
+		}
+		rt.surprise_walking[absolute] = FALSE;
+		if ((strstr(name, "\\jackal") || strstr(name, "\\hunter") || strstr(name, "\\grunt")) && !strstr(name, "sniper") && prop->player && actor->state.combat_status >= 4)
+		{
+			real distance = (real)sqrt(distance_squared(&object_get(actor->meta.unit_index)->object.position, &prop->body_position));
+
+			if (rt.surprise_state[absolute] == 0 && distance <= 10.0f)
+			{
+				rt.surprise_state[absolute] = 1;
+				rt.surprise_start[absolute] = game_time_get();
+				rt.surprises++;
+			}
+			if (rt.surprise_state[absolute] == 1)
+			{
+				if (distance < 1.8f || game_time_get() - rt.surprise_start[absolute] > 600 || prop->shooting || prop->currently_damaging_me)
+					rt.surprise_state[absolute] = 2;
+				else
+				{
+					actor->orders.combat.shoot_at_target = FALSE;
+					actor->orders.combat.throw_grenade = FALSE;
+					actor->orders.move.override_movement_type = _actor_movement_type_alert;
+					rt.surprise_walking[absolute] = TRUE;
+				}
+			}
+		}
+	}
+	/* (a sniper crouches where it stands: the real engine's, 03a, firing from a knee) */
+	if (actor->meta.definition_index != NONE && strstr(tag_get_name(actor->meta.definition_index), "jackal_sniper"))
+		actor->orders.move.stationary_crouch = TRUE;
 	/* (below active a Halo 2 actor is in its patrol mode (mode 1 here: asleep, kept), its relaxed stance and
 	walk - the H2EK's tag build: "patrol", combat status 1, a Jackal at 0.4 wu/s
 	against combat's 2; this engine's alert seat, h2_animation.c) */
@@ -6513,6 +6569,7 @@ H2_ALIGN static void stuck_report(void)
 
 	if (!getenv("HALO_H2_AI_STUCK"))
 		return;
+	platform_log("h2 ai: routes: %ld searches, %ld us, worst %ld us, worst tick %ld us (%ld searches), %ld refused", rt.route_searches, rt.route_microseconds, rt.route_worst, rt.route_worst_tick, rt.route_worst_tick_count, rt.foot_searches_refused);
 	platform_log("h2 ai: stuck: %ld actor seconds of %ld moving, %d places, %ld positions given up, %ld sector routes, %ld without, %ld jumps, %ld hoists, %ld kerb lifts, %ld advances", rt.stuck_seconds, rt.moving_seconds, (int)rt.stuck_place_count, rt.positions_given_up, rt.foot_routes, rt.foot_route_failures, rt.foot_hops, rt.foot_hoists, rt.foot_jumps, rt.foot_advances);
 	for (n = 0; n < 16; n++)
 	{
@@ -6736,13 +6793,7 @@ H2_ALIGN void h2_ai_actor_output(
 					struct rt_route *r = rt.routes[absolute];
 
 					r->target = move->move_point;
-					r->time = game_time_get();
-					r->index = 0;
-					r->failed = FALSE;
-					n->use_hops = TRUE;
-					r->count = nav_path(n, &unit->object.position, &r->target, 1.0f, r->points, RT_ROUTE_POINTS);
-					n->use_hops = FALSE;
-					memcpy(r->kinds, n->kinds, sizeof(r->kinds));
+					foot_route_search(n, r, &unit->object.position);
 					if (r->count >= 1)
 					{
 						rt.foot_route_until[absolute] = game_time_get() + 60;
@@ -6789,13 +6840,7 @@ H2_ALIGN void h2_ai_actor_output(
 					struct rt_route *r = rt.routes[absolute];
 
 					r->target = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, chosen, struct firing_position_definition)->position;
-					r->time = game_time_get();
-					r->index = 0;
-					r->failed = FALSE;
-					n->use_hops = TRUE;
-					r->count = nav_path(n, &unit->object.position, &r->target, 1.0f, r->points, RT_ROUTE_POINTS);
-					n->use_hops = FALSE;
-					memcpy(r->kinds, n->kinds, sizeof(r->kinds));
+					foot_route_search(n, r, &unit->object.position);
 					if (r->count >= 1)
 					{
 						rt.foot_route_until[absolute] = game_time_get() + 240;
@@ -6809,7 +6854,9 @@ H2_ALIGN void h2_ai_actor_output(
 		way - a ledge joined to the ground below only by Halo 2's jump links: 03a's first
 		Elites stood on theirs, the real ones walk down to their order's nearest
 		position: the sector mesh to its squad's position nearest the target) */
-		if (!actor->control.moving && actor->state.combat_status >= 4 && actor->target.target_prop_index != NONE &&
+		if (rt.surprise_walking[absolute] && actor->control.moving)
+			actor_move_halt(actor_index);
+		if ((!actor->control.moving || rt.surprise_walking[absolute]) && actor->state.combat_status >= 4 && actor->target.target_prop_index != NONE &&
 			rt.foot_route_until[absolute] <= game_time_get() && game_time_get() >= rt.foot_advance_next[absolute] &&
 			(actor->state.action == _actor_action_fight || actor->state.action == _actor_action_uncover || actor->state.action == _actor_action_guard ||
 				actor->state.action == _actor_action_search || actor->state.action == _actor_action_charge) &&
@@ -6821,7 +6868,7 @@ H2_ALIGN void h2_ai_actor_output(
 				rt.nav[global_structure_bsp_index] : NULL;
 
 			rt.foot_advance_next[absolute] = game_time_get() + 90;
-			if (n && actor->state.action == _actor_action_charge)
+			if (n && (actor->state.action == _actor_action_charge || rt.surprise_walking[absolute]))
 			{
 				/* (a charge goes at its target, and this engine's found it no way -
 				a Hunter stood 8 wu off for good) */
@@ -6832,21 +6879,34 @@ H2_ALIGN void h2_ai_actor_output(
 					struct rt_route *r = rt.routes[absolute];
 
 					r->target = prop->body_position;
-					r->time = game_time_get();
-					r->index = 0;
-					r->failed = FALSE;
-					n->use_hops = TRUE;
-					r->count = nav_path(n, &unit->object.position, &r->target, 1.0f, r->points, RT_ROUTE_POINTS);
-					n->use_hops = FALSE;
-					memcpy(r->kinds, n->kinds, sizeof(r->kinds));
+					foot_route_search(n, r, &unit->object.position);
 					if (r->count >= 1)
 					{
 						rt.foot_route_until[absolute] = game_time_get() + 90;
 						rt.foot_route_free[absolute] = TRUE;
 						rt.foot_advances++;
 					}
-					else if (getenv("HALO_H2_AI_DEBUG"))
-						platform_log("h2 ai: charge without a route: from sector %ld to %ld", nav_locate(n, &unit->object.position), nav_locate(n, &r->target));
+					else
+					{
+						/* (no way on the mesh - its sectors joined by links narrower than
+						a search's width - and a clear line: straight on) */
+						real_vector3d line;
+						real_point3d eye = unit->object.position;
+
+						eye.z += 0.5f;
+						vector_from_points3d(&eye, &prop->body_position, &line);
+						if (!flier_line_blocked(&eye, &line, actor->meta.unit_index))
+						{
+							r->points[0] = r->target;
+							r->kinds[0] = 0;
+							r->count = 1;
+							r->index = 0;
+							rt.foot_route_until[absolute] = game_time_get() + 45;
+							rt.foot_route_free[absolute] = TRUE;
+						}
+						else if (getenv("HALO_H2_AI_DEBUG"))
+							platform_log("h2 ai: charge without a route: from sector %ld to %ld", nav_locate(n, &unit->object.position), nav_locate(n, &r->target));
+					}
 				}
 			}
 			else if (n && prop->line_of_sight != _ai_line_of_sight_clear && prop->line_of_sight != _ai_line_of_sight_occluded)
@@ -6880,13 +6940,7 @@ H2_ALIGN void h2_ai_actor_output(
 						struct rt_route *r = rt.routes[absolute];
 
 						r->target = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, chosen, struct firing_position_definition)->position;
-						r->time = game_time_get();
-						r->index = 0;
-						r->failed = FALSE;
-						n->use_hops = TRUE;
-						r->count = nav_path(n, &unit->object.position, &r->target, 1.0f, r->points, RT_ROUTE_POINTS);
-						n->use_hops = FALSE;
-						memcpy(r->kinds, n->kinds, sizeof(r->kinds));
+						foot_route_search(n, r, &unit->object.position);
 						if (r->count > 1)
 						{
 							rt.foot_route_until[absolute] = game_time_get() + 240;
@@ -6969,13 +7023,7 @@ H2_ALIGN void h2_ai_actor_output(
 					struct rt_route *r = rt.routes[absolute];
 
 					r->target = actor->control.path.destination.point;
-					r->time = game_time_get();
-					r->index = 0;
-					r->failed = FALSE;
-					n->use_hops = TRUE;
-					r->count = nav_path(n, &unit->object.position, &r->target, 1.0f, r->points, RT_ROUTE_POINTS);
-					n->use_hops = FALSE;
-					memcpy(r->kinds, n->kinds, sizeof(r->kinds));
+					foot_route_search(n, r, &unit->object.position);
 					if (r->count > 1)
 					{
 						rt.foot_route_until[absolute] = game_time_get() + 150;
@@ -7640,6 +7688,21 @@ void h2_ai_test_command(char const *text)
 	}
 	if (!strcmp(verb, "place"))
 	{
+		if (rt.squads[squad].encounter != NONE)
+		{
+			struct encounter_definition *e = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters, rt.squads[squad].encounter, struct encounter_definition);
+			struct squad_definition *d = TAG_BLOCK_GET_ELEMENT(&e->squads, rt.squads[squad].squad, struct squad_definition);
+			short l;
+
+			platform_log("h2 ai: @aitest: %s: palette %d (%s), %d locations", squad_name, (int)d->actor_palette_index,
+				d->actor_palette_index >= 0 ? TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_actor_palette, d->actor_palette_index, struct tag_reference)->name : "none", (int)d->starting_locations.count);
+			for (l = 0; l < d->starting_locations.count && l < 4; l++)
+			{
+				short v = TAG_BLOCK_GET_ELEMENT(&d->starting_locations, l, struct actor_starting_location)->actor_variant_index;
+
+				platform_log("h2 ai: @aitest:   location %d variant %d (%s)", (int)l, (int)v, v >= 0 ? TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_actor_palette, v, struct tag_reference)->name : "none");
+			}
+		}
 		if (fields > 2)
 			count = atoi(script_name);
 		squad_place(squad, (short)count, NONE);
@@ -9238,12 +9301,13 @@ static void nav_center(struct rt_nav const *n, long sector, real_point3d *center
 /* a route over the mesh from one point to another (A* over its sectors,
 crossing links at their middles; links narrower than a vehicle's width
 not crossed): its points, the last the goal (how many; 0: none) */
-static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d const *to, real width, real_point3d *out, short room)
+static short nav_path_search(struct rt_nav *n, real_point3d const *from, real_point3d const *to, real width, real_point3d *out, short room)
 {
 	long start = nav_locate(n, from), goal = nav_locate(n, to), heap_count = 0, k, current = NONE;
 	long crossed[256], closest = NONE;
 	real closest_distance = 1e30f;
 	real_point3d end = *to;
+	long taken = 0;
 	short count = 0, crossed_count = 0, q;
 
 	if (start == NONE || goal == NONE)
@@ -9258,6 +9322,9 @@ static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d c
 		long best = 0;
 		real best_f = 1e30f;
 		real_point3d here, goal_center;
+
+		if (n->search_limit && ++taken > n->search_limit)
+			break;
 
 		/* (a linear pick: the meshes' open sets stay small) */
 		nav_center(n, goal, &goal_center);
@@ -9391,6 +9458,74 @@ static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d c
 	}
 	out[count++] = end;
 	return count;
+}
+
+/* a sector route, timed for the "stuck" report: searches, time, the worst
+search and the worst tick's sum (HALO_H2_AI_STUCK only) */
+static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d const *to, real width, real_point3d *out, short room)
+{
+	extern unsigned long long halo_fine_tick_now(void);
+	unsigned long long begin;
+	short count;
+	boolean timing = rt.route_timing;
+	long microseconds;
+
+	if (!timing)
+		return nav_path_search(n, from, to, width, out, room);
+	begin = halo_fine_tick_now();
+	count = nav_path_search(n, from, to, width, out, room);
+	microseconds = (long)(halo_fine_tick_now() - begin);
+	rt.route_searches++;
+	rt.route_microseconds += microseconds;
+	rt.route_worst = MAX(rt.route_worst, microseconds);
+	if (rt.route_tick != game_time_get())
+	{
+		rt.route_tick = game_time_get();
+		rt.route_tick_sum = 0;
+		rt.route_tick_count = 0;
+	}
+	rt.route_tick_sum += microseconds;
+	rt.route_tick_count++;
+	rt.route_worst_tick = MAX(rt.route_worst_tick, rt.route_tick_sum);
+	rt.route_worst_tick_count = MAX(rt.route_worst_tick_count, rt.route_tick_count);
+	return count;
+}
+
+/* a route on foot over the mesh, its hops allowed, into the actor's route. At
+most so many a tick, and fewer on the Vita tier (the harness: 18-23 us a search,
+the worst 250 us, 11 in a tick; x60 on the Vita, whose Outskirts tick is 31 ms):
+one past its share gets no route and asks again when its actor's turn comes */
+static void foot_route_search(struct rt_nav *n, struct rt_route *r, real_point3d const *from)
+{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	boolean tight = TRUE;
+#else
+	boolean tight = getenv("HALO_H2_ROUTE_TIGHT") != NULL;
+#endif
+	short searches_a_tick = tight ? 1 : 4;
+
+	if (rt.foot_search_tick != game_time_get())
+	{
+		rt.foot_search_tick = game_time_get();
+		rt.foot_searches_this_tick = 0;
+	}
+	if (rt.foot_searches_this_tick >= searches_a_tick)
+	{
+		r->count = 0;
+		r->failed = TRUE;
+		rt.foot_searches_refused++;
+		return;
+	}
+	rt.foot_searches_this_tick++;
+	r->time = game_time_get();
+	r->index = 0;
+	r->failed = FALSE;
+	n->use_hops = TRUE;
+	n->search_limit = tight ? 96 : 0;
+	r->count = nav_path(n, from, &r->target, 1.0f, r->points, RT_ROUTE_POINTS);
+	n->search_limit = 0;
+	n->use_hops = FALSE;
+	memcpy(r->kinds, n->kinds, sizeof(r->kinds));
 }
 
 /* (h2_scripts.c's vehicle_load_magic) the vehicles of the list carried by
@@ -10894,7 +11029,10 @@ H2_ALIGN void h2_ai_update(
 	if (game_time_get() % 6 == 0)
 		jackal_shields_update();
 	if (game_time_get() % 60 == 0 && getenv("HALO_H2_AI_STUCK"))
+	{
+		rt.route_timing = TRUE;
 		stuck_update();
+	}
 	if (game_time_get() % 30 == 7)
 		brutes_last_man_update();
 	if (rt.only_squad && game_time_get() % 15 == 3)
