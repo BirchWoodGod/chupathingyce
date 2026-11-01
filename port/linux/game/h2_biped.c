@@ -1422,7 +1422,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	struct made_shader *s;
 	long i, count;
 	unsigned long properties, definitions;
-	long diffuse = NONE, change_colour = NONE, illum = NONE, template_tag;
+	long diffuse = NONE, change_colour = NONE, illum = NONE, template_tag, bump_tag = NONE;
 	char const *template_name;
 
 	for (i = 0; i < biped->shader_count; i++)
@@ -1473,6 +1473,10 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	at 4, 0xC each - named as one) */
 	if (h2_cache_block(cache, t.address + 0x0C, 0x50, &count, &properties) && count > 0)
 		diffuse = h2_cache_reference(cache, properties);
+	/* (one_alpha_env - a Jackal's eyes: its alpha_blend_map, not the specular
+	map the first property holds, a white noise over the eye) */
+	if (diffuse != NONE && strstr(template_name, "one_alpha_env") && strstr(h2_cache_tag_name(cache, diffuse), "specular"))
+		diffuse = NONE;
 	if (h2_cache_block(cache, t.address + 0x20, 0x7C, &count, &definitions) && count > 0)
 	{
 		long bitmap_count;
@@ -1485,6 +1489,9 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 				long bitmap = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * i));
 				char const *name = bitmap != NONE ? h2_cache_tag_name(cache, bitmap) : "";
 				size_t length = strlen(name);
+
+				if (bump_tag == NONE && strstr(name, "_bump"))
+					bump_tag = bitmap;
 
 				if (bitmap == NONE)
 					continue;
@@ -1499,7 +1506,8 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 					change_colour = bitmap;
 				}
 				if (diffuse == NONE && !strstr(name, "default_") && !strstr(name, "_bump") && !strstr(name, "detail") &&
-					!strstr(name, "reflection") && !strstr(name, "rasterizer") && !(s->alpha_tested && bitmap == change_colour))
+					!strstr(name, "reflection") && !strstr(name, "rasterizer") && !strstr(name, "specular") &&
+					!(s->alpha_tested && bitmap == change_colour))
 				{
 					diffuse = bitmap;
 				}
@@ -1571,6 +1579,20 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	}
 	else if (diffuse != NONE)
 		s->base_bitmap = host->bitmap_for(host->context, diffuse);
+	/* (opaque ..._alpha_test: tex_bump_env_alpha_test, a Jackal's crest and
+	teeth over his head's map: cut out by its bump map's alpha - the head's
+	base alpha is its specular mask -, drawn whole they were solid cards) */
+	if (diffuse != NONE && !s->transparent && strstr(template_name, "\\opaque\\") && strstr(template_name, "alpha_test") &&
+		bump_tag != NONE && host->alpha_base_for)
+	{
+		long cut = host->alpha_base_for(host->context, diffuse, bump_tag);
+
+		if (cut != NONE)
+		{
+			s->base_bitmap = cut;
+			s->alpha_tested = TRUE;
+		}
+	}
 	/* (Cortana - transparent\\cortana, its pass
 	cortana_default_transparent_one_sided: alpha_blend_map (the third map,
 	cortana_alpha) times alpha_blend_color (the second pixel constant) over

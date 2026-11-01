@@ -2180,7 +2180,7 @@ H2_ALIGN static long alpha_base_make(struct build *build, long base_tag, long bu
 
 	if (base_tag == NONE)
 		return NONE;
-	snprintf(path, sizeof(path), "h2\\bitmaps\\%s cut-out", tag_short_name(h2_cache_tag_name(build->cache, base_tag)));
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s %ld cut-out", tag_short_name(h2_cache_tag_name(build->cache, base_tag)), base_tag);
 	for (k = 0; k < (unsigned long)build->bitmap_count; k++)
 	{
 		if (!strcmp(build->bitmaps[k].path, path))
@@ -13661,6 +13661,11 @@ H2_ALIGN static long biped_host_bitmap_made(void *context, char const *path, uns
 	return bitmap_made(((struct biped_host_context *)context)->build, path, width, height, format, mipmaps, 0, pixels, size);
 }
 
+H2_ALIGN static long biped_host_alpha_base_for(void *context, long base_tag, long bump_tag)
+{
+	return alpha_base_make(((struct biped_host_context *)context)->build, base_tag, bump_tag, NONE);
+}
+
 H2_ALIGN static unsigned long biped_host_alloc(void *context, unsigned long size)
 {
 	return region_alloc(((struct biped_host_context *)context)->tags, size);
@@ -13811,6 +13816,7 @@ H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_ho
 	host->cache = context->build->cache;
 	host->bitmap_for = biped_host_bitmap_for;
 	host->bitmap_made = biped_host_bitmap_made;
+	host->alpha_base_for = biped_host_alpha_base_for;
 	host->bump_for = biped_host_bump_for;
 	host->sidecar_made = biped_host_sidecar_made;
 	host->spill_put = biped_host_spill_put;
