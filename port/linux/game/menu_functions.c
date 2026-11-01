@@ -1938,8 +1938,8 @@ static void h3_extras_update(struct widget_instance *list)
 		child->disabled = !shown;
 		if (!shown)
 			continue;
-		snprintf(text, sizeof(text), "%s: %d %s", T(h3_extras_entries[index].name), (int)h3_extras_on(&h3_extras_entries[index]),
-			T("ON"));
+		snprintf(text, sizeof(text), "%s: ", T(h3_extras_entries[index].name));
+		snprintf(text + strlen(text), sizeof(text) - strlen(text), T("%d ON"), (int)h3_extras_on(&h3_extras_entries[index]));
 		h3_capitals(text);
 		text_show(child, text);
 		if (child == list->focused_child)
@@ -2172,7 +2172,8 @@ static void h3_campaign_update(struct widget_instance *widget)
 	/* (EXTRAS: one plain row that opens the list; how many of what it holds are on) */
 	if (named(screen, "extras_row"))
 	{
-		snprintf(text, sizeof(text), "%s: %d %s", T("EXTRAS"), (int)h3_extras_on_total(), T("ON"));
+		snprintf(text, sizeof(text), "%s: ", T("EXTRAS"));
+		snprintf(text + strlen(text), sizeof(text) - strlen(text), T("%d ON"), (int)h3_extras_on_total());
 		h3_capitals(text);
 		text_show(named(screen, "extras_row"), text);
 	}
@@ -6509,7 +6510,7 @@ too in Menu style Online, whose character stands past the panel) */
 static boolean h3_spin_window(short x, short y)
 {
 	if (halo_menu_style_online())
-		return x >= 430 && y >= 60 && y < 430;
+		return x >= 410 && y >= 60 && y < 430;
 	return x >= 396 && x < 592 && y >= 96 && y < 306;
 }
 

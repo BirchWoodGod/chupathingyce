@@ -3094,3 +3094,4 @@
 "Enemies notice you from twice as far." = "Los enemigos te notan desde el doble de lejos."
 "ROTATE: R STICK / DRAG" = "GIRAR: STICK D / ARRASTRAR"
 "ROTATE: R STICK, Q E, DRAG" = "GIRAR: STICK D, Q E, ARRASTRAR"
+"%d ON" = "%d ACTIVOS"
