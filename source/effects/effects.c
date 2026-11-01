@@ -1873,8 +1873,60 @@ static void effect_generate_part(
 			break;
 	}
 
+
 	return;
 }
+
+#ifdef HALO_LINUX
+/* port: a Halo 2 effect's accelerations on the object it is on (h2_effects.c
+writes an event's into unused018: the mark, its value, its cone and two
+locations): every tick of an event with a duration, unknown_175bd0.cpp's
+function_179fb0. An instant one is left to h2_vehicle_physics_death_push, the
+explosion's. h2_vehicle_effect_push */
+static void effect_h2_acceleration(
+	struct effect_datum *effect,
+	struct effect_event_definition *event)
+{
+	extern void h2_vehicle_effect_push(long object_index, real_point3d const *point, real_vector3d const *forward,
+		real acceleration, real inner_cone, real outer_cone);
+	short const *locations = (short const *)&event->unused018[4];
+	short i;
+
+	if (*(unsigned long const *)&event->unused018[0] != H2_EFFECT_ACCELERATION_MARK ||
+		effect->object_index == NONE ||
+		effect->event_duration < 0.1f)
+	{
+		return;
+	}
+	for (i = 0; i < 2; i++)
+	{
+		long location_datum_index;
+		struct effect_location_datum *instance;
+
+		if (locations[i] < 0 || locations[i] >= (short)NUMBEROF(effect->location_datum_indices))
+			continue;
+		location_datum_index = effect->location_datum_indices[locations[i]];
+		if ((instance = effect_location_get_next_instance(
+			effect,
+			&location_datum_index,
+			_effect_camera_mode_independent_of_camera_mode)) != NULL)
+		{
+			real_point3d point = instance->matrix.position;
+			real_vector3d forward = instance->matrix.forward;
+
+			if (instance->node_designator != NONE)
+			{
+				real_matrix4x3 *node_matrix = effect_get_node_matrix(effect, instance->node_designator);
+
+				matrix4x3_transform_point(node_matrix, &instance->matrix.position, &point);
+				matrix4x3_transform_vector(node_matrix, &instance->matrix.forward, &forward);
+			}
+			h2_vehicle_effect_push(effect->object_index, &point, &forward,
+				event->unused018[1], event->unused018[2], event->unused018[3]);
+		}
+	}
+}
+#endif
 
 static void effect_generate_parts(
 	struct effect_datum *effect)
@@ -2512,6 +2564,9 @@ static void effect_update(
 		{
 			short next_event_index;
 
+#ifdef HALO_LINUX
+			effect_h2_acceleration(effect, TAG_BLOCK_GET_ELEMENT(&definition->events, effect->event_index, struct effect_event_definition));
+#endif
 			if (!TEST_FLAG(flags, _effect_invisible_bit))
 				effect_generate_particles(effect);
 

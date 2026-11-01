@@ -484,6 +484,19 @@ void h2_jolt_hull_push(long vehicle_index, real_vector3d const *acceleration, re
 	physics_jolt_add_angular_impulse(hull->body, turn);
 }
 
+/* a push that wakes it: a dead Ghost's effects' */
+void h2_jolt_hull_kick(long vehicle_index, real_vector3d const *acceleration, real_vector3d const *turning)
+{
+	struct h2jh_hull *hull = (struct h2jh_hull *)h2jh_get(vehicle_index);
+
+	if (hull && hull->resting)
+	{
+		hull->resting = FALSE;
+		physics_jolt_activate(hull->body);
+	}
+	h2_jolt_hull_push(vehicle_index, acceleration, turning);
+}
+
 boolean h2_jolt_hull_of(long object_index)
 {
 	return h2jh_get(object_index) != NULL;
@@ -648,6 +661,10 @@ boolean h2_jolt_hull_touching(long vehicle_index)
 }
 
 void h2_jolt_hull_push(long vehicle_index, real_vector3d const *acceleration, real_vector3d const *turning)
+{
+}
+
+void h2_jolt_hull_kick(long vehicle_index, real_vector3d const *acceleration, real_vector3d const *turning)
 {
 }
 

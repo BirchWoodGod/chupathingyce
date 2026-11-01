@@ -1131,7 +1131,11 @@ short model_get_marker_by_name(
 			}
 
 			if (!region_permutations ||
-				region_permutations[instance->region_index]==instance->permutation_index)
+				region_permutations[instance->region_index]==instance->permutation_index ||
+				/* port: a Halo 2 model's markers stay on it whatever its regions'
+				permutations (h2_weapons.c): a Ghost's hull's torn permutation
+				took every marker its one region held */
+				(unsigned char)instance->permutation_index==0xFF)
 			{
 				struct object_marker *object_marker;
 				short marker_node_index;
@@ -1649,7 +1653,8 @@ void render_model(
 						for (a map's indices) */
 						if (instance->region_index<region_permutation_count &&
 							instance->node_index<node_count &&
-							region_permutation_indices[instance->region_index]==instance->permutation_index)
+							(region_permutation_indices[instance->region_index]==instance->permutation_index ||
+							(unsigned char)instance->permutation_index==0xFF))
 						{
 							real_matrix4x3 marker_matrix;
 

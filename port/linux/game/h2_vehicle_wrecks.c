@@ -50,6 +50,9 @@ HALO_H2_WRECK_TRACE: a hurt or dead vehicle's motion logged.
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
 
+#include "h2_jolt_hull.h"
+#include "objects/object_definitions.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -211,6 +214,13 @@ static void h2_wrecks_effect(long definition, long object_index)
 	real_vector3d forward = object->object.forward;
 	struct object_marker marker;
 
+	/* (a Ghost's dying and its explosion: on it, as Halo 2's response's are,
+	their accelerations its and their smoke a trail behind it) */
+	if (definition == h2_wrecks.h2_ghost_warmup || definition == h2_wrecks.h2_ghost_explosion)
+	{
+		effect_new_from_object(definition, object_index, object_index, NONE, 1.0f, 1.0f, NULL, NULL);
+		return;
+	}
 	/* (a Ghost's - its torn hull's sparks -: its middle, however it lies) */
 	if (definition == h2_wrecks.h2_ghost_wreck || h2_wrecks_is_ghost(object->definition_index))
 		point = object->object.bounding_sphere_center;
@@ -691,6 +701,57 @@ long h2_vehicle_wreck_explosion_ignore(long owner_object_index)
 		return NONE;
 	}
 	return owner_object_index;
+}
+
+/* a Halo 2 effect's acceleration (effects.c) on the vehicle it is on, each tick
+of the event: a direction between the cone's angles from the location's forward,
+at the location, by its acceleration scale (unknown_175bd0.cpp's function_179fb0).
+The Ghost's hull_destroyed_initial_damage holds them, at accel_left and
+accel_right, up its wings: a little for its first 6 s, then 0.4 for 1.75 s - it
+lifts and tumbles. The size is the tag test's Ghost's: it rose 1.2 wu in those
+1.75 s, 0.8 a tick being about 20 wu/s/s there */
+void h2_vehicle_effect_push(long object_index, real_point3d const *point, real_vector3d const *forward,
+	real acceleration, real inner_cone, real outer_cone)
+{
+	struct object_datum *object = object_try_and_get(object_index);
+	real const degrees = 0.017453292f;
+	real angle, spin, s;
+	real_vector3d side, up, direction, velocity, arm, turn;
+
+	if (!object || object->object.type != _object_type_vehicle || network_game_distributed_client())
+		return;
+	h2_wrecks_level();
+	if (!h2_wrecks.halo2)
+		return;
+	/* (a direction in the cone) */
+	angle = (inner_cone + (outer_cone - inner_cone) * (real)rand() / (real)RAND_MAX) * degrees;
+	spin = 6.2831855f * (real)rand() / (real)RAND_MAX;
+	s = (real)sin(angle);
+	side.i = (real)fabs(forward->k) < 0.9f ? -forward->j : 0.0f;
+	side.j = (real)fabs(forward->k) < 0.9f ? forward->i : -forward->k;
+	side.k = (real)fabs(forward->k) < 0.9f ? 0.0f : forward->j;
+	normalize3d(&side);
+	cross_product3d(forward, &side, &up);
+	direction.i = forward->i * (real)cos(angle) + (side.i * (real)cos(spin) + up.i * (real)sin(spin)) * s;
+	direction.j = forward->j * (real)cos(angle) + (side.j * (real)cos(spin) + up.j * (real)sin(spin)) * s;
+	direction.k = forward->k * (real)cos(angle) + (side.k * (real)cos(spin) + up.k * (real)sin(spin)) * s;
+	scale_vector3d(&direction, acceleration * object_definition_get(object->definition_index)->object.acceleration_scale * 25.0f, &velocity);
+	/* (its turning, about its middle, as a ball of 0.25 wu) */
+	vector_from_points3d(&object->object.position, point, &arm);
+	cross_product3d(&arm, &velocity, &turn);
+	scale_vector3d(&turn, 1.0f / (0.25f * 0.25f), &turn);
+	object->object.flags &= ~FLAG(_object_at_rest_bit);
+	if (h2_jolt_hull_of(object_index))
+		h2_jolt_hull_kick(object_index, &velocity, &turn);
+	else
+	{
+		object->object.translational_velocity.i += velocity.i / (30.0f * 30.0f);
+		object->object.translational_velocity.j += velocity.j / (30.0f * 30.0f);
+		object->object.translational_velocity.k += velocity.k / (30.0f * 30.0f);
+		object->object.angular_velocity.i += turn.i / (30.0f * 30.0f);
+		object->object.angular_velocity.j += turn.j / (30.0f * 30.0f);
+		object->object.angular_velocity.k += turn.k / (30.0f * 30.0f);
+	}
 }
 
 /* (damage.c's object_damage_body, a vehicle's body just hurt) Halo 2's

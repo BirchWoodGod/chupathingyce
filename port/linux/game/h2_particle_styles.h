@@ -41,6 +41,7 @@ enum
 	carries the emitter's emission shape at its unused06a and this mark at
 	its unused078[0]: effects.c places the particle by the shape */
 	H2_EFFECT_SHAPE_MARK = ('h' << 24) | ('2' << 16) | ('s' << 8) | 'h',
+	H2_EFFECT_ACCELERATION_MARK = ('h' << 24) | ('2' << 16) | ('a' << 8) | 'c',   /* (an event's unused018: h2_effects.c, effects.c) */
 	H2_EMISSION_SHAPE_SPRAYER = 0,
 	H2_EMISSION_SHAPE_DISC = 1,
 	H2_EMISSION_SHAPE_GLOBE = 2,
