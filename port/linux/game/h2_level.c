@@ -5639,14 +5639,16 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				build->bitmaps[s->bitmap].alpha = 190;
 		}
 	}
-	else if (diffuse != NONE && strlen(template_name) > 13 && !strcmp(template_name + strlen(template_name) - 13, "\\opaque\\illum") &&
+	else if (diffuse != NONE && ((strlen(template_name) > 13 && !strcmp(template_name + strlen(template_name) - 13, "\\opaque\\illum")) ||
+			strstr(template_name, "\\opaque\\illum_bloom_masked")) &&
 		!strncmp(h2_cache_tag_name(build->cache, tag), "objects\\", 8))
 	{
 		/* (an object's light card - default_self_illumination_single_pass:
 		SRCCOLOR its map times self_illum_color, SRCALPHA that colour's dot
 		with itself: a black texel leaves what is behind. The Pelican's
 		running lights, solid here, were black squares on its hull. A
-		scenery's - a capital ship's hull - stays solid) */
+		scenery's - a capital ship's hull - stays solid. illum_bloom_masked
+		the same: x03's slipspace dome, white, lit the sun's yellow here) */
 		long definition_count, constant_count;
 		unsigned long definitions, constants, colour = 0xFFFFFFUL;
 
