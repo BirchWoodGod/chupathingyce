@@ -1329,6 +1329,12 @@ void game_loading_screen_frame(
 		game_loading_screen.longest_us = now - game_loading_screen.last_us;
 	}
 	game_loading_screen.drawing = TRUE;
+	if (game_loading_screen.h2)
+	{
+		extern int halo_profile_loading_frames;
+
+		halo_profile_loading_frames = TRUE;
+	}
 	if (game_loading_screen.progress_bar || game_loading_screen.h2)
 	{
 		globals->loading_progress = PIN(progress, 0.0f, 1.0f);

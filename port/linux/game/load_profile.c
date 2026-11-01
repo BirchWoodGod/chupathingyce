@@ -120,6 +120,12 @@ static volatile unsigned long frame_path_lookups, period_path_lookups;
 static int path_lookups_every = -1;
 static unsigned long path_lookups_frames;
 
+/* (the game thread's index, -1 before its first frame: h2_loading.c draws on it alone) */
+int halo_game_thread_index(void)
+{
+	return __atomic_load_n(&game_thread_index, __ATOMIC_RELAXED);
+}
+
 void halo_load_profile_path_lookup(void)
 {
 	int game_index = __atomic_load_n(&game_thread_index, __ATOMIC_RELAXED);

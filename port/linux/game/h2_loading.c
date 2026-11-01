@@ -99,7 +99,7 @@ static struct h2l_screen
 	/* tests */
 	real shot_progress;
 	unsigned long shot_since;
-	long shots;
+	long shots, snaps;
 } h2l;
 
 static struct
@@ -607,6 +607,13 @@ void h2_loading_draw(real progress)
 	(void)white;
 	/* (tests: HALO_H2_LOADING_SHOTS=name saves a frame 500 ms after the progress
 	last changed, name_0 ..) */
+	{
+		/* (tests: HALO_H2_LOADING_SNAP=name saves a frame every 2 seconds the screen is up, name_0 ..) */
+		char const *snap = getenv("HALO_H2_LOADING_SNAP");
+
+		if (snap && snap[0] && since >= 2000 * (unsigned long)(h2l.snaps + 1))
+			snprintf(halo_screenshot_name, 64, "%s_%ld", snap, h2l.snaps++);
+	}
 	if (test)
 	{
 		if (progress != h2l.shot_progress)
@@ -631,3 +638,60 @@ void h2_loading_end(void)
 	platform_log("h2 loading: up %lu ms, art let go", system_milliseconds() - h2l.started);
 }
 
+/* ---------- a level's build */
+
+boolean game_loading_screen_h2_begin(char const *map_name);
+void game_loading_screen_frame(real progress);
+void game_loading_screen_end(void);
+boolean game_loading_screen_up_here(void);
+int halo_thread_index(void);
+int halo_game_thread_index(void);
+
+static struct
+{
+	boolean on;
+	long total, done;
+} h2b;
+
+void h2_loading_build_begin(char const *maps_directory, char const *name)
+{
+	char why[H2_CACHE_WHY_SIZE];
+	struct h2_cache *cache;
+	long k;
+
+	h2b.on = FALSE;
+	if (h2c.active || halo_thread_index() != halo_game_thread_index() || (getenv("HALO_H2_LOADING") && !strcmp(getenv("HALO_H2_LOADING"), "0")))
+		return;
+	/* (the bitmaps the level has: what its build makes, for the sweep) */
+	h2b.total = 0;
+	h2b.done = 0;
+	if ((cache = h2_cache_open(maps_directory, name, why, sizeof(why))) != NULL)
+	{
+		struct h2_cache_tag t;
+
+		for (k = 0; k < h2_cache_tag_count(cache); k++)
+		{
+			if (h2_cache_tag_get(cache, k, &t) && t.group_tag == 'bitm')
+				h2b.total++;
+		}
+		h2_cache_close(cache);
+	}
+	if (game_loading_screen_h2_begin(name))
+		h2b.on = TRUE;
+}
+
+void h2_loading_build_tick(void)
+{
+	if (!h2b.on)
+		return;
+	h2b.done++;
+	game_loading_screen_frame(0.05f + 0.90f * (real)MIN(h2b.done, h2b.total) / (real)MAX(h2b.total, 1));
+}
+
+void h2_loading_build_end(void)
+{
+	if (!h2b.on)
+		return;
+	h2b.on = FALSE;
+	game_loading_screen_end();
+}

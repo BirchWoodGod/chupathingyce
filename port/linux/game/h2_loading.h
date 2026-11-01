@@ -35,4 +35,13 @@ void h2_loading_draw(real progress);
 /* game_loading_screen_end: the art let go */
 void h2_loading_end(void);
 
+/* a level's first-time build (h2_level.c: 5 to 13 s on a PC, more on the
+Vita, once for each builder version) shown on the same screen, its sweep going
+with the bitmaps made: on the game thread alone and only when no loading
+screen is up; its end takes the screen down (the load after brings it up
+again) */
+void h2_loading_build_begin(char const *maps_directory, char const *name);
+void h2_loading_build_tick(void);
+void h2_loading_build_end(void);
+
 #endif
