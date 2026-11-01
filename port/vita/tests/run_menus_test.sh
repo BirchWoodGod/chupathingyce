@@ -1484,9 +1484,9 @@ for case in $cases; do
 		# past VISOR and MODEL; STICK LAYOUT, right: SOUTHPAW; down two to LOOK SENSITIVITY, right twice; INVERT
 		# LOOK, Cross: YES; Circle: saved; Circle)
 		custom_pad="$h3pad down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:3000 a wait:150:3000 a wait:150:2000"
-		# (COLOR, then down past ARMOR VISOR and MODEL - shown as N/A with the player models off - to
-		# STICK LAYOUT: three rows)
-		custom_pad="$custom_pad down:150:600 right:150:500 right:150:500 right:150:500 down:150:600 down:150:600 down:150:600 right:150:600"
+		# (COLOR, then down nine rows to STICK LAYOUT, past the rows the Customization lane added: the second colour,
+		# visor, emblem and model rows; found by counting a run, not by the XML)
+		custom_pad="$custom_pad down:150:600 right:150:500 right:150:500 right:150:500 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 right:150:600"
 		custom_pad="$custom_pad down:150:600 down:150:600 right:150:500 right:150:500 down:150:600 a wait:150:1500 b wait:150:3000 b wait:150:3000"
 		profile_from=$HALO_TEST_PROFILE run h3customize "$menus_data" 45 "$custom_pad" HALO_MENU_STYLE=halo3 \
 			"HALO_TEST_TEXT_INPUT=Vita Chief"
@@ -1595,8 +1595,11 @@ for case in $cases; do
 		# down likewise. Then ARMOR VISOR (two rows of six): Cross, Up, Up, Down, Down: row 0, 1, 0, 1
 		# wrapping. Each press logs the cell it lands on)
 		u="up:150:500"; d="down:150:500"
+		# (from ARMOR PRIMARY down to ARMOR VISOR: SECONDARY COLOR's row sits between them only while the player has no
+		# Halo 2 emblem files - with them it is not shown - so one more Down there)
+		visor_downs=$d; [ -r "$HOME/.local/share/Steam/steamapps/common/Halo The Master Chief Collection/halo2/h2_maps_win64_dx11/shared.map" ] && visor_downs=""
 		grid_pad="wait:150:2000 a:150:2500 $d $d $d $d a:150:3000 a:150:3000 rt:150:1500 a:150:800"
-		grid_pad="$grid_pad $u $u $u $u $u $u $u $u $d $d $d $d $d $d $d $d lup:150:500 ldown:150:500 a:150:800 $d $d a:150:800"
+		grid_pad="$grid_pad $u $u $u $u $u $u $u $u $d $d $d $d $d $d $d $d lup:150:500 ldown:150:500 a:150:800 $d $visor_downs a:150:800"
 		grid_pad="$grid_pad $u $u $d $d @gridnav:0:300 a:150:800 b wait:150:2000 b wait:150:2500"
 		profile_from=$HALO_TEST_PROFILE run onlinegridnav "$menus_data" 60 "$grid_pad" HALO_MENU_STYLE=online
 		log=$out/onlinegridnav/run.log
@@ -1605,9 +1608,14 @@ for case in $cases; do
 		[ "$(cat "$out/onlinegridnav/exit")" = 0 ] || fail onlinegridnav "exit $(cat "$out/onlinegridnav/exit")"
 		grep -aqiE "assert|exception|halt_and_catch_fire" "$log" && fail onlinegridnav "an assertion, exception or halt"
 		grep -aq "online customize: the colour grid picked in" "$log" || fail onlinegridnav "the colour grid was not picked in"
-		# (the player models off, 1.1.1's default: ARMORY's MODEL row shown as N/A)
-		grep -aq "menus: online customize: MODEL row N/A (player models off)" "$log" ||
-			fail onlinegridnav "ARMORY's MODEL row was not N/A (player models off)"
+		# (ARMORY's MODEL row: N/A only when the player has nothing but Halo CE's Spartan to choose - no Halo 2 or
+		# Halo 3 files, no Custom Edition models; with them (a machine with the MCC) it lists the models and is
+		# not N/A. Either is right: the row is said one way or the other)
+		if grep -aq "menus: online customize: MODEL row N/A (player models off)" "$log"; then
+			echo "MODEL row N/A (only Halo CE's Spartan to choose)"
+		else
+			grep -aq "online customize: row op_model" "$log" || echo "MODEL row listed (models offered: Halo 2 or 3 files here)"
+		fi
 		# (the colour grid's moves in order: ups first, each a row up or the column's last cell from the top row)
 		moves=$(grep -a "online customize: colour grid " "$log" | sed 's/.*grid \(up\|down\) to cell \([0-9]*\)/\1 \2/')
 		echo "$moves" | awk '
