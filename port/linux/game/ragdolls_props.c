@@ -1958,6 +1958,21 @@ static void props_find(
 
 			if (upper->state == _prop_free || upper->settled)
 				continue;
+			/* (nor one hung high, nothing under it for 3 wu: Headlong's hanging
+			plate, on its cable at 31 wu, dropped to the street) */
+			{
+				struct collision_result collision;
+				real_vector3d down;
+
+				set_real_vector3d(&down, 0.0f, 0.0f, -3.0f);
+				if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+						&upper->placed, &down, upper->object_index, &collision))
+				{
+					upper->settled = TRUE;
+					props.unsettled--;
+					continue;
+				}
+			}
 			for (b_index = 0; b_index < props.count; b_index++)
 			{
 				struct props_prop *lower = &props.props[b_index];
