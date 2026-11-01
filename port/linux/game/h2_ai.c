@@ -619,6 +619,16 @@ static short variant_for(struct h2_ai *ai, short character, long weapon)
 		return NONE;
 	if (weapon == NONE)
 		weapon = ai->characters[character].default_weapon;
+	/* (an Enforcer's guns are its vehicle's - its tag's beam, rockets and needler -,
+	this engine's unit holds one: the needler, of the "needler trigger" marker. The
+	chain's first weapon was generic's battle rifle, refused, it stood unarmed) */
+	if (strstr(ai->characters[character].name, "sentinel_enforcer"))
+	{
+		long needler = h2_cache_tag_find(ai->cache, 'weap', "objects\\characters\\sentinel_enforcer\\weapons\\needler\\sentinel_enforcer_needler");
+
+		if (needler != NONE)
+			weapon = needler;
+	}
 	for (i = 0; i < ai->variant_count; i++)
 	{
 		if (ai->variants[i].character == character && ai->variants[i].weapon == weapon)
