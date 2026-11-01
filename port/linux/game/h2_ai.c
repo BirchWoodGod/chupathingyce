@@ -2347,6 +2347,16 @@ enum
 	RT_VARIANT_CHOICES = 6,
 };
 
+H2_ALIGN static float h2_ai_read_real(struct h2_cache *cache, unsigned long address)
+{
+	unsigned char const *p = h2_cache_at(cache, address, 4);
+	float value = 0.0f;
+
+	if (p)
+		memcpy(&value, p, 4);
+	return value;
+}
+
 struct rt_variant
 {
 	char name[32];
@@ -2356,6 +2366,12 @@ struct rt_variant
 		signed char region;                         /* this engine's model's */
 		unsigned char choice_count;
 		signed char choices[RT_VARIANT_CHOICES];    /* its permutations' (NONE: Halo 2's empty, the region hidden - none made) */
+		float weights[RT_VARIANT_CHOICES];          /* (their probabilities, 0.2 a weight) */
+		/* (a state of Halo 2's the permutation may start in - a Marine's helmet,
+		destroyed one time in five: bare headed -: its chance, this engine's
+		permutation of it) */
+		float state_chances[RT_VARIANT_CHOICES];
+		signed char state_choices[RT_VARIANT_CHOICES];
 	} regions[RT_VARIANT_REGIONS];
 };
 
@@ -2501,8 +2517,37 @@ H2_ALIGN static void variants_read(struct h2_cache *cache)
 						permutation_name[0] ? permutation_name : "none");
 					if (getenv("HALO_H2_AI_DEBUG"))
 						platform_log("h2 ai: %s variant %s region %s permutation %s: %d", ce_name, v->name, region_name, permutation_name, (int)permutation);
-					if (permutation != NONE)
-						v->regions[v->region_count].choices[v->regions[v->region_count].choice_count++] = (signed char)permutation;
+					/* (Halo 2's probability, at 8: none, never - a Marine's
+					default_nrl has helmet "on" at 0, bare headed for good) */
+					if (permutation != NONE && h2_ai_read_real(cache, permutations + 0x20 * k + 8) > 0.0f)
+					{
+						short choice = v->regions[v->region_count].choice_count;
+						long state_count;
+						unsigned long states;
+
+						v->regions[v->region_count].weights[choice] = h2_ai_read_real(cache, permutations + 0x20 * k + 8);
+						v->regions[v->region_count].choices[choice] = (signed char)permutation;
+						v->regions[v->region_count].state_chances[choice] = 0.0f;
+						if (permutation_name[0] && h2_cache_block(cache, permutations + 0x20 * k + 0xC, 0x18, &state_count, &states) &&
+							state_count > 0)
+						{
+							char state_name[64];
+							short state;
+
+							h2_cache_string(cache, h2_cache_read32(cache, states), state_name, sizeof(state_name));
+							state = model_permutation_find(TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region),
+								state_name[0] ? state_name : "none");
+							if (getenv("HALO_H2_AI_DEBUG"))
+								platform_log("h2 ai: %s variant %s region %s: state '%s' at %.2f: permutation %d", ce_name, v->name, region_name,
+									state_name, h2_ai_read_real(cache, states + 0x14), (int)state);
+							if (state != NONE && state != permutation)
+							{
+								v->regions[v->region_count].state_chances[choice] = h2_ai_read_real(cache, states + 0x14);
+								v->regions[v->region_count].state_choices[choice] = (signed char)state;
+							}
+						}
+						v->regions[v->region_count].choice_count++;
+					}
 				}
 				if (v->regions[v->region_count].choice_count)
 					v->region_count++;
@@ -2628,9 +2673,21 @@ H2_ALIGN void h2_ai_object_variant(
 
 		for (r = 0; r < v->region_count; r++)
 		{
-			short k = v->regions[r].choice_count == 1 ? 0 : random_range(0, v->regions[r].choice_count);
+			short k = 0;
 
-			object->object.region_permutations[v->regions[r].region] = (byte)v->regions[r].choices[k];
+			if (v->regions[r].choice_count > 1)
+			{
+				float total = 0.0f, pick;
+
+				for (k = 0; k < v->regions[r].choice_count; k++)
+					total += v->regions[r].weights[k];
+				pick = real_random_range(0.0f, total);
+				for (k = 0; k + 1 < v->regions[r].choice_count && pick >= v->regions[r].weights[k]; k++)
+					pick -= v->regions[r].weights[k];
+			}
+
+			object->object.region_permutations[v->regions[r].region] = (byte)(v->regions[r].state_chances[k] > 0.0f &&
+				real_random_range(0.0f, 1.0f) < v->regions[r].state_chances[k] ? v->regions[r].state_choices[k] : v->regions[r].choices[k]);
 		}
 		/* (not the players' Spartan and Elite: their colours the players') */
 		if (b >= H2_BIPED_FIRST_CAMPAIGN)
