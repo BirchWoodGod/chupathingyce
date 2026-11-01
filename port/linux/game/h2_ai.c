@@ -6343,6 +6343,9 @@ H2_ALIGN void h2_ai_actor_output(
 				rt.drive_stuck[absolute] = 0;
 		}
 	}
+	/* (cs_vehicle_speed: hs_doc, its vehicle's speed a fraction of its top) */
+	if (c && c->speed > 0.0f)
+		throttle *= c->speed;
 	actor->output.throttle.i = MAX(-1.0f, MIN(1.0f, throttle));
 	actor->output.throttle.j = actor->output.throttle.k = 0.0f;
 	actor->output.facing_vector = to;
