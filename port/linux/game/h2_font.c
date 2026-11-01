@@ -37,6 +37,7 @@ the left and its middle 190 down.
 #undef malloc
 #undef free
 #undef calloc
+#undef realloc
 
 #pragma push_macro("fopen")
 #undef fopen
