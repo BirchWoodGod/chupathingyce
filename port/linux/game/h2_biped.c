@@ -1519,7 +1519,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	holograms, glows - their map's own colour, added) (the postprocess
 	definition's at 0xC, 4 bytes each, a r g b): a Jackal's shield its
 	plasma's blue) */
-	if (s->transparent && !s->alpha_blended && strstr(template_name, "\\plasma") &&
+	if (s->transparent && !s->alpha_blended && (strstr(template_name, "\\plasma") || strstr(template_name, "one_add_illum")) &&
 		h2_cache_block(cache, t.address + 0x20, 0x7C, &count, &definitions) && count > 0)
 	{
 		long bitmap_count, mask = NONE;

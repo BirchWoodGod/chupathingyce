@@ -2517,8 +2517,10 @@ H2_ALIGN static void variant_change_colours(struct object_datum *object, short b
 
 		if (!h2_cache_block(cache, colours + 0x10 * (unsigned long)i, 0x20, &permutation_count, &permutations) || permutation_count < 1)
 			continue;
-		/* (those naming the variant; else those naming none) */
-		for (pass = 0; pass < 2 && total <= 0.0f; pass++)
+		/* (those naming the variant; else those naming none; else a minor's:
+		05a's shieldless Jackal has none of its own, no colour at all gave his
+		armour grey where the Xbox's is blue - a fit to that frame) */
+		for (pass = 0; pass < 3 && total <= 0.0f; pass++)
 		{
 			for (k = 0; k < permutation_count; k++)
 			{
@@ -2526,7 +2528,7 @@ H2_ALIGN static void variant_change_colours(struct object_datum *object, short b
 				float weight = readf(cache, permutations + 0x20 * (unsigned long)k);
 
 				h2_cache_string(cache, h2_cache_read32(cache, permutations + 0x20 * (unsigned long)k + 0x1C), name, sizeof(name));
-				if (pass == 0 ? !strcmp(name, variant) : !name[0])
+				if (pass == 0 ? !strcmp(name, variant) : pass == 1 ? !name[0] : !strcmp(name, "minor"))
 					total += weight > 0.0f ? weight : 1.0f;
 			}
 			if (total > 0.0f)
@@ -2542,7 +2544,7 @@ H2_ALIGN static void variant_change_colours(struct object_datum *object, short b
 			float weight = readf(cache, at), a;
 
 			h2_cache_string(cache, h2_cache_read32(cache, at + 0x1C), name, sizeof(name));
-			if (pass == 0 ? strcmp(name, variant) : name[0] != 0)
+			if (pass == 0 ? strcmp(name, variant) : pass == 1 ? name[0] != 0 : strcmp(name, "minor"))
 				continue;
 			weight = weight > 0.0f ? weight : 1.0f;
 			if (pick > weight && k + 1 < permutation_count)

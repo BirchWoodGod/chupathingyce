@@ -2066,9 +2066,10 @@ static void rasterizer_model_h2_pass(
 
 	/* (a cinematic's lights: object_lights.c's mark) */
 	{
-		extern boolean h2_material_model_pass_cinematic;
+		extern boolean h2_material_model_pass_cinematic, h2_material_model_pass_cinematic_hull;
 
 		h2_material_model_pass_cinematic = lighting->shadow_color.blue == 1.0009765625f;
+		h2_material_model_pass_cinematic_hull = lighting->shadow_color.green == 1.0009765625f;
 	}
 	for (light_index = 0; light_index < light_count; light_index++)
 	{
