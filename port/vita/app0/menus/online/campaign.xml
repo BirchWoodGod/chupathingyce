@@ -48,14 +48,20 @@ the Online style (menu_tags.c: online/ for h3/). -->
 	</widget>
 	<!-- (the lobby on Halo 3's wider panel: 39.5 percent of the screen, as the real lobby's photo measures; copies of halo3/campaign.xml's
 	widgets, which the Halo 3 style keeps as they are) -->
+	<bitmap name="online/band_bitmap">
+		<frame png="online/band.png" width="4" height="4"/>
+	</bitmap>
+	<widget name="online/campaign/rows_band" left="-51" top="50" width="337" height="124" bitmap="online/band_bitmap"/>
 	<widget name="online/campaign/column" left="-51" top="12" width="337" height="456" bitmap="h3/column"/>
 	<widget name="online/campaign/title" type="text" left="-37" top="12" width="309" height="32" font="online/font_header" color="#FFF2F6FA" text_y="1" string_list="h3/campaign_text" string_index="0"/>
 	<widget name="online/campaign/rule1" left="-51" top="46" width="337" height="2" bitmap="h3/rule"/>
 	<widget name="online/campaign/rule3" left="-51" top="440" width="337" height="2" bitmap="h3/rule"/>
-	<widget name="online/campaign/a_butn" left="-37" top="447" width="16" height="16" bitmap="h3/glyph_cross"/>
-	<widget name="online/campaign/select" type="text" left="-17" top="446" width="70" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="h3/campaign_text" string_index="5"/>
-	<widget name="online/campaign/b_butn" left="57" top="447" width="16" height="16" bitmap="h3/glyph_circle"/>
-	<widget name="online/campaign/back" type="text" left="77" top="446" width="70" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="h3/main_items" string_index="10"/>
+	<widget name="online/campaign/start_butn" left="-37" top="447" width="16" height="16" bitmap="h3/glyph_start"/>
+	<widget name="online/campaign/settings" type="text" left="-17" top="446" width="70" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="online/lobby_text" string_index="6"/>
+	<widget name="online/campaign/a_butn" left="45" top="447" width="16" height="16" bitmap="h3/glyph_cross"/>
+	<widget name="online/campaign/select" type="text" left="65" top="446" width="70" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="h3/campaign_text" string_index="5"/>
+	<widget name="online/campaign/b_butn" left="139" top="447" width="16" height="16" bitmap="h3/glyph_circle"/>
+	<widget name="online/campaign/back" type="text" left="159" top="446" width="70" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="online/lobby_text" string_index="8"/>
 	<widget name="online/campaign/difficulty_row" type="text" width="337" height="24" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="14" text_y="4">
 		<on event="a" open="h3/difficulty/screen"/>
 	</widget>
@@ -132,6 +138,7 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<data input="port h3 campaign"/>
 		<child widget="h3/main/haze"/>
 		<child widget="online/campaign/column"/>
+		<child widget="online/campaign/rows_band"/>
 		<child widget="online/campaign/title"/>
 		<child widget="online/campaign/rule1"/>
 		<child widget="online/campaign/rule2"/>
@@ -143,6 +150,8 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<child widget="online/campaign/caption"/>
 		<child widget="online/campaign/warning"/>
 		<child widget="online/campaign/rule3"/>
+		<child widget="online/campaign/start_butn"/>
+		<child widget="online/campaign/settings"/>
 		<child widget="online/campaign/a_butn"/>
 		<child widget="online/campaign/select"/>
 		<child widget="online/campaign/b_butn"/>
