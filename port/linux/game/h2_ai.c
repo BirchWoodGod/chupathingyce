@@ -2141,6 +2141,9 @@ static struct
 	short stuck_place_count;
 	long stuck_seconds, moving_seconds;
 	long positions_given_up;
+	long fliers_moved;
+	real_point3d flier_goals[RT_MAXIMUM_ACTORS];
+	long flier_goal_times[RT_MAXIMUM_ACTORS];
 	boolean trigger_test_logged;
 	boolean dialogue_off, dialogue_switched_off;
 	long scene_switches;
@@ -5793,6 +5796,42 @@ H2_ALIGN void h2_ai_actor_orders(
 	{
 		actor->orders.move.override_movement_type = _actor_movement_type_alert;
 	}
+	/* (a flier with a target and nowhere to go - a Drone: Halo 2 flocks them round
+	it, Sentinels hold their 3D areas; this engine's 3D positions do not serve
+	them -: a point near the target, its weapon's combat range out, by the
+	character's own range, a new one every 2 seconds. NOT Halo 2's flocking) */
+	if (actor->state.flying && actor->target.target_prop_index != NONE && !command_script_of_actor(actor_index) &&
+		game_time_get() % 60 == (DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) & 31) * 2)
+	{
+		struct prop_datum *prop = (struct prop_datum *)datum_try_and_get(prop_data, actor->target.target_prop_index);
+
+		if (prop && prop->unit_index != NONE && object_try_and_get(prop->unit_index))
+		{
+			struct actor_variant_definition const *variant = actor_variant_definition_get(actor->meta.variant_definition_index);
+			real_point3d at, from;
+			real_vector3d to;
+			real range = 0.5f * (variant->ranged_combat.combat_range_lower_bound + variant->ranged_combat.combat_range_upper_bound);
+			real length, angle = 0.8f * (real_seed_random(get_global_random_seed_address()) - 0.5f);
+
+			object_get_origin(prop->unit_index, &at);
+			object_get_origin(actor->meta.unit_index, &from);
+			to.i = from.x - at.x, to.j = from.y - at.y, to.k = 0.0f;
+			length = (real)sqrt(to.i * to.i + to.j * to.j);
+			if (length > 0.01f)
+			{
+				real c = (real)cos(angle), sn = (real)sin(angle);
+				real x = to.i / length, y = to.j / length;
+				real_point3d point;
+
+				point.x = at.x + range * (c * x - sn * y);
+				point.y = at.y + range * (sn * x + c * y);
+				point.z = at.z + 1.0f + real_seed_random(get_global_random_seed_address()) * 1.5f;
+				rt.flier_goals[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS] = point;
+				rt.flier_goal_times[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS] = game_time_get();
+				rt.fliers_moved++;
+			}
+		}
+	}
 	/* (ai_suppress_combat) */
 	if (DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS &&
 		(rt.combat_suppressed[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) / 32] >> (DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % 32)) & 1)
@@ -6224,6 +6263,16 @@ H2_ALIGN static void stuck_update(void)
 				}
 				if (k < (short)NUMBEROF(rt.stuck_places))
 					rt.stuck_places[k].seconds += 2;
+				if (k < (short)NUMBEROF(rt.stuck_places) && rt.stuck_places[k].seconds % 40 == 2)
+				{
+					real_vector3d const *v = &unit->object.translational_velocity;
+
+					platform_log("h2 ai: stuck %x at %.2f %.2f %.2f vel %.3f %.3f %.3f action %d position %d towards %.2f %.2f %.2f step %d of %d at_dest %d count %d throttle %.2f %.2f",
+						(unsigned)iterator.datum_index, at.x, at.y, at.z, v->i, v->j, v->k, (int)actor->state.action, (int)actor->firing_positions.current_position_index,
+						actor->control.moving_towards_point.x, actor->control.moving_towards_point.y, actor->control.moving_towards_point.z,
+						(int)actor->control.path.path.step_index, (int)actor->control.path.path.step_count, (int)actor->control.path.at_destination,
+						(int)rt.foot_stuck[absolute], actor->output.throttle.i, actor->output.throttle.j);
+				}
 			}
 		}
 		rt.stuck_watch[absolute].at = at;
@@ -6298,6 +6347,30 @@ H2_ALIGN void h2_ai_actor_output(
 	if (!rt.loaded)
 		return;
 	actor = actor_get(actor_index);
+	/* (a flier with a goal - h2_ai_actor_orders -: steered at it, as a dropship is:
+	this engine's paths need a surface a flier has not) */
+	if (actor->state.flying && actor->meta.unit_index != NONE && (unit = object_try_and_get(actor->meta.unit_index)) != NULL &&
+		unit->object.parent_object_index == NONE)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS;
+
+		if (rt.flier_goal_times[absolute] > 0 && game_time_get() - rt.flier_goal_times[absolute] < 90 && !command_script_of_actor(actor_index))
+		{
+			real_point3d at;
+			real_vector3d way;
+			real length;
+
+			object_get_origin(actor->meta.unit_index, &at);
+			way.i = rt.flier_goals[absolute].x - at.x, way.j = rt.flier_goals[absolute].y - at.y, way.k = rt.flier_goals[absolute].z - at.z;
+			length = (real)sqrt(way.i * way.i + way.j * way.j + way.k * way.k);
+			if (length > 0.5f)
+			{
+				actor->output.throttle.i = way.i / length;
+				actor->output.throttle.j = way.j / length;
+				actor->output.throttle.k = way.k / length;
+			}
+		}
+	}
 	/* (on foot, pressing along its path and not moving for a second - a kerb this
 	engine's paths cross but its biped does not step up, 03a's Elites out of their
 	pods stood at the fort's slab for good -: a jump. Halo 2 crosses these by its
