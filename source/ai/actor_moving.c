@@ -221,6 +221,7 @@ symbols in this file:
 #include "game/game.h"
 #include "main/console.h"
 #include "physics/collision_bsp.h"
+#include "physics/collision_bsp_definitions.h"
 #include "physics/collisions.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
@@ -557,10 +558,20 @@ void actor_path_input_new(
 		pathfinding_radius,
 		actor->emotions.ignorant_of_broken_surfaces,
 		ignore_source_object_index);
-	path_input_set_start(
-		input,
-		&actor->input.pathfinding_point,
-		actor->input.pathfinding_surface_index);
+	{
+		/* (a script's order in the tick of a BSP switch, before the actor's
+		update: its surface still the old BSP's, past this one's end. This
+		search fails and the next tick's has the surface) */
+		struct collision_bsp const *bsp = global_collision_bsp_get();
+		long surface_index = actor->input.pathfinding_surface_index;
+
+		if (surface_index >= bsp->surfaces.count)
+			surface_index = NONE;
+		path_input_set_start(
+			input,
+			&actor->input.pathfinding_point,
+			surface_index);
+	}
 
 	return;
 }
