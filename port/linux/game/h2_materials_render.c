@@ -536,6 +536,7 @@ static char const model_plasma_illum_fragment_source[] =
 	"	float s1 = basic < 0.5 ? 0.0 : e * e;\n"
 	"	e = 2.0 * s1 - 1.0;\n"
 	"	float s2 = s1 < 0.5 ? 0.0 : e * e;\n"
+	"	if (time > 1.5) s2 = 1.0;\n"     /* (a three-channel glow's pass: no plasma) */
 	"	vec3 c = s2 * h2u[0].rgb * t.r + t.g * h2u[1].rgb + t.b * h2u[2].rgb;\n"
 	"	fragment_color = vec4(clamp(c, 0.0, 1.0), 0.0);\n"
 	"}\n";
