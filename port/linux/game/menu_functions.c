@@ -2485,11 +2485,19 @@ static void h3_campaign_update(struct widget_instance *widget)
 	/* (the level pictures are Halo CE's; a Halo 2 mission's is its own map
 	shot, read from the player's map - h2_map_picture.c) */
 	text_show(named(screen, "edit_prompt"), T("Edit Campaign Options"));
+	/* (the picture keeps its own shape and is cut to the banner, centred: Halo CE's is 140x114, Halo 2's map shots
+	440x414 - two widgets of those shapes, one shown) */
 	if ((found = named(screen, "picture")) != NULL)
 	{
-		found->animation.current_frame_index = h3_campaign_h2() ?
-			h2_map_picture_frame(h3_h2_levels[h3_campaign.h2_levels[h3_campaign.h2_mission]].file, TRUE) : h3_campaign.level;
-		widget_instance_set_visibility_recursive(found, TRUE);
+		found->animation.current_frame_index = h3_campaign.level;
+		widget_instance_set_visibility_recursive(found, !h3_campaign_h2());
+	}
+	if ((found = named(screen, "picture_h2")) != NULL)
+	{
+		if (h3_campaign_h2())
+			found->animation.current_frame_index =
+				h2_map_picture_frame(h3_h2_levels[h3_campaign.h2_levels[h3_campaign.h2_mission]].file, TRUE);
+		widget_instance_set_visibility_recursive(found, h3_campaign_h2());
 	}
 	/* (the difficulty's badge, on the banner's left, both games: it follows the difficulty) */
 	if ((found = named(screen, "emblem")) != NULL)
@@ -14671,7 +14679,8 @@ static void h3_party_plates_update(struct widget_instance *container)
 	{
 		char count[64];
 
-		h3_party_players_text(count, (int)sizeof(count), 0);
+		/* (Halo 3's "1 Player (16 max)" over the plates, the campaign lobby's too: a co-op game takes sixteen) */
+		h3_party_players_text(count, (int)sizeof(count), 16);
 		text_show(found, count);
 	}
 	/* (the main menu's live servers under the last plate) */

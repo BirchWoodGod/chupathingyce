@@ -189,14 +189,14 @@ and the map's picture and description in a card at the right. The art is this fo
 	<widget name="online/mp/back" type="text" left="123" top="426" width="50" height="18" font="online/font_item" color="#FFF0F4F8" text_y="1" string_list="online/lobby_text" string_index="8" />
 	<widget name="online/mp/x_butn" left="173" top="427" width="16" height="16" bitmap="h3/glyph_square" />
 	<widget name="online/mp/options" type="text" left="192" top="426" width="60" height="18" font="online/font_item" color="#FFEEF2F6" text_y="1" string_list="h3/mp_text" string_index="28" />
-	<widget name="online/mp/players" type="text" left="462" top="16" width="270" height="16" font="online/font_item" color="#FFEEF2F6" />
+	<widget name="online/mp/players" type="text" left="486" top="16" width="230" height="16" font="online/font_item" color="#FFEEF2F6" align="center" />
 	<widget name="online/mp/l_butn" left="596" top="427" width="16" height="16" bitmap="h3/glyph_l" />
 	<widget name="online/mp/invite" type="text" left="615" top="426" width="120" height="18" font="online/font_small" color="#FFEEF2F6" text_y="2" string_list="h3/mp_text" string_index="29" />
 	<!-- (the player's Halo 2 emblem left of the name, over a plain square - what a player with none
 	shows: menu_functions.c h3_nameplate_update) -->
 	<widget name="online/lobby/main/plate_slot" left="489" top="39" width="16" height="16" bitmap="online/plate_emblem_none" />
 	<widget name="online/lobby/main/plate_emblem" left="489" top="39" width="16" height="16" bitmap="h3/swatch" />
-	<widget name="online/lobby/main/nameplate" type="text" left="486" top="38" width="256" height="18" bitmap="online/plate" font="online/font_item" color="#FFF4F6F8" text_x="24" text_y="1">
+	<widget name="online/lobby/main/nameplate" type="text" left="486" top="38" width="230" height="18" bitmap="online/plate" font="online/font_item" color="#FFF4F6F8" text_x="24" text_y="1">
 		<data input="port h3 nameplate" />
 		<child widget="online/lobby/main/plate_slot" />
 		<child widget="online/lobby/main/plate_emblem" />
@@ -212,44 +212,44 @@ and the map's picture and description in a card at the right. The art is this fo
 		<child widget="online/lobby/main/party_plate_6" />
 		<child widget="online/lobby/main/party_plate_7" />
 	</widget>
-	<widget name="online/lobby/main/party_self_tag" type="text" left="654" top="38" width="84" height="16" font="online/font_item" color="#FFF4F6F8" align="right" text_y="1" />
-	<widget name="online/lobby/main/party_plate_1" left="486" top="56" width="256" height="18" bitmap="online/plate">
+	<widget name="online/lobby/main/party_self_tag" type="text" left="632" top="38" width="84" height="16" font="online/font_item" color="#FFF4F6F8" align="right" text_y="1" />
+	<widget name="online/lobby/main/party_plate_1" left="486" top="56" width="230" height="18" bitmap="online/plate">
 		<child widget="online/lobby/main/party_name_1" />
 		<child widget="online/lobby/main/party_tag_1" />
 	</widget>
 	<widget name="online/lobby/main/party_name_1" type="text" left="496" top="56" width="146" height="16" font="online/font_item" color="#FFF4F6F8" text_y="1" />
 	<widget name="online/lobby/main/party_tag_1" type="text" left="654" top="56" width="84" height="16" font="online/font_item" color="#FFF4F6F8" align="right" text_y="1" />
-	<widget name="online/lobby/main/party_plate_2" left="486" top="74" width="256" height="18" bitmap="online/plate">
+	<widget name="online/lobby/main/party_plate_2" left="486" top="74" width="230" height="18" bitmap="online/plate">
 		<child widget="online/lobby/main/party_name_2" />
 		<child widget="online/lobby/main/party_tag_2" />
 	</widget>
 	<widget name="online/lobby/main/party_name_2" type="text" left="496" top="74" width="146" height="16" font="online/font_item" color="#FFF4F6F8" text_y="1" />
 	<widget name="online/lobby/main/party_tag_2" type="text" left="654" top="74" width="84" height="16" font="online/font_item" color="#FFF4F6F8" align="right" text_y="1" />
-	<widget name="online/lobby/main/party_plate_3" left="486" top="92" width="256" height="18" bitmap="online/plate">
+	<widget name="online/lobby/main/party_plate_3" left="486" top="92" width="230" height="18" bitmap="online/plate">
 		<child widget="online/lobby/main/party_name_3" />
 		<child widget="online/lobby/main/party_tag_3" />
 	</widget>
 	<widget name="online/lobby/main/party_name_3" type="text" left="496" top="92" width="146" height="16" font="online/font_item" color="#FFF4F6F8" text_y="1" />
 	<widget name="online/lobby/main/party_tag_3" type="text" left="654" top="92" width="84" height="16" font="online/font_item" color="#FFF4F6F8" align="right" text_y="1" />
-	<widget name="online/lobby/main/party_plate_4" left="486" top="110" width="256" height="18" bitmap="online/plate">
+	<widget name="online/lobby/main/party_plate_4" left="486" top="110" width="230" height="18" bitmap="online/plate">
 		<child widget="online/lobby/main/party_name_4" />
 		<child widget="online/lobby/main/party_tag_4" />
 	</widget>
 	<widget name="online/lobby/main/party_name_4" type="text" left="496" top="110" width="146" height="16" font="online/font_item" color="#FFF4F6F8" text_y="1" />
 	<widget name="online/lobby/main/party_tag_4" type="text" left="654" top="110" width="84" height="16" font="online/font_item" color="#FFF4F6F8" align="right" text_y="1" />
-	<widget name="online/lobby/main/party_plate_5" left="486" top="128" width="256" height="18" bitmap="online/plate">
+	<widget name="online/lobby/main/party_plate_5" left="486" top="128" width="230" height="18" bitmap="online/plate">
 		<child widget="online/lobby/main/party_name_5" />
 		<child widget="online/lobby/main/party_tag_5" />
 	</widget>
 	<widget name="online/lobby/main/party_name_5" type="text" left="496" top="128" width="146" height="16" font="online/font_item" color="#FFF4F6F8" text_y="1" />
 	<widget name="online/lobby/main/party_tag_5" type="text" left="654" top="128" width="84" height="16" font="online/font_item" color="#FFF4F6F8" align="right" text_y="1" />
-	<widget name="online/lobby/main/party_plate_6" left="486" top="146" width="256" height="18" bitmap="online/plate">
+	<widget name="online/lobby/main/party_plate_6" left="486" top="146" width="230" height="18" bitmap="online/plate">
 		<child widget="online/lobby/main/party_name_6" />
 		<child widget="online/lobby/main/party_tag_6" />
 	</widget>
 	<widget name="online/lobby/main/party_name_6" type="text" left="496" top="146" width="146" height="16" font="online/font_item" color="#FFF4F6F8" text_y="1" />
 	<widget name="online/lobby/main/party_tag_6" type="text" left="654" top="146" width="84" height="16" font="online/font_item" color="#FFF4F6F8" align="right" text_y="1" />
-	<widget name="online/lobby/main/party_plate_7" left="486" top="164" width="256" height="18" bitmap="online/plate">
+	<widget name="online/lobby/main/party_plate_7" left="486" top="164" width="230" height="18" bitmap="online/plate">
 		<child widget="online/lobby/main/party_name_7" />
 		<child widget="online/lobby/main/party_tag_7" />
 	</widget>
