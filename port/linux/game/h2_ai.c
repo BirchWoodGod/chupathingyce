@@ -2127,7 +2127,7 @@ static struct
 	long turrets_deployed, script_grenades, units_attached, follow_updates, player_vehicle_boardings;
 	/* (HALO_H2_AI_STUCK: actors on foot that mean to move and do not, by place) */
 	struct { real_point3d at; long time; short stuck; } stuck_watch[RT_MAXIMUM_ACTORS];
-	struct { short x, y, z; long seconds; short bsp; short action; char what[24]; } stuck_places[64];
+	struct { short x, y, z; long seconds; short bsp; short action; char what[24]; char blocked[24]; real_point3d to; } stuck_places[64];
 	short stuck_place_count;
 	long stuck_seconds, moving_seconds;
 	boolean trigger_test_logged;
@@ -6141,8 +6141,11 @@ H2_ALIGN static void stuck_update(void)
 		struct object_datum *unit = actor->meta.unit_index != NONE ? object_try_and_get(actor->meta.unit_index) : NULL;
 		real_point3d at;
 
-		if (absolute >= RT_MAXIMUM_ACTORS || !unit || unit->object.parent_object_index != NONE || actor->state.flying)
+		if (absolute >= RT_MAXIMUM_ACTORS || !unit || unit->object.parent_object_index != NONE || actor->state.flying ||
+			!actor->meta.active || actor->meta.dormant)
+		{
 			continue;
+		}
 		object_get_origin(actor->meta.unit_index, &at);
 		if (actor->control.moving && actor->control.path.path.valid)
 		{
@@ -6168,6 +6171,35 @@ H2_ALIGN static void stuck_update(void)
 					rt.stuck_places[k].action = (short)actor->state.action;
 					rt.stuck_places[k].seconds = 0;
 					snprintf(rt.stuck_places[k].what, sizeof(rt.stuck_places[k].what), "%s", last ? last + 1 : name);
+					/* (what stands before it, by the way it is going) */
+					{
+						struct collision_result collision;
+						real_vector3d to = { actor->control.moving_towards_point.x - at.x, actor->control.moving_towards_point.y - at.y, 0.0f };
+						real length = (real)sqrt(to.i * to.i + to.j * to.j);
+						real_point3d from = at;
+
+						from.z += 0.3f;
+						rt.stuck_places[k].blocked[0] = 0;
+						if (length > 0.01f)
+						{
+							to.i *= 1.0f / length, to.j *= 1.0f / length;
+							if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+								&from, &to, actor->meta.unit_index, &collision))
+							{
+								if (collision.type == _collision_result_object && collision.object_index != NONE)
+								{
+									char const *hit = tag_get_name(object_get(collision.object_index)->definition_index), *hit_last = strrchr(hit, '\\');
+
+									snprintf(rt.stuck_places[k].blocked, sizeof(rt.stuck_places[k].blocked), "%s", hit_last ? hit_last + 1 : hit);
+								}
+								else
+									snprintf(rt.stuck_places[k].blocked, sizeof(rt.stuck_places[k].blocked), "structure");
+							}
+							else
+								snprintf(rt.stuck_places[k].blocked, sizeof(rt.stuck_places[k].blocked), "open");
+						}
+						rt.stuck_places[k].to = actor->control.moving_towards_point;
+					}
 				}
 				if (k < (short)NUMBEROF(rt.stuck_places))
 					rt.stuck_places[k].seconds += 2;
@@ -6195,8 +6227,9 @@ H2_ALIGN static void stuck_report(void)
 		}
 		if (best == NONE)
 			break;
-		platform_log("h2 ai: stuck place bsp %d at %d %d %d: %ld actor seconds, first %s action %d", (int)rt.stuck_places[best].bsp, rt.stuck_places[best].x,
-			rt.stuck_places[best].y, rt.stuck_places[best].z, rt.stuck_places[best].seconds, rt.stuck_places[best].what, (int)rt.stuck_places[best].action);
+		platform_log("h2 ai: stuck place bsp %d at %d %d %d: %ld actor seconds, first %s action %d, going to %.1f %.1f %.1f, before it %s", (int)rt.stuck_places[best].bsp, rt.stuck_places[best].x,
+			rt.stuck_places[best].y, rt.stuck_places[best].z, rt.stuck_places[best].seconds, rt.stuck_places[best].what, (int)rt.stuck_places[best].action,
+			rt.stuck_places[best].to.x, rt.stuck_places[best].to.y, rt.stuck_places[best].to.z, rt.stuck_places[best].blocked);
 		rt.stuck_places[best].seconds = 0;
 	}
 }
