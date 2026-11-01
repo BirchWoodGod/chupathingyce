@@ -16,9 +16,9 @@ the Online style (menu_tags.c: online/ for h3/). -->
 	<widget name="online/campaign/switch_2" type="text" width="176" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="2" string_list="online/lobby_text" string_index="5">
 		<on event="a start" run="port online switch close"/>
 	</widget>
-	<widget name="online/campaign/switch_panel" left="256" top="51" width="246" height="140" bitmap="online/dropdown"/>
-	<widget name="online/campaign/switch_text" type="text" left="262" top="116" width="236" height="80" font="online/font_item" color="#FFF0F4F8" string_list="online/switch_text"/>
-	<widget name="online/campaign/switch_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="online/lobby_text" string_index="0">
+	<widget name="online/campaign/switch_panel" left="288" top="51" width="246" height="140" bitmap="online/dropdown"/>
+	<widget name="online/campaign/switch_text" type="text" left="294" top="116" width="236" height="80" font="online/font_item" color="#FFF0F4F8" string_list="online/switch_text"/>
+	<widget name="online/campaign/switch_row" type="text" width="337" height="24" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="14" text_y="3" string_list="online/lobby_text" string_index="0">
 		<on event="a start" run="port online switch open"/>
 	</widget>
 	<widget name="online/campaign/host_label" type="text" left="0" top="0" width="130" height="20" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="online/lobby_text" string_index="1"/>
@@ -37,42 +37,66 @@ the Online style (menu_tags.c: online/ for h3/). -->
 	<widget name="online/campaign/game_switch" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
 		<on event="a left right" run="port h3 campaign game switch"/>
 	</widget>
-	<widget name="online/campaign/mission_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
+	<widget name="online/campaign/mission_row" type="text" width="337" height="24" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="14" text_y="3">
 		<on event="a" run="port h3 campaign mission step" open="online/hmission/screen"/>
 		<on event="left" run="port h3 campaign mission previous"/>
 		<on event="right" run="port h3 campaign mission next"/>
 	</widget>
 	<!-- (GAME OPTIONS: one row, which opens online/gopt/screen: HOST SETTINGS and EXTRAS; its text, the count of what is on, menu_functions.c) -->
-	<widget name="online/campaign/options_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
+	<widget name="online/campaign/options_row" type="text" width="337" height="24" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="14" text_y="3">
 		<on event="a" open="online/gopt/screen"/>
+	</widget>
+	<!-- (the lobby on Halo 3's wider panel: 39.5 percent of the screen, as the real lobby's photo measures; copies of halo3/campaign.xml's
+	widgets, which the Halo 3 style keeps as they are) -->
+	<widget name="online/campaign/column" left="-51" top="12" width="337" height="456" bitmap="h3/column"/>
+	<widget name="online/campaign/title" type="text" left="-37" top="12" width="309" height="32" font="online/font_header" color="#FFF2F6FA" text_y="1" string_list="h3/campaign_text" string_index="0"/>
+	<widget name="online/campaign/rule1" left="-51" top="46" width="337" height="2" bitmap="h3/rule"/>
+	<widget name="online/campaign/rule3" left="-51" top="440" width="337" height="2" bitmap="h3/rule"/>
+	<widget name="online/campaign/a_butn" left="-37" top="447" width="16" height="16" bitmap="h3/glyph_cross"/>
+	<widget name="online/campaign/select" type="text" left="-17" top="446" width="70" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="h3/campaign_text" string_index="5"/>
+	<widget name="online/campaign/b_butn" left="57" top="447" width="16" height="16" bitmap="h3/glyph_circle"/>
+	<widget name="online/campaign/back" type="text" left="77" top="446" width="70" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="h3/main_items" string_index="10"/>
+	<widget name="online/campaign/difficulty_row" type="text" width="337" height="24" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="14" text_y="4">
+		<on event="a" open="h3/difficulty/screen"/>
+	</widget>
+	<widget name="online/campaign/start_row" type="text" width="337" height="24" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="14" text_y="4" string_list="h3/campaign_text" string_index="2">
+		<on event="a start" run="port h3 campaign start"/>
+		<on event="a start" run="main menu switch to solo game"/>
+	</widget>
+	<widget name="online/campaign/start_coop" type="text" width="337" height="24" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="14" text_y="4" string_list="h3/campaign_text" string_index="2">
+		<on event="a start" run="port h3 campaign host" open="ui\shell\main_menu\multiplayer_type_select\connected\pregame\connected_pregame_screen"/>
+	</widget>
+	<widget name="online/campaign/start_adhoc" type="text" width="337" height="24" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="14" text_y="4" string_list="h3/campaign_text" string_index="2">
+		<on event="a start" run="port h3 adhoc coop" otherwise="h3/adhoc/joining"/>
+		<on event="a start" run="port h3 campaign host" open="ui\shell\main_menu\multiplayer_type_select\connected\pregame\connected_pregame_screen"/>
 	</widget>
 	<widget name="online/campaign/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<on event="created" run="port h3 campaign focus"/>
 		<on event="y" open="h3/friends/screen"/>
 		<data input="port online switch"/>
-		<child widget="online/campaign/switch_2" x="250" y="0"/>
-		<child widget="online/campaign/switch_0" x="250" y="20"/>
-		<child widget="online/campaign/switch_1" x="250" y="40"/>
+		<child widget="online/campaign/switch_2" x="339" y="0"/>
+		<child widget="online/campaign/switch_0" x="339" y="24"/>
+		<child widget="online/campaign/switch_1" x="339" y="48"/>
 		<child widget="online/campaign/switch_row" x="0" y="0"/>
-		<child widget="online/campaign/mission_row" x="0" y="20"/>
-		<child widget="h3/campaign/difficulty_row" x="0" y="40"/>
-		<child widget="online/campaign/options_row" x="0" y="60"/>
-		<child widget="h3/campaign/start_row" x="0" y="80"/>
-		<child widget="h3/campaign/start_coop" x="0" y="80"/>
-		<child widget="h3/campaign/start_adhoc" x="0" y="80"/>
+		<child widget="online/campaign/mission_row" x="0" y="24"/>
+		<child widget="online/campaign/difficulty_row" x="0" y="48"/>
+		<child widget="online/campaign/options_row" x="0" y="72"/>
+		<child widget="online/campaign/start_row" x="0" y="96"/>
+		<child widget="online/campaign/start_coop" x="0" y="96"/>
+		<child widget="online/campaign/start_adhoc" x="0" y="96"/>
 	</widget>
-	<widget name="online/campaign/rule2" left="8" top="151" width="250" height="2" bitmap="h3/rule"/>
-	<widget name="online/campaign/ready" type="text" left="16" top="154" width="240" height="18" font="h3/font_item" color="#FFE6ECF2" text_y="1" string_list="h3/campaign_text" string_index="3"/>
-	<widget name="online/campaign/ready_sub" type="text" left="16" top="170" width="240" height="30" font="h3/font_small" color="#FF9FB6CC" text_y="1"/>
+	<widget name="online/campaign/rule2" left="-51" top="174" width="337" height="2" bitmap="h3/rule"/>
+	<widget name="online/campaign/ready" type="text" left="-37" top="177" width="309" height="18" font="h3/font_item" color="#FFE6ECF2" text_y="1" string_list="h3/campaign_text" string_index="3"/>
+	<widget name="online/campaign/ready_sub" type="text" left="-37" top="197" width="309" height="30" font="h3/font_small" color="#FF9FB6CC" text_y="1"/>
 	<!-- (Halo 3's lobby: the picture a wide banner, the panel's width, 3.2 to 1, low in the panel, its children cut to it - the
 	picture drawn at its own shape and centred - and the difficulty's badge on its left; the one-line prompt above it) -->
-	<widget name="online/campaign/banner" left="8" top="248" width="250" height="86" flags="clip_children">
+	<widget name="online/campaign/banner" left="-51" top="255" width="337" height="105" flags="clip_children">
 		<child widget="online/campaign/picture"/>
 		<child widget="online/campaign/picture_h2"/>
 		<child widget="online/campaign/emblem"/>
 	</widget>
-	<widget name="online/campaign/x_butn" left="16" top="154" width="16" height="16" bitmap="h3/glyph_square"/>
-	<widget name="online/campaign/edit_prompt" type="text" left="36" top="153" width="220" height="18" font="h3/font_item" color="#FFE6ECF2" text_y="1"/>
+	<widget name="online/campaign/x_butn" left="-37" top="178" width="16" height="16" bitmap="h3/glyph_square"/>
+	<widget name="online/campaign/edit_prompt" type="text" left="-17" top="177" width="289" height="18" font="h3/font_item" color="#FFE6ECF2" text_y="1"/>
 	<bitmap name="online/sp_levels_fit" fit="widget">
 		<frame map="ui\shell\bitmaps\sp_levels" index="0"/>
 		<frame map="ui\shell\bitmaps\sp_levels" index="1"/>
@@ -85,11 +109,11 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<frame map="ui\shell\bitmaps\sp_levels" index="8"/>
 		<frame map="ui\shell\bitmaps\sp_levels" index="9"/>
 	</bitmap>
-	<widget name="online/campaign/picture" left="8" top="190" width="250" height="203" bitmap="online/sp_levels_fit" flags="clip_children"/>
-	<widget name="online/campaign/picture_h2" left="8" top="174" width="250" height="235" bitmap="h3/sp_levels" flags="clip_children"/>
-	<widget name="online/campaign/emblem" left="14" top="256" width="64" height="70" bitmap="h3/difficulty"/>
-	<widget name="online/campaign/caption" type="text" left="16" top="339" width="240" height="40" font="h3/font_item" color="#FFEEF2F6" text_y="1"/>
-	<widget name="online/campaign/warning" type="text" left="16" top="383" width="240" height="36" font="h3/font_small" color="#FFF0B070" text_y="1"/>
+	<widget name="online/campaign/picture" left="-51" top="170" width="337" height="274" bitmap="online/sp_levels_fit" flags="clip_children"/>
+	<widget name="online/campaign/picture_h2" left="-51" top="149" width="337" height="317" bitmap="h3/sp_levels" flags="clip_children"/>
+	<widget name="online/campaign/emblem" left="-41" top="264" width="80" height="87" bitmap="h3/difficulty"/>
+	<widget name="online/campaign/caption" type="text" left="-37" top="366" width="309" height="40" font="h3/font_item" color="#FFEEF2F6" text_y="1"/>
+	<widget name="online/campaign/warning" type="text" left="-37" top="410" width="309" height="36" font="h3/font_small" color="#FFF0B070" text_y="1"/>
 
 	<widget name="online/campaign/screen" flags="pass_unhandled_to_focused_child" scene="load_campaign -15 5 0 -20 25 0 50"
 		backdrop="load_campaign -54.0 -47.0 47.2 102 18 0 70"
@@ -107,9 +131,9 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<on event="b back" back="true"/>
 		<data input="port h3 campaign"/>
 		<child widget="h3/main/haze"/>
-		<child widget="h3/campaign/column"/>
-		<child widget="h3/campaign/title"/>
-		<child widget="h3/campaign/rule1"/>
+		<child widget="online/campaign/column"/>
+		<child widget="online/campaign/title"/>
+		<child widget="online/campaign/rule1"/>
 		<child widget="online/campaign/rule2"/>
 		<child widget="online/campaign/ready"/>
 		<child widget="online/campaign/ready_sub"/>
@@ -118,18 +142,18 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<child widget="online/campaign/banner"/>
 		<child widget="online/campaign/caption"/>
 		<child widget="online/campaign/warning"/>
-		<child widget="h3/campaign/rule3"/>
-		<child widget="h3/campaign/a_butn"/>
-		<child widget="h3/campaign/select"/>
-		<child widget="h3/campaign/b_butn"/>
-		<child widget="h3/campaign/back"/>
+		<child widget="online/campaign/rule3"/>
+		<child widget="online/campaign/a_butn"/>
+		<child widget="online/campaign/select"/>
+		<child widget="online/campaign/b_butn"/>
+		<child widget="online/campaign/back"/>
 		<child widget="online/mp/players"/>
 		<child widget="online/lobby/main/nameplate"/>
 		<child widget="online/lobby/main/party_plates"/>
 		<child widget="online/lobby/friends/lobby_panel"/>
 		<child widget="online/campaign/switch_panel"/>
 		<child widget="online/campaign/switch_text"/>
-		<child widget="online/campaign/list" x="8" y="50"/>
+		<child widget="online/campaign/list" x="-51" y="52"/>
 	</widget>
 	<!-- (SELECT MISSION: Halo 2's missions in the story's order, the screen SELECT MAP is -
 	online/map/screen's rows, card, picture and description, the same keys: up and down, the triggers a page,
