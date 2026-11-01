@@ -14679,7 +14679,8 @@ static void h3_party_plates_update(struct widget_instance *container)
 	{
 		char count[64];
 
-		h3_party_players_text(count, (int)sizeof(count), 0);
+		/* (Halo 3's "1 Player (16 max)" over the plates, the campaign lobby's too: a co-op game takes sixteen) */
+		h3_party_players_text(count, (int)sizeof(count), 16);
 		text_show(found, count);
 	}
 	/* (the main menu's live servers under the last plate) */
