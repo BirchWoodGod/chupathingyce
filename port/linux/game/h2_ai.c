@@ -353,7 +353,7 @@ static short ce_actor_type(short h2_type)
 		return h2_type == _actor_player ? _actor_marine : h2_type;
 	if (h2_type == H2_ACTOR_BRUTE)
 		return _actor_elite;
-	/* (the Drone flies in Halo 2; here it walks and fights as a Grunt) */
+	/* (the Drone: a Grunt's actor type, flying - character "has flying mode", h2_biped.c) */
 	return _actor_grunt;
 }
 
@@ -2110,6 +2110,8 @@ static struct
 	short actor_location[RT_MAXIMUM_ACTORS];
 	/* (h2_ai_actor_output) a driver's ticks pressing on without moving, and
 	its ticks backing off from what stops it */
+	short foot_stuck[RT_MAXIMUM_ACTORS];
+	long foot_jumps;
 	short drive_stuck[RT_MAXIMUM_ACTORS], drive_reverse[RT_MAXIMUM_ACTORS];
 	/* (a driver this engine drives: its ticks without a path to its command
 	script's point) */
@@ -2155,6 +2157,7 @@ static struct
 		boolean used;
 		long vehicle;
 		real_point3d hold;    /* where it hovers when not flying to a point */
+		real_vector3d velocity; /* (a tick's: lags its controls, its bank's slip) */
 		boolean holding;
 		real speed;           /* now, a tick's */
 		long riders[16];      /* (its riders last tick: those gone dropped) */
@@ -5075,7 +5078,16 @@ H2_ALIGN static void object_damage_damage_section_evaluate(short function_index,
 	if (!a)
 		return;
 	object = count > 2 && a[0] != NONE ? object_try_and_get(a[0]) : NULL;
-	if (object && argument_real(a[2]) >= 0.999f &&
+	/* (a vehicle's: its Halo 2 section takes it - the insertion pods' door, 500,
+	off with its ejection effect, as 03a, 06a and 08a's scripts open them) */
+	if (object && object->object.type == _object_type_vehicle)
+	{
+		extern boolean h2_vehicle_damage_section(long vehicle_index, char const *name);
+
+		if (argument_real(a[2]) >= 0.999f && !h2_vehicle_damage_section(a[0], (char const *)a[1]))
+			platform_log("h2 ai: %s has no damage section %s", tag_get_name(object->definition_index), (char const *)a[1]);
+	}
+	else if (object && argument_real(a[2]) >= 0.999f &&
 		!TEST_FLAG(_object_mask_unit, object->object.type) && object->object.type != _object_type_vehicle)
 	{
 		rt.sections_broken++;
@@ -6277,6 +6289,55 @@ H2_ALIGN void h2_ai_actor_output(
 	if (!rt.loaded)
 		return;
 	actor = actor_get(actor_index);
+	/* (on foot, pressing along its path and not moving for a second - a kerb this
+	engine's paths cross but its biped does not step up, 03a's Elites out of their
+	pods stood at the fort's slab for good -: a jump. Halo 2 crosses these by its
+	sector links' jump and hoist hints, which this engine's paths do not have) */
+	if (actor->meta.unit_index != NONE && (unit = object_try_and_get(actor->meta.unit_index)) != NULL &&
+		unit->object.parent_object_index == NONE && unit->object.type == _object_type_biped &&
+		DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+		real_vector3d const *v = &unit->object.translational_velocity;
+
+		if (actor->control.moving && actor->control.path.path.valid && v->i * v->i + v->j * v->j < 0.0004f)
+		{
+			if (++rt.foot_stuck[absolute] >= 30)
+			{
+				real_vector3d to, down = { 0.0f, 0.0f, -1.6f };
+				real length;
+				real_point3d from;
+				struct collision_result collision;
+
+				rt.foot_stuck[absolute] = 0;
+				vector_from_points3d(&unit->object.position, &actor->control.moving_towards_point, &to);
+				to.k = 0.0f;
+				length = (real)sqrt(to.i * to.i + to.j * to.j);
+				/* (a kerb ahead - the ground half a metre or so on stands above its feet:
+				up on it, as Halo 2's hoist does; else a jump) */
+				if (length > 0.01f)
+				{
+					from.x = unit->object.position.x + 0.7f * to.i / length;
+					from.y = unit->object.position.y + 0.7f * to.j / length;
+					from.z = unit->object.position.z + 1.3f;
+					if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+						FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit), &from, &down, actor->meta.unit_index, &collision) &&
+						collision.point.z > unit->object.position.z + 0.15f && collision.point.z < unit->object.position.z + 1.1f)
+					{
+						real_point3d on = collision.point;
+
+						on.z += 0.02f;
+						object_set_position(actor->meta.unit_index, &on, NULL, NULL);
+						rt.foot_jumps++;
+					}
+					else
+						actor_unit_control_jump(actor_index);
+				}
+			}
+		}
+		else
+			rt.foot_stuck[absolute] = 0;
+	}
 	if (actor->meta.unit_index == NONE || !(unit = object_try_and_get(actor->meta.unit_index)) || unit->object.parent_object_index == NONE)
 		return;
 	/* (cs_vehicle_boost true: as a player holds its boost - h2_vehicle_boost.c) */
@@ -6510,6 +6571,28 @@ H2_ALIGN void h2_ai_actor_output(
 			actor->orders.move.destination.destination_type, c ? c->move_surface : -2L, actor->control.path.path.valid, actor->control.moving);
 }
 
+/* (the test driver, main.c) the next point of Halo 2's walking mesh from one place
+towards another, at least 1.5 wu on; FALSE: none */
+H2_ALIGN boolean h2_ai_test_route(real_point3d const *from, real_point3d const *to, real_point3d *next)
+{
+	struct rt_nav *n = global_structure_bsp_index >= 0 && global_structure_bsp_index < RT_MAXIMUM_FRAME_BSPS ?
+		rt.nav[global_structure_bsp_index] : NULL;
+	real_point3d points[RT_ROUTE_POINTS];
+	short count, k;
+
+	if (!n || (count = nav_path(n, from, to, 1.0f, points, RT_ROUTE_POINTS)) <= 0)
+		return FALSE;
+	for (k = 0; k < count - 1; k++)
+	{
+		real dx = points[k].x - from->x, dy = points[k].y - from->y;
+
+		if (dx * dx + dy * dy > 1.5f * 1.5f)
+			break;
+	}
+	*next = points[k];
+	return TRUE;
+}
+
 /* (test command "@actors"): every living actor - its squad, unit, place, what
 carries it, its action and its command script: where a mission's waited-on
 character really is */
@@ -6579,6 +6662,20 @@ void h2_ai_test_actors(void)
 				TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation)->name : "?",
 				(int)u->object.animation.state.frame_index, (int)u->unit.animation.seat_index, (int)u->unit.animation.weapon_index, (int)u->unit.animation.weapon_type_index,
 				(int)u->unit.animation.base_seat_index, (int)u->unit.animation.state);
+		}
+		if (unit && unit->object.type == _object_type_biped)
+		{
+			struct biped_datum *b = (struct biped_datum *)unit;
+
+			platform_log("h2 ai:   towards %.2f %.2f %.2f step %d of %d stuck %d jumps %ld", actor->control.moving_towards_point.x, actor->control.moving_towards_point.y,
+				actor->control.moving_towards_point.z, (int)actor->control.path.path.step_index, (int)actor->control.path.path.step_count,
+				(int)rt.foot_stuck[DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) % RT_MAXIMUM_ACTORS], rt.foot_jumps);
+			platform_log("h2 ai:   unit dmg %lx uflags %lx stun %d custom %d seat %d unit flags %lx at rest %d cluster %d v %.3f %.3f %.3f throttle %.2f %.2f %.2f output %.2f %.2f biped flags %lx airborne %d anim %d/%d frame %d",
+				(unsigned long)unit->object.damage_flags, (unsigned long)b->unit.flags, (int)b->unit.body_stun_ticks, (int)b->unit.animation.state, (int)b->unit.parent_seat_index, (unsigned long)unit->object.flags, TEST_FLAG(unit->object.flags, _object_at_rest_bit) != 0, (int)unit->object.location.cluster_index,
+				unit->object.translational_velocity.i, unit->object.translational_velocity.j, unit->object.translational_velocity.k,
+				b->unit.throttle.i, b->unit.throttle.j, b->unit.throttle.k, actor->output.throttle.i, actor->output.throttle.j,
+				(unsigned long)b->biped.flags, (int)b->biped.airborne_ticks, (int)unit->object.animation.state.index, (int)b->unit.animation.state,
+				(int)unit->object.animation.state.frame_index);
 		}
 	}
 }
@@ -8815,7 +8912,7 @@ static void flyers_update(void)
 		struct rt_command_script *c = NULL;
 		long driver;
 		real_point3d origin, target, next;
-		real_vector3d forward, up = { 0.0f, 0.0f, 1.0f }, step;
+		real_vector3d forward, up = { 0.0f, 0.0f, 1.0f }, step, desired;
 		real distance, top, acceleration, deceleration, wanted;
 		boolean moving = FALSE;
 
@@ -8869,18 +8966,37 @@ static void flyers_update(void)
 			f->speed = MIN(wanted, f->speed + acceleration);
 		else
 			f->speed = MAX(wanted, f->speed - deceleration);
+		/* (Halo 2's human plane, vehicles.cpp function_f2360, in a tick's units:
+		its velocity brought to its controls' by (controls' speed / most)^2 x its
+		thrust scale 0x280 a second - the craft slides round a corner, which is
+		what banks it below) */
+		desired = step;
 		if (distance > 0.001f)
 		{
 			real move = MIN(f->speed, distance) / distance;
 
-			next.x = origin.x + step.i * move, next.y = origin.y + step.j * move, next.z = origin.z + step.k * move;
-			step.i *= move, step.j *= move, step.k *= move;
+			desired.i *= move, desired.j *= move, desired.k *= move;
 		}
 		else
+			desired.i = desired.j = desired.k = 0.0f;
 		{
-			next = origin;
-			step.i = step.j = step.k = 0.0f;
+			real most = vehicle_definition_real(f->vehicle, 0x2F8, 0.25f);
+			real fraction = most > 0.0f ? MIN(1.0f, f->speed / most) : 1.0f;
+			real rate = MAX(0.03f, fraction * fraction * vehicle_definition_real(f->vehicle, 0x280, 1.5f) / 30.0f);
+
+			/* (stopping - f2360's friction with no control -: held firmly in
+			its braking distance, or it swung about its point) */
+			if ((!moving || !(c->flags & CS_MOVE_BY)) && deceleration > 0.0f && distance < 0.75f + f->speed * f->speed / (2.0f * deceleration))
+				rate = MAX(rate, 0.2f);
+
+			if (rate > 1.0f || getenv("HALO_H2_FLIER_LEVEL"))
+				rate = 1.0f;
+			f->velocity.i += (desired.i - f->velocity.i) * rate;
+			f->velocity.j += (desired.j - f->velocity.j) * rate;
+			f->velocity.k += (desired.k - f->velocity.k) * rate;
 		}
+		step = f->velocity;
+		next.x = origin.x + step.i, next.y = origin.y + step.j, next.z = origin.z + step.k;
 		/* (its facing: a cs_face point's, else the way it flies; turning at
 		most 90 degrees a second) */
 		{
@@ -8905,7 +9021,9 @@ static void flyers_update(void)
 					turn -= 2.0f * (real)M_PI;
 				while (turn < -(real)M_PI)
 					turn += 2.0f * (real)M_PI;
-				turn = MAX(-(real)M_PI / 60.0f, MIN((real)M_PI / 60.0f, turn));
+				/* (120 degrees a second at most, 2 x the angle left: f2360's
+				rate) */
+				turn = MAX(-2.0943952f / 30.0f, MIN(2.0943952f / 30.0f, turn * 2.0f / 30.0f));
 				forward.i = (real)cos(current_yaw + turn), forward.j = (real)sin(current_yaw + turn), forward.k = 0.0f;
 			}
 			else
@@ -8914,6 +9032,68 @@ static void flyers_update(void)
 				forward.i = length > 0.001f ? forward.i / length : 1.0f, forward.j = length > 0.001f ? forward.j / length : 0.0f;
 				forward.k = 0.0f;
 			}
+		}
+		/* (its attitude, f2360: nose along its climb or dive; banked by the
+		slip of its velocity across its facing and by its sideways control, up
+		to 90 degrees; turned to at 2 x the angle a second, 120 degrees a second
+		at most. Not its Havok body: placed here) */
+		if (!getenv("HALO_H2_FLIER_LEVEL"))
+		{
+			real most = vehicle_definition_real(f->vehicle, 0x2F8, 0.25f);
+			real horizontal = (real)sqrt(step.i * step.i + step.j * step.j), pitch = 0.0f;
+			real_vector3d flat = forward, side;
+			real left_speed, forward_speed, turn_fraction, speed_fraction, slip_scale, slip, bank, c0, s0;
+			real_vector3d want_up, want_forward, old_forward = object->object.forward, old_up = object->object.up;
+			real slide = 6.0f / 30.0f;
+			real blend, angle, dot;
+
+			if (horizontal > 0.25f * (real)fabs(step.k) && horizontal > 0.001f && !(c && (c->flags & CS_FACE)))
+				pitch = (real)atan2(step.k, horizontal);
+			pitch = MAX(-0.35f, MIN(0.35f, pitch));
+			side.i = -flat.j, side.j = flat.i, side.k = 0.0f;
+			forward_speed = step.i * flat.i + step.j * flat.j;
+			left_speed = step.i * side.i + step.j * side.j;
+			speed_fraction = most > 0.0f ? (real)fabs(forward_speed) / most : 0.0f;
+			turn_fraction = slide > 0.0f ? left_speed / slide : 0.0f;
+			turn_fraction = MAX(-1.0f, MIN(1.0f, turn_fraction));
+			slip_scale = MAX(0.0f, speed_fraction - (real)fabs(turn_fraction));
+			slip = most > 0.0f ? (step.j * flat.i - flat.j * step.i) / most * slip_scale * 1.5707964f : 0.0f;
+			bank = turn_fraction * 1.5707964f * -0.25f;
+			if ((real)fabs(bank) > 1.5707964f * 0.075f)
+			{
+				if (bank < 0.0f ? bank > slip : !(bank > slip))
+					bank = slip;
+			}
+			else if ((real)fabs(slip) > (real)fabs(bank))
+				bank = slip;
+			bank = MAX(-1.5707964f, MIN(1.5707964f, bank));
+			c0 = (real)cos(pitch), s0 = (real)sin(pitch);
+			want_forward.i = flat.i * c0, want_forward.j = flat.j * c0, want_forward.k = s0;
+			{
+				real_vector3d pitched_up = { -flat.i * s0, -flat.j * s0, c0 }, axis;
+
+				axis.i = want_forward.j * pitched_up.k - want_forward.k * pitched_up.j;
+				axis.j = want_forward.k * pitched_up.i - want_forward.i * pitched_up.k;
+				axis.k = want_forward.i * pitched_up.j - want_forward.j * pitched_up.i;
+				want_up.i = (real)cos(bank) * pitched_up.i + (real)sin(bank) * axis.i;
+				want_up.j = (real)cos(bank) * pitched_up.j + (real)sin(bank) * axis.j;
+				want_up.k = (real)cos(bank) * pitched_up.k + (real)sin(bank) * axis.k;
+			}
+			dot = old_up.i * want_up.i + old_up.j * want_up.j + old_up.k * want_up.k;
+			dot = MAX(-1.0f, MIN(1.0f, dot));
+			angle = (real)acos(dot);
+			blend = angle > 0.0001f ? MIN(1.0f, MIN(angle * 2.0f / 30.0f, 2.0943952f / 30.0f) / angle) : 1.0f;
+			forward.i = want_forward.i, forward.j = want_forward.j, forward.k = old_forward.k + (want_forward.k - old_forward.k) * blend;
+			normalize3d(&forward);
+			up.i = old_up.i + (want_up.i - old_up.i) * blend;
+			up.j = old_up.j + (want_up.j - old_up.j) * blend;
+			up.k = old_up.k + (want_up.k - old_up.k) * blend;
+			{
+				real along = up.i * forward.i + up.j * forward.j + up.k * forward.k;
+
+				up.i -= along * forward.i, up.j -= along * forward.j, up.k -= along * forward.k;
+			}
+			normalize3d(&up);
 		}
 		/* (its troops who left it since the last tick - vehicle_unload - come
 		down to the ground unhurt, as Halo 2's out of a Phantom's lift: falling
@@ -8951,7 +9131,7 @@ static void flyers_update(void)
 		{
 			/* (its cargo held at its cargo seats' markers - their place in
 			the craft's frame before the move, put in its frame after it) */
-			real_vector3d left = { -forward.j, forward.i, 0.0f };
+			real_vector3d left = { up.j * forward.k - up.k * forward.j, up.k * forward.i - up.i * forward.k, up.i * forward.j - up.j * forward.i };
 			real_vector3d old_forward = object->object.forward, old_up = object->object.up, old_left;
 			short q;
 
@@ -8989,6 +9169,9 @@ static void flyers_update(void)
 			}
 		}
 		object_set_position(f->vehicle, &next, &forward, &up);
+		if (getenv("HALO_H2_FLIER_LOG"))
+			platform_log("h2 flier: tick %ld %s at %.2f %.2f %.2f speed %.3f forward %.3f %.3f %.3f up %.3f %.3f %.3f", (long)game_time_get(),
+				tag_get_name(object->definition_index), next.x, next.y, next.z, f->speed, forward.i, forward.j, forward.k, up.i, up.j, up.k);
 		if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 60 == 0)
 		{
 			real_point3d seat;

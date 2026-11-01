@@ -1238,6 +1238,26 @@ boolean h2_cinematics_camera_frame(real_point3d *position, real_vector3d *forwar
 		fabsf(position->x) < 5000.0f && fabsf(position->y) < 5000.0f && fabsf(position->z) < 5000.0f;
 }
 
+/* a model's node's name and an animation's the same: a vehicle's made model
+has its names' '_' as ' ' (h2_vehicles.c), its animations Halo 2's - only the
+one word names matched, so a Pelican's doors, gear, engines and flaps, a
+Banshee's wings and a Wraith's turret never moved in a cutscene */
+static boolean node_names_match(char const *model, char const *animation)
+{
+	short i;
+
+	for (i = 0; i < 31; i++)
+	{
+		char a = model[i] == ' ' ? '_' : model[i], b = animation[i] == ' ' ? '_' : animation[i];
+
+		if (a != b)
+			return FALSE;
+		if (!a)
+			return TRUE;
+	}
+	return TRUE;
+}
+
 /* an object animated (custom_animation_relative, scenery_animation_start
 and their kin): relative to anchor_object, or the flag, or where it is
 now; its frames (0: none) */
@@ -1318,7 +1338,7 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 				animation->node_map[n] = NONE;
 				for (k = 0; k < animation->track.node_count; k++)
 				{
-					if (!strncmp(node->name, animation->track.node_names[k], 31))
+					if (node_names_match(node->name, animation->track.node_names[k]))
 					{
 						animation->node_map[n] = k;
 						found++;
