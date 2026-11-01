@@ -2161,6 +2161,8 @@ static struct
 	long stuck_seconds, moving_seconds;
 	long positions_given_up;
 	long foot_route_until[RT_MAXIMUM_ACTORS];
+	real_point3d foot_route_from[RT_MAXIMUM_ACTORS];
+	long foot_route_started[RT_MAXIMUM_ACTORS];
 	long foot_routes, foot_route_failures, foot_hops, foot_hoists;
 	long fliers_moved;
 	real_point3d flier_goals[RT_MAXIMUM_ACTORS];
@@ -6484,6 +6486,10 @@ H2_ALIGN void h2_ai_actor_output(
 				seconds along Halo 2's route to where it is going) */
 				if (getenv("HALO_H2_AI_NO_FOOT_ROUTES"))
 					n = NULL;
+				/* (a route that left it where the last one did - through something the
+				mesh has too -: not again, the position goes) */
+				if (distance_squared(&unit->object.position, &rt.foot_route_from[absolute]) < 1.0f && game_time_get() - rt.foot_route_started[absolute] < 300)
+					n = NULL;
 				if (n && !rt.routes[absolute])
 					rt.routes[absolute] = calloc(1, sizeof(struct rt_route));
 				if (n && rt.routes[absolute])
@@ -6501,6 +6507,8 @@ H2_ALIGN void h2_ai_actor_output(
 					if (r->count > 1)
 					{
 						rt.foot_route_until[absolute] = game_time_get() + 150;
+						rt.foot_route_from[absolute] = unit->object.position;
+						rt.foot_route_started[absolute] = game_time_get();
 						rt.foot_stuck[absolute] = 0;
 						rt.foot_routes++;
 					}
