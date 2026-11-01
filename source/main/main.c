@@ -5591,7 +5591,7 @@ static void main_test_commands_update(
 			{
 				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
 						FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_machines_bit) |
-						FLAG(_collision_test_objects_scenery_bit), &point, &vector, NONE, &collision))
+						FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_controls_bit), &point, &vector, NONE, &collision))
 				{
 					platform_log("test command: @probe hit %s %08lx node %d at %.2f %.2f %.2f", collision.type == _collision_result_object ?
 						tag_get_name(object_get(collision.object_index)->definition_index) : "the structure",
