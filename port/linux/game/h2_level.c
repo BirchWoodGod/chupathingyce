@@ -18349,9 +18349,12 @@ H2_ALIGN static boolean h2_level_build_made(
 				write32(region_at(&tags, root + 0x24), 1);      /* (runtime) its change colours scaled: computed */
 				write16(region_at(&tags, root + 0x108), 1);     /* body vitality */
 				write16(region_at(&tags, change + 2), 1);       /* scaled by A in */
+				/* (a fusion coil's H panels by health, channel_c_color's function in
+				fusion_coil_core: amber c67700 whole through red ff6666 to pink
+				ffa6a6 at the end; two ends here, the last) */
 				for (c = 0; c < 3; c++)
 				{
-					writef(region_at(&tags, change + 8 + 4 * c), 1.0f);
+					writef(region_at(&tags, change + 8 + 4 * c), strstr(object->name, "fusion_coil") ? (c ? 0.65f : 1.0f) : 1.0f);
 					writef(region_at(&tags, change + 0x14 + 4 * c), object->glow_color[c]);
 				}
 			}
