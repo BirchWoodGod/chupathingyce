@@ -2253,7 +2253,25 @@ static void held_triggers_update(void)
 		if (!weapon || weapon->object.type != _object_type_weapon)
 			held_triggers[k--] = held_triggers[--held_trigger_count];
 		else
+		{
+			if (getenv("HALO_H2_CINEMATIC_LOG") && game_time_get() % 30 == 0)
+				platform_log("h2 cine: tick %ld weapon held %08lx %s at %.1f %.1f %.1f parent %08lx", (long)game_time_get(), (unsigned long)held_triggers[k],
+					tag_get_name(weapon->definition_index), weapon->object.position.x, weapon->object.position.y, weapon->object.position.z,
+					(unsigned long)weapon->object.parent_object_index);
+			/* (a weapon at rest is not updated: its trigger would never fire) */
+			if (weapon->object.parent_object_index == NONE)
+				object_activate(held_triggers[k]);
 			weapon_owner_update(held_triggers[k], FLAG(_weapon_control_primary_trigger_bit), 1.0f);
+			/* (on a scenery - the Scarab, which is not updated, nor are its
+			children -: its update here) */
+			if (weapon->object.parent_object_index != NONE &&
+				!object_try_and_get_and_verify_type(weapon->object.parent_object_index, _object_mask_unit))
+			{
+				boolean weapon_update(long weapon_index);
+
+				weapon_update(held_triggers[k]);
+			}
+		}
 	}
 }
 
@@ -2889,13 +2907,13 @@ H2_ALIGN static void screen_effect_evaluate(short function_index, long thread_in
 level's cutscenes (hs_doc; this engine's own flag for it) */
 H2_ALIGN static void object_cinematic_lod_evaluate(short function_index, long thread_index, boolean initialize)
 {
-	long *a = arguments_get(function_index, thread_index, initialize);
+	long *a = arguments_any(function_index, thread_index, 2, initialize);
 	struct object_datum *object;
 
 	if (!a)
 		return;
 	if (a[0] != NONE && (object = object_try_and_get(a[0])) != NULL)
-		SET_FLAG(object->object.flags, _object_movie_star_bit, argument_boolean(a, 1));
+		SET_FLAG(object->object.flags, _object_movie_star_bit, ((union value *)&a[1])->b);
 	hs_return(thread_index, 0);
 }
 
@@ -3301,7 +3319,7 @@ static struct native_function const native_functions[] =
 		{ _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real } },
 	{ "cinematic_screen_effect_set_crossfade", _hs_type_void, screen_effect_evaluate, 1, { _hs_type_real } },
 	{ "cinematic_screen_effect_set_crossfade2", _hs_type_void, screen_effect_evaluate, 2, { _hs_type_real, _hs_type_real } },
-	{ "object_cinematic_lod", _hs_type_void, object_cinematic_lod_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
+	{ "object_cinematic_lod", _hs_type_void, object_cinematic_lod_evaluate, NONE, { 0 } },
 	{ "rasterizer_bloom_override", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_boolean } },
 	{ "rasterizer_bloom_override_reset", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_boolean } },
 	{ "rasterizer_bloom_override_threshold", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_real } },

@@ -606,6 +606,8 @@ boolean h2_material_model_pass_wanted(
 		compressed_vertices && h2_materials_tier() == _h2_materials_full;
 }
 
+boolean h2_material_model_pass_cinematic;
+
 void h2_material_model_pass_program(
 	struct h2_model_material_extension const *extension,
 	float const (*light_directions)[3],
@@ -686,6 +688,19 @@ void h2_material_model_pass_program(
 			sky = setting ? (float)atof(setting) : H2_MODEL_SPECULAR_SKY;
 		}
 		uniforms[2][3] = sky;
+	}
+	/* (a cinematic's lights: its primary alone is specular - hs_doc: "shadowing
+	diffuse and specular", the secondary "non-shadowing diffuse" - warm in 03a,
+	MCC's gold Pelican; with the secondary's blue it was silver. Their strength
+	a fit, HALO_H2_CINEMATIC_SPECULAR: f0085 and f0109 of the Outskirts footage) */
+	if (h2_material_model_pass_cinematic)
+	{
+		static float cinematic = -1.0f;
+
+		if (cinematic < 0.0f)
+			cinematic = getenv("HALO_H2_CINEMATIC_SPECULAR") ? (float)atof(getenv("HALO_H2_CINEMATIC_SPECULAR")) : 2.33f;
+		uniforms[2][3] = 0.0f;
+		uniforms[6][3] *= cinematic;
 	}
 	/* (the shader's specular type: the highlight's curve) */
 	uniforms[7][3] = (float)extension->specular_type;

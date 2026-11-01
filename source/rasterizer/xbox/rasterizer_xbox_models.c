@@ -2064,6 +2064,12 @@ static void rasterizer_model_h2_pass(
 	short light_index;
 	int pass;
 
+	/* (a cinematic's lights: object_lights.c's mark) */
+	{
+		extern boolean h2_material_model_pass_cinematic;
+
+		h2_material_model_pass_cinematic = lighting->shadow_color.blue == 1.0009765625f;
+	}
 	for (light_index = 0; light_index < light_count; light_index++)
 	{
 		directions[light_index][0] = lighting->distant_lights[light_index].direction.i;

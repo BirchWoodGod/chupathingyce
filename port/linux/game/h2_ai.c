@@ -2149,6 +2149,7 @@ static struct
 		boolean used;
 		long vehicle;
 		real_point3d hold;    /* where it hovers when not flying to a point */
+		real_vector3d velocity; /* (a tick's: lags its controls, its bank's slip) */
 		boolean holding;
 		real speed;           /* now, a tick's */
 		long riders[16];      /* (its riders last tick: those gone dropped) */
@@ -8540,7 +8541,7 @@ static void flyers_update(void)
 		struct rt_command_script *c = NULL;
 		long driver;
 		real_point3d origin, target, next;
-		real_vector3d forward, up = { 0.0f, 0.0f, 1.0f }, step;
+		real_vector3d forward, up = { 0.0f, 0.0f, 1.0f }, step, desired;
 		real distance, top, acceleration, deceleration, wanted;
 		boolean moving = FALSE;
 
@@ -8594,18 +8595,37 @@ static void flyers_update(void)
 			f->speed = MIN(wanted, f->speed + acceleration);
 		else
 			f->speed = MAX(wanted, f->speed - deceleration);
+		/* (Halo 2's human plane, vehicles.cpp function_f2360, in a tick's units:
+		its velocity brought to its controls' by (controls' speed / most)^2 x its
+		thrust scale 0x280 a second - the craft slides round a corner, which is
+		what banks it below) */
+		desired = step;
 		if (distance > 0.001f)
 		{
 			real move = MIN(f->speed, distance) / distance;
 
-			next.x = origin.x + step.i * move, next.y = origin.y + step.j * move, next.z = origin.z + step.k * move;
-			step.i *= move, step.j *= move, step.k *= move;
+			desired.i *= move, desired.j *= move, desired.k *= move;
 		}
 		else
+			desired.i = desired.j = desired.k = 0.0f;
 		{
-			next = origin;
-			step.i = step.j = step.k = 0.0f;
+			real most = vehicle_definition_real(f->vehicle, 0x2F8, 0.25f);
+			real fraction = most > 0.0f ? MIN(1.0f, f->speed / most) : 1.0f;
+			real rate = MAX(0.03f, fraction * fraction * vehicle_definition_real(f->vehicle, 0x280, 1.5f) / 30.0f);
+
+			/* (stopping - f2360's friction with no control -: held firmly in
+			its braking distance, or it swung about its point) */
+			if ((!moving || !(c->flags & CS_MOVE_BY)) && deceleration > 0.0f && distance < 0.75f + f->speed * f->speed / (2.0f * deceleration))
+				rate = MAX(rate, 0.2f);
+
+			if (rate > 1.0f || getenv("HALO_H2_FLIER_LEVEL"))
+				rate = 1.0f;
+			f->velocity.i += (desired.i - f->velocity.i) * rate;
+			f->velocity.j += (desired.j - f->velocity.j) * rate;
+			f->velocity.k += (desired.k - f->velocity.k) * rate;
 		}
+		step = f->velocity;
+		next.x = origin.x + step.i, next.y = origin.y + step.j, next.z = origin.z + step.k;
 		/* (its facing: a cs_face point's, else the way it flies; turning at
 		most 90 degrees a second) */
 		{
@@ -8630,7 +8650,9 @@ static void flyers_update(void)
 					turn -= 2.0f * (real)M_PI;
 				while (turn < -(real)M_PI)
 					turn += 2.0f * (real)M_PI;
-				turn = MAX(-(real)M_PI / 60.0f, MIN((real)M_PI / 60.0f, turn));
+				/* (120 degrees a second at most, 2 x the angle left: f2360's
+				rate) */
+				turn = MAX(-2.0943952f / 30.0f, MIN(2.0943952f / 30.0f, turn * 2.0f / 30.0f));
 				forward.i = (real)cos(current_yaw + turn), forward.j = (real)sin(current_yaw + turn), forward.k = 0.0f;
 			}
 			else
@@ -8639,6 +8661,68 @@ static void flyers_update(void)
 				forward.i = length > 0.001f ? forward.i / length : 1.0f, forward.j = length > 0.001f ? forward.j / length : 0.0f;
 				forward.k = 0.0f;
 			}
+		}
+		/* (its attitude, f2360: nose along its climb or dive; banked by the
+		slip of its velocity across its facing and by its sideways control, up
+		to 90 degrees; turned to at 2 x the angle a second, 120 degrees a second
+		at most. Not its Havok body: placed here) */
+		if (!getenv("HALO_H2_FLIER_LEVEL"))
+		{
+			real most = vehicle_definition_real(f->vehicle, 0x2F8, 0.25f);
+			real horizontal = (real)sqrt(step.i * step.i + step.j * step.j), pitch = 0.0f;
+			real_vector3d flat = forward, side;
+			real left_speed, forward_speed, turn_fraction, speed_fraction, slip_scale, slip, bank, c0, s0;
+			real_vector3d want_up, want_forward, old_forward = object->object.forward, old_up = object->object.up;
+			real slide = 6.0f / 30.0f;
+			real blend, angle, dot;
+
+			if (horizontal > 0.25f * (real)fabs(step.k) && horizontal > 0.001f && !(c && (c->flags & CS_FACE)))
+				pitch = (real)atan2(step.k, horizontal);
+			pitch = MAX(-0.35f, MIN(0.35f, pitch));
+			side.i = -flat.j, side.j = flat.i, side.k = 0.0f;
+			forward_speed = step.i * flat.i + step.j * flat.j;
+			left_speed = step.i * side.i + step.j * side.j;
+			speed_fraction = most > 0.0f ? (real)fabs(forward_speed) / most : 0.0f;
+			turn_fraction = slide > 0.0f ? left_speed / slide : 0.0f;
+			turn_fraction = MAX(-1.0f, MIN(1.0f, turn_fraction));
+			slip_scale = MAX(0.0f, speed_fraction - (real)fabs(turn_fraction));
+			slip = most > 0.0f ? (step.j * flat.i - flat.j * step.i) / most * slip_scale * 1.5707964f : 0.0f;
+			bank = turn_fraction * 1.5707964f * -0.25f;
+			if ((real)fabs(bank) > 1.5707964f * 0.075f)
+			{
+				if (bank < 0.0f ? bank > slip : !(bank > slip))
+					bank = slip;
+			}
+			else if ((real)fabs(slip) > (real)fabs(bank))
+				bank = slip;
+			bank = MAX(-1.5707964f, MIN(1.5707964f, bank));
+			c0 = (real)cos(pitch), s0 = (real)sin(pitch);
+			want_forward.i = flat.i * c0, want_forward.j = flat.j * c0, want_forward.k = s0;
+			{
+				real_vector3d pitched_up = { -flat.i * s0, -flat.j * s0, c0 }, axis;
+
+				axis.i = want_forward.j * pitched_up.k - want_forward.k * pitched_up.j;
+				axis.j = want_forward.k * pitched_up.i - want_forward.i * pitched_up.k;
+				axis.k = want_forward.i * pitched_up.j - want_forward.j * pitched_up.i;
+				want_up.i = (real)cos(bank) * pitched_up.i + (real)sin(bank) * axis.i;
+				want_up.j = (real)cos(bank) * pitched_up.j + (real)sin(bank) * axis.j;
+				want_up.k = (real)cos(bank) * pitched_up.k + (real)sin(bank) * axis.k;
+			}
+			dot = old_up.i * want_up.i + old_up.j * want_up.j + old_up.k * want_up.k;
+			dot = MAX(-1.0f, MIN(1.0f, dot));
+			angle = (real)acos(dot);
+			blend = angle > 0.0001f ? MIN(1.0f, MIN(angle * 2.0f / 30.0f, 2.0943952f / 30.0f) / angle) : 1.0f;
+			forward.i = want_forward.i, forward.j = want_forward.j, forward.k = old_forward.k + (want_forward.k - old_forward.k) * blend;
+			normalize3d(&forward);
+			up.i = old_up.i + (want_up.i - old_up.i) * blend;
+			up.j = old_up.j + (want_up.j - old_up.j) * blend;
+			up.k = old_up.k + (want_up.k - old_up.k) * blend;
+			{
+				real along = up.i * forward.i + up.j * forward.j + up.k * forward.k;
+
+				up.i -= along * forward.i, up.j -= along * forward.j, up.k -= along * forward.k;
+			}
+			normalize3d(&up);
 		}
 		/* (its troops who left it since the last tick - vehicle_unload - come
 		down to the ground unhurt, as Halo 2's out of a Phantom's lift: falling
@@ -8676,7 +8760,7 @@ static void flyers_update(void)
 		{
 			/* (its cargo held at its cargo seats' markers - their place in
 			the craft's frame before the move, put in its frame after it) */
-			real_vector3d left = { -forward.j, forward.i, 0.0f };
+			real_vector3d left = { up.j * forward.k - up.k * forward.j, up.k * forward.i - up.i * forward.k, up.i * forward.j - up.j * forward.i };
 			real_vector3d old_forward = object->object.forward, old_up = object->object.up, old_left;
 			short q;
 
@@ -8714,6 +8798,9 @@ static void flyers_update(void)
 			}
 		}
 		object_set_position(f->vehicle, &next, &forward, &up);
+		if (getenv("HALO_H2_FLIER_LOG"))
+			platform_log("h2 flier: tick %ld %s at %.2f %.2f %.2f speed %.3f forward %.3f %.3f %.3f up %.3f %.3f %.3f", (long)game_time_get(),
+				tag_get_name(object->definition_index), next.x, next.y, next.z, f->speed, forward.i, forward.j, forward.k, up.i, up.j, up.k);
 		if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 60 == 0)
 		{
 			real_point3d seat;

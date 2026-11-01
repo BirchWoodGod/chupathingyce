@@ -3938,4 +3938,3 @@ void weapons_debug_dump(void)
 	}
 }
 #endif
-
