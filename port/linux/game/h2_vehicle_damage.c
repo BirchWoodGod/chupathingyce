@@ -721,6 +721,11 @@ static void h2vd_definition_respond(long slot, struct object_datum *object, stru
 		h2vd.vehicles[slot].region_states[region] = (unsigned char)response->state;
 		if (p != NONE)
 			object->object.region_permutations[region] = (byte)p;
+		/* (an insertion pod's door: its destroyed state has no permutation, Halo 2
+		draws nothing there. No permutation drawn is none here too, its collision
+		gone with it: models.c) */
+		else if (strstr(d->vehicle, "insertion_pod"))
+			object->object.region_permutations[region] = (byte)NONE;
 		if (getenv("HALO_H2_VEHICLE_DAMAGE_LOG"))
 			platform_log("h2 vehicle damage: %08lx region %d (%s) permutation %d", (unsigned long)vehicle_index, (int)region, response->region, (int)p);
 	}
@@ -1291,6 +1296,42 @@ void h2_vehicle_damage_definitions_clear(void)
 /* (damage.c's object_damage_body, a vehicle's) damage - of its body's
 maximum - dealt at point: its sections' share and their responses; its
 death's, when its body is gone */
+/* (object_damage_damage_section, h2_ai.c) the named section of a vehicle taken to
+none by a script: its responses, all of them - an insertion pod's door off, with
+its ejection effect. FALSE: no such section */
+boolean h2_vehicle_damage_section(long vehicle_index, char const *name)
+{
+	struct object_datum *object = object_try_and_get(vehicle_index);
+	struct model *model;
+	long slot;
+	struct h2vd_definition const *d;
+	short s, k;
+
+	if (!object || object->object.type != _object_type_vehicle || !name)
+		return FALSE;
+	h2vd_level();
+	if (!h2vd.halo2 || !(model = h2vd_model(object)) || (slot = h2vd_slot(vehicle_index, object, model)) == NONE ||
+		h2vd.vehicles[slot].definition == NONE)
+	{
+		return FALSE;
+	}
+	d = h2vd_definitions[h2vd.vehicles[slot].definition];
+	for (s = 0; s < d->section_count && strcmp(d->sections[s].name, name); s++)
+		;
+	if (s == d->section_count)
+		return FALSE;
+	h2vd.vehicles[slot].definition_health[s] = 0.0f;
+	for (k = 0; k < d->sections[s].response_count; k++)
+	{
+		if (!(h2vd.vehicles[slot].definition_fired[s] & (1U << k)))
+		{
+			h2vd.vehicles[slot].definition_fired[s] |= (unsigned short)(1U << k);
+			h2vd_definition_fire(slot, object, model, d, s, k, TRUE);
+		}
+	}
+	return TRUE;
+}
+
 void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point, boolean area, long owner_player_index)
 {
 	struct object_datum *object = object_try_and_get(vehicle_index);

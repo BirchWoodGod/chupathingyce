@@ -3352,7 +3352,7 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 			}
 			if (bounding > 0.1f && bounding < 8.0f)
 				writef(o + offsetof(struct biped_definition, object.bounding_radius), bounding);
-			if (physics_flags & 0x10)
+			if ((physics_flags & 0x10) || !strcmp(biped->name, "bugger"))
 			{
 				struct biped_definition *d = (struct biped_definition *)o;
 				float const *f = (float const *)(h + physics + 0x68);
@@ -4600,6 +4600,10 @@ H2_ALIGN boolean h2_bipeds_tag_flies(
 
 	if (h2_object_tag == NONE || !h2_cache_tag_get(cache, h2_object_tag, &t))
 		return FALSE;
+	/* (a Drone: its physics say ground, its character "has flying mode", "perch";
+	its biped carries the flight's numbers all the same) */
+	if (t.group_tag == 'bipd' && strstr(h2_cache_tag_name(cache, h2_object_tag), "\\bugger\\"))
+		return TRUE;
 	if (t.group_tag == 'bipd' && t.size >= 0x268)
 		return (h2_cache_read32(cache, t.address + 0x264) & 0x10) != 0;
 	if (t.group_tag == 'crea' && t.size >= 0xD8)
