@@ -3865,10 +3865,10 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 				cut from a 2048 dome with cloud edges in it: the same offset
 				swung each ripple between a cream cloud and the blue between,
 				a cell texture over the whole near sea (rounds 4-6). A box blur
-				of HALO_H2_WATER_SKY_BLUR texels each way (default 12: ~8 degrees; at 6 the cells still read in the near sea, runs/r6f vs r6g; ~4
+				of HALO_H2_WATER_SKY_BLUR texels each way (default 2, the bump's tilt halved: 12 washed the map out, the blocks were the map's horizon band under a full tilt; at 6 the cells still read in the near sea, runs/r6f vs r6g; ~4
 				degrees), wrapping in azimuth, clamped in elevation) */
 				{
-					long radius = getenv("HALO_H2_WATER_SKY_BLUR") ? atol(getenv("HALO_H2_WATER_SKY_BLUR")) : 12;
+					long radius = getenv("HALO_H2_WATER_SKY_BLUR") ? atol(getenv("HALO_H2_WATER_SKY_BLUR")) : 2;
 					unsigned char *pass = radius > 0 ? malloc((unsigned long)AZ * EL * 4) : NULL;
 
 					if (pass)
