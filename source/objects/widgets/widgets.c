@@ -171,10 +171,18 @@ void widgets_initialize(
 {
 	short type;
 
+#ifdef HALO_LINUX
+	/* the native builds' pool (halo_port_capacity.h) */
+	widget_data = game_state_data_new(
+		"widget",
+		HALO_PORT_MAXIMUM_WIDGETS,
+		sizeof(struct widget_datum));
+#else
 	widget_data = game_state_data_new(
 		"widget",
 		MAXIMUM_WIDGETS_PER_MAP,
 		sizeof(struct widget_datum));
+#endif
 	match_assert(
 		"c:\\halo\\SOURCE\\objects\\widgets\\widgets.c",
 		46,
@@ -269,6 +277,19 @@ void widgets_new(
 				struct widget_type_definition *type_definition = code_001257a0(type);
 				long widget_index = datum_new(widget_data);
 
+#ifdef HALO_LINUX
+				/* (port) a Halo CE level as on the Xbox: past its 64, none */
+				{
+					extern boolean h2_scripts_level(void);
+
+					if (widget_index != NONE && DATUM_INDEX_TO_ABSOLUTE_INDEX(widget_index) >= MAXIMUM_WIDGETS_PER_MAP &&
+						!h2_scripts_level())
+					{
+						datum_delete(widget_data, widget_index);
+						widget_index = NONE;
+					}
+				}
+#endif
 				if (widget_index != NONE)
 				{
 					struct widget_datum *widget = widget_get(widget_index);
