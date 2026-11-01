@@ -501,6 +501,10 @@ struct object_made
 	section's response deals a damage effect - the fusion coils) */
 	float vitality;
 	boolean explosive;
+	/* (an explosive's stages, h2_explosive_port: read in object_read) */
+	float stage_health[3], stage_fuse[3], death_delay;
+	long stage_effect[3];
+	char stage_marker[16];
 	float glow_color[3];
 	long render_model;      /* Halo 2's render model tag (its nodes) */
 	struct h2_objanim *anim;    /* (a machine or control: Halo 2's device, nodes, animation, collision) */
@@ -8542,6 +8546,8 @@ at 0, the BSP at 4): one node, region and permutation holding the first
 permutation's BSPs of each region; a BSP of a node Halo 2 rotates from
 the object's frame left out (its 2D BSPs would not hold), one it moves
 moved (the render model's node, the inverse of its inverse at 0x2C) */
+H2_ALIGN static void explosive_port_write(struct region *r, unsigned long root, struct object_made const *object);
+
 H2_ALIGN static boolean object_collision_write(struct build *build, struct region *r, unsigned long root,
 	struct object_made const *object)
 {
@@ -8577,6 +8583,8 @@ H2_ALIGN static boolean object_collision_write(struct build *build, struct regio
 		writef(region_at(r, root + 0x08), object->vitality);
 		writef(region_at(r, root + 0xB8), -0.0001f);
 		region_reference(r, root + 0xBC, 'effe', build->explosion_effect_id);
+		/* (its stages: its body held at the last, the blast from h2_vehicle_wrecks.c) */
+		explosive_port_write(r, root, object);
 	}
 	field = region_block(r, root + 0x234, 1, 72);
 	if (r->b.failed)
@@ -11440,6 +11448,98 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag)
 	return build->model_count++;
 }
 
+/* an explosive object's stages off its damage sections (the model's: 0xBC, 0x38
+each: flags 4, vitality 8, instant responses 0xC, 0x50 each: flags 4, threshold
+8, region's new state 0x20, delay 0x2C; a response's state's looping effect its
+default variant's first region's, 0x50: regions 0x14, permutations 8, states
+0xC, 0x18 each, state 6, effect 8, marker 0x10). A section's response fires at
+body 1 - vitality x (1 - threshold); one killing or destroying the object (flags
+1, 0x80) lights its fuse, its delay; a section taking full damage as the object
+dies (flags 2) holds the last delay, the blast's. A fusion coil sparks at a
+quarter and blows 4 s on, at once if it is used up; Lockout's power module goes
+at a quarter; a battery has two stages and a 5 s fuse */
+H2_ALIGN static void object_stages_read(struct build *build, struct object_made *o, unsigned long model, unsigned long info)
+{
+	struct h2_cache *cache = build->cache;
+	long section_count, s, count = 0, k;
+	unsigned long sections;
+
+	for (k = 0; k < 3; k++)
+	{
+		o->stage_health[k] = -1.0f;
+		o->stage_fuse[k] = -1.0f;
+		o->stage_effect[k] = NONE;
+	}
+	o->death_delay = 0.0f;
+	o->stage_marker[0] = 0;
+	if (!h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
+		return;
+	for (s = 0; s < section_count; s++)
+	{
+		unsigned long section = sections + 0x38 * (unsigned long)s, responses;
+		long flags = (long)h2_cache_read32(cache, section + 4), response_count, r;
+		float vitality = readf((unsigned char const *)h2_cache_at(cache, section + 8, 4));
+
+		if (!h2_cache_block(cache, section + 0xC, 0x50, &response_count, &responses))
+			continue;
+		for (r = 0; r < response_count; r++)
+		{
+			unsigned long a = responses + 0x50 * (unsigned long)r;
+			long response_flags = (long)h2_cache_read32(cache, a + 4);
+			float threshold = readf((unsigned char const *)h2_cache_at(cache, a + 8, 4));
+			float delay = readf((unsigned char const *)h2_cache_at(cache, a + 0x2C, 4));
+			short state = (short)read16((unsigned char const *)h2_cache_at(cache, a + 0x20, 2));
+			float health = 1.0f - vitality * (1.0f - threshold);
+			boolean ends = (response_flags & 0x81) != 0;
+			long effect = NONE, variants, regions, permutations, states, q, at;
+			unsigned long variant, region, permutation, list;
+
+			if ((flags & 2) && ends)
+			{
+				if (delay > o->death_delay)
+					o->death_delay = delay;
+				continue;
+			}
+			if (health <= 0.0f)
+			{
+				if (ends && delay > o->death_delay)
+					o->death_delay = delay;
+				continue;
+			}
+			if (h2_cache_block(cache, model + 0x50, 0x38, &variants, &variant) && variants > 0 &&
+				h2_cache_block(cache, variant + 0x14, 0x14, &regions, &region) && regions > 0 &&
+				h2_cache_block(cache, region + 8, 0x20, &permutations, &permutation) && permutations > 0 &&
+				h2_cache_block(cache, permutation + 0xC, 0x18, &states, &list))
+			{
+				for (q = 0; q < states; q++)
+				{
+					if ((short)(h2_cache_read32(cache, list + 0x18 * (unsigned long)q + 4) >> 16) == state)
+					{
+						effect = h2_cache_reference(cache, list + 0x18 * (unsigned long)q + 8);
+						if (effect != NONE && !o->stage_marker[0])
+							h2_cache_string(cache, h2_cache_read32(cache, list + 0x18 * (unsigned long)q + 0x10), o->stage_marker, sizeof(o->stage_marker));
+					}
+				}
+			}
+			for (at = 0; at < count && o->stage_health[at] != health; at++)
+				;
+			if (at == 3)
+				continue;
+			if (at == count)
+				count++;
+			o->stage_health[at] = health;
+			if (effect != NONE)
+				o->stage_effect[at] = effect;
+			if (ends)
+				o->stage_fuse[at] = delay;
+		}
+	}
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 level: explosive %s: stages %.2f fuse %.2f, %.2f fuse %.2f, blast delay %.2f, marker '%s'\n", o->name,
+			o->stage_health[0], o->stage_fuse[0], o->stage_health[1], o->stage_fuse[1], o->death_delay, o->stage_marker);
+}
+
+
 /* the object an object tag is (made the first time: its model's - object
 at 0x34, hlmt, its render model at 0 - its kind, a gear machine's turn:
 machine type 2 at 0x11C, its turns a second at 0xC8, its axis its model's
@@ -11565,6 +11665,8 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 					}
 				}
 			}
+			if (o->explosive)
+				object_stages_read(build, o, model_tag.address, info);
 		}
 	}
 	/* (a machine or control: Halo 2's own device, nodes, position
@@ -14106,6 +14208,22 @@ H2_ALIGN static unsigned long long microseconds_now(void)
 #include "h2_weapons.c"
 /* Halo 2's effects (h2_effects.c: a part of this file too) */
 #include "h2_effects.c"
+
+H2_ALIGN static void explosive_port_write(struct region *r, unsigned long root, struct object_made const *object)
+{
+	unsigned long port = root + offsetof(struct damage_resistance, unused);
+	int k;
+
+	write32(region_at(r, port + offsetof(struct h2_explosive_port, mark)), H2_EXPLOSIVE_MARK);
+	writef(region_at(r, port + offsetof(struct h2_explosive_port, death_delay)), object->death_delay);
+	for (k = 0; k < 3; k++)
+	{
+		writef(region_at(r, port + offsetof(struct h2_explosive_port, stage_health) + 4 * k), object->stage_health[k]);
+		writef(region_at(r, port + offsetof(struct h2_explosive_port, stage_fuse) + 4 * k), object->stage_fuse[k]);
+		region_reference(r, port + offsetof(struct h2_explosive_port, stage_effect) + 16 * k, 0, 0xFFFFFFFFUL);
+	}
+	memcpy(region_at(r, port + offsetof(struct h2_explosive_port, marker)), object->stage_marker, sizeof(object->stage_marker));
+}
 /* Halo 2's main menu screen (h2_menu_make.c: the main menu's map only) */
 #include "h2_menu_make.c"
 
@@ -18322,9 +18440,12 @@ H2_ALIGN static boolean h2_level_build_made(
 				write32(region_at(&tags, root + 0x24), 1);      /* (runtime) its change colours scaled: computed */
 				write16(region_at(&tags, root + 0x108), 1);     /* body vitality */
 				write16(region_at(&tags, change + 2), 1);       /* scaled by A in */
+				/* (a fusion coil's H panels by health, channel_c_color's function in
+				fusion_coil_core: amber c67700 whole through red ff6666 to pink
+				ffa6a6 at the end; two ends here, the last) */
 				for (c = 0; c < 3; c++)
 				{
-					writef(region_at(&tags, change + 8 + 4 * c), 1.0f);
+					writef(region_at(&tags, change + 8 + 4 * c), strstr(object->name, "fusion_coil") ? (c ? 0.65f : 1.0f) : 1.0f);
 					writef(region_at(&tags, change + 0x14 + 4 * c), object->glow_color[c]);
 				}
 			}

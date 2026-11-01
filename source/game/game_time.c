@@ -662,6 +662,12 @@ void game_time_update(
 							void h2_phantoms_tick(void);
 
 							h2_phantoms_tick();
+							/* (and its explosive objects' fuses, h2_vehicle_wrecks.c) */
+							{
+								void h2_explosives_tick(void);
+
+								h2_explosives_tick();
+							}
 						}
 #endif
 						render_interpolation_tick();

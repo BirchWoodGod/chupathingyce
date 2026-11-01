@@ -51,6 +51,8 @@ HALO_H2_WRECK_TRACE: a hurt or dead vehicle's motion logged.
 #include "units/units.h"
 
 #include "h2_jolt_hull.h"
+#include "objects/damage_resistances.h"
+#include "physics/collision_model_definitions.h"
 #include "objects/object_definitions.h"
 
 #include <math.h>
@@ -943,3 +945,164 @@ boolean h2_water_contact(short event, boolean shallow, real_point3d const *point
 	return TRUE;
 }
 
+
+/* ---------- a Halo 2 level's explosive objects' stages */
+
+enum
+{
+	H2_EXPLOSIVES_MAXIMUM = 48,
+	H2_EXPLOSIVE_EFFECT_PERIOD = 60    /* (ticks: fusion_coil_major's 2 s event, again and again while it lasts) */
+};
+
+static struct
+{
+	long scenario;
+	short count;
+	struct
+	{
+		long object;
+		long blast_at;       /* (NONE: no fuse lit) */
+		long next_effect;
+		long effect;
+		unsigned char stages;
+	} slots[H2_EXPLOSIVES_MAXIMUM];
+} h2_explosives = { NONE };
+
+static struct h2_explosive_port const *h2_explosive_port_of(struct object_datum const *object)
+{
+	long collision = object_definition_get(object->definition_index)->object.collision_model.index;
+	struct h2_explosive_port const *port;
+
+	if (collision == NONE)
+		return NULL;
+	port = (struct h2_explosive_port const *)collision_model_definition_get(collision)->resistance.unused;
+	return port->mark == H2_EXPLOSIVE_MARK ? port : NULL;
+}
+
+/* (damage.c's object_damage_body, a body just hurt, not a unit's): Halo 2's stages:
+held alive until its fuse is out, its blast its own - see object_stages_read */
+void h2_explosive_damaged(long object_index)
+{
+	struct object_datum *object = object_get(object_index);
+	struct h2_explosive_port const *port = h2_explosive_port_of(object);
+	long now = game_time_get(), slot = NONE, i, s;
+
+	if (!port || network_game_distributed_client() || getenv("HALO_H2_NO_EXPLOSIVE_STAGES"))
+		return;
+	if (getenv("HALO_H2_HIT_LOG"))
+		platform_log("h2 explosive: %08lx body %.3f", (unsigned long)object_index, object->object.body_vitality);
+	if (h2_explosives.scenario != global_scenario_index)
+	{
+		h2_explosives.scenario = global_scenario_index;
+		h2_explosives.count = 0;
+	}
+	for (i = 0; i < h2_explosives.count && slot == NONE; i++)
+	{
+		if (h2_explosives.slots[i].object == object_index)
+			slot = i;
+	}
+	if (slot == NONE)
+	{
+		if (h2_explosives.count >= H2_EXPLOSIVES_MAXIMUM)
+			return;
+		slot = h2_explosives.count++;
+		h2_explosives.slots[slot].object = object_index;
+		h2_explosives.slots[slot].blast_at = NONE;
+		h2_explosives.slots[slot].effect = NONE;
+		h2_explosives.slots[slot].stages = 0;
+	}
+	for (s = 0; s < 3; s++)
+	{
+		if (port->stage_health[s] > 0.0f && object->object.body_vitality <= port->stage_health[s] &&
+			!TEST_FLAG(h2_explosives.slots[slot].stages, s))
+		{
+			SET_FLAG(h2_explosives.slots[slot].stages, s, TRUE);
+			if (port->stage_effect[s].index != NONE)
+			{
+				h2_explosives.slots[slot].effect = port->stage_effect[s].index;
+				h2_explosives.slots[slot].next_effect = now;
+			}
+			if (port->stage_fuse[s] >= 0.0f)
+			{
+				long at = now + (long)((port->stage_fuse[s] + port->death_delay) * 30.0f);
+
+				if (h2_explosives.slots[slot].blast_at == NONE || at < h2_explosives.slots[slot].blast_at)
+					h2_explosives.slots[slot].blast_at = at;
+			}
+		}
+	}
+	if (object->object.body_vitality <= 0.0f)
+	{
+		long at = now + (long)(port->death_delay * 30.0f);
+
+		object->object.body_vitality = 0.001f;
+		if (h2_explosives.slots[slot].blast_at == NONE || at < h2_explosives.slots[slot].blast_at)
+			h2_explosives.slots[slot].blast_at = at;
+	}
+}
+
+/* (damage.c's object_destroy) an explosive's blast, unattached at its marker */
+boolean h2_explosive_blast(long object_index, long effect_index)
+{
+	struct object_datum *object = object_get(object_index);
+	struct h2_explosive_port const *port = h2_explosive_port_of(object);
+	char const *names[1] = { "replace" };
+	real_point3d point = object->object.bounding_sphere_center;
+	real_vector3d forward = object->object.up;
+	struct object_marker marker;
+
+	if (!port || effect_index == NONE)
+		return FALSE;
+	if (port->marker[0] && object_get_marker_by_name(object_index, port->marker, &marker, 1) > 0)
+		point = marker.matrix.position;
+	effect_new_unattached_from_markers(effect_index, object_index, NULL, 1, names, &point, &forward, 1.0f, 1.0f, NULL, NULL, FALSE);
+	return TRUE;
+}
+
+/* (the game's tick) the explosives' sparks and fuses */
+void h2_explosives_tick(void)
+{
+	long now, i;
+
+	if (!h2_explosives.count)
+		return;
+	if (h2_explosives.scenario != global_scenario_index)
+	{
+		h2_explosives.count = 0;
+		return;
+	}
+	now = game_time_get();
+	for (i = h2_explosives.count - 1; i >= 0; i--)
+	{
+		long object_index = h2_explosives.slots[i].object;
+		struct object_datum *object = object_try_and_get(object_index);
+		struct h2_explosive_port const *port = object ? h2_explosive_port_of(object) : NULL;
+
+		if (!port)
+		{
+			h2_explosives.slots[i] = h2_explosives.slots[--h2_explosives.count];
+			continue;
+		}
+		if (h2_explosives.slots[i].effect != NONE && now >= h2_explosives.slots[i].next_effect)
+		{
+			char const *names[1];
+			real_point3d point = object->object.bounding_sphere_center;
+			real_vector3d forward = object->object.up;
+			struct object_marker marker;
+
+			names[0] = "replace";
+			if (port->marker[0] && object_get_marker_by_name(object_index, port->marker, &marker, 1) > 0)
+				point = marker.matrix.position;
+			effect_new_unattached_from_markers(h2_explosives.slots[i].effect, object_index, NULL, 1, names, &point, &forward, 1.0f, 1.0f, NULL, NULL, FALSE);
+			h2_explosives.slots[i].next_effect = now + H2_EXPLOSIVE_EFFECT_PERIOD;
+		}
+		if (h2_explosives.slots[i].blast_at != NONE && now >= h2_explosives.slots[i].blast_at)
+		{
+			if (getenv("HALO_H2_HIT_LOG"))
+				platform_log("h2 explosive: %08lx blows up", (unsigned long)object_index);
+			h2_explosives.slots[i] = h2_explosives.slots[--h2_explosives.count];
+			object->object.body_vitality = -1.0f;
+			object_destroy(object_index);
+		}
+	}
+}
