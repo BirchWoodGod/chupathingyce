@@ -2250,6 +2250,9 @@ static struct
 	boolean route_timing;
 	long route_searches, route_microseconds, route_worst, route_tick, route_tick_sum, route_worst_tick, route_tick_count, route_worst_tick_count;
 	boolean order_camo[RT_MAXIMUM_ACTORS];
+	long surprise_actor[RT_MAXIMUM_ACTORS], surprise_start[RT_MAXIMUM_ACTORS], surprises;
+	char surprise_state[RT_MAXIMUM_ACTORS];
+	boolean surprise_walking[RT_MAXIMUM_ACTORS];
 	real_point3d foot_route_from[RT_MAXIMUM_ACTORS];
 	long foot_route_started[RT_MAXIMUM_ACTORS];
 	long foot_routes, foot_route_failures, foot_hops, foot_hoists;
@@ -5974,6 +5977,50 @@ H2_ALIGN void h2_ai_actor_orders(
 			}
 		}
 	}
+	/* Halo 2's "surprise" behaviour, as the real engine shows it (no code of it
+	read): 03a, live mission and trials, a Jackal pair and a Hunter, first
+	in contact with a still player at 8 wu or under, status 8, walk to it at
+	patrol pace (0.43, 0.6 wu/s) and hold their fire, for some 20 seconds, then
+	fight at about 1 wu. Marked mine, not seen: only against a player, only
+	within 10 wu, and over once the target shoots or hurts them. Grunts: first
+	hit 25.6 s, closing to 0.7 wu, its stack not seen */
+	if (actor->target.target_prop_index != NONE && actor->meta.unit_index != NONE && !command_script_of_actor(actor_index) &&
+		DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS && !getenv("HALO_H2_AI_NO_SURPRISE"))
+	{
+		char const *name = actor->meta.definition_index != NONE ? tag_get_name(actor->meta.definition_index) : "";
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+		struct prop_datum *prop = prop_get(actor->target.target_prop_index);
+
+		if (rt.surprise_actor[absolute] != actor_index)
+		{
+			rt.surprise_actor[absolute] = actor_index;
+			rt.surprise_state[absolute] = 0;
+		}
+		rt.surprise_walking[absolute] = FALSE;
+		if ((strstr(name, "\\jackal") || strstr(name, "\\hunter") || strstr(name, "\\grunt")) && !strstr(name, "sniper") && prop->player && actor->state.combat_status >= 4)
+		{
+			real distance = (real)sqrt(distance_squared(&object_get(actor->meta.unit_index)->object.position, &prop->body_position));
+
+			if (rt.surprise_state[absolute] == 0 && distance <= 10.0f)
+			{
+				rt.surprise_state[absolute] = 1;
+				rt.surprise_start[absolute] = game_time_get();
+				rt.surprises++;
+			}
+			if (rt.surprise_state[absolute] == 1)
+			{
+				if (distance < 1.8f || game_time_get() - rt.surprise_start[absolute] > 600 || prop->shooting || prop->currently_damaging_me)
+					rt.surprise_state[absolute] = 2;
+				else
+				{
+					actor->orders.combat.shoot_at_target = FALSE;
+					actor->orders.combat.throw_grenade = FALSE;
+					actor->orders.move.override_movement_type = _actor_movement_type_alert;
+					rt.surprise_walking[absolute] = TRUE;
+				}
+			}
+		}
+	}
 	/* (a sniper crouches where it stands: the real engine's, 03a, firing from a knee) */
 	if (actor->meta.definition_index != NONE && strstr(tag_get_name(actor->meta.definition_index), "jackal_sniper"))
 		actor->orders.move.stationary_crouch = TRUE;
@@ -6807,7 +6854,9 @@ H2_ALIGN void h2_ai_actor_output(
 		way - a ledge joined to the ground below only by Halo 2's jump links: 03a's first
 		Elites stood on theirs, the real ones walk down to their order's nearest
 		position: the sector mesh to its squad's position nearest the target) */
-		if (!actor->control.moving && actor->state.combat_status >= 4 && actor->target.target_prop_index != NONE &&
+		if (rt.surprise_walking[absolute] && actor->control.moving)
+			actor_move_halt(actor_index);
+		if ((!actor->control.moving || rt.surprise_walking[absolute]) && actor->state.combat_status >= 4 && actor->target.target_prop_index != NONE &&
 			rt.foot_route_until[absolute] <= game_time_get() && game_time_get() >= rt.foot_advance_next[absolute] &&
 			(actor->state.action == _actor_action_fight || actor->state.action == _actor_action_uncover || actor->state.action == _actor_action_guard ||
 				actor->state.action == _actor_action_search || actor->state.action == _actor_action_charge) &&
@@ -6819,7 +6868,7 @@ H2_ALIGN void h2_ai_actor_output(
 				rt.nav[global_structure_bsp_index] : NULL;
 
 			rt.foot_advance_next[absolute] = game_time_get() + 90;
-			if (n && actor->state.action == _actor_action_charge)
+			if (n && (actor->state.action == _actor_action_charge || rt.surprise_walking[absolute]))
 			{
 				/* (a charge goes at its target, and this engine's found it no way -
 				a Hunter stood 8 wu off for good) */
