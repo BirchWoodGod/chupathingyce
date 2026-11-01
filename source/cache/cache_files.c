@@ -1630,6 +1630,10 @@ boolean cache_files_give_time_to_precache(
 	return result;
 }
 
+#ifdef HALO_LINUX
+void game_loading_screen_h2_wait(void);
+#endif
+
 long scenario_tags_load(
 	char const *scenario_name)
 {
@@ -1749,6 +1753,11 @@ long scenario_tags_load(
 			while (!read_complete)
 			{
 				SwitchToThread();
+#ifdef HALO_LINUX
+				/* port: Halo 2's loading screen goes on while the tags read
+				(game.c; nothing when it is not up) */
+				game_loading_screen_h2_wait();
+#endif
 			}
 
 			/* port (from OpenCE, MrBruh's "Harden map and network input"):

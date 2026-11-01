@@ -1865,6 +1865,32 @@ boolean h2_level_description(char const *maps_directory, char const *name, char 
 	return kept[i].text[0] != 0;
 }
 
+/* a Halo 2 multiplayer map's own description (its level data's, the line
+the map select shows: Zanzibar's "Take your fight to the beach..."), for the
+loading screen (h2_loading.c): TRUE with it in out */
+H2_ALIGN boolean h2_level_multiplayer_description(char const *maps_directory, char const *name, char *out, long out_size)
+{
+	char why[H2_CACHE_WHY_SIZE], words[H2_MENU_WORDS], description[H2_MENU_DESCRIPTION];
+	struct h2_cache *level;
+	boolean found = FALSE;
+
+	if (out_size > 0)
+		out[0] = 0;
+	if (!maps_directory || !maps_directory[0] || !name || !name[0] || out_size <= 0 || !h2_level_is_halo2_map(maps_directory, name) ||
+		!(level = h2_cache_open(maps_directory, name, why, sizeof(why))))
+	{
+		return FALSE;
+	}
+	description[0] = 0;
+	if (h2m_multiplayer_level(level, words, sizeof(words), description, sizeof(description), NULL, NULL) && description[0])
+	{
+		snprintf(out, (size_t)out_size, "%s", description);
+		found = TRUE;
+	}
+	h2_cache_close(level);
+	return found;
+}
+
 /* ---- a map's picture for the other menus (h2_map_picture.c) */
 
 /* the picture of the maps folder's Halo 2 map `name` - a multiplayer map's
