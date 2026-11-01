@@ -163,6 +163,12 @@ short main_get_window_count(
 
 struct render_globals render;
 
+#ifdef HALO_LINUX
+/* (port/linux/game/h2_loading.c: Halo 2's loading screen) */
+boolean h2_loading_active(void);
+void h2_loading_draw(real progress);
+#endif
+
 static boolean render_invalid_fog_warning_displayed;
 
 extern short global_screenshot_count;
@@ -298,7 +304,9 @@ void render_frame_pregame(
 		the display, its frames would leave the back buffer black */
 		real loading_progress;
 
-		if (!game_map_loading_in_progress(&loading_progress))
+		/* (Halo 2's loading screen, h2_loading.c, is drawn with the
+		menus' quads at the display's resolution) */
+		if (!game_map_loading_in_progress(&loading_progress) || h2_loading_active())
 			rasterizer_interface_begin();
 	}
 	halo_screen_ui_offset(TRUE);
@@ -311,7 +319,16 @@ void render_frame_pregame(
 
 	{
 		real progress;
-		if (game_map_loading_in_progress(&progress))
+		boolean loading = game_map_loading_in_progress(&progress);
+
+#ifdef HALO_LINUX
+		/* (Halo 2's loading screen stays up from the cache copy through
+		the level's load, whether the map is copying or loading) */
+		if (h2_loading_active())
+			h2_loading_draw(progress);
+		else
+#endif
+		if (loading)
 		{
 			progress_bar_display(progress);
 		}

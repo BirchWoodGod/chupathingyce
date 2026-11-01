@@ -99,6 +99,10 @@ char const *h2_level_title(char const *maps_directory, char const *name);
 TRUE with it in out, FALSE with none there */
 boolean h2_level_description(char const *maps_directory, char const *name, char *out, long out_size);
 
+/* a Halo 2 multiplayer map's own description (its level data's), for the
+loading screen: TRUE with it in out, FALSE with none there */
+boolean h2_level_multiplayer_description(char const *maps_directory, char const *name, char *out, long out_size);
+
 /* the maps folder the last level was asked for from ("" before one) */
 char const *h2_level_maps_directory(void);
 
