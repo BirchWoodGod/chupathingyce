@@ -2222,6 +2222,7 @@ static struct
 	long stuck_seconds, moving_seconds;
 	long positions_given_up;
 	short squad_peak[MAXIMUM_SQUADS];
+	short only_squad;
 	long last_men;
 	long foot_route_until[RT_MAXIMUM_ACTORS];
 	real_point3d foot_route_from[RT_MAXIMUM_ACTORS];
@@ -7398,6 +7399,9 @@ void h2_ai_test_command(char const *text)
 				squad_order_set(squad, i);
 		}
 	}
+	/* ("only": a trial's: every other squad erased, each half second) */
+	else if (!strcmp(verb, "only"))
+		rt.only_squad = squad + 1;
 	else if (!strcmp(verb, "see"))
 	{
 		if (squad_reference(squad) != NONE && local_player_get_player_index(0) != NONE &&
@@ -10640,6 +10644,16 @@ H2_ALIGN void h2_ai_update(
 		stuck_update();
 	if (game_time_get() % 30 == 7)
 		brutes_last_man_update();
+	if (rt.only_squad && game_time_get() % 15 == 3)
+	{
+		short s;
+
+		for (s = 0; s < rt.squad_count; s++)
+		{
+			if (s != rt.only_squad - 1 && squad_reference(s) != NONE)
+				ai_scripting_erase(squad_reference(s));
+		}
+	}
 	flyers_update();
 	ground_cargo_update();
 	flood_update();
