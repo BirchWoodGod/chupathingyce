@@ -4366,6 +4366,33 @@ H2_ALIGN static void ai_vehicle_enter_evaluate(short function_index, long thread
 		return;
 	if (count > 1 && a[1] != NONE && object_try_and_get(a[1]))
 	{
+		struct hs_function_definition const *function = h2_scripts_function_get(function_index);
+
+		/* (ai_vehicle_enter_immediate: hs_doc, "snapped into a vehicle, in the
+		substring-specified seats": 03a's intro Warthogs' drivers have no walk
+		in them, the scene has them drive off at once) */
+		if (function && !strcmp(function->name, "ai_vehicle_enter_immediate"))
+		{
+			static long actors[RT_MAXIMUM_ACTORS];
+			static char const *const any[] = { "", NULL };
+			char const *labels[2];
+			short actor_count = actors_of(a[0], actors, RT_MAXIMUM_ACTORS), n;
+
+			labels[0] = count > 2 && a[2] != NONE && a[2] ? (char const *)a[2] : "";
+			labels[1] = NULL;
+			for (n = 0; n < actor_count; n++)
+			{
+				long unit = actor_get(actors[n])->meta.unit_index;
+
+				if (unit != NONE && object_try_and_get(unit) && object_get(unit)->object.parent_object_index == NONE &&
+					!seat_take(unit, a[1], labels))
+				{
+					seat_take(unit, a[1], any);
+				}
+			}
+			hs_return(thread_index, 0);
+			return;
+		}
 		squad_count = squads_of(a[0], squads, MAXIMUM_SQUADS);
 		for (i = 0; i < squad_count; i++)
 		{

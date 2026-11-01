@@ -2786,6 +2786,9 @@ H2_ALIGN static void object_set_velocity_evaluate(short function_index, long thr
 		left.i = object->object.up.j * object->object.forward.k - object->object.up.k * object->object.forward.j;
 		left.j = object->object.up.k * object->object.forward.i - object->object.up.i * object->object.forward.k;
 		left.k = object->object.up.i * object->object.forward.j - object->object.up.j * object->object.forward.i;
+		/* (Halo 2's velocities are per second - MCC's sets it as given, a Warthog's
+		11 its top speed -, this engine's per tick) */
+		f /= 30.0f, l /= 30.0f, u /= 30.0f;
 		object->object.translational_velocity.i = f * object->object.forward.i + l * left.i + u * object->object.up.i;
 		object->object.translational_velocity.j = f * object->object.forward.j + l * left.j + u * object->object.up.j;
 		object->object.translational_velocity.k = f * object->object.forward.k + l * left.k + u * object->object.up.k;
@@ -2914,6 +2917,27 @@ H2_ALIGN static void object_cinematic_lod_evaluate(short function_index, long th
 		return;
 	if (a[0] != NONE && (object = object_try_and_get(a[0])) != NULL)
 		SET_FLAG(object->object.flags, _object_movie_star_bit, ((union value *)&a[1])->b);
+	hs_return(thread_index, 0);
+}
+
+/* pvs_set_object (object), pvs_clear: hs_doc, "the special place that activates
+everything it sees", the engine's own (objects.c). 03a's intro has it on a
+Pelican: the Warthogs on the plaza below, out of the player's view, stayed
+inactive and their drivers dormant */
+H2_ALIGN static void pvs_set_object_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_any(function_index, thread_index, 1, initialize);
+
+	if (!a)
+		return;
+	object_pvs_set_object(a[0] != NONE && object_try_and_get(a[0]) ? a[0] : NONE);
+	hs_return(thread_index, 0);
+}
+
+H2_ALIGN static void pvs_clear_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	(void)function_index, (void)initialize;
+	object_pvs_clear();
 	hs_return(thread_index, 0);
 }
 
@@ -3320,6 +3344,8 @@ static struct native_function const native_functions[] =
 	{ "cinematic_screen_effect_set_crossfade", _hs_type_void, screen_effect_evaluate, 1, { _hs_type_real } },
 	{ "cinematic_screen_effect_set_crossfade2", _hs_type_void, screen_effect_evaluate, 2, { _hs_type_real, _hs_type_real } },
 	{ "object_cinematic_lod", _hs_type_void, object_cinematic_lod_evaluate, NONE, { 0 } },
+	{ "pvs_set_object", _hs_type_void, pvs_set_object_evaluate, NONE, { 0 } },
+	{ "pvs_clear", _hs_type_void, pvs_clear_evaluate, 0, { 0 } },
 	{ "rasterizer_bloom_override", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_boolean } },
 	{ "rasterizer_bloom_override_reset", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_boolean } },
 	{ "rasterizer_bloom_override_threshold", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_real } },
