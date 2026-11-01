@@ -628,6 +628,8 @@ struct build
 	long page_count;
 	struct placed_page { long page, palette; short atlas; long x, y, w, h; unsigned char bright[3]; } *placed;
 	long placed_count, placed_capacity;
+	struct placed_page light_pages[64];   /* (page_of_cluster_light's) */
+	long light_page_count;
 	float lightmap_scale;
 	long lightmap_shift;
 	float lightmap_gamma;       /* (the response: scale * light^gamma) */
@@ -7006,30 +7008,28 @@ H2_ALIGN static void page_bright_measure(struct build *build, struct placed_page
 /* a small page of that light, for an instance with no page of its own */
 H2_ALIGN static struct placed_page *page_of_cluster_light(struct build *build, unsigned char const rgb[3])
 {
-	static struct placed_page made[64];
-	static struct build *made_for;
-	static long made_count;
+	struct placed_page *made = build->light_pages;
 	long i, x, y;
 	short a;
 
-	if (made_for != build)
-		made_for = build, made_count = 0;
-	for (i = 0; i < made_count; i++)
+	for (i = 0; i < build->light_page_count; i++)
 	{
 		if (!memcmp(made[i].bright, rgb, 3))
 			return &made[i];
 	}
-	if (made_count >= 64 || (a = atlas_place(build, 8, 8, &x, &y)) == NONE)
+	if (build->light_page_count >= 64 || (a = atlas_place(build, 8, 8, &x, &y)) == NONE)
 		return page_neutral(build);
-	made[made_count].atlas = a;
-	made[made_count].x = x;
-	made[made_count].y = y;
-	made[made_count].w = made[made_count].h = 8;
-	made[made_count].page = 0x40000000L + made_count;   /* (past every page: its incident directions kept) */
-	memcpy(made[made_count].bright, rgb, 3);
+	made += build->light_page_count;
+	made->atlas = a;
+	made->x = x;
+	made->y = y;
+	made->w = made->h = 8;
+	made->page = 0x40000000L + build->light_page_count;   /* (past every page: its incident directions kept) */
+	memcpy(made->bright, rgb, 3);
 	for (i = 0; i < 64; i++)
 		memcpy(build->atlases[a].rgb + 3 * ((y + i / 8) * LIGHTMAP_ATLAS + x + i % 8), rgb, 3);
-	return &made[made_count++];
+	build->light_page_count++;
+	return made;
 }
 
 H2_ALIGN static struct placed_page *page_place(struct build *build, long page, long palette)
@@ -12826,6 +12826,7 @@ H2_ALIGN static boolean level_gather(struct build *build)
 
 	/* the lightmap's pages for clusters and instances */
 	memset(cluster_light_known, 0, sizeof(cluster_light_known));
+	build->light_page_count = 0;
 	if (lightmaps_begin(build))
 	{
 		h2_cache_block(cache, build->lightmap_group + 0x28, 4, &cluster_info_count, &cluster_info);
