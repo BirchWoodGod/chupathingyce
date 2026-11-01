@@ -15014,10 +15014,18 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 				free(out);
 		}
 	}
-	/* (a detail map: this engine doubles a detail (biased multiply), Halo
-	2's average a half - its colours scaled so they average a half: each
-	DXT block's two colour ends; 32-bit texels each) */
-	if ((b->neutral && !getenv("HALO_H2_DETAIL_AS_IS")) || b->colour_scale > 0.0f)
+	/* (a detail map: both doubled as they are - Halo 2's pass is
+	2 base detail, unscaled, so a detail averaging above a half lifts its
+	surface: Containment's snow and rock read 1.3 times darker with theirs
+	scaled to a half, and all but Relic of eight maps measured closer to
+	the tag build as they are. The classic tier, with no overbright
+	lightmap, still scales them (its detail colours to average a half:
+	each DXT block's two colour ends; 32-bit texels each);
+	HALO_H2_DETAIL_NEUTRAL=1 scales in any tier) */
+	boolean detail_neutral = b->neutral && !getenv("HALO_H2_DETAIL_AS_IS") &&
+		(h2_lighting_tier() != _h2_lighting_tier_h2 || getenv("HALO_H2_DETAIL_NEUTRAL"));
+
+	if (detail_neutral || b->colour_scale > 0.0f)
 	{
 		unsigned long k, stride = b->format == 14 ? 8 : (b->format == 15 || b->format == 16) ? 16 : 0, colour = stride == 16 ? 8 : 0;
 		double sum = 0.0;
@@ -15071,7 +15079,7 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 			0.25 0.1 0 by default: whole up close, gone from a distance, where a
 			detail tiled 32 times a base map (the cliffs' slate) reads as a
 			grid over the rock) */
-			if (b->neutral && !getenv("HALO_H2_DETAIL_AS_IS"))
+			if (detail_neutral)
 			{
 				float fade[16] = { 1.0f, 0.5f, 0.25f, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 				char const *text = getenv("HALO_H2_DETAIL_FADE");
