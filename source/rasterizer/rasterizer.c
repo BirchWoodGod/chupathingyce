@@ -1645,6 +1645,22 @@ void rasterizer_psuedo_dynamic_screen_quad_draw(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port) count quads (4 vertices each) of one state in one draw */
+void rasterizer_psuedo_dynamic_screen_quads_draw(
+	struct rasterizer_dynamic_screen_geometry_parameters *parameters,
+	struct dynamic_screen_vertex *vertices,
+	long count)
+{
+	extern long rasterizer_screen_quads_count;
+
+	rasterizer_screen_quads_count = count;
+	_rasterizer_psuedo_dynamic_screen_quad_draw(parameters, vertices);
+	rasterizer_screen_quads_count = 1;
+	return;
+}
+#endif
+
 void rasterizer_widget_submit(
 	long object_index,
 	long widget_index,

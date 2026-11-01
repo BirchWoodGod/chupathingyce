@@ -254,6 +254,11 @@ void _rasterizer_hud_end(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port) how many quads the next screen quad draw's vertices hold */
+long rasterizer_screen_quads_count = 1;
+#endif
+
 void _rasterizer_psuedo_dynamic_screen_quad_draw(
 	struct rasterizer_dynamic_screen_geometry_parameters *parameters,
 	struct dynamic_screen_vertex *vertices)
@@ -648,12 +653,34 @@ void _rasterizer_psuedo_dynamic_screen_quad_draw(
 		SCREEN_GEOMETRY_VERTEX_TYPE,
 		SCREEN_GEOMETRY_VERTEX_SHADER_PERMUTATION);
 
-	IDirect3DDevice8_Begin(global_d3d_device, D3DPT_TRIANGLEFAN);
-	for (vertex_index = 0; vertex_index < NUMBER_OF_VERTICES_PER_QUADRILATERAL; vertex_index++)
+#ifdef HALO_LINUX
+	/* (port, rasterizer_psuedo_dynamic_screen_quads_draw) several quads of
+	one state in one draw */
+	if (rasterizer_screen_quads_count > 1)
 	{
-		submit_screen_vertex(&vertices[vertex_index]);
+		static short const corners[6] = { 0, 1, 2, 0, 2, 3 };
+		long quad_index;
+
+		IDirect3DDevice8_Begin(global_d3d_device, D3DPT_TRIANGLELIST);
+		for (quad_index = 0; quad_index < rasterizer_screen_quads_count; quad_index++)
+		{
+			for (vertex_index = 0; vertex_index < 6; vertex_index++)
+			{
+				submit_screen_vertex(&vertices[quad_index * NUMBER_OF_VERTICES_PER_QUADRILATERAL + corners[vertex_index]]);
+			}
+		}
+		IDirect3DDevice8_End(global_d3d_device);
 	}
-	IDirect3DDevice8_End(global_d3d_device);
+	else
+#endif
+	{
+		IDirect3DDevice8_Begin(global_d3d_device, D3DPT_TRIANGLEFAN);
+		for (vertex_index = 0; vertex_index < NUMBER_OF_VERTICES_PER_QUADRILATERAL; vertex_index++)
+		{
+			submit_screen_vertex(&vertices[vertex_index]);
+		}
+		IDirect3DDevice8_End(global_d3d_device);
+	}
 
 	IDirect3DDevice8_SetTextureStageState(
 		global_d3d_device,

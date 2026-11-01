@@ -620,6 +620,12 @@ void rasterizer_dynamic_unlit_geometry_draw(
 void rasterizer_dynamic_lit_geometry_draw(
 	void const *vertices,
 	void const *parameters);
+#ifdef HALO_LINUX
+void rasterizer_psuedo_dynamic_screen_quads_draw(
+	struct rasterizer_dynamic_screen_geometry_parameters *parameters,
+	struct dynamic_screen_vertex *vertices,
+	long count);
+#endif
 void rasterizer_psuedo_dynamic_screen_quad_draw(
 	struct rasterizer_dynamic_screen_geometry_parameters *parameters,
 	struct dynamic_screen_vertex *vertices);
