@@ -1526,6 +1526,13 @@ static void object_damage_body(
 		/* port: a Halo 2 level's body regeneration stunned */
 		if (actual_damage > 0.f)
 			h2_damage_body_damaged(object_index, actual_damage * maximum_body_vitality);
+		/* port: a Halo 2 level's explosive object's stages (port/linux/game/h2_vehicle_wrecks.c) */
+		if (actual_damage > 0.f && !TEST_FLAG(_object_mask_unit, object->object.type))
+		{
+			extern void h2_explosive_damaged(long object_index);
+
+			h2_explosive_damaged(object_index);
+		}
 		/* port: a Halo 2 level's vehicle's damage sections - its model's
 		regions dented, torn, thrown off (port/linux/game/h2_vehicle_damage.c) */
 		if (object->object.type == _object_type_vehicle)
