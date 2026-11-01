@@ -2450,10 +2450,10 @@ static void h3_campaign_update(struct widget_instance *widget)
 		boolean resumes = same_level && h3_campaign.saved_difficulty == h3_campaign.difficulty;
 		struct widget_instance *warning = named(screen, "warning");
 
-		snprintf(text, sizeof(text), "%s", coop ? T("Co-op at Mission Start") : resumes ? T("at Last Checkpoint") :
-			T("at Mission Start"));
-		if (text[0] >= 'a' && text[0] <= 'z')
-			text[0] = (char)(text[0] - 'a' + 'A');
+		/* (the log keeps the whole sentence the tests read; the screen's caption is shorter, below) */
+		snprintf(text, sizeof(text), "%s %s %s\n%s", h3_campaign_h2() ? h3_campaign_h2_name() : T(h3_level_names[h3_campaign.level]),
+			T("on"), T(h3_difficulty_names[h3_campaign.difficulty]), coop ? T("Co-op at Mission Start") :
+			resumes ? T("at Last Checkpoint") : T("at Mission Start"));
 		/* (Halo 2's mission: its own short description; Halo CE's: where the game starts) */
 		if (h3_campaign_h2())
 		{
@@ -2465,7 +2465,15 @@ static void h3_campaign_update(struct widget_instance *widget)
 			h3_dialog_text_wrapped(named(screen, "caption"), description);
 		}
 		else
-			text_show(named(screen, "caption"), text);
+		{
+			char caption[96];
+
+			snprintf(caption, sizeof(caption), "%s", coop ? T("Co-op at Mission Start") : resumes ? T("at Last Checkpoint") :
+				T("at Mission Start"));
+			if (caption[0] >= 'a' && caption[0] <= 'z')
+				caption[0] = (char)(caption[0] - 'a' + 'A');
+			text_show(named(screen, "caption"), caption);
+		}
 		/* (said when it changes: the tests read it) */
 		{
 			static char said[192];
