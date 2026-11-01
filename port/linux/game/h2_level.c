@@ -11963,7 +11963,7 @@ H2_ALIGN static void decorators_add(struct build *build)
 					if (type != 0)
 					{
 						for (k = 0; k < 3; k++)
-							texel[k] *= 0.4f;
+							texel[k] = 0.1f + texel[k] * 0.4f;
 					}
 					x = cell_index % columns;
 					y = cell_index / columns;
@@ -11977,8 +11977,11 @@ H2_ALIGN static void decorators_add(struct build *build)
 						place; its height the permutation's size, by the class's scale
 						- HALO_H2_DECORATOR_QUAD_SCALE to try another) */
 						float const *sprite = set->sprites[shader_pass][((data >> 8) & 255) % set->sprite_count[shader_pass]];
-						float class_scale = readf(c + 8);
-						float height = scale * (class_scale > 0.0f ? class_scale : 1.0f);
+						/* (its height the permutation's size by the sprite's share of its
+						sheet's height: the plate's sprites are drawn to one scale - grass
+						0.875 of the sheet, Sanctuary's salal 0.62; by the size alone they
+						stood twice the tag test's) */
+						float height = scale * (sprite[3] > sprite[2] ? sprite[3] - sprite[2] : 1.0f);
 						float width, u0 = sprite[0], u1 = sprite[1], v0 = sprite[2], v1 = sprite[3];
 						int quad, corner;
 
