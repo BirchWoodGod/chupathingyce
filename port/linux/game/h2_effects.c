@@ -1292,7 +1292,8 @@ H2_ALIGN static boolean h2fx_mesh_model(struct build *build, struct h2fx_emitter
 	color_medium, color_wide, color_sharp; vertex constants the noises'
 	scales. MCC shield_recharge: df832f 000000 f7e093, 6 and 3) */
 	m->plasma_sheet = NONE;
-	if (strstr(template_name, "particle_plasma") && !getenv("HALO_H2_NO_PARTICLE_PLASMA"))
+	if (strstr(template_name, "particle_plasma") && strstr(h2_cache_tag_name(cache, prtm), "shield_recharge") &&
+		!getenv("HALO_H2_NO_PARTICLE_PLASMA"))
 	{
 		long definition_count, pixel_count, vertex_count;
 		unsigned long definitions, pixels, vertex_block;
