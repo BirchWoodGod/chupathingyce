@@ -2119,6 +2119,7 @@ static long nav_locate(struct rt_nav const *n, real_point3d const *point);
 H2_ALIGN static void flood_read(struct h2_cache *cache);
 H2_ALIGN static void flood_feign_read(struct h2_cache *cache);
 static void flood_ready(void);
+static boolean flier_line_blocked(real_point3d const *from, real_vector3d const *line, long ignore);
 
 struct rt_command_script
 {
@@ -2226,7 +2227,9 @@ static struct
 	real_point3d foot_route_from[RT_MAXIMUM_ACTORS];
 	long foot_route_started[RT_MAXIMUM_ACTORS];
 	long foot_routes, foot_route_failures, foot_hops, foot_hoists;
-	long fliers_moved;
+	long fliers_moved, flier_turns_made;
+	real_vector3d flier_turns[RT_MAXIMUM_ACTORS];
+	long flier_turn_times[RT_MAXIMUM_ACTORS];
 	real_point3d flier_goals[RT_MAXIMUM_ACTORS];
 	long flier_goal_times[RT_MAXIMUM_ACTORS];
 	boolean trigger_test_logged;
@@ -5931,13 +5934,43 @@ H2_ALIGN void h2_ai_actor_orders(
 			length = (real)sqrt(to.i * to.i + to.j * to.j);
 			if (length > 0.01f)
 			{
-				real c = (real)cos(angle), sn = (real)sin(angle);
 				real x = to.i / length, y = to.j / length;
-				real_point3d point;
+				real_point3d point, sees = at;
+				real best = 1e30f;
+				short k;
+				boolean found = FALSE;
 
-				point.x = at.x + range * (c * x - sn * y);
-				point.y = at.y + range * (sn * x + c * y);
-				point.z = at.z + 1.0f + real_seed_random(get_global_random_seed_address()) * 1.5f;
+				/* (of eight points round the target - the nearest it has in its own
+				direction first - the nearest to it that sees the target: a Sentinel
+				pressed against the pipes of 04b's silo for good, and real ones
+				move until they see) */
+				sees.z += 0.5f;
+				for (k = 0; k < 8; k++)
+				{
+					real turn = angle + (real)k * 0.7853982f, ring = range * (k & 1 ? 0.7f : 1.0f);
+					real c = (real)cos(turn), sn = (real)sin(turn);
+					real_point3d test;
+					real_vector3d line;
+					real d;
+
+					test.x = at.x + ring * (c * x - sn * y);
+					test.y = at.y + ring * (sn * x + c * y);
+					test.z = at.z + 1.0f + 0.2f * (real)k;
+					d = distance_squared(&test, &from);
+					if (d >= best)
+						continue;
+					vector_from_points3d(&test, &sees, &line);
+					if (!flier_line_blocked(&test, &line, prop->unit_index))
+					{
+						best = d, point = test, found = TRUE;
+					}
+				}
+				if (!found)
+				{
+					point.x = at.x + range * x;
+					point.y = at.y + range * y;
+					point.z = at.z + 1.5f;
+				}
 				rt.flier_goals[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS] = point;
 				rt.flier_goal_times[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS] = game_time_get();
 				rt.fliers_moved++;
@@ -6482,6 +6515,15 @@ H2_ALIGN boolean h2_ai_actor_style_no_cover(long actor_index)
 	return actor->meta.definition_index != NONE && strstr(tag_get_name(actor->meta.definition_index), "jackal_sniper") != NULL;
 }
 
+/* whether anything solid - the structure, an instance, an object - lies on a line */
+static boolean flier_line_blocked(real_point3d const *from, real_vector3d const *line, long ignore)
+{
+	struct collision_result collision;
+
+	return collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+		FLAG(_collision_test_front_facing_surfaces_bit), from, line, ignore, &collision);
+}
+
 /* whether a Halo 2 campaign level's AI runs (source/ai's hooks) */
 H2_ALIGN boolean h2_ai_running(
 	void)
@@ -6545,6 +6587,45 @@ H2_ALIGN void h2_ai_actor_output(
 			{
 				/* (a throttle is the unit's own: forward, left, up) */
 				real_vector3d const *f = &actor->input.facing_vector;
+
+				/* (something ahead: round it, up, then to either side, a third of a
+				second at a time) */
+				if (game_time_get() - rt.flier_turn_times[absolute] < 10)
+					way = rt.flier_turns[absolute], length = 1.0f;
+				else if (length > 1.0f)
+				{
+					real_vector3d ahead = way;
+					real look = 2.0f / length;
+
+					ahead.i *= look, ahead.j *= look, ahead.k *= look;
+					if (length > 2.0f && flier_line_blocked(&at, &ahead, actor->meta.unit_index))
+					{
+						real h = (real)sqrt(way.i * way.i + way.j * way.j);
+						real_vector3d turns[4];
+						short t;
+
+						if (h < 0.01f)
+							h = 0.01f;
+						set_real_vector3d(&turns[0], 0.0f, 0.0f, 1.0f);
+						set_real_vector3d(&turns[1], -way.j / h, way.i / h, 0.0f);
+						set_real_vector3d(&turns[2], way.j / h, -way.i / h, 0.0f);
+						set_real_vector3d(&turns[3], 0.0f, 0.0f, -1.0f);
+						for (t = 0; t < 4; t++)
+						{
+							real_vector3d step = turns[t];
+
+							step.i *= 2.0f, step.j *= 2.0f, step.k *= 2.0f;
+							if (!flier_line_blocked(&at, &step, actor->meta.unit_index))
+							{
+								way = turns[t], length = 1.0f;
+								rt.flier_turns[absolute] = way;
+								rt.flier_turn_times[absolute] = game_time_get();
+								rt.flier_turns_made++;
+								break;
+							}
+						}
+					}
+				}
 
 				actor->output.throttle.i = 0.99f * (way.i * f->i + way.j * f->j) / length;
 				actor->output.throttle.j = 0.99f * (way.j * f->i - way.i * f->j) / length;
