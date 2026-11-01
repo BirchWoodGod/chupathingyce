@@ -1946,6 +1946,34 @@ static void props_find(
 	object_iterator_new(&iterator, _object_mask_scenery, 0);
 	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL && props.count < PROPS_MAXIMUM)
 		props_add(iterator.index, object);
+	/* (a crate placed on another stays where it was placed: woken to settle it
+	fell through the one under it, which sleeps - Turf's and Elongation's stacks
+	stood one high, two of Turf's packing crates lost under the floor) */
+	{
+		short a, b_index;
+
+		for (a = 0; a < props.count; a++)
+		{
+			struct props_prop *upper = &props.props[a];
+
+			if (upper->state == _prop_free || upper->settled)
+				continue;
+			for (b_index = 0; b_index < props.count; b_index++)
+			{
+				struct props_prop *lower = &props.props[b_index];
+				real dx = upper->placed.x - lower->placed.x, dy = upper->placed.y - lower->placed.y;
+
+				if (b_index != a && lower->state != _prop_free && upper->placed.z - lower->placed.z > 0.1f &&
+					upper->placed.z - lower->placed.z < upper->radius + lower->radius &&
+					dx * dx + dy * dy < lower->radius * lower->radius)
+				{
+					upper->settled = TRUE;
+					props.unsettled--;
+					break;
+				}
+			}
+		}
+	}
 	platform_log("h2 physics: %d loose props on %s", (int)props.count, props.map_name);
 #ifdef HALO_JOLT
 	if (props_jolt_on())
