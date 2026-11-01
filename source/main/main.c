@@ -4690,7 +4690,7 @@ static void main_test_camera(char const *arguments);
 /* (@biped's last biped made, @bipedcam's) */
 static long main_test_biped = NONE;
 /* (@vspawn's last vehicle made, "@enter P last seat"'s) */
-static long main_test_vehicle = NONE;
+long main_test_vehicle = NONE;
 static void main_test_field_of_view(void);
 static boolean main_test_trigger_volume(char const *name, boolean stand);
 static void main_test_goto(char const *command);

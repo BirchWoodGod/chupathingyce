@@ -370,7 +370,14 @@ long h2_tracking_target(long weapon_index, struct weapon_trigger_definition cons
 	case _h2_tracking_plasma:
 		/* (its targets the bipeds': the vehicles' are not locked by plasma
 		tracking) */
-		return aim_target_index != NONE && object_try_and_get_and_verify_type(aim_target_index, _object_mask_biped) ? aim_target_index : NONE;
+		{
+			long target = aim_target_index != NONE && object_try_and_get_and_verify_type(aim_target_index, _object_mask_biped) ? aim_target_index : NONE;
+
+			if (h2_lock_log())
+				platform_log("h2 lock: weapon %08lx tick %ld: plasma tracking, aimed at %08lx, tracks %08lx", (unsigned long)weapon_index,
+					(long)game_time_get(), (unsigned long)aim_target_index, (unsigned long)target);
+			return target;
+		}
 	default:
 		return aim_target_index;
 	}

@@ -6429,7 +6429,7 @@ void h2_ai_test_command(char const *text)
 	int count = 0;
 	short fields;
 
-	if (!rt.loaded)
+	if (!rt.loaded && strncmp(text, "hit obj:", 8))
 		return;
 	count = NONE;
 	verb[0] = squad_name[0] = script_name[0] = 0;
@@ -6453,7 +6453,7 @@ void h2_ai_test_command(char const *text)
 		if (!strcmp(TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, i, struct hs_script)->name, script_name))
 			script = i;
 	}
-	if (squad == NONE)
+	if (squad == NONE && !(!strcmp(verb, "hit") && !strncmp(squad_name, "obj:", 4)))
 	{
 		platform_log("h2 ai: @aitest: no squad %s", squad_name);
 		return;
@@ -6478,10 +6478,27 @@ void h2_ai_test_command(char const *text)
 			if (!strncmp(tag_get_name(tag_index), "h2\\", 3) && strstr(tag_get_name(tag_index), weapon_name))
 				weapon_tag = tag_index;
 		}
-		if (weapon_tag != NONE && actors_of(squad, actors, RT_MAXIMUM_ACTORS) > 0)
+		/* ("obj:NAME": the first living biped whose tag's name has NAME in it,
+		one "@biped" made, in place of a squad's actor) */
+		long object_unit = NONE;
+
+		if (!strncmp(squad_name, "obj:", 4))
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			object_iterator_new(&iterator, _object_mask_biped, 0);
+			while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				if (object_unit == NONE && strstr(tag_get_name(object->definition_index), squad_name + 4) &&
+					object->object.body_vitality > 0.0f && !TEST_FLAG(object->object.flags, _object_outside_of_map_bit))
+					object_unit = iterator.index;
+			}
+		}
+		if (weapon_tag != NONE && (object_unit != NONE || (squad != NONE && actors_of(squad, actors, RT_MAXIMUM_ACTORS) > 0)))
 		{
 			struct weapon_definition const *weapon = (struct weapon_definition const *)tag_get('weap', weapon_tag);
-			long unit_index = actor_get(actors[0])->meta.unit_index;
+			long unit_index = object_unit != NONE ? object_unit : actor_get(actors[0])->meta.unit_index;
 			struct object_datum *unit = object_get(unit_index);
 			struct collision_model const *collision = collision_model_definition_get(object_definition_get(unit->definition_index)->object.collision_model.index);
 			short material = NONE, m;
@@ -6530,6 +6547,21 @@ void h2_ai_test_command(char const *text)
 		}
 		else
 			platform_log("h2 ai: @aitest: hit: no weapon %s or no actor", weapon_name);
+		return;
+	}
+	/* "board SQUAD": the squad's first actor put in the driver's seat of the
+	vehicle "@vspawn" made last (a lock-on test's enemy driver) */
+	if (!strcmp(verb, "board"))
+	{
+		extern long main_test_vehicle;
+		long actors[RT_MAXIMUM_ACTORS];
+
+		if (main_test_vehicle != NONE && object_try_and_get(main_test_vehicle) && actors_of(squad, actors, RT_MAXIMUM_ACTORS) > 0)
+		{
+			long unit_index = actor_get(actors[0])->meta.unit_index;
+
+			platform_log("h2 ai: @aitest: board %s: %s", squad_name, unit_enter_seat(unit_index, main_test_vehicle, 0) ? "in" : "not in");
+		}
 		return;
 	}
 	if (!strcmp(verb, "place"))
