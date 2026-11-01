@@ -1041,6 +1041,24 @@ void h2_explosive_damaged(long object_index)
 	}
 }
 
+/* (damage.c's object_destroy) an explosive's blast, unattached at its marker */
+boolean h2_explosive_blast(long object_index, long effect_index)
+{
+	struct object_datum *object = object_get(object_index);
+	struct h2_explosive_port const *port = h2_explosive_port_of(object);
+	char const *names[1] = { "replace" };
+	real_point3d point = object->object.bounding_sphere_center;
+	real_vector3d forward = object->object.up;
+	struct object_marker marker;
+
+	if (!port || effect_index == NONE)
+		return FALSE;
+	if (port->marker[0] && object_get_marker_by_name(object_index, port->marker, &marker, 1) > 0)
+		point = marker.matrix.position;
+	effect_new_unattached_from_markers(effect_index, object_index, NULL, 1, names, &point, &forward, 1.0f, 1.0f, NULL, NULL, FALSE);
+	return TRUE;
+}
+
 /* (the game's tick) the explosives' sparks and fuses */
 void h2_explosives_tick(void)
 {

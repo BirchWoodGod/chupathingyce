@@ -728,9 +728,17 @@ void object_destroy(
 		if (object_destroy_depth < (short)NUMBEROF(object_destroy_nesting))
 			object_destroy_nesting[object_destroy_depth++] = object_index;
 #endif
-		damage_effect_new_on_object(
-			collision_model->resistance.body_destroyed_effect.index,
-			object_index);
+		{
+			/* port: an explosive object's blast on the ground where it stood:
+			on the object it went with it, its fireball not drawn (Halo 2's
+			"force unattached effects") */
+			extern boolean h2_explosive_blast(long object_index, long effect_index);
+
+			if (!h2_explosive_blast(object_index, collision_model->resistance.body_destroyed_effect.index))
+				damage_effect_new_on_object(
+					collision_model->resistance.body_destroyed_effect.index,
+					object_index);
+		}
 #ifdef HALO_LINUX
 		if (object_destroy_depth > 0 && object_destroy_nesting[object_destroy_depth - 1] == object_index)
 			object_destroy_depth--;
