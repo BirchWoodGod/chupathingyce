@@ -48,6 +48,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "h2_bloom.h"
 #include "h2_scripts.h"
 #include "h2_cache.h"
+#include "h2_loading.h"
 #include "h2_biped.h"
 #include "h2_emblem.h"
 #include "h2_ai.h"
@@ -1870,6 +1871,7 @@ H2_ALIGN static void swizzle_into(unsigned char *out, unsigned char const *in, u
 H2_ALIGN static long bitmap_made(struct build *build, char const *path, unsigned short width, unsigned short height,
 	unsigned short format, unsigned short mipmaps, short type, unsigned char *pixels, unsigned long size)
 {
+	h2_loading_build_tick();
 	struct bitmap *b = realloc(build->bitmaps, (build->bitmap_count + 1) * sizeof(*b));
 
 	if (!b)
@@ -19080,8 +19082,13 @@ H2_ALIGN boolean h2_level_cache_path(
 		h2_shadows_level_resolved(maps_directory, name, path);
 		return TRUE;
 	}
+	h2_loading_build_begin(maps_directory, name);
 	if (!h2_level_build(maps_directory, name, path, result))
+	{
+		h2_loading_build_end();
 		return FALSE;
+	}
+	h2_loading_build_end();
 	h2_shadows_level_resolved(maps_directory, name, path);
 	/* (the source's size, in the header the game reads past) */
 	file = fopen(path, "r+b");

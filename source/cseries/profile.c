@@ -1313,6 +1313,13 @@ void profile_exit_private(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port) set when a loading screen drew frames from inside another
+section's work - Halo 2's, while a level builds or loads (game.c): the frame
+then holds render time its own sections did not count */
+int halo_profile_loading_frames;
+#endif
+
 static void profile_timesection_inherit(
 	struct profile_timer *parent_timesection,
 	struct profile_timer *child_timesection)
@@ -1321,7 +1328,7 @@ static void profile_timesection_inherit(
 	/* with the tick on its own thread (render_epoch.h) the sections no
 	longer nest in time: a child may outlast its parent, which is not the
 	corruption the assertion guards against */
-	if (halo_epoch_threaded && parent_timesection->frame_total < child_timesection->total)
+	if ((halo_epoch_threaded || halo_profile_loading_frames) && parent_timesection->frame_total < child_timesection->total)
 	{
 		parent_timesection->frame_total = 0;
 		return;
