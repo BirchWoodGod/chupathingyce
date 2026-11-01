@@ -247,6 +247,7 @@ struct shader
 	float base_scale[2];
 	/* (senv) Halo 2's environment cube and its tints, its glow map and colour */
 	long cube_bitmap, illum_bitmap, multipurpose_bitmap;
+	long illum_three_tag;       /* (illum_3_channel) the Halo 2 glow map illum_bitmap was coloured from, or NONE */
 	short fade_source;          /* (schi) its framebuffer fade source: 3 the object's C out (the Ghost's boost glow) */
 	float detail_alpha;         /* (a model's material) its detail map's mean alpha - the specular mask's part; < 0 unknown */
 	boolean glow_by_object;     /* (soso) its glow the object's change colour A (an explosive's: whiter as it is hurt) */
@@ -267,6 +268,16 @@ struct shader
 	second map (sky_bitmap2) multiplied in or its alpha's mask */
 	short sky_kind;
 	long sky_bitmap2;
+	/* (transparent\\waves: its maps as the pass adds them, waves1, waves2,
+	the mask and the detail) */
+	struct waves_map
+	{
+		long bitmap;
+		float scale_u, scale_v, offset_u;
+		float slide_u, slide_v;      /* (signed: seconds a repeat) */
+		float sway_period, sway_range;
+	} waves[4];
+	short waves_count;
 	float map_scale[2];         /* (a sky's) its moving map's u and v repeats; 0: 1 */
 	/* (schi, PC: plasma_pass_fill) Halo 2's plasma_alpha pass drawn as it
 	is: its noise_map_a, noise_map_b and alpha_map, its colours medium, wide
@@ -4298,6 +4309,23 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 			unsigned char *pixels, *mask, *linear, *out;
 			char path[256];
 
+			/* (a three-channel glow on an object with no base of its own -
+			Headlong's adprojector_bldgfacade, "evacuation alert": an object's
+			shader glows by its base map through the multipurpose mask, and
+			the mask was left out for three channels, so the grey base stood
+			lit, no sign. Its base the coloured glow. Halo 2 flashes channels
+			b and c each 2.5 s; held here at their constants) */
+			if (s->group == 'senv' && !s->in_bsp && s->illum_three_tag != NONE && s->multipurpose_bitmap == NONE &&
+				s->bitmap != NONE && strstr(build->bitmaps[s->bitmap].path, "gray_50_percent") && !getenv("HALO_H2_THREE_GLOW_OLD"))
+			{
+				long glow_mask = multipurpose_from_glow(build, s->illum_three_tag);
+
+				if (glow_mask != NONE)
+				{
+					s->bitmap = s->illum_bitmap;
+					s->multipurpose_bitmap = glow_mask;
+				}
+			}
 			/* (its bump map, for the per-pixel pass: rasterizer_xbox_models.c) */
 			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->bump_bitmap == NONE)
 			{
@@ -4511,6 +4539,89 @@ H2_ALIGN static void shader_map_animation(struct build *build, unsigned long sha
 	}
 }
 
+/* one map's animation in a compiled postprocess definition. Its bitmap
+properties: a group of ten animation references per animated map (0x44, 4
+each, in the order of the animated maps; the block at 0x4C, 2 each, each
+group's first reference in its first byte), and the block at 0x54's last
+entries say which texture each group moves (the low half the texture, the
+high byte the group). A translation's function: 2 and 0 a ramp from its
+first bound (at 4) to its second over the period; 3 a periodic one, its
+low and high at 0x20 and 0x24 of the data (read off sanc_waterfall's waves1 and
+waves2 against the H2EK tag). A texture no group moves stands still */
+H2_ALIGN static void waves_map_animation(struct build *build, unsigned long definition, long texture, struct waves_map *m)
+{
+	struct h2_cache *cache = build->cache;
+	long group_count, entry_count, property_count, reference_count, k, group = NONE;
+	unsigned long groups, entries, properties, references;
+	unsigned char const *start;
+
+	m->scale_u = m->scale_v = 1.0f;
+	m->offset_u = m->slide_u = m->slide_v = m->sway_period = m->sway_range = 0.0f;
+	if (!h2_cache_block(cache, definition + 0x4C, 2, &group_count, &groups) ||
+		!h2_cache_block(cache, definition + 0x54, 4, &entry_count, &entries) ||
+		!h2_cache_block(cache, definition + 0x3C, 0x14, &property_count, &properties) ||
+		!h2_cache_block(cache, definition + 0x44, 4, &reference_count, &references))
+	{
+		return;
+	}
+	for (k = 0; k < entry_count && group == NONE; k++)
+	{
+		unsigned long entry = h2_cache_read32(cache, entries + 4 * k);
+
+		if ((long)(entry & 0xFFFF) == texture && (long)(entry >> 24) < group_count)
+			group = (long)(entry >> 24);
+	}
+	if (group == NONE || !(start = h2_cache_at(cache, groups + 2 * group, 2)))
+		return;
+	for (k = start[0]; k < start[0] + 10 && k < reference_count; k++)
+	{
+		unsigned long reference = h2_cache_read32(cache, references + 4 * k);
+		long type = (long)(reference >> 16), index = (long)(reference & 0xFFFF);
+		unsigned char const *property = index < property_count ? h2_cache_at(cache, properties + 0x14 * index, 0x14) : NULL;
+		long data_size;
+		unsigned char const *data;
+		float period, first, second;
+
+		if (!property)
+			continue;
+		memcpy(&period, property + 8, 4);
+		data_size = read32(property + 0xC);
+		data = data_size >= 12 ? h2_cache_at(cache, read32(property + 0x10), data_size >= 0x28 ? 0x28 : 12) : NULL;
+		if (!data)
+			continue;
+		memcpy(&first, data + 4, 4);
+		memcpy(&second, data + 8, 4);
+		if (type == 1 && data[0] == 1 && first > 0.0f)
+			m->scale_u = first;
+		else if (type == 2 && data[0] == 1 && first > 0.0f)
+			m->scale_v = first;
+		else if ((type == 4 || type == 5) && data[0] == 1)
+		{
+			if (type == 4)
+				m->offset_u = first;
+		}
+		else if ((type == 4 || type == 5) && (data[0] == 0 || data[0] == 2 || data[0] == 4) && period > 0.0f && first != second)
+		{
+			float slide = period / (second - first);
+
+			if (type == 4)
+				m->slide_u = slide;
+			else
+				m->slide_v = slide;
+		}
+		else if (type == 4 && data[0] == 3 && period > 0.0f && data_size >= 0x28)
+		{
+			float low, high;
+
+			memcpy(&low, data + 0x20, 4);
+			memcpy(&high, data + 0x24, 4);
+			m->sway_period = period;
+			m->offset_u = low;
+			m->sway_range = high - low;
+		}
+	}
+}
+
 /* a three-channel glow map (illum_3_channel: its red, green and blue each
 a channel the shader colours - Desolation's jump pads) made one map of a
 colour: each texel's brightest channel times colour, 32-bit; NONE if it
@@ -4625,6 +4736,43 @@ H2_ALIGN static boolean three_channel_colours(unsigned long const *colours, long
 	for (k = 0; k < 3; k++)
 		out[k] = colours[first + k] & 0xFFFFFF;
 	return TRUE;
+}
+
+/* a channel colour Halo 2 flashes (a periodic colour animation: its colours
+at 4 and 16 of the function's data, the shader's constant the first - Headlong's
+"evacuation alert", channels b and c 0x400000 to red and to yellow each
+2.5 s) held at the two's mean: a map that is not animated */
+H2_ALIGN static void three_channel_flash_mean(struct build *build, unsigned long shader_address, unsigned long channels[3])
+{
+	struct h2_cache *cache = build->cache;
+	long definition_count, property_count, k, c;
+	unsigned long definitions, properties;
+
+	if (!h2_cache_block(cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 0x3C, 0x14, &property_count, &properties))
+	{
+		return;
+	}
+	for (k = 0; k < property_count; k++)
+	{
+		unsigned char const *property = h2_cache_at(cache, properties + 0x14 * k, 0x14);
+		unsigned char const *data = property && read32(property + 0xC) >= 20 ? h2_cache_at(cache, read32(property + 0x10), 20) : NULL;
+		unsigned long low, high;
+
+		if (!data || data[0] != 3 || !(data[1] & 0x20))
+			continue;
+		low = read32(data + 4) & 0xFFFFFF;
+		high = read32(data + 16) & 0xFFFFFF;
+		for (c = 0; c < 3; c++)
+		{
+			if (channels[c] == low && low != high)
+			{
+				channels[c] = (((low >> 16) + (high >> 16)) / 2) << 16 | (((low >> 8 & 255) + (high >> 8 & 255)) / 2) << 8 |
+					((low & 255) + (high & 255)) / 2;
+				low = high = 0xFFFFFFFFUL;  /* (one channel a property) */
+			}
+		}
+	}
 }
 
 /* a 4x4 black bitmap (made once): a pure glow template's base */
@@ -5219,6 +5367,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	s->ripple_bitmap = s->reflection_bitmap = NONE;
 	s->detail_bitmap[0] = s->detail_bitmap[1] = s->bump_bitmap = NONE;
 	s->cube_bitmap = s->illum_bitmap = s->multipurpose_bitmap = NONE;
+	s->illum_three_tag = NONE;
 	s->plasma_illum_bitmap = NONE;
 	s->specular_multipurpose = NONE;
 	s->sky_bitmap2 = NONE;
@@ -5696,44 +5845,43 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			}
 		}
 		/* (transparent\\waves - the waterfalls and water walls (Sanctuary,
-		Waterworks): its waves_mask's alpha its shape, its waves1 map falling
-		(bitmap translation y, sanc_waterfall's a repeat each 5 s), alpha
-		blended (the pass shader_passes\\transparent\\waves). Drawn as its
-		first map added whole, each was a white sheet) */
+		Waterworks): mask * (waves1 + waves2) * detail, its alpha
+		mask * (waves1 + waves2) too, alpha blended (the pass
+		shader_passes\\transparent\\waves), each map moved on its own (a
+		transparent chicago's four maps, the same sum). One map times the
+		mask, the second and the detail gone, sanc_waterfall hardly showed) */
 		if (strstr(template_name, "\\transparent\\waves") && !getenv("HALO_H2_WAVES_TEMPLATE_OLD"))
 		{
-			long definition_count, bitmap_count, k, mask = NONE, wave = NONE;
+			long definition_count, bitmap_count;
 			unsigned long definitions, bitmaps;
 
 			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
-				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) && bitmap_count >= 2)
 			{
-				for (k = 0; k < bitmap_count; k++)
-				{
-					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
-					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+				/* (the pass's T1, T2, T0 and T3) */
+				static long const order[4] = { 1, 2, 0, 3 };
+				int k;
 
-					if (b == NONE || strstr(name, "\\color_") || strstr(name, "\\default_") || bitmap_for(build, b) == NONE)
+				for (k = 0; k < 4 && order[k] < bitmap_count; k++)
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * order[k]));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+					long made;
+
+					if (b == NONE || strstr(name, "\\color_") || strstr(name, "\\default_") || (made = bitmap_for(build, b)) == NONE)
 						continue;
-					if (mask == NONE && strstr(name, "mask"))
-						mask = bitmap_for(build, b);
-					else if (wave == NONE && !strstr(name, "mask"))
-						wave = bitmap_for(build, b);
+					waves_map_animation(build, definitions, order[k], &s->waves[s->waves_count]);
+					s->waves[s->waves_count++].bitmap = made;
 				}
 			}
-			if (wave != NONE)
+			if (s->waves_count >= 2)
 			{
-				s->bitmap = wave;
+				s->bitmap = s->waves[0].bitmap;
 				s->group = 'schi';
 				s->blend = 0 | 0x100;
-				s->scroll_v = 5.0f;
-				if (mask != NONE)
-				{
-					s->sky_kind = _sky_kind_add_two;
-					s->sky_bitmap2 = mask;
-				}
 				goto transparent_done;
 			}
+			s->waves_count = 0;
 		}
 		/* (two_add_clouds - Halo 2's add_clouds_simple_transparent pass:
 		its cloud map times its mask, doubled, added (an Elite's jetpack
@@ -6121,14 +6269,15 @@ plasma_done:;
 					platform_log("h2 level: %s: glass tint %06lx, bitmap %ld", h2_cache_tag_name(build->cache, tag), colour, (long)s->bitmap);
 			}
 		}
-		/* (the foam's own alpha is its shape; Halo 2 has a mask over it as
-		well: three quarters of it, HALO_H2_FOAM_ALPHA - a quarter (the milky
-		beach fix) left the shore's white bands all but gone, the owner's
-		real shots have them plain) */
+		/* (the foam's own alpha is its shape, its mask's over it whole -
+		clouds_simple_transparent: alpha map times mask, alpha blended, no
+		scale. Three quarters, then a quarter (the milky beach fix), left the
+		shore's white bands thin against the tag build; HALO_H2_FOAM_ALPHA a
+		test) */
 		if (foam && s->sky_bitmap2 != NONE && build->bitmaps[s->sky_bitmap2].format == 16)
-			build->bitmaps[s->sky_bitmap2].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.75f;
+			build->bitmaps[s->sky_bitmap2].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 1.0f;
 		else if (foam && s->bitmap != NONE && build->bitmaps[s->bitmap].format == 16)
-			build->bitmaps[s->bitmap].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.75f;
+			build->bitmaps[s->bitmap].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 1.0f;
 	transparent_done:
 		/* (a vehicle's lit parts and glows, by the function its parameters read) */
 		s->fade_source = shader_vehicle_fade_source(build, &t, tag);
@@ -6245,12 +6394,16 @@ plasma_done:;
 									channels[q] = dimmed;
 								}
 							}
+							if (has_channels && !s->in_bsp)
+								three_channel_flash_mean(build, t.address, channels);
 							made = !illum_templates[illum_entry].three ? bitmap_for(build, b) :
 								has_channels ? three_channel_colours_bitmap(build, b, channels) : three_channel_glow_bitmap(build, b, colour);
 						}
 						if (made != NONE && build->bitmaps[made].type == 0)
 						{
 							s->illum_bitmap = made;
+							if (illum_templates[illum_entry].three)
+								s->illum_three_tag = b;
 							for (c = 0; c < 3; c++)
 								s->illum_color[c] = illum_templates[illum_entry].three ? 1.0f : ((colour >> (16 - 8 * c)) & 255) / 255.0f;
 							h2_material_glow_colour(h2_cache_tag_name(build->cache, tag), s->illum_color);
@@ -6572,10 +6725,23 @@ plasma_done:;
 	Phantoms - not drawn) */
 	if (!strcmp(h2_cache_tag_name(build->cache, tag), "shaders\\invalid") && !getenv("HALO_H2_DRAW_INVALID"))
 		s->rendered = FALSE;
-	/* (a test: HALO_H2_TEST_HIDE=name - the shaders with it in their name
-	not drawn) */
-	if (getenv("HALO_H2_TEST_HIDE") && strstr(h2_cache_tag_name(build->cache, tag), getenv("HALO_H2_TEST_HIDE")))
-		s->rendered = FALSE;
+	/* (a test: HALO_H2_TEST_HIDE=name,name - the shaders with one in their
+	name not drawn) */
+	if (getenv("HALO_H2_TEST_HIDE"))
+	{
+		/* (names apart by commas) */
+		char names[256], *name, *rest = NULL;
+
+		snprintf(names, sizeof(names), "%s", getenv("HALO_H2_TEST_HIDE"));
+		for (name = strtok_r(names, ",", &rest); name; name = strtok_r(NULL, ",", &rest))
+		{
+			if (strstr(h2_cache_tag_name(build->cache, tag), name))
+			{
+				fprintf(stderr, "h2 level: hidden %s\n", h2_cache_tag_name(build->cache, tag));
+				s->rendered = FALSE;
+			}
+		}
+	}
 	/* (a glow over a black base - tex_bump_illum_bloom's Midship pillar
 	lights, Ivory Tower's rings: this engine's model shader glows by its base
 	map through the multipurpose mask, so a black base was a black hole. Its
@@ -9888,6 +10054,64 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 			writef(o + 0x54, scale[0]);
 		if (scale && scale[1] > 0.0f)
 			writef(o + 0x58, scale[1]);
+	}
+}
+
+/* transparent\\waves as a transparent chicago of its maps, waves1 + waves2
+(colour and alpha), times the mask (both), times the detail (colour). The
+functions as in sky_shader_write: 2 multiply, 4 add; a chicago's combiner
+keeps the sum at 1, as Halo 2's register does. Each map's slide a repeat
+in its period, the wander of waves1 along u cosine (this engine's function
+2) over its range */
+H2_ALIGN static void waves_shader_write(struct region *r, unsigned long root, unsigned long first_id, struct shader const *s,
+	unsigned long const *ids)
+{
+	unsigned long maps;
+	int k;
+
+	write16(region_at(r, root + 0x02), 2);
+	write16(region_at(r, root + 0x24), 6);      /* shader type: transparent chicago */
+	write16(region_at(r, root + 0x28), 1 << 2); /* two-sided */
+	write16(region_at(r, root + 0x2C), 0);      /* alpha blend */
+	region_reference(r, root + 0x38, 'lens', 0xFFFFFFFFUL);
+	maps = region_block(r, root + 0x54, s->waves_count, 220);
+	if (r->b.failed)
+		return;
+	for (k = 0; k < s->waves_count; k++)
+	{
+		unsigned char *o = region_at(r, maps + 220 * k);
+		struct waves_map const *m = &s->waves[k];
+
+		write16(o + 0x2C, k == 0 ? 4 : 2);
+		write16(o + 0x2E, k == 0 ? 4 : k == 1 ? 2 : 0);
+		writef(o + 0x54, m->scale_u);
+		writef(o + 0x58, m->scale_v);
+		writef(o + 0x5C, m->offset_u);
+		writef(o + 0xA8, 1.0f);
+		writef(o + 0xB0, 1.0f);
+		writef(o + 0xB8, 1.0f);
+		writef(o + 0xC0, 1.0f);
+		writef(o + 0xC8, 1.0f);
+		writef(o + 0xD0, 360.0f);
+		if (m->slide_u != 0.0f)
+		{
+			write16(o + 0xA6, 6);
+			writef(o + 0xA8, fabsf(m->slide_u));
+			writef(o + 0xB0, m->slide_u < 0.0f ? -1.0f : 1.0f);
+		}
+		else if (m->sway_period > 0.0f)
+		{
+			write16(o + 0xA6, 2);
+			writef(o + 0xA8, m->sway_period);
+			writef(o + 0xB0, m->sway_range);
+		}
+		if (m->slide_v != 0.0f)
+		{
+			write16(o + 0xB6, 6);
+			writef(o + 0xB8, fabsf(m->slide_v));
+			writef(o + 0xC0, m->slide_v < 0.0f ? -1.0f : 1.0f);
+		}
+		region_reference(r, maps + 220 * k + 0x6C, 'bitm', k ? ids[k] : first_id);
 	}
 }
 
@@ -18336,6 +18560,16 @@ H2_ALIGN static boolean h2_level_build_made(
 				for (k = 0; k < 4; k++)
 					ids[k] = build->shaders[i].plasma_bitmap[k] != NONE ? tag_id(bitmap_first + build->shaders[i].plasma_bitmap[k]) : 0xFFFFFFFFUL;
 				plasma_shader_write(&tags, root, ids, &build->shaders[i], (build->shaders[i].blend & 0x100) != 0);
+				continue;
+			}
+			if (build->shaders[i].group == 'schi' && build->shaders[i].waves_count)
+			{
+				unsigned long ids[4];
+				int k;
+
+				for (k = 0; k < build->shaders[i].waves_count; k++)
+					ids[k] = tag_id(bitmap_first + build->shaders[i].waves[k].bitmap);
+				waves_shader_write(&tags, root, bitmap, &build->shaders[i], ids);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi' && build->shaders[i].sky_kind != _sky_kind_none &&
