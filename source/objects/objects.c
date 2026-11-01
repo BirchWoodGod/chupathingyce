@@ -4857,8 +4857,11 @@ void objects_scripting_attach(
 		{
 			boolean h2_scripts_level(void);
 
+			/* (not a gun at a trigger marker: the Scarab's, a hidden weapon the
+			scripts fire, weapon_hold_trigger, that goes where it goes) */
 			if (h2_scripts_level() && TEST_FLAG(_object_mask_item, object_get(child_object_index)->object.type) &&
-				!TEST_FLAG(_object_mask_unit, object_get(parent_object_index)->object.type))
+				!TEST_FLAG(_object_mask_unit, object_get(parent_object_index)->object.type) &&
+				!(parent_marker_name && strstr(parent_marker_name, "trigger")))
 			{
 				object_detach(child_object_index);
 				object_get(child_object_index)->object.translational_velocity = *global_zero_vector3d;

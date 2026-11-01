@@ -519,9 +519,9 @@ struct build
 	struct h2_cache *cache;
 	unsigned long explosion_effect_id;  /* (the kit's frag grenade explosion: explosive objects') */
 	/* (the PC tier's sidecar being made: h2_texture_sidecar.h) */
-	long sidecar_bump_tags[256];
-	unsigned long sidecar_bump_offsets[256], sidecar_bump_sizes[256];
-	struct bitmap sidecar_bump_made[256];
+	long sidecar_bump_tags[512];
+	unsigned long sidecar_bump_offsets[512], sidecar_bump_sizes[512];
+	struct bitmap sidecar_bump_made[512];
 	long sidecar_bump_count;
 	FILE *sidecar;
 	unsigned long sidecar_at, sidecar_crc;
@@ -655,6 +655,10 @@ struct build
 	short scenery_split;
 	short sea_floor_plus1;      /* (the sea floor's shader + 1: made once) */
 	long object_limit;          /* (objects' kinds: 99, a campaign level's MAXIMUM_LEVEL_OBJECTS) */
+	/* (a campaign level's objects' bump maps, PC tier: placeholders as a
+	multiplayer level's, the 8 MB budget the structure's alone - Outskirts' BSPs
+	spent it all, and no object had the per-pixel light pass) */
+	boolean bump_placeholder_models;
 	/* (the scenario's decals - signs, warning labels, hazard stripes: its
 	decal palette's tags made this engine's, decals_gather; the BSPs'
 	runtime decals name the palette's entries) */
@@ -4142,7 +4146,7 @@ H2_ALIGN static long bump_bitmap_make(struct build *build, long tag)
 	same, with or without the sidecar - its pixels the Halo 2 bump map's,
 	full size, as the PC tier's sidecar gives them (h2_texture_sidecar.c);
 	HALO_H2_BUMP_IN_FILE: P8 in the file at its size limit, as before) */
-	if (build->multiplayer && h2_cache_is_mcc(build->cache) && !getenv("HALO_H2_BUMP_IN_FILE"))
+	if ((build->multiplayer || build->bump_placeholder_models) && h2_cache_is_mcc(build->cache) && !getenv("HALO_H2_BUMP_IN_FILE"))
 	{
 		unsigned char *flat;
 		char placeholder[256];
@@ -4290,7 +4294,11 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 
 			/* (its bump map, for the per-pixel pass: rasterizer_xbox_models.c) */
 			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->bump_bitmap == NONE)
+			{
+				build->bump_placeholder_models = h2_caps_tier() != _h2_caps_tier_vita;
 				s->bump_bitmap = bump_bitmap_make(build, s->material.bump_tag);
+				build->bump_placeholder_models = FALSE;
+			}
 			/* (an alpha tested one's base map with its cut-out: the model
 			shader tests the base map's alpha - alpha_base_make) */
 			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->alpha_tested && s->bitmap != NONE &&
@@ -12839,6 +12847,7 @@ static struct
 	/* (Halo 2's Sentinel Beam: made from the kit's plasma rifle, its
 	heat, battery and beam Halo 2's - h2_weapons.c) */
 	{ "sentinel_beam", 'weap', "weapons\\plasma rifle\\plasma rifle" },
+	{ "scarab_main_gun", 'weap', "weapons\\plasma rifle\\plasma rifle" },
 	/* (the campaign's: its Pelicans - their guns and pods none - and the
 	Prophets' thrones, made by h2_vehicles.c where a level has one) */
 	{ "pelican_", 'vehi', "h2\\not made" },
@@ -13151,6 +13160,7 @@ static long netgame_item_stand_in(char const *name)
 		{ "active_camouflage", "invisibility" },
 		{ "over_shield", "overshield" },
 		{ "sentinel_aggressor_beam", "sentinel_beam" },
+		{ "scarab_main_gun_handheld", "scarab_main_gun" },
 	};
 	long i;
 
@@ -13684,7 +13694,13 @@ H2_ALIGN static boolean biped_host_collision_convert(void *context, unsigned lon
 
 H2_ALIGN static long biped_host_bump_for(void *context, long h2_tag)
 {
-	return bump_bitmap_make(((struct biped_host_context *)context)->build, h2_tag);
+	struct build *build = ((struct biped_host_context *)context)->build;
+	long made;
+
+	build->bump_placeholder_models = h2_caps_tier() != _h2_caps_tier_vita;
+	made = bump_bitmap_make(build, h2_tag);
+	build->bump_placeholder_models = FALSE;
+	return made;
 }
 
 H2_ALIGN static float biped_host_mean_alpha(void *context, long h2_tag)
@@ -14910,7 +14926,7 @@ H2_ALIGN static void sidecar_bump(struct build *build, struct bitmap const *plac
 		;
 	if (k == build->sidecar_bump_count)
 	{
-		if (k >= 256 || !bitmap_describe(build, source, &full) || full.format != 11)
+		if (k >= 512 || !bitmap_describe(build, source, &full) || full.format != 11)
 			return;
 		full.usage = 5;
 		if (!bitmap_pixels(build, &full, maximum, &p, &got))
