@@ -565,6 +565,7 @@ enum
 	_input_h3_h2_missions,
 	_input_h3_extras,
 	_input_h3_xlist,
+	_input_h3_gopt,
 };
 
 /* what a line of typing is for */
@@ -867,6 +868,19 @@ static struct widget_instance *screen_of(struct widget_instance *widget)
 		widget = widget->parent;
 	return widget;
 }
+
+/* a scrolling list's "more this way" arrows (owner, Oct 31): the screen's widgets named scroll_up and scroll_down,
+shown only while rows lie above or below those shown. The view is a browser_view over `count` rows */
+static void h3_scroll_arrows(struct widget_instance *screen, struct browser_view const *view, long count)
+{
+	struct widget_instance *found;
+
+	if ((found = named(screen, "scroll_up")) != NULL)
+		widget_instance_set_visibility_recursive(found, view->offset > 0);
+	if ((found = named(screen, "scroll_down")) != NULL)
+		widget_instance_set_visibility_recursive(found, view->offset + view->visible < count);
+}
+
 
 /* a text box's own text (one with no string list shows it): UTF-8, as the
 port's text is (a translation's, lang.h, and the game list's), made the
@@ -1535,10 +1549,8 @@ SELECT MISSION, the list of Halo 2's missions */
 opens (TRUE); Halo 2's: the next mission here, the picker not opened */
 static boolean h3_campaign_mission_step(void)
 {
-	if (!h3_campaign_h2())
-		return TRUE;
 	h3_h2_mission_open();
-	return FALSE;
+	return TRUE;
 }
 
 /* (port h3 campaign mission next: the MISSION row's left and right) Halo 2's
@@ -1717,15 +1729,20 @@ static void h3_focus_child(struct widget_instance *list, long index)
 		ui_widget_port_give_focus(list, child);
 }
 
-/* ---- SELECT MISSION: Halo 2's missions as a list, the screen SELECT MAP is
-(menus/online/campaign.xml online/hmission/screen): every mission of the
-maps folder in the story's order, twelve rows (the thirteenth of the map picker's layout is under the footer at 960x544) that scroll as the map
-picker's do (browser_view_follow: a step past the first or last row, the
-triggers a page), the focused one's picture (its map shot, read from the
-player's map: h2_map_picture.c) and its description (the map's own
-strings, h2_level_description). Cross chooses it and goes back, Circle goes
-back with the lobby's mission unchanged. */
+/* ---- SELECT MISSION: the games' missions as a folder list (owner, Oct 31: one list for SELECT MISSION, SELECT
+MAP and the Forge map list; folders of games - HALO CE, HALO 2, Halo 3 later - Cross on a folder opens it, its
+entries indented under it, Cross on it again closes it, one open at a time). The screen (menus/online/campaign.xml
+online/hmission/screen) has twelve rows that scroll as the map picker's do (browser_view_follow: a step past the
+first or last row, the triggers a page). The open folder is the game of the lobby's mission when the screen
+opens. An entry chosen sets the lobby's game and mission and closes the screen; Circle closes it with the lobby
+unchanged. The picture and the text follow the focused entry (Halo CE's: the game's own level pictures and
+strings; Halo 2's: its map shot, h2_map_picture.c, and its description, h2_level_description); a folder shows
+the game's name and how many it holds. A game whose files are not there is not listed. */
 #define H3_H2_MISSION_ROWS 12
+#define H3_MISSION_FOLDERS 2
+#define H3_MISSION_MAXIMUM_ROWS (H3_MISSION_FOLDERS + 32)
+
+enum { _h3_mission_folder_ce, _h3_mission_folder_h2 };
 
 static struct
 {
@@ -1734,30 +1751,95 @@ static struct
 	boolean refocus;
 	struct browser_view view;
 	char said[160];
+	/* the folder open (NONE: none) and the rows shown: a folder's (entry NONE) or an entry of the open one */
+	short open;
+	short row_count;
+	struct { short folder; short entry; } rows[H3_MISSION_MAXIMUM_ROWS];
 } h3_h2m;
 
-/* (port h3 h2 mission focus: the picker opened) on the lobby's mission */
+static short h3_mission_folder_count(short folder)
+{
+	return folder == _h3_mission_folder_ce ? (short)MIN(h3_campaign_unlocked(), NUMBER_OF_SINGLE_PLAYER_LEVELS) :
+		h3_campaign.h2_count;
+}
+
+static char const *h3_mission_folder_name(short folder)
+{
+	return folder == _h3_mission_folder_ce ? T("HALO CE") : T("HALO 2");
+}
+
+/* the rows: every game with missions, the open one's entries under it */
+static void h3_mission_rows_make(void)
+{
+	short folder, entry;
+
+	h3_h2m.row_count = 0;
+	for (folder = 0; folder < H3_MISSION_FOLDERS; folder++)
+	{
+		if (h3_mission_folder_count(folder) <= 0)
+			continue;
+		h3_h2m.rows[h3_h2m.row_count].folder = folder;
+		h3_h2m.rows[h3_h2m.row_count++].entry = NONE;
+		for (entry = 0; h3_h2m.open == folder && entry < h3_mission_folder_count(folder) &&
+			h3_h2m.row_count < H3_MISSION_MAXIMUM_ROWS; entry++)
+		{
+			h3_h2m.rows[h3_h2m.row_count].folder = folder;
+			h3_h2m.rows[h3_h2m.row_count++].entry = entry;
+		}
+	}
+}
+
+/* the row of the lobby's mission (its folder's, when it is not open) */
+static short h3_mission_row_of_choice(void)
+{
+	short row, folder = h3_campaign_h2() ? _h3_mission_folder_h2 : _h3_mission_folder_ce;
+	short entry = h3_campaign_h2() ? h3_campaign.h2_mission : h3_campaign.level;
+
+	for (row = 0; row < h3_h2m.row_count; row++)
+	{
+		if (h3_h2m.rows[row].folder == folder && h3_h2m.rows[row].entry == entry)
+			return row;
+	}
+	for (row = 0; row < h3_h2m.row_count; row++)
+	{
+		if (h3_h2m.rows[row].folder == folder)
+			return row;
+	}
+	return 0;
+}
+
+/* (port h3 h2 mission focus: the picker opened) the lobby's game open, on its mission */
 static boolean h3_h2_mission_open(void)
 {
-	h3_h2m.cursor = h3_campaign.h2_mission;
+	h3_h2m.open = h3_campaign_h2() ? _h3_mission_folder_h2 : _h3_mission_folder_ce;
+	h3_mission_rows_make();
+	h3_h2m.cursor = h3_mission_row_of_choice();
 	h3_h2m.page = 0;
 	h3_h2m.refocus = TRUE;
 	h3_h2m.said[0] = 0;
 	browser_view_reset(&h3_h2m.view);
-	platform_log("menus: h3 h2 missions: the picker: %d missions", h3_campaign.h2_count);
+	platform_log("menus: h3 missions: the picker: %d Halo CE, %d Halo 2 missions", (int)h3_mission_folder_count(_h3_mission_folder_ce),
+		(int)h3_mission_folder_count(_h3_mission_folder_h2));
 	return TRUE;
 }
 
-/* (port h3 h2 missions) the rows, the picture and the description */
+/* (port h3 h2 missions) the rows, the picture and the text of the focused entry */
 static void h3_h2_missions_update(struct widget_instance *list)
 {
 	struct widget_instance *screen = screen_of(list);
 	struct widget_instance *child, *focus = NULL, *found;
 	long index, focused_row = NONE, target;
 	char const *directory = cache_files_map_directory();
+	short folder = NONE, entry = NONE;
+	boolean picture = FALSE, ce_text = FALSE, h2_text = FALSE, why_text = FALSE;
+	char description[260];
 
 	text_show(named(screen, "title"), T("SELECT MISSION"));
-	if (list->type != _ui_widget_type_column_list || h3_campaign.h2_count <= 0)
+	if (list->type != _ui_widget_type_column_list)
+		return;
+	if (h3_h2m.row_count <= 0)
+		h3_mission_rows_make();
+	if (h3_h2m.row_count <= 0)
 		return;
 	for (index = 0, child = list->child; child; child = child->next, index++)
 	{
@@ -1769,58 +1851,148 @@ static void h3_h2_missions_update(struct widget_instance *list)
 		focused_row = NONE;
 		h3_h2m.refocus = FALSE;
 	}
-	target = browser_view_follow(&h3_h2m.view, H3_H2_MISSION_ROWS, h3_campaign.h2_count, (int)focused_row, h3_h2m.cursor,
+	target = browser_view_follow(&h3_h2m.view, H3_H2_MISSION_ROWS, h3_h2m.row_count, (int)focused_row, h3_h2m.cursor,
 		h3_h2m.page);
 	h3_h2m.page = 0;
 	h3_h2m.cursor = (short)target;
 	for (index = 0, child = list->child; child; child = child->next, index++)
 	{
 		boolean shown = index < h3_h2m.view.visible;
-		char text[64];
+		char text[96];
 
 		widget_instance_set_visibility_recursive(child, shown);
 		child->disabled = !shown;
 		if (!shown)
 			continue;
-		snprintf(text, sizeof(text), "%s", h3_h2_levels[h3_campaign.h2_levels[h3_h2m.view.offset + index]].name);
-		h3_capitals(text);
-		text_show(child, text);
+		{
+			short row_folder = h3_h2m.rows[h3_h2m.view.offset + index].folder;
+			short row_entry = h3_h2m.rows[h3_h2m.view.offset + index].entry;
+
+			if (row_entry == NONE)
+				snprintf(text, sizeof(text), "%s %s (%d)", h3_h2m.open == row_folder ? "-" : "+", h3_mission_folder_name(row_folder),
+					(int)h3_mission_folder_count(row_folder));
+			else
+				snprintf(text, sizeof(text), "    %s", row_folder == _h3_mission_folder_ce ? T(h3_level_names[row_entry]) :
+					h3_h2_levels[h3_campaign.h2_levels[row_entry]].name);
+			h3_capitals(text);
+			text_show(child, text);
+		}
 		if (index == h3_h2m.view.row)
 			focus = child;
 	}
 	if (focus && focus != list->focused_child)
 		ui_widget_port_give_focus(list, focus);
-	if (target >= 0 && target < h3_campaign.h2_count)
+	if (target >= 0 && target < h3_h2m.row_count)
 	{
-		char const *file = h3_h2_levels[h3_campaign.h2_levels[target]].file;
-		char description[260];
-		char said[200];
+		folder = h3_h2m.rows[target].folder;
+		entry = h3_h2m.rows[target].entry;
+	}
+	description[0] = 0;
+	if (folder == _h3_mission_folder_ce && entry != NONE)
+	{
+		char why[160];
 
+		picture = TRUE;
+		if ((found = named(screen, "mission_picture")) != NULL)
+			found->animation.current_frame_index = entry;
+		if ((found = named(screen, "ce_text")) != NULL)
+			string_show(found, entry);
+		if (h3_mission_check(entry, why, sizeof(why)) == _map_check_playable)
+			ce_text = TRUE;
+		else
+		{
+			why_text = TRUE;
+			text_show(named(screen, "mission_why"), why);
+		}
+		snprintf(description, sizeof(description), "%s", T(h3_level_names[entry]));
+	}
+	else if (folder == _h3_mission_folder_h2 && entry != NONE)
+	{
+		char const *file = h3_h2_levels[h3_campaign.h2_levels[entry]].file;
+
+		picture = TRUE;
 		if ((found = named(screen, "mission_picture")) != NULL)
 			found->animation.current_frame_index = h2_map_picture_frame(file, TRUE);
 		if (!h2_level_description(directory, file, description, sizeof(description)))
 			snprintf(description, sizeof(description), "%s", T("Halo 2's mission, from your own files."));
 		if ((found = named(screen, "mission_text")) != NULL)
 			h3_dialog_text_wrapped(found, description);
-		snprintf(said, sizeof(said), "%s (%ld of %d)", h3_h2_levels[h3_campaign.h2_levels[target]].name, target + 1,
-			h3_campaign.h2_count);
+		h2_text = TRUE;
+	}
+	else if (folder != NONE)
+	{
+		/* (a folder: the game's own words) */
+		snprintf(description, sizeof(description), "%s", folder == _h3_mission_folder_ce ? T("Halo CE's missions.") :
+			T("Halo 2's missions, from your own files."));
+		if ((found = named(screen, "mission_text")) != NULL)
+			h3_dialog_text_wrapped(found, description);
+		h2_text = TRUE;
+	}
+	if ((found = named(screen, "mission_picture")) != NULL)
+		widget_instance_set_visibility_recursive(found, picture);
+	if ((found = named(screen, "ce_text")) != NULL)
+		widget_instance_set_visibility_recursive(found, ce_text);
+	if ((found = named(screen, "mission_text")) != NULL)
+		widget_instance_set_visibility_recursive(found, h2_text);
+	if ((found = named(screen, "mission_why")) != NULL)
+		widget_instance_set_visibility_recursive(found, why_text);
+	h3_scroll_arrows(screen, &h3_h2m.view, h3_h2m.row_count);
+	{
+		char said[200];
+
+		snprintf(said, sizeof(said), "%s%s%s (%ld of %d)", folder == NONE ? "" : h3_mission_folder_name(folder),
+			entry == NONE ? "" : ": ", entry == NONE ? "" : description[0] ? description : "", target + 1, h3_h2m.row_count);
 		if (strcmp(said, h3_h2m.said))
 		{
 			snprintf(h3_h2m.said, sizeof(h3_h2m.said), "%s", said);
-			platform_log("menus: h3 h2 missions: %s: %s", said, description);
+			platform_log("menus: h3 missions: %s", said);
 		}
 	}
 }
 
-/* (port h3 h2 mission set) a row's A: the lobby's mission */
+/* (port h3 h2 mission set) a row's A: a folder opens (the open one closes, TRUE not returned: the screen
+stays), an entry is the lobby's mission and the screen closes (TRUE) */
 static boolean h3_h2_mission_set(struct widget_instance *widget)
 {
 	long row = h3_h2m.view.offset + h3_child_index(widget);
+	short folder, entry;
 
-	if (row < 0 || row >= h3_campaign.h2_count)
-		return TRUE;
-	h3_campaign.h2_mission = (short)row;
-	platform_log("menus: h3 campaign: Halo 2 mission %s", h3_campaign_h2_name());
+	if (row < 0 || row >= h3_h2m.row_count)
+		return FALSE;
+	folder = h3_h2m.rows[row].folder;
+	entry = h3_h2m.rows[row].entry;
+	if (entry == NONE)
+	{
+		h3_h2m.open = h3_h2m.open == folder ? NONE : folder;
+		h3_mission_rows_make();
+		/* (the cursor stays on that folder's row) */
+		for (h3_h2m.cursor = 0; h3_h2m.cursor < h3_h2m.row_count - 1 &&
+			!(h3_h2m.rows[h3_h2m.cursor].folder == folder && h3_h2m.rows[h3_h2m.cursor].entry == NONE); h3_h2m.cursor++);
+		h3_h2m.refocus = TRUE;
+		platform_log("menus: h3 missions: %s %s", h3_mission_folder_name(folder), h3_h2m.open == folder ? "opened" : "closed");
+		return FALSE;
+	}
+	if (folder == _h3_mission_folder_ce)
+	{
+		char why[160];
+
+		/* (a level that cannot be played: not chosen, its reason shown) */
+		if (h3_mission_check(entry, why, sizeof(why)) != _map_check_playable)
+		{
+			platform_log("menus: h3 campaign: %s can't be chosen: %s", h3_level_names[entry], why);
+			return FALSE;
+		}
+		h3_campaign.level = entry;
+		h3_campaign.halo2 = FALSE;
+		platform_log("menus: h3 campaign: Halo CE mission %s", h3_level_names[entry]);
+	}
+	else
+	{
+		h3_campaign.h2_mission = entry;
+		h3_campaign.halo2 = TRUE;
+		h3_campaign.network = _h3_campaign_local;
+		platform_log("menus: h3 campaign: Halo 2 mission %s", h3_campaign_h2_name());
+	}
 	return TRUE;
 }
 
@@ -1909,7 +2081,15 @@ static short h3_extras_on(struct h3_extras_entry const *entry)
 	return count;
 }
 
-/* how many rows are on in all the entries (the lobby's EXTRAS row says it) */
+/* whether the game has extras that do something on its levels: the skulls' effects are Halo 2's (h2_skulls.c;
+h2_skull_on is Halo 2 levels only), so Halo CE has none to list yet and GAME OPTIONS shows no EXTRAS there. A
+game's entries, here and later (Halo CE's skulls, mashups), come in by this one function */
+static boolean h3_extras_available(void)
+{
+	return h3_campaign_h2();
+}
+
+/* how many rows are on in all the entries (the lobby's GAME OPTIONS row says it) */
 static short h3_extras_on_total(void)
 {
 	short index, count = 0;
@@ -1917,6 +2097,39 @@ static short h3_extras_on_total(void)
 	for (index = 0; index < (short)NUMBEROF(h3_extras_entries); index++)
 		count += h3_extras_on(&h3_extras_entries[index]);
 	return count;
+}
+
+/* (port h3 gopt) GAME OPTIONS' rows: HOST SETTINGS, and EXTRAS where the game has some */
+static void h3_gopt_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list);
+	struct widget_instance *child, *found;
+	long index = 0, focused = 0;
+	char text[96];
+
+	text_show(named(screen, "title"), T("GAME OPTIONS"));
+	if (list->type != _ui_widget_type_column_list)
+		return;
+	for (child = list->child; child; child = child->next, index++)
+	{
+		boolean shown = index == 0 || h3_extras_available();
+
+		widget_instance_set_visibility_recursive(child, shown);
+		child->disabled = !shown;
+		if (index == 0)
+			snprintf(text, sizeof(text), "%s", T("HOST SETTINGS"));
+		else
+			snprintf(text, sizeof(text), T("EXTRAS: %d ON"), (int)h3_extras_on_total());
+		h3_capitals(text);
+		if (shown)
+			text_show(child, text);
+		if (child == list->focused_child)
+			focused = index;
+	}
+	if ((found = named(screen, "gopt_text")) != NULL)
+		h3_dialog_text_wrapped(found, focused == 0 ? T("Who can join this campaign game.") : T("Settings that change how the missions play."));
+	if ((found = named(screen, "gopt_status")) != NULL)
+		widget_instance_set_visibility_recursive(found, focused == 0);
 }
 
 /* (port h3 extras) the entries, a description of the focused one */
@@ -2013,6 +2226,7 @@ static void h3_xlist_update(struct widget_instance *list)
 	}
 	if (focus && focus != list->focused_child)
 		ui_widget_port_give_focus(list, focus);
+	h3_scroll_arrows(screen, &h3_xl.view, entry->count);
 	if (target >= 0 && target < entry->count)
 	{
 		struct h3_extras_item const *item = &entry->items[target];
@@ -2135,18 +2349,8 @@ static void h3_campaign_update(struct widget_instance *widget)
 		widget_instance_set_visibility_recursive(found, h3_campaign.network == _h3_campaign_adhoc);
 		found->disabled = h3_campaign.network != _h3_campaign_adhoc;
 	}
-	if (h3_campaign.network == _h3_campaign_online)
-		snprintf(text, sizeof(text), "%s", T("Co-op online: joined by your code."));
-	else if (h3_campaign.network == _h3_campaign_system_link)
-		snprintf(text, sizeof(text), "%s", T("Co-op with the PS Vitas on your Wi-Fi."));
-	else if (h3_campaign.network == _h3_campaign_adhoc)
-		snprintf(text, sizeof(text), "%s", T("Co-op with the PS Vitas near you."));
-	else if (h3_campaign_h2())
-		snprintf(text, sizeof(text), "%s", T("Halo 2's missions, on this machine alone."));
-	else if (h3_mcc_level(h3_campaign.level))
-		snprintf(text, sizeof(text), "%s", T("MCC files, on this PS Vita alone. Sound effects only for now."));
-	else
-		snprintf(text, sizeof(text), "%s", T("This party is local to this PS Vita."));
+	/* (a status only when something is wrong: the mission's level, below) */
+	text[0] = 0;
 	/* (the mission's level cannot be played: why; START GAME then says it
 	again as the map fails to load, back at the main menu) */
 	if (!h3_campaign_h2())
@@ -2160,28 +2364,26 @@ static void h3_campaign_update(struct widget_instance *widget)
 	}
 	/* (a line wider than the box goes on two: the box is two lines tall) */
 	text_show_two_lines(named(screen, "ready_sub"), text);
+	if ((found = named(screen, "ready")) != NULL)
+		widget_instance_set_visibility_recursive(found, FALSE);
+	/* (the game and its mission: the picker's folders are the games) */
 	if (h3_campaign_h2())
-		snprintf(text, sizeof(text), "%s: %s", T("MISSION"), h3_campaign_h2_name());
+		snprintf(text, sizeof(text), "%s: %s", T("HALO 2"), h3_campaign_h2_name());
 	else
-		snprintf(text, sizeof(text), "%s: %s", T("MISSION"), T(h3_level_names[h3_campaign.level]));
+		snprintf(text, sizeof(text), "%s: %s", T("HALO CE"), T(h3_level_names[h3_campaign.level]));
 	h3_capitals(text);
 	text_show(named(screen, "mission_row"), text);
 	snprintf(text, sizeof(text), "%s: %s", T("DIFFICULTY"), T(h3_difficulty_names[h3_campaign.difficulty]));
 	h3_capitals(text);
 	text_show(named(screen, "difficulty_row"), text);
-	/* (EXTRAS: one plain row that opens the list; how many of what it holds are on) */
-	if (named(screen, "extras_row"))
+	/* (GAME OPTIONS: HOST SETTINGS and the extras; "3 EXTRAS ON" when there are extras on) */
+	if (named(screen, "options_row"))
 	{
-		/* (nothing shown that does nothing: the skulls are Halo 2's alone, so on Halo CE the row says so
-		and is not taken) */
-		snprintf(text, sizeof(text), "%s: ", T("EXTRAS"));
-		if (h3_campaign_h2())
-			snprintf(text + strlen(text), sizeof(text) - strlen(text), T("%d ON"), (int)h3_extras_on_total());
-		else
-			snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s", T("HALO 2 ONLY"));
+		snprintf(text, sizeof(text), "%s", T("GAME OPTIONS"));
+		if (h3_extras_available() && h3_extras_on_total() > 0)
+			snprintf(text + strlen(text), sizeof(text) - strlen(text), T(": %d EXTRAS ON"), (int)h3_extras_on_total());
 		h3_capitals(text);
-		text_show(named(screen, "extras_row"), text);
-		named(screen, "extras_row")->disabled = !h3_campaign_h2();
+		text_show(named(screen, "options_row"), text);
 	}
 	/* (as the Xbox's: the saved game's level on its difficulty goes on from
 	its checkpoint; on another difficulty, starting replaces it - the
@@ -2195,9 +2397,10 @@ static void h3_campaign_update(struct widget_instance *widget)
 		boolean resumes = same_level && h3_campaign.saved_difficulty == h3_campaign.difficulty;
 		struct widget_instance *warning = named(screen, "warning");
 
-		snprintf(text, sizeof(text), "%s %s %s\n%s", h3_campaign_h2() ? h3_campaign_h2_name() : T(h3_level_names[h3_campaign.level]),
-			T("on"), T(h3_difficulty_names[h3_campaign.difficulty]), coop ? T("Co-op at Mission Start") :
-			resumes ? T("at Last Checkpoint") : T("at Mission Start"));
+		snprintf(text, sizeof(text), "%s", coop ? T("Co-op at Mission Start") : resumes ? T("at Last Checkpoint") :
+			T("at Mission Start"));
+		if (text[0] >= 'a' && text[0] <= 'z')
+			text[0] = (char)(text[0] - 'a' + 'A');
 		text_show(named(screen, "caption"), text);
 		/* (said when it changes: the tests read it) */
 		{
@@ -22118,6 +22321,9 @@ void pc_menu_game_data_function_invoke(
 		break;
 	case _input_h3_xlist:
 		h3_xlist_update(widget);
+		break;
+	case _input_h3_gopt:
+		h3_gopt_update(widget);
 		break;
 	case _input_h3_mission_title:
 		h3_mission_title_update(widget);

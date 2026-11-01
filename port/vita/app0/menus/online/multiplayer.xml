@@ -366,6 +366,15 @@ and the map's picture and description in a card at the right. The art is this fo
 		<child widget="h3/pregame/row_8" x="486" y="174" />
 		<child widget="online/mp/list" x="-54" y="66" />
 	</widget>
+	<!-- (a scrolling list's "more this way" arrows: shown by menu_functions.c h3_scroll_arrows only while rows lie that way) -->
+	<bitmap name="online/scroll_up_bitmap">
+		<frame png="online/scroll_up.png" width="16" height="16"/>
+	</bitmap>
+	<bitmap name="online/scroll_down_bitmap">
+		<frame png="online/scroll_down.png" width="16" height="16"/>
+	</bitmap>
+	<widget name="online/scroll/scroll_up" width="16" height="16" bitmap="online/scroll_up_bitmap"/>
+	<widget name="online/scroll/scroll_down" width="16" height="16" bitmap="online/scroll_down_bitmap"/>
 	<widget name="online/pick/dim" left="0" top="0" width="640" height="480" bitmap="online/haze" />
 	<widget name="online/pick/header" left="0" top="72" width="640" height="278" bitmap="online/panel" />
 	<widget name="online/pick/card" left="216" top="80" width="290" height="236" bitmap="online/card" />

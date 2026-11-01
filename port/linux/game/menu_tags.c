@@ -483,7 +483,7 @@ static char const *const port_game_data_input_names[] =
 	"port h3 content notice",
 	"port hub", "port hub version",
 	"port h3 h2 missions",
-	"port h3 extras", "port h3 xlist",
+	"port h3 extras", "port h3 xlist", "port h3 gopt",
 };
 
 static struct
