@@ -559,8 +559,10 @@ H2_ALIGN static short character_gather(struct h2_ai *ai, long tag)
 	return ai->character_count++;
 }
 
-/* a character's weapons properties for a weapon (that weapon's entry up
-the chain, else the first there is; 0 none) */
+/* a character's weapons properties for a weapon (that weapon's entry up the
+chain; 0 none: function_1e5280 has no fallback. A sniper's beam rifle has no
+entry anywhere: given a plasma pistol's, it backed away from a player 5 wu off
+and did not fire, the real one stands and hits in 8.4 s) */
 H2_ALIGN static unsigned long character_weapon_properties(struct h2_ai const *ai, struct character const *c, long weapon)
 {
 	short i;
@@ -573,11 +575,6 @@ H2_ALIGN static unsigned long character_weapon_properties(struct h2_ai const *ai
 			if (h2_cache_reference(ai->cache, c->weapons[i] + H2C_WEAPON_SIZE * k + 4) == weapon)
 				return c->weapons[i] + H2C_WEAPON_SIZE * k;
 		}
-	}
-	for (i = 0; i < c->chain_length; i++)
-	{
-		if (c->weapon_counts[i] > 0)
-			return c->weapons[i];
 	}
 	return 0;
 }
@@ -1176,6 +1173,11 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		a->defensive.hide_time_upper_bound = readf_or(cache, v ? v + 0x08 : 0, 6.0f);
 		a->defensive.hide_target_not_visible_time = 1.0f;
 		a->defensive.shield_fraction_hide = readf_or(cache, v ? v + 0x10 : 0, 0.0f);
+		/* (a sniper's style has no cover behaviour, and it has no shield: this engine's
+		"shield <= hide fraction", true at 0 and 0, sent it running from a player
+		5 wu off where the real one stands and fires) */
+		if (strstr(c->name, "jackal_sniper"))
+			a->defensive.shield_fraction_hide = -1.0f;
 		a->defensive.shield_fraction_emerge_attack = readf_or(cache, v ? v + 0x18 : 0, 1.0f);
 		a->defensive.shield_fraction_emerge_pursue = 1.0f;
 		a->defensive.defensive_threshold_attacking = readf_or(cache, v ? v + 0x1C : 0, 4.0f);
@@ -6345,6 +6347,19 @@ H2_ALIGN static void stuck_report(void)
 	}
 }
 
+/* (actor_action_try_to_seek_cover) whether the actor's Halo 2 style lacks the
+cover behaviour - a sniper's: jackal_sniper.style has fight, engage and retreats, no
+cover, cover peek or perch */
+H2_ALIGN boolean h2_ai_actor_style_no_cover(long actor_index)
+{
+	struct actor_datum *actor;
+
+	if (!rt.loaded)
+		return FALSE;
+	actor = actor_get(actor_index);
+	return actor->meta.definition_index != NONE && strstr(tag_get_name(actor->meta.definition_index), "jackal_sniper") != NULL;
+}
+
 /* whether a Halo 2 campaign level's AI runs (source/ai's hooks) */
 H2_ALIGN boolean h2_ai_running(
 	void)
@@ -6902,6 +6917,16 @@ void h2_ai_test_actors(void)
 		{
 			struct biped_datum *b = (struct biped_datum *)unit;
 
+			if (actor->state.action == _actor_action_flee)
+				platform_log("h2 ai:   flee panic %d surprised %d stimuli panic %d shield %.2f hide %.2f", (int)actor->state.action_data.flee.panic_type, (int)actor->stimuli.was_surprised,
+					(int)actor->stimuli.panic_type, actor->input.shield_vitality, actor_definition_get(actor->meta.definition_index)->defensive.shield_fraction_hide);
+			{
+				long held = unit_inventory_get_weapon(actor->meta.unit_index, ((struct unit_datum *)unit)->unit.current_weapon_index);
+				struct object_datum *w = held != NONE ? object_try_and_get(held) : NULL;
+
+				platform_log("h2 ai:   weapon %s; fire state %d target type %d visible %d", w ? tag_get_name(w->definition_index) : "none",
+					(int)actor->control.fire_state, (int)actor->control.current_fire_target_type, actor->target.target_prop_index != NONE ? (int)prop_get(actor->target.target_prop_index)->visibility : -1);
+			}
 			platform_log("h2 ai:   towards %.2f %.2f %.2f step %d of %d stuck %d jumps %ld", actor->control.moving_towards_point.x, actor->control.moving_towards_point.y,
 				actor->control.moving_towards_point.z, (int)actor->control.path.path.step_index, (int)actor->control.path.path.step_count,
 				(int)rt.foot_stuck[DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) % RT_MAXIMUM_ACTORS], rt.foot_jumps);

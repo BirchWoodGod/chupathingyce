@@ -1437,6 +1437,11 @@ static struct
 } const type_aliases[] =
 {
 	{ "ar", "rifle", "smg" },
+	/* (a graph with no type of the weapon's holds it by its class's "any", as Halo 2
+	does: a Jackal has no "csr" and this engine then refuses the weapon, every
+	sniper Jackal stood unarmed) */
+	{ "csr", "rifle", NULL },
+	{ "cb", "rifle", NULL },
 	{ "f", "flag", NULL },
 	{ "b", "ball", NULL },
 	{ "ft", "support", NULL },
