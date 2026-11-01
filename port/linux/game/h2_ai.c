@@ -45,6 +45,7 @@ exports' field names; private references, nothing of them kept here):
 #include "h2_cache.h"
 #include "ai/actor_definitions.h"
 #include "ai/actor_types.h"
+#include "items/weapons.h"
 #include "ai/ai_scenario_definitions.h"
 #include "scenario/scenario_definitions.h"
 
@@ -579,6 +580,8 @@ H2_ALIGN static unsigned long character_weapon_properties(struct h2_ai const *ai
 	return 0;
 }
 
+static long ai_pattern_count;   /* (character_firing_pattern's last: how many) */
+
 /* a character's firing pattern for a weapon (its first pattern - the
 normal one; 0 none) */
 H2_ALIGN static unsigned long character_firing_pattern(struct h2_ai const *ai, struct character const *c, long weapon)
@@ -598,7 +601,7 @@ H2_ALIGN static unsigned long character_firing_pattern(struct h2_ai const *ai, s
 
 				if (pass == 0 && h2_cache_reference(ai->cache, properties) != weapon)
 					continue;
-				if (h2_cache_block(ai->cache, properties + 8, H2C_FIRING_PATTERN_SIZE, &count, &patterns) && count > 0)
+				if (h2_cache_block(ai->cache, properties + 8, H2C_FIRING_PATTERN_SIZE, &count, &patterns) && (ai_pattern_count = count) > 0)
 					return patterns;
 			}
 		}
@@ -1243,6 +1246,7 @@ H2_ALIGN static void variant_write(struct h2_ai const *ai, struct character cons
 	struct h2_cache *cache = ai->cache;
 	unsigned long w = character_weapon_properties(ai, c, weapon);
 	unsigned long f = character_firing_pattern(ai, c, weapon);
+	struct { boolean pair; } h2_accuracy = { FALSE };
 	unsigned long g = c->grenades;
 	struct actor_ranged_combat_properties *r = &v->ranged_combat;
 	float rate;
@@ -1308,6 +1312,7 @@ same, actor_combat.c; 4 a second only with no firing pattern at all -
 	r->burst_geometry.burst_separation_upper_bound = readf_or(cache, f ? f + 0x2C : 0, 1.0f);
 	r->weapon_damage_modifier = readf_or(cache, f ? f + 0x30 : 0, 1.0f);
 	r->projectile_error_angle = readf_or(cache, f ? f + 0x34 : 0, degrees(2.0f));
+	h2_accuracy.pair = f && w && ai_pattern_count > 1;
 	r->burst_geometry.burst_maximum_angular_velocity = readf_or(cache, f ? f + 0x38 : 0, degrees(360.0f));
 	if (r->weapon_damage_modifier <= 0.0f)
 		r->weapon_damage_modifier = 1.0f;
@@ -1323,6 +1328,56 @@ same, actor_combat.c; 4 a second only with no firing pattern at all -
 	r->moving_pattern = r->new_target_pattern;
 	r->berserk_pattern = r->new_target_pattern;
 	r->new_target_pattern_time = 1.0f;
+	/* (a weapon's two patterns are "inaccurate" and "really accurate", its entry's
+	accuracy bounds how far along it is, its accuracy time how soon it gets
+	there - normal: 0 to 0.6 in 5 seconds. This engine has one pattern and a
+	new target's modifiers for a time: the pattern at the upper bound, the
+	modifiers the lower's. A step where Halo 2 ramps, and normal's bounds whatever
+	the difficulty. With only "inaccurate" every enemy's aim was at its worst) */
+	if (h2_accuracy.pair)
+	{
+		unsigned long f2 = f + H2C_FIRING_PATTERN_SIZE;
+		real lower = readf_or(cache, w + 0x98, 0.0f), upper = readf_or(cache, w + 0x9C, 0.6f), time = readf_or(cache, w + 0xA0, 5.0f);
+#define H2_ACC(offset, at) (readf_or(cache, f + (offset), 0.0f) + (at) * (readf_or(cache, f2 + (offset), 0.0f) - readf_or(cache, f + (offset), 0.0f)))
+		real duration = 0.5f * (H2_ACC(0x20, upper) + H2_ACC(0x24, upper));
+		real separation = 0.5f * (H2_ACC(0x28, upper) + H2_ACC(0x2C, upper));
+		real error = H2_ACC(0x34, upper);
+
+		r->target_track_fraction = H2_ACC(0x04, upper);
+		r->target_lead_fraction = H2_ACC(0x08, upper);
+		r->burst_geometry.burst_origin_radius = H2_ACC(0x0C, upper);
+		r->burst_geometry.burst_origin_angle = H2_ACC(0x10, upper);
+		r->burst_geometry.burst_return_length_lower_bound = H2_ACC(0x14, upper);
+		r->burst_geometry.burst_return_length_upper_bound = H2_ACC(0x18, upper);
+		r->burst_geometry.burst_return_angle = H2_ACC(0x1C, upper);
+		r->burst_geometry.burst_duration_lower_bound = H2_ACC(0x20, upper);
+		r->burst_geometry.burst_duration_upper_bound = H2_ACC(0x24, upper);
+		r->burst_geometry.burst_separation_lower_bound = H2_ACC(0x28, upper);
+		r->burst_geometry.burst_separation_upper_bound = H2_ACC(0x2C, upper);
+		r->projectile_error_angle = error;
+		if (rate > 0.0f && H2_ACC(0x00, upper) > 0.0f)
+		{
+			r->rate_of_fire = H2_ACC(0x00, upper);
+			r->new_target_pattern.rate_of_fire_modifier = H2_ACC(0x00, lower) / r->rate_of_fire;
+		}
+		if (duration > 0.0f)
+			r->new_target_pattern.burst_duration_modifier = 0.5f * (H2_ACC(0x20, lower) + H2_ACC(0x24, lower)) / duration;
+		if (separation > 0.0f)
+			r->new_target_pattern.burst_separation_modifier = 0.5f * (H2_ACC(0x28, lower) + H2_ACC(0x2C, lower)) / separation;
+		if (error > 0.0f)
+			r->new_target_pattern.error_angle_modifier = H2_ACC(0x34, lower) / error;
+		if (time > 0.0f)
+			r->new_target_pattern_time = time;
+		if (r->burst_geometry.burst_duration_upper_bound <= 0.0f)
+		{
+			r->burst_geometry.burst_duration_lower_bound = 0.1f;
+			r->burst_geometry.burst_duration_upper_bound = 0.1f;
+		}
+		if (getenv("HALO_H2_AI_DEBUG"))
+			platform_log("h2 ai: accuracy %s: %.2f..%.2f in %.1f s; separation %.2f, error %.2f deg, modifiers separation %.2f error %.2f", c->name, lower, upper, time,
+				separation, error * 57.29578f, r->new_target_pattern.burst_separation_modifier, r->new_target_pattern.error_angle_modifier);
+#undef H2_ACC
+	}
 	/* (Halo 2's charge properties: melee attack range, melee abort range) */
 	r->melee_range = readf_or(cache, c->charge ? c->charge + 0x0C : 0, 1.0f);
 	r->melee_abort_range = readf_or(cache, c->charge ? c->charge + 0x10 : 0, 2.0f);
@@ -6989,6 +7044,25 @@ void h2_ai_test_actors(void)
 
 			if (actor->emotions.berserk)
 				platform_log("h2 ai:   berserk, action %d", (int)actor->state.action);
+			if (actor->state.flying && local_player_get_player_index(0) != NONE && player_get(local_player_get_player_index(0))->unit_index != NONE)
+			{
+				real_point3d to;
+				real_vector3d way;
+				struct collision_result result;
+				long player_unit = player_get(local_player_get_player_index(0))->unit_index;
+
+				object_get_origin(player_unit, &to);
+				to.z += 0.5f;
+				vector_from_points3d(&actor->input.position.head_position, &to, &way);
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_bit) | FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_back_facing_surfaces_bit),
+					&actor->input.position.head_position, &way, actor->meta.unit_index, &result))
+				{
+					platform_log("h2 ai:   line to the player from %.1f %.1f %.1f: hits at t %.2f type %d object %s", actor->input.position.head_position.x, actor->input.position.head_position.y,
+						actor->input.position.head_position.z, result.t, (int)result.type, result.type == _collision_result_object && result.object_index != NONE ? tag_get_name(object_get(result.object_index)->definition_index) : "-");
+				}
+				else
+					platform_log("h2 ai:   line to the player clear");
+			}
 			if (actor->state.action == _actor_action_flee)
 				platform_log("h2 ai:   flee panic %d surprised %d stimuli panic %d shield %.2f hide %.2f", (int)actor->state.action_data.flee.panic_type, (int)actor->stimuli.was_surprised,
 					(int)actor->stimuli.panic_type, actor->input.shield_vitality, actor_definition_get(actor->meta.definition_index)->defensive.shield_fraction_hide);
@@ -6996,8 +7070,10 @@ void h2_ai_test_actors(void)
 				long held = unit_inventory_get_weapon(actor->meta.unit_index, ((struct unit_datum *)unit)->unit.current_weapon_index);
 				struct object_datum *w = held != NONE ? object_try_and_get(held) : NULL;
 
-				platform_log("h2 ai:   weapon %s; fire state %d target type %d visible %d", w ? tag_get_name(w->definition_index) : "none",
-					(int)actor->control.fire_state, (int)actor->control.current_fire_target_type, actor->target.target_prop_index != NONE ? (int)prop_get(actor->target.target_prop_index)->visibility : -1);
+				platform_log("h2 ai:   weapon %s; fire state %d target type %d visible %d; heat %.2f age %.2f flags %lx trigger %.2f last fired %ld ago", w ? tag_get_name(w->definition_index) : "none",
+					(int)actor->control.fire_state, (int)actor->control.current_fire_target_type, actor->target.target_prop_index != NONE ? (int)prop_get(actor->target.target_prop_index)->visibility : -1,
+					w ? ((struct weapon_datum *)w)->weapon.heat : 0.0f, w ? ((struct weapon_datum *)w)->weapon.age : 0.0f, w ? (unsigned long)((struct weapon_datum *)w)->weapon.flags : 0UL,
+					actor->output.analog_primary_trigger, w ? game_time_get() - ((struct weapon_datum *)w)->weapon.game_time_last_fired : -1L);
 			}
 			platform_log("h2 ai:   towards %.2f %.2f %.2f step %d of %d stuck %d jumps %ld", actor->control.moving_towards_point.x, actor->control.moving_towards_point.y,
 				actor->control.moving_towards_point.z, (int)actor->control.path.path.step_index, (int)actor->control.path.path.step_count,
@@ -7056,6 +7132,22 @@ void h2_ai_test_command(char const *text)
 	{
 		if (!strcmp(TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, i, struct hs_script)->name, script_name))
 			script = i;
+	}
+	/* ("whichbsp x y z": the BSPs whose mesh has a sector at the point) */
+	if (!strcmp(verb, "whichbsp"))
+	{
+		real_point3d point;
+		short b;
+
+		if (sscanf(text, "%*s %f %f %f", &point.x, &point.y, &point.z) == 3)
+		{
+			for (b = 0; b < RT_MAXIMUM_FRAME_BSPS; b++)
+			{
+				if (rt.nav[b] && nav_locate(rt.nav[b], &point) != NONE)
+					platform_log("h2 ai: @aitest: point %.1f %.1f %.1f on bsp %d", point.x, point.y, point.z, (int)b);
+			}
+		}
+		return;
 	}
 	if (squad == NONE && !(!strcmp(verb, "hit") && !strncmp(squad_name, "obj:", 4)))
 	{
