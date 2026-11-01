@@ -122,6 +122,19 @@ objects, noncollideable objects, lights) */
 #define HALO_PORT_MAXIMUM_CONTRAILS 1024 /* (256) */
 #define HALO_PORT_MAXIMUM_CONTRAIL_POINTS 8192 /* (1024) */
 #define HALO_PORT_MAXIMUM_LIGHTS_PER_MAP 4096 /* (896) */
+/* Each object's light volumes and such (a Halo 2 campaign level's filled the
+Xbox's 64: 03a's late Phantom had no antigrav glow, the Scarab's beam was never
+drawn). The PC tier's: its game state has moved since 1.1.1 already. The
+other tiers keep the layout of their saves; a Halo CE level stays at 64
+(widgets.c). Nothing in the simulation hangs on a widget, so tiers may differ
+in a session */
+#ifdef HALO_PORT_PC_TAG_CACHE
+#define HALO_PORT_MAXIMUM_WIDGETS 1024 /* (64) */
+#define HALO_PORT_MAXIMUM_LIGHT_VOLUMES 1024 /* (256) */
+#else
+#define HALO_PORT_MAXIMUM_WIDGETS 64 /* (64) */
+#define HALO_PORT_MAXIMUM_LIGHT_VOLUMES 256 /* (256) */
+#endif
 #define HALO_PORT_MAXIMUM_GAME_LOOPING_SOUNDS 4096 /* (1024) */
 
 #endif /* __HALO_PORT_CAPACITY_H */

@@ -75,7 +75,12 @@ static struct light_volume_globals light_volume_globals = {0};
 void light_volumes_initialize(
 	void)
 {
+#ifdef HALO_LINUX
+	/* the native builds' pool (halo_port_capacity.h) */
+	light_volume_globals.light_volume_data = game_state_data_new("light volumes", HALO_PORT_MAXIMUM_LIGHT_VOLUMES, 8);
+#else
 	light_volume_globals.light_volume_data = game_state_data_new("light volumes", 256, 8);
+#endif
 	if (!light_volume_globals.light_volume_data)
 	{
 		display_assert(
