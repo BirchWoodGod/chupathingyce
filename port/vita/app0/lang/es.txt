@@ -3105,3 +3105,7 @@
 "Settings that change how the missions play." = "Ajustes que cambian cómo se juegan las misiones."
 "Halo CE's missions." = "Misiones de Halo CE."
 "Halo 2's missions, from your own files." = "Misiones de Halo 2, de tus propios archivos."
+"NOTHING HERE YET" = "NADA POR AHORA"
+"SCORING" = "PUNTUACIÓN"
+"Campaign scoring, as in Halo 3 and MCC." = "Puntuación de campaña, como en Halo 3 y MCC."
+"Mashups and more." = "Mezclas de juegos y más."
