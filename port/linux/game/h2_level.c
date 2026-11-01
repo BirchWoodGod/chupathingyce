@@ -245,6 +245,7 @@ struct shader
 	float base_scale[2];
 	/* (senv) Halo 2's environment cube and its tints, its glow map and colour */
 	long cube_bitmap, illum_bitmap, multipurpose_bitmap;
+	long illum_three_tag;       /* (illum_3_channel) the Halo 2 glow map illum_bitmap was coloured from, or NONE */
 	short fade_source;          /* (schi) its framebuffer fade source: 3 the object's C out (the Ghost's boost glow) */
 	float detail_alpha;         /* (a model's material) its detail map's mean alpha - the specular mask's part; < 0 unknown */
 	boolean glow_by_object;     /* (soso) its glow the object's change colour A (an explosive's: whiter as it is hurt) */
@@ -4302,6 +4303,23 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 			unsigned char *pixels, *mask, *linear, *out;
 			char path[256];
 
+			/* (a three-channel glow on an object with no base of its own -
+			Headlong's adprojector_bldgfacade, "evacuation alert": an object's
+			shader glows by its base map through the multipurpose mask, and
+			the mask was left out for three channels, so the grey base stood
+			lit, no sign. Its base the coloured glow. Halo 2 flashes channels
+			b and c each 2.5 s; held here at their constants) */
+			if (s->group == 'senv' && !s->in_bsp && s->illum_three_tag != NONE && s->multipurpose_bitmap == NONE &&
+				s->bitmap != NONE && strstr(build->bitmaps[s->bitmap].path, "gray_50_percent") && !getenv("HALO_H2_THREE_GLOW_OLD"))
+			{
+				long glow_mask = multipurpose_from_glow(build, s->illum_three_tag);
+
+				if (glow_mask != NONE)
+				{
+					s->bitmap = s->illum_bitmap;
+					s->multipurpose_bitmap = glow_mask;
+				}
+			}
 			/* (its bump map, for the per-pixel pass: rasterizer_xbox_models.c) */
 			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->bump_bitmap == NONE)
 			{
@@ -4712,6 +4730,43 @@ H2_ALIGN static boolean three_channel_colours(unsigned long const *colours, long
 	for (k = 0; k < 3; k++)
 		out[k] = colours[first + k] & 0xFFFFFF;
 	return TRUE;
+}
+
+/* a channel colour Halo 2 flashes (a periodic colour animation: its colours
+at 4 and 16 of the function's data, the shader's constant the first - Headlong's
+"evacuation alert", channels b and c 0x400000 to red and to yellow each
+2.5 s) held at the two's mean: a map that is not animated */
+H2_ALIGN static void three_channel_flash_mean(struct build *build, unsigned long shader_address, unsigned long channels[3])
+{
+	struct h2_cache *cache = build->cache;
+	long definition_count, property_count, k, c;
+	unsigned long definitions, properties;
+
+	if (!h2_cache_block(cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 0x3C, 0x14, &property_count, &properties))
+	{
+		return;
+	}
+	for (k = 0; k < property_count; k++)
+	{
+		unsigned char const *property = h2_cache_at(cache, properties + 0x14 * k, 0x14);
+		unsigned char const *data = property && read32(property + 0xC) >= 20 ? h2_cache_at(cache, read32(property + 0x10), 20) : NULL;
+		unsigned long low, high;
+
+		if (!data || data[0] != 3 || !(data[1] & 0x20))
+			continue;
+		low = read32(data + 4) & 0xFFFFFF;
+		high = read32(data + 16) & 0xFFFFFF;
+		for (c = 0; c < 3; c++)
+		{
+			if (channels[c] == low && low != high)
+			{
+				channels[c] = (((low >> 16) + (high >> 16)) / 2) << 16 | (((low >> 8 & 255) + (high >> 8 & 255)) / 2) << 8 |
+					((low & 255) + (high & 255)) / 2;
+				low = high = 0xFFFFFFFFUL;  /* (one channel a property) */
+			}
+		}
+	}
 }
 
 /* a 4x4 black bitmap (made once): a pure glow template's base */
@@ -5292,6 +5347,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	s->ripple_bitmap = s->reflection_bitmap = NONE;
 	s->detail_bitmap[0] = s->detail_bitmap[1] = s->bump_bitmap = NONE;
 	s->cube_bitmap = s->illum_bitmap = s->multipurpose_bitmap = NONE;
+	s->illum_three_tag = NONE;
 	s->plasma_illum_bitmap = NONE;
 	s->specular_multipurpose = NONE;
 	s->sky_bitmap2 = NONE;
@@ -6294,12 +6350,16 @@ plasma_done:;
 									channels[q] = dimmed;
 								}
 							}
+							if (has_channels && !s->in_bsp)
+								three_channel_flash_mean(build, t.address, channels);
 							made = !illum_templates[illum_entry].three ? bitmap_for(build, b) :
 								has_channels ? three_channel_colours_bitmap(build, b, channels) : three_channel_glow_bitmap(build, b, colour);
 						}
 						if (made != NONE && build->bitmaps[made].type == 0)
 						{
 							s->illum_bitmap = made;
+							if (illum_templates[illum_entry].three)
+								s->illum_three_tag = b;
 							for (c = 0; c < 3; c++)
 								s->illum_color[c] = illum_templates[illum_entry].three ? 1.0f : ((colour >> (16 - 8 * c)) & 255) / 255.0f;
 							h2_material_glow_colour(h2_cache_tag_name(build->cache, tag), s->illum_color);
