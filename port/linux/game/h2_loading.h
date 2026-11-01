@@ -1,25 +1,14 @@
 /*
 H2_LOADING.H
 
-Halo 2's own loading screen for a Halo 2 level (h2_loading.c): shown in place
-of Halo CE's while custom_edition_cache_tags_load reads a level built from
-the player's MCC maps - a campaign mission, a multiplayer map, the next
-mission after one is won (the same load).
-
-What it draws is read from the player's own files each time it comes up
-and let go when the level is in (nothing of Halo 2's is shipped or kept):
-the circuit plate, the HALO 2 logo with its ticker lines and the two
-spinner rings of globals\loading_screen in mainmenu.map, the level's name,
-its description and its picture (h2_level_title, h2_level_description,
-h2_map_picture), and its text in the player's h2_fonts files. Halo 2's
-loading screen (Xbox: the logo band over the circuit plate; MCC: the
-mission's picture, name and description) has no map name or ring of its
-own on the Xbox, so the picture, name and description follow MCC's
-loading screen and the logo, plate and rings the Xbox's.
-
-It draws with the engine's screen quad (the menus' and HUD's: no shader of
-its own, so the Vita's shaders.pak holds all it needs), at most 1 MB of
-textures on the PC and 350 KB on the Vita, none after the load.
+Halo 2's own loading screen for a Halo 2 level (h2_loading.c), as Halo 2
+Vista shows it: black, the HALO 2 logo centred, a beam of light sweeping
+across it lighting the blue circuit plate and rings behind, a fade. Shown in
+place of Halo CE's while a level built from the player's MCC maps loads (a
+campaign mission, a multiplayer map, the next mission after a win: the same
+load). Its art is the player's own, read when it comes up and let go when
+the level is in; the sweep follows the load's progress. It draws with the
+engine's screen quad, adding, so the Vita needs no new shader.
 */
 
 #ifndef __H2_LOADING_H
