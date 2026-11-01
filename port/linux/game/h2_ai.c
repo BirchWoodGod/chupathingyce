@@ -1969,6 +1969,8 @@ struct rt_squad
 	short living_seen;    /* (the log: deaths) */
 	short order;          /* its order now (NONE) */
 	long order_time;      /* when it was given */
+	short engaged_order;  /* (the order "engaged" holds for: "suppress combat until engaged") */
+	boolean engaged;
 	/* (a follow order: which of its areas are active, when that was worked
 	out, for which order) */
 	unsigned long active_areas;
@@ -2010,6 +2012,9 @@ enum
 	H2_ORDER_FOLLOW_CLOSEST_PLAYER = 0x10,
 	H2_ORDER_FOLLOW_SQUAD = 0x20,
 	H2_ORDER_INHIBIT_VEHICLE_USE = 0x100,
+	H2_ORDER_ALWAYS_ACTIVE = 0x2,
+	H2_ORDER_ACTIVE_CAMO = 0x40,
+	H2_ORDER_SUPPRESS_COMBAT = 0x80,
 	RT_MAXIMUM_ORDER_AREAS = 32,
 	RT_FOLLOW_TICKS = 60,         /* (function_203bf0's 2 seconds) */
 	RT_MAXIMUM_ACTIVE_AREAS = 10, /* (function_204450) */
@@ -2238,6 +2243,7 @@ static struct
 	long foot_advance_next[RT_MAXIMUM_ACTORS];
 	boolean foot_route_free[RT_MAXIMUM_ACTORS];
 	long foot_advances, foot_returns;
+	boolean order_camo[RT_MAXIMUM_ACTORS];
 	real_point3d foot_route_from[RT_MAXIMUM_ACTORS];
 	long foot_route_started[RT_MAXIMUM_ACTORS];
 	long foot_routes, foot_route_failures, foot_hops, foot_hoists;
@@ -5918,6 +5924,46 @@ H2_ALIGN void h2_ai_actor_orders(
 		{
 			actor->orders.move.override_movement_type = rt.orders[rt.squads[s].order].force_status >= 4 ?
 				_actor_movement_type_combat : _actor_movement_type_alert;
+		}
+		/* (its order's flags, by their tag names: "always active" - never dormant,
+		"active camo" - cloaked while the order holds, 03a's e4_cov_inf2_init, 07a's
+		stealth Elites -, "suppress combat until engaged" - holding fire until its
+		squad is shot at or hit, a Marine order's) */
+		if (s != NONE && rt.squads[s].order >= 0 && rt.squads[s].order < rt.order_count)
+		{
+			unsigned long flags = rt.orders[rt.squads[s].order].flags;
+			long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+
+			if ((flags & H2_ORDER_ALWAYS_ACTIVE) && actor->meta.dormant)
+				actor_set_dormant(actor_index, FALSE);
+			if (actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index) &&
+				object_get(actor->meta.unit_index)->object.type == _object_type_biped && absolute < RT_MAXIMUM_ACTORS)
+			{
+				boolean camo = (flags & H2_ORDER_ACTIVE_CAMO) != 0;
+
+				if (camo != rt.order_camo[absolute])
+				{
+					SET_FLAG(unit_get(actor->meta.unit_index)->unit.flags, _unit_active_camouflaged_bit, camo);
+					rt.order_camo[absolute] = camo;
+				}
+			}
+			if (flags & H2_ORDER_SUPPRESS_COMBAT)
+			{
+				struct prop_datum *prop = actor->target.target_prop_index != NONE ? prop_get(actor->target.target_prop_index) : NULL;
+
+				if (rt.squads[s].engaged_order != rt.squads[s].order)
+				{
+					rt.squads[s].engaged_order = rt.squads[s].order;
+					rt.squads[s].engaged = FALSE;
+				}
+				if (prop && (prop->currently_damaging_me || prop->shooting))
+					rt.squads[s].engaged = TRUE;
+				if (!rt.squads[s].engaged)
+				{
+					actor->orders.combat.shoot_at_target = FALSE;
+					actor->orders.combat.throw_grenade = FALSE;
+				}
+			}
 		}
 	}
 	/* (below active a Halo 2 actor is in its patrol mode (mode 1 here: asleep, kept), its relaxed stance and
