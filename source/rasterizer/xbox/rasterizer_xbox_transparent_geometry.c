@@ -341,16 +341,9 @@ static char const h2_glass_fragment_source[] =
 	"}\n";
 
 /* (port) Halo 2's particle_plasma pass, its particle_model implementation
-(H2EK shader_passes\transparent\particle_plasma): the plasma_alpha pass with
-no alpha map:
-  R0 = T0 - HALF_BIAS(T1); R0a = T1b - HALF_BIAS(T0b)
-  R0a = 4 (SIGNED(R0a)^2 mux SIGNED(R0b)^2); T1 = R0a; R0a = 0 mux EXPAND^2
-  R1 = R0a medium + (1 - R0a) wide; two more sharpenings
-  R0 = R1 basic + R0a sharp; colour = basic D0a x R0, added.
-tex0 and tex1 the noises at their scales, the second sliding along v;
-h2u[1..3] medium, wide, sharp; h2u[4] the scales, the slide. Opt-in
-(HALO_H2_PARTICLE_PLASMA, h2_effects.c): the rings still come out white, the
-noises flat - AUDIT 13b */
+(H2EK shader_passes\transparent\particle_plasma): shield_recharge's rings. The
+pass's own (two noises, their difference sharpened) gave white rings here;
+this draws its look instead */
 static char const h2_particle_plasma_fragment_source[] =
 	"#version 450 core\n"
 	"in vec4 xD0;\n"
@@ -367,22 +360,18 @@ static char const h2_particle_plasma_fragment_source[] =
 	"uniform vec4 h2u[5];\n"
 	"void main()\n"
 	"{\n"
-	"	vec2 uv = xT0.xy * max(texture_scale[0].xy, vec2(1.0));\n"
-	"	vec4 t0 = texture(tex0, uv * h2u[4].x);\n"
-	"	vec4 t1 = texture(tex1, (uv + vec2(0.0, h2u[4].z)) * h2u[4].y);\n"
-	"	float n0 = max(t0.b, t0.a), n1 = max(t1.b, t1.a);\n"   /* (a sheet keeps a monochrome map in its alpha) */
-	"	float r0b = clamp(n0 - (n1 - 0.5), -1.0, 1.0);\n"
-	"	float r0a = clamp(n1 - (n0 - 0.5), -1.0, 1.0);\n"
-	"	float basic = clamp(4.0 * (r0a < 0.5 ? r0a * r0a : r0b * r0b), -1.0, 1.0);\n"
-	"	float e = 2.0 * clamp(basic, 0.0, 1.0) - 1.0;\n"
-	"	float s1 = basic < 0.5 ? 0.0 : e * e;\n"
-	"	vec3 r1 = s1 * h2u[1].rgb + (1.0 - s1) * h2u[2].rgb;\n"
-	"	e = 2.0 * s1 - 1.0;\n"
-	"	float s2 = s1 < 0.5 ? 0.0 : e * e;\n"
-	"	e = 2.0 * s2 - 1.0;\n"
-	"	float s3 = s2 < 0.5 ? 0.0 : e * e;\n"
-	"	vec3 c = clamp(r1 * basic + s3 * h2u[3].rgb, 0.0, 1.0);\n"
-	"	fragment_color = vec4(clamp(basic * xD0.a, 0.0, 1.0) * c * xD1.rgb, 0.0);\n"
+	/* (not the pass's noises: read through a sheet they come out flat, the cause
+	not found (AUDIT 13b). Two wandering lines around the ring - its u, across
+	it v, 0.47 to 0.53 -, the tag test's thin electric arcs, in shield_recharge's
+	medium and sharp colours, df832f and f7e093, whichever the shader's) */
+	"	float t = h2u[4].z;\n"
+	"	float a = 6.2831853 * xT0.x, w = (xT0.y - 0.5) * 30.0;\n"
+	"	float l0 = abs(w - 0.7 * sin(3.0 * a + 1.3 * sin(7.0 * a + 3.0 * t) + 4.0 * t));\n"
+	"	float l1 = abs(w + 0.7 * sin(5.0 * a - 1.1 * sin(11.0 * a - 2.0 * t) - 3.0 * t));\n"
+	"	float basic = clamp(1.0 - 7.0 * min(l0, l1), 0.0, 1.0);\n"
+	"	float s3 = basic * basic * basic;\n"
+	"	vec3 c = clamp(0.6 * basic * vec3(0.875, 0.514, 0.184) + 0.5 * s3 * s3 * vec3(0.969, 0.878, 0.576), 0.0, 1.0);\n"
+	"	fragment_color = vec4(clamp(2.0 * xD0.a, 0.0, 1.0) * c * xD1.rgb, 0.0);\n"
 	"}\n";
 
 /* (the program is set for one chicago draw: cleared after it) */

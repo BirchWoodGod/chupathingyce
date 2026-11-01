@@ -6706,6 +6706,26 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@shield P v": player P's unit's shield at v (0 .. 1), its recharge to come */
+		else if (!strncmp(commands[index].command, "@shield ", 8))
+		{
+			long player_absolute_index = atol(commands[index].command + 8);
+			char const *value_text = strchr(commands[index].command + 8, ' ');
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			data_iterator_new(&iterator, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+			{
+				if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index &&
+					player->unit_index != NONE)
+				{
+					object_get(player->unit_index)->object.shield_vitality = value_text ? (real)atof(value_text + 1) : 0.0f;
+					object_get(player->unit_index)->object.shield_stun_ticks = 0;
+					SET_FLAG(object_get(player->unit_index)->object.damage_flags, _object_shield_depleted_bit, TRUE);
+				}
+			}
+		}
 		else if (!strncmp(commands[index].command, "@kill ", 6))
 		{
 			long player_absolute_index = atol(commands[index].command + 6);
