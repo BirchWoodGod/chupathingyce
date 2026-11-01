@@ -135,6 +135,7 @@ left, a cool rim from behind, a soft ambient.
 #include <stdlib.h>
 #include <string.h>
 #include "player_cosmetics.h"
+#include "units/dual_wield.h"
 
 void platform_log(char const *format, ...);
 unsigned long long vita_host_time_us(void);
@@ -244,6 +245,10 @@ struct menu_scene_object
 	/* (the update's) what was made, the map it was made on, its colour */
 	long object_index;
 	long weapon_index;
+	/* (the preview's, a Halo 2 model's) its pair: the weapon's definition, which both hands hold
+	(NONE: one weapon), and the one made for the left hand once the right one is ready */
+	long pair_definition;
+	long left_weapon_index;
 	unsigned long epoch;
 	short made_color_index;
 	boolean refused;
@@ -312,6 +317,11 @@ static struct
 	of those passed */
 	char pending_pack[32];
 	unsigned long long pending_since;
+	/* the preview turned by the player (Customization: menu_scene_spartan_turn), degrees: where it is
+	asked to be and where it is shown, which eases toward it */
+	real spin_target;
+	real spin_shown;
+	unsigned long long spin_at;
 	/* (the scene's, the preview's) since when their packs are loaded and
 	their textures awaited (0: not yet), before they are shown */
 	unsigned long long scene_textures_since;
@@ -326,6 +336,8 @@ static void object_slot_reset(struct menu_scene_object *object)
 {
 	object->object_index = NONE;
 	object->weapon_index = NONE;
+	object->pair_definition = NONE;
+	object->left_weapon_index = NONE;
 	object->color_index = MENU_SCENE_COLOR_OWN;
 	object->frame = NONE;
 	object->vehicle_entry = NONE;
@@ -698,7 +710,8 @@ static void object_place(struct menu_scene_object const *object, real_point3d *p
 	real_vector3d *up)
 {
 	struct menu_scene_frame frame;
-	real facing = object->facing * MENU_SCENE_DEGREES;
+	real facing = (object->facing + (object == &menu_scene_objects.slots[MENU_SCENE_PREVIEW] ?
+		menu_scene_objects.spin_shown : 0.f)) * MENU_SCENE_DEGREES;
 	real cosine = (real)cos(facing), sine = (real)sin(facing);
 	real_vector3d base, right;
 
@@ -999,6 +1012,9 @@ static void object_forget(struct menu_scene_object *object, boolean delete_it)
 				if (weapon_index != NONE && object_try_and_get(weapon_index))
 					object_delete_immediately(weapon_index);
 			}
+			/* (a pair's left one is no slot of the unit's) */
+			if (object->left_weapon_index != NONE && object_try_and_get(object->left_weapon_index))
+				object_delete_immediately(object->left_weapon_index);
 		}
 		object_delete_immediately(object->object_index);
 		/* (a frozen vehicle's physics kept off a few updates more, as when
@@ -1020,6 +1036,8 @@ static void object_forget(struct menu_scene_object *object, boolean delete_it)
 	}
 	object->object_index = NONE;
 	object->weapon_index = NONE;
+	object->pair_definition = NONE;
+	object->left_weapon_index = NONE;
 	object->refused = FALSE;
 	object->animation_started = FALSE;
 	object->animation_given_up = FALSE;
@@ -1196,7 +1214,12 @@ static boolean object_make(struct menu_scene_object *object, short slot)
 		long roots[2] = { NONE, NONE };
 
 		if (scene_packs_roots(object->pack, roots, 2) > 1 && roots[1] != NONE && tag_get_group_tag(roots[1]) == 'weap')
+		{
 			weapon_definition_index = roots[1];
+			/* (Halo 2's Spartan and Elite: two of Halo 2's SMGs, its dual class's idle) */
+			if (!strncmp(object->pack, "h2_", 3))
+				object->pair_definition = roots[1];
+		}
 		else if (strcmp(object->pack, MENU_SCENE_PREVIEW_PACK) &&
 			scene_packs_want(MENU_SCENE_PREVIEW_PACK) == _scene_pack_state_loaded &&
 			scene_packs_roots(MENU_SCENE_PREVIEW_PACK, roots, 2) == 2)
@@ -1340,6 +1363,32 @@ static void object_animate(struct menu_scene_object *object, short slot, struct 
 	}
 }
 
+/* a pair's second weapon, once the first is in the hand (dual_wield.c drops
+the left one of a unit whose right one is not ready): made, put in the left
+hand. Not tried again if it cannot be */
+static void object_pair_give(struct menu_scene_object *object, struct unit_datum *unit)
+{
+	struct object_placement_data placement;
+	long weapon_index;
+
+	if (unit->unit.current_weapon_index == NONE || unit->unit.current_weapon_index != unit->unit.desired_weapon_index)
+		return;
+	object_placement_data_new(&placement, object->pair_definition, object->object_index);
+	placement.position = unit->object.position;
+	weapon_index = object_new(&placement);
+	if (weapon_index != NONE && dual_wield_give_left(object->object_index, weapon_index))
+	{
+		object->left_weapon_index = weapon_index;
+		platform_log("menus: h3 scene object %d: %s in its left hand too (dual-wieldable: %s)", (int)MENU_SCENE_PREVIEW,
+			tag_get_name(object->pair_definition), dual_wield_weapon_pairs(weapon_index) ? "yes" : "NO");
+		return;
+	}
+	if (weapon_index != NONE)
+		object_delete_immediately(weapon_index);
+	object->pair_definition = NONE;
+	platform_log("menus: h3 scene object %d: the second weapon could not be given", (int)MENU_SCENE_PREVIEW);
+}
+
 /* the object held where it stands (no ground under it), posed */
 static boolean object_hold(struct menu_scene_object *object, short slot)
 {
@@ -1397,6 +1446,22 @@ static boolean object_hold(struct menu_scene_object *object, short slot)
 	{
 		object_pose(object, unit, &forward, &up);
 		object_animate(object, slot, unit);
+		if (object->pair_definition != NONE && object->left_weapon_index == NONE)
+			object_pair_give(object, unit);
+		/* (the preview's pose, said when it changes: the graph's animation it plays) */
+		if (slot == MENU_SCENE_PREVIEW && unit->object.animation.animation_graph_index != NONE)
+		{
+			static long said_index = NONE;
+			long animation_index = unit->object.animation.state.index;
+			struct animation_graph *graph = animation_graph_definition_get(unit->object.animation.animation_graph_index);
+
+			if (animation_index != said_index && animation_index >= 0 && animation_index < graph->animations.count)
+			{
+				said_index = animation_index;
+				platform_log("menus: h3 scene object %d: plays %s", slot,
+					TAG_BLOCK_GET_ELEMENT(&graph->animations, animation_index, struct animation)->name);
+			}
+		}
 	}
 	/* (another colour: made again in it, by the update right after this;
 	an object's colours are worked out as it is made) */
@@ -1720,10 +1785,35 @@ static void preview_model_take(boolean at_once)
 	}
 }
 
+/* the turn the player asked of the preview eased in: a fraction of what is left each frame, by the
+time the frame took, so that it is the same at any frame rate and no key or stick step is a jump */
+static void preview_spin_update(void)
+{
+	unsigned long long now = vita_host_time_us();
+	real seconds = menu_scene_objects.spin_at ? (real)(now - menu_scene_objects.spin_at) / 1000000.f : 0.f;
+
+	menu_scene_objects.spin_at = now;
+	if (seconds < 0.f || seconds > 0.1f)
+		seconds = 0.1f;
+	if (menu_scene_objects.spin_target >= 360.f || menu_scene_objects.spin_target <= -360.f)
+	{
+		real whole = menu_scene_objects.spin_target >= 360.f ? 360.f : -360.f;
+
+		menu_scene_objects.spin_target -= whole;
+		menu_scene_objects.spin_shown -= whole;
+	}
+	menu_scene_objects.spin_shown += (menu_scene_objects.spin_target - menu_scene_objects.spin_shown) *
+		(1.f - (real)exp(-(double)seconds * 14.0));
+	if (fabs((double)(menu_scene_objects.spin_target - menu_scene_objects.spin_shown)) < 0.05)
+		menu_scene_objects.spin_shown = menu_scene_objects.spin_target;
+}
+
 /* the preview's character: made (once its pack is), held, recoloured */
 static void preview_update(void)
 {
 	struct menu_scene_object *object = &menu_scene_objects.slots[MENU_SCENE_PREVIEW];
+
+	preview_spin_update();
 
 	/* (the model asked for, once it has rested; hidden, at once) */
 	preview_model_take(!object->wanted);
@@ -1967,6 +2057,8 @@ static void menu_scene_objects_update_internal(
 		{
 			object->object_index = NONE;
 			object->weapon_index = NONE;
+			object->pair_definition = NONE;
+			object->left_weapon_index = NONE;
 			stale = index < MAXIMUM_MENU_SCENE_OBJECTS;
 		}
 		if (index < MAXIMUM_MENU_SCENE_OBJECTS)
@@ -2121,6 +2213,21 @@ void menu_scene_spartan_color(
 	initialize();
 	menu_scene_objects.slots[MENU_SCENE_PREVIEW].color_index =
 		color_index >= 0 && color_index < NUMBER_OF_MENU_SCENE_COLORS ? color_index : MENU_SCENE_COLOR_PROFILE;
+}
+
+void menu_scene_spartan_turn(
+	float degrees)
+{
+	initialize();
+	/* (positive: its front to the picture's left, facing's way) */
+	menu_scene_objects.spin_target += degrees;
+}
+
+void menu_scene_spartan_turn_reset(
+	void)
+{
+	initialize();
+	menu_scene_objects.spin_target = menu_scene_objects.spin_shown = 0.f;
 }
 
 void menu_scene_spartan_hide(

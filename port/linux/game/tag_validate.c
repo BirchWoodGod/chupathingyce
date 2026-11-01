@@ -2155,7 +2155,14 @@ boolean tag_validate_pack_tags(
 	boolean result;
 
 	halo_tag_walk_lock();
+#ifndef HALO_RELEASE
+	/* (debug: HALO_PACK_CHECK_LOG=1, what the check corrects, to the log; this runs on the builder's thread) */
+	tag_validate_log_only = getenv("HALO_PACK_CHECK_LOG") != NULL;
+#endif
 	result = tag_validate_pack_tags_unlocked(tag_header, size, file_offset, file_size, name, corrections);
+#ifndef HALO_RELEASE
+	tag_validate_log_only = FALSE;
+#endif
 	halo_tag_walk_unlock();
 
 	return result;

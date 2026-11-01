@@ -477,9 +477,12 @@ enum
 	_function_h3_h2_mission_set,
 	_function_h3_h2_mission_page_up,
 	_function_h3_h2_mission_page_down,
-	/* (its Skulls row, Halo 2's: left/right the skull, A on or off) */
-	_function_h3_campaign_skull_step,
-	_function_h3_campaign_skull_toggle,
+	/* (the lobby's EXTRAS: an entry chosen, which opens its list; a row of a list on or off) */
+	_function_h3_extras_pick,
+	_function_h3_xlist_toggle,
+	_function_h3_xlist_page_up,
+	_function_h3_xlist_page_down,
+	_function_h3_xlist_focus,
 };
 
 /* in port_game_data_input_names' order */
@@ -560,6 +563,8 @@ enum
 	_input_hub,
 	_input_hub_version,
 	_input_h3_h2_missions,
+	_input_h3_extras,
+	_input_h3_xlist,
 };
 
 /* what a line of typing is for */
@@ -1525,7 +1530,6 @@ static boolean h3_h2_mission_open(void);
 /* (port h3 campaign mission step: the MISSION row's Cross) Halo CE's: the
 picker opens (TRUE); Halo 2's: FALSE, and the row's "otherwise" opens
 SELECT MISSION, the list of Halo 2's missions */
-static short h3_campaign_skull;
 
 /* (port h3 campaign mission step: the MISSION row) Halo CE's: the picker
 opens (TRUE); Halo 2's: the next mission here, the picker not opened */
@@ -1715,13 +1719,13 @@ static void h3_focus_child(struct widget_instance *list, long index)
 
 /* ---- SELECT MISSION: Halo 2's missions as a list, the screen SELECT MAP is
 (menus/online/campaign.xml online/hmission/screen): every mission of the
-maps folder in the story's order, thirteen rows that scroll as the map
+maps folder in the story's order, twelve rows (the thirteenth of the map picker's layout is under the footer at 960x544) that scroll as the map
 picker's do (browser_view_follow: a step past the first or last row, the
 triggers a page), the focused one's picture (its map shot, read from the
 player's map: h2_map_picture.c) and its description (the map's own
 strings, h2_level_description). Cross chooses it and goes back, Circle goes
 back with the lobby's mission unchanged. */
-#define H3_H2_MISSION_ROWS 13
+#define H3_H2_MISSION_ROWS 12
 
 static struct
 {
@@ -1818,6 +1822,230 @@ static boolean h3_h2_mission_set(struct widget_instance *widget)
 	h3_campaign.h2_mission = (short)row;
 	platform_log("menus: h3 campaign: Halo 2 mission %s", h3_campaign_h2_name());
 	return TRUE;
+}
+
+/* ---- EXTRAS: the campaign lobby's one row, which opens a plain list in SELECT MISSION's
+style (menus/online/campaign.xml online/extras/screen); each entry of it opens its own list of
+rows, a name, a short line and on or off (online/xlist/screen: the same screen for every entry).
+A new entry is one line in h3_extras_entries and its rows one array (owner, Oct 30: the mashups
+to come, "dual wielding for Halo CE weapons or something", plain on/off rows with plain
+names). Skulls is the first: Halo 2's, h2_skulls.c; the settings panel's "Halo 2 skulls" row is
+the same setting (game.h2_skulls), kept there for the original menus' players. */
+struct h3_extras_item
+{
+	/* the name shown (a proper name stays as it is: Halo 2's skulls), its line, the id the entry's
+	functions are given */
+	char const *name;
+	char const *text;
+	short id;
+};
+
+struct h3_extras_entry
+{
+	char const *name;
+	char const *text;
+	struct h3_extras_item const *items;
+	short count;
+	boolean (*get)(short id);
+	void (*set)(short id, boolean on);
+};
+
+/* (Halo 2's skulls: the lines say what this port does for each, h2_skulls.c; the game's own names) */
+static struct h3_extras_item const h3_extras_skull_items[NUMBER_OF_H2_SKULLS] =
+{
+	{ "Envy", N_("The flashlight button turns on camouflage."), _h2_skull_envy },
+	{ "Grunt Birthday Party", N_("A Grunt killed outright sets off a cheer."), _h2_skull_grunt_birthday_party },
+	{ "Assassins", N_("Enemies are camouflaged."), _h2_skull_assassins },
+	{ "Thunderstorm", N_("Every enemy is promoted to its squad's major."), _h2_skull_thunderstorm },
+	{ "Famine", N_("Dropped weapons hold half their rounds."), _h2_skull_famine },
+	{ "IWHBYD", N_("Rare enemy lines. No effect here yet."), _h2_skull_iwhbyd },
+	{ "Blind", N_("No weapon and no HUD on screen."), _h2_skull_blind },
+	{ "Ghost", N_("Enemies barely show on the motion tracker."), _h2_skull_ghost },
+	{ "Black Eye", N_("Shields don't recharge. A melee hit gives a little."), _h2_skull_black_eye },
+	{ "Catch", N_("Enemies throw grenades far more and drop them."), _h2_skull_catch },
+	{ "Sputnik", N_("Blasts push everything three times harder."), _h2_skull_sputnik },
+	{ "Iron", N_("In co-op, one player's death restarts the mission."), _h2_skull_iron },
+	{ "Mythic", N_("Enemies have twice the health and shields."), _h2_skull_mythic },
+	{ "Anger", N_("Enemy weapons fire twice as fast."), _h2_skull_anger },
+	{ "Whuppopotamus", N_("Enemies notice you from twice as far."), _h2_skull_whuppopotamus },
+};
+
+static boolean h3_extras_skull_get(short id)
+{
+	return h2_skull_chosen(id);
+}
+
+static void h3_extras_skull_set(short id, boolean on)
+{
+	h2_skull_choose(id, on);
+}
+
+static struct h3_extras_entry const h3_extras_entries[] =
+{
+	{ N_("SKULLS"), N_("Halo 2's skulls change how its missions play."), h3_extras_skull_items, NUMBER_OF_H2_SKULLS,
+		h3_extras_skull_get, h3_extras_skull_set },
+};
+
+#define H3_EXTRAS_ROWS 8
+#define H3_XLIST_ROWS 12
+
+static struct
+{
+	/* the entry whose list is open */
+	short entry;
+	short cursor;
+	short page;
+	boolean refocus;
+	struct browser_view view;
+	char said[160];
+} h3_xl;
+
+static short h3_extras_on(struct h3_extras_entry const *entry)
+{
+	short index, count = 0;
+
+	for (index = 0; index < entry->count; index++)
+		count += entry->get(entry->items[index].id) ? 1 : 0;
+	return count;
+}
+
+/* how many rows are on in all the entries (the lobby's EXTRAS row says it) */
+static short h3_extras_on_total(void)
+{
+	short index, count = 0;
+
+	for (index = 0; index < (short)NUMBEROF(h3_extras_entries); index++)
+		count += h3_extras_on(&h3_extras_entries[index]);
+	return count;
+}
+
+/* (port h3 extras) the entries, a description of the focused one */
+static void h3_extras_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list);
+	struct widget_instance *child, *found;
+	long index = 0, focused = 0;
+
+	text_show(named(screen, "title"), T("EXTRAS"));
+	if (list->type != _ui_widget_type_column_list)
+		return;
+	for (child = list->child; child; child = child->next, index++)
+	{
+		boolean shown = index < (long)NUMBEROF(h3_extras_entries);
+		char text[96];
+
+		widget_instance_set_visibility_recursive(child, shown);
+		child->disabled = !shown;
+		if (!shown)
+			continue;
+		snprintf(text, sizeof(text), "%s: ", T(h3_extras_entries[index].name));
+		snprintf(text + strlen(text), sizeof(text) - strlen(text), T("%d ON"), (int)h3_extras_on(&h3_extras_entries[index]));
+		h3_capitals(text);
+		text_show(child, text);
+		if (child == list->focused_child)
+			focused = index;
+	}
+	if ((found = named(screen, "extras_text")) != NULL)
+		h3_dialog_text_wrapped(found, T(h3_extras_entries[focused].text));
+}
+
+/* (port h3 extras pick) an entry's A: its list opens (TRUE) */
+static boolean h3_extras_pick(struct widget_instance *widget)
+{
+	long row = h3_child_index(widget);
+
+	if (row < 0 || row >= (long)NUMBEROF(h3_extras_entries))
+		return FALSE;
+	h3_xl.entry = (short)row;
+	platform_log("menus: h3 extras: %s opened", h3_extras_entries[row].name);
+	return TRUE;
+}
+
+/* (port h3 xlist focus: the list opened) on its first row */
+static void h3_xlist_open(void)
+{
+	h3_xl.cursor = 0;
+	h3_xl.page = 0;
+	h3_xl.refocus = TRUE;
+	h3_xl.said[0] = 0;
+	browser_view_reset(&h3_xl.view);
+}
+
+/* (port h3 xlist) the open entry's rows, the focused one's name, line and state */
+static void h3_xlist_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list);
+	struct widget_instance *child, *focus = NULL, *found;
+	struct h3_extras_entry const *entry = &h3_extras_entries[PIN(h3_xl.entry, 0, (short)NUMBEROF(h3_extras_entries) - 1)];
+	long index, focused_row = NONE, target;
+	char text[160];
+
+	text_show(named(screen, "title"), T(entry->name));
+	if (list->type != _ui_widget_type_column_list || entry->count <= 0)
+		return;
+	for (index = 0, child = list->child; child; child = child->next, index++)
+	{
+		if (child == list->focused_child)
+			focused_row = index;
+	}
+	if (h3_xl.refocus)
+	{
+		focused_row = NONE;
+		h3_xl.refocus = FALSE;
+	}
+	target = browser_view_follow(&h3_xl.view, H3_XLIST_ROWS, entry->count, (int)focused_row, h3_xl.cursor, h3_xl.page);
+	h3_xl.page = 0;
+	h3_xl.cursor = (short)target;
+	for (index = 0, child = list->child; child; child = child->next, index++)
+	{
+		boolean shown = index < h3_xl.view.visible;
+
+		widget_instance_set_visibility_recursive(child, shown);
+		child->disabled = !shown;
+		if (!shown)
+			continue;
+		snprintf(text, sizeof(text), "%s: %s", entry->items[h3_xl.view.offset + index].name,
+			entry->get(entry->items[h3_xl.view.offset + index].id) ? T("ON") : T("OFF"));
+		h3_capitals(text);
+		text_show(child, text);
+		if (index == h3_xl.view.row)
+			focus = child;
+	}
+	if (focus && focus != list->focused_child)
+		ui_widget_port_give_focus(list, focus);
+	if (target >= 0 && target < entry->count)
+	{
+		struct h3_extras_item const *item = &entry->items[target];
+		boolean on = entry->get(item->id);
+
+		snprintf(text, sizeof(text), "%s", item->name);
+		h3_capitals(text);
+		text_show(named(screen, "xlist_name"), text);
+		if ((found = named(screen, "xlist_text")) != NULL)
+			h3_dialog_text_wrapped(found, T(item->text));
+		snprintf(text, sizeof(text), "%s", on ? T("ON") : T("OFF"));
+		text_show(named(screen, "xlist_state"), text);
+		snprintf(text, sizeof(text), "%s: %s %s (%ld of %d)", entry->name, item->name, on ? "on" : "off", target + 1, entry->count);
+		if (strcmp(text, h3_xl.said))
+		{
+			snprintf(h3_xl.said, sizeof(h3_xl.said), "%s", text);
+			platform_log("menus: h3 extras: %s", text);
+		}
+	}
+}
+
+/* (port h3 xlist toggle) a row's A, or left or right on it: on or off */
+static boolean h3_xlist_toggle(struct widget_instance *widget)
+{
+	struct h3_extras_entry const *entry = &h3_extras_entries[PIN(h3_xl.entry, 0, (short)NUMBEROF(h3_extras_entries) - 1)];
+	long row = h3_xl.view.offset + h3_child_index(widget);
+
+	if (row < 0 || row >= entry->count)
+		return FALSE;
+	entry->set(entry->items[row].id, !entry->get(entry->items[row].id));
+	platform_log("menus: h3 extras: %s %s %s (%d on in the entry, %d in all)", entry->name, entry->items[row].name,
+		entry->get(entry->items[row].id) ? "on" : "off", (int)h3_extras_on(entry), (int)h3_extras_on_total());
+	return FALSE;
 }
 
 /* the lobby's rows (mission_row, difficulty_row), its picture (picture: the
@@ -1941,16 +2169,13 @@ static void h3_campaign_update(struct widget_instance *widget)
 	snprintf(text, sizeof(text), "%s: %s", T("DIFFICULTY"), T(h3_difficulty_names[h3_campaign.difficulty]));
 	h3_capitals(text);
 	text_show(named(screen, "difficulty_row"), text);
-	/* (Halo 2's skulls: one plain row, h2_skulls.c) */
-	if (named(screen, "skull_row"))
+	/* (EXTRAS: one plain row that opens the list; how many of what it holds are on) */
+	if (named(screen, "extras_row"))
 	{
-		if (h3_campaign_h2())
-			snprintf(text, sizeof(text), "%s: %s %s (%d %s)", T("SKULLS"), h2_skull_name(h3_campaign_skull),
-				h2_skull_chosen(h3_campaign_skull) ? T("ON") : T("OFF"), (int)h2_skulls_chosen_count(), T("ON"));
-		else
-			text[0] = 0;
+		snprintf(text, sizeof(text), "%s: ", T("EXTRAS"));
+		snprintf(text + strlen(text), sizeof(text) - strlen(text), T("%d ON"), (int)h3_extras_on_total());
 		h3_capitals(text);
-		text_show(named(screen, "skull_row"), text);
+		text_show(named(screen, "extras_row"), text);
 	}
 	/* (as the Xbox's: the saved game's level on its difficulty goes on from
 	its checkpoint; on another difficulty, starting replaces it - the
@@ -6274,6 +6499,107 @@ static short h3_custom_preview_blocked(short focused)
 /* (the help strings: MODEL's two, then the armour's, after the rows') */
 #define H3_CUSTOM_HELP_MODEL 21
 
+/* ---- the preview turned by the player (owner, Oct 31: "I want to be able to rotate the player model")
+Right stick on the pad, a drag of the mouse or a finger across the preview's window, Q and E on a
+keyboard; menu_scene_spartan_turn eases it in. Read every frame the preview is up, in both editors.
+Nothing here is an event of the rows: the right stick, the preview's window and Q and E are bound to
+nothing else, and a press that began on a row or tab never becomes a turn */
+#define H3_SPIN_DEGREES_PER_SECOND 150.f
+#define H3_SPIN_DEGREES_PER_PIXEL 0.9f
+#define H3_SPIN_STICK_DEAD_ZONE 0.2f
+#define H3_SPIN_DRAG_SLOP 4
+
+static struct
+{
+	/* a press that began in the window: its x, and the last x it turned by */
+	boolean pressed;
+	boolean outside;
+	boolean dragging;
+	short start_x, last_x;
+	unsigned long long at;
+} h3_spin;
+
+/* the window the preview stands in, on the menus' 640x480 (the wide margin beyond is the preview's
+too in Menu style Online, whose character stands past the panel) */
+static boolean h3_spin_window(short x, short y)
+{
+	if (halo_menu_style_online())
+		return x >= 410 && y >= 60 && y < 430;
+	return x >= 396 && x < 592 && y >= 96 && y < 306;
+}
+
+static void h3_custom_spin_input(boolean shown)
+{
+	unsigned long long now = vita_host_time_us();
+	float seconds = h3_spin.at ? (float)(now - h3_spin.at) / 1000000.f : 0.f;
+	float turn = 0.f;
+	short x, y;
+	boolean held;
+
+	h3_spin.at = now;
+	if (seconds < 0.f || seconds > 0.1f)
+		seconds = 0.1f;
+	if (!shown)
+	{
+		h3_spin.pressed = h3_spin.outside = h3_spin.dragging = FALSE;
+		return;
+	}
+	if (input_has_gamepad(0))
+	{
+		struct gamepad_state const *pad = input_get_gamepad_state(0);
+		float stick = (float)pad->sticks[_gamepad_stick_right].x / 32767.f;
+
+		if (stick > H3_SPIN_STICK_DEAD_ZONE || stick < -H3_SPIN_STICK_DEAD_ZONE)
+		{
+			/* (the dead zone's edge is zero, not a jump; right turns its front to the right) */
+			stick = (stick > 0.f ? stick - H3_SPIN_STICK_DEAD_ZONE : stick + H3_SPIN_STICK_DEAD_ZONE) /
+				(1.f - H3_SPIN_STICK_DEAD_ZONE);
+			turn -= stick * H3_SPIN_DEGREES_PER_SECOND * seconds;
+		}
+	}
+#ifndef HALO_VITA
+	if (!pc_text_entry_active())
+	{
+		if (input_key_is_down(_key_q))
+			turn += H3_SPIN_DEGREES_PER_SECOND * seconds;
+		if (input_key_is_down(_key_e))
+			turn -= H3_SPIN_DEGREES_PER_SECOND * seconds;
+	}
+#endif
+	if (!ui_widget_port_pointer(&x, &y, &held) || !held)
+	{
+		h3_spin.pressed = h3_spin.outside = h3_spin.dragging = FALSE;
+	}
+	else
+	{
+		if (!h3_spin.pressed && !h3_spin.outside)
+		{
+			if (h3_spin_window(x, y))
+			{
+				h3_spin.pressed = TRUE;
+				h3_spin.dragging = FALSE;
+				h3_spin.start_x = h3_spin.last_x = x;
+			}
+			else
+				h3_spin.outside = TRUE;
+		}
+		if (h3_spin.pressed && !h3_spin.dragging && ABS(x - h3_spin.start_x) >= H3_SPIN_DRAG_SLOP)
+		{
+			h3_spin.dragging = TRUE;
+			/* (the finger's moves and lift are the turn's: no highlight, no tap) */
+			ui_widget_port_pointer_drag(TRUE);
+			platform_log("menus: h3 customize: a drag turns the preview");
+		}
+		if (h3_spin.dragging)
+		{
+			turn -= (float)(x - h3_spin.last_x) * H3_SPIN_DEGREES_PER_PIXEL;
+			h3_spin.last_x = x;
+		}
+	}
+	if (turn != 0.f)
+		menu_scene_spartan_turn(turn);
+}
+
 static void h3_custom_spartan_preview(struct widget_instance *screen, short color, short blocked)
 {
 	char name[64];
@@ -6324,6 +6650,15 @@ static void h3_custom_spartan_preview(struct widget_instance *screen, short colo
 	}
 	/* (the swatch in its panel until the Spartan stands in the window) */
 	shown = h3_custom.preview_asked && menu_scene_spartan_shown();
+	h3_custom_spin_input(shown);
+	/* (the footer's small prompt, only while the character stands there) */
+	text_show(named(screen, "rotate_hint"), shown ?
+#ifdef HALO_VITA
+		T("ROTATE: R STICK / DRAG")
+#else
+		T("ROTATE: R STICK, Q E, DRAG")
+#endif
+		: "");
 	if ((found = named(screen, "preview_frame")) != NULL)
 		widget_instance_set_visibility_recursive(found, !shown);
 	if ((found = named(screen, "preview_swatch")) != NULL)
@@ -6350,6 +6685,7 @@ static void h3_custom_spartan_hide(void)
 		platform_log("menus: h3 customize: preview Spartan hidden");
 	menu_scene_spartan_hide();
 	menu_scene_spartan_model(NULL);
+	menu_scene_spartan_turn_reset();
 	h3_custom.preview_asked = FALSE;
 	h3_custom.preview_shown = FALSE;
 	{
@@ -20881,12 +21217,17 @@ boolean pc_menu_event_function_invoke(
 	case _function_h3_h2_mission_page_down:
 		h3_h2m.page = function_index == _function_h3_h2_mission_page_up ? -1 : 1;
 		return TRUE;
-	case _function_h3_campaign_skull_step:
-		h3_campaign_skull = (short)((h3_campaign_skull + 1) % NUMBER_OF_H2_SKULLS);
-		return FALSE;
-	case _function_h3_campaign_skull_toggle:
-		h2_skull_choose(h3_campaign_skull, !h2_skull_chosen(h3_campaign_skull));
-		return FALSE;
+	case _function_h3_extras_pick:
+		return h3_extras_pick(widget);
+	case _function_h3_xlist_toggle:
+		return h3_xlist_toggle(widget);
+	case _function_h3_xlist_page_up:
+	case _function_h3_xlist_page_down:
+		h3_xl.page = function_index == _function_h3_xlist_page_up ? -1 : 1;
+		return TRUE;
+	case _function_h3_xlist_focus:
+		h3_xlist_open();
+		return TRUE;
 	case _function_forge_lobby_init:
 		h3_forge_lobby_initialize();
 		/* (the first time this run, MAP focused, as before NETWORK came
@@ -21762,6 +22103,12 @@ void pc_menu_game_data_function_invoke(
 		break;
 	case _input_h3_h2_missions:
 		h3_h2_missions_update(widget);
+		break;
+	case _input_h3_extras:
+		h3_extras_update(widget);
+		break;
+	case _input_h3_xlist:
+		h3_xlist_update(widget);
 		break;
 	case _input_h3_mission_title:
 		h3_mission_title_update(widget);

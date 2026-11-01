@@ -190,6 +190,32 @@ boolean dual_wield_pick_up(long unit_index, long weapon_index)
 	return TRUE;
 }
 
+boolean dual_wield_give_left(long unit_index, long weapon_index)
+{
+	long absolute_index;
+
+	if (unit_index == NONE || weapon_index == NONE || !unit_try_and_get(unit_index) || !weapon_try_and_get(weapon_index) ||
+		dual_wield_left_weapon(unit_index) != NONE)
+	{
+		return FALSE;
+	}
+	absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index);
+	if (absolute_index >= DUAL_WIELD_MAXIMUM_UNITS)
+		return FALSE;
+	/* (as dual_wield_pick_up has it, without the game's rules for a pickup) */
+	item_in_unit_inventory(weapon_index, unit_index);
+	object_set_visibility(weapon_index, TRUE);
+	object_attach_to_marker(unit_index, "left hand", weapon_index, "");
+	dual_wield_units[absolute_index].weapon_index = weapon_index;
+	dual_wield_units[absolute_index].unit_index = unit_index;
+	dual_wield_units[absolute_index].reload_pending = FALSE;
+	weapon_ready(weapon_index);
+	if (dual_wield_log())
+		platform_log("dual wield: unit %08lx was given %s in its left hand", (unsigned long)unit_index,
+			tag_get_name(weapon_get(weapon_index)->definition_index));
+	return TRUE;
+}
+
 void dual_wield_drop_left(long unit_index)
 {
 	long weapon_index = dual_wield_left_weapon(unit_index);

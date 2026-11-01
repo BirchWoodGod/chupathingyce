@@ -436,6 +436,7 @@ folder's own (tools/halo3_menu_art.py). -->
 	<widget name="h3/custom/status" type="text" left="52" top="358" width="536" height="34" font="h3/font_small" color="#FFF0B070" text_y="1"/>
 	<widget name="h3/custom/saved_note" type="text" left="52" top="396" width="536" height="16" font="h3/font_small" color="#FF9FB6CC" string_list="h3/profile_text" string_index="11"/>
 	<widget name="h3/custom/change" type="text" left="72" top="421" width="70" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="h3/profile_text" string_index="12"/>
+	<widget name="h3/custom/rotate_hint" type="text" left="250" top="422" width="346" height="18" align="right" font="h3/font_small" color="#FFCFD9E3" text_y="1"/>
 	<widget name="h3/custom/screen" flags="pass_unhandled_to_focused_child" scene="multiplayer -40 -1.8 15.5 25 0">
 		<on event="created" run="port h3 scene"/>
 		<on event="b back" run="port h3 custom save" back="true"/>
@@ -453,6 +454,7 @@ folder's own (tools/halo3_menu_art.py). -->
 		<child widget="h3/pick/strip"/>
 		<child widget="h3/pick/a_butn"/>
 		<child widget="h3/custom/change"/>
+		<child widget="h3/custom/rotate_hint"/>
 		<child widget="h3/pick/b_butn"/>
 		<child widget="h3/pick/back"/>
 		<child widget="h3/custom/list"/>

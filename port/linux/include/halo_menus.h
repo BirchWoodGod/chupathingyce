@@ -275,6 +275,10 @@ void menu_scene_spartan_model(char const *pack);
 short menu_scene_spartan_state(long *progress, char *why, long why_size);
 void menu_scene_spartan_color(short color_index);
 void menu_scene_spartan_hide(void);
+/* (port) the preview turned by the player: degrees about its own up, eased in (positive: its front to
+the picture's left), and put back facing as it stood */
+void menu_scene_spartan_turn(float degrees);
+void menu_scene_spartan_turn_reset(void);
 /* (port) whether the preview's Spartan stands there now (made: its pack
 loaded), so that a screen keeps its fallback until it does */
 int menu_scene_spartan_shown(void);

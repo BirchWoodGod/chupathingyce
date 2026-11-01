@@ -686,19 +686,33 @@ graph's idle (each model stands in the preview as its own game has it) */
 static void h2_recipe_make(char *recipe, long size, char const *pack, char const *level, boolean elite)
 {
 	char const *name = elite ? "elite" : "spartan";
+	/* (the Customization preview holds a pair of Halo 2's SMGs, as Halo 2's players do:
+	objects\weapons\rifle\smg\smg, which a made level names h2\weapons\smg; the biped's second
+	root, which menu_scene_objects.c gives both hands. The graph's dual class: its idle, the aim
+	it holds, the arms' offsets and the SMG's own; the rifle's kept for a level without the SMG. The
+	biped's own initial weapon, the battle rifle, is left out with its first person graph) */
+	static char const *const kept[] = { "combat:rifle:idle", "combat:rifle:aim_still_up", "combat:rifle:aim_move_up",
+		"combat:dual:idle", "combat:dual:aim_still_up", "combat:dual:aim_move_up", "combat:dual:arm_offsets",
+		"combat:dual:smg:arm_offsets", "combat:dual:ready", "combat:dual:ready_left" };
+	long used;
+	short index;
 
-	snprintf(recipe, (size_t)size,
+	used = snprintf(recipe, (size_t)size,
 		"pack %s\n"
 		"map %s\n"
 		"h2levels\n"
 		"tag bipd h2\\characters\\%s_mp\\%s_mp\n"
+		"%s"
 		"strip snd!\nstrip lsnd\nstrip effe\nstrip part\nstrip pctl\nstrip cont\nstrip deca\nstrip jpt!\nstrip ligh\nstrip lens\n"
-		"strip glw!\nstrip udlg\nstrip foot\nstrip wphi\nstrip unhi\nstrip hud#\nstrip trak\nstrip mgs2\nstrip spla\nstrip proj\nstrip eqip\n"
-		"strip weap\n"
-		"keep h2\\characters\\%s_mp\\%s|combat:rifle:idle\n"
-		"keep h2\\characters\\%s_mp\\%s|combat:rifle:aim_still_up\n"
-		"keep h2\\characters\\%s_mp\\%s|combat:rifle:aim_move_up\n",
-		pack, level, name, name, name, name, name, name, name, name);
+		"strip glw!\nstrip udlg\nstrip foot\nstrip wphi\nstrip unhi\nstrip hud#\nstrip trak\nstrip mgs2\nstrip spla\nstrip proj\nstrip eqip\n",
+		pack, level, name, name,
+#ifndef HALO_RELEASE
+		/* (debug: HALO_PREVIEW_NO_SMG=1, no weapon in the pack as before, to measure what the pair costs) */
+		getenv("HALO_PREVIEW_NO_SMG") ? "strip weap\n" :
+#endif
+		"tag weap h2\\weapons\\smg\nstrip weap h2\\weapons\\battle_rifle\nstrip antr h2\\weapons\\battle_rifle first person\n");
+	for (index = 0; index < (short)NUMBEROF(kept) && used > 0 && used < size; index++)
+		used += snprintf(recipe + used, (size_t)(size - used), "keep h2\\characters\\%s_mp\\%s|%s\n", name, name, kept[index]);
 }
 
 /* a look's pack, worked out: nothing registered, nothing wanted */
