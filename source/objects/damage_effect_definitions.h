@@ -208,6 +208,29 @@ struct h2_area_shake
 	real shake_radius;
 };
 
+/* (port) a converted Halo 2 damage effect's multipliers on the armor classes
+of Halo 2's characters (h2_damage.c: a class is a pair of armors of the
+damage table, the global materials of the Hunter, Brute, Grunt...), after its
+shielded screen flash in unused1: this magic, then each class's multiplier of
+the damage table in 1/1024ths. A collision material or shield of a Halo 2
+character names its class (damage_resistance_material.pad, damage_resistance.pad0:
+class + 1) and takes the multiplier in place of its material type's.
+Zero in every Halo CE damage effect */
+#define H2_CLASS_MODIFIERS_MAGIC 0x68326D63UL   /* 'h2mc' */
+#define H2_MAXIMUM_ARMOR_CLASSES 24
+
+struct h2_class_modifiers
+{
+	unsigned long magic;
+	unsigned short multiplier[H2_MAXIMUM_ARMOR_CLASSES];
+};
+
+/* the byte offset of struct h2_class_modifiers in a damage effect definition */
+#define H2_CLASS_MODIFIERS_OFFSET (offsetof(struct damage_effect_definition, unused1) + sizeof(struct h2_shielded_screen_flash))
+
+typedef char h2_class_modifiers_size_assert[
+	sizeof(struct h2_shielded_screen_flash) + sizeof(struct h2_class_modifiers) <= sizeof(((struct damage_effect_definition *)0)->unused1) ? 1 : -1];
+
 typedef char h2_area_shake_size_assert[
 	sizeof(struct h2_area_shake) <= sizeof(((struct damage_effect_definition *)0)->area_of_effect_unused) ? 1 : -1];
 
