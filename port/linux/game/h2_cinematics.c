@@ -1406,6 +1406,32 @@ long h2_cinematics_object_time(long object_index)
 	return NONE;
 }
 
+/* the cluster a running cutscene's camera is in, NONE (players.c's PVS) */
+short h2_cinematics_camera_cluster(void)
+{
+	static long time = NONE;
+	static short cluster = NONE;
+
+	if (!h2_cine.camera_active || !h2_cine.camera.frame_count)
+		return NONE;
+	if (time != game_time_get())
+	{
+		real_point3d position;
+		real_vector3d forward, up;
+		real field_of_view;
+		struct location location;
+
+		time = game_time_get();
+		cluster = NONE;
+		if (h2_cinematics_camera_frame(&position, &forward, &up, &field_of_view))
+		{
+			scenario_location_from_point(&location, &position);
+			cluster = location.cluster_index;
+		}
+	}
+	return cluster;
+}
+
 /* an animated object let go */
 H2_ALIGN static void object_animation_release(struct object_animation *a)
 {

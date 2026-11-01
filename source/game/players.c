@@ -1955,6 +1955,26 @@ static void players_compute_combined_pvs(
 					activating_cluster_index),
 				combined_pvs);
 		}
+#ifdef HALO_LINUX
+		/* port: a Halo 2 cutscene's camera activates what it sees, its players
+		elsewhere (h2_cinematics.c): 05a's slipspace, a scenery all of whose
+		look is its looping effect, never ran */
+		{
+			extern short h2_cinematics_camera_cluster(void);
+			short camera_cluster_index = h2_cinematics_camera_cluster();
+
+			if (camera_cluster_index != NONE && camera_cluster_index < structure_bsp->clusters.count)
+			{
+				bit_vector_or(
+					(short)structure_bsp->clusters.count,
+					combined_pvs,
+					structure_bsp_get_cluster_pvs(
+						structure_bsp,
+						camera_cluster_index),
+					combined_pvs);
+			}
+		}
+#endif
 
 		/* port: (the Online menus' live backdrop, menu_backdrop.c) no player,
 		and the menus' camera moves between its spots: every cluster of its
