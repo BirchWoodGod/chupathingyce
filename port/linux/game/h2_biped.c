@@ -2361,6 +2361,48 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 				}
 			}
 		}
+		/* (a biped's gun marker its tag's own - right_hand_node, preferred_gun_node:
+		the Jackal's "left_hand_jackal", the Brute's "right_hand_brute". On the model's
+		plain hand a Jackal's rifle lay along its back) */
+		{
+			static char const *const guns[][2] = { { "jackal", "left hand jackal" }, { "brute", "right hand brute" } };
+			long a, k, found;
+
+			for (a = 0; a < (long)(sizeof(guns) / sizeof(guns[0])); a++)
+			{
+				if (strcmp(biped->name, guns[a][0]))
+					continue;
+				found = NONE;
+				for (k = 0; k < biped->marker_count; k++)
+				{
+					if (!strcmp(biped->markers[k].name, guns[a][1]))
+						found = k;
+				}
+				if (found != NONE)
+				{
+					long at = NONE;
+
+					for (k = 0; k < biped->marker_count; k++)
+					{
+						if (!strcmp(biped->markers[k].name, "right hand"))
+							at = k;
+					}
+					if (at == NONE && biped->marker_count < MAXIMUM_MARKERS)
+						at = biped->marker_count++;
+					if (at != NONE)
+					{
+						biped->markers[at] = biped->markers[found];
+						snprintf(biped->markers[at].name, sizeof(biped->markers[0].name), "right hand");
+					}
+				}
+				platform_log("h2 bipeds: %s: gun marker %s %s", biped->name, guns[a][1], found != NONE ? "used" : "not in the model");
+			}
+			if (getenv("HALO_H2_AI_DEBUG"))
+			{
+				for (k = 0; k < biped->marker_count; k++)
+					platform_log("h2 bipeds: %s: marker %s", biped->name, biped->markers[k].name);
+			}
+		}
 		qsort(biped->markers, (size_t)biped->marker_count, sizeof(biped->markers[0]), marker_compare);
 	}
 	return TRUE;
