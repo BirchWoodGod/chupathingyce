@@ -7688,6 +7688,21 @@ void h2_ai_test_command(char const *text)
 	}
 	if (!strcmp(verb, "place"))
 	{
+		if (rt.squads[squad].encounter != NONE)
+		{
+			struct encounter_definition *e = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters, rt.squads[squad].encounter, struct encounter_definition);
+			struct squad_definition *d = TAG_BLOCK_GET_ELEMENT(&e->squads, rt.squads[squad].squad, struct squad_definition);
+			short l;
+
+			platform_log("h2 ai: @aitest: %s: palette %d (%s), %d locations", squad_name, (int)d->actor_palette_index,
+				d->actor_palette_index >= 0 ? TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_actor_palette, d->actor_palette_index, struct tag_reference)->name : "none", (int)d->starting_locations.count);
+			for (l = 0; l < d->starting_locations.count && l < 4; l++)
+			{
+				short v = TAG_BLOCK_GET_ELEMENT(&d->starting_locations, l, struct actor_starting_location)->actor_variant_index;
+
+				platform_log("h2 ai: @aitest:   location %d variant %d (%s)", (int)l, (int)v, v >= 0 ? TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_actor_palette, v, struct tag_reference)->name : "none");
+			}
+		}
 		if (fields > 2)
 			count = atoi(script_name);
 		squad_place(squad, (short)count, NONE);
