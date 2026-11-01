@@ -4413,14 +4413,17 @@ void prop_status_refresh(
 							prop->player,
 							actor_get_perception_knowledge(actor_index, prop_index));
 #ifdef HALO_LINUX
-					/* port: on a Halo 2 level ai_magically_see is an exact fix on
-					the unit for its 5 seconds (h2_ai.c, halo2-upstream-work
-					function_273ac0: state 3, timer 5 s), seen or not */
+					/* port: on a Halo 2 level ai_magically_see is a fix on the
+					unit's place for its 5 seconds (h2_ai.c, halo2-upstream-work
+					function_273ac0: state 3, timer 5 s), not sight: the real
+					engine's actors read combat status 4, walk there and fire
+					only once they do see (03a, clean trials: a Jackal's first hit
+					19 s; with "unmistakable" here 1.2 s) */
 					{
 						extern boolean h2_ai_running(void);
 
-						if (prop->unit_effect == _ai_unit_effect_magic_sight && h2_ai_running())
-							visibility = _actor_perception_unmistakable;
+						if (prop->unit_effect == _ai_unit_effect_magic_sight && h2_ai_running() && visibility == _actor_perception_none)
+							visibility = _actor_perception_partial;
 					}
 #endif
 					prop->just_became_visible =
