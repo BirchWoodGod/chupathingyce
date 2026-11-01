@@ -1772,6 +1772,17 @@ void draw_bitmap_in_rect(
 			vertices[vertex_index].texture_coordinates.y =
 				(vertex_index > 1) ? texture_height : 0.0f;
 			vertices[vertex_index].position = positions[vertex_index];
+#ifdef HALO_LINUX
+			/* port: a rectangle cut by the clip shows the part of the bitmap under what is left (it was the whole
+			bitmap squeezed into it: a picture in a banner showed squashed) */
+			if (rectangle_width > 0 && rectangle_height > 0)
+			{
+				vertices[vertex_index].texture_coordinates.x = texture_width *
+					(positions[vertex_index].x - (real)rectangle_x0) / (real)rectangle_width;
+				vertices[vertex_index].texture_coordinates.y = texture_height *
+					(positions[vertex_index].y - (real)rectangle_y0) / (real)rectangle_height;
+			}
+#endif
 		}
 
 		csmemset(&parameters, 0, sizeof(parameters));

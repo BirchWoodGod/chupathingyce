@@ -73,7 +73,19 @@ the Online style (menu_tags.c: online/ for h3/). -->
 	</widget>
 	<widget name="online/campaign/x_butn" left="16" top="154" width="16" height="16" bitmap="h3/glyph_square"/>
 	<widget name="online/campaign/edit_prompt" type="text" left="36" top="153" width="220" height="18" font="h3/font_item" color="#FFE6ECF2" text_y="1"/>
-	<widget name="online/campaign/picture" left="8" top="190" width="250" height="203" bitmap="h3/sp_levels" flags="clip_children"/>
+	<bitmap name="online/sp_levels_fit" fit="widget">
+		<frame map="ui\shell\bitmaps\sp_levels" index="0"/>
+		<frame map="ui\shell\bitmaps\sp_levels" index="1"/>
+		<frame map="ui\shell\bitmaps\sp_levels" index="2"/>
+		<frame map="ui\shell\bitmaps\sp_levels" index="3"/>
+		<frame map="ui\shell\bitmaps\sp_levels" index="4"/>
+		<frame map="ui\shell\bitmaps\sp_levels" index="5"/>
+		<frame map="ui\shell\bitmaps\sp_levels" index="6"/>
+		<frame map="ui\shell\bitmaps\sp_levels" index="7"/>
+		<frame map="ui\shell\bitmaps\sp_levels" index="8"/>
+		<frame map="ui\shell\bitmaps\sp_levels" index="9"/>
+	</bitmap>
+	<widget name="online/campaign/picture" left="8" top="190" width="250" height="203" bitmap="online/sp_levels_fit" flags="clip_children"/>
 	<widget name="online/campaign/picture_h2" left="8" top="174" width="250" height="235" bitmap="h3/sp_levels" flags="clip_children"/>
 	<widget name="online/campaign/emblem" left="14" top="256" width="64" height="70" bitmap="h3/difficulty"/>
 	<widget name="online/campaign/caption" type="text" left="16" top="339" width="240" height="40" font="h3/font_item" color="#FFEEF2F6" text_y="1"/>
