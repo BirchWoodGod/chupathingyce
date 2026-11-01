@@ -353,7 +353,7 @@ static short ce_actor_type(short h2_type)
 		return h2_type == _actor_player ? _actor_marine : h2_type;
 	if (h2_type == H2_ACTOR_BRUTE)
 		return _actor_elite;
-	/* (the Drone flies in Halo 2; here it walks and fights as a Grunt) */
+	/* (the Drone: a Grunt's actor type, flying - character "has flying mode", h2_biped.c) */
 	return _actor_grunt;
 }
 
