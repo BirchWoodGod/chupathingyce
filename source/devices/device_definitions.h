@@ -25,6 +25,8 @@ enum
 	_device_position_loops_bit = 0,
 	_device_position_animation_not_interpolated_bit,
 	NUMBER_OF_DEVICE_DEFINITION_FLAGS,
+	/* port: a Halo 2 looping position with no frame from last to first (h2_objanim.c) */
+	H2_DEVICE_POSITION_SNAPS_BIT = 31,
 };
 
 enum
