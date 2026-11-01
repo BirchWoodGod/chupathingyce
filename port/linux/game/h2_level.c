@@ -5456,6 +5456,23 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 0)
 			colour = h2_cache_read32(build->cache, constants) & 0xFFFFFFUL;
 		s->bitmap = colour != 0xFFFFFFUL ? tinted_bitmap(build, diffuse, colour) : bitmap_for(build, diffuse);
+		/* (its map's scale, vertex constant 2 - decal_letters' 1 by 2: read as
+		1 Headlong's "27" and stripes drew other rows of the sheet) */
+		{
+			long scale_count = 0;
+			unsigned long scales = 0;
+
+			if (definition_count > 0 && h2_cache_block(build->cache, definitions + 0x14, 0x10, &scale_count, &scales) && scale_count > 2)
+			{
+				unsigned char const *c = h2_cache_at(build->cache, scales + 0x10 * 2, 16);
+
+				if (c && readf(c) > 0.0f && readf(c + 4) > 0.0f && readf(c) <= 16.0f && readf(c + 4) <= 16.0f && readf(c + 12) == 0.0f)
+				{
+					s->base_scale[0] = readf(c);
+					s->base_scale[1] = readf(c + 4);
+				}
+			}
+		}
 		if (s->bitmap == NONE)
 			s->bitmap = bitmap_for(build, diffuse);
 		s->group = 'schi';
