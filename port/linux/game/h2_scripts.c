@@ -2258,6 +2258,10 @@ static void held_triggers_update(void)
 				platform_log("h2 cine: tick %ld weapon held %08lx %s at %.1f %.1f %.1f parent %08lx", (long)game_time_get(), (unsigned long)held_triggers[k],
 					tag_get_name(weapon->definition_index), weapon->object.position.x, weapon->object.position.y, weapon->object.position.z,
 					(unsigned long)weapon->object.parent_object_index);
+			/* (a script's trigger counts no rounds: 03a's Scarab turret, a
+			stand-in magazine empty, fired none of its tracers) */
+			if (weapon_get(held_triggers[k])->weapon.magazines[0].rounds_loaded < 8)
+				weapon_get(held_triggers[k])->weapon.magazines[0].rounds_loaded = 8;
 			/* (a weapon at rest is not updated: its trigger would never fire) */
 			if (weapon->object.parent_object_index == NONE)
 				object_activate(held_triggers[k]);
