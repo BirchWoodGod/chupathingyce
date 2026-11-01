@@ -6621,10 +6621,23 @@ plasma_done:;
 	Phantoms - not drawn) */
 	if (!strcmp(h2_cache_tag_name(build->cache, tag), "shaders\\invalid") && !getenv("HALO_H2_DRAW_INVALID"))
 		s->rendered = FALSE;
-	/* (a test: HALO_H2_TEST_HIDE=name - the shaders with it in their name
-	not drawn) */
-	if (getenv("HALO_H2_TEST_HIDE") && strstr(h2_cache_tag_name(build->cache, tag), getenv("HALO_H2_TEST_HIDE")))
-		s->rendered = FALSE;
+	/* (a test: HALO_H2_TEST_HIDE=name,name - the shaders with one in their
+	name not drawn) */
+	if (getenv("HALO_H2_TEST_HIDE"))
+	{
+		/* (names apart by commas) */
+		char names[256], *name, *rest = NULL;
+
+		snprintf(names, sizeof(names), "%s", getenv("HALO_H2_TEST_HIDE"));
+		for (name = strtok_r(names, ",", &rest); name; name = strtok_r(NULL, ",", &rest))
+		{
+			if (strstr(h2_cache_tag_name(build->cache, tag), name))
+			{
+				fprintf(stderr, "h2 level: hidden %s\n", h2_cache_tag_name(build->cache, tag));
+				s->rendered = FALSE;
+			}
+		}
+	}
 	/* (a glow over a black base - tex_bump_illum_bloom's Midship pillar
 	lights, Ivory Tower's rings: this engine's model shader glows by its base
 	map through the multipurpose mask, so a black base was a black hole. Its
