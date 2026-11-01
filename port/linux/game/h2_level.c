@@ -5422,6 +5422,11 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 						}
 					}
 				}
+				/* (water_pool_static, no cube of its own - 03a's water_pool2:
+				a sky reflection and the sea's fresnel map, the sea's pass. On
+				the old cube path its 2D sky was refused every draw) */
+				if (build->water_sky_equirect && s->reflection_bitmap == build->water_reflection_bitmap - 1)
+					s->water_pool = FALSE;
 			}
 		}
 	}
