@@ -3469,7 +3469,14 @@ void lights_prepare_for_object_static(
 			float primary[3], float secondary_direction[3], float secondary[3]);
 		float ambient[3], directions[2][3], colours[2][3];
 
-		if (h2_scripts_cinematic_lighting(object_index, ambient, directions[0], colours[0], directions[1], colours[1]))
+		struct object_definition const *lit_definition = object_definition_get(object->definition_index);
+
+		/* (a PRT model - the Scarab - is lit by its BSP's lighting environment
+		whatever the cutscene's lights: 03a's Scarab stood black against them,
+		grey in MCC, f0130) */
+		if (!(lit_definition->object.model.index != NONE &&
+				(model_definition_get(lit_definition->object.model.index)->flags & 0x80000000UL) && h2_lighting_overbright()) &&
+			h2_scripts_cinematic_lighting(object_index, ambient, directions[0], colours[0], directions[1], colours[1]))
 		{
 			static float gain = -1.0f;
 			int k, c;
