@@ -26,6 +26,7 @@ the lock-on's states and the shots it fires.
 #include <string.h>
 
 void platform_log(char const *format, ...);
+boolean game_team_is_enemy(short team_index0, short team_index1);
 
 /* ---------- constants */
 
@@ -127,11 +128,18 @@ static struct h2_lock *h2_lock_get(long weapon_index, boolean make)
 vehicle with a target locked by it, within its lock-on distance, within the
 weapon's autoaim angle widened by the target's size, in sight; the nearest
 to the reticle); NONE */
+#define H2_LOCK_REJECT(reason) \
+	{ \
+		if (h2_lock_log() && game_time_get() % 15 == 0) \
+			platform_log("h2 lock: tick %ld: vehicle %08lx not lockable: %s", (long)game_time_get(), (unsigned long)vehicle_index, reason); \
+		continue; \
+	}
+
 static long h2_lock_find(long weapon_index)
 {
 	struct weapon_datum *weapon = weapon_get(weapon_index);
 	struct weapon_definition const *definition = weapon_definition_get(weapon->definition_index);
-	long unit_index = weapon->object.parent_object_index, vehicle_of_unit, best = NONE, team = NONE;
+	long unit_index = weapon->object.parent_object_index, vehicle_of_unit, best = NONE, team = NONE, holder_team;
 	struct unit_datum *unit;
 	struct object_iterator iterator;
 	struct object_datum *object;
@@ -145,7 +153,19 @@ static long h2_lock_find(long weapon_index)
 	{
 		return NONE;
 	}
+	/* Halo 2's lock-on works zoomed in (the rocket launcher's tag: one
+	magnification level, human tracking): unzoomed the reticle finds nothing */
+	if (unit->unit.current_zoom_level == NONE || definition->weapon.zoom_level_count < 1)
+	{
+		if (h2_lock_log() && game_time_get() % 15 == 0)
+			platform_log("h2 lock: tick %ld: not zoomed (level %d of %d): nothing lockable", (long)game_time_get(),
+				(int)unit->unit.current_zoom_level, (int)definition->weapon.zoom_level_count);
+		return NONE;
+	}
 	team = player_get(unit->unit.player_index)->team_index;
+	holder_team = unit->object.owner_team_index;
+	if (holder_team == NONE || holder_team == _game_team_default)
+		holder_team = _game_team_player;
 	vehicle_of_unit = object_get_ultimate_parent(unit_index);
 	unit_get_camera_position(unit_index, &camera);
 	aim = unit->unit.aiming_vector;
@@ -163,26 +183,42 @@ static long h2_lock_find(long weapon_index)
 
 		if (!port || !(port->flags & FLAG(_h2_lock_human_bit)) || vehicle_index == vehicle_of_unit)
 			continue;
-		/* (not a teammate's) */
-		if (teams && vehicle->unit.driver_object_index != NONE)
+		/* only an enemy's: a vehicle with an occupant of an enemy team (in
+		a team game or a campaign level the occupant's team against the
+		player's; in a free-for-all any other player's) */
 		{
-			struct unit_datum *driver = (struct unit_datum *)object_try_and_get_and_verify_type(vehicle->unit.driver_object_index, _object_mask_unit);
+			struct unit_datum *driver = vehicle->unit.driver_object_index != NONE ?
+				(struct unit_datum *)object_try_and_get_and_verify_type(vehicle->unit.driver_object_index, _object_mask_unit) : NULL;
 
-			if (driver && driver->unit.player_index != NONE && player_get(driver->unit.player_index)->team_index == team)
-				continue;
+			if (!driver)
+				H2_LOCK_REJECT("no occupant");
+			if (driver->unit.player_index != NONE)
+			{
+				/* (another player: another team in a team game, anyone else
+				otherwise) */
+				if (driver->unit.player_index == unit->unit.player_index ||
+					(teams && player_get(driver->unit.player_index)->team_index == team))
+				{
+					H2_LOCK_REJECT("not an enemy's");
+				}
+			}
+			else if (!game_team_is_enemy(driver->object.owner_team_index, holder_team))
+			{
+				H2_LOCK_REJECT("not an enemy's");
+			}
 		}
 		vector_from_points3d(&camera, &point, &to);
 		distance = normalize3d(&to);
 		if (distance <= 0.0f || distance > port->distance)
-			continue;
+			H2_LOCK_REJECT("too far");
 		cosine = PIN(dot_product3d(&aim, &to), -1.0f, 1.0f);
 		angle = (real)acos(cosine);
 		if (angle > definition->weapon.aim_assist_parameters.autoaim_angle + (real)atan2(port->size, distance))
-			continue;
+			H2_LOCK_REJECT("outside the reticle");
 		if (best != NONE && angle >= best_angle)
 			continue;
 		if (!aim_assist_clear_line_of_sight(&camera, &point, unit_index, vehicle_index))
-			continue;
+			H2_LOCK_REJECT("not in sight");
 		best = vehicle_index;
 		best_angle = angle;
 	}

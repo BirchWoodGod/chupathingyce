@@ -80,6 +80,24 @@ static struct
 	{ "elite", "objects\\characters\\elite\\elite_mp", { _material_elite, _material_elite_energy_shield } },
 };
 
+/* the global materials of a character that is none of the species (a Hunter's
+armor and skin: their hlmt's materials 0x58, damage sections armor and body)
+and the material type of this engine's each takes in its collision model
+(h2_biped.c): the types are the stock Hunter's, which no Halo 2 level's
+surface uses (the cloth family's, 13, apart: a prop's cloth takes no damage),
+whose material modifiers a damage effect made from Halo 2's has the damage
+table's multiplier for (damage.cpp function_d5bc0, the global material's
+armors) */
+static struct
+{
+	char const *material;
+	short material_type;
+} const h2d_characters[] =
+{
+	{ "hard_metal_solid_cov_hunter", _material_hunter_armor },
+	{ "soft_organic_flesh_hunter", _material_hunter_skin },
+};
+
 /* Halo 2's vehicles' armor (their hlmt's damage info's material, the damage
 table's armor by it) on this engine's: each vehicle's collision materials
 take one material type (h2_vehicles.c), its own, whose material modifiers a
@@ -285,6 +303,21 @@ H2_ALIGN float h2_damage_multiplier(struct h2_cache *cache, long damage_tag, uns
 	return h2d_table(cache, globals, groups, armor);
 }
 
+H2_ALIGN short h2_damage_character_material_type(struct h2_cache *cache, unsigned long global_material)
+{
+	char text[64];
+	long k;
+
+	if (!global_material || !h2_cache_string(cache, global_material, text, sizeof(text)))
+		return NONE;
+	for (k = 0; k < (long)NUMBEROF(h2d_characters); k++)
+	{
+		if (!strcmp(text, h2d_characters[k].material))
+			return h2d_characters[k].material_type;
+	}
+	return NONE;
+}
+
 short h2_damage_vehicle_material_type(char const *name)
 {
 	long v;
@@ -367,6 +400,20 @@ H2_ALIGN boolean h2_damage_modifiers_write(struct h2_cache *cache, long damage_t
 		write_real((char *)modifiers + sizeof(float) * h2d_vehicles[v].material_type, multiplier);
 		if (getenv("HALO_H2_DEBUG"))
 			platform_log("h2 damage: %s on the %s: x%.2f", h2_cache_tag_name(cache, damage_tag), h2d_vehicles[v].name, multiplier);
+	}
+	/* (the Hunter's armor and skin) */
+	for (v = 0; v < (long)NUMBEROF(h2d_characters); v++)
+	{
+		unsigned long material = h2d_material_named(cache, h2d_characters[v].material);
+
+		if (material)
+		{
+			write_real((char *)modifiers + sizeof(float) * h2d_characters[v].material_type, h2_damage_multiplier(cache, damage_tag, material));
+			written = TRUE;
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 damage: %s on the %s: x%.2f", h2_cache_tag_name(cache, damage_tag), h2d_characters[v].material,
+					h2_damage_multiplier(cache, damage_tag, material));
+		}
 	}
 	for (s = 0; s < NUMBER_OF_H2_DAMAGE_SPECIES; s++)
 	{

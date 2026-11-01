@@ -113,6 +113,10 @@ boolean h2_damage_effect_write(struct h2_cache *cache, long damage_tag, void *de
 metal; 1: not made from a Halo 2 one */
 real h2_damage_metal_multiplier(long definition_index, boolean thin);
 
+/* the material type this engine's collision model gives a Halo 2 character's
+global material (a Hunter's armor, skin); NONE: none */
+short h2_damage_character_material_type(struct h2_cache *cache, unsigned long global_material);
+
 /* the material type a converted vehicle's collision materials take (by its
 netgame name's beginning: "warthog", "ghost", "h_turret_ap"), its armor's
 in the damage effects h2_damage_modifiers_write writes; NONE: none */

@@ -2903,6 +2903,34 @@ H2_ALIGN static void damage_write(struct h2_biped_host const *host, struct made_
 		info.shield_vitality, info.shield_stun_time, info.shield_recharge_time);
 }
 
+/* a material of the collision model's (its resistance) of one more: a copy of the
+stock body's (1) of material type `type`, named `name`, no leak and no
+scale (Halo 2's damage table does that); its index, NONE: failed */
+H2_ALIGN static short material_append(struct h2_biped_host const *host, unsigned long root, short type, char const *name, float multiplier)
+{
+	void *c = host->context;
+	unsigned long field = root + offsetof(struct collision_model, resistance.materials);
+	long count = (long)read32(host->at(c, field));
+	unsigned long old = read32(host->at(c, field + 4));
+	unsigned long copy;
+	struct damage_resistance_material *m;
+
+	if (count < 2 || old < host->link)
+		return NONE;
+	copy = host->block(c, field, count + 1, sizeof(struct damage_resistance_material));
+	if (host->failed(c))
+		return NONE;
+	memmove(host->at(c, copy), host->at(c, old - host->link), sizeof(struct damage_resistance_material) * (size_t)count);
+	m = (struct damage_resistance_material *)host->at(c, copy + sizeof(struct damage_resistance_material) * (unsigned long)count);
+	*m = *(struct damage_resistance_material *)host->at(c, copy + sizeof(struct damage_resistance_material));
+	snprintf(m->name, sizeof(m->name), "%s", name);
+	m->material_type = type;
+	m->shield_leak_fraction = 0.0f;
+	m->shield_damage_multiplier = multiplier;
+	m->body_damage_multiplier = multiplier;
+	return (short)count;
+}
+
 /* the collision model: the stock biped's (its vitality, shields, materials
 and region), its nodes Halo 2's with Halo 2's collision BSPs on them (their
 surfaces' materials the stock one's of the same name: head, else body) */
@@ -2917,6 +2945,7 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	unsigned long regions, h2_materials;
 	short material_map[MAXIMUM_MATERIALS];
 	short material_region[MAXIMUM_MATERIALS];
+	short character_material[NUMBER_OF_MATERIAL_TYPES];
 	float region_threshold[CE_DAMAGE_REGIONS];
 	boolean damage_regions = FALSE;
 	long node_bsps[MAXIMUM_NODES];
@@ -2961,6 +2990,8 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	impacts an energy shield's */
 	for (i = 0; i < MAXIMUM_MATERIALS; i++)
 		material_map[i] = 1;
+	for (i = 0; i < NUMBER_OF_MATERIAL_TYPES; i++)
+		character_material[i] = NONE;
 	if (h2_cache_block(cache, t.address + 0x14, 4, &material_count, &h2_materials))
 	{
 		short shield_material = NONE;
@@ -2971,6 +3002,49 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 
 			name_of(cache, h2_cache_read32(cache, h2_materials + 4 * i), name, sizeof(name));
 			material_map[i] = strstr(name, "head") ? 0 : strstr(name, "leg") ? 2 : 1;
+			/* (a Hunter's armor and skin: the model's materials by name -> global
+			material -> a material of its own, whose type the damage effects have
+			Halo 2's table's multiplier for, h2_damage.h) */
+			{
+				struct h2_cache_tag h;
+				long hm_count;
+				unsigned long hm_block;
+
+				if (!getenv("HALO_H2_DAMAGE_AS_IS") && h2_cache_tag_get(cache, biped->h2_hlmt_tag, &h) &&
+					h2_cache_block(cache, h.address + 0x58, 0x14, &hm_count, &hm_block))
+				{
+					long m2;
+
+					for (m2 = 0; m2 < hm_count; m2++)
+					{
+						char other[64];
+
+						name_of(cache, h2_cache_read32(cache, hm_block + 0x14 * (unsigned long)m2), other, sizeof(other));
+						if (!strcmp(name, other))
+						{
+							short type = h2_damage_character_material_type(cache, h2_cache_read32(cache, hm_block + 0x14 * (unsigned long)m2 + 0xC));
+
+							if (getenv("HALO_H2_DEBUG"))
+								platform_log("h2 bipeds: %s: material %s: global %08lx type %d", biped->name, name,
+									(unsigned long)h2_cache_read32(cache, hm_block + 0x14 * (unsigned long)m2 + 0xC), (int)type);
+
+							if (type != NONE)
+							{
+								if (character_material[type] == NONE)
+								{
+									character_material[type] = material_append(host, root, type,
+										type == _material_hunter_armor ? "armor" : "skin", 1.0f);
+									platform_log("h2 bipeds: %s: its %s a material of its own (%d), type %d", biped->name, name,
+										(int)character_material[type], (int)type);
+								}
+								if (character_material[type] != NONE)
+									material_map[i] = character_material[type];
+							}
+							break;
+						}
+					}
+				}
+			}
 			if (!strcmp(name, "shield"))
 			{
 				if (shield_material == NONE)
@@ -3000,6 +3074,22 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 				}
 				if (shield_material != NONE)
 					material_map[i] = shield_material;
+			}
+		}
+	}
+	/* a splash's (an explosion's) hits: the damage info's indirect material,
+	the Hunter's armor (damage.c: the model's indirect damage material) */
+	{
+		struct h2_damage_info indirect;
+
+		if (!getenv("HALO_H2_DAMAGE_AS_IS") && h2_damage_info_read(cache, biped->h2_biped_tag, &indirect))
+		{
+			short type = h2_damage_character_material_type(cache, indirect.body_material);
+
+			if (type != NONE && character_material[type] != NONE)
+			{
+				write16(host->at(c, root + offsetof(struct collision_model, resistance.indirect_damage_material_index)), character_material[type]);
+				platform_log("h2 bipeds: %s: its indirect damage on its material %d (type %d)", biped->name, (int)character_material[type], (int)type);
 			}
 		}
 	}
