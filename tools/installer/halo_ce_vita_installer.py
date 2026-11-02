@@ -4669,9 +4669,10 @@ class InstallerWindow:
         action = self.action.get()
         if page == "destination":
             line = "Choose the folder to install Halo CE in." if self.on_pc else "Tell Setup where your PS Vita is."
-        if self.halo2 and page in ("ready", "installing"):
-            title, line = (("Ready to Install", "Setup is ready to put Halo 2's maps on your PS Vita.") if page == "ready"
-                           else ("Installing", "Please wait while Setup makes and copies Halo 2's maps."))
+        if self.halo2 and page in ("platform", "ready", "installing"):
+            title, line = {"platform": (title, "Choose where you will play Halo 2."),
+                           "ready": ("Ready to Install", "Setup is ready to put Halo 2's maps on your PS Vita."),
+                           "installing": ("Installing", "Please wait while Setup makes and copies Halo 2's maps.")}[page]
         if page == "ready" and action != "install":
             title, line = "Ready to %s" % self.verb(), "Setup is ready to %s Halo CE." % action
         if page == "installing" and action == "repair":
@@ -4871,8 +4872,9 @@ class InstallerWindow:
             available, note = choice.available, choice.note
             if self.halo2 and choice.key == "pc":
                 available, note = False, "The PC game reads Halo 2 from your MCC by itself: nothing to set up."
-            self.radio(choice.name if available else "%s (not available yet)" % choice.name if choice.available or
-                       not self.halo2 else choice.name, choice.key, self.platform, available, note, pady=2)
+            label = choice.name if available or (self.halo2 and choice.key == "pc") else \
+                "%s (not available yet)" % choice.name
+            self.radio(label, choice.key, self.platform, available, note, pady=2)
 
     # -- Halo 2's page: MCC's Halo 2, the maps, the Xbox Halo CE map, the builder
     def page_halo2_files(self):
@@ -5344,7 +5346,7 @@ class InstallerWindow:
         row.pack(fill="x")
         ttk.Label(row, textvariable=self.current_file).pack(side="left")
         ttk.Label(row, textvariable=self.percent).pack(side="right")
-        if not self.on_pc:
+        if not self.on_pc and self.by_ftp:
             self.text("Keep the Vita awake while it copies: touch its screen now and then, or turn off auto-standby "
                       "in its power settings.", pady=(px(16), 0))
 

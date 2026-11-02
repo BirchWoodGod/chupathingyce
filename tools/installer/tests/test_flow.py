@@ -831,7 +831,7 @@ def advance(window, root, *pages):
 def to_game_files(window, root, platform="pc"):
     advance(window, root, "license")
     window.accepted.set("yes")
-    advance(window, root, "platform")
+    advance(window, root, "game", "platform")
     window.platform.set(platform)
     advance(window, root, "game_files")
 
@@ -903,7 +903,7 @@ def test_the_license_gates_next(root, tmp_path):
     root.update()
     assert window.next_button.instate(["disabled"])
     window.accepted.set("yes")
-    advance(window, root, "platform")
+    advance(window, root, "game", "platform")
 
 
 def test_greyed_entries_on_the_platform_page(root, tmp_path):
@@ -1449,7 +1449,6 @@ def test_started_as_the_uninstaller(root, tmp_path, monkeypatch):
 
 def test_a_second_game_shows_its_page(root, tmp_path, monkeypatch):
     """What 1.2.0 needs: an entry in GAMES, and the page is there."""
-    monkeypatch.setattr(hcv, "GAMES", hcv.GAMES + (hcv.Choice("halo-2", "Halo 2"),))
     window = wizard(root, tmp_path)
     advance(window, root, "license")
     window.accepted.set("yes")

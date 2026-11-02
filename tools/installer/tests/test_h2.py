@@ -17,6 +17,7 @@ import pytest
 
 import fakes
 import halo_ce_vita_installer as hcv
+from test_window import root  # noqa: F401 (the fixture)
 
 MCC_PARTS = ("steamapps", "common", hcv.MCC_FOLDER_NAME)
 H2_MAPS = ("zanzibar", "lockout", "coagulation", "cyclotron", "beavercreek", "street_sweeper", "03a_oldmombasa")
@@ -494,3 +495,72 @@ def test_h2_command(tmp_path, monkeypatch, capsys):
     assert "District" in capsys.readouterr().out
     assert hcv.main(["--out", str(tmp_path / "empty"), "h2", "--maps", "lockout", "--builder", builder]) == 1
     assert "--xbox" in capsys.readouterr().out
+
+
+# -- the window: Halo 2 from the game page to Finish, the files gathered for USB
+
+def test_halo_2_in_the_window_end_to_end(root, tmp_path, monkeypatch):
+    from test_flow import advance, radios, checks, complaints
+    found = complaints(monkeypatch)
+    import time as time_module
+    library = tmp_path / "SteamLibrary"
+    maps, _ = make_h2(str(library.joinpath(*MCC_PARTS)))
+    monkeypatch.setattr(hcv, "steam_library_folders", lambda: [str(library)])
+    xbox = tmp_path / "xbox"
+    make_xbox(str(xbox))
+    builder = make_builder(str(tmp_path / builder_name()))
+    runner = FakeRunner()
+    monkeypatch.setattr(hcv, "run_h2_builder", runner)
+    window = hcv.InstallerWindow(root, str(tmp_path / "out"))
+    assert window.h2_root.get() == maps
+    advance(window, root, "license")
+    window.accepted.set("yes")
+    advance(window, root, "game")
+    radios(window)["Halo 2"].invoke()
+    root.update()
+    advance(window, root, "platform")
+    assert window.platform.get() == "vita"
+    assert radios(window)["PC"].instate(["disabled"])
+    advance(window, root, "halo2_files")
+    assert window.h2_list.size() == len(hcv.h2_levels())
+    assert len(window.h2_list.curselection()) == len(hcv.h2_levels())
+    window.h2_list.selection_clear(0, "end")
+    for index, level in enumerate(window.h2_listed):
+        if level.file in ("zanzibar", "lockout"):
+            window.h2_list.selection_set(index)
+    window.h2_selection_changed()
+    assert window.h2_estimate.get().startswith("2 maps:")
+    window.h2_xbox.set(str(xbox))
+    window.h2_builder.set(builder)
+    advance(window, root, "destination")
+    assert len(window.h2_plan.levels) == 2
+    radios(window)["Only gather them in that folder; I copy them with VitaShell's USB mode"].invoke()
+    root.update()
+    # (the free space box must be ticked)
+    window.next_button.invoke()
+    root.update()
+    assert window.page == "destination" and found and "free space" in found[-1]
+    for text, check in checks(window).items():
+        if text.startswith("ux0: has at least"):
+            check.invoke()
+    root.update()
+    advance(window, root, "ready")
+    summary = "\n".join(window.summary())
+    assert "Halo 2 maps: 2" in summary and "Lockout, Zanzibar" in summary and "VitaShell's USB mode" in summary
+    window.next_button.invoke()
+    root.update()
+    assert window.page == "installing"
+    deadline = time_module.time() + 30
+    while window.page != "finish" and time_module.time() < deadline:
+        root.update()
+        time_module.sleep(0.02)
+    assert window.page == "finish" and window.outcome == "done", window.reason
+    assert [stem for stem, _ in runner.runs] == ["lockout", "zanzibar"]
+    out = tmp_path / "out"
+    assert hcv.h2_staged_levels(str(out)) == ["lockout", "zanzibar"]
+    assert hcv.h2_ce_source_ready(str(out))
+    assert sorted(os.listdir(out / "maps")) == ["bloodgulch.map", "lockout.map", "mainmenu.map", "shared.map",
+                                                "sounds_en.dat", "sounds_neutral.dat", "zanzibar.map"]
+    uploads = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
+    assert ("ux0:data/haloce-vita/saves/t/h2", "zanzibar.map") in uploads
+    assert ("ux0:data/haloce-vita/maps", "sounds_neutral.dat") in uploads
