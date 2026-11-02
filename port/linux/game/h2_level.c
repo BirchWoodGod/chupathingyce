@@ -15258,12 +15258,12 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 	2 base detail, unscaled, so a detail averaging above a half lifts its
 	surface: Containment's snow and rock read 1.3 times darker with theirs
 	scaled to a half, and all but Relic of eight maps measured closer to
-	the tag build as they are. The classic tier, with no overbright
-	lightmap, still scales them (its detail colours to average a half:
-	each DXT block's two colour ends; 32-bit texels each);
-	HALO_H2_DETAIL_NEUTRAL=1 scales in any tier) */
-	boolean detail_neutral = b->neutral && !getenv("HALO_H2_DETAIL_AS_IS") &&
-		(h2_lighting_tier() != _h2_lighting_tier_h2 || getenv("HALO_H2_DETAIL_NEUTRAL"));
+	the tag build as they are. Every tier: this engine's detail is a
+	biased multiply, 2 base detail, in the classic tier too - scaled there
+	alone, the Vita drew Backwash twice as bright as the PC.
+	HALO_H2_DETAIL_NEUTRAL=1 scales them (the colours to average a half:
+	each DXT block's two colour ends; 32-bit texels each)) */
+	boolean detail_neutral = b->neutral && getenv("HALO_H2_DETAIL_NEUTRAL") != NULL;
 
 	if (detail_neutral || b->colour_scale > 0.0f)
 	{
