@@ -991,6 +991,13 @@ static short cache_files_last_copy_failure = 0;
 /* (and the cache file it was copying to) */
 static short cache_files_last_copy_slot = NONE;
 
+#ifdef HALO_LINUX
+/* (port) the last map a loader could not make playable, and why
+(cache_file_get_map_path) */
+static char cache_files_resolve_failed_map[64];
+static char cache_files_resolve_failed_why[256];
+#endif
+
 boolean cache_files_xbox_map_problem_read(
 	char const *map_name,
 	char *why,
@@ -1022,6 +1029,16 @@ boolean cache_files_xbox_map_problem_read(
 	{
 		file = CreateFileA(path, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
 	}
+#ifdef HALO_LINUX
+	/* (port: another game's map its loader could not make playable - a
+	Halo 2 campaign level the Vita does not make, h2_level.c -: its loader's
+	reason) */
+	if (!path[0] && cache_files_resolve_failed_why[0] && !csstrcasecmp(cache_files_resolve_failed_map, name))
+	{
+		snprintf(why, (size_t)why_size, "%s", cache_files_resolve_failed_why);
+		return TRUE;
+	}
+#endif
 	if (file == INVALID_HANDLE_VALUE)
 	{
 		snprintf(why, (size_t)why_size, T("%s.map isn't in your maps folder"), name);
@@ -2343,6 +2360,12 @@ static void cache_file_get_map_path(
 			{
 				error(_error_silent, "the map '%.64s' could not be made playable: %s", map_name, why);
 				path[0] = 0;
+				/* (why, for the message the player sees:
+				cache_files_xbox_map_problem_read) */
+				csstrncpy(cache_files_resolve_failed_map, map_name, sizeof(cache_files_resolve_failed_map) - 1);
+				cache_files_resolve_failed_map[sizeof(cache_files_resolve_failed_map) - 1] = 0;
+				csstrncpy(cache_files_resolve_failed_why, why, sizeof(cache_files_resolve_failed_why) - 1);
+				cache_files_resolve_failed_why[sizeof(cache_files_resolve_failed_why) - 1] = 0;
 			}
 		}
 	}

@@ -35,6 +35,12 @@ set up before (Nov 2026) have them: the levels in t:\\h2 (saves/t/h2), the
 maps in the Halo CE maps folder. Halo 3 gets halo3\\ the same way */
 #define H2_LEVEL_FOLDER "d:\\halo2\\levels"
 #define H2_LEVEL_FOLDER_OLD "t:\\h2"
+/* (a campaign level the Vita does not make, h2_level_cache_path: the
+reason, after the level's title in the message the player sees,
+cache_files.c) */
+#define H2_LEVEL_NOT_SET_UP "isn't set up on this Vita: run Setup on your PC to add it"
+#define H2_LEVEL_NOT_SET_UP_FOR_THIS_VERSION "isn't set up on this Vita for this version of the game: run Setup on " \
+	"your PC again to update it"
 #define H2_MAPS_FOLDER "d:\\halo2\\maps\\"
 /* (a scope's screen, h2_weapons.c's h2w_scope_camera_shader) the stand-in
 bitmap the renderer draws its copy of the screen in place of (its name

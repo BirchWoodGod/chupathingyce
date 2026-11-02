@@ -19793,6 +19793,35 @@ H2_ALIGN unsigned short h2_level_network_compat(
 	return (unsigned short)(hash ? hash : 1);
 }
 
+/* whether a Halo 2 map's file (MCC's or the Xbox's) is a campaign level's:
+its scenario's path (the header's: MCC's at 0xD0, the Xbox's at 0x1BC,
+h2_cache.c) in scenarios\\solo */
+H2_ALIGN static boolean h2_level_source_is_campaign(char const *source)
+{
+	unsigned char header[0x200];
+	FILE *file = fopen(source, "rb");
+	boolean campaign = FALSE;
+
+	if (!file)
+		return FALSE;
+	if (fread(header, 1, sizeof(header), file) == sizeof(header))
+	{
+		static unsigned short const at[2] = { 0xD0, 0x1BC };
+		long k;
+
+		for (k = 0; k < 2 && !campaign; k++)
+		{
+			char scenario[65];
+
+			memcpy(scenario, header + at[k], 64);
+			scenario[64] = 0;
+			campaign = strstr(scenario, "\\solo\\") != NULL;
+		}
+	}
+	fclose(file);
+	return campaign;
+}
+
 H2_ALIGN boolean h2_level_cache_path(
 	char const *maps_directory,
 	char const *name,
@@ -19886,6 +19915,35 @@ H2_ALIGN boolean h2_level_cache_path(
 		/* (the level's sun, for its objects' shadows: h2_shadows.h) */
 		h2_shadows_level_resolved(maps_directory, name, path);
 		return TRUE;
+	}
+	/* (a campaign level not made yet, on the Vita: not made there - its
+	build barely fits the Vita's room, Outskirts' 55 MB of 56, and the dev
+	Vita built one for 7 minutes and never got in. Setup makes it on the PC.
+	HALO_H2_BUILD_ON_DEVICE=1 makes it here all the same; =0 refuses one on
+	any machine, for tests. A multiplayer level is made here as before) */
+	if (h2_level_source_is_campaign(source))
+	{
+		char const *setting = getenv("HALO_H2_BUILD_ON_DEVICE");
+#ifdef HALO_VITA
+		boolean refused = !setting || strcmp(setting, "1") != 0;
+#else
+		boolean refused = setting && !strcmp(setting, "0");
+#endif
+
+		if (refused)
+		{
+			char old_path[512];
+
+			snprintf(old_path, sizeof(old_path), "%s\\%s.map", H2_LEVEL_FOLDER_OLD, name);
+			memset(result, 0, sizeof(*result));
+			/* (one there, made by another version's builder: made again by
+			Setup too) */
+			snprintf(result->why, sizeof(result->why), "%s", h2_file_exists(path) || h2_file_exists(old_path) ?
+				H2_LEVEL_NOT_SET_UP_FOR_THIS_VERSION : H2_LEVEL_NOT_SET_UP);
+			platform_log("h2 level: %s not made on this machine (a campaign level: Setup makes it on the PC; "
+				"HALO_H2_BUILD_ON_DEVICE=1 makes it here)", name);
+			return FALSE;
+		}
 	}
 	h2_loading_build_begin(maps_directory, name);
 	if (!h2_level_build(maps_directory, name, path, result))
