@@ -56,6 +56,9 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "h2_caps.h"
 #include "h2_objanim.h"
 #include "scene_pack.h"
+#include "scene_packs.h"
+#include "cache_file_formats.h"
+#include "mcc_content.h"
 #include "tag_schema.h"
 #include "h2_sound.h"
 #include "h2_lighting.h"
@@ -14025,6 +14028,11 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 	char why[SCENE_PACK_WHY_SIZE];
 	char path[256];
 	unsigned char *tags = NULL;
+	char const *kit_maps_directory = maps_directory;
+	/* (the kit from a Custom Edition or MCC map: its recipe's text, for a
+	second try naming the Warthog as Halo PC's multiplayer maps do) */
+	char ce_recipe[4096];
+	boolean kit_from_ce = FALSE;
 
 	*file = NULL;
 	if (!recipe)
@@ -14038,6 +14046,62 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 		return NULL;
 	}
 	memset(&result, 0, sizeof(result));
+	/* (port) the player with MCC alone (Setup's Automatic way) has no Xbox
+	bloodgulch.map: the kit is made from a Halo Custom Edition or MCC
+	bloodgulch.map instead - the maps folder's, else MCC's own in the Halo
+	content folder - through the Custom Edition reader (scene_pack_ce.c), the
+	recipe's "map" line made a "cemap" line of that file's size and checksum */
+	if (!scene_pack_source_check(recipe, maps_directory, NULL, 0, NULL, why, sizeof(why)))
+	{
+		static char const *const folders[2] = { NULL, MCC_CONTENT_MAPS_DIRECTORY };
+		char const *recipe_text = h2_weapons_kit_recipe(h2_kit_recipe);
+		char const *map_line = strstr(recipe_text, "map bloodgulch\n");
+		long k;
+
+		for (k = 0; map_line && k < 2; k++)
+		{
+			char const *folder = folders[k] ? folders[k] : maps_directory;
+			unsigned char header[0x800];
+			char source_path[512];
+			char *text = ce_recipe;
+			FILE *source;
+			long size;
+			int opensauce;
+			enum cache_file_format format;
+
+			snprintf(source_path, sizeof(source_path), "%sbloodgulch.map", folder);
+			if ((source = fopen(source_path, "rb")) == NULL)
+				continue;
+			if (fread(header, 1, sizeof(header), source) != sizeof(header))
+			{
+				fclose(source);
+				continue;
+			}
+			fseek(source, 0, SEEK_END);
+			size = ftell(source);
+			fclose(source);
+			format = cache_file_header_format(header, &opensauce);
+			if ((format != _cache_file_format_custom_edition_cache && format != _cache_file_format_mcc_cea_cache) ||
+				size <= 0)
+				continue;
+			if (snprintf(text, sizeof(ce_recipe), "%.*scemap bloodgulch %lu %08lx\n%s", (int)(map_line - recipe_text), recipe_text,
+				(unsigned long)size, (unsigned long)read32(header + 0x64), map_line + strlen("map bloodgulch\n")) >= (int)sizeof(ce_recipe))
+				continue;
+			if (!scene_pack_recipe_parse(text, (long)strlen(text), recipe, why, sizeof(why)) ||
+				!scene_pack_source_check(recipe, folder, NULL, 0, NULL, why, sizeof(why)))
+			{
+				platform_log("h2 level: the kit from %s (%s): %s", source_path,
+					format == _cache_file_format_mcc_cea_cache ? "MCC's own map" : "Halo Custom Edition's map", why);
+				continue;
+			}
+			platform_log("h2 level: the kit (the game's globals, the player's weapons) from %s, %s",
+				source_path, format == _cache_file_format_mcc_cea_cache ? "MCC's own map" : "Halo Custom Edition's map");
+			kit_maps_directory = folder;
+			kit_from_ce = TRUE;
+			scene_packs_mcc_sound_hooks();
+			break;
+		}
+	}
 	*file = fopen(path, "rb");
 	if (*file && (!scene_pack_open_file(*file, info, why, sizeof(why)) || info->recipe_hash != recipe->hash))
 	{
@@ -14055,7 +14119,7 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 		char source_path[512];
 
 		/* (as big as the source map's tag data: its header's at 0x14) */
-		snprintf(source_path, sizeof(source_path), "%sbloodgulch.map", maps_directory);
+		snprintf(source_path, sizeof(source_path), "%sbloodgulch.map", kit_maps_directory);
 		if ((source = fopen(source_path, "rb")) != NULL)
 		{
 			unsigned char header[0x18];
@@ -14071,7 +14135,23 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 
 		scene_pack_big_alloc = window_or_heap_alloc;
 		scene_pack_big_free = window_free;
-		built = scene_pack_build(recipe, maps_directory, path, scratch, scratch ? scratch_size : 0, NULL, &result);
+		built = scene_pack_build(recipe, kit_maps_directory, path, scratch, scratch ? scratch_size : 0, NULL, &result);
+		/* (Halo PC's multiplayer maps name the Warthog mp_warthog: the pack
+		keeps the Xbox name, scene_pack_ce.c) */
+		if (!built && kit_from_ce && strstr(result.why, "vehicles\\warthog\\warthog"))
+		{
+			char *at = strstr(ce_recipe, "vehicles\\warthog\\warthog\n");
+
+			if (at && strlen(ce_recipe) + 3 < sizeof(ce_recipe))
+			{
+				memmove(at + strlen("vehicles\\warthog\\mp_warthog\n"), at + strlen("vehicles\\warthog\\warthog\n"),
+					strlen(at + strlen("vehicles\\warthog\\warthog\n")) + 1);
+				memcpy(at, "vehicles\\warthog\\mp_warthog\n", strlen("vehicles\\warthog\\mp_warthog\n"));
+				memset(&result, 0, sizeof(result));
+				if (scene_pack_recipe_parse(ce_recipe, (long)strlen(ce_recipe), recipe, why, sizeof(why)))
+					built = scene_pack_build(recipe, kit_maps_directory, path, scratch, scratch ? scratch_size : 0, NULL, &result);
+			}
+		}
 		scene_pack_big_alloc = NULL;
 		scene_pack_big_free = NULL;
 		window_free(scratch, scratch_size);
