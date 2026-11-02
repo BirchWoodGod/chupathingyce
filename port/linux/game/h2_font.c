@@ -85,6 +85,8 @@ struct h2f_made
 };
 
 static struct h2f_made h2f_made[H2F_FONTS];
+/* (HALO_GPU_STATS on the Vita tier: how many times a font was made, d3d8_gxm.c) */
+unsigned long h2_font_remakes;
 
 static unsigned long h2f_read32(unsigned char const *p)
 {
@@ -488,6 +490,7 @@ void h2_font_ensure(void)
 		}
 		/* (a tag of a new map: the old ones let go; the same tag, remade at a new size, ours again) */
 		h2f_let_go(&h2f_made[k]);
+		h2_font_remakes++;
 		if (h2f_make(&h2f_made[k], font, scale))
 			platform_log("h2 font: tag %ld (%s) in Halo 2's font at %.2f: ascent %d descent %d", fonts[k], k ? "terminal" : "HUD", scale,
 				font->ascending_height, font->descending_height);

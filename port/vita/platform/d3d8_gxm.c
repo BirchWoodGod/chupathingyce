@@ -9527,10 +9527,15 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 		glyph cache; a frame's, over the last 60) */
 		extern unsigned long rasterizer_text_stats_strings, rasterizer_text_stats_characters, rasterizer_text_stats_draws;
 		extern unsigned long rasterizer_text_stats_glyph_writes, rasterizer_text_stats_cache_wraps;
+		extern unsigned long long rasterizer_text_stats_us;
+		extern unsigned long h2_font_remakes __attribute__((weak));
 
-		platform_log("text a frame: %.1f strings, %.1f characters in %.1f draws; glyph cache %.1f glyphs written, %.2f times round",
+		platform_log("text a frame: %.1f strings, %.1f characters in %.1f draws, %.3f ms; glyph cache %.1f glyphs written, "
+			"%.2f times round; Halo 2's font made %lu times in all",
 			rasterizer_text_stats_strings / 60.0, rasterizer_text_stats_characters / 60.0, rasterizer_text_stats_draws / 60.0,
-			rasterizer_text_stats_glyph_writes / 60.0, rasterizer_text_stats_cache_wraps / 60.0);
+			rasterizer_text_stats_us / 60000.0, rasterizer_text_stats_glyph_writes / 60.0, rasterizer_text_stats_cache_wraps / 60.0,
+			&h2_font_remakes ? h2_font_remakes : 0UL);
+		rasterizer_text_stats_us = 0;
 		rasterizer_text_stats_strings = rasterizer_text_stats_characters = rasterizer_text_stats_draws = 0;
 		rasterizer_text_stats_glyph_writes = rasterizer_text_stats_cache_wraps = 0;
 	}

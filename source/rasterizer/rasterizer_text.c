@@ -248,6 +248,14 @@ static struct hardware_character_cache hardware_character_cache;
 /* (HALO_GPU_STATS on the Vita tier: glyphs written into the cache, and its
 going round, d3d8_gxm.c's report) */
 unsigned long rasterizer_text_stats_glyph_writes, rasterizer_text_stats_cache_wraps;
+/* (and the time its strings took, laid out and drawn: microseconds) */
+unsigned long long rasterizer_text_stats_us;
+unsigned long long vita_host_time_us(void) __attribute__((weak));
+#define RASTERIZER_TEXT_TIME_BEGIN() unsigned long long text_started = vita_host_time_us ? vita_host_time_us() : 0
+#define RASTERIZER_TEXT_TIME_END() do { if (text_started) rasterizer_text_stats_us += vita_host_time_us() - text_started; } while (0)
+#else
+#define RASTERIZER_TEXT_TIME_BEGIN()
+#define RASTERIZER_TEXT_TIME_END()
 #endif
 static pixel32 global_shadow_color = 0;
 static short rasterizer_text_unused = 0;
@@ -482,6 +490,7 @@ rasterizer_draw_string(
 			parameters.framebuffer_blend_function = _shader_framebuffer_blend_function_alpha_blend;
 			parameters.map[0] = bitmap;
 
+			RASTERIZER_TEXT_TIME_BEGIN();
 			rasterizer_text_begin(&parameters);
 			draw_string(
 				rasterizer_draw_character_with_dropshadow,
@@ -491,6 +500,7 @@ rasterizer_draw_string(
 				height_adjust,
 				string);
 			rasterizer_text_end();
+			RASTERIZER_TEXT_TIME_END();
 		}
 	}
 
@@ -571,6 +581,7 @@ rasterizer_draw_unicode_string(
 			parameters.framebuffer_blend_function = _shader_framebuffer_blend_function_alpha_blend;
 			parameters.map[0] = bitmap;
 
+			RASTERIZER_TEXT_TIME_BEGIN();
 			rasterizer_text_begin(&parameters);
 			draw_unicode_string(
 				rasterizer_draw_character_with_dropshadow,
@@ -580,6 +591,7 @@ rasterizer_draw_unicode_string(
 				height_adjust,
 				string);
 			rasterizer_text_end();
+			RASTERIZER_TEXT_TIME_END();
 		}
 	}
 
