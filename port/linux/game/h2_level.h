@@ -143,8 +143,8 @@ boolean h2_level_build(
 	char const *output_path,
 	struct h2_level_build_result *result);
 
-/* (game_manager.c) a made level's file: made by this game at all (its builder stamp is there), and by this builder */
-boolean h2_level_file_is_made(char const *path);
-boolean h2_level_file_stamp_current(char const *path);
+/* (game_manager.c) a made level's header (its first 0x720 bytes): made by this game at all (its stamp is there), and by this builder */
+boolean h2_level_header_is_made(unsigned char const *header);
+boolean h2_level_header_stamp_current(unsigned char const *header);
 
 #endif

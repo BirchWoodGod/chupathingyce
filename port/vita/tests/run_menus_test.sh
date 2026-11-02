@@ -725,7 +725,7 @@ mods_data() { # FOLDER
 	ln -s "$folder/outside/sentinel.txt" "$folder/mods/TestMod/assets/linked.txt"
 }
 # (the main menu: down four to MOD MANAGER, A: its list, broken.map first)
-h3modspad="wait:150:3000 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:4000"
+h3modspad="wait:150:3000 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:4000 rt:150:1500"
 # (MOD MANAGER, mygulch's row - two down -, A; B: the main menu, on MOD MANAGER; up three to MULTIPLAYER, A;
 # down two to MAP, A: the map picker (the lists custom maps are offered in), B)
 h3pickerpad="$h3modspad down:150:500 down:150:500 a wait:150:2000 b wait:150:3000 up:150:500 up:150:500 up:150:500 a wait:150:3000 down:150:500 down:150:500 a wait:150:3000 b wait:150:3000"

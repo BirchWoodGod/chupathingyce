@@ -1126,8 +1126,9 @@ H2_CAMPAIGN_MAPS = (
     ("06a_sentinelwalls", "Sacred Icon"), ("06b_floodzone", "Quarantine Zone"), ("07a_highcharity", "Gravemind"),
     ("08a_deltacliffs", "Uprising"), ("07b_forerunnership", "High Charity"), ("08b_deltacontrol", "The Great Journey"),
 )
-# the campaign is one setting away (not in the insider): true in
-# installer-settings.json, or HALO_SETUP_H2_CAMPAIGN=1, lists the missions too
+# the missions are offered beside the multiplayer maps (their own tick on
+# the Halo 2 Files page, ticked with Halo 2); false in installer-settings.json
+# ("halo2_campaign": false), or HALO_SETUP_H2_CAMPAIGN=0, leaves them out
 H2_CAMPAIGN_SETTING = "halo2_campaign"
 H2_MAP_MAXIMUM = 256 << 20
 H2_DAT_MAXIMUM = 2 << 30
@@ -1146,9 +1147,14 @@ H2_BUILDER_NAME = re.compile(r"^halo-ce-vita-(?P<version>[0-9][0-9A-Za-z.\-]*?)-
 H2_BUILDER_MAXIMUM = 512 << 20
 H2_BUILDER_ENTRIES_MAXIMUM = 5000
 H2_LEVEL_BYTES = 64 << 20  # a multiplayer level's file on the Vita, about (48-69 MB measured)
+# a mission's level file, about: 66-160 MB measured with the 1.2.0 builder
+# (12 of the 15 made: 1.5 GB in all; Cairo Station, Sacred Icon and The Great
+# Journey are over the Vita's 40 MB tag cache and are left out by the builder)
+H2_CAMPAIGN_LEVEL_BYTES = 128 << 20
 H2_KIT_BYTES = 56 << 20  # h2kit.pack and emblems.h2emblem
 H2_VITA_CACHE_BYTES = 800 << 20  # the cache slots the game makes on ux0: at its first start
 H2_LEVEL_SECONDS = 30.0  # one level's build, until the first one is measured (17 s on a fast desktop)
+H2_CAMPAIGN_LEVEL_SECONDS = 30.0  # one mission's build, about (22 s measured: the builder's 20 s run)
 H2_FTP_BYTES_PER_SECOND = 750 << 10  # a Vita's card over VitaShell's FTP, about
 H2_BUILD_RUN_SECONDS = 20  # the builder's run: it exits that long after it starts (debug.exit_after)
 H2_BUILD_RUN_SECONDS_SLOW = 120  # the second try, for a slow PC
@@ -1167,13 +1173,22 @@ class H2Level:
         return H2_RENAMED.get(self.file, self.file)
 
 
+def h2_kinds_text(plan: "H2Plan") -> str:
+    """"22 multiplayer maps, 15 missions", or the one kind chosen."""
+    kinds = [(len(plan.multiplayer), "multiplayer map"), (len(plan.campaign), "mission")]
+    return ", ".join("%d %s%s" % (count, word, "s" if count != 1 else "") for count, word in kinds if count) or "0 maps"
+
+
 def h2_campaign_enabled() -> bool:
-    return os.environ.get("HALO_SETUP_H2_CAMPAIGN", "") == "1" or load_settings().get(H2_CAMPAIGN_SETTING) is True
+    """Whether the missions are offered: yes, unless turned off."""
+    if os.environ.get("HALO_SETUP_H2_CAMPAIGN", "") == "0":
+        return False
+    return load_settings().get(H2_CAMPAIGN_SETTING) is not False
 
 
-def h2_levels(campaign: bool = False) -> List[H2Level]:
+def h2_levels(campaign: bool = True) -> List[H2Level]:
     """The levels Setup offers: the multiplayer maps the Vita build takes,
-    and the missions only when asked (`campaign`)."""
+    and the missions (`campaign`)."""
     levels = [H2Level(file, name) for file, name in H2_MULTIPLAYER_MAPS if file not in H2_MAPS_LEFT_OUT]
     if campaign:
         levels += [H2Level(file, name, True) for file, name in H2_CAMPAIGN_MAPS]
@@ -1285,7 +1300,20 @@ class H2Plan:
     @property
     def vita_size(self) -> int:
         """What goes to the Vita, about: MCC's files, the levels made, the kit."""
-        return sum(item.size for item in self.files) + len(self.levels) * H2_LEVEL_BYTES + H2_KIT_BYTES
+        return sum(item.size for item in self.files) + self.levels_bytes + H2_KIT_BYTES
+
+    @property
+    def levels_bytes(self) -> int:
+        """The levels' files on the Vita, about: a mission's is not a map's."""
+        return sum(H2_CAMPAIGN_LEVEL_BYTES if level.campaign else H2_LEVEL_BYTES for level in self.levels)
+
+    @property
+    def multiplayer(self) -> List["H2Level"]:
+        return [level for level in self.levels if not level.campaign]
+
+    @property
+    def campaign(self) -> List["H2Level"]:
+        return [level for level in self.levels if level.campaign]
 
     @property
     def vita_free_needed(self) -> int:
@@ -1293,8 +1321,9 @@ class H2Plan:
         makes on its first start."""
         return self.vita_size + H2_VITA_CACHE_BYTES
 
-    def build_seconds(self, per_level: float = H2_LEVEL_SECONDS) -> float:
-        return len(self.levels) * per_level
+    def build_seconds(self, per_level: float = H2_LEVEL_SECONDS, per_mission: float = H2_CAMPAIGN_LEVEL_SECONDS
+                      ) -> float:
+        return len(self.multiplayer) * per_level + len(self.campaign) * per_mission
 
     def ftp_seconds(self) -> float:
         return self.vita_size / H2_FTP_BYTES_PER_SECOND
@@ -1750,11 +1779,15 @@ def h2_level_ready(staging: str, builder: H2Builder, plan: H2Plan, level: H2Leve
 
 def build_h2_levels(plan: H2Plan, staging: str, builder: H2Builder, progress: Progress = _no_progress,
                     log: Callable[[str], None] = print, cancel: Optional[threading.Event] = None,
-                    runner: Optional[Callable[..., int]] = None) -> Dict[str, float]:
+                    runner: Optional[Callable[..., int]] = None,
+                    left_out: Optional[Dict[str, str]] = None) -> Dict[str, float]:
     """The Vita's levels made from the files install_h2_files copied: the
     builder run once per level on a data folder of links to them, its output
     moved into `staging`/halo2/levels. A level made before by this builder from
-    this map is kept. Returns each level's seconds. `runner` runs the builder
+    this map is kept. A level the builder cannot make (too big for the
+    Vita) is put in `left_out` with the reason and the others go on (an
+    error when `left_out` is None, or when none could be made). Returns
+    each level's seconds. `runner` runs the builder
     (run_h2_builder; the tests' stand-in)."""
     if runner is None:
         runner = run_h2_builder
@@ -1844,7 +1877,13 @@ def build_h2_levels(plan: H2Plan, staging: str, builder: H2Builder, progress: Pr
             complete = all(os.path.isfile(os.path.join(made_folder, name)) for name in h2_level_files(level) +
                            list(H2_KIT_FILES))
             if made is False:
-                raise InstallerError("%s could not be made: %s" % (level.name, why))
+                # (the builder says no: the level is too big for the Vita's
+                # tag cache, or the like. The others are still made)
+                if left_out is None:
+                    raise InstallerError("%s could not be made: %s" % (level.name, why))
+                left_out[level.stem] = why
+                log("%s could not be made: %s" % (level.name, why))
+                break
             if made and complete:
                 break
             if attempt == 0:
@@ -1853,6 +1892,9 @@ def build_h2_levels(plan: H2Plan, staging: str, builder: H2Builder, progress: Pr
         else:
             raise InstallerError("%s was not made: the builder's run ended without it (exit %d). Its log is %s." %
                                  (level.name, code, log_path))
+        if made is False:
+            progress(level.name, number + 1, total)
+            continue
         for name in h2_level_files(level) + list(H2_KIT_FILES):
             os.replace(os.path.join(made_folder, name), os.path.join(out, name))
         with open(os.path.join(out, level.stem + H2_MADE_SUFFIX), "w", encoding="utf-8") as file:
@@ -1860,6 +1902,9 @@ def build_h2_levels(plan: H2Plan, staging: str, builder: H2Builder, progress: Pr
         seconds[level.stem] = time.time() - started
         log("%s: made in %.0f s (%s)" % (level.name, seconds[level.stem], why.split(":")[0] if why else "made"))
         progress(level.name, number + 1, total)
+    if left_out and len(left_out) == len(plan.levels):
+        raise InstallerError("None of the maps could be made: " + "; ".join(
+            "%s: %s" % (level.name, left_out[level.stem]) for level in plan.levels))
     return seconds
 
 
@@ -4509,7 +4554,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                      "(the maps' kit is made from it; without it, from MCC's own)")
     step.add_argument("--builder", help="the level builder, halo-ce-vita-<version>-h2-builder-<system> (archive or "
                                         "unpacked; default: one next to this tool)")
-    step.add_argument("--campaign", action="store_true", help="offer the missions too (not in the insider)")
+    step.add_argument("--campaign", action="store_true", help="the missions too (the default, unless the setting "
+                                                                "halo2_campaign is false)")
+    step.add_argument("--no-campaign", action="store_true", help="the multiplayer maps alone")
     step = commands.add_parser("selftest", help="check this copy of the tool (the window, ffmpeg)")
     step.add_argument("--report", help="write the results to this file too")
     arguments = parser.parse_args(argv)
@@ -4620,7 +4667,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             result = uninstall_pc(check_install_folder(folder), progress, _console_log)
             _console_log("Done: %(removed)d files removed, %(kept)d left in the folder" % result)
         elif arguments.command == "h2":
-            campaign = arguments.campaign or h2_campaign_enabled()
+            campaign = (arguments.campaign or h2_campaign_enabled()) and not arguments.no_campaign
             if arguments.list:
                 for level in h2_levels(campaign):
                     _console_log("%-20s %s%s" % (level.file, level.name, " (campaign)" if level.campaign else ""))
@@ -4631,7 +4678,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if not folders:
                 raise InstallerError("MCC's Halo 2 was not found in your Steam libraries: give MCC's folder (h2 FOLDER)")
             levels = [h2_level_named(name, campaign) for name in arguments.maps.split(",") if name.strip()] or \
-                [level for level in h2_levels(campaign) if not level.campaign]
+                h2_levels(campaign)
             plan = h2_plan(folders[0], levels, h2_ce_source_ready(out) or bool(arguments.xbox))
             for note in plan.notes:
                 _console_log("Note: " + note)
@@ -4639,15 +4686,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             builder = read_h2_builder(builder_path, out, progress, _console_log)
             if arguments.xbox and not h2_ce_source_ready(out):
                 install_h2_ce_source(arguments.xbox, out, progress, _console_log)
-            _check_space(out, plan.needed(out) + len(plan.levels) * H2_LEVEL_BYTES + H2_KIT_BYTES + (1 << 30))
+            _check_space(out, plan.needed(out) + plan.levels_bytes + H2_KIT_BYTES + (1 << 30))
             _console_log("%d maps; %s of MCC's files to copy, %s to the Vita's %s, which needs %s free on ux0:" % (
                 len(plan.levels), human_size(plan.copy_size), human_size(plan.vita_size), H2_VITA_FOLDER,
                 human_size(plan.vita_free_needed)))
             install_h2_files(plan, out, progress, _console_log)
-            seconds = build_h2_levels(plan, out, builder, progress, _console_log)
+            left_out: Dict[str, str] = {}
+            seconds = build_h2_levels(plan, out, builder, progress, _console_log, left_out=left_out)
+            for level in plan.levels:
+                if level.stem in left_out:
+                    _console_log("Left out: %s (%s)" % (level.name, left_out[level.stem]))
             _console_log("Halo 2 ready in %s: %d maps (%s made now, %.0f s). Next: upload HOST, or copy its maps "
                          "and saves folders to ux0:data/haloce-vita/ with VitaShell's USB mode." % (
-                             out, len(plan.levels), len(seconds), sum(seconds.values())))
+                             out, len(plan.levels) - len(left_out), len(seconds), sum(seconds.values())))
     except InstallerError as error:
         _console_log("Error: %s" % error)
         return 1
@@ -4964,7 +5015,10 @@ class InstallerWindow:
         self.h2_xbox = var()
         self.h2_builder = var(value=(find_h2_builders() or [""])[0])
         self.h2_campaign = h2_campaign_enabled()
-        self.h2_chosen: Dict[str, bool] = {level.file: not level.campaign for level in h2_levels(self.h2_campaign)}
+        self.h2_chosen: Dict[str, bool] = {level.file: True for level in h2_levels(self.h2_campaign)}
+        # the two kinds of level, each its own tick (both with Halo 2)
+        self.h2_groups = {"multiplayer": tkinter.BooleanVar(value=True),
+                          "campaign": tkinter.BooleanVar(value=self.h2_campaign)}
         self.h2_plan: Optional[H2Plan] = None
         self.h2_estimate = var()
         self.h2_space_ok = tkinter.BooleanVar(value=False)
@@ -5509,7 +5563,14 @@ class InstallerWindow:
                    browse=lambda: self.browse_folder(self.h2_root))
         row = ttk.Frame(self.body)
         row.pack(fill="x")
-        ttk.Label(row, text="Maps for the Vita:").pack(side="left")
+        ttk.Label(row, text="For the Vita:").pack(side="left")
+        ttk.Checkbutton(row, text="Multiplayer maps", variable=self.h2_groups["multiplayer"],
+                        command=lambda: self.h2_group_changed("multiplayer")).pack(side="left", padx=(px(8), 0))
+        campaign = ttk.Checkbutton(row, text="Campaign missions", variable=self.h2_groups["campaign"],
+                                   command=lambda: self.h2_group_changed("campaign"))
+        campaign.pack(side="left", padx=(px(8), 0))
+        if not self.h2_campaign:
+            campaign.state(["disabled"])
         ttk.Button(row, text="None", width=6, command=lambda: self.h2_pick_all(False)).pack(side="right")
         ttk.Button(row, text="All", width=6, command=lambda: self.h2_pick_all(True)).pack(side="right", padx=(0, px(4)))
         box = ttk.Frame(self.body)
@@ -5523,7 +5584,7 @@ class InstallerWindow:
         self.h2_list.pack(side="left", fill="x", expand=True)
         for index, level in enumerate(self.h2_listed):
             self.h2_list.insert("end", level.name + (" (campaign)" if level.campaign else ""))
-            if self.h2_chosen.get(level.file):
+            if self.h2_chosen.get(level.file) and self.h2_groups[self.h2_group_of(level)].get():
                 self.h2_list.selection_set(index)
         self.h2_list.bind("<<ListboxSelect>>", lambda event: self.h2_selection_changed())
         self.h2_xbox.trace_add("write", lambda *ignored: self.update_h2_estimate())
@@ -5545,9 +5606,24 @@ class InstallerWindow:
         self.text("", textvariable=self.h2_estimate)
         self.update_h2_estimate()
 
+    @staticmethod
+    def h2_group_of(level: H2Level) -> str:
+        return "campaign" if level.campaign else "multiplayer"
+
     def h2_pick_all(self, on: bool):
+        """All (of the kinds ticked) or None."""
         for index, level in enumerate(self.h2_listed):
-            if on and not level.campaign or not on:
+            if on and self.h2_groups[self.h2_group_of(level)].get():
+                self.h2_list.selection_set(index)
+            else:
+                self.h2_list.selection_clear(index)
+        self.h2_selection_changed()
+
+    def h2_group_changed(self, group: str):
+        """A kind ticked lists all of its levels chosen; unticked, none."""
+        on = self.h2_groups[group].get()
+        for index, level in enumerate(self.h2_listed):
+            if self.h2_group_of(level) == group:
                 self.h2_list.selection_set(index) if on else self.h2_list.selection_clear(index)
         self.h2_selection_changed()
 
@@ -5555,10 +5631,15 @@ class InstallerWindow:
         chosen = set(self.h2_list.curselection())
         for index, level in enumerate(self.h2_listed):
             self.h2_chosen[level.file] = index in chosen
+        # (a kind with none of its levels chosen is unticked, with any ticked)
+        for group, variable in self.h2_groups.items():
+            variable.set(any(self.h2_chosen.get(level.file) for level in self.h2_listed
+                             if self.h2_group_of(level) == group))
         self.update_h2_estimate()
 
     def h2_levels_chosen(self) -> List[H2Level]:
-        return [level for level in h2_levels(self.h2_campaign) if self.h2_chosen.get(level.file)]
+        return [level for level in h2_levels(self.h2_campaign) if self.h2_chosen.get(level.file)
+                and self.h2_groups[self.h2_group_of(level)].get()]
 
     def update_h2_estimate(self):
         if self.page != "halo2_files":
@@ -5569,8 +5650,8 @@ class InstallerWindow:
         except InstallerError:
             self.h2_estimate.set("%d maps chosen." % len(levels) if levels else "Choose the maps to make.")
             return
-        self.h2_estimate.set("%d maps: %s to the Vita's %s (it needs %s free on ux0:). Making them takes %s, copying "
-                             "them over FTP %s.%s" % (len(plan.levels), human_size(plan.vita_size), H2_VITA_FOLDER,
+        self.h2_estimate.set("%s: %s to the Vita's %s (it needs %s free on ux0:). Making them takes %s, copying "
+                             "them over FTP %s.%s" % (h2_kinds_text(plan), human_size(plan.vita_size), H2_VITA_FOLDER,
                                                        human_size(plan.vita_free_needed),
                                                        h2_time_text(plan.build_seconds()),
                                                        h2_time_text(plan.ftp_seconds()),
@@ -5597,7 +5678,7 @@ class InstallerWindow:
             if os.path.isdir(builder) and _h2_builder_in(builder) is None:
                 raise InstallerError("%s is not the level builder for this system." % builder)
             self.h2_plan = plan
-            self.game_bytes = plan.copy_size + len(plan.levels) * H2_LEVEL_BYTES + H2_KIT_BYTES + (1 << 30)
+            self.game_bytes = plan.copy_size + plan.levels_bytes + H2_KIT_BYTES + (1 << 30)
         except InstallerError as error:
             self.complain(str(error))
             return False
@@ -6098,7 +6179,7 @@ class InstallerWindow:
         tasks = []
 
         def files(step):
-            _check_space(out, plan.needed(out) + len(plan.levels) * H2_LEVEL_BYTES + H2_KIT_BYTES + (1 << 30))
+            _check_space(out, plan.needed(out) + plan.levels_bytes + H2_KIT_BYTES + (1 << 30))
             install_h2_files(plan, out, step, log)
         tasks.append(InstallTask("Copying Halo 2's files from MCC", max(plan.copy_size, 1), files))
         if xbox and not h2_ce_source_ready(out):
@@ -6107,7 +6188,12 @@ class InstallerWindow:
 
         def build(step):
             builder = read_h2_builder(builder_path, out, step, log)
-            build_h2_levels(plan, out, builder, step, log, self.cancel)
+            left_out: Dict[str, str] = {}
+            build_h2_levels(plan, out, builder, step, log, self.cancel, left_out=left_out)
+            for level in plan.levels:
+                if level.stem in left_out:
+                    self.warnings.append("%s could not be made for the Vita and was left out: %s."
+                                         % (level.name, left_out[level.stem].rstrip(".")))
         # (the bar is time: a level's build as the bytes FTP sends meanwhile)
         tasks.append(InstallTask("Making the maps for the Vita", int(plan.build_seconds() * H2_FTP_BYTES_PER_SECOND),
                                  build))

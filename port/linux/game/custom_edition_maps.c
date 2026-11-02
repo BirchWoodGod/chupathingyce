@@ -1562,17 +1562,75 @@ struct bitmap_data *custom_edition_maps_picture(
 
 /* whether the maps folder's name.map is a Halo 2 map (MCC's or the
 Xbox's), which h2_level.c makes a level of on this machine */
-static boolean halo2_level_map(
+/* (perf) the answer for a name kept 2 s: player_looks_update asked every
+frame of a game, and the host's network code every tick - each a file opened
+and its header read (on the Vita the path's folders scanned and the card
+read, milliseconds a frame). A map file that appears is seen within 2 s. */
+#include <pthread.h>
+unsigned long long vita_host_time_us(void);
+extern unsigned long halo_map_generation;
+/* (h2_level.c: HALO_MAP_PROBE_CACHE=0 for the A/B; an entry holds 2 s and
+through a game) */
+boolean h2_map_probe_cache_enabled(void);
+boolean h2_map_probe_cache_entry_holds(unsigned long long asked_us, unsigned long generation, unsigned long long now);
+enum { HALO2_LEVEL_MAP_CACHE_ENTRIES = 8 };
+static struct
+{
+	char name[64];
+	unsigned long long asked_us;
+	unsigned long generation;
+	boolean halo2;
+} halo2_level_map_cache[HALO2_LEVEL_MAP_CACHE_ENTRIES];
+static pthread_mutex_t halo2_level_map_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static boolean halo2_level_map_probe(
 	char const *name)
 {
 	char file[300];
 	short format;
 
-	if (!name || !name[0] || !h2_level_name_plain(name))
-		return FALSE;
 	snprintf(file, sizeof(file), "%s%s.map", h2_maps_directory_of(name), name);
 	format = map_format_of_file(file);
 	return format == _map_format_halo2_mcc || format == _map_format_halo2_xbox;
+}
+
+static boolean halo2_level_map(
+	char const *name)
+{
+	unsigned long long now;
+	long k, slot = -1, oldest = 0;
+	boolean halo2;
+
+	if (!name || !name[0] || !h2_level_name_plain(name))
+		return FALSE;
+	if (!h2_map_probe_cache_enabled() || strlen(name) >= sizeof(halo2_level_map_cache[0].name))
+		return halo2_level_map_probe(name);
+	now = vita_host_time_us();
+	pthread_mutex_lock(&halo2_level_map_lock);
+	for (k = 0; k < HALO2_LEVEL_MAP_CACHE_ENTRIES; k++)
+	{
+		if (halo2_level_map_cache[k].asked_us && !strcmp(halo2_level_map_cache[k].name, name))
+			slot = k;
+		if (halo2_level_map_cache[k].asked_us < halo2_level_map_cache[oldest].asked_us)
+			oldest = k;
+	}
+	if (slot >= 0 && h2_map_probe_cache_entry_holds(halo2_level_map_cache[slot].asked_us, halo2_level_map_cache[slot].generation, now))
+	{
+		halo2 = halo2_level_map_cache[slot].halo2;
+		pthread_mutex_unlock(&halo2_level_map_lock);
+		return halo2;
+	}
+	pthread_mutex_unlock(&halo2_level_map_lock);
+	halo2 = halo2_level_map_probe(name);
+	pthread_mutex_lock(&halo2_level_map_lock);
+	if (slot < 0)
+		slot = oldest;
+	snprintf(halo2_level_map_cache[slot].name, sizeof(halo2_level_map_cache[slot].name), "%s", name);
+	halo2_level_map_cache[slot].asked_us = now ? now : 1;
+	halo2_level_map_cache[slot].generation = halo_map_generation;
+	halo2_level_map_cache[slot].halo2 = halo2;
+	pthread_mutex_unlock(&halo2_level_map_lock);
+	return halo2;
 }
 
 unsigned long custom_edition_maps_network_identity(

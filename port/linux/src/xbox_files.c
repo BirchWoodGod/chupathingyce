@@ -780,6 +780,27 @@ void platform_translate_path(const char *xbox_path, char *host_path, unsigned lo
 	unsigned long dot_dot_floor = 0;
 
 	halo_load_profile_path_lookup();
+	{
+		/* (perf, diagnostic) HALO_DEBUG_PATHS=<seconds>: from then on, the
+		first 400 paths translated are logged - each costs a directory scan
+		a component, so what resolves a path every frame shows here */
+		static int debug = -1;
+		static unsigned long logged;
+		static unsigned long long first_us;
+
+		if (debug < 0)
+		{
+			const char *setting = getenv("HALO_DEBUG_PATHS");
+
+			debug = setting ? atoi(setting) : 0;
+			first_us = vita_host_time_us();
+		}
+		if (debug > 0 && logged < 400 && vita_host_time_us() - first_us >= (unsigned long long)debug * 1000000ull)
+		{
+			logged++;
+			platform_log("path %lu: %s", logged, xbox_path);
+		}
+	}
 
 	snprintf(resolved, sizeof(resolved), "%s", platform_data_root());
 	if (((cursor[0] >= 'a' && cursor[0] <= 'z') || (cursor[0] >= 'A' && cursor[0] <= 'Z')) && cursor[1] == ':')

@@ -9070,6 +9070,8 @@ networked game's above all, and the wait for the tick after the present) */
 enum
 {
 	_main_split_loop,
+	_main_split_loop_menus,
+	_main_split_loop_looks,
 	_main_split_input,
 	_main_split_network_start,
 	_main_split_time_ui,
@@ -9133,7 +9135,7 @@ one not drawn for 5 s), when the frame's counts start again */
 static boolean main_split_report(boolean presented)
 {
 	static const char *const names[NUMBER_OF_MAIN_SPLITS] =
-		{ "loop", "input", "network_start", "time+ui", "player_control", "network_end", "camera+engine", "tick_join",
+		{ "loop", "loop_menus", "loop_looks", "input", "network_start", "time+ui", "player_control", "network_end", "camera+engine", "tick_join",
 		"render", "present" };
 	static unsigned long long lock_wait_before, mixer_wait_before;
 	static unsigned long loops;
@@ -9281,6 +9283,9 @@ void main_loop(
 
 			menu_functions_scenes_update();
 		}
+		/* (perf/vita-fable: the loop's top split for the main-split line -
+		the Vita's Nov 2 logs put 21-34 ms a frame in "loop" in game) */
+		MAIN_SPLIT(_main_split_loop_menus);
 		{
 			/* (the scene packs built meanwhile loaded beside the map, its
 			tag table grown, between frames: scene_packs.c) */
@@ -9314,6 +9319,7 @@ void main_loop(
 			/* (Halo 2 emblems: each player's unit given its own, h2_emblem.c) */
 			h2_emblem_update();
 		}
+		MAIN_SPLIT(_main_split_loop_looks);
 		main_host_commands_update();
 		{
 			void halo_shader_tour_update(void);

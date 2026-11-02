@@ -616,6 +616,210 @@ static long structure_render_build_dynamic_triangles(
 	return dynamic_triangles_index;
 }
 
+#ifdef HALO_LINUX
+/* (port, perf/vita-fable) The frame's structure passes - lightmaps, the
+diffuse textures, specular lightmaps, reflection masks and mirrors,
+reflections, transparent geometry, fog, the fog screen's two - each walked
+the whole visible surface list (thousands of longs a frame, in order,
+grouped into runs by material) to find the same material runs again. The
+first pass of a scene over the preprocess's list records its runs here -
+which lightmaps it begins, each material's run of triangles - and the
+passes after replay them: the same begin/draw/end calls in the same order
+with the same arguments (what a run draws - the breakable surface's state,
+the shader's type - is decided at the pass as before). A pass over another
+list (the dynamic lights' and shadows' own) walks as before. The preprocess
+empties the cache; a BSP with more lightmaps or materials than the arrays
+hold is walked as before. HALO_STRUCTURE_PASS_CACHE=0 turns it off (A/B). */
+#include <stdlib.h>
+struct structure_pass_run
+{
+	short lightmap_index;
+	short material_index;
+	long first_triangle_index;
+	short chunk_count;
+	short pad;
+	struct shader *shader;
+};
+struct structure_pass_lightmap
+{
+	short lightmap_index;
+	short first_run;
+	short run_count;
+	short pad;
+	struct bitmap_data *bitmap;
+};
+static struct
+{
+	int enabled;
+	long *surface_indices;
+	short surface_count;
+	long dynamic_triangles_index;
+	struct structure_bsp *structure_bsp;
+	boolean valid;
+	short lightmap_count, lightmap_capacity;
+	long run_count, run_capacity;
+	struct structure_pass_lightmap *lightmaps;
+	struct structure_pass_run *runs;
+} structure_pass_cache = { -1 };
+
+static boolean structure_pass_cache_enabled(void)
+{
+	if (structure_pass_cache.enabled < 0)
+	{
+		const char *setting = getenv("HALO_STRUCTURE_PASS_CACHE");
+
+		structure_pass_cache.enabled = !setting || atoi(setting) != 0;
+	}
+	return structure_pass_cache.enabled > 0;
+}
+
+/* (the preprocess: this scene's list, the runs to be recorded by its first
+pass) */
+static void structure_pass_cache_reset(
+	long *surface_indices,
+	short surface_count,
+	long dynamic_triangles_index)
+{
+	struct structure_bsp *structure_bsp = global_structure_bsp_get();
+
+	structure_pass_cache.valid = FALSE;
+	structure_pass_cache.surface_indices = surface_indices;
+	structure_pass_cache.surface_count = surface_count;
+	structure_pass_cache.dynamic_triangles_index = dynamic_triangles_index;
+	structure_pass_cache.structure_bsp = structure_bsp;
+	structure_pass_cache.lightmap_count = 0;
+	structure_pass_cache.run_count = 0;
+	if (structure_bsp && structure_pass_cache_enabled())
+	{
+		long material_total = 0;
+		short lightmap_index;
+
+		for (lightmap_index = 0; lightmap_index < structure_bsp->lightmaps.count; lightmap_index++)
+			material_total += TAG_BLOCK_GET_ELEMENT(&structure_bsp->lightmaps, lightmap_index, struct structure_lightmap)->materials.count;
+		if (structure_bsp->lightmaps.count > structure_pass_cache.lightmap_capacity)
+		{
+			if (structure_pass_cache.lightmaps)
+				free(structure_pass_cache.lightmaps);
+			structure_pass_cache.lightmap_capacity = structure_bsp->lightmaps.count;
+			structure_pass_cache.lightmaps = malloc(sizeof(*structure_pass_cache.lightmaps) * (size_t)structure_pass_cache.lightmap_capacity);
+			if (!structure_pass_cache.lightmaps)
+				structure_pass_cache.lightmap_capacity = 0;
+		}
+		if (material_total > structure_pass_cache.run_capacity)
+		{
+			if (structure_pass_cache.runs)
+				free(structure_pass_cache.runs);
+			structure_pass_cache.run_capacity = material_total;
+			structure_pass_cache.runs = malloc(sizeof(*structure_pass_cache.runs) * (size_t)structure_pass_cache.run_capacity);
+			if (!structure_pass_cache.runs)
+				structure_pass_cache.run_capacity = 0;
+		}
+	}
+}
+
+/* this pass is over the preprocess's list, and the cache can hold the BSP */
+static boolean structure_pass_cache_applies(
+	long *surface_indices,
+	short surface_count,
+	long dynamic_triangles_index)
+{
+	struct structure_bsp *structure_bsp = global_structure_bsp_get();
+
+	return structure_pass_cache_enabled() && structure_bsp && structure_bsp == structure_pass_cache.structure_bsp &&
+		surface_indices == structure_pass_cache.surface_indices && surface_count == structure_pass_cache.surface_count &&
+		dynamic_triangles_index == structure_pass_cache.dynamic_triangles_index &&
+		structure_pass_cache.lightmaps && structure_pass_cache.runs &&
+		structure_bsp->lightmaps.count <= structure_pass_cache.lightmap_capacity;
+}
+
+/* the recorded runs played back: the calls of the walk below, in its order */
+static void structure_render_pass_replay(
+	long dynamic_triangles_index,
+	void (*begin_lightmap)(struct bitmap_data const *lightmap_bitmap),
+	void (*draw_triangles)(
+		struct shader const *shader,
+		short shader_permutation_index,
+		long dynamic_triangle_buffer_index,
+		long first_triangle_index,
+		long triangle_count,
+		struct vertex_buffer const *vertex_buffer),
+	void (*end_lightmap)(void),
+	void (*draw_transparent_triangles)(
+		struct shader const *shader,
+		short shader_permutation_index,
+		struct bitmap_data const *lightmap,
+		long dynamic_triangle_buffer_index,
+		long first_triangle_index,
+		long triangle_count,
+		struct vertex_buffer const *vertex_buffers,
+		real_point3d const *centroid,
+		real_plane3d const *plane,
+		real_vector3d const *offset,
+		void const *lighting,
+		unsigned long geometry_flags))
+{
+	struct structure_bsp *structure_bsp = structure_pass_cache.structure_bsp;
+	short k;
+
+	for (k = 0; k < structure_pass_cache.lightmap_count; k++)
+	{
+		struct structure_pass_lightmap *entry = &structure_pass_cache.lightmaps[k];
+		struct structure_lightmap *lightmap = TAG_BLOCK_GET_ELEMENT(&structure_bsp->lightmaps, entry->lightmap_index,
+			struct structure_lightmap);
+		long run_index;
+
+		if (begin_lightmap)
+			begin_lightmap(entry->bitmap);
+		for (run_index = entry->first_run; run_index < entry->first_run + entry->run_count; run_index++)
+		{
+			struct structure_pass_run *run = &structure_pass_cache.runs[run_index];
+			struct structure_material *material = TAG_BLOCK_GET_ELEMENT(&lightmap->materials, run->material_index,
+				struct structure_material);
+			struct shader *shader = run->shader;
+
+			if (breakable_surface_extant(material->breakable_surface_index))
+			{
+				if (!shader_type_is_transparent(shader->base.type))
+				{
+					if (draw_triangles)
+					{
+						draw_triangles(
+							shader,
+							material->permutation_index,
+							dynamic_triangles_index,
+							run->first_triangle_index,
+							run->chunk_count,
+							&material->vertices);
+					}
+				}
+				else if (draw_transparent_triangles)
+				{
+					draw_transparent_triangles(
+						shader,
+						material->permutation_index,
+						entry->bitmap,
+						dynamic_triangles_index,
+						run->first_triangle_index,
+						run->chunk_count,
+						&material->vertices,
+						&material->centroid,
+						TEST_FLAG(material->flags, _structure_material_coplanar_bit)
+							? &material->plane
+							: NULL,
+						TEST_FLAG(material->flags, _structure_material_fog_plane_bit)
+							? &structure_render_globals.fog_offset_vector
+							: global_zero_vector3d,
+						&material->lighting,
+						0);
+				}
+			}
+		}
+		if (end_lightmap)
+			end_lightmap();
+	}
+}
+#endif
+
 static void structure_render_pass(
 	long *surface_indices,
 	short surface_count,
@@ -648,6 +852,22 @@ static void structure_render_pass(
 	long *surface_index_end = surface_indices + surface_count;
 	long first_triangle_index = 0;
 	short lightmap_index;
+#ifdef HALO_LINUX
+	boolean recording = FALSE;
+
+	if (structure_pass_cache_applies(surface_indices, surface_count, dynamic_triangles_index))
+	{
+		if (structure_pass_cache.valid)
+		{
+			structure_render_pass_replay(dynamic_triangles_index, begin_lightmap, draw_triangles, end_lightmap,
+				draw_transparent_triangles);
+			return;
+		}
+		recording = TRUE;
+		structure_pass_cache.lightmap_count = 0;
+		structure_pass_cache.run_count = 0;
+	}
+#endif
 
 	for (lightmap_index = 0;
 		lightmap_index < structure_bsp->lightmaps.count;
@@ -692,6 +912,23 @@ static void structure_render_pass(
 		{
 			begin_lightmap(lightmap_bitmap);
 		}
+#ifdef HALO_LINUX
+		if (recording)
+		{
+			if (structure_pass_cache.lightmap_count < structure_pass_cache.lightmap_capacity)
+			{
+				struct structure_pass_lightmap *entry = &structure_pass_cache.lightmaps[structure_pass_cache.lightmap_count++];
+
+				entry->lightmap_index = lightmap_index;
+				entry->first_run = (short)structure_pass_cache.run_count;
+				entry->run_count = 0;
+				entry->pad = 0;
+				entry->bitmap = lightmap_bitmap;
+			}
+			else
+				recording = FALSE;
+		}
+#endif
 
 		for (material_index = 0;
 			material_index < lightmap->materials.count;
@@ -728,6 +965,25 @@ static void structure_render_pass(
 				&& *surface_index_cursor < material->first_surface_index + material->surface_count);
 
 			chunk_count = (short)(surface_index_cursor - chunk_start);
+#ifdef HALO_LINUX
+			if (recording)
+			{
+				if (structure_pass_cache.run_count < structure_pass_cache.run_capacity && structure_pass_cache.run_count < 32767)
+				{
+					struct structure_pass_run *run = &structure_pass_cache.runs[structure_pass_cache.run_count++];
+
+					run->lightmap_index = lightmap_index;
+					run->material_index = material_index;
+					run->first_triangle_index = first_triangle_index;
+					run->chunk_count = chunk_count;
+					run->pad = 0;
+					run->shader = shader;
+					structure_pass_cache.lightmaps[structure_pass_cache.lightmap_count - 1].run_count++;
+				}
+				else
+					recording = FALSE;
+			}
+#endif
 
 			if (breakable_surface_extant(material->breakable_surface_index))
 			{
@@ -780,6 +1036,11 @@ static void structure_render_pass(
 		599,
 		surface_index_cursor >= surface_index_end,
 		"there are more surfaces than materials that reference them, stupid.");
+#ifdef HALO_LINUX
+	/* (a walk recorded whole: the passes after replay it) */
+	if (recording && surface_index_cursor >= surface_index_end)
+		structure_pass_cache.valid = TRUE;
+#endif
 
 	return;
 }
@@ -803,6 +1064,12 @@ void structure_render_preprocess(
 
 	structure_render_globals.environment_geometry_valid =
 		structure_render_globals.environment_triangles_index != NONE;
+#ifdef HALO_LINUX
+	structure_pass_cache_reset(
+		render.environment_surface_indices,
+		render.environment_surface_count,
+		structure_render_globals.environment_triangles_index);
+#endif
 
 	if (debug_leaf_index >= 0 && debug_leaf_index < structure_bsp->leaf_map.leaves.count)
 	{
