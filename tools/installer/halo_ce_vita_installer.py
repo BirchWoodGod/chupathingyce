@@ -3277,7 +3277,38 @@ def staged_uploads(staging: str) -> List[UploadItem]:
             except InstallerError:
                 continue
             items.append(UploadItem(full, VITA_GAME_FOLDER + "/" + folder, name, os.path.getsize(full)))
+    # (levels an earlier Setup made into the output folder's saves/t/h2: sent
+    # to Halo 2's own folder too, those of halo2/levels first)
+    old = os.path.join(staging, "saves", *STAGING_H2_LEVELS_OLD)
+    levels_folder = VITA_GAME_FOLDER + "/" + "/".join(STAGING_H2_LEVELS)
+    if os.path.isdir(old) and not os.path.islink(old):
+        taken = {item.name.lower() for item in items if item.folder == levels_folder}
+        for name in sorted(os.listdir(old)):
+            full = os.path.join(old, name)
+            if not name.lower().endswith(H2_UPLOAD_SUFFIXES) or name.lower() in taken or not os.path.isfile(full) or \
+                    os.path.islink(full):
+                continue
+            try:
+                check_name(name)
+            except InstallerError:
+                continue
+            items.append(UploadItem(full, levels_folder, name, os.path.getsize(full)))
     return items
+
+
+def h2_levels_note(items: Sequence[UploadItem]) -> str:
+    """What the upload says of Halo 2's levels: how many files go to
+    halo2/levels, or plainly that there are none when Halo 2's maps go
+    without them; "" without Halo 2."""
+    levels_folder = VITA_GAME_FOLDER + "/" + "/".join(STAGING_H2_LEVELS)
+    maps_folder = VITA_GAME_FOLDER + "/" + "/".join(STAGING_H2_MAPS)
+    levels = [item for item in items if item.folder == levels_folder]
+    if levels:
+        return "Halo 2 levels to send: %d files (%s)" % (len(levels), human_size(sum(item.size for item in levels)))
+    if any(item.folder == maps_folder for item in items):
+        return ("No Halo 2 levels found to send (none in halo2/levels or saves/t/h2 of the output folder): the Halo 2 "
+                "maps go without them. Run the Halo 2 step to make them.")
+    return ""
 
 
 # Halo 2's files are resumed by content: every .h2menu is 621116 bytes, so a
@@ -4666,6 +4697,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             status = pc_files_status(out)
             if not status.complete:
                 _console_log("Warning: " + pc_files_help(status.missing))
+            if h2_levels_note(items):
+                _console_log(h2_levels_note(items))
             _console_log("Copying %d files (%s) to %s:%d. Keep the Vita awake." %
                          (len(items), human_size(sum(item.size for item in items)), arguments.host, arguments.port))
             result = upload_files(arguments.host, items, arguments.port, arguments.replace, progress, _console_log)
@@ -6272,6 +6305,8 @@ class InstallerWindow:
                 status = pc_files_status(out)
                 if not status.complete:
                     raise InstallerError(pc_files_help(status.missing))
+            if h2_work and h2_levels_note(items):
+                self.log(h2_levels_note(items))
             log_line = "Copying %d files (%s) to %s:%d"
             self.log(log_line % (len(items), human_size(sum(item.size for item in items)), host, port))
             upload_files(host, items, port, False, step, self.log, self.cancel)

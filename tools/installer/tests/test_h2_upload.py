@@ -59,3 +59,43 @@ def test_halo_2_files_resume_by_content(tmp_path):
         os.remove(vita.path("data", "haloce-vita", "halo2", "levels", hcv.H2_MANIFEST))
         result = hcv.upload_files("127.0.0.1", items, vita.port, log=log.append, timeout=5)
         assert result["copied"] == 5 and result["skipped"] == 1
+
+
+def test_levels_of_an_earlier_setup_are_sent_to_halo_2s_folder(tmp_path):
+    """An output folder an earlier Setup made holds its levels in
+    saves/t/h2: they are sent to halo2/levels (those of halo2/levels first),
+    with their builder stamps; none at all is said plainly."""
+    out = tmp_path / "out"
+    old = out / "saves" / "t" / "h2"
+    old.mkdir(parents=True)
+    (out / "maps").mkdir()
+    (out / "maps" / "zanzibar.map").write_bytes(b"mcc map, old place")
+    (old / "zanzibar.map").write_bytes(b"old level")
+    (old / "zanzibar.h2menu").write_bytes(b"old menu")
+    (old / "zanzibar.made").write_text("1.2.0|old|1|en|mcc\n")
+    (old / "03a_oldmombasa.map").write_bytes(b"outskirts")
+    (old / "h2kit.pack").write_bytes(b"old kit")
+    new = out.joinpath(*hcv.STAGING_H2_LEVELS)
+    new.mkdir(parents=True)
+    (new / "h2kit.pack").write_bytes(b"new kit")
+    (out / "halo2" / "maps").mkdir(parents=True)
+    (out / "halo2" / "maps" / "sounds_en.dat").write_bytes(b"sounds")
+    items = hcv.staged_uploads(str(out))
+    levels = {item.name: item.local for item in items if item.folder == "ux0:data/haloce-vita/halo2/levels"}
+    assert sorted(levels) == ["03a_oldmombasa.map", "h2kit.pack", "zanzibar.h2menu", "zanzibar.map"]
+    assert levels["h2kit.pack"] == str(new / "h2kit.pack")
+    assert hcv.h2_levels_note(items).startswith("Halo 2 levels to send: 4 files")
+    with fakes.MiniVita(str(tmp_path / "vita")) as vita:
+        hcv.upload_files("127.0.0.1", items, vita.port, log=lambda message: None, timeout=5)
+        folder = vita.path("data", "haloce-vita", "halo2", "levels")
+        assert open(os.path.join(folder, "03a_oldmombasa.map"), "rb").read() == b"outskirts"
+        assert open(os.path.join(folder, "h2kit.pack"), "rb").read() == b"new kit"
+        assert not os.path.exists(vita.path("data", "haloce-vita", "saves"))
+        manifest = hcv.read_manifest(open(os.path.join(folder, hcv.H2_MANIFEST), "rb").read())
+        assert manifest["ux0:data/haloce-vita/halo2/levels/zanzibar.h2menu"][2] == "1.2.0|old|1|en|mcc"
+    # (Halo 2's maps and no level anywhere: said plainly)
+    bare = tmp_path / "bare"
+    (bare / "halo2" / "maps").mkdir(parents=True)
+    (bare / "halo2" / "maps" / "sounds_en.dat").write_bytes(b"sounds")
+    assert hcv.h2_levels_note(hcv.staged_uploads(str(bare))).startswith("No Halo 2 levels found to send")
+    assert hcv.h2_levels_note([]) == ""
