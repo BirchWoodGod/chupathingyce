@@ -990,6 +990,10 @@ static real h2_hud_font_width(char const *text, real height, real tracking)
 	return (width > 0.11f + tracking ? width - 0.11f - tracking : width) * height;
 }
 
+/* (HALO_GPU_STATS: the HUD's stroke text a frame - the scoreboard, the
+time left -, d3d8_gxm.c's "text a frame" line) */
+unsigned long h2_hud_text_stats_strings, h2_hud_text_stats_quads, h2_hud_text_stats_draws;
+
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 enum { H2_HUD_FONT_QUADS = 256 };
 static struct
@@ -1012,6 +1016,8 @@ static void h2_hud_font_flush(void)
 		parameters.framebuffer_blend_function = 0;
 		parameters.map[0] = h2_hud_font_quads.white;
 		rasterizer_psuedo_dynamic_screen_quads_draw(&parameters, h2_hud_font_quads.vertices, h2_hud_font_quads.count);
+		h2_hud_text_stats_quads += h2_hud_font_quads.count;
+		h2_hud_text_stats_draws++;
 	}
 	h2_hud_font_quads.white = NULL;
 	h2_hud_font_quads.count = 0;
@@ -1106,6 +1112,7 @@ static void h2_hud_font_draw(char const *text, real x, real y, real height, long
 		platform_log("h2 hud font: \"%s\" at %.1f %.1f height %.1f width %.1f white %ld %s", text, x, y, height, width, white_tag, white ? "ok" : "NO BITMAP");
 	if (!white)
 		return;
+	h2_hud_text_stats_strings++;
 	if (justification == 2)
 		x -= width;
 	else if (justification == 1)

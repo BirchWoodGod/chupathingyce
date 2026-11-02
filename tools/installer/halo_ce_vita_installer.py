@@ -1133,6 +1133,12 @@ H2_CAMPAIGN_SETTING = "halo2_campaign"
 H2_MAP_MAXIMUM = 256 << 20
 H2_DAT_MAXIMUM = 2 << 30
 STAGING_H2_MAPS = ("halo2", "maps")  # -> ux0:data/haloce-vita/halo2/maps
+# MCC's Halo 2 font for the in-game text (h2_font.c: h2_fonts beside the maps
+# folder, its font_table.txt and the HUD's font, the table's fifth line)
+STAGING_H2_FONTS = ("halo2", "h2_fonts")  # -> ux0:data/haloce-vita/halo2/h2_fonts
+H2_FONT_TABLE = "font_table.txt"
+H2_FONT_TABLE_HUD = 4  # (h2_font.c H2F_HUD_FONT: conduit-13)
+H2_FONT_MAXIMUM = 4 << 20
 STAGING_H2_LEVELS = ("halo2", "levels")  # -> ux0:data/haloce-vita/halo2/levels
 # (where the builder (the game) wrote them before its own folder: a builder
 # of an earlier version is read from there)
@@ -1396,7 +1402,33 @@ def h2_plan(path: str, levels: Sequence[H2Level], xbox_kit: bool = True) -> H2Pl
                            "dat")
     else:
         missing.append(H2_TEXTURES)
+    # (the font of the in-game text: without it the game keeps Halo CE's)
+    fonts = _find_child(os.path.dirname(folder), "h2_fonts")
+    table = _find_child(fonts, H2_FONT_TABLE) if fonts and os.path.isdir(fonts) else None
+    font = h2_font_file_named(table) if table else ""
+    if table and font and _find_child(fonts, font):
+        take_font = [(table, H2_FONT_TABLE), (_find_child(fonts, font), font)]
+        for source, name in take_font:
+            if os.path.isfile(source) and not os.path.islink(source) and 0 < os.path.getsize(source) <= H2_FONT_MAXIMUM:
+                files.append(MccFile(source, STAGING_H2_FONTS + (name,), os.path.getsize(source), "font"))
+    else:
+        notes.append("Halo 2's font (h2_fonts) is not there: the text in game stays in Halo CE's")
     return H2Plan(folder, list(levels), files, textures, language, missing, notes)
+
+
+def h2_font_file_named(table: str) -> str:
+    """The HUD's font file the font table names (its fifth line), when it is
+    a plain file name; "" otherwise."""
+    try:
+        with open(table, "rb") as reader:
+            lines = reader.read(4096).decode("latin-1").splitlines()
+    except OSError:
+        return ""
+    name = lines[H2_FONT_TABLE_HUD].strip() if len(lines) > H2_FONT_TABLE_HUD else ""
+    try:
+        return check_name(name) if name and "/" not in name and "\\" not in name and ".." not in name else ""
+    except InstallerError:
+        return ""
 
 
 def _place_file(item: MccFile, destination: str, progress: Progress, done: int, total: int,
@@ -1805,8 +1837,11 @@ def build_h2_levels(plan: H2Plan, staging: str, builder: H2Builder, progress: Pr
     # on the same volume, else copies), the textures beside them
     for item in plan.files:
         source = os.path.join(staging, *item.parts)
-        linked = MccFile(source, STAGING_H2_MAPS + (item.parts[-1],), item.size, item.kind)
-        destination = os.path.join(maps, item.parts[-1])
+        # (the font beside the maps folder, as on the Vita: h2_fonts)
+        parts = STAGING_H2_FONTS if item.kind == "font" else STAGING_H2_MAPS
+        linked = MccFile(source, parts + (item.parts[-1],), item.size, item.kind)
+        os.makedirs(os.path.join(data, *parts), exist_ok=True)
+        destination = os.path.join(data, *(parts + (item.parts[-1],)))
         if not (os.path.isfile(destination) and os.path.getsize(destination) == item.size):
             _place_file(linked, destination, _no_progress, 0, item.size, lambda message: None, link=True)
     # (the Xbox Halo CE map when the player has it; else the builder takes
@@ -3224,6 +3259,7 @@ def staged_uploads(staging: str) -> List[UploadItem]:
                              (mcc_maps, (".map",)), (mcc_maps + "/custom_edition", (".map",)),
                              (mcc_sound, (".fsb",)), (mcc_sound + "/lst", (".lst.bin",)),
                              ("/".join(STAGING_H2_MAPS), (".map",)),
+                             ("/".join(STAGING_H2_FONTS), ()),
                              ("/".join(STAGING_H2_LEVELS), H2_UPLOAD_SUFFIXES)):
         directory = os.path.join(staging, *folder.split("/"))
         if not os.path.isdir(directory) or os.path.islink(directory):
@@ -3231,8 +3267,9 @@ def staged_uploads(staging: str) -> List[UploadItem]:
         for name in sorted(os.listdir(directory)):
             full = os.path.join(directory, name)
             # (Halo 2's sound files alone of the .dat files: sounds_neutral.dat, sounds_en.dat)
-            wanted = name.lower().endswith(suffixes) or (
-                folder == "/".join(STAGING_H2_MAPS) and name.lower().startswith("sounds_") and name.lower().endswith(".dat"))
+            wanted = (suffixes and name.lower().endswith(suffixes)) or (
+                folder == "/".join(STAGING_H2_MAPS) and name.lower().startswith("sounds_") and name.lower().endswith(".dat")) or (
+                folder == "/".join(STAGING_H2_FONTS) and not name.endswith(".part"))
             if not wanted or not os.path.isfile(full) or os.path.islink(full):
                 continue
             try:

@@ -9523,6 +9523,34 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 	}
 	if (gpu_stats_on && device.frame % 60 == 0)
 	{
+		/* (the text: rasterizer_xbox_text.c's batching, rasterizer_text.c's
+		glyph cache; a frame's, over the last 60) */
+		extern unsigned long rasterizer_text_stats_strings, rasterizer_text_stats_characters, rasterizer_text_stats_draws;
+		extern unsigned long rasterizer_text_stats_glyph_writes, rasterizer_text_stats_cache_wraps;
+		extern unsigned long long rasterizer_text_stats_us;
+		extern unsigned long h2_font_remakes __attribute__((weak)), h2_font_repoints __attribute__((weak));
+		extern unsigned long h2_font_missing __attribute__((weak));
+		extern unsigned long h2_hud_text_stats_strings __attribute__((weak)), h2_hud_text_stats_quads __attribute__((weak));
+		extern unsigned long h2_hud_text_stats_draws __attribute__((weak));
+
+		platform_log("text a frame: %.1f strings, %.1f characters in %.1f draws, %.3f ms; glyph cache %.1f glyphs written, "
+			"%.2f times round; Halo 2's HUD text %.1f strings, %.1f stroke quads in %.1f draws; Halo 2's font made %lu "
+			"times in all, pointed at again %lu, its file missing %lu",
+			rasterizer_text_stats_strings / 60.0, rasterizer_text_stats_characters / 60.0, rasterizer_text_stats_draws / 60.0,
+			rasterizer_text_stats_us / 60000.0, rasterizer_text_stats_glyph_writes / 60.0, rasterizer_text_stats_cache_wraps / 60.0,
+			&h2_hud_text_stats_strings ? h2_hud_text_stats_strings / 60.0 : 0.0,
+			&h2_hud_text_stats_quads ? h2_hud_text_stats_quads / 60.0 : 0.0,
+			&h2_hud_text_stats_draws ? h2_hud_text_stats_draws / 60.0 : 0.0,
+			&h2_font_remakes ? h2_font_remakes : 0UL, &h2_font_repoints ? h2_font_repoints : 0UL,
+			&h2_font_missing ? h2_font_missing : 0UL);
+		if (&h2_hud_text_stats_strings)
+			h2_hud_text_stats_strings = h2_hud_text_stats_quads = h2_hud_text_stats_draws = 0;
+		rasterizer_text_stats_us = 0;
+		rasterizer_text_stats_strings = rasterizer_text_stats_characters = rasterizer_text_stats_draws = 0;
+		rasterizer_text_stats_glyph_writes = rasterizer_text_stats_cache_wraps = 0;
+	}
+	if (gpu_stats_on && device.frame % 60 == 0)
+	{
 		platform_log("frame %lu: %lu draws, %lu immediate, %lu clears, %lu target changes; skipped %lu no program, "
 			"%lu no target, %lu shader; %lu same-state; %lu KB copied (streams %lu, immediate %lu, indices %lu) + %lu KB uniforms, %lu KB direct, %lu KB textures; record %.3f ms/frame, "
 			"worker %.3f ms/frame (draw %.2f clear %.2f present %.2f), wait at present %.2f ms/frame; %lu vertex + %lu fragment uniform snapshots/frame; %s; %lu self-sampled draws/frame, %lu computed-coordinate draws/frame, alpha tests kept %lu dropped %lu per frame (%lu kept without a discard)",
