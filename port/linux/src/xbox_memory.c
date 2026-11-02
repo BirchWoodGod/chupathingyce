@@ -553,6 +553,30 @@ static void window_lowest_note(unsigned long first, unsigned long count)
 	}
 }
 
+/* (under arena_lock) top-down first fit of count pages between floor and
+top, aligned: its first page, or CONTIGUOUS_PAGE_COUNT */
+static unsigned long contiguous_fit(unsigned long count, unsigned long alignment_pages, unsigned long floor,
+	unsigned long top)
+{
+	unsigned long candidate;
+
+	if (count > top || top - count < floor)
+		return CONTIGUOUS_PAGE_COUNT;
+	candidate = top - count;
+	for (;;)
+	{
+		candidate -= candidate % alignment_pages;
+		if (candidate < floor)
+			break;
+		if (pages_free(candidate, count))
+			return candidate;
+		if (candidate == 0)
+			break;
+		candidate--;
+	}
+	return CONTIGUOUS_PAGE_COUNT;
+}
+
 void *platform_contiguous_alloc(unsigned long size, unsigned long alignment,
 	unsigned long physical_address, DWORD protect)
 {
@@ -593,23 +617,21 @@ void *platform_contiguous_alloc(unsigned long size, unsigned long alignment,
 #else
 		unsigned long top = CONTIGUOUS_PAGE_COUNT;
 #endif
-		unsigned long candidate = count <= top ? top - count : 0;
-		unsigned long floor = window_floor_page();
-
-		for (;;)
+		first = contiguous_fit(count, alignment_pages, window_floor_page(), top);
+#ifdef HALO_VITA
+		/* (no room under v1.0's top: the window's pages above it, which the
+		pinned layout leaves unused - a block that fit before never comes
+		here, so nothing a campaign save points at moves; Halo 2's levels and
+		the menus' pictures took the window under it full on the main app,
+		Nov 2 2026) */
+		if (first == CONTIGUOUS_PAGE_COUNT && top < CONTIGUOUS_PAGE_COUNT)
 		{
-			candidate -= candidate % alignment_pages;
-			if (candidate < floor)
-				break;
-			if (pages_free(candidate, count))
-			{
-				first = candidate;
-				break;
-			}
-			if (candidate == 0)
-				break;
-			candidate--;
+			first = contiguous_fit(count, alignment_pages, top, CONTIGUOUS_PAGE_COUNT);
+			if (first != CONTIGUOUS_PAGE_COUNT)
+				platform_log("memory window: a %lu KB block above 0x%08lx (no room under it)", count * 4,
+					platform_contiguous_base + top * PAGE_SIZE_BYTES);
 		}
+#endif
 	}
 	if (first == CONTIGUOUS_PAGE_COUNT)
 	{
