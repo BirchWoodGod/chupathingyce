@@ -858,6 +858,31 @@ void platform_translate_path(const char *xbox_path, char *host_path, unsigned lo
 				cursor = name + 4;
 			}
 		}
+		{
+			/* HALO_HALO2_ROOT: Halo 2's own folder (d:\\halo2: its maps, levels
+			and font, h2_level.h) somewhere else - the Vita's beside its maps,
+			ux0:data/haloce-vita/halo2, where Setup sends it, not in data/ */
+			static const char *halo2_root = (const char *)1;
+
+			if (halo2_root == (const char *)1)
+			{
+				halo2_root = getenv("HALO_HALO2_ROOT");
+				if (halo2_root && !*halo2_root)
+					halo2_root = NULL;
+			}
+			if (halo2_root && !strcmp(resolved, platform_data_root()))
+			{
+				const char *name = cursor;
+
+				while (*name == '\\' || *name == '/')
+					name++;
+				if (!strncasecmp(name, "halo2", 5) && (name[5] == '\\' || name[5] == '/' || !name[5]))
+				{
+					snprintf(resolved, sizeof(resolved), "%s", halo2_root);
+					cursor = name + 5;
+				}
+			}
+		}
 	}
 
 components:

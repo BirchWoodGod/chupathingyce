@@ -918,6 +918,9 @@ int main(int argc, char **argv)
 			show_missing_data();
 	}
 	setenv("HALO_SAVE_ROOT", VITA_DATA_DIRECTORY "/saves", 0);
+	/* (Halo 2's own folder, d:\\halo2, beside the maps where Setup sends it:
+	ux0:data/haloce-vita/halo2, not in data/) */
+	setenv("HALO_HALO2_ROOT", VITA_DATA_DIRECTORY "/halo2", 0);
 	setenv("HALO_NET_ONLINE", "false", 0);
 	/* the Vita's 16:9 screen: 480 lines of 848 columns (the port widens the
 	3D view and centres the menus) */
