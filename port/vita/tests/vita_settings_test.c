@@ -2863,7 +2863,7 @@ static void test_multiplayer_tab(void)
 	to_line("Who can join");
 	check(strstr(menu, "\nWho can join\x02  Vita >") && !setting_named("HALO_NET_WHO_CAN_JOIN")->restart &&
 		!setting_named("HALO_NET_HOST_CROSSPLAY") && strstr(setting_named("HALO_NET_WHO_CAN_JOIN")->help, "OpenCE") &&
-		strstr(setting_named("HALO_NET_WHO_CAN_JOIN")->help, "Halo CE Vita on PC"),
+		strstr(setting_named("HALO_NET_WHO_CAN_JOIN")->help, "Project Ark on PC"),
 		"Who can join: Vita as shipped, live, its help (Vita PC, Everyone)");
 	press(VITA_BUTTON_RIGHT);
 	check(strstr(menu, "\nWho can join\x02< Vita PC >") && getenv("HALO_NET_WHO_CAN_JOIN") &&

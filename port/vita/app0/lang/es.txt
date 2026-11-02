@@ -2059,7 +2059,7 @@
 "Hosted on PC (DamnationCE)" = "Creada en PC (DamnationCE)"
 "Hosted on PC" = "Creada en PC"
 "WHO CAN JOIN" = "QUIÉN ENTRA"
-"VITA: PS Vitas only. VITA PC: Vitas and\nHalo CE Vita on PC. EVERYONE: also OpenCE\nplayers on PC." = "VITA: solo PS Vita. VITA PC: Vitas y\nHalo CE Vita en PC. TODOS: también los\njugadores de OpenCE en PC."
+"VITA: PS Vitas only. VITA PC: Vitas and\nProject Ark on PC. EVERYONE: also OpenCE\nplayers on PC." = "VITA: solo PS Vita. VITA PC: Vitas y\nProject Ark en PC. TODOS: también los\njugadores de OpenCE en PC."
 "VITA PC" = "VITA PC"
 "EVERYONE" = "TODOS"
 "BOTS" = "BOTS"
@@ -2074,7 +2074,7 @@
 "Vita" = "Vita"
 "Vita PC" = "Vita PC"
 "Everyone" = "Todos"
-"Vita PC: Vitas and Halo CE Vita on PC. Everyone: also OpenCE" = "Vita PC: Vitas y Halo CE Vita en PC. Todos: también OpenCE"
+"Vita PC: Vitas and Project Ark on PC. Everyone: also OpenCE" = "Vita PC: Vitas y Project Ark en PC. Todos: también OpenCE"
 "Vita and PC" = "Vita y PC"
 "PC mouse aim assist" = "Ayuda ratón PC"
 "Their choice" = "Cada uno"
@@ -2238,8 +2238,8 @@
 # Vita PC, everyone), and the refusal of the PC build by a game for Vitas only
 " VITAS ONLY" = " SOLO VITAS"
 "This game is for PS Vitas only" = "Esta partida es solo para PS Vita"
-"Hosted on a PC (Halo CE Vita)" = "Creada en un PC (Halo CE Vita)"
-"Hosted on a PC (Halo CE Vita): OpenCE players can join" = "Creada en un PC (Halo CE Vita): pueden entrar los de OpenCE"
+"Hosted on a PC (Project Ark)" = "Creada en un PC (Project Ark)"
+"Hosted on a PC (Project Ark): OpenCE players can join" = "Creada en un PC (Project Ark): pueden entrar los de OpenCE"
 
 # ---------- the host's KICK and BAN (the PLAYERS screen, the settings
 # panel's Players page: network_anticheat.c)
@@ -2862,8 +2862,8 @@
 "Where your game is hosted: ONLINE on the Internet, SYSTEM LINK for the PS Vitas on your\nWi-Fi, AD HOC for those near you, OFFLINE on this PS Vita alone." = "Dónde se aloja tu partida: EN LÍNEA en Internet, SYSTEM LINK para las PS Vita de tu\nWi-Fi, AD HOC para las cercanas, SIN CONEXIÓN solo en esta PS Vita."
 "The name the server browser and the System Link list show for your games (15 letters)." = "El nombre que el buscador y la lista de System Link muestran de tus partidas (15 letras)."
 "PUBLIC: listed in everyone's server browser. FRIENDS: not listed; your friends join from\nFRIENDS in one press. INVITE ONLY: your invites alone. Your game's code always joins." = "PÚBLICA: en el buscador de todos. AMIGOS: no listada; tus amigos se unen desde AMIGOS\ncon un botón. SOLO INVITACIÓN: solo tus invitados. El código de tu partida siempre une."
-"VITA: PS Vitas only. VITA PC: PS Vitas and Halo CE Vita on PC. Forge is played on the\nVitas' own network, never with EVERYONE." = "VITA: solo PS Vita. VITA PC: PS Vita y Halo CE Vita en PC. Forja se juega en la red\nde las Vita, nunca con TODOS."
-"VITA: PS Vitas only. VITA PC: PS Vitas and Halo CE Vita on PC. EVERYONE: OpenCE players\non PC too, listed in both browsers. The lobby is hosted again as it changes." = "VITA: solo PS Vita. VITA PC: PS Vita y Halo CE Vita en PC. TODOS: también OpenCE en PC,\nen ambos buscadores. El lobby se aloja de nuevo al cambiarlo."
+"VITA: PS Vitas only. VITA PC: PS Vitas and Project Ark on PC. Forge is played on the\nVitas' own network, never with EVERYONE." = "VITA: solo PS Vita. VITA PC: PS Vita y Project Ark en PC. Forja se juega en la red\nde las Vita, nunca con TODOS."
+"VITA: PS Vitas only. VITA PC: PS Vitas and Project Ark on PC. EVERYONE: OpenCE players\non PC too, listed in both browsers. The lobby is hosted again as it changes." = "VITA: solo PS Vita. VITA PC: PS Vita y Project Ark en PC. TODOS: también OpenCE en PC,\nen ambos buscadores. El lobby se aloja de nuevo al cambiarlo."
 "The most players your co-op takes. You run the campaign for everyone: 3 and 4 are\nexperimental on a PS Vita." = "Máximo de jugadores de tu cooperativo. Tú ejecutas la campaña para todos: 3 y 4 son\nexperimentales en una PS Vita."
 "The most players your games take (Forge takes 8 at most)." = "Máximo de jugadores de tus partidas (Forja admite 8 como máximo)."
 "The most players your games take, 2 to 16." = "Máximo de jugadores de tus partidas, de 2 a 16."
@@ -2881,7 +2881,7 @@
 "Move" = "Mover"
 "Press" = "Pulsa"
 "to continue" = "para continuar"
-"Halo CE Vita is a fan-made port. It is not endorsed by or affiliated with Microsoft, Bungie or 343 Industries." = "Halo CE Vita es un port hecho por fans. No está respaldado por Microsoft, Bungie ni 343 Industries, ni afiliado a ellos."
+"Project Ark is a fan-made port. It is not endorsed by or affiliated with Microsoft, Bungie or 343 Industries." = "Project Ark es un port hecho por fans. No está respaldado por Microsoft, Bungie ni 343 Industries, ni afiliado a ellos."
 "Are you sure you want to exit the game?" = "¿Seguro que quieres salir del juego?"
 "Exit" = "Salir"
 

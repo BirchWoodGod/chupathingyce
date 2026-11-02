@@ -110,7 +110,7 @@ int platform_input_device_last(void)
 
 /* the window's title: the PC build of the Vita port says so */
 #if defined(HALO_PORT_VITA_NETWORK) && !defined(HALO_VITA)
-#define PLATFORM_WINDOW_TITLE "Halo CE Vita (PC build)"
+#define PLATFORM_WINDOW_TITLE "Project Ark (PC build)"
 #else
 #define PLATFORM_WINDOW_TITLE "Halo"
 #endif
@@ -146,7 +146,7 @@ BOOL platform_sdl_initialize(void)
 	platform_sdl_started = TRUE;
 #if defined(HALO_PORT_VITA_NETWORK) && !defined(HALO_VITA) && !defined(HALO_DEDICATED_SERVER)
 	/* (the PC build of the Vita port: which one a report came from) */
-	platform_log("Halo CE Vita " HALO_VITA_VERSION_SHOWN " starting");
+	platform_log("Project Ark " HALO_VITA_VERSION_SHOWN " starting");
 #endif
 #ifndef HALO_NOT_DESKTOP
 	/* found (or offered to the player, platform_offer_game_data) before the

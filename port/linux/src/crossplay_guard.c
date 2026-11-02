@@ -300,7 +300,7 @@ int crossplay_guard_vita_game(int platform, int marks)
 const char *crossplay_guard_host_line(int platform, int marks, int crossplay)
 {
 	if (platform == CROSSPLAY_PLATFORM_VITA && (marks & CROSSPLAY_HOST_PC_BUILD))
-		return crossplay ? T("Hosted on a PC (Halo CE Vita): OpenCE players can join") : T("Hosted on a PC (Halo CE Vita)");
+		return crossplay ? T("Hosted on a PC (Project Ark): OpenCE players can join") : T("Hosted on a PC (Project Ark)");
 	return crossplay_guard_platform_line(platform, crossplay);
 }
 
