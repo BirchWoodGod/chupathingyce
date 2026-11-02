@@ -2327,21 +2327,13 @@ static void cache_file_get_map_path(
 	{
 		char file[300];
 		short format;
-		/* (a map not in the maps folder: Halo 2's own folder's, if it is
-		there - h2_level.h's H2_MAPS_FOLDER) */
-		char const *directory = cache_files_map_directory();
-		FILE *found;
+		/* (Halo 2's own folder first, if the map is there - h2_level.h's
+		H2_MAPS_FOLDER - then the maps folder, where a card set up before
+		has Halo 2's maps) */
+		char const *h2_maps_directory_of(char const *name);
+		char const *directory = h2_maps_directory_of(map_name);
 
 		snprintf(file, sizeof(file), "%s%s.map", directory, map_name);
-		if ((found = fopen(file, "rb")) != NULL)
-			fclose(found);
-		else
-		{
-			char const *h2_maps_directory_of(char const *name);
-
-			directory = h2_maps_directory_of(map_name);
-			snprintf(file, sizeof(file), "%s%s.map", directory, map_name);
-		}
 		format = map_format_of_file(file);
 		if (format != _map_format_unknown && format != _map_format_halo1)
 		{

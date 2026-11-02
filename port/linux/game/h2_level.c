@@ -45,6 +45,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "cseries.h"
 #include "cseries_windows.h"
 #include "h2_level.h"
+const char *cache_files_map_directory(void);
 #include "h2_bloom.h"
 #include "h2_scripts.h"
 #include "h2_cache.h"
@@ -16042,8 +16043,8 @@ H2_ALIGN static boolean h2_level_build_made(
 		h2_cache_trim(build->cache);
 	HEAP_SAMPLE();
 
-	/* the player's things */
-	kit = kit_load(build, maps_directory, &kit_info, &kit_file);
+	/* the player's things (from Halo CE's maps folder: its bloodgulch.map, not Halo 2's folder) */
+	kit = kit_load(build, cache_files_map_directory(), &kit_info, &kit_file);
 	if (!kit)
 		goto done;
 	scene_pack_instances(kit, &kit_count);
@@ -19597,7 +19598,6 @@ char const *h2_level_maps_directory(void)
 	return h2_level_last_maps_directory;
 }
 
-const char *cache_files_map_directory(void);
 
 H2_ALIGN static boolean h2_file_exists(char const *path)
 {
