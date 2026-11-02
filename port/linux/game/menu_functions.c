@@ -2125,14 +2125,42 @@ static void h3_gdetail_update(struct widget_instance *list)
 	struct widget_instance *screen = screen_of(list);
 	struct widget_instance *found;
 	struct game_manager_game game;
-	char text[GAME_MANAGER_DETAIL_SIZE + 64];
+	char text[512];
 
 	game_manager_get(h3_games.game, &game);
 	snprintf(text, sizeof(text), "%s: %s", h3_games_name(h3_games.game), game.state == 3 ? T("NEEDS ATTENTION") : T("GOOD"));
 	h3_capitals(text);
 	text_show(named(screen, "title"), text);
 	if ((found = named(screen, "detail_text")) != NULL)
-		h3_dialog_text_wrapped(found, game.detail[0] ? game.detail : T("Nothing is wrong."));
+	{
+		char lines[1600];
+		int index, shown = MIN(game.issue_count, 12);
+
+		lines[0] = 0;
+		for (index = 0; index < shown; index++)
+		{
+			static char const *const words[] =
+			{
+				N_("%s can't be read as a map. Run Setup again for it."), N_("%s has changed. Run Setup again for it."),
+				N_("%s is missing. Run Setup again for it."), N_("%s is incomplete. Run Setup again for it."),
+				N_("%s has changed. Run Setup again for it."), N_("%s has changed. Run Setup again for it."),
+				N_("%s is out of date. Delete this level so it's made again, or run Setup again."),
+				N_("%s can't be read. Run Setup again for it."),
+			};
+			char line[200];
+			int kind = PIN(game.issues[index].kind, 0, (int)NUMBEROF(words) - 1);
+
+			snprintf(line, sizeof(line), T(words[kind]), game.issues[index].name);
+			if (strlen(lines) + strlen(line) + 2 < sizeof(lines))
+				snprintf(lines + strlen(lines), sizeof(lines) - strlen(lines), "%s\n", line);
+		}
+		if (game.issue_count > shown)
+			snprintf(lines + strlen(lines), sizeof(lines) - strlen(lines), T("...and %d more."), game.issue_count - shown);
+		if (!game.issue_count)
+			snprintf(lines, sizeof(lines), "%s", game.manifest_used ? T("Checked by size, content and version. Every map and level checks out.") :
+				T("Checked by size and version. Every map and level checks out."));
+		h3_dialog_text_wrapped(found, lines);
+	}
 	if (list->type == _ui_widget_type_column_list && list->child)
 	{
 		boolean shown = h3_games.game == _game_manager_halo2 && game.outdated_levels > 0;
