@@ -1,0 +1,582 @@
+/*
+GAME_MANAGER.C
+
+(game_manager.h) The checks of the menus' GAME MANAGER, GAMES page.
+
+Halo CE: the maps folder's maps (those that are not Halo 2's) read by their header - the magic, and the file size the
+header says against the real one: a truncated map (a copy that stopped), a changed one. Halo 2: the MCC maps by the same
+header; the levels this machine made (t:\h2, or the Halo 2 folders the maps lane moves them to, halo2/levels and
+halo2/maps, with the old places as the fallback: both are read) against the manifest the PC helper writes
+(saves/t/h2/h2-manifest.txt: SHA-256, size, place and builder stamp, a tab between) and the level's builder stamp in its header
+against this game's - out of date means Setup is run again, or the level deleted so that it is made again.
+
+The hashing is a thread's (the files are gigabytes: the menus' thread only reads what it says); it reports how far it is.
+*/
+
+#include "game_manager.h"
+#include "h2_level.h"
+#include "../src/posix.h"
+
+#include <fcntl.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void platform_translate_path(const char *xbox_path, char *host_path, unsigned long host_path_size);
+void platform_log(char const *format, ...);
+const char *cache_files_map_directory(void);
+void *posix_directory_open(const char *path);
+int posix_directory_next(void *listing, char *entry, unsigned long size);
+void posix_directory_close(void *listing);
+
+struct halo_sha256_stream
+{
+	unsigned long long opaque[16];
+};
+void halo_sha256_begin(struct halo_sha256_stream *context);
+void halo_sha256_add(struct halo_sha256_stream *context, const void *data, unsigned long size);
+void halo_sha256_end(struct halo_sha256_stream *context, unsigned char *digest);
+
+/* the maps that are Halo 2's (MCC's), by file name without ".map" */
+static char const *const h2_maps[] =
+{
+	"00a_introduction", "01a_tutorial", "01b_spacestation", "03a_oldmombasa", "03b_newmombasa", "04a_gasgiant",
+	"04b_floodlab", "05a_deltaapproach", "05b_deltatowers", "06a_sentinelwalls", "06b_floodzone", "07a_highcharity",
+	"07b_forerunnership", "08a_deltacliffs", "08b_deltacontrol", "zanzibar", "lockout", "coagulation", "ascension",
+	"midship", "headlong", "beavercreek", "burial_mounds", "colossus", "cyclotron", "deltatap", "dune", "elongation",
+	"foundation", "gemini", "highplains", "triplicate", "turf", "warlock", "waterworks", "containment", "backwash",
+	"derelict", "needle", "street_sweeper", "shared", "single_player_shared", "mainmenu",
+};
+
+static struct
+{
+	pthread_mutex_t lock;
+	boolean initialized;
+	boolean running;
+	struct game_manager_game games[NUMBER_OF_GAME_MANAGER_GAMES];
+	char outdated[24][64];
+	char outdated_dir[24][512];
+} manager = { PTHREAD_MUTEX_INITIALIZER };
+
+/* an Xbox-style folder (d:\\maps\\, t:\\h2) as a host path with its closing slash */
+static void host_folder(char const *source, char *host, size_t size)
+{
+	size_t length;
+
+	platform_translate_path(source, host, (unsigned long)size);
+	length = strlen(host);
+	while (length > 1 && (host[length - 1] == '/' || host[length - 1] == '\\'))
+		host[--length] = 0;
+	if (length + 2 < size)
+	{
+		host[length++] = '/';
+		host[length] = 0;
+	}
+}
+
+/* (the files are read by the host's own calls: this game's fopen takes its Xbox paths) the first `size` bytes of a file; -1 if it
+cannot be opened */
+static int host_open(char const *path)
+{
+#ifdef O_LARGEFILE
+	return open(path, O_RDONLY | O_LARGEFILE);
+#else
+	return open(path, O_RDONLY);
+#endif
+}
+
+/* the Xbox path of a host path inside the folders this game maps (the maps folder, t:\\h2): "" for others */
+static char xbox_maps[512], xbox_h2[512];
+static char const *xbox_path_of(char const *host_path, char *xbox_text, size_t size)
+{
+	char folder[1024];
+
+	xbox_text[0] = 0;
+	host_folder(xbox_maps, folder, sizeof(folder));
+	if (!strncmp(host_path, folder, strlen(folder)))
+	{
+		snprintf(xbox_text, size, "%s%s", xbox_maps, host_path + strlen(folder));
+		return xbox_text;
+	}
+	host_folder(xbox_h2, folder, sizeof(folder));
+	if (!strncmp(host_path, folder, strlen(folder)))
+	{
+		snprintf(xbox_text, size, "%s\\%s", xbox_h2, host_path + strlen(folder));
+		return xbox_text;
+	}
+	return NULL;
+}
+
+static int host_read_start(char const *path, void *buffer, size_t size)
+{
+	char xbox_text[1024];
+	char const *game_path = xbox_path_of(path, xbox_text, sizeof(xbox_text));
+
+	if (game_path)
+	{
+		FILE *file = fopen(game_path, "rb");
+		size_t got;
+
+		if (!file)
+			return -1;
+		got = fread(buffer, 1, size, file);
+		fclose(file);
+		return (int)got;
+	}
+	{
+		int descriptor = host_open(path);
+		ssize_t got;
+
+		if (descriptor < 0)
+			return -1;
+		got = read(descriptor, buffer, size);
+		close(descriptor);
+		return (int)got;
+	}
+}
+
+static boolean is_h2_map(char const *stem)
+{
+	long index;
+
+	for (index = 0; index < (long)(sizeof(h2_maps) / sizeof(h2_maps[0])); index++)
+	{
+		if (!strcmp(stem, h2_maps[index]))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static unsigned long read_le32(unsigned char const *bytes)
+{
+	return (unsigned long)bytes[0] | ((unsigned long)bytes[1] << 8) | ((unsigned long)bytes[2] << 16) | ((unsigned long)bytes[3] << 24);
+}
+
+static unsigned long long file_size_of(char const *path)
+{
+	struct posix_file_information information;
+
+	if (posix_stat(path, &information) != 0)
+		return 0;
+	return ((unsigned long long)information.size_high << 32) | information.size_low;
+}
+
+static void say(struct game_manager_game *game, char const *format, ...) __attribute__((format(printf, 2, 3)));
+#include <stdarg.h>
+static void say(struct game_manager_game *game, char const *format, ...)
+{
+	size_t used = strlen(game->detail);
+	va_list arguments;
+
+	if (used + 8 >= sizeof(game->detail))
+		return;
+	va_start(arguments, format);
+	vsnprintf(game->detail + used, sizeof(game->detail) - used, format, arguments);
+	va_end(arguments);
+}
+
+static void set_progress(int game, int percent)
+{
+	pthread_mutex_lock(&manager.lock);
+	manager.games[game].progress = percent;
+	pthread_mutex_unlock(&manager.lock);
+}
+
+/* a map's header: the magic, and the size it says against the real size; 0 good, else what is wrong */
+static char const *header_problem(char const *path, unsigned long long real)
+{
+	unsigned char header[16];
+	int got = host_read_start(path, header, sizeof(header));
+	unsigned long said;
+
+	if (got < 0)
+		return "cannot be opened";
+	if (got != (int)sizeof(header))
+		return "is truncated (shorter than a header)";
+	if (read_le32(header) != 0x68656164UL)
+		return "is not a map (its header is wrong)";
+	said = read_le32(header + 8);
+	/* (a PC map is stored packed: its file is shorter than the header's size, and a packed copy that stopped is not seen here -
+	the game's own check when it loads is; a file longer than its header says was changed) */
+	if (read_le32(header + 4) == 5 && said && real > said)
+		return "has changed (it is longer than its header says)";
+	return NULL;
+}
+
+/* the maps of a folder, one game's (halo2: Halo 2's, else not); counted, sized, their headers read */
+static void scan_maps(int game, char const *directory, boolean halo2, int *checked, int total_guess)
+{
+	char folder[1024], base_path[1024];
+	void *listing;
+	char entry[256];
+	size_t folder_length;
+
+	/* (the listing wants the folder without its closing slash) */
+	host_folder(directory, folder, sizeof(folder));
+	snprintf(base_path, sizeof(base_path), "%s", folder);
+	folder_length = strlen(folder);
+	while (folder_length > 1 && (folder[folder_length - 1] == '/' || folder[folder_length - 1] == '\\'))
+		folder[--folder_length] = 0;
+	listing = posix_directory_open(folder);
+	platform_log("game manager: maps folder %s: %s", folder, listing ? "listed" : "not opened");
+
+	(void)total_guess;
+	while (listing && posix_directory_next(listing, entry, sizeof(entry)))
+	{
+		size_t length = strlen(entry);
+		char path[1100], stem[256];
+		unsigned long long size;
+		char const *problem;
+
+		if (length < 5 || strcmp(entry + length - 4, ".map"))
+			continue;
+		snprintf(stem, sizeof(stem), "%.*s", (int)(length - 4), entry);
+		if (is_h2_map(stem) != halo2)
+			continue;
+		snprintf(path, sizeof(path), "%s%s", base_path, entry);
+		size = file_size_of(path);
+		pthread_mutex_lock(&manager.lock);
+		manager.games[game].map_count++;
+		manager.games[game].bytes += size;
+		pthread_mutex_unlock(&manager.lock);
+		/* (the resource maps - bitmaps, loc, sounds - have no such header) */
+		problem = halo2 || !strcmp(stem, "bitmaps") || !strcmp(stem, "loc") || !strcmp(stem, "sounds") ? NULL : header_problem(path, size);
+		if (!problem && halo2)
+		{
+			/* (MCC's maps are packed: their size is not the header's; only the magic is read) */
+			unsigned char header[4];
+
+			if (host_read_start(path, header, 4) != 4 || read_le32(header) != 0x68656164UL)
+				problem = "is not a map (its header is wrong)";
+		}
+		if (problem)
+		{
+			pthread_mutex_lock(&manager.lock);
+			manager.games[game].state = 3;
+			say(&manager.games[game], "%s %s. Run Setup again for these maps.\n", entry, problem);
+			pthread_mutex_unlock(&manager.lock);
+		}
+		(*checked)++;
+	}
+	if (listing)
+		posix_directory_close(listing);
+}
+
+/* where Halo 2's folders are: the game's root (the saves' folder's parent's parent) */
+static void halo2_places(char places[4][512], int *count)
+{
+	char levels[512], root[512];
+	char *cut;
+
+	*count = 0;
+	platform_translate_path("t:\\h2", levels, sizeof(levels));
+	snprintf(places[(*count)++], 512, "%s/", levels);
+	snprintf(root, sizeof(root), "%s", levels);
+	/* (.../saves/t/h2 -> the game's folder) */
+	if ((cut = strrchr(root, '/')) != NULL)
+		*cut = 0;
+	if ((cut = strrchr(root, '/')) != NULL)
+		*cut = 0;
+	if ((cut = strrchr(root, '/')) != NULL)
+		*cut = 0;
+	snprintf(places[(*count)++], 512, "%s/halo2/levels/", root);
+	snprintf(places[(*count)++], 512, "%s/halo2/maps/", root);
+	host_folder(cache_files_map_directory(), places[(*count)++], 512);
+}
+
+static boolean find_file(char places[4][512], int count, char const *name, char *path, size_t size)
+{
+	int index;
+
+	for (index = 0; index < count; index++)
+	{
+		snprintf(path, size, "%s%s", places[index], name);
+		if (file_size_of(path))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static boolean hex_digest(char const *path, unsigned long long size, int game, unsigned long long *done, unsigned long long total,
+	char *text)
+{
+	char xbox_text[1024];
+	char const *game_path = xbox_path_of(path, xbox_text, sizeof(xbox_text));
+	FILE *file = game_path ? fopen(game_path, "rb") : NULL;
+	int descriptor = file ? -1 : host_open(path);
+	static unsigned char buffer[1 << 20];
+	struct halo_sha256_stream context;
+	unsigned char digest[32];
+	ssize_t got;
+	int index;
+
+	if (!file && descriptor < 0)
+		return FALSE;
+	halo_sha256_begin(&context);
+	while ((got = file ? (ssize_t)fread(buffer, 1, sizeof(buffer), file) : read(descriptor, buffer, sizeof(buffer))) > 0)
+	{
+		halo_sha256_add(&context, buffer, (unsigned long)got);
+		*done += (unsigned long long)got;
+		if (total)
+			set_progress(game, (int)(100 * *done / total));
+	}
+	if (file)
+		fclose(file);
+	else
+		close(descriptor);
+	halo_sha256_end(&context, digest);
+	for (index = 0; index < 32; index++)
+		snprintf(text + 2 * index, 3, "%02x", digest[index]);
+	(void)size;
+	return TRUE;
+}
+
+/* Halo 2's levels against the manifest and the builder's stamp */
+static void scan_levels(int game)
+{
+	char places[4][512], manifest_path[600], path[1100];
+	int place_count, checked = 0, level_outdated = 0;
+	static char manifest_text[1 << 20];
+	int manifest_length;
+	char *line_cursor, *line_next;
+	unsigned long long total = 0, done = 0;
+	int pass;
+
+	halo2_places(places, &place_count);
+	if (!find_file(places, place_count, "h2-manifest.txt", manifest_path, sizeof(manifest_path)))
+	{
+		pthread_mutex_lock(&manager.lock);
+		say(&manager.games[game], "No manifest: the helper's Setup writes one beside the levels, h2-manifest.txt; the levels' own stamps are checked.\n");
+		pthread_mutex_unlock(&manager.lock);
+	}
+	/* two passes: the sizes first (the progress's total), then the hashes */
+	for (pass = 0; pass < 2; pass++)
+	{
+		manifest_length = find_file(places, place_count, "h2-manifest.txt", manifest_path, sizeof(manifest_path)) ?
+			host_read_start(manifest_path, manifest_text, sizeof(manifest_text) - 1) : 0;
+		if (manifest_length < 0)
+			manifest_length = 0;
+		manifest_text[manifest_length] = 0;
+		for (line_cursor = manifest_text; *line_cursor; line_cursor = line_next)
+		{
+			char *line = line_cursor;
+
+			line_next = strchr(line_cursor, '\n');
+			if (line_next)
+				*line_next++ = 0;
+			else
+				line_next = line_cursor + strlen(line_cursor);
+			char *sha = strtok(line, "\t"), *size_text = strtok(NULL, "\t"), *place = strtok(NULL, "\t"), *stamp = strtok(NULL, "\t\r\n");
+			char const *name;
+			unsigned long long size, real;
+
+			(void)stamp;
+			if (!sha || !size_text || !place || strlen(sha) != 64)
+				continue;
+			name = strrchr(place, '/') ? strrchr(place, '/') + 1 : place;
+			size = strtoull(size_text, NULL, 10);
+			if (!find_file(places, place_count, name, path, sizeof(path)))
+			{
+				if (pass == 1)
+				{
+					pthread_mutex_lock(&manager.lock);
+					manager.games[game].state = 3;
+					say(&manager.games[game], "%s is missing. Run Setup again for these maps.\n", name);
+					pthread_mutex_unlock(&manager.lock);
+				}
+				continue;
+			}
+			real = file_size_of(path);
+			if (pass == 0)
+			{
+				total += real;
+				continue;
+			}
+			if (real != size)
+			{
+				pthread_mutex_lock(&manager.lock);
+				manager.games[game].state = 3;
+				say(&manager.games[game], "%s is %s (%llu bytes, the manifest says %llu). Run Setup again for these maps.\n", name,
+					real < size ? "truncated" : "changed", real, size);
+				pthread_mutex_unlock(&manager.lock);
+				done += real;
+				continue;
+			}
+			{
+				char digest[65];
+
+				if (hex_digest(path, real, game, &done, total, digest) && strcmp(digest, sha))
+				{
+					pthread_mutex_lock(&manager.lock);
+					manager.games[game].state = 3;
+					say(&manager.games[game], "%s has changed (its SHA-256 differs from the manifest's). Run Setup again for these maps.\n", name);
+					pthread_mutex_unlock(&manager.lock);
+				}
+			}
+		}
+	}
+	/* the levels' builder stamps (a level made by an older builder is made again) */
+	{
+		int index, found_places;
+
+		for (found_places = 0; found_places < place_count; found_places++)
+		{
+			char folder[1024];
+			void *listing;
+			char entry[256];
+			size_t folder_length;
+
+			snprintf(folder, sizeof(folder), "%s", places[found_places]);
+			folder_length = strlen(folder);
+			while (folder_length > 1 && (folder[folder_length - 1] == '/' || folder[folder_length - 1] == '\\\\'))
+				folder[--folder_length] = 0;
+			listing = posix_directory_open(folder);
+
+			while (listing && posix_directory_next(listing, entry, sizeof(entry)))
+			{
+				size_t length = strlen(entry);
+				char stem[256];
+
+				if (length < 5 || strcmp(entry + length - 4, ".map"))
+					continue;
+				snprintf(stem, sizeof(stem), "%.*s", (int)(length - 4), entry);
+				if (!is_h2_map(stem) || !strcmp(stem, "shared") || !strcmp(stem, "single_player_shared"))
+					continue;
+				snprintf(path, sizeof(path), "%s%s", places[found_places], entry);
+				if (h2_level_file_is_made(path))
+				{
+					checked++;
+					if (!h2_level_file_stamp_current(path))
+					{
+						pthread_mutex_lock(&manager.lock);
+						manager.games[game].state = 3;
+						if (level_outdated < 24)
+						{
+							snprintf(manager.outdated[level_outdated], sizeof(manager.outdated[0]), "%s", stem);
+							snprintf(manager.outdated_dir[level_outdated], sizeof(manager.outdated_dir[0]), "%s", places[found_places]);
+						}
+						level_outdated++;
+						manager.games[game].outdated_levels = level_outdated;
+						say(&manager.games[game], "%s was made by an older builder. Delete this level so it's made again, or run Setup again.\n", stem);
+						pthread_mutex_unlock(&manager.lock);
+					}
+				}
+			}
+			if (listing)
+				posix_directory_close(listing);
+		}
+		(void)index;
+	}
+	pthread_mutex_lock(&manager.lock);
+	manager.games[game].installed = manager.games[game].installed || checked > 0;
+	pthread_mutex_unlock(&manager.lock);
+}
+
+static void *worker(void *unused)
+{
+	int checked = 0;
+	char const *maps = cache_files_map_directory();
+	int game;
+
+	(void)unused;
+	snprintf(xbox_maps, sizeof(xbox_maps), "%s", cache_files_map_directory());
+	snprintf(xbox_h2, sizeof(xbox_h2), "%s", "t:\\h2");
+	/* Halo CE */
+	scan_maps(_game_manager_halo_ce, maps, FALSE, &checked, 0);
+	pthread_mutex_lock(&manager.lock);
+	manager.games[_game_manager_halo_ce].installed = manager.games[_game_manager_halo_ce].map_count > 0;
+	if (manager.games[_game_manager_halo_ce].state != 3)
+	{
+		manager.games[_game_manager_halo_ce].state = 2;
+		say(&manager.games[_game_manager_halo_ce], "Every map's header is right.\n");
+	}
+	manager.games[_game_manager_halo_ce].progress = 100;
+	pthread_mutex_unlock(&manager.lock);
+	/* Halo 2 */
+	scan_maps(_game_manager_halo2, maps, TRUE, &checked, 0);
+	pthread_mutex_lock(&manager.lock);
+	manager.games[_game_manager_halo2].installed = manager.games[_game_manager_halo2].map_count > 0;
+	pthread_mutex_unlock(&manager.lock);
+	if (manager.games[_game_manager_halo2].installed)
+		scan_levels(_game_manager_halo2);
+	pthread_mutex_lock(&manager.lock);
+	if (manager.games[_game_manager_halo2].state != 3)
+	{
+		manager.games[_game_manager_halo2].state = 2;
+		say(&manager.games[_game_manager_halo2], manager.games[_game_manager_halo2].installed ? "Every map and level checks out.\n" :
+			"Not installed.\n");
+	}
+	manager.games[_game_manager_halo2].progress = 100;
+	for (game = 0; game < NUMBER_OF_GAME_MANAGER_GAMES; game++)
+	{
+		if (manager.games[game].state == 1)
+			manager.games[game].state = 2;
+	}
+	manager.running = FALSE;
+	pthread_mutex_unlock(&manager.lock);
+	platform_log("game manager: checked: Halo CE %d maps, Halo 2 %d maps", manager.games[_game_manager_halo_ce].map_count,
+		manager.games[_game_manager_halo2].map_count);
+	return NULL;
+}
+
+void game_manager_scan(void)
+{
+	pthread_t thread;
+	pthread_attr_t attributes;
+
+	pthread_mutex_lock(&manager.lock);
+	if (manager.running)
+	{
+		pthread_mutex_unlock(&manager.lock);
+		return;
+	}
+	manager.running = TRUE;
+	memset(manager.games, 0, sizeof(manager.games));
+	manager.games[_game_manager_halo_ce].state = manager.games[_game_manager_halo2].state = 1;
+	manager.games[_game_manager_halo3].state = 0;
+	pthread_mutex_unlock(&manager.lock);
+	pthread_attr_init(&attributes);
+	pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+	if (pthread_create(&thread, &attributes, worker, NULL) != 0)
+	{
+		pthread_mutex_lock(&manager.lock);
+		manager.running = FALSE;
+		pthread_mutex_unlock(&manager.lock);
+	}
+	pthread_attr_destroy(&attributes);
+}
+
+void game_manager_get(int game, struct game_manager_game *out)
+{
+	memset(out, 0, sizeof(*out));
+	if (game < 0 || game >= NUMBER_OF_GAME_MANAGER_GAMES)
+		return;
+	pthread_mutex_lock(&manager.lock);
+	*out = manager.games[game];
+	pthread_mutex_unlock(&manager.lock);
+}
+
+int game_manager_delete_outdated(void)
+{
+	static char const *const extensions[] = { ".map", ".h2hud", ".h2menu", ".texcache", ".made" };
+	int index, extension, deleted = 0;
+
+	pthread_mutex_lock(&manager.lock);
+	for (index = 0; index < manager.games[_game_manager_halo2].outdated_levels && index < 24; index++)
+	{
+		for (extension = 0; extension < (int)(sizeof(extensions) / sizeof(extensions[0])); extension++)
+		{
+			char path[1100];
+
+			snprintf(path, sizeof(path), "%s%s%s", manager.outdated_dir[index], manager.outdated[index], extensions[extension]);
+			if (remove(path) == 0 && extension == 0)
+				deleted++;
+		}
+	}
+	manager.games[_game_manager_halo2].outdated_levels = 0;
+	pthread_mutex_unlock(&manager.lock);
+	platform_log("game manager: %d out-of-date Halo 2 levels deleted: they are made again as they are chosen", deleted);
+	return deleted;
+}

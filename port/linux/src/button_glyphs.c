@@ -172,10 +172,9 @@ int halo_button_icons_shown(void)
 	}
 	if (!strcmp(value, "playstation"))
 		return _halo_button_icons_playstation;
-	if (!strcmp(value, "xbox"))
+	/* ("xbox_one" is the same set: there is one Xbox set, the Xbox One's, drawn ourselves) */
+	if (!strcmp(value, "xbox") || !strcmp(value, "xbox_one"))
 		return _halo_button_icons_xbox;
-	if (!strcmp(value, "xbox_one"))
-		return _halo_button_icons_xbox_one;
 	if (!strcmp(value, "keyboard"))
 		return _halo_button_icons_keyboard;
 	/* ("auto", or anything else) */
@@ -197,11 +196,11 @@ int halo_button_glyph(short gamepad_button, int menus)
 {
 	int shown = halo_button_icons_shown();
 
-	if (gamepad_button < 0 || gamepad_button >= 18 || shown == _halo_button_icons_xbox)
+	if (gamepad_button < 0 || gamepad_button >= 18)
 		return VITA_GLYPH_NONE;
-	/* (the Xbox One's: each of the game's buttons as that controller has it - Black and White its bumpers, Start its Menu,
-	Back its View - in the menus and in play) */
-	if (shown == _halo_button_icons_xbox_one)
+	/* (the Xbox's, the only set: each of the game's buttons as an Xbox One controller has it - Black and White its bumpers,
+	Start its Menu, Back its View - in the menus and in play; the game's original icons are not used) */
+	if (shown == _halo_button_icons_xbox)
 		return gamepad_button < 16 ? HALO_GLYPH_XBOX_ONE_FIRST + gamepad_button : VITA_GLYPH_NONE;
 #ifndef HALO_RELEASE
 	{
