@@ -512,6 +512,82 @@ The steps are the same as on a PC, with the Pi's build of the server.
   10% of one core with four players, more with sixteen, and 1 to 2% while
   nobody is connected. (Measured on the PC only.)
 
+## On Windows
+
+The server also runs on Windows 10 and 11, as a console program (`halo-server.exe`, a 32-bit program that
+64-bit Windows runs as it is). It is the same game compiled as the same headless host, with the same commands,
+`init.txt`, ports and network version (18); only the part that reads the command line, the console and the
+stop signals is Windows' own (`port/windows/src/win32_dedicated_server.c`). It does not have the shared map
+cache of "Several servers on one VPS" (`sv_map_cache` and `-mapcache` are ignored): a server keeps its own.
+
+### The release package
+
+`halo-ce-vita-server-<version>-windows-x86.zip` holds `halo-server.exe`, `SDL3.dll` (keep them together),
+`README-SERVER.md` (the Windows quick start), this guide, `init.txt.example`, `examples/`, `start-server.bat`,
+`allow-firewall.bat`, the licences (`LICENSE`, `licenses/`) and `SHA256SUMS`. No game data: copy the `maps`
+folder of your own Xbox game into the server's folder. It is made by `tools/package_server_windows.py`.
+
+### Set it up
+
+1. Unpack the zip, make the server's folder (for example `C:\HaloServer\data`) with `maps\` (your Xbox maps, at
+   least `ui.map` and the maps of your cycle) and an `init.txt` (`init.txt.example`, "init.txt" above).
+2. Start it: `halo-server.exe -path C:\HaloServer\data`, or `start-server.bat`. The options are those of
+   "Start". Without `-path` it uses the folder it was started from. Its files (`config.toml`, `bans.txt`,
+   `debug.txt`, `saves\`) are written there, so use a folder you may write to, not "Program Files".
+3. The firewall: Windows' own firewall asks the first time; to add the rule yourself, as an administrator:
+
+   ```
+   netsh advfirewall firewall add rule name="Halo CE Vita server" dir=in action=allow protocol=UDP localport=2302 program="C:\HaloServer\halo-server.exe"
+   ```
+
+   (`allow-firewall.bat [PORT]` does that.) One rule per `sv_port` for several servers.
+4. The router: forward the UDP port (2302 by default) to the PC, as in "Port forwarding". Nothing else is
+   forwarded; the game's ports 5150 and 5151 are for the LAN only.
+
+`quit`, Ctrl+C, Ctrl+Break, closing the console's window, logoff and shutdown all stop the game at its next
+frame, so that its server browser listing is closed (a closed window or a shutdown gives Windows' few seconds
+only). Type commands in the window; `help` lists them.
+
+### As a service
+
+`halo-server.exe` is not a Windows service by itself (it has no service control handler), and `init.txt` runs
+no program. Run it, as an unprivileged user, in one of the usual ways: a shortcut to `start-server.bat` in
+`shell:startup` (when you log in); a Task Scheduler task "At startup", "Run whether user is logged on or not",
+with the server's folder as "Start in"; or a wrapper such as NSSM (`nssm install HaloServer
+C:\HaloServer\halo-server.exe`, argument `-path C:\HaloServer\data`, "Shutdown" left at "Generate Control-C").
+These were not run on Windows itself: only the console program was tested (below).
+
+### Build
+
+On Linux the Windows build is a cross build with clang and lld, against the Windows SDK and C runtime that
+`xwin` splats (the way `tools/windows_build.py` builds the game; on Windows itself, Visual Studio's):
+
+```
+xwin --accept-license --arch x86 splat --output ~/xwin
+python3 configure.py --portable --release --lto off --pgo off --windows-xwin ~/xwin
+ninja windows-server
+python3 tools/package_server_windows.py --no-build    # the zip, in dist/
+```
+
+The result is `build/windows/halo-server.exe` (and `SDL3.dll`, which `ninja windows` also copies). It is not
+part of `ninja windows`, as the Linux server is not part of `ninja linux`.
+
+### Testing
+
+`port/windows/tests/winserver_wine.sh` runs `halo-server.exe` under Wine, with no display or window, in
+`run_netns_online_test.sh`: a Linux PC build of the game that stands for a Vita
+(`configure.py --linux-net-vita`) joins it by its code, in network namespaces with no internet:
+
+```
+HALO_TEST_SERVER=$PWD/port/windows/tests/winserver_wine.sh HALO_TEST_DATA=/path/to/data \
+  HALO_TEST_JOINERS=2 HALO_TEST_REJOIN=0 port/vita/tests/run_netns_online_test.sh dedicated
+```
+
+(The joiners are Linux copies of the Vitas' side of the "Vitas only" line, as the Linux server's own test
+uses; a PC build of the game cannot join this server, as it cannot join the Linux one.) Under Wine the
+server started with `init.txt`, loaded Blood Gulch and Chill Out, listed and was joined by the Linux copy
+by its code, and played its game with it (the server's `sv_players` showed the joiner, `sv_status` its game).
+
 ## Port forwarding
 
 Vitas reach the server through internet play's UDP port, 2302 by default

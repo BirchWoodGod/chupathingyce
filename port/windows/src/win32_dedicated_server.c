@@ -102,8 +102,8 @@ static void usage(void)
 		"  -port N     internet play's UDP port, the one to forward (default %d)\n"
 		"  -gameport N the game's ports on this machine, N and N+1, never forwarded\n"
 		"              (default %d for port %d, %d for %d...: one pair per server)\n"
-		"  -mapcache DIR  a map cache that several servers share (default: each\n"
-		"              server's own, in its folder's saves)\n"
+		"  -mapcache DIR  (Linux servers only: the Windows server keeps its own map cache\n"
+		"              in its folder's saves, and this is ignored)\n"
 		"\n"
 		"Commands are typed on the standard input; \"help\" lists them.\n", DEFAULT_TUNNEL_PORT,
 		DEFAULT_GAME_PORT, DEFAULT_TUNNEL_PORT, DEFAULT_GAME_PORT + 2, DEFAULT_TUNNEL_PORT + 1);
