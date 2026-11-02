@@ -122,6 +122,7 @@ symbols in this file:
 
 /* ---------- headers */
 
+#include <stdlib.h>
 #include "cseries.h"
 #include "errors.h"
 #include "real_math.h"
@@ -639,6 +640,33 @@ void rasterizer_environment_fog_screen_model_end(
 
 /* ---------- private code */
 
+#ifdef HALO_LINUX
+/* (perf/vita-fable) The atmospheric fog pass draws the whole visible
+structure a third time (ONE/INVSRCALPHA, alpha test GREATER 0). Its program
+(nv2a_psh_cg of the combiners below) writes alpha = 1 - (1 - D*t0.a)(1 - P)
+with D the atmospheric maximum density and P the planar terms, each a
+constant times a texel: with both maximum densities 0 every fragment's alpha
+is 0, fails the test, and the pass changes nothing - so its draws are not
+recorded (fog_pass_empty, read by _rasterizer_environment_fog_draw). The
+window's densities are rasterizer_xbox.c's: 0 when the sky has no
+atmospheric fog range, and the planar one 0 with planar fog off.
+HALO_FOG_PASS_SKIP=0 draws it as before (A/B). The values are logged once
+per change. */
+static boolean fog_pass_empty;
+static int fog_pass_skip_enabled(void)
+{
+	static int enabled = -1;
+
+	if (enabled < 0)
+	{
+		const char *setting = getenv("HALO_FOG_PASS_SKIP");
+
+		enabled = !setting || atoi(setting) != 0;
+	}
+	return enabled;
+}
+#endif
+
 void _rasterizer_environment_fog_begin(
 	void)
 {
@@ -680,6 +708,28 @@ void _rasterizer_environment_fog_begin(
 			-(distance / global_window_parameters.fog.planar_maximum_depth),
 			0.0f,
 			1.0f);
+#ifdef HALO_LINUX
+		{
+			static real logged_atmospheric = -1.0f, logged_planar = -1.0f;
+			boolean empty = global_window_parameters.fog.atmospheric_maximum_density == 0.0f &&
+				global_window_parameters.fog.planar_maximum_density == 0.0f;
+
+			fog_pass_empty = empty && fog_pass_skip_enabled();
+			if (logged_atmospheric != global_window_parameters.fog.atmospheric_maximum_density ||
+				logged_planar != global_window_parameters.fog.planar_maximum_density)
+			{
+				void platform_log(const char *format, ...);
+
+				logged_atmospheric = global_window_parameters.fog.atmospheric_maximum_density;
+				logged_planar = global_window_parameters.fog.planar_maximum_density;
+				platform_log("fog pass: atmospheric maximum density %.3f (range %.1f..%.1f), planar maximum density %.3f (mode %d): %s",
+					(double)logged_atmospheric, (double)global_window_parameters.fog.atmospheric_minimum_distance,
+					(double)global_window_parameters.fog.atmospheric_maximum_distance, (double)logged_planar,
+					(int)global_window_parameters.fog.planar_mode, empty ? (fog_pass_empty ? "nothing to draw, skipped" :
+					"nothing to draw, drawn (HALO_FOG_PASS_SKIP=0)") : "drawn");
+			}
+		}
+#endif
 		if (TEST_FLAG(global_window_parameters.fog.fog_definition_flags, _fog_definition_atmosphere_dominant_bit))
 		{
 			atmospheric_eye_density = 1.0f;
@@ -780,6 +830,10 @@ void _rasterizer_environment_fog_draw(
 		"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_environment_fog.c",
 		423,
 		global_d3d_device);
+#ifdef HALO_LINUX
+	if (fog_pass_empty)
+		return;
+#endif
 	if (rasterizer_debug_options.drawing_mode == _rasterizer_drawing_mode_normal &&
 		rasterizer_debug_options.draw_environment_fog)
 	{

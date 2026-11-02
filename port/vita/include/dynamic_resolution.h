@@ -54,6 +54,10 @@ struct dynres_controller
 	int fight_floor;
 	float fight_ms;
 	int under_floor;
+	/* the share of the GPU time that scales with the pixels (1: all of it,
+	as before; HALO_DYNRES_PIXEL_SHARE=<percent>): a step's predicted time
+	is gpu * (1 + share * (pixels_after / pixels_now - 1)) */
+	float pixel_share;
 };
 
 /* the fraction of the budget that is too slow, the one a step down aims
