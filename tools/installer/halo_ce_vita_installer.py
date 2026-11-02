@@ -1140,11 +1140,14 @@ H2_BUILDER_NAME = re.compile(r"^halo-ce-vita-(?P<version>[0-9][0-9A-Za-z.\-]*?)-
 H2_BUILDER_MAXIMUM = 512 << 20
 H2_BUILDER_ENTRIES_MAXIMUM = 5000
 H2_LEVEL_BYTES = 64 << 20  # a multiplayer level's file on the Vita, about (48-69 MB measured)
-H2_CAMPAIGN_LEVEL_BYTES = 64 << 20  # a mission's, about (measured below once the 1.2.0 builder ran them all)
+# a mission's level file, about: 66-160 MB measured with the 1.2.0 builder
+# (12 of the 15 made: 1.5 GB in all; Cairo Station, Sacred Icon and The Great
+# Journey are over the Vita's 40 MB tag cache and are left out by the builder)
+H2_CAMPAIGN_LEVEL_BYTES = 128 << 20
 H2_KIT_BYTES = 56 << 20  # h2kit.pack and emblems.h2emblem
 H2_VITA_CACHE_BYTES = 800 << 20  # the cache slots the game makes on ux0: at its first start
 H2_LEVEL_SECONDS = 30.0  # one level's build, until the first one is measured (17 s on a fast desktop)
-H2_CAMPAIGN_LEVEL_SECONDS = 30.0  # one mission's build, about
+H2_CAMPAIGN_LEVEL_SECONDS = 30.0  # one mission's build, about (22 s measured: the builder's 20 s run)
 H2_FTP_BYTES_PER_SECOND = 750 << 10  # a Vita's card over VitaShell's FTP, about
 H2_BUILD_RUN_SECONDS = 20  # the builder's run: it exits that long after it starts (debug.exit_after)
 H2_BUILD_RUN_SECONDS_SLOW = 120  # the second try, for a slow PC
