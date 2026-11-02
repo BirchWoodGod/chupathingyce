@@ -9238,23 +9238,47 @@ void WINAPI D3DDevice_Clear(DWORD count, CONST D3DRECT *rectangles, DWORD flags,
 
 /* ---------- presentation */
 
+/* a screenshot written a row at a time through a small buffer of its own, no allocation (a 2 MB copy of
+the display from the C heap failed with Outskirts loaded on the main app and saved nothing, Nov 2 2026);
+swap_red_blue: the display's colour order (ABGR) put back */
+#define SCREENSHOT_LINE_PIXELS 2048
 static void write_screenshot_pixels(const unsigned char *pixels, unsigned long pitch, unsigned long width,
-	unsigned long height, const char *prefix)
+	unsigned long height, const char *prefix, int swap_red_blue)
 {
+	static unsigned char line[SCREENSHOT_LINE_PIXELS * 4];
 	const char *directory = *config_string("debug.screenshot_directory") ?
 		config_string("debug.screenshot_directory") : NULL;
 	unsigned long image_size = width * height * 4, row, column;
 	unsigned char header[54] = { 'B', 'M' };
-	unsigned char *line;
 	char path[512];
 	FILE *file;
 
-	if (!directory || !pixels)
+	if (!directory)
 		return;
 	snprintf(path, sizeof(path), "%s/%s%05lu.bmp", directory, prefix, device.frame);
-	file = fopen(path, "wb");
-	if (!file)
+	if (!pixels || width > SCREENSHOT_LINE_PIXELS)
+	{
+		platform_log("screenshot: %s not written: %s", path, !pixels ? "no pixels to read" : "wider than the line buffer");
 		return;
+	}
+	file = fopen(path, "wb");
+	/* (the folder made the first time: HALO_SCREENSHOT_DIR=ux0:data/haloce-vita/shots
+	on a card that never had it saved nothing, Nov 2 2026) */
+	if (!file)
+	{
+		extern int CreateDirectoryA(const char *path_name, void *security_attributes);
+
+		if (CreateDirectoryA(directory, NULL))
+			file = fopen(path, "wb");
+	}
+	if (!file)
+	{
+		static int said;
+
+		if (!said++)
+			platform_log("screenshot: %s could not be written", path);
+		return;
+	}
 	*(unsigned int *)(header + 2) = (unsigned int)(54 + image_size);
 	*(unsigned int *)(header + 10) = 54;
 	*(unsigned int *)(header + 14) = 40;
@@ -9263,16 +9287,30 @@ static void write_screenshot_pixels(const unsigned char *pixels, unsigned long p
 	*(unsigned short *)(header + 26) = 1;
 	*(unsigned short *)(header + 28) = 32;
 	*(unsigned int *)(header + 34) = (unsigned int)image_size;
-	fwrite(header, 1, sizeof(header), file);
-	line = malloc(width * 4);
-	for (row = 0; line && row < height; row++)
+	if (fwrite(header, 1, sizeof(header), file) != sizeof(header))
 	{
-		memcpy(line, pixels + row * pitch, width * 4);
-		for (column = 0; column < width; column++)
-			line[column * 4 + 3] = 0xff;
-		fwrite(line, 1, width * 4, file);
+		fclose(file);
+		platform_log("screenshot: %s not written: the card refused the header", path);
+		return;
 	}
-	free(line);
+	for (row = 0; row < height; row++)
+	{
+		const unsigned char *from = pixels + row * pitch;
+
+		for (column = 0; column < width; column++)
+		{
+			line[column * 4 + 0] = from[column * 4 + (swap_red_blue ? 2 : 0)];
+			line[column * 4 + 1] = from[column * 4 + 1];
+			line[column * 4 + 2] = from[column * 4 + (swap_red_blue ? 0 : 2)];
+			line[column * 4 + 3] = 0xff;
+		}
+		if (fwrite(line, 1, width * 4, file) != width * 4)
+		{
+			fclose(file);
+			platform_log("screenshot: %s cut short at row %lu of %lu (the card refused the rest)", path, row, height);
+			return;
+		}
+	}
 	fclose(file);
 	platform_log("screenshot %s", path);
 }
@@ -9285,7 +9323,7 @@ static void write_screenshot_named(struct render_target_entry *target, const cha
 	if (!*config_string("debug.screenshot_directory"))
 		return;
 	pixels = vgxm_target_pixels(target->id, &pitch, &width, &height);
-	write_screenshot_pixels(pixels, pitch, width, height, prefix);
+	write_screenshot_pixels(pixels, pitch, width, height, prefix, 0);
 }
 
 /* (debug, HALO_TEST_COMMANDS "@shot name") the name of a frame's display
@@ -9301,9 +9339,8 @@ static void write_display_screenshot(unsigned long frame)
 {
 	static int wanted = -1;
 	const char *prefix = "display";
-	unsigned long pitch = 0, width = 0, height = 0, row, column;
+	unsigned long pitch = 0, width = 0, height = 0;
 	const unsigned char *pixels;
-	unsigned char *copy;
 
 	if (wanted < 0)
 		wanted = getenv("HALO_SCREENSHOT_DISPLAY") && atoi(getenv("HALO_SCREENSHOT_DISPLAY"));
@@ -9312,23 +9349,12 @@ static void write_display_screenshot(unsigned long frame)
 	else if (!wanted)
 		return;
 	if (!(pixels = vgxm_display_pixels(&pitch, &width, &height)))
+	{
+		platform_log("screenshot: %s%05lu not written: the display's pixels could not be read", prefix, frame);
 		return;
-	copy = malloc(width * height * 4);
-	if (!copy)
-		return;
-	for (row = 0; row < height; row++)
-		for (column = 0; column < width; column++)
-		{
-			const unsigned char *from = pixels + row * pitch + column * 4;
-			unsigned char *to = copy + (row * width + column) * 4;
-
-			to[0] = from[2];
-			to[1] = from[1];
-			to[2] = from[0];
-			to[3] = 0xff;
-		}
-	write_screenshot_pixels(copy, width * 4, width, height, prefix);
-	free(copy);
+	}
+	/* (straight from the display buffer, a row at a time: no copy of it) */
+	write_screenshot_pixels(pixels, pitch, width, height, prefix, 1);
 }
 
 static void write_screenshot(struct render_target_entry *target)
