@@ -104,12 +104,17 @@ struct random_math_globals random_math_globals;
 #pragma bss_seg()
 #endif
 
-#if defined(HALO_LINUX) && !defined(HALO_VITA)
+#if defined(HALO_LINUX) || defined(HALO_VITA)
 /* (port) the lock is each thread's: the render (main.c) holds it while the
 tick runs on its own thread (tick_thread.c), whose global random() is not
 the render's (a debug build halted in a multiplayer game, and the two
-threads' counts were lost to each other). The Vita's builds check no
-assertions. */
+threads' counts were lost to each other). The Vita's too (its tick thread,
+HALO_TICK_THREAD=1, is on by default there): its debug builds halted at a
+Halo 2 multiplayer game's start, the tick's unit animations choosing a
+permutation with the global random() while the render held the one lock
+(model_animations.c, Nov 2026). Its __thread is each thread's own since
+insider.17 (vita_main.c's thread-local storage). Only the assertions read
+the count: the game's random numbers are the same. */
 static __thread long global_random_seed_lock;
 #define GLOBAL_RANDOM_SEED_LOCK global_random_seed_lock
 #else
