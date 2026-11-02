@@ -627,4 +627,12 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
          lto_cflags + [OPTIMISATION] if lto_cflags else [], [], [profile] if profile else [])
     n.build(outputs=sdl_dll, rule="windows_copy", inputs=SDL_DIR / "lib" / "x86" / "SDL3.dll")
     n.build(outputs="windows", rule="phony", inputs=[output, sdl_dll])
+    # The dedicated server (ninja windows-server: port/linux/DEDICATED_SERVER.md, "On Windows"): the same
+    # game compiled once more as the headless host on the Vitas' side of the Vita-only line, as the Linux
+    # build's linux-server is, into build/windows/halo-server.exe. Not part of `ninja windows`, and without
+    # the game's profile (its code differs)
+    server_output = BUILD / "halo-server.exe"
+    emit(BUILD / "server" / "obj", server_output, lto_cflags + ["-DHALO_NET_AS_VITA=1", "-DHALO_DEDICATED_SERVER=1"],
+         lto_cflags + [OPTIMISATION] if lto_cflags else [], [], [])
+    n.build(outputs="windows-server", rule="phony", inputs=[server_output, sdl_dll])
     n.newline()
