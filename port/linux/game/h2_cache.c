@@ -660,6 +660,12 @@ H2_ALIGN struct h2_cache *h2_cache_open(
 			why_set(why, why_size, "it names no scenario");
 			goto failed;
 		}
+		/* (the file's name is the level's: a map renamed to sit beside
+		another of its name - Halo 2's beavercreek.map as h2_beavercreek.map,
+		beside Halo CE's Battle Creek - makes its level, HUD, menu and scripts
+		under that name, and the game reads them back by it) */
+		if (name && name[0] && !strchr(name, '\\') && !strchr(name, '/') && strlen(name) < sizeof(cache->name))
+			snprintf(cache->name, sizeof(cache->name), "%s", name);
 		return cache;
 	}
 	if (!file_read_at(cache->files[0], 0, header, sizeof(header)) ||

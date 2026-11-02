@@ -20,7 +20,8 @@ import halo_ce_vita_installer as hcv
 from test_window import root  # noqa: F401 (the fixture)
 
 MCC_PARTS = ("steamapps", "common", hcv.MCC_FOLDER_NAME)
-H2_MAPS = ("zanzibar", "lockout", "coagulation", "cyclotron", "beavercreek", "street_sweeper", "03a_oldmombasa")
+H2_MAPS = ("zanzibar", "lockout", "coagulation", "cyclotron", "headlong", "beavercreek", "street_sweeper",
+           "03a_oldmombasa")
 
 
 def h2_map(stem):
@@ -92,10 +93,10 @@ def levels(*files):
 
 def test_levels_offered_and_named():
     offered = hcv.h2_levels()
-    assert [level.file for level in offered][:3] == ["ascension", "backwash", "burial_mounds"]
+    assert [level.file for level in offered][:3] == ["ascension", "backwash", "beavercreek"]
     assert all(not level.campaign for level in offered)
     assert "street_sweeper" not in [level.file for level in offered]
-    assert "beavercreek" not in [level.file for level in offered]
+    assert hcv.h2_level_named("beavercreek").stem == "h2_beavercreek"
     assert hcv.h2_level_named("Ivory Tower").file == "cyclotron"
     assert hcv.h2_level_named("ZANZIBAR").name == "Zanzibar"
     with_campaign = hcv.h2_levels(campaign=True)
@@ -378,8 +379,8 @@ class FakeRunner:
         folder = os.path.join(save, "t", "h2")
         os.makedirs(folder, exist_ok=True)
         assert os.path.isfile(os.path.join(environment["HALO_DATA_ROOT"], "maps", stem + ".map"))
-        assert os.path.isfile(os.path.join(environment["HALO_DATA_ROOT"], "maps", "bloodgulch.map"))
         assert os.path.isfile(os.path.join(environment["HALO_DATA_ROOT"], "maps", "textures.dat"))
+        self.xbox_seen = os.path.isfile(os.path.join(environment["HALO_DATA_ROOT"], "maps", "bloodgulch.map"))
         with open(log_path, "w") as log:
             if stem == self.fail:
                 log.write("halo-linux: h2 level: %s not made in 1.0 s: 0 tags, 62 instances: the level is too big\n" % stem)
@@ -457,15 +458,32 @@ def test_build_levels_tries_a_slow_pc_again_and_names_a_failure(tmp_path):
     assert hcv.h2_staged_levels(str(out2)) == ["zanzibar"]
 
 
-def test_build_levels_needs_the_xbox_map(tmp_path):
+def test_build_levels_without_the_xbox_map(tmp_path):
+    """MCC alone: the builder takes MCC's own bloodgulch.map (no Xbox map in
+    its folder), and the maps that would not fit with that kit are left out
+    of the plan, with a note."""
     root = tmp_path.joinpath(*MCC_PARTS)
     make_h2(str(root))
     out = tmp_path / "out"
-    plan = hcv.h2_plan(str(root), levels("zanzibar"))
+    plan = hcv.h2_plan(str(root), levels("zanzibar", "headlong"), xbox_kit=False)
+    assert [level.file for level in plan.levels] == ["zanzibar"]
+    assert plan.notes and plan.notes[0].startswith("Headlong left out")
     hcv.install_h2_files(plan, str(out), log=lambda message: None)
     builder = hcv.read_h2_builder(make_builder(str(tmp_path / builder_name())), str(out), log=lambda message: None)
-    with pytest.raises(hcv.InstallerError, match="bloodgulch.map is not in"):
-        hcv.build_h2_levels(plan, str(out), builder, log=lambda message: None, runner=FakeRunner())
+    runner = FakeRunner()
+    hcv.build_h2_levels(plan, str(out), builder, log=lambda message: None, runner=runner)
+    assert not runner.xbox_seen
+    assert hcv.h2_staged_levels(str(out)) == ["zanzibar"]
+    assert (out.joinpath(*hcv.STAGING_H2_LEVELS) / "zanzibar.made").read_text().strip().endswith("|mcc")
+    # (with the Xbox map, the same level is made again, its kit the Xbox one)
+    xbox = tmp_path / "xbox"
+    make_xbox(str(xbox))
+    hcv.install_h2_ce_source(str(xbox), str(out), log=lambda message: None)
+    plan = hcv.h2_plan(str(root), levels("zanzibar", "headlong"), xbox_kit=True)
+    assert [level.file for level in plan.levels] == ["zanzibar", "headlong"] and not plan.notes
+    hcv.install_h2_files(plan, str(out), log=lambda message: None)
+    hcv.build_h2_levels(plan, str(out), builder, log=lambda message: None, runner=runner)
+    assert runner.xbox_seen and [stem for stem, _ in runner.runs] == ["zanzibar", "zanzibar", "headlong"]
 
 
 # -- the command line
@@ -493,8 +511,10 @@ def test_h2_command(tmp_path, monkeypatch, capsys):
     assert hcv.main(["--out", str(out), "h2", "--maps", "lockout", "--builder", builder]) == 0
     assert hcv.main(["--out", str(out), "h2", "--maps", "street_sweeper", "--builder", builder]) == 1
     assert "District" in capsys.readouterr().out
-    assert hcv.main(["--out", str(tmp_path / "empty"), "h2", "--maps", "lockout", "--builder", builder]) == 1
-    assert "--xbox" in capsys.readouterr().out
+    # (no Xbox disc: the kit is MCC's own, and Headlong is left out with a note)
+    assert hcv.main(["--out", str(tmp_path / "empty"), "h2", "--maps", "lockout,headlong", "--builder", builder]) == 0
+    said = capsys.readouterr().out
+    assert "Headlong left out" in said and hcv.h2_staged_levels(str(tmp_path / "empty")) == ["lockout"]
 
 
 # -- the window: Halo 2 from the game page to Finish, the files gathered for USB

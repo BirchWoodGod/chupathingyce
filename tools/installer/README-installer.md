@@ -78,12 +78,14 @@ Everything comes from your own files: nothing of Halo 2's is in Setup or in
 the builder.
 
 - **Halo 2 Files.** Your MCC (found like Halo CE's) with Halo 2 installed;
-  the maps to make, with **All** and **None**; your Xbox Halo CE disc image or
-  game folder, from which Setup takes one map (`bloodgulch.map`: the Halo 2
-  weapons are made from it; not needed when a Manual run of Setup already put
-  it in the folder); the level builder. The line at the bottom says what goes
-  to the Vita, the free space it needs on `ux0:`, and how long making and
-  copying take.
+  the maps to make, with **All** and **None**; optionally your Xbox Halo CE
+  disc image or game folder, from which Setup takes one map
+  (`bloodgulch.map`: the maps' kit - the game's globals and the Halo CE
+  weapons - is made from it; without it the kit is made from MCC's own
+  `bloodgulch.map`, which comes out about 3.6 MB larger, so Headlong and
+  Desolation are left out then, as they would not fit the Vita); the level
+  builder. The line at the bottom says what goes to the Vita, the free space
+  it needs on `ux0:`, and how long making and copying take.
 - **Destination.** The Vita's address and the folder as for Halo CE; **Send
   over FTP**, or **Only gather them in that folder** to copy them yourself
   with VitaShell's USB mode; a box to tick once you have checked the free
@@ -99,10 +101,12 @@ the builder.
   where it was; a map made before by the same builder is not made again.
 - **Sizes.** About 1.2 GB that every map shares (the sound files are most of
   it) plus 45-70 MB a map; the game adds about 0.8 GB of cache on `ux0:` at
-  its first start. The Beaver Creek and District maps are left out for now.
+  its first start. District is left out for now (its file is over the Vita's
+  multiplayer slot); Beaver Creek goes to the Vita as `h2_beavercreek.map`,
+  beside Halo CE's Battle Creek.
 
 Without the window: `h2 --list`, then `h2 [MCC] --maps zanzibar,lockout
---xbox DISC --builder ARCHIVE`, then `upload HOST`. The campaign missions are
+[--xbox DISC] --builder ARCHIVE`, then `upload HOST`. The campaign missions are
 one setting away (`--campaign`, or `"halo2_campaign": true` in the settings
 file): not in the insider.
 

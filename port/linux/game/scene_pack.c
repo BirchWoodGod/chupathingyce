@@ -2986,7 +2986,10 @@ static void bitmap_fixups(struct build_state *state, struct build_tag const *tag
 		/* (a made bitmap's - Halo 3's Spartan -: its pixels the data's first,
 		its offset from their start; made a file offset once the tags are
 		placed) */
-		if (tag->source_base >= SCENE_PACK_BLOCKS_ADDRESS)
+		/* (the blocks' alone, as the other two tests of the address: a Custom
+		Edition source's tags are moved to where they lie, which on a PC may
+		be anywhere in the address space) */
+		if (state->blocks && tag->source_base >= SCENE_PACK_BLOCKS_ADDRESS)
 		{
 			if (state->made_pixels_count >= (long)NUMBEROF(state->made_pixels))
 			{

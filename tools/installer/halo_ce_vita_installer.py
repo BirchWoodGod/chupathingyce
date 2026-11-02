@@ -1069,8 +1069,11 @@ H2_SOUND_NEUTRAL = "sounds_neutral.dat"
 # kit_sound_dats): the Vita must see the same one as the builder did
 H2_SOUND_LANGUAGES = ("en", "sp", "de", "fr", "it")
 H2_TEXTURES = "textures.dat"  # the builder reads it; the Vita does not
-# the Xbox Halo CE map the Halo 2 kit (the globals, the weapons) is made from
-# (h2_level.c's kit recipe): the PC version's does not do
+# the Halo CE map the Halo 2 kit (the globals, the weapons) is made from
+# (h2_level.c's kit recipe): the Xbox one when the maps folder has it (a
+# Manual run of Setup, or the player's disc), else MCC's own from the Halo
+# content folder (scene_pack_ce.c reads MCC's maps): a player with MCC alone
+# needs nothing more
 H2_CE_SOURCE_MAP = "bloodgulch.map"
 # Halo 2's beavercreek.map beside Halo CE's (custom_edition_maps.c)
 H2_RENAMED = {"beavercreek": "h2_beavercreek"}
@@ -1085,12 +1088,16 @@ H2_MULTIPLAYER_MAPS = (
     ("turf", "Turf"), ("warlock", "Warlock"), ("waterworks", "Waterworks"), ("zanzibar", "Zanzibar"),
 )
 # maps this build cannot take yet: District's file is over the Vita's
-# multiplayer slot (port/vita/tests/run_h2_levels_fit_test.sh); Beaver Creek's
-# file has Halo CE's Battle Creek's name, and renamed (h2_beavercreek) the
-# game still writes its HUD and reads its scripts as beavercreek (h2_hud.c,
-# h2_scripts.c): the level is made, the rest is not
-H2_MAPS_LEFT_OUT = {"street_sweeper": "District does not fit the Vita's multiplayer slot yet",
-                    "beavercreek": "Beaver Creek shares its file name with Halo CE's Battle Creek; not in this build yet"}
+# multiplayer slot (port/vita/tests/run_h2_levels_fit_test.sh). (Beaver
+# Creek's file has Halo CE's Battle Creek's name: it goes as h2_beavercreek,
+# H2_RENAMED, which the game names its level, HUD, menu and scripts by)
+H2_MAPS_LEFT_OUT = {"street_sweeper": "District does not fit the Vita's multiplayer slot yet"}
+# the kit made from MCC's own bloodgulch.map is about 3.6 MB larger than the
+# Xbox one's (its HUD sheets): the maps whose files are closest to the
+# Vita's multiplayer slot are left out without the Xbox map
+# (port/vita/tests/run_h2_levels_fit_test.sh's room left: Headlong 1.2 MB,
+# Desolation 2.7 MB)
+H2_MAPS_NEED_XBOX_KIT = {"headlong": "Headlong", "derelict": "Desolation"}
 H2_CAMPAIGN_MAPS = (
     ("00a_introduction", "The Heretic"), ("01a_tutorial", "Armory"), ("01b_spacestation", "Cairo Station"),
     ("03a_oldmombasa", "Outskirts"), ("03b_newmombasa", "Metropolis"), ("04a_gasgiant", "The Arbiter"),
@@ -1278,19 +1285,26 @@ class H2Plan:
         return needed
 
 
-def h2_plan(path: str, levels: Sequence[H2Level]) -> H2Plan:
+def h2_plan(path: str, levels: Sequence[H2Level], xbox_kit: bool = True) -> H2Plan:
     """What would be copied from MCC's Halo 2 for `levels`, and what of it is
-    missing."""
+    missing. Without the Xbox Halo CE map (`xbox_kit`), the maps that do not
+    fit the Vita with MCC's kit are left out, with a note."""
     folder = h2_maps_folder_of(path)
     if folder is None:
         raise InstallerError("No Halo 2 in %s: choose MCC's folder (Steam: right-click the game, Manage, Browse local "
                              "files). Is Halo 2 installed in MCC (the game's Properties, DLC)?" % path)
-    if not levels:
-        raise InstallerError("Choose at least one map.")
     files: List[MccFile] = []
     missing: List[str] = []
     notes: List[str] = []
     textures: Optional[MccFile] = None
+    if not xbox_kit:
+        left = [level.name for level in levels if level.file in H2_MAPS_NEED_XBOX_KIT]
+        if left:
+            notes.append("%s left out: without your Xbox Halo CE disc the maps' kit is a little larger, and %s "
+                         "would not fit the Vita" % (", ".join(left), "they" if len(left) > 1 else "it"))
+        levels = [level for level in levels if level.file not in H2_MAPS_NEED_XBOX_KIT]
+    if not levels:
+        raise InstallerError("Choose at least one map.")
 
     def take(name: str, parts: Tuple[str, ...], kind: str, required: bool, note: str = "") -> Optional[MccFile]:
         source = _find_child(folder, name)
@@ -1413,7 +1427,8 @@ def h2_ce_source_path(staging: str) -> str:
 
 def h2_ce_source_ready(staging: str) -> bool:
     """Whether the output folder has the Xbox Halo CE map the kit is made
-    from (a Manual run of Setup put every Xbox map there)."""
+    from by choice (a Manual run of Setup put every Xbox map there); without
+    it the builder takes MCC's own bloodgulch.map."""
     return xbox_map_ok(h2_ce_source_path(staging))
 
 
@@ -1686,10 +1701,12 @@ def h2_level_files(level: H2Level) -> List[str]:
     return [level.stem + suffix for suffix in H2_LEVEL_SUFFIXES]
 
 
-def h2_made_stamp(builder: H2Builder, plan: H2Plan, level: H2Level) -> str:
-    """What a level was made by and from: the same again is kept."""
+def h2_made_stamp(builder: H2Builder, plan: H2Plan, level: H2Level, xbox_kit: Optional[bool] = None) -> str:
+    """What a level was made by and from (the kit's source too): the same
+    again is kept."""
     source = next((item for item in plan.files if item.parts[-1] == level.stem + ".map"), None)
-    return "%s|%s|%d|%s" % (builder.version, builder.versions, source.size if source else 0, plan.language)
+    return "%s|%s|%d|%s|%s" % (builder.version, builder.versions, source.size if source else 0, plan.language,
+                               "xbox" if xbox_kit else "mcc")
 
 
 def h2_level_ready(staging: str, builder: H2Builder, plan: H2Plan, level: H2Level) -> bool:
@@ -1697,7 +1714,7 @@ def h2_level_ready(staging: str, builder: H2Builder, plan: H2Plan, level: H2Leve
     stamp = os.path.join(folder, level.stem + H2_MADE_SUFFIX)
     try:
         with open(stamp, "r", encoding="utf-8") as file:
-            if file.read(1024).strip() != h2_made_stamp(builder, plan, level):
+            if file.read(1024).strip() != h2_made_stamp(builder, plan, level, h2_ce_source_ready(staging)):
                 return False
     except OSError:
         return False
@@ -1715,9 +1732,6 @@ def build_h2_levels(plan: H2Plan, staging: str, builder: H2Builder, progress: Pr
     (run_h2_builder; the tests' stand-in)."""
     if runner is None:
         runner = run_h2_builder
-    if not h2_ce_source_ready(staging):
-        raise InstallerError("The Xbox Halo CE map %s is not in %s: Setup needs it for Halo 2's weapons." %
-                             (H2_CE_SOURCE_MAP, os.path.join(staging, STAGING_MAPS)))
     build = os.path.join(staging, STAGING_H2_BUILD)
     data = os.path.join(build, "data")
     maps = os.path.join(data, "maps")
@@ -1733,11 +1747,19 @@ def build_h2_levels(plan: H2Plan, staging: str, builder: H2Builder, progress: Pr
         destination = os.path.join(maps, item.parts[-1])
         if not (os.path.isfile(destination) and os.path.getsize(destination) == item.size):
             _place_file(linked, destination, _no_progress, 0, item.size, lambda message: None, link=True)
-    ce = MccFile(h2_ce_source_path(staging), ("maps", H2_CE_SOURCE_MAP), os.path.getsize(h2_ce_source_path(staging)),
-                 "dat")
-    if not (os.path.isfile(os.path.join(maps, H2_CE_SOURCE_MAP)) and
-            os.path.getsize(os.path.join(maps, H2_CE_SOURCE_MAP)) == ce.size):
-        _place_file(ce, os.path.join(maps, H2_CE_SOURCE_MAP), _no_progress, 0, ce.size, lambda message: None, link=True)
+    # (the Xbox Halo CE map when the player has it; else the builder takes
+    # MCC's own, and the level's kit is a little larger)
+    if h2_ce_source_ready(staging):
+        ce = MccFile(h2_ce_source_path(staging), ("maps", H2_CE_SOURCE_MAP), os.path.getsize(h2_ce_source_path(staging)),
+                     "dat")
+        if not (os.path.isfile(os.path.join(maps, H2_CE_SOURCE_MAP)) and
+                os.path.getsize(os.path.join(maps, H2_CE_SOURCE_MAP)) == ce.size):
+            _place_file(ce, os.path.join(maps, H2_CE_SOURCE_MAP), _no_progress, 0, ce.size, lambda message: None,
+                        link=True)
+    elif os.path.lexists(os.path.join(maps, H2_CE_SOURCE_MAP)):
+        os.remove(os.path.join(maps, H2_CE_SOURCE_MAP))
+    else:
+        log("No Xbox %s in the output folder: the maps' kit is made from MCC's own" % H2_CE_SOURCE_MAP)
     if plan.textures and not os.path.isfile(os.path.join(maps, H2_TEXTURES)):
         raise InstallerError("%s is not in the builder's folder: run the Halo 2 files step first." % H2_TEXTURES)
 
@@ -1798,7 +1820,7 @@ def build_h2_levels(plan: H2Plan, staging: str, builder: H2Builder, progress: Pr
         for name in h2_level_files(level) + list(H2_KIT_FILES):
             os.replace(os.path.join(made_folder, name), os.path.join(out, name))
         with open(os.path.join(out, level.stem + H2_MADE_SUFFIX), "w", encoding="utf-8") as file:
-            file.write(h2_made_stamp(builder, plan, level) + "\n")
+            file.write(h2_made_stamp(builder, plan, level, h2_ce_source_ready(staging)) + "\n")
         seconds[level.stem] = time.time() - started
         log("%s: made in %.0f s (%s)" % (level.name, seconds[level.stem], why.split(":")[0] if why else "made"))
         progress(level.name, number + 1, total)
@@ -4083,8 +4105,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     step.add_argument("--maps", default="", help="the maps, by file name or name, with commas (zanzibar,lockout); "
                                                  "default: every multiplayer map the Vita takes")
     step.add_argument("--list", action="store_true", help="list the maps and stop")
-    step.add_argument("--xbox", help="your Xbox Halo CE disc image or game folder, for its bloodgulch.map (not needed "
-                                     "when the output folder has it from the Halo CE steps)")
+    step.add_argument("--xbox", help="optional: your Xbox Halo CE disc image or game folder, for its bloodgulch.map "
+                                     "(the maps' kit is made from it; without it, from MCC's own)")
     step.add_argument("--builder", help="the level builder, halo-ce-vita-<version>-h2-builder-<system> (archive or "
                                         "unpacked; default: one next to this tool)")
     step.add_argument("--campaign", action="store_true", help="offer the missions too (not in the insider)")
@@ -4210,13 +4232,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 raise InstallerError("MCC's Halo 2 was not found in your Steam libraries: give MCC's folder (h2 FOLDER)")
             levels = [h2_level_named(name, campaign) for name in arguments.maps.split(",") if name.strip()] or \
                 [level for level in h2_levels(campaign) if not level.campaign]
-            plan = h2_plan(folders[0], levels)
+            plan = h2_plan(folders[0], levels, h2_ce_source_ready(out) or bool(arguments.xbox))
+            for note in plan.notes:
+                _console_log("Note: " + note)
             builder_path = arguments.builder or (find_h2_builders() or [""])[0]
             builder = read_h2_builder(builder_path, out, progress, _console_log)
-            if not h2_ce_source_ready(out):
-                if not arguments.xbox:
-                    raise InstallerError("The Xbox Halo CE map %s is not in %s: give your Xbox disc image or game "
-                                         "folder (--xbox)" % (H2_CE_SOURCE_MAP, os.path.join(out, STAGING_MAPS)))
+            if arguments.xbox and not h2_ce_source_ready(out):
                 install_h2_ce_source(arguments.xbox, out, progress, _console_log)
             _check_space(out, plan.needed(out) + len(plan.levels) * H2_LEVEL_BYTES + H2_KIT_BYTES + (1 << 30))
             _console_log("%d maps; %s of MCC's files to copy, %s to the Vita, which needs %s free on ux0:" % (
@@ -4903,9 +4924,11 @@ class InstallerWindow:
             if self.h2_chosen.get(level.file):
                 self.h2_list.selection_set(index)
         self.h2_list.bind("<<ListboxSelect>>", lambda event: self.h2_selection_changed())
+        self.h2_xbox.trace_add("write", lambda *ignored: self.update_h2_estimate())
         if not h2_ce_source_ready(self.out.get()):
-            self.field("Your Xbox Halo CE disc image (.iso, .xiso) or game folder - Setup takes one map from it, for "
-                       "Halo 2's weapons:", self.h2_xbox, pady=(0, 4),
+            self.field("Optional: your Xbox Halo CE disc image (.iso, .xiso) or game folder, if you have one (Setup "
+                       "takes one map from it; without it the maps are made from your MCC alone):", self.h2_xbox,
+                       pady=(0, 4),
                        browse=lambda: self.browse_file(self.h2_xbox, [("Xbox disc images", "*.iso *.xiso"),
                                                                        ("All files", "*")]),
                        more=(("Folder...", lambda: self.browse_folder(self.h2_xbox)),))
@@ -4940,29 +4963,29 @@ class InstallerWindow:
             return
         levels = self.h2_levels_chosen()
         try:
-            plan = h2_plan(self.h2_root.get().strip(), levels)
+            plan = h2_plan(self.h2_root.get().strip(), levels, self.h2_xbox_kit())
         except InstallerError:
             self.h2_estimate.set("%d maps chosen." % len(levels) if levels else "Choose the maps to make.")
             return
         self.h2_estimate.set("%d maps: %s to the Vita (it needs %s free on ux0:). Making them takes %s, copying "
-                             "them over FTP %s." % (len(levels), human_size(plan.vita_size),
-                                                     human_size(plan.vita_free_needed),
-                                                     h2_time_text(plan.build_seconds()),
-                                                     h2_time_text(plan.ftp_seconds())))
+                             "them over FTP %s.%s" % (len(plan.levels), human_size(plan.vita_size),
+                                                       human_size(plan.vita_free_needed),
+                                                       h2_time_text(plan.build_seconds()),
+                                                       h2_time_text(plan.ftp_seconds()),
+                                                       (" " + plan.notes[0] + ".") if plan.notes else ""))
+
+    def h2_xbox_kit(self) -> bool:
+        return h2_ce_source_ready(self.out.get()) or bool(self.h2_xbox.get().strip())
 
     def leave_halo2_files(self) -> bool:
         try:
-            plan = h2_plan(self.h2_root.get().strip(), self.h2_levels_chosen())
+            plan = h2_plan(self.h2_root.get().strip(), self.h2_levels_chosen(), self.h2_xbox_kit())
             if plan.missing:
                 raise InstallerError("MCC's Halo 2 folder lacks %s. Is Halo 2 installed in MCC (Steam: the game's "
                                      "Properties, DLC)?" % ", ".join(plan.missing[:3]))
             xbox = self.h2_xbox.get().strip()
-            if not h2_ce_source_ready(self.out.get()):
-                if not xbox:
-                    raise InstallerError("Choose your Xbox Halo CE disc image or game folder: Setup needs its %s for "
-                                         "Halo 2's weapons." % H2_CE_SOURCE_MAP)
-                if not os.path.exists(xbox):
-                    raise InstallerError("%s does not exist." % xbox)
+            if xbox and not os.path.exists(xbox):
+                raise InstallerError("%s does not exist." % xbox)
             builder = self.h2_builder.get().strip()
             if not builder:
                 raise InstallerError("Choose the level builder: download halo-ce-vita-<version>-h2-builder-%s from "
@@ -5460,7 +5483,7 @@ class InstallerWindow:
             _check_space(out, plan.needed(out) + len(plan.levels) * H2_LEVEL_BYTES + H2_KIT_BYTES + (1 << 30))
             install_h2_files(plan, out, step, log)
         tasks.append(InstallTask("Copying Halo 2's files from MCC", max(plan.copy_size, 1), files))
-        if not h2_ce_source_ready(out):
+        if xbox and not h2_ce_source_ready(out):
             tasks.append(InstallTask("Taking %s from your Xbox game" % H2_CE_SOURCE_MAP, 32 << 20,
                                      lambda step: install_h2_ce_source(xbox, out, step, log)))
 

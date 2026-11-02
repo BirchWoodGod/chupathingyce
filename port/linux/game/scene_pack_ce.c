@@ -192,6 +192,10 @@ struct scene_pack_ce
 {
 	struct ce_file map;
 	struct ce_file resources[NUMBER_OF_RESOURCE_MAP_TYPES];
+	/* (port) one of MCC's own maps (a Halo: CE Anniversary cache, version
+	13): its pixels from MCC's bitmaps.map beside it, its sound effects from
+	MCC's FMOD bank in the sounds slot (mcc_sound.h), as the game loads it */
+	boolean mcc;
 	char name[SCENE_PACK_NAME_SIZE];
 	unsigned char *tags;
 	unsigned long tags_room;
@@ -220,6 +224,7 @@ struct scene_pack_ce
 	/* what was made (logged) */
 	long bitmaps_reordered;
 	long bitmaps_reduced;
+	long bitmaps_halved;
 	long permutations_transcoded;
 	long permutations_truncated;
 };
@@ -377,6 +382,24 @@ static void map_path(char *path, long path_size, char const *maps_directory, cha
 
 static char const *const resource_map_names[NUMBER_OF_RESOURCE_MAP_TYPES] = { NULL, "bitmaps", "sounds", "loc" };
 
+/* a map this reader takes: Halo Custom Edition's, or (port) MCC's own, a
+Halo: CE Anniversary cache the game loads the same way (custom_edition_cache.c) */
+static boolean ce_source_format(enum cache_file_format format)
+{
+	return format == _cache_file_format_custom_edition_cache || format == _cache_file_format_mcc_cea_cache;
+}
+
+boolean (*scene_pack_ce_mcc_sound_open)(unsigned long combined_offset, unsigned long bank_bytes, char *reason,
+	long reason_size) = NULL;
+void (*scene_pack_ce_mcc_sound_close)(void) = NULL;
+
+/* (port) the sound effects' bank of MCC's own maps, which have no sounds.map
+(custom_edition_cache.c's resource loop): its path (mcc_sound.h's) */
+static void mcc_sound_bank_path(char *path, long path_size)
+{
+	snprintf(path, (size_t)path_size, "d:\\mcc\\halo1\\sound\\pc\\sounds_adpcm.fsb");
+}
+
 /* the bytes of the combined offset space (the map, bitmaps.map, sounds.map)
 at offset */
 static boolean ce_combined_read(struct scene_pack_ce *ce, unsigned long offset, unsigned long size, void *buffer)
@@ -434,7 +457,7 @@ boolean scene_pack_ce_source_check(
 		if (!ce_file_open(&file, path))
 			continue;
 		if (cache_file_identify(&file.source, &identity) != _cache_file_status_ok ||
-			identity.format != _cache_file_format_custom_edition_cache)
+			!ce_source_format(identity.format))
 		{
 			not_custom_edition = TRUE;
 			ce_file_close(&file);
@@ -463,7 +486,13 @@ boolean scene_pack_ce_source_check(
 			unsigned char size_bytes[4];
 
 			map_path(path, sizeof(path), maps_directory, resource_map_names[type]);
-			if (!ce_file_open(&resource, path))
+			if (!ce_file_open(&resource, path) && identity.format == _cache_file_format_mcc_cea_cache &&
+				type == _resource_map_sounds)
+			{
+				mcc_sound_bank_path(path, sizeof(path));
+				ce_file_open(&resource, path);
+			}
+			if (!resource.file)
 			{
 				if (used & (1UL << type))
 				{
@@ -543,18 +572,29 @@ struct scene_pack_ce *scene_pack_ce_open(
 	}
 	ce->map.hooked = TRUE;
 	if (cache_file_identify(&ce->map.source, &identity) != _cache_file_status_ok ||
-		identity.format != _cache_file_format_custom_edition_cache || identity.file_size > COMBINED_BITMAPS_OFFSET)
+		!ce_source_format(identity.format) || identity.file_size > COMBINED_BITMAPS_OFFSET)
 	{
 		snprintf(why, (size_t)why_size, "%s.map is not a Custom Edition map this game loads", map_name);
 		goto failed;
 	}
+	ce->mcc = identity.format == _cache_file_format_mcc_cea_cache;
 	/* the resource maps, as the game opens them (no OpenSauce mod set:
 	the maps folder's own) */
 	for (type = _resource_map_bitmaps; type < NUMBER_OF_RESOURCE_MAP_TYPES; type++)
 	{
 		map_path(path, sizeof(path), maps_directory, resource_map_names[type]);
 		if (!ce_file_open(&ce->resources[type], path))
+		{
+			/* (port) MCC's own map: the sounds slot is its sound effects'
+			bank, whose streams the conversion points the permutations at
+			(custom_edition_cache_convert_mcc_sounds); not a resource map */
+			if (ce->mcc && type == _resource_map_sounds)
+			{
+				mcc_sound_bank_path(path, sizeof(path));
+				ce_file_open(&ce->resources[type], path);
+			}
 			continue;
+		}
 		if (resource_map_open(&ce->resources[type].source, (enum resource_map_type)type, &maps[type]) != _cache_file_status_ok)
 		{
 			snprintf(why, (size_t)why_size, "the maps folder's %s.map is damaged", resource_map_names[type]);
@@ -605,7 +645,7 @@ struct scene_pack_ce *scene_pack_ce_open(
 		why_set(why, why_size, "there is no memory for the map's tags%s", NULL);
 		goto failed;
 	}
-	status = custom_edition_cache_load_tags(&ce->map.source, map_pointers, ce->tags, (uint32_t)ce->tags_room, report);
+	status = custom_edition_cache_load_tags(&ce->map.source, map_pointers, ce->tags, (uint32_t)ce->tags_room, ce->mcc, report);
 	for (type = _resource_map_bitmaps; type < NUMBER_OF_RESOURCE_MAP_TYPES; type++)
 	{
 		if (map_pointers[type])
@@ -633,14 +673,35 @@ struct scene_pack_ce *scene_pack_ce_open(
 	/* made this build's, moved where they are, checked */
 	custom_edition_cache_combine_resource_offsets(ce->tags, (uint32_t)ce->loaded_bytes, COMBINED_BITMAPS_OFFSET,
 		COMBINED_SOUNDS_OFFSET);
-	status = custom_edition_cache_convert(ce->tags, (uint32_t)ce->loaded_bytes, identity.name, conversion);
+	{
+		/* (port) MCC's own map: its sound effects from its bank, as the game
+		converts them (custom_edition_cache.c); none when the bank or its
+		list is not there, and the map's sounds are silent */
+		boolean mcc_sounds_open = FALSE;
+		char reason[160];
+
+		if (ce->mcc && ce->resources[_resource_map_sounds].file && scene_pack_ce_mcc_sound_open)
+		{
+			mcc_sounds_open = scene_pack_ce_mcc_sound_open(COMBINED_SOUNDS_OFFSET,
+				ce->resources[_resource_map_sounds].size, reason, sizeof(reason));
+			if (!mcc_sounds_open)
+				platform_log("scene packs: %s.map: MCC's sound effects are silent: %s", map_name, reason);
+		}
+		else if (ce->mcc)
+			platform_log("scene packs: %s.map: MCC's sound effects are silent (no bank)", map_name);
+		status = custom_edition_cache_convert(ce->tags, (uint32_t)ce->loaded_bytes, identity.name, conversion);
+		if (mcc_sounds_open && scene_pack_ce_mcc_sound_close)
+			scene_pack_ce_mcc_sound_close();
+	}
 	if (status != _cache_file_status_ok)
 	{
 		snprintf(why, (size_t)why_size, "%s.map cannot be converted (%s)", map_name, cache_file_status_describe(status));
 		goto failed;
 	}
-	anomalies = halo_tag_relocate_linked_tags_isolated(ce->tags, ce->loaded_bytes, CUSTOM_EDITION_TAG_CACHE_ADDRESS,
-		ce->tags_room);
+	/* (MCC's own map: its tags linked at MCC_CEA_TAG_CACHE_ADDRESS, as the
+	loader says) */
+	anomalies = halo_tag_relocate_linked_tags_isolated(ce->tags, ce->loaded_bytes,
+		ce->mcc ? custom_edition_cache_linked_address() : CUSTOM_EDITION_TAG_CACHE_ADDRESS, ce->tags_room);
 	if (anomalies == (unsigned long)-1)
 	{
 		why_set(why, why_size, "there is no memory to move the map's tags%s", NULL);
@@ -777,6 +838,11 @@ char const *scene_pack_ce_tag_name(
 	unsigned long length;
 	short index;
 
+	/* (port) Halo PC's multiplayer maps name the Warthog with the chain gun
+	mp_warthog, the Xbox's warthog: the pack keeps the Xbox name, which the
+	Halo 2 converters look the kit's up by (h2_vehicles.c) */
+	if (name && !strcmp(name, "vehicles\\warthog\\mp_warthog"))
+		return "vehicles\\warthog\\warthog";
 	if (name && name[0] && strcmp(name, "<protected>"))
 		return name;
 	/* (protected\<map>\<group> <index>: a name of its own in the pack) */
@@ -1682,7 +1748,7 @@ boolean scene_pack_ce_bitmap_write(
 	if (group.type == BITMAP_GROUP_TYPE_2D_TEXTURES && name && !name_starts(name, "ui\\") &&
 		!name_starts(name, "interface\\") && bitmap.type == BITMAP_TYPE_2D && !(bitmap.flags & BITMAP_FLAG_LINEAR) &&
 		bitmap.mipmap_count >= 1 && bitmap.width >= 8 && bitmap.height >= 8 &&
-		level_bytes(&bitmap, 0) >= REDUCED_TEXTURE_LEVEL_BYTES)
+		level_bytes(&bitmap, 0) >= (ce->mcc ? REDUCED_TEXTURE_LEVEL_BYTES / 4 : REDUCED_TEXTURE_LEVEL_BYTES))
 	{
 		unsigned long first = pc_level_offset(&bitmap, 1);
 
@@ -1752,6 +1818,48 @@ boolean scene_pack_ce_bitmap_write(
 		pc_bytes = decoded_bytes;
 		bitmap = decoded;
 		ce->bitmaps_reordered++;
+	}
+
+	/* (port) MCC's own maps keep their HUD's sheets as 32-bit 512x512
+	pictures with no mipmaps (a megabyte each, 150 of them in a multiplayer
+	map's kit: 36 MB, where the Xbox's are a few), which a Halo 2 level's
+	kit carries though its own HUD is drawn (h2_hud.c): such a picture is
+	halved, 2x2 to 1, down to 128 a side */
+	if (ce->mcc && bitmap.type == 0 && bitmap.mipmap_count == 0 && faces == 1 && bitmap.depth <= 1)
+	{
+		/* (the formats of whole bytes a channel: a8, y8, ay8 one byte, a8y8
+		two, x8r8g8b8 and a8r8g8b8 four; the packed 16-bit ones are left) */
+		long bpp = bitmap.format <= 2 ? 1 : bitmap.format == 3 ? 2 :
+			bitmap.format == BITMAP_FORMAT_A8R8G8B8 || bitmap.format == BITMAP_FORMAT_A8R8G8B8 - 1 ? 4 : 0;
+
+		while (bpp && bitmap.width > 64 && bitmap.height >= 32 && !(bitmap.width & 1) && !(bitmap.height & 1) &&
+			pc_bytes == (unsigned long)bitmap.width * (unsigned long)bitmap.height * (unsigned long)bpp)
+		{
+			long width = bitmap.width / 2, height = bitmap.height / 2, x, y, k;
+			unsigned char *small = malloc((unsigned long)width * (unsigned long)height * (unsigned long)bpp);
+
+			if (!small)
+				break;
+			for (y = 0; y < height; y++)
+			{
+				for (x = 0; x < width; x++)
+				{
+					unsigned char const *a = pc + ((unsigned long)(2 * y) * (unsigned long)bitmap.width + (unsigned long)(2 * x)) * (unsigned long)bpp;
+					unsigned char const *b = a + (unsigned long)bitmap.width * (unsigned long)bpp;
+					unsigned char *out = small + ((unsigned long)y * (unsigned long)width + (unsigned long)x) * (unsigned long)bpp;
+
+					for (k = 0; k < bpp; k++)
+						out[k] = (unsigned char)(((unsigned)a[k] + a[bpp + k] + b[k] + b[bpp + k] + 2) / 4);
+				}
+			}
+			free(pc);
+			pc = small;
+			bitmap.width = (short)width;
+			bitmap.height = (short)height;
+			pc_bytes = (unsigned long)width * (unsigned long)height * (unsigned long)bpp;
+			bitmap.pixels_size = (long)pc_bytes;
+			ce->bitmaps_halved++;
+		}
 	}
 
 	/* laid out as the Xbox's (rasterizer_xbox_bitmap_rebuild_hardware_format):
@@ -1827,6 +1935,9 @@ boolean scene_pack_ce_bitmap_write(
 		bitmap.flags |= BITMAP_FLAG_SWIZZLED;
 	bitmap.flags |= BITMAP_FLAG_CACHED;
 	bitmap.pixels_offset = (long)*data_size;
+	if (getenv("HALO_PACK_BITMAP_LOG"))
+		platform_log("pack bitmap: %s: %dx%d format %d mips %d %s%s: %lu bytes", name ? name : "?", bitmap.width, bitmap.height,
+			bitmap.format, bitmap.mipmap_count, reorder ? "reordered 32-bit" : "as is", bitmap.levels_dropped ? " reduced" : "", size);
 	bitmap.pixels_size = (long)size;
 	*data_size += size;
 	memcpy(bitmap_bytes, &bitmap, sizeof(bitmap));
