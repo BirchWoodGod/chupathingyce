@@ -552,7 +552,18 @@ void rasterizer_transparent_geometry_draw(
 
 		if (water)
 		{
+#ifdef HALO_LINUX
+			/* (perf probe) HALO_RENDER_PROFILE: the sort, the water groups and
+			the rest timed on their own (render.c halo_render_subphase_*) */
+			extern void halo_render_subphase_begin(int id, const char *name);
+			extern void halo_render_subphase_end(int id);
+
+			halo_render_subphase_begin(48, "tg_sort");
 			rasterizer_sort_external();
+			halo_render_subphase_end(48);
+#else
+			rasterizer_sort_external();
+#endif
 			transparent_geometry_group_index = 0;
 			if (global_window_parameters.window_index != NONE)
 			{
@@ -634,7 +645,15 @@ void rasterizer_transparent_geometry_draw(
 					halo_render_phase = 41 + with_object * 11 + group->shader->base.type;
 					halo_render_phase_names[halo_render_phase] = names[with_object][group->shader->base.type];
 				}
-				rasterizer_transparent_geometry_group_draw(group, FALSE);
+				{
+					extern void halo_render_subphase_begin(int id, const char *name);
+					extern void halo_render_subphase_end(int id);
+					int sub = group->shader && group->shader->base.type == _shader_type_transparent_water ? 50 : 51;
+
+					halo_render_subphase_begin(sub, sub == 50 ? "tg_water" : "tg_groups");
+					rasterizer_transparent_geometry_group_draw(group, FALSE);
+					halo_render_subphase_end(sub);
+				}
 				halo_render_phase = saved_phase;
 			}
 #else

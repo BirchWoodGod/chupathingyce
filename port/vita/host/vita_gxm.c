@@ -5989,6 +5989,28 @@ int vgxm_gpu_frame_next(struct vgxm_gpu_frame *frame)
 	previous_done = next > 1 ? frame_timing[(next - 1) % FRAME_TIMING_SLOTS].done_us : 0;
 	start = frame_timing[next % FRAME_TIMING_SLOTS].begin_us;
 	end = frame_timing[next % FRAME_TIMING_SLOTS].end_us;
+	/* (perf/vita-fable) HALO_DYNRES_GPU_MEASURE=1: the frame's GPU time
+	counted from the end of its submission (or the frame before's
+	completion, whichever is later), not from the worker's first submit:
+	begin_us holds the worker's own CPU time over the frame's draws (4-11
+	ms on the Vita) and the display queue's waits - the menus read 22 ms
+	with three draws, and Zanzibar sat at the 50% floor with a "GPU" of 25
+	that did not shrink with the pixels. Back-to-back frames then measure
+	done - previous done, the GPU's own throughput; an idle GPU its tail.
+	0 (the default for now): as before. The owner decides: the resolution
+	rises with it. */
+	{
+		static int measure = -1;
+
+		if (measure < 0)
+		{
+			const char *setting = getenv("HALO_DYNRES_GPU_MEASURE");
+
+			measure = setting ? atoi(setting) : 0;
+		}
+		if (measure == 1 && (int)(end - start) > 0)
+			start = end;
+	}
 	if (previous_done && (int)(previous_done - start) > 0)
 		start = previous_done;
 	if (previous_done && (int)(previous_done - end) > 0)

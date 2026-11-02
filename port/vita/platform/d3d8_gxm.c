@@ -2515,6 +2515,8 @@ static void fragment_entry_resolve(struct fragment_entry *entry)
 
 typedef char pixel_shader_key_size_assert[sizeof(struct nv2a_pixel_shader_key) % 4 == 0 ? 1 : -1];
 
+/* (the phase of the record whose program is being made: worker_build_record) */
+static int fragment_shader_phase = -1;
 static unsigned long fragment_shader_get(const struct nv2a_pixel_shader_key *key)
 {
 	struct fragment_entry *last = fragment_last;
@@ -2558,6 +2560,24 @@ static unsigned long fragment_shader_get(const struct nv2a_pixel_shader_key *key
 	from can then still be read) */
 	if (debug_settings_dump())
 		dump_shader(source, "ps", hash);
+	/* (perf/vita-fable) HALO_SHADER_COLLECT / HALO_GPU_STATS: each new
+	fragment program named once by the hash the pack keys it by (the
+	collector's FNV-1a of its Cg) with the render phase of the draw that
+	first asked for it: what a program the pack lacks would have drawn */
+	if (getenv("HALO_SHADER_COLLECT") || gpu_stats_on > 0)
+	{
+		unsigned long long source_hash = 14695981039346656037ull ^ 1ull;
+		const char *each;
+		extern const char *halo_render_phase_names[64];
+		int phase = fragment_shader_phase;
+
+		for (each = source; *each; each++)
+			source_hash = (source_hash ^ (unsigned char)*each) * 1099511628211ull;
+		platform_log("fragment program %016llx: phase %s, texture modes %08lx, combiners %lu, alpha test %d, fog %d", source_hash,
+			phase >= 0 && phase < 64 && halo_render_phase_names[phase] ? halo_render_phase_names[phase] : "?",
+			(unsigned long)key->texture_modes, (unsigned long)(key->combiner_state[D3DRS_PSCOMBINERCOUNT] & 0xff),
+			(int)key->alpha_test_function, (int)key->fog_enable);
+	}
 	entry->pending_source = source;
 	fragment_entry_resolve(entry);
 	entry->next = *bucket;
@@ -4323,6 +4343,7 @@ static void execute_draw(struct render_command *command)
 		blend_plan_note(draw, &blend_plan);
 	}
 	else
+		fragment_shader_phase = command->phase;
 		draw->fragment_shader = fragment_shader_get(&command->key);
 	if (command->sky_depth)
 	{

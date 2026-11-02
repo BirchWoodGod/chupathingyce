@@ -988,6 +988,10 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 }
 #endif
 
+/* (perf probe: the water draw's passes timed on their own, render.c) */
+extern void halo_render_subphase_begin(int id, const char *name);
+extern void halo_render_subphase_end(int id);
+
 void rasterizer_water_draw(
 	struct transparent_geometry_group const *group)
 {
@@ -1060,7 +1064,9 @@ void rasterizer_water_draw(
 			csmemset(&pixel_shader, 0, sizeof(pixel_shader));
 			pixel_shader.combiner_count = 1;
 			rasterizer_set_pixel_shader(&pixel_shader);
+			halo_render_subphase_begin(41, "tg_w_depth");
 			rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
+			halo_render_subphase_end(41);
 		}
 		else
 		{
@@ -1069,7 +1075,15 @@ void rasterizer_water_draw(
 				!TEST_FLAG(water->flags, _shader_transparent_water_no_depth_write_bit);
 			if (water_needs_update_flag)
 			{
-				rasterizer_water_build_bumpmap(group->shader);
+				{
+					/* (perf probe: the ripple map's render-to-texture on its own) */
+					extern void halo_render_subphase_begin(int id, const char *name);
+					extern void halo_render_subphase_end(int id);
+
+					halo_render_subphase_begin(49, "tg_water_bump");
+					rasterizer_water_build_bumpmap(group->shader);
+					halo_render_subphase_end(49);
+				}
 				water_needs_update_flag = FALSE;
 			}
 
@@ -1186,7 +1200,9 @@ void rasterizer_water_draw(
 				pixel_shader.final_combiner_inputs_abcd = 0;
 				pixel_shader.final_combiner_inputs_efg = 0x1C00;
 				rasterizer_set_pixel_shader(&pixel_shader);
+				halo_render_subphase_begin(42, "tg_w_opacity");
 				rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
+				halo_render_subphase_end(42);
 			}
 
 			if (TEST_FLAG(water->flags, _shader_transparent_water_base_map_color_modulates_background_bit))
@@ -1250,7 +1266,9 @@ void rasterizer_water_draw(
 					(TEST_FLAG(water->flags, _shader_transparent_water_atmospheric_fog_bit) ? 0x13 : 0) << 24 |
 					0x200800;
 				rasterizer_set_pixel_shader(&pixel_shader);
+				halo_render_subphase_begin(43, "tg_w_base");
 				rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
+				halo_render_subphase_end(43);
 			}
 
 #ifdef HALO_LINUX
@@ -1259,10 +1277,12 @@ void rasterizer_water_draw(
 			h2_pass = TEST_FLAG(water->flags, _shader_transparent_water_h2_pass_bit) &&
 				!getenv("HALO_H2_WATER_PASS_OFF") && rasterizer_distortion_copy_screen();
 #endif
+			halo_render_subphase_begin(46, "tg_w_bumptex");
 			rasterizer_set_target_as_texture(
 				0,
 				_rasterizer_target_water_bumpmap,
 				MIN(water->ripple_mipmap_levels, NUMBER_OF_WATER_RIPPLES));
+			halo_render_subphase_end(46);
 			IDirect3DDevice8_SetTextureStageState(
 				global_d3d_device,
 				0,
@@ -1437,7 +1457,9 @@ void rasterizer_water_draw(
 				0,
 				D3DTSS_MIPMAPLODBIAS,
 				mipmap_lod_bias.bits);
+			halo_render_subphase_begin(44, "tg_w_reflect");
 			rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
+			halo_render_subphase_end(44);
 			IDirect3DDevice8_SetTextureStageState(
 				global_d3d_device,
 				0,
