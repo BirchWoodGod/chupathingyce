@@ -30,20 +30,31 @@ MCC_PARTS = ("steamapps", "common", hcv.MCC_FOLDER_NAME)
 # -- the pages of each choice
 
 def test_flow_of_each_choice():
-    wizard = ("welcome", "license", "game", "platform", "game_files", "destination", "ready", "installing", "finish")
+    wizard = ("welcome", "license", "game", "platform", "game_files", "destination", "status", "ready", "installing",
+              "finish")
     assert hcv.install_flow("vita") == wizard
     assert hcv.install_flow("pc") == wizard
     assert hcv.install_flow("pc", installed=True) == wizard[:1] + ("maintenance",) + wizard[1:]
 
 
 def test_flow_of_halo_2():
-    """Halo 2 has its own files page, and goes to the Vita alone."""
-    assert hcv.install_flow("vita", game="halo-2") == (
-        "welcome", "license", "game", "platform", "halo2_files", "destination", "ready", "installing", "finish")
+    """Halo 2 is ticked on top of Halo CE: both files pages, then what is
+    there, on the Vita alone. Halo CE cannot be unticked; a greyed game
+    cannot be ticked."""
+    assert hcv.install_flow("vita", chosen=("halo-2",)) == (
+        "welcome", "license", "game", "platform", "game_files", "halo2_files", "destination", "status", "ready",
+        "installing", "finish")
+    assert hcv.install_flow("vita", chosen=("halo-ce", "halo-2")) == hcv.install_flow("vita", chosen=("halo-2",))
+    assert hcv.chosen_games(()) == ("halo-ce",)
+    assert hcv.chosen_games(("halo-2",)) == ("halo-ce", "halo-2")
+    assert [choice.key for choice in hcv.GAMES if choice.required] == ["halo-ce"]
+    assert [choice.key for choice in hcv.GAMES if not choice.available] == ["halo-3"]
     with pytest.raises(hcv.InstallerError, match="reads your MCC"):
-        hcv.install_flow("pc", game="halo-2")
+        hcv.install_flow("pc", chosen=("halo-2",))
     with pytest.raises(hcv.InstallerError, match="Unknown game"):
-        hcv.install_flow("vita", game="halo-5")
+        hcv.install_flow("vita", chosen=("halo-5",))
+    with pytest.raises(hcv.InstallerError, match="not ready"):
+        hcv.install_flow("vita", chosen=("halo-3",))
 
 
 def test_flow_of_repair_and_uninstall():
@@ -843,6 +854,18 @@ def complaints(monkeypatch):
     return found
 
 
+def no_vita(monkeypatch, found=None, error="no Vita at that address (test)"):
+    """The What Is There page's probe answers at once: nothing found
+    (`found` None: the Vita did not answer) or the statuses given."""
+    def probe(self, staging="", h2_wanted=None):
+        try:
+            host = self._host_port()[0]
+        except hcv.InstallerError:
+            return
+        self.messages.put(("status", host, found or {}, "" if found else error))
+    monkeypatch.setattr(hcv.InstallerWindow, "probe_vita", probe)
+
+
 def wait_for_finish(window, root):
     assert pump(root, lambda: window.page == "finish")
     root.update()
@@ -1013,7 +1036,8 @@ def test_destination_on_the_vita_needs_an_address(root, tmp_path, monkeypatch):
     window.next_button.invoke()
     assert "not a VPK" in errors[-1]
     window.vpk.set("")
-    advance(window, root, "ready")
+    no_vita(monkeypatch)
+    advance(window, root, "status", "ready")
     assert "none chosen" in window.summary_box.get("1.0", "end")
 
 
@@ -1106,7 +1130,7 @@ def test_ready_is_a_plain_summary_with_an_install_button(root, tmp_path, monkeyp
     fake_steam(tmp_path, monkeypatch)
     window = wizard(root, tmp_path)
     to_game_files(window, root, "pc")
-    advance(window, root, "destination", "ready")
+    advance(window, root, "destination", "status", "ready")
     assert window.next_button.cget("text") == "Install"
     assert window.title_label.cget("text") == "Ready to Install"
     text = window.summary_box.get("1.0", "end")
@@ -1114,7 +1138,7 @@ def test_ready_is_a_plain_summary_with_an_install_button(root, tmp_path, monkeyp
         assert line in text
     assert window.summary_box.cget("state") == "disabled"
     window.back_button.invoke()
-    assert window.page == "destination" and window.next_button.cget("text") == "Next >"
+    assert window.page == "status" and window.next_button.cget("text") == "Next >"
 
 
 def test_automatic_on_pc_end_to_end(root, tmp_path, monkeypatch):
@@ -1127,7 +1151,7 @@ def test_automatic_on_pc_end_to_end(root, tmp_path, monkeypatch):
     window = wizard(root, tmp_path)
     window.install_folder.set(str(tmp_path / "Halo CE"))
     to_game_files(window, root, "pc")
-    advance(window, root, "destination", "ready")
+    advance(window, root, "destination", "status", "ready")
     assert not any(text.startswith("PC build (") for text in texts(window))
     window.next_button.invoke()
     root.update()
@@ -1175,7 +1199,7 @@ def test_manual_on_pc_end_to_end(root, tmp_path, monkeypatch):
     assert not [text for text in checks(window) if "movies" in text]  # the PC build plays none
     window.xbox_source.set(str(disc(tmp_path)))
     window.ce_source.set(str(ce_folder(tmp_path)))
-    advance(window, root, "destination", "ready")
+    advance(window, root, "destination", "status", "ready")
     window.next_button.invoke()
     wait_for_finish(window, root)
     assert not errors and window.outcome == "done", window.reason
@@ -1207,7 +1231,8 @@ def test_vita_end_to_end(root, tmp_path, monkeypatch):
     advance(window, root, "destination")
     window.host.set("ftp://192.168.1.20:1337")
     window.vpk.set(str(vpk))
-    advance(window, root, "ready")
+    no_vita(monkeypatch)
+    advance(window, root, "status", "ready")
     assert "PS Vita at 192.168.1.20:1337" in window.summary_box.get("1.0", "end")
     window.next_button.invoke()
     wait_for_finish(window, root)
@@ -1231,7 +1256,8 @@ def test_the_vita_goes_on_from_files_already_gathered(root, tmp_path, monkeypatc
     to_game_files(window, root, "vita")
     advance(window, root, "destination")
     window.host.set("192.168.1.20")
-    advance(window, root, "ready")
+    no_vita(monkeypatch)
+    advance(window, root, "status", "ready")
     assert "already gathered" in window.summary_box.get("1.0", "end")
     window.next_button.invoke()
     wait_for_finish(window, root)
@@ -1254,7 +1280,8 @@ def test_a_failure_then_back_tries_again(root, tmp_path, monkeypatch):
     to_game_files(window, root, "vita")
     advance(window, root, "destination")
     window.host.set("192.168.1.20")
-    advance(window, root, "ready")
+    no_vita(monkeypatch)
+    advance(window, root, "status", "ready")
     window.next_button.invoke()
     wait_for_finish(window, root)
     assert window.outcome == "failed" and window.title_label.cget("text") == "Setup was not completed"
@@ -1324,7 +1351,7 @@ def test_cancel_while_installing_takes_a_new_install_back(root, tmp_path, monkey
     window = wizard(root, tmp_path)
     window.install_folder.set(str(folder))
     to_game_files(window, root, "pc")
-    advance(window, root, "destination", "ready")
+    advance(window, root, "destination", "status", "ready")
     window.next_button.invoke()
     assert pump(root, started.is_set)
     assert (folder / "build" / "linux" / "halo").exists()  # the build is in
@@ -1347,7 +1374,7 @@ def test_a_failed_new_install_is_taken_back(root, tmp_path, monkeypatch):
     window = wizard(root, tmp_path)
     window.install_folder.set(str(tmp_path / "Halo CE"))
     to_game_files(window, root, "pc")
-    advance(window, root, "destination", "ready")
+    advance(window, root, "destination", "status", "ready")
     window.next_button.invoke()
     wait_for_finish(window, root)
     assert window.outcome == "failed" and not (tmp_path / "Halo CE").exists()
@@ -1453,7 +1480,16 @@ def test_a_second_game_shows_its_page(root, tmp_path, monkeypatch):
     advance(window, root, "license")
     window.accepted.set("yes")
     advance(window, root, "game")
-    assert list(radios(window)) == ["Halo: Combat Evolved", "Halo 2"]
+    assert list(checks(window)) == ["Halo: Combat Evolved (required)", "Halo 2", "Halo 3"]
+    assert checks(window)["Halo: Combat Evolved (required)"].instate(["disabled", "selected"])
+    assert checks(window)["Halo 3"].instate(["disabled", "!selected"])
+    assert any("Coming later" in text for text in texts(window))
+    assert window.chosen() == ("halo-ce",)
+    checks(window)["Halo 2"].invoke()
+    root.update()
+    assert window.chosen() == ("halo-ce", "halo-2")
+    checks(window)["Halo 2"].invoke()
+    root.update()
     advance(window, root, "platform")
 
 

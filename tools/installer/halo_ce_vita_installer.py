@@ -78,7 +78,7 @@ import time
 import zipfile
 import zlib
 from array import array
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace as dataclass_replace
 from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 VERSION = "1.1.2"
@@ -147,15 +147,19 @@ class Choice:
     name: str
     note: str = ""
     available: bool = True
+    required: bool = False  # (a game: always ticked, the others go on top of it)
 
 
-# Halo 2 (1.2.0) is its own entry: its pages (install_flow) are the Halo 2
-# Files page in place of Game Files, on the Vita alone (the PC game reads
-# the player's MCC by itself). A console in PLATFORMS is greyed until there
-# is a build of it.
-GAMES = (Choice("halo-ce", "Halo: Combat Evolved"),
+# The games are tick boxes: Halo CE is the game itself and always ticked (it
+# is put right, or left alone when it is all there); Halo 2 (1.2.0) goes on
+# top of it, with its own Halo 2 Files page, on the Vita alone (the PC game
+# reads the player's MCC by itself); Halo 3 is listed greyed. A console in
+# PLATFORMS is greyed until there is a build of it.
+GAMES = (Choice("halo-ce", "Halo: Combat Evolved", "The game itself: Setup installs it, or puts back what is "
+                                                   "missing when it is already there.", required=True),
          Choice("halo-2", "Halo 2", "Halo 2's multiplayer maps for your PS Vita, made on this PC from your own "
-                                    "Halo: The Master Chief Collection. Halo CE must be on the Vita first."))
+                                    "Halo: The Master Chief Collection, on top of Halo CE."),
+         Choice("halo-3", "Halo 3", "Coming later.", available=False))
 PLATFORMS = (
     Choice("vita", "PS Vita", "Setup sends the files over VitaShell's FTP. Needs HENkaku/Enso, VitaShell and the "
                               "shader compiler ur0:data/libshacccg.suprx (ShaRKF00D extracts it)."),
@@ -181,20 +185,33 @@ def pick(choices: Sequence[Choice], key: str) -> Choice:
     raise InstallerError("Unknown choice: %s" % key)
 
 
+def chosen_games(chosen: Sequence[str], games: Optional[Sequence[Choice]] = None) -> Tuple[str, ...]:
+    """The games ticked, the required ones always among them, in GAMES'
+    order; a game that is not offered, or greyed, cannot be ticked."""
+    offered = GAMES if games is None else games
+    keys = [choice.key for choice in offered]
+    for key in chosen:
+        if key not in keys:
+            raise InstallerError("Unknown game: %s" % key)
+        pick(offered, key)
+    return tuple(choice.key for choice in offered if choice.required or choice.key in chosen)
+
+
 def install_flow(platform: str, games: Optional[Sequence[Choice]] = None, action: str = "install",
                  installed: bool = False, need_game: bool = True, need_build: bool = True,
-                 game: str = "halo-ce") -> Tuple[str, ...]:
+                 chosen: Sequence[str] = ("halo-ce",)) -> Tuple[str, ...]:
     """The wizard's pages, in order, for these choices. Over an install
     (`installed`) it asks what to do first; a repair shows only the pages it
     has a use for: the game files if some are damaged (`need_game`), the
     destination if program files are and no PC build is at hand
-    (`need_build`). An uninstall asks nothing more. Halo 2 (`game`) has its
-    own files page, and only the Vita to go to."""
+    (`need_build`). An uninstall asks nothing more. The games ticked
+    (`chosen`, Halo CE always among them) each have their files page; Halo 2
+    goes to the Vita alone. After the destination, the What Is There page
+    says per game what Setup found and what it will do."""
     pick(PLATFORMS, platform)
     if action not in ACTIONS:
         raise InstallerError("Unknown action: %s" % action)
-    if game not in [choice.key for choice in (GAMES if games is None else games)]:
-        raise InstallerError("Unknown game: %s" % game)
+    chosen = chosen_games(chosen, games)
     end = ["ready", "installing", "finish"]
     if action == "uninstall":
         return tuple(["welcome", "maintenance"] + end)
@@ -202,11 +219,12 @@ def install_flow(platform: str, games: Optional[Sequence[Choice]] = None, action
         return tuple(["welcome", "maintenance"] + ["game_files"] * need_game + ["destination"] * need_build + end)
     first = ["welcome"] + ["maintenance"] * installed + ["license"]
     choose = ["game"] if len(GAMES if games is None else games) > 1 else []
-    if game == "halo-2":
+    files = ["game_files"] * ("halo-ce" in chosen)
+    if "halo-2" in chosen:
         if platform != "vita":
             raise InstallerError("Halo 2 on PC needs no Setup: the PC game reads your MCC by itself.")
-        return tuple(first + choose + ["platform", "halo2_files", "destination"] + end)
-    return tuple(first + choose + ["platform", "game_files", "destination"] + end)
+        files.append("halo2_files")
+    return tuple(first + choose + ["platform"] + files + ["destination", "status"] + end)
 
 
 def _no_progress(message: str, done: int, total: int) -> None:
@@ -3243,6 +3261,224 @@ def item_stamp(item: UploadItem) -> str:
         return "-"
 
 
+# -- what is already there (the What Is There page): the app, the shader
+# compiler, Halo CE's game files in either layout, Halo 2's levels
+VITA_APP_FOLDER = "ux0:app/HCEV00001"  # tools/vita_build.py TITLE_ID
+VITA_SHADER_COMPILER = ("ur0:data", "libshacccg.suprx")
+# the Xbox game's multiplayer maps (the PC game added six more)
+XBOX_MULTIPLAYER_MAPS = ("beavercreek", "sidewinder", "damnation", "ratrace", "prisoner", "hangemhigh", "chillout",
+                         "carousel", "boardingaction", "bloodgulch", "wizard", "putput", "longest")
+# Halo 2's folders on the Vita: where Setup put the levels and MCC's maps
+# before, and the game's own folder (h2_level.h: halo2\levels, halo2\maps),
+# read both
+H2_VITA_LEVEL_FOLDERS = ("/".join(STAGING_H2_LEVELS), "halo2/levels")
+H2_VITA_MAPS_FOLDERS = (STAGING_MAPS, "halo2/maps")
+SFO_MAXIMUM = 1 << 16
+
+
+def parse_sfo(data: Optional[bytes]) -> Dict[str, str]:
+    """param.sfo's text entries (APP_VER, TITLE_ID, TITLE): the header's key
+    and value tables, 16-byte index entries."""
+    found: Dict[str, str] = {}
+    if not data or len(data) < 20:
+        return found
+    magic, _, keys_at, values_at, count = struct.unpack_from("<4sIIII", data, 0)
+    if magic != b"\0PSF" or count > 256:
+        return found
+    for index in range(count):
+        try:
+            key_at, kind, length, _, value_at = struct.unpack_from("<HHIII", data, 20 + 16 * index)
+        except struct.error:
+            break
+        end = data.find(b"\0", keys_at + key_at)
+        if end < 0 or kind not in (0x0004, 0x0204) or length > 4096:  # (text, text with a 0 at its end)
+            continue
+        key = data[keys_at + key_at:end].decode("ascii", "replace")
+        value = data[values_at + value_at:values_at + value_at + length].split(b"\0", 1)[0]
+        found[key] = value.decode("utf-8", "replace")
+    return found
+
+
+def app_version_of(version: str) -> str:
+    """A release's APP_VER as its param.sfo carries it (vita_version.h:
+    1.1.1 -> 01.11, 1.2.0 -> 01.20): the LiveArea's two-and-two digits."""
+    parts = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", version)
+    if not parts:
+        return ""
+    return "%02d.%d%d" % (int(parts.group(1)), int(parts.group(2)) % 10, int(parts.group(3) or 0) % 10)
+
+
+@dataclass
+class GameStatus:
+    """What of a game is where Setup is going to put it: found at all (any
+    of it), the app's version when known, the files missing, the files there
+    but not the ones Setup has (`outdated`), what is right (`good`), and
+    notes Setup cannot fix itself."""
+    game: str
+    found: bool = False
+    version: str = ""
+    missing: List[str] = field(default_factory=list)
+    outdated: List[str] = field(default_factory=list)
+    good: List[str] = field(default_factory=list)
+    notes: List[str] = field(default_factory=list)
+
+    @property
+    def state(self) -> str:
+        """install (nothing there), fix (some of it) or good (all of it)."""
+        if not self.found:
+            return "install"
+        return "fix" if self.missing or self.outdated else "good"
+
+    @property
+    def work(self) -> int:
+        return len(self.missing) + len(self.outdated)
+
+    def line(self) -> str:
+        """The What Is There page's one line about the game."""
+        if self.state == "good":
+            return "Installed, all good"
+        if self.state == "fix":
+            return "Installed, %d file%s missing or out of date: will fix" % (self.work, "s" if self.work != 1 else "")
+        return "Not installed: will install"
+
+
+def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H2Level", str]] = ()
+                ) -> Dict[str, GameStatus]:
+    """What the Vita at `client` (connected) has of the games. Halo CE: the
+    app in ux0:app (its version from param.sfo), the shader compiler, and
+    its game files in the Xbox layout (default.xbe, maps/) or MCC's (mcc/
+    halo1), the three resource maps in either place; a file that the output
+    folder `staging` also holds must be the same size. Halo 2: each wanted
+    level's files in its old or new folder and MCC's map in maps/ or
+    halo2/maps, the kit, the sound files, and the manifest's builder stamp
+    against the one this run would give (`h2_wanted`: level, stamp; an
+    empty stamp is not compared)."""
+    listings: Dict[str, Optional[Dict[str, RemoteEntry]]] = {}
+
+    def listing(folder: str) -> Dict[str, RemoteEntry]:
+        if folder not in listings:
+            listings[folder] = client.list_directory(vita_path(folder))
+        return listings[folder] or {}
+
+    def exists(folder: str) -> bool:
+        listing(folder)
+        return listings[folder] is not None
+
+    def size_of(folder: str, name: str) -> Optional[int]:
+        entry = listing(folder).get(name.lower())
+        return None if entry is None or entry.directory else entry.size
+
+    def local_size(folder: str, name: str) -> Optional[int]:
+        if not staging:
+            return None
+        relative = folder[len(VITA_GAME_FOLDER):].strip("/")
+        path = os.path.join(staging, *([part for part in relative.split("/") if part] + [name]))
+        return os.path.getsize(path) if os.path.isfile(path) else None
+
+    def check(status: GameStatus, folder: str, name: str, label: Optional[str] = None) -> bool:
+        """`name` in `folder`: counted good, outdated (another size than the
+        output folder's) or missing. True when it is there."""
+        label = label or name
+        there, here = size_of(folder, name), local_size(folder, name)
+        if there is None:
+            status.missing.append(label)
+            return False
+        if here is not None and here != there:
+            status.outdated.append(label)
+        else:
+            status.good.append(label)
+        return True
+
+    ce = GameStatus("halo-ce")
+    game = VITA_GAME_FOLDER
+    if exists(VITA_APP_FOLDER):
+        ce.found = True
+        ce.version = parse_sfo(client.download(vita_path(VITA_APP_FOLDER, "sce_sys"), "param.sfo",
+                                               SFO_MAXIMUM)).get("APP_VER", "")
+    else:
+        ce.missing.append("the game (its VPK)")
+    if size_of(VITA_SHADER_COMPILER[0], VITA_SHADER_COMPILER[1]) is None:
+        ce.notes.append("The shader compiler %s is not on the Vita. The game needs it: ShaRKF00D extracts it."
+                        % "/".join(VITA_SHADER_COMPILER))
+    maps, mcc_maps = game + "/" + STAGING_MAPS, game + "/" + STAGING_MCC + "/halo1/maps"
+    mcc_ce, mcc_sound = game + "/" + STAGING_MCC + "/" + "/".join(MCC_CE_PARTS), game + "/" + STAGING_MCC + "/" + \
+        "/".join(MCC_SOUND_PARTS)
+    xbox_files = [(game, STAGING_XBE)] + [(maps, name) for name in XBOX_REQUIRED_MAPS] + \
+        [(maps, stem + ".map") for stem in XBOX_MULTIPLAYER_MAPS]
+    mcc_files = [(mcc_maps, stem + ".map") for stem in ("ui", "bitmaps") + MCC_CAMPAIGN_MAPS + MCC_MULTIPLAYER_MAPS] \
+        + [(mcc_sound, MCC_SOUND_BANK)]
+    xbox_count = sum(1 for folder, name in xbox_files if size_of(folder, name) is not None)
+    mcc_count = sum(1 for folder, name in mcc_files if size_of(folder, name) is not None)
+    if xbox_count or mcc_count:
+        ce.found = True
+        layout = xbox_files if xbox_count >= mcc_count else mcc_files
+        ce.notes.append("Game files on the Vita: %s." % ("the Xbox game's, in maps" if layout is xbox_files else
+                                                        "from MCC, in mcc/halo1"))
+        for folder, name in layout:
+            check(ce, folder, name, "%s/%s" % (folder[len(game) + 1:] or ".", name))
+        for name, _ in PC_RESOURCE_MAPS:
+            where = next((folder for folder in (maps, mcc_ce) if size_of(folder, name) is not None), None)
+            if where is None:
+                ce.missing.append(name)
+            else:
+                check(ce, where, name)
+    elif ce.found:
+        ce.missing.append("the game files (none in %s)" % game)
+
+    h2 = GameStatus("halo-2")
+    levels: Dict[str, Tuple[str, int]] = {}
+    manifest: Dict[str, Tuple[str, int, str]] = {}
+    for folder in H2_VITA_LEVEL_FOLDERS:
+        full = game + "/" + folder
+        for name, entry in listing(full).items():
+            if not entry.directory:
+                levels.setdefault(name, (full, entry.size))
+        if exists(full):
+            manifest.update(read_manifest(client.download(vita_path(full), H2_MANIFEST, H2_MANIFEST_MAXIMUM)))
+    h2_maps: Dict[str, Tuple[str, int]] = {}
+    for folder in H2_VITA_MAPS_FOLDERS:
+        full = game + "/" + folder
+        for name, entry in listing(full).items():
+            if not entry.directory:
+                h2_maps.setdefault(name, (full, entry.size))
+    stamps: Dict[str, str] = {}
+    for place, (_, _, stamp) in manifest.items():
+        stem = place.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        stamps[stem] = stamp
+    h2.found = any(name.endswith(".h2menu") for name in levels)
+    if h2.found or h2_wanted:
+        for name in H2_KIT_FILES:
+            (h2.good if name in levels else h2.missing).append(name)
+        if not any(name.startswith("sounds_") and name.endswith(".dat") for name in h2_maps):
+            h2.missing.append("Halo 2's sound files")
+    for level, stamp in h2_wanted:
+        stem = level.stem.lower()
+        there = all(stem + suffix in levels for suffix in H2_LEVEL_SUFFIXES) and stem + ".map" in h2_maps
+        if not there:
+            h2.missing.append(level.name)
+        elif stamp and stamps.get(stem, stamp) != stamp:
+            h2.outdated.append(level.name)
+        else:
+            h2.good.append(level.name)
+    if h2.found and not h2_wanted:
+        h2.notes.append("Halo 2 maps on the Vita: %d." % sum(1 for name in levels if name.endswith(".h2menu")))
+    return {"halo-ce": ce, "halo-2": h2}
+
+
+def pc_status(folder: Optional[str]) -> GameStatus:
+    """Halo CE on this PC: the install record's version, and what
+    check_install finds missing or damaged."""
+    status = GameStatus("halo-ce")
+    record = read_install(folder) if folder else None
+    if not folder or record is None:
+        return status
+    status.found = True
+    status.version = record.get("version", "") if isinstance(record.get("version"), str) else ""
+    program, game = check_install(folder)
+    status.missing += program + game
+    return status
+
+
 def upload_files(host: str, items: List[UploadItem], port: int = FTP_PORT, replace: bool = False,
                  progress: Progress = _no_progress, log: Callable[[str], None] = print,
                  cancel: Optional[threading.Event] = None, attempts: int = 6, retry_wait: float = 3.0,
@@ -4624,11 +4860,12 @@ class InstallerWindow:
         "welcome": ("Welcome to Halo CE Setup", ""),
         "maintenance": ("Halo CE Is Already Installed", "Choose what Setup should do."),
         "license": ("License Agreement", "Please read the license before you install Halo CE."),
-        "game": ("Choose a Game", "Which game do you want to install?"),
+        "game": ("Choose the Games", "Tick the games Setup should install or check. Halo CE is always among them."),
         "platform": ("Where to Install", "Choose where you will play Halo CE."),
         "game_files": ("Game Files", "Choose where Setup gets the game files from."),
         "halo2_files": ("Halo 2 Files", "Choose the maps Setup makes for your PS Vita."),
         "destination": ("Destination", ""),
+        "status": ("What Is Already There", "Setup looked at what is installed and what is missing."),
         "ready": ("Ready to Install", "Setup is ready to install Halo CE."),
         "installing": ("Installing", "Please wait while Setup installs Halo CE."),
         "finish": ("Setup completed", ""),
@@ -4663,7 +4900,16 @@ class InstallerWindow:
         var = tkinter.StringVar
         self.action = var(value="uninstall" if self.direct else "repair" if self.existing else "install")
         self.accepted = var(value="no")
-        self.game = var(value=GAMES[0].key)
+        # the games ticked (the required one stays ticked), and per game
+        # whether what is missing is put right (the What Is There page)
+        self.games = {choice.key: tkinter.BooleanVar(value=choice.required) for choice in GAMES}
+        self.fix = {choice.key: tkinter.BooleanVar(value=True) for choice in GAMES}
+        # what Setup found where it is going to install: by game, with the
+        # Vita's address they were found at ("" for this PC), and the probe
+        self.statuses: Dict[str, GameStatus] = {}
+        self.status_host = ""
+        self.status_error = ""
+        self.prober: Optional[threading.Thread] = None
         self.platform = var(value=PLATFORMS[0].key)
         self.mcc_root = var(value=(find_mcc_folders() or [""])[0])
         self.mcc_found = bool(self.mcc_root.get())
@@ -4673,7 +4919,8 @@ class InstallerWindow:
                                              find_ce_install_folders()), ""))
         self.quality = var(value="baseline")
         self.movies = tkinter.BooleanVar(value=bool(find_ffmpeg()))
-        self.host = var()
+        self.host = var(value=load_settings().get("vita_host", "") if isinstance(
+            load_settings().get("vita_host"), str) else "")
         self.vpk = var(value=(find_local_vpks() or [""])[0])
         self.out = var(value=out)
         self.install_folder = var(value=self.existing or default_install_folder())
@@ -4723,6 +4970,8 @@ class InstallerWindow:
         self.package.trace_add("write", lambda *ignored: self.update_space())
         self.show(self.flow()[0])
         root.after(100, self.poll)
+        if self.host.get() and not self.direct:  # (the last Vita: what it has, for the games page)
+            self.probe_vita()
 
     def flow(self) -> Tuple[str, ...]:
         """The pages of the choices made so far."""
@@ -4730,7 +4979,7 @@ class InstallerWindow:
             return ("ready", "installing", "finish")
         return install_flow(self.platform.get(), action=self.action.get(), installed=bool(self.existing),
                             need_game=bool(self.damaged[1]),
-                            need_build=bool(self.damaged[0]) and not self.package_found, game=self.game.get())
+                            need_build=bool(self.damaged[0]) and not self.package_found, chosen=self.chosen())
 
     @property
     def on_pc(self) -> bool:
@@ -4738,7 +4987,12 @@ class InstallerWindow:
 
     @property
     def halo2(self) -> bool:
-        return self.game.get() == "halo-2" and self.action.get() == "install"
+        return "halo-2" in self.chosen() and self.action.get() == "install"
+
+    def chosen(self) -> Tuple[str, ...]:
+        """The games ticked (Halo CE always)."""
+        return tuple(choice.key for choice in GAMES if choice.required or
+                     (choice.available and self.games[choice.key].get()))
 
     @property
     def by_ftp(self) -> bool:
@@ -5023,13 +5277,182 @@ class InstallerWindow:
         self.radio("I do not accept the terms of the license", "no", self.accepted)
 
     def page_game(self):
+        ttk, px = self.ttk, self.px
         for choice in GAMES:
-            self.radio(choice.name, choice.key, self.game, choice.available, choice.note, pady=2)
+            label = choice.name + (" (required)" if choice.required else "")
+            box = ttk.Checkbutton(self.body, text=label, variable=self.games[choice.key],
+                                  command=self.update_buttons)
+            box.pack(anchor="w", pady=(px(2), 0))
+            if choice.required or not choice.available:
+                box.state(["disabled"])
+            if choice.required:
+                self.games[choice.key].set(True)
+            note = choice.note
+            found = self.status_note(choice.key)
+            if found:
+                note += "\n" + found
+            self.text(note, indent=20, pady=(0, px(6)))
+        if self.prober and self.prober.is_alive():
+            self.text("Looking at the PS Vita at %s..." % self.host.get().strip(), pady=(px(6), 0))
+        elif self.status_error and not self.statuses:
+            self.text("The PS Vita at %s did not answer (%s). Setup looks again once it knows the address."
+                      % (self.host.get().strip(), self.status_error), pady=(px(6), 0))
+
+    def status_note(self, game: str) -> str:
+        """One line under a game's tick box: what Setup found of it."""
+        status = self.statuses.get(game)
+        if status is None:
+            return ""
+        where = "On the PS Vita at %s" % self.status_host if self.status_host else "On this PC"
+        version = " (version %s)" % status.version if status.version and status.found else ""
+        return "%s: %s%s." % (where, status.line().split(":")[0] if status.state != "fix" else
+                              "Installed, with %d file%s missing or out of date" % (
+                                  status.work, "s" if status.work != 1 else ""), version)
 
     def leave_game(self) -> bool:
         if self.halo2 and self.platform.get() != "vita":
             self.platform.set("vita")
         return True
+
+    # -- what is already there: the probe of the Vita, the page
+    def probe_vita(self, staging: str = "", h2_wanted: Optional[Callable[[], Sequence[Tuple[H2Level, str]]]] = None):
+        """Asks the Vita at the address typed what it has, in the background
+        (`h2_wanted` is worked out there too: it may unpack the builder);
+        poll() takes the answer."""
+        if self.prober and self.prober.is_alive():
+            return
+        try:
+            host, port = self._host_port()
+        except InstallerError:
+            return
+
+        def run():
+            client = VitaFtp(host, port, 8.0)
+            try:
+                wanted = tuple(h2_wanted()) if h2_wanted else ()
+                client.connect()
+                found = vita_status(client, staging, wanted)
+                self.messages.put(("status", host, found, ""))
+            except (FtpError, InstallerError, OSError) as error:
+                self.messages.put(("status", host, {}, str(error)))
+            finally:
+                client.close()
+        self.prober = threading.Thread(target=run, daemon=True)
+        self.prober.start()
+
+    def h2_wanted(self) -> Callable[[], List[Tuple[H2Level, str]]]:
+        """For the probe's thread: the Halo 2 levels chosen, each with the
+        stamp this builder gives it (the builder unpacked there; "" when it
+        cannot be). The choices are read here, on the main thread."""
+        plan = self.h2_plan if self.halo2 else None
+        builder_path, out, xbox_kit = self.h2_builder.get(), self.out.get(), self.h2_xbox_kit()
+
+        def wanted() -> List[Tuple[H2Level, str]]:
+            if plan is None:
+                return []
+            stamps: Dict[str, str] = {}
+            try:
+                builder = read_h2_builder(builder_path, out, log=lambda line: None)
+                stamps = {level.file: h2_made_stamp(builder, plan, level, xbox_kit) for level in plan.levels}
+            except (InstallerError, OSError):
+                pass
+            return [(level, stamps.get(level.file, "")) for level in plan.levels]
+        return wanted
+
+    def take_status(self, host: str, found: Dict[str, GameStatus], error: str):
+        self.status_host = host
+        self.statuses = found
+        self.status_error = error
+        if found and host:
+            settings = load_settings()
+            settings["vita_host"] = self.host.get().strip()
+            save_settings(settings)
+        if found.get("halo-2") is not None and found["halo-2"].found and self.page == "game":
+            self.games["halo-2"].set(True)  # (Halo 2 is there: keep it right too)
+        if self.page in ("game", "status"):
+            self.show(self.page)
+
+    def status_stale(self) -> bool:
+        """Whether the statuses are not this destination's."""
+        if self.on_pc:
+            return self.status_host != "" or not self.statuses
+        if not self.by_ftp:
+            return False
+        try:
+            return self.status_host != self._host_port()[0] or not self.statuses
+        except InstallerError:
+            return True
+
+    def page_status(self):
+        ttk, px = self.ttk, self.px
+        if self.on_pc:
+            self.statuses = {"halo-ce": pc_status(self.install_folder.get().strip())}
+            self.status_host = ""
+            self.status_error = ""
+        elif self.by_ftp and self.status_stale():
+            self.statuses = {}
+            self.probe_vita(self.out.get(), self.h2_wanted())
+            self.text("Looking at the PS Vita at %s..." % self.host.get().strip())
+            return
+        elif self.by_ftp and (self.prober and self.prober.is_alive()):
+            self.text("Looking at the PS Vita at %s..." % self.host.get().strip())
+            return
+        if not self.by_ftp and not self.on_pc:
+            self.text("Setup gathers the files in %s; you copy them with VitaShell's USB mode, so it cannot see what "
+                      "the Vita has. Every file chosen is gathered." % self.out.get(), pady=(0, px(8)))
+            return
+        if not self.statuses:
+            self.text("The PS Vita at %s did not answer: %s" % (self.host.get().strip(), self.status_error),
+                      pady=(0, px(8)))
+            self.text("Click Back and check the address, or Next to install everything chosen.")
+            return
+        for key in self.chosen():
+            status = self.statuses.get(key)
+            if status is None:
+                continue
+            name = pick(GAMES, key).name
+            version = " (version %s)" % status.version if status.version else ""
+            self.text("%s%s: %s" % (name, version, status.line()), pady=(0, px(2)), font=self.font_bold)
+            lines = []
+            if status.missing:
+                lines.append("Missing: " + ", ".join(status.missing[:8]) +
+                             (" and %d more" % (len(status.missing) - 8) if len(status.missing) > 8 else ""))
+            if status.outdated:
+                lines.append("Out of date: " + ", ".join(status.outdated[:8]) +
+                             (" and %d more" % (len(status.outdated) - 8) if len(status.outdated) > 8 else ""))
+            lines += status.notes
+            for line in lines:
+                self.text(line, indent=20)
+            if status.state != "good":
+                verb = "Fix" if status.state == "fix" else "Install"
+                box = ttk.Checkbutton(self.body, text="%s %s (only what is missing or out of date is sent)"
+                                      % (verb, name), variable=self.fix[key], command=self.update_buttons)
+                box.pack(anchor="w", padx=(px(20), 0), pady=(px(2), 0))
+                if key == "halo-ce":
+                    box.state(["disabled"])  # (required: always put right)
+                    self.fix[key].set(True)
+            ttk.Frame(self.body, height=px(8)).pack()
+
+    def leave_status(self) -> bool:
+        if self.prober and self.prober.is_alive():
+            self.complain("Setup is still looking at the Vita: wait a moment.")
+            return False
+        ce = self.statuses.get("halo-ce")
+        if ce is not None and "the game (its VPK)" in ce.missing and not self.vpk.get().strip():
+            self.complain("The game is not on the Vita and no game package (VPK) was chosen: go back to the "
+                          "Destination page and choose halo-ce-vita-<version>-vita.vpk.")
+            return False
+        return True
+
+    def game_work(self, game: str) -> bool:
+        """Whether a game's steps run: it is ticked, and either Setup cannot
+        see what is there, or something of it is missing and its fix is on."""
+        if game not in self.chosen():
+            return False
+        status = self.statuses.get(game)
+        if status is None or self.status_stale():
+            return True
+        return status.state != "good" and (game == "halo-ce" or self.fix[game].get())
 
     def page_platform(self):
         for choice in PLATFORMS:
@@ -5375,12 +5798,16 @@ class InstallerWindow:
             return
         self.test_result.set("Connecting...")
         self.test_button.state(["disabled"])
+        typed = self.host.get().strip()
 
         def run():
             client = VitaFtp(host, port, 5.0)
             try:
                 client.connect()
                 self.messages.put(("tested", "Connected to the Vita at %s:%d." % (host, port)))
+                settings = load_settings()
+                settings["vita_host"] = typed
+                save_settings(settings)
             except FtpError as error:
                 self.messages.put(("tested", str(error)))
             finally:
@@ -5489,19 +5916,25 @@ class InstallerWindow:
                 "Shortcuts: %s" % (", ".join(shortcuts) or "none")]
         where = "Install on: PS Vita at %s:%d, in %s" % (self._host_port() + (VITA_GAME_FOLDER,)) if self.by_ftp else \
             "Gather the files for the PS Vita in %s (you copy them with VitaShell's USB mode)" % self.out.get()
-        if self.halo2 and self.h2_plan is not None:
+        lines = [where]
+        for key in self.chosen():  # (what Setup found, per game, and what it does about it)
+            status = self.statuses.get(key)
+            if status is not None and not self.status_stale():
+                doing = status.line() if self.game_work(key) or status.state == "good" else "left as it is"
+                lines.append("%s: %s" % (pick(GAMES, key).name, doing))
+        if self.game_work("halo-ce"):
+            lines += ["", "Halo CE:"] + self.source_lines() + [
+                "Game package: %s" % (os.path.basename(self.vpk.get()) if self.vpk.get().strip() else "none chosen")]
+        if self.game_work("halo-2") and self.h2_plan is not None:
             plan = self.h2_plan
-            return [where, "Halo 2 maps: %d" % len(plan.levels),
-                    "    " + ", ".join(level.name for level in plan.levels),
-                    "From your MCC:", "    %s" % plan.folder,
-                    "Level builder:", "    %s" % self.h2_builder.get().strip(),
-                    "To the Vita: %s (it needs %s free)" % (human_size(plan.vita_size), human_size(plan.vita_free_needed)),
-                    "Time: making the maps %s%s" % (h2_time_text(plan.build_seconds()), ", copying over FTP %s"
-                                                     % h2_time_text(plan.ftp_seconds()) if self.by_ftp else ""),
-                    "Files gathered in:", "    %s" % self.out.get()]
-        return [where] + self.source_lines() + [
-            "Game package: %s" % (os.path.basename(self.vpk.get()) if self.vpk.get().strip() else "none chosen"),
-            "Files gathered in:", "    %s" % self.out.get()]
+            lines += ["", "Halo 2 maps: %d" % len(plan.levels),
+                      "    " + ", ".join(level.name for level in plan.levels),
+                      "From your MCC:", "    %s" % plan.folder,
+                      "Level builder:", "    %s" % self.h2_builder.get().strip(),
+                      "To the Vita: %s (it needs %s free)" % (human_size(plan.vita_size), human_size(plan.vita_free_needed)),
+                      "Time: making the maps %s%s" % (h2_time_text(plan.build_seconds()), ", copying over FTP %s"
+                                                       % h2_time_text(plan.ftp_seconds()) if self.by_ftp else "")]
+        return lines + ["", "Files gathered in:", "    %s" % self.out.get()]
 
     def page_installing(self):
         ttk, px = self.ttk, self.px
@@ -5620,6 +6053,15 @@ class InstallerWindow:
         log = self.log
         if plan is None:
             raise InstallerError("Go back to the Halo 2 Files page first.")
+        status = self.statuses.get("halo-2")
+        if status is not None and not self.status_stale() and status.found:
+            # (the Vita has some of the maps right: only the others are made)
+            wanted = set(status.missing) | set(status.outdated)
+            levels = [level for level in plan.levels if level.name in wanted]
+            stems = {level.stem + ".map" for level in plan.levels if level not in levels}
+            plan = dataclass_replace(plan, levels=levels, files=[item for item in plan.files
+                                                                 if item.parts[-1] not in stems])
+            self.log("Halo 2 maps to make: %d of %d (the Vita has the others)" % (len(levels), len(self.h2_plan.levels)))
         tasks = []
 
         def files(step):
@@ -5643,13 +6085,22 @@ class InstallerWindow:
         host, port = self._host_port() if self.by_ftp else ("", 0)
         vpk = self.vpk.get().strip()
         halo2 = self.halo2
-        tasks = self.halo2_tasks(out) if halo2 else self.game_tasks(out)
+        ce_work, h2_work = self.game_work("halo-ce"), self.game_work("halo-2")
+        tasks = (self.game_tasks(out) if ce_work else []) + (self.halo2_tasks(out) if h2_work else [])
+        ce = self.statuses.get("halo-ce")
+        app_there = ce is not None and not self.status_stale() and ce.found and "the game (its VPK)" not in ce.missing
+        if app_there and vpk and ce.version and ce.version >= app_version_of(VERSION):
+            vpk = ""  # (the Vita's game is this version or newer: the package is not sent again)
+        if not (ce_work or h2_work) and not vpk:  # (the Vita was seen and has it all)
+            def nothing(step):
+                self.log("Everything chosen is on the Vita already: nothing to do")
+            return [InstallTask("Nothing to do: everything is there", 1, nothing)]
 
         def send(step):
             items = staged_uploads(out)
             if not items:
                 raise InstallerError("Nothing to copy in %s." % out)
-            if not halo2:
+            if ce_work:
                 status = pc_files_status(out)
                 if not status.complete:
                     raise InstallerError(pc_files_help(status.missing))
@@ -5657,8 +6108,9 @@ class InstallerWindow:
             self.log(log_line % (len(items), human_size(sum(item.size for item in items)), host, port))
             upload_files(host, items, port, False, step, self.log, self.cancel)
         if self.by_ftp:
-            tasks.append(InstallTask("Sending the files to the Vita", max(
-                self.h2_plan.vita_size if halo2 and self.h2_plan else self.game_bytes, 1 << 30), send))
+            if ce_work or h2_work:
+                tasks.append(InstallTask("Sending the files to the Vita", max(
+                    self.h2_plan.vita_size if halo2 and self.h2_plan else self.game_bytes, 1 << 30), send))
             if vpk:
                 tasks.append(InstallTask("Sending the game package to the Vita", 64 << 20,
                                          lambda step: upload_vpk(host, vpk, port, step, self.log, self.cancel)))
@@ -5792,6 +6244,8 @@ class InstallerWindow:
                         self.bar["value"] = 1000 * done // total if total else 0
                     self.current_file.set(text)
                     self.percent.set("%d%%%s" % (100 * done // total if total else 100, self.time_left(done, total)))
+                elif message[0] == "status":
+                    self.take_status(message[1], message[2], message[3])
                 elif message[0] == "tested":
                     self.test_result.set(message[1])
                     if self.page == "destination" and not self.on_pc and self.test_button.winfo_exists():

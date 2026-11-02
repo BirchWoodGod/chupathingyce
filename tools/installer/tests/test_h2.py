@@ -525,6 +525,7 @@ def test_halo_2_in_the_window_end_to_end(root, tmp_path, monkeypatch):
     import time as time_module
     library = tmp_path / "SteamLibrary"
     maps, _ = make_h2(str(library.joinpath(*MCC_PARTS)))
+    fakes.make_mcc(str(library.joinpath(*MCC_PARTS)))  # (Halo CE's MCC files too: it is always ticked)
     monkeypatch.setattr(hcv, "steam_library_folders", lambda: [str(library)])
     xbox = tmp_path / "xbox"
     make_xbox(str(xbox))
@@ -536,12 +537,15 @@ def test_halo_2_in_the_window_end_to_end(root, tmp_path, monkeypatch):
     advance(window, root, "license")
     window.accepted.set("yes")
     advance(window, root, "game")
-    radios(window)["Halo 2"].invoke()
+    assert checks(window)["Halo: Combat Evolved (required)"].instate(["disabled", "selected"])
+    assert checks(window)["Halo 3"].instate(["disabled"])
+    checks(window)["Halo 2"].invoke()
     root.update()
+    assert window.chosen() == ("halo-ce", "halo-2")
     advance(window, root, "platform")
     assert window.platform.get() == "vita"
     assert radios(window)["PC"].instate(["disabled"])
-    advance(window, root, "halo2_files")
+    advance(window, root, "game_files", "halo2_files")
     assert window.h2_list.size() == len(hcv.h2_levels())
     assert len(window.h2_list.curselection()) == len(hcv.h2_levels())
     window.h2_list.selection_clear(0, "end")
@@ -564,7 +568,7 @@ def test_halo_2_in_the_window_end_to_end(root, tmp_path, monkeypatch):
         if text.startswith("ux0: has at least"):
             check.invoke()
     root.update()
-    advance(window, root, "ready")
+    advance(window, root, "status", "ready")
     summary = "\n".join(window.summary())
     assert "Halo 2 maps: 2" in summary and "Lockout, Zanzibar" in summary and "VitaShell's USB mode" in summary
     window.next_button.invoke()
