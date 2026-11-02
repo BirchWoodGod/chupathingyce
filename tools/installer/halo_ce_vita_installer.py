@@ -3085,6 +3085,37 @@ class VitaFtp:
         entry = entries.get(name.lower())
         return None if entry is None or entry.directory else entry.size
 
+    def download(self, directory: str, name: str, maximum: int = 1 << 20) -> Optional[bytes]:
+        """A small file of the Vita's (the manifest), or None when it is not
+        there."""
+        check_name(name)
+        entries = self.list_directory(directory)
+        if not entries or name.lower() not in entries or entries[name.lower()].directory:
+            return None
+        data = self._data_connection()
+        chunks = []
+        received = 0
+        try:
+            code, reply = self.command("RETR %s/%s" % (directory, name), ok=(125, 150, 226, 250, 550))
+            if code == 550:
+                return None
+            while True:
+                try:
+                    chunk = data.recv(65536)
+                except OSError as error:
+                    raise FtpLost("the copy of %s from the Vita stopped (%s)" % (name, error))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                received += len(chunk)
+                if received > maximum:
+                    raise FtpError("%s on the Vita is too long" % name)
+        finally:
+            data.close()
+        if code in (125, 150):
+            self._final_reply()
+        return b"".join(chunks)
+
 
 @dataclass
 class UploadItem:
@@ -3130,6 +3161,88 @@ def staged_uploads(staging: str) -> List[UploadItem]:
     return items
 
 
+# Halo 2's files are resumed by content: every .h2menu is 621116 bytes, so a
+# file made again by a newer builder would pass a size check and never be
+# sent again. A small manifest on the Vita (saves/t/h2/h2-manifest.txt: one
+# line a file - its SHA-256, size, place and the level's builder stamp) says
+# what is there; a file whose line differs from the local file's is sent.
+H2_MANIFEST = "h2-manifest.txt"
+H2_MANIFEST_FOLDER = VITA_GAME_FOLDER + "/" + "/".join(STAGING_H2_LEVELS)
+H2_MANIFEST_MAXIMUM = 1 << 20
+HASH_CACHE_FILE = "hash-cache.json"
+
+
+def h2_upload_item(item: UploadItem) -> bool:
+    """Whether an upload is one of Halo 2's, resumed by content."""
+    name = item.name.lower()
+    if item.folder == H2_MANIFEST_FOLDER:
+        return name != H2_MANIFEST
+    if item.folder == VITA_GAME_FOLDER + "/" + STAGING_MAPS:
+        stem = name[:-4] if name.endswith(".map") else ""
+        stems = {file for file, _ in H2_MULTIPLAYER_MAPS + H2_CAMPAIGN_MAPS} | set(H2_RENAMED.values()) | \
+            set(H2_SHARED_MAPS) | {H2_CAMPAIGN_SHARED_MAP}
+        return (name.startswith("sounds_") and name.endswith(".dat")) or stem in stems
+    return False
+
+
+def read_manifest(text: Optional[bytes]) -> Dict[str, Tuple[str, int, str]]:
+    """{folder/name: (sha256, size, stamp)} from the manifest's lines."""
+    found: Dict[str, Tuple[str, int, str]] = {}
+    if not text:
+        return found
+    for line in text.decode("utf-8", "replace").splitlines():
+        words = line.split("\t")
+        if len(words) == 4 and re.fullmatch(r"[0-9a-f]{64}", words[0]) and words[1].isdigit():
+            found[words[2]] = (words[0], int(words[1]), words[3])
+    return found
+
+
+def manifest_text(entries: Dict[str, Tuple[str, int, str]]) -> bytes:
+    return "".join("%s\t%d\t%s\t%s\n" % (sha, size, place, stamp)
+                   for place, (sha, size, stamp) in sorted(entries.items())).encode("utf-8")
+
+
+def file_digest(path: str) -> str:
+    """The file's SHA-256, remembered by its size and time in a small cache
+    beside the settings (the sound files are a gigabyte)."""
+    cache_path = os.path.join(os.path.dirname(settings_path()), HASH_CACHE_FILE)
+    try:
+        with open(cache_path, "r", encoding="utf-8") as file:
+            cache = json.load(file)
+        if not isinstance(cache, dict):
+            cache = {}
+    except (OSError, ValueError):
+        cache = {}
+    stat = os.stat(path)
+    key = os.path.abspath(path)
+    entry = cache.get(key)
+    if isinstance(entry, list) and len(entry) == 3 and entry[0] == stat.st_size and entry[1] == stat.st_mtime_ns and \
+            isinstance(entry[2], str) and re.fullmatch(r"[0-9a-f]{64}", entry[2]):
+        return entry[2]
+    digest = file_sha256(path)
+    cache[key] = [stat.st_size, stat.st_mtime_ns, digest]
+    if len(cache) > 2000:
+        cache = dict(list(cache.items())[-1000:])
+    try:
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        with open(cache_path + ".part", "w", encoding="utf-8") as file:
+            json.dump(cache, file)
+        os.replace(cache_path + ".part", cache_path)
+    except OSError:
+        pass
+    return digest
+
+
+def item_stamp(item: UploadItem) -> str:
+    """A level file's builder stamp (<stem>.made beside it), or '-'."""
+    stem = item.name.rsplit(".", 1)[0]
+    try:
+        with open(os.path.join(os.path.dirname(item.local), stem + H2_MADE_SUFFIX), "r", encoding="utf-8") as file:
+            return file.read(256).strip().replace("\t", " ") or "-"
+    except OSError:
+        return "-"
+
+
 def upload_files(host: str, items: List[UploadItem], port: int = FTP_PORT, replace: bool = False,
                  progress: Progress = _no_progress, log: Callable[[str], None] = print,
                  cancel: Optional[threading.Event] = None, attempts: int = 6, retry_wait: float = 3.0,
@@ -3145,10 +3258,30 @@ def upload_files(host: str, items: List[UploadItem], port: int = FTP_PORT, repla
     listings: Dict[str, Optional[Dict[str, RemoteEntry]]] = {}
     failures = 0
     copied_now = set()
+    # (Halo 2's files: the Vita's manifest, read once connected; written
+    # again after each of them sent, so a stopped run keeps its place)
+    by_content = any(h2_upload_item(item) for item in items)
+    manifest: Dict[str, Tuple[str, int, str]] = {}
+    manifest_read = False
+    manifest_local = os.path.join(os.path.dirname(settings_path()), H2_MANIFEST)
 
     def connect():
         client.connect()
         listings.clear()
+
+    def manifest_fetch():
+        nonlocal manifest, manifest_read
+        if by_content and not manifest_read:
+            manifest = read_manifest(client.download(vita_path(H2_MANIFEST_FOLDER), H2_MANIFEST, H2_MANIFEST_MAXIMUM))
+            manifest_read = True
+
+    def manifest_send():
+        os.makedirs(os.path.dirname(manifest_local), exist_ok=True)
+        with open(manifest_local, "wb") as file:
+            file.write(manifest_text(manifest))
+        client.make_directories(vita_path(H2_MANIFEST_FOLDER))
+        client.upload(manifest_local, vita_path(H2_MANIFEST_FOLDER), H2_MANIFEST)
+        listings.pop(H2_MANIFEST_FOLDER, None)
 
     def listing(folder: str) -> Dict[str, RemoteEntry]:
         if folder not in listings:
@@ -3168,9 +3301,16 @@ def upload_files(host: str, items: List[UploadItem], port: int = FTP_PORT, repla
                 if cancel is not None and cancel.is_set():
                     raise Cancelled()
                 try:
+                    manifest_fetch()
                     remote = listing(item.folder).get(item.name.lower())
-                    if (remote and not remote.directory and remote.size == item.size and
-                            not (replace and item.local not in copied_now)):
+                    there = remote is not None and not remote.directory and remote.size == item.size
+                    place = item.folder + "/" + item.name
+                    digest = file_digest(item.local) if h2_upload_item(item) else ""
+                    if digest:
+                        # (by content: there, and the manifest says it is this file)
+                        there = there and place in manifest and manifest[place][0] == digest and \
+                            manifest[place][1] == item.size
+                    if there and not (replace and item.local not in copied_now):
                         skipped += 1
                         log("%s: already on the Vita" % item.name)
                         break
@@ -3183,6 +3323,9 @@ def upload_files(host: str, items: List[UploadItem], port: int = FTP_PORT, repla
                     copied_now.add(item.local)
                     copied += 1
                     log("%s: copied (%s)" % (item.name, human_size(item.size)))
+                    if digest:
+                        manifest[place] = (digest, item.size, item_stamp(item))
+                        manifest_send()
                     break
                 except Cancelled:
                     raise

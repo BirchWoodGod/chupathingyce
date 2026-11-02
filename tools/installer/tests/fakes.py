@@ -662,3 +662,149 @@ class FakeVita:
 
     def path(self, *parts):
         return os.path.join(self.root, "ux0_", *parts)
+
+
+class MiniVita:
+    """A VitaShell-like FTP server of this file's own (no pyftpdlib needed):
+    USER/PASS, TYPE, PASV, CWD, MKD, LIST (Unix lines), STOR, RETR, QUIT, on
+    127.0.0.1; paths /ux0:/data/... mapped under `root`/data/..."""
+
+    def __init__(self, root):
+        import socket
+        import threading
+        self.root = root
+        os.makedirs(root, exist_ok=True)
+        self.commands = []
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(4)
+        self.port = self.listener.getsockname()[1]
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    def path(self, *parts):
+        return os.path.join(self.root, *parts)
+
+    def _local(self, ftp_path):
+        parts = [part for part in ftp_path.replace("\\", "/").split("/") if part]
+        if parts and parts[0].endswith(":"):
+            parts = parts[1:]
+        return os.path.join(self.root, *parts) if parts else self.root
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exception):
+        self.stop.set()
+        try:
+            self.listener.close()
+        except OSError:
+            pass
+        self.thread.join(2.0)
+
+    def _serve(self):
+        import socket
+        while not self.stop.is_set():
+            try:
+                self.listener.settimeout(0.2)
+                conn, _ = self.listener.accept()
+            except OSError:
+                continue
+            try:
+                self._session(conn)
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+    def _session(self, conn):
+        import socket
+        conn.settimeout(5.0)
+        conn.sendall(b"220 MiniVita\r\n")
+        cwd = "/"
+        data_listener = None
+        buffer = b""
+        while True:
+            while b"\n" not in buffer:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buffer += chunk
+            line, _, buffer = buffer.partition(b"\n")
+            line = line.decode("utf-8", "replace").strip()
+            command, _, argument = line.partition(" ")
+            command = command.upper()
+            self.commands.append(command)
+            if command == "USER":
+                conn.sendall(b"331 ok\r\n")
+            elif command == "PASS":
+                conn.sendall(b"230 ok\r\n")
+            elif command == "TYPE":
+                conn.sendall(b"200 ok\r\n")
+            elif command == "QUIT":
+                conn.sendall(b"221 bye\r\n")
+                return
+            elif command == "CWD":
+                if os.path.isdir(self._local(argument)):
+                    cwd = argument
+                    conn.sendall(b"250 ok\r\n")
+                else:
+                    conn.sendall(b"550 no\r\n")
+            elif command == "MKD":
+                try:
+                    os.makedirs(self._local(argument), exist_ok=True)
+                    conn.sendall(b"257 ok\r\n")
+                except OSError:
+                    conn.sendall(b"550 no\r\n")
+            elif command == "PASV":
+                data_listener = socket.socket()
+                data_listener.bind(("127.0.0.1", 0))
+                data_listener.listen(1)
+                data_listener.settimeout(5.0)
+                port = data_listener.getsockname()[1]
+                conn.sendall(("227 Entering Passive Mode (127,0,0,1,%d,%d)\r\n" % (port // 256, port % 256)).encode())
+            elif command in ("LIST", "STOR", "RETR"):
+                if data_listener is None:
+                    conn.sendall(b"425 no data connection\r\n")
+                    continue
+                if command == "LIST":
+                    folder = self._local(cwd)
+                    lines = []
+                    for name in sorted(os.listdir(folder)):
+                        full = os.path.join(folder, name)
+                        kind = "d" if os.path.isdir(full) else "-"
+                        lines.append("%srw-r--r-- 1 vita vita %d Oct  8 00:31 %s\r\n" % (kind, os.path.getsize(full) if kind == "-" else 0, name))
+                    conn.sendall(b"150 ok\r\n")
+                    data, _ = data_listener.accept()
+                    data.sendall("".join(lines).encode())
+                    data.close()
+                    conn.sendall(b"226 done\r\n")
+                elif command == "STOR":
+                    target = self._local(argument)
+                    conn.sendall(b"150 ok\r\n")
+                    data, _ = data_listener.accept()
+                    data.settimeout(5.0)
+                    with open(target, "wb") as file:
+                        while True:
+                            chunk = data.recv(65536)
+                            if not chunk:
+                                break
+                            file.write(chunk)
+                    data.close()
+                    conn.sendall(b"226 done\r\n")
+                else:
+                    target = self._local(argument)
+                    if not os.path.isfile(target):
+                        conn.sendall(b"550 no\r\n")
+                    else:
+                        conn.sendall(b"150 ok\r\n")
+                        data, _ = data_listener.accept()
+                        with open(target, "rb") as file:
+                            data.sendall(file.read())
+                        data.close()
+                        conn.sendall(b"226 done\r\n")
+                data_listener.close()
+                data_listener = None
+            else:
+                conn.sendall(b"502 no\r\n")
