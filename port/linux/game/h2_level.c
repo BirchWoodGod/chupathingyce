@@ -6841,10 +6841,13 @@ H2_ALIGN static boolean lightmaps_begin(struct build *build)
 	/* (MCC's pages are 32-bit colour, not the Xbox's palettes: their light
 	times 4 is mostly white - flat. A response like this engine's own
 	levels (warm sun, readable shadows), chosen against MCC Blood Gulch:
-	times 3 of the light to the 1.6, its colour 1.3 times as strong.
-	HALO_H2_LIGHTMAP_SCALE/_GAMMA/_SATURATION/_SHIFT set any) */
+	times 2.4 of the light to the 1.6, its colour 1.3 times as strong -
+	the classic tier, the Vita's: 3 drew it 5-15 percent brighter than the
+	PC's Halo 2 tier; 2.4 the nearest of 2.2-3 over ten maps' four spots
+	(mean abs diff 8.1 -> 5.5). HALO_H2_LIGHTMAP_SCALE/_GAMMA/_SATURATION/
+	_SHIFT set any) */
 	if (!scale && h2_cache_is_mcc(build->cache))
-		build->lightmap_scale = 3.0f;
+		build->lightmap_scale = 2.4f;
 	build->lightmap_shift = getenv("HALO_H2_LIGHTMAP_SHIFT") ? atol(getenv("HALO_H2_LIGHTMAP_SHIFT")) :
 		h2_lighting_lightmap_shift();
 	build->lightmap_gamma = getenv("HALO_H2_LIGHTMAP_GAMMA") ? (float)atof(getenv("HALO_H2_LIGHTMAP_GAMMA")) :
