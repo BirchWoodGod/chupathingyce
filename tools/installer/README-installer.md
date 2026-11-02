@@ -92,13 +92,16 @@ the builder.
   space on `ux0:`.
 - **Installing.** MCC's files are copied into the folder (the map, `shared.map`,
   `mainmenu.map`, `sounds_neutral.dat` and your language's `sounds_<xx>.dat`,
-  into `maps/`), the builder runs once per map (about 20-30 seconds each on a
+  into `halo2/maps/`), the builder runs once per map (about 20-30 seconds each on a
   recent PC; its logs are in `h2-build/`), and the levels it made land in
-  `saves/t/h2/` (`<map>.map`, `.h2hud`, `.h2menu`, `h2kit.pack`,
-  `emblems.h2emblem`). Then everything goes to
-  `ux0:data/haloce-vita/maps` and `ux0:data/haloce-vita/saves/t/h2`. A
+  `halo2/levels/` (`<map>.map`, `.h2hud`, `.h2menu`, `h2kit.pack`,
+  `emblems.h2emblem`). Then everything goes to Halo 2's own folder on the
+  Vita, beside Halo CE's: `ux0:data/haloce-vita/halo2/maps` and
+  `ux0:data/haloce-vita/halo2/levels` (Halo 3 will get `halo3/` the same
+  way). The game still reads a card set up before (Halo 2's maps in `maps/`,
+  its levels in `saves/t/h2/`), but Setup writes only the new folders. A
   stopped run goes on from where it was: Halo 2's files are resumed by
-  content (a small manifest on the Vita, `saves/t/h2/h2-manifest.txt`, keeps
+  content (a small manifest on the Vita, `halo2/levels/h2-manifest.txt`, keeps
   each file's hash and its level's builder stamp; a file whose line differs
   is sent again, so a map made again by a newer builder reaches the Vita even
   when its size did not change), Halo CE's by size as before; a map made
