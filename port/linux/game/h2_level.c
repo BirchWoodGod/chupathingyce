@@ -3750,7 +3750,17 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 				{
 					long map0 = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, map_block));
 					long map1 = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, map_block + 0xC));
+					long template_tag = h2_cache_reference(build->cache, t.address);
+					char const *layer_template = template_tag != NONE ? h2_cache_tag_name(build->cache, template_tag) : "";
 
+					/* (a cloud layer only: the second section is Relic's
+					sky_one_alpha_env band, default maps in its first slots -
+					read as a cloud map and mask it painted a black sector into
+					the sea's reflection, the ripples dotted with it) */
+					if (map0 != NONE && map1 != NONE && (!strstr(layer_template, "clouds") ||
+						strstr(h2_cache_tag_name(build->cache, map0), "\\default_") ||
+						strstr(h2_cache_tag_name(build->cache, map1), "\\default_")))
+						map0 = NONE;
 					if (map0 != NONE && map1 != NONE)
 					{
 						cloud_map = image_decoded_alpha_limit(build, map0, &cw, &ch, 1024);
