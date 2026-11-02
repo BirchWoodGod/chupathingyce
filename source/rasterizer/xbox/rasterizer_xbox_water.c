@@ -1069,7 +1069,15 @@ void rasterizer_water_draw(
 				!TEST_FLAG(water->flags, _shader_transparent_water_no_depth_write_bit);
 			if (water_needs_update_flag)
 			{
-				rasterizer_water_build_bumpmap(group->shader);
+				{
+					/* (perf probe: the ripple map's render-to-texture on its own) */
+					extern void halo_render_subphase_begin(int id, const char *name);
+					extern void halo_render_subphase_end(int id);
+
+					halo_render_subphase_begin(49, "tg_water_bump");
+					rasterizer_water_build_bumpmap(group->shader);
+					halo_render_subphase_end(49);
+				}
 				water_needs_update_flag = FALSE;
 			}
 

@@ -372,11 +372,11 @@ struct rendered_cluster *rendered_cluster_get(
 #include <stdlib.h>
 #include "fine_profile.h"
 static int render_profile_enabled = -1;
-static unsigned long long render_phase_started, render_phase_us[40];
+static unsigned long long render_phase_started, render_phase_us[56];
 /* the draws each phase records (d3d8_gxm.c), stream and immediate */
 void halo_render_draw_counts(unsigned long *stream, unsigned long *immediate);
-static unsigned long render_phase_draws_started[2], render_phase_draws[40][2];
-static const char *render_phase_name[40];
+static unsigned long render_phase_draws_started[2], render_phase_draws[56][2];
+static const char *render_phase_name[56];
 static unsigned long render_profile_frames;
 unsigned long long vita_host_time_us(void);
 void platform_log(const char *format, ...);
@@ -484,17 +484,35 @@ const char *halo_render_phase_names[64];
 		halo_render_draw_counts(&stream_now, &immediate_now); \
 		render_phase_draws[phase][0] += stream_now - render_phase_draws_started[0]; \
 		render_phase_draws[phase][1] += immediate_now - render_phase_draws_started[1]; } } while (0)
+/* (perf/vita-fable) sub-phases inside a phase, timed from other files
+(rasterizer_transparent_geometry.c: the sort, the water, the rest), ids 41
+and up, nested freely (each keeps its own start); they add to this line
+alongside the phases that hold them */
+static unsigned long long render_subphase_started[56];
+void halo_render_subphase_begin(int id, const char *name)
+{
+	if (render_profile_enabled < 0) { const char *e = getenv("HALO_RENDER_PROFILE"); render_profile_enabled = e ? atoi(e) : 0; }
+	if (render_profile_enabled <= 0 || id < 41 || id >= 56) return;
+	render_phase_name[id] = name;
+	render_subphase_started[id] = render_now();
+}
+void halo_render_subphase_end(int id)
+{
+	if (render_profile_enabled <= 0 || id < 41 || id >= 56 || !render_subphase_started[id]) return;
+	render_phase_us[id] += render_now() - render_subphase_started[id];
+	render_subphase_started[id] = 0;
+}
 static void render_phase_report(void)
 {
 	char line[1600]; int n = 0, i;
 	if (render_profile_enabled <= 0 || ++render_profile_frames % 300) return;
-	for (i = 0; i < 40; i++) { if (!render_phase_name[i]) continue;
+	for (i = 0; i < 56; i++) { if (!render_phase_name[i]) continue;
 		n += snprintf(line + n, sizeof(line) - n, render_profile_enabled > 1 ? " %s %.3f" : " %s %.1f", render_phase_name[i],
 			render_phase_us[i] / 1000.0 / 300.0); render_phase_us[i] = 0; }
 	platform_log("render-profile (ms/frame):%s", line);
 	/* and the draws per frame each phase recorded, stream+immediate */
 	n = 0;
-	for (i = 0; i < 40; i++) { if (!render_phase_name[i] || !(render_phase_draws[i][0] + render_phase_draws[i][1])) continue;
+	for (i = 0; i < 56; i++) { if (!render_phase_name[i] || !(render_phase_draws[i][0] + render_phase_draws[i][1])) continue;
 		n += snprintf(line + n, sizeof(line) - n, " %s %.0f+%.0f", render_phase_name[i], render_phase_draws[i][0] / 300.0,
 			render_phase_draws[i][1] / 300.0);
 		render_phase_draws[i][0] = render_phase_draws[i][1] = 0; }
@@ -506,6 +524,8 @@ static void render_phase_report(void)
 #define RENDER_PHASE_BEGIN_ID(phase, name) ((void)0)
 #define RENDER_PHASE_END(phase, name) ((void)0)
 #define RENDER_PHASE_REPORT() ((void)0)
+void halo_render_subphase_begin(int id, const char *name) { (void)id; (void)name; }
+void halo_render_subphase_end(int id) { (void)id; }
 #endif
 
 #ifdef HALO_LINUX
