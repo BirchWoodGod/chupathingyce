@@ -4132,7 +4132,11 @@ H2_ALIGN static void h2fx_weather_write(struct region *r, unsigned long root, st
 	{
 		unsigned char *c = o + 0x134 + 0x10 * k;
 
-		writef(c, getenv("HALO_H2_WEATHER_TEST") ? 1.0f : w->opacity[k]);
+		/* (snow: Halo 2's opacity bounds - Lockout's 0.05-0.06 - are not an
+		alpha its flakes are drawn at: the kit draws them white; drawn at
+		0.05 here they vanished. Full, as the kit shows them; rain keeps its
+		own, which reads right on Backwash) */
+		writef(c, getenv("HALO_H2_WEATHER_TEST") || !w->rain ? 1.0f : w->opacity[k]);
 		writef(c + 4, w->rain ? 0.8f : 1.0f);
 		writef(c + 8, w->rain ? 0.85f : 1.0f);
 		writef(c + 12, w->rain ? 0.9f : 1.0f);

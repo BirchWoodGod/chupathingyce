@@ -290,6 +290,9 @@ tick (port/linux/game/render_interpolation.c). Weather particles turn their
 acceleration and drift once an update: turn once per 30 Hz tick, and drift by
 the frame's share of a tick. This is the ticks the current update crosses. */
 static long weather_particle_update_ticks = 1;
+/* a Halo 2 weather particle's least width on screen, in pixels (see the
+render loop: Halo 2's point sprites are a pixel at least) */
+#define HALO2_WEATHER_MINIMUM_PIXELS (getenv("HALO_H2_WEATHER_PIXELS") ? (real)atof(getenv("HALO_H2_WEATHER_PIXELS")) : 3.0f)
 
 #endif
 static void weather_particle_update_physics(
@@ -932,6 +935,30 @@ static void weather_particle_system_render(
 								direction = global_up3d;
 							}
 
+							real sprite_size = 2.f*particle->radius*type_definition->runtime_one_over_sprite_width;
+
+#ifdef HALO_LINUX
+							/* (port) a Halo 2 level's weather (h2_effects.c sets the
+							flags' top bit): Halo 2 draws its particles as point sprites
+							(weather_particle.vertex_shader: oPts = size / depth), which
+							Direct3D never draws smaller than a pixel, so a 0.005 wu
+							snow flake 5 wu away is still a pixel of white. A sprite
+							this engine would draw under HALO2_WEATHER_MINIMUM_PIXELS
+							across is drawn that wide instead: the flakes seen as the
+							kit's are, not a sub-pixel smear. Snow alone (bit 2,
+							h2_effects.c): rain's streaks read right as they are */
+							if ((type_definition->flags & 0x80000000UL) && (type_definition->flags & 4UL))
+							{
+								real pixels = (real)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);
+								real wu_per_pixel = pixels > 0.f ?
+									2.f*depth*(real)tan(0.5*render.camera.vertical_field_of_view)/pixels : 0.f;
+								/* (in the sprite's own units, as the size above) */
+								real least = 2.f*HALO2_WEATHER_MINIMUM_PIXELS*wu_per_pixel*type_definition->runtime_one_over_sprite_width;
+
+								if (sprite_size < least)
+									sprite_size = least;
+							}
+#endif
 							build_sprite(
 								&sprite_data,
 								type_definition->render_mode,
@@ -940,7 +967,7 @@ static void weather_particle_system_render(
 								&position,
 								direction,
 								particle->rotation,
-								2.f*particle->radius*type_definition->runtime_one_over_sprite_width,
+								sprite_size,
 								&particle->color,
 								fade_in*fade_out,
 								0);
