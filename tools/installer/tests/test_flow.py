@@ -30,10 +30,20 @@ MCC_PARTS = ("steamapps", "common", hcv.MCC_FOLDER_NAME)
 # -- the pages of each choice
 
 def test_flow_of_each_choice():
-    wizard = ("welcome", "license", "platform", "game_files", "destination", "ready", "installing", "finish")
+    wizard = ("welcome", "license", "game", "platform", "game_files", "destination", "ready", "installing", "finish")
     assert hcv.install_flow("vita") == wizard
     assert hcv.install_flow("pc") == wizard
     assert hcv.install_flow("pc", installed=True) == wizard[:1] + ("maintenance",) + wizard[1:]
+
+
+def test_flow_of_halo_2():
+    """Halo 2 has its own files page, and goes to the Vita alone."""
+    assert hcv.install_flow("vita", game="halo-2") == (
+        "welcome", "license", "game", "platform", "halo2_files", "destination", "ready", "installing", "finish")
+    with pytest.raises(hcv.InstallerError, match="reads your MCC"):
+        hcv.install_flow("pc", game="halo-2")
+    with pytest.raises(hcv.InstallerError, match="Unknown game"):
+        hcv.install_flow("vita", game="halo-5")
 
 
 def test_flow_of_repair_and_uninstall():
@@ -71,9 +81,10 @@ def test_greyed_platforms_cannot_be_picked():
 
 
 def test_a_second_game_adds_a_page_and_nothing_else():
-    two = hcv.GAMES + (hcv.Choice("halo-2", "Halo 2"),)
-    plain = hcv.install_flow("vita")
-    assert hcv.install_flow("vita", two) == plain[:2] + ("game",) + plain[2:]
+    one = hcv.GAMES[:1]
+    plain = hcv.install_flow("vita", one)
+    assert "game" not in plain
+    assert hcv.install_flow("vita") == plain[:2] + ("game",) + plain[2:]
 
 
 def test_run_tasks_maps_everything_onto_one_bar():

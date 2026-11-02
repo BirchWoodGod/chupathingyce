@@ -541,7 +541,7 @@ static unsigned char *tag_cache_room(unsigned char **room_end)
 				bsp_end = place + reference->file_size;
 		}
 	}
-#ifndef HALO_VITA
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 	/* (a Halo 2 level's structure bsps follow its tags with no room between:
 	a PC's packs go after the biggest of them. The bytes after the tags are
 	then not the packs', scene_packs_reserved_bytes) */
@@ -608,7 +608,7 @@ scratch is not free either */
 static void validate_room_tell(void)
 {
 	unsigned long before = scene_packs_reserved_bytes(), top = 0;
-#ifndef HALO_VITA
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 	unsigned char *base = physical_memory_get_tag_cache_base_address();
 
 	if (scene_packs.after_bsps)

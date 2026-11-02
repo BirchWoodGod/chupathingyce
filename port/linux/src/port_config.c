@@ -90,14 +90,14 @@ no extra enemies */
 
 /* Halo 2 levels' materials (port/linux/game/h2_materials.h): the Vita draws
 the cheap tier */
-#ifdef HALO_VITA
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 #define H2_MATERIALS_DEFAULT "\"cheap\""
 #else
 #define H2_MATERIALS_DEFAULT "\"full\""
 #endif
 /* Halo 2 levels' physics props (port/linux/game/ragdolls_props.c): the
 Vita moves fewer at once */
-#ifdef HALO_VITA
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 #define H2_PHYSICS_DEFAULT "\"reduced\""
 #else
 #define H2_PHYSICS_DEFAULT "\"full\""

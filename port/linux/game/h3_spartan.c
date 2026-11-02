@@ -1809,7 +1809,7 @@ H3_ALIGN boolean h3_spartan_maps_directory(char *out, unsigned long out_size)
 
 H3_ALIGN boolean h3_spartan_offered(void)
 {
-#ifdef HALO_VITA
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 	return FALSE;
 #else
 	static int offered = -1;

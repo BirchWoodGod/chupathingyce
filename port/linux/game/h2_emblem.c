@@ -83,7 +83,7 @@ enum
 
 	/* (0: the file's whole size, the source's) */
 	H2_EMBLEM_MAXIMUM_SIDE = 256,
-#ifdef HALO_VITA
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 	H2_EMBLEM_SIDE = 128,
 	H2_EMBLEM_WHOLE_SIDE = 64,
 	H2_EMBLEM_TEXTURES = 24,

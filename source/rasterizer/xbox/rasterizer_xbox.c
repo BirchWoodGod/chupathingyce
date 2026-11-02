@@ -2212,7 +2212,7 @@ static boolean rasterizer_texture_streaming(
 	{
 		const char *setting = getenv("HALO_TEXTURE_STREAMING");
 
-#ifdef HALO_VITA
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 		wanted = setting ? atoi(setting) != 0 : 1;
 #else
 		wanted = setting && atoi(setting) != 0;

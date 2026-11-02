@@ -161,9 +161,13 @@ def h2_builder_versions() -> str:
     names = ("H2_LEVEL_BUILDER_VERSION", "H2_WEAPONS_BUILDER_VERSION", "H2_OBJANIM_BUILDER_VERSION",
              "H2_MATERIALS_BUILDER_VERSION")
     found = {}
-    for header in (ROOT / "port/linux/game").glob("*.h"):
-        for name, value in re.findall(r"#define\s+(H2_[A-Z_]+_BUILDER_VERSION)\s+(\d+)", header.read_text(errors="replace")):
-            found[name] = value
+    for header in list((ROOT / "port/linux/game").glob("*.h")) + list((ROOT / "port/linux/game").glob("*.c")):
+        # (enumerators: `H2_LEVEL_BUILDER_VERSION = 265 + 5000 + 100 * 1,`; the
+        # weapons' is in h2_weapons.c)
+        for name, value in re.findall(r"\b(H2_[A-Z_]+_BUILDER_VERSION)\s*=\s*([0-9][0-9 +*-]*?)\s*,",
+                                      header.read_text(errors="replace")):
+            if re.fullmatch(r"[0-9 +*-]+", value):
+                found[name] = str(eval(value, {"__builtins__": {}}, {}))  # (digits and + - * only)
     return " ".join(f"{name}={found.get(name, '?')}" for name in names)
 
 

@@ -64,8 +64,47 @@ right. Cancel asks first.
    left to do on the Vita. If it stopped, **< Back** goes to Ready to Install
    to try again.
 
-Adding a game later is one entry in `GAMES`: a game page then shows up by
-itself. `install_flow()` gives the pages of each choice.
+`install_flow()` gives the pages of each choice.
+
+### Halo 2 (Project Ark 1.2.0)
+
+With Halo 2 picked on the **Choose a Game** page, Setup puts Halo 2's
+multiplayer maps on a PS Vita that already has Halo CE. The Vita is too slow
+to make a Halo 2 level from MCC's map, so Setup makes them on your PC with
+the **level builder**: the Vita game itself, built for your PC with the
+Vita's limits (`halo-ce-vita-<version>-h2-builder-windows.zip` or
+`-linux.tar.gz`, next to the VPK on the releases page; put it next to Setup).
+Everything comes from your own files: nothing of Halo 2's is in Setup or in
+the builder.
+
+- **Halo 2 Files.** Your MCC (found like Halo CE's) with Halo 2 installed;
+  the maps to make, with **All** and **None**; your Xbox Halo CE disc image or
+  game folder, from which Setup takes one map (`bloodgulch.map`: the Halo 2
+  weapons are made from it; not needed when a Manual run of Setup already put
+  it in the folder); the level builder. The line at the bottom says what goes
+  to the Vita, the free space it needs on `ux0:`, and how long making and
+  copying take.
+- **Destination.** The Vita's address and the folder as for Halo CE; **Send
+  over FTP**, or **Only gather them in that folder** to copy them yourself
+  with VitaShell's USB mode; a box to tick once you have checked the free
+  space on `ux0:`.
+- **Installing.** MCC's files are copied into the folder (the map, `shared.map`,
+  `mainmenu.map`, `sounds_neutral.dat` and your language's `sounds_<xx>.dat`,
+  into `maps/`), the builder runs once per map (about 20-30 seconds each on a
+  recent PC; its logs are in `h2-build/`), and the levels it made land in
+  `saves/t/h2/` (`<map>.map`, `.h2hud`, `.h2menu`, `h2kit.pack`,
+  `emblems.h2emblem`). Then everything goes to
+  `ux0:data/haloce-vita/maps` and `ux0:data/haloce-vita/saves/t/h2`. Files
+  already there at their size are skipped, so a stopped run goes on from
+  where it was; a map made before by the same builder is not made again.
+- **Sizes.** About 1.2 GB that every map shares (the sound files are most of
+  it) plus 45-70 MB a map; the game adds about 0.8 GB of cache on `ux0:` at
+  its first start. The Beaver Creek and District maps are left out for now.
+
+Without the window: `h2 --list`, then `h2 [MCC] --maps zanzibar,lockout
+--xbox DISC --builder ARCHIVE`, then `upload HOST`. The campaign missions are
+one setting away (`--campaign`, or `"halo2_campaign": true` in the settings
+file): not in the insider.
 
 ### A PC install
 
