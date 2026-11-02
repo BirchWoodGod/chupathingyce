@@ -659,6 +659,14 @@ static int read_fallback_directory(const char *host_directory, char *out, unsign
 	return 0;
 }
 
+/* (port) the other app's folder, only read, for this app's host folder
+`host_directory` (HALO_READ_FALLBACK): into `out`, TRUE when there is one -
+the GAME MANAGER counts the insider app's Halo CE maps there */
+int xbox_files_read_fallback_directory(const char *host_directory, char *out, unsigned long out_size)
+{
+	return read_fallback_directory(host_directory, out, out_size);
+}
+
 /* a write, a deletion or a rename under another app's folder: refused */
 static int read_fallback_write_refused(const char *host_path)
 {

@@ -89,11 +89,27 @@ static int host_open(char const *path)
 
 /* the Xbox path of a host path inside the folders this game maps (the maps folder, t:\\h2): "" for others */
 static char xbox_maps[512], xbox_h2[512];
+/* (the host folder the maps folder's missing files are read from - the insider app's: the stable app's - with its
+closing slash, or "") */
+static char fallback_maps[1024];
 static char const *xbox_path_of(char const *host_path, char *xbox_text, size_t size)
 {
 	char folder[1024];
 
 	xbox_text[0] = 0;
+	/* (read through the game's own maps path, which reads the other app's file: a raw host path is not opened on
+	the Vita) */
+	if (fallback_maps[0] && !strncmp(host_path, fallback_maps, strlen(fallback_maps)))
+	{
+		snprintf(xbox_text, size, "%s%s", xbox_maps, host_path + strlen(fallback_maps));
+		return xbox_text;
+	}
+	host_folder("d:\\halo2\\maps", folder, sizeof(folder));
+	if (!strncmp(host_path, folder, strlen(folder)))
+	{
+		snprintf(xbox_text, size, "d:\\halo2\\maps\\%s", host_path + strlen(folder));
+		return xbox_text;
+	}
 	host_folder(xbox_maps, folder, sizeof(folder));
 	if (!strncmp(host_path, folder, strlen(folder)))
 	{
@@ -220,8 +236,23 @@ static int header_problem(char const *path, unsigned long long real)
 	return -1;
 }
 
+int xbox_files_read_fallback_directory(const char *host_directory, char *out, unsigned long out_size);
+
+static void scan_maps_in(int game, char const *host_directory, char const *skip_directory, boolean halo2, int *checked);
+
 /* the maps of a folder, one game's (halo2: Halo 2's, else not); counted, sized, their headers read */
 static void scan_maps(int game, char const *directory, boolean halo2, int *checked, int total_guess)
+{
+	char folder[1024];
+
+	(void)total_guess;
+	host_folder(directory, folder, sizeof(folder));
+	scan_maps_in(game, folder, NULL, halo2, checked);
+}
+
+/* the same for a host folder (with its closing slash); a map that `skip_directory` (another host folder, or NULL) also
+has is not counted again */
+static void scan_maps_in(int game, char const *host_directory, char const *skip_directory, boolean halo2, int *checked)
 {
 	char folder[1024], base_path[1024];
 	void *listing;
@@ -229,7 +260,7 @@ static void scan_maps(int game, char const *directory, boolean halo2, int *check
 	size_t folder_length;
 
 	/* (the listing wants the folder without its closing slash) */
-	host_folder(directory, folder, sizeof(folder));
+	snprintf(folder, sizeof(folder), "%s", host_directory);
 	snprintf(base_path, sizeof(base_path), "%s", folder);
 	folder_length = strlen(folder);
 	while (folder_length > 1 && (folder[folder_length - 1] == '/' || folder[folder_length - 1] == '\\'))
@@ -237,7 +268,6 @@ static void scan_maps(int game, char const *directory, boolean halo2, int *check
 	listing = posix_directory_open(folder);
 	platform_log("game manager: maps folder %s: %s", folder, listing ? "listed" : "not opened");
 
-	(void)total_guess;
 	while (listing && posix_directory_next(listing, entry, sizeof(entry)))
 	{
 		size_t length = strlen(entry);
@@ -250,6 +280,12 @@ static void scan_maps(int game, char const *directory, boolean halo2, int *check
 		snprintf(stem, sizeof(stem), "%.*s", (int)(length - 4), entry);
 		if (is_h2_map(stem) != halo2)
 			continue;
+		if (skip_directory)
+		{
+			snprintf(path, sizeof(path), "%s%s", skip_directory, entry);
+			if (file_size_of(path) > 0)
+				continue;
+		}
 		snprintf(path, sizeof(path), "%s%s", base_path, entry);
 		size = file_size_of(path);
 		pthread_mutex_lock(&manager.lock);
@@ -494,8 +530,26 @@ static void *worker(void *unused)
 	(void)unused;
 	snprintf(xbox_maps, sizeof(xbox_maps), "%s", cache_files_map_directory());
 	snprintf(xbox_h2, sizeof(xbox_h2), "%s", "t:\\h2");
-	/* Halo CE */
+	/* Halo CE: the maps folder, and the folder its missing files are read from (the insider app's: the stable app's,
+	only read - HALO_READ_FALLBACK) */
 	scan_maps(_game_manager_halo_ce, maps, FALSE, &checked, 0);
+	{
+		char own[1024], other[1024];
+		size_t length;
+
+		host_folder(maps, own, sizeof(own));
+		length = strlen(own);
+		while (length > 1 && own[length - 1] == '/')
+			own[--length] = 0;
+		if (xbox_files_read_fallback_directory(own, other, sizeof(other)) && strlen(other) + 2 < sizeof(other))
+		{
+			strcat(other, "/");
+			own[length] = '/';
+			own[length + 1] = 0;
+			snprintf(fallback_maps, sizeof(fallback_maps), "%s", other);
+			scan_maps_in(_game_manager_halo_ce, other, own, FALSE, &checked);
+		}
+	}
 	pthread_mutex_lock(&manager.lock);
 	manager.games[_game_manager_halo_ce].installed = manager.games[_game_manager_halo_ce].map_count > 0;
 	if (manager.games[_game_manager_halo_ce].state != 3)
@@ -504,8 +558,17 @@ static void *worker(void *unused)
 	}
 	manager.games[_game_manager_halo_ce].progress = 100;
 	pthread_mutex_unlock(&manager.lock);
-	/* Halo 2 */
-	scan_maps(_game_manager_halo2, maps, TRUE, &checked, 0);
+	/* Halo 2: its own folder's maps (d:\\halo2\\maps: on the Vita <folder>/halo2/maps, HALO_HALO2_ROOT, where Setup sends
+	them), and any in the maps folder (where they were before) */
+	{
+		char own[1024], old_place[1024];
+
+		host_folder("d:\\halo2\\maps", own, sizeof(own));
+		host_folder(maps, old_place, sizeof(old_place));
+		scan_maps_in(_game_manager_halo2, own, NULL, TRUE, &checked);
+		if (strcmp(own, old_place))
+			scan_maps_in(_game_manager_halo2, old_place, own, TRUE, &checked);
+	}
 	pthread_mutex_lock(&manager.lock);
 	manager.games[_game_manager_halo2].installed = manager.games[_game_manager_halo2].map_count > 0;
 	pthread_mutex_unlock(&manager.lock);
