@@ -28,7 +28,7 @@ def h2_map(stem):
     return b"daeh" + struct.pack("<I", 13) + stem.encode() * 40
 
 
-def make_h2(root, language="en", textures=True, extra=True):
+def make_h2(root, language="en", textures=True, extra=True, fonts=True):
     """MCC's halo2/h2_maps_win64_dx11 stand-in: the maps (cache headers,
     version 13), the shared maps, the sound .dat files, textures.dat."""
     maps = os.path.join(root, *hcv.H2_MCC_PARTS)
@@ -46,7 +46,37 @@ def make_h2(root, language="en", textures=True, extra=True):
     for name, data in files.items():
         with open(os.path.join(maps, name), "wb") as file:
             file.write(data)
+    if fonts:
+        # (MCC's h2_fonts beside the maps folder: the table, the HUD's font on its fifth line)
+        folder = os.path.join(os.path.dirname(maps), "h2_fonts")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, hcv.H2_FONT_TABLE), "wb") as file:
+            file.write(b"fixedsys-9\r\nconduit-12\r\nhandel_gothic-11\r\nhandel_gothic-24\r\nconduit-13\r\nconduit-9\r\n")
+        for name in ("conduit-13", "conduit-12", "chs_yahei-10"):
+            with open(os.path.join(folder, name), "wb") as file:
+                file.write(b"F" * 900)
     return maps, files
+
+
+def test_plan_takes_the_hud_font(tmp_path):
+    """The font table and the HUD's font (the table's fifth line) go to
+    halo2/h2_fonts, nothing else of h2_fonts; without them a note."""
+    root = tmp_path / "mcc"
+    make_h2(str(root))
+    plan = hcv.h2_plan(str(root), levels("zanzibar"))
+    fonts = sorted("/".join(item.parts) for item in plan.files if item.kind == "font")
+    assert fonts == ["halo2/h2_fonts/conduit-13", "halo2/h2_fonts/font_table.txt"]
+    assert not plan.notes
+    out = tmp_path / "out"
+    hcv.install_h2_files(plan, str(out), log=lambda message: None)
+    uploads = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
+    assert ("ux0:data/haloce-vita/halo2/h2_fonts", "conduit-13") in uploads
+    assert ("ux0:data/haloce-vita/halo2/h2_fonts", "font_table.txt") in uploads
+    bare = tmp_path / "bare"
+    make_h2(str(bare), fonts=False)
+    plan = hcv.h2_plan(str(bare), levels("zanzibar"))
+    assert not [item for item in plan.files if item.kind == "font"]
+    assert plan.notes == ["Halo 2's font (h2_fonts) is not there: the text in game stays in Halo CE's"]
 
 
 def xbox_bloodgulch():
@@ -161,11 +191,14 @@ def test_plan_of_two_maps(tmp_path):
     plan = hcv.h2_plan(str(root), levels("zanzibar", "lockout"))
     assert plan.folder == maps and plan.language == "en" and not plan.missing
     assert sorted("/".join(item.parts) for item in plan.files) == [
+        "halo2/h2_fonts/conduit-13", "halo2/h2_fonts/font_table.txt",
         "halo2/maps/lockout.map", "halo2/maps/mainmenu.map", "halo2/maps/shared.map", "halo2/maps/sounds_en.dat",
         "halo2/maps/sounds_neutral.dat", "halo2/maps/zanzibar.map"]
     assert plan.textures is not None and plan.textures.parts == (hcv.STAGING_H2_BUILD, "data", "halo2", "maps",
                                                                  "textures.dat")
-    copied = sum(len(files[item.parts[-1]]) for item in plan.files)
+    copied = sum(item.size for item in plan.files)
+    assert copied == sum(len(files[item.parts[-1]]) for item in plan.files if item.kind != "font") + \
+        sum(item.size for item in plan.files if item.kind == "font")
     assert plan.copy_size == copied + len(files["textures.dat"])
     assert plan.vita_size == copied + 2 * hcv.H2_LEVEL_BYTES + hcv.H2_KIT_BYTES
     assert plan.vita_free_needed == plan.vita_size + hcv.H2_VITA_CACHE_BYTES
@@ -449,6 +482,8 @@ def test_build_levels(tmp_path):
     assert sorted(os.listdir(data)) == ["lockout.map", "mainmenu.map", "shared.map", "sounds_en.dat",
                                         "sounds_neutral.dat", "textures.dat", "zanzibar.map"]
     assert sorted(os.listdir(out / hcv.STAGING_H2_BUILD / "data" / "maps")) == ["bloodgulch.map"]
+    assert sorted(os.listdir(out / hcv.STAGING_H2_BUILD / "data" / "halo2" / "h2_fonts")) == ["conduit-13",
+                                                                                             "font_table.txt"]
     # (the same again: nothing run; a level made by another builder is made again, the other kept)
     hcv.build_h2_levels(plan, str(out), builder, log=lambda message: None, runner=runner)
     assert len(runner.runs) == 2

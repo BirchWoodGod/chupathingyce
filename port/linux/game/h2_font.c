@@ -82,11 +82,16 @@ struct h2f_made
 	unsigned char *pixels;
 	real scale;
 	void *characters_address;
+	long pixels_size;
+	short ascent, descent, leading;
+	/* (the tag and size a making found no font file for) */
+	struct font_header *missing_font;
+	real missing_scale;
 };
 
 static struct h2f_made h2f_made[H2F_FONTS];
 /* (HALO_GPU_STATS on the Vita tier: how many times a font was made, d3d8_gxm.c) */
-unsigned long h2_font_remakes;
+unsigned long h2_font_remakes, h2_font_repoints, h2_font_missing;
 
 static unsigned long h2f_read32(unsigned char const *p)
 {
@@ -252,6 +257,8 @@ static long h2f_glyph_char(long k)
 	return k < 95 ? H2F_FIRST_GLYPH + k : 160 + (k - 95);
 }
 
+static boolean h2f_point(struct h2f_made *made, struct font_header *font);
+
 /* font `font` remade from Halo 2's font file at `scale` times its size */
 static boolean h2f_make(struct h2f_made *made, struct font_header *font, real scale)
 {
@@ -398,12 +405,24 @@ static boolean h2f_make(struct h2f_made *made, struct font_header *font, real sc
 	}
 	fclose(file);
 	made->pixels = pixels;
+	made->pixels_size = total;
 	made->scale = scale;
+	made->ascent = (short)floor(scale * (real)ascent + 0.5f);
+	made->descent = (short)floor(scale * (real)descent + 0.5f);
+	made->leading = (short)floor(scale * (real)leading + 0.5f);
+	return h2f_point(made, font);
+}
+
+/* font tag `font` pointed at what `made` holds (its characters, table and
+pixels, made once): cheap, no file read */
+static boolean h2f_point(struct h2f_made *made, struct font_header *font)
+{
+	long glyphs = 95 + 96;
+
 	made->font = font;
-	/* the tag, pointed at them */
-	font->ascending_height = (short)floor(scale * (real)ascent + 0.5f);
-	font->descending_height = (short)floor(scale * (real)descent + 0.5f);
-	font->leading_height = (short)floor(scale * (real)leading + 0.5f);
+	font->ascending_height = made->ascent;
+	font->descending_height = made->descent;
+	font->leading_height = made->leading;
 	font->leading_width = 0;
 	{
 		struct font_character_table *tables = (struct font_character_table *)tag_block_get_element_with_size(&font->character_tables, 0, sizeof(struct font_character_table));
@@ -411,7 +430,7 @@ static boolean h2f_make(struct h2f_made *made, struct font_header *font, real sc
 		if (font->character_tables.count < 1 || !tables)
 			return FALSE;
 		tables->character_indices.count = 256;
-		tables->character_indices.address = table;
+		tables->character_indices.address = made->table;
 	}
 	/* (the characters keep this alone: tables 1.. point to none, past 255) */
 	{
@@ -424,11 +443,11 @@ static boolean h2f_make(struct h2f_made *made, struct font_header *font, real sc
 			extra->character_indices.count = 0;
 		}
 	}
-	made->characters_address = characters;
+	made->characters_address = made->characters;
 	font->characters.count = glyphs;
-	font->characters.address = characters;
-	font->pixels.size = (long)total;
-	font->pixels.address = pixels ? pixels : (void *)characters;
+	font->characters.address = made->characters;
+	font->pixels.size = made->pixels_size;
+	font->pixels.address = made->pixels ? made->pixels : (void *)made->characters;
 	return TRUE;
 }
 
@@ -436,8 +455,11 @@ static real h2f_scale(void)
 {
 	/* Halo 2's text at the screen's size: its pixels at 1080 high, each a pixel of this screen's 1080 */
 	real height = (real)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);
+	real scale = height / 1080.0f * H2F_SCALE_AT_1080;
 
-	return height / 1080.0f * H2F_SCALE_AT_1080;
+	/* (in 32nds: a viewport a few pixels taller or shorter is the same
+	font, which is made again only when its step changes) */
+	return (real)floor(scale * 32.0f + 0.5f) / 32.0f;
 }
 
 /* (tests: HALO_H2_FONT_TEST="text" prints that line on the HUD every 3 seconds) */
@@ -478,24 +500,52 @@ void h2_font_ensure(void)
 	for (k = 0; k < H2F_FONTS; k++)
 	{
 		struct font_header *font;
+		boolean same_scale;
 
 		if (fonts[k] == NONE || (k && fonts[k] == fonts[0]))
 			continue;
 		font = font_definition_get(fonts[k]);
-		/* (already made for this tag and this size; a new map's tags are not ours) */
-		if (h2f_made[k].font == font && font->characters.address == h2f_made[k].characters_address &&
-			fabs((double)(h2f_made[k].scale - scale)) < 0.01)
-		{
+		same_scale = h2f_made[k].characters && fabs((double)(h2f_made[k].scale - scale)) < 0.001;
+		/* (already ours, at this size) */
+		if (same_scale && h2f_made[k].font == font && font->characters.address == h2f_made[k].characters_address)
 			continue;
+		/* (made at this size, the tag another's - a new map's, or put back
+		as it was: pointed at what is made again, no file read) */
+		if (same_scale && h2f_made[k].pixels)
+		{
+			if (h2f_point(&h2f_made[k], font))
+			{
+				h2_font_repoints++;
+				if (h2_font_repoints <= 4 || !(h2_font_repoints % 1000))
+					platform_log("h2 font: tag %ld (%s) pointed at its font again (%s; %lu times)", fonts[k], k ? "terminal" : "HUD",
+						h2f_made[k].font != font ? "another tag" : "its characters another's", h2_font_repoints);
+				continue;
+			}
 		}
-		/* (a tag of a new map: the old ones let go; the same tag, remade at a new size, ours again) */
+		/* (tried already for this tag at this size, and Halo 2's font file
+		was not there: not tried again until the tag or the size changes -
+		the Vita, whose Setup sent no h2_fonts, looked for it every frame,
+		20-30 ms of each, Nov 2026) */
+		if (h2f_made[k].missing_font == font && fabs((double)(h2f_made[k].missing_scale - scale)) < 0.001)
+			continue;
+		/* (a new size, or none made yet: made from the font file) */
+		if (h2f_made[k].characters)
+			platform_log("h2 font: tag %ld (%s) made again: scale %.3f to %.3f", fonts[k], k ? "terminal" : "HUD", h2f_made[k].scale, scale);
 		h2f_let_go(&h2f_made[k]);
-		h2_font_remakes++;
 		if (h2f_make(&h2f_made[k], font, scale))
+		{
+			h2_font_remakes++;
 			platform_log("h2 font: tag %ld (%s) in Halo 2's font at %.2f: ascent %d descent %d", fonts[k], k ? "terminal" : "HUD", scale,
 				font->ascending_height, font->descending_height);
+		}
 		else
-			platform_log("h2 font: tag %ld not remade (no Halo 2 font file)", fonts[k]);
+		{
+			h2f_made[k].missing_font = font;
+			h2f_made[k].missing_scale = scale;
+			h2_font_missing++;
+			platform_log("h2 font: tag %ld not remade (no Halo 2 font file: h2_fonts beside the maps folder, "
+				"font_table.txt and its fonts); not tried again for this map", fonts[k]);
+		}
 	}
 	h2f_test_message();
 }

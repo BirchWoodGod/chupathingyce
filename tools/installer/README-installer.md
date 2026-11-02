@@ -98,7 +98,9 @@ the builder.
   `emblems.h2emblem`). Then everything goes to Halo 2's own folder on the
   Vita, beside Halo CE's: `ux0:data/haloce-vita/halo2/maps` and
   `ux0:data/haloce-vita/halo2/levels` (Halo 3 will get `halo3/` the same
-  way). The game still reads a card set up before (Halo 2's maps in `maps/`,
+  way), with MCC's Halo 2 HUD font (`h2_fonts/font_table.txt` and the font
+  it names for the HUD, about 0.5 MB) in `halo2/h2_fonts` for the in-game
+  text. The game still reads a card set up before (Halo 2's maps in `maps/`,
   its levels in `saves/t/h2/`), but Setup writes only the new folders. A
   stopped run goes on from where it was: Halo 2's files are resumed by
   content (a small manifest on the Vita, `halo2/levels/h2-manifest.txt`, keeps
