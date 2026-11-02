@@ -134,6 +134,7 @@ static void profile_signal(int signal_number, siginfo_t *information, void *cont
 			unsigned long frame = ucontext->uc_mcontext.gregs[REG_EBP];
 			unsigned long esp = ucontext->uc_mcontext.gregs[REG_ESP];
 			unsigned long *out = &stacks[index * STACK_FRAMES];
+			unsigned long esp_page_checked = 0;
 			int depth;
 
 			for (depth = 0; depth < STACK_FRAMES; depth++)
@@ -145,6 +146,17 @@ static void profile_signal(int signal_number, siginfo_t *information, void *cont
 				and every walk ended at once) */
 				if (frame < esp || frame - esp > (16ul << 20) || (frame & 3))
 					break;
+				/* (a frame on another page than the last: that page must be
+				mapped, or the read below faults - ebp is not a frame pointer
+				in every function the walk lands in) */
+				if (depth == 0 || ((frame + 4) & ~4095ul) != ((esp_page_checked) & ~4095ul))
+				{
+					unsigned char vector[2];
+
+					if (syscall(SYS_mincore, (frame + 4) & ~4095ul, 4096ul, vector) != 0)
+						break;
+					esp_page_checked = frame + 4;
+				}
 				next = ((const unsigned long *)frame)[0];
 				return_address = ((const unsigned long *)frame)[1];
 				if (return_address < (unsigned long)__executable_start || return_address >= (unsigned long)etext)

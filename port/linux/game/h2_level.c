@@ -19609,16 +19609,89 @@ H2_ALIGN static boolean h2_file_exists(char const *path)
 	return TRUE;
 }
 
+/* (perf) the answer for a name kept 2 s: player_looks_update, the HUD and
+the network's host code asked every frame, each a file opened (on the Vita a
+path's folders scanned and a card read) for the same level */
+#include <pthread.h>
+unsigned long long vita_host_time_us(void);
+boolean game_in_progress(void);
+extern unsigned long halo_map_generation;
+enum { H2_MAPS_DIRECTORY_CACHE_ENTRIES = 8, H2_MAPS_DIRECTORY_CACHE_US = 2000000 };
+static struct
+{
+	char name[64];
+	unsigned long long asked_us;
+	unsigned long generation;
+	boolean in_h2_folder;
+} h2_maps_directory_cache[H2_MAPS_DIRECTORY_CACHE_ENTRIES];
+static pthread_mutex_t h2_maps_directory_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* HALO_MAP_PROBE_CACHE=0: every ask opens the file, as before (A/B) */
+boolean h2_map_probe_cache_enabled(void)
+{
+	static int enabled = -1;
+
+	if (enabled < 0)
+	{
+		const char *setting = getenv("HALO_MAP_PROBE_CACHE");
+
+		enabled = !setting || atoi(setting) != 0;
+	}
+	return enabled > 0;
+}
+
+/* an entry holds 2 s, and through a game on the map it was made in (the
+maps folder does not change under a game; a lobby sees a new file in 2 s) */
+boolean h2_map_probe_cache_entry_holds(unsigned long long asked_us, unsigned long generation, unsigned long long now)
+{
+	if (now - asked_us < H2_MAPS_DIRECTORY_CACHE_US)
+		return TRUE;
+	return generation == halo_map_generation && game_in_progress();
+}
+
 char const *h2_maps_directory_of(char const *name)
 {
 	char path[512];
+	boolean in_h2_folder = FALSE;
 
-	if (name && name[0] && snprintf(path, sizeof(path), "%s%s.map", H2_MAPS_FOLDER, name) < (int)sizeof(path) &&
+	if (name && name[0] && h2_map_probe_cache_enabled() && strlen(name) < sizeof(h2_maps_directory_cache[0].name))
+	{
+		unsigned long long now = vita_host_time_us();
+		long k, slot = -1, oldest = 0;
+
+		pthread_mutex_lock(&h2_maps_directory_lock);
+		for (k = 0; k < H2_MAPS_DIRECTORY_CACHE_ENTRIES; k++)
+		{
+			if (h2_maps_directory_cache[k].asked_us && !strcmp(h2_maps_directory_cache[k].name, name))
+				slot = k;
+			if (h2_maps_directory_cache[k].asked_us < h2_maps_directory_cache[oldest].asked_us)
+				oldest = k;
+		}
+		if (slot >= 0 && h2_map_probe_cache_entry_holds(h2_maps_directory_cache[slot].asked_us,
+			h2_maps_directory_cache[slot].generation, now))
+		{
+			in_h2_folder = h2_maps_directory_cache[slot].in_h2_folder;
+			pthread_mutex_unlock(&h2_maps_directory_lock);
+			return in_h2_folder ? H2_MAPS_FOLDER : cache_files_map_directory();
+		}
+		pthread_mutex_unlock(&h2_maps_directory_lock);
+		in_h2_folder = snprintf(path, sizeof(path), "%s%s.map", H2_MAPS_FOLDER, name) < (int)sizeof(path) &&
+			h2_file_exists(path);
+		pthread_mutex_lock(&h2_maps_directory_lock);
+		if (slot < 0)
+			slot = oldest;
+		snprintf(h2_maps_directory_cache[slot].name, sizeof(h2_maps_directory_cache[slot].name), "%s", name);
+		h2_maps_directory_cache[slot].asked_us = now ? now : 1;
+		h2_maps_directory_cache[slot].generation = halo_map_generation;
+		h2_maps_directory_cache[slot].in_h2_folder = in_h2_folder;
+		pthread_mutex_unlock(&h2_maps_directory_lock);
+	}
+	else if (name && name[0] && snprintf(path, sizeof(path), "%s%s.map", H2_MAPS_FOLDER, name) < (int)sizeof(path) &&
 		h2_file_exists(path))
 	{
-		return H2_MAPS_FOLDER;
+		in_h2_folder = TRUE;
 	}
-	return cache_files_map_directory();
+	return in_h2_folder ? H2_MAPS_FOLDER : cache_files_map_directory();
 }
 
 char const *h2_maps_directory(void)

@@ -1248,10 +1248,23 @@ static void h2_hud_motion_ping(point2d const *center, real radius)
 	struct bitmap_data *white = white_tag != NONE ? bitmap_group_get_bitmap_from_sequence(white_tag, 0, 0) : NULL;
 	real t = (real)fmod((real)game_time_get() / (real)TICKS_PER_SECOND, 2.1f) / 0.9f;
 	real points[48][2];
+	/* (perf) the ring's 48 directions once, not 288 double sines and
+	cosines a frame (the same expression: the same values) */
+	static real unit[48][2];
+	static boolean unit_made;
 	long band, k;
 
 	if (!white || t >= 1.0f || radius <= 2.0f)
 		return;
+	if (!unit_made)
+	{
+		for (k = 0; k < 48; k++)
+		{
+			unit[k][0] = (real)cos(k * 2.0 * 3.14159265 / 48.0);
+			unit[k][1] = (real)sin(k * 2.0 * 3.14159265 / 48.0);
+		}
+		unit_made = TRUE;
+	}
 	for (band = 0; band < 3; band++)
 	{
 		real r = radius * (0.06f + 0.88f * t) + (real)(band - 1) * radius * 0.035f;
@@ -1262,8 +1275,8 @@ static void h2_hud_motion_ping(point2d const *center, real radius)
 			continue;
 		for (k = 0; k < 48; k++)
 		{
-			points[k][0] = (real)center->x + r * (real)cos(k * 2.0 * 3.14159265 / 48.0);
-			points[k][1] = (real)center->y + r * (real)sin(k * 2.0 * 3.14159265 / 48.0);
+			points[k][0] = (real)center->x + r * unit[k][0];
+			points[k][1] = (real)center->y + r * unit[k][1];
 		}
 		h2_hud_font_stroke(white, (real const (*)[2])points, 48, TRUE, radius * 0.04f, color);
 	}
@@ -2083,7 +2096,7 @@ static boolean h2_hud_mp_read(struct h2_cache *cache)
 /* the level's events read once (shared.map, else the level's map) */
 static void h2_hud_mp_load(void)
 {
-	char const *directory = h2_maps_directory();
+	char const *directory;
 	struct h2_cache *cache;
 	char why[160];
 	boolean read = FALSE;
@@ -2096,6 +2109,9 @@ static void h2_hud_mp_load(void)
 	snprintf(h2_hud_mp.level, sizeof(h2_hud_mp.level), "%s", h2_hud.level);
 	h2_hud_mp.count = 0;
 	h2_hud_mp.sneak_forward = 0.0f;
+	/* (perf: the maps folder found - a file opened to see - only when the
+	level's events are read, not at every HUD draw) */
+	directory = h2_maps_directory();
 	if (!directory)
 		return;
 	/* (a multiplayer map's globals are shared.map's, read there: its sounds'
