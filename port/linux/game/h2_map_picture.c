@@ -124,7 +124,7 @@ static void h2_map_picture_read(struct h2_map_picture_slot *slot)
 {
 	char why[256];
 	long width = 0, height = 0, cw, ch, y;
-	unsigned char *pixels = h2_level_map_picture_read(cache_files_map_directory(), slot->name, slot->campaign, &width, &height,
+	unsigned char *pixels = h2_level_map_picture_read(h2_maps_directory_of(slot->name), slot->name, slot->campaign, &width, &height,
 		why, sizeof(why));
 	unsigned char *canvas;
 	struct bitmap_data *bitmap;

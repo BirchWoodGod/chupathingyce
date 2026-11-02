@@ -1497,7 +1497,7 @@ static void h3_campaign_h2_find(void)
 
 		/* (the maps folder as the level lists read it: h2_level_maps_directory
 		is known only once a Halo 2 level has loaded) */
-		snprintf(path, sizeof(path), "%s%s.map", cache_files_map_directory(), h3_h2_levels[level].file);
+		snprintf(path, sizeof(path), "%s%s.map", h2_maps_directory_of(h3_h2_levels[level].file), h3_h2_levels[level].file);
 		if ((file = fopen(path, "rb")) != NULL)
 		{
 			fclose(file);
@@ -11191,7 +11191,7 @@ static void lan_entries(void)
 			entry->halo2 = 1;
 			if (badge_length < (int)sizeof(entry->badge))
 				snprintf(entry->badge + badge_length, sizeof(entry->badge) - (size_t)badge_length, "%s", T(" HALO 2"));
-			if (!h2_level_network_compat(cache_files_map_directory()))
+			if (!h2_level_network_compat(h2_maps_directory()))
 			{
 				entry->compatible = 0;
 				snprintf(entry->rules, sizeof(entry->rules), "%s",

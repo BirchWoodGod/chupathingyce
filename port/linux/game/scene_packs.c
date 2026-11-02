@@ -120,6 +120,8 @@ slow memory card's rate on the thread that makes them.
 #include <stdlib.h>
 #include <string.h>
 
+#include "h2_level.h"
+
 void platform_log(char const *format, ...);
 void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
 unsigned long long vita_host_time_us(void);
@@ -567,7 +569,22 @@ static unsigned char *tag_cache_room(unsigned char **room_end)
 built, not the maps folder) */
 static char const *recipe_directory(struct scene_pack_recipe const *recipe)
 {
-	return recipe->h2_levels ? "t:\\h2\\" : cache_files_map_directory();
+	/* (Halo 2's own folder, else the old t:\\h2 when the kit is there alone:
+	a card set up before) */
+	if (recipe->h2_levels)
+	{
+		FILE *file = fopen(H2_LEVEL_FOLDER "\\h2kit.pack", "rb");
+
+		if (!file && (file = fopen(H2_LEVEL_FOLDER_OLD "\\h2kit.pack", "rb")) != NULL)
+		{
+			fclose(file);
+			return H2_LEVEL_FOLDER_OLD "\\";
+		}
+		if (file)
+			fclose(file);
+		return H2_LEVEL_FOLDER "\\";
+	}
+	return cache_files_map_directory();
 }
 
 /* the slot's pack file checked against its recipe and source map now (its

@@ -173,7 +173,12 @@ void h2_texture_sidecar_map_loaded(char const *map_name)
 	h2_texture_sidecar_unloaded();
 	if (!map_name || !h2_texture_sidecar_enabled())
 		return;
-	snprintf(level_path, sizeof(level_path), "%s\\%s.map", H2_LEVEL_FOLDER, map_name);
+	{
+		char file[96];
+
+		snprintf(file, sizeof(file), "%s.map", map_name);
+		h2_level_folder_file(file, level_path, sizeof(level_path));
+	}
 	file = sidecar_open(level_path, header);
 	if (!file)
 	{

@@ -2327,14 +2327,19 @@ static void cache_file_get_map_path(
 	{
 		char file[300];
 		short format;
+		/* (Halo 2's own folder first, if the map is there - h2_level.h's
+		H2_MAPS_FOLDER - then the maps folder, where a card set up before
+		has Halo 2's maps) */
+		char const *h2_maps_directory_of(char const *name);
+		char const *directory = h2_maps_directory_of(map_name);
 
-		snprintf(file, sizeof(file), "%s%s.map", cache_files_map_directory(), map_name);
+		snprintf(file, sizeof(file), "%s%s.map", directory, map_name);
 		format = map_format_of_file(file);
 		if (format != _map_format_unknown && format != _map_format_halo1)
 		{
 			char why[MAP_LOADER_WHY_SIZE];
 
-			if (!map_loaders_resolve(cache_files_map_directory(), map_name, path, 256, why, sizeof(why)))
+			if (!map_loaders_resolve(directory, map_name, path, 256, why, sizeof(why)))
 			{
 				error(_error_silent, "the map '%.64s' could not be made playable: %s", map_name, why);
 				path[0] = 0;

@@ -1379,7 +1379,7 @@ static void props_conveyors_read(
 void ragdolls_props_map_loaded(
 	char const *map_name)
 {
-	char const *directory = cache_files_map_directory();
+	char const *directory = map_name ? h2_maps_directory_of(map_name) : cache_files_map_directory();
 	struct h2_cache *cache;
 	struct h2_cache_tag scenario;
 	unsigned long palette;
