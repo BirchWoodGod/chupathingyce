@@ -149,7 +149,12 @@ static void h2_hud_load(void)
 	h2_hud.waypoint_count = 0;
 	h2_hud.cell_count = 0;
 	h2_hud.word_count = 0;
-	snprintf(path, sizeof(path), "t:\\h2\\%s.h2hud", h2_hud.level);
+	{
+		char file[96];
+
+		snprintf(file, sizeof(file), "%s.h2hud", h2_hud.level);
+		h2_level_folder_file(file, path, sizeof(path));
+	}
 	file = fopen(path, "rb");
 	if (!file)
 		return;
@@ -2078,7 +2083,7 @@ static boolean h2_hud_mp_read(struct h2_cache *cache)
 /* the level's events read once (shared.map, else the level's map) */
 static void h2_hud_mp_load(void)
 {
-	char const *directory = cache_files_map_directory();
+	char const *directory = h2_maps_directory();
 	struct h2_cache *cache;
 	char why[160];
 	boolean read = FALSE;

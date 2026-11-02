@@ -2114,7 +2114,7 @@ static void loops_make(
 void h2_sounds_map_loaded(
 	char const *map_name)
 {
-	char const *directory = cache_files_map_directory();
+	char const *directory = map_name ? h2_maps_directory_of(map_name) : cache_files_map_directory();
 	char path[DAT_NAME_BYTES];
 	struct h2_caches caches;
 	struct pending_sound *pending = NULL;

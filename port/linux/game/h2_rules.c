@@ -1121,7 +1121,7 @@ boolean h2_rules_level(void)
 void h2_rules_map_loaded(
 	char const *map_name)
 {
-	char const *directory = cache_files_map_directory();
+	char const *directory = map_name ? h2_maps_directory_of(map_name) : cache_files_map_directory();
 	struct h2_cache *cache, *shared = NULL;
 	char why[160];
 	boolean globals;

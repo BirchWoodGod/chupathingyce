@@ -62,7 +62,7 @@ boolean player_profile_emblem_set(long player_profile_index, byte const *values)
 
 /* ---------- constants */
 
-#define H2_EMBLEM_FILE "t:\\h2\\emblems.h2emblem"
+#define H2_EMBLEM_FILE H2_LEVEL_FOLDER "\\emblems.h2emblem"
 /* (the profile's extension's flags byte: "Use model for all games" off,
 h2_emblem_models_separate; never in an emblem's flags) */
 #define H2_EMBLEM_PROFILE_SEPARATE_MODELS 0x80
@@ -100,6 +100,15 @@ enum
 	/* the menu widgets drawn as emblems */
 	H2_EMBLEM_WIDGETS = 64,
 };
+
+/* where the emblems' file is read: Halo 2's own folder, else the old t:\\h2 */
+static char const *h2_emblem_read_path(void)
+{
+	static char path[256];
+
+	h2_level_folder_file("emblems.h2emblem", path, sizeof(path));
+	return path;
+}
 
 /* ---------- structures */
 
@@ -279,7 +288,7 @@ H2_ALIGN void h2_emblem_pack_make(char const *maps_directory)
 	if (!source_size)
 		return;
 	/* (made already, from that file) */
-	if ((file = fopen(H2_EMBLEM_FILE, "rb")) != NULL)
+	if ((file = fopen(h2_emblem_read_path(), "rb")) != NULL)
 	{
 		struct h2_emblem_file_header header;
 		boolean current = fread(&header, sizeof(header), 1, file) == 1 && header.signature == H2_EMBLEM_FILE_SIGNATURE &&
@@ -372,7 +381,7 @@ H2_ALIGN void h2_emblem_pack_make(char const *maps_directory)
 		h2_cache_close(menu);
 	}
 	/* the images, the foregrounds then the backgrounds */
-	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
+	h2_level_folder_create();
 	file = good ? fopen(H2_EMBLEM_FILE, "wb") : NULL;
 	/* (its header last: a file cut short is no file) */
 	{
@@ -418,7 +427,7 @@ static boolean h2_emblem_load(void)
 	if (h2_emblem.tried)
 		return FALSE;
 	h2_emblem.tried = TRUE;
-	if (!(h2_emblem.file = fopen(H2_EMBLEM_FILE, "rb")))
+	if (!(h2_emblem.file = fopen(h2_emblem_read_path(), "rb")))
 		return FALSE;
 	if (fread(&h2_emblem.header, sizeof(h2_emblem.header), 1, h2_emblem.file) != 1 ||
 		h2_emblem.header.signature != H2_EMBLEM_FILE_SIGNATURE || h2_emblem.header.version != H2_EMBLEM_FILE_VERSION ||
@@ -450,7 +459,7 @@ boolean h2_emblem_available(void)
 	/* (a machine with MCC's Halo 2 whose file is not made yet) */
 	{
 		char const *cache_files_map_directory(void);
-		char const *maps = cache_files_map_directory();
+		char const *maps = h2_maps_directory();
 
 		if (maps && maps[0] && h2_level_is_halo2_map(maps, "shared"))
 			h2_emblem_pack_make(maps);

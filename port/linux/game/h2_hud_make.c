@@ -27,6 +27,8 @@ checked against the owner's shared.map). A bitmap's sequences at 0x3C
 
 #include "h2_hud.h"
 
+void h2_level_folder_create(void);
+
 enum
 {
 	H2H_MAXIMUM_IMAGES = 256,
@@ -933,7 +935,7 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 			bitmap_made(build, "h2\\hud\\white", 4, 4, 16, 0, 0, out, 16);
 		}
 	}
-	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
+	h2_level_folder_create();
 	snprintf(path, sizeof(path), "%s\\%s.h2hud", H2_LEVEL_FOLDER, h2_cache_name(cache));
 	file = fopen(path, "wb");
 	if (!file)

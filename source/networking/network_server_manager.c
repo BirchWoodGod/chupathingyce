@@ -1298,12 +1298,13 @@ boolean network_game_server_halo2_refuses(
 {
 	boolean custom_edition_maps_h2_level(char const *level_name);
 	unsigned short h2_level_network_compat(char const *maps_directory);
+	char const *h2_maps_directory(void);
 	char const *cache_files_map_directory(void);
 	unsigned short own;
 
 	if (!server || !custom_edition_maps_h2_level(server->game.map.name))
 		return FALSE;
-	own = h2_level_network_compat(cache_files_map_directory());
+	own = h2_level_network_compat(h2_maps_directory());
 	if (compat != NETWORK_WIRE_JOIN_HALO2_NONE && compat != 0 && compat == (int)own)
 		return FALSE;
 	if (reason)
@@ -1886,9 +1887,10 @@ static void network_game_server_list(
 			void p2p_set_game_listing_halo2(int compat);
 			boolean custom_edition_maps_h2_level(char const *level_name);
 			unsigned short h2_level_network_compat(char const *maps_directory);
+	char const *h2_maps_directory(void);
 
 			p2p_set_game_listing_halo2(custom_edition_maps_h2_level(game->map.name) ?
-				(int)h2_level_network_compat(cache_files_map_directory()) : 0);
+				(int)h2_level_network_compat(h2_maps_directory()) : 0);
 		}
 	}
 	if (!last.told || game->variant.universal_variant.score_to_win != last.score || difficulty != last.difficulty ||

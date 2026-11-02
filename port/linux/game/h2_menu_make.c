@@ -42,6 +42,8 @@ same tags):
 
 #include "h2_menu.h"
 
+void h2_level_folder_create(void);
+
 enum
 {
 	H2M_WGIT_BUTTON_KEY = 0x06,
@@ -215,7 +217,7 @@ H2_ALIGN static long h2m_image(struct build *build, long bitmap_tag, short image
 		char dump[512];
 		FILE *file;
 
-		CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
+		h2_level_folder_create(), CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
 		snprintf(dump, sizeof(dump), "%s\\dump\\menu_%lu_%lu_%s_%d.raw", H2_LEVEL_FOLDER, w, h,
 			tag_short_name(h2_cache_tag_name(cache, bitmap_tag)), image);
 		if ((file = fopen(dump, "wb")) != NULL)
@@ -1636,7 +1638,7 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 			h2m_font(build, menu, fonts, 2);
 			h2m_font(build, menu, fonts, 9);
 		}
-		CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
+		h2_level_folder_create();
 		snprintf(path, sizeof(path), "%s\\%s.h2menu", H2_LEVEL_FOLDER, h2_cache_name(cache));
 		if ((file = fopen(path, "wb")) != NULL)
 		{
@@ -1733,7 +1735,7 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 			platform_log("h2 menu: %s %s (%s)", wanted[w], h2_cache_tag_find(cache, 'wgit', wanted[w]) != NONE ? "is there" :
 				"is not there", h2_cache_name(cache));
 	}
-	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
+	h2_level_folder_create();
 	snprintf(path, sizeof(path), "%s\\%s.h2menu", H2_LEVEL_FOLDER, h2_cache_name(cache));
 	if ((file = fopen(path, "wb")) != NULL)
 	{
