@@ -22,9 +22,9 @@ set's title and glyphs). -->
 		<string text="Press"/>
 		<string text="to continue"/>
 		<string text="Halo CE Vita is a fan-made port. It is not endorsed by or affiliated with Microsoft, Bungie or 343 Industries."/>
-		<string text="EXIT"/>
-		<string text="Are you sure you want to exit the game?"/>
-		<string text="Exit"/>
+		<string text="QUIT"/>
+		<string text="Quit Halo?"/>
+		<string text="Quit"/>
 		<string text="Cancel"/>
 	</strings>
 

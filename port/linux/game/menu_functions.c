@@ -485,6 +485,7 @@ enum
 	_function_h3_xlist_focus,
 	_function_h3_h2_mission_up,
 	_function_h3_gopt_skulls,
+	_function_online_main_back,
 };
 
 /* in port_game_data_input_names' order */
@@ -568,6 +569,7 @@ enum
 	_input_h3_extras,
 	_input_h3_xlist,
 	_input_h3_gopt,
+	_input_online_settings,
 };
 
 /* what a line of typing is for */
@@ -22358,6 +22360,14 @@ boolean pc_menu_event_function_invoke(
 		return online_host_change(widget, -1);
 	case _function_online_host_edit:
 		return online_host_edit(widget);
+	case _function_online_main_back:
+		/* (B on the main menu: the desktop asks "Quit Halo?" - the exit screen opens, TRUE -; the PS Vita has no exit,
+		its PS button does that: nothing opens) */
+#if defined(HALO_VITA) || defined(HALO_ANDROID)
+		return FALSE;
+#else
+		return TRUE;
+#endif
 	case _function_online_exit:
 		platform_log("menus: online EXIT: the game closes");
 		exit(EXIT_SUCCESS);
@@ -22454,6 +22464,21 @@ void pc_menu_game_data_function_invoke(
 		break;
 	case _input_h3_gopt:
 		h3_gopt_update(widget);
+		break;
+	case _input_online_settings:
+		/* (the main menu's SETTINGS: QUIT is the desktop's; the PS Vita has none - its PS button quits) */
+#if defined(HALO_VITA) || defined(HALO_ANDROID)
+		if (widget->type == _ui_widget_type_column_list)
+		{
+			struct widget_instance *quit = named(screen_of(widget), "quit");
+
+			if (quit)
+			{
+				widget_instance_set_visibility_recursive(quit, FALSE);
+				quit->disabled = TRUE;
+			}
+		}
+#endif
 		break;
 	case _input_h3_mission_title:
 		h3_mission_title_update(widget);
