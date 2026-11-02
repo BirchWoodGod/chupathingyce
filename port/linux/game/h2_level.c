@@ -6213,20 +6213,44 @@ plasma_done:;
 		/* (one_add_illum - the teleporters' luminous parts, the Banshee's
 		glow: its map times its colour, the first pixel constant (the
 		two-way teleporter's 6FA2FF blue), added; drawn as its map alone it was
-		white) */
+		white. one_add_illum_no_fog - Backwash's flood lights - puts its
+		tint_color in the first vertex constant (1, .5, .25: orange) with the
+		pixel one white: the two multiplied, H2EK's self_illum_color x
+		tint_color) */
 		if (s->bitmap != NONE && build->bitmaps[s->bitmap].type == 0 && map != NONE &&
-			strstr(template_name, "\\transparent\\one_add_illum") && !strstr(template_name, "one_add_illum_") &&
+			strstr(template_name, "\\transparent\\one_add_illum") &&
+			(!strstr(template_name, "one_add_illum_") || strstr(template_name, "one_add_illum_no_fog")) &&
 			!getenv("HALO_H2_ILLUM_UNTINTED"))
 		{
-			long definition_count, constant_count;
-			unsigned long definitions, constants;
+			long definition_count, constant_count, vertex_count;
+			unsigned long definitions, constants, vertex_constants;
 
 			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
 				h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 0)
 			{
 				unsigned long colour = h2_cache_read32(build->cache, constants) & 0xFFFFFFUL;
 
-				if (colour && colour != 0xFFFFFFUL)
+				if (!colour)
+					colour = 0xFFFFFFUL;
+				if (h2_cache_block(build->cache, definitions + 0x14, 16, &vertex_count, &vertex_constants) && vertex_count > 0)
+				{
+					float tint[3];
+					long c;
+
+					for (c = 0; c < 3; c++)
+					{
+						float v = shader_vertex_constant(build, vertex_constants, vertex_count, 0, c, 1.0f);
+
+						tint[c] = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+					}
+					colour = ((unsigned long)(((colour >> 16) & 0xFF) * tint[0] + 0.5f) << 16) |
+						((unsigned long)(((colour >> 8) & 0xFF) * tint[1] + 0.5f) << 8) |
+						(unsigned long)((colour & 0xFF) * tint[2] + 0.5f);
+				}
+				if (getenv("HALO_H2_DEBUG"))
+					fprintf(stderr, "h2 level: %s: one_add_illum tint %06lx (vertex constants %ld)\n", h2_cache_tag_name(build->cache, tag),
+						colour, vertex_count);
+				if (colour != 0xFFFFFFUL)
 				{
 					long tinted = tinted_bitmap(build, map, colour);
 
