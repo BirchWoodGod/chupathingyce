@@ -19629,7 +19629,7 @@ char const *h2_maps_directory(void)
 void h2_level_folder_create(void)
 {
 	CreateDirectoryA("d:\\halo2", NULL);
-	h2_level_folder_create();
+	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
 }
 
 void h2_level_folder_file(char const *file, char *path, long path_size)
