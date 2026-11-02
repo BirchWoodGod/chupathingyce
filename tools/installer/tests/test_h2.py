@@ -1,0 +1,566 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Halo 2 (1.2.0): MCC's Halo 2 folder found and read, the plan of what goes
+to the Vita and what the builder alone reads, the files copied and checked,
+the Xbox map for the kit, the level builder found, unpacked as untrusted and
+run (a stand-in here: no game), its output moved beside the other files, a
+level kept when the same builder made it, and the uploads of all of it. Every
+game file here is made up."""
+
+import io
+import os
+import struct
+import sys
+import tarfile
+import zipfile
+
+import pytest
+
+import fakes
+import halo_ce_vita_installer as hcv
+from test_window import root  # noqa: F401 (the fixture)
+
+MCC_PARTS = ("steamapps", "common", hcv.MCC_FOLDER_NAME)
+H2_MAPS = ("zanzibar", "lockout", "coagulation", "cyclotron", "beavercreek", "street_sweeper", "03a_oldmombasa")
+
+
+def h2_map(stem):
+    return b"daeh" + struct.pack("<I", 13) + stem.encode() * 40
+
+
+def make_h2(root, language="en", textures=True, extra=True):
+    """MCC's halo2/h2_maps_win64_dx11 stand-in: the maps (cache headers,
+    version 13), the shared maps, the sound .dat files, textures.dat."""
+    maps = os.path.join(root, *hcv.H2_MCC_PARTS)
+    os.makedirs(maps, exist_ok=True)
+    files = {}
+    for stem in H2_MAPS + hcv.H2_SHARED_MAPS + (hcv.H2_CAMPAIGN_SHARED_MAP,):
+        files[stem + ".map"] = h2_map(stem)
+    files[hcv.H2_SOUND_NEUTRAL] = b"N" * 5000
+    if language:
+        files["sounds_%s.dat" % language] = b"L" * 3000
+    if textures:
+        files[hcv.H2_TEXTURES] = b"T" * 7000
+    if extra:
+        files["sounds_remastered.dat"] = b"R" * 100  # not needed
+    for name, data in files.items():
+        with open(os.path.join(maps, name), "wb") as file:
+            file.write(data)
+    return maps, files
+
+
+def xbox_bloodgulch():
+    header = bytearray(0x800)
+    header[0:4] = b"daeh"
+    struct.pack_into("<I", header, 4, 5)
+    header[0x7FC:0x800] = b"toof"
+    return bytes(header) + b"B" * 4000
+
+
+def make_xbox(folder):
+    os.makedirs(os.path.join(folder, "maps"))
+    with open(os.path.join(folder, "default.xbe"), "wb") as file:
+        file.write(b"XBEH" + b"\0" * 300)
+    with open(os.path.join(folder, "maps", "bloodgulch.map"), "wb") as file:
+        file.write(xbox_bloodgulch())
+    with open(os.path.join(folder, "maps", "a10.map"), "wb") as file:
+        file.write(b"XMAP" * 100)
+
+
+def make_builder(folder, version="1.2.0-insider.1", versions="H2_LEVEL_BUILDER_VERSION=5365"):
+    """An unpacked level builder for this system (no program that runs: the
+    tests run a stand-in)."""
+    platform = hcv.h2_builder_platform()
+    program = os.path.join(folder, "build", platform, "halo.exe" if platform == "windows" else "halo")
+    os.makedirs(os.path.dirname(program))
+    with open(program, "wb") as file:
+        file.write(b"MZ" if platform == "windows" else b"\x7fELF")
+    os.makedirs(os.path.join(folder, "port", "vita", "app0", "menus"))
+    if platform == "linux":
+        os.makedirs(os.path.join(folder, "lib"))
+        with open(os.path.join(folder, "lib", "libSDL3.so.0"), "wb") as file:
+            file.write(b"\x7fELF")
+    with open(os.path.join(folder, "BUILDER.txt"), "w") as file:
+        file.write("version %s\nplatform %s\nbuilder %s\n" % (version, platform, versions))
+    return folder
+
+
+def levels(*files):
+    return [hcv.h2_level_named(name) for name in files]
+
+
+# -- the maps offered
+
+def test_levels_offered_and_named():
+    offered = hcv.h2_levels()
+    assert [level.file for level in offered][:3] == ["ascension", "backwash", "burial_mounds"]
+    assert all(not level.campaign for level in offered)
+    assert "street_sweeper" not in [level.file for level in offered]
+    assert "beavercreek" not in [level.file for level in offered]
+    assert hcv.h2_level_named("Ivory Tower").file == "cyclotron"
+    assert hcv.h2_level_named("ZANZIBAR").name == "Zanzibar"
+    with_campaign = hcv.h2_levels(campaign=True)
+    assert [level.name for level in with_campaign if level.campaign][:2] == ["The Heretic", "Armory"]
+    assert hcv.h2_level_named("outskirts").campaign
+    with pytest.raises(hcv.InstallerError, match="District"):
+        hcv.h2_level_named("street_sweeper")
+    with pytest.raises(hcv.InstallerError, match="No Halo 2 map"):
+        hcv.h2_level_named("blood_gulch")
+
+
+def test_campaign_is_one_setting_away(monkeypatch):
+    assert not hcv.h2_campaign_enabled()
+    hcv.save_settings({hcv.H2_CAMPAIGN_SETTING: True})
+    assert hcv.h2_campaign_enabled()
+    hcv.save_settings({})
+    monkeypatch.setenv("HALO_SETUP_H2_CAMPAIGN", "1")
+    assert hcv.h2_campaign_enabled()
+
+
+# -- MCC's Halo 2 folder
+
+def test_h2_folder_from_any_pick(tmp_path):
+    root = tmp_path.joinpath("SteamLibrary", *MCC_PARTS)
+    maps, _ = make_h2(str(root))
+    for pick in (root, root / "halo2", maps, tmp_path / "SteamLibrary", tmp_path / "SteamLibrary" / "steamapps"):
+        assert hcv.h2_maps_folder_of(str(pick)) == maps, pick
+    assert hcv.h2_maps_folder_of(str(tmp_path)) is None
+    assert hcv.h2_maps_folder_of(str(tmp_path / "nowhere")) is None
+    assert hcv.h2_mcc_root_of_maps(maps) == str(root)
+    assert hcv.h2_mcc_root_of_maps(str(tmp_path / "loose")) == str(tmp_path / "loose")
+
+
+def test_find_h2_in_steam_libraries(tmp_path, monkeypatch):
+    library = tmp_path / "SteamLibrary"
+    maps, _ = make_h2(str(library.joinpath(*MCC_PARTS)))
+    monkeypatch.setattr(hcv, "steam_library_folders", lambda: [str(library)])
+    assert hcv.find_h2_mcc_folders() == [maps]
+    # (MCC without Halo 2: not found; with Halo CE alone the Halo CE finder still does)
+    other = tmp_path / "Other"
+    fakes.make_mcc(str(other.joinpath(*MCC_PARTS)))
+    monkeypatch.setattr(hcv, "steam_library_folders", lambda: [str(other)])
+    assert hcv.find_h2_mcc_folders() == []
+    assert hcv.find_mcc_folders() == [str(other.joinpath(*MCC_PARTS))]
+
+
+def test_plan_of_two_maps(tmp_path):
+    root = tmp_path.joinpath(*MCC_PARTS)
+    maps, files = make_h2(str(root))
+    plan = hcv.h2_plan(str(root), levels("zanzibar", "lockout"))
+    assert plan.folder == maps and plan.language == "en" and not plan.missing
+    assert sorted("/".join(item.parts) for item in plan.files) == [
+        "maps/lockout.map", "maps/mainmenu.map", "maps/shared.map", "maps/sounds_en.dat", "maps/sounds_neutral.dat",
+        "maps/zanzibar.map"]
+    assert plan.textures is not None and plan.textures.parts == (hcv.STAGING_H2_BUILD, "data", "maps", "textures.dat")
+    copied = sum(len(files[item.parts[-1]]) for item in plan.files)
+    assert plan.copy_size == copied + len(files["textures.dat"])
+    assert plan.vita_size == copied + 2 * hcv.H2_LEVEL_BYTES + hcv.H2_KIT_BYTES
+    assert plan.vita_free_needed == plan.vita_size + hcv.H2_VITA_CACHE_BYTES
+    assert plan.build_seconds() == 2 * hcv.H2_LEVEL_SECONDS
+    assert plan.needed(str(tmp_path / "out")) == plan.copy_size
+    # (a campaign level brings single_player_shared.map; the maps left out are refused by name)
+    plan = hcv.h2_plan(str(root), levels("outskirts"))
+    assert "maps/single_player_shared.map" in ["/".join(item.parts) for item in plan.files]
+    with pytest.raises(hcv.InstallerError, match="at least one"):
+        hcv.h2_plan(str(root), [])
+    (tmp_path / "elsewhere").mkdir()
+    with pytest.raises(hcv.InstallerError, match="No Halo 2"):
+        hcv.h2_plan(str(tmp_path / "elsewhere"), levels("zanzibar"))
+
+
+def test_plan_names_what_is_missing(tmp_path):
+    root = tmp_path.joinpath(*MCC_PARTS)
+    maps, _ = make_h2(str(root), language="", textures=False)
+    os.remove(os.path.join(maps, "lockout.map"))
+    plan = hcv.h2_plan(str(root), levels("zanzibar", "lockout"))
+    assert plan.missing == ["lockout.map", "sounds_<language>.dat (sounds_en.dat)", "textures.dat"]
+    with pytest.raises(hcv.InstallerError, match="lacks lockout.map"):
+        hcv.install_h2_files(plan, str(tmp_path / "out"), log=lambda message: None)
+    # (another language's sounds do: the first found, in the game's order)
+    maps, _ = make_h2(str(tmp_path / "de"), language="de")
+    plan = hcv.h2_plan(str(tmp_path / "de"), levels("zanzibar"))
+    assert plan.language == "de" and "maps/sounds_de.dat" in ["/".join(item.parts) for item in plan.files]
+
+
+def test_install_h2_files(tmp_path):
+    root = tmp_path.joinpath(*MCC_PARTS)
+    maps, files = make_h2(str(root))
+    out = tmp_path / "out"
+    plan = hcv.h2_plan(str(root), levels("zanzibar", "lockout"))
+    seen = []
+    hcv.install_h2_files(plan, str(out), lambda message, done, total: seen.append((done, total)), lambda message: None)
+    for name in ("zanzibar.map", "lockout.map", "shared.map", "mainmenu.map", "sounds_neutral.dat", "sounds_en.dat"):
+        assert (out / "maps" / name).read_bytes() == files[name]
+    assert (out / hcv.STAGING_H2_BUILD / "data" / "maps" / "textures.dat").read_bytes() == files["textures.dat"]
+    assert not (out / "maps" / "textures.dat").exists()
+    assert not (out / "maps" / "sounds_remastered.dat").exists()
+    assert seen[-1][0] == seen[-1][1] == plan.copy_size
+    assert plan.needed(str(out)) == 0
+    # (a second run copies nothing; a damaged map is refused before anything is copied)
+    hcv.install_h2_files(plan, str(out), log=lambda message: None)
+    with open(os.path.join(maps, "shared.map"), "wb") as file:
+        file.write(b"not a map")
+    with pytest.raises(hcv.InstallerError, match="header does not match"):
+        hcv.install_h2_files(hcv.h2_plan(str(root), levels("zanzibar")), str(tmp_path / "out2"),
+                             log=lambda message: None)
+    assert not (tmp_path / "out2" / "maps").exists()
+
+
+def test_uploads_of_halo_2(tmp_path):
+    out = tmp_path / "out"
+    (out / "maps").mkdir(parents=True)
+    for name in ("zanzibar.map", "shared.map", "sounds_neutral.dat", "sounds_en.dat", "textures.dat", "other.dat"):
+        (out / "maps" / name).write_bytes(b"x")
+    levels_folder = out.joinpath(*hcv.STAGING_H2_LEVELS)
+    levels_folder.mkdir(parents=True)
+    for name in ("zanzibar.map", "zanzibar.h2hud", "zanzibar.h2menu", "h2kit.pack", "emblems.h2emblem",
+                 "zanzibar.made", "notes.txt"):
+        (levels_folder / name).write_bytes(b"y")
+    (out / hcv.STAGING_H2_BUILD / "data" / "maps").mkdir(parents=True)
+    (out / hcv.STAGING_H2_BUILD / "data" / "maps" / "shared.map").write_bytes(b"z")
+    items = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
+    assert items == {
+        ("ux0:data/haloce-vita/maps", "zanzibar.map"), ("ux0:data/haloce-vita/maps", "shared.map"),
+        ("ux0:data/haloce-vita/maps", "sounds_neutral.dat"), ("ux0:data/haloce-vita/maps", "sounds_en.dat"),
+        ("ux0:data/haloce-vita/saves/t/h2", "zanzibar.map"), ("ux0:data/haloce-vita/saves/t/h2", "zanzibar.h2hud"),
+        ("ux0:data/haloce-vita/saves/t/h2", "zanzibar.h2menu"), ("ux0:data/haloce-vita/saves/t/h2", "h2kit.pack"),
+        ("ux0:data/haloce-vita/saves/t/h2", "emblems.h2emblem")}
+    assert hcv.h2_staged_levels(str(out)) == ["zanzibar"]
+
+
+# -- the Xbox map for the kit
+
+def test_xbox_map_for_the_kit(tmp_path):
+    xbox = tmp_path / "xbox"
+    make_xbox(str(xbox))
+    out = tmp_path / "out"
+    assert not hcv.h2_ce_source_ready(str(out))
+    hcv.install_h2_ce_source(str(xbox), str(out), log=lambda message: None)
+    assert hcv.h2_ce_source_ready(str(out))
+    assert (out / "maps" / "bloodgulch.map").read_bytes() == xbox_bloodgulch()
+    # (the PC version's bloodgulch.map does not do)
+    pc = tmp_path / "pc"
+    make_xbox(str(pc))
+    with open(os.path.join(str(pc), "maps", "bloodgulch.map"), "wb") as file:
+        file.write(b"daeh" + struct.pack("<I", 7) + b"\0" * 3000)
+    with pytest.raises(hcv.InstallerError, match="not the Xbox map"):
+        hcv.install_h2_ce_source(str(pc), str(tmp_path / "out2"), log=lambda message: None)
+    assert not (tmp_path / "out2" / "maps" / "bloodgulch.map").exists()
+    # (a disc image works the same way)
+    image = tmp_path / "halo.iso"
+    fakes.make_xiso(str(image), fakes.xbox_tree({"bloodgulch.map": xbox_bloodgulch()}))
+    hcv.install_h2_ce_source(str(image), str(tmp_path / "out3"), log=lambda message: None)
+    assert hcv.h2_ce_source_ready(str(tmp_path / "out3"))
+
+
+# -- the level builder
+
+def builder_name(archive=""):
+    return "halo-ce-vita-1.2.0-insider.1-h2-builder-%s%s" % (hcv.h2_builder_platform(), archive)
+
+
+def test_builders_found_next_to_the_tool(tmp_path, monkeypatch):
+    place = tmp_path / "here"
+    place.mkdir()
+    monkeypatch.setattr(hcv, "_tool_folder", lambda: str(place))
+    monkeypatch.chdir(place)
+    assert hcv.find_h2_builders() == []
+    other = "windows" if hcv.h2_builder_platform() == "linux" else "linux"
+    (place / ("halo-ce-vita-1.2.0-h2-builder-%s.zip" % other)).write_bytes(b"PK")
+    (place / "halo-ce-vita-1.2.0-pc-linux.tar.gz").write_bytes(b"x")
+    assert hcv.find_h2_builders() == []
+    archive = ".zip" if hcv.h2_builder_platform() == "windows" else ".tar.gz"
+    old = place / ("halo-ce-vita-1.1.9-h2-builder-%s%s" % (hcv.h2_builder_platform(), archive))
+    old.write_bytes(b"x")
+    make_builder(str(place / builder_name()))
+    found = hcv.find_h2_builders()
+    assert [os.path.basename(path) for path in found] == [builder_name(), old.name]
+
+
+def test_builder_read_from_a_folder_and_an_archive(tmp_path):
+    folder = make_builder(str(tmp_path / builder_name()))
+    builder = hcv.read_h2_builder(folder, str(tmp_path / "out"), log=lambda message: None)
+    assert builder.folder == folder and builder.version == "1.2.0-insider.1"
+    assert builder.versions == "H2_LEVEL_BUILDER_VERSION=5365"
+    assert os.path.isfile(builder.program) and os.path.isdir(builder.menus)
+    # (packed, the archive is unpacked once into the output folder)
+    if hcv.h2_builder_platform() == "windows":
+        archive = tmp_path / builder_name(".zip")
+        with zipfile.ZipFile(str(archive), "w") as package:
+            for directory, _, names in os.walk(folder):
+                for name in names:
+                    full = os.path.join(directory, name)
+                    package.write(full, os.path.join(builder_name(), os.path.relpath(full, folder)))
+    else:
+        archive = tmp_path / builder_name(".tar.gz")
+        with tarfile.open(str(archive), "w:gz") as package:
+            package.add(folder, arcname=builder_name())
+    out = tmp_path / "out"
+    unpacked = hcv.read_h2_builder(str(archive), str(out), log=lambda message: None)
+    assert unpacked.folder.startswith(os.path.join(str(out), hcv.STAGING_H2_BUILD, "builder"))
+    assert unpacked.version == "1.2.0-insider.1" and os.path.isfile(unpacked.program)
+    if hcv.h2_builder_platform() == "linux":
+        assert os.access(unpacked.program, os.X_OK)
+    again = hcv.read_h2_builder(str(archive), str(out), log=lambda message: None)
+    assert again.folder == unpacked.folder
+    with pytest.raises(hcv.InstallerError, match="Choose the Halo 2 level builder"):
+        hcv.read_h2_builder("", str(out))
+    with pytest.raises(hcv.InstallerError, match="not the Halo 2 level builder"):
+        hcv.read_h2_builder(str(tmp_path), str(out))
+
+
+def test_builder_archive_read_as_untrusted(tmp_path):
+    out = tmp_path / "out"
+    if hcv.h2_builder_platform() == "windows":
+        pytest.skip("tar archives are the Linux builder's")
+    archive = tmp_path / builder_name(".tar.gz")
+    with tarfile.open(str(archive), "w:gz") as package:
+        info = tarfile.TarInfo(builder_name() + "/../../escape")
+        info.size = 1
+        package.addfile(info, io.BytesIO(b"x"))
+    with pytest.raises(hcv.InstallerError):
+        hcv.read_h2_builder(str(archive), str(out), log=lambda message: None)
+    assert not (tmp_path / "escape").exists()
+    archive = tmp_path / ("other-" + builder_name(".tar.gz"))
+    with tarfile.open(str(archive), "w:gz") as package:
+        info = tarfile.TarInfo(builder_name() + "/build/linux/halo")
+        info.type = tarfile.SYMTYPE
+        info.linkname = "/bin/sh"
+        package.addfile(info)
+    with pytest.raises(hcv.InstallerError, match="link"):
+        hcv.read_h2_builder(str(archive), str(out), log=lambda message: None)
+
+
+def test_builder_environment():
+    builder = hcv.H2Builder("/b", "/b/build/linux/halo", "/b/port/vita/app0/menus", "/b/lib", "1.2.0", "v")
+    environment = hcv.h2_builder_environment(builder, "/d", "/s", hcv.h2_level_named("zanzibar"), 20, "/mcc")
+    assert environment["HALO_DATA_ROOT"] == "/d" and environment["HALO_SAVE_ROOT"] == "/s"
+    assert environment["HALO_NETWORK_TEST"] == "local:zanzibar:slayer" and environment["HALO_BOTS"] == "3"
+    assert environment["HALO_EXIT_AFTER"] == "20" and environment["HALO_CONTENT_ROOT"] == "/mcc"
+    assert environment["HALO_MENUS_FOLDER"] == "/b/port/vita/app0/menus" + os.sep
+    assert environment["SDL_VIDEODRIVER"] == "offscreen" and "DISPLAY" not in environment
+    assert environment["LD_LIBRARY_PATH"].startswith("/b/lib")
+    assert "HALO_H2_NO_DECORATORS" not in environment
+    campaign = hcv.h2_builder_environment(builder, "/d", "/s", hcv.h2_level_named("outskirts"), 120)
+    assert campaign["HALO_H2_NO_DECORATORS"] == "1" and "HALO_NETWORK_TEST" not in campaign
+    assert campaign["HALO_TEST_COMMANDS"] == "30:map_name scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa"
+    assert "HALO_CONTENT_ROOT" not in campaign
+
+
+def test_made_line_read_from_the_log(tmp_path):
+    log = tmp_path / "zanzibar.log"
+    log.write_text("halo-linux: h2 loading: zanzibar: art in 10 ms\n"
+                   "halo-linux: h2 level: zanzibar made in 2.6 s: 4792 tags (1330 the globals' pack's), BSP 4452 KB\n")
+    assert hcv.h2_level_made_line(str(log), "zanzibar") == (True, "zanzibar made in 2.6 s: 4792 tags (1330 the globals' pack's), BSP 4452 KB")
+    log.write_text("halo-linux: h2 level: zanzibar not made in 1.4 s: 0 tags, 62 instances: the player's Halo map "
+                   "could not give the game's globals: none of its maps (bloodgulch...) is in the maps folder\n")
+    assert hcv.h2_level_made_line(str(log), "zanzibar") == (
+        False, "the player's Halo map could not give the game's globals: none of its maps (bloodgulch...) is in the "
+               "maps folder")
+    log.write_text("halo-linux: exiting after debug.exit_after\n")
+    assert hcv.h2_level_made_line(str(log), "zanzibar") == (None, "")
+    assert hcv.h2_level_made_line(str(tmp_path / "none.log"), "zanzibar") == (None, "")
+
+
+class FakeRunner:
+    """A stand-in for the builder's run: writes what the game would into the
+    save folder, and its log."""
+
+    def __init__(self, fail=None, forget=None, first_run_short=False):
+        self.runs = []
+        self.fail = fail  # level stem whose run says "not made"
+        self.forget = forget or ()  # level stems whose first run ends without the files
+        self.first_run_short = first_run_short
+
+    def __call__(self, builder, environment, log_path, cancel=None):
+        stem = environment["HALO_NETWORK_TEST"].split(":")[1]
+        self.runs.append((stem, environment["HALO_EXIT_AFTER"]))
+        save = environment["HALO_SAVE_ROOT"]
+        folder = os.path.join(save, "t", "h2")
+        os.makedirs(folder, exist_ok=True)
+        assert os.path.isfile(os.path.join(environment["HALO_DATA_ROOT"], "maps", stem + ".map"))
+        assert os.path.isfile(os.path.join(environment["HALO_DATA_ROOT"], "maps", "bloodgulch.map"))
+        assert os.path.isfile(os.path.join(environment["HALO_DATA_ROOT"], "maps", "textures.dat"))
+        with open(log_path, "w") as log:
+            if stem == self.fail:
+                log.write("halo-linux: h2 level: %s not made in 1.0 s: 0 tags, 62 instances: the level is too big\n" % stem)
+                return 0
+            if stem in self.forget and environment["HALO_EXIT_AFTER"] == str(hcv.H2_BUILD_RUN_SECONDS):
+                log.write("halo-linux: exiting after debug.exit_after\n")
+                return 0
+            log.write("halo-linux: h2 level: %s made in 2.0 s: 4000 tags\n" % stem)
+        for name in [stem + suffix for suffix in hcv.H2_LEVEL_SUFFIXES] + list(hcv.H2_KIT_FILES):
+            with open(os.path.join(folder, name), "wb") as file:
+                file.write(("%s by %s" % (name, builder.version)).encode())
+        return 0
+
+
+def ready_out(tmp_path, maps=("zanzibar", "lockout")):
+    root = tmp_path.joinpath(*MCC_PARTS)
+    make_h2(str(root))
+    out = tmp_path / "out"
+    plan = hcv.h2_plan(str(root), levels(*maps))
+    hcv.install_h2_files(plan, str(out), log=lambda message: None)
+    xbox = tmp_path / "xbox"
+    make_xbox(str(xbox))
+    hcv.install_h2_ce_source(str(xbox), str(out), log=lambda message: None)
+    builder = hcv.read_h2_builder(make_builder(str(tmp_path / builder_name())), str(out), log=lambda message: None)
+    return out, plan, builder
+
+
+def test_build_levels(tmp_path):
+    out, plan, builder = ready_out(tmp_path)
+    runner = FakeRunner()
+    seen = []
+    seconds = hcv.build_h2_levels(plan, str(out), builder, lambda message, done, total: seen.append((message, done, total)),
+                                  lambda message: None, runner=runner)
+    assert [stem for stem, _ in runner.runs] == ["zanzibar", "lockout"]
+    assert sorted(seconds) == ["lockout", "zanzibar"]
+    folder = out.joinpath(*hcv.STAGING_H2_LEVELS)
+    assert sorted(os.listdir(folder)) == ["emblems.h2emblem", "h2kit.pack", "lockout.h2hud", "lockout.h2menu",
+                                          "lockout.made", "lockout.map", "zanzibar.h2hud", "zanzibar.h2menu",
+                                          "zanzibar.made", "zanzibar.map"]
+    assert (folder / "zanzibar.map").read_bytes() == b"zanzibar.map by 1.2.0-insider.1"
+    assert seen[-1][1:] == (2, 2)
+    assert hcv.h2_staged_levels(str(out)) == ["lockout", "zanzibar"]
+    # (the builder's maps folder: links or copies of the output folder's files, the textures, the Xbox map)
+    data = out / hcv.STAGING_H2_BUILD / "data" / "maps"
+    assert sorted(os.listdir(data)) == ["bloodgulch.map", "lockout.map", "mainmenu.map", "shared.map", "sounds_en.dat",
+                                        "sounds_neutral.dat", "textures.dat", "zanzibar.map"]
+    # (the same again: nothing run; a level made by another builder is made again, the other kept)
+    hcv.build_h2_levels(plan, str(out), builder, log=lambda message: None, runner=runner)
+    assert len(runner.runs) == 2
+    (folder / "lockout.made").write_text("1.1.9|old|0|en\n")
+    hcv.build_h2_levels(plan, str(out), builder, log=lambda message: None, runner=runner)
+    assert [stem for stem, _ in runner.runs] == ["zanzibar", "lockout", "lockout"]
+    # (the builder's save folder is that builder's: another's is cleared)
+    save = out / hcv.STAGING_H2_BUILD / "save"
+    assert (save / "BUILDER.txt").read_text().startswith("1.2.0-insider.1|")
+    (save / "BUILDER.txt").write_text("1.1.9|old\n")
+    (save / "z").mkdir()
+    (save / "z" / "cache000.map").write_bytes(b"old copy")
+    for name in os.listdir(folder):
+        if name.startswith("zanzibar"):
+            os.remove(os.path.join(str(folder), name))
+    hcv.build_h2_levels(plan, str(out), builder, log=lambda message: None, runner=runner)
+    assert not (save / "z").exists() and (save / "BUILDER.txt").read_text().startswith("1.2.0-insider.1|")
+
+
+def test_build_levels_tries_a_slow_pc_again_and_names_a_failure(tmp_path):
+    out, plan, builder = ready_out(tmp_path)
+    runner = FakeRunner(forget=("zanzibar",))
+    hcv.build_h2_levels(plan, str(out), builder, log=lambda message: None, runner=runner)
+    assert runner.runs == [("zanzibar", str(hcv.H2_BUILD_RUN_SECONDS)), ("zanzibar", str(hcv.H2_BUILD_RUN_SECONDS_SLOW)),
+                           ("lockout", str(hcv.H2_BUILD_RUN_SECONDS))]
+    out2, plan2, builder2 = ready_out(tmp_path / "second")
+    with pytest.raises(hcv.InstallerError, match="Lockout could not be made: the level is too big"):
+        hcv.build_h2_levels(plan2, str(out2), builder2, log=lambda message: None, runner=FakeRunner(fail="lockout"))
+    assert hcv.h2_staged_levels(str(out2)) == ["zanzibar"]
+
+
+def test_build_levels_needs_the_xbox_map(tmp_path):
+    root = tmp_path.joinpath(*MCC_PARTS)
+    make_h2(str(root))
+    out = tmp_path / "out"
+    plan = hcv.h2_plan(str(root), levels("zanzibar"))
+    hcv.install_h2_files(plan, str(out), log=lambda message: None)
+    builder = hcv.read_h2_builder(make_builder(str(tmp_path / builder_name())), str(out), log=lambda message: None)
+    with pytest.raises(hcv.InstallerError, match="bloodgulch.map is not in"):
+        hcv.build_h2_levels(plan, str(out), builder, log=lambda message: None, runner=FakeRunner())
+
+
+# -- the command line
+
+def test_h2_command(tmp_path, monkeypatch, capsys):
+    root = tmp_path.joinpath("SteamLibrary", *MCC_PARTS)
+    make_h2(str(root))
+    monkeypatch.setattr(hcv, "steam_library_folders", lambda: [str(tmp_path / "SteamLibrary")])
+    xbox = tmp_path / "xbox"
+    make_xbox(str(xbox))
+    builder = make_builder(str(tmp_path / builder_name()))
+    runner = FakeRunner()
+    monkeypatch.setattr(hcv, "run_h2_builder", runner)
+    out = tmp_path / "out"
+    assert hcv.main(["--out", str(out), "h2", "--list"]) == 0
+    listed = capsys.readouterr().out
+    assert "zanzibar             Zanzibar" in listed and "street_sweeper       left out" in listed
+    assert "(campaign)" not in listed
+    assert hcv.main(["--out", str(out), "h2", "--maps", "zanzibar,Ivory Tower", "--xbox", str(xbox),
+                     "--builder", builder]) == 0
+    assert [stem for stem, _ in runner.runs] == ["zanzibar", "cyclotron"]
+    assert hcv.h2_staged_levels(str(out)) == ["cyclotron", "zanzibar"]
+    assert "Halo 2 ready in" in capsys.readouterr().out
+    # (the Xbox map once there, --xbox is not needed; a map that is left out is refused)
+    assert hcv.main(["--out", str(out), "h2", "--maps", "lockout", "--builder", builder]) == 0
+    assert hcv.main(["--out", str(out), "h2", "--maps", "street_sweeper", "--builder", builder]) == 1
+    assert "District" in capsys.readouterr().out
+    assert hcv.main(["--out", str(tmp_path / "empty"), "h2", "--maps", "lockout", "--builder", builder]) == 1
+    assert "--xbox" in capsys.readouterr().out
+
+
+# -- the window: Halo 2 from the game page to Finish, the files gathered for USB
+
+def test_halo_2_in_the_window_end_to_end(root, tmp_path, monkeypatch):
+    from test_flow import advance, radios, checks, complaints
+    found = complaints(monkeypatch)
+    import time as time_module
+    library = tmp_path / "SteamLibrary"
+    maps, _ = make_h2(str(library.joinpath(*MCC_PARTS)))
+    monkeypatch.setattr(hcv, "steam_library_folders", lambda: [str(library)])
+    xbox = tmp_path / "xbox"
+    make_xbox(str(xbox))
+    builder = make_builder(str(tmp_path / builder_name()))
+    runner = FakeRunner()
+    monkeypatch.setattr(hcv, "run_h2_builder", runner)
+    window = hcv.InstallerWindow(root, str(tmp_path / "out"))
+    assert window.h2_root.get() == maps
+    advance(window, root, "license")
+    window.accepted.set("yes")
+    advance(window, root, "game")
+    radios(window)["Halo 2"].invoke()
+    root.update()
+    advance(window, root, "platform")
+    assert window.platform.get() == "vita"
+    assert radios(window)["PC"].instate(["disabled"])
+    advance(window, root, "halo2_files")
+    assert window.h2_list.size() == len(hcv.h2_levels())
+    assert len(window.h2_list.curselection()) == len(hcv.h2_levels())
+    window.h2_list.selection_clear(0, "end")
+    for index, level in enumerate(window.h2_listed):
+        if level.file in ("zanzibar", "lockout"):
+            window.h2_list.selection_set(index)
+    window.h2_selection_changed()
+    assert window.h2_estimate.get().startswith("2 maps:")
+    window.h2_xbox.set(str(xbox))
+    window.h2_builder.set(builder)
+    advance(window, root, "destination")
+    assert len(window.h2_plan.levels) == 2
+    radios(window)["Only gather them in that folder; I copy them with VitaShell's USB mode"].invoke()
+    root.update()
+    # (the free space box must be ticked)
+    window.next_button.invoke()
+    root.update()
+    assert window.page == "destination" and found and "free space" in found[-1]
+    for text, check in checks(window).items():
+        if text.startswith("ux0: has at least"):
+            check.invoke()
+    root.update()
+    advance(window, root, "ready")
+    summary = "\n".join(window.summary())
+    assert "Halo 2 maps: 2" in summary and "Lockout, Zanzibar" in summary and "VitaShell's USB mode" in summary
+    window.next_button.invoke()
+    root.update()
+    assert window.page == "installing"
+    deadline = time_module.time() + 30
+    while window.page != "finish" and time_module.time() < deadline:
+        root.update()
+        time_module.sleep(0.02)
+    assert window.page == "finish" and window.outcome == "done", window.reason
+    assert [stem for stem, _ in runner.runs] == ["lockout", "zanzibar"]
+    out = tmp_path / "out"
+    assert hcv.h2_staged_levels(str(out)) == ["lockout", "zanzibar"]
+    assert hcv.h2_ce_source_ready(str(out))
+    assert sorted(os.listdir(out / "maps")) == ["bloodgulch.map", "lockout.map", "mainmenu.map", "shared.map",
+                                                "sounds_en.dat", "sounds_neutral.dat", "zanzibar.map"]
+    uploads = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
+    assert ("ux0:data/haloce-vita/saves/t/h2", "zanzibar.map") in uploads
+    assert ("ux0:data/haloce-vita/maps", "sounds_neutral.dat") in uploads

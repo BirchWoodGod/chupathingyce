@@ -21,13 +21,18 @@ their Cg; they are never compiled.
 
 #include <errno.h>
 #include <pthread.h>
+#ifndef _WIN32
 #include <semaphore.h>
+#endif
 #include <stddef.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#ifndef F_OK
+#define F_OK 0
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -97,6 +102,17 @@ int vita_host_thread_start_priority(const char *name, void (*function)(void *), 
 	return vita_host_thread_start(name, function, argument, core);
 }
 
+#ifdef _WIN32
+/* (vita_host.h) the Windows build of this device (the install helper's Halo 2
+level builder) has no semaphores of the Vita's: halo_cond.h gives it inline
+stubs - the render worker's waits poll (d3d8_gxm.c waiter_initialize) - and
+the poll, which that header leaves out, finds nothing to take */
+int vita_host_wake_poll(int id)
+{
+	(void)id;
+	return 1;
+}
+#else
 /* (vita_host.h) the Vita's kernel semaphores as POSIX ones */
 #define WAKE_COUNT 1024
 #define WAKE_MAXIMUM 8
@@ -183,6 +199,8 @@ void vita_host_wake_signal(int id)
 		return;
 	sem_post(&wakes[id]);
 }
+
+#endif
 
 /* (vita_host.h) no clocks to set here: the level asked for, logged, for
 the governor's tests (d3d8_gxm.c clocks_governor) */

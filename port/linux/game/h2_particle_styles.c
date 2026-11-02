@@ -262,7 +262,7 @@ short h2_particle_style_tier(void)
 	{
 		char const *setting = getenv("HALO_H2_EFFECTS");
 
-#if defined(HALO_VITA)
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 		tier = H2_PARTICLE_STYLE_TIER_CAPPED;
 #else
 		tier = H2_PARTICLE_STYLE_TIER_FULL;

@@ -137,7 +137,7 @@ and its frame, the vehicles' L3 and the weapons' L2 - a Warthog 506
 triangles of 2394, a Ghost 214 of 1302, a battle rifle 366 of 1118; a PC's
 their most. HALO_H2_VEHICLE_DETAIL, HALO_H2_WEAPON_DETAIL=<0..5>: that one
 (a test's) */
-#ifdef HALO_VITA
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 #define H2W_VEHICLE_DETAIL_DEFAULT 2
 #define H2W_WORLD_DETAIL_DEFAULT 1
 #else

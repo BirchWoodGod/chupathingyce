@@ -1738,7 +1738,7 @@ static void preview_pack_release(char const *pack)
 	if (!pack || !*pack || !strcmp(pack, MENU_SCENE_PREVIEW_PACK))
 		return;
 	/* (a PC: kept while the table has room, a model picked again is there at once) */
-#ifndef HALO_VITA
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 	if (scene_packs_table_places() > 1)
 		return;
 #endif

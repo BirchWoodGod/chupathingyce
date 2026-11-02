@@ -3,44 +3,57 @@
 """
 HALO_CE_VITA_INSTALLER.PY
 
-The install helper for Halo: Combat Evolved for the PS Vita: it gathers the
-player's own game files, in the layout README.md's Install section gives,
-and copies them to the Vita over VitaShell's FTP mode.
+The install helper for Halo: Combat Evolved: it gathers the player's own game
+files, in the layout README.md's Install section gives, and copies them to a
+PS Vita over VitaShell's FTP mode or into a PC build's data folder.
 
     python3 halo_ce_vita_installer.py            the window (tkinter)
     python3 halo_ce_vita_installer.py --help     the command-line steps
 
-The steps, each one optional:
+The window is a standard Setup wizard: Welcome, License, Where to Install
+(PLATFORMS; those not ready yet are listed greyed), Game Files (Automatic:
+everything from the player's own Halo: The Master Chief Collection, found as
+the game finds it; Manual: the player's files, chosen on that one page),
+Destination, Ready to Install, Installing (one progress bar, everything in
+order), Finish. install_flow() gives the pages of each choice; a game choice
+(GAMES) shows up as a page of its own once there are two games. Run again over
+a PC install it offers repair or uninstall.
 
-1. Game files: the maps folder and default.xbe out of the player's Xbox
-   disc image (an XISO or a full disc image: read here, by a small XDVDFS
-   reader, nothing to install) or an already unpacked folder; or, the other
-   way, the Halo CE content of the player's own Halo: The Master Chief
-   Collection (Steam), copied as the game reads it into mcc/.
-2. Movies (optional: the game runs without them): the disc's Bink movies
-   converted by ffmpeg to the H.264 MP4s the Vita plays (movies/<name>.mp4).
-3. Halo PC files: bitmaps.map, sounds.map and loc.map, which online play and
-   the Custom Edition maps need, from Halo MCC on Steam
-   (halo1/maps/custom_edition), the Halo Custom Edition installer (any file
-   name: it is recognised by what is in it, and its cabinet is unpacked here,
-   LZX included) or a folder that has them.
-4. Copy to the Vita: everything gathered, over VitaShell's FTP (port 1337),
-   into ux0:data/haloce-vita/. A copy that stops (the Vita slept) goes on
-   from the files already there.
-5. The VPK copied to ux0:data/, to install with VitaShell.
+The sources, each one optional:
+
+- Game files: the maps folder and default.xbe out of the player's Xbox disc
+  image (an XISO or a full disc image: read here, by a small XDVDFS reader,
+  nothing to install) or an already unpacked folder; or, the other way, the
+  Halo CE content of the player's own MCC (Steam), copied as the game reads
+  it into mcc/.
+- Movies (Vita only, optional: the game runs without them): the disc's Bink
+  movies converted by ffmpeg to the H.264 MP4s the Vita plays
+  (movies/<name>.mp4).
+- Halo PC files: bitmaps.map, sounds.map and loc.map, which online play and
+  the Custom Edition maps need, from Halo MCC on Steam
+  (halo1/maps/custom_edition), the Halo Custom Edition installer (any file
+  name: it is recognised by what is in it, and its cabinet is unpacked here,
+  LZX included) or a folder that has them.
+
+What Setup does with them:
+
+- On a Vita: everything gathered, over VitaShell's FTP (port 1337), into
+  ux0:data/haloce-vita/. A copy that stops (the Vita slept) goes on from the
+  files already there. Then the VPK to ux0:data/, to install with VitaShell.
+- On PC: a real install, for the current user (no admin needed): the PC
+  build's archive unpacked into the install folder, the game files (without
+  the movies) in the folder of its executable, build/linux or build/windows,
+  where the game looks for maps/ and mcc/. Shortcuts; on Windows an
+  uninstaller and an Apps & Features entry under HKCU; on Linux a .desktop
+  file.
 
 No game data comes with this tool: everything is read from the player's own
 files. Every name read from a disc image or a cabinet is checked before a
 file is written (no "..", no absolute paths, nothing outside the output
 folder), and the files are checked once written (sizes, headers).
 
-Python 3.8 or later, no other packages (tkinter for the window). The window
-has the classic grey look of Tk's own widgets by default, with small
-pixelated pictures made from the project's own screenshots of the port on a
-PS Vita (pictures/, made by make_pictures.py). Optional, for its Modern look:
-sv-ttk (the Sun Valley theme, Windows 11's light and dark styles) and
-darkdetect (the system's dark or light setting), both in requirements.txt
-and inside the Windows program.
+Python 3.8 or later, no other packages (tkinter for the window, in ttk's
+native theme: 'vista' on Windows).
 """
 
 from __future__ import annotations
@@ -50,12 +63,15 @@ import hashlib
 import json
 import os
 import queue
+import random
 import re
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -65,7 +81,7 @@ from array import array
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
-VERSION = "1.0"
+VERSION = "1.1.2"
 RELEASES_URL = "https://github.com/BirchWoodGod/halo-ce-vita/releases/latest"
 CE_INSTALLER_URL = "https://www.halomaps.org/hce/detail.cfm?fid=410"
 
@@ -123,12 +139,108 @@ MOVIE_QUALITY_ALIASES = {"high": "better", "standard": "baseline"}
 Progress = Callable[[str, int, int], None]
 
 
+@dataclass(frozen=True)
+class Choice:
+    """An entry of a choice page: its key, its name, one line about it, and
+    whether it can be picked yet (one that cannot is listed greyed)."""
+    key: str
+    name: str
+    note: str = ""
+    available: bool = True
+
+
+# Halo 2 (1.2.0) is its own entry: its pages (install_flow) are the Halo 2
+# Files page in place of Game Files, on the Vita alone (the PC game reads
+# the player's MCC by itself). A console in PLATFORMS is greyed until there
+# is a build of it.
+GAMES = (Choice("halo-ce", "Halo: Combat Evolved"),
+         Choice("halo-2", "Halo 2", "Halo 2's multiplayer maps for your PS Vita, made on this PC from your own "
+                                    "Halo: The Master Chief Collection. Halo CE must be on the Vita first."))
+PLATFORMS = (
+    Choice("vita", "PS Vita", "Setup sends the files over VitaShell's FTP. Needs HENkaku/Enso, VitaShell and the "
+                              "shader compiler ur0:data/libshacccg.suprx (ShaRKF00D extracts it)."),
+    Choice("pc", "PC", "Setup installs the PC build on this computer."),
+    Choice("android", "Android", available=False),
+    Choice("switch", "Nintendo Switch", available=False),
+    Choice("other", "Other consoles", available=False),
+)
+MODES = (
+    Choice("automatic", "Automatic", "Everything comes from your own Halo: The Master Chief Collection."),
+    Choice("manual", "Manual", "Pick your disc image, the Halo Custom Edition files and the movies yourself."),
+)
+ACTIONS = ("install", "repair", "uninstall")
+
+
+def pick(choices: Sequence[Choice], key: str) -> Choice:
+    """The entry `key` of a choice list; one that is greyed cannot be picked."""
+    for choice in choices:
+        if choice.key == key:
+            if not choice.available:
+                raise InstallerError("%s is not ready yet." % choice.name)
+            return choice
+    raise InstallerError("Unknown choice: %s" % key)
+
+
+def install_flow(platform: str, games: Optional[Sequence[Choice]] = None, action: str = "install",
+                 installed: bool = False, need_game: bool = True, need_build: bool = True,
+                 game: str = "halo-ce") -> Tuple[str, ...]:
+    """The wizard's pages, in order, for these choices. Over an install
+    (`installed`) it asks what to do first; a repair shows only the pages it
+    has a use for: the game files if some are damaged (`need_game`), the
+    destination if program files are and no PC build is at hand
+    (`need_build`). An uninstall asks nothing more. Halo 2 (`game`) has its
+    own files page, and only the Vita to go to."""
+    pick(PLATFORMS, platform)
+    if action not in ACTIONS:
+        raise InstallerError("Unknown action: %s" % action)
+    if game not in [choice.key for choice in (GAMES if games is None else games)]:
+        raise InstallerError("Unknown game: %s" % game)
+    end = ["ready", "installing", "finish"]
+    if action == "uninstall":
+        return tuple(["welcome", "maintenance"] + end)
+    if action == "repair":
+        return tuple(["welcome", "maintenance"] + ["game_files"] * need_game + ["destination"] * need_build + end)
+    first = ["welcome"] + ["maintenance"] * installed + ["license"]
+    choose = ["game"] if len(GAMES if games is None else games) > 1 else []
+    if game == "halo-2":
+        if platform != "vita":
+            raise InstallerError("Halo 2 on PC needs no Setup: the PC game reads your MCC by itself.")
+        return tuple(first + choose + ["platform", "halo2_files", "destination"] + end)
+    return tuple(first + choose + ["platform", "game_files", "destination"] + end)
+
+
 def _no_progress(message: str, done: int, total: int) -> None:
     pass
 
 
 class InstallerError(Exception):
     """A problem to show the player as it is."""
+
+
+@dataclass
+class InstallTask:
+    """One piece of Installing's work: what the page says, its share of the
+    one progress bar, and the work, given a Progress for its own share."""
+    label: str
+    weight: int
+    run: Callable[[Progress], object]
+
+
+def run_tasks(tasks: Sequence[InstallTask], report: Progress, started: Callable[[str], None] = lambda label: None) -> None:
+    """Everything in order, each task's progress mapped onto the one bar."""
+    total = max(sum(task.weight for task in tasks), 1)
+    finished = 0
+    for task in tasks:
+        def step(message: str, done: int, whole: int, base: int = finished, weight: int = task.weight) -> None:
+            report(message, base + (min(weight * done // whole, weight) if whole else 0), total)
+        started(task.label)
+        report("", finished, total)
+        task.run(step)
+        finished += task.weight
+    try:
+        report("", total, total)
+    except Cancelled:  # (too late: everything is done)
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -349,7 +461,7 @@ class XisoImage:
 
 
 # ---------------------------------------------------------------------------
-# step 1: the Xbox game files
+# the Xbox game files
 
 
 def _is_xbe(path: str) -> bool:
@@ -439,21 +551,38 @@ def _find_child(folder: Optional[str], name: str) -> Optional[str]:
     return None
 
 
+def _xbox_files(source: XboxSource, source_path: str):
+    """The maps and default.xbe of the player's game, or why they will not do."""
+    maps = [item for item in source.files_in("maps") if item[0].lower().endswith(".map")]
+    xbe = source.file("default.xbe")
+    names = {item[0].lower() for item in maps}
+    missing = [name for name in XBOX_REQUIRED_MAPS if name not in names]
+    if xbe is None:
+        raise InstallerError("No default.xbe in %s: is it the Xbox Halo disc?" % source_path)
+    if missing:
+        raise InstallerError("The maps folder of %s lacks %s: is it the Xbox Halo disc? "
+                             "(The PC version's maps do not work.)" % (source_path, ", ".join(missing)))
+    return maps, xbe, names
+
+
+def check_xbox_files(source_path: str) -> int:
+    """Whether this is the Xbox game, before anything is copied: its files'
+    size, or InstallerError."""
+    source = XboxSource.open(source_path)
+    try:
+        maps, xbe, _ = _xbox_files(source, source_path)
+        return sum(item[1] for item in maps) + xbe[1]
+    finally:
+        source.close()
+
+
 def extract_xbox_files(source_path: str, staging: str, progress: Progress = _no_progress,
                        log: Callable[[str], None] = print) -> Dict[str, int]:
-    """Step 1: `staging`/maps/*.map and `staging`/default.xbe from the
+    """`staging`/maps/*.map and `staging`/default.xbe from the
     player's disc image or folder. Returns {name: size} written."""
     source = XboxSource.open(source_path)
     try:
-        maps = [item for item in source.files_in("maps") if item[0].lower().endswith(".map")]
-        xbe = source.file("default.xbe")
-        names = {item[0].lower() for item in maps}
-        missing = [name for name in XBOX_REQUIRED_MAPS if name not in names]
-        if xbe is None:
-            raise InstallerError("No default.xbe in %s: is it the Xbox Halo disc?" % source_path)
-        if missing:
-            raise InstallerError("The maps folder of %s lacks %s: is it the Xbox Halo disc? "
-                                 "(The PC version's maps do not work.)" % (source_path, ", ".join(missing)))
+        maps, xbe, names = _xbox_files(source, source_path)
         for name in ("bitmaps.map", "sounds.map"):
             if name in names:
                 log("Note: %s has %s, which the Xbox game does not: is this the PC version?"
@@ -486,7 +615,7 @@ def extract_xbox_files(source_path: str, staging: str, progress: Progress = _no_
 
 
 # ---------------------------------------------------------------------------
-# step 3: Halo PC's resource maps
+# Halo PC's resource maps
 
 
 def resource_map_ok(path: str, name: str) -> bool:
@@ -688,7 +817,7 @@ def find_ce_installers() -> List[str]:
 
 
 # ---------------------------------------------------------------------------
-# step 1 (the other way): the player's own Halo: The Master Chief Collection
+# the player's own Halo: The Master Chief Collection
 #
 # What the game reads from the Halo content folder (docs/mcc_cea_maps.md,
 # port/linux/game/mcc_content.c, mcc_sound.c), the Vita's
@@ -784,27 +913,11 @@ def mcc_root_of(path: str) -> Optional[str]:
 
 
 def find_mcc_folders() -> List[str]:
-    """MCC's folders on this computer: in each Steam library
+    """MCC's folders (with Halo CE) on this computer: in each Steam library
     (libraryfolders.vdf, the registry), where Steam's uninstall entry says it
-    is, and the Xbox app's XboxGames folders."""
-    candidates = [os.path.join(library, "steamapps", "common", MCC_FOLDER_NAME) for library in steam_library_folders()]
-    if sys.platform == "win32":
-        try:
-            import winreg
-            key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App " + MCC_STEAM_APP_ID
-            for hive, view in ((winreg.HKEY_LOCAL_MACHINE, getattr(winreg, "KEY_WOW64_64KEY", 0)),
-                               (winreg.HKEY_LOCAL_MACHINE, getattr(winreg, "KEY_WOW64_32KEY", 0))):
-                try:
-                    with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | view) as handle:
-                        candidates.append(winreg.QueryValueEx(handle, "InstallLocation")[0])
-                except OSError:
-                    pass
-        except ImportError:
-            pass
-        for letter in "CDEFGHIJ":
-            candidates.append("%s:\\XboxGames\\%s\\Content" % (letter, MCC_FOLDER_NAME))
+    is, and the Xbox app's XboxGames folders (_mcc_candidates)."""
     found = []
-    for candidate in candidates:
+    for candidate in _mcc_candidates():
         root = mcc_root_of(candidate) if candidate and os.path.isdir(candidate) else None
         if root and os.path.normcase(os.path.realpath(root)) not in \
                 [os.path.normcase(os.path.realpath(seen)) for seen in found]:
@@ -869,7 +982,7 @@ def mcc_plan(path: str) -> MccPlan:
          "the menus need the Xbox ui.map then")
     for name, _ in PC_RESOURCE_MAPS:
         take(MCC_CE_PARTS, name, (STAGING_MCC,) + MCC_CE_PARTS + (name,), "resource", False,
-             "the Halo Custom Edition files come from step 3 then")
+             "the Halo Custom Edition files come from the Halo PC files step then")
     sound = (STAGING_MCC,) + MCC_SOUND_PARTS
     take(MCC_SOUND_PARTS, MCC_SOUND_BANK, sound + (MCC_SOUND_BANK,), "bank", False,
          "MCC's maps play without sound effects")
@@ -881,7 +994,7 @@ def mcc_plan(path: str) -> MccPlan:
 
 def install_mcc_files(path: str, staging: str, progress: Progress = _no_progress,
                       log: Callable[[str], None] = print) -> MccPlan:
-    """Step 1, the other way: the Halo CE content of the player's own MCC
+    """The Halo CE content of the player's own MCC
     copied into `staging`/mcc/ as the Vita has it (ux0:data/haloce-vita/mcc).
     Nothing is copied unless every required file is there; each file is
     checked (its header) before and after."""
@@ -935,6 +1048,782 @@ def mcc_staged(staging: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Halo 2 (Project Ark 1.2.0): the Vita's levels made on this PC from the
+# player's own MCC Halo 2, and what goes with them to the Vita
+#
+# The Vita is too slow to make a Halo 2 level from MCC's map, so Setup runs
+# the level builder here: the Vita game itself, built for this PC with the
+# Vita's limits (tools/package_pc.py --h2-builder), on a folder of the
+# player's files. What it writes (saves/t/h2: the level, its HUD and menu, the
+# shared kit and emblems) goes to ux0:data/haloce-vita/saves/t/h2, and MCC's
+# own files the game reads while it plays (the map, shared.map, mainmenu.map,
+# the two sound .dat files) to ux0:data/haloce-vita/maps. Nothing of
+# Microsoft's is in Setup or the builder: every byte comes from the player's
+# MCC on this PC.
+
+H2_MCC_PARTS = ("halo2", "h2_maps_win64_dx11")
+H2_SHARED_MAPS = ("shared", "mainmenu")
+H2_CAMPAIGN_SHARED_MAP = "single_player_shared"
+H2_SOUND_NEUTRAL = "sounds_neutral.dat"
+# the game takes the first of these it finds, in this order (h2_level.c,
+# kit_sound_dats): the Vita must see the same one as the builder did
+H2_SOUND_LANGUAGES = ("en", "sp", "de", "fr", "it")
+H2_TEXTURES = "textures.dat"  # the builder reads it; the Vita does not
+# the Xbox Halo CE map the Halo 2 kit (the globals, the weapons) is made from
+# (h2_level.c's kit recipe): the PC version's does not do
+H2_CE_SOURCE_MAP = "bloodgulch.map"
+# Halo 2's beavercreek.map beside Halo CE's (custom_edition_maps.c)
+H2_RENAMED = {"beavercreek": "h2_beavercreek"}
+# file name, name in the game (custom_edition_maps.c, menu_functions.c)
+H2_MULTIPLAYER_MAPS = (
+    ("ascension", "Ascension"), ("backwash", "Backwash"), ("beavercreek", "Beaver Creek"),
+    ("burial_mounds", "Burial Mounds"), ("coagulation", "Coagulation"), ("colossus", "Colossus"),
+    ("containment", "Containment"), ("cyclotron", "Ivory Tower"), ("deltatap", "Sanctuary"),
+    ("derelict", "Desolation"), ("dune", "Relic"), ("elongation", "Elongation"), ("foundation", "Foundation"),
+    ("gemini", "Gemini"), ("headlong", "Headlong"), ("highplains", "Tombstone"), ("lockout", "Lockout"),
+    ("midship", "Midship"), ("needle", "Uplift"), ("street_sweeper", "District"), ("triplicate", "Terminal"),
+    ("turf", "Turf"), ("warlock", "Warlock"), ("waterworks", "Waterworks"), ("zanzibar", "Zanzibar"),
+)
+# maps this build cannot take yet: District's file is over the Vita's
+# multiplayer slot (port/vita/tests/run_h2_levels_fit_test.sh); Beaver Creek's
+# file has Halo CE's Battle Creek's name, and renamed (h2_beavercreek) the
+# game still writes its HUD and reads its scripts as beavercreek (h2_hud.c,
+# h2_scripts.c): the level is made, the rest is not
+H2_MAPS_LEFT_OUT = {"street_sweeper": "District does not fit the Vita's multiplayer slot yet",
+                    "beavercreek": "Beaver Creek shares its file name with Halo CE's Battle Creek; not in this build yet"}
+H2_CAMPAIGN_MAPS = (
+    ("00a_introduction", "The Heretic"), ("01a_tutorial", "Armory"), ("01b_spacestation", "Cairo Station"),
+    ("03a_oldmombasa", "Outskirts"), ("03b_newmombasa", "Metropolis"), ("04a_gasgiant", "The Arbiter"),
+    ("04b_floodlab", "Oracle"), ("05a_deltaapproach", "Delta Halo"), ("05b_deltatowers", "Regret"),
+    ("06a_sentinelwalls", "Sacred Icon"), ("06b_floodzone", "Quarantine Zone"), ("07a_highcharity", "Gravemind"),
+    ("08a_deltacliffs", "Uprising"), ("07b_forerunnership", "High Charity"), ("08b_deltacontrol", "The Great Journey"),
+)
+# the campaign is one setting away (not in the insider): true in
+# installer-settings.json, or HALO_SETUP_H2_CAMPAIGN=1, lists the missions too
+H2_CAMPAIGN_SETTING = "halo2_campaign"
+H2_MAP_MAXIMUM = 256 << 20
+H2_DAT_MAXIMUM = 2 << 30
+STAGING_H2_LEVELS = ("saves", "t", "h2")  # -> ux0:data/haloce-vita/saves/t/h2
+STAGING_H2_BUILD = "h2-build"  # the builder's own folder: never copied to the Vita
+H2_LEVEL_SUFFIXES = (".map", ".h2hud", ".h2menu")
+H2_KIT_FILES = ("h2kit.pack", "emblems.h2emblem")
+H2_UPLOAD_SUFFIXES = H2_LEVEL_SUFFIXES + (".pack", ".h2emblem")
+H2_MADE_SUFFIX = ".made"  # beside a level: which builder made it, from what (not copied)
+H2_BUILDER_NAME = re.compile(r"^halo-ce-vita-(?P<version>[0-9][0-9A-Za-z.\-]*?)-h2-builder-(?P<platform>windows|linux)"
+                             r"(?P<archive>\.zip|\.tar\.gz)?$")
+H2_BUILDER_MAXIMUM = 512 << 20
+H2_BUILDER_ENTRIES_MAXIMUM = 5000
+H2_LEVEL_BYTES = 64 << 20  # a multiplayer level's file on the Vita, about (48-69 MB measured)
+H2_KIT_BYTES = 56 << 20  # h2kit.pack and emblems.h2emblem
+H2_VITA_CACHE_BYTES = 800 << 20  # the cache slots the game makes on ux0: at its first start
+H2_LEVEL_SECONDS = 30.0  # one level's build, until the first one is measured (17 s on a fast desktop)
+H2_FTP_BYTES_PER_SECOND = 750 << 10  # a Vita's card over VitaShell's FTP, about
+H2_BUILD_RUN_SECONDS = 20  # the builder's run: it exits that long after it starts (debug.exit_after)
+H2_BUILD_RUN_SECONDS_SLOW = 120  # the second try, for a slow PC
+H2_BUILD_TIMEOUT = 600
+
+
+@dataclass(frozen=True)
+class H2Level:
+    file: str  # MCC's file name
+    name: str  # as the game lists it
+    campaign: bool = False
+
+    @property
+    def stem(self) -> str:
+        """The level's name on the Vita (and the file in the maps folder there)."""
+        return H2_RENAMED.get(self.file, self.file)
+
+
+def h2_campaign_enabled() -> bool:
+    return os.environ.get("HALO_SETUP_H2_CAMPAIGN", "") == "1" or load_settings().get(H2_CAMPAIGN_SETTING) is True
+
+
+def h2_levels(campaign: bool = False) -> List[H2Level]:
+    """The levels Setup offers: the multiplayer maps the Vita build takes,
+    and the missions only when asked (`campaign`)."""
+    levels = [H2Level(file, name) for file, name in H2_MULTIPLAYER_MAPS if file not in H2_MAPS_LEFT_OUT]
+    if campaign:
+        levels += [H2Level(file, name, True) for file, name in H2_CAMPAIGN_MAPS]
+    return levels
+
+
+def h2_level_named(text: str, campaign: bool = True) -> H2Level:
+    """The level called `text`: its file name or its name in the game, any case."""
+    wanted = text.strip().lower().replace(" ", "_")
+    for level in h2_levels(campaign):
+        if wanted in (level.file, level.stem, level.name.lower().replace(" ", "_")):
+            return level
+    if wanted in H2_MAPS_LEFT_OUT:
+        raise InstallerError(H2_MAPS_LEFT_OUT[wanted])
+    raise InstallerError("No Halo 2 map called %s. The maps: %s." % (text, ", ".join(
+        level.file for level in h2_levels(campaign))))
+
+
+def _mcc_candidates() -> List[str]:
+    """Where MCC may be on this computer: in each Steam library
+    (libraryfolders.vdf, the registry), where Steam's uninstall entry says it
+    is, and the Xbox app's XboxGames folders."""
+    candidates = [os.path.join(library, "steamapps", "common", MCC_FOLDER_NAME) for library in steam_library_folders()]
+    if sys.platform == "win32":
+        try:
+            import winreg
+            key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App " + MCC_STEAM_APP_ID
+            for hive, view in ((winreg.HKEY_LOCAL_MACHINE, getattr(winreg, "KEY_WOW64_64KEY", 0)),
+                               (winreg.HKEY_LOCAL_MACHINE, getattr(winreg, "KEY_WOW64_32KEY", 0))):
+                try:
+                    with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | view) as handle:
+                        candidates.append(winreg.QueryValueEx(handle, "InstallLocation")[0])
+                except OSError:
+                    pass
+        except ImportError:
+            pass
+        for letter in "CDEFGHIJ":
+            candidates.append("%s:\\XboxGames\\%s\\Content" % (letter, MCC_FOLDER_NAME))
+    return candidates
+
+
+def h2_maps_folder_of(path: str) -> Optional[str]:
+    """MCC's Halo 2 maps folder (halo2/h2_maps_win64_dx11, the one with
+    shared.map) from what the player chose: that folder, MCC's folder, its
+    halo2, a Steam library, its steamapps or steamapps/common."""
+    if not path or not os.path.isdir(path):
+        return None
+    candidates = [path]
+    base = os.path.basename(os.path.normpath(path)).lower()
+    parent = os.path.dirname(os.path.normpath(path))
+    if base == H2_MCC_PARTS[1]:
+        candidates.append(os.path.dirname(parent))
+    elif base == H2_MCC_PARTS[0]:
+        candidates.append(parent)
+    for root in (path, os.path.join(path, "steamapps"), os.path.join(path, "steamapps", "common"),
+                 os.path.join(path, "common")):
+        child = _find_child(root, MCC_FOLDER_NAME)
+        if child:
+            candidates.append(child)
+    for candidate in candidates:
+        if _find_child(candidate, "shared.map") and _find_child(candidate, "mainmenu.map"):
+            return candidate
+        maps = _find_child(_find_child(candidate, H2_MCC_PARTS[0]), H2_MCC_PARTS[1])
+        if maps and _find_child(maps, "shared.map"):
+            return maps
+    return None
+
+
+def find_h2_mcc_folders() -> List[str]:
+    """MCC's Halo 2 maps folders on this computer."""
+    found = []
+    for candidate in _mcc_candidates():
+        maps = h2_maps_folder_of(candidate) if candidate and os.path.isdir(candidate) else None
+        if maps and os.path.normcase(os.path.realpath(maps)) not in \
+                [os.path.normcase(os.path.realpath(seen)) for seen in found]:
+            found.append(maps)
+    return found
+
+
+def _h2_file_ok(item: MccFile, path: Optional[str] = None) -> bool:
+    """One of MCC's Halo 2 files: a map's header ('head' as it lies, version
+    13), a .dat's size."""
+    path = path or item.source
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return False
+    if item.kind == "map":
+        return 0 < size <= H2_MAP_MAXIMUM and _cache_map_ok(path)
+    return 0 < size <= H2_DAT_MAXIMUM
+
+
+@dataclass
+class H2Plan:
+    folder: str  # MCC's halo2/h2_maps_win64_dx11
+    levels: List[H2Level]
+    files: List[MccFile]  # copied into the output folder, and from there to the Vita
+    textures: Optional[MccFile]  # read by the builder alone
+    language: str  # the sounds_<language>.dat taken
+    missing: List[str]
+    notes: List[str]
+
+    @property
+    def copy_size(self) -> int:
+        """The bytes of MCC's copied into the output folder (the textures
+        too, when they cannot be linked)."""
+        return sum(item.size for item in self.files) + (self.textures.size if self.textures else 0)
+
+    @property
+    def vita_size(self) -> int:
+        """What goes to the Vita, about: MCC's files, the levels made, the kit."""
+        return sum(item.size for item in self.files) + len(self.levels) * H2_LEVEL_BYTES + H2_KIT_BYTES
+
+    @property
+    def vita_free_needed(self) -> int:
+        """The free space the Vita needs: the files and the cache the game
+        makes on its first start."""
+        return self.vita_size + H2_VITA_CACHE_BYTES
+
+    def build_seconds(self, per_level: float = H2_LEVEL_SECONDS) -> float:
+        return len(self.levels) * per_level
+
+    def ftp_seconds(self) -> float:
+        return self.vita_size / H2_FTP_BYTES_PER_SECOND
+
+    def needed(self, staging: str) -> int:
+        """The bytes still to copy into `staging` (files there at their size
+        are kept)."""
+        needed = 0
+        for item in self.files + ([self.textures] if self.textures else []):
+            path = os.path.join(staging, *item.parts)
+            if not (os.path.isfile(path) and os.path.getsize(path) == item.size):
+                needed += item.size
+        return needed
+
+
+def h2_plan(path: str, levels: Sequence[H2Level]) -> H2Plan:
+    """What would be copied from MCC's Halo 2 for `levels`, and what of it is
+    missing."""
+    folder = h2_maps_folder_of(path)
+    if folder is None:
+        raise InstallerError("No Halo 2 in %s: choose MCC's folder (Steam: right-click the game, Manage, Browse local "
+                             "files). Is Halo 2 installed in MCC (the game's Properties, DLC)?" % path)
+    if not levels:
+        raise InstallerError("Choose at least one map.")
+    files: List[MccFile] = []
+    missing: List[str] = []
+    notes: List[str] = []
+    textures: Optional[MccFile] = None
+
+    def take(name: str, parts: Tuple[str, ...], kind: str, required: bool, note: str = "") -> Optional[MccFile]:
+        source = _find_child(folder, name)
+        if source and os.path.isfile(source) and not os.path.islink(source):
+            item = MccFile(source, parts, os.path.getsize(source), kind)
+            files.append(item)
+            return item
+        if required:
+            missing.append(name)
+        elif note:
+            notes.append("%s is not there: %s" % (name, note))
+        return None
+
+    maps = (STAGING_MAPS,)
+    for level in levels:
+        take(level.file + ".map", maps + (level.stem + ".map",), "map", True)
+    for stem in H2_SHARED_MAPS:
+        take(stem + ".map", maps + (stem + ".map",), "map", True)
+    if any(level.campaign for level in levels):
+        take(H2_CAMPAIGN_SHARED_MAP + ".map", maps + (H2_CAMPAIGN_SHARED_MAP + ".map",), "map", True)
+    take(H2_SOUND_NEUTRAL, maps + (H2_SOUND_NEUTRAL,), "dat", True)
+    language = ""
+    for code in H2_SOUND_LANGUAGES:
+        name = "sounds_%s.dat" % code
+        if _find_child(folder, name):
+            take(name, maps + (name,), "dat", True)
+            language = code
+            break
+    if not language:
+        missing.append("sounds_<language>.dat (sounds_en.dat)")
+    source = _find_child(folder, H2_TEXTURES)
+    if source and os.path.isfile(source):
+        # (not in files: the textures do not go to the Vita)
+        textures = MccFile(source, (STAGING_H2_BUILD, "data", "maps", H2_TEXTURES), os.path.getsize(source), "dat")
+    else:
+        missing.append(H2_TEXTURES)
+    return H2Plan(folder, list(levels), files, textures, language, missing, notes)
+
+
+def _place_file(item: MccFile, destination: str, progress: Progress, done: int, total: int,
+                log: Callable[[str], None], link: bool = False) -> None:
+    """`item` at `destination`, checked after: a copy, or with `link` a hard
+    link when the volume allows (the builder's folder reads the files the
+    output folder already holds; MCC's textures too, when MCC is on the same
+    drive) and a copy otherwise."""
+    if link:
+        try:
+            if os.path.lexists(destination):
+                os.remove(destination)
+            os.link(item.source, destination)
+            if _h2_file_ok(item, destination):
+                return
+            os.remove(destination)
+        except OSError:
+            pass
+    partial = destination + ".part"
+    try:
+        with open(item.source, "rb") as reader, open(partial, "wb") as writer:
+            _copy_range(reader, writer, 0, item.size, progress, item.parts[-1], done, total)
+    except BaseException:
+        if os.path.exists(partial):
+            os.remove(partial)
+        raise
+    if os.path.getsize(partial) != item.size or not _h2_file_ok(item, partial):
+        os.remove(partial)
+        raise InstallerError("%s came out damaged" % item.parts[-1])
+    os.replace(partial, destination)
+    log("%s (%s)" % ("/".join(item.parts), human_size(item.size)))
+
+
+def install_h2_files(plan: H2Plan, staging: str, progress: Progress = _no_progress,
+                     log: Callable[[str], None] = print) -> None:
+    """MCC's Halo 2 files copied into `staging`/maps as the Vita has them
+    (ux0:data/haloce-vita/maps), and the textures into the builder's folder.
+    Nothing is copied unless every required file is there; each file is
+    checked before and after. Files already there at their size are kept."""
+    if plan.missing:
+        raise InstallerError("MCC's Halo 2 folder %s lacks %s. Is Halo 2 installed in MCC (Steam: the game's "
+                             "Properties, DLC), and whole (Verify integrity of game files)?"
+                             % (plan.folder, ", ".join(plan.missing)))
+    items = plan.files + ([plan.textures] if plan.textures else [])
+    for item in items:
+        if not _h2_file_ok(item):
+            raise InstallerError("%s is not the file this build reads (its header does not match): is the MCC folder "
+                                 "damaged? Steam's Verify integrity of game files mends it." % item.source)
+    for note in plan.notes:
+        log("Note: " + note)
+    os.makedirs(staging, exist_ok=True)
+    total = plan.copy_size
+    done = 0
+    for item in items:
+        folder = staging
+        for part in item.parts[:-1]:
+            folder = safe_join(folder, part)
+            os.makedirs(folder, exist_ok=True)
+        destination = safe_join(folder, item.parts[-1])
+        if os.path.isfile(destination) and os.path.getsize(destination) == item.size:
+            log("%s already there" % "/".join(item.parts))
+        else:
+            _place_file(item, destination, progress, done, total, log, link=item is plan.textures)
+        done += item.size
+        progress(item.parts[-1], done, total)
+
+
+def xbox_map_ok(path: str) -> bool:
+    """An Xbox Halo cache file: 'head' (as it lies, "daeh"), version 5, 'foot'
+    at the end of its header (scene_pack.c, source_header_valid)."""
+    try:
+        with open(path, "rb") as file:
+            header = file.read(0x800)
+    except OSError:
+        return False
+    return len(header) == 0x800 and header[:4] == b"daeh" and struct.unpack_from("<I", header, 4)[0] == 5 and \
+        header[0x7FC:0x800] == b"toof"
+
+
+def h2_ce_source_path(staging: str) -> str:
+    return os.path.join(staging, STAGING_MAPS, H2_CE_SOURCE_MAP)
+
+
+def h2_ce_source_ready(staging: str) -> bool:
+    """Whether the output folder has the Xbox Halo CE map the kit is made
+    from (a Manual run of Setup put every Xbox map there)."""
+    return xbox_map_ok(h2_ce_source_path(staging))
+
+
+def install_h2_ce_source(source_path: str, staging: str, progress: Progress = _no_progress,
+                         log: Callable[[str], None] = print) -> None:
+    """The one Xbox Halo CE map the Halo 2 kit needs, bloodgulch.map, from
+    the player's disc image or game folder into `staging`/maps."""
+    source = XboxSource.open(source_path)
+    try:
+        items = [item for item in source.files_in("maps") if item[0].lower() == H2_CE_SOURCE_MAP]
+        if not items:
+            raise InstallerError("No %s in the maps folder of %s: is it the Xbox Halo disc?" % (H2_CE_SOURCE_MAP,
+                                                                                                source_path))
+        item = items[0]
+        maps_folder = safe_join(staging, STAGING_MAPS)
+        os.makedirs(maps_folder, exist_ok=True)
+        destination = safe_join(maps_folder, H2_CE_SOURCE_MAP)
+        source.copy_out(item, destination, progress, 0, item[1])
+        if not xbox_map_ok(destination):
+            os.remove(destination)
+            raise InstallerError("%s of %s is not the Xbox map (the PC version's does not do)." % (H2_CE_SOURCE_MAP,
+                                                                                                   source_path))
+        log("%s (%s) from %s" % (H2_CE_SOURCE_MAP, human_size(item[1]), source_path))
+    finally:
+        source.close()
+
+
+# -- the level builder
+
+@dataclass
+class H2Builder:
+    folder: str  # unpacked
+    program: str
+    menus: str  # port/vita/app0/menus
+    lib: str  # (Linux) lib/, with libSDL3.so.0; "" on Windows
+    version: str
+    versions: str  # the builder versions line of BUILDER.txt
+
+
+def h2_builder_platform() -> str:
+    return "windows" if sys.platform == "win32" else "linux"
+
+
+def find_h2_builders() -> List[str]:
+    """The level builders next to the tool and in the current folder: the
+    unpacked folders and the archives, this system's, the newest version
+    first."""
+    found: List[str] = []
+    for place in (_tool_folder(), os.getcwd()):
+        try:
+            names = os.listdir(place)
+        except OSError:
+            continue
+        for name in names:
+            match = H2_BUILDER_NAME.match(name)
+            full = os.path.join(place, name)
+            if not match or match.group("platform") != h2_builder_platform() or full in found:
+                continue
+            if (match.group("archive") and os.path.isfile(full)) or (not match.group("archive") and os.path.isdir(full)):
+                found.append(full)
+    return sorted(found, key=lambda path: ([int(number) for number in re.findall(r"\d+", os.path.basename(path))],
+                                           os.path.isdir(path)), reverse=True)
+
+
+def _h2_builder_in(folder: str) -> Optional[H2Builder]:
+    """The builder unpacked in `folder`, if it is whole."""
+    platform = h2_builder_platform()
+    program = os.path.join(folder, "build", platform, "halo.exe" if platform == "windows" else "halo")
+    menus = os.path.join(folder, "port", "vita", "app0", "menus")
+    about = os.path.join(folder, "BUILDER.txt")
+    if not (os.path.isfile(program) and os.path.isdir(menus) and os.path.isfile(about)):
+        return None
+    version = versions = ""
+    try:
+        with open(about, "r", encoding="utf-8", errors="replace") as file:
+            for line in file.read(4096).splitlines():
+                words = line.split(" ", 1)
+                if len(words) == 2 and words[0] == "version":
+                    version = words[1].strip()
+                elif len(words) == 2 and words[0] == "builder":
+                    versions = words[1].strip()
+    except OSError:
+        return None
+    lib = os.path.join(folder, "lib") if platform == "linux" else ""
+    if platform == "linux" and not os.path.isfile(os.path.join(lib, "libSDL3.so.0")):
+        return None
+    return H2Builder(folder, program, menus, lib, version, versions)
+
+
+def _unpack_builder(path: str, folder: str, progress: Progress) -> None:
+    """The builder's archive unpacked into `folder`, read as untrusted: plain
+    names only, no links, a cap on the count and the size, its one top folder
+    dropped."""
+    os.makedirs(folder, exist_ok=True)
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as archive:
+            entries = [(info.filename, info.file_size, info.filename.endswith("/"),
+                        (info.external_attr >> 16) & 0o170000 == 0o120000) for info in archive.infolist()]
+            readers = lambda name: archive.open(name)  # noqa: E731
+            _unpack_entries(entries, readers, folder, progress)
+    else:
+        try:
+            with tarfile.open(path, "r:*") as archive:
+                members = archive.getmembers()
+                entries = [(member.name, member.size, member.isdir(), not (member.isdir() or member.isfile()))
+                           for member in members]
+                _unpack_entries(entries, lambda name: archive.extractfile(name), folder, progress,
+                                {member.name: member.mode for member in members})
+        except tarfile.TarError as error:
+            raise InstallerError("%s cannot be read: %s" % (path, error))
+
+
+def _unpack_entries(entries, readers, folder: str, progress: Progress, modes: Optional[Dict[str, int]] = None) -> None:
+    if len(entries) > H2_BUILDER_ENTRIES_MAXIMUM:
+        raise InstallerError("The builder's archive has too many files.")
+    total = sum(size for _, size, _, _ in entries)
+    if total > H2_BUILDER_MAXIMUM:
+        raise InstallerError("The builder's archive is too big (%s)." % human_size(total))
+    done = 0
+    for name, size, directory, odd in entries:
+        if odd:
+            raise InstallerError("The builder's archive has a link in it (%s): not this file." % name)
+        parts = [part for part in name.replace("\\", "/").split("/") if part]
+        if not parts:
+            continue
+        for part in parts:
+            check_name(part)
+        parts = parts[1:]  # (the top folder, the archive's name)
+        if not parts:
+            continue
+        destination = safe_join(folder, *parts)
+        if directory:
+            os.makedirs(destination, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(destination), exist_ok=True)
+        with readers(name) as reader, open(destination + ".part", "wb") as writer:
+            copied = 0
+            while True:
+                chunk = reader.read(1 << 20)
+                if not chunk:
+                    break
+                writer.write(chunk)
+                copied += len(chunk)
+                if copied > size:
+                    raise InstallerError("The builder's archive is not what it says (%s)." % name)
+                progress(parts[-1], done + copied, total)
+        os.replace(destination + ".part", destination)
+        if modes and name in modes and modes[name] & 0o111:
+            os.chmod(destination, 0o755)
+        elif parts[-1] in ("halo", "halo.exe"):
+            os.chmod(destination, 0o755)
+        done += size
+
+
+def read_h2_builder(path: str, staging: str, progress: Progress = _no_progress,
+                    log: Callable[[str], None] = print) -> H2Builder:
+    """The level builder at `path`: an unpacked folder as it is, an archive
+    unpacked once into the output folder's h2-build/builder."""
+    path = path.strip()
+    if not path:
+        raise InstallerError("Choose the Halo 2 level builder (halo-ce-vita-<version>-h2-builder-%s%s), from the "
+                             "releases page." % (h2_builder_platform(), ".zip" if h2_builder_platform() == "windows"
+                                                 else ".tar.gz"))
+    if os.path.isdir(path):
+        builder = _h2_builder_in(path)
+        if builder is None:
+            raise InstallerError("%s is not the Halo 2 level builder for this system (no build/%s program, menus or "
+                                 "BUILDER.txt in it)." % (path, h2_builder_platform()))
+        return builder
+    if not os.path.isfile(path):
+        raise InstallerError("%s does not exist." % path)
+    match = H2_BUILDER_NAME.match(os.path.basename(path))
+    if match and match.group("platform") != h2_builder_platform():
+        raise InstallerError("%s is the %s builder; this is %s." % (os.path.basename(path), match.group("platform"),
+                                                                     h2_builder_platform()))
+    folder = os.path.join(staging, STAGING_H2_BUILD, "builder", os.path.basename(path).split(".")[0])
+    builder = _h2_builder_in(folder)
+    if builder is None:
+        log("Unpacking %s" % os.path.basename(path))
+        if os.path.isdir(folder):
+            shutil.rmtree(folder)
+        _unpack_builder(path, folder, progress)
+        builder = _h2_builder_in(folder)
+        if builder is None:
+            raise InstallerError("%s is not the Halo 2 level builder for this system." % path)
+    return builder
+
+
+def h2_mcc_root_of_maps(folder: str) -> str:
+    """MCC's folder (the one with halo1 and halo2) from its Halo 2 maps
+    folder, for the builder's Halo content folder (HALO_CONTENT_ROOT: the
+    Halo CE menus it needs come from MCC's halo1/maps); the maps folder
+    itself when it is not in MCC's tree."""
+    parent = os.path.dirname(os.path.normpath(folder))
+    if os.path.basename(os.path.normpath(folder)).lower() == H2_MCC_PARTS[1] and \
+            os.path.basename(parent).lower() == H2_MCC_PARTS[0]:
+        return os.path.dirname(parent)
+    return folder
+
+
+def h2_builder_environment(builder: H2Builder, data: str, save: str, level: H2Level, seconds: int,
+                           content: str = "") -> Dict[str, str]:
+    """The builder's settings for one level (tools/h2/vita-test-level.sh): the
+    Vita's memory room, no window, no sound, no network, no update; the game
+    exits `seconds` after it starts. `content` is MCC's folder, whose Halo CE
+    menus the builder reads (left out, the game looks for MCC itself)."""
+    environment = dict(os.environ)
+    environment.pop("DISPLAY", None)
+    if content:
+        environment["HALO_CONTENT_ROOT"] = content
+    environment.update({
+        "SDL_VIDEODRIVER": "offscreen", "SDL_AUDIODRIVER": "dummy",
+        "HALO_DATA_ROOT": data, "HALO_SAVE_ROOT": save, "HALO_MENUS_FOLDER": builder.menus + os.sep,
+        "HALO_NO_VSYNC": "1", "HALO_FRAME_CAP": "30", "HALO_EXIT_AFTER": str(seconds), "HALO_FULLSCREEN": "0",
+        "HALO_HIDDEN_WINDOW": "1", "HALO_NO_AUDIO": "1", "HALO_UPDATE_AUTO": "false", "HALO_NET_ONLINE": "false",
+        "HALO_CUSTOM_EDITION": "1", "HALO_LOCAL_SOLO": "1", "HALO_WINDOW_FLOOR_KB": "22528",
+        "HALO_H2_WINDOW_LIMIT_KB": "120000", "HALO_H2_BUILD_HEAP_MB": "400",
+    })
+    if level.campaign:
+        environment.update({"HALO_H2_NO_DECORATORS": "1", "HALO_H2_MAXIMUM_TEXTURE": "256", "HALO_PROFILE_DUMMY": "1",
+                            "HALO_TEST_COMMANDS": "30:map_name scenarios\\solo\\%s\\%s" % (level.stem, level.stem)})
+    else:
+        environment.update({"HALO_NETWORK_TEST": "local:%s:slayer" % level.stem, "HALO_BOTS": "3"})
+    if builder.lib:
+        environment["LD_LIBRARY_PATH"] = builder.lib + (os.pathsep + environment["LD_LIBRARY_PATH"]
+                                                        if environment.get("LD_LIBRARY_PATH") else "")
+    return environment
+
+
+def run_h2_builder(builder: H2Builder, environment: Dict[str, str], log_path: str,
+                   cancel: Optional[threading.Event] = None, timeout: float = H2_BUILD_TIMEOUT) -> int:
+    """One run of the builder, its log to `log_path`; Cancel ends it."""
+    with open(log_path, "wb") as log_file:
+        process = subprocess.Popen([builder.program], cwd=os.path.dirname(builder.program), env=environment,
+                                   stdin=subprocess.DEVNULL, stdout=log_file, stderr=subprocess.STDOUT,
+                                   **_hidden_window())
+        started = time.time()
+        while True:
+            try:
+                return process.wait(0.2)
+            except subprocess.TimeoutExpired:
+                pass
+            if (cancel is not None and cancel.is_set()) or time.time() - started > timeout:
+                process.kill()
+                process.wait()
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled()
+                raise InstallerError("The level builder did not finish in %d seconds." % int(timeout))
+
+
+def h2_level_made_line(log_path: str, stem: str) -> Tuple[Optional[bool], str]:
+    """From the builder's log: True and the line when the level was made,
+    False and why when it was not, None when it said neither."""
+    made, why = None, ""
+    try:
+        with open(log_path, "rb") as file:
+            text = file.read().decode("utf-8", "replace")
+    except OSError:
+        return None, ""
+    for line in text.splitlines():
+        if "h2 level: %s made in" % stem in line:
+            made, why = True, line.split("h2 level: ", 1)[1]
+        elif "h2 level: %s not made in" % stem in line:
+            made = False
+            why = line.rsplit(" instances: ", 1)[-1] if " instances: " in line else line.split("h2 level: ", 1)[1]
+    return made, why
+
+
+def h2_level_files(level: H2Level) -> List[str]:
+    return [level.stem + suffix for suffix in H2_LEVEL_SUFFIXES]
+
+
+def h2_made_stamp(builder: H2Builder, plan: H2Plan, level: H2Level) -> str:
+    """What a level was made by and from: the same again is kept."""
+    source = next((item for item in plan.files if item.parts[-1] == level.stem + ".map"), None)
+    return "%s|%s|%d|%s" % (builder.version, builder.versions, source.size if source else 0, plan.language)
+
+
+def h2_level_ready(staging: str, builder: H2Builder, plan: H2Plan, level: H2Level) -> bool:
+    folder = os.path.join(staging, *STAGING_H2_LEVELS)
+    stamp = os.path.join(folder, level.stem + H2_MADE_SUFFIX)
+    try:
+        with open(stamp, "r", encoding="utf-8") as file:
+            if file.read(1024).strip() != h2_made_stamp(builder, plan, level):
+                return False
+    except OSError:
+        return False
+    return all(os.path.isfile(os.path.join(folder, name)) and os.path.getsize(os.path.join(folder, name)) > 0
+               for name in h2_level_files(level) + list(H2_KIT_FILES))
+
+
+def build_h2_levels(plan: H2Plan, staging: str, builder: H2Builder, progress: Progress = _no_progress,
+                    log: Callable[[str], None] = print, cancel: Optional[threading.Event] = None,
+                    runner: Optional[Callable[..., int]] = None) -> Dict[str, float]:
+    """The Vita's levels made from the files install_h2_files copied: the
+    builder run once per level on a data folder of links to them, its output
+    moved into `staging`/saves/t/h2. A level made before by this builder from
+    this map is kept. Returns each level's seconds. `runner` runs the builder
+    (run_h2_builder; the tests' stand-in)."""
+    if runner is None:
+        runner = run_h2_builder
+    if not h2_ce_source_ready(staging):
+        raise InstallerError("The Xbox Halo CE map %s is not in %s: Setup needs it for Halo 2's weapons." %
+                             (H2_CE_SOURCE_MAP, os.path.join(staging, STAGING_MAPS)))
+    build = os.path.join(staging, STAGING_H2_BUILD)
+    data = os.path.join(build, "data")
+    maps = os.path.join(data, "maps")
+    save = os.path.join(build, "save")
+    out = os.path.join(staging, *STAGING_H2_LEVELS)
+    for folder in (maps, save, out):
+        os.makedirs(folder, exist_ok=True)
+    # the builder's maps folder: the files the output folder holds (links
+    # on the same volume, else copies), the textures beside them
+    for item in plan.files:
+        source = os.path.join(staging, *item.parts)
+        linked = MccFile(source, ("maps", item.parts[-1]), item.size, item.kind)
+        destination = os.path.join(maps, item.parts[-1])
+        if not (os.path.isfile(destination) and os.path.getsize(destination) == item.size):
+            _place_file(linked, destination, _no_progress, 0, item.size, lambda message: None, link=True)
+    ce = MccFile(h2_ce_source_path(staging), ("maps", H2_CE_SOURCE_MAP), os.path.getsize(h2_ce_source_path(staging)),
+                 "dat")
+    if not (os.path.isfile(os.path.join(maps, H2_CE_SOURCE_MAP)) and
+            os.path.getsize(os.path.join(maps, H2_CE_SOURCE_MAP)) == ce.size):
+        _place_file(ce, os.path.join(maps, H2_CE_SOURCE_MAP), _no_progress, 0, ce.size, lambda message: None, link=True)
+    if plan.textures and not os.path.isfile(os.path.join(maps, H2_TEXTURES)):
+        raise InstallerError("%s is not in the builder's folder: run the Halo 2 files step first." % H2_TEXTURES)
+
+    # the builder's saves are one builder's: another's are thrown away
+    # (its cache slots, save/z, hold copies of the levels it made, which
+    # the game takes back as they are)
+    stamp_path = os.path.join(save, "BUILDER.txt")
+    stamp = "%s|%s\n" % (builder.version, builder.versions)
+    try:
+        with open(stamp_path, "r", encoding="utf-8") as file:
+            same = file.read(1024) == stamp
+    except OSError:
+        same = False
+    if not same:
+        for name in os.listdir(save):
+            full = os.path.join(save, name)
+            if os.path.isdir(full) and not os.path.islink(full):
+                shutil.rmtree(full)
+            else:
+                os.remove(full)
+        with open(stamp_path, "w", encoding="utf-8") as file:
+            file.write(stamp)
+    made_folder = os.path.join(save, "t", "h2")
+
+    seconds: Dict[str, float] = {}
+    total = len(plan.levels)
+    for number, level in enumerate(plan.levels):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        if h2_level_ready(staging, builder, plan, level):
+            log("%s: already made" % level.name)
+            progress(level.name, number + 1, total)
+            continue
+        # (what an earlier run left: this run's output is read from here)
+        if os.path.isdir(made_folder):
+            for name in os.listdir(made_folder):
+                os.remove(os.path.join(made_folder, name))
+        started = time.time()
+        for attempt, run_seconds in enumerate((H2_BUILD_RUN_SECONDS, H2_BUILD_RUN_SECONDS_SLOW)):
+            progress("%s (map %d of %d)" % (level.name, number + 1, total), number, total)
+            log_path = os.path.join(build, level.stem + ".log")
+            environment = h2_builder_environment(builder, data, save, level, run_seconds,
+                                                 h2_mcc_root_of_maps(plan.folder))
+            code = runner(builder, environment, log_path, cancel)
+            made, why = h2_level_made_line(log_path, level.stem)
+            complete = all(os.path.isfile(os.path.join(made_folder, name)) for name in h2_level_files(level) +
+                           list(H2_KIT_FILES))
+            if made is False:
+                raise InstallerError("%s could not be made: %s" % (level.name, why))
+            if made and complete:
+                break
+            if attempt == 0:
+                log("%s: the builder's run ended before the level was finished (exit %d); trying again with more "
+                    "time" % (level.name, code))
+        else:
+            raise InstallerError("%s was not made: the builder's run ended without it (exit %d). Its log is %s." %
+                                 (level.name, code, log_path))
+        for name in h2_level_files(level) + list(H2_KIT_FILES):
+            os.replace(os.path.join(made_folder, name), os.path.join(out, name))
+        with open(os.path.join(out, level.stem + H2_MADE_SUFFIX), "w", encoding="utf-8") as file:
+            file.write(h2_made_stamp(builder, plan, level) + "\n")
+        seconds[level.stem] = time.time() - started
+        log("%s: made in %.0f s (%s)" % (level.name, seconds[level.stem], why.split(":")[0] if why else "made"))
+        progress(level.name, number + 1, total)
+    return seconds
+
+
+def h2_staged_levels(staging: str) -> List[str]:
+    """The Halo 2 levels the output folder holds, made."""
+    folder = os.path.join(staging, *STAGING_H2_LEVELS)
+    if not os.path.isdir(folder):
+        return []
+    return sorted(name[:-len(".h2menu")] for name in os.listdir(folder) if name.endswith(".h2menu") and
+                  os.path.isfile(os.path.join(folder, name[:-len(".h2menu")] + ".map")))
+
+
+def h2_time_text(seconds: float) -> str:
+    minutes = int(seconds + 59) // 60
+    if minutes < 2:
+        return "a minute or two"
+    if minutes < 60:
+        return "about %d minutes" % minutes
+    return "about %d h %02d min" % (minutes // 60, minutes % 60)
+
+
+# ---------------------------------------------------------------------------
 # the required Halo Custom Edition files: where they are in the output folder
 
 
@@ -968,8 +1857,8 @@ def pc_files_help(missing: Sequence[str]) -> str:
     """What is missing and where to get it, for the player."""
     return ("Required Halo Custom Edition files missing: %s. Get them from one of: your Halo: The Master Chief "
             "Collection on Steam (its halo1/maps/custom_edition folder), the free Halo Custom Edition installer "
-            "(halocesetup_en_1.00.exe, %s), or a Halo Custom Edition install's maps folder. Step 3 takes them "
-            "from any of these." % (", ".join(missing), CE_INSTALLER_URL))
+            "(halocesetup_en_1.00.exe, %s), or a Halo Custom Edition install's maps folder. The Halo PC files "
+            "step takes them from any of these." % (", ".join(missing), CE_INSTALLER_URL))
 
 
 # ---------------------------------------------------------------------------
@@ -1376,7 +2265,7 @@ def check_ce_installer(path: str, progress: Progress = _no_progress) -> Installe
 
 def extract_pc_maps_from_installer(path: str, staging: str, progress: Progress = _no_progress,
                                    log: Callable[[str], None] = print) -> List[str]:
-    """Step 3b: the three resource maps out of the installer's cabinet into
+    """The three resource maps out of the installer's cabinet into
     `staging`/maps/, each checked (size, header)."""
     check = check_ce_installer(path, progress)
     if check.problem:
@@ -1772,7 +2661,7 @@ def _lzx_frames(data: bytes, window_bits: int, output_size: int) -> Iterator[byt
 
 
 # ---------------------------------------------------------------------------
-# step 2: the movies
+# the movies
 
 
 class Cancelled(InstallerError):
@@ -1823,7 +2712,7 @@ _DURATION = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
 def convert_movies(source_path: str, staging: str, ffmpeg: Optional[str] = None, quality: str = "baseline",
                    progress: Progress = _no_progress, log: Callable[[str], None] = print,
                    cancel: Optional[threading.Event] = None) -> List[str]:
-    """Step 2: every bink/*.bik converted to `staging`/movies/<name>.mp4 as
+    """Every bink/*.bik converted to `staging`/movies/<name>.mp4 as
     README.md's Movies section does (H.264 Constrained Baseline, no B-frames,
     640 wide, AAC). `quality` is "baseline" or "better" (both Vita-safe)."""
     ffmpeg_path = find_ffmpeg(ffmpeg)
@@ -1910,7 +2799,7 @@ def _run_ffmpeg(ffmpeg: str, source: str, destination: str, arguments: List[str]
 
 
 # ---------------------------------------------------------------------------
-# step 4 and 5: VitaShell's FTP
+# VitaShell's FTP
 
 
 class FtpError(InstallerError):
@@ -2187,8 +3076,9 @@ def staged_uploads(staging: str) -> List[UploadItem]:
     """What the steps gathered in `staging`, with where each goes on the
     Vita (README.md's layout): default.xbe, maps/*.map (the game's, Halo PC's
     and any custom maps put there),
-    movies/*.mp4, and MCC's files under mcc/ (halo1/maps, its custom_edition,
-    halo1/sound/pc's bank and lists)."""
+    movies/*.mp4, MCC's files under mcc/ (halo1/maps, its custom_edition,
+    halo1/sound/pc's bank and lists), and Halo 2's: MCC's maps and sound
+    .dat files in maps/, the levels made under saves/t/h2."""
     items = []
     xbe = os.path.join(staging, STAGING_XBE)
     if os.path.isfile(xbe):
@@ -2198,13 +3088,17 @@ def staged_uploads(staging: str) -> List[UploadItem]:
     for folder, suffixes in ((STAGING_MAPS, (".map", ".yelo")),
                              (STAGING_MOVIES, (".mp4",)),
                              (mcc_maps, (".map",)), (mcc_maps + "/custom_edition", (".map",)),
-                             (mcc_sound, (".fsb",)), (mcc_sound + "/lst", (".lst.bin",))):
+                             (mcc_sound, (".fsb",)), (mcc_sound + "/lst", (".lst.bin",)),
+                             ("/".join(STAGING_H2_LEVELS), H2_UPLOAD_SUFFIXES)):
         directory = os.path.join(staging, *folder.split("/"))
         if not os.path.isdir(directory) or os.path.islink(directory):
             continue
         for name in sorted(os.listdir(directory)):
             full = os.path.join(directory, name)
-            if not name.lower().endswith(suffixes) or not os.path.isfile(full) or os.path.islink(full):
+            # (Halo 2's sound files alone of the .dat files: sounds_neutral.dat, sounds_en.dat)
+            wanted = name.lower().endswith(suffixes) or (
+                folder == STAGING_MAPS and name.lower().startswith("sounds_") and name.lower().endswith(".dat"))
+            if not wanted or not os.path.isfile(full) or os.path.islink(full):
                 continue
             try:
                 check_name(name)
@@ -2321,7 +3215,7 @@ def find_local_vpks() -> List[str]:
 
 def upload_vpk(host: str, vpk: str, port: int = FTP_PORT, progress: Progress = _no_progress,
                log: Callable[[str], None] = print, cancel: Optional[threading.Event] = None) -> str:
-    """Step 5: the VPK to ux0:data/ (VitaShell installs it: the Vita cannot
+    """The VPK to ux0:data/ (VitaShell installs it: the Vita cannot
     be told to from here). Returns its name there."""
     check_vpk(vpk)
     name = os.path.basename(vpk)
@@ -2338,6 +3232,709 @@ VPK_INSTRUCTIONS = (
     "On the Vita, in VitaShell: leave FTP mode (Circle), open ux0:, then the data folder, "
     "press Cross on {name} and confirm the install. The bubble is called Halo CE. "
     "This tool cannot install it for you: only VitaShell on the Vita can.")
+
+
+# ---------------------------------------------------------------------------
+# the PC build's data folder
+#
+# The game's data root (port/linux/src/xbox_files.c): the folder of its
+# executable when that has a maps folder, the same layout as the Vita's
+# ux0:data/haloce-vita. An unpacked release keeps the executable in
+# build/linux or build/windows (tools/package_pc.py).
+
+
+PC_BUILDS = (("windows", "halo.exe"), ("linux", "halo"))
+
+
+def _pc_builds_here_first() -> Sequence[Tuple[str, str]]:
+    return PC_BUILDS if sys.platform == "win32" else PC_BUILDS[::-1]
+
+
+def pc_data_folder(path: str) -> Optional[str]:
+    """The PC build's data folder from what the player chose: the unpacked
+    release (the build for this system first) or the executable's folder."""
+    if not path or not os.path.isdir(path):
+        return None
+    builds = _pc_builds_here_first()
+    for name, program in builds:
+        folder = os.path.join(path, "build", name)
+        if os.path.isfile(os.path.join(folder, program)):
+            return folder
+    if any(os.path.isfile(os.path.join(path, program)) for _, program in builds):
+        return path
+    return None
+
+
+def find_pc_builds() -> List[str]:
+    """Unpacked PC builds next to this tool, in the current folder and in the
+    user's usual folders (halo-ce-vita-<version>-pc-...)."""
+    home = os.path.expanduser("~")
+    places = [os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)),
+              os.getcwd()] + [os.path.join(home, name) for name in ("Downloads", "Desktop", "Documents")]
+    found: List[str] = []
+    for place in places:
+        candidates = [place]
+        try:
+            candidates += [os.path.join(place, name) for name in sorted(os.listdir(place))
+                           if name.lower().startswith("halo-ce-vita") and "-pc-" in name.lower()]
+        except OSError:
+            continue
+        for candidate in candidates:
+            folder = pc_data_folder(candidate)
+            if folder and folder not in found:
+                found.append(folder)
+    return found
+
+
+def pc_uploads(staging: str) -> List[UploadItem]:
+    """What goes to a PC build: what was gathered, without the movies."""
+    return [item for item in staged_uploads(staging)
+            if item.folder != VITA_GAME_FOLDER + "/" + STAGING_MOVIES]
+
+
+def copy_to_pc_build(staging: str, build: str, replace: bool = False, progress: Progress = _no_progress,
+                     log: Callable[[str], None] = print) -> Dict[str, int]:
+    """The gathered files into the PC build's data folder, laid out as in the
+    output folder. Each is written beside its place, checked by its size and
+    then moved in; files there at the right size are kept unless `replace`.
+    The maps folder is made even when empty: the game takes the folder for
+    its data root by it, and only then reads mcc/ there."""
+    folder = pc_data_folder(build)
+    if folder is None:
+        raise InstallerError("No PC build in %s: choose the folder you unpacked "
+                             "halo-ce-vita-<version>-pc-... into, or the one with the game's program." % build)
+    items = pc_uploads(staging)
+    if not items:
+        raise InstallerError("Nothing to copy in %s: gather the files first." % staging)
+    if os.path.realpath(staging) == os.path.realpath(folder):
+        log("The output folder is the PC build's data folder: the files are already there")
+        return {"copied": 0, "skipped": len(items)}
+
+    def target(item: UploadItem) -> Tuple[Sequence[str], str]:
+        parts = [part for part in item.folder[len(VITA_GAME_FOLDER):].split("/") if part]
+        directory = folder
+        for part in parts:
+            directory = safe_join(directory, part)
+        return parts, safe_join(directory, item.name)
+
+    def kept(item: UploadItem, path: str) -> bool:
+        return not replace and os.path.isfile(path) and os.path.getsize(path) == item.size
+
+    places = [(item,) + target(item) for item in items]
+    _check_space(folder, sum(item.size for item, _, path in places if not kept(item, path)))
+    os.makedirs(safe_join(folder, STAGING_MAPS), exist_ok=True)
+    total = sum(item.size for item in items)
+    done = copied = skipped = 0
+    for item, parts, path in places:
+        label = "/".join(parts + [item.name])
+        if kept(item, path):
+            log("%s already there" % label)
+            skipped += 1
+        else:
+            directory = folder
+            for part in parts:
+                directory = safe_join(directory, part)
+                os.makedirs(directory, exist_ok=True)
+            partial = path + ".part"
+            try:
+                with open(item.local, "rb") as reader, open(partial, "wb") as writer:
+                    _copy_range(reader, writer, 0, item.size, progress, item.name, done, total)
+                if os.path.getsize(partial) != item.size:
+                    raise InstallerError("%s came out damaged" % label)
+                os.replace(partial, path)
+            except BaseException:
+                if os.path.exists(partial):
+                    os.remove(partial)
+                raise
+            log("%s (%s)" % (label, human_size(item.size)))
+            copied += 1
+        done += item.size
+        progress(item.name, done, total)
+    return {"copied": copied, "skipped": skipped}
+
+
+# ---------------------------------------------------------------------------
+# a PC install
+#
+# What Setup does on PC, as any installer does: the PC build's archive (next
+# to the tool, or chosen) unpacked into the install folder, the game files
+# gathered straight into its data folder, the shortcuts, on Windows an
+# uninstaller and an Apps & Features entry under HKCU (no admin needed), and
+# a record in the folder of everything written, which is how repair finds
+# what is damaged and uninstall removes those files and no others.
+#
+# The release's signed manifest covers the VPK alone (tools/release/README.md:
+# "The PC files are not signed"), so nothing here downloads a build: the tool
+# has no way to verify one. The player gets it from the releases page, and
+# its archive is read as untrusted all the same.
+
+
+APP_NAME = "Halo CE"
+PUBLISHER = "Halo CE for PS Vita (fan project)"
+PROJECT_URL = "https://github.com/BirchWoodGod/halo-ce-vita"
+INSTALL_RECORD = "halo-ce-install.json"
+INSTALL_RECORD_MAXIMUM = 8 << 20
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\HaloCE"
+SHORTCUT_LINK = "Halo CE.lnk"  # Windows
+SHORTCUT_ENTRY = "halo-ce.desktop"  # Linux
+PACKAGE_ICON = "halo-ce.png"
+PACKAGE_ENTRIES_MAXIMUM = 20000
+PACKAGE_SIZE_MAXIMUM = 2 << 30
+_PACKAGE_NAME = re.compile(r"halo-ce-vita-([0-9][0-9A-Za-z.\-]*)-pc-(?:windows|linux)")
+
+
+def default_install_folder() -> str:
+    """%LOCALAPPDATA%\\Programs\\Halo CE on Windows (no admin needed),
+    ~/.local/share/halo-ce elsewhere."""
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        return os.path.join(base, "Programs", APP_NAME)
+    base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base, "halo-ce")
+
+
+def check_install_folder(path: str) -> str:
+    """The install folder as an absolute path: nothing that a shortcut could
+    not hold."""
+    path = os.path.expanduser((path or "").strip())
+    if not path or not os.path.isabs(path) or any(ord(character) < 32 for character in path):
+        raise InstallerError("Choose a full folder path to install in.")
+    return os.path.normpath(path)
+
+
+def pc_package_suffix() -> str:
+    return "-pc-windows.zip" if sys.platform == "win32" else "-pc-linux.tar.gz"
+
+
+def _tool_folder() -> str:
+    return os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+
+
+def find_pc_packages() -> List[str]:
+    """This system's PC build archives next to the tool and in the current
+    folder (not Downloads: what is picked by itself may be run), the newest
+    version first."""
+    found: List[str] = []
+    for place in (_tool_folder(), os.getcwd()):
+        try:
+            names = os.listdir(place)
+        except OSError:
+            continue
+        for name in names:
+            full = os.path.join(place, name)
+            if name.startswith("halo-ce-vita-") and name.endswith(pc_package_suffix()) and \
+                    os.path.isfile(full) and full not in found:
+                found.append(full)
+    return sorted(found, key=lambda path: [int(number) for number in re.findall(r"\d+", os.path.basename(path))],
+                  reverse=True)
+
+
+@dataclass
+class PackageFile:
+    name: str  # as the archive names it
+    parts: Tuple[str, ...]  # its place in the install folder
+    size: int
+    executable: bool = False
+
+    @property
+    def relative(self) -> str:
+        return "/".join(self.parts)
+
+
+@dataclass
+class PcPackage:
+    path: str
+    kind: str  # "zip" or "tar"
+    version: str
+    files: List[PackageFile]
+
+    @property
+    def size(self) -> int:
+        return sum(item.size for item in self.files)
+
+
+def _archive_entries(path: str) -> Tuple[str, List[Tuple[str, int, bool, bool]]]:
+    """The archive's kind and its files: (name, size, is a plain file or
+    folder, executable). Folders are left out."""
+    entries = []
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as archive:
+            for info in archive.infolist():
+                mode = info.external_attr >> 16
+                if info.flag_bits & 1:
+                    raise InstallerError("%s is password protected: it is not a release's PC build." % path)
+                if not info.is_dir():
+                    entries.append((info.filename, info.file_size, not stat.S_ISLNK(mode), False))
+        return "zip", entries
+    if tarfile.is_tarfile(path):
+        with tarfile.open(path, "r:*") as archive:
+            for info in archive:
+                if len(entries) > PACKAGE_ENTRIES_MAXIMUM:
+                    break
+                if not info.isdir():
+                    entries.append((info.name, info.size, info.isreg(), bool(info.mode & 0o100)))
+        return "tar", entries
+    raise InstallerError("%s is not a PC build archive (.zip or .tar.gz)." % path)
+
+
+def read_pc_package(path: str) -> PcPackage:
+    """What the PC build's archive holds, checked before a byte of it is
+    written: this system's build is in it, one top folder at most, every name
+    safe (check_name), plain files only (no links, devices or doubles), sizes
+    within bounds. CRCs are checked as it is unpacked."""
+    if not path or not os.path.isfile(path):
+        raise InstallerError("%s does not exist." % (path or "The PC build"))
+    platform, program = _pc_builds_here_first()[0]
+    wanted = "build/%s/%s" % (platform, program)
+    try:
+        kind, entries = _archive_entries(path)
+    except (OSError, zipfile.BadZipFile, tarfile.TarError, EOFError, zlib.error) as error:
+        raise InstallerError("%s cannot be read: %s" % (path, error))
+    if len(entries) > PACKAGE_ENTRIES_MAXIMUM:
+        raise InstallerError("%s holds too many files to be a PC build." % path)
+    names = {name for name, _, _, _ in entries}
+    prefix = ""
+    if wanted not in names:
+        tops = {name.split("/")[0] for name in names}
+        prefix = tops.pop() + "/" if len(tops) == 1 else ""
+        if not prefix or prefix + wanted not in names:
+            raise InstallerError("%s has no %s: it is not the PC build for this system (%s). Download "
+                                 "halo-ce-vita-<version>%s from %s" % (path, wanted, platform, pc_package_suffix(),
+                                                                       RELEASES_URL))
+    files: List[PackageFile] = []
+    seen = set()
+    for name, size, plain, executable in entries:
+        if not plain:
+            raise InstallerError("%s holds a link or a device (%s): it is not a release's PC build." % (path, name))
+        if not name.startswith(prefix):
+            raise InstallerError("%s has files outside its folder (%s)." % (path, name))
+        parts = tuple(check_name(part) for part in name[len(prefix):].split("/"))
+        key = "/".join(parts).lower()
+        if key in seen:
+            raise InstallerError("%s names %s twice." % (path, name))
+        seen.add(key)
+        files.append(PackageFile(name, parts, size, executable))
+    if sum(item.size for item in files) > PACKAGE_SIZE_MAXIMUM:
+        raise InstallerError("%s is too large to be a PC build." % path)
+    found = _PACKAGE_NAME.search(prefix or os.path.basename(path)) or _PACKAGE_NAME.search(os.path.basename(path))
+    return PcPackage(path, kind, found.group(1) if found else VERSION, files)
+
+
+def _package_readers(package: PcPackage):
+    """(the open archive, a function that opens one of its files)."""
+    if package.kind == "zip":
+        archive = zipfile.ZipFile(package.path)
+        return archive, archive.open
+    archive = tarfile.open(package.path, "r:*")
+    return archive, archive.extractfile
+
+
+def install_pc_package(package: PcPackage, folder: str, progress: Progress = _no_progress,
+                       log: Callable[[str], None] = print) -> Dict[str, int]:
+    """The archive unpacked into `folder`, the release's layout kept: each
+    file written beside its place, checked by its size (and CRC) and moved
+    in. Returns {relative path: size}."""
+    os.makedirs(folder, exist_ok=True)
+    log("SHA-256 of %s: %s" % (os.path.basename(package.path), file_sha256(package.path)))
+    done = 0
+    written: Dict[str, int] = {}
+    try:
+        archive, opener = _package_readers(package)
+        with archive:
+            for item in package.files:
+                directory = folder
+                for part in item.parts[:-1]:
+                    directory = safe_join(directory, part)
+                    os.makedirs(directory, exist_ok=True)
+                path = safe_join(directory, item.parts[-1])
+                partial = path + ".part"
+                count = 0
+                try:
+                    with opener(item.name) as reader, open(partial, "wb") as writer:
+                        for chunk in iter(lambda: reader.read(1 << 20), b""):
+                            count += len(chunk)
+                            if count > item.size:
+                                raise InstallerError("%s is larger than its archive says." % item.name)
+                            writer.write(chunk)
+                            progress(item.parts[-1], done + count, package.size)
+                    if count != item.size:
+                        raise InstallerError("%s came out damaged." % item.name)
+                    os.replace(partial, path)
+                except BaseException:
+                    if os.path.exists(partial):
+                        os.remove(partial)
+                    raise
+                if item.executable:
+                    os.chmod(path, 0o755)
+                done += item.size
+                written[item.relative] = item.size
+                progress(item.parts[-1], done, package.size)
+    except (zipfile.BadZipFile, tarfile.TarError, EOFError, zlib.error) as error:
+        raise InstallerError("%s is damaged: %s. Download it again." % (package.path, error))
+    except OSError as error:
+        raise InstallerError("Cannot write the PC build into %s: %s. Is Halo CE running?" % (folder, error))
+    log("PC build %s (%d files, %s) in %s" % (package.version, len(written), human_size(package.size), folder))
+    return written
+
+
+def read_install(folder: str) -> Optional[dict]:
+    """The record of the install in `folder`, or None (none, or damaged)."""
+    path = os.path.join(folder, INSTALL_RECORD)
+    try:
+        if os.path.getsize(path) > INSTALL_RECORD_MAXIMUM:
+            return None
+        with open(path, "r", encoding="utf-8") as file:
+            record = json.load(file)
+    except (OSError, ValueError):
+        return None
+    good = isinstance(record, dict) and all(isinstance(record.get(key), dict) for key in ("files", "game_files"))
+    return record if good else None
+
+
+def find_existing_install() -> Optional[str]:
+    """Where Halo CE is installed for this user, if it is: where Apps &
+    Features says on Windows, where Setup last put it, the default folder."""
+    places = []
+    if sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
+                places.append(winreg.QueryValueEx(key, "InstallLocation")[0])
+        except (ImportError, OSError):
+            pass
+    remembered = load_settings().get("install_folder")
+    if isinstance(remembered, str):
+        places.append(remembered)
+    places.append(default_install_folder())
+    return next((place for place in places if read_install(place) is not None), None)
+
+
+def _recorded_path(folder: str, relative: str) -> str:
+    """A path of the record, which is only a file in a folder the user can
+    write: inside `folder`, checked as any other name."""
+    return safe_join(folder, *str(relative).split("/"))
+
+
+def check_install(folder: str) -> Tuple[List[str], List[str]]:
+    """What is missing or the wrong size in the install: (program files,
+    game files)."""
+    record = read_install(folder)
+    if record is None:
+        raise InstallerError("No Halo CE install in %s." % folder)
+
+    def damaged(files: dict) -> List[str]:
+        found = []
+        for relative, size in files.items():
+            try:
+                path = _recorded_path(folder, relative)
+                good = os.path.isfile(path) and os.path.getsize(path) == size
+            except InstallerError:
+                good = False
+            if not good:
+                found.append(relative)
+        return found
+    return damaged(record["files"]), damaged(record["game_files"])
+
+
+def installed_game_files(folder: str) -> Dict[str, int]:
+    """The game files in the install's data folder: {relative path: size}."""
+    data = pc_data_folder(folder)
+    if data is None:
+        return {}
+    return {os.path.relpath(item.local, folder).replace(os.sep, "/"): item.size for item in pc_uploads(data)}
+
+
+def _desktop_value(text: str) -> str:
+    return text.replace("\\", "\\\\")
+
+
+def _desktop_exec(path: str) -> str:
+    """`path` as Exec= takes it: quoted, with what the quotes leave special
+    escaped (the Desktop Entry specification's two levels)."""
+    return _desktop_value('"%s"' % re.sub(r'(["`$\\])', r"\\\1", path)).replace("%", "%%")
+
+
+def desktop_entry(folder: str, program: str, icon: str) -> str:
+    return ("[Desktop Entry]\nType=Application\nName=%s\nComment=Halo: Combat Evolved on your own game files\n"
+            "Exec=%s\nPath=%s\nIcon=%s\nTerminal=false\nCategories=Game;\n"
+            % (APP_NAME, _desktop_exec(program), _desktop_value(folder), _desktop_value(icon)))
+
+
+# One line for PowerShell's WScript.Shell: what varies comes in through the
+# environment, never in the command's text, so no folder name is read as code.
+SHORTCUT_SCRIPT = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                   "$path = Join-Path ([Environment]::GetFolderPath($env:HCV_PLACE)) '" + SHORTCUT_LINK + "'; "
+                   "$link = (New-Object -ComObject WScript.Shell).CreateShortcut($path); "
+                   "$link.TargetPath = $env:HCV_TARGET; $link.WorkingDirectory = $env:HCV_FOLDER; "
+                   "$link.IconLocation = $env:HCV_TARGET; $link.Save(); Write-Output $path")
+
+
+def _windows_shortcut(place: str, target: str, folder: str) -> str:
+    """A shortcut in the Desktop or Programs (Start menu) folder, wherever
+    Windows keeps them (OneDrive moves the desktop). Returns its path."""
+    system = os.environ.get("SystemRoot", r"C:\Windows")
+    shell = os.path.join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", SHORTCUT_SCRIPT],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+                            env=dict(os.environ, HCV_PLACE=place, HCV_TARGET=target, HCV_FOLDER=folder),
+                            **_hidden_window())
+    path = result.stdout.decode("utf-8", "replace").strip().lstrip("\ufeff")
+    if result.returncode != 0 or not path:
+        raise OSError(result.stderr.decode("utf-8", "replace").strip() or "PowerShell failed")
+    return path
+
+
+def make_shortcuts(folder: str, desktop: bool, start_menu: bool) -> Tuple[List[str], List[str]]:
+    """The desktop shortcut and the Start menu or applications menu entry.
+    Returns (their paths, warnings): one that fails does not stop the
+    install."""
+    made: List[str] = []
+    warnings: List[str] = []
+    data = pc_data_folder(folder) or folder
+    if sys.platform == "win32":
+        target = os.path.join(data, "halo.exe")
+        for wanted, place, name in ((desktop, "Desktop", "desktop shortcut"), (start_menu, "Programs", "Start menu entry")):
+            if wanted:
+                try:
+                    made.append(_windows_shortcut(place, target, folder))
+                except (OSError, subprocess.SubprocessError) as error:
+                    warnings.append("The %s could not be made: %s" % (name, error))
+        return made, warnings
+    base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    launcher = os.path.join(folder, "halo.sh")
+    entry = desktop_entry(folder, launcher, os.path.join(folder, PACKAGE_ICON))
+    places = [(start_menu, os.path.join(base, "applications"), "applications menu entry"),
+              (desktop, os.path.join(os.path.expanduser("~"), "Desktop"), "desktop shortcut")]
+    for wanted, place, name in places:
+        if wanted:
+            try:
+                os.makedirs(place, exist_ok=True)
+                path = os.path.join(place, SHORTCUT_ENTRY)
+                with open(path, "w", encoding="utf-8") as file:
+                    file.write(entry)
+                os.chmod(path, 0o755)
+                made.append(path)
+            except OSError as error:
+                warnings.append("The %s could not be made: %s" % (name, error))
+    return made, warnings
+
+
+def remove_shortcuts(paths: Sequence[str]) -> None:
+    """The shortcuts Setup made, by exact name: a damaged record can name no
+    other file."""
+    for path in paths:
+        if isinstance(path, str) and os.path.basename(path) in (SHORTCUT_LINK, SHORTCUT_ENTRY):
+            try:
+                if os.path.isfile(path) and not os.path.islink(path):
+                    os.remove(path)
+            except OSError:
+                pass
+
+
+def write_uninstaller(folder: str) -> Tuple[str, List[str]]:
+    """A copy of this tool in the install folder: (its name there, the command
+    that runs it)."""
+    frozen = getattr(sys, "frozen", False)
+    name = "uninstall.exe" if frozen else "uninstall.py"
+    path = safe_join(folder, name)
+    source = sys.executable if frozen else os.path.abspath(__file__)
+    if os.path.realpath(source) != os.path.realpath(path):
+        shutil.copy2(source, path)
+    return name, ([path, "--uninstall"] if frozen else [sys.executable, path, "--uninstall"])
+
+
+def register_windows(folder: str, version: str, command: Sequence[str], program: str, size: int) -> None:
+    """The Apps & Features entry, the current user's own: no admin needed."""
+    import winreg
+    line = subprocess.list2cmdline(list(command))
+    texts = {"DisplayName": APP_NAME, "DisplayVersion": version, "Publisher": PUBLISHER, "InstallLocation": folder,
+             "UninstallString": line, "DisplayIcon": program, "URLInfoAbout": PROJECT_URL}
+    numbers = {"EstimatedSize": min(size // 1024, 0x7fffffff), "NoModify": 1, "NoRepair": 1}
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
+        for name, value in texts.items():
+            winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+        for name, value in numbers.items():
+            winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, value)
+
+
+def unregister_windows() -> None:
+    import winreg
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
+    except OSError:
+        pass
+
+
+def finish_pc_install(folder: str, version: str, files: Dict[str, int], desktop: bool, start_menu: bool,
+                      log: Callable[[str], None] = print) -> List[str]:
+    """What makes the files an install: the maps folder the game takes the
+    folder by (as copy_to_pc_build), the shortcuts, the uninstaller and the
+    Apps & Features entry, and the record. Returns warnings."""
+    data = pc_data_folder(folder)
+    if data is None:
+        raise InstallerError("No PC build in %s." % folder)
+    os.makedirs(safe_join(data, STAGING_MAPS), exist_ok=True)
+    files = dict(files)
+    old = read_install(folder) or {}
+    old_shortcuts = old.get("shortcuts")
+    if isinstance(old_shortcuts, list):
+        remove_shortcuts(old_shortcuts)
+    warnings: List[str] = []
+    uninstaller = ""
+    if sys.platform != "win32":
+        icon = safe_join(folder, PACKAGE_ICON)
+        with open(icon, "wb") as file:
+            file.write(icon_png(128))
+        files[PACKAGE_ICON] = os.path.getsize(icon)
+    game_files = installed_game_files(folder)
+    shortcuts, failed = make_shortcuts(folder, desktop, start_menu)
+    warnings += failed
+    record = {"format": 1, "name": APP_NAME, "version": version, "files": files, "game_files": game_files,
+              "desktop": desktop, "start_menu": start_menu, "shortcuts": shortcuts}
+    if sys.platform == "win32":
+        uninstaller, command = write_uninstaller(folder)
+        record["uninstaller"] = uninstaller
+        try:
+            register_windows(folder, version, command, os.path.join(data, "halo.exe"),
+                             sum(files.values()) + sum(game_files.values()))
+        except (OSError, ImportError) as error:
+            warnings.append("The Apps & Features entry could not be made: %s" % error)
+    partial = safe_join(folder, INSTALL_RECORD + ".part")
+    with open(partial, "w", encoding="utf-8") as file:
+        json.dump(record, file, indent=1, sort_keys=True)
+    os.replace(partial, safe_join(folder, INSTALL_RECORD))
+    settings = load_settings()
+    settings["install_folder"] = folder
+    save_settings(settings)
+    for warning in warnings:
+        log("Warning: " + warning)
+    log("Installed in %s" % folder)
+    return warnings
+
+
+def _remove_empty_folders(folder: str) -> None:
+    """Empty folders under `folder`, then `folder` if it is empty too."""
+    for directory, _, _ in os.walk(folder, topdown=False):
+        try:
+            os.rmdir(directory)
+        except OSError:
+            pass
+
+
+def uninstall_pc(folder: str, progress: Progress = _no_progress, log: Callable[[str], None] = print) -> Dict[str, int]:
+    """Everything the record names, and no other file: what the game wrote
+    later (saved games, config.toml) stays, and the folder with it. Returns
+    counts: removed, kept (what is left in the folder)."""
+    record = read_install(folder)
+    if record is None:
+        raise InstallerError("No Halo CE install in %s." % folder)
+    names = list(record["files"]) + list(record["game_files"])
+    if isinstance(record.get("uninstaller"), str):
+        names.append(record["uninstaller"])
+    removed = 0
+    for index, relative in enumerate(names):
+        try:
+            path = _recorded_path(folder, relative)
+            if os.path.isfile(path):
+                os.remove(path)
+                removed += 1
+        except InstallerError as error:
+            log("Left alone: %s" % error)
+        except OSError as error:
+            log("Could not remove %s: %s" % (relative, error))
+        progress(os.path.basename(str(relative)), index + 1, len(names))
+    if isinstance(record.get("shortcuts"), list):
+        remove_shortcuts(record["shortcuts"])
+    if sys.platform == "win32":
+        unregister_windows()
+    os.remove(os.path.join(folder, INSTALL_RECORD))
+    settings = load_settings()
+    if settings.pop("install_folder", None) is not None:
+        save_settings(settings)
+    _remove_empty_folders(folder)
+    kept = sum(len(found) for _, _, found in os.walk(folder))
+    log("Removed %d files from %s (%d left)" % (removed, folder, kept))
+    return {"removed": removed, "kept": kept}
+
+
+def snapshot_folder(folder: str) -> set:
+    """What is in `folder` before an install, to take it back to that."""
+    found = set()
+    for directory, folders, names in os.walk(folder):
+        for name in folders + names:
+            found.add(os.path.relpath(os.path.join(directory, name), folder))
+    return found
+
+
+def roll_back_install(folder: str, before: set) -> None:
+    """An install that did not finish: everything it added, and nothing that
+    was there before it."""
+    for directory, _, names in os.walk(folder, topdown=False):
+        for name in names:
+            path = os.path.join(directory, name)
+            if os.path.relpath(path, folder) not in before:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        relative = os.path.relpath(directory, folder)
+        if relative != "." and relative not in before:
+            try:
+                os.rmdir(directory)
+            except OSError:
+                pass
+    if not before:
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass
+
+
+def launch_pc(folder: str) -> None:
+    """The game, as its shortcut starts it: never through a shell, and only
+    the install's own program."""
+    data = pc_data_folder(folder)
+    if data is None:
+        raise InstallerError("No PC build in %s." % folder)
+    launcher = os.path.join(folder, "halo.sh")
+    program = os.path.join(data, "halo.exe") if sys.platform == "win32" else \
+        launcher if os.path.isfile(launcher) else os.path.join(data, "halo")
+    subprocess.Popen([program], cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+
+
+# The uninstaller is this one-file program, in the folder it empties, and a
+# running program cannot delete itself on Windows: it runs again from a copy
+# in the temporary folder, and that copy is deleted once it has closed.
+TEMPORARY_UNINSTALLER = "halo-ce-uninstall-"
+
+
+def uninstall_from_outside(folder: str) -> bool:
+    """When this is the install's own uninstall.exe: started again from a
+    temporary copy. True if so (this one then closes)."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return False
+    if os.path.dirname(os.path.realpath(sys.executable)) != os.path.realpath(folder):
+        return False
+    temporary = tempfile.mkdtemp(prefix=TEMPORARY_UNINSTALLER)
+    copy = os.path.join(temporary, "uninstall.exe")
+    shutil.copy2(sys.executable, copy)
+    subprocess.Popen([copy, "--uninstall", folder], cwd=temporary)
+    return True
+
+
+def delete_temporary_uninstaller() -> None:
+    """The temporary copy's own folder, a moment after it closes. The one
+    command this tool gives a shell: fixed text, the folder (made by
+    uninstall_from_outside, by its name) coming in through the environment."""
+    folder = os.path.dirname(os.path.realpath(sys.executable))
+    if sys.platform != "win32" or not getattr(sys, "frozen", False) or \
+            not os.path.basename(folder).startswith(TEMPORARY_UNINSTALLER):
+        return
+    shell = os.environ.get("ComSpec") or os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
+    subprocess.Popen('"%s" /c ping -n 4 127.0.0.1 >nul & rmdir /s /q "%%HCV_DELETE%%"' % shell, cwd=tempfile.gettempdir(),
+                     env=dict(os.environ, HCV_DELETE=folder), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, **_hidden_window())
 
 
 # ---------------------------------------------------------------------------
@@ -2388,10 +3985,9 @@ def xbox_files_size(source_path: str) -> int:
 
 
 def self_test(report: Optional[str] = None) -> int:
-    """What this copy of the tool can do: tkinter for the window, its
-    pictures and its Modern look's theme (sv-ttk; the Windows program must
-    bring both), ffmpeg for the movies (the Windows program brings its
-    own)."""
+    """What this copy of the tool can do: tkinter for the window, the
+    license's text (the Windows program must bring it), ffmpeg for the movies
+    (the Windows program brings its own)."""
     lines = ["halo_ce_vita_installer %s, Python %s on %s" % (VERSION, sys.version.split()[0], sys.platform)]
     good = True
     try:
@@ -2400,18 +3996,9 @@ def self_test(report: Optional[str] = None) -> int:
     except ImportError as error:
         lines.append("tkinter: missing (%s)" % error)
         good = False
-    if _sv_ttk_module():
-        try:
-            import darkdetect  # noqa: F401
-            lines.append("theme: sv-ttk ok, darkdetect ok (the system is set to %s)" % system_theme())
-        except ImportError:
-            lines.append("theme: sv-ttk ok, darkdetect missing (light, unless chosen)")
-    else:
-        lines.append("theme: sv-ttk missing (the window has its classic look only)")
-        good = good and not getattr(sys, "frozen", False)
-    pictures = [name for name, _ in PAGE_PICTURES if os.path.isfile(picture_path(name))]
-    lines.append("pictures: %d of %d in %s" % (len(pictures), len(PAGE_PICTURES), picture_path("")))
-    good = good and (len(pictures) == len(PAGE_PICTURES) or not getattr(sys, "frozen", False))
+    whole = "TERMS AND CONDITIONS" in license_text()
+    lines.append("license text: %s" % ("ok" if whole else "only the short notice"))
+    good = good and (whole or not getattr(sys, "frozen", False))
     ffmpeg = find_ffmpeg()
     if ffmpeg:
         try:
@@ -2439,25 +4026,27 @@ def self_test(report: Optional[str] = None) -> int:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="halo_ce_vita_installer",
-        description="Install helper for Halo: Combat Evolved for the PS Vita. With no command, the window "
-                    "opens. Every step reads your own files; no game data comes with this tool.")
+        description="Halo CE Setup: installs Halo: Combat Evolved on a PS Vita or a PC. With no command, the "
+                    "Setup window opens. Every step reads your own files; no game data comes with this tool.")
     parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--out", default=default_output_folder(),
                         help="the folder the files are gathered in (default: %(default)s)")
+    parser.add_argument("--uninstall", nargs="?", const="", metavar="FOLDER",
+                        help="open the window to uninstall the PC install (what Apps & Features runs)")
     commands = parser.add_subparsers(dest="command")
-    step = commands.add_parser("xbox", help="step 1: maps and default.xbe from your Xbox disc image or folder")
+    step = commands.add_parser("xbox", help="manual: maps and default.xbe from your Xbox disc image or folder")
     step.add_argument("source", help="the Xbox disc image (.iso / .xiso) or the unpacked game folder")
-    step = commands.add_parser("mcc", help="step 1, the other way: MCC's Halo CE content from your own Halo: "
-                                           "The Master Chief Collection (Steam)")
+    step = commands.add_parser("mcc", help="automatic: MCC's Halo CE content from your own Halo: The Master Chief "
+                                           "Collection (Steam)")
     step.add_argument("source", nargs="?", help="MCC's folder (default: found in your Steam libraries)")
-    step = commands.add_parser("movies", help="step 2: the disc's movies converted to MP4 with ffmpeg")
+    step = commands.add_parser("movies", help="manual, Vita only: the disc's movies converted to MP4 with ffmpeg")
     step.add_argument("source", help="the Xbox disc image or the unpacked game folder")
     step.add_argument("--ffmpeg", help="ffmpeg's program (default: the bundled one, or on the PATH)")
     step.add_argument("--quality", choices=sorted(FFMPEG_MOVIE_ARGS) + sorted(MOVIE_QUALITY_ALIASES),
                       default="baseline", help="baseline (as README.md) or better (the same Vita-safe profile at "
                                                "a higher quality: larger, slower); high is better's old name")
-    step = commands.add_parser("pc-files", help="step 3 (required): Halo Custom Edition's bitmaps.map, sounds.map, "
-                                                "loc.map")
+    step = commands.add_parser("pc-files", help="manual: Halo Custom Edition's bitmaps.map, sounds.map, loc.map "
+                                                "(required on the Vita)")
     which = step.add_mutually_exclusive_group(required=True)
     which.add_argument("--mcc", nargs="?", const="", metavar="FOLDER",
                        help="from Halo MCC on Steam (found by itself, or give its custom_edition folder)")
@@ -2467,20 +4056,54 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                       "(bitmaps.map, sounds.map, loc.map)")
     step = commands.add_parser("check-installer", help="tell whether a file is the Halo Custom Edition installer")
     step.add_argument("exe")
-    step = commands.add_parser("upload", help="step 4: copy the gathered files to the Vita (VitaShell FTP)")
+    step = commands.add_parser("upload", help="copy the gathered files to the Vita (VitaShell FTP)")
     step.add_argument("host", help="the Vita's address, as VitaShell's FTP screen shows it")
     step.add_argument("--port", type=int, default=FTP_PORT)
     step.add_argument("--replace", action="store_true", help="copy files already on the Vita again")
-    step = commands.add_parser("vpk", help="step 5: copy the VPK to ux0:data/ (install it with VitaShell)")
+    step = commands.add_parser("vpk", help="copy the VPK to ux0:data/ (install it with VitaShell)")
     step.add_argument("host")
     step.add_argument("vpk", nargs="?", help="the VPK (default: one next to this tool)")
     step.add_argument("--port", type=int, default=FTP_PORT)
+    step = commands.add_parser("pc-copy", help="copy the gathered files into a PC build's data folder")
+    step.add_argument("build", nargs="?", help="the unpacked PC build (default: one found next to this tool or in "
+                                               "your Downloads, Desktop or Documents)")
+    step.add_argument("--replace", action="store_true", help="copy files already there again")
+    step = commands.add_parser("pc-install", help="install the PC build: the archive, the gathered files, shortcuts "
+                                                  "and, on Windows, the uninstaller and Apps & Features entry")
+    step.add_argument("folder", nargs="?", help="the install folder (default: %s)" % default_install_folder())
+    step.add_argument("--package", help="the PC build's archive (default: one next to this tool)")
+    step.add_argument("--desktop-shortcut", action="store_true", help="make a desktop shortcut")
+    step.add_argument("--start-menu", action="store_true", help="make a Start menu or applications menu entry")
+    step = commands.add_parser("pc-uninstall", help="remove a PC install: the files it wrote and its shortcuts")
+    step.add_argument("folder", nargs="?", help="the install folder (default: the install found)")
+    step = commands.add_parser("h2", help="Halo 2 (1.2.0): MCC's Halo 2 files and the Vita's levels, made here with "
+                                          "the level builder; then `upload`")
+    step.add_argument("source", nargs="?", help="MCC's folder, or its halo2 maps folder (default: found in your Steam "
+                                                "libraries)")
+    step.add_argument("--maps", default="", help="the maps, by file name or name, with commas (zanzibar,lockout); "
+                                                 "default: every multiplayer map the Vita takes")
+    step.add_argument("--list", action="store_true", help="list the maps and stop")
+    step.add_argument("--xbox", help="your Xbox Halo CE disc image or game folder, for its bloodgulch.map (not needed "
+                                     "when the output folder has it from the Halo CE steps)")
+    step.add_argument("--builder", help="the level builder, halo-ce-vita-<version>-h2-builder-<system> (archive or "
+                                        "unpacked; default: one next to this tool)")
+    step.add_argument("--campaign", action="store_true", help="offer the missions too (not in the insider)")
     step = commands.add_parser("selftest", help="check this copy of the tool (the window, ffmpeg)")
     step.add_argument("--report", help="write the results to this file too")
     arguments = parser.parse_args(argv)
     if arguments.command == "selftest":
         return self_test(arguments.report)
 
+    if arguments.uninstall is not None:
+        folder = arguments.uninstall or find_existing_install()
+        if not folder or read_install(folder) is None:
+            _console_log("No Halo CE install found: give its folder (--uninstall FOLDER).")
+            return 1
+        if uninstall_from_outside(folder):
+            return 0
+        result = run_window(arguments.out, folder)
+        delete_temporary_uninstaller()
+        return result
     if not arguments.command:
         return run_window(arguments.out)
     progress = _ConsoleProgress()
@@ -2548,6 +4171,62 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                      RELEASES_URL)
             name = upload_vpk(arguments.host, vpk, arguments.port, progress, _console_log)
             _console_log(VPK_INSTRUCTIONS.format(name=name))
+        elif arguments.command == "pc-copy":
+            build = arguments.build or (find_pc_builds() or [None])[0]
+            if not build:
+                raise InstallerError("No PC build found: give its folder (pc-copy FOLDER)")
+            result = copy_to_pc_build(out, build, arguments.replace, progress, _console_log)
+            _console_log("Done: %(copied)d copied, %(skipped)d already there" % result)
+        elif arguments.command == "pc-install":
+            package_path = arguments.package or (find_pc_packages() or [None])[0]
+            if not package_path:
+                raise InstallerError("No PC build next to this tool: give it (--package). Download "
+                                     "halo-ce-vita-<version>%s from %s" % (pc_package_suffix(), RELEASES_URL))
+            folder = check_install_folder(arguments.folder or default_install_folder())
+            package = read_pc_package(package_path)
+            files = install_pc_package(package, folder, progress, _console_log)
+            if pc_uploads(out):
+                copy_to_pc_build(out, folder, False, progress, _console_log)
+            else:
+                _console_log("No game files gathered in %s: the game will ask for them." % out)
+            finish_pc_install(folder, package.version, files, arguments.desktop_shortcut, arguments.start_menu,
+                              _console_log)
+        elif arguments.command == "pc-uninstall":
+            folder = arguments.folder or find_existing_install()
+            if not folder:
+                raise InstallerError("No Halo CE install found: give its folder (pc-uninstall FOLDER)")
+            result = uninstall_pc(check_install_folder(folder), progress, _console_log)
+            _console_log("Done: %(removed)d files removed, %(kept)d left in the folder" % result)
+        elif arguments.command == "h2":
+            campaign = arguments.campaign or h2_campaign_enabled()
+            if arguments.list:
+                for level in h2_levels(campaign):
+                    _console_log("%-20s %s%s" % (level.file, level.name, " (campaign)" if level.campaign else ""))
+                for file, why in H2_MAPS_LEFT_OUT.items():
+                    _console_log("%-20s left out: %s" % (file, why))
+                return 0
+            folders = [arguments.source] if arguments.source else find_h2_mcc_folders()
+            if not folders:
+                raise InstallerError("MCC's Halo 2 was not found in your Steam libraries: give MCC's folder (h2 FOLDER)")
+            levels = [h2_level_named(name, campaign) for name in arguments.maps.split(",") if name.strip()] or \
+                [level for level in h2_levels(campaign) if not level.campaign]
+            plan = h2_plan(folders[0], levels)
+            builder_path = arguments.builder or (find_h2_builders() or [""])[0]
+            builder = read_h2_builder(builder_path, out, progress, _console_log)
+            if not h2_ce_source_ready(out):
+                if not arguments.xbox:
+                    raise InstallerError("The Xbox Halo CE map %s is not in %s: give your Xbox disc image or game "
+                                         "folder (--xbox)" % (H2_CE_SOURCE_MAP, os.path.join(out, STAGING_MAPS)))
+                install_h2_ce_source(arguments.xbox, out, progress, _console_log)
+            _check_space(out, plan.needed(out) + len(plan.levels) * H2_LEVEL_BYTES + H2_KIT_BYTES + (1 << 30))
+            _console_log("%d maps; %s of MCC's files to copy, %s to the Vita, which needs %s free on ux0:" % (
+                len(plan.levels), human_size(plan.copy_size), human_size(plan.vita_size),
+                human_size(plan.vita_free_needed)))
+            install_h2_files(plan, out, progress, _console_log)
+            seconds = build_h2_levels(plan, out, builder, progress, _console_log)
+            _console_log("Halo 2 ready in %s: %d maps (%s made now, %.0f s). Next: upload HOST, or copy its maps "
+                         "and saves folders to ux0:data/haloce-vita/ with VitaShell's USB mode." % (
+                             out, len(plan.levels), len(seconds), sum(seconds.values())))
     except InstallerError as error:
         _console_log("Error: %s" % error)
         return 1
@@ -2557,18 +4236,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 
 # ---------------------------------------------------------------------------
-# the window
+# the window: a standard Setup wizard
 #
-# Two looks. The classic one, the default: Tk's own grey widgets in its
-# Windows 95/98-style ttk theme ("alt"), a white header band, the steps as a
-# list with check boxes, and a small pixelated picture for each page (the
-# project's own screenshots of the port on a PS Vita: pictures/, made by
-# make_pictures.py). The Modern look (a check box at the bottom left, off by
-# default, remembered in the user's settings file): the Sun Valley ttk theme
-# (sv-ttk, MIT: Windows 11's light and dark styles for ttk's own widgets),
-# following the system's dark or light setting (darkdetect, BSD), both
-# optional. HCV_THEME=classic, light, dark, modern (light or dark as the
-# system is) or plain (Tk's platform theme: vista/aqua/clam) picks one.
+# Next, next, finish, with what every Windows installer has: < Back, Next >
+# and Cancel at the bottom right, a picture on the first and last pages and a
+# white band on the others, one progress bar. ttk's native theme ('vista' on
+# Windows), nothing styled but the white of those bands.
 
 
 def _windows_dpi_awareness() -> None:
@@ -2586,78 +4259,18 @@ def _windows_dpi_awareness() -> None:
         except (AttributeError, OSError):
             pass
     try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("HaloCEVita.InstallHelper")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("HaloCE.Setup")
     except (AttributeError, OSError):
         pass
 
 
-
-def _set_palette(root, **colours):
-    """Tk's tk_setPalette, or the same colours through the option database
-    when Tk can't load the script that defines it (palette.tcl: seen on
-    Windows runners, where its auto-load fails with "invalid command name
-    tk_setPalette"); the window then looks the same for the widgets made
-    after it, and the root's own colour is set directly."""
-    import tkinter as tk
-    try:
-        root.tk_setPalette(**colours)
-        return True
-    except tk.TclError:
-        pass
-    names = {"background": "background", "foreground": "foreground",
-             "selectBackground": "selectBackground", "selectForeground": "selectForeground",
-             "activeBackground": "activeBackground", "highlightColor": "highlightColor"}
-    for key, value in colours.items():
-        root.option_add("*" + names.get(key, key), value)
-    if "background" in colours:
-        root.option_add("*activeBackground", colours.get("activeBackground", colours["background"]))
-        try:
-            root.configure(background=colours["background"])
-        except tk.TclError:
-            pass
-    return False
-
-def _windows_title_bar(root, dark: bool) -> None:
-    """Windows 10/11's dark title bar to go with the dark theme."""
-    if sys.platform != "win32":
-        return
-    try:
-        import ctypes
-        root.update_idletasks()
-        window = ctypes.windll.user32.GetParent(root.winfo_id())
-        value = ctypes.c_int(1 if dark else 0)
-        for attribute in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE, and its number before Windows 10 20H1
-            if ctypes.windll.dwmapi.DwmSetWindowAttribute(window, attribute, ctypes.byref(value),
-                                                          ctypes.sizeof(value)) == 0:
-                break
-    except Exception:  # cosmetic only
-        pass
-
-
-def system_theme() -> str:
-    """'dark' or 'light', as the system is set (darkdetect), else light."""
-    try:
-        import darkdetect
-        return "dark" if (darkdetect.theme() or "").lower() == "dark" else "light"
-    except Exception:
-        return "light"
-
-
-def _sv_ttk_module():
-    try:
-        import sv_ttk
-        return sv_ttk
-    except ImportError:
-        return None
-
-
-THEMES = ("classic", "light", "dark", "modern", "plain")  # HCV_THEME's values
 SETTINGS_FILE = "installer-settings.json"
+LOG_FILE = "setup-log.txt"
 
 
 def settings_path() -> str:
-    """The window's settings (its look): a small JSON file in the user's
-    application data folder."""
+    """Setup's settings (where it installed): a small JSON file in the
+    user's application data folder."""
     if sys.platform == "win32":
         base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
         folder = os.path.join(base, "HaloCEVita")
@@ -2695,25 +4308,17 @@ def save_settings(settings: dict) -> bool:
         return False
 
 
-# Each page's picture (pictures/, from docs/screenshots by make_pictures.py)
-# and its caption. The window works without them.
-PAGE_PICTURES = (
-    ("welcome.png", "Two Pelicans over the sea in The Silent Cartographer's opening"),
-    ("xbox.png", "Landing on The Silent Cartographer's beach"),
-    ("movies.png", "A Pelican in The Silent Cartographer's opening"),
-    ("pc.png", "Covenant at a Blood Gulch base"),
-    ("copy.png", "The Silent Cartographer's beach"),
-    ("vpk.png", "Blood Gulch"),
-    ("done.png", "A Warthog on The Silent Cartographer's beach"),
-)
-PICTURE_ZOOM = 3  # each picture pixel as 3x3 screen pixels at 100%
-
-
-def picture_path(name: str) -> str:
-    """A picture of pictures/: next to this file, or in the Windows program's
-    bundle."""
-    base = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(base, "pictures", name)
+def license_text() -> str:
+    """The GPL's text: inside the Windows program, or the repository's."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(getattr(sys, "_MEIPASS", here), "LICENSE"), os.path.join(here, "..", "..", "LICENSE")):
+        try:
+            with open(path, "r", encoding="utf-8") as file:
+                return file.read()
+        except OSError:
+            pass
+    return "Halo CE for PS Vita is free software under the GNU General Public License, version 3 only.\n\n" \
+           "The license's full text: https://www.gnu.org/licenses/gpl-3.0.txt\n"
 
 
 # The window's icon, drawn here (no image files): a blue rounded square with
@@ -2740,13 +4345,13 @@ def _icon_sample(u: float, v: float):
     return tuple(round(a + (b - a) * v) for a, b in zip(top, bottom))
 
 
-def _png(size: int, rgba: bytes) -> bytes:
-    row = size * 4
-    raw = b"".join(b"\0" + rgba[y * row:(y + 1) * row] for y in range(size))
+def _png(width: int, height: int, rgba: bytes) -> bytes:
+    row = width * 4
+    raw = b"".join(b"\0" + rgba[y * row:(y + 1) * row] for y in range(height))
 
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)) +
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) +
             chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
 
 
@@ -2771,67 +4376,7 @@ def icon_png(size: int) -> bytes:
                 out += bytes((red // alpha, green // alpha, blue // alpha, 255 * alpha // (grid * grid)))
             else:
                 out += b"\0\0\0\0"
-    return _png(size, bytes(out))
-
-
-def _segment_distance(x: float, y: float, a, b) -> float:
-    dx, dy = b[0] - a[0], b[1] - a[1]
-    t = max(0.0, min(1.0, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy)))
-    return ((x - a[0] - t * dx) ** 2 + (y - a[1] - t * dy) ** 2) ** 0.5
-
-
-def _indicator_sample(kind: str, on: bool, disabled: bool, size: int, x: float, y: float):
-    """A Windows 95/98 check box or radio button at size x size pixels:
-    its colour at (x, y), or None outside it."""
-    bevel = max(1.0, size / 13.0)
-    face = (0xc0, 0xc0, 0xc0) if disabled else (0xff, 0xff, 0xff)
-    mark = (0x80, 0x80, 0x80) if disabled else (0, 0, 0)
-    if kind == "radio":
-        centre = size / 2.0
-        r = ((x - centre) ** 2 + (y - centre) ** 2) ** 0.5
-        if r > centre:
-            return None
-        upper_left = x + y < size
-        if r > centre - bevel:
-            return (0x80, 0x80, 0x80) if upper_left else (0xff, 0xff, 0xff)
-        if r > centre - 2 * bevel:
-            return (0, 0, 0) if upper_left else (0xdf, 0xdf, 0xdf)
-        return mark if on and r < centre * 0.34 else face
-    edge = min(x, y, size - x, size - y)
-    upper_left = min(x, y) <= min(size - x, size - y)
-    if edge < bevel:
-        return (0x80, 0x80, 0x80) if upper_left else (0xff, 0xff, 0xff)
-    if edge < 2 * bevel:
-        return (0, 0, 0) if upper_left else (0xdf, 0xdf, 0xdf)
-    if on:
-        tick = [(size * u, size * v) for u, v in ((0.26, 0.50), (0.42, 0.66), (0.74, 0.32))]
-        if min(_segment_distance(x, y, tick[0], tick[1]), _segment_distance(x, y, tick[1], tick[2])) <= bevel:
-            return mark
-    return face
-
-
-def indicator_png(kind: str, on: bool, disabled: bool, size: int) -> bytes:
-    """The classic look's check box ("check") or radio button ("radio") as
-    a PNG, for displays scaled past what Tk's own (13 pixels) suits."""
-    grid = 3
-    out = bytearray()
-    for row in range(size):
-        for column in range(size):
-            red = green = blue = alpha = 0
-            for j in range(grid):
-                for i in range(grid):
-                    colour = _indicator_sample(kind, on, disabled, size, column + (i + 0.5) / grid,
-                                               row + (j + 0.5) / grid)
-                    if colour:
-                        red += colour[0]
-                        green += colour[1]
-                        blue += colour[2]
-                        alpha += 1
-            if alpha:
-                out += bytes((red // alpha, green // alpha, blue // alpha, 255 * alpha // (grid * grid)))
-            else:
-                out += b"\0\0\0\0"
-    return _png(size, bytes(out))
+    return _png(size, size, bytes(out))
 
 
 def write_icon(path: str, sizes: Sequence[int] = ICON_SIZES) -> None:
@@ -2848,7 +4393,36 @@ def write_icon(path: str, sizes: Sequence[int] = ICON_SIZES) -> None:
         file.write(header + entries + b"".join(images))
 
 
-def run_window(out: str) -> int:
+def sidebar_png(width: int, height: int) -> bytes:
+    """The picture on the first and last pages, drawn here: a night sky over
+    a dark horizon's curve, a few stars. No artwork of anyone's."""
+    stars = random.Random(11)
+    bright = {}
+    for _ in range(width * height // 900):
+        bright[stars.randrange(width), stars.randrange(height * 7 // 10)] = stars.randrange(120, 255)
+    centre_x, centre_y = width * 0.15, height * 1.55
+    radius = height * 0.85
+    out = bytearray()
+    for y in range(height):
+        share = y / max(height - 1, 1)
+        sky = (int(7 + 16 * share), int(12 + 58 * share), int(34 + 96 * share))
+        for x in range(width):
+            star = bright.get((x, y))
+            distance = ((x - centre_x) ** 2 + (y - centre_y) ** 2) ** 0.5 - radius
+            if distance < 0:
+                glow = max(0.0, 1.0 + distance / (height * 0.05))
+                out += bytes((int(6 + 40 * glow), int(16 + 96 * glow), int(26 + 120 * glow), 255))
+            elif distance < height * 0.03:
+                glow = 1.0 - distance / (height * 0.03)
+                out += bytes((int(sky[0] + 60 * glow), int(sky[1] + 110 * glow), int(sky[2] + 110 * glow), 255))
+            elif star:
+                out += bytes((star, star, min(star + 20, 255), 255))
+            else:
+                out += bytes(sky + (255,))
+    return _png(width, height, bytes(out))
+
+
+def run_window(out: str, uninstall: Optional[str] = None) -> int:
     try:
         import tkinter
         from tkinter import ttk  # noqa: F401 (the window's widgets)
@@ -2862,1431 +4436,1208 @@ def run_window(out: str) -> int:
     except tkinter.TclError as error:
         _console_log("Cannot open a window (%s): use the command-line steps (--help)." % error)
         return 1
-    InstallerWindow(root, out)
+    InstallerWindow(root, out, uninstall)
     root.mainloop()
     return 0
 
 
-# the colours: the classic look's (Windows 95/98's grey, navy and white),
-# and the Modern look's around sv-ttk's own (its backgrounds and accent blues)
-PALETTES = {
-    "classic": {"bg": "#c0c0c0", "sidebar": "#c0c0c0", "header": "#ffffff", "fg": "#000000", "muted": "#3c3c3c",
-                "accent": "#000080", "on_accent": "#ffffff", "tag": "#ffffe1", "error": "#a00000", "ok": "#006400",
-                "ring": "#808080", "chip": "#c0c0c0", "log": "#ffffff", "border": "#808080", "link": "#0000ee",
-                "row": "#ffffff", "row_current": "#000080", "row_fg_current": "#ffffff",
-                "row_muted": "#3c3c3c", "row_muted_current": "#d8d8ff"},
-    "light": {"bg": "#fafafa", "sidebar": "#f0f0f0", "fg": "#1c1c1c", "muted": "#5f5f5f", "accent": "#005fb8",
-              "on_accent": "#ffffff", "tag": "#e1ecf7", "error": "#c42b1c", "ok": "#0f7b0f",
-              "ring": "#8a8a8a", "chip": "#ececec", "log": "#ffffff", "border": "#d9d9d9"},
-    "dark": {"bg": "#1c1c1c", "sidebar": "#242424", "fg": "#fafafa", "muted": "#b8b8b8", "accent": "#57c8ff",
-             "on_accent": "#000000", "tag": "#173647", "error": "#ff99a4", "ok": "#6ccb5f",
-             "ring": "#8a8a8a", "chip": "#2e2e2e", "log": "#262626", "border": "#3d3d3d"},
-}
-
-
-def _palette(theme: str) -> dict:
-    palette = dict(PALETTES[theme])
-    # (the Modern look's header, sidebar rows and links are its page's colours)
-    palette.setdefault("header", palette["bg"])
-    palette.setdefault("link", palette["accent"])
-    palette.setdefault("row", palette["sidebar"])
-    palette.setdefault("row_current", palette["sidebar"])
-    palette.setdefault("row_fg_current", palette["fg"])
-    palette.setdefault("row_muted", palette["muted"])
-    palette.setdefault("row_muted_current", palette["muted"])
-    return palette
+def _native_theme(style) -> str:
+    """Windows' own look, or the system's nearest."""
+    names = style.theme_names()
+    for name in ("vista", "aqua", "clam"):
+        if name in names:
+            style.theme_use(name)
+            return name
+    return style.theme_use()
 
 
 class InstallerWindow:
-    STEPS = ("Welcome", "1. Game files", "2. Movies", "3. Halo PC files", "4. Copy to the Vita",
-             "5. Install the VPK", "Done")
-    # each page: the sidebar's name, what it needs, the header's title and its short description
-    PAGES = (
-        ("Welcome", "", "Welcome",
-         "Gather your own Halo CE files in the layout the Vita needs, then copy them to the Vita over "
-         "VitaShell's FTP. Five steps; each can be skipped and run again."),
-        ("Game files", "Required", "Game files",
-         "Choose your Xbox disc image (.iso) or the unpacked game folder, or your own Halo: The Master Chief "
-         "Collection on Steam: the files the Vita needs are taken out."),
-        ("Movies", "Optional", "Movies",
-         "The disc's intro, attract and credits movies, converted for the Vita with ffmpeg. The game runs "
-         "without them."),
-        ("Halo PC files", "Required", "Halo PC files",
-         "bitmaps.map, sounds.map and loc.map from Halo Custom Edition: required. From your own Halo MCC, "
-         "the free Halo Custom Edition installer, or a Custom Edition install."),
-        ("Copy to the Vita", "Required", "Copy to the Vita",
-         "Everything gathered goes to %s over VitaShell's FTP." % VITA_GAME_FOLDER),
-        ("Install the VPK", "Required for a first install", "Install the VPK",
-         "Copy the VPK to the Vita's ux0:data/, then install it with VitaShell."),
-        ("Done", "", "All done",
-         "What was gathered and copied, and what to do next on the Vita."),
-    )
-    LAST_STEP = 5
-    SIDEBAR_NEEDS = {5: "For a first install"}  # (shorter, for the sidebar)
+    WIDTH, HEIGHT = 620, 480  # at 100%
+    SIDEBAR = 164
+    EXTERIOR = ("welcome", "finish")
+    # each page's title and the line below it
+    PAGES = {
+        "welcome": ("Welcome to Halo CE Setup", ""),
+        "maintenance": ("Halo CE Is Already Installed", "Choose what Setup should do."),
+        "license": ("License Agreement", "Please read the license before you install Halo CE."),
+        "game": ("Choose a Game", "Which game do you want to install?"),
+        "platform": ("Where to Install", "Choose where you will play Halo CE."),
+        "game_files": ("Game Files", "Choose where Setup gets the game files from."),
+        "halo2_files": ("Halo 2 Files", "Choose the maps Setup makes for your PS Vita."),
+        "destination": ("Destination", ""),
+        "ready": ("Ready to Install", "Setup is ready to install Halo CE."),
+        "installing": ("Installing", "Please wait while Setup installs Halo CE."),
+        "finish": ("Setup completed", ""),
+    }
+    NOTICE = ("This is an unofficial fan project, not affiliated with or endorsed by Microsoft or Bungie. No game "
+              "data comes with it: Setup uses your own copy of the game.")
 
-    def __init__(self, root, out: str, theme: Optional[str] = None):
+    def __init__(self, root, out: str, uninstall: Optional[str] = None):
         import tkinter
         from tkinter import ttk
         self.tk = tkinter
         self.ttk = ttk
         self.root = root
-        root.title("Halo CE for PS Vita - Install helper")
+        root.title("%s Setup" % APP_NAME)
         self.messages: "queue.Queue" = queue.Queue()
         self.worker: Optional[threading.Thread] = None
+        self.tester: Optional[threading.Thread] = None
         self.cancel = threading.Event()
-        self.page = 0
-        self.running_page: Optional[int] = None
-        self.done_steps: set = set()  # steps finished in this session
-        self.skipped: set = set()
-        self.results: Dict[int, str] = {}
-        self.notice = None
-        self.details_shown = False
-        self._pictures: Dict[int, object] = {}
-        self._listening = False
+        self.page = ""
+        self.outcome = ""  # at the end: done, failed or cancelled
+        self.reason = ""
+        self.warnings: List[str] = []
+        self.log_lines: List[str] = []
+        self.left_behind = 0
+        self.direct = uninstall is not None  # started as the uninstaller: straight to it
+        self.existing = uninstall or find_existing_install()
+        self.damaged: Tuple[List[str], List[str]] = ([], [])
+        self.package_cache: Dict[str, PcPackage] = {}
+        self.game_bytes = 0
+        self.rollback: Optional[set] = None
 
-        # the look: HCV_THEME (or the caller's), else the one saved, else classic
-        self.settings = load_settings()
-        self.sv_ttk = _sv_ttk_module()
-        theme = (theme or os.environ.get("HCV_THEME", "")).strip().lower()
-        if theme not in THEMES:
-            theme = "modern" if self.settings.get("look") == "modern" else "classic"
-        if theme in ("light", "dark", "modern") and not self.sv_ttk:
-            theme = "classic"
-        self.follow_system = False
-        if theme == "modern":
-            theme = self._modern_theme()
-        self.theme = theme
+        var = tkinter.StringVar
+        self.action = var(value="uninstall" if self.direct else "repair" if self.existing else "install")
+        self.accepted = var(value="no")
+        self.game = var(value=GAMES[0].key)
+        self.platform = var(value=PLATFORMS[0].key)
+        self.mcc_root = var(value=(find_mcc_folders() or [""])[0])
+        self.mcc_found = bool(self.mcc_root.get())
+        self.mode = var(value="automatic" if self.mcc_found else "manual")
+        self.xbox_source = var()
+        self.ce_source = var(value=next(iter(find_mcc_custom_edition() + find_ce_installers() +
+                                             find_ce_install_folders()), ""))
+        self.quality = var(value="baseline")
+        self.movies = tkinter.BooleanVar(value=bool(find_ffmpeg()))
+        self.host = var()
+        self.vpk = var(value=(find_local_vpks() or [""])[0])
+        self.out = var(value=out)
+        self.install_folder = var(value=self.existing or default_install_folder())
+        self.package = var(value=(find_pc_packages() or [""])[0])
+        self.package_found = bool(self.package.get())
+        self.desktop_shortcut = tkinter.BooleanVar(value=True)
+        self.start_menu = tkinter.BooleanVar(value=True)
+        self.launch = tkinter.BooleanVar(value=True)
+        self.space = var()
+        self.test_result = var()
+        self.current_task = var(value="Preparing...")
+        self.current_file = var()
+        self.percent = var()
+        self.progress_started = 0.0
+        # Halo 2: MCC's Halo 2 folder, the maps picked, the Xbox Halo CE
+        # source, the level builder; how the files reach the Vita
+        self.h2_root = var(value=(find_h2_mcc_folders() or [""])[0])
+        self.h2_xbox = var()
+        self.h2_builder = var(value=(find_h2_builders() or [""])[0])
+        self.h2_campaign = h2_campaign_enabled()
+        self.h2_chosen: Dict[str, bool] = {level.file: not level.campaign for level in h2_levels(self.h2_campaign)}
+        self.h2_plan: Optional[H2Plan] = None
+        self.h2_estimate = var()
+        self.h2_space_ok = tkinter.BooleanVar(value=False)
+        self.transfer = var(value="ftp")
+
+        self.style = ttk.Style(root)
+        self.theme = _native_theme(self.style)
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
-
-        self.out = tkinter.StringVar(value=out)
-        self.xbox_source = tkinter.StringVar()
-        self.game_mode = tkinter.StringVar(value="xbox")
-        self.mcc_root = tkinter.StringVar(value=(find_mcc_folders() or [""])[0])
-        self.movie_source = tkinter.StringVar()
-        self.ffmpeg = tkinter.StringVar(value=find_ffmpeg() or "")
-        self.quality = tkinter.StringVar(value="baseline")
-        self.mcc_folder = tkinter.StringVar(value=(find_mcc_custom_edition() or [""])[0])
-        self.installer = tkinter.StringVar(value=(find_ce_installers() or [""])[0])
-        self.pc_folder = tkinter.StringVar(value=(find_ce_install_folders() or [""])[0])
-        # (the way found by itself, MCC first)
-        self.pc_mode = tkinter.StringVar(value="installer" if self.installer.get() and not self.mcc_folder.get()
-                                         else "folder" if self.pc_folder.get() and not self.mcc_folder.get()
-                                         else "mcc")
-        self.host = tkinter.StringVar()
-        self.port = tkinter.StringVar(value=str(FTP_PORT))
-        self.replace = tkinter.BooleanVar(value=False)
-        self.vpk = tkinter.StringVar(value=(find_local_vpks() or [""])[0])
-        self.status = tkinter.StringVar(value="Ready")
-        self.percent = tkinter.StringVar(value="")
-        self.dark = tkinter.BooleanVar(value=self.theme == "dark")
-        self.modern = tkinter.BooleanVar(value=self.modern_look)
-
         self._make_fonts()
-        self._icons = []
+        self._images: Dict[str, object] = {}
         try:
             self._icons = [tkinter.PhotoImage(data=icon_png(size), format="png") for size in (64, 32, 16)]
             root.iconphoto(True, *self._icons)
         except tkinter.TclError:
             pass
+        self.width, self.height = self.px(self.WIDTH), self.px(self.HEIGHT)
+        root.geometry("%dx%d" % (self.width, self.height))
+        root.resizable(False, False)
         self._build()
-        self.apply_theme(self.theme)
-        width, height = self.px(1000), self.px(740)
-        width = min(width, max(root.winfo_screenwidth() - 40, 640))
-        height = min(height, max(root.winfo_screenheight() - 90, 520))
-        root.geometry("%dx%d" % (width, height))
-        root.minsize(min(self.px(860), width), min(self.px(620), height))
-        self.show(0)
-        self._listen_for_system_theme()
+        root.protocol("WM_DELETE_WINDOW", self.ask_cancel)
+        root.bind("<Return>", lambda event: self.press(self.next_button))
+        root.bind("<Escape>", lambda event: self.press(self.cancel_button))
+        self.accepted.trace_add("write", lambda *ignored: self.update_buttons())
+        self.mode.trace_add("write", lambda *ignored: self.update_fields())
+        self.install_folder.trace_add("write", lambda *ignored: self.update_space())
+        self.package.trace_add("write", lambda *ignored: self.update_space())
+        self.show(self.flow()[0])
         root.after(100, self.poll)
 
-    @property
-    def classic(self) -> bool:
-        return self.theme == "classic"
+    def flow(self) -> Tuple[str, ...]:
+        """The pages of the choices made so far."""
+        if self.direct:
+            return ("ready", "installing", "finish")
+        return install_flow(self.platform.get(), action=self.action.get(), installed=bool(self.existing),
+                            need_game=bool(self.damaged[1]),
+                            need_build=bool(self.damaged[0]) and not self.package_found, game=self.game.get())
 
     @property
-    def modern_look(self) -> bool:
-        return self.theme in ("light", "dark")
+    def on_pc(self) -> bool:
+        return self.platform.get() == "pc" or self.action.get() != "install"
 
-    def _modern_theme(self) -> str:
-        """The Modern look's light or dark: the one chosen with Dark mode,
-        else the system's (followed while it changes)."""
-        dark = self.settings.get("dark")
-        if isinstance(dark, bool):
-            self.follow_system = False
-            return "dark" if dark else "light"
-        self.follow_system = True
-        return system_theme()
+    @property
+    def halo2(self) -> bool:
+        return self.game.get() == "halo-2" and self.action.get() == "install"
 
-    # -- sizes, fonts and colours
+    @property
+    def by_ftp(self) -> bool:
+        return self.transfer.get() == "ftp"
+
+    def game_name(self) -> str:
+        return "Halo 2" if self.halo2 else APP_NAME
+
+    def verb(self) -> str:
+        return {"repair": "Repair", "uninstall": "Uninstall"}.get(self.action.get(), "Install")
+
+    # -- the shell of the pages
     def px(self, value: float) -> int:
         return int(round(value * self.scale))
 
     def _make_fonts(self):
         from tkinter import font as tkfont
-        families = set(tkfont.families(self.root))
-        default = tkfont.nametofont("TkDefaultFont", root=self.root).actual("family")
+        base = tkfont.nametofont("TkDefaultFont", root=self.root).actual()
+        self.font_bold = tkfont.Font(root=self.root, family=base["family"], size=base["size"], weight="bold")
+        self.font_large = tkfont.Font(root=self.root, family=base["family"], size=int(base["size"] * 1.5), weight="bold")
+        white = "#ffffff"
+        self.style.configure("White.TFrame", background=white)
+        self.style.configure("White.TLabel", background=white)
+        self.style.configure("White.TCheckbutton", background=white)
+        self.style.map("White.TCheckbutton", background=[("active", white), ("disabled", white)])
 
-        def first(names, fallback):
-            return next((name for name in names if name in families), fallback)
-        if self.classic:
-            # Windows 95/98's dialog fonts (MS Sans Serif's TrueType sibling,
-            # Verdana for the titles, as its setup wizards had), in points
-            if sys.platform == "win32":
-                text = first(("Microsoft Sans Serif", "Tahoma", "Arial"), default)
-                display = first(("Verdana",), text)
-                fixed = first(("Courier New",), None)
-            else:
-                text = first(("DejaVu Sans", "Liberation Sans", "Arial", "Helvetica"), default)
-                display = text
-                fixed = None
-            self.fonts = {
-                "HcvCaption": (text, 8, "normal"), "HcvBody": (text, 9, "normal"),
-                "HcvBodyStrong": (text, 9, "bold"), "HcvSubtitle": (display, 10, "bold"),
-                "HcvTitle": (display, 12, "bold"), "HcvLink": (text, 9, "normal"),
-            }
-            sizes = {name: size for name, (_, size, _) in self.fonts.items()}
-            body, fixed_size = 9, 9
-        else:
-            if sys.platform == "win32":
-                text = first(("Segoe UI Variable Text",), "Segoe UI")
-                display = first(("Segoe UI Variable Display",), "Segoe UI")
-            else:
-                text = first(("Segoe UI", "Inter", "Cantarell", "Noto Sans", "Ubuntu", "DejaVu Sans"), default)
-                display = text
-            fixed = None
-            # sizes in pixels (sv-ttk's), scaled for the display
-            self.fonts = {
-                "HcvCaption": (text, 12, "normal"), "HcvBody": (text, 14, "normal"),
-                "HcvBodyStrong": (text, 14, "bold"), "HcvSubtitle": (display, 17, "bold"),
-                "HcvTitle": (display, 26, "bold"), "HcvLink": (text, 14, "normal"),
-            }
-            sizes = {name: -self.px(size) for name, (_, size, _) in self.fonts.items()}
-            body, fixed_size = -self.px(14), -self.px(12)
-        # (kept: tkinter deletes a named font when its Font object goes)
-        self._font_objects = getattr(self, "_font_objects", [])
-        for name, (family, _, weight) in self.fonts.items():
-            options = dict(family=family, size=sizes[name], weight=weight, underline=name == "HcvLink")
-            try:
-                tkfont.Font(root=self.root, name=name, exists=True).configure(**options)
-            except self.tk.TclError:
-                self._font_objects.append(tkfont.Font(root=self.root, name=name, **options))
-        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont"):
-            tkfont.nametofont(name, root=self.root).configure(family=text, size=body)
-        fixed_font = tkfont.nametofont("TkFixedFont", root=self.root)
-        if not hasattr(self, "_fixed_family"):
-            self._fixed_family = fixed_font.actual("family")
-        fixed_font.configure(family=fixed or self._fixed_family, size=fixed_size)
-
-    def _sv_fonts(self):
-        """sv-ttk's named fonts in the window's family and scaled sizes
-        (its own are Windows 11's Segoe UI Variable at fixed pixel sizes)."""
-        from tkinter import font as tkfont
-        text = self.fonts["HcvBody"][0]
-        display = self.fonts["HcvTitle"][0]
-        for name, family, size, weight in (("SunValleyCaptionFont", text, 12, "normal"),
-                                           ("SunValleyBodyFont", text, 14, "normal"),
-                                           ("SunValleyBodyStrongFont", text, 14, "bold"),
-                                           ("SunValleyBodyLargeFont", text, 18, "normal"),
-                                           ("SunValleySubtitleFont", display, 20, "bold"),
-                                           ("SunValleyTitleFont", display, 28, "bold")):
-            try:
-                tkfont.Font(root=self.root, name=name, exists=True).configure(
-                    family=family, size=-self.px(size), weight=weight)
-            except self.tk.TclError:
-                pass
-
-    def apply_theme(self, theme: str):
-        style = self.ttk.Style(self.root)
-        if self.sv_ttk and theme in ("light", "dark"):
-            self.sv_ttk.set_theme(theme, self.root)
-            self._sv_fonts()
-            palette = _palette(theme)
-        elif theme == "classic":
-            # Tk's Windows 95/98-style theme, everywhere (Windows' own
-            # "winnative" would draw its buttons in the system's colours)
-            names = style.theme_names()
-            style.theme_use("alt" if "alt" in names else "classic")
-            palette = _palette("classic")
-            _set_palette(self.root, background=palette["bg"], foreground=palette["fg"],
-                         selectBackground=palette["accent"], selectForeground=palette["on_accent"],
-                         activeBackground=palette["bg"], highlightColor=palette["fg"])
-            style.configure(".", background=palette["bg"], foreground=palette["fg"], font="TkDefaultFont",
-                            troughcolor=palette["bg"], selectbackground=palette["accent"],
-                            selectforeground=palette["on_accent"], fieldbackground="#ffffff")
-            self._classic_indicators(style)
-        else:
-            theme = "plain"
-            names = style.theme_names()
-            for name in ("vista", "aqua", "clam"):
-                if name in names:
-                    style.theme_use(name)
-                    break
-            palette = _palette("light")
-            palette["bg"] = palette["header"] = style.lookup(".", "background") or "#f0f0f0"
-            palette["sidebar"] = palette["row"] = palette["row_current"] = "#e6e6e6"
-            palette["fg"] = palette["row_fg_current"] = style.lookup(".", "foreground") or "#000000"
-            palette["border"] = "#c4c4c4"
-        self.theme = theme
-        self.palette = palette
-        self._styles(style, palette)
-        self._repaint()
-        # sv-ttk recolours the widgets there are (tk_setPalette) once Tk
-        # gets to its <<ThemeChanged>>, after this: painted again then
-        self.root.after_idle(self._repaint)
-        _windows_title_bar(self.root, theme == "dark")
-
-    def _classic_indicators(self, style):
-        """Check boxes and radio buttons drawn at the display's scale: Tk's
-        own in its classic themes are 13 pixels whatever the scale (tiny
-        next to the text at 150%)."""
-        size = self.px(13)
-        if size < 16 or "Hcv.Checkbutton.indicator" in style.element_names():
-            return
-        try:
-            images = {}
-            for kind in ("check", "radio"):
-                for on in (False, True):
-                    for disabled in (False, True):
-                        images[kind, on, disabled] = self.tk.PhotoImage(
-                            master=self.root, data=indicator_png(kind, on, disabled, size), format="png")
-        except self.tk.TclError:
-            return
-        self._indicator_images = images
-        for kind, widget in (("check", "Checkbutton"), ("radio", "Radiobutton")):
-            style.element_create("Hcv.%s.indicator" % widget, "image", images[kind, False, False],
-                                 ("disabled", "selected", images[kind, True, True]),
-                                 ("disabled", images[kind, False, True]),
-                                 ("selected", images[kind, True, False]),
-                                 width=size + self.px(5), sticky="w")  # (the gap before the text)
-            style.layout("T" + widget, [("%s.padding" % widget, {"sticky": "nswe", "children": [
-                ("Hcv.%s.indicator" % widget, {"side": "left", "sticky": ""}),
-                ("%s.focus" % widget, {"side": "left", "sticky": "w", "children": [
-                    ("%s.label" % widget, {"sticky": "nswe"})]})]})])
-
-    def _repaint(self):
-        """The colours that are not ttk styles: the labels' own (tk_setPalette
-        gives every label the theme's background, which hides the styles'),
-        the log and the sidebar's markers."""
-        if not self.card.winfo_exists():
-            return
-        palette = self.palette
-        widgets = [self.root]
-        while widgets:
-            widget = widgets.pop()
-            widgets.extend(widget.winfo_children())
-            if widget.winfo_class() == "TLabel":
-                widget.configure(background="", foreground="")
-        self.root.configure(background=palette["bg"])
-        if self.classic:
-            self.card.configure(background=palette["bg"], highlightthickness=0)
-            self.step_list.configure(background=palette["row"])
-        else:
-            self.card.configure(background=palette["bg"], highlightthickness=1,
-                                highlightbackground=palette["border"], highlightcolor=palette["border"])
-        self.canvas.configure(background=palette["bg"], yscrollincrement=self.px(20))
-        self.log_text.configure(background=palette["log"], foreground=palette["fg"],
-                                insertbackground=palette["fg"], highlightbackground=palette["border"],
-                                highlightcolor=palette["border"], selectbackground=palette["accent"],
-                                selectforeground=palette["on_accent"])
-        self.refresh_sidebar()
-
-    def _styles(self, style, p):
-        px = self.px
-        classic = self.classic
-        for name in ("TFrame", "TLabel", "TRadiobutton", "TCheckbutton"):
-            style.configure(name, background=p["bg"])
-        style.configure("TLabel", foreground=p["fg"], font="HcvBody")
-        style.configure("TRadiobutton", font="HcvBody")
-        style.configure("TCheckbutton", font="HcvBody")
-        style.configure("Sidebar.TFrame", background=p["sidebar"])
-        style.configure("Sidebar.TLabel", background=p["sidebar"], foreground=p["fg"], font="HcvBody")
-        style.configure("SidebarCurrent.TLabel", background=p["sidebar"], foreground=p["fg"], font="HcvBodyStrong")
-        style.configure("SidebarMuted.TLabel", background=p["sidebar"], foreground=p["muted"], font="HcvCaption")
-        style.configure("SidebarBrand.TLabel", background=p["sidebar"], foreground=p["fg"], font="HcvSubtitle")
-        style.configure("Sidebar.Switch.TCheckbutton", background=p["sidebar"], foreground=p["fg"],
-                        font="HcvCaption")
-        style.configure("Sidebar.TCheckbutton", background=p["sidebar"], foreground=p["fg"], font="HcvCaption")
-        # the step list's rows: the current one as a selected list item in
-        # the classic look, in bold in the Modern one
-        style.configure("Row.TFrame", background=p["row"])
-        style.configure("RowCurrent.TFrame", background=p["row_current"])
-        style.configure("Row.TLabel", background=p["row"], foreground=p["fg"], font="HcvBody")
-        style.configure("RowCurrent.TLabel", background=p["row_current"], foreground=p["row_fg_current"],
-                        font="HcvBody" if classic else "HcvBodyStrong")
-        style.configure("RowMuted.TLabel", background=p["row"], foreground=p["row_muted"], font="HcvCaption")
-        style.configure("RowCurrentMuted.TLabel", background=p["row_current"],
-                        foreground=p["row_muted_current"], font="HcvCaption")
-        style.configure("Picture.TLabel", background=p["sidebar"], relief="sunken" if classic else "flat",
-                        borderwidth=2 if classic else 0, padding=0)
-        style.configure("Header.TFrame", background=p["header"])
-        style.configure("Step.TLabel", background=p["header"], foreground=p["accent"], font="HcvCaption")
-        style.configure("Title.TLabel", background=p["header"], foreground=p["fg"], font="HcvTitle")
-        style.configure("Description.TLabel", background=p["header"], foreground=p["muted"], font="HcvBody")
-        style.configure("Subtitle.TLabel", foreground=p["fg"], font="HcvSubtitle")
-        style.configure("Muted.TLabel", foreground=p["muted"], font="HcvBody")
-        style.configure("Field.TLabel", foreground=p["fg"], font="HcvBodyStrong")
-        style.configure("Hint.TLabel", foreground=p["muted"], font="HcvCaption")
-        # (a tooltip's pale yellow box in the classic look, a pill in the Modern one)
-        style.configure("Tag.TLabel", background=p["tag"], foreground=p["fg"] if classic else p["accent"],
-                        font="HcvCaption", padding=(px(5), 0) if classic else (px(8), px(1)),
-                        relief="solid" if classic else "flat", borderwidth=1 if classic else 0)
-        # (the classic look's chips are status bar panes)
-        for name, colour in (("Chip.TLabel", p["muted"]), ("ChipOk.TLabel", p["ok"])):
-            style.configure(name, background=p["chip"], foreground=colour, font="HcvCaption",
-                            padding=(px(6), px(1)) if classic else (px(8), px(2)),
-                            relief="sunken" if classic else "flat", borderwidth=1 if classic else 0)
-        style.configure("Warning.TLabel", foreground=p["error"], font="HcvBody")
-        style.configure("Success.TLabel", foreground=p["ok"], font="HcvBody")
-        style.configure("Link.TLabel", foreground=p["link"], font="HcvLink")
-        style.configure("HintLink.TLabel", foreground=p["link"], font="HcvCaption")
-        style.configure("Option.TRadiobutton", font="HcvBodyStrong")
-        if self.theme in ("plain", "classic"):
-            style.configure("Accent.TButton", font="HcvBodyStrong" if self.theme == "plain" else "HcvBody")
-        if classic:
-            style.configure("TButton", font="HcvBody", padding=(px(10), px(2)))
-            style.configure("Accent.TButton", padding=(px(10), px(2)))
-            style.configure("TEntry", fieldbackground="#ffffff", foreground=p["fg"])
-            style.configure("Horizontal.TProgressbar", background=p["accent"], troughcolor=p["bg"])
-
-    # -- the layout
     def _build(self):
-        tk, ttk, px = self.tk, self.ttk, self.px
-        root = self.root
-        classic = self.classic
-        self.sidebar = ttk.Frame(root, style="Sidebar.TFrame", width=px(264),
-                                 padding=(px(14), px(14)) if classic else (px(18), px(20)))
-        self.sidebar.pack(side="left", fill="y")
-        self.sidebar.pack_propagate(False)
-        if classic:
-            ttk.Separator(root, orient="vertical").pack(side="left", fill="y")
-        brand = ttk.Frame(self.sidebar, style="Sidebar.TFrame")
-        brand.pack(fill="x", pady=(0, px(14 if classic else 22)))
-        self._brand_icon = None
-        try:
-            self._brand_icon = tk.PhotoImage(data=icon_png(px(32 if classic else 36)), format="png")
-            ttk.Label(brand, image=self._brand_icon, style="Sidebar.TLabel").pack(side="left", padx=(0, px(10)))
-        except tk.TclError:
-            pass
-        names = ttk.Frame(brand, style="Sidebar.TFrame")
-        names.pack(side="left", fill="x")
-        ttk.Label(names, text="Halo CE for PS Vita", style="SidebarCurrent.TLabel").pack(anchor="w")
-        ttk.Label(names, text="Install helper %s" % VERSION, style="SidebarMuted.TLabel").pack(anchor="w")
+        ttk, px = self.ttk, self.px
+        self.shell = ttk.Frame(self.root)
+        self.separator = ttk.Separator(self.root)
+        self.separator.pack(side="top", fill="x")
+        bar = self.button_bar = ttk.Frame(self.root, padding=(px(12), px(10)))
+        bar.pack(side="bottom", fill="x")
+        self.cancel_button = ttk.Button(bar, text="Cancel", width=10, command=self.ask_cancel)
+        self.cancel_button.pack(side="right")
+        self.next_button = ttk.Button(bar, text="Next >", width=10, default="active", command=self.go_next)
+        self.next_button.pack(side="right", padx=(0, px(10)))
+        self.back_button = ttk.Button(bar, text="< Back", width=10, command=self.go_back)
+        self.back_button.pack(side="right")
+        self.shell.pack(side="top", fill="both", expand=True, before=self.separator)
 
-        # the steps: in the classic look a white list box (sunken), each
-        # step with a check box and its number
-        self.step_list = tk.Frame(self.sidebar, relief="sunken" if classic else "flat",
-                                  borderwidth=2 if classic else 0, highlightthickness=0)
-        self.step_list.pack(fill="x")
-        self.step_rows = []
-        self._row_frames = []
-        for index, (name, need, _, _) in enumerate(self.PAGES):
-            need = self.SIDEBAR_NEEDS.get(index, need)
-            row = ttk.Frame(self.step_list, style="Row.TFrame",
-                            padding=(px(4), px(3), 0, px(3)) if classic else (0, px(5)))
-            row.pack(fill="x")
-            size = px(18) if classic else px(26)
-            marker = tk.Canvas(row, width=size, height=size, highlightthickness=0, borderwidth=0)
-            marker.pack(side="left", padx=(0, px(6 if classic else 10)), anchor="n" if classic else "center")
-            words = ttk.Frame(row, style="Row.TFrame")
-            words.pack(side="left", fill="x", expand=True)
-            # (a little room to the right: Windows' text can be drawn wider than Tk measured it)
-            title = ttk.Label(words, text=self.STEPS[index] if classic else name, style="Row.TLabel",
-                              padding=(0, 0, px(6), 0))
-            title.pack(anchor="w")
-            state = ttk.Label(words, text=need, style="RowMuted.TLabel", padding=(0, 0, px(6), 0))
-            if 1 <= index <= self.LAST_STEP:
-                state.pack(anchor="w")
-            for widget in (row, marker, words, title, state):
-                widget.bind("<Button-1>", lambda event, page=index: self.go(page))
-                widget.configure(cursor="hand2")
-            self.step_rows.append((marker, title, state))
-            self._row_frames.append((row, words))
-
-        # the bottom of the sidebar: the looks, then above them the page's picture
-        if self.sv_ttk:
-            if self.modern_look:
-                ttk.Checkbutton(self.sidebar, text="Dark mode", variable=self.dark,
-                                style="Sidebar.Switch.TCheckbutton",
-                                command=self.toggle_theme).pack(side="bottom", anchor="w", pady=(px(6), 0))
-            ttk.Checkbutton(self.sidebar, text="Modern look", variable=self.modern,
-                            style="Sidebar.Switch.TCheckbutton" if self.modern_look else "Sidebar.TCheckbutton",
-                            command=self.toggle_look).pack(side="bottom", anchor="w", pady=(px(6), 0))
-        self.picture_box = ttk.Frame(self.sidebar, style="Sidebar.TFrame")
-        self.picture_box.pack(side="bottom", fill="x", pady=(px(10), 0))
-        self.picture_label = ttk.Label(self.picture_box, style="Picture.TLabel", anchor="center")
-        self.picture_caption = ttk.Label(self.picture_box, style="SidebarMuted.TLabel", justify="left",
-                                         wraplength=px(228))
-
-        main = ttk.Frame(root)
-        main.pack(side="left", fill="both", expand=True)
-        self.main = main
-        # the header: in the classic look a white band (a setup wizard's),
-        # with an etched line below
-        header = ttk.Frame(main, style="Header.TFrame",
-                           padding=(px(18), px(12), px(18), px(12)) if classic else (px(30), px(24), px(30), px(16)))
-        header.pack(side="top", fill="x")
-        self.header = header
-        if classic:
-            ttk.Separator(main).pack(side="top", fill="x")
-        self.step_caption = ttk.Label(header, style="Step.TLabel")
-        self.step_caption.pack(anchor="w")
-        title_row = ttk.Frame(header, style="Header.TFrame")
-        title_row.pack(fill="x", pady=(px(2), px(4)))
-        self.title_label = ttk.Label(title_row, style="Title.TLabel")
-        self.title_label.pack(side="left")
-        self.tag_label = ttk.Label(title_row, style="Tag.TLabel")
-        self.description = self.paragraph(header, "", "Description.TLabel")
-        if classic:
-            self.description.pack_configure(padx=(px(14), 0))
-
-        content = ttk.Frame(main, padding=(px(18), px(12), px(18), px(12)) if classic
-                            else (px(30), 0, px(30), px(18)))
-        content.pack(side="top", fill="both", expand=True)
-        # (packed from the bottom up, so the buttons stay on screen)
-        buttons = ttk.Frame(content)
-        buttons.pack(side="bottom", fill="x", pady=(px(12), 0))
-        self.back_button = ttk.Button(buttons, text="Back", width=10,
-                                      command=lambda: self.go(self.page - 1))
-        self.back_button.pack(side="left")
-        self.stop_button = ttk.Button(buttons, text="Stop", width=10, command=self.cancel.set, state="disabled")
-        self.stop_button.pack(side="left", padx=(px(8), 0))
-        self.next_button = ttk.Button(buttons, text="Next", width=14, style="Accent.TButton",
-                                      command=lambda: self.go(self.page + 1))
-        self.next_button.pack(side="right")
-        ttk.Separator(content).pack(side="bottom", fill="x", pady=(px(12), 0))
-
-        self.details = ttk.Frame(content)
-        self.log_text = tk.Text(self.details, height=8, wrap="word", state="disabled",
-                                relief="sunken" if classic else "flat", borderwidth=2 if classic else 0,
-                                highlightthickness=0 if classic else 1, padx=px(8), pady=px(6),
-                                font="TkFixedFont")
-        scroll = ttk.Scrollbar(self.details, command=self.log_text.yview)
-        self.log_text.configure(yscrollcommand=scroll.set)
-        self.log_text.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-
-        self.progress_frame = ttk.Frame(content)
-        self.progress_frame.pack(side="bottom", fill="x", pady=(px(14), 0))
-        line = ttk.Frame(self.progress_frame)
-        line.pack(fill="x")
-        ttk.Label(line, textvariable=self.status, style="Muted.TLabel").pack(side="left")
-        self.details_button = ttk.Button(line, text="Show details", style="TButton" if classic else "Toolbutton",
-                                         command=self.toggle_details)
-        self.details_button.pack(side="right")
-        ttk.Label(line, textvariable=self.percent, style="Muted.TLabel").pack(side="right", padx=(0, px(10)))
-        self.progress = ttk.Progressbar(self.progress_frame, mode="determinate", maximum=1000)
-        self.progress.pack(fill="x", pady=(px(6), 0))
-
-        # the step's card (a thin border around the page's own widgets in the
-        # Modern look), which scrolls when the window is too short for them
-        # (a small screen at a large scale)
-        self.card = tk.Frame(content, highlightthickness=0 if classic else 1, borderwidth=0)
-        self.card.pack(side="top", fill="both", expand=True)
-        self.canvas = tk.Canvas(self.card, highlightthickness=0, borderwidth=0)
-        self.scrollbar = ttk.Scrollbar(self.card, orient="vertical", command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=self.scrollbar.set)
-        self.canvas.pack(side="left", fill="both", expand=True)
-        self.body = ttk.Frame(self.canvas, padding=(px(4), px(4)) if classic else (px(22), px(18)))
-        self._body_item = self.canvas.create_window(0, 0, window=self.body, anchor="nw")
-        self.body.bind("<Configure>", lambda event: self._fit_body())
-        self.canvas.bind("<Configure>", lambda event: self._fit_body())
-        self.canvas.bind("<Enter>", lambda event: self._wheel(True))
-        self.canvas.bind("<Leave>", lambda event: self._wheel(False))
-
-    def _fit_body(self):
-        """The page as wide as the card and at least as tall (so what is
-        packed at its bottom sits there), with the scroll bar only when the
-        page is taller."""
-        width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
-        needed = self.body.winfo_reqheight()
-        if width <= 1 or height <= 1:
-            return
-        self.canvas.itemconfigure(self._body_item, width=width, height=max(needed, height))
-        self.canvas.configure(scrollregion=(0, 0, width, max(needed, height)))
-        if needed > height + 1:
-            if not self.scrollbar.winfo_ismapped():
-                self.scrollbar.pack(side="right", fill="y", before=self.canvas)
-        elif self.scrollbar.winfo_ismapped():
-            self.scrollbar.pack_forget()
-            self.canvas.yview_moveto(0)
-
-    def _wheel(self, inside: bool):
-        if not inside:
-            self.canvas.unbind_all("<MouseWheel>")
-            self.canvas.unbind_all("<Button-4>")
-            self.canvas.unbind_all("<Button-5>")
-            return
-
-        def scroll(steps):
-            if self.scrollbar.winfo_ismapped():
-                self.canvas.yview_scroll(steps, "units")
-        self.canvas.bind_all("<MouseWheel>", lambda event: scroll(-1 if event.delta > 0 else 1))
-        self.canvas.bind_all("<Button-4>", lambda event: scroll(-1))
-        self.canvas.bind_all("<Button-5>", lambda event: scroll(1))
-
-    # -- the pictures
-    def picture(self, page: int):
-        """The page's picture, zoomed by whole pixels (so it shows as big
-        square pixels), or None when its file is missing or unreadable."""
-        if page in self._pictures:
-            return self._pictures[page]
-        image = None
-        name = PAGE_PICTURES[page][0] if 0 <= page < len(PAGE_PICTURES) else ""
-        path = picture_path(name) if name else ""
-        if path and os.path.isfile(path):
+    def image(self, name: str, make):
+        if name not in self._images:
             try:
-                image = self.tk.PhotoImage(master=self.root, file=path)
-                # (whole pixels that fit the sidebar's width at any scale)
-                zoom = max(1, int(PICTURE_ZOOM * self.scale + 1e-6))
-                if zoom > 1:
-                    image = image.zoom(zoom)
+                self._images[name] = self.tk.PhotoImage(master=self.root, data=make(), format="png")
             except self.tk.TclError:
-                image = None
-        self._pictures[page] = image
-        return image
+                self._images[name] = None
+        return self._images[name]
 
-    def show_picture(self, page: int):
-        image = self.picture(page)
-        if image is None:
-            self.picture_label.pack_forget()
-            self.picture_caption.pack_forget()
-            return
-        self.picture_label.configure(image=image)
-        self.picture_caption.configure(text=PAGE_PICTURES[page][1])
-        if not self.picture_label.winfo_manager():
-            self.picture_label.pack(anchor="w")
-            self.picture_caption.pack(anchor="w", fill="x", pady=(self.px(4), 0))
-
-    def refresh_sidebar(self):
-        if not hasattr(self, "step_rows"):
-            return
-        p = self.palette
-        staged = self._staged_done()
-        for index, (marker, title, state) in enumerate(self.step_rows):
-            need = self.SIDEBAR_NEEDS.get(index, self.PAGES[index][1])
-            current = index == self.page
-            done = index in self.done_steps or index in staged
-            skipped = index in self.skipped and not done
-            row, words = self._row_frames[index]
-            row.configure(style="RowCurrent.TFrame" if current else "Row.TFrame")
-            words.configure(style="RowCurrent.TFrame" if current else "Row.TFrame")
-            title.configure(style="RowCurrent.TLabel" if current else "Row.TLabel")
-            state.configure(style="RowCurrentMuted.TLabel" if current else "RowMuted.TLabel")
-            if 1 <= index <= self.LAST_STEP:
-                state.configure(text="Done" if done else "Skipped" if skipped else need)
-            marker.configure(background=p["row_current"] if current else p["row"])
-            marker.delete("all")
-            size = int(marker.cget("width"))
-            if self.classic:
-                self._classic_marker(marker, size, index, done, skipped)
-                continue
-            inset = max(1, self.px(1.5))
-            box = (inset, inset, size - inset, size - inset)
-            if not 1 <= index <= self.LAST_STEP:  # Welcome and Done: a dot
-                radius = self.px(5 if current else 4)
-                colour = p["accent"] if current else p["ring"]
-                marker.create_oval(size / 2 - radius, size / 2 - radius, size / 2 + radius, size / 2 + radius,
-                                   fill=colour, outline=colour)
-            elif current:
-                marker.create_oval(*box, fill=p["accent"], outline=p["accent"])
-                marker.create_text(size / 2, size / 2, text=str(index), fill=p["on_accent"], font="HcvCaption")
-            elif done:
-                marker.create_oval(*box, fill=p["ok"], outline=p["ok"])
-                marker.create_line(size * 0.30, size * 0.52, size * 0.44, size * 0.66, size * 0.71, size * 0.36,
-                                   fill=p["bg"] if self.theme == "dark" else "#ffffff", width=max(2, self.px(2)),
-                                   capstyle="round", joinstyle="round")
-            elif skipped:
-                marker.create_oval(*box, outline=p["ring"], width=max(1, self.px(1.5)), dash=(3, 2))
-                marker.create_line(size * 0.35, size / 2, size * 0.65, size / 2, fill=p["ring"],
-                                   width=max(2, self.px(2)), capstyle="round")
-            else:
-                marker.create_oval(*box, outline=p["ring"], width=max(1, self.px(1.5)))
-                marker.create_text(size / 2, size / 2, text=str(index), fill=p["muted"], font="HcvCaption")
-
-    def _classic_marker(self, marker, size: int, index: int, done: bool, skipped: bool):
-        """A Windows 95/98 check box: sunken, ticked when the step is done,
-        greyed with a dash when it was skipped. Welcome and Done: an arrow."""
-        px = self.px
-        box = px(13)
-        x0 = (size - box) // 2
-        y0 = max(0, (size - box) // 2)
-        x1, y1 = x0 + box - 1, y0 + box - 1
-        if not 1 <= index <= self.LAST_STEP:
-            colour = "#ffffff" if index == self.page else "#000000"
-            marker.create_polygon(x0 + px(3), y0 + px(2), x1 - px(2), (y0 + y1) / 2, x0 + px(3), y1 - px(2),
-                                  fill=colour, outline=colour)
-            return
-        marker.create_rectangle(x0, y0, x1, y1, fill="#c0c0c0" if skipped else "#ffffff", outline="")
-        # the bevel: dark grey and black above and left, white and light grey below and right
-        for offset, top_left, bottom_right in ((0, "#808080", "#ffffff"), (1, "#000000", "#dfdfdf")):
-            marker.create_line(x0 + offset, y1 - offset, x0 + offset, y0 + offset, x1 - offset, y0 + offset,
-                               fill=top_left)
-            marker.create_line(x0 + offset, y1 - offset, x1 - offset, y1 - offset, x1 - offset, y0 + offset - 1,
-                               fill=bottom_right)
-        if done:
-            marker.create_line(x0 + box * 0.25, y0 + box * 0.50, x0 + box * 0.42, y0 + box * 0.68,
-                               x0 + box * 0.76, y0 + box * 0.30, fill="#000000", width=max(2, px(2)))
-        elif skipped:
-            marker.create_line(x0 + box * 0.28, y0 + box / 2, x0 + box * 0.72, y0 + box / 2, fill="#808080",
-                               width=max(2, px(2)))
-
-    def step_state(self, index: int) -> str:
-        """'current', 'done', 'skipped' or 'todo', as the sidebar shows it."""
-        if index == self.page:
-            return "current"
-        if index in self.done_steps or index in self._staged_done():
-            return "done"
-        if index in self.skipped:
-            return "skipped"
-        return "todo"
-
-    def _staged_summary(self) -> dict:
-        items = staged_uploads(self.out.get())
-        maps = [item for item in items if item.folder == VITA_GAME_FOLDER + "/" + STAGING_MAPS]
-        names = {item.name.lower() for item in maps}
-        pc = [name for name, _ in PC_RESOURCE_MAPS if name in names]
-        mcc = [item for item in items if item.folder.startswith(VITA_GAME_FOLDER + "/" + STAGING_MCC + "/")]
-        return {"items": items, "maps": maps, "movies": [item for item in items if item.folder.endswith("/movies")],
-                "pc": pc, "pc_status": pc_files_status(self.out.get()),
-                "xbe": any(item.name == STAGING_XBE for item in items),
-                "xbox_maps": all(name in names for name in XBOX_REQUIRED_MAPS),
-                "mcc": mcc if mcc_staged(self.out.get()) else [],
-                "mcc_maps": [item for item in mcc if item.folder.endswith("/halo1/maps") and
-                             item.name.lower()[:-4] in MCC_CAMPAIGN_MAPS + MCC_MULTIPLAYER_MAPS],
-                "size": sum(item.size for item in items)}
-
-    def _staged_done(self) -> set:
-        try:
-            summary = self._staged_summary()
-        except OSError:
-            return set()
-        done = set()
-        if summary["xbe"] and summary["xbox_maps"] or summary["mcc"]:
-            done.add(1)
-        if summary["movies"]:
-            done.add(2)
-        if summary["pc_status"].complete:
-            done.add(3)
-        return done
-
-    # -- helpers
-    def clear(self):
-        for child in self.body.winfo_children():
+    def show(self, page: str):
+        self.page = page
+        ttk, px = self.ttk, self.px
+        for child in self.shell.winfo_children():
             child.destroy()
-        self.notice = None
-        self.canvas.yview_moveto(0)
+        title, line = self.PAGES[page]
+        title, line = self.words_of(page, title, line)
+        if page in self.EXTERIOR:
+            self.root.update_idletasks()
+            height = self.height - self.button_bar.winfo_reqheight() - self.separator.winfo_reqheight()
+            picture = self.image("sidebar", lambda: sidebar_png(px(self.SIDEBAR), height))
+            if picture is not None:
+                self.sidebar = self.tk.Label(self.shell, image=picture, borderwidth=0, highlightthickness=0)
+                self.sidebar.pack(side="left", fill="y")
+            self.body = ttk.Frame(self.shell, style="White.TFrame", padding=(px(20), px(20)))
+            self.body.pack(side="left", fill="both", expand=True)
+            self.wrap = self.width - px(self.SIDEBAR + 48)
+            self.white = True
+            self.title_label = ttk.Label(self.body, text=title, style="White.TLabel", font=self.font_large,
+                                         wraplength=self.wrap, justify="left")
+            self.title_label.pack(anchor="w", pady=(0, px(14)))
+        else:
+            band = ttk.Frame(self.shell, style="White.TFrame", padding=(px(16), px(10)))
+            band.pack(side="top", fill="x")
+            icon = self.image("icon", lambda: icon_png(px(40)))
+            if icon is not None:
+                ttk.Label(band, image=icon, style="White.TLabel").pack(side="right")
+            self.title_label = ttk.Label(band, text=title, style="White.TLabel", font=self.font_bold)
+            self.title_label.pack(anchor="w")
+            self.subtitle_label = ttk.Label(band, text=line, style="White.TLabel")
+            self.subtitle_label.pack(anchor="w", padx=(px(14), 0), pady=(px(2), 0))
+            ttk.Separator(self.shell).pack(side="top", fill="x")
+            self.body = ttk.Frame(self.shell, padding=(px(24), px(12)))
+            self.body.pack(side="top", fill="both", expand=True)
+            self.wrap = self.width - px(56)
+            self.white = False
+        getattr(self, "page_" + page)()
+        self.update_buttons()
+        self.next_button.focus_set()
 
-    def paragraph(self, parent, text: str, style: str = "TLabel", pady=(0, 0)):
-        """A label that wraps to the width it is given."""
-        label = self.ttk.Label(parent, text=text, style=style, justify="left", anchor="w",
-                               wraplength=self.px(600))
-        label.pack(fill="x", anchor="w", pady=pady)
-        label.bind("<Configure>", self._wrap)
+    def words_of(self, page: str, title: str, line: str) -> Tuple[str, str]:
+        """The titles that follow the choices."""
+        action = self.action.get()
+        if page == "destination":
+            line = "Choose the folder to install Halo CE in." if self.on_pc else "Tell Setup where your PS Vita is."
+        if self.halo2 and page in ("platform", "ready", "installing"):
+            title, line = {"platform": (title, "Choose where you will play Halo 2."),
+                           "ready": ("Ready to Install", "Setup is ready to put Halo 2's maps on your PS Vita."),
+                           "installing": ("Installing", "Please wait while Setup makes and copies Halo 2's maps.")}[page]
+        if page == "ready" and action != "install":
+            title, line = "Ready to %s" % self.verb(), "Setup is ready to %s Halo CE." % action
+        if page == "installing" and action == "repair":
+            title, line = "Repairing", "Please wait while Setup repairs Halo CE."
+        if page == "installing" and action == "uninstall":
+            title, line = "Uninstalling", "Please wait while Setup removes Halo CE."
+        if page == "finish":
+            done = {"repair": "Repair completed", "uninstall": "Uninstall completed"}.get(action, title)
+            title = {"failed": "Setup was not completed", "cancelled": "Setup was cancelled"}.get(self.outcome, done)
+        return title, line
+
+    def update_buttons(self):
+        page = self.page
+        if not page:
+            return
+        flow = self.flow()
+        running = page == "installing"
+        ended = page == "finish"
+        next_on = not running and (page != "license" or self.accepted.get() == "yes")
+        back_on = not running and (page in flow and flow.index(page) > 0 if not ended else self.outcome != "done")
+        self.next_button.configure(text="Finish" if ended else self.verb() if page == "ready" else "Next >",
+                                   state="normal" if next_on else "disabled")
+        self.back_button.configure(state="normal" if back_on else "disabled")
+        self.cancel_button.configure(state="disabled" if ended or self.cancel.is_set() else "normal")
+
+    def press(self, button):
+        if button.instate(["!disabled"]):
+            button.invoke()
+
+    def complain(self, text: str):
+        from tkinter import messagebox
+        messagebox.showerror("%s Setup" % APP_NAME, text, parent=self.root)
+
+    def text(self, text: str, parent=None, pady=(0, 0), indent: int = 0, **options):
+        """A paragraph, wrapped to the page."""
+        parent = parent or self.body
+        style = "White.TLabel" if self.white else "TLabel"
+        label = self.ttk.Label(parent, text=text, style=style, justify="left",
+                               wraplength=self.wrap - self.px(indent), **options)
+        label.pack(anchor="w", pady=pady, padx=(self.px(indent), 0))
         return label
 
-    def _wrap(self, event):
-        """A label wrapped to the width it was given; the page fitted again
-        once it has (fewer lines can make the scroll bar unneeded, and the
-        page's own size does not change for it to notice)."""
-        width = max(event.width - 4, 120)
-        if str(event.widget.cget("wraplength")) != str(width):
-            event.widget.configure(wraplength=width)
-            if not getattr(self, "_fit_pending", None):
-                self._fit_pending = self.root.after_idle(self._fit_later)
-
-    def _fit_later(self):
-        self._fit_pending = None
-        if self.canvas.winfo_exists():
-            self._fit_body()
-
-    def heading(self, text: str, explanation: str = ""):
-        """A section's heading in the card, and its text."""
-        self.ttk.Label(self.body, text=text, style="Subtitle.TLabel").pack(anchor="w", pady=(0, self.px(4)))
-        if explanation:
-            self.paragraph(self.body, explanation, "Muted.TLabel", pady=(0, self.px(12)))
-
-    def path_row(self, label: str, variable, browse_file=None, browse_folder=None, filetypes=None, hint: str = "",
-                 tag: str = "", parent=None, picked=None):
-        """A field: its name (and what it needs), the entry and its Choose
-        buttons, then a hint below."""
-        ttk, px = self.ttk, self.px
-        from tkinter import filedialog
-        box = ttk.Frame(parent or self.body)
-        box.pack(fill="x", pady=(0, px(10)))
-        head = ttk.Frame(box)
-        head.pack(fill="x")
-        ttk.Label(head, text=label, style="Field.TLabel").pack(side="left")
-        if tag:
-            ttk.Label(head, text=tag, style="Tag.TLabel").pack(side="left", padx=(px(8), 0))
-        row = ttk.Frame(box)
-        row.pack(fill="x", pady=(px(4), 0))
-
-        def choose(chosen):
-            if chosen:
-                variable.set(chosen)
-                if picked:
-                    picked()
-        entry = ttk.Entry(row, textvariable=variable)
-        entry.pack(side="left", fill="x", expand=True)
-        if picked:
-            entry.bind("<FocusIn>", lambda event: picked())
-        if browse_file:
-            ttk.Button(row, text="Choose file...", command=lambda: choose(
-                filedialog.askopenfilename(parent=self.root, filetypes=filetypes or [("All files", "*")]))
-            ).pack(side="left", padx=(px(6), 0))
-        if browse_folder:
-            ttk.Button(row, text="Choose folder...", command=lambda: choose(
-                filedialog.askdirectory(parent=self.root))).pack(side="left", padx=(px(6), 0))
-        if hint:
-            self.paragraph(box, hint, "Hint.TLabel", pady=(px(3), 0))
-        return box
-
-    def action(self, text: str, prepare, parent=None):
-        """The step's own button (the page's main action), with the line
-        that says what is missing, or what the step did."""
-        row = self.ttk.Frame(parent or self.body)
-        row.pack(fill="x", pady=(self.px(8), 0))
-        # (the main button until the step is done; then Next is)
-        button = self.ttk.Button(row, text=text, command=lambda: self.start(prepare))
-        self.set_main_button(button, not self.step_state_done(self.page))
-        button.pack(side="left")
-        result = self.results.get(self.page)
-        self.notice = self.ttk.Label(row, text=("✓ " + result.splitlines()[0]) if result else "",
-                                     style="Success.TLabel", justify="left", wraplength=self.px(420))
-        self.notice.pack(side="left", padx=(self.px(14), 0), fill="x", expand=True)
-        self.notice.bind("<Configure>", self._wrap)
+    def radio(self, text: str, value: str, variable, available: bool = True, note: str = "", pady: int = 0):
+        button = self.ttk.Radiobutton(self.body, text=text, value=value, variable=variable)
+        button.pack(anchor="w", pady=(self.px(pady), 0))
+        if not available:
+            button.state(["disabled"])
+        if note:
+            self.text(note, indent=20, pady=(0, self.px(6)))
         return button
 
-    def set_main_button(self, button, main: bool):
-        """The page's main button: the accent colour in the Modern look, the
-        default button's black ring in the classic one."""
-        button.configure(style="Accent.TButton" if main else "TButton")
-        if self.classic:
-            button.configure(default="active" if main else "normal")
+    def field(self, label: str, variable, browse=None, more=None, indent: int = 0, pady=(0, 8), state: str = "normal"):
+        """A label over an entry and its Browse button. Returns the widgets
+        to turn on and off."""
+        ttk, px = self.ttk, self.px
+        if label:
+            self.text(label, indent=indent)
+        row = ttk.Frame(self.body)
+        row.pack(fill="x", padx=(px(indent), 0), pady=(px(2), px(pady[1])))
+        entry = ttk.Entry(row, textvariable=variable, state=state)
+        entry.pack(side="left", fill="x", expand=True)
+        widgets = [entry]
+        for text, command in ((("Browse...", browse),) if browse else ()) + tuple(more or ()):
+            button = ttk.Button(row, text=text, command=command, state=state)
+            button.pack(side="left", padx=(px(6), 0))
+            widgets.append(button)
+        return widgets
 
-    def show_notice(self, text: str, problem: bool = True):
-        if self.notice is not None and self.notice.winfo_exists():
-            self.notice.configure(text=("⚠ " if problem else "✓ ") + text,
-                                  style="Warning.TLabel" if problem else "Success.TLabel")
-            return True
-        return False
+    def browse_file(self, variable, filetypes=None):
+        from tkinter import filedialog
+        chosen = filedialog.askopenfilename(parent=self.root, filetypes=filetypes or [("All files", "*")])
+        if chosen:
+            variable.set(chosen)
 
-    def notice_text(self) -> str:
-        return self.notice.cget("text") if self.notice is not None and self.notice.winfo_exists() else ""
+    def browse_folder(self, variable):
+        from tkinter import filedialog
+        chosen = filedialog.askdirectory(parent=self.root)
+        if chosen:
+            variable.set(chosen)
 
-    def link(self, text: str, url: str, parent=None):
+    def link(self, text: str, url: str, indent: int = 0):
         import webbrowser
-        label = self.ttk.Label(parent or self.body, text=text + " ↗", style="Link.TLabel", cursor="hand2")
-        label.pack(anchor="w", pady=(self.px(2), 0))
+        label = self.text(text, indent=indent, foreground="#0066cc", cursor="hand2")
         label.bind("<Button-1>", lambda event: webbrowser.open(url))
         return label
 
-    def bullet(self, parent, text: str, tag: str = "", mark: str = "•", style: str = "TLabel"):
-        row = self.ttk.Frame(parent)
-        row.pack(fill="x", pady=(0, self.px(6)))
-        self.ttk.Label(row, text=mark, style=style, width=2).pack(side="left", anchor="n")
-        if tag:
-            self.ttk.Label(row, text=tag, style="Tag.TLabel").pack(side="right", anchor="n", padx=(self.px(8), 0))
-        words = self.ttk.Label(row, text=text, style=style, justify="left", wraplength=self.px(480))
-        words.pack(side="left", fill="x", expand=True)
-        words.bind("<Configure>", self._wrap)
-        return row
-
-    def log(self, message: str):
-        self.messages.put(("log", message))
-
-    def report(self, message: str, done: int, total: int):
-        if self.cancel.is_set():
-            raise Cancelled()
-        self.messages.put(("progress", message, done, total))
-
-    def toggle_details(self, show: Optional[bool] = None):
-        self.details_shown = (not self.details_shown) if show is None else show
-        if self.details_shown:
-            self.details.pack(side="bottom", fill="x", pady=(self.px(10), 0), before=self.progress_frame)
-            self.details_button.configure(text="Hide details")
-            self.root.update_idletasks()
-            needed = self.root.winfo_reqheight()
-            if self.root.winfo_height() < needed <= self.root.winfo_screenheight() - 90:
-                self.root.geometry("%dx%d" % (self.root.winfo_width(), needed))
+    # -- moving through the pages
+    def go_next(self):
+        page = self.page
+        check = getattr(self, "leave_" + page, None)
+        if check is not None and not check():
+            return
+        if page == "ready":
+            self.begin()
+        elif page == "finish":
+            self.finish()
         else:
-            self.details.pack_forget()
-            self.details_button.configure(text="Show details")
+            flow = self.flow()
+            self.show(flow[flow.index(page) + 1])
 
-    def toggle_theme(self):
-        """Dark mode (the Modern look's): kept in the settings."""
-        self.follow_system = False
-        self.settings["dark"] = bool(self.dark.get())
-        save_settings(self.settings)
-        self.apply_theme("dark" if self.dark.get() else "light")
-
-    def toggle_look(self):
-        """The Modern look check box: the window drawn again in the other
-        look (not while a step runs), kept in the settings."""
-        if self.busy() or not self.sv_ttk:
-            self.modern.set(self.modern_look)
-            return
-        if self.modern.get():
-            self.settings["look"] = "modern"
-            theme = self._modern_theme()
+    def go_back(self):
+        flow = self.flow()
+        if self.page == "finish":  # after a failure: try again from the summary
+            self.outcome = ""
+            self.show("ready")
         else:
-            self.settings["look"] = "classic"
-            self.follow_system = False
-            theme = "classic"
-        save_settings(self.settings)
-        self.set_look(theme)
+            self.show(flow[max(flow.index(self.page) - 1, 0)])
 
-    def set_look(self, theme: str):
-        """Builds the window again in another look, keeping the page, the
-        fields (their variables), the log and whether it is shown."""
-        log = self.log_text.get("1.0", "end-1c")
-        details = self.details_shown
-        for child in self.root.winfo_children():
-            child.destroy()
-        self.notice = None
-        self.details_shown = False
-        self.theme = theme
-        self.dark.set(theme == "dark")
-        self.modern.set(self.modern_look)
-        self._make_fonts()
-        self._build()
-        self.apply_theme(theme)
-        if log:
-            self.append_log(log)
-        if details:
-            self.toggle_details(True)
-        self.show(self.page)
-        self._listen_for_system_theme()
-
-    def _listen_for_system_theme(self):
-        """The Modern look follows the system's dark or light setting while it
-        changes (Windows: darkdetect's listener, once)."""
-        if self._listening or not (self.follow_system and self.modern_look and sys.platform == "win32"):
-            return
-        try:
-            import darkdetect
-            listener = getattr(darkdetect, "listener", None)
-            if listener:
-                threading.Thread(target=listener, args=(lambda name: self.messages.put(("theme", name)),),
-                                 daemon=True).start()
-                self._listening = True
-        except Exception:
-            pass
-
-    # -- the worker: `prepare` reads the window's fields (here, on the
-    # window's thread: tkinter is not thread-safe) and returns the work,
-    # which runs on a thread of its own and reports through the queue
-    def start(self, prepare):
-        if self.worker and self.worker.is_alive():
-            return
-        try:
-            function = prepare()
-        except InstallerError as error:
-            if not self.show_notice(str(error)):
-                from tkinter import messagebox
-                messagebox.showerror("Halo CE for PS Vita", str(error), parent=self.root)
-            return
-        self.cancel.clear()
-        self.running_page = self.page
-        self.results.pop(self.page, None)
-        if self.notice is not None and self.notice.winfo_exists():
-            self.notice.configure(text="Working... (Show details for each file)", style="Muted.TLabel")
-        self.stop_button.configure(state="normal")
-        self.next_button.configure(state="disabled")
-        self.back_button.configure(state="disabled")
-        self.progress["value"] = 0
-        self.status.set("Starting...")
-        self.percent.set("")
-
-        def run():
-            try:
-                result = function()
-                self.messages.put(("done", result))
-            except Cancelled:
-                self.messages.put(("error", "Stopped."))
-            except InstallerError as error:
-                self.messages.put(("error", str(error)))
-            except Exception as error:  # shown, not lost in a thread
-                self.messages.put(("error", "Unexpected problem: %r" % (error,)))
-
-        self.worker = threading.Thread(target=run, daemon=True)
-        self.worker.start()
-
-    def busy(self) -> bool:
-        return bool(self.worker and self.worker.is_alive())
-
-    def poll(self):
-        try:
-            while True:
-                message = self.messages.get_nowait()
-                if message[0] == "log":
-                    self.append_log(message[1])
-                elif message[0] == "progress":
-                    _, text, done, total = message
-                    self.progress["value"] = 1000 * done // total if total else 0
-                    self.status.set(text[:1].upper() + text[1:] if text else "Working...")
-                    self.percent.set("%d%%" % (100 * done // total if total else 100))
-                elif message[0] == "theme":
-                    if self.follow_system and self.sv_ttk and self.modern_look:
-                        theme = "dark" if str(message[1]).lower() == "dark" else "light"
-                        self.dark.set(theme == "dark")
-                        self.apply_theme(theme)
-                elif message[0] in ("done", "error"):
-                    self.stop_button.configure(state="disabled")
-                    self.next_button.configure(state="normal")
-                    self.back_button.configure(state="normal")
-                    page, self.running_page = self.running_page, None
-                    if message[0] == "error":
-                        self.status.set("Stopped" if message[1] == "Stopped." else "Problem - see the details")
-                        self.percent.set("")
-                        self.append_log("ERROR: " + message[1])
-                        self.show(self.page)
-                        self.show_notice(message[1])
-                        if message[1] != "Stopped.":
-                            self.toggle_details(True)
-                            from tkinter import messagebox
-                            messagebox.showerror("Halo CE for PS Vita", message[1], parent=self.root)
-                    else:
-                        self.progress["value"] = 1000
-                        self.status.set("Done")
-                        self.percent.set("100%")
-                        if page is not None:
-                            self.done_steps.add(page)
-                            self.skipped.discard(page)
-                            self.results[page] = message[1] if isinstance(message[1], str) and message[1] else "Done"
-                        if isinstance(message[1], str) and message[1]:
-                            self.append_log(message[1])
-                        self.show(self.page)
-        except queue.Empty:
-            pass
-        self.root.after(100, self.poll)
-
-    def append_log(self, text: str):
-        self.log_text.configure(state="normal")
-        self.log_text.insert("end", text + "\n")
-        self.log_text.see("end")
-        self.log_text.configure(state="disabled")
-
-    # -- the pages
-    def go(self, page: int):
-        """Back, Next and the sidebar: moving on past a step not done marks
-        it skipped."""
-        if self.busy():
-            return
-        if page >= len(self.STEPS):
+    def ask_cancel(self):
+        """Cancel asks first, and the window's close button is Cancel."""
+        from tkinter import messagebox
+        if self.page == "finish":
             self.root.destroy()
             return
-        if page > self.page and 1 <= self.page <= self.LAST_STEP and not self.step_state_done(self.page):
-            self.skipped.add(self.page)
-        if page != self.page:
-            self.status.set("Ready")
-            self.percent.set("")
-            self.progress["value"] = 0
-        self.show(page)
-
-    def step_state_done(self, index: int) -> bool:
-        return index in self.done_steps or index in self._staged_done()
-
-    def show(self, page: int):
-        page = max(0, min(page, len(self.STEPS) - 1))
-        self.page = page
-        name, need, title, description = self.PAGES[page]
-        self.step_caption.configure(text="STEP %d OF %d" % (page, self.LAST_STEP) if 1 <= page <= self.LAST_STEP
-                                    else "INSTALL HELPER" if page == 0 else "FINISHED")
-        self.title_label.configure(text=title)
-        if need:
-            self.tag_label.configure(text=need)
-            self.tag_label.pack(side="left", padx=(self.px(12), 0), pady=(self.px(6), 0))
+        if self.cancel.is_set():
+            return
+        if not messagebox.askyesno("%s Setup" % APP_NAME, "Are you sure you want to cancel %s Setup?" % APP_NAME,
+                                   icon="warning", parent=self.root):
+            return
+        if self.busy():
+            self.cancel.set()
+            self.current_task.set("Cancelling...")
+            self.update_buttons()
         else:
-            self.tag_label.pack_forget()
-        self.description.configure(text=description)
-        self.clear()
-        self.back_button.configure(state="normal" if page else "disabled")
-        if page == len(self.STEPS) - 1:
-            self.next_button.configure(text="Close", state="normal")
-        elif page == 0:
-            self.next_button.configure(text="Get started", state="normal")
-        elif self.step_state_done(page):
-            self.next_button.configure(text="Next", state="normal")
-        else:
-            # the step's own button is the page's main one; this skips it
-            self.next_button.configure(text="Skip this step", state="normal")
-        self.set_main_button(self.next_button, page == 0 or page == len(self.STEPS) - 1
-                             or self.step_state_done(page))
-        getattr(self, "page_%d" % page)()
-        self.show_picture(page)
-        self.refresh_sidebar()
+            self.root.destroy()
 
-    def page_0(self):
-        ttk, px = self.ttk, self.px
-        self.paragraph(self.body, "No game data comes with this tool: every step reads your own files. You need "
-                                  "your own Xbox copy of Halo: Combat Evolved. Files already in place are kept, "
-                                  "so any step can be run again.", pady=(0, px(14)))
-        ttk.Label(self.body, text="You will need", style="Field.TLabel").pack(anchor="w", pady=(0, px(6)))
-        self.bullet(self.body, "Your Xbox Halo disc image (.iso) or the unpacked game folder, or your own Halo: "
-                               "The Master Chief Collection on Steam", "Required")
-        self.bullet(self.body, "Halo Custom Edition's bitmaps.map, sounds.map and loc.map: from Halo MCC on "
-                               "Steam, the free Halo Custom Edition installer, or a Custom Edition install",
-                    "Required")
-        self.bullet(self.body, "On the Vita: HENkaku/Enso, VitaShell, and the shader compiler "
-                               "ur0:data/libshacccg.suprx (ShaRKF00D extracts it). See README.md.", "Required")
-        ttk.Frame(self.body, height=px(8)).pack(fill="x")
-        self.path_row("Output folder", self.out, browse_folder=True,
-                      hint="The files are gathered here first, laid out as on the Vita (about 2.5 GB with "
-                           "everything).")
-        self.link("The official downloads (releases)", RELEASES_URL)
-        self.show_staged()
+    def finish(self):
+        if self.outcome == "done" and self.action.get() != "uninstall" and self.on_pc and self.launch.get():
+            try:
+                launch_pc(self.installed_folder())
+            except (OSError, InstallerError) as error:
+                self.complain("Halo CE could not be started: %s" % error)
+        self.root.destroy()
 
-    def option(self, value: str, text: str, variable):
-        """One of a page's ways (a radio button), with its fields below it."""
+    def installed_folder(self) -> str:
+        return check_install_folder(self.install_folder.get())
+
+    # -- the pages
+    def page_welcome(self):
+        self.text("This will install Halo: Combat Evolved %s on your PS Vita or PC, or Halo 2's maps on your PS Vita, "
+                  "from your own game files." % VERSION, pady=(0, self.px(12)))
+        self.text(self.NOTICE, pady=(0, self.px(12)))
+        self.text("Click Next to continue, or Cancel to exit Setup.")
+
+    def page_maintenance(self):
+        record = read_install(self.existing) or {}
+        self.text("Version %s is installed in:" % record.get("version", "unknown"))
+        self.text(self.existing, indent=14, pady=(0, self.px(10)))
+        self.radio("Repair", "repair", self.action, note="Put back any file that is missing or damaged. Your saved "
+                                                         "games are kept.")
+        self.radio("Uninstall", "uninstall", self.action, note="Remove Halo CE from this computer. Your saved games "
+                                                               "are kept.")
+        self.radio("Install again, or install on a PS Vita", "install", self.action,
+                   note="Go through Setup from the start.")
+
+    def leave_maintenance(self):
+        self.damaged = ([], [])
+        if self.action.get() == "install":
+            return True
+        self.install_folder.set(self.existing)
+        self.package_found = bool(find_pc_packages())
+        record = read_install(self.existing) or {}
+        self.desktop_shortcut.set(record.get("desktop") is not False)
+        self.start_menu.set(record.get("start_menu") is not False)
+        if self.action.get() == "repair":
+            self.damaged = check_install(self.existing)
+        return True
+
+    def page_license(self):
         ttk, px = self.ttk, self.px
+        self.text("Halo CE for PS Vita is free software under the GNU General Public License, version 3. No game "
+                  "data is included: you need your own copy of the game.", pady=(0, px(6)))
         box = ttk.Frame(self.body)
-        box.pack(fill="x", pady=(0, px(4)))
-        ttk.Radiobutton(box, text=text, value=value, variable=variable,
-                        style="Option.TRadiobutton").pack(anchor="w")
-        inner = ttk.Frame(box, padding=(px(28), 0, 0, 0))
-        inner.pack(fill="x")
-        return inner
+        box.pack(fill="both", expand=True)
+        text = self.tk.Text(box, wrap="word", height=8, width=10, font="TkDefaultFont", relief="sunken", borderwidth=1)
+        scroll = ttk.Scrollbar(box, command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        text.insert("1.0", license_text())
+        text.configure(state="disabled")
+        self.license_box = text
+        self.radio("I accept the terms of the license", "yes", self.accepted, pady=6)
+        self.radio("I do not accept the terms of the license", "no", self.accepted)
 
-    def page_1(self):
+    def page_game(self):
+        for choice in GAMES:
+            self.radio(choice.name, choice.key, self.game, choice.available, choice.note, pady=2)
+
+    def leave_game(self) -> bool:
+        if self.halo2 and self.platform.get() != "vita":
+            self.platform.set("vita")
+        return True
+
+    def page_platform(self):
+        for choice in PLATFORMS:
+            available, note = choice.available, choice.note
+            if self.halo2 and choice.key == "pc":
+                available, note = False, "The PC game reads Halo 2 from your MCC by itself: nothing to set up."
+            label = choice.name if available or (self.halo2 and choice.key == "pc") else \
+                "%s (not available yet)" % choice.name
+            self.radio(label, choice.key, self.platform, available, note, pady=2)
+
+    # -- Halo 2's page: MCC's Halo 2, the maps, the Xbox Halo CE map, the builder
+    def page_halo2_files(self):
         ttk, px = self.ttk, self.px
-        ttk.Label(self.body, text="Pick one way (run the step again with the other to have both):",
-                  style="Muted.TLabel").pack(anchor="w", pady=(0, px(6)))
-        inner = self.option("xbox", "Your Xbox Halo disc image or game folder", self.game_mode)
-        self.path_row("Xbox disc image or game folder", self.xbox_source, browse_file=True, browse_folder=True,
-                      filetypes=[("Xbox disc images", "*.iso *.xiso"), ("All files", "*")], parent=inner,
-                      picked=lambda: self.game_mode.set("xbox"),
-                      hint="An .iso / .xiso (a full disc image works too) or an already unpacked game folder. "
-                           "The maps folder and default.xbe are taken out of it. It must be the Xbox version: "
-                           "the PC version's maps do not work.")
-        inner = self.option("mcc", "Halo: The Master Chief Collection on Steam", self.game_mode)
-        found = "Found in your Steam libraries. " if self.mcc_root.get() else \
-            "Not found by itself: choose MCC's folder (Steam: right-click the game, Manage, Browse local files). "
-        self.path_row("MCC folder", self.mcc_root, browse_folder=True, parent=inner,
-                      picked=lambda: self.game_mode.set("mcc"),
-                      hint=found + "Its Halo CE maps, the Halo PC files (custom_edition) and the sound effects "
-                                   "bank, about 1.4 GB, go to %s/mcc, for the builds that play MCC's maps "
-                                   "(1.1.1-insider.25 and later). Only your own copy is read." % VITA_GAME_FOLDER)
-        self.action("Get the game files", self.do_game)
-        self.show_staged()
+        found = bool(self.h2_root.get())
+        self.text("Halo 2's maps are made on this PC from your own Halo: The Master Chief Collection%s"
+                  % (", found here:" if found else ". MCC was not found: choose its folder."), pady=(0, px(2)))
+        self.field("MCC folder:" if not found else "", self.h2_root, pady=(0, 4),
+                   browse=lambda: self.browse_folder(self.h2_root))
+        row = ttk.Frame(self.body)
+        row.pack(fill="x")
+        ttk.Label(row, text="Maps for the Vita:").pack(side="left")
+        ttk.Button(row, text="None", width=6, command=lambda: self.h2_pick_all(False)).pack(side="right")
+        ttk.Button(row, text="All", width=6, command=lambda: self.h2_pick_all(True)).pack(side="right", padx=(0, px(4)))
+        box = ttk.Frame(self.body)
+        box.pack(fill="x", pady=(px(2), px(4)))
+        self.h2_listed = h2_levels(self.h2_campaign)
+        self.h2_list = self.tk.Listbox(box, selectmode="multiple", exportselection=False, height=5,
+                                       activestyle="none", font="TkDefaultFont")
+        scroll = ttk.Scrollbar(box, command=self.h2_list.yview)
+        self.h2_list.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.h2_list.pack(side="left", fill="x", expand=True)
+        for index, level in enumerate(self.h2_listed):
+            self.h2_list.insert("end", level.name + (" (campaign)" if level.campaign else ""))
+            if self.h2_chosen.get(level.file):
+                self.h2_list.selection_set(index)
+        self.h2_list.bind("<<ListboxSelect>>", lambda event: self.h2_selection_changed())
+        if not h2_ce_source_ready(self.out.get()):
+            self.field("Your Xbox Halo CE disc image (.iso, .xiso) or game folder - Setup takes one map from it, for "
+                       "Halo 2's weapons:", self.h2_xbox, pady=(0, 4),
+                       browse=lambda: self.browse_file(self.h2_xbox, [("Xbox disc images", "*.iso *.xiso"),
+                                                                       ("All files", "*")]),
+                       more=(("Folder...", lambda: self.browse_folder(self.h2_xbox)),))
+        if self.h2_builder.get():
+            self.text("Level builder: %s" % os.path.basename(self.h2_builder.get()), pady=(0, px(2)))
+        else:
+            kind = [("Level builder", "*.zip" if h2_builder_platform() == "windows" else "*.gz"), ("All files", "*")]
+            self.field("Level builder (halo-ce-vita-<version>-h2-builder-%s), from the releases page:"
+                       % h2_builder_platform(), self.h2_builder, pady=(0, 2),
+                       browse=lambda: self.browse_file(self.h2_builder, kind),
+                       more=(("Folder...", lambda: self.browse_folder(self.h2_builder)),))
+        self.text("", textvariable=self.h2_estimate)
+        self.update_h2_estimate()
 
-    def do_game(self):
-        return self.do_mcc() if self.game_mode.get() == "mcc" else self.do_xbox()
+    def h2_pick_all(self, on: bool):
+        for index, level in enumerate(self.h2_listed):
+            if on and not level.campaign or not on:
+                self.h2_list.selection_set(index) if on else self.h2_list.selection_clear(index)
+        self.h2_selection_changed()
 
-    def do_mcc(self):
+    def h2_selection_changed(self):
+        chosen = set(self.h2_list.curselection())
+        for index, level in enumerate(self.h2_listed):
+            self.h2_chosen[level.file] = index in chosen
+        self.update_h2_estimate()
+
+    def h2_levels_chosen(self) -> List[H2Level]:
+        return [level for level in h2_levels(self.h2_campaign) if self.h2_chosen.get(level.file)]
+
+    def update_h2_estimate(self):
+        if self.page != "halo2_files":
+            return
+        levels = self.h2_levels_chosen()
+        try:
+            plan = h2_plan(self.h2_root.get().strip(), levels)
+        except InstallerError:
+            self.h2_estimate.set("%d maps chosen." % len(levels) if levels else "Choose the maps to make.")
+            return
+        self.h2_estimate.set("%d maps: %s to the Vita (it needs %s free on ux0:). Making them takes %s, copying "
+                             "them over FTP %s." % (len(levels), human_size(plan.vita_size),
+                                                     human_size(plan.vita_free_needed),
+                                                     h2_time_text(plan.build_seconds()),
+                                                     h2_time_text(plan.ftp_seconds())))
+
+    def leave_halo2_files(self) -> bool:
+        try:
+            plan = h2_plan(self.h2_root.get().strip(), self.h2_levels_chosen())
+            if plan.missing:
+                raise InstallerError("MCC's Halo 2 folder lacks %s. Is Halo 2 installed in MCC (Steam: the game's "
+                                     "Properties, DLC)?" % ", ".join(plan.missing[:3]))
+            xbox = self.h2_xbox.get().strip()
+            if not h2_ce_source_ready(self.out.get()):
+                if not xbox:
+                    raise InstallerError("Choose your Xbox Halo CE disc image or game folder: Setup needs its %s for "
+                                         "Halo 2's weapons." % H2_CE_SOURCE_MAP)
+                if not os.path.exists(xbox):
+                    raise InstallerError("%s does not exist." % xbox)
+            builder = self.h2_builder.get().strip()
+            if not builder:
+                raise InstallerError("Choose the level builder: download halo-ce-vita-<version>-h2-builder-%s from "
+                                     "the releases page and put it next to Setup." % h2_builder_platform())
+            if not os.path.exists(builder):
+                raise InstallerError("%s does not exist." % builder)
+            if os.path.isdir(builder) and _h2_builder_in(builder) is None:
+                raise InstallerError("%s is not the level builder for this system." % builder)
+            self.h2_plan = plan
+            self.game_bytes = plan.copy_size + len(plan.levels) * H2_LEVEL_BYTES + H2_KIT_BYTES + (1 << 30)
+        except InstallerError as error:
+            self.complain(str(error))
+            return False
+        except OSError as error:
+            self.complain("That cannot be read: %s" % error)
+            return False
+        return True
+
+    def page_game_files(self):
+        px = self.px
+        mcc = self.mcc_root.get()
+        self.radio(MODES[0].name, "automatic", self.mode, pady=0)
+        if self.mcc_found:
+            self.text("Everything comes from your own Halo: The Master Chief Collection, found here:", indent=20,
+                      pady=(0, px(2)))
+        else:
+            self.text("Halo: The Master Chief Collection was not found on this computer, so Manual is selected. If "
+                      "you have it somewhere else, choose its folder.", indent=20, pady=(0, px(2)))
+        automatic = self.field("MCC folder:" if not mcc else "", self.mcc_root, indent=20, pady=(0, 4),
+                               browse=lambda: self.browse_folder(self.mcc_root))
+        self.radio(MODES[1].name, "manual", self.mode, pady=2)
+        self.text("Pick your own files.", indent=20, pady=(0, px(2)))
+        manual = self.field("Xbox disc image (.iso, .xiso) or game folder:", self.xbox_source, indent=20, pady=(0, 4),
+                            browse=lambda: self.browse_file(
+                                self.xbox_source, [("Xbox disc images", "*.iso *.xiso"), ("All files", "*")]),
+                            more=(("Folder...", lambda: self.browse_folder(self.xbox_source)),))
+        ce = "Halo Custom Edition installer or folder%s:" % (" (optional)" if self.on_pc else "")
+        manual += self.field(ce, self.ce_source, indent=20, pady=(0, 4),
+                             browse=lambda: self.browse_file(self.ce_source, [("Programs", "*.exe"),
+                                                                              ("All files", "*")]),
+                             more=(("Folder...", lambda: self.browse_folder(self.ce_source)),))
+        if not self.on_pc:
+            ffmpeg = find_ffmpeg()
+            row = self.ttk.Frame(self.body)
+            row.pack(fill="x", padx=(px(20), 0))
+            movies = self.ttk.Checkbutton(row, text="Convert the disc's movies (takes a few minutes)" if ffmpeg else
+                                          "Movies need ffmpeg, which was not found: skipped", variable=self.movies)
+            movies.pack(side="left")
+            quality = self.ttk.Combobox(row, state="readonly", width=16, values=("Standard quality", "Better quality"))
+            quality.current(0 if self.quality.get() == "baseline" else 1)
+            quality.bind("<<ComboboxSelected>>", lambda event: self.quality.set(
+                "baseline" if quality.current() == 0 else "better"))
+            quality.pack(side="right")
+            manual += [movies, quality] if ffmpeg else []
+            if not ffmpeg:
+                self.movies.set(False)
+                movies.state(["disabled"])
+                quality.state(["disabled"])
+        self.mode_widgets = {"automatic": automatic, "manual": manual}
+        self.update_fields()
+
+    def update_fields(self):
+        """The fields of the way not chosen are greyed."""
+        if self.page != "game_files":
+            return
+        for mode, widgets in self.mode_widgets.items():
+            for widget in widgets:
+                widget.state(["!disabled" if mode == self.mode.get() else "disabled"])
+                if widget.winfo_class() == "TCombobox" and mode == self.mode.get():
+                    widget.state(["readonly"])
+
+    def staged_ready(self) -> bool:
+        """An earlier run gathered the game on the Vita's path: it can go on
+        from there, with no source chosen again."""
+        try:
+            summary = self._staged()
+        except OSError:
+            return False
+        return summary["xbe"] and summary["xbox_maps"] or bool(summary["mcc"])
+
+    def _staged(self) -> dict:
+        out = self.out.get()
+        items = staged_uploads(out)
+        names = {item.name.lower() for item in items if item.folder == VITA_GAME_FOLDER + "/" + STAGING_MAPS}
+        return {"xbe": any(item.name == STAGING_XBE for item in items),
+                "xbox_maps": all(name in names for name in XBOX_REQUIRED_MAPS), "mcc": mcc_staged(out)}
+
+    def pc_files_ready(self) -> bool:
+        try:
+            return pc_files_status(self.out.get()).complete
+        except OSError:
+            return False
+
+    def leave_game_files(self) -> bool:
+        try:
+            self.game_bytes = self.check_automatic() if self.mode.get() == "automatic" else self.check_manual()
+        except InstallerError as error:
+            self.complain(str(error))
+            return False
+        except OSError as error:
+            self.complain("That file cannot be read: %s" % error)
+            return False
+        return True
+
+    def check_automatic(self) -> int:
         folder = self.mcc_root.get().strip()
         if not folder:
-            raise InstallerError("Choose MCC's folder first (Choose folder...): the one that has halo1.")
-        out = self.out.get()
+            raise InstallerError("Choose MCC's folder (Steam: right-click the game, Manage, Browse local files), "
+                                 "or use Manual.")
+        plan = mcc_plan(folder)
+        if plan.missing:
+            raise InstallerError("This MCC lacks %s. Is Halo: Combat Evolved Anniversary installed in it?"
+                                 % ", ".join(plan.missing[:3]))
+        resources = sum(1 for item in plan.files if item.kind == "resource")
+        if resources < len(PC_RESOURCE_MAPS) and not self.on_pc and not self.pc_files_ready():
+            raise InstallerError("This MCC lacks the Halo Custom Edition files the Vita needs. Use Manual.")
+        return plan.size
 
-        def work():
-            plan = mcc_plan(folder)
-            _check_space(out, plan.needed(out))
-            install_mcc_files(folder, out, self.report, self.log)
-            return "MCC files ready in %s (%d files, %s)" % (out, len(plan.files), human_size(plan.size))
-        return work
-
-    def do_xbox(self):
+    def check_manual(self) -> int:
         source = self.xbox_source.get().strip()
-        if not source:
-            raise InstallerError("Choose your Xbox disc image (.iso) or the unpacked game folder first.")
-        out = self.out.get()
-        if not self.movie_source.get():
-            self.movie_source.set(source)
+        ce = self.ce_source.get().strip()
+        size = 0
+        if source:
+            size = check_xbox_files(source)
+        elif self.on_pc or not self.staged_ready():
+            raise InstallerError("Choose your Xbox disc image (.iso) or the unpacked game folder.")
+        if ce:
+            if not os.path.exists(ce):
+                raise InstallerError("%s does not exist." % ce)
+            if os.path.isdir(ce) and not pc_maps_folder(ce):
+                raise InstallerError("No bitmaps.map, sounds.map and loc.map in %s." % ce)
+            size += 200 << 20
+        elif not self.on_pc and not self.pc_files_ready():
+            raise InstallerError(pc_files_help(list(name for name, _ in PC_RESOURCE_MAPS)))
+        return size + ((600 << 20) if self.will_convert() else 0)
 
-        def work():
-            _check_space(out, xbox_files_size(source))
-            extract_xbox_files(source, out, self.report, self.log)
-            return "Xbox files ready in %s" % out
-        return work
+    def will_convert(self) -> bool:
+        return not self.on_pc and self.mode.get() == "manual" and self.movies.get() and \
+            bool(self.xbox_source.get().strip())
 
-    def page_2(self):
+    def page_destination(self):
+        if self.on_pc:
+            self.destination_pc()
+        else:
+            self.destination_vita()
+
+    def destination_vita(self):
         ttk, px = self.ttk, self.px
-        self.paragraph(self.body, "The disc's Bink movies become the H.264 MP4s the Vita plays. Without them the "
-                                  "game skips each movie and the main menu comes up ready to play. Converting takes "
-                                  "a few minutes; Skip this step leaves them out. They come from the Xbox disc "
-                                  "only: with MCC's files alone, skip it.", pady=(0, px(12)))
-        if not self.movie_source.get() and self.xbox_source.get():
-            self.movie_source.set(self.xbox_source.get())
-        self.path_row("Xbox disc image or game folder", self.movie_source, browse_file=True, browse_folder=True,
-                      filetypes=[("Xbox disc images", "*.iso *.xiso"), ("All files", "*")],
-                      hint="The same one as in step 1.")
-        self.path_row("ffmpeg", self.ffmpeg, browse_file=True,
-                      hint="" if self.ffmpeg.get() else "ffmpeg was not found: install it from ffmpeg.org, or "
-                                                        "choose its program.")
-        ttk.Label(self.body, text="Quality", style="Field.TLabel").pack(anchor="w")
+        self.text("On the Vita, open VitaShell and press SELECT. It shows an address like ftp://192.168.1.20:1337: "
+                  "type it here.", pady=(0, px(8)))
+        self.text("Vita's address:")
         row = ttk.Frame(self.body)
-        row.pack(anchor="w", pady=(px(2), 0))
-        ttk.Radiobutton(row, text="Standard (H.264 Baseline, as README.md)", value="baseline",
-                        variable=self.quality).pack(anchor="w")
-        ttk.Radiobutton(row, text="Better quality (the same Baseline, larger files, slower)", value="better",
-                        variable=self.quality).pack(anchor="w")
-        self.paragraph(self.body, "Both play on the Vita (H.264 Constrained Baseline, no B-frames: the Vita shows "
-                                  "High profile's B-frames as white frames).", "Hint.TLabel", pady=(px(3), 0))
-        self.action("Convert the movies", self.do_movies)
-        self.show_staged()
-
-    def do_movies(self):
-        source = self.movie_source.get().strip()
-        if not source:
-            raise InstallerError("Choose your Xbox disc image (.iso) or the unpacked game folder first.")
-        out, ffmpeg, quality = self.out.get(), self.ffmpeg.get() or None, self.quality.get()
-
-        def work():
-            _check_space(out, 600 << 20)
-            convert_movies(source, out, ffmpeg, quality, self.report, self.log, self.cancel)
-            return "Movies ready"
-        return work
-
-    def pc_files_line(self, parent=None, pady=(0, 0)):
-        """The required Halo Custom Edition files' check, as a line: what is
-        missing and where to get it, or that all three are in place."""
-        try:
-            status = pc_files_status(self.out.get())
-        except OSError:
-            return None
-        if status.complete:
-            places = sorted(set(status.found.values()))
-            return self.paragraph(parent or self.body, "✓ bitmaps.map, sounds.map and loc.map are in the output "
-                                                       "folder (%s)." % " and ".join(places), "Success.TLabel",
-                                  pady=pady)
-        return self.paragraph(parent or self.body, "⚠ " + pc_files_help(status.missing), "Warning.TLabel", pady=pady)
-
-    def page_3(self):
-        ttk, px = self.ttk, self.px
-        self.pc_files_line(pady=(0, px(10)))
-        self.ttk.Label(self.body, text="Pick one way:", style="Muted.TLabel").pack(anchor="w", pady=(0, px(6)))
-
-        def option(value, text):
-            return self.option(value, text, self.pc_mode)
-
-        inner = option("mcc", "Halo: The Master Chief Collection on Steam")
-        self.path_row("custom_edition folder", self.mcc_folder, browse_folder=True, parent=inner,
-                      picked=lambda: self.pc_mode.set("mcc"),
-                      hint="Found in your Steam libraries." if self.mcc_folder.get() else
-                      "Not found by itself: choose halo1/maps/custom_edition in MCC's folder.")
-        inner = option("installer", "The Halo Custom Edition installer (any file name)")
-        box = self.path_row("Installer", self.installer, browse_file=True, parent=inner,
-                            filetypes=[("Programs", "*.exe"), ("All files", "*")],
-                            picked=lambda: self.pc_mode.set("installer"),
-                            hint="Found in your Downloads." if self.installer.get() else "")
-        self.link("Where to get it: halomaps.org (Halo Custom Edition)", CE_INSTALLER_URL, parent=box)
-        inner = option("folder", "A folder that has them (a Custom Edition install's maps)")
-        self.path_row("Folder", self.pc_folder, browse_folder=True, parent=inner,
-                      picked=lambda: self.pc_mode.set("folder"),
-                      hint="Your Halo Custom Edition install, found by itself." if self.pc_folder.get() else "")
-        self.action("Get the Halo PC files", self.do_pc_files)
-        self.show_staged()
-
-    def do_pc_files(self):
-        out = self.out.get()
-        mode = self.pc_mode.get()
-        installer = self.installer.get()
-        folder = self.mcc_folder.get() if mode == "mcc" else self.pc_folder.get()
-        if mode == "installer" and not installer:
-            raise InstallerError("Choose the installer first (Choose file...).")
-        if mode != "installer" and not folder:
-            raise InstallerError("Choose the folder first (Choose folder...).")
-
-        def work():
-            _check_space(out, 200 << 20)
-            if mode == "installer":
-                extract_pc_maps_from_installer(installer, out, self.report, self.log)
-            else:
-                copy_pc_maps_from_folder(folder, out, self.report, self.log)
-            return "Halo PC files ready: bitmaps.map, sounds.map and loc.map"
-        return work
-
-    def address_row(self, port: bool = True):
-        ttk, px = self.ttk, self.px
-        box = ttk.Frame(self.body)
-        box.pack(fill="x", pady=(0, px(10)))
-        head = ttk.Frame(box)
-        head.pack(fill="x")
-        ttk.Label(head, text="Vita address", style="Field.TLabel").pack(side="left")
-        row = ttk.Frame(box)
+        row.pack(fill="x", pady=(px(2), 0))
+        ttk.Entry(row, textvariable=self.host).pack(side="left", fill="x", expand=True)
+        self.test_button = ttk.Button(row, text="Test connection", command=self.test_connection)
+        self.test_button.pack(side="left", padx=(px(6), 0))
+        self.test_result.set("")
+        self.text("", textvariable=self.test_result, pady=(px(2), px(6)))
+        self.field("Game package (VPK):", self.vpk, pady=(0, 2),
+                   browse=lambda: self.browse_file(self.vpk, [("VPK", "*.vpk"), ("All files", "*")]))
+        if not self.vpk.get():
+            self.text("None found next to Setup. Leave it empty if the game is already on the Vita.", pady=(0, px(2)))
+            self.link("Download halo-ce-vita-<version>-vita.vpk from the releases page", RELEASES_URL)
+        self.ttk.Frame(self.body, height=px(6)).pack()
+        self.field("Folder for the files on their way to the Vita (about %s):" % (
+            human_size(self.game_bytes) if self.halo2 else "2.5 GB"), self.out, pady=(0, 2),
+            browse=lambda: self.browse_folder(self.out))
+        row = ttk.Frame(self.body)
         row.pack(fill="x", pady=(px(4), 0))
-        ttk.Entry(row, textvariable=self.host, width=28).pack(side="left")
-        if port:
-            ttk.Label(row, text="Port", style="Muted.TLabel").pack(side="left", padx=(px(12), px(6)))
-            ttk.Entry(row, textvariable=self.port, width=7).pack(side="left")
-        self.paragraph(box, "As VitaShell shows it after SELECT, like ftp://192.168.1.20:1337 (the port is "
-                            "taken from it too).", "Hint.TLabel", pady=(px(3), 0))
+        ttk.Radiobutton(row, text="Send over FTP", value="ftp", variable=self.transfer).pack(side="left")
+        ttk.Radiobutton(row, text="Only gather them in that folder; I copy them with VitaShell's USB mode", value="usb",
+                        variable=self.transfer).pack(side="left", padx=(px(12), 0))
+        if self.halo2 and self.h2_plan is not None:
+            ttk.Checkbutton(self.body, text="ux0: has at least %s free (VitaShell shows the free space at the bottom "
+                            "when you open ux0:)" % human_size(self.h2_plan.vita_free_needed),
+                            variable=self.h2_space_ok).pack(anchor="w", pady=(px(6), 0))
 
-    def page_4(self):
+    def destination_pc(self):
         ttk, px = self.ttk, self.px
-        self.paragraph(self.body, "On the Vita, open VitaShell and press SELECT: it shows FTP mode with an address "
-                                  "like ftp://192.168.1.20:1337. Type that address below.", pady=(0, px(12)))
-        self.address_row()
-        ttk.Checkbutton(self.body, text="Copy files already on the Vita again", variable=self.replace
-                        ).pack(anchor="w", pady=(0, px(6)))
-        items = staged_uploads(self.out.get())
-        self.paragraph(self.body, "To copy into %s: %d files, %s. (Custom maps put in %s are copied too.)" % (
-            VITA_GAME_FOLDER, len(items), human_size(sum(item.size for item in items)),
-            os.path.join(self.out.get(), STAGING_MAPS)), "Muted.TLabel", pady=(0, px(4)))
-        self.paragraph(self.body, "Keep the Vita awake while it copies (touch the screen now and then, or turn off "
-                                  "auto-standby): if it sleeps the copy stops; press Copy again and it goes on from "
-                                  "where it stopped.", "Hint.TLabel", pady=(0, px(4)))
-        if items:
-            self.pc_files_line(pady=(px(4), px(4)))
-        self.action("Copy to the Vita", self.do_upload)
+        repairing = self.action.get() == "repair"
+        self.text("Setup will install Halo CE in this folder. No administrator rights are needed.",
+                  pady=(0, px(8)))
+        self.field("Install folder:", self.install_folder, browse=lambda: self.browse_folder(self.install_folder),
+                   state="disabled" if repairing else "normal")
+        if self.package_found:
+            self.text("PC build: %s" % os.path.basename(self.package.get()), pady=(0, px(8)))
+        else:
+            kind = [("PC build", "*" + os.path.splitext(pc_package_suffix())[1]), ("All files", "*")]
+            self.field("PC build (halo-ce-vita-<version>%s):" % pc_package_suffix(), self.package, pady=(0, 2),
+                       browse=lambda: self.browse_file(self.package, kind))
+            self.link("Download it from the releases page", RELEASES_URL)
+            self.ttk.Frame(self.body, height=px(6)).pack()
+        self.text("", textvariable=self.space, pady=(0, px(8)))
+        self.update_space()
+        if not repairing:
+            ttk.Checkbutton(self.body, text="Create a desktop shortcut", variable=self.desktop_shortcut).pack(anchor="w")
+            ttk.Checkbutton(self.body, text="Create a Start menu entry" if sys.platform == "win32" else
+                            "Create an applications menu entry", variable=self.start_menu).pack(anchor="w")
+
+    def package_info(self, path: str) -> PcPackage:
+        path = path.strip()
+        if path not in self.package_cache:
+            self.package_cache[path] = read_pc_package(path)
+        return self.package_cache[path]
+
+    def needed_bytes(self) -> int:
+        needed = self.game_bytes
+        if self.package.get().strip():
+            try:
+                needed += self.package_info(self.package.get()).size
+            except InstallerError:
+                pass
+        return needed
+
+    def free_bytes(self, path: str) -> int:
+        path = os.path.abspath(os.path.expanduser(path or "."))
+        while not os.path.isdir(path) and os.path.dirname(path) != path:
+            path = os.path.dirname(path)
+        try:
+            return shutil.disk_usage(path).free
+        except OSError:
+            return 0
+
+    def update_space(self):
+        if self.page != "destination" or not self.on_pc:
+            return
+        self.space.set("Space needed: %s     Space free: %s" % (
+            human_size(self.needed_bytes()), human_size(self.free_bytes(self.install_folder.get()))))
 
     def _host_port(self) -> Tuple[str, int]:
         text = self.host.get().strip()
         found = re.match(r"^(?:ftp://)?([A-Za-z0-9.\-]+)(?::(\d+))?/?$", text)
         if not found:
             raise InstallerError("Type the Vita's address as VitaShell shows it (like 192.168.1.20).")
-        port = int(found.group(2) or self.port.get() or FTP_PORT)
-        return found.group(1), port
+        return found.group(1), int(found.group(2) or FTP_PORT)
 
-    def do_upload(self):
-        host, port = self._host_port()
-        items = staged_uploads(self.out.get())
-        replace = self.replace.get()
-        if not items:
-            raise InstallerError("Nothing to copy yet: do the steps before this one (or check the output "
-                                 "folder on the first page).")
-        status = pc_files_status(self.out.get())
-        if not status.complete:
-            from tkinter import messagebox
-            if not messagebox.askyesno("Halo CE for PS Vita", pc_files_help(status.missing) +
-                                       "\n\nCopy the other files to the Vita without them?", parent=self.root):
-                raise InstallerError("Not copied: get the required Halo Custom Edition files first (step 3).")
-
-        def work():
-            self.log("Copying %d files (%s) to %s:%d" % (len(items), human_size(sum(i.size for i in items)),
-                                                         host, port))
-            result = upload_files(host, items, port, replace, self.report, self.log, self.cancel)
-            return "On the Vita: %(copied)d copied, %(skipped)d were already there" % result
-        return work
-
-    def page_5(self):
-        px = self.px
-        self.paragraph(self.body, "Download halo-ce-vita-<version>-vita.vpk from the official releases (or put it next to this program), "
-                                  "then copy it to the Vita's ux0:data/ here. VitaShell installs it: this program "
-                                  "cannot.", pady=(0, px(4)))
-        self.link("Releases: download the VPK", RELEASES_URL)
-        self.ttk.Frame(self.body, height=px(10)).pack(fill="x")
-        self.path_row("VPK", self.vpk, browse_file=True, filetypes=[("VPK", "*.vpk"), ("All files", "*")])
-        self.address_row(port=False)
-        self.action("Copy the VPK to the Vita", self.do_vpk)
-        self.paragraph(self.body, VPK_INSTRUCTIONS.format(name=os.path.basename(self.vpk.get()) or "halo.vpk"),
-                       "Hint.TLabel", pady=(px(12), 0))
-
-    def do_vpk(self):
-        vpk = self.vpk.get()
-        if not vpk:
-            raise InstallerError("Choose the VPK first (Choose file...).")
-        host, port = self._host_port()
-
-        def work():
-            name = upload_vpk(host, vpk, port, self.report, self.log, self.cancel)
-            return VPK_INSTRUCTIONS.format(name=name)
-        return work
-
-    def done_summary(self) -> List[Tuple[bool, str, str]]:
-        """The Done page's list: (done, what, how it went)."""
-        summary = self._staged_summary()
-        xbox = [item for item in summary["maps"] if item.name.lower() not in dict(PC_RESOURCE_MAPS)]
-        rows = []
-        rows.append((summary["xbe"] and summary["xbox_maps"], "Xbox game files",
-                     "default.xbe and %d maps" % len(xbox) if summary["xbe"] and summary["xbox_maps"]
-                     else "not gathered (MCC's files instead)" if summary["mcc"]
-                     else "not gathered yet (step 1)"))
-        if summary["mcc"] or self.game_mode.get() == "mcc":
-            rows.append((bool(summary["mcc"]), "MCC files",
-                         "%d Halo CE maps%s, to %s/%s" % (
-                             len(summary["mcc_maps"]),
-                             " and the sound effects bank" if any(item.name == MCC_SOUND_BANK
-                                                                  for item in summary["mcc"]) else "",
-                             VITA_GAME_FOLDER, STAGING_MCC) if summary["mcc"] else "not gathered yet (step 1)"))
-        rows.append((bool(summary["movies"]), "Movies",
-                     "%d movies" % len(summary["movies"]) if summary["movies"]
-                     else "skipped (the game runs without them)"))
-        status = summary["pc_status"]
-        rows.append((status.complete, "Halo PC files",
-                     "%s (%s)" % (", ".join(name for name, _ in PC_RESOURCE_MAPS),
-                                  " and ".join(sorted(set(status.found.values())))) if status.complete
-                     else "MISSING %s: required (step 3)" % ", ".join(status.missing)))
-        copied = self.results.get(4, "").replace("On the Vita: ", "")
-        rows.append((4 in self.results, "Copied to the Vita",
-                     copied or "not copied in this session (%d files, %s gathered in %s)" % (
-                         len(summary["items"]), human_size(summary["size"]), self.out.get())))
-        vpk = re.split(r"[\\/]", self.vpk.get())[-1] or "halo.vpk"
-        rows.append((5 in self.results, "The VPK",
-                     "%s copied to %s/" % (vpk, VITA_VPK_FOLDER) if 5 in self.results
-                     else "not copied in this session"))
-        return rows
-
-    def page_6(self):
-        ttk, px = self.ttk, self.px
-        ttk.Label(self.body, text="Summary", style="Field.TLabel").pack(anchor="w", pady=(0, px(6)))
-        for done, what, how in self.done_summary():
-            self.bullet(self.body, "%s: %s" % (what, how), mark="✓" if done else "–",
-                        style="Success.TLabel" if done else "Muted.TLabel")
-        ttk.Label(self.body, text="Next, on the Vita", style="Field.TLabel").pack(anchor="w", pady=(px(10), px(6)))
-        vpk = re.split(r"[\\/]", self.vpk.get())[-1] or "halo.vpk"
-        steps = ["Install the VPK in VitaShell: leave FTP mode (Circle), open ux0:, then data, press Cross on %s "
-                 "and confirm. The bubble is called Halo CE." % vpk,
-                 "Check that ur0:data/libshacccg.suprx is there (ShaRKF00D extracts it). Stuck on the loading "
-                 "picture while the music plays? It is missing.",
-                 "Start Halo CE from its bubble. The first load of each level takes a while: the game writes a "
-                 "cache file for it.",
-                 "Online play also needs Connection: Online in the settings panel (Select + Start)."]
-        for number, text in enumerate(steps, 1):
-            self.bullet(self.body, text, mark="%d." % number)
-        row = ttk.Frame(self.body)
-        row.pack(fill="x", pady=(px(8), 0))
-        ttk.Button(row, text="Open the output folder", command=self.open_output).pack(side="left")
-        self.notice = ttk.Label(row, text=self.out.get(), style="Hint.TLabel")
-        self.notice.pack(side="left", padx=(px(14), 0))
-
-    def open_output(self):
-        folder = self.out.get()
-        if not os.path.isdir(folder):
-            self.show_notice("The output folder is not there yet: %s" % folder)
+    def test_connection(self):
+        if self.tester and self.tester.is_alive():
             return
         try:
-            if sys.platform == "win32":
-                os.startfile(folder)  # type: ignore[attr-defined]
-            else:
-                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", folder],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError as error:
-            self.show_notice("Cannot open %s (%s)" % (folder, error))
-
-    def show_staged(self):
-        """What is in the output folder so far, as a row of chips at the
-        bottom of the card."""
-        ttk, px = self.ttk, self.px
-        try:
-            summary = self._staged_summary()
-        except OSError:
+            host, port = self._host_port()
+        except InstallerError as error:
+            self.test_result.set(str(error))
             return
+        self.test_result.set("Connecting...")
+        self.test_button.state(["disabled"])
+
+        def run():
+            client = VitaFtp(host, port, 5.0)
+            try:
+                client.connect()
+                self.messages.put(("tested", "Connected to the Vita at %s:%d." % (host, port)))
+            except FtpError as error:
+                self.messages.put(("tested", str(error)))
+            finally:
+                client.close()
+        self.tester = threading.Thread(target=run, daemon=True)
+        self.tester.start()
+
+    def leave_destination(self) -> bool:
+        return self.leave_destination_pc() if self.on_pc else self.leave_destination_vita()
+
+    def leave_destination_vita(self) -> bool:
+        try:
+            if self.by_ftp:
+                self._host_port()
+            if self.vpk.get().strip():
+                check_vpk(self.vpk.get().strip())
+            if self.halo2 and not self.h2_space_ok.get():
+                raise InstallerError("Check the Vita's free space on ux0: first, then tick the box.")
+            if not self.out.get().strip():
+                raise InstallerError("Choose a folder for the files on their way to the Vita.")
+            needed, free = self.game_bytes, self.free_bytes(self.out.get())
+            if needed > free:
+                raise InstallerError("Not enough free space for the files: %s needed, %s free."
+                                     % (human_size(needed), human_size(free)))
+        except InstallerError as error:
+            self.complain(str(error))
+            return False
+        return True
+
+    def leave_destination_pc(self) -> bool:
+        from tkinter import messagebox
+        try:
+            folder = self.installed_folder()
+            self.package_info(self.package.get())
+            needed, free = self.needed_bytes(), self.free_bytes(folder)
+            if needed > free:
+                raise InstallerError("Not enough free space in %s: %s needed, %s free."
+                                     % (folder, human_size(needed), human_size(free)))
+        except InstallerError as error:
+            self.complain(str(error))
+            return False
+        if self.action.get() == "install" and os.path.isdir(folder) and os.listdir(folder):
+            question = "Halo CE is already installed in %s. Install over it?" if read_install(folder) is not None \
+                else "%s already has files in it. Install there anyway?"
+            return messagebox.askyesno("%s Setup" % APP_NAME, question % folder, parent=self.root)
+        return True
+
+    def page_ready(self):
+        ttk = self.ttk
+        action = self.action.get()
+        self.text("Click %s to %s." % (self.verb(), "begin" if action == "install" else "go on"),
+                  pady=(0, self.px(6)))
         box = ttk.Frame(self.body)
-        box.pack(side="bottom", fill="x", pady=(px(14), 0))
-        ttk.Separator(box).pack(fill="x", pady=(0, px(10)))
-        head = ttk.Frame(box)
-        head.pack(fill="x")
-        ttk.Label(head, text="Gathered so far in the output folder", style="Hint.TLabel").pack(side="left")
-        opener = ttk.Label(head, text="Open the folder", style="HintLink.TLabel", cursor="hand2")
-        opener.pack(side="right")
-        opener.bind("<Button-1>", lambda event: self.open_output())
-        chips = ttk.Frame(box)
-        chips.pack(fill="x", pady=(px(6), 0))
-        xbox = len([item for item in summary["maps"] if item.name.lower() not in dict(PC_RESOURCE_MAPS)])
-        pc = summary["pc_status"].complete
-        shown = []
-        if summary["xbe"] or xbox or not summary["mcc"]:
-            shown += [(summary["xbe"], "default.xbe" if summary["xbe"] else "no default.xbe"),
-                      (xbox > 0, "%d maps" % xbox)]
-        if summary["mcc"]:
-            shown.append((True, "MCC files"))
-        shown += [(pc, "with the Halo PC files" if pc else "no Halo PC files"),
-                  (bool(summary["movies"]), "%d movies" % len(summary["movies"]))]
-        for good, text in shown:
-            ttk.Label(chips, text=("✓ " if good else "") + text,
-                      style="ChipOk.TLabel" if good else "Chip.TLabel").pack(side="left", padx=(0, px(6)))
+        box.pack(fill="both", expand=True)
+        text = self.tk.Text(box, wrap="char", height=8, width=10, font="TkDefaultFont", relief="sunken", borderwidth=1)
+        scroll = ttk.Scrollbar(box, command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        text.insert("1.0", "\n".join(self.summary()))
+        text.configure(state="disabled")
+        self.summary_box = text
+
+    def source_lines(self) -> List[str]:
+        if self.mode.get() == "automatic":
+            return ["Game files: from your MCC", "    %s" % self.mcc_root.get().strip()]
+        lines = []
+        source = self.xbox_source.get().strip()
+        ce = self.ce_source.get().strip()
+        lines += ["Game files: your Xbox game", "    %s" % source] if source else \
+            ["Game files: already gathered in %s" % self.out.get()]
+        if ce:
+            lines += ["Halo Custom Edition files:", "    %s" % ce]
+        elif self.on_pc:
+            lines.append("Halo Custom Edition files: left out")
+        if not self.on_pc:
+            lines.append("Movies: %s" % ("converted from the disc (%s quality)" % (
+                "better" if self.quality.get() == "better" else "standard") if self.will_convert() else "left out"))
+        return lines
+
+    def summary(self) -> List[str]:
+        """The Ready page's plain list of the choices."""
+        action = self.action.get()
+        if action == "uninstall":
+            return ["Remove Halo CE from:", "    %s" % self.existing, "",
+                    "The game and its game files are removed, with the shortcuts.",
+                    "Your saved games and settings are kept."]
+        if action == "repair":
+            program, game = self.damaged
+            lines = ["Repair Halo CE in:", "    %s" % self.existing, ""]
+            if not program and not game:
+                return lines + ["Every file is there and the right size. The shortcuts are made again."]
+            if program:
+                lines.append("Program files to put back: %d" % len(program))
+                lines.append("    From: %s" % self.package.get())
+            if game:
+                lines += ["Game files to put back: %d" % len(game)] + self.source_lines()
+            return lines
+        if self.on_pc:
+            shortcuts = [name for wanted, name in ((self.desktop_shortcut.get(), "desktop"),
+                                                   (self.start_menu.get(), "Start menu" if sys.platform == "win32"
+                                                    else "applications menu")) if wanted]
+            return ["Install on: PC", "Install folder:", "    %s" % self.install_folder.get(),
+                    "PC build:", "    %s" % self.package.get()] + self.source_lines() + [
+                "Space needed: %s" % human_size(self.needed_bytes()),
+                "Shortcuts: %s" % (", ".join(shortcuts) or "none")]
+        where = "Install on: PS Vita at %s:%d, in %s" % (self._host_port() + (VITA_GAME_FOLDER,)) if self.by_ftp else \
+            "Gather the files for the PS Vita in %s (you copy them with VitaShell's USB mode)" % self.out.get()
+        if self.halo2 and self.h2_plan is not None:
+            plan = self.h2_plan
+            return [where, "Halo 2 maps: %d" % len(plan.levels),
+                    "    " + ", ".join(level.name for level in plan.levels),
+                    "From your MCC:", "    %s" % plan.folder,
+                    "Level builder:", "    %s" % self.h2_builder.get().strip(),
+                    "To the Vita: %s (it needs %s free)" % (human_size(plan.vita_size), human_size(plan.vita_free_needed)),
+                    "Time: making the maps %s%s" % (h2_time_text(plan.build_seconds()), ", copying over FTP %s"
+                                                     % h2_time_text(plan.ftp_seconds()) if self.by_ftp else ""),
+                    "Files gathered in:", "    %s" % self.out.get()]
+        return [where] + self.source_lines() + [
+            "Game package: %s" % (os.path.basename(self.vpk.get()) if self.vpk.get().strip() else "none chosen"),
+            "Files gathered in:", "    %s" % self.out.get()]
+
+    def page_installing(self):
+        ttk, px = self.ttk, self.px
+        self.text("", textvariable=self.current_task, pady=(px(8), px(4)))
+        self.bar = ttk.Progressbar(self.body, mode="determinate", maximum=1000)
+        self.bar.pack(fill="x", pady=(px(4), px(4)))
+        row = ttk.Frame(self.body)
+        row.pack(fill="x")
+        ttk.Label(row, textvariable=self.current_file).pack(side="left")
+        ttk.Label(row, textvariable=self.percent).pack(side="right")
+        if not self.on_pc and self.by_ftp:
+            self.text("Keep the Vita awake while it copies: touch its screen now and then, or turn off auto-standby "
+                      "in its power settings.", pady=(px(16), 0))
+
+    def page_finish(self):
+        px = self.px
+        action = self.action.get()
+        if self.outcome != "done":
+            if self.reason:
+                self.text(self.reason, pady=(0, px(10)))
+            if self.rollback is not None:
+                self.text("What Setup had copied was removed again.", pady=(0, px(10)))
+            elif not self.on_pc:
+                self.text("Files already copied are kept, so a second try goes on from where this one stopped.",
+                          pady=(0, px(10)))
+            self.text("Click Back to try again, or Finish to close Setup.")
+            return
+        for warning in self.warnings:
+            self.text(warning, pady=(0, px(8)))
+        if action == "uninstall":
+            self.text("Halo CE was removed from this computer.", pady=(0, px(8)))
+            if self.left_behind:
+                self.text("%s still has %d files the game wrote there. They were left alone: delete the folder if "
+                          "you do not want them." % (self.existing, self.left_behind), pady=(0, px(8)))
+            self.text("Click Finish to close Setup.")
+        elif self.on_pc:
+            self.text("Halo CE was %s in:" % ("repaired" if action == "repair" else "installed"))
+            self.text(self.install_folder.get(), pady=(0, px(8)))
+            self.text("The first load of each level takes a while: the game writes a cache file for it.",
+                      pady=(0, px(10)))
+            self.ttk.Checkbutton(self.body, text="Launch Halo CE", variable=self.launch,
+                                 style="White.TCheckbutton").pack(anchor="w", pady=(0, px(10)))
+            self.text("Click Finish to close Setup.")
+        else:
+            self.finish_vita()
+
+    def finish_vita(self):
+        px = self.px
+        out = self.out.get()
+        steps = []
+        if self.by_ftp:
+            self.text("The files are on your PS Vita. What is left, on the Vita:", pady=(0, px(6)))
+        else:
+            self.text("The files are gathered in %s. What is left:" % out, pady=(0, px(6)))
+            steps.append("Connect the Vita by USB (VitaShell, SELECT, USB) and copy the folders in %s into "
+                         "ux0:data/haloce-vita/, merging them with what is there." % out)
+        vpk = os.path.basename(self.vpk.get().strip())
+        if self.halo2:
+            steps += ["Start Halo CE from its bubble: Halo 2's maps are in the multiplayer map list.",
+                      "The first start of each map takes a few minutes (the game copies it into its cache). "
+                      "That is not a hang."]
+        else:
+            steps += ["In VitaShell, press Circle to leave FTP mode, open ux0:, then data, press Cross on %s and confirm. "
+                      "The bubble is called Halo CE." % vpk if vpk else
+                      "Install the VPK in VitaShell, if the game is not on the Vita yet.",
+                      "Check that ur0:data/libshacccg.suprx is there (ShaRKF00D extracts it).",
+                      "Start Halo CE from its bubble."]
+        for number, step in enumerate(steps, 1):
+            self.text("%d.  %s" % (number, step), pady=(0, px(4)))
+        self.text("You can delete %s %s." % (out, "now" if self.by_ftp else "once the copy is done"), pady=(px(6), 0))
+
+    # -- the work: everything is read from the window here, on its thread
+    # (tkinter is not thread-safe), and runs in order on a thread of its own
+    def game_tasks(self, out: str) -> List[InstallTask]:
+        """Gathering the game files into `out`, from the Game Files page's
+        choice."""
+        log = self.log
+        if self.mode.get() == "automatic":
+            folder = self.mcc_root.get().strip()
+
+            def from_mcc(step):
+                _check_space(out, mcc_plan(folder).needed(out))
+                install_mcc_files(folder, out, step, log)
+            return [InstallTask("Copying the game files from MCC", max(self.game_bytes, 1), from_mcc)]
+        tasks = []
+        source = self.xbox_source.get().strip()
+        ce = self.ce_source.get().strip()
+        if source:
+            def from_disc(step):
+                _check_space(out, xbox_files_size(source))
+                extract_xbox_files(source, out, step, log)
+            tasks.append(InstallTask("Copying the game files from your Xbox game", 1 << 30, from_disc))
+        if ce:
+            def from_ce(step):
+                _check_space(out, 200 << 20)
+                os.makedirs(out, exist_ok=True)
+                if os.path.isdir(ce):
+                    copy_pc_maps_from_folder(ce, out, step, log)
+                else:
+                    extract_pc_maps_from_installer(ce, out, step, log)
+            tasks.append(InstallTask("Getting the Halo Custom Edition files", 200 << 20, from_ce))
+        if self.will_convert():
+            quality = self.quality.get()
+
+            def movies(step):
+                _check_space(out, 600 << 20)
+                convert_movies(source, out, None, quality, step, log, self.cancel)
+            tasks.append(InstallTask("Converting the movies", 1 << 30, movies))
+        return tasks
+
+    def halo2_tasks(self, out: str) -> List[InstallTask]:
+        """Halo 2: MCC's files, the Xbox map for the kit, the levels made."""
+        plan = self.h2_plan
+        xbox = self.h2_xbox.get().strip()
+        builder_path = self.h2_builder.get().strip()
+        log = self.log
+        if plan is None:
+            raise InstallerError("Go back to the Halo 2 Files page first.")
+        tasks = []
+
+        def files(step):
+            _check_space(out, plan.needed(out) + len(plan.levels) * H2_LEVEL_BYTES + H2_KIT_BYTES + (1 << 30))
+            install_h2_files(plan, out, step, log)
+        tasks.append(InstallTask("Copying Halo 2's files from MCC", max(plan.copy_size, 1), files))
+        if not h2_ce_source_ready(out):
+            tasks.append(InstallTask("Taking %s from your Xbox game" % H2_CE_SOURCE_MAP, 32 << 20,
+                                     lambda step: install_h2_ce_source(xbox, out, step, log)))
+
+        def build(step):
+            builder = read_h2_builder(builder_path, out, step, log)
+            build_h2_levels(plan, out, builder, step, log, self.cancel)
+        # (the bar is time: a level's build as the bytes FTP sends meanwhile)
+        tasks.append(InstallTask("Making the maps for the Vita", int(plan.build_seconds() * H2_FTP_BYTES_PER_SECOND),
+                                 build))
+        return tasks
+
+    def vita_tasks(self) -> List[InstallTask]:
+        out = self.out.get()
+        host, port = self._host_port() if self.by_ftp else ("", 0)
+        vpk = self.vpk.get().strip()
+        halo2 = self.halo2
+        tasks = self.halo2_tasks(out) if halo2 else self.game_tasks(out)
+
+        def send(step):
+            items = staged_uploads(out)
+            if not items:
+                raise InstallerError("Nothing to copy in %s." % out)
+            if not halo2:
+                status = pc_files_status(out)
+                if not status.complete:
+                    raise InstallerError(pc_files_help(status.missing))
+            log_line = "Copying %d files (%s) to %s:%d"
+            self.log(log_line % (len(items), human_size(sum(item.size for item in items)), host, port))
+            upload_files(host, items, port, False, step, self.log, self.cancel)
+        if self.by_ftp:
+            tasks.append(InstallTask("Sending the files to the Vita", max(
+                self.h2_plan.vita_size if halo2 and self.h2_plan else self.game_bytes, 1 << 30), send))
+            if vpk:
+                tasks.append(InstallTask("Sending the game package to the Vita", 64 << 20,
+                                         lambda step: upload_vpk(host, vpk, port, step, self.log, self.cancel)))
+        return tasks
+
+    def pc_tasks(self) -> List[InstallTask]:
+        folder = self.installed_folder()
+        action = self.action.get()
+        record = read_install(folder) or {}
+        files = dict(record.get("files", {})) if isinstance(record.get("files"), dict) else {}
+        version = record.get("version", VERSION) if isinstance(record.get("version"), str) else VERSION
+        desktop, start_menu = self.desktop_shortcut.get(), self.start_menu.get()
+        program, game = self.damaged
+        unpack = action == "install" or bool(program)
+        gather = action == "install" or bool(game)
+        platform = _pc_builds_here_first()[0][0]
+        tasks = []
+        if unpack:
+            package = self.package_info(self.package.get())
+            version = package.version
+
+            def unpacked(step):
+                files.clear()
+                files.update(install_pc_package(package, folder, step, self.log))
+            tasks.append(InstallTask("Copying the program files", max(package.size, 1), unpacked))
+        if gather:
+            data = pc_data_folder(folder) or os.path.join(folder, "build", platform)
+            tasks += self.game_tasks(data)
+
+        def finished(step):
+            self.warnings = finish_pc_install(folder, version, files, desktop, start_menu, self.log)
+        tasks.append(InstallTask("Creating the shortcuts", 1 << 20, finished))
+        return tasks
+
+    def uninstall_tasks(self) -> List[InstallTask]:
+        folder = self.existing
+
+        def remove(step):
+            self.left_behind = uninstall_pc(folder, step, self.log)["kept"]
+        return [InstallTask("Removing Halo CE", 1, remove)]
+
+    def begin(self):
+        """The Install button: the plan, then the Installing page."""
+        action = self.action.get()
+        try:
+            tasks = self.uninstall_tasks() if action == "uninstall" else self.pc_tasks() if self.on_pc \
+                else self.vita_tasks()
+        except InstallerError as error:
+            self.complain(str(error))
+            return
+        self.rollback = None
+        folder = ""
+        if self.on_pc and action == "install":
+            folder = self.installed_folder()
+            if read_install(folder) is None:  # (a new install: taken back if it stops)
+                self.rollback = snapshot_folder(folder)
+        self.cancel.clear()
+        self.outcome = ""
+        self.reason = ""
+        self.warnings = []
+        self.current_task.set("Preparing...")
+        self.current_file.set("")
+        self.percent.set("")
+        self.progress_started = time.time()
+        self.show("installing")
+
+        def run():
+            try:
+                run_tasks(tasks, self.report, lambda label: self.messages.put(("task", label)))
+                self.messages.put(("end", "done", ""))
+            except Cancelled:
+                self.roll_back(folder)
+                self.messages.put(("end", "cancelled", ""))
+            except InstallerError as error:
+                self.log("ERROR: %s" % error)
+                self.roll_back(folder)
+                self.messages.put(("end", "failed", str(error)))
+            except Exception as error:  # shown, not lost in a thread
+                self.log("ERROR: %r" % (error,))
+                self.roll_back(folder)
+                self.messages.put(("end", "failed", "Unexpected problem: %r" % (error,)))
+
+        self.worker = threading.Thread(target=run, daemon=True)
+        self.worker.start()
+
+    def roll_back(self, folder: str):
+        if self.rollback is not None:
+            roll_back_install(folder, self.rollback)
+
+    def busy(self) -> bool:
+        return bool(self.worker and self.worker.is_alive())
+
+    def log(self, message: str):
+        self.log_lines.append(message)
+
+    def save_log(self):
+        """What Setup did, for a report when it went wrong."""
+        path = os.path.join(os.path.dirname(settings_path()), LOG_FILE)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as file:
+                file.write("Halo CE Setup %s\n%s\n" % (VERSION, "\n".join(self.log_lines)))
+        except OSError:
+            pass
+
+    def report(self, message: str, done: int, total: int):
+        if self.cancel.is_set():
+            raise Cancelled()
+        self.messages.put(("progress", message, done, total))
+
+    def time_left(self, done: int, total: int) -> str:
+        """', about N min left' from the pace so far (after the first 3%)."""
+        elapsed = time.time() - self.progress_started
+        if not total or done <= 0 or done >= total or done * 100 < total * 3 or elapsed < 5:
+            return ""
+        left = elapsed * (total - done) / done
+        minutes = int(left + 59) // 60
+        return ", about %s left" % ("a minute" if minutes <= 1 else "%d min" % minutes if minutes < 90 else
+                                   "%d h %02d min" % (minutes // 60, minutes % 60))
+
+    def poll(self):
+        try:
+            while True:
+                message = self.messages.get_nowait()
+                if message[0] == "task":
+                    if not self.cancel.is_set():
+                        self.current_task.set(message[1] + "...")
+                elif message[0] == "progress":
+                    _, text, done, total = message
+                    if self.page == "installing":
+                        self.bar["value"] = 1000 * done // total if total else 0
+                    self.current_file.set(text)
+                    self.percent.set("%d%%%s" % (100 * done // total if total else 100, self.time_left(done, total)))
+                elif message[0] == "tested":
+                    self.test_result.set(message[1])
+                    if self.page == "destination" and not self.on_pc and self.test_button.winfo_exists():
+                        self.test_button.state(["!disabled"])
+                elif message[0] == "end":
+                    self.outcome, self.reason = message[1], message[2]
+                    self.cancel.clear()
+                    self.save_log()
+                    self.show("finish")
+        except queue.Empty:
+            pass
+        self.root.after(100, self.poll)
 
 
 if __name__ == "__main__":

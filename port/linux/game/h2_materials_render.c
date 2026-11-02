@@ -161,7 +161,7 @@ enum h2_materials_tier h2_materials_tier(void)
 			tier = _h2_materials_cheap;
 		else
 		{
-#ifdef HALO_VITA
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 			tier = _h2_materials_cheap;
 #else
 			tier = _h2_materials_full;

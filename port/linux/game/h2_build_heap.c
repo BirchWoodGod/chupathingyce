@@ -24,8 +24,19 @@ void *vita_host_block_alloc(const char *name, unsigned long size, int *uid);
 void vita_host_block_free(int uid);
 unsigned long vita_host_free_user_bytes(void);
 #else
-#include <execinfo.h>
 #include <sys/mman.h>
+#ifdef _WIN32
+/* (the Windows build of the gxm-null level builder, tools/windows_build.py:
+no execinfo there - the trace keeps no frames) */
+static int backtrace(void **frames, int size)
+{
+	(void)frames;
+	(void)size;
+	return 0;
+}
+#else
+#include <execinfo.h>
+#endif
 #endif
 #endif
 

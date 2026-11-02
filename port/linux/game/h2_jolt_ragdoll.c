@@ -406,7 +406,7 @@ boolean h2_jolt_ragdolls_enabled(void)
 		char const *own = getenv("HALO_H2_JOLT_RAGDOLLS");
 
 		/* (on the PC; the Vita's cost is not measured: only by the variable) */
-#ifdef HALO_VITA
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 		on = own && atoi(own) != 0;
 #else
 		on = !(own && atoi(own) == 0);

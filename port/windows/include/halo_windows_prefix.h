@@ -81,4 +81,16 @@ also defines (see crt/string.h) */
 
 #include <stddef.h>
 
+/* ---------- the port's log
+
+declared for every unit, as the Linux prefix (halo_linux_prefix.h) has it: a
+game unit that calls platform_log under HALO_LINUX without a prototype in
+scope (players.c's death and boarding logs) is otherwise an implicit int
+function, and a later prototype in the same unit a conflicting type */
+
+#ifdef __cplusplus
+extern "C"
+#endif
+void platform_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
+
 #endif /* __HALO_WINDOWS_PREFIX_H */

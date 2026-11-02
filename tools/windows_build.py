@@ -363,8 +363,20 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
                    # (configure.py --linux-net-vita: the PC build plays with
                    # the Vitas, as the Linux one does)
                    + (["-DHALO_NET_AS_VITA=1"] if getattr(sln, "linux_net_vita", False) else [])
+                   # (configure.py --linux-d3d gxm-null: the Vita tier and its
+                   # relocated tag cache in every unit, as tools/linux_build.py
+                   # has it - the Halo 2 level builder of the install helper,
+                   # tools/installer, is this build: the levels it makes on a
+                   # player's Windows PC are the ones a Vita makes)
+                   + (["-DHALO_GXM_NULL=1", "-DHALO_RELOCATABLE_TAG_CACHE=1"]
+                      if getattr(sln, "linux_d3d", "gl") == "gxm-null" else [])
                    # (configure.py --vita-version, as on Linux and the Vita)
                    + version_defines(sln))
+    gxm_null = getattr(sln, "linux_d3d", "gl") == "gxm-null"
+    # (--linux-d3d gxm-null: the OpenGL device's units, left out for the
+    # Vita's, port/vita/platform, over the GXM renderer that draws nothing)
+    gl_sources = {"d3d8_gl.c", "gl_functions.c", "nv2a_vsh.c", "nv2a_psh.c", "xbox_textures.c"}
+    gxm_null_cflags = f"-DHALO_GXM_NULL=1 -I{PORT_DIR.parent / 'vita' / 'include'}"
     sdl_include = SDL_DIR / "include"
     excluded = set(linux_config.get("exclude_sources", []))
     libs = " ".join(
@@ -479,10 +491,20 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         mbedtls_include = (f"-I{MBEDTLS_DIR / 'include'} -I{posix_include} -I{linux_platform} "
                            '-DMBEDTLS_USER_CONFIG_FILE=\\"mbedtls_linux_config.h\\"')
         replaced = set(config.get("replaced_platform_sources", []))
+        if gxm_null:
+            # (not the Vita's controls, its write tracking nor its movies:
+            # Windows keeps memory_watch's and the Linux layer's own)
+            for source in sorted((PORT_DIR.parent / "vita" / "platform").glob("*.c")):
+                if source.name not in ("vita_pad.c", "vita_memory_watch.c", "bink_vita.c"):
+                    add_object(source, f"{platform_cflags} {gxm_null_cflags}")
+            for source in sorted((PORT_DIR.parent / "vita" / "null").glob("*.c")):
+                add_object(source, f"{platform_cflags} {gxm_null_cflags}")
         for source in sorted(linux_platform.glob("*.c")):
-            if source.name in replaced:
+            if source.name in replaced or (gxm_null and source.name in gl_sources):
                 continue
-            if source.name == "updater.c":
+            if gxm_null and source.name == "sdl_platform.c":
+                add_object(source, f"{platform_cflags} {gxm_null_cflags}")
+            elif source.name == "updater.c":
                 add_object(source, f"{platform_cflags} {updater_defines(getattr(sln, 'port_release', False))}")
             elif source.name == "posix_https.c":
                 # the update check's and internet play's brokers' TLS, on

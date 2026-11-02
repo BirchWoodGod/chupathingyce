@@ -537,7 +537,7 @@ static boolean structure_visibility_budget_hit;
 static boolean structure_visibility_by_pvs(
 	void)
 {
-#ifdef HALO_VITA
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 	return FALSE;
 #else
 	extern boolean h2_player_physics_level(void);
