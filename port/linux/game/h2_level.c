@@ -3750,7 +3750,17 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 				{
 					long map0 = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, map_block));
 					long map1 = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, map_block + 0xC));
+					long template_tag = h2_cache_reference(build->cache, t.address);
+					char const *layer_template = template_tag != NONE ? h2_cache_tag_name(build->cache, template_tag) : "";
 
+					/* (a cloud layer only: the second section is Relic's
+					sky_one_alpha_env band, default maps in its first slots -
+					read as a cloud map and mask it painted a black sector into
+					the sea's reflection, the ripples dotted with it) */
+					if (map0 != NONE && map1 != NONE && (!strstr(layer_template, "clouds") ||
+						strstr(h2_cache_tag_name(build->cache, map0), "\\default_") ||
+						strstr(h2_cache_tag_name(build->cache, map1), "\\default_")))
+						map0 = NONE;
 					if (map0 != NONE && map1 != NONE)
 					{
 						cloud_map = image_decoded_alpha_limit(build, map0, &cw, &ch, 1024);
@@ -15258,12 +15268,12 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 	2 base detail, unscaled, so a detail averaging above a half lifts its
 	surface: Containment's snow and rock read 1.3 times darker with theirs
 	scaled to a half, and all but Relic of eight maps measured closer to
-	the tag build as they are. The classic tier, with no overbright
-	lightmap, still scales them (its detail colours to average a half:
-	each DXT block's two colour ends; 32-bit texels each);
-	HALO_H2_DETAIL_NEUTRAL=1 scales in any tier) */
-	boolean detail_neutral = b->neutral && !getenv("HALO_H2_DETAIL_AS_IS") &&
-		(h2_lighting_tier() != _h2_lighting_tier_h2 || getenv("HALO_H2_DETAIL_NEUTRAL"));
+	the tag build as they are. Every tier: this engine's detail is a
+	biased multiply, 2 base detail, in the classic tier too - scaled there
+	alone, the Vita drew Backwash twice as bright as the PC.
+	HALO_H2_DETAIL_NEUTRAL=1 scales them (the colours to average a half:
+	each DXT block's two colour ends; 32-bit texels each)) */
+	boolean detail_neutral = b->neutral && getenv("HALO_H2_DETAIL_NEUTRAL") != NULL;
 
 	if (detail_neutral || b->colour_scale > 0.0f)
 	{

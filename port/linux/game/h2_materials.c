@@ -187,7 +187,14 @@ static struct material_template const material_templates[] =
 	brightnesses 3, 4, specular 5, 6. Read as generic they drew their base
 	map alone) */
 	{ "tex_bump_detail_blend_detail", 0, 1, 2, 3, -1, 0, 2, 3, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, TRUE },
-	{ "tex_bump_three_detail_blend", 0, 1, 2, 3, -1, 0, 2, 3, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, TRUE },
+	/* (tex_bump_three_detail_blend: its lightmap pass reads base_map and
+	detail_map_a alone - H2EK lightmap_tex_three_detail_blend, its textures
+	block and "apply detail map", T0 2 base detail_a; b and c are in no pass
+	the template lists. Blended by the base's alpha with b, Relic's beach was
+	moss where the tag build has sand. HALO_H2_THREE_DETAIL_OLD=1 the
+	blend) */
+	{ "tex_bump_three_detail_blend", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_three_detail_blend@old", 0, 1, 2, 3, -1, 0, 2, 3, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, TRUE },
 	{ "tex_detail_blend", 3, 0, 1, 2, -1, -1, 2, 3, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, TRUE },
 	{ "tex_bump_env_clamped_combined", 0, 1, 2, -1, 3, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
 	/* no bump: the cut-out foliage - its alpha test map 0, base 1, detail 2 */
@@ -228,6 +235,14 @@ H2_ALIGN static struct material_template const *template_find(char const *templa
 	for (i = 0; i < (long)(sizeof(material_templates) / sizeof(material_templates[0])); i++)
 	{
 		if (!strcmp(material_templates[i].name, name))
+		{
+			/* (a row's old reading kept beside it, name@old: HALO_H2_THREE_DETAIL_OLD) */
+			if (!strcmp(name, "tex_bump_three_detail_blend") && getenv("HALO_H2_THREE_DETAIL_OLD"))
+				continue;
+			return &material_templates[i];
+		}
+		if (!strcmp(material_templates[i].name, "tex_bump_three_detail_blend@old") &&
+			!strcmp(name, "tex_bump_three_detail_blend") && getenv("HALO_H2_THREE_DETAIL_OLD"))
 			return &material_templates[i];
 	}
 	return NULL;
