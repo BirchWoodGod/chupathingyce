@@ -269,7 +269,7 @@ char *realpath(char const *path, char *resolved);
 #endif
 void platform_translate_path(const char *xbox_path, char *host_path, unsigned long host_path_size);
 
-/* the player's h2_fonts folder (HALO_H2_FONTS, else beside the maps folder
+/* the player's h2_fonts folder (HALO_H2_FONTS, Halo 2's own folder's, else beside the maps folder
 the main menu's map is in - the file it links to, a test's maps folder's
 links): FALSE if not found */
 H2_ALIGN static boolean h2m_fonts_directory(struct build *build, char *out, long out_size)
@@ -283,6 +283,19 @@ H2_ALIGN static boolean h2m_fonts_directory(struct build *build, char *out, long
 	{
 		snprintf(out, (size_t)out_size, "%s", override);
 		return TRUE;
+	}
+	/* (Halo 2's own folder's first, d:\\halo2\\h2_fonts, as h2_font.c) */
+	host[0] = 0;
+	platform_translate_path("d:\\halo2\\h2_fonts", host, sizeof(host));
+	if (host[0])
+	{
+		snprintf(resolved, sizeof(resolved), "%s/font_table.txt", host);
+		if ((file = fopen(resolved, "rb")) != NULL)
+		{
+			fclose(file);
+			snprintf(out, (size_t)out_size, "%s", host);
+			return TRUE;
+		}
 	}
 	snprintf(guest, sizeof(guest), "%s%s.map", h2_level_maps_directory(), h2_cache_name(build->cache));
 	host[0] = 0;

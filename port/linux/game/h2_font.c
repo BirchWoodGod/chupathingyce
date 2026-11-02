@@ -168,8 +168,9 @@ static long h2f_font_decode(unsigned char const *source, long size, unsigned sho
 	return count;
 }
 
-/* the player's h2_fonts folder, beside the folder of the maps (as
-h2_menu_make.c finds it): FALSE if not there */
+/* the player's h2_fonts folder: HALO_H2_FONTS, Halo 2's own folder's
+(d:\\halo2\\h2_fonts), else beside the folder of the maps (as h2_menu_make.c
+finds it): FALSE if not there */
 static boolean h2f_fonts_directory(char *out, long out_size)
 {
 	char const *override = getenv("HALO_H2_FONTS");
@@ -181,6 +182,21 @@ static boolean h2f_fonts_directory(char *out, long out_size)
 	{
 		snprintf(out, (size_t)out_size, "%s", override);
 		return TRUE;
+	}
+	/* (Halo 2's own folder first, where Setup sends the font: d:\halo2\
+	h2_fonts; then beside the maps folder that holds Halo 2's maps - a card
+	set up before, its maps in maps\, has it beside that if anywhere) */
+	host[0] = 0;
+	platform_translate_path("d:\\halo2\\h2_fonts", host, sizeof(host));
+	if (host[0])
+	{
+		snprintf(resolved, sizeof(resolved), "%s/font_table.txt", host);
+		if ((file = fopen(resolved, "rb")) != NULL)
+		{
+			fclose(file);
+			snprintf(out, (size_t)out_size, "%s", host);
+			return TRUE;
+		}
 	}
 	snprintf(guest, sizeof(guest), "%smainmenu.map", h2_level_maps_directory());
 	host[0] = 0;
@@ -278,6 +294,7 @@ static boolean h2f_make(struct h2f_made *made, struct font_header *font, real sc
 	snprintf(path, sizeof(path), "%s/%s", directory, name);
 	if (!(file = fopen(path, "rb")))
 		return FALSE;
+	platform_log("h2 font: Halo 2's font file %s", path);
 	fseek(file, 0, SEEK_END);
 	file_size = (unsigned long)ftell(file);
 	if (file_size <= H2F_FONT_GLYPHS || fseek(file, H2F_FONT_HEADER, SEEK_SET) != 0 || fread(head, 1, sizeof(head), file) != sizeof(head))
@@ -543,8 +560,8 @@ void h2_font_ensure(void)
 			h2f_made[k].missing_font = font;
 			h2f_made[k].missing_scale = scale;
 			h2_font_missing++;
-			platform_log("h2 font: tag %ld not remade (no Halo 2 font file: h2_fonts beside the maps folder, "
-				"font_table.txt and its fonts); not tried again for this map", fonts[k]);
+			platform_log("h2 font: tag %ld not remade (no Halo 2 font file: d:\\halo2\\h2_fonts or h2_fonts beside "
+				"the maps folder, font_table.txt and its fonts); not tried again for this map", fonts[k]);
 		}
 	}
 	h2f_test_message();
