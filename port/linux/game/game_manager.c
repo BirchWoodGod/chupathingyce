@@ -17,7 +17,9 @@ The hashing is a thread's (the files are gigabytes: the menus' thread only reads
 #include "h2_level.h"
 #include "../src/posix.h"
 
+#include <fcntl.h>
 #include <pthread.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,6 +76,67 @@ static void host_folder(char const *source, char *host, size_t size)
 	}
 }
 
+/* (the files are read by the host's own calls: this game's fopen takes its Xbox paths) the first `size` bytes of a file; -1 if it
+cannot be opened */
+static int host_open(char const *path)
+{
+#ifdef O_LARGEFILE
+	return open(path, O_RDONLY | O_LARGEFILE);
+#else
+	return open(path, O_RDONLY);
+#endif
+}
+
+/* the Xbox path of a host path inside the folders this game maps (the maps folder, t:\\h2): "" for others */
+static char xbox_maps[512], xbox_h2[512];
+static char const *xbox_path_of(char const *host_path, char *xbox_text, size_t size)
+{
+	char folder[1024];
+
+	xbox_text[0] = 0;
+	host_folder(xbox_maps, folder, sizeof(folder));
+	if (!strncmp(host_path, folder, strlen(folder)))
+	{
+		snprintf(xbox_text, size, "%s%s", xbox_maps, host_path + strlen(folder));
+		return xbox_text;
+	}
+	host_folder(xbox_h2, folder, sizeof(folder));
+	if (!strncmp(host_path, folder, strlen(folder)))
+	{
+		snprintf(xbox_text, size, "%s\\%s", xbox_h2, host_path + strlen(folder));
+		return xbox_text;
+	}
+	return NULL;
+}
+
+static int host_read_start(char const *path, void *buffer, size_t size)
+{
+	char xbox_text[1024];
+	char const *game_path = xbox_path_of(path, xbox_text, sizeof(xbox_text));
+
+	if (game_path)
+	{
+		FILE *file = fopen(game_path, "rb");
+		size_t got;
+
+		if (!file)
+			return -1;
+		got = fread(buffer, 1, size, file);
+		fclose(file);
+		return (int)got;
+	}
+	{
+		int descriptor = host_open(path);
+		ssize_t got;
+
+		if (descriptor < 0)
+			return -1;
+		got = read(descriptor, buffer, size);
+		close(descriptor);
+		return (int)got;
+	}
+}
+
 static boolean is_h2_map(char const *stem)
 {
 	long index;
@@ -125,22 +188,20 @@ static void set_progress(int game, int percent)
 static char const *header_problem(char const *path, unsigned long long real)
 {
 	unsigned char header[16];
-	FILE *file = (fopen)(path, "rb");
+	int got = host_read_start(path, header, sizeof(header));
 	unsigned long said;
 
-	if (!file)
+	if (got < 0)
 		return "cannot be opened";
-	if (fread(header, 1, sizeof(header), file) != sizeof(header))
-	{
-		fclose(file);
+	if (got != (int)sizeof(header))
 		return "is truncated (shorter than a header)";
-	}
-	fclose(file);
 	if (read_le32(header) != 0x68656164UL)
 		return "is not a map (its header is wrong)";
 	said = read_le32(header + 8);
-	if (said && said > real)
-		return "is truncated (a copy that stopped)";
+	/* (a PC map is stored packed: its file is shorter than the header's size, and a packed copy that stopped is not seen here -
+	the game's own check when it loads is; a file longer than its header says was changed) */
+	if (read_le32(header + 4) == 5 && said && real > said)
+		return "has changed (it is longer than its header says)";
 	return NULL;
 }
 
@@ -180,17 +241,15 @@ static void scan_maps(int game, char const *directory, boolean halo2, int *check
 		manager.games[game].map_count++;
 		manager.games[game].bytes += size;
 		pthread_mutex_unlock(&manager.lock);
-		problem = halo2 ? NULL : header_problem(path, size);
+		/* (the resource maps - bitmaps, loc, sounds - have no such header) */
+		problem = halo2 || !strcmp(stem, "bitmaps") || !strcmp(stem, "loc") || !strcmp(stem, "sounds") ? NULL : header_problem(path, size);
 		if (!problem && halo2)
 		{
 			/* (MCC's maps are packed: their size is not the header's; only the magic is read) */
 			unsigned char header[4];
-			FILE *file = (fopen)(path, "rb");
 
-			if (!file || fread(header, 1, 4, file) != 4 || read_le32(header) != 0x68656164UL)
+			if (host_read_start(path, header, 4) != 4 || read_le32(header) != 0x68656164UL)
 				problem = "is not a map (its header is wrong)";
-			if (file)
-				fclose(file);
 		}
 		if (problem)
 		{
@@ -243,26 +302,30 @@ static boolean find_file(char places[4][512], int count, char const *name, char 
 static boolean hex_digest(char const *path, unsigned long long size, int game, unsigned long long *done, unsigned long long total,
 	char *text)
 {
-	FILE *file = (fopen)(path, "rb");
+	char xbox_text[1024];
+	char const *game_path = xbox_path_of(path, xbox_text, sizeof(xbox_text));
+	FILE *file = game_path ? fopen(game_path, "rb") : NULL;
+	int descriptor = file ? -1 : host_open(path);
 	static unsigned char buffer[1 << 20];
 	struct halo_sha256_stream context;
 	unsigned char digest[32];
-	unsigned long long read_total = 0;
-	size_t got;
+	ssize_t got;
 	int index;
 
-	if (!file)
+	if (!file && descriptor < 0)
 		return FALSE;
 	halo_sha256_begin(&context);
-	while ((got = fread(buffer, 1, sizeof(buffer), file)) > 0)
+	while ((got = file ? (ssize_t)fread(buffer, 1, sizeof(buffer), file) : read(descriptor, buffer, sizeof(buffer))) > 0)
 	{
 		halo_sha256_add(&context, buffer, (unsigned long)got);
-		read_total += got;
-		*done += got;
+		*done += (unsigned long long)got;
 		if (total)
 			set_progress(game, (int)(100 * *done / total));
 	}
-	fclose(file);
+	if (file)
+		fclose(file);
+	else
+		close(descriptor);
 	halo_sha256_end(&context, digest);
 	for (index = 0; index < 32; index++)
 		snprintf(text + 2 * index, 3, "%02x", digest[index]);
@@ -275,8 +338,9 @@ static void scan_levels(int game)
 {
 	char places[4][512], manifest_path[600], path[1100];
 	int place_count, checked = 0, level_outdated = 0;
-	FILE *manifest;
-	char line[1024];
+	static char manifest_text[1 << 20];
+	int manifest_length;
+	char *line_cursor, *line_next;
 	unsigned long long total = 0, done = 0;
 	int pass;
 
@@ -290,9 +354,20 @@ static void scan_levels(int game)
 	/* two passes: the sizes first (the progress's total), then the hashes */
 	for (pass = 0; pass < 2; pass++)
 	{
-		manifest = find_file(places, place_count, "h2-manifest.txt", manifest_path, sizeof(manifest_path)) ? (fopen)(manifest_path, "rb") : NULL;
-		while (manifest && fgets(line, sizeof(line), manifest))
+		manifest_length = find_file(places, place_count, "h2-manifest.txt", manifest_path, sizeof(manifest_path)) ?
+			host_read_start(manifest_path, manifest_text, sizeof(manifest_text) - 1) : 0;
+		if (manifest_length < 0)
+			manifest_length = 0;
+		manifest_text[manifest_length] = 0;
+		for (line_cursor = manifest_text; *line_cursor; line_cursor = line_next)
 		{
+			char *line = line_cursor;
+
+			line_next = strchr(line_cursor, '\n');
+			if (line_next)
+				*line_next++ = 0;
+			else
+				line_next = line_cursor + strlen(line_cursor);
 			char *sha = strtok(line, "\t"), *size_text = strtok(NULL, "\t"), *place = strtok(NULL, "\t"), *stamp = strtok(NULL, "\t\r\n");
 			char const *name;
 			unsigned long long size, real;
@@ -341,8 +416,6 @@ static void scan_levels(int game)
 				}
 			}
 		}
-		if (manifest)
-			fclose(manifest);
 	}
 	/* the levels' builder stamps (a level made by an older builder is made again) */
 	{
@@ -408,6 +481,8 @@ static void *worker(void *unused)
 	int game;
 
 	(void)unused;
+	snprintf(xbox_maps, sizeof(xbox_maps), "%s", cache_files_map_directory());
+	snprintf(xbox_h2, sizeof(xbox_h2), "%s", "t:\\h2");
 	/* Halo CE */
 	scan_maps(_game_manager_halo_ce, maps, FALSE, &checked, 0);
 	pthread_mutex_lock(&manager.lock);
