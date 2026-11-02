@@ -4435,8 +4435,11 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 					for (n = 0; n < blocks; n++)
 						memmove(cc + 8 * n, cc + 16 * n + 8, 8);
 				}
-				/* (or 32 bits - Elongation's crates' mask -, in the Xbox's swizzle
-				as a lightmap page is) */
+				/* (or 32 bits - Elongation's and Turf's crates' masks: MCC's
+				textures.dat keeps a 32-bit map linear, not in the Xbox's swizzle
+				(read swizzled, Turf's COBB crates' masks were scrambled - every
+				texel tinted, the markings with it; HALO_H2_MASK_SWIZZLED=1
+				reads them the old way) */
 				if (!argb && cc && cformat == 11 && csize >= (unsigned long)cw * ch * 4 && cw && ch)
 				{
 					argb = malloc((unsigned long)cw * ch * 4);
@@ -4448,7 +4451,8 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 						{
 							for (u = 0; u < cw; u++)
 							{
-								unsigned long index = (u / m + (v / m) * (cw / m)) * m * m + morton(u % m, v % m);
+								unsigned long index = getenv("HALO_H2_MASK_SWIZZLED") ?
+									(u / m + (v / m) * (cw / m)) * m * m + morton(u % m, v % m) : v * cw + u;
 
 								memcpy(argb + 4 * (v * cw + u), cc + 4 * index, 4);
 							}
@@ -4461,6 +4465,44 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 
 					if (cformat != 11)
 						dxt1_decode(cc, cw, ch, argb);
+					if (getenv("HALO_H2_DEBUG"))
+					{
+						unsigned long sum[4] = { 0, 0, 0, 0 }, dark[4] = { 0, 0, 0, 0 }, n = (unsigned long)cw * ch, i2;
+
+						for (i2 = 0; i2 < n; i2++)
+						{
+							int c2;
+
+							for (c2 = 0; c2 < 4; c2++)
+							{
+								sum[c2] += argb[4 * i2 + c2];
+								dark[c2] += argb[4 * i2 + c2] < 64;
+							}
+						}
+						fprintf(stderr, "h2 materials: %s: mask channels B G R A mean %lu %lu %lu %lu, dark %lu %lu %lu %lu of %lu\n",
+							h2_cache_tag_name(build->cache, s->h2_tag), sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n,
+							dark[0], dark[1], dark[2], dark[3], n);
+						/* (HALO_H2_MASK_DUMP=1: the mask's red and alpha as PGMs in t:\\h2) */
+						if (getenv("HALO_H2_MASK_DUMP"))
+						{
+							char dump_path[512];
+							FILE *dump;
+							int c2;
+
+							for (c2 = 2; c2 < 4; c2++)
+							{
+								snprintf(dump_path, sizeof(dump_path), "%s\\mask_%s_%c.pgm", H2_LEVEL_FOLDER,
+									tag_short_name(h2_cache_tag_name(build->cache, s->h2_tag)), c2 == 2 ? 'r' : 'a');
+								if ((dump = fopen(dump_path, "wb")) != NULL)
+								{
+									fprintf(dump, "P5\n%d %d\n255\n", (int)cw, (int)ch);
+									for (i2 = 0; i2 < n; i2++)
+										fputc(argb[4 * i2 + c2], dump);
+									fclose(dump);
+								}
+							}
+						}
+					}
 					for (y = 0; y < side; y++)
 					{
 						for (x = 0; x < side; x++)
@@ -6213,20 +6255,44 @@ plasma_done:;
 		/* (one_add_illum - the teleporters' luminous parts, the Banshee's
 		glow: its map times its colour, the first pixel constant (the
 		two-way teleporter's 6FA2FF blue), added; drawn as its map alone it was
-		white) */
+		white. one_add_illum_no_fog - Backwash's flood lights - puts its
+		tint_color in the first vertex constant (1, .5, .25: orange) with the
+		pixel one white: the two multiplied, H2EK's self_illum_color x
+		tint_color) */
 		if (s->bitmap != NONE && build->bitmaps[s->bitmap].type == 0 && map != NONE &&
-			strstr(template_name, "\\transparent\\one_add_illum") && !strstr(template_name, "one_add_illum_") &&
+			strstr(template_name, "\\transparent\\one_add_illum") &&
+			(!strstr(template_name, "one_add_illum_") || strstr(template_name, "one_add_illum_no_fog")) &&
 			!getenv("HALO_H2_ILLUM_UNTINTED"))
 		{
-			long definition_count, constant_count;
-			unsigned long definitions, constants;
+			long definition_count, constant_count, vertex_count;
+			unsigned long definitions, constants, vertex_constants;
 
 			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
 				h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 0)
 			{
 				unsigned long colour = h2_cache_read32(build->cache, constants) & 0xFFFFFFUL;
 
-				if (colour && colour != 0xFFFFFFUL)
+				if (!colour)
+					colour = 0xFFFFFFUL;
+				if (h2_cache_block(build->cache, definitions + 0x14, 16, &vertex_count, &vertex_constants) && vertex_count > 0)
+				{
+					float tint[3];
+					long c;
+
+					for (c = 0; c < 3; c++)
+					{
+						float v = shader_vertex_constant(build, vertex_constants, vertex_count, 0, c, 1.0f);
+
+						tint[c] = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+					}
+					colour = ((unsigned long)(((colour >> 16) & 0xFF) * tint[0] + 0.5f) << 16) |
+						((unsigned long)(((colour >> 8) & 0xFF) * tint[1] + 0.5f) << 8) |
+						(unsigned long)((colour & 0xFF) * tint[2] + 0.5f);
+				}
+				if (getenv("HALO_H2_DEBUG"))
+					fprintf(stderr, "h2 level: %s: one_add_illum tint %06lx (vertex constants %ld)\n", h2_cache_tag_name(build->cache, tag),
+						colour, vertex_count);
+				if (colour != 0xFFFFFFUL)
 				{
 					long tinted = tinted_bitmap(build, map, colour);
 
@@ -18257,6 +18323,14 @@ H2_ALIGN static boolean h2_level_build_made(
 				as the biped's armour has it) */
 				if (sh->change_colour && sh->multipurpose_bitmap == NONE && !getenv("HALO_H2_BIPED_NO_COLOUR"))
 					write16(region_at(&tags, root + 0x4C), 3);
+				/* (a change colour shader with no reflection - Turf's and
+				Elongation's crates, tex_bump_one/four_change_color -: its mask
+				map (blue the primary's, made above with the base's alpha) must
+				be the shader's multipurpose map too, else the change colour
+				tints every texel, the crates' COBB markings with it) */
+				if (sh->change_colour && sh->specular_multipurpose != NONE && sh->multipurpose_bitmap == NONE &&
+					!(m->has_env && sh->cube_bitmap != NONE))
+					region_reference(&tags, root + 0xBC, 'bitm', tag_id(bitmap_first + sh->specular_multipurpose));
 				if (m->has_env && sh->cube_bitmap != NONE && (sh->specular_multipurpose != NONE || sh->multipurpose_bitmap != NONE))
 				{
 					int c;
