@@ -29,6 +29,15 @@ def own_settings(tmp_path, monkeypatch):
     return path
 
 
+@pytest.fixture(autouse=True)
+def stable_target():
+    """The tests of the stable app's layout: Halo 2 to the stable app's
+    folder (the insider's tests choose it themselves), set back after."""
+    hcv.set_vita_target("stable")
+    yield
+    hcv.set_vita_target(hcv.VITA_TARGET_DEFAULT)
+
+
 @pytest.fixture
 def real_settings_path():
     """The tool's own settings_path (own_settings replaces it)."""

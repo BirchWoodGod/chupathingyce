@@ -99,3 +99,44 @@ def test_levels_of_an_earlier_setup_are_sent_to_halo_2s_folder(tmp_path):
     (bare / "halo2" / "maps" / "sounds_en.dat").write_bytes(b"sounds")
     assert hcv.h2_levels_note(hcv.staged_uploads(str(bare))).startswith("No Halo 2 levels found to send")
     assert hcv.h2_levels_note([]) == ""
+
+
+def test_halo_2_to_the_insider_app(tmp_path):
+    """The insider app's target: Halo 2's files (maps, font, levels and the
+    manifest) to ux0:data/project-ark-insider/halo2, Halo CE's to the stable
+    app's folder as before; the stable app's folder gets none of Halo 2's."""
+    hcv.set_vita_target("insider")
+    assert hcv.H2_MANIFEST_FOLDER == "ux0:data/project-ark-insider/halo2/levels"
+    out = tmp_path / "out"
+    levels = out.joinpath(*hcv.STAGING_H2_LEVELS)
+    levels.mkdir(parents=True)
+    (levels / "zanzibar.map").write_bytes(b"level")
+    (levels / "zanzibar.h2menu").write_bytes(b"menu")
+    (levels / "zanzibar.made").write_text("1.2.0|v1|1|en|mcc\n")
+    (out / "halo2" / "maps").mkdir(parents=True)
+    (out / "halo2" / "maps" / "zanzibar.map").write_bytes(b"mcc map")
+    (out / "halo2" / "h2_fonts").mkdir()
+    (out / "halo2" / "h2_fonts" / "conduit-13").write_bytes(b"font")
+    (out / "maps").mkdir()
+    (out / "maps" / "a10.map").write_bytes(b"halo ce map")
+    items = hcv.staged_uploads(str(out))
+    folders = {item.name: item.folder for item in items}
+    assert folders["a10.map"] == "ux0:data/haloce-vita/maps"
+    assert folders["conduit-13"] == "ux0:data/project-ark-insider/halo2/h2_fonts"
+    assert folders["zanzibar.h2menu"] == "ux0:data/project-ark-insider/halo2/levels"
+    assert sum(1 for item in items if hcv.h2_upload_item(item)) == 3
+    with fakes.MiniVita(str(tmp_path / "vita")) as vita:
+        hcv.upload_files("127.0.0.1", items, vita.port, log=lambda message: None, timeout=5)
+        insider = vita.path("data", "project-ark-insider", "halo2")
+        assert os.path.isfile(os.path.join(insider, "levels", "zanzibar.map"))
+        assert os.path.isfile(os.path.join(insider, "maps", "zanzibar.map"))
+        assert os.path.isfile(os.path.join(insider, "h2_fonts", "conduit-13"))
+        assert os.path.isfile(os.path.join(insider, "levels", hcv.H2_MANIFEST))
+        assert not os.path.exists(vita.path("data", "haloce-vita", "halo2"))
+        assert os.path.isfile(vita.path("data", "haloce-vita", "maps", "a10.map"))
+    # (a PC build's copy: the stable layout always)
+    assert {item.folder for item in hcv.pc_uploads(str(out))} >= {"ux0:data/haloce-vita/halo2/levels"}
+    # (the command line's --target)
+    hcv.set_vita_target("stable")
+    assert hcv.staged_uploads(str(out))[0].folder.startswith("ux0:data/haloce-vita")
+    assert hcv.vita_target() == "stable"
