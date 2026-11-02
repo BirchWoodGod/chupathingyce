@@ -87,6 +87,15 @@ CE_INSTALLER_URL = "https://www.halomaps.org/hce/detail.cfm?fid=410"
 
 # where the game looks for its files on the Vita (README.md, Install)
 VITA_GAME_FOLDER = "ux0:data/haloce-vita"
+# the insider app's own folder (PARK00001, Project Ark Insider): its Halo 2
+# goes there; it reads Halo CE's game files from VITA_GAME_FOLDER (vita_main.c)
+VITA_INSIDER_FOLDER = "ux0:data/project-ark-insider"
+VITA_TARGETS = {"stable": VITA_GAME_FOLDER, "insider": VITA_INSIDER_FOLDER}
+VITA_TARGET_NAMES = {"stable": "Stable app", "insider": "Insider app"}
+# (1.2.0's builds are the insider's: its Halo 2 there unless the stable app is chosen)
+VITA_TARGET_DEFAULT = "insider"
+# where Halo 2's files go on the Vita now: the chosen app's folder (set_vita_target)
+H2_VITA_ROOT = VITA_TARGETS[VITA_TARGET_DEFAULT]
 VITA_VPK_FOLDER = "ux0:data"
 FTP_PORT = 1337
 
@@ -3241,7 +3250,7 @@ class UploadItem:
     size: int
 
 
-def staged_uploads(staging: str) -> List[UploadItem]:
+def staged_uploads(staging: str, h2_root: Optional[str] = None) -> List[UploadItem]:
     """What the steps gathered in `staging`, with where each goes on the
     Vita (README.md's layout): default.xbe, maps/*.map (the game's, Halo PC's
     and any custom maps put there),
@@ -3276,11 +3285,13 @@ def staged_uploads(staging: str) -> List[UploadItem]:
                 check_name(name)
             except InstallerError:
                 continue
-            items.append(UploadItem(full, VITA_GAME_FOLDER + "/" + folder, name, os.path.getsize(full)))
+            # (Halo 2's own folders: the chosen app's, set_vita_target)
+            root = (h2_root or H2_VITA_ROOT) if folder.startswith("halo2/") else VITA_GAME_FOLDER
+            items.append(UploadItem(full, root + "/" + folder, name, os.path.getsize(full)))
     # (levels an earlier Setup made into the output folder's saves/t/h2: sent
     # to Halo 2's own folder too, those of halo2/levels first)
     old = os.path.join(staging, "saves", *STAGING_H2_LEVELS_OLD)
-    levels_folder = VITA_GAME_FOLDER + "/" + "/".join(STAGING_H2_LEVELS)
+    levels_folder = (h2_root or H2_VITA_ROOT) + "/" + "/".join(STAGING_H2_LEVELS)
     if os.path.isdir(old) and not os.path.islink(old):
         taken = {item.name.lower() for item in items if item.folder == levels_folder}
         for name in sorted(os.listdir(old)):
@@ -3300,12 +3311,11 @@ def h2_levels_note(items: Sequence[UploadItem]) -> str:
     """What the upload says of Halo 2's levels: how many files go to
     halo2/levels, or plainly that there are none when Halo 2's maps go
     without them; "" without Halo 2."""
-    levels_folder = VITA_GAME_FOLDER + "/" + "/".join(STAGING_H2_LEVELS)
-    maps_folder = VITA_GAME_FOLDER + "/" + "/".join(STAGING_H2_MAPS)
-    levels = [item for item in items if item.folder == levels_folder]
+    levels = [item for item in items if item.folder.endswith("/" + "/".join(STAGING_H2_LEVELS))]
+    maps_names = {root + "/" + "/".join(STAGING_H2_MAPS) for root in VITA_TARGETS.values()}
     if levels:
         return "Halo 2 levels to send: %d files (%s)" % (len(levels), human_size(sum(item.size for item in levels)))
-    if any(item.folder == maps_folder for item in items):
+    if any(item.folder in maps_names for item in items):
         return ("No Halo 2 levels found to send (none in halo2/levels or saves/t/h2 of the output folder): the Halo 2 "
                 "maps go without them. Run the Halo 2 step to make them.")
     return ""
@@ -3317,19 +3327,37 @@ def h2_levels_note(items: Sequence[UploadItem]) -> str:
 # line a file - its SHA-256, size, place and the level's builder stamp) says
 # what is there; a file whose line differs from the local file's is sent.
 H2_MANIFEST = "h2-manifest.txt"
-H2_MANIFEST_FOLDER = VITA_GAME_FOLDER + "/" + "/".join(STAGING_H2_LEVELS)
+H2_MANIFEST_FOLDER = H2_VITA_ROOT + "/" + "/".join(STAGING_H2_LEVELS)
+
+
+def set_vita_target(target: str) -> str:
+    """The app Halo 2's files go to on the Vita: "stable" (ux0:data/haloce-vita)
+    or "insider" (ux0:data/project-ark-insider). Halo CE's game files go to
+    the stable app's folder either way; the insider app reads them there."""
+    global H2_VITA_ROOT, H2_VITA_FOLDER, H2_MANIFEST_FOLDER
+    if target not in VITA_TARGETS:
+        raise InstallerError("No such app: %s (stable or insider)" % target)
+    H2_VITA_ROOT = VITA_TARGETS[target]
+    H2_VITA_FOLDER = H2_VITA_ROOT + "/halo2"
+    H2_MANIFEST_FOLDER = H2_VITA_ROOT + "/" + "/".join(STAGING_H2_LEVELS)
+    return H2_VITA_ROOT
+
+
+def vita_target() -> str:
+    """The app Halo 2's files go to now."""
+    return next(name for name, folder in VITA_TARGETS.items() if folder == H2_VITA_ROOT)
 H2_MANIFEST_MAXIMUM = 1 << 20
 # where Halo 2 goes on the Vita, as the size texts say it
-H2_VITA_FOLDER = VITA_GAME_FOLDER + "/halo2"
+H2_VITA_FOLDER = H2_VITA_ROOT + "/halo2"
 HASH_CACHE_FILE = "hash-cache.json"
 
 
 def h2_upload_item(item: UploadItem) -> bool:
     """Whether an upload is one of Halo 2's, resumed by content."""
     name = item.name.lower()
-    if item.folder == H2_MANIFEST_FOLDER:
+    if item.folder in {root + "/" + "/".join(STAGING_H2_LEVELS) for root in VITA_TARGETS.values()}:
         return name != H2_MANIFEST
-    if item.folder == VITA_GAME_FOLDER + "/" + "/".join(STAGING_H2_MAPS):
+    if item.folder in {root + "/" + "/".join(STAGING_H2_MAPS) for root in VITA_TARGETS.values()}:
         stem = name[:-4] if name.endswith(".map") else ""
         stems = {file for file, _ in H2_MULTIPLAYER_MAPS + H2_CAMPAIGN_MAPS} | set(H2_RENAMED.values()) | \
             set(H2_SHARED_MAPS) | {H2_CAMPAIGN_SHARED_MAP}
@@ -3398,6 +3426,8 @@ def item_stamp(item: UploadItem) -> str:
 # -- what is already there (the What Is There page): the app, the shader
 # compiler, Halo CE's game files in either layout, Halo 2's levels
 VITA_APP_FOLDER = "ux0:app/HCEV00001"  # tools/vita_build.py TITLE_ID
+# (the insider app's: tools/vita_build.py's insider variant)
+VITA_INSIDER_APP_FOLDER = "ux0:app/PARK00001"
 VITA_SHADER_COMPILER = ("ur0:data", "libshacccg.suprx")
 # the Xbox game's multiplayer maps (the PC game added six more)
 XBOX_MULTIPLAYER_MAPS = ("beavercreek", "sidewinder", "damnation", "ratrace", "prisoner", "hangemhigh", "chillout",
@@ -3505,7 +3535,9 @@ def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H
     def local_size(folder: str, name: str) -> Optional[int]:
         if not staging:
             return None
-        relative = folder[len(VITA_GAME_FOLDER):].strip("/")
+        root = next((root for root in VITA_TARGETS.values() if folder == root or folder.startswith(root + "/")),
+                    VITA_GAME_FOLDER)
+        relative = folder[len(root):].strip("/")
         path = os.path.join(staging, *([part for part in relative.split("/") if part] + [name]))
         return os.path.getsize(path) if os.path.isfile(path) else None
 
@@ -3525,9 +3557,11 @@ def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H
 
     ce = GameStatus("halo-ce")
     game = VITA_GAME_FOLDER
-    if exists(VITA_APP_FOLDER):
+    # (the app Halo 2 goes to: the insider's own when it is chosen)
+    app_folder = VITA_INSIDER_APP_FOLDER if H2_VITA_ROOT == VITA_INSIDER_FOLDER else VITA_APP_FOLDER
+    if exists(app_folder):
         ce.found = True
-        ce.version = parse_sfo(client.download(vita_path(VITA_APP_FOLDER, "sce_sys"), "param.sfo",
+        ce.version = parse_sfo(client.download(vita_path(app_folder, "sce_sys"), "param.sfo",
                                                SFO_MAXIMUM)).get("APP_VER", "")
     else:
         ce.missing.append("the game (its VPK)")
@@ -3562,8 +3596,10 @@ def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H
     h2 = GameStatus("halo-2")
     levels: Dict[str, Tuple[str, int]] = {}
     manifest: Dict[str, Tuple[str, int, str]] = {}
-    for folder in H2_VITA_LEVEL_FOLDERS:
-        full = game + "/" + folder
+    # (the chosen app's Halo 2 - the insider's reads its own levels alone, and
+    # Halo 2's maps in the stable app's maps/ too, an earlier Setup's)
+    for folder in H2_VITA_LEVEL_FOLDERS if H2_VITA_ROOT == VITA_GAME_FOLDER else H2_VITA_LEVEL_FOLDERS[:1]:
+        full = H2_VITA_ROOT + "/" + folder
         for name, entry in listing(full).items():
             if not entry.directory:
                 levels.setdefault(name, (full, entry.size))
@@ -3571,7 +3607,7 @@ def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H
             manifest.update(read_manifest(client.download(vita_path(full), H2_MANIFEST, H2_MANIFEST_MAXIMUM)))
     h2_maps: Dict[str, Tuple[str, int]] = {}
     for folder in H2_VITA_MAPS_FOLDERS:
-        full = game + "/" + folder
+        full = (H2_VITA_ROOT if folder.startswith("halo2/") else game) + "/" + folder
         for name, entry in listing(full).items():
             if not entry.directory:
                 h2_maps.setdefault(name, (full, entry.size))
@@ -3823,7 +3859,7 @@ def find_pc_builds() -> List[str]:
 
 def pc_uploads(staging: str) -> List[UploadItem]:
     """What goes to a PC build: what was gathered, without the movies."""
-    return [item for item in staged_uploads(staging)
+    return [item for item in staged_uploads(staging, VITA_GAME_FOLDER)
             if item.folder != VITA_GAME_FOLDER + "/" + STAGING_MOVIES]
 
 
@@ -4566,6 +4602,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--out", default=default_output_folder(),
                         help="the folder the files are gathered in (default: %(default)s)")
+    parser.add_argument("--target", choices=sorted(VITA_TARGETS), default=VITA_TARGET_DEFAULT,
+                        help="the Vita app Halo 2 goes to: insider (Project Ark Insider, %s; the default for "
+                             "1.2.0's builds) or stable (Halo CE, %s). Halo CE's files go to the stable app's "
+                             "folder either way: the insider app reads them there" % (VITA_INSIDER_FOLDER, VITA_GAME_FOLDER))
     parser.add_argument("--uninstall", nargs="?", const="", metavar="FOLDER",
                         help="open the window to uninstall the PC install (what Apps & Features runs)")
     commands = parser.add_subparsers(dest="command")
@@ -4628,6 +4668,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     step = commands.add_parser("selftest", help="check this copy of the tool (the window, ffmpeg)")
     step.add_argument("--report", help="write the results to this file too")
     arguments = parser.parse_args(argv)
+    set_vita_target(arguments.target)
     if arguments.command == "selftest":
         return self_test(arguments.report)
 
@@ -5093,6 +5134,10 @@ class InstallerWindow:
         self.h2_estimate = var()
         self.h2_space_ok = tkinter.BooleanVar(value=False)
         self.transfer = var(value="ftp")
+        # (the Vita app Halo 2 goes to: set_vita_target)
+        self.vita_target = var(value=VITA_TARGET_DEFAULT)
+        set_vita_target(VITA_TARGET_DEFAULT)
+        self.vita_target.trace_add("write", lambda *unused: set_vita_target(self.vita_target.get()))
 
         self.style = ttk.Style(root)
         self.theme = _native_theme(self.style)
@@ -5911,6 +5956,14 @@ class InstallerWindow:
         ttk.Radiobutton(row, text="Send over FTP", value="ftp", variable=self.transfer).pack(side="left")
         ttk.Radiobutton(row, text="Only gather them in that folder; I copy them with VitaShell's USB mode", value="usb",
                         variable=self.transfer).pack(side="left", padx=(px(12), 0))
+        if self.halo2:
+            # (which app Halo 2 goes to: the insider's own folder, or the stable app's)
+            row = ttk.Frame(self.body)
+            row.pack(fill="x", pady=(px(6), 0))
+            ttk.Label(row, text="Halo 2 for:").pack(side="left")
+            for target in ("insider", "stable"):
+                ttk.Radiobutton(row, text="%s (%s)" % (VITA_TARGET_NAMES[target], VITA_TARGETS[target]), value=target,
+                                variable=self.vita_target).pack(side="left", padx=(px(8), 0))
         if self.halo2 and self.h2_plan is not None:
             ttk.Checkbutton(self.body, text="ux0: has at least %s free (VitaShell shows the free space at the bottom "
                             "when you open ux0:)" % human_size(self.h2_plan.vita_free_needed),

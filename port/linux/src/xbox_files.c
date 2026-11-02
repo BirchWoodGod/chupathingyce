@@ -561,6 +561,129 @@ static int mcc_search_installed(char *out, int quiet)
 }
 #endif
 
+/* (port) HALO_READ_FALLBACK="own=other;own2=other2": a host folder or file
+`own` of this app's that, where it lacks a file, reads the one at the same
+place under `other` - another app's, only read: the Vita's insider app reads
+Halo CE's game files (its maps, default.xbe, movies, MCC's content) from the
+stable app's folder (vita_main.c). A path under an `other` is never written
+(read_fallback_write_refused), and a folder of `own`'s lists the `other`'s
+files it lacks too (find_first_file) */
+enum { READ_FALLBACKS = 8 };
+static struct read_fallback
+{
+	char own[512], other[512];
+} read_fallbacks[READ_FALLBACKS];
+static int read_fallback_count = -1;
+
+static void read_fallbacks_load(void)
+{
+	const char *setting = getenv("HALO_READ_FALLBACK");
+	char list[2048];
+	char *pair, *save = NULL;
+
+	read_fallback_count = 0;
+	if (!setting || !*setting)
+		return;
+	snprintf(list, sizeof(list), "%s", setting);
+	for (pair = strtok_r(list, ";", &save); pair && read_fallback_count < READ_FALLBACKS; pair = strtok_r(NULL, ";", &save))
+	{
+		char *equals = strchr(pair, '=');
+
+		if (!equals || equals == pair || !equals[1])
+			continue;
+		*equals = 0;
+		snprintf(read_fallbacks[read_fallback_count].own, sizeof(read_fallbacks[0].own), "%s", pair);
+		snprintf(read_fallbacks[read_fallback_count].other, sizeof(read_fallbacks[0].other), "%s", equals + 1);
+		trim_separators(read_fallbacks[read_fallback_count].own);
+		trim_separators(read_fallbacks[read_fallback_count].other);
+		platform_log("files: %s read from %s where it lacks a file (never written there)",
+			read_fallbacks[read_fallback_count].own, read_fallbacks[read_fallback_count].other);
+		read_fallback_count++;
+	}
+}
+
+/* whether `path` is `prefix` or under it (case-insensitive, as the Vita's
+file system) - the rest after it, from its separator, in *rest */
+static int path_under(const char *path, const char *prefix, const char **rest)
+{
+	size_t length = strlen(prefix);
+
+	if (!length || strncasecmp(path, prefix, length) || (path[length] && path[length] != '/' && path[length] != '\\'))
+		return 0;
+	if (rest)
+		*rest = path + length;
+	return 1;
+}
+
+/* the other app's file for this app's `host_path` that does not exist: into
+`out`, TRUE when there is one */
+static int read_fallback_of(const char *host_path, char *out, unsigned long out_size)
+{
+	int index;
+
+	if (read_fallback_count < 0)
+		read_fallbacks_load();
+	for (index = 0; index < read_fallback_count; index++)
+	{
+		const char *rest;
+		struct posix_file_information information;
+
+		if (!path_under(host_path, read_fallbacks[index].own, &rest))
+			continue;
+		if (posix_stat(host_path, &information) == 0)
+			return 0;
+		snprintf(out, out_size, "%s%s", read_fallbacks[index].other, rest);
+		return posix_stat(out, &information) == 0;
+	}
+	return 0;
+}
+
+/* the other app's folder for this app's folder `host_directory` (whose
+listing takes the other's files it lacks): into `out` */
+static int read_fallback_directory(const char *host_directory, char *out, unsigned long out_size)
+{
+	int index;
+
+	if (read_fallback_count < 0)
+		read_fallbacks_load();
+	for (index = 0; index < read_fallback_count; index++)
+	{
+		const char *rest;
+
+		if (path_under(host_directory, read_fallbacks[index].own, &rest))
+		{
+			snprintf(out, out_size, "%s%s", read_fallbacks[index].other, rest);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* a write, a deletion or a rename under another app's folder: refused */
+static int read_fallback_write_refused(const char *host_path)
+{
+	int index;
+
+	if (read_fallback_count < 0)
+		read_fallbacks_load();
+	for (index = 0; index < read_fallback_count; index++)
+	{
+		if (path_under(host_path, read_fallbacks[index].other, NULL))
+		{
+			platform_log("files: refused: a write to another app's folder (%s); it is only read", host_path);
+			SetLastError(ERROR_ACCESS_DENIED);
+			errno = EACCES;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+int platform_host_path_read_only(const char *host_path)
+{
+	return read_fallback_write_refused(host_path);
+}
+
 static void mcc_root_find(void)
 {
 	const char *setting = mcc_root_setting_now();
@@ -610,6 +733,25 @@ search:
 	snprintf(path, sizeof(path), "%s/mcc", platform_data_root());
 	if (mcc_root_try(path))
 		goto found;
+	/* (another app's content folder, only read: HALO_READ_FALLBACK's pairs
+	of an mcc folder - the Vita's insider app reads the stable app's) */
+	{
+		int index;
+
+		if (read_fallback_count < 0)
+			read_fallbacks_load();
+		for (index = 0; index < read_fallback_count; index++)
+		{
+			size_t length = strlen(read_fallbacks[index].own);
+
+			if (length >= 4 && !strcasecmp(read_fallbacks[index].own + length - 4, "/mcc"))
+			{
+				snprintf(path, sizeof(path), "%s", read_fallbacks[index].other);
+				if (mcc_root_try(path))
+					goto found;
+			}
+		}
+	}
 #ifndef HALO_NOT_DESKTOP
 	if (mcc_search_installed(path, 0) && mcc_root_try(path))
 		goto found;
@@ -713,6 +855,8 @@ int platform_host_path_is_mcc(const char *host_path)
 folder */
 static int mcc_write_refused(const char *host_path)
 {
+	if (read_fallback_write_refused(host_path))
+		return 1;
 	if (!platform_host_path_is_mcc(host_path))
 		return 0;
 	platform_log("content: refused: a write to the Halo content folder (%s); it is only read", host_path);
@@ -858,6 +1002,31 @@ void platform_translate_path(const char *xbox_path, char *host_path, unsigned lo
 				cursor = name + 4;
 			}
 		}
+		{
+			/* HALO_HALO2_ROOT: Halo 2's own folder (d:\\halo2: its maps, levels
+			and font, h2_level.h) somewhere else - the Vita's beside its maps,
+			ux0:data/haloce-vita/halo2, where Setup sends it, not in data/ */
+			static const char *halo2_root = (const char *)1;
+
+			if (halo2_root == (const char *)1)
+			{
+				halo2_root = getenv("HALO_HALO2_ROOT");
+				if (halo2_root && !*halo2_root)
+					halo2_root = NULL;
+			}
+			if (halo2_root && !strcmp(resolved, platform_data_root()))
+			{
+				const char *name = cursor;
+
+				while (*name == '\\' || *name == '/')
+					name++;
+				if (!strncasecmp(name, "halo2", 5) && (name[5] == '\\' || name[5] == '/' || !name[5]))
+				{
+					snprintf(resolved, sizeof(resolved), "%s", halo2_root);
+					cursor = name + 5;
+				}
+			}
+		}
 	}
 
 components:
@@ -904,6 +1073,17 @@ components:
 		length = strlen(resolved);
 		snprintf(resolved + length, sizeof(resolved) - length, "/%s", on_disk);
 	}
+	/* (a file this app lacks that the other app's folder has: that one,
+	HALO_READ_FALLBACK) */
+	{
+		char other[1100];
+
+		if (read_fallback_count != 0 && read_fallback_of(resolved, other, sizeof(other)))
+		{
+			snprintf(host_path, host_path_size, "%s", other);
+			return;
+		}
+	}
 	snprintf(host_path, host_path_size, "%s", resolved);
 }
 
@@ -946,6 +1126,13 @@ void *platform_read_file_in_parent_folder(const char *xbox_directory, const char
 	if (!posix_find_entry_case_insensitive(folder, name, on_disk, sizeof(on_disk)))
 		snprintf(on_disk, sizeof(on_disk), "%s", name);
 	snprintf(path, sizeof(path), "%s/%s", folder, on_disk);
+	{
+		/* (the other app's, HALO_READ_FALLBACK, when this one has none) */
+		char other[1100];
+
+		if (read_fallback_count != 0 && read_fallback_of(path, other, sizeof(other)))
+			snprintf(path, sizeof(path), "%s", other);
+	}
 	if (host_path && host_path_size)
 		snprintf(host_path, host_path_size, "%s", path);
 	file = fopen(path, "rb");
@@ -2051,12 +2238,21 @@ struct platform_find
 	void *directory;
 	char directory_path[1024];
 	char pattern[MAX_PATH];
+	/* (the other app's folder, listed after this one's: the files it has
+	that this one lacks - HALO_READ_FALLBACK) */
+	char own_path[1024];
+	int other;
 };
 
 static void find_destroy(struct platform_handle *handle)
 {
 	struct platform_find *find = handle->data;
 
+	if (!find->directory)
+	{
+		free(find);
+		return;
+	}
 	posix_directory_close(find->directory);
 	free(find);
 }
@@ -2096,7 +2292,9 @@ static BOOL find_next_entry(struct platform_find *find, LPWIN32_FIND_DATAA data)
 {
 	char name[MAX_PATH];
 
-	while (posix_directory_next(find->directory, name, sizeof(name)))
+	for (;;)
+	{
+	while (find->directory && posix_directory_next(find->directory, name, sizeof(name)))
 	{
 		char full_path[1400];
 		struct posix_file_information information;
@@ -2104,6 +2302,15 @@ static BOOL find_next_entry(struct platform_find *find, LPWIN32_FIND_DATAA data)
 
 		if (!wildcard_match(find->pattern, name))
 			continue;
+		/* (the other app's: only what this app's folder lacks) */
+		if (find->other)
+		{
+			char own_entry[1400];
+
+			snprintf(own_entry, sizeof(own_entry), "%s/%s", find->own_path, name);
+			if (posix_stat(own_entry, &information) == 0)
+				continue;
+		}
 		snprintf(full_path, sizeof(full_path), "%s/%s", find->directory_path, name);
 		if (posix_stat(full_path, &information) != 0)
 			continue;
@@ -2117,6 +2324,25 @@ static BOOL find_next_entry(struct platform_find *find, LPWIN32_FIND_DATAA data)
 		data->nFileSizeLow = attributes.nFileSizeLow;
 		snprintf(data->cFileName, sizeof(data->cFileName), "%s", name);
 		return TRUE;
+	}
+	/* (this app's folder listed: the other app's next, once) */
+	if (!find->other && find->own_path[0])
+	{
+		char other[1024];
+
+		find->other = 1;
+		if (find->directory)
+			posix_directory_close(find->directory);
+		find->directory = NULL;
+		if (read_fallback_directory(find->own_path, other, sizeof(other)))
+		{
+			snprintf(find->directory_path, sizeof(find->directory_path), "%s", other);
+			find->directory = posix_directory_open(other);
+		}
+		if (find->directory)
+			continue;
+	}
+	break;
 	}
 	SetLastError(ERROR_NO_MORE_FILES);
 	return FALSE;
@@ -2148,6 +2374,22 @@ static HANDLE find_first_file(LPCSTR file_name, LPWIN32_FIND_DATAA data)
 	}
 	platform_translate_path(xbox_directory, find->directory_path, sizeof(find->directory_path));
 	find->directory = posix_directory_open(find->directory_path);
+	/* (a folder of this app's with another app's beside it, HALO_READ_FALLBACK:
+	both listed - this one's, then the other's files it lacks) */
+	{
+		char other[1024];
+
+		if (read_fallback_count != 0 && read_fallback_directory(find->directory_path, other, sizeof(other)))
+		{
+			snprintf(find->own_path, sizeof(find->own_path), "%s", find->directory_path);
+			if (!find->directory)
+			{
+				find->other = 1;
+				snprintf(find->directory_path, sizeof(find->directory_path), "%s", other);
+				find->directory = posix_directory_open(other);
+			}
+		}
+	}
 	if (!find->directory)
 	{
 		platform_set_last_error_from_errno(errno);

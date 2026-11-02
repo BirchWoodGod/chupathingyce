@@ -302,6 +302,25 @@ optional) goes too, so the game skips that movie as one it does not have
 rather than trying to open it */
 #define MOVIE_STAND_IN "mp4 stand-in"
 
+/* a movie's MP4 (its name without .mp4): this app's movies/, else - the
+insider app - the stable app's, only read (HALO_VITA_STABLE_DATA_DIRECTORY).
+TRUE when there is one, into `path` */
+int vita_host_movie_path(const char *name, int length, char *path, unsigned long path_size)
+{
+	SceIoStat stat;
+
+	snprintf(path, path_size, VITA_DATA_DIRECTORY "/movies/%.*s.mp4", length, name);
+	if (sceIoGetstat(path, &stat) >= 0)
+		return 1;
+#ifdef HALO_VITA_INSIDER
+	snprintf(path, path_size, HALO_VITA_STABLE_DATA_DIRECTORY "/movies/%.*s.mp4", length, name);
+	if (sceIoGetstat(path, &stat) >= 0)
+		return 1;
+	snprintf(path, path_size, VITA_DATA_DIRECTORY "/movies/%.*s.mp4", length, name);
+#endif
+	return 0;
+}
+
 static void movie_placeholders_remove_stale(void)
 {
 	SceUID directory = sceIoDopen(VITA_DEFAULT_DATA_ROOT "/bink");
@@ -321,10 +340,8 @@ static void movie_placeholders_remove_stale(void)
 			entry.d_stat.st_size == sizeof(MOVIE_STAND_IN) - 1 && stale_count < 16)
 		{
 			char path[160];
-			SceIoStat stat;
 
-			snprintf(path, sizeof(path), VITA_DATA_DIRECTORY "/movies/%.*s.mp4", (int)(length - 4), entry.d_name);
-			if (sceIoGetstat(path, &stat) < 0)
+			if (!vita_host_movie_path(entry.d_name, (int)(length - 4), path, sizeof(path)))
 				snprintf(stale[stale_count++], sizeof(stale[0]), "%s", entry.d_name);
 		}
 		memset(&entry, 0, sizeof(entry));
@@ -342,13 +359,24 @@ static void movie_placeholders_remove_stale(void)
 	}
 }
 
+static void movie_placeholders_of(const char *movies);
+
 static void movie_placeholders(void)
+{
+	movie_placeholders_remove_stale();
+	movie_placeholders_of(VITA_DATA_DIRECTORY "/movies");
+#ifdef HALO_VITA_INSIDER
+	/* (the stable app's movies too: read from there, bink_vita.c) */
+	movie_placeholders_of(HALO_VITA_STABLE_DATA_DIRECTORY "/movies");
+#endif
+}
+
+static void movie_placeholders_of(const char *movies)
 {
 	SceUID directory;
 	SceIoDirent entry;
 
-	movie_placeholders_remove_stale();
-	directory = sceIoDopen(VITA_DATA_DIRECTORY "/movies");
+	directory = sceIoDopen(movies);
 	if (directory < 0)
 		return;
 	sceIoMkdir(VITA_DEFAULT_DATA_ROOT "/bink", 0777);
@@ -377,6 +405,135 @@ static void movie_placeholders(void)
 	}
 	sceIoDclose(directory);
 }
+
+#ifdef HALO_VITA_INSIDER
+/* ---------- the insider app's first start
+
+Its folder begun from the stable app's (copied, never moved: the stable app
+keeps its own): the settings panel's choices and config.toml, the profiles
+and saved games (saves/u), the friends folder (the friend identity, so the
+friends and the tester flame carry over) and a dropped tester list. Not the
+caches (saves/z, saves/t), the Halo 2 levels of an earlier Setup, env.txt
+(the insider's own) or the logs. Once: a marker says it was done. */
+#define INSIDER_COPIED VITA_DATA_DIRECTORY "/copied-from-stable.txt"
+#define INSIDER_COPY_FILE_MAXIMUM (64 * 1024 * 1024)
+
+static unsigned long insider_copied_files, insider_copied_bytes, insider_copy_failures;
+
+static void insider_copy_file(const char *from, const char *to)
+{
+	SceUID source = sceIoOpen(from, SCE_O_RDONLY, 0), destination;
+	static char buffer[64 * 1024];
+	unsigned long total = 0;
+	int read;
+
+	if (source < 0)
+		return;
+	destination = sceIoOpen(to, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+	if (destination < 0)
+	{
+		sceIoClose(source);
+		insider_copy_failures++;
+		return;
+	}
+	while ((read = sceIoRead(source, buffer, sizeof(buffer))) > 0 && total < INSIDER_COPY_FILE_MAXIMUM)
+	{
+		if (sceIoWrite(destination, buffer, (SceSize)read) != read)
+		{
+			insider_copy_failures++;
+			break;
+		}
+		total += (unsigned long)read;
+	}
+	sceIoClose(destination);
+	sceIoClose(source);
+	insider_copied_files++;
+	insider_copied_bytes += total;
+}
+
+static void insider_copy_folder(const char *from, const char *to, int depth)
+{
+	SceUID directory = sceIoDopen(from);
+	SceIoDirent entry;
+
+	if (directory < 0 || depth > 6)
+	{
+		if (directory >= 0)
+			sceIoDclose(directory);
+		return;
+	}
+	sceIoMkdir(to, 0777);
+	memset(&entry, 0, sizeof(entry));
+	while (sceIoDread(directory, &entry) > 0)
+	{
+		char source[512], destination[512];
+
+		if (!strcmp(entry.d_name, ".") || !strcmp(entry.d_name, ".."))
+			continue;
+		snprintf(source, sizeof(source), "%s/%s", from, entry.d_name);
+		snprintf(destination, sizeof(destination), "%s/%s", to, entry.d_name);
+		if (SCE_S_ISDIR(entry.d_stat.st_mode))
+			insider_copy_folder(source, destination, depth + 1);
+		else if (entry.d_stat.st_size <= INSIDER_COPY_FILE_MAXIMUM)
+			insider_copy_file(source, destination);
+		memset(&entry, 0, sizeof(entry));
+	}
+	sceIoDclose(directory);
+}
+
+static void insider_first_start(void)
+{
+	static const char *const files[] = { "settings.txt", "data/config.toml", "testers.txt" };
+	static const char *const folders[] = { "saves/u", "friends" };
+	SceIoStat stat;
+	unsigned index;
+	char message[256];
+
+	if (sceIoGetstat(INSIDER_COPIED, &stat) >= 0)
+		return;
+	if (sceIoGetstat(HALO_VITA_STABLE_DATA_DIRECTORY, &stat) < 0)
+	{
+		vita_host_log("vita: insider app's first start: no stable app's folder to begin from");
+	}
+	else
+	{
+		sceIoMkdir(VITA_DATA_DIRECTORY "/data", 0777);
+		sceIoMkdir(VITA_DATA_DIRECTORY "/saves", 0777);
+		for (index = 0; index < sizeof(files) / sizeof(files[0]); index++)
+		{
+			char from[256], to[256];
+
+			snprintf(from, sizeof(from), HALO_VITA_STABLE_DATA_DIRECTORY "/%s", files[index]);
+			snprintf(to, sizeof(to), VITA_DATA_DIRECTORY "/%s", files[index]);
+			if (sceIoGetstat(from, &stat) >= 0 && sceIoGetstat(to, &stat) < 0)
+				insider_copy_file(from, to);
+		}
+		for (index = 0; index < sizeof(folders) / sizeof(folders[0]); index++)
+		{
+			char from[256], to[256];
+
+			snprintf(from, sizeof(from), HALO_VITA_STABLE_DATA_DIRECTORY "/%s", folders[index]);
+			snprintf(to, sizeof(to), VITA_DATA_DIRECTORY "/%s", folders[index]);
+			if (sceIoGetstat(to, &stat) < 0)
+				insider_copy_folder(from, to, 0);
+		}
+		snprintf(message, sizeof(message), "vita: insider app's first start: %lu files (%lu KB) copied from "
+			HALO_VITA_STABLE_DATA_DIRECTORY " (settings, profiles and saves, friends)%s", insider_copied_files,
+			insider_copied_bytes / 1024, insider_copy_failures ? "; some could not be written" : "");
+		vita_host_log(message);
+	}
+	{
+		SceUID marker = sceIoOpen(INSIDER_COPIED, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+
+		if (marker >= 0)
+		{
+			snprintf(message, sizeof(message), "%lu files from " HALO_VITA_STABLE_DATA_DIRECTORY "\n", insider_copied_files);
+			sceIoWrite(marker, message, strlen(message));
+			sceIoClose(marker);
+		}
+	}
+}
+#endif
 
 /* ---------- the missing data screen
 
@@ -909,6 +1066,25 @@ int main(int argc, char **argv)
 #ifdef HALO_VITA_H2_PREVIEW
 		/* (the preview: its own maps folder only) */
 		int xita = 0;
+#elif defined(HALO_VITA_INSIDER)
+		/* (the insider app: its own maps folder, made if it is not there,
+		with the stable app's game files read where it lacks them - the maps,
+		default.xbe beside them, MCC's content - and never written there:
+		xbox_files.c's HALO_READ_FALLBACK. Its movies likewise:
+		vita_host_movie_path) */
+		int stable = sceIoGetstat(HALO_VITA_STABLE_DATA_DIRECTORY "/maps/ui.map", &stat) >= 0;
+		int xita = 0;
+
+		sceIoMkdir(VITA_DEFAULT_MAPS_ROOT, 0777);
+		setenv("HALO_READ_FALLBACK",
+			VITA_DEFAULT_MAPS_ROOT "=" HALO_VITA_STABLE_DATA_DIRECTORY "/maps;"
+			VITA_DATA_DIRECTORY "/default.xbe=" HALO_VITA_STABLE_DATA_DIRECTORY "/default.xbe;"
+			VITA_DATA_DIRECTORY "/mcc=" HALO_VITA_STABLE_DATA_DIRECTORY "/mcc;"
+			VITA_DEFAULT_DATA_ROOT "/mcc=" HALO_VITA_STABLE_DATA_DIRECTORY "/data/mcc", 0);
+		vita_host_log(own ? "vita: insider app, its own Halo CE maps" : stable ?
+			"vita: insider app, Halo CE's game files read from " HALO_VITA_STABLE_DATA_DIRECTORY " (never written there)" :
+			"vita: insider app: no Halo CE maps in its folder or the stable app's");
+		own = own || stable;
 #else
 		int xita = !own && sceIoGetstat(VITA_XITA_MAPS_ROOT "/ui.map", &stat) >= 0;
 #endif
@@ -918,6 +1094,9 @@ int main(int argc, char **argv)
 			show_missing_data();
 	}
 	setenv("HALO_SAVE_ROOT", VITA_DATA_DIRECTORY "/saves", 0);
+	/* (Halo 2's own folder, d:\\halo2, beside the maps where Setup sends it:
+	ux0:data/haloce-vita/halo2, not in data/) */
+	setenv("HALO_HALO2_ROOT", VITA_DATA_DIRECTORY "/halo2", 0);
 	setenv("HALO_NET_ONLINE", "false", 0);
 	/* the Vita's 16:9 screen: 480 lines of 848 columns (the port widens the
 	3D view and centres the menus) */
@@ -929,6 +1108,9 @@ int main(int argc, char **argv)
 	loads; an env.txt line changes them) */
 	setenv("HALO_FRAME_TIMING", "300", 0);
 	vita_host_log("vita: Halo 2 preview (test) build, data in " HALO_VITA_DATA_DIRECTORY);
+#endif
+#ifdef HALO_VITA_INSIDER
+	insider_first_start();
 #endif
 	read_environment_file();
 	vita_settings_load();
