@@ -42,8 +42,8 @@ the fonts). The left of the list sits in the wide screen's margin (x below 0 of 
 	</bitmap>
 	<strings name="online/main_items">
 		<string text="SERVER BROWSER"/>
-		<string text="CUSTOM GAMES"/>
-		<string text="FORGE"/>
+		<string text="HOST MULTIPLAYER"/>
+		<string text="HOST FORGE"/>
 		<string text="CAMPAIGN"/>
 		<string text="CUSTOMIZATION"/>
 		<string text="FRIENDS"/>
@@ -97,36 +97,26 @@ the fonts). The left of the list sits in the wide screen's margin (x below 0 of 
 		<on event="a start" open="online/exit/screen"/>
 	</widget>
 	<widget name="online/main/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
-		<child widget="online/main/campaign" x="0" y="0"/>
-		<child widget="online/main/browse" x="0" y="19"/>
+		<child widget="online/main/browse" x="0" y="0"/>
+		<child widget="online/main/campaign" x="0" y="19"/>
 		<child widget="online/main/multiplayer" x="0" y="38"/>
 		<child widget="online/main/forge" x="0" y="57"/>
+		<child widget="online/main/customization" x="0" y="76"/>
+		<child widget="online/main/mods" x="0" y="95"/>
+		<child widget="online/main/exit" x="0" y="114"/>
 	</widget>
 
-	<!-- (SETTINGS, on the main menu's Back/Select or Start: CUSTOMIZATION, MOD MANAGER and SWITCH MENU, which were rows of the
-	main menu, then the settings panel with every option it has (ALL SETTINGS) and, on the desktop, QUIT) -->
-	<widget name="online/settings/customization" type="text" width="208" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1" string_list="online/main_items" string_index="4">
-		<on event="a" open="ui\shell\main_menu\settings_select\player_setup\player_profile_select_screen" label="settings"/>
-	</widget>
-	<widget name="online/settings/mods" type="text" width="208" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1" string_list="online/main_items" string_index="7">
-		<on event="a" run="port h3 mods init" open="h3/mods/screen"/>
-	</widget>
+	<!-- (SETTINGS, on the main menu's Back/Select or Start: SWITCH MENU and the settings panel with every option it has (ALL SETTINGS); EXIT is the main menu's, desktop only) -->
 	<widget name="online/settings/hub" type="text" width="208" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1" string_list="online/main_items" string_index="10">
 		<on event="a" open="online/hub/screen"/>
 	</widget>
 	<widget name="online/settings/panel_row" type="text" width="208" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1" string_list="online/main_items" string_index="12">
 		<on event="a" run="port settings panel" open="ui\shell\main_menu\settings_select\player_setup\player_profile_select_screen" label="settings"/>
 	</widget>
-	<widget name="online/settings/quit" type="text" width="208" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1" string_list="online/main_items" string_index="13">
-		<on event="a" open="online/exit/screen"/>
-	</widget>
 	<widget name="online/settings/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<data input="port online settings"/>
-		<child widget="online/settings/customization" x="0" y="0"/>
-		<child widget="online/settings/mods" x="0" y="18"/>
-		<child widget="online/settings/hub" x="0" y="36"/>
-		<child widget="online/settings/panel_row" x="0" y="54"/>
-		<child widget="online/settings/quit" x="0" y="72"/>
+		<child widget="online/settings/hub" x="0" y="0"/>
+		<child widget="online/settings/panel_row" x="0" y="18"/>
 	</widget>
 	<widget name="online/settings/title" type="text" left="2" top="36" width="630" height="34" font="online/font_header" color="#FFF2F6FA" text_y="1" string_list="online/main_items" string_index="8"/>
 	<widget name="online/settings/screen" flags="pass_unhandled_to_focused_child">
@@ -143,8 +133,8 @@ the fonts). The left of the list sits in the wide screen's margin (x below 0 of 
 	</widget>
 
 	<widget name="online/main/haze" left="0" top="0" width="640" height="480" bitmap="online/haze"/>
-	<widget name="online/main/panel" left="-50" top="266" width="229" height="194" bitmap="online/main_panel"/>
-	<widget name="online/main/version" type="text" left="-48" top="360" width="225" height="14" align="right" font="online/font_small" color="#FF8EA2BC">
+	<widget name="online/main/panel" left="-50" top="250" width="229" height="214" bitmap="online/main_panel"/>
+	<widget name="online/main/version" type="text" left="-48" top="400" width="225" height="14" align="right" font="online/font_small" color="#FF8EA2BC">
 		<data input="port online version"/>
 	</widget>
 	<widget name="online/main/foot" left="-50" top="424" width="229" height="26" bitmap="online/footer"/>
@@ -181,6 +171,6 @@ the fonts). The left of the list sits in the wide screen's margin (x below 0 of 
 		<child widget="online/lobby/main/nameplate"/>
 		<child widget="online/lobby/main/party_plates"/>
 		<child widget="online/lobby/main/servers"/>
-		<child widget="online/main/list" x="-50" y="275"/>
+		<child widget="online/main/list" x="-50" y="259"/>
 	</widget>
 </menus>
