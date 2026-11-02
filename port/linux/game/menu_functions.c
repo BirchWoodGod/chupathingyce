@@ -78,6 +78,7 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 
 #include "cseries.h"
 #include "h2_skulls.h"
+#include "game_manager.h"
 #include "interface/ui_widget.h"
 #include "tag_files/tag_groups.h"
 #include "text/text_group.h"
@@ -486,6 +487,9 @@ enum
 	_function_h3_h2_mission_up,
 	_function_h3_gopt_skulls,
 	_function_online_main_back,
+	_function_h3_games_scan,
+	_function_h3_games_pick,
+	_function_h3_games_delete,
 };
 
 /* in port_game_data_input_names' order */
@@ -570,6 +574,8 @@ enum
 	_input_h3_xlist,
 	_input_h3_gopt,
 	_input_online_settings,
+	_input_h3_games,
+	_input_h3_gdetail,
 };
 
 /* what a line of typing is for */
@@ -2030,6 +2036,126 @@ static boolean h3_mission_up(void)
 	h3_h2m.page = 0;
 	h3_h2m.refocus = TRUE;
 	browser_view_reset(&h3_h2m.view);
+	return FALSE;
+}
+
+/* ---- GAME MANAGER's GAMES page (menus/online/main.xml online/games/screen, online/gdetail/screen; game_manager.c): each game, its
+state on the card and one status; Cross on one opens what is wrong and what to do. The checks run on their own thread */
+static struct
+{
+	short game;
+	boolean armed;
+} h3_games;
+
+static void h3_games_size_text(unsigned long long bytes, char *text, size_t size)
+{
+	if (bytes >= (1ULL << 30))
+		snprintf(text, size, "%.1f GB", (double)bytes / (double)(1ULL << 30));
+	else
+		snprintf(text, size, "%.0f MB", (double)bytes / (double)(1ULL << 20));
+}
+
+static char const *h3_games_name(short game)
+{
+	return game == _game_manager_halo_ce ? T("HALO CE") : game == _game_manager_halo2 ? T("HALO 2") : T("HALO 3");
+}
+
+/* (port h3 games) the three games' rows and the focused one's card */
+static void h3_games_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list);
+	struct widget_instance *child, *found;
+	long index = 0, focused = 0;
+	char text[160], size_text[32];
+	struct game_manager_game game;
+
+	text_show(named(screen, "title"), T("GAMES"));
+	if (list->type != _ui_widget_type_column_list)
+		return;
+	for (child = list->child; child && index < NUMBER_OF_GAME_MANAGER_GAMES; child = child->next, index++)
+	{
+		game_manager_get((int)index, &game);
+		if (index == _game_manager_halo3)
+			snprintf(text, sizeof(text), "%s: %s", h3_games_name((short)index), T("COMING LATER"));
+		else if (game.state == 1)
+			snprintf(text, sizeof(text), "%s: %s %d%%", h3_games_name((short)index), T("CHECKING"), game.progress);
+		else if (!game.installed)
+			snprintf(text, sizeof(text), "%s: %s", h3_games_name((short)index), T("NOT INSTALLED"));
+		else
+			snprintf(text, sizeof(text), "%s: %s", h3_games_name((short)index), game.state == 3 ? T("NEEDS ATTENTION") : T("GOOD"));
+		h3_capitals(text);
+		text_show(child, text);
+		child->disabled = index == _game_manager_halo3 || (!game.installed && game.state != 1);
+		if (child == list->focused_child)
+			focused = index;
+	}
+	game_manager_get((int)focused, &game);
+	h3_games_size_text(game.bytes, size_text, sizeof(size_text));
+	if (focused == _game_manager_halo3)
+		snprintf(text, sizeof(text), "%s", T("Coming later."));
+	else if (game.state == 1)
+		snprintf(text, sizeof(text), "%s\n%s %d%%", T("Checking its files..."), T("Progress:"), game.progress);
+	else if (!game.installed)
+		snprintf(text, sizeof(text), "%s", T("Not installed. Run Setup to add it."));
+	else
+		snprintf(text, sizeof(text), "%s\n%d %s\n%s %s\n%s", T("Installed."), game.map_count, T("maps"), size_text, T("on the card"),
+			game.state == 3 ? T("Needs attention: Cross shows what.") : T("Good."));
+	if ((found = named(screen, "games_text")) != NULL)
+		h3_dialog_text_wrapped(found, text);
+}
+
+/* (port h3 games pick) Cross on a game: its details open (TRUE) */
+static boolean h3_games_pick(struct widget_instance *widget)
+{
+	long row = h3_child_index(widget);
+	struct game_manager_game game;
+
+	game_manager_get((int)row, &game);
+	if (row < 0 || row >= _game_manager_halo3 || !game.installed || game.state == 1)
+		return FALSE;
+	h3_games.game = (short)row;
+	h3_games.armed = FALSE;
+	platform_log("menus: game manager: %s: %s", h3_games_name((short)row), game.state == 3 ? "needs attention" : "good");
+	return TRUE;
+}
+
+/* (port h3 gdetail) the open game's title, its lines and the delete row's words */
+static void h3_gdetail_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list);
+	struct widget_instance *found;
+	struct game_manager_game game;
+	char text[GAME_MANAGER_DETAIL_SIZE + 64];
+
+	game_manager_get(h3_games.game, &game);
+	snprintf(text, sizeof(text), "%s: %s", h3_games_name(h3_games.game), game.state == 3 ? T("NEEDS ATTENTION") : T("GOOD"));
+	h3_capitals(text);
+	text_show(named(screen, "title"), text);
+	if ((found = named(screen, "detail_text")) != NULL)
+		h3_dialog_text_wrapped(found, game.detail[0] ? game.detail : T("Nothing is wrong."));
+	if (list->type == _ui_widget_type_column_list && list->child)
+	{
+		boolean shown = h3_games.game == _game_manager_halo2 && game.outdated_levels > 0;
+
+		widget_instance_set_visibility_recursive(list->child, shown);
+		list->child->disabled = !shown;
+		snprintf(text, sizeof(text), h3_games.armed ? T("PRESS AGAIN TO DELETE %d LEVELS") : T("DELETE THE %d OUT-OF-DATE LEVELS"),
+			game.outdated_levels);
+		text_show(list->child, text);
+	}
+}
+
+/* (port h3 games delete) the out-of-date Halo 2 levels deleted, once asked twice */
+static boolean h3_games_delete(void)
+{
+	if (!h3_games.armed)
+	{
+		h3_games.armed = TRUE;
+		return FALSE;
+	}
+	h3_games.armed = FALSE;
+	game_manager_delete_outdated();
+	game_manager_scan();
 	return FALSE;
 }
 
@@ -22361,6 +22487,14 @@ boolean pc_menu_event_function_invoke(
 		return online_host_change(widget, -1);
 	case _function_online_host_edit:
 		return online_host_edit(widget);
+	case _function_h3_games_scan:
+		game_manager_scan();
+		h3_games.armed = FALSE;
+		return TRUE;
+	case _function_h3_games_pick:
+		return h3_games_pick(widget);
+	case _function_h3_games_delete:
+		return h3_games_delete();
 	case _function_online_main_back:
 		/* (B on the main menu: the desktop asks "Quit Halo?" - the exit screen opens, TRUE -; the PS Vita has no exit,
 		its PS button does that: nothing opens) */
@@ -22465,6 +22599,12 @@ void pc_menu_game_data_function_invoke(
 		break;
 	case _input_h3_gopt:
 		h3_gopt_update(widget);
+		break;
+	case _input_h3_games:
+		h3_games_update(widget);
+		break;
+	case _input_h3_gdetail:
+		h3_gdetail_update(widget);
 		break;
 	case _input_online_settings:
 		/* (the main menu's SETTINGS: QUIT is the desktop's; the PS Vita has none - its PS button quits) */
