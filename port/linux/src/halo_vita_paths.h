@@ -11,10 +11,19 @@ game's clang side and the SDK's GCC side.)
 #ifndef __HALO_VITA_PATHS_H
 #define __HALO_VITA_PATHS_H
 
+/* the stable app's folder (HCEV00001), where Halo CE's game files are */
+#define HALO_VITA_STABLE_DATA_DIRECTORY "ux0:data/haloce-vita"
+
 #ifdef HALO_VITA_H2_PREVIEW
 #define HALO_VITA_DATA_DIRECTORY "ux0:data/haloce-vita-h2"
+#elif defined(HALO_VITA_INSIDER)
+/* (the insider app, PARK00001: everything it writes in its own folder;
+Halo CE's game files - maps, default.xbe, movies, MCC's content - read from
+the stable app's when its own has none, never written there: vita_main.c,
+HALO_READ_FALLBACK) */
+#define HALO_VITA_DATA_DIRECTORY "ux0:data/project-ark-insider"
 #else
-#define HALO_VITA_DATA_DIRECTORY "ux0:data/haloce-vita"
+#define HALO_VITA_DATA_DIRECTORY HALO_VITA_STABLE_DATA_DIRECTORY
 #endif
 
 #endif

@@ -42,6 +42,12 @@ VARIANTS = {
     "halo-ce": {"title_id": TITLE_ID, "title": TITLE, "defines": [], "sce_sys_override": None},
     "h2preview": {"title_id": "HCEV00H2P", "title": "Halo 2 Preview (test)", "defines": ["-DHALO_VITA_H2_PREVIEW=1"],
                   "sce_sys_override": Path("port/vita/sce_sys_h2preview")},
+    # (configure.py --vita-variant insider) the 1.2.0 insider app beside the
+    # stable one: its own title id, name and data folder (HALO_VITA_INSIDER:
+    # port/linux/src/halo_vita_paths.h), reading Halo CE's game files from the
+    # stable app's folder (vita_main.c), the stable app's pictures
+    "insider": {"title_id": "PARK00001", "title": "Project Ark Insider", "defines": ["-DHALO_VITA_INSIDER=1"],
+                "sce_sys_override": None},
 }
 # the release's version (port/vita/include/vita_version.h, its one place):
 # APP_VER, "XX.YY", what the LiveArea and the system show
