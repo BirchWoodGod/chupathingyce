@@ -584,3 +584,36 @@ def test_halo_2_in_the_window_end_to_end(root, tmp_path, monkeypatch):
     uploads = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
     assert ("ux0:data/haloce-vita/saves/t/h2", "zanzibar.map") in uploads
     assert ("ux0:data/haloce-vita/maps", "sounds_neutral.dat") in uploads
+
+
+# -- the uploads' manifest (the FTP server stand-in is test_ftp.py's)
+
+def test_manifest_round_trip_and_scope(tmp_path):
+    entries = {"ux0:data/haloce-vita/saves/t/h2/zanzibar.h2menu": ("a" * 64, 621116, "1.2.0|v|1|en|mcc"),
+               "ux0:data/haloce-vita/maps/sounds_en.dat": ("b" * 64, 5, "-")}
+    text = hcv.manifest_text(entries)
+    assert hcv.read_manifest(text) == entries
+    assert hcv.read_manifest(None) == {} and hcv.read_manifest(b"garbage\n1 2\n") == {}
+    maps = hcv.VITA_GAME_FOLDER + "/" + hcv.STAGING_MAPS
+    levels = hcv.H2_MANIFEST_FOLDER
+    assert hcv.h2_upload_item(hcv.UploadItem("x", levels, "zanzibar.map", 1))
+    assert hcv.h2_upload_item(hcv.UploadItem("x", levels, "h2kit.pack", 1))
+    assert not hcv.h2_upload_item(hcv.UploadItem("x", levels, hcv.H2_MANIFEST, 1))
+    assert hcv.h2_upload_item(hcv.UploadItem("x", maps, "sounds_neutral.dat", 1))
+    assert hcv.h2_upload_item(hcv.UploadItem("x", maps, "h2_beavercreek.map", 1))
+    assert hcv.h2_upload_item(hcv.UploadItem("x", maps, "shared.map", 1))
+    assert not hcv.h2_upload_item(hcv.UploadItem("x", maps, "a10.map", 1))
+    assert not hcv.h2_upload_item(hcv.UploadItem("x", maps, "bloodgulch.map", 1))
+    assert not hcv.h2_upload_item(hcv.UploadItem("x", hcv.VITA_GAME_FOLDER, "default.xbe", 1))
+    # (the digest cache: by size and time)
+    path = tmp_path / "f.bin"
+    path.write_bytes(b"one")
+    first = hcv.file_digest(str(path))
+    assert first == hcv.file_sha256(str(path))
+    path.write_bytes(b"two")
+    assert hcv.file_digest(str(path)) == hcv.file_sha256(str(path)) != first
+    level = tmp_path / "zanzibar.map"
+    level.write_bytes(b"x")
+    assert hcv.item_stamp(hcv.UploadItem(str(level), levels, "zanzibar.map", 1)) == "-"
+    (tmp_path / "zanzibar.made").write_text("1.2.0|v|1|en|mcc\n")
+    assert hcv.item_stamp(hcv.UploadItem(str(level), levels, "zanzibar.map", 1)) == "1.2.0|v|1|en|mcc"

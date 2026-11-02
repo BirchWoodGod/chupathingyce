@@ -96,9 +96,13 @@ the builder.
   recent PC; its logs are in `h2-build/`), and the levels it made land in
   `saves/t/h2/` (`<map>.map`, `.h2hud`, `.h2menu`, `h2kit.pack`,
   `emblems.h2emblem`). Then everything goes to
-  `ux0:data/haloce-vita/maps` and `ux0:data/haloce-vita/saves/t/h2`. Files
-  already there at their size are skipped, so a stopped run goes on from
-  where it was; a map made before by the same builder is not made again.
+  `ux0:data/haloce-vita/maps` and `ux0:data/haloce-vita/saves/t/h2`. A
+  stopped run goes on from where it was: Halo 2's files are resumed by
+  content (a small manifest on the Vita, `saves/t/h2/h2-manifest.txt`, keeps
+  each file's hash and its level's builder stamp; a file whose line differs
+  is sent again, so a map made again by a newer builder reaches the Vita even
+  when its size did not change), Halo CE's by size as before; a map made
+  before by the same builder is not made again.
 - **Sizes.** About 1.2 GB that every map shares (the sound files are most of
   it) plus 45-70 MB a map; the game adds about 0.8 GB of cache on `ux0:` at
   its first start. District is left out for now (its file is over the Vita's
