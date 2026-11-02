@@ -534,6 +534,19 @@ seen through (portal_hull_from_points). HALO_H2_PORTALS=1: the traversal here to
 static short structure_visibility_traversed_clusters;
 static boolean structure_visibility_budget_hit;
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (port) the traversal's hold against pops (structure_visibility, below) */
+enum { STRUCTURE_VISIBILITY_HOLD_FRAMES = 8 };
+static short held_clusters[MAXIMUM_RENDERED_CLUSTERS];
+static short held_count;
+static long held_surfaces;
+static long held_camera_cluster = NONE;
+static short held_frames;
+static unsigned long held_generation;
+static int hold = -1;
+extern unsigned long halo_map_generation;
+#endif
+
 static boolean structure_visibility_by_pvs(
 	void)
 {
@@ -2391,6 +2404,56 @@ void structure_visibility_compute(
 			}
 		}
 	}
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	/* (port) the Vita keeps the portal traversal (no PVS: its fill is the
+	budget), and the traversal fails for a few frames where the camera passes
+	a wall's edge or a portal's plane inside one cluster: Ivory Tower at
+	(3.2 11.4 1.6) went from 9 clusters and 7279 surfaces to 3 and 128 for
+	eight frames, the map popping out and back. When the camera's cluster is
+	the one of the last frame and this frame's traversal reaches under two
+	thirds of the clusters that frame did, that frame's clusters are kept,
+	seen whole; and below, when its surfaces come out under two thirds of
+	the last frame's, every cluster is traversed again with the whole view -
+	for up to STRUCTURE_VISIBILITY_HOLD_FRAMES frames: a real change of view
+	inside one cluster does not lose a third in one frame and stay there.
+	HALO_H2_VIS_HOLD=0 turns it off (tests) */
+	{
+		if (hold < 0)
+			hold = !getenv("HALO_H2_VIS_HOLD") || atoi(getenv("HALO_H2_VIS_HOLD")) != 0;
+		if (held_generation != halo_map_generation)
+		{
+			held_generation = halo_map_generation;
+			held_count = 0;
+			held_surfaces = 0;
+			held_camera_cluster = NONE;
+		}
+		if (hold && !structures_use_pvs_for_vs && render.cluster_index != NONE && held_count > 0 &&
+			held_camera_cluster == render.cluster_index && render.rendered_cluster_count * 3 < held_count * 2 &&
+			held_frames < STRUCTURE_VISIBILITY_HOLD_FRAMES)
+		{
+			short k;
+
+			for (k = 0; k < held_count && render.rendered_cluster_count < MAXIMUM_RENDERED_CLUSTERS; k++)
+			{
+				short cluster_index = held_clusters[k];
+				struct rendered_cluster *rendered_cluster;
+
+				if (cluster_index < 0 || cluster_index >= structure->clusters.count ||
+					BIT_VECTOR_TEST_FLAG(render.visible_cluster_flags, cluster_index))
+				{
+					continue;
+				}
+				BIT_VECTOR_SET_FLAG(render.visible_cluster_flags, cluster_index, TRUE);
+				structure_visibility_globals.rendered_cluster_indices[cluster_index] = render.rendered_cluster_count++;
+				rendered_cluster = rendered_cluster_get(structure_visibility_globals.rendered_cluster_indices[cluster_index]);
+				rendered_cluster->cluster_index = cluster_index;
+				rendered_cluster->frustum = render.frustum;
+				render_frustum_get_projection_bounds(&render.frustum, &rendered_cluster->clip_bounds);
+			}
+			held_frames++;
+		}
+	}
+#endif
 	profile_exit(render_structure_visibility_portal_traversal);
 
 	if (TAG_BLOCK_GET_ELEMENT(
@@ -2399,6 +2462,65 @@ void structure_visibility_compute(
 		struct structure_visibility_cluster)->subclusters.count)
 	{
 		structure_visibility_traverse_subclusters(structure);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		/* (the frusta narrowed wrong: the surfaces fell though the clusters
+		did not - every cluster seen whole, the pass run again, which only
+		adds) */
+		if (hold && !structures_use_pvs_for_vs && render.cluster_index != NONE && held_surfaces > 0 &&
+			held_camera_cluster == render.cluster_index && render.environment_surface_count * 3 < held_surfaces * 2 &&
+			held_frames < STRUCTURE_VISIBILITY_HOLD_FRAMES)
+		{
+			short k;
+
+			/* (the last good frame's clusters the traversal lost, back) */
+			for (k = 0; k < held_count && render.rendered_cluster_count < MAXIMUM_RENDERED_CLUSTERS; k++)
+			{
+				short cluster_index = held_clusters[k];
+				struct rendered_cluster *rendered_cluster;
+
+				if (cluster_index < 0 || cluster_index >= structure->clusters.count ||
+					BIT_VECTOR_TEST_FLAG(render.visible_cluster_flags, cluster_index))
+				{
+					continue;
+				}
+				BIT_VECTOR_SET_FLAG(render.visible_cluster_flags, cluster_index, TRUE);
+				structure_visibility_globals.rendered_cluster_indices[cluster_index] = render.rendered_cluster_count++;
+				rendered_cluster = rendered_cluster_get(structure_visibility_globals.rendered_cluster_indices[cluster_index]);
+				rendered_cluster->cluster_index = cluster_index;
+			}
+			for (k = 0; k < render.rendered_cluster_count; k++)
+			{
+				struct rendered_cluster *rendered_cluster = rendered_cluster_get(k);
+
+				rendered_cluster->frustum = render.frustum;
+				render_frustum_get_projection_bounds(&render.frustum, &rendered_cluster->clip_bounds);
+			}
+			{
+				long before = render.environment_surface_count;
+
+				structure_visibility_traverse_subclusters(structure);
+				if (getenv("HALO_DEBUG_VISIBILITY"))
+				{
+					void platform_log(const char *format, ...);
+
+					platform_log("VIS hold %d: surfaces %ld -> %ld (last %ld, clusters %d)", (int)held_frames, before,
+						(long)render.environment_surface_count, held_surfaces, (int)render.rendered_cluster_count);
+				}
+			}
+			held_frames++;
+		}
+		else if (hold && render.cluster_index != NONE)
+		{
+			short k;
+
+			held_count = 0;
+			for (k = 0; k < render.rendered_cluster_count && k < MAXIMUM_RENDERED_CLUSTERS; k++)
+				held_clusters[held_count++] = rendered_cluster_get(k)->cluster_index;
+			held_camera_cluster = render.cluster_index;
+			held_surfaces = render.environment_surface_count;
+			held_frames = 0;
+		}
+#endif
 	}
 	else
 	{

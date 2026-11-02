@@ -19837,3 +19837,32 @@ H2_ALIGN boolean h2_level_cache_path(
 	return TRUE;
 }
 
+
+
+/* (game_manager.c) a level file this game made (an 'h2lv' stamp in its header) and whether its builder is this one's */
+boolean h2_level_file_is_made(char const *path)
+{
+	unsigned char header[0x720];
+	FILE *file = fopen(path, "rb");
+	boolean made;
+
+	if (!file)
+		return FALSE;
+	made = fread(header, 1, sizeof(header), file) == sizeof(header) && read32(header + 0x700) == 'h2lv';
+	fclose(file);
+	return made;
+}
+
+boolean h2_level_file_stamp_current(char const *path)
+{
+	unsigned char header[0x720];
+	FILE *file = fopen(path, "rb");
+	boolean current;
+
+	if (!file)
+		return FALSE;
+	current = fread(header, 1, sizeof(header), file) == sizeof(header) && read32(header + 0x700) == 'h2lv' &&
+		read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION;
+	fclose(file);
+	return current;
+}

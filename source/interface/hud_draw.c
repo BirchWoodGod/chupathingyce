@@ -2962,7 +2962,8 @@ static boolean key_glyph_is(
 	short glyph)
 {
 	return (glyph >= HALO_GLYPH_KEY_FIRST && glyph < HALO_GLYPH_KEY_FIRST + HALO_KEY_COUNT) ||
-		(glyph >= HALO_GLYPH_XBOX_FIRST && glyph < HALO_GLYPH_XBOX_FIRST + HALO_GLYPH_XBOX_COUNT);
+		(glyph >= HALO_GLYPH_XBOX_FIRST && glyph < HALO_GLYPH_XBOX_FIRST + HALO_GLYPH_XBOX_COUNT) ||
+		(glyph >= HALO_GLYPH_XBOX_ONE_FIRST && glyph < HALO_GLYPH_XBOX_ONE_FIRST + HALO_GLYPH_XBOX_COUNT);
 }
 
 /* the Halo 3 menus' button picture h3/glyph_<kind> (the PlayStation's, in
@@ -2999,7 +3000,9 @@ static short halo3_menu_glyph(
 
 			if (shown == _halo_button_icons_keyboard && key >= 0)
 				return (short)(HALO_GLYPH_KEY_FIRST + key);
-			return (short)(HALO_GLYPH_XBOX_FIRST + (button == NONE ? HALO_GLYPH_XBOX_DPAD_LEFT_RIGHT : button));
+			/* (the controller's buttons in the menus: our Xbox One set, drawn ourselves, for the Xbox's choice and its own) */
+			return (short)((shown == _halo_button_icons_xbox_one || shown == _halo_button_icons_xbox ? HALO_GLYPH_XBOX_ONE_FIRST :
+				HALO_GLYPH_XBOX_FIRST) + (button == NONE ? HALO_GLYPH_XBOX_DPAD_LEFT_RIGHT : button));
 		}
 	}
 
@@ -3009,26 +3012,33 @@ static short halo3_menu_glyph(
 /* an atlas's texture, made the first time it is wanted; NULL if it could
 not be (tried once) */
 static struct bitmap_data *key_glyph_atlas(
-	boolean controller)
+	int kind)
 {
-	static struct bitmap_data atlases[2];
-	static short states[2]; /* 0 not tried, 1 made, -1 not to be had */
+	static struct bitmap_data atlases[3];
+	static short states[3]; /* 0 not tried, 1 made, -1 not to be had */
+	static char const *const names[3] = { "halo3/key_atlas.png", "halo3/xbox_atlas.png", "halo3/xbox_one_atlas.png" };
 
-	if (!states[controller])
+	if (!states[kind])
 	{
 		/* (mipmaps down to 16-pixel cells) */
-		states[controller] = menu_tags_png_texture(controller ? "halo3/xbox_atlas.png" : "halo3/key_atlas.png",
-			controller ? HALO_XBOX_ATLAS_WIDTH : HALO_KEY_ATLAS_SIZE, controller ? HALO_XBOX_ATLAS_HEIGHT : HALO_KEY_ATLAS_SIZE,
-			128, &atlases[controller]) ? 1 : -1;
+		states[kind] = menu_tags_png_texture(names[kind], kind ? HALO_XBOX_ATLAS_WIDTH : HALO_KEY_ATLAS_SIZE,
+			kind ? HALO_XBOX_ATLAS_HEIGHT : HALO_KEY_ATLAS_SIZE, 128, &atlases[kind]) ? 1 : -1;
 	}
 
-	return states[controller] > 0 && atlases[controller].hardware_format ? &atlases[controller] : NULL;
+	return states[kind] > 0 && atlases[kind].hardware_format ? &atlases[kind] : NULL;
+}
+
+/* which atlas a glyph is in: 0 the keys', 1 the Xbox's, 2 the Xbox One's */
+static int key_glyph_kind(
+	short glyph)
+{
+	return glyph >= HALO_GLYPH_XBOX_ONE_FIRST ? 2 : glyph >= HALO_GLYPH_XBOX_FIRST ? 1 : 0;
 }
 
 static boolean key_glyph_drawn(
 	short glyph)
 {
-	return key_glyph_atlas(glyph >= HALO_GLYPH_XBOX_FIRST) != NULL;
+	return key_glyph_atlas(key_glyph_kind(glyph)) != NULL;
 }
 
 static wchar_t const *key_glyph_text(
@@ -3051,6 +3061,17 @@ static wchar_t const *key_glyph_text(
 		L"START", L"BACK", L"LS", L"RS", L"D-pad",
 	};
 
+	if (glyph >= HALO_GLYPH_XBOX_ONE_FIRST)
+	{
+		static wchar_t const *const one[HALO_GLYPH_XBOX_COUNT] =
+		{
+			L"A", L"B", L"X", L"Y", L"LB", L"RB", L"LT", L"RT",
+			N_(L"D-pad up"), N_(L"D-pad down"), N_(L"D-pad left"), N_(L"D-pad right"),
+			L"MENU", L"VIEW", L"LS", L"RS", N_(L"D-pad"),
+		};
+
+		return TW(one[glyph - HALO_GLYPH_XBOX_ONE_FIRST]);
+	}
 	if (glyph >= HALO_GLYPH_XBOX_FIRST)
 		return TW(controller[glyph - HALO_GLYPH_XBOX_FIRST]);
 	return TW(keys[glyph - HALO_GLYPH_KEY_FIRST]);
@@ -3072,7 +3093,7 @@ static void key_glyph_cell(
 	*width = HALO_KEY_ATLAS_CELL;
 	if (glyph >= HALO_GLYPH_XBOX_FIRST)
 	{
-		index = glyph - HALO_GLYPH_XBOX_FIRST;
+		index = glyph - (glyph >= HALO_GLYPH_XBOX_ONE_FIRST ? HALO_GLYPH_XBOX_ONE_FIRST : HALO_GLYPH_XBOX_FIRST);
 		*x = (index % 8) * HALO_KEY_ATLAS_CELL;
 		*y = (index / 8) * HALO_KEY_ATLAS_CELL;
 		return;
@@ -3143,7 +3164,7 @@ static boolean key_glyph_draw(
 	boolean flow)
 {
 	boolean controller = glyph >= HALO_GLYPH_XBOX_FIRST;
-	struct bitmap_data *atlas = key_glyph_atlas(controller);
+	struct bitmap_data *atlas = key_glyph_atlas(key_glyph_kind(glyph));
 	struct dynamic_screen_vertex vertices[4];
 	struct rasterizer_dynamic_screen_geometry_parameters parameters;
 	real atlas_width = (real)(controller ? HALO_XBOX_ATLAS_WIDTH : HALO_KEY_ATLAS_SIZE);

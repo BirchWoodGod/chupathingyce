@@ -175,7 +175,8 @@ static const struct config_setting config_settings[] =
 		"The button icons of the prompts and the menus: \"auto\" shows the\n"
 		"keyboard and mouse's keys while you play with them and a gamepad's\n"
 		"buttons once you use one (a PlayStation pad's, its own);\n"
-		"\"keyboard\", \"xbox\" or \"playstation\" always shows those." },
+		"\"keyboard\", \"xbox\" (the Xbox One and Series buttons; \"xbox_one\" is the\n"
+		"same) or \"playstation\" always shows those." },
 	/* (port/linux/game/h2_lighting.c; read as a Halo 2 level is built:
 	a change rebuilds it) */
 	{ "display.h2_lighting", _config_string, "\"h2\"", "HALO_H2_LIGHTING", _environment_value, _platform_desktop,

@@ -6,7 +6,7 @@ which source/interface/hud_draw.c draws in the place of the game's Xbox
 icons (HALO_BUTTON_GLYPHS): display.button_icons (HALO_BUTTON_ICONS) is
 "auto" (the default: the keyboard and mouse's keys while they were used
 last, a gamepad's buttons once it is - an Xbox pad's or, per SDL's gamepad
-type, a PlayStation's), "keyboard", "xbox" or "playstation".
+type, a PlayStation's), "keyboard", "xbox", "xbox_one" or "playstation".
 
 - The keyboard's: each button's key or mouse button, the menus' fixed one
   (xinput_sdl.c keyboard_menus; the mouse being the pointer there) or, in
@@ -18,7 +18,9 @@ type, a PlayStation's), "keyboard", "xbox" or "playstation".
   right, the sticks' clicks on its down and up), as the harness's tests
   draw them. The Vita's own is port/vita/platform/vita_pad.c's, which
   follows the player's Button layout and touch zones.
-- The Xbox's: the game's own icons (VITA_GLYPH_NONE).
+- The Xbox's: the game's own icons (VITA_GLYPH_NONE) in play; the ElDewrito and Halo 3-style menus draw our Xbox One set for it.
+- The Xbox One's: a set drawn ourselves (tools/halo3_menu_art.py xbox_one_atlas, halo3/xbox_one_atlas.png): A green, B red, X blue,
+  Y yellow circles, LB and RB, LT and RT, Menu, View, the D-pad; in play too, as a choice next to the original icons.
 */
 
 #if defined(HALO_LINUX) && (defined(__linux__) || defined(_WIN32)) && !defined(HALO_ANDROID) && !defined(HALO_VITA)
@@ -170,7 +172,8 @@ int halo_button_icons_shown(void)
 	}
 	if (!strcmp(value, "playstation"))
 		return _halo_button_icons_playstation;
-	if (!strcmp(value, "xbox"))
+	/* ("xbox_one" is the same set: there is one Xbox set, the Xbox One's, drawn ourselves) */
+	if (!strcmp(value, "xbox") || !strcmp(value, "xbox_one"))
 		return _halo_button_icons_xbox;
 	if (!strcmp(value, "keyboard"))
 		return _halo_button_icons_keyboard;
@@ -193,8 +196,12 @@ int halo_button_glyph(short gamepad_button, int menus)
 {
 	int shown = halo_button_icons_shown();
 
-	if (gamepad_button < 0 || gamepad_button >= 18 || shown == _halo_button_icons_xbox)
+	if (gamepad_button < 0 || gamepad_button >= 18)
 		return VITA_GLYPH_NONE;
+	/* (the Xbox's, the only set: each of the game's buttons as an Xbox One controller has it - Black and White its bumpers,
+	Start its Menu, Back its View - in the menus and in play; the game's original icons are not used) */
+	if (shown == _halo_button_icons_xbox)
+		return gamepad_button < 16 ? HALO_GLYPH_XBOX_ONE_FIRST + gamepad_button : VITA_GLYPH_NONE;
 #ifndef HALO_RELEASE
 	{
 		/* (test) HALO_TEST_BUTTON_GLYPHS="g,g,...": the glyphs (VITA_GLYPH_*,

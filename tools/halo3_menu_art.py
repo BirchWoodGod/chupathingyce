@@ -641,6 +641,75 @@ def xbox_atlas():
     return image
 
 
+# the Xbox One and Series controller's buttons (display.button_icons "xbox_one": our own art, no Microsoft's): the same
+# seventeen in the same order as XBOX_GLYPHS - Black and White are the bumpers LB and RB, Start the Menu button, Back the
+# View button -, the face buttons filled circles in their colours with a white letter
+XBOX_ONE_FILL = {'A': (74, 160, 60), 'B': (205, 58, 52), 'X': (50, 110, 205), 'Y': (222, 176, 30)}
+
+
+def xbox_one_glyph(kind, size=32):
+    scale = 4
+    canvas = 64 * scale
+    centre = canvas / 2
+    if kind in DPAD_ARMS:
+        return glyph(kind, size)
+    if kind == 'dpad_lr':
+        return dpad_left_right(size)
+    if kind in ('LT', 'RT'):
+        return shoulder(kind, size)
+    font_path = os.path.join(FONTS, 'SairaSemiCondensed-Medium.ttf')
+    if kind in XBOX_ONE_FILL:
+        image = Image.new('RGBA', (canvas, canvas), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        radius = 29 * scale
+        draw.ellipse([centre - radius, centre - radius, centre + radius, centre + radius], fill=XBOX_ONE_FILL[kind] + (255,),
+                     outline=(20, 22, 26, 255), width=3 * scale)
+        font = ImageFont.truetype(font_path, 40 * scale)
+        left, top, right, bottom = draw.textbbox((0, 0), kind, font=font)
+        draw.text((centre - (right - left) / 2 - left, centre - (bottom - top) / 2 - top), kind, font=font,
+                  fill=(255, 255, 255, 255))
+        return image.resize((size, size), Image.Resampling.LANCZOS)
+    if kind in ('black', 'white'):
+        # (the bumpers: a wide rounded bar with LB or RB)
+        image = Image.new('RGBA', (canvas, canvas), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle([3 * scale, centre - 17 * scale, canvas - 3 * scale, centre + 17 * scale], radius=10 * scale,
+                               fill=(52, 56, 64, 255), outline=(230, 232, 238, 255), width=2 * scale)
+        label = 'LB' if kind == 'black' else 'RB'
+        font = ImageFont.truetype(font_path, 26 * scale)
+        left, top, right, bottom = draw.textbbox((0, 0), label, font=font)
+        draw.text((centre - (right - left) / 2 - left, centre - (bottom - top) / 2 - top), label, font=font,
+                  fill=(240, 242, 246, 255))
+        return image.resize((size, size), Image.Resampling.LANCZOS)
+    image, draw = round_button(scale)
+    if kind in ('LS', 'RS'):
+        font = ImageFont.truetype(font_path, 28 * scale)
+        left, top, right, bottom = draw.textbbox((0, 0), kind, font=font)
+        draw.text((centre - (right - left) / 2 - left, centre - (bottom - top) / 2 - top), kind, font=font,
+                  fill=(240, 242, 246, 255))
+    elif kind == 'start':
+        # (Menu: three lines)
+        for dy in (-9, 0, 9):
+            draw.rounded_rectangle([centre - 13 * scale, centre + (dy - 2.5) * scale, centre + 13 * scale,
+                                    centre + (dy + 2.5) * scale], radius=2 * scale, fill=(240, 242, 246, 255))
+    elif kind == 'back':
+        # (View: two overlapping squares)
+        draw.rounded_rectangle([centre - 15 * scale, centre - 9 * scale, centre + 5 * scale, centre + 11 * scale], radius=2 * scale,
+                               outline=(240, 242, 246, 255), width=3 * scale)
+        draw.rounded_rectangle([centre - 5 * scale, centre - 13 * scale, centre + 15 * scale, centre + 7 * scale], radius=2 * scale,
+                               outline=(240, 242, 246, 255), width=3 * scale)
+    else:
+        raise ValueError(kind)
+    return image.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def xbox_one_atlas():
+    image = Image.new('RGBA', (256, 128), (0, 0, 0, 0))
+    for index, kind in enumerate(XBOX_GLYPHS):
+        image.paste(xbox_one_glyph(kind), ((index % 8) * 32, (index // 8) * 32))
+    return image
+
+
 def forge_emblem():
     # Forge's emblem over the lobby's map picture (where Halo 3 puts its
     # hammer): a monitor's eye of our own - a pale blue ring round a glowing
@@ -1041,6 +1110,7 @@ ART = {
     'glyph_atlas.png': glyph_atlas,
     'key_atlas.png': key_atlas,
     'xbox_atlas.png': xbox_atlas,
+    'xbox_one_atlas.png': xbox_one_atlas,
     'forge_emblem.png': forge_emblem,
     'title_halo.png': title_halo,
     'badge_vita.png': lambda: badge('VITA', (38, 104, 178), False),

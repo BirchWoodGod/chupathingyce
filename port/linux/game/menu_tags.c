@@ -451,7 +451,7 @@ static char const *const port_function_names[] =
 	"port h3 h2 mission page up", "port h3 h2 mission page down",
 	"port h3 extras pick", "port h3 xlist toggle", "port h3 xlist page up", "port h3 xlist page down",
 	"port h3 xlist focus", "port h3 h2 mission up", "port h3 gopt skulls",
-	"port online main back",
+	"port online main back", "port h3 games scan", "port h3 games pick", "port h3 games delete",
 };
 
 /* the port's game data functions (menu_functions.c), from
@@ -488,7 +488,7 @@ static char const *const port_game_data_input_names[] =
 	"port hub", "port hub version",
 	"port h3 h2 missions",
 	"port h3 extras", "port h3 xlist", "port h3 gopt",
-	"port online settings",
+	"port online settings", "port h3 games", "port h3 gdetail",
 };
 
 static struct

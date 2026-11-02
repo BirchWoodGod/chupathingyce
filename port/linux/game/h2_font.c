@@ -464,8 +464,15 @@ void h2_font_ensure(void)
 
 	fonts[0] = hud_get_font_index();
 	fonts[1] = interface_get_tag_index(_interface_font_terminal);
+	/* (off by default on the Vita: its text draws cost 20-30 ms a frame there
+	on Zanzibar until they are batched; HALO_H2_FONT=1 turns it on) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	if (!getenv("HALO_H2_FONT") || strcmp(getenv("HALO_H2_FONT"), "1"))
+		return;
+#else
 	if (getenv("HALO_H2_FONT") && !strcmp(getenv("HALO_H2_FONT"), "0"))
 		return;
+#endif
 	for (k = 0; k < H2F_FONTS; k++)
 	{
 		struct font_header *font;
