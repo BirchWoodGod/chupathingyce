@@ -1598,8 +1598,7 @@ for case in $cases; do
 		# (from ARMOR PRIMARY down to ARMOR VISOR: SECONDARY COLOR's row sits between them only while the player has no
 		# Halo 2 emblem files - with them it is not shown - so one more Down there)
 		visor_downs=$d; [ -r "$HOME/.local/share/Steam/steamapps/common/Halo The Master Chief Collection/halo2/h2_maps_win64_dx11/shared.map" ] && visor_downs=""
-		# (the main menu has four rows now: CUSTOMIZATION is in Settings, which Back opens, at its top)
-		grid_pad="wait:150:2000 a:150:2500 back:150:2500 a:150:3000 a:150:3000 rt:150:1500 a:150:800"
+		grid_pad="wait:150:2000 a:150:2500 $d $d $d $d a:150:3000 a:150:3000 rt:150:1500 a:150:800"
 		grid_pad="$grid_pad $u $u $u $u $u $u $u $u $d $d $d $d $d $d $d $d lup:150:500 ldown:150:500 a:150:800 $d $visor_downs a:150:800"
 		grid_pad="$grid_pad $u $u $d $d @gridnav:0:300 a:150:800 b wait:150:2000 b wait:150:2500"
 		profile_from=$HALO_TEST_PROFILE run onlinegridnav "$menus_data" 60 "$grid_pad" HALO_MENU_STYLE=online

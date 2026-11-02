@@ -35,6 +35,8 @@ enum
 	/* (after the VITA_GLYPH_*s, below a short's reach) */
 	HALO_GLYPH_KEY_FIRST = 64,
 	HALO_GLYPH_XBOX_FIRST = 128,
+	/* (the Xbox One's: the same seventeen, in the same order, in halo3/xbox_one_atlas.png) */
+	HALO_GLYPH_XBOX_ONE_FIRST = 192,
 	/* (the Xbox's glyphs: the game's sixteen buttons in its order, then
 	the D-pad's left and right as one, the browsers' filter) */
 	HALO_GLYPH_XBOX_DPAD_LEFT_RIGHT = 16,
@@ -126,6 +128,8 @@ enum halo_button_icons
 	_halo_button_icons_xbox,
 	_halo_button_icons_playstation,
 	_halo_button_icons_keyboard,
+	/* (an Xbox One or Series controller's, drawn ourselves: halo3/xbox_one_atlas.png) */
+	_halo_button_icons_xbox_one,
 };
 
 /* the device used last (sdl_platform.c platform_input_device_last) */
