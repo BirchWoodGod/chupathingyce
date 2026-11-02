@@ -126,10 +126,17 @@ The settings panel's Multiplayer > Friends does the same. The art is this folder
 	<widget name="h3/friends/x_label" type="text" left="166" top="443" width="96" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1"/>
 	<widget name="h3/friends/y_butn" left="268" top="444" width="16" height="16" bitmap="h3/glyph_triangle"/>
 	<widget name="h3/friends/y_label" type="text" left="288" top="443" width="96" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="h3/friends_text" string_index="4"/>
+	<!-- (FILE SHARE lives here, friends-only: Start opens it) -->
+	<widget name="h3/friends/start_butn" left="390" top="444" width="16" height="16" bitmap="h3/glyph_start"/>
+	<widget name="h3/friends/start_label" type="text" left="410" top="443" width="110" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="h3/friends_fileshare"/>
 	<widget name="h3/friends/b_butn" left="532" top="444" width="16" height="16" bitmap="h3/glyph_circle"/>
 	<widget name="h3/friends/back" type="text" left="552" top="443" width="70" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="h3/friends_text" string_index="5"/>
+	<strings name="h3/friends_fileshare">
+		<string text="FILE SHARE"/>
+	</strings>
 	<widget name="h3/friends/screen" flags="pass_unhandled_to_focused_child">
 		<on event="created" run="port h3 friends init"/>
+		<on event="start" run="port fileshare enter" open="h3/fileshare/screen"/>
 		<on event="b back" back="true"/>
 		<child widget="h3/main/haze"/>
 		<child widget="h3/friends/strip"/>
@@ -153,6 +160,8 @@ The settings panel's Multiplayer > Friends does the same. The art is this folder
 		<child widget="h3/friends/x_label"/>
 		<child widget="h3/friends/y_butn"/>
 		<child widget="h3/friends/y_label"/>
+		<child widget="h3/friends/start_butn"/>
+		<child widget="h3/friends/start_label"/>
 		<child widget="h3/friends/b_butn"/>
 		<child widget="h3/friends/back"/>
 	</widget>
