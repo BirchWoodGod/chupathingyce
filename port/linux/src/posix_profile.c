@@ -140,7 +140,10 @@ static void profile_signal(int signal_number, siginfo_t *information, void *cont
 			{
 				unsigned long next, return_address;
 
-				if (frame < esp || frame > esp + (16ul << 20) || (frame & 3))
+				/* (as a difference: the main thread's stack sits at the top
+				of a 32-bit address space, where esp + 16 MB wraps round
+				and every walk ended at once) */
+				if (frame < esp || frame - esp > (16ul << 20) || (frame & 3))
 					break;
 				next = ((const unsigned long *)frame)[0];
 				return_address = ((const unsigned long *)frame)[1];
