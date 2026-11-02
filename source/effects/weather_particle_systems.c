@@ -292,7 +292,7 @@ the frame's share of a tick. This is the ticks the current update crosses. */
 static long weather_particle_update_ticks = 1;
 /* a Halo 2 weather particle's least width on screen, in pixels (see the
 render loop: Halo 2's point sprites are a pixel at least) */
-#define HALO2_WEATHER_MINIMUM_PIXELS (getenv("HALO_H2_WEATHER_PIXELS") ? (real)atof(getenv("HALO_H2_WEATHER_PIXELS")) : 3.0f)
+#define HALO2_WEATHER_MINIMUM_PIXELS (getenv("HALO_H2_WEATHER_PIXELS") ? (real)atof(getenv("HALO_H2_WEATHER_PIXELS")) : 1.5f)
 
 #endif
 static void weather_particle_update_physics(
