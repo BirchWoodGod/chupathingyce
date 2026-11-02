@@ -930,6 +930,7 @@ H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 		}
 		if (!data)
 		{
+			platform_log("h2 level: a buffer of %lu KB could not grow to %lu KB", b->size / 1024, capacity / 1024);
 			b->failed = TRUE;
 			return NULL;
 		}
@@ -3365,7 +3366,7 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 				free(p);
 			}
 		}
-#ifndef HALO_VITA
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 		/* (the PC's pass: Halo 2's bump map is a flipbook - water_mip's 17
 		v8u8 frames, its "bitmap index" animation 0..17 each 0.5 s (the
 		H2EK's water_static bump_map; MCC's overlay 0, period 0.5) - so the
@@ -6076,7 +6077,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		{
 			long glow;
 
-#ifndef HALO_VITA
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 			/* (the PC draws the pass itself - plasma_pass_fill; the Vita's
 			shader set has no program for it: the glow below) */
 			if ((strstr(template_name, "\\transparent\\plasma_alpha") && plasma_pass_fill(build, tag, t.address, s)) ||
@@ -12310,7 +12311,7 @@ H2_ALIGN static boolean decorator_placement_get(struct h2_cache *cache, struct d
 		return FALSE;
 	if (*type == 0)
 		return (*pm)[0xA] < set->model_count && (*model = h2_cache_at(cache, set->models + 8 * (*pm)[0xA], 8)) != NULL;
-#ifdef HALO_VITA
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 	/* (tens of thousands more triangles on Coagulation: the PC tier's) */
 	return FALSE;
 #else

@@ -483,7 +483,7 @@ static real h2_hud_view_scale(real height)
 {
 	real s = height / 960.0f, pixels = (real)halo_ui_pixel_scale();
 
-#ifndef HALO_VITA
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 	if (pixels > 0.0f && s * pixels < 1.0f && local_player_count() <= 1)
 		s = 1.0f / pixels;
 #else
