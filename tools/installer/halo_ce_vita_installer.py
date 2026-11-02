@@ -4907,7 +4907,9 @@ class InstallerWindow:
         # what Setup found where it is going to install: by game, with the
         # Vita's address they were found at ("" for this PC), and the probe
         self.statuses: Dict[str, GameStatus] = {}
+        self.games_chosen = False
         self.status_host = ""
+        self.status_scope: Tuple = ()  # (what the statuses were asked for: the output folder, the Halo 2 maps)
         self.status_error = ""
         self.prober: Optional[threading.Thread] = None
         self.platform = var(value=PLATFORMS[0].key)
@@ -5087,7 +5089,8 @@ class InstallerWindow:
         action = self.action.get()
         if page == "destination":
             line = "Choose the folder to install Halo CE in." if self.on_pc else "Tell Setup where your PS Vita is."
-        if self.halo2 and page in ("platform", "ready", "installing"):
+        if self.halo2 and page == "platform" or (self.halo2 and page in ("ready", "installing") and
+                                                 not self.game_work("halo-ce")):
             title, line = {"platform": (title, "Choose where you will play Halo 2."),
                            "ready": ("Ready to Install", "Setup is ready to put Halo 2's maps on your PS Vita."),
                            "installing": ("Installing", "Please wait while Setup makes and copies Halo 2's maps.")}[page]
@@ -5310,6 +5313,7 @@ class InstallerWindow:
                                   status.work, "s" if status.work != 1 else ""), version)
 
     def leave_game(self) -> bool:
+        self.games_chosen = True  # (the player's choice: the probe's answer no longer ticks for them)
         if self.halo2 and self.platform.get() != "vita":
             self.platform.set("vita")
         return True
@@ -5326,15 +5330,17 @@ class InstallerWindow:
         except InstallerError:
             return
 
+        scope = self.scope_now() if staging else ()
+
         def run():
             client = VitaFtp(host, port, 8.0)
             try:
                 wanted = tuple(h2_wanted()) if h2_wanted else ()
                 client.connect()
                 found = vita_status(client, staging, wanted)
-                self.messages.put(("status", host, found, ""))
+                self.messages.put(("status", host, found, "", scope))
             except (FtpError, InstallerError, OSError) as error:
-                self.messages.put(("status", host, {}, str(error)))
+                self.messages.put(("status", host, {}, str(error), scope))
             finally:
                 client.close()
         self.prober = threading.Thread(target=run, daemon=True)
@@ -5359,15 +5365,23 @@ class InstallerWindow:
             return [(level, stamps.get(level.file, "")) for level in plan.levels]
         return wanted
 
-    def take_status(self, host: str, found: Dict[str, GameStatus], error: str):
+    def scope_now(self) -> Tuple:
+        """What a look at the Vita for this run's choices covers: the output
+        folder's files and the Halo 2 maps chosen (the probe at Setup's
+        start covers neither)."""
+        return (self.out.get(), tuple(level.file for level in self.h2_plan.levels) if self.halo2 and self.h2_plan
+                else ())
+
+    def take_status(self, host: str, found: Dict[str, GameStatus], error: str, scope: Tuple = ()):
         self.status_host = host
         self.statuses = found
         self.status_error = error
+        self.status_scope = scope
         if found and host:
             settings = load_settings()
             settings["vita_host"] = self.host.get().strip()
             save_settings(settings)
-        if found.get("halo-2") is not None and found["halo-2"].found and self.page == "game":
+        if found.get("halo-2") is not None and found["halo-2"].found and not self.games_chosen:
             self.games["halo-2"].set(True)  # (Halo 2 is there: keep it right too)
         if self.page in ("game", "status"):
             self.show(self.page)
@@ -5379,7 +5393,8 @@ class InstallerWindow:
         if not self.by_ftp:
             return False
         try:
-            return self.status_host != self._host_port()[0] or not self.statuses
+            return self.status_host != self._host_port()[0] or not self.statuses or \
+                self.status_scope != self.scope_now()
         except InstallerError:
             return True
 
@@ -5926,8 +5941,10 @@ class InstallerWindow:
             lines += ["", "Halo CE:"] + self.source_lines() + [
                 "Game package: %s" % (os.path.basename(self.vpk.get()) if self.vpk.get().strip() else "none chosen")]
         if self.game_work("halo-2") and self.h2_plan is not None:
-            plan = self.h2_plan
-            lines += ["", "Halo 2 maps: %d" % len(plan.levels),
+            plan = self.h2_plan_now()
+            kept = [level.name for level in self.h2_plan.levels if level not in plan.levels]
+            lines += ["", "Halo 2 maps to make: %d%s" % (len(plan.levels), " (the Vita has %s)" % ", ".join(kept)
+                                                         if kept else ""),
                       "    " + ", ".join(level.name for level in plan.levels),
                       "From your MCC:", "    %s" % plan.folder,
                       "Level builder:", "    %s" % self.h2_builder.get().strip(),
@@ -6053,15 +6070,9 @@ class InstallerWindow:
         log = self.log
         if plan is None:
             raise InstallerError("Go back to the Halo 2 Files page first.")
-        status = self.statuses.get("halo-2")
-        if status is not None and not self.status_stale() and status.found:
-            # (the Vita has some of the maps right: only the others are made)
-            wanted = set(status.missing) | set(status.outdated)
-            levels = [level for level in plan.levels if level.name in wanted]
-            stems = {level.stem + ".map" for level in plan.levels if level not in levels}
-            plan = dataclass_replace(plan, levels=levels, files=[item for item in plan.files
-                                                                 if item.parts[-1] not in stems])
-            self.log("Halo 2 maps to make: %d of %d (the Vita has the others)" % (len(levels), len(self.h2_plan.levels)))
+        plan = self.h2_plan_now()
+        if len(plan.levels) != len(self.h2_plan.levels):
+            self.log("Halo 2 maps to make: %d of %d (the Vita has the others)" % (len(plan.levels), len(self.h2_plan.levels)))
         tasks = []
 
         def files(step):
@@ -6079,6 +6090,18 @@ class InstallerWindow:
         tasks.append(InstallTask("Making the maps for the Vita", int(plan.build_seconds() * H2_FTP_BYTES_PER_SECOND),
                                  build))
         return tasks
+
+    def h2_plan_now(self) -> H2Plan:
+        """The Halo 2 plan less the maps the Vita was seen to have right:
+        only the others are copied, made and sent."""
+        plan = self.h2_plan
+        status = self.statuses.get("halo-2")
+        if plan is None or status is None or self.status_stale() or not status.found:
+            return plan
+        wanted = set(status.missing) | set(status.outdated)
+        levels = [level for level in plan.levels if level.name in wanted]
+        stems = {level.stem + ".map" for level in plan.levels if level not in levels}
+        return dataclass_replace(plan, levels=levels, files=[item for item in plan.files if item.parts[-1] not in stems])
 
     def vita_tasks(self) -> List[InstallTask]:
         out = self.out.get()
@@ -6245,7 +6268,7 @@ class InstallerWindow:
                     self.current_file.set(text)
                     self.percent.set("%d%%%s" % (100 * done // total if total else 100, self.time_left(done, total)))
                 elif message[0] == "status":
-                    self.take_status(message[1], message[2], message[3])
+                    self.take_status(message[1], message[2], message[3], message[4])
                 elif message[0] == "tested":
                     self.test_result.set(message[1])
                     if self.page == "destination" and not self.on_pc and self.test_button.winfo_exists():

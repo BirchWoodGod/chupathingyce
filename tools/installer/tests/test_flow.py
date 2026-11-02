@@ -862,7 +862,7 @@ def no_vita(monkeypatch, found=None, error="no Vita at that address (test)"):
             host = self._host_port()[0]
         except hcv.InstallerError:
             return
-        self.messages.put(("status", host, found or {}, "" if found else error))
+        self.messages.put(("status", host, found or {}, "" if found else error, self.scope_now()))
     monkeypatch.setattr(hcv.InstallerWindow, "probe_vita", probe)
 
 

@@ -570,7 +570,7 @@ def test_halo_2_in_the_window_end_to_end(root, tmp_path, monkeypatch):
     root.update()
     advance(window, root, "status", "ready")
     summary = "\n".join(window.summary())
-    assert "Halo 2 maps: 2" in summary and "Lockout, Zanzibar" in summary and "VitaShell's USB mode" in summary
+    assert "Halo 2 maps to make: 2" in summary and "Lockout, Zanzibar" in summary and "VitaShell's USB mode" in summary
     window.next_button.invoke()
     root.update()
     assert window.page == "installing"

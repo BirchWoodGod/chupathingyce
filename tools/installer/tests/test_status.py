@@ -241,7 +241,7 @@ def test_the_window_does_only_what_is_missing(root, tmp_path, monkeypatch):
         assert hcv.load_settings()["vita_host"] == "127.0.0.1:%d" % server.port
         advance(window, root, "ready")
         summary = "\n".join(window.summary())
-        assert "Halo: Combat Evolved: Installed, all good" in summary and "Halo 2 maps: 2" in summary
+        assert "Halo: Combat Evolved: Installed, all good" in summary and "Halo 2 maps to make: 1 (the Vita has Zanzibar)" in summary
         tasks = window.vita_tasks()
         names = [task.label for task in tasks]
         assert "Copying the game files from MCC" not in names and "Sending the game package to the Vita" not in names
