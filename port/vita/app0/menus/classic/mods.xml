@@ -145,8 +145,14 @@
 	<widget name="ce/mods/x_butn" width="0" height="0"/>
 	<widget name="ce/mods/delete_label" type="text" left="320" top="414" width="120" height="24" font="ui\large_ui" color="#FF2896FF" string_list="ce/mods_text" string_index="5" text_flags="no_focus_test"/>
 	<widget name="ce/mods/back" type="text" left="500" top="414" width="104" height="24" font="ui\large_ui" color="#FF2896FF" string_list="ce/mods_text" string_index="6" text_flags="no_focus_test"/>
+	<!-- (GAME MANAGER's GAMES page - which games are installed, and whether their files are good - from here: Start; menus/online/main.xml) -->
+	<strings name="ce/games_text">
+		<string text="START: GAMES CHECK"/>
+	</strings>
+	<widget name="ce/mods/games_label" type="text" left="404" top="62" width="220" height="24" font="ui\large_ui" color="#FF2896FF" string_list="ce/games_text" text_flags="no_focus_test"/>
 	<widget name="ce/mods/screen" flags="pass_unhandled_to_focused_child" bitmap="ui\shell\bitmaps\gradient">
 		<on event="b back" back="true"/>
+		<on event="start" run="port h3 games scan" open="online/games/screen"/>
 		<child widget="ce/mods/header"/>
 		<child widget="ce/mods/mods_status"/>
 		<child widget="ce/mods/blueline"/>
@@ -167,6 +173,7 @@
 		<child widget="ce/mods/x_butn"/>
 		<child widget="ce/mods/delete_label"/>
 		<child widget="ce/mods/back"/>
+		<child widget="ce/mods/games_label"/>
 		<child widget="ce/mods/list" x="36" y="96"/>
 	</widget>
 

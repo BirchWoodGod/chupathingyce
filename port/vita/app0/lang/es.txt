@@ -3142,3 +3142,4 @@
 "...and %d more." = "...y %d más."
 "Checked by size, content and version. Every map and level checks out." = "Comprobado por tamaño, contenido y versión. Todos los mapas y niveles están bien."
 "Checked by size and version. Every map and level checks out." = "Comprobado por tamaño y versión. Todos los mapas y niveles están bien."
+"START: GAMES CHECK" = "INICIO: COMPROBAR JUEGOS"
