@@ -3113,3 +3113,4 @@
 "Quit Halo?" = "¿Salir de Halo?"
 "QUIT" = "SALIR"
 "Quit" = "Salir"
+"D-pad" = "Cruceta"

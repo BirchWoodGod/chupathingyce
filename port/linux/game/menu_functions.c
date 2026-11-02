@@ -4084,6 +4084,7 @@ static void h3_forge_controls_update(struct widget_instance *widget)
 	switch (halo_button_icons_shown())
 	{
 	case _halo_button_icons_xbox:
+	case _halo_button_icons_xbox_one:
 		controls = T("Fly: left stick. Up: A. Down: left stick click.\nFaster: hold LT. Look: right stick.\n"
 			"Grab, drop: RT. Copy: B. Delete: Y.\nObjects: X. Holding one: its properties.\n"
 			"Rotate: hold LT + right stick; with RT: roll.\nLT + left stick: distance. LT + LB: snap.\n"
