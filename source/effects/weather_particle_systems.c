@@ -849,6 +849,58 @@ static void weather_particle_system_render(
 				}
 			}
 
+#ifdef HALO_LINUX
+			/* (perf/vita-fable) the visible weather polyhedra's planes gathered
+			once a type, flat, in the order the loop below tested them
+			(polyhedron by polyhedron, plane by plane): each flake read them
+			through TAG_BLOCK_GET_ELEMENT twice over, a pointer chase a plane
+			(Lockout's snow: 9 ms a frame on the Vita's game thread). The test
+			is the same: a flake is kept out when every plane of some polyhedron
+			has it on the positive side. HALO_WEATHER_FLAT_PLANES=0: as before;
+			HALO_WEATHER_CHECK=1: both ways, mismatches counted in the census
+			line (HALO_RENDER_PROFILE) */
+			enum { WEATHER_FLAT_PLANES_MAXIMUM = 256 };
+			static real_plane3d flat_planes[WEATHER_FLAT_PLANES_MAXIMUM];
+			static short flat_first[MAXIMUM_NUMBER_OF_VISIBLE_WEATHER_POLYHEDRA + 1];
+			static int flat_enabled = -1, check_enabled = -1;
+			static unsigned long census_frames, census_iterated, census_in_box, census_in_depth, census_drawn, census_mismatches;
+			short flat_count = 0, flat_polyhedra = 0;
+			boolean flat = FALSE;
+
+			if (flat_enabled < 0)
+			{
+				const char *setting = getenv("HALO_WEATHER_FLAT_PLANES"), *check = getenv("HALO_WEATHER_CHECK");
+
+				flat_enabled = !setting || atoi(setting) != 0;
+				check_enabled = check && atoi(check) != 0;
+			}
+			if (flat_enabled > 0)
+			{
+				short polyhedron_index;
+
+				flat = TRUE;
+				for (polyhedron_index = 0; polyhedron_index<visible_polyhedron_count && flat; polyhedron_index++)
+				{
+					struct structure_weather_polyhedron *polyhedron = TAG_BLOCK_GET_ELEMENT(
+						&structure_bsp->weather_polyhedra,
+						visible_polyhedron_indices[polyhedron_index],
+						struct structure_weather_polyhedron);
+					short polyhedron_plane_index;
+
+					if (flat_count + polyhedron->planes.count > WEATHER_FLAT_PLANES_MAXIMUM)
+					{
+						flat = FALSE;
+						break;
+					}
+					flat_first[polyhedron_index] = flat_count;
+					for (polyhedron_plane_index = 0; polyhedron_plane_index<polyhedron->planes.count; polyhedron_plane_index++)
+						flat_planes[flat_count++] = *TAG_BLOCK_GET_ELEMENT(&polyhedron->planes, polyhedron_plane_index, real_plane3d);
+				}
+				flat_first[visible_polyhedron_count] = flat_count;
+				flat_polyhedra = visible_polyhedron_count;
+			}
+			census_frames++;
+#endif
 			build_sprites_begin(&sprite_data, type->particle_count, type_definition->bitmap.index, &type_definition->shader, 0);
 
 			for (particle_index = type->first_particle_index; particle_index!=NONE; particle_index = particle->next_particle_index)
@@ -858,6 +910,9 @@ static void weather_particle_system_render(
 				short box_index;
 
 				particle = datum_get(weather_particle_data, particle_index);
+#ifdef HALO_LINUX
+				census_iterated++;
+#endif
 
 				for (plane_index = 0; plane_index<NUMBER_OF_WEATHER_PARTICLE_CLIPPING_PLANES; plane_index++)
 				{
@@ -882,6 +937,9 @@ static void weather_particle_system_render(
 				if (box_index<box_count)
 				{
 					real far_clip_distance = MIN(type_definition->distance_fadeout_end, type->box_width);
+#ifdef HALO_LINUX
+					census_in_box++;
+#endif
 					real_point3d position;
 					real_vector3d camera_to_position;
 					real depth;
@@ -901,6 +959,28 @@ static void weather_particle_system_render(
 							0.f, 1.f);
 						short polyhedron_index;
 
+#ifdef HALO_LINUX
+						short flat_result = visible_polyhedron_count;
+
+						census_in_depth++;
+						if (flat)
+						{
+							for (polyhedron_index = 0; polyhedron_index<flat_polyhedra; polyhedron_index++)
+							{
+								short k = flat_first[polyhedron_index], end = flat_first[polyhedron_index + 1];
+
+								for (; k<end; k++)
+								{
+									if (plane3d_distance_to_point(&flat_planes[k], &position)<0.f)
+										break;
+								}
+								if (k==end)
+									break;
+							}
+							flat_result = polyhedron_index;
+						}
+						if (!flat || check_enabled > 0)
+#endif
 						for (polyhedron_index = 0; polyhedron_index<visible_polyhedron_count; polyhedron_index++)
 						{
 							struct structure_weather_polyhedron *polyhedron = TAG_BLOCK_GET_ELEMENT(
@@ -925,6 +1005,14 @@ static void weather_particle_system_render(
 							}
 						}
 
+#ifdef HALO_LINUX
+						if (flat)
+						{
+							if (check_enabled > 0 && polyhedron_index != flat_result)
+								census_mismatches++;
+							polyhedron_index = flat_result;
+						}
+#endif
 						if (polyhedron_index==visible_polyhedron_count)
 						{
 							real_vector3d const *direction = type_definition->render_direction_source==_weather_particle_direction_from_acceleration ?
@@ -959,6 +1047,9 @@ static void weather_particle_system_render(
 									sprite_size = least;
 							}
 #endif
+#ifdef HALO_LINUX
+							census_drawn++;
+#endif
 							build_sprite(
 								&sprite_data,
 								type_definition->render_mode,
@@ -977,6 +1068,18 @@ static void weather_particle_system_render(
 			}
 
 			build_sprites_end(&sprite_data);
+#ifdef HALO_LINUX
+			/* (the census every 300 renders of a type, with HALO_RENDER_PROFILE) */
+			if (census_frames % 300 == 0 && getenv("HALO_RENDER_PROFILE"))
+			{
+				void platform_log(const char *format, ...);
+
+				platform_log("weather census (per render): %.0f flakes walked, %.0f in a box, %.0f in depth, %.0f drawn; %d boxes, %d polyhedra, %d planes%s; %lu mismatches",
+					census_iterated / 300.0, census_in_box / 300.0, census_in_depth / 300.0, census_drawn / 300.0, (int)box_count,
+					(int)visible_polyhedron_count, (int)flat_count, flat ? " (flat)" : "", census_mismatches);
+				census_iterated = census_in_box = census_in_depth = census_drawn = 0;
+			}
+#endif
 		}
 	}
 
