@@ -165,9 +165,73 @@ extern struct pixel_shader_definition pixel_shader;
 
 /* ---------- public code */
 
+#if defined(HALO_VITA) || defined(__vita__) || defined(HALO_GXM_NULL)
+/* port (the Vita tier): a string's characters gathered and drawn as one
+triangle list at its end (rasterizer_text_flush), not each its own
+Begin/End: every immediate draw costs the Vita's renderer its state and
+recording (the Halo 2 HUD's strokes, 330 a frame, were 11 ms of its frame,
+h2_hud.c), and a Halo 2 level's text in Halo 2's font (h2_font.c) is a quad
+a character and one for its shadow. The renderer merges the strings of one
+state that follow each other (d3d8_gxm.c), so a frame's text of one font
+texture is one draw. HALO_TEXT_BATCH=0: each character its own draw, as
+before. The desktop draws as the Xbox did. */
+#define RASTERIZER_TEXT_BATCH
+#include <stdlib.h>
+#include <string.h>
+enum { RASTERIZER_TEXT_BATCH_QUADS = 512 };
+static struct
+{
+	long count;
+	struct rasterizer_text_vertex vertices[RASTERIZER_TEXT_BATCH_QUADS * 4];
+} rasterizer_text_batch;
+static int rasterizer_text_batch_on = -1;
+
+/* (HALO_GPU_STATS: the text drawn a frame, d3d8_gxm.c's report) */
+unsigned long rasterizer_text_stats_strings, rasterizer_text_stats_characters, rasterizer_text_stats_draws;
+
+static boolean rasterizer_text_submit_vertex(
+	struct rasterizer_text_vertex const *vertex)
+{
+	return IDirect3DDevice8_SetVertexDataColor(global_d3d_device, 9, vertex->color) >= 0 &&
+		IDirect3DDevice8_SetVertexData2f(global_d3d_device, 4, vertex->u, vertex->v) >= 0 &&
+		IDirect3DDevice8_SetVertexData2f(global_d3d_device, 0, vertex->x, vertex->y) >= 0;
+}
+#endif
+
+/* port: the characters gathered so far drawn (before the glyph cache's
+texture is written again, rasterizer_text.c, and at a string's end) */
+void rasterizer_text_flush(
+	void)
+{
+#ifdef RASTERIZER_TEXT_BATCH
+	if (rasterizer_text_batch.count && global_d3d_device &&
+		rasterizer_debug_options.render_text && global_window_parameters.rasterizer_target == 0)
+	{
+		static short const corners[6] = { 0, 1, 2, 0, 2, 3 };
+		boolean success = IDirect3DDevice8_Begin(global_d3d_device, D3DPT_TRIANGLELIST) >= 0;
+		long quad_index;
+		short vertex_index;
+
+		for (quad_index = 0; success && quad_index < rasterizer_text_batch.count; quad_index++)
+		{
+			for (vertex_index = 0; success && vertex_index < 6; vertex_index++)
+				success = rasterizer_text_submit_vertex(&rasterizer_text_batch.vertices[quad_index * 4 + corners[vertex_index]]);
+		}
+		if (IDirect3DDevice8_End(global_d3d_device) < 0)
+			success = FALSE;
+		if (!success)
+			error(2, "### ERROR rasterizer_text_draw_character failed");
+		rasterizer_text_stats_draws++;
+	}
+	rasterizer_text_batch.count = 0;
+#endif
+	return;
+}
+
 void rasterizer_text_end(
 	void)
 {
+	rasterizer_text_flush();
 	return;
 }
 
@@ -205,6 +269,12 @@ void rasterizer_text_begin(
 			24,
 			!parameters->map[1] || !parameters->meter_parameters);
 
+#ifdef RASTERIZER_TEXT_BATCH
+		/* (a string begun before the last one ended: its characters drawn
+		with the state they were gathered in) */
+		rasterizer_text_flush();
+		rasterizer_text_stats_strings++;
+#endif
 		IDirect3DDevice8_SetRenderState(
 			global_d3d_device,
 			D3DRS_CULLMODE,
@@ -432,6 +502,22 @@ void rasterizer_text_draw_character(
 		216,
 		global_d3d_device);
 
+#ifdef RASTERIZER_TEXT_BATCH
+	if (rasterizer_text_batch_on < 0)
+		rasterizer_text_batch_on = !getenv("HALO_TEXT_BATCH") || strcmp(getenv("HALO_TEXT_BATCH"), "0") != 0;
+	rasterizer_text_stats_characters++;
+	if (rasterizer_text_batch_on && rasterizer_debug_options.render_text &&
+		global_window_parameters.rasterizer_target == 0)
+	{
+		if (rasterizer_text_batch.count >= RASTERIZER_TEXT_BATCH_QUADS)
+			rasterizer_text_flush();
+		csmemcpy(&rasterizer_text_batch.vertices[rasterizer_text_batch.count++ * 4], vertices,
+			4 * sizeof(*vertices));
+		return;
+	}
+	if (rasterizer_debug_options.render_text && global_window_parameters.rasterizer_target == 0)
+		rasterizer_text_stats_draws++;
+#endif
 	if (rasterizer_debug_options.render_text &&
 		global_window_parameters.rasterizer_target == 0)
 	{

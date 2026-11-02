@@ -105,10 +105,11 @@ each row below one column fewer. Every glyph a screen draws now stays in
 place, and the texture stops changing once they are all in (128 KB). The
 sharp fonts of Menu style Online (draw_string.c) hold their glyphs at the
 display's pixels, up to 3 times as many texels a side: 512 by 256 on the
-Vita (its 1.13, 256 KB), 1024 by 1024 on the desktop (2 MB) */
+Vita (its 1.13, 256 KB; the gxm-null harness the same), 1024 by 1024 on the
+desktop (2 MB) */
 enum
 {
-#if defined(HALO_VITA) || defined(__vita__)
+#if defined(HALO_VITA) || defined(__vita__) || defined(HALO_GXM_NULL)
 	HARDWARE_CHARACTER_CACHE_BITMAP_WIDTH = 512,
 	HARDWARE_CHARACTER_CACHE_BITMAP_HEIGHT = 256,
 #else
@@ -243,6 +244,11 @@ static void rasterizer_draw_character_with_dropshadow(
 extern struct rasterizer_window_begin_parameters global_window_parameters;
 
 static struct hardware_character_cache hardware_character_cache;
+#ifdef HALO_LINUX
+/* (HALO_GPU_STATS on the Vita tier: glyphs written into the cache, and its
+going round, d3d8_gxm.c's report) */
+unsigned long rasterizer_text_stats_glyph_writes, rasterizer_text_stats_cache_wraps;
+#endif
 static pixel32 global_shadow_color = 0;
 static short rasterizer_text_unused = 0;
 static short magic_number= 12;
@@ -773,6 +779,13 @@ cache_hardware_format_character(
 				last_wrap = now | 1;
 			}
 #endif
+#ifdef HALO_LINUX
+			{
+				extern unsigned long rasterizer_text_stats_cache_wraps;
+
+				rasterizer_text_stats_cache_wraps++;
+			}
+#endif
 			hardware_character_cache.y0 = 0;
 			hardware_character_cache.x0 = 0;
 			hardware_character_cache.maximum_character_height = 0;
@@ -824,6 +837,17 @@ cache_hardware_format_character(
 		hardware_character->x0 = hardware_character_cache.x0;
 		hardware_character->y0 = hardware_character_cache.y0;
 
+#ifdef HALO_LINUX
+		/* (the characters gathered before drawn first, the Vita tier's
+		batching: rasterizer_xbox_text.c) */
+		{
+			void rasterizer_text_flush(void);
+			extern unsigned long rasterizer_text_stats_glyph_writes;
+
+			rasterizer_text_flush();
+			rasterizer_text_stats_glyph_writes++;
+		}
+#endif
 		source = (byte *)font->pixels.address + font_character->pixels_offset;
 
 		for (y = 0; y < font_character->bitmap_height; y++)

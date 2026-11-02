@@ -9523,6 +9523,19 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 	}
 	if (gpu_stats_on && device.frame % 60 == 0)
 	{
+		/* (the text: rasterizer_xbox_text.c's batching, rasterizer_text.c's
+		glyph cache; a frame's, over the last 60) */
+		extern unsigned long rasterizer_text_stats_strings, rasterizer_text_stats_characters, rasterizer_text_stats_draws;
+		extern unsigned long rasterizer_text_stats_glyph_writes, rasterizer_text_stats_cache_wraps;
+
+		platform_log("text a frame: %.1f strings, %.1f characters in %.1f draws; glyph cache %.1f glyphs written, %.2f times round",
+			rasterizer_text_stats_strings / 60.0, rasterizer_text_stats_characters / 60.0, rasterizer_text_stats_draws / 60.0,
+			rasterizer_text_stats_glyph_writes / 60.0, rasterizer_text_stats_cache_wraps / 60.0);
+		rasterizer_text_stats_strings = rasterizer_text_stats_characters = rasterizer_text_stats_draws = 0;
+		rasterizer_text_stats_glyph_writes = rasterizer_text_stats_cache_wraps = 0;
+	}
+	if (gpu_stats_on && device.frame % 60 == 0)
+	{
 		platform_log("frame %lu: %lu draws, %lu immediate, %lu clears, %lu target changes; skipped %lu no program, "
 			"%lu no target, %lu shader; %lu same-state; %lu KB copied (streams %lu, immediate %lu, indices %lu) + %lu KB uniforms, %lu KB direct, %lu KB textures; record %.3f ms/frame, "
 			"worker %.3f ms/frame (draw %.2f clear %.2f present %.2f), wait at present %.2f ms/frame; %lu vertex + %lu fragment uniform snapshots/frame; %s; %lu self-sampled draws/frame, %lu computed-coordinate draws/frame, alpha tests kept %lu dropped %lu per frame (%lu kept without a discard)",
