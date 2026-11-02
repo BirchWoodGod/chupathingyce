@@ -9253,8 +9253,23 @@ static void write_screenshot_pixels(const unsigned char *pixels, unsigned long p
 		return;
 	snprintf(path, sizeof(path), "%s/%s%05lu.bmp", directory, prefix, device.frame);
 	file = fopen(path, "wb");
+	/* (the folder made the first time: HALO_SCREENSHOT_DIR=ux0:data/haloce-vita/shots
+	on a card that never had it saved nothing, Nov 2 2026) */
 	if (!file)
+	{
+		extern int CreateDirectoryA(const char *path_name, void *security_attributes);
+
+		if (CreateDirectoryA(directory, NULL))
+			file = fopen(path, "wb");
+	}
+	if (!file)
+	{
+		static int said;
+
+		if (!said++)
+			platform_log("screenshot: %s could not be written", path);
 		return;
+	}
 	*(unsigned int *)(header + 2) = (unsigned int)(54 + image_size);
 	*(unsigned int *)(header + 10) = 54;
 	*(unsigned int *)(header + 14) = 40;
