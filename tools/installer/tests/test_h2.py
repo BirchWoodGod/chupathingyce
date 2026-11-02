@@ -94,13 +94,13 @@ def levels(*files):
 def test_levels_offered_and_named():
     offered = hcv.h2_levels()
     assert [level.file for level in offered][:3] == ["ascension", "backwash", "beavercreek"]
-    assert all(not level.campaign for level in offered)
+    assert [level.name for level in offered if level.campaign][:2] == ["The Heretic", "Armory"]
+    assert len([level for level in offered if level.campaign]) == 15
     assert "street_sweeper" not in [level.file for level in offered]
+    assert all(not level.campaign for level in hcv.h2_levels(campaign=False))
     assert hcv.h2_level_named("beavercreek").stem == "h2_beavercreek"
     assert hcv.h2_level_named("Ivory Tower").file == "cyclotron"
     assert hcv.h2_level_named("ZANZIBAR").name == "Zanzibar"
-    with_campaign = hcv.h2_levels(campaign=True)
-    assert [level.name for level in with_campaign if level.campaign][:2] == ["The Heretic", "Armory"]
     assert hcv.h2_level_named("outskirts").campaign
     with pytest.raises(hcv.InstallerError, match="District"):
         hcv.h2_level_named("street_sweeper")
@@ -108,13 +108,25 @@ def test_levels_offered_and_named():
         hcv.h2_level_named("blood_gulch")
 
 
-def test_campaign_is_one_setting_away(monkeypatch):
+def test_campaign_is_offered_unless_turned_off(monkeypatch):
+    assert hcv.h2_campaign_enabled()
+    hcv.save_settings({hcv.H2_CAMPAIGN_SETTING: False})
     assert not hcv.h2_campaign_enabled()
-    hcv.save_settings({hcv.H2_CAMPAIGN_SETTING: True})
-    assert hcv.h2_campaign_enabled()
     hcv.save_settings({})
-    monkeypatch.setenv("HALO_SETUP_H2_CAMPAIGN", "1")
     assert hcv.h2_campaign_enabled()
+    monkeypatch.setenv("HALO_SETUP_H2_CAMPAIGN", "0")
+    assert not hcv.h2_campaign_enabled()
+
+
+def test_plan_sizes_and_times_by_kind(tmp_path):
+    maps, _ = make_h2(str(tmp_path.joinpath("SteamLibrary", *MCC_PARTS)))
+    both = hcv.h2_plan(maps, [hcv.h2_level_named("zanzibar"), hcv.h2_level_named("outskirts")])
+    assert [level.file for level in both.multiplayer] == ["zanzibar"]
+    assert [level.file for level in both.campaign] == ["03a_oldmombasa"]
+    assert both.levels_bytes == hcv.H2_LEVEL_BYTES + hcv.H2_CAMPAIGN_LEVEL_BYTES
+    assert both.build_seconds() == hcv.H2_LEVEL_SECONDS + hcv.H2_CAMPAIGN_LEVEL_SECONDS
+    assert both.vita_size == sum(item.size for item in both.files) + both.levels_bytes + hcv.H2_KIT_BYTES
+    assert any(item.parts[-1] == hcv.H2_CAMPAIGN_SHARED_MAP + ".map" for item in both.files)
 
 
 # -- MCC's Halo 2 folder
@@ -456,6 +468,18 @@ def test_build_levels_tries_a_slow_pc_again_and_names_a_failure(tmp_path):
     with pytest.raises(hcv.InstallerError, match="Lockout could not be made: the level is too big"):
         hcv.build_h2_levels(plan2, str(out2), builder2, log=lambda message: None, runner=FakeRunner(fail="lockout"))
     assert hcv.h2_staged_levels(str(out2)) == ["zanzibar"]
+    # (asked to go on: the level is left out with its reason, the others made)
+    out3, plan3, builder3 = ready_out(tmp_path / "third")
+    left_out = {}
+    said = []
+    seconds = hcv.build_h2_levels(plan3, str(out3), builder3, log=said.append, runner=FakeRunner(fail="lockout"),
+                                  left_out=left_out)
+    assert list(left_out) == ["lockout"] and "too big" in left_out["lockout"] and list(seconds) == ["zanzibar"]
+    assert hcv.h2_staged_levels(str(out3)) == ["zanzibar"] and any("Lockout could not be made" in line for line in said)
+    out4, plan4, builder4 = ready_out(tmp_path / "fourth", maps=("lockout",))
+    with pytest.raises(hcv.InstallerError, match="None of the maps could be made"):
+        hcv.build_h2_levels(plan4, str(out4), builder4, log=lambda message: None, runner=FakeRunner(fail="lockout"),
+                            left_out={})
 
 
 def test_build_levels_without_the_xbox_map(tmp_path):
@@ -501,7 +525,9 @@ def test_h2_command(tmp_path, monkeypatch, capsys):
     assert hcv.main(["--out", str(out), "h2", "--list"]) == 0
     listed = capsys.readouterr().out
     assert "zanzibar             Zanzibar" in listed and "street_sweeper       left out" in listed
-    assert "(campaign)" not in listed
+    assert "Outskirts (campaign)" in listed
+    assert hcv.main(["--out", str(out), "h2", "--list", "--no-campaign"]) == 0
+    assert "(campaign)" not in capsys.readouterr().out
     assert hcv.main(["--out", str(out), "h2", "--maps", "zanzibar,Ivory Tower", "--xbox", str(xbox),
                      "--builder", builder]) == 0
     assert [stem for stem, _ in runner.runs] == ["zanzibar", "cyclotron"]
@@ -553,7 +579,7 @@ def test_halo_2_in_the_window_end_to_end(root, tmp_path, monkeypatch):
         if level.file in ("zanzibar", "lockout"):
             window.h2_list.selection_set(index)
     window.h2_selection_changed()
-    assert window.h2_estimate.get().startswith("2 maps:")
+    assert window.h2_estimate.get().startswith("2 multiplayer maps:")
     window.h2_xbox.set(str(xbox))
     window.h2_builder.set(builder)
     advance(window, root, "destination")
@@ -621,3 +647,41 @@ def test_manifest_round_trip_and_scope(tmp_path):
     assert hcv.item_stamp(hcv.UploadItem(str(level), levels, "zanzibar.map", 1)) == "-"
     (tmp_path / "zanzibar.made").write_text("1.2.0|v|1|en|mcc\n")
     assert hcv.item_stamp(hcv.UploadItem(str(level), levels, "zanzibar.map", 1)) == "1.2.0|v|1|en|mcc"
+
+
+def test_campaign_tick_on_the_halo_2_page(root, tmp_path, monkeypatch):
+    """Multiplayer maps and Campaign missions are each a tick, both on with
+    Halo 2; unticking the missions clears them from the list (and their
+    size and time from the estimate), ticking one back ticks the kind."""
+    from test_flow import advance, checks, complaints
+    complaints(monkeypatch)
+    library = tmp_path / "SteamLibrary"
+    make_h2(str(library.joinpath(*MCC_PARTS)))
+    fakes.make_mcc(str(library.joinpath(*MCC_PARTS)))
+    monkeypatch.setattr(hcv, "steam_library_folders", lambda: [str(library)])
+    window = hcv.InstallerWindow(root, str(tmp_path / "out"))
+    advance(window, root, "license")
+    window.accepted.set("yes")
+    advance(window, root, "game")
+    checks(window)["Halo 2"].invoke()
+    root.update()
+    advance(window, root, "platform", "game_files", "halo2_files")
+    boxes = checks(window)
+    assert boxes["Multiplayer maps"].instate(["selected"]) and boxes["Campaign missions"].instate(["selected"])
+    assert len(window.h2_list.curselection()) == len(hcv.h2_levels())
+    import re
+    assert re.match(r"\d+ multiplayer maps, 15 missions:", window.h2_estimate.get()), window.h2_estimate.get()
+    boxes["Campaign missions"].invoke()
+    root.update()
+    assert [level.campaign for level in window.h2_levels_chosen()] == [False] * len(hcv.h2_levels(campaign=False))
+    assert re.match(r"\d+ multiplayer maps:", window.h2_estimate.get())
+    # (one mission picked in the list ticks the kind again)
+    window.h2_list.selection_set(next(index for index, level in enumerate(window.h2_listed) if level.campaign))
+    window.h2_selection_changed()
+    assert window.h2_groups["campaign"].get()
+    assert sum(level.campaign for level in window.h2_levels_chosen()) == 1
+    assert re.match(r"\d+ multiplayer maps, 1 mission:", window.h2_estimate.get())
+    boxes["Multiplayer maps"].invoke()
+    root.update()
+    assert [level.campaign for level in window.h2_levels_chosen()] == [True]
+    assert window.h2_estimate.get().startswith("1 mission:")
