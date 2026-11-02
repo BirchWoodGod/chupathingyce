@@ -1468,7 +1468,12 @@ boolean cache_files_precache_failed(
 			csstrncpy(said_map, name, sizeof(said_map) - 1);
 			said_map[sizeof(said_map) - 1] = 0;
 			said_at = now ? now : 1;
-			snprintf(message, sizeof(message), T("Couldn't load %s: %s."), custom_edition_maps_level_title(map_name), why);
+			/* (a Halo 2 campaign level the Vita does not make: its title,
+			then what to do, h2_level.h's H2_LEVEL_NOT_SET_UP) */
+			if (!strncmp(why, "isn't set up on this Vita", 25))
+				snprintf(message, sizeof(message), "%s %s.", custom_edition_maps_level_title(map_name), why);
+			else
+				snprintf(message, sizeof(message), T("Couldn't load %s: %s."), custom_edition_maps_level_title(map_name), why);
 			platform_show_message(T("Halo: map"), message);
 		}
 		return TRUE;

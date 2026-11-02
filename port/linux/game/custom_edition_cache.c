@@ -2753,6 +2753,11 @@ boolean custom_edition_cache_load_failure_show(
 			custom_edition_maps_level_title(custom_edition_load_failure.map_name);
 		boolean xbox_level = menus || csstrcmp(title, custom_edition_load_failure.map_name) != 0;
 
+		/* (a Halo 2 campaign level the Vita does not make: its title, then
+		what to do - h2_level.h's H2_LEVEL_NOT_SET_UP) */
+		if (!strncmp(custom_edition_load_failure.reason, "isn't set up on this Vita", 25))
+			snprintf(message, sizeof(message), "%s %s.", title, custom_edition_load_failure.reason);
+		else
 		snprintf(
 			message,
 			sizeof(message),
