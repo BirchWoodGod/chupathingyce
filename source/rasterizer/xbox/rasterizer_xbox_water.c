@@ -1021,6 +1021,7 @@ void rasterizer_water_draw(
 		global_d3d_device);
 	if (rasterizer_debug_options.water)
 	{
+		halo_render_subphase_begin(52, "tg_w_pre");
 		water = SHADER_GET_TRANSPARENT_WATER(group->shader);
 		permutation_index = shader_get_vertex_shader_permutation(group->shader);
 		vertex_type = rasterizer_transparent_geometry_get_primary_vertex_type(group);
@@ -1277,6 +1278,7 @@ void rasterizer_water_draw(
 			h2_pass = TEST_FLAG(water->flags, _shader_transparent_water_h2_pass_bit) &&
 				!getenv("HALO_H2_WATER_PASS_OFF") && rasterizer_distortion_copy_screen();
 #endif
+			halo_render_subphase_end(52);
 			halo_render_subphase_begin(46, "tg_w_bumptex");
 			rasterizer_set_target_as_texture(
 				0,
@@ -1308,6 +1310,7 @@ void rasterizer_water_draw(
 				0,
 				D3DTSS_MIPFILTER,
 				D3DTEXF_LINEAR);
+			halo_render_subphase_begin(53, "tg_w_refltex");
 #ifdef HALO_LINUX
 			if (!h2_pass)
 #endif
@@ -1317,6 +1320,8 @@ void rasterizer_water_draw(
 				0,
 				water->reflection_map.index,
 				group->shader_permutation_index);
+			halo_render_subphase_end(53);
+			halo_render_subphase_begin(54, "tg_w_states");
 			IDirect3DDevice8_SetTextureStageState(
 				global_d3d_device,
 				3,
@@ -1457,15 +1462,18 @@ void rasterizer_water_draw(
 				0,
 				D3DTSS_MIPMAPLODBIAS,
 				mipmap_lod_bias.bits);
+			halo_render_subphase_end(54);
 			halo_render_subphase_begin(44, "tg_w_reflect");
 			rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
 			halo_render_subphase_end(44);
+			halo_render_subphase_begin(55, "tg_w_post");
 			IDirect3DDevice8_SetTextureStageState(
 				global_d3d_device,
 				0,
 				D3DTSS_MIPMAPLODBIAS,
 				0);
 		}
+		halo_render_subphase_end(55);
 	}
 
 	return;

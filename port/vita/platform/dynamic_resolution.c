@@ -9,6 +9,14 @@ targets at its scale (vgxm_render_rect_set).
 
 #include "dynamic_resolution.h"
 
+/* the GPU time predicted at level `to` from `gpu` measured at `from` */
+static float dynres_predict(const struct dynres_controller *controller, float gpu, int from, int to)
+{
+	float ratio = (float)to * (float)to / ((float)from * (float)from);
+
+	return gpu * (1.0f + controller->pixel_share * (ratio - 1.0f));
+}
+
 static int dynres_clamp(int level, int floor, int ceiling)
 {
 	return level < floor ? floor : level > ceiling ? ceiling : level;
@@ -59,6 +67,8 @@ void dynres_controller_start(struct dynres_controller *controller, int floor, in
 	controller->fight_floor = 0;
 	controller->fight_ms = 0.0f;
 	controller->under_floor = 0;
+	if (!(controller->pixel_share > 0.0f && controller->pixel_share <= 1.0f))
+		controller->pixel_share = 1.0f;
 	dynres_controller_limits(controller, floor, ceiling, budget_ms);
 }
 
@@ -129,7 +139,7 @@ int dynres_controller_frame(struct dynres_controller *controller, float gpu_ms, 
 			int next = level - 1;
 
 			while (next > floor && level - next < DYNRES_MAXIMUM_DROP &&
-				gpu_ms * (float)next * (float)next / ((float)level * (float)level) > budget * DYNRES_AIM)
+				dynres_predict(controller, gpu_ms, level, next) > budget * DYNRES_AIM)
 				next--;
 			controller->failed_level = level;
 			controller->failed_age_ms = 0.0f;
@@ -146,7 +156,7 @@ int dynres_controller_frame(struct dynres_controller *controller, float gpu_ms, 
 	the pixels say (from the smoothed GPU time), never onto the step the
 	budget was last broken at before its longer hold. */
 	if (level < controller->ceiling &&
-		gpu_ms * (float)(level + 1) * (float)(level + 1) / ((float)level * (float)level) < budget * DYNRES_ROOM)
+		dynres_predict(controller, gpu_ms, level, level + 1) < budget * DYNRES_ROOM)
 	{
 		controller->headroom_ms += interval_ms;
 	}
@@ -168,7 +178,7 @@ int dynres_controller_frame(struct dynres_controller *controller, float gpu_ms, 
 
 			while (next < controller->ceiling && next + 1 - level <= DYNRES_MAXIMUM_RISE &&
 				(!controller->failed_level || next + 1 < controller->failed_level) &&
-				smoothed * (float)(next + 1) * (float)(next + 1) / ((float)level * (float)level) < budget * DYNRES_ROOM)
+				dynres_predict(controller, smoothed, level, next + 1) < budget * DYNRES_ROOM)
 				next++;
 			controller->headroom_ms = 0.0f;
 			controller->level = next;

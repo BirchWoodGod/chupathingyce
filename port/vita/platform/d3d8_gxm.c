@@ -6410,6 +6410,18 @@ static void dynres_frame_end(void)
 			Oct 7) */
 			dynres.level = dynres_level_of(vgxm_render_rect());
 			dynres_controller_start(&dynres.controller, dynres.floor, ceiling, dynres.budget_ms, dynres.level);
+			{
+				/* (perf/vita-fable) HALO_DYNRES_PIXEL_SHARE=<1..100>: the percent of
+				the GPU time taken to scale with the pixels when a step is
+				predicted (100, the default: all of it, as before - which kept
+				Zanzibar at the 50% floor with 29 ms measured, as 29 * 81/64 = 37
+				could never fit the 33.3 * 0.8 room; the Vita's frame holds
+				vertex work and the display queue's wait that do not shrink) */
+				const char *setting = getenv("HALO_DYNRES_PIXEL_SHARE");
+				int percent = setting ? atoi(setting) : 100;
+
+				dynres.controller.pixel_share = percent >= 1 && percent <= 100 ? (float)percent / 100.0f : 1.0f;
+			}
 		}
 		vgxm_overlay_dynamic(dynres.enabled);
 	}
