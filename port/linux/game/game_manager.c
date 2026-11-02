@@ -163,18 +163,35 @@ static unsigned long long file_size_of(char const *path)
 	return ((unsigned long long)information.size_high << 32) | information.size_low;
 }
 
-static void say(struct game_manager_game *game, char const *format, ...) __attribute__((format(printf, 2, 3)));
-#include <stdarg.h>
-static void say(struct game_manager_game *game, char const *format, ...)
+/* (the lock held) one more thing wrong */
+static void issue(struct game_manager_game *game, int kind, char const *file_name)
 {
-	size_t used = strlen(game->detail);
-	va_list arguments;
+	char name[40];
+	char const *dot = strrchr(file_name, '.');
+	size_t length = dot ? (size_t)(dot - file_name) : strlen(file_name);
 
-	if (used + 8 >= sizeof(game->detail))
-		return;
-	va_start(arguments, format);
-	vsnprintf(game->detail + used, sizeof(game->detail) - used, format, arguments);
-	va_end(arguments);
+	snprintf(name, sizeof(name), "%.*s", (int)length, file_name);
+	platform_log("game manager: %s: issue %d", file_name, kind);
+	/* (one line a map or level and kind: its several files say it once) */
+	{
+		int index;
+
+		for (index = 0; index < game->issue_count && index < GAME_MANAGER_MAXIMUM_ISSUES; index++)
+		{
+			if (game->issues[index].kind == kind && !strcmp(game->issues[index].name, name))
+			{
+				game->state = 3;
+				return;
+			}
+		}
+	}
+	if (game->issue_count < GAME_MANAGER_MAXIMUM_ISSUES)
+	{
+		game->issues[game->issue_count].kind = kind;
+		snprintf(game->issues[game->issue_count].name, sizeof(game->issues[0].name), "%s", name);
+	}
+	game->issue_count++;
+	game->state = 3;
 }
 
 static void set_progress(int game, int percent)
@@ -185,24 +202,22 @@ static void set_progress(int game, int percent)
 }
 
 /* a map's header: the magic, and the size it says against the real size; 0 good, else what is wrong */
-static char const *header_problem(char const *path, unsigned long long real)
+static int header_problem(char const *path, unsigned long long real)
 {
 	unsigned char header[16];
 	int got = host_read_start(path, header, sizeof(header));
 	unsigned long said;
 
 	if (got < 0)
-		return "cannot be opened";
-	if (got != (int)sizeof(header))
-		return "is truncated (shorter than a header)";
-	if (read_le32(header) != 0x68656164UL)
-		return "is not a map (its header is wrong)";
+		return _game_manager_issue_unreadable;
+	if (got != (int)sizeof(header) || read_le32(header) != 0x68656164UL)
+		return _game_manager_issue_not_a_map;
 	said = read_le32(header + 8);
 	/* (a PC map is stored packed: its file is shorter than the header's size, and a packed copy that stopped is not seen here -
 	the game's own check when it loads is; a file longer than its header says was changed) */
 	if (read_le32(header + 4) == 5 && said && real > said)
-		return "has changed (it is longer than its header says)";
-	return NULL;
+		return _game_manager_issue_longer_than_header;
+	return -1;
 }
 
 /* the maps of a folder, one game's (halo2: Halo 2's, else not); counted, sized, their headers read */
@@ -228,7 +243,7 @@ static void scan_maps(int game, char const *directory, boolean halo2, int *check
 		size_t length = strlen(entry);
 		char path[1100], stem[256];
 		unsigned long long size;
-		char const *problem;
+		int problem;
 
 		if (length < 5 || strcmp(entry + length - 4, ".map"))
 			continue;
@@ -242,20 +257,19 @@ static void scan_maps(int game, char const *directory, boolean halo2, int *check
 		manager.games[game].bytes += size;
 		pthread_mutex_unlock(&manager.lock);
 		/* (the resource maps - bitmaps, loc, sounds - have no such header) */
-		problem = halo2 || !strcmp(stem, "bitmaps") || !strcmp(stem, "loc") || !strcmp(stem, "sounds") ? NULL : header_problem(path, size);
-		if (!problem && halo2)
+		problem = halo2 || !strcmp(stem, "bitmaps") || !strcmp(stem, "loc") || !strcmp(stem, "sounds") ? -1 : header_problem(path, size);
+		if (problem < 0 && halo2)
 		{
 			/* (MCC's maps are packed: their size is not the header's; only the magic is read) */
 			unsigned char header[4];
 
 			if (host_read_start(path, header, 4) != 4 || read_le32(header) != 0x68656164UL)
-				problem = "is not a map (its header is wrong)";
+				problem = _game_manager_issue_not_a_map;
 		}
-		if (problem)
+		if (problem >= 0)
 		{
 			pthread_mutex_lock(&manager.lock);
-			manager.games[game].state = 3;
-			say(&manager.games[game], "%s %s. Run Setup again for these maps.\n", entry, problem);
+			issue(&manager.games[game], problem, entry);
 			pthread_mutex_unlock(&manager.lock);
 		}
 		(*checked)++;
@@ -337,6 +351,7 @@ static boolean hex_digest(char const *path, unsigned long long size, int game, u
 static void scan_levels(int game)
 {
 	char places[4][512], manifest_path[600], path[1100];
+	unsigned char level_header[0x720];
 	int place_count, checked = 0, level_outdated = 0;
 	static char manifest_text[1 << 20];
 	int manifest_length;
@@ -347,10 +362,9 @@ static void scan_levels(int game)
 	halo2_places(places, &place_count);
 	if (!find_file(places, place_count, "h2-manifest.txt", manifest_path, sizeof(manifest_path)))
 	{
-		pthread_mutex_lock(&manager.lock);
-		say(&manager.games[game], "No manifest: the helper's Setup writes one beside the levels, h2-manifest.txt; the levels' own stamps are checked.\n");
-		pthread_mutex_unlock(&manager.lock);
+		platform_log("game manager: no h2-manifest.txt: the levels are checked by size and stamp");
 	}
+	manager.games[game].manifest_used = find_file(places, place_count, "h2-manifest.txt", manifest_path, sizeof(manifest_path));
 	/* two passes: the sizes first (the progress's total), then the hashes */
 	for (pass = 0; pass < 2; pass++)
 	{
@@ -379,11 +393,11 @@ static void scan_levels(int game)
 			size = strtoull(size_text, NULL, 10);
 			if (!find_file(places, place_count, name, path, sizeof(path)))
 			{
-				if (pass == 1)
+				/* (a level's files are made as it is chosen: one gone - deleted here - is not missing; a map is) */
+				if (pass == 1 && (strstr(place, "/maps/") || !strncmp(place, "maps/", 5)))
 				{
 					pthread_mutex_lock(&manager.lock);
-					manager.games[game].state = 3;
-					say(&manager.games[game], "%s is missing. Run Setup again for these maps.\n", name);
+					issue(&manager.games[game], _game_manager_issue_missing, name);
 					pthread_mutex_unlock(&manager.lock);
 				}
 				continue;
@@ -397,9 +411,7 @@ static void scan_levels(int game)
 			if (real != size)
 			{
 				pthread_mutex_lock(&manager.lock);
-				manager.games[game].state = 3;
-				say(&manager.games[game], "%s is %s (%llu bytes, the manifest says %llu). Run Setup again for these maps.\n", name,
-					real < size ? "truncated" : "changed", real, size);
+				issue(&manager.games[game], real < size ? _game_manager_issue_truncated : _game_manager_issue_changed_size, name);
 				pthread_mutex_unlock(&manager.lock);
 				done += real;
 				continue;
@@ -410,8 +422,7 @@ static void scan_levels(int game)
 				if (hex_digest(path, real, game, &done, total, digest) && strcmp(digest, sha))
 				{
 					pthread_mutex_lock(&manager.lock);
-					manager.games[game].state = 3;
-					say(&manager.games[game], "%s has changed (its SHA-256 differs from the manifest's). Run Setup again for these maps.\n", name);
+					issue(&manager.games[game], _game_manager_issue_changed_content, name);
 					pthread_mutex_unlock(&manager.lock);
 				}
 			}
@@ -445,13 +456,13 @@ static void scan_levels(int game)
 				if (!is_h2_map(stem) || !strcmp(stem, "shared") || !strcmp(stem, "single_player_shared"))
 					continue;
 				snprintf(path, sizeof(path), "%s%s", places[found_places], entry);
-				if (h2_level_file_is_made(path))
+				if (host_read_start(path, level_header, sizeof(level_header)) == (int)sizeof(level_header) &&
+					h2_level_header_is_made(level_header))
 				{
 					checked++;
-					if (!h2_level_file_stamp_current(path))
+					if (!h2_level_header_stamp_current(level_header))
 					{
 						pthread_mutex_lock(&manager.lock);
-						manager.games[game].state = 3;
 						if (level_outdated < 24)
 						{
 							snprintf(manager.outdated[level_outdated], sizeof(manager.outdated[0]), "%s", stem);
@@ -459,7 +470,7 @@ static void scan_levels(int game)
 						}
 						level_outdated++;
 						manager.games[game].outdated_levels = level_outdated;
-						say(&manager.games[game], "%s was made by an older builder. Delete this level so it's made again, or run Setup again.\n", stem);
+						issue(&manager.games[game], _game_manager_issue_out_of_date, stem);
 						pthread_mutex_unlock(&manager.lock);
 					}
 				}
@@ -490,7 +501,6 @@ static void *worker(void *unused)
 	if (manager.games[_game_manager_halo_ce].state != 3)
 	{
 		manager.games[_game_manager_halo_ce].state = 2;
-		say(&manager.games[_game_manager_halo_ce], "Every map's header is right.\n");
 	}
 	manager.games[_game_manager_halo_ce].progress = 100;
 	pthread_mutex_unlock(&manager.lock);
@@ -505,8 +515,6 @@ static void *worker(void *unused)
 	if (manager.games[_game_manager_halo2].state != 3)
 	{
 		manager.games[_game_manager_halo2].state = 2;
-		say(&manager.games[_game_manager_halo2], manager.games[_game_manager_halo2].installed ? "Every map and level checks out.\n" :
-			"Not installed.\n");
 	}
 	manager.games[_game_manager_halo2].progress = 100;
 	for (game = 0; game < NUMBER_OF_GAME_MANAGER_GAMES; game++)
@@ -571,7 +579,7 @@ int game_manager_delete_outdated(void)
 			char path[1100];
 
 			snprintf(path, sizeof(path), "%s%s%s", manager.outdated_dir[index], manager.outdated[index], extensions[extension]);
-			if (remove(path) == 0 && extension == 0)
+			if (unlink(path) == 0 && extension == 0)
 				deleted++;
 		}
 	}
