@@ -143,16 +143,16 @@ the fonts). The left of the list sits in the wide screen's margin (x below 0 of 
 	</widget>
 
 	<widget name="online/main/haze" left="0" top="0" width="640" height="480" bitmap="online/haze"/>
-	<widget name="online/main/panel" left="-64" top="354" width="226" height="118" bitmap="online/main_panel"/>
-	<widget name="online/main/version" type="text" left="-62" top="429" width="222" height="14" align="right" font="online/font_small" color="#FF8EA2BC">
+	<widget name="online/main/panel" left="-50" top="266" width="229" height="194" bitmap="online/main_panel"/>
+	<widget name="online/main/version" type="text" left="-48" top="360" width="225" height="14" align="right" font="online/font_small" color="#FF8EA2BC">
 		<data input="port online version"/>
 	</widget>
-	<widget name="online/main/foot" left="-64" top="446" width="226" height="26" bitmap="online/footer"/>
-	<widget name="online/main/rule" left="-64" top="446" width="226" height="1" bitmap="online/rule"/>
-	<widget name="online/main/start_butn" left="-58" top="451" width="16" height="16" bitmap="h3/glyph_start"/>
-	<widget name="online/main/settings" type="text" left="-38" top="450" width="80" height="18" font="online/font_item" color="#FFF0F4F8" text_y="1" string_list="online/main_items" string_index="8"/>
-	<widget name="online/main/y_butn" left="46" top="451" width="16" height="16" bitmap="h3/glyph_triangle"/>
-	<widget name="online/main/friends_label" type="text" left="66" top="450" width="90" height="18" font="online/font_item" color="#FFF0F4F8" text_y="1" string_list="online/main_items" string_index="11"/>
+	<widget name="online/main/foot" left="-50" top="424" width="229" height="26" bitmap="online/footer"/>
+	<widget name="online/main/rule" left="-50" top="424" width="229" height="1" bitmap="online/rule"/>
+	<widget name="online/main/start_butn" left="-44" top="429" width="16" height="16" bitmap="h3/glyph_start"/>
+	<widget name="online/main/settings" type="text" left="-24" top="428" width="80" height="18" font="online/font_item" color="#FFF0F4F8" text_y="1" string_list="online/main_items" string_index="8"/>
+	<widget name="online/main/y_butn" left="60" top="429" width="16" height="16" bitmap="h3/glyph_triangle"/>
+	<widget name="online/main/friends_label" type="text" left="80" top="428" width="90" height="18" font="online/font_item" color="#FFF0F4F8" text_y="1" string_list="online/main_items" string_index="11"/>
 	<!-- (the title large at the right, as the online menu has its logo: the owner's HALO CE VITA
 	logo, main.xml's h3/title, drawn whole into the widget) -->
 	<widget name="online/main/title" left="300" top="318" width="400" height="100" bitmap="online/title"/>
@@ -181,6 +181,6 @@ the fonts). The left of the list sits in the wide screen's margin (x below 0 of 
 		<child widget="online/lobby/main/nameplate"/>
 		<child widget="online/lobby/main/party_plates"/>
 		<child widget="online/lobby/main/servers"/>
-		<child widget="online/main/list" x="-64" y="355"/>
+		<child widget="online/main/list" x="-50" y="275"/>
 	</widget>
 </menus>
