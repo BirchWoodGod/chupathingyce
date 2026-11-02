@@ -3613,6 +3613,23 @@ void unit_exit_seat_end(
 		unit_update_driver_and_gunner(parent_unit_index);
 		unit_adjust_for_seat_change(unit_index);
 
+#ifdef HALO_LINUX
+		/* port: out of the seat while still entering it - Halo 2's boarding
+		throws a rider out at any time (units_boarding_update), one that has
+		only just boarded too: its enter animation is cut short here. Left
+		playing, its end (unit_update_animation) read the seat of a parent
+		it no longer has: a crash on Coagulation with 7 bots, Nov 2026 */
+		if (unit->unit.animation.state == _unit_state_entering_seat)
+		{
+			void platform_log(char const *format, ...);
+
+			platform_log("units: unit %08lx out of its seat of %08lx while still entering it: its enter cut short",
+				(unsigned long)unit_index, (unsigned long)parent_unit_index);
+			unit_animation_set_state(unit_index, _unit_state_airborne);
+			if (unit->unit.animation.state == _unit_state_entering_seat)
+				unit->unit.animation.state = NONE;
+		}
+#endif
 		{
 			struct unit_animation_update_data animation_update_data;
 
@@ -12293,6 +12310,23 @@ short unit_update_animation(
 #endif
 
 			case _unit_state_entering_seat:
+#ifdef HALO_LINUX
+				/* port: (a seat left before its enter ended: unit_exit_seat_end
+				ends it; this only if another way did not) the seat's end
+				played only in a seat */
+				if (unit->object.parent_object_index == NONE ||
+					!object_try_and_get_and_verify_type(unit->object.parent_object_index, _object_mask_unit) ||
+					unit->unit.parent_seat_index == NONE)
+				{
+					void platform_log(char const *format, ...);
+
+					platform_log("units: unit %08lx ended entering a seat it is not in (parent %08lx seat %d)",
+						(unsigned long)unit_index, (unsigned long)unit->object.parent_object_index, (int)unit->unit.parent_seat_index);
+					result = TRUE;
+					desired_state = _unit_state_airborne;
+					break;
+				}
+#endif
 				parent_unit = unit_get(unit->object.parent_object_index);
 				parent_definition = unit_definition_get(parent_unit->definition_index);
 				seat = TAG_BLOCK_GET_ELEMENT(
