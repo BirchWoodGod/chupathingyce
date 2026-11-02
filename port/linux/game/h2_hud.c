@@ -483,7 +483,7 @@ static real h2_hud_view_scale(real height)
 {
 	real s = height / 960.0f, pixels = (real)halo_ui_pixel_scale();
 
-#ifndef HALO_VITA
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 	if (pixels > 0.0f && s * pixels < 1.0f && local_player_count() <= 1)
 		s = 1.0f / pixels;
 #else
@@ -985,6 +985,36 @@ static real h2_hud_font_width(char const *text, real height, real tracking)
 	return (width > 0.11f + tracking ? width - 0.11f - tracking : width) * height;
 }
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+enum { H2_HUD_FONT_QUADS = 256 };
+static struct
+{
+	struct bitmap_data *white;
+	long count;
+	struct dynamic_screen_vertex vertices[H2_HUD_FONT_QUADS * 4];
+} h2_hud_font_quads;
+
+/* the strokes gathered so far, drawn */
+static void h2_hud_font_flush(void)
+{
+	if (h2_hud_font_quads.count)
+	{
+		struct rasterizer_dynamic_screen_geometry_parameters parameters;
+
+		csmemset(&parameters, 0, sizeof(parameters));
+		parameters.map_texture_scale[0].i = parameters.map_texture_scale[0].j = 1.0f;
+		parameters.map_scale[0].i = parameters.map_scale[0].j = 1.0f;
+		parameters.framebuffer_blend_function = 0;
+		parameters.map[0] = h2_hud_font_quads.white;
+		rasterizer_psuedo_dynamic_screen_quads_draw(&parameters, h2_hud_font_quads.vertices, h2_hud_font_quads.count);
+	}
+	h2_hud_font_quads.white = NULL;
+	h2_hud_font_quads.count = 0;
+}
+#else
+#define h2_hud_font_flush()
+#endif
+
 /* a stroke drawn as quads that meet along their joins' miters (alpha
 blended, so no overlap but a stroke's crossings): the points in pixels */
 static void h2_hud_font_stroke(struct bitmap_data *white, real const (*points)[2], long count, boolean closed, real width, pixel32 color)
@@ -1041,12 +1071,21 @@ static void h2_hud_font_stroke(struct bitmap_data *white, real const (*points)[2
 			vertices[k].texture_coordinates.x = vertices[k].texture_coordinates.y = 0.5f;
 			vertices[k].color = color;
 		}
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		/* (one state, one draw: h2_hud_font_flush. Each quad its own draw
+		was 11 ms of the Vita's frame: 330 of them a frame) */
+		if (h2_hud_font_quads.white && (h2_hud_font_quads.white != white || h2_hud_font_quads.count >= H2_HUD_FONT_QUADS))
+			h2_hud_font_flush();
+		h2_hud_font_quads.white = white;
+		memcpy(&h2_hud_font_quads.vertices[h2_hud_font_quads.count++ * 4], vertices, sizeof(vertices));
+#else
 		csmemset(&parameters, 0, sizeof(parameters));
 		parameters.map_texture_scale[0].i = parameters.map_texture_scale[0].j = 1.0f;
 		parameters.map_scale[0].i = parameters.map_scale[0].j = 1.0f;
 		parameters.framebuffer_blend_function = 0;
 		parameters.map[0] = white;
 		rasterizer_psuedo_dynamic_screen_quad_draw(&parameters, vertices);
+#endif
 	}
 }
 
@@ -1086,6 +1125,7 @@ static void h2_hud_font_draw(char const *text, real x, real y, real height, long
 		}
 		x += (h2_font_glyphs[glyph].advance + tracking) * height;
 	}
+	h2_hud_font_flush();
 }
 
 /* a scoreboard's string (the variant's name, the time left) in this
@@ -1222,6 +1262,7 @@ static void h2_hud_motion_ping(point2d const *center, real radius)
 		}
 		h2_hud_font_stroke(white, (real const (*)[2])points, 48, TRUE, radius * 0.04f, color);
 	}
+	h2_hud_font_flush();
 }
 
 /* ---------- public code */

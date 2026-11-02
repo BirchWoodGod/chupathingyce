@@ -930,6 +930,7 @@ H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 		}
 		if (!data)
 		{
+			platform_log("h2 level: a buffer of %lu KB could not grow to %lu KB", b->size / 1024, capacity / 1024);
 			b->failed = TRUE;
 			return NULL;
 		}
@@ -3365,7 +3366,7 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 				free(p);
 			}
 		}
-#ifndef HALO_VITA
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 		/* (the PC's pass: Halo 2's bump map is a flipbook - water_mip's 17
 		v8u8 frames, its "bitmap index" animation 0..17 each 0.5 s (the
 		H2EK's water_static bump_map; MCC's overlay 0, period 0.5) - so the
@@ -4368,6 +4369,7 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 			structure draws with too as well: 03a's palms, scenery and
 			instances both, were solid cards as objects) */
 			if (s->group == 'senv' && s->material.known && s->alpha_tested && s->bitmap != NONE &&
+				!(s->in_bsp && getenv("HALO_H2_OBJECT_CUTOUTS_OLD")) &&
 				build->bitmaps[s->bitmap].h2_tag == s->material.base_tag && !getenv("HALO_H2_NO_ALPHA_BUMP"))
 			{
 				long made = alpha_base_make(build, s->material.base_tag, s->material.bump_tag, s->material.alpha_test_tag);
@@ -5696,7 +5698,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	}
 	else if (diffuse != NONE && ((strlen(template_name) > 13 && !strcmp(template_name + strlen(template_name) - 13, "\\opaque\\illum")) ||
 			strstr(template_name, "\\opaque\\illum_bloom_masked")) &&
-		!strncmp(h2_cache_tag_name(build->cache, tag), "objects\\", 8))
+		!strncmp(h2_cache_tag_name(build->cache, tag), "objects\\", 8) && !getenv("HALO_H2_LIGHT_CARDS_OLD"))
 	{
 		/* (an object's light card - default_self_illumination_single_pass:
 		SRCCOLOR its map times self_illum_color, SRCALPHA that colour's dot
@@ -5772,8 +5774,8 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			/* (their illuminated twins, the same maps and constants first:
 			Foundation's chamber glass - a flat tint sheet here -, Elongation's
 			windows - a multiply, black) */
-			strstr(template_name, "\\transparent\\one_alpha_env_illum") || strstr(template_name, "\\transparent\\two_alpha_env_illum") ||
-			strstr(template_name, "\\transparent\\roadsign_glass")) &&
+			((strstr(template_name, "\\transparent\\one_alpha_env_illum") || strstr(template_name, "\\transparent\\two_alpha_env_illum") ||
+			strstr(template_name, "\\transparent\\roadsign_glass")) && !getenv("HALO_H2_GLASS_TEMPLATES_OLD"))) &&
 			!getenv("HALO_H2_GLASS_OFF") && glass_cube_own(build, t.address) && h2w_glass_fill(build, tag, s))
 		{
 			if (getenv("HALO_H2_DEBUG"))
@@ -6118,7 +6120,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		{
 			long glow;
 
-#ifndef HALO_VITA
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 			/* (the PC draws the pass itself - plasma_pass_fill; the Vita's
 			shader set has no program for it: the glow below) */
 			if ((strstr(template_name, "\\transparent\\plasma_alpha") && plasma_pass_fill(build, tag, t.address, s)) ||
@@ -12376,7 +12378,7 @@ H2_ALIGN static boolean decorator_placement_get(struct h2_cache *cache, struct d
 		return FALSE;
 	if (*type == 0)
 		return (*pm)[0xA] < set->model_count && (*model = h2_cache_at(cache, set->models + 8 * (*pm)[0xA], 8)) != NULL;
-#ifdef HALO_VITA
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 	/* (tens of thousands more triangles on Coagulation: the PC tier's) */
 	return FALSE;
 #else

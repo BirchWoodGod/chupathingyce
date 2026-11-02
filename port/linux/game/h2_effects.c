@@ -2450,6 +2450,10 @@ H2_ALIGN static void h2fx_volume_emitter(struct build *build, struct h2fx_effect
 	short sheet;
 	float widest, alpha, rgb[3];
 
+	/* (an A/B switch for the Vita, HALO_H2_NO_LIGHT_VOLUME_SPRITES=1: none) */
+	if (getenv("HALO_H2_NO_LIGHT_VOLUME_SPRITES"))
+		return;
+
 	if (!h2_cache_tag_get(cache, tag, &t) || t.group_tag != 'MGS2' || !h2_cache_block(cache, t.address + 8, 0x98, &count, &volumes) ||
 		count < 1)
 	{

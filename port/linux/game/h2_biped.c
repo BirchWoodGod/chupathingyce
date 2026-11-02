@@ -129,7 +129,7 @@ enum
 its parts skinned their own nodes at a time); the Vita's, until it draws
 part palettes too, what its renderer skins at once (and
 HALO_H2_BIPED_COLLAPSE=1 on the PC, the tests) */
-#if defined(HALO_VITA)
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 #define RENDERER_NODES ((short)RENDERER_SKINNED_NODES)
 #else
 #define RENDERER_NODES ((short)(getenv("HALO_H2_BIPED_COLLAPSE") ? RENDERER_SKINNED_NODES : MODEL_NODES))
@@ -1583,7 +1583,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	teeth over his head's map: cut out by its bump map's alpha - the head's
 	base alpha is its specular mask -, drawn whole they were solid cards) */
 	if (diffuse != NONE && !s->transparent && strstr(template_name, "\\opaque\\") && strstr(template_name, "alpha_test") &&
-		bump_tag != NONE && host->alpha_base_for)
+		bump_tag != NONE && host->alpha_base_for && !getenv("HALO_H2_OBJECT_CUTOUTS_OLD"))
 	{
 		long cut = host->alpha_base_for(host->context, diffuse, bump_tag);
 
@@ -2723,7 +2723,7 @@ H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct mad
 		/* (the stock cyborg's cutoffs, pixels, as models.c reads them: by
 		level, super low first - the least a model is drawn at, then the
 		least each finer level is - so a player 150 pixels tall draws L3) */
-#ifdef HALO_VITA
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 		static float const cutoffs[5] = { 5.0f, 50.0f, 120.0f, 250.0f, 400.0f };
 #else
 		/* (a PC's: Halo 2's finest - L5, 2814 to 3086 triangles - from 80
@@ -2851,6 +2851,8 @@ H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct mad
 				if (!host->spill_get(c, host->at(c, vertices), vertex_bytes, part->spill) ||
 					!host->spill_get(c, host->at(c, strip), (unsigned long)part->strip_count * 2, part->spill + vertex_bytes))
 				{
+					platform_log("h2 bipeds: %s: a part's vertices not read back from the spill file (%lu bytes at %lu)", biped->name,
+						vertex_bytes, (unsigned long)part->spill);
 					return FALSE;
 				}
 			}
@@ -4644,7 +4646,10 @@ H2_ALIGN boolean h2_bipeds_write(
 		}
 		shaders_write(&local, biped);
 		if (!model_write(&local, biped))
+		{
+			platform_log("h2 bipeds: %s: its model not written", biped->name);
 			return FALSE;
+		}
 		/* (the model's parts took this many buffer entries) */
 		{
 			long g;
@@ -4659,7 +4664,10 @@ H2_ALIGN boolean h2_bipeds_write(
 		{
 			graph = h2_graph_write(biped->graph, &local);
 			if (!graph)
+			{
+				platform_log("h2 bipeds: %s: its animation graph not written", biped->name);
 				return FALSE;
+			}
 			host->set_root(c, GRAPH_TAG(biped), graph);
 		}
 		collision = collision_write(&local, biped, kit_collision);
@@ -4674,13 +4682,20 @@ H2_ALIGN boolean h2_bipeds_write(
 
 			platform_log("h2 bipeds: %s: its collision model not made: the stock one's", biped->name);
 			if (!root || host->failed(c))
+			{
+				platform_log("h2 bipeds: %s: no stock collision model either (kit tag %ld, kit root %lu, tag data %s)", biped->name,
+					kit_collision, kit_root, host->failed(c) ? "out of room" : "fine");
 				return FALSE;
+			}
 			memcpy(host->at(c, root), host->at(c, kit_root), CE_COLLISION_SIZE);
 			deep_copy(host, halo_tag_layout_root('coll'), root, 0);
 			host->set_root(c, biped->first_tag + _tag_collision, root);
 		}
 		if (!biped_write(&local, biped, biped, GRAPH_TAG(&bipeds->bipeds[biped->graph_of]), kit_biped, collision))
+		{
+			platform_log("h2 bipeds: %s: its biped tag not written", biped->name);
 			return FALSE;
+		}
 		if (b == H2_BIPED_SPARTAN)
 			spartan = TRUE;
 	}
