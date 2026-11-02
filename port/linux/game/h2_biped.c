@@ -1583,7 +1583,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	teeth over his head's map: cut out by its bump map's alpha - the head's
 	base alpha is its specular mask -, drawn whole they were solid cards) */
 	if (diffuse != NONE && !s->transparent && strstr(template_name, "\\opaque\\") && strstr(template_name, "alpha_test") &&
-		bump_tag != NONE && host->alpha_base_for)
+		bump_tag != NONE && host->alpha_base_for && !getenv("HALO_H2_OBJECT_CUTOUTS_OLD"))
 	{
 		long cut = host->alpha_base_for(host->context, diffuse, bump_tag);
 

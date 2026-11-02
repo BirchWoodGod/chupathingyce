@@ -4369,6 +4369,7 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 			structure draws with too as well: 03a's palms, scenery and
 			instances both, were solid cards as objects) */
 			if (s->group == 'senv' && s->material.known && s->alpha_tested && s->bitmap != NONE &&
+				!(s->in_bsp && getenv("HALO_H2_OBJECT_CUTOUTS_OLD")) &&
 				build->bitmaps[s->bitmap].h2_tag == s->material.base_tag && !getenv("HALO_H2_NO_ALPHA_BUMP"))
 			{
 				long made = alpha_base_make(build, s->material.base_tag, s->material.bump_tag, s->material.alpha_test_tag);
@@ -5655,7 +5656,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	}
 	else if (diffuse != NONE && ((strlen(template_name) > 13 && !strcmp(template_name + strlen(template_name) - 13, "\\opaque\\illum")) ||
 			strstr(template_name, "\\opaque\\illum_bloom_masked")) &&
-		!strncmp(h2_cache_tag_name(build->cache, tag), "objects\\", 8))
+		!strncmp(h2_cache_tag_name(build->cache, tag), "objects\\", 8) && !getenv("HALO_H2_LIGHT_CARDS_OLD"))
 	{
 		/* (an object's light card - default_self_illumination_single_pass:
 		SRCCOLOR its map times self_illum_color, SRCALPHA that colour's dot
@@ -5731,8 +5732,8 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			/* (their illuminated twins, the same maps and constants first:
 			Foundation's chamber glass - a flat tint sheet here -, Elongation's
 			windows - a multiply, black) */
-			strstr(template_name, "\\transparent\\one_alpha_env_illum") || strstr(template_name, "\\transparent\\two_alpha_env_illum") ||
-			strstr(template_name, "\\transparent\\roadsign_glass")) &&
+			((strstr(template_name, "\\transparent\\one_alpha_env_illum") || strstr(template_name, "\\transparent\\two_alpha_env_illum") ||
+			strstr(template_name, "\\transparent\\roadsign_glass")) && !getenv("HALO_H2_GLASS_TEMPLATES_OLD"))) &&
 			!getenv("HALO_H2_GLASS_OFF") && glass_cube_own(build, t.address) && h2w_glass_fill(build, tag, s))
 		{
 			if (getenv("HALO_H2_DEBUG"))
