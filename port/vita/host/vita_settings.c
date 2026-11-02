@@ -904,7 +904,7 @@ static struct setting settings[] = {
 	servers) together, tagged: Browser shows narrows them,
 	network.browser_filter, live. Who can join is the games this Vita hosts
 	(the owner, Oct 20 2026): Vitas only (the Vitas' protocol; the port's PC
-	build is refused), Vitas and Halo CE Vita PC (the same protocol, the PC
+	build is refused), Vitas and Project Ark PC (the same protocol, the PC
 	build joins too), or everyone (OpenCE's protocol, listed for both),
 	network.who_can_join, taken as a game is hosted; the Create Game
 	screens' WHO CAN JOIN sets the same row. The retired Vitas / Vitas and PC
@@ -918,7 +918,7 @@ static struct setting settings[] = {
 		"Vita and PC (OpenCE) games, each tagged", 0, PAGE_CROSSPLAY },
 	{ "Who can join", "HALO_NET_WHO_CAN_JOIN", 0, 3, { "vita", "vita_pc", "everyone" },
 		{ "Vita", "Vita PC", "Everyone" },
-		"Vita PC: Vitas and Halo CE Vita on PC. Everyone: also OpenCE", 0, PAGE_CROSSPLAY },
+		"Vita PC: Vitas and Project Ark on PC. Everyone: also OpenCE", 0, PAGE_CROSSPLAY },
 	/* (OpenCE's network version 32: a host for everyone tells its PC
 	players whether a mouse may have aim assist, network.block_mouse_aim_assist,
 	read live; network_distributed.c sends it. Nothing else changes: the

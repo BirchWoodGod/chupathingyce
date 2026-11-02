@@ -7681,7 +7681,7 @@ static void online_main_update(struct widget_instance *widget)
 {
 	struct widget_instance *found;
 
-	text_show(widget, "HALO CE VITA " HALO_VITA_VERSION_SHOWN);
+	text_show(widget, "PROJECT ARK " HALO_VITA_VERSION_SHOWN);
 	if (!online_menus.title_done)
 	{
 		online_menus.title_done = TRUE;
@@ -21621,9 +21621,9 @@ static char const *online_host_help(short row)
 			"FRIENDS in one press. INVITE ONLY: your invites alone. Your game's code always joins.");
 	case _online_host_row_who:
 		return online_host.lobby == _online_host_forge ?
-			T("VITA: PS Vitas only. VITA PC: PS Vitas and Halo CE Vita on PC. Forge is played on the\n"
+			T("VITA: PS Vitas only. VITA PC: PS Vitas and Project Ark on PC. Forge is played on the\n"
 			"Vitas' own network, never with EVERYONE.") :
-			T("VITA: PS Vitas only. VITA PC: PS Vitas and Halo CE Vita on PC. EVERYONE: OpenCE players\n"
+			T("VITA: PS Vitas only. VITA PC: PS Vitas and Project Ark on PC. EVERYONE: OpenCE players\n"
 			"on PC too, listed in both browsers. The lobby is hosted again as it changes.");
 	case _online_host_row_max:
 	case _online_host_row_coop:
