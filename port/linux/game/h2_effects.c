@@ -85,6 +85,8 @@ HALO_H2_EFFECTS_DEBUG=1 logs each one, and each emitter left out and why.
 
 #include <math.h>
 
+void h2_level_folder_create(void);
+
 /* ---------- constants */
 
 enum
@@ -4033,7 +4035,7 @@ H2_ALIGN static void h2fx_weather_gather(struct build *build)
 							char dump[512];
 							FILE *file;
 
-							CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
+							h2_level_folder_create(), CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
 							snprintf(dump, sizeof(dump), "%s\\dump\\plate_%d_%d_%s.raw", H2_LEVEL_FOLDER, dw, dh, tag_short_name(h2_cache_tag_name(cache, texture)));
 							if ((file = fopen(dump, "wb")) != NULL)
 							{

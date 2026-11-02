@@ -82,6 +82,9 @@ shares its guard) */
 #include "network_connection.h"
 #include "halo_ui_pointer.h"
 
+char const *h2_maps_directory(void);
+void h2_level_folder_file(char const *file, char *path, long path_size);
+
 void platform_log(char const *format, ...);
 
 /* ---------- constants */
@@ -242,7 +245,7 @@ boolean h2_menu_available(void)
 	if (available < 0)
 	{
 		char path[1024];
-		char const *directory = cache_files_map_directory();
+		char const *directory = h2_maps_directory();
 		boolean menu, shared;
 
 		snprintf(path, sizeof(path), "%smainmenu.map", directory);
@@ -342,7 +345,10 @@ static void h2_menu_art_read(void)
 	if (h2_menu_art.read)
 		return;
 	h2_menu_art.read = TRUE;
-	if (!(file = fopen("t:\\h2\\mainmenu.h2art", "rb")))
+	char art[256];
+
+	h2_level_folder_file("mainmenu.h2art", art, sizeof(art));
+	if (!(file = fopen(art, "rb")))
 	{
 		platform_log("h2 lobby: no art file (the main menu's level not made yet)");
 		return;
@@ -443,9 +449,14 @@ static void h2_menu_load(void)
 		return;
 	f = h2_menu.file;
 	if (h2_menu.lobby_loading)
-		snprintf(path, sizeof(path), "t:\\h2\\mainmenu.h2menu");
+		h2_level_folder_file("mainmenu.h2menu", path, sizeof(path));
 	else
-		snprintf(path, sizeof(path), "t:\\h2\\%s.h2menu", tag_get_name(global_scenario_index) + 3);
+		{
+			char file[96];
+
+			snprintf(file, sizeof(file), "%s.h2menu", tag_get_name(global_scenario_index) + 3);
+			h2_level_folder_file(file, path, sizeof(path));
+		}
 	if (!(file = fopen(path, "rb")))
 	{
 		platform_log("h2 menu: no %s", path);
@@ -3988,6 +3999,7 @@ and right change the page, up and down the rows (the pvp page's focus).
 #include "carnage_report.h"
 #include "h2_medals.h"
 #include "h2_rules.h"
+
 
 /* (the bars within a 16:9 view's 960 units: the game's view, not the
 shell's wider frame) */

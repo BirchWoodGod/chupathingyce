@@ -71,6 +71,8 @@ take tag room, and a game of many looks keeps the first few.
 #include <stdlib.h>
 #include <string.h>
 
+void h2_level_folder_file(char const *file, char *path, long path_size);
+
 void platform_log(char const *format, ...);
 void platform_translate_path(const char *xbox_path, char *host_path, unsigned long host_path_size);
 long menu_scene_spartan_object(void);
@@ -668,7 +670,12 @@ static char const *built_halo2_level(void)
 		char xbox_path[64];
 		FILE *file;
 
-		snprintf(xbox_path, sizeof(xbox_path), "t:\\h2\\%s.map", levels[index]);
+		{
+			char file[64];
+
+			snprintf(file, sizeof(file), "%s.map", levels[index]);
+			h2_level_folder_file(file, xbox_path, sizeof(xbox_path));
+		}
 		file = fopen(xbox_path, "rb");
 		if (file)
 		{

@@ -15,12 +15,13 @@ def test_halo_2_files_resume_by_content(tmp_path):
     levels = out.joinpath(*hcv.STAGING_H2_LEVELS)
     levels.mkdir(parents=True)
     (out / "maps").mkdir()
+    (out / "halo2" / "maps").mkdir(parents=True)
     (levels / "zanzibar.map").write_bytes(b"level one")
     (levels / "zanzibar.h2menu").write_bytes(b"menu-A")
     (levels / "zanzibar.made").write_text("1.2.0|v1|100|en|mcc\n")
     (levels / "h2kit.pack").write_bytes(b"kit")
-    (out / "maps" / "zanzibar.map").write_bytes(b"mcc map")
-    (out / "maps" / "sounds_en.dat").write_bytes(b"sounds")
+    (out / "halo2" / "maps" / "zanzibar.map").write_bytes(b"mcc map")
+    (out / "halo2" / "maps" / "sounds_en.dat").write_bytes(b"sounds")
     (out / "maps" / "a10.map").write_bytes(b"halo ce map")  # (Halo CE's: by size)
     items = hcv.staged_uploads(str(out))
     assert sum(1 for item in items if hcv.h2_upload_item(item)) == 5
@@ -28,10 +29,18 @@ def test_halo_2_files_resume_by_content(tmp_path):
         log = []
         result = hcv.upload_files("127.0.0.1", items, vita.port, log=log.append, timeout=5)
         assert result["copied"] == 6
-        manifest = hcv.read_manifest(open(vita.path("data", "haloce-vita", "saves", "t", "h2", hcv.H2_MANIFEST), "rb").read())
+        manifest = hcv.read_manifest(open(vita.path("data", "haloce-vita", "halo2", "levels", hcv.H2_MANIFEST), "rb").read())
         assert len(manifest) == 5
-        assert manifest["ux0:data/haloce-vita/saves/t/h2/zanzibar.h2menu"][1:] == (6, "1.2.0|v1|100|en|mcc")
-        assert manifest["ux0:data/haloce-vita/maps/a10.map"] if False else "ux0:data/haloce-vita/maps/a10.map" not in manifest
+        assert manifest["ux0:data/haloce-vita/halo2/levels/zanzibar.h2menu"][1:] == (6, "1.2.0|v1|100|en|mcc")
+        assert "ux0:data/haloce-vita/maps/a10.map" not in manifest
+        # (where everything went on the Vita: Halo 2's own folder alone)
+        assert os.path.isfile(vita.path("data", "haloce-vita", "halo2", "maps", "zanzibar.map"))
+        assert os.path.isfile(vita.path("data", "haloce-vita", "halo2", "maps", "sounds_en.dat"))
+        assert os.path.isfile(vita.path("data", "haloce-vita", "halo2", "levels", "zanzibar.map"))
+        assert os.path.isfile(vita.path("data", "haloce-vita", "halo2", "levels", "h2kit.pack"))
+        assert not os.path.exists(vita.path("data", "haloce-vita", "maps", "zanzibar.map"))
+        assert not os.path.exists(vita.path("data", "haloce-vita", "saves"))
+        assert os.path.isfile(vita.path("data", "haloce-vita", "maps", "a10.map"))
         # (nothing changed: all skipped)
         result = hcv.upload_files("127.0.0.1", items, vita.port, log=log.append, timeout=5)
         assert result == {"copied": 0, "skipped": 6, "retries": 0}
@@ -43,10 +52,10 @@ def test_halo_2_files_resume_by_content(tmp_path):
         items = hcv.staged_uploads(str(out))
         result = hcv.upload_files("127.0.0.1", items, vita.port, log=log.append, timeout=5)
         assert result["copied"] == 1 and result["skipped"] == 5
-        assert open(vita.path("data", "haloce-vita", "saves", "t", "h2", "zanzibar.h2menu"), "rb").read() == b"menu-B"
-        manifest = hcv.read_manifest(open(vita.path("data", "haloce-vita", "saves", "t", "h2", hcv.H2_MANIFEST), "rb").read())
-        assert manifest["ux0:data/haloce-vita/saves/t/h2/zanzibar.h2menu"][2] == "1.2.0|v2|100|en|mcc"
+        assert open(vita.path("data", "haloce-vita", "halo2", "levels", "zanzibar.h2menu"), "rb").read() == b"menu-B"
+        manifest = hcv.read_manifest(open(vita.path("data", "haloce-vita", "halo2", "levels", hcv.H2_MANIFEST), "rb").read())
+        assert manifest["ux0:data/haloce-vita/halo2/levels/zanzibar.h2menu"][2] == "1.2.0|v2|100|en|mcc"
         # (no manifest on the Vita - the files put there some other way -: sent again)
-        os.remove(vita.path("data", "haloce-vita", "saves", "t", "h2", hcv.H2_MANIFEST))
+        os.remove(vita.path("data", "haloce-vita", "halo2", "levels", hcv.H2_MANIFEST))
         result = hcv.upload_files("127.0.0.1", items, vita.port, log=log.append, timeout=5)
         assert result["copied"] == 5 and result["skipped"] == 1

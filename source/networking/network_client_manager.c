@@ -3682,13 +3682,14 @@ static unsigned short network_game_client_halo2_compat(
 	void)
 {
 	unsigned short h2_level_network_compat(char const *maps_directory);
+	char const *h2_maps_directory(void);
 	char const *cache_files_map_directory(void);
 
 #ifndef HALO_RELEASE
 	if (getenv("HALO_TEST_H2_COMPAT") && getenv("HALO_TEST_H2_COMPAT")[0])
 		return (unsigned short)(strtoul(getenv("HALO_TEST_H2_COMPAT"), NULL, 0) & 0x7FFF);
 #endif
-	return h2_level_network_compat(cache_files_map_directory());
+	return h2_level_network_compat(h2_maps_directory());
 }
 #endif
 
@@ -3729,6 +3730,7 @@ static boolean network_game_client_idle_joining(
 				if (!network_wire_crossplay() || network_wire_host_vita())
 				{
 					unsigned short h2_level_network_compat(char const *maps_directory);
+	char const *h2_maps_directory(void);
 
 					join_game_request.machine_name[NUMBEROF(join_game_request.machine_name) - 3] =
 						(wchar_t)NETWORK_WIRE_JOIN_HALO2_MARK;

@@ -45,6 +45,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "cseries.h"
 #include "cseries_windows.h"
 #include "h2_level.h"
+const char *cache_files_map_directory(void);
 #include "h2_bloom.h"
 #include "h2_scripts.h"
 #include "h2_cache.h"
@@ -1018,7 +1019,7 @@ H2_ALIGN static boolean spill_put(void const *data, unsigned long size, unsigned
 {
 	if (!spill.file)
 	{
-		CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
+		h2_level_folder_create();
 		spill.file = fopen(H2_LEVEL_FOLDER "\\build.spill", "w+b");
 		spill.end = 0;
 		if (!spill.file)
@@ -2969,7 +2970,7 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 		char dump[512];
 		FILE *file;
 
-		CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
+		h2_level_folder_create(), CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
 		snprintf(dump, sizeof(dump), "%s\\dump\\11_%d_%d_%s_decoded.raw", H2_LEVEL_FOLDER, w, h, tag_short_name(h2_cache_tag_name(cache, mask)));
 		if ((file = fopen(dump, "wb")) != NULL)
 		{
@@ -3945,7 +3946,7 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 				{
 					FILE *file;
 
-					CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
+					h2_level_folder_create(), CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
 					file = fopen(H2_LEVEL_FOLDER "\\dump\\water sky.raw", "wb");
 
 					if (file)
@@ -16042,8 +16043,8 @@ H2_ALIGN static boolean h2_level_build_made(
 		h2_cache_trim(build->cache);
 	HEAP_SAMPLE();
 
-	/* the player's things */
-	kit = kit_load(build, maps_directory, &kit_info, &kit_file);
+	/* the player's things (from Halo CE's maps folder: its bloodgulch.map, not Halo 2's folder) */
+	kit = kit_load(build, cache_files_map_directory(), &kit_info, &kit_file);
 	if (!kit)
 		goto done;
 	scene_pack_instances(kit, &kit_count);
@@ -16185,7 +16186,7 @@ H2_ALIGN static boolean h2_level_build_made(
 			char dump[512];
 			FILE *file;
 
-			CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
+			h2_level_folder_create(), CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
 			snprintf(dump, sizeof(dump), "%s\\dump\\%d_%d_%d_%s.raw", H2_LEVEL_FOLDER, b->format, b->width,
 				b->height, tag_short_name(b->path));
 			if ((file = fopen(dump, "wb")) != NULL)
@@ -19597,6 +19598,52 @@ char const *h2_level_maps_directory(void)
 	return h2_level_last_maps_directory;
 }
 
+
+H2_ALIGN static boolean h2_file_exists(char const *path)
+{
+	FILE *file = fopen(path, "rb");
+
+	if (!file)
+		return FALSE;
+	fclose(file);
+	return TRUE;
+}
+
+char const *h2_maps_directory_of(char const *name)
+{
+	char path[512];
+
+	if (name && name[0] && snprintf(path, sizeof(path), "%s%s.map", H2_MAPS_FOLDER, name) < (int)sizeof(path) &&
+		h2_file_exists(path))
+	{
+		return H2_MAPS_FOLDER;
+	}
+	return cache_files_map_directory();
+}
+
+char const *h2_maps_directory(void)
+{
+	return h2_maps_directory_of("shared");
+}
+
+void h2_level_folder_create(void)
+{
+	CreateDirectoryA("d:\\halo2", NULL);
+	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
+}
+
+void h2_level_folder_file(char const *file, char *path, long path_size)
+{
+	char old[512];
+
+	snprintf(path, (size_t)path_size, "%s\\%s", H2_LEVEL_FOLDER, file);
+	if (h2_file_exists(path))
+		return;
+	snprintf(old, sizeof(old), "%s\\%s", H2_LEVEL_FOLDER_OLD, file);
+	if (h2_file_exists(old))
+		snprintf(path, (size_t)path_size, "%s", old);
+}
+
 /* the level this machine makes of maps_directory/name.map, as the network
 names it (a multiplayer game's map identity, custom_edition_maps.c): what
 the made level depends on - this builder's versions, the tier, the effects',
@@ -19695,7 +19742,7 @@ H2_ALIGN boolean h2_level_cache_path(
 		return FALSE;
 	}
 	snprintf(h2_level_last_maps_directory, sizeof(h2_level_last_maps_directory), "%s", maps_directory);
-	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
+	h2_level_folder_create();
 	/* (the emblems' file, this machine's own: made once, h2_emblem.h) */
 	h2_emblem_pack_make(maps_directory);
 	snprintf(path, (size_t)path_size, "%s\\%s.map", H2_LEVEL_FOLDER, name);
@@ -19707,11 +19754,24 @@ H2_ALIGN boolean h2_level_cache_path(
 		source_size = (unsigned long)ftell(file);
 		fclose(file);
 	}
-	/* made by this builder from a map of that size */
-	file = fopen(path, "rb");
-	if (file)
+	/* made by this builder from a map of that size - in Halo 2's own
+	folder, else in the old one (t:\\h2, a card set up before), read there
+	as it is; one made now goes to the new folder alone */
 	{
-		current = fread(header, 1, sizeof(header), file) == sizeof(header) &&
+		int place;
+
+		for (place = 0; place < 2 && !current; place++)
+		{
+			char where[512];
+
+			if (place == 0)
+				snprintf(where, sizeof(where), "%s", path);
+			else
+				snprintf(where, sizeof(where), "%s\\%s.map", H2_LEVEL_FOLDER_OLD, name);
+			file = fopen(where, "rb");
+			if (!file)
+				continue;
+			current = fread(header, 1, sizeof(header), file) == sizeof(header) &&
 			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION &&
 			read32(header + 0x708) == source_size && read32(header + 0x70C) == kit_sound_dats(maps_directory) &&
 			read32(header + 0x710) == h2_lighting_build_key() &&
@@ -19719,7 +19779,13 @@ H2_ALIGN boolean h2_level_cache_path(
 			read32(header + 0x71C) == h2_caps_level_word() &&
 			(read32(header + 0x734) ? read32(header + 0x734) : 6) == (unsigned long)model_lod() &&
 			read32(header + 0x714) == H2_MATERIALS_BUILDER_VERSION;
-		fclose(file);
+			fclose(file);
+			if (current && place == 1)
+			{
+				platform_log("h2 level: %s from the old folder (%s)", name, where);
+				snprintf(path, (size_t)path_size, "%s", where);
+			}
+		}
 	}
 	/* (the level's lighting tier, for the renderer: h2_lighting.h) */
 	h2_lighting_level_resolved(name, h2_lighting_build_key());

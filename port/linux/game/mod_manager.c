@@ -52,6 +52,7 @@ were copied in by hand.
 #include "cache_file_formats.h"
 #include "custom_edition_cache.h"
 #include "custom_edition_maps.h"
+#include "map_loaders.h"
 #include "custom_edition_mods.h"
 #include "map_share_protocol.h"
 #include "mod_manager.h"
@@ -751,6 +752,19 @@ static short mod_manager_look(
 			if (map_share_name_is_stock(name) || name_in(name, reserved_names, NUMBEROF(reserved_names)))
 			{
 				continue;
+			}
+			/* (another game's map - Halo 2's left in the maps folder by a card
+			set up before its own folder, halo2\\maps - is never Halo CE's mod) */
+			{
+				char full[PATH_BYTES];
+				short format;
+
+				snprintf(full, sizeof(full), "%s%s", cache_files_map_directory(), data.cFileName);
+				format = map_format_of_file(full);
+				if (format != _map_format_unknown && format != _map_format_halo1)
+				{
+					continue;
+				}
 			}
 			if (inventory->count >= HALO_MODS_MAXIMUM - CUSTOM_EDITION_MODS_MAXIMUM)
 			{

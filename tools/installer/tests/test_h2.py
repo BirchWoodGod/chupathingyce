@@ -149,9 +149,10 @@ def test_plan_of_two_maps(tmp_path):
     plan = hcv.h2_plan(str(root), levels("zanzibar", "lockout"))
     assert plan.folder == maps and plan.language == "en" and not plan.missing
     assert sorted("/".join(item.parts) for item in plan.files) == [
-        "maps/lockout.map", "maps/mainmenu.map", "maps/shared.map", "maps/sounds_en.dat", "maps/sounds_neutral.dat",
-        "maps/zanzibar.map"]
-    assert plan.textures is not None and plan.textures.parts == (hcv.STAGING_H2_BUILD, "data", "maps", "textures.dat")
+        "halo2/maps/lockout.map", "halo2/maps/mainmenu.map", "halo2/maps/shared.map", "halo2/maps/sounds_en.dat",
+        "halo2/maps/sounds_neutral.dat", "halo2/maps/zanzibar.map"]
+    assert plan.textures is not None and plan.textures.parts == (hcv.STAGING_H2_BUILD, "data", "halo2", "maps",
+                                                                 "textures.dat")
     copied = sum(len(files[item.parts[-1]]) for item in plan.files)
     assert plan.copy_size == copied + len(files["textures.dat"])
     assert plan.vita_size == copied + 2 * hcv.H2_LEVEL_BYTES + hcv.H2_KIT_BYTES
@@ -160,7 +161,7 @@ def test_plan_of_two_maps(tmp_path):
     assert plan.needed(str(tmp_path / "out")) == plan.copy_size
     # (a campaign level brings single_player_shared.map; the maps left out are refused by name)
     plan = hcv.h2_plan(str(root), levels("outskirts"))
-    assert "maps/single_player_shared.map" in ["/".join(item.parts) for item in plan.files]
+    assert "halo2/maps/single_player_shared.map" in ["/".join(item.parts) for item in plan.files]
     with pytest.raises(hcv.InstallerError, match="at least one"):
         hcv.h2_plan(str(root), [])
     (tmp_path / "elsewhere").mkdir()
@@ -179,7 +180,7 @@ def test_plan_names_what_is_missing(tmp_path):
     # (another language's sounds do: the first found, in the game's order)
     maps, _ = make_h2(str(tmp_path / "de"), language="de")
     plan = hcv.h2_plan(str(tmp_path / "de"), levels("zanzibar"))
-    assert plan.language == "de" and "maps/sounds_de.dat" in ["/".join(item.parts) for item in plan.files]
+    assert plan.language == "de" and "halo2/maps/sounds_de.dat" in ["/".join(item.parts) for item in plan.files]
 
 
 def test_install_h2_files(tmp_path):
@@ -190,10 +191,12 @@ def test_install_h2_files(tmp_path):
     seen = []
     hcv.install_h2_files(plan, str(out), lambda message, done, total: seen.append((done, total)), lambda message: None)
     for name in ("zanzibar.map", "lockout.map", "shared.map", "mainmenu.map", "sounds_neutral.dat", "sounds_en.dat"):
-        assert (out / "maps" / name).read_bytes() == files[name]
-    assert (out / hcv.STAGING_H2_BUILD / "data" / "maps" / "textures.dat").read_bytes() == files["textures.dat"]
-    assert not (out / "maps" / "textures.dat").exists()
-    assert not (out / "maps" / "sounds_remastered.dat").exists()
+        assert (out / "halo2" / "maps" / name).read_bytes() == files[name]
+        # (Halo 2's own folder alone: never in Halo CE's maps folder)
+        assert not (out / "maps" / name).exists()
+    assert (out / hcv.STAGING_H2_BUILD / "data" / "halo2" / "maps" / "textures.dat").read_bytes() == files["textures.dat"]
+    assert not (out / "halo2" / "maps" / "textures.dat").exists()
+    assert not (out / "halo2" / "maps" / "sounds_remastered.dat").exists()
     assert seen[-1][0] == seen[-1][1] == plan.copy_size
     assert plan.needed(str(out)) == 0
     # (a second run copies nothing; a damaged map is refused before anything is copied)
@@ -203,14 +206,17 @@ def test_install_h2_files(tmp_path):
     with pytest.raises(hcv.InstallerError, match="header does not match"):
         hcv.install_h2_files(hcv.h2_plan(str(root), levels("zanzibar")), str(tmp_path / "out2"),
                              log=lambda message: None)
-    assert not (tmp_path / "out2" / "maps").exists()
+    assert not (tmp_path / "out2" / "halo2" / "maps").exists()
 
 
 def test_uploads_of_halo_2(tmp_path):
     out = tmp_path / "out"
-    (out / "maps").mkdir(parents=True)
+    (out / "halo2" / "maps").mkdir(parents=True)
     for name in ("zanzibar.map", "shared.map", "sounds_neutral.dat", "sounds_en.dat", "textures.dat", "other.dat"):
-        (out / "maps" / name).write_bytes(b"x")
+        (out / "halo2" / "maps" / name).write_bytes(b"x")
+    # (a Halo 2 sound bank left in Halo CE's maps folder is not sent from there)
+    (out / "maps").mkdir()
+    (out / "maps" / "sounds_en.dat").write_bytes(b"x")
     levels_folder = out.joinpath(*hcv.STAGING_H2_LEVELS)
     levels_folder.mkdir(parents=True)
     for name in ("zanzibar.map", "zanzibar.h2hud", "zanzibar.h2menu", "h2kit.pack", "emblems.h2emblem",
@@ -220,11 +226,11 @@ def test_uploads_of_halo_2(tmp_path):
     (out / hcv.STAGING_H2_BUILD / "data" / "maps" / "shared.map").write_bytes(b"z")
     items = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
     assert items == {
-        ("ux0:data/haloce-vita/maps", "zanzibar.map"), ("ux0:data/haloce-vita/maps", "shared.map"),
-        ("ux0:data/haloce-vita/maps", "sounds_neutral.dat"), ("ux0:data/haloce-vita/maps", "sounds_en.dat"),
-        ("ux0:data/haloce-vita/saves/t/h2", "zanzibar.map"), ("ux0:data/haloce-vita/saves/t/h2", "zanzibar.h2hud"),
-        ("ux0:data/haloce-vita/saves/t/h2", "zanzibar.h2menu"), ("ux0:data/haloce-vita/saves/t/h2", "h2kit.pack"),
-        ("ux0:data/haloce-vita/saves/t/h2", "emblems.h2emblem")}
+        ("ux0:data/haloce-vita/halo2/maps", "zanzibar.map"), ("ux0:data/haloce-vita/halo2/maps", "shared.map"),
+        ("ux0:data/haloce-vita/halo2/maps", "sounds_neutral.dat"), ("ux0:data/haloce-vita/halo2/maps", "sounds_en.dat"),
+        ("ux0:data/haloce-vita/halo2/levels", "zanzibar.map"), ("ux0:data/haloce-vita/halo2/levels", "zanzibar.h2hud"),
+        ("ux0:data/haloce-vita/halo2/levels", "zanzibar.h2menu"), ("ux0:data/haloce-vita/halo2/levels", "h2kit.pack"),
+        ("ux0:data/haloce-vita/halo2/levels", "emblems.h2emblem")}
     assert hcv.h2_staged_levels(str(out)) == ["zanzibar"]
 
 
@@ -366,8 +372,9 @@ class FakeRunner:
     """A stand-in for the builder's run: writes what the game would into the
     save folder, and its log."""
 
-    def __init__(self, fail=None, forget=None, first_run_short=False):
+    def __init__(self, fail=None, forget=None, first_run_short=False, old_builder=False):
         self.runs = []
+        self.old_builder = old_builder  # (a builder before Halo 2's own folder: its saves' t/h2)
         self.fail = fail  # level stem whose run says "not made"
         self.forget = forget or ()  # level stems whose first run ends without the files
         self.first_run_short = first_run_short
@@ -376,10 +383,12 @@ class FakeRunner:
         stem = environment["HALO_NETWORK_TEST"].split(":")[1]
         self.runs.append((stem, environment["HALO_EXIT_AFTER"]))
         save = environment["HALO_SAVE_ROOT"]
-        folder = os.path.join(save, "t", "h2")
+        folder = os.path.join(save, "t", "h2") if self.old_builder else \
+            os.path.join(environment["HALO_DATA_ROOT"], "halo2", "levels")
         os.makedirs(folder, exist_ok=True)
-        assert os.path.isfile(os.path.join(environment["HALO_DATA_ROOT"], "maps", stem + ".map"))
-        assert os.path.isfile(os.path.join(environment["HALO_DATA_ROOT"], "maps", "textures.dat"))
+        assert os.path.isfile(os.path.join(environment["HALO_DATA_ROOT"], "halo2", "maps", stem + ".map"))
+        assert os.path.isfile(os.path.join(environment["HALO_DATA_ROOT"], "halo2", "maps", "textures.dat"))
+        assert not os.path.exists(os.path.join(environment["HALO_DATA_ROOT"], "maps", stem + ".map"))
         self.xbox_seen = os.path.isfile(os.path.join(environment["HALO_DATA_ROOT"], "maps", "bloodgulch.map"))
         with open(log_path, "w") as log:
             if stem == self.fail:
@@ -424,9 +433,10 @@ def test_build_levels(tmp_path):
     assert seen[-1][1:] == (2, 2)
     assert hcv.h2_staged_levels(str(out)) == ["lockout", "zanzibar"]
     # (the builder's maps folder: links or copies of the output folder's files, the textures, the Xbox map)
-    data = out / hcv.STAGING_H2_BUILD / "data" / "maps"
-    assert sorted(os.listdir(data)) == ["bloodgulch.map", "lockout.map", "mainmenu.map", "shared.map", "sounds_en.dat",
+    data = out / hcv.STAGING_H2_BUILD / "data" / "halo2" / "maps"
+    assert sorted(os.listdir(data)) == ["lockout.map", "mainmenu.map", "shared.map", "sounds_en.dat",
                                         "sounds_neutral.dat", "textures.dat", "zanzibar.map"]
+    assert sorted(os.listdir(out / hcv.STAGING_H2_BUILD / "data" / "maps")) == ["bloodgulch.map"]
     # (the same again: nothing run; a level made by another builder is made again, the other kept)
     hcv.build_h2_levels(plan, str(out), builder, log=lambda message: None, runner=runner)
     assert len(runner.runs) == 2
@@ -444,6 +454,15 @@ def test_build_levels(tmp_path):
             os.remove(os.path.join(str(folder), name))
     hcv.build_h2_levels(plan, str(out), builder, log=lambda message: None, runner=runner)
     assert not (save / "z").exists() and (save / "BUILDER.txt").read_text().startswith("1.2.0-insider.1|")
+
+
+def test_build_levels_of_an_older_builder(tmp_path):
+    """A builder from before Halo 2's own folder writes its levels to its
+    saves' t/h2: read from there, staged in halo2/levels all the same."""
+    out, plan, builder = ready_out(tmp_path)
+    hcv.build_h2_levels(plan, str(out), builder, log=lambda message: None, runner=FakeRunner(old_builder=True))
+    assert hcv.h2_staged_levels(str(out)) == ["lockout", "zanzibar"]
+    assert (out.joinpath(*hcv.STAGING_H2_LEVELS) / "h2kit.pack").is_file()
 
 
 def test_build_levels_tries_a_slow_pc_again_and_names_a_failure(tmp_path):
@@ -583,23 +602,29 @@ def test_halo_2_in_the_window_end_to_end(root, tmp_path, monkeypatch):
     out = tmp_path / "out"
     assert hcv.h2_staged_levels(str(out)) == ["lockout", "zanzibar"]
     assert hcv.h2_ce_source_ready(str(out))
-    assert sorted(os.listdir(out / "maps")) == ["bloodgulch.map", "lockout.map", "mainmenu.map", "shared.map",
-                                                "sounds_en.dat", "sounds_neutral.dat", "zanzibar.map"]
+    assert sorted(os.listdir(out / "maps")) == ["bloodgulch.map"]
+    assert sorted(os.listdir(out / "halo2" / "maps")) == ["lockout.map", "mainmenu.map", "shared.map",
+                                                          "sounds_en.dat", "sounds_neutral.dat", "zanzibar.map"]
     uploads = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
-    assert ("ux0:data/haloce-vita/saves/t/h2", "zanzibar.map") in uploads
-    assert ("ux0:data/haloce-vita/maps", "sounds_neutral.dat") in uploads
+    assert ("ux0:data/haloce-vita/halo2/levels", "zanzibar.map") in uploads
+    assert ("ux0:data/haloce-vita/halo2/maps", "sounds_neutral.dat") in uploads
+    assert not any(folder.endswith("/saves/t/h2") or (folder == "ux0:data/haloce-vita/maps" and name != "bloodgulch.map")
+                   for folder, name in uploads)
 
 
 # -- the uploads' manifest (the FTP server stand-in is test_ftp.py's)
 
 def test_manifest_round_trip_and_scope(tmp_path):
-    entries = {"ux0:data/haloce-vita/saves/t/h2/zanzibar.h2menu": ("a" * 64, 621116, "1.2.0|v|1|en|mcc"),
-               "ux0:data/haloce-vita/maps/sounds_en.dat": ("b" * 64, 5, "-")}
+    entries = {"ux0:data/haloce-vita/halo2/levels/zanzibar.h2menu": ("a" * 64, 621116, "1.2.0|v|1|en|mcc"),
+               "ux0:data/haloce-vita/halo2/maps/sounds_en.dat": ("b" * 64, 5, "-")}
     text = hcv.manifest_text(entries)
     assert hcv.read_manifest(text) == entries
     assert hcv.read_manifest(None) == {} and hcv.read_manifest(b"garbage\n1 2\n") == {}
-    maps = hcv.VITA_GAME_FOLDER + "/" + hcv.STAGING_MAPS
+    maps = hcv.VITA_GAME_FOLDER + "/" + "/".join(hcv.STAGING_H2_MAPS)
+    ce_maps = hcv.VITA_GAME_FOLDER + "/" + hcv.STAGING_MAPS
     levels = hcv.H2_MANIFEST_FOLDER
+    assert levels == "ux0:data/haloce-vita/halo2/levels"
+    assert not hcv.h2_upload_item(hcv.UploadItem("x", ce_maps, "zanzibar.map", 1))
     assert hcv.h2_upload_item(hcv.UploadItem("x", levels, "zanzibar.map", 1))
     assert hcv.h2_upload_item(hcv.UploadItem("x", levels, "h2kit.pack", 1))
     assert not hcv.h2_upload_item(hcv.UploadItem("x", levels, hcv.H2_MANIFEST, 1))

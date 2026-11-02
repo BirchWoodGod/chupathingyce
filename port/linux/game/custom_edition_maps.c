@@ -560,11 +560,11 @@ static boolean halo2_multiplayer_map(
 	char path[MAXIMUM_FILENAME_LENGTH + 1];
 	struct map_loader_entry entry;
 
-	if (!name || !name[0] || csstrlen(cache_files_map_directory()) + csstrlen(name) + 5 > MAXIMUM_FILENAME_LENGTH)
+	if (!name || !name[0] || csstrlen(h2_maps_directory_of(name)) + csstrlen(name) + 5 > MAXIMUM_FILENAME_LENGTH)
 	{
 		return FALSE;
 	}
-	csprintf(path, "%s%s.map", cache_files_map_directory(), name);
+	csprintf(path, "%s%s.map", h2_maps_directory_of(name), name);
 	if (map_format_of_file(path) != _map_format_halo2_mcc && map_format_of_file(path) != _map_format_halo2_xbox)
 	{
 		return FALSE;
@@ -1132,6 +1132,34 @@ static void custom_edition_maps_look_for(
 			description_listed,
 			description_listed ? description_date : NULL);
 	}
+	/* (port: Halo 2's own folder's multiplayer maps, h2_level.h's
+	H2_MAPS_FOLDER - listed as Halo 2's alone, never as Halo CE's:
+	custom_edition_map_add's halo2_multiplayer_map) */
+	{
+		WIN32_FIND_DATAA data;
+		HANDLE find = FindFirstFileA(H2_MAPS_FOLDER "*.map", &data);
+
+		if (find != INVALID_HANDLE_VALUE)
+		{
+			do
+			{
+				char *dot = strrchr(data.cFileName, '.');
+
+				if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !dot || dot == data.cFileName ||
+					dot - data.cFileName > MAXIMUM_FILENAME_LENGTH)
+				{
+					continue;
+				}
+				csmemcpy(name, data.cFileName, (size_t)(dot - data.cFileName));
+				name[dot - data.cFileName] = 0;
+				if (halo2_multiplayer_map(name))
+				{
+					custom_edition_map_add(name, "map", NULL, FALSE, NULL);
+				}
+			} while (FindNextFileA(find, &data));
+			CloseHandle(find);
+		}
+	}
 	/* (port: the mods' maps, Halo: CE Anniversary campaign maps, which PC
 	maps turns on too; and MCC's own, which the Halo content folder does,
 	mcc_content.h) */
@@ -1542,7 +1570,7 @@ static boolean halo2_level_map(
 
 	if (!name || !name[0] || !h2_level_name_plain(name))
 		return FALSE;
-	snprintf(file, sizeof(file), "%s%s.map", cache_files_map_directory(), name);
+	snprintf(file, sizeof(file), "%s%s.map", h2_maps_directory_of(name), name);
 	format = map_format_of_file(file);
 	return format == _map_format_halo2_mcc || format == _map_format_halo2_xbox;
 }
@@ -1578,7 +1606,7 @@ unsigned long custom_edition_maps_network_identity(
 	/* (a Halo 2 level this machine makes from the player's own MCC map:
 	the level it makes, h2_level.c - another player's must be the same) */
 	if (halo2_level_map(name))
-		return h2_level_network_identity(cache_files_map_directory(), name);
+		return h2_level_network_identity(h2_maps_directory_of(name), name);
 	/* (a Halo PC map named as an Xbox level, which this machine plays with
 	PC maps on, custom_edition_cache.c: not the Xbox level, and said, so that
 	a player with the Xbox map does not load another map than the host's;
@@ -1603,7 +1631,7 @@ static boolean other_game_map(
 
 	if (!name || !name[0])
 		return FALSE;
-	snprintf(file, sizeof(file), "%s%s.map", cache_files_map_directory(), name);
+	snprintf(file, sizeof(file), "%s%s.map", h2_maps_directory_of(name), name);
 	format = map_format_of_file(file);
 	return format != _map_format_unknown && format != _map_format_halo1;
 }
@@ -1640,7 +1668,7 @@ extern int (*p2p_lobby_halo2_compat_hook)(void);
 static int halo2_listing_compat(
 	void)
 {
-	return (int)h2_level_network_compat(cache_files_map_directory());
+	return (int)h2_level_network_compat(h2_maps_directory());
 }
 
 __attribute__((constructor)) static void halo2_listing_map_title_hook_set(
@@ -1667,7 +1695,7 @@ boolean custom_edition_maps_h2_level_differs(
 
 	if (!halo2_level_map(name))
 		return FALSE;
-	identity = h2_level_network_identity(cache_files_map_directory(), name);
+	identity = h2_level_network_identity(h2_maps_directory_of(name), name);
 	/* (a host that names no level - none of this project's builds that
 	play Halo 2 levels, which all send it -: never played on its word, its
 	objects' tags may be another level's) */
@@ -1903,7 +1931,7 @@ char const *custom_edition_maps_level_title(
 		/* (a Halo 2 level played from MCC's folder: its own name -
 		h2_level.h; Beaver Creek, not this engine's Battle Creek) */
 		char const *h2_level_title(char const *maps_directory, char const *name);
-		char const *directory = cache_files_map_directory();
+		char const *directory = name[0] ? h2_maps_directory_of(name) : cache_files_map_directory();
 		char const *title = name[0] && directory ? h2_level_title(directory, name) : NULL;
 
 		if (title)

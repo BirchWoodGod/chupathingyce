@@ -3196,7 +3196,7 @@ H2_ALIGN static short command_script_valid(struct h2_cache *cache, struct h2_cac
 H2_ALIGN void h2_ai_map_loaded(
 	char const *map_name)
 {
-	char const *directory = cache_files_map_directory();
+	char const *directory = map_name ? h2_maps_directory_of(map_name) : cache_files_map_directory();
 	struct h2_cache *cache;
 	struct h2_cache_tag scenario;
 	char why[160];
