@@ -607,6 +607,15 @@ void ai_debug_speak(
 
 extern struct ai_debug_state ai_debug;
 extern struct actor_debug_info *actor_debug_array;
+/* port: the debug information of every actor is 6.5 MB of the C heap (and the
+paths' storage 3.7 MB), which only the AI debug display reads: by default one
+shared element serves every actor (what the AI writes there is not read back
+by anything that plays), the full arrays are kept under HALO_AI_DEBUG=1 */
+extern long actor_debug_array_count;
+static inline struct actor_debug_info *actor_debug_info_get(long absolute_index)
+{
+	return actor_debug_array_count > 1 ? &actor_debug_array[absolute_index] : &actor_debug_array[0];
+}
 extern struct path_debug_storage *actor_path_debug_array;
 
 
