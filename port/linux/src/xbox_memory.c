@@ -703,6 +703,20 @@ unsigned long platform_contiguous_largest_free(void)
 		if (run > largest)
 			largest = run;
 	}
+#ifdef HALO_VITA
+	/* (the pages above v1.0's top, which a block with no room under it
+	takes - platform_contiguous_alloc: as much room for a pack's build as
+	under it. The owner's insider: 3.8 MB free in one piece under the top
+	at the menus, 23 MB above it unused, and the live background 'not
+	built: there is no room for the pack's build') */
+	run = 0;
+	for (page = top; arena_reserved && page < CONTIGUOUS_PAGE_COUNT; page++)
+	{
+		run = page_protection[page] ? 0 : run + 1;
+		if (run > largest)
+			largest = run;
+	}
+#endif
 	pthread_mutex_unlock(&arena_lock);
 	return largest * PAGE_SIZE_BYTES;
 }
