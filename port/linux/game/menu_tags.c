@@ -2412,6 +2412,7 @@ static boolean menu_tags_art_load(void)
 		menu_tags.bitmap_resource_count, menu_tags.string_resource_count, menu_tags.png_frame_count,
 		((long)heap_after - (long)heap_before) / 1024, ((long)window_after - (long)window_before) / 1024,
 		window_free / 1024);
+	{ void platform_contiguous_census(const char *when); platform_contiguous_census("the menus' pictures read"); }
 	return success;
 }
 

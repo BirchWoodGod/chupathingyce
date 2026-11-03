@@ -40,6 +40,21 @@ HALO_CUSTOM_EDITION is set (docs/custom_edition_caches.md).
 first page of a block also records the block length */
 static DWORD page_protection[CONTIGUOUS_PAGE_COUNT];
 static unsigned long block_page_count[CONTIGUOUS_PAGE_COUNT];
+#if !defined(HALO_VITA) && defined(__GLIBC__)
+/* (harness, debug) HALO_WINDOW_CENSUS=1: each block's callers, for
+platform_contiguous_census: what holds the window, by who asked */
+#include <execinfo.h>
+enum { WINDOW_CENSUS_FRAMES = 6 };
+static void *block_callers[CONTIGUOUS_PAGE_COUNT][WINDOW_CENSUS_FRAMES];
+static int window_census_on(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+		on = getenv("HALO_WINDOW_CENSUS") && atoi(getenv("HALO_WINDOW_CENSUS")) != 0;
+	return on;
+}
+#endif
 static BOOL arena_reserved = FALSE;
 static pthread_mutex_t arena_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *custom_edition_tag_cache = NULL;
@@ -408,6 +423,9 @@ void platform_contiguous_usage(unsigned long *used, unsigned long *free_bytes)
 void (*platform_memory_renderer_report)(char *text, unsigned long size);
 void (*platform_renderer_map_unloaded)(void);
 
+void platform_contiguous_census(const char *when);
+unsigned long platform_contiguous_largest_free(void);
+
 void platform_memory_log(const char *when, const char *map_name)
 {
 	unsigned long heap_used, heap_capacity, window_used, window_free;
@@ -427,6 +445,47 @@ void platform_memory_log(const char *when, const char *map_name)
 
 		platform_heap_census_log(when);
 	}
+	platform_contiguous_census(when);
+#endif
+}
+
+/* (harness, HALO_WINDOW_CENSUS=1) the window's live blocks: each one's
+place, size and callers (addresses for addr2line -f -e halo), largest
+first, and the largest free run; logged as "window census" lines */
+void platform_contiguous_census(const char *when)
+{
+#if !defined(HALO_VITA) && defined(__GLIBC__)
+	unsigned long page, used = 0;
+	unsigned long firsts[512];
+	long count = 0, i, j;
+
+	if (!window_census_on())
+		return;
+	pthread_mutex_lock(&arena_lock);
+	for (page = 0; page < CONTIGUOUS_PAGE_COUNT && count < 512; page++)
+		if (block_page_count[page] && page_protection[page])
+			firsts[count++] = page, used += block_page_count[page];
+	for (i = 0; i < count; i++)
+		for (j = i + 1; j < count; j++)
+			if (block_page_count[firsts[j]] > block_page_count[firsts[i]])
+			{
+				unsigned long t = firsts[i];
+
+				firsts[i] = firsts[j];
+				firsts[j] = t;
+			}
+	platform_log("window census (%s): %ld blocks, %lu KB", when, count, used * 4);
+	for (i = 0; i < count; i++)
+	{
+		void *const *c = block_callers[firsts[i]];
+
+		platform_log("window census: %6lu KB at +%lu KB: %p %p %p %p %p %p", block_page_count[firsts[i]] * 4,
+			firsts[i] * 4UL, c[0], c[1], c[2], c[3], c[4], c[5]);
+	}
+	pthread_mutex_unlock(&arena_lock);
+	platform_log("window census: largest free run %lu KB", platform_contiguous_largest_free() / 1024);
+#else
+	(void)when;
 #endif
 }
 
@@ -494,6 +553,30 @@ static void window_lowest_note(unsigned long first, unsigned long count)
 	}
 }
 
+/* (under arena_lock) top-down first fit of count pages between floor and
+top, aligned: its first page, or CONTIGUOUS_PAGE_COUNT */
+static unsigned long contiguous_fit(unsigned long count, unsigned long alignment_pages, unsigned long floor,
+	unsigned long top)
+{
+	unsigned long candidate;
+
+	if (count > top || top - count < floor)
+		return CONTIGUOUS_PAGE_COUNT;
+	candidate = top - count;
+	for (;;)
+	{
+		candidate -= candidate % alignment_pages;
+		if (candidate < floor)
+			break;
+		if (pages_free(candidate, count))
+			return candidate;
+		if (candidate == 0)
+			break;
+		candidate--;
+	}
+	return CONTIGUOUS_PAGE_COUNT;
+}
+
 void *platform_contiguous_alloc(unsigned long size, unsigned long alignment,
 	unsigned long physical_address, DWORD protect)
 {
@@ -534,23 +617,21 @@ void *platform_contiguous_alloc(unsigned long size, unsigned long alignment,
 #else
 		unsigned long top = CONTIGUOUS_PAGE_COUNT;
 #endif
-		unsigned long candidate = count <= top ? top - count : 0;
-		unsigned long floor = window_floor_page();
-
-		for (;;)
+		first = contiguous_fit(count, alignment_pages, window_floor_page(), top);
+#ifdef HALO_VITA
+		/* (no room under v1.0's top: the window's pages above it, which the
+		pinned layout leaves unused - a block that fit before never comes
+		here, so nothing a campaign save points at moves; Halo 2's levels and
+		the menus' pictures took the window under it full on the main app,
+		Nov 2 2026) */
+		if (first == CONTIGUOUS_PAGE_COUNT && top < CONTIGUOUS_PAGE_COUNT)
 		{
-			candidate -= candidate % alignment_pages;
-			if (candidate < floor)
-				break;
-			if (pages_free(candidate, count))
-			{
-				first = candidate;
-				break;
-			}
-			if (candidate == 0)
-				break;
-			candidate--;
+			first = contiguous_fit(count, alignment_pages, top, CONTIGUOUS_PAGE_COUNT);
+			if (first != CONTIGUOUS_PAGE_COUNT)
+				platform_log("memory window: a %lu KB block above 0x%08lx (no room under it)", count * 4,
+					platform_contiguous_base + top * PAGE_SIZE_BYTES);
 		}
+#endif
 	}
 	if (first == CONTIGUOUS_PAGE_COUNT)
 	{
@@ -574,6 +655,16 @@ void *platform_contiguous_alloc(unsigned long size, unsigned long alignment,
 	for (page = first; page < first + count; page++)
 		page_protection[page] = protect;
 	block_page_count[first] = count;
+#if !defined(HALO_VITA) && defined(__GLIBC__)
+	if (window_census_on())
+	{
+		void *frames[WINDOW_CENSUS_FRAMES + 1];
+		int got = backtrace(frames, WINDOW_CENSUS_FRAMES + 1), k;
+
+		for (k = 0; k < WINDOW_CENSUS_FRAMES; k++)
+			block_callers[first][k] = k + 1 < got ? frames[k + 1] : NULL;
+	}
+#endif
 	window_lowest_note(first, count);
 	pthread_mutex_unlock(&arena_lock);
 	return address;
@@ -612,6 +703,20 @@ unsigned long platform_contiguous_largest_free(void)
 		if (run > largest)
 			largest = run;
 	}
+#ifdef HALO_VITA
+	/* (the pages above v1.0's top, which a block with no room under it
+	takes - platform_contiguous_alloc: as much room for a pack's build as
+	under it. The owner's insider: 3.8 MB free in one piece under the top
+	at the menus, 23 MB above it unused, and the live background 'not
+	built: there is no room for the pack's build') */
+	run = 0;
+	for (page = top; arena_reserved && page < CONTIGUOUS_PAGE_COUNT; page++)
+	{
+		run = page_protection[page] ? 0 : run + 1;
+		if (run > largest)
+			largest = run;
+	}
+#endif
 	pthread_mutex_unlock(&arena_lock);
 	return largest * PAGE_SIZE_BYTES;
 }

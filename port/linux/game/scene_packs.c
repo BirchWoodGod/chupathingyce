@@ -662,6 +662,7 @@ static boolean pack_built(struct scene_pack_slot *slot, struct scene_pack_build_
 	if (!built)
 	{
 		snprintf(slot->why, sizeof(slot->why), "%s", result->why[0] ? result->why : "it could not be built");
+		{ void platform_contiguous_census(const char *when); platform_contiguous_census("a pack not built"); }
 		platform_log("scene packs: %s: not built: %s", slot->name, slot->why);
 		slot->build_short = strstr(slot->why, "no memory") != NULL || strstr(slot->why, "no room") != NULL;
 		return FALSE;
