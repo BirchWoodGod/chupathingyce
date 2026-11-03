@@ -19614,6 +19614,7 @@ H2_ALIGN boolean h2_level_build(
 	Station, Sacred Icon, The Great Journey). A level that fits is never
 	made again, so it is as before. */
 	if (!ok && name && name[0] >= '0' && name[0] <= '9' && !getenv("HALO_H2_MAXIMUM_TEXTURE") &&
+		!strstr(result->why, "tag cache") &&
 		(strstr(result->why, "memory") || strstr(result->why, "room") || strstr(result->why, "heap") ||
 			strstr(result->why, "could not")))
 	{

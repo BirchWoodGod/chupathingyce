@@ -32,7 +32,11 @@ long physical_memory_tag_cache_size(void);
 #define TAG_CACHE_SIZE (physical_memory_tag_cache_size())
 /* the most a level may need of a large tag cache (the window's layout has
 44 MB; a memory block of its own as much as needed) */
-#define TAG_CACHE_LARGE_MAXIMUM_SIZE 0x2800000
+/* (fix/h2-campaign-fit) 44 MB: the whole of the span the large tag cache
+is made in (the texture cache's 22 MB home and the fixed 22 MB tag cache),
+not 40: Cairo Station (42.7 MB of tags and BSP with the 256 px textures),
+Sacred Icon (42.1), Outskirts (42.5) and The Great Journey (40.2) fit it */
+#define TAG_CACHE_LARGE_MAXIMUM_SIZE 0x2C00000
 #else
 #define TAG_CACHE_SIZE HALO_PORT_TAG_CACHE_SIZE
 #define TAG_CACHE_LARGE_MAXIMUM_SIZE HALO_PORT_TAG_CACHE_SIZE

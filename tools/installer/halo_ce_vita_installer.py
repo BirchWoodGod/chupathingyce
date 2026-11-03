@@ -1167,8 +1167,9 @@ H2_BUILDER_MAXIMUM = 512 << 20
 H2_BUILDER_ENTRIES_MAXIMUM = 5000
 H2_LEVEL_BYTES = 64 << 20  # a multiplayer level's file on the Vita, about (48-69 MB measured)
 # a mission's level file, about: 66-160 MB measured with the 1.2.0 builder
-# (12 of the 15 made: 1.5 GB in all; Cairo Station, Sacred Icon and The Great
-# Journey are over the Vita's 40 MB tag cache and are left out by the builder)
+# (all 15 made since the large tag cache grew to 44 MB (fix/h2-campaign-fit):
+# Cairo Station 42.7 MB of tags and BSP, Outskirts 42.5, Sacred Icon 42.1, The
+# Great Journey 40.2; the builder still leaves out a level over it)
 H2_CAMPAIGN_LEVEL_BYTES = 128 << 20
 H2_KIT_BYTES = 56 << 20  # h2kit.pack and emblems.h2emblem
 H2_VITA_CACHE_BYTES = 800 << 20  # the cache slots the game makes on ux0: at its first start
