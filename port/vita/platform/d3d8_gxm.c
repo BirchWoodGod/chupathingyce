@@ -9266,9 +9266,14 @@ static void write_screenshot_pixels(const unsigned char *pixels, unsigned long p
 	on a card that never had it saved nothing, Nov 2 2026) */
 	if (!file)
 	{
+		/* (a host path, ux0:..., made as it is - CreateDirectoryA takes Xbox
+		paths and put it under the data folder, so the insider app's
+		ux0:data/project-ark-insider/shots was never made; an Xbox path, d:\\...,
+		through CreateDirectoryA) */
+		extern int posix_make_directory(const char *path);
 		extern int CreateDirectoryA(const char *path_name, void *security_attributes);
 
-		if (CreateDirectoryA(directory, NULL))
+		if (strchr(directory, ':') && directory[1] != ':' ? posix_make_directory(directory) == 0 : CreateDirectoryA(directory, NULL))
 			file = fopen(path, "wb");
 	}
 	if (!file)
