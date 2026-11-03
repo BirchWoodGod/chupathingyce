@@ -77,6 +77,9 @@ char const *h2_maps_directory_of(
 /* Halo 2's maps folder: its own when it holds shared.map, else the Halo CE
 maps folder (the old place) */
 char const *h2_maps_directory(void);
+/* the folder holding Halo 2's shared file `file` (textures.dat,
+sounds_*.dat): `preferred`, else Halo 2's own folder, else the maps folder */
+char const *h2_resource_directory(char const *preferred, char const *file);
 
 /* Halo 2's levels folder made (d:\\halo2\\levels, its parent first) */
 void h2_level_folder_create(void);
