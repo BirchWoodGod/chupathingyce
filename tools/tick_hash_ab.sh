@@ -44,7 +44,7 @@ run() {
 		HALO_WINDOW_FLOOR_KB=22528 HALO_H2_WINDOW_LIMIT_KB=27000 HALO_H2_BUILD_HEAP_MB=52 \
 		"${game[@]}" \
 		HALO_FIXED_TICK=1 HALO_TICK_HASH="$dir/hash" HALO_TICK_HASH_MASK=${MASK:-1} HALO_TICK_HASH_MASK_FREE=1 \
-		HALO_TICK_HASH_MASK_FRAMES=1 HALO_NO_MOUTH=1 ${COMMON:-} $extra \
+		HALO_TICK_HASH_MASK_FRAMES=${MASKF:-2} HALO_NO_MOUTH=1 ${COMMON:-} $extra \
 		${NS:-} timeout -k 5 $((seconds + 300)) "$root/build/linux/halo" > "$dir/run.log" 2>&1)
 }
 # (one after the other: two at once under load part at the first particles -
