@@ -20,8 +20,11 @@ void halo_objects_census_report(void) __attribute__((weak));
 void halo_rasterizer_pools_report(void) __attribute__((weak));
 /* (physics_jolt.cpp, the --jolt builds': Jolt's step since the last line) */
 void halo_jolt_timing_report(void) __attribute__((weak));
-/* (the Vita's device, d3d8_gxm.c: the render worker's share, appended) */
-void halo_render_worker_report(char *out, unsigned long size) __attribute__((weak));
+/* (the Vita's device, d3d8_gxm.c - the Vita's and the gxm-null harness's
+builds only: the render worker's share, appended) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+void halo_render_worker_report(char *out, unsigned long size);
+#endif
 #ifdef HALO_VITA
 /* (port/vita/host/vita_fourth_core.c: the threads' run times and the
 cores' load since the last line) */
@@ -172,8 +175,9 @@ void halo_frame_timing(int event, unsigned long game_ticks)
 		char worker_part[192];
 
 		worker_part[0] = 0;
-		if (halo_render_worker_report)
-			halo_render_worker_report(worker_part, sizeof(worker_part));
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		halo_render_worker_report(worker_part, sizeof(worker_part));
+#endif
 		platform_log("frame-timing: game tick %lu frames %lu ticks %lu | frame %.2f ms (max %.2f) | ticks %.2f ms/frame %.2f ms/tick | render %.2f | throttle+present %.2f | other %.2f | %.1f fps %.1f ticks/s | presented %.1f/s: new %.1f/s, between ticks %.1f/s (%lu of %lu), paused %.1f/s | interpolation %s%s%s",
 			game_ticks, frame_timing_frames, ticks, total_ms / frames, (double)frame_timing_max_frame / 1e6,
 			(double)frame_timing_sum[0] / 1e6 / frames, ticks ? (double)frame_timing_sum[0] / 1e6 / (double)ticks : 0.0,
