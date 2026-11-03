@@ -2127,3 +2127,8 @@ static D3DVertexBuffer *dynamic_vertex_group_get_d3d_vertex_buffer(
 
 	return d3d_vertex_buffer;
 }
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (port) the native renderer's draws of the dynamic triangles */
+#include "rasterizer/vita/rasterizer_vita_draw_primitives.c"
+#endif
