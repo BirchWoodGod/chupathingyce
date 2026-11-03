@@ -73,7 +73,7 @@ static void charge(void)
 while the tick runs) */
 static int ours(void)
 {
-	return !halo_epoch_threaded || halo_epoch_on_mutator_inline();
+	return halo_epoch_mutator_alone_inline();
 }
 
 static void push(unsigned char type, unsigned char phase, unsigned char object)

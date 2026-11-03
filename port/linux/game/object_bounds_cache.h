@@ -47,7 +47,7 @@ void object_bounds_cache_forget(long object_index);
 static __inline__ boolean object_bounds_cache_usable(
 	void)
 {
-	return !halo_epoch_threaded || halo_epoch_on_mutator_inline();
+	return halo_epoch_mutator_alone_inline();
 }
 
 /* the object's bounding sphere as last computed, or NULL when it is not known */

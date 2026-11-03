@@ -512,7 +512,7 @@ long cluster_partition_get_cluster_datums(
 {
 	long reference_index;
 	long count = 0;
-	boolean cached = !halo_epoch_threaded || halo_epoch_on_mutator();
+	boolean cached = halo_epoch_mutator_alone_inline();
 	unsigned long slot;
 
 	/* (the render's skip of the tick's new datums: those exist only while a

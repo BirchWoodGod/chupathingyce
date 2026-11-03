@@ -479,6 +479,13 @@ void halo_tick_thread_join(void)
 	halo_render_elapsed_ticks = finished_elapsed;
 	halo_render_tick_fraction = finished_fraction;
 	render_tick_poses_publish();
+	{
+		/* (HALO_MT_SOUND_OBSTRUCTION: its rays, cast on the workers beside the
+		frame, finished before the epoch's sweep: game_sound.c) */
+		void game_sound_obstruction_wait(void);
+
+		game_sound_obstruction_wait();
+	}
 	halo_epoch_end();
 	if (deferred_call_count)
 	{

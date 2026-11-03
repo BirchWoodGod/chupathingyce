@@ -675,7 +675,7 @@ void halo_marker_lock(int which)
 	unsigned long spins = 0;
 	unsigned long long waited_from = 0;
 
-	if (!halo_epoch_threaded)
+	if (!halo_epoch_threaded && !halo_mt_parallel)
 		return;
 	while (__atomic_load_n(&marker_held[which], __ATOMIC_RELAXED) ||
 		__atomic_exchange_n(&marker_held[which], 1, __ATOMIC_ACQUIRE))
@@ -701,7 +701,7 @@ void halo_marker_lock(int which)
 
 void halo_marker_unlock(int which)
 {
-	if (!halo_epoch_threaded)
+	if (!halo_epoch_threaded && !halo_mt_parallel)
 		return;
 	__atomic_store_n(&marker_held[which], 0, __ATOMIC_RELEASE);
 }
