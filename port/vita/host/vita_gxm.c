@@ -1919,6 +1919,10 @@ static struct
 	unsigned long queued;
 } shader_async;
 
+/* the compiler thread stepped off the fourth core after a failed compile
+there (shader_compiler_thread) */
+static int compiler_off_fourth_core;
+
 static void shader_compiler_thread(void *unused)
 {
 	(void)unused;
@@ -1949,6 +1953,23 @@ static void shader_compiler_thread(void *unused)
 		if (!program)
 		{
 			program = compile(job->source, job->fragment);
+			/* A compile that fails on the fourth core (Fourth core helpers:
+			All async) is tried once more on cores 0-2, and the compiler
+			stays there from then on if that one compiles. On the owner's
+			Vita every compile after a session's first failed there at once
+			("fatal internal error", 3-10 ms, the compiler's heap nowhere
+			near full) - 1.1.0-beta.3, 1.1.1-insider.25, 1.2.0-insider.1 and
+			.3 (Nov 3 2026) - while the same programs compile in Vita3K
+			(the device's SceShaccCg, no fourth core) every time: the Cg is
+			not the cause. halo.log says which way the second try went */
+			if (!program && gxm.shacccg_ready > 0 && !compiler_off_fourth_core &&
+				vita_host_fourth_core_step_aside(1))
+			{
+				compiler_off_fourth_core = 1;
+				program = compile(job->source, job->fragment);
+				log_line("gxm: shader %016llx did not compile on the fourth core; on cores 0-2 it %s: the compiler stays "
+					"there from now on", (unsigned long long)job->hash, program ? "compiled" : "did not either");
+			}
 			job->compile_us = sceKernelGetProcessTimeWide() - from;
 			if (program)
 				cache_write_file(job->hash, program);
