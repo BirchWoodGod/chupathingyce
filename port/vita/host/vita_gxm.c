@@ -383,6 +383,10 @@ static struct
 	render scale its tests were drawn at, its highest slot used, and the
 	ring whose buffer the context has */
 	struct block visibility;
+	/* (zero texels for a stage whose texture is not there: vgxm_zero_texture) */
+	struct block zero;
+	struct vgxm_texture zero_textures[2];
+	int zero_ready;
 	volatile unsigned int visibility_frame[RING_COUNT];
 	volatile unsigned long visibility_game_frame[RING_COUNT];
 	unsigned long visibility_next_game_frame;
@@ -779,6 +783,13 @@ int vgxm_initialize(void *arena, unsigned long arena_size)
 		RING_COUNT * VISIBILITY_CORES * VISIBILITY_CORE_STRIDE, 1, "visibility"))
 		memset(gxm.visibility.base, 0, gxm.visibility.size);
 	gxm.visibility_bound = -1;
+	if (block_allocate(&gxm.zero, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 8192, 1, "zero texels"))
+	{
+		memset(gxm.zero.base, 0, gxm.zero.size);
+		gxm.zero_ready = vgxm_texture_initialize(&gxm.zero_textures[0], gxm.zero.base, _vgxm_texture_bgra8,
+			_vgxm_texture_swizzled, 8, 8, 1) == 0 &&
+			vgxm_texture_initialize(&gxm.zero_textures[1], gxm.zero.base, _vgxm_texture_bgra8, _vgxm_texture_cube, 8, 8, 1) == 0;
+	}
 
 	shader_ids_make();
 	shader_cache_check();
@@ -2312,6 +2323,16 @@ const char *vgxm_counts(void)
 }
 
 /* ---------- textures */
+
+/* a 2D (or a cube's) texture of zero texels, 8x8: what a stage samples when
+its texture is not there - not bound by the game, or not decoded - so the
+draw's program is the one with the stage sampling (zeros, as an empty stage
+reads), the shipped one, not a variant with the stage left out that a Vita
+without the compiler cannot make (d3d8_gxm.c). NULL until made */
+const struct vgxm_texture *vgxm_zero_texture(int cube)
+{
+	return gxm.zero_ready ? &gxm.zero_textures[cube ? 1 : 0] : NULL;
+}
 
 int vgxm_texture_initialize(struct vgxm_texture *texture, const void *data, unsigned long format,
 	unsigned long layout, unsigned long width, unsigned long height, unsigned long levels)

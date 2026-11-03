@@ -612,6 +612,15 @@ unsigned long vgxm_pool_used(void)
 	return pool_offset + pool_jumbo_bytes;
 }
 
+/* (the Vita's zero texels, vita_gxm.c: here a texture of no memory, as
+every other - the keys and programs the Vita's) */
+const struct vgxm_texture *vgxm_zero_texture(int cube)
+{
+	static struct vgxm_texture zero[2];
+
+	return &zero[cube ? 1 : 0];
+}
+
 int vgxm_texture_initialize(struct vgxm_texture *texture, const void *data, unsigned long format,
 	unsigned long layout, unsigned long width, unsigned long height, unsigned long levels)
 {

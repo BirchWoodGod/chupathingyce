@@ -93,6 +93,8 @@ struct vgxm_texture
 
 int vgxm_texture_initialize(struct vgxm_texture *texture, const void *data, unsigned long format,
 	unsigned long layout, unsigned long width, unsigned long height, unsigned long levels);
+/* zero texels, 2D or a cube's, for a stage whose texture is not there (NULL: none) */
+const struct vgxm_texture *vgxm_zero_texture(int cube);
 
 /* Direct3D sampler state (D3DTEXF_*, D3DTADDRESS_*) applied to a copy */
 void vgxm_texture_set_sampler(struct vgxm_texture *texture, unsigned long min_filter, unsigned long mag_filter,
