@@ -3529,6 +3529,26 @@ static void report_thread(void *argument)
 		snprintf(path, sizeof(path), DATA_DIRECTORY "/%s", files[index]);
 		count += report_copy(path, report_path, files[index]);
 	}
+	/* (the GPU programs this Vita could not make: vita_gxm.c's shader-misses,
+	for the shipped pack) */
+	folder = opendir(DATA_DIRECTORY "/shader-misses");
+	if (folder)
+	{
+		char misses[600];
+		int kept = 0;
+
+		snprintf(misses, sizeof(misses), "%s/shader-misses", report_path);
+		mkdir(misses, 0777);
+		while ((entry = readdir(folder)) != NULL && kept < 400)
+		{
+			if (entry->d_name[0] == '.')
+				continue;
+			snprintf(path, sizeof(path), DATA_DIRECTORY "/shader-misses/%s", entry->d_name);
+			kept += report_copy(path, misses, entry->d_name);
+		}
+		closedir(folder);
+		count += kept;
+	}
 	/* the newest crash dump */
 	newest[0] = newest_name[0] = 0;
 	folder = opendir(DUMP_DIRECTORY);
