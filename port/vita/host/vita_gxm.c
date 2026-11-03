@@ -1087,6 +1087,42 @@ static void shader_heap_describe(char *text, size_t size)
 		snprintf(text, size, "shader compiler heap not made");
 }
 
+/* A program neither in the pack nor compiled here - a Vita without the
+compiler, libshacccg.suprx - is drawn without: the surfaces of its shader
+are missing (the owner's Outskirts, Nov 2026: 34 programs). Its Cg is kept
+in <the app's folder>/shader-misses/<hash>.vp.cg or .fp.cg, the names the
+pack's tools take (tools/vita_shader_pack.py, its sources), so a report
+carries what to add to the pack; at most SHADER_MISSES_KEPT. Logged once a
+program, with how to get the compiler. */
+#define SHADER_MISSES_KEPT 400
+static void shader_miss_keep(uint64_t hash, const char *source, int fragment)
+{
+	static int kept, told;
+	char path[256];
+	SceUID file;
+
+	if (kept >= SHADER_MISSES_KEPT || !source)
+		return;
+	sceIoMkdir(HALO_VITA_DATA_DIRECTORY "/shader-misses", 0777);
+	snprintf(path, sizeof(path), HALO_VITA_DATA_DIRECTORY "/shader-misses/%016llx.%s.cg", (unsigned long long)hash,
+		fragment ? "fp" : "vp");
+	file = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+	if (file >= 0)
+	{
+		sceIoWrite(file, source, strlen(source));
+		sceIoClose(file);
+		kept++;
+	}
+	log_line("gxm: shader %016llx is not shipped and cannot be compiled here (no libshacccg.suprx): what uses it is "
+		"not drawn; its Cg kept in shader-misses/ (%d so far)", (unsigned long long)hash, kept);
+	if (!told)
+	{
+		told = 1;
+		log_line("gxm: this Vita has no shader compiler: install ur0:data/libshacccg.suprx (ShaRKF00D extracts it) "
+			"so that every surface is drawn");
+	}
+}
+
 static int shacccg_start(void)
 {
 	static const char *const paths[] = {
@@ -1886,6 +1922,10 @@ static void shader_compiler_thread(void *unused)
 			job->compile_us = sceKernelGetProcessTimeWide() - from;
 			if (program)
 				cache_write_file(job->hash, program);
+			/* (not shipped, and this Vita has no compiler: its Cg kept for the
+			pack, shader_miss_keep) */
+			else if (gxm.shacccg_ready < 0)
+				shader_miss_keep(job->hash, job->source, job->fragment);
 		}
 		free(job->source);
 		job->source = NULL;
