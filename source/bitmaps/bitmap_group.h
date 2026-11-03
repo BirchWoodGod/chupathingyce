@@ -27,11 +27,12 @@ enum
 /* (port) the width and height a bitmap is placed and mapped at by its
 pixels (the HUD, interface drawing, the screen effects' maps): its first
 level's, also when a Custom Edition map's large texture is drawn from its
-second (levels_dropped), whose own size is half that */
+second (levels_dropped), whose own size is half that - or from a lower
+level still, a Halo 2 level's streamed texture's base (h2_texture_stream.c) */
 #define bitmap_placed_width(bitmap) \
-	((short)((bitmap)->width << ((bitmap)->levels_dropped == 1 ? 1 : 0)))
+	((short)((bitmap)->width << ((bitmap)->levels_dropped >= 1 && (bitmap)->levels_dropped <= 8 ? (bitmap)->levels_dropped : 0)))
 #define bitmap_placed_height(bitmap) \
-	((short)((bitmap)->height << ((bitmap)->levels_dropped == 1 ? 1 : 0)))
+	((short)((bitmap)->height << ((bitmap)->levels_dropped >= 1 && (bitmap)->levels_dropped <= 8 ? (bitmap)->levels_dropped : 0)))
 
 /* ---------- structures */
 
