@@ -1121,11 +1121,12 @@ H2_MULTIPLAYER_MAPS = (
     ("midship", "Midship"), ("needle", "Uplift"), ("street_sweeper", "District"), ("triplicate", "Terminal"),
     ("turf", "Turf"), ("warlock", "Warlock"), ("waterworks", "Waterworks"), ("zanzibar", "Zanzibar"),
 )
-# maps this build cannot take yet: District's file is over the Vita's
-# multiplayer slot (port/vita/tests/run_h2_levels_fit_test.sh). (Beaver
+# maps this build cannot take (none now: District's file fits the Vita's
+# multiplayer slot since the builder tightens its masks, port/vita/tests/
+# run_h2_levels_fit_test.sh; file name -> why). (Beaver
 # Creek's file has Halo CE's Battle Creek's name: it goes as h2_beavercreek,
 # H2_RENAMED, which the game names its level, HUD, menu and scripts by)
-H2_MAPS_LEFT_OUT = {"street_sweeper": "District does not fit the Vita's multiplayer slot yet"}
+H2_MAPS_LEFT_OUT: Dict[str, str] = {}
 # the maps left out without the Xbox Halo CE map (the kit made from MCC's own
 # bloodgulch.map): none now - the game cuts the MCC kit to the Xbox kit's size
 # or below (port/vita/tests/run_h2_levels_fit_test.sh, HALO_TEST_MCC_KIT=1);
