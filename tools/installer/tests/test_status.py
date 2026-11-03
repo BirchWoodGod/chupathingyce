@@ -14,7 +14,7 @@ import pytest
 import fakes
 import halo_ce_vita_installer as hcv
 
-VITA_GAME = ("data", "haloce-vita")
+VITA_GAME = ("data", "project-ark")
 
 
 def make_sfo(entries):
@@ -147,9 +147,9 @@ def test_halo_2_levels_in_both_folders_against_the_manifest(tmp_path):
     write(vita, VITA_GAME + ("maps", "sounds_en.dat"), b"sounds")
     stamp = "1.2.0|v3|100|en|mcc"
     write(vita, old + (hcv.H2_MANIFEST,), hcv.manifest_text({
-        "ux0:data/haloce-vita/saves/t/h2/zanzibar.h2menu": ("0" * 64, 1, stamp)}))
+        "ux0:data/project-ark/saves/t/h2/zanzibar.h2menu": ("0" * 64, 1, stamp)}))
     write(vita, new + (hcv.H2_MANIFEST,), hcv.manifest_text({
-        "ux0:data/haloce-vita/halo2/levels/lockout.h2menu": ("1" * 64, 1, "1.1.9|v1|100|en|mcc")}))
+        "ux0:data/project-ark/halo2/levels/lockout.h2menu": ("1" * 64, 1, "1.1.9|v1|100|en|mcc")}))
     levels = {level.file: level for level in hcv.h2_levels()}
     wanted = [(levels["zanzibar"], stamp), (levels["lockout"], stamp), (levels["cyclotron"], stamp)]
     with fakes.MiniVita(vita) as server:
@@ -297,3 +297,22 @@ def root():
         window.destroy()
     except tkinter.TclError:
         pass
+
+
+def test_halo_ce_read_from_the_1_1_folder_name(tmp_path):
+    """A Vita of 1.1.x has the game's folder as ux0:data/haloce-vita: What Is
+    There reads it there (1.2.0's game renames it to project-ark at its first
+    start); with both, project-ark is read."""
+    vita = str(tmp_path / "vita")
+    install_app(vita)
+    write(vita, ("data", "haloce-vita", "default.xbe"), b"XBEH" + bytes(60))
+    for name in list(hcv.XBOX_REQUIRED_MAPS) + [stem + ".map" for stem in hcv.XBOX_MULTIPLAYER_MAPS] + \
+            [name for name, _ in hcv.PC_RESOURCE_MAPS]:
+        write(vita, ("data", "haloce-vita", "maps", name), bytes(64))
+    with fakes.MiniVita(vita) as server:
+        status = hcv.vita_status(connected(server))
+        assert status["halo-ce"].state == "good" and not status["halo-ce"].missing
+    os.makedirs(os.path.join(vita, "data", "project-ark"))
+    with fakes.MiniVita(vita) as server:
+        status = hcv.vita_status(connected(server))
+        assert status["halo-ce"].missing

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """The Automatic way: the Halo CE content of the player's own Halo: The
 Master Chief Collection, found (Steam's libraries, Windows' registry, mocked
-here), copied as the game reads it (ux0:data/haloce-vita/mcc/...), and nothing
+here), copied as the game reads it (ux0:data/project-ark/mcc/...), and nothing
 of the other games. Every MCC file here is made up (fakes.make_mcc)."""
 
 import os
@@ -127,10 +127,10 @@ def test_install_mcc_files(tmp_path):
     assert plan.needed(str(out)) == 0
     # where each goes on the Vita
     places = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
-    assert ("ux0:data/haloce-vita/mcc/halo1/maps", "a10.map") in places
-    assert ("ux0:data/haloce-vita/mcc/halo1/maps/custom_edition", "loc.map") in places
-    assert ("ux0:data/haloce-vita/mcc/halo1/sound/pc", "sounds_adpcm.fsb") in places
-    assert ("ux0:data/haloce-vita/mcc/halo1/sound/pc/lst", "sounds_adpcm.lst.bin") in places
+    assert ("ux0:data/project-ark/mcc/halo1/maps", "a10.map") in places
+    assert ("ux0:data/project-ark/mcc/halo1/maps/custom_edition", "loc.map") in places
+    assert ("ux0:data/project-ark/mcc/halo1/sound/pc", "sounds_adpcm.fsb") in places
+    assert ("ux0:data/project-ark/mcc/halo1/sound/pc/lst", "sounds_adpcm.lst.bin") in places
     assert len(places) == len(expected)
     # again: kept
     log = []
@@ -146,7 +146,7 @@ def test_install_mcc_nothing_to_the_maps_folder(tmp_path):
     # (a .dat in the maps folder is not copied to the Vita)
     (out / "maps").mkdir()
     (out / "maps" / "other.dat").write_bytes(b"x")
-    assert ("ux0:data/haloce-vita/maps", "other.dat") not in {
+    assert ("ux0:data/project-ark/maps", "other.dat") not in {
         (item.folder, item.name) for item in hcv.staged_uploads(str(out))}
 
 

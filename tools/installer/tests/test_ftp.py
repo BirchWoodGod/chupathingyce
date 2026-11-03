@@ -34,8 +34,8 @@ def test_parse_list_line():
 
 
 def test_vita_path():
-    assert hcv.vita_path("ux0:data/haloce-vita") == "/ux0:/data/haloce-vita"
-    assert hcv.vita_path("ux0:data/haloce-vita/maps") == "/ux0:/data/haloce-vita/maps"
+    assert hcv.vita_path("ux0:data/project-ark") == "/ux0:/data/project-ark"
+    assert hcv.vita_path("ux0:data/project-ark/maps") == "/ux0:/data/project-ark/maps"
     with pytest.raises(hcv.InstallerError):
         hcv.vita_path("ux0:data", "../x")
 
@@ -43,11 +43,11 @@ def test_vita_path():
 def test_staged_uploads_layout(tmp_path):
     items = staging_with_files(tmp_path / "out")
     places = sorted((item.folder, item.name) for item in items)
-    assert places == [("ux0:data/haloce-vita", "default.xbe"),
-                      ("ux0:data/haloce-vita/maps", "[h3]_sandtrap.map"),
-                      ("ux0:data/haloce-vita/maps", "a10.map"),
-                      ("ux0:data/haloce-vita/maps", "loc.map"),
-                      ("ux0:data/haloce-vita/movies", "intro.mp4")]
+    assert places == [("ux0:data/project-ark", "default.xbe"),
+                      ("ux0:data/project-ark/maps", "[h3]_sandtrap.map"),
+                      ("ux0:data/project-ark/maps", "a10.map"),
+                      ("ux0:data/project-ark/maps", "loc.map"),
+                      ("ux0:data/project-ark/movies", "intro.mp4")]
 
 
 def test_upload_then_skip(tmp_path):
@@ -65,7 +65,7 @@ def test_upload_then_skip(tmp_path):
         result = hcv.upload_files("127.0.0.1", items, vita.port, log=log.append, timeout=5)
         assert result == {"copied": 0, "skipped": 5, "retries": 0}
         # one file changed size on the Vita (an older copy): copied again
-        with open(vita.path("data", "haloce-vita", "maps", "a10.map"), "wb") as file:
+        with open(vita.path("data", "project-ark", "maps", "a10.map"), "wb") as file:
             file.write(b"old")
         result = hcv.upload_files("127.0.0.1", items, vita.port, log=log.append, timeout=5)
         assert result["copied"] == 1 and result["skipped"] == 4
@@ -83,7 +83,7 @@ def test_dropped_connection_resumes(tmp_path):
         assert vita.dropped == ["intro.mp4"]
         assert result["copied"] == 5 and result["retries"] >= 1
         assert any("trying again" in line for line in log)
-        assert os.path.getsize(vita.path("data", "haloce-vita", "movies", "intro.mp4")) == 4 * 1024 * 1024
+        assert os.path.getsize(vita.path("data", "project-ark", "movies", "intro.mp4")) == 4 * 1024 * 1024
 
 
 def test_stray_replies(tmp_path):
@@ -136,4 +136,4 @@ def test_command_line_upload(tmp_path):
     staging_with_files(tmp_path / "out")
     with fakes.FakeVita(str(tmp_path / "vita")) as vita:
         assert hcv.main(["--out", str(tmp_path / "out"), "upload", "127.0.0.1", "--port", str(vita.port)]) == 0
-        assert os.path.isfile(vita.path("data", "haloce-vita", "maps", "[h3]_sandtrap.map"))
+        assert os.path.isfile(vita.path("data", "project-ark", "maps", "[h3]_sandtrap.map"))

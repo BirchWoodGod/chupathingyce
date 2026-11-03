@@ -96,9 +96,10 @@ the builder.
   recent PC; its logs are in `h2-build/`), and the levels it made land in
   `halo2/levels/` (`<map>.map`, `.h2hud`, `.h2menu`, `h2kit.pack`,
   `emblems.h2emblem`). Then everything goes to Halo 2's own folder on the
-  Vita, beside Halo CE's: `ux0:data/haloce-vita/halo2/maps` and
-  `ux0:data/haloce-vita/halo2/levels` (Halo 3 will get `halo3/` the same
-  way), with MCC's Halo 2 HUD font (`h2_fonts/font_table.txt` and the font
+  Vita, beside Halo CE's: `ux0:data/project-ark/halo2/maps` and
+  `ux0:data/project-ark/halo2/levels` (Halo 3 will get `halo3/` the same
+  way; a Vita of 1.1.x, with only `ux0:data/haloce-vita`, gets them there and
+  1.2.0's game renames that folder to `ux0:data/project-ark` at its first start), with MCC's Halo 2 HUD font (`h2_fonts/font_table.txt` and the font
   it names for the HUD, about 0.5 MB) in `halo2/h2_fonts` for the in-game
   text. The game still reads a card set up before (Halo 2's maps in `maps/`,
   its levels in `saves/t/h2/`), but Setup writes only the new folders. A
@@ -156,10 +157,10 @@ the game reads them, and stay there afterwards, so a copy that stopped can go on
 
 ```
 Halo CE Vita files/
-    default.xbe          -> ux0:data/haloce-vita/default.xbe
-    maps/*.map           -> ux0:data/haloce-vita/maps/
-    movies/*.mp4         -> ux0:data/haloce-vita/movies/
-    mcc/halo1/...        -> ux0:data/haloce-vita/mcc/halo1/...   (from MCC)
+    default.xbe          -> ux0:data/project-ark/default.xbe
+    maps/*.map           -> ux0:data/project-ark/maps/
+    movies/*.mp4         -> ux0:data/project-ark/movies/
+    mcc/halo1/...        -> ux0:data/project-ark/mcc/halo1/...   (from MCC)
 ```
 
 Custom maps you put in that `maps` folder yourself are copied too.
@@ -185,7 +186,7 @@ Files page; on the command line, the commands below.
      Xbox app's `XboxGames` folders), or choose it with Browse...
      (Steam: right-click the game, Manage, Browse local files; its `halo1`
      folder or a Steam library works too). It copies exactly what the game
-     reads, about 1.4 GB, to `ux0:data/haloce-vita/mcc/`:
+     reads, about 1.4 GB, to `ux0:data/project-ark/mcc/`:
 
      ```
      mcc/halo1/maps/a10.map ... d40.map         the campaign
