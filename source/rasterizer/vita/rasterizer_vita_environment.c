@@ -1192,10 +1192,13 @@ passes draw nowhere else (a mirror's or a texture camera's window keeps the
 two passes) */
 int halo_render_window_primary = 1;
 
+static void vita_native_all_variants(void);
+
 /* (structure_render_lightmaps, before its pass) */
 void rasterizer_vita_merge_begin(
 	void)
 {
+	vita_native_all_variants();
 	vita_merge.run_count = 0;
 	vita_merge.diffuse_cursor = 0;
 	vita_merge.indices_used = 0;
@@ -1217,7 +1220,7 @@ struct vita_merged_key
 	struct vita_diffuse_variant diffuse;
 };
 
-#define VITA_MERGED_PROGRAMS 256
+#define VITA_MERGED_PROGRAMS 512
 
 static struct
 {
@@ -1325,6 +1328,68 @@ static struct halo_native_program *vita_merged_program(
 	}
 	vita_merged_programs.keys[vita_merged_programs.count] = *key;
 	return vita_merged_programs.programs[vita_merged_programs.count++];
+}
+
+/* (the gxm-null harness, for the pack: HALO_NATIVE_ALL_VARIANTS=1) every
+variant of the pass-1 programs asked for once - the lightmap's kinds, alpha
+test, wrapped bump and packed normals (none, Halo CE's compressed vertices'),
+the diffuse pass's types, functions and wrapped stages, the fog's - and the
+merged pass's for unwrapped coordinates, so HALO_SHADER_COLLECT has them
+all, not only those a tour draws */
+static void vita_native_all_variants(
+	void)
+{
+	static int done = -1;
+	short kind, type, detail, micro;
+	int alpha, wrapped, packed;
+	unsigned long stages;
+
+	if (done < 0)
+		done = !(getenv("HALO_NATIVE_ALL_VARIANTS") && atoi(getenv("HALO_NATIVE_ALL_VARIANTS")) != 0);
+	if (done)
+		return;
+	done = 1;
+	for (kind = 0; kind < NUMBER_OF_VITA_LIGHTMAP_KINDS; kind++)
+		for (alpha = 0; alpha < 2; alpha++)
+			for (wrapped = 0; wrapped < 2; wrapped++)
+				for (packed = 0; packed < 2; packed++)
+				{
+					struct halo_native_program *program = vita_lightmap_program(kind, alpha, wrapped, packed ? 0x8eUL : 0);
+
+					if (program)
+						halo_native_program_usable(program);
+				}
+	for (type = 0; type < NUMBER_OF_SHADER_ENVIRONMENT_TYPES; type++)
+		for (detail = 0; detail < NUMBER_OF_DETAIL_MAP_FUNCTIONS; detail++)
+			for (micro = 0; micro < NUMBER_OF_DETAIL_MAP_FUNCTIONS; micro++)
+			{
+				for (stages = 0; stages < 16; stages += 2)
+				{
+					struct halo_native_program *program = vita_diffuse_program(type, detail, micro, stages);
+
+					if (program)
+						halo_native_program_usable(program);
+				}
+				for (kind = 0; kind < NUMBER_OF_VITA_LIGHTMAP_KINDS; kind++)
+					for (alpha = 0; alpha < 2; alpha++)
+						for (packed = 0; packed < 2; packed++)
+						{
+							struct vita_merged_key key;
+							struct halo_native_program *program;
+
+							csmemset(&key, 0, sizeof(key));
+							key.kind = kind;
+							key.alpha_tested = alpha;
+							key.packed = packed ? 0x8eUL : 0;
+							key.overbright = kind == _vita_lightmap_halo2_cheap;
+							key.alpha_written = rasterizer_debug_options.environment_specular_mask_enabled;
+							key.diffuse.type = type;
+							key.diffuse.detail_function = detail;
+							key.diffuse.micro_detail_function = micro;
+							if ((program = vita_merged_program(&key)) != NULL)
+								halo_native_program_usable(program);
+						}
+			}
 }
 
 /* (structure_render_diffuse_texture, before its pass) the held runs split

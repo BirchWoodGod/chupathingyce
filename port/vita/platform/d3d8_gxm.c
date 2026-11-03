@@ -9321,24 +9321,53 @@ int halo_native_patch(unsigned long handle, const struct halo_native_draw *nativ
 }
 
 /* a native program's shaders, asked for until there is an answer (the
-worker's) */
+worker's). They are the shipped pack's (or the memory card's cache's): the
+device's compiler is never asked for one - after a session's first compile
+it refuses most programs within milliseconds (insider.4-test on the owner's
+Vita: the native programs "do not compile") - so a program the pack lacks
+is drawn the Direct3D way for the session. HALO_NATIVE_COMPILE=1 (testing
+new programs, Vita3K) compiles them as the Direct3D device's are. */
+static int native_compile_enabled(void)
+{
+	static int enabled = -1;
+
+	if (enabled < 0)
+	{
+		const char *setting = getenv("HALO_NATIVE_COMPILE");
+
+		enabled = setting && atoi(setting) != 0;
+	}
+	return enabled;
+}
+
+static unsigned long native_shader_get(const char *source, int fragment)
+{
+	return native_compile_enabled() ? vgxm_shader_request(source, fragment) : vgxm_shader_shipped(source, fragment);
+}
+
 static int native_program_ready(struct halo_native_program *program)
 {
+	static unsigned long missing;
+
 	if (program->state > 0)
 		return 1;
 	if (program->state < 0)
 		return 0;
 	if (!program->vertex_shader || program->vertex_shader == VGXM_SHADER_PENDING)
-		program->vertex_shader = vgxm_shader_request(program->vertex_source, 0);
+		program->vertex_shader = native_shader_get(program->vertex_source, 0);
 	if (!program->fragment_shader || program->fragment_shader == VGXM_SHADER_PENDING)
-		program->fragment_shader = vgxm_shader_request(program->fragment_source, 1);
+		program->fragment_shader = native_shader_get(program->fragment_source, 1);
 	if (program->vertex_shader == VGXM_SHADER_PENDING || program->fragment_shader == VGXM_SHADER_PENDING)
 		return 0;
 	if (!program->vertex_shader || !program->fragment_shader)
 	{
 		program->state = -1;
-		platform_log("native renderer: program %s does not compile (vertex %lu, fragment %lu)",
-			program->name ? program->name : "?", program->vertex_shader, program->fragment_shader);
+		/* (logged once a session, then counted: its draws go the Direct3D
+		way, nothing is lost) */
+		if (!missing++)
+			platform_log("native renderer: program %s is not in the pack (vertex %lu, fragment %lu): drawn the "
+				"Direct3D way; later ones not logged", program->name ? program->name : "?", program->vertex_shader,
+				program->fragment_shader);
 		if (debug_settings_dump())
 		{
 			dump_shader(program->vertex_source, "native_vs", hash_words(program->vertex_source, strlen(program->vertex_source) & ~3UL));
@@ -9352,15 +9381,20 @@ static int native_program_ready(struct halo_native_program *program)
 		dump_shader(program->vertex_source, "native_vs", hash_words(program->vertex_source, strlen(program->vertex_source) & ~3UL));
 		dump_shader(program->fragment_source, "native_ps", hash_words(program->fragment_source, strlen(program->fragment_source) & ~3UL));
 	}
-	platform_log("native renderer: program %s ready (vertex %lu, fragment %lu)", program->name ? program->name : "?",
-		program->vertex_shader, program->fragment_shader);
+	{
+		static unsigned long ready;
+
+		if (ready++ < 64)
+			platform_log("native renderer: program %s ready (vertex %lu, fragment %lu)", program->name ? program->name : "?",
+				program->vertex_shader, program->fragment_shader);
+	}
 	return 1;
 }
 
 /* the programs halo_native_program_usable asked for, resolved by the
 worker at each present (a small ring: the game's thread writes, the worker
 reads) */
-#define NATIVE_PROGRAM_QUEUE 64
+#define NATIVE_PROGRAM_QUEUE 1024
 static struct halo_native_program *native_program_queue[NATIVE_PROGRAM_QUEUE];
 static volatile unsigned long native_program_queue_head, native_program_queue_tail;
 
@@ -9380,8 +9414,6 @@ int halo_native_program_usable(struct halo_native_program *program)
 	__atomic_store_n(&native_program_queue_head, head + 1, __ATOMIC_RELEASE);
 	return 0;
 }
-
-static int native_program_ready(struct halo_native_program *program);
 
 /* (the worker, at a present) the programs asked for: each asked of the
 shader compiler (in the background); those still compiling asked again at

@@ -2010,6 +2010,24 @@ static int shader_async_enabled(void)
 	return shader_async.enabled;
 }
 
+unsigned long vgxm_shader_shipped(const char *source, int fragment)
+{
+	uint64_t hash = source_hash(source, fragment);
+	SceGxmProgram *program;
+	unsigned long id;
+
+	if ((id = shader_find(hash)) != 0)
+		return id;
+	if (gxm.shader_count >= MAXIMUM_SHADERS || shader_failed(hash))
+		return 0;
+	shader_collect(hash, source, fragment);
+	shader_pack_open();
+	program = shader_pack_find(hash);
+	if (!program)
+		program = cache_read(hash);
+	return program ? shader_register(hash, fragment, program) : 0;
+}
+
 unsigned long vgxm_shader_request(const char *source, int fragment)
 {
 	uint64_t hash;

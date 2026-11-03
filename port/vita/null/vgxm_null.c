@@ -516,6 +516,12 @@ unsigned long vgxm_shader_get(const char *source, int fragment)
 
 /* (tests) HALO_NULL_REFUSE=text: a program whose Cg holds the text does
 not compile, as the device's compiler refuses one (run_wrapped_coordinates_test.sh) */
+/* (the harness has no pack: every program is there, as compiled) */
+unsigned long vgxm_shader_shipped(const char *source, int fragment)
+{
+	return vgxm_shader_request(source, fragment);
+}
+
 unsigned long vgxm_shader_request(const char *source, int fragment)
 {
 	static const char *refuse = (const char *)-1;

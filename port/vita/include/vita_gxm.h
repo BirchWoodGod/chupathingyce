@@ -35,6 +35,9 @@ returned until it is ready (the render worker's draws skip it meanwhile,
 and ask again) */
 #define VGXM_SHADER_PENDING (~0UL)
 unsigned long vgxm_shader_request(const char *source, int fragment);
+/* a program shipped in the VPK's pack or kept in the memory card's cache,
+never compiled (the native renderer's: vita_native.h); 0 for neither */
+unsigned long vgxm_shader_shipped(const char *source, int fragment);
 
 /* ---------- memory */
 
