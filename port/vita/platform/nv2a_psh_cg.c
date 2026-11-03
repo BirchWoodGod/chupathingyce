@@ -99,8 +99,8 @@ colours), fog and the registers a stage wrote (its result's interval) are
 known, so most clamps are identities in every frame and go; a product or
 sum that can leave the range keeps its clamp. The same values, fewer
 instructions a fragment (the Vita's GPU frame is fragment-program bound).
-0 (the default until the shipped pack is rebuilt): every clamp, as before -
-the Cg text, and so each program's pack hash, unchanged. */
+0: every clamp, as before - the Cg text, and so each program's pack hash,
+unchanged; the pack ships both sets. Default 1. */
 struct range { float lo, hi; };
 static const struct range range_unknown = { -1.0e30f, 1.0e30f };
 static const struct range range_unit = { 0.0f, 1.0f };
@@ -114,7 +114,10 @@ static int range_clamps_enabled(void)
 	{
 		const char *setting = getenv("HALO_FRAG_RANGE_CLAMPS");
 
-		enabled = setting && atoi(setting) != 0;
+		/* (on by default since insider.3 - the owner's call, Nov 3; the
+		settings panel's "Faster shaders", vita_settings.c; the pack holds
+		both sets of programs) */
+		enabled = setting ? atoi(setting) != 0 : 1;
 	}
 	return enabled;
 }
