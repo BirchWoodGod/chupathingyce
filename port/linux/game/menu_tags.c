@@ -67,6 +67,7 @@ void platform_contiguous_side_begin(void);
 void platform_contiguous_side_end(void);
 unsigned long platform_contiguous_side_usage(unsigned long *blocks);
 void platform_contiguous_census(const char *when);
+unsigned long platform_contiguous_largest_free(void);
 unsigned long long vita_host_time_us(void);
 
 /* cache_files.c's (port) */
@@ -2419,11 +2420,12 @@ static boolean menu_tags_art_load(void)
 	/* (after the measure: what was read ahead was there before it too) */
 	halo_menus_art_release();
 	platform_log("menus: the Halo PC pictures and text %s in %lu ms (%ld bitmaps, %ld string lists, %ld PNGs); "
-		"C heap %+ld KB, memory window %+ld KB (%lu KB free), outside it %+ld KB",
+		"C heap %+ld KB, memory window %+ld KB (%lu KB free, %lu KB of it in one piece counting the pages above v1.0's "
+		"top), outside it %+ld KB",
 		success ? "read" : "could not be read", (unsigned long)((vita_host_time_us() - started) / 1000),
 		menu_tags.bitmap_resource_count, menu_tags.string_resource_count, menu_tags.png_frame_count,
 		((long)heap_after - (long)heap_before) / 1024, ((long)window_after - (long)window_before) / 1024,
-		window_free / 1024, ((long)side_after - (long)side_before) / 1024);
+		window_free / 1024, platform_contiguous_largest_free() / 1024, ((long)side_after - (long)side_before) / 1024);
 	platform_contiguous_census("the menus' pictures read");
 	return success;
 }
