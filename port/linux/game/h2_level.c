@@ -2087,10 +2087,30 @@ levels' flat placeholder bump maps and the P8 ones have no alpha: those
 drawn as whole cards. A8R8G8B8 with its levels, swizzled: the bump map's
 normals (flat without one), the two alphas' product, no more than the
 level's texture limit a side; NONE if it is opaque everywhere */
-H2_ALIGN static long alpha_bump_make(struct build *build, long bump_tag, long alpha_tag)
+/* (fix/h2-memory-budget) the level's texture limit, a side: the Xbox's 256
+on every level (Halo 2 Vista raised some to 512 - weapons, effects; its low
+detail is the Xbox's), so a campaign level is not bigger than the Xbox made
+it (Outskirts' bitmaps at 512: 133 MB; Cairo Station's 158 MB); a campaign
+mission whose build still found no room is made again at 128
+(h2_level_build: h2_level_texture_limit_forced - Cairo Station 50 MB,
+Outskirts 38 MB). HALO_H2_MAXIMUM_TEXTURE=<px> overrides both (the harness
+measures). The limit the level was made at is in its log line. */
+static unsigned long h2_level_texture_limit_forced;
+H2_ALIGN static unsigned long h2_level_texture_limit(struct build const *build)
 {
 	char const *limit_text = getenv("HALO_H2_MAXIMUM_TEXTURE");
-	unsigned long limit = limit_text ? (unsigned long)atol(limit_text) : build->multiplayer ? 256 : 512;
+
+	(void)build;
+	if (limit_text && atol(limit_text) > 0)
+		return (unsigned long)atol(limit_text);
+	if (h2_level_texture_limit_forced)
+		return h2_level_texture_limit_forced;
+	return 256;
+}
+
+H2_ALIGN static long alpha_bump_make(struct build *build, long bump_tag, long alpha_tag)
+{
+	unsigned long limit = h2_level_texture_limit(build);
 	unsigned short bw = 0, bh = 0, format = 0;
 	unsigned long size = 0, w, h, aw = 0, ah = 0, lw, lh, x, y, total, at, k;
 	unsigned char *bump = NULL, *alpha = NULL, *level = NULL, *next = NULL, *out = NULL;
@@ -2206,8 +2226,7 @@ limit a side, the cut-out the alpha: DXT1, DXT3 and DXT5 as DXT3 (their
 colour blocks as they are), A8R8G8B8 as it is, swizzled; NONE if not */
 H2_ALIGN static long alpha_base_make(struct build *build, long base_tag, long bump_tag, long alpha_tag)
 {
-	char const *limit_text = getenv("HALO_H2_MAXIMUM_TEXTURE");
-	unsigned long limit = limit_text ? (unsigned long)atol(limit_text) : build->multiplayer ? 256 : 512;
+	unsigned long limit = h2_level_texture_limit(build);
 	unsigned short w = 0, h = 0, format = 0;
 	unsigned long size = 0, aw, ah, lw, lh, need, skip = 0, total = 0, at, from, k;
 	unsigned char *alpha = NULL, *base = NULL, *out = NULL, *linear = NULL;
@@ -16198,8 +16217,7 @@ H2_ALIGN static boolean h2_level_build_made(
 		weapons and vehicles; 512 on another;
 		the full-size texture in the PC tier's sidecar) */
 		{
-			char const *limit_text = getenv("HALO_H2_MAXIMUM_TEXTURE");
-			unsigned long limit = limit_text ? (unsigned long)atol(limit_text) : build->multiplayer ? 256 : 512;
+			unsigned long limit = h2_level_texture_limit(build);
 			struct bitmap original = *b;
 
 			if (!bitmap_pixels(build, b, limit, &p, &got))
@@ -19587,8 +19605,25 @@ H2_ALIGN boolean h2_level_build(
 	boolean ok;
 
 	h2_build_heap_begin();
+	h2_level_texture_limit_forced = 0;
 	ok = h2_level_build_made(maps_directory, name, output_path, result);
 	h2_build_heap_end();
+	/* (fix/h2-memory-budget) a campaign mission (its name starts with its
+	number) that found no room at the Xbox's 256 a side is made again with
+	its textures at 128: the three missions over the Vita's slot (Cairo
+	Station, Sacred Icon, The Great Journey). A level that fits is never
+	made again, so it is as before. */
+	if (!ok && name && name[0] >= '0' && name[0] <= '9' && !getenv("HALO_H2_MAXIMUM_TEXTURE") &&
+		(strstr(result->why, "memory") || strstr(result->why, "room") || strstr(result->why, "heap") ||
+			strstr(result->why, "could not")))
+	{
+		platform_log("h2 level: %s: no room at 256 a side (%s): made again with its textures at 128 a side", name, result->why);
+		h2_level_texture_limit_forced = 128;
+		h2_build_heap_begin();
+		ok = h2_level_build_made(maps_directory, name, output_path, result);
+		h2_build_heap_end();
+		h2_level_texture_limit_forced = 0;
+	}
 #ifndef HALO_RELEASE
 	/* (tests, test builds) HALO_TEST_H2_BUILD_SECONDS: the build as slow as
 	a Vita's, which takes a minute and more - a joiner still making its
