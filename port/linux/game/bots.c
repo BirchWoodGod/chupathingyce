@@ -7769,13 +7769,36 @@ static real_point3d const *bots_tick_eye(struct bots_tick *tick)
 /* looking for enemies (every third tick, the bots in turn; (debug)
 HALO_BOT_PEACEFUL=1: never, for the moving alone), and forgetting the one
 gone a while */
+/* HALO_BOT_THINK_STRIDE=n (default 1, every tick as before): a bot's
+thinking - its target search (bots_bot_look, every 3rd tick, then every
+3n-th) and its goal, path and vehicle choices - every nth tick, the bots
+staggered so 1/n of them think a tick; its moving along its path, aiming
+and firing every tick, on the last decision (bots_bot_update). For the
+Vita's full lobbies: off until the owner tries it */
+static long bots_think_stride(void)
+{
+	static long stride = -1;
+
+	if (stride < 0)
+	{
+		const char *setting = getenv("HALO_BOT_THINK_STRIDE");
+
+		stride = setting ? atol(setting) : 1;
+		if (stride < 1)
+			stride = 1;
+		if (stride > 1)
+			platform_log("bots: thinking every %ld ticks (HALO_BOT_THINK_STRIDE), staggered", stride);
+	}
+	return stride;
+}
+
 static void bots_bot_look(struct bots_bot *bot, struct bots_tick *tick)
 {
 	if (tick->now >= bot->next_look_tick && !bots_peaceful_player(bot->player_index))
 	{
 		long target = bots_find_target(bot, tick->player, tick->unit, bots_tick_eye(tick));
 
-		bot->next_look_tick = tick->now + 3;
+		bot->next_look_tick = tick->now + 3 * bots_think_stride();
 		if (target != NONE)
 		{
 			struct player_datum *target_player = player_get(target);
@@ -10412,17 +10435,25 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		objective, a weapon close by or a vehicle it goes for: towards it,
 		still facing the enemy); port: a vehicle on the way to a goal far
 		off */
-		if (!tick.fighting || bot->goal_kind == _bots_goal_objective || bot->goal_kind == _bots_goal_item ||
-			bot->goal_kind == _bots_goal_vehicle)
+		/* (HALO_BOT_THINK_STRIDE: these choices on its thinking ticks alone,
+		staggered by the bot's index; its path followed every tick) */
+		boolean thinks = bots_think_stride() <= 1 || ((tick.now + bot_index) % bots_think_stride()) == 0 ||
+			!bot->path.valid;
+
+		if (thinks && (!tick.fighting || bot->goal_kind == _bots_goal_objective || bot->goal_kind == _bots_goal_item ||
+			bot->goal_kind == _bots_goal_vehicle))
 		{
 			bots_choose_goal(bot, bot->player_index, &tick.position, tick.fighting);
 		}
 		/* port: hurt in a fight: a health pack near, backed towards as it
 		fights */
-		else if (!bot->held_objective)
+		else if (thinks && !bot->held_objective)
 			bots_powerup_goal(bot, tick.unit, &tick.position, TRUE);
-		bots_vehicle_consider(bot, &tick);
-		bots_turret_consider(bot, &tick);
+		if (thinks)
+		{
+			bots_vehicle_consider(bot, &tick);
+			bots_turret_consider(bot, &tick);
+		}
 		bots_board_consider(bot, &tick);
 		bots_profile_part(_bots_part_goal, &started);
 		bots_search_take(bot, TRUE);

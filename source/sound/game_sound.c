@@ -1143,7 +1143,11 @@ static long source_obstruction_ticks(void)
 
 	if (ticks < 0 || settings_seen != halo_settings_generation)
 	{
-		const char *setting = getenv("HALO_SOUND_OBSTRUCTION_TICKS");
+		/* (HALO_SOUND_OBSTRUCTION_STRIDE: the same, by the name of the
+		other strides - HALO_BOT_THINK_STRIDE; the settings panel's
+		HALO_SOUND_OBSTRUCTION_TICKS first) */
+		const char *setting = getenv("HALO_SOUND_OBSTRUCTION_TICKS") ? getenv("HALO_SOUND_OBSTRUCTION_TICKS") :
+			getenv("HALO_SOUND_OBSTRUCTION_STRIDE");
 
 		settings_seen = halo_settings_generation;
 		ticks = setting ? atol(setting) : 1;
