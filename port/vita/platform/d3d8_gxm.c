@@ -36,6 +36,7 @@ the game gave their surface, as in the OpenGL device.
 #include "vita_host.h"
 #include "vita_controls.h"
 #include "frame_timing.h"
+#include "vita_native.h"
 
 void d3d8_surface_initialize(D3DSurface *surface, D3DFORMAT format, unsigned long width, unsigned long height);
 void d3d8_surface_resize(D3DSurface *surface, D3DFORMAT format, unsigned long width, unsigned long height);
@@ -2809,6 +2810,9 @@ struct render_command
 	and visibility slot; 0 or 1: as one draw */
 	unsigned long segment_count;
 	const struct draw_segment *segments;
+	/* (a native draw: halo_native_draw_indexed) its block; NULL for the
+	others */
+	const struct native_record *native;
 	struct vgxm_draw draw;
 	/* (the worker's) */
 	BOOL skip;
@@ -2867,6 +2871,8 @@ struct render_record
 		{
 			const struct record_state *state;
 			struct render_command *full;
+			/* (a native draw's block: state and full are NULL) */
+			const struct native_record *native;
 			struct vertex_shader_object *program;
 			unsigned long provided_mask, packed_mask, color_mask;
 			const struct record_view *view;
@@ -4307,6 +4313,8 @@ static void census_frame_end(void)
 	vgxm_frame_tag(window << 4 | (unsigned long)census.active);
 }
 
+static void execute_native(struct render_command *command);
+
 static void execute_draw(struct render_command *command)
 {
 	struct vgxm_draw *draw = &command->draw;
@@ -4322,6 +4330,11 @@ static void execute_draw(struct render_command *command)
 
 	if (census.active && census_skips(command->phase))
 		return;
+	if (command->native)
+	{
+		execute_native(command);
+		return;
+	}
 	worker_sampled = draw_profile_on() && ++worker_counter % (unsigned long)draw_profile == 0;
 	if (worker_sampled)
 		worker_profile_draws++;
@@ -4640,6 +4653,7 @@ static void expand_record(const struct render_record *record, struct render_comm
 	}
 	command->segment_count = record->segment_count;
 	command->segments = record->draw.segments;
+	command->native = record->draw.native;
 	draw->attribute_count = attributes;
 	draw->stream_count = streams;
 	draw->primitive = record->primitive;
@@ -5376,6 +5390,7 @@ static struct render_record *command_begin(unsigned long kind)
 		{
 			command->draw.state = NULL;
 			command->draw.full = NULL;
+			command->draw.native = NULL;
 			command->draw.layout = NULL;
 		}
 	}
@@ -7303,9 +7318,12 @@ static unsigned long full_records_used, full_records_per_frame;
 
 static void record_texture_frame_end(void);
 
+static void native_frame_end(void);
+
 static void record_state_frame_end(void)
 {
 	record_texture_frame_end();
+	native_frame_end();
 	view_blocks_used = 0;
 	view_last = NULL;
 	full_records_used = 0;
@@ -8635,7 +8653,12 @@ static void index_census(const WORD *indices, unsigned long count)
 	}
 }
 
-static void draw_indexed_vertices(D3DPRIMITIVETYPE primitive_type, UINT vertex_count, CONST WORD *index_data)
+static struct render_record *record_native(const struct halo_native_draw *native);
+
+/* (native: a native draw's record, halo_native_draw_indexed) 1 when the
+draw was recorded */
+static int draw_indexed_common(const struct halo_native_draw *native, D3DPRIMITIVETYPE primitive_type, UINT vertex_count,
+	CONST WORD *index_data)
 {
 	struct render_record *command;
 	unsigned long minimum, maximum, stream;
@@ -8644,8 +8667,8 @@ static void draw_indexed_vertices(D3DPRIMITIVETYPE primitive_type, UINT vertex_c
 
 	unsigned long long profile_from;
 
-	if (!vertex_count || !index_data || !(command = record_draw(FALSE)))
-		return;
+	if (!vertex_count || !index_data || !(command = native ? record_native(native) : record_draw(FALSE)))
+		return 0;
 	profile_from = DRAW_PROFILE_NOW();
 	declaration = device.vertex_shader;
 	for (stream = 0; stream < declaration->element_count; stream++)
@@ -8669,13 +8692,13 @@ static void draw_indexed_vertices(D3DPRIMITIVETYPE primitive_type, UINT vertex_c
 		minimum = 0;
 		maximum = 0;
 		if (!setup_streams(command, device.base_vertex_index, 1))
-			return;
+			return 0;
 	}
 	else
 	{
 		index_extent(index_data, vertex_count, &minimum, &maximum);
 		if (!setup_streams(command, device.base_vertex_index + minimum, maximum - minimum + 1))
-			return;
+			return 0;
 		for (stream = 0; stream < command->stream_count; stream++)
 			command->draw.streams[stream] = (const unsigned char *)command->draw.streams[stream] - minimum * command->draw.strides[stream];
 	}
@@ -8685,7 +8708,7 @@ static void draw_indexed_vertices(D3DPRIMITIVETYPE primitive_type, UINT vertex_c
 
 		command->draw.indices = converted_indices(primitive_type, index_data, vertex_count, &command->draw.index_count, &primitive);
 		if (!command->draw.indices)
-			return;
+			return 0;
 		command->primitive = (unsigned char)primitive;
 	}
 	else
@@ -8707,13 +8730,25 @@ static void draw_indexed_vertices(D3DPRIMITIVETYPE primitive_type, UINT vertex_c
 			if (gpu_stats_on > 0)
 				index_census(index_data, vertex_count);
 			if (!command->draw.indices)
-				return;
+				return 0;
 			index_reuse_keep(index_data, vertex_count, command->draw.indices);
 		}
 	}
 	DRAW_PROFILE_ADD(3, profile_from);
 	command_commit(command);
 	DRAW_PROFILE_ADD(10, profile_from);
+	return 1;
+}
+
+static void draw_indexed_vertices(D3DPRIMITIVETYPE primitive_type, UINT vertex_count, CONST WORD *index_data)
+{
+	draw_indexed_common(NULL, primitive_type, vertex_count, index_data);
+}
+
+static int draw_indexed_native(const struct halo_native_draw *native, D3DPRIMITIVETYPE primitive_type, UINT vertex_count,
+	CONST WORD *index_data)
+{
+	return draw_indexed_common(native, primitive_type, vertex_count, index_data);
 }
 
 void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT vertex_count, CONST WORD *index_data)
@@ -8721,6 +8756,492 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 	layer_enter();
 	draw_indexed_vertices(primitive_type, vertex_count, index_data);
 	layer_leave();
+}
+
+/* ---------- native draws (vita_native.h)
+
+The native renderer's draws (source/rasterizer/vita): a record as a stream
+draw's - the targets, the view, the streams, the indices and the vertex
+constant chunks its program reads, taken by the code above - whose
+program, fragment values, samplers and per-draw vertex values are the
+renderer's own (a block in a per-frame arena: native_record), and whose
+fixed-function states (depth, stencil, blend, colour writes, cull, depth
+bias) are the device's render states as the pass's begin left them. No
+key is made, no material hashed, no combiner translated: the worker binds
+the textures, the targets and the programs and draws. */
+
+/* the fixed-function states of a native draw (the render states' part
+record_draw copies into a draw), shared by the records while no render
+state changes */
+struct native_states
+{
+	unsigned long depth_test, depth_write, depth_function;
+	unsigned long stencil_test, stencil_function, stencil_reference, stencil_read_mask, stencil_write_mask;
+	unsigned long stencil_fail, stencil_depth_fail, stencil_pass;
+	unsigned long blend, blend_source, blend_destination, blend_operation, blend_color;
+	unsigned long color_write, cull;
+	float depth_bias_slope, depth_bias_units;
+};
+
+struct native_record
+{
+	struct halo_native_program *program;
+	const struct native_states *states;
+	/* the textures of the stages the program samples, NULL for none (zeros
+	sampled) */
+	const struct record_texture *textures[HALO_NATIVE_STAGES];
+	struct halo_native_sampler samplers[HALO_NATIVE_STAGES];
+	float lod_bias[HALO_NATIVE_STAGES];
+	unsigned long stage_mask;
+	/* fuA[]: GPU-visible, in the frame's ring */
+	const void *fragment_values;
+};
+
+#define NATIVE_BLOCKS_PER_FRAME 4096
+#define NATIVE_STATE_BLOCKS_PER_FRAME 512
+
+static struct native_record *native_arenas[3];
+static struct native_states *native_state_arenas[3];
+static unsigned long native_blocks_used, native_state_blocks_used;
+static const struct native_states *native_states_last;
+static unsigned long native_states_serial;
+static BOOL native_states_has_depth;
+/* (the frame statistics) native draws recorded, and drawn by the worker */
+static unsigned long native_draws_recorded, native_draws_drawn, native_draws_skipped;
+
+static void native_frame_end(void)
+{
+	native_blocks_used = 0;
+	native_state_blocks_used = 0;
+	native_states_last = NULL;
+}
+
+int halo_native_pass_enabled(int pass)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long settings_seen = (unsigned long)-1;
+	static int enabled[NUMBER_OF_HALO_NATIVE_PASSES];
+
+	if (pass < 0 || pass >= NUMBER_OF_HALO_NATIVE_PASSES)
+		return 0;
+	if (settings_seen != halo_settings_generation)
+	{
+		/* (each pass's own switch, else HALO_NATIVE for every pass; off
+		unless set) */
+		static const char *const names[NUMBER_OF_HALO_NATIVE_PASSES] = {
+			"HALO_NATIVE_LIGHTMAPS", "HALO_NATIVE_DIFFUSE",
+		};
+		const char *all = getenv("HALO_NATIVE");
+		int index;
+
+		settings_seen = halo_settings_generation;
+		for (index = 0; index < NUMBER_OF_HALO_NATIVE_PASSES; index++)
+		{
+			const char *own = getenv(names[index]);
+			int was = enabled[index];
+
+			enabled[index] = own && *own ? atoi(own) != 0 : all && *all ? atoi(all) != 0 : 0;
+			if (enabled[index] != was)
+				platform_log("native renderer: %s %s", names[index] + 12, enabled[index] ? "on" : "off");
+		}
+	}
+	return enabled[pass];
+}
+
+int halo_native_stage_plain(int stage, int cube)
+{
+	const D3DBaseTexture *texture;
+	const DWORD *state;
+
+	if (stage < 0 || stage >= D3DTSS_MAXSTAGES)
+		return 0;
+	state = D3D__TextureState[stage];
+	/* (the stage states the Direct3D programs read that a native program
+	does not: a stage left with them by another pass draws as before) */
+	if (state[D3DTSS_ALPHAKILL] == D3DTALPHAKILL_ENABLE || ((state[D3DTSS_COLORSIGN] >> 28) & 0xf))
+		return 0;
+	texture = device.textures[stage];
+	if (!texture)
+		return 1;
+	if (!texture->Data || render_target_entry_known(texture->Data))
+		return 0;
+	{
+		const struct xgpu_texture_description *description = stage_description(stage, texture);
+
+		if (description->linear || description->depth > 1 || (description->cube_map != 0) != (cube != 0))
+			return 0;
+	}
+	return 1;
+}
+
+int halo_native_wrap_stage(float texels_per_unit)
+{
+	static float threshold = -1.0f;
+
+	if (threshold < 0.0f)
+	{
+		/* (halo_d3d_texcoord_extent's) */
+		const char *setting = getenv("HALO_WRAP_TEXELS");
+
+		threshold = setting && *setting ? (float)atof(setting) : WRAP_COORDINATES_TEXELS;
+		if (threshold < 0.0f)
+			threshold = 0.0f;
+	}
+	return threshold > 0.0f && texels_per_unit >= threshold && !wrap_coordinates_refused;
+}
+
+int halo_native_alpha_test_greater(void)
+{
+	return D3D__RenderState[D3DRS_ALPHAFUNC] == D3DCMP_GREATER;
+}
+
+unsigned long halo_native_declaration_packed_mask(void)
+{
+	return device.vertex_shader ? device.vertex_shader->packed_mask : 0;
+}
+
+/* the pseudo-programs constants_snapshot reads the chunks a native vertex
+program takes from (by chunk mask) */
+static struct vertex_shader_object *native_chunk_object(unsigned long chunks)
+{
+	static struct vertex_shader_object objects[16];
+	struct vertex_shader_object *object = &objects[chunks & 15];
+
+	if (object->signature != VERTEX_SHADER_SIGNATURE)
+	{
+		object->signature = VERTEX_SHADER_SIGNATURE;
+		object->usage.chunk_mask = chunks & 15 & ~(1UL << VITA_VC_B);
+		object->usage.lowest = 0;
+		object->usage.highest = 59;
+		object->usage.relative_lowest = 192;
+	}
+	return object;
+}
+
+static const struct native_states *native_states_current(BOOL has_depth)
+{
+	const DWORD *rs = D3D__RenderState;
+	struct native_states *states;
+
+	if (native_states_last && native_states_serial == d3d_state_serial && native_states_has_depth == has_depth)
+		return native_states_last;
+	if (!native_state_arenas[0])
+	{
+		int index;
+
+		for (index = 0; index < 3; index++)
+			native_state_arenas[index] = lasting_alloc(NATIVE_STATE_BLOCKS_PER_FRAME * sizeof(struct native_states),
+				"native state arenas");
+	}
+	if (!native_state_arenas[state_arena_index] || native_state_blocks_used >= NATIVE_STATE_BLOCKS_PER_FRAME)
+		return NULL;
+	states = &native_state_arenas[state_arena_index][native_state_blocks_used++];
+	/* (as record_draw) */
+	states->depth_test = has_depth && rs[D3DRS_ZENABLE];
+	states->depth_write = states->depth_test && rs[D3DRS_ZWRITEENABLE];
+	states->depth_function = rs[D3DRS_ZFUNC];
+	states->stencil_test = has_depth && rs[D3DRS_STENCILENABLE];
+	states->stencil_function = rs[D3DRS_STENCILFUNC];
+	states->stencil_reference = rs[D3DRS_STENCILREF];
+	states->stencil_read_mask = rs[D3DRS_STENCILMASK];
+	states->stencil_write_mask = rs[D3DRS_STENCILWRITEMASK];
+	states->stencil_fail = rs[D3DRS_STENCILFAIL];
+	states->stencil_depth_fail = rs[D3DRS_STENCILZFAIL];
+	states->stencil_pass = rs[D3DRS_STENCILPASS];
+	states->blend = rs[D3DRS_ALPHABLENDENABLE] != 0;
+	states->blend_source = rs[D3DRS_SRCBLEND];
+	states->blend_destination = rs[D3DRS_DESTBLEND];
+	states->blend_operation = rs[D3DRS_BLENDOP];
+	states->blend_color = rs[D3DRS_BLENDCOLOR];
+	states->color_write = rs[D3DRS_COLORWRITEENABLE];
+	states->cull = rs[D3DRS_CULLMODE] == D3DCULL_NONE ? 0 : rs[D3DRS_CULLMODE];
+	states->depth_bias_slope = states->depth_bias_units = 0.0f;
+	if (rs[D3DRS_SOLIDOFFSETENABLE])
+	{
+		states->depth_bias_slope = dword_to_float(rs[D3DRS_POLYGONOFFSETZSLOPESCALE]);
+		states->depth_bias_units = dword_to_float(rs[D3DRS_POLYGONOFFSETZOFFSET]);
+	}
+	native_states_last = states;
+	native_states_serial = d3d_state_serial;
+	native_states_has_depth = has_depth;
+	return states;
+}
+
+/* (the game's thread) a native draw's record, everything but its vertex
+data and indices (draw_indexed_vertices); NULL when it cannot be made */
+static struct render_record *record_native(const struct halo_native_draw *native)
+{
+	struct vertex_shader_object *declaration = device.vertex_shader;
+	struct render_record *record;
+	struct native_record *block;
+	BOOL has_depth;
+	int stage;
+	struct blend_plan native_blend_plan;
+
+	if (!device.gpu_ready || !declaration || !native->program)
+	{
+		stats.skipped_no_program++;
+		return NULL;
+	}
+	if (!device.render_target && !device.depth_stencil)
+	{
+		stats.skipped_no_target++;
+		return NULL;
+	}
+	/* (a blend GXM cannot take as it is - a constant factor, blend_constant.h -
+	and the colour target's alpha written by MIN/MAX: the Direct3D draw's
+	worker plans them; the environment's passes have none) */
+	if (D3D__RenderState[D3DRS_ALPHABLENDENABLE] && blend_constant_plan(D3D__RenderState[D3DRS_SRCBLEND],
+		D3D__RenderState[D3DRS_DESTBLEND], D3D__RenderState[D3DRS_BLENDOP], D3D__RenderState[D3DRS_COLORWRITEENABLE],
+		D3D__RenderState[D3DRS_BLENDCOLOR], &native_blend_plan))
+	{
+		static int logged;
+
+		if (!logged++)
+			platform_log("native renderer: a draw with a constant blend factor is not drawn");
+		return NULL;
+	}
+	if (!native_arenas[0])
+	{
+		int index;
+
+		for (index = 0; index < 3; index++)
+			native_arenas[index] = lasting_alloc(NATIVE_BLOCKS_PER_FRAME * sizeof(struct native_record), "native arenas");
+	}
+	if (!native_arenas[state_arena_index] || native_blocks_used >= NATIVE_BLOCKS_PER_FRAME)
+		return NULL;
+	block = &native_arenas[state_arena_index][native_blocks_used];
+	record = command_begin(_command_draw);
+	if (!record)
+		return NULL;
+	native_blocks_used++;
+	record->phase = (signed char)halo_render_phase;
+	record->sky_depth = (unsigned char)device_sky_depth;
+	record->attribute_count = 0;
+	record->stream_count = 0;
+	record->vertex_chunk_d_registers = 0;
+	record->cull = (unsigned short)D3D__RenderState[D3DRS_CULLMODE];
+	record->immediate = 0;
+	record->simple = 0;
+	record->visibility_index = (unsigned short)(device.visibility_test_active ? device.visibility_index : 0);
+	record->draw.native = block;
+	record->draw.program = native_chunk_object(native->program->vertex_chunks);
+	if (!(record->draw.view = record_view_current()))
+		return NULL;
+	has_depth = record->targets->depth_valid && surface_is_depth_cached(&record->targets->depth_surface);
+	record->has_depth = (unsigned char)(has_depth != 0);
+	declaration_masks(declaration, &record->draw.provided_mask, &record->draw.packed_mask, &record->draw.color_mask);
+	block->program = (struct halo_native_program *)native->program;
+	block->stage_mask = native->stage_mask;
+	for (stage = 0; stage < HALO_NATIVE_STAGES; stage++)
+	{
+		const D3DBaseTexture *texture = device.textures[stage];
+
+		block->textures[stage] = NULL;
+		block->samplers[stage] = native->samplers[stage];
+		block->lod_bias[stage] = dword_to_float(D3D__TextureState[stage][D3DTSS_MIPMAPLODBIAS]);
+		record->texture_version[stage] = 0;
+		if ((native->stage_mask & (1UL << stage)) && texture && texture->Data &&
+			!(block->textures[stage] = record_texture_current(stage)))
+		{
+			return NULL;
+		}
+	}
+	if (!(block->states = native_states_current(has_depth)))
+		return NULL;
+	block->fragment_values = NULL;
+	if (native->fragment_value_count &&
+		!(block->fragment_values = ring_copy(native->fragment_values, native->fragment_value_count * sizeof(float) * 4)))
+	{
+		return NULL;
+	}
+	stats.copied_uniforms += native->fragment_value_count * sizeof(float) * 4;
+	record->draw.vertex_uniforms = vertex_uniforms_snapshot(FALSE);
+	if (!record->draw.vertex_uniforms || !constants_snapshot(record->draw.program, record))
+		return NULL;
+	/* the per-draw values: chunk B's buffer (BUFFER[2]) */
+	record->draw.vertex_chunks[VITA_VC_B] = NULL;
+	if (native->vertex_value_count &&
+		!(record->draw.vertex_chunks[VITA_VC_B] = ring_copy(native->vertex_values, native->vertex_value_count * sizeof(float) * 4)))
+	{
+		return NULL;
+	}
+	stats.copied_uniforms += native->vertex_value_count * sizeof(float) * 4;
+	stats.draws++;
+	draw_counter_stream++;
+	native_draws_recorded++;
+	return record;
+}
+
+int halo_native_draw_indexed(const struct halo_native_draw *native, unsigned long primitive_type,
+	unsigned long start_index, unsigned long primitive_count)
+{
+	unsigned long vertex_count;
+	int recorded;
+
+	if (!D3D__IndexData || primitive_type >= D3DPT_MAX)
+		return 0;
+	vertex_count = D3DPRIMITIVETOVERTEXCOUNT[primitive_type][0] * primitive_count + D3DPRIMITIVETOVERTEXCOUNT[primitive_type][1];
+	layer_enter();
+	recorded = draw_indexed_native(native, (D3DPRIMITIVETYPE)primitive_type, vertex_count, D3D__IndexData + start_index);
+	layer_leave();
+	return recorded;
+}
+
+/* a native program's shaders, asked for until there is an answer (the
+worker's) */
+static int native_program_ready(struct halo_native_program *program)
+{
+	if (program->state > 0)
+		return 1;
+	if (program->state < 0)
+		return 0;
+	if (!program->vertex_shader || program->vertex_shader == VGXM_SHADER_PENDING)
+		program->vertex_shader = vgxm_shader_request(program->vertex_source, 0);
+	if (!program->fragment_shader || program->fragment_shader == VGXM_SHADER_PENDING)
+		program->fragment_shader = vgxm_shader_request(program->fragment_source, 1);
+	if (program->vertex_shader == VGXM_SHADER_PENDING || program->fragment_shader == VGXM_SHADER_PENDING)
+		return 0;
+	if (!program->vertex_shader || !program->fragment_shader)
+	{
+		program->state = -1;
+		platform_log("native renderer: program %s does not compile (vertex %lu, fragment %lu)",
+			program->name ? program->name : "?", program->vertex_shader, program->fragment_shader);
+		if (debug_settings_dump())
+		{
+			dump_shader(program->vertex_source, "native_vs", hash_words(program->vertex_source, strlen(program->vertex_source) & ~3UL));
+			dump_shader(program->fragment_source, "native_ps", hash_words(program->fragment_source, strlen(program->fragment_source) & ~3UL));
+		}
+		return 0;
+	}
+	program->state = 1;
+	if (debug_settings_dump())
+	{
+		dump_shader(program->vertex_source, "native_vs", hash_words(program->vertex_source, strlen(program->vertex_source) & ~3UL));
+		dump_shader(program->fragment_source, "native_ps", hash_words(program->fragment_source, strlen(program->fragment_source) & ~3UL));
+	}
+	platform_log("native renderer: program %s ready (vertex %lu, fragment %lu)", program->name ? program->name : "?",
+		program->vertex_shader, program->fragment_shader);
+	return 1;
+}
+
+/* (the worker's) a native record drawn */
+static void execute_native(struct render_command *command)
+{
+	/* per stage: the texture with its sampler applied, reused while the same */
+	static struct vgxm_texture sampled[HALO_NATIVE_STAGES];
+	static struct
+	{
+		const struct vgxm_texture *source;
+		unsigned long control[4];
+		struct halo_native_sampler sampler;
+		float lod_bias;
+		unsigned long mip_filter;
+	} sampled_key[HALO_NATIVE_STAGES];
+	const struct native_record *native = command->native;
+	const struct native_states *states = native->states;
+	struct vgxm_draw *draw = &command->draw;
+	BOOL has_depth;
+	int stage;
+
+	if (!native_program_ready(native->program))
+	{
+		stats.skipped_shader++;
+		native_draws_skipped++;
+		return;
+	}
+	if (!bind_recorded_targets(command->targets, command->color_version, &has_depth))
+	{
+		stats.skipped_no_target++;
+		return;
+	}
+	for (stage = 0; stage < HALO_NATIVE_STAGES; stage++)
+	{
+		const struct halo_native_sampler *sampler = &native->samplers[stage];
+		const struct record_texture *texture = native->textures[stage];
+		const struct vgxm_texture *source = NULL;
+		struct xgpu_texture_description description;
+		unsigned long mip_filter = sampler->mip_filter;
+
+		draw->textures[stage] = NULL;
+		if (!(native->stage_mask & (1UL << stage)))
+			continue;
+		if (texture)
+		{
+			DWORD header[5];
+
+			header[0] = 0;
+			header[1] = texture->data;
+			header[2] = 0;
+			header[3] = texture->format;
+			header[4] = texture->size;
+			source = vita_texture_get(header, texture->palette, &description, 1);
+			if (source && description.levels <= 1)
+				mip_filter = D3DTEXF_NONE;
+		}
+		if (!source)
+		{
+			/* (no texture, or one not decoded: zeros, as stage_zero_texture) */
+			source = vgxm_zero_texture(sampler->cube);
+			mip_filter = D3DTEXF_NONE;
+			if (!source)
+				continue;
+		}
+		if (sampled_key[stage].source != source || memcmp(sampled_key[stage].control, source->control, sizeof(source->control)) ||
+			memcmp(&sampled_key[stage].sampler, sampler, sizeof(*sampler)) || sampled_key[stage].lod_bias != native->lod_bias[stage] ||
+			sampled_key[stage].mip_filter != mip_filter)
+		{
+			sampled[stage] = *source;
+			vgxm_texture_set_sampler(&sampled[stage], sampler->min_filter, sampler->mag_filter, mip_filter,
+				sampler->address_u, sampler->address_v, native->lod_bias[stage]);
+			sampled_key[stage].source = source;
+			memcpy(sampled_key[stage].control, source->control, sizeof(source->control));
+			sampled_key[stage].sampler = *sampler;
+			sampled_key[stage].lod_bias = native->lod_bias[stage];
+			sampled_key[stage].mip_filter = mip_filter;
+		}
+		draw->textures[stage] = &sampled[stage];
+	}
+	draw->vertex_shader = native->program->vertex_shader;
+	draw->fragment_shader = native->program->fragment_shader;
+	draw->fragment_uniforms[0] = native->fragment_values;
+	draw->fragment_uniforms[1] = NULL;
+	draw->depth_test = states->depth_test;
+	draw->depth_write = states->depth_write;
+	draw->depth_function = states->depth_function;
+	draw->stencil_test = states->stencil_test;
+	draw->stencil_function = states->stencil_function;
+	draw->stencil_reference = states->stencil_reference;
+	draw->stencil_read_mask = states->stencil_read_mask;
+	draw->stencil_write_mask = states->stencil_write_mask;
+	draw->stencil_fail = states->stencil_fail;
+	draw->stencil_depth_fail = states->stencil_depth_fail;
+	draw->stencil_pass = states->stencil_pass;
+	draw->blend = states->blend;
+	draw->blend_source = states->blend_source;
+	draw->blend_destination = states->blend_destination;
+	draw->blend_operation = states->blend_operation;
+	draw->blend_color = states->blend_color;
+	draw->color_write = states->color_write;
+	draw->cull = states->cull;
+	draw->depth_bias_slope = states->depth_bias_slope;
+	draw->depth_bias_units = states->depth_bias_units;
+	if (command->sky_depth)
+	{
+		/* (as execute_draw) */
+		draw->depth_test = has_depth;
+		draw->depth_write = 0;
+		draw->depth_function = D3DCMP_LESSEQUAL;
+		draw->viewport_scale[2] = 0.0f;
+		draw->viewport_offset[2] = 1.0f;
+	}
+	draw->vertex_input_mask = command->provided_mask;
+	draw->vertex_program_hash = (unsigned long)(size_t)native->program;
+	if (draw->index_count)
+		vgxm_draw(draw);
+	native_draws_drawn++;
+	if (worker_color_entry && draw->color_write)
+		worker_color_entry->drawn = TRUE;
 }
 
 /* ---------- immediate mode */
@@ -9688,6 +10209,12 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 			stats.self_sampled / stats.presents, stats.computed_draws / stats.presents,
 			stats.alpha_tested_draws / stats.presents, stats.dropped_alpha_tests / stats.presents,
 			stats.neutral_alpha_tests / stats.presents);
+		if (native_draws_recorded)
+		{
+			platform_log("native renderer: %lu draws/frame recorded, %lu drawn, %lu waiting for their programs",
+				native_draws_recorded / stats.presents, native_draws_drawn / stats.presents, native_draws_skipped / stats.presents);
+			native_draws_recorded = native_draws_drawn = native_draws_skipped = 0;
+		}
 		{
 			char line[256];
 			int n = 0, source, destination;

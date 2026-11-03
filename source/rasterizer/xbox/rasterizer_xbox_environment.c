@@ -595,6 +595,17 @@ extern struct pixel_shader_definition pixel_shader;
 extern struct rasterizer_window_begin_parameters global_window_parameters;
 short specular_light_vertex_shader_permutation_index= NONE;
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (port) the passes the Vita's native renderer draws (source/rasterizer/vita,
+included at the end of this file) */
+static boolean rasterizer_vita_environment_lightmap_draw(struct shader const *shader,
+	struct shader_environment_definition *shader_environment, short bitmap_index, long dynamic_triangle_buffer_index,
+	long first_triangle_index, long triangle_count, struct vertex_buffer const *vertex_buffer);
+static boolean rasterizer_vita_environment_diffuse_texture_draw(struct shader const *shader,
+	struct shader_environment_definition *shader_environment, short bitmap_index, long dynamic_triangle_buffer_index,
+	long first_triangle_index, long triangle_count, struct vertex_buffer const *vertex_buffer);
+#endif
+
 /* ---------- public code */
 
 void _rasterizer_environment_lightmap_draw(
@@ -836,6 +847,13 @@ void _rasterizer_environment_lightmap_draw(
 			vertex_buffer);
 		shader_environment = (struct shader_environment_definition *)
 			shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		if (rasterizer_vita_environment_lightmap_draw(shader, shader_environment, bitmap_index,
+			dynamic_triangle_buffer_index, first_triangle_index, triangle_count, vertex_buffer))
+		{
+			return;
+		}
+#endif
 		rasterizer_set_vertex_shader_permutation(
 			16,
 			vertex_buffer->type,
@@ -1728,6 +1746,13 @@ void _rasterizer_environment_diffuse_texture_draw(
 			"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_environment.c",
 			995,
 			vertex_buffer);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		if (rasterizer_vita_environment_diffuse_texture_draw(shader, shader_environment, bitmap_index,
+			dynamic_triangle_buffer_index, first_triangle_index, triangle_count, vertex_buffer))
+		{
+			return;
+		}
+#endif
 
 		rasterizer_set_vertex_shader_permutation(
 			40,
@@ -3671,3 +3696,8 @@ static void rasterizer_environment_specular_spot_light_begin(
 	}
 	return;
 }
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (port) the native renderer's passes */
+#include "rasterizer/vita/rasterizer_vita_environment.c"
+#endif
