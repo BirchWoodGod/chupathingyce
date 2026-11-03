@@ -872,7 +872,7 @@ Useful ones:
 | `HALO_ADHOC_GROUP=NAME` | the ad hoc group's name (up to 8 letters) in place of the room's |
 | `HALO_ADHOC_ID_TYPE=0` | the ad hoc libraries' product ID type (default 1, reserved, as vitaQuake) |
 | `HALO_ADHOC_PROBE=1` | logs what the Vita's ad hoc libraries do without joining a group |
-| `HALO_NATIVE=1` | (test) the native renderer (`source/rasterizer/vita`, `vita_native.h`) draws the passes it has - the structure's lightmaps, diffuse textures and fog - with programs of its own instead of the Direct3D translation; `HALO_NATIVE_LIGHTMAPS`, `HALO_NATIVE_DIFFUSE`, `HALO_NATIVE_FOG` (0/1) one pass each; default off. Its programs are compiled on the device until the pack has them |
+| `HALO_NATIVE=1` | (test) the native renderer (`source/rasterizer/vita`, `vita_native.h`) draws the passes it has - the structure's lightmaps, diffuse textures and fog - with programs of its own instead of the Direct3D translation; `HALO_NATIVE_LIGHTMAPS`, `HALO_NATIVE_DIFFUSE`, `HALO_NATIVE_FOG` (0/1) one pass each; default off. `HALO_NATIVE_MERGED=1` (with the lightmap and diffuse passes native; only by its own switch) draws the two passes as one on the surfaces nothing draws on between them (shadows, dynamic lights, light and alpha-tested decals keep the two). Its programs are compiled on the device until the pack has them |
 | `HALO_SHADER_ASYNC=0` | a shader that is neither shipped nor cached is compiled while the game waits (the default compiles it in the background and skips its draws until it is ready) |
 | `HALO_SHADER_PACK=0` | ignore the shipped shaders (`app0:shaders.pak`) |
 | `HALO_SHADER_SWEEP=0` | leave another build's old shader cache folders (`shaders.old-<n>`) on the memory card |

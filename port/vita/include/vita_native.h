@@ -29,7 +29,9 @@ arrays only.
 
 /* ---------- constants */
 
-#define HALO_NATIVE_STAGES 4
+/* (stages 4..7: textures a patch takes from the device's stages 0..3:
+halo_native_patch) */
+#define HALO_NATIVE_STAGES 8
 /* the per-draw vertex values (the program's cB[], BUFFER[2]) and the
 fragment values (fuA[], BUFFER[0]) a draw carries at most, float4s */
 #define HALO_NATIVE_VERTEX_VALUES 8
@@ -47,6 +49,9 @@ enum
 	_halo_native_environment_lightmap = 0,
 	_halo_native_environment_diffuse,
 	_halo_native_environment_fog,
+	/* (1b) the lightmap and diffuse texture passes as one where nothing
+	draws on a surface between them (rasterizer_vita_environment.c) */
+	_halo_native_environment_merged,
 	NUMBER_OF_HALO_NATIVE_PASSES
 };
 
@@ -66,6 +71,8 @@ struct halo_native_program
 	unsigned long packed_mask;
 	/* (the worker's) 0 unresolved, 1 ready, -1 failed */
 	volatile long state;
+	/* (halo_native_program_usable) asked for on the worker's next present */
+	volatile long queued;
 	unsigned long vertex_shader, fragment_shader;
 	/* (the log) its name */
 	const char *name;
@@ -110,6 +117,11 @@ target, no linear texture), or no texture at all (zeros sampled) */
 int halo_native_stage_plain(int stage, int cube);
 /* the current vertex declaration's input registers fed as NORMPACKED3 */
 unsigned long halo_native_declaration_packed_mask(void);
+/* whether a program's shaders are ready (compiled, or found in the pack
+or the memory card's cache); one not yet is asked for on the worker - in
+the background - and its draws go the Direct3D way meanwhile, so nothing
+is left undrawn while a program compiles; one that failed never is */
+int halo_native_program_usable(struct halo_native_program *program);
 /* whether a stage whose coordinates span this many texels a unit fetches
 them wrapped (d3d8_gxm.c halo_d3d_texcoord_extent: the far-reaching
 coordinates' rule) */
@@ -123,5 +135,30 @@ program, samplers and values; FALSE if it could not be recorded (the
 draw is lost, as a Direct3D draw that fails) */
 int halo_native_draw_indexed(const struct halo_native_draw *native, unsigned long primitive_type,
 	unsigned long start_index, unsigned long primitive_count);
+/* the same from an index list of the caller's (copied) */
+int halo_native_draw_indices(const struct halo_native_draw *native, unsigned long primitive_type,
+	const unsigned short *indices, unsigned long index_count);
+
+/* ---------- held records (1b)
+
+Between halo_native_hold_begin and halo_native_hold_end the records the
+game makes are kept from the worker (in the ring, in order), so the native
+records among them can be changed once the frame knows more: a pass's draw
+made as a pair (halo_native_draw_indexed_pair: the draw, then a copy that
+draws nothing) and either rewritten by halo_native_patch - its program,
+samplers, values and indices, its stages 4..7 the textures bound on the
+device's stages 0..3 now. A hold the ring cannot take (it fills) ends by
+itself: halo_native_hold_intact then says FALSE and nothing may be patched;
+the records stay as they were made. */
+void halo_native_hold_begin(void);
+void halo_native_hold_end(void);
+int halo_native_hold_intact(void);
+/* (handles: 0 for none) */
+int halo_native_draw_indexed_pair(const struct halo_native_draw *native, unsigned long primitive_type,
+	unsigned long start_index, unsigned long primitive_count, unsigned long handles[2]);
+/* native NULL: the record's program, samplers and values kept, only its
+indices changed (index_count 0: it draws nothing) */
+int halo_native_patch(unsigned long handle, const struct halo_native_draw *native, int textures_from_device,
+	const unsigned short *indices, unsigned long index_count);
 
 #endif

@@ -589,6 +589,15 @@ static void render_window(
 	parameters.frustum = *rasterizer_frustum;
 	parameters.rasterizer_target = rasterizer_target;
 	parameters.has_mirror = has_mirror;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	{
+		/* (port: the native renderer's merged passes are the primary
+		window's alone - rasterizer_vita_environment.c) */
+		extern int halo_render_window_primary;
+
+		halo_render_window_primary = rasterizer_target == _render_target_primary;
+	}
+#endif
 	parameters.window_index = render.window_index;
 	parameters.fog = render.fog;
 
@@ -675,6 +684,19 @@ static void render_window(
 		if (RENDER_EFFECTS_AT_LEAST(1))
 			rasterizer_lens_flares_submit_occlusion_tests();
 		RENDER_PHASE_END(28, "flare_tests");
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		/* (port: the native renderer's merged passes, structure_render.c -
+		what draws between the lightmap and diffuse passes marks the
+		surfaces it draws on: the shadows' and lights' passes theirs, and
+		should one draw without marking any, or the light and alpha-tested
+		decals draw at all, every surface) */
+		{
+			void structure_render_merge_touch_all(void);
+			unsigned long structure_render_merge_marks(void);
+			unsigned long marks = structure_render_merge_marks(), stream_before, immediate_before, stream_after, immediate_after;
+
+			halo_render_draw_counts(&stream_before, &immediate_before);
+#endif
 		RENDER_PHASE_BEGIN_ID(6, "shadows");
 #ifdef HALO_LINUX
 		{
@@ -697,6 +719,18 @@ static void render_window(
 		RENDER_PHASE_BEGIN_ID(7, "lights_diffuse");
 		lights_render_diffuse();
 		RENDER_PHASE_END(7, "lights_diffuse");
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+			/* (the shadows and lights drew but marked nothing: every surface) */
+			halo_render_draw_counts(&stream_after, &immediate_after);
+			if ((stream_after != stream_before || immediate_after != immediate_before) &&
+				structure_render_merge_marks() == marks)
+			{
+				structure_render_merge_touch_all();
+			}
+			stream_before = stream_after;
+			immediate_before = immediate_after;
+			marks = structure_render_merge_marks();
+#endif
 
 		RENDER_PHASE_BEGIN_ID(36, "decals_light");
 		if (RENDER_EFFECTS_AT_LEAST(1))
@@ -726,6 +760,16 @@ static void render_window(
 		}
 		RENDER_PHASE_END(32, "decals");
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+			/* (the decals drew but marked nothing: every surface) */
+			halo_render_draw_counts(&stream_after, &immediate_after);
+			if ((stream_after != stream_before || immediate_after != immediate_before) &&
+				structure_render_merge_marks() == marks)
+			{
+				structure_render_merge_touch_all();
+			}
+		}
+#endif
 		RENDER_PHASE_BEGIN_ID(8, "structure_diffuse");
 		structure_render_diffuse_texture();
 		RENDER_PHASE_END(8, "structure_diffuse");

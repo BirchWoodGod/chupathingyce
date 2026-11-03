@@ -1310,6 +1310,42 @@ void _rasterizer_decals_draw(
 		}
 
 		vertex_data_offset = (unsigned long)lruv_block_get_address(local_vertex_cache, decal_index);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		/* (port: the native renderer's merged passes - a decal drawn between
+		the lightmap and diffuse passes marks the surfaces its quads' sphere
+		reaches, structure_render.c; one whose vertices are not where they
+		are read, every surface) */
+		if (local_layer == _decal_layer_light || local_layer == _decal_layer_alpha_tested)
+		{
+			void structure_render_merge_touch_decal(long decal_index, long creation_time, real_point3d const *center,
+				real radius);
+			void structure_render_merge_touch_all(void);
+
+			if (decal->quad_count > 0 && vertex_data_offset < DECAL_VERTEX_CACHE_SIZE &&
+				vertex_data_offset + decal->quad_count * 4 * sizeof(struct decal_vertex) <= DECAL_VERTEX_CACHE_SIZE)
+			{
+				const struct decal_vertex *quads = (const struct decal_vertex *)
+					((const byte *)halo_d3d_resource_pointer(local_d3d_vertex_buffer) + vertex_data_offset);
+				real radius_squared = 0.0f;
+				long vertex;
+
+				for (vertex = 0; vertex < decal->quad_count * 4; vertex++)
+				{
+					real dx = quads[vertex].position.x - decal->position.x;
+					real dy = quads[vertex].position.y - decal->position.y;
+					real dz = quads[vertex].position.z - decal->position.z;
+					real d = dx * dx + dy * dy + dz * dz;
+
+					if (d > radius_squared)
+						radius_squared = d;
+				}
+				structure_render_merge_touch_decal(decal_index, decal->creation_time, &decal->position,
+					square_root(radius_squared) + 0.05f);
+			}
+			else
+				structure_render_merge_touch_all();
+		}
+#endif
 		color = decal->color;
 		intensity = (decal->intensity * (color >> 24) + 127) >> 8;
 #ifdef HALO_LINUX

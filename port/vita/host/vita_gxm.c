@@ -312,7 +312,7 @@ struct shader
 	int fragment;
 	/* parameter resource indices: vertex inputs v<n>_in, samplers tex<n> */
 	int input_index[16];
-	int sampler_index[4];
+	int sampler_index[VGXM_TEXTURE_STAGES];
 };
 
 struct target
@@ -1797,7 +1797,7 @@ static unsigned long shader_register(uint64_t hash, int fragment, SceGxmProgram 
 		parameter = sceGxmProgramFindParameterByName(shader->program, name);
 		shader->input_index[index] = parameter ? (int)sceGxmProgramParameterGetResourceIndex(parameter) : -1;
 	}
-	for (index = 0; index < 4; index++)
+	for (index = 0; index < VGXM_TEXTURE_STAGES; index++)
 	{
 		char name[16];
 		const SceGxmProgramParameter *parameter;
@@ -2008,6 +2008,24 @@ static int shader_async_enabled(void)
 		}
 	}
 	return shader_async.enabled;
+}
+
+unsigned long vgxm_shader_shipped(const char *source, int fragment)
+{
+	uint64_t hash = source_hash(source, fragment);
+	SceGxmProgram *program;
+	unsigned long id;
+
+	if ((id = shader_find(hash)) != 0)
+		return id;
+	if (gxm.shader_count >= MAXIMUM_SHADERS || shader_failed(hash))
+		return 0;
+	shader_collect(hash, source, fragment);
+	shader_pack_open();
+	program = shader_pack_find(hash);
+	if (!program)
+		program = cache_read(hash);
+	return program ? shader_register(hash, fragment, program) : 0;
 }
 
 unsigned long vgxm_shader_request(const char *source, int fragment)
@@ -3684,8 +3702,8 @@ static struct
 	const SceGxmFragmentProgram *fragment_program;
 	const void *streams[VGXM_STREAM_COUNT];
 	const void *vertex_chunks[6], *vertex_uniforms, *fragment_uniforms[2];
-	unsigned long textures[4][4];
-	int texture_set[4];
+	unsigned long textures[16][4];
+	int texture_set[16];
 	SceGxmDepthFunc depth_function;
 	int depth_write;
 	unsigned long stencil[7];
@@ -3832,11 +3850,11 @@ void vgxm_draw(const struct vgxm_draw *draw)
 		}
 	}
 	fragment_shader = &gxm.shaders[draw->fragment_shader - 1];
-	for (index = 0; index < 4; index++)
+	for (index = 0; index < VGXM_TEXTURE_STAGES; index++)
 	{
 		int slot = fragment_shader->sampler_index[index];
 
-		if (slot < 0 || !draw->textures[index])
+		if (slot < 0 || slot >= 16 || !draw->textures[index])
 			continue;
 		/* (the device declares a sampler only for a stage with a texture) */
 		if (!shadow.texture_set[slot] || memcmp(shadow.textures[slot], draw->textures[index]->control, 16))

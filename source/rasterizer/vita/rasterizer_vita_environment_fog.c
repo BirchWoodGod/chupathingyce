@@ -162,7 +162,7 @@ static boolean rasterizer_vita_environment_fog_draw(
 	if (!halo_native_stage_plain(0, FALSE) || !halo_native_stage_plain(1, FALSE))
 		return FALSE;
 	program = vita_environment_fog_program();
-	if (!program || program->state < 0)
+	if (!program || !halo_native_program_usable(program))
 		return FALSE;
 
 	vita_pixel32_to_float4(D3D__RenderState[D3DRS_PSCONSTANT0_0], fragment_values[0]);
