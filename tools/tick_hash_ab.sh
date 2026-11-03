@@ -57,7 +57,11 @@ else
 	run a ""
 	run b "$switches"
 fi
-python3 "$root/tools/tick_hash_compare.py" "$out/a/hash" "$out/b/hash" | tee "$out/compare.txt"
+# (IGNORE: allocations left out of the verdict, with commas - what two runs
+# with nothing switched already differ in, named in the report)
+ignore=()
+for name in $(echo "${IGNORE:-}" | tr ',' ' '); do ignore+=(--ignore "$name"); done
+python3 "$root/tools/tick_hash_compare.py" "${ignore[@]}" "$out/a/hash" "$out/b/hash" | tee "$out/compare.txt"
 if grep -q IDENTICAL "$out/compare.txt" && [ -z "${KEEP:-}" ]; then
 	rm -rf "$out/a" "$out/b"
 fi
