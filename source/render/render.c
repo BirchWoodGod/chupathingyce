@@ -589,6 +589,15 @@ static void render_window(
 	parameters.frustum = *rasterizer_frustum;
 	parameters.rasterizer_target = rasterizer_target;
 	parameters.has_mirror = has_mirror;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	{
+		/* (port: the native renderer's merged passes are the primary
+		window's alone - rasterizer_vita_environment.c) */
+		extern int halo_render_window_primary;
+
+		halo_render_window_primary = rasterizer_target == _render_target_primary;
+	}
+#endif
 	parameters.window_index = render.window_index;
 	parameters.fog = render.fog;
 

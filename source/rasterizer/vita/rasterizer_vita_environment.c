@@ -1187,6 +1187,11 @@ static struct vita_merge_run const *vita_merge_run_find(
 	return NULL;
 }
 
+/* (render.c render_window) the window is the primary target's: the merged
+passes draw nowhere else (a mirror's or a texture camera's window keeps the
+two passes) */
+int halo_render_window_primary = 1;
+
 /* (structure_render_lightmaps, before its pass) */
 void rasterizer_vita_merge_begin(
 	void)
@@ -1194,7 +1199,7 @@ void rasterizer_vita_merge_begin(
 	vita_merge.run_count = 0;
 	vita_merge.diffuse_cursor = 0;
 	vita_merge.indices_used = 0;
-	vita_merge.active = halo_native_pass_enabled(_halo_native_environment_merged) &&
+	vita_merge.active = halo_render_window_primary && halo_native_pass_enabled(_halo_native_environment_merged) &&
 		halo_native_pass_enabled(_halo_native_environment_lightmap) &&
 		halo_native_pass_enabled(_halo_native_environment_diffuse) &&
 		rasterizer_debug_options.drawing_mode == _rasterizer_drawing_mode_normal &&
