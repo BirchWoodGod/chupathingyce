@@ -166,6 +166,8 @@
 "Needs CapUnlocker: audio, or all background work" = "Requiere CapUnlocker: el audio, o todo el trabajo de fondo"
 "All async" = "Todo asíncrono"
 "Battery saver in menus" = "Ahorro de batería"
+"Faster shaders" = "Sombreado rápido"
+"Fewer shader steps a pixel, same picture" = "Menos pasos por píxel, misma imagen"
 "Lower clocks in the menus, paused and loading" = "Relojes más bajos en menús, en pausa y al cargar"
 
 # ---------- Audio
