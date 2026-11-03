@@ -1240,7 +1240,14 @@ H2_ALIGN static void writef(void *p, float f)
 
 H2_ALIGN static void build_fail(struct build *build, char const *why)
 {
-	if (!build->result->why[0])
+	/* (the build's own heap refused it room: the reason is the level's size,
+	what failed after it only where it showed) */
+	unsigned long refused = h2_build_heap_refused_large();
+
+	if (!build->result->why[0] && refused)
+		snprintf(build->result->why, sizeof(build->result->why), "the level is too big for this device's memory "
+			"(%lu allocations refused): %s", refused, why);
+	else if (!build->result->why[0])
 		snprintf(build->result->why, sizeof(build->result->why), "%s", why);
 }
 
