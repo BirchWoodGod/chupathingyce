@@ -61,6 +61,13 @@ end: data.c's datum_new) make the same datums in the same slots, and compare
 with this. Every data array in the game state, an lruv cache's blocks among
 them.
 
+HALO_TICK_HASH_MASK_FRAMES=2: that field hashed as 0 in every slot, the
+free ones too. With 1, a Halo 2 mission's two runs on the gxm-null harness
+parted at tick 2-3, in particles made while the level loaded: their
+distance counts the loading's frames. A deleted particle's slot keeps the
+field too. Whether a particle was deleted for being undrawn is in the hash
+all the same.
+
 HALO_TICK_HASH_MASK_FRAMES=1: also each particle's last_rendered_frame_index,
 hashed as its distance from the render's frame index (particles.c), which is
 all the game compares: the frames a run draws before the game begins (the
@@ -246,6 +253,12 @@ void halo_tick_hash_after_tick(void)
 		free_hints(0);
 	if (mask_frames < 0)
 		mask_frames = getenv("HALO_TICK_HASH_MASK_FRAMES") ? atoi(getenv("HALO_TICK_HASH_MASK_FRAMES")) : 0;
+	if (mask_frames)
+	{
+		extern int halo_tick_hash_particle_frames_zero;
+
+		halo_tick_hash_particle_frames_zero = mask_frames >= 2;
+	}
 	if (mask_frames)
 		saved_particle_frame_count = halo_tick_hash_particle_frames(saved_particle_frames, MAXIMUM_SAVED_PARTICLE_FRAMES, 0);
 	if (mask >= 2)

@@ -256,6 +256,8 @@ last_rendered_frame_index made its distance from render.frame_index for the
 hash, or put back: the game only ever compares the two (particles_update),
 and the frames a run drew before the game began - the menus' and the
 loading's, more or fewer with the machine's load - shift every one alike */
+int halo_tick_hash_particle_frames_zero;
+
 int halo_tick_hash_particle_frames(long *saved, int maximum, int restore)
 {
 	short absolute_index;
@@ -263,19 +265,25 @@ int halo_tick_hash_particle_frames(long *saved, int maximum, int restore)
 
 	if (!particle_data || !particle_data->valid)
 		return 0;
-	for (absolute_index = 0; absolute_index < particle_data->count && count < maximum; absolute_index++)
+	for (absolute_index = 0;
+		absolute_index < (halo_tick_hash_particle_frames_zero ? particle_data->maximum_count : particle_data->count) &&
+			count < maximum;
+		absolute_index++)
 	{
 		struct particle_datum *particle = (struct particle_datum *)
 			((char *)particle_data->data + particle_data->size * absolute_index);
 
-		if (!particle->header.identifier)
+		/* (zeroed: the free slots' too - a particle deleted keeps the field,
+		and the frame it was last drawn in differs between runs) */
+		if (!particle->header.identifier && !halo_tick_hash_particle_frames_zero)
 			continue;
 		if (restore)
 			particle->last_rendered_frame_index = saved[count++];
 		else
 		{
 			saved[count++] = particle->last_rendered_frame_index;
-			particle->last_rendered_frame_index = render.frame_index - particle->last_rendered_frame_index;
+			particle->last_rendered_frame_index = halo_tick_hash_particle_frames_zero ? 0 :
+				render.frame_index - particle->last_rendered_frame_index;
 		}
 	}
 	return count;
