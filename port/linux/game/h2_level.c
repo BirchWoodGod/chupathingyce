@@ -14309,6 +14309,105 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 	return tags;
 }
 
+/* ---------- private code: a tight level's made bitmaps */
+
+/* A multiplayer level whose structure BSP is far bigger than the others'
+(District's 104715 surfaces, 11 MB) does not fit the Vita tier's multiplayer
+slot (64 MB) with its pictures made here as they are: its masks (specular,
+multipurpose, multichannel, glow, plasma, illum) and bump maps' alpha - 32-bit
+or 4-bit-a-channel, 128 or 256 a side, no mipmaps or the top one - are made
+half the size a side (their top mip dropped, else 2x2 averaged): a mask is
+sampled smooth over a surface, and the engine's filter blurs it as much */
+enum
+{
+	TIGHT_LEVEL_SURFACES = 80000
+};
+
+/* the structure BSP's triangles (its materials') */
+static long build_surfaces(struct build const *build)
+{
+	long i, total = 0;
+
+	for (i = 0; i < build->ce_material_count; i++)
+		total += build->materials[i].triangle_count;
+	return total;
+}
+
+static boolean bitmap_made_tight_name(char const *path)
+{
+	static char const *const kinds[] = { " specular", " multipurpose", " multichannel", " glow", " plasma", " illum",
+		" alpha bump" };
+	long i;
+
+	if (strstr(path, "\\menu\\"))
+		return FALSE;
+	for (i = 0; i < (long)(sizeof(kinds) / sizeof(kinds[0])); i++)
+	{
+		if (strstr(path, kinds[i]))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+H2_ALIGN static void bitmap_made_tighten(struct bitmap *b)
+{
+	unsigned long bpp = b->format == 9 ? 2 : (b->format == 10 || b->format == 11) ? 4 : 0;
+	unsigned long top;
+
+	if (!bpp || b->type != 0 || b->sidecar_pixels || !b->pixels || b->width < 128 || b->height < 32 || (b->width & 1) ||
+		(b->height & 1) || !bitmap_made_tight_name(b->path))
+		return;
+	top = (unsigned long)b->width * b->height * bpp;
+	if (b->mipmaps > 0 && b->pixels_size > top)
+	{
+		memmove(b->pixels, b->pixels + top, b->pixels_size - top);
+		b->pixels_size -= top;
+		b->mipmaps--;
+	}
+	else if (b->mipmaps == 0 && b->pixels_size == top)
+	{
+		long w = b->width / 2, h = b->height / 2, x, y, k;
+		unsigned char *in = b->pixels, *out = b->pixels;
+
+		for (y = 0; y < h; y++)
+		{
+			for (x = 0; x < w; x++)
+			{
+				unsigned char const *a = in + ((unsigned long)(2 * y) * b->width + (unsigned long)(2 * x)) * bpp;
+				unsigned char const *c = a + (unsigned long)b->width * bpp;
+
+				if (bpp == 4)
+				{
+					for (k = 0; k < 4; k++)
+						out[(y * w + x) * 4 + k] = (unsigned char)(((unsigned)a[k] + a[4 + k] + c[k] + c[4 + k] + 2) / 4);
+				}
+				else
+				{
+					unsigned v = 0;
+
+					/* (4 bits a channel, little endian) */
+					for (k = 0; k < 4; k++)
+					{
+						unsigned shift = (unsigned)k * 4;
+						unsigned sum = (((a[0] | (a[1] << 8)) >> shift) & 15) + (((a[2] | (a[3] << 8)) >> shift) & 15) +
+							(((c[0] | (c[1] << 8)) >> shift) & 15) + (((c[2] | (c[3] << 8)) >> shift) & 15);
+
+						v |= ((sum + 2) / 4) << shift;
+					}
+					out[(y * w + x) * 2] = (unsigned char)v;
+					out[(y * w + x) * 2 + 1] = (unsigned char)(v >> 8);
+				}
+			}
+		}
+		b->pixels_size = (unsigned long)w * h * bpp;
+	}
+	else
+		return;
+	b->width /= 2;
+	b->height /= 2;
+	b->size = b->pixels_size;
+}
+
 /* ---------- private code: the file */
 
 /* the file after its header, written as it is made: a zlib stream of
@@ -16205,6 +16304,8 @@ H2_ALIGN static boolean h2_level_build_made(
 				free(b->sidecar_pixels);
 				b->sidecar_pixels = NULL;
 			}
+			if (build->multiplayer && build_surfaces(build) >= TIGHT_LEVEL_SURFACES && h2_caps_tier() == _h2_caps_tier_vita)
+				bitmap_made_tighten(b);
 			stream_put(stream, b->pixels, b->pixels_size);
 			result->bitmap_bytes += b->pixels_size;
 			free(b->pixels);
