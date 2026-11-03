@@ -14087,6 +14087,17 @@ H2_ALIGN static boolean kit_relink(unsigned char *tags, unsigned long size, unsi
 	return TRUE;
 }
 
+/* the recipe's lines for a kit made from MCC's own bloodgulch.map: what
+MCC's globals list beyond the Xbox's (kit_load) */
+static char const mcc_kit_strips[] =
+	"strip vehi vehicles\\banshee\\banshee_mp\n"
+	"strip vehi vehicles\\c gun turret\\c gun turret_mp\n"
+	"strip vehi vehicles\\rwarthog\\rwarthog\n"
+	"strip weap vehicles\\banshee\\mp_banshee gun\n"
+	"strip weap vehicles\\c gun turret\\mp gun turret gun\n"
+	"strip weap vehicles\\rwarthog\\rwarthog_gun\n"
+	"strip weap weapons\\plasma_cannon\\plasma_cannon\n";
+
 /* (h2_weapons.c) the kit's recipe less what the weapons made replace */
 static char const *h2_weapons_kit_recipe(char const *recipe);
 
@@ -14159,6 +14170,16 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 			if (snprintf(text, sizeof(ce_recipe), "%.*scemap bloodgulch %lu %08lx\n%s", (int)(map_line - recipe_text), recipe_text,
 				(unsigned long)size, (unsigned long)read32(header + 0x64), map_line + strlen("map bloodgulch\n")) >= (int)sizeof(ce_recipe))
 				continue;
+			/* (MCC's globals list the Anniversary's own multiplayer vehicles and
+			weapons - the Banshee, the plasma turret, the rocket Warthog, the
+			plasma cannon - which the Xbox's do not, a Halo 2 level's stand-ins
+			never name (netgame_stand_ins): with their animations, models,
+			effects and sounds 1.3 MB more tags a level carries, over the
+			Vita's multiplayer slot for Headlong; left out, as the Xbox kit
+			has none) */
+			if (format == _cache_file_format_mcc_cea_cache &&
+				strlen(text) + strlen(mcc_kit_strips) < sizeof(ce_recipe))
+				strcat(text, mcc_kit_strips);
 			if (!scene_pack_recipe_parse(text, (long)strlen(text), recipe, why, sizeof(why)) ||
 				!scene_pack_source_check(recipe, folder, NULL, 0, NULL, why, sizeof(why)))
 			{

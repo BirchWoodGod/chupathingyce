@@ -24,6 +24,8 @@
 #
 # Needs the harness build (build/linux/halo, gxm-null), the player's MCC Halo 2
 # maps (H2_MCC_MAPS) and a Halo CE maps folder (CE_MAPS) for the menus.
+# HALO_TEST_MCC_KIT=1: the player with MCC alone (no Xbox bloodgulch.map): the
+# Halo 2 kit is made from MCC's own halo1 bloodgulch.map (H2_MCC_HALO1).
 # HALO_TEST_LEVELS: the levels (default: every Halo 2 map in H2_MCC_MAPS but
 # mainmenu, shared, single_player_shared); HALO_TEST_SECONDS (75) each,
 # HALO_TEST_JOBS (4) at once. Skipped (exit 0) without the build or the maps.
@@ -33,6 +35,7 @@ root=$(cd "$here/../../.." && pwd)
 out=${TMPDIR:-/tmp}/h2_levels_fit_test.$$
 . "$here/test_out.sh"
 mcc=${H2_MCC_MAPS:-$HOME/.local/share/Steam/steamapps/common/Halo The Master Chief Collection/halo2/h2_maps_win64_dx11}
+mcc1=${H2_MCC_HALO1:-$mcc/../../halo1}
 ce=${CE_MAPS:-$root/../triage/menus/data/maps}
 binary=$root/build/linux/halo
 sdl=${SDL3_LIB:-$root/../sdl3-i686/lib}
@@ -67,7 +70,15 @@ mkdir -p "$out"
 one() { # one LEVEL: its line in $out/LEVEL.result
 	local level=$1 dir=$out/$1 log
 	mkdir -p "$dir/data/maps" "$dir/save"
-	for f in "$ce"/*.map; do ln -s "$f" "$dir/data/maps/" 2>/dev/null; done
+	for f in "$ce"/*.map; do
+		# (the MCC kit's way: no Xbox bloodgulch.map, the kit from MCC's own)
+		[ "${HALO_TEST_MCC_KIT:-0}" = 1 ] && [ "$(basename "$f")" = bloodgulch.map ] && continue
+		ln -s "$f" "$dir/data/maps/" 2>/dev/null
+	done
+	if [ "${HALO_TEST_MCC_KIT:-0}" = 1 ]; then
+		mkdir -p "$dir/data/mcc/halo1"
+		for f in maps sound; do [ -e "$mcc1/$f" ] && ln -sfn "$mcc1/$f" "$dir/data/mcc/halo1/$f"; done
+	fi
 	for f in "$level" shared single_player_shared; do [ -e "$mcc/$f.map" ] && ln -sf "$mcc/$f.map" "$dir/data/maps/"; done
 	for f in textures.dat sounds_neutral.dat sounds_en.dat; do [ -e "$mcc/$f" ] && ln -sf "$mcc/$f" "$dir/data/maps/"; done
 	(cd "$dir" && env LD_LIBRARY_PATH="$sdl" SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy \
@@ -83,7 +94,17 @@ one() { # one LEVEL: its line in $out/LEVEL.result
 	made=0; grep -q "h2 level: $level made" "$log" && made=1
 	tags=$(grep -m1 -oE "h2 level: $level made in .*" "$log" | sed -nE 's/.*BSP ([0-9]+) KB, tags ([0-9]+) KB.*/\2/p')
 	bsp=$(grep -m1 -oE "h2 level: $level made in .*" "$log" | sed -nE 's/.*BSP ([0-9]+) KB, tags.*/\1/p')
-	file=$(stat -c %s "$dir/save/t/h2/$level.map" 2>/dev/null || echo 0); file=$((file / 1024))
+	# (the level's file is in one of the memory card's cache slots, z:\cache00n.map:
+	# the size its header (at 8) says, the slot's fixed length being the room)
+	file=$(python3 -c '
+import struct, sys, glob
+size = 0
+for p in glob.glob(sys.argv[1] + "/z/cache00*.map"):
+    h = open(p, "rb").read(12)
+    if len(h) == 12 and h[:4] == b"daeh" and struct.unpack("<I", h[4:8])[0] == 5:
+        size = max(size, struct.unpack("<I", h[8:12])[0])
+print(size)' "$dir/save" 2>/dev/null || echo 0)
+	file=$((file / 1024))
 	pool=$(grep -m1 "build's own heap" "$log" | sed -nE 's/.*: ([0-9]+) KB at most in ([0-9]+) KB of blocks.*/\2/p')
 	refused=$(grep -m1 "build's own heap" "$log" | sed -nE 's/.* ([0-9]+) allocations it had no room for.*/\1/p')
 	cheap=$(grep -m1 "h2 level: memory" "$log" | sed -nE 's/.*heap peak about ([0-9]+) KB.*/\1/p')

@@ -137,6 +137,7 @@ enum
 	as a cache file's tool sets: xbox_texture_cache.c) */
 	BITMAP_FLAG_CACHED = 1 << 7,
 	BITMAP_GROUP_TYPE_2D_TEXTURES = 0,
+	BITMAP_GROUP_TYPE_SPRITES = 3,
 	MAXIMUM_BITMAP_DIMENSION = 4096,
 	MAXIMUM_BITMAP_BYTES = 24 * 1024 * 1024,
 	REDUCED_TEXTURE_LEVEL_BYTES = 128 * 1024,
@@ -1745,8 +1746,20 @@ boolean scene_pack_ce_bitmap_write(
 	/* (a large 2D texture from its second level, as the game draws a Custom
 	Edition map's: custom_edition_bitmaps_reduce) */
 	bitmap.levels_dropped = 0;
-	if (group.type == BITMAP_GROUP_TYPE_2D_TEXTURES && name && !name_starts(name, "ui\\") &&
-		!name_starts(name, "interface\\") && bitmap.type == BITMAP_TYPE_2D && !(bitmap.flags & BITMAP_FLAG_LINEAR) &&
+	/* (port) and MCC's, whose remastered pictures are several times the Xbox's
+	(the kit comes out 3.6 MB larger, over the Vita's multiplayer slot for
+	Headlong and Desolation): its HUD's sheets (sniper_scope_crosshairs2 is
+	a 256x1024 two-byte picture with a mipmap, 735 KB where the Xbox's is
+	47 KB) and its sprite sheets (the flamethrower's 32-bit 256x256 cloud
+	fire) from their second level too, a sheet of several pictures that the
+	tag cuts by fractions of its size, the HUD's by the halving below to
+	64 a side */
+	boolean mcc_sheet = ce->mcc && name && ((name_starts(name, "ui\\hud\\") &&
+		level_bytes(&bitmap, 0) >= REDUCED_TEXTURE_LEVEL_BYTES / 2) ||
+		(group.type == BITMAP_GROUP_TYPE_SPRITES && level_bytes(&bitmap, 0) >= REDUCED_TEXTURE_LEVEL_BYTES));
+
+	if (((group.type == BITMAP_GROUP_TYPE_2D_TEXTURES && name && !name_starts(name, "ui\\") &&
+		!name_starts(name, "interface\\")) || mcc_sheet) && bitmap.type == BITMAP_TYPE_2D && !(bitmap.flags & BITMAP_FLAG_LINEAR) &&
 		bitmap.mipmap_count >= 1 && bitmap.width >= 8 && bitmap.height >= 8 &&
 		level_bytes(&bitmap, 0) >= (ce->mcc ? REDUCED_TEXTURE_LEVEL_BYTES / 4 : REDUCED_TEXTURE_LEVEL_BYTES))
 	{
