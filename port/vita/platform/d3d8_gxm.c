@@ -8829,7 +8829,7 @@ int halo_native_pass_enabled(int pass)
 		/* (each pass's own switch, else HALO_NATIVE for every pass; off
 		unless set) */
 		static const char *const names[NUMBER_OF_HALO_NATIVE_PASSES] = {
-			"HALO_NATIVE_LIGHTMAPS", "HALO_NATIVE_DIFFUSE",
+			"HALO_NATIVE_LIGHTMAPS", "HALO_NATIVE_DIFFUSE", "HALO_NATIVE_FOG",
 		};
 		const char *all = getenv("HALO_NATIVE");
 		int index;

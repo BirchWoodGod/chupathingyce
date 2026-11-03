@@ -653,6 +653,13 @@ atmospheric fog range, and the planar one 0 with planar fog off.
 HALO_FOG_PASS_SKIP=0 draws it as before (A/B). The values are logged once
 per change. */
 static boolean fog_pass_empty;
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (port) the native renderer's fog pass (source/rasterizer/vita, included
+at the end of this file) */
+static boolean rasterizer_vita_environment_fog_draw(struct shader const *shader, long dynamic_triangle_buffer_index,
+	long first_triangle_index, long triangle_count, struct vertex_buffer const *vertex_buffer);
+#endif
 static int fog_pass_skip_enabled(void)
 {
 	static int enabled = -1;
@@ -860,6 +867,13 @@ void _rasterizer_environment_fog_draw(
 			"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_environment_fog.c",
 			435,
 			vertex_buffer);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		if (rasterizer_vita_environment_fog_draw(shader, dynamic_triangle_buffer_index, first_triangle_index,
+			triangle_count, vertex_buffer))
+		{
+			return;
+		}
+#endif
 
 		rasterizer_set_vertex_shader_permutation(
 			_rasterizer_vertex_shader_environment_fog,
@@ -2016,3 +2030,8 @@ void _rasterizer_environment_fog_screen_end(
 
 	return;
 }
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (port) the native renderer's fog pass */
+#include "rasterizer/vita/rasterizer_vita_environment_fog.c"
+#endif

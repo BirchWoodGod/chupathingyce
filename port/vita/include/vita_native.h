@@ -46,6 +46,7 @@ enum
 {
 	_halo_native_environment_lightmap = 0,
 	_halo_native_environment_diffuse,
+	_halo_native_environment_fog,
 	NUMBER_OF_HALO_NATIVE_PASSES
 };
 
@@ -99,7 +100,8 @@ struct halo_native_draw
 /* ---------- prototypes (d3d8_gxm.c) */
 
 /* whether the native renderer draws a pass: HALO_NATIVE=1 every pass,
-HALO_NATIVE_<PASS>=0/1 one of them (HALO_NATIVE_LIGHTMAPS, HALO_NATIVE_DIFFUSE);
+HALO_NATIVE_<PASS>=0/1 one of them (HALO_NATIVE_LIGHTMAPS, HALO_NATIVE_DIFFUSE,
+HALO_NATIVE_FOG);
 default off */
 int halo_native_pass_enabled(int pass);
 /* whether the texture bound on a stage is one a native draw samples as it

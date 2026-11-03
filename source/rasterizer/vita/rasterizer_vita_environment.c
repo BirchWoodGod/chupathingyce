@@ -11,6 +11,8 @@ and the gxm-null harness: its draws hand a draw here first, and draw it as
 before when this returns FALSE (a variant not written here, or the pass's
 switch off: HALO_NATIVE_LIGHTMAPS, HALO_NATIVE_DIFFUSE, HALO_NATIVE).
 
+The fog pass is rasterizer_vita_environment_fog.c's.
+
 The picture is the Direct3D path's: each program does the arithmetic of the
 combiner program the Xbox code sets (the same operations, in the same
 order and precision as the device's translation of it with its range
@@ -23,113 +25,15 @@ draws' (the device reads it); the textures are bound on the device's
 stages as the Direct3D draw binds them; no other Direct3D state is changed.
 
 Not native (drawn the Direct3D way): the debug drawing modes, the lightmap
-modes other than normal, a missing lightmap, self-illumination maps, the
-lightmap's bump off, an alpha test other than GREATER, a stage whose
-texture is a render target or linear.
+modes other than normal, a missing lightmap, a Halo 2 level's
+self-illuminated shaders and its full tier's relief, a self-illumination
+map's far-reaching coordinates, the lightmap's bump off, an alpha test
+other than GREATER, a stage whose texture is a render target or linear.
 */
 
 /* ---------- headers */
 
-#include "../../../port/vita/include/vita_native.h"
-#include <stdio.h>
-#include <stdlib.h>
-
-/* ---------- prototypes */
-
-/* rasterizer_xbox_draw_primitives.c (rasterizer_vita_draw_primitives.c) */
-boolean rasterizer_vita_draw_dynamic_triangles(
-	struct halo_native_draw const *native,
-	long dynamic_triangle_buffer_index,
-	long first_triangle_index,
-	long triangle_count,
-	struct vertex_buffer const *vertex_buffer0,
-	struct vertex_buffer const *vertex_buffer1);
-
-/* ---------- the programs' common text */
-
-/* (verbatim nv2a_vsh_cg.c's: the same functions give the same values) */
-static char const vita_native_vertex_header[] =
-	"float4 unpack_normpacked3(float4 b)\n"
-	"{\n"
-	"\tfloat x = b.x + fmod(b.y, 8.0) * 256.0;\n"
-	"\tfloat y = floor(b.y / 8.0) + fmod(b.z, 64.0) * 32.0;\n"
-	"\tfloat z = floor(b.z / 64.0) + b.w * 4.0;\n"
-	"\tx = x >= 1024.0 ? x - 2048.0 : x;\n"
-	"\ty = y >= 1024.0 ? y - 2048.0 : y;\n"
-	"\tz = z >= 512.0 ? z - 1024.0 : z;\n"
-	"\treturn float4(x / 1023.0, y / 1023.0, z / 511.0, 1.0);\n"
-	"}\n"
-	"float4 nv2a_rcc(float x)\n"
-	"{\n"
-	"\tfloat r = 1.0 / x;\n"
-	"\tr = r > 0.0 ? clamp(r, 5.42101e-20, 1.884467e+19) : clamp(r, -1.884467e+19, -5.42101e-20);\n"
-	"\treturn float4(r);\n"
-	"}\n";
-
-/* the position: the view's transform (cA[0..3], the Xbox program's first
-instructions), the viewport's (cC2[30], cC2[31]) and the device's mapping
-back to clip space - as every translated program computes it, so the depth
-the passes test EQUAL against is the same to the bit */
-static char const vita_native_vertex_position[] =
-	"\tfloat4 oPos = float4(0.0, 0.0, 0.0, 1.0);\n"
-	"\tfloat4 r1 = float4(0.0);\n"
-	"\toPos.x = float4(dot(v0.xyz, cA[0].xyz) + cA[0].w).x;\n"
-	"\toPos.y = float4(dot(v0.xyz, cA[1].xyz) + cA[1].w).y;\n"
-	"\toPos.z = float4(dot(v0.xyz, cA[2].xyz) + cA[2].w).z;\n"
-	"\toPos.w = float4(dot(v0.xyz, cA[3].xyz) + cA[3].w).w;\n";
-
-static char const vita_native_vertex_position_end[] =
-	"\toPos.xyz = (oPos.xyzw * cC2[30].xyzw).xyz;\n"
-	"\tr1.x = nv2a_rcc(oPos.w).x;\n"
-	"\toPos.xyz = (oPos.xyzw * r1.xxxx + cC2[31].xyzw).xyz;\n"
-	"\tfloat3 scale = float3(vm[0].x != 0.0 ? vm[0].x : 1.0,\n"
-	"\t\tvm[0].y != 0.0 ? vm[0].y : 1.0,\n"
-	"\t\tvm[0].z != 0.0 ? vm[0].z : 1.0);\n"
-	"\tfloat3 ndc = (float3(oPos.xy + float2(0.5 + vm[2].y, 0.5), oPos.z) - vm[1].xyz) / scale;\n"
-	"\tout_position = float4(ndc * oPos.w, oPos.w);\n";
-
-static char const vita_native_vertex_uniforms[] =
-	"\tuniform float4 cA[12] : BUFFER[0],\n"
-	"\tuniform float4 vm[3] : BUFFER[1],\n"
-	"\tuniform float4 cB[3] : BUFFER[2],\n"
-	"\tuniform float4 cC2[32] : BUFFER[4],\n";
-
-/* an input register as the program reads it: unpacked when its
-declaration feeds it as NORMPACKED3 */
-static void vita_native_input(char *text, int size, int *length, int reg, unsigned long packed_mask)
-{
-	*length += snprintf(text + *length, size - *length,
-		(packed_mask & (1UL << reg)) ? "\tfloat4 v%d = unpack_normpacked3(v%d_in);\n" : "\tfloat4 v%d = v%d_in;\n", reg, reg);
-}
-
-/* a 2D fetch of a stage from its varying, as nv2a_psh_cg.c's raw one; a
-stage whose coordinates reach far (halo_d3d_texcoord_extent) fetches the
-fraction with the varying's own derivatives */
-static int vita_native_fetch(char *text, int size, int stage, boolean wrapped)
-{
-	if (wrapped)
-		return snprintf(text, size, "tex2D(tex%d, xT%d.xy - floor(xT%d.xy), ddx(xT%d.xy), ddy(xT%d.xy))",
-			stage, stage, stage, stage, stage);
-	return snprintf(text, size, "tex2D(tex%d, xT%d.xy)", stage, stage);
-}
-
-static struct halo_native_program *vita_native_program_make(
-	char const *name,
-	char *vertex_source,
-	char *fragment_source,
-	unsigned long packed_mask)
-{
-	struct halo_native_program *program = (struct halo_native_program *)calloc(1, sizeof(*program));
-
-	if (!program)
-		return NULL;
-	program->vertex_source = vertex_source;
-	program->fragment_source = fragment_source;
-	program->vertex_chunks = HALO_NATIVE_CHUNK_A | HALO_NATIVE_CHUNK_C2;
-	program->packed_mask = packed_mask;
-	program->name = name;
-	return program;
-}
+#include "rasterizer/vita/rasterizer_vita_programs.h"
 
 /* ---------- the lightmap pass
 
@@ -137,13 +41,17 @@ Its variants: Halo CE's bumped lightmap (rgb_inputs[0] 0x484B0A01: the bump
 map's normal dotted with the incident direction's, mixed towards 1 by the
 incident vector's squared length, v0.a), and a Halo 2 level's lightmap on
 the cheap tier (h2_materials_render.c h2_material_lightmap_program: the
-lightmap times the material colour, no bump); each alpha tested or not
-(the bump map's alpha, GREATER the reference). */
+lightmap times the material colour, no bump), and Halo CE's bumped
+lightmap with a self-illumination map (the six combiners' program: the
+map's primary, secondary and plasma channels, each with its animated
+colours, added over the lit lightmap); each alpha tested or not (the bump
+map's alpha, GREATER the reference). */
 
 enum
 {
 	_vita_lightmap_halo1 = 0,
 	_vita_lightmap_halo2_cheap,
+	_vita_lightmap_self_illuminated,
 	NUMBER_OF_VITA_LIGHTMAP_KINDS
 };
 
@@ -172,7 +80,9 @@ static struct halo_native_program *vita_lightmap_program(
 	int const size = 4096;
 	char fetch[160];
 	unsigned long program_packed = packed_mask & ((1UL << 1) | (1UL << 2) | (1UL << 3) | (1UL << 7));
-	boolean reads_bump = kind == _vita_lightmap_halo1 || alpha_tested;
+	boolean bumped = kind != _vita_lightmap_halo2_cheap;
+	boolean illuminated = kind == _vita_lightmap_self_illuminated;
+	boolean reads_bump = bumped || alpha_tested;
 
 	if (vita_lightmap_programs[variant] || vita_lightmap_program_failed[variant])
 		return vita_lightmap_programs[variant];
@@ -192,21 +102,23 @@ static struct halo_native_program *vita_lightmap_program(
 	lightmap's (v8), oT3 the incident direction (v7) in the tangent space
 	(v3, v2, v1) normalised, oD0.a its squared length */
 	v += snprintf(vertex + v, size - v, "%svoid main(\n\tfloat4 v0_in,\n", vita_native_vertex_header);
-	if (kind == _vita_lightmap_halo1)
+	if (bumped)
 		v += snprintf(vertex + v, size - v, "\tfloat4 v1_in,\n\tfloat4 v2_in,\n\tfloat4 v3_in,\n\tfloat4 v7_in,\n");
 	if (reads_bump)
 		v += snprintf(vertex + v, size - v, "\tfloat4 v4_in,\n");
 	v += snprintf(vertex + v, size - v, "\tfloat4 v8_in,\n%s\tout float4 out_position : POSITION,\n", vita_native_vertex_uniforms);
-	if (kind == _vita_lightmap_halo1)
+	if (bumped)
 		v += snprintf(vertex + v, size - v, "\tout float4 out_d0 : COLOR0,\n");
 	if (reads_bump)
 		v += snprintf(vertex + v, size - v, "\tout float2 out_t0 : TEXCOORD0,\n");
-	if (kind == _vita_lightmap_halo1)
+	if (illuminated)
+		v += snprintf(vertex + v, size - v, "\tout float2 out_t1 : TEXCOORD1,\n");
+	if (bumped)
 		v += snprintf(vertex + v, size - v, "\tout float2 out_t2 : TEXCOORD2,\n\tout float3 out_t3 : TEXCOORD3)\n{\n");
 	else
 		v += snprintf(vertex + v, size - v, "\tout float2 out_t2 : TEXCOORD2)\n{\n");
 	vita_native_input(vertex, size, &v, 0, 0);
-	if (kind == _vita_lightmap_halo1)
+	if (bumped)
 	{
 		vita_native_input(vertex, size, &v, 1, program_packed);
 		vita_native_input(vertex, size, &v, 2, program_packed);
@@ -217,7 +129,7 @@ static struct halo_native_program *vita_lightmap_program(
 		vita_native_input(vertex, size, &v, 4, 0);
 	vita_native_input(vertex, size, &v, 8, 0);
 	v += snprintf(vertex + v, size - v, "%s", vita_native_vertex_position);
-	if (kind == _vita_lightmap_halo1)
+	if (bumped)
 	{
 		v += snprintf(vertex + v, size - v,
 			"\tfloat4 r2 = float4(0.0), r3 = float4(0.0), r4 = float4(0.0);\n"
@@ -237,31 +149,152 @@ static struct halo_native_program *vita_lightmap_program(
 			"\tr5.x = float4(dot(v4.xyz, cB[1].xyz) + cB[1].w).x;\n"
 			"\tr5.y = float4(dot(v4.xyz, cB[2].xyz) + cB[2].w).y;\n"
 			"\tout_t0 = (r5.xyzw * cB[0].xyyy).xy;\n");
+		if (illuminated)
+			v += snprintf(vertex + v, size - v, "\tout_t1 = (r5.xyzw * cB[0].zzzz).xy;\n");
 	}
 	v += snprintf(vertex + v, size - v, "\tout_t2 = v8.xy;\n%s}\n", vita_native_vertex_position_end);
 
 	/* the fragment program */
 	f += snprintf(fragment + f, size - f, "float4 main(\n");
-	if (kind == _vita_lightmap_halo1)
+	if (bumped)
 		f += snprintf(fragment + f, size - f, "\tfloat4 xD0 : COLOR0,\n");
 	if (reads_bump)
 		f += snprintf(fragment + f, size - f, "\tfloat2 xT0 : TEXCOORD0,\n");
+	if (illuminated)
+		f += snprintf(fragment + f, size - f, "\tfloat2 xT1 : TEXCOORD1,\n");
 	f += snprintf(fragment + f, size - f, "\tfloat2 xT2 : TEXCOORD2,\n");
-	if (kind == _vita_lightmap_halo1)
+	if (bumped)
 		f += snprintf(fragment + f, size - f, "\tfloat3 xT3 : TEXCOORD3,\n");
 	if (reads_bump)
 		f += snprintf(fragment + f, size - f, "\tuniform sampler2D tex0,\n");
+	if (illuminated)
+		f += snprintf(fragment + f, size - f, "\tuniform sampler2D tex1,\n");
 	f += snprintf(fragment + f, size - f, "\tuniform sampler2D tex2,\n");
-	if (kind == _vita_lightmap_halo1)
+	if (bumped)
 		f += snprintf(fragment + f, size - f, "\tuniform samplerCUBE tex3,\n");
-	f += snprintf(fragment + f, size - f, "\tuniform float4 fuA[2] : BUFFER[0]) : COLOR\n{\n");
+	f += snprintf(fragment + f, size - f, "\tuniform float4 fuA[%d] : BUFFER[0]) : COLOR\n{\n", illuminated ? 9 : 2);
 	if (reads_bump)
 	{
 		vita_native_fetch(fetch, sizeof(fetch), 0, bump_wrapped);
 		f += snprintf(fragment + f, size - f, "\thalf4 t0 = %s;\n", fetch);
 	}
 	f += snprintf(fragment + f, size - f, "\thalf4 t2 = tex2D(tex2, xT2.xy);\n");
-	if (kind == _vita_lightmap_halo1)
+	if (illuminated)
+	{
+		/* (the program _rasterizer_environment_lightmap_draw sets with a
+		self-illumination map: six combiners, unique constants per stage -
+		here fuA[0] stage 0's c0 (the plasma's value), fuA[1], fuA[2] stage
+		2's (red, green), fuA[3], fuA[4] stage 3's (the primary and
+		secondary colours), fuA[5], fuA[6] stage 4's (the plasma's on and
+		off colours), fuA[7] the final's (the material colour), fuA[8].x the
+		alpha reference; the multiplexes on r0.a's top bit) */
+		f += snprintf(fragment + f, size - f,
+			"\thalf4 t1 = tex2D(tex1, xT1.xy);\n"
+			"\thalf4 v0 = xD0;\n"
+			"\thalf4 t3 = texCUBE(tex3, (xT3).xyz);\n"
+			"\thalf4 r0 = half4(0.0, 0.0, 0.0, t0.a);\n"
+			"\thalf4 r1 = half4(0.0);\n"
+			"\t{\n"
+			"\t\thalf3 cA = ((float3)(t1.a));\n"
+			"\t\thalf3 cB = (1.0h - half4(0.0h).rgb);\n"
+			"\t\thalf3 cC = (0.5h - (float3)(fuA[0].a));\n"
+			"\t\thalf3 cD = (1.0h - half4(0.0h).rgb);\n"
+			"\t\thalf3 cSUM = cA * cB + cC * cD;\n"
+			"\t\tcSUM = clamp((cSUM), -1.0h, 1.0h);\n"
+			"\t\thalf aA = (fuA[0].a);\n"
+			"\t\thalf aB = (1.0h - half4(0.0h).b);\n"
+			"\t\thalf aC = (0.5h - t1.a);\n"
+			"\t\thalf aD = (1.0h - half4(0.0h).b);\n"
+			"\t\thalf aSUM = aA * aB + aC * aD;\n"
+			"\t\taSUM = clamp((aSUM), -1.0h, 1.0h);\n"
+			"\t\tr0.rgb = cSUM;\n"
+			"\t\tr0.a = aSUM;\n"
+			"\t}\n"
+			"\t{\n"
+			"\t\thalf3 cA = (2.0h * t0.rgb - 1.0h);\n"
+			"\t\thalf3 cB = (2.0h * t3.rgb - 1.0h);\n"
+			"\t\thalf3 cAB = (half3)(dot(cA, cB));\n"
+			"\t\tcAB = clamp((cAB), -1.0h, 1.0h);\n"
+			"\t\thalf aA = (r0.a);\n"
+			"\t\thalf aB = (r0.a);\n"
+			"\t\thalf aC = (r0.b);\n"
+			"\t\thalf aD = (r0.b);\n"
+			"\t\thalf aAB = aA * aB;\n"
+			"\t\thalf aCD = aC * aD;\n"
+			"\t\thalf aSUM = r0.a >= 0.5h ? aCD : aAB;\n"
+			"\t\taSUM = clamp((aSUM * 4.0h), -1.0h, 1.0h);\n"
+			"\t\tt0.rgb = cAB;\n"
+			"\t\tr0.a = aSUM;\n"
+			"\t}\n"
+			"\t{\n"
+			"\t\thalf3 cA = (t1.rgb);\n"
+			"\t\thalf3 cB = (fuA[1].rgb);\n"
+			"\t\thalf3 cC = (t1.rgb);\n"
+			"\t\thalf3 cD = (fuA[2].rgb);\n"
+			"\t\thalf3 cAB = (half3)(dot(cA, cB));\n"
+			"\t\thalf3 cCD = (half3)(dot(cC, cD));\n"
+			"\t\tcAB = clamp((cAB), -1.0h, 1.0h);\n"
+			"\t\tcCD = clamp((cCD), -1.0h, 1.0h);\n"
+			"\t\thalf aA = max(r0.a, 0.0h);\n"
+			"\t\thalf aB = max(r0.a, 0.0h);\n"
+			"\t\thalf aC = (t1.b);\n"
+			"\t\thalf aD = (1.0h - half4(0.0h).b);\n"
+			"\t\thalf aAB = aA * aB;\n"
+			"\t\thalf aCD = aC * aD;\n"
+			"\t\tr0.rgb = cAB;\n"
+			"\t\tr1.rgb = cCD;\n"
+			"\t\tr0.a = aAB;\n"
+			"\t\tt1.a = aCD;\n"
+			"\t}\n"
+			"\t{\n"
+			"\t\thalf3 cA = (r0.rgb);\n"
+			"\t\thalf3 cB = (fuA[3].rgb);\n"
+			"\t\thalf3 cC = (r1.rgb);\n"
+			"\t\thalf3 cD = (fuA[4].rgb);\n"
+			"\t\thalf3 cSUM = cA * cB + cC * cD;\n"
+			"\t\tcSUM = clamp((cSUM), -1.0h, 1.0h);\n"
+			"\t\thalf aA = (half4(0.0h).b);\n"
+			"\t\thalf aB = (half4(0.0h).b);\n"
+			"\t\thalf aC = (2.0h * r0.a - 1.0h);\n"
+			"\t\thalf aD = (2.0h * r0.a - 1.0h);\n"
+			"\t\thalf aAB = aA * aB;\n"
+			"\t\thalf aCD = aC * aD;\n"
+			"\t\thalf aSUM = r0.a >= 0.5h ? aCD : aAB;\n"
+			"\t\tr1.rgb = cSUM;\n"
+			"\t\tr0.a = aSUM;\n"
+			"\t}\n"
+			"\t{\n"
+			"\t\thalf3 cA = (fuA[5].rgb);\n"
+			"\t\thalf3 cB = max((float3)(r0.a), 0.0h);\n"
+			"\t\thalf3 cC = (fuA[6].rgb);\n"
+			"\t\thalf3 cD = (1.0h - half4(0.0h).rgb);\n"
+			"\t\thalf3 cSUM = cA * cB + cC * cD;\n"
+			"\t\tcSUM = clamp((cSUM), -1.0h, 1.0h);\n"
+			"\t\thalf aA = (1.0h - v0.a);\n"
+			"\t\thalf aB = (1.0h - half4(0.0h).b);\n"
+			"\t\thalf aC = (v0.a);\n"
+			"\t\thalf aD = max(t0.b, 0.0h);\n"
+			"\t\thalf aSUM = aA * aB + aC * aD;\n"
+			"\t\taSUM = clamp((aSUM), -1.0h, 1.0h);\n"
+			"\t\tr0.rgb = cSUM;\n"
+			"\t\tr0.a = aSUM;\n"
+			"\t}\n"
+			"\t{\n"
+			"\t\thalf3 cA = (r0.rgb);\n"
+			"\t\thalf3 cB = ((float3)(t1.a));\n"
+			"\t\thalf3 cC = (r1.rgb);\n"
+			"\t\thalf3 cD = (1.0h - half4(0.0h).rgb);\n"
+			"\t\thalf3 cSUM = cA * cB + cC * cD;\n"
+			"\t\tcSUM = clamp((cSUM), -1.0h, 1.0h);\n"
+			"\t\tr0.rgb = cSUM;\n"
+			"\t}\n"
+			"\thalf4 ef_product = half4(((float3)(r0.a)) * (fuA[7].rgb), 0.0h);\n"
+			"\thalf3 fA = (t2.rgb);\n"
+			"\thalf3 fB = (ef_product.rgb);\n"
+			"\thalf3 fD = (r0.rgb);\n"
+			"\thalf4 result = half4(fA * fB + fD, (t0.a));\n");
+	}
+	else if (bumped)
 	{
 		/* combiner 0: t0.rgb = clamp(dot(expand(t0), expand(t3))) (r0.rgb =
 		t2 * c0, c0 zero: left out); combiner 1: r0.a = clamp((1 - v0.a) * 1
@@ -294,7 +327,8 @@ static struct halo_native_program *vita_lightmap_program(
 			alpha_tested ? "(t0.a)" : "1.0h");
 	}
 	if (alpha_tested)
-		f += snprintf(fragment + f, size - f, "\tif (!(floor(saturate((float)result.a) * 255.0 + 0.5) > fuA[1].x)) discard;\n");
+		f += snprintf(fragment + f, size - f, "\tif (!(floor(saturate((float)result.a) * 255.0 + 0.5) > fuA[%d].x)) discard;\n",
+			illuminated ? 8 : 1);
 	f += snprintf(fragment + f, size - f, "\treturn saturate(result);\n}\n");
 	if (v >= size - 1 || f >= size - 1)
 	{
@@ -304,10 +338,10 @@ static struct halo_native_program *vita_lightmap_program(
 		return NULL;
 	}
 	{
-		static char names[VITA_LIGHTMAP_VARIANTS][48];
+		static char names[VITA_LIGHTMAP_VARIANTS][80];
 
 		snprintf(names[variant], sizeof(names[variant]), "lightmap %s%s%s packed %lx",
-			kind == _vita_lightmap_halo1 ? "bumped" : "halo2 cheap", alpha_tested ? " alpha tested" : "",
+			kind == _vita_lightmap_halo1 ? "bumped" : illuminated ? "self-illuminated" : "halo2 cheap", alpha_tested ? " alpha tested" : "",
 			bump_wrapped ? " wrapped" : "", program_packed);
 		vita_lightmap_programs[variant] = vita_native_program_make(names[variant], vertex, fragment, program_packed);
 	}
@@ -318,18 +352,6 @@ static struct halo_native_program *vita_lightmap_program(
 		vita_lightmap_program_failed[variant] = TRUE;
 	}
 	return vita_lightmap_programs[variant];
-}
-
-static void vita_native_sampler(
-	struct halo_native_sampler *sampler,
-	unsigned char address,
-	unsigned char filter,
-	boolean cube)
-{
-	sampler->min_filter = sampler->mag_filter = sampler->mip_filter = filter;
-	sampler->address_u = sampler->address_v = address;
-	sampler->cube = cube ? 1 : 0;
-	sampler->pad[0] = sampler->pad[1] = 0;
 }
 
 /* the lightmap pass's draw (_rasterizer_environment_lightmap_draw's normal
@@ -351,17 +373,20 @@ static boolean rasterizer_vita_environment_lightmap_draw(
 	union point2d const *bump_map_size;
 	float bump_extent;
 	real_vector4d texture_transform_constants[3];
-	real fragment_values[2][4];
+	real fragment_values[9][4];
+	unsigned long fragment_colors[8];
+	int value;
 	struct halo_native_draw native;
 	struct halo_native_program *program;
 	unsigned long material_color;
+	union point2d const *illumination_map_size;
+	boolean illuminated = illumination->map.index != NONE;
 
 	if (!halo_native_pass_enabled(_halo_native_environment_lightmap) ||
 		rasterizer_debug_options.drawing_mode != _rasterizer_drawing_mode_normal ||
 		rasterizer_globals.lightmap_mode != _rasterizer_lightmap_mode_normal ||
 		!rasterizer_debug_options.lightmap_bump_enabled ||
-		rasterizer_environment_globals.lightmap_missing ||
-		illumination->map.index != NONE)
+		rasterizer_environment_globals.lightmap_missing)
 	{
 		return FALSE;
 	}
@@ -370,7 +395,15 @@ static boolean rasterizer_vita_environment_lightmap_draw(
 	if (alpha_tested && !halo_native_alpha_test_greater())
 		return FALSE;
 	h2_extension = h2_material_extension_get(shader_environment);
-	if (h2_extension)
+	if (illuminated)
+	{
+		/* (a Halo 2 level's self-illuminated shader changes the program:
+		drawn the Direct3D way) */
+		if (h2_extension)
+			return FALSE;
+		kind = _vita_lightmap_self_illuminated;
+	}
+	else if (h2_extension)
 	{
 		/* (h2_material_lightmap_program: the cheap tier's program alone) */
 		if (h2_materials_tier() != _h2_materials_cheap && (h2_extension->flags & _h2_material_relative_bump_bit))
@@ -392,9 +425,10 @@ static boolean rasterizer_vita_environment_lightmap_draw(
 			? NONE
 			: shader_environment->environment.diffuse.bump_map.index,
 		bitmap_index);
-	rasterizer_set_texture(1, 0, 0, illumination->map.index, bitmap_index);
+	illumination_map_size = rasterizer_set_texture(1, 0, 0, illumination->map.index, bitmap_index);
 	if (!halo_native_stage_plain(0, FALSE) || !halo_native_stage_plain(2, FALSE) ||
-		(kind == _vita_lightmap_halo1 && !halo_native_stage_plain(3, TRUE)))
+		(kind != _vita_lightmap_halo2_cheap && !halo_native_stage_plain(3, TRUE)) ||
+		(illuminated && !halo_native_stage_plain(1, FALSE)))
 	{
 		return FALSE;
 	}
@@ -418,35 +452,89 @@ static boolean rasterizer_vita_environment_lightmap_draw(
 		&texture_transform_constants[2].l);
 	bump_extent = environment_texcoord_extent(texture_transform_constants[0].i,
 		texture_transform_constants[0].j, bump_map_size);
+	/* (a self-illumination map's far-reaching coordinates: the Direct3D way) */
+	if (illuminated && halo_native_wrap_stage(environment_texcoord_extent(texture_transform_constants[0].k,
+		texture_transform_constants[0].k, illumination_map_size)))
+	{
+		return FALSE;
+	}
 
 	program = vita_lightmap_program(kind, alpha_tested, halo_native_wrap_stage(bump_extent) != 0,
 		halo_native_declaration_packed_mask());
 	if (!program || program->state < 0)
 		return FALSE;
 
-	/* fuA[0]: the final combiner's constant 0, the material colour as the
-	pixel32 the Direct3D path sets (each byte / 255); fuA[1].x the alpha
-	test's reference */
+	/* the constants as the pixel32 the Direct3D path sets (each byte /
+	255): fuA[0] the final combiner's constant 0 (the material colour),
+	fuA[1].x the alpha test's reference; a self-illuminated shader's as its
+	program says (vita_lightmap_program) */
 	material_color = real_rgb_color_to_pixel32(&shader_environment->environment.diffuse.material_color);
-	fragment_values[0][0] = (float)((material_color >> 16) & 0xff) / 255.0f;
-	fragment_values[0][1] = (float)((material_color >> 8) & 0xff) / 255.0f;
-	fragment_values[0][2] = (float)(material_color & 0xff) / 255.0f;
-	fragment_values[0][3] = (float)((material_color >> 24) & 0xff) / 255.0f;
-	fragment_values[1][0] = (float)(D3D__RenderState[D3DRS_ALPHAREF] & 0xff);
-	fragment_values[1][1] = fragment_values[1][2] = fragment_values[1][3] = 0.0f;
+	if (illuminated)
+	{
+		real primary_value, secondary_value, plasma_value;
+		real_rgb_color primary_color, secondary_color;
+
+		primary_value = periodic_function_evaluate(illumination->primary_animation_function,
+			(global_frame_parameters.game_time_sec + illumination->primary_animation_phase) /
+				illumination->primary_animation_period);
+		secondary_value = periodic_function_evaluate(illumination->secondary_animation_function,
+			(global_frame_parameters.game_time_sec + illumination->secondary_animation_phase) /
+				illumination->secondary_animation_period);
+		plasma_value = periodic_function_evaluate(illumination->plasma_animation_function,
+			(global_frame_parameters.game_time_sec + illumination->plasma_animation_phase) /
+				illumination->plasma_animation_period);
+		scale_vector3d((real_vector3d const *)&illumination->primary_off_color, 1.0f - primary_value,
+			(real_vector3d *)&primary_color);
+		scale_vector3d((real_vector3d const *)&illumination->secondary_off_color, 1.0f - secondary_value,
+			(real_vector3d *)&secondary_color);
+		point_from_line3d((real_point3d const *)&primary_color, (real_vector3d const *)&illumination->primary_on_color,
+			primary_value, (real_point3d *)&primary_color);
+		point_from_line3d((real_point3d const *)&secondary_color, (real_vector3d const *)&illumination->secondary_on_color,
+			secondary_value, (real_point3d *)&secondary_color);
+		fragment_colors[0] = real_alpha_to_pixel32(plasma_value);
+		fragment_colors[1] = 0x00FF0000;
+		fragment_colors[2] = 0x0000FF00;
+		fragment_colors[3] = real_rgb_color_to_pixel32(&primary_color);
+		fragment_colors[4] = real_rgb_color_to_pixel32(&secondary_color);
+		fragment_colors[5] = real_rgb_color_to_pixel32(&illumination->plasma_on_color);
+		fragment_colors[6] = real_rgb_color_to_pixel32(&illumination->plasma_off_color);
+		fragment_colors[7] = material_color;
+		value = 8;
+	}
+	else
+	{
+		fragment_colors[0] = material_color;
+		value = 1;
+	}
+	{
+		int index;
+
+		for (index = 0; index < value; index++)
+		{
+			fragment_values[index][0] = (float)((fragment_colors[index] >> 16) & 0xff) / 255.0f;
+			fragment_values[index][1] = (float)((fragment_colors[index] >> 8) & 0xff) / 255.0f;
+			fragment_values[index][2] = (float)(fragment_colors[index] & 0xff) / 255.0f;
+			fragment_values[index][3] = (float)((fragment_colors[index] >> 24) & 0xff) / 255.0f;
+		}
+	}
+	fragment_values[value][0] = (float)(D3D__RenderState[D3DRS_ALPHAREF] & 0xff);
+	fragment_values[value][1] = fragment_values[value][2] = fragment_values[value][3] = 0.0f;
 
 	csmemset(&native, 0, sizeof(native));
 	native.program = program;
-	native.stage_mask = (kind == _vita_lightmap_halo1 || alpha_tested ? 0x1 : 0) | 0x4 |
-		(kind == _vita_lightmap_halo1 ? 0x8 : 0);
+	native.stage_mask = (kind != _vita_lightmap_halo2_cheap || alpha_tested ? 0x1 : 0) | (illuminated ? 0x2 : 0) | 0x4 |
+		(kind != _vita_lightmap_halo2_cheap ? 0x8 : 0);
 	vita_native_sampler(&native.samplers[0], D3DTADDRESS_WRAP, D3DTEXF_LINEAR, FALSE);
+	vita_native_sampler(&native.samplers[1], D3DTADDRESS_WRAP,
+		TEST_FLAG(illumination->flags, _shader_environment_self_illumination_unfiltered_bit) ? D3DTEXF_POINT : D3DTEXF_LINEAR,
+		FALSE);
 	vita_native_sampler(&native.samplers[2], D3DTADDRESS_CLAMP,
 		(unsigned char)((rasterizer_debug_options.lightmap_filtering != FALSE) + 1), FALSE);
 	vita_native_sampler(&native.samplers[3], D3DTADDRESS_CLAMP, D3DTEXF_LINEAR, TRUE);
 	native.vertex_values = (float const (*)[4])texture_transform_constants;
 	native.vertex_value_count = 3;
 	native.fragment_values = (float const (*)[4])fragment_values;
-	native.fragment_value_count = 2;
+	native.fragment_value_count = (unsigned long)value + 1;
 
 	rasterizer_vita_draw_dynamic_triangles(
 		&native,
