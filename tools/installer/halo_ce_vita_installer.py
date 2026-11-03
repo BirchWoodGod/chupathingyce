@@ -1126,12 +1126,12 @@ H2_MULTIPLAYER_MAPS = (
 # Creek's file has Halo CE's Battle Creek's name: it goes as h2_beavercreek,
 # H2_RENAMED, which the game names its level, HUD, menu and scripts by)
 H2_MAPS_LEFT_OUT = {"street_sweeper": "District does not fit the Vita's multiplayer slot yet"}
-# the kit made from MCC's own bloodgulch.map is about 3.6 MB larger than the
-# Xbox one's (its HUD sheets): the maps whose files are closest to the
-# Vita's multiplayer slot are left out without the Xbox map
-# (port/vita/tests/run_h2_levels_fit_test.sh's room left: Headlong 1.2 MB,
-# Desolation 2.7 MB)
-H2_MAPS_NEED_XBOX_KIT = {"headlong": "Headlong", "derelict": "Desolation"}
+# the maps left out without the Xbox Halo CE map (the kit made from MCC's own
+# bloodgulch.map): none now - the game cuts the MCC kit to the Xbox kit's size
+# or below (port/vita/tests/run_h2_levels_fit_test.sh, HALO_TEST_MCC_KIT=1);
+# a map that grows too large for the Vita's multiplayer slot with that kit
+# goes here again, file name -> title
+H2_MAPS_NEED_XBOX_KIT: Dict[str, str] = {}
 H2_CAMPAIGN_MAPS = (
     ("00a_introduction", "The Heretic"), ("01a_tutorial", "Armory"), ("01b_spacestation", "Cairo Station"),
     ("03a_oldmombasa", "Outskirts"), ("03b_newmombasa", "Metropolis"), ("04a_gasgiant", "The Arbiter"),
