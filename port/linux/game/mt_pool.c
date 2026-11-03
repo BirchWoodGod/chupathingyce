@@ -85,6 +85,30 @@ static void *worker(void *argument)
 	return NULL;
 }
 
+/* HALO_MT_BENCH=<batches>: what a fork-join costs on this machine - that
+many batches of as many empty items as there are threads, timed, and of
+items of about 20 us each (the per-biped node work's size on the Vita),
+against the same work on the caller alone; logged once at the pool's start */
+unsigned long long vita_host_time_us(void) __attribute__((weak));
+static void mt_pool_bench(int batches);
+
+static volatile unsigned long bench_sink;
+
+static void bench_empty(void *context, long index)
+{
+	(void)context;
+	(void)index;
+}
+
+static void bench_work(void *context, long index)
+{
+	unsigned long x = (unsigned long)index + 1, k, rounds = (unsigned long)(long)context;
+
+	for (k = 0; k < rounds; k++)
+		x = x * 1103515245UL + 12345UL;
+	__atomic_add_fetch(&bench_sink, x, __ATOMIC_RELAXED);
+}
+
 int halo_mt_workers(void)
 {
 	if (!pool.checked)
@@ -111,6 +135,8 @@ int halo_mt_workers(void)
 			pool.count++;
 		}
 		platform_log("multi-core: %d worker threads (HALO_MT_WORKERS)", pool.count);
+		if (getenv("HALO_MT_BENCH") && atoi(getenv("HALO_MT_BENCH")) > 0)
+			mt_pool_bench(atoi(getenv("HALO_MT_BENCH")));
 	}
 	return pool.count;
 }
@@ -190,4 +216,41 @@ void halo_mt_wait(void)
 	started_batch = 0;
 	pthread_mutex_unlock(&pool.lock);
 	__atomic_store_n(&halo_mt_parallel, 0, __ATOMIC_SEQ_CST);
+}
+
+static void mt_pool_bench(int batches)
+{
+	unsigned long long started, empty_us, alone_us, parallel_us, calibrate_us;
+	long items = pool.count + 1, rounds = 2000000, k;
+
+	if (!vita_host_time_us || batches <= 0)
+		return;
+	/* (rounds for an item of about 20 us) */
+	started = vita_host_time_us();
+	bench_work((void *)rounds, 0);
+	calibrate_us = vita_host_time_us() - started;
+	if (calibrate_us > 0)
+		rounds = (long)((double)rounds * 20.0 / (double)calibrate_us);
+	if (rounds < 1)
+		rounds = 1;
+	started = vita_host_time_us();
+	for (k = 0; k < batches; k++)
+		halo_mt_run(items, bench_empty, NULL);
+	empty_us = vita_host_time_us() - started;
+	started = vita_host_time_us();
+	for (k = 0; k < batches; k++)
+	{
+		long index;
+
+		for (index = 0; index < items; index++)
+			bench_work((void *)rounds, index);
+	}
+	alone_us = vita_host_time_us() - started;
+	started = vita_host_time_us();
+	for (k = 0; k < batches; k++)
+		halo_mt_run(items, bench_work, (void *)rounds);
+	parallel_us = vita_host_time_us() - started;
+	platform_log("multi-core bench: a fork-join of %ld empty items %.1f us; %ld items of ~20 us: %.1f us alone, %.1f us "
+		"on the workers and the caller (%d batches)", items, (double)empty_us / batches, items, (double)alone_us / batches,
+		(double)parallel_us / batches, batches);
 }
