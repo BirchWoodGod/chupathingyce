@@ -149,7 +149,7 @@ static struct
 	unsigned long base_total, detail_total, skipped, over_block;
 	/* the bitmaps left to the texture cache, by why: not a 2D power-of-two
 	one, not DXT, 64 px or under, too few levels, the rest */
-	unsigned long skipped_kind, skipped_format, skipped_small, skipped_levels, skipped_other;
+	unsigned long skipped_kind, skipped_format, skipped_small, skipped_levels, skipped_other, skipped_empty;
 	/* the textures resident whole (no detail to stream) */
 	unsigned long whole;
 	unsigned long long load_us;
@@ -277,9 +277,14 @@ static boolean source_make(struct bitmap_data *bitmap, long tag_index, unsigned 
 		return FALSE;
 	}
 	if (!TEST_FLAG(bitmap->flags, _stream_bitmap_cached_bit) || bitmap->cache_block_index != NONE || bitmap->base_address ||
-		bitmap->levels_dropped || bitmap->pixels_size <= 0)
+		bitmap->levels_dropped)
 	{
 		h2_texture_stream.skipped_other++;
+		return FALSE;
+	}
+	if (bitmap->pixels_size <= 0)
+	{
+		h2_texture_stream.skipped_empty++;
 		return FALSE;
 	}
 	while ((largest >> dropped) > base && dropped < MAXIMUM_DROPPED)
@@ -390,7 +395,8 @@ static void stream_clear(void)
 	h2_texture_stream.base_total = h2_texture_stream.detail_total = h2_texture_stream.skipped =
 		h2_texture_stream.over_block = 0;
 	h2_texture_stream.skipped_kind = h2_texture_stream.skipped_format = h2_texture_stream.skipped_small =
-		h2_texture_stream.skipped_levels = h2_texture_stream.skipped_other = h2_texture_stream.whole = 0;
+		h2_texture_stream.skipped_levels = h2_texture_stream.skipped_other = h2_texture_stream.skipped_empty =
+		h2_texture_stream.whole = 0;
 	if (h2_texture_stream.by_address)
 		memset(h2_texture_stream.by_address, 0, sizeof(h2_texture_stream.by_address[0]) * ADDRESS_SLOTS);
 }
@@ -473,13 +479,13 @@ void h2_texture_stream_map_loaded(char const *map_name)
 	h2_texture_stream.load_us = halo_load_profile_now() - started;
 	platform_log("h2 texture streaming: %ld textures' bases (%lu px and under; %lu small ones whole) resident, %lu KB of %lu "
 		"KB read in %.0f ms; %lu KB of detail streamed on demand; %lu bitmaps left to the texture cache (%lu not 2D "
-		"power-of-two, %lu not whole pixels, %lu small but over 16 KB, %lu without a level %lu px or under, %lu other, "
-		"%lu no room), %lu failed to read",
+		"power-of-two, %lu not whole pixels, %lu small but over 16 KB, %lu without a level %lu px or under, %lu without "
+		"pixels, %lu loaded already or another's, %lu no room), %lu failed to read",
 		read, base, h2_texture_stream.whole, h2_texture_stream.base_total / 1024, h2_texture_stream.block_size / 1024,
 		h2_texture_stream.load_us / 1000.0, h2_texture_stream.detail_total / 1024, h2_texture_stream.skipped,
 		h2_texture_stream.skipped_kind, h2_texture_stream.skipped_format, h2_texture_stream.skipped_small,
-		base, h2_texture_stream.skipped_levels, h2_texture_stream.skipped_other, h2_texture_stream.over_block,
-		(unsigned long)failed);
+		h2_texture_stream.skipped_levels, base, h2_texture_stream.skipped_empty, h2_texture_stream.skipped_other,
+		h2_texture_stream.over_block, (unsigned long)failed);
 }
 
 void *h2_texture_stream_resident(struct bitmap_data *bitmap)
