@@ -8,6 +8,7 @@
 #   CE_MAPS=...       a folder of Halo CE maps (ui.map, bloodgulch.map, bitmaps.map, ...)
 #   SDL3_LIB=...      folder of the 32-bit libSDL3.so.0, if the system has none
 #   ENVX="A=1 B=2"    extra environment for the game (e.g. HALO_H2_MENU=1)
+#   LAYOUT=old|new|split  where Halo 2's maps and .dat files go (below)
 #                     (a machine with two GPUs: SDL's offscreen driver renders on EGL device 0 - the
 #                     owner's PC's 512 MB integrated GPU, which several headless games at once run out of,
 #                     crashing in the driver -; ENVX="SDL_HINT_EGL_DEVICE=1" picks the second, the RX 7900)
@@ -20,8 +21,17 @@ dir=$PWD/runs/$name
 rm -rf "$dir"; mkdir -p "$dir/data/maps" "$dir/shots" "$dir/save"
 for f in "$CE_MAPS"/*.map; do ln -sf "$f" "$dir/data/maps/"; done
 # (a Halo CE map, bloodgulch: from CE_MAPS, already linked)
-for f in ${MAP:-zanzibar} shared single_player_shared mainmenu; do [ -f "$MCC/$f.map" ] && ln -sf "$MCC/$f.map" "$dir/data/maps/"; done
-for f in textures.dat sounds_neutral.dat sounds_en.dat; do ln -sf "$MCC/$f" "$dir/data/maps/"; done
+# (LAYOUT: old - Halo 2's maps and .dat files in maps\ (the default, a card
+# set up before Halo 2's own folder); new - both in halo2\maps; split - the
+# maps in maps\, the .dat files in halo2\maps, as a play script had them)
+h2maps=$dir/data/maps; h2dats=$dir/data/maps
+case ${LAYOUT:-old} in
+	new) h2maps=$dir/data/halo2/maps; h2dats=$h2maps;;
+	split) h2dats=$dir/data/halo2/maps;;
+esac
+mkdir -p "$h2maps" "$h2dats"
+for f in ${MAP:-zanzibar} shared single_player_shared mainmenu; do [ -f "$MCC/$f.map" ] && ln -sf "$MCC/$f.map" "$h2maps/"; done
+for f in textures.dat sounds_neutral.dat sounds_en.dat; do ln -sf "$MCC/$f" "$h2dats/"; done
 if [ -n "$CAMPAIGN" ]; then
 	# (a campaign level: loaded by its scenario path from the main menu's first ticks; later commands count from that load, L<tick>)
 	game="HALO_PROFILE_DUMMY=1"; commands="30:map_name scenarios\\solo\\${MAP}\\${MAP};$commands"

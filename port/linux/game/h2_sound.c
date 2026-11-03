@@ -2160,7 +2160,7 @@ void h2_sounds_map_loaded(
 	{
 		FILE *file;
 
-		snprintf(path, sizeof(path), "%s%s", directory, dat_names[dat]);
+		snprintf(path, sizeof(path), "%s%s", h2_resource_directory(directory, dat_names[dat]), dat_names[dat]);
 		file = fopen(path, "rb");
 		if (file)
 		{

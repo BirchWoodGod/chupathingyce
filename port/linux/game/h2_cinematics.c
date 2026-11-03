@@ -586,7 +586,7 @@ H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *soun
 	section_size = h2_cache_read32(cache, record + 8);
 	if (!size || size > 1024 * 1024 || 8 + section_size > size || !h2_cache_block(cache, record + 0x10, 16, &resource_count, &resources))
 		return FALSE;
-	snprintf(path, sizeof(path), "%s/sounds_en.dat", h2_level_maps_directory());
+	snprintf(path, sizeof(path), "%ssounds_en.dat", h2_resource_directory(h2_level_maps_directory(), "sounds_en.dat"));
 	file = fopen(path, "rb");
 	raw = file ? malloc(size) : NULL;
 	if (raw && fseek(file, (long)offset, SEEK_SET) == 0 && fread(raw, 1, size, file) == size && !memcmp(raw, "hklb", 4))

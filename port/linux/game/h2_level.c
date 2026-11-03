@@ -14765,12 +14765,15 @@ H2_ALIGN static unsigned long kit_sound_dats(char const *maps_directory)
 	FILE *file;
 	long k;
 
-	snprintf(path, sizeof(path), "%ssounds_neutral.dat", maps_directory);
+	snprintf(path, sizeof(path), "%ssounds_neutral.dat", h2_resource_directory(maps_directory, "sounds_neutral.dat"));
 	if ((file = fopen(path, "rb")) != NULL)
 		dats |= 1, fclose(file);
 	for (k = 0; k < 5 && !(dats & 2); k++)
 	{
-		snprintf(path, sizeof(path), "%ssounds_%s.dat", maps_directory, languages[k]);
+		char name[32];
+
+		snprintf(name, sizeof(name), "sounds_%s.dat", languages[k]);
+		snprintf(path, sizeof(path), "%s%s", h2_resource_directory(maps_directory, name), name);
 		if ((file = fopen(path, "rb")) != NULL)
 			dats |= 2, fclose(file);
 	}
@@ -19692,6 +19695,32 @@ char const *h2_maps_directory_of(char const *name)
 		in_h2_folder = TRUE;
 	}
 	return in_h2_folder ? H2_MAPS_FOLDER : cache_files_map_directory();
+}
+
+/* (h2_level.h) the folder that holds Halo 2's shared file `file`
+(textures.dat, a sounds_*.dat), from `preferred` - the folder of the map
+being read - else Halo 2's own folder, else the maps folder: a card or a
+folder set up partly one way and partly the other (the maps in maps\\,
+the .dat files in halo2\\maps - a play script's layout) reads them all.
+`preferred` when none has it */
+char const *h2_resource_directory(char const *preferred, char const *file)
+{
+	char const *folders[3];
+	char path[512];
+	long k;
+
+	folders[0] = preferred;
+	folders[1] = H2_MAPS_FOLDER;
+	folders[2] = cache_files_map_directory();
+	for (k = 0; k < 3; k++)
+	{
+		if (folders[k] && folders[k][0] && snprintf(path, sizeof(path), "%s%s", folders[k], file) < (int)sizeof(path) &&
+			h2_file_exists(path))
+		{
+			return folders[k];
+		}
+	}
+	return preferred;
 }
 
 char const *h2_maps_directory(void)

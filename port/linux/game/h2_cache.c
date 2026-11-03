@@ -588,7 +588,11 @@ H2_ALIGN static boolean mcc_load(struct h2_cache *cache, boolean shared_maps, ch
 	{
 		char path[H2_CACHE_NAME_SIZE + 64];
 
-		snprintf(path, sizeof(path), "%stextures.dat", cache->directory);
+		/* (beside the map, else Halo 2's own folder or the maps folder:
+		h2_resource_directory) */
+		char const *h2_resource_directory(char const *preferred, char const *file);
+
+		snprintf(path, sizeof(path), "%stextures.dat", h2_resource_directory(cache->directory, "textures.dat"));
 		cache->textures = fopen(path, "rb");
 	}
 
