@@ -316,7 +316,7 @@ static const struct config_setting config_settings[] =
 		"with the others and played; you need no Xbox files with it. \"auto\" (or\n"
 		"empty) finds it: Steam's libraries (on Linux also Flatpak's and Snap's\n"
 		"Steam; on Windows the registry and the Xbox app's XboxGames folders), on\n"
-		"the PS Vita ux0:data/haloce-vita/mcc. A folder: MCC's, its halo1 or\n"
+		"the PS Vita ux0:data/project-ark/mcc. A folder: MCC's, its halo1 or\n"
 		"halo1/maps, or a Steam library (on a PC a folder that is gone is looked\n"
 		"for as with \"auto\"). \"none\": no MCC, the Xbox maps alone. The log\n"
 		"says what was found. Only read, never written." },

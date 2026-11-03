@@ -37,7 +37,7 @@ with a profile (1.0.3's, the 1.1 betas') loading as this build's profile
 Adaptive), Custom's rows kept and env.txt's standing; then the
 Language row and the panel in Spanish (test_languages: every page, line
 and value fitting, every string with a Spanish entry). It runs
-in a folder of its own, with ux0:data/haloce-vita made there.
+in a folder of its own, with ux0:data/project-ark made there.
 
 Run port/vita/tests/run_vita_settings_test.sh.
 */
@@ -335,7 +335,7 @@ int vita_update_running(void) { return 0; }
 int vita_update_ready(char *version, int version_size, char *path, int path_size)
 {
 	snprintf(version, (size_t)version_size, "%s", update_ready_version);
-	snprintf(path, (size_t)path_size, "ux0:data/haloce-vita/update/halo-%s.vpk", update_ready_version);
+	snprintf(path, (size_t)path_size, "ux0:data/project-ark/update/halo-%s.vpk", update_ready_version);
 	return update_ready_version[0] != 0;
 }
 
@@ -2088,7 +2088,7 @@ static void test_friend_backup(void)
 		backup_list_asked == 1, "cross: backed up with the list, the name and password typed");
 	frame(0);
 	frame(0);
-	check(strstr(menu, "Backup saved to") && strstr(menu, "ux0:data/haloce-vita/\nmy-code.hfb") && menu_fits(),
+	check(strstr(menu, "Backup saved to") && strstr(menu, "ux0:data/project-ark/\nmy-code.hfb") && menu_fits(),
 		"where it went said");
 	check(!strstr(log_text, "hunter2"), "the password never logged");
 	press(VITA_BUTTON_CIRCLE);
@@ -4754,7 +4754,7 @@ static void test_updates(void)
 	snprintf(update_ready_version, sizeof(update_ready_version), "1.1.0-beta.4");
 	redraw();
 	printf("%s\n--\n", menu);
-	check(strstr(menu, "\n!VitaShell: ux0:data/haloce-vita/update/\n!halo-1.1.0-beta.4.vpk (verified, to install)\n"
+	check(strstr(menu, "\n!VitaShell: ux0:data/project-ark/update/\n!halo-1.1.0-beta.4.vpk (verified, to install)\n"
 		"Update channel\x02") && menu_fits() && menu_height_fits() && menu_rows() == 11,
 		"downloaded: where the VPK is, for VitaShell; all of the tab still fits");
 	update_status_value = UPDATE_STATUS_NONE;
@@ -4812,7 +4812,7 @@ static void test_updates(void)
 	check(strstr(menu, "Checking the download: 100%") != NULL, "the progress line follows");
 	vita_settings_progress(NULL, NULL);
 	vita_settings_message("Halo CE: update", "1.1.0-beta.4 downloaded and verified. Install it with VitaShell: "
-		"ux0:data/haloce-vita/update/halo-1.1.0-beta.4.vpk");
+		"ux0:data/project-ark/update/halo-1.1.0-beta.4.vpk");
 	frame(0);
 	check(menu_visible && strstr(menu, "downloaded and verified") != NULL && !strstr(menu, "Checking the download"),
 		"the last message replaces the progress line");
@@ -5443,9 +5443,9 @@ int main(void)
 
 	/* (the Vita's folders, in this test's own) */
 	mkdir("ux0:data", 0777);
-	mkdir("ux0:data/haloce-vita", 0777);
-	mkdir("ux0:data/haloce-vita/maps", 0777);
-	setenv("HALO_MAPS_ROOT", "ux0:data/haloce-vita/maps", 1);
+	mkdir("ux0:data/project-ark", 0777);
+	mkdir("ux0:data/project-ark/maps", 0777);
+	setenv("HALO_MAPS_ROOT", "ux0:data/project-ark/maps", 1);
 
 	test_variables_kept();
 	setenv("HALO_VITA_NETWORK", "online", 1);
@@ -5866,14 +5866,14 @@ int main(void)
 	test_appearance_page();
 
 	/* ---------- Multiplayer's Modded maps page */
-	write_map("ux0:data/haloce-vita/maps/mygulch.map", 5, 250000);
-	write_map("ux0:data/haloce-vita/maps/inplay.map", 5, 2000);
-	write_map("ux0:data/haloce-vita/maps/cemap.map", 609, 3 * 1024 * 1024 / 16);
-	write_map_of_type("ux0:data/haloce-vita/maps/cesolo.map", 609, 0, 4096);
-	write_map("ux0:data/haloce-vita/maps/bloodgulch.map", 5, 1000);
-	write_map("ux0:data/haloce-vita/maps/bitmaps.map", 1, 1000);
-	write_file("ux0:data/haloce-vita/maps/cemap.bmp", "BM", 2);
-	write_file("ux0:data/haloce-vita/maps/notes.txt", "x", 1);
+	write_map("ux0:data/project-ark/maps/mygulch.map", 5, 250000);
+	write_map("ux0:data/project-ark/maps/inplay.map", 5, 2000);
+	write_map("ux0:data/project-ark/maps/cemap.map", 609, 3 * 1024 * 1024 / 16);
+	write_map_of_type("ux0:data/project-ark/maps/cesolo.map", 609, 0, 4096);
+	write_map("ux0:data/project-ark/maps/bloodgulch.map", 5, 1000);
+	write_map("ux0:data/project-ark/maps/bitmaps.map", 1, 1000);
+	write_file("ux0:data/project-ark/maps/cemap.bmp", "BM", 2);
+	write_file("ux0:data/project-ark/maps/notes.txt", "x", 1);
 	open_panel();
 	check(to_tab("Multiplayer") && strstr(menu, "\nModded maps\x02  4 maps  >"), "Multiplayer: Modded maps says how many");
 	check(open_page("Modded maps") && strstr(menu, "\n\x03Multiplayer > Modded maps\n"), "the Modded maps page");
@@ -5884,7 +5884,7 @@ int main(void)
 		!strcmp(menu_line(5, line, sizeof(line)), "Map downloads\x02  Ask >") && !menu_line(6, line, sizeof(line))[0] &&
 		!strcmp(menu_line(7, line, sizeof(line)), "!Missing: sounds.map loc.map") &&
 		!strcmp(menu_line(8, line, sizeof(line)), "!Copy them in, or the Halo CE installer") &&
-		!strcmp(menu_line(9, line, sizeof(line)), "!(halocesetup*.exe) to ux0:data/haloce-vita") &&
+		!strcmp(menu_line(9, line, sizeof(line)), "!(halocesetup*.exe) to ux0:data/project-ark") &&
 		!strcmp(menu_line(10, line, sizeof(line)), "\x04" "Content: the Xbox maps (no MCC folder)"),
 		"Mod manager, PC maps switch, Halo content folder (found by itself), Map downloads (Ask), a gap; a CE map "
 		"without sounds.map/loc.map: the warning, and that the installer does; no MCC folder: the Xbox maps");
@@ -5898,7 +5898,7 @@ int main(void)
 	check(!getenv("HALO_CONTENT_ROOT") || !strcmp(getenv("HALO_CONTENT_ROOT"), "auto"),
 		"Halo content folder: found by itself by default");
 	to_line("Halo content folder");
-	check(strstr(menu, "\n\x05" "Your MCC folder with halo1 in it; only read. Default: haloce-vita/mcc\n") && menu_fits(),
+	check(strstr(menu, "\n\x05" "Your MCC folder with halo1 in it; only read. Default: project-ark/mcc\n") && menu_fits(),
 		"Halo content folder's help: what it is, read only, where by default");
 	press(VITA_BUTTON_RIGHT);
 	check(getenv("HALO_CONTENT_ROOT") && !strcmp(getenv("HALO_CONTENT_ROOT"), "ux0:data/mcc") &&
@@ -5955,17 +5955,17 @@ int main(void)
 	press(VITA_BUTTON_SQUARE);
 	check(!strncmp(menu, "DELETE MAP", 10) && strstr(menu, "inplay.map"), "square asks before deleting");
 	press(VITA_BUTTON_CROSS);
-	check(strstr(menu, "inplay is in play") && file_exists("ux0:data/haloce-vita/maps/inplay.map"), "the map in play is kept");
+	check(strstr(menu, "inplay is in play") && file_exists("ux0:data/project-ark/maps/inplay.map"), "the map in play is kept");
 	/* (the campaign map gone too, so that no Custom Edition map is left) */
-	unlink("ux0:data/haloce-vita/maps/cesolo.map");
+	unlink("ux0:data/project-ark/maps/cesolo.map");
 	to_line("cemap");
 	press(VITA_BUTTON_SQUARE);
 	press(VITA_BUTTON_CIRCLE);
-	check(file_exists("ux0:data/haloce-vita/maps/cemap.map") && strstr(menu, "> Modded maps\n"), "circle keeps it");
+	check(file_exists("ux0:data/project-ark/maps/cemap.map") && strstr(menu, "> Modded maps\n"), "circle keeps it");
 	press(VITA_BUTTON_SQUARE);
 	press(VITA_BUTTON_CROSS);
 	printf("%s\n--\n", menu);
-	check(!file_exists("ux0:data/haloce-vita/maps/cemap.map") && !file_exists("ux0:data/haloce-vita/maps/cemap.bmp") &&
+	check(!file_exists("ux0:data/project-ark/maps/cemap.map") && !file_exists("ux0:data/project-ark/maps/cemap.bmp") &&
 		strstr(menu, "Deleted cemap.map") && !strstr(menu, "!Missing"), "cross deletes it (and its picture); no CE map, no warning");
 	check(strstr(log_text, "settings: map cemap.map deleted") != NULL, "halo.log says what was deleted");
 	press(VITA_BUTTON_UP);
@@ -5977,7 +5977,7 @@ int main(void)
 	press(VITA_BUTTON_LEFT);
 	press(VITA_BUTTON_CIRCLE);
 	check(strstr(menu, "\nModded maps\x02  2 maps  >") != NULL, "back on Multiplayer: two maps now");
-	/* a Custom Edition installer in ux0:data/haloce-vita (PC maps off): the
+	/* a Custom Edition installer in ux0:data/project-ark (PC maps off): the
 	warning, and Extract PC files, which starts taking them */
 	installer_state = 1;
 	open_page("Modded maps");
@@ -5994,13 +5994,13 @@ int main(void)
 	press(VITA_BUTTON_CIRCLE);
 
 	/* MCC mods (experimental, off by default): no row without a folder in
-	ux0:data/haloce-vita/mods; with one, the row, Off, and right turns it on
+	ux0:data/project-ark/mods; with one, the row, Off, and right turns it on
 	(HALO_MCC_MODS, live) */
 	open_page("Modded maps");
 	check(!strstr(menu, "\nMCC mods\x02"), "no mods folder: no MCC mods row");
 	press(VITA_BUTTON_CIRCLE);
-	mkdir("ux0:data/haloce-vita/mods", 0777);
-	mkdir("ux0:data/haloce-vita/mods/ruby", 0777);
+	mkdir("ux0:data/project-ark/mods", 0777);
+	mkdir("ux0:data/project-ark/mods/ruby", 0777);
 	open_page("Modded maps");
 	check(strstr(menu, "\nMCC mods\x02  Off >") != NULL && menu_fits(), "a mod's folder: the MCC mods row, Off");
 	to_line("MCC mods");
@@ -6011,30 +6011,30 @@ int main(void)
 	press(VITA_BUTTON_LEFT);
 	check(getenv("HALO_MCC_MODS") && !strcmp(getenv("HALO_MCC_MODS"), "0"), "left: Off again");
 	press(VITA_BUTTON_CIRCLE);
-	rmdir("ux0:data/haloce-vita/mods/ruby");
-	rmdir("ux0:data/haloce-vita/mods");
+	rmdir("ux0:data/project-ark/mods/ruby");
+	rmdir("ux0:data/project-ark/mods");
 
-	/* the Halo content folder found (ux0:data/haloce-vita/mcc, halo1\maps in
+	/* the Halo content folder found (ux0:data/project-ark/mcc, halo1\maps in
 	it): the page says it is read from there, and how many Halo CE maps
 	(bitmaps.map and ui.map not counted) */
-	mkdir("ux0:data/haloce-vita/mcc", 0777);
-	mkdir("ux0:data/haloce-vita/mcc/halo1", 0777);
-	mkdir("ux0:data/haloce-vita/mcc/halo1/maps", 0777);
-	write_file("ux0:data/haloce-vita/mcc/halo1/maps/a10.map", "x", 1);
-	write_file("ux0:data/haloce-vita/mcc/halo1/maps/bloodgulch.map", "x", 1);
-	write_file("ux0:data/haloce-vita/mcc/halo1/maps/bitmaps.map", "x", 1);
-	write_file("ux0:data/haloce-vita/mcc/halo1/maps/ui.map", "x", 1);
+	mkdir("ux0:data/project-ark/mcc", 0777);
+	mkdir("ux0:data/project-ark/mcc/halo1", 0777);
+	mkdir("ux0:data/project-ark/mcc/halo1/maps", 0777);
+	write_file("ux0:data/project-ark/mcc/halo1/maps/a10.map", "x", 1);
+	write_file("ux0:data/project-ark/mcc/halo1/maps/bloodgulch.map", "x", 1);
+	write_file("ux0:data/project-ark/mcc/halo1/maps/bitmaps.map", "x", 1);
+	write_file("ux0:data/project-ark/mcc/halo1/maps/ui.map", "x", 1);
 	open_page("Modded maps");
-	check(strstr(menu, "\n\x04" "Content: ux0:data/haloce-vita/mcc\n\x04" "Halo CE: 2 MCC maps (no sound yet)\n") &&
+	check(strstr(menu, "\n\x04" "Content: ux0:data/project-ark/mcc\n\x04" "Halo CE: 2 MCC maps (no sound yet)\n") &&
 		!strstr(menu, "Content: the Xbox maps") && menu_fits(), "an MCC folder: where the content is read from, its maps");
 	press(VITA_BUTTON_CIRCLE);
-	remove("ux0:data/haloce-vita/mcc/halo1/maps/a10.map");
-	remove("ux0:data/haloce-vita/mcc/halo1/maps/bloodgulch.map");
-	remove("ux0:data/haloce-vita/mcc/halo1/maps/bitmaps.map");
-	remove("ux0:data/haloce-vita/mcc/halo1/maps/ui.map");
-	rmdir("ux0:data/haloce-vita/mcc/halo1/maps");
-	rmdir("ux0:data/haloce-vita/mcc/halo1");
-	rmdir("ux0:data/haloce-vita/mcc");
+	remove("ux0:data/project-ark/mcc/halo1/maps/a10.map");
+	remove("ux0:data/project-ark/mcc/halo1/maps/bloodgulch.map");
+	remove("ux0:data/project-ark/mcc/halo1/maps/bitmaps.map");
+	remove("ux0:data/project-ark/mcc/halo1/maps/ui.map");
+	rmdir("ux0:data/project-ark/mcc/halo1/maps");
+	rmdir("ux0:data/project-ark/mcc/halo1");
+	rmdir("ux0:data/project-ark/mcc");
 
 	/* PC map vehicles: no row while PC maps is off; with it on, Xbox, and
 	right PC, then Allowed (HALO_PC_MAP_VEHICLES, live); back to Xbox, and PC
@@ -6117,9 +6117,9 @@ int main(void)
 	restart_pending = 0;
 	press(VITA_BUTTON_CIRCLE);
 	/* Save report */
-	write_file("ux0:data/haloce-vita/halo.log", "log", 3);
-	write_file("ux0:data/haloce-vita/halo-prev.log", "prev", 4);
-	write_file("ux0:data/haloce-vita/env.txt", "HALO_NO_AUDIO=1\n", 16);
+	write_file("ux0:data/project-ark/halo.log", "log", 3);
+	write_file("ux0:data/project-ark/halo-prev.log", "prev", 4);
+	write_file("ux0:data/project-ark/env.txt", "HALO_NO_AUDIO=1\n", 16);
 	write_map("ux0:data/psp2core-1-old.psp2dmp", 0, 100);
 	write_map("ux0:data/psp2core-2-new.psp2dmp", 0, 200);
 	{
@@ -6130,13 +6130,13 @@ int main(void)
 	to_line("Save report");
 	press(VITA_BUTTON_CROSS);
 	printf("%s\n--\n", menu);
-	check(strstr(menu, "Saved: ux0:data/haloce-vita/report-20261006-153012") != NULL, "Save report shows the folder");
-	check(file_exists("ux0:data/haloce-vita/report-20261006-153012/halo.log") &&
-		file_exists("ux0:data/haloce-vita/report-20261006-153012/halo-prev.log") &&
-		file_exists("ux0:data/haloce-vita/report-20261006-153012/settings.txt") &&
-		file_exists("ux0:data/haloce-vita/report-20261006-153012/env.txt") &&
-		file_exists("ux0:data/haloce-vita/report-20261006-153012/psp2core-2-new.psp2dmp") &&
-		!file_exists("ux0:data/haloce-vita/report-20261006-153012/psp2core-1-old.psp2dmp"),
+	check(strstr(menu, "Saved: ux0:data/project-ark/report-20261006-153012") != NULL, "Save report shows the folder");
+	check(file_exists("ux0:data/project-ark/report-20261006-153012/halo.log") &&
+		file_exists("ux0:data/project-ark/report-20261006-153012/halo-prev.log") &&
+		file_exists("ux0:data/project-ark/report-20261006-153012/settings.txt") &&
+		file_exists("ux0:data/project-ark/report-20261006-153012/env.txt") &&
+		file_exists("ux0:data/project-ark/report-20261006-153012/psp2core-2-new.psp2dmp") &&
+		!file_exists("ux0:data/project-ark/report-20261006-153012/psp2core-1-old.psp2dmp"),
 		"the report: the logs, settings, env.txt and the newest dump");
 	check(menu_fits(), "Dev: each line fits (the report's folder too)");
 	test_online_rows();

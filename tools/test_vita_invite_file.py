@@ -31,7 +31,7 @@ static void p2p_invite_received(const char *text) {
     snprintf(received, sizeof(received), "%s", text); count++;
 }
 static void map_path(const char *path, char *out) {
-    const char *prefix = "ux0:data/haloce-vita/";
+    const char *prefix = "ux0:data/project-ark/";
     if (strncmp(path, prefix, strlen(prefix)) == 0)
         snprintf(out, 1024, "%s/%s", root, path + strlen(prefix));
     else

@@ -13799,7 +13799,7 @@ static void h3_mods_update(struct widget_instance *list)
 		}
 	}
 	text_show(named(screen, "mods_message"), mod_manager_count() ? "" :
-		T("No custom maps or mods yet. Copy maps to ux0:data/haloce-vita/maps,\nmods to ux0:data/haloce-vita/mods."));
+		T("No custom maps or mods yet. Copy maps to ux0:data/project-ark/maps,\nmods to ux0:data/project-ark/mods."));
 	/* the totals, or a delete's outcome for a few seconds */
 	if (h3_mods.message[0] && system_milliseconds() - h3_mods.message_time < H3_MODS_MESSAGE_MILLISECONDS)
 		snprintf(text, sizeof(text), "%s", h3_mods.message);

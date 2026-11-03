@@ -1095,7 +1095,7 @@ static struct setting settings[] = {
 	switch: the page's lines say where the content is read from) */
 	{ "Halo content folder", "HALO_CONTENT_ROOT", 0, 4, { "auto", "ux0:data/mcc", "uma0:data/mcc", "imc0:data/mcc" },
 		{ "Found by itself", "ux0:data/mcc", "uma0:data/mcc", "imc0:data/mcc" },
-		"Your MCC folder with halo1 in it; only read. Default: haloce-vita/mcc", 0, PAGE_MAPS },
+		"Your MCC folder with halo1 in it; only read. Default: project-ark/mcc", 0, PAGE_MAPS },
 	/* (a mod's Halo: CE Anniversary maps in ux0:data/haloce-vita/mods,
 	offered after the campaign's levels and played alone, offline:
 	port/linux/game/custom_edition_mods.c; off by default, and shown only
@@ -4151,7 +4151,7 @@ static int page_lines(struct line *lines)
 				lines[count].type = LINE_INFO;
 				lines[count].text[0] = '!';
 				snprintf(lines[count++].text + 1, sizeof(lines[0].text) - 1, "%s",
-					T("(halocesetup*.exe) to ux0:data/haloce-vita"));
+					T("(halocesetup*.exe) to ux0:data/project-ark"));
 			}
 		}
 		/* (where the content is read from: the Halo content folder, or the
