@@ -323,3 +323,21 @@ static void render_debug_point_physics(
 
 	return;
 }
+
+#ifdef HALO_LINUX
+/* (port, point_physics.h) the point physics of `index`, or for NONE zeros:
+what tag_get's empty data gave a definition without one, without zeroing
+its 64 KB each time */
+struct point_physics_definition *point_physics_definition_get_or_zero(
+	long index)
+{
+	static struct point_physics_definition none;
+
+	if (index == NONE)
+	{
+		csmemset(&none, 0, sizeof(none));
+		return &none;
+	}
+	return (struct point_physics_definition *)tag_get(POINT_PHYSICS_DEFINITION_TAG, index);
+}
+#endif
