@@ -3582,6 +3582,7 @@ static void test_tab_layouts(void)
 		{ PAGE_GRAPHICS_PERFORMANCE, "AI think rate", "HALO_AI_THINK_DIVISOR", "1|0|2|3", 0, "0" },
 		{ PAGE_GRAPHICS_PERFORMANCE, "Fourth core helpers", "HALO_CPU3_AUX", "0|1|2", 1, "2" },
 		{ PAGE_GRAPHICS_PERFORMANCE, "Battery saver in menus", "HALO_CLOCK_GOVERNOR", "1|0", 0, "1" },
+		{ PAGE_GRAPHICS_PERFORMANCE, "Faster shaders", "HALO_FRAG_RANGE_CLAMPS", "1|0", 1, "1" },
 	};
 	static const struct layout_row sound[] = {
 		/* (shown with Menu style ElDewrito) */
@@ -3611,7 +3612,7 @@ static void test_tab_layouts(void)
 	check(layout_is(TAB_GRAPHICS, 1, video, (int)(sizeof(video) / sizeof(video[0]))),
 		"Video: Profile, Render resolution, Dynamic minimum, Frame limit, Frame interpolation, Aspect ratio, Field of "
 		"view (70), Upscale filter, Sharp interface (on), Detail, Performance; Detail (Model detail ... Particles, Particle density, Ragdolls, Physics props), Performance "
-		"(Scenery updates, Object lighting, AI think rate, Fourth core helpers*, Battery saver in menus): each row's "
+		"(Scenery updates, Object lighting, AI think rate, Fourth core helpers*, Battery saver in menus, Faster shaders*): each row's "
 		"variable, values, default "
 		"and restart as before");
 	check(layout_is(TAB_AUDIO, 1, sound, (int)(sizeof(sound) / sizeof(sound[0]))),
@@ -3833,7 +3834,7 @@ static void test_variables_kept(void)
 		"XV_FPS", "HALO_DEBUG_CAMERA", "HALO_GXM_WCLAMP", "HALO_TARGET_CHAIN_MIN_SIZE", "HALO_FRAME_PHASE_LOCK",
 		"HALO_GXM_RTT_SYNC", "HALO_ADHOC_DIALOG_MODE", "HALO_SUN_RAYS",
 		"HALO_BUTTON_ICONS", "HALO_DECAL_MIN_PIXELS", "HALO_MAP_SHARE_FROM",
-		"HALO_NET_MAX_PLAYERS", "HALO_NET_HOST_PUBLIC", "HALO_NET_COOP_PUBLIC", "HALO_CPU3_AUX",
+		"HALO_NET_MAX_PLAYERS", "HALO_NET_HOST_PUBLIC", "HALO_NET_COOP_PUBLIC", "HALO_CPU3_AUX", "HALO_FRAG_RANGE_CLAMPS",
 		"HALO_VITA_SHADOWS", "HALO_MAX_SCENE_LIGHTS", "HALO_VITA_EFFECTS_QUALITY", "HALO_PARTICLE_RENDER_DIVISOR",
 		"HALO_AI_THINK_DIVISOR", "HALO_SOUND_MANAGER_DIVISOR", "HALO_INTERPOLATION", "HALO_LATENCY_METER", "HALO_BOTS", "HALO_BOT_SKILL", "HALO_BOT_TEAMS",
 		"HALO_BOT_VEHICLES", "HALO_BOT_ROUTES", "HALO_BOT_PLAYLIST", "HALO_NET_COOP_PLAYERS", "HALO_NET_REMOTE_LOD",
@@ -5820,10 +5821,11 @@ int main(void)
 		!strcmp(menu_line(3, line, sizeof(line)), "Object lighting\x02< Third  ") &&
 		!strcmp(menu_line(4, line, sizeof(line)), "AI think rate\x02< Adaptive >") &&
 		!strcmp(menu_line(5, line, sizeof(line)), "Fourth core helpers*\x02< All async  ") &&
-		!strcmp(menu_line(6, line, sizeof(line)), "Battery saver in menus\x02  On >") && menu_rows() == 5 &&
+		!strcmp(menu_line(6, line, sizeof(line)), "Battery saver in menus\x02  On >") &&
+		!strcmp(menu_line(7, line, sizeof(line)), "Faster shaders*\x02  On >") && menu_rows() == 6 &&
 		menu_fits() && menu_height_fits() && !strstr(menu, "Scenery updates*") && !strstr(menu, "AI think rate*"),
 		"Video, Performance: scenery (Quarter), lighting (Third), AI think rate (Adaptive), fourth core helpers "
-		"(All async, after a restart), battery saver in menus (On)");
+		"(All async, after a restart), battery saver in menus (On), faster shaders (On, after a restart)");
 	press(VITA_BUTTON_LEFT);
 	check(!strcmp(getenv("HALO_SCENERY_UPDATE_DIVISOR"), "2") && !strcmp(settings[0].names[settings[0].choice], "Custom") &&
 		!restart_pending, "a rate changed on its page (Scenery updates Half): the profile Custom, no restart");

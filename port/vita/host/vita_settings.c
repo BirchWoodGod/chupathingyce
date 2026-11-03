@@ -498,12 +498,6 @@ static struct setting settings[] = {
 	/* (shown while Render resolution is Dynamic: setting_shown) */
 	{ "Dynamic minimum", "HALO_DYNAMIC_RES_MIN", 0, 3, { "0.5", "0.625", "0.75" }, { "50%", "63%", "75%" },
 		"The lowest Dynamic goes in heavy scenes", 1, TAB_GRAPHICS },
-	/* (nv2a_psh_cg.c HALO_FRAG_RANGE_CLAMPS: the fragment programs without
-	the clamps their value ranges prove redundant - fewer GPU instructions a
-	pixel, the same picture; the programs are made at start-up, so a change
-	waits for a restart; shaders.pak holds both sets) */
-	{ "Faster shaders", "HALO_FRAG_RANGE_CLAMPS", 1, 2, { "1", "0" }, { "On", "Off" },
-		"Fewer shader steps a pixel, same picture", 0, TAB_GRAPHICS },
 	{ "Frame limit", "HALO_FRAME_CAP", 0, 3, { "30", "60", "0" }, { "30 FPS", "60 FPS", "Off" },
 		"The most frames shown a second", 0, TAB_GRAPHICS },
 	/* (port/linux/game/render_interpolation.c: frames drawn between the
@@ -613,6 +607,12 @@ static struct setting settings[] = {
 	overclocking plugin's stand. On by default, in no profile. Live) */
 	{ "Battery saver in menus", "HALO_CLOCK_GOVERNOR", 0, 2, { "1", "0" }, { "On", "Off" },
 		"Lower clocks in the menus, paused and loading", 0, PAGE_GRAPHICS_PERFORMANCE },
+	/* (nv2a_psh_cg.c HALO_FRAG_RANGE_CLAMPS: the fragment programs without
+	the clamps their value ranges prove redundant - fewer GPU instructions a
+	pixel, the same picture; the programs are made at start-up, so a change
+	waits for a restart; shaders.pak holds both sets) */
+	{ "Faster shaders", "HALO_FRAG_RANGE_CLAMPS", 1, 2, { "1", "0" }, { "On", "Off" },
+		"Fewer shader steps a pixel, same picture", 0, PAGE_GRAPHICS_PERFORMANCE },
 	/* (the menus: Halo CE's own, or the Halo 3-style ones over the same
 	animated Halo ring - port/vita/app0/menus/halo3, menu_tags.c, which
 	reads it each time a screen opens: live) */
