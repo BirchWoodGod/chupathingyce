@@ -167,6 +167,72 @@ static long structure_render_build_dynamic_triangles(
 	long *surface_indices,
 	short surface_count,
 	unsigned long *surface_flags);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (port, the Vita's native renderer: rasterizer_vita_environment.c's
+merged passes) the surfaces something draws on between the lightmap pass
+and the diffuse texture pass - the dynamic lights' and the objects'
+shadows' own lists, or every surface (a light over the whole list, the
+decals: structure_render_merge_touch_all) - which keep the two passes; the
+others the merged pass draws once */
+void rasterizer_vita_merge_begin(void);
+void rasterizer_vita_merge_resolve(void (*partition)(long first_triangle_index, long triangle_count,
+	unsigned short *touched, long *touched_count, unsigned short *untouched, long *untouched_count));
+void rasterizer_vita_merge_end(void);
+static unsigned long structure_merge_touched[MAXIMUM_SURFACES_PER_STRUCTURE / LONG_BITS];
+static boolean structure_merge_touched_all;
+static unsigned long structure_merge_marks;
+
+static void structure_merge_touch(long const *surface_indices, long surface_count)
+{
+	long index;
+
+	structure_merge_marks++;
+	for (index = 0; index < surface_count; index++)
+	{
+		long surface_index = surface_indices[index];
+
+		if (surface_index >= 0 && surface_index < MAXIMUM_SURFACES_PER_STRUCTURE)
+			structure_merge_touched[surface_index / LONG_BITS] |= 1UL << (surface_index % LONG_BITS);
+	}
+}
+
+void structure_render_merge_touch_all(void)
+{
+	structure_merge_marks++;
+	structure_merge_touched_all = TRUE;
+}
+
+unsigned long structure_render_merge_marks(void)
+{
+	return structure_merge_marks;
+}
+
+/* a run of the scene's environment triangles (the preprocess's list, a
+triangle a surface, in its order) split by whether something drew on its
+surface: three indices a triangle, the surface's own */
+static void structure_merge_partition(long first_triangle_index, long triangle_count, unsigned short *touched,
+	long *touched_count, unsigned short *untouched, long *untouched_count)
+{
+	struct structure_bsp *structure_bsp = global_structure_bsp_get();
+	long index;
+
+	*touched_count = *untouched_count = 0;
+	for (index = 0; index < triangle_count; index++)
+	{
+		long surface_index = render.environment_surface_indices[first_triangle_index + index];
+		struct structure_surface const *surface = TAG_BLOCK_GET_ELEMENT(&structure_bsp->surfaces, surface_index,
+			struct structure_surface);
+		boolean marked = structure_merge_touched_all ||
+			(structure_merge_touched[surface_index / LONG_BITS] & (1UL << (surface_index % LONG_BITS))) != 0;
+		unsigned short *out = marked ? touched + 3 * (*touched_count)++ : untouched + 3 * (*untouched_count)++;
+
+		out[0] = surface->vertex_indices[0];
+		out[1] = surface->vertex_indices[1];
+		out[2] = surface->vertex_indices[2];
+	}
+}
+#endif
+
 static void structure_render_pass(
 	long *surface_indices,
 	short surface_count,
@@ -1120,6 +1186,11 @@ void structure_render_lightmaps(
 		}
 
 		rasterizer_environment_lightmaps_begin();
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		csmemset(structure_merge_touched, 0, sizeof(structure_merge_touched));
+		structure_merge_touched_all = FALSE;
+		rasterizer_vita_merge_begin();
+#endif
 
 		structure_render_pass(
 			render.environment_surface_indices,
@@ -1147,6 +1218,9 @@ void structure_render_diffuse_texture(
 
 	if (structure_render_globals.environment_geometry_valid)
 	{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		rasterizer_vita_merge_resolve(structure_merge_partition);
+#endif
 		rasterizer_environment_diffuse_textures_begin();
 
 		structure_render_pass(
@@ -1159,6 +1233,9 @@ void structure_render_diffuse_texture(
 			NULL);
 
 		rasterizer_environment_diffuse_textures_end();
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		rasterizer_vita_merge_end();
+#endif
 	}
 
 	profile_exit(render_structure_diffuse_textures_section);
@@ -1491,6 +1568,12 @@ void structure_render_diffuse_light(
 	if (environment_triangles_index != NONE)
 	{
 		profile_enter(render_structure_diffuse_lights_draw_section);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		if (cluster_indices)
+			structure_merge_touch(environment_surface_indices, environment_surface_count);
+		else
+			structure_render_merge_touch_all();
+#endif
 
 		rasterizer_environment_diffuse_light_begin(rasterizer_light_index);
 
@@ -1550,6 +1633,9 @@ void structure_render_shadow(
 	if (dynamic_triangles_index != NONE)
 	{
 		profile_enter(render_structure_shadows_draw_section);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		structure_merge_touch(surface_indices, surface_count);
+#endif
 
 		structure_render_pass(
 			surface_indices,

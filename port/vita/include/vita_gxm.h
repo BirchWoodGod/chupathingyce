@@ -211,6 +211,8 @@ struct vgxm_attribute
 };
 
 #define VGXM_ATTRIBUTE_COUNT 16
+/* the fragment textures a draw binds at most (samplers tex0..tex7) */
+#define VGXM_TEXTURE_STAGES 8
 /* (the Direct3D device feeds at most three: two in a declaration and one
 for halo_d3d_stream_attribute) */
 #define VGXM_STREAM_COUNT 4
@@ -254,8 +256,10 @@ struct vgxm_draw
 	unsigned long fragment_shader;
 	/* the fragment program's BUFFER[0] and [1] */
 	const void *fragment_uniforms[2];
-	/* per texture stage, NULL when unbound */
-	const struct vgxm_texture *textures[4];
+	/* per texture stage, NULL when unbound (the Direct3D device's draws
+	fill the first four; the native renderer's take up to eight:
+	vita_native.h) */
+	const struct vgxm_texture *textures[VGXM_TEXTURE_STAGES];
 	/* Direct3D render state values */
 	unsigned long depth_test, depth_write, depth_function;
 	unsigned long stencil_test, stencil_function, stencil_reference, stencil_read_mask, stencil_write_mask;

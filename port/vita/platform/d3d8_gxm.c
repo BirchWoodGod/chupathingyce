@@ -2972,6 +2972,11 @@ spins a little, then sleeps until the other wakes it (worker_waiter,
 game_waiter) */
 static struct render_record *commands;
 static volatile unsigned long command_head, command_tail;
+/* (the game's thread) the records made: command_head (those the worker may
+run) unless a hold keeps the last ones back (halo_native_hold_begin) */
+static unsigned long command_recorded;
+static int command_hold, command_hold_broken;
+static unsigned long command_hold_urgent;
 static volatile unsigned long frames_requested, frames_presented;
 void vita_host_sleep_us(unsigned long microseconds);
 static int worker_enabled = -1;
@@ -3182,7 +3187,7 @@ static int frames_presented_within(unsigned long behind)
 static int ring_has_room(unsigned long unused)
 {
 	(void)unused;
-	return command_head - __atomic_load_n(&command_tail, __ATOMIC_SEQ_CST) < COMMAND_RING;
+	return command_recorded - __atomic_load_n(&command_tail, __ATOMIC_SEQ_CST) < COMMAND_RING;
 }
 
 /* until frames_presented_within(behind): a short spin, then asleep; the
@@ -5279,6 +5284,16 @@ static struct render_record *command_begin(unsigned long kind)
 		worker_start();
 	if (!commands)
 		return NULL;
+	/* (a hold the ring cannot take ends: the held records run as made) */
+	if (command_hold && !ring_has_room(0))
+	{
+		static int logged;
+
+		if (!logged++)
+			platform_log("native renderer: the ring filled while records were held: the hold ends");
+		command_hold_broken = TRUE;
+		halo_native_hold_end();
+	}
 	if (worker_enabled)
 	{
 		while (!ring_has_room(0))
@@ -5389,7 +5404,7 @@ static struct render_record *command_begin(unsigned long kind)
 		/* (a present's are set by D3DDevice_Present) */
 		if (kind != _command_present && !(targets = record_targets_current(device.render_target, device.depth_stencil)))
 			return NULL;
-		command = &commands[command_head % COMMAND_RING];
+		command = &commands[command_recorded % COMMAND_RING];
 		command->kind = (unsigned char)kind;
 		command->segment_count = 0;
 		command->targets = targets;
@@ -5641,24 +5656,81 @@ static void command_commit(struct render_record *command)
 		wave_target_count = 0;
 		wave_overflow = FALSE;
 	}
+	if (command->kind == _command_present && command_hold)
+	{
+		/* (a present ends any hold: the held records go with it) */
+		command_hold_broken = TRUE;
+		command_hold = FALSE;
+		if (command_hold_urgent && worker_enabled > 0)
+			__atomic_store_n(&command_urgent, command_hold_urgent, __ATOMIC_RELAXED);
+		command_hold_urgent = 0;
+	}
 	if (worker_enabled)
 	{
 		small_target_wave(command);
+		command_recorded++;
 		/* (a present, or a record before which the frame's records run:
 		the worker woken for it at once) */
 		if (command->kind == _command_present || command->flush_before)
-			__atomic_store_n(&command_urgent, command_head + 1, __ATOMIC_RELAXED);
-		__atomic_store_n(&command_head, command_head + 1, __ATOMIC_RELEASE);
-		worker_wake_for_records();
+		{
+			if (command_hold)
+				command_hold_urgent = command_recorded;
+			else
+				__atomic_store_n(&command_urgent, command_recorded, __ATOMIC_RELAXED);
+		}
+		if (!command_hold)
+		{
+			__atomic_store_n(&command_head, command_recorded, __ATOMIC_RELEASE);
+			worker_wake_for_records();
+		}
 	}
 	else
 	{
+		command_recorded++;
+		if (!command_hold)
+			halo_native_hold_end();
+	}
+}
+
+/* ---------- held records (vita_native.h) */
+
+void halo_native_hold_begin(void)
+{
+	if (command_hold)
+		halo_native_hold_end();
+	command_hold = TRUE;
+	command_hold_broken = FALSE;
+	command_hold_urgent = 0;
+}
+
+void halo_native_hold_end(void)
+{
+	command_hold = FALSE;
+	if (worker_enabled > 0)
+	{
+		if (command_hold_urgent)
+			__atomic_store_n(&command_urgent, command_hold_urgent, __ATOMIC_RELAXED);
+		command_hold_urgent = 0;
+		__atomic_store_n(&command_head, command_recorded, __ATOMIC_RELEASE);
+		worker_wake_for_records();
+		return;
+	}
+	/* (HALO_RENDER_THREAD=0: the held records run now, in order) */
+	while (command_head != command_recorded)
+	{
+		struct render_record *command = &commands[command_head % COMMAND_RING];
+
 		command_head++;
 		execute_command(command);
 		command_tail++;
 		if (command->kind == _command_present)
 			frames_presented++;
 	}
+}
+
+int halo_native_hold_intact(void)
+{
+	return command_hold && !command_hold_broken;
 }
 
 /* waits until the worker has presented all but the latest frame recorded:
@@ -8836,7 +8908,7 @@ int halo_native_pass_enabled(int pass)
 		/* (each pass's own switch, else HALO_NATIVE for every pass; off
 		unless set) */
 		static const char *const names[NUMBER_OF_HALO_NATIVE_PASSES] = {
-			"HALO_NATIVE_LIGHTMAPS", "HALO_NATIVE_DIFFUSE", "HALO_NATIVE_FOG",
+			"HALO_NATIVE_LIGHTMAPS", "HALO_NATIVE_DIFFUSE", "HALO_NATIVE_FOG", "HALO_NATIVE_MERGED",
 		};
 		const char *all = getenv("HALO_NATIVE");
 		int index;
@@ -8847,7 +8919,9 @@ int halo_native_pass_enabled(int pass)
 			const char *own = getenv(names[index]);
 			int was = enabled[index];
 
-			enabled[index] = own && *own ? atoi(own) != 0 : all && *all ? atoi(all) != 0 : 0;
+			/* (the merged passes only by their own switch) */
+			enabled[index] = own && *own ? atoi(own) != 0 :
+				all && *all && index != _halo_native_environment_merged ? atoi(all) != 0 : 0;
 			if (enabled[index] != was)
 				platform_log("native renderer: %s %s", names[index] + 12, enabled[index] ? "on" : "off");
 		}
@@ -9047,12 +9121,13 @@ static struct render_record *record_native(const struct halo_native_draw *native
 	block->stage_mask = native->stage_mask;
 	for (stage = 0; stage < HALO_NATIVE_STAGES; stage++)
 	{
-		const D3DBaseTexture *texture = device.textures[stage];
+		const D3DBaseTexture *texture = stage < D3DTSS_MAXSTAGES ? device.textures[stage] : NULL;
 
 		block->textures[stage] = NULL;
 		block->samplers[stage] = native->samplers[stage];
-		block->lod_bias[stage] = dword_to_float(D3D__TextureState[stage][D3DTSS_MIPMAPLODBIAS]);
-		record->texture_version[stage] = 0;
+		block->lod_bias[stage] = stage < D3DTSS_MAXSTAGES ? dword_to_float(D3D__TextureState[stage][D3DTSS_MIPMAPLODBIAS]) : 0.0f;
+		if (stage < D3DTSS_MAXSTAGES)
+			record->texture_version[stage] = 0;
 		if ((native->stage_mask & (1UL << stage)) && texture && texture->Data &&
 			!(block->textures[stage] = record_texture_current(stage)))
 		{
@@ -9098,6 +9173,149 @@ int halo_native_draw_indexed(const struct halo_native_draw *native, unsigned lon
 	recorded = draw_indexed_native(native, (D3DPRIMITIVETYPE)primitive_type, vertex_count, D3D__IndexData + start_index);
 	layer_leave();
 	return recorded;
+}
+
+int halo_native_draw_indices(const struct halo_native_draw *native, unsigned long primitive_type,
+	const unsigned short *indices, unsigned long index_count)
+{
+	int recorded;
+
+	if (!indices || !index_count || primitive_type >= D3DPT_MAX)
+		return 0;
+	layer_enter();
+	recorded = draw_indexed_native(native, (D3DPRIMITIVETYPE)primitive_type, index_count, indices);
+	layer_leave();
+	return recorded;
+}
+
+/* the held native record a handle names (its ring position + 1), or NULL */
+static struct render_record *native_held_record(unsigned long handle)
+{
+	struct render_record *record;
+	unsigned long position = handle - 1;
+
+	if (!handle || !command_hold || command_hold_broken || (long)(position - command_head) < 0 ||
+		(long)(command_recorded - position) <= 0)
+	{
+		return NULL;
+	}
+	record = &commands[position % COMMAND_RING];
+	return record->kind == _command_draw && record->draw.native ? record : NULL;
+}
+
+static struct native_record *native_block_new(void)
+{
+	if (!native_arenas[state_arena_index] || native_blocks_used >= NATIVE_BLOCKS_PER_FRAME)
+		return NULL;
+	return &native_arenas[state_arena_index][native_blocks_used++];
+}
+
+int halo_native_draw_indexed_pair(const struct halo_native_draw *native, unsigned long primitive_type,
+	unsigned long start_index, unsigned long primitive_count, unsigned long handles[2])
+{
+	struct render_record *first, *copy;
+	struct native_record *block;
+
+	handles[0] = handles[1] = 0;
+	if (!halo_native_draw_indexed(native, primitive_type, start_index, primitive_count))
+		return 0;
+	if (!(first = native_held_record(command_recorded)))
+		return 1;
+	handles[0] = command_recorded;
+	layer_enter();
+	/* (the copy: the same record, its own block, drawing nothing until patched) */
+	if (command_recorded + 1 - __atomic_load_n(&command_tail, __ATOMIC_SEQ_CST) < COMMAND_RING &&
+		(block = native_block_new()) != NULL)
+	{
+		copy = &commands[command_recorded % COMMAND_RING];
+		memcpy(copy, first, sizeof(*copy));
+		*block = *first->draw.native;
+		copy->draw.native = block;
+		copy->draw.index_count = 0;
+		copy->new_run = 0;
+		copy->flush_before = 0;
+		command_commit(copy);
+		handles[1] = command_recorded;
+	}
+	layer_leave();
+	return 1;
+}
+
+int halo_native_patch(unsigned long handle, const struct halo_native_draw *native, int textures_from_device,
+	const unsigned short *indices, unsigned long index_count)
+{
+	struct render_record *record = native_held_record(handle);
+	int stage;
+
+	if (!record)
+		return 0;
+	layer_enter();
+	if (native)
+	{
+		struct native_record *block = native_block_new();
+		const struct native_record *old = record->draw.native;
+
+		if (!block)
+		{
+			layer_leave();
+			return 0;
+		}
+		*block = *old;
+		block->program = (struct halo_native_program *)native->program;
+		block->stage_mask = native->stage_mask;
+		for (stage = 0; stage < HALO_NATIVE_STAGES; stage++)
+			block->samplers[stage] = native->samplers[stage];
+		if (textures_from_device)
+		{
+			/* (stages 4..7: the textures bound on the device's 0..3 now) */
+			for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+			{
+				const D3DBaseTexture *texture = device.textures[stage];
+
+				block->textures[stage + 4] = NULL;
+				block->lod_bias[stage + 4] = dword_to_float(D3D__TextureState[stage][D3DTSS_MIPMAPLODBIAS]);
+				if ((native->stage_mask & (1UL << (stage + 4))) && texture && texture->Data &&
+					!(block->textures[stage + 4] = record_texture_current(stage)))
+				{
+					layer_leave();
+					return 0;
+				}
+			}
+		}
+		block->fragment_values = NULL;
+		if (native->fragment_value_count &&
+			!(block->fragment_values = ring_copy(native->fragment_values, native->fragment_value_count * sizeof(float) * 4)))
+		{
+			layer_leave();
+			return 0;
+		}
+		if (native->vertex_value_count)
+		{
+			const void *values = ring_copy(native->vertex_values, native->vertex_value_count * sizeof(float) * 4);
+
+			if (!values)
+			{
+				layer_leave();
+				return 0;
+			}
+			record->draw.vertex_chunks[VITA_VC_B] = values;
+		}
+		record->draw.native = block;
+	}
+	if (indices && index_count)
+	{
+		const unsigned short *copy = ring_copy(indices, index_count * sizeof(unsigned short));
+
+		if (!copy)
+		{
+			layer_leave();
+			return 0;
+		}
+		record->draw.indices = copy;
+	}
+	record->draw.index_count = indices ? index_count : record->draw.index_count;
+	layer_leave();
+	return 1;
 }
 
 /* a native program's shaders, asked for until there is an answer (the
