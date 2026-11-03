@@ -4982,6 +4982,11 @@ bound (rasterizer_xbox.c binds a texture still loading by a copy of the
 default texture's header). Such a blended draw is left out until the bitmap
 is in: the stand-ins are opaque white or grey, which the blended passes (the
 assault rifle's compass, decals, effects) drew as white blocks. */
+/* (a native draw being recorded: the stages its program samples, bit per
+stage, with bit 31 set; 0 otherwise - its stages are not the pixel
+shader's, record_native) */
+static unsigned long native_recording_stages;
+
 static BOOL draw_samples_stand_in(void)
 {
 	DWORD modes = D3D__RenderState[D3DRS_PSTEXTUREMODES];
@@ -4998,7 +5003,9 @@ static BOOL draw_samples_stand_in(void)
 	{
 		const D3DBaseTexture *texture = device.textures[stage];
 
-		if (((modes >> (stage * 5)) & 0x1f) && texture >= &d3d_stand_in_textures[0] &&
+		BOOL sampled = native_recording_stages ? (native_recording_stages >> stage) & 1 : ((modes >> (stage * 5)) & 0x1f) != 0;
+
+		if (sampled && texture >= &d3d_stand_in_textures[0] &&
 			texture < &d3d_stand_in_textures[d3d_stand_in_texture_count])
 		{
 			if (stats.stand_in_draws_left_out++ < 4)
@@ -9011,7 +9018,12 @@ static struct render_record *record_native(const struct halo_native_draw *native
 	if (!native_arenas[state_arena_index] || native_blocks_used >= NATIVE_BLOCKS_PER_FRAME)
 		return NULL;
 	block = &native_arenas[state_arena_index][native_blocks_used];
+	/* (a blended draw sampling a texture still loading is left out, as the
+	Direct3D draws are: draw_samples_stand_in, by the native program's
+	stages) */
+	native_recording_stages = (native->stage_mask & 0xf) | 0x80000000UL;
 	record = command_begin(_command_draw);
+	native_recording_stages = 0;
 	if (!record)
 		return NULL;
 	native_blocks_used++;
