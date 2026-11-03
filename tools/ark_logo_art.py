@@ -28,7 +28,7 @@ def logo(width=1024, height=256, scale=4):
     # drawn at 4x and brought down: smooth edges
     W, H = width * scale, height * scale
     pad = 40 * scale
-    # PROJECT large, ARK smaller under its left end, overlapping its foot as VITA did HALO CE
+    # PROJECT large, ARK smaller under its left end, clear of it
     probe = ImageFont.truetype(FONT, 200)
     word = probe.getbbox('PROJECT')
     fit = (W - 2 * pad) / (word[2] - word[0])
@@ -36,13 +36,18 @@ def logo(width=1024, height=256, scale=4):
     small = ImageFont.truetype(FONT, max(8, int(200 * fit * .62)))
     big_box, small_box = font.getbbox('PROJECT'), small.getbbox('ARK')
     big_h, small_h = big_box[3] - big_box[1], small_box[3] - small_box[1]
-    overlap = int(big_h * .08)
+    overlap = -int(big_h * .12)  # (clear space between the words: the glow of one never meets the other)
     total_h = big_h + small_h - overlap
+    total_h += 22 * scale + big_h * .12
     top = (H - total_h) / 2
     x0 = (W - (big_box[2] - big_box[0])) / 2 - big_box[0]
     blue = layer_for('PROJECT', font, (W, H), (x0, top - big_box[1]))
-    orange = layer_for('ARK', small, (W, H), (x0 + (big_box[0] - small_box[0]) + 8 * scale,
-                                              top + big_h - overlap - small_box[1]))
+    # (the real pixels: PROJECT's lowest edge, then ARK set just under it, with room for the glow)
+    foot = blue.getbbox()[3]
+    clear = 22 * scale
+    orange = layer_for('ARK', small, (W, H), (x0 + (big_box[0] - small_box[0]) + 8 * scale, 0))
+    orange_top = orange.getbbox()[1]
+    orange = layer_for('ARK', small, (W, H), (x0 + (big_box[0] - small_box[0]) + 8 * scale, foot + clear - orange_top))
     out = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     for mask, top, bottom, glow_colour in ((blue, BLUE_TOP, BLUE_BOTTOM, BLUE_GLOW),
                                            (orange, ORANGE_TOP, ORANGE_BOTTOM, ORANGE_GLOW)):
