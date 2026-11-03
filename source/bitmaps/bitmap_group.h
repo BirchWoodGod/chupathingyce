@@ -29,10 +29,17 @@ pixels (the HUD, interface drawing, the screen effects' maps): its first
 level's, also when a Custom Edition map's large texture is drawn from its
 second (levels_dropped), whose own size is half that - or from a lower
 level still, a Halo 2 level's streamed texture's base (h2_texture_stream.c) */
+/* (an Xbox map's or a Halo 2 level's record holds the Xbox's padding there:
+only 1, a Custom Edition map's, and a count marked by h2_texture_stream.c
+with BITMAP_LEVELS_DROPPED_STREAM count) */
+#define BITMAP_LEVELS_DROPPED_STREAM 0x100
+#define bitmap_levels_dropped(bitmap) \
+	(((bitmap)->levels_dropped & BITMAP_LEVELS_DROPPED_STREAM) ? ((bitmap)->levels_dropped & 0xF) : \
+		((bitmap)->levels_dropped == 1 ? 1 : 0))
 #define bitmap_placed_width(bitmap) \
-	((short)((bitmap)->width << ((bitmap)->levels_dropped >= 1 && (bitmap)->levels_dropped <= 8 ? (bitmap)->levels_dropped : 0)))
+	((short)((bitmap)->width << bitmap_levels_dropped(bitmap)))
 #define bitmap_placed_height(bitmap) \
-	((short)((bitmap)->height << ((bitmap)->levels_dropped >= 1 && (bitmap)->levels_dropped <= 8 ? (bitmap)->levels_dropped : 0)))
+	((short)((bitmap)->height << bitmap_levels_dropped(bitmap)))
 
 /* ---------- structures */
 

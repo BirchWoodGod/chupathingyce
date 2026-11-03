@@ -276,8 +276,8 @@ static boolean source_make(struct bitmap_data *bitmap, long tag_index, unsigned 
 		h2_texture_stream.skipped_format++;
 		return FALSE;
 	}
-	if (!TEST_FLAG(bitmap->flags, _stream_bitmap_cached_bit) || bitmap->cache_block_index != NONE || bitmap->base_address ||
-		bitmap->levels_dropped)
+	/* (levels_dropped holds the Xbox's padding in a level's record: not read) */
+	if (!TEST_FLAG(bitmap->flags, _stream_bitmap_cached_bit) || bitmap->cache_block_index != NONE || bitmap->base_address)
 	{
 		h2_texture_stream.skipped_other++;
 		return FALSE;
@@ -340,7 +340,7 @@ static boolean source_make(struct bitmap_data *bitmap, long tag_index, unsigned 
 	bitmap->width = (short)((unsigned long)bitmap->width >> dropped);
 	bitmap->height = (short)((unsigned long)bitmap->height >> dropped);
 	bitmap->mipmap_count = (short)(bitmap->mipmap_count - (short)dropped);
-	bitmap->levels_dropped = (short)dropped;
+	bitmap->levels_dropped = (short)(BITMAP_LEVELS_DROPPED_STREAM | dropped);
 	h2_texture_stream.source_count++;
 	h2_texture_stream.base_total += base_bytes;
 	h2_texture_stream.detail_total += prefix;
@@ -421,8 +421,10 @@ int h2_texture_stream_enabled(void)
 	static int enabled = -1;
 	if (enabled < 0)
 	{
+		/* on by default for Halo 2 levels (the only maps it touches) since
+		the Vita3K image check of Nov 3; HALO_H2_TEXTURE_STREAMING=0 off */
 		char const *setting = getenv("HALO_H2_TEXTURE_STREAMING");
-		enabled = setting && atoi(setting) != 0;
+		enabled = !setting || atoi(setting) != 0;
 	}
 	return enabled;
 }
