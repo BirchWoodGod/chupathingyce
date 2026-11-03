@@ -720,6 +720,7 @@ static void render_window(
 			}
 			stream_before = stream_after;
 			immediate_before = immediate_after;
+			marks = structure_render_merge_marks();
 #endif
 
 		RENDER_PHASE_BEGIN_ID(36, "decals_light");
@@ -751,9 +752,13 @@ static void render_window(
 		RENDER_PHASE_END(32, "decals");
 
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+			/* (the decals drew but marked nothing: every surface) */
 			halo_render_draw_counts(&stream_after, &immediate_after);
-			if (stream_after != stream_before || immediate_after != immediate_before)
+			if ((stream_after != stream_before || immediate_after != immediate_before) &&
+				structure_render_merge_marks() == marks)
+			{
 				structure_render_merge_touch_all();
+			}
 		}
 #endif
 		RENDER_PHASE_BEGIN_ID(8, "structure_diffuse");

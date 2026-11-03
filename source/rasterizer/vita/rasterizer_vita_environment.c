@@ -55,7 +55,8 @@ pass each run is split by its surfaces: the marked keep the lightmap draw
 and get their diffuse draw as before; the others are drawn once by the copy
 with the merged program - the lightmap's colour as the pass leaves it in the
 8-bit target (rounded to 8 bits), times the diffuse program's colour as the
-pass's blend does (DESTCOLOR, ZERO; a Halo 2 level's doubling DESTCOLOR,
+pass's blend takes it (rounded to 8 bits too: the blend's source in an
+8-bit target) and multiplies (each product rounded to 8 bits) (DESTCOLOR, ZERO; a Halo 2 level's doubling DESTCOLOR,
 SRCCOLOR), alpha likewise when the pass writes alpha, the lightmap's when
 not. A hold the ring cannot take, or a run the diffuse pass would not draw
 natively, stays as the two passes. */
@@ -1286,13 +1287,13 @@ static struct halo_native_program *vita_merged_program(
 	f += snprintf(fragment + f, size - f,
 		"\tdf = result;\n\t}\n"
 		"\tfloat4 dst = floor(saturate((float4)lm) * 255.0 + 0.5) / 255.0;\n"
-		"\tfloat4 src = saturate((float4)df);\n"
+		"\tfloat4 src = floor(saturate((float4)df) * 255.0 + 0.5) / 255.0;\n"
 		"\tfloat4 o;\n"
 		"\to.rgb = %s;\n"
 		"\to.a = %s;\n"
 		"\treturn %s;\n}\n",
-		key->overbright ? "src.rgb * dst.rgb + dst.rgb * src.rgb" : "src.rgb * dst.rgb",
-		!key->alpha_written ? "dst.a" : key->overbright ? "src.a * dst.a + dst.a * src.a" : "src.a * dst.a",
+		key->overbright ? "floor(src.rgb * dst.rgb * 255.0 + 0.5) / 255.0 * 2.0" : "src.rgb * dst.rgb",
+		!key->alpha_written ? "dst.a" : key->overbright ? "floor(src.a * dst.a * 255.0 + 0.5) / 255.0 * 2.0" : "src.a * dst.a",
 		key->overbright ? "saturate(o)" : "o");
 	if (v >= size - 1 || f >= size - 1)
 	{
