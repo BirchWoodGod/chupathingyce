@@ -59,6 +59,12 @@ static BOOL arena_reserved = FALSE;
 static pthread_mutex_t arena_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *custom_edition_tag_cache = NULL;
 static unsigned long window_floor_page(void);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+#define SIDE_BLOCKS
+/* (the side blocks, below) */
+static BOOL side_free(void *address);
+static unsigned long side_block_size(const void *address);
+#endif
 
 #ifdef HALO_VITA
 /* no page protection on the Vita: protections are only recorded */
@@ -484,6 +490,12 @@ void platform_contiguous_census(const char *when)
 	}
 	pthread_mutex_unlock(&arena_lock);
 	platform_log("window census: largest free run %lu KB", platform_contiguous_largest_free() / 1024);
+	{
+		unsigned long side_blocks, side_bytes = platform_contiguous_side_usage(&side_blocks);
+
+		platform_log("window census: side blocks (outside the window) %lu KB in %lu blocks", side_bytes / 1024,
+			side_blocks);
+	}
 #else
 	(void)when;
 #endif
@@ -675,8 +687,13 @@ unsigned long platform_contiguous_block_size(const void *address)
 {
 	unsigned long first, count;
 
+#ifdef SIDE_BLOCKS
+	if (!platform_is_contiguous(address))
+		return side_block_size(address);
+#else
 	if (!platform_is_contiguous(address))
 		return 0;
+#endif
 	first = ((unsigned long)address - PLATFORM_CONTIGUOUS_BASE) / PAGE_SIZE_BYTES;
 	pthread_mutex_lock(&arena_lock);
 	count = block_page_count[first];
@@ -774,8 +791,16 @@ void platform_contiguous_free(void *address)
 {
 	unsigned long first, count, page;
 
+#ifdef SIDE_BLOCKS
+	if (!platform_is_contiguous(address))
+	{
+		side_free(address);
+		return;
+	}
+#else
 	if (!platform_is_contiguous(address))
 		return;
+#endif
 	first = ((unsigned long)address - PLATFORM_CONTIGUOUS_BASE) / PAGE_SIZE_BYTES;
 	pthread_mutex_lock(&arena_lock);
 	count = block_page_count[first];
@@ -792,6 +817,427 @@ void platform_contiguous_free(void *address)
 	}
 	pthread_mutex_unlock(&arena_lock);
 }
+
+/* ---------- the side blocks
+
+The menus' pictures (menu_tags.c's Direct3D textures: 11 MB in 304 blocks
+at 1.2.0's main menu, read again in a game for its pause screens) need not
+be in the window: no campaign save points into them, the GPU never reads
+them where they are (vita_textures.c decodes them into its pool), and the
+window's room under v1.0's top is what Halo 2's levels and the campaign's
+missions run short of. Made between platform_contiguous_side_begin and end,
+their memory comes from blocks of their own, 1 MB each holding the small
+pictures and one for each picture over 512 KB, given back when emptied: on
+the Vita user RAM, in the gxm-null harness pages mapped above its window.
+A side block's address goes through PLATFORM_VIRTUAL_TO_PHYSICAL and back
+as the window's do (on the Vita the arithmetic is modulo 2^32, in the
+harness the mask keeps it). None to be had: the window, as before (and on
+the PC tiers, whose window has room enough, always). The pictures are the
+same; Halo CE's menus draw as they did. */
+
+static pthread_t side_thread;
+static int side_depth;
+
+void platform_contiguous_side_begin(void)
+{
+	pthread_mutex_lock(&arena_lock);
+	side_thread = pthread_self();
+	side_depth++;
+	pthread_mutex_unlock(&arena_lock);
+}
+
+void platform_contiguous_side_end(void)
+{
+	pthread_mutex_lock(&arena_lock);
+	if (side_depth > 0)
+		side_depth--;
+	pthread_mutex_unlock(&arena_lock);
+}
+
+BOOL platform_contiguous_side_wanted(void)
+{
+	BOOL wanted;
+
+	pthread_mutex_lock(&arena_lock);
+	wanted = side_depth > 0 && pthread_equal(side_thread, pthread_self());
+	pthread_mutex_unlock(&arena_lock);
+	return wanted;
+}
+
+#ifdef SIDE_BLOCKS
+void vita_texture_decodes_quiesce(void);
+
+#define SIDE_CHUNK_PAGES 256 /* 1 MB */
+#define SIDE_CHUNK_COUNT 64
+
+/* a side block: 1 MB of pages for small pictures, or one picture's */
+struct side_chunk
+{
+	unsigned long base; /* 0: none */
+	unsigned long pages;
+	unsigned long used;
+	int uid;
+	BOOL single;
+	/* (emptied, being given back: no block's, nor the slot free yet) */
+	BOOL retiring;
+	/* (small) per page: its block's pages at its first, 0xFFFF inside one */
+	unsigned short blocks[SIDE_CHUNK_PAGES];
+	/* (vita_memory_watch.c) per page, or per 1/256 of a single one; kept
+	with the slot, so a lookup racing a block given back reads no memory
+	freed */
+	unsigned long generations[SIDE_CHUNK_PAGES];
+};
+
+static struct side_chunk side_chunks[SIDE_CHUNK_COUNT];
+static pthread_mutex_t side_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* a side block's memory: on the Vita user RAM (vita_gxm.c), in the harness
+pages mapped at slot's place in a range of its own above the window, where
+PLATFORM_VIRTUAL_TO_PHYSICAL's mask and back keep the address */
+#ifdef HALO_VITA
+void *vgxm_user_block_alloc(const char *name, unsigned long size, int *uid);
+void vgxm_user_block_free(void *base, int uid);
+
+static void *side_memory_alloc(unsigned long slot, unsigned long bytes, int *uid)
+{
+	(void)slot;
+	return vgxm_user_block_alloc("halo_menu_pictures", bytes, uid);
+}
+
+static void side_memory_free(void *base, unsigned long bytes, int uid)
+{
+	(void)bytes;
+	vgxm_user_block_free(base, uid);
+}
+#else
+#define SIDE_RANGE_BASE (PLATFORM_CONTIGUOUS_BASE + PLATFORM_CONTIGUOUS_SIZE)
+#define SIDE_SLOT_BYTES 0x400000UL /* 4 MB */
+
+static void *side_memory_alloc(unsigned long slot, unsigned long bytes, int *uid)
+{
+	static int reserved = 0;
+	void *base = (void *)(SIDE_RANGE_BASE + slot * SIDE_SLOT_BYTES);
+
+	if (bytes > SIDE_SLOT_BYTES)
+		return NULL;
+	if (!reserved)
+	{
+		void *range = mmap((void *)SIDE_RANGE_BASE, SIDE_CHUNK_COUNT * SIDE_SLOT_BYTES, PROT_NONE,
+			MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+
+		reserved = range == (void *)SIDE_RANGE_BASE ? 1 : -1;
+		if (range != MAP_FAILED && reserved < 0)
+			munmap(range, SIDE_CHUNK_COUNT * SIDE_SLOT_BYTES);
+		if (reserved < 0)
+			platform_log("memory: no room for the side blocks at 0x%08lx: the menus' pictures in the window",
+				(unsigned long)SIDE_RANGE_BASE);
+	}
+	if (reserved < 0 || mmap(base, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != base)
+		return NULL;
+	*uid = 0;
+	return base;
+}
+
+static void side_memory_free(void *base, unsigned long bytes, int uid)
+{
+	(void)uid;
+	mmap(base, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+}
+#endif
+
+/* (under side_lock) the chunk address is in, or NULL */
+static struct side_chunk *side_chunk_of(unsigned long address)
+{
+	long index;
+
+	for (index = 0; index < SIDE_CHUNK_COUNT; index++)
+	{
+		struct side_chunk *chunk = &side_chunks[index];
+
+		if (chunk->base && !chunk->retiring && address >= chunk->base &&
+			address - chunk->base < chunk->pages * PAGE_SIZE_BYTES)
+			return chunk;
+	}
+	return NULL;
+}
+
+/* (under side_lock) the first of count free pages in a small chunk, or -1 */
+static long side_chunk_fit(struct side_chunk *chunk, unsigned long count)
+{
+	unsigned long page = 0, run = 0;
+
+	if (chunk->single || chunk->retiring)
+		return -1;
+	for (page = 0; page < chunk->pages; page++)
+	{
+		run = chunk->blocks[page] ? 0 : run + 1;
+		if (run == count)
+			return (long)(page + 1 - count);
+	}
+	return -1;
+}
+
+static struct side_chunk *side_chunk_new(unsigned long pages, BOOL single)
+{
+	struct side_chunk *chunk = NULL;
+	long index;
+	int uid = -1;
+	void *base;
+
+	for (index = 0; index < SIDE_CHUNK_COUNT && !chunk; index++)
+		if (!side_chunks[index].base)
+			chunk = &side_chunks[index];
+	if (!chunk)
+		return NULL;
+	base = side_memory_alloc((unsigned long)(chunk - side_chunks), pages * PAGE_SIZE_BYTES, &uid);
+	if (!base)
+		return NULL;
+	memset(chunk->blocks, 0, sizeof(chunk->blocks));
+	chunk->pages = pages;
+	chunk->used = 0;
+	chunk->uid = uid;
+	chunk->single = single;
+	chunk->retiring = FALSE;
+	chunk->base = (unsigned long)base;
+	return chunk;
+}
+
+void *platform_contiguous_side_alloc(unsigned long size, unsigned long alignment)
+{
+	unsigned long count = (size + PAGE_SIZE_BYTES - 1) / PAGE_SIZE_BYTES;
+	struct side_chunk *chunk = NULL;
+	long first = -1, index;
+	void *address;
+
+	if (!count)
+		count = 1;
+	/* (the blocks are page-aligned, no more) */
+	if (alignment > PAGE_SIZE_BYTES)
+		return NULL;
+	pthread_mutex_lock(&side_lock);
+	if (count > SIDE_CHUNK_PAGES / 2)
+	{
+		chunk = side_chunk_new(count, TRUE);
+		first = chunk ? 0 : -1;
+	}
+	else
+	{
+		for (index = 0; index < SIDE_CHUNK_COUNT && first < 0; index++)
+			if (side_chunks[index].base && (first = side_chunk_fit(&side_chunks[index], count)) >= 0)
+				chunk = &side_chunks[index];
+		if (first < 0 && (chunk = side_chunk_new(SIDE_CHUNK_PAGES, FALSE)) != NULL)
+			first = 0;
+	}
+	if (first < 0)
+	{
+		pthread_mutex_unlock(&side_lock);
+		return NULL;
+	}
+	if (!chunk->single)
+	{
+		unsigned long page;
+
+		for (page = (unsigned long)first; page < (unsigned long)first + count; page++)
+			chunk->blocks[page] = 0xFFFF;
+		chunk->blocks[first] = (unsigned short)count;
+	}
+	chunk->used += count;
+	address = (void *)(chunk->base + (unsigned long)first * PAGE_SIZE_BYTES);
+	pthread_mutex_unlock(&side_lock);
+	memset(address, 0, count * PAGE_SIZE_BYTES);
+	memory_watch_forget(address, count * PAGE_SIZE_BYTES);
+	return address;
+}
+
+/* the side block's bytes at address, freed: TRUE if it was one */
+static BOOL side_free(void *address)
+{
+	struct side_chunk *chunk;
+	unsigned long first, count, bytes = 0;
+	int uid = -1;
+	void *base = NULL;
+
+	pthread_mutex_lock(&side_lock);
+	chunk = side_chunk_of((unsigned long)address);
+	if (!chunk)
+	{
+		pthread_mutex_unlock(&side_lock);
+		return FALSE;
+	}
+	first = ((unsigned long)address - chunk->base) / PAGE_SIZE_BYTES;
+	count = chunk->single ? (first ? 0 : chunk->pages) : chunk->blocks[first] != 0xFFFF ? chunk->blocks[first] : 0;
+	pthread_mutex_unlock(&side_lock);
+	if (!count)
+		return TRUE;
+	memory_watch_forget(address, count * PAGE_SIZE_BYTES);
+	pthread_mutex_lock(&side_lock);
+	if (!chunk->single)
+	{
+		unsigned long page;
+
+		for (page = first; page < first + count; page++)
+			chunk->blocks[page] = 0;
+	}
+	chunk->used -= count;
+	if (!chunk->used)
+	{
+		/* (emptied: given back - its pages no longer readable, so no
+		texture decodes from them again) */
+		base = (void *)chunk->base;
+		bytes = chunk->pages * PAGE_SIZE_BYTES;
+		uid = chunk->uid;
+		chunk->retiring = TRUE;
+	}
+	pthread_mutex_unlock(&side_lock);
+	if (base)
+	{
+		/* (a decode in the background may still be reading it) */
+		vita_texture_decodes_quiesce();
+		side_memory_free(base, bytes, uid);
+		pthread_mutex_lock(&side_lock);
+		chunk->base = 0;
+		chunk->retiring = FALSE;
+		pthread_mutex_unlock(&side_lock);
+	}
+	return TRUE;
+}
+
+static unsigned long side_block_size(const void *address)
+{
+	struct side_chunk *chunk;
+	unsigned long first, count = 0;
+
+	pthread_mutex_lock(&side_lock);
+	chunk = side_chunk_of((unsigned long)address);
+	if (chunk)
+	{
+		first = ((unsigned long)address - chunk->base) / PAGE_SIZE_BYTES;
+		count = chunk->single ? (first ? 0 : chunk->pages) : chunk->blocks[first] != 0xFFFF ? chunk->blocks[first] : 0;
+	}
+	pthread_mutex_unlock(&side_lock);
+	return count * PAGE_SIZE_BYTES;
+}
+
+BOOL platform_contiguous_readable(const void *address, unsigned long size)
+{
+	struct side_chunk *chunk;
+	unsigned long value = (unsigned long)address;
+	BOOL readable;
+
+	if (!size)
+		size = 1;
+	if (platform_is_contiguous(address))
+		return platform_is_contiguous((const char *)address + size - 1);
+	pthread_mutex_lock(&side_lock);
+	chunk = side_chunk_of(value);
+	readable = chunk && value - chunk->base + size <= chunk->pages * PAGE_SIZE_BYTES;
+	pthread_mutex_unlock(&side_lock);
+	return readable;
+}
+
+/* (under side_lock) the generation slots of a chunk's pages */
+static unsigned long side_slot(struct side_chunk *chunk, unsigned long address)
+{
+	unsigned long page = (address - chunk->base) / PAGE_SIZE_BYTES;
+
+	if (page >= chunk->pages)
+		page = chunk->pages - 1;
+	return page * SIDE_CHUNK_PAGES / chunk->pages;
+}
+
+void platform_contiguous_side_mark(unsigned long address, unsigned long size, unsigned long serial)
+{
+	struct side_chunk *chunk;
+
+	pthread_mutex_lock(&side_lock);
+	chunk = side_chunk_of(address);
+	if (chunk && size)
+	{
+		unsigned long slot, last = side_slot(chunk, address + size - 1);
+
+		for (slot = side_slot(chunk, address); slot <= last; slot++)
+			chunk->generations[slot] = serial;
+	}
+	pthread_mutex_unlock(&side_lock);
+}
+
+unsigned long platform_contiguous_side_generation(unsigned long address, unsigned long size)
+{
+	struct side_chunk *chunk;
+	unsigned long newest = 0;
+
+	pthread_mutex_lock(&side_lock);
+	chunk = side_chunk_of(address);
+	if (chunk && size)
+	{
+		unsigned long slot, last = side_slot(chunk, address + size - 1);
+
+		for (slot = side_slot(chunk, address); slot <= last; slot++)
+			if (chunk->generations[slot] > newest)
+				newest = chunk->generations[slot];
+	}
+	pthread_mutex_unlock(&side_lock);
+	return newest;
+}
+
+unsigned long platform_contiguous_side_usage(unsigned long *blocks)
+{
+	unsigned long bytes = 0, count = 0, page;
+	long index;
+
+	pthread_mutex_lock(&side_lock);
+	for (index = 0; index < SIDE_CHUNK_COUNT; index++)
+	{
+		struct side_chunk *chunk = &side_chunks[index];
+
+		if (!chunk->base)
+			continue;
+		bytes += chunk->used * PAGE_SIZE_BYTES;
+		if (chunk->single)
+			count++;
+		else
+			for (page = 0; page < chunk->pages; page++)
+				count += chunk->blocks[page] && chunk->blocks[page] != 0xFFFF;
+	}
+	pthread_mutex_unlock(&side_lock);
+	if (blocks)
+		*blocks = count;
+	return bytes;
+}
+#else
+void *platform_contiguous_side_alloc(unsigned long size, unsigned long alignment)
+{
+	(void)size;
+	(void)alignment;
+	return NULL;
+}
+
+BOOL platform_contiguous_readable(const void *address, unsigned long size)
+{
+	return platform_is_contiguous(address) && platform_is_contiguous((const char *)address + (size ? size - 1 : 0));
+}
+
+void platform_contiguous_side_mark(unsigned long address, unsigned long size, unsigned long serial)
+{
+	(void)address;
+	(void)size;
+	(void)serial;
+}
+
+unsigned long platform_contiguous_side_generation(unsigned long address, unsigned long size)
+{
+	(void)address;
+	(void)size;
+	return 0;
+}
+
+unsigned long platform_contiguous_side_usage(unsigned long *blocks)
+{
+	if (blocks)
+		*blocks = 0;
+	return 0;
+}
+#endif
 
 /* ---------- XAPI */
 

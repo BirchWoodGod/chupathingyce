@@ -147,8 +147,11 @@ unsigned long memory_watch_generation(unsigned long address, unsigned long size)
 {
 	unsigned long first, last, page, newest = 0;
 
-	if (!size || !platform_is_contiguous((void *)address))
+	if (!size)
 		return 0;
+	/* (a side block's, xbox_memory.c: written by the host alone) */
+	if (!platform_is_contiguous((void *)address))
+		return platform_contiguous_side_generation(address, size);
 	first = page_index(address);
 	last = page_index(address + size - 1);
 	if (last >= WATCH_PAGE_COUNT)
@@ -193,8 +196,13 @@ void memory_watch_forget(void *address, unsigned long size)
 	unsigned long start = (unsigned long)address;
 	unsigned long first, last, page;
 
-	if (!size || !platform_is_contiguous(address))
+	if (!size)
 		return;
+	if (!platform_is_contiguous(address))
+	{
+		platform_contiguous_side_mark(start, size, __sync_add_and_fetch(&current_generation, 1));
+		return;
+	}
 	first = page_index(start);
 	last = page_index(start + size - 1);
 	if (last >= WATCH_PAGE_COUNT)

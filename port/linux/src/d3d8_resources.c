@@ -23,9 +23,11 @@ static void *resource_data(DWORD data)
 
 static void *allocate_resource_memory(unsigned long size)
 {
-	void *memory = platform_contiguous_alloc(size, D3DTEXTURE_ALIGNMENT,
-		PLATFORM_ANY_PHYSICAL_ADDRESS, PAGE_READWRITE);
+	/* (the menus' pictures: out of the window when they can be, xbox_memory.c) */
+	void *memory = platform_contiguous_side_wanted() ? platform_contiguous_side_alloc(size, D3DTEXTURE_ALIGNMENT) : NULL;
 
+	if (!memory)
+		memory = platform_contiguous_alloc(size, D3DTEXTURE_ALIGNMENT, PLATFORM_ANY_PHYSICAL_ADDRESS, PAGE_READWRITE);
 	if (!memory)
 		platform_log("Direct3D: out of contiguous memory for a %lu byte resource", size);
 	return memory;

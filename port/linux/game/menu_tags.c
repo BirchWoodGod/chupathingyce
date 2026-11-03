@@ -62,6 +62,11 @@ void platform_log(char const *format, ...);
 void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
 int platform_halo_pc_resource_map(const char *maps_directory, const char *name, char *path, unsigned long path_size);
 void platform_contiguous_usage(unsigned long *used, unsigned long *free_bytes);
+/* (xbox_memory.c: the side blocks the menus' pictures are made in) */
+void platform_contiguous_side_begin(void);
+void platform_contiguous_side_end(void);
+unsigned long platform_contiguous_side_usage(unsigned long *blocks);
+void platform_contiguous_census(const char *when);
 unsigned long long vita_host_time_us(void);
 
 /* cache_files.c's (port) */
@@ -2375,6 +2380,7 @@ static boolean menu_tags_art_load(void)
 	struct menu_resource_file bitmaps, locale;
 	unsigned long long started = vita_host_time_us();
 	unsigned long heap_before, heap_capacity, window_before, window_free, heap_after, window_after;
+	unsigned long side_before, side_after;
 	boolean success = TRUE;
 	long index;
 
@@ -2393,12 +2399,18 @@ static boolean menu_tags_art_load(void)
 		halo_menus_art_release();
 		return FALSE;
 	}
+	/* (their textures out of the window, which no campaign save nor the GPU
+	needs them in: xbox_memory.c's side blocks) */
+	side_before = platform_contiguous_side_usage(NULL);
+	platform_contiguous_side_begin();
 	for (index = 0; index < menu_tags.bitmap_resource_count && success; index++)
 		success = menu_resource_bitmap_load(&bitmaps, &menu_tags.bitmap_resources[index]);
 	for (index = 0; index < menu_tags.string_resource_count && success; index++)
 		success = menu_resource_strings_load(&locale, &menu_tags.string_resources[index]);
 	for (index = 0; index < menu_tags.png_frame_count && success; index++)
 		success = menu_png_frame_load(&menu_tags.png_frames[index]);
+	platform_contiguous_side_end();
+	side_after = platform_contiguous_side_usage(NULL);
 	menu_resource_close(&bitmaps, TRUE);
 	menu_resource_close(&locale, TRUE);
 	success = success && !build.failed;
@@ -2407,12 +2419,12 @@ static boolean menu_tags_art_load(void)
 	/* (after the measure: what was read ahead was there before it too) */
 	halo_menus_art_release();
 	platform_log("menus: the Halo PC pictures and text %s in %lu ms (%ld bitmaps, %ld string lists, %ld PNGs); "
-		"C heap %+ld KB, memory window %+ld KB (%lu KB free)",
+		"C heap %+ld KB, memory window %+ld KB (%lu KB free), outside it %+ld KB",
 		success ? "read" : "could not be read", (unsigned long)((vita_host_time_us() - started) / 1000),
 		menu_tags.bitmap_resource_count, menu_tags.string_resource_count, menu_tags.png_frame_count,
 		((long)heap_after - (long)heap_before) / 1024, ((long)window_after - (long)window_before) / 1024,
-		window_free / 1024);
-	{ void platform_contiguous_census(const char *when); platform_contiguous_census("the menus' pictures read"); }
+		window_free / 1024, ((long)side_after - (long)side_before) / 1024);
+	platform_contiguous_census("the menus' pictures read");
 	return success;
 }
 
