@@ -2573,7 +2573,7 @@ static unsigned long fragment_shader_get(const struct nv2a_pixel_shader_key *key
 
 		for (each = source; *each; each++)
 			source_hash = (source_hash ^ (unsigned char)*each) * 1099511628211ull;
-		platform_log("fragment program %016llx: phase %s, texture modes %08lx, combiners %lu, alpha test %d, fog %d", source_hash,
+		platform_log("fragment program %016llx (key %08lx): phase %s, texture modes %08lx, combiners %lu, alpha test %d, fog %d", source_hash, hash,
 			phase >= 0 && phase < 64 && halo_render_phase_names[phase] ? halo_render_phase_names[phase] : "?",
 			(unsigned long)key->texture_modes, (unsigned long)(key->combiner_state[D3DRS_PSCOMBINERCOUNT] & 0xff),
 			(int)key->alpha_test_function, (int)key->fog_enable);

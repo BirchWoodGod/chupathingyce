@@ -89,6 +89,88 @@ enum
 	_mode_dot_reflect_specular_constant = 0x12,
 };
 
+/* (perf/vita-fable) HALO_FRAG_RANGE_CLAMPS=1: the clamps the combiner
+emulation wraps around every input (max(x, 0), 1 - clamp(x, 0, 1)) and
+every stage result (clamp(x, -1, 1)) are emitted only where the value can
+leave the clamped range. Each register's value range is tracked as an
+interval through the program: textures sampled from normalized formats,
+the constants (pixel32 colours), v0/v1 (the vertex program saturates its
+colours), fog and the registers a stage wrote (its result's interval) are
+known, so most clamps are identities in every frame and go; a product or
+sum that can leave the range keeps its clamp. The same values, fewer
+instructions a fragment (the Vita's GPU frame is fragment-program bound).
+0 (the default until the shipped pack is rebuilt): every clamp, as before -
+the Cg text, and so each program's pack hash, unchanged. */
+struct range { float lo, hi; };
+static const struct range range_unknown = { -1.0e30f, 1.0e30f };
+static const struct range range_unit = { 0.0f, 1.0f };
+static const struct range range_zero = { 0.0f, 0.0f };
+static struct range register_rgb_range[16], register_alpha_range[16];
+static int range_clamps_enabled(void)
+{
+	static int enabled = -1;
+
+	if (enabled < 0)
+	{
+		const char *setting = getenv("HALO_FRAG_RANGE_CLAMPS");
+
+		enabled = setting && atoi(setting) != 0;
+	}
+	return enabled;
+}
+static struct range range_make(float lo, float hi) { struct range r; r.lo = lo < hi ? lo : hi; r.hi = lo < hi ? hi : lo; return r; }
+static struct range range_scale(struct range r, float k) { return range_make(r.lo * k, r.hi * k); }
+static struct range range_offset(struct range r, float d) { return range_make(r.lo + d, r.hi + d); }
+static struct range range_clamp(struct range r, float lo, float hi)
+{
+	return range_make(r.lo < lo ? lo : r.lo > hi ? hi : r.lo, r.hi > hi ? hi : r.hi < lo ? lo : r.hi);
+}
+static struct range range_add(struct range a, struct range b) { return range_make(a.lo + b.lo, a.hi + b.hi); }
+static struct range range_hull(struct range a, struct range b) { return range_make(a.lo < b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi); }
+static struct range range_multiply(struct range a, struct range b)
+{
+	float p[4] = { a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi };
+	struct range r = { p[0], p[0] };
+	int k;
+
+	for (k = 1; k < 4; k++)
+	{
+		if (p[k] < r.lo) r.lo = p[k];
+		if (p[k] > r.hi) r.hi = p[k];
+	}
+	return r;
+}
+static int range_within(struct range r, float lo, float hi) { return r.lo >= lo && r.hi <= hi; }
+static struct range register_range(unsigned long reg, int alpha_channel)
+{
+	if (reg >= 16)
+		return range_zero;
+	return alpha_channel ? register_alpha_range[reg] : register_rgb_range[reg];
+}
+static void ranges_initialize(void)
+{
+	int k;
+
+	for (k = 0; k < 16; k++)
+		register_rgb_range[k] = register_alpha_range[k] = range_unknown;
+	register_rgb_range[_register_zero] = register_alpha_range[_register_zero] = range_zero;
+	register_rgb_range[_register_c0] = register_alpha_range[_register_c0] = range_unit;
+	register_rgb_range[_register_c1] = register_alpha_range[_register_c1] = range_unit;
+	register_rgb_range[_register_fog] = register_alpha_range[_register_fog] = range_unit;
+	register_rgb_range[_register_v0] = register_alpha_range[_register_v0] = range_unit;
+	register_rgb_range[_register_v1] = register_alpha_range[_register_v1] = range_unit;
+	/* (registers 6 and 7 name nothing: register_expression gives zero) */
+	register_rgb_range[6] = register_alpha_range[6] = range_zero;
+	register_rgb_range[7] = register_alpha_range[7] = range_zero;
+	/* t0..t3 as the texture stages leave them (texture_stage), r0/r1 as main sets them */
+	register_rgb_range[_register_r0] = range_zero;
+	register_rgb_range[_register_r1] = register_alpha_range[_register_r1] = range_zero;
+	/* (the final combiner's two: read only there, through saturates) */
+	register_rgb_range[_register_v1r0_sum] = range_make(0.0f, 2.0f);
+	register_rgb_range[_register_ef_product] = range_unit;
+	register_alpha_range[_register_v1r0_sum] = register_alpha_range[_register_ef_product] = range_zero;
+}
+
 /* ---------- combiner inputs */
 
 /* a fragment uniform register by name: fuA[] (BUFFER[0]: the combiner
@@ -141,7 +223,7 @@ static const char *register_expression(unsigned long reg, int stage, BOOL unique
 }
 
 /* one combiner input byte as a float3 (rgb) or float (alpha) expression */
-static void combiner_input(struct xgpu_text *text, unsigned long input, BOOL alpha_portion, int stage,
+static struct range combiner_input(struct xgpu_text *text, unsigned long input, BOOL alpha_portion, int stage,
 	BOOL unique_c0, BOOL unique_c1)
 {
 	unsigned long reg = input & 0x0f;
@@ -149,6 +231,15 @@ static void combiner_input(struct xgpu_text *text, unsigned long input, BOOL alp
 	unsigned long mapping = input & 0xe0;
 	const char *source = register_expression(reg, stage, unique_c0, unique_c1);
 	char value[64];
+	/* the value's range: the alpha channel's or the colour's (an alpha
+	portion reading .b reads the colour's blue); a stage reading the final
+	combiner's registers reads zero */
+	struct range r = (reg == _register_v1r0_sum || reg == _register_ef_product) ? range_zero : register_range(reg, alpha_channel);
+	int trimmed = range_clamps_enabled();
+	/* max(x, 0) is x when x >= 0; clamp(x, 0, 1) is x when x is within */
+	int nonnegative = trimmed && r.lo >= 0.0f;
+	int within_unit = trimmed && range_within(r, 0.0f, 1.0f);
+	struct range c = range_clamp(r, 0.0f, 1.0e30f), u = range_clamp(r, 0.0f, 1.0f);
 
 	if (alpha_portion)
 		snprintf(value, sizeof(value), "%s.%s", source, alpha_channel ? "a" : "b");
@@ -156,17 +247,28 @@ static void combiner_input(struct xgpu_text *text, unsigned long input, BOOL alp
 		snprintf(value, sizeof(value), "(float3)(%s.a)", source);
 	else
 		snprintf(value, sizeof(value), "%s.rgb", source);
-
 	switch (mapping)
 	{
-	case 0x00: xgpu_text_append(text, "max(%s, 0.0h)", value); break;
-	case 0x20: xgpu_text_append(text, "(1.0h - clamp(%s, 0.0h, 1.0h))", value); break;
-	case 0x40: xgpu_text_append(text, "(2.0h * max(%s, 0.0h) - 1.0h)", value); break;
-	case 0x60: xgpu_text_append(text, "(1.0h - 2.0h * max(%s, 0.0h))", value); break;
-	case 0x80: xgpu_text_append(text, "(max(%s, 0.0h) - 0.5h)", value); break;
-	case 0xa0: xgpu_text_append(text, "(0.5h - max(%s, 0.0h))", value); break;
-	case 0xc0: xgpu_text_append(text, "(%s)", value); break;
-	default: xgpu_text_append(text, "(-%s)", value); break;
+	case 0x00:
+		xgpu_text_append(text, nonnegative ? "(%s)" : "max(%s, 0.0h)", value);
+		return c;
+	case 0x20:
+		xgpu_text_append(text, within_unit ? "(1.0h - %s)" : "(1.0h - clamp(%s, 0.0h, 1.0h))", value);
+		return range_make(1.0f - u.hi, 1.0f - u.lo);
+	case 0x40:
+		xgpu_text_append(text, nonnegative ? "(2.0h * %s - 1.0h)" : "(2.0h * max(%s, 0.0h) - 1.0h)", value);
+		return range_offset(range_scale(c, 2.0f), -1.0f);
+	case 0x60:
+		xgpu_text_append(text, nonnegative ? "(1.0h - 2.0h * %s)" : "(1.0h - 2.0h * max(%s, 0.0h))", value);
+		return range_make(1.0f - 2.0f * c.hi, 1.0f - 2.0f * c.lo);
+	case 0x80:
+		xgpu_text_append(text, nonnegative ? "(%s - 0.5h)" : "(max(%s, 0.0h) - 0.5h)", value);
+		return range_offset(c, -0.5f);
+	case 0xa0:
+		xgpu_text_append(text, nonnegative ? "(0.5h - %s)" : "(0.5h - max(%s, 0.0h))", value);
+		return range_make(0.5f - c.hi, 0.5f - c.lo);
+	case 0xc0: xgpu_text_append(text, "(%s)", value); return r;
+	default: xgpu_text_append(text, "(-%s)", value); return range_make(-r.hi, -r.lo);
 	}
 }
 
@@ -177,6 +279,8 @@ static void final_input(struct xgpu_text *text, unsigned long input, BOOL alpha_
 	BOOL alpha_channel = (input & 0x10) != 0;
 	const char *source = register_expression(reg, -1, FALSE, FALSE);
 	char value[64];
+	struct range r = register_range(reg, alpha_channel);
+	int within_unit = range_clamps_enabled() && range_within(r, 0.0f, 1.0f);
 
 	if (alpha_portion)
 		snprintf(value, sizeof(value), "%s.%s", source, alpha_channel ? "a" : "b");
@@ -185,9 +289,9 @@ static void final_input(struct xgpu_text *text, unsigned long input, BOOL alpha_
 	else
 		snprintf(value, sizeof(value), "%s.rgb", source);
 	if (input & 0x20)
-		xgpu_text_append(text, "(1.0h - clamp(%s, 0.0h, 1.0h))", value);
+		xgpu_text_append(text, within_unit ? "(1.0h - %s)" : "(1.0h - clamp(%s, 0.0h, 1.0h))", value);
 	else
-		xgpu_text_append(text, "clamp(%s, 0.0h, 1.0h)", value);
+		xgpu_text_append(text, within_unit ? "(%s)" : "clamp(%s, 0.0h, 1.0h)", value);
 }
 
 static const char *destination_name(unsigned long reg)
@@ -219,6 +323,31 @@ static const char *output_mapping(unsigned long flags)
 	}
 }
 
+/* a stage result's range through its output mapping (output_mapping) */
+static struct range range_output_mapping(unsigned long flags, struct range r)
+{
+	switch (flags & 0x38)
+	{
+	case 0x08: return range_offset(r, -0.5f);
+	case 0x10: return range_scale(r, 2.0f);
+	case 0x18: return range_scale(range_offset(r, -0.5f), 2.0f);
+	case 0x20: return range_scale(r, 4.0f);
+	case 0x30: return range_scale(r, 0.5f);
+	default: return r;
+	}
+}
+
+/* a stage wrote a register's colour or alpha: its range from now on */
+static void range_written(unsigned long reg, BOOL alpha, struct range r)
+{
+	if (reg >= 16 || !destination_name(reg))
+		return;
+	if (alpha)
+		register_alpha_range[reg] = r;
+	else
+		register_rgb_range[reg] = r;
+}
+
 /* ---------- one general combiner stage */
 
 static void combiner_stage(struct xgpu_text *text, const DWORD *state, int stage)
@@ -229,10 +358,14 @@ static void combiner_stage(struct xgpu_text *text, const DWORD *state, int stage
 	BOOL mux_msb = (combiner_count & 0x100) != 0;
 	int portion;
 
+	struct range result_ab[2], result_cd[2], result_sum[2];
+
 	xgpu_text_append(text, "\t/* combiner stage %d */\n\t{\n", stage);
 	for (portion = 0; portion < 2; portion++)
 	{
 		BOOL alpha = portion == 1;
+		struct range rA, rB, rC, rD, rAB, rCD, rSUM;
+		int trimmed = range_clamps_enabled();
 		DWORD inputs = alpha ? state[D3DRS_PSALPHAINPUTS0 + stage] : state[D3DRS_PSRGBINPUTS0 + stage];
 		DWORD outputs = alpha ? state[D3DRS_PSALPHAOUTPUTS0 + stage] : state[D3DRS_PSRGBOUTPUTS0 + stage];
 		unsigned long flags = outputs >> 12;
@@ -242,23 +375,32 @@ static void combiner_stage(struct xgpu_text *text, const DWORD *state, int stage
 		char mapped[64];
 
 		xgpu_text_append(text, "\t\t%s %sA = ", type, prefix);
-		combiner_input(text, (inputs >> 24) & 0xff, alpha, stage, unique_c0, unique_c1);
+		rA = combiner_input(text, (inputs >> 24) & 0xff, alpha, stage, unique_c0, unique_c1);
 		xgpu_text_append(text, ";\n\t\t%s %sB = ", type, prefix);
-		combiner_input(text, (inputs >> 16) & 0xff, alpha, stage, unique_c0, unique_c1);
+		rB = combiner_input(text, (inputs >> 16) & 0xff, alpha, stage, unique_c0, unique_c1);
 		xgpu_text_append(text, ";\n\t\t%s %sC = ", type, prefix);
-		combiner_input(text, (inputs >> 8) & 0xff, alpha, stage, unique_c0, unique_c1);
+		rC = combiner_input(text, (inputs >> 8) & 0xff, alpha, stage, unique_c0, unique_c1);
 		xgpu_text_append(text, ";\n\t\t%s %sD = ", type, prefix);
-		combiner_input(text, inputs & 0xff, alpha, stage, unique_c0, unique_c1);
+		rD = combiner_input(text, inputs & 0xff, alpha, stage, unique_c0, unique_c1);
 		xgpu_text_append(text, ";\n");
 
+		rAB = range_multiply(rA, rB);
+		rCD = range_multiply(rC, rD);
 		if (!alpha && (flags & 0x02))
+		{
 			xgpu_text_append(text, "\t\t%s cAB = (%s)(dot(cA, cB));\n", H3, H3);
+			rAB = range_scale(rAB, 3.0f);
+		}
 		else
 			xgpu_text_append(text, "\t\t%s %sAB = %sA * %sB;\n", type, prefix, prefix, prefix);
 		if (!alpha && (flags & 0x01))
+		{
 			xgpu_text_append(text, "\t\t%s cCD = (%s)(dot(cC, cD));\n", H3, H3);
+			rCD = range_scale(rCD, 3.0f);
+		}
 		else
 			xgpu_text_append(text, "\t\t%s %sCD = %sC * %sD;\n", type, prefix, prefix, prefix);
+		rSUM = (flags & 0x04) ? range_hull(rAB, rCD) : range_add(rAB, rCD);
 		if (flags & 0x04)
 		{
 			if (mux_msb)
@@ -271,18 +413,40 @@ static void combiner_stage(struct xgpu_text *text, const DWORD *state, int stage
 		{
 			xgpu_text_append(text, "\t\t%s %sSUM = %sAB + %sCD;\n", type, prefix, prefix, prefix);
 		}
-		snprintf(mapped, sizeof(mapped), mapping, "%sAB");
-		xgpu_text_append(text, "\t\t%sAB = clamp(", prefix);
-		xgpu_text_append(text, mapped, prefix);
-		xgpu_text_append(text, ", -1.0h, 1.0h);\n");
-		snprintf(mapped, sizeof(mapped), mapping, "%sCD");
-		xgpu_text_append(text, "\t\t%sCD = clamp(", prefix);
-		xgpu_text_append(text, mapped, prefix);
-		xgpu_text_append(text, ", -1.0h, 1.0h);\n");
-		snprintf(mapped, sizeof(mapped), mapping, "%sSUM");
-		xgpu_text_append(text, "\t\t%sSUM = clamp(", prefix);
-		xgpu_text_append(text, mapped, prefix);
-		xgpu_text_append(text, ", -1.0h, 1.0h);\n");
+		{
+			/* each result through its output mapping, then the hardware's
+			clamp to [-1, 1] - left out where the range says it cannot
+			leave it (and the statement with it when the mapping is the
+			identity) */
+			static const char *const names[3] = { "AB", "CD", "SUM" };
+			struct range *ranges[3] = { &rAB, &rCD, &rSUM };
+			int k;
+
+			for (k = 0; k < 3; k++)
+			{
+				struct range r = range_output_mapping(flags, *ranges[k]);
+				char name[8];
+
+				snprintf(name, sizeof(name), "%%s%s", names[k]);
+				snprintf(mapped, sizeof(mapped), mapping, name);
+				if (!(trimmed && range_within(r, -1.0f, 1.0f)))
+				{
+					xgpu_text_append(text, "\t\t%s%s = clamp(", prefix, names[k]);
+					xgpu_text_append(text, mapped, prefix);
+					xgpu_text_append(text, ", -1.0h, 1.0h);\n");
+				}
+				else if (flags & 0x38)
+				{
+					xgpu_text_append(text, "\t\t%s%s = ", prefix, names[k]);
+					xgpu_text_append(text, mapped, prefix);
+					xgpu_text_append(text, ";\n");
+				}
+				*ranges[k] = range_clamp(r, -1.0f, 1.0f);
+			}
+		}
+		result_ab[portion] = rAB;
+		result_cd[portion] = rCD;
+		result_sum[portion] = rSUM;
 	}
 
 	/* write back only after both portions have read their inputs */
@@ -300,17 +464,28 @@ static void combiner_stage(struct xgpu_text *text, const DWORD *state, int stage
 		if (ab)
 		{
 			xgpu_text_append(text, "\t\t%s.%s = %sAB;\n", ab, component, prefix);
+			range_written((outputs >> 4) & 0x0f, alpha, result_ab[portion]);
 			if (!alpha && (flags & 0x80))
+			{
 				xgpu_text_append(text, "\t\t%s.a = cAB.b;\n", ab);
+				range_written((outputs >> 4) & 0x0f, TRUE, result_ab[portion]);
+			}
 		}
 		if (cd)
 		{
 			xgpu_text_append(text, "\t\t%s.%s = %sCD;\n", cd, component, prefix);
+			range_written(outputs & 0x0f, alpha, result_cd[portion]);
 			if (!alpha && (flags & 0x40))
+			{
 				xgpu_text_append(text, "\t\t%s.a = cCD.b;\n", cd);
+				range_written(outputs & 0x0f, TRUE, result_cd[portion]);
+			}
 		}
 		if (sum)
+		{
 			xgpu_text_append(text, "\t\t%s.%s = %sSUM;\n", sum, component, prefix);
+			range_written((outputs >> 8) & 0x0f, alpha, result_sum[portion]);
+		}
 	}
 	xgpu_text_append(text, "\t}\n");
 }
@@ -441,6 +616,8 @@ static void texture_stage(struct xgpu_text *text, const struct nv2a_pixel_shader
 	const DWORD *state = key->combiner_state;
 	unsigned long mode = stage_mode(key, stage);
 	char coordinates[96];
+
+	unsigned long emitted_from = text->length;
 
 	xgpu_text_append(text, "\t/* texture stage %d, mode %lu */\n", stage, mode);
 	if (key->sampler_type[stage] == _xgpu_sampler_none &&
@@ -579,6 +756,19 @@ static void texture_stage(struct xgpu_text *text, const struct nv2a_pixel_shader
 	}
 	if (key->alpha_kill[stage] && mode != _mode_none)
 		xgpu_text_append(text, "\tif (t%d.a == 0.0) discard;\n", stage);
+	{
+		/* the texel's range: a fetch from a normalized format or the
+		passthru's clamp gives [0, 1]; the other modes leave the register at
+		zero (the dot products go to dot%d) */
+		const char *emitted = text->buffer ? text->buffer + emitted_from : "";
+		unsigned long reg = _register_t0 + stage;
+		struct range r = (strstr(emitted, "tex2D(") || strstr(emitted, "texCUBE(") || strstr(emitted, "tex3D_slices(") ||
+			strstr(emitted, "clamp(xT")) ? range_unit : range_zero;
+
+		if (!text->buffer)
+			r = range_unknown;
+		register_rgb_range[reg] = register_alpha_range[reg] = r;
+	}
 }
 
 /* ---------- the whole shader */
@@ -692,6 +882,7 @@ char *nv2a_pixel_shader_to_cg(const struct nv2a_pixel_shader_key *key)
 		return text.buffer;
 	}
 
+	ranges_initialize();
 	for (stage = 0; stage < 4; stage++)
 		texture_stage(&text, key, stage);
 
@@ -723,6 +914,8 @@ char *nv2a_pixel_shader_to_cg(const struct nv2a_pixel_shader_key *key)
 		"\t%s fog = %s(%s.rgb, saturate(fog_factor));\n"
 		"\t%s r0 = %s(0.0, 0.0, 0.0, t0.a);\n"
 		"\t%s r1 = %s(0.0);\n", H4, H4, fu(VITA_FU_FOG_COLOR), H4, H4, H4, H4);
+	/* (r0's alpha starts as t0's) */
+	register_alpha_range[_register_r0] = register_alpha_range[_register_t0];
 
 	for (stage = 0; stage < (int)combiner_count; stage++)
 		combiner_stage(&text, state, stage);
