@@ -244,6 +244,8 @@ struct ai_debug_state ai_debug;
 extern struct ai_debug_globals_view *ai_globals;
 
 struct actor_debug_info *actor_debug_array = NULL;
+long actor_debug_array_count = 0;
+long actor_path_debug_array_count = 0;
 struct path_debug_storage *actor_path_debug_array = NULL;
 static short global_ai_debug_path_render_id = 0;
 
@@ -306,10 +308,20 @@ void ai_debug_initialize(
 	ai_debug.last_render_id = 1;
 	ai_debug.render = TRUE;
 
-	actor_debug_array = actor_debug_array==NULL ? (struct actor_debug_info *)debug_malloc(sizeof(*actor_debug_array) * MAXIMUM_NUMBER_OF_ACTORS, FALSE, "c:\\halo\\SOURCE\\ai\\ai_debug.c", 147) : actor_debug_array;
-	actor_path_debug_array = actor_path_debug_array==NULL ? (struct path_debug_storage *)debug_malloc(sizeof(*actor_path_debug_array) * MAXIMUM_NUMBER_OF_ACTOR_PATHS, FALSE, "c:\\halo\\SOURCE\\ai\\ai_debug.c", 148) : actor_path_debug_array;
+	{
+		/* (port: the full arrays only under HALO_AI_DEBUG=1; see actor_debug_info_get) */
+		boolean full = getenv("HALO_AI_DEBUG") != NULL && atoi(getenv("HALO_AI_DEBUG")) != 0;
 
-	match_assert("c:\\halo\\SOURCE\\ai\\ai_debug.c", 150, actor_debug_array && actor_path_debug_array);
+		if (actor_debug_array==NULL)
+		{
+			actor_debug_array_count = full ? MAXIMUM_NUMBER_OF_ACTORS : 1;
+			actor_path_debug_array_count = full ? MAXIMUM_NUMBER_OF_ACTOR_PATHS : 0;
+			actor_debug_array = (struct actor_debug_info *)debug_malloc(sizeof(*actor_debug_array) * actor_debug_array_count, FALSE, "c:\\halo\\SOURCE\\ai\\ai_debug.c", 147);
+			actor_path_debug_array = actor_path_debug_array_count ? (struct path_debug_storage *)debug_malloc(sizeof(*actor_path_debug_array) * actor_path_debug_array_count, FALSE, "c:\\halo\\SOURCE\\ai\\ai_debug.c", 148) : NULL;
+		}
+	}
+
+	match_assert("c:\\halo\\SOURCE\\ai\\ai_debug.c", 150, actor_debug_array && (actor_path_debug_array || !actor_path_debug_array_count));
 
 	return;
 }
@@ -328,6 +340,8 @@ void ai_debug_dispose(
 		debug_free(actor_path_debug_array, "c:\\halo\\SOURCE\\ai\\ai_debug.c", 166);
 		actor_path_debug_array = NULL;
 	}
+	actor_debug_array_count = 0;
+	actor_path_debug_array_count = 0;
 
 	return;
 }
@@ -360,10 +374,9 @@ void ai_debug_clear_storage(
 {
 	match_assert("c:\\halo\\SOURCE\\ai\\ai_debug.c", 208, actor_debug_array);
 
-	memset(actor_debug_array, 0, sizeof(*actor_debug_array) * MAXIMUM_NUMBER_OF_ACTORS);
-	match_assert("c:\\halo\\SOURCE\\ai\\ai_debug.c", 211, actor_path_debug_array)
-
-	memset(actor_path_debug_array, 0, sizeof(*actor_path_debug_array) * MAXIMUM_NUMBER_OF_ACTOR_PATHS);
+	memset(actor_debug_array, 0, sizeof(*actor_debug_array) * actor_debug_array_count);
+	if (actor_path_debug_array)
+		memset(actor_path_debug_array, 0, sizeof(*actor_path_debug_array) * actor_path_debug_array_count);
 
 	return;
 }
@@ -373,7 +386,7 @@ void ai_debug_actor_deleted(
 {
 	short path_index;
 
-	for (path_index = 0; path_index<MAXIMUM_NUMBER_OF_ACTOR_PATHS; ++path_index)
+	for (path_index = 0; path_index<actor_path_debug_array_count; ++path_index)
 	{
 		struct path_debug_storage *path = &actor_path_debug_array[path_index];
 
@@ -397,7 +410,7 @@ struct path_debug_storage *ai_debug_get_last_path(
 	short found_path_index = NONE;
 	long found_path_time = NONE;
 
-	for (path_index = 0; path_index<MAXIMUM_NUMBER_OF_ACTOR_PATHS; ++path_index)
+	for (path_index = 0; path_index<actor_path_debug_array_count; ++path_index)
 	{
 		struct path_debug_storage const *path = &actor_path_debug_array[path_index];
 	
@@ -802,7 +815,13 @@ static void ai_debug_render_actor(
 	long *history_start_time)
 {
 	struct actor_datum* actor = actor_get(actor_index);
-	struct actor_debug_info *actor_debug_info = &actor_debug_array[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index)];
+	struct actor_debug_info *actor_debug_info = actor_debug_info_get(DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index));
+
+	/* port: the display needs each actor's own information (HALO_AI_DEBUG=1) */
+	if (actor_debug_array_count <= 1)
+	{
+		return;
+	}
 
 	if (actor_debug_info->last_render_id!=ai_debug.last_render_id)
 	{
@@ -5036,7 +5055,7 @@ struct path_debug_storage *ai_debug_get_path_storage(
 		return NULL;
 	}
 
-	for (index = 0; index<MAXIMUM_AI_DEBUG_PATH_STORAGE; index++)
+	for (index = 0; index<actor_path_debug_array_count; index++)
 	{
 		struct path_debug_storage *path = &actor_path_debug_array[index];
 
@@ -5057,7 +5076,7 @@ struct path_debug_storage *ai_debug_get_path_storage(
 		short oldest_index = NONE;
 		long oldest_time = LONG_MAX;
 
-		for (index = 0; index<MAXIMUM_AI_DEBUG_PATH_STORAGE; index++)
+		for (index = 0; index<actor_path_debug_array_count; index++)
 		{
 			struct path_debug_storage *path = &actor_path_debug_array[index];
 
@@ -5678,7 +5697,7 @@ static void ai_debug_render_paths_failed(
 {
 	short index;
 
-	for (index = 0; index<MAXIMUM_AI_DEBUG_PATH_STORAGE; index++)
+	for (index = 0; index<actor_path_debug_array_count; index++)
 	{
 		struct path_debug_storage *path = &actor_path_debug_array[index];
 
@@ -6171,13 +6190,13 @@ static void ai_debug_path_storage_update(
 	short index;
 	short other_index;
 
-	for (index = 0; index<MAXIMUM_AI_DEBUG_PATH_STORAGE; index++)
+	for (index = 0; index<actor_path_debug_array_count; index++)
 	{
 		struct path_debug_storage *path = &actor_path_debug_array[index];
 
 		if (path->valid && path->failure)
 		{
-			for (other_index = index+1; other_index<MAXIMUM_AI_DEBUG_PATH_STORAGE; other_index++)
+			for (other_index = index+1; other_index<actor_path_debug_array_count; other_index++)
 			{
 				struct path_debug_storage *other = &actor_path_debug_array[other_index];
 
