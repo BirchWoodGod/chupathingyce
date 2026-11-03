@@ -715,6 +715,20 @@ void _rasterizer_environment_fog_begin(
 				global_window_parameters.fog.planar_maximum_density == 0.0f;
 
 			fog_pass_empty = empty && fog_pass_skip_enabled();
+			/* (diagnostic, the GPU attribution probe) HALO_FOG_PASS_OFF=1: the
+			pass dropped whatever the densities - the picture loses its fog */
+			{
+				static int off = -1;
+
+				if (off < 0)
+				{
+					const char *setting = getenv("HALO_FOG_PASS_OFF");
+
+					off = setting && atoi(setting) != 0;
+				}
+				if (off)
+					fog_pass_empty = TRUE;
+			}
 			if (logged_atmospheric != global_window_parameters.fog.atmospheric_maximum_density ||
 				logged_planar != global_window_parameters.fog.planar_maximum_density)
 			{
