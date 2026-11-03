@@ -51,8 +51,17 @@ enum
 
 /* ---------- macros */
 
+#ifdef HALO_LINUX
+/* (port) a definition with no point physics (NONE: Halo 2's particles made
+on a Halo 2 level have none) reads zeros, as tag_get's empty data gave -
+without its 64 KB zeroed on each call, ~10 particles' updates a tick: 11%
+of the harness's game thread in a 7-bot Zanzibar fight (point_physics.c) */
+struct point_physics_definition *point_physics_definition_get_or_zero(long index);
+#define point_physics_definition_get(index) point_physics_definition_get_or_zero(index)
+#else
 #define point_physics_definition_get(index) \
 	((struct point_physics_definition *)tag_get(POINT_PHYSICS_DEFINITION_TAG, (index)))
+#endif
 
 /* ---------- structures */
 
