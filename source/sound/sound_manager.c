@@ -2455,9 +2455,34 @@ static void update_channel_for_impulse_sound(
 	else
 	{
 		struct platform_sound_channel_properties properties;
+#ifdef HALO_LINUX
+		/* port: the permutation whose gain the channel takes - the one it
+		plays, else (a Custom Edition or Halo 2 sound's chain whose next
+		link is still loading, its channel run dry: impulse_sound_chain_update,
+		which keeps such a sound) the link the sound is on. The channel's
+		was read as it was: on the dev Vita a chained intro music, its next
+		link not yet in the sound cache's 2 MB budget, crashed here on the
+		sound thread (0x24 of a null permutation) in 03a's intro */
+		struct sound_permutation const *gain_permutation = channel->playing_permutation;
 
+		if (!gain_permutation)
+		{
+			struct sound_pitch_range *pitch_range;
+
+			if (!VALID_INDEX(sound->pitch_range_index, definition->pitch_ranges.count))
+				return;
+			pitch_range = TAG_BLOCK_GET_ELEMENT(&definition->pitch_ranges, sound->pitch_range_index,
+				struct sound_pitch_range);
+			if (!VALID_INDEX(sound->permutation_index, pitch_range->permutations.count))
+				return;
+			gain_permutation = TAG_BLOCK_GET_ELEMENT(&pitch_range->permutations, sound->permutation_index,
+				struct sound_permutation);
+		}
+		properties.gain = gain_permutation->gain * definition->gain_modifier * gain;
+#else
 		properties.gain =
 			channel->playing_permutation->gain * definition->gain_modifier * gain;
+#endif
 
 		channel_set_properties_hardware(channel_index, &properties, TRUE);
 #ifdef HALO_LINUX
