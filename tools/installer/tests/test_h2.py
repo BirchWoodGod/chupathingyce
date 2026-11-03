@@ -8,6 +8,7 @@ game file here is made up."""
 
 import io
 import os
+import shutil
 import struct
 import sys
 import tarfile
@@ -354,6 +355,12 @@ def test_builder_read_from_a_folder_and_an_archive(tmp_path):
         assert os.access(unpacked.program, os.X_OK)
     again = hcv.read_h2_builder(str(archive), str(out), log=lambda message: None)
     assert again.folder == unpacked.folder
+    # (each version unpacked in a folder of its own: a newer archive never takes an older one's, as insider.3's
+    # Setup took insider.2's builder - "halo-ce-vita-1" for both)
+    assert os.path.basename(unpacked.folder) == builder_name()
+    newer = tmp_path / os.path.basename(str(archive)).replace("insider.1", "insider.2")
+    shutil.copy(str(archive), str(newer))
+    assert hcv.read_h2_builder(str(newer), str(out), log=lambda message: None).folder != unpacked.folder
     with pytest.raises(hcv.InstallerError, match="Choose the Halo 2 level builder"):
         hcv.read_h2_builder("", str(out))
     with pytest.raises(hcv.InstallerError, match="not the Halo 2 level builder"):

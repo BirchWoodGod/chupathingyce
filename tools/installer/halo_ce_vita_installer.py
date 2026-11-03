@@ -1706,7 +1706,11 @@ def read_h2_builder(path: str, staging: str, progress: Progress = _no_progress,
     if match and match.group("platform") != h2_builder_platform():
         raise InstallerError("%s is the %s builder; this is %s." % (os.path.basename(path), match.group("platform"),
                                                                      h2_builder_platform()))
-    folder = os.path.join(staging, STAGING_H2_BUILD, "builder", os.path.basename(path).split(".")[0])
+    # (the archive's whole name less its extension: "<name>.split('.')[0]" was "halo-ce-vita-1" for every
+    # version, so a newer builder's archive reused an older one unpacked there - insider.3's Setup made Cairo
+    # Station with insider.2's builder and its 40 MB tag cache, "too big", Nov 3)
+    folder = os.path.join(staging, STAGING_H2_BUILD, "builder",
+                          re.sub(r"\.(zip|tar\.gz|tgz|tar)$", "", os.path.basename(path), flags=re.IGNORECASE))
     builder = _h2_builder_in(folder)
     if builder is None:
         log("Unpacking %s" % os.path.basename(path))
