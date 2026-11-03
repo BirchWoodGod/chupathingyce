@@ -27,6 +27,7 @@ memory_watch.c detects that by write-protecting the pages.
 #include "vita_gxm.h"
 #include "port_config.h"
 #include "../../linux/game/cache_file_formats.h"
+#include "../../linux/game/h2_texture_stream.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -683,6 +684,12 @@ struct texture_entry
 	/* (the decoder, below) its decode in the background, while a lower
 	level of it is drawn (texture holds that level meanwhile) */
 	struct decode_job *job;
+	/* (Halo 2 texture streaming, h2_texture_stream.c) the texels at address
+	are a level's resident base: the stream's serial they were found under
+	(0: not looked up; the serial changes with the map), the levels above
+	the base in the level file (0: not a base), and those the texture holds
+	now (0: the base alone) */
+	unsigned long stream_serial, stream_dropped, detail_levels;
 };
 
 #define TEXTURE_BUCKET_COUNT 4096
@@ -1473,9 +1480,35 @@ struct decode_job
 	int segment;
 	int ok;
 	unsigned long long queued_us, decode_us;
+	/* (Halo 2 texture streaming) a detail job: the levels above the base
+	read from the level file on the decoder into scratch, the base copied
+	after them, the whole chain decoded; never done or waited for on the
+	game's thread */
+	int detail;
+	struct h2_texture_stream_detail source;
+	unsigned char *scratch;
+	unsigned long detail_levels, base_bytes;
+	const unsigned char *base_address;
+	unsigned long long read_us;
 };
 
 static struct decode_job decode_jobs[DECODE_JOBS];
+/* (halo.log's h2 texture streaming line) */
+static unsigned long detail_requests, detail_landed, detail_bytes, detail_failed, detail_stale, detail_no_job,
+	detail_pressure_held, detail_frame_held;
+static unsigned long long detail_read_us, detail_decode_us, detail_latency_us, detail_latency_longest_us;
+/* the most detail reads asked a frame (HALO_H2_DETAIL_PER_FRAME): the card's
+10 MB/s is 330 KB a frame at 30 fps, 4-8 textures' detail */
+static unsigned long detail_per_frame(void)
+{
+	static long count = -1;
+	if (count < 0)
+	{
+		const char *setting = getenv("HALO_H2_DETAIL_PER_FRAME");
+		count = setting && atol(setting) > 0 ? atol(setting) : 6;
+	}
+	return (unsigned long)count;
+}
 static unsigned long decode_sequence;
 /* 1 running, -1 could not be started */
 static int decoder_state;
@@ -1570,6 +1603,22 @@ static void decode_job_run(struct decode_job *job)
 	unsigned long long before = vita_host_time_us();
 
 	job->build.description = &job->description;
+	if (job->detail)
+	{
+		/* the detail levels from the level file, the base after them: the
+		chain as the Xbox lays it out */
+		unsigned long long read_before = vita_host_time_us();
+		job->ok = h2_texture_stream_read(&job->source, job->scratch);
+		job->read_us = vita_host_time_us() - read_before;
+		if (job->ok)
+		{
+			memcpy(job->scratch + job->source.bytes, job->base_address, job->base_bytes);
+			job->build.base = job->scratch;
+			job->ok = texture_decode(&job->build);
+		}
+		job->decode_us = vita_host_time_us() - before - job->read_us;
+		return;
+	}
 	job->ok = texture_decode(&job->build);
 	decode_rate_emulate(before, job->build.bytes);
 	job->decode_us = vita_host_time_us() - before;
@@ -1903,7 +1952,42 @@ static void decode_job_finish(struct decode_job *job)
 
 	if (stand_in_only < 0)
 		stand_in_only = getenv("HALO_TEX_STAND_IN_ONLY") && atoi(getenv("HALO_TEX_STAND_IN_ONLY"));
-	if (entry && entry->job == job)
+	if (job->scratch)
+	{
+		free(job->scratch);
+		job->scratch = NULL;
+	}
+	if (entry && entry->job == job && job->detail)
+	{
+		/* (the detail chain in place of the base: the texture draws from
+		it until the pool forgets it, then from the base again) */
+		entry->job = NULL;
+		if (job->ok && job->pool_serial == pool_serial &&
+			memory_watch_generation(entry->address, entry->size) <= job->generation &&
+			texture_initialize(&entry->texture, &job->build) == 0)
+		{
+			unsigned long long waited = vita_host_time_us() - job->queued_us;
+
+			entry->memory = job->build.memory;
+			entry->memory_size = job->build.memory_size;
+			entry->segment = job->segment;
+			entry->pool_serial = job->pool_serial;
+			entry->description = job->description;
+			entry->detail_levels = job->detail_levels;
+			detail_landed++;
+			detail_bytes += (unsigned long)job->source.bytes;
+			detail_read_us += job->read_us;
+			detail_decode_us += job->decode_us;
+			detail_latency_us += waited;
+			if (waited > detail_latency_longest_us)
+				detail_latency_longest_us = waited;
+		}
+		else if (!job->ok)
+			detail_failed++;
+		else
+			detail_stale++;
+	}
+	else if (entry && entry->job == job)
 	{
 		entry->job = NULL;
 		if (stand_in_only)
@@ -1951,7 +2035,12 @@ static void decode_job_cancel(struct texture_entry *entry)
 	if (!job)
 		return;
 	job->entry = NULL;
-	__atomic_compare_exchange_n(&job->state, &expected, _decode_free, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	if (__atomic_compare_exchange_n(&job->state, &expected, _decode_free, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) &&
+		job->scratch)
+	{
+		free(job->scratch);
+		job->scratch = NULL;
+	}
 }
 
 /* (the worker, with each use of a texture whose decode is in the
@@ -1963,6 +2052,13 @@ static void decode_job_poll(struct texture_entry *entry, int now)
 	struct decode_job *job = entry->job;
 	int state = __atomic_load_n(&job->state, __ATOMIC_ACQUIRE), expected = _decode_queued;
 
+	if (job->detail)
+	{
+		/* (a detail read: the base draws meanwhile, whatever the draw) */
+		if (state == _decode_done)
+			decode_job_finish(job);
+		return;
+	}
 	if (now && state == _decode_running)
 	{
 		/* (a draw that wants it whole: the decoder's decode waited for) */
@@ -2135,6 +2231,117 @@ static BOOL decode_submit(struct texture_entry *entry, unsigned long drop)
 	return TRUE;
 }
 
+/* (Halo 2 texture streaming) the levels above the base the entry wants:
+those its base left in the level file, fewer under the pool's pressure; 0
+for a texture that is no stream's base, or has its detail */
+static unsigned long detail_wanted(struct texture_entry *entry)
+{
+	unsigned long serial = h2_texture_stream_serial();
+
+	if (!serial || entry->detail_levels || entry->dynamic > 0)
+		return 0;
+	if (entry->stream_serial != serial)
+	{
+		struct h2_texture_stream_detail detail;
+
+		entry->stream_serial = serial;
+		entry->stream_dropped = h2_texture_stream_detail(entry->address, 1, &detail) ? detail.dropped : 0;
+	}
+	if (!entry->stream_dropped)
+		return 0;
+	if ((unsigned long)texture_pressure >= entry->stream_dropped)
+	{
+		detail_pressure_held++;
+		return 0;
+	}
+	return entry->stream_dropped - (unsigned long)texture_pressure;
+}
+
+/* the entry's detail levels asked of the decoder: read from the level file
+into scratch, decoded with the base into pool memory taken now, swapped in
+when done (decode_job_finish); the base draws meanwhile */
+static BOOL detail_submit(struct texture_entry *entry, unsigned long levels)
+{
+	static unsigned long frame, asked_this_frame;
+	struct decode_job *job = NULL;
+	struct texture_build measure;
+	struct xgpu_texture_description full;
+	struct h2_texture_stream_detail source;
+	unsigned long serial, padded;
+	void *memory;
+	int index;
+
+	if (frame != texture_frame)
+	{
+		frame = texture_frame;
+		asked_this_frame = 0;
+	}
+	if (asked_this_frame >= detail_per_frame())
+	{
+		detail_frame_held++;
+		return FALSE;
+	}
+	if (!h2_texture_stream_detail(entry->address, levels, &source))
+		return FALSE;
+	/* (the decoder reads and decodes it: none, no detail - the base stays) */
+	if (!decoder_start())
+		return FALSE;
+	for (index = 0; index < DECODE_JOBS && !job; index++)
+		if (__atomic_load_n(&decode_jobs[index].state, __ATOMIC_ACQUIRE) == _decode_free)
+			job = &decode_jobs[index];
+	if (!job)
+	{
+		detail_no_job++;
+		return FALSE;
+	}
+	full = entry->description;
+	full.width <<= levels;
+	full.height <<= levels;
+	full.levels += levels;
+	full.pitch = full.width * format_information(full.format).bytes;
+	memset(&measure, 0, sizeof(measure));
+	measure.description = &full;
+	measure.base = (const unsigned char *)entry->address;
+	measure.channel_order = custom_edition_texels_order(entry->address);
+	measure.measure = 1;
+	texture_decode(&measure);
+	if (!measure.measured)
+		return FALSE;
+	pool_reuse = NULL;
+	serial = pool_serial;
+	memory = pool_alloc(measure.measured);
+	if (!memory || serial != pool_serial || !entry->valid)
+		return FALSE;
+	padded = ((unsigned long)source.bytes + 511) & ~511ul;
+	memset(job, 0, sizeof(*job));
+	job->scratch = malloc(padded + entry->size);
+	if (!job->scratch)
+		return FALSE;
+	job->detail = 1;
+	job->source = source;
+	job->detail_levels = levels;
+	job->base_address = (const unsigned char *)entry->address;
+	job->base_bytes = entry->size;
+	job->entry = entry;
+	job->sequence = ++decode_sequence;
+	job->description = full;
+	job->build.channel_order = measure.channel_order;
+	job->build.format_word = entry->format_word;
+	job->build.size_word = entry->size_word;
+	job->build.bytes = (unsigned long)source.bytes + entry->size;
+	job->build.preallocated = memory;
+	job->build.preallocated_size = pool_last_size;
+	job->segment = vgxm_pool_segment_of(memory);
+	job->generation = entry->generation;
+	job->pool_serial = pool_serial;
+	job->queued_us = vita_host_time_us();
+	entry->job = job;
+	asked_this_frame++;
+	detail_requests++;
+	__atomic_store_n(&job->state, _decode_queued, __ATOMIC_RELEASE);
+	return TRUE;
+}
+
 const struct vgxm_texture *vita_texture_get(const DWORD *resource, const D3DCOLOR *palette,
 	struct xgpu_texture_description *description, int streamed)
 {
@@ -2220,6 +2427,13 @@ const struct vgxm_texture *vita_texture_get(const DWORD *resource, const D3DCOLO
 			if (entry->job->segment >= 0)
 				pool_segment_frames[entry->job->segment] = texture_frame;
 		}
+		else if (streamed)
+		{
+			unsigned long levels = detail_wanted(entry);
+
+			if (levels)
+				detail_submit(entry, levels);
+		}
 		return &entry->texture;
 	}
 	entry->checked_serial = memory_watch_serial();
@@ -2231,6 +2445,13 @@ const struct vgxm_texture *vita_texture_get(const DWORD *resource, const D3DCOLO
 		/* (a decode in the background of what was there before: given up) */
 		if (entry->job)
 			decode_job_cancel(entry);
+		if (entry->detail_levels)
+		{
+			/* (its detail chain forgotten with its pool memory: the base
+			again, its detail asked again when drawn) */
+			entry->detail_levels = 0;
+			xgpu_texture_describe(entry->format_word, entry->size_word, &entry->description);
+		}
 		pool_pressure_note(entry);
 		drop = pressure_drop(entry, streamed);
 		if (platform_contiguous_readable((void *)entry->address, entry->size) && streamed && decode_in_background(entry))
@@ -2326,6 +2547,13 @@ void halo_texture_stats_report(void)
 			stream_background ? stream_wait_us / 1000.0 / stream_background : 0.0, stream_wait_longest_us / 1000.0,
 			stream_stale, stream_taken_back, (unsigned long)(background_deadline_us() / 1000), stream_no_job,
 			stream_quiesce_waits);
+	if (detail_requests)
+		platform_log("h2 texture streaming: %lu detail reads asked, %lu in (%lu KB; %.1f ms reading, %.1f ms decoding, on the "
+			"decoder), in after %.1f ms on average, %.1f ms at most; %lu failed, %lu stale, %lu for want of a job, held "
+			"back %lu times by the pool's pressure, %lu by the frame's quota; the game's thread waited for none",
+			detail_requests, detail_landed, detail_bytes / 1024, detail_read_us / 1000.0, detail_decode_us / 1000.0,
+			detail_landed ? detail_latency_us / 1000.0 / detail_landed : 0.0, detail_latency_longest_us / 1000.0,
+			detail_failed, detail_stale, detail_no_job, detail_pressure_held, detail_frame_held);
 }
 
 /* textures the game locked (to write their texels: the text glyph cache, the

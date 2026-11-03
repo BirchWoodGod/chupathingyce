@@ -1927,6 +1927,13 @@ long scenario_tags_load(
 
 				h2_texture_sidecar_map_loaded(stripped_scenario_name);
 			}
+			/* port: a Halo 2 level's large textures' bases resident, their
+			detail streamed (port/linux/game/h2_texture_stream.c) */
+			{
+				extern void h2_texture_stream_map_loaded(char const *map_name);
+
+				h2_texture_stream_map_loaded(stripped_scenario_name);
+			}
 			/* port: Halo 2's gravity on a Halo 2 level, Halo CE's on any
 			other map (port/linux/game/h2_player_physics.c) */
 			{

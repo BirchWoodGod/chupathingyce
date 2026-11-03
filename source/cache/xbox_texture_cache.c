@@ -1256,6 +1256,23 @@ static void texture_cache_debug_render_unlocked(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port) a hardware format for a bitmap whose pixels are at its base
+address outside the cache - a Halo 2 level's resident texture bases
+(port/linux/game/h2_texture_stream.c) */
+void texture_cache_hardware_format_make(
+	struct bitmap_data *bitmap,
+	void *texture)
+{
+	texture_cache_initialize_hardware_format(bitmap, (D3DBaseTexture *)texture);
+}
+unsigned long texture_cache_hardware_format_size(
+	void)
+{
+	return sizeof(D3DBaseTexture);
+}
+#endif
+
 void *_texture_cache_bitmap_get_hardware_format(
 	struct bitmap_data *bitmap,
 	boolean block,
@@ -1264,6 +1281,15 @@ void *_texture_cache_bitmap_get_hardware_format(
 	void *hardware_format = NULL;
 
 #ifdef HALO_LINUX
+	{
+		/* (port) a Halo 2 level's texture whose base is resident outside
+		the cache: its own hardware format, never loaded or evicted here
+		(h2_texture_stream.c) */
+		void *h2_texture_stream_resident(struct bitmap_data *bitmap);
+		hardware_format = h2_texture_stream_resident(bitmap);
+		if (hardware_format)
+			return hardware_format;
+	}
 	{
 		/* (harness) a repeatable run never draws without a texture that
 		is still loading (main.c) */
