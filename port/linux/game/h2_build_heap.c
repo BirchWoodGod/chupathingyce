@@ -106,7 +106,10 @@ static struct
 	int trace;
 	/* memory blocks made since the build began */
 	unsigned long blocks_made;
-} build_heap = { PTHREAD_MUTEX_INITIALIZER, 0, NULL, { { NULL } }, 0, { { NULL } }, 0, 0, 0, 0, 0, 0, -1, -1, 0 };
+	/* large allocations refused outright since the build began (no room in
+	the heap, too large for the C heap): h2_build_heap_refused_large */
+	unsigned long refused_large;
+} build_heap = { PTHREAD_MUTEX_INITIALIZER, 0, NULL, { { NULL } }, 0, { { NULL } }, 0, 0, 0, 0, 0, 0, -1, -1, 0, 0 };
 
 #ifndef HALO_VITA
 static struct
@@ -534,6 +537,7 @@ void h2_build_heap_begin(void)
 	build_heap.peak = build_heap.in_use;
 	build_heap.block_peak = build_heap.block_bytes;
 	build_heap.refused = 0;
+	build_heap.refused_large = 0;
 	pthread_mutex_unlock(&build_heap.lock);
 }
 
@@ -591,7 +595,12 @@ void *h2_build_heap_malloc(size_t size)
 	harness's C heap took a campaign level's 28 MB tag data whole and hid
 	it) */
 	if (!p && active && size >= BUILD_HEAP_C_HEAP_MOST)
+	{
+		pthread_mutex_lock(&build_heap.lock);
+		build_heap.refused_large++;
+		pthread_mutex_unlock(&build_heap.lock);
 		return NULL;
+	}
 	return p ? p : malloc(size);
 }
 
@@ -691,6 +700,16 @@ void h2_build_heap_figures(unsigned long *in_use, unsigned long *peak, unsigned 
 	pthread_mutex_unlock(&build_heap.lock);
 }
 
+unsigned long h2_build_heap_refused_large(void)
+{
+	unsigned long count;
+
+	pthread_mutex_lock(&build_heap.lock);
+	count = build_heap.refused_large;
+	pthread_mutex_unlock(&build_heap.lock);
+	return count;
+}
+
 #else
 
 void h2_build_heap_trace_log(char const *when)
@@ -735,6 +754,11 @@ int h2_build_heap_owns(void const *pointer)
 void h2_build_heap_figures(unsigned long *in_use, unsigned long *peak, unsigned long *blocks)
 {
 	*in_use = *peak = *blocks = 0;
+}
+
+unsigned long h2_build_heap_refused_large(void)
+{
+	return 0;
 }
 
 #endif
