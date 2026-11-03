@@ -2126,7 +2126,21 @@ static void h2_hud_mp_load(void)
 	for (attempt = 0; attempt < 2 && !read; attempt++)
 	{
 		if ((cache = h2_cache_open(directory, attempt == 0 ? "shared" : h2_hud.level, why, sizeof(why))) == NULL)
+		{
+			platform_log("h2 hud: %s: %s%s.map not read for the events: %s", h2_hud.level, directory,
+				attempt == 0 ? "shared" : h2_hud.level, why);
 			continue;
+		}
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		/* (the Vita, as the sound loader's reads, h2_sound.c: the map's
+		inflated pieces to a budget, in the memory window - kept whole in
+		the C heap, the walk over shared.map's tags and its strings ran out
+		of it with a level loaded: insider.2's events had no text, 27 of
+		the 40 weapons' prompts and none of their lines, and the pause
+		screen's boxes were empty) */
+		h2_cache_segment_memory(cache, h2_level_window_alloc, h2_level_window_free);
+		h2_cache_segment_budget(cache, 2048UL * 1024UL);
+#endif
 		read = h2_hud_mp_read(cache);
 		h2_cache_close(cache);
 	}

@@ -59,6 +59,10 @@ int h2_build_heap_owns(void const *pointer);
 
 /* (the build's log line) bytes given out now and at most, and the blocks' */
 void h2_build_heap_figures(unsigned long *in_use, unsigned long *peak, unsigned long *blocks);
+/* large allocations refused since the build began: the heap had no room
+and the C heap is not to take them - the level too big for the builder's
+memory (a build that fails says so, h2_level.c build_fail) */
+unsigned long h2_build_heap_refused_large(void);
 
 #if defined(H2_BUILD_HEAP_WRAP) && H2_BUILD_HEAP
 #undef malloc

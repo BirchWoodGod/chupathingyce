@@ -186,7 +186,12 @@ struct h2_objanim
 	boolean animated;
 	short frame_count, h2_frame_count, codec;
 	boolean position_snaps;     /* (a looping position) no frame from its last to its first */
-	unsigned long rotation_flags, translation_flags, scale_flags;
+	/* (64 bits: an object has up to H2_OBJANIM_MAXIMUM_NODES nodes, 44 -
+in 32 the shifts past bit 31 were undefined, and the frames' and defaults'
+sizes and their writing disagreed for The Great Journey's 33-node
+objects: the defaults' 1.0 scales written past their buffer broke the level
+builder's heap; Halo CE's tag keeps two words each) */
+	unsigned long long rotation_flags, translation_flags, scale_flags;
 	short frame_size;
 	unsigned char *frames;
 	long frames_size;
@@ -709,11 +714,11 @@ H2_ALIGN static boolean animation_make(struct h2_objanim *anim, struct h2_cache 
 	for (n = 0; n < anim->node_count; n++)
 	{
 		if (sets[n] & 1)
-			anim->rotation_flags |= 1UL << n;
+			anim->rotation_flags |= 1ULL << n;
 		if (sets[n] & 2)
-			anim->translation_flags |= 1UL << n;
+			anim->translation_flags |= 1ULL << n;
 		if (sets[n] & 4)
-			anim->scale_flags |= 1UL << n;
+			anim->scale_flags |= 1ULL << n;
 	}
 	anim->h2_frame_count = frames;
 	/* (a looping position: Halo 2's last frame its first again, left out) */
@@ -1430,9 +1435,12 @@ H2_ALIGN unsigned long h2_objanim_write_graph(
 	o[0x40] = o[0x41] = 0xFF;           /* feet */
 	write16(o + 0x42, -1);
 	writef(o + 0x44, 1.0f);
-	write32(o + 0x5C, anim->translation_flags);
-	write32(o + 0x6C, anim->rotation_flags);
-	write32(o + 0x7C, anim->scale_flags);
+	write32(o + 0x5C, (unsigned long)anim->translation_flags);
+	write32(o + 0x60, (unsigned long)(anim->translation_flags >> 32));
+	write32(o + 0x6C, (unsigned long)anim->rotation_flags);
+	write32(o + 0x70, (unsigned long)(anim->rotation_flags >> 32));
+	write32(o + 0x7C, (unsigned long)anim->scale_flags);
+	write32(o + 0x80, (unsigned long)(anim->scale_flags >> 32));
 	host->data(host->context, animations + 0x8C, anim->defaults, (unsigned long)anim->defaults_size);
 	host->data(host->context, animations + 0xA0, anim->frames, (unsigned long)anim->frames_size);
 	return host->failed(host->context) ? 0 : graph;
