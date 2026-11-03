@@ -34,7 +34,8 @@ BUILD = Path("build/vita")
 SHADER_GENERATOR_SOURCES = [Path(name) for name in SHADER_GENERATOR_NAMES]
 
 TITLE_ID = "HCEV00001"
-TITLE = "Halo CE"
+# (the LiveArea and bubble name: Project Ark from 1.2.0; 1.1.x keeps Halo CE)
+TITLE = "Project Ark"
 # (configure.py --vita-variant h2preview) the Halo 2 preview test app: its own
 # title id and name, its own data folder (HALO_VITA_H2_PREVIEW:
 # port/vita/include/vita_host.h), its bubble's icon from sce_sys_h2preview
@@ -46,7 +47,7 @@ VARIANTS = {
     # stable one: its own title id, name and data folder (HALO_VITA_INSIDER:
     # port/linux/src/halo_vita_paths.h), reading Halo CE's game files from the
     # stable app's folder (vita_main.c), the stable app's pictures
-    "insider": {"title_id": "PARK00001", "title": "Project Ark Insider", "defines": ["-DHALO_VITA_INSIDER=1"],
+    "insider": {"title_id": "PARK00001", "title": "Insider Build", "defines": ["-DHALO_VITA_INSIDER=1"],
                 "sce_sys_override": None},
 }
 # the release's version (port/vita/include/vita_version.h, its one place):

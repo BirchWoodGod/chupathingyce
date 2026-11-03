@@ -125,10 +125,10 @@ parser.add_argument(
     "--vita-variant",
     choices=["halo-ce", "h2preview", "insider"],
     default="halo-ce",
-    help="the Vita app built: halo-ce (the default, HCEV00001) or h2preview (the Halo 2 preview test app: "
+    help="the Vita app built: halo-ce (the default, HCEV00001, 'Project Ark') or h2preview (the Halo 2 preview test app: "
     "HCEV00H2P, 'Halo 2 Preview (test)', its own data folder ux0:data/haloce-vita-h2, no update checks: "
-    "HALO_VITA_H2_PREVIEW), or insider (the insider app beside the stable one: PARK00001, 'Project Ark "
-    "Insider', its own data folder ux0:data/project-ark-insider, Halo CE's game files read from the stable "
+    "HALO_VITA_H2_PREVIEW), or insider (the insider app beside the stable one: PARK00001, 'Insider "
+    "Build', its own data folder ux0:data/project-ark-insider, Halo CE's game files read from the stable "
     "app's ux0:data/haloce-vita when its own folder lacks them: HALO_VITA_INSIDER)",
 )
 parser.add_argument(

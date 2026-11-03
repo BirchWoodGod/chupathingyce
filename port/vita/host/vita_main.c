@@ -302,6 +302,25 @@ optional) goes too, so the game skips that movie as one it does not have
 rather than trying to open it */
 #define MOVIE_STAND_IN "mp4 stand-in"
 
+#ifdef HALO_VITA_INSIDER
+/* the stable app's folder the insider reads Halo CE's game files from and
+begins its first start from: ux0:data/project-ark (1.2.0's), else
+ux0:data/haloce-vita (1.1.x's) when only that is there */
+const char *vita_host_stable_folder(void)
+{
+	static const char *folder;
+
+	if (!folder)
+	{
+		SceIoStat stat;
+
+		folder = sceIoGetstat(HALO_VITA_STABLE_DATA_DIRECTORY, &stat) < 0 &&
+			sceIoGetstat(HALO_VITA_OLD_DATA_DIRECTORY, &stat) >= 0 ? HALO_VITA_OLD_DATA_DIRECTORY : HALO_VITA_STABLE_DATA_DIRECTORY;
+	}
+	return folder;
+}
+#endif
+
 /* a movie's MP4 (its name without .mp4): this app's movies/, else - the
 insider app - the stable app's, only read (HALO_VITA_STABLE_DATA_DIRECTORY).
 TRUE when there is one, into `path` */
@@ -313,7 +332,7 @@ int vita_host_movie_path(const char *name, int length, char *path, unsigned long
 	if (sceIoGetstat(path, &stat) >= 0)
 		return 1;
 #ifdef HALO_VITA_INSIDER
-	snprintf(path, path_size, HALO_VITA_STABLE_DATA_DIRECTORY "/movies/%.*s.mp4", length, name);
+	snprintf(path, path_size, "%s/movies/%.*s.mp4", vita_host_stable_folder(), length, name);
 	if (sceIoGetstat(path, &stat) >= 0)
 		return 1;
 	snprintf(path, path_size, VITA_DATA_DIRECTORY "/movies/%.*s.mp4", length, name);
@@ -367,7 +386,12 @@ static void movie_placeholders(void)
 	movie_placeholders_of(VITA_DATA_DIRECTORY "/movies");
 #ifdef HALO_VITA_INSIDER
 	/* (the stable app's movies too: read from there, bink_vita.c) */
-	movie_placeholders_of(HALO_VITA_STABLE_DATA_DIRECTORY "/movies");
+	{
+		char movies[128];
+
+		snprintf(movies, sizeof(movies), "%s/movies", vita_host_stable_folder());
+		movie_placeholders_of(movies);
+	}
 #endif
 }
 
@@ -491,7 +515,7 @@ static void insider_first_start(void)
 
 	if (sceIoGetstat(INSIDER_COPIED, &stat) >= 0)
 		return;
-	if (sceIoGetstat(HALO_VITA_STABLE_DATA_DIRECTORY, &stat) < 0)
+	if (sceIoGetstat(vita_host_stable_folder(), &stat) < 0)
 	{
 		vita_host_log("vita: insider app's first start: no stable app's folder to begin from");
 	}
@@ -503,7 +527,7 @@ static void insider_first_start(void)
 		{
 			char from[256], to[256];
 
-			snprintf(from, sizeof(from), HALO_VITA_STABLE_DATA_DIRECTORY "/%s", files[index]);
+			snprintf(from, sizeof(from), "%s/%s", vita_host_stable_folder(), files[index]);
 			snprintf(to, sizeof(to), VITA_DATA_DIRECTORY "/%s", files[index]);
 			if (sceIoGetstat(from, &stat) >= 0 && sceIoGetstat(to, &stat) < 0)
 				insider_copy_file(from, to);
@@ -512,14 +536,14 @@ static void insider_first_start(void)
 		{
 			char from[256], to[256];
 
-			snprintf(from, sizeof(from), HALO_VITA_STABLE_DATA_DIRECTORY "/%s", folders[index]);
+			snprintf(from, sizeof(from), "%s/%s", vita_host_stable_folder(), folders[index]);
 			snprintf(to, sizeof(to), VITA_DATA_DIRECTORY "/%s", folders[index]);
 			if (sceIoGetstat(to, &stat) < 0)
 				insider_copy_folder(from, to, 0);
 		}
-		snprintf(message, sizeof(message), "vita: insider app's first start: %lu files (%lu KB) copied from "
-			HALO_VITA_STABLE_DATA_DIRECTORY " (settings, profiles and saves, friends)%s", insider_copied_files,
-			insider_copied_bytes / 1024, insider_copy_failures ? "; some could not be written" : "");
+		snprintf(message, sizeof(message), "vita: insider app's first start: %lu files (%lu KB) copied from %s "
+			"(settings, profiles and saves, friends)%s", insider_copied_files, insider_copied_bytes / 1024,
+			vita_host_stable_folder(), insider_copy_failures ? "; some could not be written" : "");
 		vita_host_log(message);
 	}
 	{
@@ -527,7 +551,7 @@ static void insider_first_start(void)
 
 		if (marker >= 0)
 		{
-			snprintf(message, sizeof(message), "%lu files from " HALO_VITA_STABLE_DATA_DIRECTORY "\n", insider_copied_files);
+			snprintf(message, sizeof(message), "%lu files from %s\n", insider_copied_files, vita_host_stable_folder());
 			sceIoWrite(marker, message, strlen(message));
 			sceIoClose(marker);
 		}
@@ -1017,6 +1041,48 @@ static int game_thread(SceSize arguments_size, void *arguments_data)
 	return 0;
 }
 
+#if !defined(HALO_VITA_INSIDER) && !defined(HALO_VITA_H2_PREVIEW)
+/* ---------- the stable app's folder, renamed (1.2.0)
+
+1.1.x kept everything in ux0:data/haloce-vita; 1.2.0's is ux0:data/
+project-ark. At the first start the old folder is renamed (one rename on
+ux0:, instant and atomic), only when project-ark is not there yet; with
+both there project-ark is used and haloce-vita left alone. A rename the
+card refuses leaves the game on the old folder's data, maps, saves and
+Halo 2 (its settings and logs in a new project-ark). Said in halo.log once
+it is open (data_folder_said). */
+static char data_folder_said[256];
+
+static void data_folder_rename(void)
+{
+	SceIoStat stat;
+	int newer = sceIoGetstat(HALO_VITA_DATA_DIRECTORY, &stat) >= 0;
+	int older = sceIoGetstat(HALO_VITA_OLD_DATA_DIRECTORY, &stat) >= 0;
+
+	if (older && !newer)
+	{
+		int result = sceIoRename(HALO_VITA_OLD_DATA_DIRECTORY, HALO_VITA_DATA_DIRECTORY);
+
+		if (result >= 0)
+			snprintf(data_folder_said, sizeof(data_folder_said), "vita: the game's folder renamed: "
+				HALO_VITA_OLD_DATA_DIRECTORY " is now " HALO_VITA_DATA_DIRECTORY);
+		else
+		{
+			snprintf(data_folder_said, sizeof(data_folder_said), "vita: the game's folder could not be renamed ("
+				HALO_VITA_OLD_DATA_DIRECTORY " to " HALO_VITA_DATA_DIRECTORY ", 0x%08x): its data, maps, saves and "
+				"Halo 2 read where they are", (unsigned)result);
+			setenv("HALO_DATA_ROOT", HALO_VITA_OLD_DATA_DIRECTORY "/data", 0);
+			setenv("HALO_MAPS_ROOT", HALO_VITA_OLD_DATA_DIRECTORY "/maps", 0);
+			setenv("HALO_SAVE_ROOT", HALO_VITA_OLD_DATA_DIRECTORY "/saves", 0);
+			setenv("HALO_HALO2_ROOT", HALO_VITA_OLD_DATA_DIRECTORY "/halo2", 0);
+		}
+	}
+	else if (older && newer)
+		snprintf(data_folder_said, sizeof(data_folder_said), "vita: both " HALO_VITA_DATA_DIRECTORY " and "
+			HALO_VITA_OLD_DATA_DIRECTORY " are there: " HALO_VITA_DATA_DIRECTORY " used, the other left alone");
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	static char *arguments[] = { "halo", NULL };
@@ -1025,6 +1091,9 @@ int main(int argc, char **argv)
 
 	(void)argc;
 	(void)argv;
+#if !defined(HALO_VITA_INSIDER) && !defined(HALO_VITA_H2_PREVIEW)
+	data_folder_rename();
+#endif
 	sceIoMkdir(VITA_DATA_DIRECTORY, 0777);
 	sceIoMkdir(VITA_DATA_DIRECTORY "/saves", 0777);
 	/* An invite from a previous process cannot join this run's host. */
@@ -1063,6 +1132,19 @@ int main(int argc, char **argv)
 		SceIoStat stat;
 
 		int own = sceIoGetstat(VITA_DEFAULT_MAPS_ROOT "/ui.map", &stat) >= 0;
+
+#if !defined(HALO_VITA_INSIDER) && !defined(HALO_VITA_H2_PREVIEW)
+		/* (the old folder's maps, when it could not be renamed: data_folder_rename) */
+		if (!own && getenv("HALO_MAPS_ROOT"))
+		{
+			char maps[160];
+
+			snprintf(maps, sizeof(maps), "%s/ui.map", getenv("HALO_MAPS_ROOT"));
+			own = sceIoGetstat(maps, &stat) >= 0;
+		}
+		if (data_folder_said[0])
+			vita_host_log(data_folder_said);
+#endif
 #ifdef HALO_VITA_H2_PREVIEW
 		/* (the preview: its own maps folder only) */
 		int xita = 0;
@@ -1072,18 +1154,22 @@ int main(int argc, char **argv)
 		default.xbe beside them, MCC's content - and never written there:
 		xbox_files.c's HALO_READ_FALLBACK. Its movies likewise:
 		vita_host_movie_path) */
-		int stable = sceIoGetstat(HALO_VITA_STABLE_DATA_DIRECTORY "/maps/ui.map", &stat) >= 0;
-		int xita = 0;
+		const char *stable_folder = vita_host_stable_folder();
+		char stable_maps[128], fallback[1024], said[192];
+		int stable, xita = 0;
 
+		snprintf(stable_maps, sizeof(stable_maps), "%s/maps/ui.map", stable_folder);
+		stable = sceIoGetstat(stable_maps, &stat) >= 0;
 		sceIoMkdir(VITA_DEFAULT_MAPS_ROOT, 0777);
-		setenv("HALO_READ_FALLBACK",
-			VITA_DEFAULT_MAPS_ROOT "=" HALO_VITA_STABLE_DATA_DIRECTORY "/maps;"
-			VITA_DATA_DIRECTORY "/default.xbe=" HALO_VITA_STABLE_DATA_DIRECTORY "/default.xbe;"
-			VITA_DATA_DIRECTORY "/mcc=" HALO_VITA_STABLE_DATA_DIRECTORY "/mcc;"
-			VITA_DEFAULT_DATA_ROOT "/mcc=" HALO_VITA_STABLE_DATA_DIRECTORY "/data/mcc", 0);
-		vita_host_log(own ? "vita: insider app, its own Halo CE maps" : stable ?
-			"vita: insider app, Halo CE's game files read from " HALO_VITA_STABLE_DATA_DIRECTORY " (never written there)" :
-			"vita: insider app: no Halo CE maps in its folder or the stable app's");
+		snprintf(fallback, sizeof(fallback),
+			VITA_DEFAULT_MAPS_ROOT "=%s/maps;" VITA_DATA_DIRECTORY "/default.xbe=%s/default.xbe;"
+			VITA_DATA_DIRECTORY "/mcc=%s/mcc;" VITA_DEFAULT_DATA_ROOT "/mcc=%s/data/mcc",
+			stable_folder, stable_folder, stable_folder, stable_folder);
+		setenv("HALO_READ_FALLBACK", fallback, 0);
+		snprintf(said, sizeof(said), own ? "vita: insider app, its own Halo CE maps" : stable ?
+			"vita: insider app, Halo CE's game files read from %s (never written there)" :
+			"vita: insider app: no Halo CE maps in its folder or the stable app's (%s)", stable_folder);
+		vita_host_log(said);
 		own = own || stable;
 #else
 		int xita = !own && sceIoGetstat(VITA_XITA_MAPS_ROOT "/ui.map", &stat) >= 0;

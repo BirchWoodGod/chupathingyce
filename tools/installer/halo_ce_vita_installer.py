@@ -38,7 +38,7 @@ The sources, each one optional:
 What Setup does with them:
 
 - On a Vita: everything gathered, over VitaShell's FTP (port 1337), into
-  ux0:data/haloce-vita/. A copy that stops (the Vita slept) goes on from the
+  ux0:data/project-ark/. A copy that stops (the Vita slept) goes on from the
   files already there. Then the VPK to ux0:data/, to install with VitaShell.
 - On PC: a real install, for the current user (no admin needed): the PC
   build's archive unpacked into the install folder, the game files (without
@@ -86,7 +86,11 @@ RELEASES_URL = "https://github.com/BirchWoodGod/halo-ce-vita/releases/latest"
 CE_INSTALLER_URL = "https://www.halomaps.org/hce/detail.cfm?fid=410"
 
 # where the game looks for its files on the Vita (README.md, Install)
-VITA_GAME_FOLDER = "ux0:data/haloce-vita"
+VITA_GAME_FOLDER = "ux0:data/project-ark"
+# (1.1.x's folder: the stable app renames it to VITA_GAME_FOLDER at its first
+# start of 1.2.0; a Vita that has only it gets the files there, renamed with
+# the rest: vita_game_folder_of)
+VITA_OLD_GAME_FOLDER = "ux0:data/haloce-vita"
 # the insider app's own folder (PARK00001, Project Ark Insider): its Halo 2
 # goes there; it reads Halo CE's game files from VITA_GAME_FOLDER (vita_main.c)
 VITA_INSIDER_FOLDER = "ux0:data/project-ark-insider"
@@ -848,14 +852,14 @@ def find_ce_installers() -> List[str]:
 #
 # What the game reads from the Halo content folder (docs/mcc_cea_maps.md,
 # port/linux/game/mcc_content.c, mcc_sound.c), the Vita's
-# ux0:data/haloce-vita/mcc: halo1/maps (the campaign, the multiplayer maps,
+# ux0:data/project-ark/mcc: halo1/maps (the campaign, the multiplayer maps,
 # MCC's own bitmaps.map, ui.map for the menus when there is no Xbox ui.map),
 # halo1/maps/custom_edition (the Halo PC files), and for the classic sound
 # effects halo1/sound/pc/sounds_adpcm.fsb (88 MB) with its list
 # lst/sounds_adpcm.lst.bin (the other lists only count what stays silent).
 # Nothing else of MCC (dialogue and music banks, the other games) is needed.
 
-STAGING_MCC = "mcc"  # -> ux0:data/haloce-vita/mcc, the game's Halo content folder there
+STAGING_MCC = "mcc"  # -> ux0:data/project-ark/mcc, the game's Halo content folder there
 # Halo PC's resource maps in MCC: the game takes them from here when the maps
 # folder has none (port/linux/src/xbox_files.c, platform_halo_pc_resource_map)
 MCC_CE_PARTS = ("halo1", "maps", "custom_edition")
@@ -875,7 +879,7 @@ MCC_FILE_MAXIMUM = 2 << 30
 @dataclass
 class MccFile:
     source: str
-    parts: Tuple[str, ...]  # where in the output folder (and under ux0:data/haloce-vita)
+    parts: Tuple[str, ...]  # where in the output folder (and under ux0:data/project-ark)
     size: int
     kind: str  # "map", "resource", "bank", "list"
 
@@ -1022,7 +1026,7 @@ def mcc_plan(path: str) -> MccPlan:
 def install_mcc_files(path: str, staging: str, progress: Progress = _no_progress,
                       log: Callable[[str], None] = print) -> MccPlan:
     """The Halo CE content of the player's own MCC
-    copied into `staging`/mcc/ as the Vita has it (ux0:data/haloce-vita/mcc).
+    copied into `staging`/mcc/ as the Vita has it (ux0:data/project-ark/mcc).
     Nothing is copied unless every required file is there; each file is
     checked (its header) before and after."""
     plan = mcc_plan(path)
@@ -1083,9 +1087,9 @@ def mcc_staged(staging: str) -> bool:
 # Vita's limits (tools/package_pc.py --h2-builder), on a folder of the
 # player's files. Halo 2 has a folder of its own on the Vita, beside Halo
 # CE's: what the builder writes (halo2/levels: the level, its HUD and menu, the
-# shared kit and emblems) goes to ux0:data/haloce-vita/halo2/levels, and MCC's
+# shared kit and emblems) goes to ux0:data/project-ark/halo2/levels, and MCC's
 # own files the game reads while it plays (the map, shared.map, mainmenu.map,
-# the two sound .dat files) to ux0:data/haloce-vita/halo2/maps (h2_level.h's
+# the two sound .dat files) to ux0:data/project-ark/halo2/maps (h2_level.h's
 # H2_MAPS_FOLDER). The game still reads a card set up before it (the maps in
 # maps/, the levels in saves/t/h2) but Setup writes only the new folders. Nothing of
 # Microsoft's is in Setup or the builder: every byte comes from the player's
@@ -1141,14 +1145,14 @@ H2_CAMPAIGN_MAPS = (
 H2_CAMPAIGN_SETTING = "halo2_campaign"
 H2_MAP_MAXIMUM = 256 << 20
 H2_DAT_MAXIMUM = 2 << 30
-STAGING_H2_MAPS = ("halo2", "maps")  # -> ux0:data/haloce-vita/halo2/maps
+STAGING_H2_MAPS = ("halo2", "maps")  # -> ux0:data/project-ark/halo2/maps
 # MCC's Halo 2 font for the in-game text (h2_font.c: h2_fonts beside the maps
 # folder, its font_table.txt and the HUD's font, the table's fifth line)
-STAGING_H2_FONTS = ("halo2", "h2_fonts")  # -> ux0:data/haloce-vita/halo2/h2_fonts
+STAGING_H2_FONTS = ("halo2", "h2_fonts")  # -> ux0:data/project-ark/halo2/h2_fonts
 H2_FONT_TABLE = "font_table.txt"
 H2_FONT_TABLE_HUD = 4  # (h2_font.c H2F_HUD_FONT: conduit-13)
 H2_FONT_MAXIMUM = 4 << 20
-STAGING_H2_LEVELS = ("halo2", "levels")  # -> ux0:data/haloce-vita/halo2/levels
+STAGING_H2_LEVELS = ("halo2", "levels")  # -> ux0:data/project-ark/halo2/levels
 # (where the builder (the game) wrote them before its own folder: a builder
 # of an earlier version is read from there)
 STAGING_H2_LEVELS_OLD = ("t", "h2")
@@ -1474,7 +1478,7 @@ def _place_file(item: MccFile, destination: str, progress: Progress, done: int, 
 def install_h2_files(plan: H2Plan, staging: str, progress: Progress = _no_progress,
                      log: Callable[[str], None] = print) -> None:
     """MCC's Halo 2 files copied into `staging`/halo2/maps as the Vita has them
-    (ux0:data/haloce-vita/halo2/maps), and the textures into the builder's folder.
+    (ux0:data/project-ark/halo2/maps), and the textures into the builder's folder.
     Nothing is copied unless every required file is there; each file is
     checked before and after. Files already there at their size are kept."""
     if plan.missing:
@@ -2982,8 +2986,8 @@ def parse_list_line(line: str) -> Optional[RemoteEntry]:
 
 
 def vita_path(*parts: str) -> str:
-    """`ux0:data/haloce-vita` + names -> VitaShell's absolute FTP path,
-    /ux0:/data/haloce-vita/..."""
+    """`ux0:data/project-ark` + names -> VitaShell's absolute FTP path,
+    /ux0:/data/project-ark/..."""
     device, _, rest = parts[0].partition(":")
     pieces = [piece for piece in rest.split("/") if piece] + [check_name(part) for part in parts[1:]]
     return "/" + device + ":/" + "/".join(pieces)
@@ -3245,7 +3249,7 @@ class VitaFtp:
 @dataclass
 class UploadItem:
     local: str
-    folder: str  # Vita folder: ux0:data/haloce-vita[/maps|/movies]
+    folder: str  # Vita folder: ux0:data/project-ark[/maps|/movies]
     name: str
     size: int
 
@@ -3331,7 +3335,7 @@ H2_MANIFEST_FOLDER = H2_VITA_ROOT + "/" + "/".join(STAGING_H2_LEVELS)
 
 
 def set_vita_target(target: str) -> str:
-    """The app Halo 2's files go to on the Vita: "stable" (ux0:data/haloce-vita)
+    """The app Halo 2's files go to on the Vita: "stable" (ux0:data/project-ark)
     or "insider" (ux0:data/project-ark-insider). Halo CE's game files go to
     the stable app's folder either way; the insider app reads them there."""
     global H2_VITA_ROOT, H2_VITA_FOLDER, H2_MANIFEST_FOLDER
@@ -3355,9 +3359,10 @@ HASH_CACHE_FILE = "hash-cache.json"
 def h2_upload_item(item: UploadItem) -> bool:
     """Whether an upload is one of Halo 2's, resumed by content."""
     name = item.name.lower()
-    if item.folder in {root + "/" + "/".join(STAGING_H2_LEVELS) for root in VITA_TARGETS.values()}:
+    roots = list(VITA_TARGETS.values()) + [VITA_OLD_GAME_FOLDER]
+    if item.folder in {root + "/" + "/".join(STAGING_H2_LEVELS) for root in roots}:
         return name != H2_MANIFEST
-    if item.folder in {root + "/" + "/".join(STAGING_H2_MAPS) for root in VITA_TARGETS.values()}:
+    if item.folder in {root + "/" + "/".join(STAGING_H2_MAPS) for root in roots}:
         stem = name[:-4] if name.endswith(".map") else ""
         stems = {file for file, _ in H2_MULTIPLAYER_MAPS + H2_CAMPAIGN_MAPS} | set(H2_RENAMED.values()) | \
             set(H2_SHARED_MAPS) | {H2_CAMPAIGN_SHARED_MAP}
@@ -3506,6 +3511,32 @@ class GameStatus:
         return "Not installed: will install"
 
 
+def vita_folder_under(folder: str, root: str) -> bool:
+    """Whether the Vita folder `folder` is `root` or under it."""
+    return folder == root or folder.startswith(root + "/")
+
+
+def vita_game_folder_of(client: "VitaFtp") -> str:
+    """The stable app's folder on the Vita at `client` (connected):
+    ux0:data/project-ark, or 1.1.x's ux0:data/haloce-vita when only that is
+    there (the stable app of 1.2.0 renames it at its first start, with
+    what was sent into it; sent to project-ark meanwhile, the game would
+    find both and leave the old one's files unseen)."""
+    entries = client.list_directory(vita_path("ux0:data")) or {}
+    names = {name.lower() for name, entry in entries.items() if entry.directory}
+    new, old = VITA_GAME_FOLDER.rsplit("/", 1)[1], VITA_OLD_GAME_FOLDER.rsplit("/", 1)[1]
+    return VITA_OLD_GAME_FOLDER if old in names and new not in names else VITA_GAME_FOLDER
+
+
+def vita_items_to(items: List[UploadItem], game_folder: str) -> List[UploadItem]:
+    """`items` for the stable app's folder `game_folder` (its old name, or
+    the new): those going to the new one moved, the insider's left."""
+    if game_folder == VITA_GAME_FOLDER:
+        return items
+    return [UploadItem(item.local, game_folder + item.folder[len(VITA_GAME_FOLDER):], item.name, item.size)
+            if vita_folder_under(item.folder, VITA_GAME_FOLDER) else item for item in items]
+
+
 def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H2Level", str]] = ()
                 ) -> Dict[str, GameStatus]:
     """What the Vita at `client` (connected) has of the games. Halo CE: the
@@ -3535,8 +3566,8 @@ def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H
     def local_size(folder: str, name: str) -> Optional[int]:
         if not staging:
             return None
-        root = next((root for root in VITA_TARGETS.values() if folder == root or folder.startswith(root + "/")),
-                    VITA_GAME_FOLDER)
+        root = next((root for root in list(VITA_TARGETS.values()) + [VITA_OLD_GAME_FOLDER]
+                     if folder == root or folder.startswith(root + "/")), VITA_GAME_FOLDER)
         relative = folder[len(root):].strip("/")
         path = os.path.join(staging, *([part for part in relative.split("/") if part] + [name]))
         return os.path.getsize(path) if os.path.isfile(path) else None
@@ -3556,7 +3587,10 @@ def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H
         return True
 
     ce = GameStatus("halo-ce")
-    game = VITA_GAME_FOLDER
+    # (the stable app's folder by either name, vita_game_folder_of; Halo 2's
+    # the chosen app's - the stable's by that name)
+    game = vita_game_folder_of(client)
+    h2_root = game if H2_VITA_ROOT == VITA_GAME_FOLDER else H2_VITA_ROOT
     # (the app Halo 2 goes to: the insider's own when it is chosen)
     app_folder = VITA_INSIDER_APP_FOLDER if H2_VITA_ROOT == VITA_INSIDER_FOLDER else VITA_APP_FOLDER
     if exists(app_folder):
@@ -3599,7 +3633,7 @@ def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H
     # (the chosen app's Halo 2 - the insider's reads its own levels alone, and
     # Halo 2's maps in the stable app's maps/ too, an earlier Setup's)
     for folder in H2_VITA_LEVEL_FOLDERS if H2_VITA_ROOT == VITA_GAME_FOLDER else H2_VITA_LEVEL_FOLDERS[:1]:
-        full = H2_VITA_ROOT + "/" + folder
+        full = h2_root + "/" + folder
         for name, entry in listing(full).items():
             if not entry.directory:
                 levels.setdefault(name, (full, entry.size))
@@ -3607,7 +3641,7 @@ def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H
             manifest.update(read_manifest(client.download(vita_path(full), H2_MANIFEST, H2_MANIFEST_MAXIMUM)))
     h2_maps: Dict[str, Tuple[str, int]] = {}
     for folder in H2_VITA_MAPS_FOLDERS:
-        full = (H2_VITA_ROOT if folder.startswith("halo2/") else game) + "/" + folder
+        full = (h2_root if folder.startswith("halo2/") else game) + "/" + folder
         for name, entry in listing(full).items():
             if not entry.directory:
                 h2_maps.setdefault(name, (full, entry.size))
@@ -3671,23 +3705,36 @@ def upload_files(host: str, items: List[UploadItem], port: int = FTP_PORT, repla
     manifest_read = False
     manifest_local = os.path.join(os.path.dirname(settings_path()), H2_MANIFEST)
 
+    game_folder = None
+    manifest_folder = H2_MANIFEST_FOLDER
+
     def connect():
+        nonlocal items, game_folder, manifest_folder
         client.connect()
         listings.clear()
+        # (once: the stable app's folder by the name the Vita has, vita_game_folder_of)
+        if game_folder is None:
+            game_folder = vita_game_folder_of(client)
+            if game_folder != VITA_GAME_FOLDER:
+                log("The Vita has the game's folder by its 1.1 name, %s: the files go there (1.2.0's game renames it "
+                    "to %s at its first start)" % (game_folder, VITA_GAME_FOLDER))
+                items = vita_items_to(items, game_folder)
+                if vita_folder_under(manifest_folder, VITA_GAME_FOLDER):
+                    manifest_folder = game_folder + manifest_folder[len(VITA_GAME_FOLDER):]
 
     def manifest_fetch():
         nonlocal manifest, manifest_read
         if by_content and not manifest_read:
-            manifest = read_manifest(client.download(vita_path(H2_MANIFEST_FOLDER), H2_MANIFEST, H2_MANIFEST_MAXIMUM))
+            manifest = read_manifest(client.download(vita_path(manifest_folder), H2_MANIFEST, H2_MANIFEST_MAXIMUM))
             manifest_read = True
 
     def manifest_send():
         os.makedirs(os.path.dirname(manifest_local), exist_ok=True)
         with open(manifest_local, "wb") as file:
             file.write(manifest_text(manifest))
-        client.make_directories(vita_path(H2_MANIFEST_FOLDER))
-        client.upload(manifest_local, vita_path(H2_MANIFEST_FOLDER), H2_MANIFEST)
-        listings.pop(H2_MANIFEST_FOLDER, None)
+        client.make_directories(vita_path(manifest_folder))
+        client.upload(manifest_local, vita_path(manifest_folder), H2_MANIFEST)
+        listings.pop(manifest_folder, None)
 
     def listing(folder: str) -> Dict[str, RemoteEntry]:
         if folder not in listings:
@@ -3810,7 +3857,7 @@ VPK_INSTRUCTIONS = (
 #
 # The game's data root (port/linux/src/xbox_files.c): the folder of its
 # executable when that has a maps folder, the same layout as the Vita's
-# ux0:data/haloce-vita. An unpacked release keeps the executable in
+# ux0:data/project-ark. An unpacked release keeps the executable in
 # build/linux or build/windows (tools/package_pc.py).
 
 
@@ -4808,7 +4855,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if level.stem in left_out:
                     _console_log("Left out: %s (%s)" % (level.name, left_out[level.stem]))
             _console_log("Halo 2 ready in %s: %d maps (%s made now, %.0f s). Next: upload HOST, or copy its maps "
-                         "and saves folders to ux0:data/haloce-vita/ with VitaShell's USB mode." % (
+                         "and saves folders to ux0:data/project-ark/ with VitaShell's USB mode." % (
                              out, len(plan.levels) - len(left_out), len(seconds), sum(seconds.values())))
     except InstallerError as error:
         _console_log("Error: %s" % error)
@@ -6233,7 +6280,7 @@ class InstallerWindow:
         else:
             self.text("The files are gathered in %s. What is left:" % out, pady=(0, px(6)))
             steps.append("Connect the Vita by USB (VitaShell, SELECT, USB) and copy the folders in %s into "
-                         "ux0:data/haloce-vita/, merging them with what is there." % out)
+                         "ux0:data/project-ark/, merging them with what is there." % out)
         vpk = os.path.basename(self.vpk.get().strip())
         if self.halo2:
             steps += ["Start Halo CE from its bubble: Halo 2's maps are in the multiplayer map list.",

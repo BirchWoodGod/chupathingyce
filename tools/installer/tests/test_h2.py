@@ -70,8 +70,8 @@ def test_plan_takes_the_hud_font(tmp_path):
     out = tmp_path / "out"
     hcv.install_h2_files(plan, str(out), log=lambda message: None)
     uploads = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
-    assert ("ux0:data/haloce-vita/halo2/h2_fonts", "conduit-13") in uploads
-    assert ("ux0:data/haloce-vita/halo2/h2_fonts", "font_table.txt") in uploads
+    assert ("ux0:data/project-ark/halo2/h2_fonts", "conduit-13") in uploads
+    assert ("ux0:data/project-ark/halo2/h2_fonts", "font_table.txt") in uploads
     bare = tmp_path / "bare"
     make_h2(str(bare), fonts=False)
     plan = hcv.h2_plan(str(bare), levels("zanzibar"))
@@ -271,11 +271,11 @@ def test_uploads_of_halo_2(tmp_path):
     (out / hcv.STAGING_H2_BUILD / "data" / "maps" / "shared.map").write_bytes(b"z")
     items = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
     assert items == {
-        ("ux0:data/haloce-vita/halo2/maps", "zanzibar.map"), ("ux0:data/haloce-vita/halo2/maps", "shared.map"),
-        ("ux0:data/haloce-vita/halo2/maps", "sounds_neutral.dat"), ("ux0:data/haloce-vita/halo2/maps", "sounds_en.dat"),
-        ("ux0:data/haloce-vita/halo2/levels", "zanzibar.map"), ("ux0:data/haloce-vita/halo2/levels", "zanzibar.h2hud"),
-        ("ux0:data/haloce-vita/halo2/levels", "zanzibar.h2menu"), ("ux0:data/haloce-vita/halo2/levels", "h2kit.pack"),
-        ("ux0:data/haloce-vita/halo2/levels", "emblems.h2emblem")}
+        ("ux0:data/project-ark/halo2/maps", "zanzibar.map"), ("ux0:data/project-ark/halo2/maps", "shared.map"),
+        ("ux0:data/project-ark/halo2/maps", "sounds_neutral.dat"), ("ux0:data/project-ark/halo2/maps", "sounds_en.dat"),
+        ("ux0:data/project-ark/halo2/levels", "zanzibar.map"), ("ux0:data/project-ark/halo2/levels", "zanzibar.h2hud"),
+        ("ux0:data/project-ark/halo2/levels", "zanzibar.h2menu"), ("ux0:data/project-ark/halo2/levels", "h2kit.pack"),
+        ("ux0:data/project-ark/halo2/levels", "emblems.h2emblem")}
     assert hcv.h2_staged_levels(str(out)) == ["zanzibar"]
 
 
@@ -667,24 +667,24 @@ def test_halo_2_in_the_window_end_to_end(root, tmp_path, monkeypatch):
     assert sorted(os.listdir(out / "halo2" / "maps")) == ["lockout.map", "mainmenu.map", "shared.map",
                                                           "sounds_en.dat", "sounds_neutral.dat", "zanzibar.map"]
     uploads = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
-    assert ("ux0:data/haloce-vita/halo2/levels", "zanzibar.map") in uploads
-    assert ("ux0:data/haloce-vita/halo2/maps", "sounds_neutral.dat") in uploads
-    assert not any(folder.endswith("/saves/t/h2") or (folder == "ux0:data/haloce-vita/maps" and name != "bloodgulch.map")
+    assert ("ux0:data/project-ark/halo2/levels", "zanzibar.map") in uploads
+    assert ("ux0:data/project-ark/halo2/maps", "sounds_neutral.dat") in uploads
+    assert not any(folder.endswith("/saves/t/h2") or (folder == "ux0:data/project-ark/maps" and name != "bloodgulch.map")
                    for folder, name in uploads)
 
 
 # -- the uploads' manifest (the FTP server stand-in is test_ftp.py's)
 
 def test_manifest_round_trip_and_scope(tmp_path):
-    entries = {"ux0:data/haloce-vita/halo2/levels/zanzibar.h2menu": ("a" * 64, 621116, "1.2.0|v|1|en|mcc"),
-               "ux0:data/haloce-vita/halo2/maps/sounds_en.dat": ("b" * 64, 5, "-")}
+    entries = {"ux0:data/project-ark/halo2/levels/zanzibar.h2menu": ("a" * 64, 621116, "1.2.0|v|1|en|mcc"),
+               "ux0:data/project-ark/halo2/maps/sounds_en.dat": ("b" * 64, 5, "-")}
     text = hcv.manifest_text(entries)
     assert hcv.read_manifest(text) == entries
     assert hcv.read_manifest(None) == {} and hcv.read_manifest(b"garbage\n1 2\n") == {}
     maps = hcv.VITA_GAME_FOLDER + "/" + "/".join(hcv.STAGING_H2_MAPS)
     ce_maps = hcv.VITA_GAME_FOLDER + "/" + hcv.STAGING_MAPS
     levels = hcv.H2_MANIFEST_FOLDER
-    assert levels == "ux0:data/haloce-vita/halo2/levels"
+    assert levels == "ux0:data/project-ark/halo2/levels"
     assert not hcv.h2_upload_item(hcv.UploadItem("x", ce_maps, "zanzibar.map", 1))
     assert hcv.h2_upload_item(hcv.UploadItem("x", levels, "zanzibar.map", 1))
     assert hcv.h2_upload_item(hcv.UploadItem("x", levels, "h2kit.pack", 1))
