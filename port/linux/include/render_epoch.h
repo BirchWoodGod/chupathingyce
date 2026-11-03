@@ -46,6 +46,11 @@ refer to memory that no longer holds what they marked, so they are
 dropped without touching it */
 void halo_epoch_discard(void);
 
+/* nonzero while the multi-core workers (mt_pool.c) run a batch beside
+their caller: the tick's own caches and scratch are then the mutator's
+alone, as when the tick has a thread of its own */
+extern volatile int halo_mt_parallel;
+
 /* is the calling thread the tick thread? */
 int halo_epoch_on_mutator(void);
 /* the same, inline (data.h's lookups) */
@@ -55,6 +60,12 @@ static __inline int halo_epoch_on_mutator_inline(void)
 	unsigned long here = (unsigned long)(__SIZE_TYPE__)__builtin_frame_address(0);
 
 	return here >= halo_mutator_stack_low && here < halo_mutator_stack_high;
+}
+/* whether the calling thread may use the tick's caches and scratch: the
+only thread, or the tick's own */
+static __inline int halo_epoch_mutator_alone_inline(void)
+{
+	return (!halo_epoch_threaded && !halo_mt_parallel) || halo_epoch_on_mutator_inline();
 }
 /* changes with every game state / map replacement (halo_epoch_discard) */
 extern unsigned long halo_map_generation;

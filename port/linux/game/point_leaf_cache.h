@@ -81,7 +81,7 @@ void scenario_location_from_point_seed(struct location *location, real_point3d c
 static __inline__ boolean point_leaf_cache_usable(
 	void)
 {
-	return !halo_epoch_threaded || halo_epoch_on_mutator_inline();
+	return halo_epoch_mutator_alone_inline();
 }
 
 #endif

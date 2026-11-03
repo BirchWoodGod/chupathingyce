@@ -1265,6 +1265,197 @@ static boolean sound_obstruction_clusters_valid(
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (the multi-core work, step 1) HALO_MT_SOUND_OBSTRUCTION=1: a sound's obstruction ray is cast
+on the workers (mt_pool.h) at the end of the sound render, while the game's
+state stands still, and its answer used the next time the sound is heard -
+one sound render later. A sound's first ray, with no answer yet, is cast at
+once as before. Obstruction only sets how muffled a sound is: nothing of the
+game's state depends on it (tools/tick_hash_ab.sh). The workers read the
+level and the objects as the render does, beside it: the epoch's readers
+(render_epoch.h), the object markers under their lock, the tick's caches
+left to the tick (halo_mt_parallel). */
+#include "mt_pool.h"
+
+#define ASYNC_OBSTRUCTION_SLOTS 2048
+#define ASYNC_OBSTRUCTION_PROBES 8
+#define ASYNC_OBSTRUCTION_JOBS 192
+
+struct async_obstruction_job
+{
+	long slot;
+	unsigned long flags;
+	real_point3d point;
+	real_vector3d vector;
+	boolean obstructed;
+};
+
+static struct
+{
+	int enabled;
+	struct
+	{
+		struct sound_source const *source;
+		short local_player_index;
+		boolean known;
+		boolean queued;
+		boolean obstructed;
+		unsigned long used_render;
+	} slots[ASYNC_OBSTRUCTION_SLOTS];
+	struct async_obstruction_job jobs[ASYNC_OBSTRUCTION_JOBS];
+	long job_count;
+	/* the sound renders so far; whether a batch runs on the workers */
+	unsigned long render;
+	boolean running;
+	unsigned long batches, rays, first_rays, full;
+} async_obstruction = { -1 };
+
+static boolean async_obstruction_on(void)
+{
+	if (async_obstruction.enabled < 0)
+	{
+		const char *setting = getenv("HALO_MT_SOUND_OBSTRUCTION");
+
+		async_obstruction.enabled = setting && atoi(setting) != 0;
+		if (setting && atoi(setting) != 0)
+			platform_log("sound obstruction: its rays on the workers, one sound render behind (HALO_MT_SOUND_OBSTRUCTION)");
+		if (async_obstruction.enabled && !halo_mt_workers())
+			async_obstruction.enabled = 0;
+	}
+	return async_obstruction.enabled > 0;
+}
+
+/* whether the source's ray has an answer from the last batch (in
+*obstructed), and its ray queued for this one; FALSE: cast it now */
+static boolean async_obstruction_ray(
+	short local_player_index,
+	struct sound_source const *source,
+	unsigned long flags,
+	real_point3d const *point,
+	real_vector3d const *vector,
+	boolean *obstructed)
+{
+	unsigned long key = (unsigned long)(__SIZE_TYPE__)source;
+	long first = (long)(((key >> 4) * 2654435761UL ^ (unsigned long)local_player_index) % ASYNC_OBSTRUCTION_SLOTS);
+	long slot = NONE, probe;
+	boolean known;
+
+	/* (the source's slot, else a free one near, else the first: replaced) */
+	for (probe = 0; probe < ASYNC_OBSTRUCTION_PROBES && slot == NONE; probe++)
+	{
+		long each = (first + probe) % ASYNC_OBSTRUCTION_SLOTS;
+
+		if (async_obstruction.slots[each].source == source &&
+			async_obstruction.slots[each].local_player_index == local_player_index)
+		{
+			slot = each;
+		}
+	}
+	for (probe = 0; probe < ASYNC_OBSTRUCTION_PROBES && slot == NONE; probe++)
+	{
+		long each = (first + probe) % ASYNC_OBSTRUCTION_SLOTS;
+
+		if (!async_obstruction.slots[each].source ||
+			async_obstruction.slots[each].used_render + 2 < async_obstruction.render)
+		{
+			slot = each;
+		}
+	}
+	if (slot == NONE)
+		slot = first;
+	if (async_obstruction.slots[slot].source != source ||
+		async_obstruction.slots[slot].local_player_index != local_player_index)
+	{
+		if (async_obstruction.slots[slot].queued)
+			return FALSE;
+		async_obstruction.slots[slot].source = source;
+		async_obstruction.slots[slot].local_player_index = local_player_index;
+		async_obstruction.slots[slot].known = FALSE;
+	}
+	async_obstruction.slots[slot].used_render = async_obstruction.render;
+	known = async_obstruction.slots[slot].known;
+	if (known)
+		*obstructed = async_obstruction.slots[slot].obstructed;
+	if (!async_obstruction.slots[slot].queued && !async_obstruction.running)
+	{
+		if (async_obstruction.job_count < ASYNC_OBSTRUCTION_JOBS)
+		{
+			struct async_obstruction_job *job = &async_obstruction.jobs[async_obstruction.job_count++];
+
+			job->slot = slot;
+			job->flags = flags;
+			job->point = *point;
+			job->vector = *vector;
+			async_obstruction.slots[slot].queued = TRUE;
+		}
+		else
+			async_obstruction.full++;
+	}
+	if (!known)
+		async_obstruction.first_rays++;
+	return known;
+}
+
+static void async_obstruction_cast(void *context, long index)
+{
+	struct async_obstruction_job *job = &async_obstruction.jobs[index];
+
+	(void)context;
+	job->obstructed = collision_test_vector_obstructed(job->flags, &job->point, &job->vector, NONE);
+}
+
+/* the batch's answers kept for the next render */
+static void async_obstruction_answers(void)
+{
+	long index;
+
+	for (index = 0; index < async_obstruction.job_count; index++)
+	{
+		struct async_obstruction_job const *job = &async_obstruction.jobs[index];
+
+		async_obstruction.slots[job->slot].obstructed = job->obstructed;
+		async_obstruction.slots[job->slot].known = TRUE;
+		async_obstruction.slots[job->slot].queued = FALSE;
+	}
+	async_obstruction.batches++;
+	async_obstruction.rays += (unsigned long)async_obstruction.job_count;
+	async_obstruction.job_count = 0;
+	if (async_obstruction.batches % 1800 == 0)
+		platform_log("sound obstruction: %lu batches, %.1f rays a batch on the workers; %lu first rays cast at once, %lu queue full",
+			async_obstruction.batches, (double)async_obstruction.rays / (double)async_obstruction.batches,
+			async_obstruction.first_rays, async_obstruction.full);
+}
+
+/* (the end of the sound render: sound_manager.c) the queued rays cast on
+the workers: with the tick on its own thread, beside the frame's render
+until the join waits for them (game_sound_obstruction_wait: the next tick
+moves nothing before they are done); else here, the caller taking part */
+void game_sound_obstruction_flush(void)
+{
+	async_obstruction.render++;
+	if (async_obstruction.enabled <= 0 || !async_obstruction.job_count || async_obstruction.running)
+		return;
+	if (halo_epoch_threaded)
+	{
+		async_obstruction.running = TRUE;
+		halo_mt_start(async_obstruction.job_count, async_obstruction_cast, NULL);
+		return;
+	}
+	halo_mt_run(async_obstruction.job_count, async_obstruction_cast, NULL);
+	async_obstruction_answers();
+}
+
+/* (the tick thread's join, before the epoch ends: tick_thread.c) */
+void game_sound_obstruction_wait(void)
+{
+	if (!async_obstruction.running)
+		return;
+	halo_mt_wait();
+	async_obstruction.running = FALSE;
+	async_obstruction_answers();
+}
+#endif
+
 void compute_sound_obstruction(
 	short local_player_index,
 	struct sound_source *source,
@@ -1357,11 +1548,16 @@ void compute_sound_obstruction(
 #ifdef HALO_LINUX
 				/* (port) only whether the ray meets anything counts: the test
 				stops at the first thing it meets (collisions.c) */
-				obstructed = collision_test_vector_obstructed(
-					flags,
-					&camera->position,
-					&listener_to_source,
-					NONE);
+				if (!async_obstruction_on() ||
+					!async_obstruction_ray(local_player_index, source, flags, &camera->position, &listener_to_source,
+						&obstructed))
+				{
+					obstructed = collision_test_vector_obstructed(
+						flags,
+						&camera->position,
+						&listener_to_source,
+						NONE);
+				}
 				if (started)
 					halo_lines_stats.obstruction_us += halo_lines_now() - started;
 				halo_lines_stats.obstruction_rays++;

@@ -4544,6 +4544,15 @@ void sound_render(
 			prioritize_sounds();
 			SOUND_SPLIT(4);
 			update_channels();
+#ifdef HALO_LINUX
+			{
+				/* (HALO_MT_SOUND_OBSTRUCTION: the rays this render queued, cast
+				on the workers: game_sound.c) */
+				void game_sound_obstruction_flush(void);
+
+				game_sound_obstruction_flush();
+			}
+#endif
 			SOUND_SPLIT(5);
 			sound_manager_globals.flip_flop = !sound_manager_globals.flip_flop;
 			}
