@@ -3305,6 +3305,31 @@ static BOOL bind_recorded_targets(const struct record_targets *targets, unsigned
 
 /* the stages' textures, with their sampler state, and the texture scale the
 fragment uniforms need */
+
+/* a stage that samples (2D, a cube) with no texture there: the zero texels
+(vgxm_zero_texture) with the stage's sampler, so the key - the stage
+sampling a 2D or cube texture - and its program are the shipped ones; the
+same zeros the stage read as an empty one. The Vita without the compiler
+lost whole surfaces to the variants with such a stage left out (the owner's
+Outskirts and Zanzibar, Nov 2026: 5 of the 7 programs it could not make) */
+static void stage_zero_texture(struct render_command *command, int stage, unsigned long mode,
+	struct vgxm_texture *sampled, const DWORD *state)
+{
+	/* (the sampling modes: 2D - project, the bump environment maps, dot ST;
+	cube - project cube, the reflections) */
+	int cube = mode == 0x03 || mode == 0x0b || mode == 0x0c || mode == 0x0e;
+	int flat = mode == 0x01 || mode == 0x06 || mode == 0x07 || mode == 0x09;
+	const struct vgxm_texture *zero = cube || flat ? vgxm_zero_texture(cube) : NULL;
+
+	if (!zero)
+		return;
+	sampled[stage] = *zero;
+	vgxm_texture_set_sampler(&sampled[stage], state[0], state[1], D3DTEXF_NONE, state[3], state[4],
+		dword_to_float(state[5]));
+	command->draw.textures[stage] = &sampled[stage];
+	command->key.sampler_type[stage] = cube ? _xgpu_sampler_cube : _xgpu_sampler_2d;
+}
+
 static void bind_recorded_textures(struct render_command *command, float texture_scale[4][4])
 {
 	/* per stage: the texture with its sampler state applied, reused while
@@ -3337,8 +3362,16 @@ static void bind_recorded_textures(struct render_command *command, float texture
 		command->draw.textures[stage] = NULL;
 		command->key.sampler_type[stage] = _xgpu_sampler_none;
 		command->key.volume_slices_log2[stage] = command->key.volume_width_log2[stage] = 0;
-		if (!command->texture_present[stage] || !header[1] || mode == 0 || mode == 0x04 || mode == 0x05 || mode == 0x11)
+		if (mode == 0 || mode == 0x04 || mode == 0x05 || mode == 0x11)
 			continue;
+		if (!command->texture_present[stage] || !header[1])
+		{
+			/* (a sampling stage with no texture - not bound, its bitmap not
+			loaded yet: zeros sampled, the program the stage's own:
+			stage_zero_texture) */
+			stage_zero_texture(command, stage, mode, sampled, state);
+			continue;
+		}
 		target = render_target_entry_find_version(header[1], command->texture_version[stage]);
 		if (target && !target->drawn && !target->chain_levels)
 		{
@@ -3466,7 +3499,12 @@ static void bind_recorded_textures(struct render_command *command, float texture
 			}
 		}
 		if (!source)
+		{
+			/* (a texture not decoded - the pool full, a format it cannot
+			take: zeros, as above) */
+			stage_zero_texture(command, stage, mode, sampled, state);
 			continue;
+		}
 		if (description.levels <= 1)
 			state[2] = D3DTEXF_NONE;
 		/* a chained target samples the levels the game declares now, and
@@ -3701,6 +3739,23 @@ static int worker_texture_bits(struct render_command *command, const struct reco
 			}
 			else if (mode == 1)
 				computed_stage_draw = 1;
+		}
+		/* (a 2D stage with no texture: the zero texels it samples are a
+		swizzled 2D texture - stage_zero_texture - so its coordinates as
+		such a texture's, the key the stage's own) */
+		else if (raw_texcoords && mode == 1 && vgxm_zero_texture(0))
+		{
+			if (!(program->texcoord_w_mask & (1UL << stage)))
+			{
+				key->raw_coordinates |= (unsigned char)(1U << stage);
+				if (coordinates_wrapped(state->material->texture_state[stage]))
+					key->wrapped_coordinates |= (unsigned char)(1U << stage);
+			}
+			else
+			{
+				key->projective_coordinates |= (unsigned char)(1U << stage);
+				computed_stage_draw = 1;
+			}
 		}
 	}
 	return computed_stage_draw;
