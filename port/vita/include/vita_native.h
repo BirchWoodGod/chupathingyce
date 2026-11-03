@@ -71,6 +71,8 @@ struct halo_native_program
 	unsigned long packed_mask;
 	/* (the worker's) 0 unresolved, 1 ready, -1 failed */
 	volatile long state;
+	/* (halo_native_program_usable) asked for on the worker's next present */
+	volatile long queued;
 	unsigned long vertex_shader, fragment_shader;
 	/* (the log) its name */
 	const char *name;
@@ -115,6 +117,11 @@ target, no linear texture), or no texture at all (zeros sampled) */
 int halo_native_stage_plain(int stage, int cube);
 /* the current vertex declaration's input registers fed as NORMPACKED3 */
 unsigned long halo_native_declaration_packed_mask(void);
+/* whether a program's shaders are ready (compiled, or found in the pack
+or the memory card's cache); one not yet is asked for on the worker - in
+the background - and its draws go the Direct3D way meanwhile, so nothing
+is left undrawn while a program compiles; one that failed never is */
+int halo_native_program_usable(struct halo_native_program *program);
 /* whether a stage whose coordinates span this many texels a unit fetches
 them wrapped (d3d8_gxm.c halo_d3d_texcoord_extent: the far-reaching
 coordinates' rule) */

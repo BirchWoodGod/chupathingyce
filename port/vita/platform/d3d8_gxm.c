@@ -4319,6 +4319,7 @@ static void census_frame_end(void)
 }
 
 static void execute_native(struct render_command *command);
+static void native_programs_resolve(void);
 
 static void execute_draw(struct render_command *command)
 {
@@ -4767,6 +4768,7 @@ static void execute_command(struct render_record *command)
 		}
 		worker_build_frame_end();
 		vita_texture_cache_begin_frame();
+		native_programs_resolve();
 		break;
 	}
 	}
@@ -9353,6 +9355,52 @@ static int native_program_ready(struct halo_native_program *program)
 	platform_log("native renderer: program %s ready (vertex %lu, fragment %lu)", program->name ? program->name : "?",
 		program->vertex_shader, program->fragment_shader);
 	return 1;
+}
+
+/* the programs halo_native_program_usable asked for, resolved by the
+worker at each present (a small ring: the game's thread writes, the worker
+reads) */
+#define NATIVE_PROGRAM_QUEUE 64
+static struct halo_native_program *native_program_queue[NATIVE_PROGRAM_QUEUE];
+static volatile unsigned long native_program_queue_head, native_program_queue_tail;
+
+int halo_native_program_usable(struct halo_native_program *program)
+{
+	unsigned long head;
+
+	if (program->state > 0)
+		return 1;
+	if (program->state < 0 || program->queued)
+		return 0;
+	head = __atomic_load_n(&native_program_queue_head, __ATOMIC_RELAXED);
+	if (head - __atomic_load_n(&native_program_queue_tail, __ATOMIC_ACQUIRE) >= NATIVE_PROGRAM_QUEUE)
+		return 0;
+	program->queued = 1;
+	native_program_queue[head % NATIVE_PROGRAM_QUEUE] = program;
+	__atomic_store_n(&native_program_queue_head, head + 1, __ATOMIC_RELEASE);
+	return 0;
+}
+
+static int native_program_ready(struct halo_native_program *program);
+
+/* (the worker, at a present) the programs asked for: each asked of the
+shader compiler (in the background); those still compiling asked again at
+the next present */
+static void native_programs_resolve(void)
+{
+	unsigned long tail = native_program_queue_tail;
+	unsigned long head = __atomic_load_n(&native_program_queue_head, __ATOMIC_ACQUIRE);
+
+	while (tail != head)
+	{
+		struct halo_native_program *program = native_program_queue[tail % NATIVE_PROGRAM_QUEUE];
+
+		if (!native_program_ready(program) && program->state == 0)
+			break;
+		program->queued = 0;
+		tail++;
+	}
+	__atomic_store_n(&native_program_queue_tail, tail, __ATOMIC_RELEASE);
 }
 
 /* (the worker's) a native record drawn */

@@ -594,7 +594,7 @@ static boolean rasterizer_vita_environment_lightmap_draw(
 
 	bump_wrapped = halo_native_wrap_stage(bump_extent) != 0;
 	program = vita_lightmap_program(kind, alpha_tested, bump_wrapped, halo_native_declaration_packed_mask());
-	if (!program || program->state < 0)
+	if (!program || !halo_native_program_usable(program))
 		return FALSE;
 
 	/* the constants as the pixel32 the Direct3D path sets (each byte /
@@ -1088,7 +1088,7 @@ static boolean vita_diffuse_prepare(
 	}
 
 	program = vita_diffuse_program(type, detail_function, micro_detail_function, wrapped_stages);
-	if (!program || program->state < 0)
+	if (!program || !halo_native_program_usable(program))
 		return FALSE;
 	csmemcpy(values, texture_transform_constants, sizeof(texture_transform_constants));
 	csmemset(native, 0, sizeof(*native));
@@ -1384,7 +1384,7 @@ void rasterizer_vita_merge_resolve(
 		key.packed = run->packed_mask;
 		key.diffuse = variant;
 		program = vita_merged_program(&key);
-		if (!program || program->state < 0)
+		if (!program || !halo_native_program_usable(program))
 		{
 			vita_merge.kept_runs++;
 			continue;
