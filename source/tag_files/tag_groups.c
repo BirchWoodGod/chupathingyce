@@ -8,6 +8,7 @@ TAG_GROUPS.C
 #include "errors.h"
 #include "tag_files.h"
 #include "byte_swapping.h"
+#include <stdlib.h>
 #include "tag_groups.h"
 
 #ifdef HALO_LINUX
@@ -60,7 +61,32 @@ void *tag_empty_data_sized(
 	{
 		return NULL;
 	}
-	csmemset(tag_empty_data_bytes, 0, sizeof(tag_empty_data_bytes));
+	/* (perf/vita-fable) The 64 KB were zeroed on every call: the empty
+	data stands in for tag_get's missing tag, and a particle whose
+	definition index is NONE (Halo 2 effects make some every tick, deleted
+	at their first update) cost particles_update a 64 KB memset each - 11%
+	of the harness's game thread in a Zanzibar fight (debug.txt: "#-1 is
+	not a tag index"). HALO_EMPTY_TAG_REZERO=0: zeroed once, at the first
+	call; the bytes stay zero unless a caller writes through an empty
+	element, which only a crafted map's bad index could make the game do -
+	the memory is still this buffer, never past a block. Default 1 (as
+	before) until the owner decides. */
+	{
+		static int rezero = -1;
+		static boolean zeroed;
+
+		if (rezero < 0)
+		{
+			const char *setting = getenv("HALO_EMPTY_TAG_REZERO");
+
+			rezero = !setting || atoi(setting) != 0;
+		}
+		if (rezero || !zeroed)
+		{
+			csmemset(tag_empty_data_bytes, 0, sizeof(tag_empty_data_bytes));
+			zeroed = TRUE;
+		}
+	}
 
 	return tag_empty_data_bytes;
 }
