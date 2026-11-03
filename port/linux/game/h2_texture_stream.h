@@ -4,8 +4,8 @@ Texture streaming for a Halo 2 level, the Xbox's way: each large 2D texture's
 small levels (its base, 64 px and under) resident from the level's load, the
 larger levels read from the level file when a surface is drawn with them, by
 the Vita's texture decoder in the background (port/vita/platform/vita_textures.c).
-HALO_H2_TEXTURE_STREAMING=1 turns it on (off by default); Halo CE's maps are
-untouched. h2_texture_stream.c.
+On by default for Halo 2 levels (HALO_H2_TEXTURE_STREAMING=0 turns it off);
+Halo CE's maps are untouched. h2_texture_stream.c.
 */
 
 #ifndef __H2_TEXTURE_STREAM_H
