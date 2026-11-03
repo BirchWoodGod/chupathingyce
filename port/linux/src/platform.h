@@ -156,6 +156,21 @@ void platform_contiguous_free(void *address);
 /* the bytes of the block that starts at address (0: none) */
 unsigned long platform_contiguous_block_size(const void *address);
 BOOL platform_is_contiguous(const void *address);
+/* The side blocks (xbox_memory.c): between begin and end, the calling
+thread's Direct3D resources (the menus' pictures) out of the window when
+there are any to be had; their addresses work as the window's do, and
+platform_contiguous_free frees them. readable: whether size bytes at address
+are the window's or a side block's (what the texture cache decodes from) */
+void platform_contiguous_side_begin(void);
+void platform_contiguous_side_end(void);
+BOOL platform_contiguous_side_wanted(void);
+void *platform_contiguous_side_alloc(unsigned long size, unsigned long alignment);
+BOOL platform_contiguous_readable(const void *address, unsigned long size);
+/* (vita_memory_watch.c) a side block's pages written, and their newest */
+void platform_contiguous_side_mark(unsigned long address, unsigned long size, unsigned long serial);
+unsigned long platform_contiguous_side_generation(unsigned long address, unsigned long size);
+/* the side blocks' bytes in use, and their blocks */
+unsigned long platform_contiguous_side_usage(unsigned long *blocks);
 #ifdef HALO_VITA
 #define PLATFORM_PHYSICAL_TO_VIRTUAL(physical) ((void *)((unsigned long)(physical) + PLATFORM_CONTIGUOUS_BASE))
 #define PLATFORM_VIRTUAL_TO_PHYSICAL(address) ((unsigned long)(address) - PLATFORM_CONTIGUOUS_BASE)

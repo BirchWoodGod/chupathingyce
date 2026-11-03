@@ -169,6 +169,25 @@ void *vgxm_mapped_block_alloc(const char *name, unsigned long size, int *uid)
 	return block.base;
 }
 
+/* (xbox_memory.c: the side blocks, the menus' pictures) user RAM, cached,
+not mapped for the GPU: the texture cache decodes from it */
+void *vgxm_user_block_alloc(const char *name, unsigned long size, int *uid)
+{
+	struct block block;
+
+	if (!block_allocate(&block, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, size, 0, name))
+		return NULL;
+	*uid = block.uid;
+	return block.base;
+}
+
+void vgxm_user_block_free(void *base, int uid)
+{
+	if (!base || uid < 0)
+		return;
+	sceKernelFreeMemBlock(uid);
+}
+
 /* (the GPU done with every frame first: its draws may read the block) */
 void vgxm_mapped_block_free(void *base, int uid)
 {

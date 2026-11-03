@@ -2233,8 +2233,7 @@ const struct vgxm_texture *vita_texture_get(const DWORD *resource, const D3DCOLO
 			decode_job_cancel(entry);
 		pool_pressure_note(entry);
 		drop = pressure_drop(entry, streamed);
-		if (platform_is_contiguous((void *)entry->address) &&
-			platform_is_contiguous((void *)(entry->address + entry->size - 1)) && streamed && decode_in_background(entry))
+		if (platform_contiguous_readable((void *)entry->address, entry->size) && streamed && decode_in_background(entry))
 		{
 			unsigned long long before = vita_host_time_us();
 
@@ -2243,8 +2242,7 @@ const struct vgxm_texture *vita_texture_get(const DWORD *resource, const D3DCOLO
 			vita_texture_build_us += vita_host_time_us() - before;
 			frame_decode_us += vita_host_time_us() - before;
 		}
-		if (!entry->valid && platform_is_contiguous((void *)entry->address) &&
-			platform_is_contiguous((void *)(entry->address + entry->size - 1)))
+		if (!entry->valid && platform_contiguous_readable((void *)entry->address, entry->size))
 		{
 			{
 				unsigned long long before = vita_host_time_us();
@@ -2919,7 +2917,7 @@ int vita_sprite_texel_bounds(const void *resource_pointer, const float bounds[4]
 		(entry->checked_serial == memory_watch_serial() || entry->generation == memory_watch_generation(address, size))))
 	{
 		entry->valid = 0;
-		if (!platform_is_contiguous((void *)address) || !platform_is_contiguous((void *)(address + size - 1)) ||
+		if (!platform_contiguous_readable((void *)address, size) ||
 			custom_edition_texels_order(address) != _custom_edition_channels_xbox)
 			return 0;
 		entry->data = data;

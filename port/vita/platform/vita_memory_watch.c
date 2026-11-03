@@ -31,8 +31,14 @@ static void mark_written(unsigned long address, unsigned long size)
 {
 	unsigned long first, last, page, serial;
 
-	if (!size || !platform_is_contiguous((void *)address))
+	if (!size)
 		return;
+	if (!platform_is_contiguous((void *)address))
+	{
+		/* (a side block's: xbox_memory.c) */
+		platform_contiguous_side_mark(address, size, __atomic_add_fetch(&watch_serial, 1, __ATOMIC_RELAXED));
+		return;
+	}
 	first = (address - PLATFORM_CONTIGUOUS_BASE) / WATCH_PAGE_SIZE;
 	last = (address - PLATFORM_CONTIGUOUS_BASE + size - 1) / WATCH_PAGE_SIZE;
 	if (last >= WATCH_PAGE_COUNT)
@@ -46,8 +52,10 @@ unsigned long memory_watch_generation(unsigned long address, unsigned long size)
 {
 	unsigned long first, last, page, newest = 0;
 
-	if (!size || !platform_is_contiguous((void *)address))
+	if (!size)
 		return 0;
+	if (!platform_is_contiguous((void *)address))
+		return platform_contiguous_side_generation(address, size);
 	first = (address - PLATFORM_CONTIGUOUS_BASE) / WATCH_PAGE_SIZE;
 	last = (address - PLATFORM_CONTIGUOUS_BASE + size - 1) / WATCH_PAGE_SIZE;
 	if (last >= WATCH_PAGE_COUNT)
