@@ -175,7 +175,7 @@ GAMES = (Choice("halo-ce", "Halo: Combat Evolved", "The game itself: Setup insta
          Choice("halo-3", "Halo 3", "Coming later.", available=False))
 PLATFORMS = (
     Choice("vita", "PS Vita", "Setup sends the files over VitaShell's FTP. Needs HENkaku/Enso, VitaShell and the "
-                              "shader compiler ur0:data/libshacccg.suprx (ShaRKF00D extracts it)."),
+                              "shader compiler ur0:data/libshacccg.suprx (ShaRKBR33D or ShaRKF00D extracts it)."),
     Choice("pc", "PC", "Setup installs the PC build on this computer."),
     Choice("android", "Android", available=False),
     Choice("switch", "Nintendo Switch", available=False),
@@ -3600,7 +3600,7 @@ def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H
     else:
         ce.missing.append("the game (its VPK)")
     if size_of(VITA_SHADER_COMPILER[0], VITA_SHADER_COMPILER[1]) is None:
-        ce.notes.append("The shader compiler %s is not on the Vita. The game needs it: ShaRKF00D extracts it."
+        ce.notes.append("The shader compiler %s is not on the Vita. The game needs it: ShaRKBR33D or ShaRKF00D extracts it."
                         % "/".join(VITA_SHADER_COMPILER))
     maps, mcc_maps = game + "/" + STAGING_MAPS, game + "/" + STAGING_MCC + "/halo1/maps"
     mcc_ce, mcc_sound = game + "/" + STAGING_MCC + "/" + "/".join(MCC_CE_PARTS), game + "/" + STAGING_MCC + "/" + \
@@ -6290,7 +6290,7 @@ class InstallerWindow:
             steps += ["In VitaShell, press Circle to leave FTP mode, open ux0:, then data, press Cross on %s and confirm. "
                       "The bubble is called Halo CE." % vpk if vpk else
                       "Install the VPK in VitaShell, if the game is not on the Vita yet.",
-                      "Check that ur0:data/libshacccg.suprx is there (ShaRKF00D extracts it).",
+                      "Check that ur0:data/libshacccg.suprx is there (ShaRKBR33D or ShaRKF00D extracts it).",
                       "Start Halo CE from its bubble."]
         for number, step in enumerate(steps, 1):
             self.text("%d.  %s" % (number, step), pady=(0, px(4)))

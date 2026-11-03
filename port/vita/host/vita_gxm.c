@@ -1118,7 +1118,7 @@ static void shader_miss_keep(uint64_t hash, const char *source, int fragment)
 	if (!told)
 	{
 		told = 1;
-		log_line("gxm: this Vita has no shader compiler: install ur0:data/libshacccg.suprx (ShaRKF00D extracts it) "
+		log_line("gxm: this Vita has no shader compiler: install ur0:data/libshacccg.suprx (ShaRKBR33D or ShaRKF00D extracts it) "
 			"so that every surface is drawn");
 	}
 }

@@ -263,7 +263,7 @@ Files page; on the command line, the commands below.
    it: only VitaShell on the Vita can. Finish says so too.
 
 Still needed on the Vita, as the README says: HENkaku/Enso, VitaShell, and the
-shader compiler `ur0:data/libshacccg.suprx` (ShaRKF00D extracts it).
+shader compiler `ur0:data/libshacccg.suprx` (ShaRKBR33D or ShaRKF00D extracts it).
 
 ## The window's look
 
