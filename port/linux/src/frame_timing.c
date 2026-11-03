@@ -20,6 +20,11 @@ void halo_objects_census_report(void) __attribute__((weak));
 void halo_rasterizer_pools_report(void) __attribute__((weak));
 /* (physics_jolt.cpp, the --jolt builds': Jolt's step since the last line) */
 void halo_jolt_timing_report(void) __attribute__((weak));
+/* (the Vita's device, d3d8_gxm.c - the Vita's and the gxm-null harness's
+builds only: the render worker's share, appended) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+void halo_render_worker_report(char *out, unsigned long size);
+#endif
 #ifdef HALO_VITA
 /* (port/vita/host/vita_fourth_core.c: the threads' run times and the
 cores' load since the last line) */
@@ -167,7 +172,13 @@ void halo_frame_timing(int event, unsigned long game_ticks)
 		/* (presented: the frames shown; of them, new: a tick no frame drew
 		before, between: drawn between ticks by frame interpolation, paused:
 		the game paused, its pause menu up) */
-		platform_log("frame-timing: game tick %lu frames %lu ticks %lu | frame %.2f ms (max %.2f) | ticks %.2f ms/frame %.2f ms/tick | render %.2f | throttle+present %.2f | other %.2f | %.1f fps %.1f ticks/s | presented %.1f/s: new %.1f/s, between ticks %.1f/s (%lu of %lu), paused %.1f/s | interpolation %s%s",
+		char worker_part[192];
+
+		worker_part[0] = 0;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		halo_render_worker_report(worker_part, sizeof(worker_part));
+#endif
+		platform_log("frame-timing: game tick %lu frames %lu ticks %lu | frame %.2f ms (max %.2f) | ticks %.2f ms/frame %.2f ms/tick | render %.2f | throttle+present %.2f | other %.2f | %.1f fps %.1f ticks/s | presented %.1f/s: new %.1f/s, between ticks %.1f/s (%lu of %lu), paused %.1f/s | interpolation %s%s%s",
 			game_ticks, frame_timing_frames, ticks, total_ms / frames, (double)frame_timing_max_frame / 1e6,
 			(double)frame_timing_sum[0] / 1e6 / frames, ticks ? (double)frame_timing_sum[0] / 1e6 / (double)ticks : 0.0,
 			(double)frame_timing_sum[1] / 1e6 / frames, (double)frame_timing_sum[2] / 1e6 / frames,
@@ -178,7 +189,8 @@ void halo_frame_timing(int event, unsigned long game_ticks)
 			(double)between_frames * 1000.0 / total_ms, between_frames, presented_frames,
 			(double)paused_frames * 1000.0 / total_ms,
 			interpolation_frames ? "on" : "off",
-			interpolation_frames ? (two_a_tick_frames * 2 >= interpolation_frames ? ", two frames a tick" : ", one frame a tick") : "");
+			interpolation_frames ? (two_a_tick_frames * 2 >= interpolation_frames ? ", two frames a tick" : ", one frame a tick") : "",
+			worker_part);
 		presented_frames = between_frames = paused_frames = interpolation_frames = two_a_tick_frames = 0;
 		/* (the texture caches' counts, the gxm builds' only, and the
 		objects in the game, with the same rhythm) */

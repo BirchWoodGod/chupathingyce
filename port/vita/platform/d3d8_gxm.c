@@ -3200,6 +3200,14 @@ static void worker_wait_presented(unsigned long behind)
 	}
 }
 static unsigned long long worker_time, worker_kind_time[4];
+/* (the frame-timing line's render worker part: halo_render_worker_report)
+the worker's time asleep or spinning for records, and in the frame's tail -
+the records it holds for the present (deferred, waved) and the present
+itself, which the game's thread waits through at its present; the game's
+thread's waits at its present and for room in the ring */
+static unsigned long long timing_worker_idle_us, timing_worker_tail_us, timing_game_present_us, timing_game_ring_us;
+static unsigned long long timing_since_us;
+static unsigned long timing_frames;
 static unsigned long blend_histogram[16][16];
 /* the host's hang watchdog (vita_main.c) watches this */
 volatile unsigned long halo_present_counter;
@@ -4796,22 +4804,33 @@ static void *render_worker(void *unused)
 			struct render_record *command;
 			unsigned long spins = 0;
 
-			while (__atomic_load_n(&command_head, __ATOMIC_ACQUIRE) == command_tail + index)
+			if (__atomic_load_n(&command_head, __ATOMIC_ACQUIRE) == command_tail + index)
 			{
-				/* a short spin covers the gap between draws; then asleep
-				until the game's thread wakes it (worker_wake_for_records) */
-				if (++spins < 200)
-					continue;
-				__atomic_store_n(&worker_sleep_from, command_tail + index, __ATOMIC_RELAXED);
-				waiter_sleep(&worker_waiter, worker_records_ready, command_tail + index);
+				unsigned long long idle_from = vita_host_time_us();
+
+				while (__atomic_load_n(&command_head, __ATOMIC_ACQUIRE) == command_tail + index)
+				{
+					/* a short spin covers the gap between draws; then asleep
+					until the game's thread wakes it (worker_wake_for_records) */
+					if (++spins < 200)
+						continue;
+					__atomic_store_n(&worker_sleep_from, command_tail + index, __ATOMIC_RELAXED);
+					waiter_sleep(&worker_waiter, worker_records_ready, command_tail + index);
+				}
+				__atomic_add_fetch(&timing_worker_idle_us, vita_host_time_us() - idle_from, __ATOMIC_RELAXED);
 			}
 			command = &commands[(command_tail + index) % COMMAND_RING];
 			/* (a present, or a record before which what came before is
 			run: a small target's copies ran out, target_versions_ran_out) */
+			unsigned long long tail_from = 0;
+
 			if (command->kind == _command_present || command->flush_before)
 			{
 				unsigned long each;
 				unsigned int wave;
+
+				if (command->kind == _command_present)
+					tail_from = vita_host_time_us();
 
 				/* (the frame's main work goes to the GPU from here: the
 				dynamic resolution's GPU time) */
@@ -4833,6 +4852,8 @@ static void *render_worker(void *unused)
 			{
 				submit_begun = FALSE;
 				execute_command(command);
+				if (tail_from)
+					__atomic_add_fetch(&timing_worker_tail_us, vita_host_time_us() - tail_from, __ATOMIC_RELAXED);
 				__atomic_store_n(&frames_presented, frames_presented + 1, __ATOMIC_RELEASE);
 				__atomic_store_n(&command_tail, command_tail + index + 1, __ATOMIC_RELEASE);
 				waiter_wake(&game_waiter);
@@ -5281,10 +5302,16 @@ static struct render_record *command_begin(unsigned long kind)
 		return NULL;
 	if (worker_enabled)
 	{
-		while (!ring_has_room(0))
+		if (!ring_has_room(0))
 		{
-			waiter_wake(&worker_waiter);
-			waiter_sleep(&game_waiter, ring_has_room, 0);
+			unsigned long long ring_from = vita_host_time_us();
+
+			while (!ring_has_room(0))
+			{
+				waiter_wake(&worker_waiter);
+				waiter_sleep(&game_waiter, ring_has_room, 0);
+			}
+			timing_game_ring_us += vita_host_time_us() - ring_from;
 		}
 	}
 	{
@@ -10074,6 +10101,8 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 			platform_log("trace: present %lu drained", device.frame);
 		frame_drain_us = vita_host_time_us() - before;
 		present_wait_time += frame_drain_us;
+		timing_game_present_us += frame_drain_us;
+		timing_frames++;
 		/* the next frame's ring: every snapshot is written anew */
 		vgxm_ring_next(device.frame + 1);
 		index_reuse_frame_end();
@@ -10313,4 +10342,34 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 HRESULT WINAPI D3DDevice_PersistDisplay(void)
 {
 	return S_OK;
+}
+
+/* (frame_timing.c: the frame-timing line's tail) since the last call, per
+frame: the render worker's run (the window's time less its idle), of it
+the frame's tail - the held records and the present, while the game's
+thread waits at its present -, and its idle; the game's thread's waits at
+its present and for the ring */
+void halo_render_worker_report(char *out, unsigned long size)
+{
+	unsigned long long now = vita_host_time_us(), window, idle, tail;
+	unsigned long frames = timing_frames;
+
+	out[0] = 0;
+	if (!timing_since_us)
+	{
+		timing_since_us = now;
+		timing_frames = 0;
+		return;
+	}
+	window = now - timing_since_us;
+	idle = __atomic_exchange_n(&timing_worker_idle_us, 0, __ATOMIC_RELAXED);
+	tail = __atomic_exchange_n(&timing_worker_tail_us, 0, __ATOMIC_RELAXED);
+	if (frames && worker_enabled > 0)
+		snprintf(out, size, " | render worker %.2f ms/frame (its tail at the present %.2f), idle %.2f | the game waits at "
+			"present %.2f, for the ring %.2f", (double)(window > idle ? window - idle : 0) / 1000.0 / frames,
+			(double)tail / 1000.0 / frames, (double)idle / 1000.0 / frames,
+			(double)timing_game_present_us / 1000.0 / frames, (double)timing_game_ring_us / 1000.0 / frames);
+	timing_since_us = now;
+	timing_frames = 0;
+	timing_game_present_us = timing_game_ring_us = 0;
 }
