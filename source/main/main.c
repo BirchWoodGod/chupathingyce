@@ -4637,7 +4637,8 @@ without saving, "@error N [nonmodal]" shows error N's dialog (display_error),
 "@abort N" the error that offers to end the game, "@say title|text" and
 "@ask title|text" the platform's message and question (@answer logs its
 answer), @exit ends the game, "@h2pause [name ms]" opens a Halo 2 level's own pause
-menu (h2_menu_pause_open, as Start does; the frame ms later saved as name), and "@camera x y z yaw pitch" puts
+menu (h2_menu_pause_open, as Start does; the frame ms later saved as name),
+"@shotlater name ms" the frame ms later saved as name (by the clock), and "@camera x y z yaw pitch" puts
 the debug camera there (degrees; yaw 0 looks along +x, pitch up is
 positive), through d:\\camera.txt and debug_camera_load ("@pan x y z yaw
 pitch yaw_rate pitch_rate": from then on turned by the rates, in degrees a
@@ -4953,6 +4954,18 @@ static void main_test_commands_update(
 		/* (@h2pause: a Halo 2 level's own pause menu opened as its Start
 		press does - ui_widget.c; the Vita's tests, which have no scripted
 		pad: h2_menu.c) */
+		/* ("@shotlater name ms": the frame ms milliseconds later saved as
+		name, by the clock - screens whose game time does not run, the
+		Vita's tests) */
+		else if (!strncmp(commands[index].command, "@shotlater ", 11))
+		{
+			unsigned long system_milliseconds(void);
+
+			if (sscanf(commands[index].command + 11, "%47s %lu", main_test_pause_shot_name, &main_test_pause_shot_at) == 2)
+				main_test_pause_shot_at += system_milliseconds();
+			else
+				main_test_pause_shot_name[0] = 0;
+		}
 		else if (!strncmp(commands[index].command, "@h2pause", 8))
 		{
 			boolean h2_menu_pause_open(void);

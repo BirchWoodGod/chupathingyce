@@ -339,15 +339,27 @@ enum
 
 /* textures of this menu's own, by the bitmap tag names the menu file gives
 (h2_menu_make.c's "h2\menu\..."): the lobby's art - the art file's images,
-or made at load from mainmenu.map (HALO_H2_MENU_AT_LOAD) - kept the run; a
-level's (its pause menu's panes and fonts, the main menu scene's screens)
-made at load from its map, let go with the level */
+or made from mainmenu.map (HALO_H2_MENU_AT_LOAD) - kept the run; a level's
+(its pause menu's panes and fonts, the main menu scene's screens) made from
+its map, let go with the level. Made at load, or (lazy: the main menu
+scene's and the lobby's images, tens of MB) when first drawn, from their
+MCC map, and let go again when not drawn for a while past a budget */
+struct h2_menu_texture
+{
+	char path[64];
+	char map[40];                 /* (lazy: the MCC map it is made from) */
+	struct bitmap_data *bitmap;   /* (NULL: not made yet, or let go) */
+	long bitmap_tag;
+	short image;
+	boolean lazy, halve, failed;
+	unsigned long bytes;
+	unsigned long drawn;          /* (h2_menu_frame when last drawn) */
+};
 struct h2_menu_textures
 {
 	boolean read;               /* (tried once: the lobby's) */
 	long count, capacity;
-	char (*paths)[64];
-	struct bitmap_data **bitmaps;
+	struct h2_menu_texture *entries;
 };
 
 static struct h2_menu_textures h2_menu_art, h2_menu_level;
@@ -356,53 +368,70 @@ static long h2_menu_level_scenario = NONE;
 /* (the lobby's menu made at load, kept for the lobby's next read: the main
 menu's make takes seconds on a Vita, a copy of its menu 600 KB) */
 static struct h2_menu_file *h2_menu_lobby_made;
+/* (lazy textures: the frame, the bytes made now, the map open this frame) */
+static unsigned long h2_menu_frame;
+static unsigned long h2_menu_lazy_bytes;
+static struct { struct h2_cache *cache; char map[40]; } h2_menu_lazy_open;
+
+static void h2_menu_texture_release(struct h2_menu_texture *entry)
+{
+	if (entry->bitmap)
+	{
+		rasterizer_bitmap_delete(entry->bitmap);
+		free(entry->bitmap);
+		entry->bitmap = NULL;
+		if (entry->lazy)
+			h2_menu_lazy_bytes -= entry->bytes;
+	}
+}
 
 static void h2_menu_textures_discard(struct h2_menu_textures *textures)
 {
 	long k;
 
 	for (k = 0; k < textures->count; k++)
-	{
-		if (textures->bitmaps[k])
-		{
-			rasterizer_bitmap_delete(textures->bitmaps[k]);
-			free(textures->bitmaps[k]);
-		}
-	}
+		h2_menu_texture_release(&textures->entries[k]);
 	/* (this harness's free asserts on NULL) */
-	if (textures->paths)
-		free(textures->paths);
-	if (textures->bitmaps)
-		free(textures->bitmaps);
+	if (textures->entries)
+		free(textures->entries);
 	memset(textures, 0, sizeof(*textures));
 }
 
+/* a new entry, its name: NULL if no room */
+static struct h2_menu_texture *h2_menu_texture_entry(struct h2_menu_textures *textures, char const *name)
+{
+	struct h2_menu_texture *entry;
+
+	if (textures->count >= textures->capacity)
+	{
+		long capacity = textures->capacity ? textures->capacity * 2 : 32;
+		struct h2_menu_texture *entries = realloc(textures->entries, (size_t)capacity * sizeof(*entries));
+
+		if (!entries)
+			return NULL;
+		textures->entries = entries;
+		textures->capacity = capacity;
+	}
+	entry = &textures->entries[textures->count++];
+	memset(entry, 0, sizeof(*entry));
+	entry->bitmap_tag = NONE;
+	snprintf(entry->path, sizeof(entry->path), "%s", name);
+	return entry;
+}
+
 /* a texture of A8R8G8B8 pixels (linear, or swizzled as the level's tags
-hold them) added under name: FALSE if it could not be made */
-static boolean h2_menu_texture_add(struct h2_menu_textures *textures, char const *name, unsigned short width, unsigned short height,
+hold them): NULL if it could not be made */
+static struct bitmap_data *h2_menu_texture_new(char const *name, unsigned short width, unsigned short height,
 	unsigned char const *pixels, boolean swizzled)
 {
 	struct bitmap_data *bitmap;
 	boolean made;
 
 	if (!width || !height || width > 2048 || height > 2048 || (width & (width - 1)) || (height & (height - 1)))
-		return FALSE;
-	if (textures->count >= textures->capacity)
-	{
-		long capacity = textures->capacity ? textures->capacity * 2 : 32;
-		char (*paths)[64] = realloc(textures->paths, (size_t)capacity * sizeof(*paths));
-		struct bitmap_data **bitmaps = paths ? realloc(textures->bitmaps, (size_t)capacity * sizeof(*bitmaps)) : NULL;
-
-		if (paths)
-			textures->paths = paths;
-		if (!bitmaps)
-			return FALSE;
-		textures->bitmaps = bitmaps;
-		textures->capacity = capacity;
-	}
+		return NULL;
 	/* (malloc'd: cseries.h's free takes what its malloc gives, not calloc's) */
 	if (!(bitmap = malloc(sizeof(*bitmap))))
-		return FALSE;
+		return NULL;
 	memset(bitmap, 0, sizeof(*bitmap));
 	bitmap->signature = BITMAP_GROUP_TAG;
 	bitmap->width = (short)width;
@@ -426,10 +455,8 @@ static boolean h2_menu_texture_add(struct h2_menu_textures *textures, char const
 	if (!made)
 	{
 		free(bitmap);
-		return FALSE;
+		return NULL;
 	}
-	snprintf(textures->paths[textures->count], 64, "%s", name);
-	textures->bitmaps[textures->count++] = bitmap;
 	/* (a test: HALO_H2_MENU_TEXTURE_LOG=1 logs each texture's pixels' hash -
 	the art file's and the menu made at load compared) */
 	if (getenv("HALO_H2_MENU_TEXTURE_LOG"))
@@ -440,6 +467,26 @@ static boolean h2_menu_texture_add(struct h2_menu_textures *textures, char const
 			hash = (hash ^ pixels[k]) * 16777619UL;
 		platform_log("h2 menu texture: %s %ux%u %08lx", name, (unsigned)width, (unsigned)height, hash & 0xFFFFFFFFUL);
 	}
+	return bitmap;
+}
+
+/* a texture added under name: FALSE if it could not be made */
+static boolean h2_menu_texture_add(struct h2_menu_textures *textures, char const *name, unsigned short width, unsigned short height,
+	unsigned char const *pixels, boolean swizzled)
+{
+	struct bitmap_data *bitmap = h2_menu_texture_new(name, width, height, pixels, swizzled);
+	struct h2_menu_texture *entry;
+
+	if (!bitmap)
+		return FALSE;
+	if (!(entry = h2_menu_texture_entry(textures, name)))
+	{
+		rasterizer_bitmap_delete(bitmap);
+		free(bitmap);
+		return FALSE;
+	}
+	entry->bitmap = bitmap;
+	entry->bytes = (unsigned long)width * height * 4;
 	return TRUE;
 }
 
@@ -457,6 +504,109 @@ static boolean h2_menu_loaded_texture(void *context, char const *path, unsigned 
 	return h2_menu_texture_add((struct h2_menu_textures *)context, path, width, height, pixels, FALSE);
 }
 
+/* (h2_menu_make_loaded) an image to be made when first drawn, recorded */
+static void h2_menu_loaded_lazy(void *context, char const *path, char const *map_name, long bitmap_tag, short image, boolean halve)
+{
+	struct h2_menu_texture *entry = h2_menu_texture_entry((struct h2_menu_textures *)context, path);
+
+	if (!entry)
+		return;
+	snprintf(entry->map, sizeof(entry->map), "%s", map_name);
+	entry->bitmap_tag = bitmap_tag;
+	entry->image = image;
+	entry->halve = halve;
+	entry->lazy = TRUE;
+}
+
+/* (h2_menu_image_make) a lazy image's texture made into its entry */
+static boolean h2_menu_lazy_texture(void *context, char const *path, unsigned short width, unsigned short height,
+	unsigned char const *pixels)
+{
+	struct h2_menu_texture *entry = (struct h2_menu_texture *)context;
+
+	if (!(entry->bitmap = h2_menu_texture_new(path, width, height, pixels, FALSE)))
+		return FALSE;
+	entry->bytes = (unsigned long)width * height * 4;
+	h2_menu_lazy_bytes += entry->bytes;
+	return TRUE;
+}
+
+/* (HALO_H2_MENU_LAZY_KB) the lazy textures' budget: past it, those not
+drawn this frame or the last are let go, the least recently drawn first */
+static unsigned long h2_menu_lazy_budget(void)
+{
+	static unsigned long budget;
+
+	if (!budget)
+		budget = (getenv("HALO_H2_MENU_LAZY_KB") ? (unsigned long)atol(getenv("HALO_H2_MENU_LAZY_KB")) : 32768UL) * 1024UL;
+	return budget;
+}
+
+static void h2_menu_lazy_trim(void)
+{
+	while (h2_menu_lazy_bytes > h2_menu_lazy_budget())
+	{
+		struct h2_menu_textures *sets[2] = { &h2_menu_art, &h2_menu_level };
+		struct h2_menu_texture *oldest = NULL;
+		long s, k;
+
+		for (s = 0; s < 2; s++)
+		{
+			for (k = 0; k < sets[s]->count; k++)
+			{
+				struct h2_menu_texture *entry = &sets[s]->entries[k];
+
+				if (entry->lazy && entry->bitmap && entry->drawn + 1 < h2_menu_frame && (!oldest || entry->drawn < oldest->drawn))
+					oldest = entry;
+			}
+		}
+		if (!oldest)
+			break;
+		h2_menu_texture_release(oldest);
+	}
+}
+
+/* a lazy image made now, its map opened (kept open the frame, for the
+frame's other images: h2_menu_lazy_close) */
+static void h2_menu_lazy_make(struct h2_menu_texture *entry)
+{
+	unsigned long long started = vita_host_time_us();
+	boolean heap = !h2_build_heap_active();
+
+	if (heap)
+		h2_build_heap_begin();
+	if (h2_menu_lazy_open.cache && strcmp(h2_menu_lazy_open.map, entry->map))
+	{
+		h2_menu_image_cache_close(h2_menu_lazy_open.cache);
+		h2_menu_lazy_open.cache = NULL;
+	}
+	if (!h2_menu_lazy_open.cache && (h2_menu_lazy_open.cache = h2_menu_image_cache_open(entry->map)) != NULL)
+		snprintf(h2_menu_lazy_open.map, sizeof(h2_menu_lazy_open.map), "%s", entry->map);
+	if (!h2_menu_lazy_open.cache || !h2_menu_image_make(h2_menu_lazy_open.cache, entry->bitmap_tag, entry->image, entry->halve,
+		entry->path, h2_menu_lazy_texture, entry))
+	{
+		entry->failed = TRUE;
+		platform_log("h2 menu: %s not made from %s", entry->path, entry->map);
+	}
+	if (heap)
+		h2_build_heap_end();
+	if (getenv("HALO_H2_MENU_LAZY_LOG"))
+		platform_log("h2 menu: %s made from %s in %.1f ms (%lu KB of lazy textures)", entry->path, entry->map,
+			(vita_host_time_us() - started) / 1000.0, h2_menu_lazy_bytes / 1024);
+}
+
+/* (each frame) the lazy images' map closed; the budget kept */
+static void h2_menu_lazy_close(void)
+{
+	h2_menu_frame++;
+	if (h2_menu_lazy_open.cache)
+	{
+		h2_menu_image_cache_close(h2_menu_lazy_open.cache);
+		h2_menu_lazy_open.cache = NULL;
+	}
+	h2_menu_lazy_trim();
+}
+
 /* a menu made at load from its map (h2_menu_make_loaded), its bitmaps made
 textures of `textures` as they are made - no copy of them kept -, the
 make's own memory the builder's heap (user RAM, not the C heap:
@@ -472,7 +622,7 @@ static boolean h2_menu_make_at_load(char const *map_name, short what, struct h2_
 	platform_heap_usage(&heap_before, &capacity);
 	if (heap)
 		h2_build_heap_begin();
-	ok = h2_menu_make_loaded(map_name, what, menu, h2_menu_loaded_texture, textures, &count);
+	ok = h2_menu_make_loaded(map_name, what, menu, h2_menu_loaded_texture, h2_menu_loaded_lazy, textures, &count);
 	if (heap)
 		h2_build_heap_end();
 	platform_heap_usage(&heap_after, &capacity);
@@ -482,7 +632,7 @@ static boolean h2_menu_make_at_load(char const *map_name, short what, struct h2_
 		return FALSE;
 	}
 	platform_log("h2 menu: %s%s: %ld bitmaps made textures at load in %.0f ms (no file; C heap %+ld KB)", map_name,
-		what == H2_MENU_MADE_ART ? " (the lobby's)" : what == H2_MENU_MADE_NONE ? " (its level's own bitmaps drawn)" : "", count,
+		what == H2_MENU_MADE_ART ? " (the lobby's)" : what == H2_MENU_MADE_LAZY ? " (its images made when drawn)" : "", count,
 		(vita_host_time_us() - started) / 1000.0, ((long)heap_after - (long)heap_before) / 1024);
 	return TRUE;
 }
@@ -545,7 +695,7 @@ static long h2_menu_textures_find(struct h2_menu_textures const *textures, char 
 
 	for (k = 0; k < textures->count && k < H2_MENU_TEXTURE_TAGS; k++)
 	{
-		if (!strcmp(textures->paths[k], name))
+		if (!strcmp(textures->entries[k].path, name))
 			return k;
 	}
 	return NONE;
@@ -616,7 +766,7 @@ static void h2_menu_load(void)
 		}
 		else
 		{
-			made = h2_menu_make_at_load(tag_get_name(global_scenario_index) + 3, h2_menu_scene() ? H2_MENU_MADE_NONE :
+			made = h2_menu_make_at_load(tag_get_name(global_scenario_index) + 3, h2_menu_scene() ? H2_MENU_MADE_LAZY :
 				H2_MENU_MADE_TEXTURES, f, &h2_menu_level);
 			h2_menu_level_scenario = made ? global_scenario_index : NONE;
 			/* (the lobby's menu and its art's textures let go while a game
@@ -744,6 +894,7 @@ let go once another level is up (a Halo 2 level's own are made again as
 it loads; this engine's levels have none) */
 static void h2_menu_level_textures_update(void)
 {
+	h2_menu_lazy_close();
 	if (h2_menu_level.count && global_scenario_index != h2_menu_level_scenario)
 	{
 		h2_menu_textures_discard(&h2_menu_level);
@@ -891,11 +1042,21 @@ static void h2_menu_quad(struct bitmap_data *bitmap, real x0, real y0, real x1, 
 
 static struct bitmap_data *h2_menu_bitmap(long tag)
 {
+	struct h2_menu_texture *entry = NULL;
+
 	if (tag >= H2_MENU_ART_TAG && tag < H2_MENU_ART_TAG + H2_MENU_TEXTURE_TAGS)
-		return tag - H2_MENU_ART_TAG < h2_menu_art.count ? h2_menu_art.bitmaps[tag - H2_MENU_ART_TAG] : NULL;
-	if (tag >= H2_MENU_LEVEL_TAG && tag < H2_MENU_LEVEL_TAG + H2_MENU_TEXTURE_TAGS)
-		return tag - H2_MENU_LEVEL_TAG < h2_menu_level.count ? h2_menu_level.bitmaps[tag - H2_MENU_LEVEL_TAG] : NULL;
-	return tag != NONE ? bitmap_group_get_bitmap_from_sequence(tag, 0, 0) : NULL;
+		entry = tag - H2_MENU_ART_TAG < h2_menu_art.count ? &h2_menu_art.entries[tag - H2_MENU_ART_TAG] : NULL;
+	else if (tag >= H2_MENU_LEVEL_TAG && tag < H2_MENU_LEVEL_TAG + H2_MENU_TEXTURE_TAGS)
+		entry = tag - H2_MENU_LEVEL_TAG < h2_menu_level.count ? &h2_menu_level.entries[tag - H2_MENU_LEVEL_TAG] : NULL;
+	else
+		return tag != NONE ? bitmap_group_get_bitmap_from_sequence(tag, 0, 0) : NULL;
+	if (!entry)
+		return NULL;
+	/* (a lazy image: made when first drawn, again when let go) */
+	if (!entry->bitmap && entry->lazy && !entry->failed)
+		h2_menu_lazy_make(entry);
+	entry->drawn = h2_menu_frame;
+	return entry->bitmap;
 }
 
 /* ---------- the mouse (halo_ui_pointer.h; ui_widget.c hands it here while

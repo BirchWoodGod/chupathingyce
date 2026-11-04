@@ -297,10 +297,21 @@ enum
 {
 	H2_MENU_MADE_TEXTURES,   /* (a level's pause menu: every bitmap made a texture) */
 	H2_MENU_MADE_ART,        /* (the lobby: the art file's images alone) */
-	H2_MENU_MADE_NONE,       /* (the main menu scene: the menu alone, its level's own bitmaps drawn) */
+	H2_MENU_MADE_LAZY,       /* (the main menu scene: its fonts textures, its images made when first drawn) */
 };
+/* an image to be made when first drawn: its name, the MCC map it is of,
+its bitmap tag there and image; halve: as the lobby's art file holds it */
+typedef void (*h2_menu_lazy_proc)(void *context, char const *path, char const *map_name, long bitmap_tag, short image,
+	boolean halve);
 boolean h2_menu_make_loaded(char const *map_name, short what, struct h2_menu_file *menu, h2_menu_texture_proc texture,
-	void *context, long *image_count);
+	h2_menu_lazy_proc lazy, void *context, long *image_count);
+/* (an image made when first drawn) its map opened, on the game thread, and
+closed; the image made and handed to texture */
+struct h2_cache;
+struct h2_cache *h2_menu_image_cache_open(char const *map_name);
+void h2_menu_image_cache_close(struct h2_cache *cache);
+boolean h2_menu_image_make(struct h2_cache *cache, long bitmap_tag, short image, boolean halve, char const *path,
+	h2_menu_texture_proc texture, void *context);
 
 /* ---------- prototypes/H2_MENU.C */
 
