@@ -640,6 +640,10 @@ static struct
 		neutral_alpha_tests;
 	/* blended draws left out for sampling a texture still loading (draw_samples_stand_in) */
 	unsigned long stand_in_draws_left_out;
+	/* (HALO_GPU_STATS) the scene's sampling stages drawn with zeros - black:
+	no texture bound (the game's texture cache had none for the bitmap), a
+	texture the decoder did not make */
+	unsigned long zero_unbound, zero_undecoded;
 	/* draws whose state (key, textures, samplers, render states) equals the previous draw's: what a delta record could skip */
 	unsigned long same_state_draws;
 	unsigned long skipped_no_program, skipped_no_target, skipped_shader;
@@ -3389,6 +3393,8 @@ static void bind_recorded_textures(struct render_command *command, float texture
 			loaded yet: zeros sampled, the program the stage's own:
 			stage_zero_texture) */
 			stage_zero_texture(command, stage, mode, sampled, state);
+			if (!command->immediate)
+				stats.zero_unbound++;
 			continue;
 		}
 		target = render_target_entry_find_version(header[1], command->texture_version[stage]);
@@ -3522,6 +3528,16 @@ static void bind_recorded_textures(struct render_command *command, float texture
 			/* (a texture not decoded - the pool full, a format it cannot
 			take: zeros, as above) */
 			stage_zero_texture(command, stage, mode, sampled, state);
+			if (!command->immediate)
+			{
+				static unsigned long logged;
+
+				stats.zero_undecoded++;
+				if (gpu_stats_on > 0 && logged++ < 16)
+					platform_log("black stage: texture %08lx format %02lx %lux%lu levels %lu not decoded (stage %d)",
+						(unsigned long)header[1], (unsigned long)description.format, description.width, description.height,
+						description.levels, stage);
+			}
 			continue;
 		}
 		if (description.levels <= 1)
@@ -10549,6 +10565,9 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 			stats.self_sampled / stats.presents, stats.computed_draws / stats.presents,
 			stats.alpha_tested_draws / stats.presents, stats.dropped_alpha_tests / stats.presents,
 			stats.neutral_alpha_tests / stats.presents);
+		if (stats.zero_unbound || stats.zero_undecoded)
+			platform_log("black stages: %lu/frame of the scene's sampled no texture (none bound: the game's texture cache had "
+				"none), %lu/frame one not decoded", stats.zero_unbound / stats.presents, stats.zero_undecoded / stats.presents);
 		if (native_draws_recorded)
 		{
 			platform_log("native renderer: %lu draws/frame recorded, %lu drawn, %lu waiting for their programs",
