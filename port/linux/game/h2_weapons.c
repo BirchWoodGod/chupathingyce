@@ -5026,6 +5026,9 @@ made) the weapons' first-person graphs - each weapon's second and seventh
 tags - and the vehicles' graphs left out of the level, made from the map as
 it loads: their instances with no data */
 static boolean h2w_graphs_at_load = FALSE;
+/* (the same) the vehicles' own collision models left out, a stub of each
+in the level (h2_vehicles_write) */
+static boolean h2w_collision_at_load = FALSE;
 
 H2_ALIGN static void h2_weapons_gather(struct build *build)
 {

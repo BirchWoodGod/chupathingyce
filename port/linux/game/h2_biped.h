@@ -185,6 +185,12 @@ struct h2_biped_host
 	after a models_only pass of the same bipeds, whose collision models'
 	outcome the biped tags take) */
 	boolean no_models;
+	/* (with no_models) each collision model written as a stub - its root,
+	materials and damage regions, no nodes, BSPs or pathfinding spheres: what
+	the effects pass (h2_effects.c) reads and writes into it after -, made
+	whole from the map as the level loads; a biped whose collision model the
+	models_only pass could not make keeps the stock one's copy */
+	boolean collision_stub;
 };
 
 /* the models gathered */

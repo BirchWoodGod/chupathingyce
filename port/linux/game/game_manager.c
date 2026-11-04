@@ -631,7 +631,7 @@ void game_manager_get(int game, struct game_manager_game *out)
 
 int game_manager_delete_outdated(void)
 {
-	static char const *const extensions[] = { ".map", ".h2hud", ".h2menu", ".texcache", ".made" };
+	static char const *const extensions[] = { ".map", ".h2hud", ".h2menu", ".h2rec", ".texcache", ".made" };
 	int index, extension, deleted = 0;
 
 	pthread_mutex_lock(&manager.lock);
