@@ -131,38 +131,6 @@ LOADER_ALIGN static boolean halo2_resolve(char const *maps_directory, char const
 	/* (what every Halo 2 level shares - the levels folder, the emblems' pack -
 	made once per card if missing, before the first level: h2_level.h) */
 	h2_level_first_start(maps_directory, name);
-	/* (Setup's builder run, HALO_H2_BUILD_LEVELS=a,b,c: at the first Halo 2
-	level asked for, every level of the list made in turn - each says made
-	or not made in the log, as one alone does - and the game ends there, not
-	after its debug.exit_after: one run for many levels, no game played) */
-	{
-		char const *levels = getenv("HALO_H2_BUILD_LEVELS");
-
-		if (levels && *levels)
-		{
-			char list[2048], *level, *next;
-			long made = 0, failed = 0;
-
-			snprintf(list, sizeof(list), "%s", levels);
-			for (level = list; level && *level; level = next)
-			{
-				char level_path[512];
-				struct h2_level_build_result level_result;
-
-				if ((next = strchr(level, ',')) != NULL)
-					*next++ = 0;
-				if (!h2_level_name_plain(level))
-					continue;
-				if (h2_level_cache_path(maps_directory, level, level_path, sizeof(level_path), &level_result))
-					made++;
-				else
-					failed++;
-			}
-			platform_log("h2 level: build run done: %ld made or current, %ld not made; exiting", made, failed);
-			fflush(NULL);
-			exit(failed && !made ? EXIT_FAILURE : EXIT_SUCCESS);
-		}
-	}
 	/* (HALO_H2_DIRECT: no level file - the level made as it loads from the
 	MCC map, h2_level.h; the path is the map's own) */
 	if (h2_level_direct_enabled())

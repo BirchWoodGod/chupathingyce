@@ -464,7 +464,9 @@ static void scan_levels(int game)
 			}
 		}
 	}
-	/* the levels' builder stamps (a level made by an older builder is made again) */
+	/* levels the builder of earlier insiders made (halo2/levels): no longer
+	used - each level is made as it loads from MCC's map, with no file -, so
+	every one is out of date, to be deleted for its room */
 	{
 		int index, found_places;
 
@@ -496,7 +498,6 @@ static void scan_levels(int game)
 					h2_level_header_is_made(level_header))
 				{
 					checked++;
-					if (!h2_level_header_stamp_current(level_header))
 					{
 						pthread_mutex_lock(&manager.lock);
 						if (level_outdated < 24)
@@ -631,7 +632,8 @@ void game_manager_get(int game, struct game_manager_game *out)
 
 int game_manager_delete_outdated(void)
 {
-	static char const *const extensions[] = { ".map", ".h2hud", ".h2menu", ".h2rec", ".texcache", ".made" };
+	/* (every file the level builder of 1.2.0's insiders left beside a level) */
+	static char const *const extensions[] = { ".map", ".h2hud", ".h2menu", ".h2art", ".h2rec", ".texcache", ".fxcache", ".made" };
 	int index, extension, deleted = 0;
 
 	pthread_mutex_lock(&manager.lock);
@@ -648,6 +650,6 @@ int game_manager_delete_outdated(void)
 	}
 	manager.games[_game_manager_halo2].outdated_levels = 0;
 	pthread_mutex_unlock(&manager.lock);
-	platform_log("game manager: %d out-of-date Halo 2 levels deleted: they are made again as they are chosen", deleted);
+	platform_log("game manager: %d old Halo 2 level files deleted: each level is made as it loads", deleted);
 	return deleted;
 }

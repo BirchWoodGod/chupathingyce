@@ -60,7 +60,8 @@ struct game_manager_game
 void game_manager_scan(void);
 /* a game's state, as it stands (copied under the lock) */
 void game_manager_get(int game, struct game_manager_game *out);
-/* the Halo 2 levels found out of date deleted (their files: they are made again as they are chosen); how many */
+/* the old Halo 2 level files found deleted (an earlier insider's builder's: no longer used, each level is made as it
+loads); how many */
 int game_manager_delete_outdated(void);
 
 #endif

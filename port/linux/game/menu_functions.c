@@ -2135,7 +2135,7 @@ static void h3_games_issue_lines(struct game_manager_game const *game, char *lin
 			N_("%s can't be read as a map. Run Setup again for it."), N_("%s has changed. Run Setup again for it."),
 			N_("%s is missing. Run Setup again for it."), N_("%s is incomplete. Run Setup again for it."),
 			N_("%s has changed. Run Setup again for it."), N_("%s has changed. Run Setup again for it."),
-			N_("%s is out of date. Delete this level so it's made again, or run Setup again."),
+			N_("%s is an old level file Halo 2 no longer uses. Delete it to free its room."),
 			N_("%s can't be read. Run Setup again for it."),
 		};
 		char line[200];
@@ -2177,7 +2177,7 @@ static void h3_gdetail_update(struct widget_instance *list)
 				N_("%s can't be read as a map. Run Setup again for it."), N_("%s has changed. Run Setup again for it."),
 				N_("%s is missing. Run Setup again for it."), N_("%s is incomplete. Run Setup again for it."),
 				N_("%s has changed. Run Setup again for it."), N_("%s has changed. Run Setup again for it."),
-				N_("%s is out of date. Delete this level so it's made again, or run Setup again."),
+				N_("%s is an old level file Halo 2 no longer uses. Delete it to free its room."),
 				N_("%s can't be read. Run Setup again for it."),
 			};
 			char line[200];
@@ -2200,7 +2200,7 @@ static void h3_gdetail_update(struct widget_instance *list)
 
 		widget_instance_set_visibility_recursive(list->child, shown);
 		list->child->disabled = !shown;
-		snprintf(text, sizeof(text), h3_games.armed ? T("PRESS AGAIN TO DELETE %d LEVELS") : T("DELETE THE %d OUT-OF-DATE LEVELS"),
+		snprintf(text, sizeof(text), h3_games.armed ? T("PRESS AGAIN TO DELETE %d LEVELS") : T("DELETE %d OLD LEVEL FILES"),
 			game.outdated_levels);
 		text_show(list->child, text);
 	}
@@ -13905,7 +13905,7 @@ static void h3_mods_confirm_update(struct widget_instance *widget)
 		struct game_manager_game game;
 
 		game_manager_get(_game_manager_halo2, &game);
-		snprintf(text, sizeof(text), T("Delete the %d out-of-date levels?\nThey are made again as they are chosen."), game.outdated_levels);
+		snprintf(text, sizeof(text), T("Delete the %d old level files?\nHalo 2 no longer needs them: each level is made as it loads."), game.outdated_levels);
 		text_show(named(screen_of(widget), "confirm_text"), text);
 		return;
 	}
