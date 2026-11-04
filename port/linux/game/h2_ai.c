@@ -2288,6 +2288,7 @@ static struct
 		real_point3d hold;    /* where it hovers when not flying to a point */
 		real_vector3d velocity; /* (a tick's: lags its controls, its bank's slip) */
 		boolean holding;
+		boolean pilotless;    /* (its pilot killed or out: hovering where it is, its cargo let go) */
 		real speed;           /* now, a tick's */
 		long riders[16];      /* (its riders last tick: those gone dropped) */
 		short rider_count;
@@ -10167,15 +10168,31 @@ static void flyers_update(void)
 		if (!f->used)
 			continue;
 		object = object_try_and_get(f->vehicle);
-		/* (no craft, or no pilot - killed, or out -: its own physics, falling) */
+		/* (no craft, or a dead one: its own physics - Halo 2's shot-down
+		dropship falls as its hull's destroyed state has it) */
 		driver = object && object->object.type == _object_type_vehicle ? unit_get(f->vehicle)->unit.driver_object_index : NONE;
-		if (!object || driver == NONE || TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+		if (!object || TEST_FLAG(object->object.damage_flags, _object_dead_bit))
 		{
 			/* (its cargo let go with it) */
 			h2_ai_vehicle_unload_cargo(f->vehicle, NULL);
 			f->used = FALSE;
 			continue;
 		}
+		/* (a living craft whose pilot was killed or got out: it stays in the
+		air where it is, hovering on its flight model as Halo 2's dropship
+		does with no one at the controls, its cargo let go once. It was let
+		go to the stand-in's physics and fell - 5ackwood's Phantom that fell
+		on him, Metropolis, Nov 2026) */
+		if (driver == NONE)
+		{
+			if (!f->pilotless)
+			{
+				h2_ai_vehicle_unload_cargo(f->vehicle, NULL);
+				f->pilotless = TRUE;
+			}
+		}
+		else
+			f->pilotless = FALSE;
 		for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS && !c; i++)
 		{
 			if (rt.command_scripts[i].actor_index != NONE && actor_alive(rt.command_scripts[i].actor_index) &&
