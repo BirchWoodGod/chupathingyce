@@ -244,6 +244,13 @@ static boolean h2_hud_loaded_texture(void *context, char const *path, unsigned s
 	return TRUE;
 }
 
+/* (h2_menu.c's postgame report) the white texel's bitmap of the level's
+HUD: made at load, or the level's own; NULL none */
+struct bitmap_data *h2_hud_white_bitmap(void)
+{
+	return h2_hud_bitmap(h2_hud_tag("h2\\hud\\white"));
+}
+
 /* the level's HUD made from its MCC map, in memory: its widgets (the HUD
 file's bytes, the caller's to read and h2_hud_loaded_free) and its images
 made textures as they are made (FALSE: the level's own file and bitmaps are

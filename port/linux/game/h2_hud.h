@@ -229,6 +229,10 @@ points are drawn in, NONE their arrow's own (a Territories territory's: its
 holder's) */
 void h2_hud_nav_point_tint(long rgb);
 
+/* the white texel's bitmap of the level's HUD (made at load, or the
+level's own): NULL none */
+struct bitmap_data *h2_hud_white_bitmap(void);
+
 /* (h2_hud_make.c, HALO_H2_HUD_AT_LOAD) a loaded level's HUD made from its
 MCC map, in memory: the widgets (the HUD file's bytes, the structures above,
 no file) and its images (DXT5 sheets), each handed to `texture` as it is

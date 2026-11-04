@@ -51,6 +51,7 @@ skin's words' height below the one before.
 #include "cache/cache_files.h"
 #include "h2_cache.h"
 #include "h2_level.h"
+#include "h2_hud.h"
 #include "h2_build_heap.h"
 #include "scenario/scenario_definitions.h"
 #include "interface/player_ui.h"
@@ -4689,7 +4690,6 @@ int h2_menu_postgame_draw(void)
 	long count, index, k, local_row = NONE;
 	char text[256], first[32], second[32];
 	char const *column_1 = "", *column_2 = "";
-	long white;
 	struct bitmap_data *bitmap;
 
 	if (!h2_menu_postgame_wanted())
@@ -4806,7 +4806,7 @@ int h2_menu_postgame_draw(void)
 	title = h2_menu_font_named("handel_gothic");
 	body = h2_menu_font_named("conduit");
 	/* (the game's last view darkened under it, as Halo 2's fades it) */
-	if ((white = tag_loaded('bitm', "h2\\hud\\white")) != NONE && (bitmap = bitmap_group_get_bitmap_from_sequence(white, 0, 0)) != NULL)
+	if ((bitmap = h2_hud_white_bitmap()) != NULL)
 	{
 		real fade = now - h2_pcr.opened >= 1000 ? 1.0f : (real)(now - h2_pcr.opened) / 1000.0f;
 		real top = frame.y - 480.0f * frame.scale, bottom = frame.y + 480.0f * frame.scale;
@@ -4996,7 +4996,7 @@ int h2_menu_postgame_draw(void)
 	{
 		boolean host = global_network_game_server_get() != NULL;
 
-		if ((white = tag_loaded('bitm', "h2\\hud\\white")) != NONE && (bitmap = bitmap_group_get_bitmap_from_sequence(white, 0, 0)) != NULL)
+		if ((bitmap = h2_hud_white_bitmap()) != NULL)
 		{
 			h2_menu_quad(bitmap, frame.x - half * frame.scale, frame.y - 480.0f * frame.scale, frame.x + half * frame.scale, frame.y + 480.0f * frame.scale,
 				0.0f, 0.0f, 1.0f, 1.0f, h2_menu_color(0.6f, 0.0f, 0.0f, 0.0f), H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
