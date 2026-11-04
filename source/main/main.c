@@ -4636,8 +4636,8 @@ does the pause menu's Save and Quit, @menu goes back to the main menu
 without saving, "@error N [nonmodal]" shows error N's dialog (display_error),
 "@abort N" the error that offers to end the game, "@say title|text" and
 "@ask title|text" the platform's message and question (@answer logs its
-answer), @exit ends the game, @h2pause opens a Halo 2 level's own pause
-menu (h2_menu_pause_open, as Start does), and "@camera x y z yaw pitch" puts
+answer), @exit ends the game, "@h2pause [name ms]" opens a Halo 2 level's own pause
+menu (h2_menu_pause_open, as Start does; the frame ms later saved as name), and "@camera x y z yaw pitch" puts
 the debug camera there (degrees; yaw 0 looks along +x, pitch up is
 positive), through d:\\camera.txt and debug_camera_load ("@pan x y z yaw
 pitch yaw_rate pitch_rate": from then on turned by the rates, in degrees a
@@ -4768,6 +4768,10 @@ static void main_host_commands_update(
 static void main_test_drive(void);
 #endif
 
+/* (@h2pause's shot: its name and when, system_milliseconds) */
+static char main_test_pause_shot_name[48];
+static unsigned long main_test_pause_shot_at;
+
 static void main_test_commands_update(
 	void)
 {
@@ -4792,6 +4796,17 @@ static void main_test_commands_update(
 	boolean after_map_waiting = FALSE;
 	short index;
 
+	/* (@h2pause's shot, by the clock: the game time stopped) */
+	if (main_test_pause_shot_name[0])
+	{
+		unsigned long system_milliseconds(void);
+
+		if ((long)(system_milliseconds() - main_test_pause_shot_at) >= 0)
+		{
+			csstrncpy(halo_screenshot_name, main_test_pause_shot_name, sizeof(halo_screenshot_name) - 1);
+			main_test_pause_shot_name[0] = 0;
+		}
+	}
 	if (!parsed)
 	{
 		const char *setting = getenv("HALO_TEST_COMMANDS");
@@ -4938,11 +4953,20 @@ static void main_test_commands_update(
 		/* (@h2pause: a Halo 2 level's own pause menu opened as its Start
 		press does - ui_widget.c; the Vita's tests, which have no scripted
 		pad: h2_menu.c) */
-		else if (!strcmp(commands[index].command, "@h2pause"))
+		else if (!strncmp(commands[index].command, "@h2pause", 8))
 		{
 			boolean h2_menu_pause_open(void);
+			unsigned long system_milliseconds(void);
 
 			platform_log("test command: Halo 2's pause %s", h2_menu_pause_open() ? "opened" : "not opened");
+			/* ("@h2pause name ms": the frame ms milliseconds after saved
+			as name - a campaign's pause stops the game time the ticks
+			count) */
+			main_test_pause_shot_name[0] = 0;
+			if (sscanf(commands[index].command + 8, "%47s %lu", main_test_pause_shot_name, &main_test_pause_shot_at) == 2)
+				main_test_pause_shot_at += system_milliseconds();
+			else
+				main_test_pause_shot_name[0] = 0;
 		}
 		else if (!strncmp(commands[index].command, "@shots ", 7))
 		{
