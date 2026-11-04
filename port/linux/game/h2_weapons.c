@@ -4594,6 +4594,12 @@ H2_ALIGN static void h2w_textures_compress(struct build *build, long first, unsi
 				memcpy(copy, p, w * h * 4);
 				if (h2w_dxt1_chain(copy, w, h, &full, &full_total, &full_levels))
 				{
+					/* (how they are made again: a direct level's, h2_level.c) */
+					memset(&b->sidecar_recipe, 0, sizeof(b->sidecar_recipe));
+					b->sidecar_recipe.kind_plus1 = _derived_recipe_weapon_full + 1;
+					b->sidecar_recipe.args[0] = b->reference;
+					b->sidecar_recipe.args[1] = b->size;
+					b->sidecar_recipe.args[2] = w | (h << 16);
 					b->sidecar_pixels = full;
 					b->sidecar_size = full_total;
 					b->sidecar_width = (unsigned short)w;

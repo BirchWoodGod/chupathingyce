@@ -283,6 +283,9 @@ void h2_texture_sidecar_map_loaded(char const *map_name)
 	FILE *files[H2_TEXTURE_SIDECAR_FILES];
 	unsigned long counts[H2_TEXTURE_SIDECAR_FILES], count = 0, fx_count = 0;
 	long i, which, missing = 0, kept = 0, bumps = 0, fx_given = 0, at;
+	/* (a direct level - no file, HALO_H2_DIRECT: its sidecar's entries in
+	memory, their pixels the texture source's records - h2_level.h) */
+	int direct = FALSE;
 
 	h2_texture_sidecar_unloaded();
 	if (!map_name)
@@ -306,6 +309,20 @@ void h2_texture_sidecar_map_loaded(char const *map_name)
 		count += counts[which];
 	}
 	if (!files[H2_TEXTURE_SIDECAR_FILE_SIDECAR] && h2_texture_sidecar_enabled())
+	{
+		unsigned char const *entries;
+		long entry_count;
+
+		if (h2_level_direct_sidecar(&entries, &entry_count) &&
+			(raw[H2_TEXTURE_SIDECAR_FILE_SIDECAR] = malloc((size_t)entry_count * H2_TEXTURE_SIDECAR_ENTRY_SIZE)) != NULL)
+		{
+			memcpy(raw[H2_TEXTURE_SIDECAR_FILE_SIDECAR], entries, (size_t)entry_count * H2_TEXTURE_SIDECAR_ENTRY_SIZE);
+			counts[H2_TEXTURE_SIDECAR_FILE_SIDECAR] = (unsigned long)entry_count;
+			count += (unsigned long)entry_count;
+			direct = TRUE;
+		}
+	}
+	if (!files[H2_TEXTURE_SIDECAR_FILE_SIDECAR] && !direct && h2_texture_sidecar_enabled())
 	{
 		FILE *level = fopen(level_path, "rb");
 
@@ -356,9 +373,11 @@ void h2_texture_sidecar_map_loaded(char const *map_name)
 	for (which = 0; which < H2_TEXTURE_SIDECAR_FILES; which++)
 	{
 		unsigned long entries_offset = 0;
+		int in_memory = direct && which == H2_TEXTURE_SIDECAR_FILE_SIDECAR;
 
-		if (!files[which])
+		if (!files[which] && !in_memory)
 			continue;
+		if (files[which])
 		{
 			unsigned char header[H2_TEXTURE_SIDECAR_HEADER_SIZE];
 
@@ -389,7 +408,7 @@ void h2_texture_sidecar_map_loaded(char const *map_name)
 
 			memcpy(&entry->bump_scale, &bits, 4);
 		}
-		if (entry->offset < H2_TEXTURE_SIDECAR_HEADER_SIZE || entry->offset + entry->size > entries_offset || !entry->size)
+		if (!entry->size || (!in_memory && (entry->offset < H2_TEXTURE_SIDECAR_HEADER_SIZE || entry->offset + entry->size > entries_offset)))
 		{
 			missing++;
 			continue;
@@ -445,7 +464,11 @@ void h2_texture_sidecar_map_loaded(char const *map_name)
 		bitmap->registration_point.y = (short)(entry->height / 2);
 		bitmap->pixels_size = (long)entry->size;
 		group->mipmap_count = (short)entry->mipmaps;
-		h2_texture_sidecar.entry_of_tag[tag_index & (MAXIMUM_TAGS - 1)] = (unsigned short)(at + 1);
+		/* (a direct level's: read by the texture source at its record's offset) */
+		if (in_memory)
+			bitmap->pixels_offset = (long)entry->offset;
+		else
+			h2_texture_sidecar.entry_of_tag[tag_index & (MAXIMUM_TAGS - 1)] = (unsigned short)(at + 1);
 		/* (a placeholder bump map: its shader - the entry's name less " bump" -
 		given it, the bump map at 0x128 and its scale at 0x124 of the
 		shader_environment) */
@@ -490,10 +513,11 @@ void h2_texture_sidecar_map_loaded(char const *map_name)
 		halo_texture_anisotropy_floor = h2_texture_sidecar.given ? (anisotropy ? atoi(anisotropy) : 8) : 0;
 	}
 #endif
-	if (files[H2_TEXTURE_SIDECAR_FILE_SIDECAR])
-		platform_log("h2 textures: %s: %ld of %ld bitmaps full size from the sidecar (%lu KB; %ld shaders given bump maps; "
+	if (files[H2_TEXTURE_SIDECAR_FILE_SIDECAR] || direct)
+		platform_log("h2 textures: %s: %ld of %ld bitmaps full size from the %s (%lu KB; %ld shaders given bump maps; "
 			"%ld not in the level, %ld already read)", map_name, h2_texture_sidecar.given,
-			(long)counts[H2_TEXTURE_SIDECAR_FILE_SIDECAR], h2_texture_sidecar.bytes_given / 1024, bumps, missing, kept);
+			(long)counts[H2_TEXTURE_SIDECAR_FILE_SIDECAR], direct ? "texture source (made again on demand: a direct level)" : "sidecar",
+			h2_texture_sidecar.bytes_given / 1024, bumps, missing, kept);
 	if (files[H2_TEXTURE_SIDECAR_FILE_EFFECTS])
 		platform_log("h2 textures: %s: %ld of %ld effect sprite sheets' pixels from the effects' pixel cache (%lu KB)", map_name,
 			fx_given, (long)counts[H2_TEXTURE_SIDECAR_FILE_EFFECTS], fx_count / 1024);
