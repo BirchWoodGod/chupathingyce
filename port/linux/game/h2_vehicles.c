@@ -2634,6 +2634,48 @@ H2_ALIGN static void h2v_damage_read(struct build *build, struct h2v_vehicle *v,
 		v->name, d->vitality, (int)d->section_count, (int)d->region_count, (int)d->name_count);
 }
 
+/* a Halo 2 vehicle's (its vehi at address) values h2v_root_values_write
+writes: driving, slide, flip back, collision transfer and acceleration
+scales, its motion sensor blip's size */
+H2_ALIGN static void h2v_vehicle_values_read(struct h2_cache *cache, unsigned long address, struct h2v_vehicle *v)
+{
+	int q;
+
+	for (q = 0; q < 9; q++)
+		v->driving[q] = h2w_read_real(cache, address + 0x1F4 + 4 * q);
+	v->has_driving = v->driving[0] > 0.0f;
+	for (q = 0; q < 4; q++)
+		v->slide[q] = h2w_read_real(cache, address + 0x22C + 4 * q);
+	v->flip[0] = h2w_read_real(cache, address + 0x23C);
+	v->flip[1] = h2w_read_real(cache, address + 0x240);
+	v->collision_transfer_scale = h2w_read_real(cache, address + 0x6C);
+	v->acceleration_scale = h2w_read_real(cache, address + 0x14);
+	/* (its motion sensor blip's size) */
+	{
+		unsigned char const *size = h2_cache_at(cache, address + 0x194, 2);
+
+		v->blip_size = -1;
+		if (size && size[0] <= 2 && size[1] == 0)
+			v->blip_size = size[0];
+	}
+}
+
+/* the Halo 2 vehicle tag kind's vehicle is made from (NONE: none) */
+H2_ALIGN static long h2v_source_tag(struct h2_cache *cache, long kind)
+{
+	struct h2v_kind const *k = &h2v_kinds[kind];
+	long h2_vehicle = h2v_tag_named(cache, 'vehi', k->pieces[0].render_model);
+
+	if (h2_vehicle == NONE)
+	{
+		char name[160];
+
+		snprintf(name, sizeof(name), "%s_no_flare", k->pieces[0].render_model);
+		h2_vehicle = h2v_tag_named(cache, 'vehi', name);
+	}
+	return h2_vehicle;
+}
+
 H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long kind)
 {
 	struct h2_cache *cache = build->cache;
@@ -2795,15 +2837,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			long count, i;
 			unsigned long seats;
 
-			for (q = 0; q < 9; q++)
-				v->driving[q] = h2w_read_real(cache, t.address + 0x1F4 + 4 * q);
-			v->has_driving = v->driving[0] > 0.0f;
-			for (q = 0; q < 4; q++)
-				v->slide[q] = h2w_read_real(cache, t.address + 0x22C + 4 * q);
-			v->flip[0] = h2w_read_real(cache, t.address + 0x23C);
-			v->flip[1] = h2w_read_real(cache, t.address + 0x240);
-			v->collision_transfer_scale = h2w_read_real(cache, t.address + 0x6C);
-			v->acceleration_scale = h2w_read_real(cache, t.address + 0x14);
+			h2v_vehicle_values_read(cache, t.address, v);
 			/* (its seats at 0x1C8, 0xB0 each: the label at 4, the maximum
 			relative velocity at 0xA4) */
 			if (h2_cache_block(cache, t.address + 0x1C8, 0xB0, &count, &seats))
@@ -2829,13 +2863,6 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 						v->seats[v->seat_count++].maximum_relative_velocity = h2w_read_real(cache, at + 0xA4);
 					}
 				}
-			}
-			/* (its motion sensor blip's size) */
-			{
-				unsigned char const *size = h2_cache_at(cache, t.address + 0x194, 2);
-
-				if (size && size[0] <= 2 && size[1] == 0)
-					v->blip_size = size[0];
 			}
 			/* (Halo 2's force model's values) */
 			h2v_physics_read(cache, v, t.address);
@@ -4323,6 +4350,79 @@ H2_ALIGN static void h2v_function_pass(struct region *r, unsigned long f, short 
 	writef(region_at(r, f + offsetof(struct object_function_definition, runtime_one_over_period)), 1.0f);
 }
 
+/* a made vehicle's own values Halo 2's (h2v_vehicle_values_read): its
+driving, flip back, slide, acceleration scale, splatter and motion sensor
+blip - written as a level is made and again as one is loaded
+(h2_weapon_fields_map_loaded), the same writes */
+H2_ALIGN static void h2v_root_values_write(struct region *r, unsigned long root, struct h2v_vehicle const *v)
+{
+	/* Halo 2's driving: speeds a tick's, accelerations a tick's a tick
+	(a hover vehicle's turns are its aim's: only its speeds) */
+	if (v->has_driving)
+	{
+		short type = (short)read16(region_at(r, root + 0x2F4));
+		int q;
+
+		writef(region_at(r, root + 0x2F8), v->driving[0] / 30.0f);
+		writef(region_at(r, root + 0x2FC), v->driving[1] / 30.0f);
+		writef(region_at(r, root + 0x300), v->driving[2] / 900.0f);
+		writef(region_at(r, root + 0x304), v->driving[3] / 900.0f);
+		if (type == 1)  /* (a jeep's) */
+		{
+			for (q = 4; q < 8; q++)
+				writef(region_at(r, root + 0x2F8 + 4 * q), v->driving[q]);
+			writef(region_at(r, root + 0x318), v->driving[8] / 30.0f);
+		}
+		/* (a hover vehicle's sliding - a Ghost's strafe -: Halo 2's
+		maximum left and right slide a tick's, its acceleration and
+		deceleration a tick's a tick; vehicles.c strafes by them on a
+		Halo 2 level) */
+		/* (its flip back over: Halo 2's spin bounds a tick's, vehicles.c
+		ef870's rule - the stand-in's, spun for two seconds on a Halo 2
+		level) */
+		if (v->flip[1] > v->flip[0] && v->flip[0] > 0.0f)
+		{
+			writef(region_at(r, root + 0x340), v->flip[0] / 30.0f);
+			writef(region_at(r, root + 0x344), v->flip[1] / 30.0f);
+		}
+		if (type == 4 && v->slide[0] > 0.0f)
+		{
+			writef(region_at(r, root + 0x330), v->slide[0] / 30.0f);
+			writef(region_at(r, root + 0x334), v->slide[1] / 30.0f);
+			writef(region_at(r, root + 0x338), v->slide[2] / 900.0f);
+			writef(region_at(r, root + 0x33C), v->slide[3] / 900.0f);
+		}
+	}
+	/* (splatter, physics.c on a Halo 2 level: its collision damage
+	transfer scale and the players' collision damage limits - their
+	minimum and maximum force and damage scale -, Halo 2's, in the
+	vehicle definition's unused 0x348) */
+	/* (its acceleration scale Halo 2's, not the stand-in's: the
+	pushes of damage and of its death's effects, damage.c and
+	h2_vehicle_physics.c, times it - the Scorpion 0.1, the Warthog
+	0.75, the Ghost 1, the Banshee 1.25) */
+	if (v->acceleration_scale >= 0.0f && v->acceleration_scale < 100.0f)
+	{
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 vehicles: %s: acceleration scale %.3f (the stand-in's %.3f)", v->name, v->acceleration_scale,
+				readf(region_at(r, root + offsetof(struct unit_definition, object.acceleration_scale))));
+		writef(region_at(r, root + offsetof(struct unit_definition, object.acceleration_scale)), v->acceleration_scale);
+	}
+	if (v->collision_transfer_scale > 0.0f && h2v.splatter[1] > h2v.splatter[0])
+	{
+		int q;
+
+		write32(region_at(r, root + 0x348), H2_VEHICLE_SPLATTER_MAGIC);
+		writef(region_at(r, root + 0x34C), v->collision_transfer_scale);
+		for (q = 0; q < 4; q++)
+			writef(region_at(r, root + 0x350 + 4 * q), h2v.splatter[q]);
+	}
+	/* Halo 2's motion sensor blip size (large for a Warthog or Ghost, small
+	for the gun Warthogs) */
+	if (v->blip_size >= 0)
+		write16(region_at(r, root + offsetof(struct unit_definition, unit.blip_type)), (unsigned short)v->blip_size);
+}
+
 H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first)
 {
 	long i;
@@ -4579,71 +4679,7 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 			}
 		}
 		h2v_seats_write(r, root, v, h2v_own_collision(v) ? first + h2v_physics_tag(v) + 2 : NONE);
-		/* Halo 2's driving: speeds a tick's, accelerations a tick's a tick
-		(a hover vehicle's turns are its aim's: only its speeds) */
-		if (v->has_driving)
-		{
-			short type = (short)read16(region_at(r, root + 0x2F4));
-			int q;
-
-			writef(region_at(r, root + 0x2F8), v->driving[0] / 30.0f);
-			writef(region_at(r, root + 0x2FC), v->driving[1] / 30.0f);
-			writef(region_at(r, root + 0x300), v->driving[2] / 900.0f);
-			writef(region_at(r, root + 0x304), v->driving[3] / 900.0f);
-			if (type == 1)  /* (a jeep's) */
-			{
-				for (q = 4; q < 8; q++)
-					writef(region_at(r, root + 0x2F8 + 4 * q), v->driving[q]);
-				writef(region_at(r, root + 0x318), v->driving[8] / 30.0f);
-			}
-			/* (a hover vehicle's sliding - a Ghost's strafe -: Halo 2's
-			maximum left and right slide a tick's, its acceleration and
-			deceleration a tick's a tick; vehicles.c strafes by them on a
-			Halo 2 level) */
-			/* (its flip back over: Halo 2's spin bounds a tick's, vehicles.c
-			ef870's rule - the stand-in's, spun for two seconds on a Halo 2
-			level) */
-			if (v->flip[1] > v->flip[0] && v->flip[0] > 0.0f)
-			{
-				writef(region_at(r, root + 0x340), v->flip[0] / 30.0f);
-				writef(region_at(r, root + 0x344), v->flip[1] / 30.0f);
-			}
-			if (type == 4 && v->slide[0] > 0.0f)
-			{
-				writef(region_at(r, root + 0x330), v->slide[0] / 30.0f);
-				writef(region_at(r, root + 0x334), v->slide[1] / 30.0f);
-				writef(region_at(r, root + 0x338), v->slide[2] / 900.0f);
-				writef(region_at(r, root + 0x33C), v->slide[3] / 900.0f);
-			}
-		}
-		/* (splatter, physics.c on a Halo 2 level: its collision damage
-		transfer scale and the players' collision damage limits - their
-		minimum and maximum force and damage scale -, Halo 2's, in the
-		vehicle definition's unused 0x348) */
-		/* (its acceleration scale Halo 2's, not the stand-in's: the
-		pushes of damage and of its death's effects, damage.c and
-		h2_vehicle_physics.c, times it - the Scorpion 0.1, the Warthog
-		0.75, the Ghost 1, the Banshee 1.25) */
-		if (v->acceleration_scale >= 0.0f && v->acceleration_scale < 100.0f)
-		{
-			if (getenv("HALO_H2_DEBUG"))
-				platform_log("h2 vehicles: %s: acceleration scale %.3f (the stand-in's %.3f)", v->name, v->acceleration_scale,
-					readf(region_at(r, root + offsetof(struct unit_definition, object.acceleration_scale))));
-			writef(region_at(r, root + offsetof(struct unit_definition, object.acceleration_scale)), v->acceleration_scale);
-		}
-		if (v->collision_transfer_scale > 0.0f && h2v.splatter[1] > h2v.splatter[0])
-		{
-			int q;
-
-			write32(region_at(r, root + 0x348), H2_VEHICLE_SPLATTER_MAGIC);
-			writef(region_at(r, root + 0x34C), v->collision_transfer_scale);
-			for (q = 0; q < 4; q++)
-				writef(region_at(r, root + 0x350 + 4 * q), h2v.splatter[q]);
-		}
-		/* Halo 2's motion sensor blip size (large for a Warthog or Ghost, small
-		for the gun Warthogs) */
-		if (v->blip_size >= 0)
-			write16(region_at(r, root + offsetof(struct unit_definition, unit.blip_type)), (unsigned short)v->blip_size);
+		h2v_root_values_write(r, root, v);
 		/* (its bounding sphere over Halo 2's model, not the stand-in's: the
 		Banshee's wings past the Ghost's sphere were never tested - bullets
 		through them; the objects' collisions test the sphere first) */
@@ -5264,6 +5300,74 @@ H2_ALIGN static void h2_vehicles_dispose(void)
 	h2v.debris_count = 0;
 	h2v.board_melee = NONE;
 	h2v.kit_rocket = NONE;
+}
+
+/* (h2_weapon_fields_map_loaded, as a level loads) each made vehicle's own
+values Halo 2's again from the level's MCC map (h2v_root_values_write on
+the loaded tags: a region over the tag cache); the vehicles written */
+H2_ALIGN static long h2v_values_map_loaded(struct h2_cache *cache, struct region *loaded)
+{
+	struct h2v_vehicle *v = malloc(sizeof(*v));
+	float splatter[4];
+	long kind, written = 0;
+
+	if (!v)
+		return 0;
+	/* (the players' collision damage limits, as h2_vehicles_gather reads them) */
+	memset(splatter, 0, sizeof(splatter));
+	{
+		long biped = h2v_tag_named(cache, 'bipd', "objects\\characters\\masterchief\\masterchief_mp");
+		struct h2_cache_tag t;
+		int q;
+
+		if (biped != NONE && h2_cache_tag_get(cache, biped, &t))
+		{
+			for (q = 0; q < 4; q++)
+				splatter[q] = h2w_read_real(cache, t.address + 0x70 + 4 * q);
+		}
+	}
+	memcpy(h2v.splatter, splatter, sizeof(splatter));
+	for (kind = 0; kind < (long)(sizeof(h2v_kinds) / sizeof(h2v_kinds[0])); kind++)
+	{
+		char name[160];
+		struct tag_iterator iterator;
+		struct h2_cache_tag t;
+		long index, made = NONE, source;
+		unsigned char *root;
+		unsigned char *before = NULL;
+
+		snprintf(name, sizeof(name), "h2\\vehicles\\%s", h2v_kinds[kind].collection);
+		tag_iterator_new(&iterator, 'vehi');
+		while ((index = tag_iterator_next(&iterator)) != NONE && made == NONE)
+		{
+			if (tag_get_name(index) && !strcmp(tag_get_name(index), name))
+				made = index;
+		}
+		if (made == NONE || (source = h2v_source_tag(cache, kind)) == NONE || !h2_cache_tag_get(cache, source, &t))
+			continue;
+		memset(v, 0, sizeof(*v));
+		v->kind = kind;
+		snprintf(v->name, sizeof(v->name), "%s", h2v_kinds[kind].collection);
+		h2v_vehicle_values_read(cache, t.address, v);
+		root = (unsigned char *)tag_get('vehi', made);
+		if (getenv("HALO_H2_WEAPON_VALUES_PERTURB"))
+			writef(root + offsetof(struct unit_definition, object.acceleration_scale), 77.0f);
+		if (getenv("HALO_H2_WEAPON_VALUES_CHECK") && (before = malloc(0x400)) != NULL)
+			memcpy(before, root, 0x400);
+		h2v_root_values_write(loaded, (unsigned long)root - loaded->link, v);
+		written++;
+		if (before)
+		{
+			long changed = 0, b;
+
+			for (b = 0; b < 0x400; b++)
+				changed += before[b] != root[b];
+			platform_log("h2 weapon values: check: %s: %ld bytes changed", name, changed);
+			free(before);
+		}
+	}
+	free(v);
+	return written;
 }
 
 #else
