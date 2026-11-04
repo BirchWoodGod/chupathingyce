@@ -17586,12 +17586,162 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 	return root;
 }
 
-H2_ALIGN static boolean h2_level_build_made(
+/* ---------- the level's sink (feat/h2-level-at-load, DESIGN.md)
+
+Where what the make produces goes. The make (level_make) is the builder's
+gathers and writers; its sink is either the level's FILE (the builder,
+h2_level_build: the tag data in a region of its own linked at the Xbox tag
+cache's address, the pixels and the structure BSPs streamed to the file, the
+header written last) or DIRECT (a level with no file: the tags written into
+the tag cache itself as the level loads, linked where they lie; nothing
+written anywhere else). This commit (piece A) introduces the sink and keeps
+the file one byte-identical; the direct one is piece B's. */
+enum level_sink_kind
+{
+	_level_sink_file,
+	_level_sink_direct
+};
+
+struct level_sink
+{
+	enum level_sink_kind kind;
+	char const *output_path;        /* (file) the level's .map */
+	/* (direct) the tag cache the tags are written into: its base (the
+	region's link and memory) and the room the tags may take of it */
+	unsigned char *tags_base;
+	unsigned long tags_room;
+};
+
+/* the made level's header (h2_level.h: the engine reads these fields,
+cache_files.c the tag cache room at 0x730): written from what the make came
+to. The file sink writes it to the file's first 0x800 bytes; the direct sink
+(piece B) hands it to the loader in memory */
+struct level_header_fields
+{
+	char const *name;
+	char const *maps_directory;
+	struct h2_cache *cache;         /* (the sun) */
+	boolean multiplayer;
+	unsigned long file_length;      /* the file's whole (0x8) */
+	unsigned long tag_file_offset;  /* (0x10) */
+	unsigned long tag_data_size;    /* (0x14: the file's tag data; less the kit's when made at load) */
+	unsigned long tags_size;        /* the tag data as made (the checksum's, the room's) */
+	unsigned long bsp_bytes, bitmap_bytes, surfaces, vertices;
+	unsigned long bsp_room_biggest; /* the biggest BSP with its world room */
+	boolean kit_record_made;
+	unsigned long kit_record[8];
+	long load_test_index;
+	long models_first, models_count;
+	unsigned long models_room;
+	boolean weapons_models_at_load;
+	long weapons_models_first, weapons_models_count;
+	unsigned long weapons_models_room;
+};
+
+H2_ALIGN static void level_header_write(unsigned char *header, struct level_header_fields const *f)
+{
+	memset(header, 0, CACHE_HEADER_SIZE);
+	write32(header, 'head');
+	write32(header + 4, 5);
+	write32(header + 8, f->file_length);
+	write32(header + 0x10, f->tag_file_offset);
+	write32(header + 0x14, f->tag_data_size);
+	strncpy((char *)header + 0x20, f->name, 31);
+	strncpy((char *)header + 0x40, "01.10.12.2276", 31);
+	write16(header + 0x60, f->multiplayer ? 1 : 0);   /* multiplayer, campaign */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	/* (the Vita tier: a checksum of its own. With none the slot copy of
+	the level in the memory card's cache files is copied again at each
+	start - cache_files_windows.c's copies with no checksum - and the
+	card writes at ~750 KB/s: Outskirts' 168 MB took 4 minutes, every
+	launch; and a level made again where one was (a stale world part)
+	met the old one's slot copy: the harness halted on game_time_globals
+	after the rebuild. What tells this file from another build of the
+	level: what it is made of and how big it came out. From the insider
+	branch, where it shipped in insider.1-4) */
+	{
+		unsigned long words[8], hash = 2166136261UL, i;
+
+		words[0] = H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION;
+		words[1] = f->tags_size;
+		words[2] = f->bsp_bytes;
+		words[3] = f->bitmap_bytes;
+		words[4] = f->surfaces;
+		words[5] = f->vertices;
+		words[6] = h2_effects_signature();
+		words[7] = h2_lighting_build_key();
+		for (i = 0; i < sizeof(words); i++)
+			hash = (hash ^ ((unsigned char const *)words)[i]) * 16777619UL;
+		for (i = 0; f->name[i]; i++)
+			hash = (hash ^ (unsigned char)f->name[i]) * 16777619UL;
+		write32(header + 0x64, hash == 0 || hash == 0xFFFFFFFFUL ? 1 : hash);
+	}
+#else
+	write32(header + 0x64, 0xFFFFFFFFUL);
+#endif
+	/* (this builder's: whose file it is, h2_level_cache_path) */
+	write32(header + 0x700, 'h2lv');
+	write32(header + 0x704, H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION);
+	write32(header + 0x70C, kit_sound_dats(f->maps_directory));
+	write32(header + 0x710, h2_lighting_build_key());
+	write32(header + 0x718, h2_effects_signature());
+	write32(header + 0x71C, h2_caps_level_word());   /* (the caps' tier: h2_caps.h) */
+	/* (the tag cache's room it needs: its tags and biggest structure
+	BSP - a large tag cache's when past the fixed one's, cache_files.c) */
+	if (f->kit_record_made)
+	{
+		int k;
+
+		for (k = 0; k < 8; k++)
+			write32(header + H2_KIT_RECORD_OFFSET + 4 * k, f->kit_record[k]);
+	}
+	/* (the tags made as it loads: their ranges, h2_load_tags.h) */
+	if (f->load_test_index != NONE)
+		h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_TEST, f->load_test_index, 1, 0x1000);
+	/* (the bipeds' models: their room and a quarter more, for a builder
+	whose models came out bigger) */
+	if (f->models_first != NONE)
+		h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_MODELS, f->models_first, f->models_count, MODELS_LOAD_RESERVE(f->models_room));
+	/* (and the weapons' and vehicles': from their models to the vehicles'
+	last tag - the tags between, with data, left as they are) */
+	if (f->weapons_models_at_load)
+		h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_WEAPON_MODELS, f->weapons_models_first, f->weapons_models_count,
+			MODELS_LOAD_RESERVE(f->weapons_models_room));
+	write32(header + 0x730, f->tags_size + (f->bsp_bytes > f->bsp_room_biggest ? f->bsp_bytes : f->bsp_room_biggest) +
+		h2_load_tags_header_reserve(header));
+	/* (its sceneries' models' detail, model_lod: made again when it changes) */
+	write32(header + 0x734, (unsigned long)model_lod());
+	/* (the level's sun, for its objects' shadows: h2_shadows.h) */
+	{
+		float yaw = 0.0f, pitch = 0.0f;
+		boolean sun = h2_shadows_sun_from_cache(f->cache, &yaw, &pitch);
+
+		write32(header + H2_SHADOWS_HEADER_SUN, sun ? 'sun ' : 'none');
+		memcpy(header + H2_SHADOWS_HEADER_YAW, &yaw, 4);
+		memcpy(header + H2_SHADOWS_HEADER_PITCH, &pitch, 4);
+	}
+	write32(header + 0x714, H2_MATERIALS_BUILDER_VERSION);
+	/* (the part table, h2_level.h: what each part was made at) */
+	write32(header + H2_LEVEL_HEADER_PART_TABLE, H2_LEVEL_PART_TABLE_SIGNATURE);
+	write32(header + H2_LEVEL_HEADER_PART_TABLE + 4, 3);
+	write32(header + H2_LEVEL_HEADER_PART_TABLE + 8, _h2_level_part_world);
+	write32(header + H2_LEVEL_HEADER_PART_TABLE + 12, H2_LEVEL_BUILDER_VERSION);
+	write32(header + H2_LEVEL_HEADER_PART_TABLE + 16, _h2_level_part_menu);
+	write32(header + H2_LEVEL_HEADER_PART_TABLE + 20, H2_MENU_FILE_VERSION);
+	write32(header + H2_LEVEL_HEADER_PART_TABLE + 24, _h2_level_part_hud);
+	write32(header + H2_LEVEL_HEADER_PART_TABLE + 28, H2_HUD_FILE_VERSION);
+	write32(header + 0x7FC, 'foot');
+}
+
+/* the level made into its sink: the builder's gathers, then its writers
+(the file sink: h2_level_build_made below) */
+H2_ALIGN static boolean level_make(
 	char const *maps_directory,
 	char const *name,
-	char const *output_path,
+	struct level_sink const *sink,
 	struct h2_level_build_result *result)
 {
+	char const *output_path = sink->output_path;
 	struct build *build = calloc(1, sizeof(*build));
 	unsigned long long started = microseconds_now();
 	struct scene_pack_info kit_info;
@@ -17605,7 +17755,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	unsigned long kit_data_offset, bsp_file_offset, tag_file_offset;
 	unsigned long bsp_collision_reserve = 0, bsp_room_biggest = 0;   /* (the biggest BSP with the room its world read from the map takes) */
 	/* (HALO_H2_KIT_AT_LOAD: where the kit's tags lie, and their record's) */
-	unsigned long kit_tags_offset = 0, kit_record[8];
+	unsigned long kit_tags_offset = 0, kit_record[8] = { 0 };
 	boolean kit_record_made = FALSE;
 	struct kit_compact compact;
 	boolean reduced = FALSE;   /* (a bitmap read averaged down: one level) */
@@ -17675,9 +17825,14 @@ H2_ALIGN static boolean h2_level_build_made(
 	after the effects') */
 	boolean campaign = FALSE;
 	long bsp_extra_first = 0, bsp_extra_count = 0, bsp_k;
+	unsigned long made_pixel_bytes = 0;
+	long made_pixel_count = 0;
 
 	memset(result, 0, sizeof(*result));
 	memset(&biped_context, 0, sizeof(biped_context));
+	/* (the direct sink: the tags linked where they are written) */
+	if (sink->kind == _level_sink_direct)
+		tags.link = (unsigned long)sink->tags_base;
 	heap_base = heap_peak = heap_in_use();
 	bytes_window_peak = bytes_window_in_use;
 	if (!build)
@@ -17896,6 +18051,12 @@ H2_ALIGN static boolean h2_level_build_made(
 				bitmap_made_tighten(b);
 			stream_put(stream, b->pixels, b->pixels_size);
 			result->bitmap_bytes += b->pixels_size;
+			/* (feat/h2-level-at-load, a measure: the pixels MADE by the build -
+			sheets, bakes, tints -, which a level with no file keeps in memory) */
+			made_pixel_bytes += b->pixels_size;
+			made_pixel_count++;
+			if (getenv("HALO_H2_MADE_PIXELS"))
+				fprintf(stderr, "MADEPIX %lu %d %dx%d %s\n", b->pixels_size, b->format, b->width, b->height, b->path);
 			free(b->pixels);
 			b->pixels = NULL;
 			continue;
@@ -17941,6 +18102,8 @@ H2_ALIGN static boolean h2_level_build_made(
 	lightmap_file_offset = stream_offset(stream);
 	h2p_in_bitmaps = 0;
 	h2p_mark("bitmaps");
+	platform_log("h2 level: %s: %ld bitmaps made by the build, %lu KB of pixels (the rest read from textures.dat)", name,
+		made_pixel_count, made_pixel_bytes / 1024);
 	{
 		/* (h2_lighting.h: 32-bit texels in its tier, 16-bit as before) */
 		unsigned long texel_bytes = h2_lighting_atlas_32bit() ? 4 : 2;
@@ -20847,7 +21010,7 @@ H2_ALIGN static boolean h2_level_build_made(
 			bytes_grow(&tags.b, 1), tags.b.data[tags.b.size - 1] = 0;
 		/* (past the room of the tags made as it loads, h2_load_tags.h: the
 		structure BSP is read there, after them) */
-		bsp.link = XBOX_TAG_CACHE_ADDRESS + tags.b.size + (load_test_index != NONE ? 0x1000UL : 0) +
+		bsp.link = tags.link + tags.b.size + (load_test_index != NONE ? 0x1000UL : 0) +
 			(models_first != NONE ? MODELS_LOAD_RESERVE(models_room) : 0) +
 			(weapons_models_at_load ? MODELS_LOAD_RESERVE(weapons_models_room) : 0);
 		memset(&ids, 0, sizeof(ids));
@@ -21148,101 +21311,38 @@ for their entries) */
 		unsigned char header[CACHE_HEADER_SIZE];
 		unsigned char tail[4];
 
+		struct level_header_fields fields;
+
 		stream_flush(stream, TRUE);
 		tail[0] = (unsigned char)(stream->b >> 8);
 		tail[1] = (unsigned char)stream->b;
 		tail[2] = (unsigned char)(stream->a >> 8);
 		tail[3] = (unsigned char)stream->a;
-		memset(header, 0, sizeof(header));
-		write32(header, 'head');
-		write32(header + 4, 5);
-		write32(header + 8, stream_offset(stream));
-		write32(header + 0x10, tag_file_offset);
-		write32(header + 0x14, kit_record_made ? tags.b.size - kit_info.tags_size : tags.b.size);
-		strncpy((char *)header + 0x20, name, 31);
-		strncpy((char *)header + 0x40, "01.10.12.2276", 31);
-		write16(header + 0x60, multiplayer ? 1 : 0);   /* multiplayer, campaign */
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
-		/* (the Vita tier: a checksum of its own. With none the slot copy of
-		the level in the memory card's cache files is copied again at each
-		start - cache_files_windows.c's copies with no checksum - and the
-		card writes at ~750 KB/s: Outskirts' 168 MB took 4 minutes, every
-		launch; and a level made again where one was (a stale world part)
-		met the old one's slot copy: the harness halted on game_time_globals
-		after the rebuild. What tells this file from another build of the
-		level: what it is made of and how big it came out. From the insider
-		branch, where it shipped in insider.1-4) */
-		{
-			unsigned long words[8], hash = 2166136261UL, i;
-
-			words[0] = H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION;
-			words[1] = tags.b.size;
-			words[2] = (unsigned long)result->bsp_bytes;
-			words[3] = (unsigned long)result->bitmap_bytes;
-			words[4] = (unsigned long)result->surfaces;
-			words[5] = (unsigned long)result->vertices;
-			words[6] = h2_effects_signature();
-			words[7] = h2_lighting_build_key();
-			for (i = 0; i < sizeof(words); i++)
-				hash = (hash ^ ((unsigned char const *)words)[i]) * 16777619UL;
-			for (i = 0; name[i]; i++)
-				hash = (hash ^ (unsigned char)name[i]) * 16777619UL;
-			write32(header + 0x64, hash == 0 || hash == 0xFFFFFFFFUL ? 1 : hash);
-		}
-#else
-		write32(header + 0x64, 0xFFFFFFFFUL);
-#endif
-		/* (this builder's: whose file it is, h2_level_cache_path) */
-		write32(header + 0x700, 'h2lv');
-		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION);
-		write32(header + 0x70C, kit_sound_dats(maps_directory));
-		write32(header + 0x710, h2_lighting_build_key());
-		write32(header + 0x718, h2_effects_signature());
-		write32(header + 0x71C, h2_caps_level_word());   /* (the caps' tier: h2_caps.h) */
-		/* (the tag cache's room it needs: its tags and biggest structure
-		BSP - a large tag cache's when past the fixed one's, cache_files.c) */
-		if (kit_record_made)
-		{
-			int k;
-
-			for (k = 0; k < 8; k++)
-				write32(header + H2_KIT_RECORD_OFFSET + 4 * k, kit_record[k]);
-		}
-		/* (the tags made as it loads: their ranges, h2_load_tags.h) */
-		if (load_test_index != NONE)
-			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_TEST, load_test_index, 1, 0x1000);
-		/* (the bipeds' models: their room and a quarter more, for a builder
-		whose models came out bigger) */
-		if (models_first != NONE)
-			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_MODELS, models_first, models_count, MODELS_LOAD_RESERVE(models_room));
-		/* (and the weapons' and vehicles': from their models to the vehicles'
-		last tag - the tags between, with data, left as they are) */
-		if (weapons_models_at_load)
-			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_WEAPON_MODELS, model_first + made_models_first,
-				weapons_tags_end - (model_first + made_models_first), MODELS_LOAD_RESERVE(weapons_models_room));
-		write32(header + 0x730, tags.b.size + ((unsigned long)result->bsp_bytes > bsp_room_biggest ? (unsigned long)result->bsp_bytes : bsp_room_biggest) + h2_load_tags_header_reserve(header));
-		/* (its sceneries' models' detail, model_lod: made again when it changes) */
-		write32(header + 0x734, (unsigned long)model_lod());
-		/* (the level's sun, for its objects' shadows: h2_shadows.h) */
-		{
-			float yaw = 0.0f, pitch = 0.0f;
-			boolean sun = h2_shadows_sun_from_cache(build->cache, &yaw, &pitch);
-
-			write32(header + H2_SHADOWS_HEADER_SUN, sun ? 'sun ' : 'none');
-			memcpy(header + H2_SHADOWS_HEADER_YAW, &yaw, 4);
-			memcpy(header + H2_SHADOWS_HEADER_PITCH, &pitch, 4);
-		}
-		write32(header + 0x714, H2_MATERIALS_BUILDER_VERSION);
-		/* (the part table, h2_level.h: what each part was made at) */
-		write32(header + H2_LEVEL_HEADER_PART_TABLE, H2_LEVEL_PART_TABLE_SIGNATURE);
-		write32(header + H2_LEVEL_HEADER_PART_TABLE + 4, 3);
-		write32(header + H2_LEVEL_HEADER_PART_TABLE + 8, _h2_level_part_world);
-		write32(header + H2_LEVEL_HEADER_PART_TABLE + 12, H2_LEVEL_BUILDER_VERSION);
-		write32(header + H2_LEVEL_HEADER_PART_TABLE + 16, _h2_level_part_menu);
-		write32(header + H2_LEVEL_HEADER_PART_TABLE + 20, H2_MENU_FILE_VERSION);
-		write32(header + H2_LEVEL_HEADER_PART_TABLE + 24, _h2_level_part_hud);
-		write32(header + H2_LEVEL_HEADER_PART_TABLE + 28, H2_HUD_FILE_VERSION);
-		write32(header + 0x7FC, 'foot');
+		memset(&fields, 0, sizeof(fields));
+		fields.name = name;
+		fields.maps_directory = maps_directory;
+		fields.cache = build->cache;
+		fields.multiplayer = multiplayer;
+		fields.file_length = stream_offset(stream);
+		fields.tag_file_offset = tag_file_offset;
+		fields.tag_data_size = kit_record_made ? tags.b.size - kit_info.tags_size : tags.b.size;
+		fields.tags_size = tags.b.size;
+		fields.bsp_bytes = (unsigned long)result->bsp_bytes;
+		fields.bitmap_bytes = (unsigned long)result->bitmap_bytes;
+		fields.surfaces = (unsigned long)result->surfaces;
+		fields.vertices = (unsigned long)result->vertices;
+		fields.bsp_room_biggest = bsp_room_biggest;
+		fields.kit_record_made = kit_record_made;
+		memcpy(fields.kit_record, kit_record, sizeof(kit_record));
+		fields.load_test_index = load_test_index;
+		fields.models_first = models_first;
+		fields.models_count = models_count;
+		fields.models_room = models_room;
+		fields.weapons_models_at_load = weapons_models_at_load;
+		fields.weapons_models_first = model_first + made_models_first;
+		fields.weapons_models_count = weapons_tags_end - (model_first + made_models_first);
+		fields.weapons_models_room = weapons_models_room;
+		level_header_write(header, &fields);
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
 		{
@@ -21362,6 +21462,21 @@ done:
 	h2p_log(name);
 
 	return ok;
+}
+
+/* the builder: the level made into its file */
+H2_ALIGN static boolean h2_level_build_made(
+	char const *maps_directory,
+	char const *name,
+	char const *output_path,
+	struct h2_level_build_result *result)
+{
+	struct level_sink sink;
+
+	memset(&sink, 0, sizeof(sink));
+	sink.kind = _level_sink_file;
+	sink.output_path = output_path;
+	return level_make(maps_directory, name, &sink, result);
 }
 
 /* a level made (h2_level_build_made) with the builder's own heap
