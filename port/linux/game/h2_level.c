@@ -8915,14 +8915,37 @@ H2_ALIGN static int surface_ref_compare(void const *a, void const *b)
 
 	if (p->decorator != q->decorator)
 		return p->decorator ? 1 : -1;
-	return x < y ? -1 : x > y ? 1 : 0;
+	/* (a tie by the surface's index: qsort is not stable, and glibc's and the
+	MSVC runtime's ordered equal centers differently - a Windows-built and a
+	Linux-built level differed, Lockout 10518 bytes) */
+	return x < y ? -1 : x > y ? 1 : p->surface < q->surface ? -1 : p->surface > q->surface;
 }
 
 H2_ALIGN static int material_compare(void const *a, void const *b)
 {
 	struct material const *x = a, *y = b;
+	int k;
 
-	return x->atlas != y->atlas ? x->atlas - y->atlas : x->shader - y->shader;
+	if (x->atlas != y->atlas)
+		return x->atlas - y->atlas;
+	if (x->shader != y->shader)
+		return x->shader - y->shader;
+	/* (materials of one shader and atlas - a breakable pane's, a split one's -
+	in one order on every machine: qsort is not stable, and glibc's and the
+	MSVC runtime's put them differently - Zanzibar's Windows-built level
+	differed from its Linux-built one) */
+	if (x->breakable_plus1 != y->breakable_plus1)
+		return x->breakable_plus1 - y->breakable_plus1;
+	if (x->triangle_count != y->triangle_count)
+		return x->triangle_count < y->triangle_count ? -1 : 1;
+	if (x->vertex_count != y->vertex_count)
+		return x->vertex_count < y->vertex_count ? -1 : 1;
+	for (k = 0; k < 3; k++)
+	{
+		if (x->centroid[k] != y->centroid[k])
+			return x->centroid[k] < y->centroid[k] ? -1 : 1;
+	}
+	return 0;
 }
 
 /* the ids the structure BSP names */

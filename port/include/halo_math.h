@@ -54,5 +54,21 @@ void halo_sincos(double x, double *sin_result, double *cos_result);
 #define log2(x) halo_log2(x)
 #define log10(x) halo_log10(x)
 #define pow(x, y) halo_pow(x, y)
+/* (port) the float ones too: glibc's, the UCRT's and newlib's sinf, powf and
+the rest differ in the last bit as their double ones do - a Windows-built and
+a Linux-built Halo 2 level differed by one float (Zanzibar's BSP, Nov 3).
+musl's double function, rounded to float: the same bits on every port */
+#define sinf(x) ((float)halo_sin((double)(x)))
+#define cosf(x) ((float)halo_cos((double)(x)))
+#define tanf(x) ((float)halo_tan((double)(x)))
+#define asinf(x) ((float)halo_asin((double)(x)))
+#define acosf(x) ((float)halo_acos((double)(x)))
+#define atanf(x) ((float)halo_atan((double)(x)))
+#define atan2f(y, x) ((float)halo_atan2((double)(y), (double)(x)))
+#define expf(x) ((float)halo_exp((double)(x)))
+#define logf(x) ((float)halo_log((double)(x)))
+#define log2f(x) ((float)halo_log2((double)(x)))
+#define log10f(x) ((float)halo_log10((double)(x)))
+#define powf(x, y) ((float)halo_pow((double)(x), (double)(y)))
 
 #endif
