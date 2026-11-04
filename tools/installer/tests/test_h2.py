@@ -53,26 +53,29 @@ def make_h2(root, language="en", textures=True, extra=True, fonts=True):
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, hcv.H2_FONT_TABLE), "wb") as file:
             file.write(b"fixedsys-9\r\nconduit-12\r\nhandel_gothic-11\r\nhandel_gothic-24\r\nconduit-13\r\nconduit-9\r\n")
-        for name in ("conduit-13", "conduit-12", "chs_yahei-10"):
+        for name in ("conduit-13", "conduit-12", "handel_gothic-11", "chs_yahei-10"):
             with open(os.path.join(folder, name), "wb") as file:
                 file.write(b"F" * 900)
     return maps, files
 
 
 def test_plan_takes_the_hud_font(tmp_path):
-    """The font table and the HUD's font (the table's fifth line) go to
-    halo2/h2_fonts, nothing else of h2_fonts; without them a note."""
+    """The font table and the fonts it names (the HUD's, the table's fifth line, and the pause
+    menu's Handel Gothic) that the folder has go to halo2/h2_fonts, nothing else of h2_fonts
+    (the Chinese ones); without them a note."""
     root = tmp_path / "mcc"
     make_h2(str(root))
     plan = hcv.h2_plan(str(root), levels("zanzibar"))
     fonts = sorted("/".join(item.parts) for item in plan.files if item.kind == "font")
-    assert fonts == ["halo2/h2_fonts/conduit-13", "halo2/h2_fonts/font_table.txt"]
+    assert fonts == ["halo2/h2_fonts/conduit-12", "halo2/h2_fonts/conduit-13", "halo2/h2_fonts/font_table.txt",
+                     "halo2/h2_fonts/handel_gothic-11"]
     assert not plan.notes
     out = tmp_path / "out"
     hcv.install_h2_files(plan, str(out), log=lambda message: None)
     uploads = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
     assert ("ux0:data/project-ark/halo2/h2_fonts", "conduit-13") in uploads
     assert ("ux0:data/project-ark/halo2/h2_fonts", "font_table.txt") in uploads
+    assert ("ux0:data/project-ark/halo2/h2_fonts", "handel_gothic-11") in uploads
     bare = tmp_path / "bare"
     make_h2(str(bare), fonts=False)
     plan = hcv.h2_plan(str(bare), levels("zanzibar"))
