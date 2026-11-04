@@ -977,13 +977,14 @@ static long h2_item_spawn(struct scenario_netgame_equipment const *equipment)
 			real_vector3d f, u, l;
 			float cr = (float)cos(roll), sr = (float)sin(roll);
 
-			f.i = cy * cp; f.j = sy * cp; f.k = sp;
-			u.i = -cy * sp; u.j = -sy * sp; u.k = cp;
-			l.i = f.j * u.k - f.k * u.j; l.j = f.k * u.i - f.i * u.k; l.k = f.i * u.j - f.j * u.i;
+			/* (Halo 2's angles are a rotation Rz(yaw) Ry(pitch) Rx(roll) of the object's own axes - right
+			hand about each, so a positive pitch tips the forward axis DOWN: the energy sword's 90, -80
+			and 90 degrees stand its forward axis, the blade's, up) */
+			f.i = cy * cp; f.j = sy * cp; f.k = -sp;
+			u.i = cy * sp * cr + sy * sr; u.j = sy * sp * cr - cy * sr; u.k = cp * cr;
+			(void)l;
 			placement.forward = f;
-			placement.up.i = u.i * cr + l.i * sr;
-			placement.up.j = u.j * cr + l.j * sr;
-			placement.up.k = u.k * cr + l.k * sr;
+			placement.up = u;
 			h2_rules_item_log("h2 rules: item at %.2f %.2f %.2f turned (%s): forward %.3f %.3f %.3f up %.3f %.3f %.3f",
 				equipment->position.x, equipment->position.y, equipment->position.z,
 				*(unsigned long const *)(h2 + 0x28) == 0x4F524931UL ? "the level's angles" : "MCC's map's angles",
