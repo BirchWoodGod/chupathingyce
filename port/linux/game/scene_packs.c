@@ -131,6 +131,8 @@ void *cache_files_tag_instances(long *count);
 void cache_files_set_tag_instances(void *instances, long count);
 void tag_validate_reserve_after_tags(unsigned long bytes);
 void tag_validate_reserve_after_bsps(unsigned long offset);
+struct scenario_structure_bsp_reference;
+unsigned long h2_world_structure_bsp_room(struct scenario_structure_bsp_reference const *reference);
 boolean sound_cache_sound_in_use(struct sound_permutation *sound);
 int halo_main_menu_idle(void);
 FILE *cache_files_cached_copy_open(char const *map, unsigned long *token);
@@ -538,11 +540,15 @@ static unsigned char *tag_cache_room(unsigned char **room_end)
 			struct scenario_structure_bsp_reference const *reference = TAG_BLOCK_GET_ELEMENT(
 				&scenario->structure_bsp_references, index, struct scenario_structure_bsp_reference);
 			unsigned char *place = reference->base_address;
+			/* (and a Halo 2 level's room after it for its collision BSP read
+			from the map: h2_world.h) */
+			unsigned long room = h2_world_structure_bsp_room(reference);
 
 			if (place >= base && place < end)
 				end = place;
-			if (place >= base && place + reference->file_size > bsp_end)
-				bsp_end = place + reference->file_size;
+
+			if (place >= base && place + reference->file_size + room > bsp_end)
+				bsp_end = place + reference->file_size + room;
 		}
 	}
 #if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)

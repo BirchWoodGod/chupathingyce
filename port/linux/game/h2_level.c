@@ -190,6 +190,9 @@ struct bytes
 	unsigned long size;
 	unsigned long capacity;
 	boolean failed;
+	/* (memory not the buffer's own - h2_world_load.inc's room in the tag
+	cache: never moved, past its capacity it fails) */
+	boolean fixed;
 };
 
 /* a cluster's or an instance's render geometry, decoded */
@@ -624,6 +627,10 @@ struct build
 	boolean adding_plane;       /* (plane_add running: its parts are not the BSP's sea copies) */
 	boolean water_ce;           /* (the sea is this engine's water shader) */
 	boolean multiplayer;        /* (a multiplayer map: the scenario has netgame items) */
+	/* (HALO_H2_WORLD_FROM_MAP) the room the BSP bsp_write wrote last needs
+	after it for its collision BSP read from the map as it loads (the
+	scenario's reference's unused word at 0xC; 0: its own written) */
+	unsigned long collision_reserve;
 	boolean has_water;          /* (the sea: its height, its fog's colour) */
 	float water_height;
 	float water_fog_color[3];   /* (water_maps: index + 1, 0 not yet) */
@@ -734,6 +741,7 @@ struct bsp_made
 	long tag_index;             /* its sbsp tag in the file */
 	boolean written;
 	unsigned long file_offset, size;
+	unsigned long collision_reserve;    /* (build->collision_reserve as it was written) */
 	unsigned long sbsp, lightmap, lightmap_group;
 	unsigned long palette_count, palettes, pages;
 	long page_count;
@@ -883,6 +891,11 @@ H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 {
 	if (b->failed)
 		return NULL;
+	if (b->fixed && b->size + size > b->capacity)
+	{
+		b->failed = TRUE;
+		return NULL;
+	}
 	if (b->size + size > b->capacity)
 	{
 		unsigned long capacity = b->capacity ? b->capacity : 4096;
@@ -9179,6 +9192,17 @@ H2_ALIGN static void atmospheric_fogs_gather(struct build *build)
 		cluster_fog_sky(build, h2_cache_at(build->cache, clusters + H2_CLUSTER_SIZE * (unsigned long)i, H2_CLUSTER_SIZE), TRUE);
 }
 
+/* (HALO_H2_WORLD_FROM_MAP=1, at the build) the level's world - its
+structure BSPs' surfaces, materials' vertices, lightmap atlases and
+collision BSPs - not written: read from the MCC map as each BSP loads
+(h2_world_load.inc), the level's file without them */
+H2_ALIGN static boolean world_from_map(void)
+{
+	char const *setting = getenv("HALO_H2_WORLD_FROM_MAP");
+
+	return setting && !strcmp(setting, "1");
+}
+
 H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct tag_ids const *ids)
 {
 	struct h2_cache *cache = build->cache;
@@ -9193,6 +9217,12 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	long *material_first;
 	struct surface_ref **cluster_surfaces;
 	long *cluster_surface_counts;
+	/* (HALO_H2_WORLD_FROM_MAP: its world not written - no surfaces,
+	lightmaps, materials' vertices or collision BSP: h2_world_load.inc reads
+	them from the map as the BSP loads) */
+	long material_total = world_from_map() ? 0 : build->ce_material_count;
+	struct region collision_scratch;
+	struct region *cr = r;
 
 	/* (its fog planes: Halo 2's index, this engine's - NONE where its fog
 	is not one of the level's) */
@@ -9280,38 +9310,54 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		}
 	}
 
-	/* the collision BSP */
+	/* the collision BSP (HALO_H2_WORLD_FROM_MAP: made apart, for the
+	pathfinding surfaces' flags and the nodes' count alone; the BSP's own
+	left empty, the map's read as it loads) */
 	field = region_block(r, root + 0xB0, 1, 0x60);
-	if (r->b.failed || !collision_convert(build, r, field, h2_cache_read32(cache, build->sbsp + H2_SBSP_COLLISION_BSP + 4), NONE))
+	memset(&collision_scratch, 0, sizeof(collision_scratch));
+	if (material_total == 0 && build->ce_material_count)
+	{
+		collision_scratch.link = r->link;
+		cr = &collision_scratch;
+		field = region_alloc(cr, 0x60);
+	}
+	if (r->b.failed || cr->b.failed ||
+		!collision_convert(build, cr, field, h2_cache_read32(cache, build->sbsp + H2_SBSP_COLLISION_BSP + 4), NONE))
+	{
+		bytes_free(&collision_scratch.b);
 		return build_fail(build, "its collision BSP is damaged"), FALSE;
+	}
+	/* (what h2_world_load.inc's conversion takes - the same, after its 16
+	bytes - with room to spare) */
+	build->collision_reserve = cr != r ? (collision_scratch.b.size + 16 + 0x400 + 0xF) & ~0xFUL : 0;
 	/* the pathfinding surfaces (a byte each collision surface: bit 6
 	walkable - the AI's and the bots' searches, bots_routes.c's lanes):
 	a surface facing up (its plane, flipped by the index's top bit, within
 	about 46 degrees of up) that is not invisible */
 	if (!getenv("HALO_H2_NO_PATHFINDING"))
 	{
-		long surface_count = (long)read32(region_at(r, field + 12 * 5));
-		long plane_count = (long)read32(region_at(r, field + 12 * 1));
-		unsigned long surfaces = surface_count ? read32(region_at(r, field + 12 * 5 + 4)) - r->link : 0;
-		unsigned long planes = plane_count ? read32(region_at(r, field + 12 * 1 + 4)) - r->link : 0;
+		long surface_count = (long)read32(region_at(cr, field + 12 * 5));
+		long plane_count = (long)read32(region_at(cr, field + 12 * 1));
+		unsigned long surfaces = surface_count ? read32(region_at(cr, field + 12 * 5 + 4)) - cr->link : 0;
+		unsigned long planes = plane_count ? read32(region_at(cr, field + 12 * 1 + 4)) - cr->link : 0;
 		unsigned long collision_field = field, flags = region_block(r, root + 0x1E4, surface_count, 1);
 		long walkable = 0, risers = 0;
-		long edge_count = (long)read32(region_at(r, field + 12 * 6)), vertex_count = (long)read32(region_at(r, field + 12 * 7));
-		unsigned long edges = edge_count ? read32(region_at(r, field + 12 * 6 + 4)) - r->link : 0;
-		unsigned long vertices = vertex_count ? read32(region_at(r, field + 12 * 7 + 4)) - r->link : 0;
+		long edge_count = (long)read32(region_at(cr, field + 12 * 6)), vertex_count = (long)read32(region_at(cr, field + 12 * 7));
+		unsigned long edges = edge_count ? read32(region_at(cr, field + 12 * 6 + 4)) - cr->link : 0;
+		unsigned long vertices = vertex_count ? read32(region_at(cr, field + 12 * 7 + 4)) - cr->link : 0;
 
 		if (r->b.failed)
 			return build_fail(build, "out of memory"), FALSE;
 		for (i = 0; i < surface_count; i++)
 		{
-			unsigned char const *surface = region_at(r, surfaces + 12 * i);
+			unsigned char const *surface = region_at(cr, surfaces + 12 * i);
 			unsigned long designator = read32(surface);
 			long plane = (long)(designator & 0x7FFFFFFFUL);
 			float up;
 
 			if (plane >= plane_count || (surface[8] & 2))
 				continue;
-			up = readf(region_at(r, planes + 16 * plane + 8));
+			up = readf(region_at(cr, planes + 16 * plane + 8));
 			if (designator & 0x80000000UL)
 				up = -up;
 			/* (a step's riser - steep, a short way from bottom to top -
@@ -9334,7 +9380,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 						corners = 0;
 						break;
 					}
-					e = region_at(r, edges + 24 * edge);
+					e = region_at(cr, edges + 24 * edge);
 					right = read32(e + 20) == (unsigned long)i;
 					vertex = read32(e + 4 * right);
 					if (vertex >= (unsigned long)vertex_count)
@@ -9343,7 +9389,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 						break;
 					}
 					{
-						float z = readf(region_at(r, vertices + 16 * vertex + 8));
+						float z = readf(region_at(cr, vertices + 16 * vertex + 8));
 
 						low = z < low ? z : low;
 						high = z > high ? z : high;
@@ -9380,7 +9426,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 #define PATH_ROOT(x) do { while (parent[x] != x) x = parent[x] = parent[parent[x]]; } while (0)
 				for (e2 = 0; e2 < edge_count; e2++)
 				{
-					unsigned char const *e = region_at(r, edges + 24 * e2);
+					unsigned char const *e = region_at(cr, edges + 24 * e2);
 					unsigned long sa = read32(e + 16), sb = read32(e + 20);
 					int k2;
 
@@ -9390,9 +9436,9 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 
 						if (sv < (unsigned long)surface_count && vertex < (unsigned long)vertex_count)
 						{
-							middle[3 * sv] += readf(region_at(r, vertices + 16 * vertex));
-							middle[3 * sv + 1] += readf(region_at(r, vertices + 16 * vertex + 4));
-							middle[3 * sv + 2] += readf(region_at(r, vertices + 16 * vertex + 8));
+							middle[3 * sv] += readf(region_at(cr, vertices + 16 * vertex));
+							middle[3 * sv + 1] += readf(region_at(cr, vertices + 16 * vertex + 4));
+							middle[3 * sv + 2] += readf(region_at(cr, vertices + 16 * vertex + 8));
 							size[sv]++;
 						}
 					}
@@ -9473,16 +9519,17 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		field = collision_field;
 	}
 	{
-		long node_count = (long)read32(region_at(r, field));
+		long node_count = (long)read32(region_at(cr, field));
 
 		field = region_block(r, root + 0xBC, node_count, 6);
 		for (i = 0; i < node_count; i++)
 		{
-			unsigned char *n = region_at(r, field + 6 * i);
+			unsigned char *n = region_at(cr, field + 6 * i);
 
 			n[1] = n[3] = n[5] = 255;
 		}
 	}
+	bytes_free(&collision_scratch.b);
 
 	/* leaves: each one's cluster */
 	field = region_block(r, root + 0xE0, build->leaf_count, 16);
@@ -9496,21 +9543,21 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 
 	/* surfaces and lightmaps: the materials in atlas order */
 	qsort(build->materials, build->ce_material_count, sizeof(*build->materials), material_compare);
-	material_first = calloc(build->ce_material_count + 1, sizeof(long));
-	for (i = 0; i < build->ce_material_count; i++)
+	material_first = calloc(material_total + 1, sizeof(long));
+	for (i = 0; i < material_total; i++)
 	{
 		material_first[i] = total_surfaces;
 		total_surfaces += build->materials[i].triangle_count;
 		total_vertices += build->materials[i].vertex_count;
 	}
 	field = region_block(r, root + 0xF8, total_surfaces, 6);
-	for (i = 0; i < build->ce_material_count; i++)
+	for (i = 0; i < material_total; i++)
 	{
 		if (build->materials[i].triangle_count)
 			memcpy(region_at(r, field + 6 * material_first[i]), build->materials[i].triangles.data,
 				(unsigned long)build->materials[i].triangle_count * 6);
 	}
-	for (i = 0; i < build->ce_material_count; i++)
+	for (i = 0; i < material_total; i++)
 	{
 		if (i == 0 || build->materials[i].atlas != build->materials[i - 1].atlas)
 			lightmap_count++;
@@ -9520,13 +9567,13 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		short lightmap = -1;
 		long first = 0;
 
-		for (i = 0; i < build->ce_material_count; i = first)
+		for (i = 0; i < material_total; i = first)
 		{
 			long n;
 			unsigned long materials;
 
 			lightmap++;
-			for (first = i; first < build->ce_material_count && build->materials[first].atlas == build->materials[i].atlas; first++)
+			for (first = i; first < material_total && build->materials[first].atlas == build->materials[i].atlas; first++)
 				;
 			write16(region_at(r, lightmaps + 32 * lightmap), build->materials[i].atlas);
 			materials = region_block(r, lightmaps + 32 * lightmap + 0x14, first - i, 256);
@@ -9601,7 +9648,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	cluster's longest side), their portals, a sky where Halo 2 has one */
 	cluster_surfaces = calloc(build->cluster_count + 1, sizeof(*cluster_surfaces));
 	cluster_surface_counts = calloc(build->cluster_count + 1, sizeof(long));
-	for (i = 0; i < build->ce_material_count; i++)
+	for (i = 0; i < material_total; i++)
 	{
 		struct material *m = &build->materials[i];
 		short const *clusters = (short const *)m->clusters.data;
@@ -9619,7 +9666,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		cluster_surfaces[i] = malloc((cluster_surface_counts[i] + 1) * sizeof(struct surface_ref));
 		cluster_surface_counts[i] = 0;
 	}
-	for (i = 0; i < build->ce_material_count; i++)
+	for (i = 0; i < material_total; i++)
 	{
 		struct material *m = &build->materials[i];
 		short const *clusters = (short const *)m->clusters.data;
@@ -10044,8 +10091,8 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	/* the header: the BSP, then each material's vertex and lightmap vertex
 	buffers (Common, Data, Lock: the lightmap's data after the vertices) */
 	{
-		unsigned long vertex_buffers = region_alloc(r, 12UL * build->ce_material_count);
-		unsigned long lightmap_buffers = region_alloc(r, 12UL * build->ce_material_count);
+		unsigned long vertex_buffers = region_alloc(r, 12UL * material_total);
+		unsigned long lightmap_buffers = region_alloc(r, 12UL * material_total);
 		unsigned long lightmaps = read32(region_at(r, root + 0x104 + 4)) - r->link;
 		long material = 0;
 
@@ -10070,16 +10117,16 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			}
 		}
 		write32(region_at(r, header), r->link + root);
-		write32(region_at(r, header + 4), build->ce_material_count);
+		write32(region_at(r, header + 4), material_total);
 		write32(region_at(r, header + 8), r->link + vertex_buffers);
-		write32(region_at(r, header + 12), build->ce_material_count);
+		write32(region_at(r, header + 12), material_total);
 		write32(region_at(r, header + 16), r->link + lightmap_buffers);
 		write32(region_at(r, header + 20), 'sbsp');
 	}
 	/* (a campaign level's: every BSP's) */
 	build->result->surfaces += total_surfaces;
 	build->result->vertices += total_vertices;
-	build->result->materials += build->ce_material_count;
+	build->result->materials += material_total;
 	build->result->clusters += build->cluster_count;
 
 	return !r->b.failed;
@@ -16830,6 +16877,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	struct region tags = { { 0 }, XBOX_TAG_CACHE_ADDRESS };
 	struct region bsp = { { 0 }, 0 };
 	unsigned long kit_data_offset, bsp_file_offset, tag_file_offset;
+	unsigned long bsp_collision_reserve = 0;
 	/* (HALO_H2_KIT_AT_LOAD: where the kit's tags lie, and their record's) */
 	unsigned long kit_tags_offset = 0, kit_record[8];
 	boolean kit_record_made = FALSE;
@@ -17169,6 +17217,16 @@ H2_ALIGN static boolean h2_level_build_made(
 		for (i = 0; p && i < build->atlas_count; i++)
 		{
 			long x, y;
+
+			/* (HALO_H2_WORLD_FROM_MAP: none written, the map's read as
+			the level loads) */
+			if (world_from_map())
+			{
+				if (build->atlases[i].rgb)
+					window_free(build->atlases[i].rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
+				build->atlases[i].rgb = NULL;
+				continue;
+			}
 
 			/* (a full one back from the spill file) */
 			if (!build->atlases[i].rgb && build->atlases[i].spilled)
@@ -20013,13 +20071,14 @@ H2_ALIGN static boolean h2_level_build_made(
 		{
 			unsigned long root = region_alloc(&tags, 108);
 			unsigned long sequences, data;
-			short a;
+			short a, atlases_written;
 
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * lightmap_index + 20), tags.link + root);
 			write16(region_at(&tags, root + 0x04), 4);   /* light map */
-			sequences = region_block(&tags, root + 0x54, build->atlas_count, 64);
-			data = region_block(&tags, root + 0x60, build->atlas_count, 48);
-			for (a = 0; a < build->atlas_count && !tags.b.failed; a++)
+			atlases_written = world_from_map() ? 0 : build->atlas_count;
+			sequences = region_block(&tags, root + 0x54, atlases_written, 64);
+			data = region_block(&tags, root + 0x60, atlases_written, 48);
+			for (a = 0; a < atlases_written && !tags.b.failed; a++)
 			{
 				unsigned char *o = region_at(&tags, data + 48 * a);
 
@@ -20126,7 +20185,7 @@ for their entries) */
 			}
 			while (written && (bsp.b.size & 0xFFF))
 				bytes_grow(&bsp.b, 1), bsp.b.data[bsp.b.size - 1] = 0;
-			if (written && tags.b.size + bsp.b.size > XBOX_TAG_CACHE_SIZE)
+			if (written && tags.b.size + bsp.b.size + build->collision_reserve > XBOX_TAG_CACHE_SIZE)
 			{
 				char text[H2_LEVEL_WHY_SIZE];
 
@@ -20152,9 +20211,13 @@ for their entries) */
 				b->written = TRUE;
 				b->file_offset = stream_offset(stream);
 				b->size = bsp.b.size;
+				b->collision_reserve = build->collision_reserve;
 			}
 			else
+			{
 				bsp_file_offset = stream_offset(stream);
+				bsp_collision_reserve = build->collision_reserve;
+			}
 			if (bsp.b.size > biggest)
 				biggest = bsp.b.size;
 			result->bsp_bytes = (long)bsp.b.size;
@@ -20304,6 +20367,10 @@ for their entries) */
 			write32(region_at(&tags, bsps + 32 * k), own ? b->file_offset : bsp_file_offset);
 			write32(region_at(&tags, bsps + 32 * k + 4), own ? b->size : b ? build->bsps[0].size : (unsigned long)result->bsp_bytes);
 			write32(region_at(&tags, bsps + 32 * k + 8), bsp.link);
+			/* (HALO_H2_WORLD_FROM_MAP: the room after it its collision BSP
+			read from the map takes, cache_files.c) */
+			write32(region_at(&tags, bsps + 32 * k + 0xC),
+				own ? b->collision_reserve : b ? build->bsps[0].collision_reserve : bsp_collision_reserve);
 			if (b && !own)
 				region_reference(&tags, bsps + 32 * k + 0x10, 'sbsp', tag_id(sbsp_index));
 		}

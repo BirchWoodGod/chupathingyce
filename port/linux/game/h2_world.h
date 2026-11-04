@@ -56,6 +56,27 @@ boolean h2_world_enabled(void);
 /* a Halo 2 level resolved (h2_level.c): its world read from the map */
 void h2_world_level_resolved(char const *maps_directory, char const *name);
 
+struct scenario_structure_bsp_reference;
+
+/* (cache_files.c) the room a structure BSP of a Halo 2 level built with
+HALO_H2_WORLD_FROM_MAP needs after it, for its collision BSP read from the
+map as it loads (its reference's unused word; 0: one with its own) */
+unsigned long h2_world_structure_bsp_room(struct scenario_structure_bsp_reference const *reference);
+
+/* (cache_files.c, the BSP read and relocated, before its tag check) its
+world read from the map: the render geometry, and the collision BSP into
+room (the BSP's collision_bsp element pointed at it), so that the check
+checks it as the BSP's own; FALSE if it cannot be */
+boolean h2_world_structure_bsp_read(struct scenario_structure_bsp_reference const *reference, void *structure_bsp,
+	void *room, unsigned long room_size);
+
+/* a level with no world of its own (built with HALO_H2_WORLD_FROM_MAP):
+its world read from the map whatever HALO_H2_NATIVE_BSP says */
+boolean h2_world_required(void);
+
+/* (scenario.c) a structure BSP loaded: its world read with it */
+void h2_world_structure_bsp_loaded(void);
+
 /* the world of the structure BSP drawn now, or NULL (the level's own) */
 boolean h2_world_active(void);
 long h2_world_group_count(void);

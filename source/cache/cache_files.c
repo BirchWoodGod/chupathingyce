@@ -138,6 +138,9 @@ int halo_epoch_on_mutator(void);
 #include "cache_files.h"
 #include "physical_memory_map.h"
 #include "sound_cache.h"
+#ifdef HALO_LINUX
+#include "h2_world.h"
+#endif
 #include "scenario/scenario_definitions.h"
 #include "sound/sound_manager.h"
 #ifdef HALO_LINUX
@@ -471,6 +474,15 @@ static boolean cache_file_structure_bsp_reference_verify(
 
 	read_size = (reference->file_size + CACHE_FILE_SECTOR_SIZE - 1) & ~(CACHE_FILE_SECTOR_SIZE - 1);
 #ifdef HALO_LINUX
+	/* port: and a Halo 2 level's room after it for its collision BSP read
+	from the map (h2_world.h; at most the tag cache, checked below) */
+	{
+		unsigned long room = h2_world_structure_bsp_room(reference);
+
+		if (room > TAG_CACHE_SIZE)
+			return FALSE;
+		read_size += (long)room;
+	}
 	/* port: and past the scene packs' bytes after the tags
 	(port/linux/game/scene_packs.c) */
 	{
@@ -2102,6 +2114,10 @@ boolean scenario_structure_bsp_load(
 #endif
 	/* port: the bsp's header, once read and checked */
 	struct cache_file_structure_bsp_header *structure_bsp_header;
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's room after it for its world's collision BSP */
+	unsigned long world_room = 0;
+#endif
 
 #ifdef HALO_LINUX
 	/* port: the menus' live backdrop's bsp (port/linux/game/menu_backdrop.c),
@@ -2146,7 +2162,13 @@ boolean scenario_structure_bsp_load(
 		unsigned long base = (unsigned long)tag_cache_base_address;
 		unsigned long load = (unsigned long)reference->base_address;
 
+		/* (and a Halo 2 level's room after it for its collision BSP, read
+		from the map as it loads: h2_world.h) */
+		world_room = h2_world_structure_bsp_room(reference);
 		if (reference->file_offset < (long)sizeof(struct cache_file_header) ||
+			world_room > TAG_CACHE_SIZE ||
+			(unsigned long)reference->file_size > TAG_CACHE_SIZE - world_room ||
+			(unsigned long)reference->file_size + world_room > base + TAG_CACHE_SIZE - load ||
 			reference->file_size <= 0 ||
 			(unsigned long)reference->file_size > TAG_CACHE_SIZE - tag_data_size ||
 			reference->file_offset > cache_file_globals.header.file_length ||
@@ -2320,10 +2342,22 @@ boolean scenario_structure_bsp_load(
 	checked against its schema, as the map's tags were, where it is now
 	(relocated), before its buffers are registered
 	(port/linux/game/tag_validate.c; a Custom Edition map's too) */
+	/* (port) a Halo 2 level's world read from its map now, its collision BSP
+	in the room after the BSP, checked with it (h2_world.h) */
+	if (!custom_edition_cache_tags_loaded() &&
+		!h2_world_structure_bsp_read(reference, structure_bsp_header->base_address,
+			(byte *)reference->base_address + reference->file_size, world_room))
+	{
+		error(_error_silent, "cache: structure BSP %ld: its world could not be read from its Halo 2 map; refusing it",
+			(long)reference->structure_bsp.index);
+		halo_map_load_refused(cache_files_loaded_map, "its Halo 2 map cannot be read");
+		cache_file_globals.structure_bsp_header = NULL;
+		return FALSE;
+	}
 	if (!tag_validate_structure_bsp(
 		reference->structure_bsp.index,
 		reference->base_address,
-		reference->file_size))
+		reference->file_size + (long)world_room))
 	{
 		error(_error_silent, "cache: structure BSP %ld failed the tag check (above); refusing it",
 			(long)reference->structure_bsp.index);
@@ -2487,6 +2521,16 @@ long cache_file_tag_data_size(
 	void)
 {
 	return cache_file_globals.header.tag_data_size;
+}
+
+/* (port) the map loaded a Halo 2 level this machine made (h2_level.c) */
+boolean cache_file_is_halo2_level(
+	void)
+{
+	boolean h2_level_header_is_made(unsigned char const *header);
+
+	return !custom_edition_cache_tags_loaded() &&
+		h2_level_header_is_made((unsigned char const *)&cache_file_globals.header);
 }
 
 #endif
