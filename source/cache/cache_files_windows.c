@@ -233,8 +233,9 @@ int h2_texture_sidecar_read(long tag_index, long offset, long size, void *buffer
 there at the offset the request names (port/linux/game/h2_texture_source.h) */
 int h2_texture_source_owns(long tag_index, long offset);
 int h2_texture_source_read(long tag_index, long offset, long size, void *buffer);
-/* (a derived bitmap's read parked for the game thread - the load's open of
-the map is there - which finishes it: h2_texture_source_pump) */
+/* (a derived bitmap's read parked for the derive workers, which set its
+completion flag; h2_texture_source_pump waits for the parked ones to be
+done - the cache file's waits for every read: a map's unload, a load) */
 int h2_texture_source_park(long tag_index, long offset, long size, void *buffer, void *request);
 void h2_texture_source_pump(void);
 static struct
@@ -1668,15 +1669,11 @@ void cache_file_promote_read(
 }
 
 #ifdef HALO_LINUX
-/* (h2_texture_source.c) a parked request finished: its completion as the
-cache file thread's own */
-void cache_file_request_finish(void *request_pointer, int ok)
+/* (h2_texture_source.c) a parked read finished: its completion flag set as
+the cache file thread's own would be (its request slot let go when parked) */
+void cache_file_request_finish(void *completion_flag, int ok)
 {
-	struct cache_file_request *request = request_pointer;
-
-	__atomic_store_n((volatile boolean *)request->overlapped.hEvent, ok ? TRUE : _cache_file_read_failed, __ATOMIC_RELEASE);
-	request->running = FALSE;
-	__atomic_store_n(&request->pending, FALSE, __ATOMIC_RELEASE);
+	__atomic_store_n((volatile boolean *)completion_flag, ok ? TRUE : _cache_file_read_failed, __ATOMIC_RELEASE);
 }
 #endif
 
@@ -2553,15 +2550,21 @@ static void cache_file_windows_thread_proc(
 							(long)best_request->overlapped.Offset, cache_request_custom_edition[index].size, best_request->buffer);
 					else if (cache_request_custom_edition[index].h2_source)
 					{
-						/* (a derived bitmap not made yet: parked - running, so
-						not taken again - for the game thread to make and
-						finish, cache_file_request_finish) */
+						/* (a derived bitmap not made yet: parked for the
+						derive workers, which set its completion flag when
+						made - cache_file_request_finish; its request slot
+						let go now, not held while it waits: a BSP switch's
+						hundreds of parked reads took every slot, and the
+						next request's claim spun - a 2-3 s present stall on
+						Old Mombasa) */
 						if (h2_texture_source_park(cache_request_custom_edition[index].tag_index,
 							(long)best_request->overlapped.Offset, cache_request_custom_edition[index].size, best_request->buffer,
-							(void *)best_request))
+							(void *)best_request->overlapped.hEvent))
 						{
 							cache_request_custom_edition[index].tag_index = NONE;
 							cache_request_custom_edition[index].h2_source = FALSE;
+							best_request->running = FALSE;
+							__atomic_store_n(&best_request->pending, FALSE, __ATOMIC_RELEASE);
 							continue;
 						}
 						if (!h2_texture_source_read(cache_request_custom_edition[index].tag_index, (long)best_request->overlapped.Offset,
@@ -3180,9 +3183,6 @@ static short cache_request_next_free_index(
 		{
 			out_of_requests = TRUE;
 		}
-#ifdef HALO_LINUX
-		h2_texture_source_pump();
-#endif
 	}
 
 	return NONE;

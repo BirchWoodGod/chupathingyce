@@ -126,6 +126,13 @@ static struct
 	unsigned long parked_total;
 } h2_texture_source = { NULL, NULL, 0, 0, 0, 0, 0, 0, 0 };
 
+static pthread_mutex_t *file_lock(void)
+{
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+	return &lock;
+}
+
 static pthread_mutex_t *source_lock(void)
 {
 	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -470,31 +477,43 @@ static struct dat_entry const *entry_at(unsigned long offset)
 from `from` (an offset in the inflated entry) for `size` into out */
 static boolean entry_read(struct dat_entry const *e, unsigned long from, unsigned long size, unsigned char *out)
 {
-	/* (the source's lock held: one read at a time - not on the stack, the
-	cache file thread's is 16 KB, CACHE_FILE_THREAD_STACK_SIZE) */
-	static unsigned char head[4 + 4 * MAXIMUM_CHUNKS];
+	/* (not under the source's lock - its file's reads under a lock of
+	their own: a long inflate held the lock against the reads parked for
+	the workers, the render worker's among them; the chunk table not on
+	the stack, the cache file thread's is 16 KB) */
+	unsigned char count_bytes[4], *head;
 	unsigned long chunks, first, last, c, at, done = 0;
 	unsigned char *scratch, *compressed = NULL;
 	unsigned long compressed_capacity = 0;
-	boolean ok = TRUE;
+	boolean ok = TRUE, read;
 
-	if (!file_read_at(h2_texture_source.file, e->reference, head, 4))
-		return FALSE;
-	chunks = read_u32(head);
-	if (!chunks || chunks > MAXIMUM_CHUNKS || 4 + 4 * chunks > e->bytes ||
-		!file_read_at(h2_texture_source.file, e->reference + 4, head + 4, 4 * chunks))
+	pthread_mutex_lock(file_lock());
+	read = file_read_at(h2_texture_source.file, e->reference, count_bytes, 4);
+	chunks = read ? read_u32(count_bytes) : 0;
+	head = chunks && chunks <= MAXIMUM_CHUNKS && 4 + 4 * chunks <= e->bytes ? malloc(4 + 4 * chunks) : NULL;
+	read = head && file_read_at(h2_texture_source.file, e->reference, head, 4 + 4 * chunks);
+	pthread_mutex_unlock(file_lock());
+	if (!read)
 	{
+		if (head)
+			free(head);
 		return FALSE;
 	}
 	first = from / H2_TEXTURE_SOURCE_CHUNK_BYTES;
 	last = (from + size - 1) / H2_TEXTURE_SOURCE_CHUNK_BYTES;
 	if (first >= chunks)
+	{
+		free(head);
 		return FALSE;
+	}
 	if (last >= chunks)
 		last = chunks - 1;
 	scratch = malloc(H2_TEXTURE_SOURCE_CHUNK_BYTES);
 	if (!scratch)
+	{
+		free(head);
 		return FALSE;
+	}
 	at = e->reference + 4 + 4 * chunks;
 	for (c = 0; c < first; c++)
 	{
@@ -521,7 +540,10 @@ static boolean entry_read(struct dat_entry const *e, unsigned long from, unsigne
 			compressed = grown;
 			compressed_capacity = csize_abs;
 		}
-		if (!file_read_at(h2_texture_source.file, at, compressed, csize_abs))
+		pthread_mutex_lock(file_lock());
+		read = file_read_at(h2_texture_source.file, at, compressed, csize_abs);
+		pthread_mutex_unlock(file_lock());
+		if (!read)
 		{
 			ok = FALSE;
 			break;
@@ -570,6 +592,7 @@ static boolean entry_read(struct dat_entry const *e, unsigned long from, unsigne
 	if (compressed)
 		free(compressed);
 	free(scratch);
+	free(head);
 	/* (past the entry's end - the read's sector rounding: zero) */
 	if (ok && done < size)
 		memset(out + done, 0, size - done);
@@ -1076,7 +1099,7 @@ static void worker_start(void)
 	if (count > WORKERS_MAXIMUM)
 		count = WORKERS_MAXIMUM;
 	h2_derive_heap_begin(getenv("HALO_H2_DERIVE_HEAP_MB") ? atol(getenv("HALO_H2_DERIVE_HEAP_MB")) : 48,
-		getenv("HALO_H2_DERIVE_HEAP_RESERVE_MB") ? atol(getenv("HALO_H2_DERIVE_HEAP_RESERVE_MB")) : 8 * count, 8);
+		getenv("HALO_H2_DERIVE_HEAP_RESERVE_MB") ? atol(getenv("HALO_H2_DERIVE_HEAP_RESERVE_MB")) : 12 * count, 8);
 	h2_texture_source.stopping = FALSE;
 	pthread_attr_init(&attributes);
 	pthread_attr_setstacksize(&attributes, 512 * 1024);
@@ -1168,7 +1191,11 @@ int h2_texture_source_read(long tag_index, long offset, long size, void *buffer)
 		{
 			unsigned long n = (unsigned long)size < e->kept - chain ? (unsigned long)size : e->kept - chain;
 
+			/* (the inflate outside the source's lock: the entry and its
+			file stay while the level is loaded) */
+			pthread_mutex_unlock(source_lock());
 			ok = entry_read(e, e->skip + chain, n, buffer);
+			pthread_mutex_lock(source_lock());
 			if (ok && n < (unsigned long)size)
 				memset((unsigned char *)buffer + n, 0, (size_t)size - n);
 		}
@@ -1212,6 +1239,39 @@ cache_files_windows.c: the worker makes them now) the turnover logged
 every 300 frames when it changed */
 void h2_texture_source_pump(void)
 {
+	/* (the cache file's waits for every read - a load, a map's unload: the
+	parked ones count, their slots let go when parked - waited for here) */
+	long k;
+	boolean busy;
+	unsigned long long started = 0;
+
+	if (!h2_texture_source.worker_count)
+		return;
+	pthread_mutex_lock(source_lock());
+	for (;;)
+	{
+		busy = h2_texture_source.parked_count > 0;
+		for (k = 0; k < WORKERS_MAXIMUM && !busy; k++)
+			busy = h2_texture_source.making[k] != NULL;
+		if (!busy || h2_texture_source.stopping)
+			break;
+		/* (one tried again and again - not made: not waited for past 10 s) */
+		if (!started)
+			started = vita_host_time_us();
+		else if (vita_host_time_us() - started > 10000000ULL)
+		{
+			platform_log("h2 textures: %ld derived reads still waiting after 10 s at the cache file's wait", h2_texture_source.parked_count);
+			break;
+		}
+		{
+			struct timespec until;
+
+			until.tv_sec = time(NULL) + 1;
+			until.tv_nsec = 0;
+			pthread_cond_timedwait(&source_done, source_lock(), &until);
+		}
+	}
+	pthread_mutex_unlock(source_lock());
 }
 
 void h2_texture_source_pump_tick(void)
