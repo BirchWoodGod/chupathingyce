@@ -1304,9 +1304,9 @@ H2_ALIGN static boolean models_load_weapons_write(struct models_load_context *c,
 weapon's second tag the Master Chief's, its seventh the Elite's - an empty
 graph where it has none), the weapons' first tag of the level weapons_first:
 FALSE if one could not be written */
-H2_ALIGN static boolean models_load_weapon_graphs_write(struct models_load_context *c, long weapons_first)
+H2_ALIGN static boolean models_load_weapon_graphs_write(struct models_load_context *c, long weapons_first, long sound_first)
 {
-	long i, sound_first = weapons_first + h2w_sound_first();
+	long i;
 
 	models_load_names_begin(c);
 	for (i = 0; i < h2w.count && !c->r->b.failed; i++)
@@ -1621,13 +1621,18 @@ and vehicle's tag, and every sound the weapons' gather named (the graphs'
 sound references: the level's list begins with them - the effects' gather,
 after the weapons' at build, adds its own sounds and the tags after the
 sounds move) where the level has it, else NONE */
-H2_ALIGN static long models_load_weapons_first(struct models_load_context const *c, char const *map_name)
+H2_ALIGN static long models_load_weapons_first(struct models_load_context const *c, char const *map_name, long *sound_first)
 {
-	long count = h2w_sound_first() + h2w.sound_count, first = NONE, i;
+	/* (the weapons' tags and the vehicles' own: the effects pass adds
+	debris tags after the vehicles' at build - the PC tier's particle
+	models -, which the load's gather does not have, so the sounds are
+	found in the level, after them) */
+	long count = h2w.count * H2W_TAGS_PER_WEAPON + h2v_blast_first(), first = NONE, i;
 	unsigned long group;
 	char name[300];
 	char const *n;
 
+	*sound_first = NONE;
 	if (h2w.count > 0)
 	{
 		snprintf(name, sizeof(name), "h2\\weapons\\%s", h2w.weapons[0]->name);
@@ -1642,6 +1647,30 @@ H2_ALIGN static long models_load_weapons_first(struct models_load_context const 
 				first + i < c->tag_count && models_load_name(c, first + i) ? models_load_name(c, first + i) : "nothing");
 			first = NONE;
 		}
+	}
+	/* (the sounds the weapons' gather named, in the level's order: the
+	first 'snd!' from the vehicles' tags on, every one after it named as
+	the gather named it) */
+	for (i = first != NONE ? first + count : c->tag_count; i < c->tag_count && *sound_first == NONE; i++)
+	{
+		if (models_load_group(c, i) == 'snd!' && (n = models_load_name(c, i)) != NULL && !strncmp(n, "sound\\h2\\", 9))
+			*sound_first = i;
+	}
+	for (i = 0; first != NONE && *sound_first != NONE && i < h2w.sound_count; i++)
+	{
+		snprintf(name, sizeof(name), "sound\\h2\\%s", h2w.sounds[i]);
+		if (*sound_first + i >= c->tag_count || !(n = models_load_name(c, *sound_first + i)) || strcmp(n, name) ||
+			models_load_group(c, *sound_first + i) != 'snd!')
+		{
+			platform_log("h2 models at load: %s: the weapons' sound %ld (%s) is not the level's (there: %s)", map_name, i, name,
+				*sound_first + i < c->tag_count && models_load_name(c, *sound_first + i) ? models_load_name(c, *sound_first + i) : "nothing");
+			first = NONE;
+		}
+	}
+	if (first != NONE && *sound_first == NONE && h2w.sound_count > 0)
+	{
+		platform_log("h2 models at load: %s: the weapons' sounds are not in the level", map_name);
+		first = NONE;
 	}
 	return first;
 }
@@ -1659,7 +1688,7 @@ static unsigned long models_load_weapons_measure(struct build *build, struct reg
 	struct models_load_context c;
 	struct models_weapon_pair *pairs = calloc(1024, sizeof(*pairs));
 	unsigned long room = 0, start = tags->b.size;
-	long count, i, range_end = weapons_first + h2w_sound_first(), objects_first = NONE;
+	long count, i, range_end = weapons_first + h2w_sound_first(), objects_first = NONE, sound_first = NONE;
 
 	memset(&c, 0, sizeof(c));
 	c.build = build;
@@ -1681,6 +1710,12 @@ static unsigned long models_load_weapons_measure(struct build *build, struct reg
 	{
 		goto done;
 	}
+	/* (the level's sounds' first tag, as the maker finds it) */
+	if (models_load_weapons_first(&c, "the level", &sound_first) != weapons_first)
+	{
+		platform_log("h2 models at load: the level's weapons' tags are not as the maker would find them: the weapons' models saved");
+		goto done;
+	}
 	/* (a pair below the models made at load names a model the level's own
 	loop wrote - a struct never made whose model index is 0, say: left out,
 	named) */
@@ -1699,7 +1734,7 @@ static unsigned long models_load_weapons_measure(struct build *build, struct reg
 		}
 		count = kept;
 	}
-	if (!models_load_weapons_write(&c, pairs, count) || !models_load_weapon_graphs_write(&c, weapons_first) ||
+	if (!models_load_weapons_write(&c, pairs, count) || !models_load_weapon_graphs_write(&c, weapons_first, sound_first) ||
 		!models_load_vehicle_graphs_write(&c, weapons_first, "the level") || !models_load_vehicle_collisions_write(&c, weapons_first) ||
 		(objects && !models_load_objects_write(&c, objects_first, "the level", FALSE)))
 	{
@@ -1767,7 +1802,7 @@ count of them, with no data given one: FALSE (why logged) if any could not be */
 H2_ALIGN static boolean models_load_weapons_make(struct models_load_context *c, long first, long count, char const *map_name)
 {
 	struct models_weapon_pair *pairs = calloc(1024, sizeof(*pairs));
-	long i, pair_count, weapons_first, objects_first = NONE;
+	long i, pair_count, weapons_first, objects_first = NONE, sound_first = NONE;
 	unsigned long long phase[6] = { 0, 0, 0, 0, 0, 0 }, chunk_bytes[3] = { 0, 0, 0 };
 	unsigned long reads[3] = { 0, 0, 0 }, chunks[3] = { 0, 0, 0 };
 	boolean made = FALSE, objects;
@@ -1786,7 +1821,7 @@ H2_ALIGN static boolean models_load_weapons_make(struct models_load_context *c, 
 	h2w_gather_models_only = FALSE;
 	phase[2] = vita_host_time_us();
 	h2_cache_resource_stats(&reads[2], &chunks[2], &chunk_bytes[2]);
-	if ((weapons_first = models_load_weapons_first(c, map_name)) == NONE)
+	if ((weapons_first = models_load_weapons_first(c, map_name, &sound_first)) == NONE)
 	{
 		platform_log("h2 models at load: %s: the weapons made from the map are not the level's", map_name);
 		goto done;
@@ -1800,7 +1835,7 @@ H2_ALIGN static boolean models_load_weapons_make(struct models_load_context *c, 
 		goto done;
 	}
 	if (!models_load_weapons_write(c, pairs, pair_count) || (phase[3] = vita_host_time_us()) == 0 ||
-		!models_load_weapon_graphs_write(c, weapons_first) || !models_load_vehicle_graphs_write(c, weapons_first, map_name) ||
+		!models_load_weapon_graphs_write(c, weapons_first, sound_first) || !models_load_vehicle_graphs_write(c, weapons_first, map_name) ||
 		!models_load_vehicle_collisions_write(c, weapons_first) || (phase[4] = vita_host_time_us()) == 0 ||
 		(objects && !models_load_objects_write(c, objects_first, map_name, TRUE)))
 	{

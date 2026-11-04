@@ -20298,15 +20298,20 @@ H2_ALIGN static boolean level_make(
 			/* (HALO_H2_MODELS_AT_LOAD=1: the weapons' and vehicles' models -
 			the last gathered - made at load, h2_models_load.inc: not written,
 			their parts no entries of the level's) */
-			weapons_models_at_load = h2_models_at_load_build() && weapons_models_end > weapons_models_first &&
-				weapons_models_end == build->model_count;
+			/* (models gathered after them - the PC tier's particle models,
+			h2_effects.c - stay in the level, written below) */
+			weapons_models_at_load = h2_models_at_load_build() && weapons_models_end > weapons_models_first;
 			/* (the objects' too, when their models come right before the
 			weapons': h2_models_load.inc's objects) */
 			objects_at_load = weapons_models_at_load && objects_models_end > objects_models_first &&
 				objects_models_end == weapons_models_first && !getenv("HALO_H2_OBJECTS_SAVED");
 			made_models_first = objects_at_load ? objects_models_first : weapons_models_at_load ? weapons_models_first : build->model_count;
-			for (i = 0; i < made_models_first; i++)
+			for (i = 0; i < build->model_count; i++)
+			{
+				if (i >= made_models_first && i < weapons_models_end)
+					continue;
 				total += build->models[i].part_count;
+			}
 			/* (the bipeds' made at load, h2_models_load.inc: their parts'
 			entries theirs, not the level's) */
 			if (!(bipeds && h2_models_at_load_build()))
@@ -20359,9 +20364,14 @@ H2_ALIGN static boolean level_make(
 				writer.shader_first = shader_first;
 				writer.soso_first = soso_first;
 				writer.shader_soso = shader_soso;
-				for (i = 0; i < made_models_first && !tags.b.failed; i++)
+				for (i = 0; i < build->model_count && !tags.b.failed; i++)
 				{
-					unsigned long root = model_made_write(&writer, i);
+					unsigned long root;
+
+					/* (made at load: h2_models_load.inc) */
+					if (i >= made_models_first && i < weapons_models_end)
+						continue;
+					root = model_made_write(&writer, i);
 
 					if (!root)
 					{
@@ -20655,6 +20665,11 @@ H2_ALIGN static boolean level_make(
 		{
 			long p;
 
+			/* (the models made at load are written below, by the measure, which
+			lets their vertices go itself: a tier that spills got them back from
+			the spill file, the PC's does not spill) */
+			if (i >= made_models_first && i < weapons_models_end)
+				continue;
 			for (p = 0; p < build->models[i].part_count; p++)
 			{
 				free(build->models[i].parts[p].vertices);
