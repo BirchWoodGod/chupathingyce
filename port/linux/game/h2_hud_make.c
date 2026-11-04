@@ -26,6 +26,8 @@ checked against the owner's shared.map). A bitmap's sequences at 0x3C
 #ifdef H2_LEVEL_INTERNAL
 
 #include "h2_hud.h"
+#include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h"
 
 void h2_level_folder_create(void);
 
@@ -828,10 +830,17 @@ H2_ALIGN static long h2h_words(struct build *build, FILE *file)
 	return count;
 }
 
-H2_ALIGN static void h2_hud_make(struct build *build)
+/* the weapons whose HUDs are made: a level being made has them in h2w; a level loaded (h2_hud_make_loaded)
+finds them as its tags "h2\\weapons\\<name>", in the order they were made */
+static struct
+{
+	long count;
+	struct { long h2_tag; char name[64]; } weapons[H2W_MAXIMUM_WEAPONS];
+} h2h_list;
+
+H2_ALIGN static void h2h_make(struct build *build, char const *path)
 {
 	struct h2_cache *cache = build->cache;
-	char path[256];
 	FILE *file;
 	struct h2_hud_file_header header;
 	long i, unit_hud;
@@ -869,15 +878,15 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 			h2h.huds[h2h.hud_count++].owner[0] = 0;
 		}
 	}
-	for (i = 0; i < h2w.count && h2h.hud_count < H2H_MAXIMUM_HUDS; i++)
+	for (i = 0; i < h2h_list.count && h2h.hud_count < H2H_MAXIMUM_HUDS; i++)
 	{
 		struct h2_cache_tag t;
 		long nhdt;
 
-		if (!h2_cache_tag_get(cache, h2w.weapons[i]->h2_tag, &t) || (nhdt = h2_cache_reference(cache, t.address + 0x2B0)) == NONE)
+		if (!h2_cache_tag_get(cache, h2h_list.weapons[i].h2_tag, &t) || (nhdt = h2_cache_reference(cache, t.address + 0x2B0)) == NONE)
 			continue;
 		h2h.huds[h2h.hud_count].nhdt = nhdt;
-		snprintf(h2h.huds[h2h.hud_count++].owner, 64, "h2\\weapons\\%s", h2w.weapons[i]->name);
+		snprintf(h2h.huds[h2h.hud_count++].owner, 64, "h2\\weapons\\%s", h2h_list.weapons[i].name);
 	}
 	/* the vehicles' guns' HUDs (their reticles and meters), owned "vehicle:<kind>":
 	h2_hud.c draws one for the unit that aims the gun */
@@ -935,8 +944,6 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 			bitmap_made(build, "h2\\hud\\white", 4, 4, 16, 0, 0, out, 16);
 		}
 	}
-	h2_level_folder_create();
-	snprintf(path, sizeof(path), "%s\\%s.h2hud", H2_LEVEL_FOLDER, h2_cache_name(cache));
 	file = fopen(path, "wb");
 	if (!file)
 		return;
@@ -976,6 +983,129 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 	fclose(file);
 	platform_log("h2 hud: %ld HUDs, %ld bitmaps made, %ld meter rounds, %ld postgame words (%s)", h2h.hud_count, h2h.count,
 		h2h.cell_count, header.word_count, path);
+}
+
+/* (a level being made) its HUD file and bitmaps */
+H2_ALIGN static void h2_hud_make(struct build *build)
+{
+	char path[256];
+	long i;
+
+	h2h_list.count = 0;
+	for (i = 0; i < h2w.count && h2h_list.count < H2W_MAXIMUM_WEAPONS; i++)
+	{
+		h2h_list.weapons[h2h_list.count].h2_tag = h2w.weapons[i]->h2_tag;
+		snprintf(h2h_list.weapons[h2h_list.count++].name, 64, "%s", h2w.weapons[i]->name);
+	}
+	h2_level_folder_create();
+	snprintf(path, sizeof(path), "%s\\%s.h2hud", H2_LEVEL_FOLDER, h2_cache_name(build->cache));
+	h2h_make(build, path);
+}
+
+/* (h2_hud.c, HALO_H2_HUD_AT_LOAD) the loaded Halo 2 level's HUD made from its MCC map as the level loads: the
+file (next to the level's own, "<map>.h2hudl", as a level being made writes it) and the images of its bitmaps
+- DXT5, a PC tier's at full size, as its sidecar gives them - handed over in `images` (each image's pixels
+malloc'd, the caller's): FALSE when anything fails, and the level's own file and bitmaps are used */
+
+/* (h2_hud.c) the images handed over, freed where they were made (this file's allocator) */
+H2_ALIGN void h2_hud_loaded_free(struct h2_hud_loaded_image *images, long count)
+{
+	long i;
+
+	for (i = 0; images && i < count; i++)
+		free(images[i].pixels);
+	free(images);
+}
+
+H2_ALIGN boolean h2_hud_make_loaded(char const *map_name, char *file_path, long file_path_size,
+	struct h2_hud_loaded_image **images, long *image_count)
+{
+	char const *directory = map_name ? h2_maps_directory_of(map_name) : NULL;
+	char why[160];
+	struct h2_cache *cache;
+	struct build *build;
+	struct tag_iterator iterator;
+	long index, i, k, count = 0;
+	boolean ok = FALSE;
+
+	*images = NULL;
+	*image_count = 0;
+	if (!directory || !h2_level_is_halo2_map(directory, map_name) || !(cache = h2_cache_open(directory, map_name, why, sizeof(why))))
+		return FALSE;
+	build = calloc(1, sizeof(*build));
+	if (!build)
+		return FALSE;
+	build->cache = cache;
+	build->multiplayer = global_scenario_get()->netgame_equipment.count > 0;
+	h2h_list.count = 0;
+	tag_iterator_new(&iterator, WEAPON_DEFINITION_TAG);
+	while ((index = tag_iterator_next(&iterator)) != NONE && h2h_list.count < H2W_MAXIMUM_WEAPONS)
+	{
+		char const *name = tag_get_name(index);
+
+		if (!name || strncmp(name, "h2\\weapons\\", 11))
+			continue;
+		for (k = 0; k < (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])); k++)
+		{
+			if (!strcmp(name + 11, tag_short_name(h2w_kinds[k].h2)))
+			{
+				long tag = h2_cache_tag_find(cache, 'weap', h2w_kinds[k].h2);
+
+				if (tag != NONE)
+				{
+					h2h_list.weapons[h2h_list.count].h2_tag = tag;
+					snprintf(h2h_list.weapons[h2h_list.count++].name, 64, "%s", name + 11);
+				}
+				break;
+			}
+		}
+	}
+	h2_level_folder_create();
+	snprintf(file_path, (size_t)file_path_size, "%s\\%s.h2hudl", H2_LEVEL_FOLDER, h2_cache_name(cache));
+	h2h_make(build, file_path);
+	if (build->bitmap_count > 0)
+	{
+		struct h2_hud_loaded_image *out = calloc((size_t)build->bitmap_count, sizeof(*out));
+
+		for (i = 0; out && i < build->bitmap_count; i++)
+		{
+			struct bitmap *b = &build->bitmaps[i];
+			boolean full = b->sidecar_pixels != NULL;
+
+			snprintf(out[count].path, sizeof(out[count].path), "%s", b->path);
+			out[count].width = full ? b->sidecar_width : b->width;
+			out[count].height = full ? b->sidecar_height : b->height;
+			out[count].size = full ? b->sidecar_size : b->pixels_size;
+			out[count].pixels = full ? b->sidecar_pixels : b->pixels;
+			if (b->format != 16 || !out[count].pixels)
+				break;
+			if (full)
+				b->sidecar_pixels = NULL;
+			else
+				b->pixels = NULL;
+			count++;
+		}
+		ok = out && i == build->bitmap_count;
+		for (; i < build->bitmap_count; i++)
+		{
+			free(build->bitmaps[i].pixels);
+			free(build->bitmaps[i].sidecar_pixels);
+		}
+		if (ok)
+		{
+			*images = out;
+			*image_count = count;
+		}
+		else
+		{
+			for (i = 0; out && i < count; i++)
+				free(out[i].pixels);
+			free(out);
+		}
+	}
+	free(build->bitmaps);
+	free(build);
+	return ok;
 }
 
 #else

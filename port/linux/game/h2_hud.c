@@ -53,6 +53,8 @@ the screen in four mirrored quarters, dim, red).
 #include <string.h>
 #include <strings.h>
 
+enum { H2_HUD_LOADED_MAXIMUM = 256 };
+
 /* ---------- constants */
 
 enum
@@ -123,6 +125,93 @@ void platform_log(char const *format, ...);
 
 /* ---------- private code */
 
+/* ---------- the HUD's images made at load (HALO_H2_HUD_AT_LOAD, h2_hud_make_loaded) */
+
+/* an image's stand-in tag: a salt no tag has (the menu's is 0x7FFF0000) and its place in the table */
+#define H2_HUD_LOADED_TAG 0x7FFE0000L
+
+static struct
+{
+	long count;
+	char paths[H2_HUD_LOADED_MAXIMUM][256];
+	struct bitmap_data *bitmaps[H2_HUD_LOADED_MAXIMUM];
+} h2_hud_loaded;
+
+static void h2_hud_loaded_discard(void)
+{
+	h2_hud_loaded.count = 0;
+}
+
+/* a HUD image's tag: the made-at-load one named so, else the level's */
+static long h2_hud_tag(char const *name)
+{
+	long k;
+
+	for (k = 0; k < h2_hud_loaded.count; k++)
+	{
+		if (!strcmp(h2_hud_loaded.paths[k], name))
+			return H2_HUD_LOADED_TAG + k;
+	}
+	return tag_loaded('bitm', name);
+}
+
+/* a HUD image's bitmap: a made-at-load one's, else the tag's first */
+static struct bitmap_data *h2_hud_bitmap(long tag)
+{
+	if (tag >= H2_HUD_LOADED_TAG && tag < H2_HUD_LOADED_TAG + h2_hud_loaded.count)
+		return h2_hud_loaded.bitmaps[tag - H2_HUD_LOADED_TAG];
+	return tag == NONE ? NULL : bitmap_group_get_bitmap_from_sequence(tag, 0, 0);
+}
+
+/* the level's HUD made from its MCC map: its file's path (FALSE: the level's own file and bitmaps are used) */
+static boolean h2_hud_make_at_load(char const *level, char *path, long path_size)
+{
+	char const *setting = getenv("HALO_H2_HUD_AT_LOAD");
+	struct h2_hud_loaded_image *images;
+	long count, k;
+
+	h2_hud_loaded_discard();
+	if (!setting || !*setting || !strcmp(setting, "0") || !h2_hud_make_loaded(level, path, path_size, &images, &count))
+		return FALSE;
+	for (k = 0; k < count && h2_hud_loaded.count < H2_HUD_LOADED_MAXIMUM; k++)
+	{
+		struct bitmap_data *bitmap = calloc(1, sizeof(*bitmap));
+
+		if (bitmap)
+		{
+			bitmap->signature = BITMAP_GROUP_TAG;
+			bitmap->width = (short)images[k].width;
+			bitmap->height = (short)images[k].height;
+			bitmap->depth = 1;
+			bitmap->type = 0;
+			bitmap->format = 16;
+			bitmap->flags = FLAG(0) | FLAG(1);   /* (power of two, compressed) */
+			bitmap->tag_index = NONE;
+			bitmap->cache_block_index = NONE;
+			bitmap->base_address = images[k].pixels;
+			if (rasterizer_bitmap_new(bitmap) && bitmap->hardware_format)
+			{
+				rasterizer_bitmap_changed(bitmap);
+				bitmap->base_address = NULL;
+				snprintf(h2_hud_loaded.paths[h2_hud_loaded.count], 256, "%s", images[k].path);
+				h2_hud_loaded.bitmaps[h2_hud_loaded.count++] = bitmap;
+			}
+			else
+				free(bitmap);
+			bitmap = NULL;
+		}
+	}
+	h2_hud_loaded_free(images, count);
+	if (h2_hud_loaded.count != count)
+	{
+		platform_log("h2 hud: %ld of %ld images made at load: the level's own HUD file and bitmaps are used", h2_hud_loaded.count, count);
+		h2_hud_loaded_discard();
+		return FALSE;
+	}
+	platform_log("h2 hud: %ld images made at load from the MCC map", count);
+	return TRUE;
+}
+
 /* the level's HUD file read (once a level) */
 static void h2_hud_load(void)
 {
@@ -155,9 +244,20 @@ static void h2_hud_load(void)
 		snprintf(file, sizeof(file), "%s.h2hud", h2_hud.level);
 		h2_level_folder_file(file, path, sizeof(path));
 	}
+	/* (HALO_H2_HUD_AT_LOAD: made from the MCC map now, the level's own file and bitmaps when that fails) */
+	if (!h2_hud_make_at_load(h2_hud.level, path, sizeof(path)))
+	{
+		char file_name[96];
+
+		snprintf(file_name, sizeof(file_name), "%s.h2hud", h2_hud.level);
+		h2_level_folder_file(file_name, path, sizeof(path));
+	}
 	file = fopen(path, "rb");
 	if (!file)
+	{
+		h2_hud_loaded_discard();
 		return;
+	}
 	if (fread(&header, sizeof(header), 1, file) != 1 || header.signature != H2_HUD_FILE_SIGNATURE ||
 		header.version != H2_HUD_FILE_VERSION || header.hud_count < 1 || header.hud_count > H2_HUD_MAXIMUM_HUDS)
 	{
@@ -192,12 +292,12 @@ static void h2_hud_load(void)
 				break;
 			widget->file.bitmap[sizeof(widget->file.bitmap) - 1] = 0;
 			widget->file.bitmap_fg[sizeof(widget->file.bitmap_fg) - 1] = 0;
-			widget->bitmap_tag = widget->file.bitmap[0] ? tag_loaded('bitm', widget->file.bitmap) : NONE;
-			widget->bitmap_fg_tag = widget->file.bitmap_fg[0] ? tag_loaded('bitm', widget->file.bitmap_fg) : NONE;
+			widget->bitmap_tag = widget->file.bitmap[0] ? h2_hud_tag(widget->file.bitmap) : NONE;
+			widget->bitmap_fg_tag = widget->file.bitmap_fg[0] ? h2_hud_tag(widget->file.bitmap_fg) : NONE;
 			widget->file.bitmap_alt[sizeof(widget->file.bitmap_alt) - 1] = 0;
 			widget->file.bitmap_alt_fg[sizeof(widget->file.bitmap_alt_fg) - 1] = 0;
-			widget->bitmap_alt_tag = widget->file.bitmap_alt[0] ? tag_loaded('bitm', widget->file.bitmap_alt) : NONE;
-			widget->bitmap_alt_fg_tag = widget->file.bitmap_alt_fg[0] ? tag_loaded('bitm', widget->file.bitmap_alt_fg) : NONE;
+			widget->bitmap_alt_tag = widget->file.bitmap_alt[0] ? h2_hud_tag(widget->file.bitmap_alt) : NONE;
+			widget->bitmap_alt_fg_tag = widget->file.bitmap_alt_fg[0] ? h2_hud_tag(widget->file.bitmap_alt_fg) : NONE;
 			if (getenv("HALO_H2_HUD_LOG") && widget->file.bitmap[0] && widget->bitmap_tag == NONE)
 				platform_log("h2 hud: %s %s: image %s is not in the level", hud.owner, widget->file.name, widget->file.bitmap);
 			h2_hud.widget_count++;
@@ -219,7 +319,7 @@ static void h2_hud_load(void)
 			for (k = 0; k < H2_HUD_WAYPOINT_IMAGES; k++)
 			{
 				waypoint->bitmap[k][sizeof(waypoint->bitmap[k]) - 1] = 0;
-				h2_hud.waypoint_tags[h][k] = waypoint->bitmap[k][0] ? tag_loaded('bitm', waypoint->bitmap[k]) : NONE;
+				h2_hud.waypoint_tags[h][k] = waypoint->bitmap[k][0] ? h2_hud_tag(waypoint->bitmap[k]) : NONE;
 			}
 			h2_hud.waypoint_count++;
 		}
@@ -655,8 +755,8 @@ static void h2_hud_draw_emblem(short local_player_index, struct h2_hud_file_widg
 	size = (real)f->width * scale;
 	if (f->justification)
 	{
-		long white = tag_loaded('bitm', "h2\\hud\\white");
-		struct bitmap_data *bitmap = white != NONE ? bitmap_group_get_bitmap_from_sequence(white, 0, 0) : NULL;
+		long white = h2_hud_tag("h2\\hud\\white");
+		struct bitmap_data *bitmap = white != NONE ? h2_hud_bitmap(white) : NULL;
 
 		if (bitmap)
 			h2_hud_quad(bitmap, (real)point.x, (real)point.y, (real)point.x + size, (real)point.y + size, 0.0f, 0.0f, 0.0f, 0.0f,
@@ -698,7 +798,7 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 		foreground_tag = widget->bitmap_alt_fg_tag;
 	}
 	if (tag == NONE || !f->canvas_width || !f->canvas_height ||
-		!(bitmap = bitmap_group_get_bitmap_from_sequence(tag, 0, 0)))
+		!(bitmap = h2_hud_bitmap(tag)))
 	{
 		return;
 	}
@@ -852,8 +952,8 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 			footage's; the image's gradient is Halo 2's threshold, not a shade) */
 			if (fraction > 0.0f)
 			{
-				long white_tag = tag_loaded('bitm', "h2\\hud\\white");
-				struct bitmap_data *white = white_tag != NONE ? bitmap_group_get_bitmap_from_sequence(white_tag, 0, 0) : NULL;
+				long white_tag = h2_hud_tag("h2\\hud\\white");
+				struct bitmap_data *white = white_tag != NONE ? h2_hud_bitmap(white_tag) : NULL;
 				real inset = 2.0f * scale;
 				real x0 = (real)at.x + inset, y0 = (real)at.y + inset;
 				real x1 = (real)at.x + ((real)f->width * scale - inset) * fraction + (fraction < 1.0f ? inset * fraction : 0.0f);
@@ -928,7 +1028,7 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 	h2_hud_image(bitmap, f, &point, scale, &clip, color);
 	if (foreground_tag != NONE)
 	{
-		struct bitmap_data *foreground = bitmap_group_get_bitmap_from_sequence(foreground_tag, 0, 0);
+		struct bitmap_data *foreground = h2_hud_bitmap(foreground_tag);
 
 		if (foreground)
 			h2_hud_image(foreground, f, &point, scale, &clip, h2_hud_tinted((color & 0xFF000000UL) | 0xFFFFFFUL, 1));
@@ -1104,8 +1204,8 @@ static void h2_hud_font_stroke(struct bitmap_data *white, real const (*points)[2
 (0 left, 1 centred, 2 right) about x; color's alpha its */
 static void h2_hud_font_draw(char const *text, real x, real y, real height, long justification, pixel32 color, real tracking)
 {
-	long white_tag = tag_loaded('bitm', "h2\\hud\\white");
-	struct bitmap_data *white = white_tag != NONE ? bitmap_group_get_bitmap_from_sequence(white_tag, 0, 0) : NULL;
+	long white_tag = h2_hud_tag("h2\\hud\\white");
+	struct bitmap_data *white = white_tag != NONE ? h2_hud_bitmap(white_tag) : NULL;
 	real width = h2_hud_font_width(text, height, tracking);
 
 	if (getenv("HALO_H2_HUD_LOG") && (game_time_get() % 30) == 0)
@@ -1251,8 +1351,8 @@ drawn as three strokes of the HUD's mark colour about the point, the disc's
 radius (pixels) */
 static void h2_hud_motion_ping(point2d const *center, real radius)
 {
-	long white_tag = tag_loaded('bitm', "h2\\hud\\white");
-	struct bitmap_data *white = white_tag != NONE ? bitmap_group_get_bitmap_from_sequence(white_tag, 0, 0) : NULL;
+	long white_tag = h2_hud_tag("h2\\hud\\white");
+	struct bitmap_data *white = white_tag != NONE ? h2_hud_bitmap(white_tag) : NULL;
 	real t = (real)fmod((real)game_time_get() / (real)TICKS_PER_SECOND, 2.1f) / 0.9f;
 	real points[48][2];
 	/* (perf) the ring's 48 directions once, not 288 double sines and
@@ -2703,7 +2803,7 @@ real h2_hud_weapon_icon_draw(long definition_index, real x, real bottom, real he
 	struct bitmap_data *bitmap;
 	real part[4], u0, v0, u1, v1, wide;
 
-	if (!widget || !(bitmap = bitmap_group_get_bitmap_from_sequence(widget->bitmap_fg_tag, 0, 0)))
+	if (!widget || !(bitmap = h2_hud_bitmap(widget->bitmap_fg_tag)))
 		return x;
 	f = &widget->file;
 	h2_hud_weapon_icon_part(part);
@@ -2968,7 +3068,7 @@ int h2_hud_nav_point_draw(short local_player_index, short nav_index, short scree
 		image = 0;
 	tag = h2_hud.waypoint_tags[nav_index][image];
 	if (tag == NONE || !waypoint->canvas_width[image] || !waypoint->canvas_height[image] ||
-		!(bitmap = bitmap_group_get_bitmap_from_sequence(tag, 0, 0)))
+		!(bitmap = h2_hud_bitmap(tag)))
 	{
 		/* (drawn as nothing: Halo 2's HUD has it, this engine's arrow is not
 		drawn over it) */
@@ -3307,8 +3407,8 @@ int h2_hud_draw_scores(long player_index, real alpha)
 
 	h2_hud_load();
 	draw_string_set_tab_stops(NULL, 0);
-	if (!h2_hud.loaded || !game_engine || (white = tag_loaded('bitm', "h2\\hud\\white")) == NONE ||
-		!(bitmap = bitmap_group_get_bitmap_from_sequence(white, 0, 0)))
+	if (!h2_hud.loaded || !game_engine || (white = h2_hud_tag("h2\\hud\\white")) == NONE ||
+		!(bitmap = h2_hud_bitmap(white)))
 	{
 		return FALSE;
 	}
