@@ -184,11 +184,9 @@ void model_get_node_matrices(struct model const *model, real_matrix4x3 *node_mat
 void damage_kill_object_for_player(long object_index, long player_index);
 /* h2_player_physics.c: a Halo 2 level is loaded */
 boolean h2_player_physics_level(void);
-/* (C99's, which the game's gnu89 headers leave undeclared) */
+/* (C99's, which the game's gnu89 headers leave undeclared; sinf, cosf, acosf and atan2f are
+halo_math.h's, the same bits on every port) */
 float sqrtf(float x);
-float sinf(float x);
-float cosf(float x);
-float acosf(float x);
 float fabsf(float x);
 
 /* ---------- constants */

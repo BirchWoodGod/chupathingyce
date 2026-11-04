@@ -143,14 +143,11 @@ char const *cache_files_map_directory(void);
 /* damage.c */
 void area_of_effect_cause_damage(struct damage_data *damage, long ignore_object_index);
 void damage_data_new(struct damage_data *damage, long definition_index);
-/* (C99's, which the game's gnu89 headers leave undeclared) */
+/* (C99's, which the game's gnu89 headers leave undeclared; sinf, cosf, acosf and atan2f are
+halo_math.h's, the same bits on every port) */
 float sqrtf(float x);
-float sinf(float x);
-float cosf(float x);
 float fabsf(float x);
-float atan2f(float y, float x);
 float floorf(float x);
-float acosf(float x);
 
 /* ---------- constants */
 

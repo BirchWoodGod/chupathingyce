@@ -258,6 +258,10 @@ long h2_bipeds_overshield_shader(
 void h2_bipeds_overshield_colour(
 	float amount,
 	float colour[3]);
+/* (cache_files.c, as a map's tags load) the loaded level's overshield
+shaders found by name (without it, HALO_H2_OVERSHIELD_READER=0, only a
+level made in this session has them) */
+void h2_bipeds_overshields_map_loaded(void);
 
 long h2_bipeds_made_from(
 	struct h2_cache *cache,

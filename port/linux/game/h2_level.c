@@ -8932,14 +8932,37 @@ H2_ALIGN static int surface_ref_compare(void const *a, void const *b)
 
 	if (p->decorator != q->decorator)
 		return p->decorator ? 1 : -1;
-	return x < y ? -1 : x > y ? 1 : 0;
+	/* (a tie by the surface's index: qsort is not stable, and glibc's and the
+	MSVC runtime's ordered equal centers differently - a Windows-built and a
+	Linux-built level differed, Lockout 10518 bytes) */
+	return x < y ? -1 : x > y ? 1 : p->surface < q->surface ? -1 : p->surface > q->surface;
 }
 
 H2_ALIGN static int material_compare(void const *a, void const *b)
 {
 	struct material const *x = a, *y = b;
+	int k;
 
-	return x->atlas != y->atlas ? x->atlas - y->atlas : x->shader - y->shader;
+	if (x->atlas != y->atlas)
+		return x->atlas - y->atlas;
+	if (x->shader != y->shader)
+		return x->shader - y->shader;
+	/* (materials of one shader and atlas - a breakable pane's, a split one's -
+	in one order on every machine: qsort is not stable, and glibc's and the
+	MSVC runtime's put them differently - Zanzibar's Windows-built level
+	differed from its Linux-built one) */
+	if (x->breakable_plus1 != y->breakable_plus1)
+		return x->breakable_plus1 - y->breakable_plus1;
+	if (x->triangle_count != y->triangle_count)
+		return x->triangle_count < y->triangle_count ? -1 : 1;
+	if (x->vertex_count != y->vertex_count)
+		return x->vertex_count < y->vertex_count ? -1 : 1;
+	for (k = 0; k < 3; k++)
+	{
+		if (x->centroid[k] != y->centroid[k])
+			return x->centroid[k] < y->centroid[k] ? -1 : 1;
+	}
+	return 0;
 }
 
 /* the ids the structure BSP names */
@@ -14396,6 +14419,62 @@ static char const *h2_weapons_kit_recipe(char const *recipe);
 
 /* the kit built (if it must be) and loaded: its tags (at their place in
 memory), their size, its data's offset and size in its file, the file */
+/* (the kit Setup made, kept: h2kit.base beside h2kit.pack) a pack made from
+another Halo CE map than this machine's (Setup's, from MCC's own map; the
+Vita's from its card's) still the same kit for this game: the base recipe -
+the kit's recipe before its source map is named - and the builder's version,
+hashed. The Vita takes the pack Setup sent when this matches, so a map it
+makes again matches Setup's byte for byte; it makes its own only with none */
+H2_ALIGN static unsigned long kit_base_hash(void)
+{
+	char const *text = h2_weapons_kit_recipe(h2_kit_recipe);
+	unsigned long hash = 2166136261UL;
+	unsigned long version = SCENE_PACK_BUILDER_VERSION;
+	size_t i;
+
+	for (i = 0; text[i]; i++)
+		hash = (hash ^ (unsigned char)text[i]) * 16777619UL;
+	for (i = 0; i < sizeof(version); i++)
+		hash = (hash ^ ((unsigned char const *)&version)[i]) * 16777619UL;
+	return hash ? hash : 1;
+}
+
+/* the base file's pack recipe hash, when its base hash is this game's */
+H2_ALIGN static boolean kit_base_read(unsigned long long *pack_recipe_hash)
+{
+	char path[256], text[96];
+	unsigned long base = 0;
+	unsigned long long pack = 0;
+	FILE *file;
+	boolean ok;
+
+	snprintf(path, sizeof(path), "%s\\h2kit.base", H2_LEVEL_FOLDER);
+	if (!(file = fopen(path, "rb")))
+		return FALSE;
+	ok = fgets(text, sizeof(text), file) != NULL && sscanf(text, "base %lx pack %llx", &base, &pack) == 2 &&
+		base == kit_base_hash();
+	fclose(file);
+	if (ok)
+		*pack_recipe_hash = pack;
+	return ok;
+}
+
+H2_ALIGN static void kit_base_write(unsigned long long pack_recipe_hash)
+{
+	char path[256];
+	unsigned long long kept;
+	FILE *file;
+
+	if (kit_base_read(&kept) && kept == pack_recipe_hash)
+		return;
+	snprintf(path, sizeof(path), "%s\\h2kit.base", H2_LEVEL_FOLDER);
+	if ((file = fopen(path, "wb")) != NULL)
+	{
+		fprintf(file, "base %08lx pack %016llx\n", kit_base_hash(), pack_recipe_hash);
+		fclose(file);
+	}
+}
+
 H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_directory, struct scene_pack_info *info,
 	FILE **file)
 {
@@ -14489,10 +14568,25 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 		}
 	}
 	*file = fopen(path, "rb");
-	if (*file && (!scene_pack_open_file(*file, info, why, sizeof(why)) || info->recipe_hash != recipe->hash))
+	if (*file && !scene_pack_open_file(*file, info, why, sizeof(why)))
 	{
 		fclose(*file);
 		*file = NULL;
+	}
+	if (*file && info->recipe_hash != recipe->hash)
+	{
+		unsigned long long setup_pack;
+
+		/* (made from another machine's Halo CE map - Setup's - for this game's
+		kit: kept, h2kit.base) */
+		if (kit_base_read(&setup_pack) && setup_pack == info->recipe_hash)
+			platform_log("h2 level: the kit Setup made kept (from %s; this machine's own would be from its own Halo CE map)",
+				info->source_map);
+		else
+		{
+			fclose(*file);
+			*file = NULL;
+		}
 	}
 	if (!*file)
 	{
@@ -14559,6 +14653,7 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 		}
 	}
 	free(recipe);
+	kit_base_write(info->recipe_hash);
 	/* (in the memory window when it has room: window_alloc) */
 	tags = window_alloc(info->tags_size);
 	if (!tags)

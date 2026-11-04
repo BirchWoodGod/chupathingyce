@@ -1159,7 +1159,9 @@ STAGING_H2_LEVELS = ("halo2", "levels")  # -> ux0:data/project-ark/halo2/levels
 STAGING_H2_LEVELS_OLD = ("t", "h2")
 STAGING_H2_BUILD = "h2-build"  # the builder's own folder: never copied to the Vita
 H2_LEVEL_SUFFIXES = (".map", ".h2hud", ".h2menu")
-H2_KIT_FILES = ("h2kit.pack", "emblems.h2emblem")
+# (h2kit.base: which kit the pack is, whatever Halo CE map it was made from - the Vita
+# keeps Setup's pack by it, so a map it makes again matches Setup's)
+H2_KIT_FILES = ("h2kit.pack", "h2kit.base", "emblems.h2emblem")
 H2_UPLOAD_SUFFIXES = H2_LEVEL_SUFFIXES + (".pack", ".h2emblem")
 H2_MADE_SUFFIX = ".made"  # beside a level: which builder made it, from what (not copied)
 H2_BUILDER_NAME = re.compile(r"^halo-ce-vita-(?P<version>[0-9][0-9A-Za-z.\-]*?)-h2-builder-(?P<platform>windows|linux)"
@@ -3747,6 +3749,9 @@ def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H
     h2.found = any(name.endswith(".h2menu") for name in levels)
     if h2.found or h2_wanted:
         for name in H2_KIT_FILES:
+            # (h2kit.base: a card set up before it came has none, and needs none)
+            if name == "h2kit.base" and name not in levels:
+                continue
             (h2.good if name in levels else h2.missing).append(name)
         if not any(name.startswith("sounds_") and name.endswith(".dat") for name in h2_maps):
             h2.missing.append("Halo 2's sound files")

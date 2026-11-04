@@ -836,6 +836,19 @@ boolean create_global_network_game_server(
 	global_network_game_server = network_game_server_create();
 	if (global_network_game_server)
 	{
+#ifdef HALO_LINUX
+		/* (debug) HALO_FIXED_TICK=1 (tick_hash.c): the game's seed from the
+		local sequence's start, not from wherever it is now - a session that
+		made its Halo 2 level drew the loading screen's local randoms for every
+		frame of the build first, so it and one that loaded the level hosted
+		games of other seeds (game globals +0x10, Nov 3 2026) */
+		{
+			int halo_fixed_tick(void);
+
+			if (halo_fixed_tick())
+				*get_global_local_random_seed_address() = 0x12345678;
+		}
+#endif
 		network_game_set_random_seed(
 			seed_random(get_global_local_random_seed_address()));
 	}
