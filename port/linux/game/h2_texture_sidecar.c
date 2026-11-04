@@ -6,7 +6,9 @@ use (h2_texture_sidecar.h); h2_level.c makes it.
 */
 
 #include "cseries.h"
+#include "cache/cache_files.h"
 #include "tag_files/tag_groups.h"
+#include "tag_files/tag_files.h"
 #include "bitmaps/bitmap_group.h"
 #include "cache/physical_memory_map.h"
 
@@ -245,6 +247,35 @@ static FILE *sidecar_file_read(char const *map_name, char const *level_path, int
 	return file;
 }
 
+/* (the effects' pixel cache) the bitmap tag an entry is for: of the tags of
+its name - a level can hold one sheet image twice, two tags of one name
+(Lockout's h2\bitmaps\tracer_contrail) - the one whose record's pixels
+offset is the entry's; else the first of the name (refused by the checks) */
+static long fx_entry_tag(struct sidecar_entry const *entry)
+{
+	struct tag_iterator iterator;
+	long tag_index, first = NONE;
+
+	tag_iterator_new(&iterator, BITMAP_GROUP_TAG);
+	for (tag_index = tag_iterator_next(&iterator); tag_index != NONE; tag_index = tag_iterator_next(&iterator))
+	{
+		struct bitmap_group *group;
+		char const *name = tag_get_name(tag_index);
+
+		if (!name || strcmp(name, entry->name))
+			continue;
+		if (first == NONE)
+			first = tag_index;
+		group = bitmap_group_get(tag_index);
+		if (group && group->bitmaps.count >= 1 &&
+			(unsigned long)TAG_BLOCK_GET_ELEMENT(&group->bitmaps, 0, struct bitmap_data)->pixels_offset == entry->offset)
+		{
+			return tag_index;
+		}
+	}
+	return first;
+}
+
 void h2_texture_sidecar_map_loaded(char const *map_name)
 {
 	char level_path[512];
@@ -363,7 +394,7 @@ void h2_texture_sidecar_map_loaded(char const *map_name)
 			missing++;
 			continue;
 		}
-		tag_index = tag_loaded('bitm', entry->name);
+		tag_index = which == H2_TEXTURE_SIDECAR_FILE_EFFECTS ? fx_entry_tag(entry) : tag_loaded('bitm', entry->name);
 		if (tag_index == NONE)
 		{
 			missing++;
