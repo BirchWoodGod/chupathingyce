@@ -15953,6 +15953,7 @@ struct derived_list
 	unsigned long params_bytes, bytes;
 	long derived, refused;
 	unsigned long check_us;
+	unsigned long tail_us;             /* (the smallest levels' makes alone, to size them) */
 };
 
 /* a made bitmap left out of the level if making it again alone gives these
@@ -19195,8 +19196,13 @@ H2_ALIGN static boolean level_make(
 					unsigned char *again = NULL;
 					unsigned long again_size = 0;
 
+					unsigned long long tail_started = vita_host_time_us();
+					boolean tail_made;
+
 					small.args[9] = (small.args[9] & 0xFFFFUL) | ((unsigned long)H2_TEXTURE_SOURCE_TAIL_PIXELS << 16);
-					if (derived_make(build->cache, 0, &small, b->path, &again, &again_size) && again_size && again_size < got &&
+					tail_made = derived_make(build->cache, 0, &small, b->path, &again, &again_size);
+					dl.tail_us += (unsigned long)(vita_host_time_us() - tail_started);
+					if (tail_made && again_size && again_size < got &&
 						again_size <= 0xFFFF && !memcmp(again, p + got - again_size, again_size))
 					{
 						unsigned long k2;
@@ -22584,8 +22590,9 @@ for their entries) */
 			stream->failed = TRUE;
 		}
 		if (dl.derived || dl.refused)
-			platform_log("h2 level: %ld derived bitmaps (%lu KB) made again from the map at load, not written (checked in %lu ms); "
-				"%ld not made alike, kept", dl.derived, dl.bytes / 1024, dl.check_us / 1000, dl.refused);
+			platform_log("h2 level: %ld derived bitmaps (%lu KB) made again from the map at load, not written (checked in %lu ms; "
+				"their smallest levels made alone in %lu ms); %ld not made alike, kept", dl.derived, dl.bytes / 1024, dl.check_us / 1000,
+				dl.tail_us / 1000, dl.refused);
 		platform_log("h2 level: %ld bitmaps (%lu KB) left in textures.dat, read from there at load", dl.count - dl.derived,
 			dat_bytes / 1024);
 	}
