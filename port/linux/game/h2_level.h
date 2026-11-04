@@ -74,6 +74,12 @@ enum
 	lobby's art made from the map as they are wanted, their bitmaps textures
 	(feat/h2-direct-hud-menu: no .h2menu/.h2art) */
 	H2_LEVEL_MENU_AT_LOAD_DEFAULT = 0,
+	/* HALO_H2_DIRECT: the level made as it loads with NO level file (DESIGN.md,
+	feat/h2-level-at-load piece B): the tags written into the tag cache by
+	the builder's own writers, the kit's data read from h2kit.pack, the BSP
+	stubs from memory. OFF until proven (A/B direct vs file, Vita3K, the load
+	time pass H) */
+	H2_LEVEL_DIRECT_DEFAULT = 0,
 	/* the made level's header (CACHE_HEADER_SIZE, 0x800): this builder's
 	fields 0x700-0x734 (0x704 the world's stamp), 0x738 the shared library's
 	identity (feat/h2-globals-direct), and the part table at 0x740: 'h2pt',
@@ -229,6 +235,33 @@ boolean h2_level_build(
 /* a part's switch (HALO_H2_<PART> above): "1" on, "0" (or another word) off,
 unset or empty its default */
 boolean h2_level_switch(char const *name, boolean default_on);
+
+/* ---------- a level with no file (HALO_H2_DIRECT: DESIGN.md) */
+
+/* whether a Halo 2 level is made as it loads, with no level file */
+boolean h2_level_direct_enabled(void);
+/* (map_loaders.c's resolve) the level maps_directory/name.map named, to be
+made as it loads: its header made for the loader's slot, path (path_size)
+the MCC map's own; FALSE and why if it cannot be */
+boolean h2_level_direct_prepare(char const *maps_directory, char const *name, char *path, long path_size, char *why, long why_size);
+/* (cache_files_windows.c) the header (CACHE_HEADER_SIZE bytes) of the direct
+level prepared for name, if one was */
+boolean h2_level_direct_header(char const *name, void *header);
+/* (cache_files.c, where the tag data would be read) the direct level's tags
+made into the tag cache at tags, room bytes, and its header made whole into
+header; FALSE and why if not */
+boolean h2_level_direct_make(char const *name, unsigned char *tags, unsigned long room, void *header, char *why, long why_size);
+/* (the cache file thread) size bytes at offset of the direct level's virtual
+file into buffer (zeros where it holds nothing) */
+boolean h2_level_direct_read(unsigned long offset, unsigned long size, void *buffer);
+/* the direct level let go (the level unloaded) */
+void h2_level_direct_unload(void);
+/* whether the level loaded now is a direct one */
+boolean h2_level_direct_loaded(void);
+/* (HALO_H2_DIRECT_CHECK=1, cache_files.c: a file level's tags read and
+relocated) the compare tool: the level made again directly and compared */
+void h2_level_direct_check(char const *map_name, unsigned char *tags, unsigned long tag_data_size, unsigned long tag_cache_size,
+	int (*file_read)(void *context, unsigned long offset, unsigned long size, void *to));
 
 /* (game_manager.c) a made level's header (its first 0x720 bytes): made by this game at all (its stamp is there), and by this builder */
 boolean h2_level_header_is_made(unsigned char const *header);

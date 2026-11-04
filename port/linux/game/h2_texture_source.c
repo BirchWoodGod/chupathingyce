@@ -209,35 +209,50 @@ void h2_texture_source_map_loaded(char const *map_name)
 	unsigned char header[0x800];
 	unsigned char *table = NULL;
 	FILE *level;
+	boolean direct;
 	unsigned long offset, count, bytes, i, pixel_bytes = 0, dat_count = 0, derived_count = 0, derived_bytes = 0;
 
 	h2_texture_source_unloaded();
 	if (!map_name)
 		return;
-	snprintf(file_name, sizeof(file_name), "%s.map", map_name);
-	h2_level_folder_file(file_name, level_path, (long)sizeof(level_path));
-	level = fopen(level_path, "rb");
-	if (!level)
-		return;
-	if (fread(header, 1, sizeof(header), level) != sizeof(header) || read_u32(header + 0x700) != 0x68326C76UL /* 'h2lv' */ ||
-		read_u32(header + H2_TEXTURE_SOURCE_HEADER) != H2_TEXTURE_SOURCE_SIGNATURE)
+	/* (a direct level - no file, HALO_H2_DIRECT: its header and record in
+	memory, h2_level.h) */
+	direct = h2_level_direct_loaded() && h2_level_direct_header(map_name, header);
+	level = NULL;
+	if (!direct)
 	{
-		fclose(level);
+		snprintf(file_name, sizeof(file_name), "%s.map", map_name);
+		h2_level_folder_file(file_name, level_path, (long)sizeof(level_path));
+		level = fopen(level_path, "rb");
+		if (!level)
+			return;
+		if (fread(header, 1, sizeof(header), level) != sizeof(header))
+		{
+			fclose(level);
+			return;
+		}
+	}
+	if (read_u32(header + 0x700) != 0x68326C76UL /* 'h2lv' */ || read_u32(header + H2_TEXTURE_SOURCE_HEADER) != H2_TEXTURE_SOURCE_SIGNATURE)
+	{
+		if (level)
+			fclose(level);
 		return;
 	}
 	offset = read_u32(header + H2_TEXTURE_SOURCE_HEADER_OFFSET);
 	count = read_u32(header + H2_TEXTURE_SOURCE_HEADER_COUNT);
 	bytes = read_u32(header + H2_TEXTURE_SOURCE_HEADER_BYTES);
 	if (!count || count > 65535 || bytes < count * H2_TEXTURE_SOURCE_ENTRY_SIZE || (table = malloc(bytes)) == NULL ||
-		!level_read_at(level, offset, table, bytes))
+		!(direct ? h2_level_direct_read(offset, bytes, table) : level_read_at(level, offset, table, bytes)))
 	{
 		platform_log("h2 textures: %s: its textures.dat record (%lu entries at %lu) cannot be read", map_name, count, offset);
 		if (table)
 			free(table);
-		fclose(level);
+		if (level)
+			fclose(level);
 		return;
 	}
-	fclose(level);
+	if (level)
+		fclose(level);
 	pthread_mutex_lock(source_lock());
 	h2_texture_source.entries = calloc(count, sizeof(*h2_texture_source.entries));
 	if (h2_texture_source.entries)

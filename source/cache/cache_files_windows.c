@@ -530,6 +530,16 @@ static struct
 /* (a precache that attached a level: over at once, nothing was copied) */
 static boolean in_place_pending;
 
+/* (port, feat/h2-level-at-load: HALO_H2_DIRECT) a Halo 2 level with NO file
+at all - made into the tag cache as it loads (port/linux/game/h2_level.h):
+its slot holds the header h2_level_direct_prepare made, no file; its reads
+(the kit's data, the BSP stubs, the pixels) are served by h2_level_direct_read
+from the level's virtual file, as an in-place level's are from its blocks */
+static boolean direct_slots[NUMBER_OF_CACHED_MAP_FILES];
+boolean h2_level_direct_header(char const *name, void *header);
+boolean h2_level_direct_read(unsigned long offset, unsigned long size, void *buffer);
+void h2_level_direct_unload(void);
+
 enum
 {
 	IN_PLACE_HEADER_SIZE = 0x800,
@@ -557,6 +567,13 @@ static void in_place_detach(
 {
 	struct cached_map_file *map_file = cached_map_file_get(map_file_index);
 
+	/* (a direct level's slot: its header forgotten, the level let go) */
+	if (direct_slots[map_file_index])
+	{
+		direct_slots[map_file_index] = FALSE;
+		h2_level_direct_unload();
+		memset(&map_file->header, 0, sizeof(struct cache_file_header));
+	}
 	if (!in_place_slots[map_file_index].attached)
 		return;
 	CloseHandle(map_file->file);
@@ -1463,6 +1480,21 @@ boolean cache_files_precache_map_begin(
 			cache_file_globals.copying_to_map_file_name[
 				sizeof(cache_file_globals.copying_to_map_file_name) - 1] = 0;
 #ifdef HALO_LINUX
+			/* (a direct Halo 2 level - no file at all: its header in the slot,
+			nothing copied, the level made as it loads) */
+			if (h2_level_direct_header(cache_map_name, &header))
+			{
+				SYSTEMTIME system_time;
+
+				direct_slots[map_file_index] = TRUE;
+				memcpy(&map_file->header, &header, sizeof(struct cache_file_header));
+				GetSystemTime(&system_time);
+				SystemTimeToFileTime(&system_time, &map_file->last_modification_date);
+				platform_log("map cache: %s is a direct Halo 2 level (cache file %d; no file, no copy)", cache_map_name,
+					(int)map_file_index);
+				in_place_pending = TRUE;
+				return TRUE;
+			}
 			/* (a made Halo 2 level: its own file in the slot, no copy) */
 			cache_file_get_map_path(cache_map_name, path);
 			if (in_place_attach(map_file_index, path, &header))
@@ -1742,8 +1774,9 @@ FILE *cache_files_cached_copy_open(
 		return NULL;
 	}
 #endif
-	/* (a level read in place: its slot's cache file does not hold it) */
-	if (in_place_slots[map_file_index].attached)
+	/* (a level read in place, or a direct one: its slot's cache file does
+	not hold it) */
+	if (in_place_slots[map_file_index].attached || direct_slots[map_file_index])
 	{
 		return NULL;
 	}
@@ -1778,6 +1811,24 @@ void cache_file_close(
 
 	return;
 }
+
+#ifdef HALO_LINUX
+/* (port, cache_files.c) whether the open map is a direct Halo 2 level: its
+tags are made, not read (h2_level_direct_make) */
+boolean cache_file_direct_open(
+	void)
+{
+	return cache_file_globals.open_map_file_index != NONE && direct_slots[cache_file_globals.open_map_file_index];
+}
+
+/* (port) the open direct level's header made whole: the slot's copy too */
+void cache_file_direct_header_set(
+	struct cache_file_header const *header)
+{
+	if (cache_file_direct_open())
+		memcpy(&cached_map_file_get(cache_file_globals.open_map_file_index)->header, header, sizeof(struct cache_file_header));
+}
+#endif
 
 boolean cache_file_open(
 	const char *scenario_name,
@@ -2542,14 +2593,19 @@ static void cache_file_windows_thread_proc(
 
 #ifdef HALO_LINUX
 			/* (a made Halo 2 level read in place: from its stored blocks,
-			here, and done) */
-			if (in_place_slots[cache_file_globals.open_map_file_index].attached)
+			here, and done; a direct level's from its virtual file) */
+			if (in_place_slots[cache_file_globals.open_map_file_index].attached ||
+				direct_slots[cache_file_globals.open_map_file_index])
 			{
 				boolean read;
 
 				best_request->running = TRUE;
-				read = in_place_read(cache_file_globals.open_map_file_index, best_request->buffer, best_request->size,
-					(long)best_request->overlapped.Offset);
+				if (direct_slots[cache_file_globals.open_map_file_index])
+					read = h2_level_direct_read((unsigned long)best_request->overlapped.Offset, (unsigned long)best_request->size,
+						best_request->buffer);
+				else
+					read = in_place_read(cache_file_globals.open_map_file_index, best_request->buffer, best_request->size,
+						(long)best_request->overlapped.Offset);
 				__atomic_store_n((volatile boolean *)best_request->overlapped.hEvent, read ? TRUE : _cache_file_read_failed,
 					__ATOMIC_RELEASE);
 				best_request->running = FALSE;
@@ -2707,6 +2763,14 @@ static boolean cache_file_read_header_from_dvd(
 	HANDLE file;
 
 	cache_file_get_map_path(map_name, path);
+#ifdef HALO_LINUX
+	/* (a direct Halo 2 level: its header is made, not read; the resolve
+	above prepared it) */
+	if (h2_level_direct_header(map_name, header))
+	{
+		return TRUE;
+	}
+#endif
 	file = CreateFileA(
 		path,
 		GENERIC_READ,

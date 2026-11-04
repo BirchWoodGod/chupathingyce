@@ -160,6 +160,10 @@ LOADER_ALIGN static boolean halo2_resolve(char const *maps_directory, char const
 			exit(failed && !made ? EXIT_FAILURE : EXIT_SUCCESS);
 		}
 	}
+	/* (HALO_H2_DIRECT: no level file - the level made as it loads from the
+	MCC map, h2_level.h; the path is the map's own) */
+	if (h2_level_direct_enabled())
+		return h2_level_direct_prepare(maps_directory, name, path, path_size, why, why_size);
 	if (h2_level_cache_path(maps_directory, name, path, path_size, &result))
 		return TRUE;
 	snprintf(why, why_size, "%s", result.why);
