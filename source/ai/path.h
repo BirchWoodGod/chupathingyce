@@ -342,6 +342,34 @@ void path_smooth(
 	struct path_step *smoothed_steps,
 	boolean *steps_finish_path);
 
+#ifdef HALO_LINUX
+/* port: (path_smoothing.c) a smoothing made ahead - on the bots' helper
+thread, as a search is answered - and offered to the next path_smooth of
+the calling thread: given back for the same question (the state, its
+start, the raw steps, steps_finish_path, no surface broken since and the
+caller's own serial of what else it reads), else smoothed as ever */
+struct path_smooth_answer
+{
+	boolean valid;
+	void const *state;
+	void const *structure;
+	boolean ignore_broken_surfaces;
+	real start_x, start_y;
+	long start_surface_index;
+	unsigned long broken_serial;
+	short raw_step_count;
+	boolean finish_in, finish_out;
+	struct path_step raw_steps[64];
+	short smoothed_count;
+	struct path_step smoothed_steps[MAXIMUM_SMOOTHED_PATH_STEPS];
+};
+/* (any thread) the answer made: FALSE when none could be (too many steps) */
+boolean path_smooth_answer_make(struct path_state *state, short raw_step_count, struct path_step const *raw_steps,
+	boolean steps_finish_path, struct path_smooth_answer *answer);
+/* (the asking thread) offered to its next path_smooth calls; NULL: none */
+void path_smooth_offer(struct path_smooth_answer const *answer);
+#endif
+
 struct path_node *path_get_node(
 	struct path_state *state,
 	short node_index);

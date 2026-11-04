@@ -593,6 +593,74 @@ static void path_smooth_unmemoized(
 	struct path_step *smoothed_steps,
 	boolean *steps_finish_path);
 
+/* (path.h path_smooth_offer) the answer offered, and the thread it is for */
+static struct path_smooth_answer const *path_smooth_offered;
+static pthread_t path_smooth_offered_thread;
+static unsigned long path_smooth_offer_hits, path_smooth_offer_misses;
+
+void path_smooth_offer(struct path_smooth_answer const *answer)
+{
+	path_smooth_offered = answer;
+	if (answer)
+		path_smooth_offered_thread = pthread_self();
+}
+
+boolean path_smooth_answer_make(struct path_state *state, short raw_step_count, struct path_step const *raw_steps,
+	boolean steps_finish_path, struct path_smooth_answer *answer)
+{
+	answer->valid = FALSE;
+	if (raw_step_count <= 0 || raw_step_count > 64)
+		return FALSE;
+	answer->state = state;
+	answer->structure = (void const *)state->structure;
+	answer->ignore_broken_surfaces = state->input.ignore_broken_surfaces;
+	answer->start_x = state->input.start_point.x;
+	answer->start_y = state->input.start_point.y;
+	answer->start_surface_index = state->input.start_surface_index;
+	answer->broken_serial = halo_breakable_surfaces_serial;
+	answer->raw_step_count = raw_step_count;
+	memcpy(answer->raw_steps, raw_steps, (size_t)raw_step_count * sizeof(*raw_steps));
+	answer->finish_in = steps_finish_path;
+	answer->finish_out = steps_finish_path;
+	answer->smoothed_count = 0;
+	path_smooth_unmemoized(state, raw_step_count, answer->raw_steps, &answer->smoothed_count, answer->smoothed_steps,
+		&answer->finish_out);
+	/* (a surface broken meanwhile: the smoothing may have read either) */
+	if (answer->broken_serial != halo_breakable_surfaces_serial || answer->smoothed_count < 0 ||
+		answer->smoothed_count > MAXIMUM_SMOOTHED_PATH_STEPS)
+	{
+		return FALSE;
+	}
+	answer->valid = TRUE;
+	return TRUE;
+}
+
+/* the offered answer, when it is this question's */
+static boolean path_smooth_from_offer(struct path_state *state, short raw_step_count, struct path_step const *raw_steps,
+	short *smoothed_step_count, struct path_step *smoothed_steps, boolean *steps_finish_path)
+{
+	struct path_smooth_answer const *answer = path_smooth_offered;
+
+	if (!answer || !pthread_equal(path_smooth_offered_thread, pthread_self()))
+		return FALSE;
+	if (!answer->valid || answer->state != (void const *)state || answer->structure != (void const *)state->structure ||
+		answer->ignore_broken_surfaces != state->input.ignore_broken_surfaces ||
+		answer->start_x != state->input.start_point.x || answer->start_y != state->input.start_point.y ||
+		answer->start_surface_index != state->input.start_surface_index ||
+		answer->broken_serial != halo_breakable_surfaces_serial || answer->raw_step_count != raw_step_count ||
+		answer->finish_in != *steps_finish_path ||
+		memcmp(answer->raw_steps, raw_steps, (size_t)raw_step_count * sizeof(*raw_steps)))
+	{
+		path_smooth_offer_misses++;
+		return FALSE;
+	}
+	*smoothed_step_count = answer->smoothed_count;
+	memcpy(smoothed_steps, answer->smoothed_steps, (size_t)answer->smoothed_count * sizeof(*smoothed_steps));
+	*steps_finish_path = answer->finish_out;
+	path_smooth_offer_hits++;
+	return TRUE;
+}
+
 void path_smooth(
 	struct path_state *state,
 	short raw_step_count,
@@ -604,6 +672,12 @@ void path_smooth(
 	pthread_t self = pthread_self();
 	long now;
 	boolean finish_in;
+
+	if (steps_finish_path && raw_step_count > 0 && raw_step_count <= 64 &&
+		path_smooth_from_offer(state, raw_step_count, raw_steps, smoothed_step_count, smoothed_steps, steps_finish_path))
+	{
+		return;
+	}
 
 	if (!path_smooth_memo_enabled() || raw_step_count <= 0 || raw_step_count > 64 || !steps_finish_path)
 	{
@@ -654,8 +728,9 @@ void path_smooth(
 	{
 		void platform_log(const char *format, ...);
 
-		platform_log("path smoothing: %lu smoothed, %lu given again from the last (HALO_PATH_SMOOTH_MEMO)",
-			path_smooth_memo.misses, path_smooth_memo.hits);
+		platform_log("path smoothing: %lu smoothed, %lu given again from the last (HALO_PATH_SMOOTH_MEMO); %lu made ahead "
+			"and taken, %lu not (HALO_BOT_SMOOTH_AHEAD)", path_smooth_memo.misses, path_smooth_memo.hits,
+			path_smooth_offer_hits, path_smooth_offer_misses);
 	}
 	pthread_mutex_unlock(&path_smooth_memo_lock);
 }

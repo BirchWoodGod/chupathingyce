@@ -621,6 +621,11 @@ what for (_bots_search_for_path ...) */
 	/* the answer */
 	boolean found;
 	struct path_state state_memory;
+	/* port: its path's smoothing, made on the helper as the search is
+	answered (HALO_BOT_SMOOTH_AHEAD), offered to the take's builds, with
+	what the bots' walkable surfaces were then (bots_walkable_serial) */
+	struct path_smooth_answer smoothed;
+	unsigned long smoothed_walkable;
 };
 
 struct bots_bot
@@ -4363,6 +4368,62 @@ static void bots_search_set_state(struct bots_search *search, long state)
 	pthread_mutex_unlock(&bots_helper.lock);
 }
 
+/* port: HALO_BOT_SMOOTH_AHEAD (default on): a search's path smoothed as it
+is answered - on the helper thread - and the take's builds given that
+smoothing (path_smooth_offer) when nothing it read has changed since: the
+same raw steps, no surface broken (path_smoothing.c checks) and the bots'
+walkable surfaces as they were (here). A long path's smoothing was some 210
+ms of the Vita's tick at the take (0.6-1.8 s tick hitches, the owner's
+runs B and C, Nov 3); the take's answer is the same either way
+(tools/tick_hash_ab.sh) */
+static boolean bots_smooth_ahead(void)
+{
+	static int enabled = -1;
+
+	if (enabled < 0)
+		enabled = !getenv("HALO_BOT_SMOOTH_AHEAD") || atoi(getenv("HALO_BOT_SMOOTH_AHEAD")) != 0;
+	return enabled > 0;
+}
+
+/* what the bots' walkable surfaces are (both copies'), as a hash: read
+before and after a smoothing on the helper - a change meanwhile (the tick
+closing a surface) leaves the smoothing unoffered - and again at the take */
+static unsigned long bots_walkable_serial(void)
+{
+	unsigned long hash = 2166136261UL;
+	long count, index;
+
+	if (!bots_paths.walkable || !bots_paths.source)
+		return 0;
+	count = bots_paths.source->pathfinding_surfaces.count;
+	for (index = 0; index < count; index++)
+		hash = (hash ^ (bots_paths.walkable[index] | (unsigned long)bots_paths.vehicle_walkable[index] << 8)) * 16777619UL;
+	return hash ? hash : 1;
+}
+
+static boolean bots_path_raw_steps(struct path_state *state, struct path_step *raw_steps, short *raw_step_count,
+	boolean *steps_finish_path, real_point3d *endpoint);
+
+static void bots_search_smooth_ahead(struct bots_search *search)
+{
+	struct path_step raw_steps[64];
+	short raw_step_count;
+	boolean steps_finish_path;
+	real_point3d endpoint;
+	unsigned long walkable;
+
+	csmemset(raw_steps, 0, sizeof(raw_steps));
+	if (!bots_path_raw_steps(&search->state_memory, raw_steps, &raw_step_count, &steps_finish_path, &endpoint))
+		return;
+	walkable = bots_walkable_serial();
+	if (path_smooth_answer_make(&search->state_memory, raw_step_count, raw_steps, steps_finish_path, &search->smoothed) &&
+		bots_walkable_serial() != walkable)
+	{
+		search->smoothed.valid = FALSE;
+	}
+	search->smoothed_walkable = walkable;
+}
+
 static void bots_search_run(struct bots_search *search)
 {
 	struct path_input input;
@@ -4387,6 +4448,9 @@ static void bots_search_run(struct bots_search *search)
 	again from there) */
 	path_state_destination(&search->state_memory, &search->goal_point, search->goal_surface_index, 1000.0f);
 	path_state_find(&search->state_memory);
+	search->smoothed.valid = FALSE;
+	if (bots_smooth_ahead())
+		bots_search_smooth_ahead(search);
 	search->found = TRUE;
 	pthread_mutex_lock(&bots_helper.lock);
 	bots_helper.helper_us += vita_host_time_us() - started;
@@ -5739,6 +5803,8 @@ static void bots_search_take(struct bots_bot *bot, boolean alive)
 {
 	struct bots_search *search;
 
+	/* (a take that returned early left its smoothing offered: none now) */
+	path_smooth_offer(NULL);
 	if (bot->search_slot == NONE)
 		return;
 	search = &bots_globals.search_slots[bot->search_slot];
@@ -5763,6 +5829,12 @@ static void bots_search_take(struct bots_bot *bot, boolean alive)
 		unsigned long long started = vita_host_time_us();
 		boolean reached = state->node_count > 0 &&
 			path_node_from_hash_table(state, search->goal_surface_index) != NONE;
+
+		/* port: (HALO_BOT_SMOOTH_AHEAD) its smoothing, made on the helper,
+		offered to the builds below while the walkable surfaces are as they
+		were then; withdrawn at the end */
+		if (search->smoothed.valid && search->smoothed_walkable == bots_walkable_serial())
+			path_smooth_offer(&search->smoothed);
 		boolean entrance = search->purpose == _bots_search_for_entrance;
 		boolean to_hop = search->purpose == _bots_search_for_hop;
 
@@ -5927,6 +5999,7 @@ static void bots_search_take(struct bots_bot *bot, boolean alive)
 		if (bot->path.valid && reached && bot->shortcut_phase == _bots_shortcut_none)
 			bots_jump_shortcut(bot, search);
 		bots_globals.search_us += vita_host_time_us() - started;
+		path_smooth_offer(NULL);
 	}
 	bot->search_slot = NONE;
 	bots_search_set_state(search, _bots_search_idle);
