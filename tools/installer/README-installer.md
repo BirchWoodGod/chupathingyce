@@ -68,55 +68,46 @@ right. Cancel asks first.
 
 ### Halo 2 (Project Ark 1.2.0)
 
-With Halo 2 picked on the **Choose a Game** page, Setup puts Halo 2's
-multiplayer maps on a PS Vita that already has Halo CE. The Vita is too slow
-to make a Halo 2 level from MCC's map, so Setup makes them on your PC with
-the **level builder**: the Vita game itself, built for your PC with the
-Vita's limits (`halo-ce-vita-<version>-h2-builder-windows.zip` or
-`-linux.tar.gz`, next to the VPK on the releases page; put it next to Setup).
-Everything comes from your own files: nothing of Halo 2's is in Setup or in
-the builder.
+With Halo 2 picked on the **Choose a Game** page, Setup puts Halo 2's maps
+on a PS Vita that already has Halo CE. Setup only copies your own MCC files:
+the game prepares each Halo 2 level in memory as it loads, straight from
+MCC's map files, and makes the maps' kit and the emblems itself at its first
+Halo 2 start. Nothing of Halo 2's is in Setup.
 
 - **Halo 2 Files.** Your MCC (found like Halo CE's) with Halo 2 installed;
-  the maps to make, with **All** and **None**; optionally your Xbox Halo CE
+  the maps to copy, with **All** and **None**; optionally your Xbox Halo CE
   disc image or game folder, from which Setup takes one map
-  (`bloodgulch.map`: the maps' kit - the game's globals and the Halo CE
-  weapons - is made from it; without it the kit is made from MCC's own
-  `bloodgulch.map`, which comes out about 3.6 MB larger, so Headlong and
-  Desolation are left out then, as they would not fit the Vita); the level
-  builder. The line at the bottom says what goes to the Vita, the free space
-  it needs on `ux0:`, and how long making and copying take.
+  (`bloodgulch.map`, into `maps/`: the game makes the maps' kit - its globals
+  and the Halo CE weapons - from it; without it the game uses MCC's own
+  `bloodgulch.map`). The line at the bottom says what goes to the Vita, the
+  free space it needs on `ux0:`, and how long copying takes.
 - **Destination.** The Vita's address and the folder as for Halo CE; **Send
   over FTP**, or **Only gather them in that folder** to copy them yourself
   with VitaShell's USB mode; a box to tick once you have checked the free
   space on `ux0:`.
-- **Installing.** MCC's files are copied into the folder (the map, `shared.map`,
-  `mainmenu.map`, `sounds_neutral.dat` and your language's `sounds_<xx>.dat`,
-  into `halo2/maps/`), the builder runs once per map (about 20-30 seconds each on a
-  recent PC; its logs are in `h2-build/`), and the levels it made land in
-  `halo2/levels/` (`<map>.map`, `.h2hud`, `.h2menu`, `h2kit.pack`,
-  `emblems.h2emblem`). Then everything goes to Halo 2's own folder on the
-  Vita, beside Halo CE's: `ux0:data/project-ark/halo2/maps` and
-  `ux0:data/project-ark/halo2/levels` (Halo 3 will get `halo3/` the same
-  way; a Vita of 1.1.x, with only `ux0:data/haloce-vita`, gets them there and
-  1.2.0's game renames that folder to `ux0:data/project-ark` at its first start), with MCC's Halo 2 HUD font (`h2_fonts/font_table.txt` and the font
-  it names for the HUD, about 0.5 MB) in `halo2/h2_fonts` for the in-game
-  text. The game still reads a card set up before (Halo 2's maps in `maps/`,
-  its levels in `saves/t/h2/`), but Setup writes only the new folders. A
-  stopped run goes on from where it was: Halo 2's files are resumed by
-  content (a small manifest on the Vita, `halo2/levels/h2-manifest.txt`, keeps
-  each file's hash and its level's builder stamp; a file whose line differs
-  is sent again, so a map made again by a newer builder reaches the Vita even
-  when its size did not change), Halo CE's by size as before; a map made
-  before by the same builder is not made again.
-- **Sizes.** About 1.2 GB that every map shares (the sound files are most of
-  it) plus 45-70 MB a map; the game adds about 0.8 GB of cache on `ux0:` at
-  its first start. District is left out for now (its file is over the Vita's
-  multiplayer slot); Beaver Creek goes to the Vita as `h2_beavercreek.map`,
-  beside Halo CE's Battle Creek.
+- **Installing.** MCC's files are copied into the folder (each map,
+  `shared.map`, `mainmenu.map`, `single_player_shared.map` for the missions,
+  `sounds_neutral.dat`, your language's `sounds_<xx>.dat` and `textures.dat`,
+  into `halo2/maps/`), then sent to Halo 2's own folder on the Vita, beside
+  Halo CE's: `ux0:data/project-ark/halo2/maps` (Halo 3 will get `halo3/` the
+  same way; a Vita of 1.1.x, with only `ux0:data/haloce-vita`, gets them there
+  and 1.2.0's game renames that folder to `ux0:data/project-ark` at its first
+  start), with MCC's Halo 2 fonts (`h2_fonts/font_table.txt` and the fonts it
+  names, about 0.5 MB) in `halo2/h2_fonts` for the in-game text. A card set
+  up by an earlier Setup may still have a `halo2/levels` folder: Setup leaves
+  it as it is. A stopped run goes on from where it was: Halo 2's files are
+  resumed by content (a small manifest on the Vita,
+  `halo2/maps/h2-manifest.txt`, keeps each file's hash; a file whose line
+  differs is sent again, so a map an MCC update changed reaches the Vita even
+  when its size did not change; an earlier Setup's manifest in
+  `halo2/levels` is read when there is none yet), Halo CE's by size as before.
+- **Sizes.** About 1.8 GB that every map shares (the sound files and
+  `textures.dat` are most of it) plus MCC's file of each map; the game adds
+  about 0.8 GB on `ux0:` at its first start. Beaver Creek goes to the Vita as
+  `h2_beavercreek.map`, beside Halo CE's Battle Creek.
 
 Without the window: `h2 --list`, then `h2 [MCC] --maps zanzibar,lockout
-[--xbox DISC] --builder ARCHIVE`, then `upload HOST`. The campaign missions are
+[--xbox DISC]`, then `upload HOST`. The campaign missions are
 one setting away (`--campaign`, or `"halo2_campaign": true` in the settings
 file): not in the insider.
 

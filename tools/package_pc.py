@@ -131,56 +131,6 @@ https://github.com/OpenCommunityEdition/OpenCE
 GPL-3.0-only (licenses/LICENSE.txt); the other notices are in licenses/.
 """
 
-# --h2-builder: the Halo 2 level builder the install helper (tools/installer)
-# runs on a player's PC. It is the game, built as the Vita tier on the
-# gxm-null device (configure.py --linux-d3d gxm-null), so the levels it makes
-# from the player's own MCC Halo 2 maps are the ones a Vita makes, only
-# faster. Nothing of a game's is in it.
-BUILDER_README = """Halo CE Vita {version} - Halo 2 level builder ({system})
-https://github.com/BirchWoodGod/halo-ce-vita
-
-Halo CE Setup (the install helper) runs this program for you. It makes the
-Halo 2 levels your PS Vita plays from your own Halo: The Master Chief
-Collection files, on this PC, because the Vita is too slow to. You do not
-start it yourself: put this folder (or its archive) next to Setup, and
-Setup's Halo 2 step finds it.
-
-It is the Vita game built for this PC's processor, with the Vita's limits.
-{needs}
-No game files are included.
-
-GPL-3.0-only (licenses/LICENSE.txt); the other notices are in licenses/.
-"""
-BUILDER_SUFFIX = "-h2-builder-"
-
-
-def h2_builder_versions() -> str:
-    """the level builder's version words, as h2_level.h's and its sisters
-    define them: a level made by one builder is read by a game of the same
-    (h2_level.c, h2_level_cache_path)"""
-    names = ("H2_LEVEL_BUILDER_VERSION", "H2_WEAPONS_BUILDER_VERSION", "H2_OBJANIM_BUILDER_VERSION",
-             "H2_MATERIALS_BUILDER_VERSION")
-    found = {}
-    for header in list((ROOT / "port/linux/game").glob("*.h")) + list((ROOT / "port/linux/game").glob("*.c")):
-        # (enumerators: `H2_LEVEL_BUILDER_VERSION = 265 + 5000 + 100 * 1,`; the
-        # weapons' is in h2_weapons.c)
-        for name, value in re.findall(r"\b(H2_[A-Z_]+_BUILDER_VERSION)\s*=\s*([0-9][0-9 +*-]*?)\s*,",
-                                      header.read_text(errors="replace")):
-            if re.fullmatch(r"[0-9 +*-]+", value):
-                found[name] = str(eval(value, {"__builtins__": {}}, {}))  # (digits and + - * only)
-    return " ".join(f"{name}={found.get(name, '?')}" for name in names)
-
-
-def built_as_gxm_null(platform: str) -> bool:
-    """whether build.ninja compiles this platform's build on the gxm-null
-    device (the Vita tier, its tag cache relocated)"""
-    ninja = ROOT / "build.ninja"
-    if not ninja.is_file():
-        return False
-    text = ninja.read_text(errors="replace")
-    return "-DHALO_GXM_NULL=1" in text and "-DHALO_RELOCATABLE_TAG_CACHE=1" in text and f"build/{platform}/" in text
-
-
 def fail(message: str) -> None:
     print(f"package_pc: {message}", file=sys.stderr)
     sys.exit(1)
@@ -246,9 +196,6 @@ def main() -> int:
                         help="pack a build not configured with --linux-net-vita (it plays on OpenCE's side, not with "
                         "the Vitas)")
     parser.add_argument("--no-archive", action="store_true", help="make the folder only")
-    parser.add_argument("--h2-builder", action="store_true",
-                        help="pack the Halo 2 level builder for the install helper (tools/installer) instead: the "
-                        "build configured with --linux-d3d gxm-null, as halo-ce-vita-<version>-h2-builder-<platform>")
     args = parser.parse_args()
 
     built_version = configured_version() or source_version()
@@ -267,14 +214,11 @@ def main() -> int:
              f"ninja {platform}")
     if version != built_version:
         print(f"package_pc: the files named {version}, the build says {built_version}", file=sys.stderr)
-    builder = args.h2_builder
-    if builder and not built_as_gxm_null(platform):
-        fail("this build is not the Vita tier: configure.py --linux-d3d gxm-null, then ninja " + platform)
-    if not builder and not args.any_wire and not plays_as_vita(platform):
+    if not args.any_wire and not plays_as_vita(platform):
         fail("this build does not play with the Vitas: configure.py --linux-net-vita, then ninja " + platform +
              " (or --any-wire)")
 
-    name = f"halo-ce-vita-{version}-{'h2-builder' if builder else 'pc'}-{platform}"
+    name = f"halo-ce-vita-{version}-pc-{platform}"
     out = Path(args.out).resolve()
     folder = out / name
     if folder.exists():
@@ -323,18 +267,6 @@ def main() -> int:
                                start="double-click halo.bat (or build\\windows\\halo.exe)",
                                needs="Windows 10 or later. SDL3.dll is beside halo.exe.\n",
                                exe_folder="build\\windows", saves="%APPDATA%\\halo (paths.saves in config.toml)")
-    if builder:
-        # (the install helper reads BUILDER.txt: the version its levels are
-        # for, and the builder versions a game of that version must have)
-        (folder / "BUILDER.txt").write_text(f"version {version}\nplatform {platform}\n"
-                                            f"builder {h2_builder_versions()}\n")
-        for launcher in (folder / "halo.sh", folder / "halo.bat"):
-            if launcher.exists():
-                launcher.unlink()
-        readme = BUILDER_README.format(version=version, system="Linux, 32-bit x86" if platform == "linux" else
-                                       "Windows, 32-bit x86",
-                                       needs="Needs the 32-bit system libraries (glibc; SDL3 is included in lib/)."
-                                       if platform == "linux" else "Windows 10 or later. SDL3.dll is beside halo.exe.")
     (folder / "README.txt").write_text(readme if platform == "linux" else readme.replace("\n", "\r\n"))
 
     print(f"{folder}")
