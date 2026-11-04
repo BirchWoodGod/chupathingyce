@@ -4182,9 +4182,21 @@ rig's and its animations Halo 2's; every index of the stand-in's to the
 animation of Halo 2's of that use (h2v_graph_names), none if none; the
 vehicle block's steering (0) and velocity (3) Halo 2's, the aiming bounds
 Halo 2's blend screens' */
+H2_ALIGN static void h2v_graph_write_from(struct region *r, unsigned long instances, unsigned long vehicle_root, long base, long index,
+	struct h2v_vehicle const *v);
+
 H2_ALIGN static void h2v_graph_write(struct region *r, unsigned long instances, unsigned long vehicle_root, long index, struct h2v_vehicle const *v)
 {
 	long base = (short)read16(region_at(r, vehicle_root + offsetof(struct unit_definition, object.animation_graph) + 12));
+
+	h2v_graph_write_from(r, instances, vehicle_root, base, index, v);
+}
+
+/* (the stand-in's graph the tag base: the vehicle's own, before it is given
+its graph - or, at load (h2_models_load.inc), the kit vehicle's) */
+H2_ALIGN static void h2v_graph_write_from(struct region *r, unsigned long instances, unsigned long vehicle_root, long base, long index,
+	struct h2v_vehicle const *v)
+{
 	unsigned long base_root = base >= 0 ? h2w_root(r, instances, base) : 0, root, field, elements;
 	short map[MAXIMUM_ANIMATIONS_PER_GRAPH];
 	long old_count, i, count, mapped = 0;
@@ -4930,8 +4942,11 @@ tag refused the whole level, "has no data") */
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (first + h2v_body_tag(v)) + 20), r->link + body);
 			platform_log("h2 vehicles: %s: no centre of mass of Halo 2's: its body the stand-in's as it is", v->name);
 		}
-		/* (own graph: h2v_graph_write) */
-		if (v->graph)
+		/* (own graph: h2v_graph_write; at load - h2_models_load.inc - only
+		named here, made from the map as the level loads) */
+		if (v->graph && h2w_graphs_at_load)
+			region_reference(r, root + offsetof(struct unit_definition, object.animation_graph), 'antr', tag_id(first + h2v_graph_tag(v)));
+		else if (v->graph)
 			h2v_graph_write(r, instances, root, first + h2v_graph_tag(v), v);
 		/* (its own collision model: it is hit, destroyed and collides as
 Halo 2's is) */
