@@ -1126,6 +1126,9 @@ static boolean rasterizer_vita_environment_diffuse_texture_draw(
 	on in between, rasterizer_vita_merge_resolve) */
 	struct vita_merge_run const *run = vita_merge_run_find(dynamic_triangle_buffer_index, first_triangle_index, triangle_count);
 
+	/* (a run merged whole: nothing left to draw, nothing to make ready) */
+	if (run && run->merged && !run->touched_index_count)
+		return TRUE;
 	if (!vita_diffuse_prepare(shader, shader_environment, bitmap_index, vertex_buffer, &native, values, NULL))
 	{
 		/* (never for a merged run: its diffuse was made ready the same way
@@ -1403,8 +1406,12 @@ void rasterizer_vita_merge_resolve(
 	boolean overbright = h2_lighting_overbright();
 	boolean alpha_written = rasterizer_debug_options.environment_specular_mask_enabled;
 
+	void halo_render_subphase_begin(int id, const char *name);
+	void halo_render_subphase_end(int id);
+
 	if (!vita_merge.active)
 		return;
+	halo_render_subphase_begin(47, "merge_resolve");
 	vita_merge.frames++;
 	for (run_index = 0; run_index < vita_merge.run_count; run_index++)
 	{
@@ -1428,6 +1435,8 @@ void rasterizer_vita_merge_resolve(
 		}
 		partition(run->first_triangle_index, run->triangle_count, touched, &touched_count, vita_merge.scratch,
 			&untouched_count);
+		/* (untouched_count without the lists: the run untouched whole - its
+		own indices, nothing copied) */
 		if (!untouched_count)
 		{
 			vita_merge.kept_runs++;
@@ -1470,7 +1479,8 @@ void rasterizer_vita_merge_resolve(
 		merged.fragment_value_count = run->lightmap_fragment_count;
 		/* the copy draws the untouched triangles merged, the lightmap draw
 		the touched (none: nothing) */
-		if (!halo_native_patch(run->handles[1], &merged, TRUE, vita_merge.scratch, (unsigned long)untouched_count * 3))
+		if (!halo_native_patch(run->handles[1], &merged, TRUE, touched_count ? vita_merge.scratch : NULL,
+			(unsigned long)untouched_count * 3))
 		{
 			vita_merge.kept_runs++;
 			continue;
@@ -1494,6 +1504,7 @@ void rasterizer_vita_merge_resolve(
 			vita_merge.merged_runs++;
 	}
 	halo_native_hold_end();
+	halo_render_subphase_end(47);
 	if (vita_merge.frames >= 300)
 	{
 		void platform_log(char const *format, ...);

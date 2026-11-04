@@ -181,6 +181,8 @@ void rasterizer_vita_merge_end(void);
 void structure_render_merge_touch_all(void);
 static unsigned long structure_merge_touched[MAXIMUM_SURFACES_PER_STRUCTURE / LONG_BITS];
 static boolean structure_merge_touched_all;
+/* (any surface marked this frame) */
+static boolean structure_merge_touched_any;
 static unsigned long structure_merge_marks;
 
 static void structure_merge_touch(long const *surface_indices, long surface_count)
@@ -193,7 +195,10 @@ static void structure_merge_touch(long const *surface_indices, long surface_coun
 		long surface_index = surface_indices[index];
 
 		if (surface_index >= 0 && surface_index < MAXIMUM_SURFACES_PER_STRUCTURE)
+		{
 			structure_merge_touched[surface_index / LONG_BITS] |= 1UL << (surface_index % LONG_BITS);
+			structure_merge_touched_any = TRUE;
+		}
 	}
 }
 
@@ -267,6 +272,29 @@ static void structure_merge_partition(long first_triangle_index, long triangle_c
 	long index;
 
 	*touched_count = *untouched_count = 0;
+	if (triangle_count <= 0)
+		return;
+	if (!structure_merge_touched_all)
+	{
+		/* (no surface of the run's range marked - the run's surfaces are in
+		ascending order: untouched whole, its own indices kept, nothing
+		written) */
+		long low = render.environment_surface_indices[first_triangle_index];
+		long high = render.environment_surface_indices[first_triangle_index + triangle_count - 1];
+		long word;
+		boolean marked = FALSE;
+
+		if (structure_merge_touched_any && low >= 0 && high < MAXIMUM_SURFACES_PER_STRUCTURE)
+		{
+			for (word = low / LONG_BITS; word <= high / LONG_BITS && !marked; word++)
+				marked = structure_merge_touched[word] != 0;
+		}
+		if (!marked)
+		{
+			*untouched_count = triangle_count;
+			return;
+		}
+	}
 	for (index = 0; index < triangle_count; index++)
 	{
 		long surface_index = render.environment_surface_indices[first_triangle_index + index];
@@ -1237,8 +1265,10 @@ void structure_render_lightmaps(
 
 		rasterizer_environment_lightmaps_begin();
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
-		csmemset(structure_merge_touched, 0, sizeof(structure_merge_touched));
+		if (structure_merge_touched_any)
+			csmemset(structure_merge_touched, 0, sizeof(structure_merge_touched));
 		structure_merge_touched_all = FALSE;
+		structure_merge_touched_any = FALSE;
 		rasterizer_vita_merge_begin();
 #endif
 
