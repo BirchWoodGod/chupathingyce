@@ -488,6 +488,8 @@ struct model_made
 	boolean prt_vertices;                   /* (a PRT model's) its vertices' binormal and tangent its transfer (prt_read) */
 };
 
+enum { OBJECT_VARIANT_REGIONS = 8 };
+
 /* one of the scenario's objects' definitions (scenery, crates, machines,
 controls): this engine's scenery or machine, its model; a gear's turn */
 struct object_made
@@ -519,6 +521,16 @@ struct object_made
 	short function_count;
 	char function_names[4][28];
 	short function_mode[4];     /* (this engine's in k: 18 alive (one), 1 body, 2 shield vitality; 0 a script's alone) */
+	/* (a placement's model variant - its permutation data's variant name,
+	0x34 of a scenery or crate placement -: Halo 2's model's variant (0x50,
+	0x38 each), the permutation each of its regions takes; none, each
+	region's first. 01b's broken doors are ss_door_int_mech_large placed as
+	"destroyed": the door region's "destroyed" permutation, drawn and
+	collided with) */
+	unsigned long variant;
+	short variant_region_count;
+	char variant_regions[OBJECT_VARIANT_REGIONS][32];
+	char variant_permutations[OBJECT_VARIANT_REGIONS][32];
 };
 
 /* where one is */
@@ -8656,6 +8668,9 @@ the object's frame left out (its 2D BSPs would not hold), one it moves
 moved (the render model's node, the inverse of its inverse at 0x2C) */
 H2_ALIGN static void explosive_port_write(struct region *r, unsigned long root, struct object_made const *object);
 
+H2_ALIGN static long variant_permutation_index(struct h2_cache *cache, struct object_made const *variant, unsigned long region,
+	unsigned long permutations, long permutation_count, unsigned long size);
+
 H2_ALIGN static boolean object_collision_write(struct build *build, struct region *r, unsigned long root,
 	struct object_made const *object)
 {
@@ -8678,8 +8693,12 @@ H2_ALIGN static boolean object_collision_write(struct build *build, struct regio
 		unsigned long permutation;
 
 		bsp_count[i] = 0;
+		/* (its variant's permutation of the region, else the first) */
 		if (h2_cache_block(cache, regions + 0xC * i + 4, 0x14, &permutations, &permutation) && permutations > 0)
+		{
+			permutation += 0x14 * (unsigned long)variant_permutation_index(cache, object, regions + 0xC * i, permutation, permutations, 0x14);
 			h2_cache_block(cache, permutation + 4, 0x44, &bsp_count[i], &bsp_first[i]);
+		}
 	}
 	for (k = 0; k < (long)(sizeof(collision_nulls) / sizeof(collision_nulls[0])); k++)
 		region_reference(r, root + collision_nulls[k], 0, 0xFFFFFFFFUL);
@@ -11460,12 +11479,39 @@ H2_ALIGN static short model_lod_section(struct h2_cache *cache, unsigned long pe
 	return -1;
 }
 
+/* (a model region's permutation by an object's variant: the index of the
+region's permutation - size bytes each, its name first - named as the
+variant has the region - its name first -, else the first) */
+H2_ALIGN static long variant_permutation_index(struct h2_cache *cache, struct object_made const *variant, unsigned long region,
+	unsigned long permutations, long permutation_count, unsigned long size)
+{
+	char name[64];
+	short k;
+	long n;
+
+	if (!variant || !variant->variant_region_count || !h2_cache_string(cache, h2_cache_read32(cache, region), name, sizeof(name)))
+		return 0;
+	for (k = 0; k < variant->variant_region_count && strcmp(variant->variant_regions[k], name); k++)
+		;
+	for (n = 0; k < variant->variant_region_count && n < permutation_count; n++)
+	{
+		char permutation[64];
+
+		if (h2_cache_string(cache, h2_cache_read32(cache, permutations + size * (unsigned long)n), permutation, sizeof(permutation)) &&
+			!strcmp(permutation, variant->variant_permutations[k]))
+		{
+			return n;
+		}
+	}
+	return 0;
+}
+
 /* a Halo 2 render model (mode) made a model: each region's first
-permutation at its highest detail (regions at 0x1C, 0x10 each, their
+permutation (or the one an object's variant names) at its highest detail (regions at 0x1C, 0x10 each, their
 permutations at 8, 0x10 each, the section at 0xE), its sections at 0x24
 (0x5C each, the geometry 0x10 in), its materials' shaders (0x60, 0x20
 each, the shader at 8); NONE if nothing drawn */
-H2_ALIGN static long model_from_render_model(struct build *build, long tag)
+H2_ALIGN static long model_from_render_model(struct build *build, long tag, struct object_made const *variant)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t;
@@ -11513,7 +11559,8 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag)
 
 		if (!h2_cache_block(cache, regions + 0x10 * i + 8, 0x10, &permutation_count, &permutations) || permutation_count < 1)
 			continue;
-		section = model_lod_section(cache, permutations);
+		section = model_lod_section(cache, permutations +
+			0x10 * (unsigned long)variant_permutation_index(cache, variant, regions + 0x10 * i, permutations, permutation_count, 0x10));
 		if (section < 0 || section >= section_count || done[section])
 			continue;
 		done[section] = 1;
@@ -11652,16 +11699,100 @@ H2_ALIGN static void object_stages_read(struct build *build, struct object_made 
 at 0x34, hlmt, its render model at 0 - its kind, a gear machine's turn:
 machine type 2 at 0x11C, its turns a second at 0xC8, its axis its model's
 thinnest side); NONE if it has no model drawn */
-H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
+/* (an object's variant: the permutation its model's variant so named (0x50,
+0x38 each, its name first) gives each region (0x14, 0x14 each: its name,
+permutations at 8, 0x20 each - name, probability at 8, states at 0xC, 0x18
+each, name first, initial probability at 0x14): the first likely
+permutation, or its state likely from the start - "destroyed"'s door; FALSE
+if the variant takes no region off its first permutation) */
+H2_ALIGN static boolean object_variant_read(struct h2_cache *cache, unsigned long model_address, unsigned long variant,
+	struct object_made *o)
+{
+	long variant_count, region_count, i, r;
+	unsigned long variants, regions;
+
+	o->variant_region_count = 0;
+	if (!variant || !h2_cache_block(cache, model_address + 0x50, 0x38, &variant_count, &variants))
+		return FALSE;
+	for (i = 0; i < variant_count && h2_cache_read32(cache, variants + 0x38 * (unsigned long)i) != variant; i++)
+		;
+	if (i == variant_count || !h2_cache_block(cache, variants + 0x38 * (unsigned long)i + 0x14, 0x14, &region_count, &regions))
+		return FALSE;
+	for (r = 0; r < region_count && o->variant_region_count < OBJECT_VARIANT_REGIONS; r++)
+	{
+		unsigned long region = regions + 0x14 * (unsigned long)r, permutations, states;
+		long permutation_count, state_count, k;
+		char *region_name = o->variant_regions[o->variant_region_count];
+		char *permutation_name = o->variant_permutations[o->variant_region_count];
+
+		if (!h2_cache_string(cache, h2_cache_read32(cache, region), region_name, 32) ||
+			!h2_cache_block(cache, region + 8, 0x20, &permutation_count, &permutations))
+		{
+			continue;
+		}
+		for (k = 0; k < permutation_count; k++)
+		{
+			unsigned char const *probability = h2_cache_at(cache, permutations + 0x20 * (unsigned long)k + 8, 4);
+
+			if (probability && readf(probability) > 0.0f)
+				break;
+		}
+		if (k == permutation_count ||
+			!h2_cache_string(cache, h2_cache_read32(cache, permutations + 0x20 * (unsigned long)k), permutation_name, 32))
+		{
+			continue;
+		}
+		if (h2_cache_block(cache, permutations + 0x20 * (unsigned long)k + 0xC, 0x18, &state_count, &states) && state_count > 0)
+		{
+			unsigned char const *initial = h2_cache_at(cache, states + 0x14, 4);
+
+			if (initial && readf(initial) >= 0.5f)
+				h2_cache_string(cache, h2_cache_read32(cache, states), permutation_name, 32);
+		}
+		if (region_name[0] && permutation_name[0])
+			o->variant_region_count++;
+	}
+	return o->variant_region_count > 0;
+}
+
+H2_ALIGN static short object_for(struct build *build, long tag, boolean machine, unsigned long variant)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t, model_tag;
-	struct object_made *o, *grown;
-	long i, model;
+	struct object_made *o, *grown, chosen;
+	long i, model, render_model;
 
+	if (variant && tag != NONE && h2_cache_tag_get(cache, tag, &t) &&
+		h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + 0x34), &model_tag))
+	{
+		/* (a variant whose regions all take their first permutation, or one
+		the model has not, is the object as it is) */
+		long region_count, k;
+		unsigned long regions;
+		boolean differs = FALSE;
+
+		memset(&chosen, 0, sizeof(chosen));
+		render_model = h2_cache_reference(cache, model_tag.address);
+		if (object_variant_read(cache, model_tag.address, variant, &chosen) && h2_cache_tag_get(cache, render_model, &t) &&
+			h2_cache_block(cache, t.address + 0x1C, 0x10, &region_count, &regions))
+		{
+			for (k = 0; k < region_count && !differs; k++)
+			{
+				long permutation_count;
+				unsigned long permutations;
+
+				if (h2_cache_block(cache, regions + 0x10 * (unsigned long)k + 8, 0x10, &permutation_count, &permutations))
+					differs = variant_permutation_index(cache, &chosen, regions + 0x10 * (unsigned long)k, permutations, permutation_count, 0x10) != 0;
+			}
+		}
+		if (!differs)
+			variant = 0;
+	}
+	else
+		variant = 0;
 	for (i = 0; i < build->object_count; i++)
 	{
-		if (build->objects[i].h2_tag == tag)
+		if (build->objects[i].h2_tag == tag && build->objects[i].variant == variant)
 			return (short)i;
 	}
 	if (build->object_count >= build->object_limit || !h2_cache_tag_get(cache, tag, &t) ||
@@ -11671,7 +11802,7 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 			fprintf(stderr, "h2 level: object %s: no model tag\n", tag != NONE ? h2_cache_tag_name(cache, tag) : "(none)");
 		return NONE;
 	}
-	model = model_from_render_model(build, h2_cache_reference(cache, model_tag.address));
+	model = model_from_render_model(build, h2_cache_reference(cache, model_tag.address), variant ? &chosen : NULL);
 	if (model == NONE)
 	{
 		if (getenv("HALO_H2_DEBUG"))
@@ -11688,6 +11819,19 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 	o->group = machine ? 'mach' : 'scen';
 	o->model = model;
 	snprintf(o->name, sizeof(o->name), "%s", tag_short_name(h2_cache_tag_name(cache, tag)));
+	if (variant)
+	{
+		char variant_name[32] = "";
+
+		o->variant = variant;
+		o->variant_region_count = chosen.variant_region_count;
+		memcpy(o->variant_regions, chosen.variant_regions, sizeof(o->variant_regions));
+		memcpy(o->variant_permutations, chosen.variant_permutations, sizeof(o->variant_permutations));
+		/* (its own tag's name: the object as it is keeps the plain one) */
+		h2_cache_string(cache, variant, variant_name, sizeof(variant_name));
+		snprintf(o->name, sizeof(o->name), "%.40s %.20s", tag_short_name(h2_cache_tag_name(cache, tag)), variant_name);
+		platform_log("h2 level: object %s: its variant's permutations, %d regions", o->name, (int)o->variant_region_count);
+	}
 	/* (its functions: Halo 2's object functions (0x64, 0x20 each: import
 	name at 4, export name at 8); a transparent shader of its model whose
 	animated parameters (its postprocess definition's 0x3C, 0x14 each, the
@@ -11785,7 +11929,10 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 	{
 		char why[160];
 
+		h2_objanim_variant(o->variant_region_count, (char const (*)[32])o->variant_regions,
+			(char const (*)[32])o->variant_permutations);
 		o->anim = h2_objanim_make(cache, tag, why, sizeof(why));
+		h2_objanim_variant(0, NULL, NULL);
 		if (o->anim)
 		{
 			struct model_made *m = &build->models[model];
@@ -12049,6 +12196,7 @@ H2_ALIGN static void objects_gather(struct build *build)
 			unsigned char const *p = h2_cache_at(cache, placements + kinds[k].size * i, H2_PLACEMENT_SIZE);
 			short entry = p ? read16(p) : -1;
 			short object;
+			unsigned long variant;
 			struct object_placed *grown;
 
 			if (entry < 0 || entry >= palette_count)
@@ -12072,9 +12220,17 @@ H2_ALIGN static void objects_gather(struct build *build)
 			/* (a crate whose parts swing - the main crane, the hinge lights,
 			the awnings -: a machine of its nodes, h2_objanim.c, which the
 			physics props turn, ragdolls_props.c) */
+			/* (a scenery's or crate's model variant: its permutation data's
+			variant name, 0x34) */
+			{
+				unsigned char const *v = k < 2 && !getenv("HALO_H2_NO_OBJECT_VARIANTS") ?
+					h2_cache_at(cache, placements + kinds[k].size * i + H2_PLACEMENT_SIZE, 4) : NULL;
+
+				variant = v ? (unsigned long)read32(v) : 0;
+			}
 			object = object_for(build, h2_cache_reference(cache, palette + 0x28 * entry), kinds[k].machine ||
 				(k == 1 && !getenv("HALO_H2_NO_OBJANIM") &&
-					h2_objanim_swings(cache, h2_cache_reference(cache, palette + 0x28 * entry))));
+					h2_objanim_swings(cache, h2_cache_reference(cache, palette + 0x28 * entry))), variant);
 			if (object == NONE)
 				continue;
 			grown = realloc(build->object_placements, (build->placed_object_count + 1) * sizeof(*grown));
