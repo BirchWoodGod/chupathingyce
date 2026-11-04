@@ -67,7 +67,7 @@ enum
 thread: h2_texture_source_park, h2_texture_source_pump) */
 enum
 {
-	PARKED_MAXIMUM = 64
+	PARKED_MAXIMUM = 512   /* (every request slot: a derived read is never made on the cache file thread, whose stack is 16 KB) */
 };
 
 struct parked_read
@@ -392,7 +392,9 @@ static struct dat_entry const *entry_at(unsigned long offset)
 from `from` (an offset in the inflated entry) for `size` into out */
 static boolean entry_read(struct dat_entry const *e, unsigned long from, unsigned long size, unsigned char *out)
 {
-	unsigned char head[4 + 4 * MAXIMUM_CHUNKS];
+	/* (the source's lock held: one read at a time - not on the stack, the
+	cache file thread's is 16 KB, CACHE_FILE_THREAD_STACK_SIZE) */
+	static unsigned char head[4 + 4 * MAXIMUM_CHUNKS];
 	unsigned long chunks, first, last, c, at, done = 0;
 	unsigned char *scratch, *compressed = NULL;
 	unsigned long compressed_capacity = 0;
