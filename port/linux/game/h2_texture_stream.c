@@ -486,6 +486,8 @@ void h2_texture_stream_map_loaded(char const *map_name)
 		else
 		{
 			failed++;
+			platform_log("h2 texture streaming: base of tag %08lx (%s) at %08lx, %ld bytes not read", (unsigned long)source->tag_index,
+				tag_get_name(source->tag_index), (unsigned long)source->bitmap->pixels_offset, source->bitmap->pixels_size);
 			source_undo(source);
 		}
 	}
@@ -506,6 +508,7 @@ void h2_texture_stream_map_loaded(char const *map_name)
 		h2_texture_stream.skipped_kind, h2_texture_stream.skipped_format, h2_texture_stream.skipped_small,
 		h2_texture_stream.skipped_levels, base, h2_texture_stream.skipped_empty, h2_texture_stream.skipped_other,
 		h2_texture_stream.over_block, (unsigned long)failed);
+	h2_texture_stream_report();
 }
 
 void *h2_texture_stream_resident(struct bitmap_data *bitmap)
@@ -557,6 +560,34 @@ unsigned long h2_texture_stream_serial(void)
 void h2_texture_stream_report(void)
 {
 	if (h2_texture_stream.active)
-		platform_log("h2 texture streaming: %ld bases resident (%lu KB), %lu KB of detail in the file",
-			h2_texture_stream.source_count, h2_texture_stream.base_total / 1024, h2_texture_stream.detail_total / 1024);
+	{
+		/* (the resident bases' bytes summed - FNV-1a over each in turn: a
+		level whose bitmaps come from elsewhere - the sidecar, textures.dat
+		at load - shows the same sum as the one that wrote them, or not) */
+		unsigned long hash = 2166136261UL;
+		long i;
+
+		for (i = 0; i < h2_texture_stream.source_count; i++)
+		{
+			struct stream_source const *source = &h2_texture_stream.sources[i];
+			unsigned long k;
+
+			unsigned long one = 2166136261UL;
+
+			if (!source->base)
+				continue;
+			for (k = 0; k < source->base_bytes; k++)
+			{
+				hash = (hash ^ source->base[k]) * 16777619UL;
+				one = (one ^ source->base[k]) * 16777619UL;
+			}
+			/* (HALO_H2_STREAM_SUMS=1: each base's own sum, by tag) */
+			if (getenv("HALO_H2_STREAM_SUMS"))
+				platform_log("h2 texture streaming: base %ld tag %08lx at %08lx, %lu bytes: sum %08lx (%s)", i,
+					(unsigned long)source->tag_index, (unsigned long)source->bitmap->pixels_offset, source->base_bytes, one,
+					tag_get_name(source->tag_index));
+		}
+		platform_log("h2 texture streaming: %ld bases resident (%lu KB, their bytes' sum %08lx), %lu KB of detail in the file",
+			h2_texture_stream.source_count, h2_texture_stream.base_total / 1024, hash, h2_texture_stream.detail_total / 1024);
+	}
 }

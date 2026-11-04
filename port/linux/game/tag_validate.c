@@ -41,6 +41,7 @@ data and which the game takes as models (tag_schema_custom_edition_groups).
 
 #include "cseries.h"
 #include "cache/physical_memory_map.h"
+#include "h2_texture_source.h"
 #include "tag_schema.h"
 #include "tag_relocate.h"
 
@@ -1476,6 +1477,19 @@ static boolean validate_tags_in(
 	tag_validate_globals.file_ranges[0].offset = 0;
 	tag_validate_globals.file_ranges[0].size = file_length < 0 ? 0 : (unsigned long)file_length;
 	tag_validate_globals.file_range_count = 1;
+	/* (a made Halo 2 level: the bitmaps left in MCC's textures.dat have
+	pixels offsets in a range of their own above any level file's length,
+	h2_texture_source.h; the cache file's reads serve them from there) */
+	{
+		int custom_edition_maps_h2_level(char const *map_name);
+
+		if (map_name && custom_edition_maps_h2_level(map_name))
+		{
+			tag_validate_globals.file_ranges[1].offset = H2_TEXTURE_SOURCE_OFFSET_BASE;
+			tag_validate_globals.file_ranges[1].size = H2_TEXTURE_SOURCE_OFFSET_RANGE;
+			tag_validate_globals.file_range_count = 2;
+		}
+	}
 
 	if (!schemas_fit())
 	{

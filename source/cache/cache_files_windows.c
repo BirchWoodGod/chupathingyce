@@ -229,11 +229,20 @@ from nothing and drawn as the buffer's old bytes: the Vita's scrambled
 textures and HUD of Oct 23) */
 int h2_texture_sidecar_owns(long tag_index);
 int h2_texture_sidecar_read(long tag_index, long offset, long size, void *buffer);
+/* (port) a Halo 2 level's bitmap left in MCC's textures.dat, read from
+there at the offset the request names (port/linux/game/h2_texture_source.h) */
+int h2_texture_source_owns(long tag_index, long offset);
+int h2_texture_source_read(long tag_index, long offset, long size, void *buffer);
+/* (a derived bitmap's read parked for the game thread - the load's open of
+the map is there - which finishes it: h2_texture_source_pump) */
+int h2_texture_source_park(long tag_index, long offset, long size, void *buffer, void *request);
+void h2_texture_source_pump(void);
 static struct
 {
 	long tag_index;
 	long size;
 	boolean h2_sidecar;
+	boolean h2_source;
 } cache_request_custom_edition[512];
 
 /* (port) each cache file's copies begun (a new map copied into it, or its
@@ -1626,6 +1635,19 @@ void cache_file_promote_read(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (h2_texture_source.c) a parked request finished: its completion as the
+cache file thread's own */
+void cache_file_request_finish(void *request_pointer, int ok)
+{
+	struct cache_file_request *request = request_pointer;
+
+	__atomic_store_n((volatile boolean *)request->overlapped.hEvent, ok ? TRUE : _cache_file_read_failed, __ATOMIC_RELEASE);
+	request->running = FALSE;
+	__atomic_store_n(&request->pending, FALSE, __ATOMIC_RELEASE);
+}
+#endif
+
 void cache_file_block_until_not_busy(
 	void)
 {
@@ -1638,6 +1660,10 @@ void cache_file_block_until_not_busy(
 	do
 	{
 		SleepEx(0, TRUE);
+#ifdef HALO_LINUX
+		/* (a derived bitmap's parked read: finished here, else never) */
+		h2_texture_source_pump();
+#endif
 		busy = FALSE;
 		for (request_index = 0;
 			request_index < MAXIMUM_SIMULTANEOUS_CACHE_REQUESTS;
@@ -1918,6 +1944,20 @@ short cache_file_read(
 
 		return cache_request_next_free_index();
 	}
+	/* (a Halo 2 level's bitmap left in textures.dat: from there, at the
+	request's offset in the record's own offset space) */
+	boolean h2_source = bitmap && !custom_edition && !pack_read && !h2_sidecar && h2_texture_source_owns(tag_index, offset);
+
+	if (!h2_source && h2_texture_source_owns(tag_index, offset) && getenv("HALO_H2_DAT_DEBUG"))
+		platform_log("h2 textures: tag %08lx's read at %08lx (%ld bytes) not textures.dat's (bitmap %d, custom edition %d, pack %d, sidecar %d)",
+			(unsigned long)tag_index, (unsigned long)offset, size, (int)bitmap, (int)custom_edition, (int)pack_read, (int)h2_sidecar);
+
+	if (h2_source && (blocking || size < 0))
+	{
+		*completion_flag_reference = h2_texture_source_read(tag_index, offset, size, buffer) ? TRUE : _cache_file_read_failed;
+
+		return cache_request_next_free_index();
+	}
 	if (custom_edition && (!bitmap || !custom_edition_reads_on_thread()))
 	{
 		custom_edition_cache_read(tag_index, offset, size, buffer);
@@ -1989,9 +2029,10 @@ short cache_file_read(
 	/* (a Custom Edition map's bitmap: read by the cache file thread from
 	the map's own files, at its own size; a scene pack's, from its file) */
 	cache_request_custom_edition[request_index].tag_index = custom_edition ? tag_index :
-		pack_read ? CACHE_REQUEST_SCENE_PACK : h2_sidecar ? tag_index : NONE;
+		pack_read ? CACHE_REQUEST_SCENE_PACK : h2_sidecar || h2_source ? tag_index : NONE;
 	cache_request_custom_edition[request_index].h2_sidecar = h2_sidecar;
-	cache_request_custom_edition[request_index].size = custom_edition || pack_read || h2_sidecar ? request_size : 0;
+	cache_request_custom_edition[request_index].h2_source = h2_source;
+	cache_request_custom_edition[request_index].size = custom_edition || pack_read || h2_sidecar || h2_source ? request_size : 0;
 	/* (the request is filled in before the cache file thread can see it
 	pending: on the Vita's cores it could see the flag before the fields
 	and read with the slot's last offset, size and completion flag) */
@@ -2459,12 +2500,38 @@ static void cache_file_windows_thread_proc(
 					else if (cache_request_custom_edition[index].h2_sidecar)
 						h2_texture_sidecar_read(cache_request_custom_edition[index].tag_index,
 							(long)best_request->overlapped.Offset, cache_request_custom_edition[index].size, best_request->buffer);
+					else if (cache_request_custom_edition[index].h2_source)
+					{
+						/* (a derived bitmap not made yet: parked - running, so
+						not taken again - for the game thread to make and
+						finish, cache_file_request_finish) */
+						if (h2_texture_source_park(cache_request_custom_edition[index].tag_index,
+							(long)best_request->overlapped.Offset, cache_request_custom_edition[index].size, best_request->buffer,
+							(void *)best_request))
+						{
+							cache_request_custom_edition[index].tag_index = NONE;
+							cache_request_custom_edition[index].h2_source = FALSE;
+							continue;
+						}
+						if (!h2_texture_source_read(cache_request_custom_edition[index].tag_index, (long)best_request->overlapped.Offset,
+							cache_request_custom_edition[index].size, best_request->buffer))
+						{
+							cache_request_custom_edition[index].tag_index = NONE;
+							cache_request_custom_edition[index].h2_source = FALSE;
+							__atomic_store_n((volatile boolean *)best_request->overlapped.hEvent, _cache_file_read_failed,
+								__ATOMIC_RELEASE);
+							best_request->running = FALSE;
+							__atomic_store_n(&best_request->pending, FALSE, __ATOMIC_RELEASE);
+							continue;
+						}
+					}
 					else
 						custom_edition_cache_read(cache_request_custom_edition[index].tag_index,
 							(long)best_request->overlapped.Offset, cache_request_custom_edition[index].size,
 							best_request->buffer);
 					cache_request_custom_edition[index].tag_index = NONE;
 					cache_request_custom_edition[index].h2_sidecar = FALSE;
+					cache_request_custom_edition[index].h2_source = FALSE;
 					__atomic_store_n((volatile boolean *)best_request->overlapped.hEvent, TRUE, __ATOMIC_RELEASE);
 					best_request->running = FALSE;
 					__atomic_store_n(&best_request->pending, FALSE, __ATOMIC_RELEASE);
@@ -3049,6 +3116,9 @@ static short cache_request_next_free_index(
 		{
 			out_of_requests = TRUE;
 		}
+#ifdef HALO_LINUX
+		h2_texture_source_pump();
+#endif
 	}
 
 	return NONE;
@@ -3078,7 +3148,11 @@ static void cache_requests_flush(
 		volatile struct cache_file_request *request = cache_request_get(request_index);
 
 		while (request->pending)
-			;
+		{
+#ifdef HALO_LINUX
+			h2_texture_source_pump();
+#endif
+		}
 	}
 
 	return;

@@ -70,6 +70,31 @@ HALO_H2_WORLD_FROM_MAP needs after it, for its collision BSP read from the
 map as it loads (its reference's unused word; 0: one with its own) */
 unsigned long h2_world_structure_bsp_room(struct scenario_structure_bsp_reference const *reference);
 
+/* (cut 3c) a structure BSP's room - what its world read from the map takes
+in the tag cache, its whole BSP and its materials' vertices - counted from
+the MCC map's section headers and the BSP tag's size, without gathering it
+(tens of ms): an upper bound by a fitted margin, for the header's tag cache
+room (0x730) of a level made without its BSPs gathered. features (may be
+NULL): H2_ROOM_COUNT_FEATURES words, the counts it read (h2_world_load.inc) */
+struct h2_cache;
+enum
+{
+	H2_ROOM_COUNT_FEATURES = 10,
+	/* (the fit, per mille of a byte: of the BSP tag's bytes, a section
+	vertex, a strip index, a decorator vertex at its set's mean model; an
+	upper fit - the least total with every BSP of the 40 MCC levels counted
+	at least its room, h2world-tools/c3/fit2.py - then a margin and a fixed
+	part: on those 90 BSPs the count is 1.10 to 1.6 of the room over 2 MB,
+	1.28 on average; the biggest, 08a's 17.4 MB, counted 25.5 MB) */
+	H2_ROOM_COUNT_TAG_PERMILLE = 1010,
+	H2_ROOM_COUNT_VERTEX_PERMILLE = 12240,
+	H2_ROOM_COUNT_INDEX_PERMILLE = 21810,
+	H2_ROOM_COUNT_DECORATOR_PERMILLE = 32520,
+	H2_ROOM_COUNT_MARGIN_PERCENT = 10,
+	H2_ROOM_COUNT_FIXED_BYTES = 64 * 1024
+};
+unsigned long h2_world_bsp_room_count(struct h2_cache *cache, long bsp, unsigned long *features);
+
 /* (cache_files.c, the BSP read and relocated, before its tag check) its
 world read from the map: the render geometry, and the collision BSP into
 room (the BSP's collision_bsp element pointed at it), so that the check

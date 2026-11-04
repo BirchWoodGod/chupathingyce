@@ -1479,6 +1479,207 @@ void h2_world_structure_bsp_loaded(void)
 	world_collision_install(TRUE);
 }
 
+/* ---------- (cut 3c) a BSP's room counted from the MCC map alone, no
+gather: what world_reserve_measure gives once the BSP is made whole, from
+its section headers and its tag's size - tens of ms, not the gather's
+seconds. Each cluster's and each instance definition's section info: the
+vertices at 0, its resources' strip indices (type 0, primary 0x20: two
+bytes each); an instance counts its definition's again. The tables and the
+collision from the tag's own bytes. The coefficients and the margin are
+fitted on every MCC level's BSPs (the build logs both: "room counted") */
+enum
+{
+	ROOM_COUNT_STRIP_RESOURCE = 0x20,
+	ROOM_COUNT_DECORATOR_SETS = 64
+};
+
+struct room_count_section
+{
+	unsigned long vertices, indices;
+};
+
+H2_ALIGN static void room_count_section(struct h2_cache *cache, unsigned long geometry, struct room_count_section *out)
+{
+	unsigned char const *g = h2_cache_at(cache, geometry, 0x40);
+	long count, i;
+	unsigned long resources;
+
+	out->vertices = out->indices = 0;
+	if (!g || !read32(g + 0x2C))
+		return;
+	out->vertices = (unsigned short)read16(g);
+	if (!h2_cache_block(cache, geometry + 0x38, 16, &count, &resources))
+		return;
+	for (i = 0; i < count; i++)
+	{
+		unsigned char const *r = h2_cache_at(cache, resources + 16 * i, 16);
+
+		if (r && r[0] == 0 && (unsigned short)read16(r + 2) == ROOM_COUNT_STRIP_RESOURCE)
+			out->indices += read32(r + 8) / 2;
+	}
+}
+
+/* the room counted, bytes (0: the BSP not there); features (may be NULL),
+H2_ROOM_COUNT_FEATURES words: the tag's bytes, the clusters' vertices and
+strip indices, the instances' vertices and strip indices, the clusters, the
+instances, the decorators' vertices (their placements at their set's
+biggest model), the BSP's materials, the decorators' vertices at their set's
+mean model */
+unsigned long h2_world_bsp_room_count(struct h2_cache *cache, long bsp, unsigned long *features)
+{
+	struct h2_cache_tag tag;
+	unsigned long clusters, definitions, instances, grids;
+	long cluster_count = 0, definition_count = 0, instance_count = 0, grid_count = 0, i;
+	unsigned long f[H2_ROOM_COUNT_FEATURES];
+	struct room_count_section *defined = NULL;
+	unsigned long long room;
+	unsigned long set_biggest[ROOM_COUNT_DECORATOR_SETS], set_mean[ROOM_COUNT_DECORATOR_SETS];
+	long set_count = 0;
+
+	memset(f, 0, sizeof(f));
+	if (features)
+		memset(features, 0, sizeof(f));
+	if (!cache || bsp < 0 || bsp >= h2_cache_structure_count(cache) ||
+		!h2_cache_tag_get(cache, h2_cache_structure_tag(cache, bsp), &tag))
+	{
+		return 0;
+	}
+	f[0] = tag.size;
+	if (h2_cache_block(cache, tag.address + H2_SBSP_CLUSTERS, H2_CLUSTER_SIZE, &cluster_count, &clusters))
+	{
+		for (i = 0; i < cluster_count; i++)
+		{
+			struct room_count_section c;
+
+			room_count_section(cache, clusters + H2_CLUSTER_SIZE * i, &c);
+			f[1] += c.vertices;
+			f[2] += c.indices;
+		}
+	}
+	if (h2_cache_block(cache, tag.address + H2_SBSP_INSTANCE_DEFINITIONS, H2_INSTANCE_DEFINITION_SIZE, &definition_count,
+			&definitions) &&
+		h2_cache_block(cache, tag.address + H2_SBSP_INSTANCES, H2_INSTANCE_SIZE, &instance_count, &instances) &&
+		definition_count > 0 && (defined = calloc((size_t)definition_count, sizeof(*defined))) != NULL)
+	{
+		for (i = 0; i < definition_count; i++)
+			room_count_section(cache, definitions + H2_INSTANCE_DEFINITION_SIZE * i, &defined[i]);
+		for (i = 0; i < instance_count; i++)
+		{
+			unsigned char const *instance = h2_cache_at(cache, instances + H2_INSTANCE_SIZE * i + 0x34, 2);
+			short d = instance ? read16(instance) : NONE;
+
+			if (d >= 0 && d < definition_count)
+			{
+				f[3] += defined[d].vertices;
+				f[4] += defined[d].indices;
+			}
+		}
+		free(defined);
+	}
+	f[5] = (unsigned long)cluster_count;
+	f[6] = (unsigned long)instance_count;
+	/* (the decorators: their groups' placements, each its set's model's
+indices as vertices, twice as indices - both faces, decorators_add: counted
+at the set's biggest model) */
+	{
+		struct h2_cache_tag scenario;
+		long palette_count = 0;
+		unsigned long palette = 0;
+
+		if (h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) &&
+			h2_cache_block(cache, scenario.address + 0x378, 8, &palette_count, &palette))
+		{
+			for (i = 0; i < palette_count && i < ROOM_COUNT_DECORATOR_SETS; i++)
+			{
+				struct h2_cache_tag set;
+				long model_count = 0, m;
+				unsigned long models;
+
+				set_biggest[i] = set_mean[i] = 0;
+				if (!h2_cache_tag_get(cache, h2_cache_reference(cache, palette + 8 * i), &set) ||
+					!h2_cache_block(cache, set.address + 0x18, 8, &model_count, &models))
+				{
+					continue;
+				}
+				for (m = 0; m < model_count; m++)
+				{
+					unsigned char const *model = h2_cache_at(cache, models + 8 * m, 8);
+					unsigned long indices = model ? (unsigned short)read16(model + 6) : 0;
+
+					if (indices > set_biggest[i])
+						set_biggest[i] = indices;
+					set_mean[i] += indices;
+				}
+				if (model_count > 0)
+					set_mean[i] /= (unsigned long)model_count;
+				/* (a class of quads - grass, types 3 to 5: two crossed, 8
+				vertices a placement; the PC tier's, the Vita's leaves them
+				out - counted all the same) */
+				{
+					long class_count = 0, c;
+					unsigned long classes;
+
+					if (h2_cache_block(cache, set.address + 0x10, 0x14, &class_count, &classes))
+					{
+						for (c = 0; c < class_count; c++)
+						{
+							unsigned char const *class_data = h2_cache_at(cache, classes + 0x14 * c, 0x14);
+							unsigned long type = class_data ? read32(class_data + 4) : 0;
+
+							if (type >= 3 && type <= 5 && set_biggest[i] < 8)
+								set_biggest[i] = 8;
+							if (type >= 3 && type <= 5 && set_mean[i] < 8)
+								set_mean[i] = 8;
+						}
+					}
+				}
+			}
+		}
+		set_count = palette_count < ROOM_COUNT_DECORATOR_SETS ? palette_count : ROOM_COUNT_DECORATOR_SETS;
+	}
+	if (h2_cache_block(cache, tag.address + 0x234, 0x30, &grid_count, &grids))
+	{
+		for (i = 0; i < grid_count; i++)
+		{
+			long group_count = 0, g;
+			unsigned long groups;
+
+			if (!h2_cache_block(cache, grids + 0x30 * i + 0x18, 0x18, &group_count, &groups))
+				continue;
+			for (g = 0; g < group_count; g++)
+			{
+				unsigned char const *group = h2_cache_at(cache, groups + 0x18 * g, 0x18);
+				short count = group ? read16(group + 0xA) : 0;
+				long set_index = group ? (signed char)group[0] : -1;
+
+				/* (a group over 65535 vertices is left out by decorators_add:
+				none counts for more) */
+				if (count > 0 && set_index >= 0 && set_index < set_count)
+				{
+					unsigned long vertices = (unsigned long)count * set_biggest[set_index];
+
+					f[7] += vertices < 65535 ? vertices : 65535;
+					f[9] += (unsigned long)count * set_mean[set_index];
+				}
+			}
+		}
+	}
+	{
+		long materials = 0;
+		unsigned long unused;
+
+		if (h2_cache_block(cache, tag.address + H2_SBSP_MATERIALS, H2_MATERIAL_SIZE, &materials, &unused))
+			f[8] = (unsigned long)materials;
+	}
+	if (features)
+		memcpy(features, f, sizeof(f));
+	/* (fitted: see the build's "room counted" lines) */
+	room = ((unsigned long long)f[0] * H2_ROOM_COUNT_TAG_PERMILLE + (unsigned long long)(f[1] + f[3]) * H2_ROOM_COUNT_VERTEX_PERMILLE +
+		(unsigned long long)(f[2] + f[4]) * H2_ROOM_COUNT_INDEX_PERMILLE + (unsigned long long)f[9] * H2_ROOM_COUNT_DECORATOR_PERMILLE) / 1000;
+	room += room * H2_ROOM_COUNT_MARGIN_PERCENT / 100 + H2_ROOM_COUNT_FIXED_BYTES;
+	return room > 0xFFFFFFFFULL ? 0xFFFFFFFFUL : (unsigned long)((room + 0xFFF) & ~0xFFFULL);
+}
+
 unsigned long h2_world_structure_bsp_room(struct scenario_structure_bsp_reference const *reference)
 {
 	boolean cache_file_is_halo2_level(void);

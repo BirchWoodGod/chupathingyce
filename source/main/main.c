@@ -9809,6 +9809,14 @@ void main_loop(
 		halo_frame_timing(_frame_timing_frame_end, game_in_progress() ? (unsigned long)game_time_get() : 0);
 		if (main_split_report(presented))
 			halo_load_profile_frame_end();
+		/* (port) a Halo 2 level's derived bitmaps the cache file thread
+		parked: made here, on the game thread, with the load's open of the
+		map (h2_texture_source.h) */
+		{
+			void h2_texture_source_pump_tick(void);
+
+			h2_texture_source_pump_tick();
+		}
 		{
 			void halo_net_detail_report(void);
 

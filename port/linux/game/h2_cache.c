@@ -70,6 +70,7 @@ enum
 	H2_MCC_CACHE_VERSION = 13,
 	H2_MCC_HEADER_SIZE = 0x380,
 	H2_MCC_CHUNK_SIZE = 0x40000,
+	H2_TEXTURE_CHUNK_BYTES = 0x40000,   /* (textures.dat: each chunk's inflated bytes, the last chunk's the rest) */
 	H2_CACHE_CHUNKS_KEPT = 8,         /* (the most; chunks_kept_count: 2 on a small C heap) */
 	H2_MCC_MAXIMUM_BYTES = 256 * 1024 * 1024,
 	H2_MCC_SEGMENTS_KEPT = 8,
@@ -980,6 +981,18 @@ H2_ALIGN struct h2_cache *h2_cache_open(
 	return cache;
 }
 
+/* (port) an open of its own, never the load's kept one, whatever the
+thread: a user that holds it on another thread (h2_texture_source.c's
+derived bitmaps, made on the cache file thread) */
+H2_ALIGN struct h2_cache *h2_cache_open_own(
+	char const *maps_directory,
+	char const *name,
+	char *why,
+	long why_size)
+{
+	return cache_open_fresh(maps_directory, name, why, why_size);
+}
+
 H2_ALIGN void h2_cache_close(
 	struct h2_cache *cache)
 {
@@ -1759,7 +1772,30 @@ H2_ALIGN static void *texture_read(
 		if (!scratch || !chunks || chunks >= 4096 || 4 + 4 * chunks > size || sum != size - 4 * (chunks + 1))
 			i = 0, chunks = 1, k.failed = TRUE;
 		at = 4 + 4 * chunks;
-		for (i = 0; i < chunks && !k.failed; i++)
+		/* (an entry's chunks inflate to H2_TEXTURE_CHUNK_BYTES each, the last
+		to the rest: the chunks before the first byte wanted are passed over
+		by arithmetic, not inflated - a level of a texture costs its own
+		chunks alone, however large the levels above it) */
+		if (k.skip >= H2_TEXTURE_CHUNK_BYTES && !k.reduce_log2 && !getenv("HALO_H2_NO_CHUNK_SKIP"))
+		{
+			unsigned long passed = k.skip / H2_TEXTURE_CHUNK_BYTES;
+
+			if (passed > chunks)
+				passed = chunks;
+			for (i = 0; i < (long)passed; i++)
+			{
+				long csize = (long)read_le32(entry + 4 + 4 * i);
+
+				at += (unsigned long)(csize < 0 ? -csize : csize);
+			}
+			/* (the rest of the skip falls in the first chunk inflated: the
+			sink drops it - k.skipped stays 0. HALO_H2_NO_CHUNK_SKIP=1: every
+			chunk inflated, the reference) */
+			k.skip -= passed * H2_TEXTURE_CHUNK_BYTES;
+		}
+		else
+			i = 0;
+		for (; i < chunks && !k.failed; i++)
 		{
 			long csize = (long)read_le32(entry + 4 + 4 * i);
 			z_stream stream;
@@ -1782,6 +1818,11 @@ H2_ALIGN static void *texture_read(
 				status = inflate(&stream, Z_NO_FLUSH);
 				sink_put(&k, scratch, 0x10000 - stream.avail_out);
 			} while (status == Z_OK && !k.failed);
+			/* (HALO_H2_DEBUG_CHUNKS=1: each chunk's bytes, compressed and
+			inflated - whether a level can be reached by chunk arithmetic) */
+			if (getenv("HALO_H2_DEBUG_CHUNKS"))
+				platform_log("h2 cache: textures.dat entry %lu (%lu bytes, %lu chunks): chunk %lu %ld -> %lu", reference, size,
+					chunks, i, csize, stream.total_out);
 			inflateEnd(&stream);
 			if (status != Z_STREAM_END)
 				break;
