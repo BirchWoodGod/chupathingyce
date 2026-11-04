@@ -82,9 +82,10 @@ struct h2_bipeds;
 static unsigned long models_load_bipeds_measure(struct build *build, struct h2_bipeds *bipeds, struct region *tags,
 	unsigned long instances, long tag_count);
 static boolean h2_models_at_load_build(void);
-/* (the room reserved for them: what they took and a quarter more, for a
-builder whose models come out bigger) */
-#define MODELS_LOAD_RESERVE(room) (((room) + (room) / 4 + 0x40000UL + 0xFFFUL) & ~0xFFFUL)
+/* (the room reserved for them: what they took and a little more, for a
+builder whose models come out a little bigger - not much: a campaign level's
+tags, models and structure BSP fill the Vita's large tag cache, 44 MB) */
+#define MODELS_LOAD_RESERVE(room) (((room) + (room) / 32 + 0x10000UL + 0xFFFUL) & ~0xFFFUL)
 
 #include <math.h>
 #include <stdio.h>
