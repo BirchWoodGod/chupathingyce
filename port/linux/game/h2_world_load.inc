@@ -17,6 +17,7 @@ level's as before), the clusters' visibility (every run drawn).
 */
 
 #include "h2_world.h"
+#include <stddef.h>
 #include "rasterizer/rasterizer_geometry.h"
 #include "bitmaps/bitmap_group.h"
 #include "structures/structure_bsp_definitions.h"
@@ -62,6 +63,41 @@ void halo_d3d_buffer_in_place(const void *buffer, int in_place);
 /* (world_gather_begin) the BSP's lightmap found: its clusters' and
 instances' pages read */
 static boolean world_lightmaps_begun;
+
+/* the level's map, open from one BSP's read to the next (world_load) */
+static struct h2_cache *world_cache;
+static char world_cache_name[64], world_cache_directory[512];
+
+/* (the passes) the map's chunks let go between sections once they hold
+this much - the Vita's C heap; a section's tags are read again when
+touched (its neighbours' chunk, mostly) */
+enum
+{
+	WORLD_SEGMENTS_HELD = 1024 * 1024
+};
+
+/* the shaders a BSP's world may name (the build made for the read has
+room for these alone: struct build's shaders are last) */
+enum
+{
+	WORLD_MAXIMUM_SHADERS = 256
+};
+
+/* the C heap at a step of the read, and the map's chunks inflated so far
+(HALO_H2_DEBUG, or always on the Vita: its C heap is the read's limit) */
+static void world_memory_mark(struct build *build, char const *step)
+{
+	unsigned long inflated = 0, evicted = 0;
+	char when[96];
+
+#ifndef HALO_VITA
+	if (!getenv("HALO_H2_DEBUG"))
+		return;
+#endif
+	h2_cache_segment_counts(build->cache, &inflated, &evicted);
+	snprintf(when, sizeof(when), "h2 world: %s (%lu chunks inflated)", step, inflated);
+	platform_memory_log(when, h2_cache_name(build->cache));
+}
 
 /* (each lightmap page's block, kept from world to world: h2_world is
 cleared at each read) */
@@ -193,7 +229,7 @@ H2_ALIGN static short world_shader_index(struct build *build, long tag)
 	for (i = 0; i < build->shader_count; i++)
 		if (build->shaders[i].h2_tag == tag)
 			return (short)i;
-	if (build->shader_count >= MAXIMUM_SHADERS || !h2_cache_tag_get(build->cache, tag, &t))
+	if (build->shader_count >= WORLD_MAXIMUM_SHADERS || !h2_cache_tag_get(build->cache, tag, &t))
 		return NONE;
 	s = &build->shaders[build->shader_count];
 	memset(s, 0, sizeof(*s));
@@ -270,6 +306,7 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 		struct section s;
 		struct placed_page *page = page_neutral(build);
 
+		h2_cache_trim_past(cache, WORLD_SEGMENTS_HELD);
 		if (i < cluster_info_count)
 		{
 			unsigned char const *info = h2_cache_at(cache, cluster_info + 4 * i, 4);
@@ -305,7 +342,10 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 	}
 	for (i = 0; i < instance_count && definition_sections && definition_read && !build->result->why[0]; i++)
 	{
-		unsigned char const *instance = h2_cache_at(cache, instances + H2_INSTANCE_SIZE * i, H2_INSTANCE_SIZE);
+		unsigned char const *instance;
+
+		h2_cache_trim_past(cache, WORLD_SEGMENTS_HELD);
+		instance = h2_cache_at(cache, instances + H2_INSTANCE_SIZE * i, H2_INSTANCE_SIZE);
 		short definition = read16(instance + 0x34);
 		float matrix[13];
 		struct section *s;
@@ -348,11 +388,14 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 	BSP 0: 80,000 of its 168,000 triangles), as level_gather adds them */
 	if (!build->result->why[0] && !getenv("HALO_H2_WORLD_NO_DECORATORS"))
 	{
+		h2_cache_trim(cache);
 		build->adding_decorators = TRUE;
 		decorators_add(build);
 		build->adding_decorators = FALSE;
 	}
 	/* (something skipped for want of memory: the passes would not agree) */
+	if (h2_cache_memory_failed(cache) && !build->world_trouble)
+		build->world_trouble = "out of memory for the map's tags";
 	if (build->world_trouble && !build->result->why[0])
 		build_fail(build, build->world_trouble);
 	return !build->result->why[0];
@@ -665,7 +708,8 @@ H2_ALIGN static boolean world_collision_into(struct build *build, unsigned char 
 	if (r.b.failed || !collision_convert(build, &r, element, h2, NONE) || r.b.failed || r.b.data != room)
 	{
 		platform_log("h2 world: the collision BSP %s (the level's room %lu bytes, %lu used)",
-			r.b.failed ? "read from the map does not fit" : "cannot be read from the map", room_size, r.b.size);
+			r.b.failed ? "read from the map does not fit" : h2_cache_memory_failed(build->cache) ?
+			"cannot be read from the map: out of memory for its tags" : "cannot be read from the map", room_size, r.b.size);
 		return FALSE;
 	}
 	memcpy(bsp_element, room + element, 0x60);
@@ -771,12 +815,13 @@ H2_ALIGN static boolean world_gather_room(struct build *build, unsigned char *ro
 	boolean ok;
 	long i;
 
-	platform_memory_log("h2 world: before the count", h2_cache_name(build->cache));
+	world_memory_mark(build, "before the count");
 	build->world_counting = TRUE;
 	ok = world_gather_pass(build);
 	build->world_counting = FALSE;
 	h2_world.us_count = vita_host_time_us() - started;
-	platform_memory_log("h2 world: counted", h2_cache_name(build->cache));
+	world_memory_mark(build, "counted");
+	h2_cache_trim(build->cache);
 	if (!ok)
 		return FALSE;
 	build->world_counted = build->ce_material_count;
@@ -789,7 +834,8 @@ H2_ALIGN static boolean world_gather_room(struct build *build, unsigned char *ro
 	ok = world_gather_pass(build);
 	build->world_placing = FALSE;
 	h2_world.us_fill = vita_host_time_us() - started;
-	platform_memory_log("h2 world: filled", h2_cache_name(build->cache));
+	world_memory_mark(build, "filled");
+	h2_cache_trim(build->cache);
 	if (!ok)
 		return FALSE;
 	if (build->ce_material_count != build->world_counted)
@@ -860,12 +906,34 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 	memset(&h2_world, 0, sizeof(h2_world));
 	if (!h2_world_enabled() || !maps_directory)
 		return;
-	build = calloc(1, sizeof(*build));
+#if defined(HALO_VITA)
+	platform_memory_log("h2 world: begun", name);
+#else
+	if (getenv("HALO_H2_DEBUG"))
+		platform_memory_log("h2 world: begun", name);
+#endif
+	/* (a build with room for the world's shaders alone: the builder's 1024
+	are 1.9 MB of the 2 MB, and a BSP has under 200) */
+	build = calloc(1, offsetof(struct build, shaders) + WORLD_MAXIMUM_SHADERS * sizeof(struct shader));
 	if (!build)
 		return;
 	memset(&result, 0, sizeof(result));
 	build->result = &result;
-	build->cache = h2_cache_open(maps_directory, name, why, sizeof(why));
+	/* (the map kept open from one of the level's BSPs to the next, trimmed
+	to its tables between: opened again at a switch during play, it took
+	the C heap the play had little of) */
+	if (world_cache && (strcmp(world_cache_name, name) || strcmp(world_cache_directory, maps_directory)))
+	{
+		h2_cache_close(world_cache);
+		world_cache = NULL;
+	}
+	if (!world_cache)
+	{
+		world_cache = h2_cache_open(maps_directory, name, why, sizeof(why));
+		snprintf(world_cache_name, sizeof(world_cache_name), "%s", name);
+		snprintf(world_cache_directory, sizeof(world_cache_directory), "%s", maps_directory);
+	}
+	build->cache = world_cache;
 	if (!build->cache)
 	{
 		platform_log("h2 world: %s.map cannot be read: %s", name, why);
@@ -875,7 +943,7 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 	why[0] = 0;
 	build->world_loading = TRUE;
 	started = vita_host_time_us();
-	platform_memory_log("h2 world: begun", name);
+	world_memory_mark(build, "opened");
 	h2_world.room_contiguous = room && platform_is_contiguous(room);
 	ok = h2_cache_structure_load(build->cache, bsp, &build->sbsp, &build->lightmap, why, sizeof(why));
 	/* (the collision first, into the BSP's room: before the geometry's
@@ -883,8 +951,24 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 	if (ok && room && !(ok = world_collision_into(build, room, room_size, bsp_element, &collision_used)))
 		snprintf(why, sizeof(why), "its collision BSP not read");
 	h2_world.us_collision = vita_host_time_us() - started;
+	/* (the tags the conversion touched, inflated chunk by chunk into the C
+	heap: let go between the steps - nothing of them is held across) */
+	h2_cache_trim(build->cache);
+	world_memory_mark(build, "collision made");
+	if (ok && h2_cache_memory_failed(build->cache))
+	{
+		ok = FALSE;
+		snprintf(why, sizeof(why), "out of memory for the map's tags (the collision BSP)");
+	}
 	if (ok && !(ok = world_gather_begin(build)))
 		snprintf(why, sizeof(why), "its materials not read");
+	/* (the shaders' and the lightmap's chunks: the shaders are copied) */
+	h2_cache_trim(build->cache);
+	if (ok && h2_cache_memory_failed(build->cache))
+	{
+		ok = FALSE;
+		snprintf(why, sizeof(why), "out of memory for the map's tags (the shaders)");
+	}
 	/* (a level with no world of its own: the geometry into the BSP's room,
 	in two passes; a level with one: into memory of its own, in one) */
 	if (ok && !(ok = room ? world_gather_room(build, room, room_size, collision_used, why, sizeof(why)) : world_gather_pass(build)) &&
@@ -974,9 +1058,14 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 	if (!h2_world.loaded)
 		platform_log("h2 world: %s: its world not read (%s): the level's own drawn", name, result.why[0] ? result.why : why);
 	world_build_free(build);
-	h2_cache_close(build->cache);
+	h2_cache_trim(build->cache);
 	free(build);
+#if defined(HALO_VITA)
 	platform_memory_log("h2 world: done", name);
+#else
+	if (getenv("HALO_H2_DEBUG"))
+		platform_memory_log("h2 world: done", name);
+#endif
 }
 
 /* the maps folder the levels resolve in, and the level whose world was read

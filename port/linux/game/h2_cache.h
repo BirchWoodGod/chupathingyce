@@ -145,6 +145,12 @@ short h2_cache_address_source(
 
 /* (MCC) the inflated data dropped: what h2_cache_at gave before is no
 longer valid; later reads inflate again what they want */
+/* h2_cache_trim when the segments hold more than bytes (where nothing
+h2_cache_at gave is held): TRUE if they were let go */
+boolean h2_cache_trim_past(
+	struct h2_cache *cache,
+	unsigned long bytes);
+
 void h2_cache_trim(
 	struct h2_cache *cache);
 
@@ -235,6 +241,11 @@ void h2_cache_segment_budget(
 	struct h2_cache *cache,
 	unsigned long bytes);
 /* (logs) the chunks inflated and the segments let go, its shared maps' added */
+/* whether a read of the tags gave nothing for want of memory since last
+asked (a segment not made): the reads give NULL alike for a damaged map */
+boolean h2_cache_memory_failed(
+	struct h2_cache *cache);
+
 void h2_cache_segment_counts(
 	struct h2_cache const *cache,
 	unsigned long *inflated,

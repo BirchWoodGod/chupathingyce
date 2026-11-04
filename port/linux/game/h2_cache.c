@@ -136,6 +136,9 @@ struct h2_cache
 	are let go (0: kept for the cache's life), what they hold now, and how
 	many chunks were inflated (again) */
 	unsigned long segment_budget, segment_bytes, inflated, evicted;
+	/* (h2_cache_memory_failed) a segment or its table not made for want of
+	memory: a read of the tags silently gave nothing */
+	boolean memory_failed;
 };
 
 /* ---------- private code */
@@ -342,8 +345,14 @@ H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned
 
 		return file_read_at(cache->files[0], cache->chunk_offsets[k], out, n) ? n : 0;
 	}
-	if (csize < 2 || csize > H2_MCC_CHUNK_SIZE * 2 || !file_read_at(cache->files[0], cache->chunk_offsets[k], cache->compressed, csize))
+	/* (the compressed chunk's buffer: made again after a trim let it go) */
+	if (!cache->compressed)
+		cache->compressed = malloc(H2_MCC_CHUNK_SIZE * 2);
+	if (!cache->compressed || csize < 2 || csize > H2_MCC_CHUNK_SIZE * 2 ||
+		!file_read_at(cache->files[0], cache->chunk_offsets[k], cache->compressed, csize))
+	{
 		return 0;
+	}
 	memset(&stream, 0, sizeof(stream));
 	if (inflateInit2(&stream, -15) != Z_OK)
 		return 0;
@@ -427,7 +436,10 @@ H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long o
 		struct mcc_segment *grown = realloc(cache->segments, grown_capacity * sizeof(*grown));
 
 		if (!grown)
+		{
+			cache->memory_failed = TRUE;
 			return NULL;
+		}
 		cache->segments = grown;
 		cache->segment_capacity = grown_capacity;
 	}
@@ -438,7 +450,10 @@ H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long o
 	if (!segment->data)
 		segment->data = malloc(segment->size ? segment->size : 1);
 	if (!segment->data)
+	{
+		cache->memory_failed = TRUE;
 		return NULL;
+	}
 	for (at = start; at < end; )
 	{
 		if (at < H2_MCC_HEADER_SIZE)
@@ -1709,11 +1724,40 @@ H2_ALIGN void h2_cache_trim(
 	for (i = 0; i < cache->segment_count; i++)
 		segment_release(cache, &cache->segments[i]);
 	cache->segment_count = 0;
+	cache->segment_last = -1;
+	/* (and the chunk buffers, made again when next needed: a cache kept
+	open between a level's BSPs holds the C heap only for its tables) */
+	free(cache->compressed);
+	cache->compressed = NULL;
+	free(cache->chunk_scratch);
+	cache->chunk_scratch = NULL;
+	cache->chunk_scratch_index = (unsigned long)-1;
 	for (k = 0; k < H2_RESOURCE_FILES; k++)
 	{
 		if (cache->shared[k])
 			h2_cache_trim(cache->shared[k]);
 	}
+}
+
+H2_ALIGN boolean h2_cache_trim_past(
+	struct h2_cache *cache,
+	unsigned long bytes)
+{
+	unsigned long held;
+	short k;
+
+	if (!cache || !cache->mcc)
+		return FALSE;
+	held = cache->segment_bytes;
+	for (k = 0; k < H2_RESOURCE_FILES; k++)
+	{
+		if (cache->shared[k])
+			held += cache->shared[k]->segment_bytes;
+	}
+	if (held <= bytes)
+		return FALSE;
+	h2_cache_trim(cache);
+	return TRUE;
 }
 
 
@@ -1874,6 +1918,24 @@ H2_ALIGN void h2_cache_segment_budget(
 		if (cache->shared[k])
 			h2_cache_segment_budget(cache->shared[k], bytes);
 	}
+}
+
+H2_ALIGN boolean h2_cache_memory_failed(
+	struct h2_cache *cache)
+{
+	boolean failed;
+	short k;
+
+	if (!cache)
+		return FALSE;
+	failed = cache->memory_failed;
+	cache->memory_failed = FALSE;
+	for (k = 0; k < H2_RESOURCE_FILES; k++)
+	{
+		if (cache->shared[k] && h2_cache_memory_failed(cache->shared[k]))
+			failed = TRUE;
+	}
+	return failed;
 }
 
 H2_ALIGN void h2_cache_segment_counts(

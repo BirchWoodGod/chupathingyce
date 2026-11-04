@@ -675,7 +675,6 @@ struct build
 		float density, distance, depth, color[3];
 	} planar_fogs[H2_MAXIMUM_PLANAR_FOGS];
 	short *material_shader;     /* each one's shader, or NONE */
-	struct shader shaders[MAXIMUM_SHADERS];
 	long shader_count;
 	struct bitmap *bitmaps;
 	long bitmap_count;
@@ -749,6 +748,10 @@ struct build
 	long decal_count;
 	short decal_palette[MAXIMUM_DECAL_PALETTE];     /* each entry's decal, NONE none */
 	long decal_palette_count;
+	/* (last: the world read from the map at a level's load makes a build
+	with room for fewer - h2_world_load.inc's WORLD_MAXIMUM_SHADERS - and
+	nothing past them, the Vita's C heap being the read's limit) */
+	struct shader shaders[MAXIMUM_SHADERS];
 };
 
 /* a structure BSP of the level: what level_gather gathered of it, until
@@ -7350,6 +7353,39 @@ H2_ALIGN static struct placed_page *page_of_cluster_light(struct build *build, u
 	return made;
 }
 
+/* a page that could not be placed (not read, no room in an atlas), remembered
+as such: asked again it is the neutral patch again - the world read from the
+map in two passes (h2_world_load.inc) must get the same answer in both */
+enum
+{
+	PAGE_NOT_PLACED = -2
+};
+
+H2_ALIGN static struct placed_page *page_not_placed(struct build *build, long page, long palette)
+{
+	if (build->placed_count >= build->placed_capacity)
+	{
+		long capacity = build->placed_capacity ? build->placed_capacity * 2 : 64;
+		struct placed_page *grown = realloc(build->placed, capacity * sizeof(*grown));
+
+		if (grown)
+		{
+			build->placed = grown;
+			build->placed_capacity = capacity;
+		}
+	}
+	if (build->placed_count < build->placed_capacity)
+	{
+		struct placed_page *p = &build->placed[build->placed_count++];
+
+		memset(p, 0, sizeof(*p));
+		p->page = page;
+		p->palette = palette;
+		p->atlas = PAGE_NOT_PLACED;
+	}
+	return page_neutral(build);
+}
+
 H2_ALIGN static struct placed_page *page_place(struct build *build, long page, long palette)
 {
 	long i, x, y, w, h;
@@ -7366,7 +7402,7 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 	for (i = 0; i < build->placed_count; i++)
 	{
 		if (build->placed[i].page == page && build->placed[i].palette == palette)
-			return &build->placed[i];
+			return build->placed[i].atlas == PAGE_NOT_PLACED ? page_neutral(build) : &build->placed[i];
 	}
 	image = h2_cache_at(build->cache, build->pages + IMAGE_SIZE(build) * page, IMAGE_SIZE(build));
 	colors = h2_cache_at(build->cache, build->palettes + 0x400 * palette, 0x400);
@@ -7385,7 +7421,7 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 		if (!bgra || got < (unsigned long)w * h * 4)
 		{
 			free(bgra);
-			return page_neutral(build);
+			return page_not_placed(build, page, palette);
 		}
 		indices = bgra;
 		colors = NULL;
@@ -7414,12 +7450,12 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 	else
 	{
 		if (!colors || read16(image + 0xC) != 18)
-			return page_neutral(build);
+			return page_not_placed(build, page, palette);
 		indices = malloc((unsigned long)w * h);
 		if (!indices || !h2_cache_resource_read(build->cache, read32(image + 0x1C), indices, (unsigned long)w * h))
 		{
 			free(indices);
-			return page_neutral(build);
+			return page_not_placed(build, page, palette);
 		}
 	}
 	{
@@ -7442,7 +7478,7 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 		{
 			free(light);
 			free(indices);
-			return page_neutral(build);
+			return page_not_placed(build, page, palette);
 		}
 		for (v = 0; v < h; v++)
 		{
