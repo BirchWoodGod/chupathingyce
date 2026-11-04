@@ -166,12 +166,13 @@ static struct bitmap_data *h2_hud_bitmap(long tag)
 /* the level's HUD made from its MCC map: its file's path (FALSE: the level's own file and bitmaps are used) */
 static boolean h2_hud_make_at_load(char const *level, char *path, long path_size)
 {
-	char const *setting = getenv("HALO_H2_HUD_AT_LOAD");
 	struct h2_hud_loaded_image *images;
 	long count, k;
 
 	h2_hud_loaded_discard();
-	if (!setting || !*setting || !strcmp(setting, "0") || !h2_hud_make_loaded(level, path, path_size, &images, &count))
+	/* (HALO_H2_HUD_AT_LOAD; its default h2_level.h's) */
+	if (!h2_level_switch("HALO_H2_HUD_AT_LOAD", H2_LEVEL_HUD_AT_LOAD_DEFAULT) ||
+		!h2_hud_make_loaded(level, path, path_size, &images, &count))
 		return FALSE;
 	for (k = 0; k < count && h2_hud_loaded.count < H2_HUD_LOADED_MAXIMUM; k++)
 	{

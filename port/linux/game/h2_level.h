@@ -49,6 +49,27 @@ enum
 	pause menu's fonts, the menu's bytes alone (H2_MENU_FILE_VERSION 19), so a
 	level made at 274 is current but for its menu, made again alone */
 	H2_LEVEL_WORLD_OLDEST = 274 + 5000 + 100 * 1,
+	/* the parts a level made now leaves to load time (feat/h2-no-rebuild-switch,
+	Nov 4 2026): each read from the player's MCC map as the level loads, nothing
+	of it in the made level, on the way to no made level at all (the builder
+	goes once every part is made at load: feat/h2-level-at-load). Each has a
+	switch (HALO_H2_<PART>: "1" on, "0" off, h2_level_switch) and its default
+	here, one line a part: flip one when its lane has proven it (the level says
+	for itself which parts it carries - the header's 'h2lt' ranges, 'h2kt'
+	record and BSP room -, so a level made before a flip plays as it was). A
+	part off by default is not yet proven on 1.2.0 (PLAN.md) */
+	H2_LEVEL_WORLD_FROM_MAP_DEFAULT = 1,    /* HALO_H2_WORLD_FROM_MAP: the world (feat/h2-world-direct, merged) */
+	/* HALO_H2_MODELS_AT_LOAD: bipeds', weapons', vehicles', objects' models (steps
+	5-7, merged). OFF until proven: on 1.2.0 e48854ad4 the tick-hash A/B of a level
+	with its models at load against one with them built in is IDENTICAL on Lockout
+	but DIFFERENT on Zanzibar (first person weapons from tick 19, effects, objects
+	from 383; the world at load alone is IDENTICAL there), and on the Vita the
+	first-person weapon does not draw on the at-load Lockout, and Cairo's makers
+	run out of the 44 MB tag cache (the lead / PLAN.md, Nov 4). The models lane's;
+	flip this 0 to 1 when the first-person weapon fix lands and the A/B holds */
+	H2_LEVEL_MODELS_AT_LOAD_DEFAULT = 0,
+	H2_LEVEL_KIT_AT_LOAD_DEFAULT = 0,       /* HALO_H2_KIT_AT_LOAD: the kit's tags filled from h2kit.pack (A/B of this lane pending) */
+	H2_LEVEL_HUD_AT_LOAD_DEFAULT = 0,       /* HALO_H2_HUD_AT_LOAD: the HUD's sheets from the map (the HUD lane's) */
 	/* the made level's header (CACHE_HEADER_SIZE, 0x800): this builder's
 	fields 0x700-0x734 (0x704 the world's stamp), 0x738 the shared library's
 	identity (feat/h2-globals-direct), and the part table at 0x740: 'h2pt',
@@ -200,6 +221,10 @@ boolean h2_level_build(
 	char const *name,
 	char const *output_path,
 	struct h2_level_build_result *result);
+
+/* a part's switch (HALO_H2_<PART> above): "1" on, "0" (or another word) off,
+unset or empty its default */
+boolean h2_level_switch(char const *name, boolean default_on);
 
 /* (game_manager.c) a made level's header (its first 0x720 bytes): made by this game at all (its stamp is there), and by this builder */
 boolean h2_level_header_is_made(unsigned char const *header);
