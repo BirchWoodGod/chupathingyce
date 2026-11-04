@@ -175,6 +175,12 @@ struct h2_biped_host
 	unsigned long index_table;
 	long first_buffer;
 	long first_index_buffer;
+	/* (models at load, feat/h2-models-at-load: h2_level.c's
+	h2_models_load.inc) models_only: only the bipeds' render models,
+	animation graphs and collision models written - no globals, shaders or
+	biped tags - as a level's models are made again from its MCC map at
+	load. 0 (FALSE) as every host is made */
+	boolean models_only;
 };
 
 /* the models gathered */

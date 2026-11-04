@@ -4661,8 +4661,13 @@ H2_ALIGN boolean h2_bipeds_write(
 	short b;
 	boolean spartan = FALSE;
 
-	overshield_count = 0;
-	globals_write(host, kit_globals);
+	/* (models at load: the models alone - the rest of the level's bipeds'
+	tags, the globals' values, are the level's own) */
+	if (!host->models_only)
+	{
+		overshield_count = 0;
+		globals_write(host, kit_globals);
+	}
 	if (!bipeds)
 		return TRUE;
 	/* (the stock biped's collision model: its reference's tag id) */
@@ -4686,11 +4691,14 @@ H2_ALIGN boolean h2_bipeds_write(
 		{
 			struct made_biped const *model = &bipeds->bipeds[biped->shares];
 
+			if (host->models_only)
+				continue;
 			if (!biped_write(&local, biped, model, GRAPH_TAG(&bipeds->bipeds[model->graph_of]), kit_biped, TRUE))
 				return FALSE;
 			continue;
 		}
-		shaders_write(&local, biped);
+		if (!host->models_only)
+			shaders_write(&local, biped);
 		if (!model_write(&local, biped))
 		{
 			platform_log("h2 bipeds: %s: its model not written", biped->name);
@@ -4737,6 +4745,8 @@ H2_ALIGN boolean h2_bipeds_write(
 			deep_copy(host, halo_tag_layout_root('coll'), root, 0);
 			host->set_root(c, biped->first_tag + _tag_collision, root);
 		}
+		if (host->models_only)
+			continue;
 		if (!biped_write(&local, biped, biped, GRAPH_TAG(&bipeds->bipeds[biped->graph_of]), kit_biped, collision))
 		{
 			platform_log("h2 bipeds: %s: its biped tag not written", biped->name);
@@ -4745,6 +4755,8 @@ H2_ALIGN boolean h2_bipeds_write(
 		if (b == H2_BIPED_SPARTAN)
 			spartan = TRUE;
 	}
+	if (host->models_only)
+		return !host->failed(c);
 	/* (tests: HALO_H2_BIPED_SHOWCASE="x,y,z,yaw": each biped made placed in
 	the scenario there, side by side, coloured - a still model to look at,
 	where players come and go) */

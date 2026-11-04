@@ -20686,3 +20686,8 @@ boolean h2_level_header_stamp_current(unsigned char const *header)
 	return read32(header + 0x700) == 'h2lv' &&
 		h2_level_world_stamp_current(read32(header + 0x704));
 }
+
+/* (port) the level's models and animations made again from its MCC map at
+load (h2_models_load.inc, feat/h2-models-at-load; HALO_H2_MODELS_AT_LOAD) */
+extern long halo_loaded_tag_count;
+#include "h2_models_load.inc"

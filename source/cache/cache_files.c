@@ -2011,6 +2011,14 @@ long scenario_tags_load(
 
 				h2_bipeds_globals_map_loaded(stripped_scenario_name);
 			}
+			/* port: a Halo 2 level's models and animations made again from
+			its MCC map, HALO_H2_MODELS_AT_LOAD=1 (port/linux/game/
+			h2_models_load.inc) */
+			{
+				extern void h2_models_map_loaded(char const *map_name);
+
+				h2_models_map_loaded(stripped_scenario_name);
+			}
 #endif
 		}
 		/* port: a map refused is closed for the next to open */
