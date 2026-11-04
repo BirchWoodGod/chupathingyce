@@ -306,6 +306,20 @@ void halo_tick_hash_after_tick(void)
 			}
 			else if (mask && name && !strcmp(name, "objects"))
 				allocation_hash = halo_tick_hash_live_objects();
+			else if (mask && name && !strcmp(name, "effect") && allocation_size > 0x38 && (allocation_size - 0x38) % 0xFC == 0)
+			{
+				/* (each effect datum's particle_counts, its last 32 bytes:
+				particles spawn frame-side, so the first shot's effect counts
+				5 in one run and 4 in another - the drift two runs of one
+				build showed at tick 13 - and nothing reads them back into the
+				simulation; effects.c's effect_datum, 0xFC bytes after the
+				data array's 0x38) */
+				unsigned long datum, datums = (allocation_size - 0x38) / 0xFC;
+
+				allocation_hash = hash_words(0xCBF29CE484222325ULL, words, 0x38 / 4);
+				for (datum = 0; datum < datums; datum++)
+					allocation_hash = hash_words(allocation_hash, words + (0x38 + 0xFC * datum) / 4, (0xFC - 32) / 4);
+			}
 			else if (halo_game_state_allocation_is_lruv_cache(index) && allocation_size >= 0x28)
 			{
 				/* (an lruv cache's two procs, at 0x20 and 0x24, are code
