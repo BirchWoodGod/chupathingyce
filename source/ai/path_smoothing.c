@@ -650,6 +650,13 @@ void path_smooth(
 	memcpy(path_smooth_memo.smoothed_steps, smoothed_steps, (size_t)*smoothed_step_count * sizeof(*smoothed_steps));
 	path_smooth_memo.finish_out = *steps_finish_path;
 	path_smooth_memo.misses++;
+	if ((path_smooth_memo.misses & 255) == 0)
+	{
+		void platform_log(const char *format, ...);
+
+		platform_log("path smoothing: %lu smoothed, %lu given again from the last (HALO_PATH_SMOOTH_MEMO)",
+			path_smooth_memo.misses, path_smooth_memo.hits);
+	}
 	pthread_mutex_unlock(&path_smooth_memo_lock);
 }
 
