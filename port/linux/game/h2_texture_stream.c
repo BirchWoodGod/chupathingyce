@@ -289,6 +289,18 @@ static boolean source_make(struct bitmap_data *bitmap, long tag_index, unsigned 
 		h2_texture_stream.skipped_empty++;
 		return FALSE;
 	}
+	/* (port) a bitmap whose pixels are a sidecar's - the effects' pixel cache's
+	sprite sheets (h2_texture_sidecar.h): read whole from that file, which
+	takes no offset into them - stays resident whole */
+	{
+		int h2_texture_sidecar_owns(long tag_index);
+
+		if (h2_texture_sidecar_owns(tag_index))
+		{
+			h2_texture_stream.skipped_other++;
+			return FALSE;
+		}
+	}
 	while ((largest >> dropped) > base && dropped < MAXIMUM_DROPPED)
 		dropped++;
 	if (largest <= base || (largest >> dropped) > base || (long)dropped > (long)bitmap->mipmap_count)
