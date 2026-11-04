@@ -83,9 +83,10 @@ static unsigned long models_load_bipeds_measure(struct build *build, struct h2_b
 	unsigned long instances, long tag_count);
 static boolean h2_models_at_load_build(void);
 static unsigned long models_load_weapons_measure(struct build *build, struct region *tags, unsigned long instances, long tag_count,
-	long model_first, long first, long end, long weapons_first, long shader_first, long soso_first, short const *shader_soso);
+	long model_first, long first, long end, long weapons_first, boolean objects, long shader_first, long soso_first, short const *shader_soso);
 static boolean models_load_record_write(struct region *tags, unsigned long instances, long tag_count, char const *level_name,
-	long models_first, long models_count, long weapons_first);
+	long models_first, long models_count, long weapons_first, long object_collision_first, long object_collision_count,
+	long objcoll_first, long objcoll_count);
 
 /* (the room reserved for them: what they took and a little more, for a
 builder whose models come out a little bigger - not much: a campaign level's
@@ -1046,10 +1047,16 @@ static struct
 	unsigned long bytes_out, bytes_in;
 } spill;
 
+/* (h2_models_load.inc: the objects gathered as a level loads - no spill
+file then, the models stay in memory) */
+static boolean spill_suspended = FALSE;
+
 H2_ALIGN static boolean spill_enabled(void)
 {
 	static int enabled = -1;
 
+	if (spill_suspended)
+		return FALSE;
 	if (enabled < 0)
 	{
 		char const *setting = getenv("HALO_H2_SPILL");
@@ -8319,11 +8326,19 @@ H2_ALIGN static void region_reference(struct region *r, unsigned long field, uns
 
 /* this engine's collision BSP (ModelCollisionGeometryBSP, 0x60 bytes) at
 field from Halo 2's at h2 (0x40 bytes) */
+/* (h2_models_load.inc: a collision model made at load, a stub of it in the
+level for the effects pass) TRUE: collision_convert writes nothing - the
+BSP's blocks stay empty - and succeeds */
+static boolean collision_convert_stub = FALSE;
+
 H2_ALIGN static boolean collision_convert(struct build *build, struct region *r, unsigned long field, unsigned long h2,
 	short material)
 {
 	struct h2_cache *cache = build->cache;
 	long counts[8];
+
+	if (collision_convert_stub)
+		return TRUE;
 	unsigned long addresses[8];
 	static unsigned long const h2_sizes[8] = { 8, 16, 4, 4, 16, 8, 12, 16 };
 	static unsigned long const ce_sizes[8] = { 12, 16, 8, 8, 20, 12, 24, 16 };
@@ -16695,6 +16710,64 @@ int h2_kit_load_fill(unsigned char const *file_header, unsigned char *tags, unsi
 	return TRUE;
 }
 
+/* a gear's animation graph (an object of Halo 2's turning about an axis:
+object_add): one node, one looping "device position" animation of GEAR_FRAMES
+frames; its root (an offset of r), 0 if r failed. As the level is made, and
+(h2_models_load.inc) as it loads */
+H2_ALIGN static unsigned long gear_graph_write(struct region *r, struct object_made const *object)
+{
+	enum { GEAR_FRAMES = 64 };
+	unsigned long graph, devices, nodes, animations, indices;
+	unsigned char frames[8 * GEAR_FRAMES], defaults[16];
+	long k;
+
+	graph = region_alloc(r, 0x80);
+	devices = region_block(r, graph + 0x30, 1, 0x60);
+	nodes = region_block(r, graph + 0x68, 1, 0x40);
+	animations = region_block(r, graph + 0x74, 1, 0xB4);
+	if (r->b.failed)
+		return 0;
+	indices = region_block(r, devices + 0x54, 2, 2);
+	write16(region_at(r, indices), 0);
+	write16(region_at(r, indices + 2), -1);
+	memcpy(region_at(r, nodes), "frame", 6);
+	write16(region_at(r, nodes + 0x20), -1);
+	write16(region_at(r, nodes + 0x22), -1);
+	write16(region_at(r, nodes + 0x24), -1);
+	for (k = 0; k < GEAR_FRAMES; k++)
+	{
+		float half = 3.14159265f * (float)k / (float)GEAR_FRAMES;
+		float q[4];
+		int c;
+
+		for (c = 0; c < 3; c++)
+			q[c] = object->axis[c] * sinf(half);
+		q[3] = cosf(half);
+		for (c = 0; c < 4; c++)
+			write16(frames + 8 * k + 2 * c, (long)floorf(q[c] * 32767.0f + 0.5f));
+	}
+	memset(defaults, 0, sizeof(defaults));
+	writef(defaults + 12, 1.0f);
+	{
+		unsigned char *o = region_at(r, animations);
+
+		memcpy(o, "device position", 16);
+		write16(o + 0x20, 1);              /* overlay */
+		write16(o + 0x22, GEAR_FRAMES);
+		write16(o + 0x24, 8);
+		write16(o + 0x2C, 1);
+		writef(o + 0x30, 1.0f);
+		write16(o + 0x38, -1);
+		write16(o + 0x3C, -1);
+		o[0x40] = o[0x41] = 0xFF;
+		writef(o + 0x44, 1.0f);
+		write32(o + 0x6C, 1);              /* its node's rotation */
+	}
+	region_data(r, animations + 0x8C, defaults, sizeof(defaults));
+	region_data(r, animations + 0xA0, frames, sizeof(frames));
+	return graph;
+}
+
 /* the writer of a model made (build->models[i]) as a level's model tag, into
 a region: as a level is made, and (h2_models_load.inc) as it loads */
 struct model_made_writer
@@ -16760,6 +16833,19 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 	{
 		build_fail(build, "the spill file cannot be read");
 		return 0;
+	}
+	/* (a model's vertices are let go once it is written: one written twice
+	has none - the level's writer and h2_models_load.inc's measure must not
+	both write it) */
+	for (k = 0; k < model->part_count; k++)
+	{
+		if (!model->parts[k].vertices || !model->parts[k].strip)
+		{
+			platform_log("h2 level: model %ld (%s%s) has no vertices to write: written already", i,
+				model->anim ? "animated " : "", model->h2_render_model_plus1 ? h2_cache_tag_name(build->cache, model->h2_render_model_plus1 - 1) : "?");
+			build_fail(build, "a model written twice");
+			return 0;
+		}
 	}
 	model_markers_write(build, r, root, model);
 	if (model->regions)
@@ -16927,6 +17013,11 @@ H2_ALIGN static boolean h2_level_build_made(
 	numbers - the last gathered -, their room) */
 	long weapons_models_first = 0, weapons_models_end = 0;
 	boolean weapons_models_at_load = FALSE;
+	/* (and the level's objects' models, graphs and collision models - the
+	models of these numbers, before the weapons' -: with the weapons' at
+	load; the first model made at load is then theirs) */
+	long objects_models_first = 0, objects_models_end = 0, made_models_first = 0;
+	boolean objects_at_load = FALSE;
 	unsigned long weapons_models_room = 0;
 	long weapons_tags_end = 0;    /* (the range made at load ends at the vehicles' last tag) */
 	long netgame_count = 0, fog_index = NONE;
@@ -17027,7 +17118,9 @@ H2_ALIGN static boolean h2_level_build_made(
 	/* (the structure's bump maps: as its multiplayer or not says) */
 	shader_bumps_make(build);
 	h2p_mark("bump maps");
+	objects_models_first = build->model_count;
 	objects_gather(build);
+	objects_models_end = build->model_count;
 	decals_gather(build);
 	h2p_mark("objects and decals");
 	HEAP_SAMPLE();
@@ -19423,7 +19516,12 @@ H2_ALIGN static boolean h2_level_build_made(
 			their parts no entries of the level's) */
 			weapons_models_at_load = h2_models_at_load_build() && weapons_models_end > weapons_models_first &&
 				weapons_models_end == build->model_count;
-			for (i = 0; i < (weapons_models_at_load ? weapons_models_first : build->model_count); i++)
+			/* (the objects' too, when their models come right before the
+			weapons': h2_models_load.inc's objects) */
+			objects_at_load = weapons_models_at_load && objects_models_end > objects_models_first &&
+				objects_models_end == weapons_models_first && !getenv("HALO_H2_OBJECTS_SAVED");
+			made_models_first = objects_at_load ? objects_models_first : weapons_models_at_load ? weapons_models_first : build->model_count;
+			for (i = 0; i < made_models_first; i++)
 				total += build->models[i].part_count;
 			/* (the bipeds' made at load, h2_models_load.inc: their parts'
 			entries theirs, not the level's) */
@@ -19477,7 +19575,7 @@ H2_ALIGN static boolean h2_level_build_made(
 				writer.shader_first = shader_first;
 				writer.soso_first = soso_first;
 				writer.shader_soso = shader_soso;
-				for (i = 0; i < (weapons_models_at_load ? weapons_models_first : build->model_count) && !tags.b.failed; i++)
+				for (i = 0; i < made_models_first && !tags.b.failed; i++)
 				{
 					unsigned long root = model_made_write(&writer, i);
 
@@ -19598,11 +19696,17 @@ H2_ALIGN static boolean h2_level_build_made(
 
 				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (object_collision_first + object_collision[i]) + 20),
 					tags.link + collision);
+				/* (at load, h2_models_load.inc: a stub - no BSPs - for the
+				effects pass; the whole one made from the map as the level
+				loads) */
+				collision_convert_stub = objects_at_load;
 				if (!object_collision_write(build, &tags, collision, object))
 				{
+					collision_convert_stub = FALSE;
 					build_fail(build, "an object's collision model is damaged");
 					break;
 				}
+				collision_convert_stub = FALSE;
 				region_reference(&tags, root + 0x70, 'coll', tag_id(object_collision_first + object_collision[i]));
 			}
 			if (object_graph[i] != NONE)
@@ -19694,13 +19798,11 @@ H2_ALIGN static boolean h2_level_build_made(
 		}
 		for (i = 0; i < build->object_count && !tags.b.failed; i++)
 		{
-			enum { GEAR_FRAMES = 64 };
 			struct object_made const *object = &build->objects[i];
-			unsigned long graph, devices, nodes, animations, indices;
-			unsigned char frames[8 * GEAR_FRAMES], defaults[16];
-			long k;
+			unsigned long graph;
 
-			if (object_graph[i] == NONE)
+			/* (at load, h2_models_load.inc: made from the map as the level loads) */
+			if (object_graph[i] == NONE || objects_at_load)
 				continue;
 			/* (Halo 2's own position animation: h2_objanim.c) */
 			if (object->anim && h2_objanim_has_graph(object->anim))
@@ -19720,51 +19822,10 @@ H2_ALIGN static boolean h2_level_build_made(
 				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (graph_first + object_graph[i]) + 20), tags.link + graph);
 				continue;
 			}
-			graph = region_alloc(&tags, 0x80);
-			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (graph_first + object_graph[i]) + 20), tags.link + graph);
-			devices = region_block(&tags, graph + 0x30, 1, 0x60);
-			nodes = region_block(&tags, graph + 0x68, 1, 0x40);
-			animations = region_block(&tags, graph + 0x74, 1, 0xB4);
-			if (tags.b.failed)
+			graph = gear_graph_write(&tags, object);
+			if (!graph)
 				break;
-			indices = region_block(&tags, devices + 0x54, 2, 2);
-			write16(region_at(&tags, indices), 0);
-			write16(region_at(&tags, indices + 2), -1);
-			memcpy(region_at(&tags, nodes), "frame", 6);
-			write16(region_at(&tags, nodes + 0x20), -1);
-			write16(region_at(&tags, nodes + 0x22), -1);
-			write16(region_at(&tags, nodes + 0x24), -1);
-			for (k = 0; k < GEAR_FRAMES; k++)
-			{
-				float half = 3.14159265f * (float)k / (float)GEAR_FRAMES;
-				float q[4];
-				int c;
-
-				for (c = 0; c < 3; c++)
-					q[c] = object->axis[c] * sinf(half);
-				q[3] = cosf(half);
-				for (c = 0; c < 4; c++)
-					write16(frames + 8 * k + 2 * c, (long)floorf(q[c] * 32767.0f + 0.5f));
-			}
-			memset(defaults, 0, sizeof(defaults));
-			writef(defaults + 12, 1.0f);
-			{
-				unsigned char *o = region_at(&tags, animations);
-
-				memcpy(o, "device position", 16);
-				write16(o + 0x20, 1);              /* overlay */
-				write16(o + 0x22, GEAR_FRAMES);
-				write16(o + 0x24, 8);
-				write16(o + 0x2C, 1);
-				writef(o + 0x30, 1.0f);
-				write16(o + 0x38, -1);
-				write16(o + 0x3C, -1);
-				o[0x40] = o[0x41] = 0xFF;
-				writef(o + 0x44, 1.0f);
-				write32(o + 0x6C, 1);              /* its node's rotation */
-			}
-			region_data(&tags, animations + 0x8C, defaults, sizeof(defaults));
-			region_data(&tags, animations + 0xA0, frames, sizeof(frames));
+			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (graph_first + object_graph[i]) + 20), tags.link + graph);
 		}
 		/* the animated objects' collision models: Halo 2's, node by node
 		(h2_objanim.c) */
@@ -19779,7 +19840,11 @@ H2_ALIGN static boolean h2_level_build_made(
 			objanim_context.build = build;
 			objanim_context.tags = &tags;
 			objanim_host_make(&objanim_host, &objanim_context);
+			/* (at load, h2_models_load.inc: a stub - no BSPs - for the effects
+			pass; the whole one made from the map as the level loads) */
+			collision_convert_stub = objects_at_load;
 			root = h2_objanim_write_collision(build->objects[i].anim, &objanim_host);
+			collision_convert_stub = FALSE;
 			if (!root)
 			{
 				build_fail(build, "an object's collision model cannot be written");
@@ -19829,8 +19894,8 @@ H2_ALIGN static boolean h2_level_build_made(
 		measured by writing them as the load does) */
 		if (weapons_models_at_load)
 		{
-			weapons_models_room = models_load_weapons_measure(build, &tags, instances, tag_count, model_first, weapons_models_first,
-				weapons_models_end, h2w_first, shader_first, soso_first, shader_soso);
+			weapons_models_room = models_load_weapons_measure(build, &tags, instances, tag_count, model_first, made_models_first,
+				weapons_models_end, h2w_first, objects_at_load, shader_first, soso_first, shader_soso);
 			weapons_tags_end = h2w_first + h2w_sound_first();
 			if (!weapons_models_room)
 			{
@@ -19924,7 +19989,8 @@ H2_ALIGN static boolean h2_level_build_made(
 		file, the stubs' instances emptied - h2_models_load.inc) */
 		if (h2_models_at_load_build() && !tags.b.failed &&
 			!models_load_record_write(&tags, instances, tag_count, h2_cache_name(build->cache), models_first, models_count,
-				weapons_models_at_load ? h2w_first : NONE))
+				weapons_models_at_load ? h2w_first : NONE, object_collision_first, objects_at_load ? object_collision_count : 0,
+				objcoll_first, objects_at_load ? objcoll_count : 0))
 		{
 			build_fail(build, "the collision models' effects could not be recorded for the level's load");
 			goto done;
@@ -20498,8 +20564,8 @@ for their entries) */
 		/* (and the weapons' and vehicles': from their models to the vehicles'
 		last tag - the tags between, with data, left as they are) */
 		if (weapons_models_at_load)
-			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_WEAPON_MODELS, model_first + weapons_models_first,
-				weapons_tags_end - (model_first + weapons_models_first), MODELS_LOAD_RESERVE(weapons_models_room));
+			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_WEAPON_MODELS, model_first + made_models_first,
+				weapons_tags_end - (model_first + made_models_first), MODELS_LOAD_RESERVE(weapons_models_room));
 		write32(header + 0x730, tags.b.size + (unsigned long)result->bsp_bytes + h2_load_tags_header_reserve(header));
 		/* (its sceneries' models' detail, model_lod: made again when it changes) */
 		write32(header + 0x734, (unsigned long)model_lod());

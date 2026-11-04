@@ -4292,6 +4292,9 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	snprintf(w->name, sizeof(w->name), "%s", tag_short_name(h2w_kinds[kind].h2));
 	h2w_model_begin(&w->world);
 	h2w_model_begin(&w->first_person);
+	/* (the Elite's set begun below only where there is one: its model NONE
+	before that, not 0 - h2_models_load.inc pairs the models by that) */
+	h2w_model_begin(&w->first_person_elite);
 	/* the world model (object 0x34: its hlmt, the render model first; an
 	AI's only none - the Sentinels' beams: their body's gun) */
 	if (!h2w_kinds[kind].ai_only && h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + 0x34), &model_tag))

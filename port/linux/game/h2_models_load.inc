@@ -441,10 +441,30 @@ H2_ALIGN static boolean models_record_collect_struct(struct models_load_context 
 }
 
 /* the collision model at host offset root's effect references recorded as
-tag's */
+tag's: its layout's, and an explosive's stage effects (h2_explosive_port in
+the resistance's unused words, which the layout does not know: the effects
+pass's _h2fx_target_object_stage writes them) */
 H2_ALIGN static boolean models_record_collect(struct models_load_context *c, struct models_record *rec, long tag, unsigned long root)
 {
-	return root && models_record_collect_struct(c, rec, tag, halo_tag_layout_root('coll'), root, root, MODELS_RECORD_ROOT, root, 0);
+	unsigned long port = root + offsetof(struct damage_resistance, unused);
+	int k;
+
+	if (!root || !models_record_collect_struct(c, rec, tag, halo_tag_layout_root('coll'), root, root, MODELS_RECORD_ROOT, root, 0))
+		return FALSE;
+	if (read32(models_load_at(c, port + offsetof(struct h2_explosive_port, mark))) != H2_EXPLOSIVE_MARK)
+		return TRUE;
+	for (k = 0; k < 3; k++)
+	{
+		unsigned long f = port + offsetof(struct h2_explosive_port, stage_effect) + 16UL * (unsigned long)k;
+		unsigned long id = read32(models_load_at(c, f + 12));
+
+		if (read32(models_load_at(c, f)) == 'effe' && id != 0xFFFFFFFFUL && (long)(id & 0xFFFF) < c->tag_count &&
+			!models_record_add(rec, tag, MODELS_RECORD_ROOT, f - root, id))
+		{
+			return FALSE;
+		}
+	}
+	return TRUE;
 }
 
 /* the record's references of tag written into the collision model made at
@@ -552,7 +572,8 @@ the bipeds' (their tags from models_first, models_count) and the vehicles'
 own (the weapons' tags from weapons_first; NONE none) -: their stubs' effect
 references recorded in the level's record file, their instances emptied */
 static boolean models_load_record_write(struct region *tags, unsigned long instances, long tag_count, char const *level_name,
-	long models_first, long models_count, long weapons_first)
+	long models_first, long models_count, long weapons_first, long object_collision_first, long object_collision_count,
+	long objcoll_first, long objcoll_count)
 {
 	struct models_load_context c;
 	struct models_record rec;
@@ -579,6 +600,19 @@ static boolean models_load_record_write(struct region *tags, unsigned long insta
 		if (read32(instance) != 'coll' || !root)
 			continue;
 		ok = models_record_collect(&c, &rec, i, root);
+		write32(instance + 20, 0);
+		colls++;
+	}
+	/* (the objects' collision models: Halo 2's and the animations') */
+	for (i = 0; i < object_collision_count + objcoll_count && ok; i++)
+	{
+		long index = i < object_collision_count ? object_collision_first + i : objcoll_first + i - object_collision_count;
+		unsigned char *instance = region_at(tags, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)index);
+		unsigned long root = models_load_offset_of(&c, read32(instance + 20));
+
+		if (read32(instance) != 'coll' || !root)
+			continue;
+		ok = models_record_collect(&c, &rec, index, root);
 		write32(instance + 20, 0);
 		colls++;
 	}
@@ -897,6 +931,23 @@ H2_ALIGN static void models_compare_struct(struct models_compare *m, unsigned sh
 	if (!mask)
 		return;
 	models_compare_mark(layout, mask, size, 0, 0);
+	/* (an explosive's collision model: its stage effects' references in the
+	resistance's unused words - h2_explosive_port, which the layout does not
+	know; their name words pointers the loader never relocated) */
+	if (layout == halo_tag_layout_root('coll') && size >= 0x298 &&
+		read32(loaded + offsetof(struct damage_resistance, unused) + offsetof(struct h2_explosive_port, mark)) == H2_EXPLOSIVE_MARK)
+	{
+		int r, k;
+
+		for (r = 0; r < 3; r++)
+		{
+			unsigned long f = offsetof(struct damage_resistance, unused) + offsetof(struct h2_explosive_port, stage_effect) + 16UL * (unsigned long)r;
+
+			for (k = 0; k < 16; k++)
+				mask[f + k] = (unsigned char)(k + 1);
+			memset(mask + f + 4, 255, 4);
+		}
+	}
 	m->bytes += size;
 	for (b = 0; b < size; b++)
 	{
@@ -1130,7 +1181,8 @@ H2_ALIGN static long models_load_referenced(struct models_load_context *c, long 
 
 struct models_weapon_pair
 {
-	struct h2w_model const *model;
+	long model;                 /* the build's model */
+	struct h2w_model const *h2w;    /* (a weapon's, item's or vehicle's) its nodes and markers, NULL an object's */
 	long level;                 /* the level's model tag */
 };
 
@@ -1144,7 +1196,8 @@ H2_ALIGN static long models_load_weapon_pairs(struct models_load_context *c, str
 
 #define MODELS_PAIR(m, index, offset) \
 	do { long level_ = models_load_referenced(c, (index), (offset)); \
-		if ((m)->model != NONE && level_ != NONE && count < size) { pairs[count].model = (m); pairs[count++].level = level_; } } while (0)
+		if ((m)->model != NONE && level_ != NONE && count < size) \
+		{ pairs[count].model = (m)->model; pairs[count].h2w = (m); pairs[count++].level = level_; } } while (0)
 	for (i = 0; i < h2w.count; i++)
 	{
 		struct h2w_weapon const *w = h2w.weapons[i];
@@ -1208,13 +1261,14 @@ H2_ALIGN static boolean models_load_weapons_write(struct models_load_context *c,
 
 		if (c->roots[pairs[i].level])
 			continue;
-		root = model_made_write(&writer, pairs[i].model->model);
+		root = model_made_write(&writer, pairs[i].model);
 		if (!root || c->r->b.failed)
 		{
 			models_load_names_end(c);
 			return FALSE;
 		}
-		h2w_model_write(c->r, root, pairs[i].model);
+		if (pairs[i].h2w)
+			h2w_model_write(c->r, root, pairs[i].h2w);
 		c->roots[pairs[i].level] = models_load_root(c, root);
 	}
 	models_load_names_end(c);
@@ -1356,6 +1410,160 @@ H2_ALIGN static long models_load_vehicle_collisions_effects(struct models_load_c
 	return written;
 }
 
+/* ---------- the level's objects (scenery, crates, machines, controls: h2_level.c's
+objects_gather; one of each (tag, placement variant), its model, its graph (a
+machine's or control's - h2_objanim.c - or a gear's) and its collision model
+(Halo 2's, or its animation's node by node). Their tags stay in the level
+("h2\objects\<name>", their model, graph and collision model named there);
+what they name is made here. */
+
+/* (at load) the level's objects gathered on c's build as the level's builder
+gathers them (the same limits, no spill file): their count */
+H2_ALIGN static long models_load_objects_gather(struct models_load_context *c)
+{
+	struct h2_cache *cache = c->build->cache;
+	struct h2_cache_tag scenario;
+	long netgame = 0;
+	unsigned long items;
+	boolean campaign = !(h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) &&
+		h2_cache_block(cache, scenario.address + 0x120, 0x90, &netgame, &items) && netgame > 0);
+	boolean nodes = h2_objanim_scenery_nodes;
+
+	c->build->object_limit = campaign ? MAXIMUM_LEVEL_OBJECTS : 99;
+	h2_objanim_scenery_nodes = campaign;
+	spill_suspended = TRUE;
+	objects_gather(c->build);
+	spill_suspended = FALSE;
+	h2_objanim_scenery_nodes = nodes;
+	return c->build->object_count;
+}
+
+/* the objects' first tag in the level's table (object_first: their tags in
+the gather's order, "h2\objects\<name>" - two objects may share a name, so
+the first is found by name and the rest follow it), NONE if the level's are
+not these */
+H2_ALIGN static long models_load_objects_first(struct models_load_context *c, char const *map_name)
+{
+	long first = NONE, i;
+	char name[300];
+	char const *n;
+
+	if (c->build->object_count > 0)
+	{
+		snprintf(name, sizeof(name), "h2\\objects\\%s", c->build->objects[0].name);
+		first = models_load_find(c, name, c->build->objects[0].group);
+	}
+	for (i = 0; first != NONE && i < c->build->object_count; i++)
+	{
+		snprintf(name, sizeof(name), "h2\\objects\\%s", c->build->objects[i].name);
+		if (first + i >= c->tag_count || !(n = models_load_name(c, first + i)) || strcmp(n, name) ||
+			models_load_group(c, first + i) != c->build->objects[i].group)
+		{
+			platform_log("h2 models at load: %s: the object %ld (%s) is not the level's", map_name, i, name);
+			first = NONE;
+		}
+	}
+	return first;
+}
+
+/* the objects' models paired with the level's model tags their object tags
+(from objects_first) name (from count on): the count */
+H2_ALIGN static long models_load_object_pairs(struct models_load_context *c, struct models_weapon_pair *pairs, long size, long count,
+	long objects_first, char const *map_name)
+{
+	long i;
+
+	for (i = 0; i < c->build->object_count; i++)
+	{
+		struct object_made const *object = &c->build->objects[i];
+		long tag = objects_first + i, level;
+
+		level = models_load_referenced(c, tag, 0x28 + 12);
+		if (level == NONE || object->model == NONE)
+		{
+			platform_log("h2 models at load: %s: the object %s has no model in the level", map_name, object->name);
+			return NONE;
+		}
+		if (count < size)
+		{
+			pairs[count].model = object->model;
+			pairs[count].h2w = NULL;
+			pairs[count++].level = level;
+		}
+	}
+	return count;
+}
+
+/* the objects' graphs and collision models written as the level names
+them (effects: the level's record written into the collision models made -
+not as the level is made; checked: each from the level's own) */
+H2_ALIGN static boolean models_load_objects_write(struct models_load_context *c, long objects_first, char const *map_name, boolean effects)
+{
+	struct objanim_host_context objanim_context;
+	struct h2_objanim_host objanim_host;
+	struct models_record rec;
+	boolean recorded = effects && !c->main && models_record_read(c, &rec, map_name);
+	long i, colls = 0;
+
+	if (!recorded)
+		memset(&rec, 0, sizeof(rec));
+	objanim_context.build = c->build;
+	objanim_context.tags = c->r;
+	objanim_host_make(&objanim_host, &objanim_context);
+	models_load_names_begin(c);
+	for (i = 0; i < c->build->object_count && !c->r->b.failed; i++)
+	{
+		struct object_made const *object = &c->build->objects[i];
+		long tag = objects_first + i, graph, coll;
+		unsigned long root;
+
+		graph = models_load_referenced(c, tag, 0x38 + 12);
+		coll = models_load_referenced(c, tag, 0x70 + 12);
+		if (graph != NONE && !c->roots[graph])
+		{
+			root = object->anim && h2_objanim_has_graph(object->anim) ? h2_objanim_write_graph(object->anim, &objanim_host) :
+				gear_graph_write(c->r, object);
+			if (!root)
+			{
+				platform_log("h2 models at load: %s: the object %s's graph could not be written", map_name, object->name);
+				break;
+			}
+			c->roots[graph] = models_load_root(c, root);
+		}
+		if (coll != NONE && !c->roots[coll])
+		{
+			if (object->anim && h2_objanim_has_collision(object->anim))
+				root = h2_objanim_write_collision(object->anim, &objanim_host);
+			else if (object->collision != NONE)
+			{
+				root = region_alloc(c->r, 664);
+				if (!c->r->b.failed && !object_collision_write(c->build, c->r, root, object))
+					root = 0;
+			}
+			else
+				continue;
+			if (!root || c->r->b.failed)
+			{
+				platform_log("h2 models at load: %s: the object %s's collision model could not be written", map_name, object->name);
+				break;
+			}
+			c->roots[coll] = models_load_root(c, root);
+			colls++;
+			if (recorded)
+				models_record_apply(c, &rec, coll, c->roots[coll]);
+			else if (effects && !c->main)
+			{
+				models_load_names_end(c);
+				models_record_self_apply(c, coll);
+				models_load_names_begin(c);
+			}
+		}
+	}
+	models_load_names_end(c);
+	models_record_free(&rec);
+	return i == c->build->object_count && !c->r->b.failed;
+}
+
 /* (as a level is made) the weapons' and vehicles' models gathered, each the
 level's model tag model_first + its number */
 H2_ALIGN static long models_load_weapon_pairs_made(struct models_weapon_pair *pairs, long size, long model_first)
@@ -1363,7 +1571,8 @@ H2_ALIGN static long models_load_weapon_pairs_made(struct models_weapon_pair *pa
 	long count = 0, i;
 
 #define MODELS_PAIR_MADE(m) \
-	do { if ((m)->model != NONE && count < size) { pairs[count].model = (m); pairs[count++].level = model_first + (m)->model; } } while (0)
+	do { if ((m)->model != NONE && count < size) \
+		{ pairs[count].model = (m)->model; pairs[count].h2w = (m); pairs[count++].level = model_first + (m)->model; } } while (0)
 	for (i = 0; i < h2w.count; i++)
 	{
 		MODELS_PAIR_MADE(&h2w.weapons[i]->world);
@@ -1422,12 +1631,12 @@ level's tags (tags, then cut back to its size): 0 if a model of these is not
 a weapon's, item's or vehicle's, or a tag of the range from
 model_first + first to the vehicles' last has neither data nor a maker */
 static unsigned long models_load_weapons_measure(struct build *build, struct region *tags, unsigned long instances, long tag_count,
-	long model_first, long first, long end, long weapons_first, long shader_first, long soso_first, short const *shader_soso)
+	long model_first, long first, long end, long weapons_first, boolean objects, long shader_first, long soso_first, short const *shader_soso)
 {
 	struct models_load_context c;
-	struct models_weapon_pair *pairs = calloc(512, sizeof(*pairs));
+	struct models_weapon_pair *pairs = calloc(1024, sizeof(*pairs));
 	unsigned long room = 0, start = tags->b.size;
-	long count, i, range_end = weapons_first + h2w_sound_first();
+	long count, i, range_end = weapons_first + h2w_sound_first(), objects_first = NONE;
 
 	memset(&c, 0, sizeof(c));
 	c.build = build;
@@ -1443,9 +1652,33 @@ static unsigned long models_load_weapons_measure(struct build *build, struct reg
 	c.roots = calloc((size_t)(tag_count + 1), sizeof(*c.roots));
 	if (!pairs || !c.roots)
 		goto done;
-	count = models_load_weapon_pairs_made(pairs, 512, model_first);
+	count = models_load_weapon_pairs_made(pairs, 1024, model_first);
+	if (objects && ((objects_first = models_load_objects_first(&c, "the level")) == NONE ||
+		(count = models_load_object_pairs(&c, pairs, 1024, count, objects_first, "the level")) == NONE))
+	{
+		goto done;
+	}
+	/* (a pair below the models made at load names a model the level's own
+	loop wrote - a struct never made whose model index is 0, say: left out,
+	named) */
+	{
+		long kept = 0;
+
+		for (i = 0; i < count; i++)
+		{
+			if (pairs[i].level < model_first + first || pairs[i].level >= model_first + end)
+				platform_log("h2 models at load: a %s model pair names the level's model %ld, not one made at load (%ld..%ld): left out",
+					pairs[i].h2w ? "weapon's or vehicle's" : "object's", pairs[i].level - model_first, first, end - 1);
+			else
+				pairs[kept++] = pairs[i];
+			if (getenv("HALO_H2_MODELS_AT_LOAD_LOG"))
+				platform_log("h2 models at load: pair: model %ld -> level tag %ld (%s)", pairs[i].model, pairs[i].level, pairs[i].h2w ? "h2w" : "object");
+		}
+		count = kept;
+	}
 	if (!models_load_weapons_write(&c, pairs, count) || !models_load_weapon_graphs_write(&c, weapons_first) ||
-		!models_load_vehicle_graphs_write(&c, weapons_first, "the level") || !models_load_vehicle_collisions_write(&c, weapons_first))
+		!models_load_vehicle_graphs_write(&c, weapons_first, "the level") || !models_load_vehicle_collisions_write(&c, weapons_first) ||
+		(objects && !models_load_objects_write(&c, objects_first, "the level", FALSE)))
 	{
 		goto done;
 	}
@@ -1498,6 +1731,11 @@ H2_ALIGN static void models_load_weapons_build_free(struct build *build)
 	for (i = 0; i < build->bitmap_count; i++)
 		free(build->bitmaps[i].pixels);
 	free(build->bitmaps);
+	for (i = 0; i < build->object_count; i++)
+		h2_objanim_free(build->objects[i].anim);
+	free(build->objects);
+	free(build->object_placements);
+	free(build->material_shader);
 }
 
 /* the weapons' and vehicles' tags made at load written through c (the
@@ -1505,12 +1743,15 @@ weapons gathered on c's build first), each of the level's tags from first,
 count of them, with no data given one: FALSE (why logged) if any could not be */
 H2_ALIGN static boolean models_load_weapons_make(struct models_load_context *c, long first, long count, char const *map_name)
 {
-	struct models_weapon_pair *pairs = calloc(512, sizeof(*pairs));
-	long i, pair_count, weapons_first;
-	boolean made = FALSE;
+	struct models_weapon_pair *pairs = calloc(1024, sizeof(*pairs));
+	long i, pair_count, weapons_first, objects_first = NONE;
+	boolean made = FALSE, objects;
 
 	if (!pairs)
 		goto done;
+	/* (the objects first, as the level's builder gathers them: their models
+	before the weapons') */
+	objects = models_load_objects_gather(c) > 0;
 	h2w_gather_models_only = TRUE;
 	h2_weapons_gather(c->build);
 	h2w_gather_models_only = FALSE;
@@ -1519,9 +1760,17 @@ H2_ALIGN static boolean models_load_weapons_make(struct models_load_context *c, 
 		platform_log("h2 models at load: %s: the weapons made from the map are not the level's", map_name);
 		goto done;
 	}
-	pair_count = models_load_weapon_pairs(c, pairs, 512);
+	pair_count = models_load_weapon_pairs(c, pairs, 1024);
+	/* (the objects' models: those the level names - a level made with its
+	objects' models has them with data: made again, compared or unplaced) */
+	if (objects && ((objects_first = models_load_objects_first(c, map_name)) == NONE ||
+		(pair_count = models_load_object_pairs(c, pairs, 1024, pair_count, objects_first, map_name)) == NONE))
+	{
+		goto done;
+	}
 	if (!models_load_weapons_write(c, pairs, pair_count) || !models_load_weapon_graphs_write(c, weapons_first) ||
-		!models_load_vehicle_graphs_write(c, weapons_first, map_name) || !models_load_vehicle_collisions_write(c, weapons_first))
+		!models_load_vehicle_graphs_write(c, weapons_first, map_name) || !models_load_vehicle_collisions_write(c, weapons_first) ||
+		(objects && !models_load_objects_write(c, objects_first, map_name, TRUE)))
 	{
 		platform_log("h2 models at load: %s: the weapons' and vehicles' models and graphs could not be made (%lu KB written)", map_name,
 			c->r->b.size / 1024);
@@ -1626,9 +1875,9 @@ boolean h2_models_weapons_load_make(struct h2_load_tags *make, long first, long 
 	}
 	made = TRUE;
 	models_load_made = TRUE;
-	platform_log("h2 models at load: %s: the weapons' and vehicles' models and the weapons' graphs (%ld weapons, %ld vehicles) made from the "
-		"MCC map: %ld tags placed, %lu KB, %.0f ms", map_name, h2w.count, h2v.count, placed, (c.scratch.b.size - at) / 1024,
-		(double)(vita_host_time_us() - started) / 1000.0);
+	platform_log("h2 models at load: %s: the objects', weapons' and vehicles' models, graphs and collision models (%ld objects, %ld weapons, "
+		"%ld vehicles) made from the MCC map: %ld tags placed, %lu KB, %.0f ms", map_name, c.build->object_count, h2w.count, h2v.count,
+		placed, (c.scratch.b.size - at) / 1024, (double)(vita_host_time_us() - started) / 1000.0);
 done:
 	h2_weapons_dispose();
 	models_load_weapons_build_free(c.build);
@@ -1677,8 +1926,9 @@ H2_ALIGN static void models_load_weapons_check(char const *map_name, struct h2_c
 		if (c.roots[i])
 			models_compare_tag(&m, &c, i, models_load_group(&c, i));
 	}
-	platform_log("h2 models at load: %s: the weapons' and vehicles' %ld models and graphs (%ld weapons, %ld vehicles) made again from the MCC map "
-		"in %.0f ms (%lu KB): %s - %lu bytes compared, %lu differ, %ld of %ld tags%s%s", map_name, m.tags, h2w.count, h2v.count,
+	platform_log("h2 models at load: %s: the objects', weapons' and vehicles' %ld models, graphs and collision models (%ld objects, %ld weapons, "
+		"%ld vehicles) made again from the MCC map in %.0f ms (%lu KB): %s - %lu bytes compared, %lu differ, %ld of %ld tags%s%s", map_name,
+		m.tags, c.build->object_count, h2w.count, h2v.count,
 		(double)(vita_host_time_us() - started) / 1000.0, (c.scratch.b.size - copied) / 1024, m.differ ? "DIFFERENT" : "the same as the level's",
 		m.bytes, m.differ, m.tags_differ, m.tags, m.first[0] ? "; first: " : "", m.first);
 done:
