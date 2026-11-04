@@ -48,6 +48,12 @@ struct models_load_context
 	unsigned long scratch_at;       /* the host's offsets from here are the scratch's */
 	unsigned long *roots;           /* a made root (host offset) a tag index, 0 none */
 	long tag_count;
+	/* (made, the weapons' models) the level's shaders' numbering */
+	long shader_first, soso_first;
+	short const *shader_soso;
+	/* (the weapons' models) their buffer table (a host offset) and entries */
+	unsigned long vertex_table;
+	long buffers;
 };
 
 H2_ALIGN static unsigned char *models_load_at(void *context, unsigned long offset)
@@ -85,6 +91,35 @@ H2_ALIGN static unsigned long models_load_group(struct models_load_context const
 {
 	return read32(models_load_instance(c, index));
 }
+/* (as the models are written at load) the references' names the level's
+table's (region_reference writes each reference's name's address from
+reference_names: the build's, if one was made in this session, else none) */
+static unsigned long *models_load_saved_names;
+static long models_load_saved_name_count;
+
+H2_ALIGN static void models_load_names_begin(struct models_load_context const *c)
+{
+	unsigned long *names = c->main ? NULL : calloc((size_t)(c->tag_count + 1), sizeof(*names));
+	long i;
+
+	models_load_saved_names = reference_names;
+	models_load_saved_name_count = reference_name_count;
+	if (c->main)
+		return;
+	for (i = 0; names && i < c->tag_count; i++)
+		names[i] = read32(models_load_instance(c, i) + 16);
+	reference_names = names;
+	reference_name_count = names ? c->tag_count : 0;
+}
+
+H2_ALIGN static void models_load_names_end(struct models_load_context const *c)
+{
+	if (!c->main)
+		free(reference_names);
+	reference_names = models_load_saved_names;
+	reference_name_count = models_load_saved_name_count;
+}
+
 H2_ALIGN static unsigned long models_load_alloc(void *context, unsigned long size)
 {
 	struct models_load_context *c = context;
@@ -295,7 +330,14 @@ H2_ALIGN static boolean models_load_bipeds_write(struct models_load_context *c, 
 		*vertex_table = host.vertex_table;
 	if (buffers)
 		*buffers = parts;
-	return h2_bipeds_write(bipeds, &host, first) && !c->scratch.b.failed;
+	{
+		boolean written;
+
+		models_load_names_begin(c);
+		written = h2_bipeds_write(bipeds, &host, first) && !c->scratch.b.failed;
+		models_load_names_end(c);
+		return written;
+	}
 }
 
 /* (h2_level.c, as a level is made with HALO_H2_MODELS_AT_LOAD=1) a
@@ -795,8 +837,19 @@ H2_ALIGN static boolean models_load_weapons_write(struct models_load_context *c,
 	writer.tags = &c->scratch;
 	writer.vertex_table = region_alloc(&c->scratch, 12UL * (unsigned long)(parts + 1));
 	writer.index_table = region_alloc(&c->scratch, 12UL * (unsigned long)(parts + 1));
-	writer.shader_reference = models_load_shader_reference;
-	writer.context = c;
+	if (!c->main)
+	{
+		writer.shader_reference = models_load_shader_reference;
+		writer.context = c;
+	}
+	else
+	{
+		/* (as the level is made: its own shaders' numbering) */
+		writer.shader_first = c->shader_first;
+		writer.soso_first = c->soso_first;
+		writer.shader_soso = c->shader_soso;
+	}
+	models_load_names_begin(c);
 	for (i = 0; i < count; i++)
 	{
 		unsigned long root;
@@ -805,11 +858,192 @@ H2_ALIGN static boolean models_load_weapons_write(struct models_load_context *c,
 			continue;
 		root = model_made_write(&writer, pairs[i].model->model);
 		if (!root || c->scratch.b.failed)
+		{
+			models_load_names_end(c);
 			return FALSE;
+		}
 		h2w_model_write(&c->scratch, root, pairs[i].model);
 		c->roots[pairs[i].level] = c->scratch_at + root;
 	}
+	models_load_names_end(c);
+	c->buffers = parts;
+	c->vertex_table = c->scratch_at + writer.vertex_table;
 	return !c->scratch.b.failed;
+}
+
+/* (as a level is made) the weapons' and vehicles' models gathered, each the
+level's model tag model_first + its number */
+H2_ALIGN static long models_load_weapon_pairs_made(struct models_weapon_pair *pairs, long size, long model_first)
+{
+	long count = 0, i;
+
+#define MODELS_PAIR_MADE(m) \
+	do { if ((m)->model != NONE && count < size) { pairs[count].model = (m); pairs[count++].level = model_first + (m)->model; } } while (0)
+	for (i = 0; i < h2w.count; i++)
+	{
+		MODELS_PAIR_MADE(&h2w.weapons[i]->world);
+		MODELS_PAIR_MADE(&h2w.weapons[i]->first_person);
+		MODELS_PAIR_MADE(&h2w.weapons[i]->first_person_elite);
+		MODELS_PAIR_MADE(&h2w.weapons[i]->ammo_model);
+	}
+	for (i = 0; i < H2W_GRENADE_COUNT; i++)
+		MODELS_PAIR_MADE(&h2w.grenades[i]);
+	for (i = 0; i < H2W_POWERUP_COUNT; i++)
+		MODELS_PAIR_MADE(&h2w.powerups[i]);
+	for (i = 0; i < h2v.count; i++)
+		MODELS_PAIR_MADE(&h2v.vehicles[i]->model);
+	for (i = 0; i < h2v.debris_count; i++)
+		MODELS_PAIR_MADE(&h2v.debris[i]->model);
+#undef MODELS_PAIR_MADE
+	return count;
+}
+
+/* (h2_level.c, as a level is made with HALO_H2_MODELS_AT_LOAD=1, after
+h2_weapons_write) the room the weapons' and vehicles' models - the level's
+models first .. end (their numbers) - take made at load: 0 if any of them is
+not a weapon's, item's or vehicle's (they are then saved) */
+static unsigned long models_load_weapons_measure(struct build *build, struct region *tags, unsigned long instances, long tag_count,
+	long model_first, long first, long end, long shader_first, long soso_first, short const *shader_soso)
+{
+	struct models_load_context c;
+	struct models_weapon_pair *pairs = calloc(512, sizeof(*pairs));
+	unsigned long room = 0;
+	long count, i;
+
+	memset(&c, 0, sizeof(c));
+	c.build = build;
+	c.main = tags;
+	c.main_instances = instances;
+	c.tag_count = tag_count;
+	c.scratch_at = 0x40000000UL;
+	c.scratch.link = tags->link + c.scratch_at;
+	c.shader_first = shader_first;
+	c.soso_first = soso_first;
+	c.shader_soso = shader_soso;
+	c.roots = calloc((size_t)(tag_count + 1), sizeof(*c.roots));
+	if (!pairs || !c.roots)
+		goto done;
+	count = models_load_weapon_pairs_made(pairs, 512, model_first);
+	if (!models_load_weapons_write(&c, pairs, count))
+		goto done;
+	for (i = model_first + first; i < model_first + end && c.roots[i]; i++)
+		;
+	if (i == model_first + end)
+		room = c.scratch.b.size;
+	else
+		platform_log("h2 models at load: the level's model %ld is no weapon's, item's or vehicle's: the weapons' models saved", i - model_first);
+done:
+	free(pairs);
+	bytes_free(&c.scratch.b);
+	free(c.roots);
+	return room;
+}
+
+/* (h2_load_tags.c's maker 'h2mw', as a level made with HALO_H2_MODELS_AT_LOAD=1
+loads) the weapons' and vehicles' models made from the level's MCC map after
+the map's tags and placed */
+boolean h2_models_weapons_load_make(struct h2_load_tags *make, long first, long count, char const *map_name)
+{
+	char const *directory = map_name ? h2_maps_directory_of(map_name) : NULL;
+	struct models_load_context c;
+	struct models_weapon_pair *pairs = NULL;
+	struct h2_cache *cache;
+	char why[160];
+	unsigned long used, limit, at;
+	unsigned long long started = vita_host_time_us();
+	long i, pair_count = 0, placed = 0;
+	boolean made = FALSE;
+
+	if (!directory || !(cache = h2_cache_open(directory, map_name, why, sizeof(why))))
+	{
+		platform_log("h2 models at load: %s.map cannot be read: %s", map_name, directory ? why : "no folder");
+		return FALSE;
+	}
+	memset(&c, 0, sizeof(c));
+	c.base = (unsigned char *)h2_load_tags_link(make);
+	c.instances = h2_load_tags_instance(make, 0);
+	c.tag_count = h2_load_tags_count(make);
+	h2_load_tags_room(make, &used, &limit);
+	at = (used + 15) & ~15UL;
+	c.scratch_at = at;
+	c.scratch.link = (unsigned long)c.base + at;
+	c.build = calloc(1, sizeof(*c.build));
+	c.roots = calloc((size_t)(c.tag_count + 1), sizeof(*c.roots));
+	pairs = calloc(512, sizeof(*pairs));
+	if (!c.build || !c.roots || !pairs)
+		goto done;
+	c.build->cache = cache;
+	h2w_gather_models_only = TRUE;
+	h2_weapons_gather(c.build);
+	h2w_gather_models_only = FALSE;
+	pair_count = models_load_weapon_pairs(&c, pairs, 512);
+	if (!models_load_weapons_write(&c, pairs, pair_count) || at > limit || c.scratch.b.size > limit - at)
+	{
+		platform_log("h2 models at load: %s: the weapons' and vehicles' models could not be made (%lu KB, %lu KB of room)", map_name,
+			c.scratch.b.size / 1024, at < limit ? (limit - at) / 1024 : 0);
+		goto done;
+	}
+	for (i = first; i < first + count; i++)
+	{
+		if (!c.roots[i])
+		{
+			platform_log("h2 models at load: %s: its model tag %ld (%s) is no weapon's, item's or vehicle's made from the map", map_name, i,
+				models_load_name(&c, i) ? models_load_name(&c, i) : "?");
+			goto done;
+		}
+	}
+	memcpy(c.base + at, c.scratch.b.data, c.scratch.b.size);
+	h2_load_tags_room_used(make, at + c.scratch.b.size);
+	for (i = first; i < first + count; i++)
+	{
+		if (!read32(models_load_instance(&c, i) + 20))
+		{
+			h2_load_tags_place(make, i, c.base + c.roots[i]);
+			placed++;
+		}
+	}
+	{
+		unsigned char header[0x24];
+
+		memset(header, 0, sizeof(header));
+		write32(header + 16, (unsigned long)c.buffers);
+		write32(header + 20, (unsigned long)c.base + c.vertex_table);
+		write32(header + 24, (unsigned long)c.buffers);
+		write32(header + 28, (unsigned long)c.base + c.vertex_table + 12UL * (unsigned long)(c.buffers + 1));
+		tags_header_register_vertex_and_index_buffers((struct cache_file_tag_header *)header);
+	}
+	made = TRUE;
+	models_load_made = TRUE;
+	platform_log("h2 models at load: %s: the weapons' and vehicles' models (%ld weapons, %ld vehicles) made from the MCC map: %ld tags placed, "
+		"%lu KB, %.0f ms", map_name, h2w.count, h2v.count, placed, c.scratch.b.size / 1024, (double)(vita_host_time_us() - started) / 1000.0);
+done:
+	h2_weapons_dispose();
+	if (c.build)
+	{
+		for (i = 0; i < c.build->model_count; i++)
+		{
+			long p;
+
+			for (p = 0; p < c.build->models[i].part_count; p++)
+			{
+				free(c.build->models[i].parts[p].vertices);
+				free(c.build->models[i].parts[p].strip);
+				free(c.build->models[i].parts[p].nodes);
+			}
+			free(c.build->models[i].parts);
+			free(c.build->models[i].regions);
+		}
+		free(c.build->models);
+		for (i = 0; i < c.build->bitmap_count; i++)
+			free(c.build->bitmaps[i].pixels);
+		free(c.build->bitmaps);
+	}
+	free(pairs);
+	bytes_free(&c.scratch.b);
+	free(c.roots);
+	free(c.build);
+	h2_cache_close(cache);
+	return made;
 }
 
 /* (HALO_H2_MODELS_AT_LOAD=1, a level made with its models) the weapons' and

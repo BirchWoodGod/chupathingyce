@@ -82,6 +82,8 @@ struct h2_bipeds;
 static unsigned long models_load_bipeds_measure(struct build *build, struct h2_bipeds *bipeds, struct region *tags,
 	unsigned long instances, long tag_count);
 static boolean h2_models_at_load_build(void);
+static unsigned long models_load_weapons_measure(struct build *build, struct region *tags, unsigned long instances, long tag_count,
+	long model_first, long first, long end, long shader_first, long soso_first, short const *shader_soso);
 /* (the room reserved for them: what they took and a little more, for a
 builder whose models come out a little bigger - not much: a campaign level's
 tags, models and structure BSP fill the Vita's large tag cache, 44 MB) */
@@ -16853,6 +16855,11 @@ H2_ALIGN static boolean h2_level_build_made(
 	of the table and the room they take) */
 	long models_first = NONE, models_count = 0;
 	unsigned long models_room = 0;
+	/* (and the weapons' and vehicles' models: the level's models of these
+	numbers - the last gathered -, their room) */
+	long weapons_models_first = 0, weapons_models_end = 0;
+	boolean weapons_models_at_load = FALSE;
+	unsigned long weapons_models_room = 0;
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
 	/* (Halo 2's starting equipment: the scenario's at 0x128, 0x9C each) */
@@ -16959,7 +16966,9 @@ H2_ALIGN static boolean h2_level_build_made(
 	if (!getenv("HALO_H2_NO_TRIM"))
 		h2_cache_trim(build->cache);
 	HEAP_SAMPLE();
+	weapons_models_first = build->model_count;
 	h2_weapons_gather(build);
+	weapons_models_end = build->model_count;
 	h2p_mark("weapons and HUD");
 	h2_effects_gather(build);
 	h2p_mark("effects");
@@ -19330,7 +19339,12 @@ H2_ALIGN static boolean h2_level_build_made(
 			unsigned long vertex_table, index_table;
 			long next = 0, k;
 
-			for (i = 0; i < build->model_count; i++)
+			/* (HALO_H2_MODELS_AT_LOAD=1: the weapons' and vehicles' models -
+			the last gathered - made at load, h2_models_load.inc: not written,
+			their parts no entries of the level's) */
+			weapons_models_at_load = h2_models_at_load_build() && weapons_models_end > weapons_models_first &&
+				weapons_models_end == build->model_count;
+			for (i = 0; i < (weapons_models_at_load ? weapons_models_first : build->model_count); i++)
 				total += build->models[i].part_count;
 			/* (the bipeds' made at load, h2_models_load.inc: their parts'
 			entries theirs, not the level's) */
@@ -19384,7 +19398,7 @@ H2_ALIGN static boolean h2_level_build_made(
 				writer.shader_first = shader_first;
 				writer.soso_first = soso_first;
 				writer.shader_soso = shader_soso;
-				for (i = 0; i < build->model_count && !tags.b.failed; i++)
+				for (i = 0; i < (weapons_models_at_load ? weapons_models_first : build->model_count) && !tags.b.failed; i++)
 				{
 					unsigned long root = model_made_write(&writer, i);
 
@@ -19728,6 +19742,18 @@ H2_ALIGN static boolean h2_level_build_made(
 		if (!getenv("HALO_H2_NO_TRIM"))
 			h2_cache_trim(build->cache);
 		h2_weapons_write(build, &tags, instances, h2w_first, model_first, scenario_root);
+		/* (the weapons' and vehicles' models made at load: the room they take,
+		measured by writing them as the load does) */
+		if (weapons_models_at_load)
+		{
+			weapons_models_room = models_load_weapons_measure(build, &tags, instances, tag_count, model_first, weapons_models_first,
+				weapons_models_end, shader_first, soso_first, shader_soso);
+			if (!weapons_models_room)
+			{
+				build_fail(build, "the weapons' and vehicles' models could not be made for the level's load");
+				goto done;
+			}
+		}
 		HEAP_SAMPLE();
 		/* (each part's chunks dropped once it is written: the window's room) */
 		if (!getenv("HALO_H2_NO_TRIM"))
@@ -20039,7 +20065,8 @@ H2_ALIGN static boolean h2_level_build_made(
 		/* (past the room of the tags made as it loads, h2_load_tags.h: the
 		structure BSP is read there, after them) */
 		bsp.link = XBOX_TAG_CACHE_ADDRESS + tags.b.size + (load_test_index != NONE ? 0x1000UL : 0) +
-			(models_first != NONE ? MODELS_LOAD_RESERVE(models_room) : 0);
+			(models_first != NONE ? MODELS_LOAD_RESERVE(models_room) : 0) +
+			(weapons_models_at_load ? MODELS_LOAD_RESERVE(weapons_models_room) : 0);
 		ids.lightmap_bitmap = tag_id(lightmap_index);
 		ids.first_shader = tag_id(shader_first);
 		ids.sky = (sky != NONE && !build->own_sky) || haze_index != NONE ? 0 : 0xFFFFFFFFUL;
@@ -20364,6 +20391,9 @@ for their entries) */
 		whose models came out bigger) */
 		if (models_first != NONE)
 			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_MODELS, models_first, models_count, MODELS_LOAD_RESERVE(models_room));
+		if (weapons_models_at_load)
+			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_WEAPON_MODELS, model_first + weapons_models_first,
+				weapons_models_end - weapons_models_first, MODELS_LOAD_RESERVE(weapons_models_room));
 		write32(header + 0x730, tags.b.size + (unsigned long)result->bsp_bytes + h2_load_tags_header_reserve(header));
 		/* (its sceneries' models' detail, model_lod: made again when it changes) */
 		write32(header + 0x734, (unsigned long)model_lod());

@@ -2873,7 +2873,8 @@ H2_ALIGN static void h2w_model_write(struct region *r, unsigned long root, struc
 	char names[H2W_MAXIMUM_MARKERS][32];
 	long name_count = 0;
 
-	if (!m->node_count)
+	/* (no root: a model made at load, h2_models_load.inc - written there) */
+	if (!m->node_count || !root)
 		return;
 	nodes = region_block(r, root + offsetof(struct model, nodes), m->node_count, sizeof(struct model_node));
 	for (i = 0; i < m->node_count && !r->b.failed; i++)
