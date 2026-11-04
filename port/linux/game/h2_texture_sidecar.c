@@ -539,40 +539,58 @@ int h2_texture_sidecar_owns(long tag_index)
 	return table && tag_index != NONE && table[tag_index & (MAXIMUM_TAGS - 1)] != 0;
 }
 
-/* the entry a read of the tag's record at offset is for: the tag's own,
-or for the effects' pixel cache the image whose pixels lie at offset (a
-sheet's other images' records carry its tag index: read as its first
-image, they were drawn as stripes); NULL none */
-static struct sidecar_entry const *sidecar_entry_of_read(long tag_index, long offset)
+/* the entry a read of the tag's record at offset is for, and where in it
+the read begins (*skip): the tag's own (the PC tier's sidecar: from its
+start), or for the effects' pixel cache the image whose pixels hold offset
+- a sheet's other images' records carry its tag index (read as its first
+image, they were drawn as stripes), and the texture streaming reads an
+image's lower levels from past its start, as from a level's file; NULL none */
+static struct sidecar_entry const *sidecar_entry_of_read(long tag_index, long offset, unsigned long *skip)
 {
 	struct sidecar_entry const *entry;
 	long i;
 
+	*skip = 0;
 	if (!h2_texture_sidecar.entry_of_tag || tag_index == NONE || !h2_texture_sidecar.entry_of_tag[tag_index & (MAXIMUM_TAGS - 1)])
 		return NULL;
 	entry = &h2_texture_sidecar.entries[h2_texture_sidecar.entry_of_tag[tag_index & (MAXIMUM_TAGS - 1)] - 1];
-	if (entry->file != H2_TEXTURE_SIDECAR_FILE_EFFECTS || (long)entry->offset == offset)
+	if (entry->file != H2_TEXTURE_SIDECAR_FILE_EFFECTS)
 		return entry;
 	for (i = 0; i < h2_texture_sidecar.entry_count; i++)
 	{
-		if (h2_texture_sidecar.entries[i].file == H2_TEXTURE_SIDECAR_FILE_EFFECTS && h2_texture_sidecar.entries[i].given &&
-			(long)h2_texture_sidecar.entries[i].offset == offset)
-			return &h2_texture_sidecar.entries[i];
+		struct sidecar_entry const *e = &h2_texture_sidecar.entries[i];
+
+		if (e->file == H2_TEXTURE_SIDECAR_FILE_EFFECTS && e->given && offset >= 0 && (unsigned long)offset >= e->offset &&
+			(unsigned long)offset < e->offset + e->size)
+		{
+			*skip = (unsigned long)offset - e->offset;
+			return e;
+		}
 	}
 	return NULL;
+}
+
+int h2_texture_sidecar_offsets(long tag_index)
+{
+	unsigned short const *table = h2_texture_sidecar.entry_of_tag;
+
+	return table && tag_index != NONE && table[tag_index & (MAXIMUM_TAGS - 1)] != 0 &&
+		h2_texture_sidecar.entries[table[tag_index & (MAXIMUM_TAGS - 1)] - 1].file == H2_TEXTURE_SIDECAR_FILE_EFFECTS;
 }
 
 int h2_texture_sidecar_read(long tag_index, long offset, long size, void *buffer)
 {
 	int ok = FALSE;
 	struct sidecar_entry const *entry;
+	unsigned long skip;
 
 	lock();
-	entry = sidecar_entry_of_read(tag_index, offset);
+	entry = sidecar_entry_of_read(tag_index, offset, &skip);
 	if (entry && h2_texture_sidecar.files[entry->file])
 	{
 		FILE *file = h2_texture_sidecar.files[entry->file];
-		unsigned long n = size >= 0 && (unsigned long)size < entry->size ? (unsigned long)size : entry->size;
+		unsigned long left = entry->size - skip;
+		unsigned long n = size >= 0 && (unsigned long)size < left ? (unsigned long)size : left;
 
 		/* (through a scratch buffer, a megabyte at a time: the texture
 		cache's pages the renderer watches are read-only until written by
@@ -581,7 +599,7 @@ int h2_texture_sidecar_read(long tag_index, long offset, long size, void *buffer
 		unsigned char *scratch = malloc(1 << 20);
 		unsigned long done = 0;
 
-		ok = scratch && fseek(file, (long)entry->offset, SEEK_SET) == 0;
+		ok = scratch && fseek(file, (long)(entry->offset + skip), SEEK_SET) == 0;
 		while (ok && done < n)
 		{
 			unsigned long piece = n - done < (1UL << 20) ? n - done : (1UL << 20);
@@ -594,7 +612,8 @@ int h2_texture_sidecar_read(long tag_index, long offset, long size, void *buffer
 		if (scratch)
 			free(scratch);
 		if (getenv("HALO_H2_SIDECAR_DEBUG"))
-			platform_log("h2 textures: read %s %lu of %lu bytes (asked %ld): %s", entry->name, n, entry->size, size, ok ? "ok" : "FAILED");
+			platform_log("h2 textures: read %s %lu of %lu bytes from %lu (asked %ld): %s", entry->name, n, entry->size, skip, size,
+				ok ? "ok" : "FAILED");
 	}
 	else if (getenv("HALO_H2_SIDECAR_DEBUG"))
 		platform_log("h2 textures: read of tag %08lx at %08lx: not the sidecar's now", (unsigned long)tag_index, (unsigned long)offset);
