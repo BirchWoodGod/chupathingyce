@@ -96,6 +96,12 @@ struct h2_cache
 	unsigned char *names;
 	unsigned long names_size;
 	unsigned long *name_offsets;
+	/* (h2_cache_tag_find) the tags by name: a hash of each name, its
+	chain's first tag (the lowest index) and each tag's next of the same
+	hash - made at the first find; NULL none yet */
+	long *name_heads, *name_next;
+	unsigned long name_hash_mask;
+	boolean name_index_tried;
 
 	long tag_count;
 	unsigned long tags_address;
@@ -864,6 +870,9 @@ H2_ALIGN static void cache_close_real(
 		free(cache->names);
 		free(cache->name_offsets);
 	}
+	/* (a view's names index is its own, made at its first find) */
+	free(cache->name_heads);
+	free(cache->name_next);
 	free(cache->bsp);
 	free(cache);
 }
@@ -1730,13 +1739,16 @@ H2_ALIGN static void sink_put(struct texture_sink *k, unsigned char const *data,
 		unsigned long band_bytes = k->band_rows * k->row_bytes;
 		unsigned long take = band_bytes - k->band_fill < n ? band_bytes - k->band_fill : n, j;
 		unsigned long factor = 1UL << k->reduce_log2, out_width = k->width >> k->reduce_log2;
+		/* (each byte's place in its row, kept as it goes rather than divided
+		out of the band's: a row is 4 bytes a texel, so its channel is the
+		place's low two bits and its output texel the place over 4 * factor) */
+		unsigned long place = k->band_fill % k->row_bytes, shift = 2 + (unsigned long)k->reduce_log2;
 
 		for (j = 0; j < take; j++)
 		{
-			unsigned long at = k->band_fill + j;
-			unsigned long x = (at % k->row_bytes) / 4, c = at % 4;
-
-			k->sums[4 * (x / factor) + c] += data[j];
+			k->sums[((place >> shift) << 2) | (place & 3)] += data[j];
+			if (++place == k->row_bytes)
+				place = 0;
 		}
 		k->band_fill += take;
 		data += take;
@@ -2194,7 +2206,66 @@ H2_ALIGN boolean h2_cache_localized_string(
 	return out[0] != 0;
 }
 
-/* (player models) a tag by its group and name, NONE if the map has none */
+H2_ALIGN static unsigned long name_hash(char const *name)
+{
+	unsigned long hash = 2166136261UL;
+
+	while (*name)
+		hash = (hash ^ (unsigned char)*name++) * 16777619UL;
+	return hash;
+}
+
+/* (h2_cache_tag_find) the names' index: every tag on the chain of its name's
+hash, in index order - the names are the cache's own memory, read once at
+its open, so nothing of the map is read to make it */
+H2_ALIGN static boolean name_index_make(struct h2_cache *cache)
+{
+	unsigned long buckets = 1024;
+	long i;
+	long *tails;
+
+	if (cache->name_heads)
+		return TRUE;
+	if (cache->name_index_tried || cache->tag_count <= 0)
+		return FALSE;
+	cache->name_index_tried = TRUE;
+	while (buckets < 2UL * (unsigned long)cache->tag_count)
+		buckets *= 2;
+	cache->name_heads = malloc(buckets * sizeof(long));
+	cache->name_next = malloc((size_t)cache->tag_count * sizeof(long));
+	tails = malloc(buckets * sizeof(long));
+	if (!cache->name_heads || !cache->name_next || !tails)
+	{
+		free(cache->name_heads);
+		free(cache->name_next);
+		free(tails);
+		cache->name_heads = cache->name_next = NULL;
+		return FALSE;
+	}
+	for (i = 0; i < (long)buckets; i++)
+		cache->name_heads[i] = tails[i] = NONE;
+	cache->name_hash_mask = buckets - 1;
+	for (i = 0; i < cache->tag_count; i++)
+	{
+		unsigned long b = name_hash(h2_cache_tag_name(cache, i)) & cache->name_hash_mask;
+
+		cache->name_next[i] = NONE;
+		if (tails[b] == NONE)
+			cache->name_heads[b] = i;
+		else
+			cache->name_next[tails[b]] = i;
+		tails[b] = i;
+	}
+	free(tails);
+	return TRUE;
+}
+
+/* (player models) a tag by its group and name, NONE if the map has none: the
+first (lowest index) of that name whose entry reads and is of that group -
+by the names' index, the tags of other names not read (each read of an MCC
+map's entry finds its piece of the inflated file: a walk over them all was
+half of a direct level's make, Nov 4 2026); the walk where no index can be
+made */
 H2_ALIGN long h2_cache_tag_find(
 	struct h2_cache const *cache,
 	unsigned long group_tag,
@@ -2202,6 +2273,17 @@ H2_ALIGN long h2_cache_tag_find(
 {
 	long i;
 
+	if (name_index_make((struct h2_cache *)cache))
+	{
+		for (i = cache->name_heads[name_hash(name) & cache->name_hash_mask]; i != NONE; i = cache->name_next[i])
+		{
+			struct h2_cache_tag tag;
+
+			if (!strcmp(h2_cache_tag_name(cache, i), name) && h2_cache_tag_get(cache, i, &tag) && tag.group_tag == group_tag)
+				return i;
+		}
+		return NONE;
+	}
 	for (i = 0; i < cache->tag_count; i++)
 	{
 		struct h2_cache_tag tag;

@@ -209,7 +209,12 @@ struct h2_graph
 	int flies;
 
 	struct source *sources;
-	long source_count;
+	long source_count, source_capacity;
+	/* (source_make) the sources made, by a hash of what they were made from:
+	each slot the index of one in sources, NONE empty; a walk over them all
+	at each make was a fifth of a direct level's bipeds' gather */
+	long *source_hash;
+	unsigned long source_hash_mask;
 	struct ce_animation *animations;
 	long animation_count;
 
@@ -2335,24 +2340,88 @@ H2_ALIGN static short source_make_one(struct h2_graph *graph, short graph_index,
 	return result;
 }
 
+H2_ALIGN static unsigned long source_hash_of(short graph_index, short index, short make, short bake_graph, short bake_index)
+{
+	unsigned long hash = 2166136261UL;
+
+	hash = (hash ^ (unsigned short)graph_index) * 16777619UL;
+	hash = (hash ^ (unsigned short)index) * 16777619UL;
+	hash = (hash ^ (unsigned short)make) * 16777619UL;
+	hash = (hash ^ (unsigned short)bake_graph) * 16777619UL;
+	hash = (hash ^ (unsigned short)bake_index) * 16777619UL;
+	return hash ^ (hash >> 15);
+}
+
+/* (source_make) the hash's slots for source_count + 1 sources: twice as many
+as there are at least; FALSE if no room (the sources then walked) */
+H2_ALIGN static boolean source_hash_room(struct h2_graph *graph)
+{
+	unsigned long slots = graph->source_hash ? graph->source_hash_mask + 1 : 0, wanted = 256, k;
+	long i, *grown;
+
+	while (wanted < 2 * (unsigned long)(graph->source_count + 1))
+		wanted *= 2;
+	if (wanted <= slots)
+		return TRUE;
+	grown = malloc(wanted * sizeof(long));
+	if (!grown)
+		return FALSE;
+	for (k = 0; k < wanted; k++)
+		grown[k] = NONE;
+	for (i = 0; i < graph->source_count; i++)
+	{
+		struct source const *s = &graph->sources[i];
+
+		k = source_hash_of(s->graph, s->index, s->make, s->bake_graph, s->bake_index) & (wanted - 1);
+		while (grown[k] != NONE)
+			k = (k + 1) & (wanted - 1);
+		grown[k] = i;
+	}
+	free(graph->source_hash);
+	graph->source_hash = grown;
+	graph->source_hash_mask = wanted - 1;
+	return TRUE;
+}
+
 H2_ALIGN static short source_make(struct h2_graph *graph, short graph_index, short index, short make,
 	short bake_graph, short bake_index)
 {
 	long i;
 	short first = NONE, previous = NONE, variant = index, count = 0;
 	struct source *grown;
+	boolean hashed;
 
 	if (graph_index < 0 || graph_index >= graph->graph_count || index < 0)
 		return NONE;
-	/* (made already the same way) */
-	for (i = 0; i < graph->source_count; i++)
+	/* (made already the same way: by the hash - the same answer as the walk,
+	no two sources made the same way being kept) */
+	hashed = source_hash_room(graph);
+	if (hashed)
 	{
-		struct source const *s = &graph->sources[i];
+		unsigned long k = source_hash_of(graph_index, index, make, bake_graph, bake_index) & graph->source_hash_mask;
 
-		if (s->graph == graph_index && s->index == index && s->make == make && s->bake_graph == bake_graph &&
-			s->bake_index == bake_index)
+		for (; graph->source_hash[k] != NONE; k = (k + 1) & graph->source_hash_mask)
 		{
-			return s->ce_index;
+			struct source const *s = &graph->sources[graph->source_hash[k]];
+
+			if (s->graph == graph_index && s->index == index && s->make == make && s->bake_graph == bake_graph &&
+				s->bake_index == bake_index)
+			{
+				return s->ce_index;
+			}
+		}
+	}
+	else
+	{
+		for (i = 0; i < graph->source_count; i++)
+		{
+			struct source const *s = &graph->sources[i];
+
+			if (s->graph == graph_index && s->index == index && s->make == make && s->bake_graph == bake_graph &&
+				s->bake_index == bake_index)
+			{
+				return s->ce_index;
+			}
 		}
 	}
 	/* it and its variants (Halo 2's next variant siblings) */
@@ -2388,16 +2457,46 @@ H2_ALIGN static short source_make(struct h2_graph *graph, short graph_index, sho
 			k++;
 		}
 	}
-	grown = realloc(graph->sources, (graph->source_count + 1) * sizeof(*grown));
+	/* (room for it: twice the sources each time, not one more) */
+	grown = graph->sources;
+	if (graph->source_count >= graph->source_capacity)
+	{
+		long capacity = graph->source_capacity ? 2 * graph->source_capacity : 64;
+
+		grown = realloc(graph->sources, (size_t)capacity * sizeof(*grown));
+		if (grown)
+		{
+			graph->sources = grown;
+			graph->source_capacity = capacity;
+		}
+	}
+	/* (the hash made again: what it held may be stale, the sources moved -
+	it holds their indices, not addresses) */
+	if (grown && hashed && !source_hash_room(graph))
+		hashed = FALSE;
 	if (grown)
 	{
-		graph->sources = grown;
 		grown[graph->source_count].graph = graph_index;
 		grown[graph->source_count].index = index;
 		grown[graph->source_count].make = make;
 		grown[graph->source_count].bake_graph = bake_graph;
 		grown[graph->source_count].bake_index = bake_index;
 		grown[graph->source_count].ce_index = first;
+		if (hashed)
+		{
+			unsigned long k = source_hash_of(graph_index, index, make, bake_graph, bake_index) & graph->source_hash_mask;
+
+			while (graph->source_hash[k] != NONE)
+				k = (k + 1) & graph->source_hash_mask;
+			graph->source_hash[k] = graph->source_count;
+		}
+		else
+		{
+			/* (no hash to keep: the walk from here on) */
+			free(graph->source_hash);
+			graph->source_hash = NULL;
+			graph->source_hash_mask = 0;
+		}
 		graph->source_count++;
 	}
 	if (first == NONE)
@@ -2531,6 +2630,7 @@ H2_ALIGN void h2_graph_free(
 	}
 	free(graph->animations);
 	free(graph->sources);
+	free(graph->source_hash);
 	free(graph->node_names);
 	free(graph->node_defaults);
 	free(graph->parents);
