@@ -1316,6 +1316,19 @@ H2_ALIGN static void resource_read_complaint(char const *format, ...)
 	platform_log("h2 cache: %s", text);
 }
 
+static unsigned long resource_reads, resource_chunks;
+static unsigned long long resource_chunk_bytes;
+
+H2_ALIGN void h2_cache_resource_stats(
+	unsigned long *reads,
+	unsigned long *chunks,
+	unsigned long long *bytes)
+{
+	*reads = resource_reads;
+	*chunks = resource_chunks;
+	*bytes = resource_chunk_bytes;
+}
+
 H2_ALIGN boolean h2_cache_resource_read(
 	struct h2_cache *cache,
 	unsigned long reference,
@@ -1328,6 +1341,7 @@ H2_ALIGN boolean h2_cache_resource_read(
 
 	if (reference == 0xFFFFFFFFUL)
 		return FALSE;
+	resource_reads++;
 	/* (MCC: in the map decompressed, or a shared map's) */
 	if (cache->mcc)
 	{
@@ -1402,6 +1416,8 @@ H2_ALIGN boolean h2_cache_resource_read(
 						got = k < source->chunk_count ? mcc_inflate_chunk(source, k, chunk, H2_MCC_CHUNK_SIZE) : 0;
 						source->chunk_scratch_index = got ? k : (unsigned long)-1;
 						source->chunk_scratch_got = got;
+						resource_chunks++;
+						resource_chunk_bytes += got;
 					}
 					if (got <= within)
 					{

@@ -740,7 +740,8 @@ boolean h2_models_load_make(struct h2_load_tags *make, long first, long count, c
 	struct h2_cache *cache;
 	char why[160];
 	unsigned long used, limit, at, vertex_table = 0;
-	unsigned long long started = vita_host_time_us();
+	unsigned long long started = vita_host_time_us(), gathered = 0, bytes0 = 0, bytes1 = 0;
+	unsigned long reads0 = 0, reads1 = 0, chunks0 = 0, chunks1 = 0;
 	long i, buffers = 0, placed = 0, effects = 0;
 	boolean made = FALSE;
 
@@ -767,7 +768,10 @@ boolean h2_models_load_make(struct h2_load_tags *make, long first, long count, c
 		struct h2_biped_host gather;
 
 		models_load_host_make(&gather, &c);
+		h2_cache_resource_stats(&reads0, &chunks0, &bytes0);
 		bipeds = h2_bipeds_gather(&gather);
+		gathered = vita_host_time_us();
+		h2_cache_resource_stats(&reads1, &chunks1, &bytes1);
 	}
 	if (!bipeds || models_load_bipeds_first(&c, bipeds, map_name) != first || h2_bipeds_tag_count(bipeds) != count)
 	{
@@ -827,8 +831,9 @@ boolean h2_models_load_make(struct h2_load_tags *make, long first, long count, c
 	made = TRUE;
 	models_load_made = TRUE;
 	platform_log("h2 models at load: %s: the bipeds' models, graphs and collision models made from the MCC map: %ld tags placed, "
-		"%lu KB, %ld buffers, %ld effects' references, %.0f ms", map_name, placed, c.scratch.b.size / 1024, buffers, effects,
-		(double)(vita_host_time_us() - started) / 1000.0);
+		"%lu KB, %ld buffers, %ld effects' references, %.0f ms (gathered in %.0f: %lu resource reads inflating %lu chunks, %.1f MB)", map_name,
+		placed, c.scratch.b.size / 1024, buffers, effects, (double)(vita_host_time_us() - started) / 1000.0,
+		(double)(gathered - started) / 1000.0, reads1 - reads0, chunks1 - chunks0, (double)(bytes1 - bytes0) / 1048576.0);
 done:
 	if (bipeds)
 		h2_bipeds_free(bipeds);
@@ -1745,16 +1750,24 @@ H2_ALIGN static boolean models_load_weapons_make(struct models_load_context *c, 
 {
 	struct models_weapon_pair *pairs = calloc(1024, sizeof(*pairs));
 	long i, pair_count, weapons_first, objects_first = NONE;
+	unsigned long long phase[6] = { 0, 0, 0, 0, 0, 0 }, chunk_bytes[3] = { 0, 0, 0 };
+	unsigned long reads[3] = { 0, 0, 0 }, chunks[3] = { 0, 0, 0 };
 	boolean made = FALSE, objects;
 
 	if (!pairs)
 		goto done;
 	/* (the objects first, as the level's builder gathers them: their models
 	before the weapons') */
+	phase[0] = vita_host_time_us();
+	h2_cache_resource_stats(&reads[0], &chunks[0], &chunk_bytes[0]);
 	objects = models_load_objects_gather(c) > 0;
+	phase[1] = vita_host_time_us();
+	h2_cache_resource_stats(&reads[1], &chunks[1], &chunk_bytes[1]);
 	h2w_gather_models_only = TRUE;
 	h2_weapons_gather(c->build);
 	h2w_gather_models_only = FALSE;
+	phase[2] = vita_host_time_us();
+	h2_cache_resource_stats(&reads[2], &chunks[2], &chunk_bytes[2]);
 	if ((weapons_first = models_load_weapons_first(c, map_name)) == NONE)
 	{
 		platform_log("h2 models at load: %s: the weapons made from the map are not the level's", map_name);
@@ -1768,8 +1781,9 @@ H2_ALIGN static boolean models_load_weapons_make(struct models_load_context *c, 
 	{
 		goto done;
 	}
-	if (!models_load_weapons_write(c, pairs, pair_count) || !models_load_weapon_graphs_write(c, weapons_first) ||
-		!models_load_vehicle_graphs_write(c, weapons_first, map_name) || !models_load_vehicle_collisions_write(c, weapons_first) ||
+	if (!models_load_weapons_write(c, pairs, pair_count) || (phase[3] = vita_host_time_us()) == 0 ||
+		!models_load_weapon_graphs_write(c, weapons_first) || !models_load_vehicle_graphs_write(c, weapons_first, map_name) ||
+		!models_load_vehicle_collisions_write(c, weapons_first) || (phase[4] = vita_host_time_us()) == 0 ||
 		(objects && !models_load_objects_write(c, objects_first, map_name, TRUE)))
 	{
 		platform_log("h2 models at load: %s: the weapons' and vehicles' models and graphs could not be made (%lu KB written)", map_name,
@@ -1785,6 +1799,14 @@ H2_ALIGN static boolean models_load_weapons_make(struct models_load_context *c, 
 			goto done;
 		}
 	}
+	phase[5] = vita_host_time_us();
+	platform_log("h2 models at load: %s: phases: objects gathered %.0f ms (%ld objects, %ld models, %ld bitmaps described; %lu resource "
+		"reads inflating %lu chunks, %.1f MB), weapons and vehicles gathered %.0f ms (%lu reads, %lu chunks, %.1f MB), %ld models written "
+		"%.0f ms, the weapons' and vehicles' graphs and collision models %.0f ms, the objects' graphs and collision models %.0f ms", map_name,
+		(double)(phase[1] - phase[0]) / 1000.0, c->build->object_count, c->build->model_count, c->build->bitmap_count,
+		reads[1] - reads[0], chunks[1] - chunks[0], (double)(chunk_bytes[1] - chunk_bytes[0]) / 1048576.0,
+		(double)(phase[2] - phase[1]) / 1000.0, reads[2] - reads[1], chunks[2] - chunks[1], (double)(chunk_bytes[2] - chunk_bytes[1]) / 1048576.0,
+		pair_count, (double)(phase[3] - phase[2]) / 1000.0, (double)(phase[4] - phase[3]) / 1000.0, (double)(phase[5] - phase[4]) / 1000.0);
 	/* (the effects' references the level recorded for the vehicles'
 	collision models; a level checked against its own: each from the level's
 	own collision model) */
