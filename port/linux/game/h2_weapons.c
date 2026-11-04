@@ -6473,6 +6473,7 @@ H2_ALIGN static void h2w_weapon_root_values_write(struct region *r, unsigned lon
 H2_ALIGN static unsigned long h2w_grenade_values_write(struct h2_cache *cache, struct region *r, unsigned long root,
 	struct h2w_grenade_data const *g, unsigned long damage_root, unsigned long attached_root, long slot, unsigned long instances);
 H2_ALIGN static unsigned long h2w_effect_damage(struct region *r, unsigned long instances, long effect, long *tag);
+H2_ALIGN static long h2v_values_map_loaded(struct h2_cache *cache, struct region *loaded);
 H2_ALIGN static void h2w_magazine_values_write(struct region *r, unsigned long magazines, struct h2w_weapon const *w);
 H2_ALIGN static void h2w_box_values_write(struct region *r, unsigned long boxes, struct h2w_weapon const *w);
 H2_ALIGN static void h2w_trigger_values_write(struct region *r, unsigned long root, unsigned long triggers, struct h2w_weapon *w);
@@ -6811,6 +6812,9 @@ void h2_weapon_fields_map_loaded(char const *map_name)
 					damage_root ? "written" : "none", attached_root ? "written" : "none");
 		}
 	}
+	/* the vehicles' own values (h2_vehicles.c) */
+	if (values)
+		values_written += h2v_values_map_loaded(cache, &loaded);
 	if (w)
 		free(w);
 	h2_cache_close(cache);
