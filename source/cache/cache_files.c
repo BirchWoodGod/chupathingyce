@@ -2362,8 +2362,7 @@ boolean scenario_structure_bsp_load(
 	/* (port) a Halo 2 level's world read from its map now, its collision BSP
 	in the room after the BSP, checked with it (h2_world.h) */
 	if (!custom_edition_cache_tags_loaded() &&
-		!h2_world_structure_bsp_read(reference, structure_bsp_header->base_address,
-			(byte *)reference->base_address + reference->file_size, world_room))
+		!h2_world_structure_bsp_read(reference, (byte *)reference->base_address, (unsigned long)reference->file_size, world_room))
 	{
 		error(_error_silent, "cache: structure BSP %ld: its world could not be read from its Halo 2 map; refusing it",
 			(long)reference->structure_bsp.index);

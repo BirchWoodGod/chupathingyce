@@ -18,6 +18,22 @@ level's as before), the clusters' visibility (every run drawn).
 
 #include "h2_world.h"
 #include <stddef.h>
+
+/* (cache_files.c) the loaded tags' table and count, for the weather tags
+found by name (tag_groups.h's layout, declared here: its guards are the
+release build's) */
+struct world_tag_instance
+{
+	long group_tag;
+	long parent_group_tags[2];
+	long tag_index;
+	char *name;
+	void *base_address;
+	unsigned long unused[2];
+};
+extern struct cache_file_tag_instance *global_tag_instances;
+extern long halo_loaded_tag_count;
+void h2_effects_weather_tags_set(long count, long const *tag_indices);
 #include "rasterizer/rasterizer_geometry.h"
 #include "bitmaps/bitmap_group.h"
 #include "structures/structure_bsp_definitions.h"
@@ -374,7 +390,9 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 		}
 		if (section_read(build, clusters + H2_CLUSTER_SIZE * i, &s))
 		{
-			geometry_add_whole(build, &s, (short)i, NULL, page);
+			/* (geometry_add: a cluster's triangles on a breakable pane their
+			own material - a run not drawn once the pane is broken) */
+			geometry_add(build, &s, (short)i, NULL, page);
 			section_free(&s);
 		}
 	}
@@ -451,6 +469,18 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 		build->adding_decorators = TRUE;
 		decorators_add(build);
 		build->adding_decorators = FALSE;
+	}
+	/* (the sea: its plane, as level_gather adds it after the sky) */
+	if (!build->result->why[0] && !getenv("HALO_H2_NO_WATER") && build->world_loading)
+	{
+		unsigned char const *b = h2_cache_at(cache, build->sbsp + H2_SBSP_WORLD_BOUNDS, 24);
+		float bounds[6];
+
+		if (b)
+		{
+			memcpy(bounds, b, sizeof(bounds));
+			water_add(build, build->water_cluster, bounds);
+		}
 	}
 	/* (something skipped for want of memory: the passes would not agree) */
 	if (h2_cache_memory_failed(cache) && !build->world_trouble)
@@ -595,6 +625,7 @@ H2_ALIGN static boolean world_take(struct build *build)
 		snprintf(g->path, sizeof(g->path), "%s", build->shaders[m->shader].path);
 		g->shader_tag = NONE;
 		g->atlas = m->atlas;
+		g->breakable_surface_index = (short)(m->breakable_plus1 - 1);
 		g->vertex_count = m->vertex_count;
 		g->triangle_count = m->triangle_count;
 		/* (the material's own vertices taken, not copied - the Vita's C heap
@@ -747,6 +778,7 @@ H2_ALIGN static void world_build_free(struct build *build)
 		bytes_free(&m->bounds);
 	}
 	free(build->materials);
+	free(build->leaf_cluster);
 	free(build->world_decorator_pages);
 	page_tiles_free(build);
 	free(build->page_tiles);
@@ -881,8 +913,9 @@ H2_ALIGN static boolean world_room_carve(struct build *build, unsigned char *roo
 	}
 	if (needed > room_size)
 	{
-		snprintf(why, (size_t)why_size, "its world needs %lu KB of room after the BSP, the level left %lu KB",
-			needed / 1024, room_size / 1024);
+		snprintf(why, (size_t)why_size, "its world needs %lu KB of room after the BSP (%lu KB of tables, %ld materials' %lu KB), the level left %lu KB",
+			needed / 1024, world_room_align(collision_used) / 1024, build->ce_material_count,
+			(needed - world_room_align(collision_used)) / 1024, room_size / 1024);
 		return FALSE;
 	}
 	for (i = 0; i < build->ce_material_count; i++)
@@ -970,8 +1003,172 @@ H2_ALIGN static boolean world_gather_room(struct build *build, unsigned char *ro
 	return TRUE;
 }
 
+/* (the level's build, HALO_H2_WORLD_FROM_MAP) the BSP written as a stub
+in place of the whole one made in full: its header and its root with every
+block and data empty - the tables are made again from the map as it loads
+(world_load's bsp_write into the BSP's memory, then its vertices after) */
+H2_ALIGN static boolean world_bsp_stub_write(struct build *build, struct region *r, struct region const *full)
+{
+	static unsigned long const blocks[] = {
+		offsetof(struct structure_bsp, collision_materials), offsetof(struct structure_bsp, collision_bsp),
+		offsetof(struct structure_bsp, nodes), offsetof(struct structure_bsp, leaves),
+		offsetof(struct structure_bsp, surface_references), offsetof(struct structure_bsp, surfaces),
+		offsetof(struct structure_bsp, lightmaps), offsetof(struct structure_bsp, lens_flares),
+		offsetof(struct structure_bsp, lens_flare_markers), offsetof(struct structure_bsp, clusters),
+		offsetof(struct structure_bsp, cluster_portals), offsetof(struct structure_bsp, breakable_surfaces),
+		offsetof(struct structure_bsp, fog_planes), offsetof(struct structure_bsp, fog_regions),
+		offsetof(struct structure_bsp, fog_palette), offsetof(struct structure_bsp, weather_palette),
+		offsetof(struct structure_bsp, weather_polyhedra), offsetof(struct structure_bsp, pathfinding_surfaces),
+		offsetof(struct structure_bsp, pathfinding_edges), offsetof(struct structure_bsp, background_sound_palette),
+		offsetof(struct structure_bsp, sound_environment_palette), offsetof(struct structure_bsp, markers),
+		offsetof(struct structure_bsp, detail_object_data), offsetof(struct structure_bsp, runtime_decals)
+	};
+	static unsigned long const datas[] = {
+		offsetof(struct structure_bsp, cluster_data), offsetof(struct structure_bsp, sound_cluster_data)
+	};
+	unsigned long header = region_alloc(r, 0x18), root = region_alloc(r, 0x288);
+	unsigned long k;
+
+	(void)build;
+	if (r->b.failed || full->b.size < 0x18 + 0x288)
+		return FALSE;
+	memcpy(region_at(r, header), full->b.data, 0x18 + 0x288);
+	for (k = 0; k < NUMBEROF(blocks); k++)
+		memset(region_at(r, root + blocks[k]), 0, sizeof(struct tag_block));
+	for (k = 0; k < NUMBEROF(datas); k++)
+		memset(region_at(r, root + datas[k]), 0, sizeof(struct tag_data));
+	return !r->b.failed;
+}
+
+/* the level's weather tags, by their names (h2_effects.c's "h2\\weather\\<name> <k>"): the BSP's weather palette written again */
+static void world_weather_tags_find(void)
+{
+	struct world_tag_instance const *instances = (struct world_tag_instance const *)global_tag_instances;
+	long indices[16], count = 0, i;
+
+	for (i = 0; i < 16; i++)
+		indices[i] = NONE;
+	for (i = 0; instances && i < halo_loaded_tag_count; i++)
+	{
+		char const *name = instances[i].name;
+		char const *space;
+		long k;
+
+		if (instances[i].group_tag != 'weat' || !name || strncmp(name, "h2\\weather\\", 11))
+			continue;
+		space = strrchr(name, ' ');
+		k = space ? atol(space + 1) : -1;
+		if (k >= 0 && k < 16)
+		{
+			indices[k] = i;
+			if (k + 1 > count)
+				count = k + 1;
+		}
+	}
+	h2_effects_weather_tags_set(count, indices);
+}
+
+/* a shader's loaded tag, by its name (tag_ids.shader_id) */
+H2_ALIGN static unsigned long world_shader_id(struct build *build, long shader)
+{
+	long found;
+
+	if (shader < 0 || shader >= build->shader_count)
+		return 0xFFFFFFFFUL;
+	found = tag_loaded(build->shaders[shader].group, build->shaders[shader].path);
+	return found == NONE ? 0xFFFFFFFFUL : (unsigned long)found;
+}
+
+/* the level's skies, fogs and water as the builder gathered them, in its
+order over the level's BSPs up to this one (the sky slots and fog skies
+bsp_write names, the planar fogs' tags, the sea's cluster): the same code
+over the same data, no geometry - sky_add and water_add stop at their
+bookkeeping while build->world_loading / world_replaying */
+H2_ALIGN static boolean world_level_replay(struct build *build, long bsp, char *why, long why_size)
+{
+	struct h2_cache *cache = build->cache;
+	unsigned long sbsp = build->sbsp, lightmap = build->lightmap;
+	long k;
+
+	skies_wanted(build);
+	for (k = 0; k <= bsp; k++)
+	{
+		unsigned char const *b;
+		float bounds[6];
+
+		if (k == bsp)
+			build->sbsp = sbsp, build->lightmap = lightmap;
+		else if (!h2_cache_structure_load(cache, k, &build->sbsp, &build->lightmap, why, why_size))
+			return FALSE;
+		b = h2_cache_at(cache, build->sbsp + H2_SBSP_WORLD_BOUNDS, 24);
+		if (b)
+		{
+			memcpy(bounds, b, sizeof(bounds));
+			/* (level_gather: the first BSP's skies, as models - at load their
+			slots alone) */
+			if (!getenv("HALO_H2_NO_SKY") && !build->own_sky)
+			{
+				struct h2_cache_tag scenario_tag;
+				long sky_total = 1;
+				unsigned long sky_block;
+
+				build->sky_as_model = !getenv("HALO_H2_SKY_IN_BSP");
+				if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario_tag) ||
+					!h2_cache_block(cache, scenario_tag.address + H2_SCENARIO_SKIES, 8, &sky_total, &sky_block))
+				{
+					sky_total = 0;
+				}
+				if (getenv("HALO_H2_ONE_SKY") || !build->sky_as_model || sky_total < 1)
+					sky_add(build, 0, bounds, 0);
+				else
+					skies_add(build, 0, bounds);
+				build->own_sky = TRUE;
+			}
+			/* (the level's water: decided, its plane the shown BSP's passes') */
+			if (!getenv("HALO_H2_NO_WATER"))
+			{
+				build->world_replaying = TRUE;
+				water_add(build, 0, bounds);
+				build->world_replaying = FALSE;
+			}
+		}
+		planar_fogs_gather(build);
+		atmospheric_fogs_gather(build);
+		if (k < bsp)
+			h2_cache_trim(cache);
+	}
+	build->sbsp = sbsp;
+	build->lightmap = lightmap;
+	/* (this BSP's cluster with the most vertices: the sky's and the sea's
+	cluster - level_gather's, from the sections it read; here from their
+	headers) */
+	{
+		unsigned long clusters;
+		long count, i, most = 0;
+
+		build->water_cluster = NONE;
+		if (h2_cache_block(cache, build->sbsp + H2_SBSP_CLUSTERS, H2_CLUSTER_SIZE, &count, &clusters))
+		{
+			for (i = 0; i < count; i++)
+			{
+				unsigned char const *g = h2_cache_at(cache, clusters + H2_CLUSTER_SIZE * i, 0x40);
+				long vertices = g ? (unsigned short)read16(g) : 0;
+
+				if (g && read32(g + 0x2C) && vertices > most)
+				{
+					most = vertices;
+					build->water_cluster = (short)i;
+				}
+			}
+		}
+		if (!build->has_water)
+			build->water_cluster = NONE;
+	}
+	return TRUE;
+}
+
 H2_ALIGN static void world_load(char const *maps_directory, char const *name, long bsp, unsigned char *room,
-	unsigned long room_size, unsigned char *bsp_element)
+	unsigned long room_size)
 {
 	struct h2_level_build_result result;
 	struct build *build;
@@ -1051,22 +1248,68 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 	world_memory_mark(build, "opened");
 	h2_world.room_contiguous = room && platform_is_contiguous(room);
 	ok = h2_cache_structure_load(build->cache, bsp, &build->sbsp, &build->lightmap, why, sizeof(why));
-	/* (the collision first, into the BSP's room: before the geometry's
-	gathering holds the memory the map's chunks are read into) */
-	if (ok && room && !(ok = world_collision_into(build, room, room_size, bsp_element, &collision_used)))
-		snprintf(why, sizeof(why), "its collision BSP not read");
-	h2_world.us_collision = vita_host_time_us() - started;
-	/* (the tags the conversion touched, inflated chunk by chunk into the C
-	heap: let go between the steps - nothing of them is held across) */
-	h2_cache_trim(build->cache);
-	world_memory_mark(build, "collision made");
-	if (ok && h2_cache_memory_failed(build->cache))
-	{
-		ok = FALSE;
-		snprintf(why, sizeof(why), "out of memory for the map's tags (the collision BSP)");
-	}
 	if (ok && !(ok = world_gather_begin(build)))
 		snprintf(why, sizeof(why), "its materials not read");
+	/* (a level with no world of its own: the BSP itself - its tables, its
+	collision - written from the map into the BSP's memory as the builder
+	would have, the level's skies, fogs and water gathered again first;
+	its vertices come after its tables) */
+	if (ok && room)
+	{
+		struct region r;
+		struct tag_ids ids;
+		long k;
+		char map_name[64];
+
+		if (!(ok = world_level_replay(build, bsp, why, sizeof(why))) && !why[0])
+			snprintf(why, sizeof(why), "the level's skies and fogs not gathered again");
+		if (ok && !(ok = leaves_gather(build)))
+			snprintf(why, sizeof(why), "its leaves not read");
+		if (ok)
+		{
+			world_weather_tags_find();
+			snprintf(map_name, sizeof(map_name), "%s", h2_cache_name(build->cache));
+			memset(&ids, 0, sizeof(ids));
+			snprintf(why, sizeof(why), "h2\\%s_lightmaps", map_name);
+			k = tag_loaded('bitm', why);
+			ids.lightmap_bitmap = k == NONE ? 0xFFFFFFFFUL : (unsigned long)k;
+			snprintf(why, sizeof(why), "h2\\%s_sky", map_name);
+			ids.sky = tag_loaded('sky ', why) == NONE ? 0xFFFFFFFFUL : 0;
+			ids.fog = 0xFFFFFFFFUL;
+			for (k = 0; k < H2_MAXIMUM_PLANAR_FOGS; k++)
+			{
+				long found;
+
+				snprintf(why, sizeof(why), "h2\\%s_planar_fog %ld", map_name, k);
+				found = k < build->planar_fog_count ? tag_loaded('fog ', why) : NONE;
+				ids.fogs[k] = found == NONE ? 0xFFFFFFFFUL : (unsigned long)found;
+				if (k == 0)
+					ids.fog = ids.fogs[0];
+			}
+			ids.shader_id = world_shader_id;
+			why[0] = 0;
+			memset(&r, 0, sizeof(r));
+			r.b.data = room;
+			r.b.capacity = room_size;
+			r.b.fixed = TRUE;
+			r.link = (unsigned long)room;
+			if (!(ok = bsp_write(build, &r, &ids)) || r.b.failed || r.b.data != room)
+			{
+				ok = FALSE;
+				snprintf(why, sizeof(why), "its BSP not made from the map (%s)", r.b.failed ? "no room for it" :
+					result.why[0] ? result.why : "bsp_write");
+			}
+			collision_used = r.b.size;
+		}
+		h2_world.us_collision = vita_host_time_us() - started;
+		h2_cache_trim(build->cache);
+		world_memory_mark(build, "the BSP made");
+		if (ok && h2_cache_memory_failed(build->cache))
+		{
+			ok = FALSE;
+			snprintf(why, sizeof(why), "out of memory for the map's tags (the BSP)");
+		}
+	}
 	/* (the shaders' and the lightmap's chunks: the shaders are copied) */
 	h2_cache_trim(build->cache);
 	if (ok && h2_cache_memory_failed(build->cache))
@@ -1074,6 +1317,10 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 		ok = FALSE;
 		snprintf(why, sizeof(why), "out of memory for the map's tags (the shaders)");
 	}
+	if (ok && room)
+		platform_log("h2 world: %s: its BSP made from the map in %lu KB: %ld clusters, %ld leaves, %ld fog planes, %ld skies, %ld fog skies",
+			name, collision_used / 1024, build->cluster_count, build->leaf_count, build->planar_fog_count, build->sky_count,
+			build->fog_sky_count);
 	/* (a level with no world of its own: the geometry into the BSP's room,
 	in two passes; a level with one: into memory of its own, in one) */
 	if (ok && !(ok = room ? world_gather_room(build, room, room_size, collision_used, why, sizeof(why)) : world_gather_pass(build)) &&
@@ -1213,7 +1460,7 @@ static void world_follow_level(void)
 	/* (the structure BSP the level shows now: a campaign level's switch
 	reads the next one's world - the level's BSPs are the map's, in order) */
 	world_bsp = global_structure_bsp_index;
-	world_load(world_maps_directory, name, world_bsp < 0 ? 0 : world_bsp, NULL, 0, NULL);
+	world_load(world_maps_directory, name, world_bsp < 0 ? 0 : world_bsp, NULL, 0);
 }
 
 /* (scenario_switch_structure_bsp, the game's thread) the BSP just loaded:
@@ -1243,12 +1490,11 @@ unsigned long h2_world_structure_bsp_room(struct scenario_structure_bsp_referenc
 	return room;
 }
 
-boolean h2_world_structure_bsp_read(struct scenario_structure_bsp_reference const *reference, void *structure_bsp,
-	void *room, unsigned long room_size)
+boolean h2_world_structure_bsp_read(struct scenario_structure_bsp_reference const *reference, void *bsp_base,
+	unsigned long file_size, unsigned long room_size)
 {
 	extern long global_scenario_index;
 	struct scenario *scenario;
-	struct structure_bsp *bsp = structure_bsp;
 	char const *path, *name;
 	long index;
 
@@ -1256,8 +1502,7 @@ boolean h2_world_structure_bsp_read(struct scenario_structure_bsp_reference cons
 	world_required = room_size != 0;
 	if (!world_required)
 		return TRUE;
-	if (global_scenario_index == NONE || !world_maps_directory[0] || !bsp || bsp->collision_bsp.count != 1 ||
-		!bsp->collision_bsp.address)
+	if (global_scenario_index == NONE || !world_maps_directory[0] || !bsp_base)
 		return FALSE;
 	scenario = tag_get('scnr', global_scenario_index);
 	if (!scenario || (unsigned char const *)reference < (unsigned char const *)scenario->structure_bsp_references.address)
@@ -1274,6 +1519,8 @@ boolean h2_world_structure_bsp_read(struct scenario_structure_bsp_reference cons
 	/* (h2_world_active's following of the level: this one read) */
 	snprintf(world_level, sizeof(world_level), "%s", name);
 	world_bsp = index;
-	world_load(world_maps_directory, name, index, room, room_size, bsp->collision_bsp.address);
+	/* (the BSP's memory: the stub the level holds - its header and root -
+	and the room after it, written whole from the map) */
+	world_load(world_maps_directory, name, index, bsp_base, file_size + room_size);
 	return h2_world.loaded;
 }

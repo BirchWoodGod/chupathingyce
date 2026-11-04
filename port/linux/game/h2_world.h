@@ -52,6 +52,9 @@ struct h2_world_group
 	level with no world of its own), read by the GPU where they are: the
 	buffers point at them and own nothing */
 	boolean in_room;
+	/* the breakable pane its triangles are (NONE none): not drawn once
+	broken, as the level's materials are not (breakable_surface_extant) */
+	short breakable_surface_index;
 };
 
 /* HALO_H2_NATIVE_BSP=1 */
@@ -71,8 +74,8 @@ unsigned long h2_world_structure_bsp_room(struct scenario_structure_bsp_referenc
 world read from the map: the render geometry, and the collision BSP into
 room (the BSP's collision_bsp element pointed at it), so that the check
 checks it as the BSP's own; FALSE if it cannot be */
-boolean h2_world_structure_bsp_read(struct scenario_structure_bsp_reference const *reference, void *structure_bsp,
-	void *room, unsigned long room_size);
+boolean h2_world_structure_bsp_read(struct scenario_structure_bsp_reference const *reference, void *bsp_base,
+	unsigned long file_size, unsigned long room_size);
 
 /* a level with no world of its own (built with HALO_H2_WORLD_FROM_MAP):
 its world read from the map whatever HALO_H2_NATIVE_BSP says */
