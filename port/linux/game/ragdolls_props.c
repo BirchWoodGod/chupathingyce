@@ -98,6 +98,8 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "units/biped_definitions.h"
 #include "physics/collisions.h"
 #include "physics/collision_model_definitions.h"
+#include "physics/physics_definitions.h"
+#include "h2_vehicle_physics.h"
 #include "physics/collision_bsp_definitions.h"
 #include "structures/structure_bsp_definitions.h"
 #include "scenario/scenario.h"
@@ -2823,6 +2825,25 @@ static real props_vehicle_box_distance(
 	return sqrtf(distance2);
 }
 
+/* a vehicle's mass for its pushes, kilograms: its Halo 2 force model's
+(its phmo's mass, h2_vehicle_physics.h: the Scorpion 52011, the Warthog
+3855, the Ghost 1526), else its physics tag's when that is of a vehicle's
+size, else the Warthog-like stand-in */
+static real props_vehicle_mass(
+	struct object_datum const *vehicle)
+{
+	struct h2vp_definition const *h2 = h2_vehicle_physics_definition(vehicle->definition_index);
+	struct object_definition const *definition = object_definition_get(vehicle->definition_index);
+	struct physics_definition const *physics;
+
+	if (h2 && h2->mass >= 100.f)
+		return h2->mass;
+	if (definition->object.physics.index == NONE)
+		return PROPS_VEHICLE_MASS;
+	physics = physics_definition_get(definition->object.physics.index);
+	return physics->mass >= 100.f ? physics->mass : PROPS_VEHICLE_MASS;
+}
+
 /* each machine, each tick: a moving vehicle meeting a prop - its box (not
 its sphere) within the prop's reach now or a tick on -: a light one let
 through (it would stop the vehicle dead, as a wall) and knocked ahead, a
@@ -2895,8 +2916,20 @@ static void props_vehicle_passage(
 			}
 			if (authority && !props_jolt_on() && (prop->state == _prop_awake || props_wake(prop, "a vehicle")))
 			{
-				real share = MIN(1.f, props_push_share(PROPS_VEHICLE_MASS, kind->mass));
-				real wanted = MIN(speed * share, 0.8f * PROPS_PUSH_MAXIMUM_SPEED);
+				/* (the vehicle's own mass against the prop's, Halo 2's
+				bodies: a Scorpion (52011 kg) or a Warthog (3855) sends
+				Metropolis's cars (an uberchassis 1866 kg, a panel truck
+				9300) off at its own speed and more, a Ghost (1526) is
+				stopped by one. Every vehicle taken as 1500 kg, a heavy prop
+				was pushed at 0.89 of the vehicle's speed and never over
+				7.2 m/s, so the tank rammed the car it was pushing every
+				tick - 5ackwood's cars that "freak out" and kept him off
+				the bridge (Nov 3 2026). A light one, let through and
+				knocked ahead, is capped as before) */
+				real vehicle_mass = props_vehicle_mass(object);
+				real share = props_push_share(vehicle_mass, kind->mass);
+				real wanted = light ? MIN(speed * MIN(1.f, share), 0.8f * PROPS_PUSH_MAXIMUM_SPEED) :
+					MIN(speed * share, PROPS_MAXIMUM_SPEED);
 				real_vector3d prop_velocity, direction, dv;
 				real along;
 
