@@ -84,7 +84,10 @@ void h2_texture_sidecar_unloaded(void);
 
 /* whether the bitmap tag's pixels are the sidecar's (cache_files_windows.c) */
 int h2_texture_sidecar_owns(long tag_index);
-/* its pixels read into buffer (size bytes at most); FALSE if not */
-int h2_texture_sidecar_read(long tag_index, long size, void *buffer);
+/* its pixels read into buffer (size bytes at most); FALSE if not. offset:
+the record's pixels offset - for the effects' pixel cache the key of the
+image (a sprite sheet's images all carry the sheet's tag index); the PC
+tier's sidecar has one entry a tag and does not read it */
+int h2_texture_sidecar_read(long tag_index, long offset, long size, void *buffer);
 
 #endif

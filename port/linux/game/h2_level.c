@@ -18093,8 +18093,10 @@ H2_ALIGN static boolean level_make(
 		if (fx_sheet && b->pixels)
 		{
 			b->size = b->pixels_size;
-			fx_cache_entry(&fx_cache, b->path, b, b->pixels, b->pixels_size);
-			b->file_offset = 0;
+			/* (its record's pixels offset: where they are in the cache, the
+			key its reads find them by - every image of a sheet carries the
+			sheet's tag index) */
+			b->file_offset = fx_cache_entry(&fx_cache, b->path, b, b->pixels, b->pixels_size);
 			free(b->pixels);
 			b->pixels = NULL;
 			continue;
@@ -18151,8 +18153,7 @@ H2_ALIGN static boolean level_make(
 		the level, not its file - the same bytes, h2_effects.c) */
 		if (fx_sheet)
 		{
-			fx_cache_entry(&fx_cache, b->path, b, p, got);
-			b->file_offset = 0;
+			b->file_offset = fx_cache_entry(&fx_cache, b->path, b, p, got);
 			window_free(p, 0);
 			continue;
 		}

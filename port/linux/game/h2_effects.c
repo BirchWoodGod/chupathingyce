@@ -6169,16 +6169,20 @@ H2_ALIGN static boolean fx_cache_begin(struct fx_cache *w, char const *level_pat
 	return TRUE;
 }
 
-/* an entry: the bitmap (name, as the level's tag has it) and its pixels */
-H2_ALIGN static void fx_cache_entry(struct fx_cache *w, char const *name, struct bitmap const *b, unsigned char const *pixels,
-	unsigned long size)
+/* an entry: the bitmap (name, as the level's tag has it) and its pixels;
+where in the cache its pixels are (0: not written) - the image's record's
+pixels offset, the key its reads find it by (h2_texture_sidecar_read: a
+sprite sheet's images all carry the sheet's tag index) */
+H2_ALIGN static unsigned long fx_cache_entry(struct fx_cache *w, char const *name, struct bitmap const *b,
+	unsigned char const *pixels, unsigned long size)
 {
 	static unsigned char const zeros[128];
 	unsigned char *e;
 	unsigned short flags = b->ce_flags ? b->ce_flags : b->format >= 14 && b->format <= 16 ? 0x83 : 0x89;
+	unsigned long at;
 
 	if (!w->file || w->failed)
-		return;
+		return 0;
 	if (w->at & 0x7F)
 		fx_cache_write(w, zeros, 0x80 - (w->at & 0x7F));
 	if (w->count >= w->capacity)
@@ -6189,7 +6193,7 @@ H2_ALIGN static void fx_cache_entry(struct fx_cache *w, char const *name, struct
 		if (!grown)
 		{
 			w->failed = TRUE;
-			return;
+			return 0;
 		}
 		w->entries = grown;
 		w->capacity = capacity;
@@ -6203,14 +6207,15 @@ H2_ALIGN static void fx_cache_entry(struct fx_cache *w, char const *name, struct
 	write16(e + 206, b->format);
 	write16(e + 208, flags);
 	write16(e + 210, H2_TEXTURE_SIDECAR_FULL_SIZE);
-	write32(e + 212, w->at);
+	at = w->at;
+	write32(e + 212, at);
 	write32(e + 216, size);
 	fx_cache_write(w, pixels, size);
-	if (!w->failed)
-	{
-		w->count++;
-		w->bytes += size;
-	}
+	if (w->failed)
+		return 0;
+	w->count++;
+	w->bytes += size;
+	return at;
 }
 
 /* the cache finished: its entries, its header tied to the level's file
@@ -6793,6 +6798,36 @@ H2_ALIGN static long fx_hash_root_size(unsigned long group)
 static char const *fx_hash_suffix = "";
 void h2_tags_hash_dump(unsigned char *tags, unsigned long tag_data_size, char const *map_name);
 
+/* (diagnostic) a bitmap tag's images: their records' words and the CRC-32
+of the pixels at each's offset in the level's file */
+H2_ALIGN static void fx_hash_images(FILE *f, long tag, char const *name, unsigned char const *images, long n,
+	char const *map_name)
+{
+	char file[96], level_path[512];
+	FILE *level;
+	long k;
+
+	snprintf(file, sizeof(file), "%s.map", map_name ? map_name : "?");
+	h2_level_folder_file(file, level_path, sizeof(level_path));
+	level = fopen(level_path, "rb");
+	for (k = 0; k < n; k++)
+	{
+		unsigned char const *o = images + 48 * (unsigned long)k;
+		unsigned long offset = read32(o + 0x18), size = read32(o + 0x1C), crc = 0;
+		unsigned char *p = size && size < (8UL << 20) ? malloc(size) : NULL;
+
+		if (p && level && fseek(level, (long)offset, SEEK_SET) == 0 && fread(p, 1, size, level) == size)
+			crc = crc32(crc32(0L, Z_NULL, 0), p, (uInt)size);
+		free(p);
+		fprintf(f, "IMG %ld %s #%ld %dx%d d%d t%d f%d fl%04x reg%d,%d m%d ld%d size %lu tag %08lx cbi %08lx hw %08lx base %08lx crc %08lx\n",
+			tag, name ? name : "?", k, (short)read16(o + 4), (short)read16(o + 6), (short)read16(o + 8), (short)read16(o + 0xA),
+			(short)read16(o + 0xC), (unsigned)read16(o + 0xE), (short)read16(o + 0x10), (short)read16(o + 0x12), (short)read16(o + 0x14),
+			(short)read16(o + 0x16), size, read32(o + 0x20), read32(o + 0x24), read32(o + 0x28), read32(o + 0x2C), crc);
+	}
+	if (level)
+		fclose(level);
+}
+
 void h2_tags_hash_dump_after(unsigned char *tags, unsigned long tag_data_size, char const *map_name)
 {
 	fx_hash_suffix = ".after";
@@ -6858,6 +6893,10 @@ void h2_tags_hash_dump(unsigned char *tags, unsigned long tag_data_size, char co
 				for (k = 0; k < n && k < 16; k++)
 					x.skip[x.skip_count++] = images + 48 * (unsigned long)k + 0x18;
 				snprintf(pixels, sizeof(pixels), " pixels %lu %lu", read32(images + 0x18), read32(images + 0x1C));
+				/* (diagnostic, HALO_H2_TAGS_HASH_IMAGES=1: each image's record
+				and the CRC-32 of its pixels as the level's file has them) */
+				if (getenv("HALO_H2_TAGS_HASH_IMAGES"))
+					fx_hash_images(f, i, name, images, n, map_name);
 			}
 		}
 		/* (a structure BSP's data is not among the tags) */
