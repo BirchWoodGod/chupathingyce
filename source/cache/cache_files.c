@@ -1781,6 +1781,26 @@ long scenario_tags_load(
 #ifdef HALO_RELOCATABLE_TAG_CACHE
 			halo_tag_relocate_tags(tag_cache_base_address, cache_file_globals.header.tag_data_size);
 #endif
+#ifdef HALO_LINUX
+			/* port: a Halo 2 level's tags made as it loads, after the map's
+			(port/linux/game/h2_load_tags.c), before any is checked: the tag
+			data then ends past them */
+			{
+				extern int h2_load_tags_make(unsigned char const *file_header, unsigned char *tags, unsigned long *tag_data_size,
+					unsigned long tag_cache_size, char const *map_name);
+				unsigned long made_size = (unsigned long)cache_file_globals.header.tag_data_size;
+
+				if (!h2_load_tags_make((unsigned char const *)&cache_file_globals.header, tag_cache_base_address, &made_size,
+					(unsigned long)TAG_CACHE_SIZE, stripped_scenario_name))
+				{
+					cache_file_close();
+					halo_map_load_refused(scenario_name, "this level's tags could not be made: run Setup again");
+
+					return NONE;
+				}
+				cache_file_globals.header.tag_data_size = (long)made_size;
+			}
+#endif
 			if (!cache_file_tag_header_verify(
 				tag_cache_base_address,
 				cache_file_globals.header.tag_data_size,

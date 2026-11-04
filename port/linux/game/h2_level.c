@@ -69,6 +69,7 @@ const char *cache_files_map_directory(void);
 #include "h2_materials.h"
 #include "h2_plasma_shield.h"
 #include "h2_shadows.h"
+#include "h2_load_tags.h"
 #include "h2_campaign.h"
 
 #include "tag_relocate.h"
@@ -16414,6 +16415,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	permutations - Coagulation's random powerup's two) */
 	long stand_in_h2[64];
 	long h2w_first, fx_first, vessel_first;
+	long load_test_index = NONE;
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
 	/* (Halo 2's starting equipment: the scenario's at 0x128, 0x9C each) */
@@ -16935,6 +16937,10 @@ H2_ALIGN static boolean h2_level_build_made(
 			build->bsps[i].tag_index = bsp_extra_first + bsp_extra_count++;
 	}
 	tag_count += bsp_extra_count;
+	/* (HALO_H2_LOAD_TAGS_TEST=1, a test's: one string list more, made as
+	the level loads - h2_load_tags.c) */
+	if (getenv("HALO_H2_LOAD_TAGS_TEST"))
+		load_test_index = tag_count++;
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -17028,7 +17034,9 @@ H2_ALIGN static boolean h2_level_build_made(
 			unsigned long group = 0, name_offset;
 			long size;
 
-			if (i == scenario_index)
+			if (i == load_test_index)
+				group = 'str#', snprintf(text, sizeof(text), "h2\\load tags test");
+			else if (i == scenario_index)
 				group = 'scnr', snprintf(text, sizeof(text), "h2\\%s", h2_cache_name(build->cache));
 			else if (i == sbsp_index && build->bsps)
 				group = 'sbsp', snprintf(text, sizeof(text), "h2\\%s\\%s", h2_cache_name(build->cache), build->bsps[0].name);
@@ -19967,7 +19975,10 @@ for their entries) */
 		write32(header + 0x71C, h2_caps_level_word());   /* (the caps' tier: h2_caps.h) */
 		/* (the tag cache's room it needs: its tags and biggest structure
 		BSP - a large tag cache's when past the fixed one's, cache_files.c) */
-		write32(header + 0x730, tags.b.size + (unsigned long)result->bsp_bytes);
+		/* (the tags made as it loads: their ranges, h2_load_tags.h) */
+		if (load_test_index != NONE)
+			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_TEST, load_test_index, 1, 0x1000);
+		write32(header + 0x730, tags.b.size + (unsigned long)result->bsp_bytes + h2_load_tags_header_reserve(header));
 		/* (its sceneries' models' detail, model_lod: made again when it changes) */
 		write32(header + 0x734, (unsigned long)model_lod());
 		/* (the level's sun, for its objects' shadows: h2_shadows.h) */
