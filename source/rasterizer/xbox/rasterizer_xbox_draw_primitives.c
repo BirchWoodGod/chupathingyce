@@ -306,6 +306,17 @@ struct dynamic_triangle_buffer
 	long triangle_count;
 	short *triangles;
 };
+#ifdef HALO_LINUX
+/* (port) a buffer's own triangles (rasterizer_dynamic_triangles_static):
+drawn from that index buffer, not the frame's shared one, at its own start;
+NULL the shared one (beside the buffers: their size is the Xbox's) */
+static void *dynamic_triangle_index_buffers[RASTERIZER_MAXIMUM_DYNAMIC_TRIANGLE_BUFFERS];
+#define DYNAMIC_TRIANGLES_INDEX_BUFFER(buffer) \
+	(dynamic_triangle_index_buffers[(buffer) - dynamic_triangles.buffers] ? \
+		(IDirect3DIndexBuffer8 *)dynamic_triangle_index_buffers[(buffer) - dynamic_triangles.buffers] : dynamic_triangles.d3d_index_buffer)
+#else
+#define DYNAMIC_TRIANGLES_INDEX_BUFFER(buffer) (dynamic_triangles.d3d_index_buffer)
+#endif
 
 struct dynamic_triangles_globals
 {
@@ -690,6 +701,9 @@ long _rasterizer_dynamic_triangles_new(
 				&dynamic_triangles.buffers[dynamic_triangle_buffer_index];
 			dynamic_triangle_buffer->triangle_start_index = dynamic_triangles.triangle_count;
 			dynamic_triangle_buffer->triangle_count = count;
+#ifdef HALO_LINUX
+			dynamic_triangle_index_buffers[dynamic_triangle_buffer_index] = NULL;
+#endif
 			dynamic_triangles.triangle_count += count;
 			dynamic_triangles.buffer_count++;
 #ifdef HALO_LINUX
@@ -1311,7 +1325,7 @@ void rasterizer_draw_dynamic_triangles_dynamic_vertices(
 
 		if (IDirect3DDevice8_SetIndices(
 			global_d3d_device,
-			dynamic_triangles.d3d_index_buffer,
+			DYNAMIC_TRIANGLES_INDEX_BUFFER(dynamic_triangle_buffer),
 			dynamic_vertex_buffer->vertex_start_index)>=0 && success)
 		{
 			success = TRUE;
@@ -1451,7 +1465,7 @@ void rasterizer_draw_dynamic_triangles_static_vertices(
 
 		if (IDirect3DDevice8_SetIndices(
 			global_d3d_device,
-			dynamic_triangles.d3d_index_buffer,
+			DYNAMIC_TRIANGLES_INDEX_BUFFER(dynamic_triangle_buffer),
 			0)>=0 && success)
 		{
 			success = TRUE;
@@ -1615,7 +1629,7 @@ void rasterizer_draw_dynamic_triangles_static_vertices2(
 
 		if (IDirect3DDevice8_SetIndices(
 			global_d3d_device,
-			dynamic_triangles.d3d_index_buffer,
+			DYNAMIC_TRIANGLES_INDEX_BUFFER(dynamic_triangle_buffer),
 			0)>=0 && success)
 		{
 			success = TRUE;
@@ -2131,4 +2145,31 @@ static D3DVertexBuffer *dynamic_vertex_group_get_d3d_vertex_buffer(
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 /* (port) the native renderer's draws of the dynamic triangles */
 #include "rasterizer/vita/rasterizer_vita_draw_primitives.c"
+#endif
+
+#ifdef HALO_LINUX
+/* (port) a dynamic triangle buffer whose triangles are an index buffer of
+the caller's, made once (h2_world.h's runs): drawn as the frame's are, by
+the passes that take a dynamic triangle buffer, without taking any of the
+frame's triangles; NONE when the frame's buffers are all taken */
+long rasterizer_dynamic_triangles_static(
+	void *d3d_index_buffer,
+	long triangle_count)
+{
+	struct dynamic_triangle_buffer *dynamic_triangle_buffer;
+	long index;
+
+	if (!d3d_index_buffer || triangle_count <= 0 ||
+		dynamic_triangles.buffer_count >= RASTERIZER_MAXIMUM_DYNAMIC_TRIANGLE_BUFFERS - 1)
+	{
+		return NONE;
+	}
+	index = dynamic_triangles.buffer_count++;
+	dynamic_triangle_buffer = &dynamic_triangles.buffers[index];
+	dynamic_triangle_buffer->triangle_start_index = 0;
+	dynamic_triangle_buffer->triangle_count = triangle_count;
+	dynamic_triangle_buffer->triangles = NULL;
+	dynamic_triangle_index_buffers[index] = d3d_index_buffer;
+	return index;
+}
 #endif

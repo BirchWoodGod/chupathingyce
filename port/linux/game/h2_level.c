@@ -70,6 +70,7 @@ const char *cache_files_map_directory(void);
 #include "h2_plasma_shield.h"
 #include "h2_shadows.h"
 #include "h2_load_tags.h"
+#include "h2_world.h"
 #include "h2_campaign.h"
 
 #include "tag_relocate.h"
@@ -1463,6 +1464,15 @@ H2_ALIGN static float *prt_read(struct build *build, unsigned long model, long s
 /* a cluster's or instance definition's render geometry (geometry: its
 address, laid out as a cluster's from 0 to 0x40): FALSE if it has none
 or it cannot be read */
+/* (HALO_H2_WORLD_INVENTORY=1) what a BSP's render geometry and lightmap
+take as the MCC map stores them, beside what the level is made of: the
+world drawn from the map's own data instead (feat/h2-world-direct, step 1) */
+static struct
+{
+	long sections;
+	unsigned long raw_bytes, strip_bytes, buffer_bytes[256], buffer_count[256];
+} world_inventory;
+
 H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry, struct section *s)
 {
 	struct h2_cache *cache = build->cache;
@@ -1527,6 +1537,14 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 	{
 		free(raw);
 		return FALSE;
+	}
+	world_inventory.sections++;
+	world_inventory.raw_bytes += size;
+	world_inventory.strip_bytes += strips_size;
+	for (i = 0; i < (long)(descriptors_size / 32) && i < 8; i++)
+	{
+		world_inventory.buffer_bytes[descriptors[32 * i]] += buffer_sizes[i];
+		world_inventory.buffer_count[descriptors[32 * i]]++;
 	}
 	for (i = 0; i < (long)(descriptors_size / 32) && i < 8; i++)
 	{
@@ -13616,6 +13634,41 @@ H2_ALIGN static boolean level_gather(struct build *build)
 	free(definition_sections);
 	free(definition_read);
 
+	if (getenv("HALO_H2_WORLD_INVENTORY"))
+	{
+		/* (step 1 of feat/h2-world-direct) the render geometry as stored, the
+		lightmap's pages, against what this BSP was made into so far */
+		unsigned long page_bytes = 0, page_largest = 0;
+		long p, type;
+		char types[512] = "";
+
+		for (p = 0; p < build->page_count; p++)
+		{
+			unsigned char const *image = h2_cache_at(cache, build->pages + IMAGE_SIZE(build) * p, IMAGE_SIZE(build));
+			unsigned long w, h, bytes;
+
+			if (!image)
+				continue;
+			w = (unsigned short)read16(image + 4);
+			h = (unsigned short)read16(image + 6);
+			bytes = w * h * 4;
+			page_bytes += bytes;
+			if (bytes > page_largest)
+				page_largest = bytes;
+		}
+		for (type = 0; type < 256; type++)
+			if (world_inventory.buffer_count[type])
+				snprintf(types + strlen(types), sizeof(types) - strlen(types), " %02lx:%lu KB/%lu", type,
+					world_inventory.buffer_bytes[type] / 1024, world_inventory.buffer_count[type]);
+		platform_log("h2 world inventory: %ld clusters, %ld instance definitions, %ld instances; %ld sections read, "
+			"%lu KB as stored (strips %lu KB; buffers by type:%s); lightmap: %ld pages, %lu KB at 32 bits (largest %lu KB), "
+			"%ld palettes; made: %ld materials, %ld vertices, %ld triangles so far",
+			build->cluster_count, definition_count, instance_count, world_inventory.sections, world_inventory.raw_bytes / 1024,
+			world_inventory.strip_bytes / 1024, types, build->page_count, page_bytes / 1024, page_largest / 1024,
+			(long)build->palette_count, build->ce_material_count, build->result->vertices, build->result->surfaces);
+		memset(&world_inventory, 0, sizeof(world_inventory));
+	}
+
 	/* the decorators: the grass and small plants on the ground */
 	if (!build->result->why[0])
 	{
@@ -20602,6 +20655,8 @@ H2_ALIGN boolean h2_level_cache_path(
 		memset(result, 0, sizeof(*result));
 		/* (the level's sun, for its objects' shadows: h2_shadows.h) */
 		h2_shadows_level_resolved(maps_directory, name, path);
+		/* (its world read from the map: h2_world.h, HALO_H2_NATIVE_BSP) */
+		h2_world_level_resolved(maps_directory, name);
 		return TRUE;
 	}
 	/* (a campaign level not made yet, on the Vita: not made there - its
@@ -20641,6 +20696,8 @@ H2_ALIGN boolean h2_level_cache_path(
 	}
 	h2_loading_build_end();
 	h2_shadows_level_resolved(maps_directory, name, path);
+		/* (its world read from the map: h2_world.h, HALO_H2_NATIVE_BSP) */
+		h2_world_level_resolved(maps_directory, name);
 	/* (the source's size, in the header the game reads past) */
 	file = fopen(path, "r+b");
 	if (file)
@@ -20686,3 +20743,6 @@ boolean h2_level_header_stamp_current(unsigned char const *header)
 	return read32(header + 0x700) == 'h2lv' &&
 		h2_level_world_stamp_current(read32(header + 0x704));
 }
+
+/* (port) the world read from the map as the level loads (h2_world.h) */
+#include "h2_world_load.inc"

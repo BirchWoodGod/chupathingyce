@@ -964,6 +964,233 @@ static void structure_render_pass_replay(
 }
 #endif
 
+#ifdef HALO_LINUX
+#include "h2_world.h"
+boolean rasterizer_vertex_buffer_new(struct vertex_buffer *vertex_buffer, long vertex_type, long count, void const *vertices,
+	long buffer_size);
+long rasterizer_dynamic_triangles_static(void *d3d_index_buffer, long triangle_count);
+
+short render_frustum_sphere_visible(struct render_frustum const *frustum, real_point3d const *point, real radius);
+
+/* (a light's or a shadow's pass) only the ranges its sphere reaches */
+static struct
+{
+	boolean on;
+	real_point3d center;
+	real radius;
+} structure_render_world_filter;
+
+static void structure_render_world_filter_set(real_point3d const *center, real radius)
+{
+	structure_render_world_filter.on = center != NULL;
+	if (center)
+	{
+		structure_render_world_filter.center = *center;
+		structure_render_world_filter.radius = radius;
+	}
+}
+
+/* a range of a run's triangles in the view: its cluster visible (a run's
+instances, of no cluster, always) and its bounding sphere in the frustum */
+static boolean structure_render_world_range_visible(struct h2_world_range const *range, boolean all_clusters)
+{
+	real_point3d center;
+
+	if (!all_clusters && range->cluster >= 0 && range->cluster < MAXIMUM_CLUSTERS_PER_STRUCTURE &&
+		!BIT_VECTOR_TEST_FLAG(render.visible_cluster_flags, range->cluster))
+	{
+		return FALSE;
+	}
+	center.x = range->center[0];
+	center.y = range->center[1];
+	center.z = range->center[2];
+	if (structure_render_world_filter.on)
+	{
+		real dx = center.x - structure_render_world_filter.center.x;
+		real dy = center.y - structure_render_world_filter.center.y;
+		real dz = center.z - structure_render_world_filter.center.z;
+		real reach = range->radius + structure_render_world_filter.radius;
+
+		if (dx * dx + dy * dy + dz * dz > reach * reach)
+			return FALSE;
+	}
+	return render_frustum_sphere_visible(&render.frustum, &center, range->radius) != 0;
+}
+
+/* (port) h2_world.h: the world's runs drawn by the pass's own functions, a
+lightmap atlas at a time, each run's triangles as the view's surfaces' are
+(the dynamic triangles). Not yet: the clusters' visibility (every run), the
+transparent shaders (glass, water), the dynamic lights' and shadows' passes
+(their own surface lists) */
+static void structure_render_world_pass(
+	void (*begin_lightmap)(struct bitmap_data const *lightmap_bitmap),
+	void (*draw_triangles)(
+		struct shader const *shader,
+		short shader_permutation_index,
+		long dynamic_triangle_buffer_index,
+		long first_triangle_index,
+		long triangle_count,
+		struct vertex_buffer const *vertex_buffer),
+	void (*end_lightmap)(void),
+	void (*draw_transparent_triangles)(
+		struct shader const *shader,
+		short shader_permutation_index,
+		struct bitmap_data const *lightmap,
+		long dynamic_triangle_buffer_index,
+		long first_triangle_index,
+		long triangle_count,
+		struct vertex_buffer const *vertex_buffers,
+		real_point3d const *centroid,
+		real_plane3d const *plane,
+		real_vector3d const *offset,
+		void const *lighting,
+		unsigned long geometry_flags))
+{
+	/* (the transparent shaders' lighting: the level's materials all have
+	the builder's one - bsp_write) */
+	static struct render_lighting world_lighting;
+	static boolean world_lighting_known;
+	long count = h2_world_group_count(), i;
+	short atlas, atlases = h2_world_atlas_count();
+
+	for (i = 0; i < count; i++)
+	{
+		struct h2_world_group *group = h2_world_group_get(i);
+
+		if (group->shader_tag == -2)
+			continue;
+		if (group->shader_tag == NONE)
+		{
+			/* (the shader found at the first draw, the level's tags loaded;
+			the buffers made as the world was read: h2_world_load.inc) */
+			{
+				static unsigned long const groups[] = { 'senv', 'schi', 'scex', 'swat', 'sgla', 'smet', 'spla', 'sotr' };
+				int k;
+
+				for (k = 0; k < (int)NUMBEROF(groups) && group->shader_tag == NONE; k++)
+					group->shader_tag = tag_loaded(groups[k], group->path);
+			}
+			if (group->shader_tag == NONE || !group->buffers[0].hardware_format || !group->buffers[1].hardware_format)
+			{
+				platform_log("h2 world: run %ld (%s): %s", i, group->path,
+					group->shader_tag == NONE ? "no such shader loaded: not drawn" : "its buffers not made: not drawn");
+				group->shader_tag = -2;
+			}
+
+		}
+	}
+	if (!world_lighting_known)
+	{
+		struct structure_bsp *bsp = global_structure_bsp_get();
+
+		if (bsp->lightmaps.count > 0)
+		{
+			struct structure_lightmap *lightmap = TAG_BLOCK_GET_ELEMENT(&bsp->lightmaps, 0, struct structure_lightmap);
+
+			if (lightmap->materials.count > 0)
+				world_lighting = TAG_BLOCK_GET_ELEMENT(&lightmap->materials, 0, struct structure_material)->lighting;
+		}
+		world_lighting_known = TRUE;
+	}
+	for (atlas = -1; atlas < atlases; atlas++)
+	{
+		boolean begun = FALSE;
+
+		for (i = 0; i < count; i++)
+		{
+			struct h2_world_group *group = h2_world_group_get(i);
+			long triangles_index;
+			short *triangles;
+			struct shader *shader;
+			boolean transparent;
+
+			if (group->atlas != atlas || group->shader_tag == NONE || group->shader_tag == -2)
+				continue;
+			shader = shader_definition_get(group->shader_tag);
+			transparent = shader_type_is_transparent(shader->base.type);
+			if (transparent ? !draw_transparent_triangles : !draw_triangles)
+				continue;
+			if (!begun)
+			{
+				if (begin_lightmap && !transparent)
+					begin_lightmap(h2_world_atlas_bitmap(atlas));
+				begun = TRUE;
+			}
+			/* (once a frame: a run's triangles drawn by each pass from the
+			same buffer - a buffer a pass, the frame's 65536 ran out by the
+			fog pass, and the world drew no fog) */
+			/* (once a frame: its index buffer standing as a dynamic triangle
+			buffer, drawn by every pass - a copy into the frame's 65536
+			shared triangles a pass, Outskirts' 168,000 ran them out) */
+			if (group->triangles_frame != render.frame_index + 1)
+			{
+				group->triangles_frame = render.frame_index + 1;
+				group->triangles_index = rasterizer_dynamic_triangles_static(group->index_buffer, group->triangle_count);
+			}
+			/* (each pass: a light's reaches fewer) */
+			{
+				long r;
+				static int all_clusters = -1;
+
+				if (all_clusters < 0)
+					all_clusters = getenv("HALO_H2_WORLD_ALL_CLUSTERS") && atoi(getenv("HALO_H2_WORLD_ALL_CLUSTERS"));
+				group->visible_triangles = 0;
+				for (r = 0; r < group->range_count; r++)
+				{
+					group->ranges[r].pad_visible = structure_render_world_range_visible(&group->ranges[r], all_clusters);
+					if (group->ranges[r].pad_visible)
+						group->visible_triangles += group->ranges[r].count;
+				}
+			}
+			triangles_index = group->triangles_index;
+			if (triangles_index == NONE || (group->range_count && !group->visible_triangles))
+				continue;
+			(void)triangles;
+			if (transparent)
+			{
+				real_point3d centroid;
+				real_plane3d plane;
+				boolean water = shader->base.type == 7 /* _shader_type_transparent_water */;
+
+				centroid.x = group->centroid[0];
+				centroid.y = group->centroid[1];
+				centroid.z = group->centroid[2];
+				/* (water: coplanar, flat and up at its centre - bsp_write's) */
+				plane.n.i = 0.0f;
+				plane.n.j = 0.0f;
+				plane.n.k = 1.0f;
+				plane.d = centroid.z;
+				draw_transparent_triangles(shader, 0, h2_world_atlas_bitmap(atlas), triangles_index, 0, group->triangle_count,
+					group->buffers, &centroid, water ? &plane : NULL, global_zero_vector3d, &world_lighting, 0);
+			}
+			else if (!group->range_count)
+				draw_triangles(shader, 0, triangles_index, 0, group->triangle_count, group->buffers);
+			else
+			{
+				/* the visible ranges, a draw each run of them in a row */
+				long r = 0;
+
+				while (r < group->range_count)
+				{
+					long first, count = 0;
+
+					while (r < group->range_count && !group->ranges[r].pad_visible)
+						r++;
+					if (r >= group->range_count)
+						break;
+					first = group->ranges[r].first;
+					while (r < group->range_count && group->ranges[r].pad_visible)
+						count += group->ranges[r++].count;
+					draw_triangles(shader, 0, triangles_index, first, count, group->buffers);
+				}
+			}
+		}
+		if (begun && end_lightmap)
+			end_lightmap();
+	}
+}
+#endif
+
 static void structure_render_pass(
 	long *surface_indices,
 	short surface_count,
@@ -998,6 +1225,38 @@ static void structure_render_pass(
 	short lightmap_index;
 #ifdef HALO_LINUX
 	boolean recording = FALSE;
+
+	/* (port) a Halo 2 level's world read from its map (h2_world.h): the
+	view's pass draws that world's runs instead of the BSP's surfaces */
+	if (h2_world_active() && surface_indices == render.environment_surface_indices)
+	{
+		/* (HALO_H2_WORLD_PASSES, tests: a mask of the passes the world draws -
+		1 lightmaps, 2 diffuse, 4 specular, 8 reflection masks, 16 mirrors,
+		32 reflections, 64 fog, 128 the fog screen's; all by default) */
+		static long passes = -2;
+		long bit = draw_triangles == rasterizer_environment_lightmap_draw ? 1 :
+			draw_triangles == rasterizer_environment_diffuse_texture_draw ? 2 :
+			draw_triangles == rasterizer_environment_specular_lightmap_draw ? 4 :
+			draw_triangles == rasterizer_environment_reflection_lightmap_mask_draw ? 8 :
+			draw_triangles == rasterizer_environment_reflection_mirror_draw ? 16 :
+			draw_triangles == rasterizer_environment_reflection_draw ? 32 :
+			draw_triangles == rasterizer_environment_fog_draw ? 64 :
+			draw_triangles == rasterizer_environment_fog_screen_draw ? 128 : 256;
+
+		{
+			extern volatile unsigned long halo_settings_generation;
+			static unsigned long settings_seen = (unsigned long)-1;
+
+			if (passes == -2 || settings_seen != halo_settings_generation)
+			{
+				settings_seen = halo_settings_generation;
+				passes = getenv("HALO_H2_WORLD_PASSES") ? atol(getenv("HALO_H2_WORLD_PASSES")) : -1;
+			}
+		}
+		if (passes & bit)
+			structure_render_world_pass(begin_lightmap, draw_triangles, end_lightmap, draw_transparent_triangles);
+		return;
+	}
 
 	if (structure_pass_cache_applies(surface_indices, surface_count, dynamic_triangles_index))
 	{
@@ -1198,6 +1457,12 @@ void structure_render_preprocess(
 
 	profile_enter(render_structure_build_triangle_arrays_section);
 
+	/* (the world read from the map drawn instead: the level's surfaces'
+	triangles not made - they took the frame's dynamic triangles the
+	world's own runs need; its BSP still marks the visible clusters) */
+	if (h2_world_active())
+		structure_render_globals.environment_triangles_index = NONE;
+	else
 	structure_render_globals.environment_triangles_index =
 		structure_render_build_dynamic_triangles(
 			render.environment_surface_indices,
@@ -1207,7 +1472,7 @@ void structure_render_preprocess(
 	profile_exit(render_structure_build_triangle_arrays_section);
 
 	structure_render_globals.environment_geometry_valid =
-		structure_render_globals.environment_triangles_index != NONE;
+		structure_render_globals.environment_triangles_index != NONE || h2_world_active();
 #ifdef HALO_LINUX
 	structure_pass_cache_reset(
 		render.environment_surface_indices,
@@ -1548,6 +1813,20 @@ void structure_render_specular_light(
 		return;
 #endif
 	profile_enter(render_structure_specular_lights_section);
+#ifdef HALO_LINUX
+	/* (the world read from the map: the light's or shadow's sphere's
+	ranges of it, not the level's surfaces) */
+	if (h2_world_active())
+	{
+		structure_render_world_filter_set(bounding_sphere_center, bounding_sphere_radius);
+		rasterizer_environment_specular_light_begin(rasterizer_light_index);
+		structure_render_world_pass(NULL, rasterizer_environment_specular_light_draw, NULL, NULL);
+		rasterizer_environment_specular_light_end();
+		structure_render_world_filter_set(NULL, 0.0f);
+		profile_exit(render_structure_specular_lights_section);
+		return;
+	}
+#endif
 
 	if (cluster_indices)
 	{
@@ -1620,6 +1899,20 @@ void structure_render_diffuse_light(
 		return;
 #endif
 	profile_enter(render_structure_diffuse_lights_section);
+#ifdef HALO_LINUX
+	/* (the world read from the map: the light's or shadow's sphere's
+	ranges of it, not the level's surfaces) */
+	if (h2_world_active())
+	{
+		structure_render_world_filter_set(bounding_sphere_center, bounding_sphere_radius);
+		rasterizer_environment_diffuse_light_begin(rasterizer_light_index);
+		structure_render_world_pass(NULL, rasterizer_environment_diffuse_light_draw, NULL, NULL);
+		rasterizer_environment_diffuse_light_end();
+		structure_render_world_filter_set(NULL, 0.0f);
+		profile_exit(render_structure_diffuse_lights_section);
+		return;
+	}
+#endif
 
 	if (cluster_indices)
 	{
@@ -1693,6 +1986,20 @@ void structure_render_shadow(
 	long dynamic_triangles_index;
 
 	profile_enter(render_structure_shadows_section);
+#ifdef HALO_LINUX
+	/* (the world read from the map: the light's or shadow's sphere's
+	ranges of it, not the level's surfaces) */
+	if (h2_world_active())
+	{
+		structure_render_world_filter_set(bounding_sphere_center, bounding_sphere_radius);
+		
+		structure_render_world_pass(NULL, rasterizer_environment_shadow_draw, NULL, NULL);
+		
+		structure_render_world_filter_set(NULL, 0.0f);
+		profile_exit(render_structure_shadows_section);
+		return;
+	}
+#endif
 
 	surface_count = structure_visibility_build_surfaces(
 		surface_indices,
