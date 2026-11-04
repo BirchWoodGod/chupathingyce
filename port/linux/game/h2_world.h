@@ -115,5 +115,11 @@ long h2_world_group_count(void);
 struct h2_world_group *h2_world_group_get(long index);
 short h2_world_atlas_count(void);
 struct bitmap_data *h2_world_atlas_bitmap(short atlas);
+/* (decals.c) the world's drawn render triangles that may reach within
+radius of center - the ranges' bounding spheres the test - each given to
+each with its corners' positions (read where the buffers hold them, no
+copy); the triangles given */
+long h2_world_triangles_near(float const center[3], float radius,
+	void (*each)(void *context, float const *a, float const *b, float const *c), void *context);
 
 #endif
