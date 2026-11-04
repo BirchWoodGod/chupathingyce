@@ -387,7 +387,9 @@ enum
 	_derived_recipe_alpha_bump,          /* alpha_bump_make(args[0], args[1]) */
 	_derived_recipe_alpha_base,          /* alpha_base_make(args[0], args[1], args[2]) */
 	_derived_recipe_specular,            /* shader_index(args[0]), then its specular mask (shader_specular_make) */
-	_derived_recipe_biped_multipurpose   /* h2_biped's multipurpose map (args: tags, flag; name in the path) */
+	_derived_recipe_biped_multipurpose,  /* h2_biped's multipurpose map (args: tags, flag; name in the path) */
+	_derived_recipe_weapon_full          /* (the PC tier's full size) a weapon's image as h2_weapons.c makes it:
+	                                        textures.dat's (args[0] reference, args[1] bytes) at args[2] (w | h << 16), DXT1 */
 };
 
 struct derived_recipe
@@ -415,6 +417,7 @@ struct bitmap
 	unsigned char *pixels;      /* (made here, not Halo 2's: written as they are) */
 	unsigned long pixels_size;
 	unsigned char *sidecar_pixels;   /* (made ones) full-size pixels for the PC tier's sidecar, the same format */
+	struct derived_recipe sidecar_recipe;  /* (a direct level) how those are made again, when not by recipe's maker */
 	unsigned long sidecar_size;
 	unsigned short sidecar_width, sidecar_height, sidecar_mipmaps;
 	long sidecar_bump_plus1;    /* (a placeholder bump map) the Halo 2 bump map whose pixels the PC
@@ -625,6 +628,17 @@ struct build
 	unsigned char *sidecar_entries;
 	long sidecar_count, sidecar_capacity;
 	unsigned long sidecar_bytes;
+	/* (a direct level on the PC tier: no sidecar file - its entries kept in
+	memory, their full-size pixels made again on demand by the texture source,
+	h2_texture_source.h: the derived list they are recorded in, the level's
+	bitmap an entry is for, how its pixels are made; and, in derive_make's own
+	build, whether it is the full-size pixels that are wanted) */
+	struct derived_list *sidecar_direct;
+	long sidecar_direct_bitmap;
+	struct derived_recipe sidecar_recipe;
+	unsigned long sidecar_recipe_flags;
+	long sidecar_direct_refused;
+	boolean derived_sidecar;
 	struct h2_level_build_result *result;
 	/* (the BSP's breakable panes: breakables_read) */
 	unsigned long breakables_sbsp;
@@ -15629,6 +15643,7 @@ enum
 	DERIVED_SHADERS = 8,             /* (a build's room: shader_index makes one) */
 	DERIVED_MULTIPLAYER = 1,         /* (the flags: the level's build->multiplayer) */
 	DERIVED_TIGHTEN = 2,             /* (bitmap_made_tighten after it, as the level's write did) */
+	DERIVED_SIDECAR = 4,             /* (the PC tier's full-size pixels the maker makes beside, h2_texture_sidecar.h) */
 	DERIVED_MINIMUM_BYTES = 4096     /* (smaller ones stay in the level) */
 };
 
@@ -15685,6 +15700,8 @@ H2_ALIGN static void shader_specular_make(struct build *build, struct shader *s)
 H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, unsigned long limit, unsigned char **pixels,
 	unsigned long *bytes);
 H2_ALIGN static long derived_biped_multipurpose(struct build *build, char const *path, unsigned long const *args);
+H2_ALIGN static boolean h2w_dxt1_chain(unsigned char *p, unsigned long w, unsigned long h, unsigned char **out,
+	unsigned long *total, long *levels);
 
 H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags, struct derived_recipe const *recipe,
 	char const *path, unsigned char **pixels, unsigned long *size)
@@ -15704,6 +15721,7 @@ H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags
 	build->cache = cache;
 	build->shader_room = DERIVED_SHADERS;
 	build->multiplayer = (flags & DERIVED_MULTIPLAYER) != 0;
+	build->derived_sidecar = (flags & DERIVED_SIDECAR) != 0;
 	/* (a plain one: bitmap_pixels over its description - its pixels from
 	the C heap, or copied there out of the window) */
 	if (kind == _derived_recipe_plain)
@@ -15726,6 +15744,20 @@ H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags
 			else
 				*pixels = p, *size = got, found = TRUE;
 		}
+		free(build);
+		return found;
+	}
+	/* (a weapon's image at full size: textures.dat's, made DXT1 with its
+	levels, as h2_weapons.c's h2w_textures_compress made it for the sidecar) */
+	if (kind == _derived_recipe_weapon_full)
+	{
+		unsigned long w = recipe->args[2] & 0xFFFF, h = recipe->args[2] >> 16, got = 0, total = 0;
+		long levels = 0;
+		unsigned char *p = h2_cache_texture_read(cache, recipe->args[0], recipe->args[1], &got), *out = NULL;
+
+		if (p && got >= w * h * 4 && h2w_dxt1_chain(p, w, h, &out, &total, &levels))
+			*pixels = out, *size = total, found = TRUE;
+		free(p);
 		free(build);
 		return found;
 	}
@@ -15766,7 +15798,14 @@ H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags
 	{
 		struct bitmap *b = &build->bitmaps[k];
 
-		if (!found && b->pixels && !strcmp(b->path, path))
+		if (!found && (flags & DERIVED_SIDECAR) && b->sidecar_pixels && !strcmp(b->path, path))
+		{
+			*pixels = b->sidecar_pixels;
+			*size = b->sidecar_size;
+			b->sidecar_pixels = NULL;
+			found = TRUE;
+		}
+		else if (!found && !(flags & DERIVED_SIDECAR) && b->pixels && !strcmp(b->path, path))
 		{
 			if (flags & DERIVED_TIGHTEN)
 				bitmap_made_tighten(b);
@@ -16360,7 +16399,8 @@ H2_ALIGN static long derived_biped_multipurpose(struct build *build, char const 
 	memset(&context, 0, sizeof(context));
 	context.build = build;
 	biped_host_make(&host, &context);
-	host.sidecar_made = NULL;
+	if (!build->derived_sidecar)
+		host.sidecar_made = NULL;
 	return h2_biped_multipurpose_again(&host, name, args);
 }
 
@@ -17510,8 +17550,28 @@ H2_ALIGN static void sidecar_entry(struct build *build, char const *name, struct
 	static unsigned char const zeros[128];
 	unsigned char *e;
 	unsigned short flags = b->ce_flags ? b->ce_flags : b->format >= 14 && b->format <= 16 ? 0x83 : 0x89;
+	unsigned long direct_offset = 0;
 
-	if (!build->sidecar)
+	/* (a direct level: its pixels a texture-source record made again from the
+	map at full size - if making them so gives these very bytes - and the
+	entry naming that record's offset; nothing written, nothing held) */
+	if (build->sidecar_direct)
+	{
+		int recorded = build->sidecar_recipe.kind_plus1 ? derived_record(build, build->sidecar_direct, build->sidecar_direct_bitmap,
+			build->sidecar_recipe_flags, &build->sidecar_recipe, name, pixels, size, &direct_offset) : 0;
+
+		if (getenv("HALO_H2_SIDECAR_LOG"))
+			platform_log("h2 level: direct sidecar %s %dx%d format %d %lu bytes: %s", name, b->width, b->height, b->format, size,
+				recorded > 0 ? "full size, made again on demand" : !build->sidecar_recipe.kind_plus1 ? "NO RECIPE: the level's size" :
+				"NOT MADE ALIKE: the level's size");
+		memset(&build->sidecar_recipe, 0, sizeof(build->sidecar_recipe));
+		if (recorded <= 0)
+		{
+			build->sidecar_direct_refused++;
+			return;
+		}
+	}
+	else if (!build->sidecar)
 		return;
 	if (build->sidecar_at & 0x7F)
 		sidecar_write(build, zeros, 0x80 - (build->sidecar_at & 0x7F));
@@ -17534,8 +17594,14 @@ H2_ALIGN static void sidecar_entry(struct build *build, char const *name, struct
 	write16(e + 206, b->format);
 	write16(e + 208, flags);
 	write16(e + 210, kind);
-	write32(e + 212, build->sidecar_at);
+	write32(e + 212, build->sidecar_direct ? direct_offset : build->sidecar_at);
 	write32(e + 216, size);
+	if (build->sidecar_direct)
+	{
+		build->sidecar_count++;
+		build->sidecar_bytes += size;
+		return;
+	}
 	sidecar_write(build, pixels, size);
 	if (build->sidecar)
 	{
@@ -17554,7 +17620,7 @@ H2_ALIGN static void sidecar_add(struct build *build, struct bitmap const *origi
 	unsigned char *p;
 	unsigned long got;
 
-	if (!build->sidecar || original->pixels || !h2_cache_is_mcc(build->cache) || original->type == 2 ||
+	if ((!build->sidecar && !build->sidecar_direct) || original->pixels || !h2_cache_is_mcc(build->cache) || original->type == 2 ||
 		(original->width <= limit && original->height <= limit) || maximum <= limit)
 	{
 		return;
@@ -17562,7 +17628,15 @@ H2_ALIGN static void sidecar_add(struct build *build, struct bitmap const *origi
 	if (!bitmap_pixels(build, &full, maximum, &p, &got))
 		return;
 	if (full.width > limit || full.height > limit)
+	{
+		/* (a direct level's: made again by its description at full size) */
+		if (build->sidecar_direct)
+		{
+			derived_plain_describe(original, maximum, &build->sidecar_recipe);
+			build->sidecar_recipe_flags = 0;
+		}
 		sidecar_entry(build, original->path, &full, H2_TEXTURE_SIDECAR_FULL_SIZE, p, got);
+	}
 	window_free(p, 0);
 }
 
@@ -17577,7 +17651,7 @@ H2_ALIGN static void sidecar_bump(struct build *build, struct bitmap const *plac
 	unsigned char *p, *e;
 	unsigned long got, offset;
 
-	if (!build->sidecar)
+	if (!build->sidecar && !build->sidecar_direct)
 		return;
 	for (k = 0; k < build->sidecar_bump_count && build->sidecar_bump_tags[k] != source; k++)
 		;
@@ -17586,8 +17660,17 @@ H2_ALIGN static void sidecar_bump(struct build *build, struct bitmap const *plac
 		if (k >= 512 || !bitmap_describe(build, source, &full) || full.format != 11)
 			return;
 		full.usage = 5;
+		/* (a direct level's: made again by its description at full size) */
+		if (build->sidecar_direct)
+		{
+			derived_plain_describe(&full, maximum, &build->sidecar_recipe);
+			build->sidecar_recipe_flags = 0;
+		}
 		if (!bitmap_pixels(build, &full, maximum, &p, &got))
+		{
+			memset(&build->sidecar_recipe, 0, sizeof(build->sidecar_recipe));
 			return;
+		}
 		if (full.format != 17)
 		{
 			window_free(p, 0);
@@ -17597,7 +17680,10 @@ H2_ALIGN static void sidecar_bump(struct build *build, struct bitmap const *plac
 		build->sidecar_bump_made[k] = full;
 		sidecar_entry(build, placeholder->path, &full, H2_TEXTURE_SIDECAR_BUMP, p, got);
 		window_free(p, 0);
-		if (!build->sidecar || !build->sidecar_count)
+		/* (the entry just added is this one's: a direct level's not made alike
+		added none) */
+		if ((!build->sidecar && !build->sidecar_direct) || !build->sidecar_count ||
+			strcmp((char const *)build->sidecar_entries + H2_TEXTURE_SIDECAR_ENTRY_SIZE * (build->sidecar_count - 1), placeholder->path))
 			return;
 		e = build->sidecar_entries + H2_TEXTURE_SIDECAR_ENTRY_SIZE * (build->sidecar_count - 1);
 		build->sidecar_bump_offsets[k] = read32(e + 212);
@@ -18219,6 +18305,10 @@ static struct
 	FILE *pack;                     /* h2kit.pack, open for the kit's data */
 	unsigned long pack_data_offset;
 	unsigned long kept_bytes;       /* (the log) memory kept */
+	/* (the PC tier) the sidecar's entries (H2_TEXTURE_SIDECAR_ENTRY_SIZE
+	each), their pixels texture-source records: h2_texture_sidecar.c */
+	unsigned char *sidecar;
+	long sidecar_count;
 } direct = { PTHREAD_MUTEX_INITIALIZER };
 
 /* a range of the virtual file at offset: its bytes memory's (taken: freed at
@@ -18287,6 +18377,10 @@ H2_ALIGN static void direct_ranges_free(void)
 	direct.range_count = direct.range_capacity = 0;
 	direct.end = 0;
 	direct.kept_bytes = 0;
+	if (direct.sidecar)
+		free(direct.sidecar);
+	direct.sidecar = NULL;
+	direct.sidecar_count = 0;
 	if (direct.pack)
 		fclose(direct.pack);
 	direct.pack = NULL;
@@ -18704,6 +18798,13 @@ H2_ALIGN static boolean level_make(
 	}
 	if (sink->kind == _level_sink_file)
 		sidecar_begin(build, output_path);
+	/* (a direct level on the PC tier: its sidecar's entries in memory, their
+	pixels the texture source's, made again at full size on demand) */
+	else if (h2_texture_sidecar_enabled() && h2_cache_is_mcc(build->cache))
+	{
+		build->sidecar_direct = &dl;
+		build->sidecar_direct_refused = 0;
+	}
 	memset(&fx_cache, 0, sizeof(fx_cache));
 	/* (the direct level has no file to name the effects' pixel cache by: their
 	sheets' pixels stay in its virtual file, kept as the other made pixels are) */
@@ -18802,6 +18903,7 @@ H2_ALIGN static boolean level_make(
 
 		stream_pad(stream, 0x80);
 		b->file_offset = stream_offset(stream);
+		build->sidecar_direct_bitmap = i;
 		/* (HALO_H2_EFFECTS_AT_LOAD: an effect sprite sheet's image - its pixels
 		the effects' pixel cache's, not the level's: one the gather made (a
 		DXT3 sheet made DXT5, h2fx_image_dxt3) as they are, one of textures.dat
@@ -18830,6 +18932,18 @@ H2_ALIGN static boolean level_make(
 				full.width = b->sidecar_width;
 				full.height = b->sidecar_height;
 				full.mipmaps = b->sidecar_mipmaps;
+				/* (a direct level's: its own maker's full-size pixels, made again -
+				by a recipe of their own, or the bitmap's maker's beside it) */
+				if (build->sidecar_direct && b->sidecar_recipe.kind_plus1)
+				{
+					build->sidecar_recipe = b->sidecar_recipe;
+					build->sidecar_recipe_flags = 0;
+				}
+				else if (build->sidecar_direct && b->recipe.kind_plus1)
+				{
+					build->sidecar_recipe = b->recipe;
+					build->sidecar_recipe_flags = (build->multiplayer ? DERIVED_MULTIPLAYER : 0) | DERIVED_SIDECAR;
+				}
 				sidecar_entry(build, b->path, &full, H2_TEXTURE_SIDECAR_FULL_SIZE, b->sidecar_pixels, b->sidecar_size);
 				free(b->sidecar_pixels);
 				b->sidecar_pixels = NULL;
@@ -22398,6 +22512,16 @@ for their entries) */
 			}
 			if (sink->header)
 				memcpy(sink->header, header, CACHE_HEADER_SIZE);
+			/* (the PC tier: the sidecar's entries to the loader) */
+			if (build->sidecar_direct)
+			{
+				platform_log("h2 level: %s: %ld bitmaps full size made again on demand (%lu KB), %ld left at the level's size", name,
+					build->sidecar_count, build->sidecar_bytes / 1024, build->sidecar_direct_refused);
+				direct.sidecar = build->sidecar_entries;
+				direct.sidecar_count = build->sidecar_count;
+				build->sidecar_entries = NULL;
+				build->sidecar_direct = NULL;
+			}
 			if (stream_offset(stream) > direct.end)
 				direct.end = stream_offset(stream);
 			ok = TRUE;
@@ -22427,6 +22551,11 @@ done:
 		free(dl.params);
 	if (sink->kind == _level_sink_file)
 		sidecar_end(build, output_path, ok);
+	else if (build && build->sidecar_entries)
+	{
+		free(build->sidecar_entries);
+		build->sidecar_entries = NULL;
+	}
 	/* (the effects' pixel cache: its header tied to the level's file, in place) */
 	if (fx_cache.file || fx_cache.temporary[0])
 		fx_cache_end(&fx_cache, output_path, ok && !fx_cache.failed);
@@ -23352,6 +23481,13 @@ void h2_level_direct_unload(void)
 boolean h2_level_direct_loaded(void)
 {
 	return direct.made;
+}
+
+boolean h2_level_direct_sidecar(unsigned char const **entries, long *count)
+{
+	*entries = direct.made ? direct.sidecar : NULL;
+	*count = direct.made ? direct.sidecar_count : 0;
+	return *entries && *count > 0;
 }
 
 /* (HALO_H2_DIRECT_CHECK=1, a file level loading - its tags read and

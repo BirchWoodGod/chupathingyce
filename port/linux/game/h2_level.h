@@ -258,6 +258,10 @@ boolean h2_level_direct_read(unsigned long offset, unsigned long size, void *buf
 void h2_level_direct_unload(void);
 /* whether the level loaded now is a direct one */
 boolean h2_level_direct_loaded(void);
+/* (h2_texture_sidecar.c, the PC tier) the direct level's sidecar entries
+(H2_TEXTURE_SIDECAR_ENTRY_SIZE each, in memory): their offsets the texture
+source's records of the full-size pixels; FALSE if none */
+boolean h2_level_direct_sidecar(unsigned char const **entries, long *count);
 /* (HALO_H2_DIRECT_CHECK=1, cache_files.c: a file level's tags read and
 relocated) the compare tool: the level made again directly and compared */
 void h2_level_direct_check(char const *map_name, unsigned char *tags, unsigned long tag_data_size, unsigned long tag_cache_size,
