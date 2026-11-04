@@ -18677,6 +18677,8 @@ H2_ALIGN static boolean level_make(
 		return FALSE;
 	build->result = result;
 	h2p_begin();
+	/* (the chunks it inflates kept across its trims: h2_cache.h, piece H) */
+	h2_cache_chunks_begin();
 	build->cache = h2_cache_open(maps_directory, name, why, sizeof(why));
 	if (!build->cache)
 	{
@@ -22636,6 +22638,7 @@ done:
 	bytes_free(&bsp.b);
 	if (build->cache)
 		h2_cache_close(build->cache);
+	h2_cache_chunks_end();
 	/* (a campaign level's other BSPs' states, each let go of as the selected one) */
 	for (i = 0; build->bsps && i < build->bsp_count; i++)
 	{

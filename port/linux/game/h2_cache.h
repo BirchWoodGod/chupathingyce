@@ -75,6 +75,15 @@ struct h2_cache *h2_cache_open_view(
 void h2_cache_close(
 	struct h2_cache *cache);
 
+/* (port, a level's make) every MCC chunk inflated whole kept until the end,
+in the build's heap within a budget (HALO_H2_CHUNKS_KEPT_MB, 16 MB), and
+copied rather than inflated again: the make's gathers let their segments go
+between them (h2_cache_trim) and read many of the same chunks again */
+void h2_cache_chunks_begin(
+	void);
+void h2_cache_chunks_end(
+	void);
+
 /* (port) between these, a level's load: the first open of a map is kept
 and shared with the game thread's later opens of it (h2_cache.c), closed
 at the end (or at an open of another map) */

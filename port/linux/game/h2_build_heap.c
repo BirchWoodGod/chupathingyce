@@ -631,6 +631,25 @@ static int derive_owns(void const *pointer)
 	return owns;
 }
 
+/* (h2_build_heap_pressure) what lets memory go when the heap has no room */
+static void (*build_heap_pressure)(void);
+
+void h2_build_heap_pressure(void (*release)(void))
+{
+	__atomic_store_n(&build_heap_pressure, release, __ATOMIC_RELEASE);
+}
+
+/* (no room: what may go let go, then once more - FALSE if nothing to let go) */
+static int build_heap_pressure_release(void)
+{
+	void (*release)(void) = __atomic_load_n(&build_heap_pressure, __ATOMIC_ACQUIRE);
+
+	if (!release)
+		return 0;
+	release();
+	return 1;
+}
+
 void *h2_build_heap_malloc(size_t size)
 {
 	void *p = NULL;
@@ -645,6 +664,12 @@ void *h2_build_heap_malloc(size_t size)
 	if (active)
 		p = allocate_unlocked(&build_heap_state, size);
 	pthread_mutex_unlock(&build_heap_state.lock);
+	if (!p && active && build_heap_pressure_release())
+	{
+		pthread_mutex_lock(&build_heap_state.lock);
+		p = build_heap_state.active ? allocate_unlocked(&build_heap_state, size) : NULL;
+		pthread_mutex_unlock(&build_heap_state.lock);
+	}
 #ifndef HALO_VITA
 	/* (harness, debug) HALO_H2_BUILD_HEAP_TRACE_AT_KB: the live allocations
 	by caller once, when the heap first holds that much, or (0) first has no
@@ -792,6 +817,20 @@ void *h2_build_heap_realloc(void *pointer, size_t size)
 		return moved;
 	}
 	pthread_mutex_unlock(&build_heap_state.lock);
+	/* (what may go let go, then once more) */
+	if (build_heap_pressure_release())
+	{
+		pthread_mutex_lock(&build_heap_state.lock);
+		moved = allocate_unlocked(&build_heap_state, size);
+		if (moved)
+		{
+			memcpy(moved, pointer, old_size < size ? old_size : size);
+			release_unlocked(&build_heap_state, pointer);
+			pthread_mutex_unlock(&build_heap_state.lock);
+			return moved;
+		}
+		pthread_mutex_unlock(&build_heap_state.lock);
+	}
 	/* (no room in the heap: the C heap's, a small one) */
 	if (size >= BUILD_HEAP_C_HEAP_MOST)
 		return NULL;
@@ -917,6 +956,11 @@ void h2_derive_heap_figures(unsigned long *in_use, unsigned long *peak, unsigned
 void h2_build_heap_trace_log(char const *when)
 {
 	(void)when;
+}
+
+void h2_build_heap_pressure(void (*release)(void))
+{
+	(void)release;
 }
 
 void h2_build_heap_begin(void)

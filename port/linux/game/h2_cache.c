@@ -357,6 +357,173 @@ failed:
 H2_ALIGN static struct h2_cache *mcc_open(char const *maps_directory, char const *name, boolean shared_maps,
 	char *why, long why_size);
 
+/* ---------- (port) the chunks inflated, kept across trims (piece H)
+
+A level's make reads an MCC map's chunks through segments it lets go
+between its gathers (h2_cache_trim: the memory window's room), and the next
+gather inflates many of them again - Lockout's make inflated 251 chunks, 113
+of them distinct. Between h2_cache_chunks_begin and h2_cache_chunks_end (the
+make) every chunk inflated whole is kept as well, in the build's heap (user
+RAM on the Vita, not the C heap nor the window), the least recently used let
+go past the budget; an inflate of a chunk kept is a copy of it. Keyed by the
+map's name and size and the chunk's number, any open or view of the map, on
+any thread, finds it. The same bytes: a chunk is kept only once inflated to
+its stream's end. HALO_H2_CHUNKS_KEPT_MB: the budget (16 MB; 0 none). */
+void platform_log(const char *format, ...);
+
+struct kept_chunk
+{
+	char map[32];
+	unsigned long whole_size, k, size, used;
+	unsigned char *data;
+};
+
+static struct
+{
+	pthread_mutex_t lock;
+	boolean on;
+	struct kept_chunk *chunks;
+	long count, capacity;
+	unsigned long bytes, budget, stamp;
+	unsigned long hits, stored, let_go, pressed;
+} chunks_kept = { PTHREAD_MUTEX_INITIALIZER };
+
+/* (the build's heap had no room: h2_build_heap_pressure) every chunk kept let
+go, and the budget halved - what the make needs comes first; nothing if
+another thread is at the chunks (it lets go of its own room) */
+H2_ALIGN static void chunks_kept_release(void)
+{
+	long i;
+
+	if (pthread_mutex_trylock(&chunks_kept.lock) != 0)
+		return;
+	for (i = 0; i < chunks_kept.count; i++)
+		free(chunks_kept.chunks[i].data);
+	chunks_kept.let_go += (unsigned long)chunks_kept.count;
+	chunks_kept.count = 0;
+	chunks_kept.bytes = 0;
+	chunks_kept.budget /= 2;
+	chunks_kept.pressed++;
+	pthread_mutex_unlock(&chunks_kept.lock);
+}
+
+H2_ALIGN void h2_cache_chunks_begin(
+	void)
+{
+	char const *setting = getenv("HALO_H2_CHUNKS_KEPT_MB");
+	unsigned long budget = (setting ? (unsigned long)atol(setting) : 16UL) * 1024UL * 1024UL;
+
+	h2_cache_chunks_end();
+	pthread_mutex_lock(&chunks_kept.lock);
+	chunks_kept.capacity = (long)(budget / H2_MCC_CHUNK_SIZE) + 1;
+	chunks_kept.chunks = budget ? calloc((size_t)chunks_kept.capacity, sizeof(*chunks_kept.chunks)) : NULL;
+	chunks_kept.budget = budget;
+	chunks_kept.on = chunks_kept.chunks != NULL;
+	pthread_mutex_unlock(&chunks_kept.lock);
+	/* (let go when the build's heap has no room for what the make asks) */
+	h2_build_heap_pressure(chunks_kept.on ? chunks_kept_release : NULL);
+}
+
+H2_ALIGN void h2_cache_chunks_end(
+	void)
+{
+	long i;
+
+	h2_build_heap_pressure(NULL);
+	pthread_mutex_lock(&chunks_kept.lock);
+	if (chunks_kept.on)
+		platform_log("h2 cache: the chunks kept through the make: %lu stored, %lu found again, %lu let go (%lu times all for the build's "
+			"heap)", chunks_kept.stored, chunks_kept.hits, chunks_kept.let_go, chunks_kept.pressed);
+	for (i = 0; i < chunks_kept.count; i++)
+		free(chunks_kept.chunks[i].data);
+	free(chunks_kept.chunks);
+	chunks_kept.chunks = NULL;
+	chunks_kept.count = chunks_kept.capacity = 0;
+	chunks_kept.bytes = chunks_kept.budget = chunks_kept.stamp = 0;
+	chunks_kept.hits = chunks_kept.stored = chunks_kept.let_go = chunks_kept.pressed = 0;
+	chunks_kept.on = FALSE;
+	pthread_mutex_unlock(&chunks_kept.lock);
+}
+
+/* chunk k of cache's map, if kept: room bytes of it at most into out, how
+many (0: not kept) */
+H2_ALIGN static unsigned long chunk_kept_copy(struct h2_cache *cache, unsigned long k, unsigned char *out, unsigned long room)
+{
+	unsigned long got = 0;
+	long i;
+
+	if (!__atomic_load_n(&chunks_kept.on, __ATOMIC_ACQUIRE))
+		return 0;
+	pthread_mutex_lock(&chunks_kept.lock);
+	for (i = 0; chunks_kept.on && i < chunks_kept.count; i++)
+	{
+		struct kept_chunk *c = &chunks_kept.chunks[i];
+
+		if (c->k == k && c->whole_size == cache->whole_size && !strcmp(c->map, cache->name))
+		{
+			got = c->size < room ? c->size : room;
+			memcpy(out, c->data, got);
+			c->used = ++chunks_kept.stamp;
+			chunks_kept.hits++;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&chunks_kept.lock);
+	return got;
+}
+
+/* chunk k of cache's map, inflated whole (size bytes at data), kept */
+H2_ALIGN static void chunk_keep(struct h2_cache *cache, unsigned long k, unsigned char const *data, unsigned long size)
+{
+	long i, slot = NONE;
+	unsigned char *copy;
+
+	if (!__atomic_load_n(&chunks_kept.on, __ATOMIC_ACQUIRE) || !size || size > chunks_kept.budget)
+		return;
+	copy = malloc(size);
+	if (!copy)
+		return;
+	memcpy(copy, data, size);
+	pthread_mutex_lock(&chunks_kept.lock);
+	for (i = 0; chunks_kept.on && i < chunks_kept.count; i++)
+	{
+		if (chunks_kept.chunks[i].k == k && chunks_kept.chunks[i].whole_size == cache->whole_size &&
+			!strcmp(chunks_kept.chunks[i].map, cache->name))
+		{
+			break;
+		}
+	}
+	if (!chunks_kept.on || i < chunks_kept.count)
+	{
+		pthread_mutex_unlock(&chunks_kept.lock);
+		free(copy);
+		return;
+	}
+	/* (room: the least recently used let go) */
+	while (chunks_kept.count && (chunks_kept.bytes + size > chunks_kept.budget || chunks_kept.count >= chunks_kept.capacity))
+	{
+		long oldest = 0;
+
+		for (i = 1; i < chunks_kept.count; i++)
+			if (chunks_kept.chunks[i].used < chunks_kept.chunks[oldest].used)
+				oldest = i;
+		chunks_kept.bytes -= chunks_kept.chunks[oldest].size;
+		free(chunks_kept.chunks[oldest].data);
+		chunks_kept.chunks[oldest] = chunks_kept.chunks[--chunks_kept.count];
+		chunks_kept.let_go++;
+	}
+	slot = chunks_kept.count++;
+	snprintf(chunks_kept.chunks[slot].map, sizeof(chunks_kept.chunks[slot].map), "%s", cache->name);
+	chunks_kept.chunks[slot].whole_size = cache->whole_size;
+	chunks_kept.chunks[slot].k = k;
+	chunks_kept.chunks[slot].size = size;
+	chunks_kept.chunks[slot].data = copy;
+	chunks_kept.chunks[slot].used = ++chunks_kept.stamp;
+	chunks_kept.bytes += size;
+	chunks_kept.stored++;
+	pthread_mutex_unlock(&chunks_kept.lock);
+}
+
 /* chunk k inflated into out (H2_MCC_CHUNK_SIZE bytes at most), how many */
 H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned long k, unsigned char *out, unsigned long room)
 {
@@ -372,6 +539,13 @@ H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned
 		unsigned long n = mcc_chunk_stored_size(csize) < room ? mcc_chunk_stored_size(csize) : room;
 
 		return file_read_at(cache->files[0], cache->chunk_offsets[k], out, n) ? n : 0;
+	}
+	/* (kept from an earlier inflate of it: copied, chunk_keep) */
+	{
+		unsigned long kept = chunk_kept_copy(cache, k, out, room);
+
+		if (kept)
+			return kept;
 	}
 	/* (the compressed chunk's buffer: made again after a trim let it go) */
 	if (!cache->compressed)
@@ -391,6 +565,9 @@ H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned
 	status = inflate(&stream, Z_FINISH);
 	done = stream.total_out;
 	inflateEnd(&stream);
+	/* (inflated whole - to its stream's end -: kept, chunk_keep) */
+	if (status == Z_STREAM_END)
+		chunk_keep(cache, k, out, done);
 	return status == Z_STREAM_END || status == Z_BUF_ERROR ? done : 0;
 }
 
