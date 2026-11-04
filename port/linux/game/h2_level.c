@@ -651,6 +651,10 @@ struct build
 	or a read that failed: the passes would disagree, so the read fails with
 	this reason instead (a damaged section is skipped by both alike) */
 	char const *world_trouble;
+	/* (the read's log) the lightmap pages placed and not, and why the first
+	was not */
+	long world_pages_placed, world_pages_not_placed;
+	char const *world_page_why;
 	boolean has_water;          /* (the sea: its height, its fog's colour) */
 	float water_height;
 	float water_fog_color[3];   /* (water_maps: index + 1, 0 not yet) */
@@ -7361,8 +7365,10 @@ enum
 	PAGE_NOT_PLACED = -2
 };
 
-H2_ALIGN static struct placed_page *page_not_placed(struct build *build, long page, long palette)
+H2_ALIGN static struct placed_page *page_not_placed(struct build *build, long page, long palette, char const *why)
 {
+	if (!build->world_pages_not_placed++)
+		build->world_page_why = why;
 	if (build->placed_count >= build->placed_capacity)
 	{
 		long capacity = build->placed_capacity ? build->placed_capacity * 2 : 64;
@@ -7421,7 +7427,7 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 		if (!bgra || got < (unsigned long)w * h * 4)
 		{
 			free(bgra);
-			return page_not_placed(build, page, palette);
+			return page_not_placed(build, page, palette, !bgra ? "its pixels not read (textures.dat, or memory)" : "its pixels short");
 		}
 		indices = bgra;
 		colors = NULL;
@@ -7450,12 +7456,12 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 	else
 	{
 		if (!colors || read16(image + 0xC) != 18)
-			return page_not_placed(build, page, palette);
+			return page_not_placed(build, page, palette, "not a palette page");
 		indices = malloc((unsigned long)w * h);
 		if (!indices || !h2_cache_resource_read(build->cache, read32(image + 0x1C), indices, (unsigned long)w * h))
 		{
 			free(indices);
-			return page_not_placed(build, page, palette);
+			return page_not_placed(build, page, palette, !indices ? "no memory for its indices" : "its indices not read");
 		}
 	}
 	{
@@ -7478,7 +7484,7 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 		{
 			free(light);
 			free(indices);
-			return page_not_placed(build, page, palette);
+			return page_not_placed(build, page, palette, light ? "no room in an atlas" : "no memory for its light");
 		}
 		for (v = 0; v < h; v++)
 		{
@@ -7534,6 +7540,7 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 	p->h = h;
 	page_bright_measure(build, p);
 	build->lightmap_page_count++;
+	build->world_pages_placed++;
 
 	return p;
 }

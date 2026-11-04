@@ -69,12 +69,26 @@ static struct h2_cache *world_cache;
 static char world_cache_name[64], world_cache_directory[512];
 
 /* (the passes) the map's chunks let go between sections once they hold
-this much - the Vita's C heap; a section's tags are read again when
-touched (its neighbours' chunk, mostly) */
+this much - the Vita's C heap, when it is nearly full (a switch during
+play); a section's tags are read again when touched (its neighbours'
+chunk, mostly: Old Mombasa's count went from 0.4 to 1.1 s on Vita3K
+trimming at 1 MB throughout) */
 enum
 {
-	WORLD_SEGMENTS_HELD = 1024 * 1024
+	WORLD_SEGMENTS_HELD_TIGHT = 1024 * 1024,
+	WORLD_SEGMENTS_HELD = 6 * 1024 * 1024,
+	WORLD_HEAP_TIGHT = 14 * 1024 * 1024
 };
+
+void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
+
+static void world_segments_trim(struct h2_cache *cache)
+{
+	unsigned long in_use = 0, capacity = 0;
+
+	platform_heap_usage(&in_use, &capacity);
+	h2_cache_trim_past(cache, capacity > in_use && capacity - in_use < WORLD_HEAP_TIGHT ? WORLD_SEGMENTS_HELD_TIGHT : WORLD_SEGMENTS_HELD);
+}
 
 /* the shaders a BSP's world may name (the build made for the read has
 room for these alone: struct build's shaders are last) */
@@ -306,7 +320,7 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 		struct section s;
 		struct placed_page *page = page_neutral(build);
 
-		h2_cache_trim_past(cache, WORLD_SEGMENTS_HELD);
+		world_segments_trim(cache);
 		if (i < cluster_info_count)
 		{
 			unsigned char const *info = h2_cache_at(cache, cluster_info + 4 * i, 4);
@@ -344,7 +358,7 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 	{
 		unsigned char const *instance;
 
-		h2_cache_trim_past(cache, WORLD_SEGMENTS_HELD);
+		world_segments_trim(cache);
 		instance = h2_cache_at(cache, instances + H2_INSTANCE_SIZE * i, H2_INSTANCE_SIZE);
 		short definition = read16(instance + 0x34);
 		float matrix[13];
@@ -1054,6 +1068,8 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 		if (room)
 			platform_log("h2 world: the BSP's room: %lu of %lu KB used%s", h2_world.room_used / 1024, h2_world.room_size / 1024,
 				h2_world.room_contiguous ? ", read by the GPU where it is" : ", NOT in the contiguous window: the triangles copied");
+		platform_log("h2 world: %ld lightmap pages placed, %ld not%s%s", build->world_pages_placed, build->world_pages_not_placed,
+			build->world_pages_not_placed ? " - the first: " : "", build->world_pages_not_placed ? build->world_page_why : "");
 	}
 	if (!h2_world.loaded)
 		platform_log("h2 world: %s: its world not read (%s): the level's own drawn", name, result.why[0] ? result.why : why);
