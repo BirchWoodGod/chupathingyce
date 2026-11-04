@@ -3482,41 +3482,12 @@ H2_ALIGN static boolean biped_flies(struct h2_biped_host const *host, struct mad
 	return (read32(h + physics) & 0x10) != 0;
 }
 
-H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct made_biped *biped, struct made_biped const *model,
-	long graph_tag, long kit_biped, boolean collision_made)
+/* a made biped's own values Halo 2's, on its root o: its shape (collision
+pill, camera heights, bounding radius), flight, jump, grenades, landings,
+slopes, turning, autoaim... - as made (biped_write) and as loaded
+(h2_bipeds_values_map_loaded), the same writes */
+H2_ALIGN static void biped_values_write(struct h2_cache *cache, struct made_biped const *biped, unsigned char *o)
 {
-	void *c = host->context;
-	unsigned long kit_root = kit_biped != NONE ? host->root_of(c, kit_biped) : 0;
-	unsigned long root;
-	unsigned char *o;
-	short n;
-
-	if (!kit_root)
-		return FALSE;
-	root = host->alloc(c, sizeof(struct biped_definition));
-	if (host->failed(c))
-		return FALSE;
-	memcpy(host->at(c, root), host->at(c, kit_root), sizeof(struct biped_definition));
-	deep_copy(host, halo_tag_layout_root('bipd'), root, 0);
-	host->set_root(c, biped->first_tag + _tag_biped, root);
-	if (model->overshield_shader != NONE && overshield_count < NUMBER_OF_H2_BIPEDS)
-	{
-		overshields[overshield_count].biped = host->tag_id(c, biped->first_tag + _tag_biped);
-		overshields[overshield_count].shader = host->tag_id(c, model->first_tag + _tag_shaders + model->overshield_shader);
-		overshield_count++;
-	}
-	host->reference(c, root + offsetof(struct biped_definition, object.model), 'mode', host->tag_id(c, model->first_tag + _tag_model));
-	/* (its shield when hit: Halo 2's shield damaged shader as the modifier
-	shader, in place of the kit cyborg's shield hit) */
-	if (model->shield_hit_shader != NONE)
-		host->reference(c, root + offsetof(struct biped_definition, object.modifier_shader), 'spla',
-			host->tag_id(c, model->first_tag + _tag_shaders + model->shield_hit_shader));
-	host->reference(c, root + offsetof(struct biped_definition, object.animation_graph), 'antr',
-		host->tag_id(c, graph_tag));
-	if (collision_made)
-		host->reference(c, root + offsetof(struct biped_definition, object.collision_model), 'coll',
-			host->tag_id(c, model->first_tag + _tag_collision));
-	o = host->at(c, root);
 	/* Halo 2's own shape and flight - its biped's or creature's character
 	physics (a biped's at 0x264, a creature's at 0xD4: flags - bit 4
 	flying -, the collision pill's heights and radius at 4..0xC, the slopes
@@ -3536,8 +3507,8 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 		radius's half, flying at its vehicle's top speed - forward 0x1F4,
 		acceleration and deceleration 0x1FC and 0x200 - turning a quarter
 		turn a second, unbanked) */
-		if (biped->h2_group == 'vehi' && biped->h2_biped_tag != NONE && h2_cache_tag_get(host->cache, biped->h2_biped_tag, &t) &&
-			t.size >= 0x204 && (h = h2_cache_at(host->cache, t.address, 0x204)) != NULL)
+		if (biped->h2_group == 'vehi' && biped->h2_biped_tag != NONE && h2_cache_tag_get(cache, biped->h2_biped_tag, &t) &&
+			t.size >= 0x204 && (h = h2_cache_at(cache, t.address, 0x204)) != NULL)
 		{
 			struct biped_definition *d = (struct biped_definition *)o;
 			float bounding = readf(h + 4), speed = readf(h + 0x1F4), acceleration = readf(h + 0x1FC), deceleration = readf(h + 0x200);
@@ -3564,8 +3535,8 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 			platform_log("h2 bipeds: %s: a vehicle of Halo 2's, flies (%.2f a second, acceleration %.1f/%.1f), radius %.2f", biped->name,
 				d->biped.flying_velocity, d->biped.flying_acceleration, d->biped.flying_deceleration, 0.5f * bounding);
 		}
-		else if (biped->h2_biped_tag != NONE && h2_cache_tag_get(host->cache, biped->h2_biped_tag, &t) && t.size >= physics + 0x94 &&
-			(h = h2_cache_at(host->cache, t.address, physics + 0x94)) != NULL)
+		else if (biped->h2_biped_tag != NONE && h2_cache_tag_get(cache, biped->h2_biped_tag, &t) && t.size >= physics + 0x94 &&
+			(h = h2_cache_at(cache, t.address, physics + 0x94)) != NULL)
 		{
 			float standing = readf(h + physics + 4), crouching = readf(h + physics + 8), radius = readf(h + physics + 0xC);
 			float camera_standing = physics == 0x264 ? readf(h + 0x218) : 0.0f, camera_crouching = physics == 0x264 ? readf(h + 0x21C) : 0.0f;
@@ -3639,8 +3610,8 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 		unsigned char const *h;
 
 		if (!getenv("HALO_H2_STOCK_PLAYER_PHYSICS") && biped->h2_biped_tag != NONE && biped->h2_group == 'bipd' &&
-			h2_cache_tag_get(host->cache, biped->h2_biped_tag, &t) && t.size >= 0x2CC &&
-			(h = h2_cache_at(host->cache, t.address, 0x2CC)) != NULL)
+			h2_cache_tag_get(cache, biped->h2_biped_tag, &t) && t.size >= 0x2CC &&
+			(h = h2_cache_at(cache, t.address, 0x2CC)) != NULL)
 		{
 			float jump = readf(h + 0x1F8), slope = readf(h + 0x29C), downhill = readf(h + 0x2B0), uphill = readf(h + 0x2B4);
 			float soft_time = readf(h + 0x1FC), hard_time = readf(h + 0x200), soft_velocity = readf(h + 0x204);
@@ -3746,6 +3717,44 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 					d->biped.runtime_downhill_k1, d->biped.runtime_uphill_k0, d->biped.runtime_uphill_k1, d->biped.autoaim_width);
 		}
 	}
+}
+
+H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct made_biped *biped, struct made_biped const *model,
+	long graph_tag, long kit_biped, boolean collision_made)
+{
+	void *c = host->context;
+	unsigned long kit_root = kit_biped != NONE ? host->root_of(c, kit_biped) : 0;
+	unsigned long root;
+	unsigned char *o;
+	short n;
+
+	if (!kit_root)
+		return FALSE;
+	root = host->alloc(c, sizeof(struct biped_definition));
+	if (host->failed(c))
+		return FALSE;
+	memcpy(host->at(c, root), host->at(c, kit_root), sizeof(struct biped_definition));
+	deep_copy(host, halo_tag_layout_root('bipd'), root, 0);
+	host->set_root(c, biped->first_tag + _tag_biped, root);
+	if (model->overshield_shader != NONE && overshield_count < NUMBER_OF_H2_BIPEDS)
+	{
+		overshields[overshield_count].biped = host->tag_id(c, biped->first_tag + _tag_biped);
+		overshields[overshield_count].shader = host->tag_id(c, model->first_tag + _tag_shaders + model->overshield_shader);
+		overshield_count++;
+	}
+	host->reference(c, root + offsetof(struct biped_definition, object.model), 'mode', host->tag_id(c, model->first_tag + _tag_model));
+	/* (its shield when hit: Halo 2's shield damaged shader as the modifier
+	shader, in place of the kit cyborg's shield hit) */
+	if (model->shield_hit_shader != NONE)
+		host->reference(c, root + offsetof(struct biped_definition, object.modifier_shader), 'spla',
+			host->tag_id(c, model->first_tag + _tag_shaders + model->shield_hit_shader));
+	host->reference(c, root + offsetof(struct biped_definition, object.animation_graph), 'antr',
+		host->tag_id(c, graph_tag));
+	if (collision_made)
+		host->reference(c, root + offsetof(struct biped_definition, object.collision_model), 'coll',
+			host->tag_id(c, model->first_tag + _tag_collision));
+	o = host->at(c, root);
+	biped_values_write(host->cache, biped, o);
 	/* (its change colours: A and B white; C and D Halo 2's primary and
 secondary as its tag gives them for each variant - the Chief's olive, the
 Brutes' browns by rank, the Elites' blue, red, white... (h2_materials.h;
@@ -5324,6 +5333,46 @@ void h2_bipeds_globals_map_loaded(char const *map_name)
 			}
 			free(before);
 		}
+	}
+	/* each made biped's own values (biped_values_write), on its tag
+	h2\\characters\\<name>_mp\\<name>_mp */
+	if (!(off = getenv("HALO_H2_BIPED_VALUES_READER")) || strcmp(off, "0"))
+	{
+		struct made_biped *biped = malloc(sizeof(*biped));
+		short b;
+
+		for (b = 0; biped && b < NUMBER_OF_H2_BIPEDS; b++)
+		{
+			char name[160];
+			long index;
+			unsigned char *o, *biped_before = NULL;
+
+			snprintf(name, sizeof(name), "h2\\characters\\%s_mp\\%s_mp", biped_sources[b].name, biped_sources[b].name);
+			if ((index = loaded_kit_find(&loaded, 'bipd', name)) == NONE)
+				continue;
+			memset(biped, 0, sizeof(*biped));
+			snprintf(biped->name, sizeof(biped->name), "%s", biped_sources[b].name);
+			biped->h2_group = biped_sources[b].group;
+			biped->h2_biped_tag = h2_bipeds_made_from(cache, b);
+			if (biped->h2_biped_tag == NONE)
+				continue;
+			o = (unsigned char *)tag_get('bipd', index);
+			if (getenv("HALO_H2_WEAPON_VALUES_PERTURB"))
+				((struct biped_definition *)o)->biped.jump_velocity = 0.01f;
+			if (getenv("HALO_H2_WEAPON_VALUES_CHECK") && (biped_before = malloc(sizeof(struct biped_definition))) != NULL)
+				memcpy(biped_before, o, sizeof(struct biped_definition));
+			biped_values_write(cache, biped, o);
+			if (biped_before)
+			{
+				unsigned long changed = 0, k;
+
+				for (k = 0; k < sizeof(struct biped_definition); k++)
+					changed += biped_before[k] != o[k];
+				platform_log("h2 weapon values: check: %s: %lu bytes changed", name, changed);
+				free(biped_before);
+			}
+		}
+		free(biped);
 	}
 	h2_cache_close(cache);
 }
