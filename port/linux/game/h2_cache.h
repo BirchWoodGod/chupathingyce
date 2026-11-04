@@ -60,6 +60,12 @@ struct h2_cache *h2_cache_open(
 void h2_cache_close(
 	struct h2_cache *cache);
 
+/* (port) between these, a level's load: the first open of a map is kept
+and shared with the game thread's later opens of it (h2_cache.c), closed
+at the end (or at an open of another map) */
+void h2_cache_keep_begin(void);
+void h2_cache_keep_end(void);
+
 /* its name and its scenario's path, as its header says */
 char const *h2_cache_name(
 	struct h2_cache const *cache);

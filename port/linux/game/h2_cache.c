@@ -626,7 +626,7 @@ H2_ALIGN static struct h2_cache *mcc_open(char const *maps_directory, char const
 	return cache;
 }
 
-H2_ALIGN struct h2_cache *h2_cache_open(
+H2_ALIGN static struct h2_cache *cache_open_fresh(
 	char const *maps_directory,
 	char const *name,
 	char *why,
@@ -761,7 +761,7 @@ failed:
 	return NULL;
 }
 
-H2_ALIGN void h2_cache_close(
+H2_ALIGN static void cache_close_real(
 	struct h2_cache *cache)
 {
 	short i;
@@ -809,6 +809,142 @@ H2_ALIGN void h2_cache_close(
 	free(cache->name_offsets);
 	free(cache->bsp);
 	free(cache);
+}
+
+/* ---------- (port) one open shared through a level's load
+
+A Halo 2 level's load opens its MCC map once per module - the AI, the
+sounds, the phantoms, the rules, the props, the HUD, the scripts, the
+emblems, the menu, the models, the world: 23 opens of Cairo Station - and
+each open reads the names and the index and inflates afresh every chunk
+the module touches (the sounds alone inflated 292). On the Vita that was
+38 s of the sounds' step and 17 s of the phantoms' (5ackwood's Cairo, Nov
+2026). Between h2_cache_keep_begin and h2_cache_keep_end (cache_files.c:
+the level's load) the first open of a map is kept: a later open of the
+same map by the game thread gets it, a close by one of its users leaves it
+open, and the end of the load (or an open of another map) closes it. Its
+segment budget is the most any user asked for, so what one module
+inflated serves the next. Another thread gets its own open, as before.
+HALO_H2_CACHE_SHARE=0: every open its own, as before. */
+int halo_thread_index(void);
+int halo_game_thread_index(void);
+unsigned long system_milliseconds(void);
+void platform_log(const char *format, ...);
+int strcasecmp(const char *a, const char *b);
+
+static struct
+{
+	boolean window;           /* (between keep_begin and keep_end: a level's load) */
+	boolean keeping;          /* (and the sharing on) */
+	struct h2_cache *cache;   /* the kept one, NULL none */
+	char directory[H2_CACHE_NAME_SIZE];
+	char name[64];
+	long users;               /* opens of it not closed yet */
+	long served, opened;      /* (the load's opens served by the kept one, and fresh ones) */
+	unsigned long open_ms;    /* (fresh opens' time) */
+	unsigned long inflated, evicted;   /* (the load's chunks inflated and let go, every open's) */
+} kept;
+
+static boolean cache_share_enabled(void)
+{
+	static int enabled = -1;
+
+	if (enabled < 0)
+		enabled = !getenv("HALO_H2_CACHE_SHARE") || atoi(getenv("HALO_H2_CACHE_SHARE")) != 0;
+	return enabled;
+}
+
+static void kept_release(void)
+{
+	if (kept.cache)
+	{
+		kept.inflated += kept.cache->inflated;
+		kept.evicted += kept.cache->evicted;
+		cache_close_real(kept.cache);
+	}
+	kept.cache = NULL;
+	kept.users = 0;
+}
+
+void h2_cache_keep_begin(void)
+{
+	kept_release();
+	kept.window = TRUE;
+	kept.keeping = cache_share_enabled();
+	kept.served = kept.opened = 0;
+	kept.open_ms = kept.inflated = kept.evicted = 0;
+}
+
+void h2_cache_keep_end(void)
+{
+	boolean window = kept.window;
+
+	kept.keeping = FALSE;
+	kept.window = FALSE;
+	if (kept.users <= 0)
+		kept_release();
+	if (window)
+	{
+		platform_log("h2 cache: the load's MCC map opens: %ld fresh (%lu ms) and %ld served by the one kept, %lu chunks inflated, "
+			"%lu let go%s", kept.opened, kept.open_ms, kept.served, kept.inflated, kept.evicted,
+			cache_share_enabled() ? "" : " (HALO_H2_CACHE_SHARE=0: every open its own)");
+	}
+}
+
+H2_ALIGN struct h2_cache *h2_cache_open(
+	char const *maps_directory,
+	char const *name,
+	char *why,
+	long why_size)
+{
+	struct h2_cache *cache;
+	unsigned long started;
+	boolean game_thread = halo_thread_index() == halo_game_thread_index();
+
+	if (kept.keeping && game_thread && kept.cache && !strcasecmp(kept.name, name) && !strcmp(kept.directory, maps_directory))
+	{
+		kept.users++;
+		kept.served++;
+		return kept.cache;
+	}
+	started = system_milliseconds();
+	cache = cache_open_fresh(maps_directory, name, why, why_size);
+	if (cache && kept.window && game_thread)
+	{
+		kept.opened++;
+		kept.open_ms += system_milliseconds() - started;
+	}
+	if (!cache || !kept.keeping || !game_thread)
+		return cache;
+	/* (another map's open while one is kept: the kept one goes if no one
+	holds it, else this open is its caller's own) */
+	if (kept.cache && kept.users > 0)
+		return cache;
+	kept_release();
+	kept.cache = cache;
+	kept.users = 1;
+	snprintf(kept.directory, sizeof(kept.directory), "%s", maps_directory);
+	snprintf(kept.name, sizeof(kept.name), "%s", name);
+	return cache;
+}
+
+H2_ALIGN void h2_cache_close(
+	struct h2_cache *cache)
+{
+	if (cache && cache == kept.cache)
+	{
+		if (kept.users > 0)
+			kept.users--;
+		if (kept.users <= 0 && !kept.keeping)
+			kept_release();
+		return;
+	}
+	if (cache && kept.window)
+	{
+		kept.inflated += cache->inflated;
+		kept.evicted += cache->evicted;
+	}
+	cache_close_real(cache);
 }
 
 H2_ALIGN char const *h2_cache_name(
@@ -1684,6 +1820,10 @@ H2_ALIGN void h2_cache_segment_budget(
 	short k;
 
 	if (!cache)
+		return;
+	/* (the kept one's: the most any of its users asked for, so one module's
+	inflated chunks serve the next) */
+	if (cache == kept.cache && bytes < cache->segment_budget)
 		return;
 	cache->segment_budget = bytes;
 	for (k = 0; k < H2_RESOURCE_FILES; k++)

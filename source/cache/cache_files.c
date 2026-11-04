@@ -675,7 +675,10 @@ void scenario_tags_unload(
 	{
 		extern void menu_tags_unloaded(void);
 		extern void h2_emblem_map_unloaded(void);
+		extern void h2_cache_keep_end(void);
 
+		/* (a shared open of the map's MCC file a refused load left: h2_cache.h) */
+		h2_cache_keep_end();
 		menu_tags_unloaded();
 		/* (Halo 2 emblems' textures go with the map's texture memory:
 		port/linux/game/h2_emblem.c) */
@@ -1863,6 +1866,14 @@ long scenario_tags_load(
 				}
 				cache_file_globals.header.tag_data_size = (long)made_size;
 			}
+			/* port: the Halo 2 modules below each open the level's MCC map:
+			one open kept and shared through the load (h2_cache.h), let go
+			after the last of them */
+			{
+				extern void h2_cache_keep_begin(void);
+
+				h2_cache_keep_begin();
+			}
 			/* port: a Halo 2 level's models and animations made again from
 			its MCC map and compared with its own, HALO_H2_MODELS_AT_LOAD=1
 			(port/linux/game/h2_models_load.inc) - before the tag check, which
@@ -2082,6 +2093,12 @@ long scenario_tags_load(
 				extern void h2_bipeds_globals_map_loaded(char const *map_name);
 
 				h2_bipeds_globals_map_loaded(stripped_scenario_name);
+			}
+			/* (the shared open of the MCC map let go: h2_cache.h) */
+			{
+				extern void h2_cache_keep_end(void);
+
+				h2_cache_keep_end();
 			}
 #endif
 		}
