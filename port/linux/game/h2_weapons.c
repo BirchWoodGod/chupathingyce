@@ -6674,6 +6674,70 @@ H2_ALIGN static void h2w_loaded_values_write(struct region *loaded, struct h2_ca
 	}
 }
 
+/* (port, at load, no level rebuild) a weapon's first-person animations
+given Halo 2's loop frame: the plasma pistol's first_person:overcharged is
+34 frames looping from its 16th (the held charge), but the graph builder
+wrote every first-person animation's loop frame as 0, so this engine
+started the clip again from frame 0 every 34 frames - Ben's charge that
+"repeats instead of looping" (insider.4, Nov 2026). The jmad record's loop
+frame (+0x20) is read from the MCC map for each loaded animation of that
+name (the Master Chief's graph from the weap's first-person block, the
+Elite's from its second entry); only a loop frame of 0 is given one, and
+only when the clip's frame count agrees. Levels of any builder. */
+static long h2w_loop_frames_patch_graph(struct h2_cache *cache, long jmad, long graph_index)
+{
+	struct h2_cache_tag jt;
+	struct animation_graph *graph;
+	long animation_count, k, patched = 0;
+	unsigned long animations;
+	short i;
+
+	if (jmad == NONE || graph_index == NONE || graph_index == 0 || !h2_cache_tag_get(cache, jmad, &jt) ||
+		!h2_cache_block(cache, jt.address + 0x2C, 0x60, &animation_count, &animations) || !tag_get('antr', graph_index))
+	{
+		return 0;
+	}
+	graph = animation_graph_definition_get(graph_index);
+	for (i = 0; i < graph->animations.count; i++)
+	{
+		struct animation *a = TAG_BLOCK_GET_ELEMENT(&graph->animations, i, struct animation);
+
+		if (a->private_loop_frame_index != 0 || strncmp(a->name, "first_person", 12) != 0)
+			continue;
+		for (k = 0; k < animation_count; k++)
+		{
+			unsigned char const *e = h2_cache_at(cache, animations + 0x60 * k, 0x60);
+			char name[64];
+			short loop, frames;
+
+			if (!e || !h2_cache_string(cache, read32(e), name, sizeof(name)) || strcmp(name, a->name) != 0)
+				continue;
+			loop = (short)read16(e + 0x20);
+			frames = (short)read16(e + 0x14);
+			if (loop > 0 && loop < a->frame_count && frames == a->frame_count)
+			{
+				a->private_loop_frame_index = loop;
+				patched++;
+			}
+			break;
+		}
+	}
+	return patched;
+}
+
+static long h2w_loop_frames_patch(struct h2_cache *cache, unsigned long weap_address, long made)
+{
+	struct weapon_definition *definition = weapon_definition_get(made);
+	long count = 0;
+	unsigned long block;
+
+	if (!h2_cache_block(cache, weap_address + 0x2A8, 0x10, &count, &block) || count <= 0)
+		return 0;
+	return h2w_loop_frames_patch_graph(cache, h2_cache_reference(cache, block + 8), definition->weapon.interface_definition.first_person_animations.index) +
+		(count > 1 ? h2w_loop_frames_patch_graph(cache, h2_cache_reference(cache, block + 0x10 + 8),
+			definition->weapon.port_elite_first_person_animations) : 0);
+}
+
 void h2_weapon_fields_map_loaded(char const *map_name)
 {
 	char const *directory = map_name ? h2_maps_directory_of(map_name) : NULL;
@@ -6685,7 +6749,7 @@ void h2_weapon_fields_map_loaded(char const *map_name)
 	struct h2w_weapon *w;
 	struct region loaded;
 	char why[160];
-	long kind, count = 0, checked = 0, differ = 0, values_written = 0;
+	long kind, count = 0, checked = 0, differ = 0, values_written = 0, loop_frames = 0;
 
 	h2w_loaded_count = NONE;
 	if (off && !strcmp(off, "0"))
@@ -6741,9 +6805,12 @@ void h2_weapon_fields_map_loaded(char const *map_name)
 		h2w_projectile_read(cache, NONE, &w->projectiles[1]);
 		snprintf(w->name, sizeof(w->name), "%s", tag_short_name(h2w_kinds[kind].h2));
 		h2w_weapon_values_read(cache, t.address, kind, w);
+		loop_frames += h2w_loop_frames_patch(cache, t.address, made);
 		/* its values written again on the loaded tags (the level's file
 		may be of an older builder: a value fixed here needs no new level) */
-		if (values)
+		if (loop_frames)
+		platform_log("h2 weapons: %ld first-person animations given Halo 2's loop frame at load (no rebuild)", loop_frames);
+	if (values)
 			h2w_loaded_values_write(&loaded, cache, made, weapon_definition_get(made), w, name);
 		values_written += values;
 		/* (its fields: a weapon with triggers, as h2_weapons_write adds them) */
