@@ -23052,6 +23052,24 @@ H2_ALIGN static boolean h2_level_menu_make(char const *maps_directory, char cons
 	return made;
 }
 
+/* (map_loaders.c, as any Halo 2 level is resolved - a level file or one with
+none) what every Halo 2 level of this machine shares, made once per card if
+missing: the levels folder and the emblems' pack (shared.map's: h2_emblem.h);
+nothing more when they are there. Made here, not by the level file's path
+(h2_level_cache_path, which goes with the builder), so that a level with no
+file finds them too. The kit's pack (h2kit.pack) is not: its recipe is the
+level's own (h2_weapons_kit_recipe strips what the level's made weapons,
+grenades and vehicles replace), so it is made - or kept, its recipe the
+same - by the level's make (kit_load), file or none */
+boolean h2_level_first_start(char const *maps_directory)
+{
+	if (!maps_directory || !maps_directory[0])
+		return FALSE;
+	h2_level_folder_create();
+	h2_emblem_pack_make(maps_directory);
+	return TRUE;
+}
+
 H2_ALIGN boolean h2_level_cache_path(
 	char const *maps_directory,
 	char const *name,
@@ -23075,8 +23093,6 @@ H2_ALIGN boolean h2_level_cache_path(
 	}
 	snprintf(h2_level_last_maps_directory, sizeof(h2_level_last_maps_directory), "%s", maps_directory);
 	h2_level_folder_create();
-	/* (the emblems' file, this machine's own: made once, h2_emblem.h) */
-	h2_emblem_pack_make(maps_directory);
 	snprintf(path, (size_t)path_size, "%s\\%s.map", H2_LEVEL_FOLDER, name);
 	snprintf(source, sizeof(source), "%s%s.map", maps_directory, name);
 	file = fopen(source, "rb");
@@ -23294,12 +23310,11 @@ boolean h2_level_direct_prepare(char const *maps_directory, char const *name, ch
 		return FALSE;
 	}
 	/* (what h2_level_cache_path resolved besides the file: the maps folder
-	for the modules that read it, the emblems' pack, the lighting tier and
-	Halo 2's global lighting, the world's folder; the sun (h2_shadows.c) is
-	the header's once it is made - piece E) */
+	for the modules that read it, the lighting tier and Halo 2's global
+	lighting, the sun (h2_shadows.c: from the MCC map, piece E), the world's
+	folder; the levels folder and the emblems' pack are map_loaders.c's
+	first start's, h2_level_first_start - piece F) */
 	snprintf(h2_level_last_maps_directory, sizeof(h2_level_last_maps_directory), "%s", maps_directory);
-	h2_level_folder_create();
-	h2_emblem_pack_make(maps_directory);
 	h2_lighting_level_resolved(name, h2_lighting_build_key());
 	if (h2_lighting_tier() == _h2_lighting_tier_h2)
 	{
