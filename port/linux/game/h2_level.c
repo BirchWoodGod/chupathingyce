@@ -16544,9 +16544,11 @@ H2_ALIGN static unsigned char *kit_diff_make(unsigned char const *base, unsigned
 at link, tag_data_size bytes) its kit's tags made as the builder made them,
 the runs read through read (the level's file: offset, size, to); TRUE if it
 has none to make or they are made */
-int h2_kit_load_fill(unsigned char const *file_header, unsigned char *tags, unsigned long tag_data_size, unsigned long link,
-	int (*read)(void *context, unsigned long offset, unsigned long size, void *to), void *context, char const *map_name)
+int h2_kit_load_fill(unsigned char const *file_header, unsigned char *tags, unsigned long *tag_data_size_in_out,
+	unsigned long tag_cache_size, unsigned long link, int (*read)(void *context, unsigned long offset, unsigned long size, void *to),
+	void *context, char const *map_name)
 {
+	unsigned long tag_data_size;
 	unsigned char const *record = file_header + H2_KIT_RECORD_OFFSET;
 	unsigned long kit_offset, kit_size, diff_offset, diff_size, kit_data_offset, at;
 	unsigned long long recipe;
@@ -16562,11 +16564,17 @@ int h2_kit_load_fill(unsigned char const *file_header, unsigned char *tags, unsi
 	diff_size = read32(record + 16);
 	kit_data_offset = read32(record + 20);
 	recipe = (unsigned long long)read32(record + 24) | ((unsigned long long)read32(record + 28) << 32);
-	if (kit_offset > tag_data_size || kit_size > tag_data_size - kit_offset || diff_size > 0x4000000UL)
+	/* (the file's tag data is the rest: the kit's room opened again where it
+	lies, the tag data then the whole as made) */
+	tag_data_size = *tag_data_size_in_out;
+	if (kit_offset > tag_data_size || kit_size > tag_cache_size - tag_data_size || diff_size > 0x4000000UL)
 	{
 		platform_log("h2 kit: %s: its kit's record cannot be trusted", map_name);
 		return FALSE;
 	}
+	memmove(tags + kit_offset + kit_size, tags + kit_offset, tag_data_size - kit_offset);
+	tag_data_size += kit_size;
+	*tag_data_size_in_out = tag_data_size;
 	memset(&info, 0, sizeof(info));
 	if (!(kit = kit_baseline(link + kit_offset, kit_data_offset, &info, why, sizeof(why))))
 	{
@@ -20182,7 +20190,15 @@ for their entries) */
 		}
 	}
 	h2p_mark("BSP written, tags relocated");
-	stream_put(stream, tags.b.data, tags.b.size);
+	/* (the kit's tags made at load: not in the file at all - the tag data
+	the rest, h2_kit_load_fill opens their room again) */
+	if (kit_record_made)
+	{
+		stream_put(stream, tags.b.data, kit_tags_offset);
+		stream_put(stream, tags.b.data + kit_tags_offset + kit_info.tags_size, tags.b.size - kit_tags_offset - kit_info.tags_size);
+	}
+	else
+		stream_put(stream, tags.b.data, tags.b.size);
 	HEAP_SAMPLE();
 	/* the end: the last block, the checksum, then the header */
 	{
@@ -20199,7 +20215,7 @@ for their entries) */
 		write32(header + 4, 5);
 		write32(header + 8, stream_offset(stream));
 		write32(header + 0x10, tag_file_offset);
-		write32(header + 0x14, tags.b.size);
+		write32(header + 0x14, kit_record_made ? tags.b.size - kit_info.tags_size : tags.b.size);
 		strncpy((char *)header + 0x20, name, 31);
 		strncpy((char *)header + 0x40, "01.10.12.2276", 31);
 		write16(header + 0x60, multiplayer ? 1 : 0);   /* multiplayer, campaign */

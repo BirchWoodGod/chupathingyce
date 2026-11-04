@@ -1811,13 +1811,16 @@ long scenario_tags_load(
 			h2kit.pack as the builder made them, before the tags are relocated
 			(port/linux/game/h2_level.c h2_kit_load_fill) */
 			{
-				extern int h2_kit_load_fill(unsigned char const *file_header, unsigned char *tags, unsigned long tag_data_size,
-					unsigned long link, int (*read)(void *context, unsigned long offset, unsigned long size, void *to), void *context,
-					char const *map_name);
+				extern int h2_kit_load_fill(unsigned char const *file_header, unsigned char *tags, unsigned long *tag_data_size,
+					unsigned long tag_cache_size, unsigned long link, int (*read)(void *context, unsigned long offset, unsigned long size,
+					void *to), void *context, char const *map_name);
+				unsigned long whole_size = (unsigned long)cache_file_globals.header.tag_data_size;
+				int filled = h2_kit_load_fill((unsigned char const *)&cache_file_globals.header, tag_cache_base_address, &whole_size,
+					(unsigned long)TAG_CACHE_SIZE, 0x803A6000UL, cache_file_level_read, NULL, stripped_scenario_name);
 
-				if (!h2_kit_load_fill((unsigned char const *)&cache_file_globals.header, tag_cache_base_address,
-					(unsigned long)cache_file_globals.header.tag_data_size, 0x803A6000UL, cache_file_level_read, NULL,
-					stripped_scenario_name))
+				/* (the tag data the whole, the kit's tags among them) */
+				cache_file_globals.header.tag_data_size = (long)whole_size;
+				if (!filled)
 				{
 					cache_file_close();
 					halo_map_load_refused(scenario_name, "this level's kit could not be made: run Setup again");
