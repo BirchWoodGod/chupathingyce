@@ -64,6 +64,7 @@ const char *cache_files_map_directory(void);
 #include "h2_sound.h"
 #include "h2_lighting.h"
 #include "h2_texture_sidecar.h"
+#include "h2_texture_source.h"
 #include "cache/physical_memory_map.h"
 #include <zlib.h>
 #include "h2_materials.h"
@@ -401,6 +402,12 @@ struct bitmap
 	float sidecar_bump_scale;
 	unsigned char tile_u;       /* (DXT) its pixels repeated this many times across (0, 1: once) - a detail
 	                            map whose Halo 2 scale is wider than high, as one this engine scales evenly */
+	/* (bitmap_pixels: whether the pixels came out as textures.dat has them -
+	2D, DXT, the levels over the limit passed over, nothing tweaked - and
+	how many bytes of the entry were passed over; HALO_H2_TEXTURES_FROM_DAT=1
+	leaves such a bitmap out of the level and records it, h2_texture_source.h) */
+	boolean dat_straight;
+	unsigned long dat_skip;
 };
 
 /* a Halo 2 decal tag made this engine's (decals_gather): Halo 2's decal
@@ -16379,6 +16386,8 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 		memset(&options, 0, sizeof(options));
 		bitmap_limit_dimensions(build, b, limit, &options, &reduced);
 		p = h2_cache_texture_read_window(build->cache, b->reference, b->size, &options, &got);
+		b->dat_skip = options.skip;
+		b->dat_straight = h2_cache_is_mcc(build->cache) && b->type != 2 && !reduced && b->format >= 14 && b->format <= 16;
 	}
 	if (!p)
 	{
@@ -16472,6 +16481,7 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 			{
 				memmove(p, p + skip, got - skip);
 				got -= skip;
+				b->dat_skip += skip;
 			}
 			/* (no smaller mip there: 32-bit ones halved, 2x2 averaged) */
 			while ((b->width > limit || b->height > limit) && (b->format == 10 || b->format == 11) &&
@@ -16715,6 +16725,7 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 
 	if (detail_neutral || b->colour_scale > 0.0f)
 	{
+		b->dat_straight = FALSE;
 		unsigned long k, stride = b->format == 14 ? 8 : (b->format == 15 || b->format == 16) ? 16 : 0, colour = stride == 16 ? 8 : 0;
 		double sum = 0.0;
 		unsigned long samples = 0;
@@ -16861,6 +16872,8 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 	{
 		unsigned long k;
 
+		b->dat_straight = FALSE;
+
 		for (k = 0; k + 16 <= got; k += 16)
 		{
 			p[k] = (unsigned char)(p[k] * b->alpha_scale);
@@ -16872,6 +16885,7 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 	{
 		unsigned long k;
 
+		b->dat_straight = FALSE;
 		for (k = 0; k + 16 <= got; k += 16)
 		{
 			write16(p + k + 8, b->tint);
@@ -16908,6 +16922,7 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 		long level, levels = b->mipmaps + 1;
 		unsigned char *out;
 
+		b->dat_straight = FALSE;
 		for (level = 0; level < levels; level++)
 		{
 			total += ((lw + 3) / 4) * ((lh + 3) / 4) * block * b->tile_u;
@@ -17663,6 +17678,9 @@ struct level_header_fields
 	boolean fx_at_load;
 	long fx_first, fx_count;
 	unsigned long fx_reserve;
+	/* (the bitmaps not in the level, h2_texture_source.h: their record's
+	table offset, entries and bytes; 0 entries none) */
+	unsigned long dat_table_offset, dat_count, dat_table_bytes;
 };
 
 H2_ALIGN static void level_header_write(unsigned char *header, struct level_header_fields const *f)
@@ -17750,6 +17768,13 @@ H2_ALIGN static void level_header_write(unsigned char *header, struct level_head
 		memcpy(header + H2_SHADOWS_HEADER_PITCH, &pitch, 4);
 	}
 	write32(header + 0x714, H2_MATERIALS_BUILDER_VERSION);
+	if (f->dat_count)
+	{
+		write32(header + H2_TEXTURE_SOURCE_HEADER, H2_TEXTURE_SOURCE_SIGNATURE);
+		write32(header + H2_TEXTURE_SOURCE_HEADER_OFFSET, f->dat_table_offset);
+		write32(header + H2_TEXTURE_SOURCE_HEADER_COUNT, f->dat_count);
+		write32(header + H2_TEXTURE_SOURCE_HEADER_BYTES, f->dat_table_bytes);
+	}
 	/* (the part table, h2_level.h: what each part was made at) */
 	write32(header + H2_LEVEL_HEADER_PART_TABLE, H2_LEVEL_PART_TABLE_SIGNATURE);
 	write32(header + H2_LEVEL_HEADER_PART_TABLE + 4, 3);
@@ -17845,6 +17870,12 @@ H2_ALIGN static boolean level_make(
 	long sky = NONE;
 	unsigned long lightmap_file_offset;
 	unsigned long scenario_root, instances_offset = 0;
+	/* (HALO_H2_TEXTURES_FROM_DAT=1: the bitmaps left in textures.dat, read
+	from there at load - their record, h2_texture_source.h) */
+	struct dat_record { long bitmap; unsigned long reference, bytes, skip, kept, offset, sum; } *dat_records = NULL;
+	long dat_count = 0;
+	unsigned long dat_bytes = 0, dat_next = H2_TEXTURE_SOURCE_OFFSET_BASE, dat_table_offset = 0;
+	boolean textures_from_dat = FALSE;
 	boolean ok = FALSE;
 	long i;
 	char why[H2_CACHE_WHY_SIZE];
@@ -18076,6 +18107,8 @@ H2_ALIGN static boolean level_make(
 	}
 	h2p_mark("kit data and sounds");
 	h2p_in_bitmaps = 1;
+	textures_from_dat = getenv("HALO_H2_TEXTURES_FROM_DAT") && atoi(getenv("HALO_H2_TEXTURES_FROM_DAT")) != 0 &&
+		h2_cache_is_mcc(build->cache);
 	for (i = 0; i < build->bitmap_count && !stream->failed; i++)
 	{
 		struct bitmap *b = &build->bitmaps[i];
@@ -18146,6 +18179,44 @@ H2_ALIGN static boolean level_make(
 				goto done;
 			}
 			sidecar_add(build, &original, limit);
+			/* (left in textures.dat, as it is there: its pixels offset a
+			range of its own, where the cache file's reads find the record) */
+			if (textures_from_dat && b->dat_straight && got)
+			{
+				struct dat_record *r;
+
+				if (dat_count % 256 == 0)
+				{
+					r = realloc(dat_records, (size_t)(dat_count + 256) * sizeof(*dat_records));
+					if (!r)
+					{
+						build_fail(build, "the textures.dat record cannot grow");
+						window_free(p, 0);
+						goto done;
+					}
+					dat_records = r;
+				}
+				r = &dat_records[dat_count++];
+				r->bitmap = i;
+				r->reference = original.reference;
+				r->bytes = original.size;
+				r->skip = b->dat_skip;
+				r->kept = got;
+				r->offset = dat_next;
+				{
+					unsigned long k, sum = 2166136261UL;
+
+					for (k = 0; k < got; k++)
+						sum = (sum ^ p[k]) * 16777619UL;
+					r->sum = sum;
+				}
+				dat_next += (got + 511) & ~511UL;
+				dat_bytes += got;
+				b->size = got;
+				b->file_offset = r->offset;
+				window_free(p, 0);
+				continue;
+			}
 		}
 		b->size = got;
 		/* (an effect sprite sheet's image read from textures.dat,
@@ -21415,6 +21486,30 @@ for their entries) */
 	else
 		stream_put(stream, tags.b.data, tags.b.size);
 	HEAP_SAMPLE();
+	/* (the textures.dat record: after the tags, named by the header) */
+	if (dat_count)
+	{
+		unsigned char entry[H2_TEXTURE_SOURCE_ENTRY_SIZE];
+		long k;
+
+		stream_pad(stream, 16);
+		dat_table_offset = stream_offset(stream);
+		for (k = 0; k < dat_count; k++)
+		{
+			struct dat_record const *r = &dat_records[k];
+
+			write32(entry, tag_id(bitmap_first + r->bitmap));
+			write32(entry + 4, _h2_texture_source_dat);
+			write32(entry + 8, r->offset);
+			write32(entry + 12, r->kept);
+			write32(entry + 16, r->sum);
+			write32(entry + 20, r->reference);
+			write32(entry + 24, r->bytes);
+			write32(entry + 28, r->skip);
+			stream_put(stream, entry, sizeof(entry));
+		}
+		platform_log("h2 level: %ld bitmaps (%lu KB) left in textures.dat, read from there at load", dat_count, dat_bytes / 1024);
+	}
 	/* the end: the last block, the checksum, then the header */
 	{
 		unsigned char header[CACHE_HEADER_SIZE];
@@ -21456,6 +21551,9 @@ for their entries) */
 		fields.fx_first = fx_first;
 		fields.fx_count = vessel_first - fx_first;
 		fields.fx_reserve = fx_reserve;
+		fields.dat_table_offset = dat_table_offset;
+		fields.dat_count = (unsigned long)dat_count;
+		fields.dat_table_bytes = (unsigned long)dat_count * H2_TEXTURE_SOURCE_ENTRY_SIZE;
 		level_header_write(header, &fields);
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
@@ -21475,6 +21573,8 @@ for their entries) */
 	ok = TRUE;
 
 done:
+	if (dat_records)
+		free(dat_records);
 	sidecar_end(build, output_path, ok);
 	/* (the effects' pixel cache: its header tied to the level's file, in place) */
 	if (fx_cache.file || fx_cache.temporary[0])

@@ -44,10 +44,12 @@ void h2_texture_source_report(void);
 /* the level file's header: the record's words */
 enum
 {
-	H2_TEXTURE_SOURCE_HEADER = 0x760,          /* 'h2bd' */
-	H2_TEXTURE_SOURCE_HEADER_OFFSET = 0x764,   /* the table's offset in the file */
-	H2_TEXTURE_SOURCE_HEADER_COUNT = 0x768,    /* its entries */
-	H2_TEXTURE_SOURCE_HEADER_BYTES = 0x76C,    /* the table's bytes: the entries and the parameters after them */
+	/* (after the kit's record, 0x7C8-0x7E7; the part table's slots run to
+	0x780, the load-tags ranges to 0x7C7) */
+	H2_TEXTURE_SOURCE_HEADER = 0x7E8,          /* 'h2bd' */
+	H2_TEXTURE_SOURCE_HEADER_OFFSET = 0x7EC,   /* the table's offset in the file */
+	H2_TEXTURE_SOURCE_HEADER_COUNT = 0x7F0,    /* its entries */
+	H2_TEXTURE_SOURCE_HEADER_BYTES = 0x7F4,    /* the table's bytes: the entries and the parameters after them */
 	H2_TEXTURE_SOURCE_SIGNATURE = 0x68326264UL, /* 'h2bd' */
 	/* an entry, eight words: tag index, kind, the pixels offset the
 	bitmap's record carries, the pixels' bytes, their FNV-1a sum (what
