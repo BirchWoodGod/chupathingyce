@@ -1112,7 +1112,8 @@ H2_ALIGN static void bytes_reserve(struct bytes *b, unsigned long capacity)
 {
 	unsigned char *data;
 
-	if (b->failed || b->capacity >= capacity)
+	/* (a fixed buffer - the tag cache itself, the direct sink's - is what it is) */
+	if (b->failed || b->fixed || b->capacity >= capacity)
 		return;
 	data = window_alloc(capacity);
 	if (!data)
@@ -9964,7 +9965,14 @@ boolean h2_level_switch(char const *name, boolean default_on)
 	char const *setting = getenv(name);
 
 	if (!setting || !*setting)
+	{
+		/* (a direct level - HALO_H2_DIRECT - writes no side file: its HUD and
+		menu made at load in memory too, unless set to 0) */
+		if (!default_on && (!strcmp(name, "HALO_H2_HUD_AT_LOAD") || !strcmp(name, "HALO_H2_MENU_AT_LOAD")) &&
+			strcmp(name, "HALO_H2_DIRECT") && h2_level_direct_enabled())
+			return TRUE;
 		return default_on;
+	}
 	return strcmp(setting, "1") == 0;
 }
 
@@ -15964,12 +15972,20 @@ struct stream
 	unsigned long a, b;      /* Adler-32 */
 	unsigned long total;
 	boolean failed;
+	/* (the direct sink) no file: the stream counts what would be written,
+	so the offsets the tags name are the file's, and writes nothing */
+	boolean counting;
 };
 
 H2_ALIGN static boolean stream_flush(struct stream *s, boolean last)
 {
 	unsigned char head[5];
 
+	if (s->counting)
+	{
+		s->fill = 0;
+		return TRUE;
+	}
 	head[0] = last ? 1 : 0;
 	head[1] = (unsigned char)s->fill;
 	head[2] = (unsigned char)(s->fill >> 8);
@@ -16002,6 +16018,11 @@ H2_ALIGN static void stream_put_made(struct stream *s, void const *data, unsigne
 {
 	unsigned char const *p = data;
 
+	if (s->counting)
+	{
+		s->total += size;
+		return;
+	}
 	while (size && !s->failed)
 	{
 		unsigned long n = sizeof(s->block) - s->fill;
@@ -18142,11 +18163,134 @@ struct level_sink
 {
 	enum level_sink_kind kind;
 	char const *output_path;        /* (file) the level's .map */
-	/* (direct) the tag cache the tags are written into: its base (the
-	region's link and memory) and the room the tags may take of it */
+	/* (direct) the tag cache the tags are written into: its memory and
+	the room the tags may take of it; the address they are linked at
+	(tags_base's, or - the compare tool's scratch - the loaded cache's) */
 	unsigned char *tags_base;
 	unsigned long tags_room;
+	unsigned long tags_link;
+	/* (direct) the pixels the file would have held kept in memory for the
+	texture cache to read (the harness: on the Vita they come from
+	textures.dat, the world lane's; HALO_H2_DIRECT_PIXELS=0 drops them) */
+	boolean keep_pixels;
+	/* (direct) the header as made, for the loader */
+	unsigned char *header;
 };
+
+/* ---------- the direct level's virtual file (DESIGN.md section 2)
+
+The file sink's stream lays the level out in a file: the kit's data, the
+bitmaps' pixels, the lightmaps, the structure BSPs, the tag data, each at
+an offset the tags then name (a bitmap's pixels, a sound's samples, the
+scenario's BSP ranges). The direct sink lays out the SAME offsets - the
+stream counts, writes nothing - so the tags come out byte for byte the
+file's, and remembers for each range where its bytes really are: the kit's
+in h2kit.pack's data, the pixels and the BSP stubs in memory, the shared
+zeros nowhere. The cache file thread's reads of a direct level
+(h2_level_direct_read) are served from these */
+enum direct_range_kind
+{
+	_direct_range_zeros,
+	_direct_range_memory,           /* memory: the C heap's, freed with free */
+	_direct_range_window,           /* memory: the window's (window_free) */
+	_direct_range_pack              /* h2kit.pack's data at pack_offset */
+};
+
+struct direct_range
+{
+	unsigned long offset, size;
+	short kind;
+	unsigned char *memory;
+	unsigned long pack_offset;
+};
+
+#include <pthread.h>
+static struct
+{
+	pthread_mutex_t lock;
+	boolean prepared;               /* a level prepared: its header made (h2_level_direct_prepare) */
+	boolean made;                   /* its tags made into the tag cache */
+	char name[64];
+	char maps_directory[512];
+	unsigned char header[CACHE_HEADER_SIZE];
+	struct direct_range *ranges;
+	long range_count, range_capacity;
+	unsigned long end;              /* the virtual file's length */
+	FILE *pack;                     /* h2kit.pack, open for the kit's data */
+	unsigned long pack_data_offset;
+	unsigned long kept_bytes;       /* (the log) memory kept */
+} direct = { PTHREAD_MUTEX_INITIALIZER };
+
+/* a range of the virtual file at offset: its bytes memory's (taken: freed at
+unload), the pack's, or zeros */
+H2_ALIGN static boolean direct_range_add(unsigned long offset, unsigned long size, short kind, unsigned char *memory,
+	unsigned long pack_offset)
+{
+	struct direct_range *r;
+
+	if (!size)
+		return TRUE;
+	if (direct.range_count >= direct.range_capacity)
+	{
+		long capacity = direct.range_capacity ? 2 * direct.range_capacity : 1024;
+		struct direct_range *grown = realloc(direct.ranges, (size_t)capacity * sizeof(*grown));
+
+		if (!grown)
+			return FALSE;
+		direct.ranges = grown;
+		direct.range_capacity = capacity;
+	}
+	r = &direct.ranges[direct.range_count++];
+	r->offset = offset;
+	r->size = size;
+	r->kind = kind;
+	r->memory = memory;
+	r->pack_offset = pack_offset;
+	if (kind == _direct_range_memory || kind == _direct_range_window)
+		direct.kept_bytes += size;
+	if (offset + size > direct.end)
+		direct.end = offset + size;
+	return TRUE;
+}
+
+/* a copy of size bytes kept at offset */
+H2_ALIGN static boolean direct_range_copy(unsigned long offset, void const *data, unsigned long size)
+{
+	unsigned char *copy = size ? malloc(size) : NULL;
+
+	if (!size)
+		return TRUE;
+	if (!copy)
+		return FALSE;
+	memcpy(copy, data, size);
+	if (!direct_range_add(offset, size, _direct_range_memory, copy, 0))
+	{
+		free(copy);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+H2_ALIGN static void direct_ranges_free(void)
+{
+	long k;
+
+	for (k = 0; k < direct.range_count; k++)
+	{
+		if (direct.ranges[k].kind == _direct_range_memory)
+			free(direct.ranges[k].memory);
+		else if (direct.ranges[k].kind == _direct_range_window)
+			window_free(direct.ranges[k].memory, direct.ranges[k].size);
+	}
+	free(direct.ranges);
+	direct.ranges = NULL;
+	direct.range_count = direct.range_capacity = 0;
+	direct.end = 0;
+	direct.kept_bytes = 0;
+	if (direct.pack)
+		fclose(direct.pack);
+	direct.pack = NULL;
+}
 
 /* the made level's header (h2_level.h: the engine reads these fields,
 cache_files.c the tag cache room at 0x730): written from what the make came
@@ -18400,9 +18544,15 @@ H2_ALIGN static boolean level_make(
 
 	memset(result, 0, sizeof(*result));
 	memset(&biped_context, 0, sizeof(biped_context));
-	/* (the direct sink: the tags linked where they are written) */
+	/* (the direct sink: the tags written into the tag cache itself - a
+	fixed buffer, never moved or spilled - linked where they lie) */
 	if (sink->kind == _level_sink_direct)
-		tags.link = (unsigned long)sink->tags_base;
+	{
+		tags.b.data = sink->tags_base;
+		tags.b.capacity = sink->tags_room;
+		tags.b.fixed = TRUE;
+		tags.link = sink->tags_link ? sink->tags_link : (unsigned long)sink->tags_base;
+	}
 	heap_base = heap_peak = heap_in_use();
 	bytes_window_peak = bytes_window_in_use;
 	if (!build)
@@ -18522,9 +18672,18 @@ H2_ALIGN static boolean level_make(
 
 	/* the file: its header (written last), then as they are made the kit's
 	pixels and samples, the bitmaps', the lightmaps', the BSP, the tags */
-	snprintf(temporary, sizeof(temporary), "%s.tmp", output_path);
+	temporary[0] = 0;
+	if (output_path)
+		snprintf(temporary, sizeof(temporary), "%s.tmp", output_path);
 	stream = calloc(1, sizeof(*stream));
-	if (stream)
+	if (stream && sink->kind == _level_sink_direct)
+	{
+		/* (no file: the stream counts the layout, the direct level's
+		virtual file - its ranges recorded below as each part is "written") */
+		stream->a = 1;
+		stream->counting = TRUE;
+	}
+	else if (stream)
 	{
 		static unsigned char const zlib_head[2] = { 0x78, 0x01 };
 		unsigned char header[CACHE_HEADER_SIZE];
@@ -18543,11 +18702,15 @@ H2_ALIGN static boolean level_make(
 		build_fail(build, "the level's file cannot be written");
 		goto done;
 	}
-	sidecar_begin(build, output_path);
+	if (sink->kind == _level_sink_file)
+		sidecar_begin(build, output_path);
 	memset(&fx_cache, 0, sizeof(fx_cache));
-	if (fx_at_load && fx_pixels_at_load && !fx_cache_begin(&fx_cache, output_path))
+	/* (the direct level has no file to name the effects' pixel cache by: their
+	sheets' pixels stay in its virtual file, kept as the other made pixels are) */
+	if (fx_at_load && fx_pixels_at_load && (sink->kind != _level_sink_file || !fx_cache_begin(&fx_cache, output_path)))
 	{
-		platform_log("h2 level: the effects' pixel cache cannot be begun: their sprite sheets' pixels in the level's file");
+		if (sink->kind == _level_sink_file)
+			platform_log("h2 level: the effects' pixel cache cannot be begun: their sprite sheets' pixels in the level's file");
 		fx_pixels_at_load = FALSE;
 	}
 	h2p_mark("file begun");
@@ -18584,6 +18747,15 @@ H2_ALIGN static boolean level_make(
 		{
 			unsigned long left = ranges[r].end - ranges[r].start;
 
+			/* (the direct level: the kit's bytes stay in the pack, read
+			from there where the level names them) */
+			if (sink->kind == _level_sink_direct)
+			{
+				if (!direct_range_add(stream_offset(stream), left, _direct_range_pack, NULL, kit_info.data_offset + ranges[r].start))
+					stream->failed = TRUE;
+				stream_put(stream, NULL, left);
+				continue;
+			}
 			if (fseek(kit_file, (long)(kit_info.data_offset + ranges[r].start), SEEK_SET) != 0)
 				stream->failed = TRUE;
 			while (left && !stream->failed)
@@ -18602,6 +18774,8 @@ H2_ALIGN static boolean level_make(
 		{
 			/* (the shared zeros: the silence and the black pixels) */
 			memset(chunk, 0, KIT_SHARED_BYTES);
+			if (sink->kind == _level_sink_direct)
+				direct_range_add(stream_offset(stream), KIT_SHARED_BYTES, _direct_range_zeros, NULL, 0);
 			stream_put(stream, chunk, KIT_SHARED_BYTES);
 		}
 		free(chunk);
@@ -18609,10 +18783,12 @@ H2_ALIGN static boolean level_make(
 	}
 	h2p_mark("kit data and sounds");
 	h2p_in_bitmaps = 1;
-	textures_from_dat = getenv("HALO_H2_TEXTURES_FROM_DAT") && atoi(getenv("HALO_H2_TEXTURES_FROM_DAT")) != 0 &&
-		h2_cache_is_mcc(build->cache);
-	derived_at_load = getenv("HALO_H2_DERIVED_AT_LOAD") && atoi(getenv("HALO_H2_DERIVED_AT_LOAD")) != 0 &&
-		h2_cache_is_mcc(build->cache);
+	/* (the direct level: both on unless set to 0 - its bitmaps' pixels then
+	served from textures.dat and made again on demand, not held) */
+	textures_from_dat = (getenv("HALO_H2_TEXTURES_FROM_DAT") ? atoi(getenv("HALO_H2_TEXTURES_FROM_DAT")) != 0 :
+		sink->kind == _level_sink_direct) && h2_cache_is_mcc(build->cache);
+	derived_at_load = (getenv("HALO_H2_DERIVED_AT_LOAD") ? atoi(getenv("HALO_H2_DERIVED_AT_LOAD")) != 0 :
+		sink->kind == _level_sink_direct) && h2_cache_is_mcc(build->cache);
 	/* (bigger ones stay in the level: made at a miss during play, their
 	making's own memory - a 2.7 MB water ripple atlas - is more than the
 	Vita's C heap has to spare then; HALO_H2_DERIVED_MAXIMUM_KB) */
@@ -18707,6 +18883,18 @@ H2_ALIGN static boolean level_make(
 			if (getenv("HALO_H2_MADE_PIXELS"))
 				fprintf(stderr, "MADEPIX %lu %d %dx%d %s (shader %ld heavy %d type %d)\n", b->pixels_size, b->format, b->width, b->height,
 					b->path, b->recipe_shader_plus1 - 1, (int)b->derive_heavy, (int)b->type);
+			/* (the direct level: kept where the level names them) */
+			if (sink->kind == _level_sink_direct && sink->keep_pixels &&
+				direct_range_add(b->file_offset, b->pixels_size, _direct_range_memory, b->pixels, 0))
+			{
+				if (getenv("HALO_H2_DIRECT_KEPT"))
+					platform_log("h2 direct kept: made %lu %dx%d format %d %s%s", b->pixels_size, b->width, b->height, b->format, b->path,
+						!derived_at_load || !b->recipe_shader_plus1 ? " (no recipe)" : b->sidecar_bump_plus1 ? " (bump)" :
+						b->pixels_size > derived_maximum ? " (over the derived maximum)" : b->type != 0 ? " (not 2D)" :
+						b->derive_heavy ? " (heavy)" : b->pixels_size < DERIVED_MINIMUM_BYTES ? " (small)" : " (not made alike)");
+				b->pixels = NULL;
+				continue;
+			}
 			free(b->pixels);
 			b->pixels = NULL;
 			continue;
@@ -18826,6 +19014,15 @@ H2_ALIGN static boolean level_make(
 			}
 		}
 		stream_put(stream, p, got);
+		/* (the direct level: kept where the level names them) */
+		if (sink->kind == _level_sink_direct && sink->keep_pixels &&
+			direct_range_add(b->file_offset, got, platform_is_contiguous(p) ? _direct_range_window : _direct_range_memory, p, 0))
+		{
+			if (getenv("HALO_H2_DIRECT_KEPT"))
+				platform_log("h2 direct kept: read %lu %dx%d format %d %s%s", got, b->width, b->height, b->format, b->path,
+					!textures_from_dat ? " (textures.dat off)" : !b->dat_straight ? " (not straight from textures.dat)" : "");
+			p = NULL;
+		}
 		window_free(p, 0);
 		result->bitmap_bytes += got;
 	}
@@ -18886,6 +19083,12 @@ H2_ALIGN static boolean level_make(
 					else
 						write16(p + 2 * morton(x, y), (long)v);
 				}
+			}
+			/* (the direct level: the atlas kept where the level names it) */
+			if (sink->kind == _level_sink_direct && sink->keep_pixels &&
+				!direct_range_copy(stream_offset(stream), p, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes))
+			{
+				stream->failed = TRUE;
 			}
 			stream_put(stream, p, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes);
 			window_free(build->atlases[i].rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
@@ -21785,7 +21988,7 @@ H2_ALIGN static boolean level_make(
 while its BSPs are made one by one - its room theirs - and comes back
 for their entries) */
 		unsigned long tags_spill = 0;
-		boolean tags_spilled = spill_enabled() && bytes_spill(&tags.b, &tags_spill);
+		boolean tags_spilled = !tags.b.fixed && spill_enabled() && bytes_spill(&tags.b, &tags_spill);
 
 		for (k = 0; k < bsp_total; k++)
 		{
@@ -21917,6 +22120,13 @@ for their entries) */
 				bsp_room_biggest = bsp.b.size + build->world_reserve;
 			result->bsp_bytes = (long)bsp.b.size;
 			h2p_mark("tags and BSP made (the scenario, objects, weapons, bipeds, AI, sounds...)");
+			/* (the direct level: the BSP - a stub, with the world at load -
+			kept where the level names it) */
+			if (sink->kind == _level_sink_direct && !direct_range_copy(stream_offset(stream), bsp.b.data, bsp.b.size))
+			{
+				build_fail(build, "out of memory");
+				goto done;
+			}
 			stream_put(stream, bsp.b.data, bsp.b.size);
 			bytes_free(&bsp.b);
 			/* (and the chunks it read: the next BSP's room) */
@@ -22011,8 +22221,9 @@ for their entries) */
 	}
 	HEAP_SAMPLE();
 	/* (HALO_H2_KIT_AT_LOAD) the kit's tags not saved: their changes from the
-	pack's, then zeros where they lie (h2_kit_load_fill) */
-	if (kit_at_load() && !stream->failed)
+	pack's, then zeros where they lie (h2_kit_load_fill). (The direct level's
+	kit tags are in the tag cache already: nothing to fill) */
+	if (kit_at_load() && sink->kind == _level_sink_file && !stream->failed)
 	{
 		struct scene_pack_info info;
 		char why[SCENE_PACK_WHY_SIZE];
@@ -22087,8 +22298,15 @@ for their entries) */
 		unsigned char entry[H2_TEXTURE_SOURCE_ENTRY_SIZE];
 		long k;
 
+		/* (the direct level: the table kept in memory where the header names
+		it, for h2_texture_source_map_loaded) */
+		unsigned long table_bytes = (unsigned long)dl.count * H2_TEXTURE_SOURCE_ENTRY_SIZE + dl.params_bytes;
+		unsigned char *table = sink->kind == _level_sink_direct ? malloc(table_bytes) : NULL;
+
 		stream_pad(stream, 16);
 		dat_table_offset = stream_offset(stream);
+		if (sink->kind == _level_sink_direct && !table)
+			stream->failed = TRUE;
 		for (k = 0; k < dl.count; k++)
 		{
 			struct dat_record const *r = &dl.records[k];
@@ -22103,10 +22321,21 @@ for their entries) */
 				(unsigned long)dl.count * H2_TEXTURE_SOURCE_ENTRY_SIZE + r->reference : r->reference);
 			write32(entry + 24, r->bytes);
 			write32(entry + 28, r->skip);
+			if (table)
+				memcpy(table + H2_TEXTURE_SOURCE_ENTRY_SIZE * k, entry, sizeof(entry));
 			stream_put(stream, entry, sizeof(entry));
 		}
 		if (dl.params_bytes)
+		{
+			if (table)
+				memcpy(table + (unsigned long)dl.count * H2_TEXTURE_SOURCE_ENTRY_SIZE, dl.params, dl.params_bytes);
 			stream_put(stream, dl.params, dl.params_bytes);
+		}
+		if (table && !direct_range_add(dat_table_offset, table_bytes, _direct_range_memory, table, 0))
+		{
+			free(table);
+			stream->failed = TRUE;
+		}
 		if (dl.derived || dl.refused)
 			platform_log("h2 level: %ld derived bitmaps (%lu KB) made again from the map at load, not written (checked in %lu ms); "
 				"%ld not made alike, kept", dl.derived, dl.bytes / 1024, dl.check_us / 1000, dl.refused);
@@ -22158,6 +22387,22 @@ for their entries) */
 		fields.dat_count = (unsigned long)dl.count;
 		fields.dat_table_bytes = (unsigned long)dl.count * H2_TEXTURE_SOURCE_ENTRY_SIZE + dl.params_bytes;
 		level_header_write(header, &fields);
+		/* (the direct level: the header to the loader, the virtual file's
+		length its end; nothing written) */
+		if (sink->kind == _level_sink_direct)
+		{
+			if (stream->failed)
+			{
+				build_fail(build, "the level could not be made");
+				goto done;
+			}
+			if (sink->header)
+				memcpy(sink->header, header, CACHE_HEADER_SIZE);
+			if (stream_offset(stream) > direct.end)
+				direct.end = stream_offset(stream);
+			ok = TRUE;
+			goto done;
+		}
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
 		{
@@ -22180,7 +22425,8 @@ done:
 		free(dl.records);
 	if (dl.params)
 		free(dl.params);
-	sidecar_end(build, output_path, ok);
+	if (sink->kind == _level_sink_file)
+		sidecar_end(build, output_path, ok);
 	/* (the effects' pixel cache: its header tied to the level's file, in place) */
 	if (fx_cache.file || fx_cache.temporary[0])
 		fx_cache_end(&fx_cache, output_path, ok && !fx_cache.failed);
@@ -22193,7 +22439,8 @@ done:
 		if (stream->file)
 		{
 			fclose(stream->file);
-			remove(temporary);
+			if (temporary[0])
+				remove(temporary);
 		}
 		free(stream);
 	}
@@ -22300,6 +22547,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	sink.output_path = output_path;
 	return level_make(maps_directory, name, &sink, result);
 }
+
 
 /* a level made (h2_level_build_made) with the builder's own heap
 (h2_build_heap.h: the Vita tier's) */
@@ -22871,6 +23119,445 @@ boolean h2_level_header_stamp_current(unsigned char const *header)
 {
 	return read32(header + 0x700) == 'h2lv' &&
 		h2_level_world_stamp_current(read32(header + 0x704));
+}
+
+/* ---------- a level with no file (HALO_H2_DIRECT: DESIGN.md, piece B)
+
+The level named by an MCC Halo 2 map is made as it loads, by level_make
+with the direct sink, straight into the tag cache: no level file is
+written or read. h2_level_direct_prepare (map_loaders.c's resolve) makes
+the header the loader's cache slot takes - enough for the precache and the
+tag cache's fit: the whole large cache is asked for, the make's real room
+written after -; h2_level_direct_make (cache_files.c, where the tag data
+would be read) makes the tags and the header whole; h2_level_direct_read
+(the cache file thread) serves the reads of the virtual file (the kit's
+data from h2kit.pack, the BSP stubs and - the harness - the pixels from
+memory); h2_level_direct_unload lets it all go. */
+
+boolean h2_level_direct_enabled(void)
+{
+	return h2_level_switch("HALO_H2_DIRECT", H2_LEVEL_DIRECT_DEFAULT);
+}
+
+H2_ALIGN static int direct_range_compare(void const *a, void const *b)
+{
+	struct direct_range const *x = a, *y = b;
+
+	return x->offset < y->offset ? -1 : x->offset > y->offset ? 1 : 0;
+}
+
+boolean h2_level_direct_prepare(char const *maps_directory, char const *name, char *path, long path_size, char *why, long why_size)
+{
+	char source[512];
+	unsigned char *h = direct.header;
+
+	if (!h2_level_name_plain(name) || strlen(name) >= sizeof(direct.name))
+	{
+		snprintf(why, (size_t)why_size, "its name is not a plain file name");
+		return FALSE;
+	}
+	snprintf(source, sizeof(source), "%s%s.map", maps_directory, name);
+	if (!h2_file_exists(source))
+	{
+		snprintf(why, (size_t)why_size, "there is no %s", source);
+		return FALSE;
+	}
+	/* (what h2_level_cache_path resolved besides the file: the maps folder
+	for the modules that read it, the emblems' pack, the lighting tier and
+	Halo 2's global lighting, the world's folder; the sun (h2_shadows.c) is
+	the header's once it is made - piece E) */
+	snprintf(h2_level_last_maps_directory, sizeof(h2_level_last_maps_directory), "%s", maps_directory);
+	h2_level_folder_create();
+	h2_emblem_pack_make(maps_directory);
+	h2_lighting_level_resolved(name, h2_lighting_build_key());
+	if (h2_lighting_tier() == _h2_lighting_tier_h2)
+	{
+		char lighting_why[128];
+		struct h2_cache *lighting_cache = h2_cache_open(maps_directory, name, lighting_why, sizeof(lighting_why));
+
+		if (lighting_cache)
+		{
+			h2_lighting_global_lighting_read(lighting_cache);
+			h2_cache_close(lighting_cache);
+		}
+	}
+	h2_shadows_level_resolved(maps_directory, name, NULL);
+	h2_world_level_resolved(maps_directory, name);
+	pthread_mutex_lock(&direct.lock);
+	direct_ranges_free();
+	direct.made = FALSE;
+	memset(h, 0, CACHE_HEADER_SIZE);
+	write32(h, 'head');
+	write32(h + 4, 5);
+	write32(h + 8, CACHE_HEADER_SIZE + XBOX_TAG_HEADER_SIZE);
+	write32(h + 0x10, CACHE_HEADER_SIZE);
+	write32(h + 0x14, XBOX_TAG_HEADER_SIZE);
+	strncpy((char *)h + 0x20, name, 31);
+	strncpy((char *)h + 0x40, "01.10.12.2276", 31);
+	write16(h + 0x60, h2_level_source_is_campaign(source) ? 0 : 1);
+	write32(h + 0x64, 1);
+	write32(h + 0x700, 'h2lv');
+	write32(h + 0x704, H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION);
+	write32(h + 0x71C, h2_caps_level_word());
+	/* (the tag cache the make is first tried in: a mission's the large one,
+	a multiplayer level's the fixed one - cache_files.c makes it again in the
+	other when the room it came to says so, the file level's choice) */
+	write32(h + 0x730, h2_level_source_is_campaign(source) ? (unsigned long)TAG_CACHE_LARGE_MAXIMUM_SIZE : 0);
+	write32(h + 0x7FC, 'foot');
+	snprintf(direct.name, sizeof(direct.name), "%s", name);
+	snprintf(direct.maps_directory, sizeof(direct.maps_directory), "%s", maps_directory);
+	direct.prepared = TRUE;
+	pthread_mutex_unlock(&direct.lock);
+	snprintf(path, (size_t)path_size, "%s", source);
+	platform_log("h2 level: %s: a direct level - no level file: made as it loads from %s", name, source);
+	return TRUE;
+}
+
+boolean h2_level_direct_header(char const *name, void *header)
+{
+	boolean got = FALSE;
+
+	pthread_mutex_lock(&direct.lock);
+	if (direct.prepared && name && !strcasecmp(direct.name, name))
+	{
+		memcpy(header, direct.header, CACHE_HEADER_SIZE);
+		got = TRUE;
+	}
+	pthread_mutex_unlock(&direct.lock);
+	return got;
+}
+
+boolean h2_level_direct_make(char const *name, unsigned char *tags, unsigned long room, void *header, char *why, long why_size)
+{
+	struct level_sink sink;
+	struct h2_level_build_result result;
+	unsigned long long started = vita_host_time_us();
+	char const *pixels_setting = getenv("HALO_H2_DIRECT_PIXELS");
+	char path[512];
+	boolean ok;
+
+	if (!direct.prepared || !name || strcasecmp(direct.name, name))
+	{
+		snprintf(why, (size_t)why_size, "no direct level was prepared for %s", name ? name : "?");
+		return FALSE;
+	}
+	pthread_mutex_lock(&direct.lock);
+	direct_ranges_free();
+	direct.made = FALSE;
+	pthread_mutex_unlock(&direct.lock);
+	memset(&sink, 0, sizeof(sink));
+	sink.kind = _level_sink_direct;
+	sink.tags_base = tags;
+	sink.tags_room = room;
+	sink.keep_pixels = !(pixels_setting && !strcmp(pixels_setting, "0"));
+	sink.header = direct.header;
+	memset(&result, 0, sizeof(result));
+	h2_build_heap_begin();
+	ok = level_make(direct.maps_directory, name, &sink, &result);
+	h2_build_heap_end();
+	if (!ok)
+	{
+		snprintf(why, (size_t)why_size, "%s", result.why[0] ? result.why : "the level could not be made");
+		pthread_mutex_lock(&direct.lock);
+		direct_ranges_free();
+		pthread_mutex_unlock(&direct.lock);
+		return FALSE;
+	}
+	pthread_mutex_lock(&direct.lock);
+	/* (the kit's data: read from the pack where the level names it) */
+	h2_level_folder_file("h2kit.pack", path, sizeof(path));
+	direct.pack = fopen(path, "rb");
+	if (!direct.pack)
+	{
+		pthread_mutex_unlock(&direct.lock);
+		snprintf(why, (size_t)why_size, "the kit pack cannot be opened");
+		return FALSE;
+	}
+	qsort(direct.ranges, (size_t)direct.range_count, sizeof(*direct.ranges), direct_range_compare);
+	direct.made = TRUE;
+	memcpy(header, direct.header, CACHE_HEADER_SIZE);
+	pthread_mutex_unlock(&direct.lock);
+	platform_log("h2 level: %s: made directly in %.1f s: %ld tags (%ld the kit's), tags %ld KB, BSP %ld KB; the virtual file "
+		"%lu KB in %ld ranges, %lu KB of it kept in memory", name, (vita_host_time_us() - started) / 1e6, result.tag_count,
+		result.kit_tag_count, result.tag_bytes / 1024, result.bsp_bytes / 1024, direct.end / 1024, direct.range_count,
+		direct.kept_bytes / 1024);
+	return TRUE;
+}
+
+boolean h2_level_direct_read(unsigned long offset, unsigned long size, void *buffer)
+{
+	unsigned char *out = buffer;
+	long lo, hi, k;
+	boolean ok = TRUE;
+
+	memset(out, 0, size);
+	pthread_mutex_lock(&direct.lock);
+	if (!direct.made)
+	{
+		pthread_mutex_unlock(&direct.lock);
+		return FALSE;
+	}
+	/* (the first range that ends past offset: the ranges are sorted and do
+	not overlap) */
+	lo = 0;
+	hi = direct.range_count;
+	while (lo < hi)
+	{
+		long mid = (lo + hi) / 2;
+
+		if (direct.ranges[mid].offset + direct.ranges[mid].size <= offset)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	for (k = lo; k < direct.range_count && direct.ranges[k].offset < offset + size && ok; k++)
+	{
+		struct direct_range const *r = &direct.ranges[k];
+		unsigned long start = r->offset > offset ? r->offset : offset;
+		unsigned long end = r->offset + r->size < offset + size ? r->offset + r->size : offset + size;
+
+		if (end <= start)
+			continue;
+		switch (r->kind)
+		{
+		case _direct_range_memory:
+		case _direct_range_window:
+			memcpy(out + (start - offset), r->memory + (start - r->offset), end - start);
+			break;
+		case _direct_range_pack:
+			ok = direct.pack && fseek(direct.pack, (long)(r->pack_offset + (start - r->offset)), SEEK_SET) == 0 &&
+				fread(out + (start - offset), 1, end - start, direct.pack) == end - start;
+			if (!ok)
+				platform_log("h2 level: the direct level's read of %lu bytes at %lu from the kit pack failed", end - start, start);
+			break;
+		default:
+			break;
+		}
+	}
+	pthread_mutex_unlock(&direct.lock);
+	return ok;
+}
+
+void h2_level_direct_unload(void)
+{
+	pthread_mutex_lock(&direct.lock);
+	if (direct.made || direct.prepared)
+		platform_log("h2 level: %s: the direct level let go (%lu KB of memory)", direct.name, direct.kept_bytes / 1024);
+	direct_ranges_free();
+	direct.made = FALSE;
+	direct.prepared = FALSE;
+	pthread_mutex_unlock(&direct.lock);
+}
+
+boolean h2_level_direct_loaded(void)
+{
+	return direct.made;
+}
+
+/* (HALO_H2_DIRECT_CHECK=1, a file level loading - its tags read and
+relocated at tags, tag_data_size bytes of tag_cache_size) the compare tool:
+the same level made again by the direct sink into a scratch copy linked at
+the loaded cache's address, and compared byte for byte; the differing bytes
+counted and the first few named by the tag that owns them */
+void h2_level_direct_check(char const *map_name, unsigned char *tags, unsigned long tag_data_size, unsigned long tag_cache_size,
+	int (*file_read)(void *context, unsigned long offset, unsigned long size, void *to))
+{
+	char const *setting = getenv("HALO_H2_DIRECT_CHECK");
+	char const *maps_directory;
+	struct level_sink sink;
+	struct h2_level_build_result result;
+	unsigned char header[CACHE_HEADER_SIZE];
+	unsigned char *scratch;
+	unsigned long long started = vita_host_time_us();
+	unsigned long differ = 0, i, named = 0, made_size;
+	boolean ok;
+
+	if (!setting || strcmp(setting, "1") || !map_name)
+		return;
+	maps_directory = h2_maps_directory_of(map_name);
+	scratch = malloc(tag_cache_size);
+	if (!scratch)
+	{
+		platform_log("h2 direct check: %s: no memory for the scratch copy", map_name);
+		return;
+	}
+	memset(scratch, 0xCD, tag_cache_size);
+	memset(&sink, 0, sizeof(sink));
+	sink.kind = _level_sink_direct;
+	sink.tags_base = scratch;
+	sink.tags_room = tag_cache_size;
+	sink.tags_link = (unsigned long)tags;
+	/* (the pixels kept: the virtual file's reads compared with the file's) */
+	sink.keep_pixels = TRUE;
+	sink.header = header;
+	memset(&result, 0, sizeof(result));
+	memset(header, 0, sizeof(header));
+	pthread_mutex_lock(&direct.lock);
+	direct_ranges_free();
+	pthread_mutex_unlock(&direct.lock);
+	h2_build_heap_begin();
+	ok = level_make(maps_directory, map_name, &sink, &result);
+	h2_build_heap_end();
+	if (!ok)
+	{
+		platform_log("h2 direct check: %s: the direct make failed: %s", map_name, result.why);
+		free(scratch);
+		return;
+	}
+	made_size = (unsigned long)result.tag_bytes;
+	/* (word by word: the tag data is 4-aligned. A word that differs is
+	"address-dependent" when the file level holds an Xbox link the loader's
+	walk did not move (a pointer in a field the walk's layouts do not follow:
+	reference names in Halo 2's own blocks, the kit's own header and table,
+	some sound blocks - never followed by the engine, or a file level would
+	fault) and the made word is that same link at the real address:
+	file - XBOX_TAG_CACHE_ADDRESS == made - tags. Masked and counted; any
+	other differing word is a real difference, named by the tag that owns
+	it - the instance with the greatest base at or before it) */
+	{
+		unsigned char const *instances = tags + (read32(tags) - (unsigned long)tags);
+		long count = (long)read32(tags + 12), t;
+		unsigned long instances_offset = read32(tags) - (unsigned long)tags;
+		unsigned long masked = 0, other = 0, compared = (tag_data_size < made_size ? tag_data_size : made_size) & ~3UL;
+		unsigned long masked_by_group[8] = { 0 }, masked_group[8] = { 0 };
+		char groups[160];
+		long g;
+
+		for (i = 0; i < compared; i += 4)
+		{
+			unsigned long level_word = read32(tags + i), made_word = read32(scratch + i);
+			char what[200];
+			char const *where = what;
+			long owner = NONE;
+			unsigned long best = 0;
+
+			if (level_word == made_word)
+				continue;
+			differ += 4;
+			if (i >= instances_offset)
+			{
+				for (t = 0; t < count; t++)
+				{
+					unsigned long base = read32(instances + XBOX_TAG_INSTANCE_SIZE * t + 20);
+
+					if (base >= (unsigned long)tags && base - (unsigned long)tags <= i && base >= best)
+						best = base, owner = t;
+				}
+			}
+			if (level_word - XBOX_TAG_CACHE_ADDRESS < tag_cache_size &&
+				made_word - (unsigned long)tags == level_word - XBOX_TAG_CACHE_ADDRESS)
+			{
+				unsigned long group = owner != NONE ? read32(instances + XBOX_TAG_INSTANCE_SIZE * owner) : 0;
+
+				masked += 4;
+				for (g = 0; g < 8 && masked_group[g] != group && masked_by_group[g]; g++)
+					;
+				if (g < 8)
+					masked_group[g] = group, masked_by_group[g] += 4;
+				continue;
+			}
+			other += 4;
+			if (owner != NONE)
+			{
+				unsigned char const *instance = instances + XBOX_TAG_INSTANCE_SIZE * owner;
+				unsigned long name = read32(instance + 16);
+
+				snprintf(what, sizeof(what), "tag %ld '%c%c%c%c' %s +0x%lX", owner, instance[3], instance[2], instance[1], instance[0],
+					name >= (unsigned long)tags && name < (unsigned long)tags + tag_data_size ? (char const *)name : "?",
+					i - (best - (unsigned long)tags));
+			}
+			else if (i < instances_offset)
+				where = "the tag header";
+			else
+				where = "before any tag's data (the kit's own header/table)";
+			if (named < 24 || getenv("HALO_H2_DIRECT_CHECK_ALL"))
+			{
+				platform_log("h2 direct check: %s: word at %lu differs: level %08lX made %08lX: %s", map_name, i, level_word, made_word,
+					where);
+				named++;
+			}
+		}
+		groups[0] = 0;
+		for (g = 0; g < 8 && masked_by_group[g]; g++)
+		{
+			unsigned long group = masked_group[g];
+			size_t used = strlen(groups);
+
+			snprintf(groups + used, sizeof(groups) - used, "%s%c%c%c%c %lu", g ? ", " : "",
+				group ? (int)(group >> 24) : '-', group ? (int)((group >> 16) & 0xFF) : '-', group ? (int)((group >> 8) & 0xFF) : '-',
+				group ? (int)(group & 0xFF) : '-', masked_by_group[g]);
+		}
+		platform_log("h2 direct check: %s: %lu of %lu bytes differ (the level's tag data %lu KB, the made %lu KB): %lu address-dependent "
+			"(an Xbox link the loader leaves, the same link made at the real address: masked; by group %s), %lu others%s; %.1f s",
+			map_name, differ, compared, tag_data_size / 1024, made_size / 1024, masked, groups, other,
+			tag_data_size != made_size ? " - SIZES DIFFER" : other ? "" : " - 0 differ",
+			(vita_host_time_us() - started) / 1e6);
+	}
+	/* (and the virtual file: every range the direct level serves - the kit's
+	data from h2kit.pack, the pixels and the BSP stubs from memory, the
+	shared zeros - read as h2_level_direct_read reads it and compared with
+	the level file's bytes at the same offsets) */
+	if (file_read)
+	{
+		char pack_path[512];
+		unsigned long range_bytes[4] = { 0 }, range_differ[4] = { 0 }, chunk = 1024 * 1024;
+		unsigned char *x = malloc(chunk), *y = malloc(chunk);
+		long k;
+		boolean pack_ok;
+
+		h2_level_folder_file("h2kit.pack", pack_path, sizeof(pack_path));
+		pthread_mutex_lock(&direct.lock);
+		direct.pack = fopen(pack_path, "rb");
+		pack_ok = direct.pack != NULL;
+		qsort(direct.ranges, (size_t)direct.range_count, sizeof(*direct.ranges), direct_range_compare);
+		direct.made = TRUE;
+		pthread_mutex_unlock(&direct.lock);
+		for (k = 0; k < direct.range_count && x && y && pack_ok; k++)
+		{
+			struct direct_range r = direct.ranges[k];
+			unsigned long at;
+
+			for (at = 0; at < r.size; at += chunk)
+			{
+				unsigned long n = r.size - at < chunk ? r.size - at : chunk, j;
+
+				if (!h2_level_direct_read(r.offset + at, n, x) || !file_read(NULL, r.offset + at, n, y))
+				{
+					platform_log("h2 direct check: %s: the range at %lu (%lu bytes, kind %d) could not be read", map_name,
+						r.offset, r.size, r.kind);
+					range_differ[r.kind & 3] += n;
+					break;
+				}
+				range_bytes[r.kind & 3] += n;
+				if (memcmp(x, y, n))
+				{
+					unsigned long d = 0;
+
+					for (j = 0; j < n; j++)
+						d += x[j] != y[j];
+					if (range_differ[r.kind & 3] == 0 || named < 32)
+					{
+						platform_log("h2 direct check: %s: the virtual file's range at %lu (%lu bytes, kind %d): %lu bytes differ from "
+							"the file's", map_name, r.offset, r.size, r.kind, d);
+						named++;
+					}
+					range_differ[r.kind & 3] += d;
+				}
+			}
+		}
+		platform_log("h2 direct check: %s: the virtual file (%ld ranges, %lu KB) vs the level file: zeros %lu KB %lu differ, memory %lu KB "
+			"%lu differ, window %lu KB %lu differ, kit pack %lu KB %lu differ%s", map_name, direct.range_count, direct.end / 1024,
+			range_bytes[0] / 1024, range_differ[0], range_bytes[1] / 1024, range_differ[1], range_bytes[2] / 1024, range_differ[2],
+			range_bytes[3] / 1024, range_differ[3], !pack_ok ? " - NO KIT PACK" :
+			range_differ[0] + range_differ[1] + range_differ[2] + range_differ[3] ? "" : " - 0 differ");
+		free(x);
+		free(y);
+	}
+	pthread_mutex_lock(&direct.lock);
+	direct_ranges_free();
+	direct.made = FALSE;
+	pthread_mutex_unlock(&direct.lock);
+	free(scratch);
 }
 
 /* (port) the world read from the map as the level loads (h2_world.h) */

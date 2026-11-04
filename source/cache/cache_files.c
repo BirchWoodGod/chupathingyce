@@ -1774,6 +1774,10 @@ long scenario_tags_load(
 			level's own: physical_memory_map.c), else the map is refused */
 			void *texture_cache_before = physical_memory_get_texture_cache_base_address();
 			boolean fits = physical_memory_tag_cache_fit(cache_file_header_tag_cache_room(&cache_file_globals.header));
+			/* port: a direct Halo 2 level (no level file, HALO_H2_DIRECT): its
+			tags are made into the tag cache, not read (port/linux/game/h2_level.h) */
+			boolean cache_file_direct_open(void);
+			boolean direct_level = cache_file_direct_open();
 
 			/* (the texture cache moved, or home again: opened there - it is
 			empty yet) */
@@ -1793,6 +1797,65 @@ long scenario_tags_load(
 			tag_cache_base_address = physical_memory_get_tag_cache_base_address();
 #endif
 			csmemset(tag_cache_base_address, 0xCD, TAG_CACHE_SIZE);
+#ifdef HALO_LINUX
+			if (direct_level)
+			{
+				boolean h2_level_direct_make(char const *name, unsigned char *tags, unsigned long room, void *header, char *why,
+					long why_size);
+				void cache_file_direct_header_set(struct cache_file_header const *header);
+				void platform_log(char const *format, ...);
+				char why[192];
+				boolean made = FALSE;
+				long attempt;
+
+				/* (its room is known only once made: made in the tag cache the
+				resolve asked for - the fixed one for a multiplayer level, the
+				large for a mission -, and made again in the other when the
+				room it came to says a file level would have had that one: the
+				same cache, so the same memory layout, as the file level's) */
+				for (attempt = 0; attempt < 2 && !made; attempt++)
+				{
+					boolean large_held = physical_memory_tag_cache_large();
+					boolean large_needed;
+					void *texture_before = physical_memory_get_texture_cache_base_address();
+
+					made = h2_level_direct_make(stripped_scenario_name, tag_cache_base_address, (unsigned long)TAG_CACHE_SIZE,
+						&cache_file_globals.header, why, sizeof(why));
+					/* (failed in the fixed one: perhaps for want of room - the large) */
+					large_needed = made ? cache_file_header_tag_cache_room(&cache_file_globals.header) > TAG_CACHE_FIXED_SIZE :
+						!large_held;
+					if (attempt > 0 || large_needed == large_held || (!made && large_held))
+						break;
+					made = FALSE;
+					if (!physical_memory_tag_cache_fit(large_needed ? (unsigned long)TAG_CACHE_LARGE_MAXIMUM_SIZE : 0))
+					{
+						snprintf(why, sizeof(why), "not enough memory for this level's tags");
+						break;
+					}
+					if (physical_memory_get_texture_cache_base_address() != texture_before)
+					{
+						texture_cache_close();
+						texture_cache_open();
+					}
+					tag_cache_base_address = physical_memory_get_tag_cache_base_address();
+					csmemset(tag_cache_base_address, 0xCD, TAG_CACHE_SIZE);
+					platform_log("cache: the direct level %s made again in the %s tag cache (%lu KB)", stripped_scenario_name,
+						large_needed ? "large" : "fixed", (unsigned long)TAG_CACHE_SIZE / 1024);
+				}
+				if (!made)
+				{
+					error(_error_silent, "the direct level '%s' could not be made: %s", scenario_name, why);
+					cache_file_close();
+					halo_map_load_refused(scenario_name, why);
+
+					return NONE;
+				}
+				cache_file_direct_header_set(&cache_file_globals.header);
+				read_complete = TRUE;
+			}
+			else
+#endif
+			{
 			cache_file_read(
 				NONE,
 				cache_file_globals.header.tag_data_offset,
@@ -1808,6 +1871,7 @@ long scenario_tags_load(
 				(game.c; nothing when it is not up) */
 				game_loading_screen_h2_wait();
 #endif
+			}
 			}
 
 			/* port (from OpenCE, MrBruh's "Harden map and network input"):
@@ -1832,7 +1896,8 @@ long scenario_tags_load(
 					unsigned long tag_cache_size, unsigned long link, int (*read)(void *context, unsigned long offset, unsigned long size,
 					void *to), void *context, char const *map_name);
 				unsigned long whole_size = (unsigned long)cache_file_globals.header.tag_data_size;
-				int filled = h2_kit_load_fill((unsigned char const *)&cache_file_globals.header, tag_cache_base_address, &whole_size,
+				/* (a direct level's kit tags were placed by its make) */
+				int filled = direct_level ? 1 : h2_kit_load_fill((unsigned char const *)&cache_file_globals.header, tag_cache_base_address, &whole_size,
 					(unsigned long)TAG_CACHE_SIZE, 0x803A6000UL, cache_file_level_read, NULL, stripped_scenario_name);
 
 				/* (the tag data the whole, the kit's tags among them) */
@@ -1847,9 +1912,22 @@ long scenario_tags_load(
 			}
 #endif
 #ifdef HALO_RELOCATABLE_TAG_CACHE
-			halo_tag_relocate_tags(tag_cache_base_address, cache_file_globals.header.tag_data_size);
+			/* (a direct level's tags were made where they lie: nothing to relocate) */
+			if (!direct_level)
+				halo_tag_relocate_tags(tag_cache_base_address, cache_file_globals.header.tag_data_size);
 #endif
 #ifdef HALO_LINUX
+			/* port: HALO_H2_DIRECT_CHECK=1, a file level: the same level made
+			again directly and compared with these tags, byte for byte
+			(port/linux/game/h2_level.h, the compare tool of the direct level) */
+			if (!direct_level && cache_file_header_is_h2_level(&cache_file_globals.header))
+			{
+				void h2_level_direct_check(char const *map_name, unsigned char *tags, unsigned long tag_data_size,
+					unsigned long tag_cache_size, int (*file_read)(void *context, unsigned long offset, unsigned long size, void *to));
+
+				h2_level_direct_check(stripped_scenario_name, tag_cache_base_address,
+					(unsigned long)cache_file_globals.header.tag_data_size, (unsigned long)TAG_CACHE_SIZE, cache_file_level_read);
+			}
 			/* port: a Halo 2 level's tags made as it loads, after the map's
 			(port/linux/game/h2_load_tags.c), before any is checked: the tag
 			data then ends past them */
@@ -1928,7 +2006,7 @@ long scenario_tags_load(
 #ifdef HALO_RELOCATABLE_TAG_CACHE
 				/* a tag block whose count or pointer did not fit the tag data:
 				a crafted map (tag_relocate.c) */
-				|| halo_tag_relocate_anomalies() != 0
+				|| (!direct_level && halo_tag_relocate_anomalies() != 0)
 #endif
 				)
 			{
@@ -2136,6 +2214,19 @@ long scenario_tags_load(
 
 				h2_cache_keep_end();
 			}
+			/* (harness, the direct level's A/B: HALO_H2_TAGS_DUMP=path writes the
+			loaded tags - every maker's done - to path, for a word compare of a
+			file level's and a direct one's) */
+			if (getenv("HALO_H2_TAGS_DUMP") && cache_file_header_is_h2_level(&cache_file_globals.header))
+			{
+				FILE *dump = fopen(getenv("HALO_H2_TAGS_DUMP"), "wb");
+
+				if (dump)
+				{
+					fwrite(tag_cache_base_address, 1, (size_t)TAG_CACHE_SIZE, dump);
+					fclose(dump);
+				}
+			}
 #endif
 		}
 		/* port: a map refused is closed for the next to open */
@@ -2302,10 +2393,21 @@ boolean scenario_structure_bsp_load(
 	custom_edition_cache.c) */
 	if (!custom_edition_cache_tags_loaded())
 	{
-		halo_tag_relocate_structure_bsp(tag_cache_base_address, reference->base_address, reference->file_size);
+#ifdef HALO_LINUX
+		/* port: a direct Halo 2 level's BSP (HALO_H2_DIRECT) was made linked
+		where it is read: nothing to move (its links would be moved twice -
+		on the Vita the real tag cache lies inside the Xbox window) */
+		boolean cache_file_direct_open(void);
+		boolean direct_level = cache_file_direct_open();
+#else
+		boolean direct_level = FALSE;
+#endif
+
+		if (!direct_level)
+			halo_tag_relocate_structure_bsp(tag_cache_base_address, reference->base_address, reference->file_size);
 		/* port: a tag block in the structure BSP whose count or pointer did
 		not fit (a crafted map): refuse it */
-		if (halo_tag_relocate_anomalies() != 0)
+		if (!direct_level && halo_tag_relocate_anomalies() != 0)
 		{
 			error(_error_silent, "cache: structure BSP %ld has a damaged or unsupported block; refusing it",
 				(long)reference->structure_bsp.index);
