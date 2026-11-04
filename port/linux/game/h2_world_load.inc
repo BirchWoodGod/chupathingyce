@@ -47,6 +47,11 @@ static struct
 	boolean collision_compared;
 } h2_world;
 
+/* (each lightmap page's block, kept from world to world: h2_world is
+cleared at each read) */
+static void *world_atlas_pool[MAXIMUM_ATLASES];
+static unsigned long world_atlas_pool_bytes[MAXIMUM_ATLASES];
+
 /* the structure BSP's collision_bsp block pointed at the collision read from
 the map (install) or back at the level's own; the first time, each of the
 eight blocks compared with the level's (HALO_H2_DEBUG logs which differ) */
@@ -56,8 +61,11 @@ static void world_collision_install(boolean install)
 	struct structure_bsp *bsp;
 	struct tag_block *block;
 
-	if (install == h2_world.collision_installed || (install && !h2_world.collision_element))
+	if (install == h2_world.collision_installed || !h2_world.collision_element)
+	{
+		h2_world.collision_installed = install && h2_world.collision_element;
 		return;
+	}
 	bsp = global_structure_bsp_get();
 	if (!bsp)
 		return;
@@ -89,16 +97,26 @@ static void world_collision_install(boolean install)
 		h2_world.level_collision_address = block->address;
 		block->address = h2_world.collision_element;
 	}
-	else if (block->address == h2_world.collision_element)
+	else if (h2_world.collision_element && block->address == h2_world.collision_element)
 		block->address = h2_world.level_collision_address;
 	h2_world.collision_installed = install;
 }
+
+/* (a level built with HALO_H2_WORLD_FROM_MAP: its structure BSP without
+lightmaps or collision - its world the map's alone, read whatever the
+settings say) */
+static boolean world_required;
 
 boolean h2_world_enabled(void)
 {
 	char const *setting = getenv("HALO_H2_NATIVE_BSP");
 
-	return setting && atoi(setting) != 0;
+	return world_required || (setting && atoi(setting) != 0);
+}
+
+boolean h2_world_required(void)
+{
+	return world_required;
 }
 
 static void world_follow_level(void);
@@ -421,10 +439,22 @@ H2_ALIGN static boolean world_take(struct build *build)
 		}
 		if (!atlas->rgb)
 			continue;
-		texels = platform_contiguous_side_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes, 4096);
+		/* (the last world's block for this page again: side blocks are not
+		given back, so each one is kept for the next BSP's - Outskirts' fifth
+		switch found none left) */
+		texels = world_atlas_pool_bytes[a] == (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes ?
+			world_atlas_pool[a] : NULL;
+		if (!texels)
+			texels = platform_contiguous_side_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes, 4096);
 		/* (no side blocks - the desktop's fixed window -: the window's own) */
 		if (!texels)
 			texels = window_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes);
+		if (texels && texels != world_atlas_pool[a])
+		{
+			/* (a block of another size: kept, not reused - a tier change) */
+			world_atlas_pool[a] = texels;
+			world_atlas_pool_bytes[a] = (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes;
+		}
 		if (!texels)
 			return platform_log("h2 world: atlas %d: no side block of %lu KB", (int)a,
 				(unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes / 1024), FALSE;
@@ -528,7 +558,46 @@ H2_ALIGN static boolean world_collision_read(struct build *build)
 	return TRUE;
 }
 
-H2_ALIGN static void world_load(char const *maps_directory, char const *name, long bsp)
+/* the collision BSP converted into room (the BSP's room after it in the tag
+cache, cache_files.c): measured first in memory of its own - the room is
+never grown into - then made there, its element copied into the BSP's */
+H2_ALIGN static boolean world_collision_into(struct build *build, unsigned char *room, unsigned long room_size,
+	unsigned char *bsp_element)
+{
+	unsigned long h2 = h2_cache_read32(build->cache, build->sbsp + H2_SBSP_COLLISION_BSP + 4);
+	struct region r;
+	unsigned long element, size;
+
+	memset(&r, 0, sizeof(r));
+	region_alloc(&r, 16);
+	element = region_block(&r, 0, 1, 0x60);
+	if (r.b.failed || !collision_convert(build, &r, element, h2, NONE))
+	{
+		window_free(r.b.data, r.b.capacity);
+		return FALSE;
+	}
+	size = r.b.size;
+	window_free(r.b.data, r.b.capacity);
+	if (size > room_size)
+	{
+		platform_log("h2 world: the collision BSP read from the map takes %lu bytes, the level's room %lu", size, room_size);
+		return FALSE;
+	}
+	memset(&r, 0, sizeof(r));
+	r.b.data = room;
+	r.b.capacity = room_size;
+	r.link = (unsigned long)room;
+	region_alloc(&r, 16);
+	element = region_block(&r, 0, 1, 0x60);
+	if (r.b.failed || r.b.data != room || !collision_convert(build, &r, element, h2, NONE) || r.b.data != room ||
+		r.b.failed)
+		return FALSE;
+	memcpy(bsp_element, room + element, 0x60);
+	return TRUE;
+}
+
+H2_ALIGN static void world_load(char const *maps_directory, char const *name, long bsp, unsigned char *room,
+	unsigned long room_size, unsigned char *bsp_element)
 {
 	struct h2_level_build_result result;
 	struct build *build;
@@ -577,7 +646,7 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 			build->cluster_count);
 	else if (!world_take(build))
 		snprintf(why, sizeof(why), "its runs not taken (%ld materials, %d atlases)", build->ce_material_count, (int)build->atlas_count);
-	else if (!world_collision_read(build))
+	else if (room ? !world_collision_into(build, room, room_size, bsp_element) : !world_collision_read(build))
 		snprintf(why, sizeof(why), "its collision BSP not read");
 	else
 	{
@@ -662,7 +731,7 @@ static void world_follow_level(void)
 	/* (the structure BSP the level shows now: a campaign level's switch
 	reads the next one's world - the level's BSPs are the map's, in order) */
 	world_bsp = global_structure_bsp_index;
-	world_load(world_maps_directory, name, world_bsp < 0 ? 0 : world_bsp);
+	world_load(world_maps_directory, name, world_bsp < 0 ? 0 : world_bsp, NULL, 0, NULL);
 }
 
 /* (scenario_switch_structure_bsp, the game's thread) the BSP just loaded:
@@ -670,6 +739,59 @@ its world read now, with the level's load or the switch's, not at the
 first frame drawn (which still reads it if this did not) */
 void h2_world_structure_bsp_loaded(void)
 {
-	if (h2_world_enabled())
-		world_follow_level();
+	/* (a level with no world of its own: read with its BSP already,
+	h2_world_structure_bsp_read - its collision the BSP's) */
+	if (world_required || !h2_world_enabled())
+		return;
+	/* (this BSP's collision now the map's - in place before the switch's
+	reconnections and the objects' first tick) */
+	h2_world.collision_installed = FALSE;
+	world_follow_level();
+	world_collision_install(TRUE);
+}
+
+unsigned long h2_world_structure_bsp_room(struct scenario_structure_bsp_reference const *reference)
+{
+	boolean cache_file_is_halo2_level(void);
+	unsigned long room;
+
+	if (!reference || !cache_file_is_halo2_level())
+		return 0;
+	memcpy(&room, (unsigned char const *)reference + 0xC, 4);
+	return room;
+}
+
+boolean h2_world_structure_bsp_read(struct scenario_structure_bsp_reference const *reference, void *structure_bsp,
+	void *room, unsigned long room_size)
+{
+	extern long global_scenario_index;
+	struct scenario *scenario;
+	struct structure_bsp *bsp = structure_bsp;
+	char const *path, *name;
+	long index;
+
+	/* (a BSP with its own world: nothing read here) */
+	world_required = room_size != 0;
+	if (!world_required)
+		return TRUE;
+	if (global_scenario_index == NONE || !world_maps_directory[0] || !bsp || bsp->collision_bsp.count != 1 ||
+		!bsp->collision_bsp.address)
+		return FALSE;
+	scenario = tag_get('scnr', global_scenario_index);
+	if (!scenario || (unsigned char const *)reference < (unsigned char const *)scenario->structure_bsp_references.address)
+		return FALSE;
+	index = (long)(((unsigned char const *)reference - (unsigned char const *)scenario->structure_bsp_references.address) /
+		sizeof(struct scenario_structure_bsp_reference));
+	if (index >= scenario->structure_bsp_references.count)
+		return FALSE;
+	path = tag_get_name(global_scenario_index);
+	name = path ? strrchr(path, '\\') : NULL;
+	name = name ? name + 1 : path;
+	if (!name)
+		return FALSE;
+	/* (h2_world_active's following of the level: this one read) */
+	snprintf(world_level, sizeof(world_level), "%s", name);
+	world_bsp = index;
+	world_load(world_maps_directory, name, index, room, room_size, bsp->collision_bsp.address);
+	return h2_world.loaded;
 }

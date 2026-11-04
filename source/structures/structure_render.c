@@ -1090,6 +1090,25 @@ static void structure_render_world_pass(
 			if (lightmap->materials.count > 0)
 				world_lighting = TAG_BLOCK_GET_ELEMENT(&lightmap->materials, 0, struct structure_material)->lighting;
 		}
+		else
+		{
+			/* (a level with no world of its own: the builder's lighting,
+			bsp_write's every material's) */
+			memset(&world_lighting, 0, sizeof(world_lighting));
+			world_lighting.ambient_color.red = world_lighting.ambient_color.green = world_lighting.ambient_color.blue = 0.2f;
+			world_lighting.distant_light_count = 2;
+			world_lighting.distant_lights[0].color.red = world_lighting.distant_lights[0].color.green =
+				world_lighting.distant_lights[0].color.blue = 1.0f;
+			world_lighting.distant_lights[0].direction.i = world_lighting.distant_lights[0].direction.j =
+				world_lighting.distant_lights[0].direction.k = -0.577f;
+			world_lighting.distant_lights[1].color.red = world_lighting.distant_lights[1].color.green = 0.4f;
+			world_lighting.distant_lights[1].color.blue = 0.5f;
+			world_lighting.distant_lights[1].direction.i = 1.0f;
+			world_lighting.reflection_tint_color.alpha = 0.5f;
+			world_lighting.reflection_tint_color.red = world_lighting.reflection_tint_color.green =
+				world_lighting.reflection_tint_color.blue = 1.0f;
+			world_lighting.shadow_vector.k = -1.0f;
+		}
 		world_lighting_known = TRUE;
 	}
 	for (atlas = -1; atlas < atlases; atlas++)
