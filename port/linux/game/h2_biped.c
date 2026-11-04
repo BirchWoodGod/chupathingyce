@@ -4221,15 +4221,26 @@ H2_ALIGN void h2_bipeds_free(
 /* the overshield shaders made: a biped tag's id and its overshield's
 shader's (render_objects.c) */
 
+/* the loaded level's (h2_bipeds_overshields_map_loaded): found by name as
+its tags load - a level loaded from its file draws Halo 2's overshield too,
+not only one made in this session (Nov 3 2026: the table was filled only as
+a level was made, as the weapons' fields were). NONE count: not read (the
+reader off, HALO_H2_OVERSHIELD_READER=0): the made level's table, as before */
+static struct { unsigned long biped, shader; } overshields_loaded[NUMBER_OF_H2_BIPEDS];
+static short overshields_loaded_count = NONE;
+
 H2_ALIGN long h2_bipeds_overshield_shader(
 	long definition_index)
 {
+	short count = overshields_loaded_count != NONE ? overshields_loaded_count : overshield_count;
 	short i;
 
-	for (i = 0; i < overshield_count; i++)
+	for (i = 0; i < count; i++)
 	{
-		if (overshields[i].biped == (unsigned long)definition_index)
-			return (long)overshields[i].shader;
+		unsigned long biped = overshields_loaded_count != NONE ? overshields_loaded[i].biped : overshields[i].biped;
+
+		if (biped == (unsigned long)definition_index)
+			return (long)(overshields_loaded_count != NONE ? overshields_loaded[i].shader : overshields[i].shader);
 	}
 	return NONE;
 }
@@ -5096,4 +5107,62 @@ H2_ALIGN void h2_bipeds_part_palettes(
 	if (models)
 		platform_log("h2 bipeds: %ld models of more nodes than the renderer skins at once: %ld parts drawn their own nodes at a time%s",
 			models, parts, failed ? " (some parts name too many: drawn with the model's first nodes)" : "");
+}
+
+/* ---------- runtime: the overshields */
+
+/* (cache_files.c, as a map's tags load) each made Halo 2 biped's overshield
+shader, as h2_bipeds_write pairs them: a biped h2\\characters\\..., its
+model's folder's shaders\\overshield (a plasma shader, 'spla'). Nothing for
+a level with none. HALO_H2_OVERSHIELD_CHECK=1: in a session that made the
+level, compared with the made table */
+void h2_bipeds_overshields_map_loaded(void)
+{
+	char const *off = getenv("HALO_H2_OVERSHIELD_READER");
+	struct tag_iterator iterator;
+	long tag_index, differ = 0;
+	short count = 0;
+
+	overshields_loaded_count = NONE;
+	if (off && !strcmp(off, "0"))
+		return;
+	tag_iterator_new(&iterator, 'bipd');
+	while ((tag_index = tag_iterator_next(&iterator)) != NONE && count < NUMBER_OF_H2_BIPEDS)
+	{
+		struct biped_definition const *biped = (struct biped_definition const *)tag_get('bipd', tag_index);
+		char const *name = tag_get_name(tag_index);
+		char shader[256];
+		char const *model, *slash;
+		long shader_index;
+
+		if (!name || strncmp(name, "h2\\characters\\", 14) || biped->object.model.index == NONE ||
+			!(model = tag_get_name(biped->object.model.index)) || !(slash = strrchr(model, '\\')))
+		{
+			continue;
+		}
+		snprintf(shader, sizeof(shader), "%.*sshaders\\overshield", (int)(slash + 1 - model), model);
+		if ((shader_index = tag_loaded('spla', shader)) == NONE)
+			continue;
+		overshields_loaded[count].biped = (unsigned long)tag_index;
+		overshields_loaded[count].shader = (unsigned long)shader_index;
+		count++;
+	}
+	overshields_loaded_count = count;
+	if (getenv("HALO_H2_OVERSHIELD_CHECK"))
+	{
+		short i, j;
+
+		for (i = 0; i < overshield_count; i++)
+		{
+			for (j = 0; j < count && overshields_loaded[j].biped != overshields[i].biped; j++)
+				;
+			if (j == count || overshields_loaded[j].shader != overshields[i].shader)
+				differ++;
+		}
+		if (count != overshield_count)
+			differ++;
+		platform_log("h2 bipeds: overshields check: %d made, %d found, %ld differ", overshield_count, count, differ);
+	}
+	if (count)
+		platform_log("h2 bipeds: %d overshield shaders found by name", count);
 }
