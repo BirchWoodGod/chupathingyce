@@ -69,6 +69,17 @@ and the C heap is not to take them - the level too big for the builder's
 memory (a build that fails says so, h2_level.c build_fail) */
 unsigned long h2_build_heap_refused_large(void);
 
+/* (piece J) the derive arena: a second heap of the same kind for the
+derived bitmaps' worker threads (h2_texture_source.c) - reserved at a
+level's load (reserve_mb, in blocks of block_mb, at most room_mb), the
+allocations of the threads that called h2_derive_heap_thread its, never the
+C heap's (none it has no room for is the C heap's: logged as a sizing bug);
+freed wherever they are freed; given back at the level's end */
+void h2_derive_heap_begin(long room_mb, long reserve_mb, long block_mb);
+void h2_derive_heap_thread(void);
+void h2_derive_heap_end(void);
+void h2_derive_heap_figures(unsigned long *in_use, unsigned long *peak, unsigned long *blocks, unsigned long *failures);
+
 #if defined(H2_BUILD_HEAP_WRAP) && H2_BUILD_HEAP
 #undef malloc
 #undef calloc

@@ -81,6 +81,10 @@ enum
 	H2_TEXTURE_SOURCE_DERIVED_MAP = 8,
 	H2_TEXTURE_SOURCE_DERIVED_ARGS = 40,   /* (the recipe's arguments after its first: 9 words) */
 	H2_TEXTURE_SOURCE_DERIVED_PATH = 76,
+	/* (a plain one's flags' top half: the bytes of its smallest levels,
+	those of this many pixels a side and under - the texture streamer's
+	base - made alone at that size, the whole's end; 0 none) */
+	H2_TEXTURE_SOURCE_TAIL_PIXELS = 64,
 	/* (textures.dat's chunks inflate to this each, the last to the rest) */
 	H2_TEXTURE_SOURCE_CHUNK_BYTES = 0x40000
 };

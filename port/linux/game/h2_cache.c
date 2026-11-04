@@ -890,19 +890,31 @@ H2_ALIGN struct h2_cache *h2_cache_open_view(
 	memcpy(view->name, base->name, sizeof(view->name));
 	memcpy(view->scenario, base->scenario, sizeof(view->scenario));
 	memcpy(view->header_bytes, base->header_bytes, sizeof(view->header_bytes));
-	view->view = TRUE;
+	/* (its tables copied - its own memory, the caller's thread's heap: base
+	need not stay open once the view is made, and is not held through the
+	play - a hold kept the load's open's segments in the C heap) */
+	view->view = FALSE;
 	view->mcc = TRUE;
 	view->file_sizes[0] = base->file_sizes[0];
 	view->whole_size = base->whole_size;
 	view->chunk_count = base->chunk_count;
-	view->chunk_sizes = base->chunk_sizes;
-	view->chunk_offsets = base->chunk_offsets;
+	view->chunk_sizes = malloc((base->chunk_count + 1) * sizeof(unsigned long));
+	view->chunk_offsets = malloc((base->chunk_count + 1) * sizeof(unsigned long));
 	view->index_offset = base->index_offset;
 	view->tag_data_size = base->tag_data_size;
 	view->tag_data_address = base->tag_data_address;
-	view->names = base->names;
+	view->names = malloc(base->names_size + 1);
 	view->names_size = base->names_size;
-	view->name_offsets = base->name_offsets;
+	view->name_offsets = malloc((base->tag_count ? base->tag_count : 1) * sizeof(unsigned long));
+	if (!view->chunk_sizes || !view->chunk_offsets || !view->names || !view->name_offsets)
+	{
+		h2_cache_close(view);
+		return NULL;
+	}
+	memcpy(view->chunk_sizes, base->chunk_sizes, (base->chunk_count + 1) * sizeof(unsigned long));
+	memcpy(view->chunk_offsets, base->chunk_offsets, (base->chunk_count + 1) * sizeof(unsigned long));
+	memcpy(view->names, base->names, base->names_size + 1);
+	memcpy(view->name_offsets, base->name_offsets, (base->tag_count ? base->tag_count : 1) * sizeof(unsigned long));
 	view->tag_count = base->tag_count;
 	view->tags_address = base->tags_address;
 	view->scenario_handle = base->scenario_handle;
@@ -1818,48 +1830,49 @@ H2_ALIGN static void *texture_read(
 				return NULL;
 			}
 		}
-		entry = buffer_alloc(cache, window, size);
-		/* (the file read under a lock: the lightmap pages are decoded on
-		the worker threads, h2_level.c's page tiles; the inflate outside it) */
-		pthread_mutex_lock(&textures_lock);
-		if (entry && !file_read_at(cache->textures, reference, entry, size))
+		/* (the entry's head read - its chunk count and sizes - then each
+		chunk wanted read and inflated in turn: no more of it in memory than
+		a chunk, its compressed bytes - a 7.5 MB entry held whole stopped
+		03a's direct make on the Vita's builder heap; the chunks before the
+		first byte wanted not read at all. The file reads under a lock: the
+		lightmap pages are decoded on the worker threads, h2_level.c's page
+		tiles; the inflate outside it) */
 		{
-			buffer_free(cache, window, entry);
-			entry = NULL;
+			unsigned char count_bytes[4];
+
+			pthread_mutex_lock(&textures_lock);
+			chunks = file_read_at(cache->textures, reference, count_bytes, 4) ? read_le32(count_bytes) : 0;
+			entry = chunks && chunks < 4096 && 4 + 4 * chunks <= size ? malloc(4 + 4 * chunks) : NULL;
+			if (entry && !file_read_at(cache->textures, reference, entry, 4 + 4 * chunks))
+			{
+				free(entry);
+				entry = NULL;
+			}
 			pthread_mutex_unlock(&textures_lock);
-			resource_read_complaint("a texture not read: %lu bytes at %lu not read from textures.dat", size, reference);
-			if (k.out)
-				buffer_free(cache, window, k.out);
-			free(k.sums);
-			return NULL;
 		}
-		pthread_mutex_unlock(&textures_lock);
 		if (!entry)
 		{
-			resource_read_complaint("a texture not read: no memory for its %lu KB entry", size / 1024);
-			if (entry)
-				buffer_free(cache, window, entry);
+			resource_read_complaint("a texture not read: %lu bytes at %lu: its head not read", size, reference);
 			if (k.out)
 				buffer_free(cache, window, k.out);
 			free(k.sums);
 			return NULL;
 		}
-		chunks = read_le32(entry);
-		for (i = 0; chunks && chunks < 4096 && 4 + 4 * chunks <= size && i < chunks; i++)
+		for (i = 0; i < chunks; i++)
 		{
 			long csize = (long)read_le32(entry + 4 + 4 * i);
 
 			sum += (unsigned long)(csize < 0 ? -csize : csize);
 		}
 		scratch = malloc(0x10000);
-		if (!scratch || !chunks || chunks >= 4096 || 4 + 4 * chunks > size || sum != size - 4 * (chunks + 1))
+		if (!scratch || sum != size - 4 * (chunks + 1))
 			i = 0, chunks = 1, k.failed = TRUE;
 		at = 4 + 4 * chunks;
 		/* (an entry's chunks inflate to H2_TEXTURE_CHUNK_BYTES each, the last
 		to the rest: the chunks before the first byte wanted are passed over
-		by arithmetic, not inflated - a level of a texture costs its own
-		chunks alone, however large the levels above it) */
-		if (k.skip >= H2_TEXTURE_CHUNK_BYTES && !k.reduce_log2 && !getenv("HALO_H2_NO_CHUNK_SKIP"))
+		by arithmetic, not read - a level of a texture costs its own chunks
+		alone, however large the levels above it) */
+		if (k.skip >= H2_TEXTURE_CHUNK_BYTES && !k.reduce_log2 && !getenv("HALO_H2_NO_CHUNK_SKIP") && !k.failed)
 		{
 			unsigned long passed = k.skip / H2_TEXTURE_CHUNK_BYTES;
 
@@ -1876,42 +1889,68 @@ H2_ALIGN static void *texture_read(
 			chunk inflated, the reference) */
 			k.skip -= passed * H2_TEXTURE_CHUNK_BYTES;
 		}
-		else
+		else if (!k.failed)
 			i = 0;
-		for (; i < chunks && !k.failed; i++)
 		{
-			long csize = (long)read_le32(entry + 4 + 4 * i);
-			z_stream stream;
+			unsigned char *chunk = NULL;
+			unsigned long chunk_capacity = 0;
 
-			if (csize < 0)
+			for (; i < chunks && !k.failed; i++)
 			{
-				sink_put(&k, entry + at, (unsigned long)-csize);
-				at += (unsigned long)-csize;
-				continue;
+				long csize = (long)read_le32(entry + 4 + 4 * i);
+				unsigned long bytes = (unsigned long)(csize < 0 ? -csize : csize);
+				z_stream stream;
+				boolean read;
+
+				if (bytes > chunk_capacity)
+				{
+					free(chunk);
+					chunk = malloc(bytes ? bytes : 1);
+					chunk_capacity = chunk ? bytes : 0;
+					if (!chunk)
+					{
+						resource_read_complaint("a texture not read: no memory for a %lu KB chunk of its entry", bytes / 1024);
+						break;
+					}
+				}
+				pthread_mutex_lock(&textures_lock);
+				read = file_read_at(cache->textures, reference + at, chunk, bytes);
+				pthread_mutex_unlock(&textures_lock);
+				if (!read)
+				{
+					resource_read_complaint("a texture not read: %lu bytes at %lu not read from textures.dat", size, reference);
+					break;
+				}
+				at += bytes;
+				if (csize < 0)
+				{
+					sink_put(&k, chunk, bytes);
+					continue;
+				}
+				memset(&stream, 0, sizeof(stream));
+				if (inflateInit(&stream) != Z_OK)
+					break;
+				stream.next_in = chunk;
+				stream.avail_in = (uInt)bytes;
+				do
+				{
+					stream.next_out = scratch;
+					stream.avail_out = 0x10000;
+					status = inflate(&stream, Z_NO_FLUSH);
+					sink_put(&k, scratch, 0x10000 - stream.avail_out);
+				} while (status == Z_OK && !k.failed);
+				/* (HALO_H2_DEBUG_CHUNKS=1: each chunk's bytes, compressed and
+				inflated - whether a level can be reached by chunk arithmetic) */
+				if (getenv("HALO_H2_DEBUG_CHUNKS"))
+					platform_log("h2 cache: textures.dat entry %lu (%lu bytes, %lu chunks): chunk %lu %ld -> %lu", reference, size,
+						chunks, i, csize, stream.total_out);
+				inflateEnd(&stream);
+				if (status != Z_STREAM_END)
+					break;
 			}
-			memset(&stream, 0, sizeof(stream));
-			if (inflateInit(&stream) != Z_OK)
-				break;
-			stream.next_in = entry + at;
-			stream.avail_in = (uInt)csize;
-			do
-			{
-				stream.next_out = scratch;
-				stream.avail_out = 0x10000;
-				status = inflate(&stream, Z_NO_FLUSH);
-				sink_put(&k, scratch, 0x10000 - stream.avail_out);
-			} while (status == Z_OK && !k.failed);
-			/* (HALO_H2_DEBUG_CHUNKS=1: each chunk's bytes, compressed and
-			inflated - whether a level can be reached by chunk arithmetic) */
-			if (getenv("HALO_H2_DEBUG_CHUNKS"))
-				platform_log("h2 cache: textures.dat entry %lu (%lu bytes, %lu chunks): chunk %lu %ld -> %lu", reference, size,
-					chunks, i, csize, stream.total_out);
-			inflateEnd(&stream);
-			if (status != Z_STREAM_END)
-				break;
-			at += (unsigned long)csize;
+			free(chunk);
 		}
-		buffer_free(cache, window, entry);
+		free(entry);
 		free(scratch);
 		free(k.sums);
 		if (i < chunks || k.failed || !k.done)
