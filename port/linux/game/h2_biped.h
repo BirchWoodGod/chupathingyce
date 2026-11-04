@@ -227,6 +227,14 @@ struct h2_biped_report
 /* the player models of the cache's shared map read (models, shaders,
 bitmaps given to the host, animations decoded); NULL if none could be or
 HALO_H2_NO_BIPEDS */
+/* (the make, piece H) the bipeds' animation graphs made ahead on a thread
+of their own over a view of cache, for h2_bipeds_gather to take where made
+from its very inputs; end: the thread joined, what was not taken let go */
+void h2_bipeds_graphs_ahead_begin(
+	struct h2_cache *cache);
+void h2_bipeds_graphs_ahead_end(
+	void);
+
 struct h2_bipeds *h2_bipeds_gather(
 	struct h2_biped_host const *host);
 

@@ -2063,20 +2063,21 @@ H2_ALIGN static void vertices_spill(struct h2_biped_host const *host, struct mad
 	}
 }
 
-H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made_biped *biped, long model_tag)
+/* a render model's nodes as the made biped has them (collapsed to the
+renderer's): model_make's first step, and the graphs made ahead's
+(graphs_ahead) - the one reading for both; FALSE if not a model of nodes */
+H2_ALIGN static boolean model_nodes_read(struct h2_cache *cache, struct made_biped *biped, long model_tag, struct h2_cache_tag *model)
 {
-	struct h2_cache *cache = host->cache;
 	struct h2_cache_tag t;
-	long count, i, j;
-	unsigned long nodes, regions, groups, materials;
-	short section_geometry[MAXIMUM_SECTIONS];
+	long count, i;
+	unsigned long nodes;
 
 	if (!h2_cache_tag_get(cache, model_tag, &t) || t.group_tag != 'mode' ||
 		!h2_cache_block(cache, t.address + H2_MODE_NODES, H2_MODE_NODE_SIZE, &count, &nodes) || count < 1 || count > MAXIMUM_NODES)
 	{
 		return FALSE;
 	}
-	/* nodes */
+	*model = t;
 	biped->node_count = (short)count;
 	for (i = 0; i < count; i++)
 	{
@@ -2103,6 +2104,20 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 	biped->h2_node_count = biped->node_count;
 	node_links(biped->node_parent, biped->node_count, biped->node_child, biped->node_sibling);
 	node_collapse(biped);
+	return TRUE;
+}
+
+H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made_biped *biped, long model_tag)
+{
+	struct h2_cache *cache = host->cache;
+	struct h2_cache_tag t;
+	long count, i, j;
+	unsigned long regions, groups, materials;
+	short section_geometry[MAXIMUM_SECTIONS];
+
+	/* nodes */
+	if (!model_nodes_read(cache, biped, model_tag, &t))
+		return FALSE;
 	/* shaders, by material */
 	for (i = 0; i < MAXIMUM_MATERIALS; i++)
 		biped->material_shader[i] = NONE;
@@ -3481,7 +3496,7 @@ static short overshield_count = 0;
 /* whether Halo 2's biped flies, as biped_write makes it fly: a vehicle its
 AI flies (the Enforcer), a biped whose physics say so (a Sentinel's
 flying flag, 0x10) or the Drone */
-H2_ALIGN static boolean biped_flies(struct h2_biped_host const *host, struct made_biped const *biped)
+H2_ALIGN static boolean biped_flies_in(struct h2_cache *cache, struct made_biped const *biped)
 {
 	struct h2_cache_tag t;
 	unsigned char const *h;
@@ -3489,13 +3504,18 @@ H2_ALIGN static boolean biped_flies(struct h2_biped_host const *host, struct mad
 
 	if (!strcmp(biped->name, "bugger"))
 		return TRUE;
-	if (biped->h2_biped_tag == NONE || !h2_cache_tag_get(host->cache, biped->h2_biped_tag, &t))
+	if (biped->h2_biped_tag == NONE || !h2_cache_tag_get(cache, biped->h2_biped_tag, &t))
 		return FALSE;
 	if (biped->h2_group == 'vehi')
-		return t.size >= 0x204 && h2_cache_at(host->cache, t.address, 0x204) != NULL;
-	if (t.size < physics + 0x94 || !(h = h2_cache_at(host->cache, t.address, physics + 0x94)))
+		return t.size >= 0x204 && h2_cache_at(cache, t.address, 0x204) != NULL;
+	if (t.size < physics + 0x94 || !(h = h2_cache_at(cache, t.address, physics + 0x94)))
 		return FALSE;
 	return (read32(h + physics) & 0x10) != 0;
+}
+
+H2_ALIGN static boolean biped_flies(struct h2_biped_host const *host, struct made_biped const *biped)
+{
+	return biped_flies_in(host->cache, biped);
 }
 
 /* a made biped's own values Halo 2's, on its root o: its shape (collision
@@ -3896,6 +3916,214 @@ static unsigned long heap_in_use(void)
 
 /* ---------- public code */
 
+/* ---------- the bipeds' graphs made ahead (piece H: the make's load time)
+
+A biped's animation graph is the most of its gather (h2_graph_make: Halo 2's
+animations made this engine's, a second of Lockout's make on Vita3K), and
+depends on nothing but the map, the biped's Halo 2 graph and its model's
+nodes. h2_bipeds_graphs_ahead_begin, as the make begins, makes each biped's
+graph on a thread of its own over a view of the map (h2_cache_open_view)
+while the make's thread gathers the rest; the gather takes one only if it
+was made from the very graph, nodes (names, parents, poses, bit for bit)
+and flight the gather's own are - else it makes it as before. Graphs not
+taken are let go at h2_bipeds_graphs_ahead_end. HALO_H2_GRAPHS_AHEAD=0:
+none; on by default. */
+enum
+{
+	GRAPHS_AHEAD_VIEW_BUDGET = 4 * 1024 * 1024,
+	GRAPHS_AHEAD_STACK_BYTES = 1024 * 1024
+};
+
+struct graph_ahead
+{
+	int wanted, done;               /* (done: atomic, the thread's) */
+	long jmad_tag;
+	short node_count;
+	int flies;
+	char names[MAXIMUM_NODES][32];
+	struct h2_animation_pose defaults[MAXIMUM_NODES];
+	short parents[MAXIMUM_NODES];
+	struct h2_graph *graph;
+};
+
+#include <pthread.h>
+
+boolean h2_level_switch(char const *name, boolean default_on);
+unsigned long long vita_host_time_us(void);
+
+static pthread_mutex_t graphs_ahead_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t graphs_ahead_made = PTHREAD_COND_INITIALIZER;
+
+static struct
+{
+	boolean running;
+	pthread_t thread;
+	struct h2_cache *view;
+	struct graph_ahead *items;      /* NUMBER_OF_H2_BIPEDS */
+	struct made_biped *scratch;
+	unsigned long long started, finished;
+	long made, taken;
+} graphs_ahead;
+
+H2_ALIGN static void graph_ahead_done(struct graph_ahead *g)
+{
+	pthread_mutex_lock(&graphs_ahead_lock);
+	__atomic_store_n(&g->done, 1, __ATOMIC_RELEASE);
+	pthread_cond_broadcast(&graphs_ahead_made);
+	pthread_mutex_unlock(&graphs_ahead_lock);
+}
+
+/* (the thread) the graph of each biped the gather would make, as it would */
+H2_ALIGN static void *graphs_ahead_thread(void *argument)
+{
+	struct h2_cache *cache = graphs_ahead.view;
+	struct made_biped *biped = graphs_ahead.scratch;
+	short b, e;
+
+	(void)argument;
+	for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
+	{
+		struct graph_ahead *g = &graphs_ahead.items[b];
+		struct h2_cache_tag t, hlmt, model;
+		long hlmt_tag;
+		char why[160];
+
+		if (!g->wanted)
+		{
+			graph_ahead_done(g);
+			continue;
+		}
+		memset(biped, 0, sizeof(*biped));
+		snprintf(biped->name, sizeof(biped->name), "%s", biped_sources[b].name);
+		biped->h2_group = biped_sources[b].group;
+		biped->h2_biped_tag = h2_bipeds_made_from(cache, b);
+		if (biped->h2_biped_tag == NONE || !h2_cache_tag_get(cache, biped->h2_biped_tag, &t) ||
+			(hlmt_tag = h2_cache_reference(cache, t.address + 0x34)) == NONE || !h2_cache_tag_get(cache, hlmt_tag, &hlmt) ||
+			!model_nodes_read(cache, biped, h2_cache_reference(cache, hlmt.address), &model) || biped->node_count > RENDERER_NODES)
+		{
+			g->wanted = FALSE;
+			graph_ahead_done(g);
+			continue;
+		}
+		g->jmad_tag = h2_cache_reference(cache, hlmt.address + 0x10);
+		g->node_count = biped->node_count;
+		g->flies = biped_flies_in(cache, biped);
+		memcpy(g->names, biped->node_names, sizeof(g->names[0]) * (size_t)g->node_count);
+		memcpy(g->defaults, biped->node_default, sizeof(g->defaults[0]) * (size_t)g->node_count);
+		memcpy(g->parents, biped->node_parent, sizeof(g->parents[0]) * (size_t)g->node_count);
+		/* (one an earlier biped's graph will stand for - the same graph and
+		skeleton -: not made twice) */
+		for (e = 0; e < b; e++)
+		{
+			struct graph_ahead const *f = &graphs_ahead.items[e];
+
+			if (f->wanted && f->jmad_tag == g->jmad_tag && f->node_count == g->node_count && f->flies == g->flies &&
+				!memcmp(f->names, g->names, sizeof(g->names[0]) * (size_t)g->node_count) &&
+				!memcmp(f->parents, g->parents, sizeof(g->parents[0]) * (size_t)g->node_count))
+			{
+				break;
+			}
+		}
+		if (e == b)
+		{
+			g->graph = h2_graph_make(cache, g->jmad_tag, (char const (*)[32])g->names, g->defaults, g->parents, g->node_count, g->flies,
+				why, sizeof(why));
+			if (g->graph)
+				graphs_ahead.made++;
+		}
+		graph_ahead_done(g);
+	}
+	graphs_ahead.finished = vita_host_time_us();
+	return NULL;
+}
+
+H2_ALIGN void h2_bipeds_graphs_ahead_begin(
+	struct h2_cache *cache)
+{
+	pthread_attr_t attributes;
+	short b;
+	int made;
+
+	h2_bipeds_graphs_ahead_end();
+	if (!cache || !h2_cache_is_mcc(cache) || getenv("HALO_H2_NO_BIPEDS") || !h2_level_switch("HALO_H2_GRAPHS_AHEAD", TRUE))
+		return;
+	graphs_ahead.items = calloc(NUMBER_OF_H2_BIPEDS, sizeof(*graphs_ahead.items));
+	graphs_ahead.scratch = calloc(1, sizeof(*graphs_ahead.scratch));
+	graphs_ahead.view = graphs_ahead.items && graphs_ahead.scratch ? h2_cache_open_view(cache, GRAPHS_AHEAD_VIEW_BUDGET) : NULL;
+	if (!graphs_ahead.view)
+	{
+		h2_bipeds_graphs_ahead_end();
+		return;
+	}
+	/* (the bipeds the gather makes: h2_bipeds_gather's choice, a biped of
+	another's model left to it) */
+	for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
+	{
+		graphs_ahead.items[b].wanted = biped_sources[b].shares == NONE &&
+			!(getenv("HALO_H2_BIPEDS") && !strstr(getenv("HALO_H2_BIPEDS"), biped_sources[b].name)) &&
+			!(b >= H2_BIPED_FIRST_CAMPAIGN && (!strstr(h2_cache_scenario_path(cache), "\\solo\\") || getenv("HALO_H2_NO_AI_BIPEDS")));
+	}
+	graphs_ahead.started = vita_host_time_us();
+	pthread_attr_init(&attributes);
+	pthread_attr_setstacksize(&attributes, GRAPHS_AHEAD_STACK_BYTES);
+	made = pthread_create(&graphs_ahead.thread, &attributes, graphs_ahead_thread, NULL);
+	pthread_attr_destroy(&attributes);
+	if (made != 0)
+	{
+		h2_bipeds_graphs_ahead_end();
+		return;
+	}
+	graphs_ahead.running = TRUE;
+}
+
+/* (the gather) biped b's graph made ahead, if made from these very inputs
+(then the gather's: read through its open); NULL: make it */
+H2_ALIGN static struct h2_graph *graphs_ahead_take(short b, struct h2_cache *cache, struct made_biped const *biped)
+{
+	struct graph_ahead *g;
+	struct h2_graph *graph;
+
+	if (!graphs_ahead.running || b < 0 || b >= NUMBER_OF_H2_BIPEDS)
+		return NULL;
+	g = &graphs_ahead.items[b];
+	pthread_mutex_lock(&graphs_ahead_lock);
+	while (!__atomic_load_n(&g->done, __ATOMIC_ACQUIRE))
+		pthread_cond_wait(&graphs_ahead_made, &graphs_ahead_lock);
+	pthread_mutex_unlock(&graphs_ahead_lock);
+	if (!g->wanted || !g->graph || g->jmad_tag != biped->h2_jmad_tag || g->node_count != biped->node_count ||
+		g->flies != biped->flies || memcmp(g->names, biped->node_names, sizeof(g->names[0]) * (size_t)g->node_count) ||
+		memcmp(g->defaults, biped->node_default, sizeof(g->defaults[0]) * (size_t)g->node_count) ||
+		memcmp(g->parents, biped->node_parent, sizeof(g->parents[0]) * (size_t)g->node_count))
+	{
+		return NULL;
+	}
+	graph = g->graph;
+	g->graph = NULL;
+	h2_graph_cache_set(graph, cache);
+	graphs_ahead.taken++;
+	return graph;
+}
+
+H2_ALIGN void h2_bipeds_graphs_ahead_end(
+	void)
+{
+	short b;
+
+	if (graphs_ahead.running)
+	{
+		pthread_join(graphs_ahead.thread, NULL);
+		platform_log("h2 bipeds: the graphs made ahead: %ld made, %ld taken, in %.0f ms on their own thread",
+			graphs_ahead.made, graphs_ahead.taken, (graphs_ahead.finished - graphs_ahead.started) / 1000.0);
+	}
+	for (b = 0; graphs_ahead.items && b < NUMBER_OF_H2_BIPEDS; b++)
+		h2_graph_free(graphs_ahead.items[b].graph);
+	free(graphs_ahead.items);
+	free(graphs_ahead.scratch);
+	if (graphs_ahead.view)
+		h2_cache_close(graphs_ahead.view);
+	memset(&graphs_ahead, 0, sizeof(graphs_ahead));
+}
+
 H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 	struct h2_biped_host const *host)
 {
@@ -4147,8 +4375,13 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 		if (biped->graph_of != b)
 			platform_log("h2 bipeds: %s: plays %s's graph", biped->name, bipeds->bipeds[biped->graph_of].name);
 		else
-			biped->graph = h2_graph_make(host->cache, biped->h2_jmad_tag, (char const (*)[32])biped->node_names, biped->node_default,
-				biped->node_parent, biped->node_count, biped->flies, why, sizeof(why));
+		{
+			/* (made ahead on another thread, from these very nodes: taken) */
+			biped->graph = graphs_ahead_take(b, host->cache, biped);
+			if (!biped->graph)
+				biped->graph = h2_graph_make(host->cache, biped->h2_jmad_tag, (char const (*)[32])biped->node_names, biped->node_default,
+					biped->node_parent, biped->node_count, biped->flies, why, sizeof(why));
+		}
 		/* (a graph none of whose animations this engine plays - Lord Hood's:
 		his face's alone, his cutscenes' their own graphs, h2_cinematics.c -:
 		an earlier biped's of the same skeleton by its nodes' names, the

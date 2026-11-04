@@ -18685,6 +18685,9 @@ H2_ALIGN static boolean level_make(
 	}
 	/* (its inflated chunks in the memory window, not the C heap) */
 	h2_cache_segment_memory(build->cache, window_alloc, window_free);
+	/* (the bipeds' animation graphs made meanwhile on a thread of their own:
+	h2_biped.h, piece H) */
+	h2_bipeds_graphs_ahead_begin(build->cache);
 	/* (a campaign level - its scenario has no netgame items - has every
 	structure BSP made, and room for its instances' sceneries) */
 	{
@@ -18771,6 +18774,7 @@ H2_ALIGN static boolean level_make(
 	biped_context.build = build;
 	biped_host_make(&biped_host, &biped_context);
 	bipeds = h2_bipeds_gather(&biped_host);
+	h2_bipeds_graphs_ahead_end();
 	h2ai = h2_ai_gather(build->cache);
 	h2p_mark("bipeds and AI");
 	HEAP_SAMPLE();
@@ -22599,6 +22603,7 @@ for their entries) */
 	ok = TRUE;
 
 done:
+	h2_bipeds_graphs_ahead_end();
 	if (dl.records)
 		free(dl.records);
 	if (dl.params)
