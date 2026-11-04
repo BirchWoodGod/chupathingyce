@@ -1984,6 +1984,13 @@ long scenario_tags_load(
 
 				h2_bipeds_overshields_map_loaded();
 			}
+			/* port: a Halo 2 level's globals' player values, from its Halo 2
+			map (port/linux/game/h2_biped.c) */
+			{
+				extern void h2_bipeds_globals_map_loaded(char const *map_name);
+
+				h2_bipeds_globals_map_loaded(stripped_scenario_name);
+			}
 #endif
 		}
 		/* port: a map refused is closed for the next to open */
