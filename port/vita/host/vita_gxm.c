@@ -425,6 +425,11 @@ static struct
 	scenes the interface began again (another target drawn between, or a
 	scene's draw limit), for the report */
 	int interface_active;
+	/* (the interface drawn in the scene at 100%, no layer: its draws into
+	the back buffer with no depth buffer, as the layer's display has none -
+	HUD widgets were depth-rejected against the 3D picture, Ben's Turf) */
+	int interface_in_scene;
+	unsigned long interface_in_scene_source;
 	unsigned long interface_source;
 	unsigned int interface_scenes_again;
 	/* the interface layer (interface_layer_ready): a 960x544 target of
@@ -3234,6 +3239,8 @@ void vgxm_set_targets(unsigned long color, unsigned long depth)
 		color = DISPLAY_TARGET;
 		depth = 0;
 	}
+	else if (gxm.interface_in_scene && color && color == gxm.interface_in_scene_source)
+		depth = 0;
 	gxm.wanted_color = color;
 	gxm.wanted_depth = depth;
 }
@@ -6327,6 +6334,8 @@ void vgxm_interface_begin(unsigned long color_target)
 	if (interface_full_scale(source))
 	{
 		gxm.interface_full_frames++;
+		gxm.interface_in_scene = 1;
+		gxm.interface_in_scene_source = color_target;
 		return;
 	}
 	if (gxm.in_scene)
@@ -6473,6 +6482,7 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 	}
 	gxm.interface_active = 0;
 	gxm.interface_layer = 0;
+	gxm.interface_in_scene = 0;
 	{
 		/* (the frame is all the GPU's now: frame_timing) */
 		unsigned int now = (unsigned int)sceKernelGetProcessTimeWide(), slot = gxm.frame % FRAME_TIMING_SLOTS;
