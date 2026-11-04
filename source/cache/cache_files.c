@@ -1851,6 +1851,15 @@ long scenario_tags_load(
 				}
 				cache_file_globals.header.tag_data_size = (long)made_size;
 			}
+			/* port: a Halo 2 level's models and animations made again from
+			its MCC map and compared with its own, HALO_H2_MODELS_AT_LOAD=1
+			(port/linux/game/h2_models_load.inc) - before the tag check, which
+			corrects some of them */
+			{
+				extern void h2_models_map_loaded(char const *map_name);
+
+				h2_models_map_loaded(stripped_scenario_name);
+			}
 #endif
 			if (!cache_file_tag_header_verify(
 				tag_cache_base_address,
@@ -2061,14 +2070,6 @@ long scenario_tags_load(
 				extern void h2_bipeds_globals_map_loaded(char const *map_name);
 
 				h2_bipeds_globals_map_loaded(stripped_scenario_name);
-			}
-			/* port: a Halo 2 level's models and animations made again from
-			its MCC map, HALO_H2_MODELS_AT_LOAD=1 (port/linux/game/
-			h2_models_load.inc) */
-			{
-				extern void h2_models_map_loaded(char const *map_name);
-
-				h2_models_map_loaded(stripped_scenario_name);
 			}
 #endif
 		}

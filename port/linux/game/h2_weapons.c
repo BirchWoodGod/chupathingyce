@@ -5017,6 +5017,10 @@ H2_ALIGN static void h2w_light_read(struct h2_cache *cache, long weapon)
 	}
 }
 
+/* (h2_models_load.inc) the weapons gathered for their models at load: no
+HUD file made, no textures compressed - the level's are its own */
+static boolean h2w_gather_models_only = FALSE;
+
 H2_ALIGN static void h2_weapons_gather(struct build *build)
 {
 	long k;
@@ -5129,6 +5133,8 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		h2w_powerup_materials = FALSE;
 	}
 	h2_vehicles_gather(build);
+	if (h2w_gather_models_only)
+		return;
 	h2_hud_make(build);
 	/* (their textures DXT1, 256 a side: the multiplayer cache's room) */
 	h2w_textures_compress(build, first_bitmap, 256);
