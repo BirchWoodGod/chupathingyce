@@ -62,6 +62,7 @@ Halo 2's quaternions turn the other way to this engine's
 #include "items/weapon_definitions.h"
 #include "items/h2_weapon_fields.h"
 #include "cache/cache_files.h"
+#include "cache/physical_memory_map.h"
 #include "tag_files/tag_files.h"
 #include "h2_damage.h"
 #include "h2_vehicle_damage.h"
@@ -4103,6 +4104,154 @@ H2_ALIGN static void h2w_heat_read(struct h2_cache *cache, unsigned long address
 		w->heat[i] = h2w_read_real(cache, address + 0x150 + 4 * i);
 }
 
+/* a Halo 2 weapon's (its weap at address) values - its magazine, trigger,
+barrels, projectile and damage, heat, age, melee, zoom, aim assist,
+movement penalties, first-person offset: what h2_weapons_write writes of it
+that is not a model, graph, sound or effect - read as a level is made and
+as one is loaded (h2_weapons_map_loaded) */
+H2_ALIGN static void h2w_weapon_values_read(struct h2_cache *cache, unsigned long address, long kind, struct h2w_weapon *w)
+{
+	struct h2_cache_tag model_tag;
+	long i, count;
+	unsigned long block;
+
+	/* its fields: magazine (0x2C0), trigger (0x2C8), barrel (0x2D0) */
+	if (h2_cache_block(cache, address + 0x2C0, 0x5C, &count, &block) && count > 0)
+	{
+		w->rounds_initial = h2w_read_short(cache, block + 6);
+		w->rounds_maximum = h2w_read_short(cache, block + 8);
+		w->rounds_loaded = h2w_read_short(cache, block + 0xA);
+		w->rounds_held = h2w_read_short(cache, block + 0xC);
+		w->reload_time = h2w_read_real(cache, block + 0x10);
+		w->rounds_reloaded = h2w_read_short(cache, block + 0x14);
+		{
+			long box_count;
+			unsigned long boxes;
+
+			if (h2_cache_block(cache, block + 0x54, 0xC, &box_count, &boxes) && box_count > 0)
+			{
+				w->rounds_box = h2w_read_short(cache, boxes);
+				w->ammo_tag = h2_cache_reference(cache, boxes + 4);
+			}
+		}
+	}
+	w->ready_time = h2w_read_real(cache, address + 0x13C);
+	w->ground_scale = h2w_read_real(cache, address + 0xC4);
+	if (h2_cache_block(cache, address + 0x2C8, 0x40, &count, &block) && count > 0)
+		w->trigger_behavior = h2w_read_short(cache, block + 6);
+	h2w_barrels_read(cache, address, w);
+	if (w->barrel)
+	{
+		long projectile;
+
+		block = w->barrel;
+
+		w->barrel_flags = h2_cache_read32(cache, block);
+		w->rounds_per_second = h2w_read_real(cache, block + 4);
+		w->rounds_per_second_maximum = h2w_read_real(cache, block + 8);
+		w->rate_times[0] = h2w_read_real(cache, block + 0xC);
+		w->rate_times[1] = h2w_read_real(cache, block + 0x10);
+		w->burst_shots = h2w_read_short(cache, block + 0x1C);
+		w->burst_recovery = h2w_read_real(cache, block + 0x20);
+		w->error_angle[0] = h2w_read_real(cache, block + 0x74);
+		w->error_angle[1] = h2w_read_real(cache, block + 0x78);
+		w->error_times[0] = h2w_read_real(cache, block + 0x38);
+		w->error_times[1] = h2w_read_real(cache, block + 0x3C);
+		w->error_minimum = h2w_read_real(cache, block + 0x70);
+		h2w_barrel_rules_read(cache, w);
+		w->projectiles_per_shot = h2w_read_short(cache, block + 0x6A);
+		w->rounds_between_tracers = h2w_read_short(cache, block + 0x2E);
+		w->heat_per_round = h2w_read_real(cache, block + 0xA4);
+		w->age_per_round = h2w_read_real(cache, block + 0xA8);
+		for (i = 0; i < 3; i++)
+			w->barrel_offset[i] = h2w_read_real(cache, block + 0x7C + 4 * i);
+		w->distribution_angle = h2w_read_real(cache, block + 0x6C);
+		projectile = h2_cache_reference(cache, block + 0x8C);
+		h2w_projectile_read(cache, projectile, &w->projectiles[0]);
+		if (w->second_barrel_index != NONE)
+		{
+			unsigned long barrels = w->barrel - 0xEC * (unsigned long)w->barrel_index;
+
+			h2w_projectile_read(cache, h2_cache_reference(cache, barrels + 0xEC * (unsigned long)w->second_barrel_index + 0x8C),
+				&w->projectiles[1]);
+		}
+		if (projectile != NONE && h2_cache_tag_get(cache, projectile, &model_tag))
+		{
+			long damage = h2_cache_reference(cache, model_tag.address + 0x148);
+			struct h2_cache_tag d;
+
+			w->projectile_range = h2w_read_real(cache, model_tag.address + 0xE0);
+			w->projectile_gravity = h2w_read_real(cache, model_tag.address + 0x164);
+			w->projectile_velocity[0] = h2w_read_real(cache, model_tag.address + 0x17C);
+			w->projectile_velocity[1] = h2w_read_real(cache, model_tag.address + 0x180);
+			if (damage != NONE && h2_cache_tag_get(cache, damage, &d))
+			{
+				w->damage_tag = damage;
+				w->damage[0] = h2w_read_real(cache, d.address + 0x1C);
+				w->damage[1] = h2w_read_real(cache, d.address + 0x20);
+				w->damage[2] = h2w_read_real(cache, d.address + 0x24);
+				w->damage_acceleration = h2w_read_real(cache, d.address + 0x40);
+				w->damage_flags = h2_cache_read32(cache, d.address + 0x14);
+			}
+		}
+	}
+	h2w_heat_read(cache, address, w);
+	for (i = 0; i < 4; i++)
+		w->age_penalties[i] = h2w_read_real(cache, address + 0x254 + 4 * i);
+	/* its melee: the damage pyramid (0x1B0 width, 0x1B4 height, 0x1B8
+	depth: the width and height its extents at that depth in world units -
+	the kit's angles stored as tan(angle) x depth -, used halved over five
+	rays each way as unit_object_type.cpp function_cf3d0 does, units.c), its first hit's damage (0x1BC) and its lunge's (0x1EC) */
+	for (i = 0; i < 3; i++)
+		w->melee_pyramid[i] = h2w_read_real(cache, address + 0x1B0 + 4 * i);
+	for (i = 0; i < 2; i++)
+	{
+		long damage = h2_cache_reference(cache, address + (i ? 0x1EC : 0x1BC));
+		float *hit = i ? w->lunge_hit : w->melee_hit;
+		struct h2_cache_tag d;
+
+		hit[0] = hit[1] = hit[2] = hit[3] = 0.0f;
+		w->hit_tags[i] = NONE;
+		w->hit_flags[i] = 0;
+		if (damage != NONE && h2_cache_tag_get(cache, damage, &d))
+		{
+			w->hit_tags[i] = damage;
+			hit[0] = h2w_read_real(cache, d.address + 0x1C);
+			hit[1] = h2w_read_real(cache, d.address + 0x20);
+			hit[2] = h2w_read_real(cache, d.address + 0x24);
+			hit[3] = h2w_read_real(cache, d.address + 0x40);
+			w->hit_flags[i] = h2_cache_read32(cache, d.address + 0x14);
+		}
+	}
+	/* (a sword's lunge: at its aim assist's target - Halo 2's
+	unknown_14b560.cpp: the target's autoaim level full, within the autoaim
+	angle 0x208 and range 0x20C) */
+	if (h2w_kinds[kind].sword)
+	{
+		w->lunge_angle = h2w_read_real(cache, address + 0x208);
+		w->lunge_range = h2w_read_real(cache, address + 0x20C);
+	}
+	w->zoom_levels = h2w_read_short(cache, address + 0x1FE);
+	/* (Halo 2's weapon flags: "can be dual wielded" bit 22) */
+	{
+		unsigned char const *f = h2_cache_at(cache, address + 0x12C, 4);
+
+		w->h2_flags = f ? read32(f) : 0;
+	}
+	w->zoom[0] = h2w_read_real(cache, address + 0x200);
+	w->zoom[1] = h2w_read_real(cache, address + 0x204);
+	w->autoaim[0] = h2w_read_real(cache, address + 0x208);
+	w->autoaim[1] = h2w_read_real(cache, address + 0x20C);
+	w->magnetism[0] = h2w_read_real(cache, address + 0x210);
+	w->magnetism[1] = h2w_read_real(cache, address + 0x214);
+	w->deviation = h2w_read_real(cache, address + 0x218);
+	w->movement_penalized = h2w_read_short(cache, address + 0x22C);
+	w->movement_penalty[0] = h2w_read_real(cache, address + 0x230);
+	w->movement_penalty[1] = h2w_read_real(cache, address + 0x234);
+	for (i = 0; i < 3; i++)
+		w->first_person_offset[i] = h2w_read_real(cache, address + 0x308 + 4 * i);
+}
+
 H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kind)
 {
 	struct h2_cache *cache = build->cache;
@@ -4222,129 +4371,7 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 				w->first_person_elite.model = NONE;
 		}
 	}
-	/* its fields: magazine (0x2C0), trigger (0x2C8), barrel (0x2D0) */
-	if (h2_cache_block(cache, t.address + 0x2C0, 0x5C, &count, &block) && count > 0)
-	{
-		w->rounds_initial = h2w_read_short(cache, block + 6);
-		w->rounds_maximum = h2w_read_short(cache, block + 8);
-		w->rounds_loaded = h2w_read_short(cache, block + 0xA);
-		w->rounds_held = h2w_read_short(cache, block + 0xC);
-		w->reload_time = h2w_read_real(cache, block + 0x10);
-		w->rounds_reloaded = h2w_read_short(cache, block + 0x14);
-		{
-			long box_count;
-			unsigned long boxes;
-
-			if (h2_cache_block(cache, block + 0x54, 0xC, &box_count, &boxes) && box_count > 0)
-			{
-				w->rounds_box = h2w_read_short(cache, boxes);
-				w->ammo_tag = h2_cache_reference(cache, boxes + 4);
-			}
-		}
-	}
-	w->ready_time = h2w_read_real(cache, t.address + 0x13C);
-	w->ground_scale = h2w_read_real(cache, t.address + 0xC4);
-	if (h2_cache_block(cache, t.address + 0x2C8, 0x40, &count, &block) && count > 0)
-		w->trigger_behavior = h2w_read_short(cache, block + 6);
-	h2w_barrels_read(cache, t.address, w);
-	if (w->barrel)
-	{
-		long projectile;
-
-		block = w->barrel;
-
-		w->barrel_flags = h2_cache_read32(cache, block);
-		w->rounds_per_second = h2w_read_real(cache, block + 4);
-		w->rounds_per_second_maximum = h2w_read_real(cache, block + 8);
-		w->rate_times[0] = h2w_read_real(cache, block + 0xC);
-		w->rate_times[1] = h2w_read_real(cache, block + 0x10);
-		w->burst_shots = h2w_read_short(cache, block + 0x1C);
-		w->burst_recovery = h2w_read_real(cache, block + 0x20);
-		w->error_angle[0] = h2w_read_real(cache, block + 0x74);
-		w->error_angle[1] = h2w_read_real(cache, block + 0x78);
-		w->error_times[0] = h2w_read_real(cache, block + 0x38);
-		w->error_times[1] = h2w_read_real(cache, block + 0x3C);
-		w->error_minimum = h2w_read_real(cache, block + 0x70);
-		h2w_barrel_rules_read(cache, w);
-		w->projectiles_per_shot = h2w_read_short(cache, block + 0x6A);
-		w->rounds_between_tracers = h2w_read_short(cache, block + 0x2E);
-		w->heat_per_round = h2w_read_real(cache, block + 0xA4);
-		w->age_per_round = h2w_read_real(cache, block + 0xA8);
-		for (i = 0; i < 3; i++)
-			w->barrel_offset[i] = h2w_read_real(cache, block + 0x7C + 4 * i);
-		w->distribution_angle = h2w_read_real(cache, block + 0x6C);
-		projectile = h2_cache_reference(cache, block + 0x8C);
-		h2w_projectile_read(cache, projectile, &w->projectiles[0]);
-		if (w->second_barrel_index != NONE)
-		{
-			unsigned long barrels = w->barrel - 0xEC * (unsigned long)w->barrel_index;
-
-			h2w_projectile_read(cache, h2_cache_reference(cache, barrels + 0xEC * (unsigned long)w->second_barrel_index + 0x8C),
-				&w->projectiles[1]);
-		}
-		if (projectile != NONE && h2_cache_tag_get(cache, projectile, &model_tag))
-		{
-			long damage = h2_cache_reference(cache, model_tag.address + 0x148);
-			struct h2_cache_tag d;
-
-			w->projectile_range = h2w_read_real(cache, model_tag.address + 0xE0);
-			w->projectile_gravity = h2w_read_real(cache, model_tag.address + 0x164);
-			w->projectile_velocity[0] = h2w_read_real(cache, model_tag.address + 0x17C);
-			w->projectile_velocity[1] = h2w_read_real(cache, model_tag.address + 0x180);
-			if (damage != NONE && h2_cache_tag_get(cache, damage, &d))
-			{
-				w->damage_tag = damage;
-				w->damage[0] = h2w_read_real(cache, d.address + 0x1C);
-				w->damage[1] = h2w_read_real(cache, d.address + 0x20);
-				w->damage[2] = h2w_read_real(cache, d.address + 0x24);
-				w->damage_acceleration = h2w_read_real(cache, d.address + 0x40);
-				w->damage_flags = h2_cache_read32(cache, d.address + 0x14);
-			}
-		}
-	}
-	h2w_heat_read(cache, t.address, w);
-	for (i = 0; i < 4; i++)
-		w->age_penalties[i] = h2w_read_real(cache, t.address + 0x254 + 4 * i);
-	/* its melee: the damage pyramid (0x1B0 width, 0x1B4 height, 0x1B8
-	depth: the width and height its extents at that depth in world units -
-	the kit's angles stored as tan(angle) x depth -, used halved over five
-	rays each way as unit_object_type.cpp function_cf3d0 does, units.c), its first hit's damage (0x1BC) and its lunge's (0x1EC) */
-	for (i = 0; i < 3; i++)
-		w->melee_pyramid[i] = h2w_read_real(cache, t.address + 0x1B0 + 4 * i);
-	for (i = 0; i < 2; i++)
-	{
-		long damage = h2_cache_reference(cache, t.address + (i ? 0x1EC : 0x1BC));
-		float *hit = i ? w->lunge_hit : w->melee_hit;
-		struct h2_cache_tag d;
-
-		hit[0] = hit[1] = hit[2] = hit[3] = 0.0f;
-		w->hit_tags[i] = NONE;
-		w->hit_flags[i] = 0;
-		if (damage != NONE && h2_cache_tag_get(cache, damage, &d))
-		{
-			w->hit_tags[i] = damage;
-			hit[0] = h2w_read_real(cache, d.address + 0x1C);
-			hit[1] = h2w_read_real(cache, d.address + 0x20);
-			hit[2] = h2w_read_real(cache, d.address + 0x24);
-			hit[3] = h2w_read_real(cache, d.address + 0x40);
-			w->hit_flags[i] = h2_cache_read32(cache, d.address + 0x14);
-		}
-	}
-	/* (a sword's lunge: at its aim assist's target - Halo 2's
-	unknown_14b560.cpp: the target's autoaim level full, within the autoaim
-	angle 0x208 and range 0x20C) */
-	if (h2w_kinds[kind].sword)
-	{
-		w->lunge_angle = h2w_read_real(cache, t.address + 0x208);
-		w->lunge_range = h2w_read_real(cache, t.address + 0x20C);
-	}
-	w->zoom_levels = h2w_read_short(cache, t.address + 0x1FE);
-	/* (Halo 2's weapon flags: "can be dual wielded" bit 22) */
-	{
-		unsigned char const *f = h2_cache_at(cache, t.address + 0x12C, 4);
-
-		w->h2_flags = f ? read32(f) : 0;
-	}
+	h2w_weapon_values_read(cache, t.address, kind, w);
 	/* its firing effects' sounds (its first barrel's firing effects, 0xE4
 	of the barrel, 0x34 each, the firing effect a reference at 4) */
 	{
@@ -4363,18 +4390,6 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 			}
 		}
 	}
-	w->zoom[0] = h2w_read_real(cache, t.address + 0x200);
-	w->zoom[1] = h2w_read_real(cache, t.address + 0x204);
-	w->autoaim[0] = h2w_read_real(cache, t.address + 0x208);
-	w->autoaim[1] = h2w_read_real(cache, t.address + 0x20C);
-	w->magnetism[0] = h2w_read_real(cache, t.address + 0x210);
-	w->magnetism[1] = h2w_read_real(cache, t.address + 0x214);
-	w->deviation = h2w_read_real(cache, t.address + 0x218);
-	w->movement_penalized = h2w_read_short(cache, t.address + 0x22C);
-	w->movement_penalty[0] = h2w_read_real(cache, t.address + 0x230);
-	w->movement_penalty[1] = h2w_read_real(cache, t.address + 0x234);
-	for (i = 0; i < 3; i++)
-		w->first_person_offset[i] = h2w_read_real(cache, t.address + 0x308 + 4 * i);
 	if (getenv("HALO_H2_DEBUG"))
 	{
 		fprintf(stderr, "h2 weapons: %s: world model %ld (%ld nodes, %ld markers), first person %ld (%ld nodes, %ld markers), "
@@ -6355,14 +6370,20 @@ read from its MCC map, as h2_weapons_write writes a level's: each made
 weapon (h2\\weapons\\<name>, with triggers) its Halo 2 weapon's. Nothing for
 a level that is not Halo 2's. HALO_H2_WEAPON_FIELDS_CHECK=1: in a session
 that made the level, each compared with the made table's */
+H2_ALIGN static void h2w_weapon_root_values_write(struct region *r, unsigned long root, struct h2w_weapon const *w);
+
 void h2_weapon_fields_map_loaded(char const *map_name)
 {
 	char const *directory = map_name ? h2_maps_directory_of(map_name) : NULL;
 	char const *off = getenv("HALO_H2_WEAPON_FIELDS_READER");
+	char const *values_off = getenv("HALO_H2_WEAPON_VALUES_READER");
+	/* (HALO_H2_WEAPON_VALUES_READER=0: the level's own values, as made) */
+	boolean values = !(values_off && !strcmp(values_off, "0"));
 	struct h2_cache *cache;
 	struct h2w_weapon *w;
+	struct region loaded;
 	char why[160];
-	long kind, count = 0, checked = 0, differ = 0;
+	long kind, count = 0, checked = 0, differ = 0, values_written = 0;
 
 	h2w_loaded_count = NONE;
 	if (off && !strcmp(off, "0"))
@@ -6376,6 +6397,12 @@ void h2_weapon_fields_map_loaded(char const *map_name)
 			map_name, why);
 		return;
 	}
+	/* (the loaded tags as a region: each tag's root at its address less the
+	tag cache's - pointers there are the tags' own, relocated) */
+	memset(&loaded, 0, sizeof(loaded));
+	loaded.b.data = (unsigned char *)physical_memory_get_tag_cache_base_address();
+	loaded.b.size = loaded.b.capacity = (unsigned long)TAG_CACHE_SIZE;
+	loaded.link = (unsigned long)loaded.b.data;
 	w = malloc(sizeof(*w));
 	for (kind = 0; w && kind < (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])) && count < H2W_MAXIMUM_WEAPONS; kind++)
 	{
@@ -6402,12 +6429,41 @@ void h2_weapon_fields_map_loaded(char const *map_name)
 		tag = h2_cache_tag_find(cache, 'weap', h2w_kinds[kind].h2);
 		if (tag == NONE || !h2_cache_tag_get(cache, tag, &t))
 			continue;
+		/* (as h2w_weapon_make begins it, then its values) */
 		memset(w, 0, sizeof(*w));
-		h2w_barrels_read(cache, t.address, w);
-		if (w->barrel)
-			h2w_barrel_rules_read(cache, w);
-		h2w_heat_read(cache, t.address, w);
+		w->kind = kind;
+		w->h2_tag = tag;
+		w->base_weapon = NONE;
+		w->ammo_tag = w->ammo_slot = NONE;
+		w->damage_tag = w->hit_tags[0] = w->hit_tags[1] = NONE;
+		h2w_projectile_read(cache, NONE, &w->projectiles[0]);
+		h2w_projectile_read(cache, NONE, &w->projectiles[1]);
+		snprintf(w->name, sizeof(w->name), "%s", tag_short_name(h2w_kinds[kind].h2));
+		h2w_weapon_values_read(cache, t.address, kind, w);
 		h2w_fields_fill(&h2w_loaded_fields[count], w, made);
+		/* its values written again on the loaded tags (the level's file
+		may be of an older builder: a value fixed here needs no new level) */
+		if (values)
+		{
+			unsigned char *root = (unsigned char *)weapon_definition_get(made);
+			/* (HALO_H2_WEAPON_VALUES_CHECK=1: the bytes it changed - none on a
+			level this builder made) */
+			unsigned char *before = getenv("HALO_H2_WEAPON_VALUES_CHECK") ? malloc(sizeof(struct weapon_definition)) : NULL;
+
+			if (before)
+				memcpy(before, root, sizeof(struct weapon_definition));
+			h2w_weapon_root_values_write(&loaded, (unsigned long)root - loaded.link, w);
+			values_written++;
+			if (before)
+			{
+				long changed = 0, b;
+
+				for (b = 0; b < (long)sizeof(struct weapon_definition); b++)
+					changed += before[b] != root[b];
+				platform_log("h2 weapon values: check: %s: %ld bytes of its root changed", name, changed);
+				free(before);
+			}
+		}
 		if (getenv("HALO_H2_WEAPON_FIELDS_CHECK"))
 		{
 			long i;
@@ -6440,7 +6496,8 @@ void h2_weapon_fields_map_loaded(char const *map_name)
 
 		for (i = 0; i < (size_t)count * sizeof(h2w_loaded_fields[0]); i++)
 			hash = (hash ^ p[i]) * 16777619UL;
-		platform_log("h2 weapon fields: %s: %ld weapons' fields read from its map (table %08lx)", map_name, count, hash);
+		platform_log("h2 weapon fields: %s: %ld weapons' fields read from its map (table %08lx), %ld weapons' values written",
+			map_name, count, hash, values_written);
 	}
 	if (getenv("HALO_H2_WEAPON_FIELDS_CHECK"))
 		platform_log("h2 weapon fields: check: %ld of the made table's %ld compared, %ld differ", checked, h2w_fields_count, differ);
@@ -6825,6 +6882,85 @@ H2_ALIGN static void h2w_loops_attach(struct region *r, unsigned long root, long
 	}
 }
 
+/* a made weapon's own values Halo 2's (h2w_weapon_values_read): its item
+scale, zoom, aim assist, movement penalties, heat and age - written as a
+level is made and again as one is loaded (h2_weapons_map_loaded), the same
+writes: none of them reads what another wrote */
+H2_ALIGN static void h2w_weapon_root_values_write(struct region *r, unsigned long root, struct h2w_weapon const *w)
+{
+	/* (lying in a multiplayer game at its own size: the game engine
+	draws an item there at its item scale, the kit's 1.8 - Halo 2 does
+	not; HALO_H2_ITEM_KIT_SCALE keeps it, a test's) */
+	if (!getenv("HALO_H2_ITEM_KIT_SCALE"))
+	{
+		/* (Halo 2's multiplayer on-ground scale, weap @C4; the game
+		engine accepts 0.5 to 3) */
+		float scale = w->ground_scale >= 0.5f && w->ground_scale <= 3.0f ? w->ground_scale : 1.0f;
+
+		if (getenv("HALO_H2_WEAPON_LOG"))
+			platform_log("h2 weapon fields: %s on-ground scale %.2f -> %.2f", w->name,
+				readf(region_at(r, root + offsetof(struct weapon_definition, item.scale))), scale);
+		writef(region_at(r, root + offsetof(struct weapon_definition, item.scale)), scale);
+	}
+	/* (its zoom Halo 2's - none where it has none: the magnum on the
+	kit's pistol and the Brute Shot on its rocket launcher zoomed as their
+	stand-ins do; Halo 2's have no zoom) */
+	if (getenv("HALO_H2_WEAPON_LOG") && w->zoom_levels <= 0 &&
+		(short)read16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count))) > 0)
+	{
+		platform_log("h2 weapon fields: %s zoom levels %d -> 0 (Halo 2's has none)", w->name,
+			(short)read16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count))));
+	}
+	write16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count)), w->zoom_levels > 0 ? w->zoom_levels : 0);
+	if (w->zoom_levels > 0)
+	{
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_magnification_minimum)), w->zoom[0]);
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_magnification_maximum)), w->zoom[1]);
+	}
+	writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.autoaim_angle)), w->autoaim[0]);
+	writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.autoaim_distance)), w->autoaim[1]);
+	writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.magnetism_angle)), w->magnetism[0]);
+	writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.magnetism_distance)), w->magnetism[1]);
+	writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.deviation_angle)), w->deviation);
+	/* (its movement penalties Halo 2's - none for any multiplayer weapon,
+	where the kit's rocket launcher's 0.25 stayed on the rocket launcher
+	and the Brute Shot) */
+	if (getenv("HALO_H2_WEAPON_LOG"))
+		platform_log("h2 weapon fields: %s movement penalty %.2f %.2f -> %.2f %.2f (mode %d)", w->name,
+			readf(region_at(r, root + offsetof(struct weapon_definition, weapon.forward_movement_penalty))),
+			readf(region_at(r, root + offsetof(struct weapon_definition, weapon.sideways_movement_penalty))),
+			w->movement_penalty[0], w->movement_penalty[1], w->movement_penalized);
+	writef(region_at(r, root + offsetof(struct weapon_definition, weapon.forward_movement_penalty)), w->movement_penalty[0]);
+	writef(region_at(r, root + offsetof(struct weapon_definition, weapon.sideways_movement_penalty)), w->movement_penalty[1]);
+	/* heat (Halo 2's plasma weapons) */
+	if (w->heat[1] > 0.0f)
+	{
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.heat_recovery_threshold)), w->heat[0]);
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.heat_overheated_threshold)), w->heat[1]);
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.heat_detonation_threshold)), w->heat[2]);
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.overheated_explosion_fraction)), w->heat[3]);
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.heat_loss_per_second)), w->heat[4]);
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.heat_illumination)), w->heat[5]);
+	}
+	/* its battery (Halo 2's battery weapons: no magazine rounds, an age
+	a shot - the plasma rifle, the Sentinel Beam): the age's penalties
+	Halo 2's, and its "cannot fire at maximum age" (bit 11 in both
+	games) - a dead Sentinel Beam does not fire */
+	if (w->rounds_loaded <= 0 && w->age_per_round > 0.0f)
+	{
+		unsigned long flags = read32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)));
+
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.age_heat_recovery_penalty)), w->age_penalties[0]);
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.age_rate_of_fire_penalty)), w->age_penalties[1]);
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.age_misfire_start)), w->age_penalties[2]);
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.age_misfire_chance)), w->age_penalties[3]);
+		flags &= ~FLAG(_weapon_cannot_fire_at_maximum_age_bit);
+		if (w->h2_flags & FLAG(_weapon_cannot_fire_at_maximum_age_bit))
+			flags |= FLAG(_weapon_cannot_fire_at_maximum_age_bit);
+		write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)), flags);
+	}
+}
+
 H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first,
 	unsigned long scenario_root)
 {
@@ -7078,20 +7214,6 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		root = h2w_tag_copy(r, base_root, sizeof(struct weapon_definition), 'weap');
 		if (r->b.failed)
 			break;
-		/* (lying in a multiplayer game at its own size: the game engine
-		draws an item there at its item scale, the kit's 1.8 - Halo 2 does
-		not; HALO_H2_ITEM_KIT_SCALE keeps it, a test's) */
-		if (!getenv("HALO_H2_ITEM_KIT_SCALE"))
-		{
-			/* (Halo 2's multiplayer on-ground scale, weap @C4; the game
-			engine accepts 0.5 to 3) */
-			float scale = w->ground_scale >= 0.5f && w->ground_scale <= 3.0f ? w->ground_scale : 1.0f;
-
-			if (getenv("HALO_H2_WEAPON_LOG"))
-				platform_log("h2 weapon fields: %s on-ground scale %.2f -> %.2f", w->name,
-					readf(region_at(r, root + offsetof(struct weapon_definition, item.scale))), scale);
-			writef(region_at(r, root + offsetof(struct weapon_definition, item.scale)), scale);
-		}
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 20), r->link + root);
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 4), 'item');
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 8), 'obje');
@@ -7201,63 +7323,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			else
 				region_reference(r, root + offsetof(struct weapon_definition, weapon.overheated_effect), 0, 0xFFFFFFFFUL);
 		}
-		/* (its zoom Halo 2's - none where it has none: the magnum on the
-		kit's pistol and the Brute Shot on its rocket launcher zoomed as their
-		stand-ins do; Halo 2's have no zoom) */
-		if (getenv("HALO_H2_WEAPON_LOG") && w->zoom_levels <= 0 &&
-			(short)read16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count))) > 0)
-		{
-			platform_log("h2 weapon fields: %s zoom levels %d -> 0 (Halo 2's has none)", w->name,
-				(short)read16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count))));
-		}
-		write16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count)), w->zoom_levels > 0 ? w->zoom_levels : 0);
-		if (w->zoom_levels > 0)
-		{
-			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_magnification_minimum)), w->zoom[0]);
-			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_magnification_maximum)), w->zoom[1]);
-		}
-		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.autoaim_angle)), w->autoaim[0]);
-		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.autoaim_distance)), w->autoaim[1]);
-		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.magnetism_angle)), w->magnetism[0]);
-		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.magnetism_distance)), w->magnetism[1]);
-		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.deviation_angle)), w->deviation);
-		/* (its movement penalties Halo 2's - none for any multiplayer weapon,
-		where the kit's rocket launcher's 0.25 stayed on the rocket launcher
-		and the Brute Shot) */
-		if (getenv("HALO_H2_WEAPON_LOG"))
-			platform_log("h2 weapon fields: %s movement penalty %.2f %.2f -> %.2f %.2f (mode %d)", w->name,
-				readf(region_at(r, root + offsetof(struct weapon_definition, weapon.forward_movement_penalty))),
-				readf(region_at(r, root + offsetof(struct weapon_definition, weapon.sideways_movement_penalty))),
-				w->movement_penalty[0], w->movement_penalty[1], w->movement_penalized);
-		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.forward_movement_penalty)), w->movement_penalty[0]);
-		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.sideways_movement_penalty)), w->movement_penalty[1]);
-		/* heat (Halo 2's plasma weapons) */
-		if (w->heat[1] > 0.0f)
-		{
-			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.heat_recovery_threshold)), w->heat[0]);
-			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.heat_overheated_threshold)), w->heat[1]);
-			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.heat_detonation_threshold)), w->heat[2]);
-			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.overheated_explosion_fraction)), w->heat[3]);
-			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.heat_loss_per_second)), w->heat[4]);
-			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.heat_illumination)), w->heat[5]);
-		}
-		/* its battery (Halo 2's battery weapons: no magazine rounds, an age
-		a shot - the plasma rifle, the Sentinel Beam): the age's penalties
-		Halo 2's, and its "cannot fire at maximum age" (bit 11 in both
-		games) - a dead Sentinel Beam does not fire */
-		if (w->rounds_loaded <= 0 && w->age_per_round > 0.0f)
-		{
-			unsigned long flags = read32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)));
-
-			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.age_heat_recovery_penalty)), w->age_penalties[0]);
-			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.age_rate_of_fire_penalty)), w->age_penalties[1]);
-			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.age_misfire_start)), w->age_penalties[2]);
-			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.age_misfire_chance)), w->age_penalties[3]);
-			flags &= ~FLAG(_weapon_cannot_fire_at_maximum_age_bit);
-			if (w->h2_flags & FLAG(_weapon_cannot_fire_at_maximum_age_bit))
-				flags |= FLAG(_weapon_cannot_fire_at_maximum_age_bit);
-			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)), flags);
-		}
+		h2w_weapon_root_values_write(r, root, w);
 		/* magazine */
 		magazines = h2w_block_copy(r, root + offsetof(struct weapon_definition, weapon.magazines), sizeof(struct weapon_magazine_definition));
 		if (magazines && w->rounds_loaded > 0)
