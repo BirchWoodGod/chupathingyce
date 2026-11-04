@@ -115,6 +115,7 @@ once: no image is held past its own texture (feat/h2-direct-hud-menu) */
 static struct
 {
 	h2_menu_texture_proc proc;
+	h2_menu_lazy_proc lazy;
 	void *context;
 	/* (what is made: H2_MENU_MADE_... - the bitmaps' textures; the lobby's art's; none, the level's own bitmaps
 	drawn) */
@@ -132,7 +133,8 @@ H2_ALIGN static long h2m_hand_over(struct build *build, long made)
 	b = &build->bitmaps[made];
 	/* (the lobby: its textures are the art's, h2m_art_add; none: the level's
 	own bitmaps are drawn) */
-	if (h2m_texture.what != H2_MENU_MADE_TEXTURES)
+	if (h2m_texture.what != H2_MENU_MADE_TEXTURES &&
+		!(h2m_texture.what == H2_MENU_MADE_LAZY && !strncmp(b->path, "h2\\menu\\font ", 13)))
 		;
 	else if (b->format == 11 && b->pixels && b->pixels_size == (unsigned long)b->width * b->height * 4 &&
 		h2m_texture.proc(h2m_texture.context, b->path, b->width, b->height, b->pixels))
@@ -151,18 +153,16 @@ H2_ALIGN static long h2m_hand_over(struct build *build, long made)
 /* an image kept for the art file: its canvas (linear A8R8G8B8), halved
 while larger than 1024 (the frame's 2048: it is drawn at most ~1700
 pixels across) */
-H2_ALIGN static void h2m_art_add(char const *path, unsigned char const *canvas, unsigned long width, unsigned long height)
+H2_ALIGN static unsigned char *h2m_halved(unsigned char const *canvas, unsigned long width, unsigned long height,
+	unsigned long *out_width, unsigned long *out_height)
 {
-	struct h2m_art *art;
 	unsigned char *pixels;
 	unsigned long x, y, w = width, h = height, step = 1;
 
-	if ((h2m.at_load && !h2m.lobby) || h2m.art_count >= (long)NUMBEROF(h2m.art))
-		return;
 	while (w > 1024 || h > 1024)
 		w /= 2, h /= 2, step *= 2;
 	if (!w || !h || !(pixels = malloc(w * h * 4)))
-		return;
+		return NULL;
 	for (y = 0; y < h; y++)
 	{
 		for (x = 0; x < w; x++)
@@ -178,6 +178,21 @@ H2_ALIGN static void h2m_art_add(char const *path, unsigned char const *canvas, 
 				pixels[4 * (y * w + x) + c] = (unsigned char)(sum[c] / (step * step));
 		}
 	}
+	*out_width = w;
+	*out_height = h;
+	return pixels;
+}
+
+H2_ALIGN static void h2m_art_add(char const *path, unsigned char const *canvas, unsigned long width, unsigned long height)
+{
+	struct h2m_art *art;
+	unsigned char *pixels;
+	unsigned long w, h;
+
+	if ((h2m.at_load && !h2m.lobby) || h2m.art_count >= (long)NUMBEROF(h2m.art))
+		return;
+	if (!(pixels = h2m_halved(canvas, width, height, &w, &h)))
+		return;
 	/* (the lobby's made at load: a texture now, as the art file's image is
 	read) */
 	if (h2m.at_load)
@@ -199,46 +214,25 @@ H2_ALIGN static void h2m_art_add(char const *path, unsigned char const *canvas, 
 	art->pixels = pixels;
 }
 
-/* an image of a Halo 2 bitmap made a bitmap tag of the level (A8R8G8B8 on
-a power-of-two canvas, swizzled; its own size the corner of it): its index
-among the build's bitmaps (NONE: not), its tag's name in path */
-H2_ALIGN static long h2m_image(struct build *build, long bitmap_tag, short image, char *path, long path_size,
-	unsigned short *width, unsigned short *height, unsigned short *canvas_width, unsigned short *canvas_height)
+/* an image of a Halo 2 bitmap on a power-of-two canvas, linear A8R8G8B8
+(X8R8G8B8 made opaque), its own size the corner of it: its sizes, and
+(canvas not NULL) the canvas, calloc'd here; FALSE if it cannot be made */
+H2_ALIGN static boolean h2m_canvas(struct build *build, long bitmap_tag, short image, unsigned long *width, unsigned long *height,
+	unsigned long *canvas_width, unsigned long *canvas_height, unsigned char **canvas)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t;
-	long count, i, made;
+	long count;
 	unsigned long images, reference, size, got = 0, w, h, cw, ch, y;
 	unsigned char const *header;
 	unsigned short format;
-	unsigned char *pixels, *canvas, *out;
+	unsigned char *pixels, *made;
 
-	/* (named by its folder and its own name: the list skins' "arrows" are
-	several bitmaps) */
-	{
-		char const *name = bitmap_tag != NONE ? h2_cache_tag_name(cache, bitmap_tag) : "";
-		char const *last = strrchr(name, '\\');
-		long end = last ? (long)(last - name) : 0, start = end;
-
-		while (start > 0 && name[start - 1] != '\\')
-			start--;
-		snprintf(path, (size_t)path_size, "h2\\menu\\%.*s%s%.30s#%d", (int)MIN(16, end - start), name + start,
-			end > start ? "_" : "", last ? last + 1 : name, image);
-	}
-	for (i = 0; i < h2m.count && !h2m.fresh; i++)
-	{
-		if (h2m.images[i].bitmap_tag == bitmap_tag && h2m.images[i].image == image)
-		{
-			*width = h2m.images[i].width, *height = h2m.images[i].height;
-			*canvas_width = h2m.images[i].canvas_width, *canvas_height = h2m.images[i].canvas_height;
-			return h2m.images[i].made;
-		}
-	}
-	if (bitmap_tag == NONE || h2m.count >= (long)NUMBEROF(h2m.images) || !h2_cache_tag_get(cache, bitmap_tag, &t) ||
+	if (bitmap_tag == NONE || !h2_cache_tag_get(cache, bitmap_tag, &t) ||
 		!h2_cache_block(cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images) || image < 0 || image >= count ||
 		!(header = h2_cache_at(cache, images + IMAGE_SIZE(build) * image, IMAGE_SIZE(build))))
 	{
-		return NONE;
+		return FALSE;
 	}
 	w = (unsigned short)read16(header + 4);
 	h = (unsigned short)read16(header + 6);
@@ -248,36 +242,27 @@ H2_ALIGN static long h2m_image(struct build *build, long bitmap_tag, short image
 	if (!w || !h || w > H2M_MAXIMUM_IMAGE || h > H2M_MAXIMUM_IMAGE || !(format == 10 || format == 11))
 	{
 		platform_log("h2 menu: %s: image %d %lux%lu format %d not made", h2_cache_tag_name(cache, bitmap_tag), image, w, h, format);
-		return NONE;
+		return FALSE;
 	}
 	for (cw = 1; cw < w; cw *= 2)
 		;
 	for (ch = 1; ch < h; ch *= 2)
 		;
-	/* (made at load with no texture of it wanted - the main menu scene's,
-	whose level's own bitmaps are drawn; the lobby's not kept for its art -:
-	its place and size alone, no pixels read) */
-	if (h2m.at_load && (h2m_texture.what == H2_MENU_MADE_NONE || (h2m_texture.what == H2_MENU_MADE_ART && !h2m.keep)))
-	{
-		made = bitmap_made(build, path, (unsigned short)cw, (unsigned short)ch, 11, 0, 0, NULL, cw * ch * 4);
-		goto recorded;
-	}
+	*width = w, *height = h, *canvas_width = cw, *canvas_height = ch;
+	if (!canvas)
+		return TRUE;
 	if (!(pixels = h2_cache_texture_read(cache, reference, size, &got)) || got < w * h * 4)
 	{
 		free(pixels);
-		return NONE;
+		return FALSE;
 	}
-	canvas = calloc(cw * ch * 4, 1);
-	out = malloc(cw * ch * 4);
-	if (!canvas || !out)
+	if (!(made = calloc(cw * ch * 4, 1)))
 	{
 		free(pixels);
-		free(canvas);
-		free(out);
-		return NONE;
+		return FALSE;
 	}
 	for (y = 0; y < h; y++)
-		memcpy(canvas + 4 * (y * cw), pixels + 4 * (y * w), 4 * w);
+		memcpy(made + 4 * (y * cw), pixels + 4 * (y * w), 4 * w);
 	/* (a test: HALO_H2_DUMP_BITMAPS=1 writes the image, B8G8R8A8, to
 	t:\h2\dump\menu_width_height_name.raw) */
 	if (getenv("HALO_H2_DUMP_BITMAPS"))
@@ -301,7 +286,65 @@ H2_ALIGN static long h2m_image(struct build *build, long bitmap_tag, short image
 		unsigned long k;
 
 		for (k = 0; k < cw * ch; k++)
-			canvas[4 * k + 3] = 255;
+			made[4 * k + 3] = 255;
+	}
+	*canvas = made;
+	return TRUE;
+}
+
+/* an image of a Halo 2 bitmap made a bitmap tag of the level (A8R8G8B8 on
+a power-of-two canvas, swizzled; its own size the corner of it): its index
+among the build's bitmaps (NONE: not), its tag's name in path */
+H2_ALIGN static long h2m_image(struct build *build, long bitmap_tag, short image, char *path, long path_size,
+	unsigned short *width, unsigned short *height, unsigned short *canvas_width, unsigned short *canvas_height)
+{
+	struct h2_cache *cache = build->cache;
+	long i, made;
+	unsigned long w, h, cw, ch;
+	unsigned char *canvas = NULL, *out;
+	boolean lazy;
+
+	/* (named by its folder and its own name: the list skins' "arrows" are
+	several bitmaps) */
+	{
+		char const *name = bitmap_tag != NONE ? h2_cache_tag_name(cache, bitmap_tag) : "";
+		char const *last = strrchr(name, '\\');
+		long end = last ? (long)(last - name) : 0, start = end;
+
+		while (start > 0 && name[start - 1] != '\\')
+			start--;
+		snprintf(path, (size_t)path_size, "h2\\menu\\%.*s%s%.30s#%d", (int)MIN(16, end - start), name + start,
+			end > start ? "_" : "", last ? last + 1 : name, image);
+	}
+	for (i = 0; i < h2m.count && !h2m.fresh; i++)
+	{
+		if (h2m.images[i].bitmap_tag == bitmap_tag && h2m.images[i].image == image)
+		{
+			*width = h2m.images[i].width, *height = h2m.images[i].height;
+			*canvas_width = h2m.images[i].canvas_width, *canvas_height = h2m.images[i].canvas_height;
+			return h2m.images[i].made;
+		}
+	}
+	if (h2m.count >= (long)NUMBEROF(h2m.images))
+		return NONE;
+	/* (made at load with no texture of it now - the main menu scene's and
+	the lobby's, made when first drawn (h2_menu_image_make); the lobby's not
+	kept for its art, not at all -: its place and size alone, no pixels
+	read) */
+	lazy = h2m.at_load && (h2m_texture.what == H2_MENU_MADE_LAZY || (h2m_texture.what == H2_MENU_MADE_ART && !h2m.fresh));
+	if (!h2m_canvas(build, bitmap_tag, image, &w, &h, &cw, &ch, lazy ? NULL : &canvas))
+		return NONE;
+	if (lazy)
+	{
+		if (h2m_texture.lazy && (h2m_texture.what == H2_MENU_MADE_LAZY || h2m.keep))
+			h2m_texture.lazy(h2m_texture.context, path, h2_cache_name(cache), bitmap_tag, image, h2m_texture.what == H2_MENU_MADE_ART);
+		made = bitmap_made(build, path, (unsigned short)cw, (unsigned short)ch, 11, 0, 0, NULL, cw * ch * 4);
+		goto recorded;
+	}
+	if (!(out = malloc(cw * ch * 4)))
+	{
+		free(canvas);
+		return NONE;
 	}
 	if (h2m.keep)
 		h2m_art_add(path, canvas, cw, ch);
@@ -1867,21 +1910,19 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	FILE *file;
 	long k;
 
+	/* (HALO_H2_MENU_AT_LOAD: the menu, its bitmaps and the lobby's art are
+	made from the map when they are wanted - nothing of the menu in the
+	level: no menu file, no art file, no bitmaps; a main menu's screens'
+	images alone were tens of MB of it) */
+	if (h2_level_switch("HALO_H2_MENU_AT_LOAD", H2_LEVEL_MENU_AT_LOAD_DEFAULT))
+	{
+		platform_log("h2 menu: none in %s: made at load (HALO_H2_MENU_AT_LOAD)", h2_cache_name(cache));
+		return;
+	}
 	memset(&h2m, 0, sizeof(h2m));
 	if (!(menu = calloc(1, sizeof(*menu))))
 		return;
 	h2_menu_make_into(build, menu);
-	/* (HALO_H2_MENU_AT_LOAD: the menu and the lobby's art are made from the
-	map when they are wanted - no menu file, no art file; the menu's bitmaps
-	stay in the level as before) */
-	if (h2_level_switch("HALO_H2_MENU_AT_LOAD", H2_LEVEL_MENU_AT_LOAD_DEFAULT))
-	{
-		platform_log("h2 menu: no %s.h2menu%s: made at load (HALO_H2_MENU_AT_LOAD)", h2_cache_name(cache),
-			h2m_main_menu(build) ? " nor .h2art" : "");
-		h2m_art_free();
-		free(menu);
-		return;
-	}
 	h2_level_folder_create();
 	snprintf(path, sizeof(path), "%s\\%s.h2menu", H2_LEVEL_FOLDER, h2_cache_name(cache));
 	if ((file = fopen(path, "wb")) != NULL)
@@ -1924,14 +1965,16 @@ panes and fonts' pages, or the main menu's screens' (mainmenu.map: the main
 menu scene's, and the lobby's) - A8R8G8B8 on a power-of-two canvas, linear
 (the texture's own order; the level's tags hold them swizzled) - handed to
 `texture` as it is made, its pixels let go once it returns (what:
-H2_MENU_MADE_TEXTURES every bitmap's; _ART the lobby's alone - mainmenu.map's
-lobby screen, the game shell's background and the fonts, as the art file
-holds them, halved past 1024; _NONE none, the level's own bitmaps drawn -
-the main menu scene's, whose screens' images are tens of MB); FALSE when
+H2_MENU_MADE_TEXTURES every bitmap's; _LAZY the fonts' - the main menu
+scene's, whose screens' images are tens of MB: each image handed to `lazy`,
+its map, tag and image, to be made when it is first drawn
+(h2_menu_image_make); _ART the lobby's: its fonts', and its art's images -
+mainmenu.map's lobby screen and the game shell's background, as the art file
+holds them, halved past 1024 - to `lazy` as _LAZY's); FALSE when
 anything fails (the textures given so far the caller's to let go), and the
 level's own file and bitmaps are used */
 H2_ALIGN boolean h2_menu_make_loaded(char const *map_name, short what, struct h2_menu_file *menu, h2_menu_texture_proc texture,
-	void *context, long *image_count)
+	h2_menu_lazy_proc lazy, void *context, long *image_count)
 {
 	char const *directory = map_name ? h2_maps_directory_of(map_name) : NULL;
 	char why[160];
@@ -1969,6 +2012,7 @@ H2_ALIGN boolean h2_menu_make_loaded(char const *map_name, short what, struct h2
 	memset(&h2m, 0, sizeof(h2m));
 	memset(&h2m_texture, 0, sizeof(h2m_texture));
 	h2m_texture.proc = texture;
+	h2m_texture.lazy = lazy;
 	h2m_texture.context = context;
 	h2m_texture.what = what;
 	h2m.at_load = TRUE;
@@ -1977,8 +2021,8 @@ H2_ALIGN boolean h2_menu_make_loaded(char const *map_name, short what, struct h2
 	h2m.at_load = FALSE;
 	h2m.lobby = FALSE;
 	h2m_art_free();
-	ok = build->bitmap_count > 0 && !h2m_texture.failed && (what == H2_MENU_MADE_NONE ? TRUE : what == H2_MENU_MADE_ART ?
-		h2m_texture.given > 0 : h2m_texture.given == build->bitmap_count);
+	ok = build->bitmap_count > 0 && !h2m_texture.failed && (what == H2_MENU_MADE_TEXTURES ? h2m_texture.given == build->bitmap_count :
+		h2m_texture.given > 0);
 	*image_count = h2m_texture.given;
 	if (ok)
 		platform_log("h2 menu: %s: %ld bitmaps, %lu KB, made at load from the MCC map (no file)", map_name, h2m_texture.given,
@@ -1998,6 +2042,57 @@ H2_ALIGN boolean h2_menu_make_loaded(char const *map_name, short what, struct h2
 		free(build->bitmaps);
 	free(build);
 	h2_cache_close(cache);
+	return ok;
+}
+
+/* (h2_menu.c) an MCC map opened for menu images made when first drawn,
+on the game thread: its inflated pieces to a budget in the memory window,
+let go at the close (as h2_menu_make_loaded's); NULL if not */
+H2_ALIGN struct h2_cache *h2_menu_image_cache_open(char const *map_name)
+{
+	char const *directory = map_name ? h2_maps_directory_of(map_name) : NULL;
+	char why[160];
+	struct h2_cache *cache;
+
+	if (!directory || !(cache = h2_cache_open(directory, map_name, why, sizeof(why))))
+		return NULL;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	h2_cache_segment_memory(cache, h2_level_window_alloc, h2_level_window_free);
+	h2_cache_segment_budget(cache, 2048UL * 1024UL);
+#endif
+	return cache;
+}
+
+H2_ALIGN void h2_menu_image_cache_close(struct h2_cache *cache)
+{
+	h2_cache_close(cache);
+}
+
+/* (h2_menu.c) one menu image made as h2_menu_make_loaded would have made it
+- the canvas h2m_image makes; halve: as the lobby's art file holds it - and
+handed to texture under path: FALSE if not */
+H2_ALIGN boolean h2_menu_image_make(struct h2_cache *cache, long bitmap_tag, short image, boolean halve, char const *path,
+	h2_menu_texture_proc texture, void *context)
+{
+	struct build build;
+	unsigned long w, h, cw, ch, hw, hh;
+	unsigned char *canvas = NULL, *halved = NULL;
+	boolean ok;
+
+	memset(&build, 0, sizeof(build));
+	build.cache = cache;
+	if (!cache || !h2m_canvas(&build, bitmap_tag, image, &w, &h, &cw, &ch, &canvas))
+		return FALSE;
+	if (halve && !(halved = h2m_halved(canvas, cw, ch, &hw, &hh)))
+	{
+		free(canvas);
+		return FALSE;
+	}
+	ok = halved ? texture(context, path, (unsigned short)hw, (unsigned short)hh, halved) :
+		texture(context, path, (unsigned short)cw, (unsigned short)ch, canvas);
+	if (halved)
+		free(halved);
+	free(canvas);
 	return ok;
 }
 
