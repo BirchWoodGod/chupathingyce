@@ -23318,8 +23318,13 @@ H2_ALIGN static boolean direct_make_run(char const *maps_directory, char const *
 		Sleep(2);
 	}
 	pthread_join(thread, NULL);
+#ifdef HALO_VITA
+	platform_log("h2 level: %s: made on its own thread in %.0f ms, the game thread's longest wait %.0f ms", name,
+		(vita_host_time_us() - started) / 1000.0, longest / 1000.0);
+#else
 	platform_log("h2 level: %s: made on its own thread in %.0f ms (%.0f ms of its processor time), the game thread's longest "
 		"wait %.0f ms", name, (vita_host_time_us() - started) / 1000.0, job.cpu_ms, longest / 1000.0);
+#endif
 	return job.ok;
 }
 

@@ -141,11 +141,17 @@ int halo_mt_workers(void)
 	return pool.count;
 }
 
+/* (one batch at a time: a batch asked for by another thread while one is
+under way - the Halo 2 level's make runs on a thread of its own while the
+game thread draws the loading screen - runs on its caller alone) */
+static int pool_busy;
+static pthread_t pool_owner;
+
 void halo_mt_run(long count, void (*function)(void *context, long index), void *context)
 {
 	if (count <= 0)
 		return;
-	if (count == 1 || !halo_mt_workers())
+	if (count == 1 || !halo_mt_workers() || __atomic_exchange_n(&pool_busy, 1, __ATOMIC_ACQ_REL))
 	{
 		long index;
 
@@ -173,6 +179,7 @@ here: render_epoch.h) */
 		pthread_cond_wait(&pool.finished, &pool.lock);
 	pthread_mutex_unlock(&pool.lock);
 	__atomic_store_n(&halo_mt_parallel, 0, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&pool_busy, 0, __ATOMIC_RELEASE);
 }
 
 /* a batch begun on the workers alone, the caller going on (one at a time:
@@ -183,7 +190,7 @@ void halo_mt_start(long count, void (*function)(void *context, long index), void
 {
 	if (count <= 0)
 		return;
-	if (!halo_mt_workers())
+	if (!halo_mt_workers() || __atomic_exchange_n(&pool_busy, 1, __ATOMIC_ACQ_REL))
 	{
 		long index;
 
@@ -200,13 +207,15 @@ void halo_mt_start(long count, void (*function)(void *context, long index), void
 	pool.done = 0;
 	pool.generation++;
 	started_batch = 1;
+	pool_owner = pthread_self();
 	pthread_cond_broadcast(&pool.wake);
 	pthread_mutex_unlock(&pool.lock);
 }
 
 void halo_mt_wait(void)
 {
-	if (!started_batch)
+	/* (none begun, or begun by another thread: not this one's to finish) */
+	if (!started_batch || !pthread_equal(pool_owner, pthread_self()))
 		return;
 	/* (what no worker has taken yet, the caller's) */
 	run_items(pool.function, pool.context, pool.count_items);
@@ -216,6 +225,7 @@ void halo_mt_wait(void)
 	started_batch = 0;
 	pthread_mutex_unlock(&pool.lock);
 	__atomic_store_n(&halo_mt_parallel, 0, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&pool_busy, 0, __ATOMIC_RELEASE);
 }
 
 static void mt_pool_bench(int batches)
