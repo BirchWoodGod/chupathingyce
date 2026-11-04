@@ -56,6 +56,9 @@ boolean h2_world_enabled(void);
 /* a Halo 2 level resolved (h2_level.c): its world read from the map */
 void h2_world_level_resolved(char const *maps_directory, char const *name);
 
+/* (scenario.c) a structure BSP loaded: its world read with it */
+void h2_world_structure_bsp_loaded(void);
+
 /* the world of the structure BSP drawn now, or NULL (the level's own) */
 boolean h2_world_active(void);
 long h2_world_group_count(void);

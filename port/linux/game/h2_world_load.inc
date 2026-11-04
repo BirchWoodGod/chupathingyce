@@ -664,3 +664,12 @@ static void world_follow_level(void)
 	world_bsp = global_structure_bsp_index;
 	world_load(world_maps_directory, name, world_bsp < 0 ? 0 : world_bsp);
 }
+
+/* (scenario_switch_structure_bsp, the game's thread) the BSP just loaded:
+its world read now, with the level's load or the switch's, not at the
+first frame drawn (which still reads it if this did not) */
+void h2_world_structure_bsp_loaded(void)
+{
+	if (h2_world_enabled())
+		world_follow_level();
+}

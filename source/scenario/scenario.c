@@ -1303,6 +1303,16 @@ boolean scenario_switch_structure_bsp(
 #endif
 			scenario_globals->structure_bsp_index = structure_bsp_index;
 			global_structure_bsp_index = structure_bsp_index;
+#ifdef HALO_LINUX
+			{
+				/* (port) a Halo 2 level's world read from its map for the BSP
+				now loaded, here with the load rather than at its first frame
+				(h2_world.h; HALO_H2_NATIVE_BSP) */
+				void h2_world_structure_bsp_loaded(void);
+
+				h2_world_structure_bsp_loaded();
+			}
+#endif
 
 			if (had_old_structure_bsp)
 			{
