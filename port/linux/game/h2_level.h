@@ -70,6 +70,10 @@ enum
 	H2_LEVEL_MODELS_AT_LOAD_DEFAULT = 0,
 	H2_LEVEL_KIT_AT_LOAD_DEFAULT = 0,       /* HALO_H2_KIT_AT_LOAD: the kit's tags filled from h2kit.pack (A/B of this lane pending) */
 	H2_LEVEL_HUD_AT_LOAD_DEFAULT = 0,       /* HALO_H2_HUD_AT_LOAD: the HUD's sheets from the map (the HUD lane's) */
+	/* HALO_H2_MENU_AT_LOAD: the pause menu, the main menu's screens and the
+	lobby's art made from the map as they are wanted, their bitmaps textures
+	(feat/h2-direct-hud-menu: no .h2menu/.h2art) */
+	H2_LEVEL_MENU_AT_LOAD_DEFAULT = 0,
 	/* the made level's header (CACHE_HEADER_SIZE, 0x800): this builder's
 	fields 0x700-0x734 (0x704 the world's stamp), 0x738 the shared library's
 	identity (feat/h2-globals-direct), and the part table at 0x740: 'h2pt',

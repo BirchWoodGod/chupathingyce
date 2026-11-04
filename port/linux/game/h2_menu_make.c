@@ -98,6 +98,9 @@ static struct
 	/* (an image of another map's - a multiplayer map's picture -: made
 	afresh, not kept for reuse: its tag index is that map's) */
 	boolean fresh;
+	/* (the menu made at load, h2_menu_make_loaded: no art kept - the build's
+	bitmaps themselves are handed over) */
+	boolean at_load;
 	long art_count;
 	struct h2m_art { char path[64]; unsigned short width, height; unsigned char *pixels; } art[96];
 } h2m;
@@ -111,7 +114,7 @@ H2_ALIGN static void h2m_art_add(char const *path, unsigned char const *canvas, 
 	unsigned char *pixels;
 	unsigned long x, y, w = width, h = height, step = 1;
 
-	if (h2m.art_count >= (long)NUMBEROF(h2m.art))
+	if (h2m.at_load || h2m.art_count >= (long)NUMBEROF(h2m.art))
 		return;
 	while (w > 1024 || h > 1024)
 		w /= 2, h /= 2, step *= 2;
@@ -1616,16 +1619,36 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 }
 
 /* the menu file made: the main menu's map only */
-H2_ALIGN static void h2_menu_make(struct build *build)
+/* whether the build's map is Halo 2's main menu (mainmenu.map) */
+H2_ALIGN static boolean h2m_main_menu(struct build *build)
 {
-	struct h2_cache *cache = build->cache;
-	struct h2_menu_file *menu;
-	char fonts[1024], path[256];
-	boolean have_fonts;
-	FILE *file;
+	return !strcmp(h2_cache_scenario_path(build->cache), "scenarios\\ui\\mainmenu\\mainmenu");
+}
+
+/* the art kept for the main menu's art file let go */
+H2_ALIGN static void h2m_art_free(void)
+{
 	long k;
 
-	boolean main_menu = !strcmp(h2_cache_scenario_path(cache), "scenarios\\ui\\mainmenu\\mainmenu");
+	for (k = 0; k < h2m.art_count; k++)
+		free(h2m.art[k].pixels);
+	h2m.art_count = 0;
+}
+
+/* the menu made into `menu` from the build's map, its bitmaps the build's
+(bitmap_made: "h2\menu\..."): a level's pause screen and the HUD titles'
+fonts, or the main menu's screens (and its lobby's art kept in h2m.art, the
+caller's to write and free). The same for a level being made (its menu file
+written by h2_menu_make, below) and a level loaded (h2_menu_make_loaded: the
+menu and the bitmaps in memory, no file) */
+H2_ALIGN static void h2_menu_make_into(struct build *build, struct h2_menu_file *menu)
+{
+	struct h2_cache *cache = build->cache;
+	char fonts[1024];
+	boolean have_fonts, at_load = h2m.at_load;
+	long k;
+
+	boolean main_menu = h2m_main_menu(build);
 
 	/* (HALO_H2_HUD_STRINGS: the HUD's messages' strings logged, by id) */
 	if (getenv("HALO_H2_HUD_STRINGS"))
@@ -1645,8 +1668,7 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	}
 
 	memset(&h2m, 0, sizeof(h2m));
-	if (!(menu = calloc(1, sizeof(*menu))))
-		return;
+	h2m.at_load = at_load;
 	menu->signature = H2_MENU_FILE_SIGNATURE;
 	menu->version = H2_MENU_FILE_VERSION;
 	have_fonts = h2m_fonts_directory(build, fonts, sizeof(fonts));
@@ -1668,19 +1690,8 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 			h2m_font(build, menu, fonts, 2);
 			h2m_font(build, menu, fonts, 9);
 		}
-		h2_level_folder_create();
-		snprintf(path, sizeof(path), "%s\\%s.h2menu", H2_LEVEL_FOLDER, h2_cache_name(cache));
-		if ((file = fopen(path, "wb")) != NULL)
-		{
-			fwrite(menu, sizeof(*menu), 1, file);
-			fclose(file);
-		}
-		platform_log("h2 menu: the pause %s: %ld items, %ld bitmaps, %ld texts (%s)", h2m_screen_names[pause],
-			menu->screens[pause].item_count, menu->bitmap_count, menu->text_count, file ? path : "not written");
-		for (k = 0; k < h2m.art_count; k++)
-			free(h2m.art[k].pixels);
-		h2m.art_count = 0;
-		free(menu);
+		platform_log("h2 menu: the pause %s: %ld items, %ld bitmaps, %ld texts", h2m_screen_names[pause],
+			menu->screens[pause].item_count, menu->bitmap_count, menu->text_count);
 		return;
 	}
 	/* (the lobby and the game shell's background first, their images kept
@@ -1765,6 +1776,26 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 			platform_log("h2 menu: %s %s (%s)", wanted[w], h2_cache_tag_find(cache, 'wgit', wanted[w]) != NONE ? "is there" :
 				"is not there", h2_cache_name(cache));
 	}
+	platform_log("h2 menu: %ld bitmaps (%ld images), %ld texts, %ld fonts, %ld skins", menu->bitmap_count, h2m.count,
+		menu->text_count, menu->font_count, menu->skin_count);
+}
+
+/* (a level being made) its menu file, t:\h2\<map>.h2menu (one struct
+h2_menu_file), and the main menu's art file, t:\h2\<map>.h2art: "h2ar", its
+count, then each image's name (64), width and height (2 each) and A8R8G8B8
+pixels */
+H2_ALIGN static void h2_menu_make(struct build *build)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_menu_file *menu;
+	char path[256];
+	FILE *file;
+	long k;
+
+	memset(&h2m, 0, sizeof(h2m));
+	if (!(menu = calloc(1, sizeof(*menu))))
+		return;
+	h2_menu_make_into(build, menu);
 	h2_level_folder_create();
 	snprintf(path, sizeof(path), "%s\\%s.h2menu", H2_LEVEL_FOLDER, h2_cache_name(cache));
 	if ((file = fopen(path, "wb")) != NULL)
@@ -1772,10 +1803,13 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 		fwrite(menu, sizeof(*menu), 1, file);
 		fclose(file);
 	}
-	platform_log("h2 menu: %ld bitmaps (%ld images), %ld texts, %ld fonts, %ld skins (%s)", menu->bitmap_count, h2m.count,
-		menu->text_count, menu->font_count, menu->skin_count, file ? path : "not written");
-	/* (the art file, t:\h2\<map>.h2art: "h2ar", its count, then each
-	image's name (64), width and height (2 each) and A8R8G8B8 pixels) */
+	platform_log("h2 menu: %s %s", path, file ? "written" : "not written");
+	if (!h2m_main_menu(build))
+	{
+		h2m_art_free();
+		free(menu);
+		return;
+	}
 	snprintf(path, sizeof(path), "%s\\%s.h2art", H2_LEVEL_FOLDER, h2_cache_name(cache));
 	if ((file = fopen(path, "wb")) != NULL)
 	{
@@ -1793,10 +1827,103 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 		fclose(file);
 		platform_log("h2 menu: the lobby's art: %ld images, %lu KB (%s)", h2m.art_count, bytes / 1024, path);
 	}
-	for (k = 0; k < h2m.art_count; k++)
-		free(h2m.art[k].pixels);
-	h2m.art_count = 0;
+	h2m_art_free();
 	free(menu);
+}
+
+/* (h2_menu.c, HALO_H2_MENU_AT_LOAD) a loaded level's menu made from its
+MCC map as it is wanted, in memory: the menu (as its .h2menu file would
+hold it) into `menu`, and its bitmaps - the pause menu's dialog panes and
+fonts' pages, or the main menu's screens' (mainmenu.map: the main menu
+scene's, and the lobby's) - A8R8G8B8 on power-of-two canvases, swizzled
+as the level's tags hold them, handed over in `images` (malloc'd here,
+h2_menu_loaded_free's); FALSE when anything fails, and the level's own
+file and bitmaps are used */
+H2_ALIGN void h2_menu_loaded_free(struct h2_menu_loaded_image *images, long count)
+{
+	long i;
+
+	for (i = 0; images && i < count; i++)
+		free(images[i].pixels);
+	free(images);
+}
+
+H2_ALIGN boolean h2_menu_make_loaded(char const *map_name, struct h2_menu_file *menu, struct h2_menu_loaded_image **images,
+	long *image_count)
+{
+	char const *directory = map_name ? h2_maps_directory_of(map_name) : NULL;
+	char why[160];
+	struct h2_cache *cache;
+	struct build *build;
+	struct h2_menu_loaded_image *out = NULL;
+	long i, count = 0;
+	unsigned long bytes = 0;
+	boolean ok = FALSE;
+
+	*images = NULL;
+	*image_count = 0;
+	if (!directory || !h2_level_is_halo2_map(directory, map_name) || !(cache = h2_cache_open(directory, map_name, why, sizeof(why))))
+		return FALSE;
+	if (!(build = calloc(1, sizeof(*build))))
+	{
+		h2_cache_close(cache);
+		return FALSE;
+	}
+	build->cache = cache;
+	{
+		struct h2_cache_tag scenario;
+		long netgame = 0;
+		unsigned long items;
+
+		build->multiplayer = h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) &&
+			h2_cache_block(cache, scenario.address + 0x120, 0x90, &netgame, &items) && netgame > 0;
+	}
+	memset(menu, 0, sizeof(*menu));
+	memset(&h2m, 0, sizeof(h2m));
+	h2m.at_load = TRUE;
+	h2_menu_make_into(build, menu);
+	h2m.at_load = FALSE;
+	h2m_art_free();
+	if (build->bitmap_count > 0 && (out = calloc((size_t)build->bitmap_count, sizeof(*out))) != NULL)
+	{
+		for (i = 0; i < build->bitmap_count; i++)
+		{
+			struct bitmap *b = &build->bitmaps[i];
+
+			if (b->format != 11 || !b->pixels || b->pixels_size != (unsigned long)b->width * b->height * 4)
+				break;
+			snprintf(out[count].path, sizeof(out[count].path), "%s", b->path);
+			out[count].width = b->width;
+			out[count].height = b->height;
+			out[count].size = b->pixels_size;
+			out[count].pixels = b->pixels;
+			b->pixels = NULL;
+			bytes += out[count].size;
+			count++;
+		}
+		ok = i == build->bitmap_count;
+	}
+	for (i = 0; i < build->bitmap_count; i++)
+	{
+		free(build->bitmaps[i].pixels);
+		free(build->bitmaps[i].sidecar_pixels);
+	}
+	if (ok)
+	{
+		*images = out;
+		*image_count = count;
+		platform_log("h2 menu: %s: %ld bitmaps, %lu KB, made at load from the MCC map (no file)", map_name, count, bytes / 1024);
+	}
+	else
+	{
+		h2_menu_loaded_free(out, count);
+		platform_log("h2 menu: %s: NOT made at load (bitmap %ld of %ld): the level's own file and bitmaps are used", map_name, i,
+			build->bitmap_count);
+	}
+	free(build->bitmaps);
+	free(build);
+	h2_cache_close(cache);
+	return ok;
 }
 
 /* a Halo 2 level's own name: a multiplayer map's level data's, a campaign

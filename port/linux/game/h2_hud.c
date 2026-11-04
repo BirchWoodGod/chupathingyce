@@ -30,6 +30,7 @@ the screen in four mirrored quarters, dim, red).
 #include "items/weapons.h"
 #include "shaders/shader_definitions.h"
 #include "rasterizer/rasterizer.h"
+#include "rasterizer/xbox/rasterizer_xbox_hardware_bitmaps.h"
 #include "render/render.h"
 #include "scenario/scenario.h"
 #include "tag_files/tag_groups.h"
@@ -122,6 +123,7 @@ static struct
 } h2_hud;
 
 void platform_log(char const *format, ...);
+unsigned long long vita_host_time_us(void);
 
 /* ---------- private code */
 
@@ -137,9 +139,40 @@ static struct
 	struct bitmap_data *bitmaps[H2_HUD_LOADED_MAXIMUM];
 } h2_hud_loaded;
 
+/* (the textures made for a level let go with it: the next level's are made afresh) */
 static void h2_hud_loaded_discard(void)
 {
+	long k;
+
+	for (k = 0; k < h2_hud_loaded.count; k++)
+	{
+		if (h2_hud_loaded.bitmaps[k])
+		{
+			rasterizer_bitmap_delete(h2_hud_loaded.bitmaps[k]);
+			free(h2_hud_loaded.bitmaps[k]);
+			h2_hud_loaded.bitmaps[k] = NULL;
+		}
+	}
 	h2_hud_loaded.count = 0;
+}
+
+/* the HUD file's bytes read from the level's file, or from memory (the widgets made at load) */
+struct h2_hud_reader
+{
+	FILE *file;
+	unsigned char const *data;
+	unsigned long size, at;
+};
+
+static boolean h2_hud_read(struct h2_hud_reader *reader, void *out, unsigned long count)
+{
+	if (reader->file)
+		return fread(out, 1, (size_t)count, reader->file) == (size_t)count;
+	if (reader->at + count > reader->size)
+		return FALSE;
+	memcpy(out, reader->data + reader->at, count);
+	reader->at += count;
+	return TRUE;
 }
 
 /* a HUD image's tag: the made-at-load one named so, else the level's */
@@ -163,16 +196,20 @@ static struct bitmap_data *h2_hud_bitmap(long tag)
 	return tag == NONE ? NULL : bitmap_group_get_bitmap_from_sequence(tag, 0, 0);
 }
 
-/* the level's HUD made from its MCC map: its file's path (FALSE: the level's own file and bitmaps are used) */
-static boolean h2_hud_make_at_load(char const *level, char *path, long path_size)
+/* the level's HUD made from its MCC map, in memory: its widgets (the HUD file's bytes, the caller's to read and
+h2_hud_loaded_free with no images) and its images made textures (FALSE: the level's own file and bitmaps are used) */
+static boolean h2_hud_make_at_load(char const *level, unsigned char **widgets, unsigned long *widgets_size)
 {
 	struct h2_hud_loaded_image *images;
 	long count, k;
+	unsigned long long started = vita_host_time_us();
 
+	*widgets = NULL;
+	*widgets_size = 0;
 	h2_hud_loaded_discard();
 	/* (HALO_H2_HUD_AT_LOAD; its default h2_level.h's) */
 	if (!h2_level_switch("HALO_H2_HUD_AT_LOAD", H2_LEVEL_HUD_AT_LOAD_DEFAULT) ||
-		!h2_hud_make_loaded(level, path, path_size, &images, &count))
+		!h2_hud_make_loaded(level, widgets, widgets_size, &images, &count))
 		return FALSE;
 	for (k = 0; k < count && h2_hud_loaded.count < H2_HUD_LOADED_MAXIMUM; k++)
 	{
@@ -202,14 +239,18 @@ static boolean h2_hud_make_at_load(char const *level, char *path, long path_size
 			bitmap = NULL;
 		}
 	}
-	h2_hud_loaded_free(images, count);
+	h2_hud_loaded_free(NULL, images, count);
 	if (h2_hud_loaded.count != count)
 	{
 		platform_log("h2 hud: %ld of %ld images made at load: the level's own HUD file and bitmaps are used", h2_hud_loaded.count, count);
 		h2_hud_loaded_discard();
+		h2_hud_loaded_free(*widgets, NULL, 0);
+		*widgets = NULL;
+		*widgets_size = 0;
 		return FALSE;
 	}
-	platform_log("h2 hud: %ld images made at load from the MCC map", count);
+	platform_log("h2 hud: %ld images and %lu bytes of widgets made at load from the MCC map in %.0f ms (no file)", count, *widgets_size,
+		(vita_host_time_us() - started) / 1000.0);
 	return TRUE;
 }
 
@@ -218,7 +259,9 @@ static void h2_hud_load(void)
 {
 	char const *scenario = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
 	char path[256];
-	FILE *file;
+	struct h2_hud_reader reader;
+	unsigned char *widgets = NULL;
+	unsigned long widgets_size = 0;
 	struct h2_hud_file_header header;
 	long h;
 
@@ -239,30 +282,44 @@ static void h2_hud_load(void)
 	h2_hud.waypoint_count = 0;
 	h2_hud.cell_count = 0;
 	h2_hud.word_count = 0;
+	memset(&reader, 0, sizeof(reader));
+	/* (HALO_H2_HUD_AT_LOAD: made from the MCC map now, in memory; the level's own file and bitmaps when that fails) */
+	if (h2_hud_make_at_load(h2_hud.level, &widgets, &widgets_size))
 	{
-		char file[96];
+		reader.data = widgets;
+		reader.size = widgets_size;
+		/* (a test: HALO_H2_HUD_WIDGETS_DUMP=path writes the widgets made, to compare with the level's .h2hud) */
+		if (getenv("HALO_H2_HUD_WIDGETS_DUMP"))
+		{
+			FILE *dump = fopen(getenv("HALO_H2_HUD_WIDGETS_DUMP"), "wb");
 
-		snprintf(file, sizeof(file), "%s.h2hud", h2_hud.level);
-		h2_level_folder_file(file, path, sizeof(path));
+			if (dump)
+			{
+				fwrite(widgets, 1, (size_t)widgets_size, dump);
+				fclose(dump);
+			}
+		}
 	}
-	/* (HALO_H2_HUD_AT_LOAD: made from the MCC map now, the level's own file and bitmaps when that fails) */
-	if (!h2_hud_make_at_load(h2_hud.level, path, sizeof(path)))
+	else
 	{
 		char file_name[96];
 
 		snprintf(file_name, sizeof(file_name), "%s.h2hud", h2_hud.level);
 		h2_level_folder_file(file_name, path, sizeof(path));
+		reader.file = fopen(path, "rb");
+		if (!reader.file)
+		{
+			h2_hud_loaded_discard();
+			return;
+		}
 	}
-	file = fopen(path, "rb");
-	if (!file)
-	{
-		h2_hud_loaded_discard();
-		return;
-	}
-	if (fread(&header, sizeof(header), 1, file) != 1 || header.signature != H2_HUD_FILE_SIGNATURE ||
+	if (!h2_hud_read(&reader, &header, sizeof(header)) || header.signature != H2_HUD_FILE_SIGNATURE ||
 		header.version != H2_HUD_FILE_VERSION || header.hud_count < 1 || header.hud_count > H2_HUD_MAXIMUM_HUDS)
 	{
-		fclose(file);
+		if (reader.file)
+			fclose(reader.file);
+		h2_hud_loaded_free(widgets, NULL, 0);
+		h2_hud_loaded_discard();
 		return;
 	}
 	h2_hud.motion_range = header.motion_sensor_range;
@@ -273,7 +330,7 @@ static void h2_hud_load(void)
 		struct h2_hud_loaded *loaded = &h2_hud.huds[h2_hud.hud_count];
 		long w;
 
-		if (fread(&hud, sizeof(hud), 1, file) != 1 || hud.widget_count < 0 ||
+		if (!h2_hud_read(&reader, &hud, sizeof(hud)) || hud.widget_count < 0 ||
 			h2_hud.widget_count + hud.widget_count > H2_HUD_MAXIMUM_WIDGETS)
 		{
 			break;
@@ -289,7 +346,7 @@ static void h2_hud_load(void)
 		{
 			struct h2_hud_widget *widget = &h2_hud.widgets[h2_hud.widget_count];
 
-			if (fread(&widget->file, sizeof(widget->file), 1, file) != 1)
+			if (!h2_hud_read(&reader, &widget->file, sizeof(widget->file)))
 				break;
 			widget->file.bitmap[sizeof(widget->file.bitmap) - 1] = 0;
 			widget->file.bitmap_fg[sizeof(widget->file.bitmap_fg) - 1] = 0;
@@ -314,7 +371,7 @@ static void h2_hud_load(void)
 			struct h2_hud_file_waypoint *waypoint = &h2_hud.waypoints[h];
 			short k;
 
-			if (fread(waypoint, sizeof(*waypoint), 1, file) != 1)
+			if (!h2_hud_read(&reader, waypoint, sizeof(*waypoint)))
 				break;
 			waypoint->name[sizeof(waypoint->name) - 1] = 0;
 			for (k = 0; k < H2_HUD_WAYPOINT_IMAGES; k++)
@@ -326,13 +383,13 @@ static void h2_hud_load(void)
 		}
 		/* the meters' rounds (after every waypoint arrow of the file) */
 		if (h2_hud.waypoint_count == header.waypoint_count && header.cell_count > 0 && header.cell_count <= H2_HUD_MAXIMUM_CELLS &&
-			fread(h2_hud.cells, sizeof(h2_hud.cells[0]), (size_t)header.cell_count, file) == (size_t)header.cell_count)
+			h2_hud_read(&reader, h2_hud.cells, sizeof(h2_hud.cells[0]) * (unsigned long)header.cell_count))
 		{
 			h2_hud.cell_count = header.cell_count;
 		}
 		/* the postgame strings (after the cells) */
 		if (h2_hud.cell_count == header.cell_count && header.word_count > 0 && header.word_count <= H2_HUD_MAXIMUM_WORDS &&
-			fread(h2_hud.words, sizeof(h2_hud.words[0]), (size_t)header.word_count, file) == (size_t)header.word_count)
+			h2_hud_read(&reader, h2_hud.words, sizeof(h2_hud.words[0]) * (unsigned long)header.word_count))
 		{
 			h2_hud.word_count = header.word_count;
 			for (h = 0; h < h2_hud.word_count; h++)
@@ -350,10 +407,12 @@ static void h2_hud_load(void)
 		if (f->cell_count && (f->cell_first < 0 || f->cell_first + f->cell_count > h2_hud.cell_count))
 			f->cell_count = 0;
 	}
-	fclose(file);
+	if (reader.file)
+		fclose(reader.file);
+	h2_hud_loaded_free(widgets, NULL, 0);
 	h2_hud.loaded = h2_hud.hud_count > 0;
-	platform_log("h2 hud: %s: %ld HUDs, %ld widgets, %d waypoint arrows", h2_hud.level, h2_hud.hud_count, h2_hud.widget_count,
-		(int)h2_hud.waypoint_count);
+	platform_log("h2 hud: %s: %ld HUDs, %ld widgets, %d waypoint arrows (%s)", h2_hud.level, h2_hud.hud_count, h2_hud.widget_count,
+		(int)h2_hud.waypoint_count, reader.file ? path : "made at load, no file");
 	/* (a campaign level's: the difficulty played and its scales, Halo 2's
 	globals' - h2_biped.c) */
 	if (!game_engine_running())

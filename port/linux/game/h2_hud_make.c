@@ -52,6 +52,46 @@ static struct
 	struct h2h_made_hud { long nhdt; char owner[64]; } huds[H2H_MAXIMUM_HUDS];
 } h2h;
 
+/* the HUD file's bytes as they are made (h2_hud.h's structures one after
+another): in memory - a level being made writes them to its .h2hud file
+after, a level loaded (h2_hud_make_loaded) reads them as they are, no file
+(feat/h2-direct-hud-menu) */
+struct h2h_sink
+{
+	unsigned char *data;
+	unsigned long size, capacity;
+	boolean failed;
+};
+
+H2_ALIGN static void h2h_put(struct h2h_sink *sink, void const *bytes, unsigned long count)
+{
+	if (!sink || sink->failed)
+		return;
+	if (sink->size + count > sink->capacity)
+	{
+		unsigned long capacity = sink->capacity ? sink->capacity : 16384;
+		unsigned char *grown;
+
+		while (capacity < sink->size + count)
+			capacity *= 2;
+		if (!(grown = realloc(sink->data, capacity)))
+		{
+			sink->failed = TRUE;
+			return;
+		}
+		sink->data = grown;
+		sink->capacity = capacity;
+	}
+	memcpy(sink->data + sink->size, bytes, count);
+	sink->size += count;
+}
+
+H2_ALIGN static void h2h_sink_free(struct h2h_sink *sink)
+{
+	free(sink->data);
+	memset(sink, 0, sizeof(*sink));
+}
+
 /* a texel block (16 B8G8R8A8 texels) as DXT5: its alpha (8 levels between
 its lowest and highest) and its colour (DXT1's four) */
 H2_ALIGN static void h2h_dxt5_block(unsigned char const *texels, unsigned char *out)
@@ -468,7 +508,7 @@ H2_ALIGN static unsigned char h2h_shader_kind(char const *name)
 
 /* an nhdt's widgets written (owner: whose HUD it is - "" the unit's, else
 a made weapon's or vehicle's tag name) */
-H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, char const *owner)
+H2_ALIGN static void h2h_write_hud(struct build *build, struct h2h_sink *sink, long nhdt, char const *owner)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t;
@@ -485,7 +525,7 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 	hud.low_clip = h2w_read_short(cache, t.address + 0x18);
 	hud.low_total = h2w_read_short(cache, t.address + 0x1A);
 	hud.widget_count = (short)(bitmap_count + text_count);
-	fwrite(&hud, sizeof(hud), 1, file);
+	h2h_put(sink, &hud, sizeof(hud));
 	for (i = 0; i < bitmap_count + text_count; i++)
 	{
 		boolean text = i >= bitmap_count;
@@ -498,7 +538,7 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 		memset(&wd, 0, sizeof(wd));
 		if (!c)
 		{
-			fwrite(&wd, sizeof(wd), 1, file);
+			h2h_put(sink, &wd, sizeof(wd));
 			continue;
 		}
 		h2_cache_string(cache, read32(c), wd.name, sizeof(wd.name));
@@ -521,7 +561,7 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 			wd.special = (long)read32(c + 0x60);
 			wd.width = wd.height = 32;
 			wd.justification = strstr(wd.name, "_teams") != NULL;
-			fwrite(&wd, sizeof(wd), 1, file);
+			h2h_put(sink, &wd, sizeof(wd));
 			continue;
 		}
 		if (strstr(wd.name, "binocular") ||
@@ -531,7 +571,7 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 			strstr(wd.name, "plasma_tracking"))
 		{
 			wd.type = 0xFF;
-			fwrite(&wd, sizeof(wd), 1, file);
+			h2h_put(sink, &wd, sizeof(wd));
 			continue;
 		}
 		wd.cutoffs[0] = read16(c + 0x16);
@@ -624,7 +664,7 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 				}
 			}
 		}
-		fwrite(&wd, sizeof(wd), 1, file);
+		h2h_put(sink, &wd, sizeof(wd));
 	}
 }
 
@@ -637,7 +677,7 @@ at an offset found here: the reference to the waypoints' bitmap followed by
 a block whose first arrow is named "default"; the element's size by where
 its second's name is, its colour by the first value after its name that
 the sequences follow (0..its bitmap's count) */
-H2_ALIGN static long h2h_waypoints(struct build *build, FILE *file)
+H2_ALIGN static long h2h_waypoints(struct build *build, struct h2h_sink *sink)
 {
 	struct h2_cache *cache = build->cache;
 	long hudg = h2v_tag_named(cache, 'hudg', "ui\\hud\\default"), count = 0, bitmap = NONE, sequence_count = 0, i;
@@ -704,7 +744,7 @@ H2_ALIGN static long h2h_waypoints(struct build *build, FILE *file)
 		return 0;
 	if (count > H2_HUD_MAXIMUM_WAYPOINTS)
 		count = H2_HUD_MAXIMUM_WAYPOINTS;
-	for (i = 0; file && i < count; i++)
+	for (i = 0; sink && i < count; i++)
 	{
 		unsigned char const *e = h2_cache_at(cache, elements + stride * (unsigned long)i, stride);
 		struct h2_hud_file_waypoint wp;
@@ -734,7 +774,7 @@ H2_ALIGN static long h2h_waypoints(struct build *build, FILE *file)
 				}
 			}
 		}
-		fwrite(&wp, sizeof(wp), 1, file);
+		h2h_put(sink, &wp, sizeof(wp));
 		if (getenv("HALO_H2_HUD_LOG"))
 			platform_log("h2 hud: waypoint %ld '%s' colour %08lx opacity %.2f flags %lx: %s %s %s", i, wp.name, wp.color, wp.opacity,
 				wp.flags, wp.bitmap[0], wp.bitmap[1], wp.bitmap[2]);
@@ -807,7 +847,7 @@ H2_ALIGN static long h2h_words_from(struct h2_cache *cache, struct h2_hud_file_w
 	return found;
 }
 
-H2_ALIGN static long h2h_words(struct build *build, FILE *file)
+H2_ALIGN static long h2h_words(struct build *build, struct h2h_sink *sink)
 {
 	static struct h2_hud_file_word words[H2_HUD_MAXIMUM_WORDS];
 	long count = h2h_words_from(build->cache, words, 0);
@@ -825,8 +865,8 @@ H2_ALIGN static long h2h_words(struct build *build, FILE *file)
 		else
 			platform_log("h2 hud: no postgame words: mainmenu.map: %s", why);
 	}
-	if (count && file)
-		fwrite(words, sizeof(words[0]), (size_t)count, file);
+	if (count)
+		h2h_put(sink, words, sizeof(words[0]) * (unsigned long)count);
 	return count;
 }
 
@@ -838,10 +878,11 @@ static struct
 	struct { long h2_tag; char name[64]; } weapons[H2W_MAXIMUM_WEAPONS];
 } h2h_list;
 
-H2_ALIGN static void h2h_make(struct build *build, char const *path)
+/* the HUDs made into `sink` (the HUD file's bytes) and their bitmaps made the build's: nothing when the map has no
+Halo 2 HUD (the sink empty) */
+H2_ALIGN static void h2h_make(struct build *build, struct h2h_sink *sink)
 {
 	struct h2_cache *cache = build->cache;
-	FILE *file;
 	struct h2_hud_file_header header;
 	long i, unit_hud;
 
@@ -944,9 +985,6 @@ H2_ALIGN static void h2h_make(struct build *build, char const *path)
 			bitmap_made(build, "h2\\hud\\white", 4, 4, 16, 0, 0, out, 16);
 		}
 	}
-	file = fopen(path, "wb");
-	if (!file)
-		return;
 	memset(&header, 0, sizeof(header));
 	header.signature = H2_HUD_FILE_SIGNATURE;
 	header.version = H2_HUD_FILE_VERSION;
@@ -971,24 +1009,25 @@ H2_ALIGN static void h2h_make(struct build *build, char const *path)
 	header.waypoint_count = h2h_waypoints(build, NULL);
 	/* (the meters' rounds: found as their images are made, by the HUDs
 	written - so written after them, the header again) */
-	fwrite(&header, sizeof(header), 1, file);
+	h2h_put(sink, &header, sizeof(header));
 	for (i = 0; i < h2h.hud_count; i++)
-		h2h_write_hud(build, file, h2h.huds[i].nhdt, h2h.huds[i].owner);
-	h2h_waypoints(build, file);
+		h2h_write_hud(build, sink, h2h.huds[i].nhdt, h2h.huds[i].owner);
+	h2h_waypoints(build, sink);
 	header.cell_count = h2h.cell_count;
-	fwrite(h2h.cells, sizeof(h2h.cells[0]), (size_t)h2h.cell_count, file);
-	header.word_count = h2h_words(build, file);
-	fseek(file, 0, SEEK_SET);
-	fwrite(&header, sizeof(header), 1, file);
-	fclose(file);
-	platform_log("h2 hud: %ld HUDs, %ld bitmaps made, %ld meter rounds, %ld postgame words (%s)", h2h.hud_count, h2h.count,
-		h2h.cell_count, header.word_count, path);
+	h2h_put(sink, h2h.cells, sizeof(h2h.cells[0]) * (unsigned long)h2h.cell_count);
+	header.word_count = h2h_words(build, sink);
+	if (!sink->failed && sink->size >= sizeof(header))
+		memcpy(sink->data, &header, sizeof(header));
+	platform_log("h2 hud: %ld HUDs, %ld bitmaps made, %ld meter rounds, %ld postgame words (%lu bytes%s)", h2h.hud_count, h2h.count,
+		h2h.cell_count, header.word_count, sink->size, sink->failed ? ", NOT all kept: no memory" : "");
 }
 
 /* (a level being made) its HUD file and bitmaps */
 H2_ALIGN static void h2_hud_make(struct build *build)
 {
 	char path[256];
+	struct h2h_sink sink;
+	FILE *file;
 	long i;
 
 	h2h_list.count = 0;
@@ -999,25 +1038,34 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 	}
 	h2_level_folder_create();
 	snprintf(path, sizeof(path), "%s\\%s.h2hud", H2_LEVEL_FOLDER, h2_cache_name(build->cache));
-	h2h_make(build, path);
+	memset(&sink, 0, sizeof(sink));
+	h2h_make(build, &sink);
+	if (sink.size && !sink.failed && (file = fopen(path, "wb")) != NULL)
+	{
+		fwrite(sink.data, 1, (size_t)sink.size, file);
+		fclose(file);
+		platform_log("h2 hud: %s written", path);
+	}
+	h2h_sink_free(&sink);
 }
 
 /* (h2_hud.c, HALO_H2_HUD_AT_LOAD) the loaded Halo 2 level's HUD made from its MCC map as the level loads: the
-file (next to the level's own, "<map>.h2hudl", as a level being made writes it) and the images of its bitmaps
-- DXT5, a PC tier's at full size, as its sidecar gives them - handed over in `images` (each image's pixels
-malloc'd, the caller's): FALSE when anything fails, and the level's own file and bitmaps are used */
+widgets (the HUD file's bytes, as a level being made writes them - in memory, no file) and the images of its
+bitmaps - DXT5, a PC tier's at full size, as its sidecar gives them - handed over in `widgets` and `images`
+(malloc'd here, h2_hud_loaded_free's): FALSE when anything fails, and the level's own file and bitmaps are used */
 
-/* (h2_hud.c) the images handed over, freed where they were made (this file's allocator) */
-H2_ALIGN void h2_hud_loaded_free(struct h2_hud_loaded_image *images, long count)
+/* (h2_hud.c) the widgets and images handed over, freed where they were made (this file's allocator) */
+H2_ALIGN void h2_hud_loaded_free(unsigned char *widgets, struct h2_hud_loaded_image *images, long count)
 {
 	long i;
 
 	for (i = 0; images && i < count; i++)
 		free(images[i].pixels);
 	free(images);
+	free(widgets);
 }
 
-H2_ALIGN boolean h2_hud_make_loaded(char const *map_name, char *file_path, long file_path_size,
+H2_ALIGN boolean h2_hud_make_loaded(char const *map_name, unsigned char **widgets, unsigned long *widgets_size,
 	struct h2_hud_loaded_image **images, long *image_count)
 {
 	char const *directory = map_name ? h2_maps_directory_of(map_name) : NULL;
@@ -1027,14 +1075,20 @@ H2_ALIGN boolean h2_hud_make_loaded(char const *map_name, char *file_path, long 
 	struct tag_iterator iterator;
 	long index, i, k, count = 0;
 	boolean ok = FALSE;
+	struct h2h_sink sink;
 
+	*widgets = NULL;
+	*widgets_size = 0;
 	*images = NULL;
 	*image_count = 0;
 	if (!directory || !h2_level_is_halo2_map(directory, map_name) || !(cache = h2_cache_open(directory, map_name, why, sizeof(why))))
 		return FALSE;
 	build = calloc(1, sizeof(*build));
 	if (!build)
+	{
+		h2_cache_close(cache);
 		return FALSE;
+	}
 	build->cache = cache;
 	build->multiplayer = global_scenario_get()->netgame_equipment.count > 0;
 	h2h_list.count = 0;
@@ -1060,10 +1114,9 @@ H2_ALIGN boolean h2_hud_make_loaded(char const *map_name, char *file_path, long 
 			}
 		}
 	}
-	h2_level_folder_create();
-	snprintf(file_path, (size_t)file_path_size, "%s\\%s.h2hudl", H2_LEVEL_FOLDER, h2_cache_name(cache));
-	h2h_make(build, file_path);
-	if (build->bitmap_count > 0)
+	memset(&sink, 0, sizeof(sink));
+	h2h_make(build, &sink);
+	if (sink.size >= sizeof(struct h2_hud_file_header) && !sink.failed && build->bitmap_count > 0)
 	{
 		struct h2_hud_loaded_image *out = calloc((size_t)build->bitmap_count, sizeof(*out));
 
@@ -1095,6 +1148,9 @@ H2_ALIGN boolean h2_hud_make_loaded(char const *map_name, char *file_path, long 
 		{
 			*images = out;
 			*image_count = count;
+			*widgets = sink.data;
+			*widgets_size = sink.size;
+			sink.data = NULL;
 		}
 		else
 		{
@@ -1103,8 +1159,10 @@ H2_ALIGN boolean h2_hud_make_loaded(char const *map_name, char *file_path, long 
 			free(out);
 		}
 	}
+	h2h_sink_free(&sink);
 	free(build->bitmaps);
 	free(build);
+	h2_cache_close(cache);
 	return ok;
 }
 

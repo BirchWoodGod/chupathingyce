@@ -285,6 +285,22 @@ struct h2_menu_file
 	struct h2_menu_file_key keys[H2_MENU_MAXIMUM_KEYS];
 };
 
+/* ---------- prototypes/H2_MENU_MAKE.C (HALO_H2_MENU_AT_LOAD) */
+
+/* a loaded level's menu made from its MCC map, in memory - the menu as its
+file would hold it, and its bitmaps (A8R8G8B8 on power-of-two canvases,
+swizzled as the level's tags hold them): see there */
+struct h2_menu_loaded_image
+{
+	char path[64];
+	unsigned short width, height;
+	unsigned char *pixels;
+	unsigned long size;
+};
+boolean h2_menu_make_loaded(char const *map_name, struct h2_menu_file *menu, struct h2_menu_loaded_image **images,
+	long *image_count);
+void h2_menu_loaded_free(struct h2_menu_loaded_image *images, long count);
+
 /* ---------- prototypes/H2_MENU.C */
 
 /* whether the loaded level is Halo 2's main menu scene */
