@@ -69,7 +69,7 @@ def test_plan_takes_the_hud_font(tmp_path):
     fonts = sorted("/".join(item.parts) for item in plan.files if item.kind == "font")
     assert fonts == ["halo2/h2_fonts/conduit-12", "halo2/h2_fonts/conduit-13", "halo2/h2_fonts/font_table.txt",
                      "halo2/h2_fonts/handel_gothic-11"]
-    assert not plan.notes
+    assert not [note for note in plan.notes if hcv.H2_TEXTURES not in note]
     out = tmp_path / "out"
     hcv.install_h2_files(plan, str(out), log=lambda message: None)
     uploads = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
@@ -80,7 +80,8 @@ def test_plan_takes_the_hud_font(tmp_path):
     make_h2(str(bare), fonts=False)
     plan = hcv.h2_plan(str(bare), levels("zanzibar"))
     assert not [item for item in plan.files if item.kind == "font"]
-    assert plan.notes == ["Halo 2's font (h2_fonts) is not there: the text in game stays in Halo CE's"]
+    assert [note for note in plan.notes if hcv.H2_TEXTURES not in note] == \
+        ["Halo 2's font (h2_fonts) is not there: the text in game stays in Halo CE's"]
 
 
 def xbox_bloodgulch():
@@ -159,7 +160,8 @@ def test_plan_sizes_and_times_by_kind(tmp_path):
     assert [level.file for level in both.campaign] == ["03a_oldmombasa"]
     assert both.levels_bytes == hcv.H2_LEVEL_BYTES + hcv.H2_CAMPAIGN_LEVEL_BYTES
     assert both.build_seconds() == hcv.H2_LEVEL_SECONDS + hcv.H2_CAMPAIGN_LEVEL_SECONDS
-    assert both.vita_size == sum(item.size for item in both.files) + both.levels_bytes + hcv.H2_KIT_BYTES
+    # (MCC's textures.dat goes to the Vita too: its own builder remakes a stale multiplayer map)
+    assert both.vita_size == sum(item.size for item in both.files) + both.textures.size + both.levels_bytes + hcv.H2_KIT_BYTES
     assert any(item.parts[-1] == hcv.H2_CAMPAIGN_SHARED_MAP + ".map" for item in both.files)
 
 
@@ -243,8 +245,8 @@ def test_install_h2_files(tmp_path):
         assert (out / "halo2" / "maps" / name).read_bytes() == files[name]
         # (Halo 2's own folder alone: never in Halo CE's maps folder)
         assert not (out / "maps" / name).exists()
-    assert (out / hcv.STAGING_H2_BUILD / "data" / "halo2" / "maps" / "textures.dat").read_bytes() == files["textures.dat"]
-    assert not (out / "halo2" / "maps" / "textures.dat").exists()
+    assert (out / "halo2" / "maps" / "textures.dat").read_bytes() == files["textures.dat"]
+    assert (out / "halo2" / "maps" / "textures.dat").exists()   # (for the Vita's own builder too)
     assert not (out / "halo2" / "maps" / "sounds_remastered.dat").exists()
     assert seen[-1][0] == seen[-1][1] == plan.copy_size
     assert plan.needed(str(out)) == 0
