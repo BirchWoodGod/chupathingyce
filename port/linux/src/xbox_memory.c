@@ -707,8 +707,12 @@ void *platform_contiguous_alloc(unsigned long size, unsigned long alignment,
 		Nov 2 2026) */
 		if (first == CONTIGUOUS_PAGE_COUNT && top < CONTIGUOUS_PAGE_COUNT)
 		{
+			static unsigned long above_logged;
+
 			first = contiguous_fit(count, alignment_pages, top, CONTIGUOUS_PAGE_COUNT);
-			if (first != CONTIGUOUS_PAGE_COUNT)
+			/* (the first 16: a window full under its top made one a block,
+			95,000 lines in 40 minutes of Vita3K's c10) */
+			if (first != CONTIGUOUS_PAGE_COUNT && above_logged++ < 16)
 				platform_log("memory window: a %lu KB block above 0x%08lx (no room under it)", count * 4,
 					platform_contiguous_base + top * PAGE_SIZE_BYTES);
 		}
