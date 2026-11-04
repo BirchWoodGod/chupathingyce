@@ -69,6 +69,7 @@ const char *cache_files_map_directory(void);
 #include "h2_materials.h"
 #include "h2_plasma_shield.h"
 #include "h2_shadows.h"
+#include "h2_world.h"
 #include "h2_campaign.h"
 
 #include "tag_relocate.h"
@@ -20643,6 +20644,8 @@ H2_ALIGN boolean h2_level_cache_path(
 		memset(result, 0, sizeof(*result));
 		/* (the level's sun, for its objects' shadows: h2_shadows.h) */
 		h2_shadows_level_resolved(maps_directory, name, path);
+		/* (its world read from the map: h2_world.h, HALO_H2_NATIVE_BSP) */
+		h2_world_level_resolved(maps_directory, name);
 		return TRUE;
 	}
 	/* (a campaign level not made yet, on the Vita: not made there - its
@@ -20682,6 +20685,8 @@ H2_ALIGN boolean h2_level_cache_path(
 	}
 	h2_loading_build_end();
 	h2_shadows_level_resolved(maps_directory, name, path);
+		/* (its world read from the map: h2_world.h, HALO_H2_NATIVE_BSP) */
+		h2_world_level_resolved(maps_directory, name);
 	/* (the source's size, in the header the game reads past) */
 	file = fopen(path, "r+b");
 	if (file)
@@ -20727,3 +20732,6 @@ boolean h2_level_header_stamp_current(unsigned char const *header)
 	return read32(header + 0x700) == 'h2lv' &&
 		h2_level_world_stamp_current(read32(header + 0x704));
 }
+
+/* (port) the world read from the map as the level loads (h2_world.h) */
+#include "h2_world_load.inc"

@@ -964,6 +964,86 @@ static void structure_render_pass_replay(
 }
 #endif
 
+#ifdef HALO_LINUX
+#include "h2_world.h"
+boolean rasterizer_vertex_buffer_new(struct vertex_buffer *vertex_buffer, long vertex_type, long count, void const *vertices,
+	long buffer_size);
+
+/* (port) h2_world.h: the world's runs drawn by the pass's own functions, a
+lightmap atlas at a time, each run's triangles as the view's surfaces' are
+(the dynamic triangles). Not yet: the clusters' visibility (every run), the
+transparent shaders (glass, water), the dynamic lights' and shadows' passes
+(their own surface lists) */
+static void structure_render_world_pass(
+	void (*begin_lightmap)(struct bitmap_data const *lightmap_bitmap),
+	void (*draw_triangles)(
+		struct shader const *shader,
+		short shader_permutation_index,
+		long dynamic_triangle_buffer_index,
+		long first_triangle_index,
+		long triangle_count,
+		struct vertex_buffer const *vertex_buffer),
+	void (*end_lightmap)(void))
+{
+	long count = h2_world_group_count(), i;
+	short atlas, atlases = h2_world_atlas_count();
+
+	for (i = 0; i < count; i++)
+	{
+		struct h2_world_group *group = h2_world_group_get(i);
+
+		if (group->shader_tag == -2)
+			continue;
+		if (!group->buffers[0].hardware_format)
+		{
+			/* (made at the first draw: the device is the render thread's) */
+			group->shader_tag = tag_loaded('senv', group->path);
+			if (group->shader_tag == NONE ||
+				!rasterizer_vertex_buffer_new(&group->buffers[0], _rasterizer_vertex_type_environment_compressed,
+					group->vertex_count, group->vertices, group->vertex_count * 32) ||
+				!rasterizer_vertex_buffer_new(&group->buffers[1], _rasterizer_vertex_type_environment_lightmap_compressed,
+					group->vertex_count, group->lightmap_vertices, group->vertex_count * 8))
+			{
+				platform_log("h2 world: run %ld (%s): %s", i, group->path,
+					group->shader_tag == NONE ? "no such environment shader loaded: not drawn" : "its buffers not made: not drawn");
+				group->shader_tag = -2;
+			}
+		}
+	}
+	for (atlas = -1; atlas < atlases; atlas++)
+	{
+		boolean begun = FALSE;
+
+		for (i = 0; i < count; i++)
+		{
+			struct h2_world_group *group = h2_world_group_get(i);
+			long triangles_index;
+			short *triangles;
+
+			if (group->atlas != atlas || group->shader_tag < 0 || !draw_triangles)
+				continue;
+			if (!begun)
+			{
+				if (begin_lightmap)
+					begin_lightmap(h2_world_atlas_bitmap(atlas));
+				begun = TRUE;
+			}
+			triangles_index = rasterizer_dynamic_triangles_new(group->triangle_count);
+			if (triangles_index == NONE)
+				continue;
+			triangles = rasterizer_dynamic_triangles_lock(triangles_index);
+			if (triangles)
+				csmemcpy(triangles, group->triangles, group->triangle_count * 6);
+			rasterizer_dynamic_triangles_unlock(triangles_index);
+			draw_triangles(shader_definition_get(group->shader_tag), 0, triangles_index, 0, group->triangle_count,
+				group->buffers);
+		}
+		if (begun && end_lightmap)
+			end_lightmap();
+	}
+}
+#endif
+
 static void structure_render_pass(
 	long *surface_indices,
 	short surface_count,
@@ -998,6 +1078,14 @@ static void structure_render_pass(
 	short lightmap_index;
 #ifdef HALO_LINUX
 	boolean recording = FALSE;
+
+	/* (port) a Halo 2 level's world read from its map (h2_world.h): the
+	view's pass draws that world's runs instead of the BSP's surfaces */
+	if (h2_world_active() && surface_indices == render.environment_surface_indices)
+	{
+		structure_render_world_pass(begin_lightmap, draw_triangles, end_lightmap);
+		return;
+	}
 
 	if (structure_pass_cache_applies(surface_indices, surface_count, dynamic_triangles_index))
 	{
