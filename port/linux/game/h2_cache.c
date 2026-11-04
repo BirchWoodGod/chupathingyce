@@ -1727,13 +1727,16 @@ H2_ALIGN static void sink_put(struct texture_sink *k, unsigned char const *data,
 		unsigned long band_bytes = k->band_rows * k->row_bytes;
 		unsigned long take = band_bytes - k->band_fill < n ? band_bytes - k->band_fill : n, j;
 		unsigned long factor = 1UL << k->reduce_log2, out_width = k->width >> k->reduce_log2;
+		/* (each byte's place in its row, kept as it goes rather than divided
+		out of the band's: a row is 4 bytes a texel, so its channel is the
+		place's low two bits and its output texel the place over 4 * factor) */
+		unsigned long place = k->band_fill % k->row_bytes, shift = 2 + (unsigned long)k->reduce_log2;
 
 		for (j = 0; j < take; j++)
 		{
-			unsigned long at = k->band_fill + j;
-			unsigned long x = (at % k->row_bytes) / 4, c = at % 4;
-
-			k->sums[4 * (x / factor) + c] += data[j];
+			k->sums[((place >> shift) << 2) | (place & 3)] += data[j];
+			if (++place == k->row_bytes)
+				place = 0;
 		}
 		k->band_fill += take;
 		data += take;

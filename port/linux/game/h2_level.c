@@ -23248,6 +23248,7 @@ struct direct_make_job
 	struct h2_level_build_result *result;
 	boolean ok;
 	int done;
+	double cpu_ms;                  /* (the harness) the make thread's own processor time */
 };
 
 void game_loading_screen_h2_wait(void);
@@ -23260,6 +23261,19 @@ H2_ALIGN static void *direct_make_thread(void *argument)
 	if (vita_host_pin_current_thread)
 		vita_host_pin_current_thread(2);
 	job->ok = level_make(job->maps_directory, job->name, job->sink, job->result);
+#ifndef HALO_VITA
+	/* (its processor time: the make's cost apart from what else the machine runs;
+	Linux's clock 3, the calling thread's) */
+#ifndef CLOCK_THREAD_CPUTIME_ID
+#define CLOCK_THREAD_CPUTIME_ID 3
+#endif
+	{
+		struct timespec cpu;
+
+		if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu) == 0)
+			job->cpu_ms = cpu.tv_sec * 1000.0 + cpu.tv_nsec / 1e6;
+	}
+#endif
 	__atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
 	return NULL;
 }
@@ -23304,8 +23318,8 @@ H2_ALIGN static boolean direct_make_run(char const *maps_directory, char const *
 		Sleep(2);
 	}
 	pthread_join(thread, NULL);
-	platform_log("h2 level: %s: made on its own thread in %.0f ms, the game thread's longest wait %.0f ms", name,
-		(vita_host_time_us() - started) / 1000.0, longest / 1000.0);
+	platform_log("h2 level: %s: made on its own thread in %.0f ms (%.0f ms of its processor time), the game thread's longest "
+		"wait %.0f ms", name, (vita_host_time_us() - started) / 1000.0, job.cpu_ms, longest / 1000.0);
 	return job.ok;
 }
 
