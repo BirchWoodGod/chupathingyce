@@ -205,6 +205,8 @@ struct h2_graph
 	short *first_children;
 	short *next_siblings;
 	unsigned long node_list_checksum;
+	/* (its biped flies: its standing seat is Halo 2's flight mode) */
+	int flies;
 
 	struct source *sources;
 	long source_count;
@@ -2031,8 +2033,11 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 				mode_addresses[i] = modes + MODE_SIZE * m;
 		}
 		/* (a flier's standing seat is its flight mode - a Drone's: its combat
-		and patrol are for when it perches, which this engine's flying actors do not) */
-		if (!strcmp(mode_labels[i].h2, "combat"))
+		and patrol are for when it perches, which this engine's flying actors do
+		not. Only a biped that flies: an Elite's graph has a flight mode too, its
+		jetpack's, and its stand seat made of it played the jetpack's idles for
+		every move - Elites glided, hovering in the jetpack's pose) */
+		if (!strcmp(mode_labels[i].h2, "combat") && graph->flies)
 		{
 			for (m = 0; m < mode_count; m++)
 			{
@@ -2409,6 +2414,7 @@ H2_ALIGN struct h2_graph *h2_graph_make(
 	struct h2_animation_pose const *node_defaults,
 	short const *node_parents,
 	short node_count,
+	int flies,
 	char *why,
 	long why_size)
 {
@@ -2484,6 +2490,7 @@ H2_ALIGN struct h2_graph *h2_graph_make(
 		}
 	}
 	graph->node_list_checksum = 0;
+	graph->flies = flies;
 	graph_tables(graph);
 	graph->report.animations = graph->animation_count;
 	graph->report.seats = graph->seat_count;

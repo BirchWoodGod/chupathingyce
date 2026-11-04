@@ -103,6 +103,7 @@ struct h2_graph *h2_graph_make(
 	struct h2_animation_pose const *node_defaults,
 	short const *node_parents,
 	short node_count,
+	int flies,
 	char *why,
 	long why_size);
 

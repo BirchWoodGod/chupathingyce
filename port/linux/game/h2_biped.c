@@ -268,6 +268,9 @@ struct made_biped
 	/* (whose graph it plays: its own, or an earlier biped's of the same
 	Halo 2 graph and skeleton - Halo 2's Elite's, the Heretics' -, made once) */
 	short graph_of;
+	/* (Halo 2's biped flies - a Drone: its graph's standing seat Halo 2's
+	flight mode, h2_animation.c) */
+	boolean flies;
 
 	/* where its tags are, from the first (written); and from the bipeds'
 	first, as gathered */
@@ -3459,6 +3462,26 @@ shader's (h2_bipeds_overshield_shader) */
 static struct { unsigned long biped, shader; } overshields[NUMBER_OF_H2_BIPEDS];
 static short overshield_count = 0;
 
+/* whether Halo 2's biped flies, as biped_write makes it fly: a vehicle its
+AI flies (the Enforcer), a biped whose physics say so (a Sentinel's
+flying flag, 0x10) or the Drone */
+H2_ALIGN static boolean biped_flies(struct h2_biped_host const *host, struct made_biped const *biped)
+{
+	struct h2_cache_tag t;
+	unsigned char const *h;
+	unsigned long physics = biped->h2_group == 'crea' ? 0xD4 : 0x264;
+
+	if (!strcmp(biped->name, "bugger"))
+		return TRUE;
+	if (biped->h2_biped_tag == NONE || !h2_cache_tag_get(host->cache, biped->h2_biped_tag, &t))
+		return FALSE;
+	if (biped->h2_group == 'vehi')
+		return t.size >= 0x204 && h2_cache_at(host->cache, t.address, 0x204) != NULL;
+	if (t.size < physics + 0x94 || !(h = h2_cache_at(host->cache, t.address, physics + 0x94)))
+		return FALSE;
+	return (read32(h + physics) & 0x10) != 0;
+}
+
 H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct made_biped *biped, struct made_biped const *model,
 	long graph_tag, long kit_biped, boolean collision_made)
 {
@@ -4063,6 +4086,9 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 		/* (a graph an earlier biped made of the same Halo 2 graph, for the
 		same skeleton - names and defaults -, played: one copy of it) */
 		biped->graph_of = b;
+		biped->flies = biped_flies(host, biped);
+		if (biped->flies)
+			platform_log("h2 bipeds: %s flies (its standing seat Halo 2's flight mode, if its graph has one)", biped->name);
 		{
 			short e;
 
@@ -4073,7 +4099,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 				boolean same;
 
 				if (!earlier->made || earlier->shares != NONE || earlier->graph_of != e || earlier->h2_jmad_tag != biped->h2_jmad_tag ||
-					earlier->node_count != biped->node_count)
+					earlier->node_count != biped->node_count || earlier->flies != biped->flies)
 				{
 					continue;
 				}
@@ -4095,7 +4121,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			platform_log("h2 bipeds: %s: plays %s's graph", biped->name, bipeds->bipeds[biped->graph_of].name);
 		else
 			biped->graph = h2_graph_make(host->cache, biped->h2_jmad_tag, (char const (*)[32])biped->node_names, biped->node_default,
-				biped->node_parent, biped->node_count, why, sizeof(why));
+				biped->node_parent, biped->node_count, biped->flies, why, sizeof(why));
 		/* (a graph none of whose animations this engine plays - Lord Hood's:
 		his face's alone, his cutscenes' their own graphs, h2_cinematics.c -:
 		an earlier biped's of the same skeleton by its nodes' names, the
