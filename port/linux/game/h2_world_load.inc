@@ -7,11 +7,11 @@ level builder's own code (section_read, page_place, geometry_add_whole and
 its tone of the lightmap pages), so that what is drawn is what the made
 level holds - but read now, from the map, rather than from the made file.
 
-What is read: the structure BSP's clusters' and instances' render geometry
+What is read: the structure BSP shown now (a switch reads the next one),
+its clusters' and instances' render geometry
 (the instances placed in the world as the builder places them, for now) and
 its lightmap's pages, into runs of one shader and one atlas
-(struct h2_world_group). Not yet: a level of more than one structure BSP
-(the first alone), the water definitions' sea, breakable panes, the sky
+(struct h2_world_group). Not yet: the water definitions' sea, breakable panes, the sky
 and fog planes, the decorators (the builder adds them; they are the made
 level's as before), the clusters' visibility (every run drawn).
 */
@@ -19,6 +19,9 @@ level's as before), the clusters' visibility (every run drawn).
 #include "h2_world.h"
 #include "rasterizer/rasterizer_geometry.h"
 #include "bitmaps/bitmap_group.h"
+#include "structures/structure_bsp_definitions.h"
+extern void *global_d3d_device;
+#include "scenario/scenario.h"
 
 void texture_cache_hardware_format_make(struct bitmap_data *bitmap, void *texture);
 unsigned long texture_cache_hardware_format_size(void);
@@ -34,7 +37,62 @@ static struct
 	void *atlas_texels[MAXIMUM_ATLASES];
 	unsigned char *atlas_hardware;
 	struct vertex_buffer *buffers;
+	/* the structure BSP's collision BSP read from the map (this engine's
+	layout, with its own addresses: an element of the BSP's collision_bsp
+	block), and that block's address as the level had it */
+	unsigned char *collision_memory;
+	void *collision_element;
+	void *level_collision_address;
+	boolean collision_installed;
+	boolean collision_compared;
 } h2_world;
+
+/* the structure BSP's collision_bsp block pointed at the collision read from
+the map (install) or back at the level's own; the first time, each of the
+eight blocks compared with the level's (HALO_H2_DEBUG logs which differ) */
+static void world_collision_install(boolean install)
+{
+	extern short global_structure_bsp_index;
+	struct structure_bsp *bsp;
+	struct tag_block *block;
+
+	if (install == h2_world.collision_installed || (install && !h2_world.collision_element))
+		return;
+	bsp = global_structure_bsp_get();
+	if (!bsp)
+		return;
+	block = &bsp->collision_bsp;
+	if (install)
+	{
+		if (!h2_world.collision_compared && block->count == 1 && block->address)
+		{
+			static unsigned long const sizes[8] = { 12, 16, 8, 8, 20, 12, 24, 16 };
+			struct tag_block const *mine = (struct tag_block const *)h2_world.collision_element;
+			struct tag_block const *level = (struct tag_block const *)block->address;
+			int k, same = 0;
+
+			for (k = 0; k < 8; k++)
+				same += mine[k].count == level[k].count &&
+					(!mine[k].count || !memcmp(mine[k].address, level[k].address, (unsigned long)mine[k].count * sizes[k]));
+			platform_log("h2 world: the collision BSP read from the map: %d of its 8 blocks the level's to the byte "
+				"(%ld surfaces, %ld nodes; the level's %ld, %ld)", same, mine[5].count, mine[0].count, level[5].count, level[0].count);
+			h2_world.collision_compared = TRUE;
+			{
+				long g, triangles = 0;
+
+				for (g = 0; g < h2_world.group_count; g++)
+					triangles += h2_world.groups[g].triangle_count;
+				platform_log("h2 world: %ld triangles in %ld runs read; the level's BSP %ld surfaces in %ld lightmaps", triangles,
+					h2_world.group_count, bsp->surfaces.count, bsp->lightmaps.count);
+			}
+		}
+		h2_world.level_collision_address = block->address;
+		block->address = h2_world.collision_element;
+	}
+	else if (block->address == h2_world.collision_element)
+		block->address = h2_world.level_collision_address;
+	h2_world.collision_installed = install;
+}
 
 boolean h2_world_enabled(void)
 {
@@ -60,6 +118,7 @@ boolean h2_world_active(void)
 	}
 	if (drawn)
 		world_follow_level();
+	world_collision_install(drawn && h2_world.loaded);
 	return drawn && h2_world.loaded && h2_world.group_count > 0;
 }
 
@@ -214,6 +273,14 @@ H2_ALIGN static boolean world_gather(struct build *build)
 		section_free(&definition_sections[i]);
 	free(definition_sections);
 	free(definition_read);
+	/* the decorators - the grass, the rubble and the debris (Outskirts'
+	BSP 0: 80,000 of its 168,000 triangles), as level_gather adds them */
+	if (!build->result->why[0] && !getenv("HALO_H2_WORLD_NO_DECORATORS"))
+	{
+		build->adding_decorators = TRUE;
+		decorators_add(build);
+		build->adding_decorators = FALSE;
+	}
 	return !build->result->why[0];
 }
 
@@ -250,7 +317,90 @@ H2_ALIGN static boolean world_take(struct build *build)
 			return platform_log("h2 world: material %ld: out of memory", i), FALSE;
 		memcpy(g->vertices, m->vertices.data, m->vertices.size);
 		memcpy(g->lightmap_vertices, m->lightmap_vertices.data, m->lightmap_vertices.size);
-		memcpy(g->triangles, m->triangles.data, m->triangles.size);
+		/* the triangles in cluster order, a range a cluster (the builder's
+		cluster of each: an instance's its centre's) */
+		{
+			short const *clusters = (short const *)m->clusters.data;
+			long t, k, n = m->triangle_count;
+			long *order = clusters && m->clusters.size >= (unsigned long)n * 2 ? malloc(n * sizeof(long)) : NULL;
+
+			if (order)
+			{
+				/* (a counting sort by cluster, NONE first: the builder's
+				clusters are under 512) */
+				static long starts[514];
+
+				memset(starts, 0, sizeof(starts));
+				for (t = 0; t < n; t++)
+					starts[(clusters[t] < 0 || clusters[t] > 511 ? -1 : clusters[t]) + 2]++;
+				for (k = 1; k < 514; k++)
+					starts[k] += starts[k - 1];
+				for (t = 0; t < n; t++)
+					order[starts[(clusters[t] < 0 || clusters[t] > 511 ? -1 : clusters[t]) + 1]++] = t;
+				for (t = 0; t < n; t++)
+					memcpy(g->triangles + 3 * t, (unsigned short const *)m->triangles.data + 3 * order[t], 6);
+				g->ranges = malloc(n * sizeof(*g->ranges));
+				for (t = 0; g->ranges && t < n; t++)
+				{
+					short c = clusters[order[t]];
+
+					if (!g->range_count || g->ranges[g->range_count - 1].cluster != c || g->ranges[g->range_count - 1].count >= 256)
+					{
+						g->ranges[g->range_count].cluster = c;
+						g->ranges[g->range_count].first = t;
+						g->ranges[g->range_count].count = 0;
+						g->range_count++;
+					}
+					g->ranges[g->range_count - 1].count++;
+				}
+				free(order);
+				/* each range's bounding sphere (its box's centre, the farthest
+				corner) */
+				for (t = 0; g->ranges && t < g->range_count; t++)
+				{
+					struct h2_world_range *range = &g->ranges[t];
+					float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+					long u;
+					int c3;
+
+					for (u = range->first; u < range->first + range->count; u++)
+					{
+						for (k = 0; k < 3; k++)
+						{
+							unsigned short vertex = g->triangles[3 * u + k];
+							float const *position = (float const *)(g->vertices + 32 * vertex);
+
+							for (c3 = 0; c3 < 3; c3++)
+							{
+								if (position[c3] < lo[c3])
+									lo[c3] = position[c3];
+								if (position[c3] > hi[c3])
+									hi[c3] = position[c3];
+							}
+						}
+					}
+					range->radius = 0.0f;
+					for (c3 = 0; c3 < 3; c3++)
+					{
+						range->center[c3] = 0.5f * (lo[c3] + hi[c3]);
+						range->radius += 0.25f * (hi[c3] - lo[c3]) * (hi[c3] - lo[c3]);
+					}
+					range->radius = (float)sqrt(range->radius);
+				}
+			}
+			else
+				memcpy(g->triangles, m->triangles.data, m->triangles.size);
+		}
+		{
+			long v;
+			int k;
+
+			for (k = 0; k < 3; k++)
+				g->centroid[k] = 0.0f;
+			for (v = 0; v < g->vertex_count; v++)
+				for (k = 0; k < 3; k++)
+					g->centroid[k] += readf(g->vertices + 32 * v + 4 * k) / (float)g->vertex_count;
+		}
 		g->buffers = &h2_world.buffers[2 * h2_world.group_count];
 		h2_world.group_count++;
 	}
@@ -336,7 +486,49 @@ H2_ALIGN static void world_build_free(struct build *build)
 	free(build->material_shader);
 }
 
-H2_ALIGN static void world_load(char const *maps_directory, char const *name)
+/* the collision BSP converted by the builder's own collision_convert into
+memory of its own: once to measure, once into a block that size whose
+address the converted blocks take as theirs (region link), so that the
+engine reads it as it reads the level's */
+H2_ALIGN static boolean world_collision_read(struct build *build)
+{
+	unsigned long h2 = h2_cache_read32(build->cache, build->sbsp + H2_SBSP_COLLISION_BSP + 4);
+	struct region r;
+	unsigned long element, size;
+
+	memset(&r, 0, sizeof(r));
+	region_alloc(&r, 16);
+	element = region_block(&r, 0, 1, 0x60);
+	if (r.b.failed || !collision_convert(build, &r, element, h2, NONE))
+	{
+		window_free(r.b.data, r.b.capacity);
+		return FALSE;
+	}
+	size = r.b.size;
+	window_free(r.b.data, r.b.capacity);
+	h2_world.collision_memory = malloc(size + 64);
+	if (!h2_world.collision_memory)
+		return FALSE;
+	memset(&r, 0, sizeof(r));
+	r.b.data = h2_world.collision_memory;
+	r.b.capacity = size + 64;
+	r.link = (unsigned long)h2_world.collision_memory;
+	region_alloc(&r, 16);
+	element = region_block(&r, 0, 1, 0x60);
+	if (r.b.failed || r.b.data != h2_world.collision_memory || !collision_convert(build, &r, element, h2, NONE) ||
+		r.b.data != h2_world.collision_memory)
+	{
+		if (r.b.data != h2_world.collision_memory)
+			window_free(r.b.data, r.b.capacity);
+		free(h2_world.collision_memory);
+		h2_world.collision_memory = NULL;
+		return FALSE;
+	}
+	h2_world.collision_element = h2_world.collision_memory + element;
+	return TRUE;
+}
+
+H2_ALIGN static void world_load(char const *maps_directory, char const *name, long bsp)
 {
 	struct h2_level_build_result result;
 	struct build *build;
@@ -350,9 +542,15 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name)
 		free(h2_world.groups[i].vertices);
 		free(h2_world.groups[i].lightmap_vertices);
 		free(h2_world.groups[i].triangles);
+		free(h2_world.groups[i].ranges);
 	}
+	world_collision_install(FALSE);
+	free(h2_world.collision_memory);
 	for (i = 0; h2_world.buffers && i < 2 * h2_world.group_count; i++)
 		rasterizer_vertex_buffer_delete(&h2_world.buffers[i]);
+	for (i = 0; i < h2_world.group_count; i++)
+		if (h2_world.groups[i].index_buffer)
+			IDirect3DIndexBuffer8_Release((D3DIndexBuffer *)h2_world.groups[i].index_buffer);
 	free(h2_world.groups);
 	free(h2_world.buffers);
 	free(h2_world.atlas_hardware);
@@ -372,13 +570,15 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name)
 		return;
 	}
 	why[0] = 0;
-	if (!h2_cache_structure_load(build->cache, 0, &build->sbsp, &build->lightmap, why, sizeof(why)))
+	if (!h2_cache_structure_load(build->cache, bsp, &build->sbsp, &build->lightmap, why, sizeof(why)))
 		;
 	else if (!world_gather(build))
 		snprintf(why, sizeof(why), "its geometry not gathered (%ld materials, %ld clusters)", (long)build->material_count,
 			build->cluster_count);
 	else if (!world_take(build))
 		snprintf(why, sizeof(why), "its runs not taken (%ld materials, %d atlases)", build->ce_material_count, (int)build->atlas_count);
+	else if (!world_collision_read(build))
+		snprintf(why, sizeof(why), "its collision BSP not read");
 	else
 	{
 		/* (the buffers made now, on the loading thread, as a Custom Edition
@@ -391,6 +591,20 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name)
 		{
 			struct h2_world_group *g = &h2_world.groups[i];
 
+			{
+				D3DIndexBuffer *index_buffer = NULL;
+				BYTE *locked = NULL;
+
+				if (IDirect3DDevice8_CreateIndexBuffer(global_d3d_device, (UINT)(g->triangle_count * 6), D3DUSAGE_WRITEONLY,
+						D3DFMT_INDEX16, D3DPOOL_MANAGED, &index_buffer) >= 0 && index_buffer)
+				{
+					IDirect3DIndexBuffer8_Lock(index_buffer, 0, (UINT)(g->triangle_count * 6), &locked, 0);
+					if (locked)
+						memcpy(locked, g->triangles, (unsigned long)g->triangle_count * 6);
+					IDirect3DIndexBuffer8_Unlock(index_buffer);
+					g->index_buffer = index_buffer;
+				}
+			}
 			if (rasterizer_vertex_buffer_new(&g->buffers[0], _rasterizer_vertex_type_environment_compressed, g->vertex_count,
 					g->vertices, g->vertex_count * 32) &&
 				rasterizer_vertex_buffer_new(&g->buffers[1], _rasterizer_vertex_type_environment_lightmap_compressed,
@@ -405,8 +619,8 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name)
 			}
 		}
 		h2_world.loaded = TRUE;
-		platform_log("h2 world: %s: its world read from the map - %ld runs, %d lightmap atlases (structure BSP 0)", name,
-			h2_world.group_count, (int)h2_world.atlas_count);
+		platform_log("h2 world: %s: its world read from the map - %ld runs, %d lightmap atlases (structure BSP %ld)", name,
+			h2_world.group_count, (int)h2_world.atlas_count, bsp);
 	}
 	if (!h2_world.loaded)
 		platform_log("h2 world: %s: its world not read (%s): the level's own drawn", name, result.why[0] ? result.why : why);
@@ -420,6 +634,7 @@ last: read as the level is first drawn - a level is resolved more than once
 (the menus' lists resolve each), not only before it loads */
 static char world_maps_directory[512];
 static char world_level[64];
+static long world_bsp = -1;
 
 void h2_world_level_resolved(char const *maps_directory, char const *name)
 {
@@ -433,6 +648,7 @@ the level changes */
 static void world_follow_level(void)
 {
 	extern long global_scenario_index;
+	extern short global_structure_bsp_index;
 	char const *path, *name;
 
 	if (global_scenario_index == NONE || !world_maps_directory[0])
@@ -440,8 +656,11 @@ static void world_follow_level(void)
 	path = tag_get_name(global_scenario_index);
 	name = path ? strrchr(path, '\\') : NULL;
 	name = name ? name + 1 : path;
-	if (!name || !strcmp(name, world_level))
+	if (!name || (!strcmp(name, world_level) && world_bsp == global_structure_bsp_index))
 		return;
 	snprintf(world_level, sizeof(world_level), "%s", name);
-	world_load(world_maps_directory, name);
+	/* (the structure BSP the level shows now: a campaign level's switch
+	reads the next one's world - the level's BSPs are the map's, in order) */
+	world_bsp = global_structure_bsp_index;
+	world_load(world_maps_directory, name, world_bsp < 0 ? 0 : world_bsp);
 }

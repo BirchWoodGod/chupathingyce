@@ -37,6 +37,17 @@ struct h2_world_group
 	once a frame and drawn by every pass, as the view's surfaces' are */
 	long triangles_index;
 	long triangles_frame;
+	/* its vertices' centre (the transparent shaders' sort) */
+	float centroid[3];
+	/* its triangles by cluster (sorted so), in ranges of a cluster's at most
+	256 triangles: each range's cluster, first triangle, count and bounding
+	sphere; the frame's visible clusters' ranges in the view are drawn */
+	long range_count;
+	struct h2_world_range { short cluster; long first, count; float center[3], radius; boolean pad_visible; } *ranges;
+	long visible_triangles;
+	/* (the renderer's) its triangles in an index buffer of its own, drawn
+	through a dynamic triangle buffer standing for it each frame */
+	void *index_buffer;
 };
 
 /* HALO_H2_NATIVE_BSP=1 */
