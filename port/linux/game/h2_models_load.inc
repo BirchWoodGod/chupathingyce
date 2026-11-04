@@ -279,11 +279,33 @@ H2_ALIGN static boolean models_load_collision_convert(void *context, unsigned lo
 	return collision_convert(c->build, &c->scratch, field - c->scratch_at, h2, material);
 }
 
+/* (at load) the gathers' cache trimmed of the inflated data it keeps, past
+the world read's budget (h2_world_load.inc's: 2 MB on a small C heap, 6
+on the PC's) - the kept cache a load's opens are served would otherwise
+grow by a segment a tag read, the whole gather long */
+H2_ALIGN static unsigned long models_load_trim_bytes(void)
+{
+	unsigned long in_use = 0, capacity = 0;
+
+	platform_heap_usage(&in_use, &capacity);
+	return capacity && capacity <= 64UL * 1024 * 1024 ? 2UL * 1024 * 1024 : 6UL * 1024 * 1024;
+}
+
+H2_ALIGN static void models_load_trim(void *context)
+{
+	struct models_load_context *c = context;
+
+	/* (as a level is made its own build trims at its own points) */
+	if (!c->main && c->build->gather_trim_bytes)
+		h2_cache_trim_past(c->build->cache, c->build->gather_trim_bytes);
+}
+
 H2_ALIGN static void models_load_host_make(struct h2_biped_host *host, struct models_load_context *c)
 {
 	memset(host, 0, sizeof(*host));
 	host->context = c;
 	host->cache = c->build->cache;
+	host->trim = models_load_trim;
 	host->bitmap_for = models_load_bitmap_for;
 	host->bitmap_made = models_load_bitmap_made;
 	host->alloc = models_load_alloc;
@@ -764,6 +786,7 @@ boolean h2_models_load_make(struct h2_load_tags *make, long first, long count, c
 	if (!c.build || !c.roots)
 		goto done;
 	c.build->cache = cache;
+	c.build->gather_trim_bytes = models_load_trim_bytes();
 	{
 		struct h2_biped_host gather;
 
@@ -1869,6 +1892,7 @@ boolean h2_models_weapons_load_make(struct h2_load_tags *make, long first, long 
 	if (!c.build || !c.roots)
 		goto done;
 	c.build->cache = cache;
+	c.build->gather_trim_bytes = models_load_trim_bytes();
 	if (!models_load_weapons_make(&c, first, count, map_name))
 	{
 		if (c.scratch.b.failed)

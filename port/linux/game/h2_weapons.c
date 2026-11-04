@@ -5064,6 +5064,8 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		{
 			continue;
 		}
+		if (build->gather_trim_bytes)
+			h2_cache_trim_past(build->cache, build->gather_trim_bytes);
 		w = h2w_weapon_make(build, k);
 
 		/* (one with a world model and its first-person model and animations

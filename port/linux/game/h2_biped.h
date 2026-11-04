@@ -191,6 +191,11 @@ struct h2_biped_host
 	whole from the map as the level loads; a biped whose collision model the
 	models_only pass could not make keeps the stock one's copy */
 	boolean collision_stub;
+	/* (optional, gathering) called as each biped's make begins: a host that
+	gathers on a cache whose inflated data is kept (the makers at load,
+	h2_models_load.inc) trims it there - nothing of an earlier biped's is
+	read again */
+	void (*trim)(void *context);
 };
 
 /* the models gathered */
