@@ -4211,6 +4211,18 @@ Halo 2's (the scenario's cluster data, 0x290: 0x34 each - the BSP 0, its
 weather properties at 0x24, a short each cluster), its weather polyhedra
 Halo 2's (sbsp 0x8C, 0x18 each: centre, radius, planes at 0x10) - where no
 weather falls */
+/* (h2_world_load.inc: the world read from the map writes the BSP's
+weather palette again at load, from the level's weather tags, found by
+their names "h2\\weather\\<name> <k>") */
+H2_ALIGN void h2_effects_weather_tags_set(long count, long const *tag_indices)
+{
+	long k;
+
+	h2fx_weather_tag_count = count > 16 ? 16 : count < 0 ? 0 : count;
+	for (k = 0; k < h2fx_weather_tag_count; k++)
+		h2fx_weather_tags[k] = tag_indices[k];
+}
+
 H2_ALIGN void h2_effects_weather_bsp_write(struct build *build, struct region *r, unsigned long root, unsigned long clusters, long cluster_count)
 {
 	struct h2_cache *cache = build->cache;

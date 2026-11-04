@@ -1125,6 +1125,10 @@ static void structure_render_world_pass(
 
 			if (group->atlas != atlas || group->shader_tag == NONE || group->shader_tag == -2)
 				continue;
+			/* (a breakable pane's run, the pane broken: not drawn, as the
+			level's own materials are not) */
+			if (group->breakable_surface_index != NONE && !breakable_surface_extant(group->breakable_surface_index))
+				continue;
 			shader = shader_definition_get(group->shader_tag);
 			transparent = shader_type_is_transparent(shader->base.type);
 			if (transparent ? !draw_transparent_triangles : !draw_triangles)

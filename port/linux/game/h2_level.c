@@ -644,6 +644,8 @@ struct build
 	vertices and triangles and writes nothing, the second fills buffers of
 	those sizes carved from the BSP's room in the tag cache */
 	boolean world_loading;      /* (either pass: no triangle bounds kept - the loader has no use for them) */
+	boolean world_replaying;    /* (the level's skies, fogs and water gathered again at load, no geometry: water_add) */
+	boolean world_measuring;    /* (the build: the whole BSP written to measure the stub's room - its collision in it) */
 	boolean world_counting;     /* the first pass */
 	boolean world_placing;      /* the second: material_for takes the counted materials in their order */
 	long world_counted;         /* the materials the first pass made */
@@ -7151,8 +7153,11 @@ H2_ALIGN static boolean lightmaps_begin(struct build *build)
 }
 
 /* (h2_world_load.inc: the world read from the map closes a full atlas
-to its texels in place of the spill file) */
+to its texels in place of the spill file; the level's BSP written as a
+stub - its header and root, every block empty - from the whole one) */
 H2_ALIGN static boolean world_atlas_closed(struct build *build, short a);
+struct region;
+H2_ALIGN static boolean world_bsp_stub_write(struct build *build, struct region *r, struct region const *full);
 
 H2_ALIGN static struct atlas *atlas_new(struct build *build)
 {
@@ -7982,6 +7987,26 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 /* a Halo 2 shader's material's name's type, this engine's, NONE as it is
 (h2_effects.c's table) */
 H2_ALIGN static short h2fx_surface_material(char const *name);
+
+/* the BSP's leaves' clusters (bsp_write's leaves: the level's, and the
+world read from the map's) */
+H2_ALIGN static boolean leaves_gather(struct build *build)
+{
+	struct h2_cache *cache = build->cache;
+	unsigned long elements;
+	long i;
+
+	free(build->leaf_cluster);
+	build->leaf_cluster = NULL;
+	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_LEAVES, 8, &build->leaf_count, &elements))
+		return build_fail(build, "its leaves are damaged"), FALSE;
+	build->leaf_cluster = malloc((build->leaf_count + 1) * sizeof(short));
+	if (!build->leaf_cluster)
+		return build_fail(build, "out of memory"), FALSE;
+	for (i = 0; i < build->leaf_count; i++)
+		build->leaf_cluster[i] = read16(h2_cache_at(cache, elements + 8 * i, 2));
+	return TRUE;
+}
 
 H2_ALIGN static short collision_material_type(struct build *build, long shader_tag)
 {
@@ -9553,7 +9578,18 @@ struct tag_ids
 	unsigned long sky;
 	unsigned long fog;          /* (the first planar fog tag, 0xFFFFFFFF none) */
 	unsigned long fogs[H2_MAXIMUM_PLANAR_FOGS];   /* (each planar fog's tag: build->planar_fogs) */
+	/* (the world read from the map, h2_world_load.inc: a shader's loaded
+	tag by its name, 0xFFFFFFFF none; NULL: the builder's, from
+	first_shader) */
+	unsigned long (*shader_id)(struct build *build, long shader);
 };
+
+H2_ALIGN static unsigned long tag_ids_shader(struct build *build, struct tag_ids const *ids, long shader)
+{
+	if (ids->shader_id)
+		return ids->shader_id(build, shader);
+	return ids->first_shader + ((unsigned long)shader << 16) + (unsigned long)shader;
+}
 
 /* the structure BSP laid out in r (linked where it loads): its header
 first, the tag after it (FALSE: why in the result) */
@@ -9778,9 +9814,9 @@ H2_ALIGN static unsigned long world_material_room(long vertices, long triangles)
 		world_room_align((unsigned long)triangles * 6) + world_room_align((unsigned long)triangles * 2);
 }
 
-H2_ALIGN static unsigned long world_reserve_measure(struct build *build, unsigned long collision_bytes)
+H2_ALIGN static unsigned long world_reserve_measure(struct build *build, unsigned long bsp_bytes)
 {
-	unsigned long total = world_room_align(collision_bytes + 16 + 0x400);
+	unsigned long total = world_room_align(bsp_bytes + 16 + 0x400);
 	long m;
 
 	for (m = 0; m < build->ce_material_count; m++)
@@ -9805,7 +9841,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	/* (HALO_H2_WORLD_FROM_MAP: its world not written - no surfaces,
 	lightmaps, materials' vertices or collision BSP: h2_world_load.inc reads
 	them from the map as the BSP loads) */
-	long material_total = world_from_map() ? 0 : build->ce_material_count;
+	long material_total = world_from_map() || build->world_loading ? 0 : build->ce_material_count;
 	struct region collision_scratch;
 	struct region *cr = r;
 
@@ -9874,7 +9910,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		shader = shader_index(build, shader_tag);
 		if (shader == NONE)
 			shader = 0;
-		region_reference(r, field + 20 * i, build->shaders[shader].group, ids->first_shader + ((unsigned long)shader << 16) + shader);
+		region_reference(r, field + 20 * i, build->shaders[shader].group, tag_ids_shader(build, ids, shader));
 		/* (its runtime material, what a hit reads: its Halo 2 shader's
 		material's type. Left 0 every hit on the level was dirt: sand, metal,
 		glass and liquid surfaces alike) */
@@ -9900,7 +9936,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	left empty, the map's read as it loads) */
 	field = region_block(r, root + 0xB0, 1, 0x60);
 	memset(&collision_scratch, 0, sizeof(collision_scratch));
-	if (material_total == 0 && build->ce_material_count)
+	if (material_total == 0 && build->ce_material_count && !build->world_loading && !build->world_measuring)
 	{
 		collision_scratch.link = r->link;
 		cr = &collision_scratch;
@@ -9912,9 +9948,10 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		bytes_free(&collision_scratch.b);
 		return build_fail(build, "its collision BSP is damaged"), FALSE;
 	}
-	/* (what h2_world_load.inc's conversion takes - the same, after its 16
-	bytes - and its materials' buffers after that, with room to spare) */
-	build->world_reserve = cr != r ? world_reserve_measure(build, collision_scratch.b.size) : 0;
+	/* (HALO_H2_WORLD_FROM_MAP: the room is measured from the whole BSP by
+	the caller; a level with its world has none) */
+	if (!world_from_map())
+		build->world_reserve = 0;
 	/* the pathfinding surfaces (a byte each collision surface: bit 6
 	walkable - the AI's and the bots' searches, bots_routes.c's lanes):
 	a surface facing up (its plane, flipped by the index's top bit, within
@@ -10168,8 +10205,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				unsigned char *o = region_at(r, materials + 256 * (n - i));
 				unsigned long data;
 
-				region_reference(r, materials + 256 * (n - i), build->shaders[m->shader].group,
-					ids->first_shader + ((unsigned long)m->shader << 16) + m->shader);
+				region_reference(r, materials + 256 * (n - i), build->shaders[m->shader].group, tag_ids_shader(build, ids, m->shader));
 				o = region_at(r, materials + 256 * (n - i));
 				write32(o + 0x14, material_first[n]);
 				write32(o + 0x18, m->triangle_count);
@@ -11432,6 +11468,20 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 		!h2_cache_block(cache, model.address + H2_RENDER_MODEL_MATERIALS, H2_RENDER_MODEL_MATERIAL_SIZE,
 			&material_count, &materials))
 	{
+		return;
+	}
+	/* (the world read from the map: the sky's slot alone, in the order
+	the level's skies were made; its model is the level's own) */
+	if (build->world_loading)
+	{
+		if (!build->sky_model_plus1)
+			build->sky_model_plus1 = 1;
+		if (build->sky_count < H2_MAXIMUM_LEVEL_SKIES)
+		{
+			build->sky_models_plus1[build->sky_count] = 0;
+			build->sky_h2_index[build->sky_count] = which;
+			build->sky_count++;
+		}
 		return;
 	}
 	shaders = malloc((material_count + 1) * sizeof(short));
@@ -13834,6 +13884,10 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 				}
 			}
 		}
+		/* (the world read from the map, the level's water decided again at
+		load: no plane made here - the BSP shown makes its own in its passes) */
+		if (build->world_replaying)
+			continue;
 		/* (at its height: the shore's foam bands, a little above, drawn over it) */
 		if (getenv("HALO_H2_WATER_HEIGHT"))
 			height = (float)atof(getenv("HALO_H2_WATER_HEIGHT"));
@@ -13968,13 +14022,8 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		return build_fail(build, "it has no shaders"), FALSE;
 
 	/* leaves' clusters */
-	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_LEAVES, 8, &build->leaf_count, &elements))
-		return build_fail(build, "its leaves are damaged"), FALSE;
-	build->leaf_cluster = malloc((build->leaf_count + 1) * sizeof(short));
-	if (!build->leaf_cluster)
-		return build_fail(build, "out of memory"), FALSE;
-	for (i = 0; i < build->leaf_count; i++)
-		build->leaf_cluster[i] = read16(h2_cache_at(cache, elements + 8 * i, 2));
+	if (!leaves_gather(build))
+		return FALSE;
 
 	/* the lightmap's pages for clusters and instances */
 	memset(cluster_light_known, 0, sizeof(cluster_light_known));
@@ -20794,6 +20843,7 @@ H2_ALIGN static boolean h2_level_build_made(
 		bsp.link = XBOX_TAG_CACHE_ADDRESS + tags.b.size + (load_test_index != NONE ? 0x1000UL : 0) +
 			(models_first != NONE ? MODELS_LOAD_RESERVE(models_room) : 0) +
 			(weapons_models_at_load ? MODELS_LOAD_RESERVE(weapons_models_room) : 0);
+		memset(&ids, 0, sizeof(ids));
 		ids.lightmap_bitmap = tag_id(lightmap_index);
 		ids.first_shader = tag_id(shader_first);
 		ids.sky = (sky != NONE && !build->own_sky) || haze_index != NONE ? 0 : 0xFFFFFFFFUL;
@@ -20836,7 +20886,35 @@ for their entries) */
 				bytes_reserve(&bsp.b, sum + sum / 8 + 1024 * 1024);
 			}
 #endif
-			written = bsp_write(build, &bsp, &ids);
+			/* (HALO_H2_WORLD_FROM_MAP: the BSP made whole to measure it, the
+			level given its header and root alone - the tables are made again
+			from the map as it loads, h2_world_load.inc, into the room after
+			it: the whole BSP's, then its materials' vertices) */
+			if (world_from_map())
+			{
+				struct region full;
+
+				memset(&full, 0, sizeof(full));
+				full.link = bsp.link;
+				build->world_measuring = TRUE;
+				written = bsp_write(build, &full, &ids);
+				build->world_measuring = FALSE;
+				if (written)
+				{
+					unsigned long vertices = 0;
+					long m;
+
+					build->world_reserve = world_reserve_measure(build, full.b.size);
+					for (m = 0; m < build->ce_material_count; m++)
+						vertices += world_material_room(build->materials[m].vertex_count, build->materials[m].triangle_count);
+					platform_log("h2 level: %s: the BSP a stub; its room %lu KB = the whole BSP %lu KB + %ld materials' %lu KB and a little",
+						b ? b->name : "bsp", build->world_reserve / 1024, full.b.size / 1024, build->ce_material_count, vertices / 1024);
+					written = world_bsp_stub_write(build, &bsp, &full);
+				}
+				bytes_free(&full.b);
+			}
+			else
+				written = bsp_write(build, &bsp, &ids);
 			HEAP_SAMPLE();
 			if (spill_enabled())
 			{
