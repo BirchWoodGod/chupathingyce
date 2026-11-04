@@ -263,6 +263,7 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
         name="vita_link",
         command=("$vita_sdk_bin/arm-vita-eabi-gcc -Wl,-q,--defsym=__sce_headroom=0x1000 "
                  "-Wl,--no-enum-size-warning -Wl,--no-wchar-size-warning -Wl,--gc-sections "
+                 "-Wl,--wrap=sceKernelAllocMemBlock,--wrap=sceKernelFreeMemBlock "
                  "-o $out @$out.rsp $libs"),
         description="VITA LINK $out",
         rspfile="$out.rsp",

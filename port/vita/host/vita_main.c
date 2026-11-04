@@ -255,6 +255,147 @@ void vita_host_block_free(int uid)
 		sceKernelFreeMemBlock(uid);
 }
 
+/* ---------- the memory blocks' census
+
+Every memory block this program asks the system for (sceKernelAllocMemBlock
+and sceKernelFreeMemBlock wrapped at the link: tools/vita_build.py), by
+name, size and kind, for vita_host_user_ram_census: the log's "user RAM"
+line every 10 s says who holds the user RAM the kernel counts. (Ben's
+343 Guilty Spark, 1.2.0 insider.4: ~18 MB went between 81 s and 400 s with
+no memory block logged.) Newlib's C heap and the kernel's own (modules,
+thread stacks) are not blocks of ours: the line gives the kernel's free
+figure beside the sum. */
+#define CENSUS_BLOCKS 512
+
+static struct census_block
+{
+	SceUID uid;
+	unsigned int size;
+	unsigned char cdram;
+	char name[27];
+} census_blocks[CENSUS_BLOCKS];
+static int census_lock;
+static unsigned long census_untracked;
+
+SceUID __real_sceKernelAllocMemBlock(const char *name, SceKernelMemBlockType type, SceSize size,
+	SceKernelAllocMemBlockOpt *opt);
+int __real_sceKernelFreeMemBlock(SceUID uid);
+
+static void census_take(void)
+{
+	while (__atomic_exchange_n(&census_lock, 1, __ATOMIC_ACQUIRE))
+		;
+}
+
+static void census_give(void)
+{
+	__atomic_store_n(&census_lock, 0, __ATOMIC_RELEASE);
+}
+
+SceUID __wrap_sceKernelAllocMemBlock(const char *name, SceKernelMemBlockType type, SceSize size,
+	SceKernelAllocMemBlockOpt *opt)
+{
+	SceUID uid = __real_sceKernelAllocMemBlock(name, type, size, opt);
+	int index;
+
+	if (uid < 0)
+		return uid;
+	census_take();
+	for (index = 0; index < CENSUS_BLOCKS && census_blocks[index].size; index++)
+		;
+	if (index < CENSUS_BLOCKS)
+	{
+		census_blocks[index].uid = uid;
+		census_blocks[index].size = size;
+		census_blocks[index].cdram = type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW;
+		/* (no snprintf: newlib's own heap block is asked for before the C
+		library is up) */
+		const char *from = name ? name : "-";
+		unsigned int at;
+
+		for (at = 0; at + 1 < sizeof(census_blocks[index].name) && from[at]; at++)
+			census_blocks[index].name[at] = from[at];
+		census_blocks[index].name[at] = 0;
+	}
+	else
+		census_untracked++;
+	census_give();
+	return uid;
+}
+
+int __wrap_sceKernelFreeMemBlock(SceUID uid)
+{
+	int index;
+
+	census_take();
+	for (index = 0; index < CENSUS_BLOCKS; index++)
+	{
+		if (census_blocks[index].size && census_blocks[index].uid == uid)
+		{
+			census_blocks[index].size = 0;
+			break;
+		}
+	}
+	census_give();
+	return __real_sceKernelFreeMemBlock(uid);
+}
+
+/* "user RAM: the kernel's free N KB; our blocks M KB in K: name A KB (count), ..."
+largest first, CDRAM left out */
+void vita_host_user_ram_census(char *line, unsigned long size)
+{
+	struct { const char *name; unsigned long bytes; int count; } names[48];
+	int name_count = 0, index, blocks = 0, used = 0;
+	unsigned long total = 0;
+	SceKernelFreeMemorySizeInfo info;
+
+	census_take();
+	for (index = 0; index < CENSUS_BLOCKS; index++)
+	{
+		struct census_block *block = &census_blocks[index];
+		int name;
+
+		if (!block->size || block->cdram)
+			continue;
+		blocks++;
+		total += block->size;
+		for (name = 0; name < name_count && strcmp(names[name].name, block->name); name++)
+			;
+		if (name == name_count && name_count < (int)(sizeof(names) / sizeof(names[0])))
+		{
+			names[name].name = block->name;
+			names[name].bytes = 0;
+			names[name].count = 0;
+			name_count++;
+		}
+		if (name < name_count)
+		{
+			names[name].bytes += block->size;
+			names[name].count++;
+		}
+	}
+	memset(&info, 0, sizeof(info));
+	info.size = sizeof(info);
+	sceKernelGetFreeMemorySize(&info);
+	used = snprintf(line, size, "user RAM: the kernel's free %d KB; our blocks %lu KB in %d (%lu untracked):",
+		info.size_user / 1024, total / 1024, blocks, census_untracked);
+	while (used > 0 && (unsigned long)used < size)
+	{
+		int best = -1;
+
+		for (index = 0; index < name_count; index++)
+			if (names[index].count && (best < 0 || names[index].bytes > names[best].bytes))
+				best = index;
+		if (best < 0)
+			break;
+		used += snprintf(line + used, size - used, " %s %lu KB%s%.0d%s", names[best].name, names[best].bytes / 1024,
+			names[best].count > 1 ? " (" : "", names[best].count > 1 ? names[best].count : 0,
+			names[best].count > 1 ? ")" : "");
+		names[best].count = 0;
+	}
+	census_give();
+}
+
 /* the system's free user RAM now (the Halo 2 level builder's heap sizes
 itself by it: port/linux/game/h2_build_heap.c) */
 unsigned long vita_host_free_user_bytes(void)

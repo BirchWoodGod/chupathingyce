@@ -987,7 +987,10 @@ game's own allocations failed (its bitmaps' rebuilds, the menus' tag check:
 "this map file is damaged") and it crashed.
 
 So the compiler has a heap of its own: TLSF (port/third_party/tlsf) in a
-memory block of user RAM (HALO_SHADER_HEAP_MB, 10 by default), made at the
+memory block of user RAM (HALO_SHADER_HEAP_MB, 6 by default: 10 until
+1.2.0 insider.5, when user RAM ran out in a long Custom Edition mission
+with the heap's peak at 1.2 MB; 6 still holds the 6 MB one program asked
+for at once), made at the
 first compile (a session that compiles nothing - its programs shipped or
 on the memory card - never makes it). Past it the compiler may borrow from
 the C heap only while that keeps SHADER_HEAP_C_RESERVE free for the game;
@@ -1007,7 +1010,7 @@ for the heap's figures. */
 /* newlib's fixed C heap (vita_main.c) */
 extern unsigned int _newlib_heap_size_user;
 
-#define SHADER_HEAP_DEFAULT_MB 10
+#define SHADER_HEAP_DEFAULT_MB 6
 #define SHADER_HEAP_C_RESERVE (8u * 1024 * 1024)
 #define SHADER_HEAP_HEADER 8
 
@@ -6527,6 +6530,12 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 				log_line("gxm: C heap %d KB in use, %d KB free; %s; %s; compiles kept %ld KB of the C heap",
 					heap.uordblks / 1024, (int)(_newlib_heap_size_user / 1024) - heap.uordblks / 1024, vgxm_counts(),
 					compiler_heap, compile_heap_kept / 1024);
+			}
+			{
+				char census[1000];
+
+				vita_host_user_ram_census(census, sizeof(census));
+				vita_host_log(census);
 			}
 			if (gxm.dependency_waits || gxm.dependency_splits)
 				log_line("gxm: render to texture: %.1f scene waits/frame, %.2f scenes begun again to wait/frame",
