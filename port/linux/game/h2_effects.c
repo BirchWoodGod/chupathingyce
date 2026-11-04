@@ -6567,6 +6567,12 @@ boolean h2_effects_load_make(struct h2_load_tags *make, long first, long count, 
 	/* the loaded tags as a region: offsets from the tag cache's base, its
 	room after the map's tags, never moved */
 	h2_load_tags_room(make, &used, &limit);
+	/* (from a 16-byte boundary, as the builder's region and the models'
+	makers: the room's end after a maker is any byte - every block made here
+	then lies as it would in a saved level, which the Vita's readers need) */
+	used = (used + 15) & ~15UL;
+	if (used > limit)
+		goto done;
 	memset(&loaded, 0, sizeof(loaded));
 	loaded.b.data = base;
 	loaded.b.size = used;
