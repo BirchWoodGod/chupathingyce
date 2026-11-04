@@ -27,6 +27,8 @@ A maker (its case in h2_load_tags.c's h2_load_tags_maker_call):
 	h2_load_tags_instance(make, index)  an instance (32 bytes: group x3, id, name,
 	                                     base) of the level's table
 	h2_load_tags_count(make)            the table's tags
+	h2_load_tags_room / room_used       the room as offsets, for a maker that
+	                                     writes it through its own buffer
 A maker that fails, or leaves an index of its range with no data, refuses the
 level (it is made again).
 */
@@ -67,5 +69,10 @@ boolean h2_load_tags_place(struct h2_load_tags *make, long index, void *root);
 unsigned long h2_load_tags_link(struct h2_load_tags const *make);
 unsigned char *h2_load_tags_instance(struct h2_load_tags const *make, long index);
 long h2_load_tags_count(struct h2_load_tags const *make);
+/* (a maker that writes the room itself - a region of the builder's: its
+offsets from the tag cache's base) the room's next byte and its end, and
+the next byte once it has written */
+void h2_load_tags_room(struct h2_load_tags const *make, unsigned long *used, unsigned long *limit);
+void h2_load_tags_room_used(struct h2_load_tags *make, unsigned long used);
 
 #endif

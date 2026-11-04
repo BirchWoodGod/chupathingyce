@@ -123,6 +123,20 @@ long h2_load_tags_count(struct h2_load_tags const *make)
 	return make->count;
 }
 
+void h2_load_tags_room(struct h2_load_tags const *make, unsigned long *used, unsigned long *limit)
+{
+	*used = make->used;
+	*limit = make->limit;
+}
+
+void h2_load_tags_room_used(struct h2_load_tags *make, unsigned long used)
+{
+	if (used < make->used || used > make->limit)
+		make->failed = TRUE;
+	else
+		make->used = used;
+}
+
 /* ---------- the makers */
 
 /* (HALO_H2_LOAD_TAGS_TEST's) a string list of one string, made here */
@@ -203,7 +217,7 @@ boolean h2_load_tags_make(unsigned char const *file_header, unsigned char *tags,
 		unsigned char const *range = record + 8 + 4 * RANGE_WORDS * k;
 		unsigned long maker = read_u32(range);
 		long first = (long)read_u32(range + 4), count = (long)read_u32(range + 8), i;
-		boolean empty = TRUE;
+		boolean empty;
 
 		if (first < 0 || count <= 0 || first > make.count - count)
 		{
@@ -212,7 +226,9 @@ boolean h2_load_tags_make(unsigned char const *file_header, unsigned char *tags,
 		}
 		/* (a range the level already has the data of - made by a builder that
 		saved it -: left as it is) */
-		for (i = first; i < first + count && empty; i++)
+		/* (made when any of it has none: its maker writes them all) */
+		empty = FALSE;
+		for (i = first; i < first + count && !empty; i++)
 			empty = read_u32(make.instances + INSTANCE_SIZE * (unsigned long)i + 20) == 0;
 		if (!empty)
 			continue;
