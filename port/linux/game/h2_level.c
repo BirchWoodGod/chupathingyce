@@ -1939,7 +1939,57 @@ H2_ALIGN static long bitmap_made(struct build *build, char const *path, unsigned
 }
 
 /* a bitmap tag's first image's pixels (the top mip), its size and format */
+/* ---------- the build's time, by part (thin levels, Nov 3): HALO_H2_BUILD_PROFILE logs it
+(always kept: a few clock reads a phase and a bitmap) */
+unsigned long long vita_host_time_us(void);
+enum { H2P_PIXELS_READ, H2P_IMAGE_PIXELS, H2P_STREAM_WRITE, H2P_STREAM_BITMAPS, H2P_SLOTS };
+static unsigned long long h2p_spent[H2P_SLOTS];
+static unsigned long h2p_calls[H2P_SLOTS];
+static unsigned long long h2p_bytes[H2P_SLOTS];
+static char h2p_phases[1024];
+static unsigned long long h2p_last, h2p_first;
+H2_ALIGN static void h2p_begin(void)
+{
+	memset(h2p_spent, 0, sizeof(h2p_spent));
+	memset(h2p_calls, 0, sizeof(h2p_calls));
+	memset(h2p_bytes, 0, sizeof(h2p_bytes));
+	h2p_phases[0] = 0;
+	h2p_first = h2p_last = vita_host_time_us();
+}
+/* (the time since the last mark, said under `name`) */
+H2_ALIGN static void h2p_mark(char const *name)
+{
+	unsigned long long now = vita_host_time_us();
+	size_t used = strlen(h2p_phases);
+
+	snprintf(h2p_phases + used, sizeof(h2p_phases) - used, "%s%s %.0f", used ? ", " : "", name, (now - h2p_last) / 1000.0);
+	h2p_last = now;
+}
+H2_ALIGN static void h2p_log(char const *level)
+{
+	platform_log("h2 level profile: %s in %.0f ms: phases (ms) %s", level, (vita_host_time_us() - h2p_first) / 1000.0, h2p_phases);
+	platform_log("h2 level profile: %s: bitmap pixels read+decoded+reduced+encoded %.0f ms (%lu bitmaps, %llu KB out); "
+		"image pixels for made bitmaps %.0f ms (%lu); file writes %.0f ms (%llu KB), of them the bitmaps' %.0f ms (%llu KB)",
+		level, h2p_spent[H2P_PIXELS_READ] / 1000.0, h2p_calls[H2P_PIXELS_READ], h2p_bytes[H2P_PIXELS_READ] >> 10,
+		h2p_spent[H2P_IMAGE_PIXELS] / 1000.0, h2p_calls[H2P_IMAGE_PIXELS],
+		h2p_spent[H2P_STREAM_WRITE] / 1000.0, h2p_bytes[H2P_STREAM_WRITE] >> 10,
+		h2p_spent[H2P_STREAM_BITMAPS] / 1000.0, h2p_bytes[H2P_STREAM_BITMAPS] >> 10);
+}
+
+H2_ALIGN static unsigned char *image_pixels_made(struct build *build, long tag, unsigned short *w, unsigned short *h,
+	unsigned short *format, unsigned long *size);
 H2_ALIGN static unsigned char *image_pixels(struct build *build, long tag, unsigned short *w, unsigned short *h,
+	unsigned short *format, unsigned long *size)
+{
+	unsigned long long started = vita_host_time_us();
+	unsigned char *p = image_pixels_made(build, tag, w, h, format, size);
+
+	h2p_spent[H2P_IMAGE_PIXELS] += vita_host_time_us() - started;
+	h2p_calls[H2P_IMAGE_PIXELS]++;
+	return p;
+}
+
+H2_ALIGN static unsigned char *image_pixels_made(struct build *build, long tag, unsigned short *w, unsigned short *h,
 	unsigned short *format, unsigned long *size)
 {
 	struct h2_cache_tag t;
@@ -14593,7 +14643,24 @@ H2_ALIGN static boolean stream_flush(struct stream *s, boolean last)
 	return !s->failed;
 }
 
+H2_ALIGN static void stream_put_made(struct stream *s, void const *data, unsigned long size);
+static int h2p_in_bitmaps;
 H2_ALIGN static void stream_put(struct stream *s, void const *data, unsigned long size)
+{
+	unsigned long long started = vita_host_time_us(), spent;
+
+	stream_put_made(s, data, size);
+	spent = vita_host_time_us() - started;
+	h2p_spent[H2P_STREAM_WRITE] += spent;
+	h2p_bytes[H2P_STREAM_WRITE] += size;
+	if (h2p_in_bitmaps)
+	{
+		h2p_spent[H2P_STREAM_BITMAPS] += spent;
+		h2p_bytes[H2P_STREAM_BITMAPS] += size;
+	}
+}
+
+H2_ALIGN static void stream_put_made(struct stream *s, void const *data, unsigned long size)
 {
 	unsigned char const *p = data;
 
@@ -15350,7 +15417,22 @@ H2_ALIGN static void dxt1_keep_four_colours(unsigned char *block)
 entry (MCC) or the Xbox map: its levels from the first no more than limit
 a side (b's size, levels and format changed to theirs), in *pixels (the
 memory window's: window_free) and *bytes; FALSE if they cannot be read */
+H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b, unsigned long limit, unsigned char **pixels,
+	unsigned long *bytes);
 H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, unsigned long limit, unsigned char **pixels,
+	unsigned long *bytes)
+{
+	unsigned long long started = vita_host_time_us();
+	boolean ok = bitmap_pixels_made(build, b, limit, pixels, bytes);
+
+	h2p_spent[H2P_PIXELS_READ] += vita_host_time_us() - started;
+	h2p_calls[H2P_PIXELS_READ]++;
+	if (ok)
+		h2p_bytes[H2P_PIXELS_READ] += *bytes;
+	return ok;
+}
+
+H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b, unsigned long limit, unsigned char **pixels,
 	unsigned long *bytes)
 {
 	unsigned long got;
@@ -16270,6 +16352,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	if (!build)
 		return FALSE;
 	build->result = result;
+	h2p_begin();
 	build->cache = h2_cache_open(maps_directory, name, why, sizeof(why));
 	if (!build->cache)
 	{
@@ -16300,8 +16383,10 @@ H2_ALIGN static boolean h2_level_build_made(
 		build_fail(build, why);
 		goto done;
 	}
+	h2p_mark("open and structure");
 	if (!level_gather(build))
 		goto done;
+	h2p_mark("level gather (BSP, surfaces, lightmaps, materials)");
 	{
 		struct h2_cache_tag scenario;
 		long netgame = 0;
@@ -16315,23 +16400,30 @@ H2_ALIGN static boolean h2_level_build_made(
 	MCC map's, whose BSPs are tags as any; the Xbox's loads one at a time) */
 	if (campaign && h2_cache_is_mcc(build->cache) && !getenv("HALO_H2_FIRST_BSP_ONLY"))
 		bsps_gather(build);
+	h2p_mark("campaign BSPs");
 	/* (a level of one BSP: its geometry in the spill file too, until it is
 	written) */
 	if (!build->bsps)
 		materials_spill(build->materials, build->ce_material_count);
 	/* (the structure's bump maps: as its multiplayer or not says) */
 	shader_bumps_make(build);
+	h2p_mark("bump maps");
 	objects_gather(build);
 	decals_gather(build);
+	h2p_mark("objects and decals");
 	HEAP_SAMPLE();
 	/* (the objects' chunks dropped before the weapons' are read) */
 	if (!getenv("HALO_H2_NO_TRIM"))
 		h2_cache_trim(build->cache);
 	HEAP_SAMPLE();
 	h2_weapons_gather(build);
+	h2p_mark("weapons and HUD");
 	h2_effects_gather(build);
+	h2p_mark("effects");
 	shader_model_maps_make(build);
+	h2p_mark("model maps");
 	h2_menu_make(build);
+	h2p_mark("menu");
 	HEAP_SAMPLE();
 	/* (what was gathered is copied out: the map's inflated chunks dropped
 	before the kit and the file are made - the build's peak) */
@@ -16342,6 +16434,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	biped_host_make(&biped_host, &biped_context);
 	bipeds = h2_bipeds_gather(&biped_host);
 	h2ai = h2_ai_gather(build->cache);
+	h2p_mark("bipeds and AI");
 	HEAP_SAMPLE();
 	/* (the player models' shared.map chunks dropped as the weapons' were) */
 	if (!getenv("HALO_H2_NO_TRIM"))
@@ -16353,6 +16446,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	if (!kit)
 		goto done;
 	scene_pack_instances(kit, &kit_count);
+	h2p_mark("kit load");
 	HEAP_SAMPLE();
 	result->kit_tag_count = kit_count;
 
@@ -16380,6 +16474,7 @@ H2_ALIGN static boolean h2_level_build_made(
 		goto done;
 	}
 	sidecar_begin(build, output_path);
+	h2p_mark("file begun");
 	/* (harness) HALO_H2_CENSUS=1 with HALO_HEAP_CENSUS=1: who holds the C heap
 	as the file's data begins */
 	if (getenv("HALO_H2_CENSUS"))
@@ -16436,6 +16531,8 @@ H2_ALIGN static boolean h2_level_build_made(
 		free(chunk);
 		kit_compact_free(&compact);
 	}
+	h2p_mark("kit data and sounds");
+	h2p_in_bitmaps = 1;
 	for (i = 0; i < build->bitmap_count && !stream->failed; i++)
 	{
 		struct bitmap *b = &build->bitmaps[i];
@@ -16507,6 +16604,8 @@ H2_ALIGN static boolean h2_level_build_made(
 	}
 	stream_pad(stream, 0x80);
 	lightmap_file_offset = stream_offset(stream);
+	h2p_in_bitmaps = 0;
+	h2p_mark("bitmaps");
 	{
 		/* (h2_lighting.h: 32-bit texels in its tier, 16-bit as before) */
 		unsigned long texel_bytes = h2_lighting_atlas_32bit() ? 4 : 2;
@@ -16566,6 +16665,7 @@ H2_ALIGN static boolean h2_level_build_made(
 
 	HEAP_SAMPLE();
 	/* the tag data: header, table, names, the kit, the level's tags */
+	h2p_mark("lightmaps");
 	h2_first = kit_count;
 	scenario_index = h2_first;
 	sbsp_index = h2_first + 1;
@@ -19583,6 +19683,7 @@ for their entries) */
 			if (bsp.b.size > biggest)
 				biggest = bsp.b.size;
 			result->bsp_bytes = (long)bsp.b.size;
+			h2p_mark("tags and BSP made (the scenario, objects, weapons, bipeds, AI, sounds...)");
 			stream_put(stream, bsp.b.data, bsp.b.size);
 			bytes_free(&bsp.b);
 			/* (and the chunks it read: the next BSP's room) */
@@ -19695,6 +19796,7 @@ for their entries) */
 				region_reference(&tags, bsps + 32 * k + 0x10, 'sbsp', tag_id(sbsp_index));
 		}
 	}
+	h2p_mark("BSP written, tags relocated");
 	stream_put(stream, tags.b.data, tags.b.size);
 	HEAP_SAMPLE();
 	/* the end: the last block, the checksum, then the header */
@@ -19855,6 +19957,8 @@ done:
 		result->bsp_bytes / 1024, result->tag_bytes / 1024, result->bitmap_bytes / 1024, result->lightmap_bytes / 1024,
 		result->surfaces, result->vertices, result->materials, result->clusters, result->instances,
 		ok ? "" : ": ", ok ? "" : result->why);
+	h2p_mark("tags written, the file's end");
+	h2p_log(name);
 
 	return ok;
 }
