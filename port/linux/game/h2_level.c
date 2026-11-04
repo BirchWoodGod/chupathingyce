@@ -20746,3 +20746,8 @@ boolean h2_level_header_stamp_current(unsigned char const *header)
 
 /* (port) the world read from the map as the level loads (h2_world.h) */
 #include "h2_world_load.inc"
+
+/* (port) the level's models and animations made again from its MCC map at
+load (h2_models_load.inc, feat/h2-models-at-load; HALO_H2_MODELS_AT_LOAD) */
+extern long halo_loaded_tag_count;
+#include "h2_models_load.inc"
