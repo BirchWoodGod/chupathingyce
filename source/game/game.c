@@ -1106,6 +1106,18 @@ void game_initialize_for_new_map(
 
 	random_seed = game_globals->options.random_seed;
 	*get_global_random_seed_address() = random_seed;
+#ifdef HALO_LINUX
+	/* (debug) HALO_FIXED_TICK=1: the local sequence (effects, particles, first
+	person idles) from its start as the game begins, whatever the load drew -
+	a level made in the session and one loaded from its file then play alike
+	(tick_hash.c) */
+	{
+		int halo_fixed_tick(void);
+
+		if (halo_fixed_tick())
+			*get_global_local_random_seed_address() = 0x12345678;
+	}
+#endif
 	game_engine_dispose();
 	game_engine_initialize(&game_variant_global);
 	real_math_reset_precision();
