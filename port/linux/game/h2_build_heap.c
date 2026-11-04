@@ -679,6 +679,16 @@ void *h2_build_heap_realloc(void *pointer, size_t size)
 	return moved;
 }
 
+int h2_build_heap_active(void)
+{
+	int active;
+
+	pthread_mutex_lock(&build_heap.lock);
+	active = build_heap.active;
+	pthread_mutex_unlock(&build_heap.lock);
+	return active;
+}
+
 int h2_build_heap_owns(void const *pointer)
 {
 	int owns;
@@ -743,6 +753,11 @@ void *h2_build_heap_realloc(void *pointer, size_t size)
 void h2_build_heap_free(void *pointer)
 {
 	free(pointer);
+}
+
+int h2_build_heap_active(void)
+{
+	return 0;
 }
 
 int h2_build_heap_owns(void const *pointer)

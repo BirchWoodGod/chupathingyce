@@ -54,6 +54,11 @@ void h2_build_heap_free(void *pointer);
 by their callers, logged */
 void h2_build_heap_trace_log(char const *when);
 
+/* whether a build is on (between h2_build_heap_begin and end): a part made
+at load from a map (h2_hud_make_loaded, h2_menu_make_loaded) opens the heap
+for its own make only when none is */
+int h2_build_heap_active(void);
+
 /* whether pointer is in the heap's blocks */
 int h2_build_heap_owns(void const *pointer);
 

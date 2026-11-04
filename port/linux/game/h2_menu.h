@@ -285,6 +285,23 @@ struct h2_menu_file
 	struct h2_menu_file_key keys[H2_MENU_MAXIMUM_KEYS];
 };
 
+/* ---------- prototypes/H2_MENU_MAKE.C (HALO_H2_MENU_AT_LOAD) */
+
+/* a loaded level's menu made from its MCC map, in memory - the menu as its
+file would hold it, and its bitmaps (A8R8G8B8 on power-of-two canvases,
+linear), each handed to `texture` as it is made (its pixels let go when it
+returns: TRUE, made a texture under path): see there */
+typedef boolean (*h2_menu_texture_proc)(void *context, char const *path, unsigned short width, unsigned short height,
+	unsigned char const *pixels);
+enum
+{
+	H2_MENU_MADE_TEXTURES,   /* (a level's pause menu: every bitmap made a texture) */
+	H2_MENU_MADE_ART,        /* (the lobby: the art file's images alone) */
+	H2_MENU_MADE_NONE,       /* (the main menu scene: the menu alone, its level's own bitmaps drawn) */
+};
+boolean h2_menu_make_loaded(char const *map_name, short what, struct h2_menu_file *menu, h2_menu_texture_proc texture,
+	void *context, long *image_count);
+
 /* ---------- prototypes/H2_MENU.C */
 
 /* whether the loaded level is Halo 2's main menu scene */
