@@ -10,6 +10,27 @@ Tags made as a level loads: see h2_load_tags.h.
 #include <stdlib.h>
 #include <string.h>
 
+/* (tag_validate.c) the makers' buffer tables, checked with the map's */
+extern void tag_validate_extra_buffers_clear(void);
+extern boolean tag_validate_extra_buffers_add(void *vertex_buffers, long vertex_buffer_count, void *index_buffers,
+	long index_buffer_count);
+/* (cache_files_windows.c) */
+struct cache_file_tag_header;
+extern void tags_header_register_vertex_and_index_buffers(struct cache_file_tag_header *header);
+
+/* the makers' vertex and index buffer tables (h2_load_tags_buffers_add):
+registered once the tags are checked (h2_load_tags_buffers_register) */
+#define MAXIMUM_BUFFER_TABLES 4
+
+static struct
+{
+	void *vertex_buffers;
+	long vertex_buffer_count;
+	void *index_buffers;
+	long index_buffer_count;
+} buffer_tables[MAXIMUM_BUFFER_TABLES];
+static long buffer_table_count;
+
 void platform_log(const char *format, ...);
 
 enum
@@ -204,6 +225,9 @@ boolean h2_load_tags_make(unsigned char const *file_header, unsigned char *tags,
 	unsigned long ranges, k, recorded, reserve, bsp_room;
 	long made = 0;
 
+	/* (the last level's tables forgotten, whatever this map is) */
+	buffer_table_count = 0;
+	tag_validate_extra_buffers_clear();
 	if (read_u32(record) != H2_LOAD_TAGS_MAGIC)
 		return TRUE;
 	ranges = read_u32(record + 4);
@@ -266,4 +290,41 @@ boolean h2_load_tags_make(unsigned char const *file_header, unsigned char *tags,
 			(make.used - *tag_data_size) / 1024, reserve / 1024);
 	*tag_data_size = (make.used + ALIGNMENT - 1) & ~(unsigned long)(ALIGNMENT - 1);
 	return TRUE;
+}
+
+boolean h2_load_tags_buffers_add(void *vertex_buffers, long vertex_buffer_count, void *index_buffers, long index_buffer_count)
+{
+	if (buffer_table_count >= MAXIMUM_BUFFER_TABLES ||
+		!tag_validate_extra_buffers_add(vertex_buffers, vertex_buffer_count, index_buffers, index_buffer_count))
+	{
+		return FALSE;
+	}
+	buffer_tables[buffer_table_count].vertex_buffers = vertex_buffers;
+	buffer_tables[buffer_table_count].vertex_buffer_count = vertex_buffer_count;
+	buffer_tables[buffer_table_count].index_buffers = index_buffers;
+	buffer_tables[buffer_table_count].index_buffer_count = index_buffer_count;
+	buffer_table_count++;
+
+	return TRUE;
+}
+
+void h2_load_tags_buffers_register(void)
+{
+	long k;
+
+	for (k = 0; k < buffer_table_count; k++)
+	{
+		/* (a tag header of the table's counts and pointers alone: the
+		counts at 16 and 24, the tables at 20 and 28, as the level's are
+		registered) */
+		unsigned char header[0x24];
+
+		memset(header, 0, sizeof(header));
+		write_u32(header + 16, (unsigned long)buffer_tables[k].vertex_buffer_count);
+		write_u32(header + 20, (unsigned long)buffer_tables[k].vertex_buffers);
+		write_u32(header + 24, (unsigned long)buffer_tables[k].index_buffer_count);
+		write_u32(header + 28, (unsigned long)buffer_tables[k].index_buffers);
+		tags_header_register_vertex_and_index_buffers((struct cache_file_tag_header *)header);
+	}
+	buffer_table_count = 0;
 }

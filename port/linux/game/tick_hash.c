@@ -115,6 +115,36 @@ int halo_fixed_tick(void)
 	return fixed;
 }
 
+/* (game.c's game_tick, as each tick begins) HALO_TICK_HASH with
+HALO_FIXED_TICK: the local random sequence (effects, particles, first person
+idles) started again from a seed of the tick's own. The frames draw between
+the ticks and take from the same sequence (the render's particles, effects),
+and the frames that run no tick - a host waiting for its machines to load,
+whose count follows the machine's load and timing - left each run's
+sequence where they did: two runs of one build parted at a first person
+weapon's idle pose time (Zanzibar's tick 19, ticks_until_pose 319 vs 351),
+then at the effects and decals. The game begins the sequence at one seed
+already (game.c); this keeps it there tick by tick. HALO_TICK_HASH_LOCAL_SEED=0
+turns it off */
+void halo_tick_hash_before_tick(void)
+{
+	static int reseed = -1;
+
+	if (reseed < 0)
+	{
+		char const *path = getenv("HALO_TICK_HASH");
+		char const *setting = getenv("HALO_TICK_HASH_LOCAL_SEED");
+
+		reseed = path && *path && halo_fixed_tick() && !(setting && atoi(setting) == 0);
+	}
+	if (reseed)
+	{
+		unsigned long *get_global_local_random_seed_address(void);
+
+		*get_global_local_random_seed_address() = 0x12345678UL ^ ((unsigned long)game_time_get() * 0x9E3779B1UL);
+	}
+}
+
 /* HALO_FIXED_TICK_FRAMES=<n> (1-4, with HALO_FIXED_TICK): n frames a tick,
 each a nth of a tick of game time (main.c) and of sound (sound_manager.c,
 dsound_sdl.c): with frame interpolation the frames between ticks are drawn,
@@ -306,6 +336,20 @@ void halo_tick_hash_after_tick(void)
 			}
 			else if (mask && name && !strcmp(name, "objects"))
 				allocation_hash = halo_tick_hash_live_objects();
+			else if (mask && name && !strcmp(name, "effect") && allocation_size > 0x38 && (allocation_size - 0x38) % 0xFC == 0)
+			{
+				/* (each effect datum's particle_counts, its last 32 bytes:
+				particles spawn frame-side, so the first shot's effect counts
+				5 in one run and 4 in another - the drift two runs of one
+				build showed at tick 13 - and nothing reads them back into the
+				simulation; effects.c's effect_datum, 0xFC bytes after the
+				data array's 0x38) */
+				unsigned long datum, datums = (allocation_size - 0x38) / 0xFC;
+
+				allocation_hash = hash_words(0xCBF29CE484222325ULL, words, 0x38 / 4);
+				for (datum = 0; datum < datums; datum++)
+					allocation_hash = hash_words(allocation_hash, words + (0x38 + 0xFC * datum) / 4, (0xFC - 32) / 4);
+			}
 			else if (halo_game_state_allocation_is_lruv_cache(index) && allocation_size >= 0x28)
 			{
 				/* (an lruv cache's two procs, at 0x20 and 0x24, are code

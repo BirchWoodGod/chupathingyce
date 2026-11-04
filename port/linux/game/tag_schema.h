@@ -314,6 +314,20 @@ boolean tag_validate_tags(
 frames: custom_edition_cache.c), or NULL */
 extern void (*tag_validate_progress)(void);
 
+/* (port) the vertex and index buffer tables of the tags a Halo 2 level
+makes as it loads (h2_load_tags.c), before tag_validate_tags checks the
+map's tags: their model parts draw from them as from the map header's. The
+tables are checked with the header's; cleared for each map (the tables are
+registered - tags_header_register_vertex_and_index_buffers - after the
+check, as the header's are). FALSE: no room for another table */
+void tag_validate_extra_buffers_clear(
+	void);
+boolean tag_validate_extra_buffers_add(
+	void *vertex_buffers,
+	long vertex_buffer_count,
+	void *index_buffers,
+	long index_buffer_count);
+
 /* the tags of a Custom Edition map, as custom_edition_cache_load loaded and
 custom_edition_cache_convert converted them (loaded_size bytes at
 tag_header, the start of a tag cache of tag_cache_size bytes), whose bitmap

@@ -1984,6 +1984,15 @@ long scenario_tags_load(
 			halo_loaded_tag_count = cache_file_globals.tag_header->tag_count;
 #endif
 			tags_header_register_vertex_and_index_buffers(cache_file_globals.tag_header);
+#ifdef HALO_LINUX
+			/* port: and the tables of the tags made as the level loaded
+			(h2_load_tags.c), now that the tag check has seen them */
+			{
+				extern void h2_load_tags_buffers_register(void);
+
+				h2_load_tags_buffers_register();
+			}
+#endif
 			cache_file_globals.tags_loaded = TRUE;
 #ifdef HALO_LINUX
 			/* port: a PAL map played as the NTSC maps are (port/linux/game/pal_tags.c) */

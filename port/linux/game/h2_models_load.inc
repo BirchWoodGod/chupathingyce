@@ -522,8 +522,21 @@ H2_ALIGN static long models_record_apply(struct models_load_context *c, struct m
 	return written;
 }
 
-/* the level's record file read (FALSE: it has none, or not this level's -
-its tag count differs) */
+/* the record the last make computed (models_load_record_write), kept in
+memory for the level's load in the same run: a direct level (DESIGN.md piece
+D) has no record file, the make's record is the one its makers apply. One
+level's: the next make replaces it */
+static struct
+{
+	char level_name[128];
+	long tag_count;
+	struct models_record rec;
+	boolean kept;
+} models_record_made;
+
+/* the level's record read: the make's in memory (models_record_made) when
+this run made this level, else its record file (FALSE: none, or not this
+level's - its tag count differs) */
 H2_ALIGN static boolean models_record_read(struct models_load_context *c, struct models_record *rec, char const *map_name)
 {
 	char file[160], path[512];
@@ -532,6 +545,19 @@ H2_ALIGN static boolean models_record_read(struct models_load_context *c, struct
 	boolean ok = FALSE;
 
 	memset(rec, 0, sizeof(*rec));
+	/* (the record the make computed in this run: no file read) */
+	if (models_record_made.kept && models_record_made.tag_count == c->tag_count && !strcmp(models_record_made.level_name, map_name))
+	{
+		rec->bytes = malloc(models_record_made.rec.size ? models_record_made.rec.size : 1);
+		if (!rec->bytes)
+			return FALSE;
+		memcpy(rec->bytes, models_record_made.rec.bytes, models_record_made.rec.size);
+		rec->size = rec->capacity = models_record_made.rec.size;
+		rec->count = models_record_made.rec.count;
+		if (getenv("HALO_H2_MODELS_AT_LOAD_LOG"))
+			platform_log("h2 models at load: %s: the record from the make (%ld effects' references, in memory)", map_name, rec->count);
+		return TRUE;
+	}
 	snprintf(file, sizeof(file), "%s.h2rec", map_name);
 	h2_level_folder_file(file, path, sizeof(path));
 	if (!(in = fopen(path, "rb")))
@@ -590,10 +616,12 @@ H2_ALIGN static void models_record_self_apply(struct models_load_context *c, lon
 /* (h2_level.c, after the effects pass) the collision models made at load -
 the bipeds' (their tags from models_first, models_count) and the vehicles'
 own (the weapons' tags from weapons_first; NONE none) -: their stubs' effect
-references recorded in the level's record file, their instances emptied */
+references recorded, their instances emptied. The record is kept in memory
+for this run's load of the level (models_record_made); file (the file sink's
+level, loaded by a later run) also writes it to the level's record file */
 static boolean models_load_record_write(struct region *tags, unsigned long instances, long tag_count, char const *level_name,
 	long models_first, long models_count, long weapons_first, long object_collision_first, long object_collision_count,
-	long objcoll_first, long objcoll_count)
+	long objcoll_first, long objcoll_count, boolean file)
 {
 	struct models_load_context c;
 	struct models_record rec;
@@ -653,22 +681,36 @@ static boolean models_load_record_write(struct region *tags, unsigned long insta
 			colls++;
 		}
 	}
-	if (ok)
+	/* (the last make's record forgotten whatever this one comes to) */
+	models_record_free(&models_record_made.rec);
+	models_record_made.kept = FALSE;
+	if (ok && strlen(level_name) < sizeof(models_record_made.level_name))
 	{
+		strcpy(models_record_made.level_name, level_name);
+		models_record_made.tag_count = tag_count;
+		models_record_made.rec = rec;
+		models_record_made.kept = TRUE;
+		memset(&rec, 0, sizeof(rec));
+		rec.count = models_record_made.rec.count;
+	}
+	if (ok && file)
+	{
+		struct models_record const *kept = models_record_made.kept ? &models_record_made.rec : &rec;
 		FILE *out;
 
 		write32(head, MODELS_RECORD_MAGIC);
 		write32(head + 4, (unsigned long)tag_count);
-		write32(head + 8, (unsigned long)rec.count);
+		write32(head + 8, (unsigned long)kept->count);
 		h2_level_folder_create();
 		snprintf(path, sizeof(path), "%s\\%s.h2rec", H2_LEVEL_FOLDER, level_name);
 		out = fopen(path, "wb");
-		ok = out && fwrite(head, 1, sizeof(head), out) == sizeof(head) && (!rec.size || fwrite(rec.bytes, 1, rec.size, out) == rec.size);
+		ok = out && fwrite(head, 1, sizeof(head), out) == sizeof(head) &&
+			(!kept->size || fwrite(kept->bytes, 1, kept->size, out) == kept->size);
 		if (out && fclose(out) != 0)
 			ok = FALSE;
 	}
-	platform_log("h2 models at load: %ld effects' references of %ld collision models made at load recorded in %s.h2rec%s", rec.count, colls,
-		level_name, ok ? "" : " - FAILED");
+	platform_log("h2 models at load: %ld effects' references of %ld collision models made at load recorded (in memory%s%s%s)%s", rec.count,
+		colls, file ? ", and in " : "", file ? level_name : "", file ? ".h2rec" : "", ok ? "" : " - FAILED");
 	models_record_free(&rec);
 	return ok;
 }
@@ -837,17 +879,14 @@ boolean h2_models_load_make(struct h2_load_tags *make, long first, long count, c
 			placed++;
 		}
 	}
-	/* (their parts' buffers registered, as the level's are -
-	tags_header_register_vertex_and_index_buffers - on a table of their own) */
+	/* (their parts' buffers on a table of their own: checked with the
+	map's tags and registered after, as the level's are -
+	tags_header_register_vertex_and_index_buffers; the check nulls a part's
+	buffers that are not on a table it knows, and the part is not drawn) */
+	if (!h2_load_tags_buffers_add(c.base + vertex_table, buffers, c.base + vertex_table + 12UL * (unsigned long)(buffers + 1), buffers))
 	{
-		unsigned char header[0x24];
-
-		memset(header, 0, sizeof(header));
-		write32(header + 16, (unsigned long)buffers);
-		write32(header + 20, (unsigned long)c.base + vertex_table);
-		write32(header + 24, (unsigned long)buffers);
-		write32(header + 28, (unsigned long)c.base + vertex_table + 12UL * (unsigned long)(buffers + 1));
-		tags_header_register_vertex_and_index_buffers((struct cache_file_tag_header *)header);
+		platform_log("h2 models at load: %s: the bipeds' buffer table could not be kept", map_name);
+		goto done;
 	}
 	made = TRUE;
 	models_load_made = TRUE;
@@ -1307,9 +1346,9 @@ H2_ALIGN static boolean models_load_weapons_write(struct models_load_context *c,
 weapon's second tag the Master Chief's, its seventh the Elite's - an empty
 graph where it has none), the weapons' first tag of the level weapons_first:
 FALSE if one could not be written */
-H2_ALIGN static boolean models_load_weapon_graphs_write(struct models_load_context *c, long weapons_first)
+H2_ALIGN static boolean models_load_weapon_graphs_write(struct models_load_context *c, long weapons_first, long sound_first)
 {
-	long i, sound_first = weapons_first + h2w_sound_first();
+	long i;
 
 	models_load_names_begin(c);
 	for (i = 0; i < h2w.count && !c->r->b.failed; i++)
@@ -1624,13 +1663,18 @@ and vehicle's tag, and every sound the weapons' gather named (the graphs'
 sound references: the level's list begins with them - the effects' gather,
 after the weapons' at build, adds its own sounds and the tags after the
 sounds move) where the level has it, else NONE */
-H2_ALIGN static long models_load_weapons_first(struct models_load_context const *c, char const *map_name)
+H2_ALIGN static long models_load_weapons_first(struct models_load_context const *c, char const *map_name, long *sound_first)
 {
-	long count = h2w_sound_first() + h2w.sound_count, first = NONE, i;
+	/* (the weapons' tags and the vehicles' own: the effects pass adds
+	debris tags after the vehicles' at build - the PC tier's particle
+	models -, which the load's gather does not have, so the sounds are
+	found in the level, after them) */
+	long count = h2w.count * H2W_TAGS_PER_WEAPON + h2v_blast_first(), first = NONE, i;
 	unsigned long group;
 	char name[300];
 	char const *n;
 
+	*sound_first = NONE;
 	if (h2w.count > 0)
 	{
 		snprintf(name, sizeof(name), "h2\\weapons\\%s", h2w.weapons[0]->name);
@@ -1645,6 +1689,30 @@ H2_ALIGN static long models_load_weapons_first(struct models_load_context const 
 				first + i < c->tag_count && models_load_name(c, first + i) ? models_load_name(c, first + i) : "nothing");
 			first = NONE;
 		}
+	}
+	/* (the sounds the weapons' gather named, in the level's order: the
+	first 'snd!' from the vehicles' tags on, every one after it named as
+	the gather named it) */
+	for (i = first != NONE ? first + count : c->tag_count; i < c->tag_count && *sound_first == NONE; i++)
+	{
+		if (models_load_group(c, i) == 'snd!' && (n = models_load_name(c, i)) != NULL && !strncmp(n, "sound\\h2\\", 9))
+			*sound_first = i;
+	}
+	for (i = 0; first != NONE && *sound_first != NONE && i < h2w.sound_count; i++)
+	{
+		snprintf(name, sizeof(name), "sound\\h2\\%s", h2w.sounds[i]);
+		if (*sound_first + i >= c->tag_count || !(n = models_load_name(c, *sound_first + i)) || strcmp(n, name) ||
+			models_load_group(c, *sound_first + i) != 'snd!')
+		{
+			platform_log("h2 models at load: %s: the weapons' sound %ld (%s) is not the level's (there: %s)", map_name, i, name,
+				*sound_first + i < c->tag_count && models_load_name(c, *sound_first + i) ? models_load_name(c, *sound_first + i) : "nothing");
+			first = NONE;
+		}
+	}
+	if (first != NONE && *sound_first == NONE && h2w.sound_count > 0)
+	{
+		platform_log("h2 models at load: %s: the weapons' sounds are not in the level", map_name);
+		first = NONE;
 	}
 	return first;
 }
@@ -1662,7 +1730,7 @@ static unsigned long models_load_weapons_measure(struct build *build, struct reg
 	struct models_load_context c;
 	struct models_weapon_pair *pairs = calloc(1024, sizeof(*pairs));
 	unsigned long room = 0, start = tags->b.size;
-	long count, i, range_end = weapons_first + h2w_sound_first(), objects_first = NONE;
+	long count, i, range_end = weapons_first + h2w_sound_first(), objects_first = NONE, sound_first = NONE;
 
 	memset(&c, 0, sizeof(c));
 	c.build = build;
@@ -1684,6 +1752,12 @@ static unsigned long models_load_weapons_measure(struct build *build, struct reg
 	{
 		goto done;
 	}
+	/* (the level's sounds' first tag, as the maker finds it) */
+	if (models_load_weapons_first(&c, "the level", &sound_first) != weapons_first)
+	{
+		platform_log("h2 models at load: the level's weapons' tags are not as the maker would find them: the weapons' models saved");
+		goto done;
+	}
 	/* (a pair below the models made at load names a model the level's own
 	loop wrote - a struct never made whose model index is 0, say: left out,
 	named) */
@@ -1702,7 +1776,7 @@ static unsigned long models_load_weapons_measure(struct build *build, struct reg
 		}
 		count = kept;
 	}
-	if (!models_load_weapons_write(&c, pairs, count) || !models_load_weapon_graphs_write(&c, weapons_first) ||
+	if (!models_load_weapons_write(&c, pairs, count) || !models_load_weapon_graphs_write(&c, weapons_first, sound_first) ||
 		!models_load_vehicle_graphs_write(&c, weapons_first, "the level") || !models_load_vehicle_collisions_write(&c, weapons_first) ||
 		(objects && !models_load_objects_write(&c, objects_first, "the level", FALSE)))
 	{
@@ -1770,7 +1844,7 @@ count of them, with no data given one: FALSE (why logged) if any could not be */
 H2_ALIGN static boolean models_load_weapons_make(struct models_load_context *c, long first, long count, char const *map_name)
 {
 	struct models_weapon_pair *pairs = calloc(1024, sizeof(*pairs));
-	long i, pair_count, weapons_first, objects_first = NONE;
+	long i, pair_count, weapons_first, objects_first = NONE, sound_first = NONE;
 	unsigned long long phase[6] = { 0, 0, 0, 0, 0, 0 }, chunk_bytes[3] = { 0, 0, 0 };
 	unsigned long reads[3] = { 0, 0, 0 }, chunks[3] = { 0, 0, 0 };
 	boolean made = FALSE, objects;
@@ -1789,7 +1863,7 @@ H2_ALIGN static boolean models_load_weapons_make(struct models_load_context *c, 
 	h2w_gather_models_only = FALSE;
 	phase[2] = vita_host_time_us();
 	h2_cache_resource_stats(&reads[2], &chunks[2], &chunk_bytes[2]);
-	if ((weapons_first = models_load_weapons_first(c, map_name)) == NONE)
+	if ((weapons_first = models_load_weapons_first(c, map_name, &sound_first)) == NONE)
 	{
 		platform_log("h2 models at load: %s: the weapons made from the map are not the level's", map_name);
 		goto done;
@@ -1803,7 +1877,7 @@ H2_ALIGN static boolean models_load_weapons_make(struct models_load_context *c, 
 		goto done;
 	}
 	if (!models_load_weapons_write(c, pairs, pair_count) || (phase[3] = vita_host_time_us()) == 0 ||
-		!models_load_weapon_graphs_write(c, weapons_first) || !models_load_vehicle_graphs_write(c, weapons_first, map_name) ||
+		!models_load_weapon_graphs_write(c, weapons_first, sound_first) || !models_load_vehicle_graphs_write(c, weapons_first, map_name) ||
 		!models_load_vehicle_collisions_write(c, weapons_first) || (phase[4] = vita_host_time_us()) == 0 ||
 		(objects && !models_load_objects_write(c, objects_first, map_name, TRUE)))
 	{
@@ -1907,15 +1981,11 @@ boolean h2_models_weapons_load_make(struct h2_load_tags *make, long first, long 
 			placed++;
 		}
 	}
+	/* (as the bipeds': the table checked with the map's tags, registered after) */
+	if (!h2_load_tags_buffers_add(c.base + c.vertex_table, c.buffers, c.base + c.vertex_table + 12UL * (unsigned long)(c.buffers + 1), c.buffers))
 	{
-		unsigned char header[0x24];
-
-		memset(header, 0, sizeof(header));
-		write32(header + 16, (unsigned long)c.buffers);
-		write32(header + 20, (unsigned long)c.base + c.vertex_table);
-		write32(header + 24, (unsigned long)c.buffers);
-		write32(header + 28, (unsigned long)c.base + c.vertex_table + 12UL * (unsigned long)(c.buffers + 1));
-		tags_header_register_vertex_and_index_buffers((struct cache_file_tag_header *)header);
+		platform_log("h2 models at load: %s: the weapons' buffer table could not be kept", map_name);
+		goto done;
 	}
 	made = TRUE;
 	models_load_made = TRUE;

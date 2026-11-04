@@ -518,6 +518,13 @@ void game_tick(
 	/* (whether this tick's fine timers run: fine_profile.h) */
 	halo_fine_tick_begin();
 	tick_phase_begin();
+	/* (debug) HALO_TICK_HASH: the local random sequence from the tick's own
+	seed (tick_hash.c) */
+	{
+		void halo_tick_hash_before_tick(void);
+
+		halo_tick_hash_before_tick();
+	}
 #endif
 	/* port: a data array gone out of order reported, and the lights made
 	again if it was theirs (game_state.c, object_lights.c), before anything
