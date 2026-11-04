@@ -807,9 +807,9 @@ int h2_build_heap_active(void)
 {
 	int active;
 
-	pthread_mutex_lock(&build_heap.lock);
-	active = build_heap.active;
-	pthread_mutex_unlock(&build_heap.lock);
+	pthread_mutex_lock(&build_heap_state.lock);
+	active = build_heap_state.active;
+	pthread_mutex_unlock(&build_heap_state.lock);
 	return active;
 }
 
