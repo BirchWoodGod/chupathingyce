@@ -82,6 +82,7 @@ HALO_H2_EFFECTS_DEBUG=1 logs each one, and each emitter left out and why.
 #ifdef H2_LEVEL_INTERNAL
 
 #include "h2_particle_styles.h"
+#include <errno.h>
 
 #include <math.h>
 
@@ -5928,12 +5929,987 @@ H2_ALIGN static unsigned long h2_effects_signature(void)
 	return ('h' << 24) | ((unsigned long)H2_EFFECTS_BUILDER_VERSION << 8) | (off ? 0xFF : (unsigned long)h2_particle_style_tier());
 }
 
-/* (h2_load_tags.c) the effects' tags made as a level loads: not yet */
+/* ---------- private code: the effects made as a level loads */
+
+/* (HALO_H2_EFFECTS_AT_LOAD=1) the effects' tags made as a level loads
+(h2_load_tags.h): the builder leaves their range of the table with no data
+and records what of the build their gathering and writing find - the
+bitmaps and decals before them, the objects, the shaders, the scenario's
+structure BSP - in a string list, H2_EFFECTS_CONTEXT_NAME; as the level
+loads, h2_effects_load_make gathers and writes them with that, from the
+player's own MCC map: the same tags, never saved. Their sprite sheets'
+bitmaps are still the level's (made by the builder) */
+#define H2_EFFECTS_CONTEXT_NAME "h2\\effects context"
+
+enum
+{
+	FXC_MAGIC = 0x68326663,   /* 'h2fc' */
+	FXC_VERSION = 3,
+	/* (the room the effects take at load - their own tags and the blocks
+	their writes add to other tags -: Lockout's 1770 tags took 969 KB; a
+	tag and a half a KB each and this much more, pages) */
+	FXC_RESERVE_PER_TAG = 0x600,
+	FXC_RESERVE_MORE = 0x80000,
+};
+
+struct fxc_header
+{
+	unsigned long magic, version, sizes;
+	long fx_first, vessel_first, bitmap_first, decal_first;
+	long bitmaps_before, decals_before, object_count, shader_count;
+	long bitmaps_after, decals_after, tag_count;
+	unsigned long sbsp;
+	long multiplayer;
+	long tier;                   /* (h2_particle_style_tier's as made: the gather's counts depend on it) */
+	long weapon_count, vehicle_count;   /* (the weapons and vehicles made with it, h2_weapons_gather's) */
+	long pixels_at_load;         /* (the sheets' pixels in the cache beside the level, not its file) */
+};
+
+struct fxc_bitmap
+{
+	long h2_tag;
+	unsigned long reference, size;
+	unsigned short width, height, mipmaps, format, flags, usage;
+	unsigned char tile_u, pad[3];
+};
+
+struct fxc_decal
+{
+	long h2_tag, bitmap, effect;
+	float extent;
+	unsigned short flags;
+	short chain;
+};
+
+struct fxc_object
+{
+	long h2_tag, collision, explosive, stage_effect[3];
+	unsigned long group;
+	char name[64];
+};
+
+struct fxc_shader
+{
+	long h2_tag;
+	unsigned long group;
+};
+
+/* (the context's layouts: a context of another build of the game is not read) */
+#define FXC_SIZES ((unsigned long)(sizeof(struct fxc_header) + 3 * sizeof(struct fxc_bitmap) + 5 * sizeof(struct fxc_decal) + \
+	7 * sizeof(struct fxc_object) + 11 * sizeof(struct fxc_shader)))
+
+H2_ALIGN static boolean h2_effects_at_load(void)
+{
+	char const *setting = getenv("HALO_H2_EFFECTS_AT_LOAD");
+
+	return setting && !strcmp(setting, "1");
+}
+
+H2_ALIGN static unsigned long h2_effects_load_reserve(struct build const *build)
+{
+	(void)build;
+	return ((unsigned long)h2_effects_tag_count() * FXC_RESERVE_PER_TAG + FXC_RESERVE_MORE + 0xFFFUL) & ~0xFFFUL;
+}
+
+/* (the builder, in place of h2_effects_write) the context, its string list's
+one string, at the table's index context */
+H2_ALIGN static void h2_effects_context_write(struct build *build, struct region *r, unsigned long instances, long context,
+	long fx_first, long vessel_first, long bitmap_first, long decal_first, long bitmaps_before, long decals_before,
+	long bitmaps_after, long decals_after, boolean pixels_at_load)
+{
+	struct fxc_header h;
+	unsigned long size = sizeof(h) + (unsigned long)bitmaps_before * sizeof(struct fxc_bitmap) +
+		(unsigned long)decals_before * sizeof(struct fxc_decal) + (unsigned long)build->object_count * sizeof(struct fxc_object) +
+		(unsigned long)build->shader_count * sizeof(struct fxc_shader);
+	unsigned char *blob = calloc(1, size), *at;
+	unsigned long list, entry;
+	long i;
+
+	if (!blob)
+	{
+		build_fail(build, "the effects' context: out of memory");
+		return;
+	}
+	memset(&h, 0, sizeof(h));
+	h.magic = FXC_MAGIC;
+	h.version = FXC_VERSION;
+	h.sizes = FXC_SIZES;
+	h.fx_first = fx_first, h.vessel_first = vessel_first, h.bitmap_first = bitmap_first, h.decal_first = decal_first;
+	h.bitmaps_before = bitmaps_before, h.decals_before = decals_before;
+	h.object_count = build->object_count, h.shader_count = build->shader_count;
+	h.bitmaps_after = bitmaps_after, h.decals_after = decals_after, h.tag_count = h2_effects_tag_count();
+	h.sbsp = build->sbsp;
+	h.multiplayer = build->multiplayer;
+	h.tier = h2fx.tier;
+	h.weapon_count = h2w.count, h.vehicle_count = h2v.count;
+	h.pixels_at_load = pixels_at_load;
+	memcpy(blob, &h, sizeof(h));
+	at = blob + sizeof(h);
+	for (i = 0; i < bitmaps_before; i++, at += sizeof(struct fxc_bitmap))
+	{
+		struct fxc_bitmap *f = (struct fxc_bitmap *)at;
+		struct bitmap const *b = &build->bitmaps[i];
+
+		f->h2_tag = b->h2_tag, f->reference = b->reference, f->size = b->size;
+		f->width = b->width, f->height = b->height, f->mipmaps = b->mipmaps, f->format = b->format, f->flags = b->flags;
+		f->usage = b->usage, f->tile_u = b->tile_u;
+	}
+	for (i = 0; i < decals_before; i++, at += sizeof(struct fxc_decal))
+	{
+		struct fxc_decal *f = (struct fxc_decal *)at;
+		struct decal_made const *d = &build->decals[i];
+
+		f->h2_tag = d->h2_tag, f->bitmap = d->bitmap, f->effect = d->effect, f->extent = d->extent, f->flags = d->flags;
+		f->chain = d->chain;
+	}
+	for (i = 0; i < build->object_count; i++, at += sizeof(struct fxc_object))
+	{
+		struct fxc_object *f = (struct fxc_object *)at;
+		struct object_made const *o = &build->objects[i];
+		int k;
+
+		f->h2_tag = o->h2_tag, f->collision = o->collision, f->explosive = o->explosive, f->group = o->group;
+		for (k = 0; k < 3; k++)
+			f->stage_effect[k] = o->stage_effect[k];
+		snprintf(f->name, sizeof(f->name), "%s", o->name);
+	}
+	for (i = 0; i < build->shader_count; i++, at += sizeof(struct fxc_shader))
+	{
+		struct fxc_shader *f = (struct fxc_shader *)at;
+
+		f->h2_tag = build->shaders[i].h2_tag, f->group = build->shaders[i].group;
+	}
+	list = region_alloc(r, 12);
+	entry = region_block(r, list, 1, 20);
+	region_data(r, entry, blob, size);
+	write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)context + 20), r->link + list);
+	free(blob);
+	platform_log("h2 effects: %ld tags to be made as the level loads (their context %lu KB: %ld bitmaps, %ld decals, %ld objects, "
+		"%ld shaders)", h.tag_count, size / 1024, bitmaps_before, decals_before, build->object_count, build->shader_count);
+}
+
+/* ---------- the effects' pixel cache (h2_texture_sidecar.h's second file)
+
+A level made with its effects at load carries no pixels of their sprite
+sheets: the sheets' images (the bitmaps the gather adds, h2fx_image's) keep
+their tags in the level, their pixels left out of its file, and lie beside
+it in <level>.fxcache - the sidecar's format, read on every platform by
+h2_texture_sidecar.c -, made by the builder with the level (fx_cache_* from
+h2_level.c's bitmaps loop) or, when it is missing or another level's, by
+the maker as the level loads (fx_pixels_cache_make), the same bytes: the
+builder's own pixel path (bitmap_pixels) from the player's textures.dat. */
+
+struct fx_cache
+{
+	FILE *file;
+	unsigned long at, crc, bytes;
+	unsigned char *entries;
+	long count, capacity;
+	boolean failed;
+	char path[600], temporary[600];
+};
+
+H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, unsigned long limit, unsigned char **pixels,
+	unsigned long *bytes);
+H2_ALIGN static void bitmap_limit_dimensions(struct build const *build, struct bitmap *b, unsigned long limit,
+	struct h2_cache_texture_options *options, boolean *reduced);
+
+/* whether the gather's bitmap index (from before, the bitmaps the gather
+found) is an image of one of its sprite sheets: its pixels the cache's */
+H2_ALIGN static boolean h2_effects_bitmap_at_load(long index, long before)
+{
+	long i, k;
+
+	if (!h2fx.enabled || index < before)
+		return FALSE;
+	for (i = 0; i < h2fx.sheet_count; i++)
+	{
+		for (k = 0; k < h2fx.sheets[i].image_count; k++)
+		{
+			if (h2fx.sheets[i].images[k] == index)
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+H2_ALIGN static void fx_cache_write(struct fx_cache *w, void const *bytes, unsigned long size)
+{
+	if (!w->file || w->failed)
+		return;
+	if (fwrite(bytes, 1, size, w->file) != size)
+	{
+		w->failed = TRUE;
+		return;
+	}
+	w->crc = crc32(w->crc, bytes, (uInt)size);
+	w->at += size;
+}
+
+/* the cache begun beside the level (level_path) as <level>.fxcache.tmp */
+H2_ALIGN static boolean fx_cache_begin(struct fx_cache *w, char const *level_path)
+{
+	unsigned char header[H2_TEXTURE_SIDECAR_HEADER_SIZE];
+
+	memset(w, 0, sizeof(*w));
+	h2_texture_sidecar_fx_path(level_path, w->path, sizeof(w->path) - 4);
+	snprintf(w->temporary, sizeof(w->temporary), "%s.tmp", w->path);
+	w->file = fopen(w->temporary, "wb");
+	memset(header, 0, sizeof(header));
+	if (!w->file || fwrite(header, 1, sizeof(header), w->file) != sizeof(header))
+	{
+		if (w->file)
+			fclose(w->file);
+		w->file = NULL;
+		w->failed = TRUE;
+		return FALSE;
+	}
+	w->at = H2_TEXTURE_SIDECAR_HEADER_SIZE;
+	w->crc = crc32(0L, Z_NULL, 0);
+	return TRUE;
+}
+
+/* an entry: the bitmap (name, as the level's tag has it) and its pixels;
+where in the cache its pixels are (0: not written) - the image's record's
+pixels offset, the key its reads find it by (h2_texture_sidecar_read: a
+sprite sheet's images all carry the sheet's tag index) */
+H2_ALIGN static unsigned long fx_cache_entry(struct fx_cache *w, char const *name, struct bitmap const *b,
+	unsigned char const *pixels, unsigned long size)
+{
+	static unsigned char const zeros[128];
+	unsigned char *e;
+	unsigned short flags = b->ce_flags ? b->ce_flags : b->format >= 14 && b->format <= 16 ? 0x83 : 0x89;
+	unsigned long at;
+
+	if (!w->file || w->failed)
+		return 0;
+	if (w->at & 0x7F)
+		fx_cache_write(w, zeros, 0x80 - (w->at & 0x7F));
+	if (w->count >= w->capacity)
+	{
+		long capacity = w->capacity ? 2 * w->capacity : 256;
+		unsigned char *grown = realloc(w->entries, (size_t)capacity * H2_TEXTURE_SIDECAR_ENTRY_SIZE);
+
+		if (!grown)
+		{
+			w->failed = TRUE;
+			return 0;
+		}
+		w->entries = grown;
+		w->capacity = capacity;
+	}
+	e = w->entries + H2_TEXTURE_SIDECAR_ENTRY_SIZE * w->count;
+	memset(e, 0, H2_TEXTURE_SIDECAR_ENTRY_SIZE);
+	snprintf((char *)e, H2_TEXTURE_SIDECAR_NAME_SIZE, "%s", name);
+	write16(e + 200, b->width);
+	write16(e + 202, b->height);
+	write16(e + 204, b->mipmaps);
+	write16(e + 206, b->format);
+	write16(e + 208, flags);
+	write16(e + 210, H2_TEXTURE_SIDECAR_FULL_SIZE);
+	at = w->at;
+	write32(e + 212, at);
+	write32(e + 216, size);
+	fx_cache_write(w, pixels, size);
+	if (w->failed)
+		return 0;
+	w->count++;
+	w->bytes += size;
+	return at;
+}
+
+/* the cache finished: its entries, its header tied to the level's file
+(which is in place), put in place - or let go (ok FALSE, or nothing in it) */
+H2_ALIGN static boolean fx_cache_end(struct fx_cache *w, char const *level_path, boolean ok)
+{
+	unsigned char header[H2_TEXTURE_SIDECAR_HEADER_SIZE], tail[4];
+	unsigned long entries_offset, level_size = 0;
+	FILE *level;
+	boolean placed = FALSE;
+
+	if (w->file && ok && !w->failed && w->count)
+	{
+		entries_offset = w->at;
+		fx_cache_write(w, w->entries, (unsigned long)w->count * H2_TEXTURE_SIDECAR_ENTRY_SIZE);
+		level = fopen(level_path, "rb");
+		ok = level && fseek(level, -4, SEEK_END) == 0 && fread(tail, 1, 4, level) == 4;
+		if (level)
+		{
+			level_size = (unsigned long)ftell(level);
+			fclose(level);
+		}
+		memset(header, 0, sizeof(header));
+		write32(header, H2_TEXTURE_SIDECAR_SIGNATURE);
+		write32(header + 4, H2_TEXTURE_SIDECAR_VERSION);
+		write32(header + 8, (unsigned long)w->count);
+		write32(header + 12, entries_offset);
+		write32(header + 16, level_size);
+		memcpy(header + 20, tail, 4);
+		write32(header + 24, w->crc);
+		write32(header + 28, w->bytes);
+		ok = ok && !w->failed && fseek(w->file, 0, SEEK_SET) == 0 && fwrite(header, 1, sizeof(header), w->file) == sizeof(header);
+		ok = fclose(w->file) == 0 && ok;
+		w->file = NULL;
+		remove(w->path);
+		if (ok && rename(w->temporary, w->path) == 0)
+		{
+			platform_log("h2 effects: pixel cache %s: %ld sprite sheet images, %lu KB", w->path, w->count, w->at / 1024);
+			placed = TRUE;
+		}
+		else
+			remove(w->temporary);
+	}
+	else
+	{
+		if (w->file)
+			fclose(w->file);
+		w->file = NULL;
+		if (w->temporary[0])
+			remove(w->temporary);
+	}
+	free(w->entries);
+	w->entries = NULL;
+	return placed;
+}
+
+/* whether the cache beside the level is the level's (its header: the
+level file's size and last four bytes) and has entries */
+H2_ALIGN static boolean fx_cache_matches(char const *level_path)
+{
+	char path[600];
+	unsigned char header[H2_TEXTURE_SIDECAR_HEADER_SIZE], tail[4];
+	unsigned long level_size;
+	FILE *level, *file;
+	boolean ok;
+
+	level = fopen(level_path, "rb");
+	if (!level)
+		return FALSE;
+	ok = fseek(level, -4, SEEK_END) == 0 && fread(tail, 1, 4, level) == 4;
+	level_size = (unsigned long)ftell(level);
+	fclose(level);
+	if (!ok)
+		return FALSE;
+	h2_texture_sidecar_fx_path(level_path, path, sizeof(path));
+	file = fopen(path, "rb");
+	if (!file)
+		return FALSE;
+	ok = fread(header, 1, sizeof(header), file) == sizeof(header) && read32(header) == H2_TEXTURE_SIDECAR_SIGNATURE &&
+		read32(header + 4) == H2_TEXTURE_SIDECAR_VERSION && read32(header + 8) > 0 && read32(header + 16) == level_size &&
+		!memcmp(header + 20, tail, 4);
+	fclose(file);
+	return ok;
+}
+
+/* (the maker, at load) the level's effects' pixel cache in place: left as
+it is when it is the level's own, else made from the gather's sheets
+(standin's bitmaps from before on) through the builder's pixel path -
+textures.dat read, reduced to the level's limit, as the level's file would
+hold them */
+H2_ALIGN static boolean fx_pixels_cache_make(struct build *standin, char const *map_name, long before,
+	struct bitmap const *originals)
+{
+	char file[96], level_path[512];
+	struct fx_cache w;
+	unsigned long limit = h2_level_texture_limit(standin);
+	unsigned long long started = vita_host_time_us();
+	long i, images = 0;
+	boolean ok = TRUE;
+
+	snprintf(file, sizeof(file), "%s.map", map_name);
+	h2_level_folder_file(file, level_path, sizeof(level_path));
+	if (fx_cache_matches(level_path))
+	{
+		platform_log("h2 effects: %s: its effects' pixel cache is in place", map_name);
+		return TRUE;
+	}
+	if (!fx_cache_begin(&w, level_path))
+	{
+		platform_log("h2 effects: %s: its effects' pixel cache cannot be written", map_name);
+		return FALSE;
+	}
+	for (i = before; i < standin->bitmap_count && ok; i++)
+	{
+		struct bitmap b;
+		unsigned char *p;
+		unsigned long got;
+
+		if (!h2_effects_bitmap_at_load(i, before))
+			continue;
+		/* (as the gather described it - its full size; bitmap_pixels sizes
+		it down as the builder did, reading as much) */
+		b = originals[i - before];
+		/* (one the gather made - a DXT3 sheet made DXT5, h2fx_image_dxt3 -:
+		its pixels as they are, as the builder writes them) */
+		if (b.pixels)
+		{
+			b.size = b.pixels_size;
+			fx_cache_entry(&w, b.path, &b, b.pixels, b.pixels_size);
+			images++;
+			continue;
+		}
+		if (!bitmap_pixels(standin, &b, limit, &p, &got))
+		{
+			platform_log("h2 effects: %s: the pixels of %s cannot be read from textures.dat (reference %08lx, %lu bytes, %ux%u, %u mips, "
+				"format %u, type %d, tile %u, usage %u, h2 tag %ld)", map_name, b.path, b.reference, b.size, (unsigned)b.width,
+				(unsigned)b.height, (unsigned)b.mipmaps, (unsigned)b.format, (int)b.type, (unsigned)b.tile_u, (unsigned)b.usage, b.h2_tag);
+			ok = FALSE;
+			break;
+		}
+		fx_cache_entry(&w, b.path, &b, p, got);
+		window_free(p, 0);
+		images++;
+	}
+	ok = fx_cache_end(&w, level_path, ok && !w.failed) && ok;
+	platform_log("h2 effects: %s: its effects' pixel cache %s (%ld sprite sheet images) in %.0f ms", map_name,
+		ok ? "made from textures.dat" : "could NOT be made", images, (double)(vita_host_time_us() - started) / 1000.0);
+	return ok;
+}
+
+/* (at load) the models a gather decoded into the stand-in build, and their
+textures, let go; its bitmaps' and shaders' numbering starts again (the
+context's are placed after) */
+H2_ALIGN static void fx_standin_models_free(struct build *b)
+{
+	long i, p;
+
+	for (i = 0; i < b->model_count; i++)
+	{
+		for (p = 0; p < b->models[i].part_count; p++)
+		{
+			free(b->models[i].parts[p].vertices);
+			free(b->models[i].parts[p].strip);
+			free(b->models[i].parts[p].nodes);
+		}
+		free(b->models[i].parts);
+		free(b->models[i].regions);
+	}
+	free(b->models);
+	b->models = NULL;
+	b->model_count = 0;
+	for (i = 0; i < b->bitmap_count; i++)
+	{
+		free(b->bitmaps[i].pixels);
+		free(b->bitmaps[i].sidecar_pixels);
+	}
+	free(b->bitmaps);
+	b->bitmaps = NULL;
+	b->bitmap_count = 0;
+	b->shader_count = 0;
+}
+
+/* (h2_load_tags.c, maker 'h2fx') the effects' tags first..first + count - 1
+made: gathered from the level's MCC map with its context, written by
+h2_effects_write and h2_effects_bitmaps_write on the loaded tags (a region
+of the tag cache, its room after the map's tags) */
 boolean h2_effects_load_make(struct h2_load_tags *make, long first, long count, char const *map_name)
 {
-	(void)make, (void)first, (void)count;
-	platform_log("h2 effects: %s: its effects are to be made at load, which this game cannot yet", map_name);
-	return FALSE;
+	long tags = h2_load_tags_count(make), i, context = NONE;
+	unsigned char *base = (unsigned char *)h2_load_tags_link(make);
+	unsigned char const *blob = NULL;
+	unsigned long blob_size = 0, used, limit, instances;
+	struct fxc_header h;
+	struct build *standin = NULL;
+	struct bitmap *originals = NULL;
+	struct h2_level_build_result result;
+	struct region loaded;
+	unsigned long *names = NULL, *names_before = reference_names;
+	long name_count_before = reference_name_count;
+	char const *directory = h2_maps_directory_of(map_name);
+	char why[160];
+	boolean ok = FALSE;
+	unsigned long long started = vita_host_time_us();
+
+	/* its context: the string list of its name */
+	for (i = 0; i < tags && context == NONE; i++)
+	{
+		unsigned char const *instance = h2_load_tags_instance(make, i);
+		char const *name = (char const *)read32(instance + 16);
+
+		if (read32(instance) == 'str#' && name && !strcmp(name, H2_EFFECTS_CONTEXT_NAME))
+			context = i;
+	}
+	if (context != NONE)
+	{
+		unsigned char const *list = (unsigned char const *)read32(h2_load_tags_instance(make, context) + 20);
+		unsigned char const *element = list && read32(list) == 1 ? (unsigned char const *)read32(list + 4) : NULL;
+
+		if (element)
+		{
+			blob_size = read32(element);
+			blob = (unsigned char const *)read32(element + 12);
+		}
+	}
+	if (!blob || blob_size < sizeof(h))
+	{
+		platform_log("h2 effects: %s: no context to make its effects with", map_name);
+		return FALSE;
+	}
+	memcpy(&h, blob, sizeof(h));
+	if (h.magic != FXC_MAGIC || h.version != FXC_VERSION || h.sizes != FXC_SIZES || h.fx_first != first ||
+		h.tag_count != count || h.bitmaps_before < 0 || h.decals_before < 0 || h.object_count < 0 || h.shader_count < 0 ||
+		blob_size != sizeof(h) + (unsigned long)h.bitmaps_before * sizeof(struct fxc_bitmap) +
+			(unsigned long)h.decals_before * sizeof(struct fxc_decal) + (unsigned long)h.object_count * sizeof(struct fxc_object) +
+			(unsigned long)h.shader_count * sizeof(struct fxc_shader))
+	{
+		platform_log("h2 effects: %s: its effects' context is of another build of the game", map_name);
+		return FALSE;
+	}
+	/* the build as the effects' gathering found it */
+	standin = calloc(1, sizeof(*standin));
+	memset(&result, 0, sizeof(result));
+	if (!standin || !directory || !(standin->cache = h2_cache_open(directory, map_name, why, sizeof(why))))
+		goto done;
+	standin->result = &result;
+	standin->sbsp = h.sbsp;
+	standin->multiplayer = (boolean)h.multiplayer;
+	/* the weapons and vehicles the gathering reads (their models' markers and
+	nodes, barrels and bursts, the vehicles' damage definitions, their
+	sounds): gathered from the map as h2_models_load.inc's maker does, then
+	their models' geometry, textures and shaders let go - the context's
+	bitmaps and shaders are the build's, in their numbering */
+	h2w_gather_models_only = TRUE;
+	h2_weapons_gather(standin);
+	h2w_gather_models_only = FALSE;
+	fx_standin_models_free(standin);
+	/* (the map's chunks the weapons' gather inflated let go before the
+	effects' gather reads across the map: on the Vita the C heap is small at
+	load, and a chunk that cannot be inflated reads as nothing - a tag the
+	gather then misses, and the level is refused) */
+	h2_cache_trim(standin->cache);
+	if (result.why[0])
+	{
+		platform_log("h2 effects: %s: its weapons could not be gathered for its effects: %s", map_name, result.why);
+		goto done;
+	}
+	if (h2w.count != h.weapon_count || h2v.count != h.vehicle_count)
+	{
+		platform_log("h2 effects: %s: %ld weapons and %ld vehicles gathered - the level was made with %ld and %ld: made again",
+			map_name, h2w.count, h2v.count, h.weapon_count, h.vehicle_count);
+		goto done;
+	}
+	standin->bitmaps = calloc((size_t)h.bitmaps_before + 1, sizeof(*standin->bitmaps));
+	standin->decals = calloc((size_t)h.decals_before + 1, sizeof(*standin->decals));
+	standin->objects = calloc((size_t)h.object_count + 1, sizeof(*standin->objects));
+	if (!standin->bitmaps || !standin->decals || !standin->objects ||
+		h.shader_count > (long)(sizeof(standin->shaders) / sizeof(standin->shaders[0])))
+	{
+		goto done;
+	}
+	{
+		unsigned char const *at = blob + sizeof(h);
+
+		for (i = 0; i < h.bitmaps_before; i++, at += sizeof(struct fxc_bitmap))
+		{
+			struct fxc_bitmap const *f = (struct fxc_bitmap const *)at;
+			struct bitmap *b = &standin->bitmaps[i];
+
+			b->h2_tag = f->h2_tag, b->reference = f->reference, b->size = f->size;
+			b->width = f->width, b->height = f->height, b->mipmaps = f->mipmaps, b->format = f->format, b->flags = f->flags;
+			b->usage = f->usage, b->tile_u = f->tile_u;
+		}
+		standin->bitmap_count = h.bitmaps_before;
+		for (i = 0; i < h.decals_before; i++, at += sizeof(struct fxc_decal))
+		{
+			struct fxc_decal const *f = (struct fxc_decal const *)at;
+			struct decal_made *d = &standin->decals[i];
+
+			d->h2_tag = f->h2_tag, d->bitmap = f->bitmap, d->effect = (boolean)f->effect, d->extent = f->extent, d->flags = f->flags;
+			d->chain = f->chain;
+		}
+		standin->decal_count = h.decals_before;
+		for (i = 0; i < h.object_count; i++, at += sizeof(struct fxc_object))
+		{
+			struct fxc_object const *f = (struct fxc_object const *)at;
+			struct object_made *o = &standin->objects[i];
+			int k;
+
+			o->h2_tag = f->h2_tag, o->collision = f->collision, o->explosive = (boolean)f->explosive, o->group = f->group;
+			for (k = 0; k < 3; k++)
+				o->stage_effect[k] = f->stage_effect[k];
+			snprintf(o->name, sizeof(o->name), "%s", f->name);
+		}
+		standin->object_count = h.object_count;
+		for (i = 0; i < h.shader_count; i++, at += sizeof(struct fxc_shader))
+		{
+			struct fxc_shader const *f = (struct fxc_shader const *)at;
+
+			standin->shaders[i].h2_tag = f->h2_tag, standin->shaders[i].group = f->group;
+		}
+		standin->shader_count = h.shader_count;
+	}
+	h2_effects_gather(standin);
+	if (h2fx.tier != h.tier)
+	{
+		platform_log("h2 effects: %s: its effects were made for particle tier %ld, this game's is %d: made again", map_name, h.tier,
+			(int)h2fx.tier);
+		goto done;
+	}
+	if (standin->bitmap_count != h.bitmaps_after || standin->decal_count != h.decals_after || h2_effects_tag_count() != count)
+	{
+		platform_log("h2 effects: %s: gathered %ld bitmaps, %ld decals, %ld tags - the level was made with %ld, %ld, %ld: "
+			"made again", map_name, standin->bitmap_count, standin->decal_count, h2_effects_tag_count(), h.bitmaps_after,
+			h.decals_after, count);
+		goto done;
+	}
+	/* the sprite sheets' images as the level's file keeps them - no more
+	than its texture limit a side: the builder wrote their particles (a
+	sprite's size is of its sheet's width) after its bitmaps' pixels were
+	made, sized so; what the gather described (their full size) kept for
+	the pixel cache, which reads from that */
+	originals = calloc((size_t)(standin->bitmap_count - h.bitmaps_before) + 1, sizeof(*originals));
+	if (!originals)
+		goto done;
+	for (i = h.bitmaps_before; i < standin->bitmap_count; i++)
+	{
+		originals[i - h.bitmaps_before] = standin->bitmaps[i];
+		if (h2_effects_bitmap_at_load(i, h.bitmaps_before))
+			bitmap_limit_dimensions(standin, &standin->bitmaps[i], h2_level_texture_limit(standin), NULL, NULL);
+	}
+	/* the references' names: the loaded table's */
+	names = calloc((size_t)tags + 1, sizeof(*names));
+	if (!names)
+		goto done;
+	for (i = 0; i < tags; i++)
+		names[i] = read32(h2_load_tags_instance(make, i) + 16);
+	reference_names = names;
+	reference_name_count = tags;
+	/* the loaded tags as a region: offsets from the tag cache's base, its
+	room after the map's tags, never moved */
+	h2_load_tags_room(make, &used, &limit);
+	/* (from a 16-byte boundary, as the builder's region and the models'
+	makers: the room's end after a maker is any byte - every block made here
+	then lies as it would in a saved level, which the Vita's readers need) */
+	used = (used + 15) & ~15UL;
+	if (used > limit)
+		goto done;
+	memset(&loaded, 0, sizeof(loaded));
+	loaded.b.data = base;
+	loaded.b.size = used;
+	loaded.b.capacity = limit;
+	loaded.b.fixed = TRUE;
+	loaded.link = (unsigned long)base;
+	instances = read32(base) - (unsigned long)base;
+	h2_effects_write(standin, &loaded, instances, h.fx_first, h.vessel_first, h.bitmap_first, h.decal_first);
+	if (!loaded.b.failed && !result.why[0])
+		h2_effects_bitmaps_write(standin, &loaded, instances, h.bitmap_first);
+	if (loaded.b.failed || result.why[0])
+	{
+		platform_log("h2 effects: %s: its effects could not be made at load: %s", map_name,
+			result.why[0] ? result.why : "no room left in the tag cache");
+		goto done;
+	}
+	h2_load_tags_room_used(make, loaded.b.size);
+	platform_log("h2 effects: %s: %ld tags made at load (%lu KB; %ld weapons, %ld vehicles gathered for them) in %.0f ms", map_name,
+		count, (loaded.b.size - used) / 1024, h2w.count, h2v.count, (double)(vita_host_time_us() - started) / 1000.0);
+	/* (their sprite sheets' pixels, which the level does not carry: the
+	cache beside it, made now when it is not there - its reads
+	h2_texture_sidecar.c's once the level is up; a cache that cannot be made
+	leaves the sheets without pixels, not the level unplayable) */
+	if (h.pixels_at_load)
+		fx_pixels_cache_make(standin, map_name, h.bitmaps_before, originals);
+	ok = TRUE;
+done:
+	reference_names = names_before;
+	reference_name_count = name_count_before;
+	free(names);
+	free(originals);
+	h2_effects_dispose();
+	h2_weapons_dispose();
+	if (standin)
+	{
+		if (standin->cache)
+			h2_cache_close(standin->cache);
+		/* (the debris the gather made of the map's crates: their models) */
+		fx_standin_models_free(standin);
+		free(standin->bitmaps);
+		free(standin->decals);
+		free(standin->objects);
+		free(standin);
+	}
+	return ok;
+}
+
+/* ---------- the proof: every tag of a loaded level hashed, position-free
+
+HALO_H2_TAGS_HASH=<file>: as a level's tags are loaded (after those made at
+load, before the tag check), each tag of its table is hashed - its root's
+bytes with its pointers as zeros (the layouts' words: blocks' addresses,
+datas', references' names, pointers), then what its blocks and datas hold,
+in their order - and a line a tag appended to the file: its index, group,
+name, bytes hashed, hash. Two loads of one level whose tags were made
+differently (saved in the level, or made as it loads) agree line for line
+when the tags are the same bytes wherever they lie. */
+
+struct fx_hash
+{
+	unsigned char const *lo, *hi;   /* the tag cache's bytes */
+	unsigned long long h;
+	unsigned long bytes, outside;
+	/* (words not hashed: a bitmap's images' pixel offsets, file positions) */
+	unsigned char const *skip[16];
+	long skip_count;
+};
+
+H2_ALIGN static void fx_hash_bytes(struct fx_hash *x, unsigned char const *p, unsigned long n)
+{
+	unsigned long i;
+
+	for (i = 0; i < n; i++)
+		x->h = (x->h ^ p[i]) * 0x100000001B3ULL;
+	x->bytes += n;
+}
+
+H2_ALIGN static void fx_hash_mark(unsigned short layout, unsigned char *mask, unsigned long size, unsigned long at, int depth)
+{
+	long count, i;
+
+	if (layout == HALO_TAG_LAYOUT_NONE || layout == HALO_TAG_LAYOUT_UNKNOWN || depth > 16)
+		return;
+	count = halo_tag_layout_field_count(layout);
+	for (i = 0; i < count; i++)
+	{
+		struct halo_tag_layout_field field;
+		unsigned long f, word = 0;
+
+		if (!halo_tag_layout_field(layout, i, &field))
+			continue;
+		f = at + field.offset;
+		switch (field.kind)
+		{
+		case HALO_TAG_LAYOUT_FIELD_BLOCK: word = f + 4; break;
+		case HALO_TAG_LAYOUT_FIELD_DATA: word = f + 12; break;
+		case HALO_TAG_LAYOUT_FIELD_REFERENCE: word = f + 4; break;
+		case HALO_TAG_LAYOUT_FIELD_POINTER: word = f; break;
+		case HALO_TAG_LAYOUT_FIELD_STRUCT:
+			fx_hash_mark(field.child, mask, size, f, depth + 1);
+			continue;
+		default:
+			continue;
+		}
+		if (word + 4 <= size)
+			memset(mask + word, 255, 4);
+	}
+}
+
+H2_ALIGN static void fx_hash_children(struct fx_hash *x, unsigned short layout, unsigned char const *p, unsigned long size, int depth);
+
+H2_ALIGN static void fx_hash_struct(struct fx_hash *x, unsigned short layout, unsigned char const *p, unsigned long size, int depth)
+{
+	unsigned char *mask;
+	unsigned long b;
+
+	if (p < x->lo || p >= x->hi || size > (unsigned long)(x->hi - p))
+	{
+		x->outside++;
+		return;
+	}
+	mask = calloc(1, size ? size : 1);
+	if (!mask)
+		return;
+	fx_hash_mark(layout, mask, size, 0, 0);
+	{
+		long k;
+
+		for (k = 0; k < x->skip_count; k++)
+		{
+			if (x->skip[k] >= p && x->skip[k] + 4 <= p + size)
+				memset(mask + (x->skip[k] - p), 255, 4);
+		}
+	}
+	for (b = 0; b < size; b++)
+	{
+		unsigned char c = mask[b] == 255 ? 0 : p[b];
+
+		x->h = (x->h ^ c) * 0x100000001B3ULL;
+	}
+	x->bytes += size;
+	free(mask);
+	fx_hash_children(x, layout, p, size, depth);
+}
+
+H2_ALIGN static void fx_hash_children(struct fx_hash *x, unsigned short layout, unsigned char const *p, unsigned long size, int depth)
+{
+	long count, i;
+
+	if (layout == HALO_TAG_LAYOUT_NONE || layout == HALO_TAG_LAYOUT_UNKNOWN || depth > 16)
+		return;
+	count = halo_tag_layout_field_count(layout);
+	for (i = 0; i < count; i++)
+	{
+		struct halo_tag_layout_field field;
+		unsigned long f;
+
+		if (!halo_tag_layout_field(layout, i, &field) || (unsigned long)field.offset + 16 > size)
+			continue;
+		f = field.offset;
+		if (field.kind == HALO_TAG_LAYOUT_FIELD_STRUCT)
+			fx_hash_children(x, field.child, p + f, size - f, depth + 1);
+		else if (field.kind == HALO_TAG_LAYOUT_FIELD_BLOCK)
+		{
+			long n = (long)read32(p + f), e;
+			unsigned char const *a = (unsigned char const *)read32(p + f + 4);
+
+			fx_hash_bytes(x, p + f, 4);
+			if (n <= 0 || !field.child_size)
+				continue;
+			if (a < x->lo || a >= x->hi || (unsigned long)n * field.child_size > (unsigned long)(x->hi - a))
+			{
+				x->outside++;
+				continue;
+			}
+			for (e = 0; e < n; e++)
+				fx_hash_struct(x, field.child, a + field.child_size * (unsigned long)e, field.child_size, depth + 1);
+		}
+		else if (field.kind == HALO_TAG_LAYOUT_FIELD_DATA)
+		{
+			unsigned long n = read32(p + f);
+			unsigned char const *a = (unsigned char const *)read32(p + f + 12);
+
+			fx_hash_bytes(x, p + f, 4);
+			if (!n)
+				continue;
+			if (a < x->lo || a >= x->hi || n > (unsigned long)(x->hi - a))
+			{
+				x->outside++;
+				continue;
+			}
+			fx_hash_bytes(x, a, n);
+		}
+	}
+}
+
+/* a group's root size: the validator's schema's */
+H2_ALIGN static long fx_hash_root_size(unsigned long group)
+{
+	long l, g;
+
+	for (l = 0; tag_schema_group_lists[l]; l++)
+	{
+		for (g = 0; tag_schema_group_lists[l][g].group_tag; g++)
+		{
+			if (tag_schema_group_lists[l][g].group_tag == group && tag_schema_group_lists[l][g].definition)
+				return tag_schema_group_lists[l][g].definition->size;
+		}
+	}
+	return 0;
+}
+
+static char const *fx_hash_suffix = "";
+void h2_tags_hash_dump(unsigned char *tags, unsigned long tag_data_size, char const *map_name);
+
+/* (diagnostic) a bitmap tag's images: their records' words and the CRC-32
+of the pixels at each's offset in the level's file */
+H2_ALIGN static void fx_hash_images(FILE *f, long tag, char const *name, unsigned char const *images, long n,
+	char const *map_name)
+{
+	char file[96], level_path[512];
+	FILE *level;
+	long k;
+
+	snprintf(file, sizeof(file), "%s.map", map_name ? map_name : "?");
+	h2_level_folder_file(file, level_path, sizeof(level_path));
+	level = fopen(level_path, "rb");
+	for (k = 0; k < n; k++)
+	{
+		unsigned char const *o = images + 48 * (unsigned long)k;
+		unsigned long offset = read32(o + 0x18), size = read32(o + 0x1C), crc = 0;
+		unsigned char *p = size && size < (8UL << 20) ? malloc(size) : NULL;
+
+		if (p && level && fseek(level, (long)offset, SEEK_SET) == 0 && fread(p, 1, size, level) == size)
+			crc = crc32(crc32(0L, Z_NULL, 0), p, (uInt)size);
+		free(p);
+		fprintf(f, "IMG %ld %s #%ld %dx%d d%d t%d f%d fl%04x reg%d,%d m%d ld%d size %lu tag %08lx cbi %08lx hw %08lx base %08lx crc %08lx\n",
+			tag, name ? name : "?", k, (short)read16(o + 4), (short)read16(o + 6), (short)read16(o + 8), (short)read16(o + 0xA),
+			(short)read16(o + 0xC), (unsigned)read16(o + 0xE), (short)read16(o + 0x10), (short)read16(o + 0x12), (short)read16(o + 0x14),
+			(short)read16(o + 0x16), size, read32(o + 0x20), read32(o + 0x24), read32(o + 0x28), read32(o + 0x2C), crc);
+	}
+	if (level)
+		fclose(level);
+}
+
+void h2_tags_hash_dump_after(unsigned char *tags, unsigned long tag_data_size, char const *map_name)
+{
+	fx_hash_suffix = ".after";
+	h2_tags_hash_dump(tags, tag_data_size, map_name);
+	fx_hash_suffix = "";
+}
+
+void h2_tags_hash_dump(unsigned char *tags, unsigned long tag_data_size, char const *map_name)
+{
+	char const *path = getenv("HALO_H2_TAGS_HASH");
+	FILE *f;
+	unsigned char const *instances;
+	long count, i;
+	unsigned long long whole = 0xCBF29CE484222325ULL;
+	unsigned long sizeless = 0;
+	char file[300];
+
+	if (!path || !path[0] || !tags)
+		return;
+	count = (long)read32(tags + 12);
+	if (read32(tags) < (unsigned long)tags || read32(tags) - (unsigned long)tags > tag_data_size)
+	{
+		platform_log("h2 tags hash: %s: the tag table's address %08lx is not in the tags (%08lx, %lu bytes)", map_name ? map_name : "?",
+			read32(tags), (unsigned long)tags, tag_data_size);
+		return;
+	}
+	instances = tags + (read32(tags) - (unsigned long)tags);
+	/* (the game's file paths: the levels' folder, HALO_H2_TAGS_HASH its file's name) */
+	h2_level_folder_create();
+	snprintf(file, sizeof(file), "%s\\%s%s", H2_LEVEL_FOLDER, path, fx_hash_suffix);
+	if (!(f = fopen(file, "a")))
+	{
+		platform_log("h2 tags hash: %s cannot be written (%s)", file, strerror(errno));
+		return;
+	}
+	fprintf(f, "# %s: %ld tags, %lu bytes of tag data\n", map_name ? map_name : "?", count, tag_data_size);
+	for (i = 0; i < count; i++)
+	{
+		unsigned char const *instance = instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)i;
+		unsigned long group = read32(instance);
+		char const *name = (char const *)read32(instance + 16);
+		unsigned char const *data = (unsigned char const *)read32(instance + 20);
+		long size = fx_hash_root_size(group);
+		struct fx_hash x;
+		char pixels[64];
+
+		memset(&x, 0, sizeof(x));
+		x.lo = tags;
+		x.hi = tags + tag_data_size;
+		x.h = 0xCBF29CE484222325ULL;
+		pixels[0] = 0;
+		if (!size)
+			sizeless++;
+		/* (a bitmap's images' pixel offsets are positions in the level's file,
+		not its content: left out of the hash, the first's printed) */
+		if (group == 'bitm' && data && data + 0x68 <= x.hi && data >= x.lo)
+		{
+			long n = (long)read32(data + 0x60), k;
+			unsigned char const *images = (unsigned char const *)read32(data + 0x64);
+
+			if (n > 0 && images >= x.lo && images + 48 * (unsigned long)n <= x.hi)
+			{
+				for (k = 0; k < n && k < 16; k++)
+					x.skip[x.skip_count++] = images + 48 * (unsigned long)k + 0x18;
+				snprintf(pixels, sizeof(pixels), " pixels %lu %lu", read32(images + 0x18), read32(images + 0x1C));
+				/* (diagnostic, HALO_H2_TAGS_HASH_IMAGES=1: each image's record
+				and the CRC-32 of its pixels as the level's file has them) */
+				if (getenv("HALO_H2_TAGS_HASH_IMAGES"))
+					fx_hash_images(f, i, name, images, n, map_name);
+			}
+		}
+		/* (a structure BSP's data is not among the tags) */
+		if (size > 0 && group != 'sbsp' && data)
+			fx_hash_struct(&x, halo_tag_layout_root(group), data, (unsigned long)size, 0);
+		fprintf(f, "%ld %c%c%c%c %s %lu %016llx%s%s%s\n", i, (int)(group >> 24), (int)(group >> 16 & 255), (int)(group >> 8 & 255),
+			(int)(group & 255), name ? name : "?", x.bytes, (unsigned long long)x.h, data ? "" : " (no data)",
+			x.outside ? " (pointers outside)" : "", pixels);
+		whole = (whole ^ x.h) * 0x100000001B3ULL;
+	}
+	fprintf(f, "# whole %016llx (%lu tags of groups without a schema size)\n", whole, sizeless);
+	fclose(f);
+	platform_log("h2 tags hash: %s: %ld tags hashed to %s", map_name ? map_name : "?", count, file);
 }
 
 #endif /* H2_LEVEL_INTERNAL */

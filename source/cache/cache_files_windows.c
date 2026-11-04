@@ -228,7 +228,7 @@ Edition map's bitmap read on the thread was taken for the sidecar's, read
 from nothing and drawn as the buffer's old bytes: the Vita's scrambled
 textures and HUD of Oct 23) */
 int h2_texture_sidecar_owns(long tag_index);
-int h2_texture_sidecar_read(long tag_index, long size, void *buffer);
+int h2_texture_sidecar_read(long tag_index, long offset, long size, void *buffer);
 static struct
 {
 	long tag_index;
@@ -1914,7 +1914,7 @@ short cache_file_read(
 
 	if (h2_sidecar && (blocking || size < 0))
 	{
-		*completion_flag_reference = h2_texture_sidecar_read(tag_index, size, buffer) ? TRUE : _cache_file_read_failed;
+		*completion_flag_reference = h2_texture_sidecar_read(tag_index, offset, size, buffer) ? TRUE : _cache_file_read_failed;
 
 		return cache_request_next_free_index();
 	}
@@ -2458,7 +2458,7 @@ static void cache_file_windows_thread_proc(
 							best_request->buffer);
 					else if (cache_request_custom_edition[index].h2_sidecar)
 						h2_texture_sidecar_read(cache_request_custom_edition[index].tag_index,
-							cache_request_custom_edition[index].size, best_request->buffer);
+							(long)best_request->overlapped.Offset, cache_request_custom_edition[index].size, best_request->buffer);
 					else
 						custom_edition_cache_read(cache_request_custom_edition[index].tag_index,
 							(long)best_request->overlapped.Offset, cache_request_custom_edition[index].size,

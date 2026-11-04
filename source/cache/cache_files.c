@@ -1883,6 +1883,14 @@ long scenario_tags_load(
 
 				h2_models_map_loaded(stripped_scenario_name);
 			}
+			/* port: HALO_H2_TAGS_HASH=<file>: every tag hashed, position-free,
+			the proof of the tags made at load (h2_effects.c h2_tags_hash_dump) */
+			{
+				extern void h2_tags_hash_dump(unsigned char *tags, unsigned long tag_data_size, char const *map_name);
+
+				h2_tags_hash_dump((unsigned char *)tag_cache_base_address, (unsigned long)cache_file_globals.header.tag_data_size,
+					stripped_scenario_name);
+			}
 #endif
 			if (!cache_file_tag_header_verify(
 				tag_cache_base_address,
@@ -1944,6 +1952,14 @@ long scenario_tags_load(
 					cache_file_globals.header.tag_data_size,
 					cache_file_globals.header.file_length,
 					stripped_scenario_name);
+				/* port: HALO_H2_TAGS_HASH: every tag hashed again after the check,
+				to <name>.after (h2_effects.c h2_tags_hash_dump) */
+				{
+					extern void h2_tags_hash_dump_after(unsigned char *tags, unsigned long tag_data_size, char const *map_name);
+
+					h2_tags_hash_dump_after((unsigned char *)tag_cache_base_address, (unsigned long)cache_file_globals.header.tag_data_size,
+						stripped_scenario_name);
+				}
 				tag_validate_allow_tool_maximums(FALSE);
 
 				if (!validated)

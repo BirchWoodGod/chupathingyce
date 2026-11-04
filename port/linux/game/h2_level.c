@@ -197,7 +197,7 @@ struct bytes
 	unsigned long capacity;
 	boolean failed;
 	/* (memory not the buffer's own - h2_world_load.inc's room in the tag
-	cache: never moved, past its capacity it fails) */
+	cache, h2_effects_load_make's: never moved, past its capacity it fails) */
 	boolean fixed;
 };
 
@@ -16295,6 +16295,59 @@ a side (b's size, levels and format changed to theirs), in *pixels (the
 memory window's: window_free) and *bytes; FALSE if they cannot be read */
 H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b, unsigned long limit, unsigned char **pixels,
 	unsigned long *bytes);
+
+/* an MCC bitmap's dimensions as the level keeps it: no more than limit a
+side - its levels bigger than that skipped (options->skip bytes, its mips
+fewer), a single 32-bit level too big averaged down (options->reduce_log2;
+*reduced) - b's width, height and mipmaps those of what is kept
+(bitmap_pixels_made reads so; h2_effects.c's maker sizes the sprite
+sheets so before it writes their particles) */
+H2_ALIGN static void bitmap_limit_dimensions(struct build const *build, struct bitmap *b, unsigned long limit,
+	struct h2_cache_texture_options *options, boolean *reduced)
+{
+	struct h2_cache_texture_options own;
+
+	if (!options)
+	{
+		memset(&own, 0, sizeof(own));
+		options = &own;
+	}
+	if (reduced)
+		*reduced = FALSE;
+	if (h2_cache_is_mcc(build->cache) && b->type != 2 && !getenv("HALO_H2_NO_PRESKIP"))
+	{
+
+		while ((b->width > limit || b->height > limit) && b->width > 4 && b->height > 4 && b->mipmaps > 0)
+		{
+			unsigned long w = b->width, h = b->height;
+
+			options->skip += b->format == 14 ? ((w + 3) / 4) * ((h + 3) / 4) * 8 :
+				b->format == 15 || b->format == 16 ? ((w + 3) / 4) * ((h + 3) / 4) * 16 :
+				b->format == 10 || b->format == 11 ? w * h * 4 :
+				b->format == 3 || b->format == 6 || b->format == 8 || b->format == 9 ? w * h * 2 : w * h;
+			b->width = (unsigned short)(w / 2);
+			b->height = (unsigned short)(h / 2);
+			b->mipmaps--;
+		}
+		if ((b->width > limit || b->height > limit) && b->mipmaps == 0 && (b->format == 10 || b->format == 11) &&
+			!((b->width | b->height) & 1))
+		{
+			options->width = b->width;
+			options->height = b->height;
+			while ((b->width > limit || b->height > limit) && b->width >= 2 && b->height >= 2 &&
+				!(options->width & ((2UL << options->reduce_log2) - 1)) && !(options->height & ((2UL << options->reduce_log2) - 1)))
+			{
+				options->reduce_log2++;
+				b->width = (unsigned short)(b->width / 2);
+				b->height = (unsigned short)(b->height / 2);
+			}
+			options->expected = (unsigned long)b->width * b->height * 4;
+			if (reduced)
+				*reduced = options->reduce_log2 > 0;
+		}
+	}
+}
+
 H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, unsigned long limit, unsigned char **pixels,
 	unsigned long *bytes)
 {
@@ -16324,37 +16377,7 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 		struct h2_cache_texture_options options;
 
 		memset(&options, 0, sizeof(options));
-		if (h2_cache_is_mcc(build->cache) && b->type != 2 && !getenv("HALO_H2_NO_PRESKIP"))
-		{
-
-			while ((b->width > limit || b->height > limit) && b->width > 4 && b->height > 4 && b->mipmaps > 0)
-			{
-				unsigned long w = b->width, h = b->height;
-
-				options.skip += b->format == 14 ? ((w + 3) / 4) * ((h + 3) / 4) * 8 :
-					b->format == 15 || b->format == 16 ? ((w + 3) / 4) * ((h + 3) / 4) * 16 :
-					b->format == 10 || b->format == 11 ? w * h * 4 :
-					b->format == 3 || b->format == 6 || b->format == 8 || b->format == 9 ? w * h * 2 : w * h;
-				b->width = (unsigned short)(w / 2);
-				b->height = (unsigned short)(h / 2);
-				b->mipmaps--;
-			}
-			if ((b->width > limit || b->height > limit) && b->mipmaps == 0 && (b->format == 10 || b->format == 11) &&
-				!((b->width | b->height) & 1))
-			{
-				options.width = b->width;
-				options.height = b->height;
-				while ((b->width > limit || b->height > limit) && b->width >= 2 && b->height >= 2 &&
-					!(options.width & ((2UL << options.reduce_log2) - 1)) && !(options.height & ((2UL << options.reduce_log2) - 1)))
-				{
-					options.reduce_log2++;
-					b->width = (unsigned short)(b->width / 2);
-					b->height = (unsigned short)(b->height / 2);
-				}
-				options.expected = (unsigned long)b->width * b->height * 4;
-				reduced = options.reduce_log2 > 0;
-			}
-		}
+		bitmap_limit_dimensions(build, b, limit, &options, &reduced);
 		p = h2_cache_texture_read_window(build->cache, b->reference, b->size, &options, &got);
 	}
 	if (!p)
@@ -17636,6 +17659,10 @@ struct level_header_fields
 	boolean weapons_models_at_load;
 	long weapons_models_first, weapons_models_count;
 	unsigned long weapons_models_room;
+	/* (the effects made as it loads, HALO_H2_EFFECTS_AT_LOAD: their range and the room they take) */
+	boolean fx_at_load;
+	long fx_first, fx_count;
+	unsigned long fx_reserve;
 };
 
 H2_ALIGN static void level_header_write(unsigned char *header, struct level_header_fields const *f)
@@ -17707,6 +17734,8 @@ H2_ALIGN static void level_header_write(unsigned char *header, struct level_head
 	if (f->weapons_models_at_load)
 		h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_WEAPON_MODELS, f->weapons_models_first, f->weapons_models_count,
 			MODELS_LOAD_RESERVE(f->weapons_models_room));
+	if (f->fx_at_load)
+		h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_EFFECTS, f->fx_first, f->fx_count, f->fx_reserve);
 	write32(header + 0x730, f->tags_size + (f->bsp_bytes > f->bsp_room_biggest ? f->bsp_bytes : f->bsp_room_biggest) +
 		h2_load_tags_header_reserve(header));
 	/* (its sceneries' models' detail, model_lod: made again when it changes) */
@@ -17791,6 +17820,14 @@ H2_ALIGN static boolean level_make(
 	boolean objects_at_load = FALSE;
 	unsigned long weapons_models_room = 0;
 	long weapons_tags_end = 0;    /* (the range made at load ends at the vehicles' last tag) */
+	/* (HALO_H2_EFFECTS_AT_LOAD: the effects' context's tag, and the counts it records) */
+	long fx_context_index = NONE, fx_bitmaps_before = 0, fx_decals_before = 0, fx_bitmaps_after = 0, fx_decals_after = 0;
+	boolean fx_at_load = h2_effects_at_load();
+	unsigned long fx_reserve = 0;   /* (the room they take at load, reserved before the structure BSP) */
+	/* (and their sprite sheets' pixels: the cache beside the level, not its
+	file - h2_effects.c's fx_cache; HALO_H2_EFFECTS_PIXELS_IN_LEVEL=1 keeps them in it) */
+	boolean fx_pixels_at_load = fx_at_load && !getenv("HALO_H2_EFFECTS_PIXELS_IN_LEVEL");
+	struct fx_cache fx_cache = { 0 };
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
 	/* (Halo 2's starting equipment: the scenario's at 0x128, 0x9C each) */
@@ -17908,7 +17945,17 @@ H2_ALIGN static boolean level_make(
 	h2_weapons_gather(build);
 	weapons_models_end = build->model_count;
 	h2p_mark("weapons and HUD");
+	/* (the effects made as the level loads, HALO_H2_EFFECTS_AT_LOAD: what of
+	the build their gathering finds - h2_effects_context_write) */
+	fx_bitmaps_before = build->bitmap_count;
+	fx_decals_before = build->decal_count;
 	h2_effects_gather(build);
+	fx_bitmaps_after = build->bitmap_count;
+	fx_decals_after = build->decal_count;
+	if (fx_at_load && h2_effects_tag_count() > 0)
+		fx_reserve = h2_effects_load_reserve(build);
+	else
+		fx_at_load = FALSE;
 	h2p_mark("effects");
 	shader_model_maps_make(build);
 	h2p_mark("model maps");
@@ -17964,6 +18011,12 @@ H2_ALIGN static boolean level_make(
 		goto done;
 	}
 	sidecar_begin(build, output_path);
+	memset(&fx_cache, 0, sizeof(fx_cache));
+	if (fx_at_load && fx_pixels_at_load && !fx_cache_begin(&fx_cache, output_path))
+	{
+		platform_log("h2 level: the effects' pixel cache cannot be begun: their sprite sheets' pixels in the level's file");
+		fx_pixels_at_load = FALSE;
+	}
 	h2p_mark("file begun");
 	/* (harness) HALO_H2_CENSUS=1 with HALO_HEAP_CENSUS=1: who holds the C heap
 	as the file's data begins */
@@ -18028,9 +18081,26 @@ H2_ALIGN static boolean level_make(
 		struct bitmap *b = &build->bitmaps[i];
 		unsigned long got;
 		unsigned char *p;
+		boolean fx_sheet;
 
 		stream_pad(stream, 0x80);
 		b->file_offset = stream_offset(stream);
+		/* (HALO_H2_EFFECTS_AT_LOAD: an effect sprite sheet's image - its pixels
+		the effects' pixel cache's, not the level's: one the gather made (a
+		DXT3 sheet made DXT5, h2fx_image_dxt3) as they are, one of textures.dat
+		below; neither tightened - not in the level's file) */
+		fx_sheet = fx_at_load && fx_pixels_at_load && h2_effects_bitmap_at_load(i, fx_bitmaps_before);
+		if (fx_sheet && b->pixels)
+		{
+			b->size = b->pixels_size;
+			/* (its record's pixels offset: where they are in the cache, the
+			key its reads find them by - every image of a sheet carries the
+			sheet's tag index) */
+			b->file_offset = fx_cache_entry(&fx_cache, b->path, b, b->pixels, b->pixels_size);
+			free(b->pixels);
+			b->pixels = NULL;
+			continue;
+		}
 		if (b->pixels)
 		{
 			/* (made here: as they are; a placeholder's pixels in the sidecar) */
@@ -18078,6 +18148,15 @@ H2_ALIGN static boolean level_make(
 			sidecar_add(build, &original, limit);
 		}
 		b->size = got;
+		/* (an effect sprite sheet's image read from textures.dat,
+		HALO_H2_EFFECTS_AT_LOAD: its pixels in the effects' pixel cache beside
+		the level, not its file - the same bytes, h2_effects.c) */
+		if (fx_sheet)
+		{
+			b->file_offset = fx_cache_entry(&fx_cache, b->path, b, p, got);
+			window_free(p, 0);
+			continue;
+		}
 		/* (a test: HALO_H2_DUMP_BITMAPS=1 writes each bitmap's pixels as the
 		file has them to t:\h2\dump, named format_width_height_name.raw) */
 		if (getenv("HALO_H2_DUMP_BITMAPS"))
@@ -18343,6 +18422,8 @@ H2_ALIGN static boolean level_make(
 	the level loads - h2_load_tags.c) */
 	if (getenv("HALO_H2_LOAD_TAGS_TEST"))
 		load_test_index = tag_count++;
+	if (fx_at_load)
+		fx_context_index = tag_count++;
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -18439,6 +18520,8 @@ H2_ALIGN static boolean level_make(
 
 			if (i == load_test_index)
 				group = 'str#', snprintf(text, sizeof(text), "h2\\load tags test");
+			else if (i == fx_context_index)
+				group = 'str#', snprintf(text, sizeof(text), "%s", H2_EFFECTS_CONTEXT_NAME);
 			else if (i == scenario_index)
 				group = 'scnr', snprintf(text, sizeof(text), "h2\\%s", h2_cache_name(build->cache));
 			else if (i == sbsp_index && build->bsps)
@@ -20766,8 +20849,14 @@ H2_ALIGN static boolean level_make(
 		HEAP_SAMPLE();
 		if (!getenv("HALO_H2_NO_TRIM"))
 			h2_cache_trim(build->cache);
-		/* Halo 2's effects (h2_effects.c): their tags, in their places */
-		h2_effects_write(build, &tags, instances, fx_first, vessel_first, bitmap_first, decal_first);
+		/* Halo 2's effects (h2_effects.c): their tags, in their places - or
+		(HALO_H2_EFFECTS_AT_LOAD) made as the level loads, what they are made
+		of recorded */
+		if (fx_at_load)
+			h2_effects_context_write(build, &tags, instances, fx_context_index, fx_first, vessel_first, bitmap_first, decal_first,
+				fx_bitmaps_before, fx_decals_before, fx_bitmaps_after, fx_decals_after, fx_pixels_at_load);
+		else
+			h2_effects_write(build, &tags, instances, fx_first, vessel_first, bitmap_first, decal_first);
 		/* (the models made at load: the effects' references the effects pass
 		wrote into the collision models' stubs recorded in the level's record
 		file, the stubs' instances emptied - h2_models_load.inc) */
@@ -20944,7 +21033,8 @@ H2_ALIGN static boolean level_make(
 			}
 		}
 		/* (the effects' sprite sheets: their sequences and images) */
-		h2_effects_bitmaps_write(build, &tags, instances, bitmap_first);
+		if (!fx_at_load)
+			h2_effects_bitmaps_write(build, &tags, instances, bitmap_first);
 		/* (the weapons', vehicles', player models', AI's and effects' gathered
 		data are written: let go before the structure BSPs are made, the
 		build's peak) */
@@ -21012,7 +21102,7 @@ H2_ALIGN static boolean level_make(
 		structure BSP is read there, after them) */
 		bsp.link = tags.link + tags.b.size + (load_test_index != NONE ? 0x1000UL : 0) +
 			(models_first != NONE ? MODELS_LOAD_RESERVE(models_room) : 0) +
-			(weapons_models_at_load ? MODELS_LOAD_RESERVE(weapons_models_room) : 0);
+			(weapons_models_at_load ? MODELS_LOAD_RESERVE(weapons_models_room) : 0) + fx_reserve;
 		memset(&ids, 0, sizeof(ids));
 		ids.lightmap_bitmap = tag_id(lightmap_index);
 		ids.first_shader = tag_id(shader_first);
@@ -21342,6 +21432,11 @@ for their entries) */
 		fields.weapons_models_first = model_first + made_models_first;
 		fields.weapons_models_count = weapons_tags_end - (model_first + made_models_first);
 		fields.weapons_models_room = weapons_models_room;
+		/* (the effects made as it loads: their range and room, h2_effects.c) */
+		fields.fx_at_load = fx_at_load;
+		fields.fx_first = fx_first;
+		fields.fx_count = vessel_first - fx_first;
+		fields.fx_reserve = fx_reserve;
 		level_header_write(header, &fields);
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
@@ -21362,6 +21457,9 @@ for their entries) */
 
 done:
 	sidecar_end(build, output_path, ok);
+	/* (the effects' pixel cache: its header tied to the level's file, in place) */
+	if (fx_cache.file || fx_cache.temporary[0])
+		fx_cache_end(&fx_cache, output_path, ok && !fx_cache.failed);
 	result->microseconds = microseconds_now() - started;
 	if (kit_file)
 		fclose(kit_file);

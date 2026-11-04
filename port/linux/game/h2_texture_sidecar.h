@@ -39,7 +39,15 @@ enum
 	H2_TEXTURE_SIDECAR_DEFAULT_MAXIMUM = 2048,
 	/* an entry's kind */
 	H2_TEXTURE_SIDECAR_FULL_SIZE = 0,    /* the level's bitmap of that name, full size */
-	H2_TEXTURE_SIDECAR_BUMP = 1          /* a placeholder bump map's pixels (its shaders' bump on the PC) */
+	H2_TEXTURE_SIDECAR_BUMP = 1,         /* a placeholder bump map's pixels (its shaders' bump on the PC) */
+	/* the files beside a level this reads: the sidecar (the PC tier's), and
+	the effects' pixel cache - the effect sprite sheets' pixels, which a
+	level made with its effects at load (HALO_H2_EFFECTS_AT_LOAD) does not
+	carry: made by its builder or at load from textures.dat (h2_effects.c),
+	the same format, <level>.fxcache, read on every platform */
+	H2_TEXTURE_SIDECAR_FILE_SIDECAR = 0,
+	H2_TEXTURE_SIDECAR_FILE_EFFECTS = 1,
+	H2_TEXTURE_SIDECAR_FILES = 2
 };
 
 /*
@@ -62,6 +70,8 @@ The file, little endian:
 int h2_texture_sidecar_enabled(void);
 /* the sidecar's path for a level's cache file path (its .map made .texcache) */
 void h2_texture_sidecar_path(char const *level_path, char *path, unsigned long path_size);
+/* the effects' pixel cache's (its .map made .fxcache) */
+void h2_texture_sidecar_fx_path(char const *level_path, char *path, unsigned long path_size);
 /* whether the sidecar beside the level's file is its own (header, size and
 Adler-32; not the CRC) - h2_level_cache_path makes both again if not */
 int h2_texture_sidecar_matches(char const *level_path);
@@ -74,7 +84,14 @@ void h2_texture_sidecar_unloaded(void);
 
 /* whether the bitmap tag's pixels are the sidecar's (cache_files_windows.c) */
 int h2_texture_sidecar_owns(long tag_index);
-/* its pixels read into buffer (size bytes at most); FALSE if not */
-int h2_texture_sidecar_read(long tag_index, long size, void *buffer);
+/* whether the bitmap tag's reads are the effects' pixel cache's, which
+serves them at their offsets (part of an image too, as a level's file
+does: the texture streaming's bases and detail) */
+int h2_texture_sidecar_offsets(long tag_index);
+/* its pixels read into buffer (size bytes at most); FALSE if not. offset:
+the record's pixels offset - for the effects' pixel cache the key of the
+image (a sprite sheet's images all carry the sheet's tag index); the PC
+tier's sidecar has one entry a tag and does not read it */
+int h2_texture_sidecar_read(long tag_index, long offset, long size, void *buffer);
 
 #endif

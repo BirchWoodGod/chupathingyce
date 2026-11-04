@@ -289,6 +289,22 @@ static boolean source_make(struct bitmap_data *bitmap, long tag_index, unsigned 
 		h2_texture_stream.skipped_empty++;
 		return FALSE;
 	}
+	/* (port) a bitmap whose pixels are the PC tier's sidecar's (read whole,
+	at no offset) is the texture cache's; the effects' pixel cache's sprite
+	sheets are streamed as the level's own bitmaps are - that cache serves
+	reads at their offsets (h2_texture_sidecar.h): resident from the load
+	as in a level that keeps them, so the game's first use of one (a decal,
+	made only when its texture is in) is the same */
+	{
+		int h2_texture_sidecar_owns(long tag_index);
+		int h2_texture_sidecar_offsets(long tag_index);
+
+		if (h2_texture_sidecar_owns(tag_index) && !h2_texture_sidecar_offsets(tag_index))
+		{
+			h2_texture_stream.skipped_other++;
+			return FALSE;
+		}
+	}
 	while ((largest >> dropped) > base && dropped < MAXIMUM_DROPPED)
 		dropped++;
 	if (largest <= base || (largest >> dropped) > base || (long)dropped > (long)bitmap->mipmap_count)
