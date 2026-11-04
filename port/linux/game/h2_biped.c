@@ -4713,7 +4713,22 @@ H2_ALIGN boolean h2_bipeds_write(
 				local.first_buffer += biped->geometries[g].part_count;
 				local.first_index_buffer += biped->geometries[g].part_count;
 			}
-			if (!biped_write(&local, biped, biped, GRAPH_TAG(&bipeds->bipeds[biped->graph_of]), kit_biped, biped->collision_made))
+			/* (its collision model saved all the same: the effects h2_effects.c
+			writes into it after - its shield's, its regions' - are made with
+			the level, not yet at load) */
+			collision = collision_write(&local, biped, kit_collision);
+			if (!collision)
+			{
+				unsigned long kit_root = kit_collision != NONE ? host->root_of(c, kit_collision) : 0;
+				unsigned long root = kit_root ? host->alloc(c, CE_COLLISION_SIZE) : 0;
+
+				if (!root || host->failed(c))
+					return FALSE;
+				memcpy(host->at(c, root), host->at(c, kit_root), CE_COLLISION_SIZE);
+				deep_copy(host, halo_tag_layout_root('coll'), root, 0);
+				host->set_root(c, biped->first_tag + _tag_collision, root);
+			}
+			if (!biped_write(&local, biped, biped, GRAPH_TAG(&bipeds->bipeds[biped->graph_of]), kit_biped, collision))
 			{
 				platform_log("h2 bipeds: %s: its biped tag not written", biped->name);
 				return FALSE;
