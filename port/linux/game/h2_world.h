@@ -48,6 +48,10 @@ struct h2_world_group
 	/* (the renderer's) its triangles in an index buffer of its own, drawn
 	through a dynamic triangle buffer standing for it each frame */
 	void *index_buffer;
+	/* its vertices and triangles in the BSP's room in the tag cache (a
+	level with no world of its own), read by the GPU where they are: the
+	buffers point at them and own nothing */
+	boolean in_room;
 };
 
 /* HALO_H2_NATIVE_BSP=1 */

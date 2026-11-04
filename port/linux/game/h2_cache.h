@@ -65,6 +65,10 @@ and shared with the game thread's later opens of it (h2_cache.c), closed
 at the end (or at an open of another map) */
 void h2_cache_keep_begin(void);
 void h2_cache_keep_end(void);
+/* (port) a user holding the kept one through the play keeps it alive, trimmed
+at the window's end: the game thread's later opens of the map are served it
+until the next load's begin or another map's open (the world's reads at a
+BSP switch during play, h2_world_load.inc) */
 
 /* its name and its scenario's path, as its header says */
 char const *h2_cache_name(
@@ -145,6 +149,12 @@ short h2_cache_address_source(
 
 /* (MCC) the inflated data dropped: what h2_cache_at gave before is no
 longer valid; later reads inflate again what they want */
+/* h2_cache_trim when the segments hold more than bytes (where nothing
+h2_cache_at gave is held): TRUE if they were let go */
+boolean h2_cache_trim_past(
+	struct h2_cache *cache,
+	unsigned long bytes);
+
 void h2_cache_trim(
 	struct h2_cache *cache);
 
@@ -182,6 +192,14 @@ struct h2_cache_texture_options
 	unsigned long width, height;
 	unsigned long expected;
 };
+/* (as h2_cache_texture_read, the C heap's - free() -, with the options:
+the lightmap pages, decoded at the atlas's size) */
+void *h2_cache_texture_read_options(
+	struct h2_cache *cache,
+	unsigned long reference,
+	unsigned long size,
+	struct h2_cache_texture_options const *options,
+	unsigned long *out_size);
 void *h2_cache_texture_read_window(
 	struct h2_cache *cache,
 	unsigned long reference,
@@ -235,6 +253,11 @@ void h2_cache_segment_budget(
 	struct h2_cache *cache,
 	unsigned long bytes);
 /* (logs) the chunks inflated and the segments let go, its shared maps' added */
+/* whether a read of the tags gave nothing for want of memory since last
+asked (a segment not made): the reads give NULL alike for a damaged map */
+boolean h2_cache_memory_failed(
+	struct h2_cache *cache);
+
 void h2_cache_segment_counts(
 	struct h2_cache const *cache,
 	unsigned long *inflated,
