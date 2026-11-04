@@ -124,9 +124,19 @@ static void world_memory_mark(struct build *build, char const *step)
 }
 
 /* (each lightmap page's block, kept from world to world: h2_world is
-cleared at each read) */
+cleared at each read. A page of ATLAS_POOL_SLACK more than its texels: the
+texels start a page further every other use of the block, so that the
+atlas is a texture at a new address each time the BSP changes - at the same
+address Vita3K drew the last BSP's atlas, the picture it had of it, black
+or the other BSP's light, on Old Mombasa's walls) */
 static void *world_atlas_pool[MAXIMUM_ATLASES];
 static unsigned long world_atlas_pool_bytes[MAXIMUM_ATLASES];
+static unsigned long world_atlas_pool_turn[MAXIMUM_ATLASES];
+
+enum
+{
+	ATLAS_POOL_SLACK = 4096
+};
 
 /* the structure BSP's collision_bsp block pointed at the collision read from
 the map (install) or back at the level's own; the first time, each of the
@@ -593,18 +603,28 @@ H2_ALIGN static boolean world_take(struct build *build)
 		/* (the last world's block for this page again: side blocks are not
 		given back, so each one is kept for the next BSP's - Outskirts' fifth
 		switch found none left) */
-		texels = world_atlas_pool_bytes[a] == (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes ?
-			world_atlas_pool[a] : NULL;
-		if (!texels)
-			texels = platform_contiguous_side_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes, 4096);
-		/* (no side blocks - the desktop's fixed window -: the window's own) */
-		if (!texels)
-			texels = window_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes);
-		if (texels && texels != world_atlas_pool[a])
 		{
-			/* (a block of another size: kept, not reused - a tier change) */
-			world_atlas_pool[a] = texels;
-			world_atlas_pool_bytes[a] = (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes;
+			unsigned long block_bytes = (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes + ATLAS_POOL_SLACK;
+			unsigned char *block = world_atlas_pool_bytes[a] == block_bytes && !getenv("HALO_H2_WORLD_ATLAS_FRESH") ?
+				world_atlas_pool[a] : NULL;
+
+			if (block)
+				world_atlas_pool_turn[a]++;
+			else
+			{
+				block = platform_contiguous_side_alloc(block_bytes, 4096);
+				/* (no side blocks - the desktop's fixed window -: the window's own) */
+				if (!block)
+					block = window_alloc(block_bytes);
+				if (block)
+				{
+					/* (a block of another size: kept, not reused - a tier change) */
+					world_atlas_pool[a] = block;
+					world_atlas_pool_bytes[a] = block_bytes;
+					world_atlas_pool_turn[a] = 0;
+				}
+			}
+			texels = block ? block + (world_atlas_pool_turn[a] & 1) * ATLAS_POOL_SLACK : NULL;
 		}
 		if (!texels)
 			return platform_log("h2 world: atlas %d: no side block of %lu KB", (int)a,
