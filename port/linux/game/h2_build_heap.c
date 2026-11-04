@@ -363,6 +363,7 @@ void h2_build_heap_trace_log(char const *when)
 	enum { SITES = 4096, TOP = 20 };
 	static struct { void *a, *b; unsigned long bytes, count; } sites[SITES];
 	unsigned long slot, used = 0, i, j;
+	struct user_heap *h = &build_heap_state;   /* (the build's: the trace is its) */
 
 	pthread_mutex_lock(&h->lock);
 	if (!build_heap_trace)
