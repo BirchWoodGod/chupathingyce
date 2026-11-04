@@ -2,33 +2,51 @@
 H2_MODELS_LOAD.INC (included at the end of h2_level.c)
 
 (port, feat/h2-models-at-load) A Halo 2 level's models and animations -
-render models, collision models, animation graphs - made again from its MCC
-map as the level loads, by the level builder's own code, so that one day
-nothing of them need be in the made level and a fix to them needs no new
-level. Step 1, HALO_H2_MODELS_AT_LOAD=1: the bipeds' (h2_biped.c: the
-players' and the campaign's characters') made again at load into memory of
-their own and compared, field by field, with the tags the level was made
-with (h2_models_map_loaded's log line: "same" or the first difference). The
-tags are put in the level's place by the shared create-at-load machinery
-(feat/h2-globals-direct) once it is there; until then the level's own are
-played.
+render models, collision models, animation graphs - made from its MCC map as
+the level loads, by the level builder's own code, so that nothing of them is
+in the made level and a fix to them needs no new level.
 
-The host: offsets below the tag cache's size are the loaded tag cache's (the
-level's tags, read as they are: the kit's stock collision model a biped's is
-copied from), offsets from it the models' own memory (scratch), whose
-addresses begin at the tag cache's base plus its size - no tag points there,
-so a pointer of the models' own is told from one into the loaded tags.
+The bipeds' (h2_biped.c: the players' and the campaign's characters'):
+- HALO_H2_MODELS_AT_LOAD=1 as a level is made: their mode, coll and antr tags
+  are left out of it (h2_bipeds_write's no_models; their instances' data 0),
+  their range of the table recorded for the tags made at load (h2_load_tags.h,
+  maker 'h2md', its room what a models_only pass took and a quarter more);
+  as it loads, h2_models_load_make makes them again after the map's tags
+  (h2_bipeds_gather, h2_bipeds_write's models_only) and places them.
+- HALO_H2_MODELS_AT_LOAD=1 as a level made with them loads: they are made
+  again into memory of their own and compared, field by field, with the
+  level's (h2_models_map_loaded's log line).
+
+The host: offsets below scratch_at are the level's tags (the loaded tag
+cache's, or as a level is made its region), offsets from it the models' own
+memory, whose addresses begin at scratch_at past the tags' base. A level's
+tags are read through its table (instances: 32 bytes, group at 0, name at
+16, data at 20), as the tags made at load are made before the game's own
+table is (cache_files.c).
 */
 
-#include "tag_files/tag_groups.h"
+/* (as a level is made) HALO_H2_MODELS_AT_LOAD=1: its models made at load */
+H2_ALIGN static boolean h2_models_at_load_build(void)
+{
+	char const *setting = getenv("HALO_H2_MODELS_AT_LOAD");
+
+	return setting && !strcmp(setting, "1");
+}
+
+/* (the level loading now had its bipeds' models made at load: nothing to
+compare them with) */
+static boolean models_load_made = FALSE;
 
 struct models_load_context
 {
-	struct build *build;            /* (a build of the map's cache alone: the converters' own) */
-	struct region scratch;          /* the models made again */
-	unsigned char *base;            /* the loaded tag cache's */
+	struct build *build;            /* (the converters': a build of the map's cache alone at load) */
+	struct region scratch;          /* the models made */
+	unsigned char *base;            /* (load) the loaded tag cache's */
+	struct region *main;            /* (made) the level's tag data */
+	unsigned char *instances;       /* (load) the level's table */
+	unsigned long main_instances;   /* (made) its table, an offset of main */
 	unsigned long scratch_at;       /* the host's offsets from here are the scratch's */
-	unsigned long *roots;           /* a made-again root (host offset) a loaded tag index, 0 none */
+	unsigned long *roots;           /* a made root (host offset) a tag index, 0 none */
 	long tag_count;
 };
 
@@ -36,9 +54,37 @@ H2_ALIGN static unsigned char *models_load_at(void *context, unsigned long offse
 {
 	struct models_load_context *c = context;
 
-	return offset >= c->scratch_at ? region_at(&c->scratch, offset - c->scratch_at) : c->base + offset;
+	if (offset >= c->scratch_at)
+		return region_at(&c->scratch, offset - c->scratch_at);
+	return c->main ? region_at(c->main, offset) : c->base + offset;
 }
 
+/* (the level's table) a tag's instance; an address in the tags their bytes
+(NULL none), and their offset */
+H2_ALIGN static unsigned char const *models_load_instance(struct models_load_context const *c, long index)
+{
+	return c->main ? region_at(c->main, c->main_instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)index) :
+		c->instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)index;
+}
+
+H2_ALIGN static unsigned long models_load_offset_of(struct models_load_context const *c, unsigned long address)
+{
+	unsigned long link = c->main ? c->main->link : (unsigned long)c->base;
+
+	return address >= link && address - link < c->scratch_at ? address - link : 0;
+}
+
+H2_ALIGN static char const *models_load_name(struct models_load_context const *c, long index)
+{
+	unsigned long at = models_load_offset_of(c, read32(models_load_instance(c, index) + 16));
+
+	return at ? (char const *)models_load_at((void *)c, at) : NULL;
+}
+
+H2_ALIGN static unsigned long models_load_group(struct models_load_context const *c, long index)
+{
+	return read32(models_load_instance(c, index));
+}
 H2_ALIGN static unsigned long models_load_alloc(void *context, unsigned long size)
 {
 	struct models_load_context *c = context;
@@ -93,18 +139,16 @@ H2_ALIGN static unsigned long models_load_tag_id(void *context, long index)
 	return tag_id(index);
 }
 
-/* (a loaded tag's root: its offset in the tag cache) */
+/* (a tag's root: the one made here, else the level's - its offset) */
 H2_ALIGN static unsigned long models_load_root_of(void *context, long index)
 {
 	struct models_load_context *c = context;
-	void *root;
 
 	if (index < 0 || index >= c->tag_count)
 		return 0;
 	if (c->roots[index])
 		return c->roots[index];
-	root = tag_get(tag_get_group_tag(index), index);
-	return root && (unsigned char *)root >= c->base ? (unsigned long)((unsigned char *)root - c->base) : 0;
+	return models_load_offset_of(c, read32(models_load_instance(c, index) + 20));
 }
 
 H2_ALIGN static void models_load_set_root(void *context, long index, unsigned long offset)
@@ -115,28 +159,24 @@ H2_ALIGN static void models_load_set_root(void *context, long index, unsigned lo
 		c->roots[index] = offset;
 }
 
-H2_ALIGN static long models_load_find(char const *name, unsigned long group)
+/* (the level's tag of a group and name: the first, as the kit's are first) */
+H2_ALIGN static long models_load_find(struct models_load_context const *c, char const *name, unsigned long group)
 {
-	struct tag_iterator iterator;
 	long index;
 
-	tag_iterator_new(&iterator, (long)group);
-	while ((index = tag_iterator_next(&iterator)) != NONE)
+	for (index = 0; index < c->tag_count; index++)
 	{
-		if (tag_get_name(index) && !strcmp(tag_get_name(index), name))
-			return index & 0xFFFF;
+		char const *n;
+
+		if ((!group || models_load_group(c, index) == group) && (n = models_load_name(c, index)) != NULL && !strcmp(n, name))
+			return index;
 	}
 	return NONE;
 }
 
-/* (a level's tag by its index in the table: tag_get takes it so, with no
-salt - the kit's tags' salts are not the builder's tag_id's) */
-#define MODELS_LOAD_DATUM(index) ((long)(index))
-
 H2_ALIGN static long models_load_kit_find(void *context, unsigned long group, char const *name)
 {
-	(void)context;
-	return models_load_find(name, group);
+	return models_load_find(context, name, group);
 }
 
 /* (gathering) the bitmaps a model's shaders draw: none made here, only
@@ -158,8 +198,8 @@ H2_ALIGN static long models_load_bitmap_made(void *context, char const *path, un
 }
 
 /* (a Jackal's shield: the level's own plasma shader of its Halo 2 one -
-shader_index's on the models' build, a plasma pass as the builder takes
-it -, found among the level's tags by its path) */
+shader_index's, a plasma pass as the builder takes it -, found among the
+level's tags by its path) */
 H2_ALIGN static short models_load_level_shader(void *context, long h2_shader)
 {
 	struct models_load_context *c = context;
@@ -168,7 +208,7 @@ H2_ALIGN static short models_load_level_shader(void *context, long h2_shader)
 
 	if (shader == NONE || !c->build->shaders[shader].plasma_pass)
 		return NONE;
-	index = models_load_find(c->build->shaders[shader].path, 'shdr');
+	index = models_load_find(c, c->build->shaders[shader].path, 0);
 	if (getenv("HALO_H2_MODELS_AT_LOAD_LOG"))
 		platform_log("h2 models at load: level shader %s: tag %ld", c->build->shaders[shader].path, index);
 	return index != NONE && index < 0x7FFF ? (short)index : NONE;
@@ -209,8 +249,166 @@ H2_ALIGN static void models_load_host_make(struct h2_biped_host *host, struct mo
 	host->level_shader = models_load_level_shader;
 	host->level_shader_id = models_load_level_shader_id;
 	host->collision_convert = models_load_collision_convert;
-	host->link = (unsigned long)c->base;
+	/* (as a level is made, its parts' vertices may be in the build's spill
+	file: read back as they are written) */
+	host->spill_get = biped_host_spill_get;
+	host->link = c->main ? c->main->link : (unsigned long)c->base;
 	host->models_only = TRUE;
+}
+
+/* (the bipeds' gathered) their first tag in the level's table, by their
+first's name: every one of them where the level has it, else NONE */
+H2_ALIGN static long models_load_bipeds_first(struct models_load_context const *c, struct h2_bipeds const *bipeds, char const *map_name)
+{
+	long count = h2_bipeds_tag_count(bipeds), first = NONE, i;
+	unsigned long group;
+	char name[300];
+	char const *n;
+
+	if (count > 0 && h2_bipeds_tag_describe(bipeds, 0, &group, name, sizeof(name)))
+		first = models_load_find(c, name, group);
+	for (i = 0; first != NONE && i < count; i++)
+	{
+		if (!h2_bipeds_tag_describe(bipeds, i, &group, name, sizeof(name)) || first + i >= c->tag_count ||
+			!(n = models_load_name(c, first + i)) || strcmp(n, name) || models_load_group(c, first + i) != group)
+		{
+			platform_log("h2 models at load: %s: the bipeds' tag %ld (%s) is not the level's", map_name, i, name);
+			first = NONE;
+		}
+	}
+	return first;
+}
+
+/* the bipeds' models, graphs and collision models written (models_only)
+through the context's host, from first; their parts' buffer tables the
+models' own (FALSE: not made) */
+H2_ALIGN static boolean models_load_bipeds_write(struct models_load_context *c, struct h2_bipeds *bipeds, long first,
+	unsigned long *vertex_table, long *buffers)
+{
+	struct h2_biped_host host;
+	long parts = h2_bipeds_buffer_count(bipeds);
+
+	models_load_host_make(&host, c);
+	host.vertex_table = models_load_alloc(c, 12UL * (unsigned long)(parts + 1));
+	host.index_table = models_load_alloc(c, 12UL * (unsigned long)(parts + 1));
+	if (vertex_table)
+		*vertex_table = host.vertex_table;
+	if (buffers)
+		*buffers = parts;
+	return h2_bipeds_write(bipeds, &host, first) && !c->scratch.b.failed;
+}
+
+/* (h2_level.c, as a level is made with HALO_H2_MODELS_AT_LOAD=1) a
+models_only pass of the bipeds over the level's tags (tags, its table at
+instances): their collision models' outcome for the no_models pass, and the
+room they take made at load (0: none could be made) */
+static unsigned long models_load_bipeds_measure(struct build *build, struct h2_bipeds *bipeds, struct region *tags,
+	unsigned long instances, long tag_count)
+{
+	struct models_load_context c;
+	unsigned long room = 0;
+
+	memset(&c, 0, sizeof(c));
+	c.build = build;
+	c.main = tags;
+	c.main_instances = instances;
+	c.tag_count = tag_count;
+	c.scratch_at = 0x40000000UL;
+	c.scratch.link = tags->link + c.scratch_at;
+	c.roots = calloc((size_t)(tag_count + 1), sizeof(*c.roots));
+	if (c.roots && models_load_bipeds_write(&c, bipeds, 0, NULL, NULL))
+		room = c.scratch.b.size;
+	bytes_free(&c.scratch.b);
+	free(c.roots);
+	return room;
+}
+
+/* (h2_load_tags.c's maker 'h2md', as a level made with HALO_H2_MODELS_AT_LOAD=1
+loads: its tags read and relocated, before they are checked) the bipeds'
+models, graphs and collision models made from the level's MCC map after the
+map's tags and placed */
+boolean h2_models_load_make(struct h2_load_tags *make, long first, long count, char const *map_name)
+{
+	char const *directory = map_name ? h2_maps_directory_of(map_name) : NULL;
+	struct models_load_context c;
+	struct h2_bipeds *bipeds = NULL;
+	struct h2_cache *cache;
+	char why[160];
+	unsigned long used, limit, at, vertex_table = 0;
+	unsigned long long started = vita_host_time_us();
+	long i, buffers = 0, placed = 0;
+	boolean made = FALSE;
+
+	if (!directory || !(cache = h2_cache_open(directory, map_name, why, sizeof(why))))
+	{
+		platform_log("h2 models at load: %s.map cannot be read: %s", map_name, directory ? why : "no folder");
+		return FALSE;
+	}
+	memset(&c, 0, sizeof(c));
+	c.base = (unsigned char *)h2_load_tags_link(make);
+	c.instances = h2_load_tags_instance(make, 0);
+	c.tag_count = h2_load_tags_count(make);
+	h2_load_tags_room(make, &used, &limit);
+	at = (used + 15) & ~15UL;
+	c.scratch_at = at;
+	c.scratch.link = (unsigned long)c.base + at;
+	c.build = calloc(1, sizeof(*c.build));
+	c.roots = calloc((size_t)(c.tag_count + 1), sizeof(*c.roots));
+	if (!c.build || !c.roots)
+		goto done;
+	c.build->cache = cache;
+	{
+		struct h2_biped_host gather;
+
+		models_load_host_make(&gather, &c);
+		bipeds = h2_bipeds_gather(&gather);
+	}
+	if (!bipeds || models_load_bipeds_first(&c, bipeds, map_name) != first || h2_bipeds_tag_count(bipeds) != count)
+	{
+		platform_log("h2 models at load: %s: the bipeds made from the map are not the level's (%ld tags from %ld, the level's %ld from %ld)",
+			map_name, h2_bipeds_tag_count(bipeds), bipeds ? models_load_bipeds_first(&c, bipeds, map_name) : NONE, count, first);
+		goto done;
+	}
+	if (!models_load_bipeds_write(&c, bipeds, first, &vertex_table, &buffers) || at > limit || c.scratch.b.size > limit - at)
+	{
+		platform_log("h2 models at load: %s: the bipeds' models could not be made (%lu KB, %lu KB of room)", map_name,
+			c.scratch.b.size / 1024, at < limit ? (limit - at) / 1024 : 0);
+		goto done;
+	}
+	memcpy(c.base + at, c.scratch.b.data, c.scratch.b.size);
+	h2_load_tags_room_used(make, at + c.scratch.b.size);
+	for (i = first; i < first + count; i++)
+	{
+		if (c.roots[i] && !read32(models_load_instance(&c, i) + 20))
+		{
+			h2_load_tags_place(make, i, c.base + c.roots[i]);
+			placed++;
+		}
+	}
+	/* (their parts' buffers registered, as the level's are -
+	tags_header_register_vertex_and_index_buffers - on a table of their own) */
+	{
+		unsigned char header[0x24];
+
+		memset(header, 0, sizeof(header));
+		write32(header + 16, (unsigned long)buffers);
+		write32(header + 20, (unsigned long)c.base + vertex_table);
+		write32(header + 24, (unsigned long)buffers);
+		write32(header + 28, (unsigned long)c.base + vertex_table + 12UL * (unsigned long)(buffers + 1));
+		tags_header_register_vertex_and_index_buffers((struct cache_file_tag_header *)header);
+	}
+	made = TRUE;
+	models_load_made = TRUE;
+	platform_log("h2 models at load: %s: the bipeds' models, graphs and collision models made from the MCC map: %ld tags placed, "
+		"%lu KB, %ld buffers, %.0f ms", map_name, placed, c.scratch.b.size / 1024, buffers, (double)(vita_host_time_us() - started) / 1000.0);
+done:
+	if (bipeds)
+		h2_bipeds_free(bipeds);
+	bytes_free(&c.scratch.b);
+	free(c.roots);
+	free(c.build);
+	h2_cache_close(cache);
+	return made;
 }
 
 /* ---------- the proof: a made-again tag against the level's */
@@ -478,8 +676,13 @@ void h2_models_map_loaded(char const *map_name)
 	char why[160], name[300];
 	unsigned long group;
 	unsigned long long started;
-	long first = NONE, count, i, parts;
+	long first = NONE, count, i;
 
+	if (models_load_made)
+	{
+		models_load_made = FALSE;
+		return;
+	}
 	if (!setting || strcmp(setting, "1") || !directory || !h2_level_is_halo2_map(directory, map_name))
 		return;
 	started = vita_host_time_us();
@@ -492,7 +695,8 @@ void h2_models_map_loaded(char const *map_name)
 	c.base = (unsigned char *)physical_memory_get_tag_cache_base_address();
 	c.scratch_at = (unsigned long)TAG_CACHE_SIZE;
 	c.scratch.link = (unsigned long)c.base + c.scratch_at;
-	c.tag_count = halo_loaded_tag_count;
+	c.instances = (unsigned char *)read32(c.base);
+	c.tag_count = (long)read32(c.base + 12);
 	c.build = calloc(1, sizeof(*c.build));
 	c.roots = calloc((size_t)(c.tag_count + 1), sizeof(*c.roots));
 	if (!c.build || !c.roots)
@@ -501,31 +705,17 @@ void h2_models_map_loaded(char const *map_name)
 	models_load_host_make(&host, &c);
 	bipeds = h2_bipeds_gather(&host);
 	count = h2_bipeds_tag_count(bipeds);
-	/* (its first tag's place in the level's table, by its name: every one
-	of them where the level has it, or none compared) */
-	if (count > 0 && h2_bipeds_tag_describe(bipeds, 0, &group, name, sizeof(name)))
-		first = models_load_find(name, group);
-	for (i = 0; first != NONE && i < count; i++)
-	{
-		if (!h2_bipeds_tag_describe(bipeds, i, &group, name, sizeof(name)) || first + i >= c.tag_count ||
-			!tag_get_name(MODELS_LOAD_DATUM(first + i)) || strcmp(tag_get_name(MODELS_LOAD_DATUM(first + i)), name) ||
-			(unsigned long)tag_get_group_tag(MODELS_LOAD_DATUM(first + i)) != group)
-		{
-			platform_log("h2 models at load: %s: the bipeds' tag %ld (%.4s %s) is not the level's: not compared", map_name, i,
-				(char const *)&group, name);
-			first = NONE;
-		}
-	}
+	first = models_load_bipeds_first(&c, bipeds, map_name);
 	if (first == NONE)
 	{
 		platform_log("h2 models at load: %s: no bipeds' tags to compare (%ld made again)", map_name, count);
 		goto done;
 	}
-	/* (the parts' buffer tables, the models' own) */
-	parts = h2_bipeds_buffer_count(bipeds);
-	host.vertex_table = models_load_alloc(&c, 12UL * (unsigned long)(parts + 1));
-	host.index_table = models_load_alloc(&c, 12UL * (unsigned long)(parts + 1));
-	if (!h2_bipeds_write(bipeds, &host, first))
+	/* (the level's own made at load: nothing to compare) */
+	for (i = first; i < first + count; i++)
+		if (!read32(models_load_instance(&c, i) + 20))
+			goto done;
+	if (!models_load_bipeds_write(&c, bipeds, first, NULL, NULL))
 	{
 		platform_log("h2 models at load: %s: the bipeds' models could not be made again (%lu KB)", map_name, c.scratch.b.size / 1024);
 		goto done;
@@ -545,8 +735,12 @@ void h2_models_map_loaded(char const *map_name)
 		if (!size)
 			continue;
 		m.tags++;
-		m.tag = tag_get_name(MODELS_LOAD_DATUM(first + i));
-		loaded = (unsigned char const *)tag_get(group, MODELS_LOAD_DATUM(first + i));
+		m.tag = models_load_name(&c, first + i);
+		{
+			unsigned long at = models_load_offset_of(&c, read32(models_load_instance(&c, first + i) + 20));
+
+			loaded = at ? c.base + at : NULL;
+		}
 		made = c.roots[first + i] ? models_load_at(&c, c.roots[first + i]) : NULL;
 		if (!loaded || !made)
 		{

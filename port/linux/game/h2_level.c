@@ -75,6 +75,17 @@ const char *cache_files_map_directory(void);
 
 #include "tag_relocate.h"
 
+/* (h2_models_load.inc, at this file's end) */
+struct region;
+struct build;
+struct h2_bipeds;
+static unsigned long models_load_bipeds_measure(struct build *build, struct h2_bipeds *bipeds, struct region *tags,
+	unsigned long instances, long tag_count);
+static boolean h2_models_at_load_build(void);
+/* (the room reserved for them: what they took and a quarter more, for a
+builder whose models come out bigger) */
+#define MODELS_LOAD_RESERVE(room) (((room) + (room) / 4 + 0x40000UL + 0xFFFUL) & ~0xFFFUL)
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16653,6 +16664,10 @@ H2_ALIGN static boolean h2_level_build_made(
 	long stand_in_h2[64];
 	long h2w_first, fx_first, vessel_first;
 	long load_test_index = NONE;
+	/* (h2_models_load.inc: the bipeds' models made at load - their range
+	of the table and the room they take) */
+	long models_first = NONE, models_count = 0;
+	unsigned long models_room = 0;
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
 	/* (Halo 2's starting equipment: the scenario's at 0x128, 0x9C each) */
@@ -19132,7 +19147,10 @@ H2_ALIGN static boolean h2_level_build_made(
 
 			for (i = 0; i < build->model_count; i++)
 				total += build->models[i].part_count;
-			total += h2_bipeds_buffer_count(bipeds);
+			/* (the bipeds' made at load, h2_models_load.inc: their parts'
+			entries theirs, not the level's) */
+			if (!(bipeds && h2_models_at_load_build()))
+				total += h2_bipeds_buffer_count(bipeds);
 			vertex_table = region_alloc(&tags, 12UL * (kit_vertex_count + total));
 			index_table = region_alloc(&tags, 12UL * (kit_index_count + total));
 			if (tags.b.failed)
@@ -19679,6 +19697,24 @@ H2_ALIGN static boolean h2_level_build_made(
 			written.first_buffer = biped_host.first_buffer;
 			written.first_index_buffer = biped_host.first_index_buffer;
 			written.scenario_root = scenario_root;
+			/* (HALO_H2_MODELS_AT_LOAD=1: their models, graphs and collision
+			models made as the level loads, not saved in it -
+			h2_models_load.inc; the room they take measured first) */
+			if (h2_models_at_load_build())
+			{
+				models_room = models_load_bipeds_measure(build, bipeds, &tags, instances, tag_count);
+				if (models_room)
+				{
+					written.no_models = TRUE;
+					models_first = biped_first;
+					models_count = h2_bipeds_tag_count(bipeds);
+				}
+				else
+				{
+					build_fail(build, "Halo 2's player models could not be made for the level's load");
+					goto done;
+				}
+			}
 			if (!h2_bipeds_write(bipeds, &written, biped_first))
 			{
 				build_fail(build, "Halo 2's player models could not be written");
@@ -19947,7 +19983,10 @@ H2_ALIGN static boolean h2_level_build_made(
 
 		while (tags.b.size & 0xFFF)
 			bytes_grow(&tags.b, 1), tags.b.data[tags.b.size - 1] = 0;
-		bsp.link = XBOX_TAG_CACHE_ADDRESS + tags.b.size;
+		/* (past the room of the tags made as it loads, h2_load_tags.h: the
+		structure BSP is read there, after them) */
+		bsp.link = XBOX_TAG_CACHE_ADDRESS + tags.b.size + (load_test_index != NONE ? 0x1000UL : 0) +
+			(models_first != NONE ? MODELS_LOAD_RESERVE(models_room) : 0);
 		ids.lightmap_bitmap = tag_id(lightmap_index);
 		ids.first_shader = tag_id(shader_first);
 		ids.sky = (sky != NONE && !build->own_sky) || haze_index != NONE ? 0 : 0xFFFFFFFFUL;
@@ -20268,6 +20307,10 @@ for their entries) */
 		/* (the tags made as it loads: their ranges, h2_load_tags.h) */
 		if (load_test_index != NONE)
 			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_TEST, load_test_index, 1, 0x1000);
+		/* (the bipeds' models: their room and a quarter more, for a builder
+		whose models came out bigger) */
+		if (models_first != NONE)
+			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_MODELS, models_first, models_count, MODELS_LOAD_RESERVE(models_room));
 		write32(header + 0x730, tags.b.size + (unsigned long)result->bsp_bytes + h2_load_tags_header_reserve(header));
 		/* (its sceneries' models' detail, model_lod: made again when it changes) */
 		write32(header + 0x734, (unsigned long)model_lod());

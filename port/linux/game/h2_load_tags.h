@@ -46,6 +46,7 @@ enum
 	/* (makers' names) */
 	H2_LOAD_TAGS_MAKER_TEST = 0x68327473,  /* 'h2ts': HALO_H2_LOAD_TAGS_TEST's string list */
 	H2_LOAD_TAGS_MAKER_EFFECTS = 0x68326678, /* 'h2fx': h2_effects.c */
+	H2_LOAD_TAGS_MAKER_MODELS = 0x68326D64,  /* 'h2md': h2_models_load.inc (h2_level.c) */
 };
 
 struct h2_load_tags;

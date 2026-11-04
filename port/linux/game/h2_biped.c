@@ -226,6 +226,8 @@ struct made_region
 struct made_biped
 {
 	boolean made;
+	/* (h2_bipeds_write: its own collision model made, not the stock one's) */
+	boolean collision_made;
 	/* (a biped of another's model: that one - its model, graph and
 	collision model these - else NONE) */
 	short shares;
@@ -4699,6 +4701,27 @@ H2_ALIGN boolean h2_bipeds_write(
 		}
 		if (!host->models_only)
 			shaders_write(&local, biped);
+		/* (models at load, h2_models_load.inc: the level made without its
+		bipeds' models, graphs and collision models - made as it loads; the
+		collision model's outcome as a models_only pass found it) */
+		if (host->no_models)
+		{
+			long g;
+
+			for (g = 0; g < biped->geometry_count; g++)
+			{
+				local.first_buffer += biped->geometries[g].part_count;
+				local.first_index_buffer += biped->geometries[g].part_count;
+			}
+			if (!biped_write(&local, biped, biped, GRAPH_TAG(&bipeds->bipeds[biped->graph_of]), kit_biped, biped->collision_made))
+			{
+				platform_log("h2 bipeds: %s: its biped tag not written", biped->name);
+				return FALSE;
+			}
+			if (b == H2_BIPED_SPARTAN)
+				spartan = TRUE;
+			continue;
+		}
 		if (!model_write(&local, biped))
 		{
 			platform_log("h2 bipeds: %s: its model not written", biped->name);
@@ -4725,6 +4748,7 @@ H2_ALIGN boolean h2_bipeds_write(
 			host->set_root(c, GRAPH_TAG(biped), graph);
 		}
 		collision = collision_write(&local, biped, kit_collision);
+		biped->collision_made = collision;
 		if (!collision)
 		{
 			/* (stand_ins.md: the stock biped's collision model) */
