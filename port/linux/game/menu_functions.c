@@ -7842,7 +7842,9 @@ static void hub_update(struct widget_instance *list)
 	if ((found = named(screen, "badge")) != NULL)
 	{
 		widget_instance_set_visibility_recursive(found, focused < HUB_GAME_ROWS);
-		found->animation.current_frame_index = hub_badges[MIN(focused, HUB_GAME_ROWS - 1)];
+		/* (none while no row has a badge: hub_badges[-1] was read) */
+		if (focused < HUB_GAME_ROWS)
+			found->animation.current_frame_index = hub_badges[focused];
 	}
 	if ((found = named(screen, "heading")) != NULL)
 	{

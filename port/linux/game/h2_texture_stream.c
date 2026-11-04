@@ -43,11 +43,13 @@ load, so that a texture decoded from an address last map is decoded again.
 
 void platform_log(const char *format, ...);
 boolean custom_edition_maps_h2_level(char const *level_name);
-#ifndef _WIN32
-void SwitchToThread(void);
-#else
+/* (xbox_kernel.c's on Linux and the Vita, the guest's under
+halo_windows_api_names.h's name on Windows: stdcall everywhere, as
+xdk_pdb.h has it. Declared cdecl, the i686 build's LTO took every call for
+undefined behaviour and deleted the read waits around it: the base and
+detail reads returned at once, and the cache file thread wrote into the
+freed buffer and the dead flag later - heap corruption, Nov 3 2026) */
 int __stdcall SwitchToThread(void);
-#endif
 /* (xbox_texture_cache.c: a hardware format for a bitmap at its base address) */
 void texture_cache_hardware_format_make(struct bitmap_data *bitmap, void *texture);
 unsigned long texture_cache_hardware_format_size(void);

@@ -10185,7 +10185,7 @@ static void write_screenshot_pixels(const unsigned char *pixels, unsigned long p
 		ux0:data/project-ark-insider/shots was never made; an Xbox path, d:\\...,
 		through CreateDirectoryA) */
 		extern int posix_make_directory(const char *path);
-		extern int CreateDirectoryA(const char *path_name, void *security_attributes);
+		extern int __stdcall CreateDirectoryA(const char *path_name, void *security_attributes);
 
 		if (strchr(directory, ':') && directory[1] != ':' ? posix_make_directory(directory) == 0 : CreateDirectoryA(directory, NULL))
 			file = fopen(path, "wb");

@@ -9857,7 +9857,12 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			o = region_at(r, regions + 0x28UL * (unsigned long)n);
 			write16(o + 0x24, n);
 			write16(o + 0x26, -1);
-			memcpy(region_at(r, palette + 0x88UL * (unsigned long)n), build->planar_fogs[fog].water ? "water" : "fog", 6);
+			{
+				/* (its name with its terminator: six bytes of "fog" read past it) */
+				char const *name = build->planar_fogs[fog].water ? "water" : "fog";
+
+				memcpy(region_at(r, palette + 0x88UL * (unsigned long)n), name, strlen(name) + 1);
+			}
 			region_reference(r, palette + 0x88UL * (unsigned long)n + 0x20, 'fog ', ids->fogs[fog]);
 		}
 	}
