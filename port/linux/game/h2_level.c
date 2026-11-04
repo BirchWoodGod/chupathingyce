@@ -17269,6 +17269,14 @@ H2_ALIGN static boolean h2_level_build_made(
 					write16(o + 0x1A, read16(h + 0xC));
 					memcpy(o + 0x40, h + 0x40, 12);
 					memcpy(o + 0x4C, h + 0x4C, 4);
+					/* (Halo 2's placement turns an item all three ways - the energy
+					sword stands tip up, levitating -: its three angles in the padding,
+					after a mark, for h2_rules.c's item spawn; this engine's facing
+					is a single angle, and its own spawn ignores it) */
+					write32(o + 0x1C, read32(h + 0x4C));
+					write32(o + 0x20, read32(h + 0x50));
+					write32(o + 0x24, read32(h + 0x54));
+					write32(o + 0x28, 0x4F524931UL);   /* 'ORI1' */
 					region_reference(&tags, equipment + 144 * (done_items - 1) + 0x50, 'itmc',
 						tag_id(itmc_first + stand_in_itmc[n]));
 				}

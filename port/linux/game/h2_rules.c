@@ -908,6 +908,27 @@ static long h2_item_spawn(struct scenario_netgame_equipment const *equipment)
 	h2_rules_item_log("h2 rules: %s gives %s", tag_get_name(equipment->item_collection.index), tag_get_name(definition_index));
 	object_placement_data_new(&placement, definition_index, NONE);
 	placement.position = equipment->position;
+	/* (the builder's mark and Halo 2's three angles in the padding, h2_level.c:
+	yaw, pitch and roll - the energy sword stands tip up) */
+	{
+		byte const *h2 = (byte const *)equipment;
+
+		if (*(unsigned long const *)(h2 + 0x28) == 0x4F524931UL)
+		{
+			float yaw = *(float const *)(h2 + 0x1C), pitch = *(float const *)(h2 + 0x20), roll = *(float const *)(h2 + 0x24);
+			float cy = (float)cos(yaw), sy = (float)sin(yaw), cp = (float)cos(pitch), sp = (float)sin(pitch);
+			real_vector3d f, u, l;
+			float cr = (float)cos(roll), sr = (float)sin(roll);
+
+			f.i = cy * cp; f.j = sy * cp; f.k = sp;
+			u.i = -cy * sp; u.j = -sy * sp; u.k = cp;
+			l.i = f.j * u.k - f.k * u.j; l.j = f.k * u.i - f.i * u.k; l.k = f.i * u.j - f.j * u.i;
+			placement.forward = f;
+			placement.up.i = u.i * cr + l.i * sr;
+			placement.up.j = u.j * cr + l.j * sr;
+			placement.up.k = u.k * cr + l.k * sr;
+		}
+	}
 	object_index = object_new(&placement);
 	if (object_index != NONE)
 	{
