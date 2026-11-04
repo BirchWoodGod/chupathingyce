@@ -18889,9 +18889,9 @@ H2_ALIGN static boolean level_make(
 			{
 				if (getenv("HALO_H2_DIRECT_KEPT"))
 					platform_log("h2 direct kept: made %lu %dx%d format %d %s%s", b->pixels_size, b->width, b->height, b->format, b->path,
-						!derived_at_load || !b->recipe_shader_plus1 ? " (no recipe)" : b->sidecar_bump_plus1 ? " (bump)" :
-						b->pixels_size > derived_maximum ? " (over the derived maximum)" : b->type != 0 ? " (not 2D)" :
-						b->derive_heavy ? " (heavy)" : b->pixels_size < DERIVED_MINIMUM_BYTES ? " (small)" : " (not made alike)");
+						!derived_at_load || !(b->recipe.kind_plus1 || b->recipe_shader_plus1) ? " (no recipe)" : b->sidecar_bump_plus1 ? " (bump)" :
+						derived_maximum && b->pixels_size > derived_maximum ? " (over the derived maximum)" :
+						b->pixels_size < DERIVED_MINIMUM_BYTES ? " (small)" : " (not made alike)");
 				b->pixels = NULL;
 				continue;
 			}
