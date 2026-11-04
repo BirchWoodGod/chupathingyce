@@ -197,7 +197,7 @@ struct bytes
 	unsigned long capacity;
 	boolean failed;
 	/* (memory not the buffer's own - h2_world_load.inc's room in the tag
-	cache: never moved, past its capacity it fails) */
+	cache, h2_effects_load_make's: never moved, past its capacity it fails) */
 	boolean fixed;
 };
 
@@ -17636,6 +17636,10 @@ struct level_header_fields
 	boolean weapons_models_at_load;
 	long weapons_models_first, weapons_models_count;
 	unsigned long weapons_models_room;
+	/* (the effects made as it loads, HALO_H2_EFFECTS_AT_LOAD: their range and the room they take) */
+	boolean fx_at_load;
+	long fx_first, fx_count;
+	unsigned long fx_reserve;
 };
 
 H2_ALIGN static void level_header_write(unsigned char *header, struct level_header_fields const *f)
@@ -17707,6 +17711,8 @@ H2_ALIGN static void level_header_write(unsigned char *header, struct level_head
 	if (f->weapons_models_at_load)
 		h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_WEAPON_MODELS, f->weapons_models_first, f->weapons_models_count,
 			MODELS_LOAD_RESERVE(f->weapons_models_room));
+	if (f->fx_at_load)
+		h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_EFFECTS, f->fx_first, f->fx_count, f->fx_reserve);
 	write32(header + 0x730, f->tags_size + (f->bsp_bytes > f->bsp_room_biggest ? f->bsp_bytes : f->bsp_room_biggest) +
 		h2_load_tags_header_reserve(header));
 	/* (its sceneries' models' detail, model_lod: made again when it changes) */
@@ -17791,6 +17797,9 @@ H2_ALIGN static boolean level_make(
 	boolean objects_at_load = FALSE;
 	unsigned long weapons_models_room = 0;
 	long weapons_tags_end = 0;    /* (the range made at load ends at the vehicles' last tag) */
+	/* (HALO_H2_EFFECTS_AT_LOAD: the effects' context's tag, and the counts it records) */
+	long fx_context_index = NONE, fx_bitmaps_before = 0, fx_decals_before = 0, fx_bitmaps_after = 0, fx_decals_after = 0;
+	boolean fx_at_load = h2_effects_at_load();
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
 	/* (Halo 2's starting equipment: the scenario's at 0x128, 0x9C each) */
@@ -17908,7 +17917,13 @@ H2_ALIGN static boolean level_make(
 	h2_weapons_gather(build);
 	weapons_models_end = build->model_count;
 	h2p_mark("weapons and HUD");
+	/* (the effects made as the level loads, HALO_H2_EFFECTS_AT_LOAD: what of
+	the build their gathering finds - h2_effects_context_write) */
+	fx_bitmaps_before = build->bitmap_count;
+	fx_decals_before = build->decal_count;
 	h2_effects_gather(build);
+	fx_bitmaps_after = build->bitmap_count;
+	fx_decals_after = build->decal_count;
 	h2p_mark("effects");
 	shader_model_maps_make(build);
 	h2p_mark("model maps");
@@ -18343,6 +18358,10 @@ H2_ALIGN static boolean level_make(
 	the level loads - h2_load_tags.c) */
 	if (getenv("HALO_H2_LOAD_TAGS_TEST"))
 		load_test_index = tag_count++;
+	if (fx_at_load && h2_effects_tag_count() > 0)
+		fx_context_index = tag_count++;
+	else
+		fx_at_load = FALSE;
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -18439,6 +18458,8 @@ H2_ALIGN static boolean level_make(
 
 			if (i == load_test_index)
 				group = 'str#', snprintf(text, sizeof(text), "h2\\load tags test");
+			else if (i == fx_context_index)
+				group = 'str#', snprintf(text, sizeof(text), "%s", H2_EFFECTS_CONTEXT_NAME);
 			else if (i == scenario_index)
 				group = 'scnr', snprintf(text, sizeof(text), "h2\\%s", h2_cache_name(build->cache));
 			else if (i == sbsp_index && build->bsps)
@@ -20766,8 +20787,14 @@ H2_ALIGN static boolean level_make(
 		HEAP_SAMPLE();
 		if (!getenv("HALO_H2_NO_TRIM"))
 			h2_cache_trim(build->cache);
-		/* Halo 2's effects (h2_effects.c): their tags, in their places */
-		h2_effects_write(build, &tags, instances, fx_first, vessel_first, bitmap_first, decal_first);
+		/* Halo 2's effects (h2_effects.c): their tags, in their places - or
+		(HALO_H2_EFFECTS_AT_LOAD) made as the level loads, what they are made
+		of recorded */
+		if (fx_at_load)
+			h2_effects_context_write(build, &tags, instances, fx_context_index, fx_first, vessel_first, bitmap_first, decal_first,
+				fx_bitmaps_before, fx_decals_before, fx_bitmaps_after, fx_decals_after);
+		else
+			h2_effects_write(build, &tags, instances, fx_first, vessel_first, bitmap_first, decal_first);
 		/* (the models made at load: the effects' references the effects pass
 		wrote into the collision models' stubs recorded in the level's record
 		file, the stubs' instances emptied - h2_models_load.inc) */
@@ -20944,7 +20971,8 @@ H2_ALIGN static boolean level_make(
 			}
 		}
 		/* (the effects' sprite sheets: their sequences and images) */
-		h2_effects_bitmaps_write(build, &tags, instances, bitmap_first);
+		if (!fx_at_load)
+			h2_effects_bitmaps_write(build, &tags, instances, bitmap_first);
 		/* (the weapons', vehicles', player models', AI's and effects' gathered
 		data are written: let go before the structure BSPs are made, the
 		build's peak) */
@@ -21342,6 +21370,11 @@ for their entries) */
 		fields.weapons_models_first = model_first + made_models_first;
 		fields.weapons_models_count = weapons_tags_end - (model_first + made_models_first);
 		fields.weapons_models_room = weapons_models_room;
+		/* (the effects made as it loads: their range and room, h2_effects.c) */
+		fields.fx_at_load = fx_at_load;
+		fields.fx_first = fx_first;
+		fields.fx_count = vessel_first - fx_first;
+		fields.fx_reserve = h2_effects_load_reserve(build);
 		level_header_write(header, &fields);
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))

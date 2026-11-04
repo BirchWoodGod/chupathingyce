@@ -5928,12 +5928,323 @@ H2_ALIGN static unsigned long h2_effects_signature(void)
 	return ('h' << 24) | ((unsigned long)H2_EFFECTS_BUILDER_VERSION << 8) | (off ? 0xFF : (unsigned long)h2_particle_style_tier());
 }
 
-/* (h2_load_tags.c) the effects' tags made as a level loads: not yet */
+/* ---------- private code: the effects made as a level loads */
+
+/* (HALO_H2_EFFECTS_AT_LOAD=1) the effects' tags made as a level loads
+(h2_load_tags.h): the builder leaves their range of the table with no data
+and records what of the build their gathering and writing find - the
+bitmaps and decals before them, the objects, the shaders, the scenario's
+structure BSP - in a string list, H2_EFFECTS_CONTEXT_NAME; as the level
+loads, h2_effects_load_make gathers and writes them with that, from the
+player's own MCC map: the same tags, never saved. Their sprite sheets'
+bitmaps are still the level's (made by the builder) */
+#define H2_EFFECTS_CONTEXT_NAME "h2\\effects context"
+
+enum
+{
+	FXC_MAGIC = 0x68326663,   /* 'h2fc' */
+	FXC_VERSION = 1,
+	/* (the room made at load the effects reserve, at the least: their own tags
+	and their writes' blocks - an MP level's about 1 MB as made) */
+	FXC_MINIMUM_RESERVE = 3 << 20,
+};
+
+struct fxc_header
+{
+	unsigned long magic, version, sizes;
+	long fx_first, vessel_first, bitmap_first, decal_first;
+	long bitmaps_before, decals_before, object_count, shader_count;
+	long bitmaps_after, decals_after, tag_count;
+	unsigned long sbsp;
+	long multiplayer;
+};
+
+struct fxc_bitmap
+{
+	long h2_tag;
+	unsigned long reference, size;
+	unsigned short width, height, mipmaps, format, flags, usage;
+	unsigned char tile_u, pad[3];
+};
+
+struct fxc_decal
+{
+	long h2_tag, bitmap, effect;
+	float extent;
+	unsigned short flags;
+	short chain;
+};
+
+struct fxc_object
+{
+	long h2_tag, collision, explosive, stage_effect[3];
+	unsigned long group;
+	char name[64];
+};
+
+struct fxc_shader
+{
+	long h2_tag;
+	unsigned long group;
+};
+
+/* (the context's layouts: a context of another build of the game is not read) */
+#define FXC_SIZES ((unsigned long)(sizeof(struct fxc_header) + 3 * sizeof(struct fxc_bitmap) + 5 * sizeof(struct fxc_decal) + \
+	7 * sizeof(struct fxc_object) + 11 * sizeof(struct fxc_shader)))
+
+H2_ALIGN static boolean h2_effects_at_load(void)
+{
+	char const *setting = getenv("HALO_H2_EFFECTS_AT_LOAD");
+
+	return setting && !strcmp(setting, "1");
+}
+
+H2_ALIGN static unsigned long h2_effects_load_reserve(struct build const *build)
+{
+	(void)build;
+	return FXC_MINIMUM_RESERVE + (unsigned long)h2_effects_tag_count() * 0x400;
+}
+
+/* (the builder, in place of h2_effects_write) the context, its string list's
+one string, at the table's index context */
+H2_ALIGN static void h2_effects_context_write(struct build *build, struct region *r, unsigned long instances, long context,
+	long fx_first, long vessel_first, long bitmap_first, long decal_first, long bitmaps_before, long decals_before,
+	long bitmaps_after, long decals_after)
+{
+	struct fxc_header h;
+	unsigned long size = sizeof(h) + (unsigned long)bitmaps_before * sizeof(struct fxc_bitmap) +
+		(unsigned long)decals_before * sizeof(struct fxc_decal) + (unsigned long)build->object_count * sizeof(struct fxc_object) +
+		(unsigned long)build->shader_count * sizeof(struct fxc_shader);
+	unsigned char *blob = calloc(1, size), *at;
+	unsigned long list, entry;
+	long i;
+
+	if (!blob)
+	{
+		build_fail(build, "the effects' context: out of memory");
+		return;
+	}
+	memset(&h, 0, sizeof(h));
+	h.magic = FXC_MAGIC;
+	h.version = FXC_VERSION;
+	h.sizes = FXC_SIZES;
+	h.fx_first = fx_first, h.vessel_first = vessel_first, h.bitmap_first = bitmap_first, h.decal_first = decal_first;
+	h.bitmaps_before = bitmaps_before, h.decals_before = decals_before;
+	h.object_count = build->object_count, h.shader_count = build->shader_count;
+	h.bitmaps_after = bitmaps_after, h.decals_after = decals_after, h.tag_count = h2_effects_tag_count();
+	h.sbsp = build->sbsp;
+	h.multiplayer = build->multiplayer;
+	memcpy(blob, &h, sizeof(h));
+	at = blob + sizeof(h);
+	for (i = 0; i < bitmaps_before; i++, at += sizeof(struct fxc_bitmap))
+	{
+		struct fxc_bitmap *f = (struct fxc_bitmap *)at;
+		struct bitmap const *b = &build->bitmaps[i];
+
+		f->h2_tag = b->h2_tag, f->reference = b->reference, f->size = b->size;
+		f->width = b->width, f->height = b->height, f->mipmaps = b->mipmaps, f->format = b->format, f->flags = b->flags;
+		f->usage = b->usage, f->tile_u = b->tile_u;
+	}
+	for (i = 0; i < decals_before; i++, at += sizeof(struct fxc_decal))
+	{
+		struct fxc_decal *f = (struct fxc_decal *)at;
+		struct decal_made const *d = &build->decals[i];
+
+		f->h2_tag = d->h2_tag, f->bitmap = d->bitmap, f->effect = d->effect, f->extent = d->extent, f->flags = d->flags;
+		f->chain = d->chain;
+	}
+	for (i = 0; i < build->object_count; i++, at += sizeof(struct fxc_object))
+	{
+		struct fxc_object *f = (struct fxc_object *)at;
+		struct object_made const *o = &build->objects[i];
+		int k;
+
+		f->h2_tag = o->h2_tag, f->collision = o->collision, f->explosive = o->explosive, f->group = o->group;
+		for (k = 0; k < 3; k++)
+			f->stage_effect[k] = o->stage_effect[k];
+		snprintf(f->name, sizeof(f->name), "%s", o->name);
+	}
+	for (i = 0; i < build->shader_count; i++, at += sizeof(struct fxc_shader))
+	{
+		struct fxc_shader *f = (struct fxc_shader *)at;
+
+		f->h2_tag = build->shaders[i].h2_tag, f->group = build->shaders[i].group;
+	}
+	list = region_alloc(r, 12);
+	entry = region_block(r, list, 1, 20);
+	region_data(r, entry, blob, size);
+	write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)context + 20), r->link + list);
+	free(blob);
+	platform_log("h2 effects: %ld tags to be made as the level loads (their context %lu KB: %ld bitmaps, %ld decals, %ld objects, "
+		"%ld shaders)", h.tag_count, size / 1024, bitmaps_before, decals_before, build->object_count, build->shader_count);
+}
+
+/* (h2_load_tags.c, maker 'h2fx') the effects' tags first..first + count - 1
+made: gathered from the level's MCC map with its context, written by
+h2_effects_write and h2_effects_bitmaps_write on the loaded tags (a region
+of the tag cache, its room after the map's tags) */
 boolean h2_effects_load_make(struct h2_load_tags *make, long first, long count, char const *map_name)
 {
-	(void)make, (void)first, (void)count;
-	platform_log("h2 effects: %s: its effects are to be made at load, which this game cannot yet", map_name);
-	return FALSE;
+	long tags = h2_load_tags_count(make), i, context = NONE;
+	unsigned char *base = (unsigned char *)h2_load_tags_link(make);
+	unsigned char const *blob = NULL;
+	unsigned long blob_size = 0, used, limit, instances;
+	struct fxc_header h;
+	struct build *standin = NULL;
+	struct h2_level_build_result result;
+	struct region loaded;
+	unsigned long *names = NULL, *names_before = reference_names;
+	long name_count_before = reference_name_count;
+	char const *directory = h2_maps_directory_of(map_name);
+	char why[160];
+	boolean ok = FALSE;
+
+	/* its context: the string list of its name */
+	for (i = 0; i < tags && context == NONE; i++)
+	{
+		unsigned char const *instance = h2_load_tags_instance(make, i);
+		char const *name = (char const *)read32(instance + 16);
+
+		if (read32(instance) == 'str#' && name && !strcmp(name, H2_EFFECTS_CONTEXT_NAME))
+			context = i;
+	}
+	if (context != NONE)
+	{
+		unsigned char const *list = (unsigned char const *)read32(h2_load_tags_instance(make, context) + 20);
+		unsigned char const *element = list && read32(list) == 1 ? (unsigned char const *)read32(list + 4) : NULL;
+
+		if (element)
+		{
+			blob_size = read32(element);
+			blob = (unsigned char const *)read32(element + 12);
+		}
+	}
+	if (!blob || blob_size < sizeof(h))
+	{
+		platform_log("h2 effects: %s: no context to make its effects with", map_name);
+		return FALSE;
+	}
+	memcpy(&h, blob, sizeof(h));
+	if (h.magic != FXC_MAGIC || h.version != FXC_VERSION || h.sizes != FXC_SIZES || h.fx_first != first ||
+		h.tag_count != count || h.bitmaps_before < 0 || h.decals_before < 0 || h.object_count < 0 || h.shader_count < 0 ||
+		blob_size != sizeof(h) + (unsigned long)h.bitmaps_before * sizeof(struct fxc_bitmap) +
+			(unsigned long)h.decals_before * sizeof(struct fxc_decal) + (unsigned long)h.object_count * sizeof(struct fxc_object) +
+			(unsigned long)h.shader_count * sizeof(struct fxc_shader))
+	{
+		platform_log("h2 effects: %s: its effects' context is of another build of the game", map_name);
+		return FALSE;
+	}
+	/* the build as the effects' gathering found it */
+	standin = calloc(1, sizeof(*standin));
+	memset(&result, 0, sizeof(result));
+	if (!standin || !directory || !(standin->cache = h2_cache_open(directory, map_name, why, sizeof(why))))
+		goto done;
+	standin->result = &result;
+	standin->sbsp = h.sbsp;
+	standin->multiplayer = (boolean)h.multiplayer;
+	standin->bitmaps = calloc((size_t)h.bitmaps_before + 1, sizeof(*standin->bitmaps));
+	standin->decals = calloc((size_t)h.decals_before + 1, sizeof(*standin->decals));
+	standin->objects = calloc((size_t)h.object_count + 1, sizeof(*standin->objects));
+	if (!standin->bitmaps || !standin->decals || !standin->objects ||
+		h.shader_count > (long)(sizeof(standin->shaders) / sizeof(standin->shaders[0])))
+	{
+		goto done;
+	}
+	{
+		unsigned char const *at = blob + sizeof(h);
+
+		for (i = 0; i < h.bitmaps_before; i++, at += sizeof(struct fxc_bitmap))
+		{
+			struct fxc_bitmap const *f = (struct fxc_bitmap const *)at;
+			struct bitmap *b = &standin->bitmaps[i];
+
+			b->h2_tag = f->h2_tag, b->reference = f->reference, b->size = f->size;
+			b->width = f->width, b->height = f->height, b->mipmaps = f->mipmaps, b->format = f->format, b->flags = f->flags;
+			b->usage = f->usage, b->tile_u = f->tile_u;
+		}
+		standin->bitmap_count = h.bitmaps_before;
+		for (i = 0; i < h.decals_before; i++, at += sizeof(struct fxc_decal))
+		{
+			struct fxc_decal const *f = (struct fxc_decal const *)at;
+			struct decal_made *d = &standin->decals[i];
+
+			d->h2_tag = f->h2_tag, d->bitmap = f->bitmap, d->effect = (boolean)f->effect, d->extent = f->extent, d->flags = f->flags;
+			d->chain = f->chain;
+		}
+		standin->decal_count = h.decals_before;
+		for (i = 0; i < h.object_count; i++, at += sizeof(struct fxc_object))
+		{
+			struct fxc_object const *f = (struct fxc_object const *)at;
+			struct object_made *o = &standin->objects[i];
+			int k;
+
+			o->h2_tag = f->h2_tag, o->collision = f->collision, o->explosive = (boolean)f->explosive, o->group = f->group;
+			for (k = 0; k < 3; k++)
+				o->stage_effect[k] = f->stage_effect[k];
+			snprintf(o->name, sizeof(o->name), "%s", f->name);
+		}
+		standin->object_count = h.object_count;
+		for (i = 0; i < h.shader_count; i++, at += sizeof(struct fxc_shader))
+		{
+			struct fxc_shader const *f = (struct fxc_shader const *)at;
+
+			standin->shaders[i].h2_tag = f->h2_tag, standin->shaders[i].group = f->group;
+		}
+		standin->shader_count = h.shader_count;
+	}
+	h2_effects_gather(standin);
+	if (standin->bitmap_count != h.bitmaps_after || standin->decal_count != h.decals_after || h2_effects_tag_count() != count)
+	{
+		platform_log("h2 effects: %s: gathered %ld bitmaps, %ld decals, %ld tags - the level was made with %ld, %ld, %ld: "
+			"made again", map_name, standin->bitmap_count, standin->decal_count, h2_effects_tag_count(), h.bitmaps_after,
+			h.decals_after, count);
+		goto done;
+	}
+	/* the references' names: the loaded table's */
+	names = calloc((size_t)tags + 1, sizeof(*names));
+	if (!names)
+		goto done;
+	for (i = 0; i < tags; i++)
+		names[i] = read32(h2_load_tags_instance(make, i) + 16);
+	reference_names = names;
+	reference_name_count = tags;
+	/* the loaded tags as a region: offsets from the tag cache's base, its
+	room after the map's tags, never moved */
+	h2_load_tags_room(make, &used, &limit);
+	memset(&loaded, 0, sizeof(loaded));
+	loaded.b.data = base;
+	loaded.b.size = used;
+	loaded.b.capacity = limit;
+	loaded.b.fixed = TRUE;
+	loaded.link = (unsigned long)base;
+	instances = read32(base) - (unsigned long)base;
+	h2_effects_write(standin, &loaded, instances, h.fx_first, h.vessel_first, h.bitmap_first, h.decal_first);
+	if (!loaded.b.failed && !result.why[0])
+		h2_effects_bitmaps_write(standin, &loaded, instances, h.bitmap_first);
+	if (loaded.b.failed || result.why[0])
+	{
+		platform_log("h2 effects: %s: its effects could not be made at load: %s", map_name,
+			result.why[0] ? result.why : "no room left in the tag cache");
+		goto done;
+	}
+	h2_load_tags_room_used(make, loaded.b.size);
+	platform_log("h2 effects: %s: %ld tags made at load (%lu KB)", map_name, count, (loaded.b.size - used) / 1024);
+	ok = TRUE;
+done:
+	reference_names = names_before;
+	reference_name_count = name_count_before;
+	free(names);
+	h2_effects_dispose();
+	if (standin)
+	{
+		if (standin->cache)
+			h2_cache_close(standin->cache);
+		free(standin->bitmaps);
+		free(standin->decals);
+		free(standin->objects);
+		free(standin);
+	}
+	return ok;
 }
 
 #endif /* H2_LEVEL_INTERNAL */
