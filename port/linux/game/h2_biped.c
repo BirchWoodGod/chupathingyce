@@ -3361,6 +3361,9 @@ materials name */
 				(int)region_total, "thresholds");
 		}
 	}
+	/* (a stub: nothing of its nodes, BSPs and spheres - h2_biped.h) */
+	if (host->collision_stub)
+		return !host->failed(c);
 	nodes = host->block(c, root + 0x28C, biped->node_count, CE_COLLISION_NODE_SIZE);
 	for (i = 0; i < biped->node_count && !host->failed(c); i++)
 	{
@@ -4713,10 +4716,12 @@ H2_ALIGN boolean h2_bipeds_write(
 				local.first_buffer += biped->geometries[g].part_count;
 				local.first_index_buffer += biped->geometries[g].part_count;
 			}
-			/* (its collision model saved all the same: the effects h2_effects.c
-			writes into it after - its shield's, its regions' - are made with
-			the level, not yet at load) */
-			collision = collision_write(&local, biped, kit_collision);
+			/* (its collision model saved all the same - or, collision_stub, a
+			stub of it, made whole at load: the effects h2_effects.c writes
+			into it after - its shield's, its regions' - are recorded by the
+			level's builder and written again at load; whether the whole one
+			can be made the models_only pass found) */
+			collision = (!host->collision_stub || biped->collision_made) && collision_write(&local, biped, kit_collision);
 			if (!collision)
 			{
 				unsigned long kit_root = kit_collision != NONE ? host->root_of(c, kit_collision) : 0;

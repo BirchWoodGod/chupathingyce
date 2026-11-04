@@ -84,6 +84,8 @@ static unsigned long models_load_bipeds_measure(struct build *build, struct h2_b
 static boolean h2_models_at_load_build(void);
 static unsigned long models_load_weapons_measure(struct build *build, struct region *tags, unsigned long instances, long tag_count,
 	long model_first, long first, long end, long weapons_first, long shader_first, long soso_first, short const *shader_soso);
+static boolean models_load_record_write(struct region *tags, unsigned long instances, long tag_count, char const *level_name,
+	long models_first, long models_count, long weapons_first);
 
 /* (the room reserved for them: what they took and a little more, for a
 builder whose models come out a little bigger - not much: a campaign level's
@@ -8768,12 +8770,28 @@ H2_ALIGN static void explosive_port_write(struct region *r, unsigned long root, 
 H2_ALIGN static long variant_permutation_index(struct h2_cache *cache, struct object_made const *variant, unsigned long region,
 	unsigned long permutations, long permutation_count, unsigned long size);
 
+/* (object_collision_write) the collision model's effect references, none
+to begin with: its localized, area, body damaged, depleted and destroyed
+effects, its shield damaged, depleted and recharging effects */
+static unsigned long const collision_nulls[] = { 0x70, 0x84, 0x98, 0xA8, 0xBC, 0x188, 0x198, 0x1A8 };
+
+/* (h2_models_load.inc: a collision model made from the map as the level
+loads) a stub of one at root (664 bytes allocated) in the level: its root
+with the effect references object_collision_write leaves, what the
+effects pass (h2_effects.c) reads and writes into it */
+H2_ALIGN static void object_collision_stub_write(struct region *r, unsigned long root)
+{
+	long k;
+
+	for (k = 0; k < (long)(sizeof(collision_nulls) / sizeof(collision_nulls[0])); k++)
+		region_reference(r, root + collision_nulls[k], 0, 0xFFFFFFFFUL);
+}
+
 H2_ALIGN static boolean object_collision_write(struct build *build, struct region *r, unsigned long root,
 	struct object_made const *object)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t, model;
-	static unsigned long const collision_nulls[] = { 0x70, 0x84, 0x98, 0xA8, 0xBC, 0x188, 0x198, 0x1A8 };
 	long region_count, node_count = 0, kept = 0, left_out = 0, i, k, n;
 	unsigned long regions, nodes = 0, field, out_nodes, bsps;
 	long bsp_count[64];
@@ -16904,6 +16922,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	of the table and the room they take) */
 	long models_first = NONE, models_count = 0;
 	unsigned long models_room = 0;
+
 	/* (and the weapons' and vehicles' models: the level's models of these
 	numbers - the last gathered -, their room) */
 	long weapons_models_first = 0, weapons_models_end = 0;
@@ -19803,9 +19822,9 @@ H2_ALIGN static boolean h2_level_build_made(
 			h2_cache_trim(build->cache);
 		/* (the weapons' and vehicles' models made at load: their first-person
 		graphs too, h2_models_load.inc) */
-		h2w_graphs_at_load = weapons_models_at_load;
+		h2w_graphs_at_load = h2w_collision_at_load = weapons_models_at_load;
 		h2_weapons_write(build, &tags, instances, h2w_first, model_first, scenario_root);
-		h2w_graphs_at_load = FALSE;
+		h2w_graphs_at_load = h2w_collision_at_load = FALSE;
 		/* (the weapons' and vehicles' models made at load: the room they take,
 		measured by writing them as the load does) */
 		if (weapons_models_at_load)
@@ -19850,6 +19869,7 @@ H2_ALIGN static boolean h2_level_build_made(
 				if (models_room)
 				{
 					written.no_models = TRUE;
+					written.collision_stub = TRUE;
 					models_first = biped_first;
 					models_count = h2_bipeds_tag_count(bipeds);
 				}
@@ -19899,6 +19919,16 @@ H2_ALIGN static boolean h2_level_build_made(
 			h2_cache_trim(build->cache);
 		/* Halo 2's effects (h2_effects.c): their tags, in their places */
 		h2_effects_write(build, &tags, instances, fx_first, vessel_first, bitmap_first, decal_first);
+		/* (the models made at load: the effects' references the effects pass
+		wrote into the collision models' stubs recorded in the level's record
+		file, the stubs' instances emptied - h2_models_load.inc) */
+		if (h2_models_at_load_build() && !tags.b.failed &&
+			!models_load_record_write(&tags, instances, tag_count, h2_cache_name(build->cache), models_first, models_count,
+				weapons_models_at_load ? h2w_first : NONE))
+		{
+			build_fail(build, "the collision models' effects could not be recorded for the level's load");
+			goto done;
+		}
 
 		HEAP_SAMPLE();
 		/* shaders and bitmaps */

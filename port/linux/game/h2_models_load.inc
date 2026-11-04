@@ -306,6 +306,319 @@ H2_ALIGN static void models_load_host_make(struct h2_biped_host *host, struct mo
 	host->models_only = TRUE;
 }
 
+/* ---------- the effects' references in the collision models made at load
+
+The effects pass (h2_effects.c, after the bipeds' and vehicles' tags are
+written) writes effect references into their collision models: a biped's
+shield damaged, depleted and recharging effects and its damage regions'
+destroyed effects, a vehicle's body damaged and depleted effects. A
+collision model made at load would lose them, so as a level is made each
+such collision model is written as a stub (its root, materials and regions:
+what the pass reads and writes), the pass runs, every effect reference the
+stubs then hold is recorded in the level's record file beside it
+(<level>.h2rec in H2_LEVEL_FOLDER - not a tag: one tag more moves every
+tag's data by its instance and name, and a script global holding an
+address would differ -: 'h2er', the level's tag count, a count, then 12
+bytes each: the tag, the block field of its root holding it (0xFFFF: the
+root itself), the byte offset from the block's elements or the root, the
+effect's tag id as written - a reference copied from the kit's keeps the
+kit's own id word) and the stubs' instances are emptied; a maker writes
+them again into the collision model it makes. */
+
+enum
+{
+	MODELS_RECORD_MAGIC = 0x68326572,  /* 'h2er' */
+	MODELS_RECORD_ENTRY = 12,
+	MODELS_RECORD_ROOT = 0xFFFF,
+};
+
+struct models_record
+{
+	unsigned char *bytes;
+	unsigned long size, capacity;
+	long count;
+};
+
+H2_ALIGN static boolean models_record_add(struct models_record *rec, long tag, unsigned long block, unsigned long offset, unsigned long effect_id)
+{
+	unsigned char *e;
+
+	if (rec->size + MODELS_RECORD_ENTRY > rec->capacity)
+	{
+		unsigned long capacity = rec->capacity ? rec->capacity * 2 : 64 * MODELS_RECORD_ENTRY;
+		unsigned char *grown = realloc(rec->bytes, capacity);
+
+		if (!grown)
+			return FALSE;
+		rec->bytes = grown;
+		rec->capacity = capacity;
+	}
+	e = rec->bytes + rec->size;
+	write16(e, (unsigned short)tag);
+	write16(e + 2, (unsigned short)block);
+	write32(e + 4, offset);
+	write32(e + 8, effect_id);
+	rec->size += MODELS_RECORD_ENTRY;
+	rec->count++;
+	return TRUE;
+}
+
+/* a host offset of an address written in the tags: the region written's
+(whole), the scratch's, or the level's */
+H2_ALIGN static unsigned long models_load_host_of_address(struct models_load_context const *c, unsigned long address)
+{
+	if (!address)
+		return 0;
+	if (c->whole)
+		return address >= c->r->link && address - c->r->link < c->r->b.size ? address - c->r->link : 0;
+	if (address >= c->scratch.link && address - c->scratch.link < c->scratch.b.size)
+		return c->scratch_at + (address - c->scratch.link);
+	return models_load_offset_of(c, address);
+}
+
+/* a reference written at a host offset: into the region written, or the
+scratch (never the level's own tags) */
+H2_ALIGN static void models_load_write_reference(struct models_load_context *c, unsigned long field, unsigned long group, unsigned long id)
+{
+	if (c->whole)
+		region_reference(c->r, field, group, id);
+	else
+		models_load_reference(c, field, group, id);
+}
+
+/* the effect references of a struct of layout at host offset at (its bytes
+counted from origin) into the record as tag's, in block (the root's field,
+MODELS_RECORD_ROOT the root); the root's blocks' elements walked once */
+H2_ALIGN static boolean models_record_collect_struct(struct models_load_context *c, struct models_record *rec, long tag, unsigned short layout,
+	unsigned long at, unsigned long origin, unsigned long block, unsigned long root, int depth)
+{
+	long count, i;
+
+	if (layout == HALO_TAG_LAYOUT_NONE || layout == HALO_TAG_LAYOUT_UNKNOWN || depth > 8)
+		return TRUE;
+	count = halo_tag_layout_field_count(layout);
+	for (i = 0; i < count; i++)
+	{
+		struct halo_tag_layout_field field;
+		unsigned long f;
+
+		if (!halo_tag_layout_field(layout, i, &field))
+			continue;
+		f = at + field.offset;
+		if (field.kind == HALO_TAG_LAYOUT_FIELD_STRUCT)
+		{
+			if (!models_record_collect_struct(c, rec, tag, field.child, f, origin, block, root, depth + 1))
+				return FALSE;
+		}
+		else if (field.kind == HALO_TAG_LAYOUT_FIELD_REFERENCE)
+		{
+			unsigned long id = read32(models_load_at(c, f + 12));
+
+			if (read32(models_load_at(c, f)) == 'effe' && id != 0xFFFFFFFFUL && (long)(id & 0xFFFF) < c->tag_count &&
+				!models_record_add(rec, tag, block, f - origin, id))
+			{
+				return FALSE;
+			}
+		}
+		else if (field.kind == HALO_TAG_LAYOUT_FIELD_BLOCK && block == MODELS_RECORD_ROOT)
+		{
+			long n = (long)read32(models_load_at(c, f)), e;
+			unsigned long elements = models_load_host_of_address(c, read32(models_load_at(c, f + 4)));
+
+			if (n <= 0 || !elements || !field.child_size)
+				continue;
+			for (e = 0; e < n; e++)
+			{
+				if (!models_record_collect_struct(c, rec, tag, field.child, elements + field.child_size * (unsigned long)e, elements,
+					f - root, root, depth + 1))
+				{
+					return FALSE;
+				}
+			}
+		}
+	}
+	return TRUE;
+}
+
+/* the collision model at host offset root's effect references recorded as
+tag's */
+H2_ALIGN static boolean models_record_collect(struct models_load_context *c, struct models_record *rec, long tag, unsigned long root)
+{
+	return root && models_record_collect_struct(c, rec, tag, halo_tag_layout_root('coll'), root, root, MODELS_RECORD_ROOT, root, 0);
+}
+
+/* the record's references of tag written into the collision model made at
+host offset root: how many */
+H2_ALIGN static long models_record_apply(struct models_load_context *c, struct models_record const *rec, long tag, unsigned long root)
+{
+	long i, written = 0;
+
+	for (i = 0; i < rec->count && root; i++)
+	{
+		unsigned char const *e = rec->bytes + MODELS_RECORD_ENTRY * i;
+		/* (read16 is signed: the words unsigned) */
+		unsigned long block = (unsigned short)read16(e + 2), offset = read32(e + 4), field;
+
+		if ((long)(unsigned short)read16(e) != tag)
+			continue;
+		if (block == MODELS_RECORD_ROOT)
+			field = root + offset;
+		else
+		{
+			unsigned long elements = models_load_host_of_address(c, read32(models_load_at(c, root + block + 4)));
+
+			if (!elements)
+				continue;
+			field = elements + offset;
+		}
+		/* (one the made collision model already holds - a reference copied
+		from the kit's -: left as it is, its name's length word the kit's;
+		one the effects pass changed written as the pass wrote it) */
+		if (read32(models_load_at(c, field + 12)) == read32(e + 8))
+			continue;
+		models_load_write_reference(c, field, 'effe', read32(e + 8));
+		written++;
+	}
+	return written;
+}
+
+/* the level's record file read (FALSE: it has none, or not this level's -
+its tag count differs) */
+H2_ALIGN static boolean models_record_read(struct models_load_context *c, struct models_record *rec, char const *map_name)
+{
+	char file[160], path[512];
+	unsigned char head[12];
+	FILE *in;
+	boolean ok = FALSE;
+
+	memset(rec, 0, sizeof(*rec));
+	snprintf(file, sizeof(file), "%s.h2rec", map_name);
+	h2_level_folder_file(file, path, sizeof(path));
+	if (!(in = fopen(path, "rb")))
+		return FALSE;
+	if (fread(head, 1, sizeof(head), in) == sizeof(head) && read32(head) == MODELS_RECORD_MAGIC &&
+		(long)read32(head + 4) == c->tag_count && (long)read32(head + 8) >= 0 && (long)read32(head + 8) < 0x100000)
+	{
+		rec->count = (long)read32(head + 8);
+		rec->size = MODELS_RECORD_ENTRY * (unsigned long)rec->count;
+		rec->bytes = malloc(rec->size ? rec->size : 1);
+		ok = rec->bytes && fread(rec->bytes, 1, rec->size, in) == rec->size;
+	}
+	else
+		platform_log("h2 models at load: %s: its record file is not this level's", map_name);
+	fclose(in);
+	if (!ok)
+	{
+		free(rec->bytes);
+		memset(rec, 0, sizeof(*rec));
+	}
+	return ok;
+}
+
+H2_ALIGN static void models_record_free(struct models_record *rec)
+{
+	free(rec->bytes);
+	memset(rec, 0, sizeof(*rec));
+}
+
+/* (a level made with its models, checked) the level's own collision model
+tag's effect references written into the one made again: the record a
+builder would have made of it, applied - what h2_effects.c wrote is then
+part of the comparison */
+H2_ALIGN static void models_record_self_apply(struct models_load_context *c, long tag)
+{
+	struct models_record rec;
+	unsigned long root = models_load_offset_of(c, read32(models_load_instance(c, tag) + 20));
+
+	memset(&rec, 0, sizeof(rec));
+	if (root && c->roots[tag] && models_record_collect(c, &rec, tag, root))
+	{
+		long written;
+
+		models_load_names_begin(c);
+		written = models_record_apply(c, &rec, tag, c->roots[tag]);
+		models_load_names_end(c);
+		if (getenv("HALO_H2_MODELS_AT_LOAD_LOG"))
+			platform_log("h2 models at load: tag %ld (%s): %ld effects' references of the level's, %ld written again", tag,
+				models_load_name(c, tag) ? models_load_name(c, tag) : "?", rec.count, written);
+	}
+	else if (getenv("HALO_H2_MODELS_AT_LOAD_LOG"))
+		platform_log("h2 models at load: tag %ld: no effects' references collected (root %lu, made %lu)", tag, root, c->roots[tag]);
+	models_record_free(&rec);
+}
+
+/* (h2_level.c, after the effects pass) the collision models made at load -
+the bipeds' (their tags from models_first, models_count) and the vehicles'
+own (the weapons' tags from weapons_first; NONE none) -: their stubs' effect
+references recorded in the level's record file, their instances emptied */
+static boolean models_load_record_write(struct region *tags, unsigned long instances, long tag_count, char const *level_name,
+	long models_first, long models_count, long weapons_first)
+{
+	struct models_load_context c;
+	struct models_record rec;
+	unsigned char head[12];
+	char path[512];
+	long i, colls = 0;
+	boolean ok = TRUE;
+
+	memset(&c, 0, sizeof(c));
+	memset(&rec, 0, sizeof(rec));
+	c.r = &c.scratch;
+	c.main = tags;
+	c.main_instances = instances;
+	c.tag_count = tag_count;
+	c.scratch_at = 0x40000000UL;
+	c.scratch.link = tags->link + c.scratch_at;
+	/* (a stub's instance emptied as it is recorded: the maker places the
+	whole one) */
+	for (i = models_first; models_first != NONE && i < models_first + models_count && ok; i++)
+	{
+		unsigned char *instance = region_at(tags, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)i);
+		unsigned long root = models_load_offset_of(&c, read32(instance + 20));
+
+		if (read32(instance) != 'coll' || !root)
+			continue;
+		ok = models_record_collect(&c, &rec, i, root);
+		write32(instance + 20, 0);
+		colls++;
+	}
+	if (weapons_first != NONE)
+	{
+		long vehicle_tags[64], n = h2_vehicles_collision_tags(vehicle_tags, 64), k;
+
+		for (k = 0; k < n && ok; k++)
+		{
+			long index = weapons_first + h2w.count * H2W_TAGS_PER_WEAPON + vehicle_tags[k];
+			unsigned char *instance = region_at(tags, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)index);
+			unsigned long root = models_load_offset_of(&c, read32(instance + 20));
+
+			if (read32(instance) != 'coll' || !root)
+				continue;
+			ok = models_record_collect(&c, &rec, index, root);
+			write32(instance + 20, 0);
+			colls++;
+		}
+	}
+	if (ok)
+	{
+		FILE *out;
+
+		write32(head, MODELS_RECORD_MAGIC);
+		write32(head + 4, (unsigned long)tag_count);
+		write32(head + 8, (unsigned long)rec.count);
+		h2_level_folder_create();
+		snprintf(path, sizeof(path), "%s\\%s.h2rec", H2_LEVEL_FOLDER, level_name);
+		out = fopen(path, "wb");
+		ok = out && fwrite(head, 1, sizeof(head), out) == sizeof(head) && (!rec.size || fwrite(rec.bytes, 1, rec.size, out) == rec.size);
+		if (out && fclose(out) != 0)
+			ok = FALSE;
+	}
+	platform_log("h2 models at load: %ld effects' references of %ld collision models made at load recorded in %s.h2rec%s", rec.count, colls,
+		level_name, ok ? "" : " - FAILED");
+	models_record_free(&rec);
+	return ok;
+}
+
 /* (the bipeds' gathered) their first tag in the level's table, by their
 first's name: every one of them where the level has it, else NONE */
 H2_ALIGN static long models_load_bipeds_first(struct models_load_context const *c, struct h2_bipeds const *bipeds, char const *map_name)
@@ -394,7 +707,7 @@ boolean h2_models_load_make(struct h2_load_tags *make, long first, long count, c
 	char why[160];
 	unsigned long used, limit, at, vertex_table = 0;
 	unsigned long long started = vita_host_time_us();
-	long i, buffers = 0, placed = 0;
+	long i, buffers = 0, placed = 0, effects = 0;
 	boolean made = FALSE;
 
 	if (!directory || !(cache = h2_cache_open(directory, map_name, why, sizeof(why))))
@@ -434,6 +747,27 @@ boolean h2_models_load_make(struct h2_load_tags *make, long first, long count, c
 			c.scratch.b.size / 1024, at < limit ? (limit - at) / 1024 : 0);
 		goto done;
 	}
+	/* (the effects' references the level recorded for their collision
+	models, written into the ones made) */
+	{
+		struct models_record rec;
+
+		if (models_record_read(&c, &rec, map_name))
+		{
+			models_load_names_begin(&c);
+			for (i = first; i < first + count; i++)
+			{
+				if (c.roots[i] && models_load_group(&c, i) == 'coll' && !read32(models_load_instance(&c, i) + 20))
+					effects += models_record_apply(&c, &rec, i, c.roots[i]);
+			}
+			models_load_names_end(&c);
+			if (getenv("HALO_H2_MODELS_AT_LOAD_LOG"))
+				platform_log("h2 models at load: %s: the level's record: %ld effects' references, %ld written", map_name, rec.count, effects);
+		}
+		else
+			platform_log("h2 models at load: %s: the level has no record of its collision models' effects", map_name);
+		models_record_free(&rec);
+	}
 	memcpy(c.base + at, c.scratch.b.data, c.scratch.b.size);
 	h2_load_tags_room_used(make, at + c.scratch.b.size);
 	for (i = first; i < first + count; i++)
@@ -459,7 +793,8 @@ boolean h2_models_load_make(struct h2_load_tags *make, long first, long count, c
 	made = TRUE;
 	models_load_made = TRUE;
 	platform_log("h2 models at load: %s: the bipeds' models, graphs and collision models made from the MCC map: %ld tags placed, "
-		"%lu KB, %ld buffers, %.0f ms", map_name, placed, c.scratch.b.size / 1024, buffers, (double)(vita_host_time_us() - started) / 1000.0);
+		"%lu KB, %ld buffers, %ld effects' references, %.0f ms", map_name, placed, c.scratch.b.size / 1024, buffers, effects,
+		(double)(vita_host_time_us() - started) / 1000.0);
 done:
 	if (bipeds)
 		h2_bipeds_free(bipeds);
@@ -963,6 +1298,64 @@ H2_ALIGN static boolean models_load_vehicle_graphs_write(struct models_load_cont
 	return !c->r->b.failed;
 }
 
+/* the vehicles' own collision models (h2_vehicles_collision_write), each
+the tag after its vehicle's force model's values; FALSE if the region failed */
+H2_ALIGN static boolean models_load_vehicle_collisions_write(struct models_load_context *c, long weapons_first)
+{
+	long vehicles_first = weapons_first + h2w.count * H2W_TAGS_PER_WEAPON, i;
+
+	unsigned long instances = c->main ? c->main_instances : (unsigned long)(c->instances - c->base);
+
+	/* (h2_vehicles_write's damage writes name the kit's smoke and fire
+	explosion: the level's, by name - as the level is made the kit's were
+	found) */
+	if (!c->main)
+	{
+		h2v.kit_smoke = models_load_find(c, "weapons\\frag grenade\\effects\\smoke", 'effe');
+		h2v.kit_fire_explosion = models_load_find(c, "weapons\\frag grenade\\effects\\fire explosion", 'effe');
+	}
+	models_load_names_begin(c);
+	for (i = 0; i < h2v.count && !c->r->b.failed; i++)
+	{
+		struct h2v_vehicle const *v = h2v.vehicles[i];
+		long index = vehicles_first + h2v_physics_tag(v) + 1;
+		unsigned long root;
+
+		if (!h2v_own_collision(v))
+			continue;
+		root = region_alloc(c->r, 664);
+		if (c->r->b.failed)
+			break;
+		h2_vehicles_collision_write(c->build, c->r, root, i);
+		h2v_collision_damage_write(c->r, instances, root, v);
+		c->roots[index] = models_load_root(c, root);
+	}
+	models_load_names_end(c);
+	return !c->r->b.failed;
+}
+
+/* (at load) the level's record of the effects' references written into the
+vehicles' collision models made (how many) */
+H2_ALIGN static long models_load_vehicle_collisions_effects(struct models_load_context *c, long weapons_first, char const *map_name)
+{
+	struct models_record rec;
+	long vehicles_first = weapons_first + h2w.count * H2W_TAGS_PER_WEAPON, i, written = 0;
+
+	if (!models_record_read(c, &rec, map_name))
+		return 0;
+	models_load_names_begin(c);
+	for (i = 0; i < h2v.count; i++)
+	{
+		long index = vehicles_first + h2v_physics_tag(h2v.vehicles[i]) + 1;
+
+		if (h2v_own_collision(h2v.vehicles[i]) && c->roots[index])
+			written += models_record_apply(c, &rec, index, c->roots[index]);
+	}
+	models_load_names_end(c);
+	models_record_free(&rec);
+	return written;
+}
+
 /* (as a level is made) the weapons' and vehicles' models gathered, each the
 level's model tag model_first + its number */
 H2_ALIGN static long models_load_weapon_pairs_made(struct models_weapon_pair *pairs, long size, long model_first)
@@ -1052,7 +1445,7 @@ static unsigned long models_load_weapons_measure(struct build *build, struct reg
 		goto done;
 	count = models_load_weapon_pairs_made(pairs, 512, model_first);
 	if (!models_load_weapons_write(&c, pairs, count) || !models_load_weapon_graphs_write(&c, weapons_first) ||
-		!models_load_vehicle_graphs_write(&c, weapons_first, "the level"))
+		!models_load_vehicle_graphs_write(&c, weapons_first, "the level") || !models_load_vehicle_collisions_write(&c, weapons_first))
 	{
 		goto done;
 	}
@@ -1128,7 +1521,7 @@ H2_ALIGN static boolean models_load_weapons_make(struct models_load_context *c, 
 	}
 	pair_count = models_load_weapon_pairs(c, pairs, 512);
 	if (!models_load_weapons_write(c, pairs, pair_count) || !models_load_weapon_graphs_write(c, weapons_first) ||
-		!models_load_vehicle_graphs_write(c, weapons_first, map_name))
+		!models_load_vehicle_graphs_write(c, weapons_first, map_name) || !models_load_vehicle_collisions_write(c, weapons_first))
 	{
 		platform_log("h2 models at load: %s: the weapons' and vehicles' models and graphs could not be made (%lu KB written)", map_name,
 			c->r->b.size / 1024);
@@ -1141,6 +1534,21 @@ H2_ALIGN static boolean models_load_weapons_make(struct models_load_context *c, 
 			platform_log("h2 models at load: %s: its tag %ld (%s) is no weapon's, item's or vehicle's made from the map", map_name, i,
 				models_load_name(c, i) ? models_load_name(c, i) : "?");
 			goto done;
+		}
+	}
+	/* (the effects' references the level recorded for the vehicles'
+	collision models; a level checked against its own: each from the level's
+	own collision model) */
+	if (count > 0)
+		models_load_vehicle_collisions_effects(c, weapons_first, map_name);
+	else
+	{
+		for (i = 0; i < h2v.count; i++)
+		{
+			long index = weapons_first + h2w.count * H2W_TAGS_PER_WEAPON + h2v_physics_tag(h2v.vehicles[i]) + 1;
+
+			if (h2v_own_collision(h2v.vehicles[i]))
+				models_record_self_apply(c, index);
 		}
 	}
 	made = TRUE;
@@ -1340,6 +1748,13 @@ void h2_models_map_loaded(char const *map_name)
 	{
 		platform_log("h2 models at load: %s: the bipeds' models could not be made again (%lu KB)", map_name, c.scratch.b.size / 1024);
 		goto done;
+	}
+	/* (what the effects pass wrote into the level's collision models: as the
+	record would carry it, written into the made-again ones) */
+	for (i = first; i < first + count; i++)
+	{
+		if (models_load_group(&c, i) == 'coll')
+			models_record_self_apply(&c, i);
 	}
 	memset(&m, 0, sizeof(m));
 	m.c = &c;
