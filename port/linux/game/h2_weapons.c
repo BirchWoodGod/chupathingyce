@@ -5021,6 +5021,14 @@ H2_ALIGN static void h2w_light_read(struct h2_cache *cache, long weapon)
 /* (h2_models_load.inc) the weapons gathered for their models at load: no
 HUD file made, no textures compressed - the level's are its own */
 static boolean h2w_gather_models_only = FALSE;
+/* (h2_models_load.inc, h2_level.c: HALO_H2_MODELS_AT_LOAD=1 as a level is
+made) the weapons' first-person graphs - each weapon's second and seventh
+tags - and the vehicles' graphs left out of the level, made from the map as
+it loads: their instances with no data */
+static boolean h2w_graphs_at_load = FALSE;
+/* (the same) the vehicles' own collision models left out, a stub of each
+in the level (h2_vehicles_write) */
+static boolean h2w_collision_at_load = FALSE;
 
 H2_ALIGN static void h2_weapons_gather(struct build *build)
 {
@@ -7768,12 +7776,16 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		graph, unused. Not the Chief's graph again: 80-210 KB a weapon, 03a's
 		ten 1.3 MB of the Vita's tag cache) */
 		{
-			unsigned long elite_root = region_alloc(r, sizeof(struct animation_graph));
 			boolean elite = w->first_person_elite.model != NONE && w->graph_elite;
 
-			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 6) + 20), r->link + elite_root);
-			if (elite)
-				h2w_graph_write(r, elite_root, w->graph_elite, first + h2w_sound_first());
+			if (!h2w_graphs_at_load)
+			{
+				unsigned long elite_root = region_alloc(r, sizeof(struct animation_graph));
+
+				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 6) + 20), r->link + elite_root);
+				if (elite)
+					h2w_graph_write(r, elite_root, w->graph_elite, first + h2w_sound_first());
+			}
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.port_elite_first_person_model)),
 				elite ? tag_id(model_first + w->first_person_elite.model) : 0xFFFFFFFFUL);
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.port_elite_first_person_animations)),
@@ -7907,9 +7919,12 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.triggers) + 4), 0);
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.magazines)), 0);
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.magazines) + 4), 0);
-			graph_root = region_alloc(r, sizeof(struct animation_graph));
-			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 1) + 20), r->link + graph_root);
-			h2w_graph_write(r, graph_root, w->graph, first + h2w_sound_first());
+			if (!h2w_graphs_at_load)
+			{
+				graph_root = region_alloc(r, sizeof(struct animation_graph));
+				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 1) + 20), r->link + graph_root);
+				h2w_graph_write(r, graph_root, w->graph, first + h2w_sound_first());
+			}
 			/* (the projectile slot: the stand-in's own projectile, unused) */
 			projectile_root = h2w_tag_copy(r, h2w_root(r, instances, h2w_any_projectile(r, instances, first)), sizeof(struct projectile_definition), 'proj');
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 2) + 20), r->link + projectile_root);
@@ -8001,11 +8016,14 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		}
 		/* its looping sounds (the Sentinel Beam's hum and hiss) */
 		h2w_loops_attach(r, root, i, first);
-		/* the graph */
-		graph_root = region_alloc(r, sizeof(struct animation_graph));
-		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 1) + 20), r->link + graph_root);
-		if (w->graph)
-			h2w_graph_write(r, graph_root, w->graph, first + h2w_sound_first());
+		/* the graph (at load, h2_models_load.inc: not here) */
+		if (!h2w_graphs_at_load)
+		{
+			graph_root = region_alloc(r, sizeof(struct animation_graph));
+			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 1) + 20), r->link + graph_root);
+			if (w->graph)
+				h2w_graph_write(r, graph_root, w->graph, first + h2w_sound_first());
+		}
 		/* the projectile and its damage: the stand-in's, Halo 2's (its
 		speeds, ranges, guidance, damage effects - h2w_projectile_write) */
 		base_projectile_root = base_projectile >= 0 ? h2w_root(r, instances, base_projectile) : 0;

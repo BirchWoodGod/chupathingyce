@@ -3373,6 +3373,45 @@ H2_ALIGN static long h2v_physics_tag(struct h2v_vehicle const *v)
 	return v->tag + (h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1);
 }
 
+/* (h2_models_load.inc) the vehicles' own collision models' tags (from the
+vehicles' first), out: their count */
+H2_ALIGN static long h2_vehicles_collision_tags(long *out, long maximum)
+{
+	long i, count = 0;
+
+	for (i = 0; i < h2v.count && count < maximum; i++)
+	{
+		if (h2v_own_collision(h2v.vehicles[i]))
+			out[count++] = h2v_physics_tag(h2v.vehicles[i]) + 1;
+	}
+	return count;
+}
+
+/* (h2_models_load.inc, at load) vehicle i's own collision model written at
+root (664 bytes allocated) as h2_vehicles_write writes it: FALSE if it
+could not be (the level's builder leaves it a root with no BSPs then, as
+this does) */
+H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct region *r, unsigned long root, struct h2v_vehicle const *v);
+H2_ALIGN static boolean h2_vehicles_collision_write(struct build *build, struct region *r, unsigned long root, long i)
+{
+	struct h2v_vehicle const *v = h2v.vehicles[i];
+	struct object_made made;
+
+	memset(&made, 0, sizeof(made));
+	made.h2_tag = NONE;
+	made.model = NONE;
+	made.collision = v->h2_collision;
+	made.render_model = v->h2_render_model;
+	made.vitality = 1.0f;
+	snprintf(made.name, sizeof(made.name), "%s", v->name);
+	if (!object_collision_write(build, r, root, &made) || !h2v_collision_nodes_write(build, r, root, v))
+	{
+		platform_log("h2 vehicles: %s: its collision model could not be made", v->name);
+		return FALSE;
+	}
+	return TRUE;
+}
+
 H2_ALIGN static long h2_vehicles_tag_count(void)
 {
 	long i, count = 0;
@@ -4182,9 +4221,21 @@ rig's and its animations Halo 2's; every index of the stand-in's to the
 animation of Halo 2's of that use (h2v_graph_names), none if none; the
 vehicle block's steering (0) and velocity (3) Halo 2's, the aiming bounds
 Halo 2's blend screens' */
+H2_ALIGN static void h2v_graph_write_from(struct region *r, unsigned long instances, unsigned long vehicle_root, long base, long index,
+	struct h2v_vehicle const *v);
+
 H2_ALIGN static void h2v_graph_write(struct region *r, unsigned long instances, unsigned long vehicle_root, long index, struct h2v_vehicle const *v)
 {
 	long base = (short)read16(region_at(r, vehicle_root + offsetof(struct unit_definition, object.animation_graph) + 12));
+
+	h2v_graph_write_from(r, instances, vehicle_root, base, index, v);
+}
+
+/* (the stand-in's graph the tag base: the vehicle's own, before it is given
+its graph - or, at load (h2_models_load.inc), the kit vehicle's) */
+H2_ALIGN static void h2v_graph_write_from(struct region *r, unsigned long instances, unsigned long vehicle_root, long base, long index,
+	struct h2v_vehicle const *v)
+{
 	unsigned long base_root = base >= 0 ? h2w_root(r, instances, base) : 0, root, field, elements;
 	short map[MAXIMUM_ANIMATIONS_PER_GRAPH];
 	long old_count, i, count, mapped = 0;
@@ -4429,6 +4480,89 @@ H2_ALIGN static void h2v_root_values_write(struct region *r, unsigned long root,
 		write16(region_at(r, root + offsetof(struct unit_definition, unit.blip_type)), (unsigned short)v->blip_size);
 }
 
+/* a vehicle's collision model's damage, Halo 2's (coll_root: an offset of r):
+its damaged and destroyed effects the kit's smoke and fire explosion (the
+effects pass gives them Halo 2's after), its body vitality, shield,
+regeneration, materials - as the level is made, and as a collision model
+is made at load (h2_models_load.inc) */
+H2_ALIGN static void h2v_collision_damage_write(struct region *r, unsigned long instances, unsigned long coll_root, struct h2v_vehicle const *v)
+{
+	if (!coll_root || getenv("HALO_H2_VEHICLE_DAMAGE_AS_IS"))
+		return;
+	if (h2v.kit_smoke != NONE)
+	{
+		region_reference(r, coll_root + offsetof(struct damage_resistance, body_damaged_effect), 'effe', h2v_instance_id(r, instances, h2v.kit_smoke));
+		writef(region_at(r, coll_root + offsetof(struct damage_resistance, body_damaged_effect_threshold)), 0.5f);
+	}
+	if (h2v.kit_fire_explosion != NONE)
+		region_reference(r, coll_root + offsetof(struct damage_resistance, body_depleted_effect), 'effe', h2v_instance_id(r, instances, h2v.kit_fire_explosion));
+	/* (Halo 2's vehicles die: their vitality Halo 2's, as the
+	players' and the weapons' damage are, hurt by any weapon) */
+	if (v->vitality > 0.0f)
+	{
+		writef(region_at(r, coll_root + offsetof(struct damage_resistance, maximum_body_vitality)), v->vitality);
+		/* (Halo 2's vehicles' bodies come back a little: after
+		its stun time undamaged, up to its recharge fraction over
+		its recharge time - h2_damage.c, as a player's body) */
+		/* (a shield of Halo 2's - the Covenant turret's: an energy
+		shield, the Elite's material type's multipliers) */
+		if (v->shield[0] > 0.0f && !getenv("HALO_H2_NO_VEHICLE_SHIELDS"))
+		{
+			writef(region_at(r, coll_root + offsetof(struct damage_resistance, maximum_shield_vitality)), v->shield[0]);
+			write16(region_at(r, coll_root + offsetof(struct damage_resistance, shield_material_type)), _material_elite_energy_shield);
+			writef(region_at(r, coll_root + offsetof(struct damage_resistance, minimum_shield_stun_damage)), v->shield[1]);
+			writef(region_at(r, coll_root + offsetof(struct damage_resistance, shield_stun_time)), v->shield[2]);
+			writef(region_at(r, coll_root + offsetof(struct damage_resistance, shield_recharge_time)), v->shield[3]);
+			writef(region_at(r, coll_root + offsetof(struct damage_resistance, runtime_shield_recharge_velocity)),
+				v->shield[3] > 0.0f ? 1.0f / (v->shield[3] * 30.0f) : 0.0f);
+			writef(region_at(r, coll_root + offsetof(struct damage_resistance, shield_failure_threshold)), 0.0f);
+			writef(region_at(r, coll_root + offsetof(struct damage_resistance, maximum_shield_failure)), 0.0f);
+			platform_log("h2 vehicles: %s: its shield %.0f (stun %.1f s, recharge %.1f s)", v->name, v->shield[0], v->shield[2], v->shield[3]);
+		}
+		if (!getenv("HALO_H2_NO_VEHICLE_REGENERATION"))
+		{
+			writef(region_at(r, coll_root + offsetof(struct damage_resistance, port_body_minimum_stun_damage)), v->body_regeneration[0]);
+			writef(region_at(r, coll_root + offsetof(struct damage_resistance, port_body_stun_time)), v->body_regeneration[1]);
+			writef(region_at(r, coll_root + offsetof(struct damage_resistance, port_body_recharge_velocity)),
+				v->body_regeneration[2] > 0.0f ? 1.0f / (v->body_regeneration[2] * 30.0f) : 0.0f);
+			writef(region_at(r, coll_root + offsetof(struct damage_resistance, port_body_recharge_fraction)), v->body_regeneration[3]);
+			platform_log("h2 vehicles: %s: its body back to %.3f over %.1f s after %.1f s undamaged", v->name, v->body_regeneration[3],
+				v->body_regeneration[2], v->body_regeneration[1]);
+		}
+		write32(region_at(r, coll_root + offsetof(struct damage_resistance, flags)),
+			read32(region_at(r, coll_root + offsetof(struct damage_resistance, flags))) & ~(1UL << 5));
+		/* (the stand-in's materials take no body damage: they do) */
+		{
+			long m, count = (long)read32(region_at(r, coll_root + offsetof(struct damage_resistance, materials)));
+			unsigned long materials = read32(region_at(r, coll_root + offsetof(struct damage_resistance, materials) + 4));
+
+			for (m = 0; m < count && materials; m++)
+			{
+				unsigned long at = materials - r->link + sizeof(struct damage_resistance_material) * m +
+					offsetof(struct damage_resistance_material, body_damage_multiplier);
+
+				if (readf(region_at(r, at)) <= 0.0f)
+					writef(region_at(r, at), 1.0f);
+			}
+			/* (its armor Halo 2's: every material the vehicle's
+			material type, whose modifiers the damage effects made
+			from Halo 2's have the damage table's for, h2_damage.c) */
+			if (h2_damage_vehicle_material_type(v->name) != NONE && !getenv("HALO_H2_DAMAGE_AS_IS"))
+			{
+				for (m = 0; m < count && materials; m++)
+					write16(region_at(r, materials - r->link + sizeof(struct damage_resistance_material) * m +
+						offsetof(struct damage_resistance_material, material_type)), h2_damage_vehicle_material_type(v->name));
+			}
+			/* (area damage - explosions - takes the indirect
+			material: none was named, which takes no body damage) */
+			if (count > 0 && (short)read16(region_at(r, coll_root + offsetof(struct damage_resistance, indirect_damage_material_index))) < 0)
+				write16(region_at(r, coll_root + offsetof(struct damage_resistance, indirect_damage_material_index)), 0);
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 vehicles: %s collision materials %ld\n", v->name, count);
+		}
+	}
+}
+
 H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first)
 {
 	long i;
@@ -4485,7 +4619,13 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 			if (r->b.failed)
 				break;
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * collision_index + 20), r->link + collision);
-			if (!object_collision_write(build, r, collision, &made) || !h2v_collision_nodes_write(build, r, collision, v))
+			/* (at load, h2_models_load.inc: a stub here - its root with no
+			effects, as object_collision_write leaves them, for the effects
+			pass to read and write -, the whole one made from the map as the
+			level loads) */
+			if (h2w_collision_at_load)
+				object_collision_stub_write(r, collision);
+			else if (!object_collision_write(build, r, collision, &made) || !h2v_collision_nodes_write(build, r, collision, v))
 				platform_log("h2 vehicles: %s: its collision model could not be made", v->name);
 			track = region_alloc(r, 0x30);
 			if (r->b.failed)
@@ -4727,81 +4867,7 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 					(short)read16(region_at(r, coll_root + offsetof(struct damage_resistance, body_destroyed_effect) + 12)));
 			if (getenv("HALO_H2_DEBUG"))
 				fprintf(stderr, "h2 vehicles: %s vitality %.1f smoke %ld fire %ld\n", v->name, v->vitality, h2v.kit_smoke, h2v.kit_fire_explosion);
-			if (coll_root && !getenv("HALO_H2_VEHICLE_DAMAGE_AS_IS"))
-			{
-				if (h2v.kit_smoke != NONE)
-				{
-					region_reference(r, coll_root + offsetof(struct damage_resistance, body_damaged_effect), 'effe', h2v_instance_id(r, instances, h2v.kit_smoke));
-					writef(region_at(r, coll_root + offsetof(struct damage_resistance, body_damaged_effect_threshold)), 0.5f);
-				}
-				if (h2v.kit_fire_explosion != NONE)
-					region_reference(r, coll_root + offsetof(struct damage_resistance, body_depleted_effect), 'effe', h2v_instance_id(r, instances, h2v.kit_fire_explosion));
-				/* (Halo 2's vehicles die: their vitality Halo 2's, as the
-				players' and the weapons' damage are, hurt by any weapon) */
-				if (v->vitality > 0.0f)
-				{
-					writef(region_at(r, coll_root + offsetof(struct damage_resistance, maximum_body_vitality)), v->vitality);
-					/* (Halo 2's vehicles' bodies come back a little: after
-					its stun time undamaged, up to its recharge fraction over
-					its recharge time - h2_damage.c, as a player's body) */
-					/* (a shield of Halo 2's - the Covenant turret's: an energy
-					shield, the Elite's material type's multipliers) */
-					if (v->shield[0] > 0.0f && !getenv("HALO_H2_NO_VEHICLE_SHIELDS"))
-					{
-						writef(region_at(r, coll_root + offsetof(struct damage_resistance, maximum_shield_vitality)), v->shield[0]);
-						write16(region_at(r, coll_root + offsetof(struct damage_resistance, shield_material_type)), _material_elite_energy_shield);
-						writef(region_at(r, coll_root + offsetof(struct damage_resistance, minimum_shield_stun_damage)), v->shield[1]);
-						writef(region_at(r, coll_root + offsetof(struct damage_resistance, shield_stun_time)), v->shield[2]);
-						writef(region_at(r, coll_root + offsetof(struct damage_resistance, shield_recharge_time)), v->shield[3]);
-						writef(region_at(r, coll_root + offsetof(struct damage_resistance, runtime_shield_recharge_velocity)),
-							v->shield[3] > 0.0f ? 1.0f / (v->shield[3] * 30.0f) : 0.0f);
-						writef(region_at(r, coll_root + offsetof(struct damage_resistance, shield_failure_threshold)), 0.0f);
-						writef(region_at(r, coll_root + offsetof(struct damage_resistance, maximum_shield_failure)), 0.0f);
-						platform_log("h2 vehicles: %s: its shield %.0f (stun %.1f s, recharge %.1f s)", v->name, v->shield[0], v->shield[2], v->shield[3]);
-					}
-					if (!getenv("HALO_H2_NO_VEHICLE_REGENERATION"))
-					{
-						writef(region_at(r, coll_root + offsetof(struct damage_resistance, port_body_minimum_stun_damage)), v->body_regeneration[0]);
-						writef(region_at(r, coll_root + offsetof(struct damage_resistance, port_body_stun_time)), v->body_regeneration[1]);
-						writef(region_at(r, coll_root + offsetof(struct damage_resistance, port_body_recharge_velocity)),
-							v->body_regeneration[2] > 0.0f ? 1.0f / (v->body_regeneration[2] * 30.0f) : 0.0f);
-						writef(region_at(r, coll_root + offsetof(struct damage_resistance, port_body_recharge_fraction)), v->body_regeneration[3]);
-						platform_log("h2 vehicles: %s: its body back to %.3f over %.1f s after %.1f s undamaged", v->name, v->body_regeneration[3],
-							v->body_regeneration[2], v->body_regeneration[1]);
-					}
-					write32(region_at(r, coll_root + offsetof(struct damage_resistance, flags)),
-						read32(region_at(r, coll_root + offsetof(struct damage_resistance, flags))) & ~(1UL << 5));
-					/* (the stand-in's materials take no body damage: they do) */
-					{
-						long m, count = (long)read32(region_at(r, coll_root + offsetof(struct damage_resistance, materials)));
-						unsigned long materials = read32(region_at(r, coll_root + offsetof(struct damage_resistance, materials) + 4));
-
-						for (m = 0; m < count && materials; m++)
-						{
-							unsigned long at = materials - r->link + sizeof(struct damage_resistance_material) * m +
-								offsetof(struct damage_resistance_material, body_damage_multiplier);
-
-							if (readf(region_at(r, at)) <= 0.0f)
-								writef(region_at(r, at), 1.0f);
-						}
-						/* (its armor Halo 2's: every material the vehicle's
-						material type, whose modifiers the damage effects made
-						from Halo 2's have the damage table's for, h2_damage.c) */
-						if (h2_damage_vehicle_material_type(v->name) != NONE && !getenv("HALO_H2_DAMAGE_AS_IS"))
-						{
-							for (m = 0; m < count && materials; m++)
-								write16(region_at(r, materials - r->link + sizeof(struct damage_resistance_material) * m +
-									offsetof(struct damage_resistance_material, material_type)), h2_damage_vehicle_material_type(v->name));
-						}
-						/* (area damage - explosions - takes the indirect
-						material: none was named, which takes no body damage) */
-						if (count > 0 && (short)read16(region_at(r, coll_root + offsetof(struct damage_resistance, indirect_damage_material_index))) < 0)
-							write16(region_at(r, coll_root + offsetof(struct damage_resistance, indirect_damage_material_index)), 0);
-						if (getenv("HALO_H2_DEBUG"))
-							fprintf(stderr, "h2 vehicles: %s collision materials %ld\n", v->name, count);
-					}
-				}
-			}
+			h2v_collision_damage_write(r, instances, coll_root, v);
 		}
 		if (getenv("HALO_H2_DEBUG"))
 		{
@@ -4930,8 +4996,11 @@ tag refused the whole level, "has no data") */
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (first + h2v_body_tag(v)) + 20), r->link + body);
 			platform_log("h2 vehicles: %s: no centre of mass of Halo 2's: its body the stand-in's as it is", v->name);
 		}
-		/* (own graph: h2v_graph_write) */
-		if (v->graph)
+		/* (own graph: h2v_graph_write; at load - h2_models_load.inc - only
+		named here, made from the map as the level loads) */
+		if (v->graph && h2w_graphs_at_load)
+			region_reference(r, root + offsetof(struct unit_definition, object.animation_graph), 'antr', tag_id(first + h2v_graph_tag(v)));
+		else if (v->graph)
 			h2v_graph_write(r, instances, root, first + h2v_graph_tag(v), v);
 		/* (its own collision model: it is hit, destroyed and collides as
 Halo 2's is) */
