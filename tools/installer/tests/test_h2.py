@@ -435,6 +435,19 @@ class FakeRunner:
         self.first_run_short = first_run_short
 
     def __call__(self, builder, environment, log_path, cancel=None):
+        if environment.get("HALO_H2_BUILD_LEVELS"):
+            # (one run for many levels: each made in turn, one log; the kit once)
+            self.batches = getattr(self, "batches", []) + [environment["HALO_H2_BUILD_LEVELS"]]
+            with open(log_path, "w"):
+                pass
+            for stem in environment["HALO_H2_BUILD_LEVELS"].split(","):
+                one = dict(environment)
+                del one["HALO_H2_BUILD_LEVELS"]
+                one["HALO_NETWORK_TEST"] = "local:%s:slayer" % stem
+                self(builder, one, log_path + ".one", cancel)
+                with open(log_path + ".one") as part, open(log_path, "a") as log:
+                    log.write(part.read())
+            return 0
         stem = environment["HALO_NETWORK_TEST"].split(":")[1]
         self.runs.append((stem, environment["HALO_EXIT_AFTER"]))
         save = environment["HALO_SAVE_ROOT"]
@@ -449,7 +462,7 @@ class FakeRunner:
             if stem == self.fail:
                 log.write("halo-linux: h2 level: %s not made in 1.0 s: 0 tags, 62 instances: the level is too big\n" % stem)
                 return 0
-            if stem in self.forget and environment["HALO_EXIT_AFTER"] == str(hcv.H2_BUILD_RUN_SECONDS):
+            if stem in self.forget and [run[0] for run in self.runs].count(stem) == 1:
                 log.write("halo-linux: exiting after debug.exit_after\n")
                 return 0
             log.write("halo-linux: h2 level: %s made in 2.0 s: 4000 tags\n" % stem)
@@ -526,8 +539,10 @@ def test_build_levels_tries_a_slow_pc_again_and_names_a_failure(tmp_path):
     out, plan, builder = ready_out(tmp_path)
     runner = FakeRunner(forget=("zanzibar",))
     hcv.build_h2_levels(plan, str(out), builder, log=lambda message: None, runner=runner)
-    assert runner.runs == [("zanzibar", str(hcv.H2_BUILD_RUN_SECONDS)), ("zanzibar", str(hcv.H2_BUILD_RUN_SECONDS_SLOW)),
-                           ("lockout", str(hcv.H2_BUILD_RUN_SECONDS))]
+    # (one run for both maps; zanzibar's ended without its files, so it is made alone after)
+    together = str(hcv.H2_BUILD_RUN_SECONDS_SLOW + 2 * hcv.H2_BUILD_RUN_SECONDS)
+    assert runner.batches == ["zanzibar,lockout"]
+    assert runner.runs == [("zanzibar", together), ("lockout", together), ("zanzibar", str(hcv.H2_BUILD_RUN_SECONDS))]
     out2, plan2, builder2 = ready_out(tmp_path / "second")
     with pytest.raises(hcv.InstallerError, match="Lockout could not be made: the level is too big"):
         hcv.build_h2_levels(plan2, str(out2), builder2, log=lambda message: None, runner=FakeRunner(fail="lockout"))

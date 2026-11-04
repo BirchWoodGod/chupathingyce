@@ -1928,9 +1928,69 @@ def build_h2_levels(plan: H2Plan, staging: str, builder: H2Builder, progress: Pr
 
     seconds: Dict[str, float] = {}
     total = len(plan.levels)
+    # one builder run for every level of a kind (HALO_H2_BUILD_LEVELS: the
+    # game makes them in turn and exits; the multiplayer maps and the
+    # missions apart, as their settings differ). A level that run did not
+    # make, or did not finish, is made alone below, as before
+    batched: Dict[str, str] = {}
+    to_make = [level for level in plan.levels if not h2_level_ready(staging, builder, plan, level)]
+    for group in ([level for level in to_make if not level.campaign], [level for level in to_make if level.campaign]):
+        if not group:
+            continue
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        for made_folder in made_folders:
+            if os.path.isdir(made_folder):
+                for name in os.listdir(made_folder):
+                    full = os.path.join(made_folder, name)
+                    if os.path.isfile(full) or os.path.islink(full):
+                        os.remove(full)
+        progress("%d %s at once" % (len(group), "missions" if group[0].campaign else "maps"),
+                 sum(1 for level in plan.levels if level.stem in seconds), total)
+        log_path = os.path.join(build, "%s.log" % ("missions" if group[0].campaign else "maps"))
+        environment = h2_builder_environment(builder, data, save, group[0],
+                                             H2_BUILD_RUN_SECONDS_SLOW + H2_BUILD_RUN_SECONDS * len(group),
+                                             h2_mcc_root_of_maps(plan.folder))
+        environment["HALO_H2_BUILD_LEVELS"] = ",".join(level.stem for level in group)
+        started = time.time()
+        runner(builder, environment, log_path, cancel)
+        kit_moved = False
+        for level in group:
+            made, why = h2_level_made_line(log_path, level.stem)
+            made_folder = next((folder for folder in made_folders if os.path.isfile(
+                os.path.join(folder, level.stem + ".map"))), made_folders[0])
+            if made is False:
+                batched[level.stem] = why
+                continue
+            if not made or not all(os.path.isfile(os.path.join(made_folder, name)) for name in h2_level_files(level)):
+                continue
+            if not kit_moved and not all(os.path.isfile(os.path.join(made_folder, name)) for name in H2_KIT_FILES):
+                continue
+            for name in h2_level_files(level):
+                os.replace(os.path.join(made_folder, name), os.path.join(out, name))
+            if not kit_moved:
+                for name in H2_KIT_FILES:
+                    os.replace(os.path.join(made_folder, name), os.path.join(out, name))
+                kit_moved = True
+            with open(os.path.join(out, level.stem + H2_MADE_SUFFIX), "w", encoding="utf-8") as file:
+                file.write(h2_made_stamp(builder, plan, level, h2_ce_source_ready(staging)) + "\n")
+            match = re.search(r"made in ([0-9.]+) s", why)
+            seconds[level.stem] = float(match.group(1)) if match else time.time() - started
+            log("%s: made in %.0f s (%s, one run with the others)" % (level.name, seconds[level.stem],
+                                                                     why.split(":")[0] if why else "made"))
     for number, level in enumerate(plan.levels):
         if cancel is not None and cancel.is_set():
             raise Cancelled()
+        if level.stem in seconds:
+            progress(level.name, number + 1, total)
+            continue
+        if level.stem in batched:
+            if left_out is None:
+                raise InstallerError("%s could not be made: %s" % (level.name, batched[level.stem]))
+            left_out[level.stem] = batched[level.stem]
+            log("%s could not be made: %s" % (level.name, batched[level.stem]))
+            progress(level.name, number + 1, total)
+            continue
         if h2_level_ready(staging, builder, plan, level):
             log("%s: already made" % level.name)
             progress(level.name, number + 1, total)
