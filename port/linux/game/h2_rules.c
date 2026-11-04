@@ -1207,6 +1207,19 @@ boolean h2_rules_spawn_location(
 	long best = NONE, candidates = 0, k;
 	real best_score = -1000.0f, second = -1000.0f, worst = 1000.0f;
 
+	/* (a campaign level: the player's own starting location, the first
+	player's the first - each of the campaign scenarios has one a player, the
+	second beside the first for co-op -, not this engine's pick at random
+	among them: 01a's second stands outside the inhibitor the training holds
+	the player in, its trigger volume tv_start_spot) */
+	if (h2_rules_level() && !game_engine_running() && absolute >= 0)
+	{
+		scenario = global_scenario_get();
+		if (scenario->players.count <= 0)
+			return FALSE;
+		*location_index = absolute < scenario->players.count ? absolute : 0;
+		return TRUE;
+	}
 	if (!h2_rules_game() || absolute < 0 || absolute >= H2_RULES_PLAYERS)
 		return FALSE;
 	h2_rules_game_check();
