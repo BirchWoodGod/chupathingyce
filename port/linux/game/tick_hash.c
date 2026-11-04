@@ -115,6 +115,36 @@ int halo_fixed_tick(void)
 	return fixed;
 }
 
+/* (game.c's game_tick, as each tick begins) HALO_TICK_HASH with
+HALO_FIXED_TICK: the local random sequence (effects, particles, first person
+idles) started again from a seed of the tick's own. The frames draw between
+the ticks and take from the same sequence (the render's particles, effects),
+and the frames that run no tick - a host waiting for its machines to load,
+whose count follows the machine's load and timing - left each run's
+sequence where they did: two runs of one build parted at a first person
+weapon's idle pose time (Zanzibar's tick 19, ticks_until_pose 319 vs 351),
+then at the effects and decals. The game begins the sequence at one seed
+already (game.c); this keeps it there tick by tick. HALO_TICK_HASH_LOCAL_SEED=0
+turns it off */
+void halo_tick_hash_before_tick(void)
+{
+	static int reseed = -1;
+
+	if (reseed < 0)
+	{
+		char const *path = getenv("HALO_TICK_HASH");
+		char const *setting = getenv("HALO_TICK_HASH_LOCAL_SEED");
+
+		reseed = path && *path && halo_fixed_tick() && !(setting && atoi(setting) == 0);
+	}
+	if (reseed)
+	{
+		unsigned long *get_global_local_random_seed_address(void);
+
+		*get_global_local_random_seed_address() = 0x12345678UL ^ ((unsigned long)game_time_get() * 0x9E3779B1UL);
+	}
+}
+
 /* HALO_FIXED_TICK_FRAMES=<n> (1-4, with HALO_FIXED_TICK): n frames a tick,
 each a nth of a tick of game time (main.c) and of sound (sound_manager.c,
 dsound_sdl.c): with frame interpolation the frames between ticks are drawn,
