@@ -1643,6 +1643,12 @@ effect 0xC); the first destroyed response with a transition effect whose
 events (0x14, 0x38 each) have an acceleration (0x28, 0x14 each: location
 4, acceleration 8, inner and outer cone 0xC, 0x10) at a location (the
 effect's 0xC, a marker's name each) the model has */
+/* (the force model's reading's log: quiet when it is read again as a level
+loads, h2v_force_model_scalars_write - with no model, its markers' notes
+are not news) */
+static boolean h2v_physics_quiet;
+#define h2v_physics_log(...) do { if (!h2v_physics_quiet) platform_log(__VA_ARGS__); } while (0)
+
 H2_ALIGN static void h2v_death_push_read(struct h2_cache *cache, struct h2v_vehicle *v, struct h2vp_definition *p)
 {
 	long hlmt = h2v_tag_named(cache, 'hlmt', h2v_kinds[v->kind].pieces[0].render_model);
@@ -1719,7 +1725,7 @@ H2_ALIGN static void h2v_death_push_read(struct h2_cache *cache, struct h2v_vehi
 					p->death_push_inner = h2w_read_real(cache, at + 0xC);
 					p->death_push_cone = h2w_read_real(cache, at + 0x10);
 					p->has_death_push = 1;
-					platform_log("h2 vehicles: %s: its death pushes it %.2f at '%s' (%.2f %.2f %.2f, facing %.2f %.2f %.2f, turned %.1f to %.1f): %s",
+					h2v_physics_log("h2 vehicles: %s: its death pushes it %.2f at '%s' (%.2f %.2f %.2f, facing %.2f %.2f %.2f, turned %.1f to %.1f): %s",
 						v->name, acceleration, marker, p->death_push_position[0], p->death_push_position[1], p->death_push_position[2],
 						p->death_push_direction[0], p->death_push_direction[1], p->death_push_direction[2], p->death_push_inner, p->death_push_cone,
 						h2_cache_tag_name(cache, effect));
@@ -1815,7 +1821,7 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 		p->collision[q] = h2w_read_real(cache, vehicle + 0x6C + 4 * q);
 	p->has_collision = 1;
 	if (getenv("HALO_H2_DEBUG"))
-		platform_log("h2 vehicles: %s: collision damage: transfer %.2f, game acc %.2f..%.2f scale %.2f..%.2f, abs acc %.2f..%.2f scale %.2f..%.2f",
+		h2v_physics_log("h2 vehicles: %s: collision damage: transfer %.2f, game acc %.2f..%.2f scale %.2f..%.2f, abs acc %.2f..%.2f scale %.2f..%.2f",
 			v->name, p->collision[0], p->collision[1], p->collision[2], p->collision[3], p->collision[4],
 			p->collision[5], p->collision[6], p->collision[7], p->collision[8]);
 	p->seat_exit_scale = h2w_read_real(cache, vehicle + 0x278);
@@ -1906,7 +1912,7 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 			h2w_name(cache, h2_cache_read32(cache, at), name, sizeof(name));
 			if (!h2v_marker_place(&v->model, name, a->position))
 			{
-				platform_log("h2 vehicles: %s: no marker '%s' for its anti-gravity point: left out", v->name, name);
+				h2v_physics_log("h2 vehicles: %s: no marker '%s' for its anti-gravity point: left out", v->name, name);
 				continue;
 			}
 			a->flags = h2_cache_read32(cache, at + 4);
@@ -1931,7 +1937,7 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 			h2w_name(cache, h2_cache_read32(cache, at), name, sizeof(name));
 			if (!h2v_marker_place(&v->model, name, f->position))
 			{
-				platform_log("h2 vehicles: %s: no marker '%s' for its friction point: left out", v->name, name);
+				h2v_physics_log("h2 vehicles: %s: no marker '%s' for its friction point: left out", v->name, name);
 				continue;
 			}
 			f->flags = h2_cache_read32(cache, at + 4);
@@ -1947,7 +1953,7 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 	/* (a standing turret's aim: its aim screen's bounds) */
 	if (strstr(h2v_kinds[v->kind].collection, "turret") && !getenv("HALO_H2_NO_TURRET_AIM_LIMITS") && h2v_turret_aim_limits(cache, vehicle, p))
 	{
-		platform_log("h2 vehicles: %s: its aim turns yaw %.1f..%.1f, pitch %.1f..%.1f degrees", v->name, p->yaw_limits[0] * 57.29578f,
+		h2v_physics_log("h2 vehicles: %s: its aim turns yaw %.1f..%.1f, pitch %.1f..%.1f degrees", v->name, p->yaw_limits[0] * 57.29578f,
 			p->yaw_limits[1] * 57.29578f, p->pitch_limits[0] * 57.29578f, p->pitch_limits[1] * 57.29578f);
 	}
 	/* (its first seat's yaw limits - the seat's yaw minimum and maximum
@@ -1965,7 +1971,7 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 			p->pitch_limits[0] = -1.5707964f;
 			p->pitch_limits[1] = 1.5707964f;
 			p->has_yaw_limits = 1;
-			platform_log("h2 vehicles: %s: its seat yaws %.1f..%.1f degrees", v->name, minimum * 57.29578f, maximum * 57.29578f);
+			h2v_physics_log("h2 vehicles: %s: its seat yaws %.1f..%.1f degrees", v->name, minimum * 57.29578f, maximum * 57.29578f);
 		}
 	}
 	/* (its driver's seat's turnover time: the seat labelled "..._d") */
@@ -2062,7 +2068,7 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 
 								snprintf(text + n, sizeof(text) - n, " %.3f", h2w_read_real(cache, elements + 4 * (unsigned long)q));
 							}
-							platform_log("phmo probe %s 0x%lx: %ld:%s", v->name, o, count, text);
+							h2v_physics_log("phmo probe %s 0x%lx: %ld:%s", v->name, o, count, text);
 						}
 					}
 				}
@@ -2140,17 +2146,17 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 	}
 	h2v_death_push_read(cache, v, p);
 	p->weight_at_body = h2v_kinds[v->kind].own_body;
-	platform_log("h2 vehicles: %s: force model type %d control %d kind %d, mass %.1f (damping %.3f, %.3f, centre %.3f %.3f %.3f), %ld friction points, %ld anti-gravity points, %ld gears, turnover %.2f s",
+	h2v_physics_log("h2 vehicles: %s: force model type %d control %d kind %d, mass %.1f (damping %.3f, %.3f, centre %.3f %.3f %.3f), %ld friction points, %ld anti-gravity points, %ld gears, turnover %.2f s",
 		v->name, p->type, p->control, p->specific_type, p->mass, p->linear_damping, p->angular_damping, p->center_of_mass[0], p->center_of_mass[1],
 		p->center_of_mass[2], p->friction_count, p->antigrav_count, p->gear_count, p->turnover_time);
 	if (getenv("HALO_H2_DEBUG"))
 	{
 		for (i = 0; i < p->friction_count; i++)
-			platform_log("h2 vehicles: %s: friction point %ld at %.3f %.3f %.3f flags %lx fraction %.2f radius %.3f slip %.2f", v->name, i,
+			h2v_physics_log("h2 vehicles: %s: friction point %ld at %.3f %.3f %.3f flags %lx fraction %.2f radius %.3f slip %.2f", v->name, i,
 				p->friction[i].position[0], p->friction[i].position[1], p->friction[i].position[2], p->friction[i].flags,
 				p->friction[i].fraction, p->friction[i].radius, p->friction[i].moving_velocity_difference);
 		for (i = 0; i < p->antigrav_count; i++)
-			platform_log("h2 vehicles: %s: anti-gravity point %ld at %.3f %.3f %.3f flags %lx strength %.2f height %.2f radius %.3f", v->name, i,
+			h2v_physics_log("h2 vehicles: %s: anti-gravity point %ld at %.3f %.3f %.3f flags %lx strength %.2f height %.2f radius %.3f", v->name, i,
 				p->antigrav[i].position[0], p->antigrav[i].position[1], p->antigrav[i].position[2], p->antigrav[i].flags,
 				p->antigrav[i].strength, p->antigrav[i].height, p->antigrav[i].radius);
 	}
@@ -5302,6 +5308,80 @@ H2_ALIGN static void h2_vehicles_dispose(void)
 	h2v.kit_rocket = NONE;
 }
 
+/* (h2v_values_map_loaded) the made vehicle's force model (the one string of
+"<name> physics", h2_vehicle_physics.h) its plain values Halo 2's again:
+those h2v_physics_read reads straight from the vehicle and its physics -
+type, control, speeds, turning, slide, overdamping, engine, flying torque,
+seat scales, boost, ground and slope, bank, gravity scale, radius, mass,
+rider mass, turnover, flags, collision limits, gears, aim limits. Not what
+it places by the model's markers and nodes (friction and anti-gravity
+points, the hull, the death push, the centre of mass and damping): those
+stay the level's. Only a force model of this version, whole */
+H2_ALIGN static void h2v_force_model_scalars_write(struct h2_cache *cache, struct h2v_vehicle *v, unsigned long address,
+	char const *vehicle_name)
+{
+	char name[192];
+	struct tag_iterator iterator;
+	long index, list = NONE;
+	struct tag_block const *strings;
+	struct tag_data const *string;
+	struct h2vp_definition *to;
+	struct h2vp_definition const *from = &v->physics;
+	unsigned char *before = NULL;
+
+	snprintf(name, sizeof(name), "%s physics", vehicle_name);
+	tag_iterator_new(&iterator, 'str#');
+	while ((index = tag_iterator_next(&iterator)) != NONE && list == NONE)
+	{
+		if (tag_get_name(index) && !strcmp(tag_get_name(index), name))
+			list = index;
+	}
+	if (list == NONE)
+		return;
+	strings = (struct tag_block const *)tag_get('str#', list);
+	if (strings->count < 1 || !strings->address)
+		return;
+	string = (struct tag_data const *)strings->address;
+	to = (struct h2vp_definition *)string->address;
+	if (string->size != (long)sizeof(*to) || !to || to->magic != H2VP_MAGIC || to->version != H2VP_VERSION)
+		return;
+	/* (Halo 2's force model read as made, with no model: its markers'
+	places none - only the plain values below are taken) */
+	h2w_model_begin(&v->model);
+	h2v_physics_quiet = TRUE;
+	h2v_physics_read(cache, v, address);
+	h2v_physics_quiet = FALSE;
+	if (from->magic != H2VP_MAGIC)
+		return;
+	if (getenv("HALO_H2_WEAPON_VALUES_PERTURB"))
+		to->engine_momentum = 123.0f, to->mass = 1.0f;
+	if (getenv("HALO_H2_WEAPON_VALUES_CHECK") && (before = malloc(sizeof(*to))) != NULL)
+		memcpy(before, to, sizeof(*to));
+#define H2V_TAKE(field) memcpy(&to->field, &from->field, sizeof(to->field))
+	H2V_TAKE(vehicle_flags), H2V_TAKE(type), H2V_TAKE(control), H2V_TAKE(specific_type);
+	H2V_TAKE(speed), H2V_TAKE(turn_angles), H2V_TAKE(wheel_circumference), H2V_TAKE(turn_rate), H2V_TAKE(slide);
+	H2V_TAKE(overdampen_cusp), H2V_TAKE(overdampen_exponent), H2V_TAKE(turn_scale);
+	H2V_TAKE(engine_momentum), H2V_TAKE(engine_maximum_angular_velocity), H2V_TAKE(flying_torque_scale);
+	H2V_TAKE(seat_entrance_scale), H2V_TAKE(seat_exit_scale);
+	H2V_TAKE(boost_peak_power), H2V_TAKE(boost_rise_power), H2V_TAKE(boost_peak_time), H2V_TAKE(boost_fall_power),
+		H2V_TAKE(boost_dead_time);
+	H2V_TAKE(physics_flags), H2V_TAKE(ground_friction), H2V_TAKE(ground_depth), H2V_TAKE(ground_damp),
+		H2V_TAKE(ground_moving_friction), H2V_TAKE(slope), H2V_TAKE(bank_lift), H2V_TAKE(bank_reaction);
+	H2V_TAKE(gravity_scale), H2V_TAKE(radius), H2V_TAKE(mass), H2V_TAKE(rider_mass), H2V_TAKE(turnover_time);
+	H2V_TAKE(collision), H2V_TAKE(has_collision), H2V_TAKE(gear_count), H2V_TAKE(gears);
+	H2V_TAKE(yaw_limits), H2V_TAKE(pitch_limits), H2V_TAKE(has_yaw_limits);
+#undef H2V_TAKE
+	if (before)
+	{
+		unsigned long changed = 0, b;
+
+		for (b = 0; b < sizeof(*to); b++)
+			changed += before[b] != ((unsigned char const *)to)[b];
+		platform_log("h2 weapon values: check: %s: %lu bytes changed", name, changed);
+		free(before);
+	}
+}
+
 /* (h2_weapon_fields_map_loaded, as a level loads) each made vehicle's own
 values Halo 2's again from the level's MCC map (h2v_root_values_write on
 the loaded tags: a region over the tag cache); the vehicles written */
@@ -5355,6 +5435,7 @@ H2_ALIGN static long h2v_values_map_loaded(struct h2_cache *cache, struct region
 		if (getenv("HALO_H2_WEAPON_VALUES_CHECK") && (before = malloc(0x400)) != NULL)
 			memcpy(before, root, 0x400);
 		h2v_root_values_write(loaded, (unsigned long)root - loaded->link, v);
+		h2v_force_model_scalars_write(cache, v, t.address, name);
 		written++;
 		if (before)
 		{
