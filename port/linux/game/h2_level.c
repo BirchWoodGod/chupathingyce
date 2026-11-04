@@ -631,9 +631,26 @@ struct build
 	boolean water_ce;           /* (the sea is this engine's water shader) */
 	boolean multiplayer;        /* (a multiplayer map: the scenario has netgame items) */
 	/* (HALO_H2_WORLD_FROM_MAP) the room the BSP bsp_write wrote last needs
-	after it for its collision BSP read from the map as it loads (the
-	scenario's reference's unused word at 0xC; 0: its own written) */
-	unsigned long collision_reserve;
+	after it for its world read from the map as it loads - its collision
+	BSP, its materials' vertices and triangles as the made BSP held them
+	(world_reserve_measure; the scenario's reference's unused word at 0xC;
+	0: its own written) */
+	unsigned long world_reserve;
+	/* (h2_world_load.inc: a level with no world of its own) the world
+	gathered from the map in two passes: the first counts each material's
+	vertices and triangles and writes nothing, the second fills buffers of
+	those sizes carved from the BSP's room in the tag cache */
+	boolean world_loading;      /* (either pass: no triangle bounds kept - the loader has no use for them) */
+	boolean world_counting;     /* the first pass */
+	boolean world_placing;      /* the second: material_for takes the counted materials in their order */
+	long world_counted;         /* the materials the first pass made */
+	/* (the decorators' atlas rows the first pass placed, for the second to take as they were) */
+	struct world_decorator_page { short atlas; long x, y; } *world_decorator_pages;
+	long world_decorator_page_count, world_decorator_page_capacity, world_decorator_page_next;
+	/* (either pass) a section or a decorator block skipped for want of memory
+	or a read that failed: the passes would disagree, so the read fails with
+	this reason instead (a damaged section is skipped by both alike) */
+	char const *world_trouble;
 	boolean has_water;          /* (the sea: its height, its fog's colour) */
 	float water_height;
 	float water_fog_color[3];   /* (water_maps: index + 1, 0 not yet) */
@@ -744,7 +761,7 @@ struct bsp_made
 	long tag_index;             /* its sbsp tag in the file */
 	boolean written;
 	unsigned long file_offset, size;
-	unsigned long collision_reserve;    /* (build->collision_reserve as it was written) */
+	unsigned long world_reserve;        /* (build->world_reserve as it was written) */
 	unsigned long sbsp, lightmap, lightmap_group;
 	unsigned long palette_count, palettes, pages;
 	long page_count;
@@ -1022,7 +1039,10 @@ H2_ALIGN static boolean bytes_put(struct bytes *b, void const *data, unsigned lo
 
 H2_ALIGN static void bytes_free(struct bytes *b)
 {
-	window_free(b->data, b->capacity);
+	/* (a fixed buffer's memory is its lender's: the BSP's room in the tag
+	cache, h2_world_load.inc) */
+	if (!b->fixed)
+		window_free(b->data, b->capacity);
 	memset(b, 0, sizeof(*b));
 }
 
@@ -1536,6 +1556,10 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 	if (!raw || !h2_cache_resource_read(cache, reference, raw, size) || memcmp(raw, "hklb", 4) != 0 ||
 		8 + section_size > size)
 	{
+		if (build->world_loading && !raw)
+			build->world_trouble = "out of memory for a section's data";
+		else if (build->world_loading && memcmp(raw, "hklb", 4) != 0)
+			build->world_trouble = "a section's data could not be read from the map";
 		free(raw);
 		return FALSE;
 	}
@@ -1762,6 +1786,8 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 	s->parts = calloc(s->part_count + 1, sizeof(*s->parts));
 	if (!s->indices || !s->parts)
 	{
+		if (build->world_loading)
+			build->world_trouble = "out of memory for a section's parts";
 		free(raw);
 		section_free(s);
 		return FALSE;
@@ -7137,6 +7163,46 @@ H2_ALIGN static short atlas_place(struct build *build, long w, long h, long *x, 
 	return (short)(build->atlas_count - 1);
 }
 
+/* (decorators_add) its rows of light texels placed in the atlas: the world
+read from the map in two passes (h2_world_load.inc) places them in the
+first and takes the same places in the second - a lightmap page's placement
+is found again (page_place's placed), a row's would be made again */
+H2_ALIGN static short world_decorator_atlas_place(struct build *build, long w, long h, long *x, long *y)
+{
+	short a;
+
+	if (build->world_placing)
+	{
+		struct world_decorator_page const *p;
+
+		if (build->world_decorator_page_next >= build->world_decorator_page_count)
+			return NONE;
+		p = &build->world_decorator_pages[build->world_decorator_page_next++];
+		*x = p->x;
+		*y = p->y;
+		return p->atlas;
+	}
+	a = atlas_place(build, w, h, x, y);
+	if (build->world_counting && a != NONE)
+	{
+		if (build->world_decorator_page_count >= build->world_decorator_page_capacity)
+		{
+			long capacity = build->world_decorator_page_capacity ? 2 * build->world_decorator_page_capacity : 256;
+			struct world_decorator_page *grown = realloc(build->world_decorator_pages, capacity * sizeof(*grown));
+
+			if (!grown)
+				return NONE;
+			build->world_decorator_pages = grown;
+			build->world_decorator_page_capacity = capacity;
+		}
+		build->world_decorator_pages[build->world_decorator_page_count].atlas = a;
+		build->world_decorator_pages[build->world_decorator_page_count].x = *x;
+		build->world_decorator_pages[build->world_decorator_page_count].y = *y;
+		build->world_decorator_page_count++;
+	}
+	return a;
+}
+
 H2_ALIGN static unsigned long morton(unsigned long x, unsigned long y)
 {
 	unsigned long r = 0;
@@ -7457,6 +7523,30 @@ H2_ALIGN static struct material *material_for(struct build *build, short shader,
 			}
 			break;
 		}
+	}
+	/* (the world read from the map, its second pass: the material the
+	first pass made at this point, its buffers carved from the BSP's room -
+	the passes see the same parts in the same order, so they agree; a
+	disagreement fails the read, h2_world_load.inc) */
+	if (build->world_placing)
+	{
+		if (build->ce_material_count >= build->world_counted)
+		{
+			platform_log("h2 world: the second pass needs a material past the %ld counted (shader %d atlas %d decorator %d pane %d)",
+				build->world_counted, (int)shader, (int)atlas, (int)build->adding_decorators, (int)build->breakable_plus1);
+			return NULL;
+		}
+		m = &build->materials[build->ce_material_count++];
+		if (m->shader != shader || m->atlas != atlas || m->decorator != build->adding_decorators ||
+			m->breakable_plus1 != build->breakable_plus1)
+		{
+			platform_log("h2 world: the second pass's material %ld is not the first's (shader %d atlas %d decorator %d pane %d; counted %d %d %d %d)",
+				build->ce_material_count - 1, (int)shader, (int)atlas, (int)build->adding_decorators, (int)build->breakable_plus1,
+				(int)m->shader, (int)m->atlas, (int)m->decorator, (int)m->breakable_plus1);
+			build->ce_material_count--;
+			return NULL;
+		}
+		return m;
 	}
 	if (build->ce_material_count >= build->ce_material_capacity)
 	{
@@ -7779,7 +7869,11 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 		count -= count % 3;
 		remap = malloc(s->vertex_count * sizeof(long));
 		if (!remap)
+		{
+			if (build->world_loading)
+				build->world_trouble = "out of memory for a part's vertex map";
 			continue;
+		}
 		for (n = 0; n < s->vertex_count; n++)
 			remap[n] = -1;
 		for (t = 0; t < count; t++)
@@ -7802,8 +7896,28 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 		if (!m)
 		{
 			free(remap);
-			build_fail(build, "out of memory");
+			build_fail(build, build->world_placing ? "the world's two passes disagree" : "out of memory");
 			return;
+		}
+		/* (the world read from the map, its first pass: the vertices and
+		the triangles that are not degenerate counted, nothing written) */
+		if (build->world_counting)
+		{
+			long whole = 0;
+
+			for (t = 0; t < count; t += 3)
+			{
+				long a = remap[s->indices[first + t]];
+				long b = remap[s->indices[first + t + 1]];
+				long c = remap[s->indices[first + t + 2]];
+
+				if (a != b && b != c && a != c)
+					whole++;
+			}
+			m->vertex_count += used;
+			m->triangle_count += whole;
+			free(remap);
+			continue;
 		}
 		/* the vertices, in the material's numbering */
 		{
@@ -7960,16 +8074,21 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 				write16(triangle + 4, base + b);
 				bytes_put(&m->triangles, triangle, 6);
 				bytes_put(&m->clusters, &cluster, sizeof(cluster));
-				for (k = 0; k < 3; k++)
+				/* (the world read from the map keeps no bounds: the BSP's
+				leaves are the level's) */
+				if (!build->world_loading)
 				{
-					float pa = readf(out + a * COMPRESSED_VERTEX_SIZE + 4 * k);
-					float pb = readf(out + b * COMPRESSED_VERTEX_SIZE + 4 * k);
-					float pc = readf(out + c * COMPRESSED_VERTEX_SIZE + 4 * k);
+					for (k = 0; k < 3; k++)
+					{
+						float pa = readf(out + a * COMPRESSED_VERTEX_SIZE + 4 * k);
+						float pb = readf(out + b * COMPRESSED_VERTEX_SIZE + 4 * k);
+						float pc = readf(out + c * COMPRESSED_VERTEX_SIZE + 4 * k);
 
-					bounds[k] = fminf(pa, fminf(pb, pc));
-					bounds[3 + k] = fmaxf(pa, fmaxf(pb, pc));
+						bounds[k] = fminf(pa, fminf(pb, pc));
+						bounds[3 + k] = fmaxf(pa, fmaxf(pb, pc));
+					}
+					bytes_put(&m->bounds, bounds, sizeof(bounds));
 				}
-				bytes_put(&m->bounds, bounds, sizeof(bounds));
 				m->triangle_count++;
 			}
 			m->vertex_count += used;
@@ -9222,6 +9341,40 @@ H2_ALIGN static boolean world_from_map(void)
 	return setting && !strcmp(setting, "1");
 }
 
+/* (HALO_H2_WORLD_FROM_MAP) the room a BSP read from the map needs after it
+in the tag cache (h2_world_load.inc fills it as the BSP loads): its
+collision BSP converted there (collision_bytes: what the builder's own
+conversion came to), then each material's compressed vertices, lightmap
+vertices, triangles and triangles' clusters as the made BSP held them, each
+buffer on a WORLD_ROOM_ALIGN boundary, and a little over for a reader whose
+materials come out a little different */
+enum
+{
+	WORLD_ROOM_ALIGN = 64
+};
+
+H2_ALIGN static unsigned long world_room_align(unsigned long bytes)
+{
+	return (bytes + WORLD_ROOM_ALIGN - 1) & ~(unsigned long)(WORLD_ROOM_ALIGN - 1);
+}
+
+H2_ALIGN static unsigned long world_material_room(long vertices, long triangles)
+{
+	return world_room_align((unsigned long)vertices * COMPRESSED_VERTEX_SIZE) +
+		world_room_align((unsigned long)vertices * COMPRESSED_LIGHTMAP_VERTEX_SIZE) +
+		world_room_align((unsigned long)triangles * 6) + world_room_align((unsigned long)triangles * 2);
+}
+
+H2_ALIGN static unsigned long world_reserve_measure(struct build *build, unsigned long collision_bytes)
+{
+	unsigned long total = world_room_align(collision_bytes + 16 + 0x400);
+	long m;
+
+	for (m = 0; m < build->ce_material_count; m++)
+		total += world_material_room(build->materials[m].vertex_count, build->materials[m].triangle_count);
+	return world_room_align(total + total / 64 + 0x4000);
+}
+
 H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct tag_ids const *ids)
 {
 	struct h2_cache *cache = build->cache;
@@ -9347,8 +9500,8 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		return build_fail(build, "its collision BSP is damaged"), FALSE;
 	}
 	/* (what h2_world_load.inc's conversion takes - the same, after its 16
-	bytes - with room to spare) */
-	build->collision_reserve = cr != r ? (collision_scratch.b.size + 16 + 0x400 + 0xF) & ~0xFUL : 0;
+	bytes - and its materials' buffers after that, with room to spare) */
+	build->world_reserve = cr != r ? world_reserve_measure(build, collision_scratch.b.size) : 0;
 	/* the pathfinding surfaces (a byte each collision surface: bit 6
 	walkable - the AI's and the bots' searches, bots_routes.c's lanes):
 	a surface facing up (its plane, flipped by the index's top bit, within
@@ -12878,6 +13031,8 @@ H2_ALIGN static void decorators_add(struct build *build)
 					!h2_cache_block(cache, blocks + 0x34 * block + 0x10, 16, &resource_count, &resources) ||
 					(raw = malloc(size)) == NULL || !h2_cache_resource_read(cache, reference, raw, size) || memcmp(raw, "hklb", 4) != 0)
 				{
+					if (build->world_loading && size && size <= (1UL << 20) && section_size <= size && reference != 0xFFFFFFFFUL)
+						build->world_trouble = raw ? "a decorator block could not be read from the map" : "out of memory for a decorator block";
 					free(raw);
 					continue;
 				}
@@ -12930,7 +13085,7 @@ H2_ALIGN static void decorators_add(struct build *build)
 				page.page = 0;
 				page.w = columns;
 				page.h = rows;
-				page.atlas = atlas_place(build, columns, rows, &page.x, &page.y);
+				page.atlas = world_decorator_atlas_place(build, columns, rows, &page.x, &page.y);
 				if (page.atlas == NONE)
 				{
 					free(raw);
@@ -12944,6 +13099,8 @@ H2_ALIGN static void decorators_add(struct build *build)
 				s.indices = malloc(indices * 2);
 				if (!s.positions || !s.coordinates || !s.packed || !s.lightmap_coordinates || !s.indices)
 				{
+					if (build->world_loading)
+						build->world_trouble = "out of memory for a decorator group's section";
 					section_free(&s);
 					free(raw);
 					continue;
@@ -16896,7 +17053,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	struct region tags = { { 0 }, XBOX_TAG_CACHE_ADDRESS };
 	struct region bsp = { { 0 }, 0 };
 	unsigned long kit_data_offset, bsp_file_offset, tag_file_offset;
-	unsigned long bsp_collision_reserve = 0;
+	unsigned long bsp_collision_reserve = 0, bsp_room_biggest = 0;   /* (the biggest BSP with the room its world read from the map takes) */
 	/* (HALO_H2_KIT_AT_LOAD: where the kit's tags lie, and their record's) */
 	unsigned long kit_tags_offset = 0, kit_record[8];
 	boolean kit_record_made = FALSE;
@@ -20222,7 +20379,7 @@ for their entries) */
 			}
 			while (written && (bsp.b.size & 0xFFF))
 				bytes_grow(&bsp.b, 1), bsp.b.data[bsp.b.size - 1] = 0;
-			if (written && tags.b.size + bsp.b.size + build->collision_reserve > XBOX_TAG_CACHE_SIZE)
+			if (written && tags.b.size + bsp.b.size + build->world_reserve > XBOX_TAG_CACHE_SIZE)
 			{
 				char text[H2_LEVEL_WHY_SIZE];
 
@@ -20248,15 +20405,19 @@ for their entries) */
 				b->written = TRUE;
 				b->file_offset = stream_offset(stream);
 				b->size = bsp.b.size;
-				b->collision_reserve = build->collision_reserve;
+				b->world_reserve = build->world_reserve;
 			}
 			else
 			{
 				bsp_file_offset = stream_offset(stream);
-				bsp_collision_reserve = build->collision_reserve;
+				bsp_collision_reserve = build->world_reserve;
 			}
 			if (bsp.b.size > biggest)
 				biggest = bsp.b.size;
+			/* (and with the room its world read from the map takes after it:
+			the tag cache the level asks for holds both) */
+			if (bsp.b.size + build->world_reserve > bsp_room_biggest)
+				bsp_room_biggest = bsp.b.size + build->world_reserve;
 			result->bsp_bytes = (long)bsp.b.size;
 			h2p_mark("tags and BSP made (the scenario, objects, weapons, bipeds, AI, sounds...)");
 			stream_put(stream, bsp.b.data, bsp.b.size);
@@ -20407,7 +20568,7 @@ for their entries) */
 			/* (HALO_H2_WORLD_FROM_MAP: the room after it its collision BSP
 			read from the map takes, cache_files.c) */
 			write32(region_at(&tags, bsps + 32 * k + 0xC),
-				own ? b->collision_reserve : b ? build->bsps[0].collision_reserve : bsp_collision_reserve);
+				own ? b->world_reserve : b ? build->bsps[0].world_reserve : bsp_collision_reserve);
 			if (b && !own)
 				region_reference(&tags, bsps + 32 * k + 0x10, 'sbsp', tag_id(sbsp_index));
 		}
@@ -20500,7 +20661,7 @@ for their entries) */
 		if (weapons_models_at_load)
 			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_WEAPON_MODELS, model_first + weapons_models_first,
 				weapons_tags_end - (model_first + weapons_models_first), MODELS_LOAD_RESERVE(weapons_models_room));
-		write32(header + 0x730, tags.b.size + (unsigned long)result->bsp_bytes + h2_load_tags_header_reserve(header));
+		write32(header + 0x730, tags.b.size + ((unsigned long)result->bsp_bytes > bsp_room_biggest ? (unsigned long)result->bsp_bytes : bsp_room_biggest) + h2_load_tags_header_reserve(header));
 		/* (its sceneries' models' detail, model_lod: made again when it changes) */
 		write32(header + 0x734, (unsigned long)model_lod());
 		/* (the level's sun, for its objects' shadows: h2_shadows.h) */

@@ -123,6 +123,12 @@ struct h2_cache
 	long globals_index;
 	boolean globals_found;
 	unsigned char *compressed;  /* a chunk's compressed bytes, read */
+	/* (h2_cache_resource_read) the last chunk inflated for a raw resource
+	and what it gave: the next resource in the same chunk is copied out of
+	it - a BSP's sections lie side by side, and each read inflated its
+	chunk again (and took a scratch chunk from the C heap each time) */
+	unsigned char *chunk_scratch;
+	unsigned long chunk_scratch_index, chunk_scratch_got;
 	/* (h2_cache_segment_memory) where the segments come from: NULL the C heap */
 	void *(*segment_alloc)(unsigned long size);
 	void (*segment_free)(void *data, unsigned long size);
@@ -788,6 +794,7 @@ H2_ALIGN static void cache_close_real(
 	free(cache->chunk_sizes);
 	free(cache->chunk_offsets);
 	free(cache->compressed);
+	free(cache->chunk_scratch);
 	if (cache->whole)
 		free(cache->whole);
 	else
@@ -1256,6 +1263,22 @@ H2_ALIGN boolean h2_cache_structure_load(
 	return TRUE;
 }
 
+/* (a raw resource that could not be read: why, the first few times) */
+H2_ALIGN static void resource_read_complaint(char const *format, ...)
+{
+	static int complaints;
+	char text[160];
+	va_list arguments;
+
+	if (complaints >= 8)
+		return;
+	complaints++;
+	va_start(arguments, format);
+	vsnprintf(text, sizeof(text), format, arguments);
+	va_end(arguments);
+	platform_log("h2 cache: a raw resource not read: %s", text);
+}
+
 H2_ALIGN boolean h2_cache_resource_read(
 	struct h2_cache *cache,
 	unsigned long reference,
@@ -1285,7 +1308,11 @@ H2_ALIGN boolean h2_cache_resource_read(
 		one at a time into a scratch chunk, not kept - raw resources are read
 		once, so they do not hold memory for the build) */
 		if (!source || offset > source->whole_size || size > source->whole_size - offset)
+		{
+			resource_read_complaint(!source ? "the shared map %lu is not open" : "%lu bytes at %lu are past the map's %lu",
+				!source ? selector : size, offset, source ? source->whole_size : 0);
 			return FALSE;
+		}
 		{
 			long i;
 
@@ -1301,11 +1328,19 @@ H2_ALIGN boolean h2_cache_resource_read(
 			}
 		}
 		{
-			unsigned char *chunk = malloc(H2_MCC_CHUNK_SIZE);
+			unsigned char *chunk = source->chunk_scratch;
 			unsigned long at = offset, done = 0;
 
 			if (!chunk)
+			{
+				chunk = source->chunk_scratch = malloc(H2_MCC_CHUNK_SIZE);
+				source->chunk_scratch_index = (unsigned long)-1;
+			}
+			if (!chunk)
+			{
+				resource_read_complaint("no scratch chunk of %lu KB", (unsigned long)H2_MCC_CHUNK_SIZE / 1024);
 				return FALSE;
+			}
 			while (done < size)
 			{
 				unsigned long piece;
@@ -1319,11 +1354,20 @@ H2_ALIGN boolean h2_cache_resource_read(
 				{
 					unsigned long k = (at - H2_MCC_HEADER_SIZE) / H2_MCC_CHUNK_SIZE;
 					unsigned long within = (at - H2_MCC_HEADER_SIZE) % H2_MCC_CHUNK_SIZE;
-					unsigned long got = k < source->chunk_count ? mcc_inflate_chunk(source, k, chunk, H2_MCC_CHUNK_SIZE) : 0;
+					unsigned long got;
 
+					/* (the chunk inflated last: as it was) */
+					if (k == source->chunk_scratch_index)
+						got = source->chunk_scratch_got;
+					else
+					{
+						got = k < source->chunk_count ? mcc_inflate_chunk(source, k, chunk, H2_MCC_CHUNK_SIZE) : 0;
+						source->chunk_scratch_index = got ? k : (unsigned long)-1;
+						source->chunk_scratch_got = got;
+					}
 					if (got <= within)
 					{
-						free(chunk);
+						resource_read_complaint("chunk %lu of %lu gave %lu bytes, %lu wanted", k, source->chunk_count, got, within + 1);
 						return FALSE;
 					}
 					piece = got - within < size - done ? got - within : size - done;
@@ -1334,7 +1378,6 @@ H2_ALIGN boolean h2_cache_resource_read(
 				at += piece;
 				done += piece;
 			}
-			free(chunk);
 		}
 		if (source->touched)
 		{
