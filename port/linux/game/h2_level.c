@@ -23227,6 +23227,88 @@ boolean h2_level_direct_header(char const *name, void *header)
 	return got;
 }
 
+/* (HALO_H2_DIRECT_THREAD, on by default) the make on a thread of its own
+while the game thread keeps Halo 2's loading screen drawn: made on the game
+thread it held the screen still for the whole make (4.5 s between two frames
+on Vita3K, Nov 4 2026). The game thread waits for it, a frame drawn when one
+is due (game_loading_screen_h2_wait, as while a file level's tags are read);
+nothing else runs on it meanwhile. The make's thread is pinned to the third
+core (the game's is the first); its stack 2 MB (the make's frames took 36-40
+KB at most on the harness: Lockout, 03a_oldmombasa). Off (=0), or no thread
+to be had: the make on the caller, as before */
+enum
+{
+	DIRECT_MAKE_STACK_BYTES = 2 * 1024 * 1024
+};
+
+struct direct_make_job
+{
+	char const *maps_directory, *name;
+	struct level_sink const *sink;
+	struct h2_level_build_result *result;
+	boolean ok;
+	int done;
+};
+
+void game_loading_screen_h2_wait(void);
+void vita_host_pin_current_thread(int core) __attribute__((weak));
+
+H2_ALIGN static void *direct_make_thread(void *argument)
+{
+	struct direct_make_job *job = argument;
+
+	if (vita_host_pin_current_thread)
+		vita_host_pin_current_thread(2);
+	job->ok = level_make(job->maps_directory, job->name, job->sink, job->result);
+	__atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+	return NULL;
+}
+
+H2_ALIGN static boolean direct_make_run(char const *maps_directory, char const *name, struct level_sink const *sink,
+	struct h2_level_build_result *result)
+{
+	struct direct_make_job job;
+	pthread_attr_t attributes;
+	pthread_t thread;
+	unsigned long long started = vita_host_time_us(), longest = 0, last;
+	long frames = 0;
+	int made;
+
+	if (!h2_level_switch("HALO_H2_DIRECT_THREAD", TRUE))
+		return level_make(maps_directory, name, sink, result);
+	memset(&job, 0, sizeof(job));
+	job.maps_directory = maps_directory;
+	job.name = name;
+	job.sink = sink;
+	job.result = result;
+	pthread_attr_init(&attributes);
+	pthread_attr_setstacksize(&attributes, DIRECT_MAKE_STACK_BYTES);
+	made = pthread_create(&thread, &attributes, direct_make_thread, &job);
+	pthread_attr_destroy(&attributes);
+	if (made != 0)
+	{
+		platform_log("h2 level: %s: no thread for the make: made on the game thread", name);
+		return level_make(maps_directory, name, sink, result);
+	}
+	last = started;
+	while (!__atomic_load_n(&job.done, __ATOMIC_ACQUIRE))
+	{
+		unsigned long long now;
+
+		game_loading_screen_h2_wait();
+		now = vita_host_time_us();
+		if (now - last > longest)
+			longest = now - last;
+		last = now;
+		frames++;
+		Sleep(2);
+	}
+	pthread_join(thread, NULL);
+	platform_log("h2 level: %s: made on its own thread in %.0f ms, the game thread's longest wait %.0f ms", name,
+		(vita_host_time_us() - started) / 1000.0, longest / 1000.0);
+	return job.ok;
+}
+
 boolean h2_level_direct_make(char const *name, unsigned char *tags, unsigned long room, void *header, char *why, long why_size)
 {
 	struct level_sink sink;
@@ -23253,7 +23335,7 @@ boolean h2_level_direct_make(char const *name, unsigned char *tags, unsigned lon
 	sink.header = direct.header;
 	memset(&result, 0, sizeof(result));
 	h2_build_heap_begin();
-	ok = level_make(direct.maps_directory, name, &sink, &result);
+	ok = direct_make_run(direct.maps_directory, name, &sink, &result);
 	h2_build_heap_end();
 	if (!ok)
 	{
@@ -23396,7 +23478,7 @@ void h2_level_direct_check(char const *map_name, unsigned char *tags, unsigned l
 	direct_ranges_free();
 	pthread_mutex_unlock(&direct.lock);
 	h2_build_heap_begin();
-	ok = level_make(maps_directory, map_name, &sink, &result);
+	ok = direct_make_run(maps_directory, map_name, &sink, &result);
 	h2_build_heap_end();
 	if (!ok)
 	{
