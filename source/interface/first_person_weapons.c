@@ -2385,6 +2385,21 @@ static void first_person_weapon_update(
 			FIRST_PERSON_ANIMATIONS(weapon_definition),
 			&first_person_weapon->state_animation,
 			&sound_definition_index);
+#ifdef HALO_LINUX
+		/* (port: HALO_FP_ANIM_LOG=1 - the state animation's frame each tick,
+		for the charged and overheated states' looping: the plasma pistol's
+		Halo 2 overcharge, 34 frames looping from its 16th) */
+		if (getenv("HALO_FP_ANIM_LOG") && first_person_weapon->state_animation.index!=NONE)
+		{
+			struct animation *a= TAG_BLOCK_GET_ELEMENT(&animation_graph_definition_get(FIRST_PERSON_ANIMATIONS(weapon_definition))->animations,
+				first_person_weapon->state_animation.index, struct animation);
+
+			platform_log("first person: state %d animation %d %s frame %d of %d (loop %d) result %d",
+				(int)first_person_weapon->state, (int)first_person_weapon->state_animation.index, a->name,
+				(int)first_person_weapon->state_animation.frame_index, (int)a->frame_count,
+				(int)animation_loop_frame_index(a), (int)animation_update_result);
+		}
+#endif
 		if (animation_update_result==_animation_key_frame)
 		{
 			/* a key frame does not advance the first-person weapon state */
