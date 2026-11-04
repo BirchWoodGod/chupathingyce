@@ -31,6 +31,8 @@ docs/TAGS-OBJECTS.md.)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
+#include <stdarg.h>
 
 /* (the C library's allocator, not cseries.h's debug one, whose free takes
 no NULL and which calloc is not: this file's memory is all its own) */
@@ -144,6 +146,9 @@ struct h2_cache
 /* ---------- private code */
 
 H2_ALIGN static void segments_release_all(struct h2_cache *cache);
+
+/* (texture_read) textures.dat's reads, one thread at a time */
+static pthread_mutex_t textures_lock = PTHREAD_MUTEX_INITIALIZER;
 
 H2_ALIGN static unsigned long read_le32(
 	unsigned char const *p)
@@ -1611,6 +1616,7 @@ H2_ALIGN static void *texture_read(
 
 		/* (textures.dat not open - an open that found no file handle free,
 		the Vita's few: tried again) */
+		pthread_mutex_lock(&textures_lock);
 		if (!cache->textures)
 		{
 			char path[H2_CACHE_NAME_SIZE + 64];
@@ -1619,6 +1625,7 @@ H2_ALIGN static void *texture_read(
 			snprintf(path, sizeof(path), "%stextures.dat", h2_resource_directory(cache->directory, "textures.dat"));
 			cache->textures = fopen(path, "rb");
 		}
+		pthread_mutex_unlock(&textures_lock);
 		if (!cache->textures || reference == 0xFFFFFFFFUL || size < 8 || size > 64 * 1024 * 1024)
 		{
 			resource_read_complaint(!cache->textures ? "a texture not read: textures.dat is not open" :
@@ -1649,10 +1656,24 @@ H2_ALIGN static void *texture_read(
 			}
 		}
 		entry = buffer_alloc(cache, window, size);
-		if (!entry || !file_read_at(cache->textures, reference, entry, size))
+		/* (the file read under a lock: the lightmap pages are decoded on
+		the worker threads, h2_level.c's page tiles; the inflate outside it) */
+		pthread_mutex_lock(&textures_lock);
+		if (entry && !file_read_at(cache->textures, reference, entry, size))
 		{
-			resource_read_complaint(!entry ? "a texture not read: no memory for its %lu KB entry" :
-				"a texture not read: %lu bytes at %lu not read from textures.dat", !entry ? size / 1024 : size, reference);
+			buffer_free(cache, window, entry);
+			entry = NULL;
+			pthread_mutex_unlock(&textures_lock);
+			resource_read_complaint("a texture not read: %lu bytes at %lu not read from textures.dat", size, reference);
+			if (k.out)
+				buffer_free(cache, window, k.out);
+			free(k.sums);
+			return NULL;
+		}
+		pthread_mutex_unlock(&textures_lock);
+		if (!entry)
+		{
+			resource_read_complaint("a texture not read: no memory for its %lu KB entry", size / 1024);
 			if (entry)
 				buffer_free(cache, window, entry);
 			if (k.out)

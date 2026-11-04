@@ -335,6 +335,31 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_CLUSTERS, H2_CLUSTER_SIZE, &build->cluster_count, &clusters))
 		return FALSE;
 	build->world_trouble = NULL;
+	/* (the first pass: the lightmap pages in the order the clusters and
+	the instances ask for them - page_tile_take decodes the next few of
+	them with each, on the worker threads) */
+	free(build->page_order);
+	build->page_order = NULL;
+	build->page_order_count = build->page_order_next = 0;
+	if (build->world_counting && world_lightmaps_begun && cluster_info_count + instance_info_count > 0)
+	{
+		long n = 0;
+
+		build->page_order = malloc((size_t)(cluster_info_count + instance_info_count) * 2 * sizeof(long));
+		for (i = 0; build->page_order && i < cluster_info_count + instance_info_count; i++)
+		{
+			unsigned char const *info = i < cluster_info_count ? h2_cache_at(cache, cluster_info + 4 * i, 4) :
+				h2_cache_at(cache, instance_info + 4 * (i - cluster_info_count), 4);
+
+			if (info && read16(info) >= 0)
+			{
+				build->page_order[2 * n] = read16(info);
+				build->page_order[2 * n + 1] = (signed char)info[2] < 0 ? 0 : (signed char)info[2];
+				n++;
+			}
+		}
+		build->page_order_count = build->page_order ? n : 0;
+	}
 	for (i = 0; i < build->cluster_count && !build->result->why[0]; i++)
 	{
 		struct section s;
@@ -435,11 +460,122 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 	return !build->result->why[0];
 }
 
+/* an atlas's texels made (bsp_write's: r5g6b5 dithered, or 32-bit,
+swizzled as the Xbox's power-of-two textures are) in the pool's block, its
+bitmap over them, and its rgb let go: at world_take, and before - as it
+fills (world_atlas_closed: the builder would put it in its spill file and
+read it back into 3 MB this heap has no run of by a BSP switch) */
+H2_ALIGN static boolean world_atlas_close(struct build *build, short a)
+{
+	unsigned long texel_bytes = h2_lighting_atlas_32bit() ? 4 : 2;
+	{
+		struct atlas *atlas = &build->atlases[a];
+		struct bitmap_data *bitmap = &h2_world.atlas_bitmaps[a];
+		unsigned char *texels;
+		long x, y;
+
+		if (!atlas->rgb && atlas->spilled)
+		{
+			atlas->rgb = malloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
+			if (!atlas->rgb || !spill_get(atlas->rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3, atlas->spill))
+				return platform_log("h2 world: atlas %d not back from the spill file", (int)a), FALSE;
+			atlas->spilled = FALSE;
+		}
+		if (!atlas->rgb)
+			return TRUE;
+		/* (the last world's block for this page again: side blocks are not
+		given back, so each one is kept for the next BSP's - Outskirts' fifth
+		switch found none left) */
+		{
+			unsigned long block_bytes = (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes + ATLAS_POOL_SLACK;
+			unsigned char *block = world_atlas_pool_bytes[a] == block_bytes && !getenv("HALO_H2_WORLD_ATLAS_FRESH") ?
+				world_atlas_pool[a] : NULL;
+
+			if (block)
+				world_atlas_pool_turn[a]++;
+			else
+			{
+				block = platform_contiguous_side_alloc(block_bytes, 4096);
+				/* (no side blocks - the desktop's fixed window -: the window's own) */
+				if (!block)
+					block = window_alloc(block_bytes);
+				if (block)
+				{
+					/* (a block of another size: kept, not reused - a tier change) */
+					world_atlas_pool[a] = block;
+					world_atlas_pool_bytes[a] = block_bytes;
+					world_atlas_pool_turn[a] = 0;
+				}
+			}
+			texels = block ? block + (world_atlas_pool_turn[a] & 1) * ATLAS_POOL_SLACK : NULL;
+		}
+		if (!texels)
+			return platform_log("h2 world: atlas %d: no side block of %lu KB", (int)a,
+				(unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes / 1024), FALSE;
+		/* (the atlas's bytes summed: a read's texels compared with another's -
+		decoded one by one or on the worker threads - by the log alone) */
+		{
+			unsigned long sum = 0, n = (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3, q;
+
+			for (q = 0; q < n; q++)
+				sum += atlas->rgb[q];
+			platform_log("h2 world: atlas %d: its texels sum to %lu", (int)a, sum);
+		}
+		/* (bsp_write's: r5g6b5 dithered, or 32-bit, swizzled as the Xbox's
+		power-of-two textures are) */
+		if (texel_bytes == 2)
+			h2_lighting_atlas_dither_565(atlas->rgb, LIGHTMAP_ATLAS);
+		for (y = 0; y < LIGHTMAP_ATLAS; y++)
+		{
+			for (x = 0; x < LIGHTMAP_ATLAS; x++)
+			{
+				unsigned char const *c = atlas->rgb + 3 * (y * LIGHTMAP_ATLAS + x);
+
+				if (texel_bytes == 4)
+					write32(texels + 4 * morton(x, y), 0xFF000000UL | (unsigned long)c[0] << 16 | (unsigned long)c[1] << 8 | c[2]);
+				else
+					write16(texels + 2 * morton(x, y),
+						(long)(((unsigned long)(c[0] >> 3) << 11) | ((unsigned long)(c[1] >> 2) << 5) | (c[2] >> 3)));
+			}
+		}
+		memset(bitmap, 0, sizeof(*bitmap));
+		bitmap->signature = 'bitm';
+		bitmap->width = LIGHTMAP_ATLAS;
+		bitmap->height = LIGHTMAP_ATLAS;
+		bitmap->depth = 1;
+		bitmap->type = 0;
+		bitmap->format = texel_bytes == 4 ? 11 : 6;
+		bitmap->flags = 1;  /* (power of two) */
+		bitmap->cache_block_index = NONE;
+		bitmap->pixels_size = (long)((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes);
+		bitmap->base_address = texels;
+		texture_cache_hardware_format_make(bitmap, h2_world.atlas_hardware + a * texture_cache_hardware_format_size());
+		bitmap->hardware_format = h2_world.atlas_hardware + a * texture_cache_hardware_format_size();
+		h2_world.atlas_texels[a] = texels;
+	}
+	{
+		struct atlas *atlas = &build->atlases[a];
+
+		window_free(atlas->rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
+		atlas->rgb = NULL;
+		atlas->spilled = FALSE;
+	}
+	return TRUE;
+}
+
+/* (atlas_new, h2_level.c: the atlas before the new one is full) closed
+now; FALSE if it could not be (its rgb stays: the builder's spill) */
+H2_ALIGN static boolean world_atlas_closed(struct build *build, short a)
+{
+	if (!build->world_loading || !h2_world.atlas_hardware || a < 0 || a >= MAXIMUM_ATLASES || h2_world.atlas_texels[a])
+		return FALSE;
+	return world_atlas_close(build, a);
+}
+
 /* the builder's materials and atlases taken as the world's: the vertices
 and triangles copied out, the atlases made textures as bsp_write makes them */
 H2_ALIGN static boolean world_take(struct build *build)
 {
-	unsigned long texel_bytes = h2_lighting_atlas_32bit() ? 4 : 2;
 	long i;
 	short a;
 
@@ -583,83 +719,12 @@ H2_ALIGN static boolean world_take(struct build *build)
 		g->buffers = &h2_world.buffers[2 * h2_world.group_count];
 		h2_world.group_count++;
 	}
-	h2_world.atlas_hardware = calloc(build->atlas_count + 1, texture_cache_hardware_format_size());
-	for (a = 0; h2_world.atlas_hardware && a < build->atlas_count; a++)
+	for (a = 0; a < build->atlas_count; a++)
 	{
-		struct atlas *atlas = &build->atlases[a];
-		struct bitmap_data *bitmap = &h2_world.atlas_bitmaps[a];
-		unsigned char *texels;
-		long x, y;
-
-		if (!atlas->rgb && atlas->spilled)
-		{
-			atlas->rgb = malloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
-			if (!atlas->rgb || !spill_get(atlas->rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3, atlas->spill))
-				return platform_log("h2 world: atlas %d not back from the spill file", (int)a), FALSE;
-			atlas->spilled = FALSE;
-		}
-		if (!atlas->rgb)
+		if (h2_world.atlas_texels[a])
 			continue;
-		/* (the last world's block for this page again: side blocks are not
-		given back, so each one is kept for the next BSP's - Outskirts' fifth
-		switch found none left) */
-		{
-			unsigned long block_bytes = (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes + ATLAS_POOL_SLACK;
-			unsigned char *block = world_atlas_pool_bytes[a] == block_bytes && !getenv("HALO_H2_WORLD_ATLAS_FRESH") ?
-				world_atlas_pool[a] : NULL;
-
-			if (block)
-				world_atlas_pool_turn[a]++;
-			else
-			{
-				block = platform_contiguous_side_alloc(block_bytes, 4096);
-				/* (no side blocks - the desktop's fixed window -: the window's own) */
-				if (!block)
-					block = window_alloc(block_bytes);
-				if (block)
-				{
-					/* (a block of another size: kept, not reused - a tier change) */
-					world_atlas_pool[a] = block;
-					world_atlas_pool_bytes[a] = block_bytes;
-					world_atlas_pool_turn[a] = 0;
-				}
-			}
-			texels = block ? block + (world_atlas_pool_turn[a] & 1) * ATLAS_POOL_SLACK : NULL;
-		}
-		if (!texels)
-			return platform_log("h2 world: atlas %d: no side block of %lu KB", (int)a,
-				(unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes / 1024), FALSE;
-		/* (bsp_write's: r5g6b5 dithered, or 32-bit, swizzled as the Xbox's
-		power-of-two textures are) */
-		if (texel_bytes == 2)
-			h2_lighting_atlas_dither_565(atlas->rgb, LIGHTMAP_ATLAS);
-		for (y = 0; y < LIGHTMAP_ATLAS; y++)
-		{
-			for (x = 0; x < LIGHTMAP_ATLAS; x++)
-			{
-				unsigned char const *c = atlas->rgb + 3 * (y * LIGHTMAP_ATLAS + x);
-
-				if (texel_bytes == 4)
-					write32(texels + 4 * morton(x, y), 0xFF000000UL | (unsigned long)c[0] << 16 | (unsigned long)c[1] << 8 | c[2]);
-				else
-					write16(texels + 2 * morton(x, y),
-						(long)(((unsigned long)(c[0] >> 3) << 11) | ((unsigned long)(c[1] >> 2) << 5) | (c[2] >> 3)));
-			}
-		}
-		memset(bitmap, 0, sizeof(*bitmap));
-		bitmap->signature = 'bitm';
-		bitmap->width = LIGHTMAP_ATLAS;
-		bitmap->height = LIGHTMAP_ATLAS;
-		bitmap->depth = 1;
-		bitmap->type = 0;
-		bitmap->format = texel_bytes == 4 ? 11 : 6;
-		bitmap->flags = 1;  /* (power of two) */
-		bitmap->cache_block_index = NONE;
-		bitmap->pixels_size = (long)((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes);
-		bitmap->base_address = texels;
-		texture_cache_hardware_format_make(bitmap, h2_world.atlas_hardware + a * texture_cache_hardware_format_size());
-		bitmap->hardware_format = h2_world.atlas_hardware + a * texture_cache_hardware_format_size();
-		h2_world.atlas_texels[a] = texels;
+		if (!world_atlas_close(build, a))
+			return FALSE;
 	}
 	h2_world.atlas_count = build->atlas_count;
 	return TRUE;
@@ -683,6 +748,9 @@ H2_ALIGN static void world_build_free(struct build *build)
 	}
 	free(build->materials);
 	free(build->world_decorator_pages);
+	page_tiles_free(build);
+	free(build->page_tiles);
+	free(build->page_order);
 	for (a = 0; a < build->atlas_count; a++)
 		window_free(build->atlases[a].rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
 	free(build->placed);
@@ -961,6 +1029,9 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 	build = calloc(1, offsetof(struct build, shaders) + WORLD_MAXIMUM_SHADERS * sizeof(struct shader));
 	if (!build)
 		return;
+	page_neutral_reset();
+	/* (the atlases' bitmaps' hardware formats, for those closed as they fill) */
+	h2_world.atlas_hardware = calloc(MAXIMUM_ATLASES, texture_cache_hardware_format_size());
 	memset(&result, 0, sizeof(result));
 	build->result = &result;
 	/* (the level's load keeps one open of its map and serves it to each
@@ -1088,8 +1159,12 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 		if (room)
 			platform_log("h2 world: the BSP's room: %lu of %lu KB used%s", h2_world.room_used / 1024, h2_world.room_size / 1024,
 				h2_world.room_contiguous ? ", read by the GPU where it is" : ", NOT in the contiguous window: the triangles copied");
-		platform_log("h2 world: %ld lightmap pages placed, %ld not%s%s", build->world_pages_placed, build->world_pages_not_placed,
-			build->world_pages_not_placed ? " - the first: " : "", build->world_pages_not_placed ? build->world_page_why : "");
+		platform_log("h2 world: %ld lightmap pages placed, %ld not%s%s; %lu ms decoding %lu MB of them, %lu ms into the atlas "
+			"(the threads' time together; %ld batches, %lu ms in all, %d workers)",
+			build->world_pages_placed, build->world_pages_not_placed, build->world_pages_not_placed ? " - the first: " : "",
+			build->world_pages_not_placed ? build->world_page_why : "", (unsigned long)(build->us_pages_read / 1000),
+			build->pages_bytes / (1024 * 1024), (unsigned long)(build->us_pages_convert / 1000), build->pages_batches,
+			(unsigned long)(build->us_pages_batches / 1000), halo_mt_workers());
 	}
 	if (!h2_world.loaded)
 		platform_log("h2 world: %s: its world not read (%s): the level's own drawn", name, result.why[0] ? result.why : why);
