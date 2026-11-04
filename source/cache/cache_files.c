@@ -652,8 +652,10 @@ void scenario_tags_unload(
 	read from it (port/linux/game/h2_texture_sidecar.c) */
 	{
 		extern void h2_texture_sidecar_unloaded(void);
+		extern void h2_texture_source_unloaded(void);
 
 		h2_texture_sidecar_unloaded();
+		h2_texture_source_unloaded();
 	}
 	/* port: the menus' live backdrop let go, ui.map's scenario as it was,
 	before the packs it was of (port/linux/game/menu_backdrop.c) */
@@ -2052,8 +2054,12 @@ long scenario_tags_load(
 			sidecar beside its file (port/linux/game/h2_texture_sidecar.c) */
 			{
 				extern void h2_texture_sidecar_map_loaded(char const *map_name);
+				extern void h2_texture_source_map_loaded(char const *map_name);
 
 				h2_texture_sidecar_map_loaded(stripped_scenario_name);
+				/* (port: and those left in MCC's textures.dat, read from
+				there - port/linux/game/h2_texture_source.c) */
+				h2_texture_source_map_loaded(stripped_scenario_name);
 			}
 			/* port: a Halo 2 level's large textures' bases resident, their
 			detail streamed (port/linux/game/h2_texture_stream.c) */
@@ -2061,6 +2067,11 @@ long scenario_tags_load(
 				extern void h2_texture_stream_map_loaded(char const *map_name);
 
 				h2_texture_stream_map_loaded(stripped_scenario_name);
+			}
+			{
+				extern void h2_texture_source_report(void);
+
+				h2_texture_source_report();
 			}
 			/* port: Halo 2's gravity on a Halo 2 level, Halo CE's on any
 			other map (port/linux/game/h2_player_physics.c) */
