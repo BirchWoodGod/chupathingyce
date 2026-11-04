@@ -64,10 +64,6 @@ void halo_d3d_buffer_in_place(const void *buffer, int in_place);
 instances' pages read */
 static boolean world_lightmaps_begun;
 
-/* the level's map, open from one BSP's read to the next (world_load) */
-static struct h2_cache *world_cache;
-static char world_cache_name[64], world_cache_directory[512];
-
 /* (the passes) the map's chunks let go between sections once they hold
 this much - the Vita's C heap, when it is nearly full (a switch during
 play); a section's tags are read again when touched (its neighbours'
@@ -76,18 +72,32 @@ trimming at 1 MB throughout) */
 enum
 {
 	WORLD_SEGMENTS_HELD_TIGHT = 1024 * 1024,
+	WORLD_SEGMENTS_HELD_SMALL = 2 * 1024 * 1024,
 	WORLD_SEGMENTS_HELD = 6 * 1024 * 1024,
-	WORLD_HEAP_TIGHT = 14 * 1024 * 1024
+	WORLD_HEAP_TIGHT = 14 * 1024 * 1024,
+	WORLD_HEAP_SMALL = 64 * 1024 * 1024
 };
 
 void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
 
+/* (a small C heap - the Vita's 48 MB - holds 2 MB of them; one nearly
+full, 1 MB; the PC's, 6 MB) */
 static void world_segments_trim(struct h2_cache *cache)
 {
-	unsigned long in_use = 0, capacity = 0;
+	unsigned long in_use = 0, capacity = 0, held = WORLD_SEGMENTS_HELD;
+	static int no_trim = -1;
 
+	/* (HALO_H2_WORLD_NO_TRIM=1, a test: the chunks kept through the read) */
+	if (no_trim < 0)
+		no_trim = getenv("HALO_H2_WORLD_NO_TRIM") && atoi(getenv("HALO_H2_WORLD_NO_TRIM"));
+	if (no_trim)
+		return;
 	platform_heap_usage(&in_use, &capacity);
-	h2_cache_trim_past(cache, capacity > in_use && capacity - in_use < WORLD_HEAP_TIGHT ? WORLD_SEGMENTS_HELD_TIGHT : WORLD_SEGMENTS_HELD);
+	if (capacity && capacity <= WORLD_HEAP_SMALL)
+		held = WORLD_SEGMENTS_HELD_SMALL;
+	if (capacity > in_use && capacity - in_use < WORLD_HEAP_TIGHT)
+		held = WORLD_SEGMENTS_HELD_TIGHT;
+	h2_cache_trim_past(cache, held);
 }
 
 /* the shaders a BSP's world may name (the build made for the read has
@@ -933,21 +943,11 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 		return;
 	memset(&result, 0, sizeof(result));
 	build->result = &result;
-	/* (the map kept open from one of the level's BSPs to the next, trimmed
-	to its tables between: opened again at a switch during play, it took
-	the C heap the play had little of) */
-	if (world_cache && (strcmp(world_cache_name, name) || strcmp(world_cache_directory, maps_directory)))
-	{
-		h2_cache_close(world_cache);
-		world_cache = NULL;
-	}
-	if (!world_cache)
-	{
-		world_cache = h2_cache_open(maps_directory, name, why, sizeof(why));
-		snprintf(world_cache_name, sizeof(world_cache_name), "%s", name);
-		snprintf(world_cache_directory, sizeof(world_cache_directory), "%s", maps_directory);
-	}
-	build->cache = world_cache;
+	/* (the level's load keeps one open of its map and serves it to each
+	module, and to the game thread's opens through the play while a user
+	holds it - the sounds do -, h2_cache.h: opened afresh at a switch during
+	play, the map took the C heap the play had little of) */
+	build->cache = h2_cache_open(maps_directory, name, why, sizeof(why));
 	if (!build->cache)
 	{
 		platform_log("h2 world: %s.map cannot be read: %s", name, why);
@@ -1075,6 +1075,7 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 		platform_log("h2 world: %s: its world not read (%s): the level's own drawn", name, result.why[0] ? result.why : why);
 	world_build_free(build);
 	h2_cache_trim(build->cache);
+	h2_cache_close(build->cache);
 	free(build);
 #if defined(HALO_VITA)
 	platform_memory_log("h2 world: done", name);

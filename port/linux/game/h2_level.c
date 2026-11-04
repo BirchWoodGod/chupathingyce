@@ -7400,6 +7400,9 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 	unsigned char *indices;
 	struct placed_page *p;
 	short a;
+	/* (MCC: the page decoded at 1/2^read_shift of its size, h2_cache's
+	own; the rest of the shift is averaged here) */
+	long read_shift = 0;
 
 	if (page < 0 || page >= build->page_count)
 		return page_neutral(build);
@@ -7420,15 +7423,41 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 	{
 		/* (MCC: the page is 32-bit, linear: its colours themselves, BGRA;
 		the indices are made up as an identity over a palette of them) */
-		unsigned long got;
-		unsigned char *bgra = read16(image + 0xC) == 11 ? h2_cache_texture_read(build->cache,
-			read32(image + IMAGE_REFERENCE(build)), read32(image + IMAGE_BYTES(build)), &got) : NULL;
+		unsigned long got = 0;
+		unsigned char *bgra = NULL;
 
-		if (!bgra || got < (unsigned long)w * h * 4)
+		if (read16(image + 0xC) == 11)
+		{
+			struct h2_cache_texture_options options;
+
+			/* (the page at the shift's size straight from the decode, its
+			pixels' room known: a campaign's 1024x1024 page is 4 MB whole,
+			grown in doublings - the Vita's C heap had no such run, and
+			Old Mombasa's world came out lit by the neutral patch) */
+			memset(&options, 0, sizeof(options));
+			while (read_shift < build->lightmap_shift && (w >> (read_shift + 1)) >= 1 && (h >> (read_shift + 1)) >= 1 &&
+				!((w | h) & ((2L << read_shift) - 1)))
+			{
+				read_shift++;
+			}
+			options.reduce_log2 = (int)read_shift;
+			options.width = (unsigned long)w;
+			options.height = (unsigned long)h;
+			options.expected = (unsigned long)(w >> read_shift) * (unsigned long)(h >> read_shift) * 4;
+			/* (the C heap's, not the window's: a level's map shared with the
+			sounds has their window allocator, and the PC's GL mirror
+			crashed under the window churn of a BSP switch during play) */
+			bgra = h2_cache_texture_read_options(build->cache, read32(image + IMAGE_REFERENCE(build)), read32(image + IMAGE_BYTES(build)),
+				&options, &got);
+		}
+		if (!bgra || got < (unsigned long)(w >> read_shift) * (unsigned long)(h >> read_shift) * 4)
 		{
 			free(bgra);
-			return page_not_placed(build, page, palette, !bgra ? "its pixels not read (textures.dat, or memory)" : "its pixels short");
+			return page_not_placed(build, page, palette, !bgra ? (read16(image + 0xC) == 11 ? "its pixels not read (textures.dat, or memory)" :
+				"not a 32-bit page") : "its pixels short");
 		}
+		w >>= read_shift;
+		h >>= read_shift;
 		indices = bgra;
 		colors = NULL;
 		if (getenv("HALO_H2_PAGE_STATS"))
@@ -7468,7 +7497,7 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 		/* the page at 1 / 2^shift of its size (HALO_H2_LIGHTMAP_SHIFT, 1 by
 		default: a quarter of the texels, what the Vita's texture memory
 		holds), each texel the average of the light of the square it covers */
-		long shift = build->lightmap_shift;
+		long shift = build->lightmap_shift - read_shift;
 		long sw = w >> shift, sh = h >> shift;
 		long m = w < h ? w : h;
 		long u, v;

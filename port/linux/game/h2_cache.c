@@ -143,6 +143,8 @@ struct h2_cache
 
 /* ---------- private code */
 
+H2_ALIGN static void segments_release_all(struct h2_cache *cache);
+
 H2_ALIGN static unsigned long read_le32(
 	unsigned char const *p)
 {
@@ -903,8 +905,17 @@ void h2_cache_keep_end(void)
 
 	kept.keeping = FALSE;
 	kept.window = FALSE;
-	if (kept.users <= 0)
+	/* (kept through the play, trimmed to its tables and the newest chunks
+	its users may still read (h2_cache_trim) - not the load's chunks sat in
+	the C heap -, until the next load's begin or another map's open: the
+	game thread's later opens of the map are served it - the world's reads
+	at a BSP switch during play (h2_world_load.inc), which opened afresh and
+	took the C heap the play had little of; its file handles stay open, the
+	Vita's few) */
+	if (kept.cache && !cache_share_enabled())
 		kept_release();
+	else if (kept.cache)
+		h2_cache_trim(kept.cache);
 	if (window)
 	{
 		platform_log("h2 cache: the load's MCC map opens: %ld fresh (%lu ms) and %ld served by the one kept, %lu chunks inflated, "
@@ -923,7 +934,7 @@ H2_ALIGN struct h2_cache *h2_cache_open(
 	unsigned long started;
 	boolean game_thread = halo_thread_index() == halo_game_thread_index();
 
-	if (kept.keeping && game_thread && kept.cache && !strcasecmp(kept.name, name) && !strcmp(kept.directory, maps_directory))
+	if (kept.cache && game_thread && cache_share_enabled() && !strcasecmp(kept.name, name) && !strcmp(kept.directory, maps_directory))
 	{
 		kept.users++;
 		kept.served++;
@@ -957,8 +968,14 @@ H2_ALIGN void h2_cache_close(
 	{
 		if (kept.users > 0)
 			kept.users--;
-		if (kept.users <= 0 && !kept.keeping)
+		/* (sharing on: kept through the play with no user too, h2_cache_keep_end) */
+		if (kept.users <= 0 && !kept.keeping && !cache_share_enabled())
 			kept_release();
+		/* (a user closing it while a module's memory is installed: its
+		segments let go with that memory's hooks, which go with it - the
+		C heap's from here, the module's window not read or freed after it) */
+		else if (cache->segment_alloc || cache->segment_free)
+			h2_cache_segment_memory(cache, NULL, NULL);
 		return;
 	}
 	if (cache && kept.window)
@@ -1291,7 +1308,7 @@ H2_ALIGN static void resource_read_complaint(char const *format, ...)
 	va_start(arguments, format);
 	vsnprintf(text, sizeof(text), format, arguments);
 	va_end(arguments);
-	platform_log("h2 cache: a raw resource not read: %s", text);
+	platform_log("h2 cache: %s", text);
 }
 
 H2_ALIGN boolean h2_cache_resource_read(
@@ -1324,7 +1341,8 @@ H2_ALIGN boolean h2_cache_resource_read(
 		once, so they do not hold memory for the build) */
 		if (!source || offset > source->whole_size || size > source->whole_size - offset)
 		{
-			resource_read_complaint(!source ? "the shared map %lu is not open" : "%lu bytes at %lu are past the map's %lu",
+			resource_read_complaint(!source ? "a raw resource not read: the shared map %lu is not open" :
+				"a raw resource not read: %lu bytes at %lu are past the map's %lu",
 				!source ? selector : size, offset, source ? source->whole_size : 0);
 			return FALSE;
 		}
@@ -1353,7 +1371,7 @@ H2_ALIGN boolean h2_cache_resource_read(
 			}
 			if (!chunk)
 			{
-				resource_read_complaint("no scratch chunk of %lu KB", (unsigned long)H2_MCC_CHUNK_SIZE / 1024);
+				resource_read_complaint("a raw resource not read: no scratch chunk of %lu KB", (unsigned long)H2_MCC_CHUNK_SIZE / 1024);
 				return FALSE;
 			}
 			while (done < size)
@@ -1382,7 +1400,7 @@ H2_ALIGN boolean h2_cache_resource_read(
 					}
 					if (got <= within)
 					{
-						resource_read_complaint("chunk %lu of %lu gave %lu bytes, %lu wanted", k, source->chunk_count, got, within + 1);
+						resource_read_complaint("a raw resource not read: chunk %lu of %lu gave %lu bytes, %lu wanted", k, source->chunk_count, got, within + 1);
 						return FALSE;
 					}
 					piece = got - within < size - done ? got - within : size - done;
@@ -1591,8 +1609,22 @@ H2_ALIGN static void *texture_read(
 		int status = Z_OK;
 		struct texture_sink k;
 
+		/* (textures.dat not open - an open that found no file handle free,
+		the Vita's few: tried again) */
+		if (!cache->textures)
+		{
+			char path[H2_CACHE_NAME_SIZE + 64];
+			char const *h2_resource_directory(char const *preferred, char const *file);
+
+			snprintf(path, sizeof(path), "%stextures.dat", h2_resource_directory(cache->directory, "textures.dat"));
+			cache->textures = fopen(path, "rb");
+		}
 		if (!cache->textures || reference == 0xFFFFFFFFUL || size < 8 || size > 64 * 1024 * 1024)
+		{
+			resource_read_complaint(!cache->textures ? "a texture not read: textures.dat is not open" :
+				"a texture not read: %lu bytes at %lu", size, reference);
 			return NULL;
+		}
 		memset(&k, 0, sizeof(k));
 		k.cache = cache;
 		k.window = window;
@@ -1611,6 +1643,7 @@ H2_ALIGN static void *texture_read(
 			}
 			if (options->expected && !sink_room(&k, options->expected))
 			{
+				resource_read_complaint("a texture not read: no memory for %lu KB of pixels", options->expected / 1024);
 				free(k.sums);
 				return NULL;
 			}
@@ -1618,6 +1651,8 @@ H2_ALIGN static void *texture_read(
 		entry = buffer_alloc(cache, window, size);
 		if (!entry || !file_read_at(cache->textures, reference, entry, size))
 		{
+			resource_read_complaint(!entry ? "a texture not read: no memory for its %lu KB entry" :
+				"a texture not read: %lu bytes at %lu not read from textures.dat", !entry ? size / 1024 : size, reference);
 			if (entry)
 				buffer_free(cache, window, entry);
 			if (k.out)
@@ -1687,6 +1722,16 @@ H2_ALIGN void *h2_cache_texture_read(
 	return texture_read(cache, reference, size, out_size, FALSE, NULL);
 }
 
+H2_ALIGN void *h2_cache_texture_read_options(
+	struct h2_cache *cache,
+	unsigned long reference,
+	unsigned long size,
+	struct h2_cache_texture_options const *options,
+	unsigned long *out_size)
+{
+	return texture_read(cache, reference, size, out_size, FALSE, options);
+}
+
 H2_ALIGN void *h2_cache_texture_read_window(
 	struct h2_cache *cache,
 	unsigned long reference,
@@ -1713,18 +1758,42 @@ H2_ALIGN short h2_cache_address_source(
 	return 0;
 }
 
+/* every segment of this cache let go (not the shared maps': theirs
+through h2_cache_segment_memory's own recursion) */
+H2_ALIGN static void segments_release_all(struct h2_cache *cache)
+{
+	long i;
+
+	for (i = 0; i < cache->segment_count; i++)
+		segment_release(cache, &cache->segments[i]);
+	cache->segment_count = 0;
+	cache->segment_last = -1;
+}
+
 H2_ALIGN void h2_cache_trim(
 	struct h2_cache *cache)
 {
 	long i;
 	short k;
 
+	long let_go;
+
 	if (!cache || !cache->mcc)
 		return;
-	for (i = 0; i < cache->segment_count; i++)
+	/* (the kept one, shared: its newest H2_MCC_SEGMENTS_KEPT stay, as its
+	budget's evictions leave them - what a user read last) */
+	let_go = cache->segment_count;
+	if (cache == kept.cache && kept.users > 0)
+		let_go = cache->segment_count > H2_MCC_SEGMENTS_KEPT ? cache->segment_count - H2_MCC_SEGMENTS_KEPT : 0;
+	if (!let_go)
+		return;
+	for (i = 0; i < let_go; i++)
 		segment_release(cache, &cache->segments[i]);
-	cache->segment_count = 0;
+	memmove(cache->segments, cache->segments + let_go, (size_t)(cache->segment_count - let_go) * sizeof(*cache->segments));
+	cache->segment_count -= let_go;
 	cache->segment_last = -1;
+	if (cache->segment_count)
+		return;
 	/* (and the chunk buffers, made again when next needed: a cache kept
 	open between a level's BSPs holds the C heap only for its tables) */
 	free(cache->compressed);
@@ -1891,6 +1960,12 @@ H2_ALIGN void h2_cache_segment_memory(
 
 	if (!cache)
 		return;
+	/* (its segments were made by the hooks it had - a kept cache's by a
+	module's, the HUD's or the sounds' memory in the level's window -: let
+	go before the hooks change, not freed by the wrong one later, nor read
+	after the window they lie in is reused) */
+	if ((cache->segment_alloc != segment_alloc || cache->segment_free != segment_free) && cache->segment_count)
+		segments_release_all(cache);
 	cache->segment_alloc = segment_alloc;
 	cache->segment_free = segment_free;
 	for (k = 0; k < H2_RESOURCE_FILES; k++)
