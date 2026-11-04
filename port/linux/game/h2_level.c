@@ -107,6 +107,8 @@ no NULL and which calloc is not: this file's memory is all its own) */
 heap's, not the C heap's - h2_build_heap.h) */
 #define H2_BUILD_HEAP_WRAP
 #include "h2_build_heap.h"
+#include "mt_pool.h"
+void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
 
 /* (the game's callers' stacks are aligned to 4 bytes, as the Xbox's were;
 this file's SSE moves want 16: every function realigns its own) */
@@ -655,6 +657,24 @@ struct build
 	was not */
 	long world_pages_placed, world_pages_not_placed;
 	char const *world_page_why;
+	/* (the read's cost) the pages' decodes from textures.dat and their
+	conversion into the atlas, microseconds; the pixels decoded, bytes */
+	unsigned long long us_pages_read, us_pages_convert;
+	unsigned long pages_bytes;
+	unsigned long long us_pages_batches;   /* (the batches' wall time, the workers' part in it) */
+	long pages_batches;
+	/* (the world read from the map) the lightmap pages decoded ahead on
+	the worker threads in batches (page_tile_take), in the order the BSP's
+	clusters and instances name them (page_order: page, palette pairs) */
+	struct page_tile *page_tiles;
+	long page_tile_count, page_tile_capacity;
+	long *page_order;
+	long page_order_count, page_order_next;
+	/* (page_texels_convert) each 8-bit value's light to the gamma, the
+	same powf the texel would get: a page decoded at the atlas's size has
+	256 possible values a channel */
+	float page_gamma_table[256];
+	boolean page_gamma_table_made;
 	boolean has_water;          /* (the sea: its height, its fog's colour) */
 	float water_height;
 	float water_fog_color[3];   /* (water_maps: index + 1, 0 not yet) */
@@ -7111,14 +7131,22 @@ H2_ALIGN static boolean lightmaps_begin(struct build *build)
 	return TRUE;
 }
 
+/* (h2_world_load.inc: the world read from the map closes a full atlas
+to its texels in place of the spill file) */
+H2_ALIGN static boolean world_atlas_closed(struct build *build, short a);
+
 H2_ALIGN static struct atlas *atlas_new(struct build *build)
 {
 	struct atlas *a;
 
 	if (build->atlas_count >= MAXIMUM_ATLASES)
 		return NULL;
-	/* (the one before is full: put in the spill file) */
-	if (build->atlas_count && spill_enabled() && build->atlases[build->atlas_count - 1].rgb)
+	/* (the world read from the map: the one before is full - its texels
+	made now, h2_world_load.inc; else put in the spill file) */
+	if (build->atlas_count && build->world_loading && build->atlases[build->atlas_count - 1].rgb &&
+		world_atlas_closed(build, (short)(build->atlas_count - 1)))
+		;
+	else if (build->atlas_count && spill_enabled() && build->atlases[build->atlas_count - 1].rgb)
 	{
 		struct atlas *full = &build->atlases[build->atlas_count - 1];
 
@@ -7221,10 +7249,22 @@ H2_ALIGN static unsigned long morton(unsigned long x, unsigned long y)
 }
 
 /* the neutral patch (a lit grey, for what has no lightmap) */
+static struct build *page_neutral_made_for;
+
+/* (h2_world_load.inc, before each read) the neutral patch made again for
+the next build: a build at the address of the last one's kept the last
+one's patch - placed in an atlas that is no more - and its geometry sampled
+whatever the new atlas holds there */
+H2_ALIGN static void page_neutral_reset(void)
+{
+	page_neutral_made_for = NULL;
+}
+
 H2_ALIGN static struct placed_page *page_neutral(struct build *build)
 {
 	static struct placed_page neutral;
-	static struct build *made_for;
+	struct build **made_for_pointer = &page_neutral_made_for;
+#define made_for (*made_for_pointer)
 
 	if (made_for != build)
 	{
@@ -7246,12 +7286,33 @@ H2_ALIGN static struct placed_page *page_neutral(struct build *build)
 		}
 		made_for = build;
 	}
+#undef made_for
 
 	return &neutral;
 }
 
 /* a texel of Halo 2's light (0..1 each) as this engine's lightmap atlas
 holds it */
+/* (lightmap_texel_write's rest, the gamma applied: the pages decoded at
+the atlas's size take their gamma from a table, page_texels_convert) */
+H2_ALIGN static void lightmap_texel_write_gamma_applied(struct build *build, float const *texel, unsigned char *out)
+{
+	float grey;
+	int k;
+
+	grey = 0.299f * texel[0] + 0.587f * texel[1] + 0.114f * texel[2];
+	for (k = 0; k < 3; k++)
+	{
+		float value = (grey + (texel[k] - grey) * build->lightmap_saturation) * build->lightmap_scale;
+
+		if (value < 0.0f)
+			value = 0.0f;
+		if (value > 1.0f)
+			value = 1.0f;
+		out[k] = (unsigned char)(sqrtf(value) * 255.0f + 0.5f);
+	}
+}
+
 H2_ALIGN static void lightmap_texel_write(struct build *build, float *texel, unsigned char *out)
 {
 	float grey;
@@ -7392,6 +7453,294 @@ H2_ALIGN static struct placed_page *page_not_placed(struct build *build, long pa
 	return page_neutral(build);
 }
 
+H2_ALIGN static unsigned long long microseconds_now(void);
+
+/* ---------- the lightmap pages decoded ahead, on the worker threads
+
+An MCC page is decoded from textures.dat at the atlas's size and turned into
+this engine's texels (lightmap_texel_write) - Old Mombasa's first BSP has 541
+of them, 6.75 of its 7.9 s on Vita3K - on the pool's workers and the caller
+together (mt_pool.h), a batch at a time, in the order the BSP's clusters and
+instances ask for them; page_place takes each tile and lays it in the atlas
+where it would have. The texels are the same bytes as decoded one by one:
+the same code, each page's its own. */
+struct page_tile
+{
+	long page, palette;
+	unsigned long reference, bytes;
+	long w, h;                  /* the page's size */
+	long tile_w, tile_h;        /* the tile's (the page at the atlas's size) */
+	unsigned char *rgb;         /* the tile's texels, 3 bytes each, or NULL */
+	boolean header_good;        /* (a 32-bit page: decoded) */
+	boolean good;
+	char const *why;
+	unsigned long long us_read, us_convert;
+};
+
+/* bgra (w x h, MCC's) turned into the texels of a tile sw x sh, each the
+average of the light of the 2^shift square it covers: page_place's own
+arithmetic, in its order */
+H2_ALIGN static boolean page_texels_convert(struct build *build, unsigned char const *bgra, long w, long h, long shift,
+	unsigned char *out, long sw, long sh)
+{
+	float *light;
+	long u, v;
+
+	/* (the page at the atlas's size already, the classic tier: each
+	texel one 8-bit value a channel over 255 - its light to the gamma from
+	the table, the same bytes as powf each: three powf a texel were the
+	cost, 6 of Old Mombasa's 7.9 s on Vita3K) */
+	if (shift == 0 && build->page_gamma_table_made && h2_lighting_tier() != _h2_lighting_tier_h2 && w == sw && h == sh)
+	{
+		for (v = 0; v < h; v++)
+		{
+			for (u = 0; u < w; u++)
+			{
+				unsigned char const *c = bgra + 4 * ((unsigned long)v * w + u);
+				float texel[3];
+
+				texel[0] = build->page_gamma_table[c[2]];
+				texel[1] = build->page_gamma_table[c[1]];
+				texel[2] = build->page_gamma_table[c[0]];
+				lightmap_texel_write_gamma_applied(build, texel, out + 3 * (v * w + u));
+			}
+		}
+		return TRUE;
+	}
+	light = calloc((unsigned long)sw * sh * 3, sizeof(float));
+	if (!light)
+		return FALSE;
+	for (v = 0; v < h; v++)
+	{
+		for (u = 0; u < w; u++)
+		{
+			unsigned char const *c = bgra + 4 * ((unsigned long)v * w + u);
+			float *o = light + 3 * ((v >> shift) * sw + (u >> shift));
+			int k;
+
+			for (k = 0; k < 3; k++)
+				o[k] += (float)c[2 - k] / 255.0f;
+		}
+	}
+	for (v = 0; v < sh; v++)
+	{
+		for (u = 0; u < sw; u++)
+		{
+			float *texel = light + 3 * (v * sw + u);
+			int k;
+
+			for (k = 0; k < 3; k++)
+				texel[k] /= (float)(1 << (2 * shift));
+			lightmap_texel_write(build, texel, out + 3 * (v * sw + u));
+		}
+	}
+	free(light);
+	return TRUE;
+}
+
+/* (the pool's) one tile decoded and converted */
+H2_ALIGN static void page_tile_job(void *context, long index)
+{
+	struct build *build = context;
+	struct page_tile *t = &build->page_tiles[index];
+	struct h2_cache_texture_options options;
+	unsigned long got = 0, reduced;
+	unsigned char *bgra;
+	long read_shift = 0, shift, rw, rh;
+	unsigned long long started;
+
+	if (!t->header_good)
+		return;
+	memset(&options, 0, sizeof(options));
+	while (read_shift < build->lightmap_shift && (t->w >> (read_shift + 1)) >= 1 && (t->h >> (read_shift + 1)) >= 1 &&
+		!((t->w | t->h) & ((2L << read_shift) - 1)))
+	{
+		read_shift++;
+	}
+	rw = t->w >> read_shift;
+	rh = t->h >> read_shift;
+	reduced = (unsigned long)rw * (unsigned long)rh * 4;
+	options.reduce_log2 = (int)read_shift;
+	options.width = (unsigned long)t->w;
+	options.height = (unsigned long)t->h;
+	options.expected = reduced;
+	started = microseconds_now();
+	bgra = h2_cache_texture_read_options(build->cache, t->reference, t->bytes, &options, &got);
+	t->us_read = microseconds_now() - started;
+	if (!bgra || got < reduced)
+	{
+		free(bgra);
+		t->why = !bgra ? "its pixels not read (textures.dat, or memory)" : "its pixels short";
+		return;
+	}
+	started = microseconds_now();
+	shift = build->lightmap_shift - read_shift;
+	t->tile_w = rw >> shift;
+	t->tile_h = rh >> shift;
+	if (t->tile_w < 1)
+		t->tile_w = 1;
+	if (t->tile_h < 1)
+		t->tile_h = 1;
+	t->rgb = malloc((unsigned long)t->tile_w * t->tile_h * 3);
+	if (!t->rgb || !page_texels_convert(build, bgra, rw, rh, shift, t->rgb, t->tile_w, t->tile_h))
+	{
+		free(t->rgb);
+		t->rgb = NULL;
+		t->why = "no memory for its light";
+	}
+	else
+		t->good = TRUE;
+	free(bgra);
+	t->us_convert = microseconds_now() - started;
+}
+
+H2_ALIGN static void page_tiles_free(struct build *build)
+{
+	long i;
+
+	for (i = 0; i < build->page_tile_count; i++)
+		free(build->page_tiles[i].rgb);
+	build->page_tile_count = 0;
+}
+
+/* how many pages a batch holds: one a core on a small C heap (the Vita's),
+one when it is nearly full, else a dozen (HALO_H2_PAGE_BATCH sets any) */
+H2_ALIGN static long page_tile_batch(void)
+{
+	unsigned long in_use = 0, capacity = 0;
+	char const *setting = getenv("HALO_H2_PAGE_BATCH");
+
+	if (setting)
+		return atol(setting) > 0 ? atol(setting) : 1;
+	platform_heap_usage(&in_use, &capacity);
+	if (capacity && capacity > in_use && capacity - in_use < 10UL * 1024UL * 1024UL)
+		return 1;
+	if (capacity && capacity <= 64UL * 1024UL * 1024UL)
+		return halo_mt_workers() + 1;
+	return 12;
+}
+
+/* whether a page is placed already (its tile not wanted again) */
+H2_ALIGN static boolean page_is_placed(struct build const *build, long page, long palette)
+{
+	long i;
+
+	for (i = 0; i < build->placed_count; i++)
+	{
+		if (build->placed[i].page == page && build->placed[i].palette == palette)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+H2_ALIGN static void page_tile_header(struct build *build, struct page_tile *t, long page, long palette)
+{
+	unsigned char const *image = h2_cache_at(build->cache, build->pages + IMAGE_SIZE(build) * page, IMAGE_SIZE(build));
+
+	memset(t, 0, sizeof(*t));
+	t->page = page;
+	t->palette = palette;
+	if (!image)
+	{
+		t->why = "its page not read";
+		return;
+	}
+	t->w = (unsigned short)read16(image + 4);
+	t->h = (unsigned short)read16(image + 6);
+	t->reference = read32(image + IMAGE_REFERENCE(build));
+	t->bytes = read32(image + IMAGE_BYTES(build));
+	if (read16(image + 0xC) != 11)
+		t->why = "not a 32-bit page";
+	else if (t->w <= 0 || t->h <= 0 || t->w > LIGHTMAP_ATLAS || t->h > LIGHTMAP_ATLAS || (t->w & (t->w - 1)) || (t->h & (t->h - 1)))
+		t->why = "not a power-of-two page";
+	else
+		t->header_good = TRUE;
+}
+
+/* the tile of a page: the batch's, or a new batch decoded now - this page
+first, then the next of the BSP's order not placed yet */
+H2_ALIGN static struct page_tile *page_tile_take(struct build *build, long page, long palette)
+{
+	long i, batch = page_tile_batch();
+
+	for (i = 0; i < build->page_tile_count; i++)
+	{
+		if (build->page_tiles[i].page == page && build->page_tiles[i].palette == palette)
+			return &build->page_tiles[i];
+	}
+	page_tiles_free(build);
+	if (build->page_tile_capacity < batch)
+	{
+		struct page_tile *grown = realloc(build->page_tiles, (size_t)batch * sizeof(*grown));
+
+		if (!grown)
+			batch = build->page_tile_capacity;
+		else
+		{
+			build->page_tiles = grown;
+			build->page_tile_capacity = batch;
+		}
+	}
+	if (batch < 1)
+		return NULL;
+	page_tile_header(build, &build->page_tiles[0], page, palette);
+	build->page_tile_count = 1;
+	while (build->page_tile_count < batch && build->page_order && build->page_order_next < build->page_order_count)
+	{
+		long next_page = build->page_order[2 * build->page_order_next];
+		long next_palette = build->page_order[2 * build->page_order_next + 1];
+
+		build->page_order_next++;
+		/* (page_place's own palette: 0 for one it has not) */
+		if (next_palette < 0 || (unsigned long)next_palette >= build->palette_count)
+			next_palette = 0;
+		if ((next_page == page && next_palette == palette) || next_page < 0 || next_page >= build->page_count ||
+			page_is_placed(build, next_page, next_palette))
+		{
+			continue;
+		}
+		for (i = 0; i < build->page_tile_count; i++)
+		{
+			if (build->page_tiles[i].page == next_page && build->page_tiles[i].palette == next_palette)
+				break;
+		}
+		if (i < build->page_tile_count)
+			continue;
+		page_tile_header(build, &build->page_tiles[build->page_tile_count++], next_page, next_palette);
+	}
+	/* (the gamma table, once: what lightmap_texel_write does to a texel
+	of one value over 255 - a float sum of one term, divided by one) */
+	if (!build->page_gamma_table_made)
+	{
+		for (i = 0; i < 256; i++)
+		{
+			float texel = 0.0f;
+
+			texel += (float)i / 255.0f;
+			texel /= (float)(1 << 0);
+			build->page_gamma_table[i] = build->lightmap_gamma != 1.0f ? powf(texel, build->lightmap_gamma) : texel;
+		}
+		build->page_gamma_table_made = TRUE;
+	}
+	{
+		unsigned long long started = microseconds_now();
+
+		halo_mt_run(build->page_tile_count, page_tile_job, build);
+		build->us_pages_batches += microseconds_now() - started;
+		build->pages_batches++;
+	}
+	for (i = 0; i < build->page_tile_count; i++)
+	{
+		struct page_tile const *t = &build->page_tiles[i];
+
+		build->us_pages_read += t->us_read;
+		build->us_pages_convert += t->us_convert;
+		if (t->header_good)
+			build->pages_bytes += (unsigned long)t->w * (unsigned long)t->h * 4;
+	}
+	return &build->page_tiles[0];
+}
+
 H2_ALIGN static struct placed_page *page_place(struct build *build, long page, long palette)
 {
 	long i, x, y, w, h;
@@ -7421,66 +7770,26 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 		return page_neutral(build);
 	if (h2_cache_is_mcc(build->cache))
 	{
-		/* (MCC: the page is 32-bit, linear: its colours themselves, BGRA;
-		the indices are made up as an identity over a palette of them) */
-		unsigned long got = 0;
-		unsigned char *bgra = NULL;
+		/* (MCC: the page is 32-bit, linear, its colours themselves, BGRA:
+		decoded ahead at the atlas's size, with the next pages, on the
+		worker threads - page_tile_take - and laid in the atlas here) */
+		struct page_tile *tile = page_tile_take(build, page, palette);
+		long v;
 
-		if (read16(image + 0xC) == 11)
-		{
-			struct h2_cache_texture_options options;
-
-			/* (the page at the shift's size straight from the decode, its
-			pixels' room known: a campaign's 1024x1024 page is 4 MB whole,
-			grown in doublings - the Vita's C heap had no such run, and
-			Old Mombasa's world came out lit by the neutral patch) */
-			memset(&options, 0, sizeof(options));
-			while (read_shift < build->lightmap_shift && (w >> (read_shift + 1)) >= 1 && (h >> (read_shift + 1)) >= 1 &&
-				!((w | h) & ((2L << read_shift) - 1)))
-			{
-				read_shift++;
-			}
-			options.reduce_log2 = (int)read_shift;
-			options.width = (unsigned long)w;
-			options.height = (unsigned long)h;
-			options.expected = (unsigned long)(w >> read_shift) * (unsigned long)(h >> read_shift) * 4;
-			/* (the C heap's, not the window's: a level's map shared with the
-			sounds has their window allocator, and the PC's GL mirror
-			crashed under the window churn of a BSP switch during play) */
-			bgra = h2_cache_texture_read_options(build->cache, read32(image + IMAGE_REFERENCE(build)), read32(image + IMAGE_BYTES(build)),
-				&options, &got);
-		}
-		if (!bgra || got < (unsigned long)(w >> read_shift) * (unsigned long)(h >> read_shift) * 4)
-		{
-			free(bgra);
-			return page_not_placed(build, page, palette, !bgra ? (read16(image + 0xC) == 11 ? "its pixels not read (textures.dat, or memory)" :
-				"not a 32-bit page") : "its pixels short");
-		}
-		w >>= read_shift;
-		h >>= read_shift;
-		indices = bgra;
+		if (!tile || !tile->good)
+			return page_not_placed(build, page, palette, tile && tile->why ? tile->why : "no batch of tiles");
+		w = tile->tile_w;
+		h = tile->tile_h;
+		a = atlas_place(build, w, h, &x, &y);
+		if (a == NONE)
+			return page_not_placed(build, page, palette, "no room in an atlas");
+		for (v = 0; v < h; v++)
+			memcpy(build->atlases[a].rgb + 3 * ((y + v) * LIGHTMAP_ATLAS + x), tile->rgb + 3 * v * w, (size_t)(3 * w));
+		free(tile->rgb);
+		tile->rgb = NULL;
+		tile->good = FALSE;
+		indices = NULL;
 		colors = NULL;
-		if (getenv("HALO_H2_PAGE_STATS"))
-		{
-			unsigned long hist[4] = { 0 }, sum[4] = { 0 }, n = (unsigned long)w * h, q;
-			unsigned char amin = 255, amax = 0;
-
-			for (q = 0; q < n; q++)
-			{
-				unsigned char const *c = bgra + 4 * q;
-				int b;
-
-				for (b = 0; b < 4; b++)
-					sum[b] += c[b];
-				if (c[3] < amin)
-					amin = c[3];
-				if (c[3] > amax)
-					amax = c[3];
-			}
-			platform_log("h2 level: page %ld %ldx%ld rgb mean %.3f %.3f %.3f alpha %.3f (%d..%d)", (long)page, (long)w, (long)h,
-				sum[2] / 255.0f / n, sum[1] / 255.0f / n, sum[0] / 255.0f / n, sum[3] / 255.0f / n, amin, amax);
-			(void)hist;
-		}
 	}
 	else
 	{
@@ -7493,6 +7802,7 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 			return page_not_placed(build, page, palette, !indices ? "no memory for its indices" : "its indices not read");
 		}
 	}
+	if (indices)
 	{
 		/* the page at 1 / 2^shift of its size (HALO_H2_LIGHTMAP_SHIFT, 1 by
 		default: a quarter of the texels, what the Vita's texture memory
@@ -7502,6 +7812,7 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 		long m = w < h ? w : h;
 		long u, v;
 		float *light;
+		unsigned long long started = microseconds_now();
 
 		if (sw < 1)
 			sw = 1;
@@ -7520,9 +7831,11 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 			for (u = 0; u < w; u++)
 			{
 				/* the Xbox's swizzle: square tiles of the smaller side, each in
-				Morton order (x in the even bits), laid out one after another */
-				unsigned long index = (unsigned long)(u / m + (v / m) * (w / m)) * m * m + morton(u % m, v % m);
-				unsigned char const *c = colors ? colors + 4 * indices[index] : indices + 4 * ((unsigned long)v * w + u);
+				Morton order (x in the even bits), laid out one after another
+				(MCC's pages are linear: no swizzle worked out for them) */
+				unsigned char const *c = colors ?
+					colors + 4 * indices[(unsigned long)(u / m + (v / m) * (w / m)) * m * m + morton(u % m, v % m)] :
+					indices + 4 * ((unsigned long)v * w + u);
 				float *out = light + 3 * ((v >> shift) * sw + (u >> shift));
 				int k;
 
@@ -7547,6 +7860,7 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 		free(light);
 		w = sw;
 		h = sh;
+		build->us_pages_convert += microseconds_now() - started;
 	}
 	free(indices);
 	if (build->placed_count >= build->placed_capacity)
@@ -13244,8 +13558,13 @@ H2_ALIGN static void decorators_add(struct build *build)
 					}
 					x = cell_index % columns;
 					y = cell_index / columns;
-					out = build->atlases[page.atlas].rgb + 3 * ((page.y + y) * LIGHTMAP_ATLAS + page.x + x);
-					lightmap_texel_write(build, texel, out);
+					/* (the world read from the map, its second pass: the row's
+					texels are there from the first, its atlas closed maybe) */
+					if (!build->world_placing && build->atlases[page.atlas].rgb)
+					{
+						out = build->atlases[page.atlas].rgb + 3 * ((page.y + y) * LIGHTMAP_ATLAS + page.x + x);
+						lightmap_texel_write(build, texel, out);
+					}
 					lu = ((float)x + 0.5f) / (float)columns;
 					lv = ((float)y + 0.5f) / (float)rows;
 					if (type != 0)
