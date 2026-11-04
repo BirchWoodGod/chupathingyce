@@ -1968,6 +1968,15 @@ long scenario_tags_load(
 					h2_hud_mp_preload();
 				}
 			}
+			/* port: a Halo 2 level's weapons' dual wielding, recoil and
+			overheated heat loss, from its Halo 2 map, whether the level was
+			made in this session or loaded from its file
+			(port/linux/game/h2_weapons.c) */
+			{
+				extern void h2_weapon_fields_map_loaded(char const *map_name);
+
+				h2_weapon_fields_map_loaded(stripped_scenario_name);
+			}
 #endif
 		}
 		/* port: a map refused is closed for the next to open */

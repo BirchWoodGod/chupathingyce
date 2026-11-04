@@ -38,4 +38,9 @@ struct h2_weapon_fields
 or no Halo 2 level is being played */
 struct h2_weapon_fields const *h2_weapon_fields_get(long definition_index);
 
+/* (cache_files.c, as a map's tags load) the loaded Halo 2 level's weapons'
+fields read from its MCC map (port/linux/game/h2_weapons.c); without it
+(HALO_H2_WEAPON_FIELDS_READER=0) only a level made in this session has them */
+void h2_weapon_fields_map_loaded(char const *map_name);
+
 #endif
