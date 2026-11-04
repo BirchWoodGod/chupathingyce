@@ -1422,7 +1422,11 @@ def h2_plan(path: str, levels: Sequence[H2Level], xbox_kit: bool = True) -> H2Pl
     table = _find_child(fonts, H2_FONT_TABLE) if fonts and os.path.isdir(fonts) else None
     font = h2_font_file_named(table) if table else ""
     if table and font and _find_child(fonts, font):
-        take_font = [(table, H2_FONT_TABLE), (_find_child(fonts, font), font)]
+        # (every font the table names - the HUD's, and the pause menu's Handel Gothic and Conduit
+        # (the table's third and tenth lines): with the HUD's alone the pause menu's words were
+        # missing in game)
+        take_font = [(table, H2_FONT_TABLE)] + [(_find_child(fonts, name), name) for name in h2_font_files_named(table)
+                                                  if _find_child(fonts, name)]
         for source, name in take_font:
             if os.path.isfile(source) and not os.path.islink(source) and 0 < os.path.getsize(source) <= H2_FONT_MAXIMUM:
                 files.append(MccFile(source, STAGING_H2_FONTS + (name,), os.path.getsize(source), "font"))
@@ -1444,6 +1448,26 @@ def h2_font_file_named(table: str) -> str:
         return check_name(name) if name and "/" not in name and "\\" not in name and ".." not in name else ""
     except InstallerError:
         return ""
+
+
+def h2_font_files_named(table: str) -> List[str]:
+    """Every font file the font table names (one a line, in the order of the
+    table, each once), the plain file names only."""
+    try:
+        with open(table, "rb") as reader:
+            lines = reader.read(4096).decode("latin-1").splitlines()
+    except OSError:
+        return []
+    names: List[str] = []
+    for line in lines:
+        name = line.strip()
+        if not name or "/" in name or "\\" in name or ".." in name or name in names:
+            continue
+        try:
+            names.append(check_name(name))
+        except InstallerError:
+            continue
+    return names
 
 
 def _place_file(item: MccFile, destination: str, progress: Progress, done: int, total: int,

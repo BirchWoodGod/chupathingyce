@@ -296,6 +296,23 @@ H2_ALIGN static boolean h2m_fonts_directory(struct build *build, char *out, long
 			snprintf(out, (size_t)out_size, "%s", host);
 			return TRUE;
 		}
+		/* (the Vita's insider app: its own folder has no font, the stable app's - where
+		Setup sends it - is only read, HALO_READ_FALLBACK) */
+		{
+			extern int xbox_files_read_fallback_directory(const char *host_directory, char *out, unsigned long out_size);
+			char other[1024];
+
+			if (xbox_files_read_fallback_directory(host, other, sizeof(other)))
+			{
+				snprintf(resolved, sizeof(resolved), "%s/font_table.txt", other);
+				if ((file = fopen(resolved, "rb")) != NULL)
+				{
+					fclose(file);
+					snprintf(out, (size_t)out_size, "%s", other);
+					return TRUE;
+				}
+			}
+		}
 	}
 	snprintf(guest, sizeof(guest), "%s%s.map", h2_level_maps_directory(), h2_cache_name(build->cache));
 	host[0] = 0;
