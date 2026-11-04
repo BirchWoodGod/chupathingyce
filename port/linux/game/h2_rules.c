@@ -126,6 +126,8 @@ enum
 	H2_RULES_INFLUENCES = 0x80,
 	/* (Halo 2's teleporter keys, 0..15: teleporters_initialize) */
 	H2_RULES_TELEPORTERS = 16,
+	/* (MCC's netgame equipment read for its angles: Halo 2's most is 100) */
+	H2_RULES_ITEM_ANGLES = 128,
 	/* (game_engine.c's _multiplayer_sound_teleporter_activate, which
 	h2_sound.c plays as Halo 2's teleporter_activate) */
 	H2_RULES_TELEPORTER_SOUND = 0x1B,
@@ -256,6 +258,16 @@ static struct
 	boolean teleported[H2_RULES_PLAYERS];
 	real_point3d death_position[H2_RULES_PLAYERS];
 	long spawn_logs;
+	/* MCC's netgame equipment's places and three angles, read as the map
+	loads: an item of a level made before the builder put them in its
+	padding (builder 272's 'ORI1') takes them from here, by its place -
+	a fix made at load, no level made again (h2_level.h's rule) */
+	long item_angle_count;
+	struct
+	{
+		real_point3d position;
+		real yaw, pitch, roll;
+	} item_angles[H2_RULES_ITEM_ANGLES];
 } h2_rules;
 
 /* ---------- private code: reading the level's Halo 2 map */
@@ -425,6 +437,34 @@ static long h2_rules_read_zones(struct h2_cache *cache, unsigned long block, str
 
 /* the scenario's spawn data (0x318): its heights over the globals', its
 overloads of the influence types, its static respawn and initial zones */
+/* MCC's scenario's netgame equipment (0x120, 0x90 each): each one's place
+(0x40) and yaw, pitch and roll (0x4C, 0x50, 0x54), for h2_item_spawn */
+static void h2_rules_read_item_angles(struct h2_cache *cache)
+{
+	struct h2_cache_tag scenario;
+	unsigned long items;
+	long count = 0, k;
+
+	h2_rules.item_angle_count = 0;
+	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + 0x120, 0x90, &count, &items))
+	{
+		return;
+	}
+	for (k = 0; k < count && h2_rules.item_angle_count < H2_RULES_ITEM_ANGLES; k++)
+	{
+		unsigned long h = items + 0x90 * (unsigned long)k;
+		long a = h2_rules.item_angle_count++;
+
+		h2_rules.item_angles[a].position.x = h2_rules_real(cache, h + 0x40);
+		h2_rules.item_angles[a].position.y = h2_rules_real(cache, h + 0x44);
+		h2_rules.item_angles[a].position.z = h2_rules_real(cache, h + 0x48);
+		h2_rules.item_angles[a].yaw = h2_rules_real(cache, h + 0x4C);
+		h2_rules.item_angles[a].pitch = h2_rules_real(cache, h + 0x50);
+		h2_rules.item_angles[a].roll = h2_rules_real(cache, h + 0x54);
+	}
+}
+
 static void h2_rules_read_scenario(struct h2_cache *cache)
 {
 	struct h2_cache_tag scenario;
@@ -913,9 +953,26 @@ static long h2_item_spawn(struct scenario_netgame_equipment const *equipment)
 	{
 		byte const *h2 = (byte const *)equipment;
 
-		if (*(unsigned long const *)(h2 + 0x28) == 0x4F524931UL)
+		boolean marked = *(unsigned long const *)(h2 + 0x28) == 0x4F524931UL;
+		float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
+		long a;
+
+		if (marked)
+			yaw = *(float const *)(h2 + 0x1C), pitch = *(float const *)(h2 + 0x20), roll = *(float const *)(h2 + 0x24);
+		/* (a level made before: the angles of MCC's item at its place, read
+		as the map loaded - the same three the builder writes now) */
+		for (a = 0; !marked && a < h2_rules.item_angle_count; a++)
 		{
-			float yaw = *(float const *)(h2 + 0x1C), pitch = *(float const *)(h2 + 0x20), roll = *(float const *)(h2 + 0x24);
+			if (fabsf(h2_rules.item_angles[a].position.x - equipment->position.x) < 0.001f &&
+				fabsf(h2_rules.item_angles[a].position.y - equipment->position.y) < 0.001f &&
+				fabsf(h2_rules.item_angles[a].position.z - equipment->position.z) < 0.001f)
+			{
+				yaw = h2_rules.item_angles[a].yaw, pitch = h2_rules.item_angles[a].pitch, roll = h2_rules.item_angles[a].roll;
+				marked = TRUE;
+			}
+		}
+		if (marked)
+		{
 			float cy = (float)cos(yaw), sy = (float)sin(yaw), cp = (float)cos(pitch), sp = (float)sin(pitch);
 			real_vector3d f, u, l;
 			float cr = (float)cos(roll), sr = (float)sin(roll);
@@ -927,6 +984,10 @@ static long h2_item_spawn(struct scenario_netgame_equipment const *equipment)
 			placement.up.i = u.i * cr + l.i * sr;
 			placement.up.j = u.j * cr + l.j * sr;
 			placement.up.k = u.k * cr + l.k * sr;
+			h2_rules_item_log("h2 rules: item at %.2f %.2f %.2f turned (%s): forward %.3f %.3f %.3f up %.3f %.3f %.3f",
+				equipment->position.x, equipment->position.y, equipment->position.z,
+				*(unsigned long const *)(h2 + 0x28) == 0x4F524931UL ? "the level's angles" : "MCC's map's angles",
+				f.i, f.j, f.k, placement.up.i, placement.up.j, placement.up.k);
 		}
 	}
 	object_index = object_new(&placement);
@@ -1177,6 +1238,7 @@ void h2_rules_map_loaded(
 	}
 	h2_rules.respawn_zone_count = h2_rules.initial_zone_count = 0;
 	h2_rules_read_scenario(cache);
+	h2_rules_read_item_angles(cache);
 	/* (its territories: h2_territories.c) */
 	h2_territories_map_loaded(cache, map_name);
 	if (shared)
