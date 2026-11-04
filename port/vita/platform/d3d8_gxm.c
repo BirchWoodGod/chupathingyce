@@ -9315,7 +9315,8 @@ int halo_native_patch(unsigned long handle, const struct halo_native_draw *nativ
 		}
 		record->draw.indices = copy;
 	}
-	record->draw.index_count = indices ? index_count : record->draw.index_count;
+	/* (no indices: the record's own kept; with a count, that count of them) */
+	record->draw.index_count = indices || index_count ? index_count : record->draw.index_count;
 	layer_leave();
 	return 1;
 }
