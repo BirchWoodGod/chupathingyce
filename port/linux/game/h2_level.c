@@ -16295,6 +16295,59 @@ a side (b's size, levels and format changed to theirs), in *pixels (the
 memory window's: window_free) and *bytes; FALSE if they cannot be read */
 H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b, unsigned long limit, unsigned char **pixels,
 	unsigned long *bytes);
+
+/* an MCC bitmap's dimensions as the level keeps it: no more than limit a
+side - its levels bigger than that skipped (options->skip bytes, its mips
+fewer), a single 32-bit level too big averaged down (options->reduce_log2;
+*reduced) - b's width, height and mipmaps those of what is kept
+(bitmap_pixels_made reads so; h2_effects.c's maker sizes the sprite
+sheets so before it writes their particles) */
+H2_ALIGN static void bitmap_limit_dimensions(struct build const *build, struct bitmap *b, unsigned long limit,
+	struct h2_cache_texture_options *options, boolean *reduced)
+{
+	struct h2_cache_texture_options own;
+
+	if (!options)
+	{
+		memset(&own, 0, sizeof(own));
+		options = &own;
+	}
+	if (reduced)
+		*reduced = FALSE;
+	if (h2_cache_is_mcc(build->cache) && b->type != 2 && !getenv("HALO_H2_NO_PRESKIP"))
+	{
+
+		while ((b->width > limit || b->height > limit) && b->width > 4 && b->height > 4 && b->mipmaps > 0)
+		{
+			unsigned long w = b->width, h = b->height;
+
+			options->skip += b->format == 14 ? ((w + 3) / 4) * ((h + 3) / 4) * 8 :
+				b->format == 15 || b->format == 16 ? ((w + 3) / 4) * ((h + 3) / 4) * 16 :
+				b->format == 10 || b->format == 11 ? w * h * 4 :
+				b->format == 3 || b->format == 6 || b->format == 8 || b->format == 9 ? w * h * 2 : w * h;
+			b->width = (unsigned short)(w / 2);
+			b->height = (unsigned short)(h / 2);
+			b->mipmaps--;
+		}
+		if ((b->width > limit || b->height > limit) && b->mipmaps == 0 && (b->format == 10 || b->format == 11) &&
+			!((b->width | b->height) & 1))
+		{
+			options->width = b->width;
+			options->height = b->height;
+			while ((b->width > limit || b->height > limit) && b->width >= 2 && b->height >= 2 &&
+				!(options->width & ((2UL << options->reduce_log2) - 1)) && !(options->height & ((2UL << options->reduce_log2) - 1)))
+			{
+				options->reduce_log2++;
+				b->width = (unsigned short)(b->width / 2);
+				b->height = (unsigned short)(b->height / 2);
+			}
+			options->expected = (unsigned long)b->width * b->height * 4;
+			if (reduced)
+				*reduced = options->reduce_log2 > 0;
+		}
+	}
+}
+
 H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, unsigned long limit, unsigned char **pixels,
 	unsigned long *bytes)
 {
@@ -16324,37 +16377,7 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 		struct h2_cache_texture_options options;
 
 		memset(&options, 0, sizeof(options));
-		if (h2_cache_is_mcc(build->cache) && b->type != 2 && !getenv("HALO_H2_NO_PRESKIP"))
-		{
-
-			while ((b->width > limit || b->height > limit) && b->width > 4 && b->height > 4 && b->mipmaps > 0)
-			{
-				unsigned long w = b->width, h = b->height;
-
-				options.skip += b->format == 14 ? ((w + 3) / 4) * ((h + 3) / 4) * 8 :
-					b->format == 15 || b->format == 16 ? ((w + 3) / 4) * ((h + 3) / 4) * 16 :
-					b->format == 10 || b->format == 11 ? w * h * 4 :
-					b->format == 3 || b->format == 6 || b->format == 8 || b->format == 9 ? w * h * 2 : w * h;
-				b->width = (unsigned short)(w / 2);
-				b->height = (unsigned short)(h / 2);
-				b->mipmaps--;
-			}
-			if ((b->width > limit || b->height > limit) && b->mipmaps == 0 && (b->format == 10 || b->format == 11) &&
-				!((b->width | b->height) & 1))
-			{
-				options.width = b->width;
-				options.height = b->height;
-				while ((b->width > limit || b->height > limit) && b->width >= 2 && b->height >= 2 &&
-					!(options.width & ((2UL << options.reduce_log2) - 1)) && !(options.height & ((2UL << options.reduce_log2) - 1)))
-				{
-					options.reduce_log2++;
-					b->width = (unsigned short)(b->width / 2);
-					b->height = (unsigned short)(b->height / 2);
-				}
-				options.expected = (unsigned long)b->width * b->height * 4;
-				reduced = options.reduce_log2 > 0;
-			}
-		}
+		bitmap_limit_dimensions(build, b, limit, &options, &reduced);
 		p = h2_cache_texture_read_window(build->cache, b->reference, b->size, &options, &got);
 	}
 	if (!p)
@@ -17801,6 +17824,10 @@ H2_ALIGN static boolean level_make(
 	long fx_context_index = NONE, fx_bitmaps_before = 0, fx_decals_before = 0, fx_bitmaps_after = 0, fx_decals_after = 0;
 	boolean fx_at_load = h2_effects_at_load();
 	unsigned long fx_reserve = 0;   /* (the room they take at load, reserved before the structure BSP) */
+	/* (and their sprite sheets' pixels: the cache beside the level, not its
+	file - h2_effects.c's fx_cache; HALO_H2_EFFECTS_PIXELS_IN_LEVEL=1 keeps them in it) */
+	boolean fx_pixels_at_load = fx_at_load && !getenv("HALO_H2_EFFECTS_PIXELS_IN_LEVEL");
+	struct fx_cache fx_cache = { 0 };
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
 	/* (Halo 2's starting equipment: the scenario's at 0x128, 0x9C each) */
@@ -17984,6 +18011,12 @@ H2_ALIGN static boolean level_make(
 		goto done;
 	}
 	sidecar_begin(build, output_path);
+	memset(&fx_cache, 0, sizeof(fx_cache));
+	if (fx_at_load && fx_pixels_at_load && !fx_cache_begin(&fx_cache, output_path))
+	{
+		platform_log("h2 level: the effects' pixel cache cannot be begun: their sprite sheets' pixels in the level's file");
+		fx_pixels_at_load = FALSE;
+	}
 	h2p_mark("file begun");
 	/* (harness) HALO_H2_CENSUS=1 with HALO_HEAP_CENSUS=1: who holds the C heap
 	as the file's data begins */
@@ -18048,9 +18081,24 @@ H2_ALIGN static boolean level_make(
 		struct bitmap *b = &build->bitmaps[i];
 		unsigned long got;
 		unsigned char *p;
+		boolean fx_sheet;
 
 		stream_pad(stream, 0x80);
 		b->file_offset = stream_offset(stream);
+		/* (HALO_H2_EFFECTS_AT_LOAD: an effect sprite sheet's image - its pixels
+		the effects' pixel cache's, not the level's: one the gather made (a
+		DXT3 sheet made DXT5, h2fx_image_dxt3) as they are, one of textures.dat
+		below; neither tightened - not in the level's file) */
+		fx_sheet = fx_at_load && fx_pixels_at_load && h2_effects_bitmap_at_load(i, fx_bitmaps_before);
+		if (fx_sheet && b->pixels)
+		{
+			b->size = b->pixels_size;
+			fx_cache_entry(&fx_cache, b->path, b, b->pixels, b->pixels_size);
+			b->file_offset = 0;
+			free(b->pixels);
+			b->pixels = NULL;
+			continue;
+		}
 		if (b->pixels)
 		{
 			/* (made here: as they are; a placeholder's pixels in the sidecar) */
@@ -18098,6 +18146,16 @@ H2_ALIGN static boolean level_make(
 			sidecar_add(build, &original, limit);
 		}
 		b->size = got;
+		/* (an effect sprite sheet's image read from textures.dat,
+		HALO_H2_EFFECTS_AT_LOAD: its pixels in the effects' pixel cache beside
+		the level, not its file - the same bytes, h2_effects.c) */
+		if (fx_sheet)
+		{
+			fx_cache_entry(&fx_cache, b->path, b, p, got);
+			b->file_offset = 0;
+			window_free(p, 0);
+			continue;
+		}
 		/* (a test: HALO_H2_DUMP_BITMAPS=1 writes each bitmap's pixels as the
 		file has them to t:\h2\dump, named format_width_height_name.raw) */
 		if (getenv("HALO_H2_DUMP_BITMAPS"))
@@ -20795,7 +20853,7 @@ H2_ALIGN static boolean level_make(
 		of recorded */
 		if (fx_at_load)
 			h2_effects_context_write(build, &tags, instances, fx_context_index, fx_first, vessel_first, bitmap_first, decal_first,
-				fx_bitmaps_before, fx_decals_before, fx_bitmaps_after, fx_decals_after);
+				fx_bitmaps_before, fx_decals_before, fx_bitmaps_after, fx_decals_after, fx_pixels_at_load);
 		else
 			h2_effects_write(build, &tags, instances, fx_first, vessel_first, bitmap_first, decal_first);
 		/* (the models made at load: the effects' references the effects pass
@@ -21398,6 +21456,9 @@ for their entries) */
 
 done:
 	sidecar_end(build, output_path, ok);
+	/* (the effects' pixel cache: its header tied to the level's file, in place) */
+	if (fx_cache.file || fx_cache.temporary[0])
+		fx_cache_end(&fx_cache, output_path, ok && !fx_cache.failed);
 	result->microseconds = microseconds_now() - started;
 	if (kit_file)
 		fclose(kit_file);

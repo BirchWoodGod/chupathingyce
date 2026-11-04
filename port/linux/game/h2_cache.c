@@ -1792,6 +1792,9 @@ H2_ALIGN static void *texture_read(
 		free(k.sums);
 		if (i < chunks || k.failed || !k.done)
 		{
+			if (getenv("HALO_H2_TEXTURE_READ_LOG"))
+				platform_log("h2 cache: texture at %08lx (%lu bytes) not read: %ld of %lu chunks, %s, %lu bytes out (skip %lu)", reference, size, i,
+					chunks, k.failed ? "the sink failed" : "the sink is whole", k.done, options ? options->skip : 0UL);
 			if (k.out)
 				buffer_free(cache, window, k.out);
 			return NULL;
