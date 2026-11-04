@@ -43,6 +43,8 @@ boolean h2_world_enabled(void)
 	return setting && atoi(setting) != 0;
 }
 
+static void world_follow_level(void);
+
 /* (read again when the settings change: the tests' @set turns the world
 read from the map off and on in one run, its data kept) */
 boolean h2_world_active(void)
@@ -56,6 +58,8 @@ boolean h2_world_active(void)
 		settings_seen = halo_settings_generation;
 		drawn = h2_world_enabled();
 	}
+	if (drawn)
+		world_follow_level();
 	return drawn && h2_world.loaded && h2_world.group_count > 0;
 }
 
@@ -268,6 +272,9 @@ H2_ALIGN static boolean world_take(struct build *build)
 		if (!atlas->rgb)
 			continue;
 		texels = platform_contiguous_side_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes, 4096);
+		/* (no side blocks - the desktop's fixed window -: the window's own) */
+		if (!texels)
+			texels = window_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes);
 		if (!texels)
 			return platform_log("h2 world: atlas %d: no side block of %lu KB", (int)a,
 				(unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes / 1024), FALSE;
@@ -329,7 +336,7 @@ H2_ALIGN static void world_build_free(struct build *build)
 	free(build->material_shader);
 }
 
-void h2_world_level_resolved(char const *maps_directory, char const *name)
+H2_ALIGN static void world_load(char const *maps_directory, char const *name)
 {
 	struct h2_level_build_result result;
 	struct build *build;
@@ -344,6 +351,8 @@ void h2_world_level_resolved(char const *maps_directory, char const *name)
 		free(h2_world.groups[i].lightmap_vertices);
 		free(h2_world.groups[i].triangles);
 	}
+	for (i = 0; h2_world.buffers && i < 2 * h2_world.group_count; i++)
+		rasterizer_vertex_buffer_delete(&h2_world.buffers[i]);
 	free(h2_world.groups);
 	free(h2_world.buffers);
 	free(h2_world.atlas_hardware);
@@ -372,6 +381,29 @@ void h2_world_level_resolved(char const *maps_directory, char const *name)
 		snprintf(why, sizeof(why), "its runs not taken (%ld materials, %d atlases)", build->ce_material_count, (int)build->atlas_count);
 	else
 	{
+		/* (the buffers made now, on the loading thread, as a Custom Edition
+		map's converted structure's are - custom_edition_geometry.c - and
+		read in place) */
+		boolean rasterizer_vertex_buffer_new(struct vertex_buffer *vertex_buffer, long vertex_type, long count,
+			void const *vertices, long buffer_size);
+
+		for (i = 0; i < h2_world.group_count; i++)
+		{
+			struct h2_world_group *g = &h2_world.groups[i];
+
+			if (rasterizer_vertex_buffer_new(&g->buffers[0], _rasterizer_vertex_type_environment_compressed, g->vertex_count,
+					g->vertices, g->vertex_count * 32) &&
+				rasterizer_vertex_buffer_new(&g->buffers[1], _rasterizer_vertex_type_environment_lightmap_compressed,
+					g->vertex_count, g->lightmap_vertices, g->vertex_count * 8))
+			{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+				void halo_d3d_buffer_in_place(const void *buffer, int in_place);
+
+				halo_d3d_buffer_in_place(g->buffers[0].hardware_format, TRUE);
+				halo_d3d_buffer_in_place(g->buffers[1].hardware_format, TRUE);
+#endif
+			}
+		}
 		h2_world.loaded = TRUE;
 		platform_log("h2 world: %s: its world read from the map - %ld runs, %d lightmap atlases (structure BSP 0)", name,
 			h2_world.group_count, (int)h2_world.atlas_count);
@@ -381,4 +413,35 @@ void h2_world_level_resolved(char const *maps_directory, char const *name)
 	world_build_free(build);
 	h2_cache_close(build->cache);
 	free(build);
+}
+
+/* the maps folder the levels resolve in, and the level whose world was read
+last: read as the level is first drawn - a level is resolved more than once
+(the menus' lists resolve each), not only before it loads */
+static char world_maps_directory[512];
+static char world_level[64];
+
+void h2_world_level_resolved(char const *maps_directory, char const *name)
+{
+	(void)name;
+	if (maps_directory)
+		snprintf(world_maps_directory, sizeof(world_maps_directory), "%s", maps_directory);
+}
+
+/* (h2_world_active, the render thread) the loaded level's world, read when
+the level changes */
+static void world_follow_level(void)
+{
+	extern long global_scenario_index;
+	char const *path, *name;
+
+	if (global_scenario_index == NONE || !world_maps_directory[0])
+		return;
+	path = tag_get_name(global_scenario_index);
+	name = path ? strrchr(path, '\\') : NULL;
+	name = name ? name + 1 : path;
+	if (!name || !strcmp(name, world_level))
+		return;
+	snprintf(world_level, sizeof(world_level), "%s", name);
+	world_load(world_maps_directory, name);
 }

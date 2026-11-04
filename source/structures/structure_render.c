@@ -994,20 +994,18 @@ static void structure_render_world_pass(
 
 		if (group->shader_tag == -2)
 			continue;
-		if (!group->buffers[0].hardware_format)
+		if (group->shader_tag == NONE)
 		{
-			/* (made at the first draw: the device is the render thread's) */
+			/* (the shader found at the first draw, the level's tags loaded;
+			the buffers made as the world was read: h2_world_load.inc) */
 			group->shader_tag = tag_loaded('senv', group->path);
-			if (group->shader_tag == NONE ||
-				!rasterizer_vertex_buffer_new(&group->buffers[0], _rasterizer_vertex_type_environment_compressed,
-					group->vertex_count, group->vertices, group->vertex_count * 32) ||
-				!rasterizer_vertex_buffer_new(&group->buffers[1], _rasterizer_vertex_type_environment_lightmap_compressed,
-					group->vertex_count, group->lightmap_vertices, group->vertex_count * 8))
+			if (group->shader_tag == NONE || !group->buffers[0].hardware_format || !group->buffers[1].hardware_format)
 			{
 				platform_log("h2 world: run %ld (%s): %s", i, group->path,
 					group->shader_tag == NONE ? "no such environment shader loaded: not drawn" : "its buffers not made: not drawn");
 				group->shader_tag = -2;
 			}
+
 		}
 	}
 	for (atlas = -1; atlas < atlases; atlas++)
@@ -1020,7 +1018,7 @@ static void structure_render_world_pass(
 			long triangles_index;
 			short *triangles;
 
-			if (group->atlas != atlas || group->shader_tag < 0 || !draw_triangles)
+			if (group->atlas != atlas || group->shader_tag == NONE || group->shader_tag == -2 || !draw_triangles)
 				continue;
 			if (!begun)
 			{
@@ -1083,7 +1081,31 @@ static void structure_render_pass(
 	view's pass draws that world's runs instead of the BSP's surfaces */
 	if (h2_world_active() && surface_indices == render.environment_surface_indices)
 	{
-		structure_render_world_pass(begin_lightmap, draw_triangles, end_lightmap);
+		/* (HALO_H2_WORLD_PASSES, tests: a mask of the passes the world draws -
+		1 lightmaps, 2 diffuse, 4 specular, 8 reflection masks, 16 mirrors,
+		32 reflections, 64 fog, 128 the fog screen's; all by default) */
+		static long passes = -2;
+		long bit = draw_triangles == rasterizer_environment_lightmap_draw ? 1 :
+			draw_triangles == rasterizer_environment_diffuse_texture_draw ? 2 :
+			draw_triangles == rasterizer_environment_specular_lightmap_draw ? 4 :
+			draw_triangles == rasterizer_environment_reflection_lightmap_mask_draw ? 8 :
+			draw_triangles == rasterizer_environment_reflection_mirror_draw ? 16 :
+			draw_triangles == rasterizer_environment_reflection_draw ? 32 :
+			draw_triangles == rasterizer_environment_fog_draw ? 64 :
+			draw_triangles == rasterizer_environment_fog_screen_draw ? 128 : 256;
+
+		{
+			extern volatile unsigned long halo_settings_generation;
+			static unsigned long settings_seen = (unsigned long)-1;
+
+			if (passes == -2 || settings_seen != halo_settings_generation)
+			{
+				settings_seen = halo_settings_generation;
+				passes = getenv("HALO_H2_WORLD_PASSES") ? atol(getenv("HALO_H2_WORLD_PASSES")) : -1;
+			}
+		}
+		if (passes & bit)
+			structure_render_world_pass(begin_lightmap, draw_triangles, end_lightmap);
 		return;
 	}
 
