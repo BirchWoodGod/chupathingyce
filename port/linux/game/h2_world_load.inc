@@ -328,13 +328,16 @@ H2_ALIGN static boolean world_take(struct build *build)
 		g->atlas = m->atlas;
 		g->vertex_count = m->vertex_count;
 		g->triangle_count = m->triangle_count;
-		g->vertices = malloc(m->vertices.size);
-		g->lightmap_vertices = malloc(m->lightmap_vertices.size);
+		/* (the material's own vertices taken, not copied - the Vita's C heap
+		held Outskirts' first BSP's twice no longer - and let go once its
+		buffers are made, world_load) */
 		g->triangles = malloc(m->triangles.size);
-		if (!g->vertices || !g->lightmap_vertices || !g->triangles)
+		if (!g->triangles || !m->vertices.data || !m->lightmap_vertices.data)
 			return platform_log("h2 world: material %ld: out of memory", i), FALSE;
-		memcpy(g->vertices, m->vertices.data, m->vertices.size);
-		memcpy(g->lightmap_vertices, m->lightmap_vertices.data, m->lightmap_vertices.size);
+		g->vertices = m->vertices.data;
+		g->lightmap_vertices = m->lightmap_vertices.data;
+		memset(&m->vertices, 0, sizeof(m->vertices));
+		memset(&m->lightmap_vertices, 0, sizeof(m->lightmap_vertices));
 		/* the triangles in cluster order, a range a cluster (the builder's
 		cluster of each: an instance's its centre's) */
 		{
@@ -559,39 +562,29 @@ H2_ALIGN static boolean world_collision_read(struct build *build)
 }
 
 /* the collision BSP converted into room (the BSP's room after it in the tag
-cache, cache_files.c): measured first in memory of its own - the room is
-never grown into - then made there, its element copied into the BSP's */
+cache, cache_files.c, the builder's measure of it): made there at once - the
+room is never grown or moved, past it the conversion fails - its element
+copied into the BSP's */
 H2_ALIGN static boolean world_collision_into(struct build *build, unsigned char *room, unsigned long room_size,
 	unsigned char *bsp_element)
 {
 	unsigned long h2 = h2_cache_read32(build->cache, build->sbsp + H2_SBSP_COLLISION_BSP + 4);
 	struct region r;
-	unsigned long element, size;
+	unsigned long element;
 
-	memset(&r, 0, sizeof(r));
-	region_alloc(&r, 16);
-	element = region_block(&r, 0, 1, 0x60);
-	if (r.b.failed || !collision_convert(build, &r, element, h2, NONE))
-	{
-		window_free(r.b.data, r.b.capacity);
-		return FALSE;
-	}
-	size = r.b.size;
-	window_free(r.b.data, r.b.capacity);
-	if (size > room_size)
-	{
-		platform_log("h2 world: the collision BSP read from the map takes %lu bytes, the level's room %lu", size, room_size);
-		return FALSE;
-	}
 	memset(&r, 0, sizeof(r));
 	r.b.data = room;
 	r.b.capacity = room_size;
+	r.b.fixed = TRUE;
 	r.link = (unsigned long)room;
 	region_alloc(&r, 16);
 	element = region_block(&r, 0, 1, 0x60);
-	if (r.b.failed || r.b.data != room || !collision_convert(build, &r, element, h2, NONE) || r.b.data != room ||
-		r.b.failed)
+	if (r.b.failed || !collision_convert(build, &r, element, h2, NONE) || r.b.failed || r.b.data != room)
+	{
+		platform_log("h2 world: the collision BSP %s (the level's room %lu bytes, %lu used)",
+			r.b.failed ? "read from the map does not fit" : "cannot be read from the map", room_size, r.b.size);
 		return FALSE;
+	}
 	memcpy(bsp_element, room + element, 0x60);
 	return TRUE;
 }
@@ -608,8 +601,8 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 	the texture streaming's are) */
 	for (i = 0; i < h2_world.group_count; i++)
 	{
-		free(h2_world.groups[i].vertices);
-		free(h2_world.groups[i].lightmap_vertices);
+		window_free(h2_world.groups[i].vertices, 0);
+		window_free(h2_world.groups[i].lightmap_vertices, 0);
 		free(h2_world.groups[i].triangles);
 		free(h2_world.groups[i].ranges);
 	}
@@ -641,12 +634,16 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 	why[0] = 0;
 	if (!h2_cache_structure_load(build->cache, bsp, &build->sbsp, &build->lightmap, why, sizeof(why)))
 		;
+	/* (the collision first, into the BSP's room: before the geometry's
+	gathering holds the memory the map's chunks are read into) */
+	else if (room && !world_collision_into(build, room, room_size, bsp_element))
+		snprintf(why, sizeof(why), "its collision BSP not read");
 	else if (!world_gather(build))
 		snprintf(why, sizeof(why), "its geometry not gathered (%ld materials, %ld clusters)", (long)build->material_count,
 			build->cluster_count);
 	else if (!world_take(build))
 		snprintf(why, sizeof(why), "its runs not taken (%ld materials, %d atlases)", build->ce_material_count, (int)build->atlas_count);
-	else if (room ? !world_collision_into(build, room, room_size, bsp_element) : !world_collision_read(build))
+	else if (!room && !world_collision_read(build))
 		snprintf(why, sizeof(why), "its collision BSP not read");
 	else
 	{
@@ -686,6 +683,12 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 				halo_d3d_buffer_in_place(g->buffers[1].hardware_format, TRUE);
 #endif
 			}
+			/* (the buffers hold their own copies: the run's let go) */
+			window_free(g->vertices, 0);
+			window_free(g->lightmap_vertices, 0);
+			free(g->triangles);
+			g->vertices = g->lightmap_vertices = NULL;
+			g->triangles = NULL;
 		}
 		h2_world.loaded = TRUE;
 		platform_log("h2 world: %s: its world read from the map - %ld runs, %d lightmap atlases (structure BSP %ld)", name,

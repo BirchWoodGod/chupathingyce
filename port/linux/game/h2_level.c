@@ -176,6 +176,9 @@ struct bytes
 	unsigned long size;
 	unsigned long capacity;
 	boolean failed;
+	/* (memory not the buffer's own - h2_world_load.inc's room in the tag
+	cache: never moved, past its capacity it fails) */
+	boolean fixed;
 };
 
 /* a cluster's or an instance's render geometry, decoded */
@@ -874,6 +877,11 @@ H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 {
 	if (b->failed)
 		return NULL;
+	if (b->fixed && b->size + size > b->capacity)
+	{
+		b->failed = TRUE;
+		return NULL;
+	}
 	if (b->size + size > b->capacity)
 	{
 		unsigned long capacity = b->capacity ? b->capacity : 4096;
