@@ -5357,7 +5357,9 @@ void h2_bipeds_globals_map_loaded(char const *map_name)
 	}
 	{
 		struct game_globals *g = (struct game_globals *)root;
-		struct { unsigned char *at; unsigned long size; char const *what; } parts[3];
+		struct { unsigned char *at; unsigned long size; char const *what; } parts[7];
+		static char const *const damage_names[4] = { "globals\\falling", "globals\\distance", "globals\\vehicle_collision",
+			"globals\\vehicle_killed_unit" };
 		long part_count = 0, k;
 
 		parts[part_count].at = root, parts[part_count].size = sizeof(struct game_globals), parts[part_count++].what = "root";
@@ -5367,8 +5369,17 @@ void h2_bipeds_globals_map_loaded(char const *map_name)
 		if (g->player_information.count > 0)
 			parts[part_count].at = g->player_information.address, parts[part_count].size = sizeof(struct game_globals_player_information),
 				parts[part_count++].what = "player information";
+		for (k = 0; k < 4; k++)
+		{
+			long damage = loaded_kit_find(&loaded, 'jpt!', damage_names[k]);
+
+			if (damage != NONE)
+				parts[part_count].at = (unsigned char *)tag_get('jpt!', damage), parts[part_count].size = sizeof(struct damage_effect_definition),
+					parts[part_count++].what = damage_names[k];
+		}
 		if (getenv("HALO_H2_WEAPON_VALUES_CHECK") && (before = malloc(sizeof(struct game_globals) +
-			sizeof(struct game_globals_player_control) + sizeof(struct game_globals_player_information))) != NULL)
+			sizeof(struct game_globals_player_control) + sizeof(struct game_globals_player_information) +
+			4 * sizeof(struct damage_effect_definition))) != NULL)
 		{
 			unsigned long at = 0;
 
