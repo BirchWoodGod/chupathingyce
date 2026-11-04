@@ -86,7 +86,7 @@ static unsigned long models_load_weapons_measure(struct build *build, struct reg
 	long model_first, long first, long end, long weapons_first, boolean objects, long shader_first, long soso_first, short const *shader_soso);
 static boolean models_load_record_write(struct region *tags, unsigned long instances, long tag_count, char const *level_name,
 	long models_first, long models_count, long weapons_first, long object_collision_first, long object_collision_count,
-	long objcoll_first, long objcoll_count);
+	long objcoll_first, long objcoll_count, boolean file);
 
 /* (the room reserved for them: what they took and a little more, for a
 builder whose models come out a little bigger - not much: a campaign level's
@@ -20784,12 +20784,16 @@ H2_ALIGN static boolean level_make(
 		/* Halo 2's effects (h2_effects.c): their tags, in their places */
 		h2_effects_write(build, &tags, instances, fx_first, vessel_first, bitmap_first, decal_first);
 		/* (the models made at load: the effects' references the effects pass
-		wrote into the collision models' stubs recorded in the level's record
-		file, the stubs' instances emptied - h2_models_load.inc) */
+		wrote into the collision models' stubs recorded - kept in memory for
+		this run's load; the file sink's level also gets its record file, for
+		a later run's load; HALO_H2_RECORD_NO_FILE=1 tries the direct level's
+		way on a file level: memory only - h2_models_load.inc) -, the stubs'
+		instances emptied */
 		if (h2_models_at_load_build() && !tags.b.failed &&
 			!models_load_record_write(&tags, instances, tag_count, h2_cache_name(build->cache), models_first, models_count,
 				weapons_models_at_load ? h2w_first : NONE, object_collision_first, objects_at_load ? object_collision_count : 0,
-				objcoll_first, objects_at_load ? objcoll_count : 0))
+				objcoll_first, objects_at_load ? objcoll_count : 0,
+				sink->kind == _level_sink_file && !getenv("HALO_H2_RECORD_NO_FILE")))
 		{
 			build_fail(build, "the collision models' effects could not be recorded for the level's load");
 			goto done;
