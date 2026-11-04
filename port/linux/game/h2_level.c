@@ -9779,15 +9779,24 @@ H2_ALIGN static void atmospheric_fogs_gather(struct build *build)
 		cluster_fog_sky(build, h2_cache_at(build->cache, clusters + H2_CLUSTER_SIZE * (unsigned long)i, H2_CLUSTER_SIZE), TRUE);
 }
 
-/* (HALO_H2_WORLD_FROM_MAP=1, at the build) the level's world - its
+/* a part's switch (h2_level.h: the parts a made level leaves to load time
+and their defaults) */
+boolean h2_level_switch(char const *name, boolean default_on)
+{
+	char const *setting = getenv(name);
+
+	if (!setting || !*setting)
+		return default_on;
+	return strcmp(setting, "1") == 0;
+}
+
+/* (HALO_H2_WORLD_FROM_MAP, at the build; on by default) the level's world - its
 structure BSPs' surfaces, materials' vertices, lightmap atlases and
 collision BSPs - not written: read from the MCC map as each BSP loads
 (h2_world_load.inc), the level's file without them */
 H2_ALIGN static boolean world_from_map(void)
 {
-	char const *setting = getenv("HALO_H2_WORLD_FROM_MAP");
-
-	return setting && !strcmp(setting, "1");
+	return h2_level_switch("HALO_H2_WORLD_FROM_MAP", H2_LEVEL_WORLD_FROM_MAP_DEFAULT);
 }
 
 /* (HALO_H2_WORLD_FROM_MAP) the room a BSP read from the map needs after it
@@ -17163,9 +17172,7 @@ enum
 
 H2_ALIGN static boolean kit_at_load(void)
 {
-	char const *setting = getenv("HALO_H2_KIT_AT_LOAD");
-
-	return setting && !strcmp(setting, "1");
+	return h2_level_switch("HALO_H2_KIT_AT_LOAD", H2_LEVEL_KIT_AT_LOAD_DEFAULT);
 }
 
 /* the pack's tags as the builder places them at link: read, rebased to the

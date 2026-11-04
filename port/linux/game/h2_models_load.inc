@@ -28,9 +28,7 @@ table is (cache_files.c).
 /* (as a level is made) HALO_H2_MODELS_AT_LOAD=1: its models made at load */
 H2_ALIGN static boolean h2_models_at_load_build(void)
 {
-	char const *setting = getenv("HALO_H2_MODELS_AT_LOAD");
-
-	return setting && !strcmp(setting, "1");
+	return h2_level_switch("HALO_H2_MODELS_AT_LOAD", H2_LEVEL_MODELS_AT_LOAD_DEFAULT);
 }
 
 /* (the level loading now had its bipeds' models made at load: nothing to
