@@ -15860,6 +15860,28 @@ static void h3_players_read(void)
 			h3_players.count++;
 		}
 	}
+	/* a game with no network players listed (a local, splitscreen or bots game, a Halo 2 level's
+	test game): the game's own players, by name and team, all this machine's (no friend, no
+	kick: they have no machine of their own) */
+	if (!h3_players.count && game_in_progress())
+	{
+		struct data_iterator iterator;
+		struct player_datum *player;
+
+		data_iterator_new(&iterator, player_data);
+		while ((player = data_iterator_next(&iterator)) != NULL && h3_players.count < HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
+		{
+			struct h3_player *entry = &h3_players.players[h3_players.count];
+			int character;
+
+			for (character = 0; character < 11 && player->name[character]; character++)
+				entry->name[character] = player_name_character_ascii(player->name[character]);
+			entry->name[character] = 0;
+			entry->machine = h3_players.own_machine;
+			entry->team = player->team_index;
+			h3_players.count++;
+		}
+	}
 #ifndef HALO_RELEASE
 	{
 		char const *fake = getenv("HALO_TEST_PLAYERS_FAKE");
