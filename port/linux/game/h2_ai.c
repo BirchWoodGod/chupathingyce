@@ -6193,8 +6193,13 @@ H2_ALIGN void h2_ai_actor_orders(
 	}
 	else if (c->force_status > 0)
 	{
+		/* (asleep and idle: this engine's asleep stance stands still -
+		actor_move_update stops any move in it -, while Halo 2's status does
+		not stop a script's own move: 01a's Guns, forced idle, walks to the
+		zapper with cs_go_to, and the training waits on it. Moving, the
+		relaxed walk) */
 		actor->orders.move.override_movement_type = c->force_status >= 4 ? _actor_movement_type_combat :
-			c->force_status == 3 ? _actor_movement_type_alert : _actor_movement_type_asleep;
+			c->force_status == 3 || (c->flags & CS_MOVE) ? _actor_movement_type_alert : _actor_movement_type_asleep;
 	}
 	if (c->look_object != NONE && object_try_and_get(c->look_object))
 	{

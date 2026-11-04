@@ -4983,12 +4983,12 @@ static void main_test_commands_update(
 		}
 		else if (!strcmp(commands[index].command, "@where"))
 		{
-			/* (@where: every vehicle's and scenery object's tag and place,
+			/* (@where: every unit's, device's and scenery object's tag and place,
 			in the log, for aiming @camera at one) */
 			struct object_iterator iterator;
 			struct object_datum *object;
 
-			object_iterator_new(&iterator, _object_mask_vehicle | _object_mask_scenery | _object_mask_device, 0);
+			object_iterator_new(&iterator, _object_mask_unit | _object_mask_scenery | _object_mask_device, 0);
 			while ((object = object_iterator_next(&iterator)) != NULL)
 			{
 				platform_log("where %lx %s at %.2f %.2f %.2f", (unsigned long)iterator.index,

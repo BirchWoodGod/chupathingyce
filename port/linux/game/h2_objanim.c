@@ -856,6 +856,50 @@ H2_ALIGN static boolean animation_make(struct h2_objanim *anim, struct h2_cache 
 	return TRUE;
 }
 
+/* (h2_objanim_variant: the permutation each region takes, by name - a
+placement's model variant, h2_level.c; none, each region's first) */
+static struct
+{
+	short count;
+	char const (*regions)[32];
+	char const (*permutations)[32];
+} objanim_variant;
+
+H2_ALIGN void h2_objanim_variant(
+	short count,
+	char const (*regions)[32],
+	char const (*permutations)[32])
+{
+	objanim_variant.count = count;
+	objanim_variant.regions = regions;
+	objanim_variant.permutations = permutations;
+}
+
+/* (a collision region's - its name first - permutation the variant names,
+by its index among the region's (each its name first); 0 none) */
+H2_ALIGN static long variant_permutation(struct h2_cache *cache, unsigned long region, unsigned long permutations, long count)
+{
+	char name[64];
+	short k;
+	long n;
+
+	if (!objanim_variant.count || !h2_cache_string(cache, h2_cache_read32(cache, region), name, sizeof(name)))
+		return 0;
+	for (k = 0; k < objanim_variant.count && strcmp(objanim_variant.regions[k], name); k++)
+		;
+	for (n = 0; k < objanim_variant.count && n < count; n++)
+	{
+		char permutation[64];
+
+		if (h2_cache_string(cache, h2_cache_read32(cache, permutations + COLL_PERMUTATION_SIZE * (unsigned long)n), permutation,
+			sizeof(permutation)) && !strcmp(permutation, objanim_variant.permutations[k]))
+		{
+			return n;
+		}
+	}
+	return 0;
+}
+
 /* the collision model's BSPs: each to its node (the model's by name), a
 node's largest kept */
 H2_ALIGN static void collision_gather(struct h2_objanim *anim, struct h2_cache *cache, long coll)
@@ -878,12 +922,17 @@ H2_ALIGN static void collision_gather(struct h2_objanim *anim, struct h2_cache *
 		unsigned long permutations, bsps;
 
 		/* (the region's first permutation: this engine's object made of a
-		Halo 2 one has its model's first) */
+		Halo 2 one has its model's first - or the one its placement's model
+		variant names, h2_objanim_variant: 01b's broken doors) */
 		if (!h2_cache_block(cache, regions + COLL_REGION_SIZE * r + 4, COLL_PERMUTATION_SIZE, &permutation_count, &permutations) ||
-			permutation_count < 1 || !h2_cache_block(cache, permutations + 4, COLL_BSP_SIZE, &bsp_count, &bsps))
+			permutation_count < 1)
 		{
 			continue;
 		}
+		permutations += COLL_PERMUTATION_SIZE * (unsigned long)variant_permutation(cache, regions + COLL_REGION_SIZE * r, permutations,
+			permutation_count);
+		if (!h2_cache_block(cache, permutations + 4, COLL_BSP_SIZE, &bsp_count, &bsps))
+			continue;
 		for (b = 0; b < bsp_count; b++)
 		{
 			unsigned char const *e = h2_cache_at(cache, bsps + COLL_BSP_SIZE * b, COLL_BSP_SIZE);

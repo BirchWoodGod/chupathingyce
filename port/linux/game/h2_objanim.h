@@ -166,6 +166,13 @@ struct h2_objanim *h2_objanim_make(
 void h2_objanim_free(
 	struct h2_objanim *anim);
 
+/* the permutation by name each region of the next objects made takes (a
+placement's model variant: count 0, each region's first) */
+void h2_objanim_variant(
+	short count,
+	char const (*regions)[32],
+	char const (*permutations)[32]);
+
 /* whether a Halo 2 crate (bloc) has parts that swing (its physics model's
 hinges or ragdoll constraints): h2_objanim_make makes it a machine of its
 nodes, not animated, its collision node by node (the physics props turn
