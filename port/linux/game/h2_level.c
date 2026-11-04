@@ -935,12 +935,33 @@ static unsigned long bytes_window_in_use, bytes_window_peak;
 /* (h2_texture_source.c's worker, making derived bitmaps during the play:
 nothing from the memory window, which is the game's then - the C heap) */
 static volatile int window_refused_set;
-static pthread_t window_refused_thread;
+static pthread_t window_refused_threads[8];
 
 void h2_level_window_refuse_this_thread(void)
 {
-	window_refused_thread = pthread_self();
-	__atomic_store_n(&window_refused_set, 1, __ATOMIC_RELEASE);
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+	int k;
+
+	pthread_mutex_lock(&lock);
+	for (k = 0; k < window_refused_set; k++)
+		if (pthread_equal(window_refused_threads[k], pthread_self()))
+			break;
+	if (k == window_refused_set && k < 8)
+	{
+		window_refused_threads[k] = pthread_self();
+		__atomic_store_n(&window_refused_set, k + 1, __ATOMIC_RELEASE);
+	}
+	pthread_mutex_unlock(&lock);
+}
+
+static int window_refused_here(void)
+{
+	int k, n = __atomic_load_n(&window_refused_set, __ATOMIC_ACQUIRE);
+
+	for (k = 0; k < n; k++)
+		if (pthread_equal(window_refused_threads[k], pthread_self()))
+			return 1;
+	return 0;
 }
 
 H2_ALIGN static void *window_alloc(unsigned long size)
@@ -952,7 +973,7 @@ H2_ALIGN static void *window_alloc(unsigned long size)
 		heap_only = getenv("HALO_H2_HEAP_ONLY") != NULL;
 	if (heap_only || size < BYTES_WINDOW_MINIMUM)
 		return NULL;
-	if (__atomic_load_n(&window_refused_set, __ATOMIC_ACQUIRE) && pthread_equal(pthread_self(), window_refused_thread))
+	if (window_refused_here())
 		return NULL;
 	size = (size + BYTES_WINDOW_PAGE - 1) & ~(unsigned long)(BYTES_WINDOW_PAGE - 1);
 	/* (harness) HALO_H2_WINDOW_LIMIT_KB: the window's room as the Vita's
@@ -15827,7 +15848,7 @@ H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags
 
 /* (h2_texture_source.c) a derived entry's pixels from its parameters, over
 an open of its map: malloc'd, *size bytes; FALSE if not made */
-boolean h2_level_derived_pixels(struct h2_cache *cache, unsigned char const *params, unsigned long bytes,
+boolean h2_level_derived_pixels(struct h2_cache *cache, unsigned char const *params, unsigned long bytes, int tail,
 	unsigned char **pixels, unsigned long *size)
 {
 	char path[256];
@@ -15850,6 +15871,9 @@ boolean h2_level_derived_pixels(struct h2_cache *cache, unsigned char const *par
 	recipe.args[0] = read32(params + 4);
 	for (k = 1; k < DERIVED_ARGS; k++)
 		recipe.args[k] = read32(params + H2_TEXTURE_SOURCE_DERIVED_ARGS + 4 * (k - 1));
+	/* (its smallest levels alone: a plain one made at the streamer's base size) */
+	if (tail && recipe.kind_plus1 == _derived_recipe_plain + 1)
+		recipe.args[9] = (recipe.args[9] & 0xFFFFUL) | ((unsigned long)H2_TEXTURE_SOURCE_TAIL_PIXELS << 16);
 	return derived_make(cache, flags & 0xFF, &recipe, path, pixels, size);
 }
 
@@ -15910,7 +15934,7 @@ H2_ALIGN static int derived_record(struct build *build, struct derived_list *dl,
 	dl->records = r;
 	q = dl->params + dl->params_bytes;
 	memset(q, 0, params_bytes);
-	write32(q, (flags & 0xFF) | ((unsigned long)(recipe->kind_plus1 - 1) << 8));
+	write32(q, (flags & 0xFFFF00FFUL) | ((unsigned long)(recipe->kind_plus1 - 1) << 8));
 	write32(q + 4, recipe->args[0]);
 	snprintf((char *)q + H2_TEXTURE_SOURCE_DERIVED_MAP, H2_TEXTURE_SOURCE_DERIVED_ARGS - H2_TEXTURE_SOURCE_DERIVED_MAP, "%s",
 		h2_cache_name(build->cache));
@@ -19078,8 +19102,38 @@ H2_ALIGN static boolean level_make(
 				unsigned long offset = 0;
 				int recorded;
 
+				unsigned long tail = 0, tail_sum = 0;
+
 				derived_plain_describe(&original, limit, &recipe);
-				recorded = derived_record(build, &dl, i, 0, &recipe, b->path, p, got, &offset);
+				/* (its smallest levels - those the texture streamer keeps
+				resident, 64 px and under - made alone at that size: the
+				same bytes as the whole's end, checked here; at load the
+				streamer's base read makes them alone, not the whole) */
+				if (original.mipmaps > 0 && (original.width > H2_TEXTURE_SOURCE_TAIL_PIXELS ||
+					original.height > H2_TEXTURE_SOURCE_TAIL_PIXELS))
+				{
+					struct derived_recipe small = recipe;
+					unsigned char *again = NULL;
+					unsigned long again_size = 0;
+
+					small.args[9] = (small.args[9] & 0xFFFFUL) | ((unsigned long)H2_TEXTURE_SOURCE_TAIL_PIXELS << 16);
+					if (derived_make(build->cache, 0, &small, b->path, &again, &again_size) && again_size && again_size < got &&
+						again_size <= 0xFFFF && !memcmp(again, p + got - again_size, again_size))
+					{
+						unsigned long k2;
+
+						tail = again_size;
+						tail_sum = 2166136261UL;
+						for (k2 = 0; k2 < again_size; k2++)
+							tail_sum = (tail_sum ^ again[k2]) * 16777619UL;
+					}
+					if (again)
+						free(again);
+				}
+				recorded = derived_record(build, &dl, i, tail << 16, &recipe, b->path, p, got, &offset);
+				/* (its tail's sum in the entry's last word, unused by the derived kind) */
+				if (recorded > 0)
+					dl.records[dl.count - 1].skip = tail_sum;
 				if (recorded < 0)
 				{
 					build_fail(build, "the derived bitmaps' record cannot grow");
