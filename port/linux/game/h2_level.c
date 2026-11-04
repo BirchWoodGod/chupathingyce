@@ -75,6 +75,20 @@ const char *cache_files_map_directory(void);
 
 #include "tag_relocate.h"
 
+/* (h2_models_load.inc, at this file's end) */
+struct region;
+struct build;
+struct h2_bipeds;
+static unsigned long models_load_bipeds_measure(struct build *build, struct h2_bipeds *bipeds, struct region *tags,
+	unsigned long instances, long tag_count);
+static boolean h2_models_at_load_build(void);
+static unsigned long models_load_weapons_measure(struct build *build, struct region *tags, unsigned long instances, long tag_count,
+	long model_first, long first, long end, long shader_first, long soso_first, short const *shader_soso);
+/* (the room reserved for them: what they took and a little more, for a
+builder whose models come out a little bigger - not much: a campaign level's
+tags, models and structure BSP fill the Vita's large tag cache, 44 MB) */
+#define MODELS_LOAD_RESERVE(room) (((room) + (room) / 32 + 0x10000UL + 0xFFFUL) & ~0xFFFUL)
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16615,6 +16629,190 @@ int h2_kit_load_fill(unsigned char const *file_header, unsigned char *tags, unsi
 	return TRUE;
 }
 
+/* the writer of a model made (build->models[i]) as a level's model tag, into
+a region: as a level is made, and (h2_models_load.inc) as it loads */
+struct model_made_writer
+{
+	struct build *build;
+	struct region *tags;
+	/* the buffer tables (offsets of tags), their first entry for these and
+	the next free past it */
+	unsigned long vertex_table, index_table;
+	long vertex_first, index_first, next;
+	/* the level's shaders: its first, its model shaders' (soso) and each
+	senv's soso (NONE: none) - or, at load, a reference of its own written */
+	long shader_first, soso_first;
+	short const *shader_soso;
+	void (*shader_reference)(struct model_made_writer *w, unsigned long field, short shader);
+	void *context;
+};
+
+/* its root (an offset of the region), 0 if it could not be written */
+H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long i)
+{
+	struct build *build = w->build;
+	struct region *r = w->tags;
+	struct model_made *model = &build->models[i];
+	long k;
+	short unique_shaders[MAXIMUM_MODEL_SHADER_ENTRIES];
+	long unique_count = 0, entry;
+	unsigned long root = region_alloc(r, 0xE8), node, region, permutation, geometry, parts, shaders;
+
+	writef(region_at(r, root + 0x30), model->scale);
+	writef(region_at(r, root + 0x34), model->scale);
+	/* (an animated object's model: Halo 2's nodes, h2_objanim.c) */
+	if (model->anim)
+	{
+		struct objanim_host_context objanim_context;
+		struct h2_objanim_host objanim_host;
+
+		objanim_context.build = build;
+		objanim_context.tags = r;
+		objanim_host_make(&objanim_host, &objanim_context);
+		h2_objanim_write_model_nodes(model->anim, &objanim_host, root);
+		region = region_block(r, root + 0xC4, 1, 0x4C);
+		if (r->b.failed)
+			return 0;
+	}
+	else
+	{
+		node = region_block(r, root + 0xB8, 1, 0x9C);
+		region = region_block(r, root + 0xC4, model->regions ? model->regions->count : 1, 0x4C);
+		if (r->b.failed)
+			return 0;
+		memcpy(region_at(r, node), "frame", 6);
+		write16(region_at(r, node + 0x20), -1);
+		write16(region_at(r, node + 0x22), -1);
+		write16(region_at(r, node + 0x24), -1);
+		writef(region_at(r, node + 0x34 + 12), 1.0f);
+		writef(region_at(r, node + 0x68), 1.0f);
+		writef(region_at(r, node + 0x68 + 4), 1.0f);
+		writef(region_at(r, node + 0x68 + 20), 1.0f);
+		writef(region_at(r, node + 0x68 + 36), 1.0f);
+	}
+	if (!model_unspill(model))
+	{
+		build_fail(build, "the spill file cannot be read");
+		return 0;
+	}
+	model_markers_write(build, r, root, model);
+	if (model->regions)
+	{
+		if (!model_regions_write(r, root, region, model))
+			return 0;
+		geometry = 0;
+		parts = 0;
+	}
+	else
+	{
+		memcpy(region_at(r, region), "base", 5);
+		permutation = region_block(r, region + 0x40, 1, 0x58);
+		if (r->b.failed)
+			return 0;
+		memcpy(region_at(r, permutation), "base", 5);
+		geometry = region_block(r, root + 0xD0, 1, 0x30);
+		if (r->b.failed)
+			return 0;
+		parts = region_block(r, geometry + 0x24, model->part_count, 0x68);
+	}
+	/* (the model's shaders: one entry each, its parts their index -
+	this engine's models have 32 at most (MAXIMUM_SHADERS_PER_MODEL);
+	an entry a part was past them, its part drawn with the first, the
+	Warthog's windshield, wheels, turret as its metal) */
+	{
+		long q;
+
+		unique_count = 0;
+		for (k = 0; k < model->part_count; k++)
+		{
+			for (q = 0; q < unique_count && unique_shaders[q] != model->parts[k].shader; q++)
+				;
+			if (q == unique_count && unique_count < MAXIMUM_MODEL_SHADER_ENTRIES)
+				unique_shaders[unique_count++] = model->parts[k].shader;
+		}
+	}
+	if (getenv("HALO_H2_DEBUG") && model->part_count > MAXIMUM_MODEL_SHADER_ENTRIES)
+		platform_log("h2 level: model %ld: %ld parts, %ld shaders (past 32 parts: its parts' shaders were the first's before)",
+			i, model->part_count, unique_count);
+	shaders = region_block(r, root + 0xDC, unique_count, 0x20);
+	for (k = 0; k < model->part_count && !r->b.failed; k++)
+	{
+		struct model_part_made *part = &model->parts[k];
+		struct shader const *sh = &build->shaders[part->shader];
+		unsigned long vertices = region_alloc(r, part->vertex_bytes);
+		unsigned long strip = region_alloc(r, part->strip_bytes);
+		unsigned char *o;
+		long vb = w->vertex_first + w->next, ib = w->index_first + w->next, c;
+
+		if (r->b.failed)
+			return 0;
+		w->next++;
+		memcpy(region_at(r, vertices), part->vertices, part->vertex_bytes);
+		memcpy(region_at(r, strip), part->strip, part->strip_bytes);
+		write32(region_at(r, w->vertex_table + 12 * vb + 4), r->link + vertices);
+		write32(region_at(r, w->index_table + 12 * ib + 4), r->link + strip);
+		if (model->regions && getenv("HALO_H2_DEBUG"))
+			platform_log("h2 level: model %ld part %ld: region %s permutation %d shader %d %s (%.4s)", i, k,
+				model->regions->names[part->region], part->permutation, part->shader,
+				build->shaders[part->shader].h2_tag != NONE ? h2_cache_tag_name(build->cache, build->shaders[part->shader].h2_tag) :
+				build->shaders[part->shader].path,
+				(char const *)&build->shaders[part->shader].group);
+		for (entry = 0; entry < unique_count && unique_shaders[entry] != part->shader; entry++)
+			;
+		if (entry == unique_count)
+			entry = 0;
+		o = region_at(r, model->regions ? model_regions_part(r, root, model, k, 0) : parts + 0x68 * k);
+		write16(o + 0x04, (short)entry);
+		o[6] = 0xFF;
+		o[7] = 0xFF;
+		writef(o + 0x0C, 1.0f);
+		for (c = 0; c < 3; c++)
+			writef(o + 0x14 + 4 * c, part->centroid[c]);
+		write16(o + 0x44, 1);   /* a strip */
+		write32(o + 0x48, (unsigned long)part->triangle_count);
+		write32(o + 0x4C, r->link + strip);
+		write32(o + 0x50, r->link + w->index_table + 12 * ib);
+		write16(o + 0x54, 5);   /* compressed model vertices */
+		write32(o + 0x58, (unsigned long)part->vertex_count);
+		write32(o + 0x60, r->link + vertices);
+		write32(o + 0x64, r->link + w->vertex_table + 12 * vb);
+		/* (a part in every permutation of its region: the same in
+		each of their geometries) */
+		if (model->regions)
+		{
+			unsigned long other;
+			long copy;
+
+			for (copy = 1; (other = model_regions_part(r, root, model, k, copy)) != 0; copy++)
+				memcpy(region_at(r, other), o, 0x68);
+		}
+		/* (a PRT model - Halo 2's prt_ templates: lit by its BSP's
+		lighting environment - model flags' top bit) */
+		if (sh->material.prt && !getenv("HALO_H2_NO_PRT_LIGHT"))
+			write32(region_at(r, root + 0x00), read32(region_at(r, root + 0x00)) | 0x80000000UL);
+		/* (and its vertices' own transfer: 0x40000000 - models.c and
+		nv2a_vsh.c light each vertex by it) */
+		if (sh->material.prt && model->prt_vertices && !getenv("HALO_H2_NO_PRT_LIGHT"))
+			write32(region_at(r, root + 0x00), read32(region_at(r, root + 0x00)) | 0x40000000UL);
+		if (w->shader_reference)
+			w->shader_reference(w, shaders + 0x20 * entry, part->shader);
+		else if (sh->group == 'senv' && w->shader_soso[part->shader] != NONE)
+			region_reference(r, shaders + 0x20 * entry, 'soso', tag_id(w->soso_first + w->shader_soso[part->shader]));
+		else
+			region_reference(r, shaders + 0x20 * entry, sh->group, tag_id(w->shader_first + part->shader));
+	}
+	/* (its vertices and strips written: let go, those read back
+	from the spill file at once) */
+	for (k = 0; k < model->part_count; k++)
+	{
+		free(model->parts[k].vertices);
+		free(model->parts[k].strip);
+		model->parts[k].vertices = NULL;
+		model->parts[k].strip = NULL;
+	}
+	return root;
+}
+
 H2_ALIGN static boolean h2_level_build_made(
 	char const *maps_directory,
 	char const *name,
@@ -16653,6 +16851,15 @@ H2_ALIGN static boolean h2_level_build_made(
 	long stand_in_h2[64];
 	long h2w_first, fx_first, vessel_first;
 	long load_test_index = NONE;
+	/* (h2_models_load.inc: the bipeds' models made at load - their range
+	of the table and the room they take) */
+	long models_first = NONE, models_count = 0;
+	unsigned long models_room = 0;
+	/* (and the weapons' and vehicles' models: the level's models of these
+	numbers - the last gathered -, their room) */
+	long weapons_models_first = 0, weapons_models_end = 0;
+	boolean weapons_models_at_load = FALSE;
+	unsigned long weapons_models_room = 0;
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
 	/* (Halo 2's starting equipment: the scenario's at 0x128, 0x9C each) */
@@ -16759,7 +16966,9 @@ H2_ALIGN static boolean h2_level_build_made(
 	if (!getenv("HALO_H2_NO_TRIM"))
 		h2_cache_trim(build->cache);
 	HEAP_SAMPLE();
+	weapons_models_first = build->model_count;
 	h2_weapons_gather(build);
+	weapons_models_end = build->model_count;
 	h2p_mark("weapons and HUD");
 	h2_effects_gather(build);
 	h2p_mark("effects");
@@ -19130,9 +19339,17 @@ H2_ALIGN static boolean h2_level_build_made(
 			unsigned long vertex_table, index_table;
 			long next = 0, k;
 
-			for (i = 0; i < build->model_count; i++)
+			/* (HALO_H2_MODELS_AT_LOAD=1: the weapons' and vehicles' models -
+			the last gathered - made at load, h2_models_load.inc: not written,
+			their parts no entries of the level's) */
+			weapons_models_at_load = h2_models_at_load_build() && weapons_models_end > weapons_models_first &&
+				weapons_models_end == build->model_count;
+			for (i = 0; i < (weapons_models_at_load ? weapons_models_first : build->model_count); i++)
 				total += build->models[i].part_count;
-			total += h2_bipeds_buffer_count(bipeds);
+			/* (the bipeds' made at load, h2_models_load.inc: their parts'
+			entries theirs, not the level's) */
+			if (!(bipeds && h2_models_at_load_build()))
+				total += h2_bipeds_buffer_count(bipeds);
 			vertex_table = region_alloc(&tags, 12UL * (kit_vertex_count + total));
 			index_table = region_alloc(&tags, 12UL * (kit_index_count + total));
 			if (tags.b.failed)
@@ -19168,164 +19385,32 @@ H2_ALIGN static boolean h2_level_build_made(
 			write32(region_at(&tags, header + 20), tags.link + vertex_table);
 			write32(region_at(&tags, header + 24), kit_index_count + total);
 			write32(region_at(&tags, header + 28), tags.link + index_table);
-			for (i = 0; i < build->model_count && !tags.b.failed; i++)
 			{
-				struct model_made *model = &build->models[i];
-				short unique_shaders[MAXIMUM_MODEL_SHADER_ENTRIES];
-				long unique_count = 0, entry;
-				unsigned long root = region_alloc(&tags, 0xE8), node, region, permutation, geometry, parts, shaders;
+				struct model_made_writer writer;
 
-				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (model_first + i) + 20), tags.link + root);
-				writef(region_at(&tags, root + 0x30), model->scale);
-				writef(region_at(&tags, root + 0x34), model->scale);
-				/* (an animated object's model: Halo 2's nodes, h2_objanim.c) */
-				if (model->anim)
+				memset(&writer, 0, sizeof(writer));
+				writer.build = build;
+				writer.tags = &tags;
+				writer.vertex_table = vertex_table;
+				writer.index_table = index_table;
+				writer.vertex_first = kit_vertex_count;
+				writer.index_first = kit_index_count;
+				writer.shader_first = shader_first;
+				writer.soso_first = soso_first;
+				writer.shader_soso = shader_soso;
+				for (i = 0; i < (weapons_models_at_load ? weapons_models_first : build->model_count) && !tags.b.failed; i++)
 				{
-					struct objanim_host_context objanim_context;
-					struct h2_objanim_host objanim_host;
+					unsigned long root = model_made_write(&writer, i);
 
-					objanim_context.build = build;
-					objanim_context.tags = &tags;
-					objanim_host_make(&objanim_host, &objanim_context);
-					h2_objanim_write_model_nodes(model->anim, &objanim_host, root);
-					region = region_block(&tags, root + 0xC4, 1, 0x4C);
-					if (tags.b.failed)
-						break;
-				}
-				else
-				{
-					node = region_block(&tags, root + 0xB8, 1, 0x9C);
-					region = region_block(&tags, root + 0xC4, model->regions ? model->regions->count : 1, 0x4C);
-					if (tags.b.failed)
-						break;
-					memcpy(region_at(&tags, node), "frame", 6);
-					write16(region_at(&tags, node + 0x20), -1);
-					write16(region_at(&tags, node + 0x22), -1);
-					write16(region_at(&tags, node + 0x24), -1);
-					writef(region_at(&tags, node + 0x34 + 12), 1.0f);
-					writef(region_at(&tags, node + 0x68), 1.0f);
-					writef(region_at(&tags, node + 0x68 + 4), 1.0f);
-					writef(region_at(&tags, node + 0x68 + 20), 1.0f);
-					writef(region_at(&tags, node + 0x68 + 36), 1.0f);
-				}
-				if (!model_unspill(model))
-				{
-					build_fail(build, "the spill file cannot be read");
-					goto done;
-				}
-				model_markers_write(build, &tags, root, model);
-				if (model->regions)
-				{
-					if (!model_regions_write(&tags, root, region, model))
-						break;
-					geometry = 0;
-					parts = 0;
-				}
-				else
-				{
-					memcpy(region_at(&tags, region), "base", 5);
-					permutation = region_block(&tags, region + 0x40, 1, 0x58);
-					if (tags.b.failed)
-						break;
-					memcpy(region_at(&tags, permutation), "base", 5);
-					geometry = region_block(&tags, root + 0xD0, 1, 0x30);
-					if (tags.b.failed)
-						break;
-					parts = region_block(&tags, geometry + 0x24, model->part_count, 0x68);
-				}
-				/* (the model's shaders: one entry each, its parts their index -
-				this engine's models have 32 at most (MAXIMUM_SHADERS_PER_MODEL);
-				an entry a part was past them, its part drawn with the first, the
-				Warthog's windshield, wheels, turret as its metal) */
-				{
-					long q;
-
-					unique_count = 0;
-					for (k = 0; k < model->part_count; k++)
+					if (!root)
 					{
-						for (q = 0; q < unique_count && unique_shaders[q] != model->parts[k].shader; q++)
-							;
-						if (q == unique_count && unique_count < MAXIMUM_MODEL_SHADER_ENTRIES)
-							unique_shaders[unique_count++] = model->parts[k].shader;
+						if (!result->why[0])
+							build_fail(build, "a model could not be written");
+						goto done;
 					}
+					write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (model_first + i) + 20), tags.link + root);
 				}
-				if (getenv("HALO_H2_DEBUG") && model->part_count > MAXIMUM_MODEL_SHADER_ENTRIES)
-					platform_log("h2 level: model %ld: %ld parts, %ld shaders (past 32 parts: its parts' shaders were the first's before)",
-						i, model->part_count, unique_count);
-				shaders = region_block(&tags, root + 0xDC, unique_count, 0x20);
-				for (k = 0; k < model->part_count && !tags.b.failed; k++)
-				{
-					struct model_part_made *part = &model->parts[k];
-					struct shader const *sh = &build->shaders[part->shader];
-					unsigned long vertices = region_alloc(&tags, part->vertex_bytes);
-					unsigned long strip = region_alloc(&tags, part->strip_bytes);
-					unsigned char *o;
-					long vb = kit_vertex_count + next, ib = kit_index_count + next, c;
-
-					if (tags.b.failed)
-						break;
-					next++;
-					memcpy(region_at(&tags, vertices), part->vertices, part->vertex_bytes);
-					memcpy(region_at(&tags, strip), part->strip, part->strip_bytes);
-					write32(region_at(&tags, vertex_table + 12 * vb + 4), tags.link + vertices);
-					write32(region_at(&tags, index_table + 12 * ib + 4), tags.link + strip);
-					if (model->regions && getenv("HALO_H2_DEBUG"))
-						platform_log("h2 level: model %ld part %ld: region %s permutation %d shader %d %s (%.4s)", i, k,
-							model->regions->names[part->region], part->permutation, part->shader,
-							build->shaders[part->shader].h2_tag != NONE ? h2_cache_tag_name(build->cache, build->shaders[part->shader].h2_tag) :
-							build->shaders[part->shader].path,
-							(char const *)&build->shaders[part->shader].group);
-					for (entry = 0; entry < unique_count && unique_shaders[entry] != part->shader; entry++)
-						;
-					if (entry == unique_count)
-						entry = 0;
-					o = region_at(&tags, model->regions ? model_regions_part(&tags, root, model, k, 0) : parts + 0x68 * k);
-					write16(o + 0x04, (short)entry);
-					o[6] = 0xFF;
-					o[7] = 0xFF;
-					writef(o + 0x0C, 1.0f);
-					for (c = 0; c < 3; c++)
-						writef(o + 0x14 + 4 * c, part->centroid[c]);
-					write16(o + 0x44, 1);   /* a strip */
-					write32(o + 0x48, (unsigned long)part->triangle_count);
-					write32(o + 0x4C, tags.link + strip);
-					write32(o + 0x50, tags.link + index_table + 12 * ib);
-					write16(o + 0x54, 5);   /* compressed model vertices */
-					write32(o + 0x58, (unsigned long)part->vertex_count);
-					write32(o + 0x60, tags.link + vertices);
-					write32(o + 0x64, tags.link + vertex_table + 12 * vb);
-					/* (a part in every permutation of its region: the same in
-					each of their geometries) */
-					if (model->regions)
-					{
-						unsigned long other;
-						long copy;
-
-						for (copy = 1; (other = model_regions_part(&tags, root, model, k, copy)) != 0; copy++)
-							memcpy(region_at(&tags, other), o, 0x68);
-					}
-					/* (a PRT model - Halo 2's prt_ templates: lit by its BSP's
-					lighting environment - model flags' top bit) */
-					if (sh->material.prt && !getenv("HALO_H2_NO_PRT_LIGHT"))
-						write32(region_at(&tags, root + 0x00), read32(region_at(&tags, root + 0x00)) | 0x80000000UL);
-					/* (and its vertices' own transfer: 0x40000000 - models.c and
-					nv2a_vsh.c light each vertex by it) */
-					if (sh->material.prt && model->prt_vertices && !getenv("HALO_H2_NO_PRT_LIGHT"))
-						write32(region_at(&tags, root + 0x00), read32(region_at(&tags, root + 0x00)) | 0x40000000UL);
-					if (sh->group == 'senv' && shader_soso[part->shader] != NONE)
-						region_reference(&tags, shaders + 0x20 * entry, 'soso', tag_id(soso_first + shader_soso[part->shader]));
-					else
-						region_reference(&tags, shaders + 0x20 * entry, sh->group, tag_id(shader_first + part->shader));
-				}
-				/* (its vertices and strips written: let go, those read back
-				from the spill file at once) */
-				for (k = 0; k < model->part_count; k++)
-				{
-					free(model->parts[k].vertices);
-					free(model->parts[k].strip);
-					model->parts[k].vertices = NULL;
-					model->parts[k].strip = NULL;
-				}
+				next = writer.next;
 			}
 			if (getenv("HALO_H2_DEBUG"))
 			{
@@ -19657,6 +19742,18 @@ H2_ALIGN static boolean h2_level_build_made(
 		if (!getenv("HALO_H2_NO_TRIM"))
 			h2_cache_trim(build->cache);
 		h2_weapons_write(build, &tags, instances, h2w_first, model_first, scenario_root);
+		/* (the weapons' and vehicles' models made at load: the room they take,
+		measured by writing them as the load does) */
+		if (weapons_models_at_load)
+		{
+			weapons_models_room = models_load_weapons_measure(build, &tags, instances, tag_count, model_first, weapons_models_first,
+				weapons_models_end, shader_first, soso_first, shader_soso);
+			if (!weapons_models_room)
+			{
+				build_fail(build, "the weapons' and vehicles' models could not be made for the level's load");
+				goto done;
+			}
+		}
 		HEAP_SAMPLE();
 		/* (each part's chunks dropped once it is written: the window's room) */
 		if (!getenv("HALO_H2_NO_TRIM"))
@@ -19679,6 +19776,24 @@ H2_ALIGN static boolean h2_level_build_made(
 			written.first_buffer = biped_host.first_buffer;
 			written.first_index_buffer = biped_host.first_index_buffer;
 			written.scenario_root = scenario_root;
+			/* (HALO_H2_MODELS_AT_LOAD=1: their models, graphs and collision
+			models made as the level loads, not saved in it -
+			h2_models_load.inc; the room they take measured first) */
+			if (h2_models_at_load_build())
+			{
+				models_room = models_load_bipeds_measure(build, bipeds, &tags, instances, tag_count);
+				if (models_room)
+				{
+					written.no_models = TRUE;
+					models_first = biped_first;
+					models_count = h2_bipeds_tag_count(bipeds);
+				}
+				else
+				{
+					build_fail(build, "Halo 2's player models could not be made for the level's load");
+					goto done;
+				}
+			}
 			if (!h2_bipeds_write(bipeds, &written, biped_first))
 			{
 				build_fail(build, "Halo 2's player models could not be written");
@@ -19947,7 +20062,11 @@ H2_ALIGN static boolean h2_level_build_made(
 
 		while (tags.b.size & 0xFFF)
 			bytes_grow(&tags.b, 1), tags.b.data[tags.b.size - 1] = 0;
-		bsp.link = XBOX_TAG_CACHE_ADDRESS + tags.b.size;
+		/* (past the room of the tags made as it loads, h2_load_tags.h: the
+		structure BSP is read there, after them) */
+		bsp.link = XBOX_TAG_CACHE_ADDRESS + tags.b.size + (load_test_index != NONE ? 0x1000UL : 0) +
+			(models_first != NONE ? MODELS_LOAD_RESERVE(models_room) : 0) +
+			(weapons_models_at_load ? MODELS_LOAD_RESERVE(weapons_models_room) : 0);
 		ids.lightmap_bitmap = tag_id(lightmap_index);
 		ids.first_shader = tag_id(shader_first);
 		ids.sky = (sky != NONE && !build->own_sky) || haze_index != NONE ? 0 : 0xFFFFFFFFUL;
@@ -20268,6 +20387,13 @@ for their entries) */
 		/* (the tags made as it loads: their ranges, h2_load_tags.h) */
 		if (load_test_index != NONE)
 			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_TEST, load_test_index, 1, 0x1000);
+		/* (the bipeds' models: their room and a quarter more, for a builder
+		whose models came out bigger) */
+		if (models_first != NONE)
+			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_MODELS, models_first, models_count, MODELS_LOAD_RESERVE(models_room));
+		if (weapons_models_at_load)
+			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_WEAPON_MODELS, model_first + weapons_models_first,
+				weapons_models_end - weapons_models_first, MODELS_LOAD_RESERVE(weapons_models_room));
 		write32(header + 0x730, tags.b.size + (unsigned long)result->bsp_bytes + h2_load_tags_header_reserve(header));
 		/* (its sceneries' models' detail, model_lod: made again when it changes) */
 		write32(header + 0x734, (unsigned long)model_lod());

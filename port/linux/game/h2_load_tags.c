@@ -178,6 +178,18 @@ static boolean h2_load_tags_maker_call(unsigned long maker, struct h2_load_tags 
 
 		return h2_effects_load_make(make, first, count, map_name);
 	}
+	case H2_LOAD_TAGS_MAKER_MODELS:
+	{
+		extern boolean h2_models_load_make(struct h2_load_tags *make, long first, long count, char const *map_name);
+
+		return h2_models_load_make(make, first, count, map_name);
+	}
+	case H2_LOAD_TAGS_MAKER_WEAPON_MODELS:
+	{
+		extern boolean h2_models_weapons_load_make(struct h2_load_tags *make, long first, long count, char const *map_name);
+
+		return h2_models_weapons_load_make(make, first, count, map_name);
+	}
 	}
 	platform_log("h2 load tags: %s: no maker '%c%c%c%c' in this game", map_name, (int)(maker >> 24 & 255),
 		(int)(maker >> 16 & 255), (int)(maker >> 8 & 255), (int)(maker & 255));

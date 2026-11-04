@@ -181,6 +181,10 @@ struct h2_biped_host
 	biped tags - as a level's models are made again from its MCC map at
 	load. 0 (FALSE) as every host is made */
 	boolean models_only;
+	/* (models at load: the level's other bipeds' tags written, these not -
+	after a models_only pass of the same bipeds, whose collision models'
+	outcome the biped tags take) */
+	boolean no_models;
 };
 
 /* the models gathered */
