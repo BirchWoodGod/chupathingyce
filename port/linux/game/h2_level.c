@@ -17800,6 +17800,7 @@ H2_ALIGN static boolean level_make(
 	/* (HALO_H2_EFFECTS_AT_LOAD: the effects' context's tag, and the counts it records) */
 	long fx_context_index = NONE, fx_bitmaps_before = 0, fx_decals_before = 0, fx_bitmaps_after = 0, fx_decals_after = 0;
 	boolean fx_at_load = h2_effects_at_load();
+	unsigned long fx_reserve = 0;   /* (the room they take at load, reserved before the structure BSP) */
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
 	/* (Halo 2's starting equipment: the scenario's at 0x128, 0x9C each) */
@@ -17924,6 +17925,10 @@ H2_ALIGN static boolean level_make(
 	h2_effects_gather(build);
 	fx_bitmaps_after = build->bitmap_count;
 	fx_decals_after = build->decal_count;
+	if (fx_at_load && h2_effects_tag_count() > 0)
+		fx_reserve = h2_effects_load_reserve(build);
+	else
+		fx_at_load = FALSE;
 	h2p_mark("effects");
 	shader_model_maps_make(build);
 	h2p_mark("model maps");
@@ -18358,10 +18363,8 @@ H2_ALIGN static boolean level_make(
 	the level loads - h2_load_tags.c) */
 	if (getenv("HALO_H2_LOAD_TAGS_TEST"))
 		load_test_index = tag_count++;
-	if (fx_at_load && h2_effects_tag_count() > 0)
+	if (fx_at_load)
 		fx_context_index = tag_count++;
-	else
-		fx_at_load = FALSE;
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -21040,7 +21043,7 @@ H2_ALIGN static boolean level_make(
 		structure BSP is read there, after them) */
 		bsp.link = tags.link + tags.b.size + (load_test_index != NONE ? 0x1000UL : 0) +
 			(models_first != NONE ? MODELS_LOAD_RESERVE(models_room) : 0) +
-			(weapons_models_at_load ? MODELS_LOAD_RESERVE(weapons_models_room) : 0);
+			(weapons_models_at_load ? MODELS_LOAD_RESERVE(weapons_models_room) : 0) + fx_reserve;
 		memset(&ids, 0, sizeof(ids));
 		ids.lightmap_bitmap = tag_id(lightmap_index);
 		ids.first_shader = tag_id(shader_first);
@@ -21374,7 +21377,7 @@ for their entries) */
 		fields.fx_at_load = fx_at_load;
 		fields.fx_first = fx_first;
 		fields.fx_count = vessel_first - fx_first;
-		fields.fx_reserve = h2_effects_load_reserve(build);
+		fields.fx_reserve = fx_reserve;
 		level_header_write(header, &fields);
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
