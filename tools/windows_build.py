@@ -366,9 +366,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
                    + (["-DHALO_NET_AS_VITA=1"] if getattr(sln, "linux_net_vita", False) else [])
                    # (configure.py --linux-d3d gxm-null: the Vita tier and its
                    # relocated tag cache in every unit, as tools/linux_build.py
-                   # has it - the Halo 2 level builder of the install helper,
-                   # tools/installer, is this build: the levels it makes on a
-                   # player's Windows PC are the ones a Vita makes)
+                   # has it)
                    + (["-DHALO_GXM_NULL=1", "-DHALO_RELOCATABLE_TAG_CACHE=1"]
                       if getattr(sln, "linux_d3d", "gl") == "gxm-null" else [])
                    # (configure.py --vita-version, as on Linux and the Vita)

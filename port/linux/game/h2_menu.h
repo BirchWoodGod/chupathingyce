@@ -28,7 +28,6 @@ level ("h2\menu\...").
 enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
-	H2_MENU_ART_SIGNATURE = 0x72613268,    /* 'h2ar' */
 	/* the menu part's version (h2_level.h): 19 the pause menu with all of
 	Halo 2's fonts (was the builder's 275); a stale menu file is made again
 	alone when its level loads */

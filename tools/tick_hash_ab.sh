@@ -9,7 +9,7 @@
 # tick by tick (tools/tick_hash_compare.py). "IDENTICAL" proves the step leaves
 # the simulation exactly as it was, so it may play with other machines.
 #
-# Environment: CAMPAIGN and LEVELS (above), ROOT (the build's tree: build/linux/halo; default this one),
+# Environment: CAMPAIGN (above), ROOT (the build's tree: build/linux/halo; default this one),
 # COMMON (settings both runs get, e.g. "HALO_TICK_THREAD=1"),
 # MCC (Halo 2's h2_maps_win64_dx11), CE_MAPS (Halo CE's maps), BOTS (15),
 # SDL (the 32-bit SDL3's lib folder), NS (a wrapper the game runs in: a
@@ -22,7 +22,7 @@ mcc=${MCC:?MCC: Halo 2s maps folder}
 ce=${CE_MAPS:?CE_MAPS: Halo CEs maps folder}
 sdl=${SDL:-}
 mkdir -p "$out"
-# (CAMPAIGN=1: the map a mission, its level made beforehand in LEVELS - a
+# (CAMPAIGN=1: the map a mission - each run makes its level as it loads; a
 # multiplayer game's network test is not one run to the next: its machines'
 # messages keep real time)
 if [ -n "${CAMPAIGN:-}" ]; then
@@ -32,8 +32,7 @@ else
 fi
 run() {
 	local name=$1 extra=$2 dir="$out/$1"
-	rm -rf "$dir"; mkdir -p "$dir/data/maps" "$dir/save" "$dir/data/halo2/levels"
-	[ -n "${LEVELS:-}" ] && for f in "$LEVELS"/*; do ln -s "$f" "$dir/data/halo2/levels/"; done
+	rm -rf "$dir"; mkdir -p "$dir/data/maps" "$dir/save"
 	for f in "$ce"/*.map; do ln -s "$f" "$dir/data/maps/"; done
 	for f in "$map" shared single_player_shared; do [ -e "$mcc/$f.map" ] && ln -sf "$mcc/$f.map" "$dir/data/maps/"; done
 	for f in textures.dat sounds_neutral.dat sounds_en.dat; do ln -sf "$mcc/$f" "$dir/data/maps/"; done
