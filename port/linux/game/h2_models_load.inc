@@ -157,16 +157,20 @@ H2_ALIGN static long models_load_bitmap_made(void *context, char const *path, un
 	return 0;
 }
 
-/* (a Jackal's shield: the level's own plasma shader of its Halo 2 one, by
-its name, h2\shaders\<name>) */
+/* (a Jackal's shield: the level's own plasma shader of its Halo 2 one -
+shader_index's on the models' build, a plasma pass as the builder takes
+it -, found among the level's tags by its path) */
 H2_ALIGN static short models_load_level_shader(void *context, long h2_shader)
 {
 	struct models_load_context *c = context;
-	char name[300];
+	short shader = shader_index(c->build, h2_shader);
 	long index;
 
-	snprintf(name, sizeof(name), "h2\\shaders\\%s", tag_short_name(h2_cache_tag_name(c->build->cache, h2_shader)));
-	index = models_load_find(name, 'shdr');
+	if (shader == NONE || !c->build->shaders[shader].plasma_pass)
+		return NONE;
+	index = models_load_find(c->build->shaders[shader].path, 'shdr');
+	if (getenv("HALO_H2_MODELS_AT_LOAD_LOG"))
+		platform_log("h2 models at load: level shader %s: tag %ld", c->build->shaders[shader].path, index);
 	return index != NONE && index < 0x7FFF ? (short)index : NONE;
 }
 
