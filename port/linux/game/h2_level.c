@@ -16434,6 +16434,187 @@ H2_ALIGN static void sidecar_end(struct build *build, char const *output_path, b
 	build->sidecar_entries = NULL;
 }
 
+/* ---------- private code: the kit's tags made as a level loads */
+
+/* (HALO_H2_KIT_AT_LOAD=1) the kit's tags (h2kit.pack's, the table's first)
+are not saved in the level: the builder records, in the header at
+H2_KIT_RECORD_OFFSET, where they lie in its tag data and how its own differ
+from the pack's as it places them (kit_baseline: the pack read, rebased and
+linked there - what the build then changed of them, re-pointings to its made
+tags, the compaction's file offsets, the globals', as runs of bytes in the
+file, kit_diff_make), and leaves them zeros there; as the level loads, before
+its tags are relocated, h2_kit_load_fill reads the pack again, places it the
+same way and puts the runs back: the same bytes as made */
+enum
+{
+	H2_KIT_RECORD_OFFSET = 0x7C8,
+	H2_KIT_RECORD_MAGIC = 0x68326B74,   /* 'h2kt' */
+	H2_KIT_DIFF_EQUAL_RUN = 16,         /* (equal bytes that end a run of changed ones) */
+};
+
+H2_ALIGN static boolean kit_at_load(void)
+{
+	char const *setting = getenv("HALO_H2_KIT_AT_LOAD");
+
+	return setting && !strcmp(setting, "1");
+}
+
+/* the pack's tags as the builder places them at link: read, rebased to the
+level's kit data at kit_data_offset, linked; NULL (why) if not */
+H2_ALIGN static unsigned char *kit_baseline(unsigned long link, unsigned long kit_data_offset, struct scene_pack_info *info,
+	char *why, long why_size)
+{
+	char path[256];
+	FILE *file;
+	unsigned char *tags = NULL;
+
+	snprintf(path, sizeof(path), "%s\\h2kit.pack", H2_LEVEL_FOLDER);
+	if ((file = fopen(path, "rb")) == NULL)
+	{
+		snprintf(why, (size_t)why_size, "there is no %s", path);
+		return NULL;
+	}
+	if (scene_pack_open_file(file, info, why, why_size) && (tags = malloc(info->tags_size)) != NULL)
+	{
+		tag_validate_pack_allow_globals(TRUE);
+		if (!scene_pack_load_file(file, info, tags, why, why_size))
+		{
+			free(tags);
+			tags = NULL;
+		}
+		tag_validate_pack_allow_globals(FALSE);
+	}
+	fclose(file);
+	if (!tags)
+		return NULL;
+	scene_pack_rebase(tags, 0, 0xE174, (long)(kit_data_offset - SCENE_PACK_FILE_BASE));
+	if (!kit_relink(tags, info->tags_size, link, tags))
+	{
+		snprintf(why, (size_t)why_size, "the kit cannot be placed");
+		free(tags);
+		return NULL;
+	}
+	return tags;
+}
+
+/* the runs of bytes made differs from base in (size bytes each): a run's
+offset, its length, its bytes; the runs' bytes (*out_size) */
+H2_ALIGN static unsigned char *kit_diff_make(unsigned char const *base, unsigned char const *made, unsigned long size,
+	unsigned long *out_size)
+{
+	struct bytes out;
+	unsigned long i = 0;
+
+	memset(&out, 0, sizeof(out));
+	while (i < size)
+	{
+		unsigned long start, end, equal = 0;
+		unsigned char *at;
+
+		if (base[i] == made[i])
+		{
+			i++;
+			continue;
+		}
+		start = i;
+		for (end = i; end < size && equal < H2_KIT_DIFF_EQUAL_RUN; end++)
+			equal = base[end] == made[end] ? equal + 1 : 0;
+		end -= equal;
+		at = bytes_grow(&out, 8 + (end - start));
+		if (!at)
+			break;
+		write32(at, start);
+		write32(at + 4, end - start);
+		memcpy(at + 8, made + start, end - start);
+		i = end;
+	}
+	{
+		unsigned char *runs = !out.failed ? malloc(out.size ? out.size : 1) : NULL;
+
+		if (runs && out.size)
+			memcpy(runs, out.data, out.size);
+		if (out.data)
+			window_free(out.data, out.capacity);
+		*out_size = out.size;
+		return runs;
+	}
+}
+
+/* (cache_files.c, a level's tags read - not yet relocated - at tags, linked
+at link, tag_data_size bytes) its kit's tags made as the builder made them,
+the runs read through read (the level's file: offset, size, to); TRUE if it
+has none to make or they are made */
+int h2_kit_load_fill(unsigned char const *file_header, unsigned char *tags, unsigned long *tag_data_size_in_out,
+	unsigned long tag_cache_size, unsigned long link, int (*read)(void *context, unsigned long offset, unsigned long size, void *to),
+	void *context, char const *map_name)
+{
+	unsigned long tag_data_size;
+	unsigned char const *record = file_header + H2_KIT_RECORD_OFFSET;
+	unsigned long kit_offset, kit_size, diff_offset, diff_size, kit_data_offset, at;
+	unsigned long long recipe;
+	struct scene_pack_info info;
+	unsigned char *kit, *diff;
+	char why[SCENE_PACK_WHY_SIZE];
+
+	if (read32(record) != H2_KIT_RECORD_MAGIC)
+		return TRUE;
+	kit_offset = read32(record + 4);
+	kit_size = read32(record + 8);
+	diff_offset = read32(record + 12);
+	diff_size = read32(record + 16);
+	kit_data_offset = read32(record + 20);
+	recipe = (unsigned long long)read32(record + 24) | ((unsigned long long)read32(record + 28) << 32);
+	/* (the file's tag data is the rest: the kit's room opened again where it
+	lies, the tag data then the whole as made) */
+	tag_data_size = *tag_data_size_in_out;
+	if (kit_offset > tag_data_size || kit_size > tag_cache_size - tag_data_size || diff_size > 0x4000000UL)
+	{
+		platform_log("h2 kit: %s: its kit's record cannot be trusted", map_name);
+		return FALSE;
+	}
+	memmove(tags + kit_offset + kit_size, tags + kit_offset, tag_data_size - kit_offset);
+	tag_data_size += kit_size;
+	*tag_data_size_in_out = tag_data_size;
+	memset(&info, 0, sizeof(info));
+	if (!(kit = kit_baseline(link + kit_offset, kit_data_offset, &info, why, sizeof(why))))
+	{
+		platform_log("h2 kit: %s: the kit cannot be read: %s", map_name, why);
+		return FALSE;
+	}
+	if (info.recipe_hash != recipe || info.tags_size != kit_size)
+	{
+		platform_log("h2 kit: %s: its kit is another than h2kit.pack's now: made again", map_name);
+		free(kit);
+		return FALSE;
+	}
+	memcpy(tags + kit_offset, kit, kit_size);
+	free(kit);
+	if (!diff_size)
+		return TRUE;
+	if (!(diff = malloc(diff_size)) || !read(context, diff_offset, diff_size, diff))
+	{
+		free(diff);
+		platform_log("h2 kit: %s: its kit's changes cannot be read", map_name);
+		return FALSE;
+	}
+	for (at = 0; at + 8 <= diff_size; )
+	{
+		unsigned long offset = read32(diff + at), length = read32(diff + at + 4);
+
+		if (length > diff_size - at - 8 || offset > kit_size || length > kit_size - offset)
+		{
+			free(diff);
+			platform_log("h2 kit: %s: its kit's changes cannot be trusted", map_name);
+			return FALSE;
+		}
+		memcpy(tags + kit_offset + offset, diff + at + 8, length);
+		at += 8 + length;
+	}
+	free(diff);
+	platform_log("h2 kit: %s: its kit made from h2kit.pack (%lu KB, %lu KB of its own)", map_name, kit_size / 1024, diff_size / 1024);
+	return TRUE;
+}
+
 H2_ALIGN static boolean h2_level_build_made(
 	char const *maps_directory,
 	char const *name,
@@ -16451,6 +16632,9 @@ H2_ALIGN static boolean h2_level_build_made(
 	struct region tags = { { 0 }, XBOX_TAG_CACHE_ADDRESS };
 	struct region bsp = { { 0 }, 0 };
 	unsigned long kit_data_offset, bsp_file_offset, tag_file_offset;
+	/* (HALO_H2_KIT_AT_LOAD: where the kit's tags lie, and their record's) */
+	unsigned long kit_tags_offset = 0, kit_record[8];
+	boolean kit_record_made = FALSE;
 	struct kit_compact compact;
 	boolean reduced = FALSE;   /* (a bitmap read averaged down: one level) */
 	long h2_first, scenario_index, sbsp_index, lightmap_index, shader_first, bitmap_first, tag_count;
@@ -17040,6 +17224,7 @@ H2_ALIGN static boolean h2_level_build_made(
 		}
 #endif
 		kit_offset = region_alloc(&tags, kit_info.tags_size);
+		kit_tags_offset = kit_offset;
 		if (!kit && !tags.b.failed)
 		{
 			if (!spill_get(region_at(&tags, kit_offset), kit_info.tags_size, kit_spill))
@@ -19948,6 +20133,43 @@ for their entries) */
 		}
 	}
 	HEAP_SAMPLE();
+	/* (HALO_H2_KIT_AT_LOAD) the kit's tags not saved: their changes from the
+	pack's, then zeros where they lie (h2_kit_load_fill) */
+	if (kit_at_load() && !stream->failed)
+	{
+		struct scene_pack_info info;
+		char why[SCENE_PACK_WHY_SIZE];
+		unsigned char *base;
+
+		memset(&info, 0, sizeof(info));
+		base = kit_baseline(tags.link + kit_tags_offset, kit_data_offset, &info, why, sizeof(why));
+		if (base && info.recipe_hash == kit_info.recipe_hash && info.tags_size == kit_info.tags_size)
+		{
+			unsigned long diff_size = 0;
+			unsigned char *diff = kit_diff_make(base, region_at(&tags, kit_tags_offset), kit_info.tags_size, &diff_size);
+
+			if (diff)
+			{
+				kit_record[0] = H2_KIT_RECORD_MAGIC;
+				kit_record[1] = kit_tags_offset;
+				kit_record[2] = kit_info.tags_size;
+				kit_record[3] = stream_offset(stream);
+				kit_record[4] = diff_size;
+				kit_record[5] = kit_data_offset;
+				kit_record[6] = (unsigned long)kit_info.recipe_hash;
+				kit_record[7] = (unsigned long)(kit_info.recipe_hash >> 32);
+				stream_put(stream, diff, diff_size);
+				free(diff);
+				memset(region_at(&tags, kit_tags_offset), 0, kit_info.tags_size);
+				kit_record_made = TRUE;
+				platform_log("h2 level: the kit's tags made as it loads (%lu KB not saved, %lu KB of its own changes)",
+					kit_info.tags_size / 1024, diff_size / 1024);
+			}
+		}
+		else
+			platform_log("h2 level: the kit's tags saved (they cannot be made at load: %s)", base ? "another pack" : why);
+		free(base);
+	}
 	tag_file_offset = stream_offset(stream);
 	/* the scenario's BSPs: their file ranges and address (a left out one's
 	the first's) */
@@ -19968,7 +20190,15 @@ for their entries) */
 		}
 	}
 	h2p_mark("BSP written, tags relocated");
-	stream_put(stream, tags.b.data, tags.b.size);
+	/* (the kit's tags made at load: not in the file at all - the tag data
+	the rest, h2_kit_load_fill opens their room again) */
+	if (kit_record_made)
+	{
+		stream_put(stream, tags.b.data, kit_tags_offset);
+		stream_put(stream, tags.b.data + kit_tags_offset + kit_info.tags_size, tags.b.size - kit_tags_offset - kit_info.tags_size);
+	}
+	else
+		stream_put(stream, tags.b.data, tags.b.size);
 	HEAP_SAMPLE();
 	/* the end: the last block, the checksum, then the header */
 	{
@@ -19985,7 +20215,7 @@ for their entries) */
 		write32(header + 4, 5);
 		write32(header + 8, stream_offset(stream));
 		write32(header + 0x10, tag_file_offset);
-		write32(header + 0x14, tags.b.size);
+		write32(header + 0x14, kit_record_made ? tags.b.size - kit_info.tags_size : tags.b.size);
 		strncpy((char *)header + 0x20, name, 31);
 		strncpy((char *)header + 0x40, "01.10.12.2276", 31);
 		write16(header + 0x60, multiplayer ? 1 : 0);   /* multiplayer, campaign */
@@ -20028,6 +20258,13 @@ for their entries) */
 		write32(header + 0x71C, h2_caps_level_word());   /* (the caps' tier: h2_caps.h) */
 		/* (the tag cache's room it needs: its tags and biggest structure
 		BSP - a large tag cache's when past the fixed one's, cache_files.c) */
+		if (kit_record_made)
+		{
+			int k;
+
+			for (k = 0; k < 8; k++)
+				write32(header + H2_KIT_RECORD_OFFSET + 4 * k, kit_record[k]);
+		}
 		/* (the tags made as it loads: their ranges, h2_load_tags.h) */
 		if (load_test_index != NONE)
 			h2_load_tags_header_add(header, H2_LOAD_TAGS_MAKER_TEST, load_test_index, 1, 0x1000);

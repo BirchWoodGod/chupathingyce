@@ -4,7 +4,7 @@ H2_LOAD_TAGS.H
 Tags made as a level loads (h2_load_tags.c): a Halo 2 level's builder
 reserves ranges of its tag table - their instances named and grouped, each
 with no data (base address 0) - and says so in the level's header (0x780:
-'h2lt', a range count, then up to H2_LOAD_TAGS_MAXIMUM_RANGES ranges of four
+'h2lt', a range count, then up to H2_LOAD_TAGS_MAXIMUM_RANGES (4) ranges of four
 words: maker, first index, count, the room it reserved). As the level's tags
 load (cache_files.c's scenario_tags_load: read and relocated, before they are
 checked), each range's maker makes its tags' data after the map's tags in the
@@ -42,7 +42,7 @@ enum
 {
 	H2_LOAD_TAGS_HEADER_OFFSET = 0x780,
 	H2_LOAD_TAGS_MAGIC = 0x68326C74,       /* 'h2lt' */
-	H2_LOAD_TAGS_MAXIMUM_RANGES = 7,
+	H2_LOAD_TAGS_MAXIMUM_RANGES = 4,   /* (0x780..0x7C7: the kit's record after, h2_level.c H2_KIT_RECORD_OFFSET) */
 	/* (makers' names) */
 	H2_LOAD_TAGS_MAKER_TEST = 0x68327473,  /* 'h2ts': HALO_H2_LOAD_TAGS_TEST's string list */
 	H2_LOAD_TAGS_MAKER_EFFECTS = 0x68326678, /* 'h2fx': h2_effects.c */
