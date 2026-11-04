@@ -388,8 +388,20 @@ enum
 	_derived_recipe_alpha_base,          /* alpha_base_make(args[0], args[1], args[2]) */
 	_derived_recipe_specular,            /* shader_index(args[0]), then its specular mask (shader_specular_make) */
 	_derived_recipe_biped_multipurpose,  /* h2_biped's multipurpose map (args: tags, flag; name in the path) */
-	_derived_recipe_weapon_full          /* (the PC tier's full size) a weapon's image as h2_weapons.c makes it:
+	_derived_recipe_weapon_full,         /* (the PC tier's full size) a weapon's image as h2_weapons.c makes it:
 	                                        textures.dat's (args[0] reference, args[1] bytes) at args[2] (w | h << 16), DXT1 */
+	_derived_recipe_weapon_digits,       /* h2_weapons.c h2w_digit_shader(args[0]): a counter's 20 digits */
+	_derived_recipe_weapon_meter,        /* h2w_meter_shader(args[0]) */
+	_derived_recipe_weapon_masked,       /* h2w_plasma_masked(args[0], args[1]) */
+	_derived_recipe_weapon_reduced       /* a weapon's image: textures.dat's (args[0] reference, args[1] bytes, args[2] w | h << 16)
+	                                        halved to args[3] and made DXT1 - h2w_texture_reduced */
+};
+
+/* (h2_weapons.c) a maker's shaders made once a build: its own list */
+struct h2w_made_list
+{
+	struct { long shader_tag; short shader; } made[32];
+	long made_count;
 };
 
 struct derived_recipe
@@ -835,6 +847,12 @@ struct build
 	made meanwhile carry it - recipe_shader_plus1) */
 	long making_shader_plus1;
 	struct derived_recipe making;   /* (the maker being run, its bitmaps' recipe: derived_recipe) */
+	/* (h2_weapons.c's makers' shaders made once a build - not statics: the
+	derive workers make them on builds of their own at once) */
+	struct h2w_made_list h2w_made[5];
+	short h2w_plasma_plus1[3];
+	boolean h2w_digit_tried;
+	short h2w_digit_first;
 	boolean making_heavy;       /* (since the last bitmap made: a big source decoded - derived_heavy_bytes) */
 	/* (a build with room for fewer shaders than MAXIMUM_SHADERS - derived_make's:
 	that many; 0 MAXIMUM_SHADERS) */
@@ -844,6 +862,9 @@ struct build
 	nothing past them, the Vita's C heap being the read's limit) */
 	struct shader shaders[MAXIMUM_SHADERS];
 };
+
+/* (a build with room for fewer shaders: derived_make's, the world's) */
+#define BUILD_SHADER_ROOM(build) ((build)->shader_room ? (build)->shader_room : MAXIMUM_SHADERS)
 
 /* a structure BSP of the level: what level_gather gathered of it, until
 bsp_write writes it (the build's own fields while it is selected) */
@@ -15661,7 +15682,7 @@ pixels (h2_texture_source.h's derived kind; the level's build checks each
 by making it so before it leaves it out) */
 enum
 {
-	DERIVED_SHADERS = 8,             /* (a build's room: shader_index makes one) */
+	DERIVED_SHADERS = 40,            /* (a build's room: shader_index makes one, a counter's digits 20) */
 	DERIVED_MULTIPLAYER = 1,         /* (the flags: the level's build->multiplayer) */
 	DERIVED_TIGHTEN = 2,             /* (bitmap_made_tighten after it, as the level's write did) */
 	DERIVED_SIDECAR = 4,             /* (the PC tier's full-size pixels the maker makes beside, h2_texture_sidecar.h) */
@@ -15721,6 +15742,11 @@ H2_ALIGN static void shader_specular_make(struct build *build, struct shader *s)
 H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, unsigned long limit, unsigned char **pixels,
 	unsigned long *bytes);
 H2_ALIGN static long derived_biped_multipurpose(struct build *build, char const *path, unsigned long const *args);
+H2_ALIGN static short h2w_digit_shader(struct build *build, long shader_tag, int place);
+H2_ALIGN static boolean h2w_texture_reduced(unsigned char *p, unsigned long w, unsigned long h, unsigned long limit,
+	unsigned char **out, unsigned long *total, long *levels, unsigned long *out_w, unsigned long *out_h);
+H2_ALIGN static short h2w_meter_shader(struct build *build, long shader_tag, char const *name);
+H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, int kind);
 H2_ALIGN static boolean h2w_dxt1_chain(unsigned char *p, unsigned long w, unsigned long h, unsigned char **out,
 	unsigned long *total, long *levels);
 
@@ -15782,6 +15808,20 @@ H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags
 		free(build);
 		return found;
 	}
+	/* (a weapon's image at the level's size: h2_weapons.c's h2w_texture_reduced) */
+	if (kind == _derived_recipe_weapon_reduced)
+	{
+		unsigned long w = recipe->args[2] & 0xFFFF, h = recipe->args[2] >> 16, got = 0, total = 0, out_w = 0, out_h = 0;
+		long levels = 0;
+		unsigned char *p = h2_cache_texture_read(cache, recipe->args[0], recipe->args[1], &got), *out = NULL;
+
+		if (p && got >= w * h * 4 && h2w_texture_reduced(p, w, h, recipe->args[3], &out, &total, &levels, &out_w, &out_h))
+			*pixels = out, *size = total, found = TRUE;
+		else if (p)
+			free(p);
+		free(build);
+		return found;
+	}
 	if (kind == _derived_recipe_shader)
 		k = shader_index(build, (long)recipe->args[0]);
 	else if (kind == _derived_recipe_alpha_bump)
@@ -15799,6 +15839,12 @@ H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags
 	}
 	else if (kind == _derived_recipe_biped_multipurpose)
 		k = derived_biped_multipurpose(build, path, recipe->args);
+	else if (kind == _derived_recipe_weapon_digits)
+		k = h2w_digit_shader(build, (long)recipe->args[0], 0);
+	else if (kind == _derived_recipe_weapon_meter)
+		k = h2w_meter_shader(build, (long)recipe->args[0], h2_cache_tag_name(cache, (long)recipe->args[0]));
+	else if (kind == _derived_recipe_weapon_masked)
+		k = h2w_plasma_masked(build, (long)recipe->args[0], (int)recipe->args[1]);
 	else
 		k = NONE;
 	/* (HALO_H2_DERIVED_DEBUG=1: what the making made, when not the one wanted) */

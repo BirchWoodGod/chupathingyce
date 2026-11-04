@@ -1153,7 +1153,7 @@ H2_ALIGN static short h2w_shell_shader(struct build *build, long shader_tag, cha
 		if (build->shaders[i].h2_tag == shader_tag && (build->shaders[i].group == 'spla' || build->shaders[i].group == 'sgla'))
 			return (short)i;
 	}
-	if (build->shader_count >= MAXIMUM_SHADERS || !h2_cache_tag_get(cache, shader_tag, &t) ||
+	if (build->shader_count >= BUILD_SHADER_ROOM(build) || !h2_cache_tag_get(cache, shader_tag, &t) ||
 		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
 		!h2_cache_block(cache, definitions + 0x4, 0xC, &bitmap_count, &bitmaps) ||
 		!h2_cache_block(cache, definitions + 0xC, 4, &pixel_count, &pixels) ||
@@ -1362,8 +1362,6 @@ weapon's current: drawn by Halo 2 from noise and masks this engine has no
 shader for) - its glow, a light blue added; NONE */
 H2_ALIGN static short h2w_plasma_shader(struct build *build, int pink)
 {
-	static long made_for[3] = { NONE, NONE, NONE };
-	static short shaders[3] = { NONE, NONE, NONE };
 	static unsigned char const colours[3][3] = { { 110, 190, 255 }, { 230, 90, 255 }, { 70, 82, 90 } };   /* R G B */
 	static char const *const names[3] = { "plasma glow", "plasma glow pink", "scope screen" };
 	char path[64];
@@ -1374,11 +1372,9 @@ H2_ALIGN static short h2w_plasma_shader(struct build *build, int pink)
 	/* (once a build: the bitmaps and shaders are the build's; the needler's
 	crystals pink, the others' light blue, as Halo 2's are) */
 	pink = pink < 0 || pink > 2 ? 0 : pink;
-	if (made_for[pink] == (long)(unsigned long)build && shaders[pink] != NONE)
-		return shaders[pink];
-	made_for[pink] = (long)(unsigned long)build;
-	shaders[pink] = NONE;
-	if (build->shader_count >= MAXIMUM_SHADERS || !(pixels = malloc(8 * 8 * 4)))
+	if (build->h2w_plasma_plus1[pink])
+		return (short)(build->h2w_plasma_plus1[pink] - 1);
+	if (build->shader_count >= BUILD_SHADER_ROOM(build) || !(pixels = malloc(8 * 8 * 4)))
 		return NONE;
 	for (k = 0; k < 64; k++)
 	{
@@ -1400,8 +1396,8 @@ H2_ALIGN static short h2w_plasma_shader(struct build *build, int pink)
 	sh->blend = 3;          /* added */
 	sh->rendered = TRUE;
 	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s", names[pink]);
-	shaders[pink] = (short)build->shader_count++;
-	return shaders[pink];
+	build->h2w_plasma_plus1[pink] = (short)(build->shader_count + 1);
+	return (short)build->shader_count++;
 }
 
 /* (the PC tier's: the Vita tier keeps the dim glass - its renderer's
@@ -1426,8 +1422,9 @@ it was, now with its reticle. The PC tier's (h2w_scope_camera_wanted);
 NONE if it cannot be made */
 H2_ALIGN static short h2w_scope_camera_shader(struct build *build, long shader_tag)
 {
-	static struct { long build; long shader_tag; short shader; } made[4];
-	static long made_count;
+	/* (made once a build: the build's own list, not statics - the derive workers make them on builds of their own at
+	once, and a static list kept every build's entries: past its few, later levels made none) */
+	struct h2w_made_list *list = &build->h2w_made[0];
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t;
 	long definition_count, bitmap_count, k, view = NONE, overlay, camera;
@@ -1435,12 +1432,12 @@ H2_ALIGN static short h2w_scope_camera_shader(struct build *build, long shader_t
 	unsigned char *pixels;
 	struct shader *sh;
 
-	for (k = 0; k < made_count; k++)
+	for (k = 0; k < list->made_count; k++)
 	{
-		if (made[k].build == (long)(unsigned long)build && made[k].shader_tag == shader_tag)
-			return made[k].shader;
+		if (list->made[k].shader_tag == shader_tag)
+			return list->made[k].shader;
 	}
-	if (made_count >= 4 || build->shader_count >= MAXIMUM_SHADERS || !h2_cache_tag_get(cache, shader_tag, &t) ||
+	if (list->made_count >= 4 || build->shader_count >= BUILD_SHADER_ROOM(build) || !h2_cache_tag_get(cache, shader_tag, &t) ||
 		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
 		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
 	{
@@ -1464,7 +1461,7 @@ H2_ALIGN static short h2w_scope_camera_shader(struct build *build, long shader_t
 		pixels[4 * k + 3] = 255;
 	}
 	camera = bitmap_made(build, H2_SCOPE_CAMERA_BITMAP, 8, 8, 11, 0, 0, pixels, 8 * 8 * 4);
-	if (camera == NONE || build->shader_count >= MAXIMUM_SHADERS)
+	if (camera == NONE || build->shader_count >= BUILD_SHADER_ROOM(build))
 		return NONE;
 	sh = &build->shaders[build->shader_count];
 	memset(sh, 0, sizeof(*sh));
@@ -1477,10 +1474,9 @@ H2_ALIGN static short h2w_scope_camera_shader(struct build *build, long shader_t
 	sh->blend = 0;          /* alpha blended */
 	sh->rendered = TRUE;
 	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s camera", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
-	made[made_count].build = (long)(unsigned long)build;
-	made[made_count].shader_tag = shader_tag;
-	made[made_count].shader = (short)build->shader_count++;
-	return made[made_count++].shader;
+	list->made[list->made_count].shader_tag = shader_tag;
+	list->made[list->made_count].shader = (short)build->shader_count++;
+	return list->made[list->made_count++].shader;
 }
 
 /* a weapon's counter's digits (Halo 2's illum_detail shaders 'tens' and
@@ -1491,21 +1487,35 @@ twenty added shaders, the tens' 0..9 then the ones' 0..9, consecutive (their
 tags too: models.c draws a part of the first with the one its weapon's
 rounds pick, h2_weapon_counter.c); the first's index, place 0 the tens' and
 1 the ones', NONE if they cannot be made */
+H2_ALIGN static short h2w_digit_shader_made(struct build *build, long shader_tag, int place);
+
+/* (piece J: its bitmaps made again alone at load - derived_recipe) */
 H2_ALIGN static short h2w_digit_shader(struct build *build, long shader_tag, int place)
 {
-	static long made_for = NONE;
-	static short first = NONE;
+	struct derived_recipe saved = build->making;
+	short made;
+
+	memset(&build->making, 0, sizeof(build->making));
+	build->making.kind_plus1 = _derived_recipe_weapon_digits + 1;
+	build->making.args[0] = (unsigned long)shader_tag;
+	made = h2w_digit_shader_made(build, shader_tag, place);
+	build->making = saved;
+	return made;
+}
+
+H2_ALIGN static short h2w_digit_shader_made(struct build *build, long shader_tag, int place)
+{
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t;
 	long definition_count, bitmap_count, constant_count, numbers = NONE, count, d, k;
 	unsigned long definitions, bitmaps, constants, images, colour = 0x8EE0F4UL;
 	int p;
 
-	if (made_for == (long)(unsigned long)build)
-		return first == NONE ? NONE : (short)(first + 10 * place);
-	made_for = (long)(unsigned long)build;
-	first = NONE;
-	if (getenv("HALO_H2_NO_WEAPON_COUNTERS") || build->shader_count + 20 > MAXIMUM_SHADERS || !h2_cache_tag_get(cache, shader_tag, &t) ||
+	if (build->h2w_digit_tried)
+		return build->h2w_digit_first == NONE ? NONE : (short)(build->h2w_digit_first + 10 * place);
+	build->h2w_digit_tried = TRUE;
+	build->h2w_digit_first = NONE;
+	if (getenv("HALO_H2_NO_WEAPON_COUNTERS") || build->shader_count + 20 > BUILD_SHADER_ROOM(build) || !h2_cache_tag_get(cache, shader_tag, &t) ||
 		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
 		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) || bitmap_count < 1)
 	{
@@ -1576,12 +1586,12 @@ H2_ALIGN static short h2w_digit_shader(struct build *build, long shader_tag, int
 			sh->blend = 3;          /* added */
 			sh->rendered = TRUE;
 			snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\digits %s %ld", p ? "ones" : "tens", d);
-			if (first == NONE)
-				first = (short)build->shader_count;
+			if (build->h2w_digit_first == NONE)
+				build->h2w_digit_first = (short)build->shader_count;
 			build->shader_count++;
 		}
 	}
-	return (short)(first + 10 * place);
+	return (short)(build->h2w_digit_first + 10 * place);
 }
 
 /* a Halo 2 meter (meter_active_camo: the plasma rifle's heat gauge, the
@@ -1592,7 +1602,23 @@ brightest pixel constant (the masks 00FF00 and FF0000 left out), its value
 the weapon's (mode: weapon_export_function_mode - the carbine's rounds,
 the others' heat), read live; NONE if it cannot be (HALO_H2_NO_METERS:
 none - not drawn, as at rest) */
+H2_ALIGN static short h2w_meter_shader_made(struct build *build, long shader_tag, char const *name);
+
+/* (piece J: its bitmaps made again alone at load - derived_recipe) */
 H2_ALIGN static short h2w_meter_shader(struct build *build, long shader_tag, char const *name)
+{
+	struct derived_recipe saved = build->making;
+	short made;
+
+	memset(&build->making, 0, sizeof(build->making));
+	build->making.kind_plus1 = _derived_recipe_weapon_meter + 1;
+	build->making.args[0] = (unsigned long)shader_tag;
+	made = h2w_meter_shader_made(build, shader_tag, name);
+	build->making = saved;
+	return made;
+}
+
+H2_ALIGN static short h2w_meter_shader_made(struct build *build, long shader_tag, char const *name)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t;
@@ -1604,22 +1630,23 @@ H2_ALIGN static short h2w_meter_shader(struct build *build, long shader_tag, cha
 	char path[128];
 	long b;
 	boolean gradient_alpha = FALSE, mask_alpha = FALSE;
-	static struct { long build; long shader_tag; short shader; } made[32];
-	static long made_count;
+	/* (made once a build: the build's own list, not statics - the derive workers make them on builds of their own at
+	once, and a static list kept every build's entries: past its few, later levels made none) */
+	struct h2w_made_list *list = &build->h2w_made[1];
 
 	/* (one a shader: the first-person and world models share it) */
-	for (k = 0; k < made_count; k++)
+	for (k = 0; k < list->made_count; k++)
 	{
 		/* (and still this build's: its shader there, named so - a build
 		made at the same address keeps no stale index) */
-		if (made[k].build == (long)(unsigned long)build && made[k].shader_tag == shader_tag &&
-			made[k].shader < build->shader_count && build->shaders[made[k].shader].group == 'smet' &&
-			strstr(build->shaders[made[k].shader].path, tag_short_name(h2_cache_tag_name(cache, shader_tag))))
+		if (list->made[k].shader_tag == shader_tag &&
+			list->made[k].shader < build->shader_count && build->shaders[list->made[k].shader].group == 'smet' &&
+			strstr(build->shaders[list->made[k].shader].path, tag_short_name(h2_cache_tag_name(cache, shader_tag))))
 		{
-			return made[k].shader;
+			return list->made[k].shader;
 		}
 	}
-	if (getenv("HALO_H2_NO_METERS") || build->shader_count >= MAXIMUM_SHADERS || !h2_cache_tag_get(cache, shader_tag, &t) ||
+	if (getenv("HALO_H2_NO_METERS") || build->shader_count >= BUILD_SHADER_ROOM(build) || !h2_cache_tag_get(cache, shader_tag, &t) ||
 		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
 		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) || bitmap_count < 2)
 	{
@@ -1730,11 +1757,10 @@ H2_ALIGN static short h2w_meter_shader(struct build *build, long shader_tag, cha
 		platform_log("h2 weapons: %s: a meter of %s inside %s (%s, %s), %ux%u, colour %06lx, mode %d", h2_cache_tag_name(cache, shader_tag),
 			h2_cache_tag_name(cache, meter), h2_cache_tag_name(cache, shape), gradient_alpha ? "alpha" : "brightness",
 			mask_alpha ? "alpha" : "brightness", w, h, best, sh->meter_mode);
-	if (made_count < 32)
+	if (list->made_count < 32)
 	{
-		made[made_count].build = (long)(unsigned long)build;
-		made[made_count].shader_tag = shader_tag;
-		made[made_count++].shader = (short)build->shader_count;
+			list->made[list->made_count].shader_tag = shader_tag;
+		list->made[list->made_count++].shader = (short)build->shader_count;
 	}
 	return (short)build->shader_count++;
 }
@@ -1765,10 +1791,28 @@ H2_ALIGN static boolean h2w_plasma_noise_only(struct h2_cache *cache, long shade
 	return strstr(name, "default_bitmaps\\") != NULL || strstr(name, "\\clouds_") != NULL;
 }
 
+H2_ALIGN static short h2w_plasma_masked_made(struct build *build, long shader_tag, int kind);
+
+/* (piece J: its bitmaps made again alone at load - derived_recipe) */
 H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, int kind)
 {
-	static struct { long build; long shader_tag; short shader; } made[16];
-	static long made_count;
+	struct derived_recipe saved = build->making;
+	short made;
+
+	memset(&build->making, 0, sizeof(build->making));
+	build->making.kind_plus1 = _derived_recipe_weapon_masked + 1;
+	build->making.args[0] = (unsigned long)shader_tag;
+	build->making.args[1] = (unsigned long)kind;
+	made = h2w_plasma_masked_made(build, shader_tag, kind);
+	build->making = saved;
+	return made;
+}
+
+H2_ALIGN static short h2w_plasma_masked_made(struct build *build, long shader_tag, int kind)
+{
+	/* (made once a build: the build's own list, not statics - the derive workers make them on builds of their own at
+	once, and a static list kept every build's entries: past its few, later levels made none) */
+	struct h2w_made_list *list = &build->h2w_made[2];
 	static unsigned char const colours[2][3] = { { 110, 190, 255 }, { 210, 70, 255 } };   /* R G B */
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t;
@@ -1788,12 +1832,12 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 	unsigned long current_colour = 0x9EE7E7UL;
 	unsigned long current_colours[4] = { 0x9EE7E7UL, 0x00409FUL, 0, 0xE1FFFFUL };
 
-	for (k = 0; k < made_count; k++)
+	for (k = 0; k < list->made_count; k++)
 	{
-		if (made[k].build == (long)(unsigned long)build && made[k].shader_tag == shader_tag)
-			return made[k].shader;
+		if (list->made[k].shader_tag == shader_tag)
+			return list->made[k].shader;
 	}
-	if (made_count >= 16 || build->shader_count >= MAXIMUM_SHADERS || !h2_cache_tag_get(cache, shader_tag, &t) ||
+	if (list->made_count >= 16 || build->shader_count >= BUILD_SHADER_ROOM(build) || !h2_cache_tag_get(cache, shader_tag, &t) ||
 		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
 		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
 	{
@@ -2011,10 +2055,9 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 	if (current)
 		sh->scroll_u = 1.5f;
 	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s glow", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
-	made[made_count].build = (long)(unsigned long)build;
-	made[made_count].shader_tag = shader_tag;
-	made[made_count].shader = (short)build->shader_count++;
-	return made[made_count++].shader;
+	list->made[list->made_count].shader_tag = shader_tag;
+	list->made[list->made_count].shader = (short)build->shader_count++;
+	return list->made[list->made_count++].shader;
 }
 
 /* Halo 2's crystal shell (the needler's needles: one_alpha_env - a
@@ -2028,8 +2071,9 @@ looked into and bright along the facets - the crystal's edges; NONE if it
 cannot be made */
 H2_ALIGN static short h2w_crystal_shader(struct build *build, long shader_tag)
 {
-	static struct { long build; long shader_tag; short shader; } made[8];
-	static long made_count;
+	/* (made once a build: the build's own list, not statics - the derive workers make them on builds of their own at
+	once, and a static list kept every build's entries: past its few, later levels made none) */
+	struct h2w_made_list *list = &build->h2w_made[3];
 	static float const glow[3] = { 0.9f, 0.25f, 1.0f };            /* R G B: magenta, a little blue */
 	static unsigned char const colour[3] = { 219, 92, 242 };      /* R G B */
 	struct h2_cache *cache = build->cache;
@@ -2040,12 +2084,12 @@ H2_ALIGN static short h2w_crystal_shader(struct build *build, long shader_tag)
 	struct shader *sh;
 	int c;
 
-	for (k = 0; k < made_count; k++)
+	for (k = 0; k < list->made_count; k++)
 	{
-		if (made[k].build == (long)(unsigned long)build && made[k].shader_tag == shader_tag)
-			return made[k].shader;
+		if (list->made[k].shader_tag == shader_tag)
+			return list->made[k].shader;
 	}
-	if (made_count >= 8 || build->shader_count >= MAXIMUM_SHADERS || !h2_cache_tag_get(cache, shader_tag, &t) ||
+	if (list->made_count >= 8 || build->shader_count >= BUILD_SHADER_ROOM(build) || !h2_cache_tag_get(cache, shader_tag, &t) ||
 		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
 		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
 	{
@@ -2111,10 +2155,9 @@ H2_ALIGN static short h2w_crystal_shader(struct build *build, long shader_tag)
 	for (c = 0; c < 3; c++)
 		sh->illum_color[c] = glow[c];
 	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s crystal", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
-	made[made_count].build = (long)(unsigned long)build;
-	made[made_count].shader_tag = shader_tag;
-	made[made_count].shader = (short)build->shader_count++;
-	return made[made_count++].shader;
+	list->made[list->made_count].shader_tag = shader_tag;
+	list->made[list->made_count].shader = (short)build->shader_count++;
+	return list->made[list->made_count++].shader;
 }
 
 /* Halo 2's first-person crystals (the needler's needles, one_alpha_env:
@@ -2126,20 +2169,21 @@ owner's MCC frames show them, the gun and the world behind them; NONE if
 it cannot be (then the lit crystal) */
 H2_ALIGN static short h2w_crystal_transparent(struct build *build, long shader_tag)
 {
-	static struct { long build; long shader_tag; short shader; } made[8];
-	static long made_count;
+	/* (made once a build: the build's own list, not statics - the derive workers make them on builds of their own at
+	once, and a static list kept every build's entries: past its few, later levels made none) */
+	struct h2w_made_list *list = &build->h2w_made[4];
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t;
 	long definition_count, bitmap_count, k, colour = NONE, b;
 	unsigned long definitions, bitmaps;
 	struct shader *sh;
 
-	for (k = 0; k < made_count; k++)
+	for (k = 0; k < list->made_count; k++)
 	{
-		if (made[k].build == (long)(unsigned long)build && made[k].shader_tag == shader_tag)
-			return made[k].shader;
+		if (list->made[k].shader_tag == shader_tag)
+			return list->made[k].shader;
 	}
-	if (getenv("HALO_H2_OPAQUE_CRYSTALS") || made_count >= 8 || build->shader_count >= MAXIMUM_SHADERS ||
+	if (getenv("HALO_H2_OPAQUE_CRYSTALS") || list->made_count >= 8 || build->shader_count >= BUILD_SHADER_ROOM(build) ||
 		!h2_cache_tag_get(cache, shader_tag, &t) ||
 		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
 		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
@@ -2170,10 +2214,9 @@ H2_ALIGN static short h2w_crystal_transparent(struct build *build, long shader_t
 	sh->blend = 7;          /* alpha multiply add: one, one less the alpha */
 	sh->rendered = TRUE;
 	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s glass", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
-	made[made_count].build = (long)(unsigned long)build;
-	made[made_count].shader_tag = shader_tag;
-	made[made_count].shader = (short)build->shader_count++;
-	return made[made_count++].shader;
+	list->made[list->made_count].shader_tag = shader_tag;
+	list->made[list->made_count].shader = (short)build->shader_count++;
+	return list->made[list->made_count++].shader;
 }
 
 /* the model's node of that name, NONE if none */
@@ -4562,6 +4605,44 @@ H2_ALIGN static boolean h2w_dxt1_chain(unsigned char *p, unsigned long w, unsign
 	return TRUE;
 }
 
+/* (piece J) a weapon's 32-bit image halved (2x2 averaged) to the limit
+and made DXT1 with its levels - what h2w_textures_compress writes, and what
+a level made with no file makes again at load (derived_make); p freed */
+H2_ALIGN static boolean h2w_texture_reduced(unsigned char *p, unsigned long w, unsigned long h, unsigned long limit,
+	unsigned char **out, unsigned long *total, long *levels, unsigned long *out_w, unsigned long *out_h)
+{
+	unsigned long x, y;
+
+	/* halved (2x2 averaged) to the limit */
+	while ((w > limit || h > limit) && w >= 8 && h >= 8)
+	{
+		unsigned long c;
+
+		for (y = 0; y < h / 2; y++)
+		{
+			for (x = 0; x < w / 2; x++)
+			{
+				for (c = 0; c < 4; c++)
+				{
+					p[4 * (y * (w / 2) + x) + c] = (unsigned char)((p[4 * ((2 * y) * w + 2 * x) + c] + p[4 * ((2 * y) * w + 2 * x + 1) + c] +
+						p[4 * ((2 * y + 1) * w + 2 * x) + c] + p[4 * ((2 * y + 1) * w + 2 * x + 1) + c] + 2) / 4);
+				}
+			}
+		}
+		w /= 2;
+		h /= 2;
+	}
+	if (!h2w_dxt1_chain(p, w, h, out, total, levels))
+	{
+		free(p);
+		return FALSE;
+	}
+	free(p);
+	*out_w = w;
+	*out_h = h;
+	return TRUE;
+}
+
 H2_ALIGN static void h2w_textures_compress(struct build *build, long first, unsigned long limit)
 {
 	long i;
@@ -4609,31 +4690,22 @@ H2_ALIGN static void h2w_textures_compress(struct build *build, long first, unsi
 				free(copy);
 			}
 		}
-		/* halved (2x2 averaged) to the limit */
-		while ((w > limit || h > limit) && w >= 8 && h >= 8)
+		/* halved to the limit and made DXT1 (h2w_texture_reduced) - made
+		again alone at load from this recipe (piece J) */
 		{
-			unsigned long c;
+			unsigned long reduced_w = 0, reduced_h = 0;
 
-			for (y = 0; y < h / 2; y++)
-			{
-				for (x = 0; x < w / 2; x++)
-				{
-					for (c = 0; c < 4; c++)
-					{
-						p[4 * (y * (w / 2) + x) + c] = (unsigned char)((p[4 * ((2 * y) * w + 2 * x) + c] + p[4 * ((2 * y) * w + 2 * x + 1) + c] +
-							p[4 * ((2 * y + 1) * w + 2 * x) + c] + p[4 * ((2 * y + 1) * w + 2 * x + 1) + c] + 2) / 4);
-					}
-				}
-			}
-			w /= 2;
-			h /= 2;
+			if (!h2w_texture_reduced(p, w, h, limit, &out, &total, &levels, &reduced_w, &reduced_h))
+				continue;
+			memset(&b->recipe, 0, sizeof(b->recipe));
+			b->recipe.kind_plus1 = _derived_recipe_weapon_reduced + 1;
+			b->recipe.args[0] = b->reference;
+			b->recipe.args[1] = b->size;
+			b->recipe.args[2] = w | (h << 16);
+			b->recipe.args[3] = limit;
+			w = reduced_w;
+			h = reduced_h;
 		}
-		if (!h2w_dxt1_chain(p, w, h, &out, &total, &levels))
-		{
-			free(p);
-			continue;
-		}
-		free(p);
 		b->width = (unsigned short)w;
 		b->height = (unsigned short)h;
 		b->format = 14;
