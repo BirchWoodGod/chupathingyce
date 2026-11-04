@@ -700,6 +700,11 @@ struct texture_entry
 	the base in the level file (0: not a base), and those the texture holds
 	now (0: the base alone) */
 	unsigned long stream_serial, stream_dropped, detail_levels;
+	/* its texels could not be decoded whole (the C heap without the room
+	for a level's scratch - a 1024x1024 lightmap's 4 MB after a checkpoint's
+	revert, Outskirts): drawn from its stand-in meanwhile, decoded again at
+	this frame (0: decoded whole) */
+	unsigned long retry_frame;
 };
 
 #define TEXTURE_BUCKET_COUNT 4096
@@ -751,6 +756,10 @@ static unsigned long pool_last_size;
 their bytes in the pool, and the times the pool was emptied and a segment
 of it recycled */
 static unsigned long stats_builds, stats_build_bytes, stats_pool_resets, stats_pool_recycles;
+/* (texture_decode) twiddled textures decoded as rows for want of the C heap's
+scratch; textures drawn from their stand-in after a decode failed, and
+decoded again later (vita_texture_get) */
+static unsigned long swizzle_scratch_refused, failed_stand_ins, failed_retries;
 
 /* (the pool's segments: vgxm_memory.h) a full pool frees one at a time,
 this many at most for one texture before it is emptied */
@@ -1242,15 +1251,39 @@ static BOOL texture_decode(struct texture_build *build)
 		frame) were the only ones the GPU read that way. */
 		unsigned long *destination;
 
+		/* (the level's scratch first: a heap without that room in one piece
+		- 4 MB for a 1024x1024 lightmap, which a checkpoint's revert left
+		the Vita's heap too broken up for - draws it as the rows below, which
+		an uncompressed texture in the Xbox's order decodes straight into
+		its memory, with no scratch: a lightmap that failed here was never
+		decoded again and drew black, the whole world dark) */
+		/* (HALO_TEX_SCRATCH_LIMIT_KB=n, the tests: a scratch over n KB refused,
+		as the Vita's heap does after a revert) */
+		static long scratch_limit = -2;
+
+		if (scratch_limit == -2)
+			scratch_limit = getenv("HALO_TEX_SCRATCH_LIMIT_KB") ? atol(getenv("HALO_TEX_SCRATCH_LIMIT_KB")) : -1;
+		scratch = build->measure || (scratch_limit >= 0 && width * height * 4 / 1024 > (unsigned long)scratch_limit) ?
+			NULL : malloc(width * height * 4);
+		if (!build->measure && !scratch)
+		{
+			static unsigned long logged;
+
+			swizzle_scratch_refused++;
+			if (logged++ < 8)
+				platform_log("texture %lux%lu: no %lu KB of C heap for its twiddling: decoded as rows", width, height,
+					width * height * 4 / 1024);
+			goto rows;
+		}
 		size = 0;
 		for (level = 0; level < levels; level++)
 			size += level_dimension(width, level) * level_dimension(height, level) * 4;
 		memory = build_alloc(build, size);
 		if (!memory)
+		{
+			free(scratch);
 			return FALSE;
-		scratch = malloc(width * height * 4);
-		if (!scratch)
-			return FALSE;
+		}
 		destination = (unsigned long *)memory;
 		for (level = 0; level < levels; level++)
 		{
@@ -1278,6 +1311,7 @@ static BOOL texture_decode(struct texture_build *build)
 	}
 
 	/* everything else as BGRA rows, every Xbox level */
+rows:
 	if (description->linear || !power_of_two(width) || !power_of_two(height))
 		levels = 1;
 	size = 0;
@@ -1439,6 +1473,16 @@ static BOOL texture_build(struct texture_entry *entry, const unsigned char *base
 	build.format_word = entry->format_word;
 	build.size_word = entry->size_word;
 	build.bytes = bytes;
+	{
+		/* (HALO_TEX_FAIL_OVER_KB=n, the tests: a texture over n KB fails to
+		decode on the worker, as when the pool or the heap has no room) */
+		static long fail_over = -2;
+
+		if (fail_over == -2)
+			fail_over = getenv("HALO_TEX_FAIL_OVER_KB") ? atol(getenv("HALO_TEX_FAIL_OVER_KB")) : -1;
+		if (fail_over >= 0 && bytes / 1024 > (unsigned long)fail_over)
+			return FALSE;
+	}
 	return texture_decode(&build) && texture_initialize(&entry->texture, &build) == 0;
 }
 
@@ -1468,6 +1512,8 @@ its "Visibility tests read on the CPU no longer stall for the GPU" keeps the
 last result until the new one is ready, the same idea for queries.) */
 #define STAND_IN_SIZE 32
 #define DECODE_JOBS 96
+/* a texture whose decode failed is decoded again this many frames later */
+#define TEXTURE_RETRY_FRAMES 30
 
 enum
 {
@@ -1770,6 +1816,13 @@ could not hold the view at full size would not hold it again. */
 
 static int texture_pressure;
 static unsigned long pressure_soon_bytes, pressure_window_start, pressure_lowered, pressure_lowered_bytes;
+/* (the pressure eased) the last frame a texture was decoded again soon after
+being forgotten: PRESSURE_EASE_FRAMES without one, the view fits again and
+the pressure goes down a level - the Halo 2 streaming's detail, held while
+the pool was too small for the view (Outskirts held it 436131 times and
+never asked again), comes in once the pool has the room */
+static unsigned long pressure_last_soon;
+#define PRESSURE_EASE_FRAMES 600
 
 static int pressure_maximum(void)
 {
@@ -1796,6 +1849,7 @@ static void pool_pressure_note(struct texture_entry *entry)
 	entry->forgotten_frame = 0;
 	if (!forgotten || texture_frame + 1 - forgotten > PRESSURE_SOON_FRAMES)
 		return;
+	pressure_last_soon = texture_frame;
 	if (texture_frame - pressure_window_start > PRESSURE_WINDOW_FRAMES)
 	{
 		pressure_window_start = texture_frame;
@@ -2425,6 +2479,14 @@ const struct vgxm_texture *vita_texture_get(const DWORD *resource, const D3DCOLO
 	for a draw that wants it whole) */
 	if (entry->job)
 		decode_job_poll(entry, !streamed);
+	/* (a texture drawn from its stand-in after its decode failed: decoded
+	again when due) */
+	if (entry->retry_frame && texture_frame >= entry->retry_frame && !entry->job)
+	{
+		entry->retry_frame = 0;
+		entry->generation = 0;
+		failed_retries++;
+	}
 	if (entry->valid && entry->generation && entry->pool_serial == pool_serial && entry->checked_serial == memory_watch_serial())
 	{
 		entry->last_used_frame = texture_frame;
@@ -2509,7 +2571,25 @@ const struct vgxm_texture *vita_texture_get(const DWORD *resource, const D3DCOLO
 				vita_texture_build_bytes += entry->size;
 			}
 			entry->pool_serial = pool_serial;
-			if (!entry->valid)
+			if (!entry->valid && entry->description.width > STAND_IN_SIZE && !entry->description.cube_map &&
+				stand_in_build(entry, custom_edition_texels_order(entry->address)))
+			{
+				/* (its decode failed - the pool or the C heap without the
+				room for it now: its stand-in, its own texels sampled down to
+				STAND_IN_SIZE, rather than black; decoded again a second
+				later) */
+				static unsigned long reported;
+
+				entry->valid = TRUE;
+				entry->pool_serial = pool_serial;
+				entry->retry_frame = texture_frame + TEXTURE_RETRY_FRAMES;
+				failed_stand_ins++;
+				if (reported++ < 16)
+					platform_log("texture %08lx format %02lx %lux%lu not decoded: drawn from its stand-in, decoded again "
+						"in %d frames", (unsigned long)data, (unsigned long)entry->description.format,
+						entry->description.width, entry->description.height, TEXTURE_RETRY_FRAMES);
+			}
+			else if (!entry->valid)
 			{
 				static unsigned long reported;
 
@@ -2517,6 +2597,9 @@ const struct vgxm_texture *vita_texture_get(const DWORD *resource, const D3DCOLO
 					platform_log("texture %08lx format %02lx %lux%lu (cube %d) not handled", (unsigned long)data,
 						(unsigned long)entry->description.format, entry->description.width,
 						entry->description.height, entry->description.cube_map);
+				/* (tried again a second later, not never: a failed decode
+				drew black for the rest of the level) */
+				entry->retry_frame = texture_frame + TEXTURE_RETRY_FRAMES;
 			}
 		}
 	}
@@ -2537,10 +2620,12 @@ void halo_texture_stats_report(void)
 	extern volatile unsigned long halo_texture_cache_loads, halo_texture_cache_load_bytes, halo_texture_cache_evictions;
 
 	platform_log("texture-stats: game cache %lu reads (%lu KB), %lu evicted | pool %lu decodes (%lu KB), at %lu KB, "
-		"%lu segments recycled, emptied %lu times; pressure %d (%lu textures drawn smaller, %lu KB less)",
+		"%lu segments recycled, emptied %lu times; pressure %d (%lu textures drawn smaller, %lu KB less); decoded as rows "
+		"for want of heap %lu, drawn from a stand-in after a failed decode %lu (%lu decoded again)",
 		halo_texture_cache_loads, halo_texture_cache_load_bytes / 1024, halo_texture_cache_evictions, stats_builds,
 		stats_build_bytes / 1024, (unsigned long)(vgxm_pool_used() / 1024), stats_pool_recycles, stats_pool_resets,
-		texture_pressure, pressure_lowered, pressure_lowered_bytes / 1024);
+		texture_pressure, pressure_lowered, pressure_lowered_bytes / 1024, swizzle_scratch_refused, failed_stand_ins,
+		failed_retries);
 	platform_log("texture decoding on the worker: %lu textures (%lu KB); in play, frames it held up over 33 ms %lu, over "
 		"100 ms %lu, longest %.1f ms; %.1f ms in %lu frames of a map's or a revert's first 2 s; on the worker for: the "
 		"streaming off %lu, small %lu, not power-of-two 2D %lu, not the map's bitmaps %lu", stream_worker_builds,
@@ -2644,6 +2729,13 @@ void vita_texture_cache_begin_frame(void)
 	frame_decode_us = 0;
 	frame_decode_loading = 0;
 	texture_frame++;
+	if (texture_pressure > 0 && texture_frame - pressure_last_soon > PRESSURE_EASE_FRAMES)
+	{
+		texture_pressure--;
+		pressure_last_soon = texture_frame;
+		platform_log("texture pool: the view fits again (no texture decoded again soon after being forgotten in %d "
+			"frames): pressure %d", PRESSURE_EASE_FRAMES, texture_pressure);
+	}
 	if (rebuild_at == -2)
 		rebuild_at = getenv("HALO_TEX_REBUILD_AT") ? atol(getenv("HALO_TEX_REBUILD_AT")) : -1;
 	if (rebuild_at > 0 && texture_frame == (unsigned long)rebuild_at)

@@ -264,6 +264,13 @@ boolean game_in_progress(
 	void)
 {
 	match_assert("c:\\halo\\SOURCE\\game\\game_time.c", 505, game_time_globals);
+#ifdef HALO_LINUX
+	/* (port) asked between maps, before the game's globals are made: the
+	Halo 2 map probes' cache (h2_level.c) after a level took over 2 s to
+	make - the gxm-null harness crashed at Outskirts' first load */
+	if (!game_time_globals)
+		return FALSE;
+#endif
 
 	if (game_time_globals->initialized)
 	{
