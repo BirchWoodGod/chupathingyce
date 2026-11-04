@@ -1102,7 +1102,7 @@ H2_SOUND_NEUTRAL = "sounds_neutral.dat"
 # the game takes the first of these it finds, in this order (h2_level.c,
 # kit_sound_dats): the Vita must see the same one as the builder did
 H2_SOUND_LANGUAGES = ("en", "sp", "de", "fr", "it")
-H2_TEXTURES = "textures.dat"  # the builder reads it; the Vita does not
+H2_TEXTURES = "textures.dat"  # the builder reads it; on the Vita too, beside the maps: it remakes a stale multiplayer map itself
 # the Halo CE map the Halo 2 kit (the globals, the weapons) is made from
 # (h2_level.c's kit recipe): the Xbox one when the maps folder has it (a
 # Manual run of Setup, or the player's disc), else MCC's own from the Halo
@@ -1307,7 +1307,7 @@ class H2Plan:
     folder: str  # MCC's halo2/h2_maps_win64_dx11
     levels: List[H2Level]
     files: List[MccFile]  # copied into the output folder, and from there to the Vita
-    textures: Optional[MccFile]  # read by the builder alone
+    textures: Optional[MccFile]  # read by the builder, and sent to the Vita (its own builder)
     language: str  # the sounds_<language>.dat taken
     missing: List[str]
     notes: List[str]
@@ -1320,8 +1320,9 @@ class H2Plan:
 
     @property
     def vita_size(self) -> int:
-        """What goes to the Vita, about: MCC's files, the levels made, the kit."""
-        return sum(item.size for item in self.files) + self.levels_bytes + H2_KIT_BYTES
+        """What goes to the Vita, about: MCC's files (textures.dat too), the levels made, the kit."""
+        return sum(item.size for item in self.files) + (self.textures.size if self.textures else 0) + \
+            self.levels_bytes + H2_KIT_BYTES
 
     @property
     def levels_bytes(self) -> int:
@@ -1412,9 +1413,13 @@ def h2_plan(path: str, levels: Sequence[H2Level], xbox_kit: bool = True) -> H2Pl
         missing.append("sounds_<language>.dat (sounds_en.dat)")
     source = _find_child(folder, H2_TEXTURES)
     if source and os.path.isfile(source):
-        # (not in files: the textures do not go to the Vita)
-        textures = MccFile(source, (STAGING_H2_BUILD, "data") + STAGING_H2_MAPS + (H2_TEXTURES,), os.path.getsize(source),
-                           "dat")
+        # (beside the maps, and to the Vita with them, once: its own builder
+        # remakes a multiplayer map from it when an update makes the map's
+        # world stale - no Setup again for that. 565 MB on the card)
+        textures = MccFile(source, STAGING_H2_MAPS + (H2_TEXTURES,), os.path.getsize(source), "dat")
+        notes.append("MCC's %s (%s) goes to the Vita too, once: after an update the Vita remakes a multiplayer map "
+                     "by itself. A mission's world still needs Setup on the PC (the Vita has too little memory to "
+                     "make one)." % (H2_TEXTURES, human_size(textures.size)))
     else:
         missing.append(H2_TEXTURES)
     # (the font of the in-game text: without it the game keeps Halo CE's)
@@ -1878,7 +1883,7 @@ def build_h2_levels(plan: H2Plan, staging: str, builder: H2Builder, progress: Pr
         os.makedirs(folder, exist_ok=True)
     # the builder's maps folder: the files the output folder holds (links
     # on the same volume, else copies), the textures beside them
-    for item in plan.files:
+    for item in plan.files + ([plan.textures] if plan.textures else []):
         source = os.path.join(staging, *item.parts)
         # (the font beside the maps folder, as on the Vita: h2_fonts)
         parts = STAGING_H2_FONTS if item.kind == "font" else STAGING_H2_MAPS
@@ -3456,7 +3461,7 @@ def h2_upload_item(item: UploadItem) -> bool:
         stem = name[:-4] if name.endswith(".map") else ""
         stems = {file for file, _ in H2_MULTIPLAYER_MAPS + H2_CAMPAIGN_MAPS} | set(H2_RENAMED.values()) | \
             set(H2_SHARED_MAPS) | {H2_CAMPAIGN_SHARED_MAP}
-        return (name.startswith("sounds_") and name.endswith(".dat")) or stem in stems
+        return (name.startswith("sounds_") and name.endswith(".dat")) or name == H2_TEXTURES or stem in stems
     return False
 
 

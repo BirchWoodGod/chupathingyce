@@ -19818,7 +19818,36 @@ for their entries) */
 		strncpy((char *)header + 0x20, name, 31);
 		strncpy((char *)header + 0x40, "01.10.12.2276", 31);
 		write16(header + 0x60, multiplayer ? 1 : 0);   /* multiplayer, campaign */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		/* (the Vita tier: a checksum of its own. With none the slot copy of
+		the level in the memory card's cache files is copied again at each
+		start - cache_files_windows.c's copies with no checksum - and the
+		card writes at ~750 KB/s: Outskirts' 168 MB took 4 minutes, every
+		launch; and a level made again where one was (a stale world part)
+		met the old one's slot copy: the harness halted on game_time_globals
+		after the rebuild. What tells this file from another build of the
+		level: what it is made of and how big it came out. From the insider
+		branch, where it shipped in insider.1-4) */
+		{
+			unsigned long words[8], hash = 2166136261UL, i;
+
+			words[0] = H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION;
+			words[1] = tags.b.size;
+			words[2] = (unsigned long)result->bsp_bytes;
+			words[3] = (unsigned long)result->bitmap_bytes;
+			words[4] = (unsigned long)result->surfaces;
+			words[5] = (unsigned long)result->vertices;
+			words[6] = h2_effects_signature();
+			words[7] = h2_lighting_build_key();
+			for (i = 0; i < sizeof(words); i++)
+				hash = (hash ^ ((unsigned char const *)words)[i]) * 16777619UL;
+			for (i = 0; name[i]; i++)
+				hash = (hash ^ (unsigned char)name[i]) * 16777619UL;
+			write32(header + 0x64, hash == 0 || hash == 0xFFFFFFFFUL ? 1 : hash);
+		}
+#else
 		write32(header + 0x64, 0xFFFFFFFFUL);
+#endif
 		/* (this builder's: whose file it is, h2_level_cache_path) */
 		write32(header + 0x700, 'h2lv');
 		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION);
@@ -19841,6 +19870,15 @@ for their entries) */
 			memcpy(header + H2_SHADOWS_HEADER_PITCH, &pitch, 4);
 		}
 		write32(header + 0x714, H2_MATERIALS_BUILDER_VERSION);
+		/* (the part table, h2_level.h: what each part was made at) */
+		write32(header + H2_LEVEL_HEADER_PART_TABLE, H2_LEVEL_PART_TABLE_SIGNATURE);
+		write32(header + H2_LEVEL_HEADER_PART_TABLE + 4, 3);
+		write32(header + H2_LEVEL_HEADER_PART_TABLE + 8, _h2_level_part_world);
+		write32(header + H2_LEVEL_HEADER_PART_TABLE + 12, H2_LEVEL_BUILDER_VERSION);
+		write32(header + H2_LEVEL_HEADER_PART_TABLE + 16, _h2_level_part_menu);
+		write32(header + H2_LEVEL_HEADER_PART_TABLE + 20, H2_MENU_FILE_VERSION);
+		write32(header + H2_LEVEL_HEADER_PART_TABLE + 24, _h2_level_part_hud);
+		write32(header + H2_LEVEL_HEADER_PART_TABLE + 28, H2_HUD_FILE_VERSION);
 		write32(header + 0x7FC, 'foot');
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
@@ -20193,7 +20231,7 @@ H2_ALIGN unsigned long h2_level_network_identity(
 	fseek(file, 0, SEEK_END);
 	source_size = (unsigned long)ftell(file);
 	fclose(file);
-	words[0] = H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION;
+	words[0] = H2_LEVEL_WORLD_OLDEST + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION;
 	words[1] = source_size;
 	words[2] = kit_sound_dats(maps_directory);
 	words[3] = h2_lighting_build_key();
@@ -20224,7 +20262,7 @@ H2_ALIGN unsigned short h2_level_network_compat(
 
 	if (!maps_directory || !h2_level_is_halo2_map(maps_directory, "shared"))
 		return 0;
-	words[0] = H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION;
+	words[0] = H2_LEVEL_WORLD_OLDEST + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION;
 	words[1] = kit_sound_dats(maps_directory);
 	words[2] = h2_lighting_build_key();
 	words[3] = h2_effects_signature();
@@ -20264,6 +20302,75 @@ H2_ALIGN static boolean h2_level_source_is_campaign(char const *source)
 	}
 	fclose(file);
 	return campaign;
+}
+
+/* (the world part, h2_level.h) a made level's world stamp (header 0x704) a
+version from H2_LEVEL_WORLD_OLDEST to this builder's, with these weapons'
+and object animations' */
+H2_ALIGN static boolean h2_level_world_stamp_current(unsigned long stamp)
+{
+	unsigned long others = 1000UL * H2_WEAPONS_BUILDER_VERSION + 100000UL * H2_OBJANIM_BUILDER_VERSION;
+
+	return stamp >= H2_LEVEL_WORLD_OLDEST + others && stamp <= H2_LEVEL_BUILDER_VERSION + others;
+}
+
+/* a part's file beside the level's .map (`level_path`, ...\<name>.map):
+its signature and version this game's */
+H2_ALIGN static boolean h2_level_part_current(char const *level_path, char const *suffix, unsigned long signature,
+	unsigned long version)
+{
+	char part[512];
+	unsigned long head[2];
+	FILE *file;
+	size_t length = strlen(level_path);
+	boolean current;
+
+	if (length < 4 || length - 4 + strlen(suffix) + 1 > sizeof(part))
+		return FALSE;
+	snprintf(part, sizeof(part), "%.*s%s", (int)(length - 4), level_path, suffix);
+	if (!(file = fopen(part, "rb")))
+		return FALSE;
+	current = fread(head, sizeof(head), 1, file) == 1 && head[0] == signature && head[1] == version;
+	fclose(file);
+	return current;
+}
+
+/* (the menu part, h2_level.h) the level's menu file made again alone, from
+MCC's map, in seconds: the menu maker reads the map's tags and fonts only */
+H2_ALIGN static boolean h2_level_menu_make(char const *maps_directory, char const *name, char const *level_path)
+{
+	unsigned long long started = vita_host_time_us();
+	struct build *build = calloc(1, sizeof(*build));
+	struct h2_level_build_result result;
+	char why[128];
+	boolean made;
+
+	if (!build)
+		return FALSE;
+	memset(&result, 0, sizeof(result));
+	build->result = &result;
+	build->cache = h2_cache_open(maps_directory, name, why, sizeof(why));
+	if (!build->cache)
+	{
+		platform_log("h2 level: %s's menu not made again: %s", name, why);
+		free(build);
+		return FALSE;
+	}
+	{
+		struct h2_cache_tag scenario;
+		long netgame = 0;
+		unsigned long items;
+
+		build->multiplayer = h2_cache_tag_get(build->cache, h2_cache_scenario_tag(build->cache), &scenario) &&
+			h2_cache_block(build->cache, scenario.address + 0x120, 0x90, &netgame, &items) && netgame > 0;
+	}
+	h2_menu_make(build);
+	h2_cache_close(build->cache);
+	free(build);
+	made = h2_level_part_current(level_path, ".h2menu", H2_MENU_FILE_SIGNATURE, H2_MENU_FILE_VERSION);
+	platform_log("h2 level: %s's menu %s in %.0f ms (the menu part, version %d; the rest of the level kept)", name,
+		made ? "made again" : "NOT made", (vita_host_time_us() - started) / 1000.0, (int)H2_MENU_FILE_VERSION);
+	return made;
 }
 
 H2_ALIGN boolean h2_level_cache_path(
@@ -20318,7 +20425,7 @@ H2_ALIGN boolean h2_level_cache_path(
 			if (!file)
 				continue;
 			current = fread(header, 1, sizeof(header), file) == sizeof(header) &&
-			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION &&
+			read32(header + 0x700) == 'h2lv' && h2_level_world_stamp_current(read32(header + 0x704)) &&
 			read32(header + 0x708) == source_size && read32(header + 0x70C) == kit_sound_dats(maps_directory) &&
 			read32(header + 0x710) == h2_lighting_build_key() &&
 			read32(header + 0x718) == h2_effects_signature() &&
@@ -20326,6 +20433,14 @@ H2_ALIGN boolean h2_level_cache_path(
 			(read32(header + 0x734) ? read32(header + 0x734) : 6) == (unsigned long)model_lod() &&
 			read32(header + 0x714) == H2_MATERIALS_BUILDER_VERSION;
 			fclose(file);
+			/* (its HUD part: its sheets are the world's bitmaps, so a stale one
+			is a stale world) */
+			if (current && !h2_level_part_current(where, ".h2hud", H2_HUD_FILE_SIGNATURE, H2_HUD_FILE_VERSION))
+			{
+				platform_log("h2 level: %s's HUD file is not this game's (version %d): the level made again", name,
+					(int)H2_HUD_FILE_VERSION);
+				current = FALSE;
+			}
 			if (current && place == 1)
 			{
 				platform_log("h2 level: %s from the old folder (%s)", name, where);
@@ -20352,6 +20467,14 @@ H2_ALIGN boolean h2_level_cache_path(
 	{
 		platform_log("h2 level: %s has no sidecar of its own: made again with one", path);
 		current = FALSE;
+	}
+	/* (its menu part: made again alone when not this game's) */
+	if (current && !h2_level_part_current(path, ".h2menu", H2_MENU_FILE_SIGNATURE, H2_MENU_FILE_VERSION))
+	{
+		h2_loading_build_begin(maps_directory, name);
+		if (!h2_level_menu_make(maps_directory, name, path))
+			platform_log("h2 level: %s plays without its menu (pause words)", name);
+		h2_loading_build_end();
 	}
 	if (current)
 	{
@@ -20414,6 +20537,23 @@ H2_ALIGN boolean h2_level_cache_path(
 
 
 
+unsigned long h2_level_header_part_version(
+	unsigned char const *header,
+	short part)
+{
+	unsigned long count, i;
+
+	if (read32(header + H2_LEVEL_HEADER_PART_TABLE) != H2_LEVEL_PART_TABLE_SIGNATURE)
+		return 0;
+	count = read32(header + H2_LEVEL_HEADER_PART_TABLE + 4);
+	for (i = 0; i < count && i < H2_LEVEL_PART_SLOTS; i++)
+	{
+		if (read32(header + H2_LEVEL_HEADER_PART_TABLE + 8 + 8 * i) == (unsigned long)part)
+			return read32(header + H2_LEVEL_HEADER_PART_TABLE + 12 + 8 * i);
+	}
+	return 0;
+}
+
 /* (game_manager.c) a made level's header (its first 0x720 bytes): carries this game's stamp, and by this builder */
 boolean h2_level_header_is_made(unsigned char const *header)
 {
@@ -20423,5 +20563,5 @@ boolean h2_level_header_is_made(unsigned char const *header)
 boolean h2_level_header_stamp_current(unsigned char const *header)
 {
 	return read32(header + 0x700) == 'h2lv' &&
-		read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION;
+		h2_level_world_stamp_current(read32(header + 0x704));
 }
