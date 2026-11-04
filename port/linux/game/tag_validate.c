@@ -177,6 +177,9 @@ struct tag_validation
 	long vertex_buffer_count;
 	byte *index_buffers;
 	long index_buffer_count;
+	/* (port) whether the tables of the tags made as the level loads
+	(tag_validate_extra_buffers_add) are drawn from too: the map's tags */
+	boolean extra_buffers;
 
 	long tag_index;
 	short pass;
@@ -1235,9 +1238,26 @@ static void validation_new(
 	return;
 }
 
-/* a header's vertex and index buffers: in the region and claimed, their
+/* (port) the vertex and index buffer tables of the tags a Halo 2 level makes
+as it loads (h2_load_tags.c: their parts' buffers are on tables of their
+own, registered with the header's once the tags are checked): a model part
+may draw from them as from the header's. Checked as the header's are */
+#define MAXIMUM_EXTRA_BUFFER_TABLES 4
+
+struct tag_validate_buffer_table
+{
+	byte *vertex_buffers;
+	long vertex_buffer_count;
+	byte *index_buffers;
+	long index_buffer_count;
+};
+
+static struct tag_validate_buffer_table extra_buffer_tables[MAXIMUM_EXTRA_BUFFER_TABLES];
+static short extra_buffer_table_count;
+
+/* a table of vertex and index buffers: in the region and claimed, their
 data in the region */
-static boolean validate_buffers(
+static boolean validate_buffer_table(
 	struct tag_validation *validation,
 	byte *vertex_buffers,
 	long vertex_buffer_count,
@@ -1246,10 +1266,6 @@ static boolean validate_buffers(
 {
 	long index;
 
-	validation->vertex_buffers = vertex_buffers;
-	validation->vertex_buffer_count = vertex_buffer_count;
-	validation->index_buffers = index_buffers;
-	validation->index_buffer_count = index_buffer_count;
 	if (vertex_buffer_count < 0 || index_buffer_count < 0 ||
 		(unsigned long)vertex_buffer_count > validation->region_size / BUFFER_SIZE ||
 		(unsigned long)index_buffer_count > validation->region_size / BUFFER_SIZE ||
@@ -1280,7 +1296,72 @@ static boolean validate_buffers(
 	return TRUE;
 }
 
+/* a header's vertex and index buffers (what the parts draw from), checked */
+static boolean validate_buffers(
+	struct tag_validation *validation,
+	byte *vertex_buffers,
+	long vertex_buffer_count,
+	byte *index_buffers,
+	long index_buffer_count)
+{
+	validation->vertex_buffers = vertex_buffers;
+	validation->vertex_buffer_count = vertex_buffer_count;
+	validation->index_buffers = index_buffers;
+	validation->index_buffer_count = index_buffer_count;
+
+	return validate_buffer_table(validation, vertex_buffers, vertex_buffer_count, index_buffers, index_buffer_count);
+}
+
+/* (port) the tables of the tags made as the level loads, checked with the
+map's (validate_tags_in) */
+static boolean validate_extra_buffers(
+	struct tag_validation *validation)
+{
+	short index;
+
+	for (index = 0; index < extra_buffer_table_count; index++)
+	{
+		struct tag_validate_buffer_table const *table = &extra_buffer_tables[index];
+
+		if (!validate_buffer_table(validation, table->vertex_buffers, table->vertex_buffer_count,
+			table->index_buffers, table->index_buffer_count))
+		{
+			return FALSE;
+		}
+	}
+	validation->extra_buffers = TRUE;
+
+	return TRUE;
+}
+
 /* ---------- public code */
+
+void tag_validate_extra_buffers_clear(
+	void)
+{
+	extra_buffer_table_count = 0;
+
+	return;
+}
+
+boolean tag_validate_extra_buffers_add(
+	void *vertex_buffers,
+	long vertex_buffer_count,
+	void *index_buffers,
+	long index_buffer_count)
+{
+	struct tag_validate_buffer_table *table;
+
+	if (extra_buffer_table_count >= MAXIMUM_EXTRA_BUFFER_TABLES)
+		return FALSE;
+	table = &extra_buffer_tables[extra_buffer_table_count++];
+	table->vertex_buffers = vertex_buffers;
+	table->vertex_buffer_count = vertex_buffer_count;
+	table->index_buffers = index_buffers;
+	table->index_buffer_count = index_buffer_count;
+
+	return TRUE;
+}
 
 /* the tags at tag_header (tag_data_size bytes of a tag cache), whose header
 the caller has checked and claimed: each tag's table entry, then every tag
@@ -1412,7 +1493,8 @@ static boolean validate_tags_in(
 	if (!claim(header, sizeof(*header)) ||
 		!claim(header->instances, header->tag_count * sizeof(struct tag_validate_instance)) ||
 		!validate_buffers(&validation, header->vertex_buffers, header->vertex_buffer_count,
-			header->index_buffers, header->index_buffer_count))
+			header->index_buffers, header->index_buffer_count) ||
+		!validate_extra_buffers(&validation))
 	{
 		if (!validation.refused)
 			tag_validate_refuse(&validation, "has a damaged tag header");
@@ -2088,14 +2170,26 @@ void *tag_validate_vertex_buffer_data(
 	struct tag_validation *validation,
 	void const *buffer)
 {
-	return buffer_data(validation->vertex_buffers, validation->vertex_buffer_count, buffer);
+	void *data = buffer_data(validation->vertex_buffers, validation->vertex_buffer_count, buffer);
+	short index;
+
+	for (index = 0; !data && validation->extra_buffers && index < extra_buffer_table_count; index++)
+		data = buffer_data(extra_buffer_tables[index].vertex_buffers, extra_buffer_tables[index].vertex_buffer_count, buffer);
+
+	return data;
 }
 
 void *tag_validate_index_buffer_data(
 	struct tag_validation *validation,
 	void const *buffer)
 {
-	return buffer_data(validation->index_buffers, validation->index_buffer_count, buffer);
+	void *data = buffer_data(validation->index_buffers, validation->index_buffer_count, buffer);
+	short index;
+
+	for (index = 0; !data && validation->extra_buffers && index < extra_buffer_table_count; index++)
+		data = buffer_data(extra_buffer_tables[index].index_buffers, extra_buffer_tables[index].index_buffer_count, buffer);
+
+	return data;
 }
 
 boolean tag_validate_tags(

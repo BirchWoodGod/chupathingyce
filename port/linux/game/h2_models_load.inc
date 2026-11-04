@@ -837,17 +837,14 @@ boolean h2_models_load_make(struct h2_load_tags *make, long first, long count, c
 			placed++;
 		}
 	}
-	/* (their parts' buffers registered, as the level's are -
-	tags_header_register_vertex_and_index_buffers - on a table of their own) */
+	/* (their parts' buffers on a table of their own: checked with the
+	map's tags and registered after, as the level's are -
+	tags_header_register_vertex_and_index_buffers; the check nulls a part's
+	buffers that are not on a table it knows, and the part is not drawn) */
+	if (!h2_load_tags_buffers_add(c.base + vertex_table, buffers, c.base + vertex_table + 12UL * (unsigned long)(buffers + 1), buffers))
 	{
-		unsigned char header[0x24];
-
-		memset(header, 0, sizeof(header));
-		write32(header + 16, (unsigned long)buffers);
-		write32(header + 20, (unsigned long)c.base + vertex_table);
-		write32(header + 24, (unsigned long)buffers);
-		write32(header + 28, (unsigned long)c.base + vertex_table + 12UL * (unsigned long)(buffers + 1));
-		tags_header_register_vertex_and_index_buffers((struct cache_file_tag_header *)header);
+		platform_log("h2 models at load: %s: the bipeds' buffer table could not be kept", map_name);
+		goto done;
 	}
 	made = TRUE;
 	models_load_made = TRUE;
@@ -1907,15 +1904,11 @@ boolean h2_models_weapons_load_make(struct h2_load_tags *make, long first, long 
 			placed++;
 		}
 	}
+	/* (as the bipeds': the table checked with the map's tags, registered after) */
+	if (!h2_load_tags_buffers_add(c.base + c.vertex_table, c.buffers, c.base + c.vertex_table + 12UL * (unsigned long)(c.buffers + 1), c.buffers))
 	{
-		unsigned char header[0x24];
-
-		memset(header, 0, sizeof(header));
-		write32(header + 16, (unsigned long)c.buffers);
-		write32(header + 20, (unsigned long)c.base + c.vertex_table);
-		write32(header + 24, (unsigned long)c.buffers);
-		write32(header + 28, (unsigned long)c.base + c.vertex_table + 12UL * (unsigned long)(c.buffers + 1));
-		tags_header_register_vertex_and_index_buffers((struct cache_file_tag_header *)header);
+		platform_log("h2 models at load: %s: the weapons' buffer table could not be kept", map_name);
+		goto done;
 	}
 	made = TRUE;
 	models_load_made = TRUE;

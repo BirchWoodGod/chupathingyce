@@ -65,6 +65,15 @@ for a map whose header names no range */
 boolean h2_load_tags_make(unsigned char const *file_header, unsigned char *tags, unsigned long *tag_data_size,
 	unsigned long tag_cache_size, char const *map_name);
 
+/* (a maker's) the vertex and index buffer table its models' parts draw
+from (a D3DVertexBuffer/D3DIndexBuffer each: Common, Data, Lock): checked
+with the map's tags (tag_validate.c) and registered after the check, as the
+level's own are (h2_load_tags_buffers_register: cache_files.c). FALSE: no
+room for another table */
+boolean h2_load_tags_buffers_add(void *vertex_buffers, long vertex_buffer_count, void *index_buffers, long index_buffer_count);
+/* (cache_files.c, once the tags are checked) the makers' tables registered */
+void h2_load_tags_buffers_register(void);
+
 /* (a maker's) */
 void *h2_load_tags_alloc(struct h2_load_tags *make, unsigned long size);
 boolean h2_load_tags_place(struct h2_load_tags *make, long index, void *root);
