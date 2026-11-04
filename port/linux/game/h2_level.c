@@ -14257,6 +14257,15 @@ H2_ALIGN static void relink_walk(struct relink *r, unsigned short layout, unsign
 				break;
 			case HALO_TAG_LAYOUT_FIELD_REFERENCE:
 				relink_word(r, f + 4);
+				/* (a reference to no tag whose name pointer is not the pack's: a
+				live address of where the pack was read, so the level's bytes
+				changed run to run - 5761 in Lockout's tags. Its name read as
+				none, as a reference to no tag's is) */
+				if ((unsigned long)(f + 16 - r->base) <= r->size && read32(f + 12) == 0xFFFFFFFFUL &&
+					!(r->done[(unsigned long)(f + 4 - r->base) / 32] & (1 << (((unsigned long)(f + 4 - r->base) / 4) & 7))))
+				{
+					write32(f + 4, 0);
+				}
 				break;
 			case HALO_TAG_LAYOUT_FIELD_POINTER:
 				relink_word(r, f);
