@@ -140,6 +140,15 @@ boolean h2_cache_resource_read(
 	void *out,
 	unsigned long size);
 
+/* (MCC) what h2_cache_resource_read has done so far (every map's reads
+in this process): resources read, chunks inflated for them and the bytes
+those chunks held - the makers' cost of reading geometry at load
+(h2_models_load.inc logs the difference round its gathers) */
+void h2_cache_resource_stats(
+	unsigned long *reads,
+	unsigned long *chunks,
+	unsigned long long *bytes);
+
 /* (MCC) which file the data at an address is in: 0 the map, 2 shared.map,
 3 single_player_shared.map - a resource reference of its with no file
 (selector 0) is that file's */

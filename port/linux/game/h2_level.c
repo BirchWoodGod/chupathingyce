@@ -762,6 +762,11 @@ struct build
 	short scenery_split;
 	short sea_floor_plus1;      /* (the sea floor's shader + 1: made once) */
 	long object_limit;          /* (objects' kinds: 99, a campaign level's MAXIMUM_LEVEL_OBJECTS) */
+	/* (h2_models_load.inc: a build that gathers at load on a cache whose
+	inflated data is kept) the gathers trim it past this many bytes as each
+	object or weapon begins (0: never - the level's own build trims at its
+	own points) */
+	unsigned long gather_trim_bytes;
 	/* (a campaign level's objects' bump maps, PC tier: placeholders as a
 	multiplayer level's, the 8 MB budget the structure's alone - Outskirts' BSPs
 	spent it all, and no object had the per-pixel light pass) */
@@ -935,6 +940,8 @@ H2_ALIGN static boolean spill_enabled(void);
 H2_ALIGN static boolean spill_put(void const *data, unsigned long size, unsigned long *offset);
 H2_ALIGN static boolean spill_get(void *data, unsigned long size, unsigned long offset);
 
+void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
+
 H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 {
 	if (b->failed)
@@ -1020,7 +1027,12 @@ H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 		}
 		if (!data)
 		{
-			platform_log("h2 level: a buffer of %lu KB could not grow to %lu KB", b->size / 1024, capacity / 1024);
+			unsigned long heap_in_use = 0, heap_capacity = 0;
+
+			platform_heap_usage(&heap_in_use, &heap_capacity);
+			platform_log("h2 level: a buffer of %lu KB could not grow to %lu KB (its memory %s; the window %lu KB in use; the C heap %lu KB "
+				"in use of %lu KB)", b->size / 1024, capacity / 1024, !b->data ? "none yet" : platform_is_contiguous(b->data) ? "the window's" :
+				"the C heap's", bytes_window_in_use / 1024, heap_in_use / 1024, heap_capacity / 1024);
 			b->failed = TRUE;
 			return NULL;
 		}
@@ -12924,8 +12936,13 @@ H2_ALIGN static void objects_gather(struct build *build)
 		}
 		for (i = 0; i < count; i++)
 		{
-			unsigned char const *p = h2_cache_at(cache, placements + kinds[k].size * i, H2_PLACEMENT_SIZE);
-			short entry = p ? read16(p) : -1;
+			unsigned char const *p;
+			short entry;
+
+			if (build->gather_trim_bytes)
+				h2_cache_trim_past(cache, build->gather_trim_bytes);
+			p = h2_cache_at(cache, placements + kinds[k].size * i, H2_PLACEMENT_SIZE);
+			entry = p ? read16(p) : -1;
 			short object;
 			unsigned long variant;
 			struct object_placed *grown;

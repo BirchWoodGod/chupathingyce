@@ -70,6 +70,7 @@ enum
 	H2_MCC_CACHE_VERSION = 13,
 	H2_MCC_HEADER_SIZE = 0x380,
 	H2_MCC_CHUNK_SIZE = 0x40000,
+	H2_CACHE_CHUNKS_KEPT = 8,         /* (the most; chunks_kept_count: 2 on a small C heap) */
 	H2_MCC_MAXIMUM_BYTES = 256 * 1024 * 1024,
 	H2_MCC_SEGMENTS_KEPT = 8,
 };
@@ -125,12 +126,20 @@ struct h2_cache
 	long globals_index;
 	boolean globals_found;
 	unsigned char *compressed;  /* a chunk's compressed bytes, read */
-	/* (h2_cache_resource_read) the last chunk inflated for a raw resource
-	and what it gave: the next resource in the same chunk is copied out of
+	/* (h2_cache_resource_read) the last chunks inflated for raw resources
+	and what each gave: the next resource in one of them is copied out of
 	it - a BSP's sections lie side by side, and each read inflated its
-	chunk again (and took a scratch chunk from the C heap each time) */
-	unsigned char *chunk_scratch;
-	unsigned long chunk_scratch_index, chunk_scratch_got;
+	chunk again (and took a scratch chunk from the C heap each time); the
+	models made at load (h2_models_load.inc) come back to a chunk after
+	others - Cairo's gathers inflated 417 chunks where 160 were distinct -,
+	so H2_CACHE_CHUNKS_KEPT of them are kept, the least recently used given
+	up, each 256 KB of the C heap only while the cache is open */
+	struct
+	{
+		unsigned char *data;
+		unsigned long index, got, used;
+	} chunks_kept[H2_CACHE_CHUNKS_KEPT];
+	unsigned long chunk_use_stamp;
 	/* (h2_cache_segment_memory) where the segments come from: NULL the C heap */
 	void *(*segment_alloc)(unsigned long size);
 	void (*segment_free)(void *data, unsigned long size);
@@ -816,7 +825,12 @@ H2_ALIGN static void cache_close_real(
 	free(cache->chunk_sizes);
 	free(cache->chunk_offsets);
 	free(cache->compressed);
-	free(cache->chunk_scratch);
+	{
+		int k;
+
+		for (k = 0; k < H2_CACHE_CHUNKS_KEPT; k++)
+			free(cache->chunks_kept[k].data);
+	}
 	if (cache->whole)
 		free(cache->whole);
 	else
@@ -1316,6 +1330,44 @@ H2_ALIGN static void resource_read_complaint(char const *format, ...)
 	platform_log("h2 cache: %s", text);
 }
 
+static unsigned long resource_reads, resource_chunks;
+static unsigned long long resource_chunk_bytes;
+
+void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
+
+/* how many inflated chunks a source keeps: 8 while the C heap has 16 MB
+free (the makers at load: the Vita's 48 MB heap has about 30 free then,
+and Cairo's gathers inflate a quarter of the chunks they would with 2), 2
+when it has less (Old Mombasa's play-time BSP switch peaks about 40 of
+it; h2_world_load.inc's trims free the kept chunks there anyway), asked
+again every 64 inflations; HALO_H2_CHUNKS_KEPT=N a test's */
+H2_ALIGN static int chunks_kept_count(void)
+{
+	static int count = -1, asked = 0;
+
+	if (count < 0 || (asked++ & 63) == 0)
+	{
+		unsigned long in_use = 0, capacity = 0;
+		char const *setting = getenv("HALO_H2_CHUNKS_KEPT");
+
+		platform_heap_usage(&in_use, &capacity);
+		count = !capacity || (capacity > in_use && capacity - in_use >= 16UL * 1024 * 1024) ? H2_CACHE_CHUNKS_KEPT : 2;
+		if (setting && atoi(setting) >= 1 && atoi(setting) <= H2_CACHE_CHUNKS_KEPT)
+			count = atoi(setting);
+	}
+	return count;
+}
+
+H2_ALIGN void h2_cache_resource_stats(
+	unsigned long *reads,
+	unsigned long *chunks,
+	unsigned long long *bytes)
+{
+	*reads = resource_reads;
+	*chunks = resource_chunks;
+	*bytes = resource_chunk_bytes;
+}
+
 H2_ALIGN boolean h2_cache_resource_read(
 	struct h2_cache *cache,
 	unsigned long reference,
@@ -1328,6 +1380,7 @@ H2_ALIGN boolean h2_cache_resource_read(
 
 	if (reference == 0xFFFFFFFFUL)
 		return FALSE;
+	resource_reads++;
 	/* (MCC: in the map decompressed, or a shared map's) */
 	if (cache->mcc)
 	{
@@ -1366,19 +1419,9 @@ H2_ALIGN boolean h2_cache_resource_read(
 			}
 		}
 		{
-			unsigned char *chunk = source->chunk_scratch;
+			unsigned char *chunk;
 			unsigned long at = offset, done = 0;
 
-			if (!chunk)
-			{
-				chunk = source->chunk_scratch = malloc(H2_MCC_CHUNK_SIZE);
-				source->chunk_scratch_index = (unsigned long)-1;
-			}
-			if (!chunk)
-			{
-				resource_read_complaint("a raw resource not read: no scratch chunk of %lu KB", (unsigned long)H2_MCC_CHUNK_SIZE / 1024);
-				return FALSE;
-			}
 			while (done < size)
 			{
 				unsigned long piece;
@@ -1393,16 +1436,40 @@ H2_ALIGN boolean h2_cache_resource_read(
 					unsigned long k = (at - H2_MCC_HEADER_SIZE) / H2_MCC_CHUNK_SIZE;
 					unsigned long within = (at - H2_MCC_HEADER_SIZE) % H2_MCC_CHUNK_SIZE;
 					unsigned long got;
+					int e, kept = -1, oldest = 0, keep = chunks_kept_count();
 
-					/* (the chunk inflated last: as it was) */
-					if (k == source->chunk_scratch_index)
-						got = source->chunk_scratch_got;
-					else
+					/* (a chunk inflated lately: as it was; else the least
+					recently used one's room, inflated again) */
+					for (e = 0; e < keep; e++)
 					{
-						got = k < source->chunk_count ? mcc_inflate_chunk(source, k, chunk, H2_MCC_CHUNK_SIZE) : 0;
-						source->chunk_scratch_index = got ? k : (unsigned long)-1;
-						source->chunk_scratch_got = got;
+						if (source->chunks_kept[e].data && source->chunks_kept[e].index == k)
+							kept = e;
+						if (!source->chunks_kept[e].data || source->chunks_kept[e].used < source->chunks_kept[oldest].used)
+							oldest = source->chunks_kept[e].data || !source->chunks_kept[oldest].data ? e : oldest;
 					}
+					if (kept < 0)
+					{
+						kept = oldest;
+						if (!source->chunks_kept[kept].data)
+						{
+							source->chunks_kept[kept].data = malloc(H2_MCC_CHUNK_SIZE);
+							source->chunks_kept[kept].index = (unsigned long)-1;
+						}
+						if (!source->chunks_kept[kept].data)
+						{
+							resource_read_complaint("a raw resource not read: no chunk of %lu KB to inflate into", (unsigned long)H2_MCC_CHUNK_SIZE / 1024);
+							return FALSE;
+						}
+						got = k < source->chunk_count ? mcc_inflate_chunk(source, k, source->chunks_kept[kept].data, H2_MCC_CHUNK_SIZE) : 0;
+						source->chunks_kept[kept].index = got ? k : (unsigned long)-1;
+						source->chunks_kept[kept].got = got;
+						resource_chunks++;
+						resource_chunk_bytes += got;
+					}
+					else
+						got = source->chunks_kept[kept].got;
+					source->chunks_kept[kept].used = ++source->chunk_use_stamp;
+					chunk = source->chunks_kept[kept].data;
 					if (got <= within)
 					{
 						resource_read_complaint("a raw resource not read: chunk %lu of %lu gave %lu bytes, %lu wanted", k, source->chunk_count, got, within + 1);
@@ -1819,9 +1886,16 @@ H2_ALIGN void h2_cache_trim(
 	open between a level's BSPs holds the C heap only for its tables) */
 	free(cache->compressed);
 	cache->compressed = NULL;
-	free(cache->chunk_scratch);
-	cache->chunk_scratch = NULL;
-	cache->chunk_scratch_index = (unsigned long)-1;
+	{
+		int k;
+
+		for (k = 0; k < H2_CACHE_CHUNKS_KEPT; k++)
+		{
+			free(cache->chunks_kept[k].data);
+			cache->chunks_kept[k].data = NULL;
+			cache->chunks_kept[k].index = (unsigned long)-1;
+		}
+	}
 	for (k = 0; k < H2_RESOURCE_FILES; k++)
 	{
 		if (cache->shared[k])

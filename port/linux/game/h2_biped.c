@@ -3908,6 +3908,8 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 
 		if (b == 0)
 			emblem_stand_in_bitmap = NONE;
+		if (host->trim)
+			host->trim(host->context);
 		snprintf(biped->name, sizeof(biped->name), "%s", biped_sources[b].name);
 		snprintf(biped->h2_biped, sizeof(biped->h2_biped), "%s", biped_sources[b].biped);
 		biped->shares = NONE;
