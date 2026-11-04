@@ -5916,4 +5916,12 @@ H2_ALIGN static unsigned long h2_effects_signature(void)
 	return ('h' << 24) | ((unsigned long)H2_EFFECTS_BUILDER_VERSION << 8) | (off ? 0xFF : (unsigned long)h2_particle_style_tier());
 }
 
+/* (h2_load_tags.c) the effects' tags made as a level loads: not yet */
+boolean h2_effects_load_make(struct h2_load_tags *make, long first, long count, char const *map_name)
+{
+	(void)make, (void)first, (void)count;
+	platform_log("h2 effects: %s: its effects are to be made at load, which this game cannot yet", map_name);
+	return FALSE;
+}
+
 #endif /* H2_LEVEL_INTERNAL */
