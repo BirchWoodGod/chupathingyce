@@ -1058,39 +1058,12 @@ H2_ALIGN static void h2h_make(struct build *build, struct h2h_sink *sink)
 		h2h.cell_count, header.word_count, sink->size, sink->failed ? ", NOT all kept: no memory" : "");
 }
 
-/* (a level being made) its HUD file and bitmaps */
+/* (a level being made - the builder's, and the direct make's: h2_weapons.c)
+nothing of the HUD: its widgets and sheets are made from the map as the
+level loads (h2_hud_make_loaded), no HUD file and no sheets in the level */
 H2_ALIGN static void h2_hud_make(struct build *build)
 {
-	char path[256];
-	struct h2h_sink sink;
-	FILE *file;
-	long i;
-
-	/* (HALO_H2_HUD_AT_LOAD: the HUD - its widgets and its sheets - is made
-	from the map as the level loads: nothing of it in the level, no HUD file
-	and no sheets; h2_hud.c draws the ones made at load, the white texel's
-	too) */
-	if (h2_level_switch("HALO_H2_HUD_AT_LOAD", H2_LEVEL_HUD_AT_LOAD_DEFAULT))
-	{
-		platform_log("h2 hud: none in %s: made at load (HALO_H2_HUD_AT_LOAD)", h2_cache_name(build->cache));
-		return;
-	}
-	h2h_list.count = 0;
-	for (i = 0; i < h2w.count && h2h_list.count < H2W_MAXIMUM_WEAPONS; i++)
-	{
-		h2h_list.weapons[h2h_list.count].h2_tag = h2w.weapons[i]->h2_tag;
-		snprintf(h2h_list.weapons[h2h_list.count++].name, 64, "%s", h2w.weapons[i]->name);
-	}
-	snprintf(path, sizeof(path), "%s\\%s.h2hud", H2_LEVEL_FOLDER, h2_cache_name(build->cache));
-	memset(&sink, 0, sizeof(sink));
-	h2h_make(build, &sink);
-	if (sink.size && !sink.failed && (h2_level_folder_create(), file = fopen(path, "wb")) != NULL)
-	{
-		fwrite(sink.data, 1, (size_t)sink.size, file);
-		fclose(file);
-		platform_log("h2 hud: %s written", path);
-	}
-	h2h_sink_free(&sink);
+	(void)build;
 }
 
 /* (h2_hud.c, HALO_H2_HUD_AT_LOAD) the loaded Halo 2 level's HUD made from its MCC map as the level loads: the

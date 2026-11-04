@@ -491,11 +491,6 @@ static boolean h2_menu_texture_add(struct h2_menu_textures *textures, char const
 	return TRUE;
 }
 
-/* (HALO_H2_MENU_AT_LOAD; its default h2_level.h's) */
-static boolean h2_menu_at_load(void)
-{
-	return h2_level_switch("HALO_H2_MENU_AT_LOAD", H2_LEVEL_MENU_AT_LOAD_DEFAULT);
-}
 
 /* (h2_menu_make_loaded) one bitmap made a texture of `context`'s (struct
 h2_menu_textures), as it is made */
@@ -638,52 +633,6 @@ static boolean h2_menu_make_at_load(char const *map_name, short what, struct h2_
 	return TRUE;
 }
 
-static void h2_menu_art_read(void)
-{
-	FILE *file;
-	unsigned long header[2];
-	long k;
-
-	if (h2_menu_art.read)
-		return;
-	h2_menu_textures_discard(&h2_menu_art);
-	h2_menu_art.read = TRUE;
-	char art[256];
-
-	h2_level_folder_file("mainmenu.h2art", art, sizeof(art));
-	if (!(file = fopen(art, "rb")))
-	{
-		platform_log("h2 lobby: no art file (the main menu's level not made yet)");
-		return;
-	}
-	if (fread(header, sizeof(header), 1, file) == 1 && header[0] == H2_MENU_ART_SIGNATURE && header[1] <= 96)
-	{
-		for (k = 0; k < (long)header[1]; k++)
-		{
-			unsigned short size[2];
-			unsigned char *pixels;
-			char path[64];
-
-			if (fread(path, 64, 1, file) != 1 || fread(size, 4, 1, file) != 1 || !size[0] || !size[1] || size[0] > 2048 ||
-				size[1] > 2048 || (size[0] & (size[0] - 1)) || (size[1] & (size[1] - 1)))
-			{
-				break;
-			}
-			pixels = malloc((size_t)size[0] * size[1] * 4);
-			if (!pixels || fread(pixels, (size_t)size[0] * size[1] * 4, 1, file) != 1)
-			{
-				free(pixels);
-				break;
-			}
-			path[63] = 0;
-			h2_menu_texture_add(&h2_menu_art, path, size[0], size[1], pixels, FALSE);
-			free(pixels);
-		}
-	}
-	fclose(file);
-	platform_log("h2 lobby: %ld images of the art file made textures", h2_menu_art.count);
-}
-
 /* (a texture's stand-in tag: a salt no tag has, its place - the lobby's
 art, a level's made at load) */
 #define H2_MENU_ART_TAG 0x7FFF0000L
@@ -711,9 +660,6 @@ static long h2_menu_tag(char const *name)
 
 	if (h2_menu.lobby_loading)
 	{
-		/* (the art file's, unless the lobby's menu was made at load) */
-		if (!h2_menu_lobby_made)
-			h2_menu_art_read();
 		return (k = h2_menu_textures_find(&h2_menu_art, name)) != NONE ? H2_MENU_ART_TAG + k : NONE;
 	}
 	if ((k = h2_menu_textures_find(&h2_menu_level, name)) != NONE)
@@ -724,8 +670,6 @@ static long h2_menu_tag(char const *name)
 /* the level's menu file read (once a level) */
 static void h2_menu_load(void)
 {
-	char path[256];
-	FILE *file = NULL;
 	long k;
 	struct h2_menu_file *f;
 	boolean made = FALSE;
@@ -746,10 +690,8 @@ static void h2_menu_load(void)
 	if (!h2_menu.file && !(h2_menu.file = malloc(sizeof(*h2_menu.file))))
 		return;
 	f = h2_menu.file;
-	/* (HALO_H2_MENU_AT_LOAD: made from the MCC map now, in memory - the
-	lobby's once a run, a level's as it loads; the level's own file and
-	bitmaps when that fails) */
-	if (h2_menu_at_load())
+	/* (made from the MCC map now, in memory - the lobby's once a run, a
+	level's as it loads: no menu file, the level builder's, any more) */
 	{
 		if (h2_menu.lobby_loading)
 		{
@@ -793,26 +735,13 @@ static void h2_menu_load(void)
 			fclose(dump);
 		}
 	}
-	if (made)
-		file = NULL;
-	else
+	if (!made)
 	{
-		if (h2_menu.lobby_loading)
-			h2_level_folder_file("mainmenu.h2menu", path, sizeof(path));
-		else
-		{
-			char file[96];
-
-			snprintf(file, sizeof(file), "%s.h2menu", tag_get_name(global_scenario_index) + 3);
-			h2_level_folder_file(file, path, sizeof(path));
-		}
-		if (!(file = fopen(path, "rb")))
-		{
-			platform_log("h2 menu: no %s", path);
-			return;
-		}
+		platform_log("h2 menu: %s's menu could not be made from the map", h2_menu.lobby_loading ? "mainmenu" :
+			tag_get_name(global_scenario_index) + 3);
+		return;
 	}
-	if ((made || fread(f, sizeof(*f), 1, file) == 1) && f->signature == H2_MENU_FILE_SIGNATURE && f->version == H2_MENU_FILE_VERSION &&
+	if (f->signature == H2_MENU_FILE_SIGNATURE && f->version == H2_MENU_FILE_VERSION &&
 		f->bitmap_count >= 0 && f->bitmap_count <= H2_MENU_MAXIMUM_BITMAPS && f->text_count >= 0 &&
 		f->text_count <= H2_MENU_MAXIMUM_TEXTS && f->font_count >= 0 && f->font_count <= H2_MENU_MAXIMUM_FONTS &&
 		f->skin_count >= 0 && f->skin_count <= H2_MENU_MAXIMUM_SKINS)
@@ -881,13 +810,11 @@ static void h2_menu_load(void)
 			h2_menu.stack[0] = H2_MENU_SCREEN_START;
 		}
 		platform_log("h2 menu: %ld bitmaps, %ld texts, %ld fonts, %ld skins (%s)", f->bitmap_count, f->text_count, f->font_count,
-			f->skin_count, made ? "made at load, no file" : path);
+			f->skin_count, "made at load, no file");
 		/* (the C heap and the window with the menu up: file and made at load compared) */
 		platform_memory_log(h2_menu.lobby_loading ? "h2 lobby menu loaded" : "h2 menu loaded",
 			h2_menu.lobby_loading ? "mainmenu" : tag_get_name(global_scenario_index) + 3);
 	}
-	if (file)
-		fclose(file);
 }
 
 /* (each frame, h2_menu_main_menu_update) a level's textures made at load
@@ -903,7 +830,7 @@ static void h2_menu_level_textures_update(void)
 	}
 	/* (made at load: a Halo 2 level's pause menu made as the level starts,
 	not when the pause is first opened - the make takes a Vita a moment) */
-	if (h2_menu_at_load() && !h2_menu.lobby_loading && global_scenario_index != NONE &&
+	if (!h2_menu.lobby_loading && global_scenario_index != NONE &&
 		h2_menu.scenario_index != global_scenario_index && h2_rules_level() && !h2_menu_scene() && game_in_progress())
 	{
 		h2_menu_load();

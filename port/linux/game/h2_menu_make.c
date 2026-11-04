@@ -1871,64 +1871,13 @@ H2_ALIGN static void h2_menu_make_into(struct build *build, struct h2_menu_file 
 		menu->text_count, menu->font_count, menu->skin_count);
 }
 
-/* (a level being made) its menu file, t:\h2\<map>.h2menu (one struct
-h2_menu_file), and the main menu's art file, t:\h2\<map>.h2art: "h2ar", its
-count, then each image's name (64), width and height (2 each) and A8R8G8B8
-pixels */
+/* (a level being made - the builder's, and the direct make's) nothing of
+the menu: it, its bitmaps and the lobby's art are made from the map when
+they are wanted (h2_menu_make_loaded), no menu file, art file or bitmaps in
+the level */
 H2_ALIGN static void h2_menu_make(struct build *build)
 {
-	struct h2_cache *cache = build->cache;
-	struct h2_menu_file *menu;
-	char path[256];
-	FILE *file;
-	long k;
-
-	/* (HALO_H2_MENU_AT_LOAD: the menu, its bitmaps and the lobby's art are
-	made from the map when they are wanted - nothing of the menu in the
-	level: no menu file, no art file, no bitmaps; a main menu's screens'
-	images alone were tens of MB of it) */
-	if (h2_level_switch("HALO_H2_MENU_AT_LOAD", H2_LEVEL_MENU_AT_LOAD_DEFAULT))
-	{
-		platform_log("h2 menu: none in %s: made at load (HALO_H2_MENU_AT_LOAD)", h2_cache_name(cache));
-		return;
-	}
-	memset(&h2m, 0, sizeof(h2m));
-	if (!(menu = calloc(1, sizeof(*menu))))
-		return;
-	h2_menu_make_into(build, menu);
-	h2_level_folder_create();
-	snprintf(path, sizeof(path), "%s\\%s.h2menu", H2_LEVEL_FOLDER, h2_cache_name(cache));
-	if ((file = fopen(path, "wb")) != NULL)
-	{
-		fwrite(menu, sizeof(*menu), 1, file);
-		fclose(file);
-	}
-	platform_log("h2 menu: %s %s", path, file ? "written" : "not written");
-	if (!h2m_main_menu(build))
-	{
-		h2m_art_free();
-		free(menu);
-		return;
-	}
-	snprintf(path, sizeof(path), "%s\\%s.h2art", H2_LEVEL_FOLDER, h2_cache_name(cache));
-	if ((file = fopen(path, "wb")) != NULL)
-	{
-		unsigned long header[2] = { H2_MENU_ART_SIGNATURE, (unsigned long)h2m.art_count }, bytes = 0;
-
-		fwrite(header, sizeof(header), 1, file);
-		for (k = 0; k < h2m.art_count; k++)
-		{
-			fwrite(h2m.art[k].path, 64, 1, file);
-			fwrite(&h2m.art[k].width, 2, 1, file);
-			fwrite(&h2m.art[k].height, 2, 1, file);
-			fwrite(h2m.art[k].pixels, (size_t)h2m.art[k].width * h2m.art[k].height * 4, 1, file);
-			bytes += (unsigned long)h2m.art[k].width * h2m.art[k].height * 4;
-		}
-		fclose(file);
-		platform_log("h2 menu: the lobby's art: %ld images, %lu KB (%s)", h2m.art_count, bytes / 1024, path);
-	}
-	h2m_art_free();
-	free(menu);
+	(void)build;
 }
 
 /* (h2_menu.c, HALO_H2_MENU_AT_LOAD) a loaded level's menu made from its
