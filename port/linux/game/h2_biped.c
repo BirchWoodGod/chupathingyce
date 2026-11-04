@@ -4990,9 +4990,12 @@ H2_ALIGN long h2_bipeds_biped_tag_planned(
 /* ---------- runtime: the part palettes (PC) */
 
 #include "tag_files/tag_groups.h"
+#include "tag_files/tag_files.h"
 #include "cache/cache_files.h"
+#include "cache/physical_memory_map.h"
 #include "models/model_definitions.h"
 #include "custom_edition_cache.h"
+#include "h2_level.h"
 
 /* (the cache's model part: models.c's, 0x68 bytes - its flags at 0, its
 vertex buffer at 0x54: the vertex count at 4, the vertices at 0xC) */
@@ -5165,4 +5168,162 @@ void h2_bipeds_overshields_map_loaded(void)
 	}
 	if (count)
 		platform_log("h2 bipeds: %d overshield shaders found by name", count);
+}
+
+/* ---------- runtime: the globals' player values */
+
+/* (h2_bipeds_globals_map_loaded) globals_write's host on the loaded tags:
+offsets from the tag cache's base (pointers there are the tags' own); a
+block it asks for is the one there, of as many elements, or it fails */
+struct loaded_host
+{
+	unsigned char *base;
+	boolean failed;
+	long found_count;
+	struct { long index; unsigned long group; } found[16];
+};
+
+static unsigned char *loaded_at(void *context, unsigned long offset)
+{
+	return ((struct loaded_host *)context)->base + offset;
+}
+
+static unsigned long loaded_block(void *context, unsigned long field, long count, unsigned long element_size)
+{
+	struct loaded_host *h = context;
+	struct tag_block const *block = (struct tag_block const *)(h->base + field);
+
+	(void)element_size;
+	if (block->count != count || !block->address)
+	{
+		h->failed = TRUE;
+		return 0;
+	}
+	return (unsigned long)((unsigned char *)block->address - h->base);
+}
+
+static boolean loaded_failed(void *context)
+{
+	return ((struct loaded_host *)context)->failed;
+}
+
+static long loaded_kit_find(void *context, unsigned long group, char const *name)
+{
+	struct loaded_host *h = context;
+	struct tag_iterator iterator;
+	long index;
+
+	tag_iterator_new(&iterator, (long)group);
+	while ((index = tag_iterator_next(&iterator)) != NONE)
+	{
+		if (tag_get_name(index) && !strcmp(tag_get_name(index), name))
+		{
+			if (h->found_count < (long)(sizeof(h->found) / sizeof(h->found[0])))
+			{
+				h->found[h->found_count].index = index;
+				h->found[h->found_count++].group = group;
+			}
+			return index;
+		}
+	}
+	return NONE;
+}
+
+static unsigned long loaded_root_of(void *context, long index)
+{
+	struct loaded_host *h = context;
+	long k;
+
+	for (k = 0; k < h->found_count; k++)
+	{
+		if (h->found[k].index == index)
+			return (unsigned long)((unsigned char *)tag_get((long)h->found[k].group, index) - h->base);
+	}
+	return 0;
+}
+
+/* (cache_files.c, as a map's tags load) the level's globals' player values
+Halo 2's again from its MCC map, as h2_bipeds_write's globals_write writes
+them as it is made: the look, magnetism and action hold, the player
+information's speeds and accelerations, the falling damage... - a fix to
+them needs no new level. HALO_H2_BIPED_VALUES_READER=0: the level's own.
+HALO_H2_WEAPON_VALUES_CHECK=1: the globals' bytes changed (none on a level
+this builder made); HALO_H2_WEAPON_VALUES_PERTURB=1 (a test's): a few
+spoiled first */
+void h2_bipeds_globals_map_loaded(char const *map_name)
+{
+	char const *off = getenv("HALO_H2_BIPED_VALUES_READER");
+	char const *directory = map_name ? h2_maps_directory_of(map_name) : NULL;
+	struct h2_biped_host host;
+	struct loaded_host loaded;
+	struct h2_cache *cache;
+	char why[160];
+	long globals;
+	unsigned char *root, *before = NULL;
+
+	if ((off && !strcmp(off, "0")) || !directory || !h2_level_is_halo2_map(directory, map_name))
+		return;
+	memset(&loaded, 0, sizeof(loaded));
+	loaded.base = (unsigned char *)physical_memory_get_tag_cache_base_address();
+	if ((globals = loaded_kit_find(&loaded, 'matg', "globals\\globals")) == NONE)
+		return;
+	if (!(cache = h2_cache_open(directory, map_name, why, sizeof(why))))
+		return;
+	memset(&host, 0, sizeof(host));
+	host.context = &loaded;
+	host.cache = cache;
+	host.at = loaded_at;
+	host.block = loaded_block;
+	host.failed = loaded_failed;
+	host.kit_find = loaded_kit_find;
+	host.root_of = loaded_root_of;
+	host.link = (unsigned long)loaded.base;
+	root = (unsigned char *)tag_get('matg', globals);
+	if (getenv("HALO_H2_WEAPON_VALUES_PERTURB"))
+	{
+		struct game_globals *g = (struct game_globals *)root;
+
+		if (g->player_control.count > 0)
+			((struct game_globals_player_control *)g->player_control.address)->look_acceleration_time = 9.0f;
+		if (g->player_information.count > 0)
+			((struct game_globals_player_information *)g->player_information.address)->run_forward_speed = 0.1f;
+	}
+	{
+		struct game_globals *g = (struct game_globals *)root;
+		struct { unsigned char *at; unsigned long size; char const *what; } parts[3];
+		long part_count = 0, k;
+
+		parts[part_count].at = root, parts[part_count].size = sizeof(struct game_globals), parts[part_count++].what = "root";
+		if (g->player_control.count > 0)
+			parts[part_count].at = g->player_control.address, parts[part_count].size = sizeof(struct game_globals_player_control),
+				parts[part_count++].what = "player control";
+		if (g->player_information.count > 0)
+			parts[part_count].at = g->player_information.address, parts[part_count].size = sizeof(struct game_globals_player_information),
+				parts[part_count++].what = "player information";
+		if (getenv("HALO_H2_WEAPON_VALUES_CHECK") && (before = malloc(sizeof(struct game_globals) +
+			sizeof(struct game_globals_player_control) + sizeof(struct game_globals_player_information))) != NULL)
+		{
+			unsigned long at = 0;
+
+			for (k = 0; k < part_count; at += parts[k].size, k++)
+				memcpy(before + at, parts[k].at, parts[k].size);
+		}
+		globals_write(&host, globals);
+		if (before)
+		{
+			unsigned long at = 0;
+
+			for (k = 0; k < part_count; at += parts[k].size, k++)
+			{
+				unsigned long changed = 0, b;
+
+				for (b = 0; b < parts[k].size; b++)
+					changed += before[at + b] != parts[k].at[b];
+				platform_log("h2 weapon values: check: globals\\globals %s: %lu bytes changed%s", parts[k].what, changed,
+					loaded.failed ? " (a block of another count: not all written)" : "");
+			}
+			free(before);
+		}
+	}
+	h2_cache_close(cache);
 }

@@ -262,6 +262,9 @@ void h2_bipeds_overshield_colour(
 shaders found by name (without it, HALO_H2_OVERSHIELD_READER=0, only a
 level made in this session has them) */
 void h2_bipeds_overshields_map_loaded(void);
+/* (cache_files.c) the level's globals' player values Halo 2's again from
+its MCC map (HALO_H2_BIPED_VALUES_READER=0: the level's own) */
+void h2_bipeds_globals_map_loaded(char const *map_name);
 
 long h2_bipeds_made_from(
 	struct h2_cache *cache,
