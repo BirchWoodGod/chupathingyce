@@ -61,6 +61,8 @@ Halo 2's quaternions turn the other way to this engine's
 #include "items/projectile_definitions.h"
 #include "items/weapon_definitions.h"
 #include "items/h2_weapon_fields.h"
+#include "cache/cache_files.h"
+#include "tag_files/tag_files.h"
 #include "h2_damage.h"
 #include "h2_vehicle_damage.h"
 #include "models/model_animation_definitions.h"
@@ -4070,6 +4072,37 @@ H2_ALIGN static void h2w_barrels_read(struct h2_cache *cache, unsigned long addr
 }
 
 /* Halo 2's weapon of a kind made; NULL if it cannot be */
+/* the barrel's fields items/weapons.c reads through h2_weapon_fields_get
+(w->barrel, h2w_barrels_read's): dual wielded error and damage scale, recoil
+- read as a level is made and as one is loaded (h2_weapon_fields_map_loaded) */
+H2_ALIGN static void h2w_barrel_rules_read(struct h2_cache *cache, struct h2w_weapon *w)
+{
+	unsigned long block = w->barrel;
+
+	w->dual_error_times[0] = h2w_read_real(cache, block + 0x48);
+	w->dual_error_times[1] = h2w_read_real(cache, block + 0x4C);
+	w->dual_error_minimum = h2w_read_real(cache, block + 0x58);
+	w->dual_error_angle[0] = h2w_read_real(cache, block + 0x5C);
+	w->dual_error_angle[1] = h2w_read_real(cache, block + 0x60);
+	w->dual_damage_scale = h2w_read_real(cache, block + 0x64);
+	w->recoil_angle[0] = h2w_read_real(cache, block + 0xB0);
+	w->recoil_angle[1] = h2w_read_real(cache, block + 0xB4);
+	w->recoil_times[0] = h2w_read_real(cache, block + 0xB8);
+	w->recoil_times[1] = h2w_read_real(cache, block + 0xBC);
+	w->recoil_function = h2w_read_short(cache, block + 0xC0);
+}
+
+/* its heat (weap @150, seven reals: recovery, overheated and detonation
+thresholds, explosion fraction, loss a second, illumination, loss a second
+while overheated) */
+H2_ALIGN static void h2w_heat_read(struct h2_cache *cache, unsigned long address, struct h2w_weapon *w)
+{
+	long i;
+
+	for (i = 0; i < 7; i++)
+		w->heat[i] = h2w_read_real(cache, address + 0x150 + 4 * i);
+}
+
 H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kind)
 {
 	struct h2_cache *cache = build->cache;
@@ -4232,17 +4265,7 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 		w->error_times[0] = h2w_read_real(cache, block + 0x38);
 		w->error_times[1] = h2w_read_real(cache, block + 0x3C);
 		w->error_minimum = h2w_read_real(cache, block + 0x70);
-		w->dual_error_times[0] = h2w_read_real(cache, block + 0x48);
-		w->dual_error_times[1] = h2w_read_real(cache, block + 0x4C);
-		w->dual_error_minimum = h2w_read_real(cache, block + 0x58);
-		w->dual_error_angle[0] = h2w_read_real(cache, block + 0x5C);
-		w->dual_error_angle[1] = h2w_read_real(cache, block + 0x60);
-		w->dual_damage_scale = h2w_read_real(cache, block + 0x64);
-		w->recoil_angle[0] = h2w_read_real(cache, block + 0xB0);
-		w->recoil_angle[1] = h2w_read_real(cache, block + 0xB4);
-		w->recoil_times[0] = h2w_read_real(cache, block + 0xB8);
-		w->recoil_times[1] = h2w_read_real(cache, block + 0xBC);
-		w->recoil_function = h2w_read_short(cache, block + 0xC0);
+		h2w_barrel_rules_read(cache, w);
 		w->projectiles_per_shot = h2w_read_short(cache, block + 0x6A);
 		w->rounds_between_tracers = h2w_read_short(cache, block + 0x2E);
 		w->heat_per_round = h2w_read_real(cache, block + 0xA4);
@@ -4279,8 +4302,7 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 			}
 		}
 	}
-	for (i = 0; i < 7; i++)
-		w->heat[i] = h2w_read_real(cache, t.address + 0x150 + 4 * i);
+	h2w_heat_read(cache, t.address, w);
 	for (i = 0; i < 4; i++)
 		w->age_penalties[i] = h2w_read_real(cache, t.address + 0x254 + 4 * i);
 	/* its melee: the damage pyramid (0x1B0 width, 0x1B4 height, 0x1B8
@@ -6272,14 +6294,18 @@ H2_ALIGN static float h2w_per_tick(float seconds)
 wielded error and damage scale, the recoil) by weapon tag, h2_weapons.h */
 static struct h2_weapon_fields h2w_fields[H2W_MAXIMUM_WEAPONS];
 static long h2w_fields_count;
+H2_ALIGN static void h2w_fields_fill(struct h2_weapon_fields *f, struct h2w_weapon const *w, long definition_index);
 
 H2_ALIGN static void h2w_fields_add(struct h2w_weapon const *w, long definition_index)
 {
-	struct h2_weapon_fields *f;
-
 	if (h2w_fields_count >= H2W_MAXIMUM_WEAPONS)
 		return;
-	f = &h2w_fields[h2w_fields_count++];
+	h2w_fields_fill(&h2w_fields[h2w_fields_count++], w, definition_index);
+}
+
+H2_ALIGN static void h2w_fields_fill(struct h2_weapon_fields *f, struct h2w_weapon const *w, long definition_index)
+{
+	memset(f, 0, sizeof(*f));
 	f->definition_index = definition_index;
 	f->dual_error_rise = h2w_per_tick(w->dual_error_times[0]);
 	f->dual_error_fall = h2w_per_tick(w->dual_error_times[1]);
@@ -6297,18 +6323,127 @@ H2_ALIGN static void h2w_fields_add(struct h2w_weapon const *w, long definition_
 	f->overheated_heat_loss = w->heat[1] > 0.0f && w->heat[6] > 0.0f && w->heat[6] <= 1.0f ? w->heat[6] : 0.0f;
 }
 
+/* the loaded level's (h2_weapon_fields_map_loaded): read from its MCC map
+as it loads - a level loaded from its file has its weapons' fields too, not
+only one made in this session (Nov 3 2026: they were filled only as a level
+was made, so the Vita, which plays levels Setup made, and any session after
+the first played Halo 2's weapons without their dual wielded error and
+damage scale, recoil and overheated heat loss). NONE count: not read (the
+reader off, HALO_H2_WEAPON_FIELDS_READER=0): the made level's table, as
+before */
+static struct h2_weapon_fields h2w_loaded_fields[H2W_MAXIMUM_WEAPONS];
+static long h2w_loaded_count = NONE;
+
 struct h2_weapon_fields const *h2_weapon_fields_get(long definition_index)
 {
+	struct h2_weapon_fields const *fields = h2w_loaded_count != NONE ? h2w_loaded_fields : h2w_fields;
+	long count = h2w_loaded_count != NONE ? h2w_loaded_count : h2w_fields_count;
 	long i;
 
 	if (!h2_damage_rules())
 		return NULL;
-	for (i = 0; i < h2w_fields_count; i++)
+	for (i = 0; i < count; i++)
 	{
-		if (h2w_fields[i].definition_index == definition_index)
-			return &h2w_fields[i];
+		if (fields[i].definition_index == definition_index)
+			return &fields[i];
 	}
 	return NULL;
+}
+
+/* (cache_files.c, as a map's tags load) the loaded level's weapons' fields
+read from its MCC map, as h2_weapons_write writes a level's: each made
+weapon (h2\\weapons\\<name>, with triggers) its Halo 2 weapon's. Nothing for
+a level that is not Halo 2's. HALO_H2_WEAPON_FIELDS_CHECK=1: in a session
+that made the level, each compared with the made table's */
+void h2_weapon_fields_map_loaded(char const *map_name)
+{
+	char const *directory = map_name ? h2_maps_directory_of(map_name) : NULL;
+	char const *off = getenv("HALO_H2_WEAPON_FIELDS_READER");
+	struct h2_cache *cache;
+	struct h2w_weapon *w;
+	char why[160];
+	long kind, count = 0, checked = 0, differ = 0;
+
+	h2w_loaded_count = NONE;
+	if (off && !strcmp(off, "0"))
+		return;
+	h2w_loaded_count = 0;
+	if (!directory || !h2_level_is_halo2_map(directory, map_name))
+		return;
+	if (!(cache = h2_cache_open(directory, map_name, why, sizeof(why))))
+	{
+		platform_log("h2 weapon fields: %s.map cannot be read: %s (its weapons without Halo 2's dual wielding and recoil)",
+			map_name, why);
+		return;
+	}
+	w = malloc(sizeof(*w));
+	for (kind = 0; w && kind < (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])) && count < H2W_MAXIMUM_WEAPONS; kind++)
+	{
+		char name[160];
+		struct tag_iterator iterator;
+		struct h2_cache_tag t;
+		long index, made = NONE, tag;
+
+		snprintf(name, sizeof(name), "h2\\weapons\\%s", tag_short_name(h2w_kinds[kind].h2));
+		tag_iterator_new(&iterator, WEAPON_DEFINITION_TAG);
+		while ((index = tag_iterator_next(&iterator)) != NONE)
+		{
+			char const *loaded = tag_get_name(index);
+
+			if (loaded && !strcmp(loaded, name))
+			{
+				made = index;
+				break;
+			}
+		}
+		/* (a weapon with triggers: as h2_weapons_write adds them) */
+		if (made == NONE || weapon_definition_get(made)->weapon.triggers.count <= 0)
+			continue;
+		tag = h2_cache_tag_find(cache, 'weap', h2w_kinds[kind].h2);
+		if (tag == NONE || !h2_cache_tag_get(cache, tag, &t))
+			continue;
+		memset(w, 0, sizeof(*w));
+		h2w_barrels_read(cache, t.address, w);
+		if (w->barrel)
+			h2w_barrel_rules_read(cache, w);
+		h2w_heat_read(cache, t.address, w);
+		h2w_fields_fill(&h2w_loaded_fields[count], w, made);
+		if (getenv("HALO_H2_WEAPON_FIELDS_CHECK"))
+		{
+			long i;
+
+			for (i = 0; i < h2w_fields_count; i++)
+			{
+				if (h2w_fields[i].definition_index == made)
+				{
+					checked++;
+					if (memcmp(&h2w_fields[i], &h2w_loaded_fields[count], sizeof(h2w_fields[i])))
+					{
+						differ++;
+						platform_log("h2 weapon fields: check: %s differs from the made table", name);
+					}
+				}
+			}
+		}
+		count++;
+	}
+	if (w)
+		free(w);
+	h2_cache_close(cache);
+	h2w_loaded_count = count;
+	{
+		/* (the table's hash: two sessions of one level - one that made it, one
+		that loaded it - compared by their logs) */
+		unsigned long hash = 2166136261UL;
+		unsigned char const *p = (unsigned char const *)h2w_loaded_fields;
+		size_t i;
+
+		for (i = 0; i < (size_t)count * sizeof(h2w_loaded_fields[0]); i++)
+			hash = (hash ^ p[i]) * 16777619UL;
+		platform_log("h2 weapon fields: %s: %ld weapons' fields read from its map (table %08lx)", map_name, count, hash);
+	}
+	if (getenv("HALO_H2_WEAPON_FIELDS_CHECK"))
+		platform_log("h2 weapon fields: check: %ld of the made table's %ld compared, %ld differ", checked, h2w_fields_count, differ);
 }
 
 /* the ammunition boxes' tags (from first + h2w_ammo_first()): the kit's
