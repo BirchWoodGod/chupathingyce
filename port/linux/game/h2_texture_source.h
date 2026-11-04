@@ -11,9 +11,12 @@ such bitmap tag, its kind and what its kind needs:
   as MCC's textures.dat has it, the levels over the level's size limit
   passed over. Its bytes are inflated from the chunks of textures.dat they
   lie in, no others, when asked for.
-- (to come) a derived bitmap the builder would make from the map's (a
-  shader's multipurpose, plasma, multichannel, bump or tint map): made again
-  on demand at the texture cache's miss, exact bytes, kept in a small LRU.
+- a derived bitmap the builder makes from the map's (a shader's
+  multipurpose, plasma, multichannel, bump or tint map;
+  HALO_H2_DERIVED_AT_LOAD=1 at the build): made again on demand at the
+  texture cache's miss by the builder's own code over an open of the map of
+  this source's own (h2_level_derived_pixels), exact bytes, kept in a small
+  LRU (HALO_H2_DERIVED_KEPT_KB, 1024 by default).
 
 A recorded bitmap's pixels offset is in a range of its own above any level
 file's length (H2_TEXTURE_SOURCE_OFFSET_BASE), which the tag check allows a
@@ -37,6 +40,14 @@ int h2_texture_source_owns(long tag_index, long offset);
 what its bitmap_data says) into buffer, those past the pixels' end zero;
 FALSE if they cannot be read */
 int h2_texture_source_read(long tag_index, long offset, long size, void *buffer);
+
+/* (the cache file thread) a derived bitmap's read parked for the game
+thread, whose open of the map is the load's: TRUE if parked, request
+finished later by h2_texture_source_pump (each frame, main.c, and the cache
+file's waits) through cache_file_request_finish */
+int h2_texture_source_park(long tag_index, long offset, long size, void *buffer, void *request);
+void h2_texture_source_pump(void);
+void h2_texture_source_pump_tick(void);
 
 /* (the load's log) */
 void h2_texture_source_report(void);
@@ -62,6 +73,11 @@ enum
 	/* the pixels offsets' range: above any level file's length */
 	H2_TEXTURE_SOURCE_OFFSET_BASE = 0x40000000UL,
 	H2_TEXTURE_SOURCE_OFFSET_RANGE = 0x30000000UL,
+	/* a derived entry's parameters (its words 5 and 6: their offset in the
+	table and bytes): the flags, the shader's tag in the map, the map's name
+	(32 bytes), then the bitmap's path, NUL-terminated, padded to 4 */
+	H2_TEXTURE_SOURCE_DERIVED_MAP = 8,
+	H2_TEXTURE_SOURCE_DERIVED_PATH = 40,
 	/* (textures.dat's chunks inflate to this each, the last to the rest) */
 	H2_TEXTURE_SOURCE_CHUNK_BYTES = 0x40000
 };
@@ -70,7 +86,7 @@ enum
 enum
 {
 	_h2_texture_source_dat,       /* a textures.dat copy */
-	_h2_texture_source_derived,   /* (to come) made on demand from the map's bitmaps */
+	_h2_texture_source_derived,   /* made on demand from the map's bitmaps */
 	NUMBER_OF_H2_TEXTURE_SOURCE_KINDS
 };
 

@@ -981,6 +981,18 @@ H2_ALIGN struct h2_cache *h2_cache_open(
 	return cache;
 }
 
+/* (port) an open of its own, never the load's kept one, whatever the
+thread: a user that holds it on another thread (h2_texture_source.c's
+derived bitmaps, made on the cache file thread) */
+H2_ALIGN struct h2_cache *h2_cache_open_own(
+	char const *maps_directory,
+	char const *name,
+	char *why,
+	long why_size)
+{
+	return cache_open_fresh(maps_directory, name, why, why_size);
+}
+
 H2_ALIGN void h2_cache_close(
 	struct h2_cache *cache)
 {

@@ -57,6 +57,14 @@ struct h2_cache *h2_cache_open(
 	char *why,
 	long why_size);
 
+/* (port) an open of its own, never the load's kept one (a user holding it
+on another thread) */
+struct h2_cache *h2_cache_open_own(
+	char const *maps_directory,
+	char const *name,
+	char *why,
+	long why_size);
+
 void h2_cache_close(
 	struct h2_cache *cache);
 

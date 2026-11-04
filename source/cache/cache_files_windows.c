@@ -233,6 +233,10 @@ int h2_texture_sidecar_read(long tag_index, long offset, long size, void *buffer
 there at the offset the request names (port/linux/game/h2_texture_source.h) */
 int h2_texture_source_owns(long tag_index, long offset);
 int h2_texture_source_read(long tag_index, long offset, long size, void *buffer);
+/* (a derived bitmap's read parked for the game thread - the load's open of
+the map is there - which finishes it: h2_texture_source_pump) */
+int h2_texture_source_park(long tag_index, long offset, long size, void *buffer, void *request);
+void h2_texture_source_pump(void);
 static struct
 {
 	long tag_index;
@@ -1631,6 +1635,19 @@ void cache_file_promote_read(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (h2_texture_source.c) a parked request finished: its completion as the
+cache file thread's own */
+void cache_file_request_finish(void *request_pointer, int ok)
+{
+	struct cache_file_request *request = request_pointer;
+
+	__atomic_store_n((volatile boolean *)request->overlapped.hEvent, ok ? TRUE : _cache_file_read_failed, __ATOMIC_RELEASE);
+	request->running = FALSE;
+	__atomic_store_n(&request->pending, FALSE, __ATOMIC_RELEASE);
+}
+#endif
+
 void cache_file_block_until_not_busy(
 	void)
 {
@@ -1643,6 +1660,10 @@ void cache_file_block_until_not_busy(
 	do
 	{
 		SleepEx(0, TRUE);
+#ifdef HALO_LINUX
+		/* (a derived bitmap's parked read: finished here, else never) */
+		h2_texture_source_pump();
+#endif
 		busy = FALSE;
 		for (request_index = 0;
 			request_index < MAXIMUM_SIMULTANEOUS_CACHE_REQUESTS;
@@ -2480,8 +2501,30 @@ static void cache_file_windows_thread_proc(
 						h2_texture_sidecar_read(cache_request_custom_edition[index].tag_index,
 							(long)best_request->overlapped.Offset, cache_request_custom_edition[index].size, best_request->buffer);
 					else if (cache_request_custom_edition[index].h2_source)
-						h2_texture_source_read(cache_request_custom_edition[index].tag_index, (long)best_request->overlapped.Offset,
-							cache_request_custom_edition[index].size, best_request->buffer);
+					{
+						/* (a derived bitmap not made yet: parked - running, so
+						not taken again - for the game thread to make and
+						finish, cache_file_request_finish) */
+						if (h2_texture_source_park(cache_request_custom_edition[index].tag_index,
+							(long)best_request->overlapped.Offset, cache_request_custom_edition[index].size, best_request->buffer,
+							(void *)best_request))
+						{
+							cache_request_custom_edition[index].tag_index = NONE;
+							cache_request_custom_edition[index].h2_source = FALSE;
+							continue;
+						}
+						if (!h2_texture_source_read(cache_request_custom_edition[index].tag_index, (long)best_request->overlapped.Offset,
+							cache_request_custom_edition[index].size, best_request->buffer))
+						{
+							cache_request_custom_edition[index].tag_index = NONE;
+							cache_request_custom_edition[index].h2_source = FALSE;
+							__atomic_store_n((volatile boolean *)best_request->overlapped.hEvent, _cache_file_read_failed,
+								__ATOMIC_RELEASE);
+							best_request->running = FALSE;
+							__atomic_store_n(&best_request->pending, FALSE, __ATOMIC_RELEASE);
+							continue;
+						}
+					}
 					else
 						custom_edition_cache_read(cache_request_custom_edition[index].tag_index,
 							(long)best_request->overlapped.Offset, cache_request_custom_edition[index].size,
@@ -3073,6 +3116,9 @@ static short cache_request_next_free_index(
 		{
 			out_of_requests = TRUE;
 		}
+#ifdef HALO_LINUX
+		h2_texture_source_pump();
+#endif
 	}
 
 	return NONE;
@@ -3102,7 +3148,11 @@ static void cache_requests_flush(
 		volatile struct cache_file_request *request = cache_request_get(request_index);
 
 		while (request->pending)
-			;
+		{
+#ifdef HALO_LINUX
+			h2_texture_source_pump();
+#endif
+		}
 	}
 
 	return;

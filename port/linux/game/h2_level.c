@@ -408,6 +408,12 @@ struct bitmap
 	leaves such a bitmap out of the level and records it, h2_texture_source.h) */
 	boolean dat_straight;
 	unsigned long dat_skip;
+	/* (made here, by a shader's own making - shader_index: its multipurpose,
+	plasma, multichannel, bump, tint maps) that shader's Halo 2 tag + 1, 0
+	none: HALO_H2_DERIVED_AT_LOAD=1 leaves it out of the level, made again
+	from the map on demand at load (derived_make, h2_texture_source.h) */
+	long recipe_shader_plus1;
+	boolean derive_heavy;       /* (its making decoded a big source: kept in the level) */
 };
 
 /* a Halo 2 decal tag made this engine's (decals_gather): Halo 2's decal
@@ -787,6 +793,13 @@ struct build
 	long decal_count;
 	short decal_palette[MAXIMUM_DECAL_PALETTE];     /* each entry's decal, NONE none */
 	long decal_palette_count;
+	/* (the shader shader_index is making, its tag + 1, 0 none: the bitmaps
+	made meanwhile carry it - recipe_shader_plus1) */
+	long making_shader_plus1;
+	boolean making_heavy;       /* (since the last bitmap made: a big source decoded - derived_heavy_bytes) */
+	/* (a build with room for fewer shaders than MAXIMUM_SHADERS - derived_make's:
+	that many; 0 MAXIMUM_SHADERS) */
+	long shader_room;
 	/* (last: the world read from the map at a level's load makes a build
 	with room for fewer - h2_world_load.inc's WORLD_MAXIMUM_SHADERS - and
 	nothing past them, the Vita's C heap being the read's limit) */
@@ -2065,6 +2078,9 @@ H2_ALIGN static long bitmap_made(struct build *build, char const *path, unsigned
 	b->pixels = pixels;
 	b->pixels_size = size;
 	b->size = size;
+	b->recipe_shader_plus1 = build->making_shader_plus1;
+	b->derive_heavy = build->making_heavy;
+	build->making_heavy = FALSE;
 	return build->bitmap_count++;
 }
 
@@ -2108,7 +2124,34 @@ H2_ALIGN static void h2p_log(char const *level)
 
 H2_ALIGN static unsigned char *image_pixels_made(struct build *build, long tag, unsigned short *w, unsigned short *h,
 	unsigned short *format, unsigned long *size);
+H2_ALIGN static unsigned char *image_pixels_read(struct build *build, long tag, unsigned short *w, unsigned short *h,
+	unsigned short *format, unsigned long *size);
+
+/* (a source image over this, decoded: the bitmap made from it is heavy to
+make again at load - its making's memory more than the Vita's C heap has
+to spare during play, a 1024 glow map's 4 MB (Vita3K: three illum
+multipurpose maps not made on Old Mombasa) - so it stays in the level;
+HALO_H2_DERIVED_HEAVY_KB) */
+H2_ALIGN static unsigned long derived_heavy_bytes(void)
+{
+	static long bytes = -1;
+
+	if (bytes < 0)
+		bytes = (getenv("HALO_H2_DERIVED_HEAVY_KB") ? atol(getenv("HALO_H2_DERIVED_HEAVY_KB")) : 1024) * 1024L;
+	return (unsigned long)bytes;
+}
+
 H2_ALIGN static unsigned char *image_pixels(struct build *build, long tag, unsigned short *w, unsigned short *h,
+	unsigned short *format, unsigned long *size)
+{
+	unsigned char *pixels = image_pixels_read(build, tag, w, h, format, size);
+
+	if (pixels && ((unsigned long)*w * *h * 4 > derived_heavy_bytes() || *size > derived_heavy_bytes()))
+		build->making_heavy = TRUE;
+	return pixels;
+}
+
+H2_ALIGN static unsigned char *image_pixels_read(struct build *build, long tag, unsigned short *w, unsigned short *h,
 	unsigned short *format, unsigned long *size)
 {
 	unsigned long long started = vita_host_time_us();
@@ -5634,7 +5677,23 @@ H2_ALIGN static short shader_vehicle_fade_source(struct build *build, struct h2_
 	return 0;
 }
 
+H2_ALIGN static short shader_index_made(struct build *build, long tag);
+
+/* a shader's index, made if new: the bitmaps made for it carry its tag (made
+again on demand at load from it alone, derived_make) */
 H2_ALIGN static short shader_index(struct build *build, long tag)
+{
+	long saved = build->making_shader_plus1;
+	short index;
+
+	build->making_shader_plus1 = tag != NONE ? tag + 1 : 0;
+	build->making_heavy = FALSE;
+	index = shader_index_made(build, tag);
+	build->making_shader_plus1 = saved;
+	return index;
+}
+
+H2_ALIGN static short shader_index_made(struct build *build, long tag)
 {
 	struct h2_cache_tag t;
 	struct shader *s;
@@ -5650,8 +5709,11 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		if (build->shaders[i].h2_tag == tag)
 			return (short)i;
 	}
-	if (build->shader_count >= MAXIMUM_SHADERS || !h2_cache_tag_get(build->cache, tag, &t))
+	if (build->shader_count >= (build->shader_room ? build->shader_room : MAXIMUM_SHADERS) ||
+		!h2_cache_tag_get(build->cache, tag, &t))
+	{
 		return NONE;
+	}
 	s = &build->shaders[build->shader_count];
 	memset(s, 0, sizeof(*s));
 	s->h2_tag = tag;
@@ -15438,6 +15500,97 @@ static boolean bitmap_made_tight_name(char const *path)
 	return FALSE;
 }
 
+H2_ALIGN static void bitmap_made_tighten(struct bitmap *b);
+
+/* ---------- (piece J) a shader's derived bitmap made again: the builder's
+own shader_index replayed alone, on a build of its own over the map, and the
+bitmap of that path taken - the same code over the same bytes, so the same
+pixels (h2_texture_source.h's derived kind; the level's build checks each
+by making it so before it leaves it out) */
+enum
+{
+	DERIVED_SHADERS = 8,             /* (a build's room: shader_index makes one) */
+	DERIVED_MULTIPLAYER = 1,         /* (the flags: the level's build->multiplayer) */
+	DERIVED_TIGHTEN = 2,             /* (bitmap_made_tighten after it, as the level's write did) */
+	DERIVED_MINIMUM_BYTES = 4096     /* (smaller ones stay in the level) */
+};
+
+H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags, long shader_tag, char const *path,
+	unsigned char **pixels, unsigned long *size)
+{
+	struct h2_level_build_result result;
+	struct build *build = calloc(1, offsetof(struct build, shaders) + DERIVED_SHADERS * sizeof(struct shader));
+	boolean found = FALSE;
+	long k;
+
+	*pixels = NULL;
+	*size = 0;
+	if (!build)
+		return FALSE;
+	memset(&result, 0, sizeof(result));
+	build->result = &result;
+	build->cache = cache;
+	build->shader_room = DERIVED_SHADERS;
+	build->multiplayer = (flags & DERIVED_MULTIPLAYER) != 0;
+	k = shader_index(build, shader_tag);
+	/* (HALO_H2_DERIVED_DEBUG=1: what the making made, when not the one wanted) */
+	if (getenv("HALO_H2_DERIVED_DEBUG"))
+	{
+		long n, with_pixels = 0;
+
+		for (n = 0; n < build->bitmap_count; n++)
+			with_pixels += build->bitmaps[n].pixels != NULL;
+		for (n = 0; n < build->bitmap_count && strcmp(build->bitmaps[n].path, path); n++)
+			;
+		if (n == build->bitmap_count || !build->bitmaps[n].pixels)
+			platform_log("h2 level: derived %s: shader %08lx made as %ld, %ld bitmaps (%ld made here); %s; the map %s", path,
+				(unsigned long)shader_tag, k, build->bitmap_count, with_pixels, n == build->bitmap_count ? "not among them" :
+				"there without pixels", h2_cache_memory_failed(cache) ? "short of memory" : "read");
+	}
+	for (k = 0; k < build->bitmap_count; k++)
+	{
+		struct bitmap *b = &build->bitmaps[k];
+
+		if (!found && b->pixels && !strcmp(b->path, path))
+		{
+			if (flags & DERIVED_TIGHTEN)
+				bitmap_made_tighten(b);
+			*pixels = b->pixels;
+			*size = b->pixels_size;
+			b->pixels = NULL;
+			found = TRUE;
+		}
+		if (b->pixels)
+			free(b->pixels);
+		if (b->sidecar_pixels)
+			free(b->sidecar_pixels);
+	}
+	if (build->bitmaps)
+		free(build->bitmaps);
+	free(build);
+	return found;
+}
+
+/* (h2_texture_source.c) a derived entry's pixels from its parameters, over
+an open of its map: malloc'd, *size bytes; FALSE if not made */
+boolean h2_level_derived_pixels(struct h2_cache *cache, unsigned char const *params, unsigned long bytes,
+	unsigned char **pixels, unsigned long *size)
+{
+	char path[256];
+	unsigned long n;
+
+	*pixels = NULL;
+	*size = 0;
+	if (!cache || bytes <= H2_TEXTURE_SOURCE_DERIVED_PATH)
+		return FALSE;
+	n = bytes - H2_TEXTURE_SOURCE_DERIVED_PATH;
+	if (n >= sizeof(path))
+		n = sizeof(path) - 1;
+	memcpy(path, params + H2_TEXTURE_SOURCE_DERIVED_PATH, n);
+	path[n] = 0;
+	return derived_make(cache, read32(params), (long)read32(params + 4), path, pixels, size);
+}
+
 H2_ALIGN static void bitmap_made_tighten(struct bitmap *b)
 {
 	unsigned long bpp = b->format == 9 ? 2 : (b->format == 10 || b->format == 11) ? 4 : 0;
@@ -17872,10 +18025,17 @@ H2_ALIGN static boolean level_make(
 	unsigned long scenario_root, instances_offset = 0;
 	/* (HALO_H2_TEXTURES_FROM_DAT=1: the bitmaps left in textures.dat, read
 	from there at load - their record, h2_texture_source.h) */
-	struct dat_record { long bitmap; unsigned long reference, bytes, skip, kept, offset, sum; } *dat_records = NULL;
+	struct dat_record { long bitmap, kind; unsigned long reference, bytes, skip, kept, offset, sum; } *dat_records = NULL;
 	long dat_count = 0;
 	unsigned long dat_bytes = 0, dat_next = H2_TEXTURE_SOURCE_OFFSET_BASE, dat_table_offset = 0;
 	boolean textures_from_dat = FALSE;
+	/* (HALO_H2_DERIVED_AT_LOAD=1: a shader's derived bitmaps made again at
+	load from the map, not written - their parameters after the record's
+	entries; each checked by making it so here first) */
+	boolean derived_at_load = FALSE;
+	unsigned char *derived_params = NULL;
+	unsigned long derived_params_bytes = 0, derived_bytes = 0, derived_check_us = 0, derived_maximum = 0;
+	long derived_count = 0, derived_refused = 0;
 	boolean ok = FALSE;
 	long i;
 	char why[H2_CACHE_WHY_SIZE];
@@ -18109,6 +18269,12 @@ H2_ALIGN static boolean level_make(
 	h2p_in_bitmaps = 1;
 	textures_from_dat = getenv("HALO_H2_TEXTURES_FROM_DAT") && atoi(getenv("HALO_H2_TEXTURES_FROM_DAT")) != 0 &&
 		h2_cache_is_mcc(build->cache);
+	derived_at_load = getenv("HALO_H2_DERIVED_AT_LOAD") && atoi(getenv("HALO_H2_DERIVED_AT_LOAD")) != 0 &&
+		h2_cache_is_mcc(build->cache);
+	/* (bigger ones stay in the level: made at a miss during play, their
+	making's own memory - a 2.7 MB water ripple atlas - is more than the
+	Vita's C heap has to spare then; HALO_H2_DERIVED_MAXIMUM_KB) */
+	derived_maximum = (getenv("HALO_H2_DERIVED_MAXIMUM_KB") ? (unsigned long)atol(getenv("HALO_H2_DERIVED_MAXIMUM_KB")) : 512UL) * 1024UL;
 	for (i = 0; i < build->bitmap_count && !stream->failed; i++)
 	{
 		struct bitmap *b = &build->bitmaps[i];
@@ -18150,8 +18316,82 @@ H2_ALIGN static boolean level_make(
 				free(b->sidecar_pixels);
 				b->sidecar_pixels = NULL;
 			}
-			if (build->multiplayer && build_surfaces(build) >= TIGHT_LEVEL_SURFACES && h2_caps_tier() == _h2_caps_tier_vita)
+			boolean tighten = build->multiplayer && build_surfaces(build) >= TIGHT_LEVEL_SURFACES &&
+				h2_caps_tier() == _h2_caps_tier_vita;
+
+			if (tighten)
 				bitmap_made_tighten(b);
+			/* (a shader's derived bitmap: made again from the map at load -
+			if making it so here gives these very bytes) */
+			if (derived_at_load && b->recipe_shader_plus1 && !b->sidecar_bump_plus1 && b->pixels_size >= DERIVED_MINIMUM_BYTES &&
+				b->pixels_size <= derived_maximum && b->type == 0 && !b->derive_heavy)
+			{
+				unsigned long flags = (build->multiplayer ? DERIVED_MULTIPLAYER : 0) | (tighten ? DERIVED_TIGHTEN : 0);
+				unsigned long long checked = vita_host_time_us();
+				unsigned char *again = NULL;
+				unsigned long again_size = 0;
+				boolean same = derived_make(build->cache, flags, b->recipe_shader_plus1 - 1, b->path, &again, &again_size) &&
+					again_size == b->pixels_size && !memcmp(again, b->pixels, again_size);
+
+				if (again)
+					free(again);
+				derived_check_us += (unsigned long)(vita_host_time_us() - checked);
+				if (!same)
+				{
+					derived_refused++;
+					if (getenv("HALO_H2_DERIVED_DEBUG"))
+						platform_log("h2 level: %s not made alike again from %s: kept in the level", b->path,
+							h2_cache_tag_name(build->cache, b->recipe_shader_plus1 - 1));
+				}
+				else
+				{
+					struct dat_record *r = dat_records;
+					unsigned long path_bytes = (unsigned long)strlen(b->path) + 1;
+					unsigned long params_bytes = (H2_TEXTURE_SOURCE_DERIVED_PATH + path_bytes + 3) & ~3UL;
+					unsigned char *grown = realloc(derived_params, derived_params_bytes + params_bytes);
+
+					if (grown)
+						derived_params = grown;
+					if (grown && dat_count % 256 == 0)
+						r = realloc(dat_records, (size_t)(dat_count + 256) * sizeof(*dat_records));
+					if (!grown || !r)
+					{
+						build_fail(build, "the derived bitmaps' record cannot grow");
+						goto done;
+					}
+					dat_records = r;
+					memset(derived_params + derived_params_bytes, 0, params_bytes);
+					write32(derived_params + derived_params_bytes, flags);
+					write32(derived_params + derived_params_bytes + 4, (unsigned long)(b->recipe_shader_plus1 - 1));
+					snprintf((char *)derived_params + derived_params_bytes + H2_TEXTURE_SOURCE_DERIVED_MAP,
+						H2_TEXTURE_SOURCE_DERIVED_PATH - H2_TEXTURE_SOURCE_DERIVED_MAP, "%s", h2_cache_name(build->cache));
+					memcpy(derived_params + derived_params_bytes + H2_TEXTURE_SOURCE_DERIVED_PATH, b->path, path_bytes);
+					r = &dat_records[dat_count++];
+					r->bitmap = i;
+					r->kind = _h2_texture_source_derived;
+					r->reference = derived_params_bytes;   /* (its parameters' offset, from the parameters' start) */
+					r->bytes = params_bytes;
+					r->skip = 0;
+					r->kept = b->pixels_size;
+					r->offset = dat_next;
+					{
+						unsigned long k, sum = 2166136261UL;
+
+						for (k = 0; k < b->pixels_size; k++)
+							sum = (sum ^ b->pixels[k]) * 16777619UL;
+						r->sum = sum;
+					}
+					derived_params_bytes += params_bytes;
+					dat_next += (b->pixels_size + 511) & ~511UL;
+					derived_bytes += b->pixels_size;
+					derived_count++;
+					b->size = b->pixels_size;
+					b->file_offset = r->offset;
+					free(b->pixels);
+					b->pixels = NULL;
+					continue;
+				}
+			}
 			stream_put(stream, b->pixels, b->pixels_size);
 			result->bitmap_bytes += b->pixels_size;
 			/* (feat/h2-level-at-load, a measure: the pixels MADE by the build -
@@ -18159,7 +18399,7 @@ H2_ALIGN static boolean level_make(
 			made_pixel_bytes += b->pixels_size;
 			made_pixel_count++;
 			if (getenv("HALO_H2_MADE_PIXELS"))
-				fprintf(stderr, "MADEPIX %lu %d %dx%d %s\n", b->pixels_size, b->format, b->width, b->height, b->path);
+				fprintf(stderr, "MADEPIX %lu %d %dx%d %s (shader %ld)\n", b->pixels_size, b->format, b->width, b->height, b->path, b->recipe_shader_plus1 - 1);
 			free(b->pixels);
 			b->pixels = NULL;
 			continue;
@@ -18198,6 +18438,7 @@ H2_ALIGN static boolean level_make(
 				}
 				r = &dat_records[dat_count++];
 				r->bitmap = i;
+				r->kind = _h2_texture_source_dat;
 				r->reference = original.reference;
 				r->bytes = original.size;
 				r->skip = b->dat_skip;
@@ -21499,16 +21740,24 @@ for their entries) */
 			struct dat_record const *r = &dat_records[k];
 
 			write32(entry, tag_id(bitmap_first + r->bitmap));
-			write32(entry + 4, _h2_texture_source_dat);
+			write32(entry + 4, (unsigned long)r->kind);
 			write32(entry + 8, r->offset);
 			write32(entry + 12, r->kept);
 			write32(entry + 16, r->sum);
-			write32(entry + 20, r->reference);
+			/* (a derived one's parameters: their offset in the table) */
+			write32(entry + 20, r->kind == _h2_texture_source_derived ?
+				(unsigned long)dat_count * H2_TEXTURE_SOURCE_ENTRY_SIZE + r->reference : r->reference);
 			write32(entry + 24, r->bytes);
 			write32(entry + 28, r->skip);
 			stream_put(stream, entry, sizeof(entry));
 		}
-		platform_log("h2 level: %ld bitmaps (%lu KB) left in textures.dat, read from there at load", dat_count, dat_bytes / 1024);
+		if (derived_params_bytes)
+			stream_put(stream, derived_params, derived_params_bytes);
+		if (derived_count || derived_refused)
+			platform_log("h2 level: %ld derived bitmaps (%lu KB) made again from the map at load, not written (checked in %lu ms); "
+				"%ld not made alike, kept", derived_count, derived_bytes / 1024, derived_check_us / 1000, derived_refused);
+		platform_log("h2 level: %ld bitmaps (%lu KB) left in textures.dat, read from there at load", dat_count - derived_count,
+			dat_bytes / 1024);
 	}
 	/* the end: the last block, the checksum, then the header */
 	{
@@ -21553,7 +21802,7 @@ for their entries) */
 		fields.fx_reserve = fx_reserve;
 		fields.dat_table_offset = dat_table_offset;
 		fields.dat_count = (unsigned long)dat_count;
-		fields.dat_table_bytes = (unsigned long)dat_count * H2_TEXTURE_SOURCE_ENTRY_SIZE;
+		fields.dat_table_bytes = (unsigned long)dat_count * H2_TEXTURE_SOURCE_ENTRY_SIZE + derived_params_bytes;
 		level_header_write(header, &fields);
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
@@ -21575,6 +21824,8 @@ for their entries) */
 done:
 	if (dat_records)
 		free(dat_records);
+	if (derived_params)
+		free(derived_params);
 	sidecar_end(build, output_path, ok);
 	/* (the effects' pixel cache: its header tied to the level's file, in place) */
 	if (fx_cache.file || fx_cache.temporary[0])
