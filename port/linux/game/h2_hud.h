@@ -229,4 +229,16 @@ points are drawn in, NONE their arrow's own (a Territories territory's: its
 holder's) */
 void h2_hud_nav_point_tint(long rgb);
 
+/* (h2_hud_make.c, HALO_H2_HUD_AT_LOAD) a loaded level's HUD made from its MCC map: see there */
+struct h2_hud_loaded_image
+{
+	char path[256];
+	unsigned short width, height;
+	unsigned char *pixels;
+	unsigned long size;
+};
+void h2_hud_loaded_free(struct h2_hud_loaded_image *images, long count);
+boolean h2_hud_make_loaded(char const *map_name, char *file_path, long file_path_size,
+	struct h2_hud_loaded_image **images, long *image_count);
+
 #endif
