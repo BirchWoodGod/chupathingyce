@@ -72,6 +72,15 @@ static boolean breakable_surface_indices_valid(
 
 /* ---------- globals */
 
+#ifdef HALO_LINUX
+/* port: changes when a surface breaks (path_smoothing.c's memo: a
+smoothing's pill tests read which surfaces are broken) */
+volatile unsigned long halo_breakable_surfaces_serial;
+#define HALO_BREAKABLE_SURFACE_BROKEN() (halo_breakable_surfaces_serial++)
+#else
+#define HALO_BREAKABLE_SURFACE_BROKEN() ((void)0)
+#endif
+
 static struct breakable_surface_globals *globals;
 
 boolean breakable_surface_effect_enabled = TRUE;
@@ -133,6 +142,7 @@ void breakable_surfaces_initialize_for_new_map(
 		short surface_index;
 
 		csmemset(globals->breakable_surface_flags[bsp_index], NONE, sizeof(globals->breakable_surface_flags[bsp_index]));
+		HALO_BREAKABLE_SURFACE_BROKEN();
 
 		for (surface_index = 0; surface_index < MAXIMUM_BREAKABLE_SURFACES_PER_MAP; ++surface_index)
 		{
@@ -237,6 +247,7 @@ void breakable_surface_damage(
 						if (surface->vitality <= 0.0f)
 						{
 							BIT_VECTOR_SET_FLAG((long *)breakable_surface_flags_get(), breakable_surface_index, FALSE);
+					HALO_BREAKABLE_SURFACE_BROKEN();
 
 							breakable_surface_effect(breakable_surface_index, damage_data, seed_surface_index);
 							/* port: and on network co-op's clients */
@@ -291,6 +302,7 @@ void breakable_surface_damage_area_of_effect(
 				{
 					breakable_surface_get(breakable_surface_index)->vitality = 0.0f;
 					BIT_VECTOR_SET_FLAG((long *)breakable_surface_flags_get(), breakable_surface_index, FALSE);
+					HALO_BREAKABLE_SURFACE_BROKEN();
 					breakable_surface_effect(breakable_surface_index, damage_data, breakable_surface->collision_surface_index);
 					/* port: and on network co-op's clients */
 					network_coop_note_surface_broken(breakable_surface_index, &damage_data->epicenter);
@@ -324,6 +336,7 @@ void breakable_surface_port_break(
 	damage.epicenter = *epicenter;
 	breakable_surface_get(breakable_surface_index)->vitality = 0.0f;
 	BIT_VECTOR_SET_FLAG((long *)breakable_surface_flags_get(), breakable_surface_index, FALSE);
+	HALO_BREAKABLE_SURFACE_BROKEN();
 	breakable_surface_effect(breakable_surface_index, &damage, breakable_surface->collision_surface_index);
 }
 

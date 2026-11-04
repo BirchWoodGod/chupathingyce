@@ -536,7 +536,127 @@ static boolean find_turning_point(
 }
 
 #line 27 "c:\\halo\\SOURCE\\ai\\path_smoothing.c"
+#ifdef HALO_LINUX
+/* port: the last smoothing's answer, given again to the same question.
+A bot's path built from its search (bots.c bots_search_build) smooths the
+same raw steps up to three times in a row - the build, the build again
+with the goal's object ignored (which only the obstacle avoidance reads),
+and the unavoided build - and a smoothing of some 40 raw steps (an item
+across a level) took 10 ms on the harness and over 200 ms on the Vita:
+the owner's 0.6-1.8 s tick hitches (Zanzibar, 3 bots, Nov 3). The answer
+is a function of the structure, the broken surfaces left out or not, the
+start and the raw steps (and *steps_finish_path, which it may only clear):
+the same in the same tick on the same thread is the same answer, as long
+as the breakable surfaces (whose state the pill tests read) are as they
+were - nothing breaks between the calls of one build, and the answer is
+kept for one tick of one thread only. HALO_PATH_SMOOTH_MEMO=0: none */
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+
+long game_time_get(void);
+extern volatile unsigned long halo_breakable_surfaces_serial;
+
+static struct
+{
+	boolean valid;
+	pthread_t thread;
+	long game_time;
+	unsigned long broken_serial;
+	void const *structure;
+	boolean ignore_broken_surfaces;
+	real start_x, start_y;
+	long start_surface_index;
+	short raw_step_count;
+	boolean finish_in, finish_out;
+	struct path_step raw_steps[64];
+	short smoothed_count;
+	struct path_step smoothed_steps[MAXIMUM_SMOOTHED_PATH_STEPS];
+	unsigned long hits, misses;
+} path_smooth_memo;
+static pthread_mutex_t path_smooth_memo_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int path_smooth_memo_enabled(void)
+{
+	static int enabled = -1;
+
+	if (enabled < 0)
+		enabled = !getenv("HALO_PATH_SMOOTH_MEMO") || atoi(getenv("HALO_PATH_SMOOTH_MEMO")) != 0;
+	return enabled;
+}
+
+static void path_smooth_unmemoized(
+	struct path_state *state,
+	short raw_step_count,
+	struct path_step const *raw_steps,
+	short *smoothed_step_count,
+	struct path_step *smoothed_steps,
+	boolean *steps_finish_path);
+
 void path_smooth(
+	struct path_state *state,
+	short raw_step_count,
+	struct path_step const *raw_steps,
+	short *smoothed_step_count,
+	struct path_step *smoothed_steps,
+	boolean *steps_finish_path)
+{
+	pthread_t self = pthread_self();
+	long now;
+	boolean finish_in;
+
+	if (!path_smooth_memo_enabled() || raw_step_count <= 0 || raw_step_count > 64 || !steps_finish_path)
+	{
+		path_smooth_unmemoized(state, raw_step_count, raw_steps, smoothed_step_count, smoothed_steps, steps_finish_path);
+		return;
+	}
+	now = game_time_get();
+	finish_in = *steps_finish_path;
+	pthread_mutex_lock(&path_smooth_memo_lock);
+	if (path_smooth_memo.valid && pthread_equal(path_smooth_memo.thread, self) && path_smooth_memo.game_time == now &&
+		path_smooth_memo.broken_serial == halo_breakable_surfaces_serial &&
+		path_smooth_memo.structure == (void const *)state->structure &&
+		path_smooth_memo.ignore_broken_surfaces == state->input.ignore_broken_surfaces &&
+		path_smooth_memo.start_x == state->input.start_point.x && path_smooth_memo.start_y == state->input.start_point.y &&
+		path_smooth_memo.start_surface_index == state->input.start_surface_index &&
+		path_smooth_memo.raw_step_count == raw_step_count && path_smooth_memo.finish_in == finish_in &&
+		!memcmp(path_smooth_memo.raw_steps, raw_steps, (size_t)raw_step_count * sizeof(*raw_steps)))
+	{
+		*smoothed_step_count = path_smooth_memo.smoothed_count;
+		memcpy(smoothed_steps, path_smooth_memo.smoothed_steps, (size_t)path_smooth_memo.smoothed_count * sizeof(*smoothed_steps));
+		*steps_finish_path = path_smooth_memo.finish_out;
+		path_smooth_memo.hits++;
+		pthread_mutex_unlock(&path_smooth_memo_lock);
+		return;
+	}
+	pthread_mutex_unlock(&path_smooth_memo_lock);
+	path_smooth_unmemoized(state, raw_step_count, raw_steps, smoothed_step_count, smoothed_steps, steps_finish_path);
+	if (*smoothed_step_count < 0 || *smoothed_step_count > MAXIMUM_SMOOTHED_PATH_STEPS)
+		return;
+	pthread_mutex_lock(&path_smooth_memo_lock);
+	path_smooth_memo.valid = TRUE;
+	path_smooth_memo.thread = self;
+	path_smooth_memo.game_time = now;
+	path_smooth_memo.broken_serial = halo_breakable_surfaces_serial;
+	path_smooth_memo.structure = (void const *)state->structure;
+	path_smooth_memo.ignore_broken_surfaces = state->input.ignore_broken_surfaces;
+	path_smooth_memo.start_x = state->input.start_point.x;
+	path_smooth_memo.start_y = state->input.start_point.y;
+	path_smooth_memo.start_surface_index = state->input.start_surface_index;
+	path_smooth_memo.raw_step_count = raw_step_count;
+	path_smooth_memo.finish_in = finish_in;
+	memcpy(path_smooth_memo.raw_steps, raw_steps, (size_t)raw_step_count * sizeof(*raw_steps));
+	path_smooth_memo.smoothed_count = *smoothed_step_count;
+	memcpy(path_smooth_memo.smoothed_steps, smoothed_steps, (size_t)*smoothed_step_count * sizeof(*smoothed_steps));
+	path_smooth_memo.finish_out = *steps_finish_path;
+	path_smooth_memo.misses++;
+	pthread_mutex_unlock(&path_smooth_memo_lock);
+}
+
+static void path_smooth_unmemoized(
+#else
+void path_smooth(
+#endif
 	struct path_state *state,
 	short raw_step_count,
 	struct path_step const *raw_steps,
