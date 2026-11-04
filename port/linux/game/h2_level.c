@@ -14257,6 +14257,15 @@ H2_ALIGN static void relink_walk(struct relink *r, unsigned short layout, unsign
 				break;
 			case HALO_TAG_LAYOUT_FIELD_REFERENCE:
 				relink_word(r, f + 4);
+				/* (a reference to no tag whose name pointer is not the pack's: a
+				live address of where the pack was read, so the level's bytes
+				changed run to run - 5761 in Lockout's tags. Its name read as
+				none, as a reference to no tag's is) */
+				if ((unsigned long)(f + 16 - r->base) <= r->size && read32(f + 12) == 0xFFFFFFFFUL &&
+					!(r->done[(unsigned long)(f + 4 - r->base) / 32] & (1 << (((unsigned long)(f + 4 - r->base) / 4) & 7))))
+				{
+					write32(f + 4, 0);
+				}
 				break;
 			case HALO_TAG_LAYOUT_FIELD_POINTER:
 				relink_word(r, f);
@@ -17534,10 +17543,16 @@ H2_ALIGN static boolean h2_level_build_made(
 					sword stands tip up, levitating -: its three angles in the padding,
 					after a mark, for h2_rules.c's item spawn; this engine's facing
 					is a single angle, and its own spawn ignores it) */
-					write32(o + 0x1C, read32(h + 0x4C));
-					write32(o + 0x20, read32(h + 0x50));
-					write32(o + 0x24, read32(h + 0x54));
-					write32(o + 0x28, 0x4F524931UL);   /* 'ORI1' */
+					/* (HALO_H2_NO_ITEM_ANGLES=1, a test's: a level as builders
+					before 272 made it, whose items take the angles at load,
+					h2_rules.c) */
+					if (!getenv("HALO_H2_NO_ITEM_ANGLES"))
+					{
+						write32(o + 0x1C, read32(h + 0x4C));
+						write32(o + 0x20, read32(h + 0x50));
+						write32(o + 0x24, read32(h + 0x54));
+						write32(o + 0x28, 0x4F524931UL);   /* 'ORI1' */
+					}
 					region_reference(&tags, equipment + 144 * (done_items - 1) + 0x50, 'itmc',
 						tag_id(itmc_first + stand_in_itmc[n]));
 				}
