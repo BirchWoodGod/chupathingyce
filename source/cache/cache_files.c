@@ -1639,6 +1639,34 @@ boolean cache_files_give_time_to_precache(
 void game_loading_screen_h2_wait(void);
 #endif
 
+#ifdef HALO_LINUX
+/* (h2_kit_load_fill) size bytes of the open cache file at offset, read to to */
+static int cache_file_level_read(
+	void *context,
+	unsigned long offset,
+	unsigned long size,
+	void *to)
+{
+	boolean read_complete = FALSE;
+	/* (reads are of whole sectors: one of its own, the bytes asked for
+	copied out of it) */
+	unsigned long start = offset & ~(unsigned long)(CACHE_FILE_SECTOR_SIZE - 1);
+	unsigned long length = (offset + size - start + CACHE_FILE_SECTOR_SIZE - 1) & ~(unsigned long)(CACHE_FILE_SECTOR_SIZE - 1);
+	unsigned char *sectors = (unsigned char *)malloc(length + CACHE_FILE_SECTOR_SIZE);
+
+	(void)context;
+	if (!sectors)
+		return FALSE;
+	cache_file_read(NONE, (long)start, (long)length, sectors, &read_complete, TRUE);
+	while (!read_complete)
+		SwitchToThread();
+	if (read_complete == TRUE)
+		memcpy(to, sectors + (offset - start), size);
+	free(sectors);
+	return read_complete == TRUE;
+}
+#endif
+
 long scenario_tags_load(
 	char const *scenario_name)
 {
@@ -1778,6 +1806,26 @@ long scenario_tags_load(
 
 				return NONE;
 			}
+#ifdef HALO_LINUX
+			/* port: a Halo 2 level's kit's tags, not saved in it, made from
+			h2kit.pack as the builder made them, before the tags are relocated
+			(port/linux/game/h2_level.c h2_kit_load_fill) */
+			{
+				extern int h2_kit_load_fill(unsigned char const *file_header, unsigned char *tags, unsigned long tag_data_size,
+					unsigned long link, int (*read)(void *context, unsigned long offset, unsigned long size, void *to), void *context,
+					char const *map_name);
+
+				if (!h2_kit_load_fill((unsigned char const *)&cache_file_globals.header, tag_cache_base_address,
+					(unsigned long)cache_file_globals.header.tag_data_size, 0x803A6000UL, cache_file_level_read, NULL,
+					stripped_scenario_name))
+				{
+					cache_file_close();
+					halo_map_load_refused(scenario_name, "this level's kit could not be made: run Setup again");
+
+					return NONE;
+				}
+			}
+#endif
 #ifdef HALO_RELOCATABLE_TAG_CACHE
 			halo_tag_relocate_tags(tag_cache_base_address, cache_file_globals.header.tag_data_size);
 #endif
