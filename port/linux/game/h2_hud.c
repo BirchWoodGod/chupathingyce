@@ -44,6 +44,7 @@ the screen in four mirrored quarters, dim, red).
 #include "h2_projectiles.h"
 #include "h2_territories.h"
 #include "h2_cache.h"
+#include "h2_build_heap.h"
 #include "cutscene/cinematics.h"
 #include "interface/hud_messaging.h"
 
@@ -124,6 +125,10 @@ static struct
 
 void platform_log(char const *format, ...);
 unsigned long long vita_host_time_us(void);
+void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
+void platform_memory_log(const char *when, const char *map_name);
+void platform_contiguous_side_begin(void);
+void platform_contiguous_side_end(void);
 
 /* ---------- private code */
 
@@ -137,6 +142,7 @@ static struct
 	long count;
 	char paths[H2_HUD_LOADED_MAXIMUM][256];
 	struct bitmap_data *bitmaps[H2_HUD_LOADED_MAXIMUM];
+	unsigned long bytes;   /* (their pixels', DXT5) */
 } h2_hud_loaded;
 
 /* (the textures made for a level let go with it: the next level's are made afresh) */
@@ -154,6 +160,7 @@ static void h2_hud_loaded_discard(void)
 		}
 	}
 	h2_hud_loaded.count = 0;
+	h2_hud_loaded.bytes = 0;
 }
 
 /* the HUD file's bytes read from the level's file, or from memory (the widgets made at load) */
@@ -196,61 +203,88 @@ static struct bitmap_data *h2_hud_bitmap(long tag)
 	return tag == NONE ? NULL : bitmap_group_get_bitmap_from_sequence(tag, 0, 0);
 }
 
-/* the level's HUD made from its MCC map, in memory: its widgets (the HUD file's bytes, the caller's to read and
-h2_hud_loaded_free with no images) and its images made textures (FALSE: the level's own file and bitmaps are used) */
-static boolean h2_hud_make_at_load(char const *level, unsigned char **widgets, unsigned long *widgets_size)
+/* (h2_hud_make_loaded) one image made a texture, as it is made: DXT5, its
+memory the side blocks' (xbox_memory.c: user RAM on the Vita, outside the
+memory window and the C heap; the window on the PC tiers) */
+static boolean h2_hud_loaded_texture(void *context, char const *path, unsigned short width, unsigned short height,
+	unsigned char const *pixels, unsigned long size)
 {
-	struct h2_hud_loaded_image *images;
-	long count, k;
+	struct bitmap_data *bitmap;
+	boolean made;
+
+	(void)context;
+	/* (malloc'd: cseries.h's free takes what its malloc gives, not calloc's) */
+	if (h2_hud_loaded.count >= H2_HUD_LOADED_MAXIMUM || !(bitmap = malloc(sizeof(*bitmap))))
+		return FALSE;
+	memset(bitmap, 0, sizeof(*bitmap));
+	bitmap->signature = BITMAP_GROUP_TAG;
+	bitmap->width = (short)width;
+	bitmap->height = (short)height;
+	bitmap->depth = 1;
+	bitmap->type = 0;
+	bitmap->format = 16;
+	bitmap->flags = FLAG(0) | FLAG(1);   /* (power of two, compressed) */
+	bitmap->tag_index = NONE;
+	bitmap->cache_block_index = NONE;
+	bitmap->base_address = (void *)pixels;
+	platform_contiguous_side_begin();
+	made = rasterizer_bitmap_new(bitmap) && bitmap->hardware_format;
+	if (made)
+		rasterizer_bitmap_changed(bitmap);
+	platform_contiguous_side_end();
+	bitmap->base_address = NULL;
+	if (!made)
+	{
+		free(bitmap);
+		return FALSE;
+	}
+	snprintf(h2_hud_loaded.paths[h2_hud_loaded.count], 256, "%s", path);
+	h2_hud_loaded.bitmaps[h2_hud_loaded.count++] = bitmap;
+	h2_hud_loaded.bytes += size;
+	return TRUE;
+}
+
+/* the level's HUD made from its MCC map, in memory: its widgets (the HUD
+file's bytes, the caller's to read and h2_hud_loaded_free) and its images
+made textures as they are made (FALSE: the level's own file and bitmaps are
+used). The make's own memory is the builder's heap (user RAM, not the C
+heap: h2_build_heap.h) - the caller ends it (*heap TRUE) once the widgets
+are read and let go */
+static boolean h2_hud_make_at_load(char const *level, unsigned char **widgets, unsigned long *widgets_size, boolean *heap)
+{
+	long count;
 	unsigned long long started = vita_host_time_us();
+	unsigned long heap_before, heap_after, capacity;
 
 	*widgets = NULL;
 	*widgets_size = 0;
+	*heap = FALSE;
 	h2_hud_loaded_discard();
 	/* (HALO_H2_HUD_AT_LOAD; its default h2_level.h's) */
-	if (!h2_level_switch("HALO_H2_HUD_AT_LOAD", H2_LEVEL_HUD_AT_LOAD_DEFAULT) ||
-		!h2_hud_make_loaded(level, widgets, widgets_size, &images, &count))
+	if (!h2_level_switch("HALO_H2_HUD_AT_LOAD", H2_LEVEL_HUD_AT_LOAD_DEFAULT))
 		return FALSE;
-	for (k = 0; k < count && h2_hud_loaded.count < H2_HUD_LOADED_MAXIMUM; k++)
+	platform_heap_usage(&heap_before, &capacity);
+	if (!h2_build_heap_active())
 	{
-		struct bitmap_data *bitmap = calloc(1, sizeof(*bitmap));
-
-		if (bitmap)
-		{
-			bitmap->signature = BITMAP_GROUP_TAG;
-			bitmap->width = (short)images[k].width;
-			bitmap->height = (short)images[k].height;
-			bitmap->depth = 1;
-			bitmap->type = 0;
-			bitmap->format = 16;
-			bitmap->flags = FLAG(0) | FLAG(1);   /* (power of two, compressed) */
-			bitmap->tag_index = NONE;
-			bitmap->cache_block_index = NONE;
-			bitmap->base_address = images[k].pixels;
-			if (rasterizer_bitmap_new(bitmap) && bitmap->hardware_format)
-			{
-				rasterizer_bitmap_changed(bitmap);
-				bitmap->base_address = NULL;
-				snprintf(h2_hud_loaded.paths[h2_hud_loaded.count], 256, "%s", images[k].path);
-				h2_hud_loaded.bitmaps[h2_hud_loaded.count++] = bitmap;
-			}
-			else
-				free(bitmap);
-			bitmap = NULL;
-		}
+		h2_build_heap_begin();
+		*heap = TRUE;
 	}
-	h2_hud_loaded_free(NULL, images, count);
-	if (h2_hud_loaded.count != count)
+	if (!h2_hud_make_loaded(level, widgets, widgets_size, h2_hud_loaded_texture, NULL, &count))
 	{
-		platform_log("h2 hud: %ld of %ld images made at load: the level's own HUD file and bitmaps are used", h2_hud_loaded.count, count);
+		platform_log("h2 hud: %s: not made at load: the level's own HUD file and bitmaps are used", level);
 		h2_hud_loaded_discard();
-		h2_hud_loaded_free(*widgets, NULL, 0);
+		h2_hud_loaded_free(*widgets);
 		*widgets = NULL;
 		*widgets_size = 0;
+		if (*heap)
+			h2_build_heap_end();
+		*heap = FALSE;
 		return FALSE;
 	}
-	platform_log("h2 hud: %ld images and %lu bytes of widgets made at load from the MCC map in %.0f ms (no file)", count, *widgets_size,
-		(vita_host_time_us() - started) / 1000.0);
+	platform_heap_usage(&heap_after, &capacity);
+	platform_log("h2 hud: %ld images made textures (%lu KB) and %lu bytes of widgets made at load from the MCC map in %.0f ms (no file; "
+		"C heap %+ld KB)", count, h2_hud_loaded.bytes / 1024, *widgets_size, (vita_host_time_us() - started) / 1000.0,
+		((long)heap_after - (long)heap_before) / 1024);
 	return TRUE;
 }
 
@@ -262,6 +296,7 @@ static void h2_hud_load(void)
 	struct h2_hud_reader reader;
 	unsigned char *widgets = NULL;
 	unsigned long widgets_size = 0;
+	boolean heap = FALSE;
 	struct h2_hud_file_header header;
 	long h;
 
@@ -284,7 +319,7 @@ static void h2_hud_load(void)
 	h2_hud.word_count = 0;
 	memset(&reader, 0, sizeof(reader));
 	/* (HALO_H2_HUD_AT_LOAD: made from the MCC map now, in memory; the level's own file and bitmaps when that fails) */
-	if (h2_hud_make_at_load(h2_hud.level, &widgets, &widgets_size))
+	if (h2_hud_make_at_load(h2_hud.level, &widgets, &widgets_size, &heap))
 	{
 		reader.data = widgets;
 		reader.size = widgets_size;
@@ -318,7 +353,9 @@ static void h2_hud_load(void)
 	{
 		if (reader.file)
 			fclose(reader.file);
-		h2_hud_loaded_free(widgets, NULL, 0);
+		h2_hud_loaded_free(widgets);
+		if (heap)
+			h2_build_heap_end();
 		h2_hud_loaded_discard();
 		return;
 	}
@@ -409,10 +446,14 @@ static void h2_hud_load(void)
 	}
 	if (reader.file)
 		fclose(reader.file);
-	h2_hud_loaded_free(widgets, NULL, 0);
+	h2_hud_loaded_free(widgets);
+	if (heap)
+		h2_build_heap_end();
 	h2_hud.loaded = h2_hud.hud_count > 0;
 	platform_log("h2 hud: %s: %ld HUDs, %ld widgets, %d waypoint arrows (%s)", h2_hud.level, h2_hud.hud_count, h2_hud.widget_count,
 		(int)h2_hud.waypoint_count, reader.file ? path : "made at load, no file");
+	/* (the C heap and the window with the level's HUD up: file and made at load compared) */
+	platform_memory_log("h2 hud loaded", h2_hud.level);
 	/* (a campaign level's: the difficulty played and its scales, Halo 2's
 	globals' - h2_biped.c) */
 	if (!game_engine_running())

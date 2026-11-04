@@ -88,8 +88,43 @@ H2_ALIGN static void h2h_put(struct h2h_sink *sink, void const *bytes, unsigned 
 
 H2_ALIGN static void h2h_sink_free(struct h2h_sink *sink)
 {
-	free(sink->data);
+	if (sink->data)
+		free(sink->data);
 	memset(sink, 0, sizeof(*sink));
+}
+
+/* (a HUD made at load, h2_hud_make_loaded) each image handed to the caller as
+it is made - made a texture there - and its pixels let go here at once: no
+sheet is held past its own texture (feat/h2-direct-hud-menu) */
+static struct
+{
+	h2_hud_texture_proc proc;
+	void *context;
+	long given, failed;
+} h2h_texture;
+
+H2_ALIGN static void h2h_hand_over(struct build *build, long made)
+{
+	struct bitmap *b;
+	boolean full;
+
+	if (!h2h_texture.proc || made == NONE)
+		return;
+	b = &build->bitmaps[made];
+	full = b->sidecar_pixels != NULL;
+	if (b->format == 16 && (full ? b->sidecar_pixels : b->pixels) &&
+		h2h_texture.proc(h2h_texture.context, b->path, full ? b->sidecar_width : b->width, full ? b->sidecar_height : b->height,
+			full ? b->sidecar_pixels : b->pixels, full ? b->sidecar_size : b->pixels_size))
+	{
+		h2h_texture.given++;
+	}
+	else
+		h2h_texture.failed++;
+	if (b->pixels)
+		free(b->pixels);
+	if (b->sidecar_pixels)
+		free(b->sidecar_pixels);
+	b->pixels = b->sidecar_pixels = NULL;
 }
 
 /* a texel block (16 B8G8R8A8 texels) as DXT5: its alpha (8 levels between
@@ -473,6 +508,7 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 		free(full_out);
 	}
 	free(full_pixels);
+	h2h_hand_over(build, made);
 	h2h.images[h2h.count].bitmap_tag = bitmap_tag;
 	h2h.images[h2h.count].image = image;
 	h2h.images[h2h.count].kind = kind;
@@ -982,7 +1018,7 @@ H2_ALIGN static void h2h_make(struct build *build, struct h2h_sink *sink)
 		if (out)
 		{
 			h2h_dxt5_block(texels, out);
-			bitmap_made(build, "h2\\hud\\white", 4, 4, 16, 0, 0, out, 16);
+			h2h_hand_over(build, bitmap_made(build, "h2\\hud\\white", 4, 4, 16, 0, 0, out, 16));
 		}
 	}
 	memset(&header, 0, sizeof(header));
@@ -1036,11 +1072,14 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 		h2h_list.weapons[h2h_list.count].h2_tag = h2w.weapons[i]->h2_tag;
 		snprintf(h2h_list.weapons[h2h_list.count++].name, 64, "%s", h2w.weapons[i]->name);
 	}
-	h2_level_folder_create();
 	snprintf(path, sizeof(path), "%s\\%s.h2hud", H2_LEVEL_FOLDER, h2_cache_name(build->cache));
 	memset(&sink, 0, sizeof(sink));
 	h2h_make(build, &sink);
-	if (sink.size && !sink.failed && (file = fopen(path, "wb")) != NULL)
+	/* (HALO_H2_HUD_AT_LOAD: the HUD is made from the map as the level loads - no HUD file; its bitmaps stay in the
+	level as before) */
+	if (h2_level_switch("HALO_H2_HUD_AT_LOAD", H2_LEVEL_HUD_AT_LOAD_DEFAULT))
+		platform_log("h2 hud: no %s: made at load (HALO_H2_HUD_AT_LOAD)", path);
+	else if (sink.size && !sink.failed && (h2_level_folder_create(), file = fopen(path, "wb")) != NULL)
 	{
 		fwrite(sink.data, 1, (size_t)sink.size, file);
 		fclose(file);
@@ -1050,36 +1089,32 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 }
 
 /* (h2_hud.c, HALO_H2_HUD_AT_LOAD) the loaded Halo 2 level's HUD made from its MCC map as the level loads: the
-widgets (the HUD file's bytes, as a level being made writes them - in memory, no file) and the images of its
-bitmaps - DXT5, a PC tier's at full size, as its sidecar gives them - handed over in `widgets` and `images`
-(malloc'd here, h2_hud_loaded_free's): FALSE when anything fails, and the level's own file and bitmaps are used */
+widgets (the HUD file's bytes, as a level being made writes them - in memory, no file) handed over in `widgets`
+(malloc'd here, h2_hud_loaded_free's), and each image of its bitmaps - DXT5, a PC tier's at full size, as its
+sidecar gives them - handed to `texture` as it is made, its pixels let go once it returns: FALSE when anything
+fails (the textures given so far the caller's to let go), and the level's own file and bitmaps are used */
 
-/* (h2_hud.c) the widgets and images handed over, freed where they were made (this file's allocator) */
-H2_ALIGN void h2_hud_loaded_free(unsigned char *widgets, struct h2_hud_loaded_image *images, long count)
+/* (h2_hud.c) the widgets handed over, freed where they were made (this file's allocator) */
+H2_ALIGN void h2_hud_loaded_free(unsigned char *widgets)
 {
-	long i;
-
-	for (i = 0; images && i < count; i++)
-		free(images[i].pixels);
-	free(images);
-	free(widgets);
+	if (widgets)
+		free(widgets);
 }
 
 H2_ALIGN boolean h2_hud_make_loaded(char const *map_name, unsigned char **widgets, unsigned long *widgets_size,
-	struct h2_hud_loaded_image **images, long *image_count)
+	h2_hud_texture_proc texture, void *context, long *image_count)
 {
 	char const *directory = map_name ? h2_maps_directory_of(map_name) : NULL;
 	char why[160];
 	struct h2_cache *cache;
 	struct build *build;
 	struct tag_iterator iterator;
-	long index, i, k, count = 0;
-	boolean ok = FALSE;
+	long index, i, k;
+	boolean ok;
 	struct h2h_sink sink;
 
 	*widgets = NULL;
 	*widgets_size = 0;
-	*images = NULL;
 	*image_count = 0;
 	if (!directory || !h2_level_is_halo2_map(directory, map_name) || !(cache = h2_cache_open(directory, map_name, why, sizeof(why))))
 		return FALSE;
@@ -1090,6 +1125,14 @@ H2_ALIGN boolean h2_hud_make_loaded(char const *map_name, unsigned char **widget
 		return FALSE;
 	}
 	build->cache = cache;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	/* (made during the play: the map's inflated pieces to a budget, in the
+	memory window, let go as the cache is closed - the open is the level's
+	kept one (h2_cache.h), which would hold them through the play
+	otherwise; as h2_hud.c's events' read) */
+	h2_cache_segment_memory(cache, h2_level_window_alloc, h2_level_window_free);
+	h2_cache_segment_budget(cache, 2048UL * 1024UL);
+#endif
 	build->multiplayer = global_scenario_get()->netgame_equipment.count > 0;
 	h2h_list.count = 0;
 	tag_iterator_new(&iterator, WEAPON_DEFINITION_TAG);
@@ -1115,52 +1158,33 @@ H2_ALIGN boolean h2_hud_make_loaded(char const *map_name, unsigned char **widget
 		}
 	}
 	memset(&sink, 0, sizeof(sink));
+	memset(&h2h_texture, 0, sizeof(h2h_texture));
+	h2h_texture.proc = texture;
+	h2h_texture.context = context;
 	h2h_make(build, &sink);
-	if (sink.size >= sizeof(struct h2_hud_file_header) && !sink.failed && build->bitmap_count > 0)
+	ok = sink.size >= sizeof(struct h2_hud_file_header) && !sink.failed && h2h_texture.given > 0 && !h2h_texture.failed &&
+		h2h_texture.given == build->bitmap_count;
+	*image_count = h2h_texture.given;
+	if (ok)
 	{
-		struct h2_hud_loaded_image *out = calloc((size_t)build->bitmap_count, sizeof(*out));
-
-		for (i = 0; out && i < build->bitmap_count; i++)
-		{
-			struct bitmap *b = &build->bitmaps[i];
-			boolean full = b->sidecar_pixels != NULL;
-
-			snprintf(out[count].path, sizeof(out[count].path), "%s", b->path);
-			out[count].width = full ? b->sidecar_width : b->width;
-			out[count].height = full ? b->sidecar_height : b->height;
-			out[count].size = full ? b->sidecar_size : b->pixels_size;
-			out[count].pixels = full ? b->sidecar_pixels : b->pixels;
-			if (b->format != 16 || !out[count].pixels)
-				break;
-			if (full)
-				b->sidecar_pixels = NULL;
-			else
-				b->pixels = NULL;
-			count++;
-		}
-		ok = out && i == build->bitmap_count;
-		for (; i < build->bitmap_count; i++)
-		{
-			free(build->bitmaps[i].pixels);
-			free(build->bitmaps[i].sidecar_pixels);
-		}
-		if (ok)
-		{
-			*images = out;
-			*image_count = count;
-			*widgets = sink.data;
-			*widgets_size = sink.size;
-			sink.data = NULL;
-		}
-		else
-		{
-			for (i = 0; out && i < count; i++)
-				free(out[i].pixels);
-			free(out);
-		}
+		*widgets = sink.data;
+		*widgets_size = sink.size;
+		sink.data = NULL;
 	}
+	else
+		platform_log("h2 hud: %s: %ld of %ld images made textures, %lu bytes of widgets%s", map_name, h2h_texture.given,
+			build->bitmap_count, sink.size, sink.failed ? " (no memory)" : "");
+	memset(&h2h_texture, 0, sizeof(h2h_texture));
 	h2h_sink_free(&sink);
-	free(build->bitmaps);
+	for (i = 0; i < build->bitmap_count; i++)
+	{
+		if (build->bitmaps[i].pixels)
+			free(build->bitmaps[i].pixels);
+		if (build->bitmaps[i].sidecar_pixels)
+			free(build->bitmaps[i].sidecar_pixels);
+	}
+	if (build->bitmaps)
+		free(build->bitmaps);
 	free(build);
 	h2_cache_close(cache);
 	return ok;

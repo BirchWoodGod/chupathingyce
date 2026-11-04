@@ -22029,8 +22029,9 @@ H2_ALIGN boolean h2_level_cache_path(
 			read32(header + 0x714) == H2_MATERIALS_BUILDER_VERSION;
 			fclose(file);
 			/* (its HUD part: its sheets are the world's bitmaps, so a stale one
-			is a stale world) */
-			if (current && !h2_level_part_current(where, ".h2hud", H2_HUD_FILE_SIGNATURE, H2_HUD_FILE_VERSION))
+			is a stale world; none with the HUD made at load, HALO_H2_HUD_AT_LOAD) */
+			if (current && !h2_level_switch("HALO_H2_HUD_AT_LOAD", H2_LEVEL_HUD_AT_LOAD_DEFAULT) &&
+				!h2_level_part_current(where, ".h2hud", H2_HUD_FILE_SIGNATURE, H2_HUD_FILE_VERSION))
 			{
 				platform_log("h2 level: %s's HUD file is not this game's (version %d): the level made again", name,
 					(int)H2_HUD_FILE_VERSION);
@@ -22063,8 +22064,10 @@ H2_ALIGN boolean h2_level_cache_path(
 		platform_log("h2 level: %s has no sidecar of its own: made again with one", path);
 		current = FALSE;
 	}
-	/* (its menu part: made again alone when not this game's) */
-	if (current && !h2_level_part_current(path, ".h2menu", H2_MENU_FILE_SIGNATURE, H2_MENU_FILE_VERSION))
+	/* (its menu part: made again alone when not this game's; none with the
+	menu made at load, HALO_H2_MENU_AT_LOAD) */
+	if (current && !h2_level_switch("HALO_H2_MENU_AT_LOAD", H2_LEVEL_MENU_AT_LOAD_DEFAULT) &&
+		!h2_level_part_current(path, ".h2menu", H2_MENU_FILE_SIGNATURE, H2_MENU_FILE_VERSION))
 	{
 		h2_loading_build_begin(maps_directory, name);
 		if (!h2_level_menu_make(maps_directory, name, path))

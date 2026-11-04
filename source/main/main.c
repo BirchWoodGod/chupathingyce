@@ -4636,7 +4636,8 @@ does the pause menu's Save and Quit, @menu goes back to the main menu
 without saving, "@error N [nonmodal]" shows error N's dialog (display_error),
 "@abort N" the error that offers to end the game, "@say title|text" and
 "@ask title|text" the platform's message and question (@answer logs its
-answer), @exit ends the game, and "@camera x y z yaw pitch" puts
+answer), @exit ends the game, @h2pause opens a Halo 2 level's own pause
+menu (h2_menu_pause_open, as Start does), and "@camera x y z yaw pitch" puts
 the debug camera there (degrees; yaw 0 looks along +x, pitch up is
 positive), through d:\\camera.txt and debug_camera_load ("@pan x y z yaw
 pitch yaw_rate pitch_rate": from then on turned by the rates, in degrees a
@@ -4934,6 +4935,15 @@ static void main_test_commands_update(
 		}
 		else if (!strncmp(commands[index].command, "@shot ", 6))
 			csstrncpy(halo_screenshot_name, commands[index].command + 6, sizeof(halo_screenshot_name) - 1);
+		/* (@h2pause: a Halo 2 level's own pause menu opened as its Start
+		press does - ui_widget.c; the Vita's tests, which have no scripted
+		pad: h2_menu.c) */
+		else if (!strcmp(commands[index].command, "@h2pause"))
+		{
+			boolean h2_menu_pause_open(void);
+
+			platform_log("test command: Halo 2's pause %s", h2_menu_pause_open() ? "opened" : "not opened");
+		}
 		else if (!strncmp(commands[index].command, "@shots ", 7))
 		{
 			long burst_count = 0;
