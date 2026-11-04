@@ -6431,7 +6431,17 @@ void h2_weapon_fields_map_loaded(char const *map_name)
 		free(w);
 	h2_cache_close(cache);
 	h2w_loaded_count = count;
-	platform_log("h2 weapon fields: %s: %ld weapons' fields read from its map", map_name, count);
+	{
+		/* (the table's hash: two sessions of one level - one that made it, one
+		that loaded it - compared by their logs) */
+		unsigned long hash = 2166136261UL;
+		unsigned char const *p = (unsigned char const *)h2w_loaded_fields;
+		size_t i;
+
+		for (i = 0; i < (size_t)count * sizeof(h2w_loaded_fields[0]); i++)
+			hash = (hash ^ p[i]) * 16777619UL;
+		platform_log("h2 weapon fields: %s: %ld weapons' fields read from its map (table %08lx)", map_name, count, hash);
+	}
 	if (getenv("HALO_H2_WEAPON_FIELDS_CHECK"))
 		platform_log("h2 weapon fields: check: %ld of the made table's %ld compared, %ld differ", checked, h2w_fields_count, differ);
 }
