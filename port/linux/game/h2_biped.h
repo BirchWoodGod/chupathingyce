@@ -136,6 +136,10 @@ struct h2_biped_host
 	memory) */
 	boolean (*spill_put)(void *context, void const *bytes, unsigned long size, unsigned long *offset);
 	boolean (*spill_get)(void *context, void *bytes, unsigned long size, unsigned long offset);
+	/* (optional, piece J) what the next bitmap_made's bitmap is made of -
+	a character's multipurpose map: its tags and flag - for the level to
+	make it again alone at load (h2_biped_multipurpose_again) */
+	void (*recipe)(void *context, unsigned long const *args, int count);
 
 	/* (writing) the tag data: size bytes zeroed (their offset); where an
 	offset is now; a block at a field (its elements' offset); a data field;
@@ -321,5 +325,10 @@ boolean h2_bipeds_report(
 	struct h2_bipeds const *bipeds,
 	short biped,
 	struct h2_biped_report *report);
+
+/* (piece J) a character's multipurpose map made again alone: the level's
+recipe's arguments (change colour, base, illumination tags, glow_full), its
+name as its path has it; the bitmap made through host->bitmap_made */
+long h2_biped_multipurpose_again(struct h2_biped_host const *host, char const *name, unsigned long const *args);
 
 #endif

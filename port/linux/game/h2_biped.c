@@ -763,6 +763,17 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 		return NONE;
 	}
 	snprintf(path, sizeof(path), "h2\\characters\\bitmaps\\%s multipurpose", name);
+	/* (the level makes it again alone at load from these: piece J) */
+	if (host->recipe)
+	{
+		unsigned long args[4];
+
+		args[0] = (unsigned long)change_colour_tag;
+		args[1] = (unsigned long)base_tag;
+		args[2] = (unsigned long)illum_tag;
+		args[3] = glow_full ? 1 : 0;
+		host->recipe(host->context, args, 4);
+	}
 	made = host->bitmap_made(host->context, path, (unsigned short)side, (unsigned short)side, 9, 0, out, side * side * 2);
 	/* (the PC tier's: the change colour map's own size, up to 1024, in the
 	level's sidecar - h2_texture_sidecar.h) */
@@ -5444,4 +5455,10 @@ void h2_bipeds_globals_map_loaded(char const *map_name)
 		free(biped);
 	}
 	h2_cache_close(cache);
+}
+
+/* (piece J) a character's multipurpose map made again alone (h2_biped.h) */
+long h2_biped_multipurpose_again(struct h2_biped_host const *host, char const *name, unsigned long const *args)
+{
+	return multipurpose_make(host, name, (long)args[0], (long)args[1], (long)args[2], args[3] != 0);
 }

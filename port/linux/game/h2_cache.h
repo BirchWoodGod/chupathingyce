@@ -65,6 +65,13 @@ struct h2_cache *h2_cache_open_own(
 	char *why,
 	long why_size);
 
+/* (port) a view of an open MCC map for another thread: its names and
+tables shared read only, its files, scratch and segments its own (to
+budget bytes; 0 none); base must stay open while it is */
+struct h2_cache *h2_cache_open_view(
+	struct h2_cache *base,
+	unsigned long budget);
+
 void h2_cache_close(
 	struct h2_cache *cache);
 
@@ -274,6 +281,10 @@ void h2_cache_segment_budget(
 asked (a segment not made): the reads give NULL alike for a damaged map */
 boolean h2_cache_memory_failed(
 	struct h2_cache *cache);
+
+/* (port) the bytes its inflated segments hold, its shared maps' too */
+unsigned long h2_cache_segment_bytes(
+	struct h2_cache const *cache);
 
 void h2_cache_segment_counts(
 	struct h2_cache const *cache,
