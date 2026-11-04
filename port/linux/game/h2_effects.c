@@ -6467,6 +6467,11 @@ boolean h2_effects_load_make(struct h2_load_tags *make, long first, long count, 
 	h2_weapons_gather(standin);
 	h2w_gather_models_only = FALSE;
 	fx_standin_models_free(standin);
+	/* (the map's chunks the weapons' gather inflated let go before the
+	effects' gather reads across the map: on the Vita the C heap is small at
+	load, and a chunk that cannot be inflated reads as nothing - a tag the
+	gather then misses, and the level is refused) */
+	h2_cache_trim(standin->cache);
 	if (result.why[0])
 	{
 		platform_log("h2 effects: %s: its weapons could not be gathered for its effects: %s", map_name, result.why);
