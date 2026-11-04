@@ -80,6 +80,7 @@ enum
 	_vgxm_texture_dxt1,
 	_vgxm_texture_dxt3,
 	_vgxm_texture_dxt5,
+	_vgxm_texture_rgb565,     /* 16-bit R5G6B5 words (Direct3D's R5G6B5): lightmaps */
 };
 
 enum
