@@ -300,6 +300,59 @@ static void *zeroed(unsigned long size)
 }
 
 /* whether name starts with prefix, case aside */
+/* MCC's HUD sheets (512 a side, 32-bit or two bytes a texel, a megabyte
+each: 150 in a multiplayer map's kit) cut to the size the Xbox's same tag has,
+no smaller: the tag, the sheet's size in MCC and what it is cut to (a side
+divided by a whole number). The sheets of a tag not here (MCC's own *_r
+ones, the Xbox has no such) are halved down to 64 a side below */
+static struct
+{
+	char const *name;
+	short width, height, to_width, to_height;
+} const mcc_sheet_sizes[] =
+{
+	{ "ui\\hud\\bitmaps\\combined\\hud_ammo_alphas", 512, 128, 128, 32 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_ammo_meters", 512, 512, 256, 256 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_ammo_outlines", 512, 128, 128, 32 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_counter_numbers", 512, 256, 128, 128 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_damage_arrows", 512, 256, 256, 256 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_msg_icons", 512, 256, 128, 128 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_msg_icons", 512, 512, 128, 128 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_reticle_warnings", 512, 512, 128, 128 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_reticles", 512, 512, 128, 128 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_unit_backgrounds", 512, 128, 128, 32 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_unit_backgrounds", 512, 512, 128, 128 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_unit_meters", 512, 512, 256, 256 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_waypoints", 256, 256, 128, 128 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_weapon_backgrounds", 512, 128, 128, 32 },
+	{ "ui\\hud\\bitmaps\\combined\\hud_weapon_backgrounds", 512, 512, 128, 128 },
+	{ "ui\\hud\\bitmaps\\hud_msg_icons_sm", 256, 256, 128, 128 },
+	{ "ui\\hud\\bitmaps\\pistol\\pistol_scope_mask", 512, 512, 256, 256 },
+	{ "ui\\hud\\bitmaps\\pistol\\pistol_scope_mask split", 512, 512, 256, 256 },
+	{ "ui\\hud\\bitmaps\\sniper\\caption", 512, 128, 128, 128 },
+	{ "ui\\hud\\bitmaps\\sniper\\sniper_scope_mask2", 1024, 512, 512, 256 },
+	{ "ui\\hud\\bitmaps\\sniper\\sniper_scope_mask_sm", 512, 512, 256, 256 },
+};
+
+static boolean mcc_sheet_size(char const *name, long width, long height, long *to_width, long *to_height)
+{
+	long i;
+
+	if (!name)
+		return FALSE;
+	for (i = 0; i < (long)(sizeof(mcc_sheet_sizes) / sizeof(mcc_sheet_sizes[0])); i++)
+	{
+		if (mcc_sheet_sizes[i].width == width && mcc_sheet_sizes[i].height == height &&
+			!strcmp(mcc_sheet_sizes[i].name, name))
+		{
+			*to_width = mcc_sheet_sizes[i].to_width;
+			*to_height = mcc_sheet_sizes[i].to_height;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 static boolean name_starts(char const *name, char const *prefix)
 {
 	for (; *prefix; name++, prefix++)
@@ -1754,9 +1807,10 @@ boolean scene_pack_ce_bitmap_write(
 	fire) from their second level too, a sheet of several pictures that the
 	tag cuts by fractions of its size, the HUD's by the halving below to
 	64 a side */
-	boolean mcc_sheet = ce->mcc && name && ((name_starts(name, "ui\\hud\\") &&
-		level_bytes(&bitmap, 0) >= REDUCED_TEXTURE_LEVEL_BYTES / 2) ||
-		(group.type == BITMAP_GROUP_TYPE_SPRITES && level_bytes(&bitmap, 0) >= REDUCED_TEXTURE_LEVEL_BYTES));
+	long sheet_width = 0, sheet_height = 0;
+	boolean sheet_sized = ce->mcc && mcc_sheet_size(name, bitmap.width, bitmap.height, &sheet_width, &sheet_height);
+	boolean mcc_sheet = ce->mcc && name && !sheet_sized && name_starts(name, "ui\\hud\\") &&
+		level_bytes(&bitmap, 0) >= REDUCED_TEXTURE_LEVEL_BYTES / 2;
 
 	if (((group.type == BITMAP_GROUP_TYPE_2D_TEXTURES && name && !name_starts(name, "ui\\") &&
 		!name_starts(name, "interface\\")) || mcc_sheet) && bitmap.type == BITMAP_TYPE_2D && !(bitmap.flags & BITMAP_FLAG_LINEAR) &&
@@ -1838,7 +1892,95 @@ boolean scene_pack_ce_bitmap_write(
 	map's kit: 36 MB, where the Xbox's are a few), which a Halo 2 level's
 	kit carries though its own HUD is drawn (h2_hud.c): such a picture is
 	halved, 2x2 to 1, down to 128 a side */
-	if (ce->mcc && bitmap.type == 0 && bitmap.mipmap_count == 0 && faces == 1 && bitmap.depth <= 1)
+	/* (an MCC sprite sheet, 32-bit greys: the Xbox's the same tag is two or one
+	byte a texel - the flamethrower's cloud fire DXT3 -; A8Y8 here, every level
+	of it, nothing lost, half the bytes) */
+	if (ce->mcc && group.type == BITMAP_GROUP_TYPE_SPRITES && bitmap.type == 0 && faces == 1 &&
+		bitmap.format == BITMAP_FORMAT_A8R8G8B8 && !(bitmap.flags & BITMAP_FLAG_COMPRESSED) && pc_bytes % 4 == 0)
+	{
+		unsigned long texels = pc_bytes / 4, t;
+
+		for (t = 0; t < texels && pc[4 * t] == pc[4 * t + 1] && pc[4 * t] == pc[4 * t + 2]; t++)
+			;
+		if (t == texels)
+		{
+			for (t = 0; t < texels; t++)
+			{
+				pc[2 * t] = pc[4 * t];
+				pc[2 * t + 1] = pc[4 * t + 3];
+			}
+			bitmap.format = 3;
+			pc_bytes = texels * 2;
+			bitmap.pixels_size = (long)pc_bytes;
+		}
+	}
+	if (sheet_sized && bitmap.type == 0 && faces == 1 && bitmap.depth <= 1)
+	{
+		/* (the formats of whole bytes a channel, as below; the top level boxed down) */
+		long bpp = bitmap.format <= 2 ? 1 : bitmap.format == 3 ? 2 :
+			bitmap.format == BITMAP_FORMAT_A8R8G8B8 || bitmap.format == BITMAP_FORMAT_A8R8G8B8 - 1 ? 4 : 0;
+		long fx = bitmap.width / sheet_width, fy = bitmap.height / sheet_height;
+
+		if (bpp && fx >= 1 && fy >= 1 && fx * sheet_width == bitmap.width && fy * sheet_height == bitmap.height &&
+			pc_bytes >= (unsigned long)bitmap.width * (unsigned long)bitmap.height * (unsigned long)bpp)
+		{
+			unsigned char *small = malloc((unsigned long)sheet_width * (unsigned long)sheet_height * (unsigned long)bpp);
+			long x, y, k, u, v;
+
+			if (!small)
+			{
+				free(pc);
+				why_set(why, why_size, "there is no memory for a bitmap's pixels%s", NULL);
+				return FALSE;
+			}
+			for (y = 0; y < sheet_height; y++)
+			{
+				for (x = 0; x < sheet_width; x++)
+				{
+					for (k = 0; k < bpp; k++)
+					{
+						unsigned long sum = 0;
+
+						for (v = 0; v < fy; v++)
+						{
+							for (u = 0; u < fx; u++)
+								sum += pc[((unsigned long)(y * fy + v) * (unsigned long)bitmap.width + (unsigned long)(x * fx + u)) * (unsigned long)bpp + (unsigned long)k];
+						}
+						small[((unsigned long)y * (unsigned long)sheet_width + (unsigned long)x) * (unsigned long)bpp + (unsigned long)k] =
+							(unsigned char)((sum + (unsigned long)(fx * fy) / 2) / (unsigned long)(fx * fy));
+					}
+				}
+			}
+			free(pc);
+			pc = small;
+			bitmap.width = (short)sheet_width;
+			bitmap.height = (short)sheet_height;
+			bitmap.mipmap_count = 0;
+			pc_bytes = (unsigned long)sheet_width * (unsigned long)sheet_height * (unsigned long)bpp;
+			/* (a 32-bit sheet of greys - the Xbox's the same tag is two bytes a texel, A8Y8 -
+			kept as A8Y8: nothing is lost, half the bytes) */
+			if (bpp == 4 && bitmap.format == BITMAP_FORMAT_A8R8G8B8)
+			{
+				unsigned long texels = (unsigned long)sheet_width * (unsigned long)sheet_height, t;
+
+				for (t = 0; t < texels && small[4 * t] == small[4 * t + 1] && small[4 * t] == small[4 * t + 2]; t++)
+					;
+				if (t == texels)
+				{
+					for (t = 0; t < texels; t++)
+					{
+						small[2 * t] = small[4 * t];
+						small[2 * t + 1] = small[4 * t + 3];
+					}
+					bitmap.format = 3;
+					pc_bytes = texels * 2;
+				}
+			}
+			bitmap.pixels_size = (long)pc_bytes;
+			ce->bitmaps_halved++;
+		}
+	}
+	else if (ce->mcc && bitmap.type == 0 && bitmap.mipmap_count == 0 && faces == 1 && bitmap.depth <= 1)
 	{
 		/* (the formats of whole bytes a channel: a8, y8, ay8 one byte, a8y8
 		two, x8r8g8b8 and a8r8g8b8 four; the packed 16-bit ones are left) */
