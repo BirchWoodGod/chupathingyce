@@ -21500,6 +21500,20 @@ for their entries) */
 						vertices += world_material_room(build->materials[m].vertex_count, build->materials[m].triangle_count);
 					platform_log("h2 level: %s: the BSP a stub; its room %lu KB = the whole BSP %lu KB + %ld materials' %lu KB and a little",
 						b ? b->name : "bsp", build->world_reserve / 1024, full.b.size / 1024, build->ce_material_count, vertices / 1024);
+					/* (cut 3c: the room counted without the gather, beside the
+					room made - the counting's fit; HALO_H2_ROOM_COUNT_LOG=1) */
+					if (getenv("HALO_H2_ROOM_COUNT_LOG"))
+					{
+						unsigned long f[H2_ROOM_COUNT_FEATURES];
+						unsigned long long counted_at = vita_host_time_us();
+						unsigned long counted = h2_world_bsp_room_count(build->cache, k, f);
+
+						platform_log("h2 level: %s %s: room counted %lu KB (%.3f of the room made, %lu KB) in %lu us: ROOMFIT %s %ld "
+							"%lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %ld %lu %lu", h2_cache_name(build->cache), b ? b->name : "bsp",
+							counted / 1024, build->world_reserve ? (double)counted / build->world_reserve : 0.0, build->world_reserve / 1024,
+							(unsigned long)(vita_host_time_us() - counted_at), h2_cache_name(build->cache), k, build->world_reserve,
+							full.b.size, vertices, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], build->ce_material_count, f[8], f[9]);
+					}
 					written = world_bsp_stub_write(build, &bsp, &full);
 				}
 				bytes_free(&full.b);
