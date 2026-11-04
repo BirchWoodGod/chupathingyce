@@ -151,6 +151,11 @@ struct h2_cache
 	/* (h2_cache_memory_failed) a segment or its table not made for want of
 	memory: a read of the tags silently gave nothing */
 	boolean memory_failed;
+	/* (h2_cache_open_view) a view of another's open: its names, index
+	offsets and chunk tables are that one's, read only; its files, scratch
+	and segments its own */
+	boolean view;
+	char path[H2_CACHE_NAME_SIZE + 64];   /* (the map's file, as opened) */
 };
 
 /* ---------- private code */
@@ -647,6 +652,7 @@ H2_ALIGN static struct h2_cache *mcc_open(char const *maps_directory, char const
 		return NULL;
 	snprintf(cache->directory, sizeof(cache->directory), "%s", maps_directory);
 	snprintf(path, sizeof(path), "%s%s.map", maps_directory, name);
+	snprintf(cache->path, sizeof(cache->path), "%s", path);
 	cache->files[0] = fopen(path, "rb");
 	cache->file_tried[0] = TRUE;
 	if (!cache->files[0] || fseek(cache->files[0], 0, SEEK_END) != 0)
@@ -684,6 +690,7 @@ H2_ALIGN static struct h2_cache *cache_open_fresh(
 	}
 	snprintf(cache->directory, sizeof(cache->directory), "%s", maps_directory);
 	snprintf(path, sizeof(path), "%s%s.map", maps_directory, name);
+	snprintf(cache->path, sizeof(cache->path), "%s", path);
 	cache->files[0] = fopen(path, "rb");
 	cache->file_tried[0] = TRUE;
 	if (!cache->files[0] || fseek(cache->files[0], 0, SEEK_END) != 0)
@@ -823,8 +830,11 @@ H2_ALIGN static void cache_close_real(
 	for (i = 0; i < cache->segment_count; i++)
 		segment_release(cache, &cache->segments[i]);
 	free(cache->segments);
-	free(cache->chunk_sizes);
-	free(cache->chunk_offsets);
+	if (!cache->view)
+	{
+		free(cache->chunk_sizes);
+		free(cache->chunk_offsets);
+	}
 	free(cache->compressed);
 	{
 		int k;
@@ -849,10 +859,83 @@ H2_ALIGN static void cache_close_real(
 	}
 	if (cache->textures)
 		fclose(cache->textures);
-	free(cache->names);
-	free(cache->name_offsets);
+	if (!cache->view)
+	{
+		free(cache->names);
+		free(cache->name_offsets);
+	}
 	free(cache->bsp);
 	free(cache);
+}
+
+/* (port) a view of an MCC map's open for another thread: what the open
+read once and never changes - its header, names, chunk tables - shared,
+read only; its own file handles, chunk scratch and segments (to `budget`
+bytes, 0 none), and views of the shared maps base has open. A fraction of
+an open's memory (no names, no tables); base must stay open while it is */
+H2_ALIGN struct h2_cache *h2_cache_open_view(
+	struct h2_cache *base,
+	unsigned long budget)
+{
+	struct h2_cache *view;
+	char path[H2_CACHE_NAME_SIZE + 64];
+	short i;
+
+	if (!base || !base->mcc || base->whole)
+		return NULL;
+	view = calloc(1, sizeof(*view));
+	if (!view)
+		return NULL;
+	memcpy(view->directory, base->directory, sizeof(view->directory));
+	memcpy(view->name, base->name, sizeof(view->name));
+	memcpy(view->scenario, base->scenario, sizeof(view->scenario));
+	memcpy(view->header_bytes, base->header_bytes, sizeof(view->header_bytes));
+	view->view = TRUE;
+	view->mcc = TRUE;
+	view->file_sizes[0] = base->file_sizes[0];
+	view->whole_size = base->whole_size;
+	view->chunk_count = base->chunk_count;
+	view->chunk_sizes = base->chunk_sizes;
+	view->chunk_offsets = base->chunk_offsets;
+	view->index_offset = base->index_offset;
+	view->tag_data_size = base->tag_data_size;
+	view->tag_data_address = base->tag_data_address;
+	view->names = base->names;
+	view->names_size = base->names_size;
+	view->name_offsets = base->name_offsets;
+	view->tag_count = base->tag_count;
+	view->tags_address = base->tags_address;
+	view->scenario_handle = base->scenario_handle;
+	view->globals_index = base->globals_index;
+	view->globals_found = base->globals_found;
+	view->segment_last = -1;
+	view->segment_budget = budget;
+	snprintf(view->path, sizeof(view->path), "%s", base->path);
+	view->files[0] = fopen(base->path, "rb");
+	view->file_tried[0] = TRUE;
+	view->compressed = malloc(H2_MCC_CHUNK_SIZE * 2);
+	if (!view->files[0] || !view->compressed)
+	{
+		h2_cache_close(view);
+		return NULL;
+	}
+	{
+		char const *h2_resource_directory(char const *preferred, char const *file);
+
+		snprintf(path, sizeof(path), "%stextures.dat", h2_resource_directory(view->directory, "textures.dat"));
+		view->textures = fopen(path, "rb");
+	}
+	for (i = 0; i < H2_RESOURCE_FILES; i++)
+	{
+		struct h2_cache *shared = __atomic_load_n(&base->shared[i], __ATOMIC_ACQUIRE);
+
+		if (shared)
+		{
+			view->shared[i] = h2_cache_open_view(shared, budget);
+			view->shared_tried[i] = TRUE;
+		}
+	}
+	return view;
 }
 
 /* ---------- (port) one open shared through a level's load
@@ -2150,6 +2233,22 @@ H2_ALIGN boolean h2_cache_memory_failed(
 			failed = TRUE;
 	}
 	return failed;
+}
+
+/* (port) the bytes its segments and its shared maps' hold */
+H2_ALIGN unsigned long h2_cache_segment_bytes(
+	struct h2_cache const *cache)
+{
+	unsigned long bytes;
+	short k;
+
+	if (!cache)
+		return 0;
+	bytes = cache->segment_bytes;
+	for (k = 0; k < H2_RESOURCE_FILES; k++)
+		if (cache->shared[k])
+			bytes += h2_cache_segment_bytes(cache->shared[k]);
+	return bytes;
 }
 
 H2_ALIGN void h2_cache_segment_counts(

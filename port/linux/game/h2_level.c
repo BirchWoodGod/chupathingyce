@@ -67,6 +67,7 @@ const char *cache_files_map_directory(void);
 #include "h2_texture_source.h"
 #include "cache/physical_memory_map.h"
 #include <zlib.h>
+#include <pthread.h>
 #include "h2_materials.h"
 #include "h2_plasma_shield.h"
 #include "h2_shadows.h"
@@ -376,6 +377,25 @@ enum
 	_sky_kind_add_two_double,
 };
 
+/* (piece J) how a bitmap the builder made is made again alone at load: a
+maker and its arguments (derived_make) */
+enum
+{
+	DERIVED_ARGS = 10,
+	_derived_recipe_shader = 0,          /* shader_index(args[0]) */
+	_derived_recipe_plain,               /* bitmap_pixels of a Halo 2 bitmap described by args */
+	_derived_recipe_alpha_bump,          /* alpha_bump_make(args[0], args[1]) */
+	_derived_recipe_alpha_base,          /* alpha_base_make(args[0], args[1], args[2]) */
+	_derived_recipe_specular,            /* shader_index(args[0]), then its specular mask (shader_specular_make) */
+	_derived_recipe_biped_multipurpose   /* h2_biped's multipurpose map (args: tags, flag; name in the path) */
+};
+
+struct derived_recipe
+{
+	long kind_plus1;
+	unsigned long args[DERIVED_ARGS];
+};
+
 struct bitmap
 {
 	long h2_tag;
@@ -413,6 +433,10 @@ struct bitmap
 	none: HALO_H2_DERIVED_AT_LOAD=1 leaves it out of the level, made again
 	from the map on demand at load (derived_make, h2_texture_source.h) */
 	long recipe_shader_plus1;
+	/* (made by another maker that is made again alone - alpha bump/base,
+	a model's specular mask, a character's multipurpose: derived_recipe;
+	kind_plus1 0 none) */
+	struct derived_recipe recipe;
 	boolean derive_heavy;       /* (its making decoded a big source: kept in the level) */
 };
 
@@ -796,6 +820,7 @@ struct build
 	/* (the shader shader_index is making, its tag + 1, 0 none: the bitmaps
 	made meanwhile carry it - recipe_shader_plus1) */
 	long making_shader_plus1;
+	struct derived_recipe making;   /* (the maker being run, its bitmaps' recipe: derived_recipe) */
 	boolean making_heavy;       /* (since the last bitmap made: a big source decoded - derived_heavy_bytes) */
 	/* (a build with room for fewer shaders than MAXIMUM_SHADERS - derived_make's:
 	that many; 0 MAXIMUM_SHADERS) */
@@ -893,6 +918,17 @@ unsigned long platform_contiguous_block_size(const void *address);
 
 static unsigned long bytes_window_in_use, bytes_window_peak;
 
+/* (h2_texture_source.c's worker, making derived bitmaps during the play:
+nothing from the memory window, which is the game's then - the C heap) */
+static volatile int window_refused_set;
+static pthread_t window_refused_thread;
+
+void h2_level_window_refuse_this_thread(void)
+{
+	window_refused_thread = pthread_self();
+	__atomic_store_n(&window_refused_set, 1, __ATOMIC_RELEASE);
+}
+
 H2_ALIGN static void *window_alloc(unsigned long size)
 {
 	static int heap_only = -1;
@@ -901,6 +937,8 @@ H2_ALIGN static void *window_alloc(unsigned long size)
 	if (heap_only < 0)
 		heap_only = getenv("HALO_H2_HEAP_ONLY") != NULL;
 	if (heap_only || size < BYTES_WINDOW_MINIMUM)
+		return NULL;
+	if (__atomic_load_n(&window_refused_set, __ATOMIC_ACQUIRE) && pthread_equal(pthread_self(), window_refused_thread))
 		return NULL;
 	size = (size + BYTES_WINDOW_PAGE - 1) & ~(unsigned long)(BYTES_WINDOW_PAGE - 1);
 	/* (harness) HALO_H2_WINDOW_LIMIT_KB: the window's room as the Vita's
@@ -2079,6 +2117,7 @@ H2_ALIGN static long bitmap_made(struct build *build, char const *path, unsigned
 	b->pixels_size = size;
 	b->size = size;
 	b->recipe_shader_plus1 = build->making_shader_plus1;
+	b->recipe = build->making;
 	b->derive_heavy = build->making_heavy;
 	build->making_heavy = FALSE;
 	return build->bitmap_count++;
@@ -2132,6 +2171,17 @@ make again at load - its making's memory more than the Vita's C heap has
 to spare during play, a 1024 glow map's 4 MB (Vita3K: three illum
 multipurpose maps not made on Old Mombasa) - so it stays in the level;
 HALO_H2_DERIVED_HEAVY_KB) */
+/* (HALO_H2_DERIVED_HEAVY_KEPT=1: a heavy one kept in the level - before
+the worker made them off the game thread, the default) */
+H2_ALIGN static boolean derived_heavy_kept(void)
+{
+	static int kept = -1;
+
+	if (kept < 0)
+		kept = getenv("HALO_H2_DERIVED_HEAVY_KEPT") && atoi(getenv("HALO_H2_DERIVED_HEAVY_KEPT")) != 0;
+	return kept;
+}
+
 H2_ALIGN static unsigned long derived_heavy_bytes(void)
 {
 	static long bytes = -1;
@@ -2338,7 +2388,24 @@ H2_ALIGN static unsigned long h2_level_texture_limit(struct build const *build)
 	return 256;
 }
 
+H2_ALIGN static long alpha_bump_made(struct build *build, long bump_tag, long alpha_tag);
+
+/* (its bitmap made again alone at load: derived_recipe) */
 H2_ALIGN static long alpha_bump_make(struct build *build, long bump_tag, long alpha_tag)
+{
+	struct derived_recipe saved = build->making;
+	long made;
+
+	memset(&build->making, 0, sizeof(build->making));
+	build->making.kind_plus1 = _derived_recipe_alpha_bump + 1;
+	build->making.args[0] = (unsigned long)bump_tag;
+	build->making.args[1] = (unsigned long)alpha_tag;
+	made = alpha_bump_made(build, bump_tag, alpha_tag);
+	build->making = saved;
+	return made;
+}
+
+H2_ALIGN static long alpha_bump_made(struct build *build, long bump_tag, long alpha_tag)
 {
 	unsigned long limit = h2_level_texture_limit(build);
 	unsigned short bw = 0, bh = 0, format = 0;
@@ -2454,7 +2521,24 @@ sixteenth on average, the bush drawn as nothing; the fronds' DXT1: none).
 Its colours and the levels the base has, no more than the level's texture
 limit a side, the cut-out the alpha: DXT1, DXT3 and DXT5 as DXT3 (their
 colour blocks as they are), A8R8G8B8 as it is, swizzled; NONE if not */
+H2_ALIGN static long alpha_base_made(struct build *build, long base_tag, long bump_tag, long alpha_tag);
+
 H2_ALIGN static long alpha_base_make(struct build *build, long base_tag, long bump_tag, long alpha_tag)
+{
+	struct derived_recipe saved = build->making;
+	long made;
+
+	memset(&build->making, 0, sizeof(build->making));
+	build->making.kind_plus1 = _derived_recipe_alpha_base + 1;
+	build->making.args[0] = (unsigned long)base_tag;
+	build->making.args[1] = (unsigned long)bump_tag;
+	build->making.args[2] = (unsigned long)alpha_tag;
+	made = alpha_base_made(build, base_tag, bump_tag, alpha_tag);
+	build->making = saved;
+	return made;
+}
+
+H2_ALIGN static long alpha_base_made(struct build *build, long base_tag, long bump_tag, long alpha_tag)
 {
 	unsigned long limit = h2_level_texture_limit(build);
 	unsigned short w = 0, h = 0, format = 0;
@@ -4572,6 +4656,224 @@ H2_ALIGN static float image_mean_alpha(struct build *build, long tag)
 the base map: an environment mapped Halo 2 material's reflection mask, its
 base map's alpha (a multipurpose map's red, A4R4G4B4, 128 a side, 32 KB) -
 not for one with a glow's multipurpose map */
+/* (a model shader's maps, shader_model_maps_make: its three-channel glow,
+bump map, cut-out base, specular mask) 1 if a specular mask was made */
+H2_ALIGN static int shader_specular_made(struct build *build, struct shader *s)
+{
+	unsigned short w, h, format;
+	unsigned long size, side = 128, k;
+	unsigned char *pixels, *mask, *linear, *out;
+	char path[256];
+
+	/* (a three-channel glow on an object with no base of its own -
+	Headlong's adprojector_bldgfacade, "evacuation alert": an object's
+	shader glows by its base map through the multipurpose mask, and
+	the mask was left out for three channels, so the grey base stood
+	lit, no sign. Its base the coloured glow, channels Halo 2 flashes
+	at the mean of their two colours - or, on the PC, the pass below) */
+	if (s->group == 'senv' && !s->in_bsp && s->illum_three_tag != NONE && s->multipurpose_bitmap == NONE &&
+		s->plasma_illum_bitmap == NONE && s->bitmap != NONE && strstr(build->bitmaps[s->bitmap].path, "gray_50_percent") && !getenv("HALO_H2_THREE_GLOW_OLD"))
+	{
+		long raw = s->illum_three_period > 0.0f && h2_caps_tier() != _h2_caps_tier_vita ? bitmap_for(build, s->illum_three_tag) : NONE;
+
+		/* (where there is a program for it, the additive pass draws
+		the channels as they flash: rasterizer_xbox_models.c) */
+		if (raw != NONE)
+			s->plasma_illum_bitmap = raw;
+		else
+		{
+			long glow_mask = multipurpose_from_glow(build, s->illum_three_tag);
+
+			if (glow_mask != NONE)
+			{
+				s->bitmap = s->illum_bitmap;
+				s->multipurpose_bitmap = glow_mask;
+			}
+		}
+	}
+	/* (its bump map, for the per-pixel pass: rasterizer_xbox_models.c) */
+	if (s->group == 'senv' && s->material.known && !s->in_bsp && s->bump_bitmap == NONE)
+	{
+		build->bump_placeholder_models = h2_caps_tier() != _h2_caps_tier_vita;
+		s->bump_bitmap = bump_bitmap_make(build, s->material.bump_tag);
+		build->bump_placeholder_models = FALSE;
+	}
+	/* (an alpha tested one's base map with its cut-out: the model
+	shader tests the base map's alpha - alpha_base_make. A shader the
+	structure draws with too as well: 03a's palms, scenery and
+	instances both, were solid cards as objects) */
+	if (s->group == 'senv' && s->material.known && s->alpha_tested && s->bitmap != NONE &&
+		!(s->in_bsp && getenv("HALO_H2_OBJECT_CUTOUTS_OLD")) &&
+		build->bitmaps[s->bitmap].h2_tag == s->material.base_tag && !getenv("HALO_H2_NO_ALPHA_BUMP"))
+	{
+		long made = alpha_base_make(build, s->material.base_tag, s->material.bump_tag, s->material.alpha_test_tag);
+
+		if (made != NONE)
+			s->bitmap = made;
+	}
+	/* (its detail map's mean alpha: Halo 2's specular mask is the base
+	map's alpha times the detail map's - the tyres' rubber matte) */
+	if (s->group == 'senv' && s->material.known && !s->in_bsp && s->detail_alpha == 0.0f)
+		s->detail_alpha = s->material.detail_tag != NONE ? image_mean_alpha(build, s->material.detail_tag) : -1.0f;
+	if (s->group == 'senv' && s->material.change_colour_tag != NONE && getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 materials: %s: change colour tag, known %d env %d cube %ld in_bsp %d multipurpose %ld/%ld base %ld\n", h2_cache_tag_name(build->cache, s->h2_tag),
+			(int)s->material.known, (int)s->material.has_env, (long)s->cube_bitmap, (int)s->in_bsp, (long)s->multipurpose_bitmap, (long)s->specular_multipurpose, (long)s->material.base_tag);
+	/* (a change colour template with no reflection too - tex_bump_one_change_color,
+	Elongation's crates, their blue and red from the object's change colours:
+	the map holds its masks alone) */
+	if (s->group != 'senv' || !s->material.known || s->multipurpose_bitmap != NONE ||
+		s->specular_multipurpose != NONE || s->material.base_tag == NONE ||
+		((!s->material.has_env || s->cube_bitmap == NONE) && (s->in_bsp || s->material.change_colour_tag == NONE)))
+	{
+		return 0;
+	}
+	pixels = image_pixels(build, s->material.base_tag, &w, &h, &format, &size);
+	mask = h2_material_alpha_mask(pixels, size, w, h, format, side);
+	free(pixels);
+	if (!mask && s->material.change_colour_tag != NONE)
+		mask = calloc(side, side);
+	if (!mask)
+		return 0;
+	linear = malloc(side * side * 2);
+	out = malloc(side * side * 2);
+	if (!linear || !out)
+	{
+		free(mask);
+		free(linear);
+		free(out);
+		return 0;
+	}
+	for (k = 0; k < side * side; k++)
+	{
+		linear[2 * k] = 0;
+		linear[2 * k + 1] = (unsigned char)(mask[k] >> 4);  /* A4R4G4B4: red the mask */
+	}
+	/* (a change colour template's: blue its primary colour's mask, alpha
+	its secondary's - the object's change colour C tints the plates, the
+	Spartan's arms olive as its armour, not the white of the base map) */
+	if (s->material.change_colour_tag != NONE)
+	{
+		unsigned short cw, ch, cformat;
+		unsigned long csize;
+		unsigned char *cc = image_pixels(build, s->material.change_colour_tag, &cw, &ch, &cformat, &csize);
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 materials: %s: mask %p %dx%d format %d size %lu\n", h2_cache_tag_name(build->cache, s->h2_tag), cc, cw, ch, cformat, csize);
+		/* (DXT1, or DXT3/5's colour halves - the Chief's helmet's mask
+		is DXT3) */
+		boolean colour_halves = cc && (cformat == 15 || cformat == 16) && csize >= (unsigned long)cw * ch;
+		unsigned char *argb = cc && (cformat == 14 || colour_halves) && !(cw & 3) && !(ch & 3) &&
+			csize >= (unsigned long)cw * ch / 2 ? malloc((unsigned long)cw * ch * 4) : NULL;
+
+		if (argb && colour_halves)
+		{
+			unsigned long n, blocks = ((unsigned long)cw / 4) * (ch / 4);
+
+			for (n = 0; n < blocks; n++)
+				memmove(cc + 8 * n, cc + 16 * n + 8, 8);
+		}
+		/* (or 32 bits - Elongation's and Turf's crates' masks: MCC's
+		textures.dat keeps a 32-bit map linear, not in the Xbox's swizzle
+		(read swizzled, Turf's COBB crates' masks were scrambled - every
+		texel tinted, the markings with it; HALO_H2_MASK_SWIZZLED=1
+		reads them the old way) */
+		if (!argb && cc && cformat == 11 && csize >= (unsigned long)cw * ch * 4 && cw && ch)
+		{
+			argb = malloc((unsigned long)cw * ch * 4);
+			if (argb)
+			{
+				unsigned long u, v, m = cw < ch ? cw : ch;
+
+				for (v = 0; v < ch; v++)
+				{
+					for (u = 0; u < cw; u++)
+					{
+						unsigned long index = getenv("HALO_H2_MASK_SWIZZLED") ?
+							(u / m + (v / m) * (cw / m)) * m * m + morton(u % m, v % m) : v * cw + u;
+
+						memcpy(argb + 4 * (v * cw + u), cc + 4 * index, 4);
+					}
+				}
+			}
+		}
+		if (argb)
+		{
+			unsigned long x, y;
+
+			if (cformat != 11)
+				dxt1_decode(cc, cw, ch, argb);
+			if (getenv("HALO_H2_DEBUG"))
+			{
+				unsigned long sum[4] = { 0, 0, 0, 0 }, dark[4] = { 0, 0, 0, 0 }, n = (unsigned long)cw * ch, i2;
+
+				for (i2 = 0; i2 < n; i2++)
+				{
+					int c2;
+
+					for (c2 = 0; c2 < 4; c2++)
+					{
+						sum[c2] += argb[4 * i2 + c2];
+						dark[c2] += argb[4 * i2 + c2] < 64;
+					}
+				}
+				fprintf(stderr, "h2 materials: %s: mask channels B G R A mean %lu %lu %lu %lu, dark %lu %lu %lu %lu of %lu\n",
+					h2_cache_tag_name(build->cache, s->h2_tag), sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n,
+					dark[0], dark[1], dark[2], dark[3], n);
+				/* (HALO_H2_MASK_DUMP=1: the mask's red and alpha as PGMs in t:\\h2) */
+				if (getenv("HALO_H2_MASK_DUMP"))
+				{
+					char dump_path[512];
+					FILE *dump;
+					int c2;
+
+					for (c2 = 2; c2 < 4; c2++)
+					{
+						snprintf(dump_path, sizeof(dump_path), "%s\\mask_%s_%c.pgm", H2_LEVEL_FOLDER,
+							tag_short_name(h2_cache_tag_name(build->cache, s->h2_tag)), c2 == 2 ? 'r' : 'a');
+						if ((dump = fopen(dump_path, "wb")) != NULL)
+						{
+							fprintf(dump, "P5\n%d %d\n255\n", (int)cw, (int)ch);
+							for (i2 = 0; i2 < n; i2++)
+								fputc(argb[4 * i2 + c2], dump);
+							fclose(dump);
+						}
+					}
+				}
+			}
+			for (y = 0; y < side; y++)
+			{
+				for (x = 0; x < side; x++)
+				{
+					unsigned char const *t = argb + 4 * ((y * ch / side) * cw + x * cw / side);   /* B G R A */
+
+					/* (A4R4G4B4, little endian: the low byte G B, the high A R) */
+					linear[2 * (y * side + x)] = (unsigned char)(t[2] >> 4);
+					linear[2 * (y * side + x) + 1] = (unsigned char)((linear[2 * (y * side + x) + 1] & 0x0F) | ((t[1] >> 4) << 4));
+				}
+			}
+			free(argb);
+			s->change_colour = TRUE;
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 materials: %s: change colour masks from %s\n", h2_cache_tag_name(build->cache, s->h2_tag),
+					h2_cache_tag_name(build->cache, s->material.change_colour_tag));
+		}
+		free(cc);
+	}
+	swizzle_into(out, linear, side, side, 2);
+	free(linear);
+	free(mask);
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s specular", tag_short_name(h2_cache_tag_name(build->cache, s->h2_tag)));
+	s->specular_multipurpose = bitmap_made(build, path, (unsigned short)side, (unsigned short)side, 9, 0, 0, out,
+		side * side * 2);
+	return s->specular_multipurpose != NONE;
+}
+
+/* (piece J) the same, its bitmaps' recipe the shader and whether the BSP
+draws it: made again alone at load (derived_make) */
+H2_ALIGN static void shader_specular_make(struct build *build, struct shader *s)
+{
+	(void)shader_specular_made(build, s);
+}
+
 H2_ALIGN static void shader_model_maps_make(struct build *build)
 {
 	long i, p, made = 0;
@@ -4583,211 +4885,14 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 		for (p = 0; p < build->models[i].part_count; p++)
 		{
 			struct shader *s = &build->shaders[build->models[i].parts[p].shader];
-			unsigned short w, h, format;
-			unsigned long size, side = 128, k;
-			unsigned char *pixels, *mask, *linear, *out;
-			char path[256];
+			struct derived_recipe saved = build->making;
 
-			/* (a three-channel glow on an object with no base of its own -
-			Headlong's adprojector_bldgfacade, "evacuation alert": an object's
-			shader glows by its base map through the multipurpose mask, and
-			the mask was left out for three channels, so the grey base stood
-			lit, no sign. Its base the coloured glow, channels Halo 2 flashes
-			at the mean of their two colours - or, on the PC, the pass below) */
-			if (s->group == 'senv' && !s->in_bsp && s->illum_three_tag != NONE && s->multipurpose_bitmap == NONE &&
-				s->plasma_illum_bitmap == NONE && s->bitmap != NONE && strstr(build->bitmaps[s->bitmap].path, "gray_50_percent") && !getenv("HALO_H2_THREE_GLOW_OLD"))
-			{
-				long raw = s->illum_three_period > 0.0f && h2_caps_tier() != _h2_caps_tier_vita ? bitmap_for(build, s->illum_three_tag) : NONE;
-
-				/* (where there is a program for it, the additive pass draws
-				the channels as they flash: rasterizer_xbox_models.c) */
-				if (raw != NONE)
-					s->plasma_illum_bitmap = raw;
-				else
-				{
-					long glow_mask = multipurpose_from_glow(build, s->illum_three_tag);
-
-					if (glow_mask != NONE)
-					{
-						s->bitmap = s->illum_bitmap;
-						s->multipurpose_bitmap = glow_mask;
-					}
-				}
-			}
-			/* (its bump map, for the per-pixel pass: rasterizer_xbox_models.c) */
-			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->bump_bitmap == NONE)
-			{
-				build->bump_placeholder_models = h2_caps_tier() != _h2_caps_tier_vita;
-				s->bump_bitmap = bump_bitmap_make(build, s->material.bump_tag);
-				build->bump_placeholder_models = FALSE;
-			}
-			/* (an alpha tested one's base map with its cut-out: the model
-			shader tests the base map's alpha - alpha_base_make. A shader the
-			structure draws with too as well: 03a's palms, scenery and
-			instances both, were solid cards as objects) */
-			if (s->group == 'senv' && s->material.known && s->alpha_tested && s->bitmap != NONE &&
-				!(s->in_bsp && getenv("HALO_H2_OBJECT_CUTOUTS_OLD")) &&
-				build->bitmaps[s->bitmap].h2_tag == s->material.base_tag && !getenv("HALO_H2_NO_ALPHA_BUMP"))
-			{
-				long made = alpha_base_make(build, s->material.base_tag, s->material.bump_tag, s->material.alpha_test_tag);
-
-				if (made != NONE)
-					s->bitmap = made;
-			}
-			/* (its detail map's mean alpha: Halo 2's specular mask is the base
-			map's alpha times the detail map's - the tyres' rubber matte) */
-			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->detail_alpha == 0.0f)
-				s->detail_alpha = s->material.detail_tag != NONE ? image_mean_alpha(build, s->material.detail_tag) : -1.0f;
-			if (s->group == 'senv' && s->material.change_colour_tag != NONE && getenv("HALO_H2_DEBUG"))
-				fprintf(stderr, "h2 materials: %s: change colour tag, known %d env %d cube %ld in_bsp %d multipurpose %ld/%ld base %ld\n", h2_cache_tag_name(build->cache, s->h2_tag),
-					(int)s->material.known, (int)s->material.has_env, (long)s->cube_bitmap, (int)s->in_bsp, (long)s->multipurpose_bitmap, (long)s->specular_multipurpose, (long)s->material.base_tag);
-			/* (a change colour template with no reflection too - tex_bump_one_change_color,
-			Elongation's crates, their blue and red from the object's change colours:
-			the map holds its masks alone) */
-			if (s->group != 'senv' || !s->material.known || s->multipurpose_bitmap != NONE ||
-				s->specular_multipurpose != NONE || s->material.base_tag == NONE ||
-				((!s->material.has_env || s->cube_bitmap == NONE) && (s->in_bsp || s->material.change_colour_tag == NONE)))
-			{
-				continue;
-			}
-			pixels = image_pixels(build, s->material.base_tag, &w, &h, &format, &size);
-			mask = h2_material_alpha_mask(pixels, size, w, h, format, side);
-			free(pixels);
-			if (!mask && s->material.change_colour_tag != NONE)
-				mask = calloc(side, side);
-			if (!mask)
-				continue;
-			linear = malloc(side * side * 2);
-			out = malloc(side * side * 2);
-			if (!linear || !out)
-			{
-				free(mask);
-				free(linear);
-				free(out);
-				continue;
-			}
-			for (k = 0; k < side * side; k++)
-			{
-				linear[2 * k] = 0;
-				linear[2 * k + 1] = (unsigned char)(mask[k] >> 4);  /* A4R4G4B4: red the mask */
-			}
-			/* (a change colour template's: blue its primary colour's mask, alpha
-			its secondary's - the object's change colour C tints the plates, the
-			Spartan's arms olive as its armour, not the white of the base map) */
-			if (s->material.change_colour_tag != NONE)
-			{
-				unsigned short cw, ch, cformat;
-				unsigned long csize;
-				unsigned char *cc = image_pixels(build, s->material.change_colour_tag, &cw, &ch, &cformat, &csize);
-				if (getenv("HALO_H2_DEBUG"))
-					fprintf(stderr, "h2 materials: %s: mask %p %dx%d format %d size %lu\n", h2_cache_tag_name(build->cache, s->h2_tag), cc, cw, ch, cformat, csize);
-				/* (DXT1, or DXT3/5's colour halves - the Chief's helmet's mask
-				is DXT3) */
-				boolean colour_halves = cc && (cformat == 15 || cformat == 16) && csize >= (unsigned long)cw * ch;
-				unsigned char *argb = cc && (cformat == 14 || colour_halves) && !(cw & 3) && !(ch & 3) &&
-					csize >= (unsigned long)cw * ch / 2 ? malloc((unsigned long)cw * ch * 4) : NULL;
-
-				if (argb && colour_halves)
-				{
-					unsigned long n, blocks = ((unsigned long)cw / 4) * (ch / 4);
-
-					for (n = 0; n < blocks; n++)
-						memmove(cc + 8 * n, cc + 16 * n + 8, 8);
-				}
-				/* (or 32 bits - Elongation's and Turf's crates' masks: MCC's
-				textures.dat keeps a 32-bit map linear, not in the Xbox's swizzle
-				(read swizzled, Turf's COBB crates' masks were scrambled - every
-				texel tinted, the markings with it; HALO_H2_MASK_SWIZZLED=1
-				reads them the old way) */
-				if (!argb && cc && cformat == 11 && csize >= (unsigned long)cw * ch * 4 && cw && ch)
-				{
-					argb = malloc((unsigned long)cw * ch * 4);
-					if (argb)
-					{
-						unsigned long u, v, m = cw < ch ? cw : ch;
-
-						for (v = 0; v < ch; v++)
-						{
-							for (u = 0; u < cw; u++)
-							{
-								unsigned long index = getenv("HALO_H2_MASK_SWIZZLED") ?
-									(u / m + (v / m) * (cw / m)) * m * m + morton(u % m, v % m) : v * cw + u;
-
-								memcpy(argb + 4 * (v * cw + u), cc + 4 * index, 4);
-							}
-						}
-					}
-				}
-				if (argb)
-				{
-					unsigned long x, y;
-
-					if (cformat != 11)
-						dxt1_decode(cc, cw, ch, argb);
-					if (getenv("HALO_H2_DEBUG"))
-					{
-						unsigned long sum[4] = { 0, 0, 0, 0 }, dark[4] = { 0, 0, 0, 0 }, n = (unsigned long)cw * ch, i2;
-
-						for (i2 = 0; i2 < n; i2++)
-						{
-							int c2;
-
-							for (c2 = 0; c2 < 4; c2++)
-							{
-								sum[c2] += argb[4 * i2 + c2];
-								dark[c2] += argb[4 * i2 + c2] < 64;
-							}
-						}
-						fprintf(stderr, "h2 materials: %s: mask channels B G R A mean %lu %lu %lu %lu, dark %lu %lu %lu %lu of %lu\n",
-							h2_cache_tag_name(build->cache, s->h2_tag), sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n,
-							dark[0], dark[1], dark[2], dark[3], n);
-						/* (HALO_H2_MASK_DUMP=1: the mask's red and alpha as PGMs in t:\\h2) */
-						if (getenv("HALO_H2_MASK_DUMP"))
-						{
-							char dump_path[512];
-							FILE *dump;
-							int c2;
-
-							for (c2 = 2; c2 < 4; c2++)
-							{
-								snprintf(dump_path, sizeof(dump_path), "%s\\mask_%s_%c.pgm", H2_LEVEL_FOLDER,
-									tag_short_name(h2_cache_tag_name(build->cache, s->h2_tag)), c2 == 2 ? 'r' : 'a');
-								if ((dump = fopen(dump_path, "wb")) != NULL)
-								{
-									fprintf(dump, "P5\n%d %d\n255\n", (int)cw, (int)ch);
-									for (i2 = 0; i2 < n; i2++)
-										fputc(argb[4 * i2 + c2], dump);
-									fclose(dump);
-								}
-							}
-						}
-					}
-					for (y = 0; y < side; y++)
-					{
-						for (x = 0; x < side; x++)
-						{
-							unsigned char const *t = argb + 4 * ((y * ch / side) * cw + x * cw / side);   /* B G R A */
-
-							/* (A4R4G4B4, little endian: the low byte G B, the high A R) */
-							linear[2 * (y * side + x)] = (unsigned char)(t[2] >> 4);
-							linear[2 * (y * side + x) + 1] = (unsigned char)((linear[2 * (y * side + x) + 1] & 0x0F) | ((t[1] >> 4) << 4));
-						}
-					}
-					free(argb);
-					s->change_colour = TRUE;
-					if (getenv("HALO_H2_DEBUG"))
-						fprintf(stderr, "h2 materials: %s: change colour masks from %s\n", h2_cache_tag_name(build->cache, s->h2_tag),
-							h2_cache_tag_name(build->cache, s->material.change_colour_tag));
-				}
-				free(cc);
-			}
-			swizzle_into(out, linear, side, side, 2);
-			free(linear);
-			free(mask);
-			snprintf(path, sizeof(path), "h2\\bitmaps\\%s specular", tag_short_name(h2_cache_tag_name(build->cache, s->h2_tag)));
-			s->specular_multipurpose = bitmap_made(build, path, (unsigned short)side, (unsigned short)side, 9, 0, 0, out,
-				side * side * 2);
-			made += s->specular_multipurpose != NONE;
+			memset(&build->making, 0, sizeof(build->making));
+			build->making.kind_plus1 = _derived_recipe_specular + 1;
+			build->making.args[0] = (unsigned long)s->h2_tag;
+			build->making.args[1] = s->in_bsp ? 1 : 0;
+			made += shader_specular_made(build, s);
+			build->making = saved;
 		}
 	}
 	platform_log("h2 level: model reflection masks: %ld", made);
@@ -5686,10 +5791,14 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	long saved = build->making_shader_plus1;
 	short index;
 
+	struct derived_recipe saved_making = build->making;
+
 	build->making_shader_plus1 = tag != NONE ? tag + 1 : 0;
 	build->making_heavy = FALSE;
+	memset(&build->making, 0, sizeof(build->making));
 	index = shader_index_made(build, tag);
 	build->making_shader_plus1 = saved;
+	build->making = saved_making;
 	return index;
 }
 
@@ -15515,24 +15624,122 @@ enum
 	DERIVED_MINIMUM_BYTES = 4096     /* (smaller ones stay in the level) */
 };
 
-H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags, long shader_tag, char const *path,
-	unsigned char **pixels, unsigned long *size)
+/* (a plain one) a Halo 2 bitmap's description in a recipe's arguments,
+and back: what bitmap_pixels reads of it */
+H2_ALIGN static void derived_plain_describe(struct bitmap const *b, unsigned long limit, struct derived_recipe *r)
+{
+	union { float f; unsigned long u; } a, c;
+
+	memset(r, 0, sizeof(*r));
+	a.f = b->alpha_scale;
+	c.f = b->colour_scale;
+	r->kind_plus1 = _derived_recipe_plain + 1;
+	r->args[0] = (unsigned long)b->h2_tag;
+	r->args[1] = (unsigned long)b->width | ((unsigned long)b->height << 16);
+	r->args[2] = (unsigned long)b->mipmaps | ((unsigned long)b->format << 16);
+	r->args[3] = (unsigned long)b->flags | ((unsigned long)(unsigned short)b->type << 16);
+	r->args[4] = b->reference;
+	r->args[5] = b->size;
+	r->args[6] = (unsigned long)b->tint | ((unsigned long)b->alpha << 16) | ((unsigned long)b->tile_u << 24);
+	r->args[7] = a.u;
+	r->args[8] = c.u;
+	r->args[9] = (unsigned long)(b->neutral ? 1 : 0) | ((unsigned long)b->usage << 8) | ((limit & 0xFFFF) << 16);
+}
+
+H2_ALIGN static void derived_plain_bitmap(struct derived_recipe const *r, struct bitmap *b, unsigned long *limit)
+{
+	union { float f; unsigned long u; } a, c;
+
+	memset(b, 0, sizeof(*b));
+	a.u = r->args[7];
+	c.u = r->args[8];
+	b->h2_tag = (long)r->args[0];
+	b->width = (unsigned short)r->args[1];
+	b->height = (unsigned short)(r->args[1] >> 16);
+	b->mipmaps = (unsigned short)r->args[2];
+	b->format = (unsigned short)(r->args[2] >> 16);
+	b->flags = (unsigned short)r->args[3];
+	b->type = (short)(unsigned short)(r->args[3] >> 16);
+	b->reference = r->args[4];
+	b->size = r->args[5];
+	b->tint = (unsigned short)r->args[6];
+	b->alpha = (unsigned char)(r->args[6] >> 16);
+	b->tile_u = (unsigned char)(r->args[6] >> 24);
+	b->alpha_scale = a.f;
+	b->colour_scale = c.f;
+	b->neutral = (r->args[9] & 1) != 0;
+	b->usage = (unsigned short)((r->args[9] >> 8) & 0xFF);
+	*limit = (r->args[9] >> 16) & 0xFFFF;
+	b->recipe_shader_plus1 = 0;
+}
+
+H2_ALIGN static void shader_specular_make(struct build *build, struct shader *s);
+H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, unsigned long limit, unsigned char **pixels,
+	unsigned long *bytes);
+H2_ALIGN static long derived_biped_multipurpose(struct build *build, char const *path, unsigned long const *args);
+
+H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags, struct derived_recipe const *recipe,
+	char const *path, unsigned char **pixels, unsigned long *size)
 {
 	struct h2_level_build_result result;
 	struct build *build = calloc(1, offsetof(struct build, shaders) + DERIVED_SHADERS * sizeof(struct shader));
 	boolean found = FALSE;
-	long k;
+	long k, kind = recipe->kind_plus1 - 1;
 
 	*pixels = NULL;
 	*size = 0;
 	if (!build)
 		return FALSE;
 	memset(&result, 0, sizeof(result));
+	snprintf(result.why, sizeof(result.why), "%s", "");
 	build->result = &result;
 	build->cache = cache;
 	build->shader_room = DERIVED_SHADERS;
 	build->multiplayer = (flags & DERIVED_MULTIPLAYER) != 0;
-	k = shader_index(build, shader_tag);
+	/* (a plain one: bitmap_pixels over its description - its pixels from
+	the C heap, or copied there out of the window) */
+	if (kind == _derived_recipe_plain)
+	{
+		struct bitmap b;
+		unsigned long limit = 0, got = 0;
+		unsigned char *p = NULL;
+
+		derived_plain_bitmap(recipe, &b, &limit);
+		snprintf(b.path, sizeof(b.path), "%s", path);
+		if (bitmap_pixels(build, &b, limit, &p, &got) && p)
+		{
+			if (platform_is_contiguous(p))
+			{
+				*pixels = malloc(got ? got : 1);
+				if (*pixels)
+					memcpy(*pixels, p, got), *size = got, found = TRUE;
+				window_free(p, 0);
+			}
+			else
+				*pixels = p, *size = got, found = TRUE;
+		}
+		free(build);
+		return found;
+	}
+	if (kind == _derived_recipe_shader)
+		k = shader_index(build, (long)recipe->args[0]);
+	else if (kind == _derived_recipe_alpha_bump)
+		k = alpha_bump_make(build, (long)recipe->args[0], (long)recipe->args[1]);
+	else if (kind == _derived_recipe_alpha_base)
+		k = alpha_base_make(build, (long)recipe->args[0], (long)recipe->args[1], (long)recipe->args[2]);
+	else if (kind == _derived_recipe_specular)
+	{
+		k = shader_index(build, (long)recipe->args[0]);
+		if (k != NONE)
+		{
+			build->shaders[k].in_bsp = recipe->args[1] != 0;
+			shader_specular_make(build, &build->shaders[k]);
+		}
+	}
+	else if (kind == _derived_recipe_biped_multipurpose)
+		k = derived_biped_multipurpose(build, path, recipe->args);
+	else
+		k = NONE;
 	/* (HALO_H2_DERIVED_DEBUG=1: what the making made, when not the one wanted) */
 	if (getenv("HALO_H2_DERIVED_DEBUG"))
 	{
@@ -15543,8 +15750,8 @@ H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags
 		for (n = 0; n < build->bitmap_count && strcmp(build->bitmaps[n].path, path); n++)
 			;
 		if (n == build->bitmap_count || !build->bitmaps[n].pixels)
-			platform_log("h2 level: derived %s: shader %08lx made as %ld, %ld bitmaps (%ld made here); %s; the map %s", path,
-				(unsigned long)shader_tag, k, build->bitmap_count, with_pixels, n == build->bitmap_count ? "not among them" :
+			platform_log("h2 level: derived %s: recipe %ld (%08lx) made %ld, %ld bitmaps (%ld made here); %s; the map %s", path, kind,
+				recipe->args[0], k, build->bitmap_count, with_pixels, n == build->bitmap_count ? "not among them" :
 				"there without pixels", h2_cache_memory_failed(cache) ? "short of memory" : "read");
 	}
 	for (k = 0; k < build->bitmap_count; k++)
@@ -15577,7 +15784,9 @@ boolean h2_level_derived_pixels(struct h2_cache *cache, unsigned char const *par
 	unsigned char **pixels, unsigned long *size)
 {
 	char path[256];
-	unsigned long n;
+	struct derived_recipe recipe;
+	unsigned long n, flags;
+	long k;
 
 	*pixels = NULL;
 	*size = 0;
@@ -15588,7 +15797,100 @@ boolean h2_level_derived_pixels(struct h2_cache *cache, unsigned char const *par
 		n = sizeof(path) - 1;
 	memcpy(path, params + H2_TEXTURE_SOURCE_DERIVED_PATH, n);
 	path[n] = 0;
-	return derived_make(cache, read32(params), (long)read32(params + 4), path, pixels, size);
+	flags = read32(params);
+	memset(&recipe, 0, sizeof(recipe));
+	recipe.kind_plus1 = (long)((flags >> 8) & 0xFF) + 1;
+	recipe.args[0] = read32(params + 4);
+	for (k = 1; k < DERIVED_ARGS; k++)
+		recipe.args[k] = read32(params + H2_TEXTURE_SOURCE_DERIVED_ARGS + 4 * (k - 1));
+	return derived_make(cache, flags & 0xFF, &recipe, path, pixels, size);
+}
+
+/* (level_make) the bitmaps left out of the level: their record, the
+derived ones' parameters after it */
+struct dat_record
+{
+	long bitmap, kind;
+	unsigned long reference, bytes, skip, kept, offset, sum;
+};
+
+struct derived_list
+{
+	struct dat_record *records;
+	long count;
+	unsigned long next;                /* (the next pixels offset) */
+	unsigned char *params;
+	unsigned long params_bytes, bytes;
+	long derived, refused;
+	unsigned long check_us;
+};
+
+/* a made bitmap left out of the level if making it again alone gives these
+very bytes: its record and parameters added, its pixels offset given;
+1 left out, 0 not (made otherwise), -1 out of memory */
+H2_ALIGN static int derived_record(struct build *build, struct derived_list *dl, long bitmap, unsigned long flags,
+	struct derived_recipe const *recipe, char const *path, unsigned char const *pixels, unsigned long size,
+	unsigned long *offset)
+{
+	unsigned long long checked = vita_host_time_us();
+	unsigned char *again = NULL;
+	unsigned long again_size = 0;
+	boolean same = derived_make(build->cache, flags, recipe, path, &again, &again_size) && again_size == size &&
+		!memcmp(again, pixels, size);
+	struct dat_record *r = dl->records;
+	unsigned long path_bytes = (unsigned long)strlen(path) + 1;
+	unsigned long params_bytes = (H2_TEXTURE_SOURCE_DERIVED_PATH + path_bytes + 3) & ~3UL;
+	unsigned char *grown, *q;
+	long k;
+
+	if (again)
+		free(again);
+	dl->check_us += (unsigned long)(vita_host_time_us() - checked);
+	if (!same)
+	{
+		dl->refused++;
+		if (getenv("HALO_H2_DERIVED_DEBUG"))
+			platform_log("h2 level: %s (recipe %ld) not made alike again: kept in the level", path, recipe->kind_plus1 - 1);
+		return 0;
+	}
+	grown = realloc(dl->params, dl->params_bytes + params_bytes);
+	if (grown)
+		dl->params = grown;
+	if (grown && dl->count % 256 == 0)
+		r = realloc(dl->records, (size_t)(dl->count + 256) * sizeof(*dl->records));
+	if (!grown || !r)
+		return -1;
+	dl->records = r;
+	q = dl->params + dl->params_bytes;
+	memset(q, 0, params_bytes);
+	write32(q, (flags & 0xFF) | ((unsigned long)(recipe->kind_plus1 - 1) << 8));
+	write32(q + 4, recipe->args[0]);
+	snprintf((char *)q + H2_TEXTURE_SOURCE_DERIVED_MAP, H2_TEXTURE_SOURCE_DERIVED_ARGS - H2_TEXTURE_SOURCE_DERIVED_MAP, "%s",
+		h2_cache_name(build->cache));
+	for (k = 1; k < DERIVED_ARGS; k++)
+		write32(q + H2_TEXTURE_SOURCE_DERIVED_ARGS + 4 * (k - 1), recipe->args[k]);
+	memcpy(q + H2_TEXTURE_SOURCE_DERIVED_PATH, path, path_bytes);
+	r = &dl->records[dl->count++];
+	r->bitmap = bitmap;
+	r->kind = _h2_texture_source_derived;
+	r->reference = dl->params_bytes;   /* (its parameters' offset, from the parameters' start) */
+	r->bytes = params_bytes;
+	r->skip = 0;
+	r->kept = size;
+	r->offset = dl->next;
+	{
+		unsigned long sum = 2166136261UL;
+
+		for (k = 0; k < (long)size; k++)
+			sum = (sum ^ pixels[k]) * 16777619UL;
+		r->sum = sum;
+	}
+	dl->params_bytes += params_bytes;
+	dl->next += (size + 511) & ~511UL;
+	dl->bytes += size;
+	dl->derived++;
+	*offset = r->offset;
+	return 1;
 }
 
 H2_ALIGN static void bitmap_made_tighten(struct bitmap *b)
@@ -15816,7 +16118,26 @@ H2_ALIGN static long biped_host_bitmap_for(void *context, long h2_tag)
 H2_ALIGN static long biped_host_bitmap_made(void *context, char const *path, unsigned short width, unsigned short height,
 	unsigned short format, unsigned short mipmaps, unsigned char *pixels, unsigned long size)
 {
-	return bitmap_made(((struct biped_host_context *)context)->build, path, width, height, format, mipmaps, 0, pixels, size);
+	struct build *build = ((struct biped_host_context *)context)->build;
+	long made = bitmap_made(build, path, width, height, format, mipmaps, 0, pixels, size);
+
+	/* (a recipe the host gave for this one alone) */
+	if (build->making.kind_plus1 == _derived_recipe_biped_multipurpose + 1)
+		memset(&build->making, 0, sizeof(build->making));
+	return made;
+}
+
+/* (piece J) what the next bitmap made is made of: a character's
+multipurpose map (h2_biped.c multipurpose_make) */
+H2_ALIGN static void biped_host_recipe(void *context, unsigned long const *args, int count)
+{
+	struct build *build = ((struct biped_host_context *)context)->build;
+	int k;
+
+	memset(&build->making, 0, sizeof(build->making));
+	build->making.kind_plus1 = _derived_recipe_biped_multipurpose + 1;
+	for (k = 0; k < count && k < DERIVED_ARGS; k++)
+		build->making.args[k] = args[k];
 }
 
 H2_ALIGN static long biped_host_alpha_base_for(void *context, long base_tag, long bump_tag)
@@ -15974,6 +16295,7 @@ H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_ho
 	host->cache = context->build->cache;
 	host->bitmap_for = biped_host_bitmap_for;
 	host->bitmap_made = biped_host_bitmap_made;
+	host->recipe = biped_host_recipe;
 	host->alpha_base_for = biped_host_alpha_base_for;
 	host->bump_for = biped_host_bump_for;
 	host->sidecar_made = biped_host_sidecar_made;
@@ -15996,6 +16318,29 @@ H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_ho
 	host->collision_convert = biped_host_collision_convert;
 	if (context->tags)
 		host->link = context->tags->link;
+}
+
+/* (piece J) a character's multipurpose map made again alone: name from its
+path ("h2\\characters\\bitmaps\\NAME multipurpose") */
+H2_ALIGN static long derived_biped_multipurpose(struct build *build, char const *path, unsigned long const *args)
+{
+	static char const prefix[] = "h2\\characters\\bitmaps\\", suffix[] = " multipurpose";
+	struct biped_host_context context;
+	struct h2_biped_host host;
+	char name[256];
+	size_t n = strlen(path);
+
+	if (n <= sizeof(prefix) - 1 + sizeof(suffix) - 1 || strncmp(path, prefix, sizeof(prefix) - 1) ||
+		strcmp(path + n - (sizeof(suffix) - 1), suffix))
+	{
+		return NONE;
+	}
+	snprintf(name, sizeof(name), "%.*s", (int)(n - (sizeof(prefix) - 1) - (sizeof(suffix) - 1)), path + sizeof(prefix) - 1);
+	memset(&context, 0, sizeof(context));
+	context.build = build;
+	biped_host_make(&host, &context);
+	host.sidecar_made = NULL;
+	return h2_biped_multipurpose_again(&host, name, args);
 }
 
 /* ---------- private code: the kit's data, only what the level plays */
@@ -18025,17 +18370,14 @@ H2_ALIGN static boolean level_make(
 	unsigned long scenario_root, instances_offset = 0;
 	/* (HALO_H2_TEXTURES_FROM_DAT=1: the bitmaps left in textures.dat, read
 	from there at load - their record, h2_texture_source.h) */
-	struct dat_record { long bitmap, kind; unsigned long reference, bytes, skip, kept, offset, sum; } *dat_records = NULL;
-	long dat_count = 0;
-	unsigned long dat_bytes = 0, dat_next = H2_TEXTURE_SOURCE_OFFSET_BASE, dat_table_offset = 0;
+	struct derived_list dl = { NULL, 0, H2_TEXTURE_SOURCE_OFFSET_BASE, NULL, 0, 0, 0, 0, 0 };
+	unsigned long dat_bytes = 0, dat_table_offset = 0;
 	boolean textures_from_dat = FALSE;
 	/* (HALO_H2_DERIVED_AT_LOAD=1: a shader's derived bitmaps made again at
 	load from the map, not written - their parameters after the record's
 	entries; each checked by making it so here first) */
 	boolean derived_at_load = FALSE;
-	unsigned char *derived_params = NULL;
-	unsigned long derived_params_bytes = 0, derived_bytes = 0, derived_check_us = 0, derived_maximum = 0;
-	long derived_count = 0, derived_refused = 0;
+	unsigned long derived_maximum = 0;
 	boolean ok = FALSE;
 	long i;
 	char why[H2_CACHE_WHY_SIZE];
@@ -18274,7 +18616,7 @@ H2_ALIGN static boolean level_make(
 	/* (bigger ones stay in the level: made at a miss during play, their
 	making's own memory - a 2.7 MB water ripple atlas - is more than the
 	Vita's C heap has to spare then; HALO_H2_DERIVED_MAXIMUM_KB) */
-	derived_maximum = (getenv("HALO_H2_DERIVED_MAXIMUM_KB") ? (unsigned long)atol(getenv("HALO_H2_DERIVED_MAXIMUM_KB")) : 512UL) * 1024UL;
+	derived_maximum = (getenv("HALO_H2_DERIVED_MAXIMUM_KB") ? (unsigned long)atol(getenv("HALO_H2_DERIVED_MAXIMUM_KB")) : 0UL) * 1024UL;
 	for (i = 0; i < build->bitmap_count && !stream->failed; i++)
 	{
 		struct bitmap *b = &build->bitmaps[i];
@@ -18321,72 +18663,36 @@ H2_ALIGN static boolean level_make(
 
 			if (tighten)
 				bitmap_made_tighten(b);
-			/* (a shader's derived bitmap: made again from the map at load -
-			if making it so here gives these very bytes) */
-			if (derived_at_load && b->recipe_shader_plus1 && !b->sidecar_bump_plus1 && b->pixels_size >= DERIVED_MINIMUM_BYTES &&
-				b->pixels_size <= derived_maximum && b->type == 0 && !b->derive_heavy)
+			/* (a derived bitmap - a shader's, a model's mask, a cut-out, a
+			character's map: made again from the map at load, if making it
+			so here gives these very bytes) */
+			if (derived_at_load && (b->recipe.kind_plus1 || b->recipe_shader_plus1) && !b->sidecar_bump_plus1 &&
+				b->pixels_size >= DERIVED_MINIMUM_BYTES && (!derived_maximum || b->pixels_size <= derived_maximum) &&
+				b->type == 0 && !(b->derive_heavy && derived_heavy_kept()))
 			{
 				unsigned long flags = (build->multiplayer ? DERIVED_MULTIPLAYER : 0) | (tighten ? DERIVED_TIGHTEN : 0);
-				unsigned long long checked = vita_host_time_us();
-				unsigned char *again = NULL;
-				unsigned long again_size = 0;
-				boolean same = derived_make(build->cache, flags, b->recipe_shader_plus1 - 1, b->path, &again, &again_size) &&
-					again_size == b->pixels_size && !memcmp(again, b->pixels, again_size);
+				struct derived_recipe recipe;
+				unsigned long offset = 0;
+				int recorded;
 
-				if (again)
-					free(again);
-				derived_check_us += (unsigned long)(vita_host_time_us() - checked);
-				if (!same)
-				{
-					derived_refused++;
-					if (getenv("HALO_H2_DERIVED_DEBUG"))
-						platform_log("h2 level: %s not made alike again from %s: kept in the level", b->path,
-							h2_cache_tag_name(build->cache, b->recipe_shader_plus1 - 1));
-				}
+				if (b->recipe.kind_plus1)
+					recipe = b->recipe;
 				else
 				{
-					struct dat_record *r = dat_records;
-					unsigned long path_bytes = (unsigned long)strlen(b->path) + 1;
-					unsigned long params_bytes = (H2_TEXTURE_SOURCE_DERIVED_PATH + path_bytes + 3) & ~3UL;
-					unsigned char *grown = realloc(derived_params, derived_params_bytes + params_bytes);
-
-					if (grown)
-						derived_params = grown;
-					if (grown && dat_count % 256 == 0)
-						r = realloc(dat_records, (size_t)(dat_count + 256) * sizeof(*dat_records));
-					if (!grown || !r)
-					{
-						build_fail(build, "the derived bitmaps' record cannot grow");
-						goto done;
-					}
-					dat_records = r;
-					memset(derived_params + derived_params_bytes, 0, params_bytes);
-					write32(derived_params + derived_params_bytes, flags);
-					write32(derived_params + derived_params_bytes + 4, (unsigned long)(b->recipe_shader_plus1 - 1));
-					snprintf((char *)derived_params + derived_params_bytes + H2_TEXTURE_SOURCE_DERIVED_MAP,
-						H2_TEXTURE_SOURCE_DERIVED_PATH - H2_TEXTURE_SOURCE_DERIVED_MAP, "%s", h2_cache_name(build->cache));
-					memcpy(derived_params + derived_params_bytes + H2_TEXTURE_SOURCE_DERIVED_PATH, b->path, path_bytes);
-					r = &dat_records[dat_count++];
-					r->bitmap = i;
-					r->kind = _h2_texture_source_derived;
-					r->reference = derived_params_bytes;   /* (its parameters' offset, from the parameters' start) */
-					r->bytes = params_bytes;
-					r->skip = 0;
-					r->kept = b->pixels_size;
-					r->offset = dat_next;
-					{
-						unsigned long k, sum = 2166136261UL;
-
-						for (k = 0; k < b->pixels_size; k++)
-							sum = (sum ^ b->pixels[k]) * 16777619UL;
-						r->sum = sum;
-					}
-					derived_params_bytes += params_bytes;
-					dat_next += (b->pixels_size + 511) & ~511UL;
-					derived_bytes += b->pixels_size;
-					derived_count++;
+					memset(&recipe, 0, sizeof(recipe));
+					recipe.kind_plus1 = _derived_recipe_shader + 1;
+					recipe.args[0] = (unsigned long)(b->recipe_shader_plus1 - 1);
+				}
+				recorded = derived_record(build, &dl, i, flags, &recipe, b->path, b->pixels, b->pixels_size, &offset);
+				if (recorded < 0)
+				{
+					build_fail(build, "the derived bitmaps' record cannot grow");
+					goto done;
+				}
+				if (recorded)
+				{
 					b->size = b->pixels_size;
-					b->file_offset = r->offset;
+					b->file_offset = offset;
 					free(b->pixels);
 					b->pixels = NULL;
 					continue;
@@ -18399,7 +18705,8 @@ H2_ALIGN static boolean level_make(
 			made_pixel_bytes += b->pixels_size;
 			made_pixel_count++;
 			if (getenv("HALO_H2_MADE_PIXELS"))
-				fprintf(stderr, "MADEPIX %lu %d %dx%d %s (shader %ld)\n", b->pixels_size, b->format, b->width, b->height, b->path, b->recipe_shader_plus1 - 1);
+				fprintf(stderr, "MADEPIX %lu %d %dx%d %s (shader %ld heavy %d type %d)\n", b->pixels_size, b->format, b->width, b->height,
+					b->path, b->recipe_shader_plus1 - 1, (int)b->derive_heavy, (int)b->type);
 			free(b->pixels);
 			b->pixels = NULL;
 			continue;
@@ -18425,25 +18732,25 @@ H2_ALIGN static boolean level_make(
 			{
 				struct dat_record *r;
 
-				if (dat_count % 256 == 0)
+				if (dl.count % 256 == 0)
 				{
-					r = realloc(dat_records, (size_t)(dat_count + 256) * sizeof(*dat_records));
+					r = realloc(dl.records, (size_t)(dl.count + 256) * sizeof(*dl.records));
 					if (!r)
 					{
 						build_fail(build, "the textures.dat record cannot grow");
 						window_free(p, 0);
 						goto done;
 					}
-					dat_records = r;
+					dl.records = r;
 				}
-				r = &dat_records[dat_count++];
+				r = &dl.records[dl.count++];
 				r->bitmap = i;
 				r->kind = _h2_texture_source_dat;
 				r->reference = original.reference;
 				r->bytes = original.size;
 				r->skip = b->dat_skip;
 				r->kept = got;
-				r->offset = dat_next;
+				r->offset = dl.next;
 				{
 					unsigned long k, sum = 2166136261UL;
 
@@ -18451,15 +18758,48 @@ H2_ALIGN static boolean level_make(
 						sum = (sum ^ p[k]) * 16777619UL;
 					r->sum = sum;
 				}
-				dat_next += (got + 511) & ~511UL;
+				dl.next += (got + 511) & ~511UL;
 				dat_bytes += got;
 				b->size = got;
 				b->file_offset = r->offset;
 				window_free(p, 0);
 				continue;
 			}
+			/* (one not as textures.dat has it - converted, reduced, a cube,
+			tinted: bitmap_pixels over its description made again at load,
+			if that gives these very bytes; not an effect's sheet, the
+			effects' own) */
+			if (derived_at_load && got >= DERIVED_MINIMUM_BYTES && !fx_sheet && !b->sidecar_bump_plus1 &&
+				(!derived_maximum || got <= derived_maximum) && !(textures_from_dat && b->dat_straight))
+			{
+				struct derived_recipe recipe;
+				unsigned long offset = 0;
+				int recorded;
+
+				derived_plain_describe(&original, limit, &recipe);
+				recorded = derived_record(build, &dl, i, 0, &recipe, b->path, p, got, &offset);
+				if (recorded < 0)
+				{
+					build_fail(build, "the derived bitmaps' record cannot grow");
+					window_free(p, 0);
+					goto done;
+				}
+				if (recorded)
+				{
+					b->size = got;
+					b->file_offset = offset;
+					window_free(p, 0);
+					continue;
+				}
+			}
 		}
 		b->size = got;
+		/* (HALO_H2_MADE_PIXELS: a Halo 2 bitmap written into the level - not
+		as textures.dat has it, or textures.dat off - and why) */
+		if (getenv("HALO_H2_MADE_PIXELS"))
+			fprintf(stderr, "PLAINPIX %lu %d %dx%d %s (type %d straight %d tile %d tint %04x alpha %d alpha_scale %.2f colour_scale %.2f "
+				"neutral %d fx %d)\n", got, b->format, b->width, b->height, b->path, (int)b->type, (int)b->dat_straight, (int)b->tile_u,
+				(unsigned)b->tint, (int)b->alpha, b->alpha_scale, b->colour_scale, (int)b->neutral, (int)fx_sheet);
 		/* (an effect sprite sheet's image read from textures.dat,
 		HALO_H2_EFFECTS_AT_LOAD: its pixels in the effects' pixel cache beside
 		the level, not its file - the same bytes, h2_effects.c) */
@@ -21742,16 +22082,16 @@ for their entries) */
 		stream_put(stream, tags.b.data, tags.b.size);
 	HEAP_SAMPLE();
 	/* (the textures.dat record: after the tags, named by the header) */
-	if (dat_count)
+	if (dl.count)
 	{
 		unsigned char entry[H2_TEXTURE_SOURCE_ENTRY_SIZE];
 		long k;
 
 		stream_pad(stream, 16);
 		dat_table_offset = stream_offset(stream);
-		for (k = 0; k < dat_count; k++)
+		for (k = 0; k < dl.count; k++)
 		{
-			struct dat_record const *r = &dat_records[k];
+			struct dat_record const *r = &dl.records[k];
 
 			write32(entry, tag_id(bitmap_first + r->bitmap));
 			write32(entry + 4, (unsigned long)r->kind);
@@ -21760,17 +22100,17 @@ for their entries) */
 			write32(entry + 16, r->sum);
 			/* (a derived one's parameters: their offset in the table) */
 			write32(entry + 20, r->kind == _h2_texture_source_derived ?
-				(unsigned long)dat_count * H2_TEXTURE_SOURCE_ENTRY_SIZE + r->reference : r->reference);
+				(unsigned long)dl.count * H2_TEXTURE_SOURCE_ENTRY_SIZE + r->reference : r->reference);
 			write32(entry + 24, r->bytes);
 			write32(entry + 28, r->skip);
 			stream_put(stream, entry, sizeof(entry));
 		}
-		if (derived_params_bytes)
-			stream_put(stream, derived_params, derived_params_bytes);
-		if (derived_count || derived_refused)
+		if (dl.params_bytes)
+			stream_put(stream, dl.params, dl.params_bytes);
+		if (dl.derived || dl.refused)
 			platform_log("h2 level: %ld derived bitmaps (%lu KB) made again from the map at load, not written (checked in %lu ms); "
-				"%ld not made alike, kept", derived_count, derived_bytes / 1024, derived_check_us / 1000, derived_refused);
-		platform_log("h2 level: %ld bitmaps (%lu KB) left in textures.dat, read from there at load", dat_count - derived_count,
+				"%ld not made alike, kept", dl.derived, dl.bytes / 1024, dl.check_us / 1000, dl.refused);
+		platform_log("h2 level: %ld bitmaps (%lu KB) left in textures.dat, read from there at load", dl.count - dl.derived,
 			dat_bytes / 1024);
 	}
 	/* the end: the last block, the checksum, then the header */
@@ -21815,8 +22155,8 @@ for their entries) */
 		fields.fx_count = vessel_first - fx_first;
 		fields.fx_reserve = fx_reserve;
 		fields.dat_table_offset = dat_table_offset;
-		fields.dat_count = (unsigned long)dat_count;
-		fields.dat_table_bytes = (unsigned long)dat_count * H2_TEXTURE_SOURCE_ENTRY_SIZE + derived_params_bytes;
+		fields.dat_count = (unsigned long)dl.count;
+		fields.dat_table_bytes = (unsigned long)dl.count * H2_TEXTURE_SOURCE_ENTRY_SIZE + dl.params_bytes;
 		level_header_write(header, &fields);
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
@@ -21836,10 +22176,10 @@ for their entries) */
 	ok = TRUE;
 
 done:
-	if (dat_records)
-		free(dat_records);
-	if (derived_params)
-		free(derived_params);
+	if (dl.records)
+		free(dl.records);
+	if (dl.params)
+		free(dl.params);
 	sidecar_end(build, output_path, ok);
 	/* (the effects' pixel cache: its header tied to the level's file, in place) */
 	if (fx_cache.file || fx_cache.temporary[0])

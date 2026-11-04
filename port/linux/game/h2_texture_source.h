@@ -74,10 +74,13 @@ enum
 	H2_TEXTURE_SOURCE_OFFSET_BASE = 0x40000000UL,
 	H2_TEXTURE_SOURCE_OFFSET_RANGE = 0x30000000UL,
 	/* a derived entry's parameters (its words 5 and 6: their offset in the
-	table and bytes): the flags, the shader's tag in the map, the map's name
-	(32 bytes), then the bitmap's path, NUL-terminated, padded to 4 */
+	table and bytes): the flags (the recipe's kind at bits 8-15), the
+	recipe's first argument (a shader's tag in the map), the map's name (32
+	bytes), its other 9 arguments, then the bitmap's path, NUL-terminated,
+	padded to 4 */
 	H2_TEXTURE_SOURCE_DERIVED_MAP = 8,
-	H2_TEXTURE_SOURCE_DERIVED_PATH = 40,
+	H2_TEXTURE_SOURCE_DERIVED_ARGS = 40,   /* (the recipe's arguments after its first: 9 words) */
+	H2_TEXTURE_SOURCE_DERIVED_PATH = 76,
 	/* (textures.dat's chunks inflate to this each, the last to the rest) */
 	H2_TEXTURE_SOURCE_CHUNK_BYTES = 0x40000
 };
