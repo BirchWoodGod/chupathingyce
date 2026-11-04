@@ -651,6 +651,11 @@ struct build
 	unsigned long sidecar_recipe_flags;
 	long sidecar_direct_refused;
 	boolean derived_sidecar;
+	/* (a direct level made without its checks - every load's, the compare
+	tools prove the make: no remake-and-compare of a derived bitmap, no sums
+	of the pixels; HALO_H2_DAT_VERIFY=1 or HALO_H2_DIRECT_CHECK=1 brings both
+	back) */
+	boolean direct_unverified;
 	struct h2_level_build_result *result;
 	/* (the BSP's breakable panes: breakables_read) */
 	unsigned long breakables_sbsp;
@@ -4354,6 +4359,14 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 				}
 				swizzle_into(swizzled, sky, AZ, EL, 4);
 				*reflection = bitmap_made(build, "h2\\bitmaps\\water sky", AZ, EL, 11, 0, 0, swizzled, (unsigned long)AZ * EL * 4);
+				/* (baked from the level's sky, which its shader's recipe alone
+				does not see: never made again at load - kept in the level, so a
+				direct level made without its checks has it right) */
+				if (*reflection != NONE)
+				{
+					memset(&build->bitmaps[*reflection].recipe, 0, sizeof(build->bitmaps[*reflection].recipe));
+					build->bitmaps[*reflection].recipe_shader_plus1 = 0;
+				}
 				swizzled = NULL;
 				build->water_sky_equirect = *reflection != NONE;
 			}
@@ -15952,8 +15965,9 @@ H2_ALIGN static int derived_record(struct build *build, struct derived_list *dl,
 	unsigned long long checked = vita_host_time_us();
 	unsigned char *again = NULL;
 	unsigned long again_size = 0;
-	boolean same = derived_make(build->cache, flags, recipe, path, &again, &again_size) && again_size == size &&
-		!memcmp(again, pixels, size);
+	/* (a direct level's: taken as made alike unless verifying) */
+	boolean same = build->direct_unverified || (derived_make(build->cache, flags, recipe, path, &again, &again_size) &&
+		again_size == size && !memcmp(again, pixels, size));
 	struct dat_record *r = dl->records;
 	unsigned long path_bytes = (unsigned long)strlen(path) + 1;
 	unsigned long params_bytes = (H2_TEXTURE_SOURCE_DERIVED_PATH + path_bytes + 3) & ~3UL;
@@ -15995,6 +16009,8 @@ H2_ALIGN static int derived_record(struct build *build, struct derived_list *dl,
 	r->skip = 0;
 	r->kept = size;
 	r->offset = dl->next;
+	r->sum = 0;
+	if (!build->direct_unverified)
 	{
 		unsigned long sum = 2166136261UL;
 
@@ -18874,8 +18890,17 @@ H2_ALIGN static boolean level_make(
 	}
 	if (sink->kind == _level_sink_file)
 		sidecar_begin(build, output_path);
+	/* (a direct level: no checks at every load unless verifying) */
+	if (sink->kind == _level_sink_direct)
+	{
+		char const *verify = getenv("HALO_H2_DAT_VERIFY"), *check = getenv("HALO_H2_DIRECT_CHECK");
+
+		build->direct_unverified = !(verify && atoi(verify) != 0) && !(check && !strcmp(check, "1"));
+	}
 	/* (a direct level on the PC tier: its sidecar's entries in memory, their
 	pixels the texture source's, made again at full size on demand) */
+	if (sink->kind == _level_sink_file)
+		;
 	else if (h2_texture_sidecar_enabled() && h2_cache_is_mcc(build->cache))
 	{
 		build->sidecar_direct = &dl;
@@ -19129,6 +19154,8 @@ H2_ALIGN static boolean level_make(
 				r->skip = b->dat_skip;
 				r->kept = got;
 				r->offset = dl.next;
+				r->sum = 0;
+				if (!build->direct_unverified)
 				{
 					unsigned long k, sum = 2166136261UL;
 
