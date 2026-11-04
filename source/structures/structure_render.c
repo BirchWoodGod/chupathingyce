@@ -1026,13 +1026,24 @@ static void structure_render_world_pass(
 					begin_lightmap(h2_world_atlas_bitmap(atlas));
 				begun = TRUE;
 			}
-			triangles_index = rasterizer_dynamic_triangles_new(group->triangle_count);
+			/* (once a frame: a run's triangles drawn by each pass from the
+			same buffer - a buffer a pass, the frame's 65536 ran out by the
+			fog pass, and the world drew no fog) */
+			if (group->triangles_frame != render.frame_index + 1)
+			{
+				group->triangles_frame = render.frame_index + 1;
+				group->triangles_index = rasterizer_dynamic_triangles_new(group->triangle_count);
+				if (group->triangles_index != NONE)
+				{
+					triangles = rasterizer_dynamic_triangles_lock(group->triangles_index);
+					if (triangles)
+						csmemcpy(triangles, group->triangles, group->triangle_count * 6);
+					rasterizer_dynamic_triangles_unlock(group->triangles_index);
+				}
+			}
+			triangles_index = group->triangles_index;
 			if (triangles_index == NONE)
 				continue;
-			triangles = rasterizer_dynamic_triangles_lock(triangles_index);
-			if (triangles)
-				csmemcpy(triangles, group->triangles, group->triangle_count * 6);
-			rasterizer_dynamic_triangles_unlock(triangles_index);
 			draw_triangles(shader_definition_get(group->shader_tag), 0, triangles_index, 0, group->triangle_count,
 				group->buffers);
 		}

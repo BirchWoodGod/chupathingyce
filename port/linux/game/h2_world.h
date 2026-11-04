@@ -33,6 +33,10 @@ struct h2_world_group
 	unsigned char *lightmap_vertices;
 	/* (the renderer's) the two buffers, as a structure material's */
 	struct vertex_buffer *buffers;
+	/* (the renderer's) its triangles in the frame's dynamic triangles, made
+	once a frame and drawn by every pass, as the view's surfaces' are */
+	long triangles_index;
+	long triangles_frame;
 };
 
 /* HALO_H2_NATIVE_BSP=1 */
