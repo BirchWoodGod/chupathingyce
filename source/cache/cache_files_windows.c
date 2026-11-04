@@ -496,6 +496,176 @@ static void cache_file_header_name_as_file(
 
 static struct cache_file_runtime_globals cache_file_globals;
 
+#ifdef HALO_LINUX
+/* ---------- (port) a made Halo 2 level read in place
+
+A map of the Xbox's kind is copied, inflated, into a cache file (z:\cacheNNN.map)
+before it is played. A Halo 2 level made by Setup or the game (h2_level.c)
+is one such map, of 160-185 MB for a campaign level: on the Vita's memory
+card, read at ~13 MB/s and written far slower, the copy is the 200 s of
+nothing 5ackwood's Cairo Station showed before "new map: loading" (Nov 3
+2026), and again whenever the two campaign slots turn over (a third level
+played). A made level's body is a zlib stream of stored blocks, each
+0xFFFF bytes behind a 5-byte head (h2_level.c's stream_flush): an offset in
+the inflated map is an arithmetic offset in the file. So a cache slot takes
+the level's own file (read-only) in place of its copy, as the dedicated
+server's shared copies are attached, and the cache file thread reads it
+block by block. The slot's own cache file is kept for the next map copied
+into it. HALO_H2_LEVEL_IN_PLACE=0: copied as before. */
+static struct
+{
+	boolean attached;
+	HANDLE own_file;
+	long file_length; /* the inflated map's, from its header */
+} in_place_slots[NUMBER_OF_CACHED_MAP_FILES];
+/* (a precache that attached a level: over at once, nothing was copied) */
+static boolean in_place_pending;
+
+enum
+{
+	IN_PLACE_HEADER_SIZE = 0x800,
+	IN_PLACE_STREAM_HEAD = 2,
+	IN_PLACE_BLOCK_HEAD = 5,
+	IN_PLACE_BLOCK = 0xFFFF,
+	IN_PLACE_TAIL = 4,
+};
+
+boolean h2_level_header_is_made(unsigned char const *header);
+
+static boolean in_place_wanted(
+	void)
+{
+	static int enabled = -1;
+
+	if (enabled < 0)
+		enabled = !getenv("HALO_H2_LEVEL_IN_PLACE") || atoi(getenv("HALO_H2_LEVEL_IN_PLACE")) != 0;
+	return enabled;
+}
+
+/* the slot's own cache file again */
+static void in_place_detach(
+	short map_file_index)
+{
+	struct cached_map_file *map_file = cached_map_file_get(map_file_index);
+
+	if (!in_place_slots[map_file_index].attached)
+		return;
+	CloseHandle(map_file->file);
+	map_file->file = in_place_slots[map_file_index].own_file;
+	in_place_slots[map_file_index].attached = FALSE;
+	in_place_slots[map_file_index].own_file = INVALID_HANDLE_VALUE;
+	memset(&map_file->header, 0, sizeof(struct cache_file_header));
+}
+
+/* the slot holds the level file at `path`, whose header (read already) is
+`header`: TRUE with it attached; FALSE, the slot as it was, when the file is
+not a made level stored as h2_level.c's writer stores one (copied then) */
+static boolean in_place_attach(
+	short map_file_index,
+	char const *path,
+	struct cache_file_header const *header)
+{
+	struct cached_map_file *map_file = cached_map_file_get(map_file_index);
+	unsigned char head[IN_PLACE_STREAM_HEAD + IN_PLACE_BLOCK_HEAD];
+	unsigned long bytes_read = 0, size, length, blocks, expected;
+	OVERLAPPED overlapped;
+	SYSTEMTIME system_time;
+	HANDLE file;
+
+	if (!in_place_wanted() || !h2_level_header_is_made((unsigned char const *)header) ||
+		header->file_length <= IN_PLACE_HEADER_SIZE)
+		return FALSE;
+	file = CreateFileA(path, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return FALSE;
+	memset(&overlapped, 0, sizeof(overlapped));
+	overlapped.Offset = IN_PLACE_HEADER_SIZE;
+	length = (unsigned long)header->file_length - IN_PLACE_HEADER_SIZE;
+	blocks = length / IN_PLACE_BLOCK + 1;
+	expected = IN_PLACE_HEADER_SIZE + IN_PLACE_STREAM_HEAD + blocks * IN_PLACE_BLOCK_HEAD + length + IN_PLACE_TAIL;
+	size = GetFileSize(file, NULL);
+	if (!ReadFile(file, head, sizeof(head), &bytes_read, &overlapped) || bytes_read != sizeof(head) ||
+		head[0] != 0x78 || head[1] != 0x01 || (head[2] != 0 && head[2] != 1) ||
+		(unsigned long)(head[3] | (head[4] << 8)) != (unsigned long)(~(head[5] | (head[6] << 8)) & 0xFFFF) ||
+		(unsigned long)(head[3] | (head[4] << 8)) != (length >= IN_PLACE_BLOCK ? IN_PLACE_BLOCK : length) ||
+		size != expected)
+	{
+		platform_log("map cache: %s is not stored as a made level (%lu bytes, %lu expected): copied into the cache file",
+			path, size, expected);
+		CloseHandle(file);
+		return FALSE;
+	}
+	in_place_slots[map_file_index].attached = TRUE;
+	in_place_slots[map_file_index].own_file = map_file->file;
+	in_place_slots[map_file_index].file_length = header->file_length;
+	map_file->file = file;
+	memcpy(&map_file->header, header, sizeof(struct cache_file_header));
+	/* (newest, for the slots' turns: cached_map_files_find_free_map) */
+	GetSystemTime(&system_time);
+	SystemTimeToFileTime(&system_time, &map_file->last_modification_date);
+	platform_log("map cache: %s read in place (%ld bytes, cache file %d; no copy)", path, header->file_length,
+		(int)map_file_index);
+	return TRUE;
+}
+
+/* a read of the inflated map at `offset`, from the stored blocks; what lies
+past the map's end is zeroed (a read rounded up to the sector) */
+static boolean in_place_read(
+	short map_file_index,
+	void *buffer,
+	long size,
+	long offset)
+{
+	HANDLE file = cached_map_file_get(map_file_index)->file;
+	long file_length = in_place_slots[map_file_index].file_length;
+	unsigned char *out = buffer;
+	long end = offset + size;
+	unsigned long long started = halo_load_profile_now();
+
+	if (end > file_length)
+	{
+		if (offset < file_length)
+			memset(out + (file_length - offset), 0, (size_t)(end - file_length));
+		else
+			memset(out, 0, (size_t)size);
+		end = file_length;
+	}
+	while (offset < end)
+	{
+		OVERLAPPED overlapped;
+		unsigned long n, done = 0, position;
+
+		if (offset < IN_PLACE_HEADER_SIZE)
+		{
+			n = (unsigned long)MIN(IN_PLACE_HEADER_SIZE - offset, end - offset);
+			position = (unsigned long)offset;
+		}
+		else
+		{
+			unsigned long u = (unsigned long)(offset - IN_PLACE_HEADER_SIZE);
+			unsigned long block = u / IN_PLACE_BLOCK, within = u % IN_PLACE_BLOCK;
+
+			n = (unsigned long)MIN((long)(IN_PLACE_BLOCK - within), end - offset);
+			position = IN_PLACE_HEADER_SIZE + IN_PLACE_STREAM_HEAD + block * (IN_PLACE_BLOCK_HEAD + IN_PLACE_BLOCK) +
+				IN_PLACE_BLOCK_HEAD + within;
+		}
+		memset(&overlapped, 0, sizeof(overlapped));
+		overlapped.Offset = position;
+		if (!ReadFile(file, out, n, &done, &overlapped) || done != n)
+		{
+			error(_error_silent, "map cache: the level's read of %lu bytes at %lu failed (%lu read, error %lu)", n,
+				position, done, (unsigned long)GetLastError());
+			halo_load_profile_add(_halo_load_cache_read_other, started, (unsigned long long)size);
+			return FALSE;
+		}
+		out += n;
+		offset += (long)n;
+	}
+	halo_load_profile_add(_halo_load_cache_read_other, started, (unsigned long long)size);
+	return TRUE;
+}
+#endif
+
 #ifdef HALO_DEDICATED_SERVER
 /* ---------- (port) the dedicated server's shared map cache
 
@@ -934,7 +1104,7 @@ boolean cache_files_precache_copy_progress(
 	}
 	if (progress)
 	{
-		*progress = cache_copy_progress();
+		*progress = in_place_pending ? 1.0f : cache_copy_progress();
 	}
 	return TRUE;
 }
@@ -979,6 +1149,7 @@ boolean cache_files_forget_cached_map(
 		return FALSE;
 	}
 	__atomic_add_fetch(&cached_map_file_generations[map_file_index], 1, __ATOMIC_ACQ_REL);
+	in_place_detach(map_file_index);
 	memset(&cached_map_file_get(map_file_index)->header, 0, sizeof(struct cache_file_header));
 	error(_error_silent, "cache partition: the copy of '%s' (cache file %d) is forgotten", name, map_file_index);
 
@@ -1263,8 +1434,9 @@ boolean cache_files_precache_map_begin(
 
 #ifdef HALO_LINUX
 			/* (another copy into it: the scene packs' builder reading the
-			last one stops) */
+			last one stops; a level attached to it, let go) */
 			__atomic_add_fetch(&cached_map_file_generations[map_file_index], 1, __ATOMIC_ACQ_REL);
+			in_place_detach(map_file_index);
 #endif
 			memset(
 				&map_file->header,
@@ -1281,6 +1453,15 @@ boolean cache_files_precache_map_begin(
 				sizeof(cache_file_globals.copying_to_map_file_name) - 1);
 			cache_file_globals.copying_to_map_file_name[
 				sizeof(cache_file_globals.copying_to_map_file_name) - 1] = 0;
+#ifdef HALO_LINUX
+			/* (a made Halo 2 level: its own file in the slot, no copy) */
+			cache_file_get_map_path(cache_map_name, path);
+			if (in_place_attach(map_file_index, path, &header))
+			{
+				in_place_pending = TRUE;
+				return TRUE;
+			}
+#endif
 #ifdef HALO_DEDICATED_SERVER
 			/* (the shared map cache's copy, attached, built or waited for) */
 			if (shared_precache_begin(map_file_index, &header, copy_map))
@@ -1354,6 +1535,16 @@ void cache_files_precache_map_end(
 		"c:\\halo\\SOURCE\\cache\\cache_files_windows.c",
 		1031,
 		cache_file_globals.copy_in_progress);
+#ifdef HALO_LINUX
+	/* (a level attached in place: nothing was copied, no memory taken) */
+	if (in_place_pending)
+	{
+		in_place_pending = FALSE;
+		cache_file_globals.copy_in_progress = FALSE;
+		cache_file_globals.copying_to_map_file_index = NONE;
+		return;
+	}
+#endif
 #ifdef HALO_DEDICATED_SERVER
 	if (shared_precache_end())
 	{
@@ -1412,6 +1603,12 @@ void cache_files_precache_map_queue_end(
 		"c:\\halo\\SOURCE\\cache\\cache_files_windows.c",
 		1022,
 		cache_file_globals.copy_in_progress);
+#ifdef HALO_LINUX
+	if (in_place_pending)
+	{
+		return;
+	}
+#endif
 	cache_copy_queue_end();
 
 	return;
@@ -1519,6 +1716,11 @@ FILE *cache_files_cached_copy_open(
 		return NULL;
 	}
 #endif
+	/* (a level read in place: its slot's cache file does not hold it) */
+	if (in_place_slots[map_file_index].attached)
+	{
+		return NULL;
+	}
 	generation = __atomic_load_n(&cached_map_file_generations[map_file_index], __ATOMIC_ACQUIRE);
 	*token = ((unsigned long)map_file_index << 24) | (generation & 0xFFFFFF);
 	cached_map_file_get_path(map_file_index, path);
@@ -1817,6 +2019,13 @@ short cache_files_precache_map_status(
 		"c:\\halo\\SOURCE\\cache\\cache_files_windows.c",
 		984,
 		cache_file_globals.copy_in_progress);
+#ifdef HALO_LINUX
+	if (in_place_pending)
+	{
+		*progress = 1.0f;
+		return _cached_map_file_success;
+	}
+#endif
 #ifdef HALO_DEDICATED_SERVER
 	if (shared_precache.state == _shared_precache_waiting)
 	{
@@ -2264,6 +2473,23 @@ static void cache_file_windows_thread_proc(
 			}
 #endif
 
+#ifdef HALO_LINUX
+			/* (a made Halo 2 level read in place: from its stored blocks,
+			here, and done) */
+			if (in_place_slots[cache_file_globals.open_map_file_index].attached)
+			{
+				boolean read;
+
+				best_request->running = TRUE;
+				read = in_place_read(cache_file_globals.open_map_file_index, best_request->buffer, best_request->size,
+					(long)best_request->overlapped.Offset);
+				__atomic_store_n((volatile boolean *)best_request->overlapped.hEvent, read ? TRUE : _cache_file_read_failed,
+					__ATOMIC_RELEASE);
+				best_request->running = FALSE;
+				__atomic_store_n(&best_request->pending, FALSE, __ATOMIC_RELEASE);
+				continue;
+			}
+#endif
 			file = cached_map_file_get_handle(cache_file_globals.open_map_file_index);
 			match_assert(
 				"c:\\halo\\SOURCE\\cache\\cache_files_windows.c",
@@ -2872,6 +3098,9 @@ static struct cached_map_file *cached_map_file_get(
 static void cached_map_file_invalidate(
 	short map_file_index)
 {
+#ifdef HALO_LINUX
+	in_place_detach(map_file_index);
+#endif
 	cached_map_file_get(map_file_index)->file = INVALID_HANDLE_VALUE;
 
 	return;
