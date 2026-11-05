@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """What is already there: the Vita asked over FTP (fakes.MiniVita) for the
 app and its version, the shader compiler, Halo CE's game files in either
-layout, Halo 2's levels in their old and new folders against the manifest;
+layout, Halo 2's MCC maps in halo2/maps;
 this PC's install record; and the window's What Is There page, which does
 only what is missing."""
 
@@ -128,46 +128,52 @@ def test_halo_ce_from_mcc_is_read_in_its_own_layout(tmp_path):
     assert "mcc/halo1/sound/pc/sounds_adpcm.fsb" in ce.good and "bitmaps.map" in ce.good
 
 
-def test_halo_2_levels_in_both_folders_against_the_manifest(tmp_path):
-    """Zanzibar in the old folder with this builder's stamp: good; Lockout
-    in the game's own folder with another stamp: out of date; Ivory Tower
-    not there: missing. The kit and the sound files are looked for too."""
+def test_halo_2_maps_in_halo2_maps(tmp_path):
+    """Halo 2 is there when MCC's maps are in halo2/maps: Zanzibar there and
+    the output folder's size: good; Lockout there at another size: out of
+    date; Ivory Tower not there: missing. The shared maps and the sound
+    files are looked for too. An earlier Setup's halo2/levels, and Halo 2
+    maps in Halo CE's maps/, do not count."""
     vita = str(tmp_path / "vita")
     install_app(vita)
     install_xbox_layout(vita)
-    old = VITA_GAME + hcv.STAGING_H2_LEVELS
-    new = VITA_GAME + ("halo2", "levels")
-    for suffix in hcv.H2_LEVEL_SUFFIXES:
-        write(vita, old + ("zanzibar" + suffix,), b"z")
-        write(vita, new + ("lockout" + suffix,), b"l")
-    write(vita, old + ("h2kit.pack",), b"kit")
-    write(vita, old + ("emblems.h2emblem",), b"e")
-    write(vita, VITA_GAME + ("maps", "zanzibar.map"), b"mcc zanzibar")
-    write(vita, VITA_GAME + ("halo2", "maps", "lockout.map"), b"mcc lockout")
-    write(vita, VITA_GAME + ("maps", "sounds_en.dat"), b"sounds")
-    stamp = "1.2.0|v3|100|en|mcc"
-    write(vita, old + (hcv.H2_MANIFEST,), hcv.manifest_text({
-        "ux0:data/project-ark/saves/t/h2/zanzibar.h2menu": ("0" * 64, 1, stamp)}))
-    write(vita, new + (hcv.H2_MANIFEST,), hcv.manifest_text({
-        "ux0:data/project-ark/halo2/levels/lockout.h2menu": ("1" * 64, 1, "1.1.9|v1|100|en|mcc")}))
+    maps = VITA_GAME + ("halo2", "maps")
+    for stem in ("zanzibar", "lockout", "shared", "mainmenu"):
+        write(vita, maps + (stem + ".map",), b"mcc " + stem.encode())
+    write(vita, maps + ("sounds_en.dat",), b"sounds")
+    write(vita, VITA_GAME + ("maps", "coagulation.map"), b"old place")
+    for name in ("cyclotron.map", "cyclotron.h2menu", "h2kit.pack", "emblems.h2emblem"):
+        write(vita, VITA_GAME + ("halo2", "levels", name), b"old level")
+    out = tmp_path / "out"
+    (out / "halo2" / "maps").mkdir(parents=True)
+    (out / "halo2" / "maps" / "zanzibar.map").write_bytes(b"mcc zanzibar")
+    (out / "halo2" / "maps" / "lockout.map").write_bytes(b"mcc lockout, updated")
     levels = {level.file: level for level in hcv.h2_levels()}
-    wanted = [(levels["zanzibar"], stamp), (levels["lockout"], stamp), (levels["cyclotron"], stamp)]
+    wanted = [levels["zanzibar"], levels["lockout"], levels["cyclotron"]]
     with fakes.MiniVita(vita) as server:
         client = connected(server)
-        found = hcv.vita_status(client, "", wanted)
+        found = hcv.vita_status(client, str(out), wanted)
         plain = hcv.vita_status(client)
     h2 = found["halo-2"]
     assert h2.found and h2.state == "fix"
-    assert h2.good == ["h2kit.pack", "emblems.h2emblem", "Zanzibar"]
+    assert h2.good == ["shared.map", "mainmenu.map", "Zanzibar"]
     assert h2.outdated == ["Lockout"] and h2.missing == ["Ivory Tower"]
     assert h2.line() == "Installed, 2 files missing or out of date: will fix"
-    # (no stamp known: a level there is taken as good)
+    # (a mission wanted: single_player_shared.map too)
     with fakes.MiniVita(vita) as server:
-        unstamped = hcv.vita_status(connected(server), "", [(levels["lockout"], "")])["halo-2"]
-    assert unstamped.good[-1] == "Lockout" and unstamped.state == "good"
+        mission = hcv.vita_status(connected(server), "", [levels["03a_oldmombasa"]])["halo-2"]
+    assert mission.missing == ["single_player_shared.map", "Outskirts"]
     # (asked for nothing: how many maps are there, for the games page)
     assert plain["halo-2"].found and plain["halo-2"].notes == ["Halo 2 maps on the Vita: 2."]
     assert plain["halo-2"].state == "good"
+    # (levels alone, an earlier Setup's, and no MCC maps in halo2/maps: Halo 2 is not there)
+    bare = str(tmp_path / "bare")
+    install_app(bare)
+    for name in ("zanzibar.map", "zanzibar.h2menu", "h2kit.pack"):
+        write(bare, VITA_GAME + ("halo2", "levels", name), b"old level")
+    write(bare, VITA_GAME + ("maps", "zanzibar.map"), b"mcc zanzibar, old place")
+    with fakes.MiniVita(bare) as server:
+        assert not hcv.vita_status(connected(server))["halo-2"].found
 
 
 def test_pc_status_reads_the_install_record(tmp_path):
@@ -189,26 +195,21 @@ def test_the_window_does_only_what_is_missing(root, tmp_path, monkeypatch):
     one of them there: the page says so per game, Halo CE's steps are left
     out, and Halo 2's plan keeps the map that is missing."""
     from test_flow import advance, checks, complaints, radios, texts
-    from test_h2 import FakeRunner, MCC_PARTS, builder_name, make_builder, make_h2
+    from test_h2 import MCC_PARTS, make_h2
     complaints(monkeypatch)
     library = tmp_path / "SteamLibrary"
     make_h2(str(library.joinpath(*MCC_PARTS)))
     fakes.make_mcc(str(library.joinpath(*MCC_PARTS)))
     monkeypatch.setattr(hcv, "steam_library_folders", lambda: [str(library)])
-    builder = make_builder(str(tmp_path / builder_name()))
-    monkeypatch.setattr(hcv, "run_h2_builder", FakeRunner())
     vita = str(tmp_path / "vita")
     install_app(vita, hcv.app_version_of(hcv.VERSION))
     install_xbox_layout(vita)
-    old = VITA_GAME + hcv.STAGING_H2_LEVELS
-    for suffix in hcv.H2_LEVEL_SUFFIXES:
-        write(vita, old + ("zanzibar" + suffix,), b"z")
-    for name in hcv.H2_KIT_FILES:
-        write(vita, old + (name,), b"k")
-    write(vita, VITA_GAME + ("maps", "zanzibar.map"), b"mcc zanzibar")
-    write(vita, VITA_GAME + ("maps", "sounds_en.dat"), b"sounds")
+    for stem in ("zanzibar", "shared", "mainmenu"):
+        write(vita, VITA_GAME + ("halo2", "maps", stem + ".map"), b"mcc " + stem.encode())
+    write(vita, VITA_GAME + ("halo2", "maps", "sounds_en.dat"), b"sounds")
     with fakes.MiniVita(vita) as server:
         window = hcv.InstallerWindow(root, str(tmp_path / "out"))
+        window.vita_target.set("stable")  # (the stable app, HCEV00001, is the one installed here)
         advance(window, root, "license")
         window.accepted.set("yes")
         advance(window, root, "game")
@@ -220,7 +221,6 @@ def test_the_window_does_only_what_is_missing(root, tmp_path, monkeypatch):
             if level.file in ("zanzibar", "lockout"):
                 window.h2_list.selection_set(index)
         window.h2_selection_changed()
-        window.h2_builder.set(builder)
         advance(window, root, "destination")
         window.host.set("127.0.0.1:%d" % server.port)
         window.h2_space_ok.set(True)
@@ -241,12 +241,12 @@ def test_the_window_does_only_what_is_missing(root, tmp_path, monkeypatch):
         assert hcv.load_settings()["vita_host"] == "127.0.0.1:%d" % server.port
         advance(window, root, "ready")
         summary = "\n".join(window.summary())
-        assert "Halo: Combat Evolved: Installed, all good" in summary and "Halo 2 maps to make: 1 (the Vita has Zanzibar)" in summary
+        assert "Halo: Combat Evolved: Installed, all good" in summary and "Halo 2 maps to copy: 1 (the Vita has Zanzibar)" in summary
         tasks = window.vita_tasks()
         names = [task.label for task in tasks]
         assert "Copying the game files from MCC" not in names and "Sending the game package to the Vita" not in names
         assert names[-1] == "Sending the files to the Vita" and names[0] == "Copying Halo 2's files from MCC"
-        assert any("Halo 2 maps to make: 1 of 2" in line for line in window.log_lines)
+        assert any("Halo 2 maps to copy: 1 of 2" in line for line in window.log_lines)
         # (Halo 2 unticked for the fix: nothing is left to do)
         window.fix["halo-2"].set(False)
         assert [task.label for task in window.vita_tasks()] == ["Nothing to do: everything is there"]
@@ -260,15 +260,16 @@ def test_the_games_page_pre_ticks_what_the_last_vita_has(root, tmp_path, monkeyp
     vita = str(tmp_path / "vita")
     install_app(vita, "01.11")
     install_xbox_layout(vita, skip=("c10.map",))
-    old = VITA_GAME + hcv.STAGING_H2_LEVELS
-    for suffix in hcv.H2_LEVEL_SUFFIXES:
-        write(vita, old + ("zanzibar" + suffix,), b"z")
-    for name in hcv.H2_KIT_FILES:
-        write(vita, old + (name,), b"k")
-    write(vita, VITA_GAME + ("maps", "sounds_en.dat"), b"sounds")
+    for stem in ("zanzibar", "shared", "mainmenu"):
+        write(vita, VITA_GAME + ("halo2", "maps", stem + ".map"), b"mcc " + stem.encode())
+    write(vita, VITA_GAME + ("halo2", "maps", "sounds_en.dat"), b"sounds")
     with fakes.MiniVita(vita) as server:
         hcv.save_settings({"vita_host": "127.0.0.1:%d" % server.port})
-        window = hcv.InstallerWindow(root, str(tmp_path / "out"))
+        hcv.VITA_TARGET_DEFAULT, default = "stable", hcv.VITA_TARGET_DEFAULT  # (the start's probe: the stable app's)
+        try:
+            window = hcv.InstallerWindow(root, str(tmp_path / "out"))
+        finally:
+            hcv.VITA_TARGET_DEFAULT = default
         assert window.host.get() == "127.0.0.1:%d" % server.port
         advance(window, root, "license")
         window.accepted.set("yes")

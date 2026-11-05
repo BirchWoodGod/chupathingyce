@@ -383,6 +383,21 @@ static boolean hex_digest(char const *path, unsigned long long size, int game, u
 	return TRUE;
 }
 
+/* Setup's h2-manifest.txt: halo2/maps' (Setup writes it there), else an
+earlier Setup's beside its levels (halo2/levels, t:\\h2) */
+static boolean find_manifest(char places[4][512], int count, char *path, size_t size)
+{
+	char maps[1][512];
+
+	if (count > 2)
+	{
+		snprintf(maps[0], sizeof(maps[0]), "%s", places[2]);
+		if (find_file(maps, 1, "h2-manifest.txt", path, size))
+			return TRUE;
+	}
+	return find_file(places, count, "h2-manifest.txt", path, size);
+}
+
 /* Halo 2's levels against the manifest and the builder's stamp */
 static void scan_levels(int game)
 {
@@ -396,15 +411,15 @@ static void scan_levels(int game)
 	int pass;
 
 	halo2_places(places, &place_count);
-	if (!find_file(places, place_count, "h2-manifest.txt", manifest_path, sizeof(manifest_path)))
+	if (!find_manifest(places, place_count, manifest_path, sizeof(manifest_path)))
 	{
 		platform_log("game manager: no h2-manifest.txt: the levels are checked by size and stamp");
 	}
-	manager.games[game].manifest_used = find_file(places, place_count, "h2-manifest.txt", manifest_path, sizeof(manifest_path));
+	manager.games[game].manifest_used = find_manifest(places, place_count, manifest_path, sizeof(manifest_path));
 	/* two passes: the sizes first (the progress's total), then the hashes */
 	for (pass = 0; pass < 2; pass++)
 	{
-		manifest_length = find_file(places, place_count, "h2-manifest.txt", manifest_path, sizeof(manifest_path)) ?
+		manifest_length = find_manifest(places, place_count, manifest_path, sizeof(manifest_path)) ?
 			host_read_start(manifest_path, manifest_text, sizeof(manifest_text) - 1) : 0;
 		if (manifest_length < 0)
 			manifest_length = 0;
@@ -464,7 +479,9 @@ static void scan_levels(int game)
 			}
 		}
 	}
-	/* the levels' builder stamps (a level made by an older builder is made again) */
+	/* levels the builder of earlier insiders made (halo2/levels): no longer
+	used - each level is made as it loads from MCC's map, with no file -, so
+	every one is out of date, to be deleted for its room */
 	{
 		int index, found_places;
 
@@ -496,7 +513,6 @@ static void scan_levels(int game)
 					h2_level_header_is_made(level_header))
 				{
 					checked++;
-					if (!h2_level_header_stamp_current(level_header))
 					{
 						pthread_mutex_lock(&manager.lock);
 						if (level_outdated < 24)
@@ -631,7 +647,8 @@ void game_manager_get(int game, struct game_manager_game *out)
 
 int game_manager_delete_outdated(void)
 {
-	static char const *const extensions[] = { ".map", ".h2hud", ".h2menu", ".h2rec", ".texcache", ".made" };
+	/* (every file the level builder of 1.2.0's insiders left beside a level) */
+	static char const *const extensions[] = { ".map", ".h2hud", ".h2menu", ".h2art", ".h2rec", ".texcache", ".fxcache", ".made" };
 	int index, extension, deleted = 0;
 
 	pthread_mutex_lock(&manager.lock);
@@ -648,6 +665,6 @@ int game_manager_delete_outdated(void)
 	}
 	manager.games[_game_manager_halo2].outdated_levels = 0;
 	pthread_mutex_unlock(&manager.lock);
-	platform_log("game manager: %d out-of-date Halo 2 levels deleted: they are made again as they are chosen", deleted);
+	platform_log("game manager: %d old Halo 2 level files deleted: each level is made as it loads", deleted);
 	return deleted;
 }

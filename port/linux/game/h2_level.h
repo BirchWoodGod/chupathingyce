@@ -69,17 +69,17 @@ enum
 	flip this 0 to 1 when the first-person weapon fix lands and the A/B holds */
 	H2_LEVEL_MODELS_AT_LOAD_DEFAULT = 0,
 	H2_LEVEL_KIT_AT_LOAD_DEFAULT = 0,       /* HALO_H2_KIT_AT_LOAD: the kit's tags filled from h2kit.pack (A/B of this lane pending) */
-	H2_LEVEL_HUD_AT_LOAD_DEFAULT = 0,       /* HALO_H2_HUD_AT_LOAD: the HUD's sheets from the map (the HUD lane's) */
+	H2_LEVEL_HUD_AT_LOAD_DEFAULT = 1,       /* HALO_H2_HUD_AT_LOAD: the HUD's widgets and sheets from the map (piece C, no .h2hud) */
 	/* HALO_H2_MENU_AT_LOAD: the pause menu, the main menu's screens and the
 	lobby's art made from the map as they are wanted, their bitmaps textures
 	(feat/h2-direct-hud-menu: no .h2menu/.h2art) */
-	H2_LEVEL_MENU_AT_LOAD_DEFAULT = 0,
+	H2_LEVEL_MENU_AT_LOAD_DEFAULT = 1,
 	/* HALO_H2_DIRECT: the level made as it loads with NO level file (DESIGN.md,
 	feat/h2-level-at-load piece B): the tags written into the tag cache by
 	the builder's own writers, the kit's data read from h2kit.pack, the BSP
-	stubs from memory. OFF until proven (A/B direct vs file, Vita3K, the load
-	time pass H) */
-	H2_LEVEL_DIRECT_DEFAULT = 0,
+	stubs from memory; its bitmaps' pixels from textures.dat and made again
+	on demand (piece J). ON: the level builder is gone (piece I) */
+	H2_LEVEL_DIRECT_DEFAULT = 1,
 	/* the made level's header (CACHE_HEADER_SIZE, 0x800): this builder's
 	fields 0x700-0x734 (0x704 the world's stamp), 0x738 the shared library's
 	identity (feat/h2-globals-direct), and the part table at 0x740: 'h2pt',

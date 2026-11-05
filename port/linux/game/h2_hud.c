@@ -163,18 +163,15 @@ static void h2_hud_loaded_discard(void)
 	h2_hud_loaded.bytes = 0;
 }
 
-/* the HUD file's bytes read from the level's file, or from memory (the widgets made at load) */
+/* the widgets made at load read (the HUD file's bytes, h2_hud.h's structures one after another) */
 struct h2_hud_reader
 {
-	FILE *file;
 	unsigned char const *data;
 	unsigned long size, at;
 };
 
 static boolean h2_hud_read(struct h2_hud_reader *reader, void *out, unsigned long count)
 {
-	if (reader->file)
-		return fread(out, 1, (size_t)count, reader->file) == (size_t)count;
 	if (reader->at + count > reader->size)
 		return FALSE;
 	memcpy(out, reader->data + reader->at, count);
@@ -267,9 +264,6 @@ static boolean h2_hud_make_at_load(char const *level, unsigned char **widgets, u
 	*widgets_size = 0;
 	*heap = FALSE;
 	h2_hud_loaded_discard();
-	/* (HALO_H2_HUD_AT_LOAD; its default h2_level.h's) */
-	if (!h2_level_switch("HALO_H2_HUD_AT_LOAD", H2_LEVEL_HUD_AT_LOAD_DEFAULT))
-		return FALSE;
 	platform_heap_usage(&heap_before, &capacity);
 	if (!h2_build_heap_active())
 	{
@@ -299,7 +293,6 @@ static boolean h2_hud_make_at_load(char const *level, unsigned char **widgets, u
 static void h2_hud_load(void)
 {
 	char const *scenario = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
-	char path[256];
 	struct h2_hud_reader reader;
 	unsigned char *widgets = NULL;
 	unsigned long widgets_size = 0;
@@ -325,7 +318,7 @@ static void h2_hud_load(void)
 	h2_hud.cell_count = 0;
 	h2_hud.word_count = 0;
 	memset(&reader, 0, sizeof(reader));
-	/* (HALO_H2_HUD_AT_LOAD: made from the MCC map now, in memory; the level's own file and bitmaps when that fails) */
+	/* (made from the MCC map now, in memory: no HUD file, the level builder's, any more) */
 	if (h2_hud_make_at_load(h2_hud.level, &widgets, &widgets_size, &heap))
 	{
 		reader.data = widgets;
@@ -344,22 +337,13 @@ static void h2_hud_load(void)
 	}
 	else
 	{
-		char file_name[96];
-
-		snprintf(file_name, sizeof(file_name), "%s.h2hud", h2_hud.level);
-		h2_level_folder_file(file_name, path, sizeof(path));
-		reader.file = fopen(path, "rb");
-		if (!reader.file)
-		{
-			h2_hud_loaded_discard();
-			return;
-		}
+		platform_log("h2 hud: %s: its HUD could not be made from the map: no HUD", h2_hud.level);
+		h2_hud_loaded_discard();
+		return;
 	}
 	if (!h2_hud_read(&reader, &header, sizeof(header)) || header.signature != H2_HUD_FILE_SIGNATURE ||
 		header.version != H2_HUD_FILE_VERSION || header.hud_count < 1 || header.hud_count > H2_HUD_MAXIMUM_HUDS)
 	{
-		if (reader.file)
-			fclose(reader.file);
 		h2_hud_loaded_free(widgets);
 		if (heap)
 			h2_build_heap_end();
@@ -451,14 +435,12 @@ static void h2_hud_load(void)
 		if (f->cell_count && (f->cell_first < 0 || f->cell_first + f->cell_count > h2_hud.cell_count))
 			f->cell_count = 0;
 	}
-	if (reader.file)
-		fclose(reader.file);
 	h2_hud_loaded_free(widgets);
 	if (heap)
 		h2_build_heap_end();
 	h2_hud.loaded = h2_hud.hud_count > 0;
 	platform_log("h2 hud: %s: %ld HUDs, %ld widgets, %d waypoint arrows (%s)", h2_hud.level, h2_hud.hud_count, h2_hud.widget_count,
-		(int)h2_hud.waypoint_count, reader.file ? path : "made at load, no file");
+		(int)h2_hud.waypoint_count, "made at load, no file");
 	/* (the C heap and the window with the level's HUD up: file and made at load compared) */
 	platform_memory_log("h2 hud loaded", h2_hud.level);
 	/* (a campaign level's: the difficulty played and its scales, Halo 2's

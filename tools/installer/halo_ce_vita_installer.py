@@ -170,8 +170,8 @@ class Choice:
 # PLATFORMS is greyed until there is a build of it.
 GAMES = (Choice("halo-ce", "Halo: Combat Evolved", "The game itself: Setup installs it, or puts back what is "
                                                    "missing when it is already there.", required=True),
-         Choice("halo-2", "Halo 2", "Halo 2's multiplayer maps for your PS Vita, made on this PC from your own "
-                                    "Halo: The Master Chief Collection, on top of Halo CE."),
+         Choice("halo-2", "Halo 2", "Halo 2's maps for your PS Vita, from your own Halo: The Master Chief "
+                                    "Collection, on top of Halo CE. The game prepares each level as it loads."),
          Choice("halo-3", "Halo 3", "Coming later.", available=False))
 PLATFORMS = (
     Choice("vita", "PS Vita", "Setup sends the files over VitaShell's FTP. Needs HENkaku/Enso, VitaShell and the "
@@ -1079,30 +1079,27 @@ def mcc_staged(staging: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Halo 2 (Project Ark 1.2.0): the Vita's levels made on this PC from the
-# player's own MCC Halo 2, and what goes with them to the Vita
+# Halo 2 (Project Ark 1.2.0): the player's own MCC Halo 2 files, sent to
+# the Vita
 #
-# The Vita is too slow to make a Halo 2 level from MCC's map, so Setup runs
-# the level builder here: the Vita game itself, built for this PC with the
-# Vita's limits (tools/package_pc.py --h2-builder), on a folder of the
-# player's files. Halo 2 has a folder of its own on the Vita, beside Halo
-# CE's: what the builder writes (halo2/levels: the level, its HUD and menu, the
-# shared kit and emblems) goes to ux0:data/project-ark/halo2/levels, and MCC's
-# own files the game reads while it plays (the map, shared.map, mainmenu.map,
-# the two sound .dat files) to ux0:data/project-ark/halo2/maps (h2_level.h's
-# H2_MAPS_FOLDER). The game still reads a card set up before it (the maps in
-# maps/, the levels in saves/t/h2) but Setup writes only the new folders. Nothing of
-# Microsoft's is in Setup or the builder: every byte comes from the player's
-# MCC on this PC.
+# The game prepares each Halo 2 level in memory as it loads, straight from
+# MCC's map files, and makes the shared kit and the emblems itself at its
+# first Halo 2 start (from the Halo CE map in maps/, H2_CE_SOURCE_MAP). So
+# Setup only copies MCC's files: the maps, shared.map, mainmenu.map, the
+# sound .dat files and textures.dat go to ux0:data/project-ark/halo2/maps
+# (h2_level.h's H2_MAPS_FOLDER), the font to halo2/h2_fonts. A card set up
+# by an earlier Setup may still have a halo2/levels folder: Setup leaves it
+# as it is. Nothing of Microsoft's is in Setup: every byte comes from the
+# player's MCC on this PC.
 
 H2_MCC_PARTS = ("halo2", "h2_maps_win64_dx11")
 H2_SHARED_MAPS = ("shared", "mainmenu")
 H2_CAMPAIGN_SHARED_MAP = "single_player_shared"
 H2_SOUND_NEUTRAL = "sounds_neutral.dat"
 # the game takes the first of these it finds, in this order (h2_level.c,
-# kit_sound_dats): the Vita must see the same one as the builder did
+# kit_sound_dats): Setup sends that one
 H2_SOUND_LANGUAGES = ("en", "sp", "de", "fr", "it")
-H2_TEXTURES = "textures.dat"  # the builder reads it; on the Vita too, beside the maps: it remakes a stale multiplayer map itself
+H2_TEXTURES = "textures.dat"  # on the Vita beside the maps: the game reads it as it prepares a level
 # the Halo CE map the Halo 2 kit (the globals, the weapons) is made from
 # (h2_level.c's kit recipe): the Xbox one when the maps folder has it (a
 # Manual run of Setup, or the player's disc), else MCC's own from the Halo
@@ -1121,9 +1118,7 @@ H2_MULTIPLAYER_MAPS = (
     ("midship", "Midship"), ("needle", "Uplift"), ("street_sweeper", "District"), ("triplicate", "Terminal"),
     ("turf", "Turf"), ("warlock", "Warlock"), ("waterworks", "Waterworks"), ("zanzibar", "Zanzibar"),
 )
-# maps this build cannot take (none now: District's file fits the Vita's
-# multiplayer slot since the builder tightens its masks, port/vita/tests/
-# run_h2_levels_fit_test.sh; file name -> why). (Beaver
+# maps this build cannot take (none now; file name -> why). (Beaver
 # Creek's file has Halo CE's Battle Creek's name: it goes as h2_beavercreek,
 # H2_RENAMED, which the game names its level, HUD, menu and scripts by)
 H2_MAPS_LEFT_OUT: Dict[str, str] = {}
@@ -1153,35 +1148,8 @@ STAGING_H2_FONTS = ("halo2", "h2_fonts")  # -> ux0:data/project-ark/halo2/h2_fon
 H2_FONT_TABLE = "font_table.txt"
 H2_FONT_TABLE_HUD = 4  # (h2_font.c H2F_HUD_FONT: conduit-13)
 H2_FONT_MAXIMUM = 4 << 20
-STAGING_H2_LEVELS = ("halo2", "levels")  # -> ux0:data/project-ark/halo2/levels
-# (where the builder (the game) wrote them before its own folder: a builder
-# of an earlier version is read from there)
-STAGING_H2_LEVELS_OLD = ("t", "h2")
-STAGING_H2_BUILD = "h2-build"  # the builder's own folder: never copied to the Vita
-H2_LEVEL_SUFFIXES = (".map", ".h2hud", ".h2menu")
-# (h2kit.base: which kit the pack is, whatever Halo CE map it was made from - the Vita
-# keeps Setup's pack by it, so a map it makes again matches Setup's)
-H2_KIT_FILES = ("h2kit.pack", "h2kit.base", "emblems.h2emblem")
-H2_UPLOAD_SUFFIXES = H2_LEVEL_SUFFIXES + (".pack", ".h2emblem")
-H2_MADE_SUFFIX = ".made"  # beside a level: which builder made it, from what (not copied)
-H2_BUILDER_NAME = re.compile(r"^halo-ce-vita-(?P<version>[0-9][0-9A-Za-z.\-]*?)-h2-builder-(?P<platform>windows|linux)"
-                             r"(?P<archive>\.zip|\.tar\.gz)?$")
-H2_BUILDER_MAXIMUM = 512 << 20
-H2_BUILDER_ENTRIES_MAXIMUM = 5000
-H2_LEVEL_BYTES = 64 << 20  # a multiplayer level's file on the Vita, about (48-69 MB measured)
-# a mission's level file, about: 66-160 MB measured with the 1.2.0 builder
-# (all 15 made since the large tag cache grew to 44 MB (fix/h2-campaign-fit):
-# Cairo Station 42.7 MB of tags and BSP, Outskirts 42.5, Sacred Icon 42.1, The
-# Great Journey 40.2; the builder still leaves out a level over it)
-H2_CAMPAIGN_LEVEL_BYTES = 128 << 20
-H2_KIT_BYTES = 56 << 20  # h2kit.pack and emblems.h2emblem
-H2_VITA_CACHE_BYTES = 800 << 20  # the cache slots the game makes on ux0: at its first start
-H2_LEVEL_SECONDS = 30.0  # one level's build, until the first one is measured (17 s on a fast desktop)
-H2_CAMPAIGN_LEVEL_SECONDS = 30.0  # one mission's build, about (22 s measured: the builder's 20 s run)
+H2_VITA_CACHE_BYTES = 800 << 20  # what the game makes on ux0: at its first start (its cache slots, the kit)
 H2_FTP_BYTES_PER_SECOND = 750 << 10  # a Vita's card over VitaShell's FTP, about
-H2_BUILD_RUN_SECONDS = 20  # the builder's run: it exits that long after it starts (debug.exit_after)
-H2_BUILD_RUN_SECONDS_SLOW = 120  # the second try, for a slow PC
-H2_BUILD_TIMEOUT = 600
 
 
 @dataclass(frozen=True)
@@ -1309,7 +1277,7 @@ class H2Plan:
     folder: str  # MCC's halo2/h2_maps_win64_dx11
     levels: List[H2Level]
     files: List[MccFile]  # copied into the output folder, and from there to the Vita
-    textures: Optional[MccFile]  # read by the builder, and sent to the Vita (its own builder)
+    textures: Optional[MccFile]  # sent to the Vita beside the maps
     language: str  # the sounds_<language>.dat taken
     missing: List[str]
     notes: List[str]
@@ -1322,14 +1290,8 @@ class H2Plan:
 
     @property
     def vita_size(self) -> int:
-        """What goes to the Vita, about: MCC's files (textures.dat too), the levels made, the kit."""
-        return sum(item.size for item in self.files) + (self.textures.size if self.textures else 0) + \
-            self.levels_bytes + H2_KIT_BYTES
-
-    @property
-    def levels_bytes(self) -> int:
-        """The levels' files on the Vita, about: a mission's is not a map's."""
-        return sum(H2_CAMPAIGN_LEVEL_BYTES if level.campaign else H2_LEVEL_BYTES for level in self.levels)
+        """What goes to the Vita: MCC's files, textures.dat too."""
+        return sum(item.size for item in self.files) + (self.textures.size if self.textures else 0)
 
     @property
     def multiplayer(self) -> List["H2Level"]:
@@ -1341,13 +1303,9 @@ class H2Plan:
 
     @property
     def vita_free_needed(self) -> int:
-        """The free space the Vita needs: the files and the cache the game
-        makes on its first start."""
+        """The free space the Vita needs: the files and what the game makes
+        on its first start."""
         return self.vita_size + H2_VITA_CACHE_BYTES
-
-    def build_seconds(self, per_level: float = H2_LEVEL_SECONDS, per_mission: float = H2_CAMPAIGN_LEVEL_SECONDS
-                      ) -> float:
-        return len(self.multiplayer) * per_level + len(self.campaign) * per_mission
 
     def ftp_seconds(self) -> float:
         return self.vita_size / H2_FTP_BYTES_PER_SECOND
@@ -1415,13 +1373,9 @@ def h2_plan(path: str, levels: Sequence[H2Level], xbox_kit: bool = True) -> H2Pl
         missing.append("sounds_<language>.dat (sounds_en.dat)")
     source = _find_child(folder, H2_TEXTURES)
     if source and os.path.isfile(source):
-        # (beside the maps, and to the Vita with them, once: its own builder
-        # remakes a multiplayer map from it when an update makes the map's
-        # world stale - no Setup again for that. 565 MB on the card)
+        # (beside the maps, and to the Vita with them, once: the game reads
+        # it as it prepares each level. 565 MB on the card)
         textures = MccFile(source, STAGING_H2_MAPS + (H2_TEXTURES,), os.path.getsize(source), "dat")
-        notes.append("MCC's %s (%s) goes to the Vita too, once: after an update the Vita remakes a multiplayer map "
-                     "by itself. A mission's world still needs Setup on the PC (the Vita has too little memory to "
-                     "make one)." % (H2_TEXTURES, human_size(textures.size)))
     else:
         missing.append(H2_TEXTURES)
     # (the font of the in-game text: without it the game keeps Halo CE's)
@@ -1480,8 +1434,7 @@ def h2_font_files_named(table: str) -> List[str]:
 def _place_file(item: MccFile, destination: str, progress: Progress, done: int, total: int,
                 log: Callable[[str], None], link: bool = False) -> None:
     """`item` at `destination`, checked after: a copy, or with `link` a hard
-    link when the volume allows (the builder's folder reads the files the
-    output folder already holds; MCC's textures too, when MCC is on the same
+    link when the volume allows (MCC's textures, when MCC is on the same
     drive) and a copy otherwise."""
     if link:
         try:
@@ -1511,7 +1464,7 @@ def _place_file(item: MccFile, destination: str, progress: Progress, done: int, 
 def install_h2_files(plan: H2Plan, staging: str, progress: Progress = _no_progress,
                      log: Callable[[str], None] = print) -> None:
     """MCC's Halo 2 files copied into `staging`/halo2/maps as the Vita has them
-    (ux0:data/project-ark/halo2/maps), and the textures into the builder's folder.
+    (ux0:data/project-ark/halo2/maps), the textures beside them.
     Nothing is copied unless every required file is there; each file is
     checked before and after. Files already there at their size are kept."""
     if plan.missing:
@@ -1561,7 +1514,7 @@ def h2_ce_source_path(staging: str) -> str:
 def h2_ce_source_ready(staging: str) -> bool:
     """Whether the output folder has the Xbox Halo CE map the kit is made
     from by choice (a Manual run of Setup put every Xbox map there); without
-    it the builder takes MCC's own bloodgulch.map."""
+    it the game makes the kit from MCC's own bloodgulch.map."""
     return xbox_map_ok(h2_ce_source_path(staging))
 
 
@@ -1587,479 +1540,6 @@ def install_h2_ce_source(source_path: str, staging: str, progress: Progress = _n
         log("%s (%s) from %s" % (H2_CE_SOURCE_MAP, human_size(item[1]), source_path))
     finally:
         source.close()
-
-
-# -- the level builder
-
-@dataclass
-class H2Builder:
-    folder: str  # unpacked
-    program: str
-    menus: str  # port/vita/app0/menus
-    lib: str  # (Linux) lib/, with libSDL3.so.0; "" on Windows
-    version: str
-    versions: str  # the builder versions line of BUILDER.txt
-
-
-def h2_builder_platform() -> str:
-    return "windows" if sys.platform == "win32" else "linux"
-
-
-def find_h2_builders() -> List[str]:
-    """The level builders next to the tool and in the current folder: the
-    unpacked folders and the archives, this system's, the newest version
-    first."""
-    found: List[str] = []
-    for place in (_tool_folder(), os.getcwd()):
-        try:
-            names = os.listdir(place)
-        except OSError:
-            continue
-        for name in names:
-            match = H2_BUILDER_NAME.match(name)
-            full = os.path.join(place, name)
-            if not match or match.group("platform") != h2_builder_platform() or full in found:
-                continue
-            if (match.group("archive") and os.path.isfile(full)) or (not match.group("archive") and os.path.isdir(full)):
-                found.append(full)
-    return sorted(found, key=lambda path: ([int(number) for number in re.findall(r"\d+", os.path.basename(path))],
-                                           os.path.isdir(path)), reverse=True)
-
-
-def _h2_builder_in(folder: str) -> Optional[H2Builder]:
-    """The builder unpacked in `folder`, if it is whole."""
-    platform = h2_builder_platform()
-    program = os.path.join(folder, "build", platform, "halo.exe" if platform == "windows" else "halo")
-    menus = os.path.join(folder, "port", "vita", "app0", "menus")
-    about = os.path.join(folder, "BUILDER.txt")
-    if not (os.path.isfile(program) and os.path.isdir(menus) and os.path.isfile(about)):
-        return None
-    version = versions = ""
-    try:
-        with open(about, "r", encoding="utf-8", errors="replace") as file:
-            for line in file.read(4096).splitlines():
-                words = line.split(" ", 1)
-                if len(words) == 2 and words[0] == "version":
-                    version = words[1].strip()
-                elif len(words) == 2 and words[0] == "builder":
-                    versions = words[1].strip()
-    except OSError:
-        return None
-    lib = os.path.join(folder, "lib") if platform == "linux" else ""
-    if platform == "linux" and not os.path.isfile(os.path.join(lib, "libSDL3.so.0")):
-        return None
-    return H2Builder(folder, program, menus, lib, version, versions)
-
-
-def _unpack_builder(path: str, folder: str, progress: Progress) -> None:
-    """The builder's archive unpacked into `folder`, read as untrusted: plain
-    names only, no links, a cap on the count and the size, its one top folder
-    dropped."""
-    os.makedirs(folder, exist_ok=True)
-    if zipfile.is_zipfile(path):
-        with zipfile.ZipFile(path) as archive:
-            entries = [(info.filename, info.file_size, info.filename.endswith("/"),
-                        (info.external_attr >> 16) & 0o170000 == 0o120000) for info in archive.infolist()]
-            readers = lambda name: archive.open(name)  # noqa: E731
-            _unpack_entries(entries, readers, folder, progress)
-    else:
-        try:
-            with tarfile.open(path, "r:*") as archive:
-                members = archive.getmembers()
-                entries = [(member.name, member.size, member.isdir(), not (member.isdir() or member.isfile()))
-                           for member in members]
-                _unpack_entries(entries, lambda name: archive.extractfile(name), folder, progress,
-                                {member.name: member.mode for member in members})
-        except tarfile.TarError as error:
-            raise InstallerError("%s cannot be read: %s" % (path, error))
-
-
-def _unpack_entries(entries, readers, folder: str, progress: Progress, modes: Optional[Dict[str, int]] = None) -> None:
-    if len(entries) > H2_BUILDER_ENTRIES_MAXIMUM:
-        raise InstallerError("The builder's archive has too many files.")
-    total = sum(size for _, size, _, _ in entries)
-    if total > H2_BUILDER_MAXIMUM:
-        raise InstallerError("The builder's archive is too big (%s)." % human_size(total))
-    done = 0
-    for name, size, directory, odd in entries:
-        if odd:
-            raise InstallerError("The builder's archive has a link in it (%s): not this file." % name)
-        parts = [part for part in name.replace("\\", "/").split("/") if part]
-        if not parts:
-            continue
-        for part in parts:
-            check_name(part)
-        parts = parts[1:]  # (the top folder, the archive's name)
-        if not parts:
-            continue
-        destination = safe_join(folder, *parts)
-        if directory:
-            os.makedirs(destination, exist_ok=True)
-            continue
-        os.makedirs(os.path.dirname(destination), exist_ok=True)
-        with readers(name) as reader, open(destination + ".part", "wb") as writer:
-            copied = 0
-            while True:
-                chunk = reader.read(1 << 20)
-                if not chunk:
-                    break
-                writer.write(chunk)
-                copied += len(chunk)
-                if copied > size:
-                    raise InstallerError("The builder's archive is not what it says (%s)." % name)
-                progress(parts[-1], done + copied, total)
-        os.replace(destination + ".part", destination)
-        if modes and name in modes and modes[name] & 0o111:
-            os.chmod(destination, 0o755)
-        elif parts[-1] in ("halo", "halo.exe"):
-            os.chmod(destination, 0o755)
-        done += size
-
-
-def read_h2_builder(path: str, staging: str, progress: Progress = _no_progress,
-                    log: Callable[[str], None] = print) -> H2Builder:
-    """The level builder at `path`: an unpacked folder as it is, an archive
-    unpacked once into the output folder's h2-build/builder."""
-    path = path.strip()
-    if not path:
-        raise InstallerError("Choose the Halo 2 level builder (halo-ce-vita-<version>-h2-builder-%s%s), from the "
-                             "releases page." % (h2_builder_platform(), ".zip" if h2_builder_platform() == "windows"
-                                                 else ".tar.gz"))
-    if os.path.isdir(path):
-        builder = _h2_builder_in(path)
-        if builder is None:
-            raise InstallerError("%s is not the Halo 2 level builder for this system (no build/%s program, menus or "
-                                 "BUILDER.txt in it)." % (path, h2_builder_platform()))
-        return builder
-    if not os.path.isfile(path):
-        raise InstallerError("%s does not exist." % path)
-    match = H2_BUILDER_NAME.match(os.path.basename(path))
-    if match and match.group("platform") != h2_builder_platform():
-        raise InstallerError("%s is the %s builder; this is %s." % (os.path.basename(path), match.group("platform"),
-                                                                     h2_builder_platform()))
-    # (the archive's whole name less its extension: "<name>.split('.')[0]" was "halo-ce-vita-1" for every
-    # version, so a newer builder's archive reused an older one unpacked there - insider.3's Setup made Cairo
-    # Station with insider.2's builder and its 40 MB tag cache, "too big", Nov 3)
-    folder = os.path.join(staging, STAGING_H2_BUILD, "builder",
-                          re.sub(r"\.(zip|tar\.gz|tgz|tar)$", "", os.path.basename(path), flags=re.IGNORECASE))
-    builder = _h2_builder_in(folder)
-    if builder is None:
-        log("Unpacking %s" % os.path.basename(path))
-        if os.path.isdir(folder):
-            shutil.rmtree(folder)
-        _unpack_builder(path, folder, progress)
-        builder = _h2_builder_in(folder)
-        if builder is None:
-            raise InstallerError("%s is not the Halo 2 level builder for this system." % path)
-    return builder
-
-
-def h2_mcc_root_of_maps(folder: str) -> str:
-    """MCC's folder (the one with halo1 and halo2) from its Halo 2 maps
-    folder, for the builder's Halo content folder (HALO_CONTENT_ROOT: the
-    Halo CE menus it needs come from MCC's halo1/maps); the maps folder
-    itself when it is not in MCC's tree."""
-    parent = os.path.dirname(os.path.normpath(folder))
-    if os.path.basename(os.path.normpath(folder)).lower() == H2_MCC_PARTS[1] and \
-            os.path.basename(parent).lower() == H2_MCC_PARTS[0]:
-        return os.path.dirname(parent)
-    return folder
-
-
-def h2_builder_environment(builder: H2Builder, data: str, save: str, level: H2Level, seconds: int,
-                           content: str = "") -> Dict[str, str]:
-    """The builder's settings for one level (tools/h2/vita-test-level.sh): the
-    Vita's memory room, no window, no sound, no network, no update; the game
-    exits `seconds` after it starts. `content` is MCC's folder, whose Halo CE
-    menus the builder reads (left out, the game looks for MCC itself)."""
-    environment = dict(os.environ)
-    environment.pop("DISPLAY", None)
-    if content:
-        environment["HALO_CONTENT_ROOT"] = content
-    environment.update({
-        "SDL_VIDEODRIVER": "offscreen", "SDL_AUDIODRIVER": "dummy",
-        "HALO_DATA_ROOT": data, "HALO_SAVE_ROOT": save, "HALO_MENUS_FOLDER": builder.menus + os.sep,
-        "HALO_NO_VSYNC": "1", "HALO_FRAME_CAP": "30", "HALO_EXIT_AFTER": str(seconds), "HALO_FULLSCREEN": "0",
-        "HALO_HIDDEN_WINDOW": "1", "HALO_NO_AUDIO": "1", "HALO_UPDATE_AUTO": "false", "HALO_NET_ONLINE": "false",
-        "HALO_CUSTOM_EDITION": "1", "HALO_LOCAL_SOLO": "1", "HALO_WINDOW_FLOOR_KB": "22528",
-        "HALO_H2_WINDOW_LIMIT_KB": "120000", "HALO_H2_BUILD_HEAP_MB": "400",
-    })
-    if level.campaign:
-        environment.update({"HALO_H2_NO_DECORATORS": "1", "HALO_H2_MAXIMUM_TEXTURE": "256", "HALO_PROFILE_DUMMY": "1",
-                            "HALO_TEST_COMMANDS": "30:map_name scenarios\\solo\\%s\\%s" % (level.stem, level.stem)})
-    else:
-        environment.update({"HALO_NETWORK_TEST": "local:%s:slayer" % level.stem, "HALO_BOTS": "3"})
-    if builder.lib:
-        environment["LD_LIBRARY_PATH"] = builder.lib + (os.pathsep + environment["LD_LIBRARY_PATH"]
-                                                        if environment.get("LD_LIBRARY_PATH") else "")
-    return environment
-
-
-def run_h2_builder(builder: H2Builder, environment: Dict[str, str], log_path: str,
-                   cancel: Optional[threading.Event] = None, timeout: float = H2_BUILD_TIMEOUT) -> int:
-    """One run of the builder, its log to `log_path`; Cancel ends it."""
-    with open(log_path, "wb") as log_file:
-        process = subprocess.Popen([builder.program], cwd=os.path.dirname(builder.program), env=environment,
-                                   stdin=subprocess.DEVNULL, stdout=log_file, stderr=subprocess.STDOUT,
-                                   **_hidden_window())
-        started = time.time()
-        while True:
-            try:
-                return process.wait(0.2)
-            except subprocess.TimeoutExpired:
-                pass
-            if (cancel is not None and cancel.is_set()) or time.time() - started > timeout:
-                process.kill()
-                process.wait()
-                if cancel is not None and cancel.is_set():
-                    raise Cancelled()
-                raise InstallerError("The level builder did not finish in %d seconds." % int(timeout))
-
-
-def h2_level_made_line(log_path: str, stem: str) -> Tuple[Optional[bool], str]:
-    """From the builder's log: True and the line when the level was made,
-    False and why when it was not, None when it said neither."""
-    made, why = None, ""
-    try:
-        with open(log_path, "rb") as file:
-            text = file.read().decode("utf-8", "replace")
-    except OSError:
-        return None, ""
-    for line in text.splitlines():
-        if "h2 level: %s made in" % stem in line:
-            made, why = True, line.split("h2 level: ", 1)[1]
-        elif "h2 level: %s not made in" % stem in line:
-            made = False
-            why = line.rsplit(" instances: ", 1)[-1] if " instances: " in line else line.split("h2 level: ", 1)[1]
-    return made, why
-
-
-def h2_level_files(level: H2Level) -> List[str]:
-    return [level.stem + suffix for suffix in H2_LEVEL_SUFFIXES]
-
-
-def h2_made_stamp(builder: H2Builder, plan: H2Plan, level: H2Level, xbox_kit: Optional[bool] = None) -> str:
-    """What a level was made by and from (the kit's source too): the same
-    again is kept."""
-    source = next((item for item in plan.files if item.parts[-1] == level.stem + ".map"), None)
-    return "%s|%s|%d|%s|%s" % (builder.version, builder.versions, source.size if source else 0, plan.language,
-                               "xbox" if xbox_kit else "mcc")
-
-
-def h2_level_ready(staging: str, builder: H2Builder, plan: H2Plan, level: H2Level) -> bool:
-    folder = os.path.join(staging, *STAGING_H2_LEVELS)
-    stamp = os.path.join(folder, level.stem + H2_MADE_SUFFIX)
-    try:
-        with open(stamp, "r", encoding="utf-8") as file:
-            if file.read(1024).strip() != h2_made_stamp(builder, plan, level, h2_ce_source_ready(staging)):
-                return False
-    except OSError:
-        return False
-    return all(os.path.isfile(os.path.join(folder, name)) and os.path.getsize(os.path.join(folder, name)) > 0
-               for name in h2_level_files(level) + list(H2_KIT_FILES))
-
-
-def build_h2_levels(plan: H2Plan, staging: str, builder: H2Builder, progress: Progress = _no_progress,
-                    log: Callable[[str], None] = print, cancel: Optional[threading.Event] = None,
-                    runner: Optional[Callable[..., int]] = None,
-                    left_out: Optional[Dict[str, str]] = None) -> Dict[str, float]:
-    """The Vita's levels made from the files install_h2_files copied: the
-    builder run once per level on a data folder of links to them, its output
-    moved into `staging`/halo2/levels. A level made before by this builder from
-    this map is kept. A level the builder cannot make (too big for the
-    Vita) is put in `left_out` with the reason and the others go on (an
-    error when `left_out` is None, or when none could be made). Returns
-    each level's seconds. `runner` runs the builder
-    (run_h2_builder; the tests' stand-in)."""
-    if runner is None:
-        runner = run_h2_builder
-    build = os.path.join(staging, STAGING_H2_BUILD)
-    data = os.path.join(build, "data")
-    # (Halo 2's files in its own folder of the builder's data, as on the
-    # Vita; the Halo CE map the kit is made from in the maps folder)
-    maps = os.path.join(data, *STAGING_H2_MAPS)
-    ce_maps = os.path.join(data, "maps")
-    save = os.path.join(build, "save")
-    out = os.path.join(staging, *STAGING_H2_LEVELS)
-    for folder in (maps, ce_maps, save, out):
-        os.makedirs(folder, exist_ok=True)
-    # the builder's maps folder: the files the output folder holds (links
-    # on the same volume, else copies), the textures beside them
-    for item in plan.files + ([plan.textures] if plan.textures else []):
-        source = os.path.join(staging, *item.parts)
-        # (the font beside the maps folder, as on the Vita: h2_fonts)
-        parts = STAGING_H2_FONTS if item.kind == "font" else STAGING_H2_MAPS
-        linked = MccFile(source, parts + (item.parts[-1],), item.size, item.kind)
-        os.makedirs(os.path.join(data, *parts), exist_ok=True)
-        destination = os.path.join(data, *(parts + (item.parts[-1],)))
-        if not (os.path.isfile(destination) and os.path.getsize(destination) == item.size):
-            _place_file(linked, destination, _no_progress, 0, item.size, lambda message: None, link=True)
-    # (the Xbox Halo CE map when the player has it; else the builder takes
-    # MCC's own, and the level's kit is a little larger)
-    if h2_ce_source_ready(staging):
-        ce = MccFile(h2_ce_source_path(staging), ("maps", H2_CE_SOURCE_MAP), os.path.getsize(h2_ce_source_path(staging)),
-                     "dat")
-        if not (os.path.isfile(os.path.join(ce_maps, H2_CE_SOURCE_MAP)) and
-                os.path.getsize(os.path.join(ce_maps, H2_CE_SOURCE_MAP)) == ce.size):
-            _place_file(ce, os.path.join(ce_maps, H2_CE_SOURCE_MAP), _no_progress, 0, ce.size, lambda message: None,
-                        link=True)
-    elif os.path.lexists(os.path.join(ce_maps, H2_CE_SOURCE_MAP)):
-        os.remove(os.path.join(ce_maps, H2_CE_SOURCE_MAP))
-    else:
-        log("No Xbox %s in the output folder: the maps' kit is made from MCC's own" % H2_CE_SOURCE_MAP)
-    if plan.textures and not os.path.isfile(os.path.join(maps, H2_TEXTURES)):
-        raise InstallerError("%s is not in the builder's folder: run the Halo 2 files step first." % H2_TEXTURES)
-
-    # the builder's saves are one builder's: another's are thrown away
-    # (its cache slots, save/z, hold copies of the levels it made, which
-    # the game takes back as they are)
-    stamp_path = os.path.join(save, "BUILDER.txt")
-    stamp = "%s|%s\n" % (builder.version, builder.versions)
-    try:
-        with open(stamp_path, "r", encoding="utf-8") as file:
-            same = file.read(1024) == stamp
-    except OSError:
-        same = False
-    if not same:
-        for name in os.listdir(save):
-            full = os.path.join(save, name)
-            if os.path.isdir(full) and not os.path.islink(full):
-                shutil.rmtree(full)
-            else:
-                os.remove(full)
-        with open(stamp_path, "w", encoding="utf-8") as file:
-            file.write(stamp)
-    # (the builder writes Halo 2's levels to its own folder of the data
-    # root; one of an earlier version to its saves' t/h2)
-    made_folders = (os.path.join(data, *STAGING_H2_LEVELS), os.path.join(save, *STAGING_H2_LEVELS_OLD))
-
-    seconds: Dict[str, float] = {}
-    total = len(plan.levels)
-    # one builder run for every level of a kind (HALO_H2_BUILD_LEVELS: the
-    # game makes them in turn and exits; the multiplayer maps and the
-    # missions apart, as their settings differ). A level that run did not
-    # make, or did not finish, is made alone below, as before
-    batched: Dict[str, str] = {}
-    to_make = [level for level in plan.levels if not h2_level_ready(staging, builder, plan, level)]
-    for group in ([level for level in to_make if not level.campaign], [level for level in to_make if level.campaign]):
-        if not group:
-            continue
-        if cancel is not None and cancel.is_set():
-            raise Cancelled()
-        for made_folder in made_folders:
-            if os.path.isdir(made_folder):
-                for name in os.listdir(made_folder):
-                    full = os.path.join(made_folder, name)
-                    if os.path.isfile(full) or os.path.islink(full):
-                        os.remove(full)
-        progress("%d %s at once" % (len(group), "missions" if group[0].campaign else "maps"),
-                 sum(1 for level in plan.levels if level.stem in seconds), total)
-        log_path = os.path.join(build, "%s.log" % ("missions" if group[0].campaign else "maps"))
-        environment = h2_builder_environment(builder, data, save, group[0],
-                                             H2_BUILD_RUN_SECONDS_SLOW + H2_BUILD_RUN_SECONDS * len(group),
-                                             h2_mcc_root_of_maps(plan.folder))
-        environment["HALO_H2_BUILD_LEVELS"] = ",".join(level.stem for level in group)
-        started = time.time()
-        runner(builder, environment, log_path, cancel)
-        kit_moved = False
-        for level in group:
-            made, why = h2_level_made_line(log_path, level.stem)
-            made_folder = next((folder for folder in made_folders if os.path.isfile(
-                os.path.join(folder, level.stem + ".map"))), made_folders[0])
-            if made is False:
-                batched[level.stem] = why
-                continue
-            if not made or not all(os.path.isfile(os.path.join(made_folder, name)) for name in h2_level_files(level)):
-                continue
-            if not kit_moved and not all(os.path.isfile(os.path.join(made_folder, name)) for name in H2_KIT_FILES):
-                continue
-            for name in h2_level_files(level):
-                os.replace(os.path.join(made_folder, name), os.path.join(out, name))
-            if not kit_moved:
-                for name in H2_KIT_FILES:
-                    os.replace(os.path.join(made_folder, name), os.path.join(out, name))
-                kit_moved = True
-            with open(os.path.join(out, level.stem + H2_MADE_SUFFIX), "w", encoding="utf-8") as file:
-                file.write(h2_made_stamp(builder, plan, level, h2_ce_source_ready(staging)) + "\n")
-            match = re.search(r"made in ([0-9.]+) s", why)
-            seconds[level.stem] = float(match.group(1)) if match else time.time() - started
-            log("%s: made in %.0f s (%s, one run with the others)" % (level.name, seconds[level.stem],
-                                                                     why.split(":")[0] if why else "made"))
-    for number, level in enumerate(plan.levels):
-        if cancel is not None and cancel.is_set():
-            raise Cancelled()
-        if level.stem in seconds:
-            progress(level.name, number + 1, total)
-            continue
-        if level.stem in batched:
-            if left_out is None:
-                raise InstallerError("%s could not be made: %s" % (level.name, batched[level.stem]))
-            left_out[level.stem] = batched[level.stem]
-            log("%s could not be made: %s" % (level.name, batched[level.stem]))
-            progress(level.name, number + 1, total)
-            continue
-        if h2_level_ready(staging, builder, plan, level):
-            log("%s: already made" % level.name)
-            progress(level.name, number + 1, total)
-            continue
-        # (what an earlier run left: this run's output is read from here)
-        for made_folder in made_folders:
-            if os.path.isdir(made_folder):
-                for name in os.listdir(made_folder):
-                    full = os.path.join(made_folder, name)
-                    if os.path.isfile(full) or os.path.islink(full):
-                        os.remove(full)
-        started = time.time()
-        for attempt, run_seconds in enumerate((H2_BUILD_RUN_SECONDS, H2_BUILD_RUN_SECONDS_SLOW)):
-            progress("%s (map %d of %d)" % (level.name, number + 1, total), number, total)
-            log_path = os.path.join(build, level.stem + ".log")
-            environment = h2_builder_environment(builder, data, save, level, run_seconds,
-                                                 h2_mcc_root_of_maps(plan.folder))
-            code = runner(builder, environment, log_path, cancel)
-            made, why = h2_level_made_line(log_path, level.stem)
-            made_folder = next((folder for folder in made_folders if os.path.isfile(
-                os.path.join(folder, level.stem + ".map"))), made_folders[0])
-            complete = all(os.path.isfile(os.path.join(made_folder, name)) for name in h2_level_files(level) +
-                           list(H2_KIT_FILES))
-            if made is False:
-                # (the builder says no: the level is too big for the Vita's
-                # tag cache, or the like. The others are still made)
-                if left_out is None:
-                    raise InstallerError("%s could not be made: %s" % (level.name, why))
-                left_out[level.stem] = why
-                log("%s could not be made: %s" % (level.name, why))
-                break
-            if made and complete:
-                break
-            if attempt == 0:
-                log("%s: the builder's run ended before the level was finished (exit %d); trying again with more "
-                    "time" % (level.name, code))
-        else:
-            raise InstallerError("%s was not made: the builder's run ended without it (exit %d). Its log is %s." %
-                                 (level.name, code, log_path))
-        if made is False:
-            progress(level.name, number + 1, total)
-            continue
-        for name in h2_level_files(level) + list(H2_KIT_FILES):
-            os.replace(os.path.join(made_folder, name), os.path.join(out, name))
-        with open(os.path.join(out, level.stem + H2_MADE_SUFFIX), "w", encoding="utf-8") as file:
-            file.write(h2_made_stamp(builder, plan, level, h2_ce_source_ready(staging)) + "\n")
-        seconds[level.stem] = time.time() - started
-        log("%s: made in %.0f s (%s)" % (level.name, seconds[level.stem], why.split(":")[0] if why else "made"))
-        progress(level.name, number + 1, total)
-    if left_out and len(left_out) == len(plan.levels):
-        raise InstallerError("None of the maps could be made: " + "; ".join(
-            "%s: %s" % (level.name, left_out[level.stem]) for level in plan.levels))
-    return seconds
-
-
-def h2_staged_levels(staging: str) -> List[str]:
-    """The Halo 2 levels the output folder holds, made."""
-    folder = os.path.join(staging, *STAGING_H2_LEVELS)
-    if not os.path.isdir(folder):
-        return []
-    return sorted(name[:-len(".h2menu")] for name in os.listdir(folder) if name.endswith(".h2menu") and
-                  os.path.isfile(os.path.join(folder, name[:-len(".h2menu")] + ".map")))
 
 
 def h2_time_text(seconds: float) -> str:
@@ -3357,7 +2837,8 @@ def staged_uploads(staging: str, h2_root: Optional[str] = None) -> List[UploadIt
     and any custom maps put there),
     movies/*.mp4, MCC's files under mcc/ (halo1/maps, its custom_edition,
     halo1/sound/pc's bank and lists), and Halo 2's in its own folder: MCC's
-    maps and sound .dat files in halo2/maps, the levels made in halo2/levels."""
+    maps, sound .dat files and textures.dat in halo2/maps, the font in
+    halo2/h2_fonts."""
     items = []
     xbe = os.path.join(staging, STAGING_XBE)
     if os.path.isfile(xbe):
@@ -3369,8 +2850,7 @@ def staged_uploads(staging: str, h2_root: Optional[str] = None) -> List[UploadIt
                              (mcc_maps, (".map",)), (mcc_maps + "/custom_edition", (".map",)),
                              (mcc_sound, (".fsb",)), (mcc_sound + "/lst", (".lst.bin",)),
                              ("/".join(STAGING_H2_MAPS), (".map",)),
-                             ("/".join(STAGING_H2_FONTS), ()),
-                             ("/".join(STAGING_H2_LEVELS), H2_UPLOAD_SUFFIXES)):
+                             ("/".join(STAGING_H2_FONTS), ())):
         directory = os.path.join(staging, *folder.split("/"))
         if not os.path.isdir(directory) or os.path.islink(directory):
             continue
@@ -3389,58 +2869,32 @@ def staged_uploads(staging: str, h2_root: Optional[str] = None) -> List[UploadIt
             # (Halo 2's own folders: the chosen app's, set_vita_target)
             root = (h2_root or H2_VITA_ROOT) if folder.startswith("halo2/") else VITA_GAME_FOLDER
             items.append(UploadItem(full, root + "/" + folder, name, os.path.getsize(full)))
-    # (levels an earlier Setup made into the output folder's saves/t/h2: sent
-    # to Halo 2's own folder too, those of halo2/levels first)
-    old = os.path.join(staging, "saves", *STAGING_H2_LEVELS_OLD)
-    levels_folder = (h2_root or H2_VITA_ROOT) + "/" + "/".join(STAGING_H2_LEVELS)
-    if os.path.isdir(old) and not os.path.islink(old):
-        taken = {item.name.lower() for item in items if item.folder == levels_folder}
-        for name in sorted(os.listdir(old)):
-            full = os.path.join(old, name)
-            if not name.lower().endswith(H2_UPLOAD_SUFFIXES) or name.lower() in taken or not os.path.isfile(full) or \
-                    os.path.islink(full):
-                continue
-            try:
-                check_name(name)
-            except InstallerError:
-                continue
-            items.append(UploadItem(full, levels_folder, name, os.path.getsize(full)))
     return items
 
 
-def h2_levels_note(items: Sequence[UploadItem]) -> str:
-    """What the upload says of Halo 2's levels: how many files go to
-    halo2/levels, or plainly that there are none when Halo 2's maps go
-    without them; "" without Halo 2."""
-    levels = [item for item in items if item.folder.endswith("/" + "/".join(STAGING_H2_LEVELS))]
-    maps_names = {root + "/" + "/".join(STAGING_H2_MAPS) for root in VITA_TARGETS.values()}
-    if levels:
-        return "Halo 2 levels to send: %d files (%s)" % (len(levels), human_size(sum(item.size for item in levels)))
-    if any(item.folder in maps_names for item in items):
-        return ("No Halo 2 levels found to send (none in halo2/levels or saves/t/h2 of the output folder): the Halo 2 "
-                "maps go without them. Run the Halo 2 step to make them.")
-    return ""
-
-
-# Halo 2's files are resumed by content: every .h2menu is 621116 bytes, so a
-# file made again by a newer builder would pass a size check and never be
-# sent again. A small manifest on the Vita (halo2/levels/h2-manifest.txt: one
-# line a file - its SHA-256, size, place and the level's builder stamp) says
-# what is there; a file whose line differs from the local file's is sent.
+# Halo 2's files are resumed by content: an MCC update can change a map and
+# keep its size, and such a file would pass a size check and never be sent
+# again. A small manifest on the Vita (halo2/maps/h2-manifest.txt: one line
+# a file - its SHA-256, size, place and a stamp, now always "-") says what is
+# there; a file whose line differs from the local file's is sent. (An earlier
+# Setup kept it in halo2/levels: read from there when the new one is not
+# there yet, so the gigabytes already sent are not sent again)
 H2_MANIFEST = "h2-manifest.txt"
-H2_MANIFEST_FOLDER = H2_VITA_ROOT + "/" + "/".join(STAGING_H2_LEVELS)
+H2_MANIFEST_FOLDER = H2_VITA_ROOT + "/" + "/".join(STAGING_H2_MAPS)
+H2_MANIFEST_OLD_FOLDER = H2_VITA_ROOT + "/halo2/levels"
 
 
 def set_vita_target(target: str) -> str:
     """The app Halo 2's files go to on the Vita: "stable" (ux0:data/project-ark)
     or "insider" (ux0:data/project-ark-insider). Halo CE's game files go to
     the stable app's folder either way; the insider app reads them there."""
-    global H2_VITA_ROOT, H2_VITA_FOLDER, H2_MANIFEST_FOLDER
+    global H2_VITA_ROOT, H2_VITA_FOLDER, H2_MANIFEST_FOLDER, H2_MANIFEST_OLD_FOLDER
     if target not in VITA_TARGETS:
         raise InstallerError("No such app: %s (stable or insider)" % target)
     H2_VITA_ROOT = VITA_TARGETS[target]
     H2_VITA_FOLDER = H2_VITA_ROOT + "/halo2"
-    H2_MANIFEST_FOLDER = H2_VITA_ROOT + "/" + "/".join(STAGING_H2_LEVELS)
+    H2_MANIFEST_FOLDER = H2_VITA_ROOT + "/" + "/".join(STAGING_H2_MAPS)
+    H2_MANIFEST_OLD_FOLDER = H2_VITA_ROOT + "/halo2/levels"
     return H2_VITA_ROOT
 
 
@@ -3457,8 +2911,6 @@ def h2_upload_item(item: UploadItem) -> bool:
     """Whether an upload is one of Halo 2's, resumed by content."""
     name = item.name.lower()
     roots = list(VITA_TARGETS.values()) + [VITA_OLD_GAME_FOLDER]
-    if item.folder in {root + "/" + "/".join(STAGING_H2_LEVELS) for root in roots}:
-        return name != H2_MANIFEST
     if item.folder in {root + "/" + "/".join(STAGING_H2_MAPS) for root in roots}:
         stem = name[:-4] if name.endswith(".map") else ""
         stems = {file for file, _ in H2_MULTIPLAYER_MAPS + H2_CAMPAIGN_MAPS} | set(H2_RENAMED.values()) | \
@@ -3515,18 +2967,8 @@ def file_digest(path: str) -> str:
     return digest
 
 
-def item_stamp(item: UploadItem) -> str:
-    """A level file's builder stamp (<stem>.made beside it), or '-'."""
-    stem = item.name.rsplit(".", 1)[0]
-    try:
-        with open(os.path.join(os.path.dirname(item.local), stem + H2_MADE_SUFFIX), "r", encoding="utf-8") as file:
-            return file.read(256).strip().replace("\t", " ") or "-"
-    except OSError:
-        return "-"
-
-
 # -- what is already there (the What Is There page): the app, the shader
-# compiler, Halo CE's game files in either layout, Halo 2's levels
+# compiler, Halo CE's game files in either layout, Halo 2's maps
 VITA_APP_FOLDER = "ux0:app/HCEV00001"  # tools/vita_build.py TITLE_ID
 # (the insider app's: tools/vita_build.py's insider variant)
 VITA_INSIDER_APP_FOLDER = "ux0:app/PARK00001"
@@ -3534,11 +2976,6 @@ VITA_SHADER_COMPILER = ("ur0:data", "libshacccg.suprx")
 # the Xbox game's multiplayer maps (the PC game added six more)
 XBOX_MULTIPLAYER_MAPS = ("beavercreek", "sidewinder", "damnation", "ratrace", "prisoner", "hangemhigh", "chillout",
                          "carousel", "boardingaction", "bloodgulch", "wizard", "putput", "longest")
-# Halo 2's folders on the Vita: its own (h2_level.h: halo2\levels,
-# halo2\maps), where Setup writes, then where Setup put the levels and MCC's
-# maps before; both read, the own folder's file first
-H2_VITA_LEVEL_FOLDERS = ("/".join(STAGING_H2_LEVELS), "/".join(("saves",) + STAGING_H2_LEVELS_OLD))
-H2_VITA_MAPS_FOLDERS = ("/".join(STAGING_H2_MAPS), STAGING_MAPS)
 SFO_MAXIMUM = 1 << 16
 
 
@@ -3634,17 +3071,16 @@ def vita_items_to(items: List[UploadItem], game_folder: str) -> List[UploadItem]
             if vita_folder_under(item.folder, VITA_GAME_FOLDER) else item for item in items]
 
 
-def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H2Level", str]] = ()
+def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence["H2Level"] = ()
                 ) -> Dict[str, GameStatus]:
     """What the Vita at `client` (connected) has of the games. Halo CE: the
     app in ux0:app (its version from param.sfo), the shader compiler, and
     its game files in the Xbox layout (default.xbe, maps/) or MCC's (mcc/
     halo1), the three resource maps in either place; a file that the output
-    folder `staging` also holds must be the same size. Halo 2: each wanted
-    level's files in its old or new folder and MCC's map in maps/ or
-    halo2/maps, the kit, the sound files, and the manifest's builder stamp
-    against the one this run would give (`h2_wanted`: level, stamp; an
-    empty stamp is not compared)."""
+    folder `staging` also holds must be the same size. Halo 2: MCC's maps in
+    halo2/maps - each wanted level's map (`h2_wanted`), shared.map,
+    mainmenu.map (and single_player_shared.map for a mission) and the sound
+    files; the game makes the rest as it loads."""
     listings: Dict[str, Optional[Dict[str, RemoteEntry]]] = {}
 
     def listing(folder: str) -> Dict[str, RemoteEntry]:
@@ -3725,47 +3161,23 @@ def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence[Tuple["H
         ce.missing.append("the game files (none in %s)" % game)
 
     h2 = GameStatus("halo-2")
-    levels: Dict[str, Tuple[str, int]] = {}
-    manifest: Dict[str, Tuple[str, int, str]] = {}
-    # (the chosen app's Halo 2 - the insider's reads its own levels alone, and
-    # Halo 2's maps in the stable app's maps/ too, an earlier Setup's)
-    for folder in H2_VITA_LEVEL_FOLDERS if H2_VITA_ROOT == VITA_GAME_FOLDER else H2_VITA_LEVEL_FOLDERS[:1]:
-        full = h2_root + "/" + folder
-        for name, entry in listing(full).items():
-            if not entry.directory:
-                levels.setdefault(name, (full, entry.size))
-        if exists(full):
-            manifest.update(read_manifest(client.download(vita_path(full), H2_MANIFEST, H2_MANIFEST_MAXIMUM)))
-    h2_maps: Dict[str, Tuple[str, int]] = {}
-    for folder in H2_VITA_MAPS_FOLDERS:
-        full = (h2_root if folder.startswith("halo2/") else game) + "/" + folder
-        for name, entry in listing(full).items():
-            if not entry.directory:
-                h2_maps.setdefault(name, (full, entry.size))
-    stamps: Dict[str, str] = {}
-    for place, (_, _, stamp) in manifest.items():
-        stem = place.rsplit("/", 1)[-1].rsplit(".", 1)[0]
-        stamps.setdefault(stem, stamp)  # (the own folder's manifest first)
-    h2.found = any(name.endswith(".h2menu") for name in levels)
+    # (the chosen app's halo2/maps alone: an earlier Setup's halo2/levels is
+    # left as it is, and not read)
+    h2_folder = h2_root + "/" + "/".join(STAGING_H2_MAPS)
+    h2_maps = {name for name, entry in listing(h2_folder).items() if not entry.directory}
+    stems = {level.stem for level in h2_levels()}
+    h2.found = any(stem + ".map" in h2_maps for stem in stems)
     if h2.found or h2_wanted:
-        for name in H2_KIT_FILES:
-            # (h2kit.base: a card set up before it came has none, and needs none)
-            if name == "h2kit.base" and name not in levels:
-                continue
-            (h2.good if name in levels else h2.missing).append(name)
+        shared = list(H2_SHARED_MAPS) + ([H2_CAMPAIGN_SHARED_MAP] if any(level.campaign for level in h2_wanted)
+                                         else [])
+        for stem in shared:
+            check(h2, h2_folder, stem + ".map")
         if not any(name.startswith("sounds_") and name.endswith(".dat") for name in h2_maps):
             h2.missing.append("Halo 2's sound files")
-    for level, stamp in h2_wanted:
-        stem = level.stem.lower()
-        there = all(stem + suffix in levels for suffix in H2_LEVEL_SUFFIXES) and stem + ".map" in h2_maps
-        if not there:
-            h2.missing.append(level.name)
-        elif stamp and stamps.get(stem, stamp) != stamp:
-            h2.outdated.append(level.name)
-        else:
-            h2.good.append(level.name)
+    for level in h2_wanted:
+        check(h2, h2_folder, level.stem + ".map", level.name)
     if h2.found and not h2_wanted:
-        h2.notes.append("Halo 2 maps on the Vita: %d." % sum(1 for name in levels if name.endswith(".h2menu")))
+        h2.notes.append("Halo 2 maps on the Vita: %d." % sum(1 for stem in stems if stem + ".map" in h2_maps))
     return {"halo-ce": ce, "halo-2": h2}
 
 
@@ -3806,10 +3218,10 @@ def upload_files(host: str, items: List[UploadItem], port: int = FTP_PORT, repla
     manifest_local = os.path.join(os.path.dirname(settings_path()), H2_MANIFEST)
 
     game_folder = None
-    manifest_folder = H2_MANIFEST_FOLDER
+    manifest_folder, manifest_old_folder = H2_MANIFEST_FOLDER, H2_MANIFEST_OLD_FOLDER
 
     def connect():
-        nonlocal items, game_folder, manifest_folder
+        nonlocal items, game_folder, manifest_folder, manifest_old_folder
         client.connect()
         listings.clear()
         # (once: the stable app's folder by the name the Vita has, vita_game_folder_of)
@@ -3821,11 +3233,19 @@ def upload_files(host: str, items: List[UploadItem], port: int = FTP_PORT, repla
                 items = vita_items_to(items, game_folder)
                 if vita_folder_under(manifest_folder, VITA_GAME_FOLDER):
                     manifest_folder = game_folder + manifest_folder[len(VITA_GAME_FOLDER):]
+                    manifest_old_folder = game_folder + manifest_old_folder[len(VITA_GAME_FOLDER):]
 
     def manifest_fetch():
         nonlocal manifest, manifest_read
         if by_content and not manifest_read:
-            manifest = read_manifest(client.download(vita_path(manifest_folder), H2_MANIFEST, H2_MANIFEST_MAXIMUM))
+            text = client.download(vita_path(manifest_folder), H2_MANIFEST, H2_MANIFEST_MAXIMUM)
+            if text is None:
+                # (an earlier Setup's, in halo2/levels: its maps' lines alone)
+                text = client.download(vita_path(manifest_old_folder), H2_MANIFEST, H2_MANIFEST_MAXIMUM)
+                manifest = {place: entry for place, entry in read_manifest(text).items()
+                            if place.rsplit("/", 1)[0] != manifest_old_folder}
+            else:
+                manifest = read_manifest(text)
             manifest_read = True
 
     def manifest_send():
@@ -3877,7 +3297,7 @@ def upload_files(host: str, items: List[UploadItem], port: int = FTP_PORT, repla
                     copied += 1
                     log("%s: copied (%s)" % (item.name, human_size(item.size)))
                     if digest:
-                        manifest[place] = (digest, item.size, item_stamp(item))
+                        manifest[place] = (digest, item.size, "-")
                         manifest_send()
                     break
                 except Cancelled:
@@ -4798,17 +4218,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     step.add_argument("--start-menu", action="store_true", help="make a Start menu or applications menu entry")
     step = commands.add_parser("pc-uninstall", help="remove a PC install: the files it wrote and its shortcuts")
     step.add_argument("folder", nargs="?", help="the install folder (default: the install found)")
-    step = commands.add_parser("h2", help="Halo 2 (1.2.0): MCC's Halo 2 files and the Vita's levels, made here with "
-                                          "the level builder; then `upload`")
+    step = commands.add_parser("h2", help="Halo 2 (1.2.0): MCC's Halo 2 files gathered for the Vita (the game "
+                                          "prepares each level as it loads); then `upload`")
     step.add_argument("source", nargs="?", help="MCC's folder, or its halo2 maps folder (default: found in your Steam "
                                                 "libraries)")
     step.add_argument("--maps", default="", help="the maps, by file name or name, with commas (zanzibar,lockout); "
                                                  "default: every multiplayer map the Vita takes")
     step.add_argument("--list", action="store_true", help="list the maps and stop")
     step.add_argument("--xbox", help="optional: your Xbox Halo CE disc image or game folder, for its bloodgulch.map "
-                                     "(the maps' kit is made from it; without it, from MCC's own)")
-    step.add_argument("--builder", help="the level builder, halo-ce-vita-<version>-h2-builder-<system> (archive or "
-                                        "unpacked; default: one next to this tool)")
+                                     "(the game makes the maps' kit from it; without it, from MCC's own)")
     step.add_argument("--campaign", action="store_true", help="the missions too (the default, unless the setting "
                                                                 "halo2_campaign is false)")
     step.add_argument("--no-campaign", action="store_true", help="the multiplayer maps alone")
@@ -4885,8 +4303,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             status = pc_files_status(out)
             if not status.complete:
                 _console_log("Warning: " + pc_files_help(status.missing))
-            if h2_levels_note(items):
-                _console_log(h2_levels_note(items))
             _console_log("Copying %d files (%s) to %s:%d. Keep the Vita awake." %
                          (len(items), human_size(sum(item.size for item in items)), arguments.host, arguments.port))
             result = upload_files(arguments.host, items, arguments.port, arguments.replace, progress, _console_log)
@@ -4940,23 +4356,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             plan = h2_plan(folders[0], levels, h2_ce_source_ready(out) or bool(arguments.xbox))
             for note in plan.notes:
                 _console_log("Note: " + note)
-            builder_path = arguments.builder or (find_h2_builders() or [""])[0]
-            builder = read_h2_builder(builder_path, out, progress, _console_log)
             if arguments.xbox and not h2_ce_source_ready(out):
                 install_h2_ce_source(arguments.xbox, out, progress, _console_log)
-            _check_space(out, plan.needed(out) + plan.levels_bytes + H2_KIT_BYTES + (1 << 30))
+            _check_space(out, plan.needed(out) + (1 << 30))
             _console_log("%d maps; %s of MCC's files to copy, %s to the Vita's %s, which needs %s free on ux0:" % (
                 len(plan.levels), human_size(plan.copy_size), human_size(plan.vita_size), H2_VITA_FOLDER,
                 human_size(plan.vita_free_needed)))
             install_h2_files(plan, out, progress, _console_log)
-            left_out: Dict[str, str] = {}
-            seconds = build_h2_levels(plan, out, builder, progress, _console_log, left_out=left_out)
-            for level in plan.levels:
-                if level.stem in left_out:
-                    _console_log("Left out: %s (%s)" % (level.name, left_out[level.stem]))
-            _console_log("Halo 2 ready in %s: %d maps (%s made now, %.0f s). Next: upload HOST, or copy its maps "
-                         "and saves folders to ux0:data/project-ark/ with VitaShell's USB mode." % (
-                             out, len(plan.levels) - len(left_out), len(seconds), sum(seconds.values())))
+            _console_log("Halo 2 ready in %s: %d maps (the game prepares each level as it loads). Next: upload HOST, "
+                         "or copy its maps and halo2 folders to ux0:data/project-ark/ with VitaShell's USB mode." % (
+                             out, len(plan.levels)))
     except InstallerError as error:
         _console_log("Error: %s" % error)
         return 1
@@ -5268,10 +4677,9 @@ class InstallerWindow:
         self.percent = var()
         self.progress_started = 0.0
         # Halo 2: MCC's Halo 2 folder, the maps picked, the Xbox Halo CE
-        # source, the level builder; how the files reach the Vita
+        # source; how the files reach the Vita
         self.h2_root = var(value=(find_h2_mcc_folders() or [""])[0])
         self.h2_xbox = var()
-        self.h2_builder = var(value=(find_h2_builders() or [""])[0])
         self.h2_campaign = h2_campaign_enabled()
         self.h2_chosen: Dict[str, bool] = {level.file: True for level in h2_levels(self.h2_campaign)}
         # the two kinds of level, each its own tick (both with Halo 2)
@@ -5656,10 +5064,9 @@ class InstallerWindow:
         return True
 
     # -- what is already there: the probe of the Vita, the page
-    def probe_vita(self, staging: str = "", h2_wanted: Optional[Callable[[], Sequence[Tuple[H2Level, str]]]] = None):
+    def probe_vita(self, staging: str = "", h2_wanted: Sequence[H2Level] = ()):
         """Asks the Vita at the address typed what it has, in the background
-        (`h2_wanted` is worked out there too: it may unpack the builder);
-        poll() takes the answer."""
+        (of Halo 2, the maps `h2_wanted`); poll() takes the answer."""
         if self.prober and self.prober.is_alive():
             return
         try:
@@ -5672,9 +5079,8 @@ class InstallerWindow:
         def run():
             client = VitaFtp(host, port, 8.0)
             try:
-                wanted = tuple(h2_wanted()) if h2_wanted else ()
                 client.connect()
-                found = vita_status(client, staging, wanted)
+                found = vita_status(client, staging, tuple(h2_wanted))
                 self.messages.put(("status", host, found, "", scope))
             except (FtpError, InstallerError, OSError) as error:
                 self.messages.put(("status", host, {}, str(error), scope))
@@ -5683,24 +5089,10 @@ class InstallerWindow:
         self.prober = threading.Thread(target=run, daemon=True)
         self.prober.start()
 
-    def h2_wanted(self) -> Callable[[], List[Tuple[H2Level, str]]]:
-        """For the probe's thread: the Halo 2 levels chosen, each with the
-        stamp this builder gives it (the builder unpacked there; "" when it
-        cannot be). The choices are read here, on the main thread."""
+    def h2_wanted(self) -> List[H2Level]:
+        """The Halo 2 maps chosen, for the probe (read on the main thread)."""
         plan = self.h2_plan if self.halo2 else None
-        builder_path, out, xbox_kit = self.h2_builder.get(), self.out.get(), self.h2_xbox_kit()
-
-        def wanted() -> List[Tuple[H2Level, str]]:
-            if plan is None:
-                return []
-            stamps: Dict[str, str] = {}
-            try:
-                builder = read_h2_builder(builder_path, out, log=lambda line: None)
-                stamps = {level.file: h2_made_stamp(builder, plan, level, xbox_kit) for level in plan.levels}
-            except (InstallerError, OSError):
-                pass
-            return [(level, stamps.get(level.file, "")) for level in plan.levels]
-        return wanted
+        return list(plan.levels) if plan is not None else []
 
     def scope_now(self) -> Tuple:
         """What a look at the Vita for this run's choices covers: the output
@@ -5815,12 +5207,13 @@ class InstallerWindow:
                 "%s (not available yet)" % choice.name
             self.radio(label, choice.key, self.platform, available, note, pady=2)
 
-    # -- Halo 2's page: MCC's Halo 2, the maps, the Xbox Halo CE map, the builder
+    # -- Halo 2's page: MCC's Halo 2, the maps, the Xbox Halo CE map
     def page_halo2_files(self):
         ttk, px = self.ttk, self.px
         found = bool(self.h2_root.get())
-        self.text("Halo 2's maps are made on this PC from your own Halo: The Master Chief Collection%s"
-                  % (", found here:" if found else ". MCC was not found: choose its folder."), pady=(0, px(2)))
+        self.text("Halo 2's maps come from your own Halo: The Master Chief Collection, and the game prepares each "
+                  "level as it loads%s" % (". MCC, found here:" if found else ". MCC was not found: choose its folder."),
+                  pady=(0, px(2)))
         self.field("MCC folder:" if not found else "", self.h2_root, pady=(0, 4),
                    browse=lambda: self.browse_folder(self.h2_root))
         row = ttk.Frame(self.body)
@@ -5852,19 +5245,11 @@ class InstallerWindow:
         self.h2_xbox.trace_add("write", lambda *ignored: self.update_h2_estimate())
         if not h2_ce_source_ready(self.out.get()):
             self.field("Optional: your Xbox Halo CE disc image (.iso, .xiso) or game folder, if you have one (Setup "
-                       "takes one map from it; without it the maps are made from your MCC alone):", self.h2_xbox,
+                       "takes one map from it; without it your MCC alone does):", self.h2_xbox,
                        pady=(0, 4),
                        browse=lambda: self.browse_file(self.h2_xbox, [("Xbox disc images", "*.iso *.xiso"),
                                                                        ("All files", "*")]),
                        more=(("Folder...", lambda: self.browse_folder(self.h2_xbox)),))
-        if self.h2_builder.get():
-            self.text("Level builder: %s" % os.path.basename(self.h2_builder.get()), pady=(0, px(2)))
-        else:
-            kind = [("Level builder", "*.zip" if h2_builder_platform() == "windows" else "*.gz"), ("All files", "*")]
-            self.field("Level builder (halo-ce-vita-<version>-h2-builder-%s), from the releases page:"
-                       % h2_builder_platform(), self.h2_builder, pady=(0, 2),
-                       browse=lambda: self.browse_file(self.h2_builder, kind),
-                       more=(("Folder...", lambda: self.browse_folder(self.h2_builder)),))
         self.text("", textvariable=self.h2_estimate)
         self.update_h2_estimate()
 
@@ -5910,14 +5295,12 @@ class InstallerWindow:
         try:
             plan = h2_plan(self.h2_root.get().strip(), levels, self.h2_xbox_kit())
         except InstallerError:
-            self.h2_estimate.set("%d maps chosen." % len(levels) if levels else "Choose the maps to make.")
+            self.h2_estimate.set("%d maps chosen." % len(levels) if levels else "Choose the maps to copy.")
             return
-        self.h2_estimate.set("%s: %s to the Vita's %s (it needs %s free on ux0:). Making them takes %s, copying "
-                             "them over FTP %s.%s" % (h2_kinds_text(plan), human_size(plan.vita_size), H2_VITA_FOLDER,
-                                                       human_size(plan.vita_free_needed),
-                                                       h2_time_text(plan.build_seconds()),
-                                                       h2_time_text(plan.ftp_seconds()),
-                                                       (" " + plan.notes[0] + ".") if plan.notes else ""))
+        self.h2_estimate.set("%s: %s to the Vita's %s (it needs %s free on ux0:). Copying them over FTP takes %s.%s"
+                             % (h2_kinds_text(plan), human_size(plan.vita_size), H2_VITA_FOLDER,
+                                human_size(plan.vita_free_needed), h2_time_text(plan.ftp_seconds()),
+                                (" " + plan.notes[0] + ".") if plan.notes else ""))
 
     def h2_xbox_kit(self) -> bool:
         return h2_ce_source_ready(self.out.get()) or bool(self.h2_xbox.get().strip())
@@ -5931,16 +5314,8 @@ class InstallerWindow:
             xbox = self.h2_xbox.get().strip()
             if xbox and not os.path.exists(xbox):
                 raise InstallerError("%s does not exist." % xbox)
-            builder = self.h2_builder.get().strip()
-            if not builder:
-                raise InstallerError("Choose the level builder: download halo-ce-vita-<version>-h2-builder-%s from "
-                                     "the releases page and put it next to Setup." % h2_builder_platform())
-            if not os.path.exists(builder):
-                raise InstallerError("%s does not exist." % builder)
-            if os.path.isdir(builder) and _h2_builder_in(builder) is None:
-                raise InstallerError("%s is not the level builder for this system." % builder)
             self.h2_plan = plan
-            self.game_bytes = plan.copy_size + plan.levels_bytes + H2_KIT_BYTES + (1 << 30)
+            self.game_bytes = plan.copy_size + (1 << 30)
         except InstallerError as error:
             self.complain(str(error))
             return False
@@ -6315,15 +5690,14 @@ class InstallerWindow:
         if self.game_work("halo-2") and self.h2_plan is not None:
             plan = self.h2_plan_now()
             kept = [level.name for level in self.h2_plan.levels if level not in plan.levels]
-            lines += ["", "Halo 2 maps to make: %d%s" % (len(plan.levels), " (the Vita has %s)" % ", ".join(kept)
+            lines += ["", "Halo 2 maps to copy: %d%s" % (len(plan.levels), " (the Vita has %s)" % ", ".join(kept)
                                                          if kept else ""),
                       "    " + ", ".join(level.name for level in plan.levels),
                       "From your MCC:", "    %s" % plan.folder,
-                      "Level builder:", "    %s" % self.h2_builder.get().strip(),
                       "To the Vita: %s in %s (it needs %s free on ux0:)" % (human_size(plan.vita_size), H2_VITA_FOLDER,
-                                                                           human_size(plan.vita_free_needed)),
-                      "Time: making the maps %s%s" % (h2_time_text(plan.build_seconds()), ", copying over FTP %s"
-                                                       % h2_time_text(plan.ftp_seconds()) if self.by_ftp else "")]
+                                                                           human_size(plan.vita_free_needed))]
+            if self.by_ftp:
+                lines.append("Time: copying over FTP %s" % h2_time_text(plan.ftp_seconds()))
         return lines + ["", "Files gathered in:", "    %s" % self.out.get()]
 
     def page_installing(self):
@@ -6436,42 +5810,29 @@ class InstallerWindow:
         return tasks
 
     def halo2_tasks(self, out: str) -> List[InstallTask]:
-        """Halo 2: MCC's files, the Xbox map for the kit, the levels made."""
+        """Halo 2: MCC's files, the Xbox map for the kit."""
         plan = self.h2_plan
         xbox = self.h2_xbox.get().strip()
-        builder_path = self.h2_builder.get().strip()
         log = self.log
         if plan is None:
             raise InstallerError("Go back to the Halo 2 Files page first.")
         plan = self.h2_plan_now()
         if len(plan.levels) != len(self.h2_plan.levels):
-            self.log("Halo 2 maps to make: %d of %d (the Vita has the others)" % (len(plan.levels), len(self.h2_plan.levels)))
+            self.log("Halo 2 maps to copy: %d of %d (the Vita has the others)" % (len(plan.levels), len(self.h2_plan.levels)))
         tasks = []
 
         def files(step):
-            _check_space(out, plan.needed(out) + plan.levels_bytes + H2_KIT_BYTES + (1 << 30))
+            _check_space(out, plan.needed(out) + (1 << 30))
             install_h2_files(plan, out, step, log)
         tasks.append(InstallTask("Copying Halo 2's files from MCC", max(plan.copy_size, 1), files))
         if xbox and not h2_ce_source_ready(out):
             tasks.append(InstallTask("Taking %s from your Xbox game" % H2_CE_SOURCE_MAP, 32 << 20,
                                      lambda step: install_h2_ce_source(xbox, out, step, log)))
-
-        def build(step):
-            builder = read_h2_builder(builder_path, out, step, log)
-            left_out: Dict[str, str] = {}
-            build_h2_levels(plan, out, builder, step, log, self.cancel, left_out=left_out)
-            for level in plan.levels:
-                if level.stem in left_out:
-                    self.warnings.append("%s could not be made for the Vita and was left out: %s."
-                                         % (level.name, left_out[level.stem].rstrip(".")))
-        # (the bar is time: a level's build as the bytes FTP sends meanwhile)
-        tasks.append(InstallTask("Making the maps for the Vita", int(plan.build_seconds() * H2_FTP_BYTES_PER_SECOND),
-                                 build))
         return tasks
 
     def h2_plan_now(self) -> H2Plan:
         """The Halo 2 plan less the maps the Vita was seen to have right:
-        only the others are copied, made and sent."""
+        only the others are copied and sent."""
         plan = self.h2_plan
         status = self.statuses.get("halo-2")
         if plan is None or status is None or self.status_stale() or not status.found:
@@ -6505,8 +5866,6 @@ class InstallerWindow:
                 status = pc_files_status(out)
                 if not status.complete:
                     raise InstallerError(pc_files_help(status.missing))
-            if h2_work and h2_levels_note(items):
-                self.log(h2_levels_note(items))
             log_line = "Copying %d files (%s) to %s:%d"
             self.log(log_line % (len(items), human_size(sum(item.size for item in items)), host, port))
             upload_files(host, items, port, False, step, self.log, self.cancel)
