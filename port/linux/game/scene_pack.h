@@ -385,6 +385,45 @@ boolean scene_pack_build_many(
 	int volatile const *cancel,
 	struct scene_pack_build_result *results);
 
+/* (port: one kit for every Halo 2 level, h2_level.c) the pack recipe makes,
+made in memory from a pack already made (source_tags: its tags section as
+its file holds them; source_info its header's) whose recipe holds every tag
+this one may - the builder's walk over the source's tags, its strips left
+out - its pixels and samples left at their offsets in the source pack's
+data. *tags (*tags_size bytes, from allocate, or malloc if NULL) as a pack
+file's tags are: scene_pack_place_tags next. FALSE, and why */
+boolean scene_pack_filter(
+	struct scene_pack_recipe const *recipe,
+	unsigned char *source_tags,
+	struct scene_pack_info const *source_info,
+	void *(*allocate)(unsigned long size),
+	unsigned char **tags,
+	unsigned long *tags_size,
+	long *tag_count,
+	char *why,
+	long why_size);
+
+/* a pack's tags section read (info's) to destination as its file holds them
+(linked at SCENE_PACK_LINK_BASE, not moved), its CRC checked; not its data
+(scene_pack_data_check). FALSE, and why */
+boolean scene_pack_read_tags(
+	FILE *file,
+	struct scene_pack_info const *info,
+	void *destination,
+	char *why,
+	long why_size);
+
+/* a pack's tags (info: its tags_size, tag_count, data_size and source map),
+read or made at destination as its file holds them: moved there, every
+pointer followed only into them and every reference checked against their
+own table, then checked by the tag validator (scene_pack_load's checks past
+its reads and CRCs). FALSE, and why, if they cannot be used */
+boolean scene_pack_place_tags(
+	void *destination,
+	struct scene_pack_info const *info,
+	char *why,
+	long why_size);
+
 /* the pack file at path: its header checked (bounds, sizes, the file's
 size, the header's CRC) and what it says (info). FALSE, and why, if it is
 not a pack this build reads */

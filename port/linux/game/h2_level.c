@@ -15752,9 +15752,12 @@ Vita's from its card's) still the same kit for this game: the base recipe -
 the kit's recipe before its source map is named - and the builder's version,
 hashed. The Vita takes the pack Setup sent when this matches, so a map it
 makes again matches Setup's byte for byte; it makes its own only with none */
+H2_ALIGN static char const *kit_superset_recipe(void);
+
 H2_ALIGN static unsigned long kit_base_hash(void)
 {
-	char const *text = h2_weapons_kit_recipe(h2_kit_recipe);
+	/* (the kit's pack's recipe: no level's) */
+	char const *text = kit_superset_recipe();
 	unsigned long hash = 2166136261UL;
 	unsigned long version = SCENE_PACK_BUILDER_VERSION;
 	size_t i;
@@ -15802,30 +15805,148 @@ H2_ALIGN static void kit_base_write(unsigned long long pack_recipe_hash)
 	}
 }
 
-H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_directory, struct scene_pack_info *info,
+/* ---------- the kit: one pack for every level, filtered as each is made
+
+h2kit.pack is made once (the first Halo 2 level a card makes) from the
+player's Halo CE map, of the superset recipe: the game's globals, the
+player's weapons, grenades, powerups, vehicles and every stand-in some
+level keeps - none of a level's strips. Each level's kit is then made in
+memory from it (scene_pack_filter): the builder's own walk over the pack's
+tags with the level's recipe (h2_weapons_kit_recipe: the stand-ins its made
+weapons, grenades and vehicles replace stripped), the same tags a pack of
+that recipe holds, their pixels and samples left in h2kit.pack's data.
+Nothing is written as a level is made (the level's own pack, 28 MB, was
+made again at every map change: 28 s on a Vita). HALO_H2_KIT_PER_LEVEL=1:
+the pack of the level's own recipe, made when another's is there (the
+A/B's other side) */
+
+/* (a build's failure, or - the kit made before any level, h2_level_first_start,
+with no build - logged) */
+H2_ALIGN static void kit_fail(struct build *build, char const *why)
+{
+	if (build)
+		build_fail(build, why);
+	else
+		platform_log("h2 level: the kit (h2kit.pack) could not be made: %s", why);
+}
+
+/* whether the kit pack's data (info: its offset, size, CRC) was checked in
+this run already - marked as it is asked: the caller checks it when FALSE
+(32 MB read on a Vita at every level made before) */
+H2_ALIGN static boolean kit_data_checked(struct scene_pack_info const *info)
+{
+	static unsigned long offset, size, crc;
+	static boolean checked;
+	boolean was = checked && offset == info->data_offset && size == info->data_size && crc == info->data_crc;
+
+	checked = TRUE;
+	offset = info->data_offset;
+	size = info->data_size;
+	crc = info->data_crc;
+	return was;
+}
+
+/* (the source map the kit is made from, as kit_open found it) its recipe's
+map line made a Custom Edition or MCC map's, MCC's own strips added, the
+Warthog named as Halo PC's multiplayer maps name it: what both the pack's
+recipe and each level's are made with */
+static struct
+{
+	boolean custom_edition;   /* a cemap line for map bloodgulch */
+	boolean mcc;              /* MCC's map: mcc_kit_strips too */
+	boolean mp_warthog;       /* vehicles\warthog\mp_warthog */
+	unsigned long size, checksum;
+} kit_source;
+/* (its folder, when kit_source.custom_edition: kit_filter_check's) */
+static char folder_of_kit[512];
+
+/* text (a kit recipe: the pack's or a level's) as kit_source has its map,
+into out; FALSE if it does not fit. from_map: the recipe a build from the
+map takes (its Warthog by the map's name); else the one the filter takes
+over the pack's tags (the pack keeps the Xbox name: scene_pack_ce.c) */
+H2_ALIGN static boolean kit_recipe_text(char const *text, char *out, unsigned long out_size, boolean from_map)
+{
+	char const *map_line = strstr(text, "map bloodgulch\n");
+	int written;
+
+	if (!kit_source.custom_edition || !map_line)
+		written = snprintf(out, out_size, "%s", text);
+	else
+		written = snprintf(out, out_size, "%.*scemap bloodgulch %lu %08lx\n%s", (int)(map_line - text), text, kit_source.size,
+			kit_source.checksum, map_line + strlen("map bloodgulch\n"));
+	if (written < 0 || (unsigned long)written >= out_size)
+		return FALSE;
+	if (kit_source.custom_edition && kit_source.mcc)
+	{
+		if (strlen(out) + strlen(mcc_kit_strips) >= out_size)
+			return FALSE;
+		strcat(out, mcc_kit_strips);
+	}
+	if (kit_source.mp_warthog && from_map)
+	{
+		char *at = strstr(out, "vehicles\\warthog\\warthog\n");
+
+		if (at && strlen(out) + 3 < out_size)
+		{
+			memmove(at + strlen("vehicles\\warthog\\mp_warthog\n"), at + strlen("vehicles\\warthog\\warthog\n"),
+				strlen(at + strlen("vehicles\\warthog\\warthog\n")) + 1);
+			memcpy(at, "vehicles\\warthog\\mp_warthog\n", strlen("vehicles\\warthog\\mp_warthog\n"));
+		}
+	}
+	return TRUE;
+}
+
+/* the kit's pack's recipe (before kit_recipe_text): the fixed recipe and
+every root a level's adds (the Scorpion, the powerups' shells), no strips */
+H2_ALIGN static char const *kit_superset_recipe(void)
+{
+	static char text[SCENE_PACK_MAXIMUM_RECIPE_BYTES];
+	long length;
+
+	if (getenv("HALO_H2_KIT_PER_LEVEL"))
+		return h2_weapons_kit_recipe(h2_kit_recipe);
+	length = snprintf(text, sizeof(text), "%s%s", h2_kit_recipe,
+		"tag vehi vehicles\\scorpion\\scorpion_mp\n"
+		"tag spla characters\\cyborg\\shaders\\shield hit\n"
+		"tag sgla powerups\\active camoflage\\shaders\\powerup glass\n");
+	/* (HALO_H2_KIT_EXTRA: the level's recipe's extra lines, here too) */
+	if (getenv("HALO_H2_KIT_EXTRA") && length < (long)sizeof(text))
+	{
+		char const *c;
+
+		for (c = getenv("HALO_H2_KIT_EXTRA"); *c && length < (long)sizeof(text) - 2; c++)
+			text[length++] = *c == ';' ? '\n' : *c;
+		text[length++] = '\n';
+		text[length] = 0;
+	}
+	return text;
+}
+
+/* the kit's pack made from the player's Halo CE map if it must be (Setup's
+kept when its base matches) and opened: *file and info; FALSE (why the
+build's, or logged with no build) if not */
+H2_ALIGN static boolean kit_open(struct build *build, char const *maps_directory, struct scene_pack_info *info,
 	FILE **file)
 {
 	struct scene_pack_recipe *recipe = malloc(scene_pack_recipe_size());
 	struct scene_pack_build_result result;
 	char why[SCENE_PACK_WHY_SIZE];
 	char path[256];
-	unsigned char *tags = NULL;
 	char const *kit_maps_directory = maps_directory;
-	/* (the kit from a Custom Edition or MCC map: its recipe's text, for a
-	second try naming the Warthog as Halo PC's multiplayer maps do) */
-	char ce_recipe[4096];
-	boolean kit_from_ce = FALSE;
+	char text[SCENE_PACK_MAXIMUM_RECIPE_BYTES];
+	char const *superset = kit_superset_recipe();
 
 	*file = NULL;
 	if (!recipe)
-		return NULL;
+		return FALSE;
+	memset(&kit_source, 0, sizeof(kit_source));
+	folder_of_kit[0] = 0;
 	snprintf(path, sizeof(path), "%s\\h2kit.pack", H2_LEVEL_FOLDER);
-	if (!scene_pack_recipe_parse(h2_weapons_kit_recipe(h2_kit_recipe), (long)strlen(h2_weapons_kit_recipe(h2_kit_recipe)), recipe,
-		why, sizeof(why)))
+	if (!scene_pack_recipe_parse(superset, (long)strlen(superset), recipe, why, sizeof(why)))
 	{
-		build_fail(build, why);
+		kit_fail(build, why);
 		free(recipe);
-		return NULL;
+		return FALSE;
 	}
 	memset(&result, 0, sizeof(result));
 	/* (port) the player with MCC alone (Setup's Automatic way) has no Xbox
@@ -15836,16 +15957,13 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 	if (!scene_pack_source_check(recipe, maps_directory, NULL, 0, NULL, why, sizeof(why)))
 	{
 		static char const *const folders[2] = { NULL, MCC_CONTENT_MAPS_DIRECTORY };
-		char const *recipe_text = h2_weapons_kit_recipe(h2_kit_recipe);
-		char const *map_line = strstr(recipe_text, "map bloodgulch\n");
 		long k;
 
-		for (k = 0; map_line && k < 2; k++)
+		for (k = 0; strstr(superset, "map bloodgulch\n") && k < 2; k++)
 		{
 			char const *folder = folders[k] ? folders[k] : maps_directory;
 			unsigned char header[0x800];
 			char source_path[512];
-			char *text = ce_recipe;
 			FILE *source;
 			long size;
 			int opensauce;
@@ -15866,9 +15984,9 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 			if ((format != _cache_file_format_custom_edition_cache && format != _cache_file_format_mcc_cea_cache) ||
 				size <= 0)
 				continue;
-			if (snprintf(text, sizeof(ce_recipe), "%.*scemap bloodgulch %lu %08lx\n%s", (int)(map_line - recipe_text), recipe_text,
-				(unsigned long)size, (unsigned long)read32(header + 0x64), map_line + strlen("map bloodgulch\n")) >= (int)sizeof(ce_recipe))
-				continue;
+			kit_source.custom_edition = TRUE;
+			kit_source.size = (unsigned long)size;
+			kit_source.checksum = read32(header + 0x64);
 			/* (MCC's globals list the Anniversary's own multiplayer vehicles and
 			weapons - the Banshee, the plasma turret, the rocket Warthog, the
 			plasma cannon - which the Xbox's do not, a Halo 2 level's stand-ins
@@ -15876,20 +15994,20 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 			effects and sounds 1.3 MB more tags a level carries, over the
 			Vita's multiplayer slot for Headlong; left out, as the Xbox kit
 			has none) */
-			if (format == _cache_file_format_mcc_cea_cache &&
-				strlen(text) + strlen(mcc_kit_strips) < sizeof(ce_recipe))
-				strcat(text, mcc_kit_strips);
-			if (!scene_pack_recipe_parse(text, (long)strlen(text), recipe, why, sizeof(why)) ||
+			kit_source.mcc = format == _cache_file_format_mcc_cea_cache;
+			if (!kit_recipe_text(superset, text, sizeof(text), TRUE) ||
+				!scene_pack_recipe_parse(text, (long)strlen(text), recipe, why, sizeof(why)) ||
 				!scene_pack_source_check(recipe, folder, NULL, 0, NULL, why, sizeof(why)))
 			{
 				platform_log("h2 level: the kit from %s (%s): %s", source_path,
 					format == _cache_file_format_mcc_cea_cache ? "MCC's own map" : "Halo Custom Edition's map", why);
+				memset(&kit_source, 0, sizeof(kit_source));
 				continue;
 			}
 			platform_log("h2 level: the kit (the game's globals, the player's weapons) from %s, %s",
 				source_path, format == _cache_file_format_mcc_cea_cache ? "MCC's own map" : "Halo Custom Edition's map");
 			kit_maps_directory = folder;
-			kit_from_ce = TRUE;
+			snprintf(folder_of_kit, sizeof(folder_of_kit), "%s", folder);
 			scene_packs_mcc_sound_hooks();
 			break;
 		}
@@ -15899,6 +16017,21 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 	{
 		fclose(*file);
 		*file = NULL;
+	}
+	/* (the Warthog of a pack made from a Halo PC multiplayer map) */
+	if (*file && info->recipe_hash != recipe->hash && kit_source.custom_edition)
+	{
+		struct scene_pack_recipe *other = malloc(scene_pack_recipe_size());
+
+		kit_source.mp_warthog = TRUE;
+		if (other && kit_recipe_text(superset, text, sizeof(text), TRUE) &&
+			scene_pack_recipe_parse(text, (long)strlen(text), other, why, sizeof(why)) && other->hash == info->recipe_hash)
+		{
+			memcpy(recipe, other, scene_pack_recipe_size());
+		}
+		else
+			kit_source.mp_warthog = FALSE;
+		free(other);
 	}
 	if (*file && info->recipe_hash != recipe->hash)
 	{
@@ -15911,6 +16044,8 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 				info->source_map);
 		else
 		{
+			platform_log("h2 level: the kit (h2kit.pack) is another recipe's (%016llx, this game's %016llx): made again",
+				(unsigned long long)info->recipe_hash, (unsigned long long)recipe->hash);
 			fclose(*file);
 			*file = NULL;
 		}
@@ -15920,6 +16055,7 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 		/* (the source map's tag data read into the memory window, not the
 		C heap: at most a tag cache's size) */
 		unsigned long scratch_size = 0x1600000;
+		unsigned long long started = microseconds_now();
 		void *scratch;
 		boolean built;
 		FILE *source;
@@ -15945,18 +16081,14 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 		built = scene_pack_build(recipe, kit_maps_directory, path, scratch, scratch ? scratch_size : 0, NULL, &result);
 		/* (Halo PC's multiplayer maps name the Warthog mp_warthog: the pack
 		keeps the Xbox name, scene_pack_ce.c) */
-		if (!built && kit_from_ce && strstr(result.why, "vehicles\\warthog\\warthog"))
+		if (!built && kit_source.custom_edition && strstr(result.why, "vehicles\\warthog\\warthog"))
 		{
-			char *at = strstr(ce_recipe, "vehicles\\warthog\\warthog\n");
-
-			if (at && strlen(ce_recipe) + 3 < sizeof(ce_recipe))
+			kit_source.mp_warthog = TRUE;
+			memset(&result, 0, sizeof(result));
+			if (kit_recipe_text(superset, text, sizeof(text), TRUE) &&
+				scene_pack_recipe_parse(text, (long)strlen(text), recipe, why, sizeof(why)))
 			{
-				memmove(at + strlen("vehicles\\warthog\\mp_warthog\n"), at + strlen("vehicles\\warthog\\warthog\n"),
-					strlen(at + strlen("vehicles\\warthog\\warthog\n")) + 1);
-				memcpy(at, "vehicles\\warthog\\mp_warthog\n", strlen("vehicles\\warthog\\mp_warthog\n"));
-				memset(&result, 0, sizeof(result));
-				if (scene_pack_recipe_parse(ce_recipe, (long)strlen(ce_recipe), recipe, why, sizeof(why)))
-					built = scene_pack_build(recipe, kit_maps_directory, path, scratch, scratch ? scratch_size : 0, NULL, &result);
+				built = scene_pack_build(recipe, kit_maps_directory, path, scratch, scratch ? scratch_size : 0, NULL, &result);
 			}
 		}
 		scene_pack_big_alloc = NULL;
@@ -15964,37 +16096,225 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 		window_free(scratch, scratch_size);
 		if (!built)
 		{
-			char text[H2_LEVEL_WHY_SIZE];
+			char message[H2_LEVEL_WHY_SIZE];
 
-			snprintf(text, sizeof(text), "the player's Halo map could not give the game's globals: %s", result.why);
-			build_fail(build, text);
+			snprintf(message, sizeof(message), "the player's Halo map could not give the game's globals: %s", result.why);
+			kit_fail(build, message);
 			free(recipe);
-			return NULL;
+			return FALSE;
 		}
 		*file = fopen(path, "rb");
 		if (!*file || !scene_pack_open_file(*file, info, why, sizeof(why)))
 		{
-			build_fail(build, "the globals' pack cannot be read");
+			kit_fail(build, "the globals' pack cannot be read");
 			free(recipe);
-			return NULL;
+			return FALSE;
 		}
+		platform_log("h2 level: the kit (h2kit.pack) made from %sbloodgulch.map in %llu ms: %lu KB of tags, %lu KB of pixels and "
+			"samples (%ld tags)", kit_maps_directory, (microseconds_now() - started) / 1000ULL, info->tags_size / 1024,
+			info->data_size / 1024, info->tag_count);
 	}
 	free(recipe);
 	kit_base_write(info->recipe_hash);
-	/* (in the memory window when it has room: window_alloc) */
-	tags = window_alloc(info->tags_size);
-	if (!tags)
-		tags = malloc(info->tags_size);
+	return TRUE;
+}
+
+/* (debug, HALO_H2_KIT_FILTER_CHECK=1) the level's kit made from the kit's
+pack (tags: tags_size bytes, count tags, as a pack file holds them) compared
+with a pack of the level's own recipe built from the Halo CE map
+(h2kit-check.pack, as each level's pack was made before): their tags'
+count, groups and names in order, then their bytes word by word - a word
+that differs is a pixels' or samples' offset (the pack's data's, not the
+check pack's: a data field's value past SCENE_PACK_FILE_BASE on both sides)
+or a real difference, counted apart and the first few named */
+H2_ALIGN static void kit_filter_check(struct scene_pack_recipe const *recipe, unsigned char const *tags, unsigned long tags_size,
+	long count, char const *maps_directory)
+{
+	struct scene_pack_build_result result;
+	struct scene_pack_info info;
+	char path[256], why[SCENE_PACK_WHY_SIZE];
+	unsigned char *check = NULL;
+	unsigned long i, offsets = 0, other = 0, named = 0;
+	long t, table_differ = 0;
+	void *scratch = window_or_heap_alloc(0x1600000);
+	FILE *file;
+
+	struct scene_pack_recipe *from_map = malloc(scene_pack_recipe_size());
+	char text[SCENE_PACK_MAXIMUM_RECIPE_BYTES];
+
+	/* (the level's recipe as a build from the map takes it: its Warthog by
+	the map's name) */
+	if (!from_map || !kit_recipe_text(h2_weapons_kit_recipe(h2_kit_recipe), text, sizeof(text), TRUE) ||
+		!scene_pack_recipe_parse(text, (long)strlen(text), from_map, why, sizeof(why)))
+	{
+		free(from_map);
+		window_free(scratch, 0x1600000);
+		return;
+	}
+	(void)recipe;
+	snprintf(path, sizeof(path), "%s\\h2kit-check.pack", H2_LEVEL_FOLDER);
+	memset(&result, 0, sizeof(result));
+	scene_pack_big_alloc = window_or_heap_alloc;
+	scene_pack_big_free = window_free;
+	if (!scene_pack_build(from_map, kit_source.custom_edition && folder_of_kit[0] ? folder_of_kit : maps_directory, path, scratch,
+		scratch ? 0x1600000 : 0, NULL, &result))
+	{
+		platform_log("h2 kit check: the level's own pack cannot be made: %s", result.why);
+		free(from_map);
+		scene_pack_big_alloc = NULL;
+		scene_pack_big_free = NULL;
+		window_free(scratch, 0x1600000);
+		return;
+	}
+	free(from_map);
+	scene_pack_big_alloc = NULL;
+	scene_pack_big_free = NULL;
+	window_free(scratch, 0x1600000);
+	file = fopen(path, "rb");
+	if (!file || !scene_pack_open_file(file, &info, why, sizeof(why)) || !(check = malloc(info.tags_size)) ||
+		!scene_pack_read_tags(file, &info, check, why, sizeof(why)))
+	{
+		platform_log("h2 kit check: the level's own pack cannot be read");
+		if (file)
+			fclose(file);
+		free(check);
+		return;
+	}
+	fclose(file);
+	remove(path);
+	if (info.tag_count != count || info.tags_size != tags_size)
+		platform_log("h2 kit check: %ld tags, %lu bytes made from the kit; the level's own pack %ld tags, %lu bytes", count, tags_size,
+			info.tag_count, info.tags_size);
+	{
+		unsigned long instances = read32(check) - SCENE_PACK_LINK_BASE, made_instances = read32(tags) - SCENE_PACK_LINK_BASE;
+
+		for (t = 0; t < count && t < info.tag_count; t++)
+		{
+			unsigned char const *a = check + instances + 32 * (unsigned long)t, *b = tags + made_instances + 32 * (unsigned long)t;
+			unsigned long an = read32(a + 16) - SCENE_PACK_LINK_BASE, bn = read32(b + 16) - SCENE_PACK_LINK_BASE;
+
+			if (read32(a) != read32(b) || an >= info.tags_size || bn >= tags_size ||
+				strcmp((char const *)check + an, (char const *)tags + bn))
+			{
+				if (table_differ++ < 8)
+					platform_log("h2 kit check: tag %ld: %.4s %s made, %.4s %s the level's own", t, (char const *)b,
+						bn < tags_size ? (char const *)tags + bn : "?", (char const *)a, an < info.tags_size ? (char const *)check + an : "?");
+			}
+		}
+	}
+	for (i = 0; i + 4 <= tags_size && i + 4 <= info.tags_size; i += 4)
+	{
+		unsigned long a = read32(check + i), b = read32(tags + i);
+
+		if (a == b)
+			continue;
+		if (a >= SCENE_PACK_FILE_BASE && b >= SCENE_PACK_FILE_BASE)
+			offsets++;
+		else
+		{
+			if (named++ < 8)
+				platform_log("h2 kit check: the word at %lu: %08lx made, %08lx the level's own", i, b, a);
+			other++;
+		}
+	}
+	platform_log("h2 kit check: %s: %ld tags, %lu bytes; %ld table entries differ, %lu words differ - %lu pixels' or samples' "
+		"offsets, %lu other", tags_size == info.tags_size && count == info.tag_count && !table_differ && !other ? "THE SAME" :
+		"DIFFERENT", count, tags_size, table_differ, offsets + other, offsets, other);
+	free(check);
+}
+
+/* the kit built (if it must be), the level's made from it (scene_pack_filter)
+and loaded: its tags (at their place in memory), info (its tags' size and
+count, the level's recipe; the data's offset and size in the file - the
+pack's), the pack's file */
+H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_directory, struct scene_pack_info *info,
+	FILE **file)
+{
+	struct scene_pack_info pack;
+	struct scene_pack_recipe *recipe;
+	char why[SCENE_PACK_WHY_SIZE];
+	char text[SCENE_PACK_MAXIMUM_RECIPE_BYTES];
+	unsigned char *source = NULL, *tags = NULL;
+	unsigned long tags_size = 0;
+	unsigned long long started, phase[3] = { 0, 0, 0 };
+	long tag_count = 0;
+	boolean data_read = FALSE;
+
+	if (!kit_open(build, maps_directory, &pack, file))
+		return NULL;
+	*info = pack;
+	/* (HALO_H2_KIT_PER_LEVEL: the pack is the level's own) */
+	if (getenv("HALO_H2_KIT_PER_LEVEL"))
+	{
+		tags = window_alloc(info->tags_size);
+		if (!tags)
+			tags = malloc(info->tags_size);
+		tag_validate_pack_allow_globals(TRUE);
+		if (!tags || !scene_pack_load_file(*file, info, tags, why, sizeof(why)))
+		{
+			tag_validate_pack_allow_globals(FALSE);
+			window_free(tags, info->tags_size);
+			build_fail(build, why);
+			return NULL;
+		}
+		tag_validate_pack_allow_globals(FALSE);
+		return tags;
+	}
+	started = microseconds_now();
+	recipe = malloc(scene_pack_recipe_size());
+	if (!recipe || !kit_recipe_text(h2_weapons_kit_recipe(h2_kit_recipe), text, sizeof(text), FALSE) ||
+		!scene_pack_recipe_parse(text, (long)strlen(text), recipe, why, sizeof(why)))
+	{
+		free(recipe);
+		build_fail(build, "the level's kit recipe cannot be read");
+		return NULL;
+	}
+	/* (the pack's tags as its file holds them: its tags' CRC checked; its
+	data's once in a run - kit_data_checked) */
+	source = window_or_heap_alloc(pack.tags_size);
+	if (source && scene_pack_read_tags(*file, &pack, source, why, sizeof(why)))
+	{
+		phase[0] = microseconds_now();
+		data_read = !kit_data_checked(&pack);
+	}
+	if (!source || !phase[0] || (data_read && !scene_pack_data_check(*file, &pack, why, sizeof(why))))
+	{
+		window_free(source, pack.tags_size);
+		free(recipe);
+		build_fail(build, source ? why : "there is no room for the kit's pack");
+		return NULL;
+	}
+	phase[1] = microseconds_now();
+	if (!scene_pack_filter(recipe, source, &pack, window_or_heap_alloc, &tags, &tags_size, &tag_count, why, sizeof(why)))
+	{
+		window_free(source, pack.tags_size);
+		free(recipe);
+		build_fail(build, why);
+		return NULL;
+	}
+	window_free(source, pack.tags_size);
+	if (getenv("HALO_H2_KIT_FILTER_CHECK"))
+		kit_filter_check(recipe, tags, tags_size, tag_count, maps_directory);
+	info->tags_size = tags_size;
+	info->tag_count = tag_count;
+	info->recipe_hash = recipe->hash;
+	info->root_count = recipe->root_count;
+	free(recipe);
+	phase[2] = microseconds_now();
 	tag_validate_pack_allow_globals(TRUE);
-	if (!tags || !scene_pack_load_file(*file, info, tags, why, sizeof(why)))
+	if (!scene_pack_place_tags(tags, info, why, sizeof(why)))
 	{
 		tag_validate_pack_allow_globals(FALSE);
-		window_free(tags, info->tags_size);
+		window_free(tags, tags_size);
 		build_fail(build, why);
 		return NULL;
 	}
 	tag_validate_pack_allow_globals(FALSE);
-
+	platform_log("h2 level: the level's kit made from h2kit.pack in %llu ms (its tags read %llu, %s %llu, the filter %llu, placed "
+		"and checked %llu): %ld of its %ld tags, %lu of %lu KB", (microseconds_now() - started) / 1000ULL, (phase[0] - started) / 1000ULL,
+		data_read ? "its data's CRC" : "its data checked before this run's level", (phase[1] - phase[0]) / 1000ULL,
+		(phase[2] - phase[1]) / 1000ULL, (microseconds_now() - phase[2]) / 1000ULL, tag_count, pack.tag_count, tags_size / 1024,
+		pack.tags_size / 1024);
 	return tags;
 }
 
@@ -23672,16 +23992,28 @@ none) what every Halo 2 level of this machine shares, made once per card if
 missing: the levels folder and the emblems' pack (shared.map's: h2_emblem.h);
 nothing more when they are there. Made here, not by the level file's path
 (h2_level_cache_path, which goes with the builder), so that a level with no
-file finds them too. The kit's pack (h2kit.pack) is not: its recipe is the
-level's own (h2_weapons_kit_recipe strips what the level's made weapons,
-grenades and vehicles replace), so it is made - or kept, its recipe the
-same - by the level's make (kit_load), file or none */
+file finds them too. And the kit's pack (h2kit.pack): one for every level,
+its recipe no level's (kit_open), each level's kit made from it in memory
+as the level is made (kit_load) */
 boolean h2_level_first_start(char const *maps_directory)
 {
 	if (!maps_directory || !maps_directory[0])
 		return FALSE;
 	h2_level_folder_create();
 	h2_emblem_pack_make(maps_directory);
+	/* (the kit's pack: one for every level, made once - kit_open; the A/B's
+per-level packs are the level's make's) */
+	if (!getenv("HALO_H2_KIT_PER_LEVEL"))
+	{
+		struct scene_pack_info info;
+		FILE *file = NULL;
+		boolean kit = kit_open(NULL, cache_files_map_directory(), &info, &file);
+
+		if (file)
+			fclose(file);
+		if (!kit)
+			return FALSE;
+	}
 	return TRUE;
 }
 
