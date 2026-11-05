@@ -9288,8 +9288,11 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 			return;
 		}
 		/* (the world read from the map, its first pass: the vertices and
-		the triangles that are not degenerate counted, nothing written) */
-		if (build->world_counting)
+		the triangles that are not degenerate counted, nothing written; and
+		a world-from-map level's make, whose BSPs are stubs - its materials'
+		counts are all it reads of them, the world made at load: 21 MB of
+		03a's first BSP not filled) */
+		if (build->world_counting || (!build->world_loading && world_from_map() && !getenv("HALO_H2_GEOMETRY_KEPT")))
 		{
 			long whole = 0;
 
