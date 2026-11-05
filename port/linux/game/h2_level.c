@@ -1392,6 +1392,8 @@ H2_ALIGN static boolean model_unspill(struct model_made *model)
 
 /* the selected structure BSP's materials' buffers put in the spill file
 (the build's state: the BSP just gathered) */
+H2_ALIGN static boolean world_from_map(void);
+
 H2_ALIGN static void materials_spill(struct material *materials, long count)
 {
 	long i;
@@ -1404,6 +1406,19 @@ H2_ALIGN static void materials_spill(struct material *materials, long count)
 
 		if (m->spilled)
 			continue;
+		/* (a world read from the map as the level loads: the BSP written is
+		a stub, which reads only the materials' counts - their bytes let go,
+		not spilled to come back whole for it: 03a's 148 materials were
+		16.6 MB at once, at the make's peak) */
+		if (world_from_map())
+		{
+			bytes_free(&m->vertices);
+			bytes_free(&m->lightmap_vertices);
+			bytes_free(&m->triangles);
+			bytes_free(&m->clusters);
+			bytes_free(&m->bounds);
+			continue;
+		}
 		if (!bytes_spill(&m->vertices, &m->spill[0]) || !bytes_spill(&m->lightmap_vertices, &m->spill[1]) ||
 			!bytes_spill(&m->triangles, &m->spill[2]) || !bytes_spill(&m->clusters, &m->spill[3]) ||
 			!bytes_spill(&m->bounds, &m->spill[4]))
