@@ -41,7 +41,6 @@ Vita's shaders.pak lacks.
 #include "render/render.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
-#include "sound/sound_manager.h"
 #include "cseries_windows.h"
 
 #include <math.h>
@@ -115,7 +114,7 @@ static struct
 /* (the reveal: below) */
 static struct
 {
-	boolean covering, watching, no_player, sound_paused;
+	boolean covering, watching, no_player;
 	unsigned long began, unit_ms, settled_ms, frames, quiet;
 	/* (the screen's frames drawn over the level's: the longest gap) */
 	unsigned long cover_last, cover_longest;
@@ -662,11 +661,6 @@ void h2_loading_end(void)
 	h2c.active = FALSE;
 	h2r.covering = FALSE;
 	vita_texture_settling_set(0);
-	if (h2r.sound_paused)
-	{
-		h2r.sound_paused = FALSE;
-		sound_pause(FALSE);
-	}
 	h2l_let_go();
 	platform_log("h2 loading: up %lu ms, art let go", system_milliseconds() - h2l.started);
 }
@@ -683,7 +677,9 @@ armour white until it was in), the levels above each streamed texture's base
 seconds over them after the screen went, the scene filling in and the
 player white before its colour. So the screen stays up over the level's
 first frames (the game ticking as it would, the frames drawn as they would be
-and this screen drawn over them: h2_loading_cover_draw), until a frame finds
+and this screen drawn over them: h2_loading_cover_draw; its sounds heard as
+they would be - the sound system paused mid-level tripped its gain check),
+until a frame finds
 the local players' units there with their colours given and draws with every
 texture in and nothing asked or waited for - then it goes, and the first
 picture shown is whole. HALO_H2_REVEAL_MS (default 12000) bounds the wait;
@@ -700,7 +696,6 @@ void vita_texture_settling(int on);
 #define H2R_VITA_TEXTURES 0
 #endif
 long h2_texture_source_reads_pending(unsigned long *made);
-boolean sound_is_active(void);
 int h2_emblem_local_players_ready(void);
 unsigned long h2_emblem_deferred_count(void);
 extern unsigned long rasterizer_stand_in_draws;
@@ -774,13 +769,6 @@ boolean h2_loading_reveal_begin(void)
 	}
 	h2r.covering = TRUE;
 	vita_texture_settling_set(1);
-	/* (the level's sounds held while it is hidden - the announcer's "Slayer",
-	the first shots -: they play on as it shows, the screen silent as it was) */
-	if (sound_is_active())
-	{
-		sound_pause(TRUE);
-		h2r.sound_paused = TRUE;
-	}
 	return TRUE;
 }
 
