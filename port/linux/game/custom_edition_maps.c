@@ -576,6 +576,40 @@ static boolean halo2_multiplayer_map(
 	return strstr(entry.scenario, "\\multi\\") != NULL || strstr(entry.scenario, "/multi/") != NULL;
 }
 
+/* (port) whether the Halo 2 folder's map `name`, written at `date`, is a
+Halo 2 multiplayer map: halo2_multiplayer_map, its header read only when
+the file is new or written since the look before (the folder's every map -
+the missions, shared.map - looked at each look otherwise) */
+enum { REMEMBERED_HALO2_MAPS = 64 };
+static boolean custom_edition_map_halo2_multiplayer_dated(
+	char const *name,
+	struct file_last_modification_date const *date)
+{
+	static struct
+	{
+		unsigned long hash;
+		struct file_last_modification_date date;
+		boolean multiplayer;
+	} remembered[REMEMBERED_HALO2_MAPS];
+	static short next;
+	unsigned long hash = map_file_hash(name, "map");
+	short index;
+
+	for (index = 0; index < REMEMBERED_HALO2_MAPS; index++)
+	{
+		if (remembered[index].hash == hash && !csmemcmp(&remembered[index].date, date, sizeof(*date)))
+		{
+			return remembered[index].multiplayer;
+		}
+	}
+	index = next;
+	next = (short)((next + 1) % REMEMBERED_HALO2_MAPS);
+	remembered[index].hash = hash;
+	remembered[index].date = *date;
+	remembered[index].multiplayer = halo2_multiplayer_map(name);
+	return remembered[index].multiplayer;
+}
+
 /* (port) a Halo 2 multiplayer map's title, by its file's name (Halo 2's
 own names for its levels: "deltatap" is Sanctuary); else as any other */
 static void halo2_display_name(
@@ -962,6 +996,8 @@ static void custom_edition_mods_maps_add(
 content MCC files, mcc_content.h): each stock multiplayer map whose file
 there is a Halo: CE Anniversary cache of a multiplayer scenario, not turned
 off (HALO_MAPS_DISABLED), as mcc_<map>, "Blood Gulch (MCC)". */
+enum { REMEMBERED_MCC_MAPS = 48 };
+
 static void mcc_multiplayer_maps_add(
 	void)
 {
@@ -969,6 +1005,50 @@ static void mcc_multiplayer_maps_add(
 	short added = 0;
 	int index;
 	char const *stem;
+	/* (each map file's date, by the folder's listing: a map not written
+	since the look before is not opened again - its loader and scenario
+	read once, remembered here; one the listing lacks (a folder read
+	through from another app's) is looked at as before) */
+	static struct
+	{
+		unsigned long hash;
+		FILETIME date;
+		boolean custom_edition_enabled;
+		boolean playable;
+	} remembered[REMEMBERED_MCC_MAPS];
+	static short next_remembered;
+	static struct
+	{
+		unsigned long hash;
+		FILETIME date;
+	} listed[REMEMBERED_MCC_MAPS];
+	short listed_count = 0;
+
+	{
+		WIN32_FIND_DATAA data;
+		HANDLE find = FindFirstFileA(MCC_CONTENT_MAPS_DIRECTORY "*.map", &data);
+
+		if (find != INVALID_HANDLE_VALUE)
+		{
+			do
+			{
+				char *dot = strrchr(data.cFileName, '.');
+				char file_stem[MAXIMUM_FILENAME_LENGTH + 1];
+
+				if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !dot || dot - data.cFileName > MAXIMUM_FILENAME_LENGTH ||
+					listed_count == REMEMBERED_MCC_MAPS)
+				{
+					continue;
+				}
+				csmemcpy(file_stem, data.cFileName, (size_t)(dot - data.cFileName));
+				file_stem[dot - data.cFileName] = 0;
+				listed[listed_count].hash = map_file_hash(file_stem, "map");
+				listed[listed_count].date = data.ftLastWriteTime;
+				listed_count++;
+			} while (FindNextFileA(find, &data));
+			CloseHandle(find);
+		}
+	}
 
 	for (index = 0; (stem = mcc_content_multiplayer_stem(index)) != NULL; index++)
 	{
@@ -991,10 +1071,48 @@ static void mcc_multiplayer_maps_add(
 		as that loader reads it: custom_edition_cache.c) */
 		{
 			char path[MAXIMUM_FILENAME_LENGTH + 1];
+			unsigned long hash = map_file_hash(stem, "map");
+			boolean custom_edition_enabled = halo_custom_edition_enabled();
+			short listed_index, remembered_index = NONE;
+			boolean playable;
 
-			if (!mcc_content_map_path(stem, path, sizeof(path)) ||
-				custom_edition_cache_content_loader(path, NULL) != _content_library_loader_halo1 ||
-				!custom_edition_cache_multiplayer(name))
+			for (listed_index = 0; listed_index < listed_count && listed[listed_index].hash != hash; listed_index++)
+			{
+			}
+			if (listed_index < listed_count)
+			{
+				short k;
+
+				for (k = 0; k < REMEMBERED_MCC_MAPS; k++)
+				{
+					if (remembered[k].hash == hash && remembered[k].custom_edition_enabled == custom_edition_enabled &&
+						!csmemcmp(&remembered[k].date, &listed[listed_index].date, sizeof(FILETIME)))
+					{
+						remembered_index = k;
+						break;
+					}
+				}
+			}
+			if (remembered_index != NONE)
+			{
+				playable = remembered[remembered_index].playable;
+			}
+			else
+			{
+				playable = mcc_content_map_path(stem, path, sizeof(path)) &&
+					custom_edition_cache_content_loader(path, NULL) == _content_library_loader_halo1 &&
+					custom_edition_cache_multiplayer(name);
+				if (listed_index < listed_count)
+				{
+					remembered_index = next_remembered;
+					next_remembered = (short)((next_remembered + 1) % REMEMBERED_MCC_MAPS);
+					remembered[remembered_index].hash = hash;
+					remembered[remembered_index].date = listed[listed_index].date;
+					remembered[remembered_index].custom_edition_enabled = custom_edition_enabled;
+					remembered[remembered_index].playable = playable;
+				}
+			}
+			if (!playable)
 			{
 				continue;
 			}
@@ -1152,9 +1270,35 @@ static void custom_edition_maps_look_for(
 				}
 				csmemcpy(name, data.cFileName, (size_t)(dot - data.cFileName));
 				name[dot - data.cFileName] = 0;
-				if (halo2_multiplayer_map(name))
+				/* (with its listing's date: a map not written since the last
+				look is not opened again - remembered_map_files, as the maps
+				folder's are -; a Halo 2 map's description, the maps folder's
+				<name>.txt, by that folder's listing, not looked for with an
+				open each: ~7 s of a Vita's look with 25 of them, an insider.5
+				tester's, each lobby's opening) */
 				{
-					custom_edition_map_add(name, "map", NULL, FALSE, NULL);
+					struct file_last_modification_date map_date;
+					struct file_last_modification_date const *description_date = NULL;
+					boolean description_listed = TRUE;
+					short other;
+
+					csmemset(&map_date, 0, sizeof(map_date));
+					csmemcpy(map_date.data, &data.ftLastWriteTime, MIN(sizeof(map_date.data), sizeof(data.ftLastWriteTime)));
+					for (other = 0; other < listed_count; other++)
+					{
+						if (!csstrcasecmp(listed_files[other].extension, "txt") && !csstrcasecmp(listed_files[other].name, name))
+						{
+							if (csstrcmp(listed_files[other].name, name) || csstrcmp(listed_files[other].extension, "txt"))
+								description_listed = FALSE;
+							description_date = &listed_files[other].date;
+							break;
+						}
+					}
+					if (custom_edition_map_halo2_multiplayer_dated(name, &map_date))
+					{
+						custom_edition_map_add(name, "map", &map_date, description_listed,
+							description_listed ? description_date : NULL);
+					}
 				}
 			} while (FindNextFileA(find, &data));
 			CloseHandle(find);
