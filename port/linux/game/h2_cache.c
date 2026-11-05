@@ -210,6 +210,16 @@ H2_ALIGN void h2_cache_io_counts(
 	*inflate_us = __atomic_load_n(&io.inflate_us, __ATOMIC_RELAXED);
 }
 
+/* (h2_texture_source.c's own textures.dat reads: counted with these) */
+H2_ALIGN void h2_cache_io_read_noted(
+	unsigned long bytes,
+	unsigned long microseconds)
+{
+	__atomic_add_fetch(&io.reads, 1UL, __ATOMIC_RELAXED);
+	__atomic_add_fetch(&io.read_bytes, bytes, __ATOMIC_RELAXED);
+	__atomic_add_fetch(&io.read_us, microseconds, __ATOMIC_RELAXED);
+}
+
 H2_ALIGN static boolean file_read_at(
 	FILE *file,
 	unsigned long offset,

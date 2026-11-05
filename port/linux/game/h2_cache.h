@@ -335,5 +335,10 @@ void h2_cache_io_counts(
 	unsigned long *read_us,
 	unsigned long *inflates,
 	unsigned long *inflate_us);
+/* a read of textures.dat made outside h2_cache (h2_texture_source.c's own
+file): counted with the rest */
+void h2_cache_io_read_noted(
+	unsigned long bytes,
+	unsigned long microseconds);
 
 #endif
