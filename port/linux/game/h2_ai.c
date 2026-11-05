@@ -1984,6 +1984,10 @@ struct rt_squad
 	long location_objects[MAXIMUM_CE_STARTING_LOCATIONS];
 	/* the reference frame each location is in (NONE: the world's) */
 	short location_frames[MAXIMUM_CE_STARTING_LOCATIONS];
+	/* (each location's placement priority: the "always place" flag 0x1C bit 3,
+	100, else its seat type 0x2A - halo2-decompiled unknown_2003a0.cpp
+	0x2039d0) */
+	short location_priorities[MAXIMUM_CE_STARTING_LOCATIONS];
 	/* (its placement scripts: each location's command script, else the
 	squad's - the scenario's script index, NONE) */
 	short location_scripts[MAXIMUM_CE_STARTING_LOCATIONS];
@@ -3311,6 +3315,7 @@ H2_ALIGN void h2_ai_map_loaded(
 
 				s->location_vehicles[k] = NONE;
 				s->location_seats[k] = 7;
+				s->location_priorities[k] = 0;
 				s->location_frames[k] = NONE;
 				s->location_scripts[k] = l ? command_script_valid(cache, &scenario, (char const *)l + 0x40, get16(l + 0x60)) : NONE;
 				if (l)
@@ -3321,6 +3326,7 @@ H2_ALIGN void h2_ai_map_loaded(
 					memcpy(&s->locations[k], l + 4, 12);
 					memcpy(&s->location_yaws[k], l + 0x14, 4);
 					s->location_seats[k] = (signed char)get16(l + 0x2A);
+					s->location_priorities[k] = (get32(l + 0x1C) & 8) ? 100 : get16(l + 0x2A);
 					s->location_nobody[k] = get16(l + 0x20) == NONE && get16(squad + 0x36) == NONE;
 					if (vehicle == NONE)
 						vehicle = get16(squad + 0x34);
@@ -4024,7 +4030,75 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 		squad->starting_locations = locations;
 	}
 	else
-		encounter_create(s->encounter, NONE, s->squad);
+	{
+		/* (Halo 2 places its count one actor at a time, each at the location
+		of the highest priority not taken yet - the "always place" flag
+		(0x1C bit 3) 100, else the seat type (0x2A) -, ties at random, all of
+		them free again once each was taken: halo2-decompiled
+		unknown_2003a0.cpp 0x201520 (retail) -> 0x2039d0. The count: the
+		script's, else the difficulty's (0x201a40's table, as encounter_create's
+		min / mean / max). Not 1:1, flagged: a location whose emitter vehicle
+		(0x3C) is gone is not blocked here (0x201460 / 0x201400), and the
+		random tie draws this engine's random numbers) */
+		struct tag_block locations = squad->starting_locations;
+		unsigned long available[(MAXIMUM_CE_STARTING_LOCATIONS + 31) / 32];
+		short n, total;
+
+		switch (game_difficulty_level_get())
+		{
+		case _game_difficulty_level_easy:
+		case _game_difficulty_level_normal:
+			total = squad->min_count;
+			break;
+		case _game_difficulty_level_hard:
+			total = (short)((squad->min_count + squad->max_count) / 2);
+			break;
+		default:
+			total = squad->max_count;
+			break;
+		}
+		memset(available, 0xFF, sizeof(available));
+		for (n = 0; n < total && locations.count > 0; n++)
+		{
+			short k, best = NONE, ties = 0, choice, found = 0;
+
+			for (k = 0; k < locations.count && k < s->location_count; k++)
+			{
+				if (!(available[k / 32] & (1UL << (k % 32))))
+					continue;
+				if (best == NONE || s->location_priorities[k] > best)
+					best = s->location_priorities[k], ties = 1;
+				else if (s->location_priorities[k] == best)
+					ties++;
+			}
+			if (!ties)
+			{
+				memset(available, 0xFF, sizeof(available));
+				n--;
+				if (locations.count <= 0 || s->location_count <= 0)
+					break;
+				continue;
+			}
+			choice = ties > 1 ? (short)random_range(0, ties) : 0;
+			for (k = 0; k < locations.count && k < s->location_count; k++)
+			{
+				if ((available[k / 32] & (1UL << (k % 32))) && s->location_priorities[k] == best && found++ == choice)
+					break;
+			}
+			if (k >= locations.count || k >= s->location_count)
+				break;
+			available[k / 32] &= ~(1UL << (k % 32));
+			squad->starting_locations.count = 1;
+			squad->starting_locations.address = TAG_BLOCK_GET_ELEMENT(&locations, k, struct actor_starting_location);
+			squad->min_count = squad->max_count = 1;
+			encounter_create(s->encounter, NONE, s->squad);
+			squad->starting_locations = locations;
+			squad->min_count = minimum;
+			squad->max_count = maximum;
+			if (getenv("HALO_H2_AI_INDEX_LOG"))
+				platform_log("h2 ai: %s: actor %d of %d at location %d (priority %d, %d tied)", s->name, n + 1, total, k, best, ties);
+		}
+	}
 	squad->min_count = minimum;
 	squad->max_count = maximum;
 	/* the new actors' starting locations: each at the one it stands at */
@@ -5330,6 +5404,8 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 		(origin.x - point.x) * (origin.x - point.x) + (origin.y - point.y) * (origin.y - point.y) <= tolerance * tolerance * 0.5f)
 	{
 		rt.go_to_arrived++;
+		if (game_time_get() - *started > RT_GO_TO_TIMEOUT && getenv("HALO_H2_AI_INDEX_LOG"))
+			platform_log("h2 ai: %s: go-to %.2f %.2f %.2f arrived after %ld ticks", name, point.x, point.y, point.z, game_time_get() - *started);
 		c->flags &= ~CS_MOVE;
 		hs_return(thread_index, 0);
 		return;
@@ -5407,12 +5483,30 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 	}
 	/* (the log: a go-to still waiting after 30 s - where this port gave up
 	before; Halo 2 waits on) */
+	/* (the log: a go-to waiting past 30 s, where it is every 5 s) */
+	if (game_time_get() - *started > RT_GO_TO_TIMEOUT && (game_time_get() - *started) % 150 == 0 && getenv("HALO_H2_AI_INDEX_LOG"))
+	{
+		struct actor_datum *actor = actor_alive(c->actor_index) ? actor_get(c->actor_index) : NULL;
+		long vehicle = actor && actor->meta.unit_index != NONE ? object_get(actor->meta.unit_index)->object.parent_object_index : NONE;
+		real_vector3d const *v = vehicle != NONE ? &object_get(vehicle)->object.translational_velocity : NULL;
+
+		platform_log("h2 ai: %s: go-to %.2f %.2f %.2f waiting %ld ticks: at %.2f %.2f %.2f (%.1f m), action %d, moving %d, path %d, "
+			"driver type %d, throttle %.2f %.2f, vehicle speed %.3f", name, point.x, point.y, point.z, game_time_get() - *started,
+			origin.x, origin.y, origin.z, (real)sqrt(distance_squared(&origin, &point)), actor ? (int)actor->state.action : -1,
+			actor ? (int)actor->control.moving : -1, actor ? (int)actor->control.path.path.valid : -1,
+			actor ? (int)actor->input.vehicle_driver_type : -1, actor ? actor->output.throttle.i : 0.0f, actor ? actor->output.throttle.j : 0.0f,
+			v ? (real)sqrt(v->i * v->i + v->j * v->j + v->k * v->k) : -1.0f);
+	}
 	if (game_time_get() - *started == RT_GO_TO_TIMEOUT)
 	{
 		rt.go_to_long_waits++;
 		if (getenv("HALO_H2_AI_INDEX_LOG"))
-			platform_log("h2 ai: %s: go-to %.2f %.2f %.2f still waiting after 30 s (from %.2f %.2f %.2f)", name, point.x, point.y, point.z,
-				origin.x, origin.y, origin.z);
+			platform_log("h2 ai: %s: go-to %.2f %.2f %.2f still waiting after 30 s (from %.2f %.2f %.2f; actor %lx, %s%s)", name, point.x, point.y, point.z,
+				origin.x, origin.y, origin.z, (unsigned long)c->actor_index,
+				actor_alive(c->actor_index) && actor_get(c->actor_index)->meta.unit_index != NONE &&
+				object_get(actor_get(c->actor_index)->meta.unit_index)->object.parent_object_index != NONE ?
+				tag_get_name(object_get(object_get(actor_get(c->actor_index)->meta.unit_index)->object.parent_object_index)->definition_index) : "on foot",
+				actor_alive(c->actor_index) && actor_get(c->actor_index)->state.flying ? ", flying" : "");
 	}
 	command_script_atom_wait(thread_index);
 }
@@ -9046,12 +9140,25 @@ H2_ALIGN static void cs_approach_evaluate(short function_index, long thread_inde
 	distance = (real)sqrt(distance_squared(&origin, &point));
 	if (*started == NONE)
 		*started = game_time_get();
-	if ((count > first && distance <= argument_real(a[first])) ||
-		(count > first + 1 && argument_real(a[first + 1]) > 0.0f && distance > argument_real(a[first + 1])) ||
-		game_time_get() - *started > RT_GO_TO_TIMEOUT)
+	/* (Halo 2's approach - halo2-decompiled unknown_272b70.cpp 0x276b40 sets it
+	up, type 0x14, the distances squared; retail 0x259430's arm at 0x259a7f
+	runs it: it ends once the actor got within <distance>; a target beyond
+	<max-distance> is not approached - the script waits on, no time limit) */
+	if (count > first && distance <= argument_real(a[first]))
 	{
 		c->flags &= ~CS_MOVE;
+		if (getenv("HALO_H2_AI_INDEX_LOG"))
+			platform_log("h2 ai: %s: within %.1f after %ld ticks", name, argument_real(a[first]), game_time_get() - *started);
 		hs_return(thread_index, 0);
+		return;
+	}
+	if (count > first + 1 && argument_real(a[first + 1]) > 0.0f && distance > argument_real(a[first + 1]))
+	{
+		c->flags &= ~CS_MOVE;
+		if ((game_time_get() - *started) % 300 == 0 && getenv("HALO_H2_AI_INDEX_LOG"))
+			platform_log("h2 ai: %s: target %.1f m away, beyond %.1f: waiting (%ld ticks)", name, distance, argument_real(a[first + 1]),
+				game_time_get() - *started);
+		command_script_atom_wait(thread_index);
 		return;
 	}
 	c->flags |= CS_MOVE;
