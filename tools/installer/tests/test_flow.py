@@ -1497,3 +1497,37 @@ def test_nothing_of_the_old_flow_is_left():
     source = open(hcv.__file__, encoding="utf-8").read()
     for word in ("Skip this step", "step_rows", "Get everything", "Required", "pictures/", "sv_ttk"):
         assert word not in source.replace("Required Halo Custom Edition files", "")
+
+
+def test_back_then_next_looks_at_the_vita_again(root, tmp_path, monkeypatch):
+    """The What Is There page looks at the Vita each time it is come to from
+    another page: a player who deletes a folder over FTP, clicks Back then
+    Next, sees it gone without restarting Setup (insider.5 tester report).
+    Its own redraws, when the look's answer comes in, do not look again."""
+    complaints(monkeypatch)
+    out = tmp_path / "out"
+    stage(str(out), xbox=True, pc=True)
+    window = hcv.InstallerWindow(root, str(out))
+    window.mode.set("manual")
+    to_game_files(window, root, "vita")
+    advance(window, root, "destination")
+    window.host.set("192.168.1.20")
+    looks = []
+    answers = [{"halo-ce": hcv.GameStatus("halo-ce", found=True, good=["default.xbe"])},
+               {"halo-ce": hcv.GameStatus("halo-ce", found=True, missing=["default.xbe"])}]
+
+    def probe(self, staging="", h2_wanted=None):
+        looks.append(self._host_port()[0])
+        self.messages.put(("status", self._host_port()[0], answers[len(looks) - 1], "", self.scope_now()))
+    monkeypatch.setattr(hcv.InstallerWindow, "probe_vita", probe)
+    advance(window, root, "status")
+    assert pump(root, lambda: window.statuses.get("halo-ce") is not None)
+    root.update()
+    assert len(looks) == 1 and window.statuses["halo-ce"].state == "good"
+    window.back_button.invoke()
+    root.update()
+    assert window.page == "destination"
+    advance(window, root, "status")
+    assert pump(root, lambda: window.statuses.get("halo-ce") is not None)
+    root.update()
+    assert len(looks) == 2 and window.statuses["halo-ce"].missing == ["default.xbe"]

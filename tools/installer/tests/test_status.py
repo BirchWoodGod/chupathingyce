@@ -220,6 +220,7 @@ def test_the_window_does_only_what_is_missing(root, tmp_path, monkeypatch):
     for stem in ("zanzibar", "shared", "mainmenu"):
         write(vita, VITA_GAME + ("halo2", "maps", stem + ".map"), b"mcc " + stem.encode())
     write(vita, VITA_GAME + ("halo2", "maps", "sounds_en.dat"), b"sounds")
+    write(vita, VITA_GAME + ("halo2", "maps", "textures.dat"), b"textures")
     with fakes.MiniVita(vita) as server:
         window = hcv.InstallerWindow(root, str(tmp_path / "out"))
         window.vita_target.set("stable")  # (the stable app, HCEV00001, is the one installed here)
@@ -276,6 +277,7 @@ def test_the_games_page_pre_ticks_what_the_last_vita_has(root, tmp_path, monkeyp
     for stem in ("zanzibar", "shared", "mainmenu"):
         write(vita, VITA_GAME + ("halo2", "maps", stem + ".map"), b"mcc " + stem.encode())
     write(vita, VITA_GAME + ("halo2", "maps", "sounds_en.dat"), b"sounds")
+    write(vita, VITA_GAME + ("halo2", "maps", "textures.dat"), b"textures")
     with fakes.MiniVita(vita) as server:
         hcv.save_settings({"vita_host": "127.0.0.1:%d" % server.port})
         hcv.VITA_TARGET_DEFAULT, default = "stable", hcv.VITA_TARGET_DEFAULT  # (the start's probe: the stable app's)
