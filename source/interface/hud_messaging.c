@@ -529,6 +529,18 @@ int h2_hud_weapon_has_icon(long definition_index);
 real h2_hud_weapon_icon_draw(long definition_index, real x, real bottom, real height, pixel32 color);
 int h2_hud_weapon_pickup_text(long definition_index, long count, int ammunition, wchar_t *out, long out_count);
 
+/* port: the pixels a message's run of text gives back after it: Halo CE's
+font's 3 (the original's), none in Halo 2's font (h2_font.c) - its narrow
+spaces went with them: "Hol[E] toopen the gate", "Pres[Y] to switchto"
+(insider.6 tester: the prompts compressed) */
+boolean h2_font_is_halo2(long font_index);
+long hud_get_font_index(void);
+static short hud_message_run_tuck(
+	void)
+{
+	return h2_font_is_halo2(hud_get_font_index()) ? 0 : 3;
+}
+
 #define HUD_H2_WEAPON_ICONS 16
 static struct icon_hud_element_definition hud_h2_weapon_icons[HUD_H2_WEAPON_ICONS];
 static long hud_h2_weapon_icon_definitions[HUD_H2_WEAPON_ICONS];
@@ -575,7 +587,7 @@ static void render_state_text(
 
 	draw_string_set_indents(cursor_bounds->x0 - bounds->x0, 0);
 	draw_unicode_string_compute_bounds(bounds, text, &text_bounds, cursor_bounds);
-	cursor_bounds->x0 -= 3;
+	cursor_bounds->x0 -= hud_message_run_tuck();
 	text_bounds.x0 = bounds->x0;
 	if (custom && game_engine_running())
 		draw_string_and_hack_in_icons(&text_bounds, NULL, NULL, 0, text, TRUE);
@@ -599,6 +611,14 @@ static void render_state_bitmap(
 	real scale;
 	point2d point;
 	long h2_weapon = hud_h2_weapon_icon_definition(icon);
+	/* port: in Halo 2's font (h2_font.c) the icon stands between the words'
+	own spaces: Halo CE's tucks of its sprite under the words about it (its
+	offset -2, its width -6, made for Halo CE's wider letters and spaces)
+	put a glyph over the letter before it and the word after it - "Hol[E]to"
+	(insider.6 tester: the prompts compressed) */
+	boolean untucked = h2_font_is_halo2(hud_get_font_index());
+	real icon_offset_x = untucked && icon->offset.x < 0 ? 0.0f : (real)icon->offset.x;
+	real icon_width_offset = untucked && icon->width_offset < 0 ? 0.0f : (real)icon->width_offset;
 
 #ifdef HALO_BUTTON_GLYPHS
 	/* (port) the Vita's button icons, PlayStation's (hud_draw.c): a button
@@ -664,7 +684,7 @@ static void render_state_bitmap(
 			real canvas_scale = scale * hud_mcc_bitmap_scale(NONE, TRUE);
 			real bitmap_scale = scale * hud_mcc_bitmap_scale(bitmap_group_index, TRUE);
 
-			point.x = (short)(icon->offset.x * canvas_scale + cursor_bounds->x0);
+			point.x = (short)(icon_offset_x * canvas_scale + cursor_bounds->x0);
 			point.y = (short)(cursor_bounds->y1 - icon->offset.y * canvas_scale);
 #ifdef HALO_BUTTON_GLYPHS
 			if (!glyph_drawn || !hud_vita_glyph_draw(
@@ -686,12 +706,12 @@ static void render_state_bitmap(
 				TEST_FLAG(icon->flags, _hud_icon_use_color_bit) ? icon->color : color,
 				FALSE);
 			if (TEST_FLAG(icon->flags, _hud_icon_absolute_width_bit))
-				cursor_bounds->x0 = (short)(icon->width_offset * canvas_scale + point.x);
+				cursor_bounds->x0 = (short)(icon_width_offset * canvas_scale + point.x);
 			else
 			{
 				cursor_bounds->x0 = (short)(
 					(clip ? clip->x1 - clip->x0 : 1.0f) * bitmap_placed_width(bitmap) * bitmap_scale +
-					icon->width_offset * canvas_scale + point.x);
+					icon_width_offset * canvas_scale + point.x);
 			}
 #ifdef HALO_KEY_GLYPHS
 			if (glyph_drawn)
@@ -703,7 +723,7 @@ static void render_state_bitmap(
 			return;
 		}
 #endif
-		point.x = (short)(icon->offset.x * scale + cursor_bounds->x0);
+		point.x = (short)(icon_offset_x * scale + cursor_bounds->x0);
 		point.y = (short)(cursor_bounds->y1 - icon->offset.y * scale);
 #ifdef HALO_BUTTON_GLYPHS
 		if (!glyph_drawn || !hud_vita_glyph_draw(
@@ -725,16 +745,16 @@ static void render_state_bitmap(
 			TEST_FLAG(icon->flags, _hud_icon_use_color_bit) ? icon->color : color,
 			FALSE);
 		if (TEST_FLAG(icon->flags, _hud_icon_absolute_width_bit))
-			cursor_bounds->x0 = (short)(icon->width_offset * scale + point.x);
+			cursor_bounds->x0 = (short)(icon_width_offset * scale + point.x);
 		else if (clip)
 		{
 			cursor_bounds->x0 = (short)(
-				((clip->x1 - clip->x0) * bitmap_placed_width(bitmap) + icon->width_offset) * scale + point.x);
+				((clip->x1 - clip->x0) * bitmap_placed_width(bitmap) + icon_width_offset) * scale + point.x);
 		}
 		else
 		{
 			cursor_bounds->x0 = (short)(
-				(bitmap_placed_width(bitmap) + icon->width_offset) * scale + point.x);
+				(bitmap_placed_width(bitmap) + icon_width_offset) * scale + point.x);
 		}
 #ifdef HALO_KEY_GLYPHS
 		/* (port) a wider keycap (SPACE ...): the text after it moved on */
@@ -2140,7 +2160,7 @@ void hud_messaging_update(
 								text,
 								&text_bounds,
 								&line_cursor);
-							line_cursor.x0 -= 3;
+							line_cursor.x0 -= hud_message_run_tuck();
 							text_bounds.x0 = line_bounds.x0;
 							rasterizer_draw_unicode_string(
 								&text_bounds,
@@ -2341,7 +2361,7 @@ void hud_messaging_update(
 										icon_text,
 										&text_bounds,
 										&line_cursor);
-									line_cursor.x0 -= 3;
+									line_cursor.x0 -= hud_message_run_tuck();
 									text_bounds.x0 = line_bounds.x0;
 									rasterizer_draw_unicode_string(
 										&text_bounds,
@@ -2376,7 +2396,7 @@ void hud_messaging_update(
 									L"<no button icon>",
 									&text_bounds,
 									&line_cursor);
-								line_cursor.x0 -= 3;
+								line_cursor.x0 -= hud_message_run_tuck();
 								text_bounds.x0 = line_bounds.x0;
 								rasterizer_draw_unicode_string(
 									&text_bounds,

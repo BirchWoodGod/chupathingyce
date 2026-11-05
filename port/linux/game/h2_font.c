@@ -515,6 +515,22 @@ static void h2f_test_message(void)
 	hud_print_message(0, wide);
 }
 
+boolean h2_font_is_halo2(long font_index)
+{
+	struct font_header *font;
+	long k;
+
+	if (font_index == NONE)
+		return FALSE;
+	font = font_definition_get(font_index);
+	for (k = 0; k < H2F_FONTS; k++)
+	{
+		if (h2f_made[k].characters && h2f_made[k].font == font && font->characters.address == h2f_made[k].characters_address)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 void h2_font_ensure(void)
 {
 	long fonts[H2F_FONTS], k;
