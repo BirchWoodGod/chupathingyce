@@ -4593,6 +4593,15 @@ void actors_update(
 			actor_update(iterator.index);
 		}
 	}
+#ifdef HALO_LINUX
+	/* port (Halo 2 levels, HALO_H2_CS_IN_ACTOR - nothing otherwise): the
+	command scripts of actors not updated above (h2_ai.c) */
+	{
+		extern void h2_ai_command_scripts_run_rest(void);
+
+		h2_ai_command_scripts_run_rest();
+	}
+#endif
 
 	return;
 }
