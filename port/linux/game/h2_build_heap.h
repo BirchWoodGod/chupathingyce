@@ -70,9 +70,11 @@ memory (a build that fails says so, h2_level.c build_fail) */
 unsigned long h2_build_heap_refused_large(void);
 
 /* (piece H) what lets memory go when the build's heap has no room for an
-allocation (the chunks the make keeps, h2_cache.c): called with no lock of
-the heap's held, and the allocation tried once more; NULL none */
-void h2_build_heap_pressure(void (*release)(void));
+allocation (the chunks the make keeps, h2_cache.c; the BSPs' sections made
+ahead, h2_level.c): each added called with no lock of the heap's held, and
+the allocation tried once more */
+void h2_build_heap_pressure_add(void (*release)(void));
+void h2_build_heap_pressure_remove(void (*release)(void));
 
 /* (piece J) the derive arena: a second heap of the same kind for the
 derived bitmaps' worker threads (h2_texture_source.c) - reserved at a

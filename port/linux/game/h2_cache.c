@@ -421,7 +421,8 @@ H2_ALIGN void h2_cache_chunks_begin(
 	chunks_kept.on = chunks_kept.chunks != NULL;
 	pthread_mutex_unlock(&chunks_kept.lock);
 	/* (let go when the build's heap has no room for what the make asks) */
-	h2_build_heap_pressure(chunks_kept.on ? chunks_kept_release : NULL);
+	if (chunks_kept.on)
+		h2_build_heap_pressure_add(chunks_kept_release);
 }
 
 H2_ALIGN void h2_cache_chunks_end(
@@ -429,7 +430,7 @@ H2_ALIGN void h2_cache_chunks_end(
 {
 	long i;
 
-	h2_build_heap_pressure(NULL);
+	h2_build_heap_pressure_remove(chunks_kept_release);
 	pthread_mutex_lock(&chunks_kept.lock);
 	if (chunks_kept.on)
 		platform_log("h2 cache: the chunks kept through the make: %lu stored, %lu found again, %lu let go (%lu times all for the build's "

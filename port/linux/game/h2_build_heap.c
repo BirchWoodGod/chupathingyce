@@ -636,23 +636,52 @@ static int derive_owns(void const *pointer)
 	return owns;
 }
 
-/* (h2_build_heap_pressure) what lets memory go when the heap has no room */
-static void (*build_heap_pressure)(void);
+/* (h2_build_heap_pressure_add) what lets memory go when the heap has no
+room: a few, each called in turn */
+#define BUILD_HEAP_PRESSURE_MOST 4
+static void (*build_heap_pressure[BUILD_HEAP_PRESSURE_MOST])(void);
 
-void h2_build_heap_pressure(void (*release)(void))
+void h2_build_heap_pressure_add(void (*release)(void))
 {
-	__atomic_store_n(&build_heap_pressure, release, __ATOMIC_RELEASE);
+	int k;
+
+	for (k = 0; k < BUILD_HEAP_PRESSURE_MOST; k++)
+	{
+		void (*none)(void) = NULL;
+
+		if (__atomic_load_n(&build_heap_pressure[k], __ATOMIC_ACQUIRE) == release ||
+			__atomic_compare_exchange_n(&build_heap_pressure[k], &none, release, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+		{
+			return;
+		}
+	}
+}
+
+void h2_build_heap_pressure_remove(void (*release)(void))
+{
+	int k;
+
+	for (k = 0; k < BUILD_HEAP_PRESSURE_MOST; k++)
+	{
+		void (*mine)(void) = release;
+
+		__atomic_compare_exchange_n(&build_heap_pressure[k], &mine, NULL, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	}
 }
 
 /* (no room: what may go let go, then once more - FALSE if nothing to let go) */
 static int build_heap_pressure_release(void)
 {
-	void (*release)(void) = __atomic_load_n(&build_heap_pressure, __ATOMIC_ACQUIRE);
+	int k, any = 0;
 
-	if (!release)
-		return 0;
-	release();
-	return 1;
+	for (k = 0; k < BUILD_HEAP_PRESSURE_MOST; k++)
+	{
+		void (*release)(void) = __atomic_load_n(&build_heap_pressure[k], __ATOMIC_ACQUIRE);
+
+		if (release)
+			release(), any = 1;
+	}
+	return any;
 }
 
 void *h2_build_heap_malloc(size_t size)
@@ -963,7 +992,12 @@ void h2_build_heap_trace_log(char const *when)
 	(void)when;
 }
 
-void h2_build_heap_pressure(void (*release)(void))
+void h2_build_heap_pressure_add(void (*release)(void))
+{
+	(void)release;
+}
+
+void h2_build_heap_pressure_remove(void (*release)(void))
 {
 	(void)release;
 }
