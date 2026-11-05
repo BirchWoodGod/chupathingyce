@@ -227,6 +227,12 @@ struct scene_pack_slot
 	long volatile const *progress;
 	/* when it was wanted (to be loaded), for the time it took */
 	unsigned long long wanted_us;
+	/* (scene_packs_want_in_memory: command mode's build-out) built in
+	memory, never a file: its path SCENE_PACK_MEMORY_PREFIX's, its whole
+	pack here once built (memory_size bytes), its reads from them */
+	boolean memory;
+	unsigned char *memory_bytes;
+	unsigned long memory_size;
 };
 
 /* ---------- globals */
@@ -596,12 +602,68 @@ static char const *recipe_directory(struct scene_pack_recipe const *recipe)
 /* the slot's pack file checked against its recipe and source map now (its
 header, scene_pack_open; its source map, the one it was built from, still
 one of the recipe's and of the same identity): TRUE if it may be loaded */
+/* a slot's pack opened to be read: its file, or (built in memory) its
+bytes as a file - fmemopen; a temporary file of the system's elsewhere
+(Windows: none of fmemopen; never the memory card's). NULL if it cannot be */
+static FILE *slot_open_read(struct scene_pack_slot const *slot)
+{
+	if (!slot->memory)
+		return fopen(slot->path, "rb");
+	if (!slot->memory_bytes || !slot->memory_size)
+		return NULL;
+#ifdef _WIN32
+	{
+		FILE *file = tmpfile();
+
+		if (file && (fwrite(slot->memory_bytes, 1, slot->memory_size, file) != slot->memory_size || fflush(file) ||
+			fseek(file, 0, SEEK_SET)))
+		{
+			fclose(file);
+			file = NULL;
+		}
+		return file;
+	}
+#else
+	return fmemopen(slot->memory_bytes, slot->memory_size, "rb");
+#endif
+}
+
+/* a slot's pack built in memory let go */
+static void slot_memory_free(struct scene_pack_slot *slot)
+{
+	if (slot->memory_bytes)
+		free(slot->memory_bytes);
+	slot->memory_bytes = NULL;
+	slot->memory_size = 0;
+}
+
 static boolean pack_current_into(struct scene_pack_slot const *slot, struct scene_pack_info *info, char *why,
 	long why_size)
 {
 	unsigned long long source_hash;
 	char map[SCENE_PACK_NAME_SIZE];
 
+	/* (built in memory: current while its bytes are there - made this map's
+	load, from the source map as it is) */
+	if (slot->memory)
+	{
+		FILE *file = slot_open_read(slot);
+		boolean opened;
+
+		if (!file)
+		{
+			snprintf(why, (size_t)why_size, "it is not built yet");
+			return FALSE;
+		}
+		opened = scene_pack_open_file(file, info, why, why_size);
+		fclose(file);
+		if (opened && (info->recipe_hash != slot->recipe->hash || info->builder_version != SCENE_PACK_BUILDER_VERSION))
+		{
+			snprintf(why, (size_t)why_size, "its recipe or builder changed");
+			return FALSE;
+		}
+		return opened;
+	}
 	if (!scene_pack_open(slot->path, info, why, why_size))
 		return FALSE;
 	if (info->recipe_hash != slot->recipe->hash || info->builder_version != SCENE_PACK_BUILDER_VERSION)
@@ -674,6 +736,13 @@ static boolean pack_built(struct scene_pack_slot *slot, struct scene_pack_build_
 		return FALSE;
 	}
 	slot->built = TRUE;
+	/* (built in memory: its bytes kept, nothing written) */
+	if (slot->memory)
+	{
+		slot_memory_free(slot);
+		slot->memory_bytes = result->memory;
+		slot->memory_size = result->memory_size;
+	}
 	stamp_remove(slot);
 	platform_log("scene packs: %s: built from %s in %.1f ms%s: %ld tags (%ld references left out), %lu KB of tags, "
 		"%lu KB of pixels and samples, %lu KB file (%.1f MB of the map read%s)", slot->name, result->map,
@@ -1108,7 +1177,8 @@ static boolean stamp_valid(struct scene_pack_slot const *slot)
 	FILE *file;
 	size_t length;
 
-	if (!pack_file_identity(slot, &size, &seconds, &nanoseconds))
+	/* (built in memory: no record, its data checked at its load) */
+	if (slot->memory || !pack_file_identity(slot, &size, &seconds, &nanoseconds))
 		return FALSE;
 	stamp_path(slot, path, sizeof(path));
 	file = fopen(path, "rb");
@@ -1130,6 +1200,8 @@ static void stamp_write(struct scene_pack_slot const *slot)
 	unsigned long size, seconds, nanoseconds;
 	FILE *file;
 
+	if (slot->memory)
+		return;
 	stamp_path(slot, path, sizeof(path));
 	if (!pack_file_identity(slot, &size, &seconds, &nanoseconds) || size != slot->info.file_size)
 	{
@@ -1147,6 +1219,8 @@ static void stamp_remove(struct scene_pack_slot const *slot)
 {
 	char path[128];
 
+	if (slot->memory)
+		return;
 	stamp_path(slot, path, sizeof(path));
 	remove(path);
 }
@@ -1161,7 +1235,7 @@ static boolean pack_data_verify(struct scene_pack_slot *slot)
 
 	if (stamp_valid(slot))
 		return TRUE;
-	file = fopen(slot->path, "rb");
+	file = slot_open_read(slot);
 	good = file && scene_pack_open_file(file, &slot->info, slot->why, sizeof(slot->why)) &&
 		scene_pack_data_check(file, &slot->info, slot->why, sizeof(slot->why));
 	if (file)
@@ -1177,7 +1251,10 @@ static boolean pack_data_verify(struct scene_pack_slot *slot)
 	{
 		platform_log("scene packs: %s: refused: %s", slot->name, slot->why);
 		stamp_remove(slot);
-		remove(slot->path);
+		if (slot->memory)
+			slot_memory_free(slot);
+		else
+			remove(slot->path);
 	}
 	return good;
 }
@@ -1196,7 +1273,7 @@ static void pack_stage(struct scene_pack_slot *slot, unsigned char *room, unsign
 	boolean data_checked, loaded;
 
 	slot->full = slot->refused = FALSE;
-	file = fopen(slot->path, "rb");
+	file = slot_open_read(slot);
 	if (!file || !scene_pack_open_file(file, &slot->info, slot->why, sizeof(slot->why)))
 	{
 		if (file)
@@ -1668,7 +1745,10 @@ static void slot_refused(struct scene_pack_slot *slot)
 	slot->refused = FALSE;
 	platform_log("scene packs: %s: refused: %s", slot->name, slot->why);
 	stamp_remove(slot);
-	remove(slot->path);
+	if (slot->memory)
+		slot_memory_free(slot);
+	else
+		remove(slot->path);
 	if (!slot->rebuilt)
 	{
 		slot->rebuilt = TRUE;
@@ -1888,6 +1968,7 @@ static void pack_unload(short slot_index)
 		slot->bytes / 1024, scene_packs.reserved / 1024);
 	if (slot->recipe)
 		free(slot->recipe);
+	slot_memory_free(slot);
 	memmove(slot, slot + 1, (size_t)(scene_packs.pack_count - slot_index - 1) * sizeof(*slot));
 	scene_packs.pack_count--;
 	memset(&scene_packs.packs[scene_packs.pack_count], 0, sizeof(*slot));
@@ -1994,6 +2075,47 @@ short scene_packs_want_built(
 	char const *name)
 {
 	return pack_want(name, TRUE);
+}
+
+boolean scene_packs_load_in_memory(
+	char const *name)
+{
+	struct scene_pack_slot *slot;
+	long count;
+
+	if (!scene_packs_enabled() || !name || !*name || cache_file_tag_data_size() <= 0 ||
+		custom_edition_cache_tags_loaded() || !cache_files_tag_instances(&count))
+	{
+		return FALSE;
+	}
+	slot = slot_find(name);
+	if (!slot)
+	{
+		slot = slot_new(name);
+		if (!slot)
+			return FALSE;
+		/* (a Custom Edition map's recipe is built alone, to a file: not this
+		way) */
+		if (state_get(slot) == _scene_pack_state_building && slot->recipe->custom_edition_map_count)
+		{
+			snprintf(slot->why, sizeof(slot->why), "a Custom Edition map's pack is not built in memory");
+			state_set(slot, _scene_pack_state_failed);
+		}
+		else if (state_get(slot) == _scene_pack_state_building)
+		{
+			char path[sizeof(slot->path)];
+
+			slot->memory = TRUE;
+			snprintf(path, sizeof(path), "%s%s", SCENE_PACK_MEMORY_PREFIX, slot->path);
+			snprintf(slot->path, sizeof(slot->path), "%s", path);
+		}
+	}
+	else if (!slot->memory)
+	{
+		platform_log("scene packs: %s: wanted in memory, but it is a file's", name);
+		return FALSE;
+	}
+	return scene_packs_load_now(name);
 }
 
 boolean scene_packs_file_present(
@@ -2685,6 +2807,7 @@ void scene_packs_unloaded(
 		__atomic_store_n(&scene_packs.read_lock, 0, __ATOMIC_RELEASE);
 		if (slot->recipe)
 			free(slot->recipe);
+		slot_memory_free(slot);
 	}
 	if (scene_packs.original_instances)
 		cache_files_set_tag_instances(scene_packs.original_instances, scene_packs.original_count);

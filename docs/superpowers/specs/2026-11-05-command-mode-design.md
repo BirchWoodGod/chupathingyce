@@ -91,18 +91,21 @@ shipped, and no map or pack file is written to the card.
     after the map's own in the tag table.
   - The Halo 2 kit's `scene_pack_filter`, whose pixels and samples are not
     copied: each stays at its offset in its source and is read from there.
-- **What differs from Forge's packs today:** Forge's packs are built once
-  into `t:\packs\<name>.pack` files on the card and loaded from there. The
-  prototype uses those packs (`covenant_ai`, `marine_ai`, `dropships`).
-  For Command mode the build must stay in memory: build into the tag
-  cache's free room at load and serve pixels and samples from the source
-  campaign map's own file (its offsets), with no .pack written. This is a
-  separate step after the prototype, and I will flag it to the lead before
-  touching scene_pack*.c.
-- **Memory per map:** to be measured at that step (the tag bytes added, the
-  source maps opened, the textures streamed). Forge's packs today give the
-  order of size: covenant_ai and marine_ai together are a few MB of tag
-  data. This is the number that decides the Vita version.
+- **Built (Nov 5):** `scene_packs_load_in_memory(name)` builds a recipe
+  through `scene_pack_build_many` with a `memory:` pack path. The pack
+  comes back as bytes in the build's result, and nothing is written: no
+  .pack, no .ok record, no .zidx source index. The game then reads the pack
+  through `fmemopen` (a system temporary file on Windows, never the card).
+  The recipes are `command_marines` (with dialogue: nothing stripped),
+  `command_covenant` and `command_dropships`, all our own text. File packs
+  build byte-identically to before (scene_pack_test buildmany, compared with
+  1.2.0's builder), and a memory build's bytes equal the file build's.
+- **Memory per map (PC, measured):** 9.6 MB of tag cache, plus pixels and
+  samples held in RAM: marines 61.7 MB (dialogue included), Covenant 30.8 MB,
+  dropships 3.7 MB. Each takes about 1 s to build at a Command game's start.
+  That RAM cannot fit on the Vita. There, pixels and samples will be read by
+  offset from the source campaign map's existing decompressed cache copy
+  (Halo CE's map cache; lead OK, Nov 5), and only the tags stay in memory.
 
 ## 5. The commander's view and controls (built: section 11)
 
@@ -126,8 +129,8 @@ point, the cursor, and the controls.
 | next / previous squad | D-pad right / left | (the layout's D-pad) |
 | order to the cursor: ground = MOVE, enemy = ATTACK | R | left mouse button |
 | HOLD where it stands | Square | (the layout's X) |
-| drop into the squad's unit, or our unit under the cursor | Triangle | (the layout's Y) |
-| leave the unit | Select + D-pad up (Forge's flip combo) | Tab, or F1 + Z |
+| **drop in and back** (owner, Nov 5): into the chosen squad's unit, with none chosen into your own; in a unit, back to the view above | Select + D-pad up (Forge's flip combo) | Tab, or F1 + Z |
+| drop in (extra) | Triangle | (the layout's Y) |
 | upgrades menu (later) | Circle | B |
 
 Later on PC: a free mouse pointer, click to select, drag a box to select

@@ -145,6 +145,15 @@ boolean scene_packs_file_current(
 
 /* the pack wanted (scene_packs_want), loaded before this returns if it can be at all (built now if
 it must be, which takes a while): TRUE if it is loaded */
+/* (command mode's build-out: port/linux/game/command.c) the pack built in
+memory and loaded now, as scene_packs_load_now loads one: from the
+player's own maps, nothing written to the memory card (no pack file, no
+record, no source index), rebuilt at each map's load (the packs go with the
+map), its bytes held in memory while it is loaded. An Xbox map's recipe
+only. FALSE if it is not loaded (scene_packs_status says why) */
+boolean scene_packs_load_in_memory(
+	char const *name);
+
 boolean scene_packs_load_now(
 	char const *name);
 

@@ -29,7 +29,9 @@ usage:
   scene_pack_test buildmany <maps folder> <map> <out folder> <recipe.txt>...
       the recipes' packs made in one read of that map (each recipe must
       name it: scene_pack_build_many), each then loaded as the game loads
-      it. SCENE_PACK_COPY_DIR=<folder>: the decompressed copies a build may
+      it (SCENE_PACK_TEST_MEMORY=1: each built in memory - "memory:", nothing
+      written by the builder - and its bytes written by the test, to be
+      compared with a file's build). SCENE_PACK_COPY_DIR=<folder>: the decompressed copies a build may
       read instead of inflating (<folder>/<map>.map, as the game's cache
       partition holds them: scene_pack_copy_source)
   scene_pack_test blocksfuzz <maps folder> <map> <iterations> [<seed>]
@@ -124,6 +126,9 @@ struct scene_pack_build_result
 	long volatile progress;
 	unsigned long long microseconds;
 	char why[SCENE_PACK_WHY_SIZE];
+	/* (a pack built in memory: SCENE_PACK_MEMORY_PREFIX) */
+	unsigned char *memory;
+	unsigned long memory_size;
 };
 
 unsigned char scene_pack_recipe_parse(char const *text, long length, struct scene_pack_recipe *recipe, char *why,
@@ -1376,7 +1381,10 @@ static int command_build_many(char const *maps, char const *map, char const *out
 			return 1;
 		}
 		free(text);
-		snprintf(paths[index], sizeof(paths[index]), "%s/%s.pack", out_folder, recipes[index]->name);
+		/* (SCENE_PACK_TEST_MEMORY=1: built in memory, "memory:" - the bytes
+		written here by the test, to be compared with a file's build) */
+		snprintf(paths[index], sizeof(paths[index]), "%s%s/%s.pack", getenv("SCENE_PACK_TEST_MEMORY") ? "memory:" : "",
+			out_folder, recipes[index]->name);
 		path_pointers[index] = paths[index];
 	}
 	if (getenv("SCENE_PACK_COPY_DIR"))
@@ -1400,6 +1408,22 @@ static int command_build_many(char const *maps, char const *map, char const *out
 			results[index].tag_bytes / 1024, results[index].data_bytes / 1024, results[index].file_bytes / 1024,
 			(double)results[index].source_bytes / (1024.0 * 1024.0), (double)results[index].microseconds / 1000.0,
 			recipe_count);
+		if (results[index].memory)
+		{
+			char const *path = paths[index] + strlen("memory:");
+			FILE *file = fopen(path, "wb");
+
+			if (!file || fwrite(results[index].memory, 1, results[index].memory_size, file) != results[index].memory_size)
+			{
+				printf("scene_pack_test: %s cannot be written\n", path);
+				failures++;
+			}
+			if (file)
+				fclose(file);
+			printf("built in memory: %lu bytes, written to %s by the test\n", results[index].memory_size, path);
+			free(results[index].memory);
+			memmove(paths[index], path, strlen(path) + 1);
+		}
 		tags = pack_load(paths[index], &info, 5000, why, sizeof(why));
 		if (!tags)
 		{

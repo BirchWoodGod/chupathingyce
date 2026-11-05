@@ -257,7 +257,19 @@ struct scene_pack_build_result
 	long volatile progress;
 	unsigned long long microseconds;
 	char why[SCENE_PACK_WHY_SIZE];
+	/* (a pack built in memory: its path SCENE_PACK_MEMORY_PREFIX's) the
+	whole pack, as its file would be, from malloc (the caller's to free);
+	NULL otherwise */
+	unsigned char *memory;
+	unsigned long memory_size;
 };
+
+/* (scene_pack_build_many) a pack path that begins so is a pack built in
+memory, not a file: nothing written (no .tmp, no rename, no source index
+saved), the pack's bytes given in its result (memory, memory_size). Command
+mode's build-out (port/linux/game/command.c): the owner's rule, nothing
+made written to the card */
+#define SCENE_PACK_MEMORY_PREFIX "memory:"
 
 /* the decompressed copy of an Xbox map the game keeps (its cache
 partition's, scene_packs.c), which a build reads in place of inflating the

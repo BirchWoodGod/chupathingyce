@@ -117,6 +117,7 @@ Each logs what it did ("command: ...").
 
 #include "command.h"
 #include "forge.h"
+#include "scene_packs.h"
 /* (the desktop's button icons: display.button_icons) */
 #if !defined(HALO_VITA) && !defined(HALO_ANDROID)
 #define COMMAND_BUTTON_ICONS 1
@@ -136,6 +137,7 @@ int halo_linux_mouse_look(short gamepad_index, float *yaw, float *pitch);
 unsigned long halo_linux_forge_keys(float *wheel_notches);
 long hud_get_font_index(void);
 unsigned long system_milliseconds(void);
+unsigned long long vita_host_time_us(void);
 char *strtok_r(char *text, char const *separators, char **saved);
 
 /* (forge.c, xinput_sdl.c) Forge's flip combo held */
@@ -149,6 +151,7 @@ enum
 	COMMAND_SQUAD_SIZE = 4,
 	COMMAND_LINE_SIZE = 128,
 	COMMAND_NOTICE_MILLISECONDS = 3000,
+	COMMAND_POSSESSED_HINT_MILLISECONDS = 6000,
 	/* (forge.c's keyboard keys: halo_linux_forge_keys) */
 	COMMAND_KEY_SHIFT = 1 << 0,
 	COMMAND_KEY_TAB = 1 << 2,
@@ -282,6 +285,8 @@ static struct
 	real test_sticks[NUMBER_OF_GAMEPAD_STICKS][2];
 	/* (command_toggle_request) */
 	int volatile toggle_requested;
+	/* the way back said this long after dropping in */
+	unsigned long possessed_hint_until;
 	/* the HUD's */
 	char notice[COMMAND_LINE_SIZE];
 	unsigned long notice_until;
@@ -616,6 +621,39 @@ static void command_view_begin(
 	command_camera_place();
 }
 
+/* the map built out for command mode: what a multiplayer map lacks - the
+AI characters and their data, the dropships - from the player's own
+campaign maps, built in memory and loaded now (scene_packs_load_in_memory:
+nothing written to the memory card), each once a map */
+static char const *const command_build_out_packs[] = { "command_marines", "command_covenant", "command_dropships" };
+
+static void command_build_out(
+	void)
+{
+	short index;
+
+	for (index = 0; index < (short)NUMBEROF(command_build_out_packs); index++)
+	{
+		char why[160];
+		long progress = 0;
+		unsigned long before = scene_packs_reserved_bytes();
+		unsigned long long started = vita_host_time_us();
+
+		if (scene_packs_load_in_memory(command_build_out_packs[index]))
+		{
+			platform_log("command: build-out: %s in memory in %.1f s (%lu KB more of the tag cache, %lu KB held by packs)",
+				command_build_out_packs[index], (double)(vita_host_time_us() - started) / 1000000.0,
+				(scene_packs_reserved_bytes() - before) / 1024, scene_packs_reserved_bytes() / 1024);
+		}
+		else
+		{
+			why[0] = 0;
+			scene_packs_status(command_build_out_packs[index], &progress, why, sizeof(why));
+			platform_log("command: build-out: %s not loaded: %s", command_build_out_packs[index], why[0] ? why : "?");
+		}
+	}
+}
+
 static boolean command_begin(
 	void)
 {
@@ -639,6 +677,7 @@ static boolean command_begin(
 	/* (Forge's monitor first back to its Spartan: one flying camera) */
 	if (forge_monitor_active())
 		forge_command("off");
+	command_build_out();
 	command_globals.commander_unit_index = player_get(player_index)->unit_index;
 	command_globals.commander_could_take_damage = !TEST_FLAG(unit->object.damage_flags, _object_cannot_take_damage_bit);
 	SET_FLAG(unit->object.damage_flags, _object_cannot_take_damage_bit, TRUE);
@@ -977,9 +1016,35 @@ static boolean command_possess(
 	command_globals.possessed_squad = (short)(squad - command_globals.squads);
 	director_forge_camera(command_globals.local_player_index, FALSE, NULL, NULL);
 	command_globals.camera_placed = FALSE;
+	command_globals.possessed_hint_until = system_milliseconds() + COMMAND_POSSESSED_HINT_MILLISECONDS;
 	platform_log("command: possess: the player in squad %d's unit %d (%lx, actor %lx kept, its player %ld)", squad->number,
 		member + 1, (unsigned long)unit_index, (unsigned long)unit->unit.actor_index, (long)unit->unit.player_index);
 	command_notice(T("You are in squad %d's unit"), squad->number);
+	return TRUE;
+}
+
+/* the combo with no squad chosen: the commander's own unit played, first
+person (shown and hurt as any Spartan), until the combo again */
+static boolean command_possess_own(
+	void)
+{
+	struct unit_datum *own = command_living_unit(command_globals.commander_unit_index);
+
+	if (!own)
+	{
+		platform_log("command: possess: the commander's own unit is not alive");
+		return FALSE;
+	}
+	command_unit_set_visible(command_globals.commander_unit_index, TRUE);
+	if (command_globals.commander_could_take_damage)
+		SET_FLAG(own->object.damage_flags, _object_cannot_take_damage_bit, FALSE);
+	command_globals.possessed_unit_index = command_globals.commander_unit_index;
+	command_globals.possessed_squad = NONE;
+	director_forge_camera(command_globals.local_player_index, FALSE, NULL, NULL);
+	command_globals.camera_placed = FALSE;
+	command_globals.possessed_hint_until = system_milliseconds() + COMMAND_POSSESSED_HINT_MILLISECONDS;
+	platform_log("command: possess: the player in his own unit (%lx)", (unsigned long)command_globals.commander_unit_index);
+	command_notice("%s", T("You are in your own unit"));
 	return TRUE;
 }
 
@@ -994,7 +1059,19 @@ static void command_leave(
 		return;
 	command_globals.possessed_unit_index = NONE;
 	command_globals.possessed_squad = NONE;
-	if (player_index != NONE && command_living_unit(command_globals.commander_unit_index))
+	/* (the commander's own unit: hidden and unhurt again, as above the map) */
+	if (unit_index == command_globals.commander_unit_index)
+	{
+		struct unit_datum *own = command_living_unit(unit_index);
+
+		if (own)
+		{
+			command_globals.commander_could_take_damage = !TEST_FLAG(own->object.damage_flags, _object_cannot_take_damage_bit);
+			SET_FLAG(own->object.damage_flags, _object_cannot_take_damage_bit, TRUE);
+			command_unit_set_visible(unit_index, FALSE);
+		}
+	}
+	else if (player_index != NONE && command_living_unit(command_globals.commander_unit_index))
 		players_set_local_player_unit(command_globals.local_player_index, command_globals.commander_unit_index);
 	else
 		platform_log("command: leave: the commander's own unit is gone");
@@ -1715,7 +1792,17 @@ void command_update(
 	/* (in a unit: the combo leaves it; its death leaves it too) */
 	if (command_globals.possessed_unit_index != NONE)
 	{
-		if (!command_living_unit(command_globals.possessed_unit_index))
+		/* (his own unit dead: back above the map; the game respawns him, the
+		new unit hidden as the last was - below) */
+		if (command_globals.possessed_unit_index == command_globals.commander_unit_index &&
+			!command_living_unit(command_globals.possessed_unit_index))
+		{
+			command_globals.possessed_unit_index = NONE;
+			command_globals.possessed_squad = NONE;
+			platform_log("command: leave (his own unit died): above the map until he respawns");
+			command_view_begin();
+		}
+		else if (!command_living_unit(command_globals.possessed_unit_index))
 			command_leave("the unit died");
 		else if (player_get(player_index)->unit_index != command_globals.possessed_unit_index)
 			command_leave("the player has another unit");
@@ -1748,7 +1835,16 @@ void command_update(
 		command_order_at_cursor();
 	if (pressed[_gamepad_analog_button_x])
 		command_hold_here();
-	if (pressed[_gamepad_analog_button_y])
+	/* (the combo, as Forge's flip: into the squad chosen's unit, else his
+	own; Y too, but not both at once - the keyboard's Tab is both) */
+	if (toggle_pressed)
+	{
+		if (command_squad_selected() && command_squad_living(command_squad_selected()))
+			command_drop_in();
+		else
+			command_possess_own();
+	}
+	else if (pressed[_gamepad_analog_button_y])
 		command_drop_in();
 	command_squads_update();
 }
@@ -1837,19 +1933,19 @@ static char const *command_controls_hint(
 	void)
 {
 #ifdef HALO_VITA
-	return T("Cross: squad   R: move / attack   Square: hold   Triangle: drop in");
+	return T("Select + D-pad up: drop in   Cross: squad   R: move / attack   Square: hold");
 #elif defined(COMMAND_BUTTON_ICONS)
 	switch (halo_button_icons_shown())
 	{
 	case _halo_button_icons_playstation:
-		return T("Cross: squad   R2: move / attack   Square: hold   Triangle: drop in");
+		return T("Share + R3: drop in   Cross: squad   R2: move / attack   Square: hold");
 	case _halo_button_icons_keyboard:
-		return T("Space: squad   Left button: move / attack   E: hold   Tab: drop in");
+		return T("Tab: drop in   Space: squad   Left button: move / attack   E: hold");
 	default:
-		return T("A: squad   RT: move / attack   X: hold   Y: drop in");
+		return T("Back + right stick click: drop in   A: squad   RT: move / attack   X: hold");
 	}
 #else
-	return T("A: squad   RT: move / attack   X: hold   Y: drop in");
+	return T("Back + right stick click: drop in   A: squad   RT: move / attack   X: hold");
 #endif
 }
 
@@ -1857,31 +1953,31 @@ char const *command_controls_text(
 	void)
 {
 #ifdef HALO_VITA
-	return T("Move the view: left stick. Faster: hold L.\nTurn: right stick across. Zoom: up and down.\n"
+	return T("Drop into the squad's unit (none chosen: your\nown), and back: Select + D-pad up.\n"
+		"Move the view: left stick. Faster: hold L.\nTurn: right stick across. Zoom: up and down.\n"
 		"Squad nearest the cursor: Cross.\nNext, last squad: D-pad right, left.\n"
-		"Move there, or attack the enemy there: R.\nHold where it stands: Square.\n"
-		"Drop into its unit: Triangle.\nBack to command: Select + D-pad up.");
+		"Move there, or attack the enemy there: R.\nHold where it stands: Square.");
 #elif defined(COMMAND_BUTTON_ICONS)
 	switch (halo_button_icons_shown())
 	{
 	case _halo_button_icons_playstation:
-		return T("Move the view: left stick. Faster: hold L2.\nTurn: right stick across. Zoom: up and down.\n"
+		return T("Drop into the squad's unit (none chosen: your\nown), and back: Share + R3.\n"
+			"Move the view: left stick. Faster: hold L2.\nTurn: right stick across. Zoom: up and down.\n"
 			"Squad nearest the cursor: Cross.\nNext, last squad: D-pad right, left.\n"
-			"Move there, or attack the enemy there: R2.\nHold where it stands: Square.\n"
-			"Drop into its unit: Triangle.\nBack to command: Share + R3.");
+			"Move there, or attack the enemy there: R2.\nHold where it stands: Square.");
 	case _halo_button_icons_keyboard:
-		return T("Move the view: W A S D. Faster: Shift.\nTurn: mouse across. Zoom: wheel. Tilt: mouse.\n"
+		return T("Drop into the squad's unit (none chosen: your\nown), and back: Tab.\n"
+			"Move the view: W A S D. Faster: Shift.\nTurn: mouse across. Zoom: wheel. Tilt: mouse.\n"
 			"Squad nearest the cursor: Space.\nNext, last squad: right, left arrow.\n"
-			"Move there, or attack the enemy there: left button.\nHold where it stands: E.\n"
-			"Drop into its unit: Tab.\nBack to command: Tab.");
+			"Move there, or attack the enemy there: left button.\nHold where it stands: E.");
 	default:
 		break;
 	}
 #endif
-	return T("Move the view: left stick. Faster: hold LT.\nTurn: right stick across. Zoom: up and down.\n"
+	return T("Drop into the squad's unit (none chosen: your\nown), and back: Back + right stick click.\n"
+		"Move the view: left stick. Faster: hold LT.\nTurn: right stick across. Zoom: up and down.\n"
 		"Squad nearest the cursor: A.\nNext, last squad: D-pad right, left.\n"
-		"Move there, or attack the enemy there: RT.\nHold where it stands: X.\n"
-		"Drop into its unit: Y.\nBack to command: Back + right stick click.");
+		"Move there, or attack the enemy there: RT.\nHold where it stands: X.");
 }
 
 static char const *command_leave_hint(
@@ -1954,15 +2050,18 @@ void command_draw(
 	bounds.y0 = (short)(window.y0 + 20);
 	bounds.y1 = (short)(bounds.y0 + height);
 	selected = command_squad_selected();
-	/* (in a unit: the game's own HUD at the top left; the way back, at the
-	foot) */
+	/* (in a unit: the game's own HUD in the corners - the weapon, the
+	shield, the motion tracker -; the way back at the top's middle, its
+	first seconds) */
 	if (command_globals.possessed_unit_index != NONE)
 	{
-		bounds = window;
-		bounds.x0 = (short)(window.x0 + 24);
-		bounds.y1 = (short)(window.y1 - 16);
-		bounds.y0 = (short)(bounds.y1 - height);
-		command_draw_line(font_index, &bounds, 0, 0.62f, 0.71f, 0.80f, command_leave_hint());
+		if (system_milliseconds() < command_globals.possessed_hint_until)
+		{
+			bounds = window;
+			bounds.y0 = (short)(window.y0 + 20);
+			bounds.y1 = (short)(bounds.y0 + height);
+			command_draw_line(font_index, &bounds, 2, 0.62f, 0.71f, 0.80f, command_leave_hint());
+		}
 		return;
 	}
 	command_draw_line(font_index, &bounds, 0, 0.93f, 0.95f, 0.97f, T(COMMAND_MODE_NAME));
