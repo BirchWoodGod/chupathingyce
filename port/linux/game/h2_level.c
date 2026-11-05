@@ -432,6 +432,7 @@ struct bitmap
 	unsigned long pixels_size;
 	unsigned char *sidecar_pixels;   /* (made ones) full-size pixels for the PC tier's sidecar, the same format */
 	struct derived_recipe sidecar_recipe;  /* (a direct level) how those are made again, when not by recipe's maker */
+	boolean described;          /* (a direct level made without its checks) its size alone: no pixels, made at load */
 	unsigned long sidecar_size;
 	unsigned short sidecar_width, sidecar_height, sidecar_mipmaps;
 	long sidecar_bump_plus1;    /* (a placeholder bump map) the Halo 2 bump map whose pixels the PC
@@ -658,6 +659,14 @@ struct build
 	of the pixels; HALO_H2_DAT_VERIFY=1 or HALO_H2_DIRECT_CHECK=1 brings both
 	back) */
 	boolean direct_unverified;
+	/* (and its made derived bitmaps described, not made: their makers that
+	can tell the bitmap's size from their sources' descriptions record it
+	with no pixels - bitmap_described - and the texture source makes them
+	at load. With the checks, every maker makes them and its description
+	is checked against what it made: describe_checked/_mismatched) */
+	boolean describe_only;
+	long described, describe_checked, describe_mismatched;
+	unsigned long described_bytes;
 	struct h2_level_build_result *result;
 	/* (the BSP's breakable panes: breakables_read) */
 	unsigned long breakables_sbsp;
@@ -2497,9 +2506,26 @@ H2_ALIGN static void swizzle_into(unsigned char *out, unsigned char const *in, u
 }
 
 /* a bitmap made here (its pixels as the cache file has them) */
-H2_ALIGN static long bitmap_made(struct build *build, char const *path, unsigned short width, unsigned short height,
-	unsigned short format, unsigned short mipmaps, short type, unsigned char *pixels, unsigned long size)
+/* (harness, HALO_H2_MAKER_LOG=1) each made bitmap's maker, size and the
+image pixels' time since the one before - the describe-only work's split */
+static unsigned long long maker_image_us, maker_image_us_logged;
+H2_ALIGN static long bitmap_made_at(struct build *build, char const *path, unsigned short width, unsigned short height,
+	unsigned short format, unsigned short mipmaps, short type, unsigned char *pixels, unsigned long size, char const *maker);
+#define bitmap_made(build, path, width, height, format, mipmaps, type, pixels, size) \
+	bitmap_made_at(build, path, width, height, format, mipmaps, type, pixels, size, __func__)
+H2_ALIGN static long bitmap_made_at(struct build *build, char const *path, unsigned short width, unsigned short height,
+	unsigned short format, unsigned short mipmaps, short type, unsigned char *pixels, unsigned long size, char const *maker)
 {
+	static int log = -1;
+
+	if (log < 0)
+		log = getenv("HALO_H2_MAKER_LOG") != NULL;
+	if (log)
+	{
+		platform_log("MAKER %s %lu %ux%u f%u m%u t%d image_us %llu recipe %ld %s", maker, size, width, height, format, mipmaps, (int)type,
+			maker_image_us - maker_image_us_logged, build->making.kind_plus1 - 1, path);
+		maker_image_us_logged = maker_image_us;
+	}
 	h2_loading_build_tick();
 	struct bitmap *b = realloc(build->bitmaps, (build->bitmap_count + 1) * sizeof(*b));
 
@@ -2596,6 +2622,126 @@ H2_ALIGN static unsigned long derived_heavy_bytes(void)
 	return (unsigned long)bytes;
 }
 
+/* ---------- (a direct level made without its checks) describe-only makers
+
+A maker whose bitmap's size follows from its sources' descriptions alone
+records the bitmap described - bitmap_described: its size, no pixels - and
+the texture source makes it at load by its recipe (derived_make). With the
+checks (HALO_H2_DAT_VERIFY, HALO_H2_DIRECT_CHECK) every maker makes its
+pixels and describe_check checks its description against them. */
+
+H2_ALIGN static unsigned long derived_heavy_bytes(void);
+H2_ALIGN static boolean derived_heavy_kept(void);
+static boolean bitmap_made_tight_name(char const *path);
+
+/* a source image as image_pixels gives it - its top image's width, height
+and format, its entry's inflated bytes - from its tag and textures.dat's
+entry head, not inflated; the heavy mark as image_pixels sets it. FALSE
+where image_pixels gives none */
+H2_ALIGN static boolean image_describe(struct build *build, long tag, unsigned short *w, unsigned short *h,
+	unsigned short *format, unsigned long *size)
+{
+	struct h2_cache_tag t;
+	long count;
+	unsigned long images;
+	unsigned char const *image;
+
+	if (tag == NONE || !h2_cache_tag_get(build->cache, tag, &t) ||
+		!h2_cache_block(build->cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images) || count < 1 ||
+		!(image = h2_cache_at(build->cache, images, IMAGE_SIZE(build))))
+	{
+		return FALSE;
+	}
+	*w = (unsigned short)read16(image + 4);
+	*h = (unsigned short)read16(image + 6);
+	*format = (unsigned short)read16(image + 0xC);
+	if (!h2_cache_texture_inflated_size(build->cache, read32(image + IMAGE_REFERENCE(build)), read32(image + IMAGE_BYTES(build)), size))
+		return FALSE;
+	if ((unsigned long)*w * *h * 4 > derived_heavy_bytes() || *size > derived_heavy_bytes())
+		build->making_heavy = TRUE;
+	return TRUE;
+}
+
+/* (bitmap_made_tighten's arithmetic, no pixels) */
+H2_ALIGN static void bitmap_tighten_size(unsigned short format, short type, char const *path, unsigned short *width,
+	unsigned short *height, unsigned short *mipmaps, unsigned long *size)
+{
+	unsigned long bpp = format == 9 ? 2 : (format == 10 || format == 11) ? 4 : 0, top;
+
+	if (!bpp || type != 0 || *width < 128 || *height < 32 || (*width & 1) || (*height & 1) || !bitmap_made_tight_name(path))
+		return;
+	top = (unsigned long)*width * *height * bpp;
+	if (*mipmaps > 0 && *size > top)
+	{
+		*size -= top;
+		(*mipmaps)--;
+	}
+	else if (*mipmaps == 0 && *size == top)
+		*size = (unsigned long)(*width / 2) * (*height / 2) * bpp;
+	else
+		return;
+	*width /= 2;
+	*height /= 2;
+}
+
+/* whether a maker may describe its bitmap (of this size and type, at this
+path) rather than make it: a direct level made without its checks, and one
+the bitmap pass then leaves out of the level - made again at load - as it
+would the made one */
+H2_ALIGN static boolean describe_ok(struct build *build, char const *path, unsigned short width, unsigned short height,
+	unsigned short format, unsigned short mipmaps, short type, unsigned long size)
+{
+	char const *maximum = getenv("HALO_H2_DERIVED_MAXIMUM_KB");
+
+	if (!build->describe_only || type != 0 || !(build->making.kind_plus1 || build->making_shader_plus1) ||
+		(build->making_heavy && derived_heavy_kept()))
+	{
+		return FALSE;
+	}
+	/* (the Vita's tightened size, where the bitmap pass would tighten it) */
+	if (build->multiplayer && h2_caps_tier() == _h2_caps_tier_vita)
+		bitmap_tighten_size(format, type, path, &width, &height, &mipmaps, &size);
+	return size >= 4096 && (!maximum || size <= (unsigned long)atol(maximum) * 1024UL);
+}
+
+/* the bitmap described: made as bitmap_made makes it, with no pixels and
+the size it would have */
+H2_ALIGN static long bitmap_described_at(struct build *build, char const *path, unsigned short width, unsigned short height,
+	unsigned short format, unsigned short mipmaps, short type, unsigned long size, char const *maker)
+{
+	long made = bitmap_made_at(build, path, width, height, format, mipmaps, type, NULL, size, maker);
+
+	if (made != NONE)
+	{
+		build->bitmaps[made].described = TRUE;
+		build->described++;
+		build->described_bytes += size;
+	}
+	return made;
+}
+#define bitmap_described(build, path, width, height, format, mipmaps, type, size) \
+	bitmap_described_at(build, path, width, height, format, mipmaps, type, size, __func__)
+
+/* (with the checks) a made bitmap's description - what its maker would
+have described - checked against what it made */
+H2_ALIGN static void describe_check(struct build *build, long made, unsigned short width, unsigned short height,
+	unsigned short format, unsigned short mipmaps, unsigned long size)
+{
+	struct bitmap const *b;
+
+	if (made == NONE || build->describe_only)
+		return;
+	b = &build->bitmaps[made];
+	build->describe_checked++;
+	if (b->width != width || b->height != height || b->format != format || b->mipmaps != mipmaps || b->pixels_size != size)
+	{
+		if (build->describe_mismatched++ < 10)
+			platform_log("h2 level: %s described %ux%u format %u levels %u %lu bytes, made %ux%u format %u levels %u %lu bytes - "
+				"MISDESCRIBED", b->path, width, height, format, mipmaps + 1, size, b->width, b->height, b->format, b->mipmaps + 1,
+				b->pixels_size);
+	}
+}
+
 H2_ALIGN static unsigned char *image_pixels(struct build *build, long tag, unsigned short *w, unsigned short *h,
 	unsigned short *format, unsigned long *size)
 {
@@ -2613,6 +2759,7 @@ H2_ALIGN static unsigned char *image_pixels_read(struct build *build, long tag, 
 	unsigned char *p = image_pixels_made(build, tag, w, h, format, size);
 
 	h2p_spent[H2P_IMAGE_PIXELS] += vita_host_time_us() - started;
+	maker_image_us += vita_host_time_us() - started;
 	h2p_calls[H2P_IMAGE_PIXELS]++;
 	return p;
 }
@@ -4705,7 +4852,7 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 				/* (baked from the level's sky, which its shader's recipe alone
 				does not see: never made again at load - kept in the level, so a
 				direct level made without its checks has it right) */
-				if (*reflection != NONE)
+				if (*reflection != NONE && !getenv("HALO_H2_WATER_SKY_DERIVED"))
 				{
 					memset(&build->bitmaps[*reflection].recipe, 0, sizeof(build->bitmaps[*reflection].recipe));
 					build->bitmaps[*reflection].recipe_shader_plus1 = 0;
@@ -4744,14 +4891,50 @@ H2_ALIGN static long multipurpose_from_glow(struct build *build, long tag)
 {
 	unsigned short w = 0, h = 0, side_w, side_h;
 	unsigned long n, k, x, y;
+	unsigned char *argb, *small, *out;
+	char path[256];
+	long described = NONE - 1;   /* (NONE - 1: not described) */
+
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s multipurpose", tag_short_name(h2_cache_tag_name(build->cache, tag)));
+	/* (described: image_decoded_limit's and the side's tests on its source's
+	description; with the checks, checked against the make below) */
+	{
+		unsigned short dw = 0, dh = 0, dformat = 0;
+		unsigned long dsize = 0;
+		boolean heavy_before = build->making_heavy;
+		boolean decodable = image_describe(build, tag, &dw, &dh, &dformat, &dsize) && dw && dh && dw <= 1024 && dh <= 1024 &&
+			!(dw & 3) && !(dh & 3) && ((dformat == 14 && dsize >= (unsigned long)dw * dh / 2) ||
+			((dformat == 15 || dformat == 16) && dsize >= (unsigned long)dw * dh) ||
+			((dformat == 10 || dformat == 11) && dsize >= (unsigned long)dw * dh * 4) || (dformat <= 2 && dsize >= (unsigned long)dw * dh)) &&
+			!(dw & (dw - 1)) && !(dh & (dh - 1));
+		unsigned short dsw = dw > 256 ? 256 : dw, dsh = dh > 256 ? 256 : dh;
+
+		if (build->describe_only && (!decodable ||
+			describe_ok(build, path, dsw, dsh, 11, 0, 0, (unsigned long)dsw * dsh * 4)))
+		{
+			return decodable ? bitmap_described(build, path, dsw, dsh, 11, 0, 0, (unsigned long)dsw * dsh * 4) : NONE;
+		}
+		if (!build->describe_only)
+		{
+			build->making_heavy = heavy_before;
+			described = decodable ? -2 - (long)(((unsigned long)dsw << 16) | dsh) : NONE;
+		}
+		else
+			build->making_heavy = heavy_before;
+	}
 	/* (decoded up to 1024 a side, averaged down to 256: the plasma rifle's
 	luminous strips glow by its 512 base map, which was refused - no glow) */
-	unsigned char *argb = image_decoded_limit(build, tag, &w, &h, 1024), *small, *out;
-	char path[256];
+	argb = image_decoded_limit(build, tag, &w, &h, 1024);
 
 	if (!argb || (w & (w - 1)) || (h & (h - 1)))
 	{
 		free(argb);
+		if (described != NONE - 1 && described != NONE)
+		{
+			build->describe_checked++;
+			if (build->describe_mismatched++ < 10)
+				platform_log("h2 level: %s described made, not made - MISDESCRIBED", path);
+		}
 		return NONE;
 	}
 	side_w = w > 256 ? 256 : w;
@@ -4791,8 +4974,24 @@ H2_ALIGN static long multipurpose_from_glow(struct build *build, long tag)
 	free(argb);
 	swizzle_into(out, small, side_w, side_h, 4);
 	free(small);
-	snprintf(path, sizeof(path), "h2\\bitmaps\\%s multipurpose", tag_short_name(h2_cache_tag_name(build->cache, tag)));
-	return bitmap_made(build, path, side_w, side_h, 11, 0, 0, out, n * 4);
+	{
+		long made = bitmap_made(build, path, side_w, side_h, 11, 0, 0, out, n * 4);
+
+		if (described == NONE && made != NONE)
+		{
+			build->describe_checked++;
+			if (build->describe_mismatched++ < 10)
+				platform_log("h2 level: %s described not made, made - MISDESCRIBED", path);
+		}
+		else if (described != NONE - 1)
+		{
+			unsigned long packed = (unsigned long)(-2 - described);
+
+			describe_check(build, made, (unsigned short)(packed >> 16), (unsigned short)(packed & 0xFFFF), 11, 0,
+				(packed >> 16) * (packed & 0xFFFF) * 4);
+		}
+		return made;
+	}
 }
 
 /* a shader's maps as its Halo 2 material has them (h2_material_read): the
@@ -5077,6 +5276,7 @@ H2_ALIGN static int shader_specular_made(struct build *build, struct shader *s)
 	unsigned long size, side = 128, k;
 	unsigned char *pixels, *mask, *linear, *out;
 	char path[256];
+	boolean predicted = FALSE, predicted_mask = FALSE, predicted_colour = FALSE;
 
 	/* (a three-channel glow on an object with no base of its own -
 	Headlong's adprojector_bldgfacade, "evacuation alert": an object's
@@ -5140,11 +5340,55 @@ H2_ALIGN static int shader_specular_made(struct build *build, struct shader *s)
 	{
 		return 0;
 	}
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s specular", tag_short_name(h2_cache_tag_name(build->cache, s->h2_tag)));
+	/* (described: whether its mask is made follows from the base map's
+	description - h2_material_alpha_mask's formats and sizes -, and the change
+	colour's use from its own; the mask 128 a side A4R4G4B4. With the checks
+	the description is made too and checked against the make below) */
+	{
+		boolean describing = describe_ok(build, path, (unsigned short)side, (unsigned short)side, 9, 0, 0, side * side * 2);
+		boolean checking = !build->describe_only;
+
+		if (describing || checking)
+		{
+			unsigned short cw = 0, ch = 0, cformat = 0;
+			unsigned long csize = 0;
+			boolean heavy_before = build->making_heavy;
+
+			predicted_mask = image_describe(build, s->material.base_tag, &w, &h, &format, &size) && w && h &&
+				(((format == 10 || format == 11) && size >= (unsigned long)w * h * 4) ||
+				((format == 15 || format == 16) && size >= ((unsigned long)(w + 3) / 4) * ((h + 3) / 4) * 16));
+			predicted_colour = s->material.change_colour_tag != NONE &&
+				image_describe(build, s->material.change_colour_tag, &cw, &ch, &cformat, &csize) &&
+				((((cformat == 14 || ((cformat == 15 || cformat == 16) && csize >= (unsigned long)cw * ch)) && !(cw & 3) && !(ch & 3) &&
+				csize >= (unsigned long)cw * ch / 2)) || (cformat == 11 && csize >= (unsigned long)cw * ch * 4 && cw && ch));
+			predicted = TRUE;
+			/* (the description's own heavy mark is not the make's: the make sets its own) */
+			if (checking)
+				build->making_heavy = heavy_before;
+		}
+		if (describing)
+		{
+			if (!predicted_mask && s->material.change_colour_tag == NONE)
+				return 0;
+			if (predicted_colour)
+				s->change_colour = TRUE;
+			s->specular_multipurpose = bitmap_described(build, path, (unsigned short)side, (unsigned short)side, 9, 0, 0, side * side * 2);
+			return s->specular_multipurpose != NONE;
+		}
+	}
 	pixels = image_pixels(build, s->material.base_tag, &w, &h, &format, &size);
 	mask = h2_material_alpha_mask(pixels, size, w, h, format, side);
 	free(pixels);
 	if (!mask && s->material.change_colour_tag != NONE)
 		mask = calloc(side, side);
+	if (predicted && (mask != NULL) != (predicted_mask || s->material.change_colour_tag != NONE))
+	{
+		build->describe_checked++;
+		if (build->describe_mismatched++ < 10)
+			platform_log("h2 level: %s's specular mask described %s, made %s - MISDESCRIBED", h2_cache_tag_name(build->cache, s->h2_tag),
+				predicted_mask ? "made" : "not made", mask ? "made" : "not made");
+	}
 	if (!mask)
 		return 0;
 	linear = malloc(side * side * 2);
@@ -5274,9 +5518,15 @@ H2_ALIGN static int shader_specular_made(struct build *build, struct shader *s)
 	swizzle_into(out, linear, side, side, 2);
 	free(linear);
 	free(mask);
-	snprintf(path, sizeof(path), "h2\\bitmaps\\%s specular", tag_short_name(h2_cache_tag_name(build->cache, s->h2_tag)));
 	s->specular_multipurpose = bitmap_made(build, path, (unsigned short)side, (unsigned short)side, 9, 0, 0, out,
 		side * side * 2);
+	describe_check(build, s->specular_multipurpose, (unsigned short)side, (unsigned short)side, 9, 0, side * side * 2);
+	if (predicted && s->material.change_colour_tag != NONE && (s->change_colour != 0) != predicted_colour)
+	{
+		if (build->describe_mismatched++ < 10)
+			platform_log("h2 level: %s's change colour described %d, made %d - MISDESCRIBED", h2_cache_tag_name(build->cache, s->h2_tag),
+				(int)predicted_colour, (int)s->change_colour);
+	}
 	return s->specular_multipurpose != NONE;
 }
 
@@ -19192,6 +19442,20 @@ H2_ALIGN static boolean level_make(
 		build_fail(build, why);
 		goto done;
 	}
+	/* (a direct level: no checks at every load unless verifying, and its
+	derived bitmaps described, not made, where their makers can) */
+	if (sink->kind == _level_sink_direct)
+	{
+		char const *verify = getenv("HALO_H2_DAT_VERIFY"), *check = getenv("HALO_H2_DIRECT_CHECK");
+		char const *derived = getenv("HALO_H2_DERIVED_AT_LOAD");
+
+		/* (HALO_H2_CHECK_UNVERIFIED=1: the compare tool's make as a player's,
+		without its checks - its tags compared with the file level's) */
+		build->direct_unverified = !(verify && atoi(verify) != 0) &&
+			!(check && !strcmp(check, "1") && !getenv("HALO_H2_CHECK_UNVERIFIED"));
+		build->describe_only = build->direct_unverified && (!derived || atoi(derived) != 0) && h2_cache_is_mcc(build->cache) &&
+			!getenv("HALO_H2_DESCRIBE_OFF");
+	}
 	/* (its inflated chunks in the memory window, not the C heap) */
 	h2_cache_segment_memory(build->cache, window_alloc, window_free);
 	/* (the bipeds' animation graphs made meanwhile on a thread of their own:
@@ -19335,13 +19599,6 @@ H2_ALIGN static boolean level_make(
 	}
 	if (sink->kind == _level_sink_file)
 		sidecar_begin(build, output_path);
-	/* (a direct level: no checks at every load unless verifying) */
-	if (sink->kind == _level_sink_direct)
-	{
-		char const *verify = getenv("HALO_H2_DAT_VERIFY"), *check = getenv("HALO_H2_DIRECT_CHECK");
-
-		build->direct_unverified = !(verify && atoi(verify) != 0) && !(check && !strcmp(check, "1"));
-	}
 	/* (a direct level on the PC tier: its sidecar's entries in memory, their
 	pixels the texture source's, made again at full size on demand) */
 	if (sink->kind == _level_sink_file)
@@ -19464,6 +19721,38 @@ H2_ALIGN static boolean level_make(
 			b->file_offset = fx_cache_entry(&fx_cache, b->path, b, b->pixels, b->pixels_size);
 			free(b->pixels);
 			b->pixels = NULL;
+			continue;
+		}
+		/* (described, not made - a direct level made without its checks: left
+		out of the level as the made one would be, made again at load by its
+		recipe - describe_ok promised the bitmap pass would) */
+		if (b->described)
+		{
+			boolean tighten = build->multiplayer && build_surfaces(build) >= TIGHT_LEVEL_SURFACES &&
+				h2_caps_tier() == _h2_caps_tier_vita;
+			unsigned long flags = (build->multiplayer ? DERIVED_MULTIPLAYER : 0) | (tighten ? DERIVED_TIGHTEN : 0);
+			struct derived_recipe recipe;
+			unsigned long offset = 0;
+			int recorded;
+
+			if (tighten)
+				bitmap_tighten_size(b->format, b->type, b->path, &b->width, &b->height, &b->mipmaps, &b->pixels_size);
+			if (b->recipe.kind_plus1)
+				recipe = b->recipe;
+			else
+			{
+				memset(&recipe, 0, sizeof(recipe));
+				recipe.kind_plus1 = _derived_recipe_shader + 1;
+				recipe.args[0] = (unsigned long)(b->recipe_shader_plus1 - 1);
+			}
+			recorded = derived_record(build, &dl, i, flags, &recipe, b->path, NULL, b->pixels_size, &offset);
+			if (recorded <= 0)
+			{
+				build_fail(build, "a described bitmap cannot be recorded");
+				goto done;
+			}
+			b->size = b->pixels_size;
+			b->file_offset = offset;
 			continue;
 		}
 		if (b->pixels)
@@ -23061,6 +23350,9 @@ for their entries) */
 			platform_log("h2 level: %ld derived bitmaps (%lu KB) made again from the map at load, not written (checked in %lu ms; "
 				"their smallest levels made alone in %lu ms); %ld not made alike, kept", dl.derived, dl.bytes / 1024, dl.check_us / 1000,
 				dl.tail_us / 1000, dl.refused);
+		if (sink->kind == _level_sink_direct)
+			platform_log("h2 level: %ld made bitmaps described, not made (%lu KB); %ld descriptions checked against the make, %ld "
+				"misdescribed", build->described, build->described_bytes / 1024, build->describe_checked, build->describe_mismatched);
 		if (sink->kind == _level_sink_direct)
 			platform_log("h2 level: textures.dat sizes %s: %ld predicted%s, %ld mispredicted", build->direct_unverified ?
 				"from the entries' heads (not read)" : "read and checked against their prediction", dat_predicted,
