@@ -1703,6 +1703,7 @@ static short decal_world_clip_edge(float const (*in)[2], short count, float cons
 under them (the nearest face whose triangle holds the vertex's foot), logged */
 static void decal_world_gap_report(struct decal_geometry const *geometry, real_point3d const *center, long definition_index)
 {
+	extern int h2_world_boxes_bypass;
 	extern long h2_world_triangles_near(float const center[3], float radius,
 		void (*each)(void *context, float const *a, float const *b, float const *c), void *context);
 	struct decal_world_triangles *list = &decal_world_triangles;
@@ -1726,7 +1727,9 @@ static void decal_world_gap_report(struct decal_geometry const *geometry, real_p
 		list->count = list->dropped = 0;
 		memcpy(list->center, c, sizeof(c));
 		list->reach = reach + 0.05f;
+		h2_world_boxes_bypass = 1;
 		h2_world_triangles_near(c, list->reach, decal_world_triangle_take, list);
+		h2_world_boxes_bypass = 0;
 	}
 	for (i = 0; i < geometry->decal_vertex_count; i++)
 	{
@@ -1798,6 +1801,33 @@ static void decal_world_gap_report(struct decal_geometry const *geometry, real_p
 		tag_get_name(definition_index), (int)geometry->decal_vertex_count, near, near ? sum / (float)near : 0.0f, worst, behind, none,
 		list->count, list->dropped);
 }
+
+/* (the decals' log) the time the laying took: the thread's CPU time on the
+desktop harness (a loaded host's waits left out), the host's clock else */
+#if defined(__linux__) && !defined(HALO_VITA)
+/* (debug timing) the calling thread's processor time, us (Linux's clock 3) */
+static unsigned long long decal_cpu_us(void)
+{
+	struct decal_cpu_time { long seconds, nanoseconds; } now;
+	extern int clock_gettime(int clock, struct decal_cpu_time *time);
+
+	if (clock_gettime(3, &now) != 0)
+		return 0;
+	return (unsigned long long)now.seconds * 1000000ULL + (unsigned long long)now.nanoseconds / 1000ULL;
+}
+
+static unsigned long long decal_world_time_us(void)
+{
+	return decal_cpu_us();
+}
+#else
+static unsigned long long decal_world_time_us(void)
+{
+	extern unsigned long long vita_host_time_us(void);
+
+	return vita_host_time_us();
+}
+#endif
 
 /* (decal_geometry_onto_world) one polygon's pieces, on the faces they lie on */
 enum
@@ -1997,10 +2027,31 @@ static boolean decal_geometry_onto_world(struct decal_geometry *geometry, real_p
 			long a_index, b_index;
 			boolean merged;
 
+			float lo[3] = { 1.0e30f, 1.0e30f, 1.0e30f }, hi[3] = { -1.0e30f, -1.0e30f, -1.0e30f };
+
+			/* (the polygon's box, a face's reach about it: a face out of it is
+			passed over before its corners are projected) */
+			for (i = 0; i < count; i++)
+			{
+				float const pv[3] = { v[i].position.x, v[i].position.y, v[i].position.z };
+
+				for (k = 0; k < 3; k++)
+				{
+					lo[k] = MIN(lo[k], pv[k] - tolerance);
+					hi[k] = MAX(hi[k], pv[k] + tolerance);
+				}
+			}
 			found->count = 0;
 			for (t = 0; t < list->count && found->count < DECAL_WORLD_MAXIMUM_PIECES; t++)
 			{
-				float const *tn = list->normals[t], *a = list->corners[t][0];
+				float const *tn = list->normals[t], *a = list->corners[t][0], *b3 = list->corners[t][1], *c3 = list->corners[t][2];
+
+				if ((a[0] > hi[0] && b3[0] > hi[0] && c3[0] > hi[0]) || (a[0] < lo[0] && b3[0] < lo[0] && c3[0] < lo[0]) ||
+					(a[1] > hi[1] && b3[1] > hi[1] && c3[1] > hi[1]) || (a[1] < lo[1] && b3[1] < lo[1] && c3[1] < lo[1]) ||
+					(a[2] > hi[2] && b3[2] > hi[2] && c3[2] > hi[2]) || (a[2] < lo[2] && b3[2] < lo[2] && c3[2] < lo[2]))
+				{
+					continue;
+				}
 				float facing = tn[0] * n[0] + tn[1] * n[1] + tn[2] * n[2], corner[3][2], piece[2][DECAL_WORLD_MAXIMUM_POINTS + 3][2];
 				short pieces, e;
 				boolean near = TRUE;
@@ -2052,16 +2103,29 @@ static boolean decal_geometry_onto_world(struct decal_geometry *geometry, real_p
 			/* the pieces on one face plane that share an edge merged while their
 			union is convex: a flat wall's triangles give the polygon back in
 			few pieces (the decal cache holds Halo 2's budget of quads) */
-			do
+			/* (each piece grown by every later one it merges with, the later
+			ones looked over again after each merge: a merge can join a piece
+			to one it did not touch before) */
 			{
-				merged = FALSE;
-				for (a_index = 0; a_index < found->count && !merged; a_index++)
+				boolean any;
+
+				do
 				{
-					for (b_index = a_index + 1; b_index < found->count && !merged; b_index++)
-						merged = decal_world_pieces_merge(found, list, a_index, b_index);
+					any = FALSE;
+					for (a_index = 0; a_index < found->count; a_index++)
+					{
+						do
+						{
+							merged = FALSE;
+							for (b_index = a_index + 1; b_index < found->count && !merged; b_index++)
+								merged = decal_world_pieces_merge(found, list, a_index, b_index);
+							any |= merged;
+						}
+						while (merged);
+					}
 				}
+				while (any);
 			}
-			while (merged);
 			for (b_index = 0; b_index < found->count; b_index++)
 			{
 				struct decal_world_piece const *piece = &found->pieces[b_index];
@@ -2791,8 +2855,7 @@ void decal_new_from_collision(
 					on_collision = getenv("HALO_H2_DECALS_ON_COLLISION") && atoi(getenv("HALO_H2_DECALS_ON_COLLISION"));
 				if (!on_collision && h2_world_active())
 				{
-					extern unsigned long long vita_host_time_us(void);
-					unsigned long long started = vita_host_time_us();
+					unsigned long long started = decal_world_time_us();
 					short before = decal_geometry.decal_surface_count;
 					boolean laid = decal_geometry_onto_world(&decal_geometry, &basis.position,
 						(real)sqrt(MAX(extent.x1 - extent.x0, extent.y1 - extent.y0) * MAX(extent.x1 - extent.x0, extent.y1 - extent.y0) * 0.5f) +
@@ -2803,7 +2866,7 @@ void decal_new_from_collision(
 							"triangles near (%ld more not taken; %ld visited) in %.2f ms", decal_h2_short_name(decal_definition_index),
 							laid ? "yes" : "no faces there", (int)before, (int)decal_geometry.decal_surface_count,
 							(int)decal_geometry.decal_vertex_count, decal_world_triangles.count, decal_world_triangles.dropped,
-							decal_world_triangles.visited, (double)(vita_host_time_us() - started) / 1000.0);
+							decal_world_triangles.visited, (double)(decal_world_time_us() - started) / 1000.0);
 				}
 				/* (HALO_H2_DECAL_GAP=1, a check: each vertex's distance to the
 				nearest world face under it) */

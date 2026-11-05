@@ -259,14 +259,203 @@ struct h2_world_group *h2_world_group_get(long index)
 	return index >= 0 && index < h2_world.group_count ? &h2_world.groups[index] : NULL;
 }
 
+/* (h2_world_triangles_near) each run's triangles' boxes, WORLD_BOX_TRIANGLES
+of its (cluster-sorted) triangles a box, made as the world is read and let go
+with it (world_boxes_forget): a decal's ask tests the boxes of the ranges
+about it rather than every triangle of them - a range is a cluster's 256
+triangles, its sphere as wide as the cluster. Each box 16-bit steps of the
+world's own box, rounded outward (12 bytes). In user RAM outside the C heap
+on the Vita (a block of its own) */
+enum
+{
+	WORLD_BOX_TRIANGLES = 32
+};
+
+static struct
+{
+	boolean made, failed;
+	long count;
+	long *first;              /* each run's first box */
+	unsigned short (*boxes)[6]; /* lo x y z, hi x y z, in steps of the world's box */
+	float origin[3], step[3];
+	void *memory;
+	unsigned long bytes;
+	int uid;
+} world_boxes;
+
+#ifdef HALO_VITA
+void *vita_host_block_alloc(const char *name, unsigned long size, int *uid);
+void vita_host_block_free(int uid);
+#endif
+
+static void world_boxes_forget(void)
+{
+	if (world_boxes.memory)
+	{
+#ifdef HALO_VITA
+		vita_host_block_free(world_boxes.uid);
+#else
+		free(world_boxes.memory);
+#endif
+	}
+	memset(&world_boxes, 0, sizeof(world_boxes));
+}
+
+/* the run's buffers' vertex positions and triangles, read where they are */
+static boolean world_run_data(struct h2_world_group const *group, BYTE **vertices, BYTE **indices)
+{
+	*vertices = *indices = NULL;
+	if (!group->index_buffer || !group->buffers || !group->buffers[0].hardware_format)
+		return FALSE;
+	IDirect3DVertexBuffer8_Lock((D3DVertexBuffer *)group->buffers[0].hardware_format, 0, 0, vertices, D3DLOCK_READONLY);
+	IDirect3DIndexBuffer8_Lock((D3DIndexBuffer *)group->index_buffer, 0, 0, indices, D3DLOCK_READONLY);
+	return *vertices && *indices;
+}
+
+static boolean world_boxes_make(void)
+{
+	long g, total = 0, b = 0, t;
+	unsigned long bytes;
+	float lo[3] = { 1.0e30f, 1.0e30f, 1.0e30f }, hi[3] = { -1.0e30f, -1.0e30f, -1.0e30f };
+	int k, c;
+
+	if (world_boxes.made || world_boxes.failed)
+		return world_boxes.made;
+	/* (the world's box, for the steps) */
+	for (g = 0; g < h2_world.group_count; g++)
+	{
+		struct h2_world_group const *group = &h2_world.groups[g];
+		BYTE *vertices, *indices;
+
+		total += (group->triangle_count + WORLD_BOX_TRIANGLES - 1) / WORLD_BOX_TRIANGLES;
+		if (!world_run_data(group, &vertices, &indices))
+			continue;
+		for (t = 0; t < group->vertex_count; t++)
+		{
+			float const *p = (float const *)(vertices + 32 * (unsigned long)t);
+
+			for (k = 0; k < 3; k++)
+			{
+				if (p[k] < lo[k])
+					lo[k] = p[k];
+				if (p[k] > hi[k])
+					hi[k] = p[k];
+			}
+		}
+	}
+	if (lo[0] > hi[0])
+	{
+		world_boxes.failed = TRUE;
+		return FALSE;
+	}
+	for (k = 0; k < 3; k++)
+	{
+		world_boxes.origin[k] = lo[k];
+		world_boxes.step[k] = (hi[k] - lo[k]) / 65000.0f + 1.0e-6f;
+	}
+	bytes = (unsigned long)(h2_world.group_count + 1) * sizeof(long) + (unsigned long)total * sizeof(unsigned short[6]);
+#ifdef HALO_VITA
+	/* (a memory block's size: whole 4 KB pages) */
+	world_boxes.bytes = (bytes + 4095) & ~4095UL;
+	world_boxes.memory = vita_host_block_alloc("h2 world boxes", world_boxes.bytes, &world_boxes.uid);
+#else
+	world_boxes.bytes = bytes;
+	world_boxes.memory = malloc(bytes);
+#endif
+	if (!world_boxes.memory)
+	{
+		world_boxes.failed = TRUE;
+		return FALSE;
+	}
+	world_boxes.first = (long *)world_boxes.memory;
+	world_boxes.boxes = (unsigned short (*)[6])((long *)world_boxes.memory + h2_world.group_count + 1);
+	for (g = 0; g < h2_world.group_count; g++)
+	{
+		struct h2_world_group const *group = &h2_world.groups[g];
+		BYTE *vertices, *indices;
+		boolean data = world_run_data(group, &vertices, &indices);
+		float box[6];
+
+		world_boxes.first[g] = b;
+		for (t = 0; t < group->triangle_count; t++)
+		{
+			if (t % WORLD_BOX_TRIANGLES == 0)
+			{
+				box[0] = box[1] = box[2] = 1.0e30f;
+				box[3] = box[4] = box[5] = -1.0e30f;
+			}
+			for (c = 0; data && c < 3; c++)
+			{
+				unsigned short index = ((unsigned short const *)indices)[3 * t + c];
+				float const *p;
+
+				if (index >= group->vertex_count)
+					continue;
+				p = (float const *)(vertices + 32 * (unsigned long)index);
+				for (k = 0; k < 3; k++)
+				{
+					if (p[k] < box[k])
+						box[k] = p[k];
+					if (p[k] > box[3 + k])
+						box[3 + k] = p[k];
+				}
+			}
+			if (t % WORLD_BOX_TRIANGLES == WORLD_BOX_TRIANGLES - 1 || t == group->triangle_count - 1)
+			{
+				unsigned short *out = world_boxes.boxes[b + t / WORLD_BOX_TRIANGLES];
+
+				for (k = 0; k < 3; k++)
+				{
+					/* (an empty box: lo past hi; else rounded outward) */
+					float l = box[k] > box[3 + k] ? 65535.0f : floorf((box[k] - world_boxes.origin[k]) / world_boxes.step[k]);
+					float h = box[k] > box[3 + k] ? 0.0f : ceilf((box[3 + k] - world_boxes.origin[k]) / world_boxes.step[k]);
+
+					out[k] = (unsigned short)(l < 0.0f ? 0.0f : l > 65535.0f ? 65535.0f : l);
+					out[3 + k] = (unsigned short)(h < 0.0f ? 0.0f : h > 65535.0f ? 65535.0f : h);
+				}
+			}
+		}
+		b += (group->triangle_count + WORLD_BOX_TRIANGLES - 1) / WORLD_BOX_TRIANGLES;
+	}
+	world_boxes.first[h2_world.group_count] = b;
+	world_boxes.count = total;
+	world_boxes.made = TRUE;
+	platform_log("h2 world: the decals' boxes of its triangles made: %ld boxes of %d triangles, %lu bytes", total, WORLD_BOX_TRIANGLES,
+		world_boxes.bytes);
+	return TRUE;
+}
+
+/* (decals.c's gap check: every triangle of the ranges, the boxes not asked) */
+int h2_world_boxes_bypass;
+
 long h2_world_triangles_near(float const center[3], float radius,
 	void (*each)(void *context, float const *a, float const *b, float const *c), void *context)
 {
 	boolean breakable_surface_extant(short breakable_surface_index);
-	long g, r, t, given = 0;
+	long g, r, t, given = 0, query[6];
+	boolean boxed;
+	static int boxes_off = -1;
 
 	if (!h2_world.loaded)
 		return 0;
+	/* (HALO_H2_WORLD_BOXES=0: every triangle of the ranges about it given) */
+	if (boxes_off < 0)
+		boxes_off = getenv("HALO_H2_WORLD_BOXES") && atoi(getenv("HALO_H2_WORLD_BOXES")) == 0;
+	boxed = !boxes_off && !h2_world_boxes_bypass && world_boxes_make();
+	/* (the asked box in the boxes' steps, rounded outward) */
+	if (boxed)
+	{
+		int k;
+
+		for (k = 0; k < 3; k++)
+		{
+			float l = floorf((center[k] - radius - world_boxes.origin[k]) / world_boxes.step[k]);
+			float h = ceilf((center[k] + radius - world_boxes.origin[k]) / world_boxes.step[k]);
+
+			query[k] = l < 0.0f ? 0L : l > 65535.0f ? 65535L : (long)l;
+			query[3 + k] = h < 0.0f ? -1L : h > 65535.0f ? 65535L : (long)h;
+		}
+	}
 	for (g = 0; g < h2_world.group_count; g++)
 	{
 		struct h2_world_group const *group = &h2_world.groups[g];
@@ -284,20 +473,34 @@ long h2_world_triangles_near(float const center[3], float radius,
 			struct h2_world_range const *range = &group->ranges[r];
 			float dx = range->center[0] - center[0], dy = range->center[1] - center[1], dz = range->center[2] - center[2];
 			float reach = range->radius + radius;
+			long end = range->first + range->count < group->triangle_count ? range->first + range->count : group->triangle_count;
 
 			if (dx * dx + dy * dy + dz * dz > reach * reach)
 				continue;
-			if (!vertices)
+			for (t = range->first; t < end; t++)
 			{
-				IDirect3DVertexBuffer8_Lock((D3DVertexBuffer *)group->buffers[0].hardware_format, 0, 0, &vertices, D3DLOCK_READONLY);
-				IDirect3DIndexBuffer8_Lock((D3DIndexBuffer *)group->index_buffer, 0, 0, &indices, D3DLOCK_READONLY);
-				if (!vertices || !indices)
-					break;
-			}
-			for (t = range->first; t < range->first + range->count && t < group->triangle_count; t++)
-			{
-				unsigned short const *triangle = (unsigned short const *)indices + 3 * t;
+				unsigned short const *triangle;
 
+				/* (a box of triangles out of reach: past it) */
+				if (boxed && (t == range->first || t % WORLD_BOX_TRIANGLES == 0))
+				{
+					unsigned short const *box = world_boxes.boxes[world_boxes.first[g] + t / WORLD_BOX_TRIANGLES];
+
+					if (box[0] > query[3] || box[3] < query[0] || box[1] > query[4] || box[4] < query[1] || box[2] > query[5] ||
+						box[5] < query[2])
+					{
+						t = (t / WORLD_BOX_TRIANGLES + 1) * WORLD_BOX_TRIANGLES - 1;
+						continue;
+					}
+				}
+				if (!vertices)
+				{
+					IDirect3DVertexBuffer8_Lock((D3DVertexBuffer *)group->buffers[0].hardware_format, 0, 0, &vertices, D3DLOCK_READONLY);
+					IDirect3DIndexBuffer8_Lock((D3DIndexBuffer *)group->index_buffer, 0, 0, &indices, D3DLOCK_READONLY);
+					if (!vertices || !indices)
+						break;
+				}
+				triangle = (unsigned short const *)indices + 3 * t;
 				if (triangle[0] >= group->vertex_count || triangle[1] >= group->vertex_count || triangle[2] >= group->vertex_count)
 					continue;
 				/* (a compressed environment vertex: its position first) */
@@ -1267,6 +1470,8 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 	free(h2_world.groups);
 	free(h2_world.buffers);
 	free(h2_world.atlas_hardware);
+	/* (the decals' boxes of its triangles: h2_world_triangles_near) */
+	world_boxes_forget();
 	memset(&h2_world, 0, sizeof(h2_world));
 	if (!h2_world_enabled() || !maps_directory)
 		return;
@@ -1454,6 +1659,8 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 			g->triangles = NULL;
 		}
 		h2_world.loaded = TRUE;
+		/* (the decals' boxes of its triangles, made now rather than at the first decal) */
+		world_boxes_make();
 		h2_world.us_take = vita_host_time_us() - mark;
 		h2_world.us_total = vita_host_time_us() - started;
 		platform_log("h2 world: %s: its world read from the map - %ld runs, %d lightmap atlases (structure BSP %ld) in %lu ms: "
