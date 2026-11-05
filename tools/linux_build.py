@@ -114,6 +114,13 @@ ZLIB_SOURCES = ("adler32.c", "crc32.c", "inffast.c", "inflate.c", "inftrees.c", 
 # (its names prefixed, and the one Z_PREFIX leaves, its error messages, which
 # the game's zlib names the same)
 ZLIB_DEFINES = ("-DZ_PREFIX", "-Dz_errmsg=z_port_errmsg")
+# (piece H) libdeflate's decompressor (port/third_party/libdeflate, v1.25,
+# MIT): the Halo 2 maps' and textures.dat's chunks inflated whole, faster
+# than zlib (port/linux/game/h2_cache.c inflate_whole); each CPU's features
+# file builds to nothing on the other's
+LIBDEFLATE_DIR = Path("port/third_party/libdeflate")
+LIBDEFLATE_SOURCES = ("lib/utils.c", "lib/deflate_decompress.c", "lib/zlib_decompress.c", "lib/adler32.c",
+                      "lib/x86/cpu_features.c", "lib/arm/cpu_features.c")
 # internet play's signatures and password keys, for public games' listings
 # (port/linux/src/p2p_crypto.c, p2p_lobby.c)
 MONOCYPHER_DIR = Path("port/third_party/monocypher")
@@ -633,6 +640,9 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
         # the port's zlib (map inflation: cache_files_decompress_windows.c)
         for name in ZLIB_SOURCES:
             add_object(ZLIB_DIR / name, " ".join([abi, "-std=gnu11", *ZLIB_DEFINES, "-w"]))
+        # libdeflate's decompressor (the Halo 2 maps' chunks: h2_cache.c)
+        for name in LIBDEFLATE_SOURCES:
+            add_object(LIBDEFLATE_DIR / name, " ".join([abi, "-std=gnu11", "-O2", "-w"]))
         # internet play's signatures and password keys (port/third_party/monocypher)
         for name in MONOCYPHER_SOURCES:
             add_object(MONOCYPHER_DIR / name, " ".join([abi, "-std=gnu11", "-O2", "-w"]))

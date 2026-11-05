@@ -79,6 +79,11 @@ void h2_cache_close(
 in the build's heap within a budget (HALO_H2_CHUNKS_KEPT_MB, 16 MB), and
 copied rather than inflated again: the make's gathers let their segments go
 between them (h2_cache_trim) and read many of the same chunks again */
+/* (HALO_INFLATE_BENCH=n) zlib and libdeflate timed on shared.map's first n chunks, logged */
+void h2_cache_inflate_bench(
+	char const *maps_directory,
+	long count);
+
 void h2_cache_chunks_begin(
 	void);
 void h2_cache_chunks_end(

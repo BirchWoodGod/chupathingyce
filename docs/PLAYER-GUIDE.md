@@ -899,6 +899,8 @@ Halo Custom Edition's resource maps out of its installer),
 [FFmpeg](https://ffmpeg.org)'s WMA decoder (LGPL 2.1 or later,
 `port/third_party/ffmpeg-wma`: Halo 2's main menu music),
 [zlib](https://zlib.net),
+[libdeflate](https://github.com/ebiggers/libdeflate) by Eric Biggers (MIT:
+Halo 2's maps inflated as a level is made),
 [musl](https://musl.libc.org)'s math functions,
 [extract-xiso](https://github.com/XboxDev/extract-xiso),
 [FFmpeg](https://ffmpeg.org) (GPL v3, inside the Windows install tool) and

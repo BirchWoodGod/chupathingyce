@@ -23717,6 +23717,9 @@ H2_ALIGN boolean h2_level_cache_path(
 		return FALSE;
 	}
 	snprintf(h2_level_last_maps_directory, sizeof(h2_level_last_maps_directory), "%s", maps_directory);
+	/* (HALO_INFLATE_BENCH=n: the inflates timed on this machine, piece H) */
+	if (getenv("HALO_INFLATE_BENCH") && atol(getenv("HALO_INFLATE_BENCH")) > 0)
+		h2_cache_inflate_bench(maps_directory, atol(getenv("HALO_INFLATE_BENCH")));
 	h2_level_folder_create();
 	snprintf(path, (size_t)path_size, "%s\\%s.map", H2_LEVEL_FOLDER, name);
 	snprintf(source, sizeof(source), "%s%s.map", maps_directory, name);
@@ -23992,6 +23995,9 @@ boolean h2_level_direct_prepare(char const *maps_directory, char const *name, ch
 	folder; the levels folder and the emblems' pack are map_loaders.c's
 	first start's, h2_level_first_start - piece F) */
 	snprintf(h2_level_last_maps_directory, sizeof(h2_level_last_maps_directory), "%s", maps_directory);
+	/* (HALO_INFLATE_BENCH=n: the inflates timed on this machine, piece H) */
+	if (getenv("HALO_INFLATE_BENCH") && atol(getenv("HALO_INFLATE_BENCH")) > 0)
+		h2_cache_inflate_bench(maps_directory, atol(getenv("HALO_INFLATE_BENCH")));
 	h2_lighting_level_resolved(name, h2_lighting_build_key());
 	if (h2_lighting_tier() == _h2_lighting_tier_h2)
 	{

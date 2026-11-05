@@ -27,6 +27,8 @@ docs/TAGS-OBJECTS.md.)
 
 #include "h2_cache.h"
 #include "../../third_party/zlib/zlib_prefixed.h"
+/* (the inflates whose sizes are known: libdeflate's decompressor, inflate_whole) */
+#include "../../third_party/libdeflate/libdeflate.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -525,6 +527,109 @@ H2_ALIGN static void chunk_keep(struct h2_cache *cache, unsigned long k, unsigne
 	pthread_mutex_unlock(&chunks_kept.lock);
 }
 
+/* ---------- (port) inflates by libdeflate (piece H)
+
+An MCC map's chunks and textures.dat's are each one deflate stream whose
+compressed bytes are read whole and whose inflated size is known or bounded:
+libdeflate inflates such a buffer in one call, faster than zlib's streaming
+inflate (MIT, port/third_party/libdeflate, v1.25, its decompressor alone).
+The same stream gives the same bytes: a stream libdeflate does not inflate
+whole into the room given (too small, damaged) is inflated by zlib, as
+before, so what zlib gave in every case is what the caller gets.
+HALO_LIBDEFLATE=0: zlib alone. */
+H2_ALIGN static boolean libdeflate_on(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+		on = !getenv("HALO_LIBDEFLATE") || atoi(getenv("HALO_LIBDEFLATE")) != 0;
+	return on;
+}
+
+/* in (bytes) inflated whole into out (room bytes at most): a raw deflate
+stream (zlib FALSE) or a zlib one (TRUE: its header and Adler-32 checked);
+the bytes made, or -1 if libdeflate did not (then zlib's to do) */
+H2_ALIGN static long inflate_whole(unsigned char const *in, unsigned long bytes, unsigned char *out, unsigned long room, boolean zlib)
+{
+	struct libdeflate_decompressor *d;
+	enum libdeflate_result result;
+	size_t made = 0;
+
+	if (!libdeflate_on() || !(d = libdeflate_alloc_decompressor()))
+		return -1;
+	result = zlib ? libdeflate_zlib_decompress(d, in, bytes, out, room, &made) :
+		libdeflate_deflate_decompress(d, in, bytes, out, room, &made);
+	libdeflate_free_decompressor(d);
+	return result == LIBDEFLATE_SUCCESS ? (long)made : -1;
+}
+
+/* (HALO_INFLATE_BENCH=n: the first n chunks of a map - shared.map - inflated
+by zlib and by libdeflate, timed and compared, logged: the two on this
+machine's processor) */
+unsigned long long vita_host_time_us(void);
+void platform_log(const char *format, ...);
+
+H2_ALIGN void h2_cache_inflate_bench(
+	char const *maps_directory,
+	long count)
+{
+	char path[H2_CACHE_NAME_SIZE + 64];
+	unsigned char header[H2_MCC_HEADER_SIZE];
+	unsigned char *in = malloc(H2_MCC_CHUNK_SIZE * 2), *a = malloc(H2_MCC_CHUNK_SIZE), *b = malloc(H2_MCC_CHUNK_SIZE);
+	unsigned long long zlib_us = 0, libdeflate_us = 0;
+	unsigned long table, chunks, bytes = 0, k;
+	long done = 0, differ = 0;
+	FILE *file;
+
+	snprintf(path, sizeof(path), "%sshared.map", maps_directory);
+	file = fopen(path, "rb");
+	if (!file || !in || !a || !b || !file_read_at(file, 0, header, sizeof(header)))
+		goto out;
+	table = read_le32(header + 0x310);
+	chunks = read_le32(header + 0x314);
+	for (k = 0; k < chunks && done < count; k++)
+	{
+		unsigned char entry[8];
+		unsigned long csize, offset;
+		unsigned long long t;
+		z_stream stream;
+		long made;
+
+		if (!file_read_at(file, table + 8 * k, entry, 8))
+			break;
+		csize = read_le32(entry);
+		offset = read_le32(entry + 4);
+		if (mcc_chunk_stored(csize) || csize < 2 || csize > H2_MCC_CHUNK_SIZE * 2 || !file_read_at(file, offset, in, csize))
+			continue;
+		t = vita_host_time_us();
+		memset(&stream, 0, sizeof(stream));
+		inflateInit2(&stream, -15);
+		stream.next_in = in + 2;
+		stream.avail_in = (uInt)(csize - 2);
+		stream.next_out = a;
+		stream.avail_out = H2_MCC_CHUNK_SIZE;
+		inflate(&stream, Z_FINISH);
+		inflateEnd(&stream);
+		zlib_us += vita_host_time_us() - t;
+		t = vita_host_time_us();
+		made = inflate_whole(in + 2, csize - 2, b, H2_MCC_CHUNK_SIZE, FALSE);
+		libdeflate_us += vita_host_time_us() - t;
+		if (made != (long)stream.total_out || memcmp(a, b, stream.total_out))
+			differ++;
+		bytes += stream.total_out;
+		done++;
+	}
+	platform_log("h2 cache: inflate bench: %ld chunks of shared.map, %lu KB: zlib %.1f ms, libdeflate %.1f ms (x%.2f), %ld differ",
+		done, bytes / 1024, zlib_us / 1000.0, libdeflate_us / 1000.0, libdeflate_us ? (double)zlib_us / (double)libdeflate_us : 0.0,
+		differ);
+out:
+	if (file)
+		fclose(file);
+	free(in);
+	free(a);
+	free(b);
+}
+
 /* chunk k inflated into out (H2_MCC_CHUNK_SIZE bytes at most), how many */
 H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned long k, unsigned char *out, unsigned long room)
 {
@@ -555,6 +660,17 @@ H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned
 		!file_read_at(cache->files[0], cache->chunk_offsets[k], cache->compressed, csize))
 	{
 		return 0;
+	}
+	/* (libdeflate's: the stream inflated whole into the room - zlib's
+	Z_STREAM_END -, else zlib's as before) */
+	{
+		long made = inflate_whole(cache->compressed + 2, csize - 2, out, room, FALSE);
+
+		if (made >= 0)
+		{
+			chunk_keep(cache, k, out, (unsigned long)made);
+			return (unsigned long)made;
+		}
 	}
 	memset(&stream, 0, sizeof(stream));
 	if (inflateInit2(&stream, -15) != Z_OK)
@@ -2082,7 +2198,7 @@ H2_ALIGN static void *texture_read(
 		else if (!k.failed)
 			i = 0;
 		{
-			unsigned char *chunk = NULL;
+			unsigned char *chunk = NULL, *whole = NULL;
 			unsigned long chunk_capacity = 0;
 
 			for (; i < chunks && !k.failed; i++)
@@ -2117,6 +2233,21 @@ H2_ALIGN static void *texture_read(
 					sink_put(&k, chunk, bytes);
 					continue;
 				}
+				/* (libdeflate's: the chunk's zlib stream inflated whole - it
+				inflates to H2_TEXTURE_CHUNK_BYTES at most - and given the sink
+				at once, else zlib's as before) */
+				if (!whole && libdeflate_on())
+					whole = malloc(H2_TEXTURE_CHUNK_BYTES);
+				if (whole)
+				{
+					long made = inflate_whole(chunk, bytes, whole, H2_TEXTURE_CHUNK_BYTES, TRUE);
+
+					if (made >= 0)
+					{
+						sink_put(&k, whole, (unsigned long)made);
+						continue;
+					}
+				}
 				memset(&stream, 0, sizeof(stream));
 				if (inflateInit(&stream) != Z_OK)
 					break;
@@ -2139,6 +2270,7 @@ H2_ALIGN static void *texture_read(
 					break;
 			}
 			free(chunk);
+			free(whole);
 		}
 		free(entry);
 		free(scratch);

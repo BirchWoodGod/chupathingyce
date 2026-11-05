@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .linux_build import (ZLIB_DIR, ZLIB_SOURCES, ZLIB_DEFINES, LINUX_PROFILE, MINIUPNPC_DEFINES, MINIUPNPC_DIR, MUSL_MATH_DIR, XDK_INCLUDE,
+from .linux_build import (ZLIB_DIR, ZLIB_SOURCES, ZLIB_DEFINES, LIBDEFLATE_DIR, LIBDEFLATE_SOURCES, LINUX_PROFILE, MINIUPNPC_DEFINES, MINIUPNPC_DIR, MUSL_MATH_DIR, XDK_INCLUDE,
                           compile_launcher, miniupnpc_sources, musl_math_sources, pgo_mode, pgo_profile,
                           profile_use_flags, xdk_headers)
 from .ninja_syntax import Writer
@@ -470,6 +470,9 @@ def generate_android_build(n: Writer, sln: Any) -> None:
     for name in ZLIB_SOURCES:
         objects.append(guest_object(ZLIB_DIR / name, " ".join([platform_cflags, *ZLIB_DEFINES,
                                                                "-U__ARM_FEATURE_CRC32"])))
+    # (piece H) libdeflate's decompressor (the Halo 2 maps' chunks: h2_cache.c)
+    for name in LIBDEFLATE_SOURCES:
+        objects.append(guest_object(LIBDEFLATE_DIR / name, " ".join([platform_cflags, "-O2", "-U__ARM_FEATURE_CRC32"])))
     # internet play's signatures and password keys (port/third_party/monocypher)
     for name in ("monocypher.c", "monocypher-ed25519.c"):
         objects.append(guest_object(MONOCYPHER_DIR / name, platform_cflags))

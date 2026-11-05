@@ -22,7 +22,8 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .linux_build import (JOLT_DEFINES, JOLT_DIR, jolt_sources, MBEDTLS_DIR, ZLIB_DIR, ZLIB_SOURCES, ZLIB_DEFINES, LINUX_PROFILE, MINIUPNPC_DIR, OPTIMISATION, WINDOWS_PROFILE, XDK_INCLUDE, lto_mode,
+from .linux_build import (JOLT_DEFINES, JOLT_DIR, jolt_sources, MBEDTLS_DIR, ZLIB_DIR, ZLIB_SOURCES, ZLIB_DEFINES,
+                          LIBDEFLATE_DIR, LIBDEFLATE_SOURCES, LINUX_PROFILE, MINIUPNPC_DIR, OPTIMISATION, WINDOWS_PROFILE, XDK_INCLUDE, lto_mode,
                           LIBOGG_INCLUDE, ogg_sound_cflags, ogg_sound_sources,
                           march_flag, miniupnpc_sources, pgo_mode, compile_launcher, musl_math_cflags,
                           musl_math_sources, pgo_profile, profile_use_flags, version_defines, xdk_headers)
@@ -539,6 +540,9 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         # the port's zlib (map inflation: cache_files_decompress_windows.c)
         for name in ZLIB_SOURCES:
             add_object(ZLIB_DIR / name, " ".join([abi, "-std=gnu11", *ZLIB_DEFINES, "-w"]))
+        # libdeflate's decompressor (the Halo 2 maps' chunks: h2_cache.c)
+        for name in LIBDEFLATE_SOURCES:
+            add_object(LIBDEFLATE_DIR / name, " ".join([abi, "-std=gnu11", "-O2", "-w"]))
         # internet play's signatures and password keys (port/third_party/monocypher)
         for name in ("monocypher.c", "monocypher-ed25519.c"):
             add_object(MONOCYPHER_DIR / name, " ".join([abi, "-std=gnu11", "-w"]))
