@@ -4442,6 +4442,10 @@ static void actor_think_orders_restore(
 }
 #endif
 
+#ifdef HALO_LINUX
+extern boolean h2_ai_command_scripts_run(long actor_index);
+#endif
+
 static void actor_update(
 	long actor_index)
 {
@@ -4455,13 +4459,32 @@ static void actor_update(
 #ifdef HALO_LINUX
 		/* (HALO_AI_THINK_DIVISOR, above) */
 		if (!actor_think_this_tick(actor_index, actor))
+		{
 			actor_think_orders_restore(actor_index, actor);
+			/* (a Halo 2 command script runs each tick, as below) */
+			if (!h2_ai_command_scripts_run(actor_index))
+			{
+				actor_update_end();
+				return;
+			}
+		}
 		else
 		{
 #endif
 		{ HALO_DETAIL_BEGIN(); actor_perception_update(actor_index); HALO_DETAIL_END("ai:perception"); }
 		{ HALO_DETAIL_BEGIN(); actor_situation_update(actor_index); HALO_DETAIL_END("ai:situation"); }
 		{ HALO_DETAIL_BEGIN(); actor_emotion_update(actor_index); HALO_DETAIL_END("ai:emotion"); }
+#ifdef HALO_LINUX
+		/* port (Halo 2 levels, HALO_H2_CS_IN_ACTOR - nothing otherwise): the
+		actor's command script runs here, after its perception and before its
+		decision, as halo2-decompiled unknown_1e3920.cpp 0x1e34e0 runs
+		0x258660 before its behaviour (h2_ai.c); its script may erase it */
+		if (!h2_ai_command_scripts_run(actor_index))
+		{
+			actor_update_end();
+			return;
+		}
+#endif
 		actor_clear_orders(actor_index);
 		{ HALO_DETAIL_BEGIN(); actor_decision_loop(actor_index); HALO_DETAIL_END("ai:decision"); }
 #ifdef HALO_LINUX

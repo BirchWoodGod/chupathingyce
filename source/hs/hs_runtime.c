@@ -1915,6 +1915,9 @@ static long hs_h2_thread_key(
 /* (the log: threads run, runs out of slot order - what the slot walk ran in
 another order - and walks during which a thread was made) */
 
+extern boolean h2_ai_command_scripts_in_actor(void);
+extern boolean h2_ai_thread_is_command_script(long thread_index);
+
 static void hs_runtime_update_h2_order(
 	long time,
 	boolean *console_command_running)
@@ -1963,6 +1966,11 @@ static void hs_runtime_update_h2_order(
 		thread = hs_thread_get(thread_index);
 		if (thread->type==_hs_thread_type_console_command)
 			*console_command_running = TRUE;
+		/* (HALO_H2_CS_IN_ACTOR: a command script's thread is run by its
+		actor's update - halo2-decompiled hs_scheduler.cpp 0x209310 skips the
+		static-script threads, unknown_257d00.cpp 0x258660 runs them) */
+		if (h2_ai_command_scripts_in_actor() && h2_ai_thread_is_command_script(thread_index))
+			continue;
 		if (thread->sleep_until>=0 && thread->sleep_until<=time)
 		{
 			long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(thread_index);
@@ -2925,6 +2933,57 @@ void *hs_runtime_stack_allocate(
 	long size)
 {
 	return hs_stack_allocate(thread_index, size);
+}
+
+/* port (Halo 2 levels, h2_ai.c, HALO_H2_CS_IN_ACTOR): a command script's
+thread run by its actor's update if it is due - halo2-decompiled
+hs_scheduler.cpp 0x209580 (hs_thread_run_if_due): a thread waiting on its
+command script's action (sleep -3) is woken; one due runs. 0: it ended (here
+the console kind of thread is let go when it returns), 1: it went back to
+waiting on its action (sleep -3), 2: it sleeps or was not due. As the
+scheduler does after each thread, the lists no global holds are collected
+when few list headers are left */
+#define HS_THREAD_SLEEP_COMMAND_SCRIPT (-3) /* (Halo 2's k_hs_thread_sleep_command_script) */
+
+short hs_runtime_thread_run_if_due(
+	long thread_index)
+{
+	struct hs_thread_datum *thread;
+	short result = 2;
+
+	if (!hs_runtime_globals.initialized || !hs_runtime_thread_alive(thread_index))
+		return 0;
+	thread = hs_thread_get(thread_index);
+	if (thread->sleep_until==HS_THREAD_SLEEP_COMMAND_SCRIPT)
+		thread->sleep_until = 0;
+	if (thread->sleep_until>=0 && thread->sleep_until<=game_time_get())
+	{
+		hs_thread_main(thread_index);
+		if (!hs_runtime_thread_alive(thread_index))
+			result = 0;
+		else
+		{
+			thread = hs_thread_get(thread_index);
+			result = thread->sleep_until==HS_THREAD_SLEEP_COMMAND_SCRIPT ? 1 : 2;
+		}
+		if (object_lists_nearly_full())
+			object_list_gc();
+	}
+
+	return result;
+}
+
+/* port (h2_ai.c): whether a thread is due to run this tick */
+boolean hs_runtime_thread_due(
+	long thread_index)
+{
+	struct hs_thread_datum *thread;
+
+	if (!hs_runtime_thread_alive(thread_index))
+		return FALSE;
+	thread = hs_thread_get(thread_index);
+
+	return thread->sleep_until>=0 && thread->sleep_until<=game_time_get();
 }
 
 void hs_runtime_thread_sleep(
