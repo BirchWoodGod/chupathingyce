@@ -1448,12 +1448,18 @@ until both buttons are let go, neither reaches it, so it neither zooms nor
 shows the scoreboard; forge.c reads forge_combo_held instead. Back alone
 reaches the game once held FORGE_COMBO_BACK_GRACE_MS without the click (the
 scoreboard, held, as in any game); the click alone is the Spartan's zoom. */
+/* (port/linux/game/command.c) set while command mode runs: its combo is
+also Back + D-pad up on a desktop's pad, the owner's Select + D-pad up as
+the Vita's is (the Vita's D-pad up is the right stick's click already) */
+extern int command_combo_dpad;
+
 static void forge_combo_filter(XINPUT_GAMEPAD *pad)
 {
 	static Uint64 back_since;
 	static int held;
 	BOOL back = (pad->wButtons & XINPUT_GAMEPAD_BACK) != 0;
-	BOOL click = (pad->wButtons & XINPUT_GAMEPAD_RIGHT_THUMB) != 0;
+	BOOL click = (pad->wButtons & XINPUT_GAMEPAD_RIGHT_THUMB) != 0 ||
+		(command_combo_dpad && (pad->wButtons & XINPUT_GAMEPAD_DPAD_UP) != 0);
 
 	if (!forge_game_playing)
 	{
@@ -1468,7 +1474,8 @@ static void forge_combo_filter(XINPUT_GAMEPAD *pad)
 			platform_log("forge: the monitor and Spartan combo (Back + the right stick's click), kept from the game");
 		held = back || click;
 		forge_combo_held = held && back && click;
-		pad->wButtons &= (WORD)~(XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_RIGHT_THUMB);
+		pad->wButtons &= (WORD)~(XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_RIGHT_THUMB |
+			(command_combo_dpad ? XINPUT_GAMEPAD_DPAD_UP : 0));
 		back_since = 0;
 		return;
 	}

@@ -459,7 +459,7 @@ static char const *const port_function_names[] =
 	"port h3 xlist focus", "port h3 h2 mission up", "port h3 gopt skulls",
 	"port online main back", "port h3 games scan", "port h3 games pick", "port h3 games delete",
 	"port h3 mods tab games", "port h3 mods tab mods", "port h3 mods tab next",
-	"port forge command",
+	"port forge command", "port forge start command",
 };
 
 /* the port's game data functions (menu_functions.c), from

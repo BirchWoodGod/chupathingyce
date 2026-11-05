@@ -13,12 +13,19 @@ decision, the number refers to section 13.
 
 ## 1. What it is
 
-A team game type, picked like CTF or Slayer: **UNSC (red) vs Covenant
-(blue)**. Each side has one **commander**. Everyone else plays on the ground
-as in any team game, and ground players give no orders (decision 4). The
-commander sees the map from above, orders the side's AI squads, and can
-**drop into any of the side's units** to play it first-person. Leaving hands
-the unit back to its AI. When no human takes a side's commander seat, an
+A team game type, picked like CTF or Slayer: **red vs blue**, and **each
+team's army mixes marines and the Covenant** (Grunts, Jackals, Elites, and
+Hunters as the heavy unit): the owner's change of Nov 5, replacing UNSC vs
+Covenant. A squad's team is the squad's, never its species' (the same
+mechanism as Forge's AI team: a Grunt of red's fights for red), so one
+team's marines and Grunts never fight each other, and each team's AI fights
+the other team's marines and Covenant alike. Each species plays its
+campaign role: Grunts man the Shades, marines drive and gun Warthogs, Elites
+lead squads. Each team has one **commander**; everyone else plays on the
+ground as a Spartan, and ground players give no orders (decision 4). The
+commander sees the map from above and orders the team's AI squads. **First
+person is only the commander's own Spartan** (owner, Nov 5: AI units are
+never playable; section 8). When no human takes a team's commander seat, an
 **AI commander** plays it (decision 3).
 
 It stays a simple objective game in feel. A variant uses **territories**
@@ -97,7 +104,8 @@ shipped, and no map or pack file is written to the card.
   .pack, no .ok record, no .zidx source index. The game then reads the pack
   through `fmemopen` (a system temporary file on Windows, never the card).
   The recipes are `command_marines` (with dialogue: nothing stripped),
-  `command_covenant` and `command_dropships`, all our own text. File packs
+  `command_covenant` (with the Shade turret) and `command_dropships`, all
+  our own text. File packs
   build byte-identically to before (scene_pack_test buildmany, compared with
   1.2.0's builder), and a memory build's bytes equal the file build's.
 - **Memory per map (PC, measured):** 9.6 MB of tag cache, plus pixels and
@@ -127,7 +135,7 @@ ring point sits on the ground under it.
 
 | action | Vita | pad (Xbox / PlayStation) | PC |
 |---|---|---|---|
-| **in and out of first person**: into the chosen squad's unit, with none chosen into your own; back up from any unit | Select + D-pad up | Back + RS click / Share + R3 | Tab |
+| **in and out of first person**: into your own Spartan wherever it stands (it spawns at your base), and back up | Select + D-pad up | Back + D-pad up / Share + D-pad up (Back + RS click too) | Tab |
 | pan (speed scales with zoom) | left stick (L: faster) | left stick (LT/L2: faster) | W A S D or the screen's edges (Shift: faster) |
 | turn about the focus / zoom | right stick across / up-down | right stick | Q, E / wheel |
 | choose the squad at the cursor; held: a growing circle chooses every squad in it | Cross | A / Cross | left click; left drag: a box |
@@ -135,7 +143,6 @@ ring point sits on the ground under it.
 | camera to your base; twice: to the last alert (a squad of yours hurt) | D-pad left | RB / R1 | B |
 | order at the cursor: ground = MOVE (several squads spread on a ring), an enemy = ATTACK | R | RT / R2 | right click |
 | hold where they stand | Square | X / Square | H |
-| drop in (extra) | Triangle | Y / Triangle | - |
 
 The HUD's hint line and the Forge menu's CONTROLS panel name the buttons as
 the player's button icons show them (HALO_BUTTON_ICONS: Xbox, PlayStation,
@@ -183,7 +190,18 @@ uses the AI's own path searches over the level's walkable surfaces.
   place is walked back to it.
 - **FOLLOW** (later): the point is a unit's position.
 
-## 8. Dropping into a unit and leaving (built)
+## 8. First person: the commander's Spartan (built; replaces dropping into units)
+
+The owner's decision of Nov 5: first person is only the commander's own MP
+Spartan, and AI units are never played. The combo (Select + D-pad up, or
+Tab) takes the commander into his Spartan wherever it stands. It spawns at
+his base, so he walks or drives out to his squads, and the combo takes him
+back above the map. While he commands, the Spartan stands where he left
+it, seen and hurt like any Spartan. Dead, it respawns at the base (the
+economy prices this later; see 12b). The paragraphs below describe the
+earlier possession path; it has been removed.
+
+### (removed) Dropping into a unit and leaving
 
 `players_set_local_player_unit` (the old cheat_bump_possession path)
 puts the player in the unit. Its actor **stays attached**: an actor gives
@@ -243,6 +261,73 @@ characters do. The Vita numbers will be measured on the dev Vita after the
 PC loop is right, not guessed, and the build-out's memory (section 4) is
 part of that measurement.
 
+## 12b. Later layers (owner, Nov 5; spec only, built after the AI commander)
+
+**Bases' Shades (built in the game-type step).** Each base has 2 Shades,
+Halo CE's own stationary plasma turret, from the player's own b40
+(command_covenant's recipe). They sit on the base's roof edge before its flag
+stand, facing the field. The spots come from the map's own bases (a ray down
+finds the roof), not from coordinates we ship. Each is manned by a Grunt of
+its own team. A destroyed Shade is rebuilt with the base's next wave, and
+the defence upgrade adds more. Spartans use them as normal turrets.
+
+**Hunters.** A Hunter pair is the heavy unit: the most expensive, slow to
+arrive, unlocked by a base upgrade and never in the free waves. Cost tiers
+for the economy step: marines and Grunts cheap; Jackals and Elites more;
+the Hunter pair most.
+
+| unit | cost (starting numbers) | arrives |
+|---|---|---|
+| marine squad (4) | 40 | next wave |
+| Grunt squad (4) / Grunts + Jackals | 40 / 60 | next wave |
+| Elite-led squad (1 + 3 Grunts) | 90 | next wave |
+| Hunter pair | 220 | 60 s after the order (barracks upgrade) |
+| the commander's Spartan's respawn (after a death; the first spawn free) | 90 (an Elite squad's) | when the team can pay; the HUD shows the cost and "can't afford" |
+
+**The commander's Spartan (hero) loadout.** One table, so it's easy to
+change. Every paid spawn uses it; base upgrades improve it.
+
+| item | standard | with the armory upgrade |
+|---|---|---|
+| primary | assault rifle | assault rifle |
+| secondary | pistol (magnum) | sniper rifle or rocket launcher (the commander's pick) |
+| frag grenades | 4 | 4 |
+| plasma grenades | 4 | 4 |
+| overshield | yes, on each spawn | yes |
+
+All are Halo CE's own items. The Spartan spawns at the team's base and
+stays on the field while the commander commands, standing where it was
+left. It can die, and it respawns at the base on a timer (and, with the
+economy, for the cost above).
+
+**Neutral enemies: the Flood and the Sentinels.** These are Halo CE's own
+flood and sentinel teams, hostile to both teams, built in memory from the
+player's 343 Guilty Spark / The Library. They get their own share of the AI
+budget, so the teams never lose unit slots to them.
+- **Sentinels** guard the supply points from the start: a few patrol each,
+  and they must be cleared before the point can be taken.
+- **Flood** come late only. Outbreaks start once the match is well along:
+  after 10 minutes, or after 60 deaths in total, whichever comes first.
+  They then grow: one outbreak every 90 s at first, then every 60 s, then
+  every 45 s. Each outbreak is a pod of infection and combat forms at one of
+  the map's marked outbreak spots, and it attacks whoever is nearest.
+  Infection forms raise fallen marines and Elites as combat forms (CE's own
+  behaviour), so a fight left alone feeds the Flood.
+- **The Flood can force a draw.** If the Flood overrun both HQs (bases
+  infested: Flood inside and no team unit for 20 s), or hold most of the
+  territories for 90 s, the match ends in a draw. Before that, a warning
+  plus a 60 s countdown ("The Flood are overrunning the map") gives both
+  teams time to turn on the Flood. One base falling hurts that team badly
+  but does not end the match; only both triggers the draw.
+
+**Team colour.** After the AI commander, check per species which AI can
+show team colour through CE's change-colour slots, and report before
+changing anything. Elites and Grunts use those slots for rank colours;
+marines, Jackals, Hunters, Flood and Sentinels are unknown. Until then,
+team identity is the ground rings, plus small team-coloured markers over
+friendly AI heads in first person (like MP teammate markers), which come
+with the real HUD. Spartans show their team through their own MP colours.
+
 ## 13. Owner decisions (Nov 5)
 
 1. HQ = each map's own bases, with upgrades in the base (no free build pads
@@ -254,5 +339,13 @@ part of that measurement.
 6. Name: "Command mode", "COMMAND" in the menu.
 7. Reinforcements arrive by dropship on fixed paths; dropships can be shot
    down.
+9. Teams are red and blue, each army a mix of marines and Covenant; species
+   keep their campaign roles; both bases get 2 Shades manned by their own
+   Grunts; Hunters are the heavy unit, unlocked by an upgrade.
+10. First person is only the commander's own Spartan: it spawns at the base,
+    stays where it was left, respawns at the base (paid after the first),
+    with the hero loadout of 12b.
+11. The Flood (late, growing, can force a draw) and Sentinels (guarding
+    supply points) are neutral enemies, a layer after the AI commander.
 8. The map is built out at load, in memory, from the player's own campaign
    maps; no built or converted files.

@@ -5319,6 +5319,8 @@ void forge_map_loaded(
 	Forge game's the Monitor's after them, for the other monitors) */
 	if (forge_globals.game_active)
 		forge_packs_load();
+	/* (and a Command game's: its map built out - command.c) */
+	command_map_loaded(scenario_name, forge_globals.game_active);
 	forge_net_monitor_pack_want();
 	/* (a network Forge game's host keeps its request between games: its
 	lobby's next START FORGE plays it again) */

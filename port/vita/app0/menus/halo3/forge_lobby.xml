@@ -43,6 +43,7 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 		<string text="SELECT MAP"/>
 		<string text="Leave"/>
 		<string text="EXTRA OBJECTS"/>
+		<string text="START COMMAND"/>
 	</strings>
 
 	<!-- the lobby -->
@@ -69,6 +70,11 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 	<widget name="h3/forge/start_live" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/forge_text" string_index="2">
 		<on event="a start" run="port forge start live" open="ui\shell\main_menu\multiplayer_type_select\connected\4way_profile_select\4way_start2join_screen"/>
 	</widget>
+	<!-- (START COMMAND: a Command game, command mode's - port/linux/game/command.c -; a local game of
+	Blood Gulch for now, its row hidden on a network) -->
+	<widget name="h3/forge/command_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/forge_text" string_index="9">
+		<on event="a start" run="port forge start command"/>
+	</widget>
 	<widget name="h3/forge/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<on event="y" open="h3/friends/screen"/>
 		<on event="left_trigger" run="port h3 invite ask" open="h3/invite/screen"/>
@@ -77,6 +83,7 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 		<child widget="h3/forge/packs_row" x="0" y="58"/>
 		<child widget="h3/forge/start_row" x="0" y="78"/>
 		<child widget="h3/forge/start_live" x="0" y="78"/>
+		<child widget="h3/forge/command_row" x="0" y="98"/>
 	</widget>
 	<widget name="h3/forge/rule2" left="8" top="172" width="250" height="2" bitmap="h3/rule"/>
 	<widget name="h3/forge/ready" type="text" left="16" top="177" width="240" height="18" font="h3/font_item" color="#FFE6ECF2" text_y="1"/>
