@@ -17369,6 +17369,22 @@ H2_ALIGN static long biped_host_bitmap_made(void *context, char const *path, uns
 	return made;
 }
 
+/* (a direct level made without its checks) a character's multipurpose map
+described, not made - bitmap_described - where the level would leave it out */
+H2_ALIGN static long biped_host_bitmap_described(void *context, char const *path, unsigned short width, unsigned short height,
+	unsigned short format, unsigned short mipmaps, unsigned long size)
+{
+	struct build *build = ((struct biped_host_context *)context)->build;
+	long made;
+
+	if (!describe_ok(build, path, width, height, format, mipmaps, 0, size))
+		return H2_BIPED_NOT_DESCRIBED;
+	made = bitmap_described(build, path, width, height, format, mipmaps, 0, size);
+	if (build->making.kind_plus1 == _derived_recipe_biped_multipurpose + 1)
+		memset(&build->making, 0, sizeof(build->making));
+	return made;
+}
+
 /* (piece J) what the next bitmap made is made of: a character's
 multipurpose map (h2_biped.c multipurpose_make) */
 H2_ALIGN static void biped_host_recipe(void *context, unsigned long const *args, int count)
@@ -17538,9 +17554,13 @@ H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_ho
 	host->bitmap_for = biped_host_bitmap_for;
 	host->bitmap_made = biped_host_bitmap_made;
 	host->recipe = biped_host_recipe;
+	host->bitmap_described = context->build && context->build->describe_only ? biped_host_bitmap_described : NULL;
 	host->alpha_base_for = biped_host_alpha_base_for;
 	host->bump_for = biped_host_bump_for;
-	host->sidecar_made = biped_host_sidecar_made;
+	/* (the PC tier's sidecar alone: elsewhere the full-size pixels were made -
+	a character's multipurpose map again at its change colour map's size, up to
+	1024 - and dropped, there being no sidecar) */
+	host->sidecar_made = h2_texture_sidecar_enabled() ? biped_host_sidecar_made : NULL;
 	host->spill_put = biped_host_spill_put;
 	host->spill_get = biped_host_spill_get;
 	host->mean_alpha = biped_host_mean_alpha;
@@ -21173,6 +21193,7 @@ H2_ALIGN static boolean level_make(
 			window_free(kit, kit_info.tags_size);
 		kit = NULL;
 
+		h2p_mark("tags: the kit placed (its tags copied, relinked)");
 		/* every tag's name's address, for the references made below */
 		free(reference_names);
 		reference_names = calloc(tag_count + 1, sizeof(unsigned long));
@@ -21385,6 +21406,7 @@ H2_ALIGN static boolean level_make(
 				stand_in_kit[i] = h2w_first + made;
 		}
 
+		h2p_mark("tags: the table and names");
 		/* the scenario: its BSP (patched below), the player's start and
 		weapons, the kit's sky */
 		scenario_root = region_alloc(&tags, 1456);
@@ -22428,6 +22450,7 @@ H2_ALIGN static boolean level_make(
 				stand_in_kit[i] != NONE ? read32(region_at(&tags, instances + 32 * stand_in_kit[i] + 12)) : 0xFFFFFFFFUL);
 		}
 
+		h2p_mark("tags: the scenario (scripts, placements, netgame items, fogs)");
 		/* the sky (the player's Halo map's), the instanced geometry's
 		sceneries and where each instance is */
 		/* (the level's own sky: the sky dome as its model (drawn about the
@@ -22870,6 +22893,7 @@ H2_ALIGN static boolean level_make(
 		}
 		bsp_select(build, 0);
 
+		h2p_mark("tags: the sky and the instanced geometry");
 		/* the scenario's objects: their models' shaders (shader_model: the
 		environment shader's base map; alpha tested as it was), their models
 		(vertices and strips in the tag data, a buffer each added to the
@@ -23409,6 +23433,7 @@ H2_ALIGN static boolean level_make(
 			}
 		}
 
+		h2p_mark("tags: the objects, graphs and collision");
 		/* (the models' vertices, strips and nodes: their tags are written -
 		the weapons and vehicles read only the models' sizes and regions
 		from here on; let go before the weapons', player models' and AI's
@@ -23433,6 +23458,7 @@ H2_ALIGN static boolean level_make(
 			}
 		}
 		HEAP_SAMPLE();
+		h2p_mark("tags: the models");
 		/* the weapons made (their models' nodes, their tags) */
 		if (!getenv("HALO_H2_NO_TRIM"))
 			h2_cache_trim(build->cache);
@@ -23501,6 +23527,7 @@ H2_ALIGN static boolean level_make(
 				goto done;
 			}
 		}
+		h2p_mark("tags: the weapons and bipeds");
 		/* a campaign level's AI (h2_ai.c): its actors, actor variants and
 		encounters */
 		if (h2ai && !tags.b.failed)
@@ -23558,6 +23585,7 @@ H2_ALIGN static boolean level_make(
 		}
 
 		HEAP_SAMPLE();
+		h2p_mark("tags: the AI and effects");
 		/* shaders and bitmaps */
 		for (i = 0; i < build->shader_count && !tags.b.failed; i++)
 		{
@@ -23654,6 +23682,7 @@ H2_ALIGN static boolean level_make(
 			bitmap_write(&tags, root, tag_id(bitmap_first + i), b->width, b->height, b->format, flags,
 				b->mipmaps, b->file_offset, b->size, (unsigned short)((b->type << 8) | b->usage));
 		}
+		h2p_mark("tags: the shaders and bitmaps");
 		/* (the scenario's decals, this engine's decal tags: decals_gather) */
 		for (i = 0; i < build->decal_count && !tags.b.failed; i++)
 		{
@@ -23802,7 +23831,12 @@ H2_ALIGN static boolean level_make(
 while its BSPs are made one by one - its room theirs - and comes back
 for their entries) */
 		unsigned long tags_spill = 0;
-		boolean tags_spilled = !tags.b.fixed && spill_enabled() && bytes_spill(&tags.b, &tags_spill);
+		boolean tags_spilled;
+
+		/* (the tags written; the BSPs - each made whole, with the world read
+		from the map to measure its room - each a phase of their own) */
+		h2p_mark("tags: the decals, sheets and the rest");
+		tags_spilled = !tags.b.fixed && spill_enabled() && bytes_spill(&tags.b, &tags_spill);
 
 		for (k = 0; k < bsp_total; k++)
 		{
