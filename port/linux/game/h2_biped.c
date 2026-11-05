@@ -284,9 +284,16 @@ struct made_biped
 struct h2_bipeds
 {
 	struct h2_cache *cache;
-	struct made_biped bipeds[NUMBER_OF_H2_BIPEDS];
+	/* (each the biped's own, made as the gather comes to it and kept if made;
+	one not made - another level's, a mission's on a multiplayer level -
+	biped_absent: 130 KB each, 2.2 MB all of them, no longer held for
+	nothing at a mission's memory peak, piece H) */
+	struct made_biped *bipeds[NUMBER_OF_H2_BIPEDS];
 	long tag_count;
 };
+
+/* (a biped not made: none of its fields read but made, FALSE) */
+static struct made_biped biped_absent;
 
 /* which tags of a biped (its first's offset) */
 enum
@@ -4193,6 +4200,18 @@ H2_ALIGN void h2_bipeds_graphs_ahead_end(
 	memset(&graphs_ahead, 0, sizeof(graphs_ahead));
 }
 
+/* (the gather) biped b, not made: let go, the absent one in its place */
+H2_ALIGN static void biped_slot_settle(struct h2_bipeds *bipeds, short b)
+{
+	struct made_biped *biped = bipeds->bipeds[b];
+
+	if (biped == &biped_absent || biped->made)
+		return;
+	biped_free(biped);
+	free(biped);
+	bipeds->bipeds[b] = &biped_absent;
+}
+
 H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 	struct h2_biped_host const *host)
 {
@@ -4208,8 +4227,21 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 		return NULL;
 	bipeds->cache = host->cache;
 	for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
+		bipeds->bipeds[b] = &biped_absent;
+	for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
 	{
-		struct made_biped *biped = &bipeds->bipeds[b];
+		struct made_biped *biped;
+
+		/* (the one before, not made: let go - only a made one's fields are read) */
+		if (b > 0)
+			biped_slot_settle(bipeds, (short)(b - 1));
+		biped = calloc(1, sizeof(*biped));
+		if (!biped)
+		{
+			h2_bipeds_free(bipeds);
+			return NULL;
+		}
+		bipeds->bipeds[b] = biped;
 		struct h2_cache_tag t, hlmt;
 		long hlmt_tag;
 		char why[160];
@@ -4250,10 +4282,10 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 		}
 		/* (a biped of another's model, that one made: its tag alone, the
 		other's model, graph and collision model in it) */
-		if (biped_sources[b].shares != NONE && bipeds->bipeds[biped_sources[b].shares].made &&
-			bipeds->bipeds[biped_sources[b].shares].h2_hlmt_tag == hlmt_tag)
+		if (biped_sources[b].shares != NONE && (*bipeds->bipeds[biped_sources[b].shares]).made &&
+			(*bipeds->bipeds[biped_sources[b].shares]).h2_hlmt_tag == hlmt_tag)
 		{
-			struct made_biped const *base = &bipeds->bipeds[biped_sources[b].shares];
+			struct made_biped const *base = &(*bipeds->bipeds[biped_sources[b].shares]);
 
 			biped->shares = biped_sources[b].shares;
 			biped->h2_hlmt_tag = hlmt_tag;
@@ -4418,7 +4450,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 
 			for (e = 0; e < b && biped->graph_of == b && !getenv("HALO_H2_BIPED_OWN_GRAPHS"); e++)
 			{
-				struct made_biped const *earlier = &bipeds->bipeds[e];
+				struct made_biped const *earlier = &(*bipeds->bipeds[e]);
 				short n;
 				boolean same;
 
@@ -4442,7 +4474,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			}
 		}
 		if (biped->graph_of != b)
-			platform_log("h2 bipeds: %s: plays %s's graph", biped->name, bipeds->bipeds[biped->graph_of].name);
+			platform_log("h2 bipeds: %s: plays %s's graph", biped->name, (*bipeds->bipeds[biped->graph_of]).name);
 		else
 		{
 			/* (made ahead on another thread, from these very nodes: taken) */
@@ -4461,7 +4493,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 
 			for (e = 0; e < b && biped->graph_of == b; e++)
 			{
-				struct made_biped const *earlier = &bipeds->bipeds[e];
+				struct made_biped const *earlier = &(*bipeds->bipeds[e]);
 				short n;
 
 				if (!earlier->made || earlier->shares != NONE || earlier->graph_of != e || earlier->node_count != biped->node_count)
@@ -4473,7 +4505,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 					biped->graph_of = e;
 			}
 			if (biped->graph_of != b)
-				platform_log("h2 bipeds: %s: its animation graph: %s; plays %s's", biped->name, why, bipeds->bipeds[biped->graph_of].name);
+				platform_log("h2 bipeds: %s: its animation graph: %s; plays %s's", biped->name, why, (*bipeds->bipeds[biped->graph_of]).name);
 		}
 		if (!biped->graph && biped->graph_of == b)
 		{
@@ -4512,7 +4544,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 					}
 				}
 			}
-			h2_graph_report(bipeds->bipeds[biped->graph_of].graph, &graph);
+			h2_graph_report((*bipeds->bipeds[biped->graph_of]).graph, &graph);
 			if (biped->graph_of != b)
 				graph.bytes = 0;
 			r->animations = graph.animations;
@@ -4524,6 +4556,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 				r->triangles[3], r->triangles[4], r->animations, r->animation_bytes / 1024, biped->shader_count);
 		}
 	}
+	biped_slot_settle(bipeds, NUMBER_OF_H2_BIPEDS - 1);
 	bipeds->tag_count = tags;
 	if (getenv("HALO_H2_DEBUG"))
 		platform_log("h2 bipeds: gathered: the heap %ld KB more than before", ((long)heap_in_use() - (long)heap_before) / 1024);
@@ -4543,7 +4576,12 @@ H2_ALIGN void h2_bipeds_free(
 	if (!bipeds)
 		return;
 	for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
-		biped_free(&bipeds->bipeds[b]);
+	{
+		if (!bipeds->bipeds[b] || bipeds->bipeds[b] == &biped_absent)
+			continue;
+		biped_free(bipeds->bipeds[b]);
+		free(bipeds->bipeds[b]);
+	}
 	free(bipeds);
 }
 
@@ -4617,7 +4655,7 @@ H2_ALIGN boolean h2_bipeds_tag_describe(
 
 	for (b = 0; bipeds && b < NUMBER_OF_H2_BIPEDS; b++)
 	{
-		struct made_biped const *biped = &bipeds->bipeds[b];
+		struct made_biped const *biped = &(*bipeds->bipeds[b]);
 		long local = index - biped->first_tag;
 
 		if (!biped->made || local < 0 || local >= (biped->shares != NONE ? 1 : _tag_shaders + biped->shader_count +
@@ -4663,10 +4701,10 @@ H2_ALIGN long h2_bipeds_buffer_count(
 
 	for (b = 0; bipeds && b < NUMBER_OF_H2_BIPEDS; b++)
 	{
-		if (!bipeds->bipeds[b].made)
+		if (!(*bipeds->bipeds[b]).made)
 			continue;
-		for (g = 0; g < bipeds->bipeds[b].geometry_count; g++)
-			count += bipeds->bipeds[b].geometries[g].part_count;
+		for (g = 0; g < (*bipeds->bipeds[b]).geometry_count; g++)
+			count += (*bipeds->bipeds[b]).geometries[g].part_count;
 	}
 	return count;
 }
@@ -4999,7 +5037,7 @@ H2_ALIGN boolean h2_bipeds_write(
 	}
 	for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
 	{
-		struct made_biped *biped = &bipeds->bipeds[b];
+		struct made_biped *biped = &(*bipeds->bipeds[b]);
 		unsigned long graph;
 		boolean collision;
 
@@ -5009,11 +5047,11 @@ H2_ALIGN boolean h2_bipeds_write(
 		/* (a biped of another's model: its biped tag alone) */
 		if (biped->shares != NONE)
 		{
-			struct made_biped const *model = &bipeds->bipeds[biped->shares];
+			struct made_biped const *model = &(*bipeds->bipeds[biped->shares]);
 
 			if (host->models_only)
 				continue;
-			if (!biped_write(&local, biped, model, GRAPH_TAG(&bipeds->bipeds[model->graph_of]), kit_biped, TRUE))
+			if (!biped_write(&local, biped, model, GRAPH_TAG(&(*bipeds->bipeds[model->graph_of])), kit_biped, TRUE))
 				return FALSE;
 			continue;
 		}
@@ -5048,7 +5086,7 @@ H2_ALIGN boolean h2_bipeds_write(
 				deep_copy(host, halo_tag_layout_root('coll'), root, 0);
 				host->set_root(c, biped->first_tag + _tag_collision, root);
 			}
-			if (!biped_write(&local, biped, biped, GRAPH_TAG(&bipeds->bipeds[biped->graph_of]), kit_biped, collision))
+			if (!biped_write(&local, biped, biped, GRAPH_TAG(&(*bipeds->bipeds[biped->graph_of])), kit_biped, collision))
 			{
 				platform_log("h2 bipeds: %s: its biped tag not written", biped->name);
 				return FALSE;
@@ -5106,7 +5144,7 @@ H2_ALIGN boolean h2_bipeds_write(
 		}
 		if (host->models_only)
 			continue;
-		if (!biped_write(&local, biped, biped, GRAPH_TAG(&bipeds->bipeds[biped->graph_of]), kit_biped, collision))
+		if (!biped_write(&local, biped, biped, GRAPH_TAG(&(*bipeds->bipeds[biped->graph_of])), kit_biped, collision))
 		{
 			platform_log("h2 bipeds: %s: its biped tag not written", biped->name);
 			return FALSE;
@@ -5131,16 +5169,16 @@ H2_ALIGN boolean h2_bipeds_write(
 			float radians = yaw * 3.14159265f / 180.0f;
 
 			for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
-				count += bipeds->bipeds[b].made;
+				count += (*bipeds->bipeds[b]).made;
 			palette = host->block(c, host->scenario_root + offsetof(struct scenario, biped_palette), count, 0x30);
 			placements = host->block(c, host->scenario_root + offsetof(struct scenario, bipeds), 2 * count, 0x78);
 			for (b = 0; b < NUMBER_OF_H2_BIPEDS && !host->failed(c); b++)
 			{
 				int k;
 
-				if (!bipeds->bipeds[b].made)
+				if (!(*bipeds->bipeds[b]).made)
 					continue;
-				host->reference(c, palette + 0x30 * slot, 'bipd', host->tag_id(c, bipeds->bipeds[b].first_tag + _tag_biped));
+				host->reference(c, palette + 0x30 * slot, 'bipd', host->tag_id(c, (*bipeds->bipeds[b]).first_tag + _tag_biped));
 				for (k = 0; k < 2; k++)
 				{
 					unsigned char *o = host->at(c, placements + 0x78 * (2 * slot + k));
@@ -5172,7 +5210,7 @@ H2_ALIGN boolean h2_bipeds_write(
 		if (count > 0 && information >= host->link)
 		{
 			host->reference(c, information - host->link + offsetof(struct game_globals_multiplayer_information, unit), 'bipd',
-				host->tag_id(c, bipeds->bipeds[H2_BIPED_SPARTAN].first_tag + _tag_biped));
+				host->tag_id(c, (*bipeds->bipeds[H2_BIPED_SPARTAN]).first_tag + _tag_biped));
 			platform_log("h2 bipeds: the multiplayer unit is Halo 2's Spartan");
 		}
 	}
@@ -5199,12 +5237,12 @@ H2_ALIGN boolean h2_bipeds_write(
 
 			type = start ? (short)read16(start + 0x2C) : 0;
 		}
-		if (type == 1 && bipeds->bipeds[H2_BIPED_ELITE].made)
+		if (type == 1 && (*bipeds->bipeds[H2_BIPED_ELITE]).made)
 			biped = H2_BIPED_ELITE;
 		if (count > 0 && information >= host->link)
 		{
 			host->reference(c, information - host->link + offsetof(struct game_globals_player_information, player_unit), 'bipd',
-				host->tag_id(c, bipeds->bipeds[biped].first_tag + _tag_biped));
+				host->tag_id(c, (*bipeds->bipeds[biped]).first_tag + _tag_biped));
 			platform_log("h2 bipeds: the campaign's player is Halo 2's %s (campaign player type %d)",
 				biped == H2_BIPED_ELITE ? "Elite" : "Spartan", (int)type);
 		}
@@ -5217,9 +5255,9 @@ H2_ALIGN boolean h2_bipeds_report(
 	short biped,
 	struct h2_biped_report *report)
 {
-	if (!bipeds || biped < 0 || biped >= NUMBER_OF_H2_BIPEDS || !bipeds->bipeds[biped].made)
+	if (!bipeds || biped < 0 || biped >= NUMBER_OF_H2_BIPEDS || !(*bipeds->bipeds[biped]).made)
 		return FALSE;
-	*report = bipeds->bipeds[biped].report;
+	*report = (*bipeds->bipeds[biped]).report;
 	return TRUE;
 }
 
@@ -5227,9 +5265,9 @@ H2_ALIGN long h2_bipeds_biped_tag(
 	struct h2_bipeds const *bipeds,
 	short biped)
 {
-	if (!bipeds || biped < 0 || biped >= NUMBER_OF_H2_BIPEDS || !bipeds->bipeds[biped].made)
+	if (!bipeds || biped < 0 || biped >= NUMBER_OF_H2_BIPEDS || !(*bipeds->bipeds[biped]).made)
 		return NONE;
-	return bipeds->bipeds[biped].first_tag + _tag_biped;
+	return (*bipeds->bipeds[biped]).first_tag + _tag_biped;
 }
 
 H2_ALIGN unsigned long h2_bipeds_default_variant(
@@ -5362,9 +5400,9 @@ H2_ALIGN long h2_bipeds_biped_tag_planned(
 	short biped,
 	long first_tag)
 {
-	if (!bipeds || biped < 0 || biped >= NUMBER_OF_H2_BIPEDS || !bipeds->bipeds[biped].made)
+	if (!bipeds || biped < 0 || biped >= NUMBER_OF_H2_BIPEDS || !(*bipeds->bipeds[biped]).made)
 		return NONE;
-	return first_tag + bipeds->bipeds[biped].local_first_tag + _tag_biped;
+	return first_tag + (*bipeds->bipeds[biped]).local_first_tag + _tag_biped;
 }
 
 /* ---------- runtime: the part palettes (PC) */
