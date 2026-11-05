@@ -1679,6 +1679,14 @@ static boolean structure_bsp_check(
 		struct structure_breakable_surface *breakable_surface =
 			(struct structure_breakable_surface *)structure_bsp->breakable_surfaces.address + index;
 
+		/* (a Halo 2 instance's pane, marked - breakable_surfaces.h -: no
+		surface of the structure's seeds it, NONE, and it breaks with no
+		Halo CE shards: kept NONE) */
+		if (breakable_surface->unused[0] == BREAKABLE_SURFACE_PORT_INSTANCE_MARK &&
+			breakable_surface->collision_surface_index == NONE)
+		{
+			continue;
+		}
 		if (breakable_surface->collision_surface_index < 0 || breakable_surface->collision_surface_index >= surface_count)
 		{
 			tag_validate_correct(validation, "breakable surface %ld's surface %ld is not the collision bsp's %ld: 0",

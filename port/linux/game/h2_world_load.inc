@@ -716,7 +716,12 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 		}
 		build->instance_incident = page->page >= 0 && !build->world_counting ?
 			h2_lighting_instance_incident(cache, build->lightmap_group, i, s->vertex_count) : NULL;
-		geometry_add_whole(build, s, NONE, matrix, page);
+		/* (its own breakable panes split from it, as the builder's
+		geometry_add splits them: 03a's windows) */
+		build->adding_instance_plus1 = i + 1;
+		build->adding_definition = definitions + H2_INSTANCE_DEFINITION_SIZE * definition;
+		geometry_add(build, s, NONE, matrix, page);
+		build->adding_instance_plus1 = 0;
 		free(build->instance_incident);
 		build->instance_incident = NULL;
 		if (definition_last && definition_last[definition] == i)
@@ -1054,6 +1059,9 @@ H2_ALIGN static void world_build_free(struct build *build)
 		window_free(build->atlases[a].rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
 	free(build->placed);
 	free(build->material_shader);
+	/* (breakables_read's: each load's - 300 KB of the C heap a load kept) */
+	free(build->pane_polygons);
+	free(build->instance_pane_polygons);
 }
 
 /* the collision BSP converted by the builder's own collision_convert into

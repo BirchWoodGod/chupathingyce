@@ -125,6 +125,9 @@ enum
 {
 	/* the Halo 2 structure BSP tag's fields (above) */
 	H2_MAXIMUM_BREAKABLES = 128,
+	/* (an instance's pane's mark: breakable_surfaces.h's
+	BREAKABLE_SURFACE_PORT_INSTANCE_MARK, 'inst') */
+	H2_BREAKABLE_INSTANCE_MARK = 0x696E7374,
 	H2_MAXIMUM_PANE_POLYGONS = 2048,
 	STRUCTURE_MATERIAL_BREAKABLE = 0xAC,    /* (struct structure_material's) */
 	STRUCTURE_BSP_BREAKABLES = 0x16C,       /* (struct structure_bsp's) */
@@ -678,10 +681,29 @@ a maker that makes more than one may leave out what that one does not need */
 	unsigned long breakables_sbsp;
 	short breakable_count;
 	short breakable_plus1;      /* (the pane geometry_add is adding + 1) */
-	struct { long seed; float bounds[6]; } breakables[H2_MAXIMUM_BREAKABLES];
+	/* (each pane: the structure's own first - their indices the BSP's, its
+	collision surfaces carry them -, structure_breakable_count of them; then
+	the instances' (instance its index in the BSP's instances, NONE the
+	structure's; local its pane among the instance's, the one its
+	definition's collision surfaces carry; position the instance's)) */
+	struct { long seed; float bounds[6]; short instance, local, definition; float position[3]; } breakables[H2_MAXIMUM_BREAKABLES];
+	short structure_breakable_count;
 	/* (their collision surfaces' polygons: breakables_read, pane_of_point) */
 	struct pane_polygon { short pane, count; float points[12][3]; } *pane_polygons;
 	long pane_polygon_count;
+	/* (the instance geometry_add is adding: its index in the BSP's instances
+	+ 1, 0 the structure's own; its definition; that definition's breakable
+	collision surfaces' polygons, in its own frame, their pane its local one) */
+	long adding_instance_plus1;
+	unsigned long adding_definition;
+	struct pane_polygon *instance_pane_polygons;
+	long instance_pane_polygon_count;
+	unsigned long instance_polygons_definition;
+	/* (collision_convert: the H2 collision materials of a definition's
+	breakable surfaces - its window panes -, each this engine's material
+	1 + its index here in the instance's collision model) */
+	short convert_breakable_materials[8];
+	short convert_breakable_material_count;
 	unsigned long sbsp;
 	unsigned long lightmap;
 	unsigned long lightmap_group;
@@ -9036,30 +9058,32 @@ H2_ALIGN static short collision_material_type(struct build *build, long shader_t
 	return h2fx_surface_material(name);
 }
 
-/* the polygons of a BSP's collision surfaces that are a breakable pane's
-(0x08 of its flags, its pane at 5): the BSP's blocks 5 surfaces, 6 edges (start,
-end, forward, reverse, left, right surface), 7 vertices */
-H2_ALIGN static void breakable_polygons_read(struct build *build)
+/* the polygons of a collision BSP's surfaces that are a breakable pane's
+(0x08 of its flags, its pane at 5, below pane_count): the BSP (at bsp)'s
+blocks 5 surfaces, 6 edges (start, end, forward, reverse, left, right
+surface), 7 vertices - the structure's, or an instance definition's in its
+own frame. Into *polygons (made once, H2_MAXIMUM_PANE_POLYGONS); their count */
+H2_ALIGN static long pane_polygons_read(struct build *build, unsigned long bsp, long pane_count,
+	struct pane_polygon **polygons)
 {
 	struct h2_cache *cache = build->cache;
-	long surface_count = 0, edge_count = 0, vertex_count = 0, i;
-	unsigned long surfaces = 0, edges = 0, vertices = 0, bsp = h2_cache_read32(cache, build->sbsp + H2_SBSP_COLLISION_BSP + 4);
+	long surface_count = 0, edge_count = 0, vertex_count = 0, i, count = 0;
+	unsigned long surfaces = 0, edges = 0, vertices = 0;
 
-	build->pane_polygon_count = 0;
-	if (!build->breakable_count || !h2_cache_block(cache, bsp + 8 * 5, 8, &surface_count, &surfaces) ||
+	if (!pane_count || !h2_cache_block(cache, bsp + 8 * 5, 8, &surface_count, &surfaces) ||
 		!h2_cache_block(cache, bsp + 8 * 6, 12, &edge_count, &edges) || !h2_cache_block(cache, bsp + 8 * 7, 16, &vertex_count, &vertices))
 	{
-		return;
+		return 0;
 	}
-	if (!build->pane_polygons && (build->pane_polygons = malloc(sizeof(struct pane_polygon) * H2_MAXIMUM_PANE_POLYGONS)) == NULL)
-		return;
-	for (i = 0; i < surface_count && build->pane_polygon_count < H2_MAXIMUM_PANE_POLYGONS; i++)
+	if (!*polygons && (*polygons = malloc(sizeof(struct pane_polygon) * H2_MAXIMUM_PANE_POLYGONS)) == NULL)
+		return 0;
+	for (i = 0; i < surface_count && count < H2_MAXIMUM_PANE_POLYGONS; i++)
 	{
 		unsigned char const *q = h2_cache_at(cache, surfaces + 8 * (unsigned long)i, 8);
-		struct pane_polygon *p = &build->pane_polygons[build->pane_polygon_count];
+		struct pane_polygon *p = &(*polygons)[count];
 		long first, edge;
 
-		if (!q || !(q[4] & 8) || q[5] >= build->breakable_count)
+		if (!q || !(q[4] & 8) || q[5] >= pane_count)
 			continue;
 		first = edge = read16(q + 2);
 		p->pane = q[5];
@@ -9085,22 +9109,33 @@ H2_ALIGN static void breakable_polygons_read(struct build *build)
 		}
 		while (edge != first && p->count < 12);
 		if (p->count >= 3)
-			build->pane_polygon_count++;
+			count++;
 	}
+	return count;
 }
 
 /* the BSP's breakable panes (its breakable surface key table, 0x20C, 0x20
-each: instance, -1 the structure's own; its index; the collision surface it
-seeds from; its bounds), for geometry_add and bsp_write */
+each: instance, -1 the structure's own; its index - the structure's, or the
+instance's own -; the collision surface it seeds from; its bounds), for
+geometry_add and bsp_write: the structure's at their indices, then each
+instance's (Old Mombasa's first windows, instances 507 and 508 - a building
+placed whole, its five panes its own) after them, in the keys' order */
 H2_ALIGN static void breakables_read(struct build *build)
 {
-	long count = 0, i;
-	unsigned long keys = 0;
+	long count = 0, i, instance_count = 0;
+	unsigned long keys = 0, instances = 0;
 
 	if (build->breakables_sbsp == build->sbsp)
 		return;
 	build->breakables_sbsp = build->sbsp;
 	build->breakable_count = 0;
+	build->structure_breakable_count = 0;
+	build->pane_polygon_count = 0;
+	build->instance_polygons_definition = 0;
+	build->instance_pane_polygon_count = 0;
+	memset(build->breakables, 0, sizeof(build->breakables));
+	for (i = 0; i < H2_MAXIMUM_BREAKABLES; i++)
+		build->breakables[i].instance = NONE;
 	if (getenv("HALO_H2_NO_BREAKABLE") || !h2_cache_block(build->cache, build->sbsp + 0x20C, 0x20, &count, &keys))
 		return;
 	for (i = 0; i < count && build->breakable_count < H2_MAXIMUM_BREAKABLES; i++)
@@ -9119,6 +9154,7 @@ H2_ALIGN static void breakables_read(struct build *build)
 		if (index >= build->breakable_count)
 			build->breakable_count = index + 1;
 		build->breakables[index].seed = (long)read32(p + 4);
+		build->breakables[index].local = index;
 		for (k = 0; k < 6; k++)
 			build->breakables[index].bounds[k] = readf(p + 8 + 4 * k);
 		if (getenv("HALO_H2_DEBUG"))
@@ -9126,21 +9162,67 @@ H2_ALIGN static void breakables_read(struct build *build)
 				build->breakables[index].bounds[1], build->breakables[index].bounds[2], build->breakables[index].bounds[3],
 				build->breakables[index].bounds[4], build->breakables[index].bounds[5]);
 	}
+	build->structure_breakable_count = build->breakable_count;
+	/* the instances' (HALO_H2_NO_INSTANCE_BREAKABLE: none, as before) */
+	if (!getenv("HALO_H2_NO_INSTANCE_BREAKABLE") &&
+		!h2_cache_block(build->cache, build->sbsp + H2_SBSP_INSTANCES, H2_INSTANCE_SIZE, &instance_count, &instances))
+	{
+		instance_count = 0;
+	}
+	for (i = 0; i < count && build->breakable_count < H2_MAXIMUM_BREAKABLES; i++)
+	{
+		unsigned char const *p = h2_cache_at(build->cache, keys + 0x20 * (unsigned long)i, 0x20);
+		short instance = p ? (short)read16(p) : NONE, index = p ? (short)read16(p + 2) : NONE;
+		unsigned char const *placed;
+		int k;
+
+		if (instance < 0 || instance >= instance_count || index < 0 || index >= 255 ||
+			(placed = h2_cache_at(build->cache, instances + H2_INSTANCE_SIZE * (unsigned long)instance, H2_INSTANCE_SIZE)) == NULL)
+		{
+			continue;
+		}
+		build->breakables[build->breakable_count].seed = NONE;
+		build->breakables[build->breakable_count].instance = instance;
+		build->breakables[build->breakable_count].local = index;
+		build->breakables[build->breakable_count].definition = (short)read16(placed + 0x34);
+		for (k = 0; k < 6; k++)
+			build->breakables[build->breakable_count].bounds[k] = readf(p + 8 + 4 * k);
+		/* (its position: its matrix's, after the scale and three axes) */
+		for (k = 0; k < 3; k++)
+			build->breakables[build->breakable_count].position[k] = readf(placed + 4 + 4 * (9 + k));
+		build->breakable_count++;
+	}
 	if (build->breakable_count)
-		platform_log("h2 level: %ld breakable panes", (long)build->breakable_count);
-	breakable_polygons_read(build);
+		platform_log("h2 level: %ld breakable panes (%ld of them instances')", (long)build->breakable_count,
+			(long)(build->breakable_count - build->structure_breakable_count));
+	build->pane_polygon_count = pane_polygons_read(build, h2_cache_read32(build->cache, build->sbsp + H2_SBSP_COLLISION_BSP + 4),
+		build->structure_breakable_count, &build->pane_polygons);
+}
+
+/* the pane (of the instance geometry_add adds: instance) whose local pane
+is local, NONE none */
+H2_ALIGN static long breakable_of_instance(struct build *build, long instance, long local)
+{
+	long i;
+
+	for (i = build->structure_breakable_count; i < build->breakable_count; i++)
+	{
+		if (build->breakables[i].instance == instance && build->breakables[i].local == local)
+			return i;
+	}
+	return NONE;
 }
 
 /* the pane a point of a render triangle is on: a window's pieces are shards
 whose bounds overlap; the collision surface it lies in names the piece.
 NONE: on none */
-H2_ALIGN static long pane_of_point(struct build *build, float const *point)
+H2_ALIGN static long pane_of_point(struct pane_polygon const *polygons, long polygon_count, float const *point)
 {
 	long i;
 
-	for (i = 0; i < build->pane_polygon_count; i++)
+	for (i = 0; i < polygon_count; i++)
 	{
-		struct pane_polygon const *p = &build->pane_polygons[i];
+		struct pane_polygon const *p = &polygons[i];
 		float a[3], b[3], n[3], distance;
 		int k, u, v, axis = 0, inside = 0, j;
 
@@ -9183,17 +9265,49 @@ H2_ALIGN static long pane_of_point(struct build *build, float const *point)
 
 /* a section's parts added to the materials: a level's own surfaces split
 by breakable pane - a triangle inside a pane's bounds in a material of the
-pane's, hidden as it breaks (Halo 2's panes are part of a cluster's mesh) */
+pane's, hidden as it breaks (Halo 2's panes are part of a cluster's mesh).
+With matrix, an instance's (build->adding_instance_plus1, its definition
+build->adding_definition): its own panes, its definition's collision
+polygons in its own frame naming them */
 H2_ALIGN static void geometry_add(struct build *build, struct section const *s, short cluster, float const *matrix,
 	struct placed_page const *page)
 {
-	long p;
+	long p, instance = matrix ? build->adding_instance_plus1 - 1 : NONE, first_pane = 0, last_pane = 0, polygon_count;
+	struct pane_polygon const *polygons;
 
 	breakables_read(build);
-	if (matrix || !build->breakable_count)
+	if (!matrix)
+		last_pane = build->structure_breakable_count;
+	else if (instance >= 0)
+	{
+		/* (the instance's panes: the keys' order kept them together) */
+		for (first_pane = build->structure_breakable_count; first_pane < build->breakable_count &&
+			build->breakables[first_pane].instance != instance; first_pane++)
+			;
+		for (last_pane = first_pane; last_pane < build->breakable_count && build->breakables[last_pane].instance == instance; last_pane++)
+			;
+	}
+	if (first_pane >= last_pane)
 	{
 		geometry_add_whole(build, s, cluster, matrix, page);
 		return;
+	}
+	if (matrix)
+	{
+		/* (its definition's polygons, read once for its instances in a row) */
+		if (build->instance_polygons_definition != build->adding_definition)
+		{
+			build->instance_polygons_definition = build->adding_definition;
+			build->instance_pane_polygon_count = pane_polygons_read(build, build->adding_definition + 0x70, 255,
+				&build->instance_pane_polygons);
+		}
+		polygons = build->instance_pane_polygons;
+		polygon_count = build->instance_pane_polygon_count;
+	}
+	else
+	{
+		polygons = build->pane_polygons;
+		polygon_count = build->pane_polygon_count;
 	}
 	for (p = 0; p < s->part_count; p++)
 	{
@@ -9209,7 +9323,7 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 		if (part->first < 0 || count < 3 || part->first + count > s->index_count ||
 			(subset = malloc((unsigned long)count * sizeof(*subset))) == NULL)
 		{
-			geometry_add_whole(build, &one, cluster, NULL, page);
+			geometry_add_whole(build, &one, cluster, matrix, page);
 			continue;
 		}
 		/* (a pane is glass: a transparent part's triangles - Beaver Creek's
@@ -9220,14 +9334,16 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 		tester -; never on a pane now) */
 		if (part->type != 4)
 		{
+			if (matrix && getenv("HALO_H2_DEBUG"))
+				platform_log("h2 level: instance %ld part %ld type %d: %ld triangles, not glass", instance, p, (int)part->type, count / 3);
 			free(subset);
-			geometry_add_whole(build, &one, cluster, NULL, page);
+			geometry_add_whole(build, &one, cluster, matrix, page);
 			continue;
 		}
 		owner = calloc((unsigned long)count / 3, sizeof(*owner));
 		for (t = 0; owner && t < count / 3; t++)
 		{
-			for (pane = 0; pane < build->breakable_count && !owner[t]; pane++)
+			for (pane = first_pane; pane < last_pane && !owner[t]; pane++)
 			{
 				float const *b = build->breakables[pane].bounds;
 				int v, k, inside = 1;
@@ -9235,12 +9351,20 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 				for (v = 0; v < 3 && inside; v++)
 				{
 					long n = s->indices[part->first + 3 * t + v];
+					float w[3];
 
-					for (k = 0; k < 3 && n < s->vertex_count; k++)
+					if (n >= s->vertex_count)
+						continue;
+					/* (the pane's bounds are the world's: an instance's
+					vertex where its matrix puts it) */
+					for (k = 0; k < 3; k++)
 					{
-						float c = s->positions[3 * n + k];
-
-						if (c < b[2 * k] - 0.03f || c > b[2 * k + 1] + 0.03f)
+						w[k] = !matrix ? s->positions[3 * n + k] : matrix[9 + k] + matrix[12] * (s->positions[3 * n] * matrix[k] +
+							s->positions[3 * n + 1] * matrix[3 + k] + s->positions[3 * n + 2] * matrix[6 + k]);
+					}
+					for (k = 0; k < 3; k++)
+					{
+						if (w[k] < b[2 * k] - 0.03f || w[k] > b[2 * k + 1] + 0.03f)
 							inside = 0;
 					}
 				}
@@ -9255,10 +9379,32 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 
 						centre[k] = (s->positions[3 * n0 + k] + s->positions[3 * n1 + k] + s->positions[3 * n2 + k]) / 3.0f;
 					}
-					on = pane_of_point(build, centre);
+					/* (the polygons and the centre in the same frame: the
+					structure's, or the instance's own) */
+					on = pane_of_point(polygons, polygon_count, centre);
+					if (on != NONE && matrix)
+						on = breakable_of_instance(build, instance, on);
 					owner[t] = (short)((on != NONE ? on : pane) + 1);
 				}
 			}
+		}
+		/* (HALO_H2_DEBUG: an instance's part's triangles by pane) */
+		if (matrix && getenv("HALO_H2_DEBUG"))
+		{
+			char line[512];
+			int length = snprintf(line, sizeof(line), "h2 level: instance %ld part %ld type %d: %ld triangles, panes", instance, p,
+				(int)part->type, count / 3);
+
+			for (pane = 0; pane <= build->breakable_count && length < (int)sizeof(line) - 16; pane++)
+			{
+				long n = 0;
+
+				for (t = 0; owner && t < count / 3; t++)
+					n += owner[t] == pane;
+				if (n)
+					length += snprintf(line + length, sizeof(line) - length, " %ld:%ld", pane - 1, n);
+			}
+			platform_log("%s", line);
 		}
 		one.indices = subset;
 		only.first = 0;
@@ -9278,7 +9424,7 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 				continue;
 			only.count = used;
 			build->breakable_plus1 = (short)pane;
-			geometry_add_whole(build, &one, cluster, NULL, page);
+			geometry_add_whole(build, &one, cluster, matrix, page);
 			build->breakable_plus1 = 0;
 		}
 		free(owner);
@@ -9903,6 +10049,24 @@ level for the effects pass) TRUE: collision_convert writes nothing - the
 BSP's blocks stay empty - and succeeds */
 static boolean collision_convert_stub = FALSE;
 
+/* a structure collision material's (the BSP's, index h2_material) this
+engine's material type, as bsp_write gives it; NONE none */
+H2_ALIGN static short sbsp_collision_material_type(struct build *build, short h2_material)
+{
+	long count = 0, shader_tag;
+	unsigned long elements = 0;
+
+	if (h2_material < 0 || !h2_cache_block(build->cache, build->sbsp + H2_SBSP_COLLISION_MATERIALS, H2_COLLISION_MATERIAL_SIZE,
+			&count, &elements) || h2_material >= count)
+	{
+		return NONE;
+	}
+	shader_tag = h2_cache_reference(build->cache, elements + H2_COLLISION_MATERIAL_SIZE * (unsigned long)h2_material + 0x0C);
+	if (shader_tag == NONE)
+		shader_tag = h2_cache_reference(build->cache, elements + H2_COLLISION_MATERIAL_SIZE * (unsigned long)h2_material);
+	return collision_material_type(build, shader_tag);
+}
+
 H2_ALIGN static boolean collision_convert(struct build *build, struct region *r, unsigned long field, unsigned long h2,
 	short material)
 {
@@ -9982,6 +10146,16 @@ past 32767 (Sentinel Wall's 42810 edges, Delta Control's) are indices too */
 		o[8] = s[4] & 0x0F;
 		o[9] = s[5] == 0xFF ? 0xFF : s[5];
 		write16(o + 10, material != NONE ? material : read16(s + 6));
+		/* (an instance's breakable surface: its own material, the
+		instance's collision model's 1 + its index among them) */
+		if (material != NONE && (s[4] & 8))
+		{
+			for (k = 0; k < build->convert_breakable_material_count; k++)
+			{
+				if (build->convert_breakable_materials[k] == (short)read16(s + 6))
+					write16(o + 10, (unsigned short)(1 + k));
+			}
+		}
 	}
 	for (i = 0; i < counts[6]; i++)
 	{
@@ -11433,6 +11607,26 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			}
 			writef(o + 0xC, sqrtf(half[0] * half[0] + half[1] * half[1] + half[2] * half[2]));
 			write32(o + 0x10, (unsigned long)build->breakables[i].seed);
+			/* (an instance's: no surface of the structure's seeds its
+			shards - its own are in its object's collision model; its
+			mark, its pane among the instance's, the instance's position and
+			its definition in the surface's unused longs, what tells the
+			engine the pane of a hit on the instance's object:
+			breakable_surface_port_object_pane) */
+			if (build->breakables[i].instance != NONE)
+			{
+				int k;
+
+				write32(o + 0x10, 0xFFFFFFFFUL);
+				write32(o + 0x14, H2_BREAKABLE_INSTANCE_MARK);
+				write32(o + 0x18, (unsigned long)build->breakables[i].local);
+				for (k = 0; k < 3; k++)
+					writef(o + 0x1C + 4 * k, build->breakables[i].position[k]);
+				/* (and its definition: two instances may stand at one
+				place - 03a's 507 and 508, a building's two sides -; their
+				objects' collision models name it, "breakable D") */
+				write32(o + 0x28, (unsigned long)(long)build->breakables[i].definition);
+			}
 		}
 	}
 	field = region_block(r, root + 0x134, build->cluster_count, 104);
@@ -15372,7 +15566,11 @@ H2_ALIGN static boolean level_gather(struct build *build)
 			page = page_of_cluster_light(build, cluster_light[cluster]);
 		build->instance_incident = page->page >= 0 ?
 			h2_lighting_instance_incident(cache, build->lightmap_group, i, s->vertex_count) : NULL;
+		/* (its own breakable panes split from it: 03a's windows) */
+		build->adding_instance_plus1 = i + 1;
+		build->adding_definition = definitions + H2_INSTANCE_DEFINITION_SIZE * definition;
 		geometry_add(build, s, cluster, matrix, page);
+		build->adding_instance_plus1 = 0;
 		free(build->instance_incident);
 		build->instance_incident = NULL;
 		build->result->instances++;
@@ -22899,16 +23097,49 @@ H2_ALIGN static boolean level_make(
 			for (k = 0; k < (long)(sizeof(collision_nulls) / sizeof(collision_nulls[0])); k++)
 				region_reference(&tags, root + collision_nulls[k], 0, 0xFFFFFFFFUL);
 			writef(region_at(&tags, root + 0x08), 1.0f);
-			/* (one material: its surfaces are all of it) */
-			materials = 1;
+			/* (one material: its surfaces are all of it - but its
+			breakable ones, its windows' panes: each H2 material of theirs
+			one more, its type the structure's collision material's (glass:
+			a hit on the pane reads glass, breakable_surface_damage's
+			material, and sounds and marks as glass) */
+			build->convert_breakable_material_count = 0;
+			{
+				long surface_count = 0;
+				unsigned long surfaces = 0;
+
+				if (h2_cache_block(build->cache, definition + 0x70 + 8 * 5, 8, &surface_count, &surfaces))
+				{
+					for (k = 0; k < surface_count; k++)
+					{
+						unsigned char const *q = h2_cache_at(build->cache, surfaces + 8 * (unsigned long)k, 8);
+						int j;
+
+						if (!q || !(q[4] & 8))
+							continue;
+						for (j = 0; j < build->convert_breakable_material_count &&
+							build->convert_breakable_materials[j] != (short)read16(q + 6); j++)
+							;
+						if (j == build->convert_breakable_material_count && j < 8)
+							build->convert_breakable_materials[build->convert_breakable_material_count++] = (short)read16(q + 6);
+					}
+				}
+			}
+			materials = 1 + build->convert_breakable_material_count;
 			(void)h2_materials;
 			field = region_block(&tags, root + 0x234, materials, 72);
 			for (k = 0; k < materials && !tags.b.failed; k++)
 			{
 				unsigned char *o = region_at(&tags, field + 72 * k);
+				short type = k ? sbsp_collision_material_type(build, build->convert_breakable_materials[k - 1]) : NONE;
 
-				memcpy(o, "default", 8);
-				write16(o + 0x24, 7);
+				/* (a pane's: "breakable D", D the instance definition's
+				index - what the engine matches its object's panes by,
+				breakable_surface_port_object_pane) */
+				if (k)
+					snprintf((char *)o, 32, "breakable %ld", i);
+				else
+					memcpy(o, "default", 8);
+				write16(o + 0x24, type != NONE ? type : 7);
 				writef(o + 0x2C, 1.0f);
 				writef(o + 0x3C, 1.0f);
 			}
@@ -22934,9 +23165,11 @@ H2_ALIGN static boolean level_make(
 			field = region_block(&tags, nodes + 0x34, 1, 0x60);
 			if (tags.b.failed || !collision_convert(build, &tags, field, definition + 0x70, 0))
 			{
+				build->convert_breakable_material_count = 0;
 				build_fail(build, "an instance's collision BSP is damaged");
 				break;
 			}
+			build->convert_breakable_material_count = 0;
 			/* the scenery (or machine, past the scenery palette's 100): no
 			model (its look is the structure's), that collision */
 			root = region_alloc(&tags, n < build->scenery_split ? 508 : 804);
@@ -24486,6 +24719,8 @@ done:
 	free(build->leaf_cluster);
 	free(build->instances);
 	free(build->definition_scenery);
+	free(build->pane_polygons);
+	free(build->instance_pane_polygons);
 	free(build);
 	/* (the tags' names for the references: this build's only) */
 	free(reference_names);

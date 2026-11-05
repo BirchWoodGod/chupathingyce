@@ -12,6 +12,7 @@ COLLISION_MODELS.C
 #include "collision_bsp_definitions.h"
 #include "collision_model_definitions.h"
 #include "collision_models.h"
+#include "breakable_surfaces.h" /* port: Halo 2 instances' panes */
 #include "collision_usage.h"
 
 #include "objects/object_definitions.h" /* port: MAXIMUM_REGIONS_PER_OBJECT */
@@ -200,6 +201,15 @@ boolean collision_model_test_vector(
 {
 	short node_index;
 	boolean return_value = FALSE;
+#ifdef HALO_LINUX
+	/* port: a Halo 2 instance's broken panes let through
+	(breakable_surface_port_object_flags) */
+	byte pane_flags[MAXIMUM_BREAKABLE_SURFACES_PER_MAP / 8];
+	short pane_count = breakable_surface_port_object_flags(instance->object_index, pane_flags, (short)sizeof(pane_flags));
+#else
+	short pane_count = 0;
+	byte *pane_flags = NULL;
+#endif
 
 	collision_log_usage(3);
 	collision_log_start_time(&collision_model_test_vector_time);
@@ -233,7 +243,7 @@ boolean collision_model_test_vector(
 					matrix4x3_transform_point(&inverted_matrix, point, &transformed_point);
 					matrix4x3_transform_vector(&inverted_matrix, vector, &transformed_vector);
 
-					if (collision_bsp_test_vector(flags, collision_bsp, 0, NULL, &transformed_point, &transformed_vector, result->bsp_result.t, &result->bsp_result))
+					if (collision_bsp_test_vector(flags, collision_bsp, pane_count, pane_count ? pane_flags : NULL, &transformed_point, &transformed_vector, result->bsp_result.t, &result->bsp_result))
 					{
 						result->node_index = node_index;
 						result->region_index = collision_node->region_index;
@@ -335,6 +345,14 @@ boolean collision_model_get_features_in_sphere(
 	struct collision_bsp_test_sphere_result result;
 	real scaled_radius;
 	const real_matrix4x3 *matrix;
+#ifdef HALO_LINUX
+	/* port: (collision_model_test_vector's) */
+	byte pane_flags[MAXIMUM_BREAKABLE_SURFACES_PER_MAP / 8];
+	short pane_count = breakable_surface_port_object_flags(instance->object_index, pane_flags, (short)sizeof(pane_flags));
+#else
+	short pane_count = 0;
+	byte *pane_flags = NULL;
+#endif
 
 	return_val = FALSE;
 
@@ -363,8 +381,8 @@ boolean collision_model_get_features_in_sphere(
 
 					if (collision_bsp_test_sphere(
 						collision_bsp,
-						0,
-						0,
+						pane_count,
+						pane_count ? pane_flags : NULL,
 						&transformed_center,
 						scaled_radius,
 						&result))

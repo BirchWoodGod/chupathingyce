@@ -103,6 +103,30 @@ void breakable_surface_damage(
 void breakable_surface_damage_area_of_effect(
 	const struct damage_data *damage_data);
 
+#ifdef HALO_LINUX
+/* port: a Halo 2 instance's breakable panes (a window of a building placed
+as an instance: Old Mombasa's first) are the structure bsp's breakable
+surfaces past its own, each marked - its unused longs: the mark, its pane
+among the instance's, the instance's position (port/linux/game/h2_level.c,
+bsp_write) -; the instance's scenery object, standing there, carries the
+panes in its collision model (its surfaces' breakable index the local pane) */
+enum
+{
+	BREAKABLE_SURFACE_PORT_INSTANCE_MARK = 0x696E7374, /* 'inst' */
+};
+/* the breakable surface that is the object's local pane, NONE none */
+short breakable_surface_port_object_pane(
+	long object_index,
+	short local_pane);
+/* the object's panes' state as its collision model's breakable surfaces
+read it (flags: a bit per local pane, set while it stands); the count of
+its local panes, 0 none (an object not an instance's with panes) */
+short breakable_surface_port_object_flags(
+	long object_index,
+	byte *flags,
+	short flags_size);
+#endif
+
 /* ---------- globals */
 
 /* ---------- public code */

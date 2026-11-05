@@ -27,6 +27,9 @@ BREAKABLE_SURFACES.C
 #include "structures/structure_bsp_definitions.h"
 #include "tag_files/tag_groups.h"
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
+#include "collision_model_definitions.h" /* port: Halo 2 instances' panes */
+#include "objects/object_definitions.h" /* port: (the same) */
+#include "objects/damage_resistances.h" /* port: (the same) */
 
 /* ---------- structures */
 
@@ -339,6 +342,147 @@ void breakable_surface_port_break(
 	HALO_BREAKABLE_SURFACE_BROKEN();
 	breakable_surface_effect(breakable_surface_index, &damage, breakable_surface->collision_surface_index);
 }
+
+#ifdef HALO_LINUX
+/* port: whether the bsp's breakable surface is a pane of the instance
+standing at position, and its local pane (breakable_surfaces.h) */
+static boolean breakable_surface_port_instance_pane(
+	struct structure_breakable_surface const *surface,
+	struct object_datum const *object,
+	short *local_pane)
+{
+	real const *at = (real const *)&surface->unused[2];
+	struct object_definition const *definition;
+	struct collision_model const *model;
+	short material_index;
+	boolean named = FALSE;
+
+	if (surface->unused[0] != BREAKABLE_SURFACE_PORT_INSTANCE_MARK ||
+		fabsf(at[0] - object->object.position.x) > 0.01f ||
+		fabsf(at[1] - object->object.position.y) > 0.01f ||
+		fabsf(at[2] - object->object.position.z) > 0.01f)
+	{
+		return FALSE;
+	}
+	/* (two instances may stand at one place - Old Mombasa's 507 and 508,
+	a building's two sides -: the object the instance of the pane's
+	definition, its collision model's pane material named "breakable D") */
+	definition = object_definition_get(object->definition_index);
+	if (definition->object.collision_model.index == NONE)
+		return FALSE;
+	model = collision_model_definition_get(definition->object.collision_model.index);
+	for (material_index = 1; material_index < model->resistance.materials.count && !named; material_index++)
+	{
+		struct damage_resistance_material const *material = TAG_BLOCK_GET_ELEMENT(&model->resistance.materials,
+			material_index, struct damage_resistance_material);
+		long index;
+
+		if (!strncmp(material->name, "breakable ", 10) && sscanf(material->name + 10, "%ld", &index) == 1 &&
+			index == surface->unused[5])
+		{
+			named = TRUE;
+		}
+	}
+	if (!named)
+		return FALSE;
+	*local_pane = (short)surface->unused[1];
+	return TRUE;
+}
+
+/* port: the bsp's surfaces that are instances' panes, counted once a bsp
+(none: no object test reads them) */
+static boolean breakable_surface_port_bsp_has_instances(
+	struct structure_bsp const *structure_bsp)
+{
+	static struct structure_bsp const *counted_bsp;
+	static unsigned long counted_generation;
+	static boolean has_instances;
+	extern unsigned long halo_structure_bsp_generation;
+
+	if (counted_bsp != structure_bsp || counted_generation != halo_structure_bsp_generation)
+	{
+		long index;
+
+		has_instances = FALSE;
+		for (index = 0; index < structure_bsp->breakable_surfaces.count && index < MAXIMUM_BREAKABLE_SURFACES_PER_MAP; index++)
+		{
+			if (TAG_BLOCK_GET_ELEMENT(&structure_bsp->breakable_surfaces, index, struct structure_breakable_surface)->unused[0] ==
+				BREAKABLE_SURFACE_PORT_INSTANCE_MARK)
+			{
+				has_instances = TRUE;
+			}
+		}
+		counted_bsp = structure_bsp;
+		counted_generation = halo_structure_bsp_generation;
+	}
+	return has_instances;
+}
+
+short breakable_surface_port_object_pane(
+	long object_index,
+	short local_pane)
+{
+	struct structure_bsp *structure_bsp;
+	struct object_datum *object;
+	short index;
+
+	if (!globals || local_pane < 0 || global_structure_bsp_index == NONE ||
+		(structure_bsp = global_structure_bsp_get()) == NULL ||
+		!breakable_surface_port_bsp_has_instances(structure_bsp) ||
+		(object = object_try_and_get_and_verify_type(object_index, _object_mask_scenery | _object_mask_machine)) == NULL)
+	{
+		return NONE;
+	}
+	for (index = 0; index < structure_bsp->breakable_surfaces.count && index < MAXIMUM_BREAKABLE_SURFACES_PER_MAP; index++)
+	{
+		short local;
+
+		if (breakable_surface_port_instance_pane(
+				TAG_BLOCK_GET_ELEMENT(&structure_bsp->breakable_surfaces, index, struct structure_breakable_surface),
+				object, &local) &&
+			local == local_pane)
+		{
+			return index;
+		}
+	}
+	return NONE;
+}
+
+short breakable_surface_port_object_flags(
+	long object_index,
+	byte *flags,
+	short flags_size)
+{
+	struct structure_bsp *structure_bsp;
+	struct object_datum *object;
+	short index, count = 0;
+
+	if (!globals || global_structure_bsp_index == NONE ||
+		(structure_bsp = global_structure_bsp_get()) == NULL ||
+		!breakable_surface_port_bsp_has_instances(structure_bsp) ||
+		(object = object_try_and_get_and_verify_type(object_index, _object_mask_scenery | _object_mask_machine)) == NULL)
+	{
+		return 0;
+	}
+	for (index = 0; index < structure_bsp->breakable_surfaces.count && index < MAXIMUM_BREAKABLE_SURFACES_PER_MAP; index++)
+	{
+		short local;
+
+		if (breakable_surface_port_instance_pane(
+				TAG_BLOCK_GET_ELEMENT(&structure_bsp->breakable_surfaces, index, struct structure_breakable_surface),
+				object, &local) &&
+			local >= 0 && local < 8 * flags_size)
+		{
+			if (!count)
+				csmemset(flags, NONE, flags_size);
+			if (!breakable_surface_extant(index))
+				BIT_VECTOR_SET_FLAG((long *)flags, local, FALSE);
+			count = MAX(count, local + 1);
+		}
+	}
+	return count;
+}
+#endif
 
 /* ---------- private code */
 
