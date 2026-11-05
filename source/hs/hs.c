@@ -16262,6 +16262,18 @@ spike, port/linux/game/forge.c), which are no script's */
 			return forge_command(text);
 		}
 	}
+	/* port: command mode's commands ("command on", "command spawn ..."...:
+	port/linux/game/command.c), which are no script's */
+	{
+		char const *text = hs_host_player_command(expression, "command");
+
+		if (text)
+		{
+			boolean command_command(char const *arguments);
+
+			return command_command(text);
+		}
+	}
 	/* port: the scene packs' commands ("pack load <name>"...:
 	port/linux/game/scene_packs.c), which are no script's */
 	{

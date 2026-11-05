@@ -3159,3 +3159,16 @@
 "Attention" = "Atención"
 "1 item, %s free" = "1 elemento, %s libres"
 "%d items, %s free" = "%d elementos, %s libres"
+
+# ---------- command mode (port/linux/game/command.c)
+"COMMAND" = "MANDO"
+"IDLE" = "EN ESPERA"
+"MOVE" = "MOVER"
+"ATTACK" = "ATACAR"
+"HOLD" = "MANTENER"
+"Squad %d" = "Escuadra %d"
+"Squad %d: %s" = "Escuadra %d: %s"
+"Squad %d: %d alive, %s" = "Escuadra %d: %d vivos, %s"
+"You are in squad %d's unit" = "Estás en una unidad de la escuadra %d"
+"Back + right stick: back to command" = "Back + stick derecho: volver al mando"
+"A: squad   RT: move / attack   X: hold   Y: drop in" = "A: escuadra   RT: mover / atacar   X: mantener   Y: entrar"
