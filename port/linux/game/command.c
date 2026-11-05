@@ -73,8 +73,8 @@ HALO_TEST_COMMANDS):
                              there), on that side
   command select <n>         squad n chosen (its number on the HUD)
   command move [x y z]       the squad chosen ordered to the cursor (or there)
-  command attack             the squad chosen ordered at the unit under the
-                             cursor
+  command attack [n]         the squad chosen ordered at the unit under the
+                             cursor (or at enemy squad n's first unit)
   command hold               the squad chosen holds where it is
   command possess [n]        drop into the squad's (or squad n's) unit
   command leave              back above the map
@@ -895,6 +895,15 @@ static void command_squads_update(
 				object_get_origin(squad->target_index, &squad->point);
 				command_squad_places(squad);
 			}
+			else if (command_squad_of_unit(squad->target_index, NULL) &&
+				command_squad_leader(command_squad_of_unit(squad->target_index, NULL)) != NONE)
+			{
+				/* (a squad's unit: on to the next of that squad) */
+				struct command_squad *enemy = command_squad_of_unit(squad->target_index, NULL);
+
+				squad->target_index = command_squad_leader(enemy);
+				platform_log("command: squad %d: its target is dead: on to squad %d's next", squad->number, enemy->number);
+			}
 			else
 			{
 				platform_log("command: squad %d: its target is dead: holding", squad->number);
@@ -1463,6 +1472,29 @@ boolean command_command(
 	}
 	if (!strcmp(word, "attack"))
 	{
+		struct command_squad *squad = command_squad_selected();
+		short squad_index;
+		short number = (short)atoi(text);
+
+		/* ("attack <n>": squad n's first living unit, as the cursor on it) */
+		if (squad && number > 0)
+		{
+			for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+			{
+				struct command_squad *target = &command_globals.squads[squad_index];
+				long leader = target->used && target->number == number ? command_squad_leader(target) : NONE;
+				real_point3d at;
+
+				if (leader != NONE && target->side != squad->side)
+				{
+					object_get_origin(leader, &at);
+					command_squad_order(squad, _command_order_attack, &at, NONE, leader);
+					return TRUE;
+				}
+			}
+			platform_log("command: attack: no enemy squad %d", number);
+			return FALSE;
+		}
 		command_order_at_cursor();
 		return TRUE;
 	}
@@ -1700,6 +1732,23 @@ void command_update(
 	command_squads_update();
 }
 
+/* how near an attacker closes before it fights as it will: its variant's
+combat range's upper bound, held within reason */
+static real command_attack_range(
+	struct actor_datum const *actor)
+{
+	real range = 12.f;
+
+	if (actor->meta.variant_definition_index != NONE)
+	{
+		struct actor_variant_definition const *variant = actor_variant_definition_get(actor->meta.variant_definition_index);
+
+		if (variant->ranged_combat.combat_range_upper_bound > 0.f)
+			range = variant->ranged_combat.combat_range_upper_bound;
+	}
+	return PIN(range, 5.f, 25.f) * 0.8f;
+}
+
 void command_actor_orders(
 	long actor_index)
 {
@@ -1732,9 +1781,11 @@ void command_actor_orders(
 		moving = distance > COMMAND_ARRIVED * 0.5f;
 		break;
 	case _command_order_attack:
-		/* (with a target of its own the actor fights it; else on at the
-		target) */
-		moving = actor->target.target_prop_index == NONE && distance > COMMAND_HOLD_LEASH;
+		/* (on at the target until within its weapon's combat range - the
+		variant's own, as its fighting keeps -, then the actor's own fight:
+		magically seeing the target from afar it stood guarding, out of
+		range) */
+		moving = distance > command_attack_range(actor);
 		break;
 	case _command_order_hold:
 		moving = distance > COMMAND_HOLD_LEASH;
