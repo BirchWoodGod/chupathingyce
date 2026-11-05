@@ -21,6 +21,7 @@ Frame ring reuse is fenced by the GPU's fragment notification at the end of
 each frame's presentation.
 */
 
+#include "../../linux/include/stall_trace.h"
 #include <psp2/common_dialog.h>
 #include <psp2/display.h>
 #include <psp2/gxm.h>
@@ -185,15 +186,22 @@ void vgxm_user_block_free(void *base, int uid)
 {
 	if (!base || uid < 0)
 		return;
+	halo_stall_note("gxm: a user memory block freed (uid)", (unsigned long)uid, 0);
 	sceKernelFreeMemBlock(uid);
 }
 
 /* (the GPU done with every frame first: its draws may read the block) */
 void vgxm_mapped_block_free(void *base, int uid)
 {
+	unsigned long long waited_from;
+
 	if (!base || uid < 0)
 		return;
+	waited_from = HALO_STALL_ON() ? sceKernelGetProcessTimeWide() : 0;
 	vgxm_wait_gpu_idle();
+	if (waited_from)
+		halo_stall_note("gxm: a mapped block freed, the GPU waited idle (us, uid)", (unsigned long)(sceKernelGetProcessTimeWide() - waited_from),
+			(unsigned long)uid);
 	sceGxmUnmapMemory(base);
 	sceKernelFreeMemBlock(uid);
 }
@@ -2406,6 +2414,8 @@ int vgxm_texture_initialize(struct vgxm_texture *texture, const void *data, unsi
 	SceGxmTexture *gxm_texture = (SceGxmTexture *)texture;
 	SceGxmTextureFormat texture_format;
 	int result;
+
+	halo_stall_note("gxm: a texture made (width << 16 | height, format)", (width << 16) | (height & 0xFFFF), format);
 
 	switch (format)
 	{
@@ -6469,7 +6479,14 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 	notification.value = ++gxm.frame;
 	if (gxm.frame >= SHADER_SWEEP_FRAME && !shader_sweep.started)
 		shader_sweep_start();
-	sceGxmEndScene(gxm.context, NULL, &notification);
+	{
+		unsigned long long ended_from = HALO_STALL_ON() ? sceKernelGetProcessTimeWide() : 0;
+
+		sceGxmEndScene(gxm.context, NULL, &notification);
+		if (ended_from && sceKernelGetProcessTimeWide() - ended_from > 2000)
+			halo_stall_note("gxm: the present's end scene took (us, frame)", (unsigned long)(sceKernelGetProcessTimeWide() - ended_from),
+				(unsigned long)gxm.frame);
+	}
 	gxm.in_scene = 0;
 	if (gxm.interface_memory.base && gxm.frame - gxm.interface_layer_used > 600)
 	{
@@ -6500,7 +6517,14 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 	present_step(2);
 	data.address = gxm.display_memory[gxm.back_buffer].base;
 	data.frame = gxm.frame;
-	sceGxmDisplayQueueAddEntry(gxm.display_sync[gxm.front_buffer], gxm.display_sync[gxm.back_buffer], &data);
+	{
+		unsigned long long queued_from = HALO_STALL_ON() ? sceKernelGetProcessTimeWide() : 0;
+
+		sceGxmDisplayQueueAddEntry(gxm.display_sync[gxm.front_buffer], gxm.display_sync[gxm.back_buffer], &data);
+		if (queued_from && sceKernelGetProcessTimeWide() - queued_from > 2000)
+			halo_stall_note("gxm: the display queue's add waited (us, frame)", (unsigned long)(sceKernelGetProcessTimeWide() - queued_from),
+				(unsigned long)gxm.frame);
+	}
 	present_step(3);
 	gxm.front_buffer = gxm.back_buffer;
 	gxm.back_buffer = (gxm.front_buffer + 1) % gxm.display_count;
@@ -6518,6 +6542,9 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 
 		while ((int)(*gxm.notification - wait_for) < 0)
 			sceKernelDelayThread(gpu_wait_poll_us());
+		if (HALO_STALL_ON() && sceKernelGetProcessTimeWide() - before > 2000)
+			halo_stall_note("gxm: present waited for the GPU's fence (us, frame)", (unsigned long)(sceKernelGetProcessTimeWide() - before),
+				(unsigned long)gxm.frame);
 		waited += sceKernelGetProcessTimeWide() - before;
 		if (!started)
 			started = before;

@@ -393,8 +393,10 @@ enum
 	_derived_recipe_weapon_digits,       /* h2_weapons.c h2w_digit_shader(args[0]): a counter's 20 digits */
 	_derived_recipe_weapon_meter,        /* h2w_meter_shader(args[0]) */
 	_derived_recipe_weapon_masked,       /* h2w_plasma_masked(args[0], args[1]) */
-	_derived_recipe_weapon_reduced       /* a weapon's image: textures.dat's (args[0] reference, args[1] bytes, args[2] w | h << 16)
+	_derived_recipe_weapon_reduced,      /* a weapon's image: textures.dat's (args[0] reference, args[1] bytes, args[2] w | h << 16)
 	                                        halved to args[3] and made DXT1 - h2w_texture_reduced */
+	_derived_recipe_effect_dxt3          /* an effect's sheet image: textures.dat's DXT3 (args[0] reference, args[1] bytes)
+	                                        made DXT5 - h2_effects.c h2fx_image_dxt3 */
 };
 
 /* (h2_weapons.c) a maker's shaders made once a build: its own list */
@@ -15743,6 +15745,7 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 	unsigned long *bytes);
 H2_ALIGN static long derived_biped_multipurpose(struct build *build, char const *path, unsigned long const *args);
 H2_ALIGN static short h2w_digit_shader(struct build *build, long shader_tag, int place);
+H2_ALIGN static void h2fx_dxt3_to_dxt5(unsigned char *block);
 H2_ALIGN static boolean h2w_texture_reduced(unsigned char *p, unsigned long w, unsigned long h, unsigned long limit,
 	unsigned char **out, unsigned long *total, long *levels, unsigned long *out_w, unsigned long *out_h);
 H2_ALIGN static short h2w_meter_shader(struct build *build, long shader_tag, char const *name);
@@ -15805,6 +15808,24 @@ H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags
 		if (p && got >= w * h * 4 && h2w_dxt1_chain(p, w, h, &out, &total, &levels))
 			*pixels = out, *size = total, found = TRUE;
 		free(p);
+		free(build);
+		return found;
+	}
+	/* (an effect's DXT3 sheet image made DXT5: h2_effects.c's h2fx_image_dxt3) */
+	if (kind == _derived_recipe_effect_dxt3)
+	{
+		unsigned long got = 0, i;
+		unsigned char *p = h2_cache_texture_read(cache, recipe->args[0], recipe->args[1], &got), *out = p ? malloc(got ? got : 1) : NULL;
+
+		if (out)
+		{
+			memcpy(out, p, got);
+			for (i = 0; i + 16 <= got; i += 16)
+				h2fx_dxt3_to_dxt5(out + i);
+			*pixels = out, *size = got, found = TRUE;
+		}
+		if (p)
+			h2_cache_texture_free(cache, p);
 		free(build);
 		return found;
 	}

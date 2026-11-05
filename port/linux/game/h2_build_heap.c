@@ -10,6 +10,7 @@ through in the heap's blocks).
 
 /* ---------- headers */
 
+#include "stall_trace.h"
 #include "h2_build_heap.h"
 
 #include <pthread.h>
@@ -140,6 +141,8 @@ static struct
 static void *block_get(struct user_heap *h, unsigned long bytes, int *uid)
 {
 	h->blocks_made++;
+	if (h->derive)
+		halo_stall_note("derive arena: a block made (bytes)", bytes, 0);
 #ifdef HALO_VITA
 	return vita_host_block_alloc(h->name, bytes, uid);
 #else
@@ -152,6 +155,8 @@ static void *block_get(struct user_heap *h, unsigned long bytes, int *uid)
 
 static void block_put(struct user_heap *h, void *base, unsigned long bytes, int uid)
 {
+	if (h->derive)
+		halo_stall_note("derive arena: a block given back (bytes)", bytes, 0);
 #ifdef HALO_VITA
 	(void)base;
 	(void)bytes;

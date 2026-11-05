@@ -995,6 +995,8 @@ H2_ALIGN static void h2fx_image_dxt3(struct build *build, long index)
 
 	if (b->format != 15 || b->pixels || b->width > 256 || b->height > 256 || getenv("HALO_H2_EFFECTS_DXT3"))
 		return;
+	unsigned long entry_bytes = b->size;
+
 	p = h2_cache_texture_read(build->cache, b->reference, b->size, &got);
 	if (!p)
 		return;
@@ -1010,6 +1012,11 @@ H2_ALIGN static void h2fx_image_dxt3(struct build *build, long index)
 			b->pixels_size = got;
 			b->size = got;
 			b->format = 16;
+			/* (made again alone at load from this: piece J, h2_level.c derived_make) */
+			memset(&b->recipe, 0, sizeof(b->recipe));
+			b->recipe.kind_plus1 = _derived_recipe_effect_dxt3 + 1;
+			b->recipe.args[0] = b->reference;
+			b->recipe.args[1] = entry_bytes;
 		}
 	}
 	h2_cache_texture_free(build->cache, p);

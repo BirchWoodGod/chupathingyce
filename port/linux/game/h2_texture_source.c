@@ -16,6 +16,7 @@ offset its bitmap_data carries: a range of its own above any level file's
 length, by which the cache file's reads name it.
 */
 
+#include "stall_trace.h"
 #include "cseries.h"
 #include "h2_texture_source.h"
 #include "h2_level.h"
@@ -749,6 +750,7 @@ static boolean derived_keep(struct dat_entry const *e, unsigned char *pixels, un
 		if (!oldest)
 			break;
 		h2_texture_source.kept_bytes -= oldest->entry->kept;
+		halo_stall_note("derived: the LRU let one go (bytes, kept bytes)", oldest->entry->kept, h2_texture_source.kept_bytes);
 		free(oldest->pixels);
 		memset(oldest, 0, sizeof(*oldest));
 	}
@@ -1027,6 +1029,7 @@ static void *worker_main(void *argument)
 				if (!view && h2_texture_source.base)
 					view = h2_cache_open_view(h2_texture_source.base, 0);
 				made = derived_make(e, view, &us);
+				halo_stall_note(made ? "derived: made (us, bytes)" : "derived: NOT made (us, bytes)", (unsigned long)us, e->kept);
 				view_used_us = vita_host_time_us();
 				{
 					unsigned long bytes = h2_cache_segment_bytes(view);
@@ -1077,6 +1080,7 @@ static void *worker_main(void *argument)
 			cache_file_request_finish(p.request, ok);
 		if (p.done)
 			*p.done = ok ? 1 : -1;
+		halo_stall_note("derived: a parked read finished (ok, bytes)", (unsigned long)ok, (unsigned long)p.size);
 		pthread_cond_broadcast(&source_done);
 	}
 	pthread_mutex_unlock(source_lock());
@@ -1194,7 +1198,13 @@ int h2_texture_source_read(long tag_index, long offset, long size, void *buffer)
 			/* (the inflate outside the source's lock: the entry and its
 			file stay while the level is loaded) */
 			pthread_mutex_unlock(source_lock());
-			ok = entry_read(e, e->skip + chain, n, buffer);
+			{
+				unsigned long long read_from = HALO_STALL_ON() ? vita_host_time_us() : 0;
+
+				ok = entry_read(e, e->skip + chain, n, buffer);
+				if (read_from && vita_host_time_us() - read_from > 5000ULL)
+					halo_stall_note("textures.dat: a slow read (us, bytes)", (unsigned long)(vita_host_time_us() - read_from), n);
+			}
 			pthread_mutex_lock(source_lock());
 			if (ok && n < (unsigned long)size)
 				memset((unsigned char *)buffer + n, 0, (size_t)size - n);
