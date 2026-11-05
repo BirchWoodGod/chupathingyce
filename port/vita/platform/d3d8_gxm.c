@@ -14,6 +14,7 @@ Render targets live in the GPU's own memory, found by the physical address
 the game gave their surface, as in the OpenGL device.
 */
 
+#include "stall_trace.h"
 #include "vita_xgpu.h"
 #include "vita_gxm.h"
 #include "dynamic_resolution.h"
@@ -4707,7 +4708,10 @@ static void expand_record(const struct render_record *record, struct render_comm
 
 static void execute_command(struct render_record *command)
 {
-	/* (timed for the statistics only, as layer_enter) */
+	/* (timed for the statistics only, as layer_enter; and for the stall
+	trace, HALO_STALL_TRACE) */
+	int stall = HALO_STALL_ON();
+	unsigned long long stall_from = stall ? vita_host_time_us() : 0;
 	int timed = gpu_stats_on > 0;
 	unsigned long long before = timed ? vita_host_time_us() : 0;
 	BOOL has_depth;
@@ -4801,6 +4805,15 @@ static void execute_command(struct render_record *command)
 		before = vita_host_time_us() - before;
 		worker_time += before;
 		worker_kind_time[command->kind] += before;
+	}
+	/* (the stall trace: a worker command over 5 ms - its kind; a present always) */
+	if (stall)
+	{
+		unsigned long long took = vita_host_time_us() - stall_from;
+
+		if (took > 5000ULL || command->kind == _command_present)
+			halo_stall_note(command->kind == _command_present ? "worker: present command (us, kind)" : "worker: slow command (us, kind)",
+				(unsigned long)took, (unsigned long)command->kind);
 	}
 }
 
@@ -10415,6 +10428,7 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 		if (halo_trace_active())
 			platform_log("trace: present %lu drained", device.frame);
 		frame_drain_us = vita_host_time_us() - before;
+		halo_stall_frame(frame_drain_us, device.frame);
 		present_wait_time += frame_drain_us;
 		timing_game_present_us += frame_drain_us;
 		timing_frames++;

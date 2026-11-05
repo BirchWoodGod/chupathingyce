@@ -94,6 +94,7 @@ symbols in this file:
 
 /* ---------- headers */
 
+#include "stall_trace.h"
 #include "cseries/cseries.h"
 #include "memory/data.h"
 #include "memory/lruv_cache.h"
@@ -253,6 +254,10 @@ void halo_cache_lock_acquire_at(const char *site, void *caller)
 	{
 		unsigned long long waited = vita_host_time_us() - waited_from;
 		int tick = halo_epoch_on_mutator();
+
+		/* (the stall trace: a wait over 5 ms, named by the holder's site) */
+		if (waited > 5000ULL)
+			halo_stall_note(lruv_owner_site ? lruv_owner_site : "cache lock: held (no site)", (unsigned long)waited, 1);
 
 		halo_cache_lock_wait_us[tick ? 1 : 0] += waited;
 		if (tick && waited > halo_cache_lock_tick_longest_us)

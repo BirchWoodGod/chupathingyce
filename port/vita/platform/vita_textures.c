@@ -22,6 +22,7 @@ A cached texture stays valid until any page it was read from is written;
 memory_watch.c detects that by write-protecting the pages.
 */
 
+#include "stall_trace.h"
 #include "vita_xgpu.h"
 #include "../../linux/src/halo_vita_paths.h"
 #include "vita_gxm.h"
@@ -1065,7 +1066,21 @@ static int texture_initialize(struct vgxm_texture *texture, const struct texture
 	return result;
 }
 
+static BOOL texture_decode_made(struct texture_build *build);
+
+/* (the stall trace, HALO_STALL_TRACE: a decode over 2 ms - its time and size) */
 static BOOL texture_decode(struct texture_build *build)
+{
+	unsigned long long from = HALO_STALL_ON() ? vita_host_time_us() : 0;
+	BOOL made = texture_decode_made(build);
+
+	if (from && vita_host_time_us() - from > 2000ULL)
+		halo_stall_note("textures: a decode (us, width << 16 | height)", (unsigned long)(vita_host_time_us() - from),
+			((unsigned long)build->description->width << 16) | (build->description->height & 0xFFFF));
+	return made;
+}
+
+static BOOL texture_decode_made(struct texture_build *build)
 {
 	const struct xgpu_texture_description *description = build->description;
 	const unsigned char *base = build->base;
@@ -2243,7 +2258,19 @@ static void decode_jobs_sweep(void)
 pool forgets or moves memory: the queued decodes given up (their textures
 decoded again at their next use), the one decoding waited for, and those
 done swapped in, so that no decode writes into memory given to another */
+static void vita_texture_decodes_quiesce_made(void);
+
+/* (the stall trace: a quiesce's wait for the decoder over 1 ms) */
 void vita_texture_decodes_quiesce(void)
+{
+	unsigned long long from = HALO_STALL_ON() ? vita_host_time_us() : 0;
+
+	vita_texture_decodes_quiesce_made();
+	if (from && vita_host_time_us() - from > 1000ULL)
+		halo_stall_note("textures: the decoder quiesced (us)", (unsigned long)(vita_host_time_us() - from), 0);
+}
+
+static void vita_texture_decodes_quiesce_made(void)
 {
 	int index, waited = 0;
 
