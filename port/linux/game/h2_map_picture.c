@@ -301,6 +301,12 @@ static boolean h2_map_picture_reader_start(void)
 		char const *setting = getenv("HALO_H2_PICTURE_READER");
 
 		h2_map_picture_reader = -1;
+		/* (Halo 2's maps in a menu: the kit's data checked meanwhile, h2_level.c) */
+		{
+			void h2_level_kit_check_ahead(void);
+
+			h2_level_kit_check_ahead();
+		}
 		/* (a map's open and its chunks' inflates: a stack of its own, as the
 		texture source's workers have) */
 		if (!(setting && !strcmp(setting, "0")) && pthread_attr_init(&attributes) == 0)

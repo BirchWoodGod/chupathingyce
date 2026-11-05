@@ -2614,9 +2614,10 @@ enum { H2P_PIXELS_READ, H2P_IMAGE_PIXELS, H2P_STREAM_WRITE, H2P_STREAM_BITMAPS, 
 static unsigned long long h2p_spent[H2P_SLOTS];
 static unsigned long h2p_calls[H2P_SLOTS];
 static unsigned long long h2p_bytes[H2P_SLOTS];
-static char h2p_phases[1024];
+static char h2p_phases[2048];
 static unsigned long long h2p_last, h2p_first;
 static unsigned long h2p_io[5];   /* (h2_cache_io_counts at the make's start) */
+static unsigned long h2p_io_mark[5];   /* (and at the last mark: each phase's reads and inflates) */
 /* (h2_build_heap.c's peak sampler, HALO_H2_PEAK_SAMPLE) the last phase the make finished */
 char const *volatile h2_level_phase_last = "the make's start";
 H2_ALIGN static void h2p_begin(void)
@@ -2628,14 +2629,26 @@ H2_ALIGN static void h2p_begin(void)
 	h2p_first = h2p_last = vita_host_time_us();
 	h2_build_heap_unit("the make's first phase (the map opened, its structure read)");
 	h2_cache_io_counts(&h2p_io[0], &h2p_io[1], &h2p_io[2], &h2p_io[3], &h2p_io[4]);
+	memcpy(h2p_io_mark, h2p_io, sizeof(h2p_io_mark));
 }
 /* (the time since the last mark, said under `name`) */
 H2_ALIGN static void h2p_mark(char const *name)
 {
 	unsigned long long now = vita_host_time_us();
 	size_t used = strlen(h2p_phases);
+	unsigned long io_now[5];
 
 	snprintf(h2p_phases + used, sizeof(h2p_phases) - used, "%s%s %.0f", used ? ", " : "", name, (now - h2p_last) / 1000.0);
+	/* (the phase's card reads and inflates, every thread's: what it costs on
+	a Vita, whose card and inflates the harness does not have) */
+	h2_cache_io_counts(&io_now[0], &io_now[1], &io_now[2], &io_now[3], &io_now[4]);
+	if (io_now[0] != h2p_io_mark[0] || io_now[3] != h2p_io_mark[3])
+	{
+		used = strlen(h2p_phases);
+		snprintf(h2p_phases + used, sizeof(h2p_phases) - used, " [reads %lu %lu KB, inflates %lu]", io_now[0] - h2p_io_mark[0],
+			(io_now[1] - h2p_io_mark[1]) >> 10, io_now[3] - h2p_io_mark[3]);
+	}
+	memcpy(h2p_io_mark, io_now, sizeof(h2p_io_mark));
 	h2p_last = now;
 	h2_level_phase_last = name;
 	/* (what an allocation that gets no memory was for, until a maker names
@@ -16319,17 +16332,113 @@ H2_ALIGN static void kit_fail(struct build *build, char const *why)
 /* whether the kit pack's data (info: its offset, size, CRC) was checked in
 this run already - marked as it is asked: the caller checks it when FALSE
 (32 MB read on a Vita at every level made before) */
+/* (the kit's data checked ahead, below: what it found, under its lock) */
+static struct
+{
+	pthread_mutex_t lock;
+	pthread_cond_t done;
+	int state;   /* 0 not begun, 1 checking, 2 done */
+	boolean checked;
+	unsigned long offset, size, crc;
+} kit_checked = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, FALSE, 0, 0, 0 };
+
 H2_ALIGN static boolean kit_data_checked(struct scene_pack_info const *info)
 {
-	static unsigned long offset, size, crc;
-	static boolean checked;
-	boolean was = checked && offset == info->data_offset && size == info->data_size && crc == info->data_crc;
+	boolean was;
 
-	checked = TRUE;
-	offset = info->data_offset;
-	size = info->data_size;
-	crc = info->data_crc;
+	pthread_mutex_lock(&kit_checked.lock);
+	was = kit_checked.checked && kit_checked.offset == info->data_offset && kit_checked.size == info->data_size &&
+		kit_checked.crc == info->data_crc;
+	kit_checked.checked = TRUE;
+	kit_checked.offset = info->data_offset;
+	kit_checked.size = info->data_size;
+	kit_checked.crc = info->data_crc;
+	pthread_mutex_unlock(&kit_checked.lock);
 	return was;
+}
+
+/* The kit's data (h2kit.pack's pixels and samples, 22 MB) is checked
+against its CRC once in a run, at the first Halo 2 level's make: the
+insider.5 tester's Vita spent its first level's "kit load" 9.8 s in it
+(3.0 s without). h2_level_kit_check_ahead - asked when a menu first shows
+Halo 2's maps (h2_map_picture.c) - checks it on a thread of its own while
+the player chooses; the make's kit_open waits for a check under way, and
+finds the data checked (kit_data_checked) as if it had read it itself. A
+pack that fails is not marked: the make reads and checks it as before.
+HALO_H2_KIT_CHECK_AHEAD=0: at the make, as before */
+static void *kit_check_ahead_main(void *unused)
+{
+	char path[256], why[SCENE_PACK_WHY_SIZE];
+	struct scene_pack_info info;
+	unsigned long long started = microseconds_now();
+	boolean ok;
+	FILE *file;
+
+	(void)unused;
+	snprintf(path, sizeof(path), "%s\\h2kit.pack", H2_LEVEL_FOLDER);
+	why[0] = 0;
+	file = fopen(path, "rb");
+	ok = file && scene_pack_open_file(file, &info, why, sizeof(why)) && scene_pack_data_check(file, &info, why, sizeof(why));
+	if (file)
+		fclose(file);
+	pthread_mutex_lock(&kit_checked.lock);
+	if (ok)
+	{
+		kit_checked.checked = TRUE;
+		kit_checked.offset = info.data_offset;
+		kit_checked.size = info.data_size;
+		kit_checked.crc = info.data_crc;
+	}
+	kit_checked.state = 2;
+	pthread_cond_broadcast(&kit_checked.done);
+	pthread_mutex_unlock(&kit_checked.lock);
+	platform_log("h2 level: the kit's data (h2kit.pack) checked ahead in %llu ms: %s", (microseconds_now() - started) / 1000ULL,
+		ok ? "whole" : file ? why : "no pack yet");
+	return NULL;
+}
+
+void h2_level_kit_check_ahead(void)
+{
+	char const *setting = getenv("HALO_H2_KIT_CHECK_AHEAD");
+	pthread_attr_t attributes;
+	pthread_t thread;
+
+	if (setting && !strcmp(setting, "0"))
+		return;
+	pthread_mutex_lock(&kit_checked.lock);
+	if (kit_checked.state || kit_checked.checked)
+	{
+		pthread_mutex_unlock(&kit_checked.lock);
+		return;
+	}
+	kit_checked.state = 1;
+	pthread_mutex_unlock(&kit_checked.lock);
+	if (pthread_attr_init(&attributes) != 0)
+	{
+		pthread_mutex_lock(&kit_checked.lock);
+		kit_checked.state = 2;
+		pthread_mutex_unlock(&kit_checked.lock);
+		return;
+	}
+	pthread_attr_setstacksize(&attributes, 128 * 1024);
+	pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+	if (pthread_create(&thread, &attributes, kit_check_ahead_main, NULL) != 0)
+	{
+		pthread_mutex_lock(&kit_checked.lock);
+		kit_checked.state = 2;
+		pthread_mutex_unlock(&kit_checked.lock);
+	}
+	pthread_attr_destroy(&attributes);
+}
+
+/* (kit_open) a check under way waited for: the pack is not opened, made or
+rewritten while it reads it */
+H2_ALIGN static void kit_check_ahead_wait(void)
+{
+	pthread_mutex_lock(&kit_checked.lock);
+	while (kit_checked.state == 1)
+		pthread_cond_wait(&kit_checked.done, &kit_checked.lock);
+	pthread_mutex_unlock(&kit_checked.lock);
 }
 
 /* (the source map the kit is made from, as kit_open found it) its recipe's
@@ -16428,6 +16537,7 @@ H2_ALIGN static boolean kit_open(struct build *build, char const *maps_directory
 	*file = NULL;
 	if (!recipe)
 		return FALSE;
+	kit_check_ahead_wait();
 	memset(&kit_source, 0, sizeof(kit_source));
 	folder_of_kit[0] = 0;
 	snprintf(path, sizeof(path), "%s\\h2kit.pack", H2_LEVEL_FOLDER);
