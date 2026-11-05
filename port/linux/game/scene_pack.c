@@ -4717,6 +4717,108 @@ static boolean build_many_once(
 	return all;
 }
 
+/* (port: one kit for every Halo 2 level, h2_level.c) the pack recipe makes,
+made from a pack already made whose recipe holds every tag this one may -
+the builder's own walk (build_tags: its roots, then all they need, its strips
+left out, in the order a build from the map would take them) over the
+source pack's tags as its file holds them, linked at SCENE_PACK_LINK_BASE.
+Its pixels and samples are not copied: each stays at its offset in the
+source pack's data, which the made tags name. The tags (*tags_size bytes,
+from allocate) are as a pack file's are, ready for scene_pack_place_tags;
+FALSE, and why, if they could not be made */
+boolean scene_pack_filter(
+	struct scene_pack_recipe const *recipe,
+	unsigned char *source_tags,
+	struct scene_pack_info const *source_info,
+	void *(*allocate)(unsigned long size),
+	unsigned char **tags,
+	unsigned long *tags_size,
+	long *tag_count,
+	char *why,
+	long why_size)
+{
+	/* (malloc's: the game's free is its debug allocator's, which calloc's
+	blocks are not) */
+	struct build_state *state = malloc(sizeof(*state));
+	struct scene_pack_build_result *result = malloc(sizeof(*result));
+	boolean made = FALSE;
+	long index;
+
+	if (state)
+		memset(state, 0, sizeof(*state));
+	if (result)
+		memset(result, 0, sizeof(*result));
+
+	*tags = NULL;
+	*tags_size = 0;
+	*tag_count = 0;
+	if (!state || !result || !recipe || !source_tags || !source_info)
+	{
+		why_set(why, why_size, "there is no memory to make the pack%s", NULL);
+		free(state);
+		free(result);
+		return FALSE;
+	}
+	state->recipe = recipe;
+	state->result = result;
+	state->source_address = SCENE_PACK_LINK_BASE;
+	state->tags = source_tags;
+	state->tags_size = source_info->tags_size;
+	state->pack_index = malloc(sizeof(long) * 0x8000);
+	state->pack_tags = malloc(sizeof(struct build_tag) * SCENE_PACK_MAXIMUM_TAGS);
+	state->bsp_tag = state->scenario_tag = NONE;
+	if (!state->pack_index || !state->pack_tags)
+		build_fail(state, "there is no memory to make the pack%s", NULL);
+	else if (!source_table_read(state))
+		build_fail(state, "the kit's tag header is damaged%s", NULL);
+	if (!state->failed)
+	{
+		for (index = 0; index < 0x8000; index++)
+			state->pack_index[index] = NONE;
+		/* (its pixels and samples: the source pack's data, past its file base) */
+		unsigned long long t0 = vita_host_time_us(), t1, t2;
+
+		build_tags(state, SCENE_PACK_FILE_BASE + source_info->data_size);
+		t1 = vita_host_time_us();
+		if (!state->failed)
+			build_model_nodes_fix(state);
+		t2 = vita_host_time_us();
+		if (!state->failed)
+			build_tunes(state);
+		if (getenv("HALO_SCENE_PACK_FILTER_LOG"))
+			platform_log("scene packs: filter: tags %llu us, model nodes %llu us, tunes %llu us; %ld extents, %ld ranges, %ld buffers",
+				t1 - t0, t2 - t1, vita_host_time_us() - t2, state->extent_count, state->range_count, state->buffer_count);
+	}
+	if (!state->failed)
+	{
+		/* (each one where the source pack has it) */
+		for (index = 0; index < state->range_fixup_count; index++)
+		{
+			struct build_range_fixup const *fixup = &state->range_fixups[index];
+
+			write_u32(state->blob + fixup->location, state->ranges[fixup->range].source + (unsigned long)fixup->delta);
+		}
+		*tags = allocate ? allocate(state->blob_size) : malloc(state->blob_size);
+		if (!*tags)
+			build_fail(state, "there is no room for the kit's tags%s", NULL);
+		else
+		{
+			memcpy(*tags, state->blob, state->blob_size);
+			*tags_size = state->blob_size;
+			*tag_count = state->pack_tag_count;
+			made = TRUE;
+		}
+	}
+	if (!made)
+		why_set(why, why_size, "%s", result->why[0] ? result->why : "it could not be made");
+	/* (the source's tags are the caller's) */
+	state->tags = NULL;
+	build_state_free(state, NULL);
+	free(state);
+	free(result);
+	return made;
+}
+
 boolean scene_pack_build_many(
 	struct scene_pack_recipe const *const *recipes,
 	short count,
@@ -4939,10 +5041,7 @@ boolean scene_pack_load_file_checked(
 {
 	unsigned char *bounce;
 	unsigned long crc = 0, done = 0;
-	unsigned long anomalies;
-	long corrections = 0;
 	boolean read;
-	char name[SCENE_PACK_NAME_SIZE + 8];
 
 	if (!destination || ((unsigned long)destination & 3))
 	{
@@ -4987,6 +5086,50 @@ boolean scene_pack_load_file_checked(
 		why_set(why, why_size, "it is damaged (its CRC)%s", NULL);
 		return FALSE;
 	}
+	return scene_pack_place_tags(destination, info, why, why_size);
+}
+
+boolean scene_pack_read_tags(
+	FILE *file,
+	struct scene_pack_info const *info,
+	void *destination,
+	char *why,
+	long why_size)
+{
+	unsigned long done = 0;
+	boolean read = file && destination && !fseek(file, (long)info->tags_offset, SEEK_SET);
+
+	while (read && done < info->tags_size)
+	{
+		unsigned long chunk = info->tags_size - done > 4 * BOUNCE_SIZE ? 4 * BOUNCE_SIZE : info->tags_size - done;
+
+		read = fread((unsigned char *)destination + done, 1, chunk, file) == chunk;
+		done += chunk;
+		io_done(chunk);
+	}
+	if (!read)
+	{
+		why_set(why, why_size, "it cannot be read%s", NULL);
+		return FALSE;
+	}
+	if (crc_bytes(0, destination, info->tags_size) != info->tags_crc)
+	{
+		why_set(why, why_size, "it is damaged (its CRC)%s", NULL);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+boolean scene_pack_place_tags(
+	void *destination,
+	struct scene_pack_info const *info,
+	char *why,
+	long why_size)
+{
+	unsigned long anomalies;
+	long corrections = 0;
+	char name[SCENE_PACK_NAME_SIZE + 8];
+
 	if (read_u32((unsigned char *)destination + 12) != (unsigned long)info->tag_count)
 	{
 		why_set(why, why_size, "its tags are not as many as its header says%s", NULL);

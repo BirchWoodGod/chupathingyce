@@ -191,9 +191,10 @@ unsigned long h2_level_network_identity(
 	char const *name);
 
 /* (map_loaders.c, as any Halo 2 level is resolved) what every Halo 2 level of
-this machine shares, made once per card if missing: the levels folder and the
-emblems' pack (the kit's pack is the level's make's: its recipe is the
-level's; h2_level.c) */
+this machine shares, made once per card if missing: the levels folder, the
+emblems' pack and the kit's pack (h2kit.pack: one for every level, each
+level's kit made from it in memory; h2_level.c). FALSE if the kit cannot be
+made */
 boolean h2_level_first_start(char const *maps_directory);
 
 /* the cache file made from it, path (path_size bytes) its place: made if it
