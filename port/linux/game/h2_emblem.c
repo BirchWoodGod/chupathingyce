@@ -183,6 +183,31 @@ static void h2_emblem_box_half(unsigned char const *in, unsigned long side, unsi
 	}
 }
 
+/* (scene_pack.c) a build's read or write done: the memory card's turns and
+the watchdog's heartbeat (scene_packs.c's worker_io) */
+extern void (*scene_pack_io_hook)(unsigned long bytes, boolean source, boolean write);
+
+/* size bytes written to file as a pack's are (scene_pack.c pack_write): in
+pieces of 32 KB, each one told to scene_pack_io_hook - the card served in
+turns, not held for a whole image's write. FALSE if a write failed */
+static boolean emblem_write(FILE *file, void const *data, unsigned long size)
+{
+	unsigned char const *bytes = data;
+	unsigned long done = 0;
+
+	while (done < size)
+	{
+		unsigned long chunk = size - done > 32 * 1024 ? 32 * 1024 : size - done;
+
+		if (fwrite(bytes + done, 1, chunk, file) != chunk)
+			return FALSE;
+		done += chunk;
+		if (scene_pack_io_hook)
+			scene_pack_io_hook(chunk, FALSE, TRUE);
+	}
+	return TRUE;
+}
+
 /* image of a bitmap tag's images, B G R A at side a side, into out */
 H2_ALIGN static boolean h2_emblem_image_write(struct h2_cache *cache, unsigned long images, long index, FILE *file)
 {
@@ -212,7 +237,7 @@ H2_ALIGN static boolean h2_emblem_image_write(struct h2_cache *cache, unsigned l
 			from = level;
 			side /= 2;
 		}
-		good = fwrite(from, side * side * 4, 1, file) == 1;
+		good = emblem_write(file, from, side * side * 4);
 	}
 	free(pixels);
 	return good;
