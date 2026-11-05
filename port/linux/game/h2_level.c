@@ -220,6 +220,11 @@ struct section
 	boolean two_nodes;           /* (skinned: see section_read) */
 	long index_count;
 	unsigned short *indices;
+	/* (render_section_prepare: the texture coordinates as decompressed -
+	their bounds, u low high, v low high -: a texture camera's screen takes
+	them compressed, -1..1, as Halo 2's texture_camera vertex shader does) */
+	boolean coordinates_compressed;
+	float coordinate_bounds[4];
 	long part_count;
 	struct section_part
 	{
@@ -298,6 +303,13 @@ struct shader
 	screen's copy's stand-in (H2_SCOPE_CAMERA_BITMAP), times this one's */
 	boolean scope_camera;
 	long scope_overlay_bitmap;
+	/* (schi: a texture camera's screen, texture_camera_shader_fill) its
+	bitmap the texture camera's stand-in (H2_TEXTURE_CAMERA_BITMAP), times
+	an opaque white one (its alpha), through Halo 2's base map transform
+	(its scale u v and offset u v) */
+	boolean texture_camera;
+	long texture_camera_white;
+	float texture_camera_transform[4];
 	boolean water_pool;         /* (swat) a pool's: its own cube, darker */
 	boolean sea_definition;     /* (the BSP's water definitions' shader: its BSP surfaces are not drawn - water_add draws the sea) */
 	/* (a sky's, by its template: sky_kind_*) how its maps are drawn - its
@@ -6823,6 +6835,80 @@ H2_ALIGN static void shader_image_variants(struct build *build, long tag, short 
 	}
 }
 
+/* a Halo 2 texture camera's screen (template texture_camera\\texture_camera:
+the HEV pod's screen, the In Amber Clad bridge's forward window and
+Miranda's viewscreen, the Covenant holo screens, High Charity's sanctum
+viewscreen, the Scarab's screen): Halo 2 draws it opaque, unlit, from the
+"GLOBAL texture camera" target - the view of the camera a cinematic's
+script sets on an object's marker (texture_camera_set_object_marker) -,
+its base map only the texture coordinates' transform (scale u v, offset u
+v: the postprocess definition's first vertex constant), outside 0..1 the
+border's black. Here a transparent chicago shader, alpha blended, of two
+maps: the stand-in H2_TEXTURE_CAMERA_BITMAP (black: the camera off), which
+the renderer draws the texture camera's target in place of
+(rasterizer_texture_camera_*, h2_cinematics.c's camera), times an opaque
+white map whose alpha it takes. HALO_H2_NO_TEXTURE_CAMERA: the shader as
+before (a lit white surface) */
+H2_ALIGN static boolean texture_camera_shader_fill(struct build *build, long tag, unsigned long address, struct shader *s)
+{
+	long definition_count, vertex_count, k;
+	unsigned long definitions, vertices;
+	unsigned char *black, *white;
+	float transform[4] = { 1.0f, 1.0f, 0.0f, 0.0f };
+
+	if (getenv("HALO_H2_NO_TEXTURE_CAMERA"))
+		return FALSE;
+	if (h2_cache_block(build->cache, address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+		h2_cache_block(build->cache, definitions + 0x14, 0x10, &vertex_count, &vertices) && vertex_count > 0)
+	{
+		unsigned char const *v = h2_cache_at(build->cache, vertices, 0x10);
+
+		for (k = 0; v && k < 4; k++)
+			transform[k] = readf(v + 4 * k);
+	}
+	/* (one stand-in and one white map a level, shared by its screens: the
+	renderer finds the stand-in by its name, tag_loaded's first) */
+	for (k = 0; k < build->shader_count; k++)
+	{
+		if (build->shaders[k].texture_camera)
+		{
+			s->bitmap = build->shaders[k].bitmap;
+			s->texture_camera_white = build->shaders[k].texture_camera_white;
+			break;
+		}
+	}
+	if (k < build->shader_count)
+		goto made;
+	if (!(black = malloc(8 * 8 * 4)) || !(white = malloc(8 * 8 * 4)))
+	{
+		free(black);
+		return FALSE;
+	}
+	for (k = 0; k < 64; k++)
+	{
+		black[4 * k] = black[4 * k + 1] = black[4 * k + 2] = 0;
+		black[4 * k + 3] = 255;
+		white[4 * k] = white[4 * k + 1] = white[4 * k + 2] = white[4 * k + 3] = 255;
+	}
+	s->bitmap = bitmap_made(build, H2_TEXTURE_CAMERA_BITMAP, 8, 8, 11, 0, 0, black, 8 * 8 * 4);
+	s->texture_camera_white = s->bitmap != NONE ? bitmap_made(build, "h2\\bitmaps\\texture camera white", 8, 8, 11, 0, 0, white, 8 * 8 * 4) :
+		NONE;
+	if (s->bitmap == NONE)
+		free(white);
+	if (s->bitmap == NONE || s->texture_camera_white == NONE)
+		return FALSE;
+made:
+	s->texture_camera = TRUE;
+	memcpy(s->texture_camera_transform, transform, sizeof(transform));
+	s->group = 'schi';
+	s->blend = 0;           /* alpha blended (the white map's alpha: opaque) */
+	s->rendered = TRUE;
+	snprintf(s->path, sizeof(s->path), "h2\\shaders\\%s", tag_short_name(h2_cache_tag_name(build->cache, tag)));
+	platform_log("h2 level: %s: a texture camera's screen, its transform %.3f %.3f %.3f %.3f", h2_cache_tag_name(build->cache, tag),
+		transform[0], transform[1], transform[2], transform[3]);
+	return TRUE;
+}
+
 /* a shader's index, made if new: the bitmaps made for it carry its tag (made
 again on demand at load from it alone, derived_make) */
 H2_ALIGN static short shader_index(struct build *build, long tag)
@@ -6881,6 +6967,12 @@ H2_ALIGN static short shader_index_made(struct build *build, long tag)
 	if (h2_cache_block(build->cache, t.address + 0x0C, 0x50, &count, &properties) && count > 0)
 		diffuse = h2_cache_reference(build->cache, properties);
 	s->group = 'senv';
+	/* (a texture camera's screen: what the script's texture camera sees) */
+	if (strstr(template_name, "\\texture_camera\\texture_camera") && texture_camera_shader_fill(build, tag, t.address, s))
+	{
+		build->shader_count++;
+		return (short)(build->shader_count - 1);
+	}
 	/* (a sky's: its base map its postprocess definition's (0x20, 0x7C
 	each) first bitmap (0x04, 0xC each, the tag's handle first) that is not a
 	default one) */
@@ -12752,6 +12844,48 @@ H2_ALIGN static void scope_camera_shader_write(struct region *r, unsigned long r
 	}
 }
 
+/* a texture camera's screen (texture_camera_shader_fill): a transparent
+chicago shader, alpha blended, of two maps - the camera's stand-in through
+Halo 2's base map transform, multiplied by the next map (its colour; its
+alpha the next map's: opaque white) */
+H2_ALIGN static void texture_camera_shader_write(struct region *r, unsigned long root, unsigned long camera_id,
+	unsigned long white_id, float const transform[4])
+{
+	unsigned long maps;
+	int k;
+
+	write16(region_at(r, root + 0x02), 2);
+	write16(region_at(r, root + 0x24), 6);      /* shader type: transparent chicago */
+	write16(region_at(r, root + 0x2C), 0);      /* alpha blend */
+	region_reference(r, root + 0x38, 'lens', 0xFFFFFFFFUL);
+	maps = region_block(r, root + 0x54, 2, 220);
+	if (r->b.failed)
+		return;
+	for (k = 0; k < 2; k++)
+	{
+		unsigned char *o = region_at(r, maps + 220 * k);
+
+		writef(o + 0x54, k ? 1.0f : transform[0]);  /* map u, v scale */
+		writef(o + 0x58, k ? 1.0f : transform[1]);
+		writef(o + 0x5C, k ? 0.0f : transform[2]);  /* map u, v offset */
+		writef(o + 0x60, k ? 0.0f : transform[3]);
+		writef(o + 0xA8, 1.0f);
+		writef(o + 0xB0, 1.0f);
+		writef(o + 0xB8, 1.0f);
+		writef(o + 0xC0, 1.0f);
+		writef(o + 0xC8, 1.0f);
+		writef(o + 0xD0, 360.0f);   /* (rotation animation scale: a whole turn, as Halo CE's tools default it) */
+		region_reference(r, maps + 220 * k + 0x6C, 'bitm', k ? white_id : camera_id);
+	}
+	{
+		unsigned char *o = region_at(r, maps);
+
+		write16(o + 0x00, (1 << 2) | (1 << 3));  /* u, v clamped */
+		write16(o + 0x2C, 2);       /* colour: multiply */
+		write16(o + 0x2E, 1);       /* alpha: the next map's */
+	}
+}
+
 /* a bitmap tag of one 2D image whose pixels are in the cache file */
 H2_ALIGN static void bitmap_write(struct region *r, unsigned long root, unsigned long id, unsigned short width,
 	unsigned short height, unsigned short format, unsigned short flags, unsigned short mipmaps,
@@ -13422,6 +13556,8 @@ H2_ALIGN static boolean render_section_prepare(struct build *build, unsigned lon
 					0.5f * (s->coordinates[2 * n + k] + 1.0f) * (coordinate_bounds[2 * k + 1] - coordinate_bounds[2 * k]);
 		}
 	}
+	s->coordinates_compressed = (flags & 2) != 0;
+	memcpy(s->coordinate_bounds, coordinate_bounds, sizeof(coordinate_bounds));
 	/* (a rigid section's vertices are its node's: placed by the node's
 	default transform, the inverse of its inverse - nodes at 0x48, 0x60
 	each, the inverse forward, left, up and position at 0x2C) */
@@ -13653,6 +13789,20 @@ H2_ALIGN static void model_add_section(struct build *build, struct section const
 			as floats now in the place of the compressed ones) */
 			writef(out + 24, s->coordinates[2 * n]);
 			writef(out + 28, s->coordinates[2 * n + 1]);
+			/* (a texture camera's screen: its coordinates as Halo 2's
+			texture_camera vertex shader takes them - compressed, -1..1 over
+			the section's bounds -, which its base map transform maps onto
+			the camera's view: texture_camera_shader_fill) */
+			if (build->shaders[shader].texture_camera && s->coordinates_compressed)
+			{
+				for (k = 0; k < 2; k++)
+				{
+					float low = s->coordinate_bounds[2 * k], high = s->coordinate_bounds[2 * k + 1];
+
+					if (high != low)
+						writef(out + 24 + 4 * k, 2.0f * (s->coordinates[2 * n + k] - low) / (high - low) - 1.0f);
+				}
+			}
 		}
 		{
 			long indices = 0;
@@ -13849,8 +13999,22 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag, stru
 	free(done);
 	if (!model.part_count)
 	{
+		long group_count = 0;
+		unsigned long groups;
+
+		/* (nothing drawn but markers: an object that is there unseen - a
+		cinematic's texture camera, objects\cinematics\texture_camera,
+		its one part Forerunner "invisible" glass: its marker the camera
+		the HEV pod's screen shows. A model of no parts, its markers) */
 		free(model.parts);
-		return NONE;
+		model.parts = NULL;
+		if (getenv("HALO_H2_NO_UNSEEN_OBJECTS") ||
+			!h2_cache_block(cache, t.address + 0x58, 0xC, &group_count, &groups) || group_count < 1)
+		{
+			return NONE;
+		}
+		model.extent[0] = model.extent[1] = model.extent[2] = model.extent[3] = model.extent[4] = model.extent[5] = 0.0f;
+		platform_log("h2 level: %s: nothing drawn, its %ld markers kept (an unseen object)", h2_cache_tag_name(cache, tag), group_count);
 	}
 	model_finish(&model);
 	model.h2_render_model_plus1 = tag + 1;
@@ -24284,6 +24448,12 @@ H2_ALIGN static boolean level_make(
 					build->water_pass && build->water_fresnel_bitmap && build->shaders[i].reflection_bitmap == build->water_reflection_bitmap - 1 ?
 						tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL, build->water_sky_equirect,
 					build->water_atlas_bitmap && build->shaders[i].ripple_bitmap == build->water_atlas_bitmap - 1 ? build->water_atlas_frames : 0);
+				continue;
+			}
+			if (build->shaders[i].group == 'schi' && build->shaders[i].texture_camera)
+			{
+				texture_camera_shader_write(&tags, root, bitmap, tag_id(bitmap_first + build->shaders[i].texture_camera_white),
+					build->shaders[i].texture_camera_transform);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi' && build->shaders[i].scope_camera)

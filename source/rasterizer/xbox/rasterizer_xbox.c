@@ -2011,6 +2011,13 @@ void _rasterizer_window_end(
 			0,
 			1.0f,
 			0);
+#ifdef HALO_LINUX
+	{
+		void rasterizer_texture_camera_debug_draw(void);
+
+		rasterizer_texture_camera_debug_draw();
+	}
+#endif
 	if (global_window_parameters.has_mirror)
 	{
 		rectangle2d bounds;
@@ -2877,6 +2884,18 @@ void rasterizer_secondary_render_target_debug(
 		screen_constants[3][3] = 1.0f;
 		screen_constants[4][0] = RASTERIZER_TARGET_RENDER_SECONDARY_WIDTH;
 		screen_constants[4][1] = RASTERIZER_TARGET_RENDER_SECONDARY_HEIGHT;
+#ifdef HALO_LINUX
+		/* (port: the texture camera's target shown, HALO_H2_TEXTURE_CAMERA_DEBUG) */
+		{
+			extern short rasterizer_texture_camera_debug_size[2];
+
+			if (rasterizer_texture_camera_debug_size[0])
+			{
+				screen_constants[4][0] = rasterizer_texture_camera_debug_size[0];
+				screen_constants[4][1] = rasterizer_texture_camera_debug_size[1];
+			}
+		}
+#endif
 		screen_constants[4][2] = 0.0f;
 		screen_constants[4][3] = 1.0f;
 		D3DDevice_SetVertexShaderConstant(
@@ -4390,3 +4409,223 @@ static void rasterizer_filthy_bitmap_defaults_initialize(
 	rasterizer_default_cm_hardware_format = default_cm_hardware_format;
 	return;
 }
+
+#ifdef HALO_LINUX
+/* (port) Halo 2's texture camera (port/linux/game/h2_cinematics.c's
+h2_texture_camera_*, h2_level.c's texture_camera_shader_fill): the view of
+the camera a cinematic's script set on an object's marker, drawn each frame
+it is on into a target of its own (render.c, before the player's window -
+as a mirror is, a window into the secondary target: its pointers lent this
+target's for the window), which the texture camera screens draw in place of
+their stand-in (H2_TEXTURE_CAMERA_BITMAP). 4:3 like the Xbox's screen, at
+most TEXTURE_CAMERA_WIDTH wide (the Vita's 512, the desktop's 1024) and within the primary target's depth
+buffer, which it draws with. While the camera is off the screens draw
+their stand-in, black. HALO_H2_TEXTURE_CAMERA=0: never drawn */
+enum
+{
+#ifdef HALO_VITA
+	/* (the Vita's: its memory) */
+	TEXTURE_CAMERA_WIDTH = 512,
+	TEXTURE_CAMERA_HEIGHT = 384
+#else
+	/* (the bridge's forward window shows a third of it across a wide
+	screen: 1024 keeps it sharp at the desktop's sizes) */
+	TEXTURE_CAMERA_WIDTH = 1024,
+	TEXTURE_CAMERA_HEIGHT = 768
+#endif
+};
+
+static struct
+{
+	D3DTexture *texture;
+	D3DSurface *surface;
+	short width, height;
+	boolean drawn;                  /* (this frame: the screens show it) */
+	D3DTexture *lent_texture;       /* (the secondary's, while the window draws) */
+	D3DSurface *lent_surface;
+	unsigned long generation;
+	long stand_in;                  /* (the stand-in bitmap's tag) */
+} rasterizer_texture_camera;
+
+static boolean rasterizer_texture_camera_enabled(
+	void)
+{
+	static int enabled = -1;
+
+	if (enabled < 0)
+	{
+		const char *setting = getenv("HALO_H2_TEXTURE_CAMERA");
+
+		enabled = !setting || atoi(setting) != 0;
+	}
+
+	return enabled != 0;
+}
+
+/* (its target made, or made again smaller than a shrunk depth buffer) */
+static boolean rasterizer_texture_camera_target(
+	void)
+{
+	D3DSURFACE_DESC depth;
+	short width = TEXTURE_CAMERA_WIDTH, height = TEXTURE_CAMERA_HEIGHT;
+
+	if (!global_d3d_device || !global_d3d_surface_render_primary_z)
+		return FALSE;
+	IDirect3DSurface8_GetDesc(global_d3d_surface_render_primary_z, &depth);
+	if ((long)depth.Width < width)
+	{
+		width = (short)(depth.Width & ~3UL);
+		height = (short)(width * 3 / 4);
+	}
+	if ((long)depth.Height < height)
+	{
+		height = (short)depth.Height;
+		width = (short)((height * 4 / 3) & ~3);
+	}
+	if (width < 16 || height < 12)
+		return FALSE;
+	if (rasterizer_texture_camera.texture &&
+		(rasterizer_texture_camera.width != width || rasterizer_texture_camera.height != height))
+	{
+		IDirect3DSurface8_Release(rasterizer_texture_camera.surface);
+		IDirect3DTexture8_Release(rasterizer_texture_camera.texture);
+		rasterizer_texture_camera.texture = NULL;
+		rasterizer_texture_camera.surface = NULL;
+	}
+	if (!rasterizer_texture_camera.texture)
+	{
+		if (IDirect3DDevice8_CreateTexture(global_d3d_device, width, height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_LIN_A8R8G8B8,
+				D3DPOOL_DEFAULT, &rasterizer_texture_camera.texture) < 0 || !rasterizer_texture_camera.texture)
+		{
+			rasterizer_texture_camera.texture = NULL;
+			return FALSE;
+		}
+		if (IDirect3DTexture8_GetSurfaceLevel(rasterizer_texture_camera.texture, 0, &rasterizer_texture_camera.surface) < 0 ||
+			!rasterizer_texture_camera.surface)
+		{
+			IDirect3DTexture8_Release(rasterizer_texture_camera.texture);
+			rasterizer_texture_camera.texture = NULL;
+			rasterizer_texture_camera.surface = NULL;
+			return FALSE;
+		}
+		rasterizer_texture_camera.width = width;
+		rasterizer_texture_camera.height = height;
+	}
+
+	return TRUE;
+}
+
+boolean rasterizer_texture_camera_begin(
+	short *width,
+	short *height)
+{
+	rasterizer_texture_camera.drawn = FALSE;
+	if (!rasterizer_texture_camera_enabled() || !rasterizer_texture_camera_target())
+		return FALSE;
+	rasterizer_texture_camera.lent_texture = global_d3d_texture_render_secondary;
+	rasterizer_texture_camera.lent_surface = global_d3d_surface_render_secondary;
+	global_d3d_texture_render_secondary = rasterizer_texture_camera.texture;
+	global_d3d_surface_render_secondary = rasterizer_texture_camera.surface;
+	*width = rasterizer_texture_camera.width;
+	*height = rasterizer_texture_camera.height;
+
+	return TRUE;
+}
+
+void rasterizer_texture_camera_end(
+	void)
+{
+	global_d3d_texture_render_secondary = rasterizer_texture_camera.lent_texture;
+	global_d3d_surface_render_secondary = rasterizer_texture_camera.lent_surface;
+	rasterizer_texture_camera.drawn = TRUE;
+	return;
+}
+
+/* (render.c: the camera off this frame) */
+void rasterizer_texture_camera_idle(
+	void)
+{
+	rasterizer_texture_camera.drawn = FALSE;
+	return;
+}
+
+boolean rasterizer_texture_camera_map(
+	long bitmap_index)
+{
+	extern unsigned long halo_map_generation;
+
+	if (bitmap_index == NONE || !rasterizer_texture_camera.drawn)
+		return FALSE;
+	if (rasterizer_texture_camera.generation != halo_map_generation + 1)
+	{
+		/* (port/linux/game/h2_level.h's H2_TEXTURE_CAMERA_BITMAP: on Halo 2 levels only) */
+		rasterizer_texture_camera.stand_in = tag_loaded('bitm', "h2\\bitmaps\\texture camera");
+		rasterizer_texture_camera.generation = halo_map_generation + 1;
+	}
+
+	return rasterizer_texture_camera.stand_in != NONE && bitmap_index == rasterizer_texture_camera.stand_in;
+}
+
+/* the stage bound to the camera's target, its border opaque black, the
+texture transform rows (u and v) Halo 2's base map transform - texel
+coordinates (a linear target's) of the screen's 0..1 */
+void rasterizer_texture_camera_set_texture(
+	short stage,
+	real *u_transform,
+	real *v_transform,
+	real const transform[4])
+{
+	real width = (real)rasterizer_texture_camera.width;
+	real height = (real)rasterizer_texture_camera.height;
+
+	IDirect3DDevice8_SetTexture(global_d3d_device, stage, (IDirect3DBaseTexture8 *)rasterizer_texture_camera.texture);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_ADDRESSU, D3DTADDRESS_BORDER);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_ADDRESSV, D3DTADDRESS_BORDER);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_BORDERCOLOR, 0xFF000000UL);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MIPFILTER, D3DTEXF_POINT);
+	u_transform[0] = transform[0] * width;
+	u_transform[1] = 0.0f;
+	u_transform[2] = 0.0f;
+	u_transform[3] = transform[2] * width;
+	v_transform[0] = 0.0f;
+	v_transform[1] = transform[1] * height;
+	v_transform[2] = 0.0f;
+	v_transform[3] = transform[3] * height;
+
+	return;
+}
+#endif
+
+#ifdef HALO_LINUX
+/* (HALO_H2_TEXTURE_CAMERA_DEBUG=1: the texture camera's target drawn in the
+player's window's top left at its size, rasterizer_secondary_render_target_debug's way) */
+short rasterizer_texture_camera_debug_size[2];
+
+void rasterizer_texture_camera_debug_draw(
+	void)
+{
+	static int debug = -1;
+	rectangle2d bounds;
+	D3DTexture *texture = global_d3d_texture_render_secondary;
+	boolean option = rasterizer_debug_options.secondary_render_target_debug;
+
+	if (debug < 0)
+		debug = getenv("HALO_H2_TEXTURE_CAMERA_DEBUG") && atoi(getenv("HALO_H2_TEXTURE_CAMERA_DEBUG"));
+	if (!debug || !rasterizer_texture_camera.drawn || global_window_parameters.rasterizer_target != _rasterizer_target_render_primary)
+		return;
+	bounds.x0 = bounds.y0 = 0;
+	bounds.x1 = rasterizer_texture_camera.width;
+	bounds.y1 = rasterizer_texture_camera.height;
+	rasterizer_texture_camera_debug_size[0] = rasterizer_texture_camera.width;
+	rasterizer_texture_camera_debug_size[1] = rasterizer_texture_camera.height;
+	global_d3d_texture_render_secondary = rasterizer_texture_camera.texture;
+	rasterizer_debug_options.secondary_render_target_debug = TRUE;
+	rasterizer_secondary_render_target_debug(&bounds);
+	rasterizer_debug_options.secondary_render_target_debug = option;
+	global_d3d_texture_render_secondary = texture;
+	rasterizer_texture_camera_debug_size[0] = rasterizer_texture_camera_debug_size[1] = 0;
+	return;
+}
+#endif

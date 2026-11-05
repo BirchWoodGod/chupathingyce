@@ -2568,6 +2568,23 @@ H2_ALIGN static void object_at_marker_evaluate(short function_index, long thread
 	hs_return(thread_index, result);
 }
 
+/* (texture_camera_set_object_marker <object> <marker> <field of view>),
+(texture_camera_off): the texture camera the texture camera screens show
+(h2_cinematics.c) */
+H2_ALIGN static void texture_camera_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+
+	if (!a || !function)
+		return;
+	if (function->definition.parameter_count >= 3)
+		h2_texture_camera_set(a[0] != NONE && object_try_and_get(a[0]) ? a[0] : NONE, script_string(a[1]), argument_real(a, 2));
+	else
+		h2_texture_camera_off();
+	hs_return(thread_index, 0);
+}
+
 /* (player_disable_movement <boolean>): the look stick works, nothing else
 (01a's training holds the player until each step) */
 H2_ALIGN static void player_disable_movement_evaluate(short function_index, long thread_index, boolean initialize)
@@ -3476,6 +3493,8 @@ static struct native_function const native_functions[] =
 	/* (a local frame of motion for physics that respects it, 04b's plummet: nothing here respects one) */
 	{ "physics_set_velocity_frame", _hs_type_void, nothing_evaluate, 3, { _hs_type_real, _hs_type_real, _hs_type_real } },
 	{ "object_at_marker", _hs_type_object, object_at_marker_evaluate, 2, { _hs_type_object, _hs_type_string } },
+	{ "texture_camera_set_object_marker", _hs_type_void, texture_camera_evaluate, 3, { _hs_type_object, _hs_type_string, _hs_type_real } },
+	{ "texture_camera_off", _hs_type_void, texture_camera_evaluate, 0, { 0 } },
 	{ "player_disable_movement", _hs_type_void, player_disable_movement_evaluate, 1, { _hs_type_boolean } },
 	{ "player_action_test_melee", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
 	{ "player_action_test_vision_trigger", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
@@ -3535,7 +3554,7 @@ static char const *const no_op_prefixes[] =
 	"objects_predict", "camera_predict_", "rasterizer_bloom_", "cinematic_lightmap_shadow_", "render_lights_enable_cinematic_shadow",
 	"pvs_", "garbage_collect_unsafe", "sound_suppress_ambience_update_on_revert", "cinematic_screen_effect_set_",
 	"object_cinematic_visibility", "enable_render_light_suppressor", "disable_render_light_suppressor",
-	"loading_screen_fade_to_white", "texture_camera_", "cinematic_enable_ambience_details", "object_type_predict_high",
+	"loading_screen_fade_to_white", "cinematic_enable_ambience_details", "object_type_predict_high",
 	/* (debug: Halo 2's release builds draw no time code) */
 	"time_code_",
 	/* (flocks, training hints, movies and the outro: none here; the
