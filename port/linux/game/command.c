@@ -106,7 +106,11 @@ Each logs what it did ("command: ...").
 #include "objects/object_types.h"
 #include "physics/collisions.h"
 #include "rasterizer/rasterizer.h"
+#include "rasterizer/rasterizer_geometry.h"
+#include "rasterizer/xbox/rasterizer_xbox_draw_primitives.h"
 #include "render/render.h"
+#include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h"
 #include "render/render_cameras_internal.h"
 #include "tag_files/tag_files.h"
 #include "tag_files/tag_groups.h"
@@ -124,6 +128,7 @@ Each logs what it did ("command: ...").
 #include "halo_button_icons.h"
 #endif
 #include "halo_menus.h"
+#include "halo_ui_pointer.h"
 #include "../src/lang.h"
 
 #include <math.h>
@@ -152,10 +157,19 @@ enum
 	COMMAND_LINE_SIZE = 128,
 	COMMAND_NOTICE_MILLISECONDS = 3000,
 	COMMAND_POSSESSED_HINT_MILLISECONDS = 6000,
+	COMMAND_DOUBLE_TAP_MILLISECONDS = 400,
+	/* A held this long is a sweep, not a tap */
+	COMMAND_SWEEP_MILLISECONDS = 250,
 	/* (forge.c's keyboard keys: halo_linux_forge_keys) */
 	COMMAND_KEY_SHIFT = 1 << 0,
 	COMMAND_KEY_TAB = 1 << 2,
 	COMMAND_KEY_WHEEL = 1 << 3,
+	/* (xinput_sdl.c's, past Forge's: command mode's own keys) */
+	COMMAND_KEY_Q = 1 << 4,
+	COMMAND_KEY_E = 1 << 5,
+	COMMAND_KEY_H = 1 << 6,
+	COMMAND_KEY_B = 1 << 7,
+	COMMAND_KEY_CTRL_A = 1 << 8,
 };
 
 /* the sides */
@@ -180,7 +194,7 @@ enum
 pitch, how fast the focus goes (the distance's share a second) and turns */
 #define COMMAND_DISTANCE_DEFAULT 20.f
 #define COMMAND_DISTANCE_MINIMUM 8.f
-#define COMMAND_DISTANCE_MAXIMUM 90.f
+#define COMMAND_DISTANCE_MAXIMUM 45.f
 #define COMMAND_PITCH_DEFAULT (-55.f * _pi / 180.f)
 #define COMMAND_PITCH_MINIMUM (-85.f * _pi / 180.f)
 #define COMMAND_PITCH_MAXIMUM (-25.f * _pi / 180.f)
@@ -190,10 +204,18 @@ pitch, how fast the focus goes (the distance's share a second) and turns */
 #define COMMAND_ZOOM_RATE 1.4f
 #define COMMAND_WHEEL_ZOOM 0.12f
 #define COMMAND_STICK_DEAD_ZONE 0.2f
+/* the camera kept this far off the level it would see from inside, and at
+least this far from the focus */
+#define COMMAND_CLIP_MARGIN 1.5f
+#define COMMAND_CLIP_MINIMUM 4.f
 /* how far the cursor's line looks */
 #define COMMAND_PICK_RANGE 400.f
-/* a squad this near the cursor is chosen by A */
+/* a squad this near the cursor is chosen by A; A held sweeps a circle from
+the first radius to the last, growing this much a second */
 #define COMMAND_SELECT_RADIUS 6.f
+#define COMMAND_SWEEP_RADIUS_MINIMUM 4.f
+#define COMMAND_SWEEP_RADIUS_MAXIMUM 30.f
+#define COMMAND_SWEEP_RADIUS_RATE 18.f
 /* a member's place on a ring this wide about the order's point */
 #define COMMAND_RING_RADIUS 1.8f
 /* a member this near its place has arrived; holding, one further than the
@@ -231,6 +253,8 @@ struct command_squad
 	/* (the move's start: game time, for the log) */
 	long order_time;
 	long no_path_logged_time;
+	/* (alerts) its units' body and shield, summed, last frame */
+	real last_vitality;
 	boolean arrived;
 };
 
@@ -263,6 +287,9 @@ static struct
 	real distance;
 	boolean camera_placed;
 	real_point3d camera_position;
+	/* (command_camera_pose) the distance last given, nearer where the level
+	stood between */
+	real clip_distance;
 	real camera_yaw;
 	real camera_pitch;
 	boolean camera_jump;
@@ -273,16 +300,46 @@ static struct
 	long cursor_surface_index;
 	long cursor_unit_index;
 	struct command_squad squads[COMMAND_MAXIMUM_SQUADS];
+	/* the squads chosen (a bit each), the first of them */
+	unsigned long selection;
 	short selected;
+	/* A held: when it went down (the sweep's circle grows as it is held) */
+	boolean sweep_down;
+	unsigned long sweep_since;
+	real sweep_radius;
+	/* the black button's last press (twice quickly: the last alert), the
+	last alert (a squad of his hurt), where he began */
+	unsigned long jump_pressed_at;
+	boolean alert_valid;
+	real_point3d alert;
+	unsigned long alert_at;
+	boolean start_valid;
+	real_point3d start;
 	short next_number;
 	boolean was_down[NUMBER_OF_GAMEPAD_BUTTONS];
 	boolean toggle_was_down;
+	unsigned long keys_was_down;
 	/* the console's: buttons pressed, sticks held, for frames */
 	short test_buttons_frames;
 	boolean test_down[NUMBER_OF_GAMEPAD_BUTTONS];
 	boolean test_toggle;
 	short test_sticks_frames;
 	real test_sticks[NUMBER_OF_GAMEPAD_STICKS][2];
+	/* (the desktop, the keyboard and mouse's player: command_pointer_*) the
+	mouse's pointer over the view, in the screen's pixels (the game's own,
+	SCREEN_HEIGHT high), a left button's drag from where it went down */
+	boolean view_valid;
+	struct render_camera view_camera;
+	struct render_frustum view_frustum;
+	boolean pointer_valid;
+	real pointer_x;
+	real pointer_y;
+	/* (tests: "command mouse x y frames": the pointer held there, the real
+	one's frames not taken meanwhile) */
+	short test_pointer_frames;
+	boolean drag_down;
+	real drag_x;
+	real drag_y;
 	/* (command_toggle_request) */
 	int volatile toggle_requested;
 	/* the way back said this long after dropping in */
@@ -402,6 +459,10 @@ static boolean command_squad_center(
 	return TRUE;
 }
 
+static void command_selection_set(unsigned long mask, char const *how);
+static void command_edge_scroll(real *i, real *j);
+void command_pointer_update(struct halo_ui_pointer const *pointer, boolean present);
+
 /* the squad whose unit unit_index is (its member slot too), NULL if none */
 static struct command_squad *command_squad_of_unit(
 	long unit_index,
@@ -435,7 +496,7 @@ static struct command_squad *command_squad_selected(
 	void)
 {
 	if (command_globals.selected < 0 || command_globals.selected >= COMMAND_MAXIMUM_SQUADS ||
-		!command_globals.squads[command_globals.selected].used)
+		!command_globals.squads[command_globals.selected].used || !(command_globals.selection & (1UL << command_globals.selected)))
 	{
 		return NULL;
 	}
@@ -558,6 +619,36 @@ static boolean command_ground(
 	return FALSE;
 }
 
+/* the top of what stands under a point (the camera's focus: a base's roof,
+not its floor), FALSE if nothing within reach */
+static boolean command_ground_top(
+	real_point3d const *point,
+	real_point3d *ground)
+{
+	struct collision_result collision;
+	real_point3d start;
+	real_vector3d down = { 0.f, 0.f, 0.f };
+	short attempt;
+
+	/* (from high over it - a roof over the floor -, then from near: a ray
+	begun outside the level meets nothing) */
+	for (attempt = 0; attempt < 3; attempt++)
+	{
+		static real const above[3] = { 40.f, 12.f, 3.f };
+
+		start = *point;
+		start.z += above[attempt];
+		down.k = -(above[attempt] + 60.f);
+		if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+				&start, &down, NONE, &collision))
+		{
+			*ground = collision.point;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 static void command_unit_set_visible(
 	long unit_index,
 	boolean visible)
@@ -579,18 +670,52 @@ static void command_unit_set_visible(
 	}
 }
 
+/* the camera's pose: its tilt fixed, along its line from the focus as far
+as the zoom says - nearer where the level (a hill, a base's roof) stands
+between them, so that it never sees from inside it -, and above the ground
+under it. seconds: how far the nearer distance eases back out (0: at once) */
+static void command_camera_pose(
+	real seconds,
+	real_point3d *position,
+	real_vector3d *forward)
+{
+	struct collision_result collision;
+	real_point3d from = command_globals.focus;
+	real_vector3d back;
+	real distance = command_globals.distance;
+	real_point3d ground;
+
+	forward->i = (real)(cos(command_globals.pitch) * cos(command_globals.yaw));
+	forward->j = (real)(cos(command_globals.pitch) * sin(command_globals.yaw));
+	forward->k = (real)sin(command_globals.pitch);
+	from.z += 0.5f;
+	back.i = -forward->i * distance;
+	back.j = -forward->j * distance;
+	back.k = -forward->k * distance;
+	if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+			FLAG(_collision_test_back_facing_surfaces_bit), &from, &back, NONE, &collision))
+	{
+		distance = MAX(COMMAND_CLIP_MINIMUM, collision.t * distance - COMMAND_CLIP_MARGIN);
+	}
+	/* (nearer at once, further eased back) */
+	if (seconds > 0.f && command_globals.clip_distance > 0.f && distance > command_globals.clip_distance)
+		distance = command_globals.clip_distance + (distance - command_globals.clip_distance) * PIN(seconds * 3.f, 0.f, 1.f);
+	command_globals.clip_distance = distance;
+	position->x = command_globals.focus.x - forward->i * distance;
+	position->y = command_globals.focus.y - forward->j * distance;
+	position->z = command_globals.focus.z - forward->k * distance;
+	if (command_ground_top(position, &ground) && position->z < ground.z + COMMAND_CLIP_MARGIN)
+		position->z = ground.z + COMMAND_CLIP_MARGIN;
+}
+
 /* the flying camera put above the focus */
 static void command_camera_place(
 	void)
 {
 	real_vector3d forward;
 
-	forward.i = (real)(cos(command_globals.pitch) * cos(command_globals.yaw));
-	forward.j = (real)(cos(command_globals.pitch) * sin(command_globals.yaw));
-	forward.k = (real)sin(command_globals.pitch);
-	command_globals.camera_position.x = command_globals.focus.x - forward.i * command_globals.distance;
-	command_globals.camera_position.y = command_globals.focus.y - forward.j * command_globals.distance;
-	command_globals.camera_position.z = command_globals.focus.z - forward.k * command_globals.distance;
+	command_globals.clip_distance = 0.f;
+	command_camera_pose(0.f, &command_globals.camera_position, &forward);
 	command_globals.camera_yaw = command_globals.yaw;
 	command_globals.camera_pitch = command_globals.pitch;
 	director_forge_camera(command_globals.local_player_index, TRUE, &command_globals.camera_position, &forward);
@@ -688,6 +813,8 @@ static boolean command_begin(
 	command_globals.pitch = COMMAND_PITCH_DEFAULT;
 	command_globals.distance = COMMAND_DISTANCE_DEFAULT;
 	command_globals.active = TRUE;
+	object_get_origin(command_globals.commander_unit_index, &command_globals.start);
+	command_globals.start_valid = TRUE;
 	command_view_begin();
 	platform_log("command: %s on: the commander above %.2f %.2f %.2f (yaw %.0f, distance %.1f)", COMMAND_MODE_NAME,
 		command_globals.focus.x, command_globals.focus.y, command_globals.focus.z,
@@ -857,8 +984,9 @@ static struct command_squad *command_squad_spawn(
 	platform_log("command: squad %d (%s, %s) of %d spawned at %.2f %.2f %.2f, team %d", squad->number, squad->name,
 		command_side_names[side], command_squad_living(squad), squad->point.x, squad->point.y, squad->point.z,
 		command_side_team(side));
+	/* (the commander's first squad chosen) */
 	if (command_squad_selected() == NULL && side == _command_side_unsc)
-		command_globals.selected = (short)(squad - command_globals.squads);
+		command_selection_set(1UL << (squad - command_globals.squads), "as it came");
 	return squad;
 }
 
@@ -1134,6 +1262,15 @@ static void command_pad_get(
 		}
 	}
 	pad->toggle = forge_combo_held || (pad->keys & COMMAND_KEY_TAB) != 0;
+	/* (the keyboard's own keys of command mode stand for none of the pad's
+	buttons they are bound to in play: Q the flashlight's, E the action's,
+	H the grenades') */
+	if (pad->keys & COMMAND_KEY_Q)
+		pad->down[_gamepad_analog_button_white] = FALSE;
+	if (pad->keys & COMMAND_KEY_E)
+		pad->down[_gamepad_analog_button_x] = FALSE;
+	if (pad->keys & COMMAND_KEY_H)
+		pad->down[_gamepad_analog_button_black] = FALSE;
 	if (command_globals.test_buttons_frames > 0)
 	{
 		for (button = 0; button < NUMBER_OF_GAMEPAD_BUTTONS; button++)
@@ -1163,119 +1300,210 @@ static void command_pad_get(
 	}
 }
 
-static void command_select_step(
-	short step)
-{
-	short tries;
-	short index = command_globals.selected;
+/* ---- the selection: a set of the commander's squads (a bit each, the
+table's order), the first of them the one dropped into and logged */
 
-	for (tries = 0; tries < COMMAND_MAXIMUM_SQUADS; tries++)
-	{
-		index = (short)((index + step + COMMAND_MAXIMUM_SQUADS) % COMMAND_MAXIMUM_SQUADS);
-		if (command_globals.squads[index].used && command_globals.squads[index].side == _command_side_unsc &&
-			command_squad_living(&command_globals.squads[index]))
-		{
-			command_globals.selected = index;
-			platform_log("command: squad %d chosen", command_globals.squads[index].number);
-			command_notice(T("Squad %d"), command_globals.squads[index].number);
-			return;
-		}
-	}
+static boolean command_squad_mine(
+	struct command_squad const *squad)
+{
+	return squad->used && squad->side == _command_side_unsc && command_squad_living(squad) > 0;
 }
 
-/* A: the commander's squad nearest the cursor, else the next */
-static void command_select_at_cursor(
-	void)
+static void command_selection_set(
+	unsigned long mask,
+	char const *how)
+{
+	short index;
+	short count = 0;
+	char numbers[64];
+	int length = 0;
+
+	numbers[0] = 0;
+	command_globals.selection = 0;
+	command_globals.selected = NONE;
+	for (index = 0; index < COMMAND_MAXIMUM_SQUADS; index++)
+	{
+		if (!(mask & (1UL << index)) || !command_squad_mine(&command_globals.squads[index]))
+			continue;
+		command_globals.selection |= 1UL << index;
+		if (command_globals.selected == NONE)
+			command_globals.selected = index;
+		count++;
+		if (length < (int)sizeof(numbers) - 4)
+			length += snprintf(numbers + length, sizeof(numbers) - (size_t)length, "%s%d", length ? " " : "",
+				command_globals.squads[index].number);
+	}
+	platform_log("command: chosen %s: %d squads (%s)", how, count, numbers[0] ? numbers : "none");
+	if (count == 1)
+		command_notice(T("Squad %d"), command_globals.squads[command_globals.selected].number);
+	else if (count > 1)
+		command_notice(T("%d squads"), count);
+}
+
+static boolean command_squad_is_selected(
+	struct command_squad const *squad)
+{
+	return (command_globals.selection & (1UL << (squad - command_globals.squads))) != 0;
+}
+
+/* the commander's squads with a living unit within radius of point */
+static unsigned long command_squads_near(
+	real_point3d const *point,
+	real radius,
+	boolean nearest_only)
 {
 	short squad_index;
 	short best = NONE;
-	real best_distance = COMMAND_SELECT_RADIUS;
+	real best_distance = radius;
+	unsigned long mask = 0;
 
-	if (command_globals.cursor_valid)
+	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
 	{
-		for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+		struct command_squad *squad = &command_globals.squads[squad_index];
+		short index;
+
+		if (!command_squad_mine(squad))
+			continue;
+		for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
 		{
-			struct command_squad *squad = &command_globals.squads[squad_index];
-			short index;
+			real_point3d origin;
+			real distance;
 
-			if (!squad->used || squad->side != _command_side_unsc)
+			if (!command_living_unit(squad->units[index]))
 				continue;
-			for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+			object_get_origin(squad->units[index], &origin);
+			distance = command_distance2d(&origin, point);
+			if (distance <= radius)
+				mask |= 1UL << squad_index;
+			if (distance < best_distance)
 			{
-				real_point3d origin;
-				real distance;
-
-				if (!command_living_unit(squad->units[index]))
-					continue;
-				object_get_origin(squad->units[index], &origin);
-				distance = command_distance2d(&origin, &command_globals.cursor);
-				if (distance < best_distance)
-				{
-					best_distance = distance;
-					best = squad_index;
-				}
+				best_distance = distance;
+				best = squad_index;
 			}
 		}
 	}
-	if (best == NONE)
-	{
-		command_select_step(1);
-		return;
-	}
-	command_globals.selected = best;
-	platform_log("command: squad %d chosen at the cursor", command_globals.squads[best].number);
-	command_notice(T("Squad %d"), command_globals.squads[best].number);
+	if (nearest_only)
+		return best != NONE ? 1UL << best : 0;
+	return mask;
 }
 
-/* R: the squad chosen ordered at the cursor: an enemy unit under it
-attacked, else moved there */
+/* A, a tap: the squad nearest the cursor (within COMMAND_SELECT_RADIUS),
+else none */
+static void command_select_at_cursor(
+	void)
+{
+	command_selection_set(command_globals.cursor_valid ?
+		command_squads_near(&command_globals.cursor, COMMAND_SELECT_RADIUS, TRUE) : 0, "at the cursor");
+}
+
+/* the white button: every squad of the commander's */
+static void command_select_all(
+	void)
+{
+	command_selection_set(~0UL, "all");
+}
+
+/* a squad's part of an order given to several: its point a ring's place
+about the one given (the first in the middle), so that they do not crowd
+one spot */
+static void command_order_point(
+	real_point3d const *point,
+	short order_index,
+	real_point3d *squad_point,
+	long *surface_index)
+{
+	real_point3d ground;
+
+	*squad_point = *point;
+	if (order_index > 0)
+	{
+		real angle = (real)(order_index - 1) * 1.2566371f;
+		real ring = 5.f + 2.f * (real)((order_index - 1) / 5);
+
+		squad_point->x += ring * (real)cos(angle);
+		squad_point->y += ring * (real)sin(angle);
+	}
+	if (command_ground(squad_point, &ground, surface_index))
+		*squad_point = ground;
+}
+
+/* R: the squads chosen ordered at the cursor (or point): an enemy unit
+under it attacked, else moved there */
+static void command_order_at(
+	real_point3d const *point,
+	long surface_index,
+	long unit_index)
+{
+	struct unit_datum *target = command_living_unit(unit_index);
+	struct command_squad *target_squad = command_squad_of_unit(unit_index, NULL);
+	short squad_index;
+	short order_index = 0;
+	boolean enemy;
+
+	enemy = target && (target_squad ? target_squad->side != _command_side_unsc :
+		target->object.owner_team_index != command_side_team(_command_side_unsc));
+	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+	{
+		struct command_squad *squad = &command_globals.squads[squad_index];
+
+		if (!command_squad_mine(squad) || !command_squad_is_selected(squad))
+			continue;
+		if (enemy)
+		{
+			command_squad_order(squad, _command_order_attack, point, NONE, unit_index);
+		}
+		else
+		{
+			real_point3d squad_point;
+			long squad_surface = surface_index;
+
+			if (order_index == 0)
+			{
+				squad_point = *point;
+				if (squad_surface == NONE)
+					command_ground(point, &squad_point, &squad_surface);
+			}
+			else
+			{
+				command_order_point(point, order_index, &squad_point, &squad_surface);
+			}
+			command_squad_order(squad, _command_order_move, &squad_point, squad_surface, NONE);
+		}
+		order_index++;
+	}
+}
+
 static void command_order_at_cursor(
 	void)
 {
-	struct command_squad *squad = command_squad_selected();
-	struct unit_datum *target;
-
-	if (!squad || !command_globals.cursor_valid)
+	if (!command_globals.cursor_valid)
 		return;
-	target = command_living_unit(command_globals.cursor_unit_index);
-	if (target && target->object.owner_team_index != command_side_team(squad->side) &&
-		!command_squad_of_unit(command_globals.cursor_unit_index, NULL))
-	{
-		command_squad_order(squad, _command_order_attack, &command_globals.cursor, NONE, command_globals.cursor_unit_index);
-	}
-	else if (target && command_squad_of_unit(command_globals.cursor_unit_index, NULL) &&
-		command_squad_of_unit(command_globals.cursor_unit_index, NULL)->side != squad->side)
-	{
-		command_squad_order(squad, _command_order_attack, &command_globals.cursor, NONE, command_globals.cursor_unit_index);
-	}
-	else
-	{
-		real_point3d ground = command_globals.cursor;
-		long surface_index = command_globals.cursor_surface_index;
-
-		if (surface_index == NONE)
-			command_ground(&command_globals.cursor, &ground, &surface_index);
-		command_squad_order(squad, _command_order_move, &ground, surface_index, NONE);
-	}
+	command_order_at(&command_globals.cursor, command_globals.cursor_surface_index, command_globals.cursor_unit_index);
 }
 
+/* X: the squads chosen hold where each stands */
 static void command_hold_here(
 	void)
 {
-	struct command_squad *squad = command_squad_selected();
-	real_point3d center;
-	real_point3d ground;
-	long surface_index = NONE;
+	short squad_index;
 
-	if (!squad || !command_squad_center(squad, &center))
-		return;
-	ground = center;
-	command_ground(&center, &ground, &surface_index);
-	command_squad_order(squad, _command_order_hold, &ground, surface_index, NONE);
+	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+	{
+		struct command_squad *squad = &command_globals.squads[squad_index];
+		real_point3d center;
+		real_point3d ground;
+		long surface_index = NONE;
+
+		if (!command_squad_mine(squad) || !command_squad_is_selected(squad) || !command_squad_center(squad, &center))
+			continue;
+		ground = center;
+		command_ground(&center, &ground, &surface_index);
+		command_squad_order(squad, _command_order_hold, &ground, surface_index, NONE);
+	}
 }
 
-/* Y: into the side's unit under the cursor, else the squad chosen's first
-living one no player has */
+/* into the side's unit under the cursor, else the first squad chosen's
+first living one no player has */
 static void command_drop_in(
 	void)
 {
@@ -1303,6 +1531,330 @@ static void command_drop_in(
 	}
 }
 
+/* ---- the mouse's pointer (the desktop: the keyboard and mouse's player,
+the button icons the keyboard's; a pad's player has the cursor at the
+centre). ui_widget.c hands it here while no menu is up and the view from
+above is: a left click chooses the squad under it, a left drag a box of
+them, a right click orders the squads chosen there, the screen's edges
+move the view */
+
+#define COMMAND_EDGE_PIXELS 6.f
+#define COMMAND_DRAG_PIXELS 8.f
+
+static boolean command_pointer_mode(
+	void)
+{
+#ifdef COMMAND_BUTTON_ICONS
+	return halo_button_icons_shown() == _halo_button_icons_keyboard;
+#else
+	return FALSE;
+#endif
+}
+
+boolean command_pointer_wanted(
+	void)
+{
+	return command_globals.active && command_globals.possessed_unit_index == NONE && command_globals.camera_placed &&
+		!game_time_get_paused() && command_pointer_mode();
+}
+
+/* the level and the unit under a point of the screen (the pointer's) */
+static boolean command_screen_pick(
+	real x,
+	real y,
+	real_point3d *point,
+	long *surface_index,
+	long *unit_index)
+{
+	real_point2d screen;
+	real_point3d origin;
+	real_vector3d direction;
+	struct collision_result collision;
+
+	*unit_index = NONE;
+	*surface_index = NONE;
+	if (!command_globals.view_valid)
+		return FALSE;
+	/* (render_camera_screen_to_view takes the projection's -1 to 1, as
+render_camera_view_to_screen makes them before the viewport's pixels) */
+	{
+		rectangle2d const *viewport = &command_globals.view_camera.viewport_bounds;
+		real width = (real)(viewport->x1 - viewport->x0);
+		real height = (real)(viewport->y1 - viewport->y0);
+
+		if (width <= 0.f || height <= 0.f)
+			return FALSE;
+		screen.x = (x - (real)viewport->x0) / width * 2.f - 1.f;
+		screen.y = (y - (real)viewport->y0) / height * 2.f - 1.f;
+	}
+	render_camera_screen_to_world(&command_globals.view_camera, &command_globals.view_frustum, &screen, &origin,
+		&direction);
+	normalize3d(&direction);
+	direction.i *= COMMAND_PICK_RANGE;
+	direction.j *= COMMAND_PICK_RANGE;
+	direction.k *= COMMAND_PICK_RANGE;
+	if (!collision_test_vector(
+			FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+			FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_bipeds_bit) |
+			FLAG(_collision_test_objects_vehicles_bit),
+			&command_globals.view_camera.position, &direction, command_globals.commander_unit_index, &collision))
+	{
+		return FALSE;
+	}
+	*point = collision.point;
+	if (collision.type == _collision_result_structure)
+		*surface_index = collision.surface_index;
+	else if (collision.type == _collision_result_object && object_try_and_get(collision.object_index) &&
+		command_living_unit(object_get_ultimate_parent(collision.object_index)))
+	{
+		*unit_index = object_get_ultimate_parent(collision.object_index);
+	}
+	return TRUE;
+}
+
+/* the commander's squads with a living unit inside the screen's box */
+static unsigned long command_squads_in_box(
+	real x0,
+	real y0,
+	real x1,
+	real y1)
+{
+	short squad_index;
+	unsigned long mask = 0;
+	real left = MIN(x0, x1), right = MAX(x0, x1), top = MIN(y0, y1), bottom = MAX(y0, y1);
+
+	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+	{
+		struct command_squad *squad = &command_globals.squads[squad_index];
+		short index;
+
+		if (!command_squad_mine(squad))
+			continue;
+		for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+		{
+			real_point3d origin;
+			real_point2d screen;
+
+			if (!command_living_unit(squad->units[index]))
+				continue;
+			object_get_origin(squad->units[index], &origin);
+			origin.z += 0.6f;
+			if (command_globals.view_valid &&
+				render_camera_world_to_screen(&command_globals.view_camera, &command_globals.view_frustum, &origin, &screen) &&
+				screen.x >= left && screen.x <= right && screen.y >= top && screen.y <= bottom)
+			{
+				mask |= 1UL << squad_index;
+			}
+		}
+	}
+	return mask;
+}
+
+/* the pointer's motion and clicks since the last frame (present: what
+ui_widget.c read), in the menus' 640x480 coordinates */
+static void command_pointer_take(struct halo_ui_pointer const *pointer, boolean present, boolean test);
+
+void command_pointer_update(
+	struct halo_ui_pointer const *pointer,
+	boolean present)
+{
+	command_pointer_take(pointer, present, FALSE);
+}
+
+static void command_pointer_take(
+	struct halo_ui_pointer const *pointer,
+	boolean present,
+	boolean test)
+{
+	rectangle2d const *viewport = &command_globals.view_camera.viewport_bounds;
+	real offset = (real)(viewport->x1 - viewport->x0 - 640) * 0.5f;
+	real x, y;
+
+	/* (tests: ui_widget.c's real pointer each frame, not over the test's) */
+	if (command_globals.test_pointer_frames > 0 && !test)
+	{
+		command_globals.test_pointer_frames--;
+		return;
+	}
+	if (!present || !command_pointer_wanted() || !command_globals.view_valid)
+	{
+		command_globals.pointer_valid = FALSE;
+		command_globals.drag_down = FALSE;
+		return;
+	}
+	x = (real)viewport->x0 + offset + (real)pointer->x;
+	y = (real)viewport->y0 + (real)pointer->y;
+	command_globals.pointer_valid = TRUE;
+	command_globals.pointer_x = x;
+	command_globals.pointer_y = y;
+	/* (a left press: a drag begins where it went down) */
+	if (pointer->left_clicks && !command_globals.drag_down)
+	{
+		command_globals.drag_down = TRUE;
+		command_globals.drag_x = (real)viewport->x0 + offset + (real)pointer->click_x;
+		command_globals.drag_y = (real)viewport->y0 + (real)pointer->click_y;
+	}
+	/* (let go: a box if it was dragged, else a click) */
+	if (command_globals.drag_down && !pointer->held)
+	{
+		command_globals.drag_down = FALSE;
+		if (fabs(x - command_globals.drag_x) > COMMAND_DRAG_PIXELS || fabs(y - command_globals.drag_y) > COMMAND_DRAG_PIXELS)
+		{
+			command_selection_set(command_squads_in_box(command_globals.drag_x, command_globals.drag_y, x, y), "by the box");
+		}
+		else
+		{
+			real_point3d point;
+			long surface_index, unit_index;
+			struct command_squad *squad;
+
+			if (command_screen_pick(x, y, &point, &surface_index, &unit_index))
+			{
+				squad = command_squad_of_unit(unit_index, NULL);
+				command_selection_set(squad && command_squad_mine(squad) ? 1UL << (squad - command_globals.squads) :
+					command_squads_near(&point, COMMAND_SELECT_RADIUS, TRUE), "by a click");
+			}
+		}
+	}
+	if (pointer->right_clicks)
+	{
+		real_point3d point;
+		long surface_index, unit_index;
+
+		if (command_screen_pick(x, y, &point, &surface_index, &unit_index))
+			command_order_at(&point, surface_index, unit_index);
+	}
+}
+
+/* the pointer at the screen's edges moves the view (along its i: forward,
+j: left) */
+static void command_edge_scroll(
+	real *i,
+	real *j)
+{
+	rectangle2d const *window = &command_globals.view_camera.viewport_bounds;
+
+	if (!command_globals.view_valid || !command_globals.pointer_valid || !command_pointer_wanted() || command_globals.drag_down)
+		return;
+	if (command_globals.pointer_x <= window->x0 + COMMAND_EDGE_PIXELS)
+		*j += 1.f;
+	else if (command_globals.pointer_x >= window->x1 - 1 - COMMAND_EDGE_PIXELS)
+		*j -= 1.f;
+	if (command_globals.pointer_y <= window->y0 + COMMAND_EDGE_PIXELS)
+		*i += 1.f;
+	else if (command_globals.pointer_y >= window->y1 - 1 - COMMAND_EDGE_PIXELS)
+		*i -= 1.f;
+}
+
+/* ---- the camera's jumps: the base, the last alert */
+
+static boolean command_ground_top(real_point3d const *point, real_point3d *ground);
+
+static void command_camera_jump(
+	real_point3d const *point,
+	char const *what)
+{
+	real_point3d ground;
+
+	command_globals.focus = *point;
+	if (command_ground_top(point, &ground))
+		command_globals.focus.z = ground.z;
+	command_globals.camera_jump = TRUE;
+	platform_log("command: camera to %s at %.2f %.2f %.2f", what, command_globals.focus.x, command_globals.focus.y,
+		command_globals.focus.z);
+}
+
+/* the commander's base: his side's flag stand (the map's CTF flag of the
+red team - Blood Gulch's bases), else where he began */
+static boolean command_base_point(
+	short side,
+	real_point3d *point)
+{
+	struct scenario *scenario = global_scenario_get();
+	long index;
+
+	for (index = 0; scenario && index < scenario->netgame_flags.count; index++)
+	{
+		struct scenario_netgame_flag *flag = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, index,
+			struct scenario_netgame_flag);
+
+		if (flag->type == _netgame_flag_ctf_flag && flag->team_index == (side == _command_side_unsc ? 0 : 1))
+		{
+			*point = flag->position;
+			return TRUE;
+		}
+	}
+	if (command_globals.start_valid)
+	{
+		*point = command_globals.start;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* the black button: the base; twice quickly, the last alert */
+static void command_jump_button(
+	void)
+{
+	unsigned long now = system_milliseconds();
+	real_point3d point;
+
+	if (now - command_globals.jump_pressed_at < COMMAND_DOUBLE_TAP_MILLISECONDS && command_globals.alert_valid)
+	{
+		command_globals.jump_pressed_at = 0;
+		command_camera_jump(&command_globals.alert, "the last alert");
+		command_notice("%s", T("Last alert"));
+		return;
+	}
+	command_globals.jump_pressed_at = now;
+	if (command_base_point(_command_side_unsc, &point))
+	{
+		command_camera_jump(&point, "the base");
+		command_notice("%s", T("Base"));
+	}
+}
+
+/* (each frame) a squad of the commander's hurt since the last frame is an
+alert there: the black button twice takes the camera to it */
+static void command_alerts_update(
+	void)
+{
+	short squad_index;
+
+	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+	{
+		struct command_squad *squad = &command_globals.squads[squad_index];
+		real vitality = 0.f;
+		short index;
+
+		if (!squad->used)
+			continue;
+		for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+		{
+			struct unit_datum *unit = command_living_unit(squad->units[index]);
+
+			if (unit)
+				vitality += unit->object.body_vitality + unit->object.shield_vitality;
+		}
+		if (squad->side == _command_side_unsc && vitality + 0.001f < squad->last_vitality &&
+			system_milliseconds() - command_globals.alert_at > 2000)
+		{
+			long leader = command_squad_leader(squad);
+
+			if (leader != NONE)
+			{
+				object_get_origin(leader, &command_globals.alert);
+				command_globals.alert_valid = TRUE;
+				command_globals.alert_at = system_milliseconds();
+				platform_log("command: alert: squad %d under attack at %.2f %.2f %.2f", squad->number,
+					command_globals.alert.x, command_globals.alert.y, command_globals.alert.z);
+				command_notice(T("Squad %d under attack"), squad->number);
+			}
+		}
+		squad->last_vitality = vitality;
+	}
+}
+
 static void command_where(
 	void)
 {
@@ -1315,6 +1867,30 @@ static void command_where(
 		command_globals.pitch * 180.f / _pi, command_globals.distance, command_globals.cursor_valid ? "on" : "off",
 		command_globals.cursor.x, command_globals.cursor.y, command_globals.cursor.z,
 		command_squad_selected() ? "a squad chosen" : "no squad chosen");
+	/* (the screen: its windows, the cursor where the screen shows it, and
+the line through the screen's middle) */
+	if (command_globals.cursor_valid)
+	{
+		real_point2d screen = { 0.f, 0.f };
+		real_point2d middle;
+		real_point3d origin;
+		real_vector3d direction;
+		struct render_camera const *camera = &command_globals.view_camera;
+		boolean shown = command_globals.view_valid &&
+			render_camera_world_to_screen(camera, &command_globals.view_frustum, &command_globals.cursor, &screen);
+
+		middle.x = 0.f;
+		middle.y = 0.f;
+		render_camera_screen_to_world(camera, &command_globals.view_frustum, &middle, &origin, &direction);
+		normalize3d(&direction);
+		platform_log("command: where: window %d %d %d %d, viewport %d %d %d %d, the cursor on the screen %s %.1f %.1f, "
+			"the middle's line %.2f %.2f %.2f along %.2f %.2f %.2f (the camera's %.2f %.2f %.2f)",
+			camera->window_bounds.x0, camera->window_bounds.y0, camera->window_bounds.x1,
+			camera->window_bounds.y1, camera->viewport_bounds.x0, camera->viewport_bounds.y0,
+			camera->viewport_bounds.x1, camera->viewport_bounds.y1, shown ? "at" : "off", screen.x, screen.y,
+			origin.x, origin.y, origin.z, direction.i, direction.j, direction.k, camera->forward.i,
+			camera->forward.j, camera->forward.k);
+	}
 	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
 	{
 		struct command_squad *squad = &command_globals.squads[squad_index];
@@ -1532,8 +2108,7 @@ boolean command_command(
 		{
 			if (command_globals.squads[squad_index].used && command_globals.squads[squad_index].number == number)
 			{
-				command_globals.selected = squad_index;
-				platform_log("command: squad %d chosen", number);
+				command_selection_set(1UL << squad_index, "by the console");
 				return TRUE;
 			}
 		}
@@ -1558,7 +2133,7 @@ boolean command_command(
 			return FALSE;
 		ground = point;
 		command_ground(&point, &ground, &surface_index);
-		command_squad_order(squad, _command_order_move, &ground, surface_index, NONE);
+		command_order_at(&ground, surface_index, NONE);
 		return TRUE;
 	}
 	if (!strcmp(word, "attack"))
@@ -1604,7 +2179,7 @@ boolean command_command(
 			for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
 			{
 				if (command_globals.squads[squad_index].used && command_globals.squads[squad_index].number == number)
-					command_globals.selected = squad_index;
+					command_selection_set(1UL << squad_index, "by the console");
 			}
 		}
 		command_drop_in();
@@ -1636,6 +2211,43 @@ boolean command_command(
 		platform_log("command: camera over %.2f %.2f %.2f, yaw %.0f, distance %.1f, pitch %.0f", command_globals.focus.x,
 			command_globals.focus.y, command_globals.focus.z, yaw, command_globals.distance,
 			command_globals.pitch * 180.f / _pi);
+		return TRUE;
+	}
+	/* (tests: the mouse's pointer, as ui_widget.c hands it: "mouse x y",
+	"lclick x y", "rclick x y", "drag x0 y0 x1 y1", the menus' 640x480) */
+	if (!strcmp(word, "mouse") || !strcmp(word, "lclick") || !strcmp(word, "rclick") || !strcmp(word, "drag"))
+	{
+		struct halo_ui_pointer pointer;
+		int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+		int read = sscanf(text, "%d %d %d %d", &x0, &y0, &x1, &y1);
+
+		if (read < 2 || (!strcmp(word, "drag") && read < 4))
+			return FALSE;
+		/* ("mouse x y frames": held there that many frames) */
+		command_globals.test_pointer_frames = (short)(!strcmp(word, "mouse") && read >= 3 ? PIN(x1, 1, 900) : 2);
+		csmemset(&pointer, 0, sizeof(pointer));
+		pointer.x = pointer.click_x = (short)x0;
+		pointer.y = pointer.click_y = (short)y0;
+		pointer.moved = TRUE;
+		if (!strcmp(word, "rclick"))
+			pointer.right_clicks = 1;
+		if (!strcmp(word, "lclick") || !strcmp(word, "drag"))
+		{
+			pointer.left_clicks = 1;
+			pointer.held = TRUE;
+			command_pointer_take(&pointer, TRUE, TRUE);
+			pointer.left_clicks = 0;
+			pointer.held = FALSE;
+			if (!strcmp(word, "drag"))
+			{
+				pointer.x = (short)x1;
+				pointer.y = (short)y1;
+			}
+		}
+		command_pointer_take(&pointer, TRUE, TRUE);
+		platform_log("command: %s at %d %d%s, the pointer at %.0f %.0f of the screen (%s)", word, x0, y0,
+			!strcmp(word, "drag") ? " to the second point" : "", command_globals.pointer_x, command_globals.pointer_y,
+			command_globals.pointer_valid ? "taken" : "not taken: not the keyboard's view");
 		return TRUE;
 	}
 	if (!strcmp(word, "press"))
@@ -1681,6 +2293,7 @@ boolean command_camera_input(
 	real speed;
 	real pan_i;
 	real pan_j;
+	real turn;
 	real_vector3d forward;
 	real_point3d position;
 	real_point3d ground;
@@ -1694,46 +2307,51 @@ boolean command_camera_input(
 	}
 	csmemset(input, 0, sizeof(*input));
 	command_pad_get(&pad);
-	/* (the sticks: the focus along the ground, the camera about it) */
+	/* (the left stick: the focus along the ground, as fast as the camera is
+	high; the screen's edges under the pointer too) */
 	speed = command_globals.distance * COMMAND_PAN_RATE * seconds;
 	if (pad.down[_gamepad_analog_button_left_trigger] || (pad.keys & COMMAND_KEY_SHIFT))
 		speed *= COMMAND_PAN_FAST;
-	pan_i = pad.sticks[_gamepad_stick_left][1] * speed;
-	pan_j = -pad.sticks[_gamepad_stick_left][0] * speed;
+	pan_i = pad.sticks[_gamepad_stick_left][1];
+	pan_j = -pad.sticks[_gamepad_stick_left][0];
+	command_edge_scroll(&pan_i, &pan_j);
+	pan_i = PIN(pan_i, -1.f, 1.f) * speed;
+	pan_j = PIN(pan_j, -1.f, 1.f) * speed;
 	yaw_cos = (real)cos(command_globals.yaw);
 	yaw_sin = (real)sin(command_globals.yaw);
 	command_globals.focus.x += yaw_cos * pan_i - yaw_sin * pan_j;
 	command_globals.focus.y += yaw_sin * pan_i + yaw_cos * pan_j;
-	command_globals.yaw += -pad.sticks[_gamepad_stick_right][0] * COMMAND_TURN_RATE * seconds + pad.look_yaw;
-	command_globals.pitch = PIN(command_globals.pitch + pad.look_pitch, COMMAND_PITCH_MINIMUM, COMMAND_PITCH_MAXIMUM);
+	/* (the right stick: across turns the camera about the focus, up and
+	down brings it nearer and further; Q and E turn, the wheel zooms) */
+	turn = -pad.sticks[_gamepad_stick_right][0];
+	if (pad.keys & COMMAND_KEY_Q)
+		turn += 1.f;
+	if (pad.keys & COMMAND_KEY_E)
+		turn -= 1.f;
+	command_globals.yaw += PIN(turn, -1.f, 1.f) * COMMAND_TURN_RATE * seconds + pad.look_yaw;
 	command_globals.distance *= 1.f - pad.sticks[_gamepad_stick_right][1] * COMMAND_ZOOM_RATE * seconds;
 	if (pad.keys & COMMAND_KEY_WHEEL)
 		command_globals.distance *= 1.f - pad.wheel * COMMAND_WHEEL_ZOOM;
 	command_globals.distance = PIN(command_globals.distance, COMMAND_DISTANCE_MINIMUM, COMMAND_DISTANCE_MAXIMUM);
-	/* (the focus on the ground under it, eased: a hill does not jolt the
-	camera) */
-	if (command_ground(&command_globals.focus, &ground, NULL))
+	/* (the focus on the ground under it - the top of what is there, a base's
+	roof over its floor -, eased: a hill does not jolt the camera) */
+	if (command_ground_top(&command_globals.focus, &ground))
 	{
 		real ease = command_globals.camera_jump ? 1.f : PIN(seconds * 6.f, 0.f, 1.f);
 
 		command_globals.focus.z += (ground.z - command_globals.focus.z) * ease;
 	}
-	/* (the flying camera given what takes it from where it was put last to
-	the pose wanted: its yaw and pitch added, its move along its new yaw) */
-	yaw_cos = (real)cos(command_globals.yaw);
-	yaw_sin = (real)sin(command_globals.yaw);
-	forward.i = (real)(cos(command_globals.pitch) * yaw_cos);
-	forward.j = (real)(cos(command_globals.pitch) * yaw_sin);
-	forward.k = (real)sin(command_globals.pitch);
-	position.x = command_globals.focus.x - forward.i * command_globals.distance;
-	position.y = command_globals.focus.y - forward.j * command_globals.distance;
-	position.z = command_globals.focus.z - forward.k * command_globals.distance;
+	command_camera_pose(seconds, &position, &forward);
 	if (command_globals.camera_jump)
 	{
 		command_globals.camera_jump = FALSE;
 		command_camera_place();
 		return TRUE;
 	}
+	/* (the flying camera given what takes it from where it was put last to
+	the pose wanted: its yaw and pitch added, its move along its new yaw) */
+	yaw_cos = (real)cos(command_globals.yaw);
+	yaw_sin = (real)sin(command_globals.yaw);
 	input->facing_delta.yaw = command_globals.yaw - command_globals.camera_yaw;
 	input->facing_delta.pitch = command_globals.pitch - command_globals.camera_pitch;
 	dx = position.x - command_globals.camera_position.x;
@@ -1754,6 +2372,7 @@ void command_update(
 	struct command_pad pad;
 	boolean pressed[NUMBER_OF_GAMEPAD_BUTTONS];
 	boolean toggle_pressed;
+	unsigned long keys_pressed;
 	short button;
 	long player_index;
 
@@ -1788,6 +2407,8 @@ void command_update(
 	}
 	toggle_pressed = pad.toggle && !command_globals.toggle_was_down;
 	command_globals.toggle_was_down = pad.toggle;
+	keys_pressed = pad.keys & ~command_globals.keys_was_down;
+	command_globals.keys_was_down = pad.keys;
 
 	/* (in a unit: the combo leaves it; its death leaves it too) */
 	if (command_globals.possessed_unit_index != NONE)
@@ -1809,6 +2430,7 @@ void command_update(
 		else if (toggle_pressed)
 			command_leave("the combo");
 		command_squads_update();
+		command_alerts_update();
 		return;
 	}
 	/* (the player respawned: the new unit hidden as the last was) */
@@ -1825,12 +2447,42 @@ void command_update(
 	if (!command_globals.camera_placed)
 		command_view_begin();
 	command_cursor_update();
+	/* (A: a tap chooses the squad at the cursor; held, a circle grows about
+	the cursor and every squad in it is chosen as it is let go) */
 	if (pressed[_gamepad_analog_button_a])
-		command_select_at_cursor();
-	if (pressed[_gamepad_binary_button_dpad_right])
-		command_select_step(1);
-	if (pressed[_gamepad_binary_button_dpad_left])
-		command_select_step(-1);
+	{
+		command_globals.sweep_down = TRUE;
+		command_globals.sweep_since = system_milliseconds();
+		command_globals.sweep_radius = 0.f;
+	}
+	if (command_globals.sweep_down)
+	{
+		unsigned long held = system_milliseconds() - command_globals.sweep_since;
+
+		command_globals.sweep_radius = held < COMMAND_SWEEP_MILLISECONDS ? 0.f :
+			MIN(COMMAND_SWEEP_RADIUS_MAXIMUM, COMMAND_SWEEP_RADIUS_MINIMUM +
+				COMMAND_SWEEP_RADIUS_RATE * (real)(held - COMMAND_SWEEP_MILLISECONDS) / 1000.f);
+		if (!pad.down[_gamepad_analog_button_a])
+		{
+			command_globals.sweep_down = FALSE;
+			if (command_globals.sweep_radius > 0.f && command_globals.cursor_valid)
+			{
+				platform_log("command: sweep of %.1f wu about %.2f %.2f", command_globals.sweep_radius, command_globals.cursor.x,
+					command_globals.cursor.y);
+				command_selection_set(command_squads_near(&command_globals.cursor, command_globals.sweep_radius, FALSE),
+					"by the sweep");
+			}
+			else
+				command_select_at_cursor();
+			command_globals.sweep_radius = 0.f;
+		}
+	}
+	if (pressed[_gamepad_analog_button_white] || (keys_pressed & COMMAND_KEY_CTRL_A))
+		command_select_all();
+	if (pressed[_gamepad_analog_button_black] || (keys_pressed & COMMAND_KEY_B))
+		command_jump_button();
+	if (keys_pressed & COMMAND_KEY_H)
+		command_hold_here();
 	if (pressed[_gamepad_analog_button_right_trigger])
 		command_order_at_cursor();
 	if (pressed[_gamepad_analog_button_x])
@@ -1847,6 +2499,7 @@ void command_update(
 	else if (pressed[_gamepad_analog_button_y])
 		command_drop_in();
 	command_squads_update();
+	command_alerts_update();
 }
 
 /* how near an attacker closes before it fights as it will: its variant's
@@ -1933,19 +2586,19 @@ static char const *command_controls_hint(
 	void)
 {
 #ifdef HALO_VITA
-	return T("Select + D-pad up: drop in   Cross: squad   R: move / attack   Square: hold");
+	return T("Select + D-pad up: drop in   Cross: choose   R: order   Square: hold");
 #elif defined(COMMAND_BUTTON_ICONS)
 	switch (halo_button_icons_shown())
 	{
 	case _halo_button_icons_playstation:
-		return T("Share + R3: drop in   Cross: squad   R2: move / attack   Square: hold");
+		return T("Share + R3: drop in   Cross: choose   R2: order   Square: hold");
 	case _halo_button_icons_keyboard:
-		return T("Tab: drop in   Space: squad   Left button: move / attack   E: hold");
+		return T("Tab: drop in   Left click: choose   Right click: order   H: hold");
 	default:
-		return T("Back + right stick click: drop in   A: squad   RT: move / attack   X: hold");
+		return T("Back + right stick click: drop in   A: choose   RT: order   X: hold");
 	}
 #else
-	return T("Back + right stick click: drop in   A: squad   RT: move / attack   X: hold");
+	return T("Back + right stick click: drop in   A: choose   RT: order   X: hold");
 #endif
 }
 
@@ -1953,31 +2606,31 @@ char const *command_controls_text(
 	void)
 {
 #ifdef HALO_VITA
-	return T("Drop into the squad's unit (none chosen: your\nown), and back: Select + D-pad up.\n"
-		"Move the view: left stick. Faster: hold L.\nTurn: right stick across. Zoom: up and down.\n"
-		"Squad nearest the cursor: Cross.\nNext, last squad: D-pad right, left.\n"
-		"Move there, or attack the enemy there: R.\nHold where it stands: Square.");
+	return T("In and out of first person: Select + D-pad up.\nMove the view: left stick (faster: hold L).\n"
+		"Turn: right stick across. Zoom: up and down.\nChoose the squad at the cursor: Cross.\n"
+		"Hold Cross: a circle of squads.\nAll your squads: D-pad right.\nYour base: D-pad left (twice: the last alert).\n"
+		"Order there (move, or attack): R.\nHold where they stand: Square.");
 #elif defined(COMMAND_BUTTON_ICONS)
 	switch (halo_button_icons_shown())
 	{
 	case _halo_button_icons_playstation:
-		return T("Drop into the squad's unit (none chosen: your\nown), and back: Share + R3.\n"
-			"Move the view: left stick. Faster: hold L2.\nTurn: right stick across. Zoom: up and down.\n"
-			"Squad nearest the cursor: Cross.\nNext, last squad: D-pad right, left.\n"
-			"Move there, or attack the enemy there: R2.\nHold where it stands: Square.");
+		return T("In and out of first person: Share + R3.\nMove the view: left stick (faster: hold L2).\n"
+			"Turn: right stick across. Zoom: up and down.\nChoose the squad at the cursor: Cross.\n"
+			"Hold Cross: a circle of squads.\nAll your squads: L1.\nYour base: R1 (twice: the last alert).\n"
+			"Order there (move, or attack): R2.\nHold where they stand: Square.");
 	case _halo_button_icons_keyboard:
-		return T("Drop into the squad's unit (none chosen: your\nown), and back: Tab.\n"
-			"Move the view: W A S D. Faster: Shift.\nTurn: mouse across. Zoom: wheel. Tilt: mouse.\n"
-			"Squad nearest the cursor: Space.\nNext, last squad: right, left arrow.\n"
-			"Move there, or attack the enemy there: left button.\nHold where it stands: E.");
+		return T("In and out of first person: Tab.\nMove the view: W A S D, or the screen's edges.\n"
+			"Faster: Shift. Turn: Q, E. Zoom: the wheel.\nChoose: left click, or drag a box.\n"
+			"All your squads: Ctrl + A.\nYour base: B (twice: the last alert).\n"
+			"Order there (move, or attack): right click.\nHold where they stand: H.");
 	default:
 		break;
 	}
 #endif
-	return T("Drop into the squad's unit (none chosen: your\nown), and back: Back + right stick click.\n"
-		"Move the view: left stick. Faster: hold LT.\nTurn: right stick across. Zoom: up and down.\n"
-		"Squad nearest the cursor: A.\nNext, last squad: D-pad right, left.\n"
-		"Move there, or attack the enemy there: RT.\nHold where it stands: X.");
+	return T("In and out of first person: Back + right stick click.\nMove the view: left stick (faster: hold LT).\n"
+		"Turn: right stick across. Zoom: up and down.\nChoose the squad at the cursor: A.\n"
+		"Hold A: a circle of squads.\nAll your squads: LB.\nYour base: RB (twice: the last alert).\n"
+		"Order there (move, or attack): RT.\nHold where they stand: X.");
 }
 
 static char const *command_leave_hint(
@@ -1998,6 +2651,171 @@ static char const *command_leave_hint(
 #else
 	return T("Back + right stick click: back to command");
 #endif
+}
+
+/* ---- the rings on the ground (render.c, each window, after the objects:
+command_render_world): under each unit of the commander's squads (the
+chosen ones bright), the enemy's, the cursor, the sweep's circle, the
+squads chosen's orders' points; flat, blended, a little over the ground,
+as Forge's markers are drawn */
+
+#define COMMAND_RING_SIDES 16
+#define COMMAND_RING_VERTICES 9000
+#define COMMAND_RING_LIFT 0.1f
+
+struct command_ring_vertex
+{
+	real_point3d point;
+	unsigned long color;
+};
+
+static unsigned long command_color(
+	real red,
+	real green,
+	real blue,
+	real alpha)
+{
+	return ((unsigned long)(PIN(alpha, 0.f, 1.f) * 255.f + 0.5f) << 24) |
+		((unsigned long)(PIN(red, 0.f, 1.f) * 255.f + 0.5f) << 16) |
+		((unsigned long)(PIN(green, 0.f, 1.f) * 255.f + 0.5f) << 8) |
+		(unsigned long)(PIN(blue, 0.f, 1.f) * 255.f + 0.5f);
+}
+
+/* a ring's point's height: on the ground under it, as a slope or a step
+has it (not the centre's: a flat ring on a hill was half in it), within
+reach of the centre's height */
+static real command_ring_height(
+	real_point3d const *center,
+	real_point3d const *point,
+	real radius)
+{
+	struct collision_result collision;
+	real_point3d start = *point;
+	real reach = 1.5f + radius * 0.6f;
+	real_vector3d down = { 0.f, 0.f, 0.f };
+
+	start.z = center->z + reach;
+	down.k = -2.f * reach;
+	if (radius > 0.f && collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+			&start, &down, NONE, &collision))
+	{
+		return collision.point.z;
+	}
+	return center->z;
+}
+
+static void command_ring(
+	struct command_ring_vertex *vertices,
+	long *count,
+	real_point3d const *center,
+	real inner,
+	real outer,
+	unsigned long color)
+{
+	short side;
+
+	for (side = 0; side < COMMAND_RING_SIDES && *count + 6 <= COMMAND_RING_VERTICES; side++)
+	{
+		real angle0 = (real)side * (real)(2.0 * 3.14159265358979) / (real)COMMAND_RING_SIDES;
+		real angle1 = (real)(side + 1) * (real)(2.0 * 3.14159265358979) / (real)COMMAND_RING_SIDES;
+		real_point3d corners[4];
+		short corner;
+		static short const order[6] = { 0, 2, 3, 0, 3, 1 };
+
+		for (corner = 0; corner < 4; corner++)
+		{
+			real angle = corner & 1 ? angle1 : angle0;
+			real radius = corner & 2 ? outer : inner;
+
+			corners[corner] = *center;
+			corners[corner].x += (real)cos(angle) * radius;
+			corners[corner].y += (real)sin(angle) * radius;
+			corners[corner].z = command_ring_height(center, &corners[corner], radius) + COMMAND_RING_LIFT;
+		}
+		for (corner = 0; corner < 6; corner++)
+		{
+			vertices[*count].point = corners[order[corner]];
+			vertices[(*count)++].color = color;
+		}
+	}
+}
+
+void command_render_world(
+	void)
+{
+	static struct command_ring_vertex vertices[COMMAND_RING_VERTICES];
+	long count = 0;
+	short squad_index;
+	long buffer;
+
+	if (!command_globals.active || command_globals.possessed_unit_index != NONE || !command_globals.camera_placed)
+		return;
+	/* (the view drawn, kept for the pointer's picks between frames: the
+	render's camera is another outside its drawing) */
+	command_globals.view_camera = render.camera;
+	command_globals.view_frustum = render.frustum;
+	command_globals.view_valid = TRUE;
+	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+	{
+		struct command_squad const *squad = &command_globals.squads[squad_index];
+		boolean mine = squad->used && squad->side == _command_side_unsc;
+		boolean chosen = mine && command_squad_is_selected(squad);
+		unsigned long color = !mine ? command_color(0.95f, 0.30f, 0.25f, 0.55f) :
+			chosen ? command_color(0.55f, 1.f, 0.65f, 0.95f) : command_color(0.45f, 0.75f, 1.f, 0.5f);
+		short index;
+
+		if (!squad->used)
+			continue;
+		for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+		{
+			real_point3d origin;
+
+			if (!command_living_unit(squad->units[index]))
+				continue;
+			object_get_origin(squad->units[index], &origin);
+			command_ring(vertices, &count, &origin, chosen ? 0.55f : 0.6f, 0.75f, color);
+		}
+		/* (a chosen squad's order's point: a small ring) */
+		if (chosen && (squad->order == _command_order_move || squad->order == _command_order_attack))
+		{
+			command_ring(vertices, &count, &squad->point, 0.9f, 1.1f, squad->order == _command_order_attack ?
+				command_color(1.f, 0.45f, 0.3f, 0.85f) : command_color(0.55f, 1.f, 0.65f, 0.85f));
+		}
+	}
+	/* (the cursor, and the sweep's circle about it) */
+	if (command_globals.cursor_valid && !command_globals.pointer_valid)
+	{
+		command_ring(vertices, &count, &command_globals.cursor, 1.0f, 1.25f, command_color(1.f, 1.f, 1.f, 0.85f));
+		command_ring(vertices, &count, &command_globals.cursor, 0.f, 0.18f, command_color(1.f, 1.f, 1.f, 0.85f));
+	}
+	if (command_globals.sweep_radius > 0.f && command_globals.cursor_valid)
+	{
+		command_ring(vertices, &count, &command_globals.cursor, command_globals.sweep_radius - 0.2f, command_globals.sweep_radius,
+			command_color(0.55f, 1.f, 0.65f, 0.8f));
+		command_ring(vertices, &count, &command_globals.cursor, 0.f, command_globals.sweep_radius - 0.2f,
+			command_color(0.55f, 1.f, 0.65f, 0.12f));
+	}
+	if (count < 3)
+		return;
+	buffer = rasterizer_dynamic_vertices_new(_rasterizer_vertex_type_debug, count);
+	if (buffer == NONE)
+		return;
+	{
+		void *locked;
+
+		rasterizer_globals.current_lock_operation = _rasterizer_lock_debug;
+		locked = rasterizer_dynamic_vertices_lock(buffer);
+		if (locked)
+		{
+			csmemcpy(locked, vertices, (size_t)count * sizeof(vertices[0]));
+			rasterizer_dynamic_vertices_unlock(buffer);
+			rasterizer_debug_drawing_begin(FALSE);
+			rasterizer_draw_dynamic_vertices(0, count / 3, buffer, 3);
+			rasterizer_debug_drawing_end();
+		}
+		rasterizer_globals.current_lock_operation = _rasterizer_lock_none;
+	}
+	rasterizer_dynamic_vertices_delete(buffer);
 }
 
 static void command_draw_line(
@@ -2076,7 +2894,7 @@ void command_draw(
 			T(command_order_names[squad->order]));
 		bounds.y0 = bounds.y1;
 		bounds.y1 = (short)(bounds.y0 + height);
-		if (squad == selected)
+		if (command_squad_is_selected(squad))
 			command_draw_line(font_index, &bounds, 0, 0.95f, 0.62f, 0.30f, line);
 		else
 			command_draw_line(font_index, &bounds, 0, 0.62f, 0.71f, 0.80f, line);
@@ -2119,7 +2937,7 @@ void command_draw(
 			bounds.y1 = y;
 			if (squad->side != _command_side_unsc)
 				command_draw_line(font_index, &bounds, 2, 0.95f, 0.35f, 0.30f, line);
-			else if (squad == selected)
+			else if (command_squad_is_selected(squad))
 				command_draw_line(font_index, &bounds, 2, 0.95f, 0.62f, 0.30f, line);
 			else
 				command_draw_line(font_index, &bounds, 2, 0.47f, 0.84f, 1.f, line);
@@ -2149,11 +2967,27 @@ void command_draw(
 			command_draw_line(font_index, &bounds, 2, 0.95f, 0.62f, 0.30f, "x");
 		}
 	}
-	/* the cursor */
-	bounds = window;
-	bounds.y0 = (short)((window.y0 + window.y1) / 2 - height / 2);
-	bounds.y1 = (short)(bounds.y0 + height);
-	command_draw_line(font_index, &bounds, 2, 0.85f, 0.9f, 0.95f, "( + )");
+	/* (the pointer's drag: its box's corners) */
+	if (command_globals.drag_down && command_globals.pointer_valid &&
+		(fabs(command_globals.pointer_x - command_globals.drag_x) > COMMAND_DRAG_PIXELS ||
+			fabs(command_globals.pointer_y - command_globals.drag_y) > COMMAND_DRAG_PIXELS))
+	{
+		real xs[2] = { command_globals.drag_x, command_globals.pointer_x };
+		real ys[2] = { command_globals.drag_y, command_globals.pointer_y };
+		short corner;
+
+		for (corner = 0; corner < 4; corner++)
+		{
+			short x = (short)(xs[corner & 1] - render.camera.viewport_bounds.x0);
+			short y = (short)(ys[corner >> 1] - render.camera.viewport_bounds.y0);
+
+			bounds.x0 = (short)(x - 20);
+			bounds.x1 = (short)(x + 20);
+			bounds.y0 = (short)(y - height / 2);
+			bounds.y1 = (short)(bounds.y0 + height);
+			command_draw_line(font_index, &bounds, 2, 0.55f, 1.f, 0.65f, "+");
+		}
+	}
 	/* the controls, at the foot */
 	bounds = window;
 	bounds.x0 = (short)(window.x0 + 24);
