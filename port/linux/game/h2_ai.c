@@ -2234,6 +2234,7 @@ static struct
 	long placed, killed_seen, command_scripts_run, command_scripts_waiting_max, orders_set, orders_unknown;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
 	long turrets_deployed, script_grenades, units_attached, follow_updates, player_vehicle_boardings;
+	long actor_index_counts, actor_index_actions; /* (calls naming one actor: ai_index_names_actor) */
 	/* (HALO_H2_AI_STUCK: actors on foot that mean to move and do not, by place) */
 	struct { real_point3d at; long time; short stuck; } stuck_watch[RT_MAXIMUM_ACTORS];
 	struct { short x, y, z; long seconds; short bsp; short action; char what[24]; char blocked[24]; real_point3d to; } stuck_places[64];
@@ -2927,11 +2928,11 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 		stuck_report();
 	if (rt.loaded)
 		platform_log("h2 ai: %s left: %ld squads placed, %ld died (%ld by players, %ld by the AI), players killed %ld, %ld command scripts run, %ld orders given (%ld unknown), %ld orders ended, "
-			"cs_go_to %ld arrived %ld timed out; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard",
+			"cs_go_to %ld arrived %ld timed out; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard; one-actor ai indices: %ld counts, %ld actions",
 			rt.map_name, rt.placed, rt.deaths, rt.kills_by_player, rt.kills_by_ai, rt.player_deaths,
 			rt.command_scripts_run, rt.orders_set, rt.orders_unknown,
 			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
-			rt_dialogue.played, rt_dialogue.not_played);
+			rt_dialogue.played, rt_dialogue.not_played, rt.actor_index_counts, rt.actor_index_actions);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
 	variants_dispose();
@@ -3704,13 +3705,31 @@ static short actors_of(long ai_index, long *out, short room)
 				short location = (short)(ai_index & 0xFFFF);
 				long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.actor_index);
 
-				if (absolute >= RT_MAXIMUM_ACTORS || rt.actor_location[absolute] != location)
+				if (absolute >= RT_MAXIMUM_ACTORS || rt.actor_location[absolute] != location || !actor_alive(iterator.actor_index))
 					continue;
 			}
 			out[count++] = iterator.actor_index;
+			/* (a starting location names one actor: the first of its squad's
+			placed there - halo2-decompiled unknown_272b70.cpp 0x272b70; a dead
+			one's actor is gone in Halo 2, so it names none) */
+			if (type == 3)
+				return count;
 		}
 	}
 	return count;
+}
+
+/* whether an ai index names one actor, not squads: an actor (Halo 2's type
+2 - ai_current_actor, object_get_ai's) or a starting location (type 3,
+"squad/name"). halo2-decompiled unknown_272b70.cpp: the counts (0x273f30,
+0x274090), ai_erase (0x2736c0), ai_kill (0x273670), ai_vehicle_exit
+(0x274da0) and ai_migrate (0x274140) act on that actor alone; ai_spawn_count's
+squad walk (0x275d70) finds no squad in it */
+static boolean ai_index_names_actor(long ai_index)
+{
+	unsigned long type = (unsigned long)ai_index >> 30;
+
+	return ai_index != NONE && ai_index != RT_AI_CURRENT_SQUAD && (type == 2 || type == 3);
 }
 
 static short player_units(long *out, short room);
@@ -4223,6 +4242,45 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 
 	if (!a)
 		return;
+	/* (one actor: halo2-decompiled unknown_272b70.cpp 0x273f30 - 1 if the
+	actor is there (each count), its unit's body vitality the strength, the
+	fraction 1/1; 0x274090 - fighting 1 if it fights; 0x275d70 - no squad,
+	no spawn count) */
+	if (ai_index_names_actor(a[0]))
+	{
+		long actor_index;
+		short n = actors_of(a[0], &actor_index, 1);
+		struct actor_datum *actor = n ? actor_get(actor_index) : NULL;
+
+		if (!strcmp(name, "ai_strength"))
+			result = value_real(actor && actor->meta.unit_index != NONE ? object_get(actor->meta.unit_index)->object.body_vitality : 0.0f);
+		else if (!strcmp(name, "ai_living_fraction"))
+			result = value_real(n ? 1.0f : 0.0f);
+		else if (!strcmp(name, "ai_spawn_count"))
+			result = value_short(0);
+		else if (!strcmp(name, "ai_fighting_count"))
+			result = value_short(actor && actor->state.action == _actor_action_fight ? 1 : 0);
+		else
+			result = value_short(n);
+		rt.actor_index_counts++;
+		/* (the log: this and what the squad's whole count is - what this
+		returned before) */
+		if (getenv("HALO_H2_AI_INDEX_LOG"))
+		{
+			short whole = 0;
+
+			squad_count = squads_of(a[0], squads, MAXIMUM_SQUADS);
+			for (i = 0; i < squad_count; i++)
+			{
+				if (squad_reference(squads[i]) != NONE)
+					whole += ai_scripting_living_count(squad_reference(squads[i]));
+			}
+			platform_log("h2 ai index: %s %s %lx -> %d actor (the squad's living %d)", name,
+				squads_of(a[0], squads, 1) ? rt.squads[squads[0]].name : "?", (unsigned long)a[0], (int)n, (int)whole);
+		}
+		hs_return(thread_index, result);
+		return;
+	}
 	squad_count = squads_of(a[0], squads, MAXIMUM_SQUADS);
 	for (i = 0; i < squad_count; i++)
 	{
@@ -4293,6 +4351,41 @@ H2_ALIGN static void ai_each_evaluate(short function_index, long thread_index, b
 
 	if (!a)
 		return;
+	/* (one actor - a starting location, ai_current_actor: that actor alone,
+	halo2-decompiled unknown_272b70.cpp: ai_erase 0x2736c0 (its actor and
+	unit), ai_kill / ai_kill_silent 0x273670, ai_vehicle_exit 0x274da0 (unit
+	request 0x1d: out of its seat), ai_braindead 0x274e70 (per actor). Halo
+	2's ai_renew, ai_set_blind / _deaf and ai_force_active are per actor too;
+	this engine keeps those per encounter (= squad): none of the campaign's
+	calls names a starting location) */
+	if (ai_index_names_actor(a[0]) &&
+		(!strcmp(name, "ai_erase") || !strcmp(name, "ai_kill") || !strcmp(name, "ai_kill_silent") ||
+		!strcmp(name, "ai_vehicle_exit") || (!strcmp(name, "ai_braindead") && count > 1)))
+	{
+		long actor_index;
+
+		if (actors_of(a[0], &actor_index, 1))
+		{
+			struct actor_datum *actor = actor_get(actor_index);
+
+			if (!strcmp(name, "ai_erase"))
+				actor_erase(actor_index, FALSE);
+			else if (!strcmp(name, "ai_kill") || !strcmp(name, "ai_kill_silent"))
+				actor_kill(actor_index, !strcmp(name, "ai_kill_silent"), FALSE);
+			else if (!strcmp(name, "ai_vehicle_exit"))
+			{
+				if (actor->input.vehicle_index != NONE && actor->meta.unit_index != NONE)
+					unit_try_and_exit_seat(actor->meta.unit_index);
+			}
+			else
+				actor_braindead(actor_index, argument_boolean(a[1]));
+			rt.actor_index_actions++;
+			if (getenv("HALO_H2_AI_INDEX_LOG"))
+				platform_log("h2 ai index: %s %lx -> one actor", name, (unsigned long)a[0]);
+		}
+		hs_return(thread_index, 0);
+		return;
+	}
 	squad_count = squads_of(a[0], squads, MAXIMUM_SQUADS);
 	for (i = 0; i < squad_count; i++)
 	{
@@ -4407,6 +4500,23 @@ H2_ALIGN static void ai_migrate_evaluate(short function_index, long thread_index
 	{
 		long target = squad_reference(targets[0]);
 
+		/* (one actor - a starting location: that actor's unit alone,
+		halo2-decompiled unknown_272b70.cpp 0x274140 - its actor iterator names
+		the one actor) */
+		if (ai_index_names_actor(a[0]))
+		{
+			long actor_index, list;
+
+			if (actors_of(a[0], &actor_index, 1) && actor_get(actor_index)->meta.unit_index != NONE &&
+				(list = object_list_new()) != NONE)
+			{
+				object_list_add(list, actor_get(actor_index)->meta.unit_index);
+				ai_scripting_migrate_by_unit(list, target);
+				rt.actor_index_actions++;
+			}
+			hs_return(thread_index, 0);
+			return;
+		}
 		squad_count = squads_of(a[0], squads, MAXIMUM_SQUADS);
 		for (i = 0; i < squad_count; i++)
 		{
