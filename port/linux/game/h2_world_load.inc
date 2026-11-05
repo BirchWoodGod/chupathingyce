@@ -1425,19 +1425,12 @@ H2_ALIGN static boolean world_level_replay(struct build *build, long bsp, char *
 	return TRUE;
 }
 
-H2_ALIGN static void world_load_body(char const *maps_directory, char const *name, long bsp, unsigned char *room,
-	unsigned long room_size)
+/* the last level's world let go: its groups' copies, collision, buffers
+(the side blocks are kept, as the texture streaming's are) */
+H2_ALIGN static void world_last_free(void)
 {
-	struct h2_level_build_result result;
-	struct build *build;
-	char why[H2_CACHE_WHY_SIZE];
 	long i;
-	boolean ok;
-	unsigned long collision_used = 0;
-	unsigned long long started, mark;
 
-	/* (the last level's: its groups' copies; the side blocks are kept, as
-	the texture streaming's are) */
 	for (i = 0; i < h2_world.group_count; i++)
 	{
 		struct h2_world_group *g = &h2_world.groups[i];
@@ -1473,6 +1466,20 @@ H2_ALIGN static void world_load_body(char const *maps_directory, char const *nam
 	/* (the decals' boxes of its triangles: h2_world_triangles_near) */
 	world_boxes_forget();
 	memset(&h2_world, 0, sizeof(h2_world));
+}
+
+H2_ALIGN static void world_load_body(char const *maps_directory, char const *name, long bsp, unsigned char *room,
+	unsigned long room_size)
+{
+	struct h2_level_build_result result;
+	struct build *build;
+	char why[H2_CACHE_WHY_SIZE];
+	long i;
+	boolean ok;
+	unsigned long collision_used = 0;
+	unsigned long long started, mark;
+
+	world_last_free();
 	if (!h2_world_enabled() || !maps_directory)
 		return;
 #if defined(HALO_VITA)
@@ -1721,6 +1728,18 @@ last: read as the level is first drawn - a level is resolved more than once
 static char world_maps_directory[512];
 static char world_level[64];
 static long world_bsp = -1;
+
+/* (the map's unload, cache_files.c) the level's world let go now, not at
+the next level's read: what it holds in the build's heap - 8-11 MB on
+03a - is the next make's room (03b's make after 03a peaked 29 MB over a
+fresh start's on Vita3K) */
+void h2_world_unloaded(void)
+{
+	world_last_free();
+	world_level[0] = 0;
+	world_bsp = -1;
+}
+
 
 void h2_world_level_resolved(char const *maps_directory, char const *name)
 {

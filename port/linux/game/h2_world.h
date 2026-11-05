@@ -63,6 +63,10 @@ boolean h2_world_enabled(void);
 /* a Halo 2 level resolved (h2_level.c): its world read from the map */
 void h2_world_level_resolved(char const *maps_directory, char const *name);
 
+/* (the map's unload, cache_files.c) the level's world let go: its buffers
+and the build heap's room it held, for the next level's make */
+void h2_world_unloaded(void);
+
 struct scenario_structure_bsp_reference;
 
 /* (cache_files.c) the room a structure BSP of a Halo 2 level built with
