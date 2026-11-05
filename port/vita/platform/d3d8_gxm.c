@@ -276,7 +276,13 @@ int halo_ui_pointer_update(int menus_active, struct halo_ui_pointer *pointer)
 	int count, tap, moved;
 	short x, y;
 
-	vita_menus_active = menus_active != 0;
+	/* (and while Halo 2's own menus are up, which have no pointer here:
+	the D-pad the menus' - h2_menu.c h2_menu_drawn_recently) */
+	{
+		extern boolean h2_menu_drawn_recently(void);
+
+		vita_menus_active = menus_active != 0 || h2_menu_drawn_recently();
+	}
 	if (!menus_active || vita_settings_panel_open())
 	{
 		memset(&touch, 0, sizeof(touch));

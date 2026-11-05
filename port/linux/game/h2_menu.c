@@ -4957,6 +4957,16 @@ int h2_menu_postgame_draw(void)
 
 /* (ui_widget.c) whether this menu has the pointer: it is on the screen. The
 Vita's touch screen would come through this same path: off there for now */
+/* (the Vita's pad, d3d8_gxm.c halo_ui_pointer_update) whether Halo 2's own
+menus - the main menu, the lobby, the pause menu - were drawn just now: the
+pad then has the menus' fixed layout, its D-pad the D-pad, as Halo 2's menus
+take it with the stick (insider.5 tester: only the stick moved in them, the
+D-pad being play's stick clicks there) */
+boolean h2_menu_drawn_recently(void)
+{
+	return h2_menu_pointer.drawn != 0 && (long)(system_milliseconds() - h2_menu_pointer.drawn) < H2_MENU_POINTER_DRAWN_MS;
+}
+
 boolean h2_menu_pointer_wanted(void)
 {
 #ifdef HALO_VITA
