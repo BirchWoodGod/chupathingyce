@@ -7426,6 +7426,9 @@ static void main_test_commands_update(
 					area_of_effect_cause_damage(&damage, NONE);
 				}
 				object = object_get(target);
+				platform_log("test command: @blast velocity %.3f %.3f %.3f (%.3f wu/tick)", object->object.translational_velocity.i,
+					object->object.translational_velocity.j, object->object.translational_velocity.k,
+					magnitude3d(&object->object.translational_velocity));
 				platform_log("test command: @blast %s at %.2f from %08lx (%s): shield %.1f -> %.1f (took %.1f of %.1f), body %.1f -> %.1f (took %.1f of %.1f)",
 					tag_get_name(definition_index), distance, (unsigned long)target, tag_get_name(object->definition_index),
 					shield_before, object->object.shield_vitality * maximum_shield,
@@ -7586,6 +7589,16 @@ static void main_test_commands_update(
 					object->object.forward.i, object->object.forward.j, object->object.forward.k,
 					object->object.body_vitality, object->object.maximum_body_vitality, object->object.shield_vitality,
 					(unsigned)object->object.damage_flags);
+				{
+					extern real game_difficulty_get_team_value(short value_type, short team_index);
+
+					/* (the difficulty's scale of its vitality, as damage.c reads it,
+					and the team's value from the table) */
+					platform_log("test command:   maximum body %.2f shield %.2f as hit (difficulty %d: the team's vitality scale %.2f, shield %.2f)",
+						object_get_maximum_body_vitality(iterator.index, FALSE), object_get_maximum_shield_vitality(iterator.index, FALSE),
+						(int)game_difficulty_level_get(), game_difficulty_get_team_value(1, object->object.owner_team_index),
+						game_difficulty_get_team_value(2, object->object.owner_team_index));
+				}
 				{
 					struct object_definition *definition = object_definition_get(object->definition_index);
 
