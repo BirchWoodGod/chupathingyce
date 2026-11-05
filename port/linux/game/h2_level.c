@@ -456,6 +456,9 @@ struct bitmap
 	kind_plus1 0 none) */
 	struct derived_recipe recipe;
 	boolean derive_heavy;       /* (its making decoded a big source: kept in the level) */
+	boolean pixels_let_go;      /* (a direct level's derived one: its pixels freed once made, derived_pixels_let_go) */
+	unsigned char *tail_copy;   /* (and its smallest levels, 64 px and under, kept: made_tail_copy) */
+	unsigned long tail_bytes;
 };
 
 /* a Halo 2 decal tag made this engine's (decals_gather): Halo 2's decal
@@ -1392,6 +1395,8 @@ H2_ALIGN static boolean model_unspill(struct model_made *model)
 
 /* the selected structure BSP's materials' buffers put in the spill file
 (the build's state: the BSP just gathered) */
+H2_ALIGN static boolean world_from_map(void);
+
 H2_ALIGN static void materials_spill(struct material *materials, long count)
 {
 	long i;
@@ -1404,6 +1409,19 @@ H2_ALIGN static void materials_spill(struct material *materials, long count)
 
 		if (m->spilled)
 			continue;
+		/* (a world read from the map as the level loads: the BSP written is
+		a stub, which reads only the materials' counts - their bytes let go,
+		not spilled to come back whole for it: 03a's 148 materials were
+		16.6 MB at once, at the make's peak) */
+		if (world_from_map())
+		{
+			bytes_free(&m->vertices);
+			bytes_free(&m->lightmap_vertices);
+			bytes_free(&m->triangles);
+			bytes_free(&m->clusters);
+			bytes_free(&m->bounds);
+			continue;
+		}
 		if (!bytes_spill(&m->vertices, &m->spill[0]) || !bytes_spill(&m->lightmap_vertices, &m->spill[1]) ||
 			!bytes_spill(&m->triangles, &m->spill[2]) || !bytes_spill(&m->clusters, &m->spill[3]) ||
 			!bytes_spill(&m->bounds, &m->spill[4]))
@@ -19541,13 +19559,18 @@ H2_ALIGN static boolean direct_range_add(unsigned long offset, unsigned long siz
 	if (direct.range_count >= direct.range_capacity)
 	{
 		long capacity = direct.range_capacity ? 2 * direct.range_capacity : 1024;
-		struct direct_range *grown = realloc(direct.ranges, (size_t)capacity * sizeof(*grown));
+		/* (the C heap's: the list lasts the game, not the make) */
+		struct direct_range *grown = (realloc)(direct.ranges, (size_t)capacity * sizeof(*grown));
 
 		if (!grown)
 			return FALSE;
 		direct.ranges = grown;
 		direct.range_capacity = capacity;
 	}
+	/* (memory kept for the game, out of the build's heap: a small one would
+	hold a whole block of it past the make - 155 KB held 18 MB on 03a) */
+	if (kind == _direct_range_memory)
+		memory = h2_build_heap_keep(memory);
 	r = &direct.ranges[direct.range_count++];
 	r->offset = offset;
 	r->size = size;
@@ -19590,7 +19613,7 @@ H2_ALIGN static void direct_ranges_free(void)
 		else if (direct.ranges[k].kind == _direct_range_window)
 			window_free(direct.ranges[k].memory, direct.ranges[k].size);
 	}
-	free(direct.ranges);
+	(free)(direct.ranges);
 	direct.ranges = NULL;
 	direct.range_count = direct.range_capacity = 0;
 	direct.end = 0;
@@ -19741,6 +19764,105 @@ H2_ALIGN static void level_header_write(unsigned char *header, struct level_head
 	write32(header + 0x7FC, 'foot');
 }
 
+/* (a direct level's derived bitmap) the bytes of its levels 64 px and
+under at its pixels' end - what the texture streamer keeps resident -
+copied for the texture source (h2_texture_source_tail_hold): its base read
+at load served from them, not made whole. 0 if the levels' sizes do not
+come to its pixels' (a format not counted here), or it is that small. */
+H2_ALIGN static unsigned long made_level_bytes(unsigned short format, unsigned long w, unsigned long h)
+{
+	w = w ? w : 1;
+	h = h ? h : 1;
+	switch (format)
+	{
+	case 14: return ((w + 3) / 4) * ((h + 3) / 4) * 8;
+	case 15: case 16: return ((w + 3) / 4) * ((h + 3) / 4) * 16;
+	case 0: case 1: case 2: case 17: return w * h;
+	case 3: case 6: case 8: case 9: return w * h * 2;
+	case 10: case 11: return w * h * 4;
+	default: return 0;
+	}
+}
+
+enum
+{
+	/* (a tail held at most this long - a block-compressed one's 64 px
+	levels are 2.7 KB, an uncompressed one's 21 KB -, and so many bytes of
+	them a level, HALO_H2_TAILS_HELD_KB) */
+	TAIL_HELD_MOST = 8 * 1024,
+	TAILS_HELD_DEFAULT_KB = 1024
+};
+
+static unsigned long tails_held_bytes;
+
+H2_ALIGN static unsigned long tails_held_room(void)
+{
+	char const *setting = getenv("HALO_H2_TAILS_HELD_KB");
+
+	return (setting ? (unsigned long)atol(setting) : (unsigned long)TAILS_HELD_DEFAULT_KB) * 1024UL;
+}
+
+H2_ALIGN static void made_tail_copy(struct bitmap *b, unsigned char const *pixels, unsigned long size)
+{
+	unsigned long w = b->width, h = b->height, total = 0, tail = 0;
+	long level;
+
+	if (!pixels || b->tail_copy || b->type != 0 || !made_level_bytes(b->format, 1, 1))
+		return;
+	for (level = 0; level <= b->mipmaps; level++, w = w > 1 ? w / 2 : 1, h = h > 1 ? h / 2 : 1)
+	{
+		unsigned long n = made_level_bytes(b->format, w, h);
+
+		total += n;
+		if (w <= H2_TEXTURE_SOURCE_TAIL_PIXELS && h <= H2_TEXTURE_SOURCE_TAIL_PIXELS)
+			tail += n;
+	}
+	if (total != size || !tail || tail >= size || tail > TAIL_HELD_MOST || tails_held_bytes + tail > tails_held_room() ||
+		!(b->tail_copy = malloc(tail)))
+		return;
+	memcpy(b->tail_copy, pixels + size - tail, tail);
+	b->tail_bytes = tail;
+	tails_held_bytes += tail;
+}
+
+/* (a direct level, not verifying, on the Vita tier) the pixels of each
+bitmap made since `from` that the writer will leave out as derived - made
+again at load, its pixels not read (derived_record) - freed now, not held
+to the writer: 8.6 MB of 03a's make's peak. Not a multiplayer level's
+(tightened by its surfaces' count, known later), not an effect sheet's
+image (its pixels the effects' cache's), nor one the writer would keep:
+the same tests as its. Returns the bitmap count, the next `from`. */
+H2_ALIGN static long derived_pixels_let_go(struct build *build, struct level_sink const *sink, long from, boolean fx_at_load,
+	long fx_bitmaps_before)
+{
+	char const *at_load = getenv("HALO_H2_DERIVED_AT_LOAD");
+	unsigned long maximum = (getenv("HALO_H2_DERIVED_MAXIMUM_KB") ? (unsigned long)atol(getenv("HALO_H2_DERIVED_MAXIMUM_KB")) : 0UL) *
+		1024UL;
+	long i;
+
+	/* (the make's first call: none of its tails held yet) */
+	if (!from)
+		tails_held_bytes = 0;
+	if (sink->kind != _level_sink_direct || !build->direct_unverified ||
+		(at_load && !atoi(at_load)) || !h2_cache_is_mcc(build->cache) || build->multiplayer ||
+		h2_caps_tier() != _h2_caps_tier_vita || getenv("HALO_H2_DERIVED_PIXELS_HELD"))
+		return build->bitmap_count;
+	for (i = from; i < build->bitmap_count; i++)
+	{
+		struct bitmap *b = &build->bitmaps[i];
+
+		if (!b->pixels || b->sidecar_pixels || b->sidecar_bump_plus1 || !(b->recipe.kind_plus1 || b->recipe_shader_plus1) ||
+			b->pixels_size < DERIVED_MINIMUM_BYTES || (maximum && b->pixels_size > maximum) || b->type != 0 ||
+			(b->derive_heavy && derived_heavy_kept()) || (fx_at_load && h2_effects_bitmap_at_load(i, fx_bitmaps_before)))
+			continue;
+		made_tail_copy(b, b->pixels, b->pixels_size);
+		free(b->pixels);
+		b->pixels = NULL;
+		b->pixels_let_go = TRUE;
+	}
+	return build->bitmap_count;
+}
+
 /* the level made into its sink: the builder's gathers, then its writers
 (the file sink: h2_level_build_made below) */
 H2_ALIGN static boolean level_make(
@@ -19800,6 +19922,7 @@ H2_ALIGN static boolean level_make(
 	unsigned long weapons_models_room = 0;
 	long weapons_tags_end = 0;    /* (the range made at load ends at the vehicles' last tag) */
 	/* (HALO_H2_EFFECTS_AT_LOAD: the effects' context's tag, and the counts it records) */
+	long let_go_from = 0;
 	long fx_context_index = NONE, fx_bitmaps_before = 0, fx_decals_before = 0, fx_bitmaps_after = 0, fx_decals_after = 0;
 	boolean fx_at_load = h2_effects_at_load();
 	unsigned long fx_reserve = 0;   /* (the room they take at load, reserved before the structure BSP) */
@@ -19894,9 +20017,18 @@ H2_ALIGN static boolean level_make(
 			!(check && !strcmp(check, "1") && !getenv("HALO_H2_CHECK_UNVERIFIED"));
 		build->describe_only = build->direct_unverified && (!derived || atoi(derived) != 0) && h2_cache_is_mcc(build->cache) &&
 			!getenv("HALO_H2_DESCRIBE_OFF");
+		/* (a make before that never loaded: its held tails not this one's) */
+		h2_texture_source_tails_drop_pending();
 	}
 	/* (its inflated chunks in the memory window, not the C heap) */
 	h2_cache_segment_memory(build->cache, window_alloc, window_free);
+	/* (a test, HALO_H2_MAKE_SEGMENT_KB=n: its inflated segments' bytes at
+	most - the oldest let go first, h2_cache_segment_budget. 03a's make held
+	15.6 MB of them at its peak; at 4096 its peak fell 2.9 MB, but 128
+	bytes of one bitmap of its level file came out otherwise - not on by
+	default until that is understood) */
+	if (h2_caps_tier() == _h2_caps_tier_vita && getenv("HALO_H2_MAKE_SEGMENT_KB") && atol(getenv("HALO_H2_MAKE_SEGMENT_KB")) > 0)
+		h2_cache_segment_budget(build->cache, (unsigned long)atol(getenv("HALO_H2_MAKE_SEGMENT_KB")) * 1024UL);
 	/* (the bipeds' animation graphs made meanwhile on a thread of their own:
 	h2_biped.h, piece H) */
 	h2_bipeds_graphs_ahead_begin(build->cache);
@@ -19973,8 +20105,10 @@ H2_ALIGN static boolean level_make(
 	else
 		fx_at_load = FALSE;
 	h2p_mark("effects");
+	let_go_from = derived_pixels_let_go(build, sink, 0, fx_at_load, fx_bitmaps_before);
 	shader_model_maps_make(build);
 	h2p_mark("model maps");
+	let_go_from = derived_pixels_let_go(build, sink, let_go_from, fx_at_load, fx_bitmaps_before);
 	h2_menu_make(build);
 	h2p_mark("menu");
 	HEAP_SAMPLE();
@@ -19989,6 +20123,7 @@ H2_ALIGN static boolean level_make(
 	h2_bipeds_graphs_ahead_end();
 	h2ai = h2_ai_gather(build->cache);
 	h2p_mark("bipeds and AI");
+	let_go_from = derived_pixels_let_go(build, sink, let_go_from, fx_at_load, fx_bitmaps_before);
 	HEAP_SAMPLE();
 	/* (the player models' shared.map chunks dropped as the weapons' were) */
 	if (!getenv("HALO_H2_NO_TRIM"))
@@ -20194,7 +20329,7 @@ H2_ALIGN static boolean level_make(
 			b->file_offset = offset;
 			continue;
 		}
-		if (b->pixels)
+		if (b->pixels || b->pixels_let_go)
 		{
 			/* (made here: as they are; a placeholder's pixels in the sidecar) */
 			if (b->sidecar_bump_plus1)
@@ -20255,12 +20390,27 @@ H2_ALIGN static boolean level_make(
 				}
 				if (recorded)
 				{
+					/* (a direct level's: its smallest levels held for the streamer) */
+					if (sink->kind == _level_sink_direct)
+					{
+						made_tail_copy(b, b->pixels, b->pixels_size);
+						if (b->tail_copy)
+							h2_texture_source_tail_hold(offset, h2_build_heap_keep(b->tail_copy), b->tail_bytes);
+						b->tail_copy = NULL;
+					}
 					b->size = b->pixels_size;
 					b->file_offset = offset;
 					free(b->pixels);
 					b->pixels = NULL;
 					continue;
 				}
+			}
+			/* (derived_pixels_let_go's tests are the ones above: one let go is
+			always left out) */
+			if (!b->pixels)
+			{
+				build_fail(build, "a derived bitmap's pixels were let go but it was not left out");
+				goto done;
 			}
 			stream_put(stream, b->pixels, b->pixels_size);
 			result->bitmap_bytes += b->pixels_size;
@@ -20440,6 +20590,20 @@ H2_ALIGN static boolean level_make(
 				/* (its tail's sum in the entry's last word, unused by the derived kind) */
 				if (recorded > 0)
 					dl.records[dl.count - 1].skip = tail_sum;
+				/* (a direct level's: those smallest levels held for the streamer,
+				not made alone again at load) */
+				if (recorded > 0 && tail && sink->kind == _level_sink_direct && tail <= TAIL_HELD_MOST &&
+					tails_held_bytes + tail <= tails_held_room())
+				{
+					tails_held_bytes += tail;
+					unsigned char *held = malloc(tail);
+
+					if (held)
+					{
+						memcpy(held, p + got - tail, tail);
+						h2_texture_source_tail_hold(offset, h2_build_heap_keep(held), tail);
+					}
+				}
 				if (recorded < 0)
 				{
 					build_fail(build, "the derived bitmaps' record cannot grow");
@@ -23997,8 +24161,11 @@ done:
 	{
 		free(build->bitmaps[i].pixels);
 		free(build->bitmaps[i].sidecar_pixels);
+		free(build->bitmaps[i].tail_copy);
 	}
 	free(build->bitmaps);
+	page_tiles_free(build);
+	free(build->page_tiles);
 	free(build->decals);
 	free(build->material_shader);
 	free(build->leaf_cluster);

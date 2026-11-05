@@ -63,6 +63,12 @@ the harness 64 MB (HALO_H2_BUILD_HEAP_MB either way) */
 	heap during a build */
 	BUILD_HEAP_C_HEAP_MOST = 4 * 1024 * 1024,
 	BUILD_HEAP_VITA_MARGIN_MB = 8,
+	/* (the derive arena) the user RAM left free for the play beside its
+	room, and beside what it reserves at the load; from this size an
+	allocation is a block of its own */
+	DERIVE_HEAP_PLAY_MB = 4,
+	DERIVE_HEAP_SPARE_MB = 12,
+	DERIVE_HEAP_LARGE_BYTES = 2 * 1024 * 1024,
 	BUILD_HEAP_PAGE = 4096,
 	/* (every allocation aligned as the C library's on these targets, and
 	for the builder's SSE/NEON moves) */
@@ -747,6 +753,24 @@ void *h2_build_heap_calloc(size_t count, size_t size)
 	return p;
 }
 
+void *h2_build_heap_keep(void *pointer)
+{
+	void *copy;
+	unsigned long size = 0;
+
+	if (!pointer)
+		return pointer;
+	pthread_mutex_lock(&build_heap_state.lock);
+	if (small_block_of(&build_heap_state, pointer) >= 0)
+		size = size_unlocked(&build_heap_state, pointer);
+	pthread_mutex_unlock(&build_heap_state.lock);
+	if (!size || !(copy = malloc(size)))
+		return pointer;
+	memcpy(copy, pointer, size);
+	h2_build_heap_free(pointer);
+	return copy;
+}
+
 void h2_build_heap_free(void *pointer)
 {
 	if (!pointer)
@@ -926,10 +950,30 @@ void h2_derive_heap_begin(long room_mb, long reserve_mb, long block_mb)
 {
 	struct user_heap *h = &derive_heap_state;
 
+#ifdef HALO_VITA
+	/* (one budget: what the system has free now, the build's blocks given
+	back - the arena takes no more than leaves DERIVE_HEAP_PLAY_MB free for
+	the play, and reserves no more than leaves DERIVE_HEAP_SPARE_MB; on the
+	owner's Vita, Zanzibar's 24 MB reserve left the kernel 0 KB free) */
+	{
+		long free_mb = (long)(vita_host_free_user_bytes() / (1024 * 1024));
+
+		if (room_mb > free_mb - DERIVE_HEAP_PLAY_MB)
+			room_mb = free_mb - DERIVE_HEAP_PLAY_MB;
+		if (reserve_mb > free_mb - DERIVE_HEAP_SPARE_MB)
+			reserve_mb = free_mb - DERIVE_HEAP_SPARE_MB;
+		if (reserve_mb < block_mb)
+			reserve_mb = block_mb;
+		platform_log("h2 derive heap: user RAM free %ld MB at the level's load: room %ld MB, %ld MB reserved", free_mb,
+			room_mb, reserve_mb);
+	}
+#endif
 	pthread_mutex_lock(&h->lock);
 	h->limit_mb = room_mb > 0 ? room_mb : 0;
 	h->small_block_bytes = (unsigned long)(block_mb > 0 ? block_mb : 8) * 1024UL * 1024UL;
-	h->large_from = 0;
+	/* (an allocation of DERIVE_HEAP_LARGE_BYTES or more a block of its own:
+	an 8 MB one fit no 8 MB block - NO ROOM on the owner's Vita, Zanzibar) */
+	h->large_from = DERIVE_HEAP_LARGE_BYTES;
 	h->owner_count = 0;
 	h->failures = 0;
 	h->peak = h->in_use;
@@ -1023,6 +1067,11 @@ void *h2_build_heap_calloc(size_t count, size_t size)
 void *h2_build_heap_realloc(void *pointer, size_t size)
 {
 	return realloc(pointer, size);
+}
+
+void *h2_build_heap_keep(void *pointer)
+{
+	return pointer;
 }
 
 void h2_build_heap_free(void *pointer)

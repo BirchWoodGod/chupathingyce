@@ -59,6 +59,13 @@ at load from a map (h2_hud_make_loaded, h2_menu_make_loaded) opens the heap
 for its own make only when none is */
 int h2_build_heap_active(void);
 
+/* memory the build made that lasts past it (the direct level's kept
+pixels, tables, copies): a small allocation of the heap's moved to the C
+heap, so it holds no block of the heap's after the make; the pointer to
+keep (pointer itself if not the heap's, large - a block of its own, given
+back alone - or the C heap had no room) */
+void *h2_build_heap_keep(void *pointer);
+
 /* whether pointer is in the heap's blocks */
 int h2_build_heap_owns(void const *pointer);
 
