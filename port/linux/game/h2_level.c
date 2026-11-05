@@ -18555,77 +18555,195 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 	return TRUE;
 }
 
-/* (feat/h2-level-at-load: a direct level made without its checks) a plain
-textures.dat DXT bitmap - one bitmap_pixels_made leaves as textures.dat has
-it, dat_straight - described as bitmap_pixels_made would leave it, with no
-inflate: its bytes once inflated from the entry's head and its last chunk
-alone (h2_cache_texture_inflated_size), then bitmap_pixels_made's own
-arithmetic - the levels over the limit passed over before the read and after
-it, the mip chain that fits - on them. b as bitmap_pixels_made leaves it,
-*bytes its pixels' bytes; FALSE for any other bitmap (read as before).
-HALO_H2_DAT_VERIFY=1 reads them all and checks each prediction */
-H2_ALIGN static boolean dat_plain_predict(struct build *build, struct bitmap *b, unsigned long limit, unsigned long *bytes)
+/* (feat/h2-level-at-load: a direct level made without its checks) any
+MCC textures.dat bitmap as bitmap_pixels_made leaves it - its size, levels,
+format, flags, skip and whether it is as textures.dat has it - with no
+pixels: the entry's inflated bytes (h2_cache_texture_inflated_size) and
+bitmap_pixels_made's own arithmetic on them, branch by branch (a cube's
+faces; the levels passed over before and after the read; a one-level 32-bit
+map reduced as it inflates or halved after; V8U8 made A8R8G8B8; one level
+swizzled; a 32-bit bump map made P8 bump, level by level; the level chain
+that fits; DXT tiled across). FALSE where it cannot tell (left to the read).
+HALO_H2_DAT_VERIFY=1 reads every one and checks the prediction */
+H2_ALIGN static boolean dat_any_predict(struct build *build, struct bitmap *b, unsigned long limit, unsigned long *bytes)
 {
 	struct h2_cache_texture_options options;
 	struct bitmap c = *b;
-	boolean reduced = FALSE;
-	unsigned long total = 0, got, skip = 0, at = 0, lw, lh;
-	long levels = 0;
+	boolean reduced = FALSE, single, dxt;
+	unsigned long total = 0, got, skip = 0;
 
 	*bytes = 0;
-	if (!h2_cache_is_mcc(build->cache) || b->type == 2 || b->format < 14 || b->format > 16 || b->tile_u > 1 ||
-		b->colour_scale > 0.0f || (b->neutral && getenv("HALO_H2_DETAIL_NEUTRAL")) || (b->alpha_scale > 0.0f && b->format == 16) ||
-		(b->tint && b->format == 16) || getenv("HALO_H2_FORCE_ALPHA") || getenv("HALO_H2_NO_MIPS") || getenv("HALO_H2_NO_PRESKIP"))
-	{
+	if (!h2_cache_is_mcc(build->cache) || getenv("HALO_H2_NO_MIPS") || getenv("HALO_H2_NO_PRESKIP") || getenv("HALO_H2_FORCE_ALPHA"))
 		return FALSE;
-	}
 	memset(&options, 0, sizeof(options));
 	bitmap_limit_dimensions(build, &c, limit, &options, &reduced);
-	if (reduced || !h2_cache_texture_inflated_size(build->cache, c.reference, c.size, &total) || total <= options.skip)
+	if (!h2_cache_texture_inflated_size(build->cache, c.reference, c.size, &total) || total <= options.skip)
 		return FALSE;
-	got = total - options.skip;
-	/* (the levels over the limit the entry still holds: passed over) */
-	while ((c.width > limit || c.height > limit) && c.width > 4 && c.height > 4)
+	/* (one inflated reduced: exactly the reduced level, h2_cache's sink) */
+	if (options.reduce_log2 > 0)
+		got = options.expected;
+	else
+		got = total - options.skip;
+	c.dat_skip = options.skip;
+	c.dat_straight = c.type != 2 && !reduced && c.format >= 14 && c.format <= 16;
+	if (c.type == 2)
 	{
-		unsigned long w = c.width, h = c.height;
-		unsigned long n = c.format == 14 ? ((w + 3) / 4) * ((h + 3) / 4) * 8 : ((w + 3) / 4) * ((h + 3) / 4) * 16;
+		unsigned long level_bytes, face_bytes = 0, at = 0, lw = c.width, lh = c.height;
+		long levels = 0;
 
-		if (skip + n >= got)
-			break;
-		skip += n;
-		c.width = (unsigned short)(w / 2);
-		c.height = (unsigned short)(h / 2);
-	}
-	got -= skip;
-	/* (the mip chain that fits) */
-	lw = c.width;
-	lh = c.height;
-	for (;;)
-	{
-		unsigned long n = c.format == 14 ? ((lw + 3) / 4) * ((lh + 3) / 4) * 8 : ((lw + 3) / 4) * ((lh + 3) / 4) * 16;
-
-		if (at + n > got)
-			break;
-		at += n;
-		levels++;
-		if (lw == 1 && lh == 1)
-			break;
-		lw = lw > 1 ? lw / 2 : 1;
-		lh = lh > 1 ? lh / 2 : 1;
-	}
-	if (levels > 0)
-	{
-		got = at;
+		dxt = c.format >= 14 && c.format <= 16;
+		while (levels < 16)
+		{
+			level_bytes = c.format == 14 ? ((lw + 3) / 4) * ((lh + 3) / 4) * 8 : dxt ? ((lw + 3) / 4) * ((lh + 3) / 4) * 16 : lw * lh * 4;
+			if (at + 6 * level_bytes > got)
+				break;
+			levels++;
+			at += 6 * level_bytes;
+			face_bytes += level_bytes;
+			if (lw <= (dxt ? 4UL : 1UL) && lh <= (dxt ? 4UL : 1UL))
+				break;
+			lw = lw > 1 ? lw / 2 : 1;
+			lh = lh > 1 ? lh / 2 : 1;
+		}
+		face_bytes = (face_bytes + 0x7F) & ~0x7FUL;
+		if (!levels)
+			return FALSE;
+		got = 6 * face_bytes;
 		c.mipmaps = (unsigned short)(levels - 1);
+		c.ce_flags = dxt ? 0x83 : 0x89;
 	}
 	else
+	{
+		single = reduced;
+		/* (the levels over the limit the entry still holds: passed over) */
+		while ((c.width > limit || c.height > limit) && c.width > 4 && c.height > 4)
+		{
+			unsigned long w = c.width, h = c.height;
+			unsigned long n = c.format == 14 ? ((w + 3) / 4) * ((h + 3) / 4) * 8 :
+				c.format == 15 || c.format == 16 ? ((w + 3) / 4) * ((h + 3) / 4) * 16 :
+				c.format == 10 || c.format == 11 ? w * h * 4 :
+				c.format == 3 || c.format == 6 || c.format == 8 || c.format == 9 ? w * h * 2 : w * h;
+
+			if (skip + n >= got)
+				break;
+			skip += n;
+			c.width = (unsigned short)(w / 2);
+			c.height = (unsigned short)(h / 2);
+		}
+		if (skip)
+		{
+			got -= skip;
+			c.dat_skip += skip;
+		}
+		/* (no smaller level: 32-bit ones halved) */
+		while ((c.width > limit || c.height > limit) && (c.format == 10 || c.format == 11) && c.width >= 2 && c.height >= 2 &&
+			got >= (unsigned long)c.width * c.height * 4)
+		{
+			single = TRUE;
+			c.width = (unsigned short)(c.width / 2);
+			c.height = (unsigned short)(c.height / 2);
+			got = (unsigned long)c.width * c.height * 4;
+		}
 		c.mipmaps = 0;
-	c.dat_skip = options.skip + skip;
-	c.dat_straight = TRUE;
+		if (c.format == 22 && got >= (unsigned long)c.width * c.height * 2)
+		{
+			got = (unsigned long)c.width * c.height * 4;
+			c.format = 11;
+			single = TRUE;
+		}
+		dxt = c.format >= 14 && c.format <= 16;
+		if (!dxt && single)
+		{
+			unsigned long bpp = c.format == 10 || c.format == 11 ? 4 : c.format == 3 || c.format == 6 || c.format == 8 || c.format == 9 ? 2 : 1;
+			unsigned long w = c.width, h = c.height;
+
+			if (!((w & (w - 1)) || (h & (h - 1)) || got < w * h * bpp))
+				got = w * h * bpp;
+		}
+		else if (!single && c.usage == 5 && c.format == 11)
+		{
+			unsigned long lw = c.width, lh = c.height, at = 0, out_at = 0;
+			long levels = 0;
+
+			while (at + lw * lh * 4 <= got && !((lw & (lw - 1)) || (lh & (lh - 1))))
+			{
+				at += lw * lh * 4;
+				out_at += lw * lh;
+				levels++;
+				if (lw == 1 && lh == 1)
+					break;
+				lw = lw > 1 ? lw / 2 : 1;
+				lh = lh > 1 ? lh / 2 : 1;
+			}
+			if (levels > 0)
+			{
+				got = out_at;
+				c.format = 17;
+				c.mipmaps = (unsigned short)(levels - 1);
+				c.ce_flags = 0x8D;
+			}
+		}
+		else if (!single)
+		{
+			unsigned long lw = c.width, lh = c.height, at = 0;
+			long levels = 0;
+			unsigned long bpp = c.format == 10 || c.format == 11 ? 4 : c.format == 3 || c.format == 6 || c.format == 8 || c.format == 9 ? 2 : 1;
+
+			for (;;)
+			{
+				unsigned long n = c.format == 14 ? ((lw + 3) / 4) * ((lh + 3) / 4) * 8 :
+					dxt ? ((lw + 3) / 4) * ((lh + 3) / 4) * 16 : lw * lh * bpp;
+
+				if (at + n > got || (!dxt && ((lw & (lw - 1)) || (lh & (lh - 1)))))
+					break;
+				at += n;
+				levels++;
+				if (lw == 1 && lh == 1)
+					break;
+				lw = lw > 1 ? lw / 2 : 1;
+				lh = lh > 1 ? lh / 2 : 1;
+			}
+			if (levels > 0)
+			{
+				got = at;
+				c.mipmaps = (unsigned short)(levels - 1);
+			}
+		}
+	}
+	/* (the colour changes after: the size as it is, not as textures.dat has it) */
+	if ((c.neutral && getenv("HALO_H2_DETAIL_NEUTRAL")) || c.colour_scale > 0.0f || (c.alpha_scale > 0.0f && c.format == 16) ||
+		(c.tint && c.format == 16))
+	{
+		c.dat_straight = FALSE;
+	}
+	if (c.tile_u > 1 && c.format >= 14 && c.format <= 16)
+	{
+		unsigned long block = c.format == 14 ? 8 : 16, lw = c.width, lh = c.height, at = 0, out_at = 0;
+		long level, levels = c.mipmaps + 1;
+
+		c.dat_straight = FALSE;
+		for (level = 0; level < levels; level++)
+		{
+			unsigned long row = ((lw + 3) / 4) * block, rows = (lh + 3) / 4;
+
+			if (at + row * rows > got)
+				break;
+			at += row * rows;
+			out_at += row * rows * c.tile_u;
+			lw = lw > 1 ? lw / 2 : 1;
+			lh = lh > 1 ? lh / 2 : 1;
+		}
+		if (level == levels)
+		{
+			got = out_at;
+			c.width = (unsigned short)(c.width * c.tile_u);
+		}
+	}
 	*b = c;
 	*bytes = got;
 	return TRUE;
 }
+
 
 /* ---------- private code: the PC tier's sidecar (h2_texture_sidecar.h) */
 
@@ -19710,7 +19828,8 @@ H2_ALIGN static boolean level_make(
 	from there at load - their record, h2_texture_source.h) */
 	struct derived_list dl = { NULL, 0, H2_TEXTURE_SOURCE_OFFSET_BASE, NULL, 0, 0, 0, 0, 0 };
 	unsigned long dat_bytes = 0, dat_table_offset = 0;
-	long dat_predicted = 0, dat_mispredicted = 0;   /* (dat_plain_predict's: recorded unread / checked against a read) */
+	long dat_predicted = 0, dat_mispredicted = 0;   /* (dat_any_predict's: recorded unread / checked against a read) */
+	long dat_converted_predicted = 0;
 	boolean textures_from_dat = FALSE;
 	/* (HALO_H2_DERIVED_AT_LOAD=1: a shader's derived bitmaps made again at
 	load from the map, not written - their parameters after the record's
@@ -20181,29 +20300,47 @@ H2_ALIGN static boolean level_make(
 			bitmap recorded by its size, not read - dat_plain_predict; with
 			HALO_H2_DAT_VERIFY=1 read, and the prediction checked against it) */
 			p = NULL;
-			if (textures_from_dat && build->direct_unverified && dat_plain_predict(build, b, limit, &got))
-				dat_predicted++;
-			else if (!bitmap_pixels(build, b, limit, &p, &got))
 			{
-				build_fail(build, "a bitmap's pixels cannot be read");
-				goto done;
-			}
-			else if (textures_from_dat && sink->kind == _level_sink_direct && !build->direct_unverified)
-			{
+				/* (predicted: a textures.dat record - as it is there - or a derived
+				one - converted, made again at load by its description -; any
+				other is read, its pixels written into the level) */
 				struct bitmap c = original;
 				unsigned long c_got = 0;
-				boolean predicted = dat_plain_predict(build, &c, limit, &c_got);
+				boolean predicted = textures_from_dat && sink->kind == _level_sink_direct && dat_any_predict(build, &c, limit, &c_got);
+				boolean recorded_so = predicted && c_got && (c.dat_straight || (derived_at_load && c_got >= DERIVED_MINIMUM_BYTES &&
+					!fx_sheet && !b->sidecar_bump_plus1 && (!derived_maximum || c_got <= derived_maximum)));
 
-				if (predicted != (b->dat_straight && got) || (predicted && (c_got != got || c.width != b->width ||
-					c.height != b->height || c.mipmaps != b->mipmaps || c.dat_skip != b->dat_skip)))
+				if (recorded_so && build->direct_unverified)
 				{
-					if (dat_mispredicted++ < 10)
-						platform_log("h2 level: %s: textures.dat size predicted %s %lu %ux%u levels %u skip %lu, read %s %lu %ux%u levels %u "
-							"skip %lu - MISPREDICTED", b->path, predicted ? "plain" : "not plain", c_got, c.width, c.height, c.mipmaps + 1,
-							c.dat_skip, b->dat_straight ? "plain" : "not plain", got, b->width, b->height, b->mipmaps + 1, b->dat_skip);
+					*b = c;
+					got = c_got;
+					if (c.dat_straight)
+						dat_predicted++;
+					else
+						dat_converted_predicted++;
 				}
-				else if (predicted)
-					dat_predicted++;
+				else if (!bitmap_pixels(build, b, limit, &p, &got))
+				{
+					build_fail(build, "a bitmap's pixels cannot be read");
+					goto done;
+				}
+				else if (textures_from_dat && sink->kind == _level_sink_direct && !build->direct_unverified)
+				{
+					if (predicted != (got != 0) || (predicted && (c_got != got || c.width != b->width || c.height != b->height ||
+						c.mipmaps != b->mipmaps || c.format != b->format || c.ce_flags != b->ce_flags || c.dat_skip != b->dat_skip ||
+						c.dat_straight != b->dat_straight)))
+					{
+						if (dat_mispredicted++ < 10)
+							platform_log("h2 level: %s: textures.dat predicted %s %lu %ux%u format %u levels %u flags %x skip %lu, read %s %lu "
+								"%ux%u format %u levels %u flags %x skip %lu - MISPREDICTED", b->path, c.dat_straight ? "plain" : "converted", c_got,
+								c.width, c.height, c.format, c.mipmaps + 1, c.ce_flags, c.dat_skip, b->dat_straight ? "plain" : "converted", got,
+								b->width, b->height, b->format, b->mipmaps + 1, b->ce_flags, b->dat_skip);
+					}
+					else if (predicted && b->dat_straight)
+						dat_predicted++;
+					else if (predicted)
+						dat_converted_predicted++;
+				}
 			}
 			sidecar_add(build, &original, limit);
 			/* (left in textures.dat, as it is there: its pixels offset a
@@ -20262,6 +20399,13 @@ H2_ALIGN static boolean level_make(
 				unsigned long tail = 0, tail_sum = 0;
 
 				derived_plain_describe(&original, limit, &recipe);
+				/* (harness, HALO_H2_PLAIN_LOG=1: the converted ones' census - what
+				bitmap_pixels_made made of each) */
+				if (getenv("HALO_H2_PLAIN_LOG"))
+					platform_log("PLAIN f%u>%u t%d %ux%u m%u > %ux%u m%u got %lu src %lu usage %u tint %u alpha %u ascale %.2f cscale %.2f neutral %d "
+						"tile %u %s", original.format, b->format, (int)original.type, original.width, original.height, original.mipmaps, b->width,
+						b->height, b->mipmaps, got, original.size, original.usage, original.tint, original.alpha, original.alpha_scale,
+						original.colour_scale, (int)original.neutral, original.tile_u, b->path);
 				/* (its smallest levels - those the texture streamer keeps
 				resident, 64 px and under - made alone at that size: the
 				same bytes as the whole's end, checked here; at load the
@@ -20280,7 +20424,7 @@ H2_ALIGN static boolean level_make(
 					tail_made = derived_make(build->cache, 0, &small, b->path, &again, &again_size);
 					dl.tail_us += (unsigned long)(vita_host_time_us() - tail_started);
 					if (tail_made && again_size && again_size < got &&
-						again_size <= 0xFFFF && !memcmp(again, p + got - again_size, again_size))
+						again_size <= 0xFFFF && (p ? !memcmp(again, p + got - again_size, again_size) : build->direct_unverified))
 					{
 						unsigned long k2;
 
@@ -23674,9 +23818,9 @@ for their entries) */
 			platform_log("h2 level: %ld made bitmaps described, not made (%lu KB); %ld descriptions checked against the make, %ld "
 				"misdescribed", build->described, build->described_bytes / 1024, build->describe_checked, build->describe_mismatched);
 		if (sink->kind == _level_sink_direct)
-			platform_log("h2 level: textures.dat sizes %s: %ld predicted%s, %ld mispredicted", build->direct_unverified ?
-				"from the entries' heads (not read)" : "read and checked against their prediction", dat_predicted,
-				build->direct_unverified ? "" : " alike", dat_mispredicted);
+			platform_log("h2 level: textures.dat sizes %s: %ld plain and %ld converted predicted%s, %ld mispredicted",
+				build->direct_unverified ? "from the entries' heads (not read)" : "read and checked against their prediction", dat_predicted,
+				dat_converted_predicted, build->direct_unverified ? "" : " alike", dat_mispredicted);
 		platform_log("h2 level: %ld bitmaps (%lu KB) left in textures.dat, read from there at load", dl.count - dl.derived,
 			dat_bytes / 1024);
 	}
