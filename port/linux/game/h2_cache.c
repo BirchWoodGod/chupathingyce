@@ -574,7 +574,16 @@ H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned
 
 H2_ALIGN static void segment_release(struct h2_cache *cache, struct mcc_segment *segment)
 {
+	static int poison = -1;
+
 	cache->segment_bytes = cache->segment_bytes > segment->size ? cache->segment_bytes - segment->size : 0;
+	/* (harness, HALO_H2_SEGMENT_POISON=1: a segment let go is overwritten
+	first, so a reader still holding a pointer into it reads garbage - a
+	budget's test) */
+	if (poison < 0)
+		poison = getenv("HALO_H2_SEGMENT_POISON") && atoi(getenv("HALO_H2_SEGMENT_POISON"));
+	if (poison && segment->data)
+		memset(segment->data, 0xA5, segment->size ? segment->size : 1);
 	if (cache->segment_free)
 		cache->segment_free(segment->data, segment->size ? segment->size : 1);
 	else

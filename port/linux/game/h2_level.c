@@ -456,6 +456,7 @@ struct bitmap
 	kind_plus1 0 none) */
 	struct derived_recipe recipe;
 	boolean derive_heavy;       /* (its making decoded a big source: kept in the level) */
+	boolean pixels_let_go;      /* (a direct level's derived one: its pixels freed once made, derived_pixels_let_go) */
 };
 
 /* a Halo 2 decal tag made this engine's (decals_gather): Halo 2's decal
@@ -19323,6 +19324,40 @@ H2_ALIGN static void level_header_write(unsigned char *header, struct level_head
 	write32(header + 0x7FC, 'foot');
 }
 
+/* (a direct level, not verifying, on the Vita tier) the pixels of each
+bitmap made since `from` that the writer will leave out as derived - made
+again at load, its pixels not read (derived_record) - freed now, not held
+to the writer: 8.6 MB of 03a's make's peak. Not a multiplayer level's
+(tightened by its surfaces' count, known later), not an effect sheet's
+image (its pixels the effects' cache's), nor one the writer would keep:
+the same tests as its. Returns the bitmap count, the next `from`. */
+H2_ALIGN static long derived_pixels_let_go(struct build *build, struct level_sink const *sink, long from, boolean fx_at_load,
+	long fx_bitmaps_before)
+{
+	char const *at_load = getenv("HALO_H2_DERIVED_AT_LOAD");
+	unsigned long maximum = (getenv("HALO_H2_DERIVED_MAXIMUM_KB") ? (unsigned long)atol(getenv("HALO_H2_DERIVED_MAXIMUM_KB")) : 0UL) *
+		1024UL;
+	long i;
+
+	if (sink->kind != _level_sink_direct || !build->direct_unverified ||
+		(at_load && !atoi(at_load)) || !h2_cache_is_mcc(build->cache) || build->multiplayer ||
+		h2_caps_tier() != _h2_caps_tier_vita || getenv("HALO_H2_DERIVED_PIXELS_HELD"))
+		return build->bitmap_count;
+	for (i = from; i < build->bitmap_count; i++)
+	{
+		struct bitmap *b = &build->bitmaps[i];
+
+		if (!b->pixels || b->sidecar_pixels || b->sidecar_bump_plus1 || !(b->recipe.kind_plus1 || b->recipe_shader_plus1) ||
+			b->pixels_size < DERIVED_MINIMUM_BYTES || (maximum && b->pixels_size > maximum) || b->type != 0 ||
+			(b->derive_heavy && derived_heavy_kept()) || (fx_at_load && h2_effects_bitmap_at_load(i, fx_bitmaps_before)))
+			continue;
+		free(b->pixels);
+		b->pixels = NULL;
+		b->pixels_let_go = TRUE;
+	}
+	return build->bitmap_count;
+}
+
 /* the level made into its sink: the builder's gathers, then its writers
 (the file sink: h2_level_build_made below) */
 H2_ALIGN static boolean level_make(
@@ -19382,6 +19417,7 @@ H2_ALIGN static boolean level_make(
 	unsigned long weapons_models_room = 0;
 	long weapons_tags_end = 0;    /* (the range made at load ends at the vehicles' last tag) */
 	/* (HALO_H2_EFFECTS_AT_LOAD: the effects' context's tag, and the counts it records) */
+	long let_go_from = 0;
 	long fx_context_index = NONE, fx_bitmaps_before = 0, fx_decals_before = 0, fx_bitmaps_after = 0, fx_decals_after = 0;
 	boolean fx_at_load = h2_effects_at_load();
 	unsigned long fx_reserve = 0;   /* (the room they take at load, reserved before the structure BSP) */
@@ -19478,6 +19514,13 @@ H2_ALIGN static boolean level_make(
 	}
 	/* (its inflated chunks in the memory window, not the C heap) */
 	h2_cache_segment_memory(build->cache, window_alloc, window_free);
+	/* (a test, HALO_H2_MAKE_SEGMENT_KB=n: its inflated segments' bytes at
+	most - the oldest let go first, h2_cache_segment_budget. 03a's make held
+	15.6 MB of them at its peak; at 4096 its peak fell 2.9 MB, but 128
+	bytes of one bitmap of its level file came out otherwise - not on by
+	default until that is understood) */
+	if (h2_caps_tier() == _h2_caps_tier_vita && getenv("HALO_H2_MAKE_SEGMENT_KB") && atol(getenv("HALO_H2_MAKE_SEGMENT_KB")) > 0)
+		h2_cache_segment_budget(build->cache, (unsigned long)atol(getenv("HALO_H2_MAKE_SEGMENT_KB")) * 1024UL);
 	/* (the bipeds' animation graphs made meanwhile on a thread of their own:
 	h2_biped.h, piece H) */
 	h2_bipeds_graphs_ahead_begin(build->cache);
@@ -19554,8 +19597,10 @@ H2_ALIGN static boolean level_make(
 	else
 		fx_at_load = FALSE;
 	h2p_mark("effects");
+	let_go_from = derived_pixels_let_go(build, sink, 0, fx_at_load, fx_bitmaps_before);
 	shader_model_maps_make(build);
 	h2p_mark("model maps");
+	let_go_from = derived_pixels_let_go(build, sink, let_go_from, fx_at_load, fx_bitmaps_before);
 	h2_menu_make(build);
 	h2p_mark("menu");
 	HEAP_SAMPLE();
@@ -19570,6 +19615,7 @@ H2_ALIGN static boolean level_make(
 	h2_bipeds_graphs_ahead_end();
 	h2ai = h2_ai_gather(build->cache);
 	h2p_mark("bipeds and AI");
+	let_go_from = derived_pixels_let_go(build, sink, let_go_from, fx_at_load, fx_bitmaps_before);
 	HEAP_SAMPLE();
 	/* (the player models' shared.map chunks dropped as the weapons' were) */
 	if (!getenv("HALO_H2_NO_TRIM"))
@@ -19775,7 +19821,7 @@ H2_ALIGN static boolean level_make(
 			b->file_offset = offset;
 			continue;
 		}
-		if (b->pixels)
+		if (b->pixels || b->pixels_let_go)
 		{
 			/* (made here: as they are; a placeholder's pixels in the sidecar) */
 			if (b->sidecar_bump_plus1)
@@ -19842,6 +19888,13 @@ H2_ALIGN static boolean level_make(
 					b->pixels = NULL;
 					continue;
 				}
+			}
+			/* (derived_pixels_let_go's tests are the ones above: one let go is
+			always left out) */
+			if (!b->pixels)
+			{
+				build_fail(build, "a derived bitmap's pixels were let go but it was not left out");
+				goto done;
 			}
 			stream_put(stream, b->pixels, b->pixels_size);
 			result->bitmap_bytes += b->pixels_size;
