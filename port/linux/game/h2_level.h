@@ -193,9 +193,10 @@ unsigned long h2_level_network_identity(
 /* (map_loaders.c, as any Halo 2 level is resolved) what every Halo 2 level of
 this machine shares, made once per card if missing: the levels folder, the
 emblems' pack and the kit's pack (h2kit.pack: one for every level, each
-level's kit made from it in memory; h2_level.c). FALSE if the kit cannot be
-made */
-boolean h2_level_first_start(char const *maps_directory);
+level's kit made from it in memory; h2_level.c) - on a thread of its own, the
+game thread drawing Halo 2's loading screen (name's) while it takes long.
+FALSE if the kit cannot be made */
+boolean h2_level_first_start(char const *maps_directory, char const *name);
 
 /* the cache file made from it, path (path_size bytes) its place: made if it
 is not there or is of another map or builder; FALSE (and why) if it cannot

@@ -130,7 +130,7 @@ LOADER_ALIGN static boolean halo2_resolve(char const *maps_directory, char const
 	}
 	/* (what every Halo 2 level shares - the levels folder, the emblems' pack -
 	made once per card if missing, before the first level: h2_level.h) */
-	h2_level_first_start(maps_directory);
+	h2_level_first_start(maps_directory, name);
 	/* (Setup's builder run, HALO_H2_BUILD_LEVELS=a,b,c: at the first Halo 2
 	level asked for, every level of the list made in turn - each says made
 	or not made in the log, as one alone does - and the game ends there, not

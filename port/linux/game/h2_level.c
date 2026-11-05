@@ -15922,6 +15922,10 @@ H2_ALIGN static char const *kit_superset_recipe(void)
 	return text;
 }
 
+/* (kit_open's build: its progress, 0 to 100, read by the first start's
+loading screen as it is made on a thread of its own - kit_first) */
+static struct scene_pack_build_result kit_build_result;
+
 /* the kit's pack made from the player's Halo CE map if it must be (Setup's
 kept when its base matches) and opened: *file and info; FALSE (why the
 build's, or logged with no build) if not */
@@ -15929,7 +15933,6 @@ H2_ALIGN static boolean kit_open(struct build *build, char const *maps_directory
 	FILE **file)
 {
 	struct scene_pack_recipe *recipe = malloc(scene_pack_recipe_size());
-	struct scene_pack_build_result result;
 	char why[SCENE_PACK_WHY_SIZE];
 	char path[256];
 	char const *kit_maps_directory = maps_directory;
@@ -15948,7 +15951,7 @@ H2_ALIGN static boolean kit_open(struct build *build, char const *maps_directory
 		free(recipe);
 		return FALSE;
 	}
-	memset(&result, 0, sizeof(result));
+	memset(&kit_build_result, 0, sizeof(kit_build_result));
 	/* (port) the player with MCC alone (Setup's Automatic way) has no Xbox
 	bloodgulch.map: the kit is made from a Halo Custom Edition or MCC
 	bloodgulch.map instead - the maps folder's, else MCC's own in the Halo
@@ -15985,6 +15988,10 @@ H2_ALIGN static boolean kit_open(struct build *build, char const *maps_directory
 				size <= 0)
 				continue;
 			kit_source.custom_edition = TRUE;
+			/* (Halo PC's and MCC's multiplayer maps name the Warthog
+			mp_warthog: asked for by that name first - a build that fails on
+			the other name costs the map's read, seconds on a Vita) */
+			kit_source.mp_warthog = TRUE;
 			kit_source.size = (unsigned long)size;
 			kit_source.checksum = read32(header + 0x64);
 			/* (MCC's globals list the Anniversary's own multiplayer vehicles and
@@ -16023,14 +16030,14 @@ H2_ALIGN static boolean kit_open(struct build *build, char const *maps_directory
 	{
 		struct scene_pack_recipe *other = malloc(scene_pack_recipe_size());
 
-		kit_source.mp_warthog = TRUE;
+		kit_source.mp_warthog = !kit_source.mp_warthog;
 		if (other && kit_recipe_text(superset, text, sizeof(text), TRUE) &&
 			scene_pack_recipe_parse(text, (long)strlen(text), other, why, sizeof(why)) && other->hash == info->recipe_hash)
 		{
 			memcpy(recipe, other, scene_pack_recipe_size());
 		}
 		else
-			kit_source.mp_warthog = FALSE;
+			kit_source.mp_warthog = !kit_source.mp_warthog;
 		free(other);
 	}
 	if (*file && info->recipe_hash != recipe->hash)
@@ -16078,17 +16085,18 @@ H2_ALIGN static boolean kit_open(struct build *build, char const *maps_directory
 
 		scene_pack_big_alloc = window_or_heap_alloc;
 		scene_pack_big_free = window_free;
-		built = scene_pack_build(recipe, kit_maps_directory, path, scratch, scratch ? scratch_size : 0, NULL, &result);
+		built = scene_pack_build(recipe, kit_maps_directory, path, scratch, scratch ? scratch_size : 0, NULL, &kit_build_result);
 		/* (Halo PC's multiplayer maps name the Warthog mp_warthog: the pack
 		keeps the Xbox name, scene_pack_ce.c) */
-		if (!built && kit_source.custom_edition && strstr(result.why, "vehicles\\warthog\\warthog"))
+		if (!built && kit_source.custom_edition && strstr(kit_build_result.why, kit_source.mp_warthog ? "vehicles\\warthog\\mp_warthog" :
+			"vehicles\\warthog\\warthog"))
 		{
-			kit_source.mp_warthog = TRUE;
-			memset(&result, 0, sizeof(result));
+			kit_source.mp_warthog = !kit_source.mp_warthog;
+			memset(&kit_build_result, 0, sizeof(kit_build_result));
 			if (kit_recipe_text(superset, text, sizeof(text), TRUE) &&
 				scene_pack_recipe_parse(text, (long)strlen(text), recipe, why, sizeof(why)))
 			{
-				built = scene_pack_build(recipe, kit_maps_directory, path, scratch, scratch ? scratch_size : 0, NULL, &result);
+				built = scene_pack_build(recipe, kit_maps_directory, path, scratch, scratch ? scratch_size : 0, NULL, &kit_build_result);
 			}
 		}
 		scene_pack_big_alloc = NULL;
@@ -16098,7 +16106,7 @@ H2_ALIGN static boolean kit_open(struct build *build, char const *maps_directory
 		{
 			char message[H2_LEVEL_WHY_SIZE];
 
-			snprintf(message, sizeof(message), "the player's Halo map could not give the game's globals: %s", result.why);
+			snprintf(message, sizeof(message), "the player's Halo map could not give the game's globals: %s", kit_build_result.why);
 			kit_fail(build, message);
 			free(recipe);
 			return FALSE;
@@ -16113,6 +16121,8 @@ H2_ALIGN static boolean kit_open(struct build *build, char const *maps_directory
 		platform_log("h2 level: the kit (h2kit.pack) made from %sbloodgulch.map in %llu ms: %lu KB of tags, %lu KB of pixels and "
 			"samples (%ld tags)", kit_maps_directory, (microseconds_now() - started) / 1000ULL, info->tags_size / 1024,
 			info->data_size / 1024, info->tag_count);
+		/* (its data just made and written: not read again for its CRC this run) */
+		kit_data_checked(info);
 	}
 	free(recipe);
 	kit_base_write(info->recipe_hash);
@@ -23995,26 +24005,94 @@ nothing more when they are there. Made here, not by the level file's path
 file finds them too. And the kit's pack (h2kit.pack): one for every level,
 its recipe no level's (kit_open), each level's kit made from it in memory
 as the level is made (kit_load) */
-boolean h2_level_first_start(char const *maps_directory)
+/* (h2_level_first_start) the emblems' pack and the kit's pack made or kept,
+on a thread of its own: the game thread draws the loading screen meanwhile */
+static struct
 {
-	if (!maps_directory || !maps_directory[0])
-		return FALSE;
-	h2_level_folder_create();
-	h2_emblem_pack_make(maps_directory);
+	char maps_directory[512];
+	int volatile done;
+	boolean ok;
+} kit_first;
+
+H2_ALIGN static void *kit_first_thread(void *unused)
+{
+	(void)unused;
+	h2_emblem_pack_make(kit_first.maps_directory);
 	/* (the kit's pack: one for every level, made once - kit_open; the A/B's
-per-level packs are the level's make's) */
+	per-level packs are the level's make's) */
+	kit_first.ok = TRUE;
 	if (!getenv("HALO_H2_KIT_PER_LEVEL"))
 	{
 		struct scene_pack_info info;
 		FILE *file = NULL;
-		boolean kit = kit_open(NULL, cache_files_map_directory(), &info, &file);
 
+		kit_first.ok = kit_open(NULL, cache_files_map_directory(), &info, &file);
 		if (file)
 			fclose(file);
-		if (!kit)
-			return FALSE;
 	}
-	return TRUE;
+	__atomic_store_n(&kit_first.done, 1, __ATOMIC_RELEASE);
+	return NULL;
+}
+
+boolean h2_level_first_start(char const *maps_directory, char const *name)
+{
+	extern int halo_thread_index(void);
+	extern int halo_game_thread_index(void);
+	extern void game_loading_screen_frame(real progress);
+	extern void game_loading_screen_h2_wait(void);
+	extern void h2_loading_build_begin(char const *maps_directory, char const *name);
+	extern void h2_loading_build_end(void);
+	extern boolean h2_loading_active(void);
+	unsigned long long started = microseconds_now(), drawn = 0;
+	boolean screen = FALSE;
+	pthread_t thread;
+
+	if (!maps_directory || !maps_directory[0])
+		return FALSE;
+	h2_level_folder_create();
+	/* (Halo 2's loading screen's art: the maps folder's - h2_level_maps_directory) */
+	snprintf(h2_level_last_maps_directory, sizeof(h2_level_last_maps_directory), "%s", maps_directory);
+	snprintf(kit_first.maps_directory, sizeof(kit_first.maps_directory), "%s", maps_directory);
+	kit_first.done = 0;
+	/* (off the game thread - a first start's kit made from the Halo CE map:
+	28 s on a Vita, the screen frozen - or here, on any other) */
+	if (halo_thread_index() != halo_game_thread_index() || pthread_create(&thread, NULL, kit_first_thread, NULL) != 0)
+	{
+		kit_first_thread(NULL);
+		return kit_first.ok;
+	}
+	while (!__atomic_load_n(&kit_first.done, __ATOMIC_ACQUIRE))
+	{
+		unsigned long long now = microseconds_now();
+
+		/* (made or kept in a moment as a rule: Halo 2's loading screen only
+		for a make, past a fifth of a second, when no loading screen is up
+		- the one that is up, a level's load's, drawn on) */
+		if (!screen && !h2_loading_active() && now - started > 200000ULL && name)
+		{
+			h2_loading_build_begin(maps_directory, name);
+			screen = h2_loading_active();
+			if (screen)
+				platform_log("h2 level: first start: Halo 2's own files made once (the emblems, the kit's pack) - the loading "
+					"screen up meanwhile");
+		}
+		if (now - drawn >= 33000ULL)
+		{
+			if (screen)
+				game_loading_screen_frame(0.05f + 0.90f * (real)MIN(MAX(kit_build_result.progress, 0), 100) / 100.0f);
+			else
+				game_loading_screen_h2_wait();
+			drawn = now;
+		}
+		Sleep(4);
+	}
+	pthread_join(thread, NULL);
+	if (screen)
+		h2_loading_build_end();
+	if (microseconds_now() - started > 200000ULL)
+		platform_log("h2 level: first start: the emblems' and the kit's packs %s in %llu ms", kit_first.ok ? "ready" : "NOT made",
+			(microseconds_now() - started) / 1000ULL);
+	return kit_first.ok;
 }
 
 H2_ALIGN boolean h2_level_cache_path(
