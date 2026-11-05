@@ -8023,6 +8023,8 @@ H2_ALIGN static boolean world_atlas_closed(struct build *build, short a);
 struct region;
 H2_ALIGN static boolean world_bsp_stub_write(struct build *build, struct region *r, struct region const *full);
 
+H2_ALIGN static boolean atlas_texels_kept(struct build *build);
+
 H2_ALIGN static struct atlas *atlas_new(struct build *build)
 {
 	struct atlas *a;
@@ -8046,12 +8048,17 @@ H2_ALIGN static struct atlas *atlas_new(struct build *build)
 		}
 	}
 	a = &build->atlases[build->atlas_count];
+	a->rgb = NULL;
+	a->spilled = FALSE;
 	/* (the window's pages come zeroed) */
-	a->rgb = window_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
-	if (!a->rgb)
-		a->rgb = calloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS, 3);
-	if (!a->rgb)
-		return NULL;
+	if (atlas_texels_kept(build))
+	{
+		a->rgb = window_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
+		if (!a->rgb)
+			a->rgb = calloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS, 3);
+		if (!a->rgb)
+			return NULL;
+	}
 	a->x = a->y = a->row = 0;
 	build->atlas_count++;
 
@@ -8164,7 +8171,7 @@ H2_ALIGN static struct placed_page *page_neutral(struct build *build)
 		neutral.y = y;
 		neutral.w = neutral.h = 8;
 		neutral.page = -1;
-		if (a != NONE)
+		if (a != NONE && build->atlases[a].rgb)
 		{
 			for (j = 0; j < 8; j++)
 			{
@@ -8233,11 +8240,12 @@ H2_ALIGN static void lightmap_texel_write(struct build *build, float *texel, uns
 
 /* an H2 page in its palette, placed in an atlas (scaled), or the neutral
 patch */
-/* the mean of a placed page's brightest tenth of texels: its sunlit light */
-H2_ALIGN static void page_bright_measure(struct build *build, struct placed_page *p)
+/* the mean of a placed page's brightest tenth of texels: its sunlit light
+(its texels at rgb, a row stride texels apart, from x0, y0 - the atlas's
+where it lies, or the page's own tile where the atlas keeps none) */
+H2_ALIGN static void page_bright_measure_at(struct placed_page *p, unsigned char const *rgb, long stride, long x0, long y0)
 {
 	unsigned long histogram[256], total = 0, wanted, sum[3] = { 0, 0, 0 }, n = 0;
-	unsigned char const *rgb = p->atlas != NONE ? build->atlases[p->atlas].rgb : NULL;
 	long x, y, threshold;
 
 	p->bright[0] = p->bright[1] = p->bright[2] = 0;
@@ -8248,7 +8256,7 @@ H2_ALIGN static void page_bright_measure(struct build *build, struct placed_page
 	{
 		for (x = 0; x < p->w; x++)
 		{
-			unsigned char const *c = rgb + 3 * ((p->y + y) * LIGHTMAP_ATLAS + p->x + x);
+			unsigned char const *c = rgb + 3 * ((y0 + y) * stride + x0 + x);
 
 			histogram[MAX(c[0], MAX(c[1], c[2]))]++;
 			total++;
@@ -8262,7 +8270,7 @@ H2_ALIGN static void page_bright_measure(struct build *build, struct placed_page
 	{
 		for (x = 0; x < p->w; x++)
 		{
-			unsigned char const *c = rgb + 3 * ((p->y + y) * LIGHTMAP_ATLAS + p->x + x);
+			unsigned char const *c = rgb + 3 * ((y0 + y) * stride + x0 + x);
 
 			if (MAX(c[0], MAX(c[1], c[2])) > threshold)
 			{
@@ -8277,6 +8285,22 @@ H2_ALIGN static void page_bright_measure(struct build *build, struct placed_page
 		p->bright[1] = (unsigned char)(sum[1] / n);
 		p->bright[2] = (unsigned char)(sum[2] / n);
 	}
+}
+
+H2_ALIGN static void page_bright_measure(struct build *build, struct placed_page *p)
+{
+	page_bright_measure_at(p, p->atlas != NONE ? build->atlases[p->atlas].rgb : NULL, LIGHTMAP_ATLAS, p->x, p->y);
+}
+
+/* (a world-from-map level's make, an MCC map's) the atlases' texels not
+kept: its BSPs are stubs, its atlases never written - the world read at
+load makes its own -, only where each page lies (the tags' and the
+materials' counts) and each page's sunlit light (measured on its tile)
+matter. 03a spilled 24.6 MB of them to the card on the Vita.
+HALO_H2_ATLAS_TEXELS=1 keeps them */
+H2_ALIGN static boolean atlas_texels_kept(struct build *build)
+{
+	return build->world_loading || !world_from_map() || !h2_cache_is_mcc(build->cache) || getenv("HALO_H2_ATLAS_TEXELS");
 }
 
 /* a small page of that light, for an instance with no page of its own */
@@ -8300,7 +8324,7 @@ H2_ALIGN static struct placed_page *page_of_cluster_light(struct build *build, u
 	made->w = made->h = 8;
 	made->page = 0x40000000L + build->light_page_count;   /* (past every page: its incident directions kept) */
 	memcpy(made->bright, rgb, 3);
-	for (i = 0; i < 64; i++)
+	for (i = 0; build->atlases[a].rgb && i < 64; i++)
 		memcpy(build->atlases[a].rgb + 3 * ((y + i / 8) * LIGHTMAP_ATLAS + x + i % 8), rgb, 3);
 	build->light_page_count++;
 	return made;
@@ -8640,6 +8664,8 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 	/* (MCC: the page decoded at 1/2^read_shift of its size, h2_cache's
 	own; the rest of the shift is averaged here) */
 	long read_shift = 0;
+	unsigned char tile_bright[3] = { 0, 0, 0 };
+	boolean tile_bright_known = FALSE;
 
 	if (page < 0 || page >= build->page_count)
 		return page_neutral(build);
@@ -8671,8 +8697,19 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 		a = atlas_place(build, w, h, &x, &y);
 		if (a == NONE)
 			return page_not_placed(build, page, palette, "no room in an atlas");
-		for (v = 0; v < h; v++)
+		for (v = 0; build->atlases[a].rgb && v < h; v++)
 			memcpy(build->atlases[a].rgb + 3 * ((y + v) * LIGHTMAP_ATLAS + x), tile->rgb + 3 * v * w, (size_t)(3 * w));
+		/* (no texels kept: its sunlit light measured on its tile now) */
+		if (!build->atlases[a].rgb)
+		{
+			struct placed_page measured;
+
+			measured.w = w;
+			measured.h = h;
+			page_bright_measure_at(&measured, tile->rgb, w, 0, 0);
+			memcpy(tile_bright, measured.bright, 3);
+			tile_bright_known = TRUE;
+		}
 		free(tile->rgb);
 		tile->rgb = NULL;
 		tile->good = FALSE;
@@ -8735,14 +8772,15 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 		{
 			for (u = 0; u < sw; u++)
 			{
-				unsigned char *out = build->atlases[a].rgb + 3 * ((y + v) * LIGHTMAP_ATLAS + x + u);
+				unsigned char *out = build->atlases[a].rgb ? build->atlases[a].rgb + 3 * ((y + v) * LIGHTMAP_ATLAS + x + u) : NULL;
 				int k;
 
 				float *texel = light + 3 * (v * sw + u);
 
 				for (k = 0; k < 3; k++)
 					texel[k] /= (float)(1 << (2 * shift));
-				lightmap_texel_write(build, texel, out);
+				if (out)
+					lightmap_texel_write(build, texel, out);
 			}
 		}
 		free(light);
@@ -8769,7 +8807,10 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 	p->y = y;
 	p->w = w;
 	p->h = h;
-	page_bright_measure(build, p);
+	if (tile_bright_known)
+		memcpy(p->bright, tile_bright, 3);
+	else
+		page_bright_measure(build, p);
 	build->lightmap_page_count++;
 	build->world_pages_placed++;
 
@@ -25385,6 +25426,39 @@ boolean h2_level_direct_sidecar(unsigned char const **entries, long *count)
 	return *entries && *count > 0;
 }
 
+/* (the compare tool's own scratch: on the harness pages of its own, not
+the C heap's - a check of a make at the Vita's C heap, HALO_HEAP_LIMIT_KB,
+compares the make, not its own room) */
+#ifndef HALO_VITA
+#include <sys/mman.h>
+#endif
+H2_ALIGN static unsigned char *direct_check_scratch(unsigned long size, boolean get)
+{
+	static unsigned long mapped;
+	static unsigned char *held;
+
+#ifndef HALO_VITA
+	if (get)
+	{
+		void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+		held = p == MAP_FAILED ? NULL : (unsigned char *)p;
+		mapped = held ? size : 0;
+		return held;
+	}
+	if (held)
+		munmap(held, mapped);
+#else
+	if (get)
+		return held = (mapped = size, malloc(size));
+	if (held)
+		free(held);
+#endif
+	held = NULL;
+	mapped = 0;
+	return NULL;
+}
+
 /* (HALO_H2_DIRECT_CHECK=1, a file level loading - its tags read and
 relocated at tags, tag_data_size bytes of tag_cache_size) the compare tool:
 the same level made again by the direct sink into a scratch copy linked at
@@ -25406,7 +25480,7 @@ void h2_level_direct_check(char const *map_name, unsigned char *tags, unsigned l
 	if (!setting || strcmp(setting, "1") || !map_name)
 		return;
 	maps_directory = h2_maps_directory_of(map_name);
-	scratch = malloc(tag_cache_size);
+	scratch = direct_check_scratch(tag_cache_size, TRUE);
 	if (!scratch)
 	{
 		platform_log("h2 direct check: %s: no memory for the scratch copy", map_name);
@@ -25432,7 +25506,7 @@ void h2_level_direct_check(char const *map_name, unsigned char *tags, unsigned l
 	if (!ok)
 	{
 		platform_log("h2 direct check: %s: the direct make failed: %s", map_name, result.why);
-		free(scratch);
+		direct_check_scratch(0, FALSE);
 		return;
 	}
 	made_size = (unsigned long)result.tag_bytes;
@@ -25588,7 +25662,7 @@ void h2_level_direct_check(char const *map_name, unsigned char *tags, unsigned l
 	direct_ranges_free();
 	direct.made = FALSE;
 	pthread_mutex_unlock(&direct.lock);
-	free(scratch);
+	direct_check_scratch(0, FALSE);
 }
 
 /* (port) the world read from the map as the level loads (h2_world.h) */
