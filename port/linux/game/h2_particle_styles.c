@@ -262,11 +262,14 @@ short h2_particle_style_tier(void)
 	{
 		char const *setting = getenv("HALO_H2_EFFECTS");
 
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
-		tier = H2_PARTICLE_STYLE_TIER_CAPPED;
-#else
+		/* (every platform full: Halo 2's particles as Halo 2 draws them -
+		the Vita's capped tier (no particle over 0.6 of the screen's
+		height, every emitter's count halved, no particle models,
+		distortion, weather plates or debris) made the plasma rifles' and
+		the plasma pistol's flashes small and thin, insider.5 tester; the
+		owner's rule: accuracy before the frame rate. HALO_H2_EFFECTS=capped
+		keeps the old tier for measurements) */
 		tier = H2_PARTICLE_STYLE_TIER_FULL;
-#endif
 		if (setting && !strcmp(setting, "capped"))
 			tier = H2_PARTICLE_STYLE_TIER_CAPPED;
 		else if (setting && !strcmp(setting, "full"))

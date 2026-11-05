@@ -11,6 +11,9 @@ symbols in this file:
 /* ---------- headers */
 
 #include "cseries.h"
+#ifdef HALO_LINUX
+#include <stdlib.h>
+#endif
 #include "cseries/errors.h"
 
 #include "interface/hud.h"
@@ -38,6 +41,16 @@ struct hud_sound_definition
 /* ---------- prototypes */
 
 /* ---------- globals */
+
+#ifdef HALO_LINUX
+/* (port, tests) HALO_HUD_SOUND_LOG=1: each warning sound's start and stop */
+void platform_log(const char *format, ...);
+static int hud_sound_log = -1;
+#define HUD_SOUND_LOG(...) do { if (hud_sound_log < 0) hud_sound_log = getenv("HALO_HUD_SOUND_LOG") != NULL; \
+	if (hud_sound_log) platform_log(__VA_ARGS__); } while (0)
+#else
+#define HUD_SOUND_LOG(...) ((void)0)
+#endif
 
 /* ---------- public code */
 
@@ -95,13 +108,19 @@ void hud_play_sound(
 							sound_stop_impulse(sound_indices[absolute_sound_index]);
 						sound_indices[absolute_sound_index] =
 							unspatialized_impulse_sound_new(sound->sound.index, sound->scale);
+						HUD_SOUND_LOG("hud sound: player %d starts %s (snd!, flags %08lx) handle %08lx", (int)local_player_index,
+							tag_get_name(sound->sound.index), (unsigned long)sound->state_flags, (unsigned long)sound_indices[absolute_sound_index]);
 					}
 					break;
 
 				case LOOPING_SOUND_DEFINITION_TAG:
 					if (sound_indices[absolute_sound_index] == NONE)
+					{
 						sound_indices[absolute_sound_index] =
 							unattached_looping_sound_start(sound->sound.index, NONE, sound->scale);
+						HUD_SOUND_LOG("hud sound: player %d starts %s (lsnd, flags %08lx) handle %08lx", (int)local_player_index,
+							tag_get_name(sound->sound.index), (unsigned long)sound->state_flags, (unsigned long)sound_indices[absolute_sound_index]);
+					}
 					break;
 				}
 
@@ -120,6 +139,8 @@ void hud_play_sound(
 						break;
 					case LOOPING_SOUND_DEFINITION_TAG:
 						unattached_looping_sound_stop(sound_indices[absolute_sound_index]);
+						HUD_SOUND_LOG("hud sound: player %d stops %s (lsnd) handle %08lx", (int)local_player_index,
+							tag_get_name(sound->sound.index), (unsigned long)sound_indices[absolute_sound_index]);
 						break;
 					}
 

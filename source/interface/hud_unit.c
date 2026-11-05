@@ -155,6 +155,12 @@ typedef char unit_hud_state_sound_flags_offset_assert[
 	offsetof(struct unit_hud_state, sound_flags) == 0x24 ? 1 : -1];
 typedef char unit_hud_state_last_sound_handles_offset_assert[
 	offsetof(struct unit_hud_state, last_sound_handles) == 0x28 ? 1 : -1];
+#ifdef HALO_LINUX
+/* (port) the unit HUD whose warning sounds each local player's state last
+played, NONE none (hud_stop_unit_sounds) */
+static long hud_unit_sounds_hud_index[MAXIMUM_NUMBER_OF_LOCAL_PLAYERS] = { NONE, NONE, NONE, NONE };
+#endif
+
 typedef char unit_hud_state_size_assert[
 	sizeof(struct unit_hud_state) == 0x58 ? 1 : -1];
 typedef char unit_hud_globals_script_flags_offset_assert[
@@ -291,6 +297,9 @@ void hud_initialize_unit_interface_for_new_map(
 			hud_state->last_sound_handles,
 			NONE,
 			sizeof(hud_state->last_sound_handles));
+#ifdef HALO_LINUX
+		hud_unit_sounds_hud_index[local_player_index] = NONE;
+#endif
 	}
 
 	return;
@@ -410,6 +419,36 @@ void hud_unit_port_set_script_flags(
 	unit_hud_globals->script_flags = flags;
 }
 
+#ifdef HALO_LINUX
+/* (port, hud_unit_sounds_hud_index) with no unit to read - a Halo 2 player's unit is gone the
+tick it dies - its looping warnings (shield charging, shield low) are still
+stopped by it, not left playing on through the death and the next life
+(insider.5 tester: the "dududu" and "dididi" never stopped). Render-side only */
+
+/* the local player's looping HUD warnings stopped (and its one-shots
+forgotten), as a state of no warning does */
+void hud_stop_unit_sounds(
+	short local_player_index)
+{
+	struct unit_hud_state *hud_state;
+	long hud_index;
+
+	if (local_player_index < 0 || local_player_index >= MAXIMUM_NUMBER_OF_LOCAL_PLAYERS)
+		return;
+	hud_index = hud_unit_sounds_hud_index[local_player_index];
+	hud_state = get_hud_state(local_player_index);
+	if (hud_index == NONE || !hud_state->sound_flags)
+		return;
+	hud_play_sound(
+		local_player_index,
+		0,
+		&unit_hud_interface_definition_get(hud_index)->warning_sounds,
+		hud_state->last_sound_handles,
+		&hud_state->sound_flags,
+		(short)NUMBEROF(hud_state->last_sound_handles));
+}
+#endif
+
 void hud_play_unit_sounds(
 	struct player_datum const *player,
 	boolean show_hud)
@@ -424,7 +463,12 @@ void hud_play_unit_sounds(
 		struct unit_datum *unit = unit_try_and_get(unit_index);
 
 		if (unit == NULL)
+		{
+#ifdef HALO_LINUX
+			hud_stop_unit_sounds(player->local_player_index);
+#endif
 			return;
+		}
 
 		{
 			struct unit_definition const *unit_definition =
@@ -434,7 +478,20 @@ void hud_play_unit_sounds(
 				local_player_count() > 1);
 
 			if (active_hud_index == NONE)
+			{
+#ifdef HALO_LINUX
+				hud_stop_unit_sounds(player->local_player_index);
+#endif
 				return;
+			}
+#ifdef HALO_LINUX
+			/* (a HUD of another unit's: the last one's warnings stopped first) */
+			if (hud_unit_sounds_hud_index[player->local_player_index] != active_hud_index)
+			{
+				hud_stop_unit_sounds(player->local_player_index);
+				hud_unit_sounds_hud_index[player->local_player_index] = active_hud_index;
+			}
+#endif
 
 			{
 				struct unit_hud_interface_definition const *hud_definition =
@@ -528,7 +585,8 @@ sound_cache_sound_hardware_unlock). While a tick runs the call is made at
 the join instead, once per local player, with the latest show_hud. */
 int halo_tick_thread_defer(void (*call)(void));
 
-/* per local player: 0 nothing asked, 1 hidden HUD, 2 shown */
+/* per local player: 0 nothing asked, 1 hidden HUD, 2 shown, 3 the warnings
+stopped (hud_stop_unit_sounds_from_render) */
 static signed char deferred_unit_sounds[MAXIMUM_LOCAL_PLAYERS];
 static boolean deferred_unit_sounds_queued;
 
@@ -548,6 +606,11 @@ static void hud_play_deferred_unit_sounds(
 		deferred_unit_sounds[local_player_index] = 0;
 		if (!request)
 			continue;
+		if (request == 3)
+		{
+			hud_stop_unit_sounds(local_player_index);
+			continue;
+		}
 		player_index = local_player_get_player_index(local_player_index);
 		if (player_index != NONE)
 		{
@@ -559,6 +622,25 @@ static void hud_play_deferred_unit_sounds(
 	}
 
 	return;
+}
+
+/* (hud_draw_screen while Halo 2's menu is up in the HUD's place) the
+local player's looping warnings stopped, at the tick's join as the others */
+void hud_stop_unit_sounds_from_render(
+	short local_player_index)
+{
+	if (local_player_index < 0 || local_player_index >= MAXIMUM_LOCAL_PLAYERS)
+		return;
+	deferred_unit_sounds[local_player_index] = 3;
+	if (deferred_unit_sounds_queued)
+		return;
+	if (halo_tick_thread_defer(hud_play_deferred_unit_sounds))
+	{
+		deferred_unit_sounds_queued = TRUE;
+		return;
+	}
+	deferred_unit_sounds[local_player_index] = 0;
+	hud_stop_unit_sounds(local_player_index);
 }
 
 void hud_play_unit_sounds_from_render(

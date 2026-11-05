@@ -24,6 +24,14 @@ void hud_render_unit_interface(
 	struct player_datum *player);
 void hud_render_damage_indicators(
 	short local_player_index);
+#ifdef HALO_LINUX
+/* (port) the local player's looping HUD warnings stopped (from the render:
+at the tick's join) */
+void hud_stop_unit_sounds(
+	short local_player_index);
+void hud_stop_unit_sounds_from_render(
+	short local_player_index);
+#endif
 void hud_play_unit_sounds(
 	struct player_datum const *player,
 	boolean show_hud);
