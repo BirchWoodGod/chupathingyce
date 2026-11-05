@@ -20578,6 +20578,7 @@ H2_ALIGN static boolean level_make(
 				int recorded;
 
 				unsigned long tail = 0, tail_sum = 0;
+				unsigned char *tail_made_bytes = NULL;
 
 				derived_plain_describe(&original, limit, &recipe);
 				/* (harness, HALO_H2_PLAIN_LOG=1: the converted ones' census - what
@@ -20613,6 +20614,10 @@ H2_ALIGN static boolean level_make(
 						tail_sum = 2166136261UL;
 						for (k2 = 0; k2 < again_size; k2++)
 							tail_sum = (tail_sum ^ again[k2]) * 16777619UL;
+						/* (kept: what a direct level holds for the streamer, below
+						- the made tail, the pixels p may not have been read) */
+						tail_made_bytes = again;
+						again = NULL;
 					}
 					if (again)
 						free(again);
@@ -20623,18 +20628,15 @@ H2_ALIGN static boolean level_make(
 					dl.records[dl.count - 1].skip = tail_sum;
 				/* (a direct level's: those smallest levels held for the streamer,
 				not made alone again at load) */
-				if (recorded > 0 && tail && sink->kind == _level_sink_direct && tail <= TAIL_HELD_MOST &&
+				if (recorded > 0 && tail_made_bytes && sink->kind == _level_sink_direct && tail <= TAIL_HELD_MOST &&
 					tails_held_bytes + tail <= tails_held_room())
 				{
 					tails_held_bytes += tail;
-					unsigned char *held = malloc(tail);
-
-					if (held)
-					{
-						memcpy(held, p + got - tail, tail);
-						h2_texture_source_tail_hold(offset, h2_build_heap_keep(held), tail);
-					}
+					h2_texture_source_tail_hold(offset, h2_build_heap_keep(tail_made_bytes), tail);
+					tail_made_bytes = NULL;
 				}
+				if (tail_made_bytes)
+					free(tail_made_bytes);
 				if (recorded < 0)
 				{
 					build_fail(build, "the derived bitmaps' record cannot grow");
