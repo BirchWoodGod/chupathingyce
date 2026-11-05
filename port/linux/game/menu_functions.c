@@ -5404,7 +5404,11 @@ static boolean h3_mp_game_switch(void)
 {
 	short kind, next, index;
 
-	h3_mp_maps_read();
+	/* (the maps the lobby read as it opened - h3_mp_game_kind reads them if
+	it has none -, not read again: a read is custom_edition_maps_look_for's
+	whole look over the maps folders, every map's file opened, ~7 s on a
+	Vita with MCC's maps (an insider.5 tester: 6.9-7.0 s at each switch, 510
+	file calls); SELECT MAP's opening reads them again, for maps added since) */
 	kind = h3_mp_game_kind();
 	next = h3_mp_folder_step(kind, 1);
 	if (!h3_mp.folders_on || next == kind)
