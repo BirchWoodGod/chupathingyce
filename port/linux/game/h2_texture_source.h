@@ -46,6 +46,13 @@ thread, whose open of the map is the load's: TRUE if parked, request
 finished later by h2_texture_source_pump (each frame, main.c, and the cache
 file's waits) through cache_file_request_finish */
 int h2_texture_source_park(long tag_index, long offset, long size, void *buffer, void *request);
+
+/* (piece J, a direct level's make) a derived bitmap's smallest levels -
+64 px and under, what the texture streamer keeps resident - held for its
+entry (its pixels offset), the bytes taken: the streamer's base read served
+from them at load, the whole not made for it; dropped at a make's start */
+void h2_texture_source_tail_hold(unsigned long entry_offset, unsigned char *pixels, unsigned long bytes);
+void h2_texture_source_tails_drop_pending(void);
 void h2_texture_source_pump(void);
 void h2_texture_source_pump_tick(void);
 
