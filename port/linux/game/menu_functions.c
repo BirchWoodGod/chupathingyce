@@ -495,6 +495,7 @@ enum
 	_function_h3_mods_tab_mods,
 	_function_h3_mods_tab_next,
 	_function_forge_command,
+	_function_forge_start_command,
 };
 
 /* in port_game_data_input_names' order */
@@ -19485,6 +19486,12 @@ static void h3_forge_lobby_network_update(struct widget_instance *screen)
 		widget_instance_set_visibility_recursive(found, !local);
 		found->disabled = local;
 	}
+	/* (START COMMAND: a local game for now) */
+	if ((found = named(screen, "command_row")) != NULL)
+	{
+		widget_instance_set_visibility_recursive(found, local);
+		found->disabled = !local;
+	}
 	if ((found = named(screen, "network_status")) != NULL)
 		widget_instance_set_visibility_recursive(found, !local);
 	/* (not live: the network's words; live: the game's, h3_live) */
@@ -22070,6 +22077,28 @@ boolean pc_menu_event_function_invoke(
 		platform_log("menus: forge lobby: start %s%s%s", forge_map_path(h3_forge.map),
 			h3_forge.variant_file[0] ? " with the map variant " : "", h3_forge.variant_file);
 		if (!forge_game_start(h3_forge.map, h3_forge.variant_file, h3_forge.note, sizeof(h3_forge.note)))
+		{
+			platform_log("menus: forge lobby: not started: %s", h3_forge.note);
+			return FALSE;
+		}
+		return TRUE;
+	/* (START COMMAND: a Command game, a Forge game of Blood Gulch that is
+	command mode's - port/linux/game/command.c -; Blood Gulch alone for now,
+	a local game alone) */
+	case _function_forge_start_command:
+		if (h3_forge.network != _h3_network_offline)
+			return FALSE;
+		if (!forge_map_short(h3_forge.map) || strcmp(forge_map_short(h3_forge.map), "bloodgulch"))
+		{
+			snprintf(h3_forge.note, sizeof(h3_forge.note), "%s", T("Command mode plays on Blood Gulch for now:\nchoose it under SELECT MAP."));
+			platform_log("menus: forge lobby: START COMMAND: not Blood Gulch");
+			return FALSE;
+		}
+		if (forge_map_state(h3_forge.map, h3_forge.note, sizeof(h3_forge.note)) != _map_check_playable)
+			return FALSE;
+		platform_log("menus: forge lobby: START COMMAND on %s", forge_map_path(h3_forge.map));
+		command_game_request();
+		if (!forge_game_start(h3_forge.map, NULL, h3_forge.note, sizeof(h3_forge.note)))
 		{
 			platform_log("menus: forge lobby: not started: %s", h3_forge.note);
 			return FALSE;

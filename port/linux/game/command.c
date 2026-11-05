@@ -15,25 +15,19 @@ read (the director's Forge block, director.c), and the director flies the
 flying camera above the ground, pitched down at a point on it, the focus:
 the screen's centre, where the camera's line meets the level, is the
 cursor (the camera's line passes through the focus). The controls (the
-Xbox's names; the Vita's default layout in brackets, the keyboard's in
-braces, as Forge's):
-- left stick [left stick] {W A S D}: the focus along the ground; left
-  trigger [L] {Shift} held: faster;
-- right stick [right stick] {the mouse}: across turns the camera about the
-  focus, up and down brings it nearer and further (the wheel too); the
-  mouse's up and down tilts it;
-- A [Cross] {Space}: the squad nearest the cursor (within
-  COMMAND_SELECT_RADIUS), else the next; D-pad right and left the next and
-  the one before;
-- right trigger [R] {left mouse button}: the squad chosen ordered to the
-  cursor: MOVE (an enemy unit under it: ATTACK it);
-- X [Square] {E}: the squad chosen HOLDs where it is;
-- Y [Triangle] {the layout's Y}: drop into the squad's
-  first living unit not a player's (or the side's unit under the cursor);
-- Back and the right stick's click together [Select + D-pad up] {Tab, or
-  F1 + Z}, in a unit: leave it, back above the map. Forge's flip combo
-  (xinput_sdl.c keeps it from the game in a Forge game; forge.c leaves the
-  monitor alone while command mode runs).
+docs/superpowers/specs/2026-11-05-command-mode-design.md, section 5, has
+them all; the Vita's in brackets, the desktop keyboard's in braces):
+- Back + D-pad up [Select + D-pad up] {Tab} (Back + the right stick's click
+  too, Forge's flip): into his own Spartan, wherever it stands, and back
+  above the map (xinput_sdl.c keeps the combo from the game; forge.c leaves
+  the monitor alone while command mode runs);
+- left stick {W A S D, the screen's edges}: pan; right stick {Q E, the
+  wheel}: turn about the focus, zoom;
+- A [Cross] {left click, a drag's box}: choose the squad at the cursor,
+  held a growing circle of them; LB [D-pad right] {Ctrl + A}: all; RB
+  [D-pad left] {B}: the camera to the base, twice to the last alert;
+- RT [R] {right click}: order the squads chosen there: MOVE, or ATTACK an
+  enemy there; X [Square] {H}: HOLD where they stand.
 
 A squad is this file's own table: a side, up to COMMAND_SQUAD_SIZE units,
 each a unit with a free actor of its actor variant (ai_attach_free, as
@@ -49,14 +43,10 @@ MOVE at the target's place, seen by the squad at once, a member with a
 target of its own fighting it. HOLD: the actor's own behaviour, a member
 further than COMMAND_HOLD_LEASH from its place walked back.
 
-Dropping in: players_set_local_player_unit (players.c: the cheats' bump
-possession's way) puts the player in the unit; its actor stays attached
-and gives it no control while a player has it (actors.c: an actor drives
-its unit only with no player in it), so leaving - the player back in the
-hidden unit - gives the unit back to the actor at the next tick, its
-squad's order with it. A unit dropped into that dies puts the player back
-above the map. A local game only (players_set_local_player_unit's); the
-network's way (network_player_attach_unit) is the design's later phase.
+First person (the owner, Nov 5): the commander's own Spartan alone - an AI's
+unit is never played -: the combo takes him into it wherever it stands (its
+spawn his base's) and back above the map; it stands where he left it while
+he commands, seen and hurt as any Spartan, and dead respawns at the base.
 
 Threads: as Forge's. command_update runs on the main thread after the
 cameras update and before the tick thread starts (main.c); the console's
@@ -67,7 +57,7 @@ wrote, and the objects' places.
 The console's commands (command_command; the tests use them through
 HALO_TEST_COMMANDS):
   command [on|off]           the commander's view, toggled or set
-  command spawn unsc|covenant <count> <name> [x y z]
+  command spawn red|blue <count> <name>[:n,name:n...] [at x y z]
                              a squad of that many of the first actor variant
                              with name in its tag's name, at the cursor (or
                              there), on that side
@@ -76,7 +66,7 @@ HALO_TEST_COMMANDS):
   command attack [n]         the squad chosen ordered at the unit under the
                              cursor (or at enemy squad n's first unit)
   command hold               the squad chosen holds where it is
-  command possess [n]        drop into the squad's (or squad n's) unit
+  command possess            into his Spartan, first person (the combo)
   command leave              back above the map
   command camera x y yaw distance [pitch]  the focus and the camera put
                              there (degrees)
@@ -102,6 +92,7 @@ Each logs what it did ("command: ...").
 #include "game/game.h"
 #include "game/players.h"
 #include "input/input.h"
+#include "main/main.h"
 #include "objects/objects.h"
 #include "objects/object_types.h"
 #include "physics/collisions.h"
@@ -118,6 +109,7 @@ Each logs what it did ("command: ...").
 #include "text/font_group.h"
 #include "units/units.h"
 #include "units/unit_definitions.h"
+#include "units/vehicle_definitions.h"
 
 #include "command.h"
 #include "forge.h"
@@ -148,6 +140,14 @@ char *strtok_r(char *text, char const *separators, char **saved);
 /* (forge.c, xinput_sdl.c) Forge's flip combo held */
 extern int forge_combo_held;
 
+/* (xinput_sdl.c's forge_combo_filter) set while command mode runs: Back + D-pad
+up is its combo too on a desktop's pad (the owner's Select + D-pad up) */
+int command_combo_dpad = 0;
+
+/* (objects.c, forge.c) set around object_new: the object the tag names, not
+the game type's vehicle set's */
+extern int forge_placing_exact;
+
 /* ---------- constants */
 
 enum
@@ -172,11 +172,15 @@ enum
 	COMMAND_KEY_CTRL_A = 1 << 8,
 };
 
-/* the sides */
+/* each base's Shades (the owner: two on each base, manned by its own Grunts) */
+#define COMMAND_SHADES_PER_BASE 2
+
+/* the sides (the owner, Nov 5: red and blue, each an army of marines and
+the Covenant together; the commander's red for now) */
 enum
 {
-	_command_side_unsc = 0,
-	_command_side_covenant,
+	_command_side_red = 0,
+	_command_side_blue,
 	NUMBER_OF_COMMAND_SIDES
 };
 
@@ -187,6 +191,9 @@ enum
 	_command_order_move,
 	_command_order_attack,
 	_command_order_hold,
+	/* (the AI side's waves, until the AI commander) on to a point, each
+	member fighting what it meets on the way */
+	_command_order_advance,
 	NUMBER_OF_COMMAND_ORDERS
 };
 
@@ -208,6 +215,8 @@ pitch, how fast the focus goes (the distance's share a second) and turns */
 least this far from the focus */
 #define COMMAND_CLIP_MARGIN 1.5f
 #define COMMAND_CLIP_MINIMUM 4.f
+/* the view's focus kept this far past the map's spawns, flags and items */
+#define COMMAND_BOUNDS_MARGIN 12.f
 /* how far the cursor's line looks */
 #define COMMAND_PICK_RANGE 400.f
 /* a squad this near the cursor is chosen by A; A held sweeps a circle from
@@ -240,6 +249,9 @@ struct command_squad
 	/* its number on the HUD (from 1) */
 	short number;
 	long actor_variant_index;
+	/* each member's actor variant (a squad of several kinds: an Elite leading
+	Grunts) */
+	long member_variants[COMMAND_SQUAD_SIZE];
 	char name[48];
 	long units[COMMAND_SQUAD_SIZE];
 	short order;
@@ -275,7 +287,6 @@ static struct
 	short local_player_index;
 	/* the commander's own unit, hidden above the map */
 	long commander_unit_index;
-	boolean commander_could_take_damage;
 	/* the unit dropped into, NONE above the map */
 	long possessed_unit_index;
 	short possessed_squad;
@@ -340,6 +351,18 @@ static struct
 	boolean drag_down;
 	real drag_x;
 	real drag_y;
+	/* the Command game (the Forge lobby's START COMMAND): asked for, its map
+	loaded and built out (begun once the player has spawned), running; the
+	next wave's game time, the waves sent; the map's bounds for the view */
+	boolean game_requested;
+	boolean game_pending;
+	boolean game_running;
+	long next_wave_time;
+	short waves;
+	boolean bounds_valid;
+	real bounds[4];
+	/* each base's Shades (their objects, NONE: not there) */
+	long shades[NUMBER_OF_COMMAND_SIDES][COMMAND_SHADES_PER_BASE];
 	/* (command_toggle_request) */
 	int volatile toggle_requested;
 	/* the way back said this long after dropping in */
@@ -349,11 +372,11 @@ static struct
 	unsigned long notice_until;
 } command_globals = { FALSE, 0, NONE, FALSE, NONE, NONE };
 
-static char const *const command_side_names[NUMBER_OF_COMMAND_SIDES] = { "unsc", "covenant" };
-static char const *const command_order_log_names[NUMBER_OF_COMMAND_ORDERS] = { "none", "move", "attack", "hold" };
+static char const *const command_side_names[NUMBER_OF_COMMAND_SIDES] = { "red", "blue" };
+static char const *const command_order_log_names[NUMBER_OF_COMMAND_ORDERS] = { "none", "move", "attack", "hold", "advance" };
 static char const *const command_order_names[NUMBER_OF_COMMAND_ORDERS] =
 {
-	N_("IDLE"), N_("MOVE"), N_("ATTACK"), N_("HOLD"),
+	N_("IDLE"), N_("MOVE"), N_("ATTACK"), N_("HOLD"), N_("ADVANCE"),
 };
 
 /* ---------- private code */
@@ -391,16 +414,18 @@ static long command_player_index(
 
 /* a side's team: the UNSC's the commander's own (his allies, as Forge's
 "player" AI team), the Covenant's the Covenant's */
+/* a side's team, whatever the species of its units (a grunt of red's is
+red's, as Forge gives a character the player's team): red the commander's
+own (his allies), blue another the engine's allegiance makes his enemy */
 static short command_side_team(
 	short side)
 {
-	if (side == _command_side_unsc)
-	{
-		long player_index = command_player_index();
+	long player_index = command_player_index();
+	short red = player_index != NONE ? (short)player_get(player_index)->team_index : (short)_game_team_player;
 
-		return player_index != NONE ? (short)player_get(player_index)->team_index : (short)_game_team_player;
-	}
-	return _game_team_covenant;
+	if (side == _command_side_red)
+		return red;
+	return red == _game_team_covenant ? (short)_game_team_human : (short)_game_team_covenant;
 }
 
 static short command_squad_living(
@@ -649,27 +674,6 @@ static boolean command_ground_top(
 	return FALSE;
 }
 
-static void command_unit_set_visible(
-	long unit_index,
-	boolean visible)
-{
-	struct object_datum *unit = object_try_and_get(unit_index);
-	long child_index;
-
-	if (!unit)
-		return;
-	object_set_visibility(unit_index, visible);
-	for (child_index = unit->object.first_child_object_index; child_index != NONE;)
-	{
-		struct object_datum *child = object_try_and_get(child_index);
-
-		if (!child)
-			break;
-		object_set_visibility(child_index, visible);
-		child_index = child->object.next_object_index;
-	}
-}
-
 /* the camera's pose: its tilt fixed, along its line from the focus as far
 as the zoom says - nearer where the level (a hill, a base's roof) stands
 between them, so that it never sees from inside it -, and above the ground
@@ -802,17 +806,19 @@ static boolean command_begin(
 	/* (Forge's monitor first back to its Spartan: one flying camera) */
 	if (forge_monitor_active())
 		forge_command("off");
-	command_build_out();
+	/* (a Command game's map was built out as it loaded) */
+	if (!command_globals.game_pending)
+		command_build_out();
+	/* (his Spartan stays where it stands, seen and hurt as any: the owner's,
+	Nov 5) */
 	command_globals.commander_unit_index = player_get(player_index)->unit_index;
-	command_globals.commander_could_take_damage = !TEST_FLAG(unit->object.damage_flags, _object_cannot_take_damage_bit);
-	SET_FLAG(unit->object.damage_flags, _object_cannot_take_damage_bit, TRUE);
-	command_unit_set_visible(command_globals.commander_unit_index, FALSE);
 	players_unzoom_all();
 	command_globals.possessed_unit_index = NONE;
 	command_globals.possessed_squad = NONE;
 	command_globals.pitch = COMMAND_PITCH_DEFAULT;
 	command_globals.distance = COMMAND_DISTANCE_DEFAULT;
 	command_globals.active = TRUE;
+	command_combo_dpad = 1;
 	object_get_origin(command_globals.commander_unit_index, &command_globals.start);
 	command_globals.start_valid = TRUE;
 	command_view_begin();
@@ -837,14 +843,10 @@ static void command_end(
 	if (command_globals.possessed_unit_index != NONE)
 		command_leave("command mode ended");
 	unit = object_try_and_get(command_globals.commander_unit_index);
-	if (unit)
-	{
-		command_unit_set_visible(command_globals.commander_unit_index, TRUE);
-		if (command_globals.commander_could_take_damage)
-			SET_FLAG(unit->object.damage_flags, _object_cannot_take_damage_bit, FALSE);
-	}
+	(void)unit;
 	director_forge_camera(command_globals.local_player_index, FALSE, NULL, NULL);
 	command_globals.active = FALSE;
+	command_combo_dpad = 0;
 	command_globals.camera_placed = FALSE;
 	command_globals.commander_unit_index = NONE;
 	platform_log("command: off: the player back in his own unit");
@@ -913,25 +915,53 @@ static long command_unit_spawn(
 	return object_index;
 }
 
+/* a squad of the side at a point: its kinds, "name:count,name:count" (the
+first named leads), each the first actor variant with that name in its tag's
+name (the map's, the packs'); count alone (a name with no ':') that many of
+one kind. NULL if none could be */
 static struct command_squad *command_squad_spawn(
 	short side,
 	short count,
-	char const *name,
+	char const *composition,
 	real_point3d const *at)
 {
-	long actor_variant_index = command_actor_variant_find(name);
 	struct command_squad *squad = NULL;
 	short squad_index;
 	short index;
+	short members = 0;
 	real_point3d ground;
 	long surface_index = NONE;
+	long variants[COMMAND_SQUAD_SIZE];
+	char text[160];
+	char *part;
+	char *saved = NULL;
 	char const *leaf;
 
-	if (actor_variant_index == NONE)
+	snprintf(text, sizeof(text), "%s", composition);
+	for (part = strtok_r(text, ",", &saved); part && members < COMMAND_SQUAD_SIZE; part = strtok_r(NULL, ",", &saved))
 	{
-		platform_log("command: spawn: no actor variant named like \"%s\" (the map's tags and the packs loaded)", name);
-		return NULL;
+		char *colon = strrchr(part, ':');
+		short part_count = count;
+		long variant;
+
+		if (colon)
+		{
+			*colon = 0;
+			part_count = (short)atoi(colon + 1);
+		}
+		while (*part == ' ')
+			part++;
+		variant = command_actor_variant_find(part);
+		if (variant == NONE)
+		{
+			platform_log("command: spawn: no actor variant named like \"%s\" (the map's tags and the packs loaded)", part);
+			return NULL;
+		}
+		for (index = 0; index < part_count && members < COMMAND_SQUAD_SIZE; index++)
+			variants[members++] = variant;
 	}
+	if (!members)
+		return NULL;
 	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
 	{
 		if (!command_globals.squads[squad_index].used)
@@ -947,13 +977,17 @@ static struct command_squad *command_squad_spawn(
 	}
 	csmemset(squad, 0, sizeof(*squad));
 	for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+	{
 		squad->units[index] = NONE;
+		squad->member_variants[index] = index < members ? variants[index] : NONE;
+	}
 	squad->used = TRUE;
 	squad->side = side;
 	squad->number = ++command_globals.next_number;
-	squad->actor_variant_index = actor_variant_index;
-	leaf = strrchr(tag_get_name(actor_variant_index), '\\');
-	snprintf(squad->name, sizeof(squad->name), "%s", leaf ? leaf + 1 : tag_get_name(actor_variant_index));
+	squad->actor_variant_index = variants[0];
+	leaf = strrchr(tag_get_name(variants[0]), '\\');
+	snprintf(squad->name, sizeof(squad->name), "%s%s", leaf ? leaf + 1 : tag_get_name(variants[0]),
+		variants[members - 1] != variants[0] ? " +" : "");
 	squad->target_index = NONE;
 	squad->point = *at;
 	if (command_ground(at, &ground, &surface_index))
@@ -962,30 +996,20 @@ static struct command_squad *command_squad_spawn(
 	squad->order = _command_order_hold;
 	squad->arrived = TRUE;
 	command_squad_places(squad);
-	count = (short)PIN(count, 1, COMMAND_SQUAD_SIZE);
-	for (index = 0; index < count; index++)
+	for (index = 0; index < members; index++)
 	{
-		real_point3d place;
+		real_point3d place = squad->places[index];
 
-		command_member_place(squad, index, &place);
-		/* (each on the ground under its own place: on a slope the middle's
-		height put one in the hill, and it fell through the level) */
-		{
-			real_point3d member_ground;
-
-			if (command_ground(&place, &member_ground, NULL))
-				place.z = member_ground.z;
-		}
 		place.z += 0.5f;
-		squad->units[index] = command_unit_spawn(actor_variant_index, side, &place,
-			(real)index * 0.7f + (side == _command_side_unsc ? 0.f : _pi));
+		squad->units[index] = command_unit_spawn(variants[index], side, &place,
+			(real)index * 0.7f + (side == _command_side_red ? 0.f : _pi));
 	}
 	ai_update_team_status();
 	platform_log("command: squad %d (%s, %s) of %d spawned at %.2f %.2f %.2f, team %d", squad->number, squad->name,
 		command_side_names[side], command_squad_living(squad), squad->point.x, squad->point.y, squad->point.z,
 		command_side_team(side));
 	/* (the commander's first squad chosen) */
-	if (command_squad_selected() == NULL && side == _command_side_unsc)
+	if (command_squad_selected() == NULL && side == _command_side_red)
 		command_selection_set(1UL << (squad - command_globals.squads), "as it came");
 	return squad;
 }
@@ -1003,6 +1027,14 @@ static void command_squad_order(
 	squad->order = order;
 	squad->point = *point;
 	squad->surface_index = surface_index;
+	/* (its point's surface, when the order gave none: the path searches'
+	destination) */
+	if (surface_index == NONE)
+	{
+		real_point3d ground;
+
+		command_ground(point, &ground, &squad->surface_index);
+	}
 	squad->target_index = target_index;
 	squad->order_time = game_time_get();
 	squad->arrived = order == _command_order_hold;
@@ -1086,7 +1118,7 @@ static void command_squads_update(
 				continue;
 			}
 		}
-		if (squad->order != _command_order_move)
+		if (squad->order != _command_order_move && squad->order != _command_order_advance)
 			continue;
 		for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
 		{
@@ -1113,66 +1145,33 @@ static void command_squads_update(
 	}
 }
 
-/* ---- dropping in and out */
+/* ---- in and out of first person (the owner, Nov 5: the commander's own
+Spartan alone, never an AI's unit): the combo puts him in his Spartan
+wherever it stands - at his base, where it spawns, until he walks or drives
+it out - and takes him back above the map; it stays where he left it,
+standing, while he commands (seen, and hurt, as any Spartan). Dead, it
+respawns at the base as the game respawns players (the economy's price on
+it later); he is above the map meanwhile */
 
-static boolean command_possess(
-	long unit_index)
-{
-	short member = NONE;
-	struct command_squad *squad = command_squad_of_unit(unit_index, &member);
-	struct unit_datum *unit = command_living_unit(unit_index);
-
-	if (!unit || !squad)
-	{
-		platform_log("command: possess: not a squad's living unit");
-		return FALSE;
-	}
-	if (squad->side != _command_side_unsc)
-	{
-		platform_log("command: possess: squad %d is not the commander's side", squad->number);
-		return FALSE;
-	}
-	if (unit->unit.player_index != NONE)
-	{
-		platform_log("command: possess: a player has that unit");
-		return FALSE;
-	}
-	if (command_globals.possessed_unit_index != NONE)
-		command_leave("dropping into another");
-	players_set_local_player_unit(command_globals.local_player_index, unit_index);
-	command_globals.possessed_unit_index = unit_index;
-	command_globals.possessed_squad = (short)(squad - command_globals.squads);
-	director_forge_camera(command_globals.local_player_index, FALSE, NULL, NULL);
-	command_globals.camera_placed = FALSE;
-	command_globals.possessed_hint_until = system_milliseconds() + COMMAND_POSSESSED_HINT_MILLISECONDS;
-	platform_log("command: possess: the player in squad %d's unit %d (%lx, actor %lx kept, its player %ld)", squad->number,
-		member + 1, (unsigned long)unit_index, (unsigned long)unit->unit.actor_index, (long)unit->unit.player_index);
-	command_notice(T("You are in squad %d's unit"), squad->number);
-	return TRUE;
-}
-
-/* the combo with no squad chosen: the commander's own unit played, first
-person (shown and hurt as any Spartan), until the combo again */
-static boolean command_possess_own(
+static boolean command_spartan_in(
 	void)
 {
-	struct unit_datum *own = command_living_unit(command_globals.commander_unit_index);
+	long player_index = command_player_index();
+	long unit_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
 
-	if (!own)
+	if (!command_living_unit(unit_index))
 	{
-		platform_log("command: possess: the commander's own unit is not alive");
+		platform_log("command: in: no Spartan alive (respawning)");
+		command_notice("%s", T("Your Spartan is respawning"));
 		return FALSE;
 	}
-	command_unit_set_visible(command_globals.commander_unit_index, TRUE);
-	if (command_globals.commander_could_take_damage)
-		SET_FLAG(own->object.damage_flags, _object_cannot_take_damage_bit, FALSE);
-	command_globals.possessed_unit_index = command_globals.commander_unit_index;
+	command_globals.commander_unit_index = unit_index;
+	command_globals.possessed_unit_index = unit_index;
 	command_globals.possessed_squad = NONE;
 	director_forge_camera(command_globals.local_player_index, FALSE, NULL, NULL);
 	command_globals.camera_placed = FALSE;
 	command_globals.possessed_hint_until = system_milliseconds() + COMMAND_POSSESSED_HINT_MILLISECONDS;
-	platform_log("command: possess: the player in his own unit (%lx)", (unsigned long)command_globals.commander_unit_index);
-	command_notice("%s", T("You are in your own unit"));
+	platform_log("command: in: first person in the Spartan (%lx)", (unsigned long)unit_index);
 	return TRUE;
 }
 
@@ -1181,44 +1180,39 @@ static void command_leave(
 {
 	long unit_index = command_globals.possessed_unit_index;
 	struct unit_datum *unit;
-	long player_index = command_player_index();
 
 	if (unit_index == NONE)
 		return;
 	command_globals.possessed_unit_index = NONE;
 	command_globals.possessed_squad = NONE;
-	/* (the commander's own unit: hidden and unhurt again, as above the map) */
-	if (unit_index == command_globals.commander_unit_index)
-	{
-		struct unit_datum *own = command_living_unit(unit_index);
-
-		if (own)
-		{
-			command_globals.commander_could_take_damage = !TEST_FLAG(own->object.damage_flags, _object_cannot_take_damage_bit);
-			SET_FLAG(own->object.damage_flags, _object_cannot_take_damage_bit, TRUE);
-			command_unit_set_visible(unit_index, FALSE);
-		}
-	}
-	else if (player_index != NONE && command_living_unit(command_globals.commander_unit_index))
-		players_set_local_player_unit(command_globals.local_player_index, command_globals.commander_unit_index);
-	else
-		platform_log("command: leave: the commander's own unit is gone");
 	unit = command_living_unit(unit_index);
-	platform_log("command: leave (%s): unit %lx %s, its actor %lx, its player %ld", why, (unsigned long)unit_index,
-		unit ? "alive" : "dead", (unsigned long)(unit ? unit->unit.actor_index : NONE),
-		(long)(unit ? unit->unit.player_index : NONE));
+	platform_log("command: out (%s): the Spartan %s", why, unit ? "stays where it stands" : "is dead");
 	if (command_globals.active)
 	{
-		/* (the view from above, over the unit left) */
-		real_point3d from;
-
+		/* (the view from above, over where he was) */
 		if (unit)
-		{
-			object_get_origin(unit_index, &from);
-			command_globals.focus = from;
-		}
+			object_get_origin(unit_index, &command_globals.focus);
 		command_camera_place();
 	}
+}
+
+/* (a Command game) the commander's Spartan just spawned: at his base (the
+map's spawns are anyone's; a Command game's commander comes in at his own
+base's rally point) */
+static boolean command_rally_point(short side, real_point3d *point);
+
+static void command_spartan_spawned(
+	long unit_index)
+{
+	real_point3d point;
+
+	command_globals.commander_unit_index = unit_index;
+	if (!command_globals.game_running || !command_rally_point(_command_side_red, &point))
+		return;
+	point.z += 0.6f;
+	object_set_position(unit_index, &point, NULL, NULL);
+	object_get(unit_index)->object.translational_velocity = *global_zero_vector3d;
+	platform_log("command: the Spartan comes in at the base at %.2f %.2f %.2f", point.x, point.y, point.z);
 }
 
 /* ---- the controls */
@@ -1306,7 +1300,7 @@ table's order), the first of them the one dropped into and logged */
 static boolean command_squad_mine(
 	struct command_squad const *squad)
 {
-	return squad->used && squad->side == _command_side_unsc && command_squad_living(squad) > 0;
+	return squad->used && squad->side == _command_side_red && command_squad_living(squad) > 0;
 }
 
 static void command_selection_set(
@@ -1440,8 +1434,8 @@ static void command_order_at(
 	short order_index = 0;
 	boolean enemy;
 
-	enemy = target && (target_squad ? target_squad->side != _command_side_unsc :
-		target->object.owner_team_index != command_side_team(_command_side_unsc));
+	enemy = target && (target_squad ? target_squad->side != _command_side_red :
+		target->object.owner_team_index != command_side_team(_command_side_red));
 	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
 	{
 		struct command_squad *squad = &command_globals.squads[squad_index];
@@ -1499,35 +1493,6 @@ static void command_hold_here(
 		ground = center;
 		command_ground(&center, &ground, &surface_index);
 		command_squad_order(squad, _command_order_hold, &ground, surface_index, NONE);
-	}
-}
-
-/* into the side's unit under the cursor, else the first squad chosen's
-first living one no player has */
-static void command_drop_in(
-	void)
-{
-	struct command_squad *squad;
-	short index;
-
-	squad = command_squad_of_unit(command_globals.cursor_unit_index, NULL);
-	if (squad && squad->side == _command_side_unsc)
-	{
-		command_possess(command_globals.cursor_unit_index);
-		return;
-	}
-	squad = command_squad_selected();
-	if (!squad)
-		return;
-	for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
-	{
-		struct unit_datum *unit = command_living_unit(squad->units[index]);
-
-		if (unit && unit->unit.player_index == NONE)
-		{
-			command_possess(squad->units[index]);
-			return;
-		}
 	}
 }
 
@@ -1770,7 +1735,7 @@ static boolean command_base_point(
 	short side,
 	real_point3d *point)
 {
-	struct scenario *scenario = global_scenario_get();
+	struct scenario *scenario = global_scenario_try_and_get();
 	long index;
 
 	for (index = 0; scenario && index < scenario->netgame_flags.count; index++)
@@ -1778,7 +1743,7 @@ static boolean command_base_point(
 		struct scenario_netgame_flag *flag = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, index,
 			struct scenario_netgame_flag);
 
-		if (flag->type == _netgame_flag_ctf_flag && flag->team_index == (side == _command_side_unsc ? 0 : 1))
+		if (flag->type == _netgame_flag_ctf_flag && flag->team_index == (side == _command_side_red ? 0 : 1))
 		{
 			*point = flag->position;
 			return TRUE;
@@ -1807,7 +1772,7 @@ static void command_jump_button(
 		return;
 	}
 	command_globals.jump_pressed_at = now;
-	if (command_base_point(_command_side_unsc, &point))
+	if (command_base_point(_command_side_red, &point))
 	{
 		command_camera_jump(&point, "the base");
 		command_notice("%s", T("Base"));
@@ -1836,7 +1801,7 @@ static void command_alerts_update(
 			if (unit)
 				vitality += unit->object.body_vitality + unit->object.shield_vitality;
 		}
-		if (squad->side == _command_side_unsc && vitality + 0.001f < squad->last_vitality &&
+		if (squad->side == _command_side_red && vitality + 0.001f < squad->last_vitality &&
 			system_milliseconds() - command_globals.alert_at > 2000)
 		{
 			long leader = command_squad_leader(squad);
@@ -2022,7 +1987,436 @@ static boolean command_buttons_parse(
 	return TRUE;
 }
 
+/* ---- the Command game: the Forge lobby's START COMMAND on Blood Gulch.
+Its map built out as it loads (command_map_loaded: no build in the game,
+none of the debug build's lines over it), the commander above the map once
+he has spawned; each side's HQ its own base (the map's flag stand of its
+team: red the UNSC, blue the Covenant), a squad of each at the start and
+another every COMMAND_WAVE_SECONDS while the AI's budget allows; the
+Covenant's advance on the UNSC's base until the AI commander plays them */
+
+#define COMMAND_WAVE_SECONDS 60
+/* a rally point this far before a base, toward the other */
+#define COMMAND_RALLY_DISTANCE 16.f
+#ifdef HALO_VITA
+#define COMMAND_AI_MAXIMUM 16
+#else
+#define COMMAND_AI_MAXIMUM 32
+#endif
+
+/* the waves' squads, in turn, the same for both sides (the owner: each
+side an army of marines and the Covenant together; the Hunters a base's
+upgrade's, never a free wave's): "name:count,..." (command_squad_spawn), the
+first named leading */
+static char const *const command_waves[] =
+{
+	"marine assault rifle:4",
+	"grunt minor plasma pistol:2,jackal minor plasma pistol:2",
+	"elite minor plasma rifle:1,grunt minor plasma pistol:3",
+	"marine_armored assault rifle:3,marine_armored sniper rifle:1",
+};
+#define COMMAND_WAVE_KINDS ((short)NUMBEROF(command_waves))
+
+#define COMMAND_SHADE_TAG "c gun turret"
+#define COMMAND_SHADE_CREW "grunt minor plasma pistol"
+
+static short command_ai_alive(
+	void)
+{
+	short squad_index;
+	short alive = 0;
+
+	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+	{
+		if (command_globals.squads[squad_index].used)
+			alive += command_squad_living(&command_globals.squads[squad_index]);
+	}
+	return alive;
+}
+
+/* squads with no unit living let go: their places for new ones */
+static void command_squads_free_dead(
+	void)
+{
+	short squad_index;
+
+	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+	{
+		struct command_squad *squad = &command_globals.squads[squad_index];
+
+		if (squad->used && !command_squad_living(squad))
+		{
+			platform_log("command: squad %d (%s) lost", squad->number, command_side_names[squad->side]);
+			command_globals.selection &= ~(1UL << squad_index);
+			squad->used = FALSE;
+		}
+	}
+	if (command_globals.selected != NONE && !(command_globals.selection & (1UL << command_globals.selected)))
+		command_selection_set(command_globals.selection, "with a squad lost");
+}
+
+/* the map's bounds for the view: its spawns', flags' and items' places with
+some room about them (Blood Gulch's canyon, not its cliffs' tops) */
+static void command_bounds_build(
+	void)
+{
+	struct scenario *scenario = global_scenario_try_and_get();
+	long index;
+	real *b = command_globals.bounds;
+
+	command_globals.bounds_valid = FALSE;
+	if (!scenario)
+		return;
+	b[0] = b[2] = 1e30f;
+	b[1] = b[3] = -1e30f;
+#define COMMAND_BOUNDS_ADD(point) \
+	{ b[0] = MIN(b[0], (point)->x); b[1] = MAX(b[1], (point)->x); b[2] = MIN(b[2], (point)->y); b[3] = MAX(b[3], (point)->y); \
+		command_globals.bounds_valid = TRUE; }
+	for (index = 0; index < scenario->players.count; index++)
+		COMMAND_BOUNDS_ADD(&TAG_BLOCK_GET_ELEMENT(&scenario->players, index, struct encounter_player_starting_location)->position);
+	for (index = 0; index < scenario->netgame_flags.count; index++)
+		COMMAND_BOUNDS_ADD(&TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, index, struct scenario_netgame_flag)->position);
+	for (index = 0; index < scenario->netgame_equipment.count; index++)
+		COMMAND_BOUNDS_ADD(&TAG_BLOCK_GET_ELEMENT(&scenario->netgame_equipment, index, struct scenario_netgame_equipment)->position);
+#undef COMMAND_BOUNDS_ADD
+	if (command_globals.bounds_valid)
+	{
+		b[0] -= COMMAND_BOUNDS_MARGIN;
+		b[1] += COMMAND_BOUNDS_MARGIN;
+		b[2] -= COMMAND_BOUNDS_MARGIN;
+		b[3] += COMMAND_BOUNDS_MARGIN;
+		platform_log("command: the view's bounds %.1f to %.1f, %.1f to %.1f", b[0], b[1], b[2], b[3]);
+	}
+}
+
+/* a side's rally point: before its base, toward the other's - where its
+squads come and the other's advance to (a base's flag stands inside it,
+under its roof, where the AI's paths do not go) */
+static boolean command_rally_point(
+	short side,
+	real_point3d *point)
+{
+	real_point3d base, other, ground;
+	real dx, dy, length;
+
+	if (!command_base_point(side, &base) || !command_base_point(side == _command_side_red ? _command_side_blue :
+		_command_side_red, &other))
+	{
+		return FALSE;
+	}
+	dx = other.x - base.x;
+	dy = other.y - base.y;
+	length = (real)sqrt(dx * dx + dy * dy);
+	*point = base;
+	if (length > 1.f)
+	{
+		point->x += dx / length * COMMAND_RALLY_DISTANCE;
+		point->y += dy / length * COMMAND_RALLY_DISTANCE;
+	}
+	if (command_ground(point, &ground, NULL))
+		*point = ground;
+	return TRUE;
+}
+
+static void command_wave_send(
+	short side)
+{
+	struct command_squad *squad;
+	real_point3d base;
+	short kind = (short)(command_globals.waves % COMMAND_WAVE_KINDS);
+
+	if (!command_rally_point(side, &base))
+		return;
+	if (command_ai_alive() + COMMAND_SQUAD_SIZE > COMMAND_AI_MAXIMUM)
+	{
+		platform_log("command: wave: the %s's squad waits for room (%d of %d AI alive)", command_side_names[side],
+			command_ai_alive(), COMMAND_AI_MAXIMUM);
+		return;
+	}
+	squad = command_squad_spawn(side, 1, command_waves[kind], &base);
+	if (!squad)
+		return;
+	/* (blue's - the side no one commands yet - advance on red's base) */
+	if (side == _command_side_blue)
+	{
+		real_point3d target;
+
+		if (command_rally_point(_command_side_red, &target))
+			command_squad_order(squad, _command_order_advance, &target, NONE, NONE);
+	}
+	else
+	{
+		command_notice(T("Squad %d has arrived"), squad->number);
+	}
+}
+
+/* a base's Shade's spot: on its roof's edge before its flag stand, toward
+the other base (the field), to its left and right (the map's own bases:
+their roofs found by a ray down; FALSE if no roof is there) */
+static boolean command_shade_spot(
+	short side,
+	short shade,
+	real_point3d *point,
+	real_vector3d *forward)
+{
+	real_point3d base, other, ground;
+	real dx, dy, length;
+	static real const outs[] = { 4.f, 3.f, 5.f };
+	static real const sides[] = { 3.f, 2.5f, 4.f };
+	short attempt;
+
+	if (!command_base_point(side, &base) || !command_base_point(side == _command_side_red ? _command_side_blue :
+		_command_side_red, &other))
+	{
+		return FALSE;
+	}
+	dx = other.x - base.x;
+	dy = other.y - base.y;
+	length = (real)sqrt(dx * dx + dy * dy);
+	if (length < 1.f)
+		return FALSE;
+	dx /= length;
+	dy /= length;
+	forward->i = dx;
+	forward->j = dy;
+	forward->k = 0.f;
+	for (attempt = 0; attempt < (short)(NUMBEROF(outs) * NUMBEROF(sides)); attempt++)
+	{
+		real side_offset = (shade ? 1.f : -1.f) * sides[attempt / (short)NUMBEROF(outs)];
+
+		point->x = base.x + dx * outs[attempt % (short)NUMBEROF(outs)] - dy * side_offset;
+		point->y = base.y + dy * outs[attempt % (short)NUMBEROF(outs)] + dx * side_offset;
+		point->z = base.z;
+		if (command_ground_top(point, &ground) && ground.z > base.z + 1.5f)
+		{
+			*point = ground;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static long command_vehicle_tag_find(
+	char const *name)
+{
+	struct tag_iterator iterator;
+	long tag_index;
+
+	tag_iterator_new(&iterator, VEHICLE_DEFINITION_TAG);
+	while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+	{
+		char const *tag_name = tag_get_name(tag_index);
+
+		if (tag_get_group_tag(tag_index) == VEHICLE_DEFINITION_TAG && tag_name && strstr(tag_name, name))
+			return tag_index;
+	}
+	return NONE;
+}
+
+/* the first of a vehicle's seats a unit may take, NONE if none */
+static short command_vehicle_free_seat(
+	long unit_index,
+	long vehicle_index)
+{
+	short seat;
+
+	for (seat = 0; seat < 8; seat++)
+	{
+		long occupant = NONE;
+
+		if (unit_can_enter_seat(unit_index, vehicle_index, seat, &occupant) && occupant == NONE)
+			return seat;
+	}
+	return NONE;
+}
+
+/* (the game's start, each wave) every base's Shades there - one destroyed
+built again with the base's next wave - and each manned by a Grunt of its
+base's side, a crew squad of its own (the commander drops into it as any) */
+static void command_shades_update(
+	void)
+{
+	long tag_index = command_vehicle_tag_find(COMMAND_SHADE_TAG);
+	short side, shade;
+
+	if (tag_index == NONE)
+	{
+		platform_log("command: shades: no Shade in the map's tags or the packs");
+		return;
+	}
+	for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+	{
+		for (shade = 0; shade < COMMAND_SHADES_PER_BASE; shade++)
+		{
+			long *object_index = &command_globals.shades[side][shade];
+			struct object_datum *object = object_try_and_get(*object_index);
+			real_point3d spot;
+			real_vector3d forward;
+			struct command_squad *crew;
+			short seat;
+
+			if (!object || TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+			{
+				struct object_placement_data placement;
+
+
+				if (!command_shade_spot(side, shade, &spot, &forward))
+				{
+					platform_log("command: shades: %s's base has no roof for its Shade %d", command_side_names[side], shade + 1);
+					continue;
+				}
+				object_placement_data_new(&placement, tag_index, NONE);
+				SET_FLAG(placement.flags, _new_object_never_automatically_delete_bit, TRUE);
+				placement.position = spot;
+				placement.position.z += 0.2f;
+				placement.forward = forward;
+				/* (the Shade itself, not what the game type's vehicle set would
+				make of it: Forge's exact placing) */
+				forge_placing_exact = 1;
+				*object_index = object_new(&placement);
+				forge_placing_exact = 0;
+				if (*object_index == NONE)
+				{
+					platform_log("command: shades: %s's Shade %d not made at %.2f %.2f %.2f (%s)", command_side_names[side],
+						shade + 1, spot.x, spot.y, spot.z, tag_get_name(tag_index));
+					continue;
+				}
+				object_try_and_get(*object_index)->object.owner_team_index = command_side_team(side);
+				platform_log("command: shades: %s's Shade %d at %.2f %.2f %.2f", command_side_names[side], shade + 1, spot.x,
+					spot.y, spot.z);
+			}
+			/* (manned: a Grunt of its side in its seat) */
+			if (unit_seat_occupant(*object_index, 0) != NONE)
+			{
+				platform_log("command: shades: %s's Shade %d manned", command_side_names[side], shade + 1);
+				continue;
+			}
+			if (command_ai_alive() + 1 > COMMAND_AI_MAXIMUM)
+				continue;
+			object_get_origin(*object_index, &spot);
+			spot.z += 0.6f;
+			crew = command_squad_spawn(side, 1, COMMAND_SHADE_CREW ":1", &spot);
+			if (!crew || crew->units[0] == NONE)
+				continue;
+			/* (a crew is not the commander's first squad chosen) */
+			if (command_globals.selection == (1UL << (crew - command_globals.squads)))
+			{
+				command_globals.selection = 0;
+				command_globals.selected = NONE;
+			}
+			seat = command_vehicle_free_seat(crew->units[0], *object_index);
+			if (seat != NONE && unit_enter_seat(crew->units[0], *object_index, seat))
+			{
+				platform_log("command: shades: squad %d's Grunt mans %s's Shade %d (seat %d)", crew->number,
+					command_side_names[side], shade + 1, seat);
+			}
+			else
+				platform_log("command: shades: squad %d's Grunt cannot take %s's Shade %d", crew->number,
+					command_side_names[side], shade + 1);
+		}
+	}
+}
+
+static void command_game_update(
+	void)
+{
+	if (!command_globals.game_running)
+		return;
+	command_squads_free_dead();
+	if (game_time_get() >= command_globals.next_wave_time)
+	{
+		command_globals.next_wave_time = game_time_get() + COMMAND_WAVE_SECONDS * TICKS_PER_SECOND;
+		platform_log("command: wave %d at tick %ld (%d AI alive)", command_globals.waves + 1, (long)game_time_get(),
+			command_ai_alive());
+		command_shades_update();
+		command_wave_send(_command_side_red);
+		command_wave_send(_command_side_blue);
+		command_globals.waves++;
+	}
+}
+
+static boolean command_begin(void);
+static void command_build_out(void);
+
+/* the Command game begun: the commander above his base, the first wave */
+static void command_game_begin(
+	void)
+{
+	real_point3d base;
+
+	if (!command_begin())
+		return;
+	command_globals.game_pending = FALSE;
+	command_globals.game_running = TRUE;
+	command_globals.waves = 0;
+	command_globals.next_wave_time = game_time_get();
+	/* (his Spartan in at his base: the map's spawns are anyone's) */
+	command_spartan_spawned(command_globals.commander_unit_index);
+	if (command_base_point(_command_side_red, &base))
+		command_camera_jump(&base, "the base");
+	platform_log("command: the Command game begun on %s", main_get_map_name() ? main_get_map_name() : "?");
+}
+
 /* ---------- public code */
+
+void command_game_request(
+	void)
+{
+	command_globals.game_requested = TRUE;
+	platform_log("command: a Command game asked for");
+}
+
+void command_map_loaded(
+	char const *scenario_name,
+	boolean forge_game)
+{
+	/* (every object of the last map is gone, its squads with them) */
+	command_globals.active = FALSE;
+	command_combo_dpad = 0;
+	command_globals.possessed_unit_index = NONE;
+	command_globals.camera_placed = FALSE;
+	command_globals.selection = 0;
+	command_globals.selected = NONE;
+	command_globals.game_running = FALSE;
+	command_globals.game_pending = FALSE;
+	command_globals.view_valid = FALSE;
+	csmemset(command_globals.squads, 0, sizeof(command_globals.squads));
+	command_globals.next_number = 0;
+	{
+		short side, shade;
+
+		for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+			for (shade = 0; shade < COMMAND_SHADES_PER_BASE; shade++)
+				command_globals.shades[side][shade] = NONE;
+	}
+	command_bounds_build();
+#ifndef HALO_RELEASE
+	/* (tests: HALO_TEST_COMMAND_GAME=1, the Forge game the harness starts a
+	Command game, as START COMMAND asks) */
+	if (getenv("HALO_TEST_COMMAND_GAME") && forge_game)
+		command_globals.game_requested = TRUE;
+#endif
+	if (!command_globals.game_requested)
+		return;
+	command_globals.game_requested = FALSE;
+	if (!forge_game || !scenario_name || !strstr(scenario_name, "bloodgulch"))
+	{
+		platform_log("command: a Command game asked for, but %s is not Blood Gulch's Forge game", scenario_name ? scenario_name : "?");
+		return;
+	}
+	/* (the map built out now, as it loads: in memory, nothing on the card) */
+	command_build_out();
+	command_globals.game_pending = TRUE;
+	platform_log("command: %s loaded for a Command game", scenario_name);
+}
+
+boolean command_game_running(
+	void)
+{
+	return command_globals.game_running;
+}
+
+/* ---------- public code (the rest) */
 
 boolean command_active(
 	void)
@@ -2081,7 +2475,7 @@ boolean command_command(
 
 		if (!command_word(&text, side_word, sizeof(side_word)) || !command_word(&text, count_word, sizeof(count_word)))
 			return FALSE;
-		side = !strcmp(side_word, "covenant") ? _command_side_covenant : _command_side_unsc;
+		side = !strcmp(side_word, "blue") || !strcmp(side_word, "covenant") ? _command_side_blue : _command_side_red;
 		while (*text == ' ')
 			text++;
 		/* (the name, then "at x y z" if given) */
@@ -2182,8 +2576,7 @@ boolean command_command(
 					command_selection_set(1UL << squad_index, "by the console");
 			}
 		}
-		command_drop_in();
-		return command_globals.possessed_unit_index != NONE;
+		return command_spartan_in();
 	}
 	if (!strcmp(word, "leave"))
 	{
@@ -2321,6 +2714,12 @@ boolean command_camera_input(
 	yaw_sin = (real)sin(command_globals.yaw);
 	command_globals.focus.x += yaw_cos * pan_i - yaw_sin * pan_j;
 	command_globals.focus.y += yaw_sin * pan_i + yaw_cos * pan_j;
+	/* (within the map's bounds: the canyon, not its cliffs' tops) */
+	if (command_globals.bounds_valid)
+	{
+		command_globals.focus.x = PIN(command_globals.focus.x, command_globals.bounds[0], command_globals.bounds[1]);
+		command_globals.focus.y = PIN(command_globals.focus.y, command_globals.bounds[2], command_globals.bounds[3]);
+	}
 	/* (the right stick: across turns the camera about the focus, up and
 	down brings it nearer and further; Q and E turn, the wheel zooms) */
 	turn = -pad.sticks[_gamepad_stick_right][0];
@@ -2383,12 +2782,24 @@ void command_update(
 		else
 			command_begin();
 	}
+	/* (a Command game's map loaded: begun once the player has spawned) */
+	if (command_globals.game_pending && !command_globals.active)
+	{
+		long pending_player = command_player_index();
+
+		if (pending_player != NONE && command_living_unit(player_get(pending_player)->unit_index) &&
+			!game_time_get_paused())
+		{
+			command_game_begin();
+		}
+	}
 	if (!command_globals.active)
 		return;
 	player_index = command_player_index();
 	if (player_index == NONE || game_connection() != _game_connection_local)
 	{
 		command_globals.active = FALSE;
+		command_combo_dpad = 0;
 		command_globals.possessed_unit_index = NONE;
 		command_globals.camera_placed = FALSE;
 		csmemset(command_globals.squads, 0, sizeof(command_globals.squads));
@@ -2410,39 +2821,24 @@ void command_update(
 	keys_pressed = pad.keys & ~command_globals.keys_was_down;
 	command_globals.keys_was_down = pad.keys;
 
-	/* (in a unit: the combo leaves it; its death leaves it too) */
+	/* (his Spartan new - spawned again at the base -: where it comes in) */
+	if (player_get(player_index)->unit_index != command_globals.commander_unit_index &&
+		command_living_unit(player_get(player_index)->unit_index))
+	{
+		command_spartan_spawned(player_get(player_index)->unit_index);
+	}
+	/* (in first person: the combo back above the map; his Spartan's death
+	too, until he respawns) */
 	if (command_globals.possessed_unit_index != NONE)
 	{
-		/* (his own unit dead: back above the map; the game respawns him, the
-		new unit hidden as the last was - below) */
-		if (command_globals.possessed_unit_index == command_globals.commander_unit_index &&
-			!command_living_unit(command_globals.possessed_unit_index))
-		{
-			command_globals.possessed_unit_index = NONE;
-			command_globals.possessed_squad = NONE;
-			platform_log("command: leave (his own unit died): above the map until he respawns");
-			command_view_begin();
-		}
-		else if (!command_living_unit(command_globals.possessed_unit_index))
-			command_leave("the unit died");
-		else if (player_get(player_index)->unit_index != command_globals.possessed_unit_index)
-			command_leave("the player has another unit");
+		if (!command_living_unit(command_globals.possessed_unit_index))
+			command_leave("the Spartan died");
 		else if (toggle_pressed)
 			command_leave("the combo");
 		command_squads_update();
 		command_alerts_update();
+		command_game_update();
 		return;
-	}
-	/* (the player respawned: the new unit hidden as the last was) */
-	if (player_get(player_index)->unit_index != command_globals.commander_unit_index &&
-		command_living_unit(player_get(player_index)->unit_index))
-	{
-		struct unit_datum *unit = command_living_unit(player_get(player_index)->unit_index);
-
-		command_globals.commander_unit_index = player_get(player_index)->unit_index;
-		command_globals.commander_could_take_damage = !TEST_FLAG(unit->object.damage_flags, _object_cannot_take_damage_bit);
-		SET_FLAG(unit->object.damage_flags, _object_cannot_take_damage_bit, TRUE);
-		command_unit_set_visible(command_globals.commander_unit_index, FALSE);
 	}
 	if (!command_globals.camera_placed)
 		command_view_begin();
@@ -2487,19 +2883,12 @@ void command_update(
 		command_order_at_cursor();
 	if (pressed[_gamepad_analog_button_x])
 		command_hold_here();
-	/* (the combo, as Forge's flip: into the squad chosen's unit, else his
-	own; Y too, but not both at once - the keyboard's Tab is both) */
+	/* (the combo, as Forge's flip: into his Spartan, wherever it stands) */
 	if (toggle_pressed)
-	{
-		if (command_squad_selected() && command_squad_living(command_squad_selected()))
-			command_drop_in();
-		else
-			command_possess_own();
-	}
-	else if (pressed[_gamepad_analog_button_y])
-		command_drop_in();
+		command_spartan_in();
 	command_squads_update();
 	command_alerts_update();
+	command_game_update();
 }
 
 /* how near an attacker closes before it fights as it will: its variant's
@@ -2536,7 +2925,9 @@ void command_actor_orders(
 		return;
 	actor = actor_get(actor_index);
 	unit = command_living_unit(actor->meta.unit_index);
-	if (!unit || unit->unit.player_index != NONE)
+	/* (none for a player's unit, nor one in a seat - a Shade's gunner holds
+	it -) */
+	if (!unit || unit->unit.player_index != NONE || unit->object.parent_object_index != NONE)
 		return;
 	squad = command_squad_of_unit(actor->meta.unit_index, &member);
 	if (!squad || squad->order == _command_order_none)
@@ -2560,10 +2951,17 @@ void command_actor_orders(
 	case _command_order_hold:
 		moving = distance > COMMAND_HOLD_LEASH;
 		break;
+	case _command_order_advance:
+		moving = actor->target.target_prop_index == NONE && distance > COMMAND_ARRIVED;
+		break;
 	}
 	if (!moving)
 		return;
 	found = actor_move_to_point(actor_index, &place, squad->place_surfaces[member], NONE);
+	/* (its place on the ring has no way to it - on a rock, past a wall -: the
+	order's own point) */
+	if (!found && member > 0)
+		found = actor_move_to_point(actor_index, &squad->point, squad->surface_index, NONE);
 	/* (an actor asleep stands still - actor_move_update stops a move in the
 	asleep stance - and one alert walks its relaxed walk (a marine 0.35 wu a
 	second): on an order it goes in its combat stance, as it runs to a
@@ -2586,19 +2984,19 @@ static char const *command_controls_hint(
 	void)
 {
 #ifdef HALO_VITA
-	return T("Select + D-pad up: drop in   Cross: choose   R: order   Square: hold");
+	return T("Select + D-pad up: your Spartan   Cross: choose   R: order   Square: hold");
 #elif defined(COMMAND_BUTTON_ICONS)
 	switch (halo_button_icons_shown())
 	{
 	case _halo_button_icons_playstation:
-		return T("Share + R3: drop in   Cross: choose   R2: order   Square: hold");
+		return T("Share + D-pad up: your Spartan   Cross: choose   R2: order   Square: hold");
 	case _halo_button_icons_keyboard:
-		return T("Tab: drop in   Left click: choose   Right click: order   H: hold");
+		return T("Tab: your Spartan   Left click: choose   Right click: order   H: hold");
 	default:
-		return T("Back + right stick click: drop in   A: choose   RT: order   X: hold");
+		return T("Back + D-pad up: your Spartan   A: choose   RT: order   X: hold");
 	}
 #else
-	return T("Back + right stick click: drop in   A: choose   RT: order   X: hold");
+	return T("Back + D-pad up: your Spartan   A: choose   RT: order   X: hold");
 #endif
 }
 
@@ -2606,7 +3004,7 @@ char const *command_controls_text(
 	void)
 {
 #ifdef HALO_VITA
-	return T("In and out of first person: Select + D-pad up.\nMove the view: left stick (faster: hold L).\n"
+	return T("Into your Spartan and back: Select + D-pad up.\nMove the view: left stick (faster: hold L).\n"
 		"Turn: right stick across. Zoom: up and down.\nChoose the squad at the cursor: Cross.\n"
 		"Hold Cross: a circle of squads.\nAll your squads: D-pad right.\nYour base: D-pad left (twice: the last alert).\n"
 		"Order there (move, or attack): R.\nHold where they stand: Square.");
@@ -2614,12 +3012,12 @@ char const *command_controls_text(
 	switch (halo_button_icons_shown())
 	{
 	case _halo_button_icons_playstation:
-		return T("In and out of first person: Share + R3.\nMove the view: left stick (faster: hold L2).\n"
+		return T("Into your Spartan and back: Share + D-pad up.\nMove the view: left stick (faster: hold L2).\n"
 			"Turn: right stick across. Zoom: up and down.\nChoose the squad at the cursor: Cross.\n"
 			"Hold Cross: a circle of squads.\nAll your squads: L1.\nYour base: R1 (twice: the last alert).\n"
 			"Order there (move, or attack): R2.\nHold where they stand: Square.");
 	case _halo_button_icons_keyboard:
-		return T("In and out of first person: Tab.\nMove the view: W A S D, or the screen's edges.\n"
+		return T("Into your Spartan and back: Tab.\nMove the view: W A S D, or the screen's edges.\n"
 			"Faster: Shift. Turn: Q, E. Zoom: the wheel.\nChoose: left click, or drag a box.\n"
 			"All your squads: Ctrl + A.\nYour base: B (twice: the last alert).\n"
 			"Order there (move, or attack): right click.\nHold where they stand: H.");
@@ -2627,7 +3025,7 @@ char const *command_controls_text(
 		break;
 	}
 #endif
-	return T("In and out of first person: Back + right stick click.\nMove the view: left stick (faster: hold LT).\n"
+	return T("Into your Spartan and back: Back + D-pad up.\nMove the view: left stick (faster: hold LT).\n"
 		"Turn: right stick across. Zoom: up and down.\nChoose the squad at the cursor: A.\n"
 		"Hold A: a circle of squads.\nAll your squads: LB.\nYour base: RB (twice: the last alert).\n"
 		"Order there (move, or attack): RT.\nHold where they stand: X.");
@@ -2642,14 +3040,14 @@ static char const *command_leave_hint(
 	switch (halo_button_icons_shown())
 	{
 	case _halo_button_icons_playstation:
-		return T("Share + R3: back to command");
+		return T("Share + D-pad up: back to command");
 	case _halo_button_icons_keyboard:
 		return T("Tab: back to command");
 	default:
-		return T("Back + right stick click: back to command");
+		return T("Back + D-pad up: back to command");
 	}
 #else
-	return T("Back + right stick click: back to command");
+	return T("Back + D-pad up: back to command");
 #endif
 }
 
@@ -2758,7 +3156,7 @@ void command_render_world(
 	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
 	{
 		struct command_squad const *squad = &command_globals.squads[squad_index];
-		boolean mine = squad->used && squad->side == _command_side_unsc;
+		boolean mine = squad->used && squad->side == _command_side_red;
 		boolean chosen = mine && command_squad_is_selected(squad);
 		unsigned long color = !mine ? command_color(0.95f, 0.30f, 0.25f, 0.55f) :
 			chosen ? command_color(0.55f, 1.f, 0.65f, 0.95f) : command_color(0.45f, 0.75f, 1.f, 0.5f);
@@ -2888,7 +3286,7 @@ void command_draw(
 	{
 		struct command_squad *squad = &command_globals.squads[squad_index];
 
-		if (!squad->used || squad->side != _command_side_unsc)
+		if (!squad->used || squad->side != _command_side_red)
 			continue;
 		snprintf(line, sizeof(line), T("Squad %d: %d alive, %s"), squad->number, command_squad_living(squad),
 			T(command_order_names[squad->order]));
@@ -2935,7 +3333,7 @@ void command_draw(
 			bounds.x1 = (short)(x + 40);
 			bounds.y0 = (short)(y - height);
 			bounds.y1 = y;
-			if (squad->side != _command_side_unsc)
+			if (squad->side != _command_side_red)
 				command_draw_line(font_index, &bounds, 2, 0.95f, 0.35f, 0.30f, line);
 			else if (command_squad_is_selected(squad))
 				command_draw_line(font_index, &bounds, 2, 0.95f, 0.62f, 0.30f, line);

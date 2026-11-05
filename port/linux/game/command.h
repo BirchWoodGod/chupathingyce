@@ -36,6 +36,22 @@ as the player's buttons are named, several lines */
 char const *command_controls_text(
 	void);
 
+/* (the Forge lobby's START COMMAND) the next Forge game a Command game: its
+map built out as it loads, the commander above it once he has spawned */
+void command_game_request(
+	void);
+
+/* (forge.c's forge_map_loaded, a map's tags loaded, after Forge's packs) the
+last map's squads forgotten; a Command game asked for begun on its map
+(Blood Gulch's Forge game): the map built out now */
+void command_map_loaded(
+	char const *scenario_name,
+	boolean forge_game);
+
+/* whether a Command game is played */
+boolean command_game_running(
+	void);
+
 /* whether the commander's mode runs (its camera, or a unit dropped into) */
 boolean command_active(
 	void);
