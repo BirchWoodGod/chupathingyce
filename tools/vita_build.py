@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 from .ninja_syntax import Writer
 from .vita_shader_generator_id import SOURCES as SHADER_GENERATOR_NAMES
 from .linux_build import (jolt_sources, JOLT_DIR, JOLT_DEFINES, version_defines, MBEDTLS_DIR, GAME_FLAGS, PLATFORM_FLAGS, XDK_INCLUDE, TOML_DIR, KCP_DIR, ZLIB_DIR, ZLIB_SOURCES,
+                          LIBDEFLATE_DIR, LIBDEFLATE_SOURCES,
                           ZLIB_DEFINES, MONOCYPHER_DIR, MONOCYPHER_SOURCES, EXPAT_DIR, EXPAT_SOURCES, musl_math_sources,
                           LIBOGG_INCLUDE, OPUS_DEFINES, OPUS_INCLUDES, ogg_sound_sources, PROFILE_USE_FLAGS,
                           MUSL_MATH_DIR, LIBMSPACK_DIR, LIBMSPACK_SOURCES, LIBMSPACK_FLAGS,
@@ -367,6 +368,9 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
     # (cache_files_decompress_windows.c) instead of the game's own 1.1.3
     for name in ZLIB_SOURCES:
         add(ZLIB_DIR / name, "vita_cc", " ".join([abi, "-std=gnu11", *ZLIB_DEFINES, "-w"]))
+    # (piece H) libdeflate's decompressor: the Halo 2 maps' chunks inflated whole (h2_cache.c)
+    for name in LIBDEFLATE_SOURCES:
+        add(LIBDEFLATE_DIR / name, "vita_cc", " ".join([abi, "-std=gnu11", "-O2", "-w"]))
     # internet play's signatures and password keys (port/third_party/monocypher): its
     # own word-aligned loads (the game's -fmax-type-align=1 would make Argon2 crawl)
     for name in MONOCYPHER_SOURCES:

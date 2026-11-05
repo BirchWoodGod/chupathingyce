@@ -3962,7 +3962,8 @@ static struct
 	struct graph_ahead *items;      /* NUMBER_OF_H2_BIPEDS */
 	struct made_biped *scratch;
 	unsigned long long started, finished;
-	long made, taken;
+	long made, taken, dropped;
+	int stop;                       /* (atomic: the build's heap had no room - none made more, none kept) */
 } graphs_ahead;
 
 H2_ALIGN static void graph_ahead_done(struct graph_ahead *g)
@@ -3988,8 +3989,9 @@ H2_ALIGN static void *graphs_ahead_thread(void *argument)
 		long hlmt_tag;
 		char why[160];
 
-		if (!g->wanted)
+		if (!g->wanted || __atomic_load_n(&graphs_ahead.stop, __ATOMIC_ACQUIRE))
 		{
+			g->wanted = FALSE;
 			graph_ahead_done(g);
 			continue;
 		}
@@ -4026,15 +4028,59 @@ H2_ALIGN static void *graphs_ahead_thread(void *argument)
 		}
 		if (e == b)
 		{
-			g->graph = h2_graph_make(cache, g->jmad_tag, (char const (*)[32])g->names, g->defaults, g->parents, g->node_count, g->flies,
-				why, sizeof(why));
+			struct h2_graph *made = h2_graph_make(cache, g->jmad_tag, (char const (*)[32])g->names, g->defaults, g->parents, g->node_count,
+				g->flies, why, sizeof(why));
+
+			/* (the heap short meanwhile: not kept - the gather makes it) */
+			pthread_mutex_lock(&graphs_ahead_lock);
+			if (made && __atomic_load_n(&graphs_ahead.stop, __ATOMIC_ACQUIRE))
+			{
+				h2_graph_free(made);
+				made = NULL;
+				g->wanted = FALSE;
+				graphs_ahead.dropped++;
+			}
+			g->graph = made;
+			pthread_mutex_unlock(&graphs_ahead_lock);
 			if (g->graph)
 				graphs_ahead.made++;
 		}
 		graph_ahead_done(g);
 	}
 	graphs_ahead.finished = vita_host_time_us();
+	/* (its view let go as soon as the graphs are made: the chunks it
+	inflated - 4 MB at most - not held into the make's peak; the graphs read
+	nothing through it again, the gather's open given them as they are taken) */
+	pthread_mutex_lock(&graphs_ahead_lock);
+	h2_cache_close(graphs_ahead.view);
+	graphs_ahead.view = NULL;
+	pthread_mutex_unlock(&graphs_ahead_lock);
 	return NULL;
+}
+
+/* (the build's heap had no room: h2_build_heap_pressure_add) the graphs made
+and not taken let go, and none made more - the gather makes them as before:
+what the make needs comes first. Nothing if the gather is at the list */
+H2_ALIGN static void graphs_ahead_release(void)
+{
+	short b;
+
+	__atomic_store_n(&graphs_ahead.stop, 1, __ATOMIC_RELEASE);
+	if (pthread_mutex_trylock(&graphs_ahead_lock) != 0)
+		return;
+	for (b = 0; graphs_ahead.items && b < NUMBER_OF_H2_BIPEDS; b++)
+	{
+		struct graph_ahead *g = &graphs_ahead.items[b];
+
+		if (__atomic_load_n(&g->done, __ATOMIC_ACQUIRE) && g->graph)
+		{
+			h2_graph_free(g->graph);
+			g->graph = NULL;
+			g->wanted = FALSE;
+			graphs_ahead.dropped++;
+		}
+	}
+	pthread_mutex_unlock(&graphs_ahead_lock);
 }
 
 H2_ALIGN void h2_bipeds_graphs_ahead_begin(
@@ -4047,6 +4093,21 @@ H2_ALIGN void h2_bipeds_graphs_ahead_begin(
 	h2_bipeds_graphs_ahead_end();
 	if (!cache || !h2_cache_is_mcc(cache) || getenv("HALO_H2_NO_BIPEDS") || !h2_level_switch("HALO_H2_GRAPHS_AHEAD", TRUE))
 		return;
+	/* (only with room for them besides the make's: the graphs a mission's
+	bipeds have are 10 MB and more - made ahead into a heap with no room they
+	only raised the make's peak, Old Mombasa's +5 MB with the harness's 45 MB;
+	HALO_H2_GRAPHS_AHEAD_MB, 16) */
+	{
+		char const *setting = getenv("HALO_H2_GRAPHS_AHEAD_MB");
+		unsigned long wanted = (setting ? (unsigned long)atol(setting) : 16UL) * 1024UL * 1024UL, left = h2_build_heap_room_left();
+
+		if (left < wanted)
+		{
+			platform_log("h2 bipeds: the graphs not made ahead: the build's heap has %lu KB left (%lu KB wanted)", left / 1024,
+				wanted / 1024);
+			return;
+		}
+	}
 	graphs_ahead.items = calloc(NUMBER_OF_H2_BIPEDS, sizeof(*graphs_ahead.items));
 	graphs_ahead.scratch = calloc(1, sizeof(*graphs_ahead.scratch));
 	graphs_ahead.view = graphs_ahead.items && graphs_ahead.scratch ? h2_cache_open_view(cache, GRAPHS_AHEAD_VIEW_BUDGET) : NULL;
@@ -4074,6 +4135,7 @@ H2_ALIGN void h2_bipeds_graphs_ahead_begin(
 		return;
 	}
 	graphs_ahead.running = TRUE;
+	h2_build_heap_pressure_add(graphs_ahead_release);
 }
 
 /* (the gather) biped b's graph made ahead, if made from these very inputs
@@ -4089,16 +4151,17 @@ H2_ALIGN static struct h2_graph *graphs_ahead_take(short b, struct h2_cache *cac
 	pthread_mutex_lock(&graphs_ahead_lock);
 	while (!__atomic_load_n(&g->done, __ATOMIC_ACQUIRE))
 		pthread_cond_wait(&graphs_ahead_made, &graphs_ahead_lock);
-	pthread_mutex_unlock(&graphs_ahead_lock);
 	if (!g->wanted || !g->graph || g->jmad_tag != biped->h2_jmad_tag || g->node_count != biped->node_count ||
 		g->flies != biped->flies || memcmp(g->names, biped->node_names, sizeof(g->names[0]) * (size_t)g->node_count) ||
 		memcmp(g->defaults, biped->node_default, sizeof(g->defaults[0]) * (size_t)g->node_count) ||
 		memcmp(g->parents, biped->node_parent, sizeof(g->parents[0]) * (size_t)g->node_count))
 	{
+		pthread_mutex_unlock(&graphs_ahead_lock);
 		return NULL;
 	}
 	graph = g->graph;
 	g->graph = NULL;
+	pthread_mutex_unlock(&graphs_ahead_lock);
 	h2_graph_cache_set(graph, cache);
 	graphs_ahead.taken++;
 	return graph;
@@ -4111,13 +4174,19 @@ H2_ALIGN void h2_bipeds_graphs_ahead_end(
 
 	if (graphs_ahead.running)
 	{
+		h2_build_heap_pressure_remove(graphs_ahead_release);
 		pthread_join(graphs_ahead.thread, NULL);
-		platform_log("h2 bipeds: the graphs made ahead: %ld made, %ld taken, in %.0f ms on their own thread",
-			graphs_ahead.made, graphs_ahead.taken, (graphs_ahead.finished - graphs_ahead.started) / 1000.0);
+		platform_log("h2 bipeds: the graphs made ahead: %ld made, %ld taken, %ld let go for the build's heap, in %.0f ms on their own "
+			"thread", graphs_ahead.made, graphs_ahead.taken, graphs_ahead.dropped,
+			(graphs_ahead.finished - graphs_ahead.started) / 1000.0);
 	}
+	/* (under the lock: a release under way on another thread finished first) */
+	pthread_mutex_lock(&graphs_ahead_lock);
 	for (b = 0; graphs_ahead.items && b < NUMBER_OF_H2_BIPEDS; b++)
 		h2_graph_free(graphs_ahead.items[b].graph);
 	free(graphs_ahead.items);
+	graphs_ahead.items = NULL;
+	pthread_mutex_unlock(&graphs_ahead_lock);
 	free(graphs_ahead.scratch);
 	if (graphs_ahead.view)
 		h2_cache_close(graphs_ahead.view);

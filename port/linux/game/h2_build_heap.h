@@ -66,6 +66,10 @@ keep (pointer itself if not the heap's, large - a block of its own, given
 back alone - or the C heap had no room) */
 void *h2_build_heap_keep(void *pointer);
 
+/* (piece H) what the build's heap has left of its room now (0: none, or no
+build on): what work made ahead may take without the make running short */
+unsigned long h2_build_heap_room_left(void);
+
 /* whether pointer is in the heap's blocks */
 int h2_build_heap_owns(void const *pointer);
 

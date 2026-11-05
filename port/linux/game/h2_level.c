@@ -2330,9 +2330,14 @@ H2_ALIGN static void world_ahead_end(void)
 			world_ahead.budget / 1024,
 			((world_ahead.finished ? world_ahead.finished : vita_host_time_us()) - world_ahead.started) / 1000.0);
 	}
+	/* (under the lock: a release under way on another thread finished first) */
+	pthread_mutex_lock(&world_ahead.lock);
 	for (i = 0; i < world_ahead.count; i++)
 		section_free(&world_ahead.items[i].s);
 	free(world_ahead.items);
+	world_ahead.items = NULL;
+	world_ahead.count = 0;
+	pthread_mutex_unlock(&world_ahead.lock);
 	free(world_ahead.head);
 	if (world_ahead.view)
 		h2_cache_close(world_ahead.view);
@@ -20039,9 +20044,6 @@ H2_ALIGN static boolean level_make(
 	default until that is understood) */
 	if (h2_caps_tier() == _h2_caps_tier_vita && getenv("HALO_H2_MAKE_SEGMENT_KB") && atol(getenv("HALO_H2_MAKE_SEGMENT_KB")) > 0)
 		h2_cache_segment_budget(build->cache, (unsigned long)atol(getenv("HALO_H2_MAKE_SEGMENT_KB")) * 1024UL);
-	/* (the bipeds' animation graphs made meanwhile on a thread of their own:
-	h2_biped.h, piece H) */
-	h2_bipeds_graphs_ahead_begin(build->cache);
 	/* (a campaign level - its scenario has no netgame items - has every
 	structure BSP made, and room for its instances' sceneries) */
 	{
@@ -20057,6 +20059,12 @@ H2_ALIGN static boolean level_make(
 	build->scenery_split = campaign ? build->scenery_limit : 100;
 	build->object_limit = campaign ? MAXIMUM_LEVEL_OBJECTS : 99;
 	h2_objanim_scenery_nodes = campaign;
+	/* (the bipeds' animation graphs made meanwhile on a thread of their own:
+	h2_biped.h, piece H - a multiplayer level's from here; a mission's after
+	its BSPs and bump maps, the make's memory at its most, unless
+	HALO_H2_GRAPHS_AHEAD_EARLY=1) */
+	if (!campaign || getenv("HALO_H2_GRAPHS_AHEAD_EARLY"))
+		h2_bipeds_graphs_ahead_begin(build->cache);
 	if (campaign)
 		skies_wanted(build);
 	if (!h2_cache_structure_load(build->cache, 0, &build->sbsp, &build->lightmap, why, sizeof(why)))
@@ -20089,6 +20097,8 @@ H2_ALIGN static boolean level_make(
 	/* (the structure's bump maps: as its multiplayer or not says) */
 	shader_bumps_make(build);
 	h2p_mark("bump maps");
+	if (campaign && !getenv("HALO_H2_GRAPHS_AHEAD_EARLY"))
+		h2_bipeds_graphs_ahead_begin(build->cache);
 	objects_models_first = build->model_count;
 	objects_gather(build);
 	objects_models_end = build->model_count;
@@ -24720,6 +24730,9 @@ H2_ALIGN boolean h2_level_cache_path(
 		return FALSE;
 	}
 	snprintf(h2_level_last_maps_directory, sizeof(h2_level_last_maps_directory), "%s", maps_directory);
+	/* (HALO_INFLATE_BENCH=n: the inflates timed on this machine, piece H) */
+	if (getenv("HALO_INFLATE_BENCH") && atol(getenv("HALO_INFLATE_BENCH")) > 0)
+		h2_cache_inflate_bench(maps_directory, atol(getenv("HALO_INFLATE_BENCH")));
 	h2_level_folder_create();
 	snprintf(path, (size_t)path_size, "%s\\%s.map", H2_LEVEL_FOLDER, name);
 	snprintf(source, sizeof(source), "%s%s.map", maps_directory, name);
@@ -24995,6 +25008,9 @@ boolean h2_level_direct_prepare(char const *maps_directory, char const *name, ch
 	folder; the levels folder and the emblems' pack are map_loaders.c's
 	first start's, h2_level_first_start - piece F) */
 	snprintf(h2_level_last_maps_directory, sizeof(h2_level_last_maps_directory), "%s", maps_directory);
+	/* (HALO_INFLATE_BENCH=n: the inflates timed on this machine, piece H) */
+	if (getenv("HALO_INFLATE_BENCH") && atol(getenv("HALO_INFLATE_BENCH")) > 0)
+		h2_cache_inflate_bench(maps_directory, atol(getenv("HALO_INFLATE_BENCH")));
 	h2_lighting_level_resolved(name, h2_lighting_build_key());
 	if (h2_lighting_tier() == _h2_lighting_tier_h2)
 	{
