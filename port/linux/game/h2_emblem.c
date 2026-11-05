@@ -1042,15 +1042,51 @@ static boolean h2_emblem_player_swatch(long player_index, struct player_datum *p
 
 /* a player's unit its Halo 2 colours (function_7f790: in a team game the
 primary the team's and the secondary the player's primary), over what the
-biped's variant chose: change colours C and D (h2_biped.c) */
+biped's variant chose: change colours C and D (h2_biped.c). emblem NULL:
+no emblems' pack (its colours and teams' table not made - a card without
+textures.dat, a make that failed): the player's own swatch still, the
+team's this engine's, the secondary the biped's - never the appearance's
+colour for one the player chose (insider.5: violet in CUSTOMIZATION, the
+appearance's green on Turf) */
 static void h2_emblem_armour_colours(long player_index, struct player_datum *player, struct h2_emblem const *emblem)
 {
 	struct object_datum *object = object_try_and_get_and_verify_type(player->unit_index, _object_mask_unit);
 	real_rgb_color primary, secondary, own;
-	struct h2_emblem clean = *emblem;
+	struct h2_emblem clean;
 	unsigned long swatch;
 
-	if (!object || !h2_emblem_valid(&clean))
+	if (!object)
+		return;
+	if (!emblem)
+	{
+		boolean has_swatch = h2_emblem_player_swatch(player_index, player, &swatch);
+
+		if (has_swatch)
+			h2_emblem_rgb_to_real(swatch, &own);
+		if (game_engine_has_teams() && player->team_index >= 0)
+		{
+			game_engine_player_get_change_color(&primary, player_index);
+			object->object.base_change_colors[2] = object->object.outgoing_change_colors[2] = primary;
+			if (has_swatch)
+				object->object.base_change_colors[3] = object->object.outgoing_change_colors[3] = own;
+		}
+		else if (has_swatch)
+			object->object.base_change_colors[2] = object->object.outgoing_change_colors[2] = own;
+		{
+			static unsigned long said[8];
+			long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index);
+
+			if (absolute >= 0 && absolute < 256 && !(said[absolute >> 5] & (1UL << (absolute & 31))))
+			{
+				said[absolute >> 5] |= 1UL << (absolute & 31);
+				platform_log("h2 emblems: no emblems' pack: player %ld's armour %s (#%06lX)", (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index),
+					has_swatch ? "its own colour" : "the appearance's (no colour chosen)", has_swatch ? swatch : 0UL);
+			}
+		}
+		return;
+	}
+	clean = *emblem;
+	if (!h2_emblem_valid(&clean))
 		return;
 	/* (the player's own primary: its swatch, as chosen; else the appearance's) */
 	if (h2_emblem_player_swatch(player_index, player, &swatch))
@@ -1115,9 +1151,23 @@ void h2_emblem_update(void)
 		snprintf(h2_emblem.level, sizeof(h2_emblem.level), "%s", scenario);
 		h2_emblem.stand_in_tag = tag_loaded('bitm', H2_EMBLEM_STAND_IN);
 	}
-	/* (Halo 2: emblems in multiplayer alone) */
-	if (h2_emblem.stand_in_tag == NONE || !game_engine_running() || !h2_emblem_load())
+	/* (Halo 2: emblems in multiplayer alone; the armour's colours the
+	player's whether or not the emblems' pack is there: h2_emblem_armour_colours) */
+	if (!game_engine_running())
 		return;
+	if (h2_emblem.stand_in_tag == NONE || !h2_emblem_load())
+	{
+		struct data_iterator iterator;
+		struct player_datum *player;
+
+		data_iterator_new(&iterator, player_data);
+		while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			if (player->unit_index != NONE)
+				h2_emblem_armour_colours(iterator.datum_index, player, NULL);
+		}
+		return;
+	}
 	{
 		struct data_iterator iterator;
 		struct player_datum *player;
