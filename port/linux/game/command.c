@@ -186,7 +186,9 @@ enum
 };
 
 /* each base's Shades (the owner: two on each base, manned by its own Grunts) */
-#define COMMAND_SHADES_PER_BASE 2
+#define COMMAND_SHADES_PER_BASE 4
+/* the Shades a base has: two, and two more with the defence upgrade */
+#define COMMAND_SHADES_STANDARD 2
 
 /* the sides (the owner, Nov 5: red and blue, each an army of marines and
 the Covenant together; the commander's red for now) */
@@ -1575,6 +1577,8 @@ static struct
 	"weapons\\assault rifle\\assault rifle", "weapons\\pistol\\pistol", 4, 4, TRUE,
 };
 
+static char const *command_spartan_secondary(void);
+
 static long command_weapon_tag_find(
 	char const *name)
 {
@@ -1605,7 +1609,7 @@ static void command_spartan_loadout(
 	struct unit_datum *unit;
 
 	weapons[0] = command_hero_loadout.primary;
-	weapons[1] = command_hero_loadout.secondary;
+	weapons[1] = command_spartan_secondary();
 	unit_delete_all_weapons(unit_index);
 	/* (the secondary first: the primary is in hand) */
 	for (index = 1; index >= 0; index--)
@@ -2589,6 +2593,8 @@ static boolean command_rally_point(
 
 /* a wave's squad at its base (made there, or down from its ship): its
 first order */
+static long command_pelican_cargo(long pelican_index, short side);
+
 static void command_wave_landed(
 	struct command_squad *squad)
 {
@@ -2645,9 +2651,17 @@ static boolean command_shade_spot(
 {
 	real_point3d base, other, ground;
 	real dx, dy, length;
-	static real const outs[] = { 4.f, 3.f, 5.f };
-	static real const sides[] = { 3.f, 2.5f, 4.f };
+	/* (the first two near the middle of the roof's front, the defence's two
+	further out on its flanks) */
+	real const *outs, *sides;
+	static real const near_outs[] = { 4.f, 3.f, 5.f, 2.f };
+	static real const near_sides[] = { 3.f, 2.5f, 4.f, 3.5f };
+	static real const far_outs[] = { 1.5f, 0.f, 2.5f, -1.5f };
+	static real const far_sides[] = { 5.f, 4.5f, 5.5f, 4.f };
 	short attempt;
+
+	outs = shade < COMMAND_SHADES_STANDARD ? near_outs : far_outs;
+	sides = shade < COMMAND_SHADES_STANDARD ? near_sides : far_sides;
 
 	if (!command_base_point(side, &base) || !command_base_point(side == _command_side_red ? _command_side_blue :
 		_command_side_red, &other))
@@ -2664,21 +2678,42 @@ static boolean command_shade_spot(
 	forward->i = dx;
 	forward->j = dy;
 	forward->k = 0.f;
-	for (attempt = 0; attempt < (short)(NUMBEROF(outs) * NUMBEROF(sides)); attempt++)
+	for (attempt = 0; attempt < (short)(NUMBEROF(near_outs) * NUMBEROF(near_sides)); attempt++)
 	{
-		real side_offset = (shade ? 1.f : -1.f) * sides[attempt / (short)NUMBEROF(outs)];
+		real side_offset = (shade & 1 ? 1.f : -1.f) * sides[attempt / (short)NUMBEROF(near_outs)];
 
-		point->x = base.x + dx * outs[attempt % (short)NUMBEROF(outs)] - dy * side_offset;
-		point->y = base.y + dy * outs[attempt % (short)NUMBEROF(outs)] + dx * side_offset;
+		point->x = base.x + dx * outs[attempt % (short)NUMBEROF(near_outs)] - dy * side_offset;
+		point->y = base.y + dy * outs[attempt % (short)NUMBEROF(near_outs)] + dx * side_offset;
 		point->z = base.z;
 		if (command_ground_top(point, &ground) && ground.z > base.z + 1.5f)
 		{
+			/* (the roof flat all about it: a Shade on its edge tips, and its
+			Grunt gets out) */
+			short around;
+			short level = 0;
+			boolean flat;
+
+			for (around = 0; around < 4; around++)
+			{
+				real_point3d at = ground;
+				real_point3d under;
+
+				at.x += around == 0 ? 0.9f : around == 1 ? -0.9f : 0.f;
+				at.y += around == 2 ? 0.9f : around == 3 ? -0.9f : 0.f;
+				if (command_ground_top(&at, &under) && fabs(under.z - ground.z) < 0.5f)
+					level++;
+			}
+			flat = level >= 3;
+			if (!flat)
+				continue;
 			*point = ground;
 			return TRUE;
 		}
 	}
 	return FALSE;
 }
+
+static short command_shades_wanted(short side);
 
 static long command_vehicle_tag_find(
 	char const *name)
@@ -2730,7 +2765,7 @@ static void command_shades_update(
 	}
 	for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
 	{
-		for (shade = 0; shade < COMMAND_SHADES_PER_BASE; shade++)
+		for (shade = 0; shade < command_shades_wanted(side); shade++)
 		{
 			long *object_index = &command_globals.shades[side][shade];
 			struct object_datum *object = object_try_and_get(*object_index);
@@ -2940,6 +2975,8 @@ struct command_flight
 	killed it */
 	real damage;
 	boolean killed;
+	/* (the vehicle bay's) the Warthog under the Pelican, NONE if none */
+	long cargo_index;
 	/* (shot down) the wreck's fall: its velocity, its roll, on the ground */
 	real_vector3d crash_velocity;
 	real crash_roll;
@@ -3315,6 +3352,7 @@ static boolean command_flight_send(
 	flight->squad_index = (short)(squad - command_globals.squads);
 	flight->number = squad->number;
 	flight->vehicle_index = NONE;
+	flight->cargo_index = NONE;
 	for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
 		flight->pending_variants[index] = NONE;
 	if (tag_index != NONE)
@@ -3350,6 +3388,8 @@ static boolean command_flight_send(
 	it - its seats are its riders') */
 	vehicle_hover(flight->vehicle_index, TRUE);
 	unit_set_enterable_by_player(flight->vehicle_index, FALSE);
+	if (ship == _command_ship_pelican)
+		flight->cargo_index = command_pelican_cargo(flight->vehicle_index, side);
 	/* (seated as the campaign's scripts seat a dropship's riders) */
 	list_index = object_list_new();
 	if (list_index != NONE)
@@ -3402,6 +3442,14 @@ static void command_flight_release(
 {
 	struct command_squad *squad;
 	short index;
+
+	/* (the Warthog under it set down) */
+	if (object_try_and_get(flight->cargo_index))
+	{
+		object_detach(flight->cargo_index);
+		platform_log("command: flight %d: the Warthog set down", (int)(flight - command_flights) + 1);
+	}
+	flight->cargo_index = NONE;
 
 	if (flight->squad_index == NONE)
 		return;
@@ -3808,6 +3856,8 @@ enum
 {
 	_command_buy_squad = 0,
 	_command_buy_upgrade,
+	/* (no price: a choice the upgrade allows) */
+	_command_buy_option,
 };
 
 enum
@@ -3844,6 +3894,7 @@ static struct command_buy const command_buys[] =
 	{ _command_buy_upgrade, "vehiclebay", N_("Vehicle bay"), NULL, _command_upgrade_vehicle_bay, 200, 25 },
 	{ _command_buy_upgrade, "defence", N_("Defences"), NULL, _command_upgrade_defence, 120, 20 },
 	{ _command_buy_upgrade, "armory", N_("Armory"), NULL, _command_upgrade_armory, 150, 20 },
+	{ _command_buy_option, "secondary", N_("Spartan's secondary: switch"), NULL, _command_upgrade_armory, 0, 0 },
 };
 #define COMMAND_BUYS ((short)NUMBEROF(command_buys))
 
@@ -3865,6 +3916,10 @@ static struct
 	short buy;
 	long time;
 } command_pending_buys[COMMAND_PENDING_BUYS];
+
+/* the commander's pick with the armory: the Spartan's secondary (0: the
+sniper rifle, 1: the rocket launcher) */
+static short command_armory_pick = 1;
 
 static boolean command_upgrade_built(
 	short side,
@@ -4047,6 +4102,8 @@ static void command_territories_update(
 	}
 }
 
+static void command_upgrade_objects_update(short side);
+
 /* (each frame) paydays; upgrades finished; bought squads that leave now */
 static void command_economy_update(
 	void)
@@ -4077,6 +4134,12 @@ static void command_economy_update(
 			{
 				command_upgrades[side][index] = TRUE;
 				platform_log("command: %s's %s built", command_side_names[side], command_upgrade_log_names[index]);
+				command_upgrade_objects_update(side);
+				if (index == _command_upgrade_armory && side == _command_side_red &&
+					command_living_unit(command_globals.commander_unit_index))
+				{
+					command_spartan_loadout(command_globals.commander_unit_index);
+				}
 				if (side == _command_side_red)
 				{
 					short row;
@@ -4116,6 +4179,11 @@ static char const *command_buy_blocked(
 		if (command_ai_alive(side) + COMMAND_SQUAD_SIZE > COMMAND_AI_MAXIMUM_PER_TEAM)
 			return N_("No room for more troops");
 	}
+	else if (buy->kind == _command_buy_option)
+	{
+		if (!command_upgrade_built(side, buy->upgrade))
+			return N_("Needs the armory");
+	}
 	else
 	{
 		if (command_upgrades[side][buy->upgrade])
@@ -4130,6 +4198,8 @@ static char const *command_buy_blocked(
 
 /* a side buys a row: a squad sent (the Hunters later), an upgrade begun.
 FALSE if it could not */
+static void command_armory_choose(short pick);
+
 static boolean command_buy(
 	short side,
 	short buy_index)
@@ -4165,6 +4235,14 @@ static boolean command_buy(
 		else if (!command_flight_send(side, buy->composition))
 		{
 			return FALSE;
+		}
+	}
+	else if (buy->kind == _command_buy_option)
+	{
+		if (side == _command_side_red)
+		{
+			command_armory_choose((short)!command_armory_pick);
+			command_notice(T("Spartan's secondary: %s"), T(command_armory_pick ? N_("Rocket Launcher") : N_("Sniper Rifle")));
 		}
 	}
 	else
@@ -4227,6 +4305,266 @@ static void command_hq_input(
 	}
 }
 
+/* ---- the upgrades' objects (step 4c; spec section 2): each built upgrade
+makes the games' own objects appear on its base, made again with the base's
+next wave if destroyed or taken, as the Shades are:
+- the vehicle bay: the map's Warthog and Ghost beside the base, and each
+  Pelican flies in with a Warthog under it (dropped at the hover);
+- the defences: two more Shades on the roof's flanks, Grunt-manned;
+- the supply depot: the Covenant's supply containers beside the base (the
+  campaign's c_storage; Halo CE has no UNSC crates);
+- the armory: the map's sniper rifle and rocket launcher in the base, and
+  the commander's Spartan's secondary the one he picks (the spec's 12b).
+The spots are the base's own (its flag stand, toward the other base and to
+its sides, on the ground there) until the Command setup's upgrade markers */
+
+#define COMMAND_BAY_VEHICLES 2
+#define COMMAND_CRATES 3
+#define COMMAND_ARMORY_ITEMS 2
+
+static struct
+{
+	char const *suffix;
+	unsigned long group;
+	real along;
+	real aside;
+	real lift;
+} const command_bay_objects[COMMAND_BAY_VEHICLES] =
+{
+	{ "\\warthog\\warthog", 'vehi', -1.f, 11.f, 0.5f },
+	{ "\\ghost_mp", 'vehi', 4.f, 11.f, 0.5f },
+};
+static real const command_crate_spots[COMMAND_CRATES][2] = { { -2.f, -10.f }, { 0.5f, -10.5f }, { -1.f, -12.5f } };
+static char const *const command_armory_items[COMMAND_ARMORY_ITEMS] =
+{
+	"weapons\\sniper rifle\\sniper rifle", "weapons\\rocket launcher\\rocket launcher",
+};
+#define COMMAND_CRATE_TAG "scenery\\c_storage\\c_storage"
+/* the Pelican's cargo: the campaign's Warthog under it, at its marker */
+#define COMMAND_PELICAN_CARGO_MARKER "cargo"
+
+static long command_bay[NUMBER_OF_COMMAND_SIDES][COMMAND_BAY_VEHICLES];
+static long command_crates[NUMBER_OF_COMMAND_SIDES][COMMAND_CRATES];
+static long command_armory[NUMBER_OF_COMMAND_SIDES][COMMAND_ARMORY_ITEMS];
+
+/* the Spartan's secondary: the armory's pick once red has it, else the
+loadout's */
+static char const *command_spartan_secondary(
+	void)
+{
+	if (command_upgrade_built(_command_side_red, _command_upgrade_armory))
+		return command_armory_items[command_armory_pick];
+	return command_hero_loadout.secondary;
+}
+
+static short command_shades_wanted(
+	short side)
+{
+	return (short)(COMMAND_SHADES_STANDARD + (command_upgrade_built(side, _command_upgrade_defence) ? 2 : 0));
+}
+
+/* a tag of a group whose name ends so, NONE if none */
+static long command_tag_find(
+	unsigned long group,
+	char const *suffix)
+{
+	struct tag_iterator iterator;
+	long tag_index;
+	size_t length = strlen(suffix);
+
+	tag_iterator_new(&iterator, group);
+	while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+	{
+		char const *name = tag_get_name(tag_index);
+		size_t name_length = name ? strlen(name) : 0;
+
+		if (tag_get_group_tag(tag_index) == group && name_length >= length && !strcmp(name + name_length - length, suffix))
+			return tag_index;
+	}
+	return NONE;
+}
+
+/* a spot by a base: along toward the other base, aside to its right, on
+the ground there */
+static boolean command_base_spot(
+	short side,
+	real along,
+	real aside,
+	real_point3d *point,
+	real_vector3d *forward)
+{
+	real_point3d base, other, ground;
+	real dx, dy, length;
+
+	if (!command_base_point(side, &base) || !command_base_point(side == _command_side_red ? _command_side_blue :
+		_command_side_red, &other))
+	{
+		return FALSE;
+	}
+	dx = other.x - base.x;
+	dy = other.y - base.y;
+	length = (real)sqrt(dx * dx + dy * dy);
+	if (length < 1.f)
+		return FALSE;
+	dx /= length;
+	dy /= length;
+	*point = base;
+	point->x += dx * along + dy * aside;
+	point->y += dy * along - dx * aside;
+	if (!command_ground(point, &ground, NULL))
+		return FALSE;
+	*point = ground;
+	forward->i = dx;
+	forward->j = dy;
+	forward->k = 0.f;
+	return TRUE;
+}
+
+/* one of the games' objects made (the tag itself, not the game type's
+set), on the side's team; NONE if it could not be */
+static long command_object_place(
+	long tag_index,
+	real_point3d const *point,
+	real_vector3d const *forward,
+	short side)
+{
+	struct object_placement_data placement;
+	long object_index;
+
+	if (tag_index == NONE)
+		return NONE;
+	object_placement_data_new(&placement, tag_index, NONE);
+	SET_FLAG(placement.flags, _new_object_never_automatically_delete_bit, TRUE);
+	placement.position = *point;
+	placement.forward = *forward;
+	forge_placing_exact = 1;
+	object_index = object_new(&placement);
+	forge_placing_exact = 0;
+	if (object_index != NONE)
+		object_try_and_get(object_index)->object.owner_team_index = command_side_team(side);
+	return object_index;
+}
+
+/* whether an upgrade's object is still there: not destroyed, not taken (a
+weapon picked up, a vehicle driven off further than this) */
+#define COMMAND_UPGRADE_OBJECT_LEASH 25.f
+
+static boolean command_upgrade_object_there(
+	long object_index,
+	real_point3d const *spot)
+{
+	struct object_datum *object = object_try_and_get(object_index);
+	real_point3d origin;
+
+	if (!object || TEST_FLAG(object->object.damage_flags, _object_dead_bit) || object->object.parent_object_index != NONE)
+		return FALSE;
+	object_get_origin(object_index, &origin);
+	return command_distance2d(&origin, spot) < COMMAND_UPGRADE_OBJECT_LEASH;
+}
+
+/* (an upgrade built, each wave) a side's upgrades' objects there: made
+where gone (a vehicle driven off is left to whoever has it, and another
+made) */
+static void command_upgrade_objects_update(
+	short side)
+{
+	short index;
+	real_point3d spot;
+	real_vector3d forward;
+
+	if (command_upgrade_built(side, _command_upgrade_vehicle_bay))
+	{
+		for (index = 0; index < COMMAND_BAY_VEHICLES; index++)
+		{
+			if (!command_base_spot(side, command_bay_objects[index].along, command_bay_objects[index].aside, &spot, &forward) ||
+				command_upgrade_object_there(command_bay[side][index], &spot))
+			{
+				continue;
+			}
+			spot.z += command_bay_objects[index].lift;
+			command_bay[side][index] = command_object_place(command_tag_find(command_bay_objects[index].group,
+				command_bay_objects[index].suffix), &spot, &forward, side);
+			platform_log("command: vehicle bay: %s's %s %s at %.2f %.2f %.2f", command_side_names[side],
+				command_bay_objects[index].suffix + 1, command_bay[side][index] != NONE ? "made" : "NOT made", spot.x, spot.y, spot.z);
+		}
+	}
+	if (command_upgrade_built(side, _command_upgrade_supply))
+	{
+		for (index = 0; index < COMMAND_CRATES; index++)
+		{
+			if (!command_base_spot(side, command_crate_spots[index][0], command_crate_spots[index][1], &spot, &forward) ||
+				object_try_and_get(command_crates[side][index]))
+			{
+				continue;
+			}
+			command_crates[side][index] = command_object_place(command_tag_find('scen', COMMAND_CRATE_TAG), &spot, &forward, side);
+			platform_log("command: supply depot: %s's container %d %s at %.2f %.2f %.2f", command_side_names[side], index + 1,
+				command_crates[side][index] != NONE ? "made" : "NOT made", spot.x, spot.y, spot.z);
+		}
+	}
+	if (command_upgrade_built(side, _command_upgrade_armory))
+	{
+		for (index = 0; index < COMMAND_ARMORY_ITEMS; index++)
+		{
+			real_point3d base;
+
+			if (!command_base_point(side, &base))
+				continue;
+			spot = base;
+			spot.x += index ? 0.8f : -0.8f;
+			spot.z += 0.4f;
+			if (command_upgrade_object_there(command_armory[side][index], &spot))
+				continue;
+			forward.i = 1.f;
+			forward.j = forward.k = 0.f;
+			command_armory[side][index] = command_object_place(command_weapon_tag_find(command_armory_items[index]), &spot,
+				&forward, side);
+			platform_log("command: armory: %s's %s %s", command_side_names[side], command_armory_items[index],
+				command_armory[side][index] != NONE ? "made" : "NOT made");
+		}
+	}
+	if (command_upgrade_built(side, _command_upgrade_defence))
+		command_shades_update();
+}
+
+/* the Pelican's Warthog (the vehicle bay's): made under it at its cargo
+marker as it leaves, dropped at the hover; NONE if none */
+static long command_pelican_cargo(
+	long pelican_index,
+	short side)
+{
+	struct object_marker marker;
+	long tag_index = command_tag_find('vehi', command_bay_objects[0].suffix);
+	real_point3d at;
+	real_vector3d forward = { 1.f, 0.f, 0.f };
+	long warthog;
+
+	if (!command_upgrade_built(side, _command_upgrade_vehicle_bay) || tag_index == NONE)
+		return NONE;
+	if (!object_get_marker_by_name(pelican_index, COMMAND_PELICAN_CARGO_MARKER, &marker, 1))
+	{
+		platform_log("command: the Pelican has no \"%s\" marker: no Warthog under it", COMMAND_PELICAN_CARGO_MARKER);
+		return NONE;
+	}
+	object_get_origin(pelican_index, &at);
+	warthog = command_object_place(tag_index, &at, &forward, side);
+	if (warthog == NONE)
+		return NONE;
+	object_attach_to_marker(pelican_index, COMMAND_PELICAN_CARGO_MARKER, warthog, "");
+	platform_log("command: the Pelican carries a Warthog (%lx)", (unsigned long)warthog);
+	return warthog;
+}
+
+/* the armory's pick: the Spartan's secondary, now and at every spawn */
+static void command_armory_choose(
+	short pick)
+{
+	command_armory_pick = (short)(pick ? 1 : 0);
+	platform_log("command: armory: the Spartan's secondary is the %s", command_armory_items[command_armory_pick]);
+	if (command_living_unit(command_globals.commander_unit_index))
+		command_spartan_loadout(command_globals.commander_unit_index);
+}
+
 /* (until the AI commander, step 6) blue spends as a plain rule: the
 barracks, then the supply depot, then a squad whenever it can */
 static void command_blue_spend(
@@ -4282,6 +4620,7 @@ static void command_game_update(
 			if (!shades)
 				command_shades_update();
 			shades = TRUE;
+			command_upgrade_objects_update(side);
 			command_globals.waves = command_globals.side_waves[side];
 			command_wave_send(side, command_globals.side_waves[side]);
 			command_globals.side_waves[side]++;
@@ -4323,6 +4662,17 @@ static void command_game_begin(
 		command_globals.hq_row = 0;
 		command_globals.spartan_first_spawn = TRUE;
 		command_territories_build();
+		{
+			short index;
+
+			for (index = 0; index < COMMAND_BAY_VEHICLES; index++)
+				command_bay[0][index] = command_bay[1][index] = NONE;
+			for (index = 0; index < COMMAND_CRATES; index++)
+				command_crates[0][index] = command_crates[1][index] = NONE;
+			for (index = 0; index < COMMAND_ARMORY_ITEMS; index++)
+				command_armory[0][index] = command_armory[1][index] = NONE;
+			command_armory_pick = 1;
+		}
 	}
 	/* (each base's landing spot and its way in) */
 	command_path_build(_command_side_red);

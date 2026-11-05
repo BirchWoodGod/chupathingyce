@@ -3234,3 +3234,6 @@
 "The HQ (squads, upgrades): Triangle; D-pad up and down, Cross buys." = "El cuartel general (escuadras, mejoras): Triángulo; cruceta arriba y abajo, Cruz compra."
 "The HQ (squads, upgrades): F; 1 to 9 buy its rows." = "El cuartel general (escuadras, mejoras): F; del 1 al 9 compran sus filas."
 "The HQ (squads, upgrades): Y; D-pad up and down, A buys." = "El cuartel general (escuadras, mejoras): Y; cruceta arriba y abajo, A compra."
+"Spartan's secondary: switch" = "Arma secundaria del Spartan: cambiar"
+"Needs the armory" = "Hace falta la armería"
+"Spartan's secondary: %s" = "Arma secundaria del Spartan: %s"

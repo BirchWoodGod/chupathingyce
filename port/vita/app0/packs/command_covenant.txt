@@ -12,3 +12,5 @@ tag actv characters\elite\elite minor\elite minor plasma rifle
 tag actv characters\elite\elite major\elite major needler
 tag actv characters\hunter\hunter
 tag vehi vehicles\c gun turret\c gun turret
+# the supply depot upgrade's Covenant supply containers (Halo CE has no UNSC crates)
+tag scen scenery\c_storage\c_storage
