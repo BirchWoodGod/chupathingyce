@@ -1979,6 +1979,13 @@ struct rt_squad
 	long follow_time;
 	short follow_order;
 	long ending_true_since[RT_MAXIMUM_ENDINGS];
+	/* (ai_disposable: Halo 2's clump's +0x38 - the last time one of its actors
+	saw an enemy within 25 m, NONE never - and +0x3c, a disposal pending;
+	halo2-decompiled unknown_26b230.cpp 0x268c90. Halo 2 keeps these per
+	clump - the actors that share their perception -; this engine has no
+	clumps: the squad stands in) */
+	long enemy_close_time;
+	boolean dispose_pending;
 };
 
 struct rt_condition
@@ -2215,6 +2222,10 @@ static struct
 	short resolved_bsp[128];
 	/* an actor's (by absolute index) starting location (NONE) */
 	short actor_location[RT_MAXIMUM_ACTORS];
+	/* (ai_disposable: the actor's datum index while it is disposable - Halo 2's
+	actor +0x0c - else NONE) */
+	long actor_disposable[RT_MAXIMUM_ACTORS];
+	long disposed_actors, disposed_vehicles, disposal_kept;
 	/* (h2_ai_actor_output) a driver's ticks pressing on without moving, and
 	its ticks backing off from what stops it */
 	short foot_stuck[RT_MAXIMUM_ACTORS];
@@ -2387,6 +2398,11 @@ static struct
 	short default_count;
 	short pinned;       /* (its default the biped's own default variant: its index + 1; 0 none) */
 	struct rt_variant *variants;
+	/* (this engine's biped made for it, and its Halo 2 model's (hlmt) disappear
+	distance, +0x28 - 0 none: ai_disposable's visibility, halo2-decompiled
+	unknown_0b8ca0.cpp 0xbba80) */
+	long unit_definition;
+	real disappear_distance;
 } rt_variant_bipeds[RT_VARIANT_BIPEDS];
 
 static long rt_variants_applied;
@@ -2440,6 +2456,8 @@ H2_ALIGN static void variants_read(struct h2_cache *cache)
 		struct model *model;
 
 		rt_variant_bipeds[b].definition = NONE;
+		rt_variant_bipeds[b].unit_definition = NONE;
+		rt_variant_bipeds[b].disappear_distance = 0.0f;
 		if (!h2_bipeds_source_name(b))
 			continue;
 		snprintf(ce_name, sizeof(ce_name), "h2\\characters\\%s_mp\\%s_mp", h2_bipeds_source_name(b), h2_bipeds_source_name(b));
@@ -2451,6 +2469,14 @@ H2_ALIGN static void variants_read(struct h2_cache *cache)
 			continue;
 		model = (struct model *)tag_get('mode', object_definition->object.model.index);
 		h2_biped = h2_bipeds_made_from(cache, b);
+		rt_variant_bipeds[b].unit_definition = definition;
+		if (h2_biped != NONE && h2_cache_tag_get(cache, h2_biped, &t) && (hlmt = h2_cache_reference(cache, t.address + 0x34)) != NONE &&
+			h2_cache_tag_get(cache, hlmt, &h))
+		{
+			rt_variant_bipeds[b].disappear_distance = readf(cache, h.address + 0x28);
+			if (getenv("HALO_H2_AI_DISPOSAL_LOG"))
+				platform_log("h2 ai disposal: biped %s: disappear distance %.2f", h2_bipeds_source_name(b), rt_variant_bipeds[b].disappear_distance);
+		}
 		if (h2_biped == NONE || !h2_cache_tag_get(cache, h2_biped, &t) || (hlmt = h2_cache_reference(cache, t.address + 0x34)) == NONE ||
 			!h2_cache_tag_get(cache, hlmt, &h) || !h2_cache_block(cache, h.address + 0x50, 0x38, &variant_count, &variants) || variant_count < 1)
 		{
@@ -2928,11 +2954,11 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 		stuck_report();
 	if (rt.loaded)
 		platform_log("h2 ai: %s left: %ld squads placed, %ld died (%ld by players, %ld by the AI), players killed %ld, %ld command scripts run, %ld orders given (%ld unknown), %ld orders ended, "
-			"cs_go_to %ld arrived %ld timed out; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard; one-actor ai indices: %ld counts, %ld actions",
+			"cs_go_to %ld arrived %ld timed out; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard; one-actor ai indices: %ld counts, %ld actions; disposal: %ld actors, %ld vehicles erased, %ld kept a pass",
 			rt.map_name, rt.placed, rt.deaths, rt.kills_by_player, rt.kills_by_ai, rt.player_deaths,
 			rt.command_scripts_run, rt.orders_set, rt.orders_unknown,
 			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
-			rt_dialogue.played, rt_dialogue.not_played, rt.actor_index_counts, rt.actor_index_actions);
+			rt_dialogue.played, rt_dialogue.not_played, rt.actor_index_counts, rt.actor_index_actions, rt.disposed_actors, rt.disposed_vehicles, rt.disposal_kept);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
 	variants_dispose();
@@ -3516,7 +3542,9 @@ H2_ALIGN void h2_ai_map_loaded(
 	flood_feign_read(cache);
 	h2_cache_close(cache);
 	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
-		rt.actor_location[i] = NONE;
+		rt.actor_location[i] = NONE, rt.actor_disposable[i] = NONE;
+	for (i = 0; i < rt.squad_count; i++)
+		rt.squads[i].enemy_close_time = NONE, rt.squads[i].dispose_pending = FALSE;
 	for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS; i++)
 		rt.command_scripts[i].actor_index = NONE;
 	snprintf(rt.map_name, sizeof(rt.map_name), "%s", map_name);
@@ -3970,6 +3998,8 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 		if (absolute >= RT_MAXIMUM_ACTORS || (before[absolute / 32] & (1UL << (absolute % 32))))
 			continue;
 		placed++;
+		/* (a new actor is not disposable: halo2-decompiled ai.cpp 0x1dfb90) */
+		rt.actor_disposable[absolute] = NONE;
 		if (actor->meta.unit_index == NONE)
 			continue;
 		character_variant_apply(actor);
@@ -5800,9 +5830,220 @@ H2_ALIGN static void ai_place_in_vehicle_evaluate(short function_index, long thr
 	(void)function_index;
 }
 
-/* (ai_disposable <ai> <boolean>), (cs_enable_pathfinding_failsafe
-<boolean>)...: accepted, nothing to do here (this engine's garbage and
-paths) */
+boolean ai_globals_ai_active_get(void);
+
+/* ---------- the runtime: ai_disposable (halo2-decompiled unknown_272b70.cpp
+0x2738a0, unknown_26b230.cpp 0x268c90, unknown_0b8ca0.cpp 0xbba80) */
+
+/* (ai_disposable <ai> <boolean>): each actor the index names is disposable
+(or not) - Halo 2's actor +0x0c -, and a disposable one's squad has a
+disposal pending (the clump's +0x3c) */
+H2_ALIGN static void ai_disposable_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count, actor_count, k;
+	long *a = arguments(thread_index, 2, &count, initialize);
+	long actors[RT_MAXIMUM_ACTORS];
+
+	if (!a)
+		return;
+	actor_count = count > 1 ? actors_of(a[0], actors, RT_MAXIMUM_ACTORS) : 0;
+	for (k = 0; k < actor_count; k++)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actors[k]);
+		boolean on = argument_boolean(a[1]);
+		short squad = actor_h2_squad(actors[k]);
+
+		if (absolute >= RT_MAXIMUM_ACTORS)
+			continue;
+		rt.actor_disposable[absolute] = on ? actors[k] : NONE;
+		if (on && squad != NONE)
+			rt.squads[squad].dispose_pending = TRUE;
+	}
+	if (getenv("HALO_H2_AI_DISPOSAL_LOG"))
+		platform_log("h2 ai disposal: ai_disposable %lx %d: %d actors", (unsigned long)a[0], count > 1 ? (int)argument_boolean(a[1]) : -1, (int)actor_count);
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
+/* whether a player can see an object (0xbba80): its root object connected
+to the map, in a cluster the players' PVS holds, and a player's head within
+its bounding radius, or within 1.2 times its model's disappear distance (40
+m with none) and the object inside 45 degrees (and its angular radius) of
+the player's looking direction - distances over the player's zoom */
+H2_ALIGN static boolean disposal_visible_to_player(long object_index)
+{
+	struct object_datum *object = object_get(object_index), *root_object;
+	struct object_header_datum *header;
+	unsigned long const *pvs = players_get_combined_pvs();
+	long root = object_index;
+	real radius_squared = object->object.bounding_sphere_radius * object->object.bounding_sphere_radius, range_squared = 1600.0f;
+	struct data_iterator iterator;
+	struct player_datum *player;
+	short b;
+
+	while (object_get(root)->object.parent_object_index != NONE)
+		root = object_get(root)->object.parent_object_index;
+	header = object_header_get(root);
+	root_object = object_get(root);
+	if (!TEST_FLAG(header->flags, _object_header_active_bit) || !TEST_FLAG(root_object->object.flags, _object_connected_to_map_bit) ||
+		TEST_FLAG(root_object->object.flags, _object_outside_of_map_bit) || header->cluster_index == NONE || !pvs ||
+		!BIT_VECTOR_TEST_FLAG(pvs, header->cluster_index))
+	{
+		return FALSE;
+	}
+	for (b = 0; b < RT_VARIANT_BIPEDS; b++)
+	{
+		if (rt_variant_bipeds[b].unit_definition == object->definition_index && rt_variant_bipeds[b].disappear_distance > 0.0f)
+			range_squared = (1.2f * rt_variant_bipeds[b].disappear_distance) * (1.2f * rt_variant_bipeds[b].disappear_distance);
+	}
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		real_point3d head;
+		real_vector3d offset;
+		real distance_squared, magnitude, zoom;
+		struct unit_datum *unit;
+
+		if (player->unit_index == NONE || !object_try_and_get(player->unit_index))
+			continue;
+		unit = unit_get(player->unit_index);
+		unit_get_head_position(player->unit_index, &head);
+		offset.i = object->object.bounding_sphere_center.x - head.x;
+		offset.j = object->object.bounding_sphere_center.y - head.y;
+		offset.k = object->object.bounding_sphere_center.z - head.z;
+		distance_squared = offset.i * offset.i + offset.j * offset.j + offset.k * offset.k;
+		zoom = unit_get_zoom_magnification(player->unit_index, unit_get_zoom_level(player->unit_index));
+		if (zoom > 0.0001f)
+			distance_squared /= zoom * zoom;
+		if (distance_squared < radius_squared)
+			return TRUE;
+		if (distance_squared < range_squared)
+		{
+			magnitude = normalize3d(&offset);
+			if (offset.i * unit->unit.looking_vector.i + offset.j * unit->unit.looking_vector.j + offset.k * unit->unit.looking_vector.k >
+				(real)cos(atan2(object->object.bounding_sphere_radius, magnitude) + 0.7853981852531433))
+			{
+				return TRUE;
+			}
+		}
+	}
+	return FALSE;
+}
+
+/* (0x264330 -> 0x268c60) a squad's actors seeing an enemy within 25 m: the
+squad's time stamped (Halo 2's perception sight 0 or 1 - seen -: this
+engine's visibility partial or full) */
+H2_ALIGN static void disposal_enemy_close_update(void)
+{
+	struct data_iterator iterator;
+
+	data_iterator_new(&iterator, actor_data);
+	while (data_iterator_next(&iterator))
+	{
+		short squad = actor_h2_squad(iterator.datum_index);
+		struct prop_iterator props;
+		struct prop_datum *prop;
+
+		if (squad == NONE)
+			continue;
+		prop_iterator_new(&props, iterator.datum_index);
+		while ((prop = prop_iterator_next(&props)) != NULL)
+		{
+			if (prop->enemy && prop->visibility > _actor_perception_none && prop->distance < 25.0f)
+			{
+				rt.squads[squad].enemy_close_time = game_time_get();
+				break;
+			}
+		}
+	}
+}
+
+/* (0x268c90, once a second) a squad with a disposal pending whose actors saw
+no enemy within 25 m for 10 s: each disposable actor erased with its unit
+(and its vehicle, unless a biped rides it), unless it is active and a player
+is within 15 m of it or sees its unit - then it waits for the next pass */
+H2_ALIGN static void disposal_update(void)
+{
+	short s;
+
+	for (s = 0; s < rt.squad_count; s++)
+	{
+		struct rt_squad *squad = &rt.squads[s];
+		long actors[RT_MAXIMUM_ACTORS];
+		short actor_count, k;
+
+		if (!squad->dispose_pending ||
+			(squad->enemy_close_time != NONE && squad->enemy_close_time + 10 * 30 >= game_time_get()))
+		{
+			continue;
+		}
+		squad->dispose_pending = FALSE;
+		actor_count = actors_of(s, actors, RT_MAXIMUM_ACTORS);
+		for (k = 0; k < actor_count; k++)
+		{
+			long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actors[k]);
+			struct actor_datum *actor = actor_get(actors[k]);
+			boolean remove = TRUE;
+			long vehicle = NONE, unit = actor->meta.unit_index;
+
+			if (absolute >= RT_MAXIMUM_ACTORS || rt.actor_disposable[absolute] != actors[k])
+				continue;
+			if (actor->meta.active)
+			{
+				struct data_iterator iterator;
+				struct player_datum *player;
+				boolean keep = FALSE;
+				real_point3d at;
+
+				if (unit != NONE)
+					object_get_origin(unit, &at);
+				data_iterator_new(&iterator, player_data);
+				while (unit != NONE && !keep && (player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				{
+					real_point3d p;
+
+					if (player->unit_index == NONE || !object_try_and_get(player->unit_index))
+						continue;
+					object_get_origin(player->unit_index, &p);
+					keep = distance_squared(&p, &at) < 225.0f;
+				}
+				if (!keep && unit != NONE)
+					keep = disposal_visible_to_player(unit);
+				remove = !keep;
+			}
+			if (!remove)
+			{
+				squad->dispose_pending = TRUE;
+				rt.disposal_kept++;
+				continue;
+			}
+			if (unit != NONE && object_get(unit)->object.parent_object_index != NONE)
+				vehicle = object_get(unit)->object.parent_object_index;
+			if (getenv("HALO_H2_AI_DISPOSAL_LOG"))
+				platform_log("h2 ai disposal: %s: actor %lx erased%s", squad->name, (unsigned long)actors[k], vehicle != NONE ? " (in a vehicle)" : "");
+			rt.actor_disposable[absolute] = NONE;
+			actor_erase(actors[k], FALSE);
+			rt.disposed_actors++;
+			/* (its vehicle, unless a biped is still in it) */
+			if (vehicle != NONE && object_try_and_get(vehicle))
+			{
+				long child = object_get(vehicle)->object.first_child_object_index;
+				boolean biped = FALSE;
+
+				for (; child != NONE && !biped; child = object_get(child)->object.next_object_index)
+					biped = object_header_get(child)->type == _object_type_biped;
+				if (!biped)
+				{
+					object_delete(vehicle);
+					rt.disposed_vehicles++;
+				}
+			}
+		}
+	}
+}
+
+/* (cs_enable_pathfinding_failsafe <boolean>)...: accepted, nothing to do
+here (this engine's paths) */
 H2_ALIGN static void accepted_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	short count;
@@ -9179,7 +9420,7 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "object_cannot_die", _hs_type_void, cannot_die_evaluate, NONE, { 0 } },
 	{ "ai_set_active_camo", _hs_type_void, ai_set_active_camo_evaluate, NONE, { 0 } },
 	{ "ai_place_in_vehicle", _hs_type_void, ai_place_in_vehicle_evaluate, NONE, { 0 } },
-	{ "ai_disposable", _hs_type_void, accepted_evaluate, NONE, { 0 } },
+	{ "ai_disposable", _hs_type_void, ai_disposable_evaluate, NONE, { 0 } },
 	{ "cs_enable_pathfinding_failsafe", _hs_type_void, cs_setting_evaluate, NONE, { 0 } },
 };
 
@@ -11123,6 +11364,14 @@ H2_ALIGN void h2_ai_update(
 				}
 			}
 		}
+	}
+	/* ai_disposable's collector (halo2-decompiled unknown_26b230.cpp: the clumps'
+	update 0x268510 runs it when the tick is a whole second) */
+	if (ai_globals_ai_active_get())
+	{
+		disposal_enemy_close_update();
+		if (game_time_get() % 30 == 0)
+			disposal_update();
 	}
 	/* the orders' endings */
 	if (game_time_get() % RT_ORDER_TICKS == 0)
