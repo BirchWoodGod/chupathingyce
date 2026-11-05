@@ -4605,6 +4605,8 @@ static void execute_draw(struct render_command *command)
 	}
 	if ((command->key.alpha_test_neutral = alpha_test_neutral(command, draw)) != 0)
 		stats.neutral_alpha_tests++;
+	/* (the phase a new program is named with: HALO_SHADER_COLLECT) */
+	fragment_shader_phase = command->phase;
 	if (draw->blend)
 		blend_passes = blend_constant_plan(draw->blend_source, draw->blend_destination, draw->blend_operation,
 			draw->color_write, draw->blend_color, &blend_plan);
@@ -4634,7 +4636,6 @@ static void execute_draw(struct render_command *command)
 		blend_plan_note(draw, &blend_plan);
 	}
 	else
-		fragment_shader_phase = command->phase;
 		draw->fragment_shader = fragment_shader_get(&command->key);
 	if (command->custom)
 	{
