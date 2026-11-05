@@ -3225,6 +3225,12 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 		one - HALO_H2_ALL_VEHICLES every one) */
 		if (h2v_kinds[k].placed_only && !getenv("HALO_H2_ALL_VEHICLES") && !h2v_placed(build->cache, h2v_kinds[k].collection))
 			continue;
+		{
+			char unit[96];
+
+			snprintf(unit, sizeof(unit), "the vehicle %s", h2v_kinds[k].collection);
+			h2_build_heap_unit(unit);
+		}
 		v = h2v_vehicle_make(build, k);
 		/* (its own graph, Halo 2's animations: HALO_H2_STANDIN_VEHICLE_GRAPH the stand-in's) */
 		if (v && h2v_kinds[k].own_graph && !getenv("HALO_H2_STANDIN_VEHICLE_GRAPH"))

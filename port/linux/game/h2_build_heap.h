@@ -75,6 +75,12 @@ nor the C heap's; not one of 4 MB or more, whose callers try less) and the
 first one's size: what a maker dropped for want of memory - the build fails
 on any (h2_level.c), never a level with pieces left out */
 unsigned long h2_build_heap_failed(unsigned long *first_size);
+/* (the makers) the part this thread makes now ("miranda's render model"),
+until the next: the first allocation that got no memory names it
+(h2_build_heap_failed_unit: "" if none was named), and the failed make with
+it (h2_level.c build_memory_whole). NULL or "": none */
+void h2_build_heap_unit(char const *what);
+char const *h2_build_heap_failed_unit(void);
 
 /* whether pointer is in the heap's blocks */
 int h2_build_heap_owns(void const *pointer);

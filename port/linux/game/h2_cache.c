@@ -1046,7 +1046,9 @@ H2_ALIGN static struct h2_cache *cache_open_fresh(
 			goto failed;
 		if (h2_cache_scenario_tag(cache) == NONE)
 		{
-			why_set(why, why_size, "it names no scenario");
+			/* (its tag table's read had no memory: said so, not taken for
+			a map with no scenario) */
+			why_set(why, why_size, h2_cache_memory_failed(cache) ? "out of memory (its tag table's read)" : "it names no scenario");
 			goto failed;
 		}
 		/* (the file's name is the level's: a map renamed to sit beside

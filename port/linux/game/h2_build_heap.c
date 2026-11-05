@@ -15,6 +15,7 @@ through in the heap's blocks).
 
 #include <pthread.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 #if H2_BUILD_HEAP
@@ -564,6 +565,10 @@ static void release_unlocked(struct user_heap *h, void *pointer)
 nor the C heap's - but those of 4 MB or more its large buffers try less
 for: h2_build_heap_failed) */
 static unsigned long build_failed_count, build_failed_first;
+/* (h2_build_heap_unit) the part each thread makes now, and the one the first
+of those allocations was made for: what a failed make names */
+static __thread char build_unit_now[96];
+static char build_failed_unit[96];
 
 /* ---------- (harness) the make's memory peak, sampled (piece H)
 
@@ -692,6 +697,7 @@ void h2_build_heap_begin(void)
 	peak_sample_begin();
 	pthread_mutex_lock(&build_heap_state.lock);
 	build_failed_count = build_failed_first = 0;
+	build_failed_unit[0] = 0;
 	build_heap_state.active = 1;
 	build_heap_state.blocks_made = 0;
 	/* (the limit taken again: what is free now) */
@@ -828,10 +834,23 @@ static void *failed_note(void *p, size_t size)
 	{
 		pthread_mutex_lock(&build_heap_state.lock);
 		if (!build_failed_count++)
+		{
 			build_failed_first = (unsigned long)size;
+			snprintf(build_failed_unit, sizeof(build_failed_unit), "%s", build_unit_now);
+		}
 		pthread_mutex_unlock(&build_heap_state.lock);
 	}
 	return p;
+}
+
+void h2_build_heap_unit(char const *what)
+{
+	snprintf(build_unit_now, sizeof(build_unit_now), "%s", what ? what : "");
+}
+
+char const *h2_build_heap_failed_unit(void)
+{
+	return build_failed_unit;
 }
 
 unsigned long h2_build_heap_failed(unsigned long *first_size)
@@ -854,6 +873,30 @@ void *h2_build_heap_malloc(size_t size)
 
 	if (derive_thread())
 		return derive_allocate(size);
+#ifndef HALO_VITA
+	/* (harness, tests: HALO_H2_BUILD_HEAP_FAIL=<unit text>,<n> - the nth
+	allocation made for a part whose name holds that text gets no memory, as
+	a full heap would give it: a maker's failure, and the make's, seen by
+	name) */
+	{
+		static __thread long seen;
+		char const *fail = getenv("HALO_H2_BUILD_HEAP_FAIL");
+		char const *comma = fail ? strrchr(fail, ',') : NULL;
+
+		char text[96];
+
+		if (comma && (size_t)(comma - fail) < sizeof(text))
+		{
+			memcpy(text, fail, (size_t)(comma - fail));
+			text[comma - fail] = 0;
+		}
+		if (comma && build_heap_state.active && size < BUILD_HEAP_C_HEAP_MOST && (size_t)(comma - fail) < sizeof(text) &&
+			strstr(build_unit_now, text) && ++seen == atol(comma + 1))
+		{
+			return failed_note(NULL, size);
+		}
+	}
+#endif
 
 	pthread_mutex_lock(&build_heap_state.lock);
 	active = build_heap_state.active;
@@ -1261,6 +1304,16 @@ unsigned long h2_build_heap_failed(unsigned long *first_size)
 	if (first_size)
 		*first_size = 0;
 	return 0;
+}
+
+void h2_build_heap_unit(char const *what)
+{
+	(void)what;
+}
+
+char const *h2_build_heap_failed_unit(void)
+{
+	return "";
 }
 
 int h2_build_heap_active(void)

@@ -331,7 +331,8 @@ H2_ALIGN void h2_emblem_pack_make(char const *maps_directory)
 	h2_emblem.loaded = FALSE;
 	if (!(cache = h2_cache_open(maps_directory, "shared", why, sizeof(why))) || !h2_cache_is_mcc(cache))
 	{
-		platform_log("h2 emblems: no MCC shared.map (%s)", cache ? "not MCC's" : why);
+		platform_log("h2 emblems: NOT MADE (made again as the next Halo 2 level is resolved): shared.map cannot be read (%s)",
+			cache ? "not MCC's" : why);
 		if (cache)
 			h2_cache_close(cache);
 		return;
@@ -440,8 +441,12 @@ H2_ALIGN void h2_emblem_pack_make(char const *maps_directory)
 	}
 	h2_cache_close(cache);
 	h2_emblem.tried = FALSE;
-	platform_log("h2 emblems: %s %d foregrounds, %d backgrounds, %d colours, %d a side", good ? "made" : "could not be made:",
+	platform_log("h2 emblems: %s %d foregrounds, %d backgrounds, %d colours, %d a side", good ? "made" :
+		"NOT MADE (the file left out, made again as the next Halo 2 level is resolved):",
 		H2_EMBLEM_FOREGROUNDS, H2_EMBLEM_BACKGROUNDS, H2_EMBLEM_COLORS, H2_EMBLEM_SIDE);
+	/* (a file cut short is no file: the next try begins afresh) */
+	if (!good)
+		remove(H2_EMBLEM_FILE);
 }
 
 /* the file opened (once, and again after it is made) */
