@@ -2218,6 +2218,13 @@ H2_ALIGN static void *world_ahead_thread(void *argument)
 
 H2_ALIGN static void world_ahead_end(void);
 
+/* (h2_build_heap.c's peak sampler) the sections made ahead and held now:
+given back when the heap has none - elastic, not the make's own */
+unsigned long h2_level_world_ahead_bytes(void)
+{
+	return __atomic_load_n(&world_ahead.held, __ATOMIC_RELAXED);
+}
+
 /* (the build's heap had no room: h2_build_heap_pressure_add) the sections
 made and not taken let go - the gather reads them itself - and the budget
 halved: what the make needs comes first; nothing if the gather or the
@@ -2606,6 +2613,8 @@ static unsigned long h2p_calls[H2P_SLOTS];
 static unsigned long long h2p_bytes[H2P_SLOTS];
 static char h2p_phases[1024];
 static unsigned long long h2p_last, h2p_first;
+/* (h2_build_heap.c's peak sampler, HALO_H2_PEAK_SAMPLE) the last phase the make finished */
+char const *volatile h2_level_phase_last = "the make's start";
 H2_ALIGN static void h2p_begin(void)
 {
 	memset(h2p_spent, 0, sizeof(h2p_spent));
@@ -2622,6 +2631,7 @@ H2_ALIGN static void h2p_mark(char const *name)
 
 	snprintf(h2p_phases + used, sizeof(h2p_phases) - used, "%s%s %.0f", used ? ", " : "", name, (now - h2p_last) / 1000.0);
 	h2p_last = now;
+	h2_level_phase_last = name;
 }
 H2_ALIGN static void h2p_log(char const *level)
 {
@@ -20194,10 +20204,11 @@ H2_ALIGN static boolean level_make(
 	build->object_limit = campaign ? MAXIMUM_LEVEL_OBJECTS : 99;
 	h2_objanim_scenery_nodes = campaign;
 	/* (the bipeds' animation graphs made meanwhile on a thread of their own:
-	h2_biped.h, piece H - a multiplayer level's from here; a mission's after
-	its BSPs and bump maps, the make's memory at its most, unless
-	HALO_H2_GRAPHS_AHEAD_EARLY=1) */
-	if (!campaign || getenv("HALO_H2_GRAPHS_AHEAD_EARLY"))
+	h2_biped.h, piece H - a multiplayer level's; not a mission's, whose make
+	is at the Vita's memory's limit: made ahead they held 10 MB at Old
+	Mombasa's peak, the room the gather then went without - unless
+	HALO_H2_GRAPHS_AHEAD_MISSIONS=1, after its BSPs and bump maps) */
+	if (!campaign)
 		h2_bipeds_graphs_ahead_begin(build->cache);
 	if (campaign)
 		skies_wanted(build);
@@ -20235,7 +20246,7 @@ H2_ALIGN static boolean level_make(
 	/* (the structure's bump maps: as its multiplayer or not says) */
 	shader_bumps_make(build);
 	h2p_mark("bump maps");
-	if (campaign && !getenv("HALO_H2_GRAPHS_AHEAD_EARLY"))
+	if (campaign && getenv("HALO_H2_GRAPHS_AHEAD_MISSIONS") && atoi(getenv("HALO_H2_GRAPHS_AHEAD_MISSIONS")))
 		h2_bipeds_graphs_ahead_begin(build->cache);
 	objects_models_first = build->model_count;
 	objects_gather(build);
