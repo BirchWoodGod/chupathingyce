@@ -7301,17 +7301,18 @@ H2_ALIGN static short shader_index_made(struct build *build, long tag)
 		{
 			long glow;
 
-#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
-			/* (the PC draws the pass itself - plasma_pass_fill; the Vita's
-			shader set has no program for it: the glow below) */
-			if ((strstr(template_name, "\\transparent\\plasma_alpha") && plasma_pass_fill(build, tag, t.address, s)) ||
-				(strstr(template_name, "\\transparent\\plasma_mask_offset") && plasma_mask_offset_fill(build, tag, t.address, s)))
+			/* (the pass drawn itself - plasma_pass_fill: the GL device's
+			GLSL, the Vita's GXM its Cg twin, rasterizer_vita_custom_programs.h;
+			HALO_H2_PLASMA_GLOW=1, a measure's: the glow below, as the Vita
+			had it) */
+			if (!getenv("HALO_H2_PLASMA_GLOW") &&
+				((strstr(template_name, "\\transparent\\plasma_alpha") && plasma_pass_fill(build, tag, t.address, s)) ||
+				(strstr(template_name, "\\transparent\\plasma_mask_offset") && plasma_mask_offset_fill(build, tag, t.address, s))))
 			{
 				s->bitmap = s->plasma_bitmap[0];
 				s->blend = (short)(3 | (s->blend & 0x100));
 				goto plasma_done;
 			}
-#endif
 			glow = plasma_glow_bitmap(build, tag, t.address);
 			if (glow != NONE)
 			{
