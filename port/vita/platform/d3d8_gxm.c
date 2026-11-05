@@ -1638,6 +1638,10 @@ void WINAPI Direct3D_SetPushBufferSize(DWORD push_buffer_size, DWORD segment_cou
 	(void)segment_count;
 }
 
+/* (custom fragment programs, below) */
+static void custom_fragment_set(const char *body, const float *uniforms, int vec4_count);
+extern void (*halo_custom_fragment_program_cg)(const char *body, const float *uniforms, int vec4_count);
+
 HRESULT WINAPI Direct3D_CreateDevice(UINT adapter, D3DDEVTYPE device_type, void *unused, DWORD behavior_flags,
 	D3DPRESENT_PARAMETERS *presentation_parameters, D3DDevice **returned_device)
 {
@@ -1648,6 +1652,7 @@ HRESULT WINAPI Direct3D_CreateDevice(UINT adapter, D3DDEVTYPE device_type, void 
 	(void)device_type;
 	(void)unused;
 	(void)behavior_flags;
+	halo_custom_fragment_program_cg = custom_fragment_set;
 	if (!device.created)
 	{
 		memset(&device, 0, sizeof(device));
@@ -2804,6 +2809,16 @@ struct draw_segment
 	unsigned long first_index, index_count, visibility_index;
 };
 
+/* (port) a draw's custom fragment program (custom_fragment_set): its values
+first - the program's BUFFER[0], GPU-visible in the frame's ring - then
+the Cg body the program is made of */
+#define CUSTOM_FRAGMENT_VALUES 16
+struct custom_fragment_record
+{
+	float values[CUSTOM_FRAGMENT_VALUES][4];
+	const char *body;
+};
+
 struct render_command
 {
 	unsigned long kind;
@@ -2845,6 +2860,9 @@ struct render_command
 	/* (a native draw: halo_native_draw_indexed) its block; NULL for the
 	others */
 	const struct native_record *native;
+	/* (a draw with a custom fragment program: custom_fragment_set) its
+	block; NULL for the others */
+	struct custom_fragment_record *custom;
 	struct vgxm_draw draw;
 	/* (the worker's) */
 	BOOL skip;
@@ -2905,6 +2923,8 @@ struct render_record
 			struct render_command *full;
 			/* (a native draw's block: state and full are NULL) */
 			const struct native_record *native;
+			/* (a custom fragment program's block, custom_fragment_set; NULL none) */
+			struct custom_fragment_record *custom;
 			struct vertex_shader_object *program;
 			unsigned long provided_mask, packed_mask, color_mask;
 			const struct record_view *view;
@@ -4371,6 +4391,150 @@ static void census_frame_end(void)
 	vgxm_frame_tag(window << 4 | (unsigned long)census.active);
 }
 
+/* ---------- custom fragment programs
+
+(port) The renderer's own fragment program for a draw, in place of the one
+the device makes from its combiner states: Halo 2's passes the combiners
+cannot draw - its plasma (rasterizer_xbox_transparent_geometry.c, the
+desktop's GLSL there, its Cg twins in rasterizer_vita_custom_programs.h).
+The renderer gives the program's body (static text, its address the
+program's name) and its values; every draw recorded until it is cleared
+(body NULL) takes them. The rest of the draw - its vertex program, maps,
+blend, depth and stencil - is the Direct3D draw's own, and the program's
+varyings, samplers and second uniform buffer are those of the programs the
+device makes (nv2a_psh_cg.c), so it links with any of the draw's vertex
+programs. Its shaders, as every program's, are shipped in shaders.pak (or
+compiled where the Vita has the compiler: then not drawn until ready). */
+
+static struct
+{
+	const char *body;
+	unsigned long count;
+	float values[CUSTOM_FRAGMENT_VALUES][4];
+} custom_fragment_current;
+
+static void custom_fragment_set(const char *body, const float *uniforms, int vec4_count)
+{
+	if (vec4_count > CUSTOM_FRAGMENT_VALUES - 1)
+		vec4_count = CUSTOM_FRAGMENT_VALUES - 1;
+	if (vec4_count < 0)
+		vec4_count = 0;
+	custom_fragment_current.body = body;
+	custom_fragment_current.count = body ? (unsigned long)vec4_count + 1 : 0;
+	memset(custom_fragment_current.values, 0, sizeof(custom_fragment_current.values));
+	if (body && uniforms && vec4_count > 0)
+		memcpy(custom_fragment_current.values[1], uniforms, sizeof(float) * 4 * (size_t)vec4_count);
+}
+
+extern void (*halo_custom_fragment_program_cg)(const char *body, const float *uniforms, int vec4_count);
+
+/* (the game's thread) the record's block: the values copied into the ring */
+static struct custom_fragment_record *custom_fragment_record_current(void)
+{
+	struct custom_fragment_record block;
+
+	if (!custom_fragment_current.body)
+		return NULL;
+	memcpy(block.values, custom_fragment_current.values, sizeof(block.values));
+	block.body = custom_fragment_current.body;
+	return ring_copy(&block, sizeof(block));
+}
+
+/* (the worker's) the programs made, by body */
+#define CUSTOM_FRAGMENT_PROGRAMS 16
+static struct
+{
+	const char *body;
+	char *source;
+	unsigned long shader;
+	int failed;
+} custom_fragment_programs[CUSTOM_FRAGMENT_PROGRAMS];
+
+/* a body as the whole program: what nv2a_pixel_shader_to_cg's programs
+take, h2u[] in place of fuA[] */
+static char *custom_fragment_source(const char *body)
+{
+	static const char head[] =
+		"float4 main(\n"
+		"\tfloat4 xD0 : COLOR0,\n"
+		"\tfloat4 xD1 : COLOR1,\n"
+		"\tfloat4 xT0 : TEXCOORD0,\n"
+		"\tfloat4 xT1 : TEXCOORD1,\n"
+		"\tfloat4 xT2 : TEXCOORD2,\n"
+		"\tfloat4 xT3 : TEXCOORD3,\n"
+		"\tfloat xFog : FOG,\n"
+		"%s"
+		"\tuniform sampler2D tex0,\n"
+		"\tuniform sampler2D tex1,\n"
+		"\tuniform sampler2D tex2,\n"
+		"\tuniform sampler2D tex3,\n"
+		"\tuniform float4 h2u[%d] : BUFFER[0],\n"
+		"\tuniform float4 fuB[%d] : BUFFER[1]) : COLOR\n"
+		"{\n"
+		"\tfloat4 texture_scale[4];\n"
+		"\ttexture_scale[0] = fuB[%d];\n"
+		"\ttexture_scale[1] = fuB[%d];\n"
+		"\ttexture_scale[2] = fuB[%d];\n"
+		"\ttexture_scale[3] = fuB[%d];\n";
+	size_t size = sizeof(head) + 64 + strlen(body) + 4;
+	char *source = malloc(size);
+	int written;
+
+	if (!source)
+		return NULL;
+	/* (the fragment's place in the target, for a body that reads it) */
+	written = snprintf(source, size, head, strstr(body, "wpos") ? "\tfloat4 wpos : WPOS,\n" : "", CUSTOM_FRAGMENT_VALUES, VITA_FU_COUNT - VITA_FU_A_COUNT,
+		VITA_FU_TEXTURE_SCALE - VITA_FU_A_COUNT, VITA_FU_TEXTURE_SCALE - VITA_FU_A_COUNT + 1,
+		VITA_FU_TEXTURE_SCALE - VITA_FU_A_COUNT + 2, VITA_FU_TEXTURE_SCALE - VITA_FU_A_COUNT + 3);
+	if (written < 0 || (size_t)written >= size)
+	{
+		free(source);
+		return NULL;
+	}
+	snprintf(source + written, size - (size_t)written, "%s}\n", body);
+	return source;
+}
+
+/* the fragment shader of a body: 0 while it compiles (the draw waits, as
+a Direct3D draw whose program compiles) or if it cannot be had */
+static unsigned long custom_fragment_shader(const char *body)
+{
+	int index;
+	unsigned long shader;
+
+	for (index = 0; index < CUSTOM_FRAGMENT_PROGRAMS; index++)
+		if (custom_fragment_programs[index].body == body || !custom_fragment_programs[index].body)
+			break;
+	if (index == CUSTOM_FRAGMENT_PROGRAMS)
+		return 0;
+	if (!custom_fragment_programs[index].body)
+	{
+		custom_fragment_programs[index].body = body;
+		custom_fragment_programs[index].source = custom_fragment_source(body);
+		if (!custom_fragment_programs[index].source)
+			custom_fragment_programs[index].failed = 1;
+		else if (debug_settings_dump())
+			dump_shader(custom_fragment_programs[index].source, "custom_ps",
+				hash_words(custom_fragment_programs[index].source, strlen(custom_fragment_programs[index].source) & ~3UL));
+	}
+	if (custom_fragment_programs[index].shader)
+		return custom_fragment_programs[index].shader;
+	if (custom_fragment_programs[index].failed)
+		return 0;
+	shader = vgxm_shader_request(custom_fragment_programs[index].source, 1);
+	if (shader == VGXM_SHADER_PENDING)
+		return 0;
+	if (!shader)
+	{
+		custom_fragment_programs[index].failed = 1;
+		platform_log("custom fragment program %d is neither shipped nor compiled: its draws are not drawn", index);
+		return 0;
+	}
+	custom_fragment_programs[index].shader = shader;
+	platform_log("custom fragment program %d ready (shader %lu)", index, shader);
+	return shader;
+}
+
 static void execute_native(struct render_command *command);
 static void native_programs_resolve(void);
 
@@ -4441,6 +4605,8 @@ static void execute_draw(struct render_command *command)
 	}
 	if ((command->key.alpha_test_neutral = alpha_test_neutral(command, draw)) != 0)
 		stats.neutral_alpha_tests++;
+	/* (the phase a new program is named with: HALO_SHADER_COLLECT) */
+	fragment_shader_phase = command->phase;
 	if (draw->blend)
 		blend_passes = blend_constant_plan(draw->blend_source, draw->blend_destination, draw->blend_operation,
 			draw->color_write, draw->blend_color, &blend_plan);
@@ -4470,8 +4636,26 @@ static void execute_draw(struct render_command *command)
 		blend_plan_note(draw, &blend_plan);
 	}
 	else
-		fragment_shader_phase = command->phase;
 		draw->fragment_shader = fragment_shader_get(&command->key);
+	if (command->custom)
+	{
+		/* (its program and values in place of the combiners'; h2u[0] the
+		viewport in the target's pixels, as the GL device's. Not with a
+		constant blend factor's passes: none of the programs blends so) */
+		float *viewport = command->custom->values[0];
+
+		if (blend_passes)
+		{
+			stats.skipped_shader++;
+			return;
+		}
+		viewport[0] = draw->viewport_offset[0] - fabsf(draw->viewport_scale[0]);
+		viewport[1] = draw->viewport_offset[1] - fabsf(draw->viewport_scale[1]);
+		viewport[2] = 2.0f * fabsf(draw->viewport_scale[0]);
+		viewport[3] = 2.0f * fabsf(draw->viewport_scale[1]);
+		draw->fragment_shader = custom_fragment_shader(command->custom->body);
+		draw->fragment_uniforms[0] = command->custom->values;
+	}
 	if (command->sky_depth)
 	{
 		/* (after the record's states are built: they are shared and
@@ -4713,6 +4897,7 @@ static void expand_record(const struct render_record *record, struct render_comm
 	command->segment_count = record->segment_count;
 	command->segments = record->draw.segments;
 	command->native = record->draw.native;
+	command->custom = record->draw.custom;
 	draw->attribute_count = attributes;
 	draw->stream_count = streams;
 	draw->primitive = record->primitive;
@@ -5499,6 +5684,7 @@ static struct render_record *command_begin(unsigned long kind)
 			command->draw.state = NULL;
 			command->draw.full = NULL;
 			command->draw.native = NULL;
+			command->draw.custom = NULL;
 			command->draw.layout = NULL;
 		}
 	}
@@ -7877,6 +8063,14 @@ static struct render_record *record_draw(BOOL immediate)
 	record = command_begin(_command_draw);
 	if (!record)
 		return NULL;
+	if (custom_fragment_current.body)
+	{
+		/* (no draw shares a custom program's record: the same-state
+		shortcut is off for it) */
+		if (!(record->draw.custom = custom_fragment_record_current()))
+			return NULL;
+		record_previous = NULL;
+	}
 	record->phase = (signed char)halo_render_phase;
 	record->sky_depth = (unsigned char)device_sky_depth;
 	DRAW_FINE_ADD(0, profile_from);

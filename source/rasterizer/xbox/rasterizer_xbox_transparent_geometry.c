@@ -176,6 +176,37 @@ an explosion's shock wave. h2u[0] the viewport in the target's pixels
 the copy is upside down */
 extern void (*halo_custom_fragment_program)(const char *source, const float *uniforms, int vec4_count);
 
+/* (port) the Vita's GXM device's setter (d3d8_gxm.c): a program's Cg body
+(rasterizer_vita_custom_programs.h), set where the desktop sets its GLSL;
+NULL elsewhere */
+void (*halo_custom_fragment_program_cg)(const char *body, const float *uniforms, int vec4_count) = NULL;
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+#include "rasterizer/vita/rasterizer_vita_custom_programs.h"
+#else
+#define vita_h2_plasma_body NULL
+#define vita_h2_plasma_mask_offset_body NULL
+#define vita_h2_particle_plasma_body NULL
+#define vita_h2_distortion_body NULL
+#endif
+
+/* (port) whether a custom program can be set: the desktop's GLSL, or the
+Vita's Cg twin (body: NULL for none) */
+static boolean h2_custom_program_available(char const *body)
+{
+	return halo_custom_fragment_program != NULL || (body != NULL && halo_custom_fragment_program_cg != NULL);
+}
+
+/* (port) a draw's custom program set (source: the GLSL, body: its Cg twin;
+both NULL: the device's own again) */
+static void h2_custom_program(char const *source, char const *body, float const *uniforms, int vec4_count)
+{
+	if (halo_custom_fragment_program)
+		halo_custom_fragment_program(source, uniforms, vec4_count);
+	else if (halo_custom_fragment_program_cg)
+		halo_custom_fragment_program_cg(body, uniforms, vec4_count);
+}
+
 /* (port) Halo 2's plasma_alpha pass (H2EK shader_passes\plasma\plasma_alpha,
 its combiner text, stage by stage; the Xbox's register rules: outputs
 clamped to -1..1, SIGNED as it is, HALF_BIAS less a half, EXPAND twice
@@ -509,7 +540,13 @@ static float halo_distortion_flip(void)
 	{
 		char const *setting = getenv("HALO_H2_DISTORTION_FLIP");
 
+		/* (the GL device's copy is upside down to gl_FragCoord; the GXM
+		device's the same way up as its WPOS, both from the top) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		flip = setting ? atoi(setting) != 0 : 0;
+#else
 		flip = setting ? atoi(setting) != 0 : 1;
+#endif
 	}
 	return (float)flip;
 }
@@ -1867,7 +1904,8 @@ void rasterizer_transparent_geometry_group_draw(
 				if (group->shader && group->shader->base.type == _shader_type_effect &&
 					TEST_FLAG(((struct shader_effect_definition const *)group->shader)->flags, 13))
 				{
-					distortion = rasterizer_distortion_copy_screen() ? 1 : -1;
+					distortion = h2_custom_program_available(vita_h2_distortion_body) &&
+						rasterizer_distortion_particles_copy_screen() ? 1 : -1;
 				}
 #endif
 				if (TEST_FLAG(group->geometry_flags, _rasterizer_geometry_no_zbuffer_bit))
@@ -2030,7 +2068,7 @@ void rasterizer_transparent_geometry_group_draw(
 #ifdef HALO_LINUX
 								/* (port) a Halo 2 particle_plasma model (shader flag 12:
 								h2_effects.c): its program over the two noises */
-								if (halo_custom_fragment_program && TEST_FLAG(shader_effect->flags, 12) &&
+								if (h2_custom_program_available(vita_h2_particle_plasma_body) && TEST_FLAG(shader_effect->flags, 12) &&
 									shader_effect->secondary_map.index != NONE)
 								{
 									/* (h2_effects.c: around the particle style's samples) */
@@ -2049,7 +2087,7 @@ void rasterizer_transparent_geometry_group_draw(
 									plasma_uniforms[3][1] = scales[1] / 256.0f;
 									plasma_uniforms[3][2] = global_frame_parameters.game_time_sec / 0.5f;
 									plasma_uniforms[3][3] = 0.0f;
-									halo_custom_fragment_program(h2_particle_plasma_fragment_source, &plasma_uniforms[0][0], 4);
+									h2_custom_program(h2_particle_plasma_fragment_source, vita_h2_particle_plasma_body, &plasma_uniforms[0][0], 4);
 									h2_plasma_program_set = TRUE;
 								}
 #endif
@@ -2394,7 +2432,7 @@ void rasterizer_transparent_geometry_group_draw(
 									distortion_uniforms[0][1] = halo_distortion_flip();
 									distortion_uniforms[0][2] = getenv("HALO_H2_DISTORTION_DEBUG") ? (float)atoi(getenv("HALO_H2_DISTORTION_DEBUG")) : 0.0f;
 									distortion_uniforms[0][3] = 0.0f;
-									halo_custom_fragment_program(distortion_fragment_source, &distortion_uniforms[0][0], 1);
+									h2_custom_program(distortion_fragment_source, vita_h2_distortion_body, &distortion_uniforms[0][0], 1);
 								}
 #endif
 
@@ -3390,7 +3428,7 @@ void rasterizer_transparent_geometry_group_draw(
 							shader's colour and value functions evaluated now
 							(h2_level.c plasma_shader_write's layout); elsewhere the
 							chicago's own combiner (the maps multiplied) */
-							if (halo_custom_fragment_program && !getenv("HALO_H2_PLASMA_PASS_OFF") &&
+							if (h2_custom_program_available(vita_h2_plasma_body) && !getenv("HALO_H2_PLASMA_PASS_OFF") &&
 								((TEST_FLAG(shader_transparent_chicago->chicago.extra_flags, _shader_transparent_chicago_extra_flag_h2_plasma_bit) &&
 									shader_transparent_chicago->chicago.maps.count >= 3) ||
 								(TEST_FLAG(shader_transparent_chicago->chicago.extra_flags, _shader_transparent_chicago_extra_flag_h2_plasma_mask_offset_bit) &&
@@ -3422,7 +3460,7 @@ void rasterizer_transparent_geometry_group_draw(
 									plasma_uniforms[2][1] = h2_plasma_live_value(factor[1][0], factor[1][1], factor[1][2], factor[1][3], factor[1][4], time);
 									plasma_uniforms[2][2] = brightness;
 									plasma_uniforms[2][3] = debug;
-									halo_custom_fragment_program(h2_plasma_mask_offset_fragment_source, &plasma_uniforms[0][0], 3);
+									h2_custom_program(h2_plasma_mask_offset_fragment_source, vita_h2_plasma_mask_offset_body, &plasma_uniforms[0][0], 3);
 									/* (the pass's cull state: none - the sword's shell adds both
 									of its sides) */
 									if (!getenv("HALO_H2_PLASMA_CULL_OLD"))
@@ -3437,7 +3475,7 @@ void rasterizer_transparent_geometry_group_draw(
 									}
 									csmemcpy(&plasma_uniforms[3][0], map0 + 0x38, 2 * sizeof(float));
 									plasma_uniforms[3][2] = debug;
-									halo_custom_fragment_program(h2_plasma_fragment_source, &plasma_uniforms[0][0], 4);
+									h2_custom_program(h2_plasma_fragment_source, vita_h2_plasma_body, &plasma_uniforms[0][0], 4);
 								}
 								h2_plasma_program_set = TRUE;
 							}
@@ -4284,7 +4322,7 @@ void rasterizer_transparent_geometry_group_draw(
 #ifdef HALO_LINUX
 					if (distortion > 0 || h2_plasma_program_set)
 					{
-						halo_custom_fragment_program(NULL, NULL, 0);
+						h2_custom_program(NULL, NULL, NULL, 0);
 						h2_plasma_program_set = FALSE;
 					}
 #endif

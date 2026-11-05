@@ -38,6 +38,11 @@ boolean rasterizer_distortion_copy_screen(
 	void);
 boolean rasterizer_distortion_available(
 	void);
+/* (the distortion particles alone: also where the Vita's GXM device draws
+them by their Cg twin - rasterizer_vita_custom_programs.h - which has no
+program for the other passes that copy the screen) */
+boolean rasterizer_distortion_particles_copy_screen(
+	void);
 void rasterizer_distortion_set_texture(
 	short stage);
 void rasterizer_scope_camera_set_texture(
