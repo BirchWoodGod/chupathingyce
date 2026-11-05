@@ -7388,6 +7388,30 @@ static void main_test_commands_update(
 				target = main_test_biped;
 			else if (local_player_get_player_index(0) != NONE)
 				target = player_get(local_player_get_player_index(0))->unit_index;
+			/* (HALO_TEST_BLAST_TARGET=name: the living biped whose tag's name
+			has it nearest the first local player's unit instead) */
+			if (getenv("HALO_TEST_BLAST_TARGET") && target != NONE)
+			{
+				struct object_iterator iterator;
+				struct object_datum *candidate;
+				real_point3d from = object_get(target)->object.position;
+				real best = 1e30f;
+				long viewer = target;
+
+				target = NONE;
+				object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
+				while ((candidate = object_iterator_next(&iterator)) != NULL)
+				{
+					real d = distance_squared3d(&from, &candidate->object.position);
+
+					if (iterator.index != viewer && candidate->object.body_vitality > 0.0f &&
+						strstr(tag_get_name(candidate->definition_index), getenv("HALO_TEST_BLAST_TARGET")) && d < best)
+					{
+						best = d;
+						target = iterator.index;
+					}
+				}
+			}
 			if (definition_index == NONE || target == NONE)
 				platform_log("test command: @blast: no damage effect %s or no target", name);
 			for (k = 0; k < part_count && target != NONE; k++)
@@ -7418,6 +7442,16 @@ static void main_test_commands_update(
 				for (k = 0; k < part_count; k++)
 				{
 					damage_data_new(&damage, parts[k]);
+					/* (HALO_TEST_BLAST_OWNER=1: the first local player's unit set it off) */
+					if (getenv("HALO_TEST_BLAST_OWNER") && local_player_get_player_index(0) != NONE &&
+						player_get(local_player_get_player_index(0))->unit_index != NONE)
+					{
+						long owner = player_get(local_player_get_player_index(0))->unit_index;
+
+						damage.owner_object_index = owner;
+						damage.owner_player_index = local_player_get_player_index(0);
+						damage.owner_team_index = object_get(owner)->object.owner_team_index;
+					}
 					damage.epicenter = object->object.bounding_sphere_center;
 					damage.epicenter.x += distance * object->object.forward.i;
 					damage.epicenter.y += distance * object->object.forward.j;
