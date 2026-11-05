@@ -10904,12 +10904,15 @@ static void flyers_update(void)
 				tag_get_name(object->definition_index), next.x, next.y, next.z, f->speed, forward.i, forward.j, forward.k, up.i, up.j, up.k);
 		if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 60 == 0)
 		{
-			real_point3d seat;
+			real_point3d seat = { 0.0f, 0.0f, 0.0f };
+			/* (a dropship whose pilot is gone - killed, it hovers - has none) */
+			boolean piloted = driver != NONE && object_try_and_get(driver) != NULL;
 
-			object_get_origin(driver, &seat);
-			platform_log("h2 ai: flier %s at %.2f %.2f %.2f facing %.2f %.2f, speed %.3f (top %.3f), %s; its pilot at %.2f %.2f %.2f; %d riders, %d cargo",
+			if (piloted)
+				object_get_origin(driver, &seat);
+			platform_log("h2 ai: flier %s at %.2f %.2f %.2f facing %.2f %.2f, speed %.3f (top %.3f), %s; %s %.2f %.2f %.2f; %d riders, %d cargo",
 				tag_get_name(object->definition_index), next.x, next.y, next.z, forward.i, forward.j, f->speed, top,
-				moving ? "flying" : "hovering", seat.x, seat.y, seat.z, f->rider_count, rt.cargo_count);
+				moving ? "flying" : "hovering", piloted ? "its pilot at" : "no pilot", seat.x, seat.y, seat.z, f->rider_count, rt.cargo_count);
 			{
 				struct object_iterator it;
 				struct object_datum *o;
