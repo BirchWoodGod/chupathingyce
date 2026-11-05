@@ -15312,6 +15312,24 @@ H2_ALIGN static void bsp_state_free(struct build *build)
 build's): each one gathered, its state put away in build->bsps - the
 first's too, selected again at the end. A BSP that cannot be gathered is
 left out (its switch volumes go nowhere: bsp_write's caller) */
+/* (rule: never a level with content left out for want of memory) a BSP
+that could not be gathered or written for that fails the make, by name;
+TRUE then - its reason the result's */
+H2_ALIGN static boolean bsp_left_out_for_memory(struct build *build, long k, char const *name, char const *why)
+{
+	char text[H2_LEVEL_WHY_SIZE];
+	char reason[H2_LEVEL_WHY_SIZE];
+
+	if (!h2_cache_memory_failed(build->cache) && !(why && (strstr(why, "memory") || strstr(why, "too big"))))
+		return FALSE;
+	snprintf(reason, sizeof(reason), "%s", why ? why : "");
+	snprintf(text, sizeof(text), "structure bsp %ld (%s) not made for want of memory: %s", k, name, reason);
+	platform_log("h2 level: %s", text);
+	build->result->why[0] = 0;
+	build_fail(build, text);
+	return TRUE;
+}
+
 H2_ALIGN static void bsps_gather(struct build *build)
 {
 	long count = h2_cache_structure_count(build->cache), k;
@@ -15352,11 +15370,17 @@ H2_ALIGN static void bsps_gather(struct build *build)
 			h2_cache_trim(build->cache);
 		if (!h2_cache_structure_load(build->cache, k, &build->sbsp, &build->lightmap, why, sizeof(why)))
 		{
+			/* (for want of memory: the make fails - a level is never made
+			with a BSP left out for that) */
+			if (bsp_left_out_for_memory(build, k, b->name, why))
+				return;
 			platform_log("h2 level: structure bsp %ld (%s) left out: %s", k, b->name, why);
 			continue;
 		}
 		if (!level_gather(build))
 		{
+			if (bsp_left_out_for_memory(build, k, b->name, build->result->why))
+				return;
 			platform_log("h2 level: structure bsp %ld (%s) left out: %s", k, b->name, build->result->why);
 			build->result->why[0] = 0;
 			build->scenery_count = scenery_count;
@@ -19883,6 +19907,23 @@ H2_ALIGN static long derived_pixels_let_go(struct build *build, struct level_sin
 	return build->bitmap_count;
 }
 
+/* (rule: a make never leaves content out for want of memory) an
+allocation of the build's that got none - a maker that then made its part
+without it - fails the make, by its count and the first one's size */
+H2_ALIGN static boolean build_memory_whole(struct build *build, char const *where)
+{
+	unsigned long first = 0, failed = h2_build_heap_failed(&first);
+	char why[H2_LEVEL_WHY_SIZE];
+
+	if (!failed)
+		return TRUE;
+	snprintf(why, sizeof(why), "out of memory by %s: %lu allocations got none (the first of %lu bytes) - its parts would be left out",
+		where, failed, first);
+	platform_log("h2 level: %s", why);
+	build_fail(build, why);
+	return FALSE;
+}
+
 /* the level made into its sink: the builder's gathers, then its writers
 (the file sink: h2_level_build_made below) */
 H2_ALIGN static boolean level_make(
@@ -20099,7 +20140,11 @@ H2_ALIGN static boolean level_make(
 	/* (a campaign level: its other structure BSPs, gathered one by one - an
 	MCC map's, whose BSPs are tags as any; the Xbox's loads one at a time) */
 	if (campaign && h2_cache_is_mcc(build->cache) && !getenv("HALO_H2_FIRST_BSP_ONLY"))
+	{
 		bsps_gather(build);
+		if (build->result->why[0])
+			goto done;
+	}
 	h2p_mark("campaign BSPs");
 	/* (a level of one BSP: its geometry in the spill file too, until it is
 	written) */
@@ -20167,6 +20212,8 @@ H2_ALIGN static boolean level_make(
 		goto done;
 	scene_pack_instances(kit, &kit_count);
 	h2p_mark("kit load");
+	if (!build_memory_whole(build, "the gathers"))
+		goto done;
 	HEAP_SAMPLE();
 	result->kit_tag_count = kit_count;
 
@@ -23765,6 +23812,8 @@ for their entries) */
 				entry the first's - a switch to it stays there) */
 				if (k == 0)
 					goto done;
+				if (bsp_left_out_for_memory(build, k, b ? b->name : "bsp", result->why))
+					goto done;
 				platform_log("h2 level: structure bsp %ld (%s) left out: %s", k, b->name, result->why);
 				result->why[0] = 0;
 				bytes_free(&bsp.b);
@@ -24066,6 +24115,8 @@ for their entries) */
 		fields.dat_count = (unsigned long)dl.count;
 		fields.dat_table_bytes = (unsigned long)dl.count * H2_TEXTURE_SOURCE_ENTRY_SIZE + dl.params_bytes;
 		level_header_write(header, &fields);
+		if (!build_memory_whole(build, "the writers"))
+			goto done;
 		/* (the direct level: the header to the loader, the virtual file's
 		length its end; nothing written) */
 		if (sink->kind == _level_sink_direct)
