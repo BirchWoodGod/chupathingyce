@@ -159,6 +159,8 @@ enum
 
 	/* the reads' and writes' bounce */
 	BOUNCE_SIZE = 64 * 1024,
+	/* (a Custom Edition build's tags written again where its data's offsets changed them: in blocks of this) */
+	BLOB_BLOCK = 32 * 1024,
 	/* a pack's writes' pieces (pack_write): 43 ms of a slow card's at most,
 	a map copy's pieces' size (xbox_files.c) */
 	WRITE_PIECE_SIZE = 32 * 1024,
@@ -4108,6 +4110,8 @@ static boolean scene_pack_build_custom_edition(
 	int volatile const *cancel,
 	struct scene_pack_build_result *result)
 {
+	unsigned char *before = NULL;
+	unsigned long long phase[3] = { 0, 0, 0 };
 	struct build_state state;
 	unsigned char pack_header[SCENE_PACK_HEADER_SIZE];
 	unsigned long long started = vita_host_time_us();
@@ -4153,53 +4157,58 @@ static boolean scene_pack_build_custom_edition(
 		build_channels(&state);
 	result->progress = 50;
 
-	/* the pixels and samples, made as they are written to a file of their
-	own, then the pack: its header, its tags, that file */
+	/* the pack written once, in its order: a header's room, the tags as
+	they are (their room), the pixels and samples made as they are written
+	after them; then the tags again where the data's offsets changed them
+	(the blocks of BLOB_BLOCK that differ, else all of them) and the header.
+	(A file of the data's own, read back and copied after the tags, wrote
+	the data twice and read it once: 12.8 MB each of MCC's kit, at a memory
+	card's ~1 MB/s) */
 	snprintf(temporary, sizeof(temporary), "%s.tmp", pack_path);
-	snprintf(data_path, sizeof(data_path), "%s.data", pack_path);
+	(void)data_path;
 	if (!state.failed)
 	{
-		data = fopen(data_path, "w+b");
-		if (!data)
+		memset(pack_header, 0, sizeof(pack_header));
+		file = fopen(temporary, "wb");
+		if (!file || fwrite(pack_header, 1, sizeof(pack_header), file) != sizeof(pack_header) ||
+			!pack_write(file, state.blob, state.blob_size))
+		{
 			build_fail(&state, "the pack cannot be written%s", NULL);
+		}
+		before = malloc(state.blob_size ? state.blob_size : 1);
+		if (before)
+			memcpy(before, state.blob, state.blob_size);
 	}
+	phase[0] = vita_host_time_us();
 	if (!state.failed)
-		build_items(&state, data, &data_size, &data_crc);
+		build_items(&state, file, &data_size, &data_crc);
+	phase[1] = vita_host_time_us();
 	if (!state.failed)
 	{
+		unsigned long block;
+
 		build_items_place(&state);
 		tags_crc = crc_bytes(0, state.blob, state.blob_size);
-		file = fopen(temporary, "wb");
 		header_write(pack_header, &state, tags_crc, data_size, data_crc, source_hash, result->map);
-		if (!file || fwrite(pack_header, 1, sizeof(pack_header), file) != sizeof(pack_header) ||
-			!pack_write(file, state.blob, state.blob_size) || fflush(data) || fseek(data, 0, SEEK_SET))
+		for (block = 0; block < state.blob_size && !state.failed; block += BLOB_BLOCK)
 		{
+			unsigned long size = state.blob_size - block > BLOB_BLOCK ? BLOB_BLOCK : state.blob_size - block;
+
+			if (before && !memcmp(before + block, state.blob + block, size))
+				continue;
+			if (fseek(file, (long)(sizeof(pack_header) + block), SEEK_SET) || !pack_write(file, state.blob + block, size))
+				build_fail(&state, "the pack cannot be written%s", NULL);
+		}
+		if (!state.failed && (fseek(file, 0, SEEK_SET) || fwrite(pack_header, 1, sizeof(pack_header), file) != sizeof(pack_header)))
 			build_fail(&state, "the pack cannot be written%s", NULL);
-		}
-		else
-		{
-			unsigned char *bounce = malloc(BOUNCE_SIZE);
-			unsigned long done = 0;
-
-			while (bounce && done < data_size && !state.failed)
-			{
-				unsigned long chunk = data_size - done > BOUNCE_SIZE ? BOUNCE_SIZE : data_size - done;
-
-				if (fread(bounce, 1, chunk, data) != chunk || !pack_write(file, bounce, chunk))
-					build_fail(&state, "the pack cannot be written%s", NULL);
-				done += chunk;
-			}
-			if (!bounce)
-				build_fail(&state, "there is no memory to build the pack%s", NULL);
-			else
-				free(bounce);
-		}
 	}
-	if (data)
-	{
-		fclose(data);
-		remove(data_path);
-	}
+	free(before);
+	phase[2] = vita_host_time_us();
+	if (getenv("HALO_SCENE_PACK_BUILD_LOG"))
+		platform_log("scene packs: %s: the Custom Edition build: tags %llu ms, pixels and samples made and written %llu ms, "
+			"the pack written %llu ms (%lu KB of tags, %lu KB of data)", recipe->name, (phase[0] - started) / 1000ULL,
+			(phase[1] - phase[0]) / 1000ULL, (phase[2] - phase[1]) / 1000ULL, state.blob_size / 1024, data_size / 1024);
+	(void)data;
 	if (file && fclose(file))
 		build_fail(&state, "the pack cannot be written%s", NULL);
 	if (!state.failed)
