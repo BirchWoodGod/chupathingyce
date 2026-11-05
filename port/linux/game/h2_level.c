@@ -20122,10 +20122,11 @@ H2_ALIGN static boolean level_make(
 	build->object_limit = campaign ? MAXIMUM_LEVEL_OBJECTS : 99;
 	h2_objanim_scenery_nodes = campaign;
 	/* (the bipeds' animation graphs made meanwhile on a thread of their own:
-	h2_biped.h, piece H - a multiplayer level's from here; a mission's after
-	its BSPs and bump maps, the make's memory at its most, unless
-	HALO_H2_GRAPHS_AHEAD_EARLY=1) */
-	if (!campaign || getenv("HALO_H2_GRAPHS_AHEAD_EARLY"))
+	h2_biped.h, piece H - a multiplayer level's; not a mission's, whose make
+	is at the Vita's memory's limit: made ahead they held 10 MB at Old
+	Mombasa's peak, the room the gather then went without - unless
+	HALO_H2_GRAPHS_AHEAD_MISSIONS=1, after its BSPs and bump maps) */
+	if (!campaign)
 		h2_bipeds_graphs_ahead_begin(build->cache);
 	if (campaign)
 		skies_wanted(build);
@@ -20163,7 +20164,7 @@ H2_ALIGN static boolean level_make(
 	/* (the structure's bump maps: as its multiplayer or not says) */
 	shader_bumps_make(build);
 	h2p_mark("bump maps");
-	if (campaign && !getenv("HALO_H2_GRAPHS_AHEAD_EARLY"))
+	if (campaign && getenv("HALO_H2_GRAPHS_AHEAD_MISSIONS") && atoi(getenv("HALO_H2_GRAPHS_AHEAD_MISSIONS")))
 		h2_bipeds_graphs_ahead_begin(build->cache);
 	objects_models_first = build->model_count;
 	objects_gather(build);
