@@ -3174,6 +3174,9 @@ def vita_status(client: VitaFtp, staging: str = "", h2_wanted: Sequence["H2Level
             check(h2, h2_folder, stem + ".map")
         if not any(name.startswith("sounds_") and name.endswith(".dat") for name in h2_maps):
             h2.missing.append("Halo 2's sound files")
+        # (the game makes every level's textures from it as it loads: a card
+        # an insider.4 or older Setup made has none)
+        check(h2, h2_folder, H2_TEXTURES)
     for level in h2_wanted:
         check(h2, h2_folder, level.stem + ".map", level.name)
     if h2.found and not h2_wanted:
