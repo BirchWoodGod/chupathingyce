@@ -256,6 +256,58 @@ struct h2_world_group *h2_world_group_get(long index)
 	return index >= 0 && index < h2_world.group_count ? &h2_world.groups[index] : NULL;
 }
 
+long h2_world_triangles_near(float const center[3], float radius,
+	void (*each)(void *context, float const *a, float const *b, float const *c), void *context)
+{
+	boolean breakable_surface_extant(short breakable_surface_index);
+	long g, r, t, given = 0;
+
+	if (!h2_world.loaded)
+		return 0;
+	for (g = 0; g < h2_world.group_count; g++)
+	{
+		struct h2_world_group const *group = &h2_world.groups[g];
+		BYTE *vertices = NULL, *indices = NULL;
+
+		/* (a run not drawn, or a broken pane's: as structure_render.c) */
+		if (group->shader_tag == -2 || !group->ranges || !group->index_buffer || !group->buffers ||
+			!group->buffers[0].hardware_format ||
+			(group->breakable_surface_index != NONE && !breakable_surface_extant(group->breakable_surface_index)))
+		{
+			continue;
+		}
+		for (r = 0; r < group->range_count; r++)
+		{
+			struct h2_world_range const *range = &group->ranges[r];
+			float dx = range->center[0] - center[0], dy = range->center[1] - center[1], dz = range->center[2] - center[2];
+			float reach = range->radius + radius;
+
+			if (dx * dx + dy * dy + dz * dz > reach * reach)
+				continue;
+			if (!vertices)
+			{
+				IDirect3DVertexBuffer8_Lock((D3DVertexBuffer *)group->buffers[0].hardware_format, 0, 0, &vertices, D3DLOCK_READONLY);
+				IDirect3DIndexBuffer8_Lock((D3DIndexBuffer *)group->index_buffer, 0, 0, &indices, D3DLOCK_READONLY);
+				if (!vertices || !indices)
+					break;
+			}
+			for (t = range->first; t < range->first + range->count && t < group->triangle_count; t++)
+			{
+				unsigned short const *triangle = (unsigned short const *)indices + 3 * t;
+
+				if (triangle[0] >= group->vertex_count || triangle[1] >= group->vertex_count || triangle[2] >= group->vertex_count)
+					continue;
+				/* (a compressed environment vertex: its position first) */
+				each(context, (float const *)(vertices + 32 * (unsigned long)triangle[0]),
+					(float const *)(vertices + 32 * (unsigned long)triangle[1]),
+					(float const *)(vertices + 32 * (unsigned long)triangle[2]));
+				given++;
+			}
+		}
+	}
+	return given;
+}
+
 short h2_world_atlas_count(void)
 {
 	return h2_world.atlas_count;

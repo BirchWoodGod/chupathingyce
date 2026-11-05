@@ -1600,6 +1600,507 @@ static void decal_clip_to_surface(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port) a Halo 2 level whose world is read from the map (HALO_H2_WORLD_FROM_MAP,
+h2_world.h): its render triangles are Halo 2's own, and its collision surfaces -
+which the walk above clips a decal to - lie apart from them by up to a quarter
+of a world unit (Lockout's grilles and panels: a frag's scorch measured 0.009 wu
+off on average, a tenth of its corners behind the faces drawn), so the decal,
+drawn on the collision planes, failed the depth test in bands. Halo 2 lays a
+decal on its render mesh's faces: each polygon the walk made is laid so here -
+cut to each render triangle facing it near its plane, moved onto that
+triangle's plane along the polygon's normal, its texture coordinates the
+polygon's own at each point (the walk's projection and wrap kept), with the
+engine's own small offset off the face (rasterizer_debug_options.zoffset) as
+the collision polygons had. A polygon with no render face near it is not
+drawn, as Halo 2 draws none there. HALO_H2_DECALS_ON_COLLISION=1: as before */
+enum
+{
+	DECAL_WORLD_MAXIMUM_TRIANGLES = 2048,
+	DECAL_WORLD_MAXIMUM_POINTS = 24
+};
+
+static struct decal_world_triangles
+{
+	float center[3], reach;
+	long count, dropped, visited;
+	float corners[DECAL_WORLD_MAXIMUM_TRIANGLES][3][3];
+	float normals[DECAL_WORLD_MAXIMUM_TRIANGLES][3];
+} decal_world_triangles;
+static struct decal_geometry decal_world_input;
+
+static void decal_world_triangle_take(void *context, float const *a, float const *b, float const *c)
+{
+	struct decal_world_triangles *list = (struct decal_world_triangles *)context;
+	float e1[3], e2[3], n[3], length;
+	int k;
+
+	/* (only one whose box meets the sphere asked about: the world's ranges
+	are a cluster's triangles, their spheres wide) */
+	for (k = 0; k < 3; k++)
+	{
+		float lo = MIN(a[k], MIN(b[k], c[k])), hi = MAX(a[k], MAX(b[k], c[k]));
+
+		if (lo > list->center[k] + list->reach || hi < list->center[k] - list->reach)
+			return;
+	}
+	for (k = 0; k < 3; k++)
+		e1[k] = b[k] - a[k], e2[k] = c[k] - a[k];
+	/* (clockwise triangles, as the world's are: their front's normal) */
+	n[0] = e2[1] * e1[2] - e2[2] * e1[1];
+	n[1] = e2[2] * e1[0] - e2[0] * e1[2];
+	n[2] = e2[0] * e1[1] - e2[1] * e1[0];
+	length = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+	if (length <= 1.0e-12f)
+		return;
+	if (list->count >= DECAL_WORLD_MAXIMUM_TRIANGLES)
+	{
+		list->dropped++;
+		return;
+	}
+	for (k = 0; k < 3; k++)
+	{
+		list->corners[list->count][0][k] = a[k];
+		list->corners[list->count][1][k] = b[k];
+		list->corners[list->count][2][k] = c[k];
+		list->normals[list->count][k] = n[k] / length;
+	}
+	list->count++;
+}
+
+/* points (2D) of a convex polygon clipped to the inside (left, counter-
+clockwise) of the edge p->q; the points kept, at most maximum */
+static short decal_world_clip_edge(float const (*in)[2], short count, float const p[2], float const q[2], float (*out)[2],
+	short maximum)
+{
+	short i, n = 0;
+
+	for (i = 0; i < count; i++)
+	{
+		float const *a = in[i], *b = in[(i + 1) % count];
+		float da = (q[0] - p[0]) * (a[1] - p[1]) - (q[1] - p[1]) * (a[0] - p[0]);
+		float db = (q[0] - p[0]) * (b[1] - p[1]) - (q[1] - p[1]) * (b[0] - p[0]);
+
+		if (da >= 0.0f && n < maximum)
+		{
+			out[n][0] = a[0];
+			out[n][1] = a[1];
+			n++;
+		}
+		if ((da >= 0.0f) != (db >= 0.0f) && n < maximum)
+		{
+			float t = da / (da - db);
+
+			out[n][0] = a[0] + (b[0] - a[0]) * t;
+			out[n][1] = a[1] + (b[1] - a[1]) * t;
+			n++;
+		}
+	}
+	return n;
+}
+
+/* (HALO_H2_DECAL_GAP) the decal's vertices' distances to the world's faces
+under them (the nearest face whose triangle holds the vertex's foot), logged */
+static void decal_world_gap_report(struct decal_geometry const *geometry, real_point3d const *center, long definition_index)
+{
+	extern long h2_world_triangles_near(float const center[3], float radius,
+		void (*each)(void *context, float const *a, float const *b, float const *c), void *context);
+	struct decal_world_triangles *list = &decal_world_triangles;
+	float c[3] = { center->x, center->y, center->z };
+	float worst = 0.0f, sum = 0.0f;
+	long near = 0, behind = 0, none = 0;
+	short i;
+
+	/* (the faces within reach of the decal's farthest vertex) */
+	{
+		float reach = 0.0f;
+
+		for (i = 0; i < geometry->decal_vertex_count; i++)
+		{
+			real_point3d const *p = &geometry->decal_vertices[i].position;
+			float d = sqrtf((p->x - c[0]) * (p->x - c[0]) + (p->y - c[1]) * (p->y - c[1]) + (p->z - c[2]) * (p->z - c[2]));
+
+			if (d > reach)
+				reach = d;
+		}
+		list->count = list->dropped = 0;
+		memcpy(list->center, c, sizeof(c));
+		list->reach = reach + 0.05f;
+		h2_world_triangles_near(c, list->reach, decal_world_triangle_take, list);
+	}
+	for (i = 0; i < geometry->decal_vertex_count; i++)
+	{
+		real_point3d const *p = &geometry->decal_vertices[i].position;
+		float best = 1.0e30f, best_signed = 0.0f;
+		long t;
+
+		for (t = 0; t < list->count; t++)
+		{
+			/* (the distance to the nearest point of the triangle: Ericson's
+			closest point on a triangle) */
+			float const *a = list->corners[t][0], *b = list->corners[t][1], *cc = list->corners[t][2], *n = list->normals[t];
+			float ab[3], ac[3], ap[3], bp[3], cp[3], q[3], d1, d2, d3, d4, d5, d6, va, vb, vc, v, w, dist, signed_d;
+			int k;
+
+			for (k = 0; k < 3; k++)
+			{
+				float pk = k == 0 ? p->x : k == 1 ? p->y : p->z;
+
+				ab[k] = b[k] - a[k], ac[k] = cc[k] - a[k], ap[k] = pk - a[k], bp[k] = pk - b[k], cp[k] = pk - cc[k];
+			}
+			d1 = ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2];
+			d2 = ac[0] * ap[0] + ac[1] * ap[1] + ac[2] * ap[2];
+			d3 = ab[0] * bp[0] + ab[1] * bp[1] + ab[2] * bp[2];
+			d4 = ac[0] * bp[0] + ac[1] * bp[1] + ac[2] * bp[2];
+			d5 = ab[0] * cp[0] + ab[1] * cp[1] + ab[2] * cp[2];
+			d6 = ac[0] * cp[0] + ac[1] * cp[1] + ac[2] * cp[2];
+			vc = d1 * d4 - d3 * d2;
+			vb = d5 * d2 - d1 * d6;
+			va = d3 * d6 - d5 * d4;
+			if (d1 <= 0.0f && d2 <= 0.0f)
+				memcpy(q, a, sizeof(q));
+			else if (d3 >= 0.0f && d4 <= d3)
+				memcpy(q, b, sizeof(q));
+			else if (d6 >= 0.0f && d5 <= d6)
+				memcpy(q, cc, sizeof(q));
+			else if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f)
+				for (v = d1 / (d1 - d3), k = 0; k < 3; k++) q[k] = a[k] + v * ab[k];
+			else if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f)
+				for (w = d2 / (d2 - d6), k = 0; k < 3; k++) q[k] = a[k] + w * ac[k];
+			else if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f)
+				for (w = (d4 - d3) / ((d4 - d3) + (d5 - d6)), k = 0; k < 3; k++) q[k] = b[k] + w * (cc[k] - b[k]);
+			else
+			{
+				float denom = 1.0f / (va + vb + vc);
+
+				v = vb * denom, w = vc * denom;
+				for (k = 0; k < 3; k++)
+					q[k] = a[k] + ab[k] * v + ac[k] * w;
+			}
+			dist = sqrtf((p->x - q[0]) * (p->x - q[0]) + (p->y - q[1]) * (p->y - q[1]) + (p->z - q[2]) * (p->z - q[2]));
+			signed_d = (p->x - a[0]) * n[0] + (p->y - a[1]) * n[1] + (p->z - a[2]) * n[2];
+			if (dist < best)
+				best = dist, best_signed = signed_d;
+		}
+		if (best > 1.0e29f)
+		{
+			none++;
+			continue;
+		}
+		near++;
+		sum += best;
+		if (best > worst)
+			worst = best;
+		if (best_signed < -0.0005f)
+			behind++;
+	}
+	platform_log("decal gap: %s %d vertices: %ld over a face (mean %.5f, worst %.5f wu, %ld behind), %ld over none (%ld faces, %ld not taken)",
+		tag_get_name(definition_index), (int)geometry->decal_vertex_count, near, near ? sum / (float)near : 0.0f, worst, behind, none,
+		list->count, list->dropped);
+}
+
+/* (decal_geometry_onto_world) one polygon's pieces, on the faces they lie on */
+enum
+{
+	DECAL_WORLD_MAXIMUM_PIECES = 256
+};
+
+struct decal_world_piece
+{
+	short count;
+	long triangle;
+	float points[DECAL_WORLD_MAXIMUM_POINTS][2];
+};
+
+static struct decal_world_pieces
+{
+	long count;
+	struct decal_world_piece pieces[DECAL_WORLD_MAXIMUM_PIECES];
+} decal_world_pieces;
+
+/* pieces a and b (of found) merged into a when they lie on one face plane,
+share an edge, and their union is convex (b removed); TRUE if they were */
+static boolean decal_world_pieces_merge(struct decal_world_pieces *found, struct decal_world_triangles const *list, long a, long b)
+{
+	struct decal_world_piece *pa = &found->pieces[a], *pb = &found->pieces[b];
+	float const *na = list->normals[pa->triangle], *nb = list->normals[pb->triangle];
+	float const *ca = list->corners[pa->triangle][0], *cb = list->corners[pb->triangle][0];
+	float const eps = 1.0e-4f;
+	short i, j, k;
+
+	if (na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2] < 0.99999f ||
+		fabsf((cb[0] - ca[0]) * na[0] + (cb[1] - ca[1]) * na[1] + (cb[2] - ca[2]) * na[2]) > 1.0e-3f)
+	{
+		return FALSE;
+	}
+	for (i = 0; i < pa->count; i++)
+	{
+		float const *a0 = pa->points[i], *a1 = pa->points[(i + 1) % pa->count];
+
+		for (j = 0; j < pb->count; j++)
+		{
+			float const *b0 = pb->points[j], *b1 = pb->points[(j + 1) % pb->count];
+			float merged[2 * DECAL_WORLD_MAXIMUM_POINTS][2];
+			short n = 0, m, positive = 0, negative = 0;
+
+			/* (the edge a0 a1 is b's b1 b0: the same edge, the other way) */
+			if (fabsf(a0[0] - b1[0]) > eps || fabsf(a0[1] - b1[1]) > eps || fabsf(a1[0] - b0[0]) > eps || fabsf(a1[1] - b0[1]) > eps)
+				continue;
+			/* a's points from a1 round to a0, then b's after b1 round to before b0 */
+			for (k = 0; k < pa->count; k++)
+			{
+				float const *q = pa->points[(i + 1 + k) % pa->count];
+
+				merged[n][0] = q[0], merged[n][1] = q[1], n++;
+			}
+			for (k = 2; k < pb->count; k++)
+			{
+				float const *q = pb->points[(j + k) % pb->count];
+
+				merged[n][0] = q[0], merged[n][1] = q[1], n++;
+			}
+			/* (points on a straight line dropped; convex if every turn is one way) */
+			for (m = 0; m < n && n > 3; )
+			{
+				float const *p0 = merged[(m + n - 1) % n], *p1 = merged[m], *p2 = merged[(m + 1) % n];
+				float turn = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0]);
+
+				if (fabsf(turn) <= 1.0e-7f)
+				{
+					memmove(merged[m], merged[m + 1], sizeof(merged[0]) * (unsigned long)(n - m - 1));
+					n--;
+				}
+				else
+				{
+					positive += turn > 0.0f;
+					negative += turn < 0.0f;
+					m++;
+				}
+			}
+			if ((positive && negative) || n < 3 || n > DECAL_WORLD_MAXIMUM_POINTS)
+				return FALSE;
+			memcpy(pa->points, merged, sizeof(merged[0]) * (unsigned long)n);
+			pa->count = n;
+			*pb = found->pieces[--found->count];
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* the decal's polygons (geometry, made on the collision surfaces) laid on the
+world's render triangles about center within reach; FALSE if the world gave
+none there (the polygons kept as they are) */
+static boolean decal_geometry_onto_world(struct decal_geometry *geometry, real_point3d const *center, real reach)
+{
+	extern long h2_world_triangles_near(float const center[3], float radius,
+		void (*each)(void *context, float const *a, float const *b, float const *c), void *context);
+	struct decal_geometry *input = &decal_world_input;
+	struct decal_world_triangles *list = &decal_world_triangles;
+	float c[3] = { center->x, center->y, center->z };
+	/* (how far off a polygon's plane a face may lie and be its face: the
+	measured gap's worst, with room) */
+	float const tolerance = 0.3f;
+	short s, first = 0;
+
+	list->count = list->dropped = 0;
+	memcpy(list->center, c, sizeof(c));
+	list->reach = reach + tolerance;
+	list->visited = h2_world_triangles_near(c, reach + tolerance, decal_world_triangle_take, list);
+	if (!list->count)
+		return FALSE;
+	*input = *geometry;
+	geometry->decal_surface_count = 0;
+	geometry->decal_vertex_count = 0;
+	for (s = 0; s < input->decal_surface_count; first += input->decal_surface_vertex_counts[s], s++)
+	{
+		short count = input->decal_surface_vertex_counts[s], i, k, best_i = 1, best_k = 2;
+		struct decal_vertex const *v = &input->decal_vertices[first];
+		float n[3], u[3], w[3], origin[3], length, best = 0.0f, polygon[DECAL_WORLD_MAXIMUM_POINTS][2];
+		/* the texture coordinates as an affine map of the plane's coordinates */
+		float map[2][3];
+		long t;
+
+		if (count < 3 || count > DECAL_WORLD_MAXIMUM_POINTS)
+			continue;
+		/* (its plane's front: its collision surface's - the walk's polygons
+		wind against it) */
+		{
+			struct collision_bsp *collision_bsp = decal_bsp_get();
+			long surface_index = input->decal_surface_indices[s];
+			real_plane3d plane;
+
+			if (surface_index == NONE || !collision_bsp_valid_surface_index(collision_bsp, surface_index))
+				continue;
+			bsp3d_get_plane_from_designator(&collision_bsp->bsp3d,
+				TAG_BLOCK_GET_ELEMENT(&collision_bsp->surfaces, surface_index, struct collision_surface)->plane_designator, &plane);
+			n[0] = plane.n.i, n[1] = plane.n.j, n[2] = plane.n.k;
+		}
+		origin[0] = v[0].position.x, origin[1] = v[0].position.y, origin[2] = v[0].position.z;
+		/* (u along the first edge, w = n x u: counter-clockwise seen from n's side) */
+		u[0] = v[1].position.x - origin[0], u[1] = v[1].position.y - origin[1], u[2] = v[1].position.z - origin[2];
+		{
+			float d = u[0] * n[0] + u[1] * n[1] + u[2] * n[2];
+
+			for (k = 0; k < 3; k++)
+				u[k] -= d * n[k];
+		}
+		length = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+		if (length <= 1.0e-12f)
+			continue;
+		for (k = 0; k < 3; k++)
+			u[k] /= length;
+		w[0] = n[1] * u[2] - n[2] * u[1];
+		w[1] = n[2] * u[0] - n[0] * u[2];
+		w[2] = n[0] * u[1] - n[1] * u[0];
+		for (i = 0; i < count; i++)
+		{
+			float d[3] = { v[i].position.x - origin[0], v[i].position.y - origin[1], v[i].position.z - origin[2] };
+
+			polygon[i][0] = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+			polygon[i][1] = d[0] * w[0] + d[1] * w[1] + d[2] * w[2];
+		}
+		/* (the map from the widest triangle of the corners: 0, best_i, best_k) */
+		for (i = 1; i < count; i++)
+		{
+			for (k = i + 1; k < count; k++)
+			{
+				float area = (polygon[i][0] - polygon[0][0]) * (polygon[k][1] - polygon[0][1]) -
+					(polygon[k][0] - polygon[0][0]) * (polygon[i][1] - polygon[0][1]);
+
+				if (fabsf(area) > best)
+					best = fabsf(area), best_i = i, best_k = k;
+			}
+		}
+		if (best <= 1.0e-12f)
+			continue;
+		{
+			float x1 = polygon[best_i][0] - polygon[0][0], y1 = polygon[best_i][1] - polygon[0][1];
+			float x2 = polygon[best_k][0] - polygon[0][0], y2 = polygon[best_k][1] - polygon[0][1];
+			float det = x1 * y2 - x2 * y1;
+			int axis;
+
+			for (axis = 0; axis < 2; axis++)
+			{
+				float t0 = axis ? v[0].texcoord.y : v[0].texcoord.x;
+				float t1 = (axis ? v[best_i].texcoord.y : v[best_i].texcoord.x) - t0;
+				float t2 = (axis ? v[best_k].texcoord.y : v[best_k].texcoord.x) - t0;
+
+				/* t = t0 + a (x - x0) + b (y - y0) */
+				map[axis][0] = (t1 * y2 - t2 * y1) / det;
+				map[axis][1] = (x1 * t2 - x2 * t1) / det;
+				map[axis][2] = t0 - map[axis][0] * polygon[0][0] - map[axis][1] * polygon[0][1];
+			}
+		}
+		{
+			struct decal_world_pieces *found = &decal_world_pieces;
+			long a_index, b_index;
+			boolean merged;
+
+			found->count = 0;
+			for (t = 0; t < list->count && found->count < DECAL_WORLD_MAXIMUM_PIECES; t++)
+			{
+				float const *tn = list->normals[t], *a = list->corners[t][0];
+				float facing = tn[0] * n[0] + tn[1] * n[1] + tn[2] * n[2], corner[3][2], piece[2][DECAL_WORLD_MAXIMUM_POINTS + 3][2];
+				short pieces, e;
+				boolean near = TRUE;
+
+				/* (a face turned to the polygon's side, within 60 degrees) */
+				if (facing < 0.5f)
+					continue;
+				for (i = 0; i < 3; i++)
+				{
+					float d[3] = { list->corners[t][i][0] - origin[0], list->corners[t][i][1] - origin[1], list->corners[t][i][2] - origin[2] };
+
+					corner[i][0] = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+					corner[i][1] = d[0] * w[0] + d[1] * w[1] + d[2] * w[2];
+				}
+				/* (counter-clockwise in the plane's coordinates, as the polygon's
+				points are clipped to its edges' left) */
+				if ((corner[1][0] - corner[0][0]) * (corner[2][1] - corner[0][1]) -
+					(corner[2][0] - corner[0][0]) * (corner[1][1] - corner[0][1]) < 0.0f)
+				{
+					float swap[2] = { corner[1][0], corner[1][1] };
+
+					corner[1][0] = corner[2][0], corner[1][1] = corner[2][1];
+					corner[2][0] = swap[0], corner[2][1] = swap[1];
+				}
+				pieces = count;
+				memcpy(piece[0], polygon, sizeof(float) * 2 * (unsigned long)count);
+				for (e = 0; e < 3 && pieces >= 3; e++)
+					pieces = decal_world_clip_edge((float const (*)[2])piece[e & 1], pieces, corner[e], corner[(e + 1) % 3], piece[(e + 1) & 1],
+						DECAL_WORLD_MAXIMUM_POINTS + 3);
+				if (pieces < 3 || pieces > DECAL_WORLD_MAXIMUM_POINTS)
+					continue;
+				/* (the face near the polygon's plane at each of the piece's points) */
+				for (i = 0; i < pieces && near; i++)
+				{
+					float const *q = piece[1][i];
+					float pt[3];
+
+					for (k = 0; k < 3; k++)
+						pt[k] = origin[k] + q[0] * u[k] + q[1] * w[k];
+					near = fabsf(((a[0] - pt[0]) * tn[0] + (a[1] - pt[1]) * tn[1] + (a[2] - pt[2]) * tn[2]) / facing) <= tolerance;
+				}
+				if (!near)
+					continue;
+				found->pieces[found->count].count = pieces;
+				memcpy(found->pieces[found->count].points, piece[1], sizeof(float) * 2 * (unsigned long)pieces);
+				found->pieces[found->count].triangle = t;
+				found->count++;
+			}
+			/* the pieces on one face plane that share an edge merged while their
+			union is convex: a flat wall's triangles give the polygon back in
+			few pieces (the decal cache holds Halo 2's budget of quads) */
+			do
+			{
+				merged = FALSE;
+				for (a_index = 0; a_index < found->count && !merged; a_index++)
+				{
+					for (b_index = a_index + 1; b_index < found->count && !merged; b_index++)
+						merged = decal_world_pieces_merge(found, list, a_index, b_index);
+				}
+			}
+			while (merged);
+			for (b_index = 0; b_index < found->count; b_index++)
+			{
+				struct decal_world_piece const *piece = &found->pieces[b_index];
+				float const *tn = list->normals[piece->triangle], *a = list->corners[piece->triangle][0];
+				float facing = tn[0] * n[0] + tn[1] * n[1] + tn[2] * n[2];
+
+				if (geometry->decal_surface_count >= MAXIMUM_DECAL_SURFACE_QUEUE_SIZE ||
+					geometry->decal_vertex_count + piece->count > MAXIMUM_DECAL_VERTICES)
+				{
+					break;
+				}
+				/* each point moved onto the face along the polygon's normal */
+				for (i = 0; i < piece->count; i++)
+				{
+					float const *q = piece->points[i];
+					float pt[3], along;
+					struct decal_vertex *out = &geometry->decal_vertices[geometry->decal_vertex_count + i];
+
+					for (k = 0; k < 3; k++)
+						pt[k] = origin[k] + q[0] * u[k] + q[1] * w[k];
+					along = ((a[0] - pt[0]) * tn[0] + (a[1] - pt[1]) * tn[1] + (a[2] - pt[2]) * tn[2]) / facing;
+					out->position.x = pt[0] + n[0] * along + tn[0] * rasterizer_debug_options.zoffset;
+					out->position.y = pt[1] + n[1] * along + tn[1] * rasterizer_debug_options.zoffset;
+					out->position.z = pt[2] + n[2] * along + tn[2] * rasterizer_debug_options.zoffset;
+					out->texcoord.x = map[0][0] * q[0] + map[0][1] * q[1] + map[0][2];
+					out->texcoord.y = map[1][0] * q[0] + map[1][1] * q[1] + map[1][2];
+					out->clipped = FALSE;
+				}
+				geometry->decal_surface_indices[geometry->decal_surface_count] = input->decal_surface_indices[s];
+				geometry->decal_surface_vertex_counts[geometry->decal_surface_count] = piece->count;
+				geometry->decal_surface_count++;
+				geometry->decal_vertex_count += piece->count;
+			}
+		}
+	}
+	return TRUE;
+}
+#endif
+
 void decals_disconnect_from_structure_bsp(
 	void)
 {
@@ -2278,6 +2779,38 @@ void decal_new_from_collision(
 				}
 			}
 
+#ifdef HALO_LINUX
+			/* (port) a Halo 2 level's world read from the map: the decal laid on
+			its render faces, as Halo 2 lays it (decal_geometry_onto_world) */
+			if (decals_h2_rules && !decal_object_matrix && !editor_geometry && decal_geometry.decal_surface_count > 0)
+			{
+				extern boolean h2_world_active(void);
+				static int on_collision = -1;
+
+				if (on_collision < 0)
+					on_collision = getenv("HALO_H2_DECALS_ON_COLLISION") && atoi(getenv("HALO_H2_DECALS_ON_COLLISION"));
+				if (!on_collision && h2_world_active())
+				{
+					extern unsigned long long vita_host_time_us(void);
+					unsigned long long started = vita_host_time_us();
+					short before = decal_geometry.decal_surface_count;
+					boolean laid = decal_geometry_onto_world(&decal_geometry, &basis.position,
+						(real)sqrt(MAX(extent.x1 - extent.x0, extent.y1 - extent.y0) * MAX(extent.x1 - extent.x0, extent.y1 - extent.y0) * 0.5f) +
+							radius);
+
+					if (decals_h2_log)
+						platform_log("h2 decals: %s laid on the world's faces: %s, %d collision polygons -> %d pieces (%d vertices) of %ld "
+							"triangles near (%ld more not taken; %ld visited) in %.2f ms", decal_h2_short_name(decal_definition_index),
+							laid ? "yes" : "no faces there", (int)before, (int)decal_geometry.decal_surface_count,
+							(int)decal_geometry.decal_vertex_count, decal_world_triangles.count, decal_world_triangles.dropped,
+							decal_world_triangles.visited, (double)(vita_host_time_us() - started) / 1000.0);
+				}
+				/* (HALO_H2_DECAL_GAP=1, a check: each vertex's distance to the
+				nearest world face under it) */
+				if (getenv("HALO_H2_DECAL_GAP") && h2_world_active())
+					decal_world_gap_report(&decal_geometry, &basis.position, decal_definition_index);
+			}
+#endif
 			if (decal_geometry.decal_surface_count<=0 || decal_geometry.decal_vertex_count<=0)
 			{
 #ifdef HALO_LINUX
