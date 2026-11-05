@@ -355,6 +355,10 @@ struct shader
 	heat, primary ammunition, charge) */
 	float meter_colour[3];
 	short meter_mode;
+	/* (a Halo 2 shader whose map picks its image by an object's input - the
+	Zanzibar gate keypad's screen, by the control's position: shader_image_variants)
+	the image this one draws, 0 the shader itself */
+	unsigned char image;
 	char path[256];
 };
 
@@ -441,6 +445,7 @@ struct bitmap
 	long sidecar_bump_plus1;    /* (a placeholder bump map) the Halo 2 bump map whose pixels the PC
 	                            tier's sidecar holds for it, + 1; 0 none */
 	float sidecar_bump_scale;
+	unsigned char image;        /* (a Halo 2 bitmap of several images) the one it is (build->variant_image) */
 	unsigned char tile_u;       /* (DXT) its pixels repeated this many times across (0, 1: once) - a detail
 	                            map whose Halo 2 scale is wider than high, as one this engine scales evenly */
 	/* (bitmap_pixels: whether the pixels came out as textures.dat has them -
@@ -719,6 +724,9 @@ a maker that makes more than one may leave out what that one does not need */
 	boolean has_haze;           /* the horizon's haze colour found (the sky dome's rim) */
 	boolean sky_as_model;       /* the sky drawn as the generated sky's model (not the BSP's) */
 	boolean adding_decorators;  /* (geometry_add's materials are decorators': decorators_add) */
+	/* (shader_image_variants) the image of a Halo 2 bitmap of several the
+	readers take (a bitmap of fewer: its first), 0 the first */
+	unsigned char variant_image;
 	short water_cluster;        /* (the cluster the sea is in, NONE none: drawn always - structure_visibility.c) */
 	long sky_model_plus1;       /* that model's index + 1; 0 none */
 	/* (a campaign level's skies: the scenario's skies its BSPs' clusters
@@ -2429,6 +2437,28 @@ H2_ALIGN static long bitmap_for(struct build *build, long tag)
 	return bitmap_for_tiled(build, tag, 1);
 }
 
+/* the image of a bitmap tag of image_count the readers take: the variant's
+(build->variant_image) where the tag has it, else its first */
+H2_ALIGN static long image_of(struct build const *build, long image_count)
+{
+	return build->variant_image < image_count ? (long)build->variant_image : 0;
+}
+
+/* the image of the bitmap tag the readers take now */
+H2_ALIGN static long described_image(struct build *build, long tag)
+{
+	struct h2_cache_tag t;
+	long count;
+	unsigned long images;
+
+	if (!build->variant_image || !h2_cache_tag_get(build->cache, tag, &t) ||
+		!h2_cache_block(build->cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images))
+	{
+		return 0;
+	}
+	return image_of(build, count);
+}
+
 /* (a bitmap repeated tile_u times across: its own) */
 H2_ALIGN static long bitmap_for_tiled(struct build *build, long tag, unsigned char tile_u)
 {
@@ -2445,7 +2475,8 @@ H2_ALIGN static long bitmap_for_tiled(struct build *build, long tag, unsigned ch
 		tile_u = 1;
 	for (i = 0; i < build->bitmap_count; i++)
 	{
-		if (build->bitmaps[i].h2_tag == tag && (build->bitmaps[i].tile_u ? build->bitmaps[i].tile_u : 1) == tile_u)
+		if (build->bitmaps[i].h2_tag == tag && (build->bitmaps[i].tile_u ? build->bitmaps[i].tile_u : 1) == tile_u &&
+			build->bitmaps[i].image == described_image(build, tag))
 			return i;
 	}
 	if (!bitmap_describe(build, tag, &described))
@@ -2465,6 +2496,10 @@ H2_ALIGN static long bitmap_for_tiled(struct build *build, long tag, unsigned ch
 		snprintf(path, sizeof(path), "h2\\bitmaps\\%s x%d", tag_short_name(h2_cache_tag_name(build->cache, tag)), tile_u);
 	else
 		snprintf(path, sizeof(path), "h2\\bitmaps\\%s", tag_short_name(h2_cache_tag_name(build->cache, tag)));
+	/* (an image past the first: its own) */
+	b->image = (unsigned char)described_image(build, tag);
+	if (b->image)
+		snprintf(path + strlen(path), sizeof(path) - strlen(path), " image %d", (int)b->image);
 	snprintf(b->path, sizeof(b->path), "%s", path);
 
 	return build->bitmap_count++;
@@ -2484,7 +2519,9 @@ H2_ALIGN static boolean bitmap_describe(struct build *build, long tag, struct bi
 	{
 		return FALSE;
 	}
-	image = h2_cache_at(build->cache, images, IMAGE_SIZE(build));
+	image = h2_cache_at(build->cache, images + IMAGE_SIZE(build) * (unsigned long)image_of(build, count), IMAGE_SIZE(build));
+	if (!image)
+		return FALSE;
 	memset(b, 0, sizeof(*b));
 	b->h2_tag = tag;
 	b->width = (unsigned short)read16(image + 4);
@@ -2745,7 +2782,7 @@ H2_ALIGN static boolean image_describe(struct build *build, long tag, unsigned s
 
 	if (tag == NONE || !h2_cache_tag_get(build->cache, tag, &t) ||
 		!h2_cache_block(build->cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images) || count < 1 ||
-		!(image = h2_cache_at(build->cache, images, IMAGE_SIZE(build))))
+		!(image = h2_cache_at(build->cache, images + IMAGE_SIZE(build) * (unsigned long)image_of(build, count), IMAGE_SIZE(build))))
 	{
 		return FALSE;
 	}
@@ -2871,7 +2908,7 @@ H2_ALIGN static unsigned char *image_pixels_made(struct build *build, long tag, 
 
 	if (tag == NONE || !h2_cache_tag_get(build->cache, tag, &t) ||
 		!h2_cache_block(build->cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images) || count < 1 ||
-		!(image = h2_cache_at(build->cache, images, IMAGE_SIZE(build))))
+		!(image = h2_cache_at(build->cache, images + IMAGE_SIZE(build) * (unsigned long)image_of(build, count), IMAGE_SIZE(build))))
 	{
 		return NULL;
 	}
@@ -2897,7 +2934,7 @@ H2_ALIGN static unsigned char *image_pixels_top(struct build *build, long tag, u
 
 	if (tag == NONE || !h2_cache_is_mcc(build->cache) || !h2_cache_tag_get(build->cache, tag, &t) ||
 		!h2_cache_block(build->cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images) || count < 1 ||
-		!(image = h2_cache_at(build->cache, images, IMAGE_SIZE(build))))
+		!(image = h2_cache_at(build->cache, images + IMAGE_SIZE(build) * (unsigned long)image_of(build, count), IMAGE_SIZE(build))))
 	{
 		return image_pixels(build, tag, w, h, format, size);
 	}
@@ -5051,6 +5088,9 @@ H2_ALIGN static long multipurpose_from_glow(struct build *build, long tag)
 	long described = NONE - 1;   /* (NONE - 1: not described) */
 
 	snprintf(path, sizeof(path), "h2\\bitmaps\\%s multipurpose", tag_short_name(h2_cache_tag_name(build->cache, tag)));
+	/* (of an image past the first: its own, shader_image_variants) */
+	if (described_image(build, tag))
+		snprintf(path + strlen(path), sizeof(path) - strlen(path), " image %ld", described_image(build, tag));
 	/* (described: image_decoded_limit's and the side's tests on its source's
 	description; with the checks, checked against the make below) */
 	{
@@ -6602,6 +6642,174 @@ H2_ALIGN static short shader_vehicle_fade_source(struct build *build, struct h2_
 
 H2_ALIGN static short shader_index_made(struct build *build, long tag);
 
+/* a Halo 2 animation property's function (an overlay's data: its type at 0,
+its low and high at 4 and 8, its values from 20 - h2_effects.c's
+h2fx_curve, the kinds a map's picker uses) at x, low..high */
+H2_ALIGN static float image_function_value(unsigned char const *data, long size, float x)
+{
+	float d[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }, low, high, v;
+	long n = (size - 20) / 4, k;
+
+	if (size < 20)
+		return 0.0f;
+	memcpy(&low, data + 4, 4);
+	memcpy(&high, data + 8, 4);
+	for (k = 0; k < n && k < 8; k++)
+		memcpy(&d[k], data + 20 + 4 * k, 4);
+	x = x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x;
+	switch (data[0])
+	{
+		case 0:
+			v = x;
+			break;
+		case 1:
+			v = d[0];
+			break;
+		case 2:
+			v = d[0] + (d[1] - d[0]) * x;
+			break;
+		case 4:
+			v = d[2] != d[0] ? d[1] + (d[3] - d[1]) * ((x - d[0]) / (d[2] - d[0]) < 0.0f ? 0.0f :
+				(x - d[0]) / (d[2] - d[0]) > 1.0f ? 1.0f : (x - d[0]) / (d[2] - d[0])) : d[1];
+			break;
+		case 5:
+			/* (four keys, x and y each) */
+			v = d[7];
+			if (x <= d[0])
+				v = d[1];
+			else
+			{
+				for (k = 0; k < 3; k++)
+				{
+					if (x <= d[2 * k + 2])
+					{
+						float span = d[2 * k + 2] - d[2 * k];
+
+						v = span > 0.0f ? d[2 * k + 1] + (d[2 * k + 3] - d[2 * k + 1]) * (x - d[2 * k]) / span : d[2 * k + 3];
+						break;
+					}
+				}
+			}
+			break;
+		default:
+			return -1.0f;
+	}
+	return low + (high - low) * v;
+}
+
+/* a Halo 2 shader one of whose maps is a bitmap of several images, the one
+drawn picked by its "bitmap index" animation from an object's input - the
+Zanzibar gate keypad's screen (its self_illum_map keypad_screen: the gate
+icon, then Halo 2's "WAC: a total FU exception" screen once the control's
+position leaves 0). This engine's shaders draw one image: each other image a
+shader of its own (image 1..), a copy of the shader with that image's maps
+(bitmap, alpha, glow, its multipurpose map), named "<shader> image N <input>
+<low> <high>" - the input's span that picks it -, which the engine's model
+draw swaps in by the object's input (h2_weapon_counter.c,
+h2_shader_image_shader). The inputs it reads: a device's position and power.
+Its first image stays the shader itself */
+H2_ALIGN static void shader_image_variants(struct build *build, long tag, short base)
+{
+	struct h2_cache_tag t;
+	long definition_count, bitmap_count, overlay_count, k, multi = NONE, multi_images = 0, size = 0;
+	unsigned long definitions, bitmaps, overlays;
+	unsigned char const *data = NULL;
+	char input[32] = "";
+	int image;
+
+	if (getenv("HALO_H2_NO_SHADER_IMAGES") || !h2_cache_tag_get(build->cache, tag, &t) ||
+		!h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) ||
+		!h2_cache_block(build->cache, definitions + 0x3C, 0x14, &overlay_count, &overlays))
+	{
+		return;
+	}
+	/* (its one map of several images) */
+	for (k = 0; k < bitmap_count; k++)
+	{
+		long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+		struct h2_cache_tag bt;
+		long count = 0;
+		unsigned long images;
+
+		if (b == NONE || strstr(h2_cache_tag_name(build->cache, b), "\\default_") || !h2_cache_tag_get(build->cache, b, &bt) ||
+			!h2_cache_block(build->cache, bt.address + 0x44, IMAGE_SIZE(build), &count, &images) || count < 2)
+		{
+			continue;
+		}
+		if (multi != NONE && multi != b)
+			return;
+		multi = b;
+		multi_images = count > 8 ? 8 : count;
+	}
+	/* (its animation by an input this engine gives an object: a device's) */
+	for (k = 0; k < overlay_count && !data && multi != NONE; k++)
+	{
+		unsigned char const *o = h2_cache_at(build->cache, overlays + 0x14 * k, 0x14);
+		char name[32] = "";
+
+		if (!o || !read32(o))
+			continue;
+		h2_cache_string(build->cache, read32(o), name, sizeof(name));
+		if (strcmp(name, "position") && strcmp(name, "power"))
+			continue;
+		size = (long)read32(o + 0xC);
+		data = size >= 24 && size <= 1024 ? h2_cache_at(build->cache, read32(o + 0x10), (unsigned long)size) : NULL;
+		if (data && image_function_value(data, size, 0.0f) < 0.0f && data[0] > 5)
+			data = NULL;
+		if (data)
+			snprintf(input, sizeof(input), "%s", name);
+	}
+	if (multi == NONE || !data)
+		return;
+	for (image = 1; image < multi_images; image++)
+	{
+		struct shader *v;
+		float low = 2.0f, high = -1.0f;
+		int step;
+
+		/* (the input's span that picks it: the function's value over the
+		images, the nearest) */
+		for (step = 0; step <= 1000; step++)
+		{
+			float x = (float)step / 1000.0f, value = image_function_value(data, size, x);
+			long picked = (long)(value * (float)(multi_images - 1) + 0.5f);
+
+			if (picked == image)
+			{
+				low = x < low ? x : low;
+				high = x > high ? x : high;
+			}
+		}
+		if (high < low || build->shader_count >= (build->shader_room ? build->shader_room : MAXIMUM_SHADERS))
+			continue;
+		v = &build->shaders[build->shader_count];
+		*v = build->shaders[base];
+		v->image = (unsigned char)image;
+		build->variant_image = (unsigned char)image;
+		if (v->bitmap != NONE && build->bitmaps[v->bitmap].h2_tag == multi)
+			v->bitmap = bitmap_for(build, multi);
+		if (v->alpha_bitmap != NONE && build->bitmaps[v->alpha_bitmap].h2_tag == multi)
+			v->alpha_bitmap = bitmap_for(build, multi);
+		if (v->illum_bitmap != NONE && build->bitmaps[v->illum_bitmap].h2_tag == multi)
+			v->illum_bitmap = bitmap_for(build, multi);
+		/* (its glow's multipurpose map, made from that image) */
+		if (v->multipurpose_bitmap != NONE)
+		{
+			char path[256];
+
+			snprintf(path, sizeof(path), "h2\\bitmaps\\%s multipurpose", tag_short_name(h2_cache_tag_name(build->cache, multi)));
+			if (!strcmp(build->bitmaps[v->multipurpose_bitmap].path, path))
+				v->multipurpose_bitmap = multipurpose_from_glow(build, multi);
+		}
+		build->variant_image = 0;
+		snprintf(v->path, sizeof(v->path), "%s image %d %s %.4f %.4f", build->shaders[base].path, image, input, low, high);
+		build->shader_count++;
+		platform_log("h2 level: %s: image %d of %s drawn for its object's %s %.4f..%.4f", build->shaders[base].path, image,
+			h2_cache_tag_name(build->cache, multi), input, low, high);
+	}
+}
+
 /* a shader's index, made if new: the bitmaps made for it carry its tag (made
 again on demand at load from it alone, derived_make) */
 H2_ALIGN static short shader_index(struct build *build, long tag)
@@ -6633,7 +6841,7 @@ H2_ALIGN static short shader_index_made(struct build *build, long tag)
 		return NONE;
 	for (i = 0; i < build->shader_count; i++)
 	{
-		if (build->shaders[i].h2_tag == tag)
+		if (build->shaders[i].h2_tag == tag && !build->shaders[i].image)
 			return (short)i;
 	}
 	if (build->shader_count >= (build->shader_room ? build->shader_room : MAXIMUM_SHADERS) ||
@@ -8092,8 +8300,14 @@ plasma_done:;
 			s->bitmap, s->bitmap != NONE ? build->bitmaps[s->bitmap].path : "-");
 	snprintf(s->path, sizeof(s->path), "h2\\shaders\\%s", tag_short_name(h2_cache_tag_name(build->cache, tag)));
 	build->shader_count++;
+	/* (and its images an object's input picks, if its map has several:
+	after it - the shader is the one made here) */
+	{
+		short made = (short)(build->shader_count - 1);
 
-	return (short)(build->shader_count - 1);
+		shader_image_variants(build, tag, made);
+		return made;
+	}
 }
 
 /* ---------- private code: lightmaps */
@@ -21269,6 +21483,24 @@ H2_ALIGN static boolean level_make(
 			{
 				shader_soso[sh] = (short)soso_count;
 				soso_shader[soso_count++] = sh;
+			}
+		}
+	}
+	/* (a model shader's other images, shader_image_variants: model shaders
+	of their own, the model draw's to swap in) */
+	for (i = 0; i < build->shader_count; i++)
+	{
+		long base;
+
+		if (!build->shaders[i].image || build->shaders[i].group != 'senv' || shader_soso[i] != NONE)
+			continue;
+		for (base = 0; base < build->shader_count; base++)
+		{
+			if (build->shaders[base].h2_tag == build->shaders[i].h2_tag && !build->shaders[base].image && shader_soso[base] != NONE)
+			{
+				shader_soso[i] = (short)soso_count;
+				soso_shader[soso_count++] = (short)i;
+				break;
 			}
 		}
 	}

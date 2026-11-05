@@ -18,11 +18,16 @@ think ... is a tag index" halt, Oct 23). HALO_H2_NO_WEAPON_COUNTERS: none
 #include "cseries.h"
 #include "items/weapons.h"
 #include "objects/objects.h"
+#include "devices/devices.h"
+#include "cache/cache_files.h"
 #include "scenario/scenario.h"
 #include "tag_files/tag_groups.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+void platform_log(const char *format, ...);
 
 static struct
 {
@@ -30,12 +35,121 @@ static struct
 	long digits[2][10];  /* the tens' and ones' shader tags 0..9; NONE */
 } h2wc = { NONE };
 
+/* a Halo 2 shader's other images, picked by its object's input
+(h2_level.c shader_image_variants: the shader "NAME image N INPUT LOW HIGH"
+draws image N where the input is in LOW..HIGH; NAME, its first image, where
+it is in none) - the Zanzibar gate keypad's screen by the control's
+position. Found by name each new map: the model shaders' ("... model") and
+the environment ones' */
+enum
+{
+	H2_SHADER_IMAGES = 32,
+};
+
+static struct
+{
+	long scenario;
+	long count;
+	struct
+	{
+		long base, shader;
+		short input;     /* 0 position, 1 power */
+		float low, high;
+	} images[H2_SHADER_IMAGES];
+} h2si = { NONE };
+
+static void h2_shader_images_find(void)
+{
+	struct tag_iterator iterator;
+	long tag_index;
+
+	h2si.scenario = global_scenario_index;
+	h2si.count = 0;
+	tag_iterator_new(&iterator, 'shdr');
+	while ((tag_index = tag_iterator_next(&iterator)) != NONE && h2si.count < H2_SHADER_IMAGES)
+	{
+		char const *name = tag_get_name(tag_index);
+		char const *mark = name ? strstr(name, " image ") : NULL;
+		char input[32], base_name[256];
+		int image, used = 0;
+		float low, high;
+		struct tag_iterator bases;
+		long base;
+
+		if (!mark || strncmp(name, "h2\\", 3) || sscanf(mark + 7, "%d %31s %f %f%n", &image, input, &low, &high, &used) != 4 ||
+			image < 1 || (strcmp(input, "position") && strcmp(input, "power")) || mark - name >= (long)sizeof(base_name) - 8)
+		{
+			continue;
+		}
+		/* (its first image: the name without " image ...", a model shader's " model" kept) */
+		snprintf(base_name, sizeof(base_name), "%.*s%s", (int)(mark - name), name, mark + 7 + used);
+		tag_iterator_new(&bases, 'shdr');
+		while ((base = tag_iterator_next(&bases)) != NONE && strcmp(tag_get_name(base), base_name))
+			;
+		if (base == NONE)
+			continue;
+		h2si.images[h2si.count].base = base;
+		h2si.images[h2si.count].shader = tag_index;
+		h2si.images[h2si.count].input = (short)(strcmp(input, "position") ? 1 : 0);
+		h2si.images[h2si.count].low = low;
+		h2si.images[h2si.count].high = high;
+		h2si.count++;
+	}
+}
+
+/* the shader to draw a part of shader with: its image the object's input picks */
+static long h2_shader_image_shader(long object_index, long shader)
+{
+	long k;
+	boolean any = FALSE;
+
+	if (h2si.scenario != global_scenario_index)
+		h2_shader_images_find();
+	for (k = 0; k < h2si.count && !any; k++)
+		any = h2si.images[k].base == shader;
+	if (!any || object_index == NONE || !object_try_and_get_and_verify_type(object_index, _object_mask_device))
+		return shader;
+	for (k = 0; k < h2si.count; k++)
+	{
+		real value;
+
+		if (h2si.images[k].base != shader)
+			continue;
+		value = h2si.images[k].input ? device_get_power(object_index) : device_get_position(object_index);
+		/* (HALO_H2_SHADER_IMAGE_LOG: the input as it changes) */
+		{
+			static int log = -1;
+			static real logged = -2.0f;
+
+			if (log < 0)
+				log = getenv("HALO_H2_SHADER_IMAGE_LOG") != NULL;
+			if (log && value != logged)
+			{
+				logged = value;
+				platform_log("h2 shader image: object %08lx %s %.3f", (unsigned long)object_index,
+					h2si.images[k].input ? "power" : "position", value);
+			}
+		}
+		if (value >= h2si.images[k].low - 0.0005f && value <= h2si.images[k].high + 0.0005f)
+			return h2si.images[k].shader;
+	}
+	return shader;
+}
+
 /* (models.c) the shader tag to draw a part of shader tag shader with, the
 object (the weapon, first or third person) its own */
 long h2_weapon_counter_shader(long object_index, long shader)
 {
 	struct object_datum *object;
 	long rounds, place, digit, which;
+
+	/* (a shader whose image the object picks: h2_shader_image_shader) */
+	{
+		long picked = shader != NONE ? h2_shader_image_shader(object_index, shader) : shader;
+
+		if (picked != shader)
+			return picked;
+	}
 
 	if (h2wc.scenario != global_scenario_index)
 	{
