@@ -9212,6 +9212,18 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 			geometry_add_whole(build, &one, cluster, NULL, page);
 			continue;
 		}
+		/* (a pane is glass: a transparent part's triangles - Beaver Creek's
+		zanzibar_glass, type 4. The opaque ones in a pane's bounds - its
+		frame, the roof around a skylight - are the structure's: given the
+		pane (its bounds, the polygon test claiming none of them), they went
+		with it as it broke, a whole rectangle of roof gone - insider.5
+		tester -; never on a pane now) */
+		if (part->type != 4)
+		{
+			free(subset);
+			geometry_add_whole(build, &one, cluster, NULL, page);
+			continue;
+		}
 		owner = calloc((unsigned long)count / 3, sizeof(*owner));
 		for (t = 0; owner && t < count / 3; t++)
 		{

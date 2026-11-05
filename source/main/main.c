@@ -397,6 +397,7 @@ void platform_log(const char *format, ...);
 #include "objects/object_definitions.h"
 #include "objects/damage.h"
 #include "items/projectiles.h"
+#include "physics/breakable_surfaces.h"
 #include "physics/collision_model_definitions.h"
 #include "devices/devices.h" /* port: @where logs the devices */
 #ifdef HALO_LINUX
@@ -4990,6 +4991,17 @@ static void main_test_commands_update(
 				halo_screenshot_burst_index = 0;
 				halo_screenshot_burst_left = burst_count;
 			}
+		}
+		/* "@break N [x y z]": the structure's breakable surface N broken as a
+		blow breaks it (its shards from x y z), the panes' test */
+		else if (!strncmp(commands[index].command, "@break ", 7))
+		{
+			short surface = NONE;
+			real_point3d epicenter = { 0.0f, 0.0f, 0.0f };
+
+			sscanf(commands[index].command + 7, "%hd %f %f %f", &surface, &epicenter.x, &epicenter.y, &epicenter.z);
+			breakable_surface_port_break(surface, &epicenter);
+			platform_log("test command: @break %d", (int)surface);
 		}
 		else if (!strncmp(commands[index].command, "@pan ", 5))
 		{
