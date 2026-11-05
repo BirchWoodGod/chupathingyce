@@ -242,6 +242,7 @@ Multiplayer tab's way.
 */
 
 #include <psp2/apputil.h>
+#include <psp2/appmgr.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/rtc.h>
@@ -274,6 +275,7 @@ Multiplayer tab's way.
 #include "vita_update.h"
 #include "vita_update_verify.h"
 #include "vita_version.h"
+#include "../../third_party/zlib/zlib_prefixed.h"
 
 /* the wire of the game the Vita hosts or joins (port/linux/src/network_wire.c):
 nonzero on the crossplay wire (a PC's game, or one hosted for Vitas and PC) */
@@ -3510,13 +3512,88 @@ static int report_copy(const char *from, const char *folder, const char *name)
 	return ok;
 }
 
+/* (the report) whether a crash dump in ux0:data is this app's: the system
+names every dump psp2core-<time>-<process>-<module>, and a homebrew's
+module is eboot.bin as ours is, so the name says nothing (an insider.5
+tester's "newest crash dump" was MKWV00001's). Its first bytes, inflated
+(the system writes it gzipped), name the process's title ("@PARK00001",
+"ux0:/app/PARK00001/eboot.bin", within the first 32 KB of the ones seen):
+looked for in the first DUMP_LOOK_BYTES. FALSE when it cannot be read */
+#define DUMP_LOOK_BYTES (128 * 1024)
+static int dump_is_ours(const char *path, const char *title)
+{
+	FILE *file = fopen(path, "rb");
+	unsigned char *in = malloc(16384), *out = malloc(DUMP_LOOK_BYTES + 1);
+	char app[48], at_title[16];
+	size_t got, have = 0;
+	int ours = 0, gzipped = -1;
+	z_stream stream;
+
+	memset(&stream, 0, sizeof(stream));
+	if (!file || !in || !out || inflateInit2(&stream, 15 + 32) != Z_OK)
+	{
+		if (file)
+			fclose(file);
+		free(in);
+		free(out);
+		return 0;
+	}
+	while (have < DUMP_LOOK_BYTES && (got = fread(in, 1, 16384, file)) > 0)
+	{
+		if (gzipped < 0)
+			gzipped = got >= 2 && in[0] == 0x1F && in[1] == 0x8B;
+		if (!gzipped)
+		{
+			size_t take = got < DUMP_LOOK_BYTES - have ? got : DUMP_LOOK_BYTES - have;
+
+			memcpy(out + have, in, take);
+			have += take;
+			continue;
+		}
+		stream.next_in = in;
+		stream.avail_in = (uInt)got;
+		while (stream.avail_in && have < DUMP_LOOK_BYTES)
+		{
+			int status;
+
+			stream.next_out = out + have;
+			stream.avail_out = (uInt)(DUMP_LOOK_BYTES - have);
+			status = inflate(&stream, Z_NO_FLUSH);
+			have = DUMP_LOOK_BYTES - stream.avail_out;
+			if (status != Z_OK)
+				break;
+		}
+		if (stream.avail_in)
+			break;
+	}
+	inflateEnd(&stream);
+	fclose(file);
+	snprintf(app, sizeof(app), "app/%s/", title);
+	snprintf(at_title, sizeof(at_title), "@%s", title);
+	{
+		size_t i, app_length = strlen(app), at_length = strlen(at_title);
+
+		for (i = 0; i < have && !ours; i++)
+		{
+			if ((i + app_length <= have && !memcmp(out + i, app, app_length)) ||
+				(i + at_length <= have && !memcmp(out + i, at_title, at_length)))
+			{
+				ours = 1;
+			}
+		}
+	}
+	free(in);
+	free(out);
+	return ours;
+}
+
 /* the report, on a thread of its own (a crash dump is tens of megabytes) */
 static void report_thread(void *argument)
 {
 	static const char *const files[] = { "halo.log", "halo-prev.log", "settings.txt", "env.txt" };
 	SceDateTime time;
-	char path[512], newest[512], newest_name[256];
-	int index, count = 0;
+	char path[512], newest[512], newest_name[256], title[16];
+	int index, count = 0, others = 0;
 	DIR *folder;
 	struct dirent *entry;
 	long long newest_time = -1;
@@ -3555,9 +3632,13 @@ static void report_thread(void *argument)
 		closedir(folder);
 		count += kept;
 	}
-	/* the newest crash dump */
+	/* the newest crash dump of this app (its title in the dump, dump_is_ours:
+	another app's is not sent with our logs) */
 	newest[0] = newest_name[0] = 0;
-	folder = opendir(DUMP_DIRECTORY);
+	memset(title, 0, sizeof(title));
+	if (sceAppMgrAppParamGetString(0, 12, title, sizeof(title)) < 0 || strlen(title) != 9)
+		title[0] = 0;
+	folder = title[0] ? opendir(DUMP_DIRECTORY) : NULL;
 	while (folder && (entry = readdir(folder)) != NULL)
 	{
 		struct stat status;
@@ -3567,8 +3648,15 @@ static void report_thread(void *argument)
 			strcasecmp(entry->d_name + length - 8, ".psp2dmp") != 0)
 			continue;
 		snprintf(path, sizeof(path), DUMP_DIRECTORY "/%s", entry->d_name);
-		if (stat(path, &status) == 0 && ((long long)status.st_mtime > newest_time ||
-			((long long)status.st_mtime == newest_time && strcmp(entry->d_name, newest_name) > 0)))
+		if (stat(path, &status) != 0)
+			continue;
+		if (!dump_is_ours(path, title))
+		{
+			others++;
+			continue;
+		}
+		if ((long long)status.st_mtime > newest_time ||
+			((long long)status.st_mtime == newest_time && strcmp(entry->d_name, newest_name) > 0))
 		{
 			newest_time = (long long)status.st_mtime;
 			snprintf(newest, sizeof(newest), "%s", path);
@@ -3581,10 +3669,11 @@ static void report_thread(void *argument)
 		count += report_copy(newest, report_path, newest_name);
 	report_files = count;
 	{
-		char line[200];
+		char line[320];
 
-		snprintf(line, sizeof(line), "settings: report saved to %s (%d files%s)", report_path, count,
-			newest[0] ? ", with the newest crash dump" : ", no crash dump");
+		snprintf(line, sizeof(line), "settings: report saved to %s (%d files, %s %s; %d crash dumps of other apps left out)",
+			report_path, count, newest[0] ? "with this app's newest crash dump" : "no crash dump of",
+			newest[0] ? newest_name : title[0] ? title : "this app (its title unknown)", others);
 		vita_host_log(line);
 	}
 	__atomic_store_n(&report_state, count ? REPORT_SAVED : REPORT_FAILED, __ATOMIC_RELEASE);

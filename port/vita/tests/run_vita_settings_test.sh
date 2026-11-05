@@ -17,13 +17,16 @@ ln -s "$sdk/arm-vita-eabi/include/psp2" "$out/include/psp2"
 ln -s "$sdk/arm-vita-eabi/include/psp2common" "$out/include/psp2common"
 ln -s "$sdk/arm-vita-eabi/include/vitasdk" "$out/include/vitasdk" 2>/dev/null || true
 cc=${CC:-gcc}
+# (the port's zlib, its inflate: the report's crash dumps are looked into, vita_settings.c dump_is_ours)
+zlib="-DZ_PREFIX"
+for f in inflate inffast inftrees zutil adler32 crc32; do zlib="$zlib $root/port/third_party/zlib/$f.c"; done
 build() { # OUTPUT [FLAGS...]
 	output=$1
 	shift
 	$cc -m32 -g -O1 -Wall -Wno-unused-function -D_GNU_SOURCE -I"$out/include" -I"$root/port/linux/src" \
 		-I"$root/port/vita/include" "$@" "$here/vita_settings_test.c" "$root/port/vita/host/vita_controls.c" \
 		"$root/port/linux/src/lang.c" "$root/port/linux/src/update_check.c" \
-		"$root/port/linux/src/crossplay_guard.c" -lpthread -o "$output"
+		"$root/port/linux/src/crossplay_guard.c" $zlib -lpthread -o "$output"
 }
 build "$out/vita_settings_test"
 # (the language files, where the Vita has them: app0:lang)
