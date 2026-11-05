@@ -2914,8 +2914,22 @@ H2_ALIGN static unsigned long texel_mean(unsigned char const *map, unsigned long
 cut-out - its bump map's alpha times its alpha test map's (alpha_bump_make
 says why) - at the bump map's size (else the alpha test map's), NULL if none
 or opaque everywhere */
+/* (as cutout_alpha, its bump map's decoded pixels - when it has them -
+handed to the caller in *kept (its width, height, format and bytes), not let
+go: alpha_bump_made's own, not decoded a second time) */
+H2_ALIGN static unsigned char *cutout_alpha_kept(struct build *build, long bump_tag, long alpha_tag, unsigned long *w,
+	unsigned long *h, unsigned char **kept, unsigned short *kept_w, unsigned short *kept_h, unsigned short *kept_format,
+	unsigned long *kept_size);
+
 H2_ALIGN static unsigned char *cutout_alpha(struct build *build, long bump_tag, long alpha_tag, unsigned long *w,
 	unsigned long *h)
+{
+	return cutout_alpha_kept(build, bump_tag, alpha_tag, w, h, NULL, NULL, NULL, NULL, NULL);
+}
+
+H2_ALIGN static unsigned char *cutout_alpha_kept(struct build *build, long bump_tag, long alpha_tag, unsigned long *w,
+	unsigned long *h, unsigned char **kept, unsigned short *kept_w, unsigned short *kept_h, unsigned short *kept_format,
+	unsigned long *kept_size)
 {
 	unsigned short bw = 0, bh = 0, format = 0, aw = 0, ah = 0;
 	unsigned long size = 0, x, y, opaque = 0;
@@ -2950,6 +2964,11 @@ H2_ALIGN static unsigned char *cutout_alpha(struct build *build, long bump_tag, 
 			free(out);
 			out = NULL;
 		}
+	}
+	if (kept && out && bump)
+	{
+		*kept = bump, *kept_w = bw, *kept_h = bh, *kept_format = format, *kept_size = size;
+		bump = NULL;
 	}
 	free(bump);
 	free(test_alpha);
@@ -3017,14 +3036,9 @@ H2_ALIGN static long alpha_bump_made(struct build *build, long bump_tag, long al
 		if (!strcmp(build->bitmaps[k].path, path))
 			return (long)k;
 	}
-	if ((alpha = cutout_alpha(build, bump_tag, alpha_tag, &aw, &ah)) == NULL)
+	/* (its bump map decoded once: cutout_alpha's, kept for the texels below) */
+	if ((alpha = cutout_alpha_kept(build, bump_tag, alpha_tag, &aw, &ah, &bump, &bw, &bh, &format, &size)) == NULL)
 		return NONE;
-	bump = bump_tag != NONE ? image_pixels(build, bump_tag, &bw, &bh, &format, &size) : NULL;
-	if (bump && (format != 11 || size < (unsigned long)bw * bh * 4))
-	{
-		free(bump);
-		bump = NULL;
-	}
 	/* (its size the cut-out's - the bump map's, else the alpha test map's -
 	halved to the limit) */
 	w = aw;
@@ -17190,7 +17204,15 @@ H2_ALIGN static void stream_put_made(struct stream *s, void const *data, unsigne
 static int h2p_in_bitmaps;
 H2_ALIGN static void stream_put(struct stream *s, void const *data, unsigned long size)
 {
-	unsigned long long started = vita_host_time_us(), spent;
+	unsigned long long started, spent;
+
+	/* (a direct level's stream only counts: nothing to time) */
+	if (s->counting)
+	{
+		stream_put_made(s, data, size);
+		return;
+	}
+	started = vita_host_time_us();
 
 	stream_put_made(s, data, size);
 	spent = vita_host_time_us() - started;
@@ -25091,9 +25113,15 @@ void h2_load_step(char const *what)
 void h2_load_draw(void)
 {
 	/* (a frame a fifth of a second at most here: each costs the step 20 ms of
-	the Vita's game thread) */
-	unsigned long long now = vita_host_time_us();
+	the Vita's game thread. The clock read one call in 64: a call a cluster or
+	a section - 164,000 of them on Zanzibar's load, the clock's own reads 7% of
+	the make's time) */
+	static unsigned long calls;
+	unsigned long long now;
 
+	if ((++calls & 63) != 0)
+		return;
+	now = vita_host_time_us();
 	if (now - load_draw_last < 200000ULL)
 		return;
 	load_gap_note("a draw point", now);
