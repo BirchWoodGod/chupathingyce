@@ -104,6 +104,7 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 #include "game_chat.h"
 #include "browser_list.h"
 #include "../src/system_link_shortcut.h"
+#include "command.h"
 #include "forge.h"
 #include "forge_blocks.h"
 #include "mod_manager.h"
@@ -493,6 +494,7 @@ enum
 	_function_h3_mods_tab_games,
 	_function_h3_mods_tab_mods,
 	_function_h3_mods_tab_next,
+	_function_forge_command,
 };
 
 /* in port_game_data_input_names' order */
@@ -4252,6 +4254,8 @@ static void h3_forge_title_update(struct widget_instance *widget)
 	text_show(widget, text);
 	snprintf(text, sizeof(text), "%s", forge_monitor_active() ? T("PLAY AS SPARTAN") : T("MONITOR"));
 	text_show(named(screen, "toggle"), text);
+	snprintf(text, sizeof(text), "%s", command_active() ? T("LEAVE COMMAND") : T(COMMAND_MODE_NAME));
+	text_show(named(screen, "command"), text);
 }
 
 /* the Forge menu's controls: the Vita's buttons; on the desktop the
@@ -4300,6 +4304,9 @@ static void h3_forge_controls_update(struct widget_instance *widget)
 	player spawn points, the browser's SPAWNING) */
 	snprintf(text, sizeof(text), "%s\n%s\n%s", controls, T("AI respawn: a character's properties, RESPAWN."),
 		T("Spawn points: Objects, SPAWNING. Held: team, game type."));
+	/* (in command mode, its controls: port/linux/game/command.c) */
+	if (command_active())
+		snprintf(text, sizeof(text), "%s", command_controls_text());
 	text_show(widget, text);
 }
 
@@ -22163,7 +22170,15 @@ boolean pc_menu_event_function_invoke(
 		h3_forge_browser_step(1);
 		return TRUE;
 	case _function_forge_toggle:
+		/* (in command mode: out of it first, then the monitor) */
+		if (command_active())
+			command_toggle_request();
 		forge_toggle_request();
+		return TRUE;
+	/* (the Forge menu's COMMAND: command mode on or off, at its next
+	update: port/linux/game/command.c) */
+	case _function_forge_command:
+		command_toggle_request();
 		return TRUE;
 	case _function_forge_quit:
 		/* (as the pause screen's quit, with no game saved: a Forge game

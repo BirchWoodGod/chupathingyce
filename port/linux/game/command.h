@@ -26,6 +26,16 @@ HALO_TEST_COMMANDS): what follows the word. TRUE if it was understood */
 boolean command_command(
 	char const *arguments);
 
+/* (the Forge menu's COMMAND, a widget's event that may run beside the
+tick) command mode on or off, at the next command_update */
+void command_toggle_request(
+	void);
+
+/* (the Forge menu's CONTROLS in command mode) the commander's controls,
+as the player's buttons are named, several lines */
+char const *command_controls_text(
+	void);
+
 /* whether the commander's mode runs (its camera, or a unit dropped into) */
 boolean command_active(
 	void);

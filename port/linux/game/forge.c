@@ -5868,10 +5868,10 @@ void forge_update(
 	{
 		forge_globals.browser_chosen = FALSE;
 		/* (command mode runs: the combo leaves a unit dropped into, never
-		the monitor - port/linux/game/command.c -; a flip asked meanwhile is
-		dropped) */
+		the monitor - port/linux/game/command.c -; the Forge menu's MONITOR
+		waits for command mode to end, which it asks too) */
 		if (command_active())
-			forge_globals.toggle_requested = FALSE;
+			;
 		else if ((toggle_pressed && !menu_open) || forge_globals.toggle_requested)
 		{
 			forge_globals.toggle_requested = FALSE;

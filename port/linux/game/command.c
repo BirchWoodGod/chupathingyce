@@ -117,6 +117,11 @@ Each logs what it did ("command: ...").
 
 #include "command.h"
 #include "forge.h"
+/* (the desktop's button icons: display.button_icons) */
+#if !defined(HALO_VITA) && !defined(HALO_ANDROID)
+#define COMMAND_BUTTON_ICONS 1
+#include "halo_button_icons.h"
+#endif
 #include "halo_menus.h"
 #include "../src/lang.h"
 
@@ -275,6 +280,8 @@ static struct
 	boolean test_toggle;
 	short test_sticks_frames;
 	real test_sticks[NUMBER_OF_GAMEPAD_STICKS][2];
+	/* (command_toggle_request) */
+	int volatile toggle_requested;
 	/* the HUD's */
 	char notice[COMMAND_LINE_SIZE];
 	unsigned long notice_until;
@@ -1370,6 +1377,13 @@ boolean command_active(
 	return command_globals.active;
 }
 
+void command_toggle_request(
+	void)
+{
+	__atomic_store_n(&command_globals.toggle_requested, 1, __ATOMIC_RELEASE);
+	platform_log("command: %s asked from the Forge menu", command_globals.active ? "off" : "on");
+}
+
 boolean command_command(
 	char const *arguments)
 {
@@ -1666,6 +1680,13 @@ void command_update(
 	short button;
 	long player_index;
 
+	if (__atomic_exchange_n(&command_globals.toggle_requested, 0, __ATOMIC_ACQ_REL))
+	{
+		if (command_globals.active)
+			command_end();
+		else
+			command_begin();
+	}
 	if (!command_globals.active)
 		return;
 	player_index = command_player_index();
@@ -1809,6 +1830,80 @@ void command_actor_orders(
 	}
 }
 
+/* the HUD's controls, as the player's buttons are named: the Vita's; on the
+desktop by the button icons shown (display.button_icons, HALO_BUTTON_ICONS:
+an Xbox pad's, a PlayStation's, the keyboard's), as the menus name them */
+static char const *command_controls_hint(
+	void)
+{
+#ifdef HALO_VITA
+	return T("Cross: squad   R: move / attack   Square: hold   Triangle: drop in");
+#elif defined(COMMAND_BUTTON_ICONS)
+	switch (halo_button_icons_shown())
+	{
+	case _halo_button_icons_playstation:
+		return T("Cross: squad   R2: move / attack   Square: hold   Triangle: drop in");
+	case _halo_button_icons_keyboard:
+		return T("Space: squad   Left button: move / attack   E: hold   Tab: drop in");
+	default:
+		return T("A: squad   RT: move / attack   X: hold   Y: drop in");
+	}
+#else
+	return T("A: squad   RT: move / attack   X: hold   Y: drop in");
+#endif
+}
+
+char const *command_controls_text(
+	void)
+{
+#ifdef HALO_VITA
+	return T("Move the view: left stick. Faster: hold L.\nTurn: right stick across. Zoom: up and down.\n"
+		"Squad nearest the cursor: Cross.\nNext, last squad: D-pad right, left.\n"
+		"Move there, or attack the enemy there: R.\nHold where it stands: Square.\n"
+		"Drop into its unit: Triangle.\nBack to command: Select + D-pad up.");
+#elif defined(COMMAND_BUTTON_ICONS)
+	switch (halo_button_icons_shown())
+	{
+	case _halo_button_icons_playstation:
+		return T("Move the view: left stick. Faster: hold L2.\nTurn: right stick across. Zoom: up and down.\n"
+			"Squad nearest the cursor: Cross.\nNext, last squad: D-pad right, left.\n"
+			"Move there, or attack the enemy there: R2.\nHold where it stands: Square.\n"
+			"Drop into its unit: Triangle.\nBack to command: Share + R3.");
+	case _halo_button_icons_keyboard:
+		return T("Move the view: W A S D. Faster: Shift.\nTurn: mouse across. Zoom: wheel. Tilt: mouse.\n"
+			"Squad nearest the cursor: Space.\nNext, last squad: right, left arrow.\n"
+			"Move there, or attack the enemy there: left button.\nHold where it stands: E.\n"
+			"Drop into its unit: Tab.\nBack to command: Tab.");
+	default:
+		break;
+	}
+#endif
+	return T("Move the view: left stick. Faster: hold LT.\nTurn: right stick across. Zoom: up and down.\n"
+		"Squad nearest the cursor: A.\nNext, last squad: D-pad right, left.\n"
+		"Move there, or attack the enemy there: RT.\nHold where it stands: X.\n"
+		"Drop into its unit: Y.\nBack to command: Back + right stick click.");
+}
+
+static char const *command_leave_hint(
+	void)
+{
+#ifdef HALO_VITA
+	return T("Select + D-pad up: back to command");
+#elif defined(COMMAND_BUTTON_ICONS)
+	switch (halo_button_icons_shown())
+	{
+	case _halo_button_icons_playstation:
+		return T("Share + R3: back to command");
+	case _halo_button_icons_keyboard:
+		return T("Tab: back to command");
+	default:
+		return T("Back + right stick click: back to command");
+	}
+#else
+	return T("Back + right stick click: back to command");
+#endif
+}
+
 static void command_draw_line(
 	long font_index,
 	rectangle2d const *bounds,
@@ -1841,7 +1936,9 @@ void command_draw(
 	char line[COMMAND_LINE_SIZE];
 	struct command_squad *selected;
 
-	if (!command_globals.active || local_player_index != command_globals.local_player_index)
+	/* (none under a menu that pauses the game: Forge's menu, the pause
+	screen) */
+	if (!command_globals.active || local_player_index != command_globals.local_player_index || game_time_get_paused())
 		return;
 	font_index = hud_get_font_index();
 	if (font_index == NONE)
@@ -1865,7 +1962,7 @@ void command_draw(
 		bounds.x0 = (short)(window.x0 + 24);
 		bounds.y1 = (short)(window.y1 - 16);
 		bounds.y0 = (short)(bounds.y1 - height);
-		command_draw_line(font_index, &bounds, 0, 0.62f, 0.71f, 0.80f, T("Back + right stick: back to command"));
+		command_draw_line(font_index, &bounds, 0, 0.62f, 0.71f, 0.80f, command_leave_hint());
 		return;
 	}
 	command_draw_line(font_index, &bounds, 0, 0.93f, 0.95f, 0.97f, T(COMMAND_MODE_NAME));
@@ -1963,6 +2060,5 @@ void command_draw(
 	bounds.x0 = (short)(window.x0 + 24);
 	bounds.y1 = (short)(window.y1 - 16);
 	bounds.y0 = (short)(bounds.y1 - height);
-	command_draw_line(font_index, &bounds, 0, 0.62f, 0.71f, 0.80f,
-		T("A: squad   RT: move / attack   X: hold   Y: drop in"));
+	command_draw_line(font_index, &bounds, 0, 0.62f, 0.71f, 0.80f, command_controls_hint());
 }

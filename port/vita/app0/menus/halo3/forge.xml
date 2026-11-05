@@ -8,7 +8,7 @@ pause screen (ingame.txt; its fonts and pictures are halo3/pause.xml's, the same
   and R step through them, A on an object places it in the monitor's hand, B goes back one level
   (closing it from the categories), Square closes it;
 - the Forge menu, Start in a Forge game (menu_tags.c opens it for the level's pause screen): resume,
-  the monitor or the Spartan, save the map variant (its name typed on the system's keyboard: port
+  the monitor or the Spartan, COMMAND (command mode on or off: command.c), save the map variant (its name typed on the system's keyboard: port
   forge save), undo and redo (forge.c's history), snapping on or off, every placed character's AI
   on or off, the dead characters cleared out of the layout (they hold their places in the AI
   budget until then), every character cleared (asked first), a new round (Halo 3's Restart Round: the map reset, the layout placed again), leave
@@ -188,6 +188,11 @@ The art is this folder's own (tools/halo3_menu_art.py). -->
 	<widget name="h3/forge/pause/toggle" type="text" width="220" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
 		<on event="a" run="port forge toggle" close="all"/>
 	</widget>
+	<!-- (COMMAND: command mode, the commander above the map - port/linux/game/command.c; its words, COMMAND or
+	LEAVE COMMAND, port forge title writes) -->
+	<widget name="h3/forge/pause/command" type="text" width="220" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
+		<on event="a" run="port forge command" close="all"/>
+	</widget>
 	<widget name="h3/forge/pause/save" type="text" width="220" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/forge_menu" string_index="10">
 		<on event="a" run="port forge save"/>
 	</widget>
@@ -218,22 +223,23 @@ The art is this folder's own (tools/halo3_menu_art.py). -->
 	<widget name="h3/forge/pause/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<child widget="h3/forge/pause/resume" x="0" y="0"/>
 		<child widget="h3/forge/pause/toggle" x="0" y="22"/>
-		<child widget="h3/forge/pause/save" x="0" y="44"/>
-		<child widget="h3/forge/pause/undo" x="0" y="66"/>
-		<child widget="h3/forge/pause/redo" x="0" y="88"/>
-		<child widget="h3/forge/pause/snap" x="0" y="110"/>
-		<child widget="h3/forge/pause/allai" x="0" y="132"/>
-		<child widget="h3/forge/pause/cleardead" x="0" y="154"/>
-		<child widget="h3/forge/pause/clearall" x="0" y="176"/>
-		<child widget="h3/forge/pause/newround" x="0" y="198"/>
-		<child widget="h3/forge/pause/leave" x="0" y="220"/>
+		<child widget="h3/forge/pause/command" x="0" y="44"/>
+		<child widget="h3/forge/pause/save" x="0" y="66"/>
+		<child widget="h3/forge/pause/undo" x="0" y="88"/>
+		<child widget="h3/forge/pause/redo" x="0" y="110"/>
+		<child widget="h3/forge/pause/snap" x="0" y="132"/>
+		<child widget="h3/forge/pause/allai" x="0" y="154"/>
+		<child widget="h3/forge/pause/cleardead" x="0" y="176"/>
+		<child widget="h3/forge/pause/clearall" x="0" y="198"/>
+		<child widget="h3/forge/pause/newround" x="0" y="220"/>
+		<child widget="h3/forge/pause/leave" x="0" y="242"/>
 	</widget>
 	<widget name="h3/forge/pause/title" type="text" left="56" top="49" width="540" height="26" font="h3/font_title" color="#FFF4F4F4">
 		<data input="port forge title"/>
 	</widget>
-	<widget name="h3/forge/pause/column" left="48" top="112" width="236" height="256" bitmap="h3/column"/>
+	<widget name="h3/forge/pause/column" left="48" top="112" width="236" height="278" bitmap="h3/column"/>
 	<!-- (what the last thing asked came to, and the map variant played: port forge title writes it) -->
-	<widget name="h3/forge/pause/status" type="text" left="56" top="372" width="236" height="64" font="h3/font_small" color="#FF9FD8FF"/>
+	<widget name="h3/forge/pause/status" type="text" left="56" top="394" width="236" height="44" font="h3/font_small" color="#FF9FD8FF"/>
 	<widget name="h3/forge/pause/controls_panel" left="300" top="140" width="320" height="194" bitmap="h3/panel"/>
 	<widget name="h3/forge/pause/controls_caption" type="text" left="312" top="146" width="296" height="16" font="h3/font_small" color="#FF9FB6CC" string_list="h3/forge_menu" string_index="6"/>
 	<widget name="h3/forge/pause/controls_rule" left="312" top="164" width="296" height="2" bitmap="h3/rule"/>
