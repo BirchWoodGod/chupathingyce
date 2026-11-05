@@ -1935,7 +1935,9 @@ enum
 	RT_MAXIMUM_ENDINGS = 8,
 	RT_MAXIMUM_ENDING_TRIGGERS = 8,
 	RT_MAXIMUM_CONDITIONS = 8,
-	RT_ORDER_TICKS = 10,
+	RT_ORDER_TICKS = 60,          /* (0x201c80: twice the tick rate, at its tenth tick) */
+	RT_ORDER_PHASE = 10,
+	RT_SQUAD_STATUS_TICKS = 15,   /* (0x201c80: half the tick rate) */
 };
 
 struct rt_squad
@@ -6739,7 +6741,8 @@ H2_ALIGN static void squad_follow_update(short h2_squad)
 	o = &rt.orders[s->order];
 	if (!(o->flags & (H2_ORDER_FOLLOW_CLOSEST_PLAYER | H2_ORDER_FOLLOW_SQUAD)) || o->area_count <= 0)
 		return;
-	if (s->follow_order == s->order && game_time_get() - s->follow_time < RT_FOLLOW_TICKS)
+	/* (0x203360: again when more than 2 s went by) */
+	if (s->follow_order == s->order && game_time_get() - s->follow_time <= RT_FOLLOW_TICKS)
 		return;
 	if (o->flags & H2_ORDER_FOLLOW_CLOSEST_PLAYER)
 	{
@@ -11426,15 +11429,22 @@ H2_ALIGN void h2_ai_update(
 		if (game_time_get() % 30 == 0)
 			disposal_update();
 	}
-	/* the orders' endings */
-	if (game_time_get() % RT_ORDER_TICKS == 0)
+	/* the orders' endings: every two seconds, at the tenth tick of the two
+	(halo2-decompiled unknown_2003a0.cpp 0x201c80 -> 0x202720); and each
+	squad's status - its follow order's areas (0x203360 -> 0x204450) - every
+	half second, squad by squad (the squad's index plus the tick) */
+	if (game_time_get() % RT_ORDER_TICKS == RT_ORDER_PHASE)
 	{
 		for (i = 0; i < rt.squad_count; i++)
 		{
 			if (rt.squads[i].placed && rt.squads[i].living_seen > 0 && rt.squads[i].order != NONE)
 				squad_endings_update(i);
-				squad_follow_update(i);
 		}
+	}
+	for (i = 0; i < rt.squad_count; i++)
+	{
+		if ((i + game_time_get()) % RT_SQUAD_STATUS_TICKS == 0 && rt.squads[i].placed && rt.squads[i].living_seen > 0)
+			squad_follow_update(i);
 	}
 	/* the command scripts: ended with their thread or their actor; one that
 	aborts on damage ended when its unit is hurt; those waiting given
