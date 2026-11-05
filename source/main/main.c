@@ -396,6 +396,10 @@ void platform_log(const char *format, ...);
 #include "models/model_definitions.h"
 #include "objects/object_definitions.h"
 #include "objects/damage.h"
+#include "game/game_globals.h"
+#include "objects/damage_effect_definitions.h"
+#include "effects/effect_definitions.h"
+#include "items/projectile_definitions.h"
 #include "items/projectiles.h"
 #include "physics/breakable_surfaces.h"
 #include "physics/collision_model_definitions.h"
@@ -7323,7 +7327,7 @@ static void main_test_commands_update(
 		{
 			char name[64], *plus;
 			char const *at;
-			long definition_index = NONE, tag_index, target = NONE;
+			long definition_index = NONE, tag_index, target = NONE, parts[8], part_count = 0, k;
 			int used = 0;
 			struct tag_iterator tags;
 
@@ -7334,11 +7338,50 @@ static void main_test_commands_update(
 					if (*plus == '+')
 						*plus = ' ';
 				}
-				tag_iterator_new(&tags, 'jpt!');
-				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				/* ("proj:name": each damage part of that projectile's
+				detonation effect, as its detonation sets them off) */
+				if (!strncmp(name, "proj:", 5))
 				{
-					if (strstr(tag_get_name(tag_index), name))
-						definition_index = tag_index;
+					tag_iterator_new(&tags, 'proj');
+					while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+					{
+						if (strstr(tag_get_name(tag_index), name + 5))
+						{
+							struct projectile_definition const *projectile = (struct projectile_definition const *)tag_get('proj', tag_index);
+							long effect_index = projectile->projectile.effect.index, e, p;
+
+							definition_index = tag_index;
+							if (effect_index != NONE)
+							{
+								struct effect_definition const *effect = (struct effect_definition const *)tag_get('effe', effect_index);
+
+								for (e = 0; e < effect->events.count; e++)
+								{
+									struct effect_event_definition const *event = TAG_BLOCK_GET_ELEMENT(&effect->events, e, struct effect_event_definition);
+
+									for (p = 0; p < event->parts.count && part_count < 8; p++)
+									{
+										struct effect_part_definition const *part = TAG_BLOCK_GET_ELEMENT(&event->parts, p, struct effect_part_definition);
+
+										if (part->reference.group_tag == 'jpt!' && part->reference.index != NONE)
+											parts[part_count++] = part->reference.index;
+									}
+								}
+							}
+							platform_log("test command: @blast %s: %ld damage parts", tag_get_name(tag_index), part_count);
+						}
+					}
+				}
+				else
+				{
+					tag_iterator_new(&tags, 'jpt!');
+					while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+					{
+						if (strstr(tag_get_name(tag_index), name))
+							definition_index = tag_index;
+					}
+					if (definition_index != NONE)
+						parts[part_count++] = definition_index;
 				}
 			}
 			if (main_test_biped != NONE && object_try_and_get_and_verify_type(main_test_biped, _object_mask_biped))
@@ -7347,6 +7390,15 @@ static void main_test_commands_update(
 				target = player_get(local_player_get_player_index(0))->unit_index;
 			if (definition_index == NONE || target == NONE)
 				platform_log("test command: @blast: no damage effect %s or no target", name);
+			for (k = 0; k < part_count && target != NONE; k++)
+			{
+				struct damage_effect_definition const *effect = (struct damage_effect_definition const *)tag_get('jpt!', parts[k]);
+
+				platform_log("test command: @blast %s: radius %.2f..%.2f, damage %.1f / %.1f..%.1f, flags %08lx/%08lx, acceleration %.2f",
+					tag_get_name(parts[k]), effect->falloff_radius, effect->cutoff_radius, effect->damage.damage_minimum,
+					effect->damage.damage_lower_bound, effect->damage.damage_upper_bound, (unsigned long)effect->flags,
+					(unsigned long)effect->damage.flags, effect->damage.instantaneous_acceleration);
+			}
 			for (at = commands[index].command + 7 + used; definition_index != NONE && target != NONE && *at;)
 			{
 				struct damage_data damage;
@@ -7363,13 +7415,16 @@ static void main_test_commands_update(
 				maximum_body = object->object.maximum_body_vitality;
 				shield_before = object->object.shield_vitality * maximum_shield;
 				body_before = object->object.body_vitality * maximum_body;
-				damage_data_new(&damage, definition_index);
-				damage.epicenter = object->object.bounding_sphere_center;
-				damage.epicenter.x += distance * object->object.forward.i;
-				damage.epicenter.y += distance * object->object.forward.j;
-				damage.origin = damage.epicenter;
-				scenario_location_from_point(&damage.location, &damage.epicenter);
-				area_of_effect_cause_damage(&damage, NONE);
+				for (k = 0; k < part_count; k++)
+				{
+					damage_data_new(&damage, parts[k]);
+					damage.epicenter = object->object.bounding_sphere_center;
+					damage.epicenter.x += distance * object->object.forward.i;
+					damage.epicenter.y += distance * object->object.forward.j;
+					damage.origin = damage.epicenter;
+					scenario_location_from_point(&damage.location, &damage.epicenter);
+					area_of_effect_cause_damage(&damage, NONE);
+				}
 				object = object_get(target);
 				platform_log("test command: @blast %s at %.2f from %08lx (%s): shield %.1f -> %.1f (took %.1f of %.1f), body %.1f -> %.1f (took %.1f of %.1f)",
 					tag_get_name(definition_index), distance, (unsigned long)target, tag_get_name(object->definition_index),
