@@ -476,6 +476,21 @@ boolean rasterizer_distortion_copy_screen(
 	return TRUE;
 }
 
+extern void (*halo_custom_fragment_program_cg)(const char *body, const float *uniforms, int vec4_count);
+
+boolean rasterizer_distortion_particles_copy_screen(
+	void)
+{
+	if (!rasterizer_distortion_available() &&
+		!(halo_custom_fragment_program_cg != NULL &&
+			global_window_parameters.rasterizer_target == _rasterizer_target_render_primary))
+	{
+		return FALSE;
+	}
+	rasterizer_active_camouflage_copy_screen();
+	return TRUE;
+}
+
 void rasterizer_distortion_set_texture(
 	short stage)
 {

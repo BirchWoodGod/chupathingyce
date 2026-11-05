@@ -187,6 +187,7 @@ void (*halo_custom_fragment_program_cg)(const char *body, const float *uniforms,
 #define vita_h2_plasma_body NULL
 #define vita_h2_plasma_mask_offset_body NULL
 #define vita_h2_particle_plasma_body NULL
+#define vita_h2_distortion_body NULL
 #endif
 
 /* (port) whether a custom program can be set: the desktop's GLSL, or the
@@ -539,7 +540,13 @@ static float halo_distortion_flip(void)
 	{
 		char const *setting = getenv("HALO_H2_DISTORTION_FLIP");
 
+		/* (the GL device's copy is upside down to gl_FragCoord; the GXM
+		device's the same way up as its WPOS, both from the top) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		flip = setting ? atoi(setting) != 0 : 0;
+#else
 		flip = setting ? atoi(setting) != 0 : 1;
+#endif
 	}
 	return (float)flip;
 }
@@ -1897,7 +1904,8 @@ void rasterizer_transparent_geometry_group_draw(
 				if (group->shader && group->shader->base.type == _shader_type_effect &&
 					TEST_FLAG(((struct shader_effect_definition const *)group->shader)->flags, 13))
 				{
-					distortion = rasterizer_distortion_copy_screen() ? 1 : -1;
+					distortion = h2_custom_program_available(vita_h2_distortion_body) &&
+						rasterizer_distortion_particles_copy_screen() ? 1 : -1;
 				}
 #endif
 				if (TEST_FLAG(group->geometry_flags, _rasterizer_geometry_no_zbuffer_bit))
@@ -2424,7 +2432,7 @@ void rasterizer_transparent_geometry_group_draw(
 									distortion_uniforms[0][1] = halo_distortion_flip();
 									distortion_uniforms[0][2] = getenv("HALO_H2_DISTORTION_DEBUG") ? (float)atoi(getenv("HALO_H2_DISTORTION_DEBUG")) : 0.0f;
 									distortion_uniforms[0][3] = 0.0f;
-									halo_custom_fragment_program(distortion_fragment_source, &distortion_uniforms[0][0], 1);
+									h2_custom_program(distortion_fragment_source, vita_h2_distortion_body, &distortion_uniforms[0][0], 1);
 								}
 #endif
 

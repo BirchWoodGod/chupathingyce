@@ -99,4 +99,25 @@ static char const vita_h2_particle_plasma_body[] =
 	"\tfloat3 c = saturate(r1 * basic + s3 * h2u[3].rgb);\n"
 	"\treturn float4(saturate(basic * xD0.a) * c * xD1.rgb, 0.0);\n";
 
+/* distortion_fragment_source's (Halo 2's distortion particles, shader flag
+13: the heat haze over a plasma bolt, a shock wave's ring): the screen's
+copy (tex1, rasterizer_distortion_set_texture) read again offset by the
+map's normal (tex0: red and green about one half) times the distortion
+scale and the sprite's alpha. wpos is the fragment's place in the target's
+pixels (the device's WPOS, from the top left: the copy is the same way up,
+so h2u[1].y - the GL copy's flip - is 0 here); h2u[0] the viewport */
+static char const vita_h2_distortion_body[] =
+	"\tfloat4 n = tex2D(tex0, xT0.xy * texture_scale[0].xy);\n"
+	"\tfloat2 d = n.rg * 2.0 - 1.0;\n"
+	"\tfloat a = saturate(xD1.a);\n"
+	"\tfloat2 uv = (wpos.xy - h2u[0].xy) / max(h2u[0].zw, float2(1.0, 1.0));\n"
+	"\tfloat2 o = d * h2u[1].x * a;\n"
+	"\tif (h2u[1].y > 0.5) { uv.y = 1.0 - uv.y; o.y = -o.y; }\n"
+	"\tfloat3 c = tex2D(tex1, clamp(uv + o, float2(0.002, 0.002), float2(0.998, 0.998))).rgb;\n"
+	"\tfloat m = saturate(n.a * 3.0) * a;\n"
+	"\tif (h2u[1].z > 2.5) return float4(n.rgb, 1.0);\n"
+	"\tif (h2u[1].z > 1.5) return float4(tex2D(tex1, uv).rgb, 1.0);\n"
+	"\tif (h2u[1].z > 0.5) return float4(1.0, 0.0, 0.0, 0.3 + 0.7 * m);\n"
+	"\treturn float4(c, m);\n";
+
 #endif
