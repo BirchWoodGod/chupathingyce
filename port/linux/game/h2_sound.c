@@ -93,6 +93,7 @@ tag of the level (name, class, permutations, rate) and each row's outcome.
 #include "h2_gestalt.h"
 #include "h2_cache.h"
 #include "h2_level.h"
+#include "h2_build_heap.h"
 #include "custom_edition_cache.h"
 #include "cache/physical_memory_map.h"
 #include "cache_file_formats.h"
@@ -2111,6 +2112,85 @@ static void loops_make(
 
 /* ---------- public code */
 
+/* (HALO_H2_SOUND_TABLES_DUMP) the loaded tables to a file, appended: the
+arena (its words pointing into it written as offsets, marked), the vessels,
+the emitters (their start times and objects left out), the loops and the
+palettes, each struct's words pointing into the arena made offsets too */
+static void sound_words_write(FILE *f, void const *data, unsigned long bytes)
+{
+	unsigned char const *p = (unsigned char const *)data;
+	unsigned long base = (unsigned long)h2_sound_globals.arena, end = base + h2_sound_globals.arena_bytes, i;
+
+	for (i = 0; i + 4 <= bytes; i += 4)
+	{
+		uint32_t word;
+
+		memcpy(&word, p + i, 4);
+		if (base && word >= base && word < end)
+			word = 0xA0000000UL | (uint32_t)(word - base);
+		fwrite(&word, 4, 1, f);
+	}
+	if (i < bytes)
+		fwrite(p + i, 1, bytes - i, f);
+}
+
+static void sound_tables_dump(char const *path, char const *map_name)
+{
+	FILE *f = fopen(path, "ab");
+	long i;
+
+	if (!f)
+		return;
+	fprintf(f, "\n== %s: arena %lu bytes, %ld sources, %ld vessels, %ld emitters, %ld loops\n", map_name, h2_sound_globals.arena_bytes,
+		h2_sound_globals.source_count, h2_sound_globals.vessel_count, h2_sound_globals.emitter_count, h2_sound_globals.loop_count);
+	sound_words_write(f, h2_sound_globals.arena, h2_sound_globals.arena_bytes);
+	sound_words_write(f, h2_sound_globals.vessels, sizeof(h2_sound_globals.vessels[0]) * (unsigned long)h2_sound_globals.vessel_count);
+	for (i = 0; i < h2_sound_globals.emitter_count; i++)
+	{
+		struct emitter e = h2_sound_globals.emitters[i];
+
+		e.next_time = 0.0;
+		e.object_index = e.sound_index = NONE;
+		sound_words_write(f, &e, sizeof(e));
+	}
+	sound_words_write(f, h2_sound_globals.loops, sizeof(h2_sound_globals.loops[0]) * (unsigned long)h2_sound_globals.loop_count);
+	sound_words_write(f, h2_sound_globals.palette_loops, sizeof(h2_sound_globals.palette_loops[0]) * (unsigned long)h2_sound_globals.palette_loop_count);
+	sound_words_write(f, h2_sound_globals.palette_environments,
+		sizeof(h2_sound_globals.palette_environments[0]) * (unsigned long)h2_sound_globals.palette_environment_count);
+	/* the level's sound tags as they are now: each's root, pitch ranges and
+	permutations (their addresses the tag data's, alike two loads) */
+	{
+		struct tag_iterator iterator;
+		long tag_index;
+
+		tag_iterator_new(&iterator, SOUND_DEFINITION_TAG);
+		while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+		{
+			struct sound_definition d = *sound_definition_get(tag_index);
+			long r, k;
+
+			fprintf(f, "\n%s\n", tag_get_name(tag_index));
+			sound_words_write(f, &d, sizeof(d));
+			for (r = 0; r < sound_definition_get(tag_index)->pitch_ranges.count; r++)
+			{
+				struct sound_pitch_range pr = *TAG_BLOCK_GET_ELEMENT(&sound_definition_get(tag_index)->pitch_ranges, r, struct sound_pitch_range);
+				struct sound_pitch_range const *live = TAG_BLOCK_GET_ELEMENT(&sound_definition_get(tag_index)->pitch_ranges, r,
+					struct sound_pitch_range);
+
+				sound_words_write(f, &pr, sizeof(pr));
+				for (k = 0; k < live->permutations.count; k++)
+				{
+					struct sound_permutation pm = *TAG_BLOCK_GET_ELEMENT(&live->permutations, k, struct sound_permutation);
+
+					sound_words_write(f, &pm, sizeof(pm));
+				}
+			}
+		}
+	}
+	fclose(f);
+	platform_log("h2 sound: %s: the tables written to %s", map_name, path);
+}
+
 void h2_sounds_map_loaded(
 	char const *map_name)
 {
@@ -2145,6 +2225,7 @@ void h2_sounds_map_loaded(
 	long music_tags[MAXIMUM_MUSIC_SOUNDS];
 	long loop_plan_count = 0, music_count = 0, music_tag_count = 0, music_next = 0, music_carried = 0;
 	struct looping_sound_track *loop_tracks = NULL;
+	boolean sound_heap_begun = FALSE;
 
 	if (h2_sound_globals.loaded || h2_sound_globals.arena)
 		h2_sounds_unloaded();
@@ -2194,6 +2275,24 @@ void h2_sounds_map_loaded(
 	{
 		long budget_kb = setting("HALO_H2_SOUND_SEGMENT_KB", H2_SOUND_SEGMENT_KB_DEFAULT);
 
+		/* (the chunks the reads inflate kept whole for this load, in user RAM
+		outside the C heap - the build's heap, opened for it -, and copied
+		rather than inflated again when the budget's pieces were let go:
+		Zanzibar's rows read 61 chunks, inflated 170 times in the 2 MB, each a
+		long inflate on the Vita; h2_cache.c's make's keep) */
+		if (budget_kb > 0 && setting("HALO_H2_SOUND_CHUNKS_KEPT", 1))
+		{
+			/* (the kept open's names' index made now, in the C heap: it
+			outlives this load) */
+			h2_cache_tag_find(caches.cache[0], 'snd!', "");
+			h2_cache_tag_find(caches.cache[1], 'snd!', "");
+			if (!h2_build_heap_active())
+			{
+				h2_build_heap_begin();
+				sound_heap_begun = TRUE;
+				h2_cache_chunks_begin();
+			}
+		}
 		/* (their pieces in the memory window when it has room, not the C heap) */
 		if (setting("HALO_H2_SOUND_WINDOW", H2_SOUND_SEGMENT_KB_DEFAULT != 0))
 		{
@@ -3196,6 +3295,10 @@ void h2_sounds_map_loaded(
 			(double)(vita_host_time_us() - started) / 1000.0, (double)(opened_at - started) / 1000.0, (double)(named_at - opened_at) / 1000.0);
 	}
 	h2_load_step("sounds: the emitters and looping sounds");
+	/* (a check: HALO_H2_SOUND_TABLES_DUMP=<file>: the loaded tables written,
+	the arena's words that point into it made offsets - two loads compared) */
+	if (getenv("HALO_H2_SOUND_TABLES_DUMP"))
+		sound_tables_dump(getenv("HALO_H2_SOUND_TABLES_DUMP"), map_name);
 	/* (test: HALO_H2_MUSIC_SOLO=1 - every sound but the music silent, to
 	hear and record it alone) */
 	if (setting("HALO_H2_MUSIC_SOLO", 0))
@@ -3257,6 +3360,13 @@ done:
 			h2_gestalt_close(caches.gestalt[row_index]);
 		if (caches.cache[row_index])
 			h2_cache_close(caches.cache[row_index]);
+	}
+	/* (the chunks kept and the build's heap this load opened: let go, its
+	blocks given back) */
+	if (sound_heap_begun)
+	{
+		h2_cache_chunks_end();
+		h2_build_heap_end();
 	}
 	free(pending);
 	free(pending_permutations);
