@@ -1157,6 +1157,83 @@ unsigned long h2_build_heap_refused_large(void)
 	return count;
 }
 
+/* ---------- user RAM blocks, one an allocation (an MCC cache's inflated
+piece when the window and the C heap have no room: h2_cache.c) */
+
+enum
+{
+	USER_BLOCKS_MAXIMUM = 128,
+	/* (the user RAM a block must leave free) */
+	USER_BLOCKS_SPARE_MB = 4
+};
+
+static struct
+{
+	pthread_mutex_t lock;
+	struct { void *base; unsigned long bytes; int uid; } blocks[USER_BLOCKS_MAXIMUM];
+	long count;
+} user_blocks = { PTHREAD_MUTEX_INITIALIZER };
+
+void *h2_user_block_alloc(unsigned long size)
+{
+	unsigned long bytes = (size + BUILD_HEAP_PAGE - 1) & ~(unsigned long)(BUILD_HEAP_PAGE - 1);
+	void *base = NULL;
+	int uid = -1, k;
+
+	if (!bytes)
+		bytes = BUILD_HEAP_PAGE;
+#ifdef HALO_VITA
+	if (vita_host_free_user_bytes() < bytes + USER_BLOCKS_SPARE_MB * 1024UL * 1024UL)
+		return NULL;
+#endif
+	pthread_mutex_lock(&user_blocks.lock);
+	for (k = 0; k < USER_BLOCKS_MAXIMUM && user_blocks.blocks[k].base; k++)
+		;
+	if (k < USER_BLOCKS_MAXIMUM)
+	{
+#ifdef HALO_VITA
+		base = vita_host_block_alloc("halo_h2_cache_pieces", bytes, &uid);
+#else
+		base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+		if (base == MAP_FAILED)
+			base = NULL;
+#endif
+		if (base)
+		{
+			user_blocks.blocks[k].base = base;
+			user_blocks.blocks[k].bytes = bytes;
+			user_blocks.blocks[k].uid = uid;
+			user_blocks.count++;
+		}
+	}
+	pthread_mutex_unlock(&user_blocks.lock);
+	return base;
+}
+
+int h2_user_block_free(void *data)
+{
+	int k, found = 0;
+
+	if (!data || !__atomic_load_n(&user_blocks.count, __ATOMIC_ACQUIRE))
+		return 0;
+	pthread_mutex_lock(&user_blocks.lock);
+	for (k = 0; k < USER_BLOCKS_MAXIMUM && user_blocks.blocks[k].base != data; k++)
+		;
+	if (k < USER_BLOCKS_MAXIMUM)
+	{
+#ifdef HALO_VITA
+		vita_host_block_free(user_blocks.blocks[k].uid);
+#else
+		munmap(user_blocks.blocks[k].base, user_blocks.blocks[k].bytes);
+#endif
+		user_blocks.blocks[k].base = NULL;
+		user_blocks.count--;
+		found = 1;
+	}
+	pthread_mutex_unlock(&user_blocks.lock);
+	return found;
+}
+
 /* ---------- (piece J) the derive arena: a second instance of the heap,
 for the derived bitmaps' worker threads during the play (h2_texture_source.c):
 TLSF over user RAM blocks reserved at the level's load, never the C heap */
@@ -1282,6 +1359,18 @@ void *h2_build_heap_calloc(size_t count, size_t size)
 void *h2_build_heap_realloc(void *pointer, size_t size)
 {
 	return realloc(pointer, size);
+}
+
+void *h2_user_block_alloc(unsigned long size)
+{
+	(void)size;
+	return NULL;
+}
+
+int h2_user_block_free(void *data)
+{
+	(void)data;
+	return 0;
 }
 
 void *h2_build_heap_keep(void *pointer)
