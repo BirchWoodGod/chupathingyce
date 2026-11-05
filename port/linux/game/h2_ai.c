@@ -815,6 +815,8 @@ H2_ALIGN struct h2_ai *h2_ai_gather(
 	{
 		return NULL;
 	}
+	/* (what an allocation that gets no memory was for: h2_build_heap_unit) */
+	h2_build_heap_unit("the campaign AI (its squads, orders, characters and actor variants)");
 	ai = calloc(1, sizeof(*ai));
 	if (!ai)
 		return NULL;

@@ -4082,6 +4082,13 @@ H2_ALIGN static void *graphs_ahead_thread(void *argument)
 		snprintf(biped->name, sizeof(biped->name), "%s", biped_sources[b].name);
 		biped->h2_group = biped_sources[b].group;
 		biped->h2_biped_tag = h2_bipeds_made_from(cache, b);
+		/* (what an allocation that gets no memory was for: h2_build_heap_unit) */
+		{
+			char unit[96];
+
+			snprintf(unit, sizeof(unit), "the %s biped's animation graph (made ahead)", biped->name);
+			h2_build_heap_unit(unit);
+		}
 		if (biped->h2_biped_tag == NONE || !h2_cache_tag_get(cache, biped->h2_biped_tag, &t) ||
 			(hlmt_tag = h2_cache_reference(cache, t.address + 0x34)) == NONE || !h2_cache_tag_get(cache, hlmt_tag, &hlmt) ||
 			!model_nodes_read(cache, biped, h2_cache_reference(cache, hlmt.address), &model) || biped->node_count > RENDERER_NODES)
@@ -4381,6 +4388,13 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			continue;
 		}
 		biped->h2_hlmt_tag = hlmt_tag;
+		/* (what an allocation that gets no memory was for: h2_build_heap_unit) */
+		{
+			char unit[96];
+
+			snprintf(unit, sizeof(unit), "the %s biped (its model, graph and collision model)", biped->name);
+			h2_build_heap_unit(unit);
+		}
 		biped->h2_model_tag = h2_cache_reference(host->cache, hlmt.address);
 		biped->h2_coll_tag = h2_cache_reference(host->cache, hlmt.address + 0x08);
 		biped->h2_jmad_tag = h2_cache_reference(host->cache, hlmt.address + 0x10);

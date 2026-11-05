@@ -2622,6 +2622,7 @@ H2_ALIGN static void h2p_begin(void)
 	memset(h2p_bytes, 0, sizeof(h2p_bytes));
 	h2p_phases[0] = 0;
 	h2p_first = h2p_last = vita_host_time_us();
+	h2_build_heap_unit("the make's first phase (the map opened, its structure read)");
 }
 /* (the time since the last mark, said under `name`) */
 H2_ALIGN static void h2p_mark(char const *name)
@@ -2632,6 +2633,15 @@ H2_ALIGN static void h2p_mark(char const *name)
 	snprintf(h2p_phases + used, sizeof(h2p_phases) - used, "%s%s %.0f", used ? ", " : "", name, (now - h2p_last) / 1000.0);
 	h2p_last = now;
 	h2_level_phase_last = name;
+	/* (what an allocation that gets no memory was for, until a maker names
+	its part: the make's next phase - h2_build_heap_unit; no maker's name
+	from before left standing) */
+	{
+		char unit[96];
+
+		snprintf(unit, sizeof(unit), "the make's phase after its %s", name);
+		h2_build_heap_unit(unit);
+	}
 }
 H2_ALIGN static void h2p_log(char const *level)
 {
@@ -13990,6 +14000,15 @@ H2_ALIGN static void objects_gather(struct build *build)
 
 				variant = v ? (unsigned long)read32(v) : 0;
 			}
+			/* (what an allocation that gets no memory was for: h2_build_heap_unit) */
+			{
+				char unit[96];
+				long reference = h2_cache_reference(cache, palette + 0x28 * entry);
+
+				snprintf(unit, sizeof(unit), "the object %s", reference != NONE && h2_cache_tag_name(cache, reference) ?
+					h2_cache_tag_name(cache, reference) : "(none)");
+				h2_build_heap_unit(unit);
+			}
 			object = object_for(build, h2_cache_reference(cache, palette + 0x28 * entry), kinds[k].machine ||
 				(k == 1 && !getenv("HALO_H2_NO_OBJANIM") &&
 					h2_objanim_swings(cache, h2_cache_reference(cache, palette + 0x28 * entry))), variant);
@@ -20029,8 +20048,8 @@ H2_ALIGN static boolean build_memory_whole(struct build *build, char const *wher
 
 	if (!failed)
 		return TRUE;
-	snprintf(why, sizeof(why), "out of memory by %s: %lu allocations got none (the first of %lu bytes) - its parts would be left out",
-		where, failed, first);
+	snprintf(why, sizeof(why), "out of memory by %s: %lu allocations got none (the first of %lu bytes, %s%s) - its parts would be left out",
+		where, failed, first, h2_build_heap_failed_unit()[0] ? "making " : "in a part not named", h2_build_heap_failed_unit());
 	platform_log("h2 level: %s", why);
 	build_fail(build, why);
 	return FALSE;
@@ -25425,6 +25444,26 @@ boolean h2_level_direct_make(char const *name, unsigned char *tags, unsigned lon
 		"%lu KB in %ld ranges, %lu KB of it kept in memory", name, (vita_host_time_us() - started) / 1e6, result.tag_count,
 		result.kit_tag_count, result.tag_bytes / 1024, result.bsp_bytes / 1024, direct.end / 1024, direct.range_count,
 		direct.kept_bytes / 1024);
+	/* (debug, HALO_H2_DIRECT_TAGS_DUMP=1: the made tags written to the levels
+	folder's <name>.tags, the tag cache's address first - a tight make
+	compared with a roomy one) */
+	if (getenv("HALO_H2_DIRECT_TAGS_DUMP"))
+	{
+		char path[256];
+		FILE *dump;
+
+		h2_level_folder_create();
+		snprintf(path, sizeof(path), "%s\\%s.tags", H2_LEVEL_FOLDER, name);
+		dump = fopen(path, "wb");
+		unsigned long base = (unsigned long)tags;
+
+		if (dump)
+		{
+			fwrite(&base, sizeof(base), 1, dump);
+			fwrite(tags, 1, (size_t)result.tag_bytes, dump);
+			fclose(dump);
+		}
+	}
 	return TRUE;
 }
 

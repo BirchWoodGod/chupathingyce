@@ -807,6 +807,8 @@ boolean h2_models_load_make(struct h2_load_tags *make, long first, long count, c
 	long i, buffers = 0, placed = 0, effects = 0;
 	boolean made = FALSE;
 
+	/* (what an allocation that gets no memory was for: h2_build_heap_unit) */
+	h2_build_heap_unit("the bipeds' models, graphs and collision models made at load");
 	if (!directory || !(cache = h2_cache_open(directory, map_name, why, sizeof(why))))
 	{
 		platform_log("h2 models at load: %s.map cannot be read: %s", map_name, directory ? why : "no folder");
@@ -1938,6 +1940,8 @@ boolean h2_models_weapons_load_make(struct h2_load_tags *make, long first, long 
 	long i, placed = 0;
 	boolean made = FALSE;
 
+	/* (what an allocation that gets no memory was for: h2_build_heap_unit) */
+	h2_build_heap_unit("the weapons', vehicles' and objects' models, graphs and collision models made at load");
 	if (!directory || !(cache = h2_cache_open(directory, map_name, why, sizeof(why))))
 	{
 		platform_log("h2 models at load: %s.map cannot be read: %s", map_name, directory ? why : "no folder");

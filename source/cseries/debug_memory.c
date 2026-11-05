@@ -690,21 +690,15 @@ void *debug_realloc(
 		old_size = header->size;
 	}
 
-	{
-		struct debug_memory_header *old_header = header;
-
-		header = system_realloc(
-			header,
-			size == 0 && pointer != NULL ? 0 : allocation_size);
-		/* (port) a failed realloc leaves the old block where it was, still
-		the caller's: tracked again, not left marked disposed (a later
-		free of it was taken for a second free) */
-		if (header == NULL && old_header != NULL && size != 0)
-		{
-			old_header->signature = debug_memory_allocated_signature;
-			debug_memory_add_pointer(old_header);
-		}
-	}
+	/* (port) a refused realloc's old block is put back on the list once,
+	below (#ifdef HALO_LINUX): two merges of the same fix (27f0a73a2 here,
+	release-1.1.1's below) had added it twice - the list's links through it
+	crossed, and the next free that unlinked a neighbour wrote through a
+	stale link (Old Mombasa at the Vita's memory: a scene pack's
+	build_state_free, debug_memory_remove_pointer) */
+	header = system_realloc(
+		header,
+		size == 0 && pointer != NULL ? 0 : allocation_size);
 	if (header != NULL)
 	{
 		header->signature = debug_memory_allocated_signature;
