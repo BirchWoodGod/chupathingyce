@@ -269,6 +269,13 @@ void h2_menu_hub_request(void)
 		platform_log("h2 menu: the hub asked for Halo 2's main menu, whose files are not there");
 		return;
 	}
+	/* (MCC's maps without textures.dat: nothing of Halo 2 can be made - the
+	hub's card says so -, so not asked for: h2_level_textures_missing) */
+	if (h2_level_textures_missing())
+	{
+		platform_log("h2 menu: the hub asked for Halo 2's main menu: no textures.dat, not asked for");
+		return;
+	}
 	h2_menu.hub = TRUE;
 	h2_menu.hub_now = TRUE;
 	h2_menu.hub_return = FALSE;

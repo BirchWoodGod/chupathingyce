@@ -2748,7 +2748,9 @@ boolean custom_edition_cache_load_failure_show(
 	/* (an Xbox level's file, which could not be precached: cache_files.c;
 	the menus' own map, ui, is no custom map either) */
 	{
-		boolean menus = !csstrcasecmp(custom_edition_load_failure.map_name, "ui");
+		/* (and Halo 2's, mainmenu: the hub's HALO 2+ - no custom map) */
+		boolean menus = !csstrcasecmp(custom_edition_load_failure.map_name, "ui") ||
+			!csstrcasecmp(custom_edition_load_failure.map_name, "mainmenu");
 		char const *title = menus ? T("the main menu") :
 			custom_edition_maps_level_title(custom_edition_load_failure.map_name);
 		boolean xbox_level = menus || csstrcmp(title, custom_edition_load_failure.map_name) != 0;

@@ -7852,7 +7852,10 @@ static void hub_update(struct widget_instance *list)
 		string_show(found, focused);
 	}
 	string_show(named(screen, "text"), focused);
-	string_show(named(screen, "status"), focused == 1 && !h2_menu_available() ? 1 : focused < 3 ? 2 : 0);
+	/* (HALO 2+ with MCC's maps but no textures.dat - a card set up for
+	insider.4 -: said here, and Cross opens nothing: h2_level_textures_missing) */
+	string_show(named(screen, "status"), focused == 1 && !h2_menu_available() ? 1 :
+		focused == 1 && h2_level_textures_missing() ? 4 : focused < 3 ? 2 : 0);
 	if (focused != hub.said)
 	{
 		hub.said = focused;
@@ -22834,6 +22837,11 @@ boolean pc_menu_event_function_invoke(
 		if (!h2_menu_available())
 		{
 			platform_log("menus: hub: Halo 2: its files are not there");
+			return TRUE;
+		}
+		if (h2_level_textures_missing())
+		{
+			platform_log("menus: hub: Halo 2: no textures.dat (the card's status line says so): not opened");
 			return TRUE;
 		}
 		setting_set("HALO_HUB_LAST", "halo2");

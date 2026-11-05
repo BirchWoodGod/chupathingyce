@@ -167,6 +167,14 @@ char const *h2_maps_directory(void);
 /* the folder holding Halo 2's shared file `file` (textures.dat,
 sounds_*.dat): `preferred`, else Halo 2's own folder, else the maps folder */
 char const *h2_resource_directory(char const *preferred, char const *file);
+/* whether Halo 2's maps are MCC's (its mainmenu.map, else shared.map) and
+no textures.dat is beside them, in Halo 2's own folder or in the maps
+folder: MCC's pictures are all in it, so no Halo 2 level can be made
+(a card set up for insider.4 or earlier; Setup copies it) - looked at once */
+boolean h2_level_textures_missing(void);
+/* (the player's words for it: a level's load refused) */
+#define H2_LEVEL_NO_TEXTURES "Halo 2's textures.dat is missing (it holds MCC's pictures): run Setup again, " \
+	"or copy textures.dat from MCC's halo2\\h2_maps_win64_dx11 folder into halo2\\maps"
 
 /* Halo 2's levels folder made (d:\\halo2\\levels, its parent first) */
 void h2_level_folder_create(void);
