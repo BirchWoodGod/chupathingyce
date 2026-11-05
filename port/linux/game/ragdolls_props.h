@@ -35,6 +35,11 @@ void ragdolls_props_tick(void);
 (Colossus's cans, Elongation's crates; a client's copy the host's names
 made): a prop from the next tick if it is a loose crate */
 void ragdolls_props_note_made_by_name(long object_index);
+/* (breakable_surfaces.c) a breakable surface (centre, radius) broke: the
+props resting near it woken - one on a pane falls through, as Havok's
+bodies on Halo 2's glass do (Beaver Creek's skylight, insider.5 tester:
+a rock left floating over the hole) */
+void ragdolls_props_note_surface_broken(real_point3d const *centre, real radius);
 /* (ragdolls_note_damage) a blow to an object */
 void ragdolls_props_note_damage(long object_index, struct damage_data const *damage);
 /* (object_cause_damage) the node about to take a direct blow; NONE: none */

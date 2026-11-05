@@ -550,6 +550,12 @@ static void breakable_surface_effect(
 				breakable_surface_index, struct structure_breakable_surface);
 
 			h2_breakable_broke(&pane->centroid, pane->bounding_radius);
+			/* (and the props resting on it fall: ragdolls_props.c) */
+			{
+				extern void ragdolls_props_note_surface_broken(real_point3d const *centre, real radius);
+
+				ragdolls_props_note_surface_broken(&pane->centroid, pane->bounding_radius);
+			}
 		}
 	}
 #endif

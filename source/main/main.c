@@ -5191,6 +5191,30 @@ static void main_test_commands_update(
 		from the nearest object whose tag's name has name in it, on the side
 		it stands, turned to face it - a switch or control pressed by a held
 		action key: 05b's gondola switch) */
+		/* (@objput name x y z: the first object whose tag's name has name in it
+		moved there, as it stands - a prop put on a pane before it breaks) */
+		else if (!strncmp(commands[index].command, "@objput ", 8))
+		{
+			char name[64];
+			real_point3d at;
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			if (sscanf(commands[index].command + 8, "%63s %f %f %f", name, &at.x, &at.y, &at.z) == 4)
+			{
+				object_iterator_new(&iterator, -1, 0);
+				while ((object = object_iterator_next(&iterator)) != NULL)
+				{
+					if (strstr(tag_get_name(object->definition_index), name))
+					{
+						object_set_position(iterator.index, &at, NULL, NULL);
+						platform_log("test command: @objput %08lx %s at %.2f %.2f %.2f", (unsigned long)iterator.index,
+							tag_get_name(object->definition_index), at.x, at.y, at.z);
+						break;
+					}
+				}
+			}
+		}
 		else if (!strncmp(commands[index].command, "@objgo ", 7))
 		{
 			char name[64];
