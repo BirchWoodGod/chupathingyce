@@ -70,6 +70,10 @@ void platform_log(char const *format, ...);
 
 /* ---------- constants */
 
+/* (an actor definition made for a Halo 2 character: its charge's "berserk
+whenever charge", in this engine's unused flag) */
+#define H2_ACTOR_BERSERK_WHENEVER_CHARGE_BIT _actor_definition_unused_bit
+
 enum
 {
 	H2S_SQUAD_GROUPS = 0x158,
@@ -1242,6 +1246,9 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		a->berserk.melee_leap_velocity = readf_or(cache, g ? g + 0x28 : 0, 0.0f) / 30.0f;
 		a->berserk.melee_leap_chance = readf_or(cache, g ? g + 0x24 : 0, 0.0f);
 		a->berserk.melee_leap_ballistic = readf_or(cache, g ? g + 0x30 : 0, 0.0f);
+		/* (the charge's flags, +0: bit 1 "berserk whenever charge" - kept in
+		this engine's unused flag; h2_ai_berserk_update) */
+		SET_FLAG(a->flags, H2_ACTOR_BERSERK_WHENEVER_CHARGE_BIT, g && (read32(cache, g) & 2));
 	}
 	if (a->berserk.melee_attack_range <= 0.0f)
 		a->berserk.melee_attack_range = 1.0f;
@@ -2236,6 +2243,9 @@ static struct
 	short resolved_bsp[128];
 	/* an actor's (by absolute index) starting location (NONE) */
 	short actor_location[RT_MAXIMUM_ACTORS];
+	/* (h2_ai_berserk_update: each actor charging at the last tick) */
+	boolean actor_charging[RT_MAXIMUM_ACTORS];
+	long charge_berserks;
 	/* (ai_disposable: the actor's datum index while it is disposable - Halo 2's
 	actor +0x0c - else NONE) */
 	long actor_disposable[RT_MAXIMUM_ACTORS];
@@ -2968,10 +2978,10 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 		stuck_report();
 	if (rt.loaded)
 		platform_log("h2 ai: %s left: %ld squads placed, %ld died (%ld by players, %ld by the AI), players killed %ld, %ld command scripts run, %ld orders given (%ld unknown), %ld orders ended, "
-			"cs_go_to %ld arrived %ld failed (no path), %ld waited past 30 s; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard; one-actor ai indices: %ld counts, %ld actions; disposal: %ld actors, %ld vehicles erased, %ld kept a pass; ai_erase: %ld squad vehicles",
+			"cs_go_to %ld arrived %ld failed (no path), %ld waited past 30 s; %ld charge berserks; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard; one-actor ai indices: %ld counts, %ld actions; disposal: %ld actors, %ld vehicles erased, %ld kept a pass; ai_erase: %ld squad vehicles",
 			rt.map_name, rt.placed, rt.deaths, rt.kills_by_player, rt.kills_by_ai, rt.player_deaths,
 			rt.command_scripts_run, rt.orders_set, rt.orders_unknown,
-			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.go_to_long_waits, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
+			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.go_to_long_waits, rt.charge_berserks, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
 			rt_dialogue.played, rt_dialogue.not_played, rt.actor_index_counts, rt.actor_index_actions, rt.disposed_actors, rt.disposed_vehicles, rt.disposal_kept, rt.squad_vehicles_erased);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
@@ -3562,6 +3572,9 @@ H2_ALIGN void h2_ai_map_loaded(
 	for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS; i++)
 		rt.command_scripts[i].actor_index = NONE;
 	snprintf(rt.map_name, sizeof(rt.map_name), "%s", map_name);
+	memset(rt.actor_charging, 0, sizeof(rt.actor_charging));
+	platform_log("h2 ai: %s: berserk: Halo 2's charge trigger (0x1aa990) ported; its last-of-type (0x1a9bc0), 0x1a9c50 and "
+		"behaviour 0x42 triggers are this engine's berserk rules, a stand-in until they are decompiled", map_name);
 	rt.pending_bsp = NONE;
 	h2_scripts_set_bsp_switcher(bsp_switcher, bsp_current);
 	rt.loaded = rt.squad_count > 0;
@@ -10958,6 +10971,42 @@ H2_ALIGN void h2_ai_game_state_reverted(
 	rt.last_update_time = game_time_get();
 }
 
+/* berserk (halo2-decompiled unknown_1a9b50.cpp): Halo 2 has four triggers.
+Ported: the charge's (0x1aa990) - an actor whose character's charge has
+"berserk whenever charge" (flags bit 1) goes berserk as its charge starts
+(this engine's charge action begun). STAND-IN until the decomp has them:
+the last of its type in its clump (0x1a9bc0), the +0x358/+0x35e condition
+with its 50% flag (0x1a9c50) and behaviour 0x42 (0x1a9b50) are
+behaviour-tree entries whose activation is not decompiled; this engine's
+own berserk rules (damage, proximity and leader stimuli, stalking) stay on
+for Halo 2's actors in their place, and brutes_last_man_update stands in
+for 0x1a9bc0's Brutes */
+H2_ALIGN static void h2_ai_berserk_update(void)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
+		boolean charging = actor->state.action == _actor_action_charge;
+
+		if (absolute >= RT_MAXIMUM_ACTORS)
+			continue;
+		if (charging && !rt.actor_charging[absolute] && !actor->emotions.berserk && actor->meta.definition_index != NONE &&
+			TEST_FLAG(actor_definition_get(actor->meta.definition_index)->flags, H2_ACTOR_BERSERK_WHENEVER_CHARGE_BIT))
+		{
+			actor_berserk(iterator.datum_index, TRUE);
+			rt.charge_berserks++;
+			if (getenv("HALO_H2_AI_INDEX_LOG"))
+				platform_log("h2 ai: berserk: actor %lx charges, its character berserks whenever it charges (0x1aa990)",
+					(unsigned long)iterator.datum_index);
+		}
+		rt.actor_charging[absolute] = charging;
+	}
+}
+
 H2_ALIGN void h2_ai_update(
 	void)
 {
@@ -11466,6 +11515,7 @@ H2_ALIGN void h2_ai_update(
 	}
 	/* ai_disposable's collector (halo2-decompiled unknown_26b230.cpp: the clumps'
 	update 0x268510 runs it when the tick is a whole second) */
+	h2_ai_berserk_update();
 	if (ai_globals_ai_active_get())
 	{
 		disposal_enemy_close_update();
