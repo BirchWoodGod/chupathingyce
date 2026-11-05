@@ -503,7 +503,14 @@ real object_get_maximum_body_vitality(
 	struct object_datum *object = object_get(object_index);
 	real result = object->object.maximum_body_vitality;
 
-	if (!ignore_difficulty)
+	if (!ignore_difficulty
+#ifdef HALO_LINUX
+		/* port: on a Halo 2 level a unit's alone (halo2-decompiled damage.cpp
+		function_d5d20 0xd5d20: object types biped and vehicle, mask 3);
+		crates, barrels and scenery keep their vitality on every difficulty */
+		&& (!h2_damage_rules() || TEST_FLAG(_object_mask_unit, object->object.type))
+#endif
+		)
 		result *= game_difficulty_get_team_value(1, object->object.owner_team_index);
 #ifdef HALO_LINUX
 	result *= h2_skulls_vitality_scale(object_index);
@@ -519,7 +526,14 @@ real object_get_maximum_shield_vitality(
 	struct object_datum *object = object_get(object_index);
 	real result = object->object.maximum_shield_vitality;
 
-	if (!ignore_difficulty)
+	if (!ignore_difficulty
+#ifdef HALO_LINUX
+		/* port: on a Halo 2 level a unit's alone (halo2-decompiled damage.cpp
+		function_d5d80 0xd5d80: object types biped and vehicle, mask 3);
+		crates, barrels and scenery keep their vitality on every difficulty */
+		&& (!h2_damage_rules() || TEST_FLAG(_object_mask_unit, object->object.type))
+#endif
+		)
 		result *= game_difficulty_get_team_value(2, object->object.owner_team_index);
 #ifdef HALO_LINUX
 	result *= h2_skulls_vitality_scale(object_index);
@@ -1209,6 +1223,11 @@ static void object_damage_aftermath(
 			real_vector3d impulse, lifted, thrown;
 
 			scale_vector3d(&direction, scale / TICKS_PER_SECOND, &impulse);
+			/* (Halo 2's Sputnik skull, in a campaign: the lifted and thrown
+			pushes times 3, the plain one not - halo2-decompiled damage.cpp
+			0xd9640, g_4f55e6) */
+			if (h2_skull_on(_h2_skull_sputnik))
+				scale *= 3.f;
 			direction.k += 0.15f;
 			normalize3d(&direction);
 			scale_vector3d(&direction, scale / TICKS_PER_SECOND, &lifted);
