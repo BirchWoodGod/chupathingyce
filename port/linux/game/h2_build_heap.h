@@ -59,6 +59,10 @@ at load from a map (h2_hud_make_loaded, h2_menu_make_loaded) opens the heap
 for its own make only when none is */
 int h2_build_heap_active(void);
 
+/* (piece H) what the build's heap has left of its room now (0: none, or no
+build on): what work made ahead may take without the make running short */
+unsigned long h2_build_heap_room_left(void);
+
 /* whether pointer is in the heap's blocks */
 int h2_build_heap_owns(void const *pointer);
 

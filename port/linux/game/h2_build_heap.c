@@ -877,6 +877,22 @@ void *h2_build_heap_realloc(void *pointer, size_t size)
 	return moved;
 }
 
+/* (piece H) what the build's heap has left of its room now: 0 if none or no
+build on - what work made ahead may take without the make running short */
+unsigned long h2_build_heap_room_left(void)
+{
+	unsigned long room, left = 0;
+
+	pthread_mutex_lock(&build_heap_state.lock);
+	if (build_heap_state.active)
+	{
+		room = limit_bytes(&build_heap_state);
+		left = room > build_heap_state.in_use ? room - build_heap_state.in_use : 0;
+	}
+	pthread_mutex_unlock(&build_heap_state.lock);
+	return left;
+}
+
 int h2_build_heap_active(void)
 {
 	int active;
@@ -1028,6 +1044,11 @@ void *h2_build_heap_realloc(void *pointer, size_t size)
 void h2_build_heap_free(void *pointer)
 {
 	free(pointer);
+}
+
+unsigned long h2_build_heap_room_left(void)
+{
+	return 0xFFFFFFFFUL;
 }
 
 int h2_build_heap_active(void)
