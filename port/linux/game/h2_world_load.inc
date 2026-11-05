@@ -1503,6 +1503,10 @@ H2_ALIGN static void world_load_body(char const *maps_directory, char const *nam
 		return;
 	}
 	why[0] = 0;
+	/* (another user's failed reads of the map - the level's load's modules
+	reading shared.map through the kept open with the C heap short - are
+	not this read's: the flag taken, so only this read's own count) */
+	(void)h2_cache_memory_failed(build->cache);
 	build->world_loading = TRUE;
 	started = vita_host_time_us();
 	world_memory_mark(build, "opened");

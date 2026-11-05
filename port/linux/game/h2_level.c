@@ -24888,6 +24888,22 @@ void h2_level_direct_unload(void)
 	pthread_mutex_unlock(&direct.lock);
 }
 
+/* (cache_files_windows.c's slot let go) the direct level let go if it is
+the one named - a slot of an earlier direct level, detached while the next
+is prepared or played, leaves that one be */
+void h2_level_direct_unload_named(char const *name)
+{
+	boolean ours;
+
+	pthread_mutex_lock(&direct.lock);
+	ours = !name || !name[0] || !strcasecmp(direct.name, name);
+	pthread_mutex_unlock(&direct.lock);
+	if (ours)
+		h2_level_direct_unload();
+	else
+		platform_log("h2 level: a slot of %s let go: the direct level %s kept", name, direct.name);
+}
+
 boolean h2_level_direct_loaded(void)
 {
 	return direct.made;

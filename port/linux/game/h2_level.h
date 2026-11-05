@@ -279,6 +279,8 @@ boolean h2_level_direct_make(char const *name, unsigned char *tags, unsigned lon
 /* (the cache file thread) size bytes at offset of the direct level's virtual
 file into buffer (zeros where it holds nothing) */
 boolean h2_level_direct_read(unsigned long offset, unsigned long size, void *buffer);
+/* the direct level let go if it is the one named (NULL or "": whichever it is) */
+void h2_level_direct_unload_named(char const *name);
 /* the direct level let go (the level unloaded) */
 void h2_level_direct_unload(void);
 /* whether the level loaded now is a direct one */
