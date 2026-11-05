@@ -68,6 +68,8 @@ struct dat_entry
 read let go first) */
 enum
 {
+	/* (a characters' map made ahead counts as read this many reads ahead) */
+	DERIVED_AHEAD_READS = 4096,
 	DERIVED_SLOTS = 64,
 	WORKERS_MAXIMUM = 4
 };
@@ -86,6 +88,7 @@ struct parked_read
 	volatile int *done;               /* (a blocking read's: 1 read, -1 not) */
 	long tries;                       /* (made and not: tried again, the memory let go first) */
 	unsigned long long not_before_us; /* (tried again no sooner) */
+	boolean ahead;                    /* (derived_characters_ahead's: kept past the LRU's next turns) */
 };
 
 struct derived_slot
@@ -149,6 +152,7 @@ static int entry_compare(void const *a, void const *b);
 static void worker_stop(void);
 static void worker_start(void);
 static void derived_prefetch(struct dat_entry const *e);
+static void derived_characters_ahead(void);
 static unsigned long pixels_sum(unsigned char const *p, unsigned long size);
 static unsigned long derived_tail_bytes(struct dat_entry const *e);
 
@@ -159,7 +163,12 @@ static unsigned long read_u32(unsigned char const *p)
 
 static boolean file_read_at(FILE *file, unsigned long offset, void *out, unsigned long size)
 {
-	return fseek(file, (long)offset, SEEK_SET) == 0 && fread(out, 1, size, file) == size;
+	unsigned long long started = vita_host_time_us();
+	boolean ok = fseek(file, (long)offset, SEEK_SET) == 0 && fread(out, 1, size, file) == size;
+
+	/* (the load's steps' read counts: h2_cache's) */
+	h2_cache_io_read_noted(size, (unsigned long)(vita_host_time_us() - started));
+	return ok;
 }
 
 /* the level file's bytes at a cache file offset: past its 0x800 header the
@@ -459,7 +468,10 @@ void h2_texture_source_map_loaded(char const *map_name)
 			if (!h2_texture_source.base)
 				platform_log("h2 textures: %s.map cannot be read for its derived bitmaps: %s", name, why);
 			else
+			{
 				worker_start();
+				derived_characters_ahead();
+			}
 			if (getenv("HALO_H2_DERIVED_MEMORY_LOG"))
 				platform_memory_log("h2 textures: the workers begun", map_name);
 		}
@@ -918,6 +930,7 @@ static boolean derived_park(long tag_index, long offset, long size, void *buffer
 	p->done = done;
 	p->tries = 0;
 	p->not_before_us = 0;
+	p->ahead = FALSE;
 	h2_texture_source.parked_total++;
 	pthread_cond_signal(&source_wake);
 	return TRUE;
@@ -1045,6 +1058,46 @@ static void derived_prefetch(struct dat_entry const *e)
 			queued++;
 		}
 	}
+}
+
+/* the characters' multipurpose maps (their change colours' masks: the
+Spartans' and Elites' armour, the first-person arms) made ahead by the
+workers from the level's load on, kept: every multiplayer view draws them
+first. Made when first drawn, the insider.5 tester's Vita made them after
+the loading screen went - "derived: 72 made in 31016 ms (the slowest
+4281 ms)" - the armour drawn from the white stand-in meanwhile; the workers
+sat idle through the load's last steps. A dozen of 32 KB on Zanzibar.
+HALO_H2_DERIVED_CHARACTERS_AHEAD=0: made when drawn, as before */
+static void derived_characters_ahead(void)
+{
+	char const *setting = getenv("HALO_H2_DERIVED_CHARACTERS_AHEAD");
+	long i, queued = 0;
+
+	if (setting && !strcmp(setting, "0"))
+		return;
+	pthread_mutex_lock(source_lock());
+	for (i = 0; i < h2_texture_source.count && h2_texture_source.parked_count < PARKED_MAXIMUM / 2; i++)
+	{
+		struct dat_entry const *e = &h2_texture_source.entries[i];
+		char const *path;
+
+		if (e->kind != _h2_texture_source_derived)
+			continue;
+		path = derived_path(e);
+		if (!strstr(path, "\\characters\\") || !strstr(path, " multipurpose"))
+			continue;
+		if (derived_kept_pixels_quiet(e) || derived_pending(e))
+			continue;
+		if (derived_park(e->tag_index, (long)e->offset, 0, NULL, NULL, NULL))
+		{
+			h2_texture_source.parked[h2_texture_source.parked_count - 1].ahead = TRUE;
+			h2_texture_source.prefetched++;
+			queued++;
+		}
+	}
+	pthread_mutex_unlock(source_lock());
+	if (queued)
+		platform_log("h2 textures: %ld characters' multipurpose maps made ahead from the load on", queued);
 }
 
 static void *worker_main(void *argument)
@@ -1187,6 +1240,17 @@ static void *worker_main(void *argument)
 				if (made)
 				{
 					kept = derived_keep(e, made, us);
+					/* (one made ahead: not the LRU's first to go while the
+					load's and the first frames' reads go by - it is made
+					for them; read, it is the LRU's as any other) */
+					if (kept && p.ahead)
+					{
+						long s;
+
+						for (s = 0; s < DERIVED_SLOTS; s++)
+							if (h2_texture_source.slots[s].entry == e)
+								h2_texture_source.slots[s].used = h2_texture_source.reads + DERIVED_AHEAD_READS;
+					}
 					pixels = made;
 				}
 				else
