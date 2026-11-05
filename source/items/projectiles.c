@@ -1916,6 +1916,45 @@ static void projectile_collision(
 		damage.location = collision->location;
 		breakable_surface_damage(collision->breakable_surface_index, &damage, collision->surface_index);
 	}
+#ifdef HALO_LINUX
+	/* port: a Halo 2 instance's pane (Old Mombasa's first windows: a
+	building placed as an instance, its collision its scenery object's):
+	the structure's breakable surface it is (breakable_surface_port_object_pane),
+	damaged as a structure's pane is; no surface of the structure seeds its
+	shards (h2_breakable_broke makes Halo 2's) */
+	else if (collision->type == _collision_result_object &&
+		TEST_FLAG(collision->flags, _collision_surface_breakable_bit))
+	{
+		short pane = breakable_surface_port_object_pane(collision->object_index, collision->breakable_surface_index);
+
+
+		if (pane != NONE)
+		{
+			struct damage_data damage;
+
+			damage_data_new(&damage, definition->projectile.impact_damage.index);
+			SET_FLAG(damage.flags, _damage_from_weapon_bit, TRUE);
+			damage.epicenter = collision->point;
+			damage.origin = collision->point;
+			damage.direction = *new_velocity;
+			normalize3d(&damage.direction);
+			damage.material_type = collision->material_type;
+			if (VALID_INDEX(damage.material_type, definition->projectile.material_responses.count))
+			{
+				damage.material_response = TAG_BLOCK_GET_ELEMENT(
+					&definition->projectile.material_responses,
+					damage.material_type,
+					struct projectile_material_response_definition);
+			}
+			else
+			{
+				damage.material_response = &default_projectile_material_response;
+			}
+			damage.location = collision->location;
+			breakable_surface_damage(pane, &damage, NONE);
+		}
+	}
+#endif
 
 	*new_position = collision->point;
 
