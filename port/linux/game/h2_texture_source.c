@@ -570,23 +570,45 @@ static struct dat_entry const *entry_at(unsigned long offset)
 
 /* the entry's chunks from first to last (inclusive) inflated, the bytes
 from `from` (an offset in the inflated entry) for `size` into out */
+enum
+{
+	ENTRY_WHOLE = 32 * 1024,   /* (an entry this small read whole with its head) */
+	HEAD_GUESS = 64            /* (else the head's read takes this many chunks' sizes) */
+};
+
 static boolean entry_read(struct dat_entry const *e, unsigned long from, unsigned long size, unsigned char *out)
 {
 	/* (not under the source's lock - its file's reads under a lock of
 	their own: a long inflate held the lock against the reads parked for
 	the workers, the render worker's among them; the chunk table not on
 	the stack, the cache file thread's is 16 KB) */
-	unsigned char count_bytes[4], *head;
-	unsigned long chunks, first, last, c, at, done = 0;
+	unsigned char *head;
+	unsigned long chunks, first, last, c, at, done = 0, held;
 	unsigned char *scratch, *compressed = NULL;
 	unsigned long compressed_capacity = 0;
 	boolean ok = TRUE, read;
 
+	/* (the head - the chunk count, each chunk's size - in one read with
+	what follows it: a small entry's whole, else room for HEAD_GUESS chunks'
+	sizes; a second read only for a longer head. The count's 4 bytes, the
+	head, then the chunk were three reads an entry: each a card access on the
+	Vita, the bases' step's thousands) */
+	held = e->bytes <= ENTRY_WHOLE ? e->bytes : 4 + 4 * HEAD_GUESS;
+	if (held > e->bytes)
+		held = e->bytes;
+	head = held >= 4 ? malloc(held) : NULL;
 	pthread_mutex_lock(file_lock());
-	read = file_read_at(h2_texture_source.file, e->reference, count_bytes, 4);
-	chunks = read ? read_u32(count_bytes) : 0;
-	head = chunks && chunks <= MAXIMUM_CHUNKS && 4 + 4 * chunks <= e->bytes ? malloc(4 + 4 * chunks) : NULL;
-	read = head && file_read_at(h2_texture_source.file, e->reference, head, 4 + 4 * chunks);
+	read = head && file_read_at(h2_texture_source.file, e->reference, head, held);
+	chunks = read ? read_u32(head) : 0;
+	read = read && chunks && chunks <= MAXIMUM_CHUNKS && 4 + 4 * chunks <= e->bytes;
+	if (read && 4 + 4 * chunks > held)
+	{
+		unsigned char *whole = realloc(head, 4 + 4 * chunks);
+
+		read = whole && file_read_at(h2_texture_source.file, e->reference + held, whole + held, 4 + 4 * chunks - held);
+		head = whole ? whole : head;
+		held = 4 + 4 * chunks;
+	}
 	pthread_mutex_unlock(file_lock());
 	if (!read)
 	{
@@ -635,9 +657,18 @@ static boolean entry_read(struct dat_entry const *e, unsigned long from, unsigne
 			compressed = grown;
 			compressed_capacity = csize_abs;
 		}
-		pthread_mutex_lock(file_lock());
-		read = file_read_at(h2_texture_source.file, at, compressed, csize_abs);
-		pthread_mutex_unlock(file_lock());
+		/* (in the head's read - a small entry's: copied) */
+		if (at - e->reference + csize_abs <= held)
+		{
+			memcpy(compressed, head + (at - e->reference), csize_abs);
+			read = TRUE;
+		}
+		else
+		{
+			pthread_mutex_lock(file_lock());
+			read = file_read_at(h2_texture_source.file, at, compressed, csize_abs);
+			pthread_mutex_unlock(file_lock());
+		}
 		if (!read)
 		{
 			ok = FALSE;
