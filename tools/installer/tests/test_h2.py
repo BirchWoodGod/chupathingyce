@@ -244,7 +244,9 @@ def test_uploads_of_halo_2(tmp_path):
     items = {(item.folder, item.name) for item in hcv.staged_uploads(str(out))}
     assert items == {
         ("ux0:data/project-ark/halo2/maps", "zanzibar.map"), ("ux0:data/project-ark/halo2/maps", "shared.map"),
-        ("ux0:data/project-ark/halo2/maps", "sounds_neutral.dat"), ("ux0:data/project-ark/halo2/maps", "sounds_en.dat")}
+        ("ux0:data/project-ark/halo2/maps", "sounds_neutral.dat"), ("ux0:data/project-ark/halo2/maps", "sounds_en.dat"),
+        # (textures.dat too: the game makes every level's textures from it; other .dat files are not sent)
+        ("ux0:data/project-ark/halo2/maps", "textures.dat")}
 
 
 # -- the Xbox map for the kit

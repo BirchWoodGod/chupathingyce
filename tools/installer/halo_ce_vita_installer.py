@@ -2856,9 +2856,11 @@ def staged_uploads(staging: str, h2_root: Optional[str] = None) -> List[UploadIt
             continue
         for name in sorted(os.listdir(directory)):
             full = os.path.join(directory, name)
-            # (Halo 2's sound files alone of the .dat files: sounds_neutral.dat, sounds_en.dat)
+            # (Halo 2's .dat files: the sound files, sounds_neutral.dat, sounds_en.dat, and
+            # textures.dat, which the game makes every level's textures from)
             wanted = (suffixes and name.lower().endswith(suffixes)) or (
                 folder == "/".join(STAGING_H2_MAPS) and name.lower().startswith("sounds_") and name.lower().endswith(".dat")) or (
+                folder == "/".join(STAGING_H2_MAPS) and name.lower() == H2_TEXTURES) or (
                 folder == "/".join(STAGING_H2_FONTS) and not name.endswith(".part"))
             if not wanted or not os.path.isfile(full) or os.path.islink(full):
                 continue
