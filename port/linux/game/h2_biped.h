@@ -28,6 +28,9 @@ machine of a game agrees on) is at the end.
 #ifndef __H2_BIPED_H
 #define __H2_BIPED_H
 
+/* (h2_biped_host.bitmap_described) not described: make it */
+#define H2_BIPED_NOT_DESCRIBED (-2L)
+
 #include "cseries.h"
 
 struct h2_cache;
@@ -140,6 +143,12 @@ struct h2_biped_host
 	a character's multipurpose map: its tags and flag - for the level to
 	make it again alone at load (h2_biped_multipurpose_again) */
 	void (*recipe)(void *context, unsigned long const *args, int count);
+	/* (optional: a direct level made without its checks) the next bitmap -
+	its recipe given - described, not made: its size, no pixels, made again
+	at load (h2_level.c bitmap_described); H2_BIPED_NOT_DESCRIBED if the
+	level would not leave it out (make it, bitmap_made) */
+	long (*bitmap_described)(void *context, char const *path, unsigned short width, unsigned short height,
+		unsigned short format, unsigned short mipmaps, unsigned long size);
 
 	/* (writing) the tag data: size bytes zeroed (their offset); where an
 	offset is now; a block at a field (its elements' offset); a data field;

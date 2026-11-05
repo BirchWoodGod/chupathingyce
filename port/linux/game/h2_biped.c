@@ -728,8 +728,79 @@ H2_ALIGN static boolean illum_colours(struct h2_cache *cache, unsigned long shad
 	return TRUE;
 }
 
+/* (a direct level made without its checks) whether bitmap_rgba would give
+the tag's first image - its description and its entry's inflated bytes, not
+inflated - and its width and height */
+H2_ALIGN static long multipurpose_make_made(struct h2_biped_host const *host, char const *name, long change_colour_tag,
+	long base_tag, long illum_tag, boolean glow_full, boolean predicted_made);
+
+H2_ALIGN static boolean bitmap_rgba_ok(struct h2_cache *cache, long tag, unsigned long *w, unsigned long *h)
+{
+	struct h2_cache_tag t;
+	long count;
+	unsigned long images, got = 0;
+	unsigned char const *image;
+	unsigned short format;
+
+	*w = *h = 0;
+	if (tag == NONE || !h2_cache_tag_get(cache, tag, &t) || !h2_cache_is_mcc(cache) ||
+		!h2_cache_block(cache, t.address + 0x44, 0xA8, &count, &images) || count < 1 ||
+		!(image = h2_cache_at(cache, images, 0xA8)))
+	{
+		return FALSE;
+	}
+	*w = (unsigned short)read16(image + 4);
+	*h = (unsigned short)read16(image + 6);
+	format = (unsigned short)read16(image + 0xC);
+	if (!*w || !*h || *w > 2048 || *h > 2048 || read16(image + 0xA) != 0 ||
+		!h2_cache_texture_inflated_size(cache, read32(image + 0x38), read32(image + 0x50), &got))
+	{
+		return FALSE;
+	}
+	if (format == 14 || format == 15 || format == 16)
+		return got >= ((*w + 3) / 4) * ((*h + 3) / 4) * (format == 14 ? 8UL : 16UL);
+	return (format == 10 || format == 11) && got >= *w * *h * 4;
+}
+
 H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char const *name, long change_colour_tag,
 	long base_tag, long illum_tag, boolean glow_full)
+{
+	unsigned long side = MULTIPURPOSE_SIZE;
+	char path[256];
+	/* (described where the level leaves it out - a direct level made
+	without its checks, no sidecar: its size the side's, made or not by its
+	sources' descriptions alone) */
+	unsigned long dw, dh;
+	boolean cc_ok = change_colour_tag != NONE && bitmap_rgba_ok(host->cache, change_colour_tag, &dw, &dh);
+	boolean base_ok = base_tag != NONE && bitmap_rgba_ok(host->cache, base_tag, &dw, &dh);
+	boolean predicted_made = !((change_colour_tag != NONE && !cc_ok) || (!cc_ok && !base_ok));
+
+	snprintf(path, sizeof(path), "h2\\characters\\bitmaps\\%s multipurpose", name);
+	if (host->bitmap_described && !host->sidecar_made)
+	{
+		long described;
+
+		if (!predicted_made)
+			return NONE;
+		if (host->recipe)
+		{
+			unsigned long args[4];
+
+			args[0] = (unsigned long)change_colour_tag;
+			args[1] = (unsigned long)base_tag;
+			args[2] = (unsigned long)illum_tag;
+			args[3] = glow_full ? 1 : 0;
+			host->recipe(host->context, args, 4);
+		}
+		described = host->bitmap_described(host->context, path, (unsigned short)side, (unsigned short)side, 9, 0, side * side * 2);
+		if (described != H2_BIPED_NOT_DESCRIBED)
+			return described;
+	}
+	return multipurpose_make_made(host, name, change_colour_tag, base_tag, illum_tag, glow_full, predicted_made);
+}
+
+H2_ALIGN static long multipurpose_make_made(struct h2_biped_host const *host, char const *name, long change_colour_tag,
+	long base_tag, long illum_tag, boolean glow_full, boolean predicted_made)
 {
 	unsigned long cw = 0, ch = 0, bw = 0, bh = 0, iw = 0, ih = 0;
 	unsigned char *illum = illum_tag != NONE ? bitmap_rgba(host->cache, illum_tag, &iw, &ih) : NULL;
@@ -739,10 +810,15 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 	unsigned char *out;
 	char path[256];
 	long made;
+	boolean made_so = !((change_colour_tag != NONE && !cc) || (!cc && !base));
 
+	/* (its description - whether it is made - checked against the make) */
+	if (made_so != predicted_made)
+		platform_log("h2 bipeds: %s multipurpose described %s, %s - MISDESCRIBED", name, predicted_made ? "made" : "not made",
+			made_so ? "made" : "not made");
 	/* (without a change colour map - an environment mapped shader's, the
 	visor's: its specular mask alone, the base map's alpha) */
-	if ((change_colour_tag != NONE && !cc) || (!cc && !base))
+	if (!made_so)
 	{
 		free(cc);
 		free(base);
