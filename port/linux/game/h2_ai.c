@@ -5307,6 +5307,19 @@ boolean h2_ai_command_scripts_run(long actor_index)
 	return datum_try_and_get(actor_data, actor_index) != NULL;
 }
 
+/* (HALO_H2_THREAD_TRACE=<ticks>: hs_runtime.c's trace of the thread runs of
+the first ticks) a command script thread's script and actor; FALSE: not one */
+boolean h2_ai_thread_command_script_describe(long thread_index, short *script, long *actor_index)
+{
+	struct rt_command_script *c = rt.loaded ? command_script_of_thread(thread_index) : NULL;
+
+	if (!c)
+		return FALSE;
+	*script = c->script;
+	*actor_index = c->actor_index;
+	return TRUE;
+}
+
 /* (HALO_H2_CS_IN_ACTOR; actors.c, after the actor walk, before the
 scheduler) the command scripts of living actors whose update did not run
 this tick: this engine updates only the actors of active encounters (an

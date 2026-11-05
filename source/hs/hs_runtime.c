@@ -1917,6 +1917,44 @@ another order - and walks during which a thread was made) */
 
 extern boolean h2_ai_command_scripts_in_actor(void);
 extern boolean h2_ai_thread_is_command_script(long thread_index);
+extern boolean h2_ai_thread_command_script_describe(long thread_index, short *script, long *actor_index);
+
+/* (HALO_H2_THREAD_TRACE=<ticks>, Halo 2 levels: each thread run of the
+first ticks logged in run order - "hs trace <tick> S <script>" for a
+scenario script's thread, "C <script> <actor>" for a command script's, "E"
+for another - for A/B of the run order, HALO_H2_CS_IN_ACTOR off/on) */
+void platform_log(const char *format, ...);
+boolean hs_runtime_thread_alive(long thread_index);
+
+static void hs_h2_thread_trace(
+	long thread_index)
+{
+	static long trace_ticks = -1;
+	struct hs_thread_datum *thread;
+	short script;
+	long actor_index;
+
+	if (trace_ticks<0)
+		trace_ticks = getenv("HALO_H2_THREAD_TRACE") ? atol(getenv("HALO_H2_THREAD_TRACE")) : 0;
+	if (game_time_get()>=trace_ticks || !hs_runtime_thread_alive(thread_index))
+		return;
+	thread = hs_thread_get(thread_index);
+	if (thread->type==_hs_thread_type_script && thread->script_index>=0 &&
+		thread->script_index<global_scenario_get()->hs_scripts.count)
+	{
+		platform_log("hs trace %ld S %s", (long)game_time_get(),
+			TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, thread->script_index, struct hs_script)->name);
+	}
+	else if (h2_ai_thread_command_script_describe(thread_index, &script, &actor_index))
+	{
+		platform_log("hs trace %ld C %s %lx", (long)game_time_get(), script>=0 && script<global_scenario_get()->hs_scripts.count ?
+			TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, script, struct hs_script)->name : "?", actor_index);
+	}
+	else
+		platform_log("hs trace %ld E", (long)game_time_get());
+
+	return;
+}
 
 static void hs_runtime_update_h2_order(
 	long time,
@@ -1977,6 +2015,7 @@ static void hs_runtime_update_h2_order(
 
 			hs_h2_order_runs++;
 			hs_h2_order_cs_runs += h2_ai_thread_is_command_script(thread_index);
+			hs_h2_thread_trace(thread_index);
 			hs_h2_order_swaps += slot<last_slot;
 			last_slot = slot;
 			hs_thread_main(thread_index);
@@ -2959,6 +2998,9 @@ short hs_runtime_thread_run_if_due(
 		thread->sleep_until = 0;
 	if (thread->sleep_until>=0 && thread->sleep_until<=game_time_get())
 	{
+#ifdef HALO_LINUX
+		hs_h2_thread_trace(thread_index);
+#endif
 		hs_thread_main(thread_index);
 		if (!hs_runtime_thread_alive(thread_index))
 			result = 0;
