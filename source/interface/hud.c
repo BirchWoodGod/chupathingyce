@@ -1375,6 +1375,11 @@ void hud_draw_screen(
 
 		if (h2_menu_draw())
 		{
+			/* (and the HUD's looping warnings stopped while the menu is up
+			in its place, as a hidden HUD's are: the pause menu over a
+			multiplayer game, which goes on - left playing, the shield's
+			alarm sounded on until the menu closed, or for good) */
+			hud_stop_unit_sounds_from_render(render.local_player_index);
 			rasterizer_hud_end();
 			return;
 		}
