@@ -779,7 +779,7 @@ enum
 };
 
 /* (hs_runtime_update_h2_order's log) */
-static long hs_h2_order_runs, hs_h2_order_swaps, hs_h2_order_made_ran;
+static long hs_h2_order_runs, hs_h2_order_swaps, hs_h2_order_made_ran, hs_h2_order_cs_runs;
 
 static boolean hs_h2_threads_on_demand(
 	void)
@@ -978,10 +978,10 @@ void hs_runtime_dispose_from_old_map(
 	{
 		void platform_log(const char *format, ...);
 
-		platform_log("hs: Halo 2's thread order: %ld runs, %ld out of slot order, %ld walks made a thread",
-			hs_h2_order_runs, hs_h2_order_swaps, hs_h2_order_made_ran);
+		platform_log("hs: Halo 2's thread order: %ld runs (%ld of command scripts), %ld out of slot order, %ld walks made a thread",
+			hs_h2_order_runs, hs_h2_order_cs_runs, hs_h2_order_swaps, hs_h2_order_made_ran);
 	}
-	hs_h2_order_runs = hs_h2_order_swaps = hs_h2_order_made_ran = 0;
+	hs_h2_order_runs = hs_h2_order_swaps = hs_h2_order_made_ran = hs_h2_order_cs_runs = 0;
 #endif
 	data_make_invalid(hs_thread_data);
 	for (global_index = hs_external_global_count;
@@ -1976,6 +1976,7 @@ static void hs_runtime_update_h2_order(
 			long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(thread_index);
 
 			hs_h2_order_runs++;
+			hs_h2_order_cs_runs += h2_ai_thread_is_command_script(thread_index);
 			hs_h2_order_swaps += slot<last_slot;
 			last_slot = slot;
 			hs_thread_main(thread_index);

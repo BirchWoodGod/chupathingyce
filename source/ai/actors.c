@@ -4444,6 +4444,24 @@ static void actor_think_orders_restore(
 
 #ifdef HALO_LINUX
 extern boolean h2_ai_command_scripts_run(long actor_index);
+
+/* port (Halo 2 levels, HALO_H2_CS_IN_ACTOR): the actor's command script run
+from its update (h2_ai.c). The script is a script, not the actor's own
+thinking: it may delete the actor (ai_erase, its unit destroyed - 03a), so
+the actor is not marked as being updated while it runs (actor_delete's
+assert); FALSE: the actor is gone, its update ends */
+static boolean actor_h2_command_scripts_run(
+	long actor_index)
+{
+	long updating_actor_index = global_updating_actor_index;
+	boolean alive;
+
+	global_updating_actor_index = NONE;
+	alive = h2_ai_command_scripts_run(actor_index);
+	global_updating_actor_index = alive ? updating_actor_index : NONE;
+
+	return alive;
+}
 #endif
 
 static void actor_update(
@@ -4462,7 +4480,7 @@ static void actor_update(
 		{
 			actor_think_orders_restore(actor_index, actor);
 			/* (a Halo 2 command script runs each tick, as below) */
-			if (!h2_ai_command_scripts_run(actor_index))
+			if (!actor_h2_command_scripts_run(actor_index))
 			{
 				actor_update_end();
 				return;
@@ -4479,7 +4497,7 @@ static void actor_update(
 		actor's command script runs here, after its perception and before its
 		decision, as halo2-decompiled unknown_1e3920.cpp 0x1e34e0 runs
 		0x258660 before its behaviour (h2_ai.c); its script may erase it */
-		if (!h2_ai_command_scripts_run(actor_index))
+		if (!actor_h2_command_scripts_run(actor_index))
 		{
 			actor_update_end();
 			return;
