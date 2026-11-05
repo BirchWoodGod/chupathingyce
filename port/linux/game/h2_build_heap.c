@@ -64,6 +64,8 @@ the harness 64 MB (HALO_H2_BUILD_HEAP_MB either way) */
 	heap during a build */
 	BUILD_HEAP_C_HEAP_MOST = 4 * 1024 * 1024,
 	BUILD_HEAP_VITA_MARGIN_MB = 8,
+	/* (block_get) the user RAM a block never takes the system below */
+	BUILD_HEAP_VITA_FLOOR_MB = 8,
 	/* (the derive arena) the user RAM left free for the play beside its
 	room, and beside what it reserves at the load; from this size an
 	allocation is a block of its own */
@@ -151,6 +153,25 @@ static void *block_get(struct user_heap *h, unsigned long bytes, int *uid)
 	if (h->derive)
 		halo_stall_note("derive arena: a block made (bytes)", bytes, 0);
 #ifdef HALO_VITA
+	/* (never the system's last user RAM: a block that would leave less than
+	BUILD_HEAP_VITA_FLOOR_MB free is refused - the allocation then the C
+	heap's, else refused, and the make fails with its reason - not taken,
+	leaving the rest of the game (the GPU's, the sound's, the threads') none:
+	an insider.5 tester's Vita died mid-make of Zanzibar after Turf at 6 MB
+	free, with no dump) */
+	{
+		unsigned long free_bytes = vita_host_free_user_bytes();
+		static unsigned long said;
+
+		if (!h->derive && free_bytes < bytes + (unsigned long)BUILD_HEAP_VITA_FLOOR_MB * 1024UL * 1024UL)
+		{
+			if (said++ < 4)
+				platform_log("%s: a %lu KB block refused: %lu KB of user RAM free, %d MB kept for the rest of the game", h->name,
+					bytes / 1024, free_bytes / 1024, (int)BUILD_HEAP_VITA_FLOOR_MB);
+			*uid = -1;
+			return NULL;
+		}
+	}
 	return vita_host_block_alloc(h->name, bytes, uid);
 #else
 	void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);

@@ -363,6 +363,8 @@ boolean h2_menu_pause_has_controller(short local_player_index);
 /* (main.c, each frame) the main menu asks for Halo 2's once, when the dev
 switch is on */
 void h2_menu_main_menu_update(void);
+/* (cache_files.c) a Halo 2 level's own menu textures let go as its map unloads */
+void h2_menu_map_unloaded(void);
 
 /* (h2_script_text.c) a text drawn on a Halo 2 level's HUD in one of
 Halo 2's own fonts (its index in the font table: 2 the titles' Handel
