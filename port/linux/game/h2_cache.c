@@ -707,7 +707,9 @@ H2_ALIGN static void segment_release(struct h2_cache *cache, struct mcc_segment 
 		poison = getenv("HALO_H2_SEGMENT_POISON") && atoi(getenv("HALO_H2_SEGMENT_POISON"));
 	if (poison && segment->data)
 		memset(segment->data, 0xA5, segment->size ? segment->size : 1);
-	if (cache->segment_free)
+	if (h2_user_block_free(segment->data))
+		;
+	else if (cache->segment_free)
 		cache->segment_free(segment->data, segment->size ? segment->size : 1);
 	else
 		free(segment->data);
@@ -811,6 +813,15 @@ H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long o
 	segment->data = cache->segment_alloc ? cache->segment_alloc(segment->size ? segment->size : 1) : NULL;
 	if (!segment->data)
 		segment->data = malloc(segment->size ? segment->size : 1);
+	/* (neither the window nor the C heap had room - the owner's Vita after
+	03a's make: shared.map's sounds "named no scenario", its index's piece
+	not inflated -: a user RAM block of its own) */
+	if (!segment->data)
+	{
+		segment->data = h2_user_block_alloc(segment->size ? segment->size : 1);
+		platform_log("h2 cache: %s: a piece of %lu KB had no room in the window or the C heap: %s", cache->name,
+			segment->size / 1024, segment->data ? "a user RAM block of its own" : "none in user RAM either");
+	}
 	if (!segment->data)
 	{
 		cache->memory_failed = TRUE;
@@ -2111,8 +2122,10 @@ H2_ALIGN static void *texture_read(
 	unsigned long size,
 	unsigned long *out_size,
 	boolean window,
-	struct h2_cache_texture_options const *options)
+	struct h2_cache_texture_options const *options,
+	unsigned long most)
 {
+	boolean stopped = FALSE;
 	unsigned char *out;
 
 	*out_size = 0;
@@ -2239,6 +2252,20 @@ H2_ALIGN static void *texture_read(
 		}
 		else if (!k.failed)
 			i = 0;
+		/* (its room made once, for the chunks still to come - each inflates
+		to H2_TEXTURE_CHUNK_BYTES at most -, not doubled as they land: a
+		water ripple sheet just over 8 MB asked a derive worker for 16 MB, the
+		owner's Vita had no room) */
+		if (!k.failed && !k.reduce_log2 && !k.capacity && i < chunks)
+		{
+			unsigned long most_bytes = most ? most + k.skip : 0;
+			unsigned long most = (unsigned long)(chunks - i) * H2_TEXTURE_CHUNK_BYTES;
+
+			if (most_bytes && most_bytes > k.skip && most > most_bytes)
+				most = most_bytes;
+			if (most > k.skip && !sink_room(&k, most - k.skip))
+				k.failed = TRUE;
+		}
 		{
 			unsigned char *chunk = NULL, *whole = NULL;
 			unsigned long chunk_capacity = 0;
@@ -2249,6 +2276,13 @@ H2_ALIGN static void *texture_read(
 				unsigned long bytes = (unsigned long)(csize < 0 ? -csize : csize);
 				z_stream stream;
 				boolean read;
+
+				/* (h2_cache_texture_read_most: what was wanted is in) */
+				if (most && k.done >= most)
+				{
+					stopped = TRUE;
+					break;
+				}
 
 				if (bytes > chunk_capacity)
 				{
@@ -2317,7 +2351,7 @@ H2_ALIGN static void *texture_read(
 		free(entry);
 		free(scratch);
 		free(k.sums);
-		if (i < chunks || k.failed || !k.done)
+		if ((i < chunks && !stopped) || k.failed || !k.done)
 		{
 			if (getenv("HALO_H2_TEXTURE_READ_LOG"))
 				platform_log("h2 cache: texture at %08lx (%lu bytes) not read: %ld of %lu chunks, %s, %lu bytes out (skip %lu)", reference, size, i,
@@ -2326,9 +2360,19 @@ H2_ALIGN static void *texture_read(
 				buffer_free(cache, window, k.out);
 			return NULL;
 		}
-		*out_size = k.done;
+		*out_size = most && k.done > most ? most : k.done;
 		return k.out;
 	}
+}
+
+H2_ALIGN void *h2_cache_texture_read_most(
+	struct h2_cache *cache,
+	unsigned long reference,
+	unsigned long size,
+	unsigned long most,
+	unsigned long *out_size)
+{
+	return texture_read(cache, reference, size, out_size, FALSE, NULL, most);
 }
 
 H2_ALIGN void *h2_cache_texture_read(
@@ -2337,7 +2381,7 @@ H2_ALIGN void *h2_cache_texture_read(
 	unsigned long size,
 	unsigned long *out_size)
 {
-	return texture_read(cache, reference, size, out_size, FALSE, NULL);
+	return texture_read(cache, reference, size, out_size, FALSE, NULL, 0);
 }
 
 H2_ALIGN void *h2_cache_texture_read_options(
@@ -2347,7 +2391,7 @@ H2_ALIGN void *h2_cache_texture_read_options(
 	struct h2_cache_texture_options const *options,
 	unsigned long *out_size)
 {
-	return texture_read(cache, reference, size, out_size, FALSE, options);
+	return texture_read(cache, reference, size, out_size, FALSE, options, 0);
 }
 
 H2_ALIGN void *h2_cache_texture_read_window(
@@ -2357,7 +2401,7 @@ H2_ALIGN void *h2_cache_texture_read_window(
 	struct h2_cache_texture_options const *options,
 	unsigned long *out_size)
 {
-	return texture_read(cache, reference, size, out_size, TRUE, options);
+	return texture_read(cache, reference, size, out_size, TRUE, options, 0);
 }
 
 H2_ALIGN short h2_cache_address_source(

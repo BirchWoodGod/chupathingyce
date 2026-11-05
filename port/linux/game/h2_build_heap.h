@@ -82,6 +82,12 @@ it (h2_level.c build_memory_whole). NULL or "": none */
 void h2_build_heap_unit(char const *what);
 char const *h2_build_heap_failed_unit(void);
 
+/* (an MCC cache's inflated piece the window and the C heap had no room
+for, h2_cache.c) a user RAM block of its own; NULL if the system has too
+little free. h2_user_block_free gives one back - FALSE if data is not one */
+void *h2_user_block_alloc(unsigned long size);
+int h2_user_block_free(void *data);
+
 /* whether pointer is in the heap's blocks */
 int h2_build_heap_owns(void const *pointer);
 

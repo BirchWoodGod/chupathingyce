@@ -230,6 +230,15 @@ struct h2_cache_texture_options
 	unsigned long width, height;
 	unsigned long expected;
 };
+/* (as h2_cache_texture_read) its first most bytes alone: the chunks past
+them not inflated, its room theirs (water_maps: a ripple sheet's top
+image of its 16 MB entry) */
+void *h2_cache_texture_read_most(
+	struct h2_cache *cache,
+	unsigned long reference,
+	unsigned long size,
+	unsigned long most,
+	unsigned long *out_size);
 /* (as h2_cache_texture_read, the C heap's - free() -, with the options:
 the lightmap pages, decoded at the atlas's size) */
 void *h2_cache_texture_read_options(

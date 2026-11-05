@@ -657,6 +657,9 @@ struct build
 	unsigned long sidecar_recipe_flags;
 	long sidecar_direct_refused;
 	boolean derived_sidecar;
+	/* (a derived bitmap's making at load, derived_make) the bitmap it makes:
+a maker that makes more than one may leave out what that one does not need */
+	char const *derive_target;
 	/* (a direct level made without its checks - every load's, the compare
 	tools prove the make: no remake-and-compare of a derived bitmap, no sums
 	of the pixels; HALO_H2_DAT_VERIFY=1 or HALO_H2_DIRECT_CHECK=1 brings both
@@ -2847,6 +2850,41 @@ H2_ALIGN static unsigned char *image_pixels_made(struct build *build, long tag, 
 		read32(image + IMAGE_BYTES(build)), size);
 }
 
+/* (water_maps) an uncompressed source's top image alone - its first
+w * h * (2 or 4) bytes, not the whole entry: the ripple sheet's entry is
+16 MB of frames, its top image 128 KB, and the sky dome's 16 MB besides;
+read whole they asked a derive worker for 16 MB at load (the owner's
+Vita: NO ROOM). Another format: image_pixels, the whole */
+H2_ALIGN static unsigned char *image_pixels_top(struct build *build, long tag, unsigned short *w, unsigned short *h,
+	unsigned short *format, unsigned long *size)
+{
+	struct h2_cache_tag t;
+	long count;
+	unsigned long images;
+	unsigned char const *image;
+
+	if (tag == NONE || !h2_cache_is_mcc(build->cache) || !h2_cache_tag_get(build->cache, tag, &t) ||
+		!h2_cache_block(build->cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images) || count < 1 ||
+		!(image = h2_cache_at(build->cache, images, IMAGE_SIZE(build))))
+	{
+		return image_pixels(build, tag, w, h, format, size);
+	}
+	*w = (unsigned short)read16(image + 4);
+	*h = (unsigned short)read16(image + 6);
+	*format = (unsigned short)read16(image + 0xC);
+	if ((*format != 22 && *format != 10 && *format != 11) || !*w || !*h)
+		return image_pixels(build, tag, w, h, format, size);
+	{
+		unsigned char *pixels = h2_cache_texture_read_most(build->cache, read32(image + IMAGE_REFERENCE(build)),
+			read32(image + IMAGE_BYTES(build)), (unsigned long)*w * *h * (*format == 22 ? 2 : 4), size);
+
+		/* (heavy as image_pixels calls it, by the image's size) */
+		if (pixels && (unsigned long)*w * *h * 4 > derived_heavy_bytes())
+			build->making_heavy = TRUE;
+		return pixels;
+	}
+}
+
 /* (cutout_alpha) a Halo 2 map's alpha, each texel 0..255 at its own
 size (A8R8G8B8, DXT3, DXT5: the top level), NULL if none */
 H2_ALIGN static unsigned char *image_alpha(struct build *build, long tag, unsigned short *w, unsigned short *h)
@@ -4279,7 +4317,7 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 				long bitmap = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * i));
 				unsigned short w, h, format;
 				unsigned long size;
-				unsigned char *p = image_pixels(build, bitmap, &w, &h, &format, &size);
+				unsigned char *p = image_pixels_top(build, bitmap, &w, &h, &format, &size);
 
 				if (p && format == 22 && w == h && w >= 16 && !(w & (w - 1)) && size >= (unsigned long)w * h * 2)
 				{
@@ -4435,6 +4473,15 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 		}
 #endif
 	}
+	/* (the ripples made again at load: the reflection, from the sky dome's
+	16 MB top image on Zanzibar, not needed for them - read for them it
+	asked a derive worker for 16 MB, NO ROOM on the owner's Vita) */
+	if (build->derive_target && !strcmp(build->derive_target, "h2\\bitmaps\\water ripples"))
+	{
+		build->water_ripple_bitmap = *ripple + 1;
+		build->water_reflection_bitmap = *reflection + 1;
+		return;
+	}
 	/* the reflection */
 	{
 		enum { FACE = 64 };
@@ -4536,7 +4583,7 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 				reflection_map = NULL;
 			}
 		}
-		dome = image_pixels(build, sky_dome_bitmap_tag(build), &w, &h, &format, &size);
+		dome = image_pixels_top(build, sky_dome_bitmap_tag(build), &w, &h, &format, &size);
 		unsigned char *faces = malloc(6UL * FACE * FACE * 4), *linear = malloc((unsigned long)FACE * FACE * 4);
 		int face;
 
@@ -9288,8 +9335,11 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 			return;
 		}
 		/* (the world read from the map, its first pass: the vertices and
-		the triangles that are not degenerate counted, nothing written) */
-		if (build->world_counting)
+		the triangles that are not degenerate counted, nothing written; and
+		a world-from-map level's make, whose BSPs are stubs - its materials'
+		counts are all it reads of them, the world made at load: 21 MB of
+		03a's first BSP not filled) */
+		if (build->world_counting || (!build->world_loading && world_from_map() && !getenv("HALO_H2_GEOMETRY_KEPT")))
 		{
 			long whole = 0;
 
@@ -16870,6 +16920,7 @@ H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags
 	build->shader_room = DERIVED_SHADERS;
 	build->multiplayer = (flags & DERIVED_MULTIPLAYER) != 0;
 	build->derived_sidecar = (flags & DERIVED_SIDECAR) != 0;
+	build->derive_target = path;
 	/* (a plain one: bitmap_pixels over its description - its pixels from
 	the C heap, or copied there out of the window) */
 	if (kind == _derived_recipe_plain)
