@@ -76,6 +76,17 @@ command scripts) a squad member's order steered: its move */
 void command_actor_orders(
 	long actor_index);
 
+/* (game.c, each tick before the objects update) the dropships flown along
+their paths */
+void command_tick(
+	void);
+
+/* (damage.c, as damage reaches an object) a dropship's hull kept: shot
+down once it has taken enough */
+void command_object_damaged(
+	long object_index,
+	real damage);
+
 /* (hud.c, as the HUD draws) the commander's HUD */
 void command_draw(
 	short local_player_index);

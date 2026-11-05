@@ -91,8 +91,10 @@ Each logs what it did ("command: ...").
 #include "camera/observer.h"
 #include "game/game.h"
 #include "game/players.h"
+#include "hs/object_lists.h"
 #include "input/input.h"
 #include "main/main.h"
+#include "objects/damage.h"
 #include "objects/objects.h"
 #include "objects/object_types.h"
 #include "physics/collisions.h"
@@ -110,6 +112,7 @@ Each logs what it did ("command: ...").
 #include "units/units.h"
 #include "units/unit_definitions.h"
 #include "units/vehicle_definitions.h"
+#include "units/vehicles.h"
 
 #include "command.h"
 #include "forge.h"
@@ -136,6 +139,9 @@ long hud_get_font_index(void);
 unsigned long system_milliseconds(void);
 unsigned long long vita_host_time_us(void);
 char *strtok_r(char *text, char const *separators, char **saved);
+/* (units.c: the campaign scripts' vehicle_load_magic and vehicle_unload) */
+short vehicle_scripting_load_magic(long vehicle_index, char const *seat_name, long object_list_index);
+short vehicle_scripting_unload(long vehicle_index, char const *seat_name);
 
 /* (forge.c, xinput_sdl.c) Forge's flip combo held */
 extern int forge_combo_held;
@@ -268,6 +274,9 @@ struct command_squad
 	/* (alerts) its units' body and shield, summed, last frame */
 	real last_vitality;
 	boolean arrived;
+	/* riding in to its base by dropship (command_flights): not chosen nor
+	ordered until it is down */
+	boolean airborne;
 };
 
 struct command_pad
@@ -1300,7 +1309,7 @@ table's order), the first of them the one dropped into and logged */
 static boolean command_squad_mine(
 	struct command_squad const *squad)
 {
-	return squad->used && squad->side == _command_side_red && command_squad_living(squad) > 0;
+	return squad->used && squad->side == _command_side_red && !squad->airborne && command_squad_living(squad) > 0;
 }
 
 static void command_selection_set(
@@ -2044,7 +2053,9 @@ static void command_squads_free_dead(
 	{
 		struct command_squad *squad = &command_globals.squads[squad_index];
 
-		if (squad->used && !command_squad_living(squad))
+		/* (one in the air waits for its ship: its members without a seat
+		come at the drop, a ship shot down lets it go) */
+		if (squad->used && !squad->airborne && !command_squad_living(squad))
 		{
 			platform_log("command: squad %d (%s) lost", squad->number, command_side_names[squad->side]);
 			command_globals.selection &= ~(1UL << squad_index);
@@ -2118,26 +2129,13 @@ static boolean command_rally_point(
 	return TRUE;
 }
 
-static void command_wave_send(
-	short side)
+/* a wave's squad at its base (made there, or down from its ship): its
+first order */
+static void command_wave_landed(
+	struct command_squad *squad)
 {
-	struct command_squad *squad;
-	real_point3d base;
-	short kind = (short)(command_globals.waves % COMMAND_WAVE_KINDS);
-
-	if (!command_rally_point(side, &base))
-		return;
-	if (command_ai_alive() + COMMAND_SQUAD_SIZE > COMMAND_AI_MAXIMUM)
-	{
-		platform_log("command: wave: the %s's squad waits for room (%d of %d AI alive)", command_side_names[side],
-			command_ai_alive(), COMMAND_AI_MAXIMUM);
-		return;
-	}
-	squad = command_squad_spawn(side, 1, command_waves[kind], &base);
-	if (!squad)
-		return;
 	/* (blue's - the side no one commands yet - advance on red's base) */
-	if (side == _command_side_blue)
+	if (squad->side == _command_side_blue)
 	{
 		real_point3d target;
 
@@ -2148,6 +2146,34 @@ static void command_wave_send(
 	{
 		command_notice(T("Squad %d has arrived"), squad->number);
 	}
+}
+
+static boolean command_flight_send(short side, char const *composition);
+
+/* a side's wave: its squad at its base at the game's start, later by air
+(command_flight_send) */
+static void command_wave_send(
+	short side,
+	short kind)
+{
+	struct command_squad *squad;
+	real_point3d base;
+
+	if (!command_rally_point(side, &base))
+		return;
+	if (command_ai_alive() + COMMAND_SQUAD_SIZE > COMMAND_AI_MAXIMUM)
+	{
+		platform_log("command: wave: the %s's squad waits for room (%d of %d AI alive)", command_side_names[side],
+			command_ai_alive(), COMMAND_AI_MAXIMUM);
+		return;
+	}
+	kind = (short)(kind % COMMAND_WAVE_KINDS);
+	if (command_globals.waves > 0 && command_flight_send(side, command_waves[kind]))
+		return;
+	squad = command_squad_spawn(side, 1, command_waves[kind], &base);
+	if (!squad)
+		return;
+	command_wave_landed(squad);
 }
 
 /* a base's Shade's spot: on its roof's edge before its flag stand, toward
@@ -2317,11 +2343,974 @@ static void command_shades_update(
 	}
 }
 
+/* ---- reinforcements by air (the owner's step 3; the spec's section 6): a
+wave's squad flies in to its base's landing spot in the ship its species
+rides in the campaign - marines in the Pelican, the Covenant in their
+dropship, for either side -, along its base's fixed path: in from far behind
+the base and high over it, down to a hover over the landing spot, the squad
+out of its seats (the campaign's own seats and their exit animations, as its
+scripts' vehicle_load_magic and vehicle_unload), then back out the way it
+came. The ship is not flown by the AI: command_tick sets it on its path
+each tick (its position, facing and velocity), as a recording moves its
+unit, its own physics' lift turned off (vehicle_hover). Shot down before
+the drop, its squad dies with it, and the wreck falls as the physics has
+it.
+
+The path is marker data per base (struct command_path: the landing spot and
+the points in), derived from the map's own bases for now - the landing spot
+the base's rally point, the cruise height over the highest ground under the
+way in - until the Command setup's Forge markers place them (section 3) */
+
+enum
+{
+	_command_ship_pelican = 0,
+	_command_ship_dropship,
+	NUMBER_OF_COMMAND_SHIPS
+};
+
+static char const *const command_ship_tags[NUMBER_OF_COMMAND_SHIPS] = { "pelican\\pelican", "c_dropship\\c_dropship" };
+/* (the riders' seats, as the campaign's scripts name them) */
+static char const *const command_ship_seats[NUMBER_OF_COMMAND_SHIPS] = { "rider", "passenger" };
+/* (the HUD's notices: whole lines, each ship's own - a language's words
+agree with the ship's) */
+static char const *const command_ship_inbound[NUMBER_OF_COMMAND_SHIPS] =
+{
+	N_("Squad %d inbound by Pelican"), N_("Squad %d inbound by dropship"),
+};
+static char const *const command_ship_lost[NUMBER_OF_COMMAND_SHIPS] =
+{
+	N_("Squad %d lost: its Pelican was shot down"), N_("Squad %d lost: its dropship was shot down"),
+};
+static char const *const command_ship_enemy_down[NUMBER_OF_COMMAND_SHIPS] =
+{
+	N_("Enemy Pelican shot down"), N_("Enemy dropship shot down"),
+};
+static char const *const command_ship_log_names[NUMBER_OF_COMMAND_SHIPS] = { "Pelican", "Covenant dropship" };
+/* the riders' feet this high over the landing spot as they get out (the
+Pelican's out of its ramp, the dropship's down from its bays) */
+static real const command_ship_drop[NUMBER_OF_COMMAND_SHIPS] = { 0.6f, 1.4f };
+
+enum
+{
+	_command_flight_none = 0,
+	/* along the path's points to over the landing spot */
+	_command_flight_in,
+	/* down to the hover */
+	_command_flight_descend,
+	/* the squad getting out */
+	_command_flight_hover,
+	/* back up over the landing spot, turning for home */
+	_command_flight_climb,
+	/* back along the path, deleted at its end */
+	_command_flight_out,
+	/* shot down: the wreck the physics', deleted in a while */
+	_command_flight_down,
+	NUMBER_OF_COMMAND_FLIGHT_STATES
+};
+
+static char const *const command_flight_log_names[NUMBER_OF_COMMAND_FLIGHT_STATES] =
+{
+	"none", "in", "descend", "hover", "climb", "out", "down",
+};
+
+#define COMMAND_FLIGHTS 6
+#define COMMAND_PATH_POINTS 3
+/* the way in: its average speed, how fast down and up at the landing spot,
+how fast it turns */
+#define COMMAND_SHIP_SPEED 15.f
+#define COMMAND_SHIP_VERTICAL_SPEED 3.5f
+#define COMMAND_SHIP_TURN_RATE (80.f * _pi / 180.f)
+/* the path: its first point this far behind the base, the descent from this
+high over the landing spot, the cruise this far over the highest ground
+under the way */
+#define COMMAND_PATH_BACK 50.f
+#define COMMAND_PATH_APPROACH 12.f
+#define COMMAND_PATH_CLEARANCE 10.f
+#define COMMAND_PATH_SAMPLES 12
+/* the landing spot this far to the side of the base's rally point (where its
+first squad and the commander's Spartan stand): flat ground, open sky */
+#define COMMAND_LANDING_ASIDE 11.f
+/* a squad down walks out this far from under its ship, toward the field */
+#define COMMAND_MUSTER_DISTANCE 7.f
+/* the hover: at least this long, at most this long (riders still in are put
+out), the riders' unload asked again this often */
+#define COMMAND_HOVER_MINIMUM_TICKS (3 * TICKS_PER_SECOND)
+#define COMMAND_HOVER_MAXIMUM_TICKS (8 * TICKS_PER_SECOND)
+#define COMMAND_UNLOAD_RETRY_TICKS (TICKS_PER_SECOND / 2)
+/* the hulls (damage as object_cause_damage counts it, before a body's
+material and vitality: a rocket's blast on the ship about 310) - the
+Pelican down in four rockets, the dropship in five */
+#define COMMAND_PELICAN_HULL 1200.f
+#define COMMAND_DROPSHIP_HULL 1500.f
+/* a wreck deleted this long after it was shot down */
+#define COMMAND_WRECK_TICKS (20 * TICKS_PER_SECOND)
+
+/* a base's landing spot and its way in (the spec's markers) */
+struct command_path
+{
+	boolean valid;
+	real_point3d landing;
+	/* where a squad down goes, out from under its ship: toward the field */
+	real_point3d muster;
+	/* in: far behind the base, over the base, over the landing spot; out the
+	same backwards */
+	real_point3d points[COMMAND_PATH_POINTS];
+	real length;
+};
+
+struct command_flight
+{
+	boolean used;
+	short side;
+	short ship;
+	long vehicle_index;
+	/* its squad (the table's index), NONE once it is down */
+	short squad_index;
+	short state;
+	long state_time;
+	long state_ticks;
+	real_point3d hover;
+	real yaw;
+	/* the yaw last set and its tick (command_tick) */
+	long last_tick;
+	long last_unload_time;
+	/* (a member that took no seat: made under the hover as the others get
+	out) */
+	long pending_variants[COMMAND_SQUAD_SIZE];
+	short number;
+	/* the damage it has taken (command_object_damaged), and whether that has
+	killed it */
+	real damage;
+	boolean killed;
+	/* (shot down) the wreck's fall: its velocity, its roll, on the ground */
+	real_vector3d crash_velocity;
+	real crash_roll;
+	boolean crash_landed;
+};
+
+/* each ship's hull: the damage that shoots it down (its tags give it no
+vitality: the campaign's ships cannot be hurt) */
+static real const command_ship_hull[NUMBER_OF_COMMAND_SHIPS] = { COMMAND_PELICAN_HULL, COMMAND_DROPSHIP_HULL };
+
+static struct command_path command_paths[NUMBER_OF_COMMAND_SIDES];
+static struct command_flight command_flights[COMMAND_FLIGHTS];
+
+/* the highest ground under a point's x y (a cliff's top over the canyon's
+floor), FALSE if none */
+static boolean command_ground_highest(
+	real_point3d const *point,
+	real_point3d *ground)
+{
+	struct collision_result collision;
+	real_point3d start = *point;
+	real_vector3d down = { 0.f, 0.f, -400.f };
+
+	start.z += 200.f;
+	if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+			&start, &down, NONE, &collision))
+	{
+		*ground = collision.point;
+		return TRUE;
+	}
+	return command_ground_top(point, ground);
+}
+
+/* how high the level's sky stands over a point on its ground (the level's
+ceiling: the ship kept under it), a long way if nothing is met */
+static real command_ceiling(
+	real_point3d const *ground)
+{
+	struct collision_result collision;
+	real_point3d start = *ground;
+	real_vector3d up = { 0.f, 0.f, 300.f };
+
+	start.z += 1.f;
+	if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_back_facing_surfaces_bit) |
+			FLAG(_collision_test_front_facing_surfaces_bit), &start, &up, NONE, &collision))
+	{
+		return collision.point.z;
+	}
+	return ground->z + 300.f;
+}
+
+/* a point along a path's points (Catmull-Rom through them), fraction of its
+length along */
+static void command_path_at(
+	real_point3d const *points,
+	short count,
+	real fraction,
+	real_point3d *out)
+{
+	real lengths[COMMAND_PATH_POINTS];
+	real total = 0.f;
+	real along;
+	short segment;
+	real t;
+	real_point3d const *p0, *p1, *p2, *p3;
+
+	for (segment = 0; segment < count - 1; segment++)
+	{
+		lengths[segment] = distance3d(&points[segment], &points[segment + 1]);
+		total += lengths[segment];
+	}
+	along = PIN(fraction, 0.f, 1.f) * total;
+	for (segment = 0; segment < count - 2 && along > lengths[segment]; segment++)
+		along -= lengths[segment];
+	t = lengths[segment] > 0.f ? PIN(along / lengths[segment], 0.f, 1.f) : 1.f;
+	p0 = &points[segment > 0 ? segment - 1 : 0];
+	p1 = &points[segment];
+	p2 = &points[segment + 1];
+	p3 = &points[segment + 2 < count ? segment + 2 : count - 1];
+#define COMMAND_CATMULL(c) (0.5f * (2.f * p1->c + (-p0->c + p2->c) * t + (2.f * p0->c - 5.f * p1->c + 4.f * p2->c - p3->c) * t * t + \
+	(-p0->c + 3.f * p1->c - 3.f * p2->c + p3->c) * t * t * t))
+	out->x = COMMAND_CATMULL(x);
+	out->y = COMMAND_CATMULL(y);
+	out->z = COMMAND_CATMULL(z);
+#undef COMMAND_CATMULL
+}
+
+/* a base's landing spot (its rally point) and the way in to it: from far
+behind the base, over it, to over the landing spot; the cruise over the
+highest ground under the way and under the level's sky */
+static void command_path_build(
+	short side)
+{
+	struct command_path *path = &command_paths[side];
+	real_point3d base, other, ground;
+	real dx, dy, length;
+	real highest;
+	real ceiling = 1e30f;
+	real cruise;
+	real back;
+	short point, sample;
+
+	path->valid = FALSE;
+	if (!command_rally_point(side, &path->landing) || !command_base_point(side, &base) ||
+		!command_base_point(side == _command_side_red ? _command_side_blue : _command_side_red, &other))
+	{
+		platform_log("command: path: %s's base has no landing spot", command_side_names[side]);
+		return;
+	}
+	dx = other.x - base.x;
+	dy = other.y - base.y;
+	length = (real)sqrt(dx * dx + dy * dy);
+	if (length < 1.f)
+		return;
+	dx /= length;
+	dy /= length;
+	/* (to one side of the rally point: ground about as high, nothing over
+	it) */
+	{
+		real_point3d rally = path->landing;
+		static real const asides[] = { COMMAND_LANDING_ASIDE, -COMMAND_LANDING_ASIDE, 1.4f * COMMAND_LANDING_ASIDE,
+			-1.4f * COMMAND_LANDING_ASIDE };
+		short aside;
+
+		for (aside = 0; aside < (short)NUMBEROF(asides); aside++)
+		{
+			real_point3d at = rally;
+
+			at.x -= dy * asides[aside];
+			at.y += dx * asides[aside];
+			if (command_ground(&at, &ground, NULL) && fabs(ground.z - rally.z) < 1.5f &&
+				command_ceiling(&ground) > ground.z + 2.f * COMMAND_PATH_APPROACH)
+			{
+				path->landing = ground;
+				break;
+			}
+		}
+	}
+	path->muster = path->landing;
+	path->muster.x += dx * COMMAND_MUSTER_DISTANCE;
+	path->muster.y += dy * COMMAND_MUSTER_DISTANCE;
+	if (command_ground(&path->muster, &ground, NULL))
+		path->muster = ground;
+	/* (the first point over the level's ground: nearer the base where the
+	map ends sooner) */
+	for (back = COMMAND_PATH_BACK; back > 10.f; back -= 10.f)
+	{
+		path->points[0] = base;
+		path->points[0].x -= dx * back;
+		path->points[0].y -= dy * back;
+		if (command_ground_highest(&path->points[0], &ground))
+			break;
+	}
+	path->points[1] = base;
+	path->points[2] = path->landing;
+	highest = path->landing.z;
+	for (point = 0; point < COMMAND_PATH_POINTS - 1; point++)
+	{
+		for (sample = 0; sample <= COMMAND_PATH_SAMPLES; sample++)
+		{
+			real f = (real)sample / (real)COMMAND_PATH_SAMPLES;
+			real_point3d at;
+
+			at.x = path->points[point].x + (path->points[point + 1].x - path->points[point].x) * f;
+			at.y = path->points[point].y + (path->points[point + 1].y - path->points[point].y) * f;
+			at.z = path->landing.z;
+			if (command_ground_highest(&at, &ground))
+			{
+				highest = MAX(highest, ground.z);
+				ceiling = MIN(ceiling, command_ceiling(&ground));
+			}
+		}
+	}
+	cruise = MAX(highest + COMMAND_PATH_CLEARANCE, path->landing.z + COMMAND_PATH_APPROACH);
+	if (cruise > ceiling - 4.f)
+		cruise = MAX(ceiling - 4.f, path->landing.z + COMMAND_PATH_APPROACH);
+	path->points[0].z = cruise;
+	path->points[1].z = cruise;
+	path->points[2].z = path->landing.z + COMMAND_PATH_APPROACH;
+	path->length = 0.f;
+	for (point = 0; point < COMMAND_PATH_POINTS - 1; point++)
+		path->length += distance3d(&path->points[point], &path->points[point + 1]);
+	path->valid = TRUE;
+	platform_log("command: path: %s lands at %.2f %.2f %.2f, in from %.2f %.2f %.2f (%.0f wu behind its base) over %.2f %.2f "
+		"at %.1f (the highest ground %.1f, the sky %.1f), %.0f wu", command_side_names[side], path->landing.x,
+		path->landing.y, path->landing.z, path->points[0].x, path->points[0].y, path->points[0].z, back, path->points[1].x,
+		path->points[1].y, cruise, highest, ceiling < 1e29f ? ceiling : -1.f, path->length);
+}
+
+/* how long a flight's state lasts (ticks) */
+static long command_flight_ticks(
+	struct command_flight const *flight,
+	short state)
+{
+	struct command_path const *path = &command_paths[flight->side];
+	real seconds = 0.f;
+
+	switch (state)
+	{
+	case _command_flight_in:
+	case _command_flight_out:
+		/* (eased: twice the average speed at the far end) */
+		seconds = 1.4f * path->length / COMMAND_SHIP_SPEED;
+		break;
+	case _command_flight_descend:
+	case _command_flight_climb:
+		seconds = 0.5f + (real)fabs(path->points[COMMAND_PATH_POINTS - 1].z - flight->hover.z) / COMMAND_SHIP_VERTICAL_SPEED;
+		break;
+	case _command_flight_down:
+		return COMMAND_WRECK_TICKS;
+	default:
+		return 0x7fffffff;
+	}
+	return (long)(seconds * (real)TICKS_PER_SECOND) + 1;
+}
+
+static void command_flight_state(
+	struct command_flight *flight,
+	short state)
+{
+	flight->state = state;
+	flight->state_time = game_time_get();
+	flight->state_ticks = command_flight_ticks(flight, state);
+	platform_log("command: flight %d (%s, %s's squad %d): %s at tick %ld, %.1f s", (int)(flight - command_flights) + 1,
+		command_ship_log_names[flight->ship], command_side_names[flight->side], flight->number,
+		command_flight_log_names[state], (long)game_time_get(),
+		flight->state_ticks < 0x7fffffff ? (real)flight->state_ticks / (real)TICKS_PER_SECOND : -1.f);
+}
+
+/* where a flight's ship is, ticks into its state */
+static void command_flight_position(
+	struct command_flight const *flight,
+	real ticks,
+	real_point3d *position)
+{
+	struct command_path const *path = &command_paths[flight->side];
+	real_point3d const *over = &path->points[COMMAND_PATH_POINTS - 1];
+	real u = flight->state_ticks > 0 ? PIN(ticks / (real)flight->state_ticks, 0.f, 1.f) : 1.f;
+	real smooth = u * u * (3.f - 2.f * u);
+
+	switch (flight->state)
+	{
+	case _command_flight_in:
+		/* (slowing to a stop over the landing spot) */
+		command_path_at(path->points, COMMAND_PATH_POINTS, u * (2.f - u), position);
+		break;
+	case _command_flight_descend:
+		*position = *over;
+		position->z = over->z + (flight->hover.z - over->z) * smooth;
+		break;
+	case _command_flight_climb:
+		*position = *over;
+		position->z = flight->hover.z + (over->z - flight->hover.z) * smooth;
+		break;
+	case _command_flight_out:
+	{
+		real_point3d backwards[COMMAND_PATH_POINTS];
+		short point;
+
+		for (point = 0; point < COMMAND_PATH_POINTS; point++)
+			backwards[point] = path->points[COMMAND_PATH_POINTS - 1 - point];
+		/* (from a stop, faster as it goes) */
+		command_path_at(backwards, COMMAND_PATH_POINTS, u * u, position);
+		break;
+	}
+	default:
+		*position = flight->hover;
+		break;
+	}
+}
+
+/* the ship's riders still in it */
+static short command_flight_riders(
+	struct command_flight const *flight)
+{
+	struct command_squad const *squad;
+	short index;
+	short riders = 0;
+
+	if (flight->squad_index == NONE)
+		return 0;
+	squad = &command_globals.squads[flight->squad_index];
+	for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+	{
+		struct unit_datum *unit = command_living_unit(squad->units[index]);
+
+		if (unit && unit->object.parent_object_index == flight->vehicle_index)
+			riders++;
+	}
+	return riders;
+}
+
+/* the lowest rider's height under the ship (its seats', as they sit), 0 if
+none */
+static real command_flight_rider_depth(
+	struct command_flight const *flight)
+{
+	struct command_squad const *squad = &command_globals.squads[flight->squad_index];
+	real_point3d ship;
+	real depth = 0.f;
+	boolean any = FALSE;
+	short index;
+
+	object_get_origin(flight->vehicle_index, &ship);
+	for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+	{
+		struct unit_datum *unit = command_living_unit(squad->units[index]);
+		real_point3d origin;
+
+		if (!unit || unit->object.parent_object_index != flight->vehicle_index)
+			continue;
+		object_get_origin(squad->units[index], &origin);
+		if (!any || ship.z - origin.z > depth)
+			depth = ship.z - origin.z;
+		any = TRUE;
+	}
+	return depth;
+}
+
+/* a squad's ship: marines ride the Pelican, the Covenant their dropship
+(by the leader's actor variant: the campaign's species) */
+static short command_squad_ship(
+	struct command_squad const *squad)
+{
+	char const *name = tag_get_name(squad->actor_variant_index);
+
+	return name && strstr(name, "marine") ? _command_ship_pelican : _command_ship_dropship;
+}
+
+/* a wave's squad sent in by air: its ship made far out on its base's path,
+the squad made and seated in it. FALSE if it could not fly (the caller makes
+the squad at its base) */
+static boolean command_flight_send(
+	short side,
+	char const *composition)
+{
+	struct command_path const *path = &command_paths[side];
+	struct command_flight *flight = NULL;
+	struct command_squad *squad;
+	struct object_placement_data placement;
+	long tag_index;
+	long list_index;
+	short index;
+	short seated;
+	short ship;
+	real_vector3d forward;
+
+	if (!path->valid)
+		return FALSE;
+	for (index = 0; index < COMMAND_FLIGHTS; index++)
+	{
+		if (!command_flights[index].used)
+		{
+			flight = &command_flights[index];
+			break;
+		}
+	}
+	if (!flight)
+	{
+		platform_log("command: flight: every ship is flying (%d)", COMMAND_FLIGHTS);
+		return FALSE;
+	}
+	/* (the squad made at its landing spot - its places there -, then seated
+	at once, unseen) */
+	squad = command_squad_spawn(side, 1, composition, &path->landing);
+	if (!squad)
+		return FALSE;
+	ship = command_squad_ship(squad);
+	tag_index = command_vehicle_tag_find(command_ship_tags[ship]);
+	csmemset(flight, 0, sizeof(*flight));
+	flight->side = side;
+	flight->ship = ship;
+	flight->squad_index = (short)(squad - command_globals.squads);
+	flight->number = squad->number;
+	flight->vehicle_index = NONE;
+	for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+		flight->pending_variants[index] = NONE;
+	if (tag_index != NONE)
+	{
+		vector_from_points3d(&path->points[0], &path->points[1], &forward);
+		forward.k = 0.f;
+		if (normalize3d(&forward) == 0.f)
+		{
+			forward.i = 1.f;
+			forward.j = 0.f;
+		}
+		object_placement_data_new(&placement, tag_index, NONE);
+		SET_FLAG(placement.flags, _new_object_never_automatically_delete_bit, TRUE);
+		placement.position = path->points[0];
+		placement.forward = forward;
+		forge_placing_exact = 1;
+		flight->vehicle_index = object_new(&placement);
+		forge_placing_exact = 0;
+	}
+	if (flight->vehicle_index == NONE)
+	{
+		platform_log("command: flight: no %s (%s) made at %.2f %.2f %.2f: squad %d at its base", command_ship_log_names[ship],
+			tag_index != NONE ? tag_get_name(tag_index) : "not in the map's tags", path->points[0].x, path->points[0].y,
+			path->points[0].z, squad->number);
+		command_wave_landed(squad);
+		return TRUE;
+	}
+	flight->used = TRUE;
+	flight->yaw = (real)atan2(forward.j, forward.i);
+	flight->last_tick = NONE;
+	object_try_and_get(flight->vehicle_index)->object.owner_team_index = command_side_team(side);
+	/* (its lift off: command_tick holds it on its path; no player gets in
+	it - its seats are its riders') */
+	vehicle_hover(flight->vehicle_index, TRUE);
+	unit_set_enterable_by_player(flight->vehicle_index, FALSE);
+	/* (seated as the campaign's scripts seat a dropship's riders) */
+	list_index = object_list_new();
+	if (list_index != NONE)
+	{
+		for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+		{
+			if (command_living_unit(squad->units[index]))
+				object_list_add(list_index, squad->units[index]);
+		}
+		vehicle_scripting_load_magic(flight->vehicle_index, command_ship_seats[ship], list_index);
+		object_list_delete(list_index);
+	}
+	seated = 0;
+	for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+	{
+		struct unit_datum *unit = command_living_unit(squad->units[index]);
+
+		if (!unit)
+			continue;
+		if (unit->object.parent_object_index == flight->vehicle_index)
+		{
+			seated++;
+			continue;
+		}
+		/* (no seat for it: made under the hover as the others get out) */
+		platform_log("command: flight: squad %d's unit %d (%s) takes no seat of the %s: it comes at the drop",
+			squad->number, index + 1, tag_get_name(squad->member_variants[index]), command_ship_log_names[ship]);
+		flight->pending_variants[index] = squad->member_variants[index];
+		object_delete(squad->units[index]);
+		squad->units[index] = NONE;
+	}
+	squad->airborne = TRUE;
+	squad->order = _command_order_none;
+	/* (not chosen while it flies) */
+	if (command_globals.selection & (1UL << flight->squad_index))
+		command_selection_set(command_globals.selection & ~(1UL << flight->squad_index), "with a squad in the air");
+	command_flight_state(flight, _command_flight_in);
+	platform_log("command: flight %d: a %s (%lx) brings %s's squad %d (%s, %d seated) in from %.2f %.2f %.2f",
+		(int)(flight - command_flights) + 1, command_ship_log_names[ship], (unsigned long)flight->vehicle_index,
+		command_side_names[side], squad->number, squad->name, seated, path->points[0].x, path->points[0].y,
+		path->points[0].z);
+	if (side == _command_side_red)
+		command_notice(T(command_ship_inbound[ship]), squad->number);
+	return TRUE;
+}
+
+/* the squad down: its members not seated made under the hover, its order */
+static void command_flight_release(
+	struct command_flight *flight)
+{
+	struct command_squad *squad;
+	short index;
+
+	if (flight->squad_index == NONE)
+		return;
+	squad = &command_globals.squads[flight->squad_index];
+	flight->squad_index = NONE;
+	if (!squad->used)
+		return;
+	for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+	{
+		struct unit_datum *unit;
+
+		if (flight->pending_variants[index] != NONE)
+		{
+			real_point3d place = squad->places[index];
+
+			place.z += 0.5f;
+			squad->units[index] = command_unit_spawn(flight->pending_variants[index], squad->side, &place,
+				flight->yaw + _pi);
+			flight->pending_variants[index] = NONE;
+			continue;
+		}
+		/* (one still in: put out where it sits) */
+		unit = command_living_unit(squad->units[index]);
+		if (unit && unit->object.parent_object_index == flight->vehicle_index)
+		{
+			platform_log("command: flight %d: squad %d's unit %d put out (its exit did not play)",
+				(int)(flight - command_flights) + 1, squad->number, index + 1);
+			unit_exit_seat_end(squad->units[index]);
+		}
+	}
+	ai_update_team_status();
+	squad->airborne = FALSE;
+	/* (out from under its ship, toward the field; there it holds) */
+	command_squad_order(squad, _command_order_move, &command_paths[squad->side].muster, NONE, NONE);
+	command_wave_landed(squad);
+}
+
+static void command_flight_crash_begin(struct command_flight *flight);
+
+/* (each frame) the flights' states: down, out, back, shot down */
+static void command_flights_update(
+	void)
+{
+	short index;
+
+	for (index = 0; index < COMMAND_FLIGHTS; index++)
+	{
+		struct command_flight *flight = &command_flights[index];
+		struct object_datum *ship;
+		long elapsed;
+
+		if (!flight->used)
+			continue;
+		ship = object_try_and_get(flight->vehicle_index);
+		elapsed = game_time_get() - flight->state_time;
+		/* (shot down: its riders still in die with it) */
+		if (flight->state != _command_flight_down && (!ship || TEST_FLAG(ship->object.damage_flags, _object_dead_bit)))
+		{
+			short riders = command_flight_riders(flight);
+
+			platform_log("command: flight %d: the %s is shot down (%s), %d of squad %d still in it",
+				index + 1, command_ship_log_names[flight->ship], ship ? "destroyed" : "gone", riders, flight->number);
+			if (flight->squad_index != NONE)
+			{
+				struct command_squad *squad = &command_globals.squads[flight->squad_index];
+				short member;
+
+				for (member = 0; member < COMMAND_SQUAD_SIZE; member++)
+				{
+					struct unit_datum *unit = command_living_unit(squad->units[member]);
+
+					if (unit && unit->object.parent_object_index == flight->vehicle_index)
+						unit_kill(squad->units[member]);
+					flight->pending_variants[member] = NONE;
+				}
+				squad->airborne = FALSE;
+				flight->squad_index = NONE;
+				if (flight->side == _command_side_red)
+					command_notice(T(command_ship_lost[flight->ship]), flight->number);
+				else
+					command_notice("%s", T(command_ship_enemy_down[flight->ship]));
+			}
+			if (!ship)
+			{
+				flight->used = FALSE;
+				continue;
+			}
+			if (!flight->killed)
+				command_flight_crash_begin(flight);
+			command_flight_state(flight, _command_flight_down);
+			continue;
+		}
+		switch (flight->state)
+		{
+		case _command_flight_in:
+			if (elapsed >= flight->state_ticks)
+			{
+				struct command_path const *path = &command_paths[flight->side];
+
+				/* (the hover: the lowest rider's feet the ship's drop over the
+				landing spot) */
+				flight->hover = path->points[COMMAND_PATH_POINTS - 1];
+				flight->hover.z = path->landing.z + command_ship_drop[flight->ship] + command_flight_rider_depth(flight);
+				command_flight_state(flight, _command_flight_descend);
+			}
+			break;
+		case _command_flight_descend:
+			if (elapsed >= flight->state_ticks)
+			{
+				command_flight_state(flight, _command_flight_hover);
+				flight->last_unload_time = game_time_get() - COMMAND_UNLOAD_RETRY_TICKS;
+			}
+			break;
+		case _command_flight_hover:
+		{
+			short riders = command_flight_riders(flight);
+
+			if (riders && game_time_get() - flight->last_unload_time >= COMMAND_UNLOAD_RETRY_TICKS)
+			{
+				short out = vehicle_scripting_unload(flight->vehicle_index, command_ship_seats[flight->ship]);
+
+				flight->last_unload_time = game_time_get();
+				if (out)
+					platform_log("command: flight %d: %d of squad %d getting out", index + 1, out, flight->number);
+			}
+			if ((!riders && elapsed >= COMMAND_HOVER_MINIMUM_TICKS) || elapsed >= COMMAND_HOVER_MAXIMUM_TICKS)
+			{
+				command_flight_release(flight);
+				command_flight_state(flight, _command_flight_climb);
+			}
+			break;
+		}
+		case _command_flight_climb:
+			if (elapsed >= flight->state_ticks)
+				command_flight_state(flight, _command_flight_out);
+			break;
+		case _command_flight_out:
+		case _command_flight_down:
+			if (elapsed >= flight->state_ticks)
+			{
+				platform_log("command: flight %d: the %s %s", index + 1, command_ship_log_names[flight->ship],
+					flight->state == _command_flight_out ? "is gone" : "wreck cleared");
+				object_delete(flight->vehicle_index);
+				flight->used = FALSE;
+			}
+			break;
+		}
+	}
+}
+
+/* (physics.c: a tick's gravity, wu a tick a tick) */
+extern real global_gravity;
+
+/* the wreck's fall shot down begun: on as it was going (the campaign's ships
+have no physics of their own against the level: it would fall through it) */
+static void command_flight_crash_begin(
+	struct command_flight *flight)
+{
+	struct object_datum *ship = object_try_and_get(flight->vehicle_index);
+
+	flight->killed = TRUE;
+	flight->crash_landed = FALSE;
+	flight->crash_roll = 0.f;
+	flight->crash_velocity = ship ? ship->object.translational_velocity : *global_zero_vector3d;
+}
+
+/* (the tick) a wreck falling, rolling, until it meets the level */
+static void command_flight_crash_tick(
+	struct command_flight *flight)
+{
+	struct object_datum *ship = object_try_and_get(flight->vehicle_index);
+	real seconds = 1.f / (real)TICKS_PER_SECOND;
+	real_point3d position, next;
+	real_vector3d forward, up, step;
+	struct collision_result collision;
+
+	if (!ship)
+		return;
+	object_get_origin(flight->vehicle_index, &position);
+	if (!flight->crash_landed)
+	{
+		flight->crash_velocity.k -= global_gravity * (real)TICKS_PER_SECOND;
+		flight->crash_roll = MIN(flight->crash_roll + 0.9f * seconds, 0.6f);
+		step.i = flight->crash_velocity.i * seconds;
+		step.j = flight->crash_velocity.j * seconds;
+		step.k = flight->crash_velocity.k * seconds - 1.f;
+		/* (the hull's belly about a wu under its origin: the ray reaches it) */
+		if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+				&position, &step, NONE, &collision))
+		{
+			next = collision.point;
+			next.z += 1.f;
+			flight->crash_landed = TRUE;
+			flight->crash_velocity = *global_zero_vector3d;
+			platform_log("command: flight %d: the %s wreck comes down at %.2f %.2f %.2f", (int)(flight - command_flights) + 1,
+				command_ship_log_names[flight->ship], next.x, next.y, next.z);
+		}
+		else
+		{
+			next.x = position.x + step.i;
+			next.y = position.y + step.j;
+			next.z = position.z + step.k + 1.f;
+		}
+	}
+	else
+		next = position;
+	forward.i = (real)cos(flight->yaw);
+	forward.j = (real)sin(flight->yaw);
+	forward.k = flight->crash_landed ? -0.15f : -0.35f * flight->crash_roll;
+	normalize3d(&forward);
+	/* (rolled about its nose) */
+	up.i = (real)sin(flight->yaw) * (real)sin(flight->crash_roll);
+	up.j = -(real)cos(flight->yaw) * (real)sin(flight->crash_roll);
+	up.k = (real)cos(flight->crash_roll);
+	{
+		real along = dot_product3d(&up, &forward);
+
+		up.i -= forward.i * along;
+		up.j -= forward.j * along;
+		up.k -= forward.k * along;
+		normalize3d(&up);
+	}
+	object_set_position(flight->vehicle_index, &next, &forward, &up);
+	ship = object_get(flight->vehicle_index);
+	ship->object.translational_velocity = flight->crash_velocity;
+	ship->object.angular_velocity = *global_zero_vector3d;
+}
+
+/* (the tick) every ship flying on its path */
+static void command_flights_tick(
+	void)
+{
+	short index;
+
+	for (index = 0; index < COMMAND_FLIGHTS; index++)
+	{
+		struct command_flight *flight = &command_flights[index];
+		struct object_datum *ship;
+		real ticks;
+		real_point3d position, next;
+		real_vector3d velocity;
+		real_vector3d forward;
+		real_vector3d up = { 0.f, 0.f, 1.f };
+		real horizontal;
+		real target_yaw;
+		real turn;
+
+		if (!flight->used)
+			continue;
+		if (flight->state == _command_flight_down || flight->killed)
+		{
+			command_flight_crash_tick(flight);
+			continue;
+		}
+		ship = object_try_and_get(flight->vehicle_index);
+		if (!ship || TEST_FLAG(ship->object.damage_flags, _object_dead_bit))
+			continue;
+		ticks = (real)(game_time_get() - flight->state_time);
+		command_flight_position(flight, ticks, &position);
+		command_flight_position(flight, ticks + 1.f, &next);
+		velocity.i = (next.x - position.x) * (real)TICKS_PER_SECOND;
+		velocity.j = (next.y - position.y) * (real)TICKS_PER_SECOND;
+		velocity.k = (next.z - position.z) * (real)TICKS_PER_SECOND;
+		/* (its nose where it goes; still, as it was; climbing out, turning
+		for home) */
+		target_yaw = flight->yaw;
+		horizontal = (real)sqrt(velocity.i * velocity.i + velocity.j * velocity.j);
+		if (horizontal > 1.f)
+			target_yaw = (real)atan2(velocity.j, velocity.i);
+		else if (flight->state == _command_flight_climb)
+		{
+			struct command_path const *path = &command_paths[flight->side];
+
+			target_yaw = (real)atan2(path->points[0].y - path->points[COMMAND_PATH_POINTS - 1].y,
+				path->points[0].x - path->points[COMMAND_PATH_POINTS - 1].x);
+		}
+		turn = target_yaw - flight->yaw;
+		while (turn > _pi)
+			turn -= 2.f * _pi;
+		while (turn < -_pi)
+			turn += 2.f * _pi;
+		turn = PIN(turn, -COMMAND_SHIP_TURN_RATE / (real)TICKS_PER_SECOND, COMMAND_SHIP_TURN_RATE / (real)TICKS_PER_SECOND);
+		flight->yaw += turn;
+		forward.i = (real)cos(flight->yaw);
+		forward.j = (real)sin(flight->yaw);
+		forward.k = 0.f;
+		object_set_position(flight->vehicle_index, &position, &forward, &up);
+		ship = object_get(flight->vehicle_index);
+		ship->object.translational_velocity = velocity;
+		ship->object.angular_velocity = *global_zero_vector3d;
+		flight->last_tick = game_time_get();
+	}
+}
+
+/* (damage_effect_definitions.h's DAMAGE_EFFECT_DEFINITION_TAG) */
+#define COMMAND_DAMAGE_EFFECT_TAG 'jpt!'
+
+/* the console's "command shoot <flight> [hits]": the game's own rocket's
+blast on a flight's ship, hits times (tests: a ship shot down) */
+static boolean command_flight_shoot(
+	short number,
+	short hits)
+{
+	struct tag_iterator iterator;
+	long tag_index;
+	long blast = NONE;
+	struct command_flight *flight;
+	short hit;
+
+	if (number < 1 || number > COMMAND_FLIGHTS || !command_flights[number - 1].used)
+	{
+		platform_log("command: shoot: no flight %d", number);
+		return FALSE;
+	}
+	flight = &command_flights[number - 1];
+	tag_iterator_new(&iterator, COMMAND_DAMAGE_EFFECT_TAG);
+	while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+	{
+		char const *name = tag_get_name(tag_index);
+
+		if (tag_get_group_tag(tag_index) == COMMAND_DAMAGE_EFFECT_TAG && name && strstr(name, "rocket launcher\\explosion"))
+		{
+			blast = tag_index;
+			break;
+		}
+	}
+	if (blast == NONE)
+	{
+		platform_log("command: shoot: no rocket blast in the map's tags");
+		return FALSE;
+	}
+	platform_log("command: shoot: flight %d's %s, body %.2f of %.0f, shield %.2f of %.0f", number,
+		command_ship_log_names[flight->ship], object_get(flight->vehicle_index)->object.body_vitality,
+		object_get_maximum_body_vitality(flight->vehicle_index, TRUE), object_get(flight->vehicle_index)->object.shield_vitality,
+		object_get_maximum_shield_vitality(flight->vehicle_index, TRUE));
+	for (hit = 0; hit < hits; hit++)
+	{
+		struct object_datum *ship = object_try_and_get(flight->vehicle_index);
+		struct damage_data damage;
+
+		if (!ship || TEST_FLAG(ship->object.damage_flags, _object_dead_bit))
+			break;
+		damage_data_new(&damage, blast);
+		object_get_origin(flight->vehicle_index, &damage.origin);
+		damage.epicenter = damage.origin;
+		damage.direction.i = 0.f;
+		damage.direction.j = 0.f;
+		damage.direction.k = 1.f;
+		damage.owner_team_index = command_side_team(flight->side == _command_side_red ? _command_side_blue : _command_side_red);
+		object_cause_damage(&damage, flight->vehicle_index, NONE, NONE, NONE, NULL);
+	}
+	{
+		struct object_datum *ship = object_try_and_get(flight->vehicle_index);
+
+		platform_log("command: shoot: %d hits: the %s's body %.2f, %s", hit, command_ship_log_names[flight->ship],
+			ship ? ship->object.body_vitality : 0.f, ship && TEST_FLAG(ship->object.damage_flags, _object_dead_bit) ?
+			"dead" : "flying");
+	}
+	return TRUE;
+}
+
 static void command_game_update(
 	void)
 {
 	if (!command_globals.game_running)
 		return;
+	command_flights_update();
 	command_squads_free_dead();
 	if (game_time_get() >= command_globals.next_wave_time)
 	{
@@ -2329,8 +3318,8 @@ static void command_game_update(
 		platform_log("command: wave %d at tick %ld (%d AI alive)", command_globals.waves + 1, (long)game_time_get(),
 			command_ai_alive());
 		command_shades_update();
-		command_wave_send(_command_side_red);
-		command_wave_send(_command_side_blue);
+		command_wave_send(_command_side_red, command_globals.waves);
+		command_wave_send(_command_side_blue, command_globals.waves);
 		command_globals.waves++;
 	}
 }
@@ -2350,6 +3339,9 @@ static void command_game_begin(
 	command_globals.game_running = TRUE;
 	command_globals.waves = 0;
 	command_globals.next_wave_time = game_time_get();
+	/* (each base's landing spot and its way in) */
+	command_path_build(_command_side_red);
+	command_path_build(_command_side_blue);
 	/* (his Spartan in at his base: the map's spawns are anyone's) */
 	command_spartan_spawned(command_globals.commander_unit_index);
 	if (command_base_point(_command_side_red, &base))
@@ -2390,6 +3382,8 @@ void command_map_loaded(
 				command_globals.shades[side][shade] = NONE;
 	}
 	command_bounds_build();
+	csmemset(command_flights, 0, sizeof(command_flights));
+	csmemset(command_paths, 0, sizeof(command_paths));
 #ifndef HALO_RELEASE
 	/* (tests: HALO_TEST_COMMAND_GAME=1, the Forge game the harness starts a
 	Command game, as START COMMAND asks) */
@@ -2414,6 +3408,47 @@ boolean command_game_running(
 	void)
 {
 	return command_globals.game_running;
+}
+
+void command_object_damaged(
+	long object_index,
+	real damage)
+{
+	short index;
+
+	if (!command_globals.game_running || damage <= 0.f || object_index == NONE)
+		return;
+	for (index = 0; index < COMMAND_FLIGHTS; index++)
+	{
+		struct command_flight *flight = &command_flights[index];
+
+		if (!flight->used || flight->vehicle_index != object_index || flight->killed || flight->state == _command_flight_down)
+			continue;
+		flight->damage += damage;
+		if (flight->damage >= command_ship_hull[flight->ship])
+		{
+			/* (dead as the game kills a unit: its own death and its explosion;
+			then its wreck's fall) */
+			command_flight_crash_begin(flight);
+			unit_kill(object_index);
+			platform_log("command: flight %d: the %s takes %.0f (%.0f of its hull %.0f): shot down", index + 1,
+				command_ship_log_names[flight->ship], damage, flight->damage, command_ship_hull[flight->ship]);
+		}
+		else
+		{
+			platform_log("command: flight %d: the %s takes %.0f (%.0f of its hull %.0f)", index + 1,
+				command_ship_log_names[flight->ship], damage, flight->damage, command_ship_hull[flight->ship]);
+		}
+		return;
+	}
+}
+
+void command_tick(
+	void)
+{
+	if (!command_globals.game_running)
+		return;
+	command_flights_tick();
 }
 
 /* ---------- public code (the rest) */
@@ -2456,7 +3491,26 @@ boolean command_command(
 	}
 	if (!strcmp(word, "where"))
 	{
+		short index;
+
 		command_where();
+		for (index = 0; index < COMMAND_FLIGHTS; index++)
+		{
+			struct command_flight const *flight = &command_flights[index];
+			struct object_datum *ship = flight->used ? object_try_and_get(flight->vehicle_index) : NULL;
+			real_point3d origin = { 0.f, 0.f, 0.f };
+
+			if (!flight->used)
+				continue;
+			if (ship)
+				object_get_origin(flight->vehicle_index, &origin);
+			platform_log("command: where: flight %d: a %s, %s's squad %d, %s %.1f of %.1f s, at %.2f %.2f %.2f yaw %.0f, %d riders,"
+				" hull %.0f of %.0f", index + 1, command_ship_log_names[flight->ship], command_side_names[flight->side], flight->number,
+				command_flight_log_names[flight->state], (real)(game_time_get() - flight->state_time) / (real)TICKS_PER_SECOND,
+				flight->state_ticks < 0x7fffffff ? (real)flight->state_ticks / (real)TICKS_PER_SECOND : -1.f, origin.x, origin.y,
+				origin.z, flight->yaw * 180.f / _pi, command_flight_riders(flight), command_ship_hull[flight->ship] - flight->damage,
+				command_ship_hull[flight->ship]);
+		}
 		return TRUE;
 	}
 	if (!command_globals.active)
@@ -2562,6 +3616,34 @@ boolean command_command(
 	{
 		command_hold_here();
 		return TRUE;
+	}
+	/* (tests) "wave [red|blue] [kind]": a side's (both's) next wave now, of
+	that kind (the waves' table's, from 0); "shoot <flight> [hits]" */
+	if (!strcmp(word, "wave"))
+	{
+		char side_word[16] = "";
+		int kind = command_globals.waves;
+		short side;
+
+		if (!command_globals.game_running)
+			return FALSE;
+		sscanf(text, "%15s %d", side_word, &kind);
+		if (!command_globals.waves)
+			command_globals.waves = 1;
+		for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+		{
+			if (!side_word[0] || !strcmp(side_word, command_side_names[side]))
+				command_wave_send(side, (short)kind);
+		}
+		return TRUE;
+	}
+	if (!strcmp(word, "shoot"))
+	{
+		int number = 0, hits = 1;
+
+		if (sscanf(text, "%d %d", &number, &hits) < 1)
+			return FALSE;
+		return command_flight_shoot((short)number, (short)PIN(hits, 1, 100));
 	}
 	if (!strcmp(word, "possess"))
 	{
@@ -3162,7 +4244,8 @@ void command_render_world(
 			chosen ? command_color(0.55f, 1.f, 0.65f, 0.95f) : command_color(0.45f, 0.75f, 1.f, 0.5f);
 		short index;
 
-		if (!squad->used)
+		/* (none under a squad in the air: its ship carries its number) */
+		if (!squad->used || squad->airborne)
 			continue;
 		for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
 		{
@@ -3288,8 +4371,11 @@ void command_draw(
 
 		if (!squad->used || squad->side != _command_side_red)
 			continue;
-		snprintf(line, sizeof(line), T("Squad %d: %d alive, %s"), squad->number, command_squad_living(squad),
-			T(command_order_names[squad->order]));
+		if (squad->airborne)
+			snprintf(line, sizeof(line), T("Squad %d: inbound"), squad->number);
+		else
+			snprintf(line, sizeof(line), T("Squad %d: %d alive, %s"), squad->number, command_squad_living(squad),
+				T(command_order_names[squad->order]));
 		bounds.y0 = bounds.y1;
 		bounds.y1 = (short)(bounds.y0 + height);
 		if (command_squad_is_selected(squad))
