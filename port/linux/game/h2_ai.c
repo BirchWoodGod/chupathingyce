@@ -976,17 +976,23 @@ H2_ALIGN struct h2_ai *h2_ai_gather(
 			ai->actor_tag_of[c] = ai->actor_tag_count++;
 	}
 	{
-		long locations = 0, ordered = 0, full = 0;
+		long locations = 0, ordered = 0, full = 0, zero_normal = 0, insane_below = 0;
 
 		for (i = 0; i < ai->squad_count; i++)
 		{
 			locations += ai->squads[i].location_count;
 			ordered += ai->squads[i].order_count > 0;
 			full += ai->squads[i].orders_full;
+			zero_normal += ai->squads[i].normal_count <= 0 && ai->squads[i].location_count > 0;
+			insane_below += ai->squads[i].insane_count < ai->squads[i].normal_count;
 		}
 		platform_log("h2 ai: %s: %d squads (%ld starting locations, %ld with orders, %ld with more than %d), %d groups, %ld orders, "
 			"%d characters, %d actor variants (%ld more left out)", h2_cache_name(cache), ai->squad_count, locations, ordered, full,
 			MAXIMUM_ORDERS_PER_SQUAD, ai->group_count, ai->order_count, ai->character_count, ai->variant_count, ai->variants_dropped);
+		/* (Halo 2's counts as they are: these place no one on easy and normal
+		unless the script gives a count; these have fewer on legendary) */
+		platform_log("h2 ai: %s: %ld squads with locations and a normal count of 0, %ld with an insane count below the normal one",
+			h2_cache_name(cache), zero_normal, insane_below);
 	}
 	return ai;
 }
@@ -1779,8 +1785,14 @@ H2_ALIGN boolean h2_ai_write(
 				d->default_state = CE_STATE_GUARDING;
 				d->unique_leader_type = 1;    /* (none: Halo 2's characters are their own) */
 				d->maneuver_squad_index = NONE;
-				d->min_count = s->normal_count > 0 ? s->normal_count : (short)MIN(location_count, 1);
-				d->max_count = s->insane_count >= d->min_count ? s->insane_count : d->min_count;
+				/* (Halo 2's counts as they are: easy and normal the normal one,
+				heroic their mean, legendary the insane one - a count of 0 places
+				no one, whatever the squad's locations; halo2-decompiled
+				unknown_2003a0.cpp 0x201520, retail's jump table at 0x201a40.
+				This engine's encounter_create picks min, (min + max) / 2 and
+				max the same way) */
+				d->min_count = (short)MAX(s->normal_count, 0);
+				d->max_count = (short)MAX(s->insane_count, 0);
 				d->major_upgrade = s->major_upgrade >= 0 && s->major_upgrade < NUMBER_OF_ACTOR_MAJOR_UPGRADES ?
 					s->major_upgrade : _actor_major_upgrade_normal;
 				for (k = 0; k < MAXIMUM_NUMBER_OF_FIRING_POSITION_GROUPS; k++)
