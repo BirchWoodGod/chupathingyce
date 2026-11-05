@@ -2206,6 +2206,8 @@ static boolean rasterizer_texture_streaming(
 	static int wanted = -1;
 	static unsigned long generation;
 	static unsigned long long generation_started_us;
+	static boolean streaming_known;
+	static unsigned long asks;
 	unsigned long long now;
 
 	if (wanted < 0)
@@ -2220,13 +2222,25 @@ static boolean rasterizer_texture_streaming(
 	}
 	if (!wanted || halo_epoch_on_mutator())
 		return FALSE;
-	now = vita_host_time_us();
+	/* (asked for every texture drawn - 143,030 clock reads in one of
+	Zanzibar's loads, on the game thread: past a map's first 2 s it is
+	known until the next map, and within them the clock is read one ask in
+	64, as h2_load_draw does) */
+	if (generation == halo_map_generation && streaming_known)
+		return TRUE;
 	if (generation != halo_map_generation)
 	{
 		generation = halo_map_generation;
-		generation_started_us = now;
+		generation_started_us = vita_host_time_us();
+		streaming_known = FALSE;
+		asks = 0;
+		return FALSE;
 	}
-	return now - generation_started_us > 2000000ull;
+	if (++asks & 63)
+		return FALSE;
+	now = vita_host_time_us();
+	streaming_known = now - generation_started_us > 2000000ull;
+	return streaming_known;
 }
 
 /* a bitmap's hardware texture when streaming: its own if it is in, else

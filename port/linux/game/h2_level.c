@@ -25700,7 +25700,7 @@ void h2_level_direct_check(char const *map_name, unsigned char *tags, unsigned l
 	if (file_read)
 	{
 		char pack_path[512];
-		unsigned long range_bytes[4] = { 0 }, range_differ[4] = { 0 }, chunk = 1024 * 1024;
+		unsigned long range_bytes[4] = { 0 }, range_differ[4] = { 0 }, chunk = 1024 * 1024, range_masked = 0;
 		unsigned char *x = malloc(chunk), *y = malloc(chunk);
 		long k;
 		boolean pack_ok;
@@ -25734,7 +25734,26 @@ void h2_level_direct_check(char const *map_name, unsigned char *tags, unsigned l
 					unsigned long d = 0;
 
 					for (j = 0; j < n; j++)
+					{
+						/* (a word that is an Xbox link the loader leaves, made at the
+						real address - a BSP stub's header -: masked, as the tag
+						data's are) */
+						if (!((r.offset + at + j) & 3) && j + 4 <= n)
+						{
+							unsigned long file_word = read32(y + j), made_word = read32(x + j);
+
+							if (file_word != made_word && file_word - XBOX_TAG_CACHE_ADDRESS < tag_cache_size &&
+								made_word - (unsigned long)tags == file_word - XBOX_TAG_CACHE_ADDRESS)
+							{
+								range_masked += 4;
+								j += 3;
+								continue;
+							}
+						}
 						d += x[j] != y[j];
+					}
+					if (!d)
+						continue;
 					if (range_differ[r.kind & 3] == 0 || named < 32)
 					{
 						platform_log("h2 direct check: %s: the virtual file's range at %lu (%lu bytes, kind %d): %lu bytes differ from "
@@ -25746,9 +25765,9 @@ void h2_level_direct_check(char const *map_name, unsigned char *tags, unsigned l
 			}
 		}
 		platform_log("h2 direct check: %s: the virtual file (%ld ranges, %lu KB) vs the level file: zeros %lu KB %lu differ, memory %lu KB "
-			"%lu differ, window %lu KB %lu differ, kit pack %lu KB %lu differ%s", map_name, direct.range_count, direct.end / 1024,
-			range_bytes[0] / 1024, range_differ[0], range_bytes[1] / 1024, range_differ[1], range_bytes[2] / 1024, range_differ[2],
-			range_bytes[3] / 1024, range_differ[3], !pack_ok ? " - NO KIT PACK" :
+			"%lu differ, window %lu KB %lu differ, kit pack %lu KB %lu differ (%lu address-dependent: masked)%s", map_name,
+			direct.range_count, direct.end / 1024, range_bytes[0] / 1024, range_differ[0], range_bytes[1] / 1024, range_differ[1],
+			range_bytes[2] / 1024, range_differ[2], range_bytes[3] / 1024, range_differ[3], range_masked, !pack_ok ? " - NO KIT PACK" :
 			range_differ[0] + range_differ[1] + range_differ[2] + range_differ[3] ? "" : " - 0 differ");
 		free(x);
 		free(y);

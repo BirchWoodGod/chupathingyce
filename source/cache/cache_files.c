@@ -653,9 +653,12 @@ void scenario_tags_unload(
 	{
 		extern void h2_texture_sidecar_unloaded(void);
 		extern void h2_texture_source_unloaded(void);
+		extern void h2_world_unloaded(void);
 
 		h2_texture_sidecar_unloaded();
 		h2_texture_source_unloaded();
+		/* (and the world read from its map: the next make's room) */
+		h2_world_unloaded();
 	}
 	/* port: the menus' live backdrop let go, ui.map's scenario as it was,
 	before the packs it was of (port/linux/game/menu_backdrop.c) */
