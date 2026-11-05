@@ -211,9 +211,12 @@ static void tails_free(struct held_tail *list, long count)
 {
 	long k;
 
+	/* (the engine's free, debug_memory.c: not of NULL) */
 	for (k = 0; k < count; k++)
-		free(list[k].pixels);
-	free(list);
+		if (list[k].pixels)
+			free(list[k].pixels);
+	if (list)
+		free(list);
 }
 
 void h2_texture_source_tails_drop_pending(void)

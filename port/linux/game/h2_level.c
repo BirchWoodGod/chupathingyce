@@ -13911,6 +13911,11 @@ H2_ALIGN static void objects_gather(struct build *build)
 					h2_objanim_swings(cache, h2_cache_reference(cache, palette + 0x28 * entry))), variant);
 			if (object == NONE)
 				continue;
+			/* (taken again: object_for's reads may have let its piece go
+			under a segment budget - its position read from a freed one) */
+			p = h2_cache_at(cache, placements + kinds[k].size * i, H2_PLACEMENT_SIZE);
+			if (!p)
+				continue;
 			grown = realloc(build->object_placements, (build->placed_object_count + 1) * sizeof(*grown));
 			if (!grown)
 				return;
@@ -15307,6 +15312,24 @@ H2_ALIGN static void bsp_state_free(struct build *build)
 build's): each one gathered, its state put away in build->bsps - the
 first's too, selected again at the end. A BSP that cannot be gathered is
 left out (its switch volumes go nowhere: bsp_write's caller) */
+/* (rule: never a level with content left out for want of memory) a BSP
+that could not be gathered or written for that fails the make, by name;
+TRUE then - its reason the result's */
+H2_ALIGN static boolean bsp_left_out_for_memory(struct build *build, long k, char const *name, char const *why)
+{
+	char text[H2_LEVEL_WHY_SIZE];
+	char reason[H2_LEVEL_WHY_SIZE];
+
+	if (!h2_cache_memory_failed(build->cache) && !(why && (strstr(why, "memory") || strstr(why, "too big"))))
+		return FALSE;
+	snprintf(reason, sizeof(reason), "%s", why ? why : "");
+	snprintf(text, sizeof(text), "structure bsp %ld (%s) not made for want of memory: %s", k, name, reason);
+	platform_log("h2 level: %s", text);
+	build->result->why[0] = 0;
+	build_fail(build, text);
+	return TRUE;
+}
+
 H2_ALIGN static void bsps_gather(struct build *build)
 {
 	long count = h2_cache_structure_count(build->cache), k;
@@ -15347,11 +15370,17 @@ H2_ALIGN static void bsps_gather(struct build *build)
 			h2_cache_trim(build->cache);
 		if (!h2_cache_structure_load(build->cache, k, &build->sbsp, &build->lightmap, why, sizeof(why)))
 		{
+			/* (for want of memory: the make fails - a level is never made
+			with a BSP left out for that) */
+			if (bsp_left_out_for_memory(build, k, b->name, why))
+				return;
 			platform_log("h2 level: structure bsp %ld (%s) left out: %s", k, b->name, why);
 			continue;
 		}
 		if (!level_gather(build))
 		{
+			if (bsp_left_out_for_memory(build, k, b->name, build->result->why))
+				return;
 			platform_log("h2 level: structure bsp %ld (%s) left out: %s", k, b->name, build->result->why);
 			build->result->why[0] = 0;
 			build->scenery_count = scenery_count;
@@ -19878,6 +19907,23 @@ H2_ALIGN static long derived_pixels_let_go(struct build *build, struct level_sin
 	return build->bitmap_count;
 }
 
+/* (rule: a make never leaves content out for want of memory) an
+allocation of the build's that got none - a maker that then made its part
+without it - fails the make, by its count and the first one's size */
+H2_ALIGN static boolean build_memory_whole(struct build *build, char const *where)
+{
+	unsigned long first = 0, failed = h2_build_heap_failed(&first);
+	char why[H2_LEVEL_WHY_SIZE];
+
+	if (!failed)
+		return TRUE;
+	snprintf(why, sizeof(why), "out of memory by %s: %lu allocations got none (the first of %lu bytes) - its parts would be left out",
+		where, failed, first);
+	platform_log("h2 level: %s", why);
+	build_fail(build, why);
+	return FALSE;
+}
+
 /* the level made into its sink: the builder's gathers, then its writers
 (the file sink: h2_level_build_made below) */
 H2_ALIGN static boolean level_make(
@@ -20037,13 +20083,19 @@ H2_ALIGN static boolean level_make(
 	}
 	/* (its inflated chunks in the memory window, not the C heap) */
 	h2_cache_segment_memory(build->cache, window_alloc, window_free);
-	/* (a test, HALO_H2_MAKE_SEGMENT_KB=n: its inflated segments' bytes at
-	most - the oldest let go first, h2_cache_segment_budget. 03a's make held
-	15.6 MB of them at its peak; at 4096 its peak fell 2.9 MB, but 128
-	bytes of one bitmap of its level file came out otherwise - not on by
-	default until that is understood) */
-	if (h2_caps_tier() == _h2_caps_tier_vita && getenv("HALO_H2_MAKE_SEGMENT_KB") && atol(getenv("HALO_H2_MAKE_SEGMENT_KB")) > 0)
-		h2_cache_segment_budget(build->cache, (unsigned long)atol(getenv("HALO_H2_MAKE_SEGMENT_KB")) * 1024UL);
+	/* (the Vita tier: its inflated segments' bytes at most - the least
+	recently used let go first, h2_cache_segment_budget; HALO_H2_MAKE_SEGMENT_KB,
+	0 none. 03a's inelastic peak 58257 -> 54673 KB at 4096, its make 2.3 ->
+	2.8 s on the PC; 2048 gave 53137 KB at 5.7 s. Its level file the same
+	at 4096, 2048, 1024 and 512) */
+	if (h2_caps_tier() == _h2_caps_tier_vita)
+	{
+		char const *setting = getenv("HALO_H2_MAKE_SEGMENT_KB");
+		unsigned long kb = setting ? (unsigned long)atol(setting) : 4096UL;
+
+		if (kb)
+			h2_cache_segment_budget(build->cache, kb * 1024UL);
+	}
 	/* (a campaign level - its scenario has no netgame items - has every
 	structure BSP made, and room for its instances' sceneries) */
 	{
@@ -20088,7 +20140,11 @@ H2_ALIGN static boolean level_make(
 	/* (a campaign level: its other structure BSPs, gathered one by one - an
 	MCC map's, whose BSPs are tags as any; the Xbox's loads one at a time) */
 	if (campaign && h2_cache_is_mcc(build->cache) && !getenv("HALO_H2_FIRST_BSP_ONLY"))
+	{
 		bsps_gather(build);
+		if (build->result->why[0])
+			goto done;
+	}
 	h2p_mark("campaign BSPs");
 	/* (a level of one BSP: its geometry in the spill file too, until it is
 	written) */
@@ -20156,6 +20212,8 @@ H2_ALIGN static boolean level_make(
 		goto done;
 	scene_pack_instances(kit, &kit_count);
 	h2p_mark("kit load");
+	if (!build_memory_whole(build, "the gathers"))
+		goto done;
 	HEAP_SAMPLE();
 	result->kit_tag_count = kit_count;
 
@@ -20567,6 +20625,7 @@ H2_ALIGN static boolean level_make(
 				int recorded;
 
 				unsigned long tail = 0, tail_sum = 0;
+				unsigned char *tail_made_bytes = NULL;
 
 				derived_plain_describe(&original, limit, &recipe);
 				/* (harness, HALO_H2_PLAIN_LOG=1: the converted ones' census - what
@@ -20602,6 +20661,10 @@ H2_ALIGN static boolean level_make(
 						tail_sum = 2166136261UL;
 						for (k2 = 0; k2 < again_size; k2++)
 							tail_sum = (tail_sum ^ again[k2]) * 16777619UL;
+						/* (kept: what a direct level holds for the streamer, below
+						- the made tail, the pixels p may not have been read) */
+						tail_made_bytes = again;
+						again = NULL;
 					}
 					if (again)
 						free(again);
@@ -20612,18 +20675,15 @@ H2_ALIGN static boolean level_make(
 					dl.records[dl.count - 1].skip = tail_sum;
 				/* (a direct level's: those smallest levels held for the streamer,
 				not made alone again at load) */
-				if (recorded > 0 && tail && sink->kind == _level_sink_direct && tail <= TAIL_HELD_MOST &&
+				if (recorded > 0 && tail_made_bytes && sink->kind == _level_sink_direct && tail <= TAIL_HELD_MOST &&
 					tails_held_bytes + tail <= tails_held_room())
 				{
 					tails_held_bytes += tail;
-					unsigned char *held = malloc(tail);
-
-					if (held)
-					{
-						memcpy(held, p + got - tail, tail);
-						h2_texture_source_tail_hold(offset, h2_build_heap_keep(held), tail);
-					}
+					h2_texture_source_tail_hold(offset, h2_build_heap_keep(tail_made_bytes), tail);
+					tail_made_bytes = NULL;
 				}
+				if (tail_made_bytes)
+					free(tail_made_bytes);
 				if (recorded < 0)
 				{
 					build_fail(build, "the derived bitmaps' record cannot grow");
@@ -23752,6 +23812,8 @@ for their entries) */
 				entry the first's - a switch to it stays there) */
 				if (k == 0)
 					goto done;
+				if (bsp_left_out_for_memory(build, k, b ? b->name : "bsp", result->why))
+					goto done;
 				platform_log("h2 level: structure bsp %ld (%s) left out: %s", k, b->name, result->why);
 				result->why[0] = 0;
 				bytes_free(&bsp.b);
@@ -24053,6 +24115,8 @@ for their entries) */
 		fields.dat_count = (unsigned long)dl.count;
 		fields.dat_table_bytes = (unsigned long)dl.count * H2_TEXTURE_SOURCE_ENTRY_SIZE + dl.params_bytes;
 		level_header_write(header, &fields);
+		if (!build_memory_whole(build, "the writers"))
+			goto done;
 		/* (the direct level: the header to the loader, the virtual file's
 		length its end; nothing written) */
 		if (sink->kind == _level_sink_direct)

@@ -560,9 +560,15 @@ static void release_unlocked(struct user_heap *h, void *pointer)
 
 /* ---------- public code */
 
+/* (a build's allocations that got no memory at all - neither the heap's
+nor the C heap's - but those of 4 MB or more its large buffers try less
+for: h2_build_heap_failed) */
+static unsigned long build_failed_count, build_failed_first;
+
 void h2_build_heap_begin(void)
 {
 	pthread_mutex_lock(&build_heap_state.lock);
+	build_failed_count = build_failed_first = 0;
 	build_heap_state.active = 1;
 	build_heap_state.blocks_made = 0;
 	/* (the limit taken again: what is free now) */
@@ -690,6 +696,31 @@ static int build_heap_pressure_release(void)
 	return any;
 }
 
+
+static void *failed_note(void *p, size_t size)
+{
+	if (!p && __atomic_load_n(&build_heap_state.active, __ATOMIC_ACQUIRE) && size < BUILD_HEAP_C_HEAP_MOST)
+	{
+		pthread_mutex_lock(&build_heap_state.lock);
+		if (!build_failed_count++)
+			build_failed_first = (unsigned long)size;
+		pthread_mutex_unlock(&build_heap_state.lock);
+	}
+	return p;
+}
+
+unsigned long h2_build_heap_failed(unsigned long *first_size)
+{
+	unsigned long count;
+
+	pthread_mutex_lock(&build_heap_state.lock);
+	count = build_failed_count;
+	if (first_size)
+		*first_size = build_failed_first;
+	pthread_mutex_unlock(&build_heap_state.lock);
+	return count;
+}
+
 void *h2_build_heap_malloc(size_t size)
 {
 	void *p = NULL;
@@ -738,7 +769,7 @@ void *h2_build_heap_malloc(size_t size)
 		pthread_mutex_unlock(&build_heap_state.lock);
 		return NULL;
 	}
-	return p ? p : malloc(size);
+	return p ? p : failed_note(malloc(size), size);
 }
 
 void *h2_build_heap_calloc(size_t count, size_t size)
@@ -856,7 +887,7 @@ void *h2_build_heap_realloc(void *pointer, size_t size)
 	{
 		pthread_mutex_unlock(&build_heap_state.lock);
 		/* (the C heap's: grown there) */
-		return realloc(pointer, size);
+		return failed_note(realloc(pointer, size), size);
 	}
 	old_size = size_unlocked(&build_heap_state, pointer);
 	/* (one that still fits stays; else moved, within the heap if it has
@@ -892,7 +923,7 @@ void *h2_build_heap_realloc(void *pointer, size_t size)
 	/* (no room in the heap: the C heap's, a small one) */
 	if (size >= BUILD_HEAP_C_HEAP_MOST)
 		return NULL;
-	moved = malloc(size);
+	moved = failed_note(malloc(size), size);
 	if (moved)
 	{
 		memcpy(moved, pointer, old_size < size ? old_size : size);
@@ -1098,6 +1129,13 @@ void h2_build_heap_free(void *pointer)
 unsigned long h2_build_heap_room_left(void)
 {
 	return 0xFFFFFFFFUL;
+}
+
+unsigned long h2_build_heap_failed(unsigned long *first_size)
+{
+	if (first_size)
+		*first_size = 0;
+	return 0;
 }
 
 int h2_build_heap_active(void)

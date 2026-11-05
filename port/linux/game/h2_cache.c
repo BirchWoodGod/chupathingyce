@@ -709,6 +709,25 @@ H2_ALIGN static void segment_release(struct h2_cache *cache, struct mcc_segment 
 
 /* size bytes of the decompressed file at offset, where they lie in a
 segment (made now - whole chunks - if none holds them); NULL if not */
+/* (a read served by segment i: under a budget, made the newest - the
+budget lets go the oldest first and keeps the newest H2_MCC_SEGMENTS_KEPT,
+so a piece just read stays through the next reads; first in, first out,
+a reader's pointer into an old piece went with the next read's new one: a
+placement's position, an animation's sizes) its data; segment_last it */
+H2_ALIGN static unsigned char *segment_used(struct h2_cache *cache, long i)
+{
+	if (cache->segment_budget && i < cache->segment_count - H2_MCC_SEGMENTS_KEPT)
+	{
+		struct mcc_segment used = cache->segments[i];
+
+		memmove(cache->segments + i, cache->segments + i + 1, (size_t)(cache->segment_count - i - 1) * sizeof(*cache->segments));
+		i = cache->segment_count - 1;
+		cache->segments[i] = used;
+	}
+	cache->segment_last = i;
+	return cache->segments[i].data;
+}
+
 H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long offset, unsigned long size)
 {
 	long i;
@@ -725,15 +744,20 @@ H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long o
 	{
 		segment = &cache->segments[i];
 		if (offset >= segment->start && offset + size <= segment->start + segment->size)
-			return segment->data + (offset - segment->start);
+		{
+			unsigned long from = offset - segment->start;
+
+			return segment_used(cache, i) + from;
+		}
 	}
 	for (i = cache->segment_count - 1; i >= 0; i--)
 	{
 		segment = &cache->segments[i];
 		if (offset >= segment->start && offset + size <= segment->start + segment->size)
 		{
-			cache->segment_last = i;
-			return segment->data + (offset - segment->start);
+			unsigned long from = offset - segment->start;
+
+			return segment_used(cache, i) + from;
 		}
 	}
 	/* (whole chunks: the header its own piece before them) */

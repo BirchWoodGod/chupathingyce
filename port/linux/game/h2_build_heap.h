@@ -70,6 +70,12 @@ void *h2_build_heap_keep(void *pointer);
 build on): what work made ahead may take without the make running short */
 unsigned long h2_build_heap_room_left(void);
 
+/* allocations since the build began that got no memory at all (the heap's
+nor the C heap's; not one of 4 MB or more, whose callers try less) and the
+first one's size: what a maker dropped for want of memory - the build fails
+on any (h2_level.c), never a level with pieces left out */
+unsigned long h2_build_heap_failed(unsigned long *first_size);
+
 /* whether pointer is in the heap's blocks */
 int h2_build_heap_owns(void const *pointer);
 
