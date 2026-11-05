@@ -49,10 +49,11 @@ How it is carried (this file, by tier: h2_lighting_tier):
   1.3, its texel the square root - this engine's lightmap pass is linear,
   measured - the surface normal as the incident direction): flatter and
   paler than Halo 2;
-- h2 (the desktop's default): Halo 2's 2 L, the texel holding half of it
-  (h2_lighting_encode) and the environment's texture pass doubling
-  (h2_lighting_overbright: rasterizer_xbox_environment.c, the GL renderer's
-  modulate-2x blend), objects' sampled light doubled to match
+- h2 (the desktop's and the Vita's default): Halo 2's 2 L, the texel
+  holding half of it (h2_lighting_encode) and the environment's texture
+  pass doubling (h2_lighting_overbright: rasterizer_xbox_environment.c,
+  the modulate-2x blend, its alpha once - the GL device's
+  halo_blend_alpha_single, the GXM device's blend_alpha_single), objects' sampled light doubled to match
   (object_lights.c); Halo 2's incident directions in the lightmap vertices
   (clusters' 0x2F, instances' from the geometry buckets: both in world
   space) - objects' sun-side light and shadow direction; the atlases'
@@ -77,7 +78,7 @@ enum
 
 /* the tier the next level build uses (HALO_H2_LIGHTING, config.toml's
 display.h2_lighting: classic or h2; default h2 on the desktop's GL
-renderer, classic on the Vita, its null build and Android) */
+renderer, the Vita and its null build, classic on Android) */
 short h2_lighting_tier(void);
 
 /* a word naming every setting a level build bakes in (h2_level.c keeps it

@@ -272,6 +272,11 @@ struct vgxm_draw
 	/* D3DRS_BLENDCOLOR (its factors are made of GXM's before the draw
 	reaches vgxm_draw: blend_constant.h) */
 	unsigned long blend_color;
+	/* (port) a Halo 2 level's overbright texture pass (h2_lighting.h:
+	DESTCOLOR/SRCCOLOR, the colour doubled): 1 when its alpha - the
+	specular mask - is multiplied once (DESTALPHA/ZERO), as the GL
+	device's halo_blend_alpha_single has it */
+	unsigned long blend_alpha_single;
 	/* D3DCOLORWRITEENABLE_* bits */
 	unsigned long color_write;
 	/* 0 none, else D3DCULL_CW or D3DCULL_CCW: the winding that is discarded */
