@@ -1686,7 +1686,24 @@ static struct
 	unsigned long raw_bytes, strip_bytes, buffer_bytes[256], buffer_count[256];
 } world_inventory;
 
+H2_ALIGN static boolean section_take_ahead(struct build *build, unsigned long geometry, struct section *s, boolean *ok);
+H2_ALIGN static boolean section_read_made(struct build *build, unsigned long geometry, struct section *s, unsigned long *bytes,
+	boolean inventory);
+
 H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry, struct section *s)
+{
+	boolean ok;
+
+	/* (made ahead on the world's thread: taken, world_ahead) */
+	if (section_take_ahead(build, geometry, s, &ok))
+		return ok;
+	return section_read_made(build, geometry, s, NULL, TRUE);
+}
+
+/* (bytes: the section's data's size in the map - what made ahead holds of
+it, near enough; inventory: HALO_H2_WORLD_INVENTORY's counts kept) */
+H2_ALIGN static boolean section_read_made(struct build *build, unsigned long geometry, struct section *s, unsigned long *bytes,
+	boolean inventory)
 {
 	struct h2_cache *cache = build->cache;
 	unsigned char const *g = h2_cache_at(cache, geometry, 0x40);
@@ -1755,13 +1772,18 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 		free(raw);
 		return FALSE;
 	}
-	world_inventory.sections++;
-	world_inventory.raw_bytes += size;
-	world_inventory.strip_bytes += strips_size;
-	for (i = 0; i < (long)(descriptors_size / 32) && i < 8; i++)
+	if (bytes)
+		*bytes = size;
+	if (inventory)
 	{
-		world_inventory.buffer_bytes[descriptors[32 * i]] += buffer_sizes[i];
-		world_inventory.buffer_count[descriptors[32 * i]]++;
+		world_inventory.sections++;
+		world_inventory.raw_bytes += size;
+		world_inventory.strip_bytes += strips_size;
+		for (i = 0; i < (long)(descriptors_size / 32) && i < 8; i++)
+		{
+			world_inventory.buffer_bytes[descriptors[32 * i]] += buffer_sizes[i];
+			world_inventory.buffer_count[descriptors[32 * i]]++;
+		}
 	}
 	for (i = 0; i < (long)(descriptors_size / 32) && i < 8; i++)
 	{
@@ -1969,6 +1991,325 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 	free(raw);
 
 	return TRUE;
+}
+
+unsigned long long vita_host_time_us(void);
+
+/* ---------- the world's sections made ahead (piece H: the make's load time)
+
+A campaign level's structure BSPs are gathered one after another
+(bsps_gather), each reading its clusters' and instance definitions' render
+geometry (section_read: the map's raw resources inflated and decoded) - the
+BSPs' gathers are a third of a mission's make. world_ahead_begin starts a
+thread of its own over a view of the map (h2_cache_open_view) that reads
+the sections of the BSPs after the one being gathered, in the gather's
+order, within a budget of memory (HALO_H2_WORLD_AHEAD_MB, 12 MB: user RAM,
+the build's heap): the gather takes a section made ahead of the very
+geometry it reads (the same map: the same bytes), waits for one being made,
+and reads itself one not begun yet (the thread then leaves it). What is
+not taken is let go at world_ahead_end. The groundwork of a level made a BSP
+at a time: what is ahead is keyed by its BSP and geometry alone.
+HALO_H2_WORLD_AHEAD=0: none; on by default. */
+enum
+{
+	_ahead_pending,
+	_ahead_making,
+	_ahead_made,
+	_ahead_taken                    /* (or read by the gather itself) */
+};
+
+struct section_ahead
+{
+	long bsp;
+	unsigned long geometry;
+	int state;
+	boolean ok;
+	struct section s;
+	unsigned long bytes;
+};
+
+static struct
+{
+	boolean on, stop;
+	pthread_t thread;
+	pthread_mutex_t lock;
+	pthread_cond_t changed;
+	struct h2_cache *view;
+	struct build *head;             /* a build's head over the view */
+	struct section_ahead *items;
+	long count, capacity;
+	long bsp_count;
+	unsigned long budget, held, held_most;
+	long made, taken, waited, read_here, released;
+	unsigned long long started, finished;
+} world_ahead = { FALSE, FALSE, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER };
+
+/* (the thread, the lock not held) BSP k's sections listed, in the order its
+gather reads them: its clusters', then its instances' definitions' (each
+the first time an instance uses it) */
+H2_ALIGN static void world_ahead_list(long k)
+{
+	struct h2_cache *cache = world_ahead.view;
+	unsigned long sbsp = 0, lightmap = 0, clusters, definitions, instances;
+	long cluster_count, definition_count, instance_count, i;
+	char why[H2_CACHE_WHY_SIZE];
+	boolean *listed;
+
+	if (!h2_cache_structure_load(cache, k, &sbsp, &lightmap, why, sizeof(why)) ||
+		!h2_cache_block(cache, sbsp + H2_SBSP_CLUSTERS, H2_CLUSTER_SIZE, &cluster_count, &clusters))
+	{
+		return;
+	}
+	if (!h2_cache_block(cache, sbsp + H2_SBSP_INSTANCE_DEFINITIONS, H2_INSTANCE_DEFINITION_SIZE, &definition_count, &definitions) ||
+		!h2_cache_block(cache, sbsp + H2_SBSP_INSTANCES, H2_INSTANCE_SIZE, &instance_count, &instances))
+	{
+		definition_count = instance_count = 0;
+	}
+	listed = calloc((size_t)definition_count + 1, sizeof(*listed));
+	pthread_mutex_lock(&world_ahead.lock);
+	for (i = 0; i < cluster_count + instance_count; i++)
+	{
+		unsigned long geometry;
+
+		if (i < cluster_count)
+			geometry = clusters + H2_CLUSTER_SIZE * i;
+		else
+		{
+			unsigned char const *instance = h2_cache_at(cache, instances + H2_INSTANCE_SIZE * (i - cluster_count), H2_INSTANCE_SIZE);
+			short definition = instance ? read16(instance + 0x34) : NONE;
+
+			if (!listed || definition < 0 || definition >= definition_count || listed[definition])
+				continue;
+			listed[definition] = TRUE;
+			geometry = definitions + H2_INSTANCE_DEFINITION_SIZE * definition;
+		}
+		if (world_ahead.count >= world_ahead.capacity)
+		{
+			long capacity = world_ahead.capacity ? 2 * world_ahead.capacity : 256;
+			struct section_ahead *grown = realloc(world_ahead.items, (size_t)capacity * sizeof(*grown));
+
+			if (!grown)
+				break;
+			world_ahead.items = grown;
+			world_ahead.capacity = capacity;
+		}
+		memset(&world_ahead.items[world_ahead.count], 0, sizeof(world_ahead.items[0]));
+		world_ahead.items[world_ahead.count].bsp = k;
+		world_ahead.items[world_ahead.count].geometry = geometry;
+		world_ahead.count++;
+	}
+	pthread_mutex_unlock(&world_ahead.lock);
+	free(listed);
+}
+
+H2_ALIGN static void *world_ahead_thread(void *argument)
+{
+	long k, i;
+
+	(void)argument;
+	/* (the BSPs after the first, which the make gathers as it begins) */
+	for (k = 1; k < world_ahead.bsp_count; k++)
+	{
+		long first;
+
+		pthread_mutex_lock(&world_ahead.lock);
+		first = world_ahead.count;
+		pthread_mutex_unlock(&world_ahead.lock);
+		if (world_ahead.stop)
+			break;
+		world_ahead_list(k);
+		for (i = first; ; i++)
+		{
+			struct section_ahead *a;
+			unsigned long geometry;
+			struct section s;
+			unsigned long bytes = 0;
+			boolean ok;
+
+			pthread_mutex_lock(&world_ahead.lock);
+			/* (room: the budget's, given back as the gather takes them) */
+			while (!world_ahead.stop && world_ahead.held >= world_ahead.budget)
+				pthread_cond_wait(&world_ahead.changed, &world_ahead.lock);
+			if (world_ahead.stop || i >= world_ahead.count)
+			{
+				pthread_mutex_unlock(&world_ahead.lock);
+				break;
+			}
+			a = &world_ahead.items[i];
+			if (a->state != _ahead_pending)
+			{
+				pthread_mutex_unlock(&world_ahead.lock);
+				continue;
+			}
+			a->state = _ahead_making;
+			geometry = a->geometry;
+			pthread_mutex_unlock(&world_ahead.lock);
+			ok = section_read_made(world_ahead.head, geometry, &s, &bytes, FALSE);
+			pthread_mutex_lock(&world_ahead.lock);
+			a = &world_ahead.items[i];
+			a->s = s;
+			a->ok = ok;
+			a->bytes = ok ? bytes : 0;
+			a->state = _ahead_made;
+			world_ahead.held += a->bytes;
+			if (world_ahead.held > world_ahead.held_most)
+				world_ahead.held_most = world_ahead.held;
+			world_ahead.made++;
+			pthread_cond_broadcast(&world_ahead.changed);
+			pthread_mutex_unlock(&world_ahead.lock);
+		}
+	}
+	world_ahead.finished = vita_host_time_us();
+	return NULL;
+}
+
+H2_ALIGN static void world_ahead_end(void);
+
+/* (the build's heap had no room: h2_build_heap_pressure_add) the sections
+made and not taken let go - the gather reads them itself - and the budget
+halved: what the make needs comes first; nothing if the gather or the
+thread is at the list (it lets go of its own room) */
+H2_ALIGN static void world_ahead_release(void)
+{
+	long i;
+
+	if (pthread_mutex_trylock(&world_ahead.lock) != 0)
+		return;
+	for (i = 0; i < world_ahead.count; i++)
+	{
+		struct section_ahead *a = &world_ahead.items[i];
+
+		if (a->state != _ahead_made)
+			continue;
+		section_free(&a->s);
+		memset(&a->s, 0, sizeof(a->s));
+		world_ahead.held -= a->bytes;
+		a->bytes = 0;
+		a->state = _ahead_pending;
+		world_ahead.released++;
+	}
+	world_ahead.budget /= 2;
+	pthread_cond_broadcast(&world_ahead.changed);
+	pthread_mutex_unlock(&world_ahead.lock);
+}
+
+/* (bsps_gather, the BSPs listed) the thread begun over a view of build's map */
+H2_ALIGN static void world_ahead_begin(struct build *build, long bsp_count)
+{
+	char const *setting = getenv("HALO_H2_WORLD_AHEAD_MB");
+	pthread_attr_t attributes;
+	int made;
+
+	world_ahead_end();
+	if (bsp_count < 2 || !h2_cache_is_mcc(build->cache) || build->world_loading || getenv("HALO_H2_WORLD_INVENTORY") ||
+		!h2_level_switch("HALO_H2_WORLD_AHEAD", TRUE))
+	{
+		return;
+	}
+	world_ahead.budget = (setting ? (unsigned long)atol(setting) : 12UL) * 1024UL * 1024UL;
+	if (!world_ahead.budget)
+		return;
+	world_ahead.view = h2_cache_open_view(build->cache, 4UL * 1024UL * 1024UL);
+	world_ahead.head = world_ahead.view ? calloc(1, offsetof(struct build, shaders) + sizeof(struct shader)) : NULL;
+	if (!world_ahead.head)
+	{
+		world_ahead_end();
+		return;
+	}
+	memcpy(world_ahead.head, build, offsetof(struct build, shaders));
+	world_ahead.head->cache = world_ahead.view;
+	world_ahead.head->world_loading = FALSE;
+	world_ahead.bsp_count = bsp_count;
+	world_ahead.stop = FALSE;
+	world_ahead.started = vita_host_time_us();
+	pthread_attr_init(&attributes);
+	pthread_attr_setstacksize(&attributes, 1024 * 1024);
+	made = pthread_create(&world_ahead.thread, &attributes, world_ahead_thread, NULL);
+	pthread_attr_destroy(&attributes);
+	if (made != 0)
+	{
+		world_ahead_end();
+		return;
+	}
+	world_ahead.on = TRUE;
+	h2_build_heap_pressure_add(world_ahead_release);
+}
+
+/* (section_read) the section of geometry made ahead: TRUE taken (*ok its
+read's), FALSE read it here - one not begun is left to the gather */
+H2_ALIGN static boolean section_take_ahead(struct build *build, unsigned long geometry, struct section *s, boolean *ok)
+{
+	long i;
+	boolean taken = FALSE;
+
+	if (!__atomic_load_n(&world_ahead.on, __ATOMIC_ACQUIRE) || build->world_loading || build == world_ahead.head)
+		return FALSE;
+	pthread_mutex_lock(&world_ahead.lock);
+	for (i = 0; i < world_ahead.count; i++)
+	{
+		struct section_ahead *a = &world_ahead.items[i];
+
+		if (a->geometry != geometry || a->state == _ahead_taken)
+			continue;
+		if (a->state == _ahead_pending)
+		{
+			a->state = _ahead_taken;
+			world_ahead.read_here++;
+			break;
+		}
+		if (a->state == _ahead_making)
+			world_ahead.waited++;
+		while (a->state == _ahead_making)
+		{
+			pthread_cond_wait(&world_ahead.changed, &world_ahead.lock);
+			a = &world_ahead.items[i];
+		}
+		*s = a->s;
+		*ok = a->ok;
+		memset(&a->s, 0, sizeof(a->s));
+		world_ahead.held -= a->bytes;
+		a->state = _ahead_taken;
+		world_ahead.taken++;
+		taken = TRUE;
+		pthread_cond_broadcast(&world_ahead.changed);
+		break;
+	}
+	pthread_mutex_unlock(&world_ahead.lock);
+	return taken;
+}
+
+H2_ALIGN static void world_ahead_end(void)
+{
+	long i;
+
+	if (world_ahead.on)
+	{
+		h2_build_heap_pressure_remove(world_ahead_release);
+		pthread_mutex_lock(&world_ahead.lock);
+		world_ahead.stop = TRUE;
+		pthread_cond_broadcast(&world_ahead.changed);
+		pthread_mutex_unlock(&world_ahead.lock);
+		pthread_join(world_ahead.thread, NULL);
+		platform_log("h2 level: the BSPs' sections made ahead: %ld made, %ld taken (%ld waited for), %ld read by the gather, %ld let go "
+			"for the build's heap; %lu KB held at most (budget %lu KB at the end), %.0f ms on their own thread", world_ahead.made,
+			world_ahead.taken, world_ahead.waited, world_ahead.read_here, world_ahead.released, world_ahead.held_most / 1024,
+			world_ahead.budget / 1024,
+			((world_ahead.finished ? world_ahead.finished : vita_host_time_us()) - world_ahead.started) / 1000.0);
+	}
+	for (i = 0; i < world_ahead.count; i++)
+		section_free(&world_ahead.items[i].s);
+	free(world_ahead.items);
+	free(world_ahead.head);
+	if (world_ahead.view)
+		h2_cache_close(world_ahead.view);
+	world_ahead.on = world_ahead.stop = FALSE;
+	world_ahead.view = NULL;
+	world_ahead.head = NULL;
+	world_ahead.items = NULL;
+	world_ahead.count = world_ahead.capacity = world_ahead.bsp_count = 0;
+	world_ahead.budget = world_ahead.held = world_ahead.held_most = 0;
+	world_ahead.made = world_ahead.taken = world_ahead.waited = world_ahead.read_here = world_ahead.released = 0;
+	world_ahead.started = world_ahead.finished = 0;
 }
 
 /* ---------- private code: shaders and bitmaps */
@@ -14699,6 +15040,8 @@ H2_ALIGN static void bsps_gather(struct build *build)
 	build->bsps[0].gathered = TRUE;
 	bsp_state_put(build, &build->bsps[0]);
 	materials_spill(build->bsps[0].materials, build->bsps[0].ce_material_count);
+	/* (the next BSPs' sections read meanwhile on a thread of their own) */
+	world_ahead_begin(build, count);
 	for (k = 1; k < count; k++)
 	{
 		struct bsp_made *b = &build->bsps[k];
@@ -14728,6 +15071,7 @@ H2_ALIGN static void bsps_gather(struct build *build)
 		bsp_state_put(build, b);
 		materials_spill(b->materials, b->ce_material_count);
 	}
+	world_ahead_end();
 	if (!getenv("HALO_H2_NO_TRIM"))
 		h2_cache_trim(build->cache);
 	bsp_select(build, 0);
@@ -22651,6 +22995,7 @@ for their entries) */
 	ok = TRUE;
 
 done:
+	world_ahead_end();
 	h2_bipeds_graphs_ahead_end();
 	if (dl.records)
 		free(dl.records);
