@@ -60,6 +60,10 @@ boolean cinematic_can_be_skipped(
 	void);
 void cinematic_show_letterbox(
 	boolean show);
+#ifdef HALO_LINUX
+void cinematic_show_letterbox_immediate(
+	boolean show);
+#endif
 void cinematic_force_title(
 	unsigned short title_index);
 void cinematic_suppress_bsp_object_creation(

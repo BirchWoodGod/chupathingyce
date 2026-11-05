@@ -58,6 +58,7 @@ is used for. No Bungie text is kept here.
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "hs/hs.h"
+#include "cutscene/cinematics.h"
 #include "hs/hs_scenario_definitions.h"
 #include "hs/object_lists.h"
 #include "math/real_math.h"
@@ -2721,6 +2722,19 @@ H2_ALIGN static void camera_field_of_view_evaluate(short function_index, long th
 	hs_return(thread_index, 0);
 }
 
+/* cinematic_show_letterbox_immediate (boolean): the bars at once
+(halo2-decompiled unknown_29f5b0.cpp 0x2a9810) */
+H2_ALIGN static void letterbox_immediate_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	cinematic_show_letterbox_immediate(argument_boolean(a, 0));
+	platform_log("h2 scripts: letterbox %s at once (tick %ld)", argument_boolean(a, 0) ? "shown" : "gone", game_time_get());
+	hs_return(thread_index, 0);
+}
+
 /* camera_time: the camera animation's ticks left, else this engine's */
 H2_ALIGN static void camera_time_evaluate(short function_index, long thread_index, boolean initialize)
 {
@@ -3373,6 +3387,7 @@ static struct native_function const native_functions[] =
 		{ _hs_type_animation_graph, _hs_type_string, _hs_type_unit, _hs_type_cutscene_flag } },
 	{ "camera_set_field_of_view", _hs_type_void, camera_field_of_view_evaluate, 2, { _hs_type_real, _hs_type_short_integer } },
 	{ "camera_time", _hs_type_short_integer, camera_time_evaluate, 0, { 0 } },
+	{ "cinematic_show_letterbox_immediate", _hs_type_void, letterbox_immediate_evaluate, 1, { _hs_type_boolean } },
 	{ "custom_animation", _hs_type_boolean, object_animation_evaluate, 4,
 		{ _hs_type_unit, _hs_type_animation_graph, _hs_type_string, _hs_type_boolean } },
 	{ "custom_animation_loop", _hs_type_boolean, object_animation_evaluate, 4,
@@ -3493,7 +3508,6 @@ static struct
 	Halo 2's) */
 	{ "game_save_immediate", "game_save_totally_unsafe" },
 	{ "game_save_cinematic_skip", "game_save_totally_unsafe" },
-	{ "cinematic_show_letterbox_immediate", "cinematic_show_letterbox" },
 	{ "object_create_clone", "object_create" },
 	{ "player_effect_set_max_vibration", "player_effect_set_max_rumble" },
 	{ "controller_get_look_invert", "player0_look_pitch_is_inverted" },

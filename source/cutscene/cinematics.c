@@ -230,6 +230,22 @@ void cinematic_show_letterbox(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port (Halo 2 levels, h2_scripts.c): Halo 2's
+cinematic_show_letterbox_immediate - the bars shown or gone at once, not
+slid in (halo2-decompiled unknown_29f5b0.cpp 0x2a9810 sets the amount to 1
+or 0) */
+void cinematic_show_letterbox_immediate(
+	boolean show)
+{
+	cinematic_show_letterbox(show);
+	cinematic_globals->letterbox_amount = show ? 1.0f : 0.0f;
+	cinematic_globals->letterbox_last_game_time = game_time_get();
+
+	return;
+}
+#endif
+
 void cinematic_force_title(
 	unsigned short title_index)
 {
