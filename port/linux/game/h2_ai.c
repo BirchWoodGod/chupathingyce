@@ -2225,7 +2225,7 @@ static struct
 	/* (ai_disposable: the actor's datum index while it is disposable - Halo 2's
 	actor +0x0c - else NONE) */
 	long actor_disposable[RT_MAXIMUM_ACTORS];
-	long disposed_actors, disposed_vehicles, disposal_kept;
+	long disposed_actors, disposed_vehicles, disposal_kept, squad_vehicles_erased;
 	/* (h2_ai_actor_output) a driver's ticks pressing on without moving, and
 	its ticks backing off from what stops it */
 	short foot_stuck[RT_MAXIMUM_ACTORS];
@@ -2954,11 +2954,11 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 		stuck_report();
 	if (rt.loaded)
 		platform_log("h2 ai: %s left: %ld squads placed, %ld died (%ld by players, %ld by the AI), players killed %ld, %ld command scripts run, %ld orders given (%ld unknown), %ld orders ended, "
-			"cs_go_to %ld arrived %ld timed out; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard; one-actor ai indices: %ld counts, %ld actions; disposal: %ld actors, %ld vehicles erased, %ld kept a pass",
+			"cs_go_to %ld arrived %ld timed out; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard; one-actor ai indices: %ld counts, %ld actions; disposal: %ld actors, %ld vehicles erased, %ld kept a pass; ai_erase: %ld squad vehicles",
 			rt.map_name, rt.placed, rt.deaths, rt.kills_by_player, rt.kills_by_ai, rt.player_deaths,
 			rt.command_scripts_run, rt.orders_set, rt.orders_unknown,
 			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
-			rt_dialogue.played, rt_dialogue.not_played, rt.actor_index_counts, rt.actor_index_actions, rt.disposed_actors, rt.disposed_vehicles, rt.disposal_kept);
+			rt_dialogue.played, rt_dialogue.not_played, rt.actor_index_counts, rt.actor_index_actions, rt.disposed_actors, rt.disposed_vehicles, rt.disposal_kept, rt.squad_vehicles_erased);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
 	variants_dispose();
@@ -3932,6 +3932,10 @@ H2_ALIGN static void squad_vehicle_board(struct rt_squad *s, short location, lon
 			return;
 		rt.vehicles_made++;
 		s->last_vehicle = vehicle;
+		/* (the squad's vehicle, its location's: Halo 2's squad vehicle list,
+		each vehicle naming the starting location that made it - halo2-
+		decompiled unknown_272b70.cpp 0x272c90; ai_erase deletes them) */
+		s->location_objects[location] = vehicle;
 		seated = seat_take(unit_index, vehicle, seat == 3 || seat == 0 ? drivers : seat == 2 ? gunners : seat == 1 ? passengers : riders) ||
 			seat_take(unit_index, vehicle, any);
 	}
@@ -4370,6 +4374,52 @@ H2_ALIGN short h2_ai_harness_kill(long ai_index)
 	return killed;
 }
 
+/* whether a player is in or on an object (halo2-decompiled unknown_0bbf40.cpp
+0xbeb30): it is a player's unit, or one of its children is, or one of its
+parents is a player's unit */
+static boolean object_held_by_player(long object_index)
+{
+	struct object_datum *object = object_get(object_index);
+	long child, parent;
+
+	if (TEST_FLAG(_object_mask_unit, object_header_get(object_index)->type) && unit_get(object_index)->unit.player_index != NONE)
+		return TRUE;
+	for (child = object->object.first_child_object_index; child != NONE; child = object_get(child)->object.next_object_index)
+	{
+		if (object_held_by_player(child))
+			return TRUE;
+	}
+	for (parent = object->object.parent_object_index; parent != NONE; parent = object_get(parent)->object.parent_object_index)
+	{
+		if (TEST_FLAG(_object_mask_unit, object_header_get(parent)->type) && unit_get(parent)->unit.player_index != NONE)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* (ai_erase of a squad or group: halo2-decompiled unknown_272b70.cpp 0x2736c0)
+the squad's vehicles deleted, those a player is in kept */
+static void squad_vehicles_erase(short h2_squad)
+{
+	struct rt_squad *s = &rt.squads[h2_squad];
+	short k;
+
+	for (k = 0; k < s->location_count; k++)
+	{
+		long vehicle = s->location_objects[k];
+
+		if (vehicle == NONE || !object_try_and_get(vehicle) || object_get(vehicle)->definition_index != s->location_vehicles[k])
+			continue;
+		if (object_held_by_player(vehicle))
+			continue;
+		object_delete(vehicle);
+		s->location_objects[k] = NONE;
+		rt.squad_vehicles_erased++;
+		if (getenv("HALO_H2_AI_INDEX_LOG"))
+			platform_log("h2 ai index: ai_erase %s: its location %d's vehicle deleted", s->name, k);
+	}
+}
+
 /* each squad's reference given to one of this engine's functions:
 ai_erase, ai_kill, ai_kill_silent, ai_renew, ai_vehicle_exit */
 H2_ALIGN static void ai_each_evaluate(short function_index, long thread_index, boolean initialize)
@@ -4424,7 +4474,10 @@ H2_ALIGN static void ai_each_evaluate(short function_index, long thread_index, b
 		if (reference == NONE)
 			continue;
 		if (!strcmp(name, "ai_erase"))
+		{
 			ai_scripting_erase(reference);
+			squad_vehicles_erase(squads[i]);
+		}
 		else if (!strcmp(name, "ai_kill"))
 			ai_scripting_kill(reference);
 		else if (!strcmp(name, "ai_kill_silent"))
