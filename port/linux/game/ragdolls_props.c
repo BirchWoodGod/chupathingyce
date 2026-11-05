@@ -2174,6 +2174,28 @@ static void props_made_update(
 	props_made.count = 0;
 }
 
+void ragdolls_props_note_surface_broken(
+	real_point3d const *centre,
+	real radius)
+{
+	short index;
+
+	if (!props.kind_count || !centre || !props_authority())
+		return;
+	for (index = 0; index < props.count; index++)
+	{
+		struct props_prop *prop = &props.props[index];
+		struct object_datum *object;
+		real_vector3d to;
+
+		if (prop->state != _prop_asleep || !(object = object_try_and_get(prop->object_index)))
+			continue;
+		props_between(centre, &object->object.bounding_sphere_center, &to);
+		if (props_length(&to) <= radius + prop->radius + 0.25f)
+			props_wake(prop, "the surface under it broke");
+	}
+}
+
 /* ---------- waking, pushing */
 
 static void props_sleep(
