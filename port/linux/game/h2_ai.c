@@ -5404,6 +5404,8 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 		(origin.x - point.x) * (origin.x - point.x) + (origin.y - point.y) * (origin.y - point.y) <= tolerance * tolerance * 0.5f)
 	{
 		rt.go_to_arrived++;
+		if (game_time_get() - *started > RT_GO_TO_TIMEOUT && getenv("HALO_H2_AI_INDEX_LOG"))
+			platform_log("h2 ai: %s: go-to %.2f %.2f %.2f arrived after %ld ticks", name, point.x, point.y, point.z, game_time_get() - *started);
 		c->flags &= ~CS_MOVE;
 		hs_return(thread_index, 0);
 		return;
@@ -5481,12 +5483,30 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 	}
 	/* (the log: a go-to still waiting after 30 s - where this port gave up
 	before; Halo 2 waits on) */
+	/* (the log: a go-to waiting past 30 s, where it is every 5 s) */
+	if (game_time_get() - *started > RT_GO_TO_TIMEOUT && (game_time_get() - *started) % 150 == 0 && getenv("HALO_H2_AI_INDEX_LOG"))
+	{
+		struct actor_datum *actor = actor_alive(c->actor_index) ? actor_get(c->actor_index) : NULL;
+		long vehicle = actor && actor->meta.unit_index != NONE ? object_get(actor->meta.unit_index)->object.parent_object_index : NONE;
+		real_vector3d const *v = vehicle != NONE ? &object_get(vehicle)->object.translational_velocity : NULL;
+
+		platform_log("h2 ai: %s: go-to %.2f %.2f %.2f waiting %ld ticks: at %.2f %.2f %.2f (%.1f m), action %d, moving %d, path %d, "
+			"driver type %d, throttle %.2f %.2f, vehicle speed %.3f", name, point.x, point.y, point.z, game_time_get() - *started,
+			origin.x, origin.y, origin.z, (real)sqrt(distance_squared(&origin, &point)), actor ? (int)actor->state.action : -1,
+			actor ? (int)actor->control.moving : -1, actor ? (int)actor->control.path.path.valid : -1,
+			actor ? (int)actor->input.vehicle_driver_type : -1, actor ? actor->output.throttle.i : 0.0f, actor ? actor->output.throttle.j : 0.0f,
+			v ? (real)sqrt(v->i * v->i + v->j * v->j + v->k * v->k) : -1.0f);
+	}
 	if (game_time_get() - *started == RT_GO_TO_TIMEOUT)
 	{
 		rt.go_to_long_waits++;
 		if (getenv("HALO_H2_AI_INDEX_LOG"))
-			platform_log("h2 ai: %s: go-to %.2f %.2f %.2f still waiting after 30 s (from %.2f %.2f %.2f)", name, point.x, point.y, point.z,
-				origin.x, origin.y, origin.z);
+			platform_log("h2 ai: %s: go-to %.2f %.2f %.2f still waiting after 30 s (from %.2f %.2f %.2f; actor %lx, %s%s)", name, point.x, point.y, point.z,
+				origin.x, origin.y, origin.z, (unsigned long)c->actor_index,
+				actor_alive(c->actor_index) && actor_get(c->actor_index)->meta.unit_index != NONE &&
+				object_get(actor_get(c->actor_index)->meta.unit_index)->object.parent_object_index != NONE ?
+				tag_get_name(object_get(object_get(actor_get(c->actor_index)->meta.unit_index)->object.parent_object_index)->definition_index) : "on foot",
+				actor_alive(c->actor_index) && actor_get(c->actor_index)->state.flying ? ", flying" : "");
 	}
 	command_script_atom_wait(thread_index);
 }
@@ -9120,12 +9140,25 @@ H2_ALIGN static void cs_approach_evaluate(short function_index, long thread_inde
 	distance = (real)sqrt(distance_squared(&origin, &point));
 	if (*started == NONE)
 		*started = game_time_get();
-	if ((count > first && distance <= argument_real(a[first])) ||
-		(count > first + 1 && argument_real(a[first + 1]) > 0.0f && distance > argument_real(a[first + 1])) ||
-		game_time_get() - *started > RT_GO_TO_TIMEOUT)
+	/* (Halo 2's approach - halo2-decompiled unknown_272b70.cpp 0x276b40 sets it
+	up, type 0x14, the distances squared; retail 0x259430's arm at 0x259a7f
+	runs it: it ends once the actor got within <distance>; a target beyond
+	<max-distance> is not approached - the script waits on, no time limit) */
+	if (count > first && distance <= argument_real(a[first]))
 	{
 		c->flags &= ~CS_MOVE;
+		if (getenv("HALO_H2_AI_INDEX_LOG"))
+			platform_log("h2 ai: %s: within %.1f after %ld ticks", name, argument_real(a[first]), game_time_get() - *started);
 		hs_return(thread_index, 0);
+		return;
+	}
+	if (count > first + 1 && argument_real(a[first + 1]) > 0.0f && distance > argument_real(a[first + 1]))
+	{
+		c->flags &= ~CS_MOVE;
+		if ((game_time_get() - *started) % 300 == 0 && getenv("HALO_H2_AI_INDEX_LOG"))
+			platform_log("h2 ai: %s: target %.1f m away, beyond %.1f: waiting (%ld ticks)", name, distance, argument_real(a[first + 1]),
+				game_time_get() - *started);
+		command_script_atom_wait(thread_index);
 		return;
 	}
 	c->flags |= CS_MOVE;
