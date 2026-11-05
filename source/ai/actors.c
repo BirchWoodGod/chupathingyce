@@ -4442,6 +4442,28 @@ static void actor_think_orders_restore(
 }
 #endif
 
+#ifdef HALO_LINUX
+extern boolean h2_ai_command_scripts_run(long actor_index);
+
+/* port (Halo 2 levels, HALO_H2_CS_IN_ACTOR): the actor's command script run
+from its update (h2_ai.c). The script is a script, not the actor's own
+thinking: it may delete the actor (ai_erase, its unit destroyed - 03a), so
+the actor is not marked as being updated while it runs (actor_delete's
+assert); FALSE: the actor is gone, its update ends */
+static boolean actor_h2_command_scripts_run(
+	long actor_index)
+{
+	long updating_actor_index = global_updating_actor_index;
+	boolean alive;
+
+	global_updating_actor_index = NONE;
+	alive = h2_ai_command_scripts_run(actor_index);
+	global_updating_actor_index = alive ? updating_actor_index : NONE;
+
+	return alive;
+}
+#endif
+
 static void actor_update(
 	long actor_index)
 {
@@ -4455,13 +4477,32 @@ static void actor_update(
 #ifdef HALO_LINUX
 		/* (HALO_AI_THINK_DIVISOR, above) */
 		if (!actor_think_this_tick(actor_index, actor))
+		{
 			actor_think_orders_restore(actor_index, actor);
+			/* (a Halo 2 command script runs each tick, as below) */
+			if (!actor_h2_command_scripts_run(actor_index))
+			{
+				actor_update_end();
+				return;
+			}
+		}
 		else
 		{
 #endif
 		{ HALO_DETAIL_BEGIN(); actor_perception_update(actor_index); HALO_DETAIL_END("ai:perception"); }
 		{ HALO_DETAIL_BEGIN(); actor_situation_update(actor_index); HALO_DETAIL_END("ai:situation"); }
 		{ HALO_DETAIL_BEGIN(); actor_emotion_update(actor_index); HALO_DETAIL_END("ai:emotion"); }
+#ifdef HALO_LINUX
+		/* port (Halo 2 levels, HALO_H2_CS_IN_ACTOR - nothing otherwise): the
+		actor's command script runs here, after its perception and before its
+		decision, as halo2-decompiled unknown_1e3920.cpp 0x1e34e0 runs
+		0x258660 before its behaviour (h2_ai.c); its script may erase it */
+		if (!actor_h2_command_scripts_run(actor_index))
+		{
+			actor_update_end();
+			return;
+		}
+#endif
 		actor_clear_orders(actor_index);
 		{ HALO_DETAIL_BEGIN(); actor_decision_loop(actor_index); HALO_DETAIL_END("ai:decision"); }
 #ifdef HALO_LINUX
@@ -4552,6 +4593,15 @@ void actors_update(
 			actor_update(iterator.index);
 		}
 	}
+#ifdef HALO_LINUX
+	/* port (Halo 2 levels, HALO_H2_CS_IN_ACTOR - nothing otherwise): the
+	command scripts of actors not updated above (h2_ai.c) */
+	{
+		extern void h2_ai_command_scripts_run_rest(void);
+
+		h2_ai_command_scripts_run_rest();
+	}
+#endif
 
 	return;
 }
