@@ -2622,7 +2622,7 @@ void h2_sounds_map_loaded(
 	for (row_index = 0; row_index < row_count && pending_count < MAXIMUM_ROWS; row_index++)
 	{
 		/* (the loading screen drawn between rows: h2_level.h) */
-		h2_load_draw();
+		h2_load_draw_coarse();
 		struct row const *row = &rows[row_index];
 		long tag_index;
 		struct pending_sound *p;

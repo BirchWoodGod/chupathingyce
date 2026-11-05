@@ -1354,6 +1354,9 @@ H2_ALIGN static boolean world_level_replay(struct build *build, long bsp, char *
 		unsigned char const *b;
 		float bounds[6];
 
+		/* (the loading screen drawn between the BSPs and their parts: h2_level.h -
+		2.6 s of Zanzibar's load on a Vita with no frame) */
+		h2_load_draw_coarse();
 		if (k == bsp)
 			build->sbsp = sbsp, build->lightmap = lightmap;
 		else if (!h2_cache_structure_load(cache, k, &build->sbsp, &build->lightmap, why, why_size))
@@ -1382,6 +1385,7 @@ H2_ALIGN static boolean world_level_replay(struct build *build, long bsp, char *
 					skies_add(build, 0, bounds);
 				build->own_sky = TRUE;
 			}
+			h2_load_draw_coarse();
 			/* (the level's water: decided, its plane the shown BSP's passes') */
 			if (!getenv("HALO_H2_NO_WATER"))
 			{
@@ -1390,7 +1394,9 @@ H2_ALIGN static boolean world_level_replay(struct build *build, long bsp, char *
 				build->world_replaying = FALSE;
 			}
 		}
+		h2_load_draw_coarse();
 		planar_fogs_gather(build);
+		h2_load_draw_coarse();
 		atmospheric_fogs_gather(build);
 		if (k < bsp)
 			h2_cache_trim(cache);

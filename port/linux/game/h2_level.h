@@ -266,6 +266,8 @@ is due, a few times a second at most. Both draw only on the loading screen's
 own thread while it is up */
 void h2_load_step(char const *what);
 void h2_load_draw(void);
+/* (the same where each piece of the loop may be long: the clock read at each call) */
+void h2_load_draw_coarse(void);
 /* (map_loaders.c's resolve) the level maps_directory/name.map named, to be
 made as it loads: its header made for the loader's slot, path (path_size)
 the MCC map's own; FALSE and why if it cannot be */

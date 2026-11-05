@@ -6863,7 +6863,7 @@ void h2_weapon_fields_map_loaded(char const *map_name)
 	for (kind = 0; w && kind < (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])) && count < H2W_MAXIMUM_WEAPONS; kind++)
 	{
 		/* (the loading screen drawn between weapons: h2_level.h) */
-		h2_load_draw();
+		h2_load_draw_coarse();
 		char name[160];
 		struct tag_iterator iterator;
 		struct h2_cache_tag t;

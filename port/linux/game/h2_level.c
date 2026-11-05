@@ -10809,6 +10809,7 @@ boolean h2_level_switch(char const *name, boolean default_on)
 structure BSPs' surfaces, materials' vertices, lightmap atlases and
 collision BSPs - not written: read from the MCC map as each BSP loads
 (h2_world_load.inc), the level's file without them */
+
 H2_ALIGN static boolean world_from_map(void)
 {
 	return h2_level_switch("HALO_H2_WORLD_FROM_MAP", H2_LEVEL_WORLD_FROM_MAP_DEFAULT);
@@ -25191,6 +25192,10 @@ void game_loading_screen_h2_wait(void);
 unsigned long long vita_host_time_us(void);
 
 static unsigned long long load_step_first, load_step_last, load_draw_last;
+/* (the thread the load's steps run on - the loading screen's: a draw point
+on another, the make's, returns at once) */
+static pthread_t load_step_thread;
+static int load_step_thread_known;
 
 /* (the log: a frame not drawn for longer than HALO_H2_LOAD_GAP_MS - 400 by
 default - named by the step or draw point that ended it: where a draw point
@@ -25214,6 +25219,8 @@ void h2_load_step(char const *what)
 		/* (NULL: a Halo 2 level's load begins; "": another map's - no steps) */
 		load_step_first = load_step_last = what ? 0 : now;
 		load_draw_last = now;
+		load_step_thread = pthread_self();
+		load_step_thread_known = !what;
 		return;
 	}
 	if (load_step_first)
@@ -25225,23 +25232,43 @@ void h2_load_step(char const *what)
 	load_draw_last = load_step_last = vita_host_time_us();
 }
 
-void h2_load_draw(void)
+/* (a frame a fifth of a second at most here: each costs the step 20 ms of
+the Vita's game thread) */
+H2_ALIGN static void load_draw_check(void)
 {
-	/* (a frame a fifth of a second at most here: each costs the step 20 ms of
-	the Vita's game thread. The clock read one call in 64: a call a cluster or
-	a section - 164,000 of them on Zanzibar's load, the clock's own reads 7% of
-	the make's time) */
-	static unsigned long calls;
-	unsigned long long now;
+	unsigned long long now = vita_host_time_us();
 
-	if ((++calls & 63) != 0)
-		return;
-	now = vita_host_time_us();
 	if (now - load_draw_last < 200000ULL)
 		return;
 	load_gap_note("a draw point", now);
 	game_loading_screen_h2_wait();
 	load_draw_last = vita_host_time_us();
+}
+
+/* (a draw point in a hot loop: a call a cluster or a section, 164,000 of them
+on Zanzibar's load. Another thread's - the make's - returns at once, with no
+clock read (the clock's reads were 7% of the make's time); on the loading
+screen's the clock read one call in 16) */
+void h2_load_draw(void)
+{
+	static unsigned long calls;
+
+	if (!load_step_thread_known || !pthread_equal(pthread_self(), load_step_thread))
+		return;
+	if ((++calls & 15) != 0)
+		return;
+	load_draw_check();
+}
+
+/* (a draw point in a loop whose every piece may take a second on a Vita - a
+sound row's search, a weapon's values, a base's read -: the clock read at
+each; the one in 64 of before left 7.9 s of Zanzibar's sound rows with no
+frame) */
+void h2_load_draw_coarse(void)
+{
+	if (!load_step_thread_known || !pthread_equal(pthread_self(), load_step_thread))
+		return;
+	load_draw_check();
 }
 
 boolean h2_level_direct_enabled(void)
