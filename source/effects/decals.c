@@ -541,6 +541,11 @@ preparation) and unknown_17d2a0.cpp (0x17cfa0 records):
   24 recent placements are kept; a decal of the same definition within
   maximum radius x rejection + the recorded radius of `count` unexpired ones
   is refused (the rest of its chain with it).
+- a collision surface takes the decal (its projection, or a wrap's) only
+  if one of its corners lies within radius x 0.05 of the projection's plane
+  (0x17dd80 with 0x17d900; the wrap's surfaces grouped only so near each
+  other's planes, 0x17fd20): a scorch on a tunnel's floor stays off the
+  ground above it and the walls' tops (Halo CE: the angle alone).
 - 1024 decal records (0x400; Halo CE 2048); a tenth of the first-in-chain
   decals "locked", trimmed to 128 past 256 (Halo CE 256 past 512).
 Lifetime and fade (0x17ccd0: alpha = remaining / fade time) are Halo CE's
@@ -1246,6 +1251,46 @@ static void decal_projection_create(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port, Halo 2's rules: 0x17d900) the least distance of a surface's corners
+from a plane; a ring that ends early is as far as can be */
+static real decal_h2_surface_plane_distance(
+	struct collision_bsp *collision_bsp,
+	long surface_index,
+	real_plane3d const *plane)
+{
+	struct collision_surface *surface = TAG_BLOCK_GET_ELEMENT(&collision_bsp->surfaces, surface_index, struct collision_surface);
+	long edge_index = surface->first_edge_index;
+	short edge_count = 0;
+	real best = 1.0e30f;
+
+	do
+	{
+		struct collision_edge *edge;
+		boolean surface_on_right;
+		real distance;
+
+		if (!collision_surface_edge_ring_continues(collision_bsp, edge_index, edge_count++) ||
+			!decal_collision_edge_vertices_valid(collision_bsp, edge_index))
+		{
+			return 1.0e30f;
+		}
+		edge = TAG_BLOCK_GET_ELEMENT(&collision_bsp->edges, edge_index, struct collision_edge);
+		surface_on_right = edge->surface_indices[1]==surface_index;
+		distance = (real)fabs(plane3d_distance_to_point(plane,
+			&TAG_BLOCK_GET_ELEMENT(&collision_bsp->vertices, edge->vertex_indices[!surface_on_right], struct collision_vertex)->point));
+		if (distance < best)
+			best = distance;
+		edge_index = edge->edge_indices[surface_on_right];
+	}
+	while (edge_index!=surface->first_edge_index);
+	return best;
+}
+
+/* (Halo 2: 0x45dc1c) a surface takes a decal within this many radii of its plane */
+#define DECAL_H2_SURFACE_REACH 0.05f
+#endif
+
 static void decal_clip_to_surface(
 	struct decal_geometry *geometry,
 	struct decal_projection const *projection,
@@ -1316,9 +1361,22 @@ static void decal_clip_to_surface(
 			&surface_plane.n,
 			&projection->plane.n);
 
-		if (!update_surface_queue ||
+		boolean project = !update_surface_queue ||
 			surface_angle<=DEGREES_TO_RADIANS(
-				decal_wrap_parameters[type].minimum_wrap_angle))
+				decal_wrap_parameters[type].minimum_wrap_angle);
+
+#ifdef HALO_LINUX
+		/* (port) Halo 2's rule (0x17dd80): the angle asked of a wrap's
+		surfaces too, and a surface farther than radius x 0.05 from the
+		projection's plane at its nearest corner not projected onto (its
+		neighbours still walked) */
+		if (decals_h2_rules)
+		{
+			project = surface_angle<=DEGREES_TO_RADIANS(decal_wrap_parameters[type].minimum_wrap_angle) &&
+				decal_h2_surface_plane_distance(collision_bsp, surface_index, &projection->plane) < radius * DECAL_H2_SURFACE_REACH;
+		}
+#endif
+		if (project)
 		{
 			long edge_index = surface->first_edge_index;
 			short edge_iteration = 0;
@@ -1508,7 +1566,7 @@ static void decal_clip_to_surface(
 				}
 			}
 		}
-		else
+		else if (update_surface_queue)
 		{
 			long edge_index = surface->first_edge_index;
 			short edge_count = 0;
@@ -2672,7 +2730,15 @@ void decal_new_from_collision(
 										&next_surface_plane);
 
 									angle = angle_between_normals3d(&surface_plane.n, &next_surface_plane.n);
-									if (angle<=DEGREES_TO_RADIANS(decal_wrap_parameters[definition->type].minimum_wrap_angle))
+									if (angle<=DEGREES_TO_RADIANS(decal_wrap_parameters[definition->type].minimum_wrap_angle)
+#ifdef HALO_LINUX
+										/* (port) Halo 2's (0x17fd20): and each within radius x
+										0.05 of the other's plane */
+										&& (!decals_h2_rules ||
+											(decal_h2_surface_plane_distance(collision_bsp, next_deviant_surface, &surface_plane) < radius * DECAL_H2_SURFACE_REACH &&
+											decal_h2_surface_plane_distance(collision_bsp, deviant_surface, &next_surface_plane) < radius * DECAL_H2_SURFACE_REACH))
+#endif
+										)
 									{
 										match_assert("c:\\halo\\SOURCE\\effects\\decals.c", 2422,
 											deviant_surface_bunch_size<MAXIMUM_DECAL_SURFACE_QUEUE_SIZE);

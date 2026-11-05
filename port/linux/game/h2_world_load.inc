@@ -458,11 +458,19 @@ long h2_world_triangles_near(float const center[3], float radius,
 	}
 	for (g = 0; g < h2_world.group_count; g++)
 	{
-		struct h2_world_group const *group = &h2_world.groups[g];
+		struct h2_world_group *group = &h2_world.groups[g];
 		BYTE *vertices = NULL, *indices = NULL;
 
-		/* (a run not drawn, or a broken pane's: as structure_render.c) */
-		if (group->shader_tag == -2 || !group->ranges || !group->index_buffer || !group->buffers ||
+		/* (an environment shader's run - the engine's shader of its name
+		an senv - takes decals; water's, a transparent or overlay one's do
+		not: looked up once) */
+		if (!group->takes_decals)
+			group->takes_decals = tag_loaded('senv', group->path) != NONE ? 1 : -1;
+		/* (a run not drawn, or a broken pane's: as structure_render.c; or
+		one no decal lies on - the water's surface over a shallow bank, a
+		decorator's blade: a decal's piece moved onto those floated over the
+		ground under them, drawn twice, or streaked a blade) */
+		if (group->shader_tag == -2 || group->takes_decals < 0 || !group->ranges || !group->index_buffer || !group->buffers ||
 			!group->buffers[0].hardware_format ||
 			(group->breakable_surface_index != NONE && !breakable_surface_extant(group->breakable_surface_index)))
 		{
@@ -884,6 +892,7 @@ H2_ALIGN static boolean world_take(struct build *build)
 		g->shader_tag = NONE;
 		g->atlas = m->atlas;
 		g->breakable_surface_index = (short)(m->breakable_plus1 - 1);
+		g->takes_decals = m->decorator ? -1 : 0;
 		g->vertex_count = m->vertex_count;
 		g->triangle_count = m->triangle_count;
 		/* (the material's own vertices taken, not copied - the Vita's C heap
