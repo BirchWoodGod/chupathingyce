@@ -465,6 +465,7 @@ static char const *const port_function_names[] =
 	"port fileshare friend init", "port fileshare friend ask", "port fileshare friend download",
 	"port fileshare friend refresh", "port fileshare friend page up", "port fileshare friend page down",
 	"port forge magnets", "port forge nudge step",
+	"port forge group choose", "port forge delete group",
 };
 
 /* the port's game data functions (menu_functions.c), from
@@ -504,6 +505,7 @@ static char const *const port_game_data_input_names[] =
 	"port online settings", "port h3 games", "port h3 gdetail",
 	"port command prepare",
 	"port fileshare share", "port fileshare send", "port fileshare friend", "port fileshare friend question",
+	"port forge groups", "port forge group question",
 };
 
 static struct
