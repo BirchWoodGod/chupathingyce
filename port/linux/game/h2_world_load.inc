@@ -130,6 +130,9 @@ static void world_memory_mark(struct build *build, char const *step)
 	unsigned long inflated = 0, evicted = 0;
 	char when[96];
 
+	/* (the load's step, and a frame of the loading screen: h2_level.h) */
+	snprintf(when, sizeof(when), "world: %s", step);
+	h2_load_step(when);
 #ifndef HALO_VITA
 	if (!getenv("HALO_H2_DEBUG"))
 		return;
@@ -1315,8 +1318,10 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 
 		if (!(ok = world_level_replay(build, bsp, why, sizeof(why))) && !why[0])
 			snprintf(why, sizeof(why), "the level's skies and fogs not gathered again");
+		h2_load_step("world: the skies and fogs again");
 		if (ok && !(ok = leaves_gather(build)))
 			snprintf(why, sizeof(why), "its leaves not read");
+		h2_load_step("world: the leaves");
 		if (ok)
 		{
 			world_weather_tags_find();
@@ -1352,6 +1357,7 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 					result.why[0] ? result.why : "bsp_write");
 			}
 			collision_used = r.b.size;
+			h2_load_step("world: the BSP's tables and collision written");
 		}
 		h2_world.us_collision = vita_host_time_us() - started;
 		h2_cache_trim(build->cache);

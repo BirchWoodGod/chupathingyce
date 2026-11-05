@@ -253,6 +253,17 @@ boolean h2_level_switch(char const *name, boolean default_on);
 
 /* whether a Halo 2 level is made as it loads, with no level file */
 boolean h2_level_direct_enabled(void);
+
+/* (piece H) a Halo 2 level's load in steps, for its log and its loading
+screen: h2_load_step(NULL) as the level's tags begin ("" another map's: no
+steps), then h2_load_step(what)
+after each step - its time logged ("h2 load: <what> <ms>"), and a frame of
+the loading screen drawn if one is due -; h2_load_draw inside a long step's
+loop, between its pieces (never inside a cache's read): a frame drawn if one
+is due, a few times a second at most. Both draw only on the loading screen's
+own thread while it is up */
+void h2_load_step(char const *what);
+void h2_load_draw(void);
 /* (map_loaders.c's resolve) the level maps_directory/name.map named, to be
 made as it loads: its header made for the loader's slot, path (path_size)
 the MCC map's own; FALSE and why if it cannot be */

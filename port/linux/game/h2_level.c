@@ -14663,6 +14663,10 @@ H2_ALIGN static boolean level_gather(struct build *build)
 			cluster_light_known[i] = page->page >= 0;
 			memcpy(cluster_light[i], page->bright, 3);
 		}
+		/* (a world read as the level loads: the loading screen drawn between
+		clusters, h2_level.h - on its own thread alone) */
+		if (build->world_loading)
+			h2_load_draw();
 		if (section_read(build, clusters + H2_CLUSTER_SIZE * i, &s))
 		{
 			if (s.vertex_count > sky_cluster_vertices)
@@ -14831,6 +14835,8 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		if (definition < 0 || definition >= definition_count)
 			continue;
 		s = &definition_sections[definition];
+		if (build->world_loading)
+			h2_load_draw();
 		if (!definition_read[definition])
 		{
 			definition_read[definition] = TRUE;
@@ -23890,6 +23896,58 @@ would be read) makes the tags and the header whole; h2_level_direct_read
 data from h2kit.pack, the BSP stubs and - the harness - the pixels from
 memory); h2_level_direct_unload lets it all go. */
 
+/* ---------- the load's steps (h2_level.h: h2_load_step, h2_load_draw) */
+void game_loading_screen_h2_wait(void);
+unsigned long long vita_host_time_us(void);
+
+static unsigned long long load_step_first, load_step_last, load_draw_last;
+
+/* (the log: a frame not drawn for longer than HALO_H2_LOAD_GAP_MS - 400 by
+default - named by the step or draw point that ended it: where a draw point
+is wanted) */
+H2_ALIGN static void load_gap_note(char const *where, unsigned long long now)
+{
+	static long gap_ms = -1;
+
+	if (gap_ms < 0)
+		gap_ms = getenv("HALO_H2_LOAD_GAP_MS") ? atol(getenv("HALO_H2_LOAD_GAP_MS")) : 400;
+	if (load_step_first && load_draw_last && gap_ms > 0 && now - load_draw_last > (unsigned long long)gap_ms * 1000ULL)
+		platform_log("h2 load: no frame for %.0f ms before %s", (now - load_draw_last) / 1000.0, where);
+}
+
+void h2_load_step(char const *what)
+{
+	unsigned long long now = vita_host_time_us();
+
+	if (!what || !*what)
+	{
+		/* (NULL: a Halo 2 level's load begins; "": another map's - no steps) */
+		load_step_first = load_step_last = what ? 0 : now;
+		load_draw_last = now;
+		return;
+	}
+	if (load_step_first)
+	{
+		platform_log("h2 load: %s %.0f ms (%.1f s in)", what, (now - load_step_last) / 1000.0, (now - load_step_first) / 1e6);
+		load_gap_note(what, now);
+	}
+	game_loading_screen_h2_wait();
+	load_draw_last = load_step_last = vita_host_time_us();
+}
+
+void h2_load_draw(void)
+{
+	/* (a frame a fifth of a second at most here: each costs the step 20 ms of
+	the Vita's game thread) */
+	unsigned long long now = vita_host_time_us();
+
+	if (now - load_draw_last < 200000ULL)
+		return;
+	load_gap_note("a draw point", now);
+	game_loading_screen_h2_wait();
+	load_draw_last = vita_host_time_us();
+}
+
 boolean h2_level_direct_enabled(void)
 {
 	return h2_level_switch("HALO_H2_DIRECT", H2_LEVEL_DIRECT_DEFAULT);
@@ -24069,6 +24127,7 @@ H2_ALIGN static boolean direct_make_run(char const *maps_directory, char const *
 		if (now - last > longest)
 			longest = now - last;
 		last = now;
+		load_draw_last = now;   /* (the load's steps: drawn meanwhile) */
 		frames++;
 		Sleep(2);
 	}
