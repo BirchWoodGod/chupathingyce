@@ -4940,7 +4940,7 @@ class InstallerWindow:
             self.finish()
         else:
             flow = self.flow()
-            self.show(flow[flow.index(page) + 1])
+            self.show_fresh(flow[flow.index(page) + 1])
 
     def go_back(self):
         flow = self.flow()
@@ -4948,7 +4948,17 @@ class InstallerWindow:
             self.outcome = ""
             self.show("ready")
         else:
-            self.show(flow[max(flow.index(self.page) - 1, 0)])
+            self.show_fresh(flow[max(flow.index(self.page) - 1, 0)])
+
+    def show_fresh(self, page: str):
+        """Moves to `page`. Coming to the status page from another page looks
+        at the Vita again: the player may have changed what is on it meanwhile
+        (a folder deleted over FTP), and Back then Next must show that without
+        restarting Setup."""
+        if page == "status" and self.page != "status" and self.by_ftp and not self.on_pc and \
+                not (self.prober and self.prober.is_alive()):
+            self.statuses = {}
+        self.show(page)
 
     def ask_cancel(self):
         """Cancel asks first, and the window's close button is Cancel."""
