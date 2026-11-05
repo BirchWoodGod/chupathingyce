@@ -2286,7 +2286,7 @@ static struct
 	h2_ai_command_scripts_run -: runs, scripts ended there, and ticks a due
 	thread was left unrun because its actor was not updated) */
 	boolean cs_in_actor;
-	long cs_actor_runs, cs_actor_ends, cs_unrun_ticks, cs_rest_runs;
+	long cs_actor_runs, cs_actor_ends, cs_unrun_ticks, cs_rest_runs, cs_actor_aborts;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
 	long turrets_deployed, script_grenades, units_attached, follow_updates, player_vehicle_boardings;
 	long actor_index_counts, actor_index_actions; /* (calls naming one actor: ai_index_names_actor) */
@@ -3004,8 +3004,8 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.go_to_long_waits, rt.charge_berserks, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
 			rt_dialogue.played, rt_dialogue.not_played, rt.actor_index_counts, rt.actor_index_actions, rt.disposed_actors, rt.disposed_vehicles, rt.disposal_kept, rt.squad_vehicles_erased);
 	if (rt.loaded && rt.cs_in_actor)
-		platform_log("h2 ai: %s left: command scripts in their actor's update: %ld thread runs (%ld of actors this engine did not update), %ld scripts returned there, %ld due threads left unrun",
-			rt.map_name, rt.cs_actor_runs, rt.cs_rest_runs, rt.cs_actor_ends, rt.cs_unrun_ticks);
+		platform_log("h2 ai: %s left: command scripts in their actor's update: %ld thread runs (%ld of actors this engine did not update), %ld scripts returned there, %ld aborted there, %ld due threads left unrun",
+			rt.map_name, rt.cs_actor_runs, rt.cs_rest_runs, rt.cs_actor_ends, rt.cs_actor_aborts, rt.cs_unrun_ticks);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
 	variants_dispose();
@@ -3606,7 +3606,7 @@ H2_ALIGN void h2_ai_map_loaded(
 	h2_scripts_set_bsp_switcher(bsp_switcher, bsp_current);
 	rt.loaded = rt.squad_count > 0;
 	rt.cs_in_actor = getenv("HALO_H2_CS_IN_ACTOR") && atoi(getenv("HALO_H2_CS_IN_ACTOR")) != 0;
-	rt.cs_actor_runs = rt.cs_actor_ends = rt.cs_unrun_ticks = rt.cs_rest_runs = 0;
+	rt.cs_actor_runs = rt.cs_actor_ends = rt.cs_unrun_ticks = rt.cs_rest_runs = rt.cs_actor_aborts = 0;
 	if (rt.loaded && rt.cs_in_actor)
 		platform_log("h2 ai: %s: command scripts run in their actor's update (HALO_H2_CS_IN_ACTOR, 0x258660), not the scheduler", map_name);
 	if (rt.loaded)
@@ -5157,6 +5157,19 @@ static long current_actor(void)
 	return c ? c->actor_index : NONE;
 }
 
+/* whether a command script ends on its actor's combat status
+(cs_abort_on_alert, cs_abort_on_combat_status) or its unit hurt
+(cs_abort_on_damage): Halo 2 tests these at the top of each pass of
+halo2-decompiled unknown_257d00.cpp 0x258660 (+0x79: actor +0x86 at least 2,
++0x7c: at least that status, +0x7a: actor +0x2d8 or +0x2dc above 0) */
+static boolean command_script_aborts(struct rt_command_script const *c)
+{
+	if (c->abort_status != NONE && actor_combat_status(c->actor_index) >= c->abort_status)
+		return TRUE;
+	return (c->flags & CS_ABORT_ON_DAMAGE) &&
+		object_get(actor_get(c->actor_index)->meta.unit_index)->object.body_vitality < c->body_vitality;
+}
+
 /* a command script whose thread returned: let go, the one queued after it
 begun */
 static void command_script_returned(struct rt_command_script *c)
@@ -5286,9 +5299,24 @@ boolean h2_ai_command_scripts_run(long actor_index)
 		struct rt_command_script *c = command_script_of_actor(actor_index);
 		short result;
 
-		/* (no script, or one still waiting for a thread - 0x258880's 3 -
-		given one by h2_ai_update) */
-		if (!c || c->thread_index == NONE)
+		if (!c)
+			break;
+		/* (its finishing conditions, before it runs: 0x258660's state 2 -
+		ended, and the next of the actor's scripts, the one queued after it,
+		runs as 0x258660 goes round again) */
+		if (actor_alive(actor_index) && command_script_aborts(c))
+		{
+			short queued = c->queued;
+
+			rt.cs_actor_aborts++;
+			command_script_end(c);
+			if (queued != NONE && queued != 0)
+				command_script_run(actor_index, queued, NONE);
+			continue;
+		}
+		/* (one still waiting for a thread - 0x258880's 3 - given one by
+		h2_ai_update) */
+		if (c->thread_index == NONE)
 			break;
 		c->run_time = game_time_get();
 		rt.cs_actor_runs += hs_runtime_thread_due(c->thread_index);
@@ -11920,16 +11948,7 @@ H2_ALIGN void h2_ai_update(
 				platform_log("h2 ai: command script %d of actor %lx due but not run by its actor's update (mode %d)", c->script,
 					c->actor_index, (int)actor_get(c->actor_index)->state.mode);
 		}
-		if (c->abort_status != NONE)
-		{
-			if (actor_combat_status(c->actor_index) >= c->abort_status)
-			{
-				command_script_end(c);
-				continue;
-			}
-		}
-		if ((c->flags & CS_ABORT_ON_DAMAGE) &&
-			object_get(actor_get(c->actor_index)->meta.unit_index)->object.body_vitality < c->body_vitality)
+		if (command_script_aborts(c))
 		{
 			command_script_end(c);
 			continue;
