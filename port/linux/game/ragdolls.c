@@ -4633,6 +4633,14 @@ void ragdolls_solver_solve_planes(
 	}
 }
 
+void ragdolls_solver_plane_remember(
+	struct ragdoll_particle *particle,
+	real_vector3d const *normal,
+	real_point3d const *point)
+{
+	ragdoll_plane_remember(particle, normal, point);
+}
+
 boolean ragdolls_solver_collide_particle(
 	struct ragdoll_particle *particle,
 	unsigned long flags,

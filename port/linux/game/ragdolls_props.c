@@ -15,7 +15,8 @@ level placed it, with its collision model.
 Here each crate moves as Halo 2's does, with the ragdolls' small
 position-based solver (ragdolls.c, ragdolls_solver.h) rather than a rigid
 body engine of its own: a crate is a handful of particles at its corners
-(a box: eight, from its collision model's bounds; a round one - a drum, a
+(a box: 26 - its corners, its edges' and faces' middles -, from its collision
+model's bounds; a round one - a drum, a
 tire, a fusion coil - two rings about its round axis) held in its shape by
 the ragdolls' shape matching (one rigid part), stepped twice a tick with
 the game's gravity, meeting the structure and the other objects through
@@ -384,6 +385,9 @@ struct props_prop
 	short round_axis;
 	real rolling_radius;
 	real rolling_k;
+	/* its shape a box (its collision model's bounds, 26 particles): what other
+	props meet it as (props_box_contact) */
+	boolean box;
 	/* (awake) the particles, their places about the middle in the
 	orientation it woke in, the fitted rotation since */
 	struct ragdoll_particle *particles;     /* (awake: its body's, the pool's) */
@@ -1676,6 +1680,7 @@ static boolean props_shape(
 	prop->local_middle.y = 0.5f * (low[1] + high[1]);
 	prop->local_middle.z = 0.5f * (low[2] + high[2]);
 	prop->particle_count = 0;
+	prop->box = FALSE;
 	for (axis = 0; axis < 3; axis++)
 	{
 		prop->low[axis] = low[axis];
@@ -1800,19 +1805,36 @@ static boolean props_shape(
 				}
 			}
 		}
+		/* (a box: a particle at each corner, each edge's middle and each
+		face's middle - 26, its surface's 3 x 3 x 3 lattice. With its corners
+		alone a crate stood on another only by them, and Halo 2's crates'
+		collision models have bevelled edges (Turf's crate_tech_giant_blue:
+		its top flat only 15 cm in from its sides, lower toward them): a top
+		crate's corners, over the lower one's bevels, met nothing, and its
+		bottom face, with no particle on it, went through the lower one's
+		top - the stacks fell through when touched (insider.5 tester).
+		Havok's box rests on its face. The upper ones, slow, are not tested
+		against the world (the props' step: more than 16 particles)) */
 		else
 		{
 			short corner;
 
-			for (corner = 0; corner < 8; corner++)
+			prop->box = TRUE;
+			for (corner = 0; corner < 27; corner++)
 			{
 				real p[3];
+				short place[3];
 
+				place[0] = (short)(corner % 3);
+				place[1] = (short)((corner / 3) % 3);
+				place[2] = (short)(corner / 9);
+				if (place[0] == 1 && place[1] == 1 && place[2] == 1)
+					continue;
 				for (axis = 0; axis < 3; axis++)
 				{
 					real half = MAX(0.f, 0.5f * (high[axis] - low[axis]) - PROPS_PARTICLE_RADIUS);
 
-					p[axis] = ((corner >> axis) & 1 ? half : -half);
+					p[axis] = place[axis] == 0 ? -half : place[axis] == 2 ? half : 0.f;
 				}
 				prop->local[prop->particle_count].x = prop->local_middle.x + p[0];
 				prop->local[prop->particle_count].y = prop->local_middle.y + p[1];
@@ -3144,6 +3166,123 @@ static void props_place_object(
 	object_set_position(prop->object_index, &position, &forward, &up);
 }
 
+/* (props_step) the box props near an awake one, for their boxes: Halo 2's
+crates meet each other as Havok's boxes - their physics models' -, not
+as their collision models, whose edges are bevelled: a crate stacked on
+another met the lower one's bevels at its corners and went through its
+top (Turf's stacks, insider.5). Each its object's frame, as placed now */
+enum { PROPS_BOX_NEAR = 8 };
+struct props_box_near
+{
+	struct props_prop *prop;
+	real_point3d origin;
+	real_vector3d axes[3];
+	real scale;
+};
+
+static short props_boxes_near(struct props_prop const *prop, struct props_box_near *near)
+{
+	real_point3d middle;
+	short index, count = 0;
+
+	props_middle(prop, &middle, NULL);
+	for (index = 0; index < props.count && count < PROPS_BOX_NEAR; index++)
+	{
+		struct props_prop *other = &props.props[index];
+		struct object_datum *object;
+		real_point3d other_middle;
+
+		if (other == prop || other->state == _prop_free || !other->box ||
+			!(object = object_try_and_get(other->object_index)) || object->definition_index != other->definition_index)
+		{
+			continue;
+		}
+		near[count].prop = other;
+		near[count].origin = object->object.position;
+		props_object_axes(&object->object.forward, &object->object.up, near[count].axes);
+		near[count].scale = props_object_scale(object);
+		props_local_to_world(&near[count].origin, near[count].axes, near[count].scale, &other->local_middle, &other_middle);
+		if (props_distance(&middle, &other_middle) < prop->radius + other->radius * near[count].scale + 0.25f)
+			count++;
+	}
+	return count;
+}
+
+/* a particle against the near props' boxes (their collision models' bounds,
+as its own shape is): out of one it is in, through the face it came in by
+(else the nearest), that face kept to as a plane; the prop met, NULL none */
+static struct props_prop *props_box_contact(struct ragdoll_particle *particle, struct props_box_near const *near,
+	short near_count, struct ragdolls_solver_friction const *friction)
+{
+	short k;
+
+	for (k = 0; k < near_count; k++)
+	{
+		struct props_prop const *other = near[k].prop;
+		real r = particle->radius / near[k].scale;
+		real here[3], before[3];
+		real_vector3d offset, normal;
+		real_point3d face;
+		short axis, best_axis = NONE, best_side = 0;
+		real best = 0.f;
+		boolean inside = TRUE;
+
+		props_between(&near[k].origin, &particle->position, &offset);
+		for (axis = 0; axis < 3; axis++)
+			here[axis] = props_dot(&offset, &near[k].axes[axis]) / near[k].scale;
+		for (axis = 0; axis < 3 && inside; axis++)
+			inside = here[axis] > other->low[axis] - r && here[axis] < other->high[axis] + r;
+		if (!inside)
+			continue;
+		props_between(&near[k].origin, &particle->start, &offset);
+		for (axis = 0; axis < 3; axis++)
+			before[axis] = props_dot(&offset, &near[k].axes[axis]) / near[k].scale;
+		/* (the face it crossed this tick, the least deep of them. One it was
+		in already is left: two placed overlapping, as Halo 2's levels place
+		some crates side by side, are not driven apart - their collision
+		models meet as they did) */
+		for (axis = 0; axis < 3; axis++)
+		{
+			real low_depth = here[axis] - (other->low[axis] - r), high_depth = other->high[axis] + r - here[axis];
+
+			if (before[axis] <= other->low[axis] - r && (best_axis == NONE || low_depth < best))
+			{
+				best = low_depth;
+				best_axis = axis;
+				best_side = -1;
+			}
+			if (before[axis] >= other->high[axis] + r && (best_axis == NONE || high_depth < best))
+			{
+				best = high_depth;
+				best_axis = axis;
+				best_side = 1;
+			}
+		}
+		if (best_axis == NONE)
+			continue;
+		normal = near[k].axes[best_axis];
+		if (best_side < 0)
+		{
+			normal.i = -normal.i;
+			normal.j = -normal.j;
+			normal.k = -normal.k;
+		}
+		{
+			real_point3d local;
+
+			local.x = here[0];
+			local.y = here[1];
+			local.z = here[2];
+			(&local.x)[best_axis] = best_side < 0 ? other->low[best_axis] : other->high[best_axis];
+			props_local_to_world(&near[k].origin, near[k].axes, near[k].scale, &local, &face);
+		}
+		ragdolls_solver_plane_remember(particle, &normal, &face);
+		ragdolls_solver_plane_keep(particle, &normal, props_dot(&normal, (real_vector3d const *)&face), friction);
+		return near[k].prop;
+	}
+	return NULL;
+}
+
 /* a tick of an awake prop */
 static void props_step(
 	struct props_prop *prop,
@@ -3162,6 +3301,8 @@ static void props_step(
 	real_point3d middle_start;
 	struct ragdolls_solver_friction const *friction = &kind->friction;
 	static struct ragdolls_solver_friction const slippery = { 0.03f, 0.02f };
+	struct props_box_near near[PROPS_BOX_NEAR];
+	short near_count;
 
 	props_middle(prop, &middle_start, NULL);
 	/* (on a conveyor: carried along by its motion this tick, particles and
@@ -3285,12 +3426,14 @@ static void props_step(
 		upper = middle.z + 0.3f * prop->radius;
 	}
 	/* (the world met: the structure and the objects - another prop struck
-	is knocked as it was struck) */
+	is knocked as it was struck; the box props near as their boxes) */
+	near_count = props_boxes_near(prop, near);
 	for (index = 0; index < prop->particle_count; index++)
 	{
 		struct ragdoll_particle *particle = &prop->particles[index];
 		real_vector3d velocity;
 		long met = NONE;
+		boolean hit;
 
 		props_between(&particle->start, &particle->position, &velocity);
 		/* (a round prop's many particles: those well above its middle, moving
@@ -3317,10 +3460,22 @@ static void props_step(
 			particle->animated.y = incoming.j;
 			particle->animated.z = incoming.k;
 		}
-		if (ragdolls_solver_collide_particle(particle, prop->passable_ticks > 0 ?
-				PROPS_COLLISION_FLAGS & ~FLAG(_collision_test_objects_vehicles_bit) : PROPS_COLLISION_FLAGS,
-				prop->object_index, friction, &met) &&
-			(kind->restitution > 0.f || met != NONE))
+		hit = ragdolls_solver_collide_particle(particle, prop->passable_ticks > 0 ?
+			PROPS_COLLISION_FLAGS & ~FLAG(_collision_test_objects_vehicles_bit) : PROPS_COLLISION_FLAGS,
+			prop->object_index, friction, &met);
+		/* (and the box props near as their boxes: props_box_contact) */
+		if (near_count)
+		{
+			struct props_prop *box = props_box_contact(particle, near, near_count, friction);
+
+			if (box)
+			{
+				hit = TRUE;
+				if (met == NONE)
+					met = box->object_index;
+			}
+		}
+		if (hit && (kind->restitution > 0.f || met != NONE))
 		{
 			struct props_prop *other = props_of_object(met);
 			short plane;

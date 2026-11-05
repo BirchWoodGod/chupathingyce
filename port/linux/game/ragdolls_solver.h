@@ -97,6 +97,9 @@ boolean ragdolls_solver_plane_keep(struct ragdoll_particle *particle, real_vecto
 	struct ragdolls_solver_friction const *friction);
 /* the planes the particle touches: kept to (each step's end) */
 void ragdolls_solver_keep_planes(struct ragdoll_particle *particle, struct ragdolls_solver_friction const *friction);
+/* a plane met another way (a physics prop's box, ragdolls_props.c): kept
+to as one a vector met is */
+void ragdolls_solver_plane_remember(struct ragdoll_particle *particle, real_vector3d const *normal, real_point3d const *point);
 /* ... pushed out of them (each round) */
 void ragdolls_solver_solve_planes(struct ragdoll_particle *particle);
 /* the particle moved this tick met with the world (flags: the collision
