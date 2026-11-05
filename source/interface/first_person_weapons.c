@@ -1921,11 +1921,17 @@ static void first_person_weapon_build_node_matrices(
 		}
 		/* port: dual wielded (Halo 2's), each hand's model is drawn without
 		its left arm (the other hand's weapon's arm is there): its nodes
-		folded away */
+		folded away - all of them to one point, the first's (the upper arm's,
+		at the shoulder). Each folded to its own joint, a triangle across
+		joints (forearm, hand, the fingers' joints) stayed a triangle among
+		those points: a flat black skeleton of the hand, the other hand's
+		weapon in front of it - seen as it lowered for a reload (insider.5
+		tester: SMG right, needler left) */
 		if (first_person_dual_wielding[local_player_index] &&
 			first_person_weapon_animation_set(first_person_weapon, animation_graph)==1)
 		{
 			short node_index;
+			short fold_index= NONE;
 
 			for (node_index= 0; node_index<MIN(animation_graph->nodes.count, MAXIMUM_NODES_PER_ANIMATION); node_index++)
 			{
@@ -1935,7 +1941,13 @@ static void first_person_weapon_build_node_matrices(
 					struct animation_graph_node);
 
 				if (animation_graph_node->name[0]=='l' && (animation_graph_node->name[1]==' ' || animation_graph_node->name[1]=='_'))
+				{
+					if (fold_index==NONE)
+						fold_index= node_index;
 					first_person_weapon->node_matrices[node_index].scale= 0.0f;
+					first_person_weapon->node_matrices[node_index].position=
+						first_person_weapon->node_matrices[fold_index].position;
+				}
 			}
 		}
 		/* port: the left hand's the right's pose mirrored across the view
