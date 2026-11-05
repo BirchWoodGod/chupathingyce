@@ -949,6 +949,13 @@ backdrop_frame_kept:
 		}
 		render_ui_widgets(local_player_index, &rasterizer_camera->viewport_bounds);
 		halo_screen_ui_offset(FALSE);
+		/* (port) a Halo 2 level's loading screen over its first frames
+		while their textures come in (h2_loading.c's reveal) */
+		{
+			extern void h2_loading_cover_draw(void);
+
+			h2_loading_cover_draw();
+		}
 		RENDER_PHASE_END(22, "ui_widgets");
 #else
 		render_ui_widgets(local_player_index, &rasterizer_camera->viewport_bounds);

@@ -1049,6 +1049,9 @@ void set_random_seed(
 void game_loading_screen_end(void);
 boolean h2_loading_begin(void);
 void h2_loading_end(void);
+boolean h2_loading_reveal_begin(void);
+/* (game_load's own end of the loading screen, its level in) */
+static boolean game_loading_screen_level_in;
 void h2_loading_prepare(char const *map_name);
 boolean game_loading_screen_h2_begin(char const *map_name);
 void game_loading_screen_h2_hooks(boolean on);
@@ -1085,8 +1088,11 @@ boolean game_load(
 	}
 #ifdef HALO_LINUX
 	/* port: a Custom Edition map's loading screen, up from its tags' load
-	through its first structure BSP's (custom_edition_cache.c) */
+	through its first structure BSP's (custom_edition_cache.c); Halo 2's
+	kept over the level's first frames (h2_loading.c's reveal) */
+	game_loading_screen_level_in = game_globals->map_loaded;
 	game_loading_screen_end();
+	game_loading_screen_level_in = FALSE;
 #endif
 
 	return game_globals->map_loaded;
@@ -1448,7 +1454,10 @@ void game_loading_screen_end(
 			main_pregame_render();
 			main_present_frame();
 		}
-		h2_loading_end();
+		/* (a level in: the screen kept over its first frames until they
+		are whole, h2_loading_reveal_frame takes it down) */
+		if (!game_loading_screen_level_in || !h2_loading_reveal_begin())
+			h2_loading_end();
 		globals->map_load_in_progress = FALSE;
 		globals->loading_progress = 1.0f;
 	}

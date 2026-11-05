@@ -2199,6 +2199,7 @@ void *_texture_cache_bitmap_get_hardware_format(struct bitmap_data *bitmap, bool
 unsigned long long vita_host_time_us(void);
 void platform_log(const char *format, ...);
 extern unsigned long halo_map_generation;
+boolean h2_loading_covering(void);
 
 static boolean rasterizer_texture_streaming(
 	void)
@@ -2222,6 +2223,11 @@ static boolean rasterizer_texture_streaming(
 	}
 	if (!wanted || halo_epoch_on_mutator())
 		return FALSE;
+	/* (a Halo 2 level's first frames under its loading screen, until they
+	are whole - port/linux/game/h2_loading.c: streamed, the screen's frames
+	drawn on while the textures come in, none of their stand-ins seen) */
+	if (h2_loading_covering())
+		return TRUE;
 	/* (asked for every texture drawn - 143,030 clock reads in one of
 	Zanzibar's loads, on the game thread: past a map's first 2 s it is
 	known until the next map, and within them the clock is read one ask in
@@ -2281,6 +2287,10 @@ instead of drawn with a stand-in while they load: the screen effects' masks
 and maps (rasterizer_xbox_screen_effect.c), where an opaque white stand-in
 is never right. The render thread only. */
 static boolean rasterizer_texture_streaming_held = FALSE;
+
+/* (port/linux/game/h2_loading.c's reveal: whether the first view is in) the
+draws so far that bound a stand-in while their bitmap loads */
+unsigned long rasterizer_stand_in_draws;
 
 void rasterizer_texture_streaming_hold(
 	boolean hold)
@@ -2348,6 +2358,7 @@ static D3DBaseTexture *rasterizer_texture_streamed(
 	a white block. It is bound by a header of its own, by which the device
 	leaves the blended draws out until the bitmap is in. */
 	*stand_in_used = TRUE;
+	rasterizer_stand_in_draws++;
 	return rasterizer_stand_in_header(_texture_cache_bitmap_get_hardware_format(stand_in, TRUE, TRUE));
 }
 #endif

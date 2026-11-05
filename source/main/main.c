@@ -9377,6 +9377,13 @@ void main_loop(
 			}
 			/* (Halo 2 emblems: each player's unit given its own, h2_emblem.c) */
 			h2_emblem_update();
+			{
+				void h2_loading_reveal_frame(void);
+
+				/* (a Halo 2 level's loading screen taken down once its
+				first view is whole: h2_loading.c) */
+				h2_loading_reveal_frame();
+			}
 		}
 		MAIN_SPLIT(_main_split_loop_looks);
 		main_host_commands_update();

@@ -1648,6 +1648,11 @@ static struct decode_job decode_jobs[DECODE_JOBS];
 static unsigned long detail_requests, detail_landed, detail_bytes, detail_failed, detail_stale, detail_no_job,
 	detail_pressure_held, detail_frame_held;
 static unsigned long long detail_read_us, detail_decode_us, detail_latency_us, detail_latency_longest_us;
+/* (h2_loading.c's reveal) while a Halo 2 level's first frames are drawn
+under its loading screen, the frame's quota of detail reads is lifted: the
+first view's detail asked at once, as many as there are jobs */
+static int detail_settling;
+
 /* the most detail reads asked a frame (HALO_H2_DETAIL_PER_FRAME): the card's
 10 MB/s is 330 KB a frame at 30 fps, 4-8 textures' detail */
 static unsigned long detail_per_frame(void)
@@ -1658,7 +1663,7 @@ static unsigned long detail_per_frame(void)
 		const char *setting = getenv("HALO_H2_DETAIL_PER_FRAME");
 		count = setting && atol(setting) > 0 ? atol(setting) : 6;
 	}
-	return (unsigned long)count;
+	return detail_settling ? (unsigned long)DECODE_JOBS : (unsigned long)count;
 }
 static unsigned long decode_sequence;
 /* 1 running, -1 could not be started */
@@ -1696,6 +1701,7 @@ void *physical_memory_get_texture_cache_base_address(void);
 
 extern unsigned long halo_map_generation;
 int halo_repeatable_run(void);
+unsigned char h2_loading_covering(void); /* (boolean, cseries.h) */
 
 /* whether the texture streaming is on now (HALO_TEXTURE_STREAMING, the
 Vita's default, off on the PC: rasterizer_xbox.c), as it decides: not in a
@@ -1720,6 +1726,10 @@ static int texture_streaming_live(void)
 	}
 	if (!enabled || halo_repeatable_run())
 		return 0;
+	/* (a Halo 2 level's first frames under its loading screen: decoded in
+	the background, the screen drawn on meanwhile - h2_loading.c) */
+	if (h2_loading_covering())
+		return 1;
 	now = vita_host_time_us();
 	if (generation != halo_map_generation)
 	{
@@ -2756,6 +2766,38 @@ void halo_texture_stats_report(void)
 			detail_requests, detail_landed, detail_bytes / 1024, detail_read_us / 1000.0, detail_decode_us / 1000.0,
 			detail_landed ? detail_latency_us / 1000.0 / detail_landed : 0.0, detail_latency_longest_us / 1000.0,
 			detail_failed, detail_stale, detail_no_job, detail_pressure_held, detail_frame_held);
+}
+
+/* (h2_loading.c's reveal: whether the first view is in) the texture work
+the frames so far left: counts[0] decodes queued or running in the
+background (detail reads among them), [1] detail reads queued or running,
+and running totals - [2] draws from a stand-in or a lower level while a
+decode runs, [3] detail reads asked, [4] detail reads held back by a
+frame's quota or for want of a job, [5] detail reads in */
+void vita_texture_settle_counts(unsigned long counts[6])
+{
+	int index;
+
+	counts[0] = counts[1] = 0;
+	for (index = 0; index < DECODE_JOBS; index++)
+	{
+		int state = __atomic_load_n(&decode_jobs[index].state, __ATOMIC_ACQUIRE);
+
+		if (state == _decode_queued || state == _decode_running || state == _decode_done)
+		{
+			counts[0]++;
+			counts[1] += decode_jobs[index].detail != 0;
+		}
+	}
+	counts[2] = stream_stand_in_draws;
+	counts[3] = detail_requests;
+	counts[4] = detail_frame_held + detail_no_job;
+	counts[5] = detail_landed;
+}
+
+void vita_texture_settling(int on)
+{
+	detail_settling = on;
 }
 
 /* textures the game locked (to write their texels: the text glyph cache, the

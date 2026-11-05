@@ -39,6 +39,9 @@ Vita's shaders.pak lacks.
 #include "rasterizer/rasterizer.h"
 #include "rasterizer/xbox/rasterizer_xbox_hardware_bitmaps.h"
 #include "render/render.h"
+#include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h"
+#include "sound/sound_manager.h"
 #include "cseries_windows.h"
 
 #include <math.h>
@@ -108,6 +111,25 @@ static struct
 	char name[64];
 	boolean active;
 } h2c;
+
+/* (the reveal: below) */
+static struct
+{
+	boolean covering, watching, no_player, sound_paused;
+	unsigned long began, unit_ms, settled_ms, frames, quiet;
+	/* (the screen's frames drawn over the level's: the longest gap) */
+	unsigned long cover_last, cover_longest;
+	long busy_ms;
+	/* (the last frame each kind held up: the texture cache's stand-ins,
+	background decodes, detail reads, derived bitmaps, emblems) */
+	long kind_ms[5];
+	long frame_seen;
+	unsigned long at_begin[10], last[10];
+} h2r;
+
+static void h2_loading_reveal_now(char const *why);
+static void vita_texture_settling_set(int on);
+
 
 /* ---------- private code: pixels */
 
@@ -495,6 +517,10 @@ boolean h2_loading_begin(void)
 {
 	unsigned long began = system_milliseconds();
 
+	/* (a load begun while the last level's first frames were still under
+	the screen: that screen taken down first) */
+	if (h2r.covering)
+		h2_loading_reveal_now("another load began");
 	if (!h2c.prepared || !h2c.wanted || !h2_level_maps_directory()[0])
 		return FALSE;
 	h2c.wanted = FALSE;
@@ -634,8 +660,245 @@ void h2_loading_end(void)
 	if (!h2c.active)
 		return;
 	h2c.active = FALSE;
+	h2r.covering = FALSE;
+	vita_texture_settling_set(0);
+	if (h2r.sound_paused)
+	{
+		h2r.sound_paused = FALSE;
+		sound_pause(FALSE);
+	}
 	h2l_let_go();
 	platform_log("h2 loading: up %lu ms, art let go", system_milliseconds() - h2l.started);
+}
+
+/* ---------- the reveal
+
+The level is in when its load returns, but its first picture is not: the
+local player spawns in the first ticks and the frame's textures are asked for
+as it is drawn - the bitmaps the texture cache reads (each drawn from a white
+stand-in meanwhile: rasterizer_xbox.c), the derived ones the texture source's
+workers make (the Spartans' multipurpose maps, whose stand-in left the
+armour white until it was in), the levels above each streamed texture's base
+(vita_textures.c, a few a frame), the emblems (a few a frame). A Vita took
+seconds over them after the screen went, the scene filling in and the
+player white before its colour. So the screen stays up over the level's
+first frames (the game ticking as it would, the frames drawn as they would be
+and this screen drawn over them: h2_loading_cover_draw), until a frame finds
+the local players' units there with their colours given and draws with every
+texture in and nothing asked or waited for - then it goes, and the first
+picture shown is whole. HALO_H2_REVEAL_MS (default 12000) bounds the wait;
+HALO_H2_REVEAL=0 takes the screen down when the load returns, as before, and
+still measures when the first view came in (the log's "h2 reveal" line). */
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (the Vita's texture decoder, port/vita/platform/vita_textures.c; the PC's
+OpenGL textures are made whole when first drawn) */
+void vita_texture_settle_counts(unsigned long counts[6]);
+void vita_texture_settling(int on);
+#define H2R_VITA_TEXTURES 1
+#else
+#define H2R_VITA_TEXTURES 0
+#endif
+long h2_texture_source_reads_pending(unsigned long *made);
+boolean sound_is_active(void);
+int h2_emblem_local_players_ready(void);
+unsigned long h2_emblem_deferred_count(void);
+extern unsigned long rasterizer_stand_in_draws;
+
+enum
+{
+	/* the frames in a row a first view must draw with nothing missing */
+	H2R_QUIET_FRAMES = 3,
+	H2R_DEFAULT_MS = 12000,
+	/* (watching alone, the screen gone: the most it watches) */
+	H2R_WATCH_MS = 30000,
+};
+
+static void vita_texture_settling_set(int on)
+{
+#if H2R_VITA_TEXTURES
+	vita_texture_settling(on);
+#else
+	(void)on;
+#endif
+}
+
+/* the texture work so far, as running totals: [0..5] vita_textures.c's
+(settle counts), [6] stand-ins drawn by the texture cache, [7] derived
+reads pending, [8] derived made, [9] emblems put off */
+static void h2r_counts(unsigned long counts[10])
+{
+	memset(counts, 0, sizeof(unsigned long) * 10);
+#if H2R_VITA_TEXTURES
+	vita_texture_settle_counts(counts);
+#endif
+	counts[6] = rasterizer_stand_in_draws;
+	counts[7] = (unsigned long)h2_texture_source_reads_pending(&counts[8]);
+	counts[9] = h2_emblem_deferred_count();
+}
+
+static unsigned long h2r_limit_ms(void)
+{
+	char const *setting = getenv("HALO_H2_REVEAL_MS");
+
+	return setting ? (unsigned long)atol(setting) : H2R_DEFAULT_MS;
+}
+
+boolean h2_loading_covering(void)
+{
+	return h2r.covering;
+}
+
+/* (game_loading_screen_end) the level loaded: TRUE when the screen stays up
+over its first frames (taken down by h2_loading_reveal_frame); FALSE to
+take it down now. The watch starts either way */
+boolean h2_loading_reveal_begin(void)
+{
+	char const *setting = getenv("HALO_H2_REVEAL");
+
+	memset(&h2r, 0, sizeof(h2r));
+	h2r.watching = TRUE;
+	h2r.began = system_milliseconds();
+	h2r.unit_ms = h2r.settled_ms = (unsigned long)NONE;
+	h2r.frame_seen = render.frame_index;
+	h2r_counts(h2r.at_begin);
+	memcpy(h2r.last, h2r.at_begin, sizeof(h2r.last));
+	/* (Halo 2's main menu: no player to wait for, its textures alone) */
+	h2r.no_player = !strcmp(h2c.name, "mainmenu");
+	/* (a multiplayer level's alone: a mission's first ticks may be its
+	opening cinematic's, which the screen must not hide - watched only) */
+	if (!h2c.active || (setting && !strcmp(setting, "0")) || !h2r_limit_ms() || global_scenario_index == NONE ||
+		global_scenario_get()->type != _scenario_type_multiplayer)
+	{
+		return FALSE;
+	}
+	h2r.covering = TRUE;
+	vita_texture_settling_set(1);
+	/* (the level's sounds held while it is hidden - the announcer's "Slayer",
+	the first shots -: they play on as it shows, the screen silent as it was) */
+	if (sound_is_active())
+	{
+		sound_pause(TRUE);
+		h2r.sound_paused = TRUE;
+	}
+	return TRUE;
+}
+
+static void h2r_report(char const *why)
+{
+	unsigned long now[10], since = system_milliseconds() - h2r.began;
+
+	h2r_counts(now);
+	if (h2r.covering)
+		platform_log("h2 reveal: the loading screen drawn over %lu of the level's frames, at most %lu ms between two", h2r.frames,
+			h2r.cover_longest);
+	platform_log("h2 reveal: %s %lu ms after the level loaded (%lu frames%s): the local player's unit %s%ld ms; "
+		"since the load - stand-ins drawn %lu, lower levels drawn while decoding %lu, detail reads %lu asked (%lu held back), "
+		"%lu in, %lu still out; derived bitmaps %lu made, %lu reads out; emblems put off %lu; last frame wanting a texture at %ld ms",
+		why, since, h2r.frames, h2r.covering ? " under the loading screen" : ", the screen gone",
+		h2r.unit_ms == (unsigned long)NONE ? "not there, " : "at ", h2r.unit_ms == (unsigned long)NONE ? (long)since : (long)h2r.unit_ms,
+		now[6] - h2r.at_begin[6], now[2] - h2r.at_begin[2], now[3] - h2r.at_begin[3], now[4] - h2r.at_begin[4],
+		now[5] - h2r.at_begin[5], now[1], now[8] - h2r.at_begin[8], now[7], now[9] - h2r.at_begin[9], (long)h2r.busy_ms);
+	platform_log("h2 reveal: the last frame held up by - the texture cache's reads %ld ms, decodes %ld ms, detail reads %ld ms, "
+		"derived bitmaps %ld ms, emblems %ld ms", h2r.kind_ms[0], h2r.kind_ms[1], h2r.kind_ms[2], h2r.kind_ms[3], h2r.kind_ms[4]);
+}
+
+/* (tests: HALO_H2_REVEAL_SHOTS=name saves the first frame drawn after the
+load as name_first - under the screen, or not with HALO_H2_REVEAL=0 - and the
+first after the reveal, or the frame the first view came in, as name_reveal) */
+static void h2r_shot(char const *what)
+{
+	extern char halo_screenshot_name[64];
+	char const *shots = getenv("HALO_H2_REVEAL_SHOTS");
+
+	if (shots && shots[0])
+		snprintf(halo_screenshot_name, 64, "%s_%s", shots, what);
+}
+
+static void h2_loading_reveal_now(char const *why)
+{
+	if (h2r.watching)
+	{
+		h2r_report(why);
+		h2r_shot("reveal");
+	}
+	h2r.watching = FALSE;
+	if (h2r.covering)
+	{
+		h2r.covering = FALSE;
+		h2_loading_end();
+	}
+}
+
+/* (the main loop, once a frame before it is drawn) the last frame drawn
+looked at: the screen taken down once the first view is whole */
+void h2_loading_reveal_frame(void)
+{
+	unsigned long now[10], since;
+	int players;
+	boolean busy;
+
+	if (!h2r.watching)
+		return;
+	since = system_milliseconds() - h2r.began;
+	players = h2r.no_player ? -1 : h2_emblem_local_players_ready();
+	if (players != 0 && h2r.unit_ms == (unsigned long)NONE)
+		h2r.unit_ms = since;
+	/* (no frame drawn since the last look - the first ticks, before the
+	game draws: nothing to tell) */
+	if (render.frame_index == h2r.frame_seen)
+	{
+		if (since > (h2r.covering ? h2r_limit_ms() : (unsigned long)H2R_WATCH_MS))
+			h2_loading_reveal_now(h2r.covering ? "TIMED OUT, the screen taken down" : "the watch ended, never settled,");
+		return;
+	}
+	h2r.frame_seen = render.frame_index;
+	if (!h2r.frames++)
+		h2r_shot("first");
+	h2r_counts(now);
+	/* (a frame that drew from a stand-in, asked for or held back a detail
+	read, put off an emblem, or left a decode or a derived read out) */
+	busy = now[0] || now[1] || now[7] || now[6] != h2r.last[6] || now[2] != h2r.last[2] || now[3] != h2r.last[3] ||
+		now[4] != h2r.last[4] || now[9] != h2r.last[9];
+	/* (what each kind of texture work last held the frame up at, for the log) */
+	if (now[6] != h2r.last[6])
+		h2r.kind_ms[0] = (long)since;
+	if (now[0] > now[1] || now[2] != h2r.last[2])
+		h2r.kind_ms[1] = (long)since;
+	if (now[1] || now[3] != h2r.last[3] || now[4] != h2r.last[4])
+		h2r.kind_ms[2] = (long)since;
+	if (now[7])
+		h2r.kind_ms[3] = (long)since;
+	if (now[9] != h2r.last[9])
+		h2r.kind_ms[4] = (long)since;
+	memcpy(h2r.last, now, sizeof(h2r.last));
+	if (busy || players == 0)
+	{
+		if (busy)
+			h2r.busy_ms = (long)since;
+		h2r.quiet = 0;
+	}
+	else
+		h2r.quiet++;
+	if (h2r.quiet >= H2R_QUIET_FRAMES)
+		h2_loading_reveal_now(h2r.covering ? "the first view whole," : "(the screen gone at the load) the first view whole");
+	else if (since > (h2r.covering ? h2r_limit_ms() : (unsigned long)H2R_WATCH_MS))
+		h2_loading_reveal_now(h2r.covering ? "TIMED OUT, the screen taken down" : "the watch ended, never settled,");
+}
+
+/* (render.c, each player's window after its interface) the loading screen
+over the level's first frames while they are not whole */
+void h2_loading_cover_draw(void)
+{
+	if (h2r.covering && h2c.active)
+	{
+		unsigned long now = system_milliseconds(), last = h2r.cover_last ? h2r.cover_last : h2r.began;
+
+		if (now - last > h2r.cover_longest)
+			h2r.cover_longest = now - last;
+		h2r.cover_last = now;
+		h2_loading_draw(1.0f);
+	}
 }
 
 /* ---------- a level's build */

@@ -1406,6 +1406,22 @@ void h2_texture_source_pump_tick(void)
 	}
 }
 
+long h2_texture_source_reads_pending(unsigned long *made)
+{
+	long k, pending = 0;
+
+	pthread_mutex_lock(source_lock());
+	for (k = 0; k < h2_texture_source.parked_count; k++)
+		pending += h2_texture_source.parked[k].request || h2_texture_source.parked[k].done;
+	/* (and those being made: a read's, or one made ahead - a few, each soon done) */
+	for (k = 0; k < WORKERS_MAXIMUM; k++)
+		pending += h2_texture_source.making[k] != NULL;
+	if (made)
+		*made = h2_texture_source.derived_made;
+	pthread_mutex_unlock(source_lock());
+	return pending;
+}
+
 void h2_texture_source_report(void)
 {
 	if (h2_texture_source.count && getenv("HALO_H2_DERIVED_MEMORY_LOG"))
