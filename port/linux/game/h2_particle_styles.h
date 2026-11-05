@@ -10,8 +10,8 @@ particle draws exactly as before). Written by the Halo 2 level builder
 it draws. Only drawing: nothing the game state, the network or a save
 sees.
 
-The quality tier (HALO_H2_EFFECTS: "full", "capped", "off"; the Vita
-capped, the desktop full): capped draws a Halo 2 particle no bigger than
+The quality tier (HALO_H2_EFFECTS: "full", "capped", "off"; full on every
+platform, the Vita too - capped is a measurement's only): capped draws a Halo 2 particle no bigger than
 H2_PARTICLE_STYLE_CAPPED_SCREEN of the screen's height across (the
 overdraw of a big smoke cloud close up) and the level builder caps each
 emitter's count and its sprite sheets' size (h2_effects.c).

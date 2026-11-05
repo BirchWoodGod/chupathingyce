@@ -532,7 +532,7 @@ static char const *const h2fx_physics_names[NUMBER_OF_H2FX_PHYSICS][3] =
 static struct
 {
 	boolean enabled;
-	short tier;                 /* h2_particle_style_tier's: 0 full (PC), 1 capped (the Vita) */
+	short tier;                 /* h2_particle_style_tier's: 0 full (every platform), 1 capped (HALO_H2_EFFECTS=capped, measurements) */
 	long effect_count;
 	struct h2fx_effect *effects;
 	long emitter_count;
@@ -1582,7 +1582,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 		m->life[0] = 0.034f;
 
 	/* how many: Halo 2's rate is particles a tick, for the event's ticks
-	(more than an entry holds: more entries; capped, half - the Vita) */
+	(more than an entry holds: more entries; capped, half - HALO_H2_EFFECTS=capped) */
 	h2fx_bounds(&rate, 1.0f, bounds);
 	/* (a rate of the effect's A or B scale - an attachment's: the sword's
 	glow by its turned_on - at its full scale: this engine scales the count
