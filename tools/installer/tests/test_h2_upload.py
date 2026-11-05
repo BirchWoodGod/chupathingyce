@@ -164,3 +164,32 @@ def test_the_game_folder_by_the_name_the_vita_has(tmp_path):
             assert os.path.isfile(vita.path("data", "project-ark-insider", "halo2", "maps", "zanzibar.map")), layout
             assert os.path.isfile(vita.path("data", game, "maps", "a10.map")), layout
             hcv.set_vita_target("stable")
+
+
+def test_textures_dat_goes_to_the_vita(tmp_path):
+    """textures.dat, staged beside the maps, is sent to Halo 2's maps folder
+    on the Vita (the game makes every level's textures from it). It used to
+    be staged and then left out of the uploads, so no Vita ever got it
+    (insider.5 tester report). A Vita with the maps and sounds already there
+    (an insider.4 card) gets textures.dat alone; a second run sends nothing."""
+    out = tmp_path / "out"
+    (out / "halo2" / "maps").mkdir(parents=True)
+    for name, data in (("zanzibar.map", b"mcc zanzibar"), ("shared.map", b"shared"),
+                       ("sounds_en.dat", b"sounds"), ("textures.dat", b"textures")):
+        (out / "halo2" / "maps" / name).write_bytes(data)
+    vita = tmp_path / "vita"
+    old = vita.joinpath("data", "project-ark", "halo2", "maps")
+    old.mkdir(parents=True)
+    for name, data in (("zanzibar.map", b"mcc zanzibar"), ("shared.map", b"shared"), ("sounds_en.dat", b"sounds")):
+        (old / name).write_bytes(data)
+    items = hcv.staged_uploads(str(out))
+    assert [item.name for item in items if hcv.h2_upload_item(item)].count("textures.dat") == 1
+    with fakes.MiniVita(str(vita)) as server:
+        hcv.upload_files("127.0.0.1", items, server.port, log=lambda line: None, timeout=5)
+        assert open(server.path("data", "project-ark", "halo2", "maps", "textures.dat"), "rb").read() == b"textures"
+        manifest = hcv.read_manifest(open(server.path("data", "project-ark", "halo2", "maps", hcv.H2_MANIFEST),
+                                          "rb").read())
+        assert "ux0:data/project-ark/halo2/maps/textures.dat" in manifest
+        again = hcv.upload_files("127.0.0.1", hcv.staged_uploads(str(out)), server.port, log=lambda line: None,
+                                 timeout=5)
+        assert again["copied"] == 0
