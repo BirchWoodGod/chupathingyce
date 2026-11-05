@@ -1654,6 +1654,8 @@ boolean cache_files_give_time_to_precache(
 
 #ifdef HALO_LINUX
 void game_loading_screen_h2_wait(void);
+/* port: a Halo 2 level's load in steps, logged, the loading screen drawn between (h2_level.h) */
+void h2_load_step(char const *what);
 #endif
 
 #ifdef HALO_LINUX
@@ -1798,6 +1800,10 @@ long scenario_tags_load(
 #endif
 			csmemset(tag_cache_base_address, 0xCD, TAG_CACHE_SIZE);
 #ifdef HALO_LINUX
+			/* port: a Halo 2 level's load's steps begin (h2_level.h); another map's none */
+			h2_load_step(cache_file_header_is_h2_level(&cache_file_globals.header) ? NULL : "");
+#endif
+#ifdef HALO_LINUX
 			if (direct_level)
 			{
 				boolean h2_level_direct_make(char const *name, unsigned char *tags, unsigned long room, void *header, char *why,
@@ -1874,6 +1880,9 @@ long scenario_tags_load(
 			}
 			}
 
+#ifdef HALO_LINUX
+			h2_load_step("the tags made or read");
+#endif
 			/* port (from OpenCE, MrBruh's "Harden map and network input"):
 			tags that did not all read, or whose header cannot be trusted,
 			are not loaded: the map is refused, as one whose header is wrong
@@ -1953,6 +1962,7 @@ long scenario_tags_load(
 				extern void h2_cache_keep_begin(void);
 
 				h2_cache_keep_begin();
+				h2_load_step("the tags made at load (h2_load_tags_make)");
 			}
 			/* port: a Halo 2 level's models and animations made again from
 			its MCC map and compared with its own, HALO_H2_MODELS_AT_LOAD=1
@@ -1962,6 +1972,7 @@ long scenario_tags_load(
 				extern void h2_models_map_loaded(char const *map_name);
 
 				h2_models_map_loaded(stripped_scenario_name);
+				h2_load_step("the models at load");
 			}
 			/* port: HALO_H2_TAGS_HASH=<file>: every tag hashed, position-free,
 			the proof of the tags made at load (h2_effects.c h2_tags_hash_dump) */
@@ -2071,6 +2082,7 @@ long scenario_tags_load(
 				extern void h2_load_tags_buffers_register(void);
 
 				h2_load_tags_buffers_register();
+				h2_load_step("the tag check and buffers");
 			}
 #endif
 			cache_file_globals.tags_loaded = TRUE;
@@ -2091,6 +2103,7 @@ long scenario_tags_load(
 				extern void menu_tags_loaded(char const *map_name);
 
 				menu_tags_loaded(stripped_scenario_name);
+				h2_load_step("the in-game menus");
 			}
 			/* port: Forge (port/linux/game/forge.c): a Forge game asked
 			for on this map starts; anything of the last map's is gone */
@@ -2098,6 +2111,7 @@ long scenario_tags_load(
 				extern void forge_map_loaded(char const *scenario_name);
 
 				forge_map_loaded(tag_get_name(result));
+				h2_load_step("forge");
 			}
 			/* port: the first local player's model from a Custom Edition
 			map, in a local multiplayer game (port/linux/game/player_models.c) */
@@ -2105,6 +2119,7 @@ long scenario_tags_load(
 				extern void player_models_map_loaded(long scenario_index);
 
 				player_models_map_loaded(result);
+				h2_load_step("the player models");
 			}
 			/* port: the part palettes of a Halo 2 level's characters of
 			more nodes than the renderer skins at once (h2_biped.c, the
@@ -2113,6 +2128,7 @@ long scenario_tags_load(
 				extern void h2_bipeds_part_palettes(void);
 
 				h2_bipeds_part_palettes();
+				h2_load_step("the bipeds' part palettes");
 			}
 			/* port: a Halo 2 campaign level's AI (h2_ai.c) - before its
 			sounds, which carry its mission dialogue's lines */
@@ -2120,6 +2136,7 @@ long scenario_tags_load(
 				extern void h2_ai_map_loaded(char const *map_name);
 
 				h2_ai_map_loaded(stripped_scenario_name);
+				h2_load_step("the AI");
 			}
 			/* port: a Halo 2 level's stand-in sounds given Halo 2's own,
 			from the player's sounds_neutral.dat (port/linux/game/h2_sound.c) */
@@ -2127,6 +2144,7 @@ long scenario_tags_load(
 				extern void h2_sounds_map_loaded(char const *map_name);
 
 				h2_sounds_map_loaded(stripped_scenario_name);
+				h2_load_step("the sounds");
 			}
 			/* port: a Halo 2 level's bitmaps full size on the PC, from the
 			sidecar beside its file (port/linux/game/h2_texture_sidecar.c) */
@@ -2138,6 +2156,7 @@ long scenario_tags_load(
 				/* (port: and those left in MCC's textures.dat, read from
 				there - port/linux/game/h2_texture_source.c) */
 				h2_texture_source_map_loaded(stripped_scenario_name);
+				h2_load_step("the texture sources");
 			}
 			/* port: a Halo 2 level's large textures' bases resident, their
 			detail streamed (port/linux/game/h2_texture_stream.c) */
@@ -2145,6 +2164,7 @@ long scenario_tags_load(
 				extern void h2_texture_stream_map_loaded(char const *map_name);
 
 				h2_texture_stream_map_loaded(stripped_scenario_name);
+				h2_load_step("the texture streaming's bases");
 			}
 			{
 				extern void h2_texture_source_report(void);
@@ -2157,6 +2177,7 @@ long scenario_tags_load(
 				extern void h2_player_physics_map_loaded(char const *scenario_name);
 
 				h2_player_physics_map_loaded(tag_get_name(result));
+				h2_load_step("the player physics");
 			}
 			/* port: a Halo 2 level's crates' physics, from its Halo 2 map
 			(port/linux/game/ragdolls_props.c) */
@@ -2164,6 +2185,7 @@ long scenario_tags_load(
 				extern void ragdolls_props_map_loaded(char const *map_name);
 
 				ragdolls_props_map_loaded(stripped_scenario_name);
+				h2_load_step("the ragdolls and props");
 			}
 			/* port: a Halo 2 level's phantoms - its gravity lifts -, from
 			its Halo 2 map (port/linux/game/h2_phantoms.c) */
@@ -2171,6 +2193,7 @@ long scenario_tags_load(
 				extern void h2_phantoms_map_loaded(char const *map_name);
 
 				h2_phantoms_map_loaded(stripped_scenario_name);
+				h2_load_step("the phantoms");
 			}
 			/* port: a Halo 2 level's multiplayer rules (spawn influences,
 			zones, starting grenades), from its Halo 2 map
@@ -2179,6 +2202,7 @@ long scenario_tags_load(
 				extern void h2_rules_map_loaded(char const *map_name);
 
 				h2_rules_map_loaded(stripped_scenario_name);
+				h2_load_step("the rules");
 				{
 					extern void h2_hud_mp_preload(void);
 
@@ -2193,6 +2217,7 @@ long scenario_tags_load(
 				extern void h2_weapon_fields_map_loaded(char const *map_name);
 
 				h2_weapon_fields_map_loaded(stripped_scenario_name);
+				h2_load_step("the weapons' values");
 			}
 			/* port: a Halo 2 level's bipeds' overshield shaders, found by
 			name (port/linux/game/h2_biped.c) */
@@ -2200,6 +2225,7 @@ long scenario_tags_load(
 				extern void h2_bipeds_overshields_map_loaded(void);
 
 				h2_bipeds_overshields_map_loaded();
+				h2_load_step("the overshields");
 			}
 			/* port: a Halo 2 level's globals' player values, from its Halo 2
 			map (port/linux/game/h2_biped.c) */
@@ -2207,12 +2233,14 @@ long scenario_tags_load(
 				extern void h2_bipeds_globals_map_loaded(char const *map_name);
 
 				h2_bipeds_globals_map_loaded(stripped_scenario_name);
+				h2_load_step("the bipeds' globals");
 			}
 			/* (the shared open of the MCC map let go: h2_cache.h) */
 			{
 				extern void h2_cache_keep_end(void);
 
 				h2_cache_keep_end();
+				h2_load_step("the keep's end");
 			}
 			/* (harness, the direct level's A/B: HALO_H2_TAGS_DUMP=path writes the
 			loaded tags - every maker's done - to path, for a word compare of a

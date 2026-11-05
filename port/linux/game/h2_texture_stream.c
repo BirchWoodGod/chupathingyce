@@ -37,6 +37,9 @@ load, so that a texture decoded from an address last map is decoded again.
 #include "bitmaps/bitmaps.h"
 #include "h2_texture_stream.h"
 #include "load_profile.h"
+
+/* (h2_level.h: the loading screen drawn between pieces of a long step) */
+void h2_load_draw(void);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -481,6 +484,8 @@ void h2_texture_stream_map_loaded(char const *map_name)
 	for (index = 0; index < (unsigned long)h2_texture_stream.source_count; index++)
 	{
 		struct stream_source *source = &h2_texture_stream.sources[index];
+		/* (the loading screen drawn between reads: h2_level.h) */
+		h2_load_draw();
 		if (source_read(source))
 			read++;
 		else

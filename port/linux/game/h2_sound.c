@@ -2235,6 +2235,7 @@ void h2_sounds_map_loaded(
 
 	opened_at = vita_host_time_us();
 	sound_names = sound_names_make(&caches, &sound_name_count);
+	h2_load_step("sounds: the maps opened");
 	sound_classes_read(&caches, &classes);
 	named_at = vita_host_time_us();
 	pending = (struct pending_sound *)calloc(MAXIMUM_ROWS, sizeof(*pending));
@@ -2247,6 +2248,7 @@ void h2_sounds_map_loaded(
 	if (!sound_names || !pending || !pending_permutations || !sources || !pool || !candidates || !rows || !plans)
 		goto done;
 
+	h2_load_step("sounds: the classes");
 	/* the rows: the table's; the level's own sound\\h2\\ tags; the scenery's and
 	machines' sounds as vessels */
 	for (row_index = 0; static_rows[row_index].ce || static_rows[row_index].h2; row_index++)
@@ -2300,6 +2302,7 @@ void h2_sounds_map_loaded(
 		}
 	}
 	plan_count = emitter_plans_read(caches.cache[0], plans, MAXIMUM_EMITTERS, dump);
+	h2_load_step("sounds: the rows");
 	/* the looping sounds (the scripts', the clusters') and the sounds their
 	tracks play, each a row of its own (ROW_MUSIC: the music sound tags) */
 	loop_plans = (struct loop_plan *)calloc(MAXIMUM_LOOPS, sizeof(*loop_plans));
@@ -2355,6 +2358,7 @@ void h2_sounds_map_loaded(
 			}
 		}
 	}
+	h2_load_step("sounds: the looping sounds");
 	/* the level's scripts' sounds (h2_scripts.c), in the order the scripts
 	name them, 32 to a pool sound (ROW_SCRIPT_GROUP): put first, they take the
 	pool before the scenery and machines, at most MAXIMUM_SCRIPT_GROUPS pool
@@ -2482,6 +2486,7 @@ void h2_sounds_map_loaded(
 			row_count += groups;
 		}
 	}
+	h2_load_step("sounds: the scripts' sounds");
 	/* (Halo 2's main menu, h2_menu.c - the main menu's level only: its list's
 	sounds and its music, put first: the pool's first sounds) */
 	{
@@ -2501,6 +2506,7 @@ void h2_sounds_map_loaded(
 			row_count += n;
 		}
 	}
+	h2_load_step("sounds: the main menu's");
 	/* (the pool: the level's vessel sounds, h2_level.c's) */
 	for (row_index = 0; row_index < H2_SOUND_VESSEL_TAGS && pool_count_tags < MAXIMUM_POOL; row_index++)
 	{
@@ -2516,6 +2522,8 @@ void h2_sounds_map_loaded(
 
 	for (row_index = 0; row_index < row_count && pending_count < MAXIMUM_ROWS; row_index++)
 	{
+		/* (the loading screen drawn between rows: h2_level.h) */
+		h2_load_draw();
 		struct row const *row = &rows[row_index];
 		long tag_index;
 		struct pending_sound *p;
@@ -2843,6 +2851,7 @@ void h2_sounds_map_loaded(
 		}
 		pending_count++;
 	}
+	h2_load_step("sounds: the rows' Halo 2 sounds found");
 	if (!pending_count)
 	{
 		platform_log("h2 sound: no row of the table applies to this level (%ld stand-ins missing, %ld Halo 2 sounds missing)",
@@ -3101,6 +3110,7 @@ void h2_sounds_map_loaded(
 			}
 		}
 	}
+	h2_load_step("sounds: the block made");
 	/* the emitters: each scenery sound and machine loop whose sound is a vessel */
 	{
 		long p;
@@ -3185,6 +3195,7 @@ void h2_sounds_map_loaded(
 			h2_sound_globals.emitter_count, h2_sound_globals.source_count, copied, adpcm / 1024, h2_sound_globals.arena_bytes / 1024,
 			(double)(vita_host_time_us() - started) / 1000.0, (double)(opened_at - started) / 1000.0, (double)(named_at - opened_at) / 1000.0);
 	}
+	h2_load_step("sounds: the emitters and looping sounds");
 	/* (test: HALO_H2_MUSIC_SOLO=1 - every sound but the music silent, to
 	hear and record it alone) */
 	if (setting("HALO_H2_MUSIC_SOLO", 0))
