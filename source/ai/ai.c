@@ -607,6 +607,13 @@ void ai_globals_ai_active(
 	return;
 }
 
+/* port (h2_ai.c): whether the AI runs - ai_enable's */
+boolean ai_globals_ai_active_get(
+	void)
+{
+	return ai_globals && ai_globals->ai_active;
+}
+
 void ai_globals_dialogue_triggers_enabled(
 	boolean enabled)
 {
