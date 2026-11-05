@@ -236,16 +236,38 @@ uses the AI's own path searches over the level's walkable surfaces.
   place is walked back to it.
 - **FOLLOW** (later): the point is a unit's position.
 
-## 8. First person: the commander's Spartan (built; replaces dropping into units)
+## 8. First person: the commander's Spartan, AI while he commands (built)
 
-The owner's decision of Nov 5: first person is only the commander's own MP
-Spartan, and AI units are never played. The combo (Select + D-pad up, or
-Tab) takes the commander into his Spartan wherever it stands. It spawns at
-his base, so he walks or drives out to his squads, and the combo takes him
-back above the map. While he commands, the Spartan stands where he left
-it, seen and hurt like any Spartan. Dead, it respawns at the base (the
-economy prices this later; see 12b). The paragraphs below describe the
-earlier possession path; it has been removed.
+The owner's decisions of Nov 5 and 6: first person is only the commander's
+own MP Spartan, and AI units are never played. The combo (Select + D-pad up,
+or Tab) takes the commander into his Spartan wherever it stands, and back
+above the map. **While he commands, his Spartan is AI-controlled** (owner,
+Nov 6): it fights, takes cover and follows orders like a squad member.
+
+As built:
+- Leaving: the player moves into a placeholder body (an unseen, unhurt copy
+  of the Spartan's own biped at his first spawn, ignored by the AI's
+  actors: the game has no player without a unit), and the Spartan gets a
+  free actor of a strong infantry variant, the campaign's armoured marine
+  (`COMMAND_SPARTAN_ACTOR`), in the Spartan's own body, weapons and colours.
+  It keeps the fight it was in: once its new actor is active it sees the
+  enemies within 25 wu at once (as an attack order's target).
+- Taking it back: the actor is deleted (`actor_delete`, which keeps the
+  unit) and the player goes back into it (`players_set_local_player_unit`,
+  the old dropping-in path reversed).
+- The squad list's **"Spartan"** entry (a squad of one, `hero`): chosen and
+  ordered as any squad (MOVE / ATTACK / HOLD); with no order it **defends
+  the base**, holding 5 wu behind its rally point.
+- Dead as AI, it is the player's death (`player_died`): the game respawns
+  him at the base with the hero loadout (below), and above the map the new
+  Spartan is the AI's again, defending the base.
+- Every spawn gets the hero loadout of section 12b: the map's own assault
+  rifle and magnum, 4 frag and 4 plasma grenades, and the game's own
+  overshield (`object_double_charge_shield`). The paid respawn comes with
+  the economy.
+- A fix this needed in damage.c: an overshield drains each tick through the
+  HUD's shield tick, which assumed a player's unit; a unit no player has now
+  drains the same with no HUD tick.
 
 ### (removed) Dropping into a unit and leaving
 
@@ -297,7 +319,7 @@ Vita target is 30 fps with 15 bots, and actors cost more than bots.
 
 | | PC | Vita (first) |
 |---|---|---|
-| AI alive, both sides | 32 | 16 |
+| AI alive, both sides (owner, Nov 6: 32 on both; each team 16, its Shade crews in it, the Spartan not; Flood and Sentinels later on top) | 32 | 32 |
 | squads per side | 4 | 2-3 |
 | units per infantry squad | 4 | 3 |
 | vehicles per side | 3 | 2 |
