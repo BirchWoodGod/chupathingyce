@@ -2611,6 +2611,16 @@ H2_ALIGN struct h2_graph *h2_graph_make(
 	return graph;
 }
 
+/* (h2_biped.c's graphs made ahead) the map a graph reads from later: the
+gather's own open, for one made over a view of it on another thread */
+H2_ALIGN void h2_graph_cache_set(
+	struct h2_graph *graph,
+	struct h2_cache *cache)
+{
+	if (graph)
+		graph->cache = cache;
+}
+
 H2_ALIGN void h2_graph_free(
 	struct h2_graph *graph)
 {

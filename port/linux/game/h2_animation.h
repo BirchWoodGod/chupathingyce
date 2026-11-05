@@ -107,6 +107,12 @@ struct h2_graph *h2_graph_make(
 	char *why,
 	long why_size);
 
+/* the map the graph reads from later (one made over another thread's view of
+the same map handed to the open that writes it) */
+void h2_graph_cache_set(
+	struct h2_graph *graph,
+	struct h2_cache *cache);
+
 void h2_graph_free(
 	struct h2_graph *graph);
 
