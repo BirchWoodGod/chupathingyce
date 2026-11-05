@@ -1072,7 +1072,8 @@ H2_ALIGN void h2_level_window_free(void *p, unsigned long size)
 
 /* (the build's spill file, below) */
 H2_ALIGN static boolean spill_enabled(void);
-H2_ALIGN static boolean spill_put(void const *data, unsigned long size, unsigned long *offset);
+H2_ALIGN static boolean spill_put_at(void const *data, unsigned long size, unsigned long *offset, char const *who);
+#define spill_put(data, size, offset) spill_put_at(data, size, offset, __func__)
 H2_ALIGN static boolean spill_get(void *data, unsigned long size, unsigned long offset);
 
 void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
@@ -1261,8 +1262,18 @@ H2_ALIGN static boolean spill_enabled(void)
 	return enabled != 0;
 }
 
-H2_ALIGN static boolean spill_put(void const *data, unsigned long size, unsigned long *offset)
+/* (harness, HALO_H2_SPILL_LOG=1: the bytes spilled by each caller, at the summary) */
+static struct { char const *who; unsigned long bytes; } spill_by[16];
+H2_ALIGN static boolean spill_put_at(void const *data, unsigned long size, unsigned long *offset, char const *who)
 {
+	{
+		long k;
+
+		for (k = 0; k < 16 && spill_by[k].who && strcmp(spill_by[k].who, who); k++)
+			;
+		if (k < 16)
+			spill_by[k].who = who, spill_by[k].bytes += size;
+	}
 	if (!spill.file)
 	{
 		h2_level_folder_create();
@@ -1297,8 +1308,16 @@ H2_ALIGN static void spill_close(void)
 		spill.file = NULL;
 		remove(H2_LEVEL_FOLDER "\\build.spill");
 		platform_log("h2 level: spill file: %lu KB out, %lu KB back", spill.bytes_out / 1024, spill.bytes_in / 1024);
+		if (getenv("HALO_H2_SPILL_LOG"))
+		{
+			long k;
+
+			for (k = 0; k < 16 && spill_by[k].who; k++)
+				platform_log("h2 level: spill file: %lu KB from %s", spill_by[k].bytes / 1024, spill_by[k].who);
+		}
 	}
 	memset(&spill, 0, sizeof(spill));
+	memset(spill_by, 0, sizeof(spill_by));
 }
 
 /* a buffer put in the spill file (its bytes let go, its size kept) */
@@ -21025,8 +21044,11 @@ H2_ALIGN static boolean level_make(
 		scene_pack_rebase(kit, 0, 0xE174, (long)(kit_data_offset - SCENE_PACK_FILE_BASE));
 #if H2_BUILD_HEAP
 		/* (the globals' pack's tags put in the spill file and read back into
-		the level's tag data in place: never two copies of them, 7-8 MB) */
-		if (spill_enabled() && spill_put(kit, kit_info.tags_size, &kit_spill))
+		the level's tag data in place: never two copies of them, 7-8 MB. A
+		direct level's tag data is the tag cache, already there: the kit goes
+		straight into it below, no spill file - 7-8 MB written to the card and
+		read back) */
+		if (!tags.b.fixed && spill_enabled() && spill_put(kit, kit_info.tags_size, &kit_spill))
 		{
 			kit_from = kit;
 			window_free(kit, kit_info.tags_size);
