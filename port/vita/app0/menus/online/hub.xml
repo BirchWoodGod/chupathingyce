@@ -55,6 +55,7 @@ SWITCH MENU, Classic+'s PROJECT ARK, Halo 2's QUIT and B. -->
 		<string text="Its files were not found: Halo 2 shows here once they are"/>
 		<string text="Every menu has a way back here."/>
 		<string text="Fan-made port. Not endorsed by or affiliated with Microsoft, Bungie or 343."/>
+		<string text="textures.dat is missing: run Setup again to copy it"/>
 	</strings>
 
 	<!-- the rows: the games, then what every game shares -->

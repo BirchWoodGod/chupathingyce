@@ -128,6 +128,14 @@ LOADER_ALIGN static boolean halo2_resolve(char const *maps_directory, char const
 		snprintf(why, why_size, "its name is not a plain file name");
 		return FALSE;
 	}
+	/* (MCC's maps without textures.dat: nothing of Halo 2 can be made - not
+	the emblems at the first start, not a level -, refused here with the
+	reason, h2_level_textures_missing) */
+	if (h2_level_textures_missing())
+	{
+		snprintf(why, why_size, "%s", H2_LEVEL_NO_TEXTURES);
+		return FALSE;
+	}
 	/* (what every Halo 2 level shares - the levels folder, the emblems' pack -
 	made once per card if missing, before the first level: h2_level.h) */
 	h2_level_first_start(maps_directory, name);

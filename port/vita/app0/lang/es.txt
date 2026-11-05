@@ -2980,6 +2980,7 @@
 "Your profile, your Spartan and the controls, the same\nin every game." = "Tu perfil, tu Spartan y los controles, los mismos en\ntodos los juegos."
 "Press Cross to open it" = "Pulsa Cruz para abrirlo"
 "Its files were not found: Halo 2 shows here once they are" = "No se encontraron sus archivos: Halo 2 aparecerá aquí cuando estén"
+"textures.dat is missing: run Setup again to copy it" = "Falta textures.dat: ejecuta Setup de nuevo para copiarlo"
 "Cross: Halo CE's menu   Circle on a game's menu: back here" = "Cruz: el menú de Halo CE   Círculo en el menú de un juego: volver aquí"
 "Fan-made port. Not endorsed by or affiliated with Microsoft, Bungie or 343." = "Port hecho por fans. Sin respaldo ni relación con Microsoft, Bungie o 343."
 "SWITCH GAME" = "CAMBIAR DE JUEGO"

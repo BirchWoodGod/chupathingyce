@@ -49,6 +49,11 @@ struct h2_cache_tag
 boolean h2_cache_file_is_halo2(
 	char const *path);
 
+/* whether the file at path is an MCC Halo 2 map (version 13), whose
+bitmaps' pixels are in textures.dat, not in the map */
+boolean h2_cache_file_is_mcc(
+	char const *path);
+
 /* maps_directory/name.map opened, its index and tag data read; NULL and
 why if not */
 struct h2_cache *h2_cache_open(

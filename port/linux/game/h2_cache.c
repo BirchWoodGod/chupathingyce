@@ -35,6 +35,7 @@ docs/TAGS-OBJECTS.md.)
 #include <string.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <errno.h>
 
 /* (the C library's allocator, not cseries.h's debug one, whose free takes
 no NULL and which calloc is not: this file's memory is all its own) */
@@ -289,6 +290,23 @@ H2_ALIGN boolean h2_cache_file_is_halo2(
 	return result;
 }
 
+H2_ALIGN boolean h2_cache_file_is_mcc(
+	char const *path)
+{
+	unsigned char header[8];
+	FILE *file = fopen(path, "rb");
+	boolean result = FALSE;
+
+	if (file)
+	{
+		result = fread(header, 1, sizeof(header), file) == sizeof(header) &&
+			read_le32(header) == H2_HEADER_SIGNATURE && read_le32(header + 4) == H2_MCC_CACHE_VERSION;
+		fclose(file);
+	}
+
+	return result;
+}
+
 /* MCC's Halo 2 map (version 13): its header (0x380 bytes) as it is, then
 its chunks - each a 2-byte zlib header and a raw deflate stream of 0x40000
 bytes - listed (compressed size, offset) by the chunk table at +0x310,
@@ -408,6 +426,43 @@ map's name and size and the chunk's number, any open or view of the map, on
 any thread, finds it. The same bytes: a chunk is kept only once inflated to
 its stream's end. HALO_H2_CHUNKS_KEPT_MB: the budget (16 MB; 0 none). */
 void platform_log(const char *format, ...);
+void platform_translate_path(const char *xbox_path, char *host_path, unsigned long host_path_size);
+
+/* textures.dat opened for a cache (the folder its map is in, else Halo 2's
+own, else the maps folder: h2_level.c h2_resource_directory): the first
+open that works and the first that fails said in the log - the path tried,
+the card's path and errno -, once a run each (a failure was only "not open",
+at every texture: the tester's card of insider.5) */
+H2_ALIGN static FILE *textures_dat_open(char const *directory)
+{
+	static int said_open, said_failed;
+	char const *h2_resource_directory(char const *preferred, char const *file);
+	char path[H2_CACHE_NAME_SIZE + 64], host[1024];
+	FILE *file;
+	int code;
+
+	snprintf(path, sizeof(path), "%stextures.dat", h2_resource_directory(directory, "textures.dat"));
+	errno = 0;
+	file = fopen(path, "rb");
+	code = errno;
+	if (file ? !said_open : !said_failed)
+	{
+		host[0] = 0;
+		platform_translate_path(path, host, sizeof(host));
+		if (file)
+		{
+			said_open = 1;
+			platform_log("h2 cache: textures.dat open: %s (%s)", path, host);
+		}
+		else
+		{
+			said_failed = 1;
+			platform_log("h2 cache: textures.dat NOT opened: %s (%s): errno %d (%s)%s", path, host, code, strerror(code),
+				code == ENOENT ? " - no such file there: Setup copies it beside the maps" : "");
+		}
+	}
+	return file;
+}
 
 struct kept_chunk
 {
@@ -1026,8 +1081,8 @@ H2_ALIGN static boolean mcc_load(struct h2_cache *cache, boolean shared_maps, ch
 		h2_resource_directory) */
 		char const *h2_resource_directory(char const *preferred, char const *file);
 
-		snprintf(path, sizeof(path), "%stextures.dat", h2_resource_directory(cache->directory, "textures.dat"));
-		cache->textures = fopen(path, "rb");
+		(void)path;
+		cache->textures = textures_dat_open(cache->directory);
 	}
 
 	return TRUE;
@@ -1330,8 +1385,7 @@ H2_ALIGN struct h2_cache *h2_cache_open_view(
 	{
 		char const *h2_resource_directory(char const *preferred, char const *file);
 
-		snprintf(path, sizeof(path), "%stextures.dat", h2_resource_directory(view->directory, "textures.dat"));
-		view->textures = fopen(path, "rb");
+		view->textures = textures_dat_open(view->directory);
 	}
 	for (i = 0; i < H2_RESOURCE_FILES; i++)
 	{
@@ -2198,8 +2252,8 @@ H2_ALIGN static void *texture_read(
 			char path[H2_CACHE_NAME_SIZE + 64];
 			char const *h2_resource_directory(char const *preferred, char const *file);
 
-			snprintf(path, sizeof(path), "%stextures.dat", h2_resource_directory(cache->directory, "textures.dat"));
-			cache->textures = fopen(path, "rb");
+			(void)path;
+			cache->textures = textures_dat_open(cache->directory);
 		}
 		pthread_mutex_unlock(&textures_lock);
 		if (!cache->textures || reference == 0xFFFFFFFFUL || size < 8 || size > 64 * 1024 * 1024)
@@ -2855,8 +2909,8 @@ boolean h2_cache_texture_inflated_size(
 		char path[H2_CACHE_NAME_SIZE + 64];
 		char const *h2_resource_directory(char const *preferred, char const *file);
 
-		snprintf(path, sizeof(path), "%stextures.dat", h2_resource_directory(cache->directory, "textures.dat"));
-		cache->textures = fopen(path, "rb");
+		(void)path;
+		cache->textures = textures_dat_open(cache->directory);
 	}
 	if (cache->textures && file_read_at(cache->textures, reference, count_bytes, 4))
 		chunks = read_le32(count_bytes);

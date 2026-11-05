@@ -503,6 +503,16 @@ static int hosting;
 
 SceUInt64 sceKernelGetProcessTimeWide(void) { return clock_us; }
 
+/* (the running app's title: the insider app's, Save report's dumps) */
+int sceAppMgrAppParamGetString(int pid, int param, char *string, SceSize length)
+{
+	(void)pid;
+	if (param != 12)
+		return -1;
+	snprintf(string, length, "PARK00001");
+	return 0;
+}
+
 int sceAppUtilSystemParamGetString(unsigned int paramId, SceChar8 *buf, SceSize bufSize)
 {
 	(void)paramId;
@@ -6122,12 +6132,19 @@ int main(void)
 	write_file("ux0:data/project-ark/halo.log", "log", 3);
 	write_file("ux0:data/project-ark/halo-prev.log", "prev", 4);
 	write_file("ux0:data/project-ark/env.txt", "HALO_NO_AUDIO=1\n", 16);
-	write_map("ux0:data/psp2core-1-old.psp2dmp", 0, 100);
-	write_map("ux0:data/psp2core-2-new.psp2dmp", 0, 200);
+	/* (the system names every app's dump alike - psp2core-<time>-<process>-eboot.bin -: the title inside says
+	whose; the newest here another homebrew's, an insider.5 tester's MKWV00001, left out) */
 	{
-		struct utimbuf old_time = { 1000, 1000 };
+		static const char ours[] = "\x7f" "ELF....@PARK00001....ux0:/app/PARK00001/eboot.bin";
+		static const char theirs[] = "\x7f" "ELF....@MKWV00001....ux0:/app/MKWV00001/eboot.bin";
+		struct utimbuf old_time = { 1000, 1000 }, new_time = { 2000, 2000 }, newest_time = { 3000, 3000 };
 
+		write_file("ux0:data/psp2core-1-old.psp2dmp", ours, sizeof(ours));
+		write_file("ux0:data/psp2core-2-new.psp2dmp", ours, sizeof(ours));
+		write_file("ux0:data/psp2core-3-other-eboot.bin.psp2dmp", theirs, sizeof(theirs));
 		utime("ux0:data/psp2core-1-old.psp2dmp", &old_time);
+		utime("ux0:data/psp2core-2-new.psp2dmp", &new_time);
+		utime("ux0:data/psp2core-3-other-eboot.bin.psp2dmp", &newest_time);
 	}
 	to_line("Save report");
 	press(VITA_BUTTON_CROSS);
@@ -6138,8 +6155,9 @@ int main(void)
 		file_exists("ux0:data/project-ark/report-20261006-153012/settings.txt") &&
 		file_exists("ux0:data/project-ark/report-20261006-153012/env.txt") &&
 		file_exists("ux0:data/project-ark/report-20261006-153012/psp2core-2-new.psp2dmp") &&
-		!file_exists("ux0:data/project-ark/report-20261006-153012/psp2core-1-old.psp2dmp"),
-		"the report: the logs, settings, env.txt and the newest dump");
+		!file_exists("ux0:data/project-ark/report-20261006-153012/psp2core-1-old.psp2dmp") &&
+		!file_exists("ux0:data/project-ark/report-20261006-153012/psp2core-3-other-eboot.bin.psp2dmp"),
+		"the report: the logs, settings, env.txt and this app's newest dump (not another app's newer one)");
 	check(menu_fits(), "Dev: each line fits (the report's folder too)");
 	test_online_rows();
 	press(VITA_BUTTON_CIRCLE);

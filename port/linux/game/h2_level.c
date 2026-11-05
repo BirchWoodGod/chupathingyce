@@ -24699,6 +24699,27 @@ char const *h2_maps_directory(void)
 	return h2_maps_directory_of("shared");
 }
 
+boolean h2_level_textures_missing(void)
+{
+	static int missing = -1;
+
+	if (missing < 0)
+	{
+		char const *directory = h2_maps_directory();
+		char map[512], textures[512];
+
+		snprintf(map, sizeof(map), "%smainmenu.map", directory);
+		if (!h2_file_exists(map))
+			snprintf(map, sizeof(map), "%sshared.map", directory);
+		snprintf(textures, sizeof(textures), "%stextures.dat", h2_resource_directory(directory, "textures.dat"));
+		missing = h2_cache_file_is_mcc(map) && !h2_file_exists(textures);
+		if (missing)
+			platform_log("h2 level: Halo 2's maps in %s are MCC's and no textures.dat is beside them, in %s or in the maps folder: "
+				"no Halo 2 level can be made (Setup copies it)", directory, H2_MAPS_FOLDER);
+	}
+	return missing > 0;
+}
+
 void h2_level_folder_create(void)
 {
 	CreateDirectoryA("d:\\halo2", NULL);
@@ -25329,6 +25350,22 @@ boolean h2_level_direct_prepare(char const *maps_directory, char const *name, ch
 	{
 		snprintf(why, (size_t)why_size, "there is no %s", source);
 		return FALSE;
+	}
+	/* (an MCC map's bitmaps' pixels are in textures.dat, not in the map:
+	without it every level - the main menu first - fails at its first
+	bitmap with "a bitmap's pixels cannot be read"; said plainly instead,
+	before anything is made. A card set up for insider.4 or earlier has
+	no textures.dat: Setup copies it now) */
+	{
+		char textures[512];
+
+		snprintf(textures, sizeof(textures), "%stextures.dat", h2_resource_directory(maps_directory, "textures.dat"));
+		if (h2_cache_file_is_mcc(source) && !h2_file_exists(textures))
+		{
+			snprintf(why, (size_t)why_size, "%s", H2_LEVEL_NO_TEXTURES);
+			platform_log("h2 level: %s: no textures.dat beside %s, in %s or in the maps folder: not made", name, source, H2_MAPS_FOLDER);
+			return FALSE;
+		}
 	}
 	/* (what h2_level_cache_path resolved besides the file: the maps folder
 	for the modules that read it, the lighting tier and Halo 2's global

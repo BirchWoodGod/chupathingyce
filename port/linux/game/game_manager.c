@@ -39,6 +39,9 @@ void halo_sha256_begin(struct halo_sha256_stream *context);
 void halo_sha256_add(struct halo_sha256_stream *context, const void *data, unsigned long size);
 void halo_sha256_end(struct halo_sha256_stream *context, unsigned char *digest);
 
+/* the checks' thread's stack (game_manager_scan) */
+#define GAME_MANAGER_STACK_BYTES (128 * 1024)
+
 /* the maps that are Halo 2's (MCC's), by file name without ".map" */
 static char const *const h2_maps[] =
 {
@@ -58,6 +61,8 @@ static struct
 	struct game_manager_game games[NUMBER_OF_GAME_MANAGER_GAMES];
 	char outdated[24][64];
 	char outdated_dir[24][512];
+	/* (a Halo 2 map found is MCC's: its pictures are in textures.dat) */
+	boolean h2_mcc_seen;
 } manager = { PTHREAD_MUTEX_INITIALIZER };
 
 /* an Xbox-style folder (d:\\maps\\, t:\\h2) as a host path with its closing slash */
@@ -183,8 +188,9 @@ static unsigned long long file_size_of(char const *path)
 static void issue(struct game_manager_game *game, int kind, char const *file_name)
 {
 	char name[40];
+	/* (a map's name without its .map; another file - textures.dat - keeps its extension, as the player looks for it) */
 	char const *dot = strrchr(file_name, '.');
-	size_t length = dot ? (size_t)(dot - file_name) : strlen(file_name);
+	size_t length = dot && !strcmp(dot, ".map") ? (size_t)(dot - file_name) : strlen(file_name);
 
 	snprintf(name, sizeof(name), "%.*s", (int)length, file_name);
 	platform_log("game manager: %s: issue %d", file_name, kind);
@@ -296,11 +302,18 @@ static void scan_maps_in(int game, char const *host_directory, char const *skip_
 		problem = halo2 || !strcmp(stem, "bitmaps") || !strcmp(stem, "loc") || !strcmp(stem, "sounds") ? -1 : header_problem(path, size);
 		if (problem < 0 && halo2)
 		{
-			/* (MCC's maps are packed: their size is not the header's; only the magic is read) */
-			unsigned char header[4];
+			/* (MCC's maps are packed: their size is not the header's; only the magic is read - and the version, 13 an MCC
+			map's, whose pictures are in textures.dat) */
+			unsigned char header[8];
 
-			if (host_read_start(path, header, 4) != 4 || read_le32(header) != 0x68656164UL)
+			if (host_read_start(path, header, 8) != 8 || read_le32(header) != 0x68656164UL)
 				problem = _game_manager_issue_not_a_map;
+			else if (read_le32(header + 4) == 13)
+			{
+				pthread_mutex_lock(&manager.lock);
+				manager.h2_mcc_seen = TRUE;
+				pthread_mutex_unlock(&manager.lock);
+			}
 		}
 		if (problem >= 0)
 		{
@@ -532,6 +545,23 @@ static void scan_levels(int game)
 		}
 		(void)index;
 	}
+	/* (MCC's maps without textures.dat - a card set up for insider.4 or earlier -: no Halo 2 level can be made, every
+	picture is in it; said as a file missing, Setup copies it. Where the game reads it: Halo 2's maps folder, the maps
+	folder - h2_resource_directory) */
+	if (manager.h2_mcc_seen)
+	{
+		char maps_places[2][512];
+
+		host_folder("d:\\halo2\\maps", maps_places[0], sizeof(maps_places[0]));
+		host_folder(cache_files_map_directory(), maps_places[1], sizeof(maps_places[1]));
+		if (!find_file(maps_places, 2, "textures.dat", path, sizeof(path)))
+		{
+			platform_log("game manager: MCC's Halo 2 maps and no textures.dat in %s or %s", maps_places[0], maps_places[1]);
+			pthread_mutex_lock(&manager.lock);
+			issue(&manager.games[game], _game_manager_issue_missing, "textures.dat");
+			pthread_mutex_unlock(&manager.lock);
+		}
+	}
 	pthread_mutex_lock(&manager.lock);
 	manager.games[game].installed = manager.games[game].installed || checked > 0;
 	pthread_mutex_unlock(&manager.lock);
@@ -621,11 +651,19 @@ void game_manager_scan(void)
 	}
 	manager.running = TRUE;
 	memset(manager.games, 0, sizeof(manager.games));
+	manager.h2_mcc_seen = FALSE;
 	manager.games[_game_manager_halo_ce].state = manager.games[_game_manager_halo2].state = 1;
 	manager.games[_game_manager_halo3].state = 0;
 	pthread_mutex_unlock(&manager.lock);
 	pthread_attr_init(&attributes);
 	pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+	/* (its own stack size: on the Vita a thread made with attributes and none
+	set gets the SDK's 4 KiB minimum, not the 256 KB the port gives one made
+	without (vita_stubs.c) - the worker's folder listings and paths take
+	about 12 KB: GAME MANAGER's opening overran it and the game died with no
+	dump of its own, an insider.5 tester's Vita; Vita3K: a read past the
+	stack as the worker returned, PC 0) */
+	pthread_attr_setstacksize(&attributes, GAME_MANAGER_STACK_BYTES);
 	if (pthread_create(&thread, &attributes, worker, NULL) != 0)
 	{
 		pthread_mutex_lock(&manager.lock);
