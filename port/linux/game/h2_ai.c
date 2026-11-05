@@ -2239,7 +2239,7 @@ static struct
 	/* (ai_disposable: the actor's datum index while it is disposable - Halo 2's
 	actor +0x0c - else NONE) */
 	long actor_disposable[RT_MAXIMUM_ACTORS];
-	long disposed_actors, disposed_vehicles, disposal_kept, squad_vehicles_erased;
+	long disposed_actors, disposed_vehicles, disposal_kept, squad_vehicles_erased, go_to_long_waits;
 	/* (h2_ai_actor_output) a driver's ticks pressing on without moving, and
 	its ticks backing off from what stops it */
 	short foot_stuck[RT_MAXIMUM_ACTORS];
@@ -2968,10 +2968,10 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 		stuck_report();
 	if (rt.loaded)
 		platform_log("h2 ai: %s left: %ld squads placed, %ld died (%ld by players, %ld by the AI), players killed %ld, %ld command scripts run, %ld orders given (%ld unknown), %ld orders ended, "
-			"cs_go_to %ld arrived %ld timed out; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard; one-actor ai indices: %ld counts, %ld actions; disposal: %ld actors, %ld vehicles erased, %ld kept a pass; ai_erase: %ld squad vehicles",
+			"cs_go_to %ld arrived %ld failed (no path), %ld waited past 30 s; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard; one-actor ai indices: %ld counts, %ld actions; disposal: %ld actors, %ld vehicles erased, %ld kept a pass; ai_erase: %ld squad vehicles",
 			rt.map_name, rt.placed, rt.deaths, rt.kills_by_player, rt.kills_by_ai, rt.player_deaths,
 			rt.command_scripts_run, rt.orders_set, rt.orders_unknown,
-			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
+			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.go_to_long_waits, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
 			rt_dialogue.played, rt_dialogue.not_played, rt.actor_index_counts, rt.actor_index_actions, rt.disposed_actors, rt.disposed_vehicles, rt.disposal_kept, rt.squad_vehicles_erased);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
@@ -5329,12 +5329,43 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 			}
 		}
 	}
-	if (game_time_get() - *started > ((c->flags & CS_FAILSAFE) ? 4 * RT_GO_TO_TIMEOUT : RT_GO_TO_TIMEOUT))
+	/* (no time limit: Halo 2's go-to ends when the actor arrives, or when its
+	movement fails - no path, and not moving - unless
+	cs_enable_pathfinding_failsafe holds it (the command script's +0x76),
+	which tries again: halo2-decompiled unknown_257d00.cpp 0x259430 (retail;
+	its go-to arm at 0x2595e9 reads the movement state 0x1f86f0 arrived,
+	0x1f8720 failed), 0x258cf0, the flag's setter unknown_29f5b0.cpp
+	0x2a8910. Failed here: this engine's path not valid and the actor not
+	moving, once it has had a moment to find one and the straight walk above
+	does not take it) */
+	if (game_time_get() - *started > 20 && !(c->flags & CS_FAILSAFE) && actor_alive(c->actor_index))
 	{
-		rt.go_to_timed_out++;
-		c->flags &= ~CS_MOVE;
-		hs_return(thread_index, 0);
-		return;
+		struct actor_datum *actor = actor_get(c->actor_index);
+
+		/* (on foot only: a flier's and a driver's moves are this file's
+		(flyers_update, the vehicles' drivers), not this engine's paths - their
+		go-tos end on arriving) */
+		if (actor->meta.unit_index != NONE && object_get(actor->meta.unit_index)->object.parent_object_index == NONE &&
+			!actor->state.flying && !actor->control.path.path.valid && !actor->control.moving &&
+			distance_squared(&origin, &point) >= 10.0f * 10.0f)
+		{
+			rt.go_to_timed_out++;
+			c->flags &= ~CS_MOVE;
+			if (getenv("HALO_H2_AI_INDEX_LOG"))
+				platform_log("h2 ai: %s: go-to %.2f %.2f %.2f failed (no path) after %ld ticks", name, point.x, point.y, point.z,
+					game_time_get() - *started);
+			hs_return(thread_index, 0);
+			return;
+		}
+	}
+	/* (the log: a go-to still waiting after 30 s - where this port gave up
+	before; Halo 2 waits on) */
+	if (game_time_get() - *started == RT_GO_TO_TIMEOUT)
+	{
+		rt.go_to_long_waits++;
+		if (getenv("HALO_H2_AI_INDEX_LOG"))
+			platform_log("h2 ai: %s: go-to %.2f %.2f %.2f still waiting after 30 s (from %.2f %.2f %.2f)", name, point.x, point.y, point.z,
+				origin.x, origin.y, origin.z);
 	}
 	command_script_atom_wait(thread_index);
 }
