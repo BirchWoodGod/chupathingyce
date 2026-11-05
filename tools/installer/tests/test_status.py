@@ -132,8 +132,8 @@ def test_halo_2_maps_in_halo2_maps(tmp_path):
     """Halo 2 is there when MCC's maps are in halo2/maps: Zanzibar there and
     the output folder's size: good; Lockout there at another size: out of
     date; Ivory Tower not there: missing. The shared maps and the sound
-    files are looked for too. An earlier Setup's halo2/levels, and Halo 2
-    maps in Halo CE's maps/, do not count."""
+    files and textures.dat are looked for too. An earlier Setup's
+    halo2/levels, and Halo 2 maps in Halo CE's maps/, do not count."""
     vita = str(tmp_path / "vita")
     install_app(vita)
     install_xbox_layout(vita)
@@ -141,6 +141,7 @@ def test_halo_2_maps_in_halo2_maps(tmp_path):
     for stem in ("zanzibar", "lockout", "shared", "mainmenu"):
         write(vita, maps + (stem + ".map",), b"mcc " + stem.encode())
     write(vita, maps + ("sounds_en.dat",), b"sounds")
+    write(vita, maps + ("textures.dat",), b"textures")
     write(vita, VITA_GAME + ("maps", "coagulation.map"), b"old place")
     for name in ("cyclotron.map", "cyclotron.h2menu", "h2kit.pack", "emblems.h2emblem"):
         write(vita, VITA_GAME + ("halo2", "levels", name), b"old level")
@@ -156,13 +157,25 @@ def test_halo_2_maps_in_halo2_maps(tmp_path):
         plain = hcv.vita_status(client)
     h2 = found["halo-2"]
     assert h2.found and h2.state == "fix"
-    assert h2.good == ["shared.map", "mainmenu.map", "Zanzibar"]
+    assert h2.good == ["shared.map", "mainmenu.map", "textures.dat", "Zanzibar"]
     assert h2.outdated == ["Lockout"] and h2.missing == ["Ivory Tower"]
     assert h2.line() == "Installed, 2 files missing or out of date: will fix"
     # (a mission wanted: single_player_shared.map too)
     with fakes.MiniVita(vita) as server:
         mission = hcv.vita_status(connected(server), "", [levels["03a_oldmombasa"]])["halo-2"]
     assert mission.missing == ["single_player_shared.map", "Outskirts"]
+    # (an insider.4 or older Setup's card: MCC's maps and sounds but no
+    # textures.dat, which the game needs now - not "all good")
+    old = str(tmp_path / "old")
+    install_app(old)
+    for stem in ("zanzibar", "shared", "mainmenu"):
+        write(old, maps + (stem + ".map",), b"mcc " + stem.encode())
+    write(old, maps + ("sounds_en.dat",), b"sounds")
+    for name in ("zanzibar.map", "h2kit.pack"):
+        write(old, VITA_GAME + ("halo2", "levels", name), b"old level")
+    with fakes.MiniVita(old) as server:
+        older = hcv.vita_status(connected(server))["halo-2"]
+    assert older.found and older.missing == ["textures.dat"] and older.state != "good"
     # (asked for nothing: how many maps are there, for the games page)
     assert plain["halo-2"].found and plain["halo-2"].notes == ["Halo 2 maps on the Vita: 2."]
     assert plain["halo-2"].state == "good"
