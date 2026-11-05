@@ -2688,8 +2688,12 @@ static void trigger_create_projectiles(
 					other error angles */
 					if (h2_fields && h2_dual)
 					{
-						lower_bound= h2_fields->dual_error_lower;
-						upper_bound= h2_fields->dual_error_upper;
+						/* (a dual angle of 0: the single one's - halo2-decompiled
+						weapons.cpp function_104150 0x104150) */
+						if (h2_fields->dual_error_lower != 0.0f)
+							lower_bound= h2_fields->dual_error_lower;
+						if (h2_fields->dual_error_upper != 0.0f)
+							upper_bound= h2_fields->dual_error_upper;
 					}
 					error= (1.0f-fraction)*lower_bound + fraction*upper_bound;
 				}
