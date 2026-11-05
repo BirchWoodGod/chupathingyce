@@ -2616,6 +2616,7 @@ static unsigned long h2p_calls[H2P_SLOTS];
 static unsigned long long h2p_bytes[H2P_SLOTS];
 static char h2p_phases[1024];
 static unsigned long long h2p_last, h2p_first;
+static unsigned long h2p_io[5];   /* (h2_cache_io_counts at the make's start) */
 /* (h2_build_heap.c's peak sampler, HALO_H2_PEAK_SAMPLE) the last phase the make finished */
 char const *volatile h2_level_phase_last = "the make's start";
 H2_ALIGN static void h2p_begin(void)
@@ -2626,6 +2627,7 @@ H2_ALIGN static void h2p_begin(void)
 	h2p_phases[0] = 0;
 	h2p_first = h2p_last = vita_host_time_us();
 	h2_build_heap_unit("the make's first phase (the map opened, its structure read)");
+	h2_cache_io_counts(&h2p_io[0], &h2p_io[1], &h2p_io[2], &h2p_io[3], &h2p_io[4]);
 }
 /* (the time since the last mark, said under `name`) */
 H2_ALIGN static void h2p_mark(char const *name)
@@ -2655,6 +2657,14 @@ H2_ALIGN static void h2p_log(char const *level)
 		h2p_spent[H2P_IMAGE_PIXELS] / 1000.0, h2p_calls[H2P_IMAGE_PIXELS],
 		h2p_spent[H2P_STREAM_WRITE] / 1000.0, h2p_bytes[H2P_STREAM_WRITE] >> 10,
 		h2p_spent[H2P_STREAM_BITMAPS] / 1000.0, h2p_bytes[H2P_STREAM_BITMAPS] >> 10);
+	{
+		unsigned long now[5];
+
+		h2_cache_io_counts(&now[0], &now[1], &now[2], &now[3], &now[4]);
+		platform_log("h2 level profile: %s: the maps' and textures.dat's reads %lu (%lu KB, %lu ms), chunks inflated %lu (%lu ms), "
+			"every thread's", level, now[0] - h2p_io[0], (now[1] - h2p_io[1]) >> 10, (now[2] - h2p_io[2]) / 1000,
+			now[3] - h2p_io[3], (now[4] - h2p_io[4]) / 1000);
+	}
 }
 
 H2_ALIGN static unsigned char *image_pixels_made(struct build *build, long tag, unsigned short *w, unsigned short *h,
@@ -10809,9 +10819,18 @@ boolean h2_level_switch(char const *name, boolean default_on)
 structure BSPs' surfaces, materials' vertices, lightmap atlases and
 collision BSPs - not written: read from the MCC map as each BSP loads
 (h2_world_load.inc), the level's file without them */
+
 H2_ALIGN static boolean world_from_map(void)
 {
 	return h2_level_switch("HALO_H2_WORLD_FROM_MAP", H2_LEVEL_WORLD_FROM_MAP_DEFAULT);
+}
+
+/* (piece H) whether cache is Halo 2's main menu's map - its scene: the
+city, the sky, its scenery and machines; no weapon, equipment, vehicle or
+biped placed (h2 level: "0 placed" each), none of their models in it */
+H2_ALIGN static boolean h2_level_is_main_menu(struct h2_cache *cache)
+{
+	return cache && !strcmp(h2_cache_scenario_path(cache), "scenarios\\ui\\mainmenu\\mainmenu");
 }
 
 /* (HALO_H2_WORLD_FROM_MAP) the room a BSP read from the map needs after it
@@ -25191,6 +25210,11 @@ void game_loading_screen_h2_wait(void);
 unsigned long long vita_host_time_us(void);
 
 static unsigned long long load_step_first, load_step_last, load_draw_last;
+static unsigned long load_step_io[5];   /* (h2_cache_io_counts at the last step) */
+/* (the thread the load's steps run on - the loading screen's: a draw point
+on another, the make's, returns at once) */
+static pthread_t load_step_thread;
+static int load_step_thread_known;
 
 /* (the log: a frame not drawn for longer than HALO_H2_LOAD_GAP_MS - 400 by
 default - named by the step or draw point that ended it: where a draw point
@@ -25214,34 +25238,68 @@ void h2_load_step(char const *what)
 		/* (NULL: a Halo 2 level's load begins; "": another map's - no steps) */
 		load_step_first = load_step_last = what ? 0 : now;
 		load_draw_last = now;
+		h2_cache_io_counts(&load_step_io[0], &load_step_io[1], &load_step_io[2], &load_step_io[3], &load_step_io[4]);
+		load_step_thread = pthread_self();
+		load_step_thread_known = !what;
 		return;
 	}
 	if (load_step_first)
 	{
-		platform_log("h2 load: %s %.0f ms (%.1f s in)", what, (now - load_step_last) / 1000.0, (now - load_step_first) / 1e6);
+		unsigned long io[5];
+		char reads[128];
+
+		/* (the step's reads of the maps and textures.dat and its chunks
+		inflated, every thread's: the card's share of the step) */
+		h2_cache_io_counts(&io[0], &io[1], &io[2], &io[3], &io[4]);
+		reads[0] = 0;
+		if (io[0] != load_step_io[0] || io[3] != load_step_io[3])
+			snprintf(reads, sizeof(reads), "; reads %lu (%lu KB, %lu ms), inflates %lu (%lu ms)", io[0] - load_step_io[0],
+				(io[1] - load_step_io[1]) >> 10, (io[2] - load_step_io[2]) / 1000, io[3] - load_step_io[3], (io[4] - load_step_io[4]) / 1000);
+		memcpy(load_step_io, io, sizeof(io));
+		platform_log("h2 load: %s %.0f ms (%.1f s in%s)", what, (now - load_step_last) / 1000.0, (now - load_step_first) / 1e6, reads);
 		load_gap_note(what, now);
 	}
 	game_loading_screen_h2_wait();
 	load_draw_last = load_step_last = vita_host_time_us();
 }
 
-void h2_load_draw(void)
+/* (a frame a fifth of a second at most here: each costs the step 20 ms of
+the Vita's game thread) */
+H2_ALIGN static void load_draw_check(void)
 {
-	/* (a frame a fifth of a second at most here: each costs the step 20 ms of
-	the Vita's game thread. The clock read one call in 64: a call a cluster or
-	a section - 164,000 of them on Zanzibar's load, the clock's own reads 7% of
-	the make's time) */
-	static unsigned long calls;
-	unsigned long long now;
+	unsigned long long now = vita_host_time_us();
 
-	if ((++calls & 63) != 0)
-		return;
-	now = vita_host_time_us();
 	if (now - load_draw_last < 200000ULL)
 		return;
 	load_gap_note("a draw point", now);
 	game_loading_screen_h2_wait();
 	load_draw_last = vita_host_time_us();
+}
+
+/* (a draw point in a hot loop: a call a cluster or a section, 164,000 of them
+on Zanzibar's load. Another thread's - the make's - returns at once, with no
+clock read (the clock's reads were 7% of the make's time); on the loading
+screen's the clock read one call in 16) */
+void h2_load_draw(void)
+{
+	static unsigned long calls;
+
+	if (!load_step_thread_known || !pthread_equal(pthread_self(), load_step_thread))
+		return;
+	if ((++calls & 15) != 0)
+		return;
+	load_draw_check();
+}
+
+/* (a draw point in a loop whose every piece may take a second on a Vita - a
+sound row's search, a weapon's values, a base's read -: the clock read at
+each; the one in 64 of before left 7.9 s of Zanzibar's sound rows with no
+frame) */
+void h2_load_draw_coarse(void)
+{
+	if (!load_step_thread_known || !pthread_equal(pthread_self(), load_step_thread))
+		return;
+	load_draw_check();
 }
 
 boolean h2_level_direct_enabled(void)

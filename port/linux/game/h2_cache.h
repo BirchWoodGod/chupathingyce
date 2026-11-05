@@ -321,4 +321,14 @@ void h2_cache_segment_counts(
 	unsigned long *inflated,
 	unsigned long *evicted);
 
+/* (port, piece H) the maps' and textures.dat's file reads (their bytes and
+microseconds) and chunk inflates (their microseconds) so far, every
+thread's and every open's: a load's steps and the make log the change */
+void h2_cache_io_counts(
+	unsigned long *reads,
+	unsigned long *read_bytes,
+	unsigned long *read_us,
+	unsigned long *inflates,
+	unsigned long *inflate_us);
+
 #endif

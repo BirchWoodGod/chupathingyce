@@ -179,13 +179,49 @@ H2_ALIGN static unsigned long read_le32(
 	return (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16) | ((unsigned long)p[3] << 24);
 }
 
+/* (piece H) the maps' and textures.dat's reads and inflates, every thread's
+(h2_cache_io_counts): what a load waits on in the card's reads, logged by
+the load's steps and the make's profile */
+unsigned long long vita_host_time_us(void);
+static struct
+{
+	unsigned long reads, read_bytes, read_us;
+	unsigned long inflates, inflate_us;
+} io;
+
+H2_ALIGN static void io_inflated(unsigned long long since)
+{
+	__atomic_add_fetch(&io.inflates, 1UL, __ATOMIC_RELAXED);
+	__atomic_add_fetch(&io.inflate_us, (unsigned long)(vita_host_time_us() - since), __ATOMIC_RELAXED);
+}
+
+H2_ALIGN void h2_cache_io_counts(
+	unsigned long *reads,
+	unsigned long *read_bytes,
+	unsigned long *read_us,
+	unsigned long *inflates,
+	unsigned long *inflate_us)
+{
+	*reads = __atomic_load_n(&io.reads, __ATOMIC_RELAXED);
+	*read_bytes = __atomic_load_n(&io.read_bytes, __ATOMIC_RELAXED);
+	*read_us = __atomic_load_n(&io.read_us, __ATOMIC_RELAXED);
+	*inflates = __atomic_load_n(&io.inflates, __ATOMIC_RELAXED);
+	*inflate_us = __atomic_load_n(&io.inflate_us, __ATOMIC_RELAXED);
+}
+
 H2_ALIGN static boolean file_read_at(
 	FILE *file,
 	unsigned long offset,
 	void *out,
 	unsigned long size)
 {
-	return fseek(file, (long)offset, SEEK_SET) == 0 && fread(out, 1, size, file) == size;
+	unsigned long long started = vita_host_time_us();
+	boolean ok = fseek(file, (long)offset, SEEK_SET) == 0 && fread(out, 1, size, file) == size;
+
+	__atomic_add_fetch(&io.reads, 1UL, __ATOMIC_RELAXED);
+	__atomic_add_fetch(&io.read_bytes, size, __ATOMIC_RELAXED);
+	__atomic_add_fetch(&io.read_us, (unsigned long)(vita_host_time_us() - started), __ATOMIC_RELAXED);
+	return ok;
 }
 
 H2_ALIGN static void why_set(
@@ -644,6 +680,7 @@ H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned
 	z_stream stream;
 	int status;
 	unsigned long done;
+	unsigned long long started;
 
 	/* (a chunk stored as it is: its size negative, -0x40000 - deflate would
 	not have made it smaller. 06b and 07a have one each) */
@@ -670,11 +707,13 @@ H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned
 	}
 	/* (libdeflate's: the stream inflated whole into the room - zlib's
 	Z_STREAM_END -, else zlib's as before) */
+	started = vita_host_time_us();
 	{
 		long made = inflate_whole(cache->compressed + 2, csize - 2, out, room, FALSE);
 
 		if (made >= 0)
 		{
+			io_inflated(started);
 			chunk_keep(cache, k, out, (unsigned long)made);
 			return (unsigned long)made;
 		}
@@ -689,6 +728,7 @@ H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned
 	status = inflate(&stream, Z_FINISH);
 	done = stream.total_out;
 	inflateEnd(&stream);
+	io_inflated(started);
 	/* (inflated whole - to its stream's end -: kept, chunk_keep) */
 	if (status == Z_STREAM_END)
 		chunk_keep(cache, k, out, done);
@@ -2276,6 +2316,7 @@ H2_ALIGN static void *texture_read(
 				unsigned long bytes = (unsigned long)(csize < 0 ? -csize : csize);
 				z_stream stream;
 				boolean read;
+				unsigned long long inflate_started;
 
 				/* (h2_cache_texture_read_most: what was wanted is in) */
 				if (most && k.done >= most)
@@ -2314,12 +2355,14 @@ H2_ALIGN static void *texture_read(
 				at once, else zlib's as before) */
 				if (!whole && libdeflate_on())
 					whole = malloc(H2_TEXTURE_CHUNK_BYTES);
+				inflate_started = vita_host_time_us();
 				if (whole)
 				{
 					long made = inflate_whole(chunk, bytes, whole, H2_TEXTURE_CHUNK_BYTES, TRUE);
 
 					if (made >= 0)
 					{
+						io_inflated(inflate_started);
 						sink_put(&k, whole, (unsigned long)made);
 						continue;
 					}
@@ -2342,6 +2385,7 @@ H2_ALIGN static void *texture_read(
 					platform_log("h2 cache: textures.dat entry %lu (%lu bytes, %lu chunks): chunk %lu %ld -> %lu", reference, size,
 						chunks, i, csize, stream.total_out);
 				inflateEnd(&stream);
+				io_inflated(inflate_started);
 				if (status != Z_STREAM_END)
 					break;
 			}

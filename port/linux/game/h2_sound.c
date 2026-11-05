@@ -139,6 +139,12 @@ enum
 	languages' */
 	DAT_COUNT = 6,
 	PLAUSIBLE_BYTES = 8192,
+	/* (the codec check's reads at the load: a chunk read in one piece up to
+	this - the card's reads, each a seek and a read, were 7 KB apiece and
+	Zanzibar's rows 7312 of them, 17 s on the Vita - and each chunk's
+	verdict kept, a chunk checked once: piece H) */
+	PLAUSIBLE_WINDOW_BYTES = 256 * 1024,
+	PLAUSIBLE_MEMO_SLOTS = 4096,
 	MAXIMUM_VESSELS = 96 + (24 + 30) * 32 + H2_SOUND_MUSIC_TAGS,
 	/* the looping sounds (the scripts' music, foley and horns, the clusters'
 	background sounds): their tracks (this engine's most) and the Halo 2
@@ -503,6 +509,10 @@ static struct
 	unsigned long dat_sizes[DAT_COUNT];
 	FILE *dats[DAT_COUNT];
 	pthread_mutex_t dat_lock;
+	/* (the dats' reads at the load, logged: the card's reads are what a
+	load waits on, piece H) */
+	unsigned long dat_reads, dat_read_bytes, plausible_checks;
+	unsigned long long dat_read_us;
 	byte *arena;
 	unsigned long arena_bytes;
 	struct source *sources;
@@ -564,13 +574,21 @@ static double random_unit(void)
 thread and by the plan: one lock) */
 static int dat_read(unsigned long dat, unsigned long offset, unsigned long size, void *buffer)
 {
+	unsigned long long vita_host_time_us(void);
 	int ok = 0;
 
 	if (dat >= DAT_COUNT)
 		return 0;
 	pthread_mutex_lock(&h2_sound_globals.dat_lock);
 	if (h2_sound_globals.dats[dat] && offset <= h2_sound_globals.dat_sizes[dat] && size <= h2_sound_globals.dat_sizes[dat] - offset)
+	{
+		unsigned long long started = vita_host_time_us();
+
 		ok = fseek(h2_sound_globals.dats[dat], (long)offset, SEEK_SET) == 0 && fread(buffer, 1, size, h2_sound_globals.dats[dat]) == size;
+		h2_sound_globals.dat_reads++;
+		h2_sound_globals.dat_read_bytes += size;
+		h2_sound_globals.dat_read_us += vita_host_time_us() - started;
+	}
 	pthread_mutex_unlock(&h2_sound_globals.dat_lock);
 	return ok;
 }
@@ -581,9 +599,80 @@ and ending exactly at the chunk's end; or whole Xbox ADPCM blocks with an
 index of 88 at most and a zero pad byte. The dialogue of the language dats is
 at offsets where sounds_neutral.dat holds other sounds' chunks, which a look
 at a chunk's first packet would take for it. */
+struct plausible_memo
+{
+	uint32_t offset;
+	uint32_t bytes;
+	uint8_t dat;
+	uint8_t opus;
+	uint8_t channels;
+	uint8_t verdict;   /* (0 an empty slot, 1 not plausible, 2 plausible) */
+};
+
+/* (the load's codec checks: their window and verdicts, the loading thread's
+alone - source_add's; let go when the rows are found) */
+static struct
+{
+	unsigned char *window;
+	struct plausible_memo *memo;
+} plausible;
+
+static void plausible_end(void)
+{
+	free(plausible.window);
+	free(plausible.memo);
+	plausible.window = NULL;
+	plausible.memo = NULL;
+}
+
+static boolean chunk_plausible_read(unsigned long dat, boolean opus, int channels, unsigned long offset, unsigned long bytes);
+
 static boolean chunk_plausible(unsigned long dat, boolean opus, int channels, unsigned long offset, unsigned long bytes)
 {
-	unsigned char buffer[PLAUSIBLE_BYTES];
+	struct plausible_memo *slot = NULL;
+	boolean verdict;
+
+	if (!plausible.memo)
+		plausible.memo = (struct plausible_memo *)calloc(PLAUSIBLE_MEMO_SLOTS, sizeof(*plausible.memo));
+	if (plausible.memo && offset <= 0xFFFFFFFFUL && bytes <= 0xFFFFFFFFUL)
+	{
+		unsigned long hash = (unsigned long)((offset * 2654435761UL) ^ (bytes * 40503UL) ^ (dat << 3) ^ (opus ? 1 : 0) ^ ((unsigned long)channels << 5));
+		long probe;
+
+		for (probe = 0; probe < 64; probe++)
+		{
+			struct plausible_memo *m = &plausible.memo[(hash + (unsigned long)probe) % PLAUSIBLE_MEMO_SLOTS];
+
+			if (!m->verdict)
+			{
+				slot = m;
+				break;
+			}
+			if (m->offset == (uint32_t)offset && m->bytes == (uint32_t)bytes && m->dat == (uint8_t)dat &&
+				m->opus == (uint8_t)(opus ? 1 : 0) && m->channels == (uint8_t)channels)
+			{
+				return m->verdict == 2;
+			}
+		}
+	}
+	verdict = chunk_plausible_read(dat, opus, channels, offset, bytes);
+	if (slot)
+	{
+		slot->offset = (uint32_t)offset;
+		slot->bytes = (uint32_t)bytes;
+		slot->dat = (uint8_t)dat;
+		slot->opus = (uint8_t)(opus ? 1 : 0);
+		slot->channels = (uint8_t)channels;
+		slot->verdict = verdict ? 2 : 1;
+	}
+	return verdict;
+}
+
+static boolean chunk_plausible_read(unsigned long dat, boolean opus, int channels, unsigned long offset, unsigned long bytes)
+{
+	unsigned char small[PLAUSIBLE_BYTES];
+	unsigned char *buffer = small;
+	unsigned long buffer_bytes = sizeof(small);
 	unsigned long p = 0;
 	unsigned long window = 0, window_bytes = 0;
 	unsigned long block_bytes = (unsigned long)XBOX_ADPCM_BLOCK_BYTES * (unsigned long)channels;
@@ -592,6 +681,16 @@ static boolean chunk_plausible(unsigned long dat, boolean opus, int channels, un
 		return FALSE;
 	if (!opus && bytes % block_bytes)
 		return FALSE;
+	h2_sound_globals.plausible_checks++;
+	/* (the chunk read in one piece when it fits the window; no memory for
+	the window: the small buffer's pieces, as before) */
+	if (!plausible.window)
+		plausible.window = (unsigned char *)malloc(PLAUSIBLE_WINDOW_BYTES);
+	if (plausible.window)
+	{
+		buffer = plausible.window;
+		buffer_bytes = PLAUSIBLE_WINDOW_BYTES;
+	}
 	while (p < bytes)
 	{
 		unsigned long need = opus ? 2 + 4096 : block_bytes;
@@ -602,7 +701,7 @@ static boolean chunk_plausible(unsigned long dat, boolean opus, int channels, un
 		if (!window_bytes || p < window || p + need > window + window_bytes)
 		{
 			window = p;
-			window_bytes = bytes - p < sizeof(buffer) ? bytes - p : sizeof(buffer);
+			window_bytes = bytes - p < buffer_bytes ? bytes - p : buffer_bytes;
 			if (!dat_read(dat, offset + p, window_bytes, buffer))
 				return FALSE;
 		}
@@ -2237,6 +2336,8 @@ void h2_sounds_map_loaded(
 	}
 	if (dump)
 		dump_stand_ins();
+	h2_sound_globals.dat_reads = h2_sound_globals.dat_read_bytes = h2_sound_globals.plausible_checks = 0;
+	h2_sound_globals.dat_read_us = 0;
 	for (dat = 0; dat < DAT_COUNT; dat++)
 	{
 		FILE *file;
@@ -2622,7 +2723,7 @@ void h2_sounds_map_loaded(
 	for (row_index = 0; row_index < row_count && pending_count < MAXIMUM_ROWS; row_index++)
 	{
 		/* (the loading screen drawn between rows: h2_level.h) */
-		h2_load_draw();
+		h2_load_draw_coarse();
 		struct row const *row = &rows[row_index];
 		long tag_index;
 		struct pending_sound *p;
@@ -2951,6 +3052,9 @@ void h2_sounds_map_loaded(
 		pending_count++;
 	}
 	h2_load_step("sounds: the rows' Halo 2 sounds found");
+	plausible_end();
+	platform_log("h2 sound: the dats read %lu times by the rows' end, %lu KB, %llu ms (%lu chunks checked for their codec)", h2_sound_globals.dat_reads,
+		h2_sound_globals.dat_read_bytes / 1024, h2_sound_globals.dat_read_us / 1000ULL, h2_sound_globals.plausible_checks);
 	if (!pending_count)
 	{
 		platform_log("h2 sound: no row of the table applies to this level (%ld stand-ins missing, %ld Halo 2 sounds missing)",
@@ -3354,6 +3458,7 @@ void h2_sounds_map_loaded(
 	}
 
 done:
+	plausible_end();
 	for (row_index = 0; row_index < 2; row_index++)
 	{
 		if (caches.gestalt[row_index])
