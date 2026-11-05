@@ -2022,6 +2022,27 @@ static void render_state_store(unsigned long state, DWORD value)
 	}
 }
 
+/* (port) a Halo 2 level's overbright texture pass (h2_lighting.h,
+rasterizer_xbox_environment.c: DESTCOLOR/SRCCOLOR, the colour doubled)
+multiplies its alpha - the specular mask - once, as the GL device does
+(halo_blend_alpha_single). The flag rides in the material as the value
+of D3DRS_LOGICOP, which the game never sets and GXM has no use for, so
+a material, its hash and the native states change with it; the draw's
+blend_alpha_single is read from it (vita_gxm.h) */
+#define BLEND_ALPHA_SINGLE_LOGICOP 0x48324153UL   /* 'H2AS' */
+extern unsigned char halo_blend_alpha_single;
+
+static void blend_alpha_single_sync(void)
+{
+	render_state_store(D3DRS_LOGICOP, halo_blend_alpha_single ? BLEND_ALPHA_SINGLE_LOGICOP : 0);
+}
+
+static unsigned long blend_alpha_single_of(const DWORD *rs)
+{
+	return rs[D3DRS_LOGICOP] == BLEND_ALPHA_SINGLE_LOGICOP && rs[D3DRS_SRCBLEND] == D3DBLEND_DESTCOLOR &&
+		rs[D3DRS_DESTBLEND] == D3DBLEND_SRCCOLOR;
+}
+
 void WINAPI D3DDevice_SetRenderState_ZBias(DWORD value)
 {
 	float offset = -(float)value;
@@ -4056,6 +4077,7 @@ static BOOL worker_build_record(struct render_command *command)
 	draw->blend_destination = rs[D3DRS_DESTBLEND];
 	draw->blend_operation = rs[D3DRS_BLENDOP];
 	draw->blend_color = rs[D3DRS_BLENDCOLOR];
+	draw->blend_alpha_single = blend_alpha_single_of(rs);
 	draw->color_write = rs[D3DRS_COLORWRITEENABLE];
 	draw->cull = worker_cull(command);
 	draw->depth_bias_slope = draw->depth_bias_units = 0.0f;
@@ -7851,6 +7873,7 @@ static struct render_record *record_draw(BOOL immediate)
 		stats.skipped_no_target++;
 		return NULL;
 	}
+	blend_alpha_single_sync();
 	record = command_begin(_command_draw);
 	if (!record)
 		return NULL;
@@ -8159,6 +8182,7 @@ static struct render_record *record_draw(BOOL immediate)
 	draw->blend_destination = rs[D3DRS_DESTBLEND];
 	draw->blend_operation = rs[D3DRS_BLENDOP];
 	draw->blend_color = rs[D3DRS_BLENDCOLOR];
+	draw->blend_alpha_single = blend_alpha_single_of(rs);
 	draw->color_write = rs[D3DRS_COLORWRITEENABLE];
 	/* the cull mode names the screen winding to discard */
 	draw->cull = rs[D3DRS_CULLMODE] == D3DCULL_NONE ? 0 : rs[D3DRS_CULLMODE];
@@ -8921,7 +8945,7 @@ struct native_states
 	unsigned long depth_test, depth_write, depth_function;
 	unsigned long stencil_test, stencil_function, stencil_reference, stencil_read_mask, stencil_write_mask;
 	unsigned long stencil_fail, stencil_depth_fail, stencil_pass;
-	unsigned long blend, blend_source, blend_destination, blend_operation, blend_color;
+	unsigned long blend, blend_source, blend_destination, blend_operation, blend_color, blend_alpha_single;
 	unsigned long color_write, cull;
 	float depth_bias_slope, depth_bias_units;
 };
@@ -9098,6 +9122,7 @@ static const struct native_states *native_states_current(BOOL has_depth)
 	states->blend_destination = rs[D3DRS_DESTBLEND];
 	states->blend_operation = rs[D3DRS_BLENDOP];
 	states->blend_color = rs[D3DRS_BLENDCOLOR];
+	states->blend_alpha_single = blend_alpha_single_of(rs);
 	states->color_write = rs[D3DRS_COLORWRITEENABLE];
 	states->cull = rs[D3DRS_CULLMODE] == D3DCULL_NONE ? 0 : rs[D3DRS_CULLMODE];
 	states->depth_bias_slope = states->depth_bias_units = 0.0f;
@@ -9133,6 +9158,7 @@ static struct render_record *record_native(const struct halo_native_draw *native
 		stats.skipped_no_target++;
 		return NULL;
 	}
+	blend_alpha_single_sync();
 	/* (a blend GXM cannot take as it is - a constant factor, blend_constant.h -
 	and the colour target's alpha written by MIN/MAX: the Direct3D draw's
 	worker plans them; the environment's passes have none) */
@@ -9595,6 +9621,7 @@ static void execute_native(struct render_command *command)
 	draw->blend_destination = states->blend_destination;
 	draw->blend_operation = states->blend_operation;
 	draw->blend_color = states->blend_color;
+	draw->blend_alpha_single = states->blend_alpha_single;
 	draw->color_write = states->color_write;
 	draw->cull = states->cull;
 	draw->depth_bias_slope = states->depth_bias_slope;

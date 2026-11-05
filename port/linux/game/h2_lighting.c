@@ -56,10 +56,11 @@ short h2_lighting_tier(void)
 		return _h2_lighting_tier_classic;
 	if (setting && !strcmp(setting, "h2"))
 		return _h2_lighting_tier_h2;
-	/* (the GL renderer's alone keeps the overbright pass's specular mask:
-	the Vita's GXM, its null build's and Android's GLES take classic until
-	theirs do and are seen) */
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL) || defined(HALO_ANDROID)
+	/* (the overbright pass keeps its specular mask - its alpha multiplied
+	once - on the GL renderer and on the Vita's GXM (d3d8_gxm.c
+	blend_alpha_single, its null build's too); Android's GLES takes classic
+	until its does and is seen) */
+#if defined(HALO_ANDROID)
 	return _h2_lighting_tier_classic;
 #else
 	return _h2_lighting_tier_h2;
@@ -96,14 +97,51 @@ boolean h2_lighting_incident_directions(void)
 	return h2_lighting_tier() == _h2_lighting_tier_h2 && !getenv("HALO_H2_NO_INCIDENT");
 }
 
+/* (h2_lighting_encode's settings, read again when the settings change:
+it runs for every lightmap texel - a level's pages, on the build's
+threads - and four getenv a texel were most of the Halo 2 tier's atlas
+time on the Vita, 4.2 s of Zanzibar's on Vita3K against the classic
+tier's 14 ms) */
+static struct
+{
+	/* halo_settings_generation + 1 when the rest were read, 0 never */
+	unsigned long generation;
+	short tier;
+	float exposure, gamma, saturation;
+} h2_lighting_encoding;
+
+static void h2_lighting_encoding_current(short *tier, float *exposure, float *gamma, float *saturation)
+{
+	extern volatile unsigned long halo_settings_generation;
+	unsigned long generation = halo_settings_generation + 1;
+
+	if (__atomic_load_n(&h2_lighting_encoding.generation, __ATOMIC_ACQUIRE) != generation)
+	{
+		/* (the build's threads may each read them at once: the same values,
+		the generation stored after them) */
+		h2_lighting_encoding.tier = h2_lighting_tier();
+		/* (the texel holds half the light: the texture pass doubles it) */
+		h2_lighting_encoding.exposure = setting_real("HALO_H2_LIGHTMAP_EXPOSURE", 2.0f) * 0.5f;
+		h2_lighting_encoding.gamma = setting_real("HALO_H2_LIGHTMAP_GAMMA", 1.0f);
+		h2_lighting_encoding.saturation = setting_real("HALO_H2_LIGHTMAP_SATURATION", 1.0f);
+		__atomic_store_n(&h2_lighting_encoding.generation, generation, __ATOMIC_RELEASE);
+	}
+	*tier = h2_lighting_encoding.tier;
+	*exposure = h2_lighting_encoding.exposure;
+	*gamma = h2_lighting_encoding.gamma;
+	*saturation = h2_lighting_encoding.saturation;
+}
+
 boolean h2_lighting_encode(float const light[3], unsigned char out[3])
 {
 	static int constant = -2;
 	static float knee[2] = { -2.0f, 1.0f };
 	float exposure, gamma, saturation, grey, value[3];
+	short tier;
 	int k;
 
-	if (h2_lighting_tier() != _h2_lighting_tier_h2)
+	h2_lighting_encoding_current(&tier, &exposure, &gamma, &saturation);
+	if (tier != _h2_lighting_tier_h2)
 		return FALSE;
 	if (constant == -2)
 		constant = getenv("HALO_H2_LIGHTMAP_CONSTANT") ? atoi(getenv("HALO_H2_LIGHTMAP_CONSTANT")) : -1;
@@ -112,18 +150,17 @@ boolean h2_lighting_encode(float const light[3], unsigned char out[3])
 		out[0] = out[1] = out[2] = (unsigned char)(constant > 255 ? 255 : constant);
 		return TRUE;
 	}
-	/* (the texel holds half the light: the texture pass doubles it) */
-	exposure = setting_real("HALO_H2_LIGHTMAP_EXPOSURE", 2.0f) * 0.5f;
 	if (knee[0] == -2.0f)
 	{
 		knee[0] = -1.0f;
 		if (getenv("HALO_H2_LIGHTMAP_KNEE"))
 			sscanf(getenv("HALO_H2_LIGHTMAP_KNEE"), "%f%*[ ,]%f", &knee[0], &knee[1]);
 	}
-	gamma = setting_real("HALO_H2_LIGHTMAP_GAMMA", 1.0f);
-	saturation = setting_real("HALO_H2_LIGHTMAP_SATURATION", 1.0f);
+	/* (gamma 1, the default: the light itself - powf(x, 1) is x exactly -
+	without three powf a texel, the classic tier's gamma table's cost on
+	the Vita: page_texels_convert) */
 	for (k = 0; k < 3; k++)
-		value[k] = powf(light[k] > 0.0f ? light[k] : 0.0f, gamma);
+		value[k] = gamma == 1.0f ? (light[k] > 0.0f ? light[k] : 0.0f) : powf(light[k] > 0.0f ? light[k] : 0.0f, gamma);
 	grey = 0.299f * value[0] + 0.587f * value[1] + 0.114f * value[2];
 	for (k = 0; k < 3; k++)
 	{
@@ -251,6 +288,17 @@ static float *bucket_incident(struct h2_cache *cache, unsigned long bucket, long
 	return incident;
 }
 
+/* (h2_lighting_instance_incident's) the last bucket's directions */
+static struct
+{
+	long busy;
+	struct h2_cache *cache;
+	unsigned long group, bucket;
+	long instance;
+	float *all;
+	long vertices;
+} h2_lighting_bucket_cache;
+
 float *h2_lighting_instance_incident(struct h2_cache *cache, unsigned long lightmap_group, long instance, long vertex_count)
 {
 	long ref_count, bucket_count, offsets_count, bucket_vertices;
@@ -258,6 +306,7 @@ float *h2_lighting_instance_incident(struct h2_cache *cache, unsigned long light
 	unsigned char const *ref;
 	short bucket_index, offset;
 	float *all, *out;
+	boolean cached;
 
 	if (!h2_lighting_incident_directions() || getenv("HALO_H2_NO_INSTANCE_INCIDENT") || !lightmap_group || vertex_count <= 0 ||
 		!h2_cache_block(cache, lightmap_group + 0x50, 12, &ref_count, &refs) || instance < 0 || instance >= ref_count ||
@@ -273,17 +322,63 @@ float *h2_lighting_instance_incident(struct h2_cache *cache, unsigned long light
 		return NULL;
 	}
 	offset = le16(h2_cache_at(cache, offsets, 2));
-	all = bucket_incident(cache, buckets + 0x38 * bucket_index, &bucket_vertices);
+	/* (the bucket's directions kept while the next instances read the same
+	bucket - Zanzibar's 62 instances read 11 buckets in 25 runs, each read
+	the whole resource inflated again - and let go after the last instance
+	that reads it; a second build at once reads its own) */
+	cached = !__atomic_exchange_n(&h2_lighting_bucket_cache.busy, 1, __ATOMIC_ACQUIRE);
+	if (cached && h2_lighting_bucket_cache.all && h2_lighting_bucket_cache.cache == cache &&
+		h2_lighting_bucket_cache.group == lightmap_group && h2_lighting_bucket_cache.bucket == buckets + 0x38 * bucket_index &&
+		h2_lighting_bucket_cache.instance < instance)
+	{
+		all = h2_lighting_bucket_cache.all;
+		bucket_vertices = h2_lighting_bucket_cache.vertices;
+	}
+	else
+	{
+		if (cached)
+		{
+			free(h2_lighting_bucket_cache.all);
+			h2_lighting_bucket_cache.all = NULL;
+		}
+		all = bucket_incident(cache, buckets + 0x38 * bucket_index, &bucket_vertices);
+	}
 	if (getenv("HALO_H2_BUCKET_DEBUG"))
 		fprintf(stderr, "h2 lighting: instance %ld bucket %d offset %d: %ld of the bucket's %ld vertices\n",
 			instance, bucket_index, offset, vertex_count, bucket_vertices);
-	if (!all || offset < 0 || offset + vertex_count > bucket_vertices || (out = malloc(vertex_count * 12)) == NULL)
+	out = all && offset >= 0 && offset + vertex_count <= bucket_vertices ? malloc(vertex_count * 12) : NULL;
+	if (out)
+		memcpy(out, all + 3 * offset, vertex_count * 12);
+	if (cached)
 	{
-		free(all);
-		return NULL;
+		long later;
+
+		/* (kept only while a later instance reads this bucket) */
+		for (later = instance + 1; all && later < ref_count; later++)
+		{
+			unsigned char const *other = h2_cache_at(cache, refs + 12 * later, 12);
+
+			if (other && le16(other + 2) == bucket_index)
+				break;
+		}
+		if (all && later < ref_count)
+		{
+			h2_lighting_bucket_cache.cache = cache;
+			h2_lighting_bucket_cache.group = lightmap_group;
+			h2_lighting_bucket_cache.instance = instance;
+			h2_lighting_bucket_cache.bucket = buckets + 0x38 * bucket_index;
+			h2_lighting_bucket_cache.all = all;
+			h2_lighting_bucket_cache.vertices = bucket_vertices;
+		}
+		else
+		{
+			free(all);
+			h2_lighting_bucket_cache.all = NULL;
+		}
+		__atomic_store_n(&h2_lighting_bucket_cache.busy, 0, __ATOMIC_RELEASE);
 	}
-	memcpy(out, all + 3 * offset, vertex_count * 12);
-	free(all);
+	else
+		free(all);
 
 	return out;
 }

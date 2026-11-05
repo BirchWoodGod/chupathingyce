@@ -3816,6 +3816,13 @@ void vgxm_draw(const struct vgxm_draw *draw)
 			blend.colorFunc = blend.alphaFunc = blend_function(draw->blend_operation);
 			blend.colorSrc = blend.alphaSrc = blend_factor(draw->blend_source);
 			blend.colorDst = blend.alphaDst = blend_factor(draw->blend_destination);
+			/* (a Halo 2 level's overbright texture pass: the colour 2 src dst,
+			the specular mask in alpha src dst once - vita_gxm.h) */
+			if (draw->blend_alpha_single)
+			{
+				blend.alphaSrc = SCE_GXM_BLEND_FACTOR_DST_ALPHA;
+				blend.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
+			}
 			/* MIN and MAX do not use the factors (on the Xbox as in OpenGL),
 			and GXM links them only with ONE: the needler's max screen flash,
 			INVDESTCOLOR/INVCONSTANTCOLOR, was "cannot link a fragment program:

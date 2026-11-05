@@ -1294,7 +1294,9 @@ static struct halo_native_program *vita_merged_program(
 	vita_diffuse_fragment_body(fragment, size, &f, key->diffuse.type, key->diffuse.detail_function,
 		key->diffuse.micro_detail_function, key->diffuse.wrapped_stages, 4);
 	/* the lightmap pass's colour as its 8-bit target keeps it, times the
-	diffuse pass's as its blend does */
+	diffuse pass's as its blend does (doubled: a Halo 2 level's overbright
+	pass, its alpha - the specular mask - multiplied once, as the device's
+	blend_alpha_single blends it) */
 	f += snprintf(fragment + f, size - f,
 		"\tdf = result;\n\t}\n"
 		"\tfloat4 dst = floor(saturate((float4)lm) * 255.0 + 0.5) / 255.0;\n"
@@ -1304,7 +1306,7 @@ static struct halo_native_program *vita_merged_program(
 		"\to.a = %s;\n"
 		"\treturn %s;\n}\n",
 		key->overbright ? "floor(src.rgb * dst.rgb * 255.0 + 0.5) / 255.0 * 2.0" : "src.rgb * dst.rgb",
-		!key->alpha_written ? "dst.a" : key->overbright ? "floor(src.a * dst.a * 255.0 + 0.5) / 255.0 * 2.0" : "src.a * dst.a",
+		!key->alpha_written ? "dst.a" : "src.a * dst.a",
 		key->overbright ? "saturate(o)" : "o");
 	if (v >= size - 1 || f >= size - 1)
 	{
