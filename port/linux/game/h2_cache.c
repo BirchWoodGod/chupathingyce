@@ -2566,3 +2566,86 @@ H2_ALIGN void h2_cache_segment_counts(
 			h2_cache_segment_counts(cache->shared[k], inflated, evicted);
 	}
 }
+
+/* (feat/h2-level-at-load: a direct level made without its checks) a
+textures.dat entry's bytes once inflated, without inflating it: every chunk
+but the last inflates to H2_TEXTURE_CHUNK_BYTES (texture_read's own rule),
+the last one - stored as it is (its size negative), or inflated here alone,
+counted - to the rest. FALSE if the entry cannot be read */
+boolean h2_cache_texture_inflated_size(
+	struct h2_cache *cache,
+	unsigned long reference,
+	unsigned long size,
+	unsigned long *inflated)
+{
+	unsigned char count_bytes[4], *head = NULL, *last = NULL, out[0x4000];
+	unsigned long chunks = 0, i, at, sum = 0, last_size = 0, total = 0;
+	long csize;
+	boolean ok = FALSE;
+
+	*inflated = 0;
+	if (!cache || !cache->mcc || reference == 0xFFFFFFFFUL || size < 8 || size > 64 * 1024 * 1024)
+		return FALSE;
+	pthread_mutex_lock(&textures_lock);
+	if (!cache->textures)
+	{
+		char path[H2_CACHE_NAME_SIZE + 64];
+		char const *h2_resource_directory(char const *preferred, char const *file);
+
+		snprintf(path, sizeof(path), "%stextures.dat", h2_resource_directory(cache->directory, "textures.dat"));
+		cache->textures = fopen(path, "rb");
+	}
+	if (cache->textures && file_read_at(cache->textures, reference, count_bytes, 4))
+		chunks = read_le32(count_bytes);
+	head = chunks && chunks < 4096 && 4 + 4 * chunks <= size ? malloc(4 + 4 * chunks) : NULL;
+	if (head && file_read_at(cache->textures, reference, head, 4 + 4 * chunks))
+	{
+		for (i = 0; i < chunks; i++)
+		{
+			csize = (long)read_le32(head + 4 + 4 * i);
+			sum += (unsigned long)(csize < 0 ? -csize : csize);
+		}
+		csize = (long)read_le32(head + 4 + 4 * (chunks - 1));
+		at = reference + 4 + 4 * chunks + sum - (unsigned long)(csize < 0 ? -csize : csize);
+		if (sum == size - 4 * (chunks + 1))
+		{
+			if (csize < 0)
+				last_size = (unsigned long)-csize, ok = TRUE;
+			else if ((last = malloc((size_t)csize ? (size_t)csize : 1)) != NULL && file_read_at(cache->textures, at, last, (unsigned long)csize))
+				ok = TRUE;
+		}
+	}
+	pthread_mutex_unlock(&textures_lock);
+	/* (the last chunk inflated outside the lock, its bytes counted) */
+	if (ok && last)
+	{
+		z_stream z;
+		int status;
+
+		memset(&z, 0, sizeof(z));
+		ok = inflateInit(&z) == Z_OK;
+		if (ok)
+		{
+			z.next_in = last;
+			z.avail_in = (uInt)csize;
+			do
+			{
+				z.next_out = out;
+				z.avail_out = sizeof(out);
+				status = inflate(&z, Z_NO_FLUSH);
+				last_size += sizeof(out) - z.avail_out;
+			}
+			while (status == Z_OK);
+			ok = status == Z_STREAM_END;
+			inflateEnd(&z);
+		}
+	}
+	if (ok)
+	{
+		total = (chunks - 1) * (unsigned long)H2_TEXTURE_CHUNK_BYTES + last_size;
+		*inflated = total;
+	}
+	free(head);
+	free(last);
+	return ok;
+}
