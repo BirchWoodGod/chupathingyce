@@ -92,10 +92,26 @@ Gephyrophobia, Danger Canyon. Halo CE big maps and Halo CE units only
   respawn, can't afford"; it is paid as he spawns.
 - **Blue** (until the AI commander) spends by a plain rule: the barracks,
   then the supply depot, then a squad whenever it can.
-- The upgrades' objects on the base (vehicle bay's vehicles, defence's
-  Shades, armory's weapons, supply depot's crates) and the Pelican's
-  Warthog come in step 4c; today the barracks and the supply depot work
-  (squads, faster waves, Hunters; double trickle).
+- **The upgrades' objects (step 4c)**, the games' own, made again with the
+  base's next wave if destroyed or taken (a vehicle driven more than 25 wu
+  off is left to whoever has it, and another made):
+  - Vehicle bay: Blood Gulch's Warthog and Ghost beside the base, and each
+    Pelican carries a Warthog at its "cargo" marker, set down at the hover.
+  - Defences: two more Shades on the roof's front corners, Grunt-manned
+    (each roof spot must be level about it: a Shade on the edge tipped and
+    lost its Grunt).
+  - Supply depot: three Covenant supply containers beside the base
+    (`scenery\c_storage\c_storage` from b30, in command_covenant's
+    recipe: Halo CE's campaign has no UNSC crates), and the double trickle.
+  - Armory: the map's sniper rifle and rocket launcher at the flag stand,
+    and the Spartan's secondary the commander's pick (rocket launcher by
+    default; the HQ's last row switches it to the sniper rifle and back),
+    given at once and at every spawn.
+  - The spots are the base's own (its flag stand, toward the other base and
+    to its sides) until the Command setup's upgrade markers.
+- **Hunters** take no seat in Halo CE's dropship: a Hunter pair is made
+  under its hovering dropship at the drop (the fallback for any member that
+  takes no seat).
 
 ## 3. The Command setup (placed once per map, saved like a Forge variant)
 
