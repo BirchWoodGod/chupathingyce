@@ -7313,6 +7313,74 @@ static void main_test_commands_update(
 			else
 				platform_log("weapons: no player unit");
 		}
+		/* "@blast name d1 [d2 ...]": the first damage effect whose name has
+		`name` ('+' a space) in it, an area damage set off that far (world
+		units, level with the unit's bounding centre, in front of it) from the
+		@biped test biped if there is one, else the first local player's unit;
+		each blast's shield and body taken logged (hit points), the target
+		whole again after each (the weapons and damage audit's measure) */
+		else if (!strncmp(commands[index].command, "@blast ", 7))
+		{
+			char name[64], *plus;
+			char const *at;
+			long definition_index = NONE, tag_index, target = NONE;
+			int used = 0;
+			struct tag_iterator tags;
+
+			if (sscanf(commands[index].command + 7, "%63s%n", name, &used) == 1)
+			{
+				for (plus = name; *plus; plus++)
+				{
+					if (*plus == '+')
+						*plus = ' ';
+				}
+				tag_iterator_new(&tags, 'jpt!');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (strstr(tag_get_name(tag_index), name))
+						definition_index = tag_index;
+				}
+			}
+			if (main_test_biped != NONE && object_try_and_get_and_verify_type(main_test_biped, _object_mask_biped))
+				target = main_test_biped;
+			else if (local_player_get_player_index(0) != NONE)
+				target = player_get(local_player_get_player_index(0))->unit_index;
+			if (definition_index == NONE || target == NONE)
+				platform_log("test command: @blast: no damage effect %s or no target", name);
+			for (at = commands[index].command + 7 + used; definition_index != NONE && target != NONE && *at;)
+			{
+				struct damage_data damage;
+				struct object_datum *object = object_get(target);
+				real distance, shield_before, body_before, maximum_shield, maximum_body;
+				int length = 0;
+
+				if (sscanf(at, "%f%n", &distance, &length) != 1)
+					break;
+				at += length;
+				object->object.body_vitality = 1.0f;
+				object->object.shield_vitality = 1.0f;
+				maximum_shield = object->object.maximum_shield_vitality;
+				maximum_body = object->object.maximum_body_vitality;
+				shield_before = object->object.shield_vitality * maximum_shield;
+				body_before = object->object.body_vitality * maximum_body;
+				damage_data_new(&damage, definition_index);
+				damage.epicenter = object->object.bounding_sphere_center;
+				damage.epicenter.x += distance * object->object.forward.i;
+				damage.epicenter.y += distance * object->object.forward.j;
+				damage.origin = damage.epicenter;
+				scenario_location_from_point(&damage.location, &damage.epicenter);
+				area_of_effect_cause_damage(&damage, NONE);
+				object = object_get(target);
+				platform_log("test command: @blast %s at %.2f from %08lx (%s): shield %.1f -> %.1f (took %.1f of %.1f), body %.1f -> %.1f (took %.1f of %.1f)",
+					tag_get_name(definition_index), distance, (unsigned long)target, tag_get_name(object->definition_index),
+					shield_before, object->object.shield_vitality * maximum_shield,
+					shield_before - object->object.shield_vitality * maximum_shield, maximum_shield,
+					body_before, object->object.body_vitality * maximum_body,
+					body_before - object->object.body_vitality * maximum_body, maximum_body);
+				object->object.body_vitality = 1.0f;
+				object->object.shield_vitality = 1.0f;
+			}
+		}
 		else if (!strncmp(commands[index].command, "@pain ", 6) || !strcmp(commands[index].command, "@vitals"))
 		{
 			boolean vitals = commands[index].command[1] == 'v';
