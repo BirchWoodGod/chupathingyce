@@ -148,20 +148,66 @@ The HUD's hint line and the Forge menu's CONTROLS panel name the buttons as
 the player's button icons show them (HALO_BUTTON_ICONS: Xbox, PlayStation,
 keyboard), with the in-and-out combo first.
 
-## 6. Dropships (after the core)
+## 6. Dropships (built Nov 5: the reinforcements step)
 
 UNSC reinforcements come by **Pelican**: it flies to the side's landing
 spot, hovers, drops the squad and leaves. With the vehicle bay upgrade it
-carries a Warthog underneath, as in the CE campaign. The **Covenant
-dropship** drops Grunts, Jackals and Elites, or a Ghost for vehicles. The
-flight is a **fixed path** from the setup's path markers: the dropship
-object is moved along it by command.c (positions, velocities and facing
-eased in and out each tick), not flown by the AI. Its riders sit in its
-seats (the campaign's own seats) and get out at the hover, the way the
-campaign's dropships unload. A dropship can be shot down: if it is
-destroyed before the drop, its squad is lost. Its tags come from the
-in-memory build out (section 4; Forge's `dropships` pack names the same
-tags today).
+carries a Warthog underneath, as in the CE campaign (the upgrades step). The
+**Covenant dropship** drops Grunts, Jackals and Elites, or a Ghost for
+vehicles (later). The flight is a **fixed path** from the setup's path
+markers: the dropship object is moved along it by command.c (positions,
+velocities and facing eased in and out each tick), not flown by the AI. Its
+riders sit in its seats (the campaign's own seats) and get out at the hover,
+the way the campaign's dropships unload. A dropship can be shot down: if it
+is destroyed before the drop, its squad is lost. Its tags come from the
+in-memory build out (section 4).
+
+As built:
+- **Which ship**: by the squad's species, for either team: a squad led by
+  marines rides the Pelican, a Covenant squad the dropship. Red's Elite-led
+  squad comes in a dropship, blue's marines in a Pelican.
+- **When**: the game's first wave is made at the bases; every later wave (and
+  every bought squad, from the economy step) flies in.
+- **The path** (`struct command_path`, one per base, the markers' data):
+  the landing spot 11 wu to the side of the base's rally point (flat ground,
+  open sky: clear of the first squad and the commander's Spartan); in from
+  50 wu behind the base (nearer where the map ends sooner), over the base, to
+  12 wu over the landing spot, at a cruise height 10 wu over the highest
+  ground under the way and under the level's sky. It is derived from the
+  map's bases until the Command setup's Forge markers place it (section 3).
+  Blood Gulch: red's ~100 wu, blue's ~80 wu.
+- **The flight**: in along a Catmull-Rom curve through the points, slowing to
+  a stop over the landing spot (15 wu/s average); straight down to the hover
+  (3.5 wu/s), the lowest rider's feet 0.6 wu (Pelican) or 1.4 wu (dropship)
+  over the ground; `vehicle_scripting_unload` (the campaign's
+  `vehicle_unload`), again every half second for riders still in; 3 to 8 s
+  of hover (any rider still in is put out at 8 s); up, turning for home; out
+  the way it came, faster as it goes; deleted at the path's end. About 23 s
+  in all. `command_tick` (a hook in game.c before the objects update, as a
+  recording moves its unit) sets the position, facing and velocity each
+  tick; `vehicle_hover` turns its own lift off, and players can't get in
+  (`unit_set_enterable_by_player`).
+- **Riders**: seated by `vehicle_scripting_load_magic` (the campaign's
+  `vehicle_load_magic`) in the Pelican's "rider" seats or the dropship's
+  "passenger" seats. A member that takes no seat is made under the hover as
+  the others get out. Down, the squad walks 7 wu out from under its ship
+  toward the field (MOVE, then HOLD there); blue's then ADVANCE. A squad in
+  the air can't be chosen or ordered; the HUD lists it as inbound.
+- **Shot down**: the campaign's ships have no vitality (their tags' maximum
+  body and shield are 0: nothing hurts them), so command.c keeps a hull of
+  its own, fed by a hook in `object_cause_damage` (damage.c) with the damage
+  as the engine counts it before materials: Pelican 1200, dropship 1500. A
+  rocket's blast on a ship is about 310, so 4 rockets bring a Pelican down
+  and 5 a dropship. At its hull the ship dies as the game kills a unit
+  (`unit_kill`: its own death and explosion); riders still in die with it,
+  the squad is lost, and the HUD says so ("Squad 3 lost: its Pelican was
+  shot down", "Enemy dropship shot down"). The wreck keeps its way, falls and
+  rolls (command.c: the campaign's ships have no physics against the level,
+  so it would fall through it) until a ray meets the ground, and is cleared
+  20 s later.
+- **Tests**: `command wave [red|blue] [kind]` sends a side's wave now (kind:
+  the waves' table, from 0); `command shoot <flight> [hits]` puts the game's
+  own rocket blast on a flight's ship; `command where` lists the flights.
 
 ## 7. Squads and orders on the existing AI (built)
 
@@ -233,7 +279,8 @@ what it has. It uses the same order code as a human commander.
 
 1. **Core (done on PC, Blood Gulch):** commander view, squads, orders,
    drop in and leave. Proven by harness runs; see the lane report.
-2. Dropship drops: path markers, Pelican and Covenant dropship, shoot-down.
+2. Dropship drops: path markers, Pelican and Covenant dropship, shoot-down
+   (done, Nov 5: section 6).
 3. HQ upgrades and the economy: supply territories and the HQ trickle.
 4. Objectives: territories and flag.
 5. AI commander.

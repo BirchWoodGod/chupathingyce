@@ -612,6 +612,14 @@ void game_tick(
 #endif
 	recorded_animations_update();
 #ifdef HALO_LINUX
+	/* port: command mode's dropships flown along their paths, as a
+	recording moves its unit, before the objects update (port/linux/game/
+	command.c; nothing unless a Command game runs) */
+	{
+		extern void command_tick(void);
+
+		command_tick();
+	}
 	tick_phase_end(8, "recorded_animations_update");
 #endif
 #ifdef HALO_LINUX
