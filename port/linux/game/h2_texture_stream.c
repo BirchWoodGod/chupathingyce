@@ -388,6 +388,49 @@ static boolean source_read(struct stream_source *source)
 	return TRUE;
 }
 
+/* (the bases read several at once: each read non-blocking on the cache
+file thread, a derived one's parked for the texture source's two workers -
+h2_texture_source.c -, while textures.dat's are served beside them; one at a
+time, the owner's Vita took 11.7 s for Zanzibar's 639. HALO_H2_BASES_IN_FLIGHT,
+1 the old blocking reads) */
+enum { BASES_IN_FLIGHT_MAXIMUM = 16 };
+
+static long bases_in_flight(void)
+{
+	static long count = -1;
+
+	if (count < 0)
+	{
+		char const *setting = getenv("HALO_H2_BASES_IN_FLIGHT");
+
+		count = setting ? atol(setting) : 8;
+		if (count < 1)
+			count = 1;
+		if (count > BASES_IN_FLIGHT_MAXIMUM)
+			count = BASES_IN_FLIGHT_MAXIMUM;
+	}
+	return count;
+}
+
+static boolean source_read_begin(struct stream_source *source, volatile boolean *done)
+{
+	struct bitmap_data *bitmap = source->bitmap;
+
+	*done = FALSE;
+	return cache_file_read_bitmap(source->tag_index, bitmap->pixels_offset, bitmap->pixels_size, source->base, (boolean *)done,
+		FALSE) != NONE;
+}
+
+static void source_read_end(struct stream_source *source)
+{
+	struct bitmap_data *bitmap = source->bitmap;
+
+	bitmap->base_address = source->base;
+	texture_cache_hardware_format_make(bitmap, source->hardware_format);
+	bitmap->hardware_format = source->hardware_format;
+	by_address_put((unsigned long)source->base, source - h2_texture_stream.sources);
+}
+
 /* a source whose base could not be read: its record as it was */
 static void source_undo(struct stream_source *source)
 {
@@ -481,19 +524,78 @@ void h2_texture_stream_map_loaded(char const *map_name)
 		}
 	}
 	h2_texture_stream.serial++;
-	for (index = 0; index < (unsigned long)h2_texture_stream.source_count; index++)
 	{
-		struct stream_source *source = &h2_texture_stream.sources[index];
-		/* (the loading screen drawn between reads: h2_level.h) */
-		h2_load_draw();
-		if (source_read(source))
-			read++;
-		else
+		volatile boolean done[BASES_IN_FLIGHT_MAXIMUM];
+		long slot_source[BASES_IN_FLIGHT_MAXIMUM], slots = bases_in_flight(), busy = 0, k;
+
+		for (k = 0; k < slots; k++)
+			slot_source[k] = NONE;
+		index = 0;
+		while (index < (unsigned long)h2_texture_stream.source_count || busy)
 		{
-			failed++;
-			platform_log("h2 texture streaming: base of tag %08lx (%s) at %08lx, %ld bytes not read", (unsigned long)source->tag_index,
-				tag_get_name(source->tag_index), (unsigned long)source->bitmap->pixels_offset, source->bitmap->pixels_size);
-			source_undo(source);
+			boolean ended = FALSE;
+
+			/* (the loading screen drawn between reads: h2_level.h) */
+			h2_load_draw();
+			for (k = 0; k < slots && index < (unsigned long)h2_texture_stream.source_count; k++)
+			{
+				struct stream_source *source = &h2_texture_stream.sources[index];
+
+				if (slot_source[k] != NONE)
+					continue;
+				if (slots == 1)
+				{
+					/* (one at a time: blocking, as before) */
+					if (source_read(source))
+						read++;
+					else
+						done[k] = _cache_file_read_failed, slot_source[k] = (long)index, busy++;
+					index++;
+					break;
+				}
+				if (!source_read_begin(source, &done[k]))
+				{
+					/* (no request slot free and none of ours to wait for: this one
+					read blocking) */
+					if (!busy)
+					{
+						if (source_read(source))
+							read++;
+						else
+							done[k] = _cache_file_read_failed, slot_source[k] = (long)index, busy++;
+						index++;
+					}
+					break;
+				}
+				slot_source[k] = (long)index++;
+				busy++;
+			}
+			for (k = 0; k < slots; k++)
+			{
+				struct stream_source *source;
+
+				if (slot_source[k] == NONE || !done[k])
+					continue;
+				source = &h2_texture_stream.sources[slot_source[k]];
+				if (done[k] == TRUE)
+				{
+					source_read_end(source);
+					read++;
+				}
+				else
+				{
+					failed++;
+					platform_log("h2 texture streaming: base of tag %08lx (%s) at %08lx, %ld bytes not read",
+						(unsigned long)source->tag_index, tag_get_name(source->tag_index), (unsigned long)source->bitmap->pixels_offset,
+						source->bitmap->pixels_size);
+					source_undo(source);
+				}
+				slot_source[k] = NONE;
+				busy--;
+				ended = TRUE;
+			}
+			if (busy && !ended)
+				SwitchToThread();
 		}
 	}
 	/* (the block's bytes are this map's now: a texture decoded from them
