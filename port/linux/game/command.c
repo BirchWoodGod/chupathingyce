@@ -180,6 +180,9 @@ enum
 	COMMAND_KEY_H = 1 << 6,
 	COMMAND_KEY_B = 1 << 7,
 	COMMAND_KEY_CTRL_A = 1 << 8,
+	/* (the HQ: F, its rows 1 to 9) */
+	COMMAND_KEY_F = 1 << 9,
+	COMMAND_KEY_DIGIT_FIRST = 10,
 };
 
 /* each base's Shades (the owner: two on each base, manned by its own Grunts) */
@@ -303,6 +306,14 @@ static struct
 	short local_player_index;
 	/* the commander's own unit, hidden above the map */
 	long commander_unit_index;
+	/* (the economy, command_economy_*) each side's resources, the next
+	payday; the HQ panel open and its row; the Spartan's first spawn paid
+	(free) */
+	long resources[NUMBER_OF_COMMAND_SIDES];
+	long next_income_time;
+	boolean hq_open;
+	short hq_row;
+	boolean spartan_first_spawn;
 	/* (above the map) the player's placeholder body: command_seat_body */
 	long seat_unit_index;
 	/* (the Spartan taken over by the AI) the game time its new actor sees
@@ -379,6 +390,10 @@ static struct
 	boolean game_pending;
 	boolean game_running;
 	long next_wave_time;
+	/* each side's next free wave (with the barracks they come sooner), and
+	how many it has had */
+	long next_side_wave_time[NUMBER_OF_COMMAND_SIDES];
+	short side_waves[NUMBER_OF_COMMAND_SIDES];
 	short waves;
 	boolean bounds_valid;
 	real bounds[4];
@@ -1210,6 +1225,10 @@ armoured marine), the actor variant's name's part */
 /* with no order it holds this far back from the base's rally point; taken
 over by the AI it sees the enemies this near at once */
 #define COMMAND_SPARTAN_DEFEND_BACK 5.f
+/* its respawn's price (the first spawn free: spec 12b), and how long the
+game's respawn takes when it dies as AI */
+#define COMMAND_SPARTAN_COST 90
+#define COMMAND_SPARTAN_RESPAWN_SECONDS 5
 #define COMMAND_SPARTAN_AWARE 25.f
 
 static boolean command_rally_point(short side, real_point3d *point);
@@ -1475,6 +1494,14 @@ static void command_spartan_ai_update(
 	players_set_local_player_unit(command_globals.local_player_index, spartan_index);
 	unit_get(spartan_index)->unit.player_index = NONE;
 	player_died(player_index);
+	/* (the game's countdown runs for a player who has died: his death
+	counted, its time the game's own respawn's) */
+	{
+		struct player_datum *player = player_get(player_index);
+
+		player->statistics.deaths++;
+		player->respawn_timer = MAX(player->respawn_timer, COMMAND_SPARTAN_RESPAWN_SECONDS * TICKS_PER_SECOND);
+	}
 	{
 		struct command_squad *hero = command_hero_squad(FALSE);
 
@@ -1623,6 +1650,15 @@ static void command_spartan_spawned(
 		object_get(unit_index)->object.translational_velocity = *global_zero_vector3d;
 		platform_log("command: the Spartan comes in at the base at %.2f %.2f %.2f", point.x, point.y, point.z);
 		command_spartan_loadout(unit_index);
+		/* (his first spawn free, each respawn paid: spec 12b) */
+		if (command_globals.spartan_first_spawn)
+			command_globals.spartan_first_spawn = FALSE;
+		else
+		{
+			command_globals.resources[_command_side_red] -= COMMAND_SPARTAN_COST;
+			platform_log("command: the Spartan's respawn paid: %d (%ld left)", COMMAND_SPARTAN_COST,
+				command_globals.resources[_command_side_red]);
+		}
 	}
 	if (command_globals.active && command_globals.possessed_unit_index == NONE)
 		command_spartan_to_ai();
@@ -2590,7 +2626,7 @@ static void command_wave_send(
 		return;
 	}
 	kind = (short)(kind % COMMAND_WAVE_KINDS);
-	if (command_globals.waves > 0 && command_flight_send(side, command_waves[kind]))
+	if (command_globals.side_waves[side] > 0 && command_flight_send(side, command_waves[kind]))
 		return;
 	squad = command_squad_spawn(side, 1, command_waves[kind], &base);
 	if (!squad)
@@ -3727,22 +3763,530 @@ static boolean command_flight_shoot(
 	return TRUE;
 }
 
+/* ---- the economy (the owner's step 4; spec sections 2 and 12b): each side
+earns resources - a trickle from its base, more for each supply territory
+it holds - and the commander spends them on squads (by air: command_flight
+_send), on his HQ's upgrades, and on his Spartan's respawn. The supply
+territories are the map's own: its king of the hill hills (their markers
+grouped by hill, as the king game type groups them). A side takes one by
+having more of its living units in it than the other side for a few
+seconds (squads, Shade crews, Spartans) */
+
+#define COMMAND_START_RESOURCES 100
+#define COMMAND_INCOME_SECONDS 5
+/* a payday's: the base's trickle (twice with the supply upgrade), each
+territory held */
+#define COMMAND_TRICKLE 4
+#define COMMAND_TERRITORY_INCOME 5
+#define COMMAND_TERRITORIES 8
+#define COMMAND_TERRITORY_RADIUS_MINIMUM 5.f
+#define COMMAND_TERRITORY_HEIGHT 4.f
+#define COMMAND_CAPTURE_SECONDS 5
+/* a hill this near a base's flag stand is the base's own */
+#define COMMAND_TERRITORY_BASE_DISTANCE 10.f
+/* with the barracks the free waves come this often */
+#define COMMAND_WAVE_SECONDS_BARRACKS 45
+
+struct command_territory
+{
+	real_point3d center;
+	real radius;
+	short hill;
+	/* who holds it (NONE: no one), who is taking it and since when */
+	short owner;
+	short taker;
+	long taking_since;
+	short counts[NUMBER_OF_COMMAND_SIDES];
+};
+
+static struct command_territory command_territories[COMMAND_TERRITORIES];
+static short command_territory_count;
+
+/* what the HQ sells: squads (by air, on the next flight; the Hunters 60 s
+after the order), then the upgrades */
+enum
+{
+	_command_buy_squad = 0,
+	_command_buy_upgrade,
+};
+
+enum
+{
+	_command_upgrade_barracks = 0,
+	_command_upgrade_vehicle_bay,
+	_command_upgrade_defence,
+	_command_upgrade_supply,
+	_command_upgrade_armory,
+	NUMBER_OF_COMMAND_UPGRADES
+};
+
+struct command_buy
+{
+	short kind;
+	char const *key;
+	char const *name;
+	char const *composition;
+	short upgrade;
+	short cost;
+	/* a squad: seconds after the order it leaves; an upgrade: its build time */
+	short seconds;
+};
+
+static struct command_buy const command_buys[] =
+{
+	{ _command_buy_squad, "marines", N_("Marines"), "marine assault rifle:4", NONE, 40, 0 },
+	{ _command_buy_squad, "grunts", N_("Grunts"), "grunt minor plasma pistol:4", NONE, 40, 0 },
+	{ _command_buy_squad, "jackals", N_("Grunts and Jackals"), "grunt minor plasma pistol:2,jackal minor plasma pistol:2", NONE, 60, 0 },
+	{ _command_buy_squad, "elites", N_("Elite and Grunts"), "elite minor plasma rifle:1,grunt minor plasma pistol:3", NONE, 90, 0 },
+	{ _command_buy_squad, "hunters", N_("Hunter pair"), "hunter:2", NONE, 220, 60 },
+	{ _command_buy_upgrade, "barracks", N_("Barracks"), NULL, _command_upgrade_barracks, 150, 20 },
+	{ _command_buy_upgrade, "supply", N_("Supply depot"), NULL, _command_upgrade_supply, 100, 15 },
+	{ _command_buy_upgrade, "vehiclebay", N_("Vehicle bay"), NULL, _command_upgrade_vehicle_bay, 200, 25 },
+	{ _command_buy_upgrade, "defence", N_("Defences"), NULL, _command_upgrade_defence, 120, 20 },
+	{ _command_buy_upgrade, "armory", N_("Armory"), NULL, _command_upgrade_armory, 150, 20 },
+};
+#define COMMAND_BUYS ((short)NUMBEROF(command_buys))
+
+static char const *const command_upgrade_log_names[NUMBER_OF_COMMAND_UPGRADES] =
+{
+	"barracks", "vehicle bay", "defence", "supply", "armory",
+};
+
+/* each side's upgrades: built (TRUE), or building until a game time */
+static boolean command_upgrades[NUMBER_OF_COMMAND_SIDES][NUMBER_OF_COMMAND_UPGRADES];
+static long command_upgrade_done_time[NUMBER_OF_COMMAND_SIDES][NUMBER_OF_COMMAND_UPGRADES];
+
+/* squads bought that leave later (the Hunters): their row, side, time */
+#define COMMAND_PENDING_BUYS 8
+static struct
+{
+	boolean used;
+	short side;
+	short buy;
+	long time;
+} command_pending_buys[COMMAND_PENDING_BUYS];
+
+static boolean command_upgrade_built(
+	short side,
+	short upgrade)
+{
+	return command_upgrades[side][upgrade];
+}
+
+/* the map's supply territories: its hills (each hill's markers' middle, as
+wide as they spread) */
+static void command_territories_build(
+	void)
+{
+	struct scenario *scenario = global_scenario_try_and_get();
+	long index;
+
+	command_territory_count = 0;
+	for (index = 0; scenario && index < scenario->netgame_flags.count; index++)
+	{
+		struct scenario_netgame_flag *flag = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, index, struct scenario_netgame_flag);
+		short territory;
+
+		if (flag->type != _netgame_flag_hill)
+			continue;
+		for (territory = 0; territory < command_territory_count; territory++)
+		{
+			if (command_territories[territory].hill == flag->team_index)
+				break;
+		}
+		if (territory == command_territory_count)
+		{
+			if (command_territory_count >= COMMAND_TERRITORIES)
+				continue;
+			csmemset(&command_territories[territory], 0, sizeof(command_territories[territory]));
+			command_territories[territory].hill = flag->team_index;
+			command_territory_count++;
+		}
+		/* (summed here, the middle below; the count in counts[0]) */
+		command_territories[territory].center.x += flag->position.x;
+		command_territories[territory].center.y += flag->position.y;
+		command_territories[territory].center.z += flag->position.z;
+		command_territories[territory].counts[0]++;
+	}
+	for (index = 0; index < command_territory_count; index++)
+	{
+		struct command_territory *territory = &command_territories[index];
+		short markers = territory->counts[0];
+		long flag_index;
+		real_point3d ground;
+
+		territory->center.x /= markers;
+		territory->center.y /= markers;
+		territory->center.z /= markers;
+		territory->radius = COMMAND_TERRITORY_RADIUS_MINIMUM;
+		for (flag_index = 0; flag_index < scenario->netgame_flags.count; flag_index++)
+		{
+			struct scenario_netgame_flag *flag = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, flag_index, struct scenario_netgame_flag);
+
+			if (flag->type == _netgame_flag_hill && flag->team_index == territory->hill)
+				territory->radius = MAX(territory->radius, command_distance2d(&flag->position, &territory->center));
+		}
+		if (command_ground(&territory->center, &ground, NULL))
+			territory->center = ground;
+		territory->owner = NONE;
+		territory->taker = NONE;
+		territory->counts[0] = 0;
+		platform_log("command: territory %d (hill %d, %d markers) at %.2f %.2f %.2f, %.1f wu across", (int)index + 1,
+			territory->hill, markers, territory->center.x, territory->center.y, territory->center.z, territory->radius);
+	}
+	/* (a hill on a base is not a supply point: the base pays its trickle) */
+	{
+		short kept = 0;
+		short side;
+
+		for (index = 0; index < command_territory_count; index++)
+		{
+			boolean on_base = FALSE;
+
+			for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+			{
+				real_point3d base;
+
+				if (command_base_point(side, &base) &&
+					command_distance2d(&base, &command_territories[index].center) < COMMAND_TERRITORY_BASE_DISTANCE)
+				{
+					on_base = TRUE;
+				}
+			}
+			if (on_base)
+			{
+				platform_log("command: territory %d is on a base: not a supply point", (int)index + 1);
+				continue;
+			}
+			command_territories[kept++] = command_territories[index];
+		}
+		command_territory_count = kept;
+		platform_log("command: %d supply points", command_territory_count);
+	}
+	if (!command_territory_count)
+		platform_log("command: territories: the map has no hills");
+}
+
+/* a unit's side in the game: a squad's, else red's Spartan (the commander's
+team), NONE for others */
+static short command_unit_side(
+	long unit_index)
+{
+	struct command_squad const *squad = command_squad_of_unit(unit_index, NULL);
+	struct unit_datum *unit;
+
+	if (squad)
+		return squad->side;
+	unit = command_living_unit(unit_index);
+	if (unit && unit->object.owner_team_index == command_side_team(_command_side_red) && unit->unit.player_index != NONE &&
+		unit_index != command_globals.seat_unit_index)
+	{
+		return _command_side_red;
+	}
+	return NONE;
+}
+
+/* (each frame) who stands in each territory; a side with more there for
+COMMAND_CAPTURE_SECONDS takes it */
+static void command_territories_update(
+	void)
+{
+	short index;
+
+	for (index = 0; index < command_territory_count; index++)
+	{
+		struct command_territory *territory = &command_territories[index];
+		struct object_iterator iterator;
+		struct unit_datum *unit;
+		short leader = NONE;
+
+		territory->counts[0] = territory->counts[1] = 0;
+		object_iterator_new(&iterator, _object_mask_biped, 0);
+		while ((unit = object_iterator_next(&iterator)) != NULL)
+		{
+			real_point3d origin;
+			short side;
+
+			if (TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+				continue;
+			object_get_origin(iterator.index, &origin);
+			if (command_distance2d(&origin, &territory->center) > territory->radius ||
+				fabs(origin.z - territory->center.z) > COMMAND_TERRITORY_HEIGHT)
+			{
+				continue;
+			}
+			side = command_unit_side(iterator.index);
+			if (side != NONE)
+				territory->counts[side]++;
+		}
+		if (territory->counts[0] > territory->counts[1])
+			leader = _command_side_red;
+		else if (territory->counts[1] > territory->counts[0])
+			leader = _command_side_blue;
+		if (leader == NONE || leader == territory->owner)
+		{
+			territory->taker = NONE;
+			continue;
+		}
+		if (territory->taker != leader)
+		{
+			territory->taker = leader;
+			territory->taking_since = game_time_get();
+		}
+		else if (game_time_get() - territory->taking_since >= COMMAND_CAPTURE_SECONDS * TICKS_PER_SECOND)
+		{
+			territory->owner = leader;
+			territory->taker = NONE;
+			platform_log("command: territory %d taken by %s (%d to %d)", index + 1, command_side_names[leader],
+				territory->counts[leader], territory->counts[!leader]);
+			if (leader == _command_side_red)
+				command_notice(T("Supply point %d taken"), index + 1);
+			else
+				command_notice(T("Supply point %d lost"), index + 1);
+		}
+	}
+}
+
+/* (each frame) paydays; upgrades finished; bought squads that leave now */
+static void command_economy_update(
+	void)
+{
+	short side, index;
+
+	if (game_time_get() >= command_globals.next_income_time)
+	{
+		command_globals.next_income_time = game_time_get() + COMMAND_INCOME_SECONDS * TICKS_PER_SECOND;
+		for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+		{
+			long income = COMMAND_TRICKLE * (command_upgrade_built(side, _command_upgrade_supply) ? 2 : 1);
+
+			for (index = 0; index < command_territory_count; index++)
+			{
+				if (command_territories[index].owner == side)
+					income += COMMAND_TERRITORY_INCOME;
+			}
+			command_globals.resources[side] += income;
+		}
+	}
+	for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+	{
+		for (index = 0; index < NUMBER_OF_COMMAND_UPGRADES; index++)
+		{
+			if (!command_upgrades[side][index] && command_upgrade_done_time[side][index] &&
+				game_time_get() >= command_upgrade_done_time[side][index])
+			{
+				command_upgrades[side][index] = TRUE;
+				platform_log("command: %s's %s built", command_side_names[side], command_upgrade_log_names[index]);
+				if (side == _command_side_red)
+				{
+					short row;
+
+					for (row = 0; row < COMMAND_BUYS; row++)
+					{
+						if (command_buys[row].kind == _command_buy_upgrade && command_buys[row].upgrade == index)
+							command_notice(T("%s built"), T(command_buys[row].name));
+					}
+				}
+			}
+		}
+	}
+	for (index = 0; index < COMMAND_PENDING_BUYS; index++)
+	{
+		if (command_pending_buys[index].used && game_time_get() >= command_pending_buys[index].time)
+		{
+			command_pending_buys[index].used = FALSE;
+			if (!command_flight_send(command_pending_buys[index].side, command_buys[command_pending_buys[index].buy].composition))
+				platform_log("command: buy: %s's %s found no ship (refunded)", command_side_names[command_pending_buys[index].side],
+					command_buys[command_pending_buys[index].buy].key);
+		}
+	}
+}
+
+/* whether a side may buy a row now, why not if not (a notice) */
+static char const *command_buy_blocked(
+	short side,
+	short buy_index)
+{
+	struct command_buy const *buy = &command_buys[buy_index];
+
+	if (buy->kind == _command_buy_squad)
+	{
+		if (!command_upgrade_built(side, _command_upgrade_barracks))
+			return N_("Needs the barracks");
+		if (command_ai_alive(side) + COMMAND_SQUAD_SIZE > COMMAND_AI_MAXIMUM_PER_TEAM)
+			return N_("No room for more troops");
+	}
+	else
+	{
+		if (command_upgrades[side][buy->upgrade])
+			return N_("Already built");
+		if (command_upgrade_done_time[side][buy->upgrade])
+			return N_("Being built");
+	}
+	if (command_globals.resources[side] < buy->cost)
+		return N_("Can't afford");
+	return NULL;
+}
+
+/* a side buys a row: a squad sent (the Hunters later), an upgrade begun.
+FALSE if it could not */
+static boolean command_buy(
+	short side,
+	short buy_index)
+{
+	struct command_buy const *buy = &command_buys[buy_index];
+	char const *blocked = command_buy_blocked(side, buy_index);
+
+	if (blocked)
+	{
+		platform_log("command: buy: %s's %s: %s (%ld of %d)", command_side_names[side], buy->key, blocked,
+			command_globals.resources[side], buy->cost);
+		if (side == _command_side_red)
+			command_notice("%s", T(blocked));
+		return FALSE;
+	}
+	if (buy->kind == _command_buy_squad)
+	{
+		if (buy->seconds > 0)
+		{
+			short index;
+
+			for (index = 0; index < COMMAND_PENDING_BUYS && command_pending_buys[index].used; index++)
+				;
+			if (index == COMMAND_PENDING_BUYS)
+				return FALSE;
+			command_pending_buys[index].used = TRUE;
+			command_pending_buys[index].side = side;
+			command_pending_buys[index].buy = buy_index;
+			command_pending_buys[index].time = game_time_get() + buy->seconds * TICKS_PER_SECOND;
+			if (side == _command_side_red)
+				command_notice(T("%s ordered: %d s"), T(buy->name), buy->seconds);
+		}
+		else if (!command_flight_send(side, buy->composition))
+		{
+			return FALSE;
+		}
+	}
+	else
+	{
+		command_upgrade_done_time[side][buy->upgrade] = game_time_get() + buy->seconds * TICKS_PER_SECOND;
+		if (side == _command_side_red)
+			command_notice(T("%s: building"), T(buy->name));
+	}
+	command_globals.resources[side] -= buy->cost;
+	platform_log("command: buy: %s bought %s for %d (%ld left)", command_side_names[side], buy->key, buy->cost,
+		command_globals.resources[side]);
+	return TRUE;
+}
+
+/* (each frame) the Spartan's respawn waits until his side can pay for it
+(the first spawn free): the game's respawn held; paid as he spawns */
+static void command_spartan_respawn_hold(
+	void)
+{
+	long player_index = command_player_index();
+	struct player_datum *player;
+
+	if (player_index == NONE)
+		return;
+	player = player_get(player_index);
+	if (player->unit_index != NONE)
+		return;
+	if (command_globals.resources[_command_side_red] < COMMAND_SPARTAN_COST && player->respawn_timer < 45)
+		player->respawn_timer = 45;
+}
+
+/* the HQ panel's buttons: Y (Triangle; F) opens and closes it, the D-pad up
+and down choose its row, A (Cross) buys it, B (Circle) closes; the keys 1
+to 9 buy their row */
+static void command_hq_input(
+	boolean const *pressed,
+	unsigned long keys_pressed)
+{
+	short digit;
+
+	if (pressed[_gamepad_analog_button_y] || (keys_pressed & COMMAND_KEY_F))
+	{
+		command_globals.hq_open = !command_globals.hq_open;
+		platform_log("command: HQ %s", command_globals.hq_open ? "open" : "closed");
+	}
+	if (!command_globals.hq_open)
+		return;
+	if (pressed[_gamepad_binary_button_dpad_up])
+		command_globals.hq_row = (short)((command_globals.hq_row + COMMAND_BUYS - 1) % COMMAND_BUYS);
+	if (pressed[_gamepad_binary_button_dpad_down])
+		command_globals.hq_row = (short)((command_globals.hq_row + 1) % COMMAND_BUYS);
+	if (pressed[_gamepad_analog_button_a])
+		command_buy(_command_side_red, command_globals.hq_row);
+	if (pressed[_gamepad_analog_button_b])
+		command_globals.hq_open = FALSE;
+	for (digit = 0; digit < 9 && digit < COMMAND_BUYS; digit++)
+	{
+		if (keys_pressed & (1UL << (COMMAND_KEY_DIGIT_FIRST + digit)))
+			command_buy(_command_side_red, digit);
+	}
+}
+
+/* (until the AI commander, step 6) blue spends as a plain rule: the
+barracks, then the supply depot, then a squad whenever it can */
+static void command_blue_spend(
+	void)
+{
+	static char const *const order[] = { "barracks", "supply" };
+	short index, row;
+
+	for (index = 0; index < (short)NUMBEROF(order); index++)
+	{
+		for (row = 0; row < COMMAND_BUYS; row++)
+		{
+			if (!strcmp(command_buys[row].key, order[index]) && !command_upgrades[_command_side_blue][command_buys[row].upgrade])
+			{
+				if (!command_upgrade_done_time[_command_side_blue][command_buys[row].upgrade] &&
+					!command_buy_blocked(_command_side_blue, row))
+				{
+					command_buy(_command_side_blue, row);
+				}
+				return;
+			}
+		}
+	}
+	/* (a squad: the row its resources allow, by the free waves' turn) */
+	row = (short)(command_globals.side_waves[_command_side_blue] % 4);
+	if (!command_buy_blocked(_command_side_blue, row))
+		command_buy(_command_side_blue, row);
+}
+
 static void command_game_update(
 	void)
 {
 	if (!command_globals.game_running)
 		return;
+	command_territories_update();
+	command_economy_update();
+	command_spartan_respawn_hold();
 	command_flights_update();
 	command_squads_free_dead();
-	if (game_time_get() >= command_globals.next_wave_time)
+	command_blue_spend();
 	{
-		command_globals.next_wave_time = game_time_get() + COMMAND_WAVE_SECONDS * TICKS_PER_SECOND;
-		platform_log("command: wave %d at tick %ld (%d AI alive)", command_globals.waves + 1, (long)game_time_get(),
-			command_ai_alive(NONE));
-		command_shades_update();
-		command_wave_send(_command_side_red, command_globals.waves);
-		command_wave_send(_command_side_blue, command_globals.waves);
-		command_globals.waves++;
+		short side;
+		boolean shades = FALSE;
+
+		for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+		{
+			if (game_time_get() < command_globals.next_side_wave_time[side])
+				continue;
+			command_globals.next_side_wave_time[side] = game_time_get() + (command_upgrade_built(side, _command_upgrade_barracks) ?
+				COMMAND_WAVE_SECONDS_BARRACKS : COMMAND_WAVE_SECONDS) * TICKS_PER_SECOND;
+			platform_log("command: %s's wave %d at tick %ld (%d of its AI alive)", command_side_names[side],
+				command_globals.side_waves[side] + 1, (long)game_time_get(), command_ai_alive(side));
+			if (!shades)
+				command_shades_update();
+			shades = TRUE;
+			command_globals.waves = command_globals.side_waves[side];
+			command_wave_send(side, command_globals.side_waves[side]);
+			command_globals.side_waves[side]++;
+			command_globals.waves = MAX(command_globals.side_waves[0], command_globals.side_waves[1]);
+		}
 	}
 }
 
@@ -3761,6 +4305,25 @@ static void command_game_begin(
 	command_globals.game_running = TRUE;
 	command_globals.waves = 0;
 	command_globals.next_wave_time = game_time_get();
+	/* (the economy: each side's resources, its territories, no upgrades) */
+	{
+		short side;
+
+		for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+		{
+			command_globals.resources[side] = COMMAND_START_RESOURCES;
+			command_globals.next_side_wave_time[side] = game_time_get();
+			command_globals.side_waves[side] = 0;
+		}
+		csmemset(command_upgrades, 0, sizeof(command_upgrades));
+		csmemset(command_upgrade_done_time, 0, sizeof(command_upgrade_done_time));
+		csmemset(command_pending_buys, 0, sizeof(command_pending_buys));
+		command_globals.next_income_time = game_time_get() + COMMAND_INCOME_SECONDS * TICKS_PER_SECOND;
+		command_globals.hq_open = FALSE;
+		command_globals.hq_row = 0;
+		command_globals.spartan_first_spawn = TRUE;
+		command_territories_build();
+	}
 	/* (each base's landing spot and its way in) */
 	command_path_build(_command_side_red);
 	command_path_build(_command_side_blue);
@@ -4065,6 +4628,49 @@ boolean command_command(
 		{
 			if (!side_word[0] || !strcmp(side_word, command_side_names[side]))
 				command_wave_send(side, (short)kind);
+		}
+		return TRUE;
+	}
+	/* (tests) "buy <row's key> [blue]", "money <red|blue> <amount>",
+	"territories": the economy's */
+	if (!strcmp(word, "buy"))
+	{
+		char key[32] = "", side_word[16] = "";
+		short row;
+
+		if (sscanf(text, "%31s %15s", key, side_word) < 1 || !command_globals.game_running)
+			return FALSE;
+		for (row = 0; row < COMMAND_BUYS; row++)
+		{
+			if (!strcmp(command_buys[row].key, key))
+				return command_buy(!strcmp(side_word, "blue") ? _command_side_blue : _command_side_red, row);
+		}
+		platform_log("command: buy: no row \"%s\"", key);
+		return FALSE;
+	}
+	if (!strcmp(word, "money"))
+	{
+		char side_word[16];
+		long amount;
+
+		if (sscanf(text, "%15s %ld", side_word, &amount) < 2)
+			return FALSE;
+		command_globals.resources[!strcmp(side_word, "blue") ? _command_side_blue : _command_side_red] = amount;
+		platform_log("command: money: %s has %ld", side_word, amount);
+		return TRUE;
+	}
+	if (!strcmp(word, "territories"))
+	{
+		short index;
+
+		platform_log("command: resources: red %ld, blue %ld", command_globals.resources[0], command_globals.resources[1]);
+		for (index = 0; index < command_territory_count; index++)
+		{
+			struct command_territory const *territory = &command_territories[index];
+
+			platform_log("command: territory %d: %s, red %d blue %d inside%s", index + 1,
+				territory->owner == NONE ? "no one's" : command_side_names[territory->owner], territory->counts[0],
+				territory->counts[1], territory->taker != NONE ? ", being taken" : "");
 		}
 		return TRUE;
 	}
@@ -4373,6 +4979,14 @@ void command_update(
 	if (!command_globals.camera_placed)
 		command_view_begin();
 	command_cursor_update();
+	/* (the HQ panel: open, its buttons are its own) */
+	if (command_globals.game_running)
+		command_hq_input(pressed, keys_pressed);
+	if (command_globals.hq_open)
+	{
+		pressed[_gamepad_analog_button_a] = FALSE;
+		pad.down[_gamepad_analog_button_a] = FALSE;
+	}
 	/* (A: a tap chooses the squad at the cursor; held, a circle grows about
 	the cursor and every squad in it is chosen as it is let go) */
 	if (pressed[_gamepad_analog_button_a])
@@ -4514,23 +5128,23 @@ static char const *command_controls_hint(
 	void)
 {
 #ifdef HALO_VITA
-	return T("Select + D-pad up: your Spartan   Cross: choose   R: order   Square: hold");
+	return T("Select + D-pad up: your Spartan   Cross: choose   R: order   Square: hold   Triangle: HQ");
 #elif defined(COMMAND_BUTTON_ICONS)
 	switch (halo_button_icons_shown())
 	{
 	case _halo_button_icons_playstation:
-		return T("Share + D-pad up: your Spartan   Cross: choose   R2: order   Square: hold");
+		return T("Share + D-pad up: your Spartan   Cross: choose   R2: order   Square: hold   Triangle: HQ");
 	case _halo_button_icons_keyboard:
-		return T("Tab: your Spartan   Left click: choose   Right click: order   H: hold");
+		return T("Tab: your Spartan   Left click: choose   Right click: order   H: hold   F: HQ");
 	default:
-		return T("Back + D-pad up: your Spartan   A: choose   RT: order   X: hold");
+		return T("Back + D-pad up: your Spartan   A: choose   RT: order   X: hold   Y: HQ");
 	}
 #else
-	return T("Back + D-pad up: your Spartan   A: choose   RT: order   X: hold");
+	return T("Back + D-pad up: your Spartan   A: choose   RT: order   X: hold   Y: HQ");
 #endif
 }
 
-char const *command_controls_text(
+static char const *command_controls_text_view(
 	void)
 {
 #ifdef HALO_VITA
@@ -4559,6 +5173,35 @@ char const *command_controls_text(
 		"Turn: right stick across. Zoom: up and down.\nChoose the squad at the cursor: A.\n"
 		"Hold A: a circle of squads.\nAll your squads: LB.\nYour base: RB (twice: the last alert).\n"
 		"Order there (move, or attack): RT.\nHold where they stand: X.");
+}
+
+/* the HQ's line, as the player's buttons are named */
+static char const *command_controls_hq(
+	void)
+{
+#ifdef HALO_VITA
+	return T("The HQ (squads, upgrades): Triangle; D-pad up and down, Cross buys.");
+#elif defined(COMMAND_BUTTON_ICONS)
+	switch (halo_button_icons_shown())
+	{
+	case _halo_button_icons_playstation:
+		return T("The HQ (squads, upgrades): Triangle; D-pad up and down, Cross buys.");
+	case _halo_button_icons_keyboard:
+		return T("The HQ (squads, upgrades): F; 1 to 9 buy its rows.");
+	default:
+		break;
+	}
+#endif
+	return T("The HQ (squads, upgrades): Y; D-pad up and down, A buys.");
+}
+
+char const *command_controls_text(
+	void)
+{
+	static char text[1024];
+
+	snprintf(text, sizeof(text), "%s\n%s", command_controls_text_view(), command_controls_hq());
+	return text;
 }
 
 static char const *command_leave_hint(
@@ -4711,6 +5354,22 @@ void command_render_world(
 				command_color(1.f, 0.45f, 0.3f, 0.85f) : command_color(0.55f, 1.f, 0.65f, 0.85f));
 		}
 	}
+	/* (the supply territories: held by red blue-green, by blue red, by no one
+	white) */
+	if (command_globals.game_running)
+	{
+		short index;
+
+		for (index = 0; index < command_territory_count; index++)
+		{
+			struct command_territory const *territory = &command_territories[index];
+			unsigned long color = territory->owner == _command_side_red ? command_color(0.45f, 0.9f, 1.f, 0.6f) :
+				territory->owner == _command_side_blue ? command_color(0.95f, 0.30f, 0.25f, 0.6f) :
+				command_color(1.f, 1.f, 1.f, 0.45f);
+
+			command_ring(vertices, &count, &territory->center, territory->radius - 0.3f, territory->radius, color);
+		}
+	}
 	/* (the cursor, and the sweep's circle about it) */
 	if (command_globals.cursor_valid && !command_globals.pointer_valid)
 	{
@@ -4812,6 +5471,18 @@ void command_draw(
 		return;
 	}
 	command_draw_line(font_index, &bounds, 0, 0.93f, 0.95f, 0.97f, T(COMMAND_MODE_NAME));
+	if (command_globals.game_running)
+	{
+		short index, held = 0;
+
+		for (index = 0; index < command_territory_count; index++)
+			held += command_territories[index].owner == _command_side_red;
+		snprintf(line, sizeof(line), T("Resources %ld   Supply points %d of %d"), command_globals.resources[_command_side_red], held,
+			command_territory_count);
+		bounds.y0 = bounds.y1;
+		bounds.y1 = (short)(bounds.y0 + height);
+		command_draw_line(font_index, &bounds, 0, 0.95f, 0.85f, 0.45f, line);
+	}
 	/* the squads, one line each */
 	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
 	{
@@ -4823,6 +5494,9 @@ void command_draw(
 		{
 			if (command_globals.possessed_unit_index != NONE)
 				snprintf(line, sizeof(line), "%s", T("Spartan: you"));
+			else if (!command_squad_living(squad) && command_globals.game_running &&
+				command_globals.resources[_command_side_red] < COMMAND_SPARTAN_COST)
+				snprintf(line, sizeof(line), T("Spartan: %d to respawn, can't afford"), COMMAND_SPARTAN_COST);
 			else if (!command_squad_living(squad))
 				snprintf(line, sizeof(line), "%s", T("Spartan: respawning"));
 			else
@@ -4930,6 +5604,39 @@ void command_draw(
 			bounds.y0 = (short)(y - height / 2);
 			bounds.y1 = (short)(bounds.y0 + height);
 			command_draw_line(font_index, &bounds, 2, 0.55f, 1.f, 0.65f, "+");
+		}
+	}
+	/* the HQ panel, on the right: each row, its price, what stops it */
+	if (command_globals.hq_open && command_globals.game_running)
+	{
+		short row;
+
+		bounds = window;
+		bounds.x0 = (short)(window.x1 - 440);
+		bounds.y0 = (short)(window.y0 + 20);
+		bounds.y1 = (short)(bounds.y0 + height);
+		command_draw_line(font_index, &bounds, 0, 0.93f, 0.95f, 0.97f, T("HQ"));
+		for (row = 0; row < COMMAND_BUYS; row++)
+		{
+			struct command_buy const *buy = &command_buys[row];
+			char const *blocked = command_buy_blocked(_command_side_red, row);
+			boolean building = buy->kind == _command_buy_upgrade && command_upgrade_done_time[0][buy->upgrade] &&
+				!command_upgrades[0][buy->upgrade];
+
+			if (building)
+				snprintf(line, sizeof(line), T("%d. %s  building %ld s"), row + 1, T(buy->name),
+					(command_upgrade_done_time[0][buy->upgrade] - game_time_get()) / TICKS_PER_SECOND + 1);
+			else
+				snprintf(line, sizeof(line), "%d. %s  %d%s%s", row + 1, T(buy->name), buy->cost, blocked ? "  - " : "",
+					blocked ? T(blocked) : "");
+			bounds.y0 = bounds.y1;
+			bounds.y1 = (short)(bounds.y0 + height);
+			if (row == command_globals.hq_row)
+				command_draw_line(font_index, &bounds, 0, 0.95f, 0.62f, 0.30f, line);
+			else if (blocked)
+				command_draw_line(font_index, &bounds, 0, 0.50f, 0.55f, 0.60f, line);
+			else
+				command_draw_line(font_index, &bounds, 0, 0.62f, 0.82f, 1.f, line);
 		}
 	}
 	/* the controls, at the foot */

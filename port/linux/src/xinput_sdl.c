@@ -769,6 +769,14 @@ static void keyboard_gamepad(const struct platform_input_state *input, XINPUT_GA
 	forge_keys_held |= (k[SDL_SCANCODE_Q] ? 1UL << 4 : 0) | (k[SDL_SCANCODE_E] ? 1UL << 5 : 0) |
 		(k[SDL_SCANCODE_H] ? 1UL << 6 : 0) | (k[SDL_SCANCODE_B] ? 1UL << 7 : 0) |
 		((k[SDL_SCANCODE_LCTRL] || k[SDL_SCANCODE_RCTRL]) && k[SDL_SCANCODE_A] ? 1UL << 8 : 0);
+	/* (command mode's HQ: F opens it, 1 to 9 buy its rows) */
+	forge_keys_held |= k[SDL_SCANCODE_F] ? 1UL << 9 : 0;
+	{
+		int digit;
+
+		for (digit = 0; digit < 9; digit++)
+			forge_keys_held |= k[SDL_SCANCODE_1 + digit] ? 1UL << (10 + digit) : 0;
+	}
 }
 
 /* (port/linux/game/forge.c, Forge's monitor) the keyboard's keys the

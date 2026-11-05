@@ -64,6 +64,39 @@ Gephyrophobia, Danger Canyon. Halo CE big maps and Halo CE units only
    dropping into a unit). The first side to the score limit wins, or the
    higher score when time runs out. The HQ can't be destroyed in v1.
 
+### The economy as built (step 4b, Nov 6)
+
+- **Resources**: each side starts with 100. Every 5 s it earns its base's
+  trickle (4, or 8 with the supply depot) plus 5 for each supply point it
+  holds.
+- **Supply points** are the map's own king of the hill hills (their markers
+  grouped by hill, as the king game type groups them), minus the hills on
+  the bases (within 10 wu of a flag stand): Blood Gulch has 6. A side takes
+  one by having more living units in it (squads, Shade crews, Spartans;
+  within the hill's spread, at least 5 wu, and 4 wu up or down) for 5 s.
+  The ground shows each as a ring: red's blue-green, blue's red, no one's
+  white.
+- **The HQ panel**: Y / Triangle (F on the keyboard) opens it; the D-pad
+  chooses a row, A / Cross buys it (the keys 1 to 9 buy their rows); B /
+  Circle closes it. Rows: Marines 40, Grunts 40, Grunts and Jackals 60,
+  Elite and Grunts 90, Hunter pair 220 (leaves 60 s after the order), then
+  the upgrades: Barracks 150 (20 s to build), Supply depot 100 (15 s),
+  Vehicle bay 200 (25 s), Defences 120 (20 s), Armory 150 (20 s). A row says
+  why it can't be bought ("Needs the barracks", "Can't afford", "No room
+  for more troops", "Being built").
+- Squads need the barracks; a bought squad flies in at once (the Hunters
+  after their 60 s). With the barracks the side's free waves come every
+  45 s instead of 60; each side has its own wave clock.
+- **The Spartan's respawn** costs 90 (the first spawn free): the game's own
+  respawn is held while red can't pay, and the HUD says "Spartan: 90 to
+  respawn, can't afford"; it is paid as he spawns.
+- **Blue** (until the AI commander) spends by a plain rule: the barracks,
+  then the supply depot, then a squad whenever it can.
+- The upgrades' objects on the base (vehicle bay's vehicles, defence's
+  Shades, armory's weapons, supply depot's crates) and the Pelican's
+  Warthog come in step 4c; today the barracks and the supply depot work
+  (squads, faster waves, Hunters; double trickle).
+
 ## 3. The Command setup (placed once per map, saved like a Forge variant)
 
 New Forge marker kinds, made like the SPAWNING category's markers
