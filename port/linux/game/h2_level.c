@@ -2199,6 +2199,13 @@ H2_ALIGN static void *world_ahead_thread(void *argument)
 
 H2_ALIGN static void world_ahead_end(void);
 
+/* (h2_build_heap.c's peak sampler) the sections made ahead and held now:
+given back when the heap has none - elastic, not the make's own */
+unsigned long h2_level_world_ahead_bytes(void)
+{
+	return __atomic_load_n(&world_ahead.held, __ATOMIC_RELAXED);
+}
+
 /* (the build's heap had no room: h2_build_heap_pressure_add) the sections
 made and not taken let go - the gather reads them itself - and the budget
 halved: what the make needs comes first; nothing if the gather or the
@@ -2587,6 +2594,8 @@ static unsigned long h2p_calls[H2P_SLOTS];
 static unsigned long long h2p_bytes[H2P_SLOTS];
 static char h2p_phases[1024];
 static unsigned long long h2p_last, h2p_first;
+/* (h2_build_heap.c's peak sampler, HALO_H2_PEAK_SAMPLE) the last phase the make finished */
+char const *volatile h2_level_phase_last = "the make's start";
 H2_ALIGN static void h2p_begin(void)
 {
 	memset(h2p_spent, 0, sizeof(h2p_spent));
@@ -2603,6 +2612,7 @@ H2_ALIGN static void h2p_mark(char const *name)
 
 	snprintf(h2p_phases + used, sizeof(h2p_phases) - used, "%s%s %.0f", used ? ", " : "", name, (now - h2p_last) / 1000.0);
 	h2p_last = now;
+	h2_level_phase_last = name;
 }
 H2_ALIGN static void h2p_log(char const *level)
 {

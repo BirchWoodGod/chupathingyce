@@ -565,8 +565,131 @@ nor the C heap's - but those of 4 MB or more its large buffers try less
 for: h2_build_heap_failed) */
 static unsigned long build_failed_count, build_failed_first;
 
+/* ---------- (harness) the make's memory peak, sampled (piece H)
+
+HALO_H2_PEAK_SAMPLE=1: while a build is on, a thread of its own samples
+every millisecond what the build takes together - the build's heap, the
+derive arena and the C heap in use - and logs the most it held, of each,
+when and in what phase of the make (h2_level.c's phase marks); and the most
+of the make's own: less what it gives back when the heap has none (the
+kept chunks, h2_cache.c; the sections made ahead, h2_level.c). One
+instrument for every lane's peak. HALO_H2_PEAK_SAMPLE=2: and at each new
+most of the make's own (1 MB past the last), who holds it - the build's heap's live
+allocations by their callers (with HALO_H2_BUILD_HEAP_TRACE=1) and the C
+heap's (with HALO_HEAP_CENSUS=1): the last pair logged is the peak's. The
+harness only (the Vita's own figures: platform_memory_log). */
+#if !defined(HALO_VITA)
+#include <unistd.h>
+void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
+void platform_heap_census_log(const char *when);
+extern char const *volatile h2_level_phase_last;
+unsigned long h2_cache_chunks_kept_bytes(void);
+unsigned long h2_level_world_ahead_bytes(void);
+unsigned long long vita_host_time_us(void);
+
+static struct
+{
+	volatile int run;
+	int detail;
+	pthread_t thread;
+	unsigned long long started, at;
+	unsigned long most, build, derive, c_heap, snapshot;
+	char const *phase;
+	/* (the most less what the make gives back when the heap has none: the
+	kept chunks, the sections made ahead - its own, inelastic) */
+	unsigned long own_most, own_build, own_c_heap;
+	unsigned long long own_at;
+	char const *own_phase;
+} peak_sample;
+
+static void *peak_sample_loop(void *argument)
+{
+	(void)argument;
+	while (__atomic_load_n(&peak_sample.run, __ATOMIC_ACQUIRE))
+	{
+		unsigned long c_heap = 0, capacity = 0, build = build_heap_state.in_use, derive = derive_heap_state.in_use, total;
+
+		platform_heap_usage(&c_heap, &capacity);
+		total = build + derive + c_heap;
+		{
+			unsigned long elastic = h2_cache_chunks_kept_bytes() + h2_level_world_ahead_bytes();
+			unsigned long own = total > elastic ? total - elastic : 0;
+
+			if (own > peak_sample.own_most)
+			{
+				peak_sample.own_most = own;
+				peak_sample.own_build = build > elastic ? build - elastic : 0;
+				peak_sample.own_c_heap = c_heap;
+				peak_sample.own_at = vita_host_time_us();
+				peak_sample.own_phase = h2_level_phase_last;
+				/* (=2: who holds it, at each new most of the make's own) */
+				if (peak_sample.detail && own > peak_sample.snapshot + 1024UL * 1024UL)
+				{
+					char when[160];
+
+					peak_sample.snapshot = own;
+					snprintf(when, sizeof(when), "the make's own most so far (%lu KB, after %s)", own / 1024, peak_sample.own_phase);
+					platform_log("h2 peak: %s - who holds it:", when);
+					h2_build_heap_trace_log(when);
+					platform_heap_census_log(when);
+				}
+			}
+		}
+		if (total > peak_sample.most)
+		{
+			peak_sample.most = total;
+			peak_sample.build = build;
+			peak_sample.derive = derive;
+			peak_sample.c_heap = c_heap;
+			peak_sample.at = vita_host_time_us();
+			peak_sample.phase = h2_level_phase_last;
+		}
+		usleep(1000);
+	}
+	return NULL;
+}
+
+static void peak_sample_begin(void)
+{
+	char const *setting = getenv("HALO_H2_PEAK_SAMPLE");
+
+	if (!setting || atoi(setting) <= 0 || peak_sample.run)
+		return;
+	memset(&peak_sample, 0, sizeof(peak_sample));
+	peak_sample.detail = atoi(setting) >= 2;
+	peak_sample.started = vita_host_time_us();
+	peak_sample.run = 1;
+	if (pthread_create(&peak_sample.thread, NULL, peak_sample_loop, NULL) != 0)
+		peak_sample.run = 0;
+}
+
+static void peak_sample_end(void)
+{
+	if (!peak_sample.run)
+		return;
+	__atomic_store_n(&peak_sample.run, 0, __ATOMIC_RELEASE);
+	pthread_join(peak_sample.thread, NULL);
+	platform_log("h2 peak: %lu KB at most together (the build's heap %lu KB, the derive arena %lu KB, the C heap %lu KB), %.0f ms into "
+		"the build, after %s", peak_sample.most / 1024, peak_sample.build / 1024, peak_sample.derive / 1024, peak_sample.c_heap / 1024,
+		(peak_sample.at - peak_sample.started) / 1000.0, peak_sample.phase ? peak_sample.phase : "?");
+	platform_log("h2 peak: %lu KB at most without the kept chunks and the sections made ahead (given back when the heap has "
+		"none): the build's heap %lu KB, the C heap %lu KB, %.0f ms into the build, after %s", peak_sample.own_most / 1024,
+		peak_sample.own_build / 1024, peak_sample.own_c_heap / 1024, (peak_sample.own_at - peak_sample.started) / 1000.0,
+		peak_sample.own_phase ? peak_sample.own_phase : "?");
+}
+#else
+static void peak_sample_begin(void)
+{
+}
+
+static void peak_sample_end(void)
+{
+}
+#endif
+
 void h2_build_heap_begin(void)
 {
+	peak_sample_begin();
 	pthread_mutex_lock(&build_heap_state.lock);
 	build_failed_count = build_failed_first = 0;
 	build_heap_state.active = 1;
@@ -584,6 +707,8 @@ void h2_build_heap_begin(void)
 void h2_build_heap_end(void)
 {
 	unsigned long in_use, peak, blocks, blocks_now, refused;
+
+	peak_sample_end();
 
 	pthread_mutex_lock(&build_heap_state.lock);
 	build_heap_state.active = 0;

@@ -409,6 +409,13 @@ H2_ALIGN static void chunks_kept_release(void)
 	pthread_mutex_unlock(&chunks_kept.lock);
 }
 
+/* (h2_build_heap.c's peak sampler) the kept chunks' bytes now: memory the
+make gives back when the heap has none - elastic, not the make's own */
+unsigned long h2_cache_chunks_kept_bytes(void)
+{
+	return __atomic_load_n(&chunks_kept.bytes, __ATOMIC_RELAXED);
+}
+
 H2_ALIGN void h2_cache_chunks_begin(
 	void)
 {
