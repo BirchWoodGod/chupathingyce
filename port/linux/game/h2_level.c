@@ -19103,13 +19103,18 @@ H2_ALIGN static boolean direct_range_add(unsigned long offset, unsigned long siz
 	if (direct.range_count >= direct.range_capacity)
 	{
 		long capacity = direct.range_capacity ? 2 * direct.range_capacity : 1024;
-		struct direct_range *grown = realloc(direct.ranges, (size_t)capacity * sizeof(*grown));
+		/* (the C heap's: the list lasts the game, not the make) */
+		struct direct_range *grown = (realloc)(direct.ranges, (size_t)capacity * sizeof(*grown));
 
 		if (!grown)
 			return FALSE;
 		direct.ranges = grown;
 		direct.range_capacity = capacity;
 	}
+	/* (memory kept for the game, out of the build's heap: a small one would
+	hold a whole block of it past the make - 155 KB held 18 MB on 03a) */
+	if (kind == _direct_range_memory)
+		memory = h2_build_heap_keep(memory);
 	r = &direct.ranges[direct.range_count++];
 	r->offset = offset;
 	r->size = size;
@@ -19152,7 +19157,7 @@ H2_ALIGN static void direct_ranges_free(void)
 		else if (direct.ranges[k].kind == _direct_range_window)
 			window_free(direct.ranges[k].memory, direct.ranges[k].size);
 	}
-	free(direct.ranges);
+	(free)(direct.ranges);
 	direct.ranges = NULL;
 	direct.range_count = direct.range_capacity = 0;
 	direct.end = 0;
@@ -23535,6 +23540,8 @@ done:
 		free(build->bitmaps[i].sidecar_pixels);
 	}
 	free(build->bitmaps);
+	page_tiles_free(build);
+	free(build->page_tiles);
 	free(build->decals);
 	free(build->material_shader);
 	free(build->leaf_cluster);
