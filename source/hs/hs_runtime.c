@@ -778,6 +778,9 @@ enum
 	HS_H2_ENDED_GLOBALS = 0x20,           /* 32 scripts each: 1024, the scripts block's most */
 };
 
+/* (hs_runtime_update_h2_order's log) */
+static long hs_h2_order_runs, hs_h2_order_swaps, hs_h2_order_made_ran;
+
 static boolean hs_h2_threads_on_demand(
 	void)
 {
@@ -971,6 +974,14 @@ void hs_runtime_dispose_from_old_map(
 #ifdef HALO_LINUX
 	/* port: a Halo 2 level's script counts, logged (h2_scripts.c) */
 	h2_scripts_dispose_from_old_map();
+	if (hs_h2_order_runs)
+	{
+		void platform_log(const char *format, ...);
+
+		platform_log("hs: Halo 2's thread order: %ld runs, %ld out of slot order, %ld walks made a thread",
+			hs_h2_order_runs, hs_h2_order_swaps, hs_h2_order_made_ran);
+	}
+	hs_h2_order_runs = hs_h2_order_swaps = hs_h2_order_made_ran = 0;
 #endif
 	data_make_invalid(hs_thread_data);
 	for (global_index = hs_external_global_count;
@@ -1890,6 +1901,87 @@ void hs_runtime_port_shift_sleep_times(
 	}
 }
 
+#ifdef HALO_LINUX
+/* (a Halo 2 level's walk: its threads in Halo 2's order - hs_runtime_update) */
+static long hs_h2_thread_key(
+	long thread_index)
+{
+	struct hs_thread_datum *thread = hs_thread_get(thread_index);
+
+	return thread->type==_hs_thread_type_script && thread->script_index>=0 ?
+		thread->script_index : 0x10000+DATUM_INDEX_TO_ABSOLUTE_INDEX(thread_index);
+}
+
+/* (the log: threads run, runs out of slot order - what the slot walk ran in
+another order - and walks during which a thread was made) */
+
+static void hs_runtime_update_h2_order(
+	long time,
+	boolean *console_command_running)
+{
+	long order[0x100], keys[0x100];
+	long count = 0, position, last_key = -1, last_slot = -1, first_identifier = hs_thread_data->next_identifier;
+	short identifier = NONE, actual = NONE;
+
+	while (hs_runtime_globals.initialized)
+	{
+		long thread_index;
+		struct hs_thread_datum *thread;
+
+		/* (the threads sorted by key again when one was made or deleted;
+		the walk goes on after the last one run) */
+		if (hs_thread_data->next_identifier!=identifier || hs_thread_data->actual_count!=actual)
+		{
+			long index, i;
+
+			identifier = hs_thread_data->next_identifier;
+			actual = hs_thread_data->actual_count;
+			count = 0;
+			for (index = data_next_index(hs_thread_data, NONE); index!=NONE && count<0x100;
+				index = data_next_index(hs_thread_data, index))
+			{
+				long key = hs_h2_thread_key(index);
+
+				for (i = count; i>0 && keys[i-1]>key; i--)
+				{
+					keys[i] = keys[i-1];
+					order[i] = order[i-1];
+				}
+				keys[i] = key;
+				order[i] = index;
+				count++;
+			}
+		}
+		for (position = 0; position<count && keys[position]<=last_key; position++)
+			;
+		if (position>=count)
+			break;
+		thread_index = order[position];
+		last_key = keys[position];
+		if (!datum_try_and_get(hs_thread_data, thread_index))
+			continue;
+		thread = hs_thread_get(thread_index);
+		if (thread->type==_hs_thread_type_console_command)
+			*console_command_running = TRUE;
+		if (thread->sleep_until>=0 && thread->sleep_until<=time)
+		{
+			long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(thread_index);
+
+			hs_h2_order_runs++;
+			hs_h2_order_swaps += slot<last_slot;
+			last_slot = slot;
+			hs_thread_main(thread_index);
+		}
+		if (object_lists_nearly_full())
+			object_list_gc();
+	}
+	if (identifier!=first_identifier)
+		hs_h2_order_made_ran++;
+
+	return;
+}
+#endif
+
 void hs_runtime_update(
 	void)
 {
@@ -1899,6 +1991,24 @@ void hs_runtime_update(
 		boolean console_command_running = FALSE;
 		long thread_index;
 
+#ifdef HALO_LINUX
+		/* port (Halo 2 levels): Halo 2 makes every startup, dormant and
+		continuous script's thread at map start in script order and keeps it
+		when the script ends (halo2-decompiled unknown_209520.cpp 0x2090a0,
+		0x209850), so its scheduler (hs_scheduler.cpp 0x209310) runs the
+		scenario's scripts in script order, the other threads - command
+		scripts, expressions - after them in slot order; a thread woken or
+		made during the walk runs this tick when it comes later. Its 320
+		threads are more than the 256 here (08b has 289 threaded scripts):
+		a Halo 2 level's threads keep their slots (made on demand, freed when
+		ended - hs_h2_threads_on_demand) and are walked in Halo 2's order */
+		if (hs_h2_threads_on_demand())
+		{
+			hs_runtime_update_h2_order(time, &console_command_running);
+			thread_index = NONE;
+		}
+		else
+#endif
 		for (thread_index = data_next_index(hs_thread_data, NONE);
 			hs_runtime_globals.initialized && thread_index!=NONE;
 			thread_index = data_next_index(hs_thread_data, thread_index))
