@@ -10815,6 +10815,14 @@ H2_ALIGN static boolean world_from_map(void)
 	return h2_level_switch("HALO_H2_WORLD_FROM_MAP", H2_LEVEL_WORLD_FROM_MAP_DEFAULT);
 }
 
+/* (piece H) whether cache is Halo 2's main menu's map - its scene: the
+city, the sky, its scenery and machines; no weapon, equipment, vehicle or
+biped placed (h2 level: "0 placed" each), none of their models in it */
+H2_ALIGN static boolean h2_level_is_main_menu(struct h2_cache *cache)
+{
+	return cache && !strcmp(h2_cache_scenario_path(cache), "scenarios\\ui\\mainmenu\\mainmenu");
+}
+
 /* (HALO_H2_WORLD_FROM_MAP) the room a BSP read from the map needs after it
 in the tag cache (h2_world_load.inc fills it as the BSP loads): its
 collision BSP converted there (collision_bytes: what the builder's own

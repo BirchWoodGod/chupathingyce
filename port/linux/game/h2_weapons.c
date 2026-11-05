@@ -5143,6 +5143,11 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		{
 			continue;
 		}
+		/* (Halo 2's main menu: its scene places no weapon and its map holds
+		no weapon's models - every one tried was "not made", the stand-in
+		kept: not tried, piece H) */
+		if (h2_level_is_main_menu(build->cache))
+			continue;
 		if (build->gather_trim_bytes)
 			h2_cache_trim_past(build->cache, build->gather_trim_bytes);
 		{

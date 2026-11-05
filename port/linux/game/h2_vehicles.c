@@ -3225,6 +3225,10 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 		one - HALO_H2_ALL_VEHICLES every one) */
 		if (h2v_kinds[k].placed_only && !getenv("HALO_H2_ALL_VEHICLES") && !h2v_placed(build->cache, h2v_kinds[k].collection))
 			continue;
+		/* (Halo 2's main menu: no vehicle placed, none's models in its map -
+		each tried was "not made": not tried, piece H) */
+		if (h2_level_is_main_menu(build->cache))
+			continue;
 		{
 			char unit[96];
 
