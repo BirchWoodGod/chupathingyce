@@ -2362,8 +2362,22 @@ static void effect_generate_particles(
 					/* (the particle budget: whether particle_new shortens
 					its life and may decline it) */
 					particle_budget_applies = instance_thinned;
-#endif
+					/* (and where the effect's location is: particle_new's
+					cell for a particle whose point is in solid ground) */
+					{
+						extern real_point3d const *particle_new_effect_point;
+						real_point3d effect_point = instance->matrix.position;
+
+						if (instance->node_designator != NONE)
+							matrix4x3_transform_point(effect_get_node_matrix(effect, instance->node_designator),
+								&instance->matrix.position, &effect_point);
+						particle_new_effect_point = data.object_index == NONE ? &effect_point : NULL;
+						particle_new(&data);
+						particle_new_effect_point = NULL;
+					}
+#else
 					particle_new(&data);
+#endif
 #ifdef HALO_LINUX
 					particle_budget_applies = FALSE;
 #endif

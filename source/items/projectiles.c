@@ -1661,6 +1661,9 @@ static void projectile_detonate(
 
 	object_get_origin(projectile_index, &marker_points[0]);
 	object_get_orientation(projectile_index, &marker_forwards[0], &up);
+	if (projectile_grenade_log > 0 && definition->projectile.timer_upper_bound > 0.0f)
+		platform_log("grenade: its effect's forward %.3f %.3f %.3f, up %.3f %.3f %.3f, hit material %d", marker_forwards[0].i, marker_forwards[0].j,
+			marker_forwards[0].k, up.i, up.j, up.k, (int)projectile->projectile.hit_material_type);
 	marker_points[1] = marker_points[0];
 	marker_forwards[1] = *global_down3d;
 #ifdef HALO_LINUX

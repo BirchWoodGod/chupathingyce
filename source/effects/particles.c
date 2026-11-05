@@ -240,6 +240,18 @@ the main menu has no player, so no player's potentially visible set, and
 every new particle would be refused as unseen; the scene's camera draws
 what it sees (render_location_visible) */
 boolean particles_new_ignore_players_pvs = FALSE;
+
+/* (port) set by effects.c while an effect makes a particle of its own (not
+one attached to an object): where the effect's location is, in the world.
+On a Halo 2 level a particle whose own point lies in solid ground - an
+explosion's emitter offset along the grenade's forward, which points into
+the ground as often as not (Halo 2's own detonation faces the projectile's
+tumbling forward too) - takes that location's cell instead of not being
+made: Halo 2's particles belong to their system, placed at the effect's
+location, and are drawn wherever their points are. Refused, the frag's
+fireball, flash and smoke all went missing as the grenade lay, the light
+and the scorch alone left (insider.5 tester) */
+real_point3d const *particle_new_effect_point = NULL;
 #endif
 
 static char const *particle_effect_marker_names[NUMBER_OF_PARTICLE_EFFECT_MARKERS] =
@@ -1157,6 +1169,21 @@ void particle_new(
 	scenario_location_from_point_seed(&location, &position, &seed);
 #else
 	scenario_location_from_point(&location, &position);
+#endif
+#ifdef HALO_LINUX
+	if (location.leaf_index == NONE && particle_new_effect_point && data->object_index == NONE)
+	{
+		extern boolean h2_rules_level(void);
+
+		if (h2_rules_level())
+		{
+			struct location effect_location;
+
+			scenario_location_from_point(&effect_location, particle_new_effect_point);
+			if (effect_location.leaf_index != NONE)
+				location = effect_location;
+		}
+	}
 #endif
 
 	if (location.leaf_index == NONE ||
