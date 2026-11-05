@@ -14106,9 +14106,10 @@ H2_ALIGN static void model_finish(struct model_made *model)
 }
 
 /* the detail a scenery's render model is made at (Halo 2's L1 lowest to L6
-highest): the PC tier's L6; the Vita tier's L4 (its scenery models a third
-to a half the size - their tags are most of a campaign level's tag cache:
-Space Station 11 MB of 27.6), HALO_H2_MODEL_LOD=1..6 either way */
+highest): L6 on both tiers - Halo 2's own finest, the Vita's too since
+feat/h2-vita-full-model-detail (it had L4, its containers and crates a
+third to a half the triangles: an accuracy cut testers saw);
+HALO_H2_MODEL_LOD=1..6, a test's */
 H2_ALIGN static long model_lod(void)
 {
 	static long lod = 0;
@@ -14117,7 +14118,7 @@ H2_ALIGN static long model_lod(void)
 	{
 		char const *setting = getenv("HALO_H2_MODEL_LOD");
 
-		lod = setting ? atol(setting) : h2_caps_tier() == _h2_caps_tier_vita ? 4 : 6;
+		lod = setting ? atol(setting) : 6;
 		if (lod < 1 || lod > 6)
 			lod = 6;
 	}

@@ -2853,6 +2853,48 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 	}
 }
 
+/* Halo 2's own levels of detail for a biped, as this engine's cutoffs.
+Halo 2 picks a model's level by distance, its model tag's (hlmt 0x34..0x44,
+world units: "reduce to" L1 super low .. L5 super high - the Spartan's and
+the Elite's 30 20 15 8 0, so L5 nearer than 8 and L6 never in play); this
+engine's models.c by the pixels the object's bounding sphere spans (the
+biped's 0x4: 0.44 both). A level drawn nearer than its distance is drawn
+above the pixels that sphere spans there in this engine's stock view - 457
+pixels a world unit at a unit's depth: render_cameras.c's 480-line window at
+70 degrees, 240 / (0.75 tan 35) -: the Spartan's L2 from 13.4 pixels, L3
+20.1, L4 26.8, L5 50.3; its least (L1) drawn from 2 (the PC's before, kept:
+Halo 2's disappear distance not taken - open). FALSE: no such distances
+(another's) */
+#define BIPED_LOD_PIXELS_PER_UNIT 457.0f
+H2_ALIGN static boolean model_cutoffs_halo2(struct h2_cache *cache, struct made_biped const *biped, float cutoffs[5])
+{
+	struct h2_cache_tag t;
+	unsigned char const *distances, *object;
+	float bounding, previous = 1000.0f;
+	int k;
+
+	if (!cache || biped->h2_hlmt_tag == NONE || biped->h2_biped_tag == NONE ||
+		!h2_cache_tag_get(cache, biped->h2_hlmt_tag, &t) || t.size < 0x48 || !(distances = h2_cache_at(cache, t.address + 0x34, 16)) ||
+		!h2_cache_tag_get(cache, biped->h2_biped_tag, &t) || t.size < 8 || !(object = h2_cache_at(cache, t.address + 4, 4)))
+	{
+		return FALSE;
+	}
+	bounding = readf(object);
+	if (!(bounding > 0.1f && bounding < 8.0f))
+		return FALSE;
+	cutoffs[0] = 2.0f;
+	for (k = 1; k < 5; k++)
+	{
+		float distance = readf(distances + 4 * (k - 1));
+
+		if (!(distance > 0.0f && distance <= previous))
+			return FALSE;
+		previous = distance;
+		cutoffs[k] = MAX(BIPED_LOD_PIXELS_PER_UNIT * 2.0f * bounding / distance, cutoffs[k - 1]);
+	}
+	return TRUE;
+}
+
 H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct made_biped *biped)
 {
 	void *c = host->context;
@@ -2865,20 +2907,26 @@ H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct mad
 	host->set_root(c, biped->first_tag + _tag_model, root);
 	{
 		unsigned char *o = host->at(c, root);
-		/* (the stock cyborg's cutoffs, pixels, as models.c reads them: by
-		level, super low first - the least a model is drawn at, then the
-		least each finer level is - so a player 150 pixels tall draws L3) */
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
-		static float const cutoffs[5] = { 5.0f, 50.0f, 120.0f, 250.0f, 400.0f };
-#else
-		/* (a PC's: Halo 2's finest - L5, 2814 to 3086 triangles - from 80
-		pixels tall, as MCC draws a player across the map; the stock ones
-		kept it to L3, 738, below 250) */
-		static float const pc_cutoffs[5] = { 2.0f, 12.0f, 25.0f, 45.0f, 80.0f };
+		/* (the cutoffs, pixels, as models.c reads them: by level, super
+		low first - the least a model is drawn at, then the least each finer
+		level is: Halo 2's own on both tiers, model_cutoffs_halo2 - the
+		Vita had the stock cyborg's 5 50 120 250 400, a player L3 (738
+		triangles of 2814 to 3086) below 250 pixels, until
+		feat/h2-vita-full-model-detail; the PC 2 12 25 45 80, its L5 from 5
+		world units not Halo 2's 8, its L4 from 9 not 15. A biped with none
+		of its own, these last) */
+		static float const fallback_cutoffs[5] = { 2.0f, 12.0f, 25.0f, 45.0f, 80.0f };
+		/* (HALO_H2_BIPED_STOCK_LOD: the stock cyborg's, a test's) */
 		static float const stock_cutoffs[5] = { 5.0f, 50.0f, 120.0f, 250.0f, 400.0f };
-		/* (HALO_H2_BIPED_STOCK_LOD: the Vita's, a test's) */
-		float const *cutoffs = getenv("HALO_H2_BIPED_STOCK_LOD") ? stock_cutoffs : pc_cutoffs;
-#endif
+		float cutoffs[5];
+
+		if (getenv("HALO_H2_BIPED_STOCK_LOD"))
+			memcpy(cutoffs, stock_cutoffs, sizeof(cutoffs));
+		else if (!model_cutoffs_halo2(host->cache, biped, cutoffs))
+			memcpy(cutoffs, fallback_cutoffs, sizeof(cutoffs));
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 bipeds: %s: level cutoffs %.1f %.1f %.1f %.1f %.1f pixels", biped->name,
+				cutoffs[0], cutoffs[1], cutoffs[2], cutoffs[3], cutoffs[4]);
 
 		for (i = 0; i < 5; i++)
 		{
