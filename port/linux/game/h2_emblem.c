@@ -677,6 +677,9 @@ static void h2_emblem_look_of(struct h2_emblem const *emblem, short kind, struct
 	}
 }
 
+/* (h2_emblem_deferred_count) */
+static unsigned long h2_emblem_deferred;
+
 static struct bitmap_data *h2_emblem_texture_get(struct h2_emblem_look const *look)
 {
 	struct h2_emblem_texture *free_slot = NULL;
@@ -704,7 +707,10 @@ static struct bitmap_data *h2_emblem_texture_get(struct h2_emblem_look const *lo
 		}
 	}
 	if (!free_slot || h2_emblem.made_this_frame >= H2_EMBLEM_MADE_A_FRAME)
+	{
+		h2_emblem_deferred++;
 		return NULL;
+	}
 	if (free_slot->made)
 	{
 		rasterizer_bitmap_delete(&free_slot->bitmap);
@@ -1048,6 +1054,10 @@ textures.dat, a make that failed): the player's own swatch still, the
 team's this engine's, the secondary the biped's - never the appearance's
 colour for one the player chose (insider.5: violet in CUSTOMIZATION, the
 appearance's green on Turf) */
+/* (h2_emblem_local_players_ready) the unit each local player's colours
+were last given to */
+static long h2_emblem_coloured_units[MAXIMUM_LOCAL_PLAYERS] = { NONE, NONE, NONE, NONE };
+
 static void h2_emblem_armour_colours(long player_index, struct player_datum *player, struct h2_emblem const *emblem)
 {
 	struct object_datum *object = object_try_and_get_and_verify_type(player->unit_index, _object_mask_unit);
@@ -1057,6 +1067,8 @@ static void h2_emblem_armour_colours(long player_index, struct player_datum *pla
 
 	if (!object)
 		return;
+	if (player->local_player_index >= 0 && player->local_player_index < MAXIMUM_LOCAL_PLAYERS)
+		h2_emblem_coloured_units[player->local_player_index] = player->unit_index;
 	if (!emblem)
 	{
 		boolean has_swatch = h2_emblem_player_swatch(player_index, player, &swatch);
@@ -1187,6 +1199,42 @@ void h2_emblem_update(void)
 			}
 		}
 	}
+}
+
+/* (h2_loading.c's reveal) every local player's unit there - and in a
+multiplayer game its colours given this frame or before (h2_emblem_update,
+before the frame is drawn): 1; a local player without a unit yet: 0; no
+local player: -1 */
+int h2_emblem_local_players_ready(void)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+	int locals = 0;
+
+	if (!player_data)
+		return -1;
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (player->local_player_index == NONE)
+			continue;
+		locals++;
+		if (player->unit_index == NONE)
+			return 0;
+		if (game_engine_running() && player->local_player_index >= 0 && player->local_player_index < MAXIMUM_LOCAL_PLAYERS &&
+			h2_emblem_coloured_units[player->local_player_index] != player->unit_index)
+		{
+			return 0;
+		}
+	}
+	return locals ? 1 : -1;
+}
+
+/* (h2_loading.c's reveal) the emblems asked for and not made yet, the
+frame's quota of makes spent (H2_EMBLEM_MADE_A_FRAME): a running total */
+unsigned long h2_emblem_deferred_count(void)
+{
+	return h2_emblem_deferred;
 }
 
 /* ---------- the settings panel */

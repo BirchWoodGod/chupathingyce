@@ -68,6 +68,8 @@ struct dat_entry
 read let go first) */
 enum
 {
+	/* (a characters' map made ahead counts as read this many reads ahead) */
+	DERIVED_AHEAD_READS = 4096,
 	DERIVED_SLOTS = 64,
 	WORKERS_MAXIMUM = 4
 };
@@ -86,6 +88,7 @@ struct parked_read
 	volatile int *done;               /* (a blocking read's: 1 read, -1 not) */
 	long tries;                       /* (made and not: tried again, the memory let go first) */
 	unsigned long long not_before_us; /* (tried again no sooner) */
+	boolean ahead;                    /* (derived_characters_ahead's: kept past the LRU's next turns) */
 };
 
 struct derived_slot
@@ -149,6 +152,7 @@ static int entry_compare(void const *a, void const *b);
 static void worker_stop(void);
 static void worker_start(void);
 static void derived_prefetch(struct dat_entry const *e);
+static void derived_characters_ahead(void);
 static unsigned long pixels_sum(unsigned char const *p, unsigned long size);
 static unsigned long derived_tail_bytes(struct dat_entry const *e);
 
@@ -159,7 +163,12 @@ static unsigned long read_u32(unsigned char const *p)
 
 static boolean file_read_at(FILE *file, unsigned long offset, void *out, unsigned long size)
 {
-	return fseek(file, (long)offset, SEEK_SET) == 0 && fread(out, 1, size, file) == size;
+	unsigned long long started = vita_host_time_us();
+	boolean ok = fseek(file, (long)offset, SEEK_SET) == 0 && fread(out, 1, size, file) == size;
+
+	/* (the load's steps' read counts: h2_cache's) */
+	h2_cache_io_read_noted(size, (unsigned long)(vita_host_time_us() - started));
+	return ok;
 }
 
 /* the level file's bytes at a cache file offset: past its 0x800 header the
@@ -459,7 +468,10 @@ void h2_texture_source_map_loaded(char const *map_name)
 			if (!h2_texture_source.base)
 				platform_log("h2 textures: %s.map cannot be read for its derived bitmaps: %s", name, why);
 			else
+			{
 				worker_start();
+				derived_characters_ahead();
+			}
 			if (getenv("HALO_H2_DERIVED_MEMORY_LOG"))
 				platform_memory_log("h2 textures: the workers begun", map_name);
 		}
@@ -570,23 +582,45 @@ static struct dat_entry const *entry_at(unsigned long offset)
 
 /* the entry's chunks from first to last (inclusive) inflated, the bytes
 from `from` (an offset in the inflated entry) for `size` into out */
+enum
+{
+	ENTRY_WHOLE = 32 * 1024,   /* (an entry this small read whole with its head) */
+	HEAD_GUESS = 64            /* (else the head's read takes this many chunks' sizes) */
+};
+
 static boolean entry_read(struct dat_entry const *e, unsigned long from, unsigned long size, unsigned char *out)
 {
 	/* (not under the source's lock - its file's reads under a lock of
 	their own: a long inflate held the lock against the reads parked for
 	the workers, the render worker's among them; the chunk table not on
 	the stack, the cache file thread's is 16 KB) */
-	unsigned char count_bytes[4], *head;
-	unsigned long chunks, first, last, c, at, done = 0;
+	unsigned char *head;
+	unsigned long chunks, first, last, c, at, done = 0, held;
 	unsigned char *scratch, *compressed = NULL;
 	unsigned long compressed_capacity = 0;
 	boolean ok = TRUE, read;
 
+	/* (the head - the chunk count, each chunk's size - in one read with
+	what follows it: a small entry's whole, else room for HEAD_GUESS chunks'
+	sizes; a second read only for a longer head. The count's 4 bytes, the
+	head, then the chunk were three reads an entry: each a card access on the
+	Vita, the bases' step's thousands) */
+	held = e->bytes <= ENTRY_WHOLE ? e->bytes : 4 + 4 * HEAD_GUESS;
+	if (held > e->bytes)
+		held = e->bytes;
+	head = held >= 4 ? malloc(held) : NULL;
 	pthread_mutex_lock(file_lock());
-	read = file_read_at(h2_texture_source.file, e->reference, count_bytes, 4);
-	chunks = read ? read_u32(count_bytes) : 0;
-	head = chunks && chunks <= MAXIMUM_CHUNKS && 4 + 4 * chunks <= e->bytes ? malloc(4 + 4 * chunks) : NULL;
-	read = head && file_read_at(h2_texture_source.file, e->reference, head, 4 + 4 * chunks);
+	read = head && file_read_at(h2_texture_source.file, e->reference, head, held);
+	chunks = read ? read_u32(head) : 0;
+	read = read && chunks && chunks <= MAXIMUM_CHUNKS && 4 + 4 * chunks <= e->bytes;
+	if (read && 4 + 4 * chunks > held)
+	{
+		unsigned char *whole = realloc(head, 4 + 4 * chunks);
+
+		read = whole && file_read_at(h2_texture_source.file, e->reference + held, whole + held, 4 + 4 * chunks - held);
+		head = whole ? whole : head;
+		held = 4 + 4 * chunks;
+	}
 	pthread_mutex_unlock(file_lock());
 	if (!read)
 	{
@@ -635,9 +669,18 @@ static boolean entry_read(struct dat_entry const *e, unsigned long from, unsigne
 			compressed = grown;
 			compressed_capacity = csize_abs;
 		}
-		pthread_mutex_lock(file_lock());
-		read = file_read_at(h2_texture_source.file, at, compressed, csize_abs);
-		pthread_mutex_unlock(file_lock());
+		/* (in the head's read - a small entry's: copied) */
+		if (at - e->reference + csize_abs <= held)
+		{
+			memcpy(compressed, head + (at - e->reference), csize_abs);
+			read = TRUE;
+		}
+		else
+		{
+			pthread_mutex_lock(file_lock());
+			read = file_read_at(h2_texture_source.file, at, compressed, csize_abs);
+			pthread_mutex_unlock(file_lock());
+		}
 		if (!read)
 		{
 			ok = FALSE;
@@ -887,6 +930,7 @@ static boolean derived_park(long tag_index, long offset, long size, void *buffer
 	p->done = done;
 	p->tries = 0;
 	p->not_before_us = 0;
+	p->ahead = FALSE;
 	h2_texture_source.parked_total++;
 	pthread_cond_signal(&source_wake);
 	return TRUE;
@@ -1014,6 +1058,46 @@ static void derived_prefetch(struct dat_entry const *e)
 			queued++;
 		}
 	}
+}
+
+/* the characters' multipurpose maps (their change colours' masks: the
+Spartans' and Elites' armour, the first-person arms) made ahead by the
+workers from the level's load on, kept: every multiplayer view draws them
+first. Made when first drawn, the insider.5 tester's Vita made them after
+the loading screen went - "derived: 72 made in 31016 ms (the slowest
+4281 ms)" - the armour drawn from the white stand-in meanwhile; the workers
+sat idle through the load's last steps. A dozen of 32 KB on Zanzibar.
+HALO_H2_DERIVED_CHARACTERS_AHEAD=0: made when drawn, as before */
+static void derived_characters_ahead(void)
+{
+	char const *setting = getenv("HALO_H2_DERIVED_CHARACTERS_AHEAD");
+	long i, queued = 0;
+
+	if (setting && !strcmp(setting, "0"))
+		return;
+	pthread_mutex_lock(source_lock());
+	for (i = 0; i < h2_texture_source.count && h2_texture_source.parked_count < PARKED_MAXIMUM / 2; i++)
+	{
+		struct dat_entry const *e = &h2_texture_source.entries[i];
+		char const *path;
+
+		if (e->kind != _h2_texture_source_derived)
+			continue;
+		path = derived_path(e);
+		if (!strstr(path, "\\characters\\") || !strstr(path, " multipurpose"))
+			continue;
+		if (derived_kept_pixels_quiet(e) || derived_pending(e))
+			continue;
+		if (derived_park(e->tag_index, (long)e->offset, 0, NULL, NULL, NULL))
+		{
+			h2_texture_source.parked[h2_texture_source.parked_count - 1].ahead = TRUE;
+			h2_texture_source.prefetched++;
+			queued++;
+		}
+	}
+	pthread_mutex_unlock(source_lock());
+	if (queued)
+		platform_log("h2 textures: %ld characters' multipurpose maps made ahead from the load on", queued);
 }
 
 static void *worker_main(void *argument)
@@ -1156,6 +1240,17 @@ static void *worker_main(void *argument)
 				if (made)
 				{
 					kept = derived_keep(e, made, us);
+					/* (one made ahead: not the LRU's first to go while the
+					load's and the first frames' reads go by - it is made
+					for them; read, it is the LRU's as any other) */
+					if (kept && p.ahead)
+					{
+						long s;
+
+						for (s = 0; s < DERIVED_SLOTS; s++)
+							if (h2_texture_source.slots[s].entry == e)
+								h2_texture_source.slots[s].used = h2_texture_source.reads + DERIVED_AHEAD_READS;
+					}
 					pixels = made;
 				}
 				else
@@ -1404,6 +1499,22 @@ void h2_texture_source_pump_tick(void)
 		last_hits = h2_texture_source.derived_hits;
 		h2_texture_source_report();
 	}
+}
+
+long h2_texture_source_reads_pending(unsigned long *made)
+{
+	long k, pending = 0;
+
+	pthread_mutex_lock(source_lock());
+	for (k = 0; k < h2_texture_source.parked_count; k++)
+		pending += h2_texture_source.parked[k].request || h2_texture_source.parked[k].done;
+	/* (and those being made: a read's, or one made ahead - a few, each soon done) */
+	for (k = 0; k < WORKERS_MAXIMUM; k++)
+		pending += h2_texture_source.making[k] != NULL;
+	if (made)
+		*made = h2_texture_source.derived_made;
+	pthread_mutex_unlock(source_lock());
+	return pending;
 }
 
 void h2_texture_source_report(void)

@@ -210,6 +210,16 @@ H2_ALIGN void h2_cache_io_counts(
 	*inflate_us = __atomic_load_n(&io.inflate_us, __ATOMIC_RELAXED);
 }
 
+/* (h2_texture_source.c's own textures.dat reads: counted with these) */
+H2_ALIGN void h2_cache_io_read_noted(
+	unsigned long bytes,
+	unsigned long microseconds)
+{
+	__atomic_add_fetch(&io.reads, 1UL, __ATOMIC_RELAXED);
+	__atomic_add_fetch(&io.read_bytes, bytes, __ATOMIC_RELAXED);
+	__atomic_add_fetch(&io.read_us, microseconds, __ATOMIC_RELAXED);
+}
+
 H2_ALIGN static boolean file_read_at(
 	FILE *file,
 	unsigned long offset,
@@ -223,6 +233,64 @@ H2_ALIGN static boolean file_read_at(
 	__atomic_add_fetch(&io.read_bytes, size, __ATOMIC_RELAXED);
 	__atomic_add_fetch(&io.read_us, (unsigned long)(vita_host_time_us() - started), __ATOMIC_RELAXED);
 	return ok;
+}
+
+/* (the lock held) a textures.dat entry's head - its chunk count, then each
+chunk's size - read at `reference` in one read with what follows it: a
+small entry's whole (TEXTURE_ENTRY_WHOLE bytes or fewer), else room for
+TEXTURE_HEAD_GUESS chunks' sizes; a second read only for a head longer than
+that. Two reads an entry were one (the count's 4 bytes, then the head) and
+a small entry's chunk a third: each a card access on the Vita, thousands a
+level's load. NULL when the head cannot be read or is not an entry's (a
+chunk count of 0 or 4096 and over, a head past `size`); *chunks the count,
+*held the bytes of the entry held from its start (the head's at least) */
+enum
+{
+	TEXTURE_ENTRY_WHOLE = 32 * 1024,
+	TEXTURE_HEAD_GUESS = 64,
+};
+
+H2_ALIGN static unsigned char *texture_head_read(
+	FILE *file,
+	unsigned long reference,
+	unsigned long size,
+	unsigned long *chunks,
+	unsigned long *held)
+{
+	unsigned long want = size <= TEXTURE_ENTRY_WHOLE ? size : 4 + 4 * TEXTURE_HEAD_GUESS, count;
+	unsigned char *head;
+
+	*chunks = *held = 0;
+	if (want > size)
+		want = size;
+	if (want < 4 || !(head = malloc(want)))
+		return NULL;
+	if (!file_read_at(file, reference, head, want))
+	{
+		free(head);
+		return NULL;
+	}
+	count = read_le32(head);
+	if (!count || count >= 4096 || 4 + 4 * count > size)
+	{
+		free(head);
+		return NULL;
+	}
+	if (4 + 4 * count > want)
+	{
+		unsigned char *whole = realloc(head, 4 + 4 * count);
+
+		if (!whole || !file_read_at(file, reference + want, whole + want, 4 + 4 * count - want))
+		{
+			free(whole ? whole : head);
+			return NULL;
+		}
+		head = whole;
+		want = 4 + 4 * count;
+	}
+	*chunks = count;
+	*held = want;
+	return head;
 }
 
 H2_ALIGN static void why_set(
@@ -995,17 +1063,31 @@ H2_ALIGN static boolean mcc_load(struct h2_cache *cache, boolean shared_maps, ch
 		why_set(why, why_size, "out of memory");
 		return FALSE;
 	}
-	for (i = 0; i < cache->chunk_count; i++)
+	/* (the chunk table in one read: 8 bytes a read were some 200 reads a
+	map's open, each a card access on the Vita) */
 	{
-		unsigned char entry[8];
+		unsigned char *entries = malloc(cache->chunk_count * 8 + 1);
 
-		if (!file_read_at(cache->files[0], table + 8 * i, entry, 8))
+		if (!entries)
 		{
+			why_set(why, why_size, "out of memory");
+			return FALSE;
+		}
+		if (cache->chunk_count && !file_read_at(cache->files[0], table, entries, cache->chunk_count * 8))
+		{
+			free(entries);
 			why_set(why, why_size, "its compressed data cannot be read");
 			return FALSE;
 		}
-		cache->chunk_sizes[i] = read_le32(entry);
-		cache->chunk_offsets[i] = read_le32(entry + 4);
+		for (i = 0; i < cache->chunk_count; i++)
+		{
+			cache->chunk_sizes[i] = read_le32(entries + 8 * i);
+			cache->chunk_offsets[i] = read_le32(entries + 8 * i + 4);
+		}
+		free(entries);
+	}
+	for (i = 0; i < cache->chunk_count; i++)
+	{
 		if (cache->chunk_offsets[i] > cache->file_sizes[0] ||
 			mcc_chunk_file_bytes(cache->chunk_sizes[i]) > cache->file_sizes[0] - cache->chunk_offsets[i])
 		{
@@ -2240,7 +2322,7 @@ H2_ALIGN static void *texture_read(
 	- its size negative - that many bytes stored as they are) */
 	{
 		unsigned char *entry, *scratch = NULL;
-		unsigned long chunks, i, at, sum = 0;
+		unsigned long chunks, i, at, sum = 0, entry_held = 0;
 		int status = Z_OK;
 		struct texture_sink k;
 
@@ -2292,19 +2374,9 @@ H2_ALIGN static void *texture_read(
 		first byte wanted not read at all. The file reads under a lock: the
 		lightmap pages are decoded on the worker threads, h2_level.c's page
 		tiles; the inflate outside it) */
-		{
-			unsigned char count_bytes[4];
-
-			pthread_mutex_lock(&textures_lock);
-			chunks = file_read_at(cache->textures, reference, count_bytes, 4) ? read_le32(count_bytes) : 0;
-			entry = chunks && chunks < 4096 && 4 + 4 * chunks <= size ? malloc(4 + 4 * chunks) : NULL;
-			if (entry && !file_read_at(cache->textures, reference, entry, 4 + 4 * chunks))
-			{
-				free(entry);
-				entry = NULL;
-			}
-			pthread_mutex_unlock(&textures_lock);
-		}
+		pthread_mutex_lock(&textures_lock);
+		entry = texture_head_read(cache->textures, reference, size, &chunks, &entry_held);
+		pthread_mutex_unlock(&textures_lock);
 		if (!entry)
 		{
 			resource_read_complaint("a texture not read: %lu bytes at %lu: its head not read", size, reference);
@@ -2390,9 +2462,18 @@ H2_ALIGN static void *texture_read(
 						break;
 					}
 				}
-				pthread_mutex_lock(&textures_lock);
-				read = file_read_at(cache->textures, reference + at, chunk, bytes);
-				pthread_mutex_unlock(&textures_lock);
+				/* (a chunk the head's read held - a small entry's: copied) */
+				if (at + bytes <= entry_held)
+				{
+					memcpy(chunk, entry + at, bytes);
+					read = TRUE;
+				}
+				else
+				{
+					pthread_mutex_lock(&textures_lock);
+					read = file_read_at(cache->textures, reference + at, chunk, bytes);
+					pthread_mutex_unlock(&textures_lock);
+				}
 				if (!read)
 				{
 					resource_read_complaint("a texture not read: %lu bytes at %lu not read from textures.dat", size, reference);
@@ -2895,8 +2976,8 @@ boolean h2_cache_texture_inflated_size(
 	unsigned long size,
 	unsigned long *inflated)
 {
-	unsigned char count_bytes[4], *head = NULL, *last = NULL, out[0x4000];
-	unsigned long chunks = 0, i, at, sum = 0, last_size = 0, total = 0;
+	unsigned char *head = NULL, *last = NULL, out[0x4000];
+	unsigned long chunks = 0, i, at, sum = 0, last_size = 0, total = 0, held = 0;
 	long csize;
 	boolean ok = FALSE;
 
@@ -2912,10 +2993,8 @@ boolean h2_cache_texture_inflated_size(
 		(void)path;
 		cache->textures = textures_dat_open(cache->directory);
 	}
-	if (cache->textures && file_read_at(cache->textures, reference, count_bytes, 4))
-		chunks = read_le32(count_bytes);
-	head = chunks && chunks < 4096 && 4 + 4 * chunks <= size ? malloc(4 + 4 * chunks) : NULL;
-	if (head && file_read_at(cache->textures, reference, head, 4 + 4 * chunks))
+	head = cache->textures ? texture_head_read(cache->textures, reference, size, &chunks, &held) : NULL;
+	if (head)
 	{
 		for (i = 0; i < chunks; i++)
 		{
@@ -2928,8 +3007,17 @@ boolean h2_cache_texture_inflated_size(
 		{
 			if (csize < 0)
 				last_size = (unsigned long)-csize, ok = TRUE;
-			else if ((last = malloc((size_t)csize ? (size_t)csize : 1)) != NULL && file_read_at(cache->textures, at, last, (unsigned long)csize))
-				ok = TRUE;
+			else if ((last = malloc((size_t)csize ? (size_t)csize : 1)) != NULL)
+			{
+				/* (the last chunk in the head's read - a small entry's: copied) */
+				if (at - reference + (unsigned long)csize <= held)
+				{
+					memcpy(last, head + (at - reference), (size_t)csize);
+					ok = TRUE;
+				}
+				else if (file_read_at(cache->textures, at, last, (unsigned long)csize))
+					ok = TRUE;
+			}
 		}
 	}
 	pthread_mutex_unlock(&textures_lock);

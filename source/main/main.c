@@ -5604,6 +5604,14 @@ static void main_test_commands_update(
 				__atomic_add_fetch(&halo_settings_generation, 1, __ATOMIC_RELEASE);
 			}
 		}
+		/* "@h2picture name": the Halo 2 map's lobby picture asked for every
+		frame until shown, the game's thread's share timed (h2_map_picture.c) */
+		else if (!strncmp(commands[index].command, "@h2picture ", 11))
+		{
+			void h2_map_picture_test(char const *name);
+
+			h2_map_picture_test(commands[index].command + 11);
+		}
 		/* (@update: the settings panel's Check for updates pressed,
 		port/linux/src/update_notify.c) */
 		else if (!strcmp(commands[index].command, "@update"))
@@ -9377,6 +9385,19 @@ void main_loop(
 			}
 			/* (Halo 2 emblems: each player's unit given its own, h2_emblem.c) */
 			h2_emblem_update();
+			{
+				void h2_loading_reveal_frame(void);
+
+				/* (a Halo 2 level's loading screen taken down once its
+				first view is whole: h2_loading.c) */
+				h2_loading_reveal_frame();
+			}
+			{
+				void h2_map_picture_test_frame(void);
+
+				/* (tests: "@h2picture name") */
+				h2_map_picture_test_frame();
+			}
 		}
 		MAIN_SPLIT(_main_split_loop_looks);
 		main_host_commands_update();

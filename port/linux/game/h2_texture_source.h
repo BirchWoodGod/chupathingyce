@@ -58,6 +58,10 @@ void h2_texture_source_pump_tick(void);
 
 /* (the load's log) */
 void h2_texture_source_report(void);
+/* (h2_loading.c's reveal) the reads of derived bitmaps parked for the
+worker and not made yet - a texture the frame asked for, drawn from a
+stand-in meanwhile; *made: the derived bitmaps made so far */
+long h2_texture_source_reads_pending(unsigned long *made);
 
 /* the level file's header: the record's words */
 enum
