@@ -55,6 +55,11 @@ struct h2_world_group
 	/* the breakable pane its triangles are (NONE none): not drawn once
 	broken, as the level's materials are not (breakable_surface_extant) */
 	short breakable_surface_index;
+	/* its faces take the decals laid on the world (h2_world_triangles_near):
+	the structure's and instances' environment shaders' - not water, a
+	transparent or overlay run, nor the decorators' grass and debris. 1 yes,
+	-1 no, 0 not known yet (its shader looked up at the first ask) */
+	signed char takes_decals;
 };
 
 /* HALO_H2_NATIVE_BSP=1 */
@@ -119,7 +124,7 @@ long h2_world_group_count(void);
 struct h2_world_group *h2_world_group_get(long index);
 short h2_world_atlas_count(void);
 struct bitmap_data *h2_world_atlas_bitmap(short atlas);
-/* (decals.c) the world's drawn render triangles that may reach within
+/* (decals.c) the world's drawn render triangles that take decals and may reach within
 radius of center - the ranges' bounding spheres the test - each given to
 each with its corners' positions (read where the buffers hold them, no
 copy); the triangles given */
