@@ -3187,6 +3187,32 @@ void rasterizer_transparent_geometry_group_draw(
 									vsh_constants__texanim[0],
 									vsh_constants__texanim[1]);
 							}
+							/* (port) a Halo 2 texture camera's screen: its first map
+							the texture camera's view this frame, through Halo 2's
+							base map transform (the map's scale and offset) */
+							if (shader_transparent_chicago->chicago.maps.count > 0 &&
+								rasterizer_texture_camera_map(
+									TAG_BLOCK_GET_ELEMENT(
+										&shader_transparent_chicago->chicago.maps,
+										0,
+										struct shader_transparent_chicago_map)->map.index))
+							{
+								struct shader_transparent_chicago_map const *camera_map = TAG_BLOCK_GET_ELEMENT(
+									&shader_transparent_chicago->chicago.maps,
+									0,
+									struct shader_transparent_chicago_map);
+								real transform[4];
+
+								transform[0] = camera_map->map_u_scale * group->model_base_map_scale.i;
+								transform[1] = camera_map->map_v_scale * group->model_base_map_scale.j;
+								transform[2] = camera_map->map_u_offset;
+								transform[3] = camera_map->map_v_offset;
+								rasterizer_texture_camera_set_texture(
+									0,
+									vsh_constants__texanim[0],
+									vsh_constants__texanim[1],
+									transform);
+							}
 							/* (port) a Halo 2 player's emblem on its armour: the
 							object's own texture for the shader's stand-in, which
 							shows nothing (port/linux/game/h2_emblem.h) */

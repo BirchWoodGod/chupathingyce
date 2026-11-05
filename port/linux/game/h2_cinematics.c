@@ -1037,6 +1037,7 @@ void h2_cinematics_dispose(void)
 		free(h2_cine.objects[i].node_map);
 	}
 	memset(&h2_cine, 0, sizeof(h2_cine));
+	h2_texture_camera_off();
 	for (i = 0; i < h2_faces.count; i++)
 		face_free(&h2_faces.faces[i]);
 	memset(&h2_faces, 0, sizeof(h2_faces));
@@ -1045,10 +1046,72 @@ void h2_cinematics_dispose(void)
 	memset(&h2_emotions, 0, sizeof(h2_emotions));
 }
 
+/* Halo 2's texture camera (hs_doc: "sets the render texture camera to a
+given object marker", "turns off the render texture camera"): one, set on
+an object's marker with a field of view - the In Amber Clad bridge's
+forward view and the HEV pod's screen in 05a's x05, 03b's x03, 05b's
+intra1, 06a's x06, 07a's intro, 08b's intra2. Its view each frame is the
+marker's (forward along the marker's forward, up its up) as the object
+moves; gone with its object. Off again at a checkpoint's revert and a new
+map */
+static struct
+{
+	boolean on;
+	long object_index;
+	char marker[64];
+	real field_of_view;
+} h2_texture_camera;
+
+void h2_texture_camera_set(long object_index, char const *marker, real field_of_view_degrees)
+{
+	h2_texture_camera.on = object_index != NONE;
+	h2_texture_camera.object_index = object_index;
+	snprintf(h2_texture_camera.marker, sizeof(h2_texture_camera.marker), "%s", marker ? marker : "");
+	h2_texture_camera.field_of_view = field_of_view_degrees > 1.0f && field_of_view_degrees < 179.0f ? field_of_view_degrees : 50.0f;
+	platform_log("h2 cinematics: texture camera on %08lx marker '%s' field of view %.1f (tick %ld)", (unsigned long)object_index,
+		h2_texture_camera.marker, h2_texture_camera.field_of_view, game_time_get());
+}
+
+void h2_texture_camera_off(void)
+{
+	if (h2_texture_camera.on)
+		platform_log("h2 cinematics: texture camera off (tick %ld)", game_time_get());
+	h2_texture_camera.on = FALSE;
+}
+
+boolean h2_texture_camera_view(real_point3d *position, real_vector3d *forward, real_vector3d *up, real *field_of_view_degrees)
+{
+	struct object_marker marker;
+
+	if (!h2_texture_camera.on || h2_texture_camera.object_index == NONE || !object_try_and_get(h2_texture_camera.object_index))
+		return FALSE;
+	if (object_get_marker_by_name(h2_texture_camera.object_index, h2_texture_camera.marker, &marker, 1) < 1)
+	{
+		/* (no such marker: the object's origin and facing) */
+		struct object_datum *object = object_get(h2_texture_camera.object_index);
+
+		object_get_origin(h2_texture_camera.object_index, position);
+		*forward = object->object.forward;
+		*up = object->object.up;
+	}
+	else
+	{
+		*position = marker.matrix.position;
+		*forward = marker.matrix.forward;
+		*up = marker.matrix.up;
+	}
+	if (normalize3d(forward) == 0.0f || normalize3d(up) == 0.0f)
+		return FALSE;
+	*field_of_view_degrees = h2_texture_camera.field_of_view;
+	return TRUE;
+}
+
 /* (a checkpoint reverted to) the animations stopped */
 void h2_cinematics_reset(void)
 {
 	long i;
+
+	h2_texture_camera.on = FALSE;
 
 	for (i = 0; i < h2_cine.object_count; i++)
 	{

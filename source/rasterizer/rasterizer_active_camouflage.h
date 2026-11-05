@@ -44,6 +44,25 @@ void rasterizer_scope_camera_set_texture(
 	short stage,
 	real *u_transform,
 	real *v_transform);
+/* (port) Halo 2's texture camera (rasterizer_xbox.c): its window drawn into
+its own target - begin lends it the secondary target's place, end gives it
+back -, idle the camera off this frame; whether a bitmap is the screens'
+stand-in with the camera drawn this frame, and the stage bound to it with
+Halo 2's base map transform (scale u v, offset u v) as texture rows */
+boolean rasterizer_texture_camera_begin(
+	short *width,
+	short *height);
+void rasterizer_texture_camera_end(
+	void);
+void rasterizer_texture_camera_idle(
+	void);
+boolean rasterizer_texture_camera_map(
+	long bitmap_index);
+void rasterizer_texture_camera_set_texture(
+	short stage,
+	real *u_transform,
+	real *v_transform,
+	real const transform[4]);
 #endif
 
 #endif /* __RASTERIZER_ACTIVE_CAMOUFLAGE_H */

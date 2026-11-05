@@ -922,7 +922,10 @@ static void render_window(
 			rasterizer_lens_flares_draw();
 		RENDER_PHASE_END(30, "flares");
 #ifdef HALO_LINUX
-		/* (port) Halo 2's bloom, between its frame and its interface */
+		/* (port) Halo 2's bloom, between its frame and its interface (the
+		player's window's: not into a texture camera's, whose window lends
+		the secondary target the bloom copies the screen into) */
+		if (rasterizer_target == _render_target_primary)
 		{
 			extern void h2_bloom_render(void);
 
@@ -993,6 +996,75 @@ backdrop_frame_kept:
 	return;
 }
 
+#ifdef HALO_LINUX
+#include "rasterizer/rasterizer_active_camouflage.h"
+
+boolean h2_texture_camera_view(real_point3d *position, real_vector3d *forward, real_vector3d *up, real *field_of_view_degrees);
+
+/* (port) Halo 2's texture camera (port/linux/game/h2_cinematics.c): its view
+drawn, while a cinematic's script has it on, into its own target before the
+player's window - a window as a mirror's is (no player's: no first-person
+weapon, no HUD), its own visibility and fog -, which the texture camera
+screens show (rasterizer_texture_camera_*: 05a's HEV pod screen and the
+bridge's forward view, Halo 2's "GLOBAL texture camera"). 4:3, its field
+of view the script's, taken as a view's is (render_camera_get_adjusted_field_of_view_tangent) */
+static void render_texture_camera_window(
+	struct render_window const *window)
+{
+	struct render_camera camera;
+	struct render_frustum frustum;
+	real_rectangle2d bounds;
+	real field_of_view;
+	short width, height;
+
+	if (main_get_window_count() != 1 ||
+		!h2_texture_camera_view(&camera.position, &camera.forward, &camera.up, &field_of_view))
+	{
+		rasterizer_texture_camera_idle();
+		return;
+	}
+	if (!rasterizer_texture_camera_begin(&width, &height))
+		return;
+	camera.mirrored = FALSE;
+	camera.vertical_field_of_view = 2.0f * arctangent(
+		((real)height / (real)width) *
+			render_camera_get_adjusted_field_of_view_tangent(DEGREES_TO_RADIANS(field_of_view)),
+		1.0f);
+	camera.viewport_bounds.x0 = camera.viewport_bounds.y0 = 0;
+	camera.viewport_bounds.x1 = width;
+	camera.viewport_bounds.y1 = height;
+	camera.window_bounds = camera.viewport_bounds;
+	camera.z_near = window->render_camera.z_near;
+	camera.z_far = window->render_camera.z_far;
+	memset(&camera.mirror_plane, 0, sizeof(camera.mirror_plane));
+
+	structure_visibility_find_camera(&camera);
+	render.fog.runtime_flags = 0;
+	scenario_get_atmospheric_fog(
+		window->local_player_index,
+		(word)render.visible_sky_index,
+		&camera.position,
+		&render.fog);
+	render.camera.position = camera.position;
+	structure_get_planar_fog((short)render.cluster_index, &render.fog);
+	render_camera_build_frustum_bounds(&camera, &bounds);
+	render_camera_build_frustum(&camera, &bounds, &frustum, TRUE);
+	rasterizer_profile_enable(FALSE);
+	render_window(
+		NONE,
+		&camera,
+		&frustum,
+		&camera,
+		&frustum,
+		_render_target_secondary,
+		FALSE);
+	rasterizer_profile_enable(TRUE);
+	rasterizer_texture_camera_end();
+
+	return;
+}
+#endif
+
 static void render_player_frame(
 	struct render_window *window,
 	const point2d *screenshot_combined_index)
@@ -1006,6 +1078,29 @@ static void render_player_frame(
 
 	camera = &window->render_camera;
 	has_mirror = FALSE;
+
+#ifdef HALO_LINUX
+	/* (HALO_H2_TEXTURE_CAMERA_VIEW=1: the screen shows the texture camera's
+	view itself - Halo 2's texture_camera_view debug global) */
+	{
+		static int view = -1;
+		real field_of_view;
+
+		if (view < 0)
+			view = getenv("HALO_H2_TEXTURE_CAMERA_VIEW") && atoi(getenv("HALO_H2_TEXTURE_CAMERA_VIEW"));
+		if (view && h2_texture_camera_view(&window->render_camera.position, &window->render_camera.forward,
+			&window->render_camera.up, &field_of_view))
+		{
+			window->render_camera.vertical_field_of_view = 2.0f * arctangent(0.75f *
+				render_camera_get_adjusted_field_of_view_tangent(DEGREES_TO_RADIANS(field_of_view)), 1.0f);
+			window->rasterizer_camera.position = window->render_camera.position;
+			window->rasterizer_camera.forward = window->render_camera.forward;
+			window->rasterizer_camera.up = window->render_camera.up;
+			window->rasterizer_camera.vertical_field_of_view = window->render_camera.vertical_field_of_view;
+		}
+	}
+	render_texture_camera_window(window);
+#endif
 
 	RENDER_PHASE_BEGIN_ID(25, "player_frame_pre");
 	structure_visibility_find_camera(camera);

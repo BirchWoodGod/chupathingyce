@@ -172,6 +172,14 @@ void h2_scripts_game_state_reverted(void);
 long h2_cinematics_camera_animation(long graph_handle, char const *name, long unit_index, short flag_index);
 void h2_cinematics_camera_stop(void);
 void h2_cinematics_field_of_view(real degrees, short ticks);
+/* texture_camera_set_object_marker (object, marker, field of view) and
+texture_camera_off: the texture camera the texture camera screens show
+(render.c draws its view, h2_level.c's texture_camera_shader_fill) */
+void h2_texture_camera_set(long object_index, char const *marker, real field_of_view_degrees);
+void h2_texture_camera_off(void);
+/* (render.c) the texture camera's view now: FALSE if off (or its object or marker gone) */
+boolean h2_texture_camera_view(union real_point3d *position, union real_vector3d *forward, union real_vector3d *up,
+	real *field_of_view_degrees);
 void h2_cinematics_depth_of_field_set(real separation, real near_lower, real near_upper, real near_time, real far_lower, real far_upper,
 	real far_time);
 void h2_cinematics_depth_of_field_clear(void);

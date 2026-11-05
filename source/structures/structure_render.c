@@ -1145,9 +1145,13 @@ static void structure_render_world_pass(
 			/* (once a frame: its index buffer standing as a dynamic triangle
 			buffer, drawn by every pass - a copy into the frame's 65536
 			shared triangles a pass, Outskirts' 168,000 ran them out) */
-			if (group->triangles_frame != render.frame_index + 1)
+			/* (once a window, render_window's scene: each window begins its
+			dynamic geometry again - a frame's second window, Halo 2's
+			texture camera's before the player's, drew the first's stale
+			buffer index: rasterizer_xbox_draw_primitives.c's halt) */
+			if (group->triangles_frame != render.scene_index + 1)
 			{
-				group->triangles_frame = render.frame_index + 1;
+				group->triangles_frame = render.scene_index + 1;
 				group->triangles_index = rasterizer_dynamic_triangles_static(group->index_buffer, group->triangle_count);
 			}
 			/* (each pass: a light's reaches fewer) */
