@@ -2616,6 +2616,7 @@ static unsigned long h2p_calls[H2P_SLOTS];
 static unsigned long long h2p_bytes[H2P_SLOTS];
 static char h2p_phases[1024];
 static unsigned long long h2p_last, h2p_first;
+static unsigned long h2p_io[5];   /* (h2_cache_io_counts at the make's start) */
 /* (h2_build_heap.c's peak sampler, HALO_H2_PEAK_SAMPLE) the last phase the make finished */
 char const *volatile h2_level_phase_last = "the make's start";
 H2_ALIGN static void h2p_begin(void)
@@ -2626,6 +2627,7 @@ H2_ALIGN static void h2p_begin(void)
 	h2p_phases[0] = 0;
 	h2p_first = h2p_last = vita_host_time_us();
 	h2_build_heap_unit("the make's first phase (the map opened, its structure read)");
+	h2_cache_io_counts(&h2p_io[0], &h2p_io[1], &h2p_io[2], &h2p_io[3], &h2p_io[4]);
 }
 /* (the time since the last mark, said under `name`) */
 H2_ALIGN static void h2p_mark(char const *name)
@@ -2655,6 +2657,14 @@ H2_ALIGN static void h2p_log(char const *level)
 		h2p_spent[H2P_IMAGE_PIXELS] / 1000.0, h2p_calls[H2P_IMAGE_PIXELS],
 		h2p_spent[H2P_STREAM_WRITE] / 1000.0, h2p_bytes[H2P_STREAM_WRITE] >> 10,
 		h2p_spent[H2P_STREAM_BITMAPS] / 1000.0, h2p_bytes[H2P_STREAM_BITMAPS] >> 10);
+	{
+		unsigned long now[5];
+
+		h2_cache_io_counts(&now[0], &now[1], &now[2], &now[3], &now[4]);
+		platform_log("h2 level profile: %s: the maps' and textures.dat's reads %lu (%lu KB, %lu ms), chunks inflated %lu (%lu ms), "
+			"every thread's", level, now[0] - h2p_io[0], (now[1] - h2p_io[1]) >> 10, (now[2] - h2p_io[2]) / 1000,
+			now[3] - h2p_io[3], (now[4] - h2p_io[4]) / 1000);
+	}
 }
 
 H2_ALIGN static unsigned char *image_pixels_made(struct build *build, long tag, unsigned short *w, unsigned short *h,
@@ -25200,6 +25210,7 @@ void game_loading_screen_h2_wait(void);
 unsigned long long vita_host_time_us(void);
 
 static unsigned long long load_step_first, load_step_last, load_draw_last;
+static unsigned long load_step_io[5];   /* (h2_cache_io_counts at the last step) */
 /* (the thread the load's steps run on - the loading screen's: a draw point
 on another, the make's, returns at once) */
 static pthread_t load_step_thread;
@@ -25227,13 +25238,25 @@ void h2_load_step(char const *what)
 		/* (NULL: a Halo 2 level's load begins; "": another map's - no steps) */
 		load_step_first = load_step_last = what ? 0 : now;
 		load_draw_last = now;
+		h2_cache_io_counts(&load_step_io[0], &load_step_io[1], &load_step_io[2], &load_step_io[3], &load_step_io[4]);
 		load_step_thread = pthread_self();
 		load_step_thread_known = !what;
 		return;
 	}
 	if (load_step_first)
 	{
-		platform_log("h2 load: %s %.0f ms (%.1f s in)", what, (now - load_step_last) / 1000.0, (now - load_step_first) / 1e6);
+		unsigned long io[5];
+		char reads[128];
+
+		/* (the step's reads of the maps and textures.dat and its chunks
+		inflated, every thread's: the card's share of the step) */
+		h2_cache_io_counts(&io[0], &io[1], &io[2], &io[3], &io[4]);
+		reads[0] = 0;
+		if (io[0] != load_step_io[0] || io[3] != load_step_io[3])
+			snprintf(reads, sizeof(reads), "; reads %lu (%lu KB, %lu ms), inflates %lu (%lu ms)", io[0] - load_step_io[0],
+				(io[1] - load_step_io[1]) >> 10, (io[2] - load_step_io[2]) / 1000, io[3] - load_step_io[3], (io[4] - load_step_io[4]) / 1000);
+		memcpy(load_step_io, io, sizeof(io));
+		platform_log("h2 load: %s %.0f ms (%.1f s in%s)", what, (now - load_step_last) / 1000.0, (now - load_step_first) / 1e6, reads);
 		load_gap_note(what, now);
 	}
 	game_loading_screen_h2_wait();
