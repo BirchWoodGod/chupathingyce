@@ -396,6 +396,10 @@ void platform_log(const char *format, ...);
 #include "models/model_definitions.h"
 #include "objects/object_definitions.h"
 #include "objects/damage.h"
+#include "game/game_globals.h"
+#include "objects/damage_effect_definitions.h"
+#include "effects/effect_definitions.h"
+#include "items/projectile_definitions.h"
 #include "items/projectiles.h"
 #include "physics/breakable_surfaces.h"
 #include "physics/collision_model_definitions.h"
@@ -7313,6 +7317,162 @@ static void main_test_commands_update(
 			else
 				platform_log("weapons: no player unit");
 		}
+		/* "@blast name d1 [d2 ...]": the first damage effect whose name has
+		`name` ('+' a space) in it, an area damage set off that far (world
+		units, level with the unit's bounding centre, in front of it) from the
+		@biped test biped if there is one, else the first local player's unit;
+		each blast's shield and body taken logged (hit points), the target
+		whole again after each (the weapons and damage audit's measure) */
+		else if (!strncmp(commands[index].command, "@blast ", 7))
+		{
+			char name[64], *plus;
+			char const *at;
+			long definition_index = NONE, tag_index, target = NONE, parts[8], part_count = 0, k;
+			int used = 0;
+			struct tag_iterator tags;
+
+			if (sscanf(commands[index].command + 7, "%63s%n", name, &used) == 1)
+			{
+				for (plus = name; *plus; plus++)
+				{
+					if (*plus == '+')
+						*plus = ' ';
+				}
+				/* ("proj:name": each damage part of that projectile's
+				detonation effect, as its detonation sets them off) */
+				if (!strncmp(name, "proj:", 5))
+				{
+					tag_iterator_new(&tags, 'proj');
+					while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+					{
+						if (strstr(tag_get_name(tag_index), name + 5))
+						{
+							struct projectile_definition const *projectile = (struct projectile_definition const *)tag_get('proj', tag_index);
+							long effect_index = projectile->projectile.effect.index, e, p;
+
+							definition_index = tag_index;
+							if (effect_index != NONE)
+							{
+								struct effect_definition const *effect = (struct effect_definition const *)tag_get('effe', effect_index);
+
+								for (e = 0; e < effect->events.count; e++)
+								{
+									struct effect_event_definition const *event = TAG_BLOCK_GET_ELEMENT(&effect->events, e, struct effect_event_definition);
+
+									for (p = 0; p < event->parts.count && part_count < 8; p++)
+									{
+										struct effect_part_definition const *part = TAG_BLOCK_GET_ELEMENT(&event->parts, p, struct effect_part_definition);
+
+										if (part->reference.group_tag == 'jpt!' && part->reference.index != NONE)
+											parts[part_count++] = part->reference.index;
+									}
+								}
+							}
+							platform_log("test command: @blast %s: %ld damage parts", tag_get_name(tag_index), part_count);
+						}
+					}
+				}
+				else
+				{
+					tag_iterator_new(&tags, 'jpt!');
+					while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+					{
+						if (strstr(tag_get_name(tag_index), name))
+							definition_index = tag_index;
+					}
+					if (definition_index != NONE)
+						parts[part_count++] = definition_index;
+				}
+			}
+			if (main_test_biped != NONE && object_try_and_get_and_verify_type(main_test_biped, _object_mask_biped))
+				target = main_test_biped;
+			else if (local_player_get_player_index(0) != NONE)
+				target = player_get(local_player_get_player_index(0))->unit_index;
+			/* (HALO_TEST_BLAST_TARGET=name: the living biped whose tag's name
+			has it nearest the first local player's unit instead) */
+			if (getenv("HALO_TEST_BLAST_TARGET") && target != NONE)
+			{
+				struct object_iterator iterator;
+				struct object_datum *candidate;
+				real_point3d from = object_get(target)->object.position;
+				real best = 1e30f;
+				long viewer = target;
+
+				target = NONE;
+				object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
+				while ((candidate = object_iterator_next(&iterator)) != NULL)
+				{
+					real d = distance_squared3d(&from, &candidate->object.position);
+
+					if (iterator.index != viewer && candidate->object.body_vitality > 0.0f &&
+						strstr(tag_get_name(candidate->definition_index), getenv("HALO_TEST_BLAST_TARGET")) && d < best)
+					{
+						best = d;
+						target = iterator.index;
+					}
+				}
+			}
+			if (definition_index == NONE || target == NONE)
+				platform_log("test command: @blast: no damage effect %s or no target", name);
+			for (k = 0; k < part_count && target != NONE; k++)
+			{
+				struct damage_effect_definition const *effect = (struct damage_effect_definition const *)tag_get('jpt!', parts[k]);
+
+				platform_log("test command: @blast %s: radius %.2f..%.2f, damage %.1f / %.1f..%.1f, flags %08lx/%08lx, acceleration %.2f",
+					tag_get_name(parts[k]), effect->falloff_radius, effect->cutoff_radius, effect->damage.damage_minimum,
+					effect->damage.damage_lower_bound, effect->damage.damage_upper_bound, (unsigned long)effect->flags,
+					(unsigned long)effect->damage.flags, effect->damage.instantaneous_acceleration);
+			}
+			for (at = commands[index].command + 7 + used; definition_index != NONE && target != NONE && *at;)
+			{
+				struct damage_data damage;
+				struct object_datum *object = object_get(target);
+				real distance, shield_before, body_before, maximum_shield, maximum_body;
+				int length = 0;
+
+				if (sscanf(at, "%f%n", &distance, &length) != 1)
+					break;
+				at += length;
+				object->object.body_vitality = 1.0f;
+				object->object.shield_vitality = 1.0f;
+				maximum_shield = object->object.maximum_shield_vitality;
+				maximum_body = object->object.maximum_body_vitality;
+				shield_before = object->object.shield_vitality * maximum_shield;
+				body_before = object->object.body_vitality * maximum_body;
+				for (k = 0; k < part_count; k++)
+				{
+					damage_data_new(&damage, parts[k]);
+					/* (HALO_TEST_BLAST_OWNER=1: the first local player's unit set it off) */
+					if (getenv("HALO_TEST_BLAST_OWNER") && local_player_get_player_index(0) != NONE &&
+						player_get(local_player_get_player_index(0))->unit_index != NONE)
+					{
+						long owner = player_get(local_player_get_player_index(0))->unit_index;
+
+						damage.owner_object_index = owner;
+						damage.owner_player_index = local_player_get_player_index(0);
+						damage.owner_team_index = object_get(owner)->object.owner_team_index;
+					}
+					damage.epicenter = object->object.bounding_sphere_center;
+					damage.epicenter.x += distance * object->object.forward.i;
+					damage.epicenter.y += distance * object->object.forward.j;
+					damage.origin = damage.epicenter;
+					scenario_location_from_point(&damage.location, &damage.epicenter);
+					area_of_effect_cause_damage(&damage, NONE);
+				}
+				object = object_get(target);
+				platform_log("test command: @blast velocity %.3f %.3f %.3f (%.3f wu/tick)", object->object.translational_velocity.i,
+					object->object.translational_velocity.j, object->object.translational_velocity.k,
+					magnitude3d(&object->object.translational_velocity));
+				platform_log("test command: @blast %s at %.2f from %08lx (%s): shield %.1f -> %.1f (took %.1f of %.1f), body %.1f -> %.1f (took %.1f of %.1f)",
+					tag_get_name(definition_index), distance, (unsigned long)target, tag_get_name(object->definition_index),
+					shield_before, object->object.shield_vitality * maximum_shield,
+					shield_before - object->object.shield_vitality * maximum_shield, maximum_shield,
+					body_before, object->object.body_vitality * maximum_body,
+					body_before - object->object.body_vitality * maximum_body, maximum_body);
+				object->object.body_vitality = 1.0f;
+				object->object.shield_vitality = 1.0f;
+			}
+		}
 		else if (!strncmp(commands[index].command, "@pain ", 6) || !strcmp(commands[index].command, "@vitals"))
 		{
 			boolean vitals = commands[index].command[1] == 'v';
@@ -7463,6 +7623,16 @@ static void main_test_commands_update(
 					object->object.forward.i, object->object.forward.j, object->object.forward.k,
 					object->object.body_vitality, object->object.maximum_body_vitality, object->object.shield_vitality,
 					(unsigned)object->object.damage_flags);
+				{
+					extern real game_difficulty_get_team_value(short value_type, short team_index);
+
+					/* (the difficulty's scale of its vitality, as damage.c reads it,
+					and the team's value from the table) */
+					platform_log("test command:   maximum body %.2f shield %.2f as hit (difficulty %d: the team's vitality scale %.2f, shield %.2f)",
+						object_get_maximum_body_vitality(iterator.index, FALSE), object_get_maximum_shield_vitality(iterator.index, FALSE),
+						(int)game_difficulty_level_get(), game_difficulty_get_team_value(1, object->object.owner_team_index),
+						game_difficulty_get_team_value(2, object->object.owner_team_index));
+				}
 				{
 					struct object_definition *definition = object_definition_get(object->definition_index);
 

@@ -4137,6 +4137,10 @@ H2_ALIGN static void h2w_barrel_rules_read(struct h2_cache *cache, struct h2w_we
 	w->dual_error_angle[0] = h2w_read_real(cache, block + 0x5C);
 	w->dual_error_angle[1] = h2w_read_real(cache, block + 0x60);
 	w->dual_damage_scale = h2w_read_real(cache, block + 0x64);
+	if (getenv("HALO_H2_DUAL_LOG"))
+		fprintf(stderr, "h2 weapons: barrel %08lx: dual error %.4f..%.4f (minimum %.4f), single %.4f..%.4f (minimum %.4f)\n", block,
+			w->dual_error_angle[0], w->dual_error_angle[1], w->dual_error_minimum, h2w_read_real(cache, block + 0x74),
+			h2w_read_real(cache, block + 0x78), h2w_read_real(cache, block + 0x70));
 	w->recoil_angle[0] = h2w_read_real(cache, block + 0xB0);
 	w->recoil_angle[1] = h2w_read_real(cache, block + 0xB4);
 	w->recoil_times[0] = h2w_read_real(cache, block + 0xB8);

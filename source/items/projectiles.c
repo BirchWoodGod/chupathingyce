@@ -167,6 +167,11 @@ enum projectile_datum_flags
 	_projectile_counting_down_bit = 5,
 	_projectile_already_super_exploded_bit = 6,
 	_projectile_will_super_explode_bit = 7,
+#ifdef HALO_LINUX
+	/* port: a Halo 2 needle a super-combine took: it detonates as nothing
+	(halo2-decompiled projectiles.cpp function_fc330 0xfc330: flag 12) */
+	_projectile_super_combine_consumed_bit = 8,
+#endif
 	NUMBER_OF_PROJECTILE_DATUM_FLAGS,
 };
 
@@ -1546,6 +1551,13 @@ static void projectile_detonate(
 	projectile = projectile_runtime_get(projectile_index);
 	definition = projectile_definition_get(projectile->definition_index);
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 needle a super-combine took has detonated already: no
+	effect, no damage; it goes (halo2-decompiled projectiles.cpp
+	function_fc330 0xfc330, its first test) */
+	if (TEST_FLAG(projectile->projectile.flags, _projectile_super_combine_consumed_bit))
+		return;
+#endif
 	if (projectile_grenade_log > 0 && definition->projectile.timer_upper_bound > 0.0f)
 		platform_log("grenade: detonates, %s projectile %ld tick %ld pos %.3f %.3f %.3f%s", tag_get_name(projectile->definition_index), projectile_index, (long)game_time_get(),
 			projectile->object.position.x, projectile->object.position.y, projectile->object.position.z,
@@ -1613,6 +1625,17 @@ static void projectile_detonate(
 				}
 			}
 
+#ifdef HALO_LINUX
+			/* port: a Halo 2 super-combine (halo2-decompiled projectiles.cpp
+			function_fc330 0xfc330): the needles it takes (the last of the
+			parent's, its count) are detonated with it - none goes off on its
+			own after - and its explosion is at their middle; the ones past
+			its count keep their timers, each cut to a random part. Halo CE's
+			is the reverse: those it takes go off on random timers after, the
+			others at once */
+			real_point3d h2_center = { 0.0f, 0.0f, 0.0f };
+#endif
+
 			for (child_index = parent->object.first_child_object_index;
 				child_index != NONE;
 				child_index = child->object.next_object_index)
@@ -1623,6 +1646,32 @@ static void projectile_detonate(
 				{
 					struct projectile_runtime_datum *child_projectile = projectile_runtime_get(child_index);
 
+#ifdef HALO_LINUX
+					if (h2_port)
+					{
+						if (combining_projectile_count <= projectile_maximum_combining(definition))
+						{
+							real_point3d child_origin;
+
+							SET_FLAG(child_projectile->projectile.flags, _projectile_already_super_exploded_bit, TRUE);
+							if (child_index != projectile_index)
+								SET_FLAG(child_projectile->projectile.flags, _projectile_super_combine_consumed_bit, TRUE);
+							child_projectile->projectile.detonation_timer = 0.0f;
+							child_projectile->projectile.arming_time = 0.0f;
+							object_get_origin(child_index, &child_origin);
+							h2_center.x += child_origin.x;
+							h2_center.y += child_origin.y;
+							h2_center.z += child_origin.z;
+						}
+						else
+						{
+							child_projectile->projectile.detonation_timer *= real_random();
+							child_projectile->projectile.arming_time *= real_random();
+						}
+						combining_projectile_count--;
+						continue;
+					}
+#endif
 					if (combining_projectile_count <= projectile_maximum_combining(definition))
 					{
 						SET_FLAG(child_projectile->projectile.flags, _projectile_already_super_exploded_bit, TRUE);
@@ -1640,6 +1689,16 @@ static void projectile_detonate(
 
 			effect_definition_index = definition->projectile.super_detonation.index;
 			object_get_origin(projectile->object.parent_object_index, &parent_origin);
+#ifdef HALO_LINUX
+			if (h2_port)
+			{
+				real inverse = 1.0f / (real)projectile_maximum_combining(definition);
+
+				parent_origin.x = h2_center.x * inverse;
+				parent_origin.y = h2_center.y * inverse;
+				parent_origin.z = h2_center.z * inverse;
+			}
+#endif
 			object_detach(projectile_index);
 			known_good_point = projectile->object.position;
 			object_translate(projectile_index, &parent_origin, NULL);

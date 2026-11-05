@@ -503,7 +503,14 @@ real object_get_maximum_body_vitality(
 	struct object_datum *object = object_get(object_index);
 	real result = object->object.maximum_body_vitality;
 
-	if (!ignore_difficulty)
+	if (!ignore_difficulty
+#ifdef HALO_LINUX
+		/* port: on a Halo 2 level a unit's alone (halo2-decompiled damage.cpp
+		function_d5d20 0xd5d20: object types biped and vehicle, mask 3);
+		crates, barrels and scenery keep their vitality on every difficulty */
+		&& (!h2_damage_rules() || TEST_FLAG(_object_mask_unit, object->object.type))
+#endif
+		)
 		result *= game_difficulty_get_team_value(1, object->object.owner_team_index);
 #ifdef HALO_LINUX
 	result *= h2_skulls_vitality_scale(object_index);
@@ -519,7 +526,14 @@ real object_get_maximum_shield_vitality(
 	struct object_datum *object = object_get(object_index);
 	real result = object->object.maximum_shield_vitality;
 
-	if (!ignore_difficulty)
+	if (!ignore_difficulty
+#ifdef HALO_LINUX
+		/* port: on a Halo 2 level a unit's alone (halo2-decompiled damage.cpp
+		function_d5d80 0xd5d80: object types biped and vehicle, mask 3);
+		crates, barrels and scenery keep their vitality on every difficulty */
+		&& (!h2_damage_rules() || TEST_FLAG(_object_mask_unit, object->object.type))
+#endif
+		)
 		result *= game_difficulty_get_team_value(2, object->object.owner_team_index);
 #ifdef HALO_LINUX
 	result *= h2_skulls_vitality_scale(object_index);
@@ -996,7 +1010,15 @@ static void object_damage_shield(
 					_object_being_damaged_by_friendly_bit) &&
 				TEST_FLAG(
 					*being_damaged_flags,
-					_object_being_damaged_multiplied_by_difficulty_bit))
+					_object_being_damaged_multiplied_by_difficulty_bit)
+#ifdef HALO_LINUX
+				/* port: not on a Halo 2 level: its shield damage keeps the
+				enemy-damage difficulty scale on a friend too (halo2-decompiled
+				damage.cpp function_d9110 0xd9110 has no friend case; the scale
+				is function_d9b60 0xd9b60's, by the owner's team alone) */
+				&& !h2_damage_rules()
+#endif
+				)
 			{
 				real difficulty =
 					game_difficulty_get_value(_game_difficulty_value_enemy_damage);
@@ -1209,6 +1231,11 @@ static void object_damage_aftermath(
 			real_vector3d impulse, lifted, thrown;
 
 			scale_vector3d(&direction, scale / TICKS_PER_SECOND, &impulse);
+			/* (Halo 2's Sputnik skull, in a campaign: the lifted and thrown
+			pushes times 3, the plain one not - halo2-decompiled damage.cpp
+			0xd9640, g_4f55e6) */
+			if (h2_skull_on(_h2_skull_sputnik))
+				scale *= 3.f;
 			direction.k += 0.15f;
 			normalize3d(&direction);
 			scale_vector3d(&direction, scale / TICKS_PER_SECOND, &lifted);
@@ -1442,7 +1469,15 @@ static void object_damage_body(
 		inverse_maximum_body_vitality = 0.f;
 
 	actual_damage = damage_amount;
-	if (TEST_FLAG(*being_damaged_flags, _object_being_damaged_by_friendly_bit))
+	if (TEST_FLAG(*being_damaged_flags, _object_being_damaged_by_friendly_bit)
+#ifdef HALO_LINUX
+		/* port: not on a Halo 2 level: a friend's hit is not reduced by the
+		friendly damage resistance nor has the difficulty scale taken back
+		out (halo2-decompiled damage.cpp function_d8cb0 0xd8cb0: no friend
+		case; Halo 2 has no friendly damage resistance) */
+		&& !h2_damage_rules()
+#endif
+		)
 	{
 		actual_damage = (1.f - damage_resistance->friendly_damage_resistance)*damage_amount;
 		if (TEST_FLAG(*being_damaged_flags, _object_being_damaged_multiplied_by_difficulty_bit))
