@@ -239,6 +239,13 @@ void *h2_cache_texture_read_window(
 	unsigned long size,
 	struct h2_cache_texture_options const *options,
 	unsigned long *out_size);
+/* (a direct level made without its checks) a textures.dat entry's bytes
+once inflated, its last chunk alone inflated to count them */
+boolean h2_cache_texture_inflated_size(
+	struct h2_cache *cache,
+	unsigned long reference,
+	unsigned long size,
+	unsigned long *inflated);
 /* (h2_cache_texture_read_window's pixels let go) */
 void h2_cache_texture_free(
 	struct h2_cache *cache,

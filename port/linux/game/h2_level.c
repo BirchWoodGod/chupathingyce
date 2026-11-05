@@ -653,6 +653,11 @@ struct build
 	unsigned long sidecar_recipe_flags;
 	long sidecar_direct_refused;
 	boolean derived_sidecar;
+	/* (a direct level made without its checks - every load's, the compare
+	tools prove the make: no remake-and-compare of a derived bitmap, no sums
+	of the pixels; HALO_H2_DAT_VERIFY=1 or HALO_H2_DIRECT_CHECK=1 brings both
+	back) */
+	boolean direct_unverified;
 	struct h2_level_build_result *result;
 	/* (the BSP's breakable panes: breakables_read) */
 	unsigned long breakables_sbsp;
@@ -4697,6 +4702,14 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 				}
 				swizzle_into(swizzled, sky, AZ, EL, 4);
 				*reflection = bitmap_made(build, "h2\\bitmaps\\water sky", AZ, EL, 11, 0, 0, swizzled, (unsigned long)AZ * EL * 4);
+				/* (baked from the level's sky, which its shader's recipe alone
+				does not see: never made again at load - kept in the level, so a
+				direct level made without its checks has it right) */
+				if (*reflection != NONE)
+				{
+					memset(&build->bitmaps[*reflection].recipe, 0, sizeof(build->bitmaps[*reflection].recipe));
+					build->bitmaps[*reflection].recipe_shader_plus1 = 0;
+				}
 				swizzled = NULL;
 				build->water_sky_equirect = *reflection != NONE;
 			}
@@ -16305,6 +16318,7 @@ struct derived_list
 	unsigned long params_bytes, bytes;
 	long derived, refused;
 	unsigned long check_us;
+	unsigned long tail_us;             /* (the smallest levels' makes alone, to size them) */
 };
 
 /* a made bitmap left out of the level if making it again alone gives these
@@ -16317,8 +16331,9 @@ H2_ALIGN static int derived_record(struct build *build, struct derived_list *dl,
 	unsigned long long checked = vita_host_time_us();
 	unsigned char *again = NULL;
 	unsigned long again_size = 0;
-	boolean same = derived_make(build->cache, flags, recipe, path, &again, &again_size) && again_size == size &&
-		!memcmp(again, pixels, size);
+	/* (a direct level's: taken as made alike unless verifying) */
+	boolean same = build->direct_unverified || (derived_make(build->cache, flags, recipe, path, &again, &again_size) &&
+		again_size == size && !memcmp(again, pixels, size));
 	struct dat_record *r = dl->records;
 	unsigned long path_bytes = (unsigned long)strlen(path) + 1;
 	unsigned long params_bytes = (H2_TEXTURE_SOURCE_DERIVED_PATH + path_bytes + 3) & ~3UL;
@@ -16360,6 +16375,8 @@ H2_ALIGN static int derived_record(struct build *build, struct derived_list *dl,
 	r->skip = 0;
 	r->kept = size;
 	r->offset = dl->next;
+	r->sum = 0;
+	if (!build->direct_unverified)
 	{
 		unsigned long sum = 2166136261UL;
 
@@ -17962,6 +17979,78 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 	return TRUE;
 }
 
+/* (feat/h2-level-at-load: a direct level made without its checks) a plain
+textures.dat DXT bitmap - one bitmap_pixels_made leaves as textures.dat has
+it, dat_straight - described as bitmap_pixels_made would leave it, with no
+inflate: its bytes once inflated from the entry's head and its last chunk
+alone (h2_cache_texture_inflated_size), then bitmap_pixels_made's own
+arithmetic - the levels over the limit passed over before the read and after
+it, the mip chain that fits - on them. b as bitmap_pixels_made leaves it,
+*bytes its pixels' bytes; FALSE for any other bitmap (read as before).
+HALO_H2_DAT_VERIFY=1 reads them all and checks each prediction */
+H2_ALIGN static boolean dat_plain_predict(struct build *build, struct bitmap *b, unsigned long limit, unsigned long *bytes)
+{
+	struct h2_cache_texture_options options;
+	struct bitmap c = *b;
+	boolean reduced = FALSE;
+	unsigned long total = 0, got, skip = 0, at = 0, lw, lh;
+	long levels = 0;
+
+	*bytes = 0;
+	if (!h2_cache_is_mcc(build->cache) || b->type == 2 || b->format < 14 || b->format > 16 || b->tile_u > 1 ||
+		b->colour_scale > 0.0f || (b->neutral && getenv("HALO_H2_DETAIL_NEUTRAL")) || (b->alpha_scale > 0.0f && b->format == 16) ||
+		(b->tint && b->format == 16) || getenv("HALO_H2_FORCE_ALPHA") || getenv("HALO_H2_NO_MIPS") || getenv("HALO_H2_NO_PRESKIP"))
+	{
+		return FALSE;
+	}
+	memset(&options, 0, sizeof(options));
+	bitmap_limit_dimensions(build, &c, limit, &options, &reduced);
+	if (reduced || !h2_cache_texture_inflated_size(build->cache, c.reference, c.size, &total) || total <= options.skip)
+		return FALSE;
+	got = total - options.skip;
+	/* (the levels over the limit the entry still holds: passed over) */
+	while ((c.width > limit || c.height > limit) && c.width > 4 && c.height > 4)
+	{
+		unsigned long w = c.width, h = c.height;
+		unsigned long n = c.format == 14 ? ((w + 3) / 4) * ((h + 3) / 4) * 8 : ((w + 3) / 4) * ((h + 3) / 4) * 16;
+
+		if (skip + n >= got)
+			break;
+		skip += n;
+		c.width = (unsigned short)(w / 2);
+		c.height = (unsigned short)(h / 2);
+	}
+	got -= skip;
+	/* (the mip chain that fits) */
+	lw = c.width;
+	lh = c.height;
+	for (;;)
+	{
+		unsigned long n = c.format == 14 ? ((lw + 3) / 4) * ((lh + 3) / 4) * 8 : ((lw + 3) / 4) * ((lh + 3) / 4) * 16;
+
+		if (at + n > got)
+			break;
+		at += n;
+		levels++;
+		if (lw == 1 && lh == 1)
+			break;
+		lw = lw > 1 ? lw / 2 : 1;
+		lh = lh > 1 ? lh / 2 : 1;
+	}
+	if (levels > 0)
+	{
+		got = at;
+		c.mipmaps = (unsigned short)(levels - 1);
+	}
+	else
+		c.mipmaps = 0;
+	c.dat_skip = options.skip + skip;
+	c.dat_straight = TRUE;
+	*b = c;
+	*bytes = got;
+	return TRUE;
+}
+
 /* ---------- private code: the PC tier's sidecar (h2_texture_sidecar.h) */
 
 H2_ALIGN static void sidecar_write(struct build *build, void const *bytes, unsigned long size)
@@ -19045,6 +19134,7 @@ H2_ALIGN static boolean level_make(
 	from there at load - their record, h2_texture_source.h) */
 	struct derived_list dl = { NULL, 0, H2_TEXTURE_SOURCE_OFFSET_BASE, NULL, 0, 0, 0, 0, 0 };
 	unsigned long dat_bytes = 0, dat_table_offset = 0;
+	long dat_predicted = 0, dat_mispredicted = 0;   /* (dat_plain_predict's: recorded unread / checked against a read) */
 	boolean textures_from_dat = FALSE;
 	/* (HALO_H2_DERIVED_AT_LOAD=1: a shader's derived bitmaps made again at
 	load from the map, not written - their parameters after the record's
@@ -19239,8 +19329,17 @@ H2_ALIGN static boolean level_make(
 	}
 	if (sink->kind == _level_sink_file)
 		sidecar_begin(build, output_path);
+	/* (a direct level: no checks at every load unless verifying) */
+	if (sink->kind == _level_sink_direct)
+	{
+		char const *verify = getenv("HALO_H2_DAT_VERIFY"), *check = getenv("HALO_H2_DIRECT_CHECK");
+
+		build->direct_unverified = !(verify && atoi(verify) != 0) && !(check && !strcmp(check, "1"));
+	}
 	/* (a direct level on the PC tier: its sidecar's entries in memory, their
 	pixels the texture source's, made again at full size on demand) */
+	if (sink->kind == _level_sink_file)
+		;
 	else if (h2_texture_sidecar_enabled() && h2_cache_is_mcc(build->cache))
 	{
 		build->sidecar_direct = &dl;
@@ -19463,10 +19562,33 @@ H2_ALIGN static boolean level_make(
 			unsigned long limit = h2_level_texture_limit(build);
 			struct bitmap original = *b;
 
-			if (!bitmap_pixels(build, b, limit, &p, &got))
+			/* (a direct level made without its checks: a plain textures.dat
+			bitmap recorded by its size, not read - dat_plain_predict; with
+			HALO_H2_DAT_VERIFY=1 read, and the prediction checked against it) */
+			p = NULL;
+			if (textures_from_dat && build->direct_unverified && dat_plain_predict(build, b, limit, &got))
+				dat_predicted++;
+			else if (!bitmap_pixels(build, b, limit, &p, &got))
 			{
 				build_fail(build, "a bitmap's pixels cannot be read");
 				goto done;
+			}
+			else if (textures_from_dat && sink->kind == _level_sink_direct && !build->direct_unverified)
+			{
+				struct bitmap c = original;
+				unsigned long c_got = 0;
+				boolean predicted = dat_plain_predict(build, &c, limit, &c_got);
+
+				if (predicted != (b->dat_straight && got) || (predicted && (c_got != got || c.width != b->width ||
+					c.height != b->height || c.mipmaps != b->mipmaps || c.dat_skip != b->dat_skip)))
+				{
+					if (dat_mispredicted++ < 10)
+						platform_log("h2 level: %s: textures.dat size predicted %s %lu %ux%u levels %u skip %lu, read %s %lu %ux%u levels %u "
+							"skip %lu - MISPREDICTED", b->path, predicted ? "plain" : "not plain", c_got, c.width, c.height, c.mipmaps + 1,
+							c.dat_skip, b->dat_straight ? "plain" : "not plain", got, b->width, b->height, b->mipmaps + 1, b->dat_skip);
+				}
+				else if (predicted)
+					dat_predicted++;
 			}
 			sidecar_add(build, &original, limit);
 			/* (left in textures.dat, as it is there: its pixels offset a
@@ -19494,6 +19616,8 @@ H2_ALIGN static boolean level_make(
 				r->skip = b->dat_skip;
 				r->kept = got;
 				r->offset = dl.next;
+				r->sum = 0;
+				if (!build->direct_unverified)
 				{
 					unsigned long k, sum = 2166136261UL;
 
@@ -19505,7 +19629,8 @@ H2_ALIGN static boolean level_make(
 				dat_bytes += got;
 				b->size = got;
 				b->file_offset = r->offset;
-				window_free(p, 0);
+				if (p)
+					window_free(p, 0);
 				continue;
 			}
 			/* (one not as textures.dat has it - converted, reduced, a cube,
@@ -19533,8 +19658,13 @@ H2_ALIGN static boolean level_make(
 					unsigned char *again = NULL;
 					unsigned long again_size = 0;
 
+					unsigned long long tail_started = vita_host_time_us();
+					boolean tail_made;
+
 					small.args[9] = (small.args[9] & 0xFFFFUL) | ((unsigned long)H2_TEXTURE_SOURCE_TAIL_PIXELS << 16);
-					if (derived_make(build->cache, 0, &small, b->path, &again, &again_size) && again_size && again_size < got &&
+					tail_made = derived_make(build->cache, 0, &small, b->path, &again, &again_size);
+					dl.tail_us += (unsigned long)(vita_host_time_us() - tail_started);
+					if (tail_made && again_size && again_size < got &&
 						again_size <= 0xFFFF && !memcmp(again, p + got - again_size, again_size))
 					{
 						unsigned long k2;
@@ -22922,8 +23052,13 @@ for their entries) */
 			stream->failed = TRUE;
 		}
 		if (dl.derived || dl.refused)
-			platform_log("h2 level: %ld derived bitmaps (%lu KB) made again from the map at load, not written (checked in %lu ms); "
-				"%ld not made alike, kept", dl.derived, dl.bytes / 1024, dl.check_us / 1000, dl.refused);
+			platform_log("h2 level: %ld derived bitmaps (%lu KB) made again from the map at load, not written (checked in %lu ms; "
+				"their smallest levels made alone in %lu ms); %ld not made alike, kept", dl.derived, dl.bytes / 1024, dl.check_us / 1000,
+				dl.tail_us / 1000, dl.refused);
+		if (sink->kind == _level_sink_direct)
+			platform_log("h2 level: textures.dat sizes %s: %ld predicted%s, %ld mispredicted", build->direct_unverified ?
+				"from the entries' heads (not read)" : "read and checked against their prediction", dat_predicted,
+				build->direct_unverified ? "" : " alike", dat_mispredicted);
 		platform_log("h2 level: %ld bitmaps (%lu KB) left in textures.dat, read from there at load", dl.count - dl.derived,
 			dat_bytes / 1024);
 	}

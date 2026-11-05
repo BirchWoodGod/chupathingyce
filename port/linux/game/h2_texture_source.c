@@ -667,8 +667,10 @@ static unsigned char *derived_make(struct dat_entry const *e, struct h2_cache *c
 
 	if (!cache)
 		return NULL;
+	/* (a record with no sum - a direct level made without its checks,
+	h2_level.c's direct_unverified - is taken by its size alone) */
 	if (!h2_level_derived_pixels(cache, h2_texture_source.params + e->reference, e->bytes, 0, &pixels, &size) ||
-		size != e->kept || pixels_sum(pixels, size) != e->sum)
+		size != e->kept || (e->sum && pixels_sum(pixels, size) != e->sum))
 	{
 		if (h2_texture_source.derived_failed < 20)
 			platform_log("h2 textures: derived %s not made (%lu bytes of %lu%s; the map %s)", derived_path(e), size, e->kept,
