@@ -540,6 +540,7 @@ static boolean direct_slots[NUMBER_OF_CACHED_MAP_FILES];
 boolean h2_level_direct_header(char const *name, void *header);
 boolean h2_level_direct_read(unsigned long offset, unsigned long size, void *buffer);
 void h2_level_direct_unload(void);
+void h2_level_direct_unload_named(char const *name);
 
 enum
 {
@@ -568,11 +569,14 @@ static void in_place_detach(
 {
 	struct cached_map_file *map_file = cached_map_file_get(map_file_index);
 
-	/* (a direct level's slot: its header forgotten, the level let go) */
+	/* (a direct level's slot: its header forgotten, the level let go - that
+	level's only: a slot of the level before, detached as a third is
+	precached, let go the one prepared then, which loaded as a plain map
+	file: 03a -> 03b -> 04a, "isn't an Xbox map this game can load") */
 	if (direct_slots[map_file_index])
 	{
 		direct_slots[map_file_index] = FALSE;
-		h2_level_direct_unload();
+		h2_level_direct_unload_named(map_file->header.name);
 		memset(&map_file->header, 0, sizeof(struct cache_file_header));
 	}
 	if (!in_place_slots[map_file_index].attached)

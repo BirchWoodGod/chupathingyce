@@ -342,6 +342,9 @@ the file waits for the write too. Without the memory for the copy, the
 file is written and read as on the Xbox. */
 #include <pthread.h>
 #include "halo_cond.h"
+#ifdef HALO_GXM_NULL
+#include <sys/mman.h>
+#endif
 #include <stdlib.h>
 #ifdef HALO_VITA
 #include <psp2/kernel/sysmem.h>
@@ -562,6 +565,16 @@ static boolean game_state_writer_ready(
 			base = NULL;
 		game_state_writer.snapshot = base;
 		game_state_writer.snapshot_block = block;
+	}
+#elif defined(HALO_GXM_NULL)
+	/* (the Vita's harness: a block of its own, as the Vita's memory block is
+	- not the C heap, which HALO_HEAP_LIMIT_KB caps as the Vita's 48 MB;
+	its 16 MB there read as a leak of every campaign level) */
+	{
+		void *base = mmap(NULL, (size_t)xbox_game_state_globals.buffer_size, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+		game_state_writer.snapshot = base != MAP_FAILED ? base : NULL;
 	}
 #else
 	game_state_writer.snapshot = malloc(xbox_game_state_globals.buffer_size);
