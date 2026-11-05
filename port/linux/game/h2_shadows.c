@@ -139,19 +139,6 @@ static void h2_shadows_find_sun(
 	}
 }
 
-static unsigned long read_word(unsigned char const *p)
-{
-	return (unsigned long)p[0] | (unsigned long)p[1] << 8 | (unsigned long)p[2] << 16 | (unsigned long)p[3] << 24;
-}
-
-static void write_word(unsigned char *p, unsigned long value)
-{
-	p[0] = (unsigned char)value;
-	p[1] = (unsigned char)(value >> 8);
-	p[2] = (unsigned char)(value >> 16);
-	p[3] = (unsigned char)(value >> 24);
-}
-
 /* whether the level loaded is the one whose sun was resolved */
 static boolean h2_shadows_level_is_resolved(
 	void)
@@ -208,69 +195,39 @@ void h2_shadows_level_resolved(
 	char const *name,
 	char const *level_path)
 {
-	unsigned char words[12];
-	boolean known = FALSE;
+	char why[128];
+	struct h2_cache *cache;
 	float yaw = 0.0f, pitch = 0.0f;
-	FILE *file;
 
+	/* (piece E, DESIGN.md: the sun from the MCC map alone, never from a
+	level file's header - a level with no file, HALO_H2_DIRECT, passes no
+	path and got no sun at all: its objects' shadows and the sea's glitter
+	went, the main menu's scene drawn a little unlike the made level's. One
+	way for both: level_path is not read) */
+	(void)level_path;
 	snprintf(h2_shadows_globals.level_name, sizeof(h2_shadows_globals.level_name), "%s", name ? name : "");
 	h2_shadows_globals.level_sun_found = FALSE;
 	h2_shadows_globals.structure = NULL;
-	if (!name || !level_path)
+	if (!name || !maps_directory)
 		return;
-	file = fopen(level_path, "rb");
-	if (file)
+	cache = h2_cache_open(maps_directory, name, why, sizeof(why));
+	if (!cache)
 	{
-		if (fseek(file, H2_SHADOWS_HEADER_SUN, SEEK_SET) == 0 && fread(words, 1, sizeof(words), file) == sizeof(words))
-		{
-			if (read_word(words) == 'sun ')
-			{
-				memcpy(&yaw, words + 4, 4);
-				memcpy(&pitch, words + 8, 4);
-				known = h2_shadows_globals.level_sun_found = TRUE;
-			}
-			else if (read_word(words) == 'none')
-			{
-				known = TRUE;
-			}
-		}
-		fclose(file);
+		platform_log("h2 shadows: %s.map cannot be read for its sun: %s", name, why);
+		return;
 	}
-	if (!known && maps_directory)
-	{
-		/* (a level made before its sun was kept: read once from its map,
-		then kept in its header) */
-		char why[128];
-		struct h2_cache *cache = h2_cache_open(maps_directory, name, why, sizeof(why));
-
-		if (cache)
-		{
-			h2_shadows_globals.level_sun_found = h2_shadows_sun_from_cache(cache, &yaw, &pitch);
-			h2_cache_close(cache);
-			write_word(words, h2_shadows_globals.level_sun_found ? 'sun ' : 'none');
-			memcpy(words + 4, &yaw, 4);
-			memcpy(words + 8, &pitch, 4);
-			file = fopen(level_path, "r+b");
-			if (file)
-			{
-				if (fseek(file, H2_SHADOWS_HEADER_SUN, SEEK_SET) == 0)
-					fwrite(words, 1, sizeof(words), file);
-				fclose(file);
-			}
-		}
-		else
-		{
-			platform_log("h2 shadows: %s.map cannot be read for its sun: %s", name, why);
-		}
-	}
+	h2_shadows_globals.level_sun_found = h2_shadows_sun_from_cache(cache, &yaw, &pitch);
+	h2_cache_close(cache);
 	if (h2_shadows_globals.level_sun_found)
 	{
 		h2_shadows_globals.level_sun.i = cosf(pitch) * cosf(yaw);
 		h2_shadows_globals.level_sun.j = cosf(pitch) * sinf(yaw);
 		h2_shadows_globals.level_sun.k = sinf(pitch);
-		platform_log("h2 shadows: %s: the sun at yaw %.1f, pitch %.1f (its sky's light)", name,
+		platform_log("h2 shadows: %s: the sun at yaw %.1f, pitch %.1f (its sky's light, from its map)", name,
 			yaw * 180.0f / (float)M_PI, pitch * 180.0f / (float)M_PI);
 	}
+	else
+		platform_log("h2 shadows: %s: no sun in its sky", name);
 }
 
 short h2_shadows_tier(

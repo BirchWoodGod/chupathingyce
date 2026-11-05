@@ -77,8 +77,9 @@ enum
 	detail - h2_level.c) */
 };
 
-/* (h2_level.c, as a level's cache file is resolved for loading) the
-level's sun, read from the cache's header (or its map, then kept there) */
+/* (h2_level.c, as a level is resolved for loading - a level file or one with
+none) the level's sun, read from its MCC map's sky (level_path, the level
+file, is not read: a level with no file passes NULL) */
 void h2_shadows_level_resolved(char const *maps_directory, char const *name, char const *level_path);
 
 /* (rasterizer_xbox_shadows.c, full tier) the softening's width, a scale

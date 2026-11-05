@@ -86,6 +86,13 @@ enum
 	a count, then up to H2_LEVEL_PART_SLOTS (part, version) pairs - what each
 	part was made at. Levels made before it have none (zeros): their world's
 	stamp at 0x704 and each part file's own version say */
+	/* (piece G, DESIGN.md) the engine's Halo 2 make version: what the engine
+	makes of a Halo 2 map - at load, or in a level file until the builder goes -
+	as the network identity and compatibility name it (h2_level_network_identity,
+	h2_level_network_compat) in place of the builders' versions, which go with
+	the builder. Bump it when what the make gives a game that plays changes
+	(what two machines in one game must share) */
+	H2_MAKE_VERSION = 1,
 	H2_LEVEL_HEADER_LIBRARY_IDENTITY = 0x738,
 	H2_LEVEL_HEADER_PART_TABLE = 0x740,
 	H2_LEVEL_PART_TABLE_SIGNATURE = 0x74703268,   /* 'h2pt' */
@@ -182,6 +189,12 @@ differ when their levels would */
 unsigned long h2_level_network_identity(
 	char const *maps_directory,
 	char const *name);
+
+/* (map_loaders.c, as any Halo 2 level is resolved) what every Halo 2 level of
+this machine shares, made once per card if missing: the levels folder and the
+emblems' pack (the kit's pack is the level's make's: its recipe is the
+level's; h2_level.c) */
+boolean h2_level_first_start(char const *maps_directory);
 
 /* the cache file made from it, path (path_size bytes) its place: made if it
 is not there or is of another map or builder; FALSE (and why) if it cannot
