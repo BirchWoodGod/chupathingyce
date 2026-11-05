@@ -39,6 +39,9 @@ void halo_sha256_begin(struct halo_sha256_stream *context);
 void halo_sha256_add(struct halo_sha256_stream *context, const void *data, unsigned long size);
 void halo_sha256_end(struct halo_sha256_stream *context, unsigned char *digest);
 
+/* the checks' thread's stack (game_manager_scan) */
+#define GAME_MANAGER_STACK_BYTES (128 * 1024)
+
 /* the maps that are Halo 2's (MCC's), by file name without ".map" */
 static char const *const h2_maps[] =
 {
@@ -654,6 +657,13 @@ void game_manager_scan(void)
 	pthread_mutex_unlock(&manager.lock);
 	pthread_attr_init(&attributes);
 	pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+	/* (its own stack size: on the Vita a thread made with attributes and none
+	set gets the SDK's 4 KiB minimum, not the 256 KB the port gives one made
+	without (vita_stubs.c) - the worker's folder listings and paths take
+	about 12 KB: GAME MANAGER's opening overran it and the game died with no
+	dump of its own, an insider.5 tester's Vita; Vita3K: a read past the
+	stack as the worker returned, PC 0) */
+	pthread_attr_setstacksize(&attributes, GAME_MANAGER_STACK_BYTES);
 	if (pthread_create(&thread, &attributes, worker, NULL) != 0)
 	{
 		pthread_mutex_lock(&manager.lock);
