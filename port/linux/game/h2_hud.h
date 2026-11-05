@@ -241,6 +241,8 @@ see there */
 typedef boolean (*h2_hud_texture_proc)(void *context, char const *path, unsigned short width, unsigned short height,
 	unsigned char const *pixels, unsigned long size);
 void h2_hud_loaded_free(unsigned char *widgets);
+/* (cache_files.c) the level's HUD textures let go as its map unloads */
+void h2_hud_map_unloaded(void);
 boolean h2_hud_make_loaded(char const *map_name, unsigned char **widgets, unsigned long *widgets_size,
 	h2_hud_texture_proc texture, void *context, long *image_count);
 

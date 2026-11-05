@@ -45,6 +45,8 @@ int h2_texture_stream_enabled(void);
 /* a map loaded (cache_files.c, after its tags): a Halo 2 level's large
 textures made base-resident, their bases read; any other map's cleared */
 void h2_texture_stream_map_loaded(char const *map_name);
+/* (cache_files.c) the bases' blocks given back as the map unloads */
+void h2_texture_stream_map_unloaded(void);
 /* the resident base's hardware format of a bitmap the stream holds, NULL for
 any other (xbox_texture_cache.c, before its cache) */
 void *h2_texture_stream_resident(struct bitmap_data *bitmap);

@@ -688,6 +688,17 @@ void scenario_tags_unload(
 		/* (Halo 2 emblems' textures go with the map's texture memory:
 		port/linux/game/h2_emblem.c) */
 		h2_emblem_map_unloaded();
+		/* (a Halo 2 level's HUD and menu textures go with it: the next
+		level's make has their room - port/linux/game/h2_hud.c, h2_menu.c) */
+		{
+			extern void h2_hud_map_unloaded(void);
+			extern void h2_menu_map_unloaded(void);
+			extern void h2_texture_stream_map_unloaded(void);
+
+			h2_hud_map_unloaded();
+			h2_menu_map_unloaded();
+			h2_texture_stream_map_unloaded();
+		}
 		/* (what the players wear: its packs go with the map: player_looks.c) */
 		{
 			extern void player_looks_map_unloaded(void);

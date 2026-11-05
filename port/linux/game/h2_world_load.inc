@@ -1741,9 +1741,28 @@ the next level's read: what it holds in the build's heap - 8-11 MB on
 fresh start's on Vita3K) */
 void h2_world_unloaded(void)
 {
+	long a;
+
 	world_last_free();
 	world_level[0] = 0;
 	world_bsp = -1;
+	/* (the lightmap pages' blocks kept from BSP to BSP within a level, given
+	back with it: the next level's make has their room, as the first level's
+	had - an insider.5 tester's Vita held Turf's ~6 MB of them, and its
+	texture stream's, into Zanzibar's make, which ran the system out of user
+	RAM; the next level's world makes them again) */
+	for (a = 0; a < MAXIMUM_ATLASES; a++)
+	{
+		if (!world_atlas_pool[a])
+			continue;
+		if (platform_is_contiguous(world_atlas_pool[a]))
+			window_free(world_atlas_pool[a], world_atlas_pool_bytes[a]);
+		else
+			platform_contiguous_free(world_atlas_pool[a]);
+		world_atlas_pool[a] = NULL;
+		world_atlas_pool_bytes[a] = 0;
+		world_atlas_pool_turn[a] = 0;
+	}
 }
 
 

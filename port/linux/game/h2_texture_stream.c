@@ -62,6 +62,7 @@ short cache_file_read_bitmap(long tag_index, long offset, long size, void *buffe
 /* (port/linux/src/xbox_memory.c: a block outside the memory window whose
 addresses the D3D textures take as the window's) */
 void *platform_contiguous_side_alloc(unsigned long size, unsigned long alignment);
+void platform_contiguous_free(void *address);
 void platform_contiguous_side_mark(unsigned long address, unsigned long size, unsigned long serial);
 
 /* a prefix compared regardless of case (the tag names' folders) */
@@ -492,6 +493,32 @@ int h2_texture_stream_enabled(void)
 		enabled = !setting || atoi(setting) != 0;
 	}
 	return enabled;
+}
+
+/* (cache_files.c, as a map's tags go) the bases' blocks given back with
+the level, not kept for the next: its make has their room, as the first
+level's had (an insider.5 tester's Vita: Turf's held into Zanzibar's make,
+which ran the system out of user RAM); the next level's load makes them
+again. A decode still reading one is waited for (xbox_memory.c side_free) */
+void h2_texture_stream_map_unloaded(void)
+{
+	long index;
+	unsigned long bytes = 0;
+
+	stream_clear();
+	for (index = 0; index < h2_texture_stream.piece_count; index++)
+	{
+		if (h2_texture_stream.pieces[index].base)
+		{
+			platform_contiguous_free(h2_texture_stream.pieces[index].base);
+			bytes += PIECE_BYTES;
+		}
+		h2_texture_stream.pieces[index].base = NULL;
+		h2_texture_stream.pieces[index].used = 0;
+	}
+	if (bytes)
+		platform_log("h2 texture streaming: the bases' %lu KB given back with the map", bytes / 1024);
+	h2_texture_stream.piece_count = 0;
 }
 
 void h2_texture_stream_map_loaded(char const *map_name)

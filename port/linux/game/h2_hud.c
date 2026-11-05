@@ -163,6 +163,17 @@ static void h2_hud_loaded_discard(void)
 	h2_hud_loaded.bytes = 0;
 }
 
+/* (cache_files.c, as a map's tags go) the level's HUD textures let go with
+it, not held until the next Halo 2 level's HUD is made: their user RAM (the
+side blocks) the next level's make's (an insider.5 tester's Vita: Turf's
+held into Zanzibar's make, which ran the system out of user RAM) */
+void h2_hud_map_unloaded(void)
+{
+	if (h2_hud_loaded.count)
+		platform_log("h2 hud: %ld textures (%lu KB) let go with the map", h2_hud_loaded.count, h2_hud_loaded.bytes / 1024);
+	h2_hud_loaded_discard();
+}
+
 /* the widgets made at load read (the HUD file's bytes, h2_hud.h's structures one after another) */
 struct h2_hud_reader
 {

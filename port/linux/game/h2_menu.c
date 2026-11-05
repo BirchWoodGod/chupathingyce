@@ -844,6 +844,22 @@ static void h2_menu_level_textures_update(void)
 	}
 }
 
+/* (cache_files.c, as a map's tags go) a Halo 2 level's own menu textures
+(its pause menu's; the main menu scene's images) let go with it, not held
+until another level is up: the next level's make has their user RAM (the
+side blocks). The lobby's art stays, as h2_menu_load keeps it */
+void h2_menu_map_unloaded(void)
+{
+	if (h2_menu_level.count)
+	{
+		platform_log("h2 menu: %ld level textures let go with the map", h2_menu_level.count);
+		h2_menu_lazy_close();
+		h2_menu_textures_discard(&h2_menu_level);
+		h2_menu_level_scenario = NONE;
+		h2_menu.scenario_index = NONE;
+	}
+}
+
 /* ---- drawing */
 
 /* (the screen being drawn: its elements' own animations - Halo 2's
