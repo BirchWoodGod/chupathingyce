@@ -1222,7 +1222,7 @@ H2_ALIGN static boolean world_level_replay(struct build *build, long bsp, char *
 	return TRUE;
 }
 
-H2_ALIGN static void world_load(char const *maps_directory, char const *name, long bsp, unsigned char *room,
+H2_ALIGN static void world_load_body(char const *maps_directory, char const *name, long bsp, unsigned char *room,
 	unsigned long room_size)
 {
 	struct h2_level_build_result result;
@@ -1483,6 +1483,25 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 	if (getenv("HALO_H2_DEBUG"))
 		platform_memory_log("h2 world: done", name);
 #endif
+}
+
+/* a BSP's world read from the map (world_load_body), its memory - the map's
+inflated pieces, the BSP's made parts - the builder's heap's (user RAM,
+h2_build_heap.h), not the C heap's: during the play (a level's first BSP
+after its direct make, a switch) a campaign BSP's pieces came to more than
+the Vita's 48 MB C heap had left - 01b_spacestation, 06b, 07a's world "out
+of memory for the map's tags (the BSP)", 06a's at a switch after a revert
+"its collision BSP is damaged" (fix/h2-direct-sweep) */
+H2_ALIGN static void world_load(char const *maps_directory, char const *name, long bsp, unsigned char *room,
+	unsigned long room_size)
+{
+	boolean heap = !h2_build_heap_active();
+
+	if (heap)
+		h2_build_heap_begin();
+	world_load_body(maps_directory, name, bsp, room, room_size);
+	if (heap)
+		h2_build_heap_end();
 }
 
 /* the maps folder the levels resolve in, and the level whose world was read
