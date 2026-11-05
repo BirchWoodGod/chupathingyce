@@ -107,34 +107,39 @@ shipped, and no map or pack file is written to the card.
   offset from the source campaign map's existing decompressed cache copy
   (Halo CE's map cache; lead OK, Nov 5), and only the tags stay in memory.
 
-## 5. The commander's view and controls (built: section 11)
+## 5. The commander's view and controls (built: the camera step, Nov 5)
 
 The commander's own unit stays hidden and unhurt where it stood, as Forge's
-monitor leaves the Spartan. The director flies the flying camera above the
-ground, pitched down 55 degrees at a **focus** point 20 wu along its line.
-The focus is kept on the ground by downward rays and eased over hills. The
-screen centre, where the camera's line meets the level, is the **cursor**.
-The HUD shows the mode's name, a line per squad (alive count and order, the
-chosen squad in orange), a number over each squad, the chosen squad's order
-point, the cursor, and the controls.
+monitor leaves the Spartan. The camera looks down at a fixed tilt of 55
+degrees at a **focus** point on the ground, 8 to 45 wu along its line. The
+focus height follows the top of the ground under it (a base's roof, not its
+floor), eased so hills don't jolt it. Where the level stands between focus
+and camera, the camera comes in at once and eases back out, and it is held
+above the ground under it, so it never sees from inside a hill or a roof.
+On a pad the focus is the **cursor** (the screen centre). On PC the mouse
+pointer is free over the view (ui_widget.c hands it to command.c while no
+menu is up).
 
-| action | Vita pad | PC |
-|---|---|---|
-| pan along the ground | left stick | W A S D |
-| fast pan | L | Shift |
-| turn about the focus | right stick left/right | mouse left/right |
-| zoom | right stick up/down | wheel |
-| tilt | (gyro, as Forge) | mouse up/down |
-| choose the squad nearest the cursor, else the next | Cross | (the layout's A) |
-| next / previous squad | D-pad right / left | (the layout's D-pad) |
-| order to the cursor: ground = MOVE, enemy = ATTACK | R | left mouse button |
-| HOLD where it stands | Square | (the layout's X) |
-| **drop in and back** (owner, Nov 5): into the chosen squad's unit, with none chosen into your own; in a unit, back to the view above | Select + D-pad up (Forge's flip combo) | Tab, or F1 + Z |
-| drop in (extra) | Triangle | (the layout's Y) |
-| upgrades menu (later) | Circle | B |
+The world shows rings on the ground: one under every unit (the chosen
+squads' bright green, the others' blue, the enemy's red), the cursor, the
+growing circle while A is held, and the chosen squads' order points. Each
+ring point sits on the ground under it.
 
-Later on PC: a free mouse pointer, click to select, drag a box to select
-several squads, right-click to order.
+| action | Vita | pad (Xbox / PlayStation) | PC |
+|---|---|---|---|
+| **in and out of first person**: into the chosen squad's unit, with none chosen into your own; back up from any unit | Select + D-pad up | Back + RS click / Share + R3 | Tab |
+| pan (speed scales with zoom) | left stick (L: faster) | left stick (LT/L2: faster) | W A S D or the screen's edges (Shift: faster) |
+| turn about the focus / zoom | right stick across / up-down | right stick | Q, E / wheel |
+| choose the squad at the cursor; held: a growing circle chooses every squad in it | Cross | A / Cross | left click; left drag: a box |
+| all your squads | D-pad right | LB / L1 | Ctrl + A |
+| camera to your base; twice: to the last alert (a squad of yours hurt) | D-pad left | RB / R1 | B |
+| order at the cursor: ground = MOVE (several squads spread on a ring), an enemy = ATTACK | R | RT / R2 | right click |
+| hold where they stand | Square | X / Square | H |
+| drop in (extra) | Triangle | Y / Triangle | - |
+
+The HUD's hint line and the Forge menu's CONTROLS panel name the buttons as
+the player's button icons show them (HALO_BUTTON_ICONS: Xbox, PlayStation,
+keyboard), with the in-and-out combo first.
 
 ## 6. Dropships (after the core)
 
