@@ -226,6 +226,9 @@ void *vita_host_arena(unsigned long *size)
 				(unsigned)arena_block);
 		/* (the log's thread only now: see vita_host_log) */
 		log_thread_allowed = 1;
+		/* (the free figure's staleness found now, before any block is
+		given back: vita_host_free_user_bytes) */
+		(void)vita_host_free_user_bytes();
 		/* (debug) HALO_IO_BENCH=1: the memory card's read speed by request
 		size - only now the window exists: its buffer, allocated before the
 		window, grew the C heap and moved the window by 1 MB */
@@ -398,7 +401,7 @@ void vita_host_user_ram_census(char *line, unsigned long size)
 
 /* the system's free user RAM now (the Halo 2 level builder's heap sizes
 itself by it: port/linux/game/h2_build_heap.c) */
-unsigned long vita_host_free_user_bytes(void)
+static unsigned long free_user_figure(void)
 {
 	SceKernelFreeMemorySizeInfo info;
 
@@ -407,6 +410,50 @@ unsigned long vita_host_free_user_bytes(void)
 	if (sceKernelGetFreeMemorySize(&info) < 0)
 		return 0;
 	return (unsigned long)info.size_user;
+}
+
+/* (our user RAM blocks' bytes, as the census holds them) */
+static unsigned long census_user_bytes(void)
+{
+	unsigned long total = 0;
+	int index;
+
+	census_take();
+	for (index = 0; index < CENSUS_BLOCKS; index++)
+		if (census_blocks[index].size && !census_blocks[index].cdram)
+			total += census_blocks[index].size;
+	census_give();
+	return total;
+}
+
+unsigned long vita_host_free_user_bytes(void)
+{
+	/* (Vita3K's free figure falls as blocks are made and never rises as
+	they are given back - after a level's make it said 0 KB for the rest of
+	the run. Found once: a 1 MB block made and given back; a figure that
+	does not come back is stale, and what is free is then what was free
+	with our blocks then, less our blocks now) */
+	static int stale = -1;
+	static unsigned long baseline;
+
+	if (stale < 0)
+	{
+		unsigned long before = free_user_figure(), after;
+		SceUID probe = sceKernelAllocMemBlock("halo_free_probe", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, 1024 * 1024, NULL);
+
+		if (probe >= 0)
+			sceKernelFreeMemBlock(probe);
+		after = free_user_figure();
+		stale = probe >= 0 && after + 512 * 1024 < before;
+		baseline = after + census_user_bytes();
+	}
+	if (stale)
+	{
+		unsigned long ours = census_user_bytes();
+
+		return baseline > ours ? baseline - ours : 0;
+	}
+	return free_user_figure();
 }
 
 unsigned long long vita_host_time_us(void)
