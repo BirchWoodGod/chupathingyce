@@ -2007,6 +2007,11 @@ struct rt_squad
 	clumps: the squad stands in) */
 	long enemy_close_time;
 	boolean dispose_pending;
+	/* (Halo 2's squad +0x08: its actors - one more as one is put in it, placed
+	or migrated (0x203d70), one less as a living one leaves (0x203ed0), the
+	dead and the erased kept (0x1e1a00): ai_strength's and ai_living_fraction's
+	share) */
+	short actor_count;
 };
 
 struct rt_condition
@@ -2245,6 +2250,9 @@ static struct
 	short actor_location[RT_MAXIMUM_ACTORS];
 	/* (h2_ai_berserk_update: each actor charging at the last tick) */
 	boolean actor_charging[RT_MAXIMUM_ACTORS];
+	/* (squad_members_update: each actor's datum index and the squad it counts in) */
+	long member_actor[RT_MAXIMUM_ACTORS];
+	short member_squad[RT_MAXIMUM_ACTORS];
 	long charge_berserks;
 	/* (ai_disposable: the actor's datum index while it is disposable - Halo 2's
 	actor +0x0c - else NONE) */
@@ -3568,7 +3576,9 @@ H2_ALIGN void h2_ai_map_loaded(
 	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
 		rt.actor_location[i] = NONE, rt.actor_disposable[i] = NONE;
 	for (i = 0; i < rt.squad_count; i++)
-		rt.squads[i].enemy_close_time = NONE, rt.squads[i].dispose_pending = FALSE;
+		rt.squads[i].enemy_close_time = NONE, rt.squads[i].dispose_pending = FALSE, rt.squads[i].actor_count = 0;
+	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
+		rt.member_actor[i] = NONE, rt.member_squad[i] = NONE;
 	for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS; i++)
 		rt.command_scripts[i].actor_index = NONE;
 	snprintf(rt.map_name, sizeof(rt.map_name), "%s", map_name);
@@ -4296,9 +4306,9 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 {
 	struct hs_function_definition const *function = h2_scripts_function_get(function_index);
 	char const *name = function ? function->name : "";
-	short count, squads[MAXIMUM_SQUADS], squad_count, i, total = 0, spawned = 0;
+	short count, squads[MAXIMUM_SQUADS], squad_count, i, total = 0, spawned = 0, members = 0;
 	long *a = arguments(thread_index, 1, &count, initialize);
-	real strength = 0.0f;
+	real strength = 0.0f, old_strength = 0.0f;
 	long result;
 
 	if (!a)
@@ -4351,6 +4361,7 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 		if (reference == NONE)
 			continue;
 		spawned += rt.squads[squads[i]].placed;
+		members += rt.squads[squads[i]].actor_count;
 		if (!strcmp(name, "ai_fighting_count"))
 		{
 			struct ai_script_actor_reference_iterator iterator;
@@ -4367,14 +4378,37 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 			living = ai_scripting_nonswarm_count(reference);
 		else
 			living = ai_scripting_living_count(reference);
-		if (living > 0)
-			strength += ai_scripting_strength(reference) * living;
+		/* (ai_strength: halo2-decompiled unknown_2003a0.cpp 0x203360 - a squad's
+		+0x10 is its actors' body vitality summed over its actor count, the dead
+		kept in that count (0x1e1a00) - and unknown_272b70.cpp 0x273f30, a
+		group's: the squads' vitality weighted by their actor counts, so the
+		sum over all of them; no epsilon taken off) */
+		if (!strcmp(name, "ai_strength"))
+		{
+			struct ai_script_actor_reference_iterator iterator;
+			struct actor_datum *actor;
+
+			ai_index_actor_iterator_new(reference, &iterator);
+			while ((actor = ai_index_actor_iterator_next(&iterator)) != NULL)
+			{
+				if (actor_alive(iterator.actor_index))
+					strength += object_get(actor->meta.unit_index)->object.body_vitality;
+			}
+			if (living > 0)
+				old_strength += ai_scripting_strength(reference) * living;
+		}
 		total += living;
 	}
+	/* (the log: what this returned before - this engine's strengths
+	weighted by the living) */
+	if (!strcmp(name, "ai_strength") && getenv("HALO_H2_AI_INDEX_LOG"))
+		platform_log("h2 ai index: ai_strength %lx: %.3f (before: %.3f), %d squads, %d living of %d actors (%d placed)", (unsigned long)a[0],
+			members > 0 ? MAX(strength / members, 0.0f) : 0.0f, total > 0 ? old_strength / total : 0.0f, (int)squad_count, (int)total,
+			(int)members, (int)spawned);
 	if (!strcmp(name, "ai_strength"))
-		result = value_real(total > 0 ? strength / total : 0.0f);
+		result = value_real(members > 0 ? MAX(strength / members, 0.0f) : 0.0f);
 	else if (!strcmp(name, "ai_living_fraction"))
-		result = value_real(spawned > 0 ? (real)total / spawned : 0.0f);
+		result = value_real(members > 0 ? (real)total / members : 0.0f);
 	else if (!strcmp(name, "ai_spawn_count"))
 		result = value_short(spawned);
 	else
@@ -10953,7 +10987,12 @@ H2_ALIGN void h2_ai_game_state_reverted(
 	{
 		rt.squads[i].living_seen = 0;
 		rt.squads[i].order = NONE;
+		/* (counted again from the checkpoint's living actors: its dead are not
+		known here - Halo 2 keeps the count in its game state) */
+		rt.squads[i].actor_count = 0;
 	}
+	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
+		rt.member_actor[i] = NONE, rt.member_squad[i] = NONE;
 	for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS; i++)
 	{
 		memset(&rt.command_scripts[i], 0, sizeof(rt.command_scripts[i]));
@@ -10984,6 +11023,33 @@ behaviour-tree entries whose activation is not decompiled; this engine's
 own berserk rules (damage, proximity and leader stimuli, stalking) stay on
 for Halo 2's actors in their place, and brutes_last_man_update stands in
 for 0x1a9bc0's Brutes */
+/* the squads' actor counts kept as Halo 2 keeps them (rt_squad.actor_count) */
+static void squad_members_update(void)
+{
+	struct data_iterator iterator;
+
+	data_iterator_new(&iterator, actor_data);
+	while (data_iterator_next(&iterator))
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
+		short squad = actor_h2_squad(iterator.datum_index);
+
+		/* (a dead one: actor_h2_squad has none - it stays counted where it was) */
+		if (absolute >= RT_MAXIMUM_ACTORS || squad == NONE)
+			continue;
+		if (rt.member_actor[absolute] == iterator.datum_index && rt.member_squad[absolute] == squad)
+			continue;
+		if (rt.member_actor[absolute] == iterator.datum_index && rt.member_squad[absolute] != NONE &&
+			rt.squads[rt.member_squad[absolute]].actor_count > 0)
+		{
+			rt.squads[rt.member_squad[absolute]].actor_count--;
+		}
+		rt.member_actor[absolute] = iterator.datum_index;
+		rt.member_squad[absolute] = squad;
+		rt.squads[squad].actor_count++;
+	}
+}
+
 H2_ALIGN static void h2_ai_berserk_update(void)
 {
 	struct data_iterator iterator;
@@ -11518,6 +11584,7 @@ H2_ALIGN void h2_ai_update(
 	}
 	/* ai_disposable's collector (halo2-decompiled unknown_26b230.cpp: the clumps'
 	update 0x268510 runs it when the tick is a whole second) */
+	squad_members_update();
 	h2_ai_berserk_update();
 	if (ai_globals_ai_active_get())
 	{
