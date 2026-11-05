@@ -871,6 +871,12 @@ static void hud_show_action_response(
 								if (icon->sequence_index == NONE)
 									icon = NULL;
 							}
+							/* port: a Halo 2 weapon's own picture (h2_hud.c), as
+							the pickup and swap prompts show it - not the icon of
+							the weapon it is made from (an assault rifle's for
+							Halo 2's SMG: insider.5 tester) */
+							if (hud_h2_weapon_prompt_icon(candidate_weapon->definition_index))
+								icon = hud_h2_weapon_prompt_icon(candidate_weapon->definition_index);
 
 							if (icon != NULL)
 							{
