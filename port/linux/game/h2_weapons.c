@@ -3239,6 +3239,8 @@ H2_ALIGN static boolean h2w_animation_decode(struct build *build, unsigned long 
 	static_flag_bytes = e[0x30];
 	animated_flag_bytes = e[0x31];
 	static_size = (unsigned short)read16(e + 0x36);
+	/* (read before the data's h2_cache_at, which may let e's piece go) */
+	animated_size = read32(e + 0x3C);
 	if (s->frames < 1 || s->frames > 2048 || !size || size > 4 * 1024 * 1024 || node_count > H2W_MAXIMUM_GRAPH_NODES ||
 		(static_flag_bytes % 3) || (animated_flag_bytes % 3) || (unsigned long)(static_flag_bytes + animated_flag_bytes) > size ||
 		static_size > size || !(d = h2_cache_at(cache, address, size)))
@@ -3249,7 +3251,6 @@ H2_ALIGN static boolean h2w_animation_decode(struct build *build, unsigned long 
 	the static and the animated node flags, then any movement data: the
 	flags are not at the end when the animation moves - frame info, the
 	Elite's single SMG first_person:fire_1 -, as h2_animation.c reads them) */
-	animated_size = read32(e + 0x3C);
 	{
 		unsigned char const *flags =
 			animated_size <= size && static_size + animated_size + static_flag_bytes + animated_flag_bytes <= size ?

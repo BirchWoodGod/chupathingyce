@@ -13911,6 +13911,11 @@ H2_ALIGN static void objects_gather(struct build *build)
 					h2_objanim_swings(cache, h2_cache_reference(cache, palette + 0x28 * entry))), variant);
 			if (object == NONE)
 				continue;
+			/* (taken again: object_for's reads may have let its piece go
+			under a segment budget - its position read from a freed one) */
+			p = h2_cache_at(cache, placements + kinds[k].size * i, H2_PLACEMENT_SIZE);
+			if (!p)
+				continue;
 			grown = realloc(build->object_placements, (build->placed_object_count + 1) * sizeof(*grown));
 			if (!grown)
 				return;
@@ -20037,13 +20042,19 @@ H2_ALIGN static boolean level_make(
 	}
 	/* (its inflated chunks in the memory window, not the C heap) */
 	h2_cache_segment_memory(build->cache, window_alloc, window_free);
-	/* (a test, HALO_H2_MAKE_SEGMENT_KB=n: its inflated segments' bytes at
-	most - the oldest let go first, h2_cache_segment_budget. 03a's make held
-	15.6 MB of them at its peak; at 4096 its peak fell 2.9 MB, but 128
-	bytes of one bitmap of its level file came out otherwise - not on by
-	default until that is understood) */
-	if (h2_caps_tier() == _h2_caps_tier_vita && getenv("HALO_H2_MAKE_SEGMENT_KB") && atol(getenv("HALO_H2_MAKE_SEGMENT_KB")) > 0)
-		h2_cache_segment_budget(build->cache, (unsigned long)atol(getenv("HALO_H2_MAKE_SEGMENT_KB")) * 1024UL);
+	/* (the Vita tier: its inflated segments' bytes at most - the least
+	recently used let go first, h2_cache_segment_budget; HALO_H2_MAKE_SEGMENT_KB,
+	0 none. 03a's inelastic peak 58257 -> 54673 KB at 4096, its make 2.3 ->
+	2.8 s on the PC; 2048 gave 53137 KB at 5.7 s. Its level file the same
+	at 4096, 2048, 1024 and 512) */
+	if (h2_caps_tier() == _h2_caps_tier_vita)
+	{
+		char const *setting = getenv("HALO_H2_MAKE_SEGMENT_KB");
+		unsigned long kb = setting ? (unsigned long)atol(setting) : 4096UL;
+
+		if (kb)
+			h2_cache_segment_budget(build->cache, kb * 1024UL);
+	}
 	/* (a campaign level - its scenario has no netgame items - has every
 	structure BSP made, and room for its instances' sceneries) */
 	{
