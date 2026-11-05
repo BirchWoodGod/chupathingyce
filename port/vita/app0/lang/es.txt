@@ -3199,3 +3199,7 @@
 "Enemy Pelican shot down" = "Pelican enemigo derribado"
 "Enemy dropship shot down" = "Nave de desembarco enemiga derribada"
 "Squad %d: inbound" = "Escuadra %d: en camino"
+"Spartan: you" = "Spartan: tú"
+"Spartan: respawning" = "Spartan: reapareciendo"
+"Spartan: %s" = "Spartan: %s"
+"Your Spartan is down" = "Tu Spartan ha caído"

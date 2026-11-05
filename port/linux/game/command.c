@@ -93,6 +93,8 @@ Each logs what it did ("command: ...").
 #include "game/players.h"
 #include "hs/object_lists.h"
 #include "input/input.h"
+#include "items/weapon_definitions.h"
+#include "items/weapons.h"
 #include "main/main.h"
 #include "objects/damage.h"
 #include "objects/objects.h"
@@ -158,7 +160,9 @@ extern int forge_placing_exact;
 
 enum
 {
-	COMMAND_MAXIMUM_SQUADS = 16,
+	/* (both teams' squads, the bases' Shade crews, the Spartan: within the
+	selection's mask's 32 bits) */
+	COMMAND_MAXIMUM_SQUADS = 24,
 	COMMAND_SQUAD_SIZE = 4,
 	COMMAND_LINE_SIZE = 128,
 	COMMAND_NOTICE_MILLISECONDS = 3000,
@@ -277,6 +281,9 @@ struct command_squad
 	/* riding in to its base by dropship (command_flights): not chosen nor
 	ordered until it is down */
 	boolean airborne;
+	/* the commander's Spartan as AI (command_spartan_to_ai): the list's
+	"Spartan", its one unit his Spartan (NONE while it respawns) */
+	boolean hero;
 };
 
 struct command_pad
@@ -296,6 +303,11 @@ static struct
 	short local_player_index;
 	/* the commander's own unit, hidden above the map */
 	long commander_unit_index;
+	/* (above the map) the player's placeholder body: command_seat_body */
+	long seat_unit_index;
+	/* (the Spartan taken over by the AI) the game time its new actor sees
+	the enemies near it (its first update past: NONE, none pending) */
+	long spartan_aware_time;
 	/* the unit dropped into, NONE above the map */
 	long possessed_unit_index;
 	short possessed_squad;
@@ -792,6 +804,11 @@ static void command_build_out(
 	}
 }
 
+static void command_spartan_to_ai(void);
+static boolean command_spartan_from_ai(void);
+struct command_squad;
+static struct command_squad *command_hero_squad(boolean make);
+
 static boolean command_begin(
 	void)
 {
@@ -831,6 +848,8 @@ static boolean command_begin(
 	object_get_origin(command_globals.commander_unit_index, &command_globals.start);
 	command_globals.start_valid = TRUE;
 	command_view_begin();
+	/* (above the map his Spartan fights on as AI) */
+	command_spartan_to_ai();
 	platform_log("command: %s on: the commander above %.2f %.2f %.2f (yaw %.0f, distance %.1f)", COMMAND_MODE_NAME,
 		command_globals.focus.x, command_globals.focus.y, command_globals.focus.z,
 		command_globals.yaw * 180.f / _pi, command_globals.distance);
@@ -853,6 +872,18 @@ static void command_end(
 		command_leave("command mode ended");
 	unit = object_try_and_get(command_globals.commander_unit_index);
 	(void)unit;
+	/* (the player back in his Spartan, its actor let go; his placeholder
+	gone, the Spartan's entry with it) */
+	command_spartan_from_ai();
+	if (object_try_and_get(command_globals.seat_unit_index))
+		object_delete(command_globals.seat_unit_index);
+	command_globals.seat_unit_index = NONE;
+	{
+		struct command_squad *hero = command_hero_squad(FALSE);
+
+		if (hero)
+			hero->used = FALSE;
+	}
 	director_forge_camera(command_globals.local_player_index, FALSE, NULL, NULL);
 	command_globals.active = FALSE;
 	command_combo_dpad = 0;
@@ -1085,7 +1116,10 @@ static void command_squad_order(
 	platform_log("command: squad %d ordered %s to %.2f %.2f %.2f (surface %ld), %.1f wu from its centre, tick %ld",
 		squad->number, command_order_log_names[order], point->x, point->y, point->z, surface_index, distance,
 		(long)game_time_get());
-	command_notice(T("Squad %d: %s"), squad->number, T(command_order_names[order]));
+	if (squad->hero)
+		command_notice(T("Spartan: %s"), T(command_order_names[order]));
+	else
+		command_notice(T("Squad %d: %s"), squad->number, T(command_order_names[order]));
 }
 
 static void command_squads_update(
@@ -1154,19 +1188,311 @@ static void command_squads_update(
 	}
 }
 
-/* ---- in and out of first person (the owner, Nov 5: the commander's own
-Spartan alone, never an AI's unit): the combo puts him in his Spartan
-wherever it stands - at his base, where it spawns, until he walks or drives
-it out - and takes him back above the map; it stays where he left it,
-standing, while he commands (seen, and hurt, as any Spartan). Dead, it
-respawns at the base as the game respawns players (the economy's price on
-it later); he is above the map meanwhile */
+/* ---- in and out of first person, and the Spartan's AI (the owner, Nov 5
+and 6): first person is the commander's own Spartan alone, never an AI's
+unit. Above the map, his Spartan fights on as AI: a free actor of a strong
+infantry variant (COMMAND_SPARTAN_ACTOR: a veteran marine's behaviour, in
+the Spartan's own body, weapons and colours) attached to it, the old
+dropping in reversed; it is the squads' list's "Spartan", chosen and ordered
+as a squad, and with no order it defends the base (HOLD at its rally point).
+The combo takes the player back into it (players_set_local_player_unit, the
+cheats' bump possession), its actor let go; leaving attaches a new one. While
+he is above the map the player has a placeholder body (an unseen, unhurt
+copy of the Spartan's own, ignored by the AI, at his first spawn): the game
+has no player without a unit but a dead one, which it respawns. His
+Spartan's death as AI is his own (player_died): the game respawns him at the
+base (the economy's price on it later), and above the map the new Spartan
+is the AI's again */
+
+/* the Spartan's behaviour above the map: a veteran marine's (the campaign's
+armoured marine), the actor variant's name's part */
+#define COMMAND_SPARTAN_ACTOR "marine_armored assault rifle"
+/* with no order it holds this far back from the base's rally point; taken
+over by the AI it sees the enemies this near at once */
+#define COMMAND_SPARTAN_DEFEND_BACK 5.f
+#define COMMAND_SPARTAN_AWARE 25.f
+
+static boolean command_rally_point(short side, real_point3d *point);
+static boolean command_base_point(short side, real_point3d *point);
+static struct command_squad *command_hero_squad(boolean make);
+
+/* a unit and what it holds shown or not */
+static void command_unit_set_visible(
+	long unit_index,
+	boolean visible)
+{
+	struct object_datum *object = object_try_and_get(unit_index);
+	long child_index;
+
+	if (!object)
+		return;
+	object_set_visibility(unit_index, visible);
+	for (child_index = object->object.first_child_object_index; child_index != NONE;
+		child_index = object_get(child_index)->object.next_object_index)
+	{
+		object_set_visibility(child_index, visible);
+	}
+}
+
+/* the commander's Spartan's entry in the squads' list (made if asked and
+there is none), NULL if none */
+static struct command_squad *command_hero_squad(
+	boolean make)
+{
+	short squad_index;
+	struct command_squad *free_squad = NULL;
+
+	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+	{
+		struct command_squad *squad = &command_globals.squads[squad_index];
+
+		if (squad->used && squad->hero)
+			return squad;
+		if (!squad->used && !free_squad)
+			free_squad = squad;
+	}
+	if (!make || !free_squad)
+		return NULL;
+	csmemset(free_squad, 0, sizeof(*free_squad));
+	for (squad_index = 0; squad_index < COMMAND_SQUAD_SIZE; squad_index++)
+	{
+		free_squad->units[squad_index] = NONE;
+		free_squad->member_variants[squad_index] = NONE;
+	}
+	free_squad->used = TRUE;
+	free_squad->hero = TRUE;
+	free_squad->side = _command_side_red;
+	free_squad->number = 0;
+	free_squad->actor_variant_index = command_actor_variant_find(COMMAND_SPARTAN_ACTOR);
+	free_squad->target_index = NONE;
+	free_squad->surface_index = NONE;
+	free_squad->order = _command_order_none;
+	snprintf(free_squad->name, sizeof(free_squad->name), "Spartan");
+	return free_squad;
+}
+
+/* the placeholder body the player has above the map (made once a map, at
+his first spawn: unseen, unhurt, the AI's actors ignore it) */
+static long command_seat_body(
+	void)
+{
+	struct object_placement_data placement;
+	struct unit_datum *spartan = command_living_unit(command_globals.commander_unit_index);
+	struct unit_datum *seat = command_living_unit(command_globals.seat_unit_index);
+	long object_index;
+
+	if (seat)
+		return command_globals.seat_unit_index;
+	if (!spartan || !command_globals.start_valid)
+		return NONE;
+	object_placement_data_new(&placement, spartan->definition_index, NONE);
+	SET_FLAG(placement.flags, _new_object_never_automatically_delete_bit, TRUE);
+	placement.position = command_globals.start;
+	placement.position.z += 0.3f;
+	object_index = object_new(&placement);
+	if (object_index == NONE)
+	{
+		platform_log("command: the placeholder body could not be made");
+		return NONE;
+	}
+	seat = unit_get(object_index);
+	seat->object.owner_team_index = spartan->object.owner_team_index;
+	SET_FLAG(seat->object.damage_flags, _object_cannot_take_damage_bit, TRUE);
+	SET_FLAG(seat->unit.flags, _unit_ignored_by_actors_bit, TRUE);
+	command_unit_set_visible(object_index, FALSE);
+	command_globals.seat_unit_index = object_index;
+	platform_log("command: the placeholder body %lx at %.2f %.2f %.2f", (unsigned long)object_index, placement.position.x,
+		placement.position.y, placement.position.z);
+	return object_index;
+}
+
+/* the Spartan the AI's: the player into his placeholder body, a free actor
+on the Spartan, its entry in the squads' list (defending the base if it has
+no order) */
+static void command_spartan_to_ai(
+	void)
+{
+	long spartan_index = command_globals.commander_unit_index;
+	struct unit_datum *spartan = command_living_unit(spartan_index);
+	long seat_index;
+	long variant;
+	struct command_squad *hero;
+	short team = command_side_team(_command_side_red);
+
+	if (!spartan)
+		return;
+	seat_index = command_seat_body();
+	if (seat_index == NONE)
+		return;
+	if (spartan->unit.player_index != NONE)
+		players_set_local_player_unit(command_globals.local_player_index, seat_index);
+	spartan = unit_get(spartan_index);
+	if (spartan->unit.actor_index == NONE)
+	{
+		variant = command_actor_variant_find(COMMAND_SPARTAN_ACTOR);
+		if (variant == NONE)
+		{
+			platform_log("command: Spartan AI: no actor variant named like \"%s\"", COMMAND_SPARTAN_ACTOR);
+			return;
+		}
+		ai_scripting_attach_free(spartan_index, variant);
+		spartan = unit_get(spartan_index);
+		if (spartan->unit.actor_index != NONE)
+		{
+			struct actor_datum *actor = actor_get(spartan->unit.actor_index);
+
+			actor->meta.team_index = team;
+			actor->meta.force_active = TRUE;
+			actor_set_dormant(spartan->unit.actor_index, FALSE);
+		}
+	}
+	hero = command_hero_squad(TRUE);
+	if (hero)
+	{
+		hero->units[0] = spartan_index;
+		/* (no order: it defends the base, a little back from the rally
+		point toward it - the first squad stands on the rally point) */
+		if (hero->order == _command_order_none)
+		{
+			real_point3d rally, base, defend, ground;
+
+			if (command_rally_point(_command_side_red, &rally) && command_base_point(_command_side_red, &base))
+			{
+				real dx = base.x - rally.x, dy = base.y - rally.y;
+				real length = (real)sqrt(dx * dx + dy * dy);
+
+				defend = rally;
+				if (length > 1.f)
+				{
+					defend.x += dx / length * COMMAND_SPARTAN_DEFEND_BACK;
+					defend.y += dy / length * COMMAND_SPARTAN_DEFEND_BACK;
+				}
+				if (command_ground(&defend, &ground, NULL))
+					defend = ground;
+				command_squad_order(hero, _command_order_hold, &defend, NONE, NONE);
+			}
+		}
+		else
+			command_squad_places(hero);
+	}
+	/* (the fight it was in goes on: the enemies near it seen once its new
+	actor has had its first update) */
+	command_globals.spartan_aware_time = game_time_get() + 2;
+	ai_update_team_status();
+	platform_log("command: Spartan AI: the Spartan (%lx) fights as AI (actor %lx), the player in his placeholder (%lx)",
+		(unsigned long)spartan_index, (unsigned long)spartan->unit.actor_index, (unsigned long)seat_index);
+}
+
+/* (a few ticks after the Spartan was taken over) the enemies near it seen
+at once, as an attack order's target: the fight it was in goes on (a new
+actor knows nothing yet) */
+static void command_spartan_aware(
+	void)
+{
+	long spartan_index = command_globals.commander_unit_index;
+	struct unit_datum *spartan = command_living_unit(spartan_index);
+
+	if (command_globals.spartan_aware_time == NONE || game_time_get() < command_globals.spartan_aware_time)
+		return;
+	if (!spartan || spartan->unit.player_index != NONE || spartan->unit.actor_index == NONE)
+	{
+		command_globals.spartan_aware_time = NONE;
+		return;
+	}
+	/* (a prop is made only for an active actor: a new one is active after
+	its first updates - waited for, a few seconds at most) */
+	if (!actor_get(spartan->unit.actor_index)->meta.active &&
+		game_time_get() < command_globals.spartan_aware_time + 3 * TICKS_PER_SECOND)
+	{
+		return;
+	}
+	command_globals.spartan_aware_time = NONE;
+	if (spartan->unit.actor_index != NONE)
+	{
+		real_point3d at;
+		short squad_index, member, seen = 0;
+
+		object_get_origin(spartan_index, &at);
+		for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+		{
+			struct command_squad const *squad = &command_globals.squads[squad_index];
+
+			if (!squad->used || squad->side == _command_side_red)
+				continue;
+			for (member = 0; member < COMMAND_SQUAD_SIZE; member++)
+			{
+				real_point3d origin;
+				long prop_index;
+
+				if (!command_living_unit(squad->units[member]))
+					continue;
+				object_get_origin(squad->units[member], &origin);
+				if (distance3d(&at, &origin) > COMMAND_SPARTAN_AWARE)
+					continue;
+				prop_index = prop_get_base_by_unit_index(spartan->unit.actor_index, squad->units[member], TRUE, FALSE);
+				if (prop_index != NONE)
+				{
+					actor_handle_unit_effect(spartan->unit.actor_index, prop_index, COMMAND_AI_UNIT_EFFECT_MAGIC_SIGHT);
+					seen++;
+				}
+			}
+		}
+		platform_log("command: Spartan AI: it sees the %d enemies within %.0f wu of it", seen, COMMAND_SPARTAN_AWARE);
+	}
+}
+
+/* the Spartan the player's again: its actor let go */
+static boolean command_spartan_from_ai(
+	void)
+{
+	long spartan_index = command_globals.commander_unit_index;
+	struct unit_datum *spartan = command_living_unit(spartan_index);
+
+	if (!spartan)
+		return FALSE;
+	if (spartan->unit.actor_index != NONE)
+		actor_delete(spartan->unit.actor_index, FALSE);
+	if (unit_get(spartan_index)->unit.player_index == NONE)
+		players_set_local_player_unit(command_globals.local_player_index, spartan_index);
+	platform_log("command: Spartan AI: the player back in the Spartan (%lx)", (unsigned long)spartan_index);
+	return TRUE;
+}
+
+/* (each frame above the map) the Spartan dead as AI: the player's death,
+the game respawning him */
+static void command_spartan_ai_update(
+	void)
+{
+	long spartan_index = command_globals.commander_unit_index;
+	long player_index = command_player_index();
+	struct object_datum *spartan = object_try_and_get(spartan_index);
+
+	if (player_index == NONE || !spartan || !TEST_FLAG(spartan->object.damage_flags, _object_dead_bit))
+		return;
+	if (player_get(player_index)->unit_index == NONE || player_get(player_index)->unit_index == spartan_index)
+		return;
+	/* (his: the game's death and respawn, as if he had been in it) */
+	players_set_local_player_unit(command_globals.local_player_index, spartan_index);
+	unit_get(spartan_index)->unit.player_index = NONE;
+	player_died(player_index);
+	{
+		struct command_squad *hero = command_hero_squad(FALSE);
+
+		/* (respawned, it defends the base until ordered again) */
+		if (hero)
+		{
+			hero->units[0] = NONE;
+			hero->order = _command_order_none;
+		}
+	}
+	platform_log("command: Spartan AI: the Spartan died as AI: the player respawns");
+	command_notice("%s", T("Your Spartan is down"));
+}
 
 static boolean command_spartan_in(
 	void)
 {
-	long player_index = command_player_index();
-	long unit_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+	long unit_index = command_globals.commander_unit_index;
 
 	if (!command_living_unit(unit_index))
 	{
@@ -1174,7 +1500,7 @@ static boolean command_spartan_in(
 		command_notice("%s", T("Your Spartan is respawning"));
 		return FALSE;
 	}
-	command_globals.commander_unit_index = unit_index;
+	command_spartan_from_ai();
 	command_globals.possessed_unit_index = unit_index;
 	command_globals.possessed_squad = NONE;
 	director_forge_camera(command_globals.local_player_index, FALSE, NULL, NULL);
@@ -1195,7 +1521,9 @@ static void command_leave(
 	command_globals.possessed_unit_index = NONE;
 	command_globals.possessed_squad = NONE;
 	unit = command_living_unit(unit_index);
-	platform_log("command: out (%s): the Spartan %s", why, unit ? "stays where it stands" : "is dead");
+	platform_log("command: out (%s): the Spartan %s", why, unit ? "fights on as AI" : "is dead");
+	if (unit && command_globals.active)
+		command_spartan_to_ai();
 	if (command_globals.active)
 	{
 		/* (the view from above, over where he was) */
@@ -1205,23 +1533,99 @@ static void command_leave(
 	}
 }
 
+/* the commander's Spartan's loadout (the spec's 12b, one table: every
+spawn's; the armory upgrade swaps the secondary): the game's own items, the
+map's tags */
+static struct
+{
+	char const *primary;
+	char const *secondary;
+	char fragmentation_grenades;
+	char plasma_grenades;
+	boolean overshield;
+} const command_hero_loadout =
+{
+	"weapons\\assault rifle\\assault rifle", "weapons\\pistol\\pistol", 4, 4, TRUE,
+};
+
+static long command_weapon_tag_find(
+	char const *name)
+{
+	struct tag_iterator iterator;
+	long tag_index;
+	size_t length = strlen(name);
+
+	tag_iterator_new(&iterator, WEAPON_DEFINITION_TAG);
+	while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+	{
+		char const *tag_name = tag_get_name(tag_index);
+		size_t tag_length = tag_name ? strlen(tag_name) : 0;
+
+		if (tag_get_group_tag(tag_index) == WEAPON_DEFINITION_TAG && tag_length >= length &&
+			!strcmp(tag_name + tag_length - length, name))
+		{
+			return tag_index;
+		}
+	}
+	return NONE;
+}
+
+static void command_spartan_loadout(
+	long unit_index)
+{
+	char const *weapons[2];
+	short index;
+	struct unit_datum *unit;
+
+	weapons[0] = command_hero_loadout.primary;
+	weapons[1] = command_hero_loadout.secondary;
+	unit_delete_all_weapons(unit_index);
+	/* (the secondary first: the primary is in hand) */
+	for (index = 1; index >= 0; index--)
+	{
+		long tag_index = command_weapon_tag_find(weapons[index]);
+		struct object_placement_data placement;
+		long weapon_index;
+
+		if (tag_index == NONE)
+		{
+			platform_log("command: loadout: no %s in the map's tags", weapons[index]);
+			continue;
+		}
+		object_placement_data_new(&placement, tag_index, unit_index);
+		weapon_index = object_new(&placement);
+		if (weapon_index != NONE && !unit_add_weapon_to_inventory(unit_index, weapon_index, TRUE))
+			object_delete(weapon_index);
+	}
+	unit = unit_get(unit_index);
+	unit->unit.grenade_counts[_unit_grenade_human_fragmentation] = command_hero_loadout.fragmentation_grenades;
+	unit->unit.grenade_counts[_unit_grenade_covenant_plasma] = command_hero_loadout.plasma_grenades;
+	if (command_hero_loadout.overshield)
+		object_double_charge_shield(unit_index);
+	platform_log("command: loadout: the Spartan with %s and %s, %d frag and %d plasma grenades%s", weapons[0], weapons[1],
+		command_hero_loadout.fragmentation_grenades, command_hero_loadout.plasma_grenades,
+		command_hero_loadout.overshield ? ", an overshield" : "");
+}
+
 /* (a Command game) the commander's Spartan just spawned: at his base (the
 map's spawns are anyone's; a Command game's commander comes in at his own
-base's rally point) */
-static boolean command_rally_point(short side, real_point3d *point);
-
+base's rally point), and above the map the AI's */
 static void command_spartan_spawned(
 	long unit_index)
 {
 	real_point3d point;
 
 	command_globals.commander_unit_index = unit_index;
-	if (!command_globals.game_running || !command_rally_point(_command_side_red, &point))
-		return;
-	point.z += 0.6f;
-	object_set_position(unit_index, &point, NULL, NULL);
-	object_get(unit_index)->object.translational_velocity = *global_zero_vector3d;
-	platform_log("command: the Spartan comes in at the base at %.2f %.2f %.2f", point.x, point.y, point.z);
+	if (command_globals.game_running && command_rally_point(_command_side_red, &point))
+	{
+		point.z += 0.6f;
+		object_set_position(unit_index, &point, NULL, NULL);
+		object_get(unit_index)->object.translational_velocity = *global_zero_vector3d;
+		platform_log("command: the Spartan comes in at the base at %.2f %.2f %.2f", point.x, point.y, point.z);
+		command_spartan_loadout(unit_index);
+	}
+	if (command_globals.active && command_globals.possessed_unit_index == NONE)
+		command_spartan_to_ai();
 }
 
 /* ---- the controls */
@@ -1337,7 +1741,9 @@ static void command_selection_set(
 				command_globals.squads[index].number);
 	}
 	platform_log("command: chosen %s: %d squads (%s)", how, count, numbers[0] ? numbers : "none");
-	if (count == 1)
+	if (count == 1 && command_globals.squads[command_globals.selected].hero)
+		command_notice("%s", T("Spartan"));
+	else if (count == 1)
 		command_notice(T("Squad %d"), command_globals.squads[command_globals.selected].number);
 	else if (count > 1)
 		command_notice(T("%d squads"), count);
@@ -1891,6 +2297,18 @@ the line through the screen's middle) */
 			}
 			object_get_origin(squad->units[index], &origin);
 			command_member_place(squad, index, &place);
+			if (squad->hero)
+			{
+				long weapon_index = unit_inventory_get_weapon(squad->units[index], unit->unit.current_weapon_index);
+				struct actor_datum *actor = unit->unit.actor_index != NONE ? actor_get(unit->unit.actor_index) : NULL;
+
+				platform_log("command: where:   the Spartan's target prop %lx, its weapon %s with %d loaded %d more, body %.2f shield %.2f",
+					actor ? (unsigned long)actor->target.target_prop_index : 0xffffffffUL,
+					weapon_index != NONE ? tag_get_name(object_get(weapon_index)->definition_index) : "none",
+					weapon_index != NONE ? weapon_get(weapon_index)->weapon.magazines[0].rounds_loaded : 0,
+					weapon_index != NONE ? weapon_get(weapon_index)->weapon.magazines[0].rounds_total : 0,
+					unit->object.body_vitality, unit->object.shield_vitality);
+			}
 			if (unit->unit.actor_index != NONE)
 			{
 				struct actor_datum *actor = actor_get(unit->unit.actor_index);
@@ -2007,11 +2425,12 @@ Covenant's advance on the UNSC's base until the AI commander plays them */
 #define COMMAND_WAVE_SECONDS 60
 /* a rally point this far before a base, toward the other */
 #define COMMAND_RALLY_DISTANCE 16.f
-#ifdef HALO_VITA
-#define COMMAND_AI_MAXIMUM 16
-#else
+/* the AI alive, both teams (the owner, Nov 6: 32 on the Vita too), each
+team's half its own (the bases' Shade crews in it, the commander's Spartan
+not): one side's waves never starve the other's. The Flood and the
+Sentinels (later) get a share of their own on top */
 #define COMMAND_AI_MAXIMUM 32
-#endif
+#define COMMAND_AI_MAXIMUM_PER_TEAM (COMMAND_AI_MAXIMUM / NUMBER_OF_COMMAND_SIDES)
 
 /* the waves' squads, in turn, the same for both sides (the owner: each
 side an army of marines and the Covenant together; the Hunters a base's
@@ -2029,16 +2448,19 @@ static char const *const command_waves[] =
 #define COMMAND_SHADE_TAG "c gun turret"
 #define COMMAND_SHADE_CREW "grunt minor plasma pistol"
 
+/* the AI alive: a side's (NONE: both's), the Spartan not counted */
 static short command_ai_alive(
-	void)
+	short side)
 {
 	short squad_index;
 	short alive = 0;
 
 	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
 	{
-		if (command_globals.squads[squad_index].used)
-			alive += command_squad_living(&command_globals.squads[squad_index]);
+		struct command_squad const *squad = &command_globals.squads[squad_index];
+
+		if (squad->used && !squad->hero && (side == NONE || squad->side == side))
+			alive += command_squad_living(squad);
 	}
 	return alive;
 }
@@ -2055,7 +2477,7 @@ static void command_squads_free_dead(
 
 		/* (one in the air waits for its ship: its members without a seat
 		come at the drop, a ship shot down lets it go) */
-		if (squad->used && !squad->airborne && !command_squad_living(squad))
+		if (squad->used && !squad->airborne && !squad->hero && !command_squad_living(squad))
 		{
 			platform_log("command: squad %d (%s) lost", squad->number, command_side_names[squad->side]);
 			command_globals.selection &= ~(1UL << squad_index);
@@ -2161,10 +2583,10 @@ static void command_wave_send(
 
 	if (!command_rally_point(side, &base))
 		return;
-	if (command_ai_alive() + COMMAND_SQUAD_SIZE > COMMAND_AI_MAXIMUM)
+	if (command_ai_alive(side) + COMMAND_SQUAD_SIZE > COMMAND_AI_MAXIMUM_PER_TEAM)
 	{
-		platform_log("command: wave: the %s's squad waits for room (%d of %d AI alive)", command_side_names[side],
-			command_ai_alive(), COMMAND_AI_MAXIMUM);
+		platform_log("command: wave: the %s's squad waits for room (%d of its %d AI alive)", command_side_names[side],
+			command_ai_alive(side), COMMAND_AI_MAXIMUM_PER_TEAM);
 		return;
 	}
 	kind = (short)(kind % COMMAND_WAVE_KINDS);
@@ -2317,7 +2739,7 @@ static void command_shades_update(
 				platform_log("command: shades: %s's Shade %d manned", command_side_names[side], shade + 1);
 				continue;
 			}
-			if (command_ai_alive() + 1 > COMMAND_AI_MAXIMUM)
+			if (command_ai_alive(side) + 1 > COMMAND_AI_MAXIMUM_PER_TEAM)
 				continue;
 			object_get_origin(*object_index, &spot);
 			spot.z += 0.6f;
@@ -3316,7 +3738,7 @@ static void command_game_update(
 	{
 		command_globals.next_wave_time = game_time_get() + COMMAND_WAVE_SECONDS * TICKS_PER_SECOND;
 		platform_log("command: wave %d at tick %ld (%d AI alive)", command_globals.waves + 1, (long)game_time_get(),
-			command_ai_alive());
+			command_ai_alive(NONE));
 		command_shades_update();
 		command_wave_send(_command_side_red, command_globals.waves);
 		command_wave_send(_command_side_blue, command_globals.waves);
@@ -3366,6 +3788,8 @@ void command_map_loaded(
 	command_globals.active = FALSE;
 	command_combo_dpad = 0;
 	command_globals.possessed_unit_index = NONE;
+	command_globals.seat_unit_index = NONE;
+	command_globals.spartan_aware_time = NONE;
 	command_globals.camera_placed = FALSE;
 	command_globals.selection = 0;
 	command_globals.selected = NONE;
@@ -3545,7 +3969,14 @@ boolean command_command(
 			at = command_globals.cursor;
 		else
 			at = command_globals.focus;
-		return command_squad_spawn(side, (short)atoi(count_word), name, &at) != NULL;
+		{
+			struct command_squad *squad = command_squad_spawn(side, (short)atoi(count_word), name, &at);
+
+			/* (blue's - no one commands it yet - advances on red, as its waves) */
+			if (squad && side == _command_side_blue)
+				command_wave_landed(squad);
+			return squad != NULL;
+		}
 	}
 	if (!strcmp(word, "select"))
 	{
@@ -3635,6 +4066,15 @@ boolean command_command(
 			if (!side_word[0] || !strcmp(side_word, command_side_names[side]))
 				command_wave_send(side, (short)kind);
 		}
+		return TRUE;
+	}
+	/* (tests) "spartan kill": the commander's Spartan killed where it stands */
+	if (!strcmp(word, "spartan"))
+	{
+		if (strncmp(text, "kill", 4) || !command_living_unit(command_globals.commander_unit_index))
+			return FALSE;
+		unit_kill(command_globals.commander_unit_index);
+		platform_log("command: spartan kill: the Spartan (%lx) killed", (unsigned long)command_globals.commander_unit_index);
 		return TRUE;
 	}
 	if (!strcmp(word, "shoot"))
@@ -3903,11 +4343,19 @@ void command_update(
 	keys_pressed = pad.keys & ~command_globals.keys_was_down;
 	command_globals.keys_was_down = pad.keys;
 
-	/* (his Spartan new - spawned again at the base -: where it comes in) */
+	/* (his Spartan new - spawned again at the base -: where it comes in;
+	not his placeholder above the map) */
 	if (player_get(player_index)->unit_index != command_globals.commander_unit_index &&
+		player_get(player_index)->unit_index != command_globals.seat_unit_index &&
 		command_living_unit(player_get(player_index)->unit_index))
 	{
 		command_spartan_spawned(player_get(player_index)->unit_index);
+	}
+	/* (his Spartan dead as AI: his death) */
+	if (command_globals.possessed_unit_index == NONE)
+	{
+		command_spartan_ai_update();
+		command_spartan_aware();
 	}
 	/* (in first person: the combo back above the map; his Spartan's death
 	too, until he respawns) */
@@ -4371,7 +4819,16 @@ void command_draw(
 
 		if (!squad->used || squad->side != _command_side_red)
 			continue;
-		if (squad->airborne)
+		if (squad->hero)
+		{
+			if (command_globals.possessed_unit_index != NONE)
+				snprintf(line, sizeof(line), "%s", T("Spartan: you"));
+			else if (!command_squad_living(squad))
+				snprintf(line, sizeof(line), "%s", T("Spartan: respawning"));
+			else
+				snprintf(line, sizeof(line), T("Spartan: %s"), T(command_order_names[squad->order]));
+		}
+		else if (squad->airborne)
 			snprintf(line, sizeof(line), T("Squad %d: inbound"), squad->number);
 		else
 			snprintf(line, sizeof(line), T("Squad %d: %d alive, %s"), squad->number, command_squad_living(squad),
@@ -4414,7 +4871,10 @@ void command_draw(
 			short x = (short)(screen.x - render.camera.viewport_bounds.x0);
 			short y = (short)(screen.y - render.camera.viewport_bounds.y0);
 
-			snprintf(line, sizeof(line), "%d", squad->number);
+			if (squad->hero)
+				snprintf(line, sizeof(line), "%s", T("Spartan"));
+			else
+				snprintf(line, sizeof(line), "%d", squad->number);
 			bounds.x0 = (short)(x - 40);
 			bounds.x1 = (short)(x + 40);
 			bounds.y0 = (short)(y - height);
