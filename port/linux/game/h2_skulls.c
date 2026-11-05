@@ -28,7 +28,7 @@ Their hooks are at the engine's code, each behind h2_skull_on.
 Not in Halo 2's rules (the MCC keeps skulls in its menu, the 2004 game turned one
 on when found): this port does both: a found skull is on until the game exits;
 the Campaign row (game.h2_skulls, HALO_H2_SKULLS, a mask) chooses any before the
-level. A Halo 2 level only.
+level. A Halo 2 campaign level only (skulls_level): none in multiplayer.
 */
 
 #include "cseries.h"
@@ -41,6 +41,8 @@ level. A Halo 2 level only.
 #include "main/main.h"
 #include "hs/hs.h"
 #include "tag_files/tag_groups.h"
+#include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h"
 #include "h2_skulls.h"
 #include "../src/port_config.h"
 
@@ -77,10 +79,21 @@ static unsigned long chosen_mask(void)
 	return skulls_chosen;
 }
 
+/* (a skull is the campaign's: Halo 2's and the MCC's play none in
+multiplayer. With them on in every Halo 2 level an insider.5 tester who had
+turned them all on - the Campaign screen's EXTRAS, HALO_H2_SKULLS=32767 -
+played every multiplayer map Blind: no HUD, no first person weapon) */
+static boolean skulls_level(void)
+{
+	struct scenario *scenario = global_scenario_get();
+
+	return h2_scripts_level() && scenario && scenario->type == _scenario_type_solo;
+}
+
 boolean h2_skull_on(short skull)
 {
-	return h2_scripts_level() && skull >= 0 && skull < NUMBER_OF_H2_SKULLS &&
-		((skulls_found | chosen_mask()) & (1UL << skull)) != 0;
+	return skull >= 0 && skull < NUMBER_OF_H2_SKULLS && ((skulls_found | chosen_mask()) & (1UL << skull)) != 0 &&
+		skulls_level();
 }
 
 boolean h2_skull_available(short skull)
