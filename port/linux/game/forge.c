@@ -240,6 +240,7 @@ Each logs what it did ("forge: ...").
 #include "units/unit_definitions.h"
 #include "networking/network_game_globals.h"
 
+#include "command.h"
 #include "forge.h"
 #include "forge_blocks.h"
 #include "forge_files.h"
@@ -5866,7 +5867,12 @@ void forge_update(
 	if (!forge_globals.active)
 	{
 		forge_globals.browser_chosen = FALSE;
-		if ((toggle_pressed && !menu_open) || forge_globals.toggle_requested)
+		/* (command mode runs: the combo leaves a unit dropped into, never
+		the monitor - port/linux/game/command.c -; the Forge menu's MONITOR
+		waits for command mode to end, which it asks too) */
+		if (command_active())
+			;
+		else if ((toggle_pressed && !menu_open) || forge_globals.toggle_requested)
 		{
 			forge_globals.toggle_requested = FALSE;
 			forge_begin();

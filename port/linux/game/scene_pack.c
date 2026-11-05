@@ -1423,12 +1423,23 @@ enum
 	SOURCE_INDEX_FIXED = 8 + 4 + CACHE_FILE_HEADER_SIZE + 4 + 4
 };
 
+/* whether a pack path is a pack built in memory (SCENE_PACK_MEMORY_PREFIX) */
+static boolean pack_path_in_memory(char const *pack_path)
+{
+	return strlen(pack_path) >= sizeof(SCENE_PACK_MEMORY_PREFIX) - 1 &&
+		!memcmp(pack_path, SCENE_PACK_MEMORY_PREFIX, sizeof(SCENE_PACK_MEMORY_PREFIX) - 1);
+}
+
 static void source_index_path(char *path, long path_size, char const *pack_path, char const *map)
 {
 	char const *slash = NULL;
 	char const *cursor;
 	long length;
 
+	/* (a pack built in memory names its would-be file after the prefix:
+	the index beside the packs' files is read, never written for it) */
+	if (pack_path_in_memory(pack_path))
+		pack_path += sizeof(SCENE_PACK_MEMORY_PREFIX) - 1;
 	for (cursor = pack_path; *cursor; cursor++)
 	{
 		if (*cursor == '\\' || *cursor == '/')
@@ -4252,7 +4263,48 @@ struct build_job
 	unsigned long tags_crc;
 	FILE *file;
 	char temporary[512];
+	/* (a pack built in memory: SCENE_PACK_MEMORY_PREFIX) its bytes so far,
+	in place of the file */
+	boolean memory;
+	unsigned char *memory_bytes;
+	unsigned long memory_size;
+	unsigned long memory_capacity;
 };
+
+static boolean build_all_in_memory(char const *const *pack_paths, short count)
+{
+	short index;
+
+	for (index = 0; index < count; index++)
+	{
+		if (!pack_path_in_memory(pack_paths[index]))
+			return FALSE;
+	}
+	return count > 0;
+}
+
+/* a job's pack written on: its file's (pack_write), or its memory's */
+static boolean job_write(struct build_job *job, void const *data, unsigned long size)
+{
+	if (!job->memory)
+		return pack_write(job->file, data, size);
+	if (job->memory_size + size > job->memory_capacity)
+	{
+		unsigned long capacity = job->memory_capacity ? job->memory_capacity : 1024UL * 1024UL;
+		unsigned char *grown;
+
+		while (capacity < job->memory_size + size)
+			capacity *= 2;
+		grown = realloc(job->memory_bytes, capacity);
+		if (!grown)
+			return FALSE;
+		job->memory_bytes = grown;
+		job->memory_capacity = capacity;
+	}
+	memcpy(job->memory_bytes + job->memory_size, data, size);
+	job->memory_size += size;
+	return TRUE;
+}
 
 /* a build's memory let go, but for the source's tag data (another's too) */
 static void build_state_release(struct build_state *state)
@@ -4521,18 +4573,28 @@ static boolean build_many_once(
 				write_u32(state->blob + state->made_pixels[index],
 					SCENE_PACK_FILE_BASE + read_u32(state->blob + state->made_pixels[index]));
 			job->tags_crc = crc_bytes(0, state->blob, state->blob_size);
-			snprintf(job->temporary, sizeof(job->temporary), "%s.tmp", pack_paths[job_index]);
-			job->file = fopen(job->temporary, "wb");
 			memset(placeholder, 0, sizeof(placeholder));
-			if (!job->file || fwrite(placeholder, 1, sizeof(placeholder), job->file) != sizeof(placeholder) ||
-				!pack_write(job->file, state->blob, state->blob_size))
+			/* (in memory: SCENE_PACK_MEMORY_PREFIX) */
+			if (pack_path_in_memory(pack_paths[job_index]))
 			{
-				build_fail(state, "the pack cannot be written%s", NULL);
+				job->memory = TRUE;
+				if (!job_write(job, placeholder, sizeof(placeholder)) || !job_write(job, state->blob, state->blob_size))
+					build_fail(state, "there is no memory for the pack%s", NULL);
+			}
+			else
+			{
+				snprintf(job->temporary, sizeof(job->temporary), "%s.tmp", pack_paths[job_index]);
+				job->file = fopen(job->temporary, "wb");
+				if (!job->file || fwrite(placeholder, 1, sizeof(placeholder), job->file) != sizeof(placeholder) ||
+					!pack_write(job->file, state->blob, state->blob_size))
+				{
+					build_fail(state, "the pack cannot be written%s", NULL);
+				}
 			}
 			/* (the made pixels: the data's first bytes) */
 			if (!state->failed && made_size)
 			{
-				if (!pack_write(job->file, made_data, made_size))
+				if (!job_write(job, made_data, made_size))
 					build_fail(state, "the pack cannot be written%s", NULL);
 				job->data_crc = crc_bytes(job->data_crc, made_data, made_size);
 				job->data_size += made_size;
@@ -4638,7 +4700,7 @@ static boolean build_many_once(
 
 					if (from >= position + chunk)
 						break;
-					if (from < position || !pack_write(job->file, reader.bounce + (from - position), to - from))
+					if (from < position || !job_write(job, reader.bounce + (from - position), to - from))
 					{
 						build_fail(&job->state, "the pack cannot be written%s", NULL);
 						break;
@@ -4674,23 +4736,47 @@ static boolean build_many_once(
 			unsigned char pack_header[SCENE_PACK_HEADER_SIZE];
 
 			header_write(pack_header, state, job->tags_crc, job->data_size, job->data_crc, source_hash, map);
-			if (fseek(job->file, 0, SEEK_SET) || fwrite(pack_header, 1, sizeof(pack_header), job->file) != sizeof(pack_header) ||
+			if (job->memory)
+			{
+				if (job->memory_size < sizeof(pack_header))
+					build_fail(state, "the pack cannot be written%s", NULL);
+				else
+					memcpy(job->memory_bytes, pack_header, sizeof(pack_header));
+			}
+			else if (fseek(job->file, 0, SEEK_SET) || fwrite(pack_header, 1, sizeof(pack_header), job->file) != sizeof(pack_header) ||
 				fflush(job->file))
 			{
 				build_fail(state, "the pack cannot be written%s", NULL);
 			}
 		}
-		if (job->file && fclose(job->file))
-			build_fail(state, "the pack cannot be written%s", NULL);
-		if (!state->failed)
+		if (job->memory)
 		{
-			remove(pack_paths[job_index]);
-			if (rename(job->temporary, pack_paths[job_index]))
-				build_fail(state, "the pack cannot be put in its place%s", NULL);
+			/* (built in memory: its bytes the result's, nothing written) */
+			if (!state->failed)
+			{
+				result->memory = job->memory_bytes;
+				result->memory_size = job->memory_size;
+			}
+			else if (job->memory_bytes)
+			{
+				free(job->memory_bytes);
+			}
+			job->memory_bytes = NULL;
 		}
-		else if (job->file)
+		else
 		{
-			remove(job->temporary);
+			if (job->file && fclose(job->file))
+				build_fail(state, "the pack cannot be written%s", NULL);
+			if (!state->failed)
+			{
+				remove(pack_paths[job_index]);
+				if (rename(job->temporary, pack_paths[job_index]))
+					build_fail(state, "the pack cannot be put in its place%s", NULL);
+			}
+			else if (job->file)
+			{
+				remove(job->temporary);
+			}
 		}
 		result->tag_count = state->pack_tag_count;
 		result->tag_bytes = state->blob_size;
@@ -4709,7 +4795,8 @@ static boolean build_many_once(
 		platform_log("scene packs: %s: %.1f MB inflated, begun again %ld times at %d of its places (every %lu KB, %d of "
 			"them kept from before)", map, (double)reader.inflated_bytes / (1024.0 * 1024.0), reader.jumps,
 			reader.point_count, reader.point_span / 1024, reader.points_loaded);
-		if (!(cancel && *cancel))
+		/* (not for packs built in memory alone: nothing written for them) */
+		if (!(cancel && *cancel) && !build_all_in_memory(pack_paths, count))
 			source_index_save(&reader, index_path, header);
 	}
 	if (unions)

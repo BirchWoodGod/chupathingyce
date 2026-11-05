@@ -1,0 +1,67 @@
+/*
+COMMAND.H
+
+Command mode (command.c): a commander's game in a Halo CE multiplayer map.
+The commander sees the map from above, orders the side's AI squads, and
+drops into any of the side's units to play it first-person; leaving gives
+the unit back to its AI. Nothing changes until it is started (the console's
+"command on"). The design: docs/superpowers/specs/2026-11-05-command-mode-design.md
+*/
+
+#ifndef __COMMAND_H
+#define __COMMAND_H
+
+#include "cseries.h"
+
+/* ---------- constants */
+
+/* the mode's name, as the menus and the HUD say it (one lang key: the
+owner's "Command mode", "COMMAND" in the menu) */
+#define COMMAND_MODE_NAME "COMMAND"
+
+/* ---------- prototypes/COMMAND.C */
+
+/* a console command that starts with "command" (hs.c, as typed, init.txt,
+HALO_TEST_COMMANDS): what follows the word. TRUE if it was understood */
+boolean command_command(
+	char const *arguments);
+
+/* (the Forge menu's COMMAND, a widget's event that may run beside the
+tick) command mode on or off, at the next command_update */
+void command_toggle_request(
+	void);
+
+/* (the Forge menu's CONTROLS in command mode) the commander's controls,
+as the player's buttons are named, several lines */
+char const *command_controls_text(
+	void);
+
+/* whether the commander's mode runs (its camera, or a unit dropped into) */
+boolean command_active(
+	void);
+
+/* (director.c, each frame before the cameras update, beside Forge's) whether
+this local player is the commander above the map: its flying camera then
+moves by the commander's controls, and the player's own are not read */
+struct forge_camera_input;
+boolean command_camera_input(
+	short local_player_index,
+	real seconds,
+	struct forge_camera_input *input);
+
+/* (main.c, each frame once the cameras have updated, before the tick
+starts, after forge_update) the commander's buttons, the squads, the
+dropping in and out */
+void command_update(
+	void);
+
+/* (actors.c, each tick after an actor's action control, beside Halo 2's
+command scripts) a squad member's order steered: its move */
+void command_actor_orders(
+	long actor_index);
+
+/* (hud.c, as the HUD draws) the commander's HUD */
+void command_draw(
+	short local_player_index);
+
+#endif
