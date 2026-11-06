@@ -17962,7 +17962,7 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 	unsigned long tags_size = 0;
 	unsigned long long started, phase[3] = { 0, 0, 0 };
 	long tag_count = 0;
-	boolean data_read = FALSE;
+	boolean data_read = FALSE, made;
 
 	if (!kit_open(build, maps_directory, &pack, file))
 		return NULL;
@@ -18009,7 +18009,19 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 		return NULL;
 	}
 	phase[1] = microseconds_now();
-	if (!scene_pack_filter(recipe, source, &pack, window_or_heap_alloc, &tags, &tags_size, &tag_count, why, sizeof(why)))
+	/* (the filter's pack grown in the memory window, else the build's heap
+	- its large allocations blocks of their own -, never the C heap:
+	scene_pack.c's own malloc is newlib's 48 MB on the Vita, which a level
+	played leaves in pieces; the 4 MB the kit's tags grow to then had no
+	room there and every campaign level after the first was "not made:
+	there is no memory for the pack" - Vita3K 07a -> 08b, a tester's
+	00a -> 01a) */
+	scene_pack_big_alloc = window_or_heap_alloc;
+	scene_pack_big_free = window_free;
+	made = scene_pack_filter(recipe, source, &pack, window_or_heap_alloc, &tags, &tags_size, &tag_count, why, sizeof(why));
+	scene_pack_big_alloc = NULL;
+	scene_pack_big_free = NULL;
+	if (!made)
 	{
 		window_free(source, pack.tags_size);
 		free(recipe);

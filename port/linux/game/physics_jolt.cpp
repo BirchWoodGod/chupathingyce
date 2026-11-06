@@ -48,6 +48,9 @@ the caller's thread.
 #include "physics_jolt.h"
 
 extern "C" void platform_log(const char *format, ...);
+/* (h2_build_heap.c) a user RAM block of its own, and given back (0: not one) */
+extern "C" void *h2_user_block_alloc_named(char const *name, unsigned long size);
+extern "C" int h2_user_block_free(void *data);
 #ifdef JPH_PLATFORM_BLUE
 #include <psp2/kernel/threadmgr.h>
 /* (a Jolt worker on one of the game's cores, 0-2, or the fourth (3) when a
@@ -86,12 +89,41 @@ void note(long delta)
 		__atomic_add_fetch(&memory.allocations, 1ul, __ATOMIC_RELAXED);
 }
 
+/* the C heap's, else - a large one - a user RAM block of its own: Jolt's
+level mesh is sanitized through a hash table of several MB (MeshShape.cpp),
+which the Vita's 48 MB newlib heap, in pieces after a level, may have no
+room for (Vita3K 07a -> 08b: the table written at NULL plus 2.5 MB, the
+emulator down). Jolt does not check what it is given: an allocation
+nothing could give is said and the game stops there, not a wild write */
+const size_t OWN_BLOCK_FROM = 64 * 1024;
+
+void *raw_allocate(size_t bytes)
+{
+	void *block = std::malloc(bytes);
+
+	if (!block && bytes >= OWN_BLOCK_FROM)
+		block = h2_user_block_alloc_named("halo_jolt", (unsigned long)bytes);
+	if (!block)
+	{
+		platform_log("jolt: no memory for %lu bytes (the C heap's nor a user RAM block of its own): the game stops here",
+			(unsigned long)bytes);
+		std::abort();
+	}
+	return block;
+}
+
+void raw_free(void *block)
+{
+	/* (a block of its own starts a page: the C heap's rarely do - its table
+	looked at only for those) */
+	if (((uintptr_t)block & 4095) || !h2_user_block_free(block))
+		std::free(block);
+}
+
 void *counted_allocate(size_t size)
 {
-	unsigned char *block = (unsigned char *)std::malloc(size + HEADER);
+	unsigned char *block = (unsigned char *)raw_allocate(size + HEADER);
 
-	if (!block)
-		return nullptr;
 	*(size_t *)block = size;
 	note((long)size);
 	return block + HEADER;
@@ -103,14 +135,14 @@ void counted_free(void *pointer)
 		return;
 	unsigned char *block = (unsigned char *)pointer - HEADER;
 	note(-(long)*(size_t *)block);
-	std::free(block);
+	raw_free(block);
 }
 
 void *counted_reallocate(void *pointer, size_t old_size, size_t new_size)
 {
 	void *result = counted_allocate(new_size);
 
-	if (result && pointer)
+	if (pointer)
 		std::memcpy(result, pointer, old_size < new_size ? old_size : new_size);
 	counted_free(pointer);
 	return result;
@@ -122,10 +154,8 @@ void *counted_aligned_allocate(size_t size, size_t alignment)
 {
 	if (alignment < sizeof(void *) * 2)
 		alignment = sizeof(void *) * 2;
-	unsigned char *block = (unsigned char *)std::malloc(size + alignment + 2 * sizeof(void *));
+	unsigned char *block = (unsigned char *)raw_allocate(size + alignment + 2 * sizeof(void *));
 
-	if (!block)
-		return nullptr;
 	uintptr_t aligned = ((uintptr_t)block + 2 * sizeof(void *) + alignment - 1) & ~(uintptr_t)(alignment - 1);
 	((void **)aligned)[-1] = block;
 	((size_t *)aligned)[-2] = size;
@@ -138,7 +168,7 @@ void counted_aligned_free(void *pointer)
 	if (!pointer)
 		return;
 	note(-(long)((size_t *)pointer)[-2]);
-	std::free(((void **)pointer)[-1]);
+	raw_free(((void **)pointer)[-1]);
 }
 
 /* ---------- layers */

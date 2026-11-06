@@ -590,7 +590,11 @@ map), so no block lies past the end. */
 void rasterizer_decals_set_cache_size(
 	boolean halo2)
 {
-	lruv_resize(local_vertex_cache, halo2 ? H2_DECAL_VERTEX_CACHE_PAGE_COUNT : DECAL_VERTEX_CACHE_PAGE_COUNT);
+	void game_state_lruv_cache_resized(struct lruv_cache *cache, long page_count);
+	long page_count = halo2 ? H2_DECAL_VERTEX_CACHE_PAGE_COUNT : DECAL_VERTEX_CACHE_PAGE_COUNT;
+
+	lruv_resize(local_vertex_cache, page_count);
+	game_state_lruv_cache_resized(local_vertex_cache, page_count);
 }
 
 /* (port, debug: HALO_STRESS_DECALS_ANY) a vertex block's index and identifier

@@ -1258,6 +1258,11 @@ static struct
 
 void *h2_user_block_alloc(unsigned long size)
 {
+	return h2_user_block_alloc_named("halo_h2_cache_pieces", size);
+}
+
+void *h2_user_block_alloc_named(char const *name, unsigned long size)
+{
 	unsigned long bytes = (size + BUILD_HEAP_PAGE - 1) & ~(unsigned long)(BUILD_HEAP_PAGE - 1);
 	void *base = NULL;
 	int uid = -1, k;
@@ -1274,7 +1279,7 @@ void *h2_user_block_alloc(unsigned long size)
 	if (k < USER_BLOCKS_MAXIMUM)
 	{
 #ifdef HALO_VITA
-		base = vita_host_block_alloc("halo_h2_cache_pieces", bytes, &uid);
+		base = vita_host_block_alloc(name, bytes, &uid);
 #else
 		base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 		if (base == MAP_FAILED)
@@ -1448,6 +1453,13 @@ void *h2_build_heap_realloc(void *pointer, size_t size)
 
 void *h2_user_block_alloc(unsigned long size)
 {
+	(void)size;
+	return NULL;
+}
+
+void *h2_user_block_alloc_named(char const *name, unsigned long size)
+{
+	(void)name;
 	(void)size;
 	return NULL;
 }
