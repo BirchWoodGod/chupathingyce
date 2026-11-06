@@ -3881,6 +3881,10 @@ void vgxm_draw(const struct vgxm_draw *draw)
 		shadow.vertex_uniforms = draw->vertex_uniforms;
 		sceGxmSetVertexUniformBuffer(gxm.context, 1, draw->vertex_uniforms);
 	}
+	/* (a custom program pair's values: read by its vertex program alone,
+	set each time) */
+	if (draw->vertex_extra)
+		sceGxmSetVertexUniformBuffer(gxm.context, 7, draw->vertex_extra);
 	for (index = 0; index < 2; index++)
 	{
 		if (shadow.fragment_uniforms[index] != draw->fragment_uniforms[index])

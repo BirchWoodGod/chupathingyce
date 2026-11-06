@@ -161,11 +161,9 @@ enum h2_materials_tier h2_materials_tier(void)
 			tier = _h2_materials_cheap;
 		else
 		{
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
-			tier = _h2_materials_cheap;
-#else
+			/* (the Vita's too since its GXM device draws the models' per-pixel
+			pass - the pair's Cg twins, rasterizer_vita_custom_programs.h) */
 			tier = _h2_materials_full;
-#endif
 		}
 	}
 	return (enum h2_materials_tier)tier;
@@ -337,6 +335,37 @@ void h2_material_specular_program(
 
 void (*h2_materials_custom_program)(const char *vertex_source, const char *fragment_source,
 	const float *uniforms, int vec4_count) = NULL;
+
+/* (the Vita's GXM device's: the pair's Cg bodies, rasterizer_vita_custom
+_programs.h; NULL elsewhere) */
+void (*h2_materials_custom_program_cg)(const char *vertex_body, const char *fragment_body,
+	const float *uniforms, int vec4_count) = NULL;
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+#include "rasterizer/vita/rasterizer_vita_custom_programs.h"
+#else
+#define vita_h2_model_pass_vertex_body NULL
+#define vita_h2_model_pass_fragment_body NULL
+#define vita_h2_model_plasma_illum_fragment_body NULL
+#endif
+
+/* whether a pass's program pair can be set: the desktop's GLSL, or the
+Vita's Cg twins */
+static boolean materials_program_available(void)
+{
+	return h2_materials_custom_program != NULL || h2_materials_custom_program_cg != NULL;
+}
+
+/* a pass's program pair set (the GLSL, its Cg twins; NULLs: the device's own
+again) */
+static void materials_program(char const *vertex_source, char const *fragment_source, char const *vertex_body,
+	char const *fragment_body, float const *uniforms, int vec4_count)
+{
+	if (h2_materials_custom_program)
+		h2_materials_custom_program(vertex_source, fragment_source, uniforms, vec4_count);
+	else if (h2_materials_custom_program_cg)
+		h2_materials_custom_program_cg(vertex_body, fragment_body, uniforms, vec4_count);
+}
 
 /* the pass's vertex program: compressed model vertices (their position,
 normal, binormal, tangent, texture coordinate, two nodes and a weight)
@@ -544,7 +573,7 @@ static char const model_plasma_illum_fragment_source[] =
 boolean h2_material_plasma_illum_available(
 	void)
 {
-	return h2_materials_custom_program != NULL;
+	return materials_program_available();
 }
 
 void h2_material_model_plasma_illum_program(
@@ -554,11 +583,11 @@ void h2_material_model_plasma_illum_program(
 	static float uniforms[H2_MODEL_PASS_UNIFORMS][4];
 	int k, c;
 
-	if (!h2_materials_custom_program)
+	if (!materials_program_available())
 		return;
 	if (!colours)
 	{
-		h2_materials_custom_program(NULL, NULL, NULL, 0);
+		materials_program(NULL, NULL, NULL, NULL, NULL, 0);
 		return;
 	}
 	for (k = 0; k < 3; k++)
@@ -569,8 +598,8 @@ void h2_material_model_plasma_illum_program(
 	}
 	uniforms[3][0] = time;
 	uniforms[3][1] = uniforms[3][2] = uniforms[3][3] = 0.0f;
-	h2_materials_custom_program(model_pass_vertex_source, model_plasma_illum_fragment_source, &uniforms[0][0],
-		H2_MODEL_PASS_UNIFORMS);
+	materials_program(model_pass_vertex_source, model_plasma_illum_fragment_source, vita_h2_model_pass_vertex_body,
+		vita_h2_model_plasma_illum_fragment_body, &uniforms[0][0], H2_MODEL_PASS_UNIFORMS);
 }
 
 struct h2_model_material_extension const *h2_material_model_extension_get(
@@ -603,7 +632,7 @@ boolean h2_material_model_pass_wanted(
 		settings_seen = halo_settings_generation;
 		disabled = setting && *setting && strcmp(setting, "0");
 	}
-	return extension && !disabled && h2_materials_custom_program && extension->bump_map != 0xFFFFFFFFUL &&
+	return extension && !disabled && materials_program_available() && extension->bump_map != 0xFFFFFFFFUL &&
 		compressed_vertices && h2_materials_tier() == _h2_materials_full;
 }
 
@@ -622,11 +651,11 @@ void h2_material_model_pass_program(
 	static float brightness = -1.0f, env_specular = -1.0f;
 	int k, c;
 
-	if (!h2_materials_custom_program)
+	if (!materials_program_available())
 		return;
 	if (!uniforms)
 	{
-		h2_materials_custom_program(NULL, NULL, NULL, 0);
+		materials_program(NULL, NULL, NULL, NULL, NULL, 0);
 		return;
 	}
 	{
@@ -754,8 +783,8 @@ void h2_material_model_pass_program(
 		for (c = 0; c < 3; c++)
 			uniforms[6][c] = camera_position[c];
 	}
-	h2_materials_custom_program(model_pass_vertex_source, model_pass_fragment_source, &uniforms[0][0],
-		H2_MODEL_PASS_UNIFORMS);
+	materials_program(model_pass_vertex_source, model_pass_fragment_source, vita_h2_model_pass_vertex_body,
+		vita_h2_model_pass_fragment_body, &uniforms[0][0], H2_MODEL_PASS_UNIFORMS);
 }
 
 float h2_material_model_environment_gain(

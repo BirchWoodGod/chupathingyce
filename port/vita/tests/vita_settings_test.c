@@ -3593,6 +3593,7 @@ static void test_tab_layouts(void)
 		{ PAGE_GRAPHICS_PERFORMANCE, "Fourth core helpers", "HALO_CPU3_AUX", "0|1|2", 1, "2" },
 		{ PAGE_GRAPHICS_PERFORMANCE, "Battery saver in menus", "HALO_CLOCK_GOVERNOR", "1|0", 0, "1" },
 		{ PAGE_GRAPHICS_PERFORMANCE, "Faster shaders", "HALO_FRAG_RANGE_CLAMPS", "1|0", 1, "1" },
+		{ PAGE_GRAPHICS_PERFORMANCE, "Halo 2 materials", "HALO_H2_MATERIALS", "full|cheap", 0, "full" },
 	};
 	static const struct layout_row sound[] = {
 		/* (shown with Menu style ElDewrito) */
@@ -3862,6 +3863,8 @@ static void test_variables_kept(void)
 		"HALO_CLASSIC_CARNAGE_REPORT", "HALO_CLASSIC_SCOREBOARD",
 		/* (1.2.0: Project Ark's game hub) */
 		"HALO_HUB_START", "HALO_HUB_LAST", "HALO_H2_SKULLS",
+		/* (1.2.0: the Halo 2 materials tier, Full on the Vita too) */
+		"HALO_H2_MATERIALS",
 	};
 	int index, all = 1, choices = 0;
 
@@ -5832,10 +5835,33 @@ int main(void)
 		!strcmp(menu_line(4, line, sizeof(line)), "AI think rate\x02< Adaptive >") &&
 		!strcmp(menu_line(5, line, sizeof(line)), "Fourth core helpers*\x02< All async  ") &&
 		!strcmp(menu_line(6, line, sizeof(line)), "Battery saver in menus\x02  On >") &&
-		!strcmp(menu_line(7, line, sizeof(line)), "Faster shaders*\x02  On >") && menu_rows() == 6 &&
+		!strcmp(menu_line(7, line, sizeof(line)), "Faster shaders*\x02  On >") &&
+		!strcmp(menu_line(8, line, sizeof(line)), "Halo 2 materials\x02  Full >") && menu_rows() == 7 &&
 		menu_fits() && menu_height_fits() && !strstr(menu, "Scenery updates*") && !strstr(menu, "AI think rate*"),
 		"Video, Performance: scenery (Quarter), lighting (Third), AI think rate (Adaptive), fourth core helpers "
-		"(All async, after a restart), battery saver in menus (On), faster shaders (On, after a restart)");
+		"(All async, after a restart), battery saver in menus (On), faster shaders (On, after a restart), Halo 2 materials (Full)");
+	{
+		/* Halo 2 materials: Cheap in the environment and settings.txt at once,
+		live, the profile kept; settings.txt brings it back at the next start */
+		unsigned long generation = halo_settings_generation;
+
+		check(to_line("Halo 2 materials") && strstr(menu, "\n\x05" "Halo 2 maps: bumps and shine (Cheap: faster)\n") &&
+			menu_fits(), "Halo 2 materials: its help line fits");
+		press(VITA_BUTTON_RIGHT);
+		check(getenv("HALO_H2_MATERIALS") && !strcmp(getenv("HALO_H2_MATERIALS"), "cheap") &&
+			halo_settings_generation != generation && strstr(file_text(SETTINGS_FILE), "HALO_H2_MATERIALS=cheap\n") &&
+			!restart_pending && !strcmp(settings[0].names[settings[0].choice], "Balanced"),
+			"Halo 2 materials Cheap: in the environment and settings.txt, live, the profile kept");
+		setting_named("HALO_H2_MATERIALS")->choice = 0;
+		unsetenv("HALO_H2_MATERIALS");
+		vita_settings_load();
+		check(getenv("HALO_H2_MATERIALS") && !strcmp(getenv("HALO_H2_MATERIALS"), "cheap") &&
+			setting_named("HALO_H2_MATERIALS")->choice == 1, "... kept across a restart (settings.txt)");
+		press(VITA_BUTTON_LEFT);
+		check(!strcmp(getenv("HALO_H2_MATERIALS"), "full") && strstr(file_text(SETTINGS_FILE), "HALO_H2_MATERIALS=full\n"),
+			"... and Full again");
+		to_line("Scenery updates");
+	}
 	press(VITA_BUTTON_LEFT);
 	check(!strcmp(getenv("HALO_SCENERY_UPDATE_DIVISOR"), "2") && !strcmp(settings[0].names[settings[0].choice], "Custom") &&
 		!restart_pending, "a rate changed on its page (Scenery updates Half): the profile Custom, no restart");

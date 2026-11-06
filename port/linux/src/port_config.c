@@ -88,13 +88,10 @@ no extra enemies */
 #define COOP_ENEMIES_MODE_DEFAULT "\"per_player\""
 #endif
 
-/* Halo 2 levels' materials (port/linux/game/h2_materials.h): the Vita draws
-the cheap tier */
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
-#define H2_MATERIALS_DEFAULT "\"cheap\""
-#else
+/* Halo 2 levels' materials (port/linux/game/h2_materials.h): the full tier
+everywhere - the Vita's GXM device draws the models' per-pixel pass too
+(rasterizer_vita_custom_programs.h) */
 #define H2_MATERIALS_DEFAULT "\"full\""
-#endif
 /* Halo 2 levels' physics props (port/linux/game/ragdolls_props.c): the
 Vita moves fewer at once */
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
@@ -196,6 +193,13 @@ static const struct config_setting config_settings[] =
 		"How a Halo 2 level's surfaces answer the light: \"full\" as Halo 2's (bump\n"
 		"maps, its lightmap and specular passes), \"cheap\" the base and detail\n"
 		"maps over the lightmap (no bump, no specular: faster)." },
+	/* (the Vita's and Android's: config_load's one-time move of their files'
+	h2_materials from "cheap" - the written default until 1.2.0, which no
+	player chose: those builds had no row for it - to "full"; this line's
+	presence says it was done) */
+	{ "graphics.h2_materials_moved", _config_boolean, "true", "HALO_H2_MATERIALS_MOVED", _environment_value, _platform_android,
+		"(the game's own: this file's h2_materials was moved to \"full\" once,\n"
+		"as 1.2.0 made it the default; \"cheap\" set after it stays)" },
 	/* (port/linux/game/ragdolls_props.c: Halo 2 levels only; the host's
 	setting decides a network game's, its clients follow it. Live) */
 	{ "graphics.h2_physics", _config_string, H2_PHYSICS_DEFAULT, "HALO_H2_PHYSICS", _environment_value, _platform_all,
@@ -1820,6 +1824,35 @@ static void config_load(void)
 
 			for (index = 0; index < NUMBER_OF_CONFIG_SETTINGS; index++)
 				config_set_from_file(&config_values[index], &config_settings[index], result.toptab);
+#ifdef HALO_NOT_DESKTOP
+			/* (1.2.0) a file written before it holds h2_materials = "cheap",
+			the old default: read as "full" and its line rewritten, once - the
+			marker added with it (h2_materials_moved, by config_add_missing
+			below) keeps a "cheap" set later */
+			{
+				long materials = config_setting_index("graphics.h2_materials");
+
+				if (materials >= 0 && toml_seek(result.toptab, "graphics.h2_materials_moved").type == TOML_UNKNOWN &&
+					config_values[materials].string && !strcmp(config_values[materials].string, "cheap"))
+				{
+					char *moved = config_text_set(text, "graphics.h2_materials", "\"full\"");
+					char *full = strdup("full");
+
+					if (full)
+					{
+						free(config_values[materials].string);
+						config_values[materials].string = full;
+					}
+					if (moved)
+					{
+						free(text);
+						text = moved;
+						size = strlen(text);
+					}
+					platform_log("settings: graphics.h2_materials \"cheap\", the old default, is now \"full\" (once)");
+				}
+			}
+#endif
 			config_report_unknown_keys(result.toptab);
 			platform_log("settings: %s", path);
 			completed = config_add_missing(text, result.toptab);

@@ -260,6 +260,9 @@ struct vgxm_draw
 	unsigned long fragment_shader;
 	/* the fragment program's BUFFER[0] and [1] */
 	const void *fragment_uniforms[2];
+	/* (a custom program pair's, d3d8_gxm.c) the vertex program's BUFFER[7]:
+	its values; NULL for every other draw */
+	const void *vertex_extra;
 	/* per texture stage, NULL when unbound (the Direct3D device's draws
 	fill the first four; the native renderer's take up to eight:
 	vita_native.h) */

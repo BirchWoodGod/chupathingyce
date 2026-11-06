@@ -22,7 +22,7 @@ Included by rasterizer_xbox_transparent_geometry.c.
 
 /* h2_plasma_fragment_source's (plasma_alpha: the needler's core, the plasma
 rifle's and pistol's currents, the flywheels' lightning and static) */
-static char const vita_h2_plasma_body[] =
+static __attribute__((unused)) char const vita_h2_plasma_body[] =
 	"\tfloat4 t1 = tex2D(tex0, xT0.xy * texture_scale[0].xy);\n"
 	"\tfloat4 t2 = tex2D(tex1, xT1.xy * texture_scale[1].xy);\n"
 	"\tfloat4 t3 = tex2D(tex2, xT2.xy * texture_scale[2].xy);\n"
@@ -50,7 +50,7 @@ static char const vita_h2_plasma_body[] =
 
 /* h2_plasma_mask_offset_fragment_source's (plasma_mask_offset: the energy
 sword's blade, the Jackal shield, the Spectre's window shield) */
-static char const vita_h2_plasma_mask_offset_body[] =
+static __attribute__((unused)) char const vita_h2_plasma_mask_offset_body[] =
 	"\tfloat4 t0 = tex2D(tex0, xT0.xy * texture_scale[0].xy);\n"
 	"\tfloat4 t1 = tex2D(tex1, xT1.xy * texture_scale[1].xy);\n"
 	"\tfloat4 t2 = tex2D(tex2, xT2.xy * texture_scale[2].xy);\n"
@@ -81,7 +81,7 @@ static char const vita_h2_plasma_mask_offset_body[] =
 /* h2_particle_plasma_fragment_source's (particle_plasma: a particle model
 of the plasma_alpha pass without its alpha map). The maps read at their
 largest level (the GLSL's textureLod 0), wrapped by hand */
-static char const vita_h2_particle_plasma_body[] =
+static __attribute__((unused)) char const vita_h2_particle_plasma_body[] =
 	"\tfloat2 uv = xT0.xy * max(texture_scale[0].xy, float2(1.0, 1.0));\n"
 	"\tfloat4 t0 = tex2Dlod(tex0, float4(frac(uv * h2u[4].x), 0.0, 0.0));\n"
 	"\tfloat4 t1 = tex2Dlod(tex1, float4(frac((uv + float2(0.0, h2u[4].z)) * h2u[4].y), 0.0, 0.0));\n"
@@ -106,7 +106,7 @@ map's normal (tex0: red and green about one half) times the distortion
 scale and the sprite's alpha. wpos is the fragment's place in the target's
 pixels (the device's WPOS, from the top left: the copy is the same way up,
 so h2u[1].y - the GL copy's flip - is 0 here); h2u[0] the viewport */
-static char const vita_h2_distortion_body[] =
+static __attribute__((unused)) char const vita_h2_distortion_body[] =
 	"\tfloat4 n = tex2D(tex0, xT0.xy * texture_scale[0].xy);\n"
 	"\tfloat2 d = n.rg * 2.0 - 1.0;\n"
 	"\tfloat a = saturate(xD1.a);\n"
@@ -119,5 +119,116 @@ static char const vita_h2_distortion_body[] =
 	"\tif (h2u[1].z > 1.5) return float4(tex2D(tex1, uv).rgb, 1.0);\n"
 	"\tif (h2u[1].z > 0.5) return float4(1.0, 0.0, 0.0, 0.3 + 0.7 * m);\n"
 	"\treturn float4(c, m);\n";
+
+/* ---------- program pairs (h2_materials_render.c: the models' per-pixel pass)
+
+A vertex body and a fragment body drawn as a pair (d3d8_gxm.c
+custom_vertex_source): the vertex body runs after the draw's own vertex
+program (its NV2A program as nv2a_vsh_cg.c translates it, so the position -
+out_position - is that program's to the bit, and the pass's LESSEQUAL depth
+test meets the part it draws over), in a block of its own: it sees the
+attributes v0..v15 (NORMPACKED3 unpacked), the constant chunks cA (c0-11),
+cB (c12-16), cC1 (c17-27), cC2 (c28-59), cD (c60-183), cE (c184-191)
+(vita_xgpu.h) and h2u[] (BUFFER[7]), and writes out_t0..out_t3 (out_d0,
+out_d1 and out_fog written zero). Its names start with h_ (the program's own
+are r0.., A, B, C, oPos...). The fragment body reads xT0..xT3 and h2u[] as
+the caller set them - no viewport in h2u[0]: a pair's values are the GLSL's
+own. */
+
+/* model_pass_vertex_source's varyings: the model's compressed vertices
+skinned by its node matrices (c[60 + 3 node], cD), out: the base map's
+coordinates, the two lights' and the eye's directions in tangent space */
+static char const vita_h2_model_pass_vertex_body[] =
+	"\t\tfloat h_i0 = floor(v5.x * cA[7].w + 0.001);\n"
+	"\t\tfloat h_i1 = floor(v5.y * cA[7].w + 0.001);\n"
+	"\t\tfloat h_w0 = v6.x, h_w1 = v6.w - v6.x;\n"
+	"\t\tfloat4 h_r4 = h_w0 * cD[(int)clamp(h_i0, 0.0, 123.0)] + h_w1 * cD[(int)clamp(h_i1, 0.0, 123.0)];\n"
+	"\t\tfloat4 h_r5 = h_w0 * cD[(int)clamp(h_i0 + 1.0, 0.0, 123.0)] + h_w1 * cD[(int)clamp(h_i1 + 1.0, 0.0, 123.0)];\n"
+	"\t\tfloat4 h_r6 = h_w0 * cD[(int)clamp(h_i0 + 2.0, 0.0, 123.0)] + h_w1 * cD[(int)clamp(h_i1 + 2.0, 0.0, 123.0)];\n"
+	"\t\tfloat3 h_p = float3(dot(v0.xyz, h_r4.xyz) + h_r4.w, dot(v0.xyz, h_r5.xyz) + h_r5.w, dot(v0.xyz, h_r6.xyz) + h_r6.w);\n"
+	"\t\tfloat3 h_n = v1.xyz, h_b = v2.xyz, h_t = v3.xyz;\n"
+	"\t\tfloat3 h_N = normalize(float3(dot(h_n, h_r4.xyz), dot(h_n, h_r5.xyz), dot(h_n, h_r6.xyz)));\n"
+	"\t\tfloat3 h_B = normalize(float3(dot(h_b, h_r4.xyz), dot(h_b, h_r5.xyz), dot(h_b, h_r6.xyz)));\n"
+	"\t\tfloat3 h_T = normalize(float3(dot(h_t, h_r4.xyz), dot(h_t, h_r5.xyz), dot(h_t, h_r6.xyz)));\n"
+	"\t\tfloat3 h_l0 = -h2u[0].xyz, h_l1 = -h2u[2].xyz, h_e = h2u[5].xyz - h_p;\n"
+	"\t\tout_t1 = float4(dot(h_l0, h_T), dot(h_l0, h_B), dot(h_l0, h_N), 0.0);\n"
+	"\t\tout_t2 = float4(dot(h_l1, h_T), dot(h_l1, h_B), dot(h_l1, h_N), 0.0);\n"
+	"\t\tout_t3 = float4(dot(h_e, h_T), dot(h_e, h_B), dot(h_e, h_N), 0.0);\n"
+	"\t\tfloat4 h_uv = float4(v4.xy, 0.0, 1.0);\n"
+	"\t\tout_t0 = float4(dot(h_uv, cB[1]), dot(h_uv, cB[2]), 0.0, 1.0);\n";
+
+/* model_pass_fragment_source's (xL0, xL1, xE: xT1, xT2, xT3) */
+static __attribute__((unused)) char const vita_h2_model_pass_fragment_body[] =
+	"\tfloat3 xL0 = xT1.xyz, xL1 = xT2.xyz, xE = xT3.xyz;\n"
+	"\tif (h2u[8].z > 3.5)\n"
+	"\t{\n"
+	"\t\tfloat3 base = tex2D(tex0, xT0.xy * texture_scale[0].xy).rgb;\n"
+	"\t\tfloat shade = dot(base, float3(0.299, 0.587, 0.114));\n"
+	"\t\tfloat3 want = h2u[6].rgb * shade;\n"
+	"\t\tif (h2u[8].z < 4.5)\n"
+	"\t\t\treturn float4(saturate(0.5 * want / max(base, float3(0.03, 0.03, 0.03))), 1.0);\n"
+	"\t\tfloat3 nv = normalize(tex2D(tex1, xT0.xy * h2u[8].xy * texture_scale[1].xy).rgb * 2.0 - 1.0);\n"
+	"\t\tfloat3 m0 = normalize(xL0), m1 = normalize(xL1);\n"
+	"\t\tfloat3 lit = h2u[4].rgb * max(nv.z, 0.0) + h2u[1].rgb * max(dot(nv, m0), 0.0) + h2u[3].rgb * max(dot(nv, m1), 0.0);\n"
+	"\t\treturn float4(lit * max(want - 2.0 * base, float3(0.0, 0.0, 0.0)), 1.0);\n"
+	"\t}\n"
+	"\tif (h2u[8].z > 2.5)\n"
+	"\t\treturn float4(lerp(float3(1.0, 1.0, 1.0), h2u[6].rgb, tex2D(tex0, xT0.xy * texture_scale[0].xy).a), 1.0);\n"
+	"\tfloat3 n = normalize(tex2D(tex1, xT0.xy * h2u[8].xy * texture_scale[1].xy).rgb * 2.0 - 1.0);\n"
+	"\tfloat3 l0 = normalize(xL0), l1 = normalize(xL1);\n"
+	"\tif (h2u[8].z < 0.5)\n"
+	"\t{\n"
+	"\t\tfloat3 bumped = h2u[4].rgb * max(n.z, 0.0) + h2u[1].rgb * max(dot(n, l0), 0.0) + h2u[3].rgb * max(dot(n, l1), 0.0);\n"
+	"\t\tfloat3 flat_ = h2u[4].rgb + h2u[1].rgb * max(l0.z, 0.0) + h2u[3].rgb * max(l1.z, 0.0);\n"
+	"\t\tfloat f = h2u[9].x * dot(h2u[4].rgb + h2u[1].rgb + h2u[3].rgb, float3(0.299, 0.587, 0.114)) + 0.01;\n"
+	"\t\tfloat3 floor_ = float3(f, f, f);\n"
+	"\t\tfloat3 relief = clamp(lerp(float3(1.0, 1.0, 1.0), (bumped + floor_) / (flat_ + floor_), h2u[9].y), h2u[9].z, h2u[9].w);\n"
+	"\t\tfloat3 dbg_e = normalize(xE);\n"
+	"\t\tfloat dbg_r = saturate(2.0 * dot(n, l0) * dot(n, dbg_e) - dot(l0, dbg_e));\n"
+	"\t\tif (h2u[8].w > 4.5) return float4(max(dot(n, l0), 0.0), max(dot(n, dbg_e), 0.0), max(-dot(l0, dbg_e), 0.0), 1.0);\n"
+	"\t\tif (h2u[8].w > 3.5) { float q = pow(dbg_r, 8.0); return float4(q, q, q, 1.0); }\n"
+	"\t\tif (h2u[8].w > 2.5) { float a = tex2D(tex0, xT0.xy * texture_scale[0].xy).a; return float4(a, a, a, 1.0); }\n"
+	"\t\tif (h2u[8].w > 1.5) return float4(tex2D(tex0, xT0.xy * texture_scale[0].xy).rgb, 1.0);\n"
+	"\t\tif (h2u[8].w > 0.5) return float4(n * 0.5 + 0.5, 1.0);\n"
+	"\t\treturn float4(relief * 0.5, 1.0);\n"
+	"\t}\n"
+	"\tfloat3 e = normalize(xE);\n"
+	"\tfloat3 luma = float3(0.299, 0.587, 0.114);\n"
+	"\tfloat w0 = dot(h2u[1].rgb, luma), w1 = dot(h2u[3].rgb, luma) * h2u[2].w;\n"
+	"\tfloat3 ls = normalize(l0 * w0 + l1 * w1 + float3(0.0, 0.0, 1e-4));\n"
+	"\tfloat3 cs = h2u[1].rgb + h2u[3].rgb * h2u[2].w;\n"
+	"\tfloat nl = saturate(dot(n, ls)), ne = saturate(dot(n, e));\n"
+	"\tfloat r, s;\n"
+	"\tif (h2u[8].z > 1.5)\n"
+	"\t{\n"
+	"\t\tnl = ne;\n"
+	"\t\tr = saturate(4.0 * (ne * ne - 0.7529));\n"
+	"\t\ts = h2u[7].a < 0.5 ? 0.0 : h2u[7].a < 1.5 ? r * r : h2u[7].a < 2.5 ? r : saturate(4.0 * (r * r - 0.7529));\n"
+	"\t}\n"
+	"\telse\n"
+	"\t{\n"
+	"\t\tr = saturate(2.0 * dot(n, ls) * dot(n, e) - dot(ls, e));\n"
+	"\t\tfloat r2 = r * r, r4 = r2 * r2, r8 = r4 * r4;\n"
+	"\t\ts = h2u[7].a < 0.5 ? 0.0 : h2u[7].a < 1.5 ? r8 : h2u[7].a < 2.5 ? r2 : saturate(4.0 * (r8 - 0.7529));\n"
+	"\t}\n"
+	"\tfloat3 tint = ne * h2u[6].rgb + (1.0 - ne) * h2u[7].rgb;\n"
+	"\tfloat mask = tex2D(tex0, xT0.xy * texture_scale[0].xy).a * saturate(8.0 * nl);\n"
+	"\treturn float4(cs * tint * (s * mask * h2u[6].a), 1.0);\n";
+
+/* model_plasma_illum_fragment_source's (Halo 2's plasma self-illumination:
+the Covenant weapons' and vehicles' glowing channels) */
+static __attribute__((unused)) char const vita_h2_model_plasma_illum_fragment_body[] =
+	"\tfloat4 t = tex2D(tex0, xT0.xy * texture_scale[0].xy);\n"
+	"\tfloat time = h2u[3].x;\n"
+	"\tfloat r0 = clamp(t.a - (time - 0.5), -1.0, 1.0);\n"
+	"\tfloat r0a = clamp(time - (t.a - 0.5), -1.0, 1.0);\n"
+	"\tfloat basic = clamp(4.0 * (r0a < 0.5 ? r0a * r0a : r0 * r0), -1.0, 1.0);\n"
+	"\tfloat e = 2.0 * saturate(basic) - 1.0;\n"
+	"\tfloat s1 = basic < 0.5 ? 0.0 : e * e;\n"
+	"\te = 2.0 * s1 - 1.0;\n"
+	"\tfloat s2 = s1 < 0.5 ? 0.0 : e * e;\n"
+	"\tif (time > 1.5) s2 = 1.0;\n"
+	"\tfloat3 c = s2 * h2u[0].rgb * t.r + t.g * h2u[1].rgb + t.b * h2u[2].rgb;\n"
+	"\treturn float4(saturate(c), 0.0);\n";
 
 #endif

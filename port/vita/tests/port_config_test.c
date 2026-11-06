@@ -476,6 +476,44 @@ static void test_110(void)
 	free(original);
 }
 
+/* (1.2.0) the Vita's file's h2_materials = "cheap" - the old written
+default - read as "full" and its line rewritten once; "cheap" set after it
+stays */
+static char *with_line(char *text, const char *start, const char *line);
+
+static void test_h2_materials(void)
+{
+	char *text;
+	size_t size = 0;
+
+	printf("--- h2 materials\n");
+	unlink(config_file);
+	restart();
+#ifdef HALO_NOT_DESKTOP
+	check(!strcmp(config_string("graphics.h2_materials"), "full"), "full by default");
+	text = config_default_text();
+	text = with_line(text, "h2_materials = ", "h2_materials = \"cheap\"");
+	text = with_line(text, "h2_materials_moved = ", "");
+	write_whole(config_file, text);
+	free(text);
+	restart();
+	check(!strcmp(config_string("graphics.h2_materials"), "full") && log_has("is now \"full\" (once)"),
+		"an old file's \"cheap\" read as \"full\", logged");
+	text = read_whole(config_file, &size);
+	check(text && strstr(text, "h2_materials = \"full\"") && strstr(text, "h2_materials_moved = true"),
+		"... its line rewritten, the marker added");
+	free(text);
+	file_reads_whole("the moved file");
+	check(config_write_string("graphics.h2_materials", "cheap") == 1, "cheap written again");
+	restart();
+	check(!strcmp(config_string("graphics.h2_materials"), "cheap") && !log_has("is now \"full\""),
+		"... and kept at the next start: moved once");
+#else
+	check(!strcmp(config_string("graphics.h2_materials"), "full"), "full by default");
+	(void)text, (void)size;
+#endif
+}
+
 /* text with the line that starts with start (the first) made line */
 static char *with_line(char *text, const char *start, const char *line)
 {
@@ -585,6 +623,7 @@ int main(int argc, char **argv)
 	test_salvage();
 	test_gone();
 	test_unreadable();
+	test_h2_materials();
 	if (failures)
 	{
 		printf("%d failed\n", failures);

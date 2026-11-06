@@ -1640,7 +1640,10 @@ void WINAPI Direct3D_SetPushBufferSize(DWORD push_buffer_size, DWORD segment_cou
 
 /* (custom fragment programs, below) */
 static void custom_fragment_set(const char *body, const float *uniforms, int vec4_count);
+static void custom_pair_set(const char *vertex_body, const char *fragment_body, const float *uniforms, int vec4_count);
 extern void (*halo_custom_fragment_program_cg)(const char *body, const float *uniforms, int vec4_count);
+extern void (*h2_materials_custom_program_cg)(const char *vertex_body, const char *fragment_body,
+	const float *uniforms, int vec4_count);
 
 HRESULT WINAPI Direct3D_CreateDevice(UINT adapter, D3DDEVTYPE device_type, void *unused, DWORD behavior_flags,
 	D3DPRESENT_PARAMETERS *presentation_parameters, D3DDevice **returned_device)
@@ -1653,6 +1656,7 @@ HRESULT WINAPI Direct3D_CreateDevice(UINT adapter, D3DDEVTYPE device_type, void 
 	(void)unused;
 	(void)behavior_flags;
 	halo_custom_fragment_program_cg = custom_fragment_set;
+	h2_materials_custom_program_cg = custom_pair_set;
 	if (!device.created)
 	{
 		memset(&device, 0, sizeof(device));
@@ -2817,6 +2821,9 @@ struct custom_fragment_record
 {
 	float values[CUSTOM_FRAGMENT_VALUES][4];
 	const char *body;
+	/* (a pair's, custom_pair_set) its vertex program's body; NULL: the draw's
+	own vertex program, the values' first its viewport */
+	const char *vertex_body;
 };
 
 struct render_command
@@ -4409,6 +4416,7 @@ compiled where the Vita has the compiler: then not drawn until ready). */
 static struct
 {
 	const char *body;
+	const char *vertex_body;
 	unsigned long count;
 	float values[CUSTOM_FRAGMENT_VALUES][4];
 } custom_fragment_current;
@@ -4420,10 +4428,71 @@ static void custom_fragment_set(const char *body, const float *uniforms, int vec
 	if (vec4_count < 0)
 		vec4_count = 0;
 	custom_fragment_current.body = body;
+	custom_fragment_current.vertex_body = NULL;
 	custom_fragment_current.count = body ? (unsigned long)vec4_count + 1 : 0;
 	memset(custom_fragment_current.values, 0, sizeof(custom_fragment_current.values));
 	if (body && uniforms && vec4_count > 0)
 		memcpy(custom_fragment_current.values[1], uniforms, sizeof(float) * 4 * (size_t)vec4_count);
+}
+
+/* (port: h2_materials_render.c, the models' per-pixel pass) a program pair:
+a vertex body (custom_vertex_source) and a fragment body, both reading the
+values as h2u[] - the caller's as they are, no viewport first; NULLs: none */
+static void custom_pair_set(const char *vertex_body, const char *fragment_body, const float *uniforms, int vec4_count)
+{
+	if (vec4_count > CUSTOM_FRAGMENT_VALUES)
+		vec4_count = CUSTOM_FRAGMENT_VALUES;
+	if (vec4_count < 0)
+		vec4_count = 0;
+	custom_fragment_current.body = vertex_body && fragment_body ? fragment_body : NULL;
+	custom_fragment_current.vertex_body = custom_fragment_current.body ? vertex_body : NULL;
+	custom_fragment_current.count = custom_fragment_current.body ? (unsigned long)vec4_count : 0;
+	memset(custom_fragment_current.values, 0, sizeof(custom_fragment_current.values));
+	if (custom_fragment_current.body && uniforms && vec4_count > 0)
+		memcpy(custom_fragment_current.values[0], uniforms, sizeof(float) * 4 * (size_t)vec4_count);
+}
+
+/* the chunks a pair's vertex program reads (custom_vertex_source's: A, B,
+C2 and the node matrices in D, read relative to the object's nodes): a
+snapshot of them besides the draw's own program's */
+static struct vertex_shader_object *custom_chunk_object(void)
+{
+	static struct vertex_shader_object object;
+
+	if (object.signature != VERTEX_SHADER_SIGNATURE)
+	{
+		object.signature = VERTEX_SHADER_SIGNATURE;
+		object.usage.chunk_mask = (1UL << VITA_VC_A) | (1UL << VITA_VC_B) | (1UL << VITA_VC_C2) | (1UL << VITA_VC_D);
+		object.usage.lowest = 0;
+		object.usage.highest = 59;
+		object.usage.d_absolute_end = 0;
+		object.usage.relative = 1;
+		object.usage.relative_lowest = VITA_VC_D_FIRST;
+	}
+	return &object;
+}
+
+static BOOL constants_snapshot(const struct vertex_shader_object *program, struct render_record *record);
+
+/* the record's constant snapshots: its program's, and a pair's chunks */
+static BOOL record_constants_snapshot(const struct vertex_shader_object *program, struct render_record *record)
+{
+	if (constants_snapshot(program, record) == FALSE)
+		return FALSE;
+	if (record->draw.custom && record->draw.custom->vertex_body)
+	{
+		const void *own[VITA_VC_CHUNKS];
+		int chunk;
+
+		/* (the program's own chunks kept where the pair's object has none) */
+		memcpy(own, record->draw.vertex_chunks, sizeof(own));
+		if (constants_snapshot(custom_chunk_object(), record) == FALSE)
+			return FALSE;
+		for (chunk = 0; chunk < VITA_VC_CHUNKS; chunk++)
+			if (!record->draw.vertex_chunks[chunk])
+				record->draw.vertex_chunks[chunk] = own[chunk];
+	}
+	return TRUE;
 }
 
 extern void (*halo_custom_fragment_program_cg)(const char *body, const float *uniforms, int vec4_count);
@@ -4437,6 +4506,7 @@ static struct custom_fragment_record *custom_fragment_record_current(void)
 		return NULL;
 	memcpy(block.values, custom_fragment_current.values, sizeof(block.values));
 	block.body = custom_fragment_current.body;
+	block.vertex_body = custom_fragment_current.vertex_body;
 	return ring_copy(&block, sizeof(block));
 }
 
@@ -4532,6 +4602,121 @@ static unsigned long custom_fragment_shader(const char *body)
 	}
 	custom_fragment_programs[index].shader = shader;
 	platform_log("custom fragment program %d ready (shader %lu)", index, shader);
+	return shader;
+}
+
+/* a pair's vertex body as the whole program for a draw: the draw's own
+vertex program as nv2a_vertex_shader_to_cg makes it (the position its own to
+the bit), h2u[] at BUFFER[7], and the body in place of its varyings */
+static char *custom_vertex_source(const struct vertex_shader_object *program, const char *body,
+	unsigned long provided_mask, unsigned long packed_mask, unsigned long color_mask)
+{
+	static const char outputs_from[] = "\tout_d0 = saturate(oD0);\n";
+	static const char outputs_to[] = "\tout_fog = oFog.x;\n";
+	static const char position[] = "\tout float4 out_position : POSITION,\n";
+	static const char uniforms[] = "\tuniform float4 h2u[%d] : BUFFER[7],\n";
+	static const char varyings[] =
+		"\tout_d0 = float4(0.0, 0.0, 0.0, 0.0);\n"
+		"\tout_d1 = float4(0.0, 0.0, 0.0, 0.0);\n"
+		"\tout_t0 = float4(0.0, 0.0, 0.0, 0.0);\n"
+		"\tout_t1 = float4(0.0, 0.0, 0.0, 0.0);\n"
+		"\tout_t2 = float4(0.0, 0.0, 0.0, 0.0);\n"
+		"\tout_t3 = float4(0.0, 0.0, 0.0, 0.0);\n"
+		"\tout_fog = 0.0;\n"
+		"\t{\n%s\t}\n";
+	char *own = nv2a_vertex_shader_to_cg(program->instructions, program->instruction_count, provided_mask, packed_mask,
+		color_mask);
+	char *at_position, *from, *to, *source;
+	size_t size;
+
+	if (!own)
+		return NULL;
+	at_position = strstr(own, position);
+	from = strstr(own, outputs_from);
+	to = from ? strstr(from, outputs_to) : NULL;
+	if (!at_position || !to || at_position > from)
+	{
+		free(own);
+		return NULL;
+	}
+	to += sizeof(outputs_to) - 1;
+	size = strlen(own) + sizeof(uniforms) + 16 + sizeof(varyings) + strlen(body) + 1;
+	source = malloc(size);
+	if (source)
+	{
+		int written = snprintf(source, size, "%.*s", (int)(at_position - own), own);
+
+		written += snprintf(source + written, size - (size_t)written, uniforms, CUSTOM_FRAGMENT_VALUES);
+		written += snprintf(source + written, size - (size_t)written, "%.*s", (int)(from - at_position), at_position);
+		written += snprintf(source + written, size - (size_t)written, varyings, body);
+		snprintf(source + written, size - (size_t)written, "%s", to);
+	}
+	free(own);
+	return source;
+}
+
+/* (the worker's) the vertex programs made, by body and inputs */
+#define CUSTOM_VERTEX_PROGRAMS 128
+static struct
+{
+	const char *body;
+	const struct vertex_shader_object *program;
+	unsigned long provided_mask, packed_mask, color_mask;
+	char *source;
+	unsigned long shader;
+	int failed;
+} custom_vertex_programs[CUSTOM_VERTEX_PROGRAMS];
+
+/* the vertex shader of a pair's body for a draw's inputs: 0 while it
+compiles or if it cannot be had (the draw is not drawn) */
+static unsigned long custom_vertex_shader(const struct vertex_shader_object *program, const char *body,
+	unsigned long provided_mask, unsigned long packed_mask, unsigned long color_mask)
+{
+	int index;
+	unsigned long shader;
+
+	for (index = 0; index < CUSTOM_VERTEX_PROGRAMS; index++)
+	{
+		if (!custom_vertex_programs[index].body)
+			break;
+		if (custom_vertex_programs[index].body == body && custom_vertex_programs[index].program == program &&
+			custom_vertex_programs[index].provided_mask == provided_mask &&
+			custom_vertex_programs[index].packed_mask == packed_mask && custom_vertex_programs[index].color_mask == color_mask)
+			break;
+	}
+	if (index == CUSTOM_VERTEX_PROGRAMS)
+		return 0;
+	if (!custom_vertex_programs[index].body)
+	{
+		custom_vertex_programs[index].body = body;
+		custom_vertex_programs[index].program = program;
+		custom_vertex_programs[index].provided_mask = provided_mask;
+		custom_vertex_programs[index].packed_mask = packed_mask;
+		custom_vertex_programs[index].color_mask = color_mask;
+		custom_vertex_programs[index].source = custom_vertex_source(program, body, provided_mask, packed_mask, color_mask);
+		if (!custom_vertex_programs[index].source)
+			custom_vertex_programs[index].failed = 1;
+		else if (debug_settings_dump())
+			dump_shader(custom_vertex_programs[index].source, "custom_vs",
+				hash_words(custom_vertex_programs[index].source, strlen(custom_vertex_programs[index].source) & ~3UL));
+	}
+	if (custom_vertex_programs[index].shader)
+		return custom_vertex_programs[index].shader;
+	if (custom_vertex_programs[index].failed)
+		return 0;
+	shader = vgxm_shader_request(custom_vertex_programs[index].source, 0);
+	if (shader == VGXM_SHADER_PENDING)
+		return 0;
+	if (!shader)
+	{
+		custom_vertex_programs[index].failed = 1;
+		platform_log("custom vertex program %d (inputs %04lx, packed %04lx) is neither shipped nor compiled: its draws "
+			"are not drawn", index, provided_mask, packed_mask);
+		return 0;
+	}
+	custom_vertex_programs[index].shader = shader;
+	platform_log("custom vertex program %d ready (shader %lu, inputs %04lx, packed %04lx)", index, shader, provided_mask,
+		packed_mask);
 	return shader;
 }
 
@@ -4649,10 +4834,13 @@ static void execute_draw(struct render_command *command)
 			stats.skipped_shader++;
 			return;
 		}
-		viewport[0] = draw->viewport_offset[0] - fabsf(draw->viewport_scale[0]);
-		viewport[1] = draw->viewport_offset[1] - fabsf(draw->viewport_scale[1]);
-		viewport[2] = 2.0f * fabsf(draw->viewport_scale[0]);
-		viewport[3] = 2.0f * fabsf(draw->viewport_scale[1]);
+		if (!command->custom->vertex_body)
+		{
+			viewport[0] = draw->viewport_offset[0] - fabsf(draw->viewport_scale[0]);
+			viewport[1] = draw->viewport_offset[1] - fabsf(draw->viewport_scale[1]);
+			viewport[2] = 2.0f * fabsf(draw->viewport_scale[0]);
+			viewport[3] = 2.0f * fabsf(draw->viewport_scale[1]);
+		}
 		draw->fragment_shader = custom_fragment_shader(command->custom->body);
 		draw->fragment_uniforms[0] = command->custom->values;
 	}
@@ -4807,6 +4995,17 @@ static void execute_draw(struct render_command *command)
 	draw->vertex_shader = command->immediate ?
 		vertex_shader_get(command->program, command->provided_mask, 0, 0) :
 		vertex_shader_get(command->program, command->provided_mask, command->packed_mask, command->color_mask);
+	draw->vertex_extra = NULL;
+	if (command->custom && command->custom->vertex_body)
+	{
+		/* (a pair's: its vertex program for the draw's inputs, its values
+		at BUFFER[7]) */
+		draw->vertex_shader = command->immediate ?
+			custom_vertex_shader(command->program, command->custom->vertex_body, command->provided_mask, 0, 0) :
+			custom_vertex_shader(command->program, command->custom->vertex_body, command->provided_mask, command->packed_mask,
+				command->color_mask);
+		draw->vertex_extra = command->custom->values;
+	}
 	if (!draw->fragment_shader || !draw->vertex_shader)
 	{
 		stats.skipped_shader++;
@@ -8125,7 +8324,7 @@ static struct render_record *record_draw(BOOL immediate)
 		draw->fragment_uniforms[1] = device.fragment_snapshot[1];
 		record->draw.vertex_uniforms = vertex_uniforms_snapshot(immediate);
 		if (!draw->fragment_uniforms[0] || !draw->fragment_uniforms[1] || !record->draw.vertex_uniforms ||
-			!constants_snapshot(program, record))
+			!record_constants_snapshot(program, record))
 		{
 			record_previous = NULL;
 			return NULL;
@@ -8174,7 +8373,7 @@ static struct render_record *record_draw(BOOL immediate)
 			}
 			DRAW_PROFILE_ADD(2, profile_from);
 			record->draw.vertex_uniforms = vertex_uniforms_snapshot(immediate);
-			if (!record->draw.vertex_uniforms || !constants_snapshot(program, record))
+			if (!record->draw.vertex_uniforms || !record_constants_snapshot(program, record))
 				return NULL;
 			DRAW_PROFILE_ADD(8, profile_from);
 			if (immediate)
@@ -8353,7 +8552,7 @@ static struct render_record *record_draw(BOOL immediate)
 	DRAW_PROFILE_ADD(1, profile_from);
 	record->draw.vertex_uniforms = vertex_uniforms_snapshot(immediate);
 	if (!draw->fragment_uniforms[0] || !draw->fragment_uniforms[1] || !record->draw.vertex_uniforms ||
-		!constants_snapshot(program, record))
+		!record_constants_snapshot(program, record))
 	{
 		record_previous = NULL;
 		return NULL;
