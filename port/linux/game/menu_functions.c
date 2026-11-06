@@ -20935,7 +20935,9 @@ static void h3_command_prepare_frame(void)
 		platform_log("menus: command prepare: state %d", state);
 		h3_command_prepare.state = state;
 	}
-	if (state == 3)
+	if (state == 3 && !command_prepare_starts_game())
+		command_prepare_cancel();
+	else if (state == 3)
 	{
 		command_prepare_cancel();
 		snprintf(h3_command_prepare.line, sizeof(h3_command_prepare.line), "%s", T("Starting..."));

@@ -110,6 +110,8 @@ short command_prepare_update(
 	real *progress);
 void command_prepare_cancel(
 	void);
+boolean command_prepare_starts_game(
+	void);
 
 /* (forge.c, as a Forge game's variant is made) whether the game is to be a
 Command game (its name the mode's) */

@@ -6100,6 +6100,8 @@ static struct
 	boolean queue_ended;
 	real progress;
 	char note[256];
+	/* (the console's "command prepare": the copies alone, no game after) */
+	boolean no_game;
 } command_prepare;
 
 boolean command_prepare_needed(
@@ -6158,6 +6160,12 @@ boolean command_prepare_begin(
 	command_prepare.state = _command_prepare_copying;
 	platform_log("command: prepare: the campaign files' copies begun (%llu bytes more on the card)", needed);
 	return TRUE;
+}
+
+boolean command_prepare_starts_game(
+	void)
+{
+	return !command_prepare.no_game;
 }
 
 void command_prepare_cancel(
@@ -6520,6 +6528,58 @@ boolean command_command(
 				origin.z, flight->yaw * 180.f / _pi, command_flight_riders(flight), command_ship_hull[flight->ship] - flight->damage,
 				command_ship_hull[flight->ship]);
 		}
+		return TRUE;
+	}
+	/* (the team-colour check, spec 12b: what each species' unit and actor
+	variant give the change colours - report, nothing changed) */
+	if (!strcmp(word, "colours"))
+	{
+		static char const *const variants[] =
+		{
+			"marine assault rifle", "marine_armored assault rifle", "grunt minor plasma pistol", "grunt major needler",
+			"jackal minor plasma pistol", "elite minor plasma rifle", "elite major needler", "hunter",
+		};
+		short index;
+
+		for (index = 0; index < (short)NUMBEROF(variants); index++)
+		{
+			long variant_index = command_actor_variant_find(variants[index]);
+			struct actor_variant_definition *variant;
+			struct object_definition *unit;
+			short slot;
+
+			if (variant_index == NONE)
+			{
+				platform_log("command: colours: %s: not in the map's tags", variants[index]);
+				continue;
+			}
+			variant = actor_variant_definition_get(variant_index);
+			if (variant->unit_reference.index == NONE)
+				continue;
+			unit = object_definition_get(variant->unit_reference.index);
+			platform_log("command: colours: %s (unit %s): the actor variant's change colours %ld; the unit's %ld", variants[index],
+				tag_get_name(variant->unit_reference.index), (long)variant->change_colors.count, (long)unit->object.change_colors.count);
+			for (slot = 0; slot < unit->object.change_colors.count && slot < NUMBER_OF_OBJECT_CHANGE_COLORS; slot++)
+			{
+				struct object_change_color_definition *color = TAG_BLOCK_GET_ELEMENT(&unit->object.change_colors, slot,
+					struct object_change_color_definition);
+
+				platform_log("command: colours:   slot %c: darken by %d, scaled by %d, %ld permutations, %.2f %.2f %.2f to %.2f %.2f %.2f",
+					'A' + slot, color->darken_by, color->scaled_by, (long)color->permutations.count, color->color_lower_bound.red,
+					color->color_lower_bound.green, color->color_lower_bound.blue, color->color_upper_bound.red,
+					color->color_upper_bound.green, color->color_upper_bound.blue);
+			}
+		}
+		return TRUE;
+	}
+	/* (tests: the campaign files' copies made now, as PREPARING CAMPAIGN
+	FILES makes them, no game after) */
+	if (!strcmp(word, "prepare"))
+	{
+		platform_log("command: prepare: %s", command_prepare_needed() ? "the copies to make" : "nothing to make");
+		if (!command_prepare_begin())
+			return FALSE;
+		command_prepare.no_game = TRUE;
 		return TRUE;
 	}
 	/* (the variant: its objectives, its score limit, its time limit) */
