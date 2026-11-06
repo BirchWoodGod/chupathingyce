@@ -1292,6 +1292,24 @@ static void drop_peer(struct peer *peer, const char *reason)
 		p2p_signal_join(p2p.join_host_hash, p2p.join_token, p2p.join_wire);
 }
 
+/* whether an address a peer offered may be one to punch: never nothing,
+port 0, a broadcast, a multicast group or reserved (240/4), nor a link-local
+address (169.254/16: a cloud's metadata service, a router's own); this
+machine's loopback only when this machine has no network either (two copies
+of the game on one machine without one, p2p_local_candidates). Otherwise a
+peer's JOIN or ACCEPT made this machine send its pings for 30 s to whatever
+address and port the peer named (security review 1.2.0, REPORT.md) */
+static int candidate_usable(const struct p2p_candidate *candidate)
+{
+	unsigned long value = network_long(candidate->address);
+
+	if (!candidate->port || !value || (value >> 28) >= 14 || (value >> 16) == 0xA9FE)
+		return 0;
+	if ((value >> 24) == 127)
+		return !posix_local_ipv4_address();
+	return 1;
+}
+
 static void add_candidates(struct peer *peer, const struct p2p_candidate *candidates, int count)
 {
 	int index;
@@ -1300,6 +1318,8 @@ static void add_candidates(struct peer *peer, const struct p2p_candidate *candid
 	{
 		int known;
 
+		if (!candidate_usable(&candidates[index]))
+			continue;
 		for (known = 0; known < peer->candidate_count; known++)
 		{
 			if (peer->candidates[known].address == candidates[index].address &&
