@@ -162,6 +162,9 @@ char *strtok_r(char *text, char const *separators, char **saved);
 short vehicle_scripting_load_magic(long vehicle_index, char const *seat_name, long object_list_index);
 short vehicle_scripting_unload(long vehicle_index, char const *seat_name);
 
+/* (menu_functions.c) the local player's name, as his nameplate shows it */
+void menus_player_name(char *name, int size);
+
 /* (director.c) whether the flying camera is still the player's */
 boolean director_forge_camera_flying(short local_player_index);
 
@@ -1191,7 +1194,10 @@ static void command_squad_order(
 	platform_log("command: squad %d ordered %s to %.2f %.2f %.2f (surface %ld), %.1f wu from its centre, tick %ld",
 		squad->number, command_order_log_names[order], point->x, point->y, point->z, surface_index, distance,
 		(long)game_time_get());
-	if (squad->hero)
+	/* (the commander's own squads' orders said: not the AI commander's) */
+	if (squad->side != _command_side_red || command_ai[squad->side].plays)
+		;
+	else if (squad->hero)
 		command_notice(T("Spartan: %s"), T(command_order_names[order]));
 	else
 		command_notice(T("Squad %d: %s"), squad->number, T(command_order_names[order]));
@@ -6056,6 +6062,222 @@ void command_objective_next(
 	platform_log("command: objectives: %s", command_objectives_log_names[command_objectives.objectives & 3]);
 }
 
+/* ---- "Preparing campaign files" (the owner's decision, Nov 5: option 1).
+Where the build-out's pixels and samples are left in their campaign maps'
+decompressed copies (the Vita: scene_packs_in_source), those copies must be
+in the game's cache partition before a Command game loads. One that is not
+(a mission never played, or its copy since replaced by another's: there are
+two campaign slots) is made now, once, as Halo CE makes it when the mission
+is played - the same copy, the same place, so a later play of the mission
+uses it: cache_files_precache_map_begin, its status, its end. Its slot's
+header is written last (cache_files_decompress_windows.c), so a copy cut
+short is never taken as good, and backing out ends it as the game ends any
+copy (cache_files_precache_map_queue_end). The scene packs' builds wait
+while it runs (scene_packs.c: a map's copy holds them). The card's free
+space is checked first. The maps: the build-out's recipes' (command_marines
+a30; command_covenant and command_dropships b40: two maps, as many as the
+cache's campaign slots) */
+
+static char const *const command_source_maps[] = { "a30", "b40" };
+#define COMMAND_SOURCE_MAPS ((short)NUMBEROF(command_source_maps))
+/* the card kept this much free past what the copies need */
+#define COMMAND_PREPARE_SPARE_BYTES (16ULL * 1024ULL * 1024ULL)
+
+enum
+{
+	_command_prepare_idle = 0,
+	_command_prepare_copying,
+	_command_prepare_cancelling,
+	_command_prepare_done,
+	_command_prepare_failed,
+};
+
+static struct
+{
+	short state;
+	short map;
+	boolean begun;
+	boolean queue_ended;
+	real progress;
+	char note[256];
+} command_prepare;
+
+boolean command_prepare_needed(
+	void)
+{
+	short index;
+
+	if (!scene_packs_in_source())
+		return FALSE;
+	for (index = 0; index < COMMAND_SOURCE_MAPS; index++)
+	{
+		if (!cache_files_precache_map_loaded(command_source_maps[index]))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+boolean command_prepare_begin(
+	void)
+{
+	short index;
+	unsigned long long needed = 0, free_bytes = (unsigned long long)-1;
+
+	if (command_prepare.state == _command_prepare_copying || command_prepare.state == _command_prepare_cancelling)
+		return TRUE;
+	csmemset(&command_prepare, 0, sizeof(command_prepare));
+	/* (the card's room first: a slot's file is most often its full size
+	already) */
+	for (index = 0; index < COMMAND_SOURCE_MAPS; index++)
+	{
+		unsigned long long map_needed, map_free;
+
+		if (cache_files_precache_map_loaded(command_source_maps[index]))
+			continue;
+		if (!cache_files_precache_space(command_source_maps[index], &map_needed, &map_free))
+		{
+			snprintf(command_prepare.note, sizeof(command_prepare.note),
+				T("Your Halo CE campaign files can't be read (%s.map). Check your game files and try again."),
+				command_source_maps[index]);
+			command_prepare.state = _command_prepare_failed;
+			platform_log("command: prepare: %s.map cannot be copied (its header, or no slot for it)", command_source_maps[index]);
+			return TRUE;
+		}
+		needed += map_needed;
+		free_bytes = MIN(free_bytes, map_free);
+	}
+	if (needed && free_bytes < needed + COMMAND_PREPARE_SPARE_BYTES)
+	{
+		snprintf(command_prepare.note, sizeof(command_prepare.note),
+			T("The memory card needs %lu MB more free space to prepare the campaign files."),
+			(unsigned long)((needed + COMMAND_PREPARE_SPARE_BYTES - free_bytes + 1024 * 1024 - 1) / (1024 * 1024)));
+		command_prepare.state = _command_prepare_failed;
+		platform_log("command: prepare: %llu bytes needed, %llu free: refused", needed, free_bytes);
+		return TRUE;
+	}
+	command_prepare.state = _command_prepare_copying;
+	platform_log("command: prepare: the campaign files' copies begun (%llu bytes more on the card)", needed);
+	return TRUE;
+}
+
+void command_prepare_cancel(
+	void)
+{
+	if (command_prepare.state == _command_prepare_copying)
+	{
+		command_prepare.state = _command_prepare_cancelling;
+		platform_log("command: prepare: backed out of");
+	}
+	else if (command_prepare.state != _command_prepare_cancelling)
+		command_prepare.state = _command_prepare_idle;
+}
+
+short command_prepare_update(
+	char *line,
+	int line_size,
+	real *progress)
+{
+	real copied = 0.f;
+
+	if (line && line_size > 0)
+		line[0] = 0;
+	switch (command_prepare.state)
+	{
+	case _command_prepare_cancelling:
+		/* (the copy under way ended as the game ends one: its slot's header
+		never written) */
+		if (command_prepare.begun)
+		{
+			if (!command_prepare.queue_ended)
+			{
+				cache_files_precache_map_queue_end();
+				command_prepare.queue_ended = TRUE;
+			}
+			if (cache_files_precache_map_status(&copied) == _cached_map_file_in_progress)
+				break;
+			cache_files_precache_map_end();
+			command_prepare.begun = FALSE;
+		}
+		command_prepare.state = _command_prepare_idle;
+		platform_log("command: prepare: stopped");
+		break;
+	case _command_prepare_copying:
+		while (command_prepare.map < COMMAND_SOURCE_MAPS && !command_prepare.begun &&
+			cache_files_precache_map_loaded(command_source_maps[command_prepare.map]))
+		{
+			command_prepare.map++;
+		}
+		if (command_prepare.map >= COMMAND_SOURCE_MAPS)
+		{
+			command_prepare.state = _command_prepare_done;
+			platform_log("command: prepare: the campaign files are ready");
+			break;
+		}
+		if (!command_prepare.begun)
+		{
+			/* (another copy under way - the menus' - finished or waited for) */
+			if (cache_files_precache_in_progress())
+			{
+				if (cache_files_precache_map_status(&copied) != _cached_map_file_in_progress)
+					cache_files_precache_map_end();
+				break;
+			}
+			if (!cache_files_precache_map_begin(command_source_maps[command_prepare.map], TRUE))
+			{
+				snprintf(command_prepare.note, sizeof(command_prepare.note),
+					T("Your Halo CE campaign files can't be read (%s.map). Check your game files and try again."),
+					command_source_maps[command_prepare.map]);
+				command_prepare.state = _command_prepare_failed;
+				platform_log("command: prepare: %s.map's copy could not begin", command_source_maps[command_prepare.map]);
+				break;
+			}
+			command_prepare.begun = TRUE;
+			platform_log("command: prepare: copying %s.map", command_source_maps[command_prepare.map]);
+		}
+		switch (cache_files_precache_map_status(&copied))
+		{
+		case _cached_map_file_in_progress:
+			command_prepare.progress = PIN(copied, 0.f, 1.f);
+			break;
+		case _cached_map_file_success:
+			cache_files_precache_map_end();
+			command_prepare.begun = FALSE;
+			command_prepare.progress = 1.f;
+			platform_log("command: prepare: %s.map copied", command_source_maps[command_prepare.map]);
+			command_prepare.map++;
+			break;
+		default:
+			{
+				char why[160];
+
+				cache_files_precache_failure_describe(command_source_maps[command_prepare.map], why, sizeof(why));
+				cache_files_precache_map_end();
+				command_prepare.begun = FALSE;
+				snprintf(command_prepare.note, sizeof(command_prepare.note), "%s", why);
+				command_prepare.state = _command_prepare_failed;
+				platform_log("command: prepare: %s.map's copy failed: %s", command_source_maps[command_prepare.map], why);
+			}
+			break;
+		}
+		break;
+	}
+	if (line && line_size > 0)
+	{
+		if (command_prepare.state == _command_prepare_failed)
+			snprintf(line, (size_t)line_size, "%s", command_prepare.note);
+		else if (command_prepare.state == _command_prepare_copying)
+			snprintf(line, (size_t)line_size, T("Campaign file %d of %d: %d%%"), command_prepare.map + 1, COMMAND_SOURCE_MAPS,
+				(int)(command_prepare.progress * 100.f));
+		else if (command_prepare.state == _command_prepare_cancelling)
+			snprintf(line, (size_t)line_size, "%s", T("Stopping..."));
+	}
+	if (progress)
+		*progress = command_prepare.state == _command_prepare_copying ?
+			((real)command_prepare.map + command_prepare.progress) / (real)COMMAND_SOURCE_MAPS :
+			command_prepare.state == _command_prepare_done ? 1.f : 0.f;
+	return command_prepare.state;
+}
+
 boolean command_game_asked(
 	void)
 {
@@ -6154,6 +6376,10 @@ boolean command_carnage_report(
 			game counts only players killed -, its deaths the game's own) */
 			if (datum && players[index].player_index == command_player_index())
 			{
+				/* (a local game's player has no name of the game's: his
+				profile's, as his nameplate shows it) */
+				if (!player->name[0])
+					menus_player_name(player->name, (int)sizeof(player->name));
 				player->kills = command_objectives.spartan_kills;
 				player->objective[0] = command_objectives.spartan_captures;
 				player->objective[1] = 0;

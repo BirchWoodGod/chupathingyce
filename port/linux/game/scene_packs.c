@@ -233,6 +233,18 @@ struct scene_pack_slot
 	boolean memory;
 	unsigned char *memory_bytes;
 	unsigned long memory_size;
+	/* (scene_packs_load_in_memory where the memory cannot hold the pixels:
+	SCENE_PACK_SOURCE_PREFIX) its pixels and samples left in its source
+	map's decompressed copy: memory_bytes holds its header, tags and first
+	held_bytes of data, the rest read piece by piece from the copy
+	(source_file, opened as it is built; source_token says it is still that
+	copy) */
+	boolean in_source;
+	unsigned long held_bytes;
+	struct scene_pack_source_piece *pieces;
+	long piece_count;
+	FILE *source_file;
+	unsigned long source_token;
 };
 
 /* ---------- globals */
@@ -635,6 +647,24 @@ static void slot_memory_free(struct scene_pack_slot *slot)
 		free(slot->memory_bytes);
 	slot->memory_bytes = NULL;
 	slot->memory_size = 0;
+	if (slot->pieces)
+		free(slot->pieces);
+	slot->pieces = NULL;
+	slot->piece_count = 0;
+	slot->held_bytes = 0;
+	if (slot->source_file)
+		fclose(slot->source_file);
+	slot->source_file = NULL;
+}
+
+/* a slot's pack's header checked (one left in its source: its bytes hold
+only its first held_bytes of data) */
+static boolean slot_open_file(struct scene_pack_slot const *slot, FILE *file, struct scene_pack_info *info, char *why,
+	long why_size)
+{
+	if (slot->in_source)
+		return scene_pack_open_file_held(file, slot->held_bytes, info, why, why_size);
+	return scene_pack_open_file(file, info, why, why_size);
 }
 
 static boolean pack_current_into(struct scene_pack_slot const *slot, struct scene_pack_info *info, char *why,
@@ -655,7 +685,7 @@ static boolean pack_current_into(struct scene_pack_slot const *slot, struct scen
 			snprintf(why, (size_t)why_size, "it is not built yet");
 			return FALSE;
 		}
-		opened = scene_pack_open_file(file, info, why, why_size);
+		opened = slot_open_file(slot, file, info, why, why_size);
 		fclose(file);
 		if (opened && (info->recipe_hash != slot->recipe->hash || info->builder_version != SCENE_PACK_BUILDER_VERSION))
 		{
@@ -742,6 +772,25 @@ static boolean pack_built(struct scene_pack_slot *slot, struct scene_pack_build_
 		slot_memory_free(slot);
 		slot->memory_bytes = result->memory;
 		slot->memory_size = result->memory_size;
+		/* (its data left in the source's copy: the pieces, and the copy
+		opened for its reads) */
+		if (slot->in_source)
+		{
+			slot->pieces = result->pieces;
+			slot->piece_count = result->piece_count;
+			slot->held_bytes = result->held_bytes;
+			slot->source_file = cache_files_cached_copy_open(result->map, &slot->source_token);
+			if (!slot->source_file)
+			{
+				snprintf(slot->why, sizeof(slot->why), "the copy of %s it reads its pixels from is gone", result->map);
+				platform_log("scene packs: %s: not built: %s", slot->name, slot->why);
+				slot_memory_free(slot);
+				return FALSE;
+			}
+			platform_log("scene packs: %s: its %lu KB of pixels and samples left in %s's copy (%ld pieces; %lu KB held)",
+				slot->name, (result->data_bytes - result->held_bytes) / 1024, result->map, result->piece_count,
+				result->memory_size / 1024);
+		}
 	}
 	stamp_remove(slot);
 	platform_log("scene packs: %s: built from %s in %.1f ms%s: %ld tags (%ld references left out), %lu KB of tags, "
@@ -1233,7 +1282,7 @@ static boolean pack_data_verify(struct scene_pack_slot *slot)
 	FILE *file;
 	boolean good;
 
-	if (stamp_valid(slot))
+	if (stamp_valid(slot) || slot->in_source)
 		return TRUE;
 	file = slot_open_read(slot);
 	good = file && scene_pack_open_file(file, &slot->info, slot->why, sizeof(slot->why)) &&
@@ -1274,7 +1323,7 @@ static void pack_stage(struct scene_pack_slot *slot, unsigned char *room, unsign
 
 	slot->full = slot->refused = FALSE;
 	file = slot_open_read(slot);
-	if (!file || !scene_pack_open_file(file, &slot->info, slot->why, sizeof(slot->why)))
+	if (!file || !slot_open_file(slot, file, &slot->info, slot->why, sizeof(slot->why)))
 	{
 		if (file)
 			fclose(file);
@@ -1300,7 +1349,9 @@ static void pack_stage(struct scene_pack_slot *slot, unsigned char *room, unsign
 		slot->full = TRUE;
 		return;
 	}
-	data_checked = stamp_valid(slot);
+	/* (one left in its source: its data is the copy's, read as it is
+	wanted) */
+	data_checked = stamp_valid(slot) || slot->in_source;
 	/* (the menus' backdrop's holds a structure bsp and a scenario's copy:
 	menu_backdrop.c) */
 	tag_validate_pack_allow_structure(slot->recipe->backdrop);
@@ -2077,6 +2128,31 @@ short scene_packs_want_built(
 	return pack_want(name, TRUE);
 }
 
+static boolean scene_packs_in_source_wanted(void);
+
+/* whether a pack built in memory leaves its pixels and samples in its
+source map's copy: the Vita's (its memory cannot hold Command's ~96 MB); a
+PC keeps them in RAM. HALO_PACKS_IN_SOURCE=1 (or 0) says which (tests) */
+boolean scene_packs_in_source(
+	void)
+{
+	return scene_packs_in_source_wanted();
+}
+
+static boolean scene_packs_in_source_wanted(
+	void)
+{
+	char const *wanted = getenv("HALO_PACKS_IN_SOURCE");
+
+	if (wanted && *wanted)
+		return atoi(wanted) != 0;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	return TRUE;
+#else
+	return FALSE;
+#endif
+}
+
 boolean scene_packs_load_in_memory(
 	char const *name)
 {
@@ -2106,7 +2182,9 @@ boolean scene_packs_load_in_memory(
 			char path[sizeof(slot->path)];
 
 			slot->memory = TRUE;
-			snprintf(path, sizeof(path), "%s%s", SCENE_PACK_MEMORY_PREFIX, slot->path);
+			slot->in_source = scene_packs_in_source_wanted();
+			snprintf(path, sizeof(path), "%s%s", slot->in_source ? SCENE_PACK_SOURCE_PREFIX : SCENE_PACK_MEMORY_PREFIX,
+				slot->path);
 			snprintf(slot->path, sizeof(slot->path), "%s", path);
 		}
 	}
@@ -2876,6 +2954,68 @@ boolean scene_packs_offset(
 		(unsigned long)offset - SCENE_PACK_FILE_BASE < SCENE_PACK_FILE_RANGE_BYTES;
 }
 
+/* (scene_packs_read, under its lock) a pack left in its source: its data
+from local on, size bytes - the bytes it holds, then each piece's from the
+source map's copy while that is still the copy it was built from */
+static boolean slot_source_read(
+	struct scene_pack_slot *slot,
+	unsigned long local,
+	unsigned long size,
+	unsigned char *buffer)
+{
+	if (local < slot->held_bytes)
+	{
+		unsigned long chunk = MIN(size, slot->held_bytes - local);
+
+		if (fseek(slot->file, (long)(slot->info.data_offset + local), SEEK_SET) ||
+			fread(buffer, 1, (size_t)chunk, slot->file) != (size_t)chunk)
+		{
+			return FALSE;
+		}
+		local += chunk;
+		buffer += chunk;
+		size -= chunk;
+	}
+	if (size && (!slot->source_file || !cache_files_cached_copy_unchanged(slot->source_token)))
+		return FALSE;
+	while (size)
+	{
+		long first = 0, last = slot->piece_count - 1, found = NONE;
+		struct scene_pack_source_piece const *piece;
+		unsigned long chunk;
+
+		/* (the piece holding local: pieces are in their offsets' order, end
+		to end) */
+		while (first <= last)
+		{
+			long middle = (first + last) / 2;
+
+			if (local < slot->pieces[middle].offset)
+				last = middle - 1;
+			else if (local >= slot->pieces[middle].offset + slot->pieces[middle].size)
+				first = middle + 1;
+			else
+			{
+				found = middle;
+				break;
+			}
+		}
+		if (found == NONE)
+			return FALSE;
+		piece = &slot->pieces[found];
+		chunk = MIN(size, piece->offset + piece->size - local);
+		if (fseek(slot->source_file, (long)(piece->source + (local - piece->offset)), SEEK_SET) ||
+			fread(buffer, 1, (size_t)chunk, slot->source_file) != (size_t)chunk)
+		{
+			return FALSE;
+		}
+		local += chunk;
+		buffer += chunk;
+		size -= chunk;
+	}
+	return TRUE;
+}
+
 boolean scene_packs_read(
 	long offset,
 	long size,
@@ -2902,8 +3042,11 @@ boolean scene_packs_read(
 		if (state_get(slot) == _scene_pack_state_loaded && slot->file && size >= 0 && relative >= slot->file_base &&
 			local <= slot->info.data_size && (unsigned long)size <= slot->info.data_size - local)
 		{
-			read = !fseek(slot->file, (long)(slot->info.data_offset + local), SEEK_SET) &&
-				fread(buffer, 1, (size_t)size, slot->file) == (size_t)size;
+			if (slot->in_source)
+				read = slot_source_read(slot, local, (unsigned long)size, (unsigned char *)buffer);
+			else
+				read = !fseek(slot->file, (long)(slot->info.data_offset + local), SEEK_SET) &&
+					fread(buffer, 1, (size_t)size, slot->file) == (size_t)size;
 			break;
 		}
 	}

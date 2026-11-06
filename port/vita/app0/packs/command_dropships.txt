@@ -3,6 +3,6 @@
 # Pelican and the Covenant dropship, as the campaign flies them (riders'
 # seats, the Pelican's Warthog). Nothing written anywhere.
 pack command_dropships
-map b30 a50
+map b40 b30 a50
 tag vehi vehicles\pelican\pelican
 tag vehi vehicles\c_dropship\c_dropship
