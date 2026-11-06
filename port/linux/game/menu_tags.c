@@ -467,6 +467,7 @@ static char const *const port_function_names[] =
 	"port forge magnets", "port forge nudge step",
 	"port forge group choose", "port forge delete group",
 	"port forge start firefight",
+	"port online main focus", "port firefight lobby init", "port command lobby init",
 };
 
 /* the port's game data functions (menu_functions.c), from
@@ -507,6 +508,7 @@ static char const *const port_game_data_input_names[] =
 	"port command prepare",
 	"port fileshare share", "port fileshare send", "port fileshare friend", "port fileshare friend question",
 	"port forge groups", "port forge group question",
+	"port online main",
 };
 
 static struct

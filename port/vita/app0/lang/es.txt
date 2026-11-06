@@ -3651,3 +3651,15 @@
 "Objective complete" = "Objetivo cumplido"
 "The zone is held" = "La zona está tomada"
 "The zone is lost" = "Se perdió la zona"
+
+# ---------- 1.2.0 menu rework: the main menu's rows' lines, the FIREFIGHT and COMMAND lobbies
+"Command on %s" = "Mando en %s"
+"Firefight on %s" = "Firefight en %s"
+"Play the story of Halo CE or Halo 2." = "Juega la historia de Halo CE o Halo 2."
+"Host a game, or browse games to join." = "Crea una partida o busca una a la que unirte."
+"Survive waves of the Covenant together." = "Resiste oleadas del Covenant en equipo."
+"Change a map's objects, then play it." = "Cambia los objetos de un mapa y juégalo."
+"Lead squads in battle on Blood Gulch." = "Dirige escuadras en Blood Gulch."
+"Close Project Ark." = "Cierra Project Ark."
+"FIREFIGHT LOBBY" = "SALA DE FIREFIGHT"
+"COMMAND LOBBY" = "SALA DE MANDO"

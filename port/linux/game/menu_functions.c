@@ -520,6 +520,11 @@ enum
 	_function_forge_group_choose,
 	_function_forge_delete_group,
 	_function_forge_start_firefight,
+	/* (1.2.0 menu rework: the main menu's last row, the FIREFIGHT and
+	COMMAND lobbies) */
+	_function_online_main_focus,
+	_function_firefight_lobby_init,
+	_function_command_lobby_init,
 };
 
 /* in port_game_data_input_names' order */
@@ -615,6 +620,8 @@ enum
 	/* (1.1.3, the Forge menu's DELETE ALL: its categories, its question) */
 	_input_forge_groups,
 	_input_forge_group_question,
+	/* (1.2.0 menu rework: the main menu's list - its row's description) */
+	_input_online_main,
 };
 
 /* what a line of typing is for */
@@ -4170,7 +4177,15 @@ static struct
 	short network;
 	boolean network_set;
 	boolean lobby_last;
+	/* (1.2.0 menu rework: the main menu's FIREFIGHT and COMMAND open lobbies
+	of their own - the same lobby code, its map and START: which one is up
+	(H3_FORGE_MODE_*), and the Forge lobby's NETWORK kept while they are, as
+	they are local games) */
+	short mode;
+	short network_kept;
 } h3_forge;
+
+enum { H3_FORGE_MODE_FORGE, H3_FORGE_MODE_FIREFIGHT, H3_FORGE_MODE_COMMAND };
 
 static void h3_forge_variant_check(void);
 /* (the lobby's NETWORK, its live game's players and status: below, with
@@ -4292,7 +4307,11 @@ static void h3_forge_lobby_update(struct widget_instance *widget)
 			platform_log("menus: forge lobby note at %lu ms: %s", system_milliseconds(), line);
 		}
 	}
-	if (h3_forge.variant_file[0])
+	if (h3_forge.mode == H3_FORGE_MODE_COMMAND)
+		snprintf(text, sizeof(text), T("Command on %s"), T(forge_map_name(h3_forge.map)));
+	else if (h3_forge.mode == H3_FORGE_MODE_FIREFIGHT && !h3_forge.variant_file[0])
+		snprintf(text, sizeof(text), T("Firefight on %s"), T(forge_map_name(h3_forge.map)));
+	else if (h3_forge.variant_file[0])
 		snprintf(text, sizeof(text), T("%s on %s"), h3_forge.variant_title, T(forge_map_name(h3_forge.map)));
 	else
 		snprintf(text, sizeof(text), T("Edit Objects on %s"), T(forge_map_name(h3_forge.map)));
@@ -8279,6 +8298,62 @@ static void online_main_update(struct widget_instance *widget)
 #else
 	(void)found;
 #endif
+}
+
+/* (1.2.0 menu rework, owner Nov 5: the main menu's rows - CAMPAIGN,
+MULTIPLAYER, FIREFIGHT, FORGE, COMMAND, EXIT on a PC - with one line under
+the list saying what the focused one does, the row last focused focused
+again as the menu comes back this run (port online main focus); the rows
+by name, a style's list may leave one out) */
+static long online_main_row;
+static void h3_dialog_text_wrapped(struct widget_instance *widget, char const *text);
+
+static struct
+{
+	char const *row;
+	char const *description;
+} const online_main_rows[] =
+{
+	{ "campaign", N_("Play the story of Halo CE or Halo 2.") },
+	{ "multiplayer", N_("Host a game, or browse games to join.") },
+	{ "firefight", N_("Survive waves of the Covenant together.") },
+	{ "forge", N_("Change a map's objects, then play it.") },
+	{ "command", N_("Lead squads in battle on Blood Gulch.") },
+	{ "exit", N_("Close Project Ark.") },
+};
+
+/* (port online main, the main menu's list) the focused row's line, the row
+kept for the menu's return */
+static void online_main_list_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list);
+	struct widget_instance *focused = list->focused_child;
+	short index;
+
+#if defined(HALO_VITA) || defined(HALO_ANDROID)
+	/* (EXIT: the desktop's; the PS Vita closes from its system's menu) */
+	{
+		struct widget_instance *exit_row = named(list, "exit");
+
+		if (exit_row && !exit_row->disabled)
+		{
+			widget_instance_set_visibility_recursive(exit_row, FALSE);
+			exit_row->disabled = TRUE;
+		}
+	}
+#endif
+	if (focused)
+		online_main_row = h3_child_index(focused);
+	for (index = 0; index < (short)NUMBEROF(online_main_rows); index++)
+	{
+		if (focused && focused->name && !strcmp(focused->name, online_main_rows[index].row))
+		{
+			/* (in lines that fit the style's box, broken at spaces) */
+			h3_dialog_text_wrapped(named(screen, "row_text"), T(online_main_rows[index].description));
+			return;
+		}
+	}
+	text_show(named(screen, "row_text"), "");
 }
 
 /* ---- Project Ark's game hub (menus/online/hub.xml): the first screen,
@@ -23636,7 +23711,52 @@ boolean pc_menu_event_function_invoke(
 		/* (GAME OPTIONS' SKULLS opens its list directly: the first entry of the extras' table) */
 		h3_xl.entry = 0;
 		return TRUE;
+	case _function_firefight_lobby_init:
+	case _function_command_lobby_init:
+		/* (FIREFIGHT, COMMAND: their own lobbies, local games - the Forge
+		lobby's NETWORK kept for it -; Command's map Blood Gulch, the one it
+		plays on for now) */
+		if (h3_forge.mode == H3_FORGE_MODE_FORGE)
+			h3_forge.network_kept = h3_forge.network_set ? h3_forge.network : _h3_network_offline;
+		h3_forge.mode = function_index == _function_command_lobby_init ? H3_FORGE_MODE_COMMAND : H3_FORGE_MODE_FIREFIGHT;
+		h3_forge.network_set = TRUE;
+		h3_forge.network = _h3_network_offline;
+		h3_forge_lobby_initialize();
+		if (h3_forge.mode == H3_FORGE_MODE_COMMAND)
+		{
+			short map;
+
+			for (map = 0; map < forge_map_count(); map++)
+			{
+				if (forge_map_short(map) && !strcmp(forge_map_short(map), "bloodgulch") && forge_map_available(map))
+				{
+					if (h3_forge.map != map)
+					{
+						h3_forge.map = map;
+						h3_forge.variant_file[0] = 0;
+						h3_forge.variant_title[0] = 0;
+					}
+					break;
+				}
+			}
+		}
+		platform_log("menus: %s lobby", h3_forge.mode == H3_FORGE_MODE_COMMAND ? "command" : "firefight");
+		{
+			struct widget_instance *list = named(screen_of(widget), "list");
+
+			if (list)
+				h3_focus_child(list, 0);
+		}
+		return TRUE;
+	case _function_online_main_focus:
+		h3_focus_child(widget, online_main_row);
+		return TRUE;
 	case _function_forge_lobby_init:
+		if (h3_forge.mode != H3_FORGE_MODE_FORGE)
+		{
+			h3_forge.mode = H3_FORGE_MODE_FORGE;
+			h3_forge.network = h3_forge.network_kept;
+		}
 		h3_forge_lobby_initialize();
 		/* (the first time this run, MAP focused, as before NETWORK came
 		first) */
@@ -24815,6 +24935,10 @@ void pc_menu_game_data_function_invoke(
 		break;
 	case _input_online_version:
 		online_main_update(widget);
+		break;
+	case _input_online_main:
+		if (widget->type == _ui_widget_type_column_list)
+			online_main_list_update(widget);
 		break;
 	case _input_hub:
 		if (widget->type == _ui_widget_type_column_list)

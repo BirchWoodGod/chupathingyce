@@ -108,6 +108,10 @@ art is this folder's own (tools/halo3_menu_art.py). -->
 		<!-- (14: the footer's Triangle hint: FRIENDS is no row of the column, the owner's
 		Nov 5 - Triangle opens the friends list here as in every lobby) -->
 		<string text="Friends"/>
+		<!-- (15-17: 1.2.0's rows, owner Nov 5) -->
+		<string text="FIREFIGHT"/>
+		<string text="COMMAND"/>
+		<string text="EXIT"/>
 	</strings>
 
 	<!-- the items (no START SOLO GAME: the owner's, CAMPAIGN does it): CAMPAIGN opens the
@@ -141,14 +145,30 @@ art is this folder's own (tools/halo3_menu_art.py). -->
 	<widget name="h3/main/friends" type="text" width="190" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/main_items" string_index="13">
 		<on event="a start" open="h3/friends/screen"/>
 	</widget>
+	<!-- (1.2.0 menu rework, owner Nov 5: CAMPAIGN, MULTIPLAYER, FIREFIGHT, FORGE, COMMAND, EXIT on a PC, as
+	Menu style ElDewrito's; FILE SHARE, MOD MANAGER and CUSTOMIZATION under Start - the settings panel's
+	File Share and Mod manager, the profile's screen it opens with -; the focused row's line under the
+	column, the row last focused focused again: port online main, port online main focus) -->
+	<widget name="h3/main/firefight" type="text" width="190" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/main_items" string_index="15">
+		<on event="a start" open="h3/firefight/lobby"/>
+	</widget>
+	<widget name="h3/main/command" type="text" width="190" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/main_items" string_index="16">
+		<on event="a start" open="h3/command/lobby"/>
+	</widget>
+	<widget name="h3/main/exit" type="text" width="190" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/main_items" string_index="17">
+		<on event="a start" open="online/exit/screen"/>
+	</widget>
+	<widget name="h3/main/row_text" type="text" left="16" top="392" width="182" height="40" font="h3/font_small" color="#FF9FB6CC" text_x="0" text_y="0"/>
 	<widget name="h3/main/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<on event="y" open="h3/friends/screen"/>
+		<on event="created" run="port online main focus"/>
+		<data input="port online main"/>
 		<child widget="h3/main/campaign" x="0" y="0"/>
 		<child widget="h3/main/multiplayer" x="0" y="20"/>
-		<child widget="h3/main/forge" x="0" y="40"/>
-		<child widget="h3/main/fileshare" x="0" y="60"/>
-		<child widget="h3/main/mods" x="0" y="80"/>
-		<child widget="h3/main/customization" x="0" y="100"/>
+		<child widget="h3/main/firefight" x="0" y="40"/>
+		<child widget="h3/main/forge" x="0" y="60"/>
+		<child widget="h3/main/command" x="0" y="80"/>
+		<child widget="h3/main/exit" x="0" y="100"/>
 	</widget>
 
 	<widget name="h3/main/haze" left="0" top="0" width="640" height="480" bitmap="h3/haze"/>
@@ -317,6 +337,7 @@ art is this folder's own (tools/halo3_menu_art.py). -->
 		<child widget="h3/main/friends_hint"/>
 		<child widget="h3/main/title"/>
 		<child widget="h3/main/content_notice"/>
+		<child widget="h3/main/row_text"/>
 		<child widget="h3/main/players"/>
 		<child widget="h3/main/nameplate"/>
 		<child widget="h3/main/party_plates"/>
