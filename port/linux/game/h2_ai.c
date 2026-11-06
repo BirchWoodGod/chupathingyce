@@ -1893,6 +1893,8 @@ boolean hs_runtime_thread_due(long thread_index);
 void hs_runtime_thread_end(long thread_index);
 void *hs_runtime_stack_allocate(long thread_index, long size);
 void hs_runtime_thread_sleep(long thread_index, long ticks);
+void hs_runtime_thread_sleep_command_script(long thread_index);
+boolean hs_runtime_thread_waits_on_command_script(long thread_index);
 /* (ai_script.c's, not in its header) */
 void ai_scripting_kill(long ai_reference);
 void ai_scripting_kill_silent(long ai_reference);
@@ -2179,6 +2181,25 @@ static void flood_ready(void);
 static void foot_route_search(struct rt_nav *n, struct rt_route *r, real_point3d const *from);
 static boolean flier_line_blocked(real_point3d const *from, real_vector3d const *line, long ignore);
 
+/* a blocking cs_ function's action (command_script_action_evaluate): the
+function, its arguments, the tick it began (NONE: not begun) and a point it
+works out at the start */
+struct rt_cs_action
+{
+	short function_index;
+	short count;
+	long arguments[4];
+	long started;
+	real_point3d point;
+};
+
+struct rt_command_script;
+/* an action's step, each tick until it is done: Halo 2's per-type arms of
+halo2-decompiled unknown_257d00.cpp 0x258cf0 / 0x259430 (CS_STEP_CONTINUE:
+it goes on, CS_STEP_DONE: the thread goes on) */
+typedef short (*rt_cs_action_step)(struct rt_command_script *c, struct rt_cs_action *action);
+enum { CS_STEP_CONTINUE = 0, CS_STEP_DONE = 2 };
+
 struct rt_command_script
 {
 	long thread_index;    /* NONE: waiting for a thread */
@@ -2203,6 +2224,12 @@ struct rt_command_script
 	short role_count;
 	long roles[RT_MAXIMUM_SCENE_ROLES]; /* (the actor of each of its roles) */
 	long start_time, run_time; /* (the tick its thread was made, last run by its actor's update) */
+	/* (a blocking cs_ function's action - Halo 2's cs->type and its values,
+	halo2-decompiled unknown_276f80.cpp: what the function was given, its
+	start; action_step: NULL none, else the step its thread waits on with
+	HALO_H2_CS_IN_ACTOR, sleep -3) */
+	struct rt_cs_action action;
+	rt_cs_action_step action_step;
 };
 
 /* Halo 2's AI scenes (scenario 0x170, 0x18 each: name, flags, triggers 0x08,
@@ -2287,6 +2314,7 @@ static struct
 	thread was left unrun because its actor was not updated) */
 	boolean cs_in_actor;
 	long cs_actor_runs, cs_actor_ends, cs_unrun_ticks, cs_rest_runs, cs_actor_aborts;
+	long cs_action_steps, cs_actions_done;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
 	long turrets_deployed, script_grenades, units_attached, follow_updates, player_vehicle_boardings;
 	long actor_index_counts, actor_index_actions; /* (calls naming one actor: ai_index_names_actor) */
@@ -3004,8 +3032,9 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.go_to_long_waits, rt.charge_berserks, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
 			rt_dialogue.played, rt_dialogue.not_played, rt.actor_index_counts, rt.actor_index_actions, rt.disposed_actors, rt.disposed_vehicles, rt.disposal_kept, rt.squad_vehicles_erased);
 	if (rt.loaded && rt.cs_in_actor)
-		platform_log("h2 ai: %s left: command scripts in their actor's update: %ld thread runs (%ld of actors this engine did not update), %ld scripts returned there, %ld aborted there, %ld due threads left unrun",
-			rt.map_name, rt.cs_actor_runs, rt.cs_rest_runs, rt.cs_actor_ends, rt.cs_actor_aborts, rt.cs_unrun_ticks);
+		platform_log("h2 ai: %s left: command scripts in their actor's update: %ld thread runs (%ld of actors this engine did not update), %ld scripts returned there, %ld aborted there, %ld due threads left unrun; "
+			"%ld action steps while the thread slept -3, %ld actions done",
+			rt.map_name, rt.cs_actor_runs, rt.cs_rest_runs, rt.cs_actor_ends, rt.cs_actor_aborts, rt.cs_unrun_ticks, rt.cs_action_steps, rt.cs_actions_done);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
 	variants_dispose();
@@ -3607,6 +3636,7 @@ H2_ALIGN void h2_ai_map_loaded(
 	rt.loaded = rt.squad_count > 0;
 	rt.cs_in_actor = getenv("HALO_H2_CS_IN_ACTOR") && atoi(getenv("HALO_H2_CS_IN_ACTOR")) != 0;
 	rt.cs_actor_runs = rt.cs_actor_ends = rt.cs_unrun_ticks = rt.cs_rest_runs = rt.cs_actor_aborts = 0;
+	rt.cs_action_steps = rt.cs_actions_done = 0;
 	if (rt.loaded && rt.cs_in_actor)
 		platform_log("h2 ai: %s: command scripts run in their actor's update (HALO_H2_CS_IN_ACTOR, 0x258660), not the scheduler", map_name);
 	if (rt.loaded)
@@ -4972,6 +5002,71 @@ static void command_script_atom_wait(long thread_index)
 	hs_runtime_thread_sleep(thread_index, 1);
 }
 
+/* a blocking cs_ function (cs_pause, cs_go_to ..., cs_approach,
+cs_custom_animation ...): its arguments, then its action - step, given
+the function's arguments and the tick it began - each tick until done.
+HALO_H2_CS_IN_ACTOR, in a command script's thread: Halo 2's way - the
+action set on the command script (halo2-decompiled unknown_276f80.cpp sets
+cs->type and its values), the function returns at once and the thread
+sleeps -3 (unknown_29f5b0.cpp's evaluators: hs_thread_return_value, then
+hs_thread_set_sleep k_hs_sleep_command_script); its actor's update steps
+the action and wakes the thread once it is done (h2_ai_command_scripts_run:
+0x258660 -> 0x258b60(0x258cf0), the command script behaviour's 0x258a00 ->
+0x259430). Otherwise (switch off, or not a command script's thread) this
+engine's way: the thread evaluates the function again each tick and the
+action is stepped there. The stack keeps what it kept before: whether the
+action was set up, and - no command script - the tick it began */
+static void command_script_action_evaluate(short function_index, long thread_index, boolean initialize, short argument_count,
+	rt_cs_action_step step)
+{
+	long *state = hs_runtime_stack_allocate(thread_index, 2 * sizeof(long));
+	struct rt_command_script *c;
+	struct rt_cs_action own, *action;
+	short count, k;
+	long *a;
+
+	if (!state)
+		return;
+	if (initialize)
+		state[0] = 0, state[1] = NONE;
+	a = arguments(thread_index, argument_count, &count, initialize);
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	action = c ? &c->action : &own;
+	/* (set up: the first time, or a script moved to another's slot -
+	cs_switch) */
+	if (!c || !state[0] || c->action.function_index != function_index)
+	{
+		action->function_index = function_index;
+		action->count = count;
+		for (k = 0; k < 4; k++)
+			action->arguments[k] = k < count ? a[k] : 0;
+		action->started = c ? NONE : state[1];
+		if (c && !state[0])
+		{
+			state[0] = 1;
+			if (rt.cs_in_actor)
+			{
+				c->action_step = step;
+				hs_return(thread_index, 0);
+				hs_runtime_thread_sleep_command_script(thread_index);
+				return;
+			}
+		}
+	}
+	if (step(c, action) != CS_STEP_CONTINUE)
+	{
+		if (c)
+			c->action_step = NULL;
+		hs_return(thread_index, 0);
+		return;
+	}
+	if (!c)
+		state[1] = action->started;
+	command_script_atom_wait(thread_index);
+}
+
 /* an actor's combat status, Halo 2's scale (ai_combat_status_asleep 0, idle,
 alert, active, uninspected, definite, certain, visible, clear_los, dangerous
 9), from this engine's target and action. cs_force_combat_status N is N - 1
@@ -5279,22 +5374,24 @@ unknown_257d00.cpp 0x258660's loop over the actor's command scripts, its
 state 1 arm through 0x258880 (hs_thread_run_if_due, hs_scheduler.cpp 0x209580):
 run until it blocks. A script whose thread returned (0x258880's 0, state 2) is
 let go and the one queued after it runs at once, as 0x258660 goes round again
-(here one script an actor, its queue the c->queued script). Not ported (open):
-0x258880's type 0x16 (run again at once) and 0x17 (done) results, and its
-result 1 - a thread waiting on its action, sleep -3 - with the per-action step
-0x258cf0 (this engine's blocking cs_ functions wait a tick at a time,
-command_script_atom_wait, so the thread itself tests its action); the
-finishing conditions at 0x258660's top (+0x79/+0x7a/+0x7c: this engine ends
-those in h2_ai_update - cs_abort_on_damage, cs_abort_on_combat_status). FALSE:
-the actor is gone (its script erased it) */
+(here one script an actor, its queue the c->queued script). 0x258880's
+result 1 - a blocking cs_ function set its action and the thread sleeps -3
+(command_script_action_evaluate) - steps the action at once (0x258cf0) and
+then each update (0x259430, the command script behaviour's) until done, the
+thread run on then. The finishing conditions at 0x258660's top
+(+0x79/+0x7a/+0x7c) are tested before each pass. Not ported (open): 0x258880's
+type 0x16 (run again at once) and 0x17 (done) results; the actions' steps are
+this engine's tests of each function (the cs_ evaluators' own), not yet the
+per-type arms of 0x259430. FALSE: the actor is gone (its script erased it) */
 boolean h2_ai_command_scripts_run(long actor_index)
 {
 	short passes;
 
 	if (!rt.loaded || !rt.cs_in_actor)
 		return TRUE;
-	/* (bounded: a queue of scripts each returning at once) */
-	for (passes = 0; passes < 8; passes++)
+	/* (bounded: a queue of scripts each returning at once, or actions each
+	done at once) */
+	for (passes = 0; passes < 32; passes++)
 	{
 		struct rt_command_script *c = command_script_of_actor(actor_index);
 		short result;
@@ -5319,13 +5416,39 @@ boolean h2_ai_command_scripts_run(long actor_index)
 		if (c->thread_index == NONE)
 			break;
 		c->run_time = game_time_get();
-		rt.cs_actor_runs += hs_runtime_thread_due(c->thread_index);
+		/* (its thread waits on its action, sleep -3: 0x258660's state 0 -
+		the actor's own update steps the action, the command script
+		behaviour's 0x258a00 -> 0x259430; the first step, the tick the
+		function set it, is 0x258660's state 1 -> 0x258b60(0x258cf0). The
+		action has the actor - current_cs_index, command_script_in_atom -
+		until it is done; then the thread runs on at once, as 0x258a00
+		goes round to state 1) */
+		if (c->action_step && hs_runtime_thread_waits_on_command_script(c->thread_index))
+		{
+			rt.cs_action_steps++;
+			if (c->action_step(c, &c->action) == CS_STEP_CONTINUE)
+			{
+				c->atom_time = game_time_get();
+				break;
+			}
+			c->action_step = NULL;
+			rt.cs_actions_done++;
+			if (!datum_try_and_get(actor_data, actor_index))
+				return FALSE;
+		}
+		else
+			rt.cs_actor_runs += hs_runtime_thread_due(c->thread_index);
 		result = hs_runtime_thread_run_if_due(c->thread_index);
 		if (!datum_try_and_get(actor_data, actor_index))
 			return FALSE;
 		/* (the same slot may now hold another actor's script: ours again?) */
 		c = command_script_of_actor(actor_index);
-		if (result != 0 || !c)
+		if (!c)
+			break;
+		/* (0x258880's 1: it set an action and waits on it - stepped now) */
+		if (result == 1 && c->action_step)
+			continue;
+		if (result != 0)
 			break;
 		if (hs_runtime_thread_alive(c->thread_index))
 			break;
@@ -5476,29 +5599,17 @@ static boolean command_script_unit_origin(struct rt_command_script const *c, rea
 /* (cs_go_to <point> [<real>]), cs_go_to_and_face, cs_fly_to, cs_fly_by,
 cs_go_to_nearest: the actor goes there; the call waits until it is (or a
 while has passed: a path it does not find, Halo 2's pathfinding failsafe) */
-H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, boolean initialize)
+H2_ALIGN static short cs_go_to_step(struct rt_command_script *c, struct rt_cs_action *action)
 {
-	struct hs_function_definition const *function = h2_scripts_function_get(function_index);
+	struct hs_function_definition const *function = h2_scripts_function_get(action->function_index);
 	char const *name = function ? function->name : "";
-	short count;
-	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long));
-	long *a;
-	struct rt_command_script *c;
 	real_point3d point, origin;
 	real tolerance = 0.6f;
 
-	if (!started)
-		return;
-	if (initialize)
-		*started = NONE;
-	a = arguments(thread_index, 2, &count, initialize);
-	if (!a)
-		return;
-	c = command_script_of_thread(thread_index);
 	/* (cs_go_to_nearest <point set>: its point nearest the actor) */
-	if (c && count > 0 && !strcmp(name, "cs_go_to_nearest") && command_script_unit_origin(c, &origin))
+	if (c && action->count > 0 && !strcmp(name, "cs_go_to_nearest") && command_script_unit_origin(c, &origin))
 	{
-		short set = (short)((unsigned long)a[0] >> 16), k;
+		short set = (short)((unsigned long)action->arguments[0] >> 16), k;
 		real best = 1.0e12f;
 
 		for (k = 0; set >= 0 && set < rt.point_set_count && k < rt.point_sets[set].count; k++)
@@ -5508,25 +5619,24 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 			if (point_get(((long)set << 16) | k, &candidate) && distance_squared(&origin, &candidate) < best)
 			{
 				best = distance_squared(&origin, &candidate);
-				a[0] = ((long)set << 16) | k;
+				action->arguments[0] = ((long)set << 16) | k;
 			}
 		}
 	}
-	if (!c || count < 1 || !point_get(a[0], &point) || !command_script_unit_origin(c, &origin))
+	if (!c || action->count < 1 || !point_get(action->arguments[0], &point) || !command_script_unit_origin(c, &origin))
 	{
 		if (getenv("HALO_H2_AI_DEBUG"))
-			platform_log("h2 ai: %s skipped: command script %d, point %lx (%s), unit %d", name, c != NULL, count > 0 ? a[0] : -1L,
-				count > 0 && point_get(a[0], &point) ? "found" : "not found", c && command_script_unit_origin(c, &origin));
+			platform_log("h2 ai: %s skipped: command script %d, point %lx (%s), unit %d", name, c != NULL, action->count > 0 ? action->arguments[0] : -1L,
+				action->count > 0 && point_get(action->arguments[0], &point) ? "found" : "not found", c && command_script_unit_origin(c, &origin));
 		if (c)
 			c->flags &= ~CS_MOVE;
-		hs_return(thread_index, 0);
-		return;
+		return CS_STEP_DONE;
 	}
-	if (*started == NONE)
+	if (action->started == NONE)
 	{
 		short cluster;
 
-		*started = game_time_get();
+		action->started = game_time_get();
 		if (getenv("HALO_H2_AI_DEBUG"))
 			platform_log("h2 ai: %s %.2f %.2f %.2f from %.2f %.2f %.2f (actor %lx)", name, point.x, point.y, point.z, origin.x, origin.y,
 				origin.z, c->actor_index);
@@ -5536,21 +5646,18 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 			c->flags |= CS_MOVE_BY;
 		c->move_point = point;
 		point_resolve(&point, &cluster, &c->move_surface);
-		if ((!strcmp(name, "cs_go_to_and_face") || !strcmp(name, "cs_fly_to_and_face")) && count > 1 &&
-			point_get(a[1], &c->look_point))
+		if ((!strcmp(name, "cs_go_to_and_face") || !strcmp(name, "cs_fly_to_and_face")) && action->count > 1 &&
+			point_get(action->arguments[1], &c->look_point))
 		{
 			c->flags |= CS_FACE;
 			c->look_object = NONE;
 		}
 		/* (cs_start_to: the actor sets off, the script goes on) */
 		if (!strcmp(name, "cs_start_to"))
-		{
-			hs_return(thread_index, 0);
-			return;
-		}
+			return CS_STEP_DONE;
 	}
 	if (!strcmp(name, "cs_fly_by") || !strcmp(name, "cs_fly_to") || !strcmp(name, "cs_go_by"))
-		tolerance = count > 1 && !strcmp(name, "cs_go_by") ? 1.5f : count > 1 ? MAX(argument_real(a[1]), 0.6f) : 1.0f;
+		tolerance = action->count > 1 && !strcmp(name, "cs_go_by") ? 1.5f : action->count > 1 ? MAX(argument_real(action->arguments[1]), 0.6f) : 1.0f;
 	/* (a ground vehicle's driver: arrived nearer than its vehicle turns) */
 	if (strncmp(name, "cs_fly", 6) && actor_alive(c->actor_index) && actor_get(c->actor_index)->meta.unit_index != NONE &&
 		object_get(actor_get(c->actor_index)->meta.unit_index)->object.parent_object_index != NONE &&
@@ -5566,18 +5673,17 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 		(origin.x - point.x) * (origin.x - point.x) + (origin.y - point.y) * (origin.y - point.y) <= tolerance * tolerance * 0.5f)
 	{
 		rt.go_to_arrived++;
-		if (game_time_get() - *started > RT_GO_TO_TIMEOUT && getenv("HALO_H2_AI_INDEX_LOG"))
-			platform_log("h2 ai: %s: go-to %.2f %.2f %.2f arrived after %ld ticks", name, point.x, point.y, point.z, game_time_get() - *started);
+		if (game_time_get() - action->started > RT_GO_TO_TIMEOUT && getenv("HALO_H2_AI_INDEX_LOG"))
+			platform_log("h2 ai: %s: go-to %.2f %.2f %.2f arrived after %ld ticks", name, point.x, point.y, point.z, game_time_get() - action->started);
 		c->flags &= ~CS_MOVE;
-		hs_return(thread_index, 0);
-		return;
+		return CS_STEP_DONE;
 	}
 	/* (no path there - a point on a moving machine, the tram's or an
 	elevator's floor, which this engine's pathfinding does not walk; Halo 2
 	paths over a mobile object's own sectors: the actor walks straight to
 	it, a walking pace a tick, when it has had a moment to find a path and
 	stands still without one) */
-	if (game_time_get() - *started > 20 && actor_alive(c->actor_index) && actor_get(c->actor_index)->meta.unit_index != NONE &&
+	if (game_time_get() - action->started > 20 && actor_alive(c->actor_index) && actor_get(c->actor_index)->meta.unit_index != NONE &&
 		object_get(actor_get(c->actor_index)->meta.unit_index)->object.parent_object_index == NONE)
 	{
 		struct actor_datum *actor = actor_get(c->actor_index);
@@ -5587,7 +5693,7 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 		scripts wait on must arrive) */
 		if (!actor->control.path.path.valid && !actor->control.moving && actor->meta.unit_index != NONE &&
 			(distance_squared(&origin, &point) < 10.0f * 10.0f ||
-			((c->flags & CS_FAILSAFE) && game_time_get() - *started > 10 * 30)))
+			((c->flags & CS_FAILSAFE) && game_time_get() - action->started > 10 * 30)))
 		{
 			real_vector3d step = { point.x - origin.x, point.y - origin.y, point.z - origin.z };
 			real length = (real)sqrt(step.i * step.i + step.j * step.j + step.k * step.k);
@@ -5623,7 +5729,7 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 	0x2a8910. Failed here: this engine's path not valid and the actor not
 	moving, once it has had a moment to find one and the straight walk above
 	does not take it) */
-	if (game_time_get() - *started > 20 && !(c->flags & CS_FAILSAFE) && actor_alive(c->actor_index))
+	if (game_time_get() - action->started > 20 && !(c->flags & CS_FAILSAFE) && actor_alive(c->actor_index))
 	{
 		struct actor_datum *actor = actor_get(c->actor_index);
 
@@ -5638,28 +5744,27 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 			c->flags &= ~CS_MOVE;
 			if (getenv("HALO_H2_AI_INDEX_LOG"))
 				platform_log("h2 ai: %s: go-to %.2f %.2f %.2f failed (no path) after %ld ticks", name, point.x, point.y, point.z,
-					game_time_get() - *started);
-			hs_return(thread_index, 0);
-			return;
+					game_time_get() - action->started);
+			return CS_STEP_DONE;
 		}
 	}
 	/* (the log: a go-to still waiting after 30 s - where this port gave up
 	before; Halo 2 waits on) */
 	/* (the log: a go-to waiting past 30 s, where it is every 5 s) */
-	if (game_time_get() - *started > RT_GO_TO_TIMEOUT && (game_time_get() - *started) % 150 == 0 && getenv("HALO_H2_AI_INDEX_LOG"))
+	if (game_time_get() - action->started > RT_GO_TO_TIMEOUT && (game_time_get() - action->started) % 150 == 0 && getenv("HALO_H2_AI_INDEX_LOG"))
 	{
 		struct actor_datum *actor = actor_alive(c->actor_index) ? actor_get(c->actor_index) : NULL;
 		long vehicle = actor && actor->meta.unit_index != NONE ? object_get(actor->meta.unit_index)->object.parent_object_index : NONE;
 		real_vector3d const *v = vehicle != NONE ? &object_get(vehicle)->object.translational_velocity : NULL;
 
 		platform_log("h2 ai: %s: go-to %.2f %.2f %.2f waiting %ld ticks: at %.2f %.2f %.2f (%.1f m), action %d, moving %d, path %d, "
-			"driver type %d, throttle %.2f %.2f, vehicle speed %.3f", name, point.x, point.y, point.z, game_time_get() - *started,
+			"driver type %d, throttle %.2f %.2f, vehicle speed %.3f", name, point.x, point.y, point.z, game_time_get() - action->started,
 			origin.x, origin.y, origin.z, (real)sqrt(distance_squared(&origin, &point)), actor ? (int)actor->state.action : -1,
 			actor ? (int)actor->control.moving : -1, actor ? (int)actor->control.path.path.valid : -1,
 			actor ? (int)actor->input.vehicle_driver_type : -1, actor ? actor->output.throttle.i : 0.0f, actor ? actor->output.throttle.j : 0.0f,
 			v ? (real)sqrt(v->i * v->i + v->j * v->j + v->k * v->k) : -1.0f);
 	}
-	if (game_time_get() - *started == RT_GO_TO_TIMEOUT)
+	if (game_time_get() - action->started == RT_GO_TO_TIMEOUT)
 	{
 		rt.go_to_long_waits++;
 		if (getenv("HALO_H2_AI_INDEX_LOG"))
@@ -5670,7 +5775,12 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 				tag_get_name(object_get(object_get(actor_get(c->actor_index)->meta.unit_index)->object.parent_object_index)->definition_index) : "on foot",
 				actor_alive(c->actor_index) && actor_get(c->actor_index)->state.flying ? ", flying" : "");
 	}
-	command_script_atom_wait(thread_index);
+	return CS_STEP_CONTINUE;
+}
+
+H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	command_script_action_evaluate(function_index, thread_index, initialize, 2, cs_go_to_step);
 }
 
 /* (cs_face <boolean> <point>), cs_aim, cs_look, cs_face_player,
@@ -6463,39 +6573,24 @@ point, unpacks it there and takes its gunner's seat (function_1c1160, the
 vehicle seat flagged bit 3). The scripts walk it to a go_p half a world unit
 behind each point first; the H2EK's tag build, 05a, w_path_turret_0: seated.
 Waits for all of that. The deploy animation (unit request 0x35) is not played */
-H2_ALIGN static void cs_deploy_turret_evaluate(short function_index, long thread_index, boolean initialize)
+H2_ALIGN static short cs_deploy_turret_step(struct rt_command_script *c, struct rt_cs_action *action)
 {
-	short count;
-	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long));
-	long *a;
-	struct rt_command_script *c;
 	real_point3d origin, point;
 
-	if (!started)
-		return;
-	if (initialize)
-		*started = NONE;
-	a = arguments(thread_index, 1, &count, initialize);
-	if (!a)
-		return;
-	c = command_script_of_thread(thread_index);
-	if (!c || count < 1 || !point_get(a[0], &point) || !command_script_unit_origin(c, &origin))
-	{
-		hs_return(thread_index, 0);
-		return;
-	}
-	if (*started == NONE)
+	if (!c || action->count < 1 || !point_get(action->arguments[0], &point) || !command_script_unit_origin(c, &origin))
+		return CS_STEP_DONE;
+	if (action->started == NONE)
 	{
 		short cluster;
 
-		*started = game_time_get();
+		action->started = game_time_get();
 		c->flags |= CS_MOVE;
 		c->flags &= ~CS_MOVE_BY;
 		c->move_point = point;
 		point_resolve(&c->move_point, &cluster, &c->move_surface);
 	}
 	if ((origin.x - point.x) * (origin.x - point.x) + (origin.y - point.y) * (origin.y - point.y) < 1.0f ||
-		game_time_get() - *started > 20 * 30)
+		game_time_get() - action->started > 20 * 30)
 	{
 		long unit = actor_get(c->actor_index)->meta.unit_index;
 		long definition = tag_loaded('vehi', "h2\\vehicles\\c_turret_mp");
@@ -6527,60 +6622,50 @@ H2_ALIGN static void cs_deploy_turret_evaluate(short function_index, long thread
 			if (vehicle != NONE && seat_take(unit, vehicle, any))
 				rt.turrets_deployed++;
 		}
-		hs_return(thread_index, 0);
-		return;
+		return CS_STEP_DONE;
 	}
-	command_script_atom_wait(thread_index);
-	(void)function_index;
+	return CS_STEP_CONTINUE;
+}
+
+H2_ALIGN static void cs_deploy_turret_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	command_script_action_evaluate(function_index, thread_index, initialize, 1, cs_deploy_turret_step);
 }
 
 /* (cs_grenade <point> <short>): function_258cf0's and function_259430's case 5:
 the actor is given a grenade of its character's type, turns and throws it at
 the point (0 toss, 1 lob, 2 bounce: this engine's throw is the character's
 own), waits for it; 2 seconds at most */
-H2_ALIGN static void cs_grenade_evaluate(short function_index, long thread_index, boolean initialize)
+H2_ALIGN static short cs_grenade_step(struct rt_command_script *c, struct rt_cs_action *action)
 {
-	short count;
-	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long));
-	long *a;
-	struct rt_command_script *c;
-
-	if (!started)
-		return;
-	if (initialize)
-		*started = NONE;
-	a = arguments(thread_index, 2, &count, initialize);
-	if (!a)
-		return;
-	c = command_script_of_thread(thread_index);
-	if (!c || count < 1 || !point_get(a[0], &c->look_point))
+	if (!c || action->count < 1 || !point_get(action->arguments[0], &c->look_point))
+		return CS_STEP_DONE;
+	if (action->started == NONE)
 	{
-		hs_return(thread_index, 0);
-		return;
-	}
-	if (*started == NONE)
-	{
-		*started = game_time_get();
+		action->started = game_time_get();
 		c->look_object = NONE;
 		c->flags |= CS_AIM;
 		c->grenade_due = TRUE;
 	}
-	if (game_time_get() - *started >= 2 * 30)
+	if (game_time_get() - action->started >= 2 * 30)
 	{
 		c->flags &= ~CS_AIM;
 		c->grenade_due = FALSE;
-		hs_return(thread_index, 0);
-		return;
+		return CS_STEP_DONE;
 	}
 	/* (a third of a second to turn to it, then the throw) */
-	if (game_time_get() - *started == 10 && c->grenade_due)
+	if (game_time_get() - action->started == 10 && c->grenade_due)
 	{
 		c->grenade_due = FALSE;
 		c->grenade_now = TRUE;
 		rt.script_grenades++;
 	}
-	command_script_atom_wait(thread_index);
-	(void)function_index;
+	return CS_STEP_CONTINUE;
+}
+
+H2_ALIGN static void cs_grenade_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	command_script_action_evaluate(function_index, thread_index, initialize, 2, cs_grenade_step);
 }
 
 /* (cs_set_behavior <ai_behavior>): function_259430's case 14 starts the
@@ -6588,23 +6673,17 @@ behaviour under the script's and waits for it to end. The scripts' only one
 is guard (28 calls, each followed by sleep_forever): the H2EK's tag build, 05a,
 stay_shooting: Elites walk to their post and stop, the LZ's turret gunners
 stay and fire, as cs_shoot true tells them */
+H2_ALIGN static short cs_set_behavior_step(struct rt_command_script *c, struct rt_cs_action *action)
+{
+	if (!c)
+		return CS_STEP_DONE;
+	c->flags |= CS_BEHAVIOR;
+	return CS_STEP_CONTINUE;
+}
+
 H2_ALIGN static void cs_set_behavior_evaluate(short function_index, long thread_index, boolean initialize)
 {
-	short count;
-	long *a = arguments(thread_index, 1, &count, initialize);
-	struct rt_command_script *c;
-
-	if (!a)
-		return;
-	c = command_script_of_thread(thread_index);
-	if (!c)
-	{
-		hs_return(thread_index, 0);
-		return;
-	}
-	c->flags |= CS_BEHAVIOR;
-	command_script_atom_wait(thread_index);
-	(void)function_index;
+	command_script_action_evaluate(function_index, thread_index, initialize, 1, cs_set_behavior_step);
 }
 
 /* (ai_attach_units <object_list> <ai>): the units go to the squad; a unit
@@ -6700,30 +6779,23 @@ H2_ALIGN static void cs_teleport_evaluate(short function_index, long thread_inde
 }
 
 /* (cs_pause <real>): the command script waits that many seconds */
-H2_ALIGN static void cs_pause_evaluate(short function_index, long thread_index, boolean initialize)
+H2_ALIGN static short cs_pause_step(struct rt_command_script *c, struct rt_cs_action *action)
 {
-	short count;
-	long *until = hs_runtime_stack_allocate(thread_index, sizeof(long));
-	long *a;
+	real seconds = action->count > 0 ? argument_real(action->arguments[0]) : 0.0f;
 
-	if (!until)
-		return;
-	if (initialize)
-		*until = 0;
-	a = arguments(thread_index, 1, &count, initialize);
-	if (!a)
-		return;
-	if (*until == 0)
-		*until = game_time_get() + (long)(30.0f * (count > 0 ? argument_real(a[0]) : 0.0f)) + 1;
+	if (action->started == NONE)
+		action->started = game_time_get();
 	/* (a negative pause never ends: function_259430 counts its ticks down only
 	while they are above 0 - the maps' forever_pause, (cs_pause -1)) */
-	if (game_time_get() >= *until && !(count > 0 && argument_real(a[0]) < 0.0f))
-	{
-		hs_return(thread_index, 0);
-		return;
-	}
-	command_script_atom_wait(thread_index);
-	(void)function_index;
+	if (game_time_get() >= action->started + (long)(30.0f * seconds) + 1 && !(seconds < 0.0f))
+		return CS_STEP_DONE;
+	return CS_STEP_CONTINUE;
+	(void)c;
+}
+
+H2_ALIGN static void cs_pause_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	command_script_action_evaluate(function_index, thread_index, initialize, 1, cs_pause_step);
 }
 
 /* (actors.c) a command script's overrides on its actor's orders, after its
@@ -9262,66 +9334,51 @@ place followed each tick (a driver drives there) -, or given up when it is
 beyond the maximum distance or after a while. cs_start_approach and
 cs_start_approach_player: the same, not blocking, until cs_approach_stop
 (h2_ai_update keeps it going) */
-H2_ALIGN static void cs_approach_evaluate(short function_index, long thread_index, boolean initialize)
+H2_ALIGN static short cs_approach_step(struct rt_command_script *c, struct rt_cs_action *action)
 {
-	struct hs_function_definition const *function = h2_scripts_function_get(function_index);
+	struct hs_function_definition const *function = h2_scripts_function_get(action->function_index);
 	char const *name = function ? function->name : "";
 	boolean to_player = strstr(name, "_player") != NULL;
-	short count, first = to_player ? 0 : 1;
-	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long));
-	long *a;
-	struct rt_command_script *c;
+	short first = to_player ? 0 : 1;
 	real_point3d origin, point;
 	long object;
 	real distance;
 
-	if (!started)
-		return;
-	if (initialize)
-		*started = NONE;
-	a = arguments(thread_index, 4, &count, initialize);
-	if (!a)
-		return;
-	c = command_script_of_thread(thread_index);
-	object = to_player ? RT_APPROACH_PLAYER : count > 0 ? a[0] : NONE;
+	object = to_player ? RT_APPROACH_PLAYER : action->count > 0 ? action->arguments[0] : NONE;
 	if (c && !strncmp(name, "cs_start_", 9))
 	{
 		c->approach_object = object;
-		c->approach_distance = count > first ? argument_real(a[first]) : 1.0f;
-		c->approach_maximum = count > first + 1 ? argument_real(a[first + 1]) : 0.0f;
-		hs_return(thread_index, 0);
-		return;
+		c->approach_distance = action->count > first ? argument_real(action->arguments[first]) : 1.0f;
+		c->approach_maximum = action->count > first + 1 ? argument_real(action->arguments[first + 1]) : 0.0f;
+		return CS_STEP_DONE;
 	}
 	if (!c || !command_script_unit_origin(c, &origin) || !approach_point(object, &origin, &point))
 	{
 		if (c)
 			c->flags &= ~CS_MOVE;
-		hs_return(thread_index, 0);
-		return;
+		return CS_STEP_DONE;
 	}
 	distance = (real)sqrt(distance_squared(&origin, &point));
-	if (*started == NONE)
-		*started = game_time_get();
+	if (action->started == NONE)
+		action->started = game_time_get();
 	/* (Halo 2's approach - halo2-decompiled unknown_272b70.cpp 0x276b40 sets it
 	up, type 0x14, the distances squared; retail 0x259430's arm at 0x259a7f
 	runs it: it ends once the actor got within <distance>; a target beyond
 	<max-distance> is not approached - the script waits on, no time limit) */
-	if (count > first && distance <= argument_real(a[first]))
+	if (action->count > first && distance <= argument_real(action->arguments[first]))
 	{
 		c->flags &= ~CS_MOVE;
 		if (getenv("HALO_H2_AI_INDEX_LOG"))
-			platform_log("h2 ai: %s: within %.1f after %ld ticks", name, argument_real(a[first]), game_time_get() - *started);
-		hs_return(thread_index, 0);
-		return;
+			platform_log("h2 ai: %s: within %.1f after %ld ticks", name, argument_real(action->arguments[first]), game_time_get() - action->started);
+		return CS_STEP_DONE;
 	}
-	if (count > first + 1 && argument_real(a[first + 1]) > 0.0f && distance > argument_real(a[first + 1]))
+	if (action->count > first + 1 && argument_real(action->arguments[first + 1]) > 0.0f && distance > argument_real(action->arguments[first + 1]))
 	{
 		c->flags &= ~CS_MOVE;
-		if ((game_time_get() - *started) % 300 == 0 && getenv("HALO_H2_AI_INDEX_LOG"))
-			platform_log("h2 ai: %s: target %.1f m away, beyond %.1f: waiting (%ld ticks)", name, distance, argument_real(a[first + 1]),
-				game_time_get() - *started);
-		command_script_atom_wait(thread_index);
-		return;
+		if ((game_time_get() - action->started) % 300 == 0 && getenv("HALO_H2_AI_INDEX_LOG"))
+			platform_log("h2 ai: %s: target %.1f m away, beyond %.1f: waiting (%ld ticks)", name, distance, argument_real(action->arguments[first + 1]),
+				game_time_get() - action->started);
+		return CS_STEP_CONTINUE;
 	}
 	c->flags |= CS_MOVE;
 	c->flags &= ~CS_MOVE_BY;
@@ -9333,7 +9390,12 @@ H2_ALIGN static void cs_approach_evaluate(short function_index, long thread_inde
 
 		point_resolve(&c->move_point, &cluster, &c->move_surface);
 	}
-	command_script_atom_wait(thread_index);
+	return CS_STEP_CONTINUE;
+}
+
+H2_ALIGN static void cs_approach_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	command_script_action_evaluate(function_index, thread_index, initialize, 4, cs_approach_step);
 }
 
 /* (cs_approach_stop) */
@@ -9415,83 +9477,56 @@ H2_ALIGN static void cs_setting_evaluate(short function_index, long thread_index
 the call waits until it is in (or a while has passed: then its seat is taken
 where it stands, Halo 2's pathfinding failsafe - a vehicle this engine's paths
 do not reach) */
-H2_ALIGN static void cs_go_to_vehicle_evaluate(short function_index, long thread_index, boolean initialize)
+H2_ALIGN static short cs_go_to_vehicle_step(struct rt_command_script *c, struct rt_cs_action *action)
 {
-	short count;
-	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long));
-	long *a;
-	struct rt_command_script *c;
 	long unit, vehicle;
 
-	if (!started)
-		return;
-	if (initialize)
-		*started = NONE;
-	a = arguments(thread_index, 1, &count, initialize);
-	if (!a)
-		return;
-	c = command_script_of_thread(thread_index);
-	vehicle = count > 0 ? a[0] : NONE;
+	vehicle = action->count > 0 ? action->arguments[0] : NONE;
 	unit = c && actor_alive(c->actor_index) ? actor_get(c->actor_index)->meta.unit_index : NONE;
 	if (unit == NONE || vehicle == NONE || !object_try_and_get(vehicle) || object_get(unit)->object.parent_object_index == vehicle)
-	{
-		hs_return(thread_index, 0);
-		return;
-	}
-	if (*started == NONE)
-		*started = game_time_get();
+		return CS_STEP_DONE;
+	if (action->started == NONE)
+		action->started = game_time_get();
 	if (actor_get(c->actor_index)->state.action != _actor_action_vehicle && game_time_get() % 30 == 0 &&
 		object_get(unit)->object.parent_object_index == NONE)
 	{
 		actor_action_try_to_enter_vehicle(c->actor_index, vehicle, "", NONE, 0, NULL);
 	}
-	if (game_time_get() - *started > 10 * 30)
+	if (game_time_get() - action->started > 10 * 30)
 	{
 		static char const *const any[] = { "", NULL };
 
 		seat_take(unit, vehicle, any);
-		hs_return(thread_index, 0);
-		return;
+		return CS_STEP_DONE;
 	}
-	command_script_atom_wait(thread_index);
-	(void)function_index;
+	return CS_STEP_CONTINUE;
+}
+
+H2_ALIGN static void cs_go_to_vehicle_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	command_script_action_evaluate(function_index, thread_index, initialize, 1, cs_go_to_vehicle_step);
 }
 
 /* (cs_move_in_direction <angle> <distance> <facing>): the actor goes that
 far at that angle (degrees) from where it faces; waits until it is there */
-H2_ALIGN static void cs_move_in_direction_evaluate(short function_index, long thread_index, boolean initialize)
+H2_ALIGN static short cs_move_in_direction_step(struct rt_command_script *c, struct rt_cs_action *action)
 {
-	short count;
-	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long) + sizeof(real_point3d));
-	long *a;
-	struct rt_command_script *c;
 	real_point3d origin;
-	real_point3d *point = (real_point3d *)(started + 1);
+	real_point3d *point = &action->point;
 
-	if (!started)
-		return;
-	if (initialize)
-		*started = NONE;
-	a = arguments(thread_index, 3, &count, initialize);
-	if (!a)
-		return;
-	c = command_script_of_thread(thread_index);
-	if (!c || count < 2 || !command_script_unit_origin(c, &origin))
-	{
-		hs_return(thread_index, 0);
-		return;
-	}
-	if (*started == NONE)
+	if (!c || action->count < 2 || !command_script_unit_origin(c, &origin))
+		return CS_STEP_DONE;
+	if (action->started == NONE)
 	{
 		struct actor_datum *actor = actor_get(c->actor_index);
 		long parent = object_get(actor->meta.unit_index)->object.parent_object_index;
 		real_vector3d const *forward = &object_get(parent != NONE ? parent : actor->meta.unit_index)->object.forward;
-		real yaw = (real)atan2(forward->j, forward->i) + argument_real(a[0]) * (real)M_PI / 180.0f;
+		real yaw = (real)atan2(forward->j, forward->i) + argument_real(action->arguments[0]) * (real)M_PI / 180.0f;
 		short cluster;
 
-		*started = game_time_get();
-		point->x = origin.x + argument_real(a[1]) * (real)cos(yaw);
-		point->y = origin.y + argument_real(a[1]) * (real)sin(yaw);
+		action->started = game_time_get();
+		point->x = origin.x + argument_real(action->arguments[1]) * (real)cos(yaw);
+		point->y = origin.y + argument_real(action->arguments[1]) * (real)sin(yaw);
 		point->z = origin.z;
 		c->flags |= CS_MOVE;
 		c->flags &= ~CS_MOVE_BY;
@@ -9499,14 +9534,17 @@ H2_ALIGN static void cs_move_in_direction_evaluate(short function_index, long th
 		point_resolve(point, &cluster, &c->move_surface);
 	}
 	if ((origin.x - point->x) * (origin.x - point->x) + (origin.y - point->y) * (origin.y - point->y) < 0.25f ||
-		game_time_get() - *started > 10 * 30)
+		game_time_get() - action->started > 10 * 30)
 	{
 		c->flags &= ~CS_MOVE;
-		hs_return(thread_index, 0);
-		return;
+		return CS_STEP_DONE;
 	}
-	command_script_atom_wait(thread_index);
-	(void)function_index;
+	return CS_STEP_CONTINUE;
+}
+
+H2_ALIGN static void cs_move_in_direction_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	command_script_action_evaluate(function_index, thread_index, initialize, 3, cs_move_in_direction_step);
 }
 
 /* (cs_jump <angle> <velocity>), (cs_jump_to_point <horizontal> <vertical>):
@@ -9544,48 +9582,31 @@ H2_ALIGN static void cs_jump_evaluate(short function_index, long thread_index, b
 
 /* (cs_custom_animation <graph> <animation> <speed> <interpolate>): the
 animation on the actor's unit; waits until it has played */
-H2_ALIGN static void cs_custom_animation_evaluate(short function_index, long thread_index, boolean initialize)
+H2_ALIGN static short cs_custom_animation_step(struct rt_command_script *c, struct rt_cs_action *action)
 {
-	short count;
-	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long));
-	long *a;
-	struct rt_command_script *c;
 	long unit;
 
-	if (!started)
-		return;
-	if (initialize)
-		*started = NONE;
-	a = arguments(thread_index, 4, &count, initialize);
-	if (!a)
-		return;
-	c = command_script_of_thread(thread_index);
 	unit = c && actor_alive(c->actor_index) ? actor_get(c->actor_index)->meta.unit_index : NONE;
-	if (unit == NONE || count < 2)
+	if (unit == NONE || action->count < 2)
+		return CS_STEP_DONE;
+	if (action->started == NONE)
 	{
-		hs_return(thread_index, 0);
-		return;
-	}
-	if (*started == NONE)
-	{
-		*started = game_time_get();
-		if (!h2_cinematics_object_animation(unit, a[0], a[1] ? (char const *)a[1] : "", NONE, NONE, FALSE))
-		{
-			hs_return(thread_index, 0);
-			return;
-		}
+		action->started = game_time_get();
+		if (!h2_cinematics_object_animation(unit, action->arguments[0], action->arguments[1] ? (char const *)action->arguments[1] : "", NONE, NONE, FALSE))
+			return CS_STEP_DONE;
 	}
 	{
 		long ticks = h2_cinematics_object_time(unit);
 
-		if (ticks == NONE || ticks <= 0 || game_time_get() - *started > 60 * 30)
-		{
-			hs_return(thread_index, 0);
-			return;
-		}
+		if (ticks == NONE || ticks <= 0 || game_time_get() - action->started > 60 * 30)
+			return CS_STEP_DONE;
 	}
-	command_script_atom_wait(thread_index);
-	(void)function_index;
+	return CS_STEP_CONTINUE;
+}
+
+H2_ALIGN static void cs_custom_animation_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	command_script_action_evaluate(function_index, thread_index, initialize, 4, cs_custom_animation_step);
 }
 
 /* (cs_command_script_queued <ai> <script>) */
