@@ -6585,6 +6585,7 @@ H2_ALIGN static void h2w_fields_fill(struct h2_weapon_fields *f, struct h2w_weap
 	f->dual_error_lower = w->dual_error_angle[0];
 	f->dual_error_upper = w->dual_error_angle[1];
 	f->dual_damage_scale = w->dual_damage_scale > 0.0f ? w->dual_damage_scale : 1.0f;
+	f->h2_flags = w->h2_flags;
 	f->recoil_lower = w->recoil_angle[0];
 	f->recoil_upper = w->recoil_angle[1];
 	f->recoil_rise = h2w_per_tick(w->recoil_times[0]);

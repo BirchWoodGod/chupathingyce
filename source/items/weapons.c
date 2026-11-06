@@ -2523,7 +2523,11 @@ static void trigger_create_projectiles(
 	/* port: (Halo 2's weapons) the barrel's other fields, and whether it is
 	dual wielded */
 	struct h2_weapon_fields const *h2_fields= trigger_index==0 ? h2_weapon_fields_get(weapon->definition_index) : NULL;
-	boolean h2_dual= h2_fields && dual_wield_weapon_is_dual(weapon_index);
+	/* (how dual wielded: Halo 2's 0..1 blend of the single and dual values,
+	halo2-decompiled function_d1490 - the other hand's last shot's 0.3 s -,
+	weapons.cpp function_104150) */
+	real h2_dual_scale= h2_fields ? dual_wield_error_scale(weapon_index, h2_fields->h2_flags) : 0.0f;
+	boolean h2_dual= h2_fields && h2_dual_scale>0.0f;
 	char const *trigger_marker_names[MAXIMUM_NUMBER_OF_TRIGGERS_PER_WEAPON];
 	struct object_marker markers[MAXIMUM_MARKERS_PER_OBJECT];
 	short marker_count;
@@ -2533,6 +2537,10 @@ static void trigger_create_projectiles(
 	{
 		return;
 	}
+	/* port: (Halo 2's weapons) this hand's shot, for the other hand's
+	dual wielded blend (units/dual_wield.h) */
+	if (h2_weapon_fields_get(weapon->definition_index))
+		dual_wield_note_fired(weapon_index);
 
 	trigger_marker_names[0]= "primary trigger";
 	trigger_marker_names[1]= "secondary trigger";
@@ -2688,12 +2696,14 @@ static void trigger_create_projectiles(
 					other error angles */
 					if (h2_fields && h2_dual)
 					{
-						/* (a dual angle of 0: the single one's - halo2-decompiled
+						/* (a dual angle of 0: the single one's; the two
+						blended by how dual wielded - halo2-decompiled
 						weapons.cpp function_104150 0x104150) */
-						if (h2_fields->dual_error_lower != 0.0f)
-							lower_bound= h2_fields->dual_error_lower;
-						if (h2_fields->dual_error_upper != 0.0f)
-							upper_bound= h2_fields->dual_error_upper;
+						real dual_lower= h2_fields->dual_error_lower != 0.0f ? h2_fields->dual_error_lower : lower_bound;
+						real dual_upper= h2_fields->dual_error_upper != 0.0f ? h2_fields->dual_error_upper : upper_bound;
+
+						lower_bound= dual_lower*h2_dual_scale + lower_bound*(1.0f-h2_dual_scale);
+						upper_bound= dual_upper*h2_dual_scale + upper_bound*(1.0f-h2_dual_scale);
 					}
 					error= (1.0f-fraction)*lower_bound + fraction*upper_bound;
 				}
@@ -2702,7 +2712,9 @@ static void trigger_create_projectiles(
 					!TEST_FLAG(weapon->weapon.control_flags, _weapon_control_zoomed_bit))
 				{
 					random_vector_in_cone3d(&data.forward,
-						h2_fields && h2_dual ? h2_fields->dual_error_minimum : trigger_definition->projectile_error_inner_cone_angle,
+						h2_fields && h2_dual ? h2_fields->dual_error_minimum*h2_dual_scale +
+							trigger_definition->projectile_error_inner_cone_angle*(1.0f-h2_dual_scale) :
+							trigger_definition->projectile_error_inner_cone_angle,
 						error, &data.forward);
 				}
 
@@ -2716,9 +2728,9 @@ static void trigger_create_projectiles(
 					{
 						real dot= PIN(dot_product3d(&forward, &data.forward), -1.0f, 1.0f);
 
-						platform_log("spread: tick %ld %s local %d trigger %d error %.3f aim error %.3f deg shot %.3f deg%s owner %08lx %s projectile %s x%d from %.2f %.2f %.2f (owner at %.2f %.2f %.2f)", (long)game_time_get(),
+						platform_log("spread: tick %ld %s local %d trigger %d error %.3f aim error %.3f deg shot %.3f deg%s (dual scale %.3f) owner %08lx %s projectile %s x%d from %.2f %.2f %.2f (owner at %.2f %.2f %.2f)", (long)game_time_get(),
 							tag_get_name(weapon->definition_index), (int)(owner_object_index!=NONE ? unit_get_local_player_index(owner_object_index) : NONE), (int)trigger_index, (double)trigger->error, (double)(error*57.29578f),
-							(double)(acos(dot)*57.29578), h2_dual ? " dual" : "", (unsigned long)owner_object_index,
+							(double)(acos(dot)*57.29578), h2_dual ? " dual" : "", (double)h2_dual_scale, (unsigned long)owner_object_index,
 							owner_object_index!=NONE ? tag_get_name(object_get(owner_object_index)->definition_index) : "-",
 							data.definition_index!=NONE ? tag_get_name(data.definition_index) : "-", (int)projectile_count,
 							(double)data.position.x, (double)data.position.y, (double)data.position.z,
@@ -2754,7 +2766,8 @@ static void trigger_create_projectiles(
 					damage scale, in what is a projectile's item word of no
 					use (thousandths; 0: none) */
 					if (h2_fields && h2_dual && h2_fields->dual_damage_scale!=1.0f)
-						projectile_set_damage_scale(projectile_object_index, h2_fields->dual_damage_scale);
+						projectile_set_damage_scale(projectile_object_index,
+							(1.0f-h2_dual_scale) + h2_fields->dual_damage_scale*h2_dual_scale);
 					if (inside_bsp)
 					{
 						real_point3d camera_position;
@@ -3825,10 +3838,13 @@ boolean weapon_update(
 			/* port: (Halo 2's weapons) dual wielded, the barrel's other
 			error times; and its recoil rising while it fires, falling after */
 			struct h2_weapon_fields const *h2_fields= trigger_index==0 ? h2_weapon_fields_get(weapon->definition_index) : NULL;
-			boolean h2_dual= h2_fields && dual_wield_weapon_is_dual(weapon_index);
+			real h2_dual_scale= h2_fields ? dual_wield_error_scale(weapon_index, h2_fields->h2_flags) : 0.0f;
 			boolean firing= trigger->state==_trigger_spewing || trigger->state==_trigger_recovering || triggers_down[trigger_index];
-			real error_rise= h2_dual ? h2_fields->dual_error_rise : trigger_definition->runtime_error_acceleration_time;
-			real error_fall= h2_dual ? h2_fields->dual_error_fall : trigger_definition->runtime_error_deceleration_time;
+			/* (Halo 2's blend of the two, weapons.cpp function_fdfb0) */
+			real error_rise= h2_fields ? (1.0f-h2_dual_scale)*trigger_definition->runtime_error_acceleration_time +
+				h2_dual_scale*h2_fields->dual_error_rise : trigger_definition->runtime_error_acceleration_time;
+			real error_fall= h2_fields ? (1.0f-h2_dual_scale)*trigger_definition->runtime_error_deceleration_time +
+				h2_dual_scale*h2_fields->dual_error_fall : trigger_definition->runtime_error_deceleration_time;
 
 			if (firing)
 			{
