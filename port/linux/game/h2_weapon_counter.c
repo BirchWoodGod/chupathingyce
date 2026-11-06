@@ -43,7 +43,7 @@ position. Found by name each new map: the model shaders' ("... model") and
 the environment ones' */
 enum
 {
-	H2_SHADER_IMAGES = 32,
+	H2_SHADER_IMAGES = 128,
 };
 
 static struct
@@ -53,7 +53,7 @@ static struct
 	struct
 	{
 		long base, shader;
-		short input;     /* 0 position, 1 power */
+		short input;     /* 0 position, 1 power, 2 random constant */
 		float low, high;
 	} images[H2_SHADER_IMAGES];
 } h2si = { NONE };
@@ -77,7 +77,8 @@ static void h2_shader_images_find(void)
 		long base;
 
 		if (!mark || strncmp(name, "h2\\", 3) || sscanf(mark + 7, "%d %31s %f %f%n", &image, input, &low, &high, &used) != 4 ||
-			image < 1 || (strcmp(input, "position") && strcmp(input, "power")) || mark - name >= (long)sizeof(base_name) - 8)
+			image < 1 || (strcmp(input, "position") && strcmp(input, "power") && strcmp(input, "random_constant")) ||
+			mark - name >= (long)sizeof(base_name) - 8)
 		{
 			continue;
 		}
@@ -90,11 +91,22 @@ static void h2_shader_images_find(void)
 			continue;
 		h2si.images[h2si.count].base = base;
 		h2si.images[h2si.count].shader = tag_index;
-		h2si.images[h2si.count].input = (short)(strcmp(input, "position") ? 1 : 0);
+		h2si.images[h2si.count].input = (short)(!strcmp(input, "position") ? 0 : !strcmp(input, "power") ? 1 : 2);
 		h2si.images[h2si.count].low = low;
 		h2si.images[h2si.count].high = high;
 		h2si.count++;
 	}
+}
+
+/* an object's "random constant" (Halo 2's object function input, MCC
+halo2.dll 0x1808d36c3): its datum index through a linear congruential step,
+the high half over 65535 - 0..1, the same each frame and on every machine
+that numbers the object alike */
+static real h2_object_random_constant(long object_index)
+{
+	unsigned long step = (unsigned long)object_index * 0x19660DUL + 0x3C6EF35FUL;
+
+	return (real)((step & 0xFFFFFFFFUL) >> 16) / 65535.0f;
 }
 
 /* the shader to draw a part of shader with: its image the object's input picks */
@@ -107,7 +119,7 @@ static long h2_shader_image_shader(long object_index, long shader)
 		h2_shader_images_find();
 	for (k = 0; k < h2si.count && !any; k++)
 		any = h2si.images[k].base == shader;
-	if (!any || object_index == NONE || !object_try_and_get_and_verify_type(object_index, _object_mask_device))
+	if (!any || object_index == NONE || !object_try_and_get(object_index))
 		return shader;
 	for (k = 0; k < h2si.count; k++)
 	{
@@ -115,7 +127,12 @@ static long h2_shader_image_shader(long object_index, long shader)
 
 		if (h2si.images[k].base != shader)
 			continue;
-		value = h2si.images[k].input ? device_get_power(object_index) : device_get_position(object_index);
+		if (h2si.images[k].input == 2)
+			value = h2_object_random_constant(object_index);
+		else if (!object_try_and_get_and_verify_type(object_index, _object_mask_device))
+			continue;
+		else
+			value = h2si.images[k].input ? device_get_power(object_index) : device_get_position(object_index);
 		/* (HALO_H2_SHADER_IMAGE_LOG: the input as it changes) */
 		{
 			static int log = -1;
@@ -127,7 +144,7 @@ static long h2_shader_image_shader(long object_index, long shader)
 			{
 				logged = value;
 				platform_log("h2 shader image: object %08lx %s %.3f", (unsigned long)object_index,
-					h2si.images[k].input ? "power" : "position", value);
+					h2si.images[k].input == 2 ? "random constant" : h2si.images[k].input ? "power" : "position", value);
 			}
 		}
 		if (value >= h2si.images[k].low - 0.0005f && value <= h2si.images[k].high + 0.0005f)
