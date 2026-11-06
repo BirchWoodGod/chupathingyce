@@ -840,6 +840,9 @@ void halo_d3d_static_indices(const void *base, unsigned long bytes)
 	static_indices_bytes = base ? bytes : 0;
 }
 
+/* (port/linux/src/xbox_memory.c) a Halo 2 world's geometry apart from its tag cache */
+int halo_world_geometry_holds(const void *address, unsigned long size);
+
 static BOOL memory_is_static(const void *address, unsigned long size)
 {
 	/* (where the tag cache is now: a Halo 2 level's large one moves it) */
@@ -847,6 +850,8 @@ static BOOL memory_is_static(const void *address, unsigned long size)
 
 	if (base && (unsigned long)address >= base &&
 		(unsigned long)address + size <= base + (unsigned long)physical_memory_tag_cache_size())
+		return TRUE;
+	if (halo_world_geometry_holds(address, size))
 		return TRUE;
 	return static_indices_bytes && (unsigned long)address >= static_indices_base &&
 		(unsigned long)address + size <= static_indices_base + static_indices_bytes;

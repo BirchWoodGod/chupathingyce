@@ -25,6 +25,8 @@ through in the heap's blocks).
 void *vita_host_block_alloc(const char *name, unsigned long size, int *uid);
 void vita_host_block_free(int uid);
 unsigned long vita_host_free_user_bytes(void);
+void *vita_host_phycont_block_alloc(const char *name, unsigned long size, int *uid);
+unsigned long vita_host_free_phycont_bytes(void);
 #else
 #include <sys/mman.h>
 #ifdef _WIN32
@@ -163,11 +165,30 @@ static void *block_get(struct user_heap *h, unsigned long bytes, int *uid)
 		unsigned long free_bytes = vita_host_free_user_bytes();
 		static unsigned long said;
 
-		if (!h->derive && free_bytes < bytes + (unsigned long)BUILD_HEAP_VITA_FLOOR_MB * 1024UL * 1024UL)
+		/* (the contiguous main memory first - cached, a pool of its own
+		beside the 256 MB of user RAM: the derive arena's room is then not
+		the play's user RAM, and a level's make, which runs before its arena
+		takes that memory and gives its blocks back at its end, has 26 MB
+		more; a BSP's world read during the play finds it the arena's. Whole
+		megabytes: a block of 1 MB or more that wastes no more than an
+		eighth rounded up) */
+		unsigned long rounded = (bytes + 0xFFFFFUL) & ~0xFFFFFUL;
+
+		if (bytes >= 0x100000UL && rounded - bytes <= bytes / 8)
+		{
+			void *base = vita_host_phycont_block_alloc(h->name, bytes, uid);
+
+			if (base)
+				return base;
+		}
+		/* (then user RAM: never below DERIVE_HEAP_PLAY_MB free for the
+		arena, BUILD_HEAP_VITA_FLOOR_MB for the builder) */
+		if (free_bytes < bytes + (unsigned long)(h->derive ? DERIVE_HEAP_PLAY_MB : BUILD_HEAP_VITA_FLOOR_MB) * 1024UL * 1024UL)
 		{
 			if (said++ < 4)
-				platform_log("%s: a %lu KB block refused: %lu KB of user RAM free, %d MB kept for the rest of the game", h->name,
-					bytes / 1024, free_bytes / 1024, (int)BUILD_HEAP_VITA_FLOOR_MB);
+				platform_log("%s: a %lu KB block refused: no contiguous main memory for it, %lu KB of user RAM free, %d MB kept "
+					"for the rest of the game", h->name, bytes / 1024, free_bytes / 1024,
+					(int)(h->derive ? DERIVE_HEAP_PLAY_MB : BUILD_HEAP_VITA_FLOOR_MB));
 			*uid = -1;
 			return NULL;
 		}
@@ -216,6 +237,14 @@ static unsigned long limit_bytes(struct user_heap *h)
 			if (h->limit_mb < 48)
 				h->limit_mb = 48;
 		}
+		/* (and the contiguous main memory free now, block_get's first) */
+		h->limit_mb += (long)(vita_host_free_phycont_bytes() / (1024 * 1024));
+#else
+		/* (harness) HALO_PHYCONT_MB=n: the Vita's contiguous main memory,
+		26 MB free on the hardware, beside the room set - the arena takes
+		it first at a level's load, so only the builder's make counts it */
+		if (!h->derive && getenv("HALO_PHYCONT_MB"))
+			h->limit_mb += atol(getenv("HALO_PHYCONT_MB"));
 #endif
 		if (h->limit_mb < 0)
 			h->limit_mb = 0;
@@ -769,6 +798,22 @@ static int derive_thread(void)
 	return 0;
 }
 
+/* (the derive arena, h2_derive_heap_make_begin/figures) the calling
+thread's make: its largest allocation, and the arena's bytes in use at most
+while it ran */
+static __thread unsigned long derive_make_largest, derive_make_peak;
+
+void h2_derive_heap_make_begin(void)
+{
+	derive_make_largest = derive_make_peak = 0;
+}
+
+void h2_derive_heap_make_figures(unsigned long *largest, unsigned long *peak)
+{
+	*largest = derive_make_largest;
+	*peak = derive_make_peak;
+}
+
 /* (the derive arena) an allocation of its thread's: its, or none - never
 the C heap's (the play's free C heap must not move) - and said loudly: a
 sizing bug */
@@ -780,6 +825,10 @@ static void *derive_allocate(size_t size)
 	p = allocate_unlocked(&derive_heap_state, size);
 	if (!p)
 		derive_heap_state.failures++;
+	if ((unsigned long)size > derive_make_largest)
+		derive_make_largest = (unsigned long)size;
+	if (derive_heap_state.in_use > derive_make_peak)
+		derive_make_peak = derive_heap_state.in_use;
 	pthread_mutex_unlock(&derive_heap_state.lock);
 	if (!p)
 		platform_log("h2 derive heap: NO ROOM for %lu bytes (%lu KB in use of %ld MB, %lu KB of blocks): the arena is too small "
@@ -1268,17 +1317,20 @@ void h2_derive_heap_begin(long room_mb, long reserve_mb, long block_mb)
 	back - the arena takes no more than leaves DERIVE_HEAP_PLAY_MB free for
 	the play, and reserves no more than leaves DERIVE_HEAP_SPARE_MB; on the
 	owner's Vita, Zanzibar's 24 MB reserve left the kernel 0 KB free) */
+	/* (the contiguous main memory - 26 MB the play never takes, block_get's
+	first - counts in full beside it, its blocks given whole megabytes) */
 	{
 		long free_mb = (long)(vita_host_free_user_bytes() / (1024 * 1024));
+		long phycont_mb = (long)(vita_host_free_phycont_bytes() / (1024 * 1024));
 
-		if (room_mb > free_mb - DERIVE_HEAP_PLAY_MB)
-			room_mb = free_mb - DERIVE_HEAP_PLAY_MB;
-		if (reserve_mb > free_mb - DERIVE_HEAP_SPARE_MB)
-			reserve_mb = free_mb - DERIVE_HEAP_SPARE_MB;
+		if (room_mb > phycont_mb + free_mb - DERIVE_HEAP_PLAY_MB)
+			room_mb = phycont_mb + free_mb - DERIVE_HEAP_PLAY_MB;
+		if (reserve_mb > phycont_mb + free_mb - DERIVE_HEAP_SPARE_MB)
+			reserve_mb = phycont_mb + free_mb - DERIVE_HEAP_SPARE_MB;
 		if (reserve_mb < block_mb)
 			reserve_mb = block_mb;
-		platform_log("h2 derive heap: user RAM free %ld MB at the level's load: room %ld MB, %ld MB reserved", free_mb,
-			room_mb, reserve_mb);
+		platform_log("h2 derive heap: user RAM free %ld MB, contiguous main memory free %ld MB at the level's load: room %ld MB, "
+			"%ld MB reserved", free_mb, phycont_mb, room_mb, reserve_mb);
 	}
 #endif
 	pthread_mutex_lock(&h->lock);
@@ -1296,7 +1348,7 @@ void h2_derive_heap_begin(long room_mb, long reserve_mb, long block_mb)
 		;
 	__atomic_store_n(&h->active, 1, __ATOMIC_RELEASE);
 	pthread_mutex_unlock(&h->lock);
-	platform_log("h2 derive heap: %lu KB of user RAM reserved (room %ld MB, blocks of %ld MB)", h->block_bytes / 1024, h->limit_mb,
+	platform_log("h2 derive heap: %lu KB reserved (contiguous main memory first, then user RAM; room %ld MB, blocks of %ld MB)", h->block_bytes / 1024, h->limit_mb,
 		block_mb);
 }
 
@@ -1460,6 +1512,15 @@ void h2_derive_heap_thread(void)
 
 void h2_derive_heap_end(void)
 {
+}
+
+void h2_derive_heap_make_begin(void)
+{
+}
+
+void h2_derive_heap_make_figures(unsigned long *largest, unsigned long *peak)
+{
+	*largest = *peak = 0;
 }
 
 void h2_derive_heap_figures(unsigned long *in_use, unsigned long *peak, unsigned long *blocks, unsigned long *failures)

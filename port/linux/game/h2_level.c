@@ -11619,6 +11619,30 @@ H2_ALIGN static unsigned long world_reserve_measure(struct build *build, unsigne
 	return world_room_align(total + total / 64 + 0x4000);
 }
 
+/* (a level whose tags, BSP and whole room are more than the tag cache
+holds - Old Mombasa's and Cairo Station's at Halo 2's full model detail):
+the room of the BSP's tables and collision alone; its materials' vertices
+and triangles - GPU data, nothing in the tags points at them, the world's
+runs alone - are read into a block apart from the tag cache at load, in
+video memory (h2_world_load.inc world_room_carve: the room left short of
+them). HALO_H2_WORLD_APART=0: never (the level not made, as before); =2:
+always (a test) */
+H2_ALIGN static int world_apart_setting(void)
+{
+	static int setting = -1;
+
+	if (setting < 0)
+		setting = getenv("HALO_H2_WORLD_APART") ? atoi(getenv("HALO_H2_WORLD_APART")) : 1;
+	return setting;
+}
+
+H2_ALIGN static unsigned long world_tables_reserve_measure(unsigned long bsp_bytes)
+{
+	unsigned long total = world_room_align(bsp_bytes + 16 + 0x400);
+
+	return world_room_align(total + total / 64 + 0x4000);
+}
+
 H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct tag_ids const *ids)
 {
 	struct h2_cache *cache = build->cache;
@@ -21142,7 +21166,7 @@ H2_ALIGN static boolean level_make(
 	struct region tags = { { 0 }, XBOX_TAG_CACHE_ADDRESS };
 	struct region bsp = { { 0 }, 0 };
 	unsigned long kit_data_offset, bsp_file_offset, tag_file_offset;
-	unsigned long bsp_collision_reserve = 0, bsp_room_biggest = 0;   /* (the biggest BSP with the room its world read from the map takes) */
+	unsigned long bsp_collision_reserve = 0, bsp_room_biggest = 0, world_tables_bytes = 0;   /* (the biggest BSP with the room its world read from the map takes) */
 	/* (HALO_H2_KIT_AT_LOAD: where the kit's tags lie, and their record's) */
 	unsigned long kit_tags_offset = 0, kit_record[8] = { 0 };
 	boolean kit_record_made = FALSE;
@@ -25032,6 +25056,7 @@ for their entries) */
 					long m;
 
 					build->world_reserve = world_reserve_measure(build, full.b.size);
+					world_tables_bytes = full.b.size;
 					for (m = 0; m < build->ce_material_count; m++)
 						vertices += world_material_room(build->materials[m].vertex_count, build->materials[m].triangle_count);
 					platform_log("h2 level: %s: the BSP a stub; its room %lu KB = the whole BSP %lu KB + %ld materials' %lu KB and a little",
@@ -25072,12 +25097,33 @@ for their entries) */
 			}
 			while (written && (bsp.b.size & 0xFFF))
 				bytes_grow(&bsp.b, 1), bsp.b.data[bsp.b.size - 1] = 0;
-			if (written && tags.b.size + bsp.b.size + build->world_reserve > XBOX_TAG_CACHE_SIZE)
+			/* (the tags, the room of those made at load - h2_load_tags.h - the
+			structure BSP and its world's room after them: what the level's
+			load asks of the tag cache, its header's 0x730) */
+			unsigned long before_bsp = bsp.link - tags.link;
+
+			if (written && world_from_map() && build->world_reserve && world_apart_setting() &&
+				(world_apart_setting() == 2 || before_bsp + bsp.b.size + build->world_reserve > XBOX_TAG_CACHE_SIZE))
+			{
+				unsigned long tables = world_tables_reserve_measure(world_tables_bytes);
+
+				if (tables < build->world_reserve)
+				{
+					platform_log("h2 level: %s: its world's geometry apart from the tag cache (%lu KB of tags, %lu KB of BSP and %lu KB "
+						"of room are more than its %lu KB): %lu KB of room for its tables and collision, %lu KB of vertices and "
+						"triangles read into video memory at load", b ? b->name : "bsp", before_bsp / 1024, bsp.b.size / 1024,
+						build->world_reserve / 1024, (unsigned long)XBOX_TAG_CACHE_SIZE / 1024, tables / 1024,
+						(build->world_reserve - tables) / 1024);
+					build->world_reserve = tables;
+				}
+			}
+			if (written && before_bsp + bsp.b.size + build->world_reserve > XBOX_TAG_CACHE_SIZE)
 			{
 				char text[H2_LEVEL_WHY_SIZE];
 
-				snprintf(text, sizeof(text), "the level is too big for the tag cache (%lu KB of tags and %lu KB of BSP, %lu KB room)",
-					tags.b.size / 1024, bsp.b.size / 1024, (unsigned long)XBOX_TAG_CACHE_SIZE / 1024);
+				snprintf(text, sizeof(text), "the level is too big for the tag cache (%lu KB of tags, %lu KB of BSP and %lu KB of its "
+					"world's room, %lu KB room)", before_bsp / 1024, bsp.b.size / 1024, build->world_reserve / 1024,
+					(unsigned long)XBOX_TAG_CACHE_SIZE / 1024);
 				build_fail(build, text);
 				written = FALSE;
 			}

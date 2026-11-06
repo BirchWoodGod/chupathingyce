@@ -809,6 +809,7 @@ static unsigned char *derived_make(struct dat_entry const *e, struct h2_cache *c
 
 	if (!cache)
 		return NULL;
+	h2_derive_heap_make_begin();
 	/* (a record with no sum - a direct level made without its checks,
 	h2_level.c's direct_unverified - is taken by its size alone) */
 	if (!h2_level_derived_pixels(cache, h2_texture_source.params + e->reference, e->bytes, 0, &pixels, &size) ||
@@ -826,6 +827,16 @@ static unsigned char *derived_make(struct dat_entry const *e, struct h2_cache *c
 	if (pixels && getenv("HALO_H2_DERIVED_DEBUG"))
 		platform_log("h2 textures: derived %s made on thread %d (the game's %d) in %lu us", derived_path(e), halo_thread_index(),
 			halo_game_thread_index(), (unsigned long)*us);
+	/* (HALO_H2_DERIVED_MEMORY_LOG=2: each make's memory - its largest
+	allocation, the arena's most in use while it ran) */
+	if (getenv("HALO_H2_DERIVED_MEMORY_LOG") && atoi(getenv("HALO_H2_DERIVED_MEMORY_LOG")) >= 2)
+	{
+		unsigned long largest = 0, peak = 0;
+
+		h2_derive_heap_make_figures(&largest, &peak);
+		platform_log("h2 textures: derived %s %s: %lu KB, its largest allocation %lu KB, the arena %lu KB in use at most, %lu us",
+			derived_path(e), pixels ? "made" : "NOT made", e->kept / 1024, largest / 1024, peak / 1024, (unsigned long)*us);
+	}
 	return pixels;
 }
 

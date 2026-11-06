@@ -201,6 +201,32 @@ static void cdram_block_put(int kind, struct block *block)
 	memset(block, 0, sizeof(*block));
 }
 
+/* (vgxm_geometry_block_alloc: a Halo 2 world's vertices and triangles,
+apart from its tag cache) a CDRAM block of the other kind in one of
+geometry_blocks' slots (the includer's, 4); NULL: no slot, or no CDRAM */
+static void *memory_geometry_get(unsigned long size, int *slot)
+{
+	int k;
+
+	for (k = 0; k < (int)(sizeof(geometry_blocks) / sizeof(geometry_blocks[0])) && geometry_blocks[k].base; k++)
+		;
+	*slot = -1;
+	if (k == (int)(sizeof(geometry_blocks) / sizeof(geometry_blocks[0])) ||
+		!cdram_block_get(_memory_other, (unsigned int)size, "halo_h2_world_geometry", &geometry_blocks[k]))
+		return NULL;
+	*slot = k;
+	return geometry_blocks[k].base;
+}
+
+static void memory_geometry_put(int slot)
+{
+	if (slot >= 0 && slot < (int)(sizeof(geometry_blocks) / sizeof(geometry_blocks[0])))
+	{
+		cdram_block_put(_memory_other, &geometry_blocks[slot]);
+		memset(&geometry_blocks[slot], 0, sizeof(geometry_blocks[slot]));
+	}
+}
+
 /* ---------- the screen-sized targets' block cache
 
 The memory of the screen-sized targets given back by a live change, kept

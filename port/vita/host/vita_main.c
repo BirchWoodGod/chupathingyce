@@ -258,6 +258,7 @@ void vita_host_block_free(int uid)
 		sceKernelFreeMemBlock(uid);
 }
 
+
 /* ---------- the memory blocks' census
 
 Every memory block this program asks the system for (sceKernelAllocMemBlock
@@ -274,6 +275,8 @@ static struct census_block
 {
 	SceUID uid;
 	unsigned int size;
+	/* (not user RAM: 1 CDRAM, 2 physically contiguous main memory - pools
+	of their own, apart from the 256 MB the kernel's user figure counts) */
 	unsigned char cdram;
 	char name[27];
 } census_blocks[CENSUS_BLOCKS];
@@ -310,7 +313,8 @@ SceUID __wrap_sceKernelAllocMemBlock(const char *name, SceKernelMemBlockType typ
 	{
 		census_blocks[index].uid = uid;
 		census_blocks[index].size = size;
-		census_blocks[index].cdram = type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW;
+		census_blocks[index].cdram = type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW ? 1 :
+			type == SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW || type == SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW ? 2 : 0;
 		/* (no snprintf: newlib's own heap block is asked for before the C
 		library is up) */
 		const char *from = name ? name : "-";
@@ -349,7 +353,7 @@ void vita_host_user_ram_census(char *line, unsigned long size)
 {
 	struct { const char *name; unsigned long bytes; int count; } names[48];
 	int name_count = 0, index, blocks = 0, used = 0;
-	unsigned long total = 0;
+	unsigned long total = 0, phycont = 0;
 	SceKernelFreeMemorySizeInfo info;
 
 	census_take();
@@ -377,11 +381,15 @@ void vita_host_user_ram_census(char *line, unsigned long size)
 			names[name].count++;
 		}
 	}
+	for (index = 0; index < CENSUS_BLOCKS; index++)
+		if (census_blocks[index].size && census_blocks[index].cdram == 2)
+			phycont += census_blocks[index].size;
 	memset(&info, 0, sizeof(info));
 	info.size = sizeof(info);
 	sceKernelGetFreeMemorySize(&info);
-	used = snprintf(line, size, "user RAM: the kernel's free %d KB; our blocks %lu KB in %d (%lu untracked):",
-		info.size_user / 1024, total / 1024, blocks, census_untracked);
+	used = snprintf(line, size, "user RAM: the kernel's free %d KB (contiguous main memory: ours %lu KB, %d KB free); our blocks %lu KB "
+		"in %d (%lu untracked):", info.size_user / 1024, phycont / 1024, info.size_phycont / 1024, total / 1024, blocks,
+		census_untracked);
 	while (used > 0 && (unsigned long)used < size)
 	{
 		int best = -1;
@@ -424,6 +432,85 @@ static unsigned long census_user_bytes(void)
 			total += census_blocks[index].size;
 	census_give();
 	return total;
+}
+
+/* (h2_build_heap.c: the derive arena's blocks) physically contiguous main
+memory, cached: a pool of its own beside the 256 MB of user RAM - 26 MB
+free on the hardware through a whole run (the testers' logs: "phycont
+26624 KB"), taken only by the movie decoder while a movie plays - in whole
+megabytes, as the kernel gives that type (its own alignment). NULL: none
+(the caller's user RAM then). HALO_PHYCONT=0: none, ever */
+void *vita_host_phycont_block_alloc(const char *name, unsigned long size, int *uid)
+{
+	static int allowed = -1;
+	SceUID block;
+	void *base = NULL;
+
+	if (allowed < 0)
+		allowed = !getenv("HALO_PHYCONT") || atoi(getenv("HALO_PHYCONT")) != 0;
+	if (!allowed || !size)
+		return NULL;
+	size = (size + 0xFFFFFUL) & ~0xFFFFFUL;
+	block = sceKernelAllocMemBlock(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW, size, NULL);
+	if (block < 0)
+		return NULL;
+	sceKernelGetMemBlockBase(block, &base);
+	*uid = block;
+	return base;
+}
+
+/* (our contiguous main memory blocks' bytes, as the census holds them) */
+static unsigned long census_phycont_bytes(void)
+{
+	unsigned long total = 0;
+	int index;
+
+	census_take();
+	for (index = 0; index < CENSUS_BLOCKS; index++)
+		if (census_blocks[index].size && census_blocks[index].cdram == 2)
+			total += census_blocks[index].size;
+	census_give();
+	return total;
+}
+
+static unsigned long free_phycont_figure(void)
+{
+	SceKernelFreeMemorySizeInfo info;
+
+	memset(&info, 0, sizeof(info));
+	info.size = sizeof(info);
+	if (sceKernelGetFreeMemorySize(&info) < 0 || info.size_phycont < 0)
+		return 0;
+	return (unsigned long)info.size_phycont;
+}
+
+/* the contiguous main memory free now (0: none known). (Vita3K's figure,
+as its user one, falls as blocks are made and never rises as they are
+given back: found once with a 1 MB block made and given back, and then
+what was free with our blocks then, less our blocks now) */
+unsigned long vita_host_free_phycont_bytes(void)
+{
+	static int stale = -1;
+	static unsigned long baseline;
+
+	if (stale < 0)
+	{
+		unsigned long before = free_phycont_figure(), after;
+		SceUID probe = sceKernelAllocMemBlock("halo_free_probe", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW, 1024 * 1024, NULL);
+
+		if (probe >= 0)
+			sceKernelFreeMemBlock(probe);
+		after = free_phycont_figure();
+		stale = probe >= 0 && after + 512 * 1024 < before;
+		baseline = after + census_phycont_bytes();
+	}
+	if (stale)
+	{
+		unsigned long ours = census_phycont_bytes();
+
+		return baseline > ours ? baseline - ours : 0;
+	}
+	return free_phycont_figure();
 }
 
 unsigned long vita_host_free_user_bytes(void)

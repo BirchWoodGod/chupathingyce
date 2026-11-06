@@ -206,6 +206,28 @@ void vgxm_mapped_block_free(void *base, int uid)
 	sceKernelFreeMemBlock(uid);
 }
 
+/* (xbox_memory.c: a Halo 2 world's geometry apart from its tag cache) a
+block of video memory, counted with the renderer's other CDRAM (the texture
+pool's sizing sees it), mapped for the GPU; NULL when CDRAM has none
+(its slots: vgxm_memory.h memory_geometry_get) */
+static struct block geometry_blocks[4];
+
+static void *memory_geometry_get(unsigned long size, int *slot);
+
+void *vgxm_geometry_block_alloc(unsigned long size, int *slot)
+{
+	return memory_geometry_get(size, slot);
+}
+
+static void memory_geometry_put(int slot);
+
+/* (the GPU done with every frame first: its draws read the block) */
+void vgxm_geometry_block_free(int slot)
+{
+	vgxm_wait_gpu_idle();
+	memory_geometry_put(slot);
+}
+
 /* the video memory's bookkeeping (port/vita/include/vgxm_memory.h): a
 block of CDRAM, or of user RAM (uncached, as the rings) for the texture
 pool's segments that CDRAM has no room for, mapped for the GPU */

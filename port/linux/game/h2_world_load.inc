@@ -41,6 +41,10 @@ extern void *global_d3d_device;
 #include "scenario/scenario.h"
 
 void texture_cache_hardware_format_make(struct bitmap_data *bitmap, void *texture);
+/* (port/linux/src/xbox_memory.c) a block outside the tag cache the GPU reads
+where it is, for a world's geometry: NULL none */
+unsigned char *halo_world_geometry_acquire(unsigned long bytes);
+void halo_world_geometry_release(void *address);
 unsigned long texture_cache_hardware_format_size(void);
 void *platform_contiguous_side_alloc(unsigned long size, unsigned long alignment);
 
@@ -67,6 +71,10 @@ static struct
 	it where it is (the contiguous window's) */
 	unsigned long room_size, room_used;
 	boolean room_contiguous;
+	/* (a level made with its world's geometry apart, world_room_carve) the
+	materials' buffers' block outside the tag cache, and its bytes */
+	unsigned char *apart;
+	unsigned long apart_size;
 	/* the read's cost: its passes, microseconds */
 	unsigned long long us_collision, us_count, us_fill, us_take, us_total;
 } h2_world;
@@ -1186,7 +1194,28 @@ H2_ALIGN static boolean world_room_carve(struct build *build, unsigned char *roo
 
 		needed += world_material_room(m->vertex_count, m->triangle_count);
 	}
-	if (needed > room_size)
+	/* (a level made with its world's geometry apart from the tag cache - its
+	tags, BSP and whole room more than the tag cache holds, h2_level.c
+	world_tables_reserve_measure: the room its tables' and collision's alone):
+	the materials' buffers in a block of their own the GPU reads where it is,
+	video memory first (halo_world_geometry_acquire) */
+	if (needed > room_size && world_room_align(collision_used) <= room_size)
+	{
+		unsigned long apart = needed - world_room_align(collision_used);
+
+		at = halo_world_geometry_acquire(apart);
+		if (!at)
+		{
+			snprintf(why, (size_t)why_size, "no memory for its world's %lu KB of vertices and triangles apart from the tag cache "
+				"(%ld materials; %lu KB of tables in the room)", apart / 1024, build->ce_material_count, collision_used / 1024);
+			return FALSE;
+		}
+		platform_log("h2 world: its %ld materials' vertices and triangles, %lu KB, apart from the tag cache (%lu KB of its room for "
+			"the tables and collision)", build->ce_material_count, apart / 1024, room_size / 1024);
+		h2_world.apart = at;
+		h2_world.apart_size = apart;
+	}
+	if (needed > room_size && !h2_world.apart)
 	{
 		snprintf(why, (size_t)why_size, "its world needs %lu KB of room after the BSP (%lu KB of tables, %ld materials' %lu KB), the level left %lu KB",
 			needed / 1024, world_room_align(collision_used) / 1024, build->ce_material_count,
@@ -1219,7 +1248,7 @@ H2_ALIGN static boolean world_room_carve(struct build *build, unsigned char *roo
 		m->lowest = 1e30f;
 	}
 	h2_world.room_size = room_size;
-	h2_world.room_used = (unsigned long)(at - room);
+	h2_world.room_used = h2_world.apart ? world_room_align(collision_used) : (unsigned long)(at - room);
 	return TRUE;
 }
 
@@ -1480,6 +1509,10 @@ H2_ALIGN static void world_last_free(void)
 	}
 	world_collision_install(FALSE);
 	free(h2_world.collision_memory);
+	/* (the buffers' records gone above, the GPU done with them: the block
+	given back - halo_world_geometry_release waits for the GPU) */
+	if (h2_world.apart)
+		halo_world_geometry_release(h2_world.apart);
 	for (i = 0; i < h2_world.group_count; i++)
 		if (h2_world.groups[i].index_buffer)
 			IDirect3DIndexBuffer8_Release((D3DIndexBuffer *)h2_world.groups[i].index_buffer);
