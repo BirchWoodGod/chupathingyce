@@ -105,7 +105,11 @@ static struct
 	/* game_can_use_flashlights: flashlights_allowed's flag, and when it was set */
 	boolean flashlights;
 	long flashlights_time;
+	/* (halo_map_generation when the level's values were taken) */
+	unsigned long generation;
 } h2vb = { NONE };
+
+extern unsigned long halo_map_generation;
 
 /* ---------- private code */
 
@@ -114,9 +118,15 @@ static void h2vb_level(void)
 	char const *name;
 	long i;
 
-	if (h2vb.scenario == global_scenario_index)
+	/* (the map's generation too: consecutive maps' scenarios can have the
+	same tag index - burial_mounds and coagulation, one after the other, did
+	-, and the definitions and vehicles kept then point into the map gone,
+	a vehicle of the same object index finding its slot with the last map's
+	definition: a segfault in h2vp_antigrav) */
+	if (h2vb.scenario == global_scenario_index && h2vb.generation == halo_map_generation)
 		return;
 	h2vb.scenario = global_scenario_index;
+	h2vb.generation = halo_map_generation;
 	name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : "";
 	h2vb.halo2 = name && !strncmp(name, "h2\\", 3) && !getenv("HALO_H2_NO_BOOST");
 	for (i = 0; i < H2VB_MAXIMUM_VEHICLES; i++)
@@ -489,6 +499,7 @@ real const *h2_vehicle_render_values(long object_index, real const *values)
 {
 	struct object_datum *object = object_get(object_index);
 	static long wraith = NONE, scenario = NONE;
+	static unsigned long generation;
 	static real copies[32][NUMBER_OF_OUTGOING_OBJECT_FUNCTIONS];
 	static unsigned long next;
 	struct unit_datum *unit;
@@ -501,9 +512,10 @@ real const *h2_vehicle_render_values(long object_index, real const *values)
 	h2vb_level();
 	if (!h2vb.halo2)
 		return values;
-	if (scenario != global_scenario_index)
+	if (scenario != global_scenario_index || generation != halo_map_generation)
 	{
 		scenario = global_scenario_index;
+		generation = halo_map_generation;
 		wraith = tag_loaded('vehi', "h2\\vehicles\\wraith");
 	}
 	if (object->definition_index != wraith)

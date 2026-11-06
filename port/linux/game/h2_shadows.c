@@ -21,6 +21,9 @@ Objects' shadows on a converted Halo 2 level (h2_shadows.h).
 #include <stdio.h>
 #include <string.h>
 
+/* (render_epoch.c: changes with every map and game state replaced) */
+extern unsigned long halo_map_generation;
+
 /* ---------- constants */
 
 /* (the sun's height the shadows are cast from at least: below it a
@@ -267,11 +270,16 @@ short h2_shadows_tier(
 boolean h2_shadows_level(
 	void)
 {
-	if (h2_shadows_globals.scenario_index != global_scenario_index)
+	static unsigned long generation;
+
+	/* (the map's generation too: consecutive maps' scenarios can have the
+	same tag index, and the structure kept would be the map gone's) */
+	if (h2_shadows_globals.scenario_index != global_scenario_index || generation != halo_map_generation)
 	{
 		char const *scenario = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
 
 		h2_shadows_globals.scenario_index = global_scenario_index;
+		generation = halo_map_generation;
 		/* (a converted level's scenario is h2\<name>...: h2_level.c) */
 		h2_shadows_globals.level = scenario && !strncmp(scenario, "h2\\", 3);
 		h2_shadows_globals.structure = NULL;

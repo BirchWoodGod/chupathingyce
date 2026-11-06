@@ -27,6 +27,11 @@ think ... is a tag index" halt, Oct 23). HALO_H2_NO_WEAPON_COUNTERS: none
 #include <stdlib.h>
 #include <string.h>
 
+/* (render_epoch.c: changes with every map and game state replaced; the
+shader images' and the digits' tags looked up for that one) */
+extern unsigned long halo_map_generation;
+static unsigned long h2si_generation, h2wc_generation;
+
 void platform_log(const char *format, ...);
 
 static struct
@@ -64,6 +69,7 @@ static void h2_shader_images_find(void)
 	long tag_index;
 
 	h2si.scenario = global_scenario_index;
+	h2si_generation = halo_map_generation;
 	h2si.count = 0;
 	tag_iterator_new(&iterator, 'shdr');
 	while ((tag_index = tag_iterator_next(&iterator)) != NONE && h2si.count < H2_SHADER_IMAGES)
@@ -115,7 +121,8 @@ static long h2_shader_image_shader(long object_index, long shader)
 	long k;
 	boolean any = FALSE;
 
-	if (h2si.scenario != global_scenario_index)
+	/* (the map's generation too: consecutive maps' scenarios can have the same tag index) */
+	if (h2si.scenario != global_scenario_index || h2si_generation != halo_map_generation)
 		h2_shader_images_find();
 	for (k = 0; k < h2si.count && !any; k++)
 		any = h2si.images[k].base == shader;
@@ -168,11 +175,12 @@ long h2_weapon_counter_shader(long object_index, long shader)
 			return picked;
 	}
 
-	if (h2wc.scenario != global_scenario_index)
+	if (h2wc.scenario != global_scenario_index || h2wc_generation != halo_map_generation)
 	{
 		char name[64];
 
 		h2wc.scenario = global_scenario_index;
+		h2wc_generation = halo_map_generation;
 		for (which = 0; which < 2; which++)
 			for (digit = 0; digit < 10; digit++)
 			{
