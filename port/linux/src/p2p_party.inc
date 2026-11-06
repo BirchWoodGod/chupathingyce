@@ -2224,6 +2224,19 @@ int p2p_party_follow_join(unsigned long serial)
 	return result;
 }
 
+void p2p_party_follow_decline(unsigned long serial)
+{
+	pthread_mutex_lock(&friends_lock);
+	if (friends->party.active && friends->party.follow_pending && friends->party.follow_message.party_serial == serial)
+	{
+		friends->party.follow_pending = 0;
+		friends->party.follow_done = serial;
+		friends->party.follow_result = P2P_PARTY_FOLLOW_NONE;
+		friends->party.status_due = 1;
+	}
+	pthread_mutex_unlock(&friends_lock);
+}
+
 void p2p_party_follow_result(unsigned long serial, int result)
 {
 	if (result < 0 || result >= P2P_PARTY_FOLLOW_COUNT)

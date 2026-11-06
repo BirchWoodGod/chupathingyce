@@ -2359,6 +2359,14 @@ int p2p_lobby_coop_public(int *has_password)
 	return public;
 }
 
+int p2p_lobby_code_allowed_locked(void)
+{
+	int has_password = lobby.password_said ? lobby.has_password || lobby.password_pending :
+		config_string("network.lobby_password")[0] != 0;
+
+	return hosting_public() && !has_password;
+}
+
 int p2p_lobby_hosting_listed(int *has_password)
 {
 	int listed;

@@ -479,6 +479,12 @@ static const struct config_setting config_settings[] =
 		"Friends (port/linux/src/p2p_friends.c): this machine's friend code, friend\n"
 		"requests, friends' presence, joining and inviting them, through the\n"
 		"signalling brokers while internet play runs. False: none of it." },
+	/* (friends_game.c; the settings panel's Party page: the owner's choice,
+	1.2.0 security review - off, as Halo 2's members follow at once) */
+	{ "friends.party_follow_ask", _config_boolean, "false", "HALO_PARTY_FOLLOW_ASK", _environment_value, _platform_all,
+		"Ask before following the party leader: a party member is asked\n"
+		"\"Follow <leader> into <game>?\" before joining the game the leader\n"
+		"went to. False (Halo 2's way): members follow the leader at once." },
 	{ "friends.appear_offline", _config_boolean, "false", "HALO_FRIENDS_APPEAR_OFFLINE", _environment_value,
 		_platform_all,
 		"Appear offline to friends: nothing about this machine is sent to them\n"

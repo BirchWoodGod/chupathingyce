@@ -110,6 +110,10 @@ static struct
 	/* the follow last looked at (its serial) and what it came to */
 	unsigned long follow_serial;
 	int follow_result;
+	/* (friends.party_follow_ask) the follow asked about now (its serial; 0
+	none), and the last one the player said yes to */
+	unsigned long follow_asking;
+	unsigned long follow_accepted;
 } friends_game;
 
 /* wide text as ASCII, a Latin letter with a mark its plain letter ('?' for
@@ -230,7 +234,7 @@ extern int menu_functions_h3_live_alone(void);
 friend's invite or a party's asked about now, its answer to come */
 int friends_game_question_pending(void)
 {
-	return friends_game.asking[0] || friends_game.party_asking[0];
+	return friends_game.asking[0] || friends_game.party_asking[0] || friends_game.follow_asking;
 }
 
 static void friends_game_invites(boolean main_menu_loaded)
@@ -520,8 +524,37 @@ static void friends_game_join_test(boolean main_menu_loaded)
 #endif
 }
 
+/* friends.party_follow_ask, live: the settings panel sets its variable as
+the game runs (as menu_functions.c's config_boolean_live reads it) */
+static boolean friends_game_follow_ask(void)
+{
+	char const *value = getenv("HALO_PARTY_FOLLOW_ASK");
+
+	if (value && value[0])
+		return !strcmp(value, "true") || !strcmp(value, "1");
+	return config_boolean("friends.party_follow_ask") != 0;
+}
+
+/* the answer the tests give the follow's question (friends.party_follow_ask):
+1 yes, 0 no, -1 ask the player */
+static int friends_game_follow_test_answer(void)
+{
+#ifndef HALO_RELEASE
+	char const *setting = getenv("HALO_TEST_PARTY_FOLLOW_ANSWER");
+
+	if (setting && !strcmp(setting, "yes"))
+		return 1;
+	if (setting && !strcmp(setting, "no"))
+		return 0;
+#endif
+	return -1;
+}
+
 /* the leader's follow: joined at the menus (out of any game), the map looked
-at first; in a game, it waits */
+at first; in a game, it waits. With friends.party_follow_ask (the settings
+panel's Party page; off by default, Halo 2's way) the player is asked first,
+"Follow <leader> into <game>?" (the 1.2.0 security review: the leader, a
+friend, picks the host; the map and game type shown are only their words) */
 static void friends_game_party_follow(boolean main_menu_loaded)
 {
 	struct network_game_client *client = global_network_game_client_get();
@@ -531,10 +564,45 @@ static void friends_game_party_follow(boolean main_menu_loaded)
 	boolean own_lobby;
 
 	if (!p2p_party_follow_pending(&follow))
+	{
+		/* (the follow gone - the party left, the leader elsewhere: its
+		question with it) */
+		if (friends_game.follow_asking)
+		{
+			platform_ask_question(NULL, NULL);
+			friends_game.follow_asking = 0;
+		}
 		return;
+	}
 	/* (this machine's own Halo 3 lobby hosting with no one else in it: left
 	for the follow, as the menus leave it for any join) */
 	own_lobby = main_menu_loaded && state == SYSTEM_LINK_STATE_HOSTING && menu_functions_h3_live_alone();
+	if (friends_game.follow_asking)
+	{
+		int answer = platform_question_answer();
+
+		/* (the menus left, or another follow in its place: asked again
+		when it comes to it) */
+		if (!main_menu_loaded || (state != SYSTEM_LINK_STATE_MENUS && !own_lobby) ||
+			friends_game.follow_asking != follow.serial)
+		{
+			platform_ask_question(NULL, NULL);
+			friends_game.follow_asking = 0;
+			return;
+		}
+		if (answer < 0)
+			return;
+		platform_ask_question(NULL, NULL);
+		friends_game.follow_asking = 0;
+		if (answer != 1)
+		{
+			platform_log("party: not following %s into %s (the player said no)", follow.leader, follow.activity);
+			p2p_party_follow_decline(follow.serial);
+			return;
+		}
+		platform_log("party: following %s into %s (the player said yes)", follow.leader, follow.activity);
+		friends_game.follow_accepted = follow.serial;
+	}
 	if (!main_menu_loaded || (state != SYSTEM_LINK_STATE_MENUS && !own_lobby) ||
 		(client && !network_game_is_splitscreen_local() && !own_lobby) || friends_game.asking[0] ||
 		friends_game.party_asking[0])
@@ -549,6 +617,31 @@ static void friends_game_party_follow(boolean main_menu_loaded)
 			p2p_party_follow_result(follow.serial, P2P_PARTY_FOLLOW_WAITING);
 		}
 		return;
+	}
+	/* (asked first: at the menus, with no other question up) */
+	if (friends_game_follow_ask() && friends_game.follow_accepted != follow.serial)
+	{
+		int answer = friends_game_follow_test_answer();
+		char text[256];
+
+		if (answer == 0)
+		{
+			platform_log("party: not following %s into %s (the test said no)", follow.leader, follow.activity);
+			p2p_party_follow_decline(follow.serial);
+			return;
+		}
+		if (answer < 0)
+		{
+			if (platform_question_asking() || fileshare_friends_asking())
+				return;
+			friends_game.follow_asking = follow.serial;
+			snprintf(text, sizeof(text), T("Follow %s into %s?"), follow.leader, follow.activity);
+			platform_ask_question(T("PARTY"), text);
+			platform_log("party: asking whether to follow %s into %s", follow.leader, follow.activity);
+			return;
+		}
+		platform_log("party: following %s into %s (the test said yes)", follow.leader, follow.activity);
+		friends_game.follow_accepted = follow.serial;
 	}
 	friends_game.follow_serial = follow.serial;
 	/* (a map missing here, with map downloads never: not joined) */

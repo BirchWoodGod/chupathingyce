@@ -96,8 +96,10 @@ int config_boolean(const char *name)
 		return !getenv("TEST_ADHOC");
 	if (!strcmp(name, "network.adhoc"))
 		return getenv("TEST_ADHOC") != NULL;
-	if (!strcmp(name, "network.host_public"))
-		return 0;
+	/* (a public game: only one gives out a code, on request - SHOW CODE,
+	p2p_show_code) */
+	if (!strcmp(name, "network.host_public") || !strcmp(name, "network.public_lobby"))
+		return 1;
 	return 0;
 }
 
@@ -316,9 +318,11 @@ static int host(void)
 	p2p_socket_port(datagrams, 0, 0, htons(2302));
 	if (!getenv("TEST_ADHOC"))
 	{
-		for (tenth = 0; tenth < 100 && !p2p_hosting_code(code, sizeof(code)); tenth++)
+		for (tenth = 0; tenth < 100 && p2p_hosting_code_state() == P2P_CODE_NONE; tenth++)
 			usleep(100000);
-		check(p2p_hosting_code(code, sizeof(code)), "host: hosting, with a code");
+		check(p2p_hosting_code_state() == P2P_CODE_HIDDEN && !p2p_hosting_code(code, sizeof(code)),
+			"host: hosting, its code not given out until asked");
+		check(p2p_show_code(1) == P2P_CODE_SHOWN && p2p_hosting_code(code, sizeof(code)), "host: SHOW CODE gives it out");
 		printf("CODE %s\n", code);
 		fflush(stdout);
 	}
@@ -452,8 +456,9 @@ static int local_host(void)
 	check(listener >= 0 && datagrams >= 0 && posix_socket_listen(listener, 4) == 0, "host: sockets on 2302");
 	p2p_socket_port(listener, 1, 1, htons(2302));
 	p2p_socket_port(datagrams, 0, 0, htons(2302));
-	for (tenth = 0; tenth < 100 && !p2p_hosting_code(code, sizeof(code)); tenth++)
+	for (tenth = 0; tenth < 100 && p2p_hosting_code_state() == P2P_CODE_NONE; tenth++)
 		usleep(100000);
+	p2p_show_code(1);
 	check(p2p_hosting_code(code, sizeof(code)) && p2p_hosting_invite(invite, sizeof(invite)),
 		"host: hosting the System Link game, with a code and an invite");
 	printf("CODE %s\nINVITE %s\n", code, invite);

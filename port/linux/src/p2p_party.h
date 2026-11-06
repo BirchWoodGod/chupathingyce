@@ -188,6 +188,10 @@ int p2p_party_follow_pending(struct p2p_party_follow *follow);
 /* joins it (the game's side, at the menus: the System Link screen next as
 an invite's join): the outcome (P2P_PARTY_FOLLOW_*) */
 int p2p_party_follow_join(unsigned long serial);
+/* (a member asked first, friends.party_follow_ask) not following it: the
+follow done with, nothing joined; the party told no outcome (NONE: builds
+before 1.2.0 drop a status whose outcome they do not know) */
+void p2p_party_follow_decline(unsigned long serial);
 /* what came of it, told to the party (P2P_PARTY_FOLLOW_*) */
 void p2p_party_follow_result(unsigned long serial, int result);
 const char *p2p_party_follow_text(int result);

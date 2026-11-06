@@ -48,8 +48,21 @@ void p2p_signal_update(const int *read, int read_count, const int *write, int wr
 {
 	(void)read; (void)read_count; (void)write; (void)write_count;
 }
-void p2p_signal_host(const unsigned char *token, const char *code, int crossplay) { (void)token; (void)code; (void)crossplay; }
-void p2p_signal_stop_hosting(void) {}
+/* (the code's record as the brokers would hold it: "" for none) */
+static char fuzz_code_record[P2P_CODE_SIZE];
+/* (the hosted game public with no password: p2p_lobby_code_allowed_locked) */
+static int fuzz_code_allowed;
+void p2p_signal_set_code(const char *code)
+{
+	snprintf(fuzz_code_record, sizeof(fuzz_code_record), "%s", code ? code : "");
+}
+void p2p_signal_host(const unsigned char *token, const char *code, int crossplay)
+{
+	(void)token; (void)crossplay;
+	p2p_signal_set_code(code);
+}
+void p2p_signal_stop_hosting(void) { fuzz_code_record[0] = 0; }
+int p2p_lobby_code_allowed_locked(void) { return fuzz_code_allowed; }
 /* (the server browser's, p2p_lobby.c, and its signalling: nothing listed) */
 void p2p_lobby_update(const unsigned char *token, int player_count, int maximum_player_count)
 {
@@ -761,6 +774,47 @@ int net_fuzz_checks(void)
 		"its dash is wanted only where a word could pass for one");
 	fuzz_check(!parse_code("ABCD-EFG1", code, 0) && !parse_code("ABCD-EFGHI", code, 0) && !parse_code("ABC", code, 0),
 		"letters outside its alphabet, or too many or few, are not one");
+
+	/* a code's record only on request, and never for a private game or one
+	with a password (the 1.2.0 security review: its record holds the
+	invite's token, and 40 bits are searched offline) */
+	{
+		int was_running = p2p.running, was_hosting = p2p.hosting, was_adhoc = p2p.adhoc;
+		char was_code[P2P_CODE_SIZE], shown[P2P_CODE_SIZE];
+
+		memcpy(was_code, p2p.code, sizeof(was_code));
+		p2p.running = 1;
+		p2p.hosting = 1;
+		p2p.adhoc = 0;
+		p2p.code_wanted = 0;
+		snprintf(p2p.code, sizeof(p2p.code), "ABCD-EFGH");
+		fuzz_code_record[0] = 0;
+		fuzz_code_allowed = 0;
+		fuzz_check(p2p_hosting_code_state() == P2P_CODE_PRIVATE && p2p_show_code(1) == P2P_CODE_PRIVATE &&
+			!fuzz_code_record[0] && !p2p_hosting_code(shown, sizeof(shown)),
+			"a private game, or one with a password, publishes no code even when asked");
+		fuzz_code_allowed = 1;
+		fuzz_check(p2p_hosting_code_state() == P2P_CODE_HIDDEN && !fuzz_code_record[0] &&
+			!p2p_hosting_code(shown, sizeof(shown)), "a public game's code is not published until asked");
+		fuzz_check(p2p_show_code(1) == P2P_CODE_SHOWN && !strcmp(fuzz_code_record, "ABCD-EFGH") &&
+			p2p_hosting_code(shown, sizeof(shown)) && !strcmp(shown, "ABCD-EFGH"), "SHOW CODE publishes it");
+		fuzz_check(p2p_show_code(0) == P2P_CODE_HIDDEN && !fuzz_code_record[0] && !p2p_hosting_code(shown, sizeof(shown)),
+			"hiding it takes the record off");
+		p2p_show_code(1);
+		fuzz_code_allowed = 0;
+		pthread_mutex_lock(&p2p_lock);
+		hide_code_not_allowed();
+		pthread_mutex_unlock(&p2p_lock);
+		fuzz_code_allowed = 1;
+		fuzz_check(!fuzz_code_record[0] && p2p_hosting_code_state() == P2P_CODE_HIDDEN,
+			"a shown code is taken off as the game goes private or gets a password, and stays hidden after");
+		p2p.code_wanted = 0;
+		p2p.running = was_running;
+		p2p.hosting = was_hosting;
+		p2p.adhoc = was_adhoc;
+		memcpy(p2p.code, was_code, sizeof(was_code));
+		fuzz_code_allowed = 0;
+	}
 
 	/* the addresses a peer's JOIN or ACCEPT offers: this machine pings each
 	for 30 s, so none that leads where no peer can be (security review) */

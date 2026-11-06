@@ -407,15 +407,20 @@ opens the PC version's Multiplayer screen, from OpenCE's menus:
 - **Create Game**
   - **Internet**: Server Setup: the lobby name others see, max players (2
     to 16), visibility (**Public**: listed in every Vita's server browser;
-    **Private**: joined by its code) and a password (a public game asks
-    joiners for it; the code still joins). Then your profile, a map and a
-    gametype. The settings panel's Multiplayer tab shows your game's code.
+    **Private**: joined only by invites and friends) and a password (a
+    public game asks joiners for it). Then your profile, a map and a
+    gametype. Your game has no code until you choose **SHOW CODE** on the
+    settings panel's Multiplayer tab (the **Join code** row, while you
+    host). Choose it again to hide the code. Only a public game without a
+    password can show a code.
   - **LAN**: the System Link screen, where Y creates a game.
 - **Co-op campaign** and **Edit gametypes**.
 
 Internet and Join by code need Connection **Online**; the screen says so
-otherwise. A code is a convenience, not a password: anyone who has it can
-join that game.
+otherwise. A code is a convenience, not a password: anyone who has it, or
+finds it by trying every code, can join that game. Show a code only when
+you want people to join by it. Hidden codes, private games and games with
+a password publish none.
 
 **Without the Halo PC files** the Xbox's Multiplayer screen opens: System
 Link hosts and joins (on the network the Connection row chose), and online
@@ -438,8 +443,9 @@ in the settings panel's Multiplayer tab (experimental: the host's Vita runs
 everyone's AI, so it may lag). The host goes **Campaign**, a profile, a level and
 a difficulty, then **Y** (Play co-op) instead of A. On the waiting screen:
 
-- **X** switches the game between **Private** (the default: joined by its
-  code) and **Public** (listed in the server browser; online only).
+- **X** switches the game between **Private** (the default: invites and
+  friends only) and **Public** (listed in the server browser, and it can
+  show a code; online only).
 - **B** cancels; the host's **A** starts sooner.
 
 The others join from the server browser, Join by code or the System Link
@@ -634,10 +640,15 @@ The Graphics tab, top to bottom (Profile, then):
 - **Audio**: Sound voices (fewer is faster), Sound occlusion and Sound
   updates.
 - **Multiplayer**: **Connection** (Same Wi-Fi, Ad hoc or Online), the ad hoc
-  room, **Join with a code**, and **Modded maps** (your custom maps, PC
-  maps, Extract PC files, Map downloads). Lines under the rows show your
+  room, **Join with a code** (while you host: **Join code**, whose SHOW
+  CODE gives your game's code out), and **Modded maps** (your custom maps,
+  PC maps, Extract PC files, Map downloads). Lines under the rows show your
   Vita's name and address, what the game is doing, and online your game's
-  code.
+  code once shown.
+- **Friends** has **Ask before following** (off by default). When it is on,
+  a party member is asked "Follow <leader> into <game>?" before joining the
+  game the party leader went to. When it is off, members follow at once,
+  as in Halo 2.
 - **Dev** (testers): timing in `halo.log`, a crash dump when the game hangs,
   the FPS overlay, the debug camera, A/B switches a bug report may ask for,
   and **Save report**. While a switch is on, `halo.log` says "TEST MODE"

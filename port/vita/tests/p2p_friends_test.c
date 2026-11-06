@@ -1907,6 +1907,10 @@ static void test_party(void)
 		"a member in that game already: nothing to join");
 	use(2);
 	check(p2p_party_follow_pending(&follow), "Charlie told again");
+	/* (friends.party_follow_ask: a no to another follow than the one
+	pending changes nothing) */
+	p2p_party_follow_decline(follow.serial + 1);
+	check(p2p_party_follow_pending(NULL), "a no to a follow not the one pending changes nothing");
 	p2p_party_follow_result(follow.serial, P2P_PARTY_FOLLOW_WAITING);
 	check(p2p_party_follow_pending(NULL), "in another game: the follow waits");
 	p2p_party_follow_result(follow.serial, P2P_PARTY_FOLLOW_NO_MAP);
@@ -1947,6 +1951,14 @@ static void test_party(void)
 	use(1);
 	p2p_friends_set_game(1, 0, NULL, 0);
 	use(2);
+	/* (friends.party_follow_ask: Charlie asked first says no - nothing
+	joined, the follow done with, the party told no outcome: builds before
+	1.2.0 drop a status whose outcome they do not know) */
+	join_count = 0;
+	check(p2p_party_follow_pending(&follow) && follow.hosting, "Charlie told to follow the leader's game too");
+	p2p_party_follow_decline(follow.serial);
+	check(!p2p_party_follow_pending(NULL) && join_count == 0 && machines[2].party.follow_result == P2P_PARTY_FOLLOW_NONE &&
+		machines[2].party.follow_done == follow.serial, "Charlie, asked first, says no: nothing joined, no outcome told");
 	p2p_party_follow_result(machines[2].party.follow_heard, P2P_PARTY_FOLLOW_WAITING);
 	party_pass(2);
 	use(1);
