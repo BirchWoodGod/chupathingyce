@@ -2419,10 +2419,11 @@ static void test_friends_page(void)
 		strstr(menu, "\nFriends can join\x02  On >\n"), "its rows: Add a friend, Appear offline, Friends can join");
 	check(strstr(menu, "\nFriend code\x02  KQ7M-3XPA-T9WE  >\n") && strstr(menu, "\n\x04" "1 of 2 friends online\n"),
 		"the code (the Friend code row's value) and the status");
-	/* (four entries shown at once, with the Party row: the fifth scrolled to) */
+	/* (three entries shown at once, with the Party row and Ask before
+	following: the others scrolled to) */
 	check(strstr(menu, "\nDelta\x02  Request\n") && strstr(menu, "\nBravo\x02  Joinable\n") &&
-		strstr(menu, "\nCharlie\x02  Offline\n") && strstr(menu, "\nA7ES-DA9D-2NMR\x02  Sent\n"),
-		"each entry: its name and a word of its state");
+		strstr(menu, "\nCharlie\x02  Offline\n") && strstr(menu, "\nAsk before following\x02  Off >\n"),
+		"each entry: its name and a word of its state; Ask before following, off");
 	check(menu_fits() && menu_height_fits(), "the Friends page fits");
 	/* Appear offline, Friends can join: saved */
 	to_line("Appear offline");
@@ -4216,6 +4217,8 @@ static void test_variables_kept(void)
 		"HALO_HUB_START", "HALO_HUB_LAST", "HALO_H2_SKULLS",
 		/* (1.2.0: the Halo 2 materials tier, Full on the Vita too) */
 		"HALO_H2_MATERIALS",
+		/* (1.2.0: ask before following the party leader, the security review) */
+		"HALO_PARTY_FOLLOW_ASK",
 	};
 	int index, all = 1, choices = 0;
 

@@ -1925,6 +1925,7 @@
 "Players" = "Jugadores"
 "%s invited you to their party (%d of %d).\n\nJoin the party? You'll follow them from game to game." = "%s te invitó a su grupo (%d de %d).\n\n¿Unirte al grupo? Le seguirás de partida en partida."
 "PARTY INVITE" = "INVITACIÓN AL GRUPO"
+"Follow %s into %s?" = "¿Seguir a %s a %s?"
 "Cross again: join anyway." = "Cruz otra vez: unirse igualmente."
 "PARTY" = "GRUPO"
 "Your party: who's in it, and leave. Triangle on a friend invites them." = "Tu grupo: quién está y salir. Triángulo en un amigo lo invita."
@@ -2132,6 +2133,8 @@
 "JOINABLE" = "ABIERTA"
 "Joinable" = "Se puede unir"
 "Your games, public or private: friends join in one press" = "Tus partidas, públicas o privadas: tus amigos entran con un botón"
+"Ask before following" = "Preguntar al seguir"
+"Ask before following the party leader into a game" = "Preguntar antes de seguir al líder del grupo a una partida"
 "opening a friend's game with its password" = "abriendo la partida de un amigo con su contraseña"
 
 # ---------- the friend code's backup (Oct 21 2026: FRIENDS' FRIEND CODE

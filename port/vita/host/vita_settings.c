@@ -190,7 +190,8 @@ with a code's place, which the PC menus' Direct Link leaves out, Online:
 the tab is a screen's height) is the Halo 3
 FRIENDS screen's for the original menus: this Vita's friend code, Add a
 friend (the code typed with the D-pad, as Join with a code), Appear offline
-(HALO_FRIENDS_APPEAR_OFFLINE) and Friends can join (HALO_FRIENDS_JOIN), then
+(HALO_FRIENDS_APPEAR_OFFLINE), Friends can join (HALO_FRIENDS_JOIN) and Ask
+before following (HALO_PARTY_FOLLOW_ASK: the party leader's game), then
 the requests, invites, friends, requests sent and blocked players, each with
 a word of its state, the chosen one's doing on the help line. Cross accepts,
 joins or unblocks, square declines, invites, ignores or cancels, triangle
@@ -1054,6 +1055,11 @@ static struct setting settings[] = {
 	/* (friends.join: a public game without a password joined from presence) */
 	{ "Friends can join", "HALO_FRIENDS_JOIN", 0, 2, { "true", "false" }, { "On", "Off" },
 		"Your games, public or private: friends join in one press", 0, PAGE_FRIENDS },
+	/* (friends.party_follow_ask, friends_game.c: "Follow <leader> into
+	<game>?" before a follow joins; off, Halo 2's way, by default - the 1.2.0
+	security review) */
+	{ "Ask before following", "HALO_PARTY_FOLLOW_ASK", 0, 2, { "false", "true" }, { "Off", "On" },
+		"Ask before following the party leader into a game", 0, PAGE_FRIENDS },
 	/* (the offline bots: port/linux/game/bots.c; the skill and teams rows
 	shown while there are any, setting_shown) */
 	{ "Bots", "HALO_BOTS", 0, 11, { "0", "1", "2", "3", "4", "5", "6", "7", "9", "11", "15" },
@@ -1483,9 +1489,10 @@ first thing (accept, join, unblock), square its second (decline, invite,
 ignore, cancel), triangle removes a friend or blocks a request after a
 question. A join (a friend's game, an invite) goes on as Join with a code's,
 to the guide's steps. */
-/* (the page's three rows, its three lines and these, with the line saying
-which are shown, are a screen's height) */
-#define FRIEND_LINES 4
+/* (the page's rows - its Party row, Add a friend, Friend code and three
+choices -, its lines and these, with the line saying which are shown, are a
+screen's height: three since Ask before following, 1.2.0) */
+#define FRIEND_LINES 3
 static struct p2p_friend_entry friends_view[P2P_FRIEND_ENTRIES_MAXIMUM];
 static int friends_count;
 static int friends_scroll;
