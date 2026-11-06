@@ -58,7 +58,7 @@ static struct
 	struct
 	{
 		long base, shader;
-		short input;     /* 0 position, 1 power, 2 random constant */
+		short input;     /* 0 position, 1 power, 2 random constant, 3 the vehicle's model variant (its number: index + 1) */
 		float low, high;
 	} images[H2_SHADER_IMAGES];
 } h2si = { NONE };
@@ -83,7 +83,7 @@ static void h2_shader_images_find(void)
 		long base;
 
 		if (!mark || strncmp(name, "h2\\", 3) || sscanf(mark + 7, "%d %31s %f %f%n", &image, input, &low, &high, &used) != 4 ||
-			image < 1 || (strcmp(input, "position") && strcmp(input, "power") && strcmp(input, "random_constant")) ||
+			image < 1 || (strcmp(input, "position") && strcmp(input, "power") && strcmp(input, "random_constant") && strcmp(input, "variant")) ||
 			mark - name >= (long)sizeof(base_name) - 8)
 		{
 			continue;
@@ -97,7 +97,7 @@ static void h2_shader_images_find(void)
 			continue;
 		h2si.images[h2si.count].base = base;
 		h2si.images[h2si.count].shader = tag_index;
-		h2si.images[h2si.count].input = (short)(!strcmp(input, "position") ? 0 : !strcmp(input, "power") ? 1 : 2);
+		h2si.images[h2si.count].input = (short)(!strcmp(input, "position") ? 0 : !strcmp(input, "power") ? 1 : !strcmp(input, "variant") ? 3 : 2);
 		h2si.images[h2si.count].low = low;
 		h2si.images[h2si.count].high = high;
 		h2si.count++;
@@ -136,6 +136,8 @@ static long h2_shader_image_shader(long object_index, long shader)
 			continue;
 		if (h2si.images[k].input == 2)
 			value = h2_object_random_constant(object_index);
+		else if (h2si.images[k].input == 3)
+			value = (real)object_get(object_index)->object.variant_number;
 		else if (!object_try_and_get_and_verify_type(object_index, _object_mask_device))
 			continue;
 		else
@@ -151,7 +153,7 @@ static long h2_shader_image_shader(long object_index, long shader)
 			{
 				logged = value;
 				platform_log("h2 shader image: object %08lx %s %.3f", (unsigned long)object_index,
-					h2si.images[k].input == 2 ? "random constant" : h2si.images[k].input ? "power" : "position", value);
+					h2si.images[k].input == 3 ? "variant" : h2si.images[k].input == 2 ? "random constant" : h2si.images[k].input ? "power" : "position", value);
 			}
 		}
 		if (value >= h2si.images[k].low - 0.0005f && value <= h2si.images[k].high + 0.0005f)

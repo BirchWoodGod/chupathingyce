@@ -920,6 +920,53 @@ H2_ALIGN static long tinted_make(struct h2_biped_host const *host, char const *o
 	return made;
 }
 
+/* a map drawn through Halo 2's hologram pass (h2_hologram_pass_texel): its
+colour - the pass's T0, the hologram's own look behind it; here the map's
+colour, unlit - inverted by part, times the value and the colour, alpha
+blended at the pass's alpha (h2_hologram_pass_read: its scanline and noise
+maps' mean) - 64 square, A4R4G4B4 */
+H2_ALIGN static long hologram_pass_make(struct h2_biped_host const *host, char const *owner, char const *name, long bitmap_tag,
+	struct h2_hologram_pass const *pass)
+{
+	unsigned long w = 0, h = 0, x, y, side = 64, alpha;
+	unsigned char *rgba = bitmap_rgba(host->cache, bitmap_tag, &w, &h);
+	unsigned char *out;
+	char path[256];
+
+	if (!rgba || !w || !h)
+	{
+		free(rgba);
+		return NONE;
+	}
+	if (!(out = malloc(side * side * 2)))
+	{
+		free(rgba);
+		return NONE;
+	}
+	alpha = (unsigned long)(pass->alpha * 15.0f + 0.5f);
+	alpha = alpha > 15 ? 15 : alpha;
+	for (y = 0; y < side; y++)
+	{
+		for (x = 0; x < side; x++)
+		{
+			unsigned char const *t = rgba + 4 * ((y * h / side) * w + x * w / side);
+			float in[3], c[3];
+			unsigned long q[3];
+			int k;
+
+			for (k = 0; k < 3; k++)
+				in[k] = t[k] / 255.0f;
+			h2_hologram_pass_texel(pass, in, c);
+			for (k = 0; k < 3; k++)
+				q[k] = (unsigned long)(c[k] * 15.0f + 0.5f);
+			write16(out + 2 * morton(x, y), (long)((alpha << 12) | (q[0] << 8) | (q[1] << 4) | q[2]));
+		}
+	}
+	free(rgba);
+	snprintf(path, sizeof(path), "h2\\characters\\bitmaps\\%s %s hologram", owner, name);
+	return host->bitmap_made(host->context, path, (unsigned short)side, (unsigned short)side, 9, 0, out, side * side * 2);
+}
+
 /* (this level's: h2_bipeds_gather begins it again) */
 static long emblem_stand_in_bitmap = NONE;
 
@@ -1482,6 +1529,114 @@ definition's, 0x20: at 0xC, 4 bytes each, a r g b - a Jackal's shield's
 95 FF CA, the mint green its plasma glows), its hue at full brightness and
 a third white (Halo 2's plasma glows brighter than its constant); white if
 it has none */
+H2_ALIGN boolean h2_hologram_pass_read(
+	struct h2_cache *cache,
+	long h2_shader,
+	struct h2_hologram_pass *pass)
+{
+	struct h2_cache_tag t;
+	long count, pixel_count, bitmap_count, vertex_count, template_tag, m;
+	unsigned long definitions, pixels, bitmaps, vertices;
+	unsigned long c[4];
+	unsigned char *maps[3] = { NULL, NULL, NULL };
+	unsigned long w[3] = { 0, 0, 0 }, h[3] = { 0, 0, 0 };
+	float scale[3][4] = { { 1, 1, 0, 0 }, { 1, 1, 0, 0 }, { 1, 1, 0, 0 } };
+	double sum = 0.0;
+	int x, y, k;
+
+	memset(pass, 0, sizeof(*pass));
+	/* (opt-in, HALO_H2_HOLOGRAM_PASS=1: with T0 the hologram's map unlit -
+this engine has no framebuffer read or view-space coordinates in its
+transparent path - Regret comes out a flat translucent blue where the
+Xbox (00a footage 133.5 s) shows a pale, lit, detailed figure: T0 there
+is lit, likely the object's own render. Off, the tinted additive look) */
+	if (!getenv("HALO_H2_HOLOGRAM_PASS") || !h2_cache_tag_get(cache, h2_shader, &t) ||
+		(template_tag = h2_cache_reference(cache, t.address)) == NONE ||
+		!strstr(h2_cache_tag_name(cache, template_tag), "\\hologram\\hologram") ||
+		!h2_cache_block(cache, t.address + 0x20, 0x7C, &count, &definitions) || count < 1 ||
+		!h2_cache_block(cache, definitions + 0xC, 4, &pixel_count, &pixels) || pixel_count < 4)
+	{
+		return FALSE;
+	}
+	for (k = 0; k < 4; k++)
+		c[k] = h2_cache_read32(cache, pixels + 4 * k);
+	pass->invert = (float)((c[0] >> 24) & 255) / 255.0f;
+	pass->value = (float)((c[1] >> 24) & 255) / 255.0f;
+	pass->colour[0] = (float)((c[2] >> 16) & 255) / 255.0f;
+	pass->colour[1] = (float)((c[2] >> 8) & 255) / 255.0f;
+	pass->colour[2] = (float)(c[2] & 255) / 255.0f;
+	/* (the alpha: its maps - base, mult, add - through their transforms,
+	the vertex constants' scale u v and offset u v; a map missing the
+	template's default: base and add black, mult white) */
+	if (h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+	{
+		for (m = 0; m < 3 && m < bitmap_count; m++)
+		{
+			long b = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * m));
+
+			maps[m] = b != NONE ? bitmap_rgba(cache, b, &w[m], &h[m]) : NULL;
+		}
+	}
+	if (h2_cache_block(cache, definitions + 0x14, 16, &vertex_count, &vertices))
+	{
+		for (m = 0; m < 3 && m < vertex_count; m++)
+		{
+			for (k = 0; k < 4; k++)
+			{
+				unsigned long bits = h2_cache_read32(cache, vertices + 16 * m + 4 * k);
+
+				memcpy(&scale[m][k], &bits, 4);
+			}
+		}
+	}
+	for (y = 0; y < 64; y++)
+	{
+		for (x = 0; x < 64; x++)
+		{
+			float b[3], r1;
+
+			for (m = 0; m < 3; m++)
+			{
+				if (maps[m] && w[m] && h[m])
+				{
+					float u = (x + 0.5f) / 64.0f * scale[m][0] + scale[m][2], v = (y + 0.5f) / 64.0f * scale[m][1] + scale[m][3];
+					unsigned long tx = (unsigned long)((u - (float)floor(u)) * w[m]) % w[m], ty = (unsigned long)((v - (float)floor(v)) * h[m]) % h[m];
+
+					b[m] = maps[m][4 * (ty * w[m] + tx) + 2] / 255.0f;
+				}
+				else
+					b[m] = m == 1 ? 1.0f : 0.0f;
+			}
+			r1 = b[0] * b[1] + b[2];
+			r1 = r1 > 1.0f ? 1.0f : r1;
+			r1 = 2.0f * r1 * ((float)((c[3] >> 24) & 255) / 255.0f);
+			sum += r1 > 1.0f ? 1.0f : r1;
+		}
+	}
+	for (m = 0; m < 3; m++)
+		free(maps[m]);
+	pass->alpha = (float)(sum / (64.0 * 64.0));
+	return TRUE;
+}
+
+H2_ALIGN void h2_hologram_pass_texel(
+	struct h2_hologram_pass const *pass,
+	float const x[3],
+	float out[3])
+{
+	int k;
+
+	for (k = 0; k < 3; k++)
+	{
+		float r = (1.0f - pass->invert) * x[k] + pass->invert * (1.0f - x[k]);
+
+		r = 2.0f * r * pass->value;
+		r = r > 1.0f ? 1.0f : r;
+		r = 2.0f * r * pass->colour[k];
+		out[k] = r > 1.0f ? 1.0f : r < 0.0f ? 0.0f : r;
+	}
+}
+
 H2_ALIGN static void shader_tint(struct h2_cache *cache, long h2_shader, float tint[3])
 {
 	struct h2_cache_tag t;
@@ -4522,6 +4677,8 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			{
 				float tint[3];
 				long k;
+				struct h2_hologram_pass pass;
+				boolean real_pass = h2_hologram_pass_read(host->cache, hologram, &pass);
 
 				shader_tint(host->cache, hologram, tint);
 				for (k = 0; k < biped->shader_count; k++)
@@ -4530,14 +4687,19 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 
 					if (s->skipped || s->plasma || s->h2_diffuse == NONE)
 						continue;
-					s->base_bitmap = tinted_make(host, biped->name, s->name, s->h2_diffuse, tint);
+					/* (Halo 2's hologram template: its pass, alpha blended) */
+					s->base_bitmap = real_pass ? hologram_pass_make(host, biped->name, s->name, s->h2_diffuse, &pass) :
+						tinted_make(host, biped->name, s->name, s->h2_diffuse, tint);
 					s->transparent = TRUE;
-					s->alpha_blended = FALSE;
+					s->alpha_blended = real_pass;
 					s->change_colour = FALSE;
 					s->skipped = s->base_bitmap == NONE;
 				}
 				platform_log("h2 bipeds: %s: a hologram (%s, tint %.2f %.2f %.2f)", biped->name, h2_cache_tag_name(host->cache, hologram),
 					tint[0], tint[1], tint[2]);
+				if (real_pass)
+					platform_log("h2 bipeds: %s: its hologram pass: invert %.3f value %.3f colour %.3f %.3f %.3f alpha %.3f", biped->name,
+						pass.invert, pass.value, pass.colour[0], pass.colour[1], pass.colour[2], pass.alpha);
 			}
 		}
 		/* (its overshield: the model's damage info (0x60, 0xF8 each) its

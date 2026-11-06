@@ -2764,6 +2764,10 @@ H2_ALIGN void h2_ai_object_variant(
 	struct object_datum *object = object_get(object_index);
 	short b, chosen = NONE;
 
+	/* (a Halo 2 vehicle's placed model variant kept: its shaders' images go
+	by it - h2_weapon_counter.c, the heretic Banshees' plates) */
+	if (object->object.type == _object_type_vehicle && variant_number > 0 && !getenv("HALO_H2_NO_VARIANT_IMAGES"))
+		object->object.variant_number = variant_number;
 	if (object->object.type != _object_type_biped)
 		return;
 	for (b = 0; b < RT_VARIANT_BIPEDS && !(rt_variant_bipeds[b].count && rt_variant_bipeds[b].definition == object->definition_index); b++)
