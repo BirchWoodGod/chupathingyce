@@ -288,12 +288,13 @@ static struct
 	/* (tests, "mode watch": the player kept facing the nearest enemy in a
 	ship - its dropship - until then) */
 	long watch_until;
-	long shot_ship;
+	long shot_ships[8];
 } forge_modes = { _forge_mode_none };
 
 /* ---------- private code */
 
 static void forge_modes_end(boolean won);
+static struct unit_datum *forge_modes_living_unit(long unit_index);
 
 static boolean forge_modes_running(
 	void)
@@ -347,8 +348,12 @@ static void forge_modes_tell(
 	wchar_t wide[200];
 	long player_index = local_player_get_player_index(forge_globals.local_player_index);
 
-	if (player_index == NONE || player_get(player_index)->local_player_index == NONE)
+	/* (alive, the HUD's banner says it) */
+	if (player_index == NONE || player_get(player_index)->local_player_index == NONE ||
+		forge_modes_living_unit(player_get(player_index)->unit_index))
+	{
 		return;
+	}
 	snprintf(text, sizeof(text), "%s%s%s", title ? title : "", line && line[0] ? ": " : "", line ? line : "");
 	forge_modes_wide(text, wide, (int)NUMBEROF(wide));
 	hud_print_message(player_get(player_index)->local_player_index, wide);
@@ -1522,13 +1527,21 @@ static void forge_modes_hunt(
 		return;
 	/* (tests, HALO_TEST_FIREFIGHT_SHOTS: a picture of each ship as it comes
 	near, once) */
-	if (watch && best_distance < 45.f && best != forge_modes.shot_ship && getenv("HALO_TEST_FIREFIGHT_SHOTS"))
+	if (watch && best_distance < 60.f && getenv("HALO_TEST_FIREFIGHT_SHOTS"))
 	{
 		extern char halo_screenshot_name[64];
+		short shot;
 
-		forge_modes.shot_ship = best;
-		snprintf(halo_screenshot_name, sizeof(halo_screenshot_name), "ship-%ld", (long)game_time_get());
-		platform_log("forge modes: shot of the ship %lx at %.0f wu: %s", (unsigned long)best, best_distance, halo_screenshot_name);
+		for (shot = 0; shot < (short)NUMBEROF(forge_modes.shot_ships) && forge_modes.shot_ships[shot] != best; shot++)
+			;
+		if (shot >= (short)NUMBEROF(forge_modes.shot_ships))
+		{
+			csmemmove(&forge_modes.shot_ships[1], &forge_modes.shot_ships[0],
+				sizeof(forge_modes.shot_ships) - sizeof(forge_modes.shot_ships[0]));
+			forge_modes.shot_ships[0] = best;
+			snprintf(halo_screenshot_name, sizeof(halo_screenshot_name), "ship-%ld", (long)game_time_get());
+			platform_log("forge modes: shot of the ship %lx at %.0f wu: %s", (unsigned long)best, best_distance, halo_screenshot_name);
+		}
 	}
 	if (best_distance > 14.f && !watch)
 	{
@@ -1925,8 +1938,9 @@ static void forge_modes_draw(
 		return;
 	if (!command_hud_frame_begin(&width))
 		return;
+	/* (under the game's own weapon and grenade panel at the top left) */
 	x = 12.f;
-	y = 12.f;
+	y = 50.f;
 	if (!(forge_modes.skulls_on & FORGE_MODE_SKULL_BLIND))
 	{
 		short enemies = forge_modes_alive(FALSE);
@@ -2029,7 +2043,7 @@ static void forge_modes_draw(
 	/* (the banner: a round's start, a wave's, the end) */
 	if (forge_modes.banner[0] && system_milliseconds() < forge_modes.banner_until)
 	{
-		real top = 140.f;
+		real top = 96.f;
 
 		command_hud_draw_art(COMMAND_HUD_ART_STRIP, width * 0.5f - 170.f, top, width * 0.5f + 170.f, top + (forge_modes.banner_line[0] ? 50.f : 32.f),
 			0.85f);
