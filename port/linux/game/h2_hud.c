@@ -55,7 +55,9 @@ the screen in four mirrored quarters, dim, red).
 #include <string.h>
 #include <strings.h>
 
-enum { H2_HUD_LOADED_MAXIMUM = 256 };
+/* (the textures a level's HUD makes at most: 06b's and 07b's need 257 and
+more - every HUD's images and the white texel -, which 256 left with no HUD) */
+enum { H2_HUD_LOADED_MAXIMUM = 512 };
 
 /* ---------- constants */
 
