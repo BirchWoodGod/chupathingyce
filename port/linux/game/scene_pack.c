@@ -1883,6 +1883,10 @@ static unsigned long blob_alloc(struct build_state *state, unsigned long size)
 			grown = realloc(state->blob, capacity);
 		if (!grown)
 		{
+			/* (what was asked, and of what: a tester's log says which) */
+			platform_log("scene packs: the pack's tags (%lu KB) could not grow to %lu KB: %s", state->blob_capacity / 1024,
+				capacity / 1024, scene_pack_big_alloc ? "the build's allocator and the C heap had no room" :
+				"the C heap had no room (no build allocator)");
 			build_fail(state, "there is no memory for the pack%s", NULL);
 			return 0;
 		}
