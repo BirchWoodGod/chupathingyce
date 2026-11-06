@@ -2320,6 +2320,10 @@ static struct
 	long cs_actor_runs, cs_actor_ends, cs_unrun_ticks, cs_rest_runs, cs_actor_aborts;
 	long cs_action_steps, cs_actions_done;
 	long encounters_relocated, actors_relocated, actors_out_of_bsp;
+	/* (HALO_H2_ACTOR_ACTIVATION: each actor's BSP - Halo 2's +0x3e - and the
+	actor it is of) */
+	short actor_bsp[RT_MAXIMUM_ACTORS];
+	long actor_bsp_datum[RT_MAXIMUM_ACTORS];
 	long go_to_arrived, go_to_timed_out, go_to_glides;
 	long turrets_deployed, script_grenades, units_attached, follow_updates, player_vehicle_boardings;
 	long actor_index_counts, actor_index_actions; /* (calls naming one actor: ai_index_names_actor) */
@@ -3649,6 +3653,7 @@ H2_ALIGN void h2_ai_map_loaded(
 	rt.cs_actor_runs = rt.cs_actor_ends = rt.cs_unrun_ticks = rt.cs_rest_runs = rt.cs_actor_aborts = 0;
 	rt.cs_action_steps = rt.cs_actions_done = 0;
 	rt.encounters_relocated = rt.actors_relocated = rt.actors_out_of_bsp = 0;
+	memset(rt.actor_bsp_datum, 0xff, sizeof(rt.actor_bsp_datum));
 	if (rt.loaded && rt.cs_in_actor)
 		platform_log("h2 ai: %s: command scripts run in their actor's update (HALO_H2_CS_IN_ACTOR, 0x258660), not the scheduler", map_name);
 	if (rt.loaded)
@@ -5388,19 +5393,29 @@ boolean h2_ai_actors_always_active(void)
 	return rt.loaded && rt.actor_activation;
 }
 
-/* (HALO_H2_ACTOR_ACTIVATION) whether an actor's unit is in the loaded BSP:
-halo2-decompiled 0x1e35f0 - an actor whose BSP (+0x3e) is not the loaded one
-goes on only if actor_update_bsp_locations finds it in this one; here, its
-unit's (or its vehicle's) location has a cluster of the loaded BSP (an object
-that none of its leaves holds has none: objects_reconnect_to_structure_bsp) */
-static boolean actor_in_loaded_bsp(struct actor_datum const *actor)
+/* (HALO_H2_ACTOR_ACTIVATION) whether an actor is in the loaded BSP:
+halo2-decompiled 0x1e35f0 - an actor whose BSP (+0x3e, the one loaded when
+it was made) is the loaded one is; one of another BSP only if
+actor_update_bsp_locations finds it in this one, and from then it is of
+this BSP. Found here: its unit's (or its vehicle's) location has a cluster
+of the loaded BSP (an object that none of its leaves holds has none:
+objects_reconnect_to_structure_bsp) */
+static boolean actor_in_loaded_bsp(long actor_index, struct actor_datum const *actor)
 {
-	long object;
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index), object;
 
+	if (absolute >= RT_MAXIMUM_ACTORS || rt.actor_bsp_datum[absolute] != actor_index ||
+		rt.actor_bsp[absolute] == global_structure_bsp_index)
+	{
+		return TRUE;
+	}
 	if (actor->meta.unit_index == NONE || !object_try_and_get(actor->meta.unit_index))
-		return actor->meta.swarm;
+		return FALSE;
 	object = object_get_ultimate_parent(actor->meta.unit_index);
-	return object_get(object)->object.location.cluster_index != NONE;
+	if (object_get(object)->object.location.cluster_index == NONE)
+		return FALSE;
+	rt.actor_bsp[absolute] = global_structure_bsp_index;
+	return TRUE;
 }
 
 /* (HALO_H2_ACTOR_ACTIVATION; encounters.c, an encounter placed in another
@@ -5419,7 +5434,7 @@ boolean h2_ai_encounter_relocate(long encounter_index)
 	data_iterator_new(&iterator, actor_data);
 	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
 	{
-		if (actor->meta.encounter_index == encounter_index && actor_alive(iterator.datum_index) && actor_in_loaded_bsp(actor))
+		if (actor->meta.encounter_index == encounter_index && actor_alive(iterator.datum_index) && actor_in_loaded_bsp(iterator.datum_index, actor))
 		{
 			encounter_prepare((short)DATUM_INDEX_TO_ABSOLUTE_INDEX(encounter_index));
 			rt.encounters_relocated++;
@@ -5448,7 +5463,7 @@ void h2_ai_actors_activation_by_location(void)
 
 		if (actor->meta.encounter_index == NONE || actor->meta.swarm || !encounter_get(actor->meta.encounter_index)->active)
 			continue;
-		located = actor_in_loaded_bsp(actor);
+		located = actor_in_loaded_bsp(iterator.datum_index, actor);
 		if (located != actor->meta.active)
 		{
 			actor_set_active(iterator.datum_index, located);
@@ -11425,6 +11440,13 @@ static void squad_members_update(void)
 		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
 		short squad = actor_h2_squad(iterator.datum_index);
 
+		/* (Halo 2's actor +0x3e: the BSP loaded when it was made, ai.cpp
+		0x1dfb90 - HALO_H2_ACTOR_ACTIVATION, h2_ai_actors_activation_by_location) */
+		if (absolute < RT_MAXIMUM_ACTORS && rt.actor_bsp_datum[absolute] != iterator.datum_index)
+		{
+			rt.actor_bsp_datum[absolute] = iterator.datum_index;
+			rt.actor_bsp[absolute] = global_structure_bsp_index;
+		}
 		/* (a dead one: actor_h2_squad has none - it stays counted where it was) */
 		if (absolute >= RT_MAXIMUM_ACTORS || squad == NONE)
 			continue;
