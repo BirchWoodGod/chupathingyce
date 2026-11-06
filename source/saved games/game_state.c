@@ -589,6 +589,24 @@ void game_state_save_to_persistent_storage(
 
 #endif
 		game_state_note_event("save and quit");
+#ifdef HALO_LINUX
+		/* (a Halo 2 campaign level's: the last checkpoint's copy written,
+		with no revert - game_state_xbox.c) */
+		{
+			boolean game_state_port_write_last_checkpoint(void);
+
+			started = halo_load_profile_now();
+			if (custom == 2 && game_state_port_write_last_checkpoint())
+			{
+				halo_load_profile_add(_halo_load_persistent_write, started, GAME_STATE_SIZE);
+				game_state_set_persistent_storage_custom(previous);
+				platform_log("save and quit: %s: its last checkpoint (tick %ld) written to savegame_h2.bin, the Halo 2 campaign levels' "
+					"save, the game not reverted (now tick %ld)", tag_get_name(global_scenario_index), game_state_checkpoint_tick,
+					(long)game_time_get());
+				return;
+			}
+		}
+#endif
 		game_state_revert();
 #ifdef HALO_LINUX
 		started = halo_load_profile_now();

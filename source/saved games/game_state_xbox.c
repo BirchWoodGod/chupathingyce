@@ -1046,6 +1046,29 @@ boolean game_state_port_profile_directory(
 	return game_state_get_persistent_storage_path(path) && strlen(path) < 200;
 }
 
+/* (port) Save and Quit on a Halo 2 campaign level: the last checkpoint's
+copy written as the profile's save, the game left as it is - Halo 2 quits
+from where the player is. The revert this engine's Save and Quit makes
+before it writes ran the level on from the checkpoint until the main menu
+took over: 00a's checkpoint is its cinematic's skip save, so the revert
+skipped The Heretic, won the level and loaded 01a in place of the main menu.
+FALSE without the copy (none taken yet, or given back for room): the caller
+reverts and writes as before */
+boolean game_state_port_write_last_checkpoint(
+	void)
+{
+	struct game_state_header *header;
+
+	if (!game_state_writer.snapshot || !game_state_writer.snapshot_valid)
+		return FALSE;
+	game_state_writer_wait();
+	if (!game_state_writer.snapshot_valid)
+		return FALSE;
+	header = (struct game_state_header *)game_state_writer.snapshot;
+	game_state_write_to_persistent_storage(game_state_writer.snapshot, &header->checksum, sizeof(*header), GAME_STATE_SIZE);
+	return TRUE;
+}
+
 /* (port) the Halo 2 campaign save deleted (New Campaign and Select Level
 start a level over: Halo 2 warns the saved progress is lost; the game's
 end) */

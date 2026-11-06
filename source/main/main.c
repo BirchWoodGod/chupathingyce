@@ -2742,6 +2742,19 @@ static void main_won_map_private(
 			main_get_solo_level_name((level + 1) % NUMBER_OF_SINGLE_PLAYER_LEVELS) : NULL);
 		return;
 	}
+#ifdef HALO_LINUX
+	/* port: a Halo 2 campaign level won once the main menu is on its way
+	(Save and Quit's revert, when it has no checkpoint copy to write from,
+	runs the level on from its checkpoint for a tick: 00a's is its
+	cinematic's skip save, whose script goes on to game_won) is not won:
+	no progress, the main menu kept */
+	if (main_globals.want_to_be_at_main_menu && main_current_level_is_h2_campaign())
+	{
+		main_globals.won_map = FALSE;
+		error(_error_silent, "won '%s' on the way to the main menu: not won, the main menu kept", main_globals.soloplayer_map_name);
+		return;
+	}
+#endif
 	main_globals.want_to_be_at_main_menu = TRUE;
 	main_globals.won_map = FALSE;
 	level = main_get_solo_level_from_name(main_globals.soloplayer_map_name);

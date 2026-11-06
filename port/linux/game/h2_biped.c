@@ -125,15 +125,14 @@ enum
 	MULTIPURPOSE_SIZE = 128,
 };
 
-/* the most nodes a made model keeps: the PC's whole model (MODEL_NODES,
-its parts skinned their own nodes at a time); the Vita's, until it draws
-part palettes too, what its renderer skins at once (and
-HALO_H2_BIPED_COLLAPSE=1 on the PC, the tests) */
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
-#define RENDERER_NODES ((short)RENDERER_SKINNED_NODES)
-#else
+/* the most nodes a made model keeps: this engine's whole model
+(MODEL_NODES), its parts skinned their own nodes at a time (the part
+palettes, which the Vita's renderer draws too - rasterizer_xbox.c's
+rasterizer_model_part_skinning is both's: the Vita kept 43, and the
+Prophets lost their faces, wattles and jaws' leaves - their cutscene faces
+still); HALO_H2_BIPED_COLLAPSE=1 what the renderer skins at once (the
+tests) */
 #define RENDERER_NODES ((short)(getenv("HALO_H2_BIPED_COLLAPSE") ? RENDERER_SKINNED_NODES : MODEL_NODES))
-#endif
 
 /* ---------- structures */
 
@@ -1876,7 +1875,8 @@ H2_ALIGN static void node_collapse(struct made_biped *biped)
 			static char const *const face[][2] =
 			{
 				{ "f_l_lip_upper", "f_r_lip_upper" }, { "f_l_lip_lower", "f_r_lip_lower" }, { "f_l_mouth", "f_r_mouth" },
-				{ "f_l_eyelid_upper", "f_r_eyelid_upper" }, { "f_l_brow_inner", "f_r_brow_inner" }, { "eye_left", "eye_right" },
+				{ "f_l_eyelid_upper", "f_r_eyelid_upper" }, { "f_l_eyelid_up_in", "f_r_eyelid_up_in" },
+				{ "f_l_eyelid_up_out", "f_r_eyelid_up_out" }, { "f_l_brow_inner", "f_r_brow_inner" }, { "eye_left", "eye_right" },
 			};
 			short f, back = 0;
 
@@ -1898,12 +1898,34 @@ H2_ALIGN static void node_collapse(struct made_biped *biped)
 				back += 2;
 			}
 			/* (and the face's other leaves, while there is room - the PC's
-			64: Cortana's whole face but one) */
+			64: Cortana's whole face but one -, a left one with its right
+			together: a Prophet's 68 left its right eyelids out and kept the
+			left ones, one eye blinking) */
 			for (n = 0; n < count && kept + back < RENDERER_NODES; n++)
 			{
 				if (remap[n] == NONE && biped->node_child[n] == NONE &&
 					(!strncmp(biped->node_names[n], "f_", 2) || !strncmp(biped->node_names[n], "eye_", 4)))
 				{
+					char mirror[32];
+					char const *name = biped->node_names[n];
+					short m = NONE;
+
+					/* (its other side's: f_l_ <-> f_r_) */
+					if (!strncmp(name, "f_l_", 4) || !strncmp(name, "f_r_", 4))
+					{
+						snprintf(mirror, sizeof(mirror), "f_%c_%s", name[2] == 'l' ? 'r' : 'l', name + 4);
+						for (m = 0; m < count && strcmp(biped->node_names[m], mirror); m++)
+							;
+						if (m == count || remap[m] != NONE || biped->node_child[m] != NONE)
+							m = NONE;
+					}
+					if (m != NONE)
+					{
+						if (kept + back + 2 > RENDERER_NODES)
+							continue;
+						remap[m] = 0;
+						back++;
+					}
 					remap[n] = 0;
 					back++;
 				}
@@ -1984,6 +2006,15 @@ H2_ALIGN static void node_collapse(struct made_biped *biped)
 		return;
 	}
 	/* (each left out: its nearest kept ancestor) */
+	if (getenv("HALO_H2_NODE_LOG"))
+	{
+		for (n = 0; n < count; n++)
+		{
+			if (remap[n] == NONE)
+				platform_log("h2 bipeds: %s: node %d %s (parent %s) left out", biped->name, (int)n, biped->node_names[n],
+					biped->node_parent[n] != NONE ? biped->node_names[biped->node_parent[n]] : "none");
+		}
+	}
 	for (n = 0; n < count; n++)
 	{
 		short a = n;
