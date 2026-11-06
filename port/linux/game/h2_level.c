@@ -311,6 +311,7 @@ struct shader
 	long texture_camera_white;
 	float texture_camera_transform[4];
 	boolean water_pool;         /* (swat) a pool's: its own cube, darker */
+	boolean water_reflection_2d; /* (swat) a pool's own 2D reflection map on the sea's pass (Beaver Creek's) */
 	boolean sea_definition;     /* (the BSP's water definitions' shader: its BSP surfaces are not drawn - water_add draws the sea) */
 	/* (a sky's, by its template: sky_kind_*) how its maps are drawn - its
 	second map (sky_bitmap2) multiplied in or its alpha's mask */
@@ -7175,8 +7176,8 @@ H2_ALIGN static short shader_index_made(struct build *build, long tag)
 			made it a pale grey field) */
 			if (strstr(template_name, "water_pool") && !getenv("HALO_H2_POOL_AS_SEA"))
 			{
-				long definition_count, bitmap_count, k;
-				unsigned long definitions, bitmaps;
+				long definition_count, bitmap_count = 0, k;
+				unsigned long definitions, bitmaps = 0;
 
 				s->water_pool = TRUE;
 				if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
@@ -7193,6 +7194,27 @@ H2_ALIGN static short shader_index_made(struct build *build, long tag)
 							s->reflection_bitmap = made;
 							break;
 						}
+					}
+				}
+				/* (no cube, but a 2D reflection map of its own in the template's
+				second slot - Beaver Creek's water_pool, beavercreek_reflection3:
+				the sea's pass with that map, looked up at the screen's
+				coordinates as Halo 2's water pass reads its reflection map. With
+				the sky dome's reflection in its place the stream, 0.2 over its
+				grassy bed (beavercreek_ground_water), was a blue sheet) */
+				if (s->reflection_bitmap == build->water_reflection_bitmap - 1 && build->water_pass && bitmap_count > 1 &&
+					!getenv("HALO_H2_POOL_SKY_REFLECTION"))
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+					long made;
+
+					if (b != NONE && !strstr(name, "\\sky_") && !strstr(name, "\\default_") && !bitmap_tag_is_cube(build, b) &&
+						(made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 0)
+					{
+						s->reflection_bitmap = made;
+						s->water_reflection_2d = TRUE;
+						s->water_pool = FALSE;
 					}
 				}
 				/* (water_pool_static, no cube of its own - 03a's water_pool2:
@@ -24454,8 +24476,10 @@ H2_ALIGN static boolean level_make(
 			{
 				water_shader_write(&tags, root, bitmap, build->shaders[i].reflection_bitmap != NONE ?
 					tag_id(bitmap_first + build->shaders[i].reflection_bitmap) : 0xFFFFFFFFUL, build->shaders[i].water_pool,
-					build->water_pass && build->water_fresnel_bitmap && build->shaders[i].reflection_bitmap == build->water_reflection_bitmap - 1 ?
-						tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL, build->water_sky_equirect,
+					build->water_pass && build->water_fresnel_bitmap && (build->shaders[i].reflection_bitmap == build->water_reflection_bitmap - 1 ||
+						build->shaders[i].water_reflection_2d) ?
+						tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL,
+					build->water_sky_equirect && !build->shaders[i].water_reflection_2d,
 					build->water_atlas_bitmap && build->shaders[i].ripple_bitmap == build->water_atlas_bitmap - 1 ? build->water_atlas_frames : 0);
 				continue;
 			}
