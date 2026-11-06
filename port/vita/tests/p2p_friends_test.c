@@ -1768,6 +1768,37 @@ static void test_party(void)
 		check(machines[2].dropped_malformed + machines[2].total_malformed >= 1 && party_count_of(2, NULL) == 3,
 			"a roster naming one member twice dropped");
 	}
+	/* a roster that jumps its serial far ahead (a successor's 0xFFFFFFFF
+	left the leader's every later one older): dropped; one step ahead: taken */
+	{
+		struct message message;
+		unsigned long serial = machines[2].party.serial;
+		int member;
+
+		reset_drops(2);
+		use(0);
+		party_start_message(&message, TYPE_PARTY_ROSTER, NULL);
+		message.party_serial = serial + 0x10000;
+		message.party_count = machines[0].party.count;
+		message.party_leader = machines[0].party.leader;
+		for (member = 0; member < message.party_count; member++)
+			memcpy(message.party_keys[member], machines[0].party.members[member].key, P2P_KEY_SIZE);
+		party_broadcast(&message);
+		party_pass(2);
+		check(machines[2].party.serial == serial && machines[2].dropped_replays + machines[2].total_replays >= 1,
+			"a roster whose serial jumps far ahead dropped");
+		reset_drops(2);
+		use(0);
+		party_start_message(&message, TYPE_PARTY_ROSTER, NULL);
+		message.party_serial = serial + 1;
+		message.party_count = machines[0].party.count;
+		message.party_leader = machines[0].party.leader;
+		for (member = 0; member < message.party_count; member++)
+			memcpy(message.party_keys[member], machines[0].party.members[member].key, P2P_KEY_SIZE);
+		party_broadcast(&message);
+		party_pass(2);
+		check(machines[2].party.serial == serial + 1 && party_count_of(2, NULL) == 3, "one a step ahead taken");
+	}
 	/* an eavesdropper (Delta) handed the party's messages to Charlie opens none */
 	reset_drops(3);
 	for (index = 0, before = 0; index < carried_count && before < 6; index++)

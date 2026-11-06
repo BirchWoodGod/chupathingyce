@@ -960,6 +960,9 @@ static void party_answer_heard(struct friend_record *record, const struct messag
 	party_notice(T("%s joined the party"), record->name);
 }
 
+/* the most a roster's serial goes past the last taken (party_roster_heard) */
+#define PARTY_SERIAL_STEP_MAXIMUM 1024u
+
 /* the member a leader gone hands the party to: the first of those left */
 static int party_successor_is(const unsigned char *key)
 {
@@ -992,8 +995,12 @@ static void party_roster_heard(const unsigned char *sender, const struct message
 
 		/* (the leader's, or - the leader silent a while, gone for the
 		member who sends it - the one a leader gone hands the party to; never
-		over a leader still heard from; newer than the last) */
-		if (message->party_serial <= friends->party.serial || party_leading_now() ||
+		over a leader still heard from; newer than the last, and by no more
+		than PARTY_SERIAL_STEP_MAXIMUM: the serial grows by one a change of
+		members, and a successor's 0xFFFFFFFF left every later roster of the
+		leader's older, the party split for good; security review 1.2.0) */
+		if (message->party_serial <= friends->party.serial ||
+			message->party_serial - friends->party.serial > PARTY_SERIAL_STEP_MAXIMUM || party_leading_now() ||
 			!(p2p_equal(sender, leader, P2P_KEY_SIZE) || (party_successor_is(sender) &&
 			elapsed(friends->party.members[friends->party.leader].heard_time, PARTY_TIMEOUT - 10000))))
 		{
