@@ -3,19 +3,19 @@
 Two original game modes made by the map maker in Forge and played on Halo CE
 multiplayer maps against the AI of the player's own Halo CE campaign maps:
 
-- **Warzone** (working name): a big map, red vs blue players, capturable
-  bases, AI enemies and named bosses that come in waves and are worth points.
-  The first team to the point limit opens the enemy core; destroying it wins.
-- **Firefight** (working name): co-op against AI waves. Waves make rounds,
+- **WARZONE**: a big map, red vs blue players, capturable bases, AI enemies
+  and named bosses that come in waves and are worth points. The first team
+  to 1000 points wins, or a team wins early by destroying the enemy core,
+  whose shield is down only while it holds that team's home base.
+- **FIREFIGHT**: co-op against AI waves. Waves make rounds,
   rounds make sets. The team shares a pool of lives and earns a score, the
   difficulty climbs, and each set adds skulls. Some rounds have an objective
   (defend, hold, kill the boss).
 
-The rules, words and UI are our own. **Naming has to be checked with the lead
-first** (open question 1): each mode's name sits in one define
-(`FORGE_FIREFIGHT_NAME`, `FORGE_WARZONE_NAME` in `forge_modes.h`) plus its
-lang key, the same way as `COMMAND_MODE_NAME`. If the generic words are not
-OK, the fallbacks are "SURVIVAL" and "FRONTLINE". No other game's name,
+The rules, words and UI are our own. Names (owner, Nov 5): **FIREFIGHT** and
+**WARZONE**, each in one define (`FORGE_FIREFIGHT_NAME`, `FORGE_WARZONE_NAME`
+in `forge_modes.h`) plus its lang key, the same way as `COMMAND_MODE_NAME`.
+No other game's name,
 logos, announcer, medals or screens are used. Nothing of Bungie's or
 Microsoft's goes in the repo: the AI, ships and objects are read at runtime
 from the player's own maps, built in memory, and nothing is written to the
@@ -63,7 +63,7 @@ budget.
 | **AI SPAWN ZONE** | SQUAD (table below), COUNT (1-8 units, made as squads of up to 4), RADIUS (2-16 wu), TEAM (HOSTILE / RED / BLUE / PLAYERS for Firefight allies), MODE (both / Firefight / Warzone), ROUNDS (Firefight: all, or 1-5 as a mask), WAVES (Firefight: all, or 1-5 and BOSS as a mask), TIMING (Warzone: starts at minute 0-20, then every 30-300 s), DELIVERY (on the ground / by dropship to the nearest drop point) |
 | **BOSS** | KIND (boss table), NAME (from our own list of names, never typed text, so shared variants carry no free text), POINTS (25-500), TOUGHNESS (x1-x8 body and shield), ROUND (Firefight: which round's last wave) or TIME (Warzone: minute it appears, and whether it comes back), DELIVERY |
 | **BASE** | LETTER (A-E, automatic in placing order), OWNER AT START (none / red / blue), HOME (a team's home base: it can only be taken after that team's other bases are lost), RADIUS (3-20 wu), CAPTURE TIME (5-30 s) |
-| **CORE** | TEAM (red / blue), HULL (1000-10000), placed in that team's home base. The thing you shoot is a real object of the map (the default is the base's own structure point, marked with a ring and a health bar; the map maker can place any Forge object on the marker as the core's look). Damage is counted by the existing damage hook (as the dropship hulls are, because many tags have 0 vitality) |
+| **CORE** | TEAM (red / blue), HULL (1000-10000), placed in that team's home base. Its shield is up (no damage taken) except while the other team holds this team's home base. The thing you shoot is a real object of the map (the default is the base's own structure point, marked with a ring and a health bar; the map maker can place any Forge object on the marker as the core's look). Damage is counted by the existing damage hook (as the dropship hulls are, because many tags have 0 vitality) |
 | **DROP POINT** | TEAM (any / red / blue / hostile), SHIP (by species / Pelican / Covenant dropship), YAW (where the ship comes from) |
 | **FIREFIGHT OBJECTIVE** | KIND (DEFEND ZONE: keep enemies out of it for the time; HOLD ZONE: a player inside it for the time; DEFEND OBJECT: the object placed on it must survive, health as a core's; KILL BOSS: the round's bosses dead), ROUND (1-5), RADIUS, TIME (30-300 s) |
 | player spawns | the existing SPAWNING items. Their GAME TYPE row gets FIREFIGHT and WARZONE. A Warzone spawn inside a base's radius is used only while the team holds that base (Warzone spawns at the bases you own) |
@@ -124,27 +124,26 @@ major 50, boss: its POINTS), plus a round bonus. Each skull on multiplies
 the score (x1.1 to x1.5 by skull). Game over: lives at 0 and no player
 alive, or a failed round objective or round time.
 
-**Skulls (open question 2).** Halo CE has no skull system. Our proposal is
-to implement, for CE AI, the effects of the Halo 2 skulls we already ship,
-under their Halo 2 names, because Project Ark carries Halo 2:
+**Skulls (owner, Nov 5).** Halo CE has no skull system. Firefight's skulls
+are the Halo 2 skulls we already ship, under their Halo 2 names, their
+effects applied to Halo CE's AI:
 Mythic (enemy vitality x2), Catch (enemies throw more grenades), Black Eye
 (shields recharge only by melee), Famine (dropped weapons half ammo),
 Thunderstorm (enemies rank up: minor to major), Iron (a death costs two
-lives), Blind (no HUD). If the lead prefers names of our own, the effects
-stay and only the names change.
+lives), Blind (no HUD).
 
 **Warzone**
 
 | option | range (default) |
 |---|---|
 | point limit | 250-2000 (1000) |
-| core phase | off (the point limit wins) / at the point limit: the enemy core opens and must be destroyed / when the home base falls (at the point limit) |
+| cores | on / off (on). Owner's rule: the point limit wins; destroying the enemy core wins early; a core's shield drops only while the other team holds that team's home base (and comes back up when the base is retaken) |
 | core hull | from the CORE marker (3000) |
 | points | player kill 5, AI kill by kind 1-10, boss its POINTS, base captured 50, each base held 1 every 5 s (each 0-100) |
 | waves | the first one at 0:30, then every 30-300 s (90), from the spawn zones' timing |
 | AI share | hostile 16 / red allies 8 / blue allies 8 (within the totals of section 5) |
 | time limit | 0-60 min (20); when it runs out, the higher score wins |
-| players | 2-16, red and blue; bots fill teams later (open question 4) |
+| players | 2-16, red and blue; bots filling teams is a later layer (they need to target AI: the bot lane's area) |
 
 Warzone's hostile AI holds its spawn zone, the same as a Command HOLD with
 its leash. A boss stays near its marker. Allied AI garrison their team's
@@ -193,10 +192,10 @@ already the rule.
 The owner's numbers, for both Vita and PC: **32 AI alive in total, at most
 16 per team.** The groups are counted separately:
 
-- **Firefight**: enemies (every hostile faction together) up to 16 alive;
-  allies (the PLAYERS team: spawn zones and placed Forge characters) up to
-  16. Open question 3: should enemies take the allies' unused share (up to
-  32 when no allies)?
+- **Firefight**: enemies (every hostile faction together) up to 16 alive and
+  allies (the PLAYERS team: spawn zones and placed Forge characters) up to 16
+  when both sides have AI; enemies may take the allies' unused share, up to
+  32 in total (lead, Nov 5).
 - **Warzone**: hostile up to 16; red allies plus blue allies up to 16 (8
   each by default).
 - A wave squad that has no room waits, the same way Forge's and Command's
@@ -239,12 +238,12 @@ mode, and the clients mirror it:
   review (the owner's top priority for online play): the parser is fuzzed
   in net_fuzz_forge.c.
 
-## 7. Shared changes needed in command.c (through the lead, not done by this lane while the Command lane is active)
+## 7. Shared changes in command.c: the thin command_squads.h API
 
-command.c is all statics, and the Command lane is changing it right now
-(steps 5-6 are unmerged on feat/command-mode). The proposal is a small public
-API, in `command_squads.h`, that the Command lane adds or OKs after its steps
-5-6 merge:
+command.c is all statics. After Command's steps 5-6 are in 1.2.0, this lane
+(lead, Nov 5) adds a thin public API in `command_squads.h`, with no behaviour
+change for Command mode (proved by Command's own runs, before and after), the
+lead telling the Command lane which lines it covers:
 
 1. `command_squad_spawn_team(team, composition, at, flags)`: a squad on any
    engine team (hostile: the species' own team, the same as Forge's DEFAULT
@@ -276,26 +275,23 @@ copy squad, flight or HUD code.
    end and the carnage report; then the boss wave and the difficulty ramp.
    Proof runs: a full set, game over by lives, a boss kill.
 4. **Warzone on Blood Gulch**, local with one or two players: bases, hostile
-   waves and bosses, points, the core phase, HUD, carnage report.
+   waves and bosses, points, the cores (shield down while the enemy holds
+   the home base), HUD, carnage report.
 5. **Network** (host-run, the mode-state message, its security review).
 6. **Polish**: skulls, round objectives, settings panel pages, Vita3K check
    after the memory path, then more maps (Sidewinder, Death Island, Infinity,
    Ice Fields, Gephyrophobia, Danger Canyon). Halo 2 maps come later.
 
-## 9. Open questions for the lead
+## 9. Decisions (Nov 5)
 
-1. Names: may the menus say "FIREFIGHT" and "WARZONE", or should we use our
-   own words (fallback "SURVIVAL" / "FRONTLINE")?
-2. Skulls: the Halo 2 skulls' names and effects applied to CE AI, or our own
-   names?
-3. Firefight budget: enemies 16 plus allies 16, or may enemies take up to 32
-   when there are no allies?
-4. Warzone end: the default proposed is "point limit opens the core,
-   destroying it wins". Is that the owner's "first to 1000, then the enemy
-   core"? The other choice is that 1000 wins outright and the core is an
-   early win.
-5. Bots: should MP bots fill Warzone teams and fight AI? That needs bots to
-   target actors, which is the bot lane's area. It is proposed as a later
-   layer.
-6. The command.c API (section 7): may the Command lane add it after its
-   steps 5-6 merge, or may this lane add it then?
+1. Names: FIREFIGHT and WARZONE (owner).
+2. Skulls: the Halo 2 skulls we ship, Halo 2 names, applied to CE AI (owner).
+3. Firefight: enemies may take the allies' unused share up to 32 in total;
+   16 per team when both sides have AI (lead).
+4. Warzone: first to 1000 wins, or destroy the enemy core early; a core's
+   shield drops while the other team holds that team's home base (owner,
+   Halo 5's rule).
+5. Bots in Warzone: a later layer (lead).
+6. command_squads.h: this lane adds it after Command steps 5-6 are in 1.2.0
+   (16635ec9e) and this branch is rebased; no behaviour change for Command
+   mode, proven by Command's own runs (lead).
