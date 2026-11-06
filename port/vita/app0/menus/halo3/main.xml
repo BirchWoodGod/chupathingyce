@@ -86,6 +86,9 @@ art is this folder's own (tools/halo3_menu_art.py). -->
 	<bitmap name="h3/glyph_start">
 		<frame png="halo3/glyph_start.png" width="16" height="16"/>
 	</bitmap>
+	<bitmap name="h3/main_glyph_triangle">
+		<frame png="halo3/glyph_triangle.png" width="16" height="16"/>
+	</bitmap>
 	<strings name="h3/main_items">
 		<string text="START SOLO GAME"/>
 		<string text="CAMPAIGN"/>
@@ -102,6 +105,9 @@ art is this folder's own (tools/halo3_menu_art.py). -->
 		<string text="CUSTOMIZATION"/>
 		<string text="MOD MANAGER"/>
 		<string text="FRIENDS"/>
+		<!-- (14: the footer's Triangle hint: FRIENDS is no row of the column, the owner's
+		Nov 5 - Triangle opens the friends list here as in every lobby) -->
+		<string text="Friends"/>
 	</strings>
 
 	<!-- the items (no START SOLO GAME: the owner's, CAMPAIGN does it): CAMPAIGN opens the
@@ -136,13 +142,13 @@ art is this folder's own (tools/halo3_menu_art.py). -->
 		<on event="a start" open="h3/friends/screen"/>
 	</widget>
 	<widget name="h3/main/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
+		<on event="y" open="h3/friends/screen"/>
 		<child widget="h3/main/campaign" x="0" y="0"/>
 		<child widget="h3/main/multiplayer" x="0" y="20"/>
 		<child widget="h3/main/forge" x="0" y="40"/>
 		<child widget="h3/main/fileshare" x="0" y="60"/>
 		<child widget="h3/main/mods" x="0" y="80"/>
 		<child widget="h3/main/customization" x="0" y="100"/>
-		<child widget="h3/main/friends" x="0" y="120"/>
 	</widget>
 
 	<widget name="h3/main/haze" left="0" top="0" width="640" height="480" bitmap="h3/haze"/>
@@ -150,7 +156,9 @@ art is this folder's own (tools/halo3_menu_art.py). -->
 	<widget name="h3/main/rule1" left="8" top="290" width="190" height="2" bitmap="h3/rule"/>
 	<widget name="h3/main/rule2" left="8" top="440" width="190" height="2" bitmap="h3/rule"/>
 	<widget name="h3/main/start_butn" left="16" top="447" width="16" height="16" bitmap="h3/glyph_start"/>
-	<widget name="h3/main/settings" type="text" left="36" top="445" width="150" height="20" font="h3/font_item" color="#FFE6ECF2" text_x="0" text_y="2" string_list="h3/main_items" string_index="4"/>
+	<widget name="h3/main/settings" type="text" left="36" top="445" width="70" height="20" font="h3/font_item" color="#FFE6ECF2" text_x="0" text_y="2" string_list="h3/main_items" string_index="4"/>
+	<widget name="h3/main/y_butn" left="112" top="447" width="16" height="16" bitmap="h3/main_glyph_triangle"/>
+	<widget name="h3/main/friends_hint" type="text" left="132" top="445" width="66" height="20" font="h3/font_item" color="#FFE6ECF2" text_x="0" text_y="2" string_list="h3/main_items" string_index="14"/>
 	<!-- (Halo 3's place and size: the right half, the logo half the 640 columns wide - 38% of a
 	16:9 screen -, its top level with the column's first row; under the nameplates and the live
 	servers) -->
@@ -305,6 +313,8 @@ art is this folder's own (tools/halo3_menu_art.py). -->
 		<child widget="h3/main/rule2"/>
 		<child widget="h3/main/start_butn"/>
 		<child widget="h3/main/settings"/>
+		<child widget="h3/main/y_butn"/>
+		<child widget="h3/main/friends_hint"/>
 		<child widget="h3/main/title"/>
 		<child widget="h3/main/content_notice"/>
 		<child widget="h3/main/players"/>
