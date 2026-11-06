@@ -2936,6 +2936,8 @@ static void uniform_float(GLint location, float *shadow, float value)
 }
 
 extern char halo_screenshot_name[64];
+static const WORD *stage_dump_indices;
+static unsigned long stage_dump_index_count;
 
 /* (HALO_STAGE_DUMP, xgpu_stage_dump.h) the draw as prepare_draw made it */
 static void stage_dump_draw(const struct nv2a_pixel_shader_key *key, float texture_scale[4][4], unsigned long vertex_shader,
@@ -2946,6 +2948,9 @@ static void stage_dump_draw(const struct nv2a_pixel_shader_key *key, float textu
 
 	stage_dump_printf("draw %lu vs %lu modes %08lx c50 %g\n", stage_dump_draws++, vertex_shader,
 		(unsigned long)key->texture_modes, (double)device.constants[50][0]);
+	stage_dump_mesh(stage_dump_indices, stage_dump_index_count);
+	stage_dump_indices = NULL;
+	stage_dump_index_count = 0;
 	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
 	{
 		D3DBaseTexture *texture = device.textures[stage];
@@ -2955,6 +2960,26 @@ static void stage_dump_draw(const struct nv2a_pixel_shader_key *key, float textu
 		if (!texture || !texture->Data || key->sampler_type[stage] == _xgpu_sampler_none)
 			continue;
 		xgpu_texture_describe(texture->Format, texture->Size, &description);
+		{
+			/* (HALO_STAGE_DUMP_TEXELS=<texels hash>: that texture's Xbox bytes, <dir>/texels-<hash>-WxH-fF-lL.bin) */
+			const char *want = getenv("HALO_STAGE_DUMP_TEXELS");
+			unsigned long texels = stage_dump_hash(PLATFORM_PHYSICAL_TO_VIRTUAL(texture->Data), 64);
+
+			if (want && strtoul(want, NULL, 16) == texels && !description.cube_map)
+			{
+				char path[512];
+				FILE *file;
+
+				snprintf(path, sizeof(path), "%s/texels-%08lx-%lux%lu-f%02lx-l%lu.bin", stage_dump_directory(), texels,
+					description.width, description.height, (unsigned long)description.format, description.levels);
+				if ((file = fopen(path, "wb")) != NULL)
+				{
+					fwrite(PLATFORM_PHYSICAL_TO_VIRTUAL(texture->Data), 1,
+						xgpu_texture_level_offset(&description, description.levels), file);
+					fclose(file);
+				}
+			}
+		}
 		stage_dump_printf(" stage %d format %08lx size %08lx texels %08lx desc %lux%lu f%02lx l%lu lin%d cube%d"
 			" sampler %lu %lu %lu u%lu v%lu bias %08lx scale %g %g type %u sign %u kill %u\n",
 			stage, (unsigned long)texture->Format, (unsigned long)texture->Size,
@@ -2968,6 +2993,10 @@ static void stage_dump_draw(const struct nv2a_pixel_shader_key *key, float textu
 	}
 	stage_dump_printf(" cB");
 	for (index = 12; index < 17; index++)
+		stage_dump_printf(" | %g %g %g %g", (double)device.constants[index][0], (double)device.constants[index][1],
+			(double)device.constants[index][2], (double)device.constants[index][3]);
+	stage_dump_printf("\n cC1");
+	for (index = 17; index < 28; index++)
 		stage_dump_printf(" | %g %g %g %g", (double)device.constants[index][0], (double)device.constants[index][1],
 			(double)device.constants[index][2], (double)device.constants[index][3]);
 	stage_dump_printf("\n inputs");
@@ -4170,6 +4199,8 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 	BOOL mirrored;
 
 	debug_draw_key = (unsigned long)index_data;
+	stage_dump_indices = index_data;
+	stage_dump_index_count = vertex_count;
 	if (!vertex_count || !index_data || !prepare_draw(FALSE))
 		return;
 	/* quads are drawn as triangles, from indices made for the draw */

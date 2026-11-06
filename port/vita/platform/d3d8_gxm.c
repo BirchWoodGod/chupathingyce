@@ -4758,6 +4758,7 @@ static void stage_dump_draw(struct render_command *command, float texture_scale[
 
 	stage_dump_printf("draw %lu vs %lu modes %08lx\n", stage_dump_draws++, command->draw.vertex_shader,
 		(unsigned long)key->texture_modes);
+	stage_dump_mesh(command->draw.indices, command->draw.index_count);
 	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
 	{
 		const DWORD *header = command->texture_header[stage];
@@ -4788,6 +4789,17 @@ static void stage_dump_draw(struct render_command *command, float texture_scale[
 	{
 		const float *b = command->draw.vertex_chunks[VITA_VC_B] ?
 			(const float *)command->draw.vertex_chunks[VITA_VC_B] + 4 * index : NULL;
+
+		if (b)
+			stage_dump_printf(" | %g %g %g %g", (double)b[0], (double)b[1], (double)b[2], (double)b[3]);
+		else
+			stage_dump_printf(" | -");
+	}
+	stage_dump_printf("\n cC1");
+	for (index = 0; index < 11; index++)
+	{
+		const float *b = command->draw.vertex_chunks[VITA_VC_C1] ?
+			(const float *)command->draw.vertex_chunks[VITA_VC_C1] + 4 * index : NULL;
 
 		if (b)
 			stage_dump_printf(" | %g %g %g %g", (double)b[0], (double)b[1], (double)b[2], (double)b[3]);

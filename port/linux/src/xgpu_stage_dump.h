@@ -93,6 +93,22 @@ static unsigned long stage_dump_program(const char *text)
 	return hash;
 }
 
+/* a draw's indices: their count and the hash of their first 48 less the
+first (the same mesh hashes the same wherever its vertices lie) */
+static void stage_dump_mesh(const unsigned short *indices, unsigned long count)
+{
+	unsigned long index, hash = 2166136261UL;
+
+	for (index = 0; indices && index < count && index < 48; index++)
+	{
+		unsigned short delta = (unsigned short)(indices[index] - indices[0]);
+
+		hash = (hash ^ (delta & 0xff)) * 16777619UL;
+		hash = (hash ^ (delta >> 8)) * 16777619UL;
+	}
+	stage_dump_printf(" mesh %lu %08lx\n", count, hash);
+}
+
 /* the frame's draws: written when the frame is a screenshot's, else forgotten */
 static void stage_dump_frame_end(int screenshot, unsigned long frame)
 {
