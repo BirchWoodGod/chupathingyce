@@ -1959,12 +1959,13 @@ static int stun_settled(void)
 /* ---------- relays (port/relay, p2p_relay_protocol.h) */
 
 /* whether an address a peer offered as a relay may be one: not this
-machine's own, nor nothing, a broadcast or a multicast group */
+machine's own, nor nothing, a broadcast, a multicast group, reserved (240/4)
+or link-local (169.254/16; as candidate_usable) */
 static int relay_address_usable(const struct p2p_candidate *relay)
 {
 	unsigned long value = network_long(relay->address);
 
-	return relay->port && value && value != 0xFFFFFFFF && (value >> 24) != 127 && (value >> 28) != 14;
+	return relay->port && value && (value >> 24) != 127 && (value >> 28) < 14 && (value >> 16) != 0xA9FE;
 }
 
 /* the relays named (network.relays, else network.relays_file), when

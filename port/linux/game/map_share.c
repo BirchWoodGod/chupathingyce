@@ -242,6 +242,8 @@ struct map_share_upload
 	boolean stream_ended;
 	boolean done_sent;
 	unsigned long progress_time;
+	/* what was acknowledged when progress_time was last set */
+	uint32_t progress_acknowledged;
 	/* when the host last logged how far it is */
 	unsigned long logged_time;
 	/* the whole file's SHA-256: hashed this far (from 0; the part before
@@ -2904,6 +2906,7 @@ void map_share_client_handle_data(
 	short packet_type = _message_server_map_download_data;
 	short packet_version = HALO_PORT_NETWORK_GAME_MESSAGE_VERSION;
 	enum map_share_chunk_status status;
+	uint32_t received_before;
 
 	message_size -= sizeof(word);
 	if (message_size <= 0 ||
@@ -2918,6 +2921,7 @@ void map_share_client_handle_data(
 		return;
 	}
 
+	received_before = download->receiver.received;
 	status = map_share_receiver_accept(&download->receiver, data.offset, data.length, data.data,
 		map_share_client_write, download->file);
 	if (status == _map_share_chunk_write_failed)
@@ -2932,7 +2936,11 @@ void map_share_client_handle_data(
 			T("The download was damaged (it doesn't inflate).") : T("The host sent the map out of order."));
 		return;
 	}
-	download->progress_time = system_milliseconds();
+	/* (progress only when the file grew: chunks that inflate to nothing,
+	which a host could send for ever, are no more than a stall is; security
+	review 1.2.0) */
+	if (download->receiver.received > received_before)
+		download->progress_time = system_milliseconds();
 
 	/* the header, checked as soon as it is whole: a lying one stops the
 	download before the rest comes */
@@ -3036,10 +3044,14 @@ void map_share_server_handle_request(
 			}
 			/* (only an acknowledgement that takes more counts as progress: one
 			that repeats itself would keep an upload, and the machine
-			waiting for it, for ever) */
-			if ((uint32_t)request.offset > upload->acknowledged)
+			waiting for it, for ever; and more by a chunk at least, or all
+			sent: one byte more each 20 s held one of the host's
+			MAP_SHARE_MAXIMUM_UPLOADS for ever too, security review 1.2.0) */
+			if ((uint32_t)request.offset >= upload->progress_acknowledged + MAP_SHARE_CHUNK_BYTES ||
+				((uint32_t)request.offset == upload->sent && (uint32_t)request.offset > upload->acknowledged))
 			{
 				upload->progress_time = system_milliseconds();
+				upload->progress_acknowledged = (uint32_t)request.offset;
 			}
 			upload->acknowledged = (uint32_t)request.offset;
 			if (upload->done_sent && upload->acknowledged == upload->sent)
