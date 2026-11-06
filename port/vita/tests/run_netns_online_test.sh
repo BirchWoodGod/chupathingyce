@@ -133,6 +133,25 @@
 #            the host's game joined by itself (HALO_TEST_PAD)
 #   menuspw  the same with a password (HALO_TEST_LOBBY_PASSWORD), typed on
 #            the password screen (HALO_TEST_TEXT_INPUT)
+#   menusjoinpress  menus, Cross pressed again at once and a second on (as the
+#            Vita's large PC game question's answer reached the game, Neff,
+#            1.1.1 RC6): the System Link list the join opens, empty until the
+#            host is reached, must host nothing (it hosted and published a
+#            game of the joiner's own, and the join was lost); run it with a
+#            slow host link (HALO_TEST_NETEM="delay 400ms 50ms") to have the
+#            presses land before the host's game is listed
+#   onlinebrowser  the Menu style ElDewrito (online) SERVER BROWSER: the
+#            joiner's main menu SERVER BROWSER, A on the host's row (a
+#            Vita's public game) and Cross again twice; joined from the games
+#            browser once its host is reached, nothing hosted or published
+#   onlinebrowserded  the same with a dedicated server's game, a player in it
+#            first (HALO_TEST_OB_PLAYER=0: none)
+#   onlinebrowsertab  onlinebrowser, the browser's network switched first (R:
+#            SYSTEM LINK, AD HOC, ONLINE again) and A pressed once: joined
+#            at once (1.1.1 RC8: the main menu ticked under the new search
+#            client, whose connection a client tick's message to no host
+#            closed, so the first join's request was never sent: CONNECTION
+#            LOST; picked again, it joined)
 #   browserscroll  the server browser's scrolling and sorts, its game joined by itself
 #            (browser_list.h): 20 made-up games beside the host's
 #            (HALO_TEST_BROWSER_GAMES, test builds only); down past the twelve
@@ -175,6 +194,10 @@
 #            (the codes through files), who accepts at the menus and lands in the lobby; START
 #            GAME: the two play; the lobby and its game never listed; END GAME: the joiner told
 #            "The online game has closed down."
+#   h3livebots  (RC6, Cass) the host alone with its Bots online (full): its live lobby on
+#            ONLINE, GAME Infection (HALO_TEST_LIVEBOTS_GAME=infection, the picker's last; slayer:
+#            the lobby's own); START GAME, the bots in, Cross: the countdown and the game started,
+#            the bots its only company (Infection's lobby has everyone on the humans' team)
 #   h3liveprivate  the live lobby private by default: the host's lobby on ONLINE with the
 #            settings panel's Visibility Public (the shipped default) is not listed; its
 #            friend joins it from presence in one press, no code; GAME OPTIONS (Square) and its
@@ -355,6 +378,37 @@
 #   friendsplayersoff  as friendsplayers, the host appearing offline: no card, no
 #            request, the joiner told none came
 #   friendsplayersnone  as friendsplayers, the host's friends off: the same
+#   fsbrowse File Share with friends (port/linux/src/p2p_fileshare.h): the host
+#            (Alpha) has map variants (forge_files_test --write's) and makes a game
+#            type (HALO_TEST_FILESHARE make-gametype=), marks them all shared, and is
+#            friends with the joiner (Bravo, codes through files), who browses its
+#            File Share and downloads every file listed (the question answered yes):
+#            each must arrive whole, pass the validator (forge_file_decode; the game
+#            variant checks) and be saved - a map variant under a name of the
+#            receiver's own, r<hash>.hmv - and the host told; a damaged file is never
+#            listed; the broker must carry nothing of a file's name or title
+#   fsbrowseui fsbrowse through the Halo 3 menus (HALO_TEST_PAD): the joiner opens FRIENDS,
+#            Triangle on the host (a friend online), FILE SHARE, Cross on the first file and
+#            DOWNLOAD's Cross; the file must be saved as fsbrowse's are
+#   fsbrowsecp fsbrowseui through the Classic+ menus (Menu style Halo CE, classic/
+#            fileshare_friends.xml), its screens shot (joiner/shots): FRIENDS, Triangle on the
+#            host, FILE SHARE, the friend's FILE SHARE, DOWNLOAD?, then the joiner's own FILE
+#            SHARE, Start on the file saved (SHARING) and SEND TO A FRIEND; HALO_TEST_JOIN_ENV
+#            gives the language (HALO_LANGUAGE=es HALO_TEST_LANG_DIR=...)
+#   fssend   send to friend: the host sends a map variant, then a game variant, to
+#            the joiner, who is asked (HALO_TEST_FILESHARE_ANSWER: accept) and saves
+#            both; nothing pulled before the answer
+#   fsrefuse the refusals: the joiner browses (listed), then again once the host's
+#            Share with friends is off (not sharing), then once the host appears
+#            offline (asked nothing: the friend is offline), and the host's send
+#            while appearing offline is refused; a third copy (Charlie), whose
+#            friend request the host blocked, sends the host a file-share ask
+#            sealed and signed as if friends: dropped unopened, nothing sent back
+#   fsbad    the joiner refuses an offer past the size cap before asking anything,
+#            a damaged map variant (accepted, downloaded whole) is refused by its
+#            validator and never written (the host told), an offer signed by
+#            another key and one of another sender are dropped as forged; none
+#            asked of the player
 #   party    the party (p2p_party.h): the host (Alpha, its game private) is friends
 #            with the joiner (Bravo) and a second joiner (Charlie, behind a third
 #            NAT); it invites both to a party (HALO_TEST_PARTY), each accepts at
@@ -932,6 +986,7 @@ case $mode in lan|adhoc|h3lan|h3adhoc) export HALO_TEST_ENV_host="HALO_BOTS_ONLI
 [ "$mode" = partyleave ] && seconds=${HALO_TEST_SECONDS:-160}
 [ "$mode" = friendsremove ] && seconds=${HALO_TEST_SECONDS:-150}
 [ "$mode" = friendsbackup ] && seconds=${HALO_TEST_SECONDS:-200}
+case $mode in fsbrowse|fsbrowseui|fsbrowsecp|fssend|fsbad) seconds=${HALO_TEST_SECONDS:-130} ;; fsrefuse) seconds=${HALO_TEST_SECONDS:-150} ;; esac
 [ "$mode" = chat ] && seconds=${HALO_TEST_SECONDS:-250}
 # (h2menuhost, h2quickmatch: Halo 2's menu, its level made on each machine,
 # a game to 3 and its lobby again, on a test build's slow frames)
@@ -953,9 +1008,10 @@ fi
 [ "$mode" = h3liveonline ] && seconds=${HALO_TEST_SECONDS:-110}
 # (h3liveinvite: a game and its END GAME after the invite; h3liveagain: two games)
 [ "$mode" = h3liveinvite ] && seconds=${HALO_TEST_SECONDS:-240}
+[ "$mode" = h3livebots ] && seconds=${HALO_TEST_SECONDS:-110}
 [ "$mode" = h3liveagain ] && seconds=${HALO_TEST_SECONDS:-280}
 # (network Forge: netns_forge_cases.sh)
-case $mode in forge) seconds=${HALO_TEST_SECONDS:-110} ;; forge3) seconds=${HALO_TEST_SECONDS:-125} ;; forgeold|forgeleave) seconds=${HALO_TEST_SECONDS:-80} ;; forgemp) seconds=${HALO_TEST_SECONDS:-150} ;; h3forge|h3forgeadhoc|forgepanel) seconds=${HALO_TEST_SECONDS:-130} ;; h3forgeonline) seconds=${HALO_TEST_SECONDS:-230} ;; h3variant) seconds=${HALO_TEST_SECONDS:-150} ;; h3forgeslow|h3forgeskip) seconds=${HALO_TEST_SECONDS:-330} ;; friendforge|partyforge|friendmp) seconds=${HALO_TEST_SECONDS:-180} ;; fjoin|fedge) seconds=${HALO_TEST_SECONDS:-130} ;; esac
+case $mode in forge) seconds=${HALO_TEST_SECONDS:-110} ;; forge3) seconds=${HALO_TEST_SECONDS:-125} ;; forgeold|forgeleave|forgetele|forgetouch|forgeold112|forgeold111|forgeflagwarn|forgephase|forgerider) seconds=${HALO_TEST_SECONDS:-80} ;; forgelate112) seconds=${HALO_TEST_SECONDS:-180} ;; forgemp) seconds=${HALO_TEST_SECONDS:-150} ;; h3forge|h3forgeadhoc|forgepanel) seconds=${HALO_TEST_SECONDS:-130} ;; h3forgeonline) seconds=${HALO_TEST_SECONDS:-230} ;; h3variant) seconds=${HALO_TEST_SECONDS:-150} ;; h3forgeslow|h3forgeskip) seconds=${HALO_TEST_SECONDS:-330} ;; friendforge|partyforge|friendmp) seconds=${HALO_TEST_SECONDS:-180} ;; fjoin|fedge) seconds=${HALO_TEST_SECONDS:-130} ;; forgeitems|forgespawnpad|forgedeleteall|forgedeleteallold) seconds=${HALO_TEST_SECONDS:-90} ;; esac
 rejoin=${HALO_TEST_REJOIN:-0}
 out=${HALO_TEST_OUT:-${TMPDIR:-/tmp}/halo_netns_test.$$}
 . "$here/test_out.sh"
@@ -1049,8 +1105,9 @@ side join 10.10.2 192.168.2
 	[ "$mode" = partyfollow ] || [ "$mode" = partyleave ] || [ "$mode" = h2codekeys ] ||
 	[ "$mode" = partyserver ] ||
 	[ "$mode" = hostbots ] || [ "$mode" = h3scoreboard ] ||
-	[ "$mode" = friendsbackup ] ||
-	[ "$mode" = h3forgeonline ] || [ "$mode" = vitapc ] || [ "$mode" = vitaonly ] || { [ "$mode" = fjoin ] && [ "${FJ_TARGET:-}" = forgegame ]; } || { [ "$mode" = fedge ] && [ "${FJ_EDGE:-full}" = full ]; }; } &&
+	[ "$mode" = friendsbackup ] || [ "$mode" = fsrefuse ] ||
+	[ "$mode" = h3forgeonline ] || [ "$mode" = vitapc ] || [ "$mode" = vitaonly ] || { [ "$mode" = fjoin ] && [ "${FJ_TARGET:-}" = forgegame ]; } || { [ "$mode" = fedge ] && [ "${FJ_EDGE:-full}" = full ]; } ||
+	[ "$mode" = onlinebrowser ] || [ "$mode" = onlinebrowserded ] || [ "$mode" = onlinebrowsertab ]; } &&
 	side join2 10.10.3 192.168.3
 { [ "$mode" = splitscreen ] || [ "$mode" = vitapc ] || [ "$mode" = partyfollow ]; } && side join3 10.10.4 192.168.4
 # (lobbytls: the broker's TLS port too, with a certificate from an
@@ -1478,7 +1535,7 @@ code|lobby|lobbytls|lobbypw|relay|latency|infection|infectionold)
 		fi
 	fi
 	;;
-menus|menuspw)
+menus|menuspw|menusjoinpress)
 	password=${HALO_TEST_LOBBY_PASSWORD:-hunter2}
 	menus_data=${HALO_TEST_DATA_MENUS:-$root/../triage/menus/data}
 	extra="HALO_NET_HOST_PUBLIC=true"
@@ -1496,6 +1553,11 @@ menus|menuspw)
 	pad="wait:150:3000 down a wait:150:2000 a wait:150:2000 a wait:150:2000 a wait:150:2000 a"
 	pad="$pad wait:150:${HALO_TEST_MENUS_LIST_WAIT:-12000} a"
 	[ "$mode" = menuspw ] && pad="$pad wait:150:3000 a wait:150:1500 down a"
+	# (menusjoinpress: Cross again at once, and again a second on - the press that answered the
+	# Vita's large PC game question reached the game after its box closed (Neff, RC6): the
+	# System Link list opened for the join, still empty, took it as its own A, hosted this
+	# machine's game and published it; nothing may be hosted while the join goes on)
+	[ "$mode" = menusjoinpress ] && pad="$pad wait:150:250 a wait:150:1000 a wait:150:1000 a"
 	HALO_TEST_DATA_JOINER=$menus_data run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" \
 		HALO_NET_ONLINE=true HALO_NETWORK_TEST=watch HALO_UI_LOG=1 HALO_TEST_INPUT=bot:2 "HALO_TEST_PAD=$pad" \
 		"HALO_TEST_TEXT_INPUT=$password"; join_pid=$last_pid
@@ -1510,6 +1572,13 @@ menus|menuspw)
 	grep -aq "menus: joining the public game VitaHost" "$jl" || fail "the joiner did not join the host's game from the browser"
 	grep -aq "menus: the public game's invite handed on; the System Link list next (the profile chosen)" "$jl" ||
 		fail "the profile was asked again after the browser"
+	if [ "$mode" = menusjoinpress ]; then
+		grep -aE "system link: (hosting|looking)|Internet play: (hosting|the game is public)|menus: not hosting" "$jl" | head -8
+		grep -aqE "system link: hosting|Internet play: hosting" "$jl" &&
+			fail "a press on the System Link list during the browser's join hosted the joiner's own game"
+		grep -aq "Internet play: the game is public" "$jl" &&
+			fail "the joiner published a listing of a game of its own while joining"
+	fi
 	if [ "$mode" = menuspw ]; then
 		grep -aq "ui: screen pc.join.password.screen" "$jl" || fail "the password screen did not open"
 		grep -aq "menus: joining the public game VitaHost with its password" "$jl" || fail "the password was not given"
@@ -1560,6 +1629,72 @@ browserscroll)
 	two=$(grep -a "network test: tick" "$jl" | grep -a "| playing" | grep -aEc "player [0-9]+:.* player [0-9]+:")
 	echo "joiner's seconds with two players playing: $two"
 	[ "$two" -ge 30 ] || fail "the joiner played the host's game for $two s with two players (30 wanted)"
+	;;
+onlinebrowser|onlinebrowserded|onlinebrowsertab)
+	menus_data=${HALO_TEST_DATA_MENUS:-$root/../triage/menus/data}
+	if [ $mode = onlinebrowserded ]; then
+		server=${HALO_TEST_SERVER:-$root/build/linux/halo-server}
+		[ -x "$server" ] || { echo "$mode needs the dedicated server (ninja linux-server, HALO_TEST_SERVER)"; exit 2; }
+		in_ns "$host_router" iptables -t nat -A PREROUTING -i w_host -p udp --dport 2302 -j DNAT --to-destination 192.168.1.2:2302
+		mkdir -p "$out/server/data"
+		printf '%s\n' 'sv_name "Netns Browser"' 'sv_maxplayers 8' 'sv_public 1' 'sv_mapcycle_add bloodgulch slayer' \
+			'sv_timelimit 5' 'sv_start_delay 5' 'sv_postgame 5' 'sv_port 2302' > "$out/server/data/init.txt"
+		ln -sfn "$(cd "$data" && pwd)/maps" "$out/server/data/maps"
+		(cd "$out/server" && exec nsenter -t "$host_machine" -n env HALO_EXIT_AFTER="$seconds" HALO_UPDATE_AUTO=false \
+			HALO_NET_ALLOW_UPNP=false HALO_NET_BROKERS=198.51.100.1:1883 HALO_NET_STUN=198.51.100.1:3478 \
+			HALO_NET_RELAYS=198.51.100.1:47320 ${HALO_TEST_SERVER_ENV:-} \
+			taskset -c "$cpu_a" timeout -k 5 $((seconds + 60)) "$server" -path "$out/server/data" \
+			< /dev/null > "$out/server/run.log" 2>&1) &
+		pids="$pids $!"; host_pid=$!
+		for i in $(seq 1 90); do
+			code=$(sed -n 's/.*Vitas join with the code \([A-Z0-9]\{4\}-[A-Z0-9]\{4\}\).*/\1/p' "$out/server/run.log" 2>/dev/null | tail -1)
+			[ -n "$code" ] && break
+			sleep 1
+		done
+	else
+	run_copy host "$host_machine" "$vita" "$cpu_a" $host_env HALO_NETWORK_TEST_START=${HALO_TEST_MENUS_START:-90} \
+		HALO_NET_LOBBY_NAME=VitaHost HALO_NET_HOST_PUBLIC=true; host_pid=$last_pid
+	code=$(wait_code)
+	fi
+	[ -n "$code" ] || { fail "the host never showed a code"; tail -20 "$out/host/run.log" "$out/server/run.log" 2>/dev/null; exit 1; }
+	echo "host's code: $code"
+	# (a player in the game before the browser's joiner: HALO_TEST_OB_PLAYER=1, onlinebrowserded's
+	# default - Neff's join failed only on a game with players in it)
+	ob_player=${HALO_TEST_OB_PLAYER:-0}
+	[ $mode = onlinebrowserded ] && ob_player=${HALO_TEST_OB_PLAYER:-1}
+	if [ "$ob_player" = 1 ]; then
+		run_copy joiner2 "$join2_machine" "$vita" "$cpu_c" HALO_NET_ONLINE=true HALO_NETWORK_TEST=join-code:$code \
+			HALO_TEST_INPUT=bot:3 HALO_NET_LOBBY_NAME=Second
+		sleep ${HALO_TEST_OB_PLAYER_WAIT:-30}
+	fi
+	# (the title screen: A; the main menu's SERVER BROWSER: A - the profile chosen before, the
+	# games browser at once -; a while for the listing, A on the game's row, then Cross again
+	# at once and a second on, as a player pressing on while the host is reached: nothing hosted)
+	pad=${HALO_TEST_OB_PAD:-"wait:150:3000 a wait:150:4000 a wait:150:${HALO_TEST_MENUS_LIST_WAIT:-10000} a wait:150:250 a wait:150:1000 a"}
+	# (onlinebrowsertab: R three times - SYSTEM LINK, AD HOC, ONLINE again -, a while for the
+	# listing, and A once: the first press must join; as the Vita runs it,
+	# the Vita's picture, the menus' live backdrop with it - its objects in the ticks)
+	ob_env=
+	[ $mode = onlinebrowsertab ] && pad=${HALO_TEST_OB_PAD:-"wait:150:3000 a wait:150:4000 a wait:150:6000 rt wait:150:3000 rt wait:150:3000 rt wait:150:12000 a"} &&
+		ob_env="HALO_GL_VITA_DISPLAY=1 HALO_TEST_PLATFORM=vita HALO_RENDER_SCALE=1"
+	HALO_TEST_DATA_JOINER=$menus_data run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" \
+		HALO_NET_ONLINE=true HALO_NETWORK_TEST=watch HALO_UI_LOG=1 HALO_MENU_STYLE=online HALO_TEST_INPUT=bot:2 \
+		"HALO_TEST_PAD=$pad" $ob_env; join_pid=$last_pid
+	wait $join_pid 2>/dev/null
+	jl=$out/joiner/run.log
+	echo "--- joiner"; grep -aE "ui: screen|menus: (joining|the public|the games browser|not hosting)|system link: (hosting|joining|in |the joined)|Internet play: (joining|connected to host|hosting|the game is public)" "$jl" | head -30
+	grep -aq "ui: screen pc.online.lan.screen" "$jl" || fail "the ElDewrito menus' server browser did not open"
+	name=VitaHost
+	[ $mode = onlinebrowserded ] && name="Netns Browser"
+	grep -aq "menus: joining the public game $name" "$jl" || fail "A on the game's row did not join it"
+	grep -aq "menus: the games browser joins the joined host's game" "$jl" ||
+		fail "the game was not joined from the games browser once its host was reached"
+	grep -aqE "system link: hosting|Internet play: hosting" "$jl" && fail "the joiner hosted a game of its own while joining"
+	grep -aq "Internet play: the game is public" "$jl" && fail "the joiner published a listing of a game of its own"
+	grep -aq "system link: in a network game" "$jl" || fail "the joiner did not get into the game"
+	two=$(grep -a "network test: tick" "$jl" | grep -a "| playing" | grep -aEc "player [0-9]+:.* player [0-9]+:")
+	echo "joiner's seconds with two players or more playing: $two"
+	[ "$two" -ge 20 ] || fail "the joiner played the game for $two s with others (20 wanted)"
 	;;
 menushost|pickjoin)
 	menus_data=${HALO_TEST_DATA_MENUS:-$root/../triage/menus/data}
@@ -3251,6 +3386,51 @@ h3liveinvite)
 	grep -aq "ui: screen pc.h3.mppause.end_screen" "$hl" || fail "the host's END GAME did not ask"
 	grep -aq "menus: the host's game closed: said for online play" "$jl" ||
 		fail "the joiner was not told the online game closed (its network named)"
+	;;
+h3livebots)
+	menus_data=${HALO_TEST_DATA_MENUS:-$root/../triage/menus/data}
+	if [ ! -r "$menus_data/maps/bitmaps.map" ] || [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
+		echo "SKIP: no Halo PC files in $menus_data/maps (HALO_TEST_DATA_MENUS) or no HALO_TEST_PROFILE"; exit 0
+	fi
+	# (RC6, Cass: a host alone with its Bots online, Infection: "Ready: Cross starts the game" and
+	# nothing - the game's lobby waited for players before the countdown. The host - its profile,
+	# Menu style Halo 3 - opens MULTIPLAYER, NETWORK up to ONLINE: live once the broker is reached,
+	# the bots in; infection: GAME (down, A), the right trigger three times (the picker's last,
+	# Infection), A; START GAME (down two, A); slayer: START GAME (down three, A): the game's lobby;
+	# Cross: the countdown, the game started)
+	livebots_game=${HALO_TEST_LIVEBOTS_GAME:-infection}
+	mkdir -p "$out/host/save/u/UDATA/869079979327"
+	cp "$HALO_TEST_PROFILE" "$out/host/save/u/UDATA/869079979327/blam.sav"
+	[ -r "$(dirname "$HALO_TEST_PROFILE")/SaveMeta.xbx" ] &&
+		cp "$(dirname "$HALO_TEST_PROFILE")/SaveMeta.xbx" "$out/host/save/u/UDATA/869079979327/"
+	d="down:150:500"
+	livebots_pad="wait:150:3000 down:150:700 a wait:150:3000 a wait:150:2500 up:150:600 a wait:150:20000"
+	if [ "$livebots_game" = infection ]; then
+		livebots_pad="$livebots_pad $d a wait:150:2500 rt:150:500 rt:150:500 rt:150:500 a wait:150:4000 $d $d a"
+	else
+		livebots_pad="$livebots_pad $d $d $d a"
+	fi
+	# (the game's lobby: a while for the bots - START GAME on a lobby not hosted yet hosts it now,
+	# its bots coming in after -, then Cross, "Ready: Cross starts the game")
+	livebots_pad="$livebots_pad wait:150:12000 a wait:150:$((seconds * 1000))"
+	HALO_TEST_DATA_HOST=$menus_data run_copy host "$host_machine" "$vita" "$cpu_a" HALO_NET_ONLINE=false \
+		HALO_NETWORK_TEST=watch HALO_UI_LOG=1 HALO_MENU_STYLE=halo3 HALO_TEST_INPUT=bot:1 HALO_NET_HOST_PUBLIC=false \
+		HALO_NET_LOBBY_NAME=Alpha HALO_BOTS_ONLINE=full "HALO_TEST_PAD=$livebots_pad"; host_pid=$last_pid
+	wait $host_pid 2>/dev/null
+	hl=$out/host/run.log
+	echo "--- host ($livebots_game)"
+	grep -aE "menus: h3 (live lobby|mp: game type)|server: bots: a bot joined|menus: h3 pregame: " "$hl" | tail -10 | cut -c1-220
+	# (a render's "assertion skipped (torn read?)" is the threaded render's, as the other tests take it)
+	grep -av "render assertion skipped" "$hl" | grep -aqiE "assert|exception|halt_and_catch_fire|segmentation" &&
+		fail "the host: an assertion, exception or crash"
+	grep -aq "menus: h3 live lobby: open on ONLINE" "$hl" || fail "the host's lobby did not open live on ONLINE"
+	grep -aq "server: bots: a bot joined" "$hl" || fail "no bot joined the host's lobby"
+	[ "$livebots_game" = infection ] && { grep -aq "menus: h3 mp: game type Infection" "$hl" || fail "GAME was not set to Infection"; }
+	grep -aq "menus: h3 live lobby: START GAME: the game's lobby" "$hl" || fail "START GAME did not open the game's lobby"
+	grep -aq "menus: h3 pregame: Ready: " "$hl" || fail "the game's lobby was never ready for the host to start"
+	grep -aq "menus: h3 pregame: Starting (the countdown)" "$hl" || fail "neither START GAME nor Cross began the countdown"
+	grep -aq "all machines have successfully loaded" "$out/host/data/debug.txt" ||
+		fail "the host alone with its bots did not start the game"
 	;;
 h3liveprivate)
 	menus_data=${HALO_TEST_DATA_MENUS:-$root/../triage/menus/data}
@@ -5921,6 +6101,167 @@ friends|friendsdecline|friendsblock|friendsinvite|friendsoffline|friendsforged|f
 		[ "$two" -ge 20 ] || fail "the joiner played the host's game for $two s with two players (20 wanted)"
 	fi
 	;;
+fsbrowse|fsbrowseui|fsbrowsecp|fssend|fsrefuse|fsbad)
+	# (File Share with friends: Alpha the host's copy, at the menus, its map variants
+	# forge_files_test's and a game type of its own; Bravo its friend)
+	hc=$out/host.code jc=$out/joiner.code j2c=$out/joiner2.code hk=$out/host.key
+	if ! ${CC:-cc} -O1 -D_GNU_SOURCE -I"$root/port/linux/game" -o "$out/forge_files_test" "$here/forge_files_test.c" \
+		"$root/port/linux/game/forge_files.c" > "$out/forge_files_test.log" 2>&1; then
+		fail "forge_files_test does not build"
+		exit 1
+	fi
+	mkdir -p "$out/host/save/forge/bloodgulch"
+	"$out/forge_files_test" --write "$out/host/save/forge/bloodgulch" > /dev/null
+	host_friends="code-file=$hc,add-file=$jc" join_friends="code-file=$jc,accept"
+	host_files="share-all,make-gametype=Swords,key-file=$hk" join_files=
+	host_more= join_more=HALO_TEST_FILESHARE_ANSWER=accept
+	join_pad="wait:150:$((seconds * 1000))"
+	case $mode in
+	fsbrowse) join_files="browse-at=35,download=all" ;;
+	fsbrowseui)
+		# (FRIENDS: the main menu's seventh row; the host the first entry after the screen's
+		# five rows of its own; Triangle's options: INVITE TO PARTY, REMOVE FRIEND, BLOCK, FILE SHARE)
+		d="down:150:500"
+		# (the Halo 3 menus with the Halo PC files, as the other h3 modes play them)
+		export HALO_TEST_DATA_JOINER=${HALO_TEST_DATA_MENUS:-$root/../triage/menus/data}
+		join_more="$join_more HALO_MENU_STYLE=halo3 HALO_UI_LOG=1 HALO_SCREENSHOT_DIR=$out/joiner/shots"
+		mkdir -p "$out/joiner/shots"
+		join_pad="wait:150:45000 @pre:0:300 $d $d $d $d $d $d a:150:4000 $d $d $d $d $d @00-friends:0:300 y:150:2500 @01-options:0:300"
+		join_pad="$join_pad $d $d $d $d a:150:6000 @02-fileshare:0:300 a:150:2500 @03-download:0:300 a:150:9000 @04-after:0:300"
+		join_pad="$join_pad wait:150:$((seconds * 1000))" ;;
+	fsbrowsecp)
+		# (Classic+: FRIENDS the main menu's fifth row, the host after FRIENDS' five rows of
+		# its own; Triangle's options as fsbrowseui's; back to the main menu, FILE SHARE the
+		# sixth row, Start on the file saved, SEND TO A FRIEND the question's second row)
+		d="down:150:500"
+		export HALO_TEST_DATA_JOINER=${HALO_TEST_DATA_MENUS:-$root/../triage/menus/data}
+		join_more="$join_more HALO_UI_LOG=1 HALO_GL_VITA_DISPLAY=1 HALO_RENDER_SCALE=1 HALO_SCREENSHOT_DIR=$out/joiner/shots HALO_SCREENSHOT_EVERY=100000"
+		mkdir -p "$out/joiner/shots"
+		join_pad="wait:150:45000 $d $d $d $d a:150:4000 $d $d $d $d $d @00-friends:0:300 y:150:2500 @01-options:0:300"
+		join_pad="$join_pad $d $d $d $d a:150:6000 @02-friend-fileshare:0:300 down:150:800 @02b-friend-row2:0:300 down:150:800 @02c-friend-row3:0:300"
+		join_pad="$join_pad up:150:500 up:150:500 a:150:2500 @03-download:0:300 a:150:9000 @04-after:0:300"
+		join_pad="$join_pad b:150:2500 @05-back1:0:300 b:150:2500 @06-back2:0:300 b:150:2500 @07-back3:0:300"
+		join_pad="$join_pad ${HALO_TEST_FSCP_TO_FILESHARE:-down:150:800} a:150:4000 @08-fileshare:0:300 start:150:3000 @09-sharing:0:300"
+		join_pad="$join_pad $d a:150:4000 @10-send:0:300 b:150:2500 @11-after-send:0:300"
+		join_pad="$join_pad wait:150:$((seconds * 1000))" ;;
+	fssend) host_files="$host_files,send-at=35,send-at=60:game" ;;
+	fsrefuse)
+		# (Alpha blocks every request it hears: Charlie's)
+		host_friends="$host_friends,block,appear-offline-at=${HALO_TEST_OFFLINE_AT:-95}"
+		host_files="$host_files,sharing-off-at=60,send-at=115"
+		join_files="browse-at=35:75:120" ;;
+	fsbad) host_files="$host_files,bad=40:oversize,corrupt,send-at=55,bad=85:forged,bad=95:sender" ;;
+	esac
+	run_copy host "$host_machine" "$vita" "$cpu_a" HALO_NET_ONLINE=true HALO_NETWORK_TEST=watch HALO_NET_LOBBY_NAME=Alpha \
+		HALO_NET_PLAYER_NAME=Alpha "HALO_TEST_FRIENDS=$host_friends" "HALO_TEST_FILESHARE=$host_files" \
+		"HALO_TEST_PAD=wait:150:$((seconds * 1000))" $host_more ${HALO_TEST_HOST_ENV:-}; host_pid=$last_pid
+	run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=true HALO_NETWORK_TEST=watch \
+		HALO_NET_LOBBY_NAME=Bravo HALO_NET_PLAYER_NAME=Bravo "HALO_TEST_FRIENDS=$join_friends" "HALO_TEST_FILESHARE=$join_files" \
+		"HALO_TEST_PAD=$join_pad" $join_more; join_pid=$last_pid
+	join2_pid=
+	if [ $mode = fsrefuse ]; then
+		run_copy joiner2 "$join2_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_c" HALO_NET_ONLINE=true \
+			HALO_NETWORK_TEST=watch HALO_NET_LOBBY_NAME=Charlie HALO_NET_PLAYER_NAME=Charlie \
+			"HALO_TEST_FRIENDS=code-file=$j2c,add-file=$hc" "HALO_TEST_FILESHARE=stranger-ask=50:$hk" \
+			"HALO_TEST_PAD=wait:150:$((seconds * 1000))"; join2_pid=$last_pid
+	fi
+	wait $join_pid $host_pid $join2_pid 2>/dev/null
+	hl=$out/host/run.log jl=$out/joiner/run.log
+	for side in host joiner $([ $mode = fsrefuse ] && echo joiner2); do
+		echo "--- $side"; grep -a "fileshare:" "$out/$side/run.log" | head -30
+	done
+	grep -aq "friends: .* accepted the friend request; now friends" "$hl" || fail "Alpha and Bravo did not become friends"
+	grep -aq "fileshare: test: game type \"Swords\" made" "$hl" || fail "the host did not make its game type"
+	grep -aq "fileshare: test: [0-9]* files marked shared" "$hl" || fail "the host marked nothing shared"
+	grep -aqE "fileshare: this machine's list: [0-9]+ files, [1-9][0-9]* of them shared" "$hl" ||
+		fail "the host's list held no shared file"
+	# (the broker: nothing of a file's name or title; no friends' message retained)
+	grep -aqE "Sample Gulch|Missing Tag|Swords|good\.hmv" "$out/broker.log" && fail "the broker's log shows a file's name"
+	grep -a "retained" "$out/broker.log" | grep -aq "/f1/" && fail "the broker kept a friends' message"
+	case $mode in
+	fsbrowse)
+		grep -aq "fileshare: test: Alpha shares map variant \"Sample Gulch\" (bloodgulch," "$jl" ||
+			fail "Bravo did not see Alpha's Sample Gulch"
+		grep -aq "fileshare: test: Alpha shares game variant \"Swords\"" "$jl" || fail "Bravo did not see Alpha's game variant"
+		grep -aq "fileshare: test: Alpha shares .*\"Damaged\"" "$jl" && fail "a damaged file was listed"
+		grep -aq "fileshare: test: Alpha shares .*\"Wrong Map\"" "$jl" && fail "a file of another map's folder was listed"
+		n=$(grep -ac "fileshare: .* passed the validator: saved as bloodgulch/r[0-9a-f]\{8\}\.hmv" "$jl")
+		echo "map variants Bravo saved: $n"
+		[ "$n" -ge 2 ] || fail "Bravo saved $n map variants (2 wanted: Sample Gulch, Missing Tag)"
+		grep -aq "fileshare: game variant from Alpha passed the checks: saved as \"Swords\"" "$jl" ||
+			fail "Bravo did not save the game variant"
+		ls "$out/joiner/save/forge/bloodgulch/"r*.hmv > /dev/null 2>&1 || fail "no received map variant in Bravo's Forge folder"
+		ls "$out/joiner/save/forge/bloodgulch/" 2>/dev/null | grep -q "good.hmv" && fail "a file was saved under the sender's name"
+		for f in "$out"/joiner/save/forge/bloodgulch/r*.hmv; do
+			[ -f "$f" ] || continue
+			"$out/forge_files_test" --dump "$f" > /dev/null 2>&1 || fail "a saved map variant does not pass the validator: $f"
+		done
+		grep -aq "fileshare: Bravo saved \"Sample Gulch\"" "$hl" || fail "Alpha was not told Bravo saved Sample Gulch"
+		;;
+	fsbrowseui)
+		grep -aq "menus: fileshare friends: h3/fileshare/friend/screen opens" "$jl" || fail "FILE SHARE did not open the friend's"
+		grep -aq "menus: fileshare friends: Alpha: state 2, [1-9]" "$jl" || fail "the friend's File Share listed nothing"
+		grep -aq "fileshare: .* passed the validator: saved as bloodgulch/r[0-9a-f]\{8\}\.hmv" "$jl" ||
+			fail "the file chosen in the menus was not saved"
+		;;
+	fsbrowsecp)
+		grep -aq "menus: fileshare friends: h3/fileshare/friend/screen opens" "$jl" || fail "FILE SHARE did not open the friend's"
+		grep -aq "menus: fileshare friends: Alpha: state 2, [1-9]" "$jl" || fail "the friend's File Share listed nothing"
+		grep -aq "fileshare: .* passed the validator: saved as bloodgulch/r[0-9a-f]\{8\}\.hmv" "$jl" ||
+			fail "the file chosen in the menus was not saved"
+		grep -aq "menus: fileshare friends: send \".*\": [1-9][0-9]* friends online" "$jl" ||
+			fail "SEND TO A FRIEND did not open with the host online"
+		echo "shots: $(ls "$out/joiner/shots" | tr '\n' ' ')"
+		;;
+	fssend)
+		grep -aq "fileshare: Alpha offered you \".*\" (the test answers)" "$jl" || fail "Bravo was not asked"
+		grep -aq "fileshare: .*passed the validator: saved as bloodgulch/r[0-9a-f]\{8\}\.hmv" "$jl" ||
+			fail "Bravo did not save the map variant sent"
+		grep -aq "fileshare: game variant from Alpha passed the checks: saved as \"Swords\"" "$jl" ||
+			fail "Bravo did not save the game variant sent"
+		[ "$(grep -ac "fileshare: Bravo saved \"" "$hl")" -ge 2 ] || fail "Alpha was not told Bravo saved both"
+		# (nothing pulled before the answer: the first chunk after the question)
+		awk '/fileshare: Alpha offered you / { asked = 1 } /arrived whole/ && !asked { exit 1 } END { exit !asked }' "$jl" ||
+			fail "a file arrived before its question"
+		;;
+	fsrefuse)
+		grep -aq "fileshare: Alpha's File Share: [1-9]" "$jl" || fail "Bravo's first browse listed nothing"
+		grep -aq "fileshare: Alpha's File Share: not sharing" "$jl" || fail "Bravo was not told Alpha is not sharing"
+		grep -aq "fileshare: test: browsing Alpha: Your friend is offline" "$jl" ||
+			grep -aq "fileshare: test: no friend online to browse" "$jl" ||
+			fail "Bravo asked Alpha while Alpha appeared offline"
+		grep -aq "fileshare: test: sending .*: You're appearing offline\|fileshare: test: no friend online to send to" "$hl" ||
+			fail "the host's send while appearing offline was not refused"
+		grep -aq "friends: blocked " "$hl" || fail "Alpha did not block Charlie"
+		grep -aq "fileshare: test: an ask sent, sealed and signed, to a key that is not a friend's: queued" \
+			"$out/joiner2/run.log" || fail "Charlie sent no ask"
+		grep -a "fileshare: .*\(browsed\|asked for\|is downloading\) this machine's File Share" "$hl" | grep -aqv "Bravo" &&
+			fail "Alpha answered a blocked player's ask"
+		grep -aq "fileshare: Alpha's File Share" "$out/joiner2/run.log" && fail "Charlie heard Alpha's File Share"
+		forged=$(grep -a "friends: dropped: " "$hl" | sed 's/.* replayed, \([0-9]*\) forged.*/\1/' | awk '{ s += $1 } END { print s + 0 }')
+		echo "Alpha dropped $forged messages no key of a friend opened (Charlie's ask among them)"
+		[ "$forged" -ge 1 ] || fail "Alpha did not drop Charlie's ask unopened"
+		;;
+	fsbad)
+		grep -aq "fileshare: refused Alpha's offer of \"Bad oversize\": a map variant of 70000 bytes" "$jl" ||
+			fail "the oversized offer was not refused"
+		grep -aq "fileshare: Alpha offered you \"Bad" "$jl" && fail "a bad offer was asked of the player"
+		grep -aq "fileshare: test: the file sent damaged" "$hl" || fail "the host did not send the damaged file"
+		grep -aq "refused by the validator: " "$jl" || fail "the damaged map variant was not refused by the validator"
+		grep -aq "passed the validator: saved" "$jl" && fail "a damaged map variant was saved"
+		ls "$out/joiner/save/forge/bloodgulch/"*.hmv > /dev/null 2>&1 && fail "something was written to Bravo's Forge folder"
+		grep -aq "fileshare: Bravo's game refused \"" "$hl" || fail "Alpha was not told its file was refused"
+		grep -aq "fileshare: dropped a message from Alpha whose signature is not theirs" "$jl" ||
+			fail "the offer signed by another key was not dropped"
+		forged=$(grep -a "friends: dropped: " "$jl" | sed 's/.* replayed, \([0-9]*\) forged.*/\1/' | awk '{ s += $1 } END { print s + 0 }')
+		echo "Bravo dropped $forged forged messages"
+		[ "$forged" -ge 2 ] || fail "Bravo dropped $forged forged messages (2 wanted)"
+		;;
+	esac
+	if grep -aiE "segmentation|fatal signal|assertion|ASSERT" "$out"/*/run.log | grep -av "assertions" | head -3 | grep -q .; then
+		fail "a copy crashed or asserted"
+	fi
+	;;
 friendsbackup)
 	# (Alpha and Bravo friends; Bravo's backup, then Bravo gone; Charlie restores it)
 	hc=$out/host.code jc=$out/joiner.code j2c=$out/joiner2.code
@@ -6487,7 +6828,7 @@ friendsplayers|friendsplayersoff|friendsplayersnone)
 	echo "joiner's seconds with two players playing: $two"
 	[ "$two" -ge 20 ] || fail "the joiner played the host's game for $two s with two players (20 wanted)"
 	;;
-forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forgeonline|h3forgeslow|h3forgeskip|h3variant|friendforge|partyforge|friendmp|fjoin|fedge)
+forge|forge3|forgemp|forgeold|forgeleave|forgetele|forgetouch|forgeold112|forgeold111|forgelate112|forgeflagwarn|forgephase|forgerider|h3forge|h3forgeadhoc|forgepanel|h3forgeonline|h3forgeslow|h3forgeskip|h3variant|friendforge|partyforge|friendmp|fjoin|fedge|forgeitems|forgespawnpad|forgedeleteall|forgedeleteallold)
 	# network Forge (port/linux/game/forge_net.inc), on the host's LAN (system
 	# link): the host hosts a Forge game of Blood Gulch (the network test's
 	# host:bloodgulch:forge), the joiners join it by the System Link search;
@@ -6511,7 +6852,7 @@ forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forge
 	forge_case
 	;;
 *)
-	echo "usage: $0 code|infection|infectionold|relay|latency|lobby|lobbypw|lobbyflap|lobbydns|menus|menuspw|browserscroll|menushost|pickjoin|h2menuhost|h2quickmatch|h2codekeys|h2optimatch|h2latestart|h2hostile|h2blockers|lan|pc|pchost|adhoc|many|solo|coop|coopstarts|coopmenu|h3coopmenu|h3lan|h3adhoc|h3mppause|carnage|carnageold|h3scoreboard|h3live|h3liveleave|h3liveagain|h3liveonline|h3liveinvite|h3liveprivate|h3online|h3onlinelan|h3pickjoin|netswitch|coopmenuonline|busyport|dedicated|dedicatedpc|dedicatedban|dedicatedfill|dedicatedbots|dedicatedcompat|partyserver|hostbots|dedicatedcoop|fullcache|badmap|dedicatedmulti|scoreboard|dedicatedfullcache|dedicatedreload|splitscreen|pings|pingsmixed|unjoinable|mapmid|mapmidmixed|swat|swatmixed|friends|friendsdecline|friendsblock|friendsinvite|friendsoffline|friendsforged|friendsplayers|friendsplayersoff|friendsplayersnone|friendsbackup|party|partyfollow|chat|friendsprivate|friendsprivatepw|forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forgeonline|h3forgeslow|h3forgeskip|h3variant|vitapc|vitaonly|hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzjoin|hostfuzzh2|friendforge|partyforge|friendmp|fjoin|partyleave|friendsremove|fedge|presence|presence2b" >&2
+	echo "usage: $0 code|infection|infectionold|relay|latency|lobby|lobbypw|lobbyflap|lobbydns|menus|menuspw|menusjoinpress|onlinebrowser|onlinebrowserded|onlinebrowsertab|browserscroll|menushost|pickjoin|h2menuhost|h2quickmatch|h2codekeys|h2optimatch|h2latestart|h2hostile|h2blockers|lan|pc|pchost|adhoc|many|solo|coop|coopstarts|coopmenu|h3coopmenu|h3lan|h3adhoc|h3mppause|carnage|carnageold|h3scoreboard|h3live|h3liveleave|h3liveagain|h3liveonline|h3liveinvite|h3livebots|h3liveprivate|h3online|h3onlinelan|h3pickjoin|netswitch|coopmenuonline|busyport|dedicated|dedicatedpc|dedicatedban|dedicatedfill|dedicatedbots|dedicatedcompat|partyserver|hostbots|dedicatedcoop|fullcache|badmap|dedicatedmulti|scoreboard|dedicatedfullcache|dedicatedreload|splitscreen|pings|pingsmixed|unjoinable|mapmid|mapmidmixed|swat|swatmixed|friends|friendsdecline|friendsblock|friendsinvite|friendsoffline|friendsforged|friendsplayers|friendsplayersoff|friendsplayersnone|friendsbackup|party|partyfollow|chat|friendsprivate|friendsprivatepw|forge|forge3|forgemp|forgeold|forgeleave|forgetele|forgeold112|forgeold111|forgelate112|h3forge|h3forgeadhoc|forgepanel|h3forgeonline|h3forgeslow|h3forgeskip|h3variant|vitapc|vitaonly|hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzjoin|hostfuzzh2|friendforge|partyforge|friendmp|fjoin|partyleave|friendsremove|fedge|presence|presence2b|fsbrowse|fsbrowseui|fsbrowsecp|fssend|fsrefuse|fsbad|forgeflagwarn|forgephase|forgerider|forgeitems|forgespawnpad|forgedeleteall|forgedeleteallold" >&2
 	exit 2
 	;;
 esac

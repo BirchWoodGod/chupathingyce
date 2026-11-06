@@ -27,8 +27,27 @@ files.
 - **Without the window:** `python3 halo_ce_vita_installer.py --help` lists
   the same work as commands (see below).
 
-Put the VPK or the PC build's archive next to the tool and Setup finds it by
-itself.
+Setup downloads the VPK and the PC build from the project's releases and
+checks their signature. A file of yours (a VPK or an archive, next to the tool or
+not) is only used if you choose it, after a "not signature-checked" warning;
+nothing next to the tool is picked up by itself.
+
+### Where the game package comes from
+
+1.2.0's insider builds (owner, Nov 5 2026: "use the bundled one"): the insider
+zip carries the game's VPK (and a PC build when it has one) at its root, with
+`SHA256SUMS.txt`, and Setup in `halo2-helper/setup/`. Setup uses that package
+when the list names Setup itself with Setup's own bytes (so the list is this
+zip's, not one lying around) and the package's bytes match the list; it starts
+with "Download the game package" unticked and checks the bytes again just
+before it sends or installs them. Anything else is as above: the signed
+download, or a file you choose after the warning. The list is the zip's
+checksum, not a signature: it shows the package is the one packed with this
+Setup.
+
+**For the public 1.2.0 release:** set `BUNDLED_PACKAGES = False` at the top of
+`halo_ce_vita_installer.py` (next to `VERSION`), so Setup takes the signed
+download from the releases alone again.
 
 ## The wizard
 
@@ -53,8 +72,9 @@ right. Cancel asks first.
    - **PC:** the install folder (`%LOCALAPPDATA%\Programs\Halo CE`,
      `~/.local/share/halo-ce` on Linux: no admin needed), with **Browse**, the
      space needed and free, and check boxes for a desktop shortcut and a Start
-     menu entry. If no PC build is next to the tool, you choose its archive
-     here.
+     menu entry. Setup downloads the PC build; untick **Download the PC build**
+     to choose an archive of your own, after a warning that it is not
+     signature-checked.
 6. **Ready to Install.** A plain list of your choices, and the **Install**
    button.
 7. **Installing.** One progress bar with the current file, doing everything in
@@ -130,17 +150,28 @@ Like any installer, for the current user:
 - `halo-ce-install.json` in the folder: every file written and its size.
 
 Run Setup again and it offers **Repair** (it checks every file of that record
-and puts back what is missing or the wrong size: the PC build from its archive,
-the game files from the source you choose), **Uninstall**, or the whole wizard
+and puts back what is missing or the wrong size: the PC build by the signed
+download or an archive you choose, the game files from the source you choose), **Uninstall**, or the whole wizard
 again. Uninstall removes the files of the record and the shortcuts, and no
 other file: your saved games (`%APPDATA%\halo`, `~/.local/share/halo-linux`) and
 what the game wrote beside itself stay.
 
-Setup does not download the PC build. The release's signed manifest
-(`halo-update.txt`, what the Vita's updater checks) covers only the VPK; the PC
-archives are not signed (`tools/release/README.md`), so the tool could not
-verify a download. Get the archive from the releases page. It is read as
-untrusted all the same, and its SHA-256 is written to the log.
+Setup downloads the PC build from the newest release and checks it the way the game checks its updates: the signature of
+`halo-update-pc.txt` by the release key built into the tool, then the file's
+size and SHA-512 (`tools/release/README.md`, "The PC builds' manifest"). If
+anything does not match it stops, keeps nothing and installs nothing. An archive
+lying next to Setup is never picked up by itself (Setup is usually run from
+Downloads, where any site can drop a file). Untick **Download the PC build** to
+choose one you already have: Setup warns that it is not signature-checked and
+asks first, reads it as untrusted all the same, writes its SHA-256 to the log, and
+compares it with the signed list. If its SHA-512 is the release's, it counts as a
+checked download. **Launch Halo CE** on the last page starts only a build checked
+and unpacked by this run of an install, never a repair (the record is a file you
+can write, and repair compares sizes alone): an archive that does not match
+installs, and you start it from its shortcut. A checked build is not put beside
+programs it does not hold, in the folders it installs into: those of an earlier
+install go, and any other stops the install until they are moved away. The version of an unchecked archive is only its file's name: it is
+never taken as the version a signed download may not be older than.
 
 For a Vita, the files are gathered in a folder first (by default
 `Documents/Halo CE Vita files`, about 2.5 GB with everything), laid out as
@@ -248,7 +279,8 @@ Files page; on the command line, the commands below.
    line's `upload --replace` copies files already there again.
 5. **The VPK (Vita).** Download `halo-ce-vita-<version>-vita.vpk` from the
    [releases](https://github.com/BirchWoodGod/halo-ce-vita/releases/latest)
-   (a VPK next to the tool is picked up by itself). The tool copies it to
+   (Setup downloads and signature-checks it by itself; a VPK of your own is only
+   sent if you untick that and choose it). The tool copies it to
    `ux0:data/`. Then, on the Vita, leave FTP mode, open `ux0:data/` in
    VitaShell, press Cross on the VPK and confirm. The tool cannot install
    it: only VitaShell on the Vita can. Finish says so too.
@@ -284,9 +316,9 @@ python3 halo_ce_vita_installer.py [--out FOLDER] pc-files --folder FOLDER
 python3 halo_ce_vita_installer.py check-installer "any name.exe"
 python3 halo_ce_vita_installer.py [--out FOLDER] check
 python3 halo_ce_vita_installer.py [--out FOLDER] upload 192.168.1.20 [--replace]
-python3 halo_ce_vita_installer.py vpk 192.168.1.20 [halo.vpk]
+python3 halo_ce_vita_installer.py vpk 192.168.1.20 [your.vpk]   # no file: the signed download
 python3 halo_ce_vita_installer.py [--out FOLDER] pc-copy [BUILD FOLDER] [--replace]
-python3 halo_ce_vita_installer.py [--out FOLDER] pc-install [FOLDER] [--package ARCHIVE] [--desktop-shortcut] [--start-menu]
+python3 halo_ce_vita_installer.py [--out FOLDER] pc-install [FOLDER] [--package ARCHIVE | --download] [--desktop-shortcut] [--start-menu]
 python3 halo_ce_vita_installer.py pc-uninstall [FOLDER]
 python3 halo_ce_vita_installer.py --uninstall [FOLDER]
 python3 halo_ce_vita_installer.py selftest
@@ -324,7 +356,13 @@ it prints nothing; `selftest --report FILE` writes its results to a file.)
   this system's build must be in it, every name is checked as above, links,
   devices and doubled names are refused, sizes are bounded, and each file is
   checked (CRC, size) and moved into place only once it is whole. Only the
-  archive next to the tool or the one you chose is used. Nothing is downloaded.
+  checked download, or the archive you chose after the warning, is used.
+- The PC download goes over HTTPS to GitHub's hosts alone, redirects too. The
+  signature is checked before the list is read and the archive is asked for
+  only after that; its size and SHA-512 are then the signed ones or it is
+  thrown away. A list older than a verified install or than Setup is refused. No key
+  but the release key's public half is in the tool. Launch starts only such a
+  download.
 - The install's record is only a file in a folder the user can write:
   uninstall and repair take its paths through the same checks, inside the
   install folder, and remove shortcuts only by their exact names. Uninstall

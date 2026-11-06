@@ -461,6 +461,11 @@ static char const *const port_function_names[] =
 	"port h3 mods tab games", "port h3 mods tab mods", "port h3 mods tab next",
 	"port forge command", "port forge start command", "port forge command objective",
 	"port forge command prepare", "port command prepare cancel",
+	"port fileshare share ask", "port fileshare share option", "port fileshare send init", "port fileshare send act",
+	"port fileshare friend init", "port fileshare friend ask", "port fileshare friend download",
+	"port fileshare friend refresh", "port fileshare friend page up", "port fileshare friend page down",
+	"port forge magnets", "port forge nudge step",
+	"port forge group choose", "port forge delete group",
 };
 
 /* the port's game data functions (menu_functions.c), from
@@ -499,6 +504,8 @@ static char const *const port_game_data_input_names[] =
 	"port h3 extras", "port h3 xlist", "port h3 gopt",
 	"port online settings", "port h3 games", "port h3 gdetail",
 	"port command prepare",
+	"port fileshare share", "port fileshare send", "port fileshare friend", "port fileshare friend question",
+	"port forge groups", "port forge group question",
 };
 
 static struct
@@ -3055,6 +3062,16 @@ boolean menu_tags_bitmap_fits_widget(
 			return TRUE;
 	}
 	return FALSE;
+}
+
+static long menu_tags_online(long tag_index);
+
+/* the widget standing for a Halo 3 one in the Menu style chosen (the classic set's for Classic+,
+the online set's for Online), else the tag itself: what opens in its place */
+long menu_tags_stand_in(
+	long tag_index)
+{
+	return menu_tags_online(tag_index);
 }
 
 /* (Menu style Online) the online set's widget for a Halo 3 one, when it has

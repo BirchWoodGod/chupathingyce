@@ -455,21 +455,6 @@ def test_install_does_not_write_through_a_link(tmp_path):
     assert not os.listdir(str(elsewhere))
 
 
-def test_find_pc_packages_next_to_the_tool_only(tmp_path, monkeypatch):
-    here = tmp_path / "here"
-    here.mkdir()
-    monkeypatch.setattr(hcv, "_tool_folder", lambda: str(here))
-    monkeypatch.chdir(str(here))
-    downloads = tmp_path / "home" / "Downloads"
-    downloads.mkdir()
-    tar_release(downloads / "halo-ce-vita-9.9.9-pc-linux.tar.gz")  # (may be anyone's: not picked by itself)
-    assert hcv.find_pc_packages() == []
-    old = tar_release(here / "halo-ce-vita-1.1.2-pc-linux.tar.gz")
-    new = tar_release(here / "halo-ce-vita-1.1.10-pc-linux.tar.gz")
-    (here / "halo-ce-vita-1.1.2-pc-windows.zip").write_bytes(b"not for this system")
-    assert hcv.find_pc_packages() == [new, old]
-
-
 def test_default_install_folders(monkeypatch, tmp_path):
     assert hcv.default_install_folder() == os.path.join(str(tmp_path / "home"), ".local", "share", "halo-ce")
     monkeypatch.setattr(hcv.sys, "platform", "win32")
@@ -789,8 +774,8 @@ def test_command_line_pc_install_and_uninstall(tmp_path, capsys):
     assert hcv.main(["--out", str(out), "pc-uninstall", str(folder)]) == 0
     assert not folder.exists()
     assert hcv.main(["--out", str(out), "pc-uninstall"]) == 1
-    assert hcv.main(["--out", str(out), "pc-install", str(folder)]) == 1  # no package
-    assert "No PC build" in capsys.readouterr().out
+    assert hcv.main(["--out", str(out), "pc-install", str(folder), "--package", package, "--download"]) == 1
+    assert "not both" in capsys.readouterr().out
 
 
 def test_command_line_uninstall_window_needs_an_install(tmp_path, capsys):
@@ -877,6 +862,12 @@ def package_next_to_the_tool(tmp_path, monkeypatch):
     monkeypatch.setattr(hcv, "_tool_folder", lambda: str(here))
     monkeypatch.chdir(str(here))
     return tar_release(here / (RELEASE + ".tar.gz"))
+
+
+def choose_package(window, tmp_path):
+    """The user's own choice of that archive, in place of the download."""
+    window.download_build.set(False)
+    window.package.set(str(tmp_path / "tool" / (RELEASE + ".tar.gz")))
 
 
 def disc(tmp_path):
@@ -1032,6 +1023,7 @@ def test_destination_on_the_vita_needs_an_address(root, tmp_path, monkeypatch):
     assert window._host_port() == ("192.168.1.20", hcv.FTP_PORT)
     bad = tmp_path / "bad.vpk"
     bad.write_bytes(b"not a zip")
+    window.download_vpk_box.set(False)
     window.vpk.set(str(bad))
     window.next_button.invoke()
     assert "not a VPK" in errors[-1]
@@ -1085,10 +1077,12 @@ def test_destination_on_pc(root, tmp_path, monkeypatch):
     window = wizard(root, tmp_path)
     window.platform.set("pc")
     window.game_bytes = 1 << 30
+    window.download_build.set(False)  # (the download: test_pc_download.py)
     window.show("destination")
     root.update()
     assert window.install_folder.get() == hcv.default_install_folder()
-    assert list(checks(window)) == ["Create a desktop shortcut", "Create an applications menu entry"]
+    assert list(checks(window)) == ["Download the PC build", "Create a desktop shortcut",
+                                    "Create an applications menu entry"]
     assert window.desktop_shortcut.get() and window.start_menu.get()
     assert "Browse..." in buttons(window)
     assert window.space.get().startswith("Space needed: 1.0 GB") and "Space free: " in window.space.get()
@@ -1129,6 +1123,7 @@ def test_ready_is_a_plain_summary_with_an_install_button(root, tmp_path, monkeyp
     package_next_to_the_tool(tmp_path, monkeypatch)
     fake_steam(tmp_path, monkeypatch)
     window = wizard(root, tmp_path)
+    choose_package(window, tmp_path)
     to_game_files(window, root, "pc")
     advance(window, root, "destination", "status", "ready")
     assert window.next_button.cget("text") == "Install"
@@ -1149,10 +1144,10 @@ def test_automatic_on_pc_end_to_end(root, tmp_path, monkeypatch):
     mcc = fake_steam(tmp_path, monkeypatch)
     before = tree(mcc)
     window = wizard(root, tmp_path)
+    choose_package(window, tmp_path)
     window.install_folder.set(str(tmp_path / "Halo CE"))
     to_game_files(window, root, "pc")
     advance(window, root, "destination", "status", "ready")
-    assert not any(text.startswith("PC build (") for text in texts(window))
     window.next_button.invoke()
     root.update()
     assert window.page == "installing"
@@ -1164,7 +1159,9 @@ def test_automatic_on_pc_end_to_end(root, tmp_path, monkeypatch):
     wait_for_finish(window, root)
     assert not errors and window.outcome == "done"
     assert window.title_label.cget("text") == "Setup completed"
-    assert list(checks(window)) == ["Launch Halo CE"] and window.launch.get()
+    # (an archive of the player's: installed, never started by Setup. A checked download is:
+    # test_pc_download.py)
+    assert "Launch Halo CE" not in checks(window)
     assert window.next_button.cget("text") == "Finish"
     assert window.back_button.instate(["disabled"]) and window.cancel_button.instate(["disabled"])
     folder = tmp_path / "Halo CE"
@@ -1174,16 +1171,15 @@ def test_automatic_on_pc_end_to_end(root, tmp_path, monkeypatch):
     assert hcv.check_install(str(folder)) == ([], [])
     assert tree(mcc) == before  # only read
     assert not list((tmp_path / "out").glob("*")) if (tmp_path / "out").exists() else True  # no second copy
-    runs = []
-    monkeypatch.setattr(hcv, "launch_pc", runs.append)
+    monkeypatch.setattr(hcv, "launch_pc", lambda folder: pytest.fail("started"))
     window.next_button.invoke()
-    assert runs == [str(folder)]
 
 
 def test_launch_can_be_unticked(root, tmp_path, monkeypatch):
     window = wizard(root, tmp_path)
     window.platform.set("pc")
     window.outcome = "done"
+    window.launch_allowed = True
     window.show("finish")
     window.launch.set(False)
     monkeypatch.setattr(hcv, "launch_pc", lambda folder: pytest.fail("started"))
@@ -1194,6 +1190,7 @@ def test_manual_on_pc_end_to_end(root, tmp_path, monkeypatch):
     errors = complaints(monkeypatch)
     package_next_to_the_tool(tmp_path, monkeypatch)
     window = wizard(root, tmp_path)
+    choose_package(window, tmp_path)
     window.install_folder.set(str(tmp_path / "Halo CE"))
     to_game_files(window, root, "pc")
     assert not [text for text in checks(window) if "movies" in text]  # the PC build plays none
@@ -1230,9 +1227,12 @@ def test_vita_end_to_end(root, tmp_path, monkeypatch):
     to_game_files(window, root, "vita")
     advance(window, root, "destination")
     window.host.set("ftp://192.168.1.20:1337")
+    window.download_vpk_box.set(False)
     window.vpk.set(str(vpk))
     no_vita(monkeypatch)
+    monkeypatch.setattr(hcv, "match_signed_vpk", lambda path, log=print: False)
     advance(window, root, "status", "ready")
+    assert "(not signature-checked)" in window.summary_box.get("1.0", "end")
     assert "PS Vita at 192.168.1.20:1337" in window.summary_box.get("1.0", "end")
     window.next_button.invoke()
     wait_for_finish(window, root)
@@ -1256,6 +1256,7 @@ def test_the_vita_goes_on_from_files_already_gathered(root, tmp_path, monkeypatc
     to_game_files(window, root, "vita")
     advance(window, root, "destination")
     window.host.set("192.168.1.20")
+    window.download_vpk_box.set(False)  # (the files alone: no VPK downloaded, 7b0e2ee26)
     no_vita(monkeypatch)
     advance(window, root, "status", "ready")
     assert "already gathered" in window.summary_box.get("1.0", "end")
@@ -1280,6 +1281,7 @@ def test_a_failure_then_back_tries_again(root, tmp_path, monkeypatch):
     to_game_files(window, root, "vita")
     advance(window, root, "destination")
     window.host.set("192.168.1.20")
+    window.download_vpk_box.set(False)  # (the files alone: no VPK downloaded, 7b0e2ee26)
     no_vita(monkeypatch)
     advance(window, root, "status", "ready")
     window.next_button.invoke()
@@ -1349,6 +1351,7 @@ def test_cancel_while_installing_takes_a_new_install_back(root, tmp_path, monkey
         return real(path, staging, progress, log)
     monkeypatch.setattr(hcv, "install_mcc_files", slow)
     window = wizard(root, tmp_path)
+    choose_package(window, tmp_path)
     window.install_folder.set(str(folder))
     to_game_files(window, root, "pc")
     advance(window, root, "destination", "status", "ready")
@@ -1372,6 +1375,7 @@ def test_a_failed_new_install_is_taken_back(root, tmp_path, monkeypatch):
     fake_steam(tmp_path, monkeypatch)
     monkeypatch.setattr(hcv, "install_mcc_files", lambda *a: (_ for _ in ()).throw(hcv.InstallerError("no room")))
     window = wizard(root, tmp_path)
+    choose_package(window, tmp_path)
     window.install_folder.set(str(tmp_path / "Halo CE"))
     to_game_files(window, root, "pc")
     advance(window, root, "destination", "status", "ready")
@@ -1388,6 +1392,7 @@ def existing_install(tmp_path, monkeypatch):
 def test_run_again_offers_repair_or_uninstall(root, tmp_path, monkeypatch):
     folder = existing_install(tmp_path, monkeypatch)
     window = wizard(root, tmp_path)
+    choose_package(window, tmp_path)
     assert window.flow()[:2] == ("welcome", "maintenance") and window.action.get() == "repair"
     advance(window, root, "maintenance")
     assert any(str(folder) == text for text in texts(window))
@@ -1409,7 +1414,11 @@ def test_repair_puts_back_what_is_damaged(root, tmp_path, monkeypatch):
     (folder / "build" / "linux" / "halo").write_bytes(b"broken")
     (folder / "build" / "linux" / "config.toml").write_text("kept")
     window = wizard(root, tmp_path)
-    advance(window, root, "maintenance", "ready")  # the build is next to the tool, the game files are fine
+    advance(window, root, "maintenance", "destination")  # the program files need a build, the game files are fine
+    choose_package(window, tmp_path)
+    window.show("destination")
+    root.update()
+    advance(window, root, "ready")
     assert "Program files to put back: 2" in window.summary_box.get("1.0", "end")
     window.next_button.invoke()
     wait_for_finish(window, root)
@@ -1431,6 +1440,7 @@ def test_repair_asks_for_what_it_needs(root, tmp_path, monkeypatch):
     advance(window, root, "maintenance", "game_files")
     window.mode.set("manual")
     window.xbox_source.set(str(disc(tmp_path)))
+    window.download_build.set(False)
     advance(window, root, "destination")
     entries = [widget for widget in all_widgets(window.body) if widget.winfo_class() == "TEntry"]
     assert entries[0].instate(["disabled"])  # the folder is the install's
