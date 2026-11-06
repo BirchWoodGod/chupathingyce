@@ -6100,6 +6100,8 @@ static struct
 	boolean queue_ended;
 	real progress;
 	char note[256];
+	/* (the console's "command prepare": the copies alone, no game after) */
+	boolean no_game;
 } command_prepare;
 
 boolean command_prepare_needed(
@@ -6158,6 +6160,12 @@ boolean command_prepare_begin(
 	command_prepare.state = _command_prepare_copying;
 	platform_log("command: prepare: the campaign files' copies begun (%llu bytes more on the card)", needed);
 	return TRUE;
+}
+
+boolean command_prepare_starts_game(
+	void)
+{
+	return !command_prepare.no_game;
 }
 
 void command_prepare_cancel(
@@ -6520,6 +6528,16 @@ boolean command_command(
 				origin.z, flight->yaw * 180.f / _pi, command_flight_riders(flight), command_ship_hull[flight->ship] - flight->damage,
 				command_ship_hull[flight->ship]);
 		}
+		return TRUE;
+	}
+	/* (tests: the campaign files' copies made now, as PREPARING CAMPAIGN
+	FILES makes them, no game after) */
+	if (!strcmp(word, "prepare"))
+	{
+		platform_log("command: prepare: %s", command_prepare_needed() ? "the copies to make" : "nothing to make");
+		if (!command_prepare_begin())
+			return FALSE;
+		command_prepare.no_game = TRUE;
 		return TRUE;
 	}
 	/* (the variant: its objectives, its score limit, its time limit) */
