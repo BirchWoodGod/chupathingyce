@@ -2104,12 +2104,13 @@ void object_cause_damage(
 		platform_log("vehicle damage: %08lx total %.2f, %ld objects", (unsigned long)object_index, total_damage, (long)damaged_object_count);
 #ifdef HALO_LINUX
 	/* port: command mode's dropships - the campaign's, which no damage
-	hurts - kept a hull of their own, to be shot down (port/linux/game/
-	command.c; nothing unless a Command game runs) */
+	hurts - kept a hull of their own, to be shot down, and who hurt each
+	unit last, for the kills' tally (port/linux/game/command.c; nothing
+	unless a Command game runs) */
 	{
-		extern void command_object_damaged(long object_index, real damage);
+		extern void command_object_damaged(long object_index, real damage, long owner_object_index);
 
-		command_object_damaged(object_index, total_damage);
+		command_object_damaged(object_index, total_damage, damage->owner_object_index);
 	}
 #endif
 	if (total_damage > 0.f)

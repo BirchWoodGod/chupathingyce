@@ -85,7 +85,29 @@ void command_tick(
 down once it has taken enough */
 void command_object_damaged(
 	long object_index,
-	real damage);
+	real damage,
+	long owner_object_index);
+
+/* (the Forge lobby's OBJECTIVE row) the Command game's objectives: the
+row's words, and the next choice (territories and flag, territories, flag) */
+char const *command_objective_text(
+	void);
+void command_objective_next(
+	void);
+
+/* (forge.c, as a Forge game's variant is made) whether the game is to be a
+Command game (its name the mode's) */
+boolean command_game_asked(
+	void);
+
+/* (carnage_report.c, the game's report read) a Command game's: its two
+sides as the teams, each its score, kills, losses, captures and territory
+time, the players under their side; FALSE (the report as it was) if no
+Command game is played */
+struct carnage_report;
+boolean command_carnage_report(
+	struct carnage_report *report,
+	boolean in_game);
 
 /* (hud.c, as the HUD draws) the commander's HUD */
 void command_draw(

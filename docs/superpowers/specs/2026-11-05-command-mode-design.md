@@ -113,6 +113,41 @@ Gephyrophobia, Danger Canyon. Halo CE big maps and Halo CE units only
   under its hovering dropship at the drop (the fallback for any member that
   takes no seat).
 
+### The objectives as built (step 5, Nov 7)
+
+- **The variant**: the Forge lobby's OBJECTIVE row under START COMMAND (A
+  goes round): TERRITORIES AND FLAG (the default), TERRITORIES, FLAG. The
+  score limit is 300 and the time limit 20 minutes (console: `command
+  objective territories|flag|both`, `command score N`, `command time M`).
+- **Territories**: the three supply points nearest the middle between the
+  bases (Blood Gulch: lettered A, B, C from red's base) are the objective
+  territories; the ground shows each with a second ring and its letter. They
+  are taken as any supply point (squads, Shade crews and Spartans; the most
+  in it for 5 s) and pay as one. A side scores 1 point a second for each it
+  holds (Halo 2's Territories: 300 is five minutes of one territory).
+- **The flag**: the map's own multiplayer flag at each base's flag stand.
+  Only Spartans carry it: a player's unit, or a side's Spartan as AI, never
+  a squad's member (one that picks it up drops it). A Spartan takes the
+  enemy flag by touching it (1 wu), and scores 100 points by bringing it to
+  his own stand while his own flag is home. Its carrier's death drops it; a
+  Spartan of its own side touching it, or CE's 17 s untouched, sends it
+  home. The CTF announcer's own lines are played (has the flag, score,
+  flag returned). Three captures win a flag game.
+- **The Spartan's flag run**: the commander orders his Spartan onto the
+  enemy flag (the cursor near it) and it gets a FLAG order: it goes to the
+  flag wherever it is, takes it, brings it home, and goes again until
+  ordered otherwise.
+- **The end**: the first side to the score limit wins, or the higher score
+  when the time runs out (the same score: a draw). The game ends as the
+  game's own do (`game_engine_end_game`: its game-over sound and delay, its
+  scores), the HUD saying who won, then the Halo 3 carnage report: RED TEAM
+  and BLUE TEAM as the teams (score; the enemy units each killed; the units
+  each lost, Spartans included; CAPTURES; TERRITORY time), the commander
+  under red (his Spartan's kills and captures, whether he or the AI fought
+  it), and under blue, while no human plays it, its AI Commander. The
+  game's title is "Command". A local Command game's report goes on to the
+  main menu (Forge's own leave), by itself after 30 s.
+
 ## 3. The Command setup (placed once per map, saved like a Forge variant)
 
 New Forge marker kinds, made like the SPAWNING category's markers
