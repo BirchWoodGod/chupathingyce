@@ -2092,19 +2092,6 @@ static void publish_code(struct broker *broker)
 	signalling.code_sent_time = p2p_now();
 }
 
-/* empties a retained topic everywhere (whatever the buckets: it is rare,
-and must not be lost) */
-static void clear_retained(const char *topic)
-{
-	int index;
-
-	for (index = 0; index < signalling.broker_count; index++)
-	{
-		if (signalling.brokers[index].state == _broker_ready)
-			broker_publish(&signalling.brokers[index], topic, NULL, 0, 1);
-	}
-}
-
 static void sync_all_topics(void);
 
 /* a code looked up: its record names the invite */
@@ -3141,8 +3128,9 @@ void p2p_signal_host(const unsigned char *token, const char *code, int crossplay
 	sync_all_topics();
 }
 
-/* the code's record emptied everywhere: now on the brokers that are ready,
-on the others once they are (code_clear_pending) */
+/* the code's record emptied everywhere (whatever the buckets: it is rare,
+and must not be lost): now on the brokers that are ready, on the others
+once they are (code_clear_pending) */
 static void clear_code(void)
 {
 	int index;
