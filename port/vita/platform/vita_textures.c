@@ -2121,11 +2121,6 @@ static void decode_job_finish(struct decode_job *job)
 
 	if (stand_in_only < 0)
 		stand_in_only = getenv("HALO_TEX_STAND_IN_ONLY") && atoi(getenv("HALO_TEX_STAND_IN_ONLY"));
-	if (job->scratch)
-	{
-		free(job->scratch);
-		job->scratch = NULL;
-	}
 	if (entry && entry->job == job && job->detail)
 	{
 		/* (the detail chain in place of the base: the texture draws from
@@ -2188,6 +2183,14 @@ static void decode_job_finish(struct decode_job *job)
 			stream_stale++;
 			entry->generation = 0;
 		}
+	}
+	/* (a detail job's scratch is its build's base - the source chain that
+	texture_initialize's HALO_TEXTURE_DUMP_DIR capture reads: freed only now) */
+	if (job->scratch)
+	{
+		free(job->scratch);
+		job->scratch = NULL;
+		job->build.base = NULL;
 	}
 	job->entry = NULL;
 	__atomic_store_n(&job->state, _decode_free, __ATOMIC_RELEASE);
