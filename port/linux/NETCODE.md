@@ -754,6 +754,20 @@ Unity's Netcode for Entities, lightyear, netfox and the Ares source):
   stale and its pings shown as "-". A LAN's system link has no tunnel: there
   a client shows the others as "-".
 
+- **Join codes** (`p2p.c`, `p2p_signal.c`; from 1.2.0): an 8-character
+  code leads to a record retained on the brokers. The record is sealed with
+  a key from the code's SHA-256 and holds the host's key hash and the
+  invite's bearer token. 40 bits fall to an offline search, so a hosted
+  game publishes a record only once its host chooses SHOW CODE (the
+  settings panel's Join code row; a dedicated server's `sv_code 1`;
+  `p2p_show_code`), and only while it is public with no password
+  (`p2p_lobby_code_allowed_locked`). The record is emptied when the host
+  hides the code, when the game goes private or gets a password, and when
+  hosting ends. A broker that was not reached then is emptied once it is
+  reached (`code_clear_pending`). The record's format and topics are
+  1.1.x's (record versions 2 and 3, legacy wire 18), so 1.1.x hosts and
+  joiners still code-join a public game that shows a code. The Argon2id
+  record for the next network version: `docs/join_code_v2.md`.
 - **Friends** (`port/linux/src/p2p_friends.c`, docs/superpowers/specs/2026-10-18-friends-design.md):
   friend requests, presence, invites and removals go through the signalling
   brokers on topics of their own (`hcev/f1/i/<hash>`, a friend code's inbox;

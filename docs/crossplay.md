@@ -213,7 +213,7 @@ simulation: grenades, shock waves, teleporters, elevators (1f87b4ff, 792711ca,
 |---|---|---|---|---|
 | LAN | TCP stream + UDP, 5150/5151, broadcast (also an ad hoc bridge on Vita, beacon "HCEV" port 2306) | same, no ad hoc | same | same; remembers the source port |
 | Internet | tunnel + KCP, STUN, UPnP, **our relay** (port/relay, magic 0x6A, Linode :47320) | tunnel + KCP, no relay; WebRTC for browsers | same as OpenCE, no WebRTC | same as OpenCE |
-| Join | short codes ABCD-EFGH (ours), invite file | `halo://join/<64 hex>`, `https://halocombatevolved.com/?join=`, Discord, clipboard | + site list | + site list, `HALO_PROBE` |
+| Join | short codes ABCD-EFGH (ours; from 1.2.0 only on the host's request, public games without a password: docs/join_code_v2.md), invite file | `halo://join/<64 hex>`, `https://halocombatevolved.com/?join=`, Discord, clipboard | + site list | + site list, `HALO_PROBE` |
 | Browser | signed MQTT listing format 2 (hcev) | signed MQTT listing format 1 (hceu), Argon2id/XChaCha passwords | MQTT format 1 + HTTP list halo.milenko.org | same as ChupathingyCE |
 | Brokers | emqx, hivemq, mosquitto | **opence.milenko.org:1883** + the same three | same as OpenCE | same as OpenCE |
 | Map download | **ours** (35–37, SHA-256, resume, 256 MiB cap) | none (missing-map message only) | none (BLAKE2b identity over Delta) | none |
@@ -711,6 +711,12 @@ What crossplay changes:
   OpenCE's receive-side rounds (76ae3cd8, c5f2990f, 55ecc9b4, 0f8988bb).
 - `run_net_fuzz_test.sh`: p2p, signal, messages and map_share; 1.1.1 adds
   chat, voice and ping.
+- Join codes on request (1.2.0 security review): a hosted game publishes
+  no code record until the host chooses SHOW CODE, and never for a
+  private game or one with a password. The record goes when the host hides
+  the code, the game goes private or gets a password, or hosting ends. The
+  wire is 1.1.x's. The Argon2id record that should follow is designed in
+  `docs/join_code_v2.md`.
 - `relay_fuzz.c`.
 - The map validator and script allowlist (a3a79995).
 - `debug.network_corrupt`.
