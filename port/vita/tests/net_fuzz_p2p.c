@@ -762,6 +762,52 @@ int net_fuzz_checks(void)
 	fuzz_check(!parse_code("ABCD-EFG1", code, 0) && !parse_code("ABCD-EFGHI", code, 0) && !parse_code("ABC", code, 0),
 		"letters outside its alphabet, or too many or few, are not one");
 
+	/* the addresses a peer's JOIN or ACCEPT offers: this machine pings each
+	for 30 s, so none that leads where no peer can be (security review) */
+	{
+		static const unsigned long refused[] = { 0x00000000, 0xFFFFFFFF, 0xE0000001, 0xEFFFFFFA, 0xF0000001,
+			0xA9FEA9FE, 0x7F000001 };
+		struct p2p_candidate offered[P2P_MAXIMUM_CANDIDATES];
+		unsigned char other_identifier[sizeof(fuzz_peer_identifier)];
+		struct peer *offered_peer;
+		int index, count = 0, usable = 1;
+
+		for (index = 0; index < (int)(sizeof(refused) / sizeof(*refused)); index++)
+		{
+			offered[0].address = network_long(refused[index]);
+			offered[0].port = network_short(2302);
+			usable &= !candidate_usable(&offered[0]);
+		}
+		/* (port 0) */
+		offered[0].address = network_long(0x0A000002);
+		offered[0].port = 0;
+		usable &= !candidate_usable(&offered[0]);
+		fuzz_check(usable, "an offered address that is nothing, a broadcast, multicast, reserved, link-local, "
+			"loopback (with a LAN) or port 0 is refused");
+		for (index = 0; index < P2P_MAXIMUM_CANDIDATES; index++)
+		{
+			offered[index].address = network_long(refused[index * 2]);
+			offered[index].port = network_short(2302);
+		}
+		count = P2P_MAXIMUM_CANDIDATES;
+		usable = 1;
+		memcpy(other_identifier, fuzz_peer_identifier, sizeof(other_identifier));
+		other_identifier[0] ^= 0x40;
+		p2p_peer_offered(other_identifier, fuzz_peer_secret, offered, count, 0);
+		offered_peer = find_peer(other_identifier);
+		fuzz_check(offered_peer && offered_peer->candidate_count == 0,
+			"and a peer that offers only those has none to ping");
+		offered[0].address = network_long(0x0A000002);
+		offered[0].port = network_short(2302);
+		offered[1].address = network_long(0x08080808);
+		offered[1].port = network_short(40000);
+		if (offered_peer)
+			p2p_peer_reoffered(other_identifier, fuzz_peer_secret, offered, 2);
+		for (index = 0; offered_peer && index < offered_peer->candidate_count; index++)
+			usable &= offered_peer->candidates[index].address != network_long(0x7F000001);
+		fuzz_check(offered_peer && offered_peer->candidate_count == 2 && usable, "a LAN address and a public one are");
+	}
+
 	fuzz_reset();
 	return fuzz_failures;
 }

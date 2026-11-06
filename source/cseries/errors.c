@@ -123,6 +123,19 @@ closing it per line takes milliseconds on Windows, and a host logs
 thousands of lines when a hundred machines join, load or leave. The file is
 opened once even if threads log their first lines at once, and each line is
 one write, so lines from several threads do not interleave. */
+/* (port: debug.txt's bounds. It was appended to for ever, run after run,
+and lines other machines cause - up to network_event's 64 a second - grew
+it without end on a server that runs for weeks, or a Vita's memory card: a
+run starts it again once it is past DEBUG_FILE_RESTART_BYTES, and a run
+writes no more once it is past DEBUG_FILE_MAXIMUM_BYTES, saying so;
+security review 1.2.0) */
+enum
+{
+	DEBUG_FILE_RESTART_BYTES = 16 << 20,
+	DEBUG_FILE_MAXIMUM_BYTES = 64 << 20,
+};
+static volatile long debug_file_bytes = 0;
+
 static void write_to_debug_file(
 	char const *string,
 	boolean date)
@@ -130,14 +143,30 @@ static void write_to_debug_file(
 	static FILE *volatile debug_file = NULL;
 	FILE *file = debug_file;
 	char prefix[32];
+	long bytes;
 
 	if (!file)
 	{
 		FILE *opened = fopen("d:\\debug.txt", "a+b");
+		long size = 0;
 
+		if (opened && fseek(opened, 0, SEEK_END) == 0)
+		{
+			size = ftell(opened);
+		}
+		if (opened && size > DEBUG_FILE_RESTART_BYTES)
+		{
+			fclose(opened);
+			opened = fopen("d:\\debug.txt", "w+b");
+			size = 0;
+		}
 		if (!opened)
 		{
 			return;
+		}
+		if (size > 0)
+		{
+			__sync_fetch_and_add(&debug_file_bytes, size);
 		}
 		file = __sync_val_compare_and_swap(&debug_file, (FILE *)NULL, opened);
 		if (file)
@@ -174,6 +203,19 @@ static void write_to_debug_file(
 		{
 			csstrcpy(prefix, "<TIME UNAVAILABLE>  ");
 		}
+	}
+	bytes = (long)(strlen(prefix) + strlen(string));
+	bytes = __sync_add_and_fetch(&debug_file_bytes, bytes);
+	if (bytes > DEBUG_FILE_MAXIMUM_BYTES)
+	{
+		/* (the one line that crossed it says so; none after) */
+		if (bytes - (long)(strlen(prefix) + strlen(string)) <= DEBUG_FILE_MAXIMUM_BYTES)
+		{
+			fprintf(file, "%s(debug.txt reached %d MB: no more lines this run)\r\n", prefix,
+				DEBUG_FILE_MAXIMUM_BYTES >> 20);
+			fflush(file);
+		}
+		return;
 	}
 	fprintf(file, "%s%s", prefix, string);
 	fflush(file);

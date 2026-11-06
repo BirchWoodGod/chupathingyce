@@ -1292,6 +1292,24 @@ static void drop_peer(struct peer *peer, const char *reason)
 		p2p_signal_join(p2p.join_host_hash, p2p.join_token, p2p.join_wire);
 }
 
+/* whether an address a peer offered may be one to punch: never nothing,
+port 0, a broadcast, a multicast group or reserved (240/4), nor a link-local
+address (169.254/16: a cloud's metadata service, a router's own); this
+machine's loopback only when this machine has no network either (two copies
+of the game on one machine without one, p2p_local_candidates). Otherwise a
+peer's JOIN or ACCEPT made this machine send its pings for 30 s to whatever
+address and port the peer named (security review 1.2.0, REPORT.md) */
+static int candidate_usable(const struct p2p_candidate *candidate)
+{
+	unsigned long value = network_long(candidate->address);
+
+	if (!candidate->port || !value || (value >> 28) >= 14 || (value >> 16) == 0xA9FE)
+		return 0;
+	if ((value >> 24) == 127)
+		return !posix_local_ipv4_address();
+	return 1;
+}
+
 static void add_candidates(struct peer *peer, const struct p2p_candidate *candidates, int count)
 {
 	int index;
@@ -1300,6 +1318,8 @@ static void add_candidates(struct peer *peer, const struct p2p_candidate *candid
 	{
 		int known;
 
+		if (!candidate_usable(&candidates[index]))
+			continue;
 		for (known = 0; known < peer->candidate_count; known++)
 		{
 			if (peer->candidates[known].address == candidates[index].address &&
@@ -1939,12 +1959,13 @@ static int stun_settled(void)
 /* ---------- relays (port/relay, p2p_relay_protocol.h) */
 
 /* whether an address a peer offered as a relay may be one: not this
-machine's own, nor nothing, a broadcast or a multicast group */
+machine's own, nor nothing, a broadcast, a multicast group, reserved (240/4)
+or link-local (169.254/16; as candidate_usable) */
 static int relay_address_usable(const struct p2p_candidate *relay)
 {
 	unsigned long value = network_long(relay->address);
 
-	return relay->port && value && value != 0xFFFFFFFF && (value >> 24) != 127 && (value >> 28) != 14;
+	return relay->port && value && (value >> 24) != 127 && (value >> 28) < 14 && (value >> 16) != 0xA9FE;
 }
 
 /* the relays named (network.relays, else network.relays_file), when
