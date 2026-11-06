@@ -1156,6 +1156,42 @@ boolean cache_files_precache_map_loaded(
 }
 
 #ifdef HALO_LINUX
+/* port: (command mode's "Preparing campaign files", port/linux/game/
+command.c) whether map_name can be copied to the cache partition, and the
+bytes the card must still have free for it: the decompressed map's length
+past the size its slot's file has already (the slots are made their full
+size when the cache files are first made, so most often none), and the
+card's free bytes where the cache files are. FALSE if no slot can hold it
+or its header cannot be read */
+boolean cache_files_precache_space(
+	char const *map_name,
+	unsigned long long *needed,
+	unsigned long long *free_bytes)
+{
+	struct cache_file_header header;
+	short map_file_index;
+	unsigned long size;
+	ULARGE_INTEGER available;
+
+	*needed = 0;
+	*free_bytes = 0;
+	if (!cache_file_read_header_from_dvd(tag_name_strip_path(map_name), &header))
+		return FALSE;
+	map_file_index = cached_map_files_find_free_map(header.file_length, header.scenario_type);
+	if (map_file_index == NONE)
+		return FALSE;
+	size = GetFileSize(cached_map_file_get_handle(map_file_index), NULL);
+	if (size == (unsigned long)-1)
+		size = 0;
+	if ((unsigned long)header.file_length > size)
+		*needed = (unsigned long long)((unsigned long)header.file_length - size);
+	if (GetDiskFreeSpaceExA("z:\\", &available, NULL, NULL))
+		*free_bytes = ((unsigned long long)available.HighPart << 32) | available.LowPart;
+	else
+		*free_bytes = (unsigned long long)-1;
+	return TRUE;
+}
+
 /* port: forgets this session's cache partition copy of the map `map_name`,
 whose file a download has just replaced (port/linux/game/map_share.c): the
 copy is found by the name in its header alone, and a map without a checksum

@@ -95,6 +95,22 @@ char const *command_objective_text(
 void command_objective_next(
 	void);
 
+/* ("Preparing campaign files": the Forge lobby's START COMMAND where the
+build-out reads its pixels from the campaign maps' copies, the Vita's)
+whether a copy is missing; the copies begun (the card's room checked
+first); each frame's progress (the state: 0 idle, 1 copying, 2 stopping, 3
+done, 4 failed; the words to show, the share done, 0 to 1); backing out */
+boolean command_prepare_needed(
+	void);
+boolean command_prepare_begin(
+	void);
+short command_prepare_update(
+	char *line,
+	int line_size,
+	real *progress);
+void command_prepare_cancel(
+	void);
+
 /* (forge.c, as a Forge game's variant is made) whether the game is to be a
 Command game (its name the mode's) */
 boolean command_game_asked(

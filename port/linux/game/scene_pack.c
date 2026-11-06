@@ -1423,11 +1423,20 @@ enum
 	SOURCE_INDEX_FIXED = 8 + 4 + CACHE_FILE_HEADER_SIZE + 4 + 4
 };
 
-/* whether a pack path is a pack built in memory (SCENE_PACK_MEMORY_PREFIX) */
+/* whether a pack path is a pack whose data stays in its source
+(SCENE_PACK_SOURCE_PREFIX) */
+static boolean pack_path_in_source(char const *pack_path)
+{
+	return strlen(pack_path) >= sizeof(SCENE_PACK_SOURCE_PREFIX) - 1 &&
+		!memcmp(pack_path, SCENE_PACK_SOURCE_PREFIX, sizeof(SCENE_PACK_SOURCE_PREFIX) - 1);
+}
+
+/* whether a pack path is a pack built in memory (SCENE_PACK_MEMORY_PREFIX,
+SCENE_PACK_SOURCE_PREFIX) */
 static boolean pack_path_in_memory(char const *pack_path)
 {
-	return strlen(pack_path) >= sizeof(SCENE_PACK_MEMORY_PREFIX) - 1 &&
-		!memcmp(pack_path, SCENE_PACK_MEMORY_PREFIX, sizeof(SCENE_PACK_MEMORY_PREFIX) - 1);
+	return (strlen(pack_path) >= sizeof(SCENE_PACK_MEMORY_PREFIX) - 1 &&
+		!memcmp(pack_path, SCENE_PACK_MEMORY_PREFIX, sizeof(SCENE_PACK_MEMORY_PREFIX) - 1)) || pack_path_in_source(pack_path);
 }
 
 static void source_index_path(char *path, long path_size, char const *pack_path, char const *map)
@@ -1438,7 +1447,9 @@ static void source_index_path(char *path, long path_size, char const *pack_path,
 
 	/* (a pack built in memory names its would-be file after the prefix:
 	the index beside the packs' files is read, never written for it) */
-	if (pack_path_in_memory(pack_path))
+	if (pack_path_in_source(pack_path))
+		pack_path += sizeof(SCENE_PACK_SOURCE_PREFIX) - 1;
+	else if (pack_path_in_memory(pack_path))
 		pack_path += sizeof(SCENE_PACK_MEMORY_PREFIX) - 1;
 	for (cursor = pack_path; *cursor; cursor++)
 	{
@@ -4269,6 +4280,10 @@ struct build_job
 	unsigned char *memory_bytes;
 	unsigned long memory_size;
 	unsigned long memory_capacity;
+	/* (SCENE_PACK_SOURCE_PREFIX) its data past the made pixels left in the
+	source's copy: its pieces given in its result, none written */
+	boolean in_source;
+	unsigned long held_bytes;
 };
 
 static boolean build_all_in_memory(char const *const *pack_paths, short count)
@@ -4578,6 +4593,7 @@ static boolean build_many_once(
 			if (pack_path_in_memory(pack_paths[job_index]))
 			{
 				job->memory = TRUE;
+				job->in_source = pack_path_in_source(pack_paths[job_index]);
 				if (!job_write(job, placeholder, sizeof(placeholder)) || !job_write(job, state->blob, state->blob_size))
 					build_fail(state, "there is no memory for the pack%s", NULL);
 			}
@@ -4598,6 +4614,37 @@ static boolean build_many_once(
 					build_fail(state, "the pack cannot be written%s", NULL);
 				job->data_crc = crc_bytes(job->data_crc, made_data, made_size);
 				job->data_size += made_size;
+			}
+			/* (its data left in the source's copy: its pieces are the
+			result's, none read nor written; a map read from no copy has
+			none to leave them in) */
+			if (!state->failed && job->in_source)
+			{
+				struct scene_pack_build_result *result = &results[job_index];
+
+				job->held_bytes = made_size;
+				if (!reader.using_copy)
+					build_fail(state, "%s has no decompressed copy in the game's cache to read its pixels from", map);
+				else
+				{
+					long piece;
+
+					result->pieces = malloc(sizeof(*result->pieces) * (size_t)(job->piece_count ? job->piece_count : 1));
+					if (!result->pieces)
+						build_fail(state, "there is no memory for the pack's pieces%s", NULL);
+					for (piece = 0; result->pieces && piece < job->piece_count; piece++)
+					{
+						result->pieces[piece].offset = made_size + job->pieces[piece].offset;
+						result->pieces[piece].source = job->pieces[piece].source;
+						result->pieces[piece].size = job->pieces[piece].size;
+					}
+					if (result->pieces)
+					{
+						result->piece_count = job->piece_count;
+						result->held_bytes = made_size;
+					}
+					job->piece_count = 0;
+				}
 			}
 		}
 		/* (its working memory let go before the next one's) */
@@ -4777,6 +4824,13 @@ static boolean build_many_once(
 			{
 				remove(job->temporary);
 			}
+		}
+		/* (a pack left in its source that failed: no pieces) */
+		if (state->failed && result->pieces)
+		{
+			free(result->pieces);
+			result->pieces = NULL;
+			result->piece_count = 0;
 		}
 		result->tag_count = state->pack_tag_count;
 		result->tag_bytes = state->blob_size;
@@ -4989,8 +5043,34 @@ boolean scene_pack_open(
 	return opened;
 }
 
+static boolean pack_open_file(FILE *file, unsigned long held_bytes, boolean held, struct scene_pack_info *info, char *why,
+	long why_size);
+
 boolean scene_pack_open_file(
 	FILE *file,
+	struct scene_pack_info *info,
+	char *why,
+	long why_size)
+{
+	return pack_open_file(file, 0, FALSE, info, why, why_size);
+}
+
+boolean scene_pack_open_file_held(
+	FILE *file,
+	unsigned long held_bytes,
+	struct scene_pack_info *info,
+	char *why,
+	long why_size)
+{
+	return pack_open_file(file, held_bytes, TRUE, info, why, why_size);
+}
+
+/* a pack's header read and checked; held: the file holds its tags and only
+the first held_bytes of its data (SCENE_PACK_SOURCE_PREFIX's) */
+static boolean pack_open_file(
+	FILE *file,
+	unsigned long held_bytes,
+	boolean held,
 	struct scene_pack_info *info,
 	char *why,
 	long why_size)
@@ -5045,7 +5125,8 @@ boolean scene_pack_open_file(
 	}
 	/* (every section where the header says, nothing past them, nothing
 	larger than a pack may hold) */
-	if (info->file_size != (unsigned long)size ||
+	if ((held ? (unsigned long)size != info->data_offset + held_bytes || held_bytes > info->data_size :
+			info->file_size != (unsigned long)size) ||
 		info->tags_offset != SCENE_PACK_HEADER_SIZE ||
 		info->tags_size < TAG_HEADER_SIZE || info->tags_size > SCENE_PACK_MAXIMUM_TAG_BYTES || (info->tags_size & 3) ||
 		info->data_offset != info->tags_offset + info->tags_size ||

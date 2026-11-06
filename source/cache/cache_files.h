@@ -144,6 +144,10 @@ boolean cache_files_precache_in_progress(
 boolean cache_files_precache_is_copying_map(
 	char const *map_name);
 #ifdef HALO_LINUX
+boolean cache_files_precache_space(
+	char const *map_name,
+	unsigned long long *needed,
+	unsigned long long *free_bytes);
 boolean cache_files_precache_copy_progress(
 	char *map_name,
 	long map_name_size,

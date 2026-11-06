@@ -151,6 +151,11 @@ player's own maps, nothing written to the memory card (no pack file, no
 record, no source index), rebuilt at each map's load (the packs go with the
 map), its bytes held in memory while it is loaded. An Xbox map's recipe
 only. FALSE if it is not loaded (scene_packs_status says why) */
+/* whether packs built in memory leave their pixels and samples in their
+source maps' copies (SCENE_PACK_SOURCE_PREFIX: the Vita's), so that those
+copies must be there (command mode's "Preparing campaign files") */
+boolean scene_packs_in_source(
+	void);
 boolean scene_packs_load_in_memory(
 	char const *name);
 

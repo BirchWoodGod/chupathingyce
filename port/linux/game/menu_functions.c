@@ -497,6 +497,8 @@ enum
 	_function_forge_command,
 	_function_forge_start_command,
 	_function_forge_command_objective,
+	_function_forge_command_prepare,
+	_function_command_prepare_cancel,
 };
 
 /* in port_game_data_input_names' order */
@@ -583,6 +585,7 @@ enum
 	_input_online_settings,
 	_input_h3_games,
 	_input_h3_gdetail,
+	_input_command_prepare,
 };
 
 /* what a line of typing is for */
@@ -1089,6 +1092,13 @@ static void h3_player_name(char *name, int size)
 	if (!name[0])
 		snprintf(name, (size_t)size, "%s", getenv("HALO_NET_PLAYER_NAME") && getenv("HALO_NET_PLAYER_NAME")[0] ?
 			getenv("HALO_NET_PLAYER_NAME") : "Player");
+}
+
+/* (command.c's carnage report) the local player's name as the nameplate
+shows it */
+void menus_player_name(char *name, int size)
+{
+	h3_player_name(name, size);
 }
 
 static short h3_swatch_frame(short color);
@@ -19519,6 +19529,67 @@ static void h3_live_forge_follow(void)
 
 static void h3_live_lobby_show(struct widget_instance *screen);
 
+/* (START COMMAND) whether the lobby's map may be a Command game's (Blood
+Gulch alone for now, playable): why not in the lobby's note */
+static boolean h3_forge_command_startable(void)
+{
+	if (!forge_map_short(h3_forge.map) || strcmp(forge_map_short(h3_forge.map), "bloodgulch"))
+	{
+		snprintf(h3_forge.note, sizeof(h3_forge.note), "%s", T("Command mode plays on Blood Gulch for now:\nchoose it under SELECT MAP."));
+		platform_log("menus: forge lobby: START COMMAND: not Blood Gulch");
+		return FALSE;
+	}
+	return forge_map_state(h3_forge.map, h3_forge.note, sizeof(h3_forge.note)) == _map_check_playable;
+}
+
+/* (START COMMAND) the Command game started: a local Forge game of the
+lobby's map that is command mode's (port/linux/game/command.c) */
+static boolean h3_forge_command_start(void)
+{
+	platform_log("menus: forge lobby: START COMMAND on %s", forge_map_path(h3_forge.map));
+	command_game_request();
+	if (!forge_game_start(h3_forge.map, NULL, h3_forge.note, sizeof(h3_forge.note)))
+	{
+		platform_log("menus: forge lobby: not started: %s", h3_forge.note);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* PREPARING CAMPAIGN FILES: (each frame, the game's thread:
+pc_menu_functions_update) its copies driven (command_prepare_update: the
+map cache's calls are the game thread's), once done the Command game
+started; (port command prepare, as the screen draws) its words shown */
+static struct
+{
+	char line[256];
+	short state;
+} h3_command_prepare;
+
+static void h3_command_prepare_frame(void)
+{
+	real progress = 0.f;
+	short state = command_prepare_update(h3_command_prepare.line, (int)sizeof(h3_command_prepare.line), &progress);
+
+	if (state != h3_command_prepare.state)
+	{
+		platform_log("menus: command prepare: state %d", state);
+		h3_command_prepare.state = state;
+	}
+	if (state == 3)
+	{
+		command_prepare_cancel();
+		snprintf(h3_command_prepare.line, sizeof(h3_command_prepare.line), "%s", T("Starting..."));
+		if (!h3_forge_command_start())
+			snprintf(h3_command_prepare.line, sizeof(h3_command_prepare.line), "%s", h3_forge.note);
+	}
+}
+
+static void h3_command_prepare_update(struct widget_instance *widget)
+{
+	text_show(named(screen_of(widget), "progress"), h3_command_prepare.line);
+}
+
 /* (port forge lobby) the Forge lobby's NETWORK row (LOCAL for OFFLINE, a
 local game; ONLINE, SYSTEM LINK, AD HOC: the connection's), START FORGE's
 row of it (a local game's, or the live game's), and, live, its players, who
@@ -22211,28 +22282,29 @@ boolean pc_menu_event_function_invoke(
 			return FALSE;
 		}
 		return TRUE;
+	/* (START COMMAND, where the campaign's copies the build-out reads are
+	missing: PREPARING CAMPAIGN FILES opened, its copies begun - the game
+	started from it, h3_command_prepare_update -) */
+	case _function_forge_command_prepare:
+		if (h3_forge.network != _h3_network_offline || !command_prepare_needed() || !h3_forge_command_startable())
+			return FALSE;
+		platform_log("menus: forge lobby: START COMMAND: the campaign files to prepare first");
+		return command_prepare_begin();
+	case _function_command_prepare_cancel:
+		command_prepare_cancel();
+		return TRUE;
 	/* (START COMMAND: a Command game, a Forge game of Blood Gulch that is
 	command mode's - port/linux/game/command.c -; Blood Gulch alone for now,
 	a local game alone) */
 	case _function_forge_start_command:
 		if (h3_forge.network != _h3_network_offline)
 			return FALSE;
-		if (!forge_map_short(h3_forge.map) || strcmp(forge_map_short(h3_forge.map), "bloodgulch"))
-		{
-			snprintf(h3_forge.note, sizeof(h3_forge.note), "%s", T("Command mode plays on Blood Gulch for now:\nchoose it under SELECT MAP."));
-			platform_log("menus: forge lobby: START COMMAND: not Blood Gulch");
+		/* (its campaign files being prepared: started from there) */
+		if (command_prepare_needed())
 			return FALSE;
-		}
-		if (forge_map_state(h3_forge.map, h3_forge.note, sizeof(h3_forge.note)) != _map_check_playable)
+		if (!h3_forge_command_startable())
 			return FALSE;
-		platform_log("menus: forge lobby: START COMMAND on %s", forge_map_path(h3_forge.map));
-		command_game_request();
-		if (!forge_game_start(h3_forge.map, NULL, h3_forge.note, sizeof(h3_forge.note)))
-		{
-			platform_log("menus: forge lobby: not started: %s", h3_forge.note);
-			return FALSE;
-		}
-		return TRUE;
+		return h3_forge_command_start();
 	/* (OBJECTIVE: the Command game's next, command.c) */
 	case _function_forge_command_objective:
 		command_objective_next();
@@ -23127,6 +23199,9 @@ void pc_menu_game_data_function_invoke(
 	case _input_forge_lobby:
 		h3_forge_lobby_update(widget);
 		break;
+	case _input_command_prepare:
+		h3_command_prepare_update(widget);
+		break;
 	case _input_forge_maps:
 		h3_forge_maps_update(widget);
 		break;
@@ -23996,6 +24071,7 @@ void pc_menu_functions_update(
 	h3_mp_local_update(main_menu_loaded);
 	h3_carnage_frame(main_menu_loaded);
 	h3_scoreboard_frame(main_menu_loaded);
+	h3_command_prepare_frame();
 	/* (a join the host's map refused: the games browser again once the
 	main menu is up - the Xbox's error over it dismissed -, not the main
 	menu; given up after 30 s) */

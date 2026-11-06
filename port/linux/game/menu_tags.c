@@ -460,6 +460,7 @@ static char const *const port_function_names[] =
 	"port online main back", "port h3 games scan", "port h3 games pick", "port h3 games delete",
 	"port h3 mods tab games", "port h3 mods tab mods", "port h3 mods tab next",
 	"port forge command", "port forge start command", "port forge command objective",
+	"port forge command prepare", "port command prepare cancel",
 };
 
 /* the port's game data functions (menu_functions.c), from
@@ -497,6 +498,7 @@ static char const *const port_game_data_input_names[] =
 	"port h3 h2 missions",
 	"port h3 extras", "port h3 xlist", "port h3 gopt",
 	"port online settings", "port h3 games", "port h3 gdetail",
+	"port command prepare",
 };
 
 static struct

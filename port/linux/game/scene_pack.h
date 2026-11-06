@@ -262,6 +262,14 @@ struct scene_pack_build_result
 	NULL otherwise */
 	unsigned char *memory;
 	unsigned long memory_size;
+	/* (a pack built in memory whose pixels and samples stay in its source:
+	SCENE_PACK_SOURCE_PREFIX) memory holds its header, its tags and its first
+	held_bytes of data (the pixels the build made itself); the rest of its
+	data, piece by piece, is the source map's decompressed copy's bytes
+	(pieces, from malloc, the caller's to free) */
+	unsigned long held_bytes;
+	struct scene_pack_source_piece *pieces;
+	long piece_count;
 };
 
 /* (scene_pack_build_many) a pack path that begins so is a pack built in
@@ -270,6 +278,23 @@ saved), the pack's bytes given in its result (memory, memory_size). Command
 mode's build-out (port/linux/game/command.c): the owner's rule, nothing
 made written to the card */
 #define SCENE_PACK_MEMORY_PREFIX "memory:"
+
+/* (scene_pack_build_many) a pack path that begins so is a pack built in
+memory as SCENE_PACK_MEMORY_PREFIX's, but its pixels and samples are not
+copied: each stays where it is in the source map's decompressed copy (the
+game's cache partition's, scene_pack_copy_source), and the result says
+where (pieces). The Vita's Command build-out: ~96 MB the Vita's memory
+cannot hold. A build whose map has no such copy fails (its why says so) */
+#define SCENE_PACK_SOURCE_PREFIX "source:"
+
+/* a piece of a SCENE_PACK_SOURCE_PREFIX pack's data: where in the pack's
+data (from its data's start), where in the source map's copy, how long */
+struct scene_pack_source_piece
+{
+	unsigned long offset;
+	unsigned long source;
+	unsigned long size;
+};
 
 /* the decompressed copy of an Xbox map the game keeps (its cache
 partition's, scene_packs.c), which a build reads in place of inflating the
@@ -459,6 +484,14 @@ boolean scene_pack_load(
 handle: scene_pack_load_file reads the tags it checks once, into
 destination, and the data's CRC through that handle (whose later reads are
 then of the file checked, not of another put at its path meanwhile) */
+/* (a SCENE_PACK_SOURCE_PREFIX pack's bytes: its header, its tags and the
+first held_bytes of its data) as scene_pack_open_file */
+boolean scene_pack_open_file_held(
+	FILE *file,
+	unsigned long held_bytes,
+	struct scene_pack_info *info,
+	char *why,
+	long why_size);
 boolean scene_pack_open_file(
 	FILE *file,
 	struct scene_pack_info *info,

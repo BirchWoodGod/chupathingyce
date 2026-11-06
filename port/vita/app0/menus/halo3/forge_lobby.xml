@@ -44,7 +44,36 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 		<string text="Leave"/>
 		<string text="EXTRA OBJECTS"/>
 		<string text="START COMMAND"/>
+		<string text="PREPARING CAMPAIGN FILES"/>
+		<string text="Command mode brings its soldiers, dropships and turrets\nfrom your Halo CE campaign. Halo CE copies those missions\nto its cache once, as it does when you play them,\nand uses that copy from then on."/>
+		<string text="Cancel"/>
 	</strings>
+
+	<!-- PREPARING CAMPAIGN FILES (START COMMAND where the campaign missions' copies the game reads Command's
+	soldiers from are not in the cache yet - the Vita's: port/linux/game/command.c command_prepare_*): the copies
+	made, their progress shown, then the Command game started; Circle backs out (the copy under way ended) -->
+	<widget name="h3/command/prepare/panel" left="120" top="140" width="400" height="190" bitmap="h3/panel"/>
+	<widget name="h3/command/prepare/rule" left="120" top="170" width="400" height="2" bitmap="h3/rule"/>
+	<widget name="h3/command/prepare/strip" left="120" top="310" width="400" height="20" bitmap="h3/strip"/>
+	<widget name="h3/command/prepare/title" type="text" left="132" top="146" width="376" height="22" font="h3/font_title" color="#FFF2F6FA" string_list="h3/forge_text" string_index="10"/>
+	<widget name="h3/command/prepare/text" type="text" left="132" top="180" width="376" height="80" font="h3/font_small" color="#FFCFD9E3" string_list="h3/forge_text" string_index="11"/>
+	<widget name="h3/command/prepare/progress" type="text" left="132" top="270" width="376" height="36" font="h3/font_item" color="#FFF0B070" text_y="1"/>
+	<widget name="h3/command/prepare/b_butn" left="132" top="312" width="16" height="16" bitmap="h3/glyph_circle"/>
+	<widget name="h3/command/prepare/back" type="text" left="152" top="311" width="120" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="h3/forge_text" string_index="12"/>
+	<widget name="h3/command/prepare/screen" flags="pass_unhandled_to_focused_child">
+		<on event="b back" run="port command prepare cancel"/>
+		<on event="b back" back="true"/>
+		<data input="port command prepare"/>
+		<child widget="h3/main/haze"/>
+		<child widget="h3/command/prepare/panel"/>
+		<child widget="h3/command/prepare/rule"/>
+		<child widget="h3/command/prepare/strip"/>
+		<child widget="h3/command/prepare/title"/>
+		<child widget="h3/command/prepare/text"/>
+		<child widget="h3/command/prepare/progress"/>
+		<child widget="h3/command/prepare/b_butn"/>
+		<child widget="h3/command/prepare/back"/>
+	</widget>
 
 	<!-- the lobby -->
 	<widget name="h3/forge/title" type="text" left="16" top="18" width="240" height="24" font="h3/font_title" color="#FFF2F6FA" text_y="1" string_list="h3/forge_text" string_index="0"/>
@@ -73,6 +102,7 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 	<!-- (START COMMAND: a Command game, command mode's - port/linux/game/command.c -; a local game of
 	Blood Gulch for now, its row hidden on a network) -->
 	<widget name="h3/forge/command_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/forge_text" string_index="9">
+		<on event="a start" run="port forge command prepare" open="h3/command/prepare/screen"/>
 		<on event="a start" run="port forge start command"/>
 	</widget>
 	<!-- (OBJECTIVE: the Command game's - territories and flag, territories, flag -, A the next; its words

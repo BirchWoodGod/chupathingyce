@@ -737,6 +737,9 @@ static void keyboard_menus(XINPUT_GAMEPAD *pad)
 	pad->bAnalogButtons[XINPUT_GAMEPAD_WHITE] |= analog(menu_key(SDL_SCANCODE_Q));
 	pad->bAnalogButtons[XINPUT_GAMEPAD_BLACK] |= analog(menu_key(SDL_SCANCODE_X));
 	pad->bAnalogButtons[XINPUT_GAMEPAD_LEFT_TRIGGER] |= analog(menu_key(SDL_SCANCODE_G));
+	/* (H the right trigger beside it: the screens' page tabs - the carnage
+	report's SUMMARY and DETAILS - show one device's icons) */
+	pad->bAnalogButtons[XINPUT_GAMEPAD_RIGHT_TRIGGER] |= analog(menu_key(SDL_SCANCODE_H));
 }
 
 static void keyboard_gamepad(const struct platform_input_state *input, XINPUT_GAMEPAD *pad)
