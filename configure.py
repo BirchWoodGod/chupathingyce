@@ -150,14 +150,15 @@ parser.add_argument(
 parser.add_argument(
     "--jolt",
     action="store_true",
-    help="also build Jolt Physics into the Vita's package (the PC builds have it anyway: --no-jolt); its Halo 2 "
-    "ragdolls stay off there unless HALO_H2_JOLT_RAGDOLLS=1, not measured on hardware",
+    help="(the default now: Jolt Physics is in every build, the Vita's too - Halo 2's props are Jolt bodies of their "
+    "physics models' shapes; --no-jolt leaves it out) its Halo 2 ragdolls stay off on the Vita unless "
+    "HALO_H2_JOLT_RAGDOLLS=1",
 )
 parser.add_argument(
     "--no-jolt",
     action="store_true",
-    help="leave Jolt Physics (port/third_party/jolt, MIT) out of the Linux and Windows builds: Halo 2's dead bodies "
-    "are the engine's own ragdolls",
+    help="leave Jolt Physics (port/third_party/jolt, MIT) out of every build: Halo 2's dead bodies are the engine's "
+    "own ragdolls, its props the particle solver's",
 )
 parser.add_argument(
     "--vita-aligned",
@@ -286,7 +287,7 @@ sln.port_pgo = args.pgo
 sln.port_pgo_profile = args.pgo_profile
 sln.vita_aligned = args.vita_aligned
 sln.jolt = not args.no_jolt
-sln.jolt_vita = args.jolt and not args.no_jolt
+sln.jolt_vita = not args.no_jolt
 sln.vita_update_test_sources = args.vita_update_test_sources
 sln.vita_update_key = args.vita_update_key
 sln.vita_version = args.vita_version

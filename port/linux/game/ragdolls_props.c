@@ -628,7 +628,11 @@ static short props_active_cap(
 	char const *setting = getenv("HALO_H2_PHYSICS_ACTIVE");
 
 	if (setting && *setting)
-		return (short)PIN(atoi(setting), 1, PROPS_BODIES);
+		return (short)PIN(atoi(setting), 1, props_jolt_on() ? PROPS_MAXIMUM : PROPS_BODIES);
+	/* (Jolt: every prop as Havok has them - one put to sleep to make room
+	would hang where it was, in the air) */
+	if (props_jolt_on())
+		return PROPS_MAXIMUM;
 	return props_tier() == _props_tier_full ? PROPS_ACTIVE_FULL : PROPS_ACTIVE_REDUCED;
 }
 
@@ -4511,8 +4515,10 @@ static long props_jolt_level_mesh(
 					(int)mesh.triangle_count);
 				props_jolt.pane_count = pane + 1;
 			}
-			free(mesh.vertices);
-			free(mesh.triangles);
+			if (mesh.vertices)
+				free(mesh.vertices);
+			if (mesh.triangles)
+				free(mesh.triangles);
 		}
 		if (props_jolt.pane_count && props_log_level())
 			platform_log("h2 physics: jolt: %d breakable panes, each a body of its own", (int)structure->breakable_surfaces.count);
@@ -5024,7 +5030,10 @@ static void props_jolt_tick(
 				(unsigned long)prop->object_index, prop->awake_ticks, (double)moved, (double)at.x, (double)at.y,
 				(double)at.z);
 		}
-		if (prop->awake_ticks >= (props_tier() == _props_tier_full ? PROPS_AWAKE_TICKS_FULL : PROPS_AWAKE_TICKS_REDUCED))
+		/* (Jolt puts a body to sleep when it comes to rest, as Havok does: no
+		limit of its own, which would leave one hanging; a body still moving
+		after a minute - wedged, rocking - is put to sleep where it is) */
+		if (prop->awake_ticks >= 60 * TICKS_PER_SECOND)
 			props_sleep(prop, "awake too long");
 	}
 	if (props_log_level() && props.ticks % (10 * TICKS_PER_SECOND) == 0)
