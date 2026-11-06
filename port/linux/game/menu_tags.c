@@ -466,6 +466,7 @@ static char const *const port_function_names[] =
 	"port fileshare friend refresh", "port fileshare friend page up", "port fileshare friend page down",
 	"port forge magnets", "port forge nudge step",
 	"port forge group choose", "port forge delete group",
+	"port forge start firefight",
 };
 
 /* the port's game data functions (menu_functions.c), from

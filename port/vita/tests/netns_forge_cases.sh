@@ -159,6 +159,14 @@
 #              System Link screen's profile, then a network Forge game of Blood Gulch
 #              hosted and its lobby (the Xbox's pregame); the joiner joins it by the
 #              System Link search, the host starts it, both forge
+#   forgemodes the game modes' markers (forge_mode_markers.inc) kept to the host until
+#              the modes' network step: the host places an AI SPAWN ZONE (#1) and a
+#              RESPAWN POINT (#2); the joiner is given the respawn point alone (never
+#              the zone, as a spawn entry or in the layout), cannot place an objective
+#              (its browser says so), and its requests naming the zone's id (delete,
+#              properties, move: "forge net spawnask", as a client that guessed it)
+#              are refused by the host, the zone as it was; its request on the respawn
+#              point is still made (red)
 forge_shots() { # NAME: the copy's screenshots at the Vita's picture, in HALO_TEST_SHOTS/mpforge-shots
 	[ -n "${HALO_TEST_SHOTS:-}" ] || return 0
 	mkdir -p "$HALO_TEST_SHOTS/$1"
@@ -265,6 +273,34 @@ forge_case() {
 		saved_join=$(sed -n 's/.*forge: map variant "Joiner Copy" saved as .*, \([0-9]*\) objects/\1/p' "$jl" | tail -1)
 		echo "saved: the host's $saved_host objects, the joiner's copy $saved_join"
 		[ -n "$saved_host" ] && [ "$saved_host" = "$saved_join" ] || fail "the joiner's copy did not hold the host's objects"
+		;;
+	forgemodes)
+		host_cmds="L150:forge camera 60 -100 6 0 -89;L162:forge objective zone;L166:forge drop"
+		host_cmds="$host_cmds;L180:forge camera 64 -100 6 0 -89;L192:forge spawnpoint respawn;L196:forge drop;L300:forge spawns"
+		host_cmds="$host_cmds;L900:forge spawns;L910:forge net"
+		join_cmds="L500:forge spawns;L510:forge net;L520:forge objective zone;L560:forge net spawnask delete #1"
+		join_cmds="$join_cmds;L570:forge net spawnask property #1;L580:forge net spawnask move #1;L600:forge net spawnask property #2"
+		join_cmds="$join_cmds;L800:forge spawns;L810:forge net"
+		forge_host "$host_cmds"
+		sleep 5
+		run_copy joiner "$lan" "$vita" "$cpu_b" HALO_NET_ONLINE=false HALO_NETWORK_TEST=join "HALO_TEST_COMMANDS=$join_cmds"
+		join_pid=$last_pid
+		wait $join_pid $host_pid 2>/dev/null
+		forge_check_clean "$hl" "$jl"
+		echo "--- host"; grep -aE "forge net: machine|forge: spawns:|player spawn points" "$hl" | head -30
+		echo "--- joiner"; grep -aE "forge net: asked|forge: spawns:|player spawn points|objectives|Only the host" "$jl" | head -30
+		grep -aq "forge net: machine 1 plays the Forge game" "$hl" || fail "the joiner did not answer the Forge hello"
+		sed -n '/test command at tick 300: forge spawns$/,+5p' "$hl" | grep -aq "forge: spawns: the AI spawn zone #1" ||
+			fail "the host did not place its AI spawn zone #1"
+		sed -n '/test command at tick 500: forge spawns$/,+3p' "$jl" | grep -aq "forge: 1 player spawn points" ||
+			fail "the joiner was not given exactly the one respawn point"
+		grep -aq "AI spawn zone" "$jl" && fail "the joiner was given the host's game mode marker"
+		[ "$(grep -ac 'asked for the game mode marker #1: refused' "$hl")" -ge 3 ] ||
+			fail "the host did not refuse the joiner's three requests on its marker"
+		sed -n '/test command at tick 900: forge spawns$/,+5p' "$hl" | grep -aq "forge: spawns: the AI spawn zone #1 (side none, variant 2, count 4" ||
+			fail "the host's AI spawn zone changed or went"
+		sed -n '/test command at tick 900: forge spawns$/,+5p' "$hl" | grep -aq "forge: spawns: the respawn point #2 (team red" ||
+			fail "the joiner's request on the respawn point was not made"
 		;;
 	forge3)
 		forge_lan_machine lan2 192.168.1.4

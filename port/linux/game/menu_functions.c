@@ -519,6 +519,7 @@ enum
 	Delete) */
 	_function_forge_group_choose,
 	_function_forge_delete_group,
+	_function_forge_start_firefight,
 };
 
 /* in port_game_data_input_names' order */
@@ -13613,9 +13614,9 @@ static void h3_forge_properties_update(struct widget_instance *list)
 	struct widget_instance *screen = screen_of(list);
 	struct widget_instance *child;
 	struct forge_properties properties;
-	char text[224];
+	char text[512];
 	short row;
-	static char said[224];
+	static char said[512];
 
 	if (!forge_properties_get(&properties))
 	{
@@ -13632,6 +13633,18 @@ static void h3_forge_properties_update(struct widget_instance *list)
 	text_show(named(screen, "position"), text);
 	for (row = 0, child = list->child; child; child = child->next, row++)
 	{
+		/* (a game mode's marker's: its own rows, each its words - forge.c's
+		forge_mode_markers.inc) */
+		if (properties.marker)
+		{
+			boolean shown = row < properties.marker_rows && row < NUMBER_OF_FORGE_PROPERTIES;
+
+			widget_instance_set_visibility_recursive(child, shown);
+			child->disabled = !shown;
+			text_show(child, shown ? properties.marker_row[row] : "");
+			child->animation.current_frame_index = child == list->focused_child ? 1 : 0;
+			continue;
+		}
 		/* (a player spawn point's four rows: its team, game type, kind and
 		yaw - forge_spawns.inc) */
 		if (properties.spawn)
@@ -13770,7 +13783,19 @@ static void h3_forge_properties_update(struct widget_instance *list)
 		text_show(child, text);
 		child->animation.current_frame_index = child == list->focused_child ? 1 : 0;
 	}
-	if (properties.spawn && properties.spawn_kind >= _forge_spawn_flag)
+	if (properties.marker)
+	{
+		short line;
+		size_t length;
+
+		snprintf(text, sizeof(text), "%s:", properties.name);
+		for (line = 0; line < properties.marker_rows && line < NUMBER_OF_FORGE_PROPERTIES; line++)
+		{
+			length = strlen(text);
+			snprintf(text + length, sizeof(text) - length, "%s %s", line ? "," : "", properties.marker_row[line]);
+		}
+	}
+	else if (properties.spawn && properties.spawn_kind >= _forge_spawn_flag)
 		snprintf(text, sizeof(text), "%s: game type object %d, index %d, %s, yaw %d", properties.name, properties.spawn_kind,
 			properties.channel, properties.linked ? "complete" : "not complete", properties.yaw);
 	else if (properties.spawn && (properties.spawn_kind == _forge_spawn_teleporter_sender ||
@@ -17536,8 +17561,11 @@ static void h3_carnage_update(struct widget_instance *lines)
 	snprintf(text, sizeof(text), name[0] && map[0] ? T("%s on %s") : "%s%s", name, map);
 	h3_capitals(text);
 	text_show(named(screen, "game"), text);
-	/* the result: the winner, or a tie */
-	if (report->teams && report->winning_team != NONE)
+	/* the result: the winner, or a tie (a FIREFIGHT game's: survived, or
+	the game over - forge.c's forge_modes.inc) */
+	if (report->type == CARNAGE_REPORT_TYPE_FIREFIGHT)
+		snprintf(text, sizeof(text), "%s", report->winning_team != NONE ? T("SURVIVED") : T("GAME OVER"));
+	else if (report->teams && report->winning_team != NONE)
 	{
 		for (index = 0; index < report->row_count; index++)
 			if (report->rows[index].team_row && report->rows[index].team == report->winning_team)
@@ -20992,6 +21020,12 @@ static void h3_forge_lobby_network_update(struct widget_instance *screen)
 		widget_instance_set_visibility_recursive(found, local);
 		found->disabled = !local;
 	}
+	/* (START FIREFIGHT: a local game for now) */
+	if ((found = named(screen, "firefight_row")) != NULL)
+	{
+		widget_instance_set_visibility_recursive(found, local);
+		found->disabled = !local;
+	}
 	if ((found = named(screen, "objective_row")) != NULL)
 	{
 		char objective[64];
@@ -23686,6 +23720,24 @@ boolean pc_menu_event_function_invoke(
 		if (!h3_forge_command_startable())
 			return FALSE;
 		return h3_forge_command_start();
+	/* (START FIREFIGHT: a FIREFIGHT game, a Forge game of the map and map
+	variant chosen that is the mode's - forge.c's forge_modes.inc -; a local
+	game alone for now) */
+	case _function_forge_start_firefight:
+		if (h3_forge.network != _h3_network_offline)
+			return FALSE;
+		if (forge_map_state(h3_forge.map, h3_forge.note, sizeof(h3_forge.note)) != _map_check_playable)
+			return FALSE;
+		platform_log("menus: forge lobby: START FIREFIGHT on %s%s%s", forge_map_path(h3_forge.map),
+			h3_forge.variant_file[0] ? " with the map variant " : "", h3_forge.variant_file);
+		forge_modes_game_request(FORGE_MODE_REQUEST_FIREFIGHT);
+		if (!forge_game_start(h3_forge.map, h3_forge.variant_file, h3_forge.note, sizeof(h3_forge.note)))
+		{
+			forge_modes_game_request(FORGE_MODE_REQUEST_NONE);
+			platform_log("menus: forge lobby: not started: %s", h3_forge.note);
+			return FALSE;
+		}
+		return TRUE;
 	/* (OBJECTIVE: the Command game's next, command.c) */
 	case _function_forge_command_objective:
 		command_objective_next();

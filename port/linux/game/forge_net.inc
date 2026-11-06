@@ -401,7 +401,7 @@ static uint32_t forge_net_layout_features(
 		}
 	}
 
-	for (index = 0; index < forge_globals.spawn_count && index < FORGE_MAXIMUM_SPAWNS; index++)
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
 	{
 		if (forge_spawn_is_teleporter(&forge_globals.spawns[index]))
 			features |= FORGE_NET_FEATURE_MARKERS;
@@ -1921,6 +1921,23 @@ static void forge_net_host_command(
 	}
 }
 
+/* (the host) a joiner's request's spawn point by its id: none for a game
+mode's marker, which the host keeps to itself until the modes' network step
+(forge_mode_markers.inc: the request is then refused as gone) */
+static struct forge_spawn *forge_net_host_spawn_of_id(
+	long id,
+	long machine_index)
+{
+	struct forge_spawn *spawn = forge_spawn_of_id(id);
+
+	if (spawn && forge_kind_is_mode_marker(spawn->kind))
+	{
+		platform_log("forge net: machine %ld asked for the game mode marker #%ld: refused (the host's own)", machine_index, id);
+		return NULL;
+	}
+	return spawn;
+}
+
 /* a machine's request, checked and made */
 static void forge_net_host_request(
 	struct forge_net_actor *actor,
@@ -2010,7 +2027,7 @@ static void forge_net_host_request(
 
 			/* (a teleporter's end: within the teleporters' most too, its channel
 			the host's choice, as its own browser makes one) */
-			if (forge_objects_counted() >= FORGE_MAXIMUM_OBJECTS || forge_globals.spawn_count >= FORGE_MAXIMUM_SPAWNS ||
+			if (forge_objects_counted() >= FORGE_MAXIMUM_OBJECTS || forge_spawn_points() >= FORGE_MAXIMUM_SPAWNS ||
 				!forge_marker_kind_room(request.aux, NONE, FALSE))
 			{
 				forge_net_refuse(actor, &request, _forge_net_refuse_budget, FORGE_MAXIMUM_OBJECTS, 0);
@@ -2203,7 +2220,7 @@ static void forge_net_host_request(
 		if (request.flags & FORGE_NET_FLAG_SPAWN)
 		{
 			struct forge_placed *placed = forge_placed_of_id((long)request.id);
-			struct forge_spawn *spawn = forge_spawn_of_id((long)request.id);
+			struct forge_spawn *spawn = forge_net_host_spawn_of_id((long)request.id, actor->machine_index);
 			struct forge_transform home;
 
 			/* (a player spawn point's: there, upright) */
@@ -2274,7 +2291,7 @@ static void forge_net_host_request(
 		/* (a player spawn point's, by its id) */
 		if (request.flags & FORGE_NET_FLAG_SPAWN)
 		{
-			struct forge_spawn *spawn = forge_spawn_of_id((long)request.id);
+			struct forge_spawn *spawn = forge_net_host_spawn_of_id((long)request.id, actor->machine_index);
 
 			if (!spawn)
 			{
@@ -2310,7 +2327,7 @@ static void forge_net_host_request(
 		marker's move's) */
 		if (request.flags & FORGE_NET_FLAG_SPAWN)
 		{
-			struct forge_spawn *spawn = forge_spawn_of_id((long)request.id);
+			struct forge_spawn *spawn = forge_net_host_spawn_of_id((long)request.id, actor->machine_index);
 
 			/* (a player spawn point's: the host's own steps, its yaw the
 			marker's move's) */
@@ -2642,10 +2659,14 @@ static void forge_net_host_broadcast(
 	/* (the player spawn points, to draw: a Forge game's, not a map variant
 	played; the teleporters any game's: they are drawn, and the netgame
 	flags of every machine's game) */
-	for (index = 0; index < forge_globals.spawn_count && index < FORGE_MAXIMUM_SPAWNS; index++)
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
 	{
 		struct forge_net_record entry;
 
+		/* (a game mode's marker: the host's own, never sent - a joiner would
+		take it for a respawn point - until the modes' network step) */
+		if (forge_kind_is_mode_marker(forge_globals.spawns[index].kind))
+			continue;
 		if (forge_net.host_play && !forge_spawn_is_teleporter(&forge_globals.spawns[index]) &&
 			!forge_spawn_is_objective(&forge_globals.spawns[index]))
 		{
@@ -2802,8 +2823,11 @@ static void forge_net_host_sync(
 	}
 	/* (the player spawn points: entries, taken before the end of the sync;
 	the teleporters in a map variant played too) */
-	for (index = 0; index < forge_globals.spawn_count && index < FORGE_MAXIMUM_SPAWNS; index++)
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
 	{
+		/* (a game mode's marker: never sent, above) */
+		if (forge_kind_is_mode_marker(forge_globals.spawns[index].kind))
+			continue;
 		if (forge_net.host_play && !forge_spawn_is_teleporter(&forge_globals.spawns[index]) &&
 			!forge_spawn_is_objective(&forge_globals.spawns[index]))
 		{
@@ -4833,6 +4857,41 @@ static void forge_net_log_state(
 		forge_net_request_send(&record);
 		forge_net_grant_wait(_forge_net_grant_grab);
 		platform_log("forge net: asked the host to grab #%lu, unchecked here", (unsigned long)record.id);
+		return;
+	}
+	/* (tests: "forge net spawnask delete|property|move #<id>", a client) a
+	spawn point's request for that id whatever this machine has of it, as a
+	client that guessed a game mode marker's id would send: the host refuses
+	one naming its markers (forge_net_host_spawn_of_id) */
+	if (arguments && !strncmp(arguments, "spawnask ", 9) && forge_net_client())
+	{
+		struct forge_net_record record;
+		char const *what = arguments + 9;
+		char const *hash = strchr(what, '#');
+		short op = !strncmp(what, "delete", 6) ? _forge_net_request_delete : !strncmp(what, "property", 8) ?
+			_forge_net_request_property : _forge_net_request_set;
+
+		if (!hash)
+			return;
+		forge_net_request_init(&record, op);
+		record.flags = FORGE_NET_FLAG_SPAWN;
+		record.id = (uint32_t)atol(hash + 1);
+		if (op == _forge_net_request_property)
+		{
+			record.aux = _forge_property_team;
+			record.step = 1;
+		}
+		else if (op == _forge_net_request_set)
+		{
+			struct forge_spawn const *any = forge_globals.spawn_count > 0 ? &forge_globals.spawns[0] : NULL;
+			real_point3d position = { 60.f, -100.f, 1.f };
+
+			if (any)
+				position = any->home.position;
+			forge_net_transform_from(&record.transform, &position, global_forward3d, global_up3d);
+		}
+		forge_net_request_send(&record);
+		platform_log("forge net: asked the host to %s the spawn point #%lu, unchecked here", what, (unsigned long)record.id);
 		return;
 	}
 #endif

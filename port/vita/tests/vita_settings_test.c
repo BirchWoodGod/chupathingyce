@@ -173,6 +173,7 @@ test's) */
 volatile int halo_forge_request_map = -1;
 char halo_forge_request_variant[HALO_FORGE_VARIANT_SIZE];
 volatile int halo_forge_request_network;
+volatile int halo_forge_request_mode;
 volatile int halo_forge_net_hosting;
 /* (the Players page's: the hosted game's players as the main loop publishes
 them, network_anticheat.c; none hosted unless a test says so) */
@@ -3150,11 +3151,13 @@ static void test_forge_page(void)
 		!strcmp(menu_line(4, line, sizeof(line)), "Map\x02  Blood Gulch") &&
 		!strcmp(menu_line(5, line, sizeof(line)), "Map variant\x02  None >") &&
 		!strcmp(menu_line(6, line, sizeof(line)), "Network\x02  Local >") &&
-		!strcmp(menu_line(7, line, sizeof(line)), "Start Forge\x02  >") && !menu_line(8, line, sizeof(line))[0] &&
-		!strcmp(menu_line(9, line, sizeof(line)), "\x08" "File Share") &&
+		!strcmp(menu_line(7, line, sizeof(line)), "Start Forge\x02  >") &&
+		!strcmp(menu_line(8, line, sizeof(line)), "Start Firefight\x02  >") && !menu_line(9, line, sizeof(line))[0] &&
+		!strcmp(menu_line(10, line, sizeof(line)), "\x08" "File Share") &&
 		strstr(menu, "\nGulch A\x02  Blood Gulch\n") && strstr(menu, "\nDamaged file\x02  Blood Gulch\n") &&
 		strstr(menu, "\nCold\x02  Chill Out\n") && menu_fits() && menu_height_fits(),
-		"Forge: Touch in Forge (On), Map (Blood Gulch first), Map variant (None), Network (Local), Start Forge; File Share's map variants, each fits");
+		"Forge: Touch in Forge (On), Map (Blood Gulch first), Map variant (None), Network (Local), Start Forge, Start "
+		"Firefight; File Share's map variants, each fits");
 	/* Touch in Forge: on as shipped; off and on again (HALO_FORGE_TOUCH) */
 	to_line("Touch in Forge");
 	check(strstr(menu, "\n\x05" "Drag an object to move it; tap it, then drag the screen to turn it\n") != NULL, "Touch in Forge's help");
@@ -3198,7 +3201,20 @@ static void test_forge_page(void)
 	check(!menu_visible && halo_system_link_request == SYSTEM_LINK_REQUEST_FORGE && halo_forge_request_map == 1 &&
 		!strcmp(halo_forge_request_variant, "gulch_a.hmv") && !halo_forge_request_network,
 		"at the menus: the game asked for Forge on Blood Gulch, Gulch A, a local game; closed");
+	check(!halo_forge_request_mode, "Start Forge: no game mode");
 	halo_system_link_request = SYSTEM_LINK_REQUEST_NONE;
+	frame(0);
+	/* Start Firefight: the same request, the mode FIREFIGHT's; local only */
+	open_panel();
+	check(to_tab("Game") && open_page("Forge"), "the Forge page for Start Firefight");
+	to_line("Start Firefight");
+	check(strstr(menu, "\n\x05" "Co-op against the AI's waves on this map variant (local)\n") && strstr(menu, "Cross: select"),
+		"Start Firefight's help");
+	press(VITA_BUTTON_CROSS);
+	check(!menu_visible && halo_system_link_request == SYSTEM_LINK_REQUEST_FORGE && halo_forge_request_mode == 1 &&
+		!halo_forge_request_network, "Start Firefight: the game asked for, FIREFIGHT, a local game; closed");
+	halo_system_link_request = SYSTEM_LINK_REQUEST_NONE;
+	halo_forge_request_mode = 0;
 	frame(0);
 	/* File Share: delete, asked first */
 	open_panel();
@@ -3227,7 +3243,8 @@ static void test_forge_page(void)
 	test_forge_alive = 5;
 	test_forge_dead = 3;
 	check(open_page("Forge") && strstr(menu, "\nStart Forge\x02  >\nClear dead AI\x02  3  >\nClear all AI\x02  8  >\n") &&
-		menu_fits() && menu_height_fits(), "a Forge game: Clear dead AI (3) and Clear all AI (8) under Start Forge; it fits");
+		!strstr(menu, "Start Firefight") && menu_fits() && menu_height_fits(),
+		"a Forge game: Clear dead AI (3) and Clear all AI (8) under Start Forge (Start Firefight at the menus only); it fits");
 	to_line("Clear dead AI");
 	check(strstr(menu, "\n\x05" "Dead AI you placed, out of the layout: room for more\n") && strstr(menu, "Cross: select"),
 		"Clear dead AI's help");

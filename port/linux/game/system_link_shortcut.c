@@ -94,6 +94,8 @@ volatile int halo_forge_request_map = NONE;
 char halo_forge_request_variant[HALO_FORGE_VARIANT_SIZE];
 /* ... on the network: hosted, others joining (0: a local game) */
 volatile int halo_forge_request_network;
+/* ... a game mode's (1: FIREFIGHT, forge.c's forge_modes.inc; 0 Forge) */
+volatile int halo_forge_request_mode;
 volatile int halo_forge_net_hosting;
 /* (the settings panel's Players page: network_anticheat.c) */
 volatile int halo_host_players_serial;
@@ -484,10 +486,19 @@ void system_link_shortcut_update(
 			else
 				answer = SYSTEM_LINK_ANSWER_UNAVAILABLE;
 		}
-		else if (forge_game_start((short)halo_forge_request_map, variant, why, sizeof(why)))
-			answer = SYSTEM_LINK_ANSWER_OPENED;
 		else
-			answer = SYSTEM_LINK_ANSWER_UNAVAILABLE;
+		{
+			/* (Start Firefight: the game asked to be FIREFIGHT's, forge.c) */
+			forge_modes_game_request(halo_forge_request_mode ? FORGE_MODE_REQUEST_FIREFIGHT : FORGE_MODE_REQUEST_NONE);
+			if (forge_game_start((short)halo_forge_request_map, variant, why, sizeof(why)))
+				answer = SYSTEM_LINK_ANSWER_OPENED;
+			else
+			{
+				forge_modes_game_request(FORGE_MODE_REQUEST_NONE);
+				answer = SYSTEM_LINK_ANSWER_UNAVAILABLE;
+			}
+		}
+		halo_forge_request_mode = 0;
 		platform_log("system link: the settings panel's Forge: %s%s%s", answer == SYSTEM_LINK_ANSWER_OPENED ? "started" :
 			"not started", why[0] ? ": " : "", why);
 		if (answer != SYSTEM_LINK_ANSWER_OPENED)
