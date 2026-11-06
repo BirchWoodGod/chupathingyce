@@ -4651,3 +4651,153 @@ boolean ragdolls_solver_collide_particle(
 	return ragdoll_collide_particle(particle, flags, ignore_object, friction->static_share, friction->kinetic_share,
 		object_met);
 }
+
+/* ---------- Halo 2's area damage distance (damage.c) */
+
+/* a point of the body's frame (its node's) in the world */
+static void ragdoll_h2_node_point(
+	real_matrix4x3 const *node,
+	real const local[3],
+	real_point3d *out)
+{
+	out->x = node->position.x + node->scale * (local[0] * node->forward.i + local[1] * node->left.i + local[2] * node->up.i);
+	out->y = node->position.y + node->scale * (local[0] * node->forward.j + local[1] * node->left.j + local[2] * node->up.j);
+	out->z = node->position.z + node->scale * (local[0] * node->forward.k + local[1] * node->left.k + local[2] * node->up.k);
+}
+
+boolean ragdolls_h2_closest_point(
+	long object_index,
+	real_point3d const *origin,
+	real_point3d *point)
+{
+	struct object_datum *object = object_try_and_get_and_verify_type(object_index, _object_mask_biped);
+	struct h2_jolt_ragdoll_rig const *rig;
+	struct object_definition *definition;
+	struct model const *model;
+	real_matrix4x3 const *matrices;
+	short node_count, index, node;
+	real best = 0.f;
+	boolean found = FALSE;
+
+	if (!object || !ragdoll_h2_rules() || (rig = h2_jolt_ragdoll_rig_of(object->definition_index)) == NULL)
+		return FALSE;
+	definition = object_definition_get(object->definition_index);
+	if (definition->object.model.index == NONE)
+		return FALSE;
+	model = model_definition_get(definition->object.model.index);
+	matrices = (real_matrix4x3 const *)object_header_block_get(object_index, &object->object.node_matrices);
+	node_count = (short)MIN(model->nodes.count, (long)(object->object.node_matrices.size / sizeof(real_matrix4x3)));
+	if (!matrices)
+		return FALSE;
+	for (index = 0; index < rig->body_count; index++)
+	{
+		struct h2_jolt_ragdoll_body const *body = &rig->bodies[index];
+		real_matrix4x3 const *matrix;
+		real_point3d surface;
+		real signed_distance;
+
+		for (node = 0; node < node_count; node++)
+		{
+			if (!strcmp(TAG_BLOCK_GET_ELEMENT(&model->nodes, node, struct model_node)->name, body->node_name))
+				break;
+		}
+		/* (a body of no node of ours: no shape here; the bounding centre) */
+		if (node == node_count)
+			return FALSE;
+		matrix = &matrices[node];
+		if (!body->box)
+		{
+			/* (a pill: the nearest point of its segment, then its surface that
+			way - inside it too, as Havok's closest points give a penetration) */
+			real_point3d bottom, top, nearest;
+			real_vector3d axis, to_origin, out;
+			real length_squared, along, length;
+
+			ragdoll_h2_node_point(matrix, body->bottom, &bottom);
+			ragdoll_h2_node_point(matrix, body->top, &top);
+			vector_from_points3d(&bottom, &top, &axis);
+			vector_from_points3d(&bottom, origin, &to_origin);
+			length_squared = dot_product3d(&axis, &axis);
+			along = length_squared > 0.f ? PIN(dot_product3d(&to_origin, &axis) / length_squared, 0.f, 1.f) : 0.f;
+			nearest.x = bottom.x + axis.i * along;
+			nearest.y = bottom.y + axis.j * along;
+			nearest.z = bottom.z + axis.k * along;
+			vector_from_points3d(&nearest, origin, &out);
+			length = magnitude3d(&out);
+			if (length > 0.0001f)
+			{
+				real r = body->radius * matrix->scale / length;
+
+				surface.x = nearest.x + out.i * r;
+				surface.y = nearest.y + out.j * r;
+				surface.z = nearest.z + out.k * r;
+			}
+			else
+			{
+				surface = nearest;
+				surface.z += body->radius * matrix->scale;
+			}
+			signed_distance = length - body->radius * matrix->scale;
+		}
+		else
+		{
+			/* (a box: the origin in its frame, held to its half extents; on
+			the nearest face from inside) */
+			real_vector3d relative;
+			real local[3], d[3], clamped[3];
+			real inside = 1.e9f;
+			int a, nearest_face = 0;
+			boolean is_inside = TRUE;
+			real_point3d centre;
+
+			ragdoll_h2_node_point(matrix, body->box_centre, &centre);
+			vector_from_points3d(&centre, origin, &relative);
+			/* (into the node's frame, then the box's axes) */
+			local[0] = dot_product3d(&relative, &matrix->forward) / (matrix->scale > 0.f ? matrix->scale : 1.f);
+			local[1] = dot_product3d(&relative, &matrix->left) / (matrix->scale > 0.f ? matrix->scale : 1.f);
+			local[2] = dot_product3d(&relative, &matrix->up) / (matrix->scale > 0.f ? matrix->scale : 1.f);
+			for (a = 0; a < 3; a++)
+			{
+				d[a] = local[0] * body->box_axes[3 * a] + local[1] * body->box_axes[3 * a + 1] + local[2] * body->box_axes[3 * a + 2];
+				clamped[a] = PIN(d[a], -body->half[a], body->half[a]);
+				if (clamped[a] != d[a])
+					is_inside = FALSE;
+				if (body->half[a] - fabsf(d[a]) < inside)
+				{
+					inside = body->half[a] - fabsf(d[a]);
+					nearest_face = a;
+				}
+			}
+			if (is_inside)
+			{
+				clamped[nearest_face] = d[nearest_face] < 0.f ? -body->half[nearest_face] : body->half[nearest_face];
+				signed_distance = -inside * matrix->scale;
+			}
+			else
+			{
+				real squared = 0.f;
+
+				for (a = 0; a < 3; a++)
+					squared += (d[a] - clamped[a]) * (d[a] - clamped[a]);
+				signed_distance = sqrtf(squared) * matrix->scale;
+			}
+			{
+				real box_local[3];
+
+				for (a = 0; a < 3; a++)
+					box_local[a] = body->box_centre[a] + clamped[0] * body->box_axes[a] + clamped[1] * body->box_axes[3 + a] +
+						clamped[2] * body->box_axes[6 + a];
+				ragdoll_h2_node_point(matrix, box_local, &surface);
+			}
+		}
+		/* (the body nearest - most within - wins, unknown_183910.cpp
+		function_183910's least distance) */
+		if (!found || signed_distance < best)
+		{
+			best = signed_distance;
+			*point = surface;
+			found = TRUE;
+		}
+	}
+	return found;
+}

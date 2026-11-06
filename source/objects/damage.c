@@ -3140,10 +3140,38 @@ static void area_of_effect_cause_damage_to_object(
 		real radius_delta;
 		real scale;
 
+#ifdef HALO_LINUX
+		/* port: on a Halo 2 level, to the nearest point of the object's
+		physics model, not its bounding centre (damage.cpp function_d74e0,
+		function_baff0: ragdolls.c ragdolls_h2_closest_point; none: the
+		bounding centre, as Halo 2 with no physics shape) */
+		{
+			boolean ragdolls_h2_closest_point(long object_index, real_point3d const *origin, real_point3d *point);
+			real_point3d nearest;
+
+			boolean to_shape = h2_damage_rules() && !getenv("HALO_H2_AREA_TO_CENTRE") &&
+				ragdolls_h2_closest_point(object_index, epicenter, &nearest);
+
+			if (to_shape)
+				vector_from_points3d(epicenter, &nearest, &damage->direction);
+			else
+				vector_from_points3d(epicenter, &object->object.bounding_sphere_center, &damage->direction);
+			if (getenv("HALO_LOG_AREA_DISTANCE"))
+			{
+				void platform_log(char const *format, ...);
+
+				platform_log("area damage: %s on %08lx (%s): %.3f to its bounding centre, %.3f to %s",
+					tag_get_name(damage->definition_index), (unsigned long)object_index, tag_get_name(object->definition_index),
+					distance3d(epicenter, &object->object.bounding_sphere_center), magnitude3d(&damage->direction),
+					to_shape ? "its physics model's nearest point" : "it (no physics model)");
+			}
+		}
+#else
 		vector_from_points3d(
 			epicenter,
 			&object->object.bounding_sphere_center,
 			&damage->direction);
+#endif
 		distance = normalize3d(&damage->direction);
 		radius_delta = damage_effect->cutoff_radius - damage_effect->falloff_radius;
 		if (radius_delta > 0.f)

@@ -26,6 +26,15 @@ void ragdolls_note_damage(long object_index, struct damage_data const *damage);
 /* damage.c: the blow was a head shot that kills (a Halo 2 body goes limp at
 once, and takes its push) */
 void ragdolls_note_head_shot(long object_index);
+
+/* (damage.c, a Halo 2 level's area damage) the point of a Halo 2
+character's physics model's bodies - its pills and boxes on its nodes as
+they stand - nearest origin: Halo 2's damage.cpp function_d74e0 measures an
+area damage's distance to it (function_baff0, unknown_183910.cpp
+function_183910: Havok's closest point of the object's rigid bodies, the
+most within when inside). FALSE: none (not a Halo 2 character with a
+physics model: the bounding centre, as Halo 2 without one) */
+boolean ragdolls_h2_closest_point(long object_index, real_point3d const *origin, real_point3d *point);
 /* game_time.c, after each game tick: the ragdolls simulated a tick */
 void ragdolls_tick(void);
 /* objects_initialize_for_new_map: none left (a new map's objects are not
