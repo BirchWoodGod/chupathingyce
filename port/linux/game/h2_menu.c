@@ -2571,6 +2571,15 @@ static void h2_menu_campaign_refresh(short screen)
 		h2_menu_campaign_master_valid = TRUE;
 	}
 	master = &h2_menu_master[screen == H2_MENU_SCREEN_LEVELS];
+	/* (no profile chosen - the game hub's way in -: the current or a new
+	one taken, menu_functions.c, so the campaign's progress and save stick) */
+	if (!game_state_port_profile_directory(directory) && !getenv("HALO_H2_NO_DEFAULT_PROFILE"))
+	{
+		boolean menus_campaign_profile_ensure(void);
+
+		platform_log("h2 menu: no profile chosen: %s", menus_campaign_profile_ensure() ? "the current or a new one taken" :
+			"none could be taken (progress kept for this run)");
+	}
 	profile = game_state_port_profile_directory(directory);
 	if (screen == H2_MENU_SCREEN_LEVELS)
 	{

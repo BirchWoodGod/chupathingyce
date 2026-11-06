@@ -596,6 +596,22 @@ void game_state_save_to_persistent_storage(
 			boolean game_state_port_write_last_checkpoint(void);
 
 			started = halo_load_profile_now();
+			/* (none taken on this level yet - 01a's first minutes -: the game
+			as it is, the level resumed from here; the copy is still the
+			last level's then) */
+			if (custom == 2 && !game_state_globals.saved_game_valid)
+			{
+				game_state_write_to_persistent_storage(
+					game_state_globals.base_address,
+					&game_state_globals.header->checksum,
+					sizeof(*game_state_globals.header),
+					GAME_STATE_SIZE);
+				halo_load_profile_add(_halo_load_persistent_write, started, GAME_STATE_SIZE);
+				game_state_set_persistent_storage_custom(previous);
+				platform_log("save and quit: %s: no checkpoint taken on it yet: the game at tick %ld written to savegame_h2.bin, "
+					"the Halo 2 campaign levels' save", tag_get_name(global_scenario_index), (long)game_time_get());
+				return;
+			}
 			if (custom == 2 && game_state_port_write_last_checkpoint())
 			{
 				halo_load_profile_add(_halo_load_persistent_write, started, GAME_STATE_SIZE);
