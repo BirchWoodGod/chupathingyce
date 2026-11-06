@@ -496,6 +496,7 @@ enum
 	_function_h3_mods_tab_next,
 	_function_forge_command,
 	_function_forge_start_command,
+	_function_forge_command_objective,
 };
 
 /* in port_game_data_input_names' order */
@@ -16479,9 +16480,18 @@ static boolean h3_carnage_network(void)
 	return global_network_game_client_get() != NULL && !network_game_is_splitscreen_local();
 }
 
+/* (a local Command game - a Forge game's, no server -: its report goes on
+to the main menu, as Forge's leave does: command.c) */
+void main_goto_main_menu(void);
+
+static boolean h3_carnage_local_command(void)
+{
+	return !global_network_game_server_get() && game_connection() == _game_connection_local && command_game_running();
+}
+
 static boolean h3_carnage_hosting(void)
 {
-	return global_network_game_server_get() != NULL;
+	return global_network_game_server_get() != NULL || h3_carnage_local_command();
 }
 
 static void h3_carnage_say(char const *text)
@@ -16894,7 +16904,8 @@ static void h3_carnage_update(struct widget_instance *lines)
 		{
 			long left = h3_carnage_continue_seconds() - (long)(h3_carnage.up_milliseconds / 1000);
 
-			snprintf(text, sizeof(text), T("To the lobby in %ld"), MAX(left, 0L));
+			snprintf(text, sizeof(text), h3_carnage_local_command() ? T("To the main menu in %ld") : T("To the lobby in %ld"),
+				MAX(left, 0L));
 		}
 		text_show(named(screen, "status"), text);
 	}
@@ -16963,6 +16974,12 @@ static void h3_carnage_frame(boolean main_menu_loaded)
 			h3_carnage.gone_on = TRUE;
 			platform_log("menus: h3 carnage: the host goes on: the lobby");
 			network_game_server_reset_to_pregame(server);
+		}
+		else if (!server && h3_carnage_local_command() && game_engine_showing_postgame() && !h3_carnage.gone_on)
+		{
+			h3_carnage.gone_on = TRUE;
+			platform_log("menus: h3 carnage: a local Command game goes on: the main menu");
+			main_goto_main_menu();
 		}
 		return;
 	}
@@ -19537,11 +19554,21 @@ static void h3_forge_lobby_network_update(struct widget_instance *screen)
 		widget_instance_set_visibility_recursive(found, !local);
 		found->disabled = local;
 	}
-	/* (START COMMAND: a local game for now) */
+	/* (START COMMAND and its OBJECTIVE: a local game for now) */
 	if ((found = named(screen, "command_row")) != NULL)
 	{
 		widget_instance_set_visibility_recursive(found, local);
 		found->disabled = !local;
+	}
+	if ((found = named(screen, "objective_row")) != NULL)
+	{
+		char objective[64];
+
+		widget_instance_set_visibility_recursive(found, local);
+		found->disabled = !local;
+		snprintf(objective, sizeof(objective), "%s", command_objective_text());
+		h3_capitals(objective);
+		text_show(found, objective);
 	}
 	if ((found = named(screen, "network_status")) != NULL)
 		widget_instance_set_visibility_recursive(found, !local);
@@ -22205,6 +22232,10 @@ boolean pc_menu_event_function_invoke(
 			platform_log("menus: forge lobby: not started: %s", h3_forge.note);
 			return FALSE;
 		}
+		return TRUE;
+	/* (OBJECTIVE: the Command game's next, command.c) */
+	case _function_forge_command_objective:
+		command_objective_next();
 		return TRUE;
 	case _function_forge_start_live:
 		/* (START FORGE on ONLINE, SYSTEM LINK or AD HOC: the live game's

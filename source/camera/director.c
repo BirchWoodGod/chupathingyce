@@ -1156,6 +1156,15 @@ void director_forge_camera(
 	return;
 }
 
+/* port: (command mode, port/linux/game/command.c) whether the flying camera
+director_forge_camera put up is still this player's: a respawn chooses
+the game's perspective again */
+boolean director_forge_camera_flying(
+	short local_player_index)
+{
+	return director_get(local_player_index)->camera_mode_index == _camera_flying;
+}
+
 #endif
 void director_initialize_for_saved_game(
 	void)

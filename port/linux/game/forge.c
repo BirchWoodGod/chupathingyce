@@ -4705,10 +4705,16 @@ void forge_variant_build(
 	struct game_variant *variant)
 {
 	static wchar_t const name[] = L"Forge";
+	/* (a Command game is named the mode's: the carnage report's title,
+	command.c) */
+	static wchar_t const command_name[] = L"Command";
 
 	build_game_variant_slayer(variant);
 	csmemset(variant->human_readable_game_description, 0, sizeof(variant->human_readable_game_description));
-	csmemcpy(variant->human_readable_game_description, name, sizeof(name));
+	if (command_game_asked())
+		csmemcpy(variant->human_readable_game_description, command_name, sizeof(command_name));
+	else
+		csmemcpy(variant->human_readable_game_description, name, sizeof(name));
 	variant->universal_variant.score_to_win = 999;
 	variant->universal_variant.respawn_time = 0;
 	variant->universal_variant.suicide_penalty = 0;
