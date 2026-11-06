@@ -5242,7 +5242,8 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		return;
 	h2_hud_make(build);
 	/* (their textures DXT1, 256 a side: the multiplayer cache's room) */
-	h2w_textures_compress(build, first_bitmap, 256);
+	if (h2_texture_sidecar_enabled() || getenv("HALO_H2_VITA_256"))
+		h2w_textures_compress(build, first_bitmap, 256);
 	if (getenv("HALO_H2_DEBUG"))
 	{
 		long i;

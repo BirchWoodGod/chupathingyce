@@ -46,6 +46,11 @@ int halo_game_thread_index(void);
 boolean h2_level_derived_pixels(struct h2_cache *cache, unsigned char const *params, unsigned long bytes, int tail,
 	unsigned char **pixels, unsigned long *size);
 unsigned long long vita_host_time_us(void);
+/* (platform.h) the memory a read is about to write marked written - as
+xbox_files.c's reads do - so that a texture decoded from those addresses
+before is decoded again (vita_memory_watch.c: the Vita has no page
+protection; the host says so before it writes) */
+void memory_watch_prepare_write(void *address, unsigned long size);
 
 enum
 {
@@ -1206,6 +1211,7 @@ static void *worker_main(void *argument)
 						memset((unsigned char *)p.buffer + n, 0, (unsigned long)p.size - n);
 					free(small);
 					h2_texture_source.tails_made++;
+					memory_watch_prepare_write(p.buffer, (unsigned long)p.size);
 					if (p.request)
 						cache_file_request_finish(p.request, TRUE);
 					if (p.done)
@@ -1279,6 +1285,9 @@ static void *worker_main(void *argument)
 			if (made && !kept)
 				free(made);
 		}
+		/* (written now: marked again, after the decoder may have looked) */
+		if (p.buffer && p.size > 0)
+			memory_watch_prepare_write(p.buffer, (unsigned long)p.size);
 		if (p.request)
 			cache_file_request_finish(p.request, ok);
 		if (p.done)
@@ -1380,6 +1389,8 @@ int h2_texture_source_read(long tag_index, long offset, long size, void *buffer)
 	int ok = FALSE;
 	unsigned long long started = vita_host_time_us();
 
+	if (size > 0)
+		memory_watch_prepare_write(buffer, (unsigned long)size);
 	pthread_mutex_lock(source_lock());
 	struct dat_entry const *e = h2_texture_source.count && size > 0 ? entry_at((unsigned long)offset) : NULL;
 

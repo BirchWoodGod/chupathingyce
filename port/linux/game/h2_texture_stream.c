@@ -539,16 +539,43 @@ void h2_texture_stream_map_loaded(char const *map_name)
 		struct bitmap_group *group = tag_get(BITMAP_GROUP_TAG, tag_index);
 		char const *name = tag_get_name(tag_index);
 		long bitmap_index;
+		/* (HALO_H2_TEXTURE_STREAM_DEBUG=1: each bitmap over 1 MB left to the
+		texture cache, and why) */
+		static int debug = -1;
+
+		if (debug < 0)
+			debug = getenv("HALO_H2_TEXTURE_STREAM_DEBUG") && atoi(getenv("HALO_H2_TEXTURE_STREAM_DEBUG")) != 0;
 		if (!group || group->type != _stream_bitmap_group_type_2d_textures || !name ||
 			prefix_is(name, "ui\\") || prefix_is(name, "interface\\"))
 		{
+			if (debug && group && name)
+				for (bitmap_index = 0; bitmap_index < group->bitmaps.count; bitmap_index++)
+				{
+					struct bitmap_data *bitmap = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, bitmap_index, struct bitmap_data);
+
+					if (bitmap->pixels_size > (1L << 20))
+						platform_log("h2 texture streaming: %s #%ld (%ldx%ld format %d, %ld KB) the cache's: its group's type %d", name,
+							bitmap_index, (long)bitmap->width, (long)bitmap->height, (int)bitmap->format, (long)bitmap->pixels_size / 1024,
+							(int)group->type);
+				}
 			continue;
 		}
 		for (bitmap_index = 0; bitmap_index < group->bitmaps.count; bitmap_index++)
 		{
 			struct bitmap_data *bitmap = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, bitmap_index, struct bitmap_data);
+			unsigned long kind = h2_texture_stream.skipped_kind, format = h2_texture_stream.skipped_format,
+				other = h2_texture_stream.skipped_other, levels = h2_texture_stream.skipped_levels;
+
 			if (!source_make(bitmap, tag_index, base))
+			{
 				h2_texture_stream.skipped++;
+				if (debug && bitmap->pixels_size > (1L << 20))
+					platform_log("h2 texture streaming: %s #%ld (%ldx%ld format %d flags %x, %ld KB) the cache's: %s", name, bitmap_index,
+						(long)bitmap->width, (long)bitmap->height, (int)bitmap->format, (unsigned)bitmap->flags,
+						(long)bitmap->pixels_size / 1024, kind != h2_texture_stream.skipped_kind ? "its kind" :
+						format != h2_texture_stream.skipped_format ? "its format" : other != h2_texture_stream.skipped_other ?
+						"loaded already, or another's" : levels != h2_texture_stream.skipped_levels ? "no level small enough" : "other");
+			}
 		}
 	}
 	h2_texture_stream.serial++;

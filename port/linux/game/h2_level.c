@@ -2799,6 +2799,7 @@ pixels and describe_check checks its description against them. */
 H2_ALIGN static unsigned long derived_heavy_bytes(void);
 H2_ALIGN static boolean derived_heavy_kept(void);
 static boolean bitmap_made_tight_name(char const *path);
+static boolean tight_level(struct build const *build);
 
 /* a source image as image_pixels gives it - its top image's width, height
 and format, its entry's inflated bytes - from its tag and textures.dat's
@@ -2865,7 +2866,7 @@ H2_ALIGN static boolean describe_ok(struct build *build, char const *path, unsig
 		return FALSE;
 	}
 	/* (the Vita's tightened size, where the bitmap pass would tighten it) */
-	if (build->multiplayer && h2_caps_tier() == _h2_caps_tier_vita)
+	if (tight_level(build))
 		bitmap_tighten_size(format, type, path, &width, &height, &mipmaps, &size);
 	return size >= 4096 && (!maximum || size <= (unsigned long)atol(maximum) * 1024UL);
 }
@@ -3157,6 +3158,8 @@ H2_ALIGN static unsigned long h2_level_texture_limit(struct build const *build)
 	(void)build;
 	if (limit_text && atol(limit_text) > 0)
 		return (unsigned long)atol(limit_text);
+	if (h2_caps_tier() == _h2_caps_tier_vita && !h2_texture_sidecar_enabled() && !getenv("HALO_H2_VITA_256"))
+		return H2_TEXTURE_SIDECAR_DEFAULT_MAXIMUM;
 	return 256;
 }
 
@@ -5365,7 +5368,8 @@ H2_ALIGN static long bump_bitmap_make(struct build *build, long tag)
 	same, with or without the sidecar - its pixels the Halo 2 bump map's,
 	full size, as the PC tier's sidecar gives them (h2_texture_sidecar.c);
 	HALO_H2_BUMP_IN_FILE: P8 in the file at its size limit, as before) */
-	if ((build->multiplayer || build->bump_placeholder_models) && h2_cache_is_mcc(build->cache) && !getenv("HALO_H2_BUMP_IN_FILE"))
+	if ((build->multiplayer || build->bump_placeholder_models) && h2_cache_is_mcc(build->cache) && !getenv("HALO_H2_BUMP_IN_FILE") &&
+		h2_texture_sidecar_enabled())
 	{
 		unsigned char *flat;
 		char placeholder[256];
@@ -8419,7 +8423,7 @@ plasma_done:;
 						of the engine's multiplayer cache has no room - HALO_H2_BUMP) */
 						long bump_constant = detail_blend ? 3 : 0;
 
-						s->bump_bitmap = getenv("HALO_H2_BUMP") || (!build->multiplayer && !getenv("HALO_H2_NO_BUMP")) ?
+						s->bump_bitmap = getenv("HALO_H2_BUMP") || ((!build->multiplayer || !h2_texture_sidecar_enabled()) && !getenv("HALO_H2_NO_BUMP")) ?
 							bitmap_for(build, b) : NONE;
 						s->bump_scale = bump_constant < scale_count ? scales[bump_constant][0] : 1.0f;
 						if (s->bump_bitmap != NONE)
@@ -17786,6 +17790,19 @@ static long build_surfaces(struct build const *build)
 	return total;
 }
 
+/* (perf/h2-vita-textures-full) whether its masks are made half size: no
+more - a level is made in memory at load, its masks made again from the
+map as drawn (no 64 MB level file to fit), and the Vita draws them at
+Halo 2's size. HALO_H2_VITA_TIGHT=1: as before (a test) */
+static boolean tight_level(struct build const *build)
+{
+	static int tight = -1;
+
+	if (tight < 0)
+		tight = getenv("HALO_H2_VITA_TIGHT") && atoi(getenv("HALO_H2_VITA_TIGHT")) != 0;
+	return tight && build->multiplayer && build_surfaces(build) >= TIGHT_LEVEL_SURFACES && h2_caps_tier() == _h2_caps_tier_vita;
+}
+
 static boolean bitmap_made_tight_name(char const *path)
 {
 	static char const *const kinds[] = { " specular", " multipurpose", " multichannel", " glow", " plasma", " illum",
@@ -21562,8 +21579,7 @@ H2_ALIGN static boolean level_make(
 		recipe - describe_ok promised the bitmap pass would) */
 		if (b->described)
 		{
-			boolean tighten = build->multiplayer && build_surfaces(build) >= TIGHT_LEVEL_SURFACES &&
-				h2_caps_tier() == _h2_caps_tier_vita;
+			boolean tighten = tight_level(build);
 			unsigned long flags = (build->multiplayer ? DERIVED_MULTIPLAYER : 0) | (tighten ? DERIVED_TIGHTEN : 0);
 			struct derived_recipe recipe;
 			unsigned long offset = 0;
@@ -21617,8 +21633,7 @@ H2_ALIGN static boolean level_make(
 				free(b->sidecar_pixels);
 				b->sidecar_pixels = NULL;
 			}
-			boolean tighten = build->multiplayer && build_surfaces(build) >= TIGHT_LEVEL_SURFACES &&
-				h2_caps_tier() == _h2_caps_tier_vita;
+			boolean tighten = tight_level(build);
 
 			if (tighten)
 				bitmap_made_tighten(b);
