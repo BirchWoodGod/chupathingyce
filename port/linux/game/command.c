@@ -7432,6 +7432,10 @@ static struct
 	short height_item;
 	short height_small;
 	short height_title;
+	/* the panels' rectangles this frame (the menus' units), which the world's
+	words over units, flags and territories keep out of */
+	short panel_count;
+	real panels[8][4];
 } command_hud;
 
 /* the menus' button kinds the HUD names */
@@ -7495,6 +7499,41 @@ static pixel32 command_argb(
 	unsigned long a = (unsigned long)(PIN(alpha, 0.f, 1.f) * (real)(color >> 24) + 0.5f);
 
 	return (pixel32)((a << 24) | (color & 0x00FFFFFFUL));
+}
+
+/* a panel's rectangle (the menus' units): kept clear of the world's words */
+static void command_hud_panel(
+	real x0,
+	real y0,
+	real x1,
+	real y1)
+{
+	if (command_hud.panel_count >= (short)NUMBEROF(command_hud.panels))
+		return;
+	command_hud.panels[command_hud.panel_count][0] = x0;
+	command_hud.panels[command_hud.panel_count][1] = y0;
+	command_hud.panels[command_hud.panel_count][2] = x1;
+	command_hud.panels[command_hud.panel_count][3] = y1;
+	command_hud.panel_count++;
+}
+
+/* whether a rectangle of the screen's pixels meets a panel */
+static boolean command_hud_over_panel(
+	rectangle2d const *bounds)
+{
+	short index;
+
+	for (index = 0; index < command_hud.panel_count; index++)
+	{
+		real x0 = (real)command_hud.window.x0 + command_hud.panels[index][0] * command_hud.unit;
+		real y0 = (real)command_hud.window.y0 + command_hud.panels[index][1] * command_hud.unit;
+		real x1 = (real)command_hud.window.x0 + command_hud.panels[index][2] * command_hud.unit;
+		real y1 = (real)command_hud.window.y0 + command_hud.panels[index][3] * command_hud.unit;
+
+		if ((real)bounds->x1 > x0 && (real)bounds->x0 < x1 && (real)bounds->y1 > y0 && (real)bounds->y0 < y1)
+			return TRUE;
+	}
+	return FALSE;
 }
 
 /* a picture over a rectangle of the menus' units */
@@ -8026,6 +8065,18 @@ static void command_draw_marker(
 	bounds.x1 = (short)(bounds.x0 + 160);
 	bounds.y1 = (short)(screen.y - render.camera.viewport_bounds.y0);
 	bounds.y0 = (short)(bounds.y1 - height);
+	/* (a word under one of the HUD's panels is not drawn: the panel's own
+	words stay clear; the words' own width, not the box's) */
+	{
+		rectangle2d words = bounds;
+		real half = command_hud.unit > 0.f ? command_hud_text_width(font_index, text) * command_hud.unit * 0.5f + 2.f : 80.f;
+		short middle = (short)((bounds.x0 + bounds.x1) / 2);
+
+		words.x0 = (short)(middle - half);
+		words.x1 = (short)(middle + half);
+		if (command_hud_over_panel(&words))
+			return;
+	}
 	command_draw_line(font_index, &bounds, 2, red, green, blue, text);
 }
 
@@ -8093,6 +8144,29 @@ void command_draw(
 		if (command_globals.notice[0] && system_milliseconds() < command_globals.notice_until)
 			command_hud_text(command_hud.font_item, 0.f, y, command_hud.width, 2, COMMAND_HUD_ORANGE, command_globals.notice);
 		return;
+	}
+	/* (the panels' places first: the world's words keep out of them) */
+	command_hud.panel_count = 0;
+	command_hud_panel(0.f, foot - 17.f, command_hud.width, 480.f);
+	if (command_globals.game_running)
+	{
+		command_hud_panel(right - 220.f, 12.f, right, 12.f + 19.f + 17.f * 2.f + 16.f);
+		command_hud_panel(12.f, 12.f, 212.f, 12.f + 19.f + 16.f);
+		if (command_globals.hq_open)
+			command_hud_panel(right - 270.f, 90.f, right, 90.f + 30.f + 17.f * COMMAND_BUYS + 44.f);
+	}
+	else
+		command_hud_panel(12.f, 12.f, 202.f, 30.f);
+	{
+		short squad_index, cards = 0;
+		real rows;
+
+		for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+			cards += command_globals.squads[squad_index].used && command_globals.squads[squad_index].side == _command_side_red;
+		rows = (real)(cards ? (cards * 90 + (short)(right - 12.f) - 1) / (short)(right - 12.f) : 0);
+		if (cards)
+			command_hud_panel(12.f, foot - 18.f - 42.f - 44.f * (rows - 1.f), 12.f + 90.f * MIN(cards, (short)((right - 12.f) / 90.f)),
+				foot - 18.f);
 	}
 	if (command_globals.game_running)
 	{
