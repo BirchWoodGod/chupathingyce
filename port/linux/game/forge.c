@@ -156,6 +156,9 @@ HALO_TEST_COMMANDS):
   forge property yaw|pitch|roll [-]  the held object's exact angle stepped
                            (back with -), as its properties' rows; "property
                            resetrot" its angles none
+  forge objective zone|boss|base|core|drop|ffobjective  a game mode's
+                           marker placed and held (the browser's OBJECTIVES);
+                           "property row <n> [-]" steps its row n
   forge distance <wu>      the held object that far from the camera
   forge snap [on|off]      the Forge menu's SNAP (the grid), flipped or set
   forge blocks ray|projectiles  (tests) a projectile's line along the view
@@ -235,6 +238,7 @@ Each logs what it did ("forge: ...").
 #include "interface/hud_messaging.h"
 #include "items/equipment_definitions.h"
 #include "items/weapon_definitions.h"
+#include "items/weapons.h"
 #include "main/main.h"
 #include "objects/damage.h"
 #include "objects/objects.h"
@@ -261,6 +265,9 @@ Each logs what it did ("forge: ...").
 
 #include "command.h"
 #include "forge.h"
+#include "forge_modes.h"
+#include "command_squads.h"
+#include "carnage_report.h"
 #include "forge_blocks.h"
 #include "forge_files.h"
 #include "forge_net_protocol.h"
@@ -436,6 +443,12 @@ static char const *const forge_category_names[NUMBER_OF_FORGE_CATEGORIES] =
 static char const *const forge_category_log_names[NUMBER_OF_FORGE_CATEGORIES] =
 {
 	"vehicles", "weapons", "equipment", "scenery", "characters", "blocks", "teleporters", "objectives", "spawning",
+};
+/* the OBJECTIVES category's game modes' items' names, after its game type
+objects (forge.h's order) */
+static char const *const forge_mode_marker_names[NUMBER_OF_FORGE_MODE_MARKERS] =
+{
+	N_("AI Spawn Zone"), N_("Boss"), N_("Base"), N_("Core"), N_("Drop Point"), N_("Firefight Objective"),
 };
 /* (forge_spawns.inc) the markers' categories' items (SPAWNING's,
 TELEPORTERS'), its kinds' names */
@@ -761,6 +774,12 @@ struct forge_spawn
 	short channel;
 	/* where, facing along the ground */
 	struct forge_transform home;
+	/* (a game mode's marker's: forge_mode_markers.inc; its record's fields,
+	forge_files.h version 5) */
+	unsigned char variant;
+	unsigned char count;
+	unsigned short respawn_seconds;
+	struct forge_file_mode_fields mode;
 };
 
 /* (the players a round's spawns are kept for: absolute indices) */
@@ -969,7 +988,7 @@ static struct
 	/* (forge_spawns.inc) the layout's player spawn points; the players that
 	spawned this round (a bit each: a round's first spawn takes the initial
 	spawns) and since when each waits for a blocked one */
-	struct forge_spawn spawns[FORGE_MAXIMUM_SPAWNS];
+	struct forge_spawn spawns[FORGE_SPAWN_TABLE];
 	short spawn_count;
 	unsigned long spawns_spawned;
 	long spawn_wait_since[FORGE_SPAWN_PLAYERS];
@@ -1003,6 +1022,9 @@ static struct
 	struct forge_touch_finger test_touch[2];
 	short test_touch_count;
 	boolean test_touch_probe;
+	/* (forge_mode_markers.inc) the game modes' settings, the layout's (the
+	map maker's; the defaults until a layout gives them) */
+	struct forge_file_mode_settings mode_settings;
 } forge_globals = { FALSE, "", FALSE, FALSE, 0, NONE, FALSE, NONE, 0.f, { 0.f }, { 0.f }, _forge_speed_normal };
 
 /* ---------- private code */
@@ -1081,6 +1103,25 @@ static char const *const forge_physics_log_names[NUMBER_OF_FORGE_PHYSICS_MODES] 
 static void forge_netgame_log(void);
 static char const *forge_netgame_flags_warning(void);
 static void forge_spawn_remove(struct forge_spawn *spawn);
+static short forge_spawn_points(void);
+static boolean forge_kind_is_mode_marker(short kind);
+static void forge_mode_marker_name(struct forge_spawn const *spawn, char *name, int size);
+static void forge_mode_marker_log(char const *what, struct forge_spawn const *spawn);
+static void forge_mode_marker_properties_get(struct forge_spawn const *spawn, struct forge_properties *properties);
+static void forge_mode_marker_property_apply(struct forge_spawn *spawn, short property, short step, boolean held);
+static void forge_mode_marker_choose(short kind);
+static short forge_mode_markers_capture(struct forge_file_layout *layout);
+static void forge_mode_markers_from_layout(struct forge_file_layout const *layout);
+static short forge_mode_markers_of_kind(short kind);
+static void forge_mode_marker_color(struct forge_spawn const *spawn, real *red, real *green, real *blue);
+static real forge_mode_marker_radius(struct forge_spawn const *spawn);
+static void forge_spawn_grounded(real_point3d *position);
+static boolean forge_modes_running(void);
+static boolean forge_modes_asked(void);
+static void forge_modes_update(void);
+static void forge_modes_draw(short local_player_index);
+static void forge_modes_map_loaded(char const *scenario_name, boolean forge_game);
+static boolean forge_modes_command(char const *rest);
 static void forge_net_update(void);
 static void forge_net_monitor_pack_want(void);
 static void forge_net_monitor_models_update(void);
@@ -2153,7 +2194,7 @@ short forge_group_placed_count(
 		return 0;
 	if (first != NONE)
 	{
-		for (index = 0; index < forge_globals.spawn_count && index < FORGE_MAXIMUM_SPAWNS; index++)
+		for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
 		{
 			short kind = forge_globals.spawns[index].kind;
 
@@ -4394,7 +4435,11 @@ static boolean forge_variant_capture(
 		}
 	}
 	if (spawns)
+	{
 		skipped = (short)(skipped + forge_spawns_capture(layout));
+		/* (the game modes' markers and settings, version 5's: a save's) */
+		skipped = (short)(skipped + forge_mode_markers_capture(layout));
+	}
 	if (skipped)
 		platform_log("forge: %d placed objects left out of the map variant", skipped);
 	snprintf(layout->title, sizeof(layout->title), "%s", title);
@@ -4536,6 +4581,10 @@ static void forge_variant_apply(
 			continue;
 		}
 		if (record->kind == _forge_record_flag && forge_file_layout_version(layout) >= 6)
+			continue;
+		/* (a game mode's marker: taken as the map loaded too,
+		forge_mode_markers_from_layout) */
+		if (forge_file_kind_is_mode_marker(record->kind))
 			continue;
 		if (record->kind != _forge_record_object)
 		{
@@ -5076,12 +5125,15 @@ void forge_variant_build(
 {
 	static wchar_t const name[] = L"Forge";
 	/* (a Command game is named the mode's: the carnage report's title,
-	command.c) */
+	command.c; a FIREFIGHT game its: forge_modes.inc) */
 	static wchar_t const command_name[] = L"Command";
+	static wchar_t const firefight_name[] = L"Firefight";
 
 	build_game_variant_slayer(variant);
 	csmemset(variant->human_readable_game_description, 0, sizeof(variant->human_readable_game_description));
-	if (command_game_asked())
+	if (forge_modes_asked())
+		csmemcpy(variant->human_readable_game_description, firefight_name, sizeof(firefight_name));
+	else if (command_game_asked())
 		csmemcpy(variant->human_readable_game_description, command_name, sizeof(command_name));
 	else
 		csmemcpy(variant->human_readable_game_description, name, sizeof(name));
@@ -5747,7 +5799,10 @@ void forge_map_loaded(
 	spawns - forge_spawns.inc; none of another map's, nor in another game) */
 	forge_spawns_clear();
 	if (forge_globals.game_active && forge_globals.variant_pending)
+	{
 		forge_spawns_from_layout(&forge_variant_layout);
+		forge_mode_markers_from_layout(&forge_variant_layout);
+	}
 	/* (its teleporters the engine's netgame flags as its game starts:
 	forge_netgame.inc; any other game's the map's own) */
 	forge_netgame_changed();
@@ -5757,6 +5812,8 @@ void forge_map_loaded(
 		forge_packs_load();
 	/* (and a Command game's: its map built out - command.c) */
 	command_map_loaded(scenario_name, forge_globals.game_active);
+	/* (and a FIREFIGHT game's: forge_modes.inc) */
+	forge_modes_map_loaded(scenario_name, forge_globals.game_active);
 	forge_net_monitor_pack_want();
 	/* (a network Forge game's host keeps its request between games: its
 	lobby's next START FORGE plays it again) */
@@ -5819,9 +5876,12 @@ short forge_category_item_count(
 	if (category < 0 || category >= NUMBER_OF_FORGE_CATEGORIES)
 		return 0;
 	/* (SPAWNING: the respawn point and the initial spawn; TELEPORTERS: the
-	sender and the receiver; in a Forge game) */
+	sender and the receiver; OBJECTIVES: the game type objects, then the
+	game modes' markers - forge_mode_markers.inc -; in a Forge game) */
 	if (forge_marker_category_first(category) != NONE)
-		return forge_globals.game_active && !forge_globals.playing ? forge_marker_category_count(category) : 0;
+		return forge_globals.game_active && !forge_globals.playing ? (short)(forge_marker_category_count(category) +
+			(category == _forge_category_objectives ? NUMBER_OF_FORGE_MODE_MARKERS : 0)) : 0;
+
 	forge_palette_ready();
 	return forge_globals.palette_counts[category];
 }
@@ -5835,6 +5895,16 @@ boolean forge_category_item(
 
 	if (item_index < 0 || item_index >= forge_category_item_count(category))
 		return FALSE;
+	/* (OBJECTIVES' game modes' markers, after its game type objects) */
+	if (category == _forge_category_objectives && item_index >= forge_marker_category_count(category))
+	{
+		short marker = (short)(item_index - forge_marker_category_count(category));
+
+		csmemset(item, 0, sizeof(*item));
+		snprintf(item->name, sizeof(item->name), "%s", T(forge_mode_marker_names[marker]));
+		item->placed = forge_mode_markers_of_kind((short)(FIRST_FORGE_MODE_MARKER + marker));
+		return TRUE;
+	}
 	if (forge_marker_category_first(category) != NONE)
 	{
 		short kind = (short)(forge_marker_category_first(category) + item_index);
@@ -5858,7 +5928,9 @@ void forge_browser_choose(
 {
 	if (item_index < 0 || item_index >= forge_category_item_count(category))
 		return;
-	forge_globals.browser_choice = forge_marker_category_first(category) != NONE ?
+	forge_globals.browser_choice = category == _forge_category_objectives && item_index >= forge_marker_category_count(category) ?
+		(short)(FORGE_BROWSER_SPAWN_CHOICE + FIRST_FORGE_MODE_MARKER + item_index - forge_marker_category_count(category)) :
+		forge_marker_category_first(category) != NONE ?
 		(short)(FORGE_BROWSER_SPAWN_CHOICE + forge_marker_category_first(category) + item_index) :
 		(short)(forge_globals.palette_first[category] + item_index);
 	forge_globals.browser_chosen = TRUE;
@@ -6117,6 +6189,8 @@ void forge_update(
 	forge_session_update();
 	/* (the layout's teleporters the engine's flags, before the tick) */
 	forge_netgame_update();
+	/* (FIREFIGHT's game: forge_modes.inc) */
+	forge_modes_update();
 	forge_game_playing = forge_globals.active || (forge_globals.game_active && !forge_globals.playing);
 	/* (a map variant played: the layout kept and given to joiners, nothing
 	of Forge's asked for or shown - no monitor, menu, save, AI or round
@@ -6338,7 +6412,7 @@ void forge_update(
 		/* (command mode runs: the combo leaves a unit dropped into, never
 		the monitor - port/linux/game/command.c -; the Forge menu's MONITOR
 		waits for command mode to end, which it asks too) */
-		if (command_active())
+		if (command_active() || forge_modes_running())
 			;
 		else if ((toggle_pressed && !menu_open) || forge_globals.toggle_requested)
 		{
@@ -6374,7 +6448,7 @@ void forge_update(
 
 		forge_globals.browser_chosen = FALSE;
 		if (forge_globals.held_marker_id && ((choice >= 0 && choice < forge_globals.palette_count) ||
-			(choice >= FORGE_BROWSER_SPAWN_CHOICE && choice < FORGE_BROWSER_SPAWN_CHOICE + NUMBER_OF_FORGE_MARKER_KINDS)))
+			(choice >= FORGE_BROWSER_SPAWN_CHOICE && choice < FORGE_BROWSER_SPAWN_CHOICE + FORGE_MODE_MARKER_KINDS_END)))
 		{
 			forge_marker_drop();
 		}
@@ -6385,12 +6459,15 @@ void forge_update(
 			forge_spawn(forge_globals.palette[choice].tag_index);
 		}
 		/* (SPAWNING, TELEPORTERS: a player spawn point, a teleporter, held as
-		its marker) */
-		else if (choice >= FORGE_BROWSER_SPAWN_CHOICE && choice < FORGE_BROWSER_SPAWN_CHOICE + NUMBER_OF_FORGE_MARKER_KINDS)
+		its marker; OBJECTIVES' game modes' markers held so too) */
+		else if (choice >= FORGE_BROWSER_SPAWN_CHOICE && choice < FORGE_BROWSER_SPAWN_CHOICE + FORGE_MODE_MARKER_KINDS_END)
 		{
 			if (object_try_and_get(forge_globals.held_object_index))
 				forge_drop();
-			forge_spawn_choose((short)(choice - FORGE_BROWSER_SPAWN_CHOICE));
+			if (choice >= FORGE_BROWSER_SPAWN_CHOICE + FIRST_FORGE_MODE_MARKER)
+				forge_mode_marker_choose((short)(choice - FORGE_BROWSER_SPAWN_CHOICE));
+			else
+				forge_spawn_choose((short)(choice - FORGE_BROWSER_SPAWN_CHOICE));
 		}
 	}
 	if (!menu_open)
@@ -6591,6 +6668,8 @@ void forge_draw(
 	short label_height;
 	short crosshair_height;
 
+	/* (a FIREFIGHT game's HUD: forge_modes.inc) */
+	forge_modes_draw(local_player_index);
 	/* (the Spartan's in a network Forge game: the other monitors' names
 	alone, over their balls) */
 	if ((!forge_globals.active && !(forge_globals.game_active && !forge_globals.playing &&
@@ -7072,6 +7151,10 @@ boolean forge_command(
 		forge_netgame_log();
 		return TRUE;
 	}
+	/* (forge_modes.inc, the monitor's or the Spartan's) "mode
+	firefight|where|clear|die" */
+	if (!strcmp(word, "mode"))
+		return forge_modes_command(rest);
 	if (!forge_globals.active && strcmp(word, "where") && strcmp(word, "markers") && strcmp(word, "spawns"))
 	{
 		platform_log("forge: %s: not in monitor mode (\"forge on\")", word);
@@ -7262,6 +7345,9 @@ boolean forge_command(
 		team's row) */
 		else if (!strncmp(rest, "channel", 7) || !strncmp(rest, "index", 5))
 			property = _forge_property_team;
+		/* (a game mode's marker's: "row <n> [-]", its own row n from 0) */
+		else if (!strncmp(rest, "row ", 4) && atoi(rest + 4) >= 0 && atoi(rest + 4) < NUMBER_OF_FORGE_PROPERTIES)
+			property = (short)atoi(rest + 4);
 		if (strchr(rest, '-'))
 			step = -1;
 		if (property == NONE || (!forge_properties_target() && !forge_properties_spawn()))
@@ -7440,6 +7526,27 @@ boolean forge_command(
 	SPAWNING item placed and held; "spawns": the layout's player spawn
 	points and the markers drawn; "spawndelete #<id>|#last": one deleted, as
 	Y on its marker */
+	/* (forge_mode_markers.inc) "objective zone|boss|base|core|drop|ffobjective":
+	the browser's OBJECTIVES item placed and held (then "property row <n>"
+	steps its rows) */
+	if (!strcmp(word, "objective"))
+	{
+		static char const *const kinds[NUMBER_OF_FORGE_MODE_MARKERS] = { "zone", "boss", "base", "core", "drop", "ffobjective" };
+		short kind;
+
+		if (!forge_globals.active)
+			return FALSE;
+		for (kind = 0; kind < NUMBER_OF_FORGE_MODE_MARKERS && strcmp(rest, kinds[kind]); kind++)
+			;
+		if (kind >= NUMBER_OF_FORGE_MODE_MARKERS)
+			return FALSE;
+		if (forge_globals.held_marker_id)
+			forge_marker_drop();
+		if (object_try_and_get(forge_globals.held_object_index))
+			forge_drop();
+		forge_mode_marker_choose((short)(FIRST_FORGE_MODE_MARKER + kind));
+		return TRUE;
+	}
 	if (!strcmp(word, "spawnpoint"))
 	{
 		if (!forge_globals.active)
@@ -7481,7 +7588,7 @@ boolean forge_command(
 			forge_spawns_of_kind(_forge_spawn_teleporter_receiver), forge_spawns_of_kind(_forge_spawn_teleporter_sender),
 			forge_spawns_of_kind(_forge_spawn_teleporter_receiver), forge_globals.markers_drawn,
 			forge_globals.map_markers_drawn, forge_objects_counted(), FORGE_MAXIMUM_OBJECTS);
-		for (index = 0; index < forge_globals.spawn_count && index < FORGE_MAXIMUM_SPAWNS; index++)
+		for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
 			forge_spawn_log("spawns:", &forge_globals.spawns[index]);
 		platform_log("forge: %d game type objects (%d CTF flags, %d hill points, %d oddball spawns, %d race checkpoints)",
 			forge_objectives_count(NONE, NONE), forge_spawns_of_kind(_forge_spawn_flag), forge_spawns_of_kind(_forge_spawn_hill),
@@ -7653,3 +7760,7 @@ boolean forge_command(
 #include "forge_physics.inc"
 #include "forge_precision.inc"
 #include "forge_touch.inc"
+#include "forge_mode_markers.inc"
+/* (the host clock: vita_host.c) */
+unsigned long long vita_host_time_us(void);
+#include "forge_modes.inc"

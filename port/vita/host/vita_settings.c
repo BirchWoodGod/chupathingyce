@@ -1676,6 +1676,8 @@ extern char halo_forge_request_variant[HALO_FORGE_VARIANT_SIZE];
 /* ... and whether on the network (the connection the game runs: a network
 Forge game others join; 0, a local game) */
 extern volatile int halo_forge_request_network;
+/* (Start Firefight: 1; system_link_shortcut.c) */
+extern volatile int halo_forge_request_mode;
 
 /* the map variants listed (File Share's), the ones shown at once */
 #define FORGE_PANEL_MAXIMUM 32
@@ -1690,6 +1692,9 @@ enum
 	/* (Local, or the network: the connection's, others joining) */
 	FORGE_LINE_NETWORK,
 	FORGE_LINE_START,
+	/* (FIREFIGHT on the map and variant chosen: forge.c's forge_modes.inc; a
+	local game for now) */
+	FORGE_LINE_START_FIREFIGHT,
 	/* (while a Forge game is played) */
 	FORGE_LINE_CLEAR_DEAD,
 	FORGE_LINE_CLEAR_ALL,
@@ -3980,7 +3985,15 @@ static void close_panel(void);
 
 /* (Start Forge) the game asked for the Forge game, the panel closed; not
 in a level or a network game's lobby */
+static void forge_start_mode(int mode);
+
 static void forge_start(void)
+{
+	forge_start_mode(0);
+}
+
+/* (Start Forge, Start Firefight: mode 1) the game asked for */
+static void forge_start_mode(int mode)
 {
 	const struct forge_store_entry *variant = forge_variant ? forge_map_variant(forge_variant, NULL) : NULL;
 	int state = multiplayer_state();
@@ -4000,8 +4013,14 @@ static void forge_start(void)
 		set_notice("%s", T("Leave the network game's lobby first"));
 		return;
 	}
+	if (mode && forge_network)
+	{
+		set_notice("%s", T("FIREFIGHT plays local for now: Network Local"));
+		return;
+	}
 	halo_forge_request_map = forge_map;
 	halo_forge_request_network = forge_network;
+	halo_forge_request_mode = mode;
 	snprintf(halo_forge_request_variant, sizeof(halo_forge_request_variant), "%s", variant ? variant->file_name : "");
 	__atomic_store_n(&halo_system_link_request, SYSTEM_LINK_REQUEST_FORGE, __ATOMIC_RELEASE);
 	vita_host_log("settings: Forge asked for (settings panel)");
@@ -4785,6 +4804,10 @@ static int page_lines(struct line *lines)
 			{
 				continue;
 			}
+			/* (Start Firefight at the menus alone: a Forge game played has
+			its own rows, and a game is started from the menus) */
+			if (playing && index == FORGE_LINE_START_FIREFIGHT)
+				continue;
 			lines[count].type = LINE_FORGE;
 			lines[count++].index = index;
 		}
@@ -5228,6 +5251,7 @@ static void help_line(char *text, int size, const struct line *line)
 			line->index == FORGE_LINE_DELETE_GROUP ? T("Everything you placed of one kind, out of the layout") :
 			line->index == FORGE_LINE_MAGNETS ? T("A block held near another snaps flush to its edges") :
 			line->index == FORGE_LINE_NUDGE ? T("Each nudge's move: hold L, click the right stick, flick") :
+			line->index == FORGE_LINE_START_FIREFIGHT ? T("Co-op against the AI's waves on this map variant (local)") :
 			T("A local game: you fly as the monitor and place objects"));
 	else if (line && line->type == LINE_VARIANT)
 	{
@@ -5363,8 +5387,8 @@ static void footer_line(char *text, int size, const struct line *line)
 	else if (line && line->type == LINE_VARIANT)
 		middle = T("Square: delete   ");
 	else if (line && line->type == LINE_FORGE)
-		middle = line->index == FORGE_LINE_START || line->index == FORGE_LINE_CLEAR_DEAD ||
-			line->index == FORGE_LINE_CLEAR_ALL ? T("Cross: select   ") :
+		middle = line->index == FORGE_LINE_START || line->index == FORGE_LINE_START_FIREFIGHT ||
+			line->index == FORGE_LINE_CLEAR_DEAD || line->index == FORGE_LINE_CLEAR_ALL ? T("Cross: select   ") :
 			line->index == FORGE_LINE_DELETE_GROUP ? T("Left/right: kind   Cross: delete   ") : T("Left/right: change   ");
 	else if (line && line->type == LINE_MOD)
 		middle = T("Cross: details   Square: delete   ");
@@ -5662,6 +5686,8 @@ static int list_text(char *text, int size, const struct line *lines, int count, 
 					line->index == FORGE_LINE_CLEAR_DEAD ? T("Clear dead AI") : T("Clear all AI"),
 					line->index == FORGE_LINE_CLEAR_DEAD ? dead : alive + dead);
 			}
+			else if (line->index == FORGE_LINE_START_FIREFIGHT)
+				length += snprintf(text + length, (size_t)(size - length), "\n%s\x02  >", T("Start Firefight"));
 			else
 				length += snprintf(text + length, (size_t)(size - length), "\n%s\x02  >", T("Start Forge"));
 		}
@@ -8681,12 +8707,12 @@ int vita_settings_input(const struct vita_host_pad *pad)
 					forge_panel_magnets_set(!forge_panel_magnets());
 				else if (line->index == FORGE_LINE_NUDGE && (pressed & (VITA_BUTTON_LEFT | VITA_BUTTON_RIGHT)))
 					forge_panel_nudge_step(step);
-				else if (line->index == FORGE_LINE_START)
+				else if (line->index == FORGE_LINE_START || line->index == FORGE_LINE_START_FIREFIGHT)
 				{
 					if (pressed & (VITA_BUTTON_CROSS | VITA_BUTTON_RIGHT))
 					{
 						notice[0] = 0;
-						forge_start();
+						forge_start_mode(line->index == FORGE_LINE_START_FIREFIGHT);
 						if (!panel_open)
 							return 1;
 					}

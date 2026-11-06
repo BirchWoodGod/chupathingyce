@@ -32,6 +32,11 @@ enum
 	/* the player spawn points of a layout (forge_spawns.inc: the SPAWNING
 	category's), within the objects' budget */
 	FORGE_MAXIMUM_SPAWNS = 64,
+	/* the game modes' markers of a layout (forge_mode_markers.inc: the
+	OBJECTIVES category's (after its game type objects); forge_files.h FORGE_FILE_MAXIMUM_MODE_MARKERS),
+	within the objects' budget, kept in the spawn points' table */
+	FORGE_MAXIMUM_MODE_MARKERS = 64,
+	FORGE_SPAWN_TABLE = FORGE_MAXIMUM_SPAWNS + FORGE_MAXIMUM_MODE_MARKERS,
 };
 
 /* the object browser's categories, in its order */
@@ -48,7 +53,8 @@ enum
 	the map's: forge_netgame.inc) */
 	_forge_category_teleporters,
 	/* (game type objects: CTF FLAG, HILL POINT, ODDBALL SPAWN, RACE
-	CHECKPOINT, the engine's netgame flags: forge_netgame.inc) */
+	CHECKPOINT, the engine's netgame flags: forge_netgame.inc; then the game
+	modes' markers, FIREFIGHT's and WARZONE's: forge_mode_markers.inc) */
 	_forge_category_objectives,
 	/* (the player spawn points, Halo 3's: RESPAWN POINT and INITIAL SPAWN,
 	no tag of the map's: forge_spawns.inc; last, as the browser's L from
@@ -93,6 +99,23 @@ enum
 #define FORGE_OBJECTIVE_KINDS 4
 /* (forge_netgame.inc) a teleporter's channels (forge_files.h's) */
 #define FORGE_TELEPORTER_CHANNELS 16
+
+/* a game mode's marker's kind (the OBJECTIVES category's (after its game type objects) items, in its
+order; in the spawn points' table after the other markers' kinds:
+forge_mode_markers.inc),
+each forge_files.h's record kind from _forge_record_ai_zone in this order */
+enum
+{
+	_forge_mode_marker_ai_zone = NUMBER_OF_FORGE_MARKER_KINDS,
+	_forge_mode_marker_boss,
+	_forge_mode_marker_base,
+	_forge_mode_marker_core,
+	_forge_mode_marker_drop_point,
+	_forge_mode_marker_ff_objective,
+	FORGE_MODE_MARKER_KINDS_END,
+	FIRST_FORGE_MODE_MARKER = _forge_mode_marker_ai_zone,
+	NUMBER_OF_FORGE_MODE_MARKERS = FORGE_MODE_MARKER_KINDS_END - FIRST_FORGE_MODE_MARKER
+};
 
 /* an object's properties (the properties window's rows, in its order; a
 character's AI team and brain only for a character): its exact angles
@@ -156,6 +179,11 @@ struct forge_properties
 	a checkpoint's order) */
 	short channel;
 	boolean linked;
+	/* a game mode's marker's (forge_mode_markers.inc): its rows' words,
+	each row's own, the rows past marker_rows hidden */
+	boolean marker;
+	short marker_rows;
+	char marker_row[NUMBER_OF_FORGE_PROPERTIES][48];
 };
 
 /* what the monitor's controls ask of the flying camera this frame */
@@ -179,6 +207,25 @@ struct forge_item
 };
 
 /* ---------- prototypes/FORGE.C */
+
+/* (the Forge lobby's START FIREFIGHT, the settings panel's Start Firefight)
+the next Forge game a game mode's (FORGE_MODE_REQUEST_*: forge_modes.inc),
+or none */
+enum
+{
+	FORGE_MODE_REQUEST_NONE = 0,
+	FORGE_MODE_REQUEST_FIREFIGHT,
+};
+void forge_modes_game_request(
+	short mode);
+
+/* (carnage_report.c, after each read) a FIREFIGHT game's report over the
+game's rows: the team's score, its waves and bosses, each player's own;
+FALSE (the report as it was) when the last game was none */
+struct carnage_report;
+boolean forge_modes_carnage_report(
+	struct carnage_report *report,
+	boolean in_game);
 
 /* a console command that starts with "forge" (hs.c, as typed, init.txt,
 HALO_TEST_COMMANDS): what follows the word. TRUE if it was understood */
