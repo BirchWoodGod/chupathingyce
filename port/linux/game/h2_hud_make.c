@@ -33,7 +33,8 @@ void h2_level_folder_create(void);
 
 enum
 {
-	H2H_MAXIMUM_IMAGES = 256,
+	/* (Relic's 25 HUDs: 257) */
+	H2H_MAXIMUM_IMAGES = 512,
 	H2H_MAXIMUM_HUDS = 32,
 	/* (a meter image's marks at most: the SMG's 60 rounds) */
 	H2H_MAXIMUM_IMAGE_CELLS = 96,
