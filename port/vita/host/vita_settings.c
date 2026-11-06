@@ -8412,6 +8412,24 @@ int vita_settings_input(const struct vita_host_pad *pad)
 				notice[0] = 0;
 				vita_host_log("settings: party: the Party page (the multiplayer pause's PARTY)");
 			}
+			else if (request >= HALO_SETTINGS_PANEL_GAME && request <= HALO_SETTINGS_PANEL_FSFRIENDS)
+			{
+				/* (START's SETTINGS categories and MEDIA rows - the game's menus,
+				1.2.0 menu rework -: the panel on the category's tab or page) */
+				static const int request_pages[] = { TAB_GAME, TAB_CONTROLS, TAB_GRAPHICS, TAB_AUDIO, PAGE_MENUS,
+					PAGE_FSFRIENDS };
+
+				page = request_pages[request - HALO_SETTINGS_PANEL_GAME];
+				tab = pages[page].tab;
+				screen = SCREEN_LIST;
+				notice[0] = 0;
+				{
+					char line[96];
+
+					snprintf(line, sizeof(line), "settings: the %s page (the menus' START)", pages[page].name);
+					vita_host_log(line);
+				}
+			}
 			else if (request == HALO_SETTINGS_PANEL_MULTIPLAYER)
 			{
 				tab = TAB_MULTIPLAYER;

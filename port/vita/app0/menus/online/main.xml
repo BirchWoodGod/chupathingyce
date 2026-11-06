@@ -106,50 +106,8 @@ the fonts). The left of the list sits in the wide screen's margin (x below 0 of 
 		<data input="port h3 content notice"/>
 	</widget>
 
-	<!-- (Start, until MEDIA | SETTINGS: what left the main menu - CUSTOMIZATION, FRIENDS, FILE SHARE,
-	GAME MANAGER, SWITCH GAME - and the settings panel with every option it has (ALL SETTINGS)) -->
-	<widget name="online/settings/customization" type="text" width="208" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1" string_list="online/main_items" string_index="4">
-		<on event="a" open="ui\shell\main_menu\settings_select\player_setup\player_profile_select_screen" label="settings"/>
-	</widget>
-	<widget name="online/settings/friends" type="text" width="208" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1" string_list="online/main_items" string_index="5">
-		<on event="a" open="h3/friends/screen"/>
-	</widget>
-	<widget name="online/settings/fileshare" type="text" width="208" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1" string_list="online/main_items" string_index="6">
-		<on event="a" run="port fileshare enter" open="h3/fileshare/screen"/>
-	</widget>
-	<widget name="online/settings/mods" type="text" width="208" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1" string_list="online/main_items" string_index="7">
-		<on event="a" run="port h3 mods init" open="h3/mods/screen"/>
-	</widget>
-
-	<!-- (SETTINGS, on the main menu's Back/Select or Start: SWITCH MENU and the settings panel with every option it has (ALL SETTINGS); EXIT is the main menu's, desktop only) -->
-	<widget name="online/settings/hub" type="text" width="208" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1" string_list="online/main_items" string_index="10">
-		<on event="a" open="online/hub/screen"/>
-	</widget>
-	<widget name="online/settings/panel_row" type="text" width="208" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1" string_list="online/main_items" string_index="12">
-		<on event="a" run="port settings panel" open="ui\shell\main_menu\settings_select\player_setup\player_profile_select_screen" label="settings"/>
-	</widget>
-	<widget name="online/settings/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
-		<data input="port online settings"/>
-		<child widget="online/settings/panel_row" x="0" y="0"/>
-		<child widget="online/settings/customization" x="0" y="18"/>
-		<child widget="online/settings/friends" x="0" y="36"/>
-		<child widget="online/settings/fileshare" x="0" y="54"/>
-		<child widget="online/settings/mods" x="0" y="72"/>
-		<child widget="online/settings/hub" x="0" y="90"/>
-	</widget>
-	<widget name="online/settings/title" type="text" left="2" top="36" width="630" height="34" font="online/font_header" color="#FFF2F6FA" text_y="1" string_list="online/main_items" string_index="8"/>
-	<widget name="online/settings/screen" flags="pass_unhandled_to_focused_child">
-		<on event="b back" back="true"/>
-		<child widget="online/pick/dim"/>
-		<child widget="online/pick/header"/>
-		<child widget="online/pick/foot"/>
-		<child widget="online/settings/title"/>
-		<child widget="online/pick/a_butn"/>
-		<child widget="online/pick/select"/>
-		<child widget="online/pick/b_butn"/>
-		<child widget="online/pick/back"/>
-		<child widget="online/settings/list" x="6" y="86"/>
-	</widget>
+	<!-- (Start: MEDIA | SETTINGS, halo3/start.xml and online/start.xml - CUSTOMIZATION as SETTINGS'
+	APPEARANCE, FRIENDS, FILE SHARE, GAME MANAGER and the game hub under MEDIA -, 1.2.0 menu rework) -->
 
 
 	<widget name="online/main/haze" left="0" top="0" width="640" height="480" bitmap="online/haze"/>
@@ -175,7 +133,7 @@ the fonts). The left of the list sits in the wide screen's margin (x below 0 of 
 		<on event="created" run="port h3 scene"/>
 		<on event="deleted" run="port h3 servers off"/>
 		<on event="b" run="port online main back" open="online/exit/screen"/>
-		<on event="back start" open="online/settings/screen"/>
+		<on event="back start" open="h3/start/screen"/>
 		<on event="y" open="h3/friends/screen"/>
 		<child widget="online/main/haze"/>
 		<child widget="online/main/panel"/>

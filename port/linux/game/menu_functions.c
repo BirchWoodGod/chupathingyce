@@ -536,6 +536,11 @@ enum
 	_function_cascade_tab_next,
 	_function_cascade_mp_maps,
 	_function_cascade_gametypes,
+	/* (START: MEDIA | SETTINGS) */
+	_function_start_open,
+	_function_start_tab,
+	_function_start_panel,
+	_function_start_desktop,
 };
 
 /* in port_game_data_input_names' order */
@@ -634,6 +639,7 @@ enum
 	/* (1.2.0 menu rework: the main menu's list - its row's description) */
 	_input_online_main,
 	_input_cascade,
+	_input_start,
 };
 
 /* what a line of typing is for */
@@ -24165,6 +24171,105 @@ static struct cascade_kind const cascade_gametype_kind =
 	cascade_gametype_item_name, cascade_gametype_panel, cascade_gametype_current, cascade_gametype_choose, FALSE
 };
 
+/* ---- START: Halo 3's MEDIA | SETTINGS (1.2.0 menu rework, owner Nov 5: menus/halo3/start.xml h3/start/screen,
+menus/online/start.xml its Menu style ElDewrito stand-in). Two tabs, L/R or left/right between them: MEDIA's
+rows (FRIENDS, FILE SHARE, ACTIVE TRANSFERS, GAME MANAGER, SCREENSHOTS, NEWS & UPDATES, GAME HUB) and
+SETTINGS' categories (CONTROLS, APPEARANCE, GRAPHICS, SOUND, INTERFACE, ONLINE, ADVANCED), each opening
+its screen, or the settings panel on its tab or page (the PS Vita's: port start panel); the focused row's
+description at the right */
+static struct
+{
+	short tab;
+	boolean refocus;
+	char said[96];
+} start_hub;
+
+static struct
+{
+	char const *row;
+	char const *description;
+	int panel;
+} const start_rows[] =
+{
+	{ "friends", N_("Your friends: who is online, joining them, inviting them, your party."), 0 },
+	{ "fileshare", N_("Your saved map variants and game types, shared with your friends."), 0 },
+	{ "transfers", N_("What you are sending to your friends, and getting from them."), HALO_SETTINGS_PANEL_FSFRIENDS },
+	{ "games", N_("Your games, mods and custom maps, and their files."), 0 },
+	{ "screenshots", N_("Not in this version yet."), 0 },
+	{ "news", N_("This build's version, and whether a newer one is out."), HALO_SETTINGS_PANEL_GAME },
+	{ "hub", N_("Project Ark's game hub: the game and its menus."), 0 },
+	{ "controls", N_("Look sensitivity, inversion, button layout, gyro and touch."), HALO_SETTINGS_PANEL_CONTROLS },
+	{ "appearance", N_("Your Spartan: model, armor, colors, emblem and name."), 0 },
+	{ "graphics", N_("Quality, resolution, frame rate, field of view and detail."), HALO_SETTINGS_PANEL_GRAPHICS },
+	{ "sound", N_("Volume, music, voices and the sound's quality."), HALO_SETTINGS_PANEL_AUDIO },
+	{ "interface", N_("Language, menu style, menu background, carnage report."), HALO_SETTINGS_PANEL_MENUS },
+	{ "online", N_("Connection, who can join, chat, the browser, crossplay."), HALO_SETTINGS_PANEL_MULTIPLAYER },
+	{ "advanced", N_("Every other setting: updates, battery, the developer's."), HALO_SETTINGS_PANEL_GAME },
+};
+
+static int start_row_of(struct widget_instance *row)
+{
+	short index;
+
+	for (index = 0; row && row->name && index < (short)NUMBEROF(start_rows); index++)
+	{
+		if (!strcmp(row->name, start_rows[index].row))
+			return index;
+	}
+	return NONE;
+}
+
+/* (port start, each tab's list) the tab's list shown and focused, the other hidden; the focused row's
+words */
+static void start_hub_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list);
+	boolean mine = (list->name && !strcmp(list->name, start_hub.tab ? "settings_list" : "media_list"));
+	struct widget_instance *found;
+	int row;
+
+	widget_instance_set_visibility_recursive(list, mine);
+	list->disabled = !mine;
+	if (!mine)
+		return;
+	if (start_hub.refocus || screen->focused_child != list)
+	{
+		start_hub.refocus = FALSE;
+		ui_widget_port_give_focus(screen, list);
+	}
+	if ((found = named(screen, "tab_media")) != NULL)
+		found->alpha_modifier = start_hub.tab ? 0.45f : 1.f;
+	if ((found = named(screen, "tab_settings")) != NULL)
+		found->alpha_modifier = start_hub.tab ? 1.f : 0.45f;
+	if ((found = named(screen, "tab_mark")) != NULL && named(screen, start_hub.tab ? "tab_settings" : "tab_media"))
+		found->horizontal_offset = named(screen, start_hub.tab ? "tab_settings" : "tab_media")->horizontal_offset;
+	row = start_row_of(list->focused_child);
+	h3_dialog_text_wrapped(named(screen, "desc"), row != NONE ? T(start_rows[row].description) : "");
+	if (row != NONE && strcmp(start_rows[row].row, start_hub.said))
+	{
+		snprintf(start_hub.said, sizeof(start_hub.said), "%s", start_rows[row].row);
+		platform_log("menus: start: %s, %s", start_hub.tab ? "SETTINGS" : "MEDIA", start_rows[row].row);
+	}
+}
+
+/* (port start panel) the row's settings panel tab or page asked for (the PS Vita's panel: TRUE); none
+here (FALSE) */
+static boolean start_hub_panel(struct widget_instance *widget)
+{
+	int row = start_row_of(widget);
+
+	if (row == NONE || !start_rows[row].panel)
+		return FALSE;
+#if defined(HALO_VITA)
+	__atomic_store_n(&halo_settings_panel_request, start_rows[row].panel, __ATOMIC_RELEASE);
+	platform_log("menus: start: the settings panel for %s", start_rows[row].row);
+	return TRUE;
+#else
+	platform_log("menus: start: %s: no settings panel on this platform", start_rows[row].row);
+	return FALSE;
+#endif
+}
+
 /* (port cascade forge, port cascade missions: a picker opened on the lobby's choice) */
 static boolean cascade_open(struct cascade_kind const *kind)
 {
@@ -24740,6 +24845,24 @@ boolean pc_menu_event_function_invoke(
 		return TRUE;
 	case _function_cascade_forge:
 		return cascade_open(&cascade_forge_kind);
+	case _function_start_open:
+		start_hub.tab = 0;
+		start_hub.refocus = TRUE;
+		platform_log("menus: start: MEDIA | SETTINGS");
+		return TRUE;
+	case _function_start_tab:
+		start_hub.tab = (short)!start_hub.tab;
+		start_hub.refocus = TRUE;
+		return TRUE;
+	case _function_start_panel:
+		return start_hub_panel(widget);
+	case _function_start_desktop:
+		/* (a row the PS Vita's panel has, another screen's on a PC) */
+#if defined(HALO_VITA)
+		return FALSE;
+#else
+		return TRUE;
+#endif
 	case _function_cascade_mp_maps:
 		h3_mp_maps_read();
 		return cascade_open(&cascade_mp_kind);
@@ -25949,6 +26072,10 @@ void pc_menu_game_data_function_invoke(
 		break;
 	case _input_online_version:
 		online_main_update(widget);
+		break;
+	case _input_start:
+		if (widget->type == _ui_widget_type_column_list)
+			start_hub_update(widget);
 		break;
 	case _input_cascade:
 		cascade_update(widget);

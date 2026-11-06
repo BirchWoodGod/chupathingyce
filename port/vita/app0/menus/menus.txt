@@ -52,3 +52,5 @@ online/host.xml
 online/hub.xml
 halo3/cascade.xml
 online/cascade.xml
+halo3/start.xml
+online/start.xml
