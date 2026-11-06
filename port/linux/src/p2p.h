@@ -339,9 +339,26 @@ enum
 };
 int p2p_address_origin(unsigned long address);
 
-/* while this machine hosts with internet play on: copies its code (with
-the dash) and returns nonzero */
+/* while this machine hosts with internet play on and its code is shown
+(p2p_show_code): copies its code (with the dash) and returns nonzero */
 int p2p_hosting_code(char *code, int size);
+/* the hosted game's code: none (not hosting online), hidden (the host has
+not chosen SHOW CODE: no record published), shown (published: others join
+by it), or private (a private game or one with a password never has one:
+invites and friends join it) */
+enum
+{
+	P2P_CODE_NONE,
+	P2P_CODE_HIDDEN,
+	P2P_CODE_SHOWN,
+	P2P_CODE_PRIVATE,
+};
+int p2p_hosting_code_state(void);
+/* SHOW CODE (show nonzero: the code's record published until the game
+ends, the host hides it, or the game goes private or gets a password) or
+HIDE CODE (the record taken off the brokers). Returns the new
+P2P_CODE_* */
+int p2p_show_code(int show);
 /* ... its invite link (halo://join/...; a bearer token: for the automated
 tests, network_test.c's debug.network_test_invite_file), returning nonzero */
 int p2p_hosting_invite(char *invite, int size);

@@ -169,6 +169,9 @@ static struct
 	/* the players seen, for the joined and left lines */
 	char seen_names[HALO_PORT_MAXIMUM_NETWORK_PLAYERS][16];
 	char code[P2P_CODE_SIZE];
+	/* sv_code 1: the code given out (p2p_show_code), as a player's SHOW
+	CODE; a public game with no password only. Off until asked */
+	boolean show_code;
 	/* settings (the commands') */
 	long minimum_players;
 	long start_delay;
@@ -600,7 +603,8 @@ static void command_help(
 		"  sv_name <name>                   the name the server browser lists",
 		"  sv_maxplayers <2-16>             the most players",
 		"  sv_password [password]           a password (none without one)",
-		"  sv_public <0|1>                  listed in the server browser, or by code only",
+		"  sv_public <0|1>                  listed in the server browser, or private (invites only)",
+		"  sv_code <0|1>                    give out a join code (a public game with no password only)",
 		"  sv_mapcycle_add <map> <gametype> a game for the cycle (gametypes: slayer, team_slayer, ctf,",
 		"                                   ironctf, king, team_king, oddball, team_oddball, race,",
 		"                                   team_race, rally, elimination, stalker, accumulation;",
@@ -680,7 +684,10 @@ static void command_status(
 	say("ports: internet play UDP %s; the game's %s", getenv("HALO_NET_TUNNEL_PORT") ? getenv("HALO_NET_TUNNEL_PORT") :
 		"(any)", game_ports_text());
 	if (dedicated.code[0])
-		say("code %s; %s%s", dedicated.code, config_boolean("network.host_public") ? "public" : "private (by code only)",
+		say("code %s; public", dedicated.code);
+	else
+		say("no join code (%s); %s%s", dedicated.show_code ? "sv_code 1" : "sv_code 0",
+			config_boolean("network.host_public") ? "public" : "private (invites only)",
 			config_string("network.lobby_password")[0] ? ", with a password" : "");
 	if (game)
 		say("%s on %s, %ld of %d players (%ld bots; sv_bots_fill %d)", dedicated.coop ? "co-op" :
@@ -1179,6 +1186,15 @@ static void command(
 		say(text[0] ? "password set (joining from the server browser asks for it; the code still joins)" :
 			"no password");
 	}
+	else if (!csstrcmp(name, "sv_code"))
+	{
+		if (integer_argument(name, argument, 0, 1, &value))
+		{
+			dedicated.show_code = value != 0;
+			say(value ? "a join code is given out while the game is public with no password" :
+				"no join code given out (the server browser, invites and friends join)");
+		}
+	}
 	else if (!csstrcmp(name, "sv_public"))
 	{
 		if (integer_argument(name, argument, 0, 1, &value))
@@ -1190,7 +1206,7 @@ static void command(
 				if (dedicated.coop)
 					p2p_lobby_set_coop_public((int)value);
 			}
-			say(value ? "public: listed in the server browser" : "private: joined by its code only");
+			say(value ? "public: listed in the server browser" : "private: joined by invites and friends only");
 		}
 	}
 	else if (!csstrcmp(name, "sv_mapcycle_add"))
@@ -1674,15 +1690,25 @@ void dedicated_server_update(
 		return;
 	}
 
-	/* the code, once internet play hosts (and if it changes) */
+	/* the code, once internet play hosts and sv_code asks for it (and if
+	it changes); a private game or one with a password has none */
 	{
 		char code[P2P_CODE_SIZE];
+		int state = p2p_hosting_code_state();
 
-		if (p2p_hosting_code(code, sizeof(code)) && strcmp(code, dedicated.code))
+		if (dedicated.show_code && state == P2P_CODE_HIDDEN)
+			state = p2p_show_code(TRUE);
+		else if (!dedicated.show_code && state == P2P_CODE_SHOWN)
+			state = p2p_show_code(FALSE);
+		if (state == P2P_CODE_SHOWN && p2p_hosting_code(code, sizeof(code)) && strcmp(code, dedicated.code))
 		{
 			csstrcpy(dedicated.code, code);
-			say("hosting; Vitas join with the code %s, or from the server browser%s", code,
-				config_boolean("network.host_public") ? "" : " (not: sv_public 0)");
+			say("hosting; Vitas join with the code %s, or from the server browser", code);
+		}
+		else if (state != P2P_CODE_SHOWN && dedicated.code[0])
+		{
+			dedicated.code[0] = 0;
+			say("the join code is hidden%s", state == P2P_CODE_PRIVATE ? " (a private game or one with a password has none)" : "");
 		}
 	}
 	note_players();

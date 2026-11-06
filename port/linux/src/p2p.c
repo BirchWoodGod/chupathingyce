@@ -503,6 +503,14 @@ static struct
 	/* hosting: the invite's short code (ABCD-EFGH), made with it (the
 	run's: a new invite keeps it) */
 	char code[P2P_CODE_SIZE];
+	/* the host asked for its code (p2p_show_code: SHOW CODE). Only then,
+	and only while its game is public with no password
+	(p2p_lobby_code_allowed_locked), is the code's record published: the
+	record holds the invite's token, and 40 bits are searched offline in
+	minutes (the 1.2.0 security review; docs/join_code_v2.md). Cleared when
+	hosting stops, the host hides it, or the game goes private or gets a
+	password */
+	int code_wanted;
 	/* looking up a code's eight characters, until its record arrives or
 	CODE_LOOKUP_TIMEOUT */
 	int lookup_requested;
@@ -4020,6 +4028,12 @@ static int connected_player_count(void)
 	return count;
 }
 
+/* under p2p_lock: the code whose record the brokers may hold (NULL: none) */
+static const char *code_published(void)
+{
+	return p2p.code_wanted && p2p.code[0] && p2p_lobby_code_allowed_locked() ? p2p.code : NULL;
+}
+
 /* a new invite (a new token) */
 static void make_invite(void)
 {
@@ -4046,8 +4060,8 @@ void p2p_new_invite_if_listed(void)
 	if (p2p.hosting)
 	{
 		/* (the code stays: it was never listed, and now leads to the new
-		invite) */
-		p2p_signal_host(p2p.token, p2p.code, network_wire_crossplay());
+		invite, if it is shown and the game may have one at all) */
+		p2p_signal_host(p2p.token, code_published(), network_wire_crossplay());
 		memcpy(p2p.clipboard, p2p.invite, sizeof(p2p.clipboard));
 		p2p.has_clipboard = 1;
 		/* (Discord is told the new one) */
@@ -4090,6 +4104,18 @@ static void drop_joiners(void)
 
 		if (peer->used && !peer->is_host)
 			drop_peer(peer, "this machine's game is a Split Screen one, which no one joins");
+	}
+}
+
+/* under p2p_lock: a shown code hidden as the game goes private or gets a
+password, its record taken off the brokers */
+static void hide_code_not_allowed(void)
+{
+	if (p2p.hosting && p2p.code_wanted && !p2p_lobby_code_allowed_locked())
+	{
+		p2p.code_wanted = 0;
+		p2p_signal_set_code(NULL);
+		set_status(N_("the code is hidden: a private game or one with a password has none"));
 	}
 }
 
@@ -4147,17 +4173,31 @@ static void update_hosting(void)
 		}
 		p2p.hosting = 1;
 		p2p.stun_started = 1;
+		/* (the code is given out only when the host asks: p2p_show_code) */
+		p2p.code_wanted = 0;
+#ifndef HALO_RELEASE
+		/* (a test's, never in release builds: HALO_TEST_SHOW_CODE=1 is the
+		host pressing SHOW CODE as it hosts: run_netns_online_test.sh,
+		vita_p2p_test.c) */
+		if (getenv("HALO_TEST_SHOW_CODE") && atoi(getenv("HALO_TEST_SHOW_CODE")))
+			p2p.code_wanted = 1;
+#endif
 		p2p_signal_start();
 		/* (a broker waiting after a failure tries now) */
 		p2p_signal_kick();
 		/* (on the game's wire: network_wire.h, chosen as its server was made) */
-		p2p_signal_host(p2p.token, p2p.code, network_wire_crossplay());
+		p2p_signal_host(p2p.token, code_published(), network_wire_crossplay());
 		/* (the invite is a bearer token: anyone who reads it can join, so the
 		log shows only the host's part; the link itself goes to the
 		clipboard, or on the Vita to host_invite.txt) */
 		platform_log("Internet play: hosting with the invite halo://join/%.12s... (the whole link only works while "
 			"this copy of the game runs)", p2p.invite + strlen("halo://join/"));
-		set_status(N_("hosting; others join with the code %s"), p2p.code);
+		if (code_published())
+			set_status(N_("hosting; others join with the code %s"), p2p.code);
+		else if (p2p_lobby_code_allowed_locked())
+			set_status(N_("hosting; no code given out until you choose SHOW CODE"));
+		else
+			set_status(N_("hosting; a private game or one with a password has no code (invites and friends join it)"));
 		if (!p2p.invite_copied)
 		{
 			memcpy(p2p.clipboard, p2p.invite, sizeof(p2p.clipboard));
@@ -4169,11 +4209,13 @@ static void update_hosting(void)
 	else if (!want && p2p.hosting)
 	{
 		p2p.hosting = 0;
+		p2p.code_wanted = 0;
 		p2p_signal_stop_hosting();
 		p2p_discord_set_hosting(NULL, 0, 0);
 		/* (the code is no longer shown as this machine's) */
 		set_status(N_("stopped hosting"));
 	}
+	hide_code_not_allowed();
 	if (p2p.hosting)
 	{
 		int count, maximum;
@@ -4479,13 +4521,58 @@ int p2p_hosting_code(char *code, int size)
 	if (!p2p.running || size < P2P_CODE_SIZE)
 		return 0;
 	pthread_mutex_lock(&p2p_lock);
-	if (p2p.hosting && p2p.code[0])
+	if (p2p.hosting && code_published())
 	{
 		memcpy(code, p2p.code, P2P_CODE_SIZE);
 		result = 1;
 	}
 	pthread_mutex_unlock(&p2p_lock);
 	return result;
+}
+
+/* under p2p_lock */
+static int code_state(void)
+{
+	if (!p2p.running || !p2p.hosting || p2p.adhoc || !p2p.code[0])
+		return P2P_CODE_NONE;
+	if (!p2p_lobby_code_allowed_locked())
+		return P2P_CODE_PRIVATE;
+	return p2p.code_wanted ? P2P_CODE_SHOWN : P2P_CODE_HIDDEN;
+}
+
+int p2p_hosting_code_state(void)
+{
+	int state;
+
+	pthread_mutex_lock(&p2p_lock);
+	state = code_state();
+	pthread_mutex_unlock(&p2p_lock);
+	return state;
+}
+
+int p2p_show_code(int show)
+{
+	int state;
+
+	pthread_mutex_lock(&p2p_lock);
+	state = code_state();
+	if (show && state == P2P_CODE_HIDDEN)
+	{
+		p2p.code_wanted = 1;
+		p2p_signal_set_code(p2p.code);
+		platform_log("Internet play: the host shows its code");
+		set_status(N_("hosting; others join with the code %s"), p2p.code);
+	}
+	else if (!show && state == P2P_CODE_SHOWN)
+	{
+		p2p.code_wanted = 0;
+		p2p_signal_set_code(NULL);
+		platform_log("Internet play: the host hid its code");
+		set_status(N_("the code is hidden: no one new finds the game by it"));
+	}
+	state = code_state();
+	pthread_mutex_unlock(&p2p_lock);
+	return state;
 }
 
 int p2p_hosting_invite(char *invite, int size)

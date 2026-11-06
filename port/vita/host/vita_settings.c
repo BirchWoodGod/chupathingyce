@@ -435,6 +435,9 @@ enum
 {
 	ACTION_NONE,
 	ACTION_JOIN_CODE,
+	/* the hosted game's code: SHOW CODE publishes it, again hides it
+	(p2p_show_code; in Join with a code's place while hosting) */
+	ACTION_SHOW_CODE,
 	ACTION_BROWSE,
 	ACTION_SAVE_REPORT,
 	ACTION_RESET_CONTROLS,
@@ -989,6 +992,11 @@ static struct setting settings[] = {
 		TAB_MULTIPLAYER, KIND_ACTION, ACTION_ADHOC_JOIN },
 	{ "Join with a code", NULL, 0, 0, { NULL }, { NULL }, "Type the code another player's game shows", 0,
 		TAB_MULTIPLAYER, KIND_ACTION, ACTION_JOIN_CODE },
+	/* (hosting online, in that row's place: no code is given out until
+	the host asks, and a private game or one with a password has none - the
+	1.2.0 security review, docs/join_code_v2.md) */
+	{ "Join code", NULL, 0, 0, { NULL }, { NULL }, "SHOW CODE: others join by it. Again: hides it", 0,
+		TAB_MULTIPLAYER, KIND_ACTION, ACTION_SHOW_CODE },
 	/* (friends, port/linux/src/p2p_friends.c: the code, requests, who is
 	online, Join, Invite; the Halo 3 menus' FRIENDS screen does the same) */
 	PAGE_ROW("Friends", "Your friend code, requests, who is online, join, invite", TAB_MULTIPLAYER, PAGE_FRIENDS),
@@ -1120,14 +1128,14 @@ static struct setting settings[] = {
 		"The most players your games take (not co-op)", 14, PAGE_PLAY },
 	/* (network.host_public, OpenCE's: p2p.c) */
 	{ "  Visibility", "HALO_NET_HOST_PUBLIC", 0, 2, { "false", "true" }, { "Private", "Public" },
-		"Private: others join by code. Public: listed too", 1, PAGE_PLAY },
+		"Private: invites and friends. Public: listed too", 1, PAGE_PLAY },
 	{ "  Password", "HALO_NET_LOBBY_PASSWORD", 0, 0, { NULL }, { NULL }, "A public game asks joiners for it", 0,
 		PAGE_PLAY, KIND_TEXT },
 	/* (network.coop_public, OpenCE's: co-op hosted online is private
 	unless chosen with X on its waiting screen, which sets this row; it
 	takes effect at once: port/linux/game/coop_menu.c) */
 	{ "  Co-op visibility", "HALO_NET_COOP_PUBLIC", 0, 2, { "false", "true" }, { "Private", "Public" },
-		"Co-op online: Private, by code; Public, listed too", 0, PAGE_PLAY },
+		"Co-op online: Private, invites; Public, listed too", 0, PAGE_PLAY },
 
 	/* (custom maps: the Custom Edition maps join the multiplayer level
 	list; off by default while their colours are wrong on the Vita; the
@@ -2052,7 +2060,10 @@ static int setting_shown(const struct setting *setting)
 	/* (a code typed in: online, on a Vita whose game has not got the PC
 	menus' Direct Link, menu_tags.c) */
 	if (setting->action == ACTION_JOIN_CODE)
-		return network_is("online") && !pc_menus_shown();
+		return network_is("online") && !pc_menus_shown() && p2p_hosting_code_state() == P2P_CODE_NONE;
+	/* (hosting online: the game's code, shown or not, on any menus) */
+	if (setting->action == ACTION_SHOW_CODE)
+		return network_is("online") && !strcmp(running_network, "online") && p2p_hosting_code_state() != P2P_CODE_NONE;
 	/* (friends: their presence, joins and invites go through internet play;
 	in the code row's place, which the PC menus' Direct Link leaves out: the
 	tab is a screen's height, and a game with the PC menus is one whose
@@ -5057,6 +5068,10 @@ static void status_line(char *text, int size)
 				break;
 			}
 		}
+		else if (p2p_hosting_code_state() == P2P_CODE_HIDDEN)
+			snprintf(text, (size_t)size, "%s", T("Hosting; no code given out (Join code)"));
+		else if (p2p_hosting_code_state() == P2P_CODE_PRIVATE)
+			snprintf(text, (size_t)size, "%s", T("Hosting; private: invites and friends join"));
 		else
 		{
 			p2p_status_shown(detail, sizeof(detail));
@@ -5436,6 +5451,26 @@ static void page_summary(char *text, int size, const struct setting *setting)
 	if (setting->action == ACTION_FRIEND_BACKUP)
 	{
 		p2p_friends_code(text, size);
+		return;
+	}
+	/* (the Join code row: the code once shown) */
+	if (setting->action == ACTION_SHOW_CODE)
+	{
+		char code[P2P_CODE_SIZE];
+
+		switch (p2p_hosting_code_state())
+		{
+		case P2P_CODE_SHOWN:
+			if (p2p_hosting_code(code, sizeof(code)))
+				snprintf(text, (size_t)size, "%s", code);
+			break;
+		case P2P_CODE_PRIVATE:
+			snprintf(text, (size_t)size, "%s", T("none (private)"));
+			break;
+		default:
+			snprintf(text, (size_t)size, "%s", T("SHOW CODE"));
+			break;
+		}
 		return;
 	}
 	switch (setting->opens)
@@ -7056,6 +7091,30 @@ static void act(const struct setting *setting)
 		break;
 	/* (online: a game joined by its code, or picked from the public games,
 	then Join's steps with how the lookup goes, as Join a game was in 1.0.3) */
+	/* (hosting online: the code given out, or taken back) */
+	case ACTION_SHOW_CODE:
+		switch (p2p_show_code(p2p_hosting_code_state() != P2P_CODE_SHOWN))
+		{
+		case P2P_CODE_SHOWN:
+		{
+			char code[P2P_CODE_SIZE];
+
+			if (p2p_hosting_code(code, sizeof(code)))
+				set_notice(T("Others join with the code %s"), code);
+			break;
+		}
+		case P2P_CODE_HIDDEN:
+			set_notice("%s", T("Code hidden: no one new finds your game by it"));
+			break;
+		case P2P_CODE_PRIVATE:
+			set_notice("%s", T("A private game or one with a password has no code"));
+			break;
+		default:
+			break;
+		}
+		vita_host_log(p2p_hosting_code_state() == P2P_CODE_SHOWN ? "settings: join code shown (settings panel)" :
+			"settings: join code hidden (settings panel)");
+		break;
 	case ACTION_JOIN_CODE:
 		guide_action = ACTION_JOIN;
 		guide_problem[0] = 0;

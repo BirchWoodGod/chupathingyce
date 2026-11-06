@@ -363,6 +363,9 @@ struct broker
 	int query_pending;
 	/* the code's record, to publish when the bucket allows */
 	int code_pending;
+	/* a hidden code's record, to empty once ready (it was not as the code
+	was hidden: signalling.cleared_code_topic) */
+	int code_clear_pending;
 	/* a ping (or a publish at least once) awaiting any answer: when it was
 	sent; 0 if none (PING_ANSWER_TIMEOUT) */
 	unsigned long ping_time;
@@ -542,7 +545,12 @@ static struct
 
 	/* hosting: the code's record, kept on the brokers */
 	int has_code;
+	/* (the code's characters, with the dash: p2p_signal_set_code) */
+	char code[P2P_CODE_SIZE];
 	char code_topic[TOPIC_SIZE];
+	/* the topic of the code last hidden, emptied on each broker that was
+	not ready then as it is (broker->code_clear_pending) */
+	char cleared_code_topic[TOPIC_SIZE];
 	unsigned char code_key[P2P_SHA256_SIZE];
 	unsigned long code_sent_time;
 
@@ -2365,6 +2373,14 @@ static int broker_acknowledged(struct broker *broker, const unsigned char *body,
 	/* a joiner's first request need not wait for the next repeat */
 	if (signalling.joining)
 		send_join();
+	/* a hidden code's record, retained on a broker that was not reached as
+	it was hidden: emptied (unless the code is shown again) */
+	if (broker->code_clear_pending)
+	{
+		broker->code_clear_pending = 0;
+		if (!signalling.hosting || !signalling.has_code || strcmp(signalling.code_topic, signalling.cleared_code_topic))
+			broker_publish(broker, signalling.cleared_code_topic, NULL, 0, 1);
+	}
 	/* a host's code record, on a broker that may never have had it (or
 	forgot it); the listing follows (broker_update_lobby) */
 	if (signalling.hosting && signalling.has_code)
@@ -3117,8 +3133,43 @@ void p2p_signal_host(const unsigned char *token, const char *code, int crossplay
 	derive(token, "seal", NULL, signalling.host_key);
 	make_topic(crossplay, token, "host", p2p_identifier(), signalling.host_topic);
 	signalling.hosting = 1;
-	signalling.has_code = code && strlen(code) == P2P_CODE_SIZE - 1;
+	/* (a new invite: the code's record, if one is shown, names it) */
+	if (signalling.has_code && code && !strcmp(code, signalling.code))
+		publish_code(NULL);
+	else
+		p2p_signal_set_code(code);
+	sync_all_topics();
+}
+
+/* the code's record emptied everywhere: now on the brokers that are ready,
+on the others once they are (code_clear_pending) */
+static void clear_code(void)
+{
+	int index;
+
+	memcpy(signalling.cleared_code_topic, signalling.code_topic, TOPIC_SIZE);
+	for (index = 0; index < signalling.broker_count; index++)
+	{
+		struct broker *broker = &signalling.brokers[index];
+
+		broker->code_pending = 0;
+		broker->code_clear_pending = broker->state != _broker_ready;
+		if (!broker->code_clear_pending)
+			broker_publish(broker, signalling.code_topic, NULL, 0, 1);
+	}
+	signalling.has_code = 0;
+	signalling.code[0] = 0;
+}
+
+void p2p_signal_set_code(const char *code)
+{
+	int has_code = code && strlen(code) == P2P_CODE_SIZE - 1;
+
+	if (signalling.has_code && has_code && !strcmp(code, signalling.code))
+		return;
 	if (signalling.has_code)
+		clear_code();
+	if (has_code)
 	{
 		unsigned char token_of_code[P2P_TOKEN_SIZE];
 		char characters[P2P_CODE_LENGTH];
@@ -3130,9 +3181,11 @@ void p2p_signal_host(const unsigned char *token, const char *code, int crossplay
 		the game's wire, which the record says) */
 		make_topic(0, token_of_code, "code", NULL, signalling.code_topic);
 		derive(token_of_code, "seal", NULL, signalling.code_key);
-		publish_code(NULL);
+		memcpy(signalling.code, code, P2P_CODE_SIZE);
+		signalling.has_code = 1;
+		if (signalling.hosting)
+			publish_code(NULL);
 	}
-	sync_all_topics();
 }
 
 void p2p_signal_stop_hosting(void)
@@ -3141,8 +3194,7 @@ void p2p_signal_stop_hosting(void)
 	memset(signalling.joiners, 0, sizeof(signalling.joiners));
 	memset(signalling.askers, 0, sizeof(signalling.askers));
 	if (signalling.has_code)
-		clear_retained(signalling.code_topic);
-	signalling.has_code = 0;
+		clear_code();
 	sync_all_topics();
 }
 

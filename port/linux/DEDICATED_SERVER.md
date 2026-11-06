@@ -25,8 +25,10 @@ Vitas of network version 18 (Halo CE for PS Vita 1.1.0).
 - Ends a game that nobody is in after 30 seconds (`sv_end_empty`) and
   waits in its lobby (the scores shown only 3 seconds, to nobody). While
   nobody is connected, it uses almost no CPU.
-- Is listed in the server browser (public by default) or is joined only by
-  its code (`sv_public 0`), with or without a password.
+- Is listed in the server browser (public by default) or is private
+  (`sv_public 0`: invites and friends only), with or without a password.
+  It gives out a join code only with `sv_code 1`, and only while it is
+  public with no password.
 - Takes commands from `init.txt` at the start, and from its console (the
   terminal it runs in).
 
@@ -224,8 +226,9 @@ These commands work in `init.txt` and on the console. The names are
 | --- | --- |
 | `sv_name <name>` | The name in the server browser (up to 32 characters; the Vitas' System Link list shows the first 16). |
 | `sv_maxplayers <2-16>` | The most players. |
-| `sv_password [password]` | A password for joining from the server browser. Without a password, there is none. The code always joins. |
-| `sv_public <0\|1>` | 1 (the default): listed in the server browser. 0: joined only by its code. |
+| `sv_password [password]` | A password for joining from the server browser. Without a password, there is none. A server with a password gives out no join code. |
+| `sv_public <0\|1>` | 1 (the default): listed in the server browser. 0: private, joined only by invites and friends; no join code. |
+| `sv_code <0\|1>` | 1: give out a join code (shown on the console) while the server is public with no password. 0 (the default): none. 1.1.x Vitas join a code too. |
 | `sv_mapcycle_add <map> <gametype>` | Adds a game to the cycle. The map is a file name in `maps/` without `.map`. |
 | `sv_mapcycle_del <#>` | Takes a game out of the cycle. |
 | `sv_mapcycle` | Lists the cycle. |
@@ -468,10 +471,12 @@ server's `config.toml` and the Halo PC resource maps (`bitmaps.map`,
 4. Forward UDP port 2302 on your router to the PC (see below), and let it
    through the PC's firewall.
 
-The server shows its code, for example `hosting; Vitas join with the code
-ABCD-EFGH`. Vitas join with that code (Join by code, or the settings
-panel's Join with a code), or from the server browser if the server is
-public. The code changes each time the server starts.
+With `sv_code 1` the server shows its code, for example `hosting; Vitas
+join with the code ABCD-EFGH`. Vitas join with that code (Join by code, or
+the settings panel's Join with a code), or from the server browser if the
+server is public. The code changes each time the server starts. Without
+`sv_code 1` (the default) no code is given out: Vitas join from the server
+browser.
 
 ### As a service (systemd)
 

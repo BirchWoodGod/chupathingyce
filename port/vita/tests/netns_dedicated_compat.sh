@@ -27,6 +27,7 @@ dedicated_compat_init() {
 		echo "sv_name \"Netns Compat\""
 		echo "sv_maxplayers $compat_most"
 		echo "sv_public 1"
+		echo "sv_code 1"
 		echo "sv_bots_fill 1"
 		# (HALO_TEST_COMPAT_CYCLE: games separated by ';', "map gametype" each)
 		echo "$cycle" | tr ';' '\n' | while read -r entry; do

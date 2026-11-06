@@ -181,6 +181,9 @@ for none: codes are this build's own, looked up on the legacy wire's topics
 whatever the game's wire, their record saying which it is) */
 void p2p_signal_host(const unsigned char *token, const char *code, int crossplay);
 void p2p_signal_stop_hosting(void);
+/* the code's record published for code (with its dash), or, NULL, taken
+off the brokers (p2p_show_code); p2p_signal_host's code does the same */
+void p2p_signal_set_code(const char *code);
 /* looking up a code's eight characters (no dash): its invite comes back
 through p2p_code_found; with host (an identifier; NULL for any), only a
 record of the host with that identifier */
@@ -452,6 +455,9 @@ void p2p_lobby_update(const unsigned char *token, int player_count, int maximum_
 int p2p_lobby_listed(void);
 /* p2p_lobby_hosting_status, under p2p_lock (p2p_status's) */
 int p2p_lobby_hosting_status_locked(char *text, int size);
+/* under p2p_lock: whether the hosted game may give out a code: listed in
+the server browser (public), with no password (p2p.c's code_wanted) */
+int p2p_lobby_code_allowed_locked(void);
 /* whether the brokers are wanted though nothing is hosted or browsed
 (p2p_lobby_reach_brokers): the p2p thread starts signalling */
 int p2p_lobby_brokers_wanted(void);

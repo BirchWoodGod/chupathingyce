@@ -1702,7 +1702,8 @@ static void h2_menu_lobby_contents(struct h2_menu_frame const *bars, struct h2_m
 		h2_menu.game_kind == 0 ? "Split Screen: Custom Game" : h2_menu.game_kind == 1 ? "System Link: Custom Game" :
 		"Xbox Live: Custom Game");
 	/* (hosted online: the code others join it with - the settings panel's
-	Join by code, or the server browser if it is public) */
+	Join by code - once the host chose SHOW CODE, or the server browser if
+	it is public) */
 	{
 		char code[P2P_CODE_SIZE];
 
@@ -1718,6 +1719,11 @@ static void h2_menu_lobby_contents(struct h2_menu_frame const *bars, struct h2_m
 			snprintf(text, sizeof(text), "Join code: %s", code);
 			h2_menu_lobby_text(frame, body, 1, 50, -650, 10, -30, 1.0f, 1.0f, 1.0f, text);
 		}
+		/* (no code given out until the host asks: the settings panel's
+		Join code row, SHOW CODE - the 1.2.0 security review) */
+		else if (host && h2_menu.game_kind != 0 && p2p_hosting_code_state() == P2P_CODE_HIDDEN)
+			h2_menu_lobby_text(frame, body, 1, 50, -650, 10, -30, 1.0f, 1.0f, 1.0f,
+				"Join code: hidden (settings panel: SHOW CODE)");
 	}
 	{
 		char game_type[64];

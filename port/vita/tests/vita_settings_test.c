@@ -976,12 +976,27 @@ int p2p_party_chat_send(const char *text)
 	return P2P_PARTY_DONE;
 }
 
+/* (the hosted game's code, given out once SHOW CODE is chosen: the Join
+code row) */
+static int code_shown;
 int p2p_hosting_code(char *code, int size)
 {
-	if (!hosting)
+	if (!hosting || !code_shown)
 		return 0;
 	snprintf(code, (size_t)size, "QX7K-M2PA");
 	return 1;
+}
+int p2p_hosting_code_state(void)
+{
+	if (!hosting)
+		return P2P_CODE_NONE;
+	return code_shown ? P2P_CODE_SHOWN : P2P_CODE_HIDDEN;
+}
+int p2p_show_code(int show)
+{
+	if (hosting)
+		code_shown = show != 0;
+	return p2p_hosting_code_state();
 }
 int p2p_hosting_invite(char *invite, int size)
 {
@@ -3680,8 +3695,22 @@ static void test_online_rows(void)
 	check(strstr(menu, "Looking up BAAA-9AAA") != NULL && strstr(menu, "*Multiplayer"),
 		"back on the tab: the help line says it is looked up");
 
-	/* hosting: the code shows on the tab */
+	/* hosting: no code given out until SHOW CODE (the Join code row, in
+	Join with a code's place), then the code shows on the tab */
 	hosting = 1;
+	code_shown = 0;
+	clock_us += 5000000;
+	frame(0);
+	check(strstr(menu, "\n\x04Hosting; no code given out (Join code)") && !strstr(menu, "QX7K-M2PA") &&
+		strstr(menu, "\nJoin code\x02  SHOW CODE") && !strstr(menu, "\nJoin with a code\x02") && menu_fits(),
+		"hosting online: no code until SHOW CODE; the Join code row in Join with a code's place");
+	to_line("Join code");
+	press(VITA_BUTTON_CROSS);
+	check(code_shown && strstr(menu, "Others join with the code QX7K-M2PA") && strstr(menu, "\nJoin code\x02  QX7K-M2PA"),
+		"Join code: Cross shows the code (SHOW CODE)");
+	press(VITA_BUTTON_CROSS);
+	check(!code_shown && strstr(menu, "Code hidden: no one new finds your game by it"), "Join code: Cross again hides it");
+	press(VITA_BUTTON_CROSS);
 	clock_us += 5000000;
 	frame(0);
 	check(strstr(menu, "\n\x04Your code: QX7K-M2PA (public)") != NULL, "hosting online: the Multiplayer tab shows the code");
@@ -3707,6 +3736,7 @@ static void test_online_rows(void)
 	/* hosting a game for Vitas and PC: the code (Vitas) and the OpenCE
 	join link (PC players), in lines that fit (docs/crossplay.md T16) */
 	hosting = 1;
+	code_shown = 1;
 	test_crossplay_wire = 1;
 	clock_us += 5000000;
 	frame(0);

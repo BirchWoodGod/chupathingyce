@@ -11,12 +11,18 @@ sv_name "My Halo Server"
 # The most players (2 to 16).
 sv_maxplayers 12
 
-# 1: listed in every Vita's server browser. 0: joined only by the code the
-# server shows when it starts.
+# 1: listed in every Vita's server browser. 0: private, joined only by
+# invites and friends.
 sv_public 1
 
-# A password for joining from the server browser ("" for none). The code
-# always joins.
+# 1: give out a join code (the server shows it when it starts), for a
+# public server with no password only. 0 (the default): no code; the
+# server browser, invites and friends join. A code's record can be found by
+# anyone who searches all 2^40 codes, so give one out only if you want it.
+sv_code 0
+
+# A password for joining from the server browser ("" for none). A server
+# with a password gives out no join code.
 sv_password ""
 
 # Internet play's UDP port: the one to forward on your router and open in

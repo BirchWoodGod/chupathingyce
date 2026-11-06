@@ -22122,9 +22122,18 @@ static void h3_pregame_update(struct widget_instance *widget)
 		text_show(named(screen, "code_label"), T("CODE: others join with it"));
 		text_show(named(screen, "code"), code);
 	}
+	else if (host && online && reach_state == P2P_LOBBY_BROWSE_EMPTY && hosting_state != P2P_LOBBY_HOSTING_UNREACHABLE &&
+		p2p_hosting_code_state() == P2P_CODE_HIDDEN)
+	{
+		/* (no code given out until the host asks: the settings panel's
+		Join code row, SHOW CODE - the 1.2.0 security review) */
+		text_show(named(screen, "code_label"), T("CODE: settings panel, SHOW CODE"));
+		text_show(named(screen, "code"), T("HIDDEN"));
+	}
 	else if (host && online)
 	{
-		/* (its code not given out yet: the brokers not reached) */
+		/* (its code not given out yet: the brokers not reached; or none:
+		a private game or one with a password has no code) */
 		text_show(named(screen, "code_label"), T("NETWORK"));
 		text_show(named(screen, "code"), T("ONLINE"));
 	}
@@ -25117,6 +25126,12 @@ static void ce_lobby_update(struct widget_instance *list)
 		if (code[0])
 			snprintf(text, sizeof(text), "%s %s  %s", T("CODE:"), code,
 				p2p_lobby_hosting_listed(&password) ? T("PUBLIC") : T("PRIVATE"));
+		/* (no code given out until the host asks: the settings panel's Join
+		code row; a private game, or one with a password, has none) */
+		else if (p2p_hosting_code_state() == P2P_CODE_HIDDEN)
+			snprintf(text, sizeof(text), "%s", T("CODE: HIDDEN (settings panel: SHOW CODE)"));
+		else if (p2p_hosting_code_state() == P2P_CODE_PRIVATE)
+			snprintf(text, sizeof(text), "%s", p2p_lobby_hosting_listed(&password) ? T("NO CODE: PASSWORD") : T("PRIVATE"));
 	}
 	text_show(named(screen, "code_value"), text);
 	for (child = list->child; child && child != list->focused_child; child = child->next)

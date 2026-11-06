@@ -1174,7 +1174,7 @@ run_copy() { # run_copy NAME NETNS_PID BINARY CPUS [ENV...]
 		HALO_EXIT_AFTER="$seconds" HALO_FULLSCREEN=0 HALO_HIDDEN_WINDOW=1 HALO_NO_AUDIO=1 HALO_TICK_THREAD=1 \
 		HALO_UPDATE_AUTO=false HALO_DISCORD_APPLICATION= HALO_NET_ALLOW_UPNP=false HALO_MENU_STYLE=classic \
 		HALO_NET_BROKERS=198.51.100.1:1883 HALO_NET_STUN=198.51.100.1:3478 HALO_NET_RELAYS=198.51.100.1:47320 \
-		HALO_BOTS_ONLINE=off \
+		HALO_BOTS_ONLINE=off HALO_TEST_SHOW_CODE=${HALO_TEST_SHOW_CODE:-1} \
 		"$@" ${HALO_TEST_ENV:-} \
 		$([ "$name" = joiner ] || [ "$name" = joiner2 ] && echo "${HALO_TEST_JOIN_ENV:-}") \
 		$([ "$name" = joiner2 ] && echo "${HALO_TEST_JOIN2_ENV:-}") \
@@ -1370,9 +1370,22 @@ code|lobby|lobbytls|lobbypw|relay|latency|infection|infectionold)
 		;;
 	esac
 	run_copy host "$host_machine" "$vita" "$cpu_a" $host_env $extra ${HALO_TEST_HOST_ENV:-}; host_pid=$last_pid
+	if [ "$mode" = lobbypw ]; then
+		# (a game with a password gives out no code, though its host asks
+		# for one - HALO_TEST_SHOW_CODE: the 1.2.0 security review)
+		for i in $(seq 1 60); do
+			grep -aq "hosting; a private game or one with a password has no code" "$out/host/run.log" && break
+			sleep 1
+		done
+		grep -aq "hosting; a private game or one with a password has no code" "$out/host/run.log" ||
+			{ fail "the host with a password never hosted without a code"; tail -20 "$out/host/run.log"; exit 1; }
+		! grep -aq "others join with the code" "$out/host/run.log" || fail "a game with a password gave out a code"
+		echo "host with a password: hosting, no code"
+	else
 	code=$(wait_code)
 	[ -n "$code" ] || { fail "the host never showed a code"; tail -20 "$out/host/run.log"; exit 1; }
 	echo "host's code: $code"
+	fi
 	case $mode in
 	code|relay|latency|infection|infectionold) join_mode="join-code:$code" ;;
 	lobby|lobbytls) join_mode=join-public ;;
@@ -1637,7 +1650,7 @@ onlinebrowser|onlinebrowserded|onlinebrowsertab)
 		[ -x "$server" ] || { echo "$mode needs the dedicated server (ninja linux-server, HALO_TEST_SERVER)"; exit 2; }
 		in_ns "$host_router" iptables -t nat -A PREROUTING -i w_host -p udp --dport 2302 -j DNAT --to-destination 192.168.1.2:2302
 		mkdir -p "$out/server/data"
-		printf '%s\n' 'sv_name "Netns Browser"' 'sv_maxplayers 8' 'sv_public 1' 'sv_mapcycle_add bloodgulch slayer' \
+		printf '%s\n' 'sv_name "Netns Browser"' 'sv_maxplayers 8' 'sv_public 1' 'sv_code 1' 'sv_mapcycle_add bloodgulch slayer' \
 			'sv_timelimit 5' 'sv_start_delay 5' 'sv_postgame 5' 'sv_port 2302' > "$out/server/data/init.txt"
 		ln -sfn "$(cd "$data" && pwd)/maps" "$out/server/data/maps"
 		(cd "$out/server" && exec nsenter -t "$host_machine" -n env HALO_EXIT_AFTER="$seconds" HALO_UPDATE_AUTO=false \
@@ -1707,7 +1720,7 @@ menushost|pickjoin)
 	pad="wait:150:3000 down a wait:150:2000 down down down a wait:150:2000 a wait:150:1500 down down left down down down a"
 	pad="$pad wait:150:5000 a a a wait:150:$pick a wait:150:4000 a"
 	HALO_TEST_DATA_HOST=$menus_data run_copy host "$host_machine" "$vita" "$cpu_a" HALO_NET_ONLINE=true \
-		HALO_NETWORK_TEST=watch HALO_UI_LOG=1 HALO_TEST_INPUT=bot:1 HALO_NET_HOST_PUBLIC=false "HALO_TEST_PAD=$pad" \
+		HALO_NETWORK_TEST=watch HALO_UI_LOG=1 HALO_TEST_INPUT=bot:1 HALO_NET_HOST_PUBLIC=true "HALO_TEST_PAD=$pad" \
 		HALO_TEST_TEXT_INPUT=MenuHost; host_pid=$last_pid
 	code=$(wait_code)
 	[ -n "$code" ] || { fail "the host never showed a code"; grep -aE "menus:|ui: screen|test pad" "$out/host/run.log" | tail -20; exit 1; }
@@ -4417,6 +4430,7 @@ dedicated|dedicatedpc|dedicatedban|dedicatedfill|dedicatedbots|dedicatedcompat|p
 				echo "sv_name \"Netns Multi $n\""
 				echo "sv_maxplayers 8"
 				echo "sv_public 1"
+				echo "sv_code 1"
 				echo "sv_mapcycle_add bloodgulch slayer"
 				echo "sv_mapcycle_add chillout slayer"
 				echo "sv_timelimit 1"
@@ -4448,6 +4462,7 @@ dedicated|dedicatedpc|dedicatedban|dedicatedfill|dedicatedbots|dedicatedcompat|p
 sv_name "Netns Dedicated"
 sv_maxplayers 8
 sv_public 1
+sv_code 1
 sv_mapcycle_add bloodgulch slayer
 sv_mapcycle_add chillout slayer
 sv_timelimit 1
@@ -4461,6 +4476,7 @@ INIT
 sv_name "Netns Co-op"
 sv_coop a30 1
 sv_public 1
+sv_code 1
 sv_start_delay 5
 sv_end_empty 10
 INIT
@@ -4471,6 +4487,7 @@ INIT
 sv_name "Netns Scoreboard"
 sv_maxplayers 12
 sv_public 1
+sv_code 1
 sv_mapcycle_add chillout slayer
 sv_mapcycle_add bloodgulch team_slayer
 sv_mapcycle_add chillout oddball
@@ -4495,6 +4512,7 @@ INIT
 sv_name "Netns Reload"
 sv_maxplayers 8
 sv_public 1
+sv_code 1
 sv_mapcycle_add bloodgulch slayer
 sv_mapcycle_add chillout slayer
 sv_start_delay 5
@@ -4509,6 +4527,7 @@ INIT
 sv_name "Netns Mapmid"
 sv_maxplayers 8
 sv_public 1
+sv_code 1
 sv_mapcycle_add $ce_name slayer
 sv_timelimit 20
 sv_scorelimit 500
@@ -4525,6 +4544,7 @@ INIT
 sv_name "Netns SWAT"
 sv_maxplayers 8
 sv_public 1
+sv_code 1
 sv_starting_weapons generic
 sv_mapcycle_add chillout swat
 sv_mapcycle_add prisoner team_swat
@@ -4545,6 +4565,7 @@ INIT
 sv_name "Netns Bots"
 sv_maxplayers ${HALO_TEST_BOTS_MAX:-16}
 sv_public 1
+sv_code 1
 sv_bots_fill 1
 sv_mapcycle_add $bots_game
 sv_timelimit ${HALO_TEST_BOTS_MINUTES:-3}
@@ -4564,6 +4585,7 @@ INIT
 sv_name "Netns Party Bots"
 sv_maxplayers ${HALO_TEST_PARTY_MAX:-4}
 sv_public 1
+sv_code 1
 sv_bots_fill 1
 sv_mapcycle_add ${HALO_TEST_PARTY_GAME:-chillout slayer}
 sv_timelimit 5
@@ -5245,7 +5267,7 @@ CHECK
 		side vh 10.10.30 192.168.30
 		side vj 10.10.31 192.168.31
 		run_copy host "$vh_machine" "$vita" "$cpu_a" $host_env \
-			HALO_NETWORK_TEST=host:bloodgulch:team_slayer,oddball@chillout HALO_NET_HOST_PUBLIC=false $scores
+			HALO_NETWORK_TEST=host:bloodgulch:team_slayer,oddball@chillout HALO_NET_HOST_PUBLIC=true $scores
 		vhost_pid=$last_pid
 		# the server's joiners
 		side d2 10.10.22 192.168.22
@@ -5306,7 +5328,7 @@ CHECK
 		vita_host() {
 			side "h$3" "10.10.$((30 + $3))" "192.168.$((30 + $3))"
 			eval "local m=\$h${3}_machine"
-			run_copy "$1" "$m" "$2" "$cpu_a" $host_env HALO_NET_HOST_PUBLIC=false HALO_NET_PLAYER_NAME="$1" $scores
+			run_copy "$1" "$m" "$2" "$cpu_a" $host_env HALO_NET_HOST_PUBLIC=true HALO_NET_PLAYER_NAME="$1" $scores
 			hosts="$hosts $last_pid"
 			vcode=$(copy_code "$out/$1/run.log")
 			[ -n "$vcode" ] || fail "$1 never showed a code"
@@ -5468,7 +5490,7 @@ CHECK
 			eval "local m=\$n${nets}_machine"
 			eval "copy_data_$1=\$(maps_folder $1 with)"
 			run_copy "$1" "$m" "$2" "$cpu_a" HALO_NET_ONLINE=true HALO_NETWORK_TEST=host:$ce_name:slayer \
-				HALO_NETWORK_TEST_START=20 HALO_NETWORK_TEST_SCORE=500 HALO_TEST_INPUT=bot:1 HALO_NET_HOST_PUBLIC=false \
+				HALO_NETWORK_TEST_START=20 HALO_NETWORK_TEST_SCORE=500 HALO_TEST_INPUT=bot:1 HALO_NET_HOST_PUBLIC=true \
 				HALO_NET_PLAYER_NAME="$1" HALO_CUSTOM_EDITION=1 HALO_EXIT_AFTER=$((seconds - 5)) \
 				HALO_MAP_SHARE_IN_PROGRESS=1 \
 				${HALO_TEST_MAPMID_RATE_KB:+HALO_MAP_SHARE_INGAME_RATE_KB=$HALO_TEST_MAPMID_RATE_KB}
@@ -6684,7 +6706,7 @@ partyfollow)
 	in_ns "$join3_router" iptables -t nat -A PREROUTING -i w_join3 -p udp --dport 2302 -j DNAT --to-destination 192.168.4.2:2302
 	mkdir -p "$out/server/data"
 	ln -sfn "$(cd "$data" && pwd)/maps" "$out/server/data/maps"
-	printf '%s\n' 'sv_name "Netns Party"' 'sv_maxplayers 8' 'sv_public 1' 'sv_mapcycle_add bloodgulch slayer' \
+	printf '%s\n' 'sv_name "Netns Party"' 'sv_maxplayers 8' 'sv_public 1' 'sv_code 1' 'sv_mapcycle_add bloodgulch slayer' \
 		'sv_timelimit 5' 'sv_start_delay 5' 'sv_end_empty 60' 'sv_port 2302' > "$out/server/data/init.txt"
 	mkfifo "$out/server/console"
 	(cd "$out/server" && exec nsenter -t "$join3_machine" -n env HALO_EXIT_AFTER="$seconds" HALO_UPDATE_AUTO=false \
