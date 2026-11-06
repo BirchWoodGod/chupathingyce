@@ -86,6 +86,9 @@ char const *h2_build_heap_failed_unit(void);
 for, h2_cache.c) a user RAM block of its own; NULL if the system has too
 little free. h2_user_block_free gives one back - FALSE if data is not one */
 void *h2_user_block_alloc(unsigned long size);
+/* (the same, the block named for the user RAM census: Jolt's large
+allocations the C heap had no room for, physics_jolt.cpp) */
+void *h2_user_block_alloc_named(char const *name, unsigned long size);
 int h2_user_block_free(void *data);
 
 /* whether pointer is in the heap's blocks */
