@@ -110,10 +110,12 @@ The art is this set's own; the pictures and the maps' and missions' words the pl
 	<widget name="h3/cascade/b_butn" left="114" top="422" width="16" height="16" bitmap="h3/glyph_circle"/>
 	<widget name="h3/cascade/back" type="text" left="134" top="421" width="70" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="h3/main_items" string_index="10"/>
 	<widget name="h3/cascade/map_picture" left="424" top="84" width="140" height="114" bitmap="h3/mp_maps"/>
+	<widget name="h3/cascade/mp_picture" left="424" top="84" width="140" height="114" bitmap="ui\shell\bitmaps\mp_map_grafix"/>
 	<widget name="h3/cascade/mission_picture" left="424" top="84" width="140" height="114" bitmap="h3/sp_levels"/>
 	<widget name="h3/cascade/difficulty_emblem" left="424" top="84" width="44" height="48" bitmap="h3/difficulty"/>
 	<widget name="h3/cascade/panel_name" type="text" left="424" top="204" width="196" height="20" font="h3/font_item" color="#FFF2F6FA" text_y="1"/>
 	<widget name="h3/cascade/maps_text" type="text" left="424" top="226" width="196" height="84" font="h3/font_small" color="#FFCFD9E3" string_list="ui\shell\main_menu\multiplayer_type_select\mp_map_select\map_data"/>
+	<widget name="h3/cascade/mp_text" type="text" left="424" top="226" width="196" height="84" font="h3/font_small" color="#FFCFD9E3" string_list="ui\shell\main_menu\multiplayer_type_select\mp_map_select\map_data"/>
 	<widget name="h3/cascade/ce_text" type="text" left="424" top="226" width="196" height="84" font="h3/font_small" color="#FFCFD9E3" string_list="ui\shell\main_menu\solo_level_select\map_data"/>
 	<widget name="h3/cascade/panel_text" type="text" left="424" top="226" width="196" height="84" font="h3/font_small" color="#FFCFD9E3"/>
 	<widget name="h3/cascade/difficulty_text" type="text" left="424" top="140" width="196" height="84" font="h3/font_small" color="#FFCFD9E3" string_list="h3/difficulty_text"/>
@@ -156,6 +158,8 @@ The art is this set's own; the pictures and the maps' and missions' words the pl
 		<child widget="h3/cascade/c1_11" x="16" y="293"/>
 		<child widget="h3/cascade/c2_11" x="216" y="293"/>
 		<child widget="h3/cascade/map_picture"/>
+		<child widget="h3/cascade/mp_picture"/>
+		<child widget="h3/cascade/mp_text"/>
 		<child widget="h3/cascade/mission_picture"/>
 		<child widget="h3/cascade/difficulty_emblem"/>
 		<child widget="h3/cascade/panel_name"/>

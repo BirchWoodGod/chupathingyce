@@ -470,6 +470,7 @@ static char const *const port_function_names[] =
 	"port online main focus", "port firefight lobby init", "port command lobby init",
 	"port cascade forge", "port cascade missions", "port cascade pick", "port cascade back",
 	"port cascade left", "port cascade right", "port cascade tab previous", "port cascade tab next",
+	"port cascade mp maps", "port cascade gametypes",
 };
 
 /* the port's game data functions (menu_functions.c), from

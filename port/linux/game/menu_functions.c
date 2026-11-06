@@ -534,6 +534,8 @@ enum
 	_function_cascade_right,
 	_function_cascade_tab_previous,
 	_function_cascade_tab_next,
+	_function_cascade_mp_maps,
+	_function_cascade_gametypes,
 };
 
 /* in port_game_data_input_names' order */
@@ -5513,11 +5515,17 @@ static void h3_mp_gametypes_update(struct widget_instance *list)
 
 /* the picker's choice (port h3 gametype set): the game type the Xbox's list
 opens on, as its own choice keeps it */
+static void h3_mp_gametype_choose(long index);
+
 static void h3_mp_gametype_set(struct widget_instance *widget)
 {
-	char directory[MAXIMUM_FILENAME_LENGTH + 1];
-	long index = h3_mp.gametype_view.offset + h3_child_index(widget);
+	h3_mp_gametype_choose(h3_mp.gametype_view.offset + h3_child_index(widget));
+}
 
+/* (the picker's, and the cascade picker's) the game type of that index the lobby's */
+static void h3_mp_gametype_choose(long index)
+{
+	char directory[MAXIMUM_FILENAME_LENGTH + 1];
 	short before = h3_mp.gametype;
 
 	if (index < 0 || index >= h3_mp.gametype_count)
@@ -23547,7 +23555,7 @@ static void cascade_panel_clear(struct widget_instance *screen)
 	static char const *const parts[] =
 	{
 		"map_picture", "maps_text", "mission_picture", "ce_text", "panel_name", "panel_text", "panel_author",
-		"difficulty_emblem", "difficulty_text"
+		"difficulty_emblem", "difficulty_text", "mp_picture", "mp_text"
 	};
 	short index;
 
@@ -23846,6 +23854,315 @@ static struct cascade_kind const cascade_mission_kind =
 {
 	"missions", N_("SELECT MISSION"), FALSE, cascade_mission_groups, cascade_mission_group_name, cascade_mission_items,
 	cascade_mission_item_name, cascade_mission_panel, cascade_mission_current, cascade_mission_choose, TRUE
+};
+
+/* ---- the multiplayer lobby's maps: the lobby's maps (h3_mp_maps_read: Halo CE's, Halo 2's, custom maps
+and mods), the tab's game's alone - HALO CE has Halo CE's and the custom maps and mods made for it,
+marked CUSTOM -; a map of Halo CE's with saved map variants has them in column 2, the map itself first */
+static short cascade_mp_maps[H3_MAXIMUM_MAPS];
+
+static int cascade_mp_groups(void)
+{
+	short index, count = 0;
+
+	for (index = 0; index < h3_mp.map_count && count < H3_MAXIMUM_MAPS; index++)
+	{
+		short kind = h3_mp.map_kinds[index];
+
+		if (cascade.tab == 1 && kind == _custom_edition_maps_kind_halo2)
+			continue;
+		if (cascade.tab == 2 && kind != _custom_edition_maps_kind_halo2)
+			continue;
+		cascade_mp_maps[count++] = index;
+	}
+	return count;
+}
+
+static void cascade_mp_group_name(int group, char *text, int size)
+{
+	short map = cascade_mp_maps[group];
+
+	snprintf(text, (size_t)size, "%s", h3_mp.map_names[map]);
+	h3_capitals(text);
+	switch (map_check(h3_mp.map_paths[map], NULL, 0))
+	{
+	case _map_check_missing:
+		snprintf(text + strlen(text), (size_t)size - strlen(text), "%s", T(" (MISSING)"));
+		return;
+	case _map_check_unusable:
+		snprintf(text + strlen(text), (size_t)size - strlen(text), "%s", T(" (DAMAGED)"));
+		return;
+	}
+	if (h3_mp.map_kinds[map] == _custom_edition_maps_kind_custom || h3_mp.map_kinds[map] == _custom_edition_maps_kind_mod)
+		snprintf(text + strlen(text), (size_t)size - strlen(text), "%s", T(" (CUSTOM)"));
+}
+
+static int cascade_mp_items(int group)
+{
+	struct forge_store_entry const *entry;
+	char const *map_name = h3_mp_map_short(cascade_mp_maps[group]);
+	int rows;
+
+	if (!map_name)
+		return 0;
+	h3_variants_list(_variants_mp, map_name, FALSE);
+	rows = h3_forge_pick_rows(-1, &entry);
+	return rows > 1 ? rows : 0;
+}
+
+static void cascade_mp_item_name(int group, int item, char *text, int size)
+{
+	struct forge_store_entry const *entry;
+	short map = cascade_mp_maps[group];
+
+	h3_variants_list(_variants_mp, h3_mp_map_short(map), FALSE);
+	h3_forge_pick_rows(item, &entry);
+	snprintf(text, (size_t)size, "%s", entry ? entry->title : h3_mp.map_names[map]);
+	h3_capitals(text);
+}
+
+static void cascade_mp_panel(struct widget_instance *screen, int group, int item)
+{
+	short map = cascade_mp_maps[group];
+	struct widget_instance *found;
+	struct forge_store_entry const *entry = NULL;
+	char why[160], text[256];
+
+	if ((found = named(screen, "mp_picture")) != NULL)
+	{
+		found->animation.current_frame_index = h3_mp.map_displays[map];
+		widget_instance_set_visibility_recursive(found, TRUE);
+	}
+	if (map_check(h3_mp.map_paths[map], why, sizeof(why)) != _map_check_playable)
+	{
+		cascade_panel_words(screen, NULL, why, NULL);
+		return;
+	}
+	if (item > 0)
+	{
+		h3_variants_list(_variants_mp, h3_mp_map_short(map), FALSE);
+		h3_forge_pick_rows(item, &entry);
+	}
+	if (entry)
+	{
+		h3_variant_details(entry, FALSE, text, sizeof(text));
+		cascade_panel_words(screen, entry->title, text, NULL);
+		return;
+	}
+	if ((found = named(screen, "mp_text")) != NULL)
+	{
+		string_show(found, h3_mp.map_displays[map]);
+		widget_instance_set_visibility_recursive(found, TRUE);
+	}
+	cascade_panel_words(screen, NULL, NULL, item == 0 ? T("The original map: nothing placed yet.") : NULL);
+}
+
+static int cascade_mp_current(int *item)
+{
+	int group, count = cascade_mp_groups();
+
+	*item = NONE;
+	for (group = 0; group < count; group++)
+	{
+		short map = cascade_mp_maps[group];
+
+		if ((h3_mp.map_index != NONE && map == h3_mp.map_index) ||
+			(h3_mp.map_index == NONE && h3_mp.map_other[0] && !_stricmp(h3_mp.map_paths[map], h3_mp.map_other)))
+		{
+			if (h3_mp_variant_chosen() && cascade_mp_items(group) > 0)
+			{
+				struct forge_store_entry const *entry;
+				int row, rows = h3_forge_pick_rows(-1, &entry);
+
+				for (row = 1; row < rows; row++)
+				{
+					h3_forge_pick_rows(row, &entry);
+					if (entry && !strcmp(entry->file_name, h3_mp.variant_file))
+						*item = row;
+				}
+			}
+			else
+				*item = 0;
+			return group;
+		}
+	}
+	return 0;
+}
+
+static boolean cascade_mp_choose(int group, int item)
+{
+	short map = cascade_mp_maps[group];
+	struct forge_store_entry const *entry = NULL;
+	char why[160];
+
+	if (map_check(h3_mp.map_paths[map], why, sizeof(why)) != _map_check_playable)
+	{
+		platform_log("menus: h3 maps: %s can't be chosen: %s", h3_mp.map_names[map], why);
+		return FALSE;
+	}
+	if (item > 0)
+	{
+		h3_variants_list(_variants_mp, h3_mp_map_short(map), FALSE);
+		h3_forge_pick_rows(item, &entry);
+	}
+	return h3_mp_map_choose(map, entry ? entry->file_name : NULL, entry ? entry->title : NULL);
+}
+
+static struct cascade_kind const cascade_mp_kind =
+{
+	"mp maps", N_("SELECT MAP"), TRUE, cascade_mp_groups, cascade_mp_group_name, cascade_mp_items,
+	cascade_mp_item_name, cascade_mp_panel, cascade_mp_current, cascade_mp_choose, FALSE
+};
+
+/* ---- the multiplayer lobby's game types: the base games (SLAYER, CTF, ODDBALL, KING OF THE HILL, RACE,
+INFECTION) that have game types, each one's game types - the built-in ones Bungie's, the player's own -
+as Halo 3's SELECT GAME TYPE */
+#define CASCADE_GAMETYPE_KINDS 6
+static char const *const cascade_gametype_kinds[CASCADE_GAMETYPE_KINDS] =
+{
+	N_("SLAYER"), N_("CTF"), N_("ODDBALL"), N_("KING OF THE HILL"), N_("RACE"), N_("INFECTION")
+};
+static char const *const cascade_gametype_words[CASCADE_GAMETYPE_KINDS] =
+{
+	N_("Kill the other players. The first to the score limit wins."),
+	N_("Bring the other team's flag to your base, and keep yours."),
+	N_("Hold the skull as long as you can: every second scores."),
+	N_("Stand on the hill and hold it against everyone else."),
+	N_("Drive through the course's checkpoints before the others."),
+	N_("The infected turn every survivor they kill. Survive."),
+};
+static struct
+{
+	short kind_of[H3_MAXIMUM_GAMETYPES];
+	short kinds[CASCADE_GAMETYPE_KINDS];
+	short kind_count;
+} cascade_gt;
+
+/* (as the picker opens) each game type's base game */
+static void cascade_gametypes_read(void)
+{
+	short index, kind;
+	boolean present[CASCADE_GAMETYPE_KINDS] = { FALSE };
+
+	h3_mp_gametypes_read();
+	for (index = 0; index < h3_mp.gametype_count; index++)
+	{
+		struct game_variant variant;
+		char const *name;
+
+		playlist_profile_get(h3_mp.gametypes[index], &variant);
+		name = h3_gametype_kind_name(&variant);
+		cascade_gt.kind_of[index] = 0;
+		for (kind = 0; kind < CASCADE_GAMETYPE_KINDS; kind++)
+		{
+			if (!strcmp(name, T(cascade_gametype_kinds[kind])))
+				cascade_gt.kind_of[index] = kind;
+		}
+		present[cascade_gt.kind_of[index]] = TRUE;
+	}
+	cascade_gt.kind_count = 0;
+	for (kind = 0; kind < CASCADE_GAMETYPE_KINDS; kind++)
+	{
+		if (present[kind])
+			cascade_gt.kinds[cascade_gt.kind_count++] = kind;
+	}
+}
+
+/* (a base game's n-th game type: its index in h3_mp's list, NONE) */
+static short cascade_gametype_at(int group, int item)
+{
+	short index, seen = 0;
+
+	for (index = 0; index < h3_mp.gametype_count; index++)
+	{
+		if (cascade_gt.kind_of[index] != cascade_gt.kinds[group])
+			continue;
+		if (seen++ == item)
+			return index;
+	}
+	return NONE;
+}
+
+static int cascade_gametype_groups(void)
+{
+	return cascade_gt.kind_count;
+}
+
+static void cascade_gametype_group_name(int group, char *text, int size)
+{
+	snprintf(text, (size_t)size, "%s", T(cascade_gametype_kinds[cascade_gt.kinds[group]]));
+}
+
+static int cascade_gametype_items(int group)
+{
+	short index, count = 0;
+
+	for (index = 0; index < h3_mp.gametype_count; index++)
+		count += cascade_gt.kind_of[index] == cascade_gt.kinds[group] ? 1 : 0;
+	return count;
+}
+
+static void cascade_gametype_item_name(int group, int item, char *text, int size)
+{
+	short index = cascade_gametype_at(group, item);
+
+	snprintf(text, (size_t)size, "%s", index != NONE ? h3_mp.gametype_names[index] : "");
+	h3_capitals(text);
+}
+
+static void cascade_gametype_panel(struct widget_instance *screen, int group, int item)
+{
+	short index = item == NONE ? NONE : cascade_gametype_at(group, item);
+	char author[96];
+
+	if (index == NONE)
+	{
+		cascade_panel_words(screen, T(cascade_gametype_kinds[cascade_gt.kinds[group]]),
+			T(cascade_gametype_words[cascade_gt.kinds[group]]), NULL);
+		return;
+	}
+	snprintf(author, sizeof(author), "%s: %s", T("AUTHOR"), TEST_FLAG(h3_mp.gametypes[index], _saved_game_file_index_read_only_bit) ?
+		T("Bungie (built in)") : T("You"));
+	cascade_panel_words(screen, h3_mp.gametype_names[index], T(cascade_gametype_words[cascade_gt.kinds[group]]), author);
+}
+
+static int cascade_gametype_current(int *item)
+{
+	int group;
+
+	*item = NONE;
+	if (h3_mp.gametype == NONE || h3_mp.gametype >= h3_mp.gametype_count)
+		return 0;
+	for (group = 0; group < cascade_gt.kind_count; group++)
+	{
+		int at, count = cascade_gametype_items(group);
+
+		for (at = 0; at < count; at++)
+		{
+			if (cascade_gametype_at(group, at) == h3_mp.gametype)
+			{
+				*item = at;
+				return group;
+			}
+		}
+	}
+	return 0;
+}
+
+static boolean cascade_gametype_choose(int group, int item)
+{
+	short index = cascade_gametype_at(group, item);
+
+	if (index == NONE)
+		return FALSE;
+	h3_mp_gametype_choose(index);
+	return TRUE;
+}
+
+static struct cascade_kind const cascade_gametype_kind =
+{
+	"game types", N_("SELECT GAME TYPE"), FALSE, cascade_gametype_groups, cascade_gametype_group_name, cascade_gametype_items,
+	cascade_gametype_item_name, cascade_gametype_panel, cascade_gametype_current, cascade_gametype_choose, FALSE
 };
 
 /* (port cascade forge, port cascade missions: a picker opened on the lobby's choice) */
@@ -24423,6 +24740,12 @@ boolean pc_menu_event_function_invoke(
 		return TRUE;
 	case _function_cascade_forge:
 		return cascade_open(&cascade_forge_kind);
+	case _function_cascade_mp_maps:
+		h3_mp_maps_read();
+		return cascade_open(&cascade_mp_kind);
+	case _function_cascade_gametypes:
+		cascade_gametypes_read();
+		return cascade_open(&cascade_gametype_kind);
 	case _function_cascade_missions:
 		return cascade_open(&cascade_mission_kind);
 	case _function_cascade_pick:

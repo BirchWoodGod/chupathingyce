@@ -104,10 +104,12 @@ The art is this set's own; the pictures and the maps' and missions' words the pl
 	<widget name="online/cascade/r_butn" left="676" top="45" width="16" height="16" bitmap="h3/glyph_r"/>
 	<widget name="online/cascade/card" left="418" top="80" width="306" height="236" bitmap="online/card"/>
 	<widget name="online/cascade/map_picture" left="430" top="88" width="140" height="114" bitmap="h3/mp_maps"/>
+	<widget name="online/cascade/mp_picture" left="430" top="88" width="140" height="114" bitmap="ui\shell\bitmaps\mp_map_grafix"/>
 	<widget name="online/cascade/mission_picture" left="430" top="88" width="140" height="114" bitmap="h3/sp_levels"/>
 	<widget name="online/cascade/difficulty_emblem" left="430" top="88" width="44" height="48" bitmap="h3/difficulty"/>
 	<widget name="online/cascade/panel_name" type="text" left="430" top="208" width="280" height="20" font="online/font_item" color="#FFF2F6FA" text_y="1"/>
 	<widget name="online/cascade/maps_text" type="text" left="430" top="230" width="280" height="84" font="online/font_small" color="#FFCFD9E3" string_list="ui\shell\main_menu\multiplayer_type_select\mp_map_select\map_data"/>
+	<widget name="online/cascade/mp_text" type="text" left="430" top="230" width="280" height="84" font="online/font_small" color="#FFCFD9E3" string_list="ui\shell\main_menu\multiplayer_type_select\mp_map_select\map_data"/>
 	<widget name="online/cascade/ce_text" type="text" left="430" top="230" width="280" height="84" font="online/font_small" color="#FFCFD9E3" string_list="ui\shell\main_menu\solo_level_select\map_data"/>
 	<widget name="online/cascade/panel_text" type="text" left="430" top="230" width="280" height="84" font="online/font_small" color="#FFCFD9E3"/>
 	<widget name="online/cascade/difficulty_text" type="text" left="430" top="144" width="280" height="84" font="online/font_small" color="#FFCFD9E3" string_list="h3/difficulty_text"/>
@@ -151,6 +153,8 @@ The art is this set's own; the pictures and the maps' and missions' words the pl
 		<child widget="online/cascade/c1_11" x="-40" y="284"/>
 		<child widget="online/cascade/c2_11" x="186" y="284"/>
 		<child widget="online/cascade/map_picture"/>
+		<child widget="online/cascade/mp_picture"/>
+		<child widget="online/cascade/mp_text"/>
 		<child widget="online/cascade/mission_picture"/>
 		<child widget="online/cascade/difficulty_emblem"/>
 		<child widget="online/cascade/panel_name"/>
