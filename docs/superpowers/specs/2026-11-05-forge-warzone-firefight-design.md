@@ -45,9 +45,10 @@ Command, Firefight and Warzone runs in a game.
 
 ## 2. Forge objects a map maker places
 
-A new browser category, **OBJECTIVES** (after SPAWNING; forge.c's
-category list, which every menu style's browser shows: halo3, online and
-classic forge.xml checked in step 2). Every item is a marker like a player
+The browser's **OBJECTIVES** category (Forge's game type objects: CTF flag,
+hill point, oddball spawn, race checkpoint) gets the modes' six items after
+its own. No new category: the category list, its indices on the network
+(DELETE ALL's groups) and the browser's L/R order stay as they are. Every item is a marker like a player
 spawn point: no tag of the map's, drawn see-through for the monitor (a ring
 showing its radius, its team's colour, an icon letter), taken, moved, turned
 and deleted like a spawn point, properties with Square, counted in the
@@ -154,13 +155,14 @@ its leash. A boss stays near its marker. Allied AI garrison their team's
 bases. A capture works the same as Command's territories: more living units
 of one team in the radius for the CAPTURE TIME, with players and AI counted.
 
-## 4. The map variant: version 5
+## 4. The map variant: version 8
 
-Version 5 of the .hmv format (forge_files.h). It is written only when a
-layout holds a mode marker or mode settings. Every other layout is written
-as before (version 1-4, byte-identical), so normal Forge variants stay
-readable by older builds, and every version 1-4 file reads exactly as today.
-An older build refuses a version 5 file as "another version", which is
+Version 8 of the .hmv format (forge_files.h; versions 5-7 are Forge's
+teleporters, game type objects and physics, Oct 30). It is written only when
+a layout holds a mode marker or mode settings. Every other layout is written
+as before (version 1-7, byte-identical), so normal Forge variants stay
+readable by older builds, and every version 1-7 file reads exactly as today.
+An older build refuses a version 8 file as "another version", which is
 already the rule.
 
 - **New record kinds** (after `_forge_record_kill_zone`):
@@ -169,14 +171,14 @@ already the rule.
   existing fields hold most of the data: team, position, yaw, `variant` =
   squad / boss / objective / ship id, `count`, `respawn_seconds` = Warzone
   interval, `game_types` = mode bits, `ai_team` = TEAM. The 12 reserved
-  bytes become, **in version 5 and for these kinds only**, a `mode` field:
+  bytes become, **in version 8 and for these kinds only**, a `mode` field:
   radius (u8, quarter wu), rounds mask (u8), waves mask (u8), points (u16),
   toughness (u8), time seconds (u16), start minute (u8), index (u8: a boss's
   name id, a base's letter, a zone's defended base letter + 1), flags
   (u8: HOME, DELIVERY, comes back), 1 byte reserved and zero. For every
   other kind, and in every older version, they must still be zero.
 - **Player spawns**: the game types mask gets FIREFIGHT (1 << 6) and WARZONE
-  (1 << 7), version 5 only.
+  (1 << 7), version 8 only.
 - **Mode settings block**: header flag bit 1, `FORGE_FILE_FLAG_MODE_SETTINGS`,
   puts a fixed 64-byte block between the records and the meta: version (u8),
   Firefight settings (24 bytes), Warzone settings (24 bytes), the skull list
@@ -187,9 +189,9 @@ already the rule.
   fields (ids within their tables, masks within their bits, radius and times
   within their ranges, reserved bytes zero), at most 64 mode markers, at
   most one core per team, at most 5 bases. forge_files_test, the fuzzer and
-  run_forge_files_test.sh (ASan/UBSan) get v5 cases: a good file, each field
-  out of range, v1-v4 round trips unchanged.
-- **File Share**: variants only, as today. A v5 variant is a normal map
+  run_forge_files_test.sh (ASan/UBSan) get v8 cases: a good file, each field
+  out of range, v1-v7 round trips unchanged.
+- **File Share**: variants only, as today. A v8 variant is a normal map
   variant file, with no new file kind and no free text added.
 
 ## 5. AI budget
@@ -222,7 +224,7 @@ This uses the same model as Forge's AI today. The host runs the AI and the
 mode, and the clients mirror it:
 
 - A network Forge game (forge_net.inc) started as a Firefight or Warzone game
-  sends the layout to joiners as a checked map variant (v5), so the markers
+  sends the layout to joiners as a checked map variant (v8), so the markers
   and settings arrive the way any layout does. Only the host spawns, orders
   and scores. network_actors.c already gives the clients the host's AI.
 - One new host-to-client message, `_forge_net_mode_state` (forge_net_protocol,
@@ -270,7 +272,7 @@ copy squad, flight or HUD code.
 ## 8. Order of work
 
 1. **This spec** (report to the lead; questions below).
-2. **Forge objects**: file v5 plus tests and fuzzing; the OBJECTIVES category
+2. **Forge objects**: file v8 plus tests and fuzzing; the OBJECTIVES category
    and items, property rows, marker drawing (radius rings), save/load, host
    checks for network edits. Proof: forge harness with no new failures
    against 1.2.0's base (about 35 fail there already), forge_files tests,
