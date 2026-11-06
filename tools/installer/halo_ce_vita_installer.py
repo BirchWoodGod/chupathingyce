@@ -92,7 +92,16 @@ if not getattr(sys, "frozen", False):
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "release"))
 import ed25519_rfc8032 as ed25519  # noqa: E402
 
-VERSION = "1.1.2"
+VERSION = "1.2.0"
+# Where the game package comes from (owner, Nov 5 2026: "use the bundled one").
+# An insider build's zip carries the game's VPK (and a PC build when there is
+# one) beside Setup, with SHA256SUMS.txt at its root: Setup uses that package,
+# checked against that list (find_bundle), and starts with the download
+# unticked. A package that is not the zip's own is never picked up.
+# PUBLIC RELEASE: set BUNDLED_PACKAGES = False here, so Setup takes the signed
+# download from the releases alone, as 1.1.2's did (README-installer.md,
+# "Where the game package comes from").
+BUNDLED_PACKAGES = True
 RELEASES_URL = "https://github.com/BirchWoodGod/halo-ce-vita/releases/latest"
 CE_INSTALLER_URL = "https://www.halomaps.org/hce/detail.cfm?fid=410"
 
@@ -3548,6 +3557,135 @@ def _tool_folder() -> str:
     return os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 
 
+# -- the insider zip's own package (BUNDLED_PACKAGES, above)
+
+BUNDLE_SUMS = "SHA256SUMS.txt"
+BUNDLE_SUMS_MAXIMUM = 64 << 10
+BUNDLE_LEVELS = 3  # (Setup's folder and the two over it: the zip's halo2-helper/setup/)
+_BUNDLED_VPK = re.compile(r"^(?:project-ark(?:-insider)?|halo-ce-vita)-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)-vita\.vpk$")
+
+
+@dataclass
+class BundledFile:
+    """A file of the insider zip, named by its SHA256SUMS.txt."""
+    path: str
+    sha256: str
+    version: str  # from its name: "1.2.0-insider.6"
+
+
+def _setup_file() -> str:
+    return os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)
+
+
+def sha256_of(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for block in iter(lambda: file.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def read_bundle_sums(path: str) -> Dict[str, str]:
+    """SHA256SUMS.txt's lines (sha256sum's form: the hash, two spaces, the
+    path from the zip's root): each path to its hash. Paths that leave the
+    folder, or lines in another form, are left out."""
+    with open(path, "rb") as file:
+        data = file.read(BUNDLE_SUMS_MAXIMUM + 1)
+    if len(data) > BUNDLE_SUMS_MAXIMUM:
+        return {}
+    sums: Dict[str, str] = {}
+    for line in data.decode("utf-8", "replace").splitlines():
+        found = re.match(r"^([0-9a-f]{64}) [ *](\S.*)$", line.strip())
+        if not found:
+            continue
+        name = found.group(2).replace("\\", "/")
+        parts = name.split("/")
+        if name.startswith("/") or any(part in ("", ".", "..") for part in parts) or ":" in name:
+            continue
+        sums[name] = found.group(1)
+    return sums
+
+
+def find_bundle(setup_file: str = "") -> Optional[Tuple[str, Dict[str, str]]]:
+    """The insider zip Setup was unpacked from: its root folder and its
+    SHA256SUMS.txt, found in Setup's folder or over it, and only when that
+    list names Setup itself with Setup's own bytes - a list beside some other
+    copy of Setup, or one that was changed, is not this package's. None
+    otherwise, and always with BUNDLED_PACKAGES off."""
+    if not BUNDLED_PACKAGES:
+        return None
+    own = os.path.abspath(setup_file or _setup_file())
+    folder = os.path.dirname(own)
+    for _ in range(BUNDLE_LEVELS):
+        sums_path = os.path.join(folder, BUNDLE_SUMS)
+        if os.path.isfile(sums_path):
+            try:
+                sums = read_bundle_sums(sums_path)
+                if sums.get(os.path.relpath(own, folder).replace(os.sep, "/")) == sha256_of(own):
+                    return folder, sums
+            except OSError:
+                pass
+            return None
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            break
+        folder = parent
+    return None
+
+
+def _bundled(name_test: Callable[[str], Optional[str]], maximum: int, setup_file: str = "") -> Optional[BundledFile]:
+    found = find_bundle(setup_file)
+    if found is None:
+        return None
+    root, sums = found
+    files = [(name, name_test(name)) for name in sums if "/" not in name]
+    files = [(name, version) for name, version in files if version]
+    if len(files) != 1:  # (none, or two to choose from: not used)
+        return None
+    name, version = files[0]
+    path = os.path.join(root, name)
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > maximum or sha256_of(path) != sums[name]:
+            return None
+    except OSError:
+        return None
+    return BundledFile(path, sums[name], version)
+
+
+def bundled_vpk(setup_file: str = "") -> Optional[BundledFile]:
+    """The insider zip's VPK, its bytes as its SHA256SUMS.txt says (find_bundle)."""
+    def vpk(name):
+        found = _BUNDLED_VPK.match(name)
+        return found.group(1) if found else None
+    return _bundled(vpk, VPK_DOWNLOAD_MAXIMUM, setup_file)
+
+
+def bundled_pc_package(setup_file: str = "") -> Optional[BundledFile]:
+    """The insider zip's PC build for this system, when it has one, checked the same way."""
+    suffix = pc_package_suffix()
+
+    def build(name):
+        found = re.match(r"^(?:project-ark(?:-insider)?|halo-ce-vita)-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)%s$"
+                         % re.escape(suffix), name)
+        return found.group(1) if found else None
+    return _bundled(build, PC_DOWNLOAD_MAXIMUM, setup_file)
+
+
+def bundle_still_matches(bundled: Optional[BundledFile]) -> bool:
+    """Checked again just before it is used: the bytes sent are the bytes the list names."""
+    try:
+        return bundled is not None and sha256_of(bundled.path) == bundled.sha256
+    except OSError:
+        return False
+
+
+def shown_version(bundled: Optional[BundledFile] = None) -> str:
+    """VERSION, with the insider build's suffix when the zip's package tells it."""
+    if bundled is not None and bundled.version.startswith(VERSION + "-"):
+        return bundled.version
+    return VERSION
+
+
 @dataclass
 class PackageFile:
     name: str  # as the archive names it
@@ -3567,6 +3705,7 @@ class PcPackage:
     version: str
     files: List[PackageFile]
     verified: bool = False  # its bytes are what the release key signed (download_pc_build, match_signed_package)
+    bundle_checked: bool = False  # the insider zip's own, its bytes as its SHA256SUMS.txt says (find_bundle)
 
     @property
     def size(self) -> int:
@@ -4607,8 +4746,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     step.add_argument("--replace", action="store_true", help="copy files already on the Vita again")
     step = commands.add_parser("vpk", help="copy the VPK to ux0:data/ (install it with VitaShell)")
     step.add_argument("host")
-    step.add_argument("vpk", nargs="?", help="a VPK of yours, not signature-checked (default: the release's signed "
-                                             "download)")
+    step.add_argument("vpk", nargs="?", help="a VPK of yours, not signature-checked (default: the insider zip's own, "
+                                             "checked against its SHA256SUMS.txt, else the release's signed download)")
     step.add_argument("--port", type=int, default=FTP_PORT)
     step = commands.add_parser("pc-copy", help="copy the gathered files into a PC build's data folder")
     step.add_argument("build", nargs="?", help="the unpacked PC build (default: one found next to this tool or in "
@@ -4721,6 +4860,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     check_vpk(vpk)
                     _console_log("Warning: " + NOT_SIGNATURE_CHECKED % os.path.basename(vpk))
                     match_signed_vpk(vpk, _console_log)
+                elif bundled_vpk() is not None:
+                    bundled = bundled_vpk()
+                    vpk = bundled.path
+                    if not bundle_still_matches(bundled):
+                        raise InstallerError("%s no longer matches this build's SHA256SUMS.txt." % os.path.basename(vpk))
+                    _console_log("%s came with this build and matches its SHA256SUMS.txt" % os.path.basename(vpk))
                 else:
                     vpk = download_vpk(temporary, progress, _console_log)
                 name = upload_vpk(arguments.host, vpk, arguments.port, progress, _console_log)
@@ -4741,6 +4886,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     package = read_pc_package(arguments.package)
                     _console_log("Warning: " + NOT_SIGNATURE_CHECKED % os.path.basename(arguments.package))
                     match_signed_package(package, _console_log, installed)
+                elif not arguments.download and bundled_pc_package() is not None:
+                    bundled = bundled_pc_package()
+                    package = read_pc_package(bundled.path)
+                    if not bundle_still_matches(bundled):
+                        raise InstallerError("%s no longer matches this build's SHA256SUMS.txt."
+                                             % os.path.basename(bundled.path))
+                    package.bundle_checked = True
+                    _console_log("%s came with this build and matches its SHA256SUMS.txt"
+                                 % os.path.basename(bundled.path))
                 else:
                     package = download_pc_build(temporary, progress, _console_log, installed)
                 files = install_pc_package(package, folder, progress, _console_log)
@@ -5078,14 +5232,18 @@ class InstallerWindow:
         self.movies = tkinter.BooleanVar(value=bool(find_ffmpeg()))
         self.host = var(value=load_settings().get("vita_host", "") if isinstance(
             load_settings().get("vita_host"), str) else "")
-        # (never a VPK found by itself: the signed download, or one the user chose)
-        self.vpk = var()
-        self.download_vpk_box = tkinter.BooleanVar(value=True)
+        # (never a VPK found by itself: the signed download, one the user chose,
+        # or the insider zip's own, checked against its SHA256SUMS.txt - then
+        # the download starts unticked: BUNDLED_PACKAGES)
+        self.bundled = bundled_vpk()
+        self.bundled_pc = bundled_pc_package()
+        self.vpk = var(value=self.bundled.path if self.bundled else "")
+        self.download_vpk_box = tkinter.BooleanVar(value=self.bundled is None)
         self.sent_vpk = ""
         self.out = var(value=out)
         self.install_folder = var(value=self.existing or default_install_folder())
-        self.package = var()
-        self.download_build = tkinter.BooleanVar(value=True)
+        self.package = var(value=self.bundled_pc.path if self.bundled_pc else "")
+        self.download_build = tkinter.BooleanVar(value=self.bundled_pc is None)
         self.download_folder = ""
         # (a checked build was unpacked by this very run: only then is Launch offered)
         self.launch_allowed = False
@@ -5412,7 +5570,7 @@ class InstallerWindow:
     # -- the pages
     def page_welcome(self):
         self.text("This will install Halo: Combat Evolved %s on your PS Vita or PC, or Halo 2's maps on your PS Vita, "
-                  "from your own game files." % VERSION, pady=(0, self.px(12)))
+                  "from your own game files." % shown_version(self.bundled or self.bundled_pc), pady=(0, self.px(12)))
         self.text(self.NOTICE, pady=(0, self.px(12)))
         self.text("Click Next to continue, or Cancel to exit Setup.")
 
@@ -5904,9 +6062,13 @@ class InstallerWindow:
         else:
             self.field("Game package (VPK):", self.vpk, pady=(0, 2),
                        browse=lambda: self.browse_file(self.vpk, [("VPK", "*.vpk"), ("All files", "*")]))
-            self.text("A file you choose here is not signature-checked unless it matches the release's signed list. "
-                      "Leave it empty if the game is already on the Vita.", pady=(0, px(2)))
-            self.link("Download it from the releases page", RELEASES_URL)
+            if self.vpk_is_bundled():
+                self.text("This is the game package that came with this build (%s), checked against the build's "
+                          "SHA256SUMS.txt." % shown_version(self.bundled), pady=(0, px(2)))
+            else:
+                self.text("A file you choose here is not signature-checked unless it matches the release's signed "
+                          "list. Leave it empty if the game is already on the Vita.", pady=(0, px(2)))
+                self.link("Download it from the releases page", RELEASES_URL)
         self.ttk.Frame(self.body, height=px(6)).pack()
         self.field("Folder for the files on their way to the Vita (about %s):" % (
             human_size(self.game_bytes) if self.halo2 else "2.5 GB"), self.out, pady=(0, 2),
@@ -5947,9 +6109,13 @@ class InstallerWindow:
             kind = [("PC build", "*" + os.path.splitext(pc_package_suffix())[1]), ("All files", "*")]
             self.field("PC build (halo-ce-vita-<version>%s):" % pc_package_suffix(), self.package, pady=(0, 2),
                        browse=lambda: self.browse_file(self.package, kind))
-            self.text("A file you choose here is not signature-checked unless it matches the release's signed list.",
-                      pady=(0, 2))
-            self.link("Download it from the releases page", RELEASES_URL)
+            if self.package_is_bundled():
+                self.text("This is the PC build that came with this build (%s), checked against the build's "
+                          "SHA256SUMS.txt." % shown_version(self.bundled_pc), pady=(0, 2))
+            else:
+                self.text("A file you choose here is not signature-checked unless it matches the release's signed "
+                          "list.", pady=(0, 2))
+                self.link("Download it from the releases page", RELEASES_URL)
             self.ttk.Frame(self.body, height=px(6)).pack()
         self.text("", textvariable=self.space, pady=(0, px(8)))
         self.update_space()
@@ -5963,6 +6129,8 @@ class InstallerWindow:
         return self.on_pc and self.download_build.get()
 
     def build_source(self) -> str:
+        if self.package_is_bundled():
+            return "%s (came with this build, checked against its SHA256SUMS.txt)" % self.package.get()
         return "Downloaded from the project's GitHub releases" if self.downloading() else \
             "%s (not signature-checked)" % self.package.get()
 
@@ -6053,7 +6221,7 @@ class InstallerWindow:
             self.complain(str(error))
             return False
         from tkinter import messagebox
-        if self.own_vpk() and not messagebox.askyesno(
+        if self.own_vpk() and not self.vpk_is_bundled() and not messagebox.askyesno(
                 "%s Setup" % APP_NAME,
                 (NOT_SIGNATURE_CHECKED + "\n\nSetup will compare it with the release's signed list, but if the two "
                  "do not match it will still send it to the Vita.\n\nUse this file?")
@@ -6065,6 +6233,18 @@ class InstallerWindow:
     def own_vpk(self) -> str:
         """The VPK the user chose, or "": the one field is ignored while the signed download is on."""
         return "" if self.download_vpk_box.get() else self.vpk.get().strip()
+
+    def vpk_is_bundled(self) -> bool:
+        """The VPK to send is the insider zip's own (bundled_vpk), not one chosen by hand."""
+        own = self.own_vpk()
+        return bool(own) and self.bundled is not None and \
+            os.path.normcase(os.path.abspath(own)) == os.path.normcase(os.path.abspath(self.bundled.path))
+
+    def package_is_bundled(self) -> bool:
+        """The PC build to install is the insider zip's own (bundled_pc_package)."""
+        own = "" if self.downloading() else self.package.get().strip()
+        return bool(own) and self.bundled_pc is not None and \
+            os.path.normcase(os.path.abspath(own)) == os.path.normcase(os.path.abspath(self.bundled_pc.path))
 
     def leave_destination_pc(self) -> bool:
         from tkinter import messagebox
@@ -6079,7 +6259,7 @@ class InstallerWindow:
         except InstallerError as error:
             self.complain(str(error))
             return False
-        if not self.downloading() and not messagebox.askyesno(
+        if not self.downloading() and not self.package_is_bundled() and not messagebox.askyesno(
                 "%s Setup" % APP_NAME,
                 (NOT_SIGNATURE_CHECKED + "\n\nSetup will compare it with the release's signed list, but if the two "
                  "do not match it will still install it, and leave starting it to you.\n\nUse this file?")
@@ -6162,6 +6342,8 @@ class InstallerWindow:
         if self.game_work("halo-ce"):
             lines += ["", "Halo CE:"] + self.source_lines() + [
                 "Game package: %s" % ("downloaded from the project's GitHub releases" if self.download_vpk_box.get() else
+                                      "%s (came with this build, checked against its SHA256SUMS.txt)"
+                                      % os.path.basename(self.vpk.get()) if self.vpk_is_bundled() else
                                       "%s (not signature-checked)" % os.path.basename(self.vpk.get()) if self.own_vpk()
                                       else "none chosen")]
         if self.game_work("halo-2") and self.h2_plan is not None:
@@ -6363,8 +6545,17 @@ class InstallerWindow:
                 tasks.append(InstallTask("Downloading the game package and sending it to the Vita", 64 << 20,
                                          send_signed))
             elif vpk:
+                bundled = self.bundled if self.vpk_is_bundled() else None
+
                 def send_own(step):
-                    match_signed_vpk(vpk, self.log)
+                    if bundled is not None:
+                        # (the zip's own: its bytes as its SHA256SUMS.txt says, checked again now)
+                        if not bundle_still_matches(bundled):
+                            raise InstallerError("%s no longer matches this build's SHA256SUMS.txt, so Setup did not "
+                                                 "send it." % os.path.basename(vpk))
+                        self.log("%s matches this build's SHA256SUMS.txt" % os.path.basename(vpk))
+                    else:
+                        match_signed_vpk(vpk, self.log)
                     self.sent_vpk = upload_vpk(host, vpk, port, step, self.log, self.cancel)
                 tasks.append(InstallTask("Sending the game package to the Vita", 64 << 20, send_own))
         return tasks
@@ -6395,6 +6586,18 @@ class InstallerWindow:
                 self.download_folder = tempfile.mkdtemp(prefix="halo-ce-setup-")
                 chosen.append(download_pc_build(self.download_folder, step, self.log, installed))
             tasks.append(InstallTask("Downloading and checking the PC build", PC_DOWNLOAD_ESTIMATE, fetched))
+        elif unpack and self.package_is_bundled():
+            chosen.append(self.package_info(self.package.get()))
+            bundled = self.bundled_pc
+
+            def bundle_checked(step):
+                # (the zip's own: its bytes as its SHA256SUMS.txt says, checked again now)
+                if not bundle_still_matches(bundled):
+                    raise InstallerError("%s no longer matches this build's SHA256SUMS.txt, so Setup did not install "
+                                         "it." % os.path.basename(bundled.path))
+                chosen[0].bundle_checked = True
+                self.log("%s matches this build's SHA256SUMS.txt" % os.path.basename(bundled.path))
+            tasks.append(InstallTask("Checking the archive against this build's list", 1 << 20, bundle_checked))
         elif unpack:
             chosen.append(self.package_info(self.package.get()))
             installed = installed_version(record)
@@ -6408,7 +6611,7 @@ class InstallerWindow:
                 files.clear()
                 files.update(install_pc_package(package, folder, step, self.log))
                 verified = package.verified
-                self.launch_allowed = package.verified and action == "install"
+                self.launch_allowed = (package.verified or package.bundle_checked) and action == "install"
             tasks.append(InstallTask("Copying the program files",
                                      max(chosen[0].size, 1) if chosen else PC_DOWNLOAD_ESTIMATE, unpacked))
         if gather:

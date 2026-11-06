@@ -22,7 +22,7 @@ from test_window import root  # noqa: F401 (the fixture)
 
 REPOSITORY = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 TOOL = os.path.join(REPOSITORY, "tools", "release", "sign_update.py")
-VERSION = "1.1.3"
+VERSION = "1.2.1"  # (a signed release newer than Setup's own VERSION)
 LATEST = hcv.RELEASE_DOWNLOADS + "/latest/download/"
 TOP = "halo-ce-vita-%s-pc-linux" % VERSION
 ARCHIVE = TOP + ".tar.gz"
@@ -144,14 +144,14 @@ def row(file=ARCHIVE, size=100, system="linux"):
 
 
 @pytest.mark.parametrize("text,word", [
-    ("halo-ce-vita-update 1\nversion 1.1.3\n" + row(), "form"),  # (the Vita's magic)
-    ("halo-ce-vita-update-pc 1\nversion 1.1.3-insider.2\n" + row(), "form"),
-    ("halo-ce-vita-update-pc 1\nversion 1.1.3\n", "form"),
-    ("halo-ce-vita-update-pc 1\nversion 1.1.3\n" + row() + row(), "twice"),
-    ("halo-ce-vita-update-pc 1\nversion 1.1.3\n" + row(system="windows", file="x"), "no PC build"),
-    ("halo-ce-vita-update-pc 1\nversion 1.1.3\n" + row(file="../evil.tar.gz"), "form"),
-    ("halo-ce-vita-update-pc 1\nversion 1.1.3\n" + row(file="halo.sh"), "another file"),
-    ("halo-ce-vita-update-pc 1\nversion 1.1.3\n" + row(size=(1 << 30) + 1), "too large"),
+    ("halo-ce-vita-update 1\nversion 1.2.1\n" + row(), "form"),  # (the Vita's magic)
+    ("halo-ce-vita-update-pc 1\nversion 1.2.1-insider.2\n" + row(), "form"),
+    ("halo-ce-vita-update-pc 1\nversion 1.2.1\n", "form"),
+    ("halo-ce-vita-update-pc 1\nversion 1.2.1\n" + row() + row(), "twice"),
+    ("halo-ce-vita-update-pc 1\nversion 1.2.1\n" + row(system="windows", file="x"), "no PC build"),
+    ("halo-ce-vita-update-pc 1\nversion 1.2.1\n" + row(file="../evil.tar.gz"), "form"),
+    ("halo-ce-vita-update-pc 1\nversion 1.2.1\n" + row(file="halo.sh"), "another file"),
+    ("halo-ce-vita-update-pc 1\nversion 1.2.1\n" + row(size=(1 << 30) + 1), "too large"),
     ("halo-ce-vita-update-pc 1\nversion 1.1.1\n" + row(file="halo-ce-vita-1.1.1-pc-linux.tar.gz"), "older"),
 ])
 def test_a_signed_manifest_of_the_wrong_form_is_refused(key, text, word):
@@ -170,7 +170,7 @@ def test_the_vita_manifest_tool_reads_no_pc_manifest(tmp_path, release):
 
 def test_a_step_down_is_refused(tmp_path, release):
     with pytest.raises(hcv.InstallerError, match="older"):
-        fetch(tmp_path, installed="1.1.4")
+        fetch(tmp_path, installed="1.2.2")
     assert release.archive_url not in release.asked
     fetch(tmp_path, installed=VERSION)  # (a repair: the same version)
 

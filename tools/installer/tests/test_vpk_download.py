@@ -18,7 +18,7 @@ from test_window import root  # noqa: F401 (the fixture)
 sys.path.insert(0, os.path.join(REPOSITORY, "tools", "release"))
 import update_signing as common  # noqa: E402
 
-VERSION = "1.1.3"
+VERSION = "1.2.1"  # (a signed release newer than Setup's own VERSION)
 NAME = "halo-ce-vita-%s-vita.vpk" % VERSION
 URL = hcv.RELEASE_DOWNLOADS + "/download/v%s/%s" % (VERSION, NAME)
 
@@ -95,7 +95,7 @@ def test_a_release_without_a_manifest_says_so(tmp_path, release):
 
 
 def test_a_step_down_is_refused(tmp_path, release, monkeypatch):
-    monkeypatch.setattr(hcv, "VERSION", "1.2.0")
+    monkeypatch.setattr(hcv, "VERSION", "1.3.0")
     with pytest.raises(hcv.InstallerError, match="older"):
         download(tmp_path)
 

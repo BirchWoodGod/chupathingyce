@@ -32,6 +32,23 @@ checks their signature. A file of yours (a VPK or an archive, next to the tool o
 not) is only used if you choose it, after a "not signature-checked" warning;
 nothing next to the tool is picked up by itself.
 
+### Where the game package comes from
+
+1.2.0's insider builds (owner, Nov 5 2026: "use the bundled one"): the insider
+zip carries the game's VPK (and a PC build when it has one) at its root, with
+`SHA256SUMS.txt`, and Setup in `halo2-helper/setup/`. Setup uses that package
+when the list names Setup itself with Setup's own bytes (so the list is this
+zip's, not one lying around) and the package's bytes match the list; it starts
+with "Download the game package" unticked and checks the bytes again just
+before it sends or installs them. Anything else is as above: the signed
+download, or a file you choose after the warning. The list is the zip's
+checksum, not a signature: it shows the package is the one packed with this
+Setup.
+
+**For the public 1.2.0 release:** set `BUNDLED_PACKAGES = False` at the top of
+`halo_ce_vita_installer.py` (next to `VERSION`), so Setup takes the signed
+download from the releases alone again.
+
 ## The wizard
 
 Next, next, finish, with **< Back**, **Next >** and **Cancel** at the bottom
