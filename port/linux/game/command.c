@@ -2386,8 +2386,10 @@ static void command_alerts_update(
 			if (unit)
 				vitality += unit->object.body_vitality + unit->object.shield_vitality;
 		}
+		/* (not his Spartan while he is in it: he knows) */
 		if (squad->side == _command_side_red && vitality + 0.001f < squad->last_vitality &&
-			system_milliseconds() - command_globals.alert_at > 2000)
+			system_milliseconds() - command_globals.alert_at > 2000 &&
+			!(squad->hero && command_globals.possessed_unit_index != NONE))
 		{
 			long leader = command_squad_leader(squad);
 
@@ -5281,6 +5283,20 @@ static boolean command_flag_goal(
 		short base;
 
 		object_get_origin(unit_index, &origin);
+		/* (in a base, for somewhere far: out the way in first, by its rally
+		point) */
+		for (base = 0; base < NUMBER_OF_COMMAND_SIDES; base++)
+		{
+			real_point3d rally;
+
+			if (command_distance2d(&origin, &command_objectives.flags[base].stand) <= COMMAND_FLAG_STAND_NEAR &&
+				command_distance2d(&origin, goal) > COMMAND_FLAG_STAND_APPROACH && command_rally_point(base, &rally) &&
+				command_distance2d(&origin, &rally) > COMMAND_ARRIVED)
+			{
+				*goal = rally;
+				return TRUE;
+			}
+		}
 		for (base = 0; base < NUMBER_OF_COMMAND_SIDES; base++)
 		{
 			real_point3d rally;
@@ -5677,6 +5693,48 @@ static void command_ai_orders(
 		{
 			platform_log("command: AI commander (%s): squad %d on at the enemy base", command_side_names[side], squad->number);
 			command_squad_order(squad, _command_order_advance, &enemy_rally, NONE, NONE);
+		}
+	}
+	/* (its own flag taken: the squad nearest the carrier after him - his
+	death drops it -, as long as he has it) */
+	{
+		struct command_flag const *own = &command_objectives.flags[side];
+
+		if ((command_objectives.objectives & _command_objectives_flag) && own->valid &&
+			command_living_unit(own->carrier_index))
+		{
+			struct command_squad *nearest = NULL;
+			real nearest_distance = 0.f;
+			real_point3d carrier;
+			boolean hunted = FALSE;
+
+			object_get_origin(own->carrier_index, &carrier);
+			for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+			{
+				struct command_squad *squad = &command_globals.squads[squad_index];
+				real_point3d center;
+				real distance;
+
+				if (!squad->used || squad->side != side || squad->hero || squad->crew || squad->airborne ||
+					!command_squad_center(squad, &center))
+				{
+					continue;
+				}
+				if (squad->order == _command_order_attack && squad->target_index == own->carrier_index)
+					hunted = TRUE;
+				distance = command_distance2d(&center, &carrier);
+				if (!nearest || distance < nearest_distance)
+				{
+					nearest = squad;
+					nearest_distance = distance;
+				}
+			}
+			if (!hunted && nearest)
+			{
+				platform_log("command: AI commander (%s): squad %d after the flag's carrier", command_side_names[side], nearest->number);
+				nearest->ai_goal = NONE;
+				command_squad_order(nearest, _command_order_attack, &carrier, NONE, own->carrier_index);
+			}
 		}
 	}
 	/* (its Spartan: the enemy flag run while the flag is in play; else with
