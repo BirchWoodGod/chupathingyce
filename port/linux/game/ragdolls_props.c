@@ -99,6 +99,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "units/biped_definitions.h"
 #include "physics/collisions.h"
 #include "physics/collision_model_definitions.h"
+#include "physics/breakable_surfaces.h"
 #include "physics/physics_definitions.h"
 #include "h2_vehicle_physics.h"
 #include "physics/collision_bsp_definitions.h"
@@ -120,8 +121,8 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "ragdolls_solver.h"
 #include "ragdolls_props.h"
 #include "h2_jolt_ragdoll.h"
-#ifdef HALO_JOLT
 #include "physics_jolt.h"
+#ifdef HALO_JOLT
 #include "h2_jolt_hull.h"
 #endif
 #include "ragdolls.h"
@@ -354,6 +355,11 @@ struct props_kind
 	space; 0: a box or no polyhedron) */
 	short hull_count;
 	real_point3d hull[PROPS_MAXIMUM_PARTICLES];
+	/* Halo 2's rigid body as it is (one body, a loose prop): its shapes in
+	props_shapes' pool (first, count; 0: none read), its whole inertia tensor
+	(kg world units^2 about its centre of mass, its own axes) */
+	short shape_first, shape_count;
+	real inertia_tensor[9];
 };
 
 struct props_prop
@@ -622,7 +628,11 @@ static short props_active_cap(
 	char const *setting = getenv("HALO_H2_PHYSICS_ACTIVE");
 
 	if (setting && *setting)
-		return (short)PIN(atoi(setting), 1, PROPS_BODIES);
+		return (short)PIN(atoi(setting), 1, props_jolt_on() ? PROPS_MAXIMUM : PROPS_BODIES);
+	/* (Jolt: every prop as Havok has them - one put to sleep to make room
+	would hang where it was, in the air) */
+	if (props_jolt_on())
+		return PROPS_MAXIMUM;
 	return props_tier() == _props_tier_full ? PROPS_ACTIVE_FULL : PROPS_ACTIVE_REDUCED;
 }
 
@@ -768,6 +778,31 @@ at 0x78, 0x30 each: four x, four y, four z) */
 #define H2_PHMO_HINGE_SIZE 0x84
 #define H2_PHMO_RAGDOLLS 0xF0
 #define H2_PHMO_RAGDOLL_SIZE 0xA0
+/* (Halo 2's shapes: spheres 0x48 (0x70 each: radius 0x38, translation
+0x60), pills 0x58 (0x60: radius 0x38, bottom 0x40, top 0x50), boxes 0x60 (0xB0:
+radius 0x38, half extents 0x40, axes 0x70/0x80/0x90, centre 0xA0), polyhedra
+0x70 (0x120: radius 0x38, four-vectors 0x68, inline 0x70, vertices 0x100,
+plane equations 0x110), the four-vectors block 0x78 (0x30), plane equations
+0x80 (0x10: normal, w; inside n.x + w <= 0), lists 0x90 (0x68: children 0x20,
+up to four inline at 0x28, 0x10 each: type, index; more in the list shapes
+0x98, 0x10 each, in turn). Each shape friction 0x0C, restitution 0x10. A body's
+shape type: 0 sphere, 1 pill, 2 box, 4 polyhedron, 14 list, 15 MOPP; 6 a
+phantom about a shape (its entry in the phantoms 0x108 names it at 0x18/0x1A):
+a trigger - Elongation's unseen crate_cushion, the lifts, the jump pads - not
+read, nothing solid) */
+#define H2_PHMO_SPHERES 0x48
+#define H2_PHMO_SPHERE_SIZE 0x70
+#define H2_PHMO_MULTI_SPHERES 0x50
+#define H2_PHMO_PILLS 0x58
+#define H2_PHMO_PILL_SIZE 0x60
+#define H2_PHMO_BOX_SIZE 0xB0
+#define H2_PHMO_POLYHEDRON_SIZE 0x120
+#define H2_PHMO_PLANES 0x80
+#define H2_PHMO_LISTS 0x90
+#define H2_PHMO_LIST_SIZE 0x68
+#define H2_PHMO_LIST_SHAPES 0x98
+#define H2_PHMO_LIST_SHAPE_SIZE 0x10
+#define H2_PHMO_MOPPS 0xA0
 /* (the scenario's crates: placements 0x328, palette 0x330, 0x28 each) */
 #define H2_SCENARIO_CRATE_PALETTE 0x330
 
@@ -938,6 +973,316 @@ static void props_joint_body(struct h2_cache const *cache, unsigned long bodies,
 	}
 }
 
+/* ---------- Halo 2's shapes as they are (the props' Jolt bodies) */
+
+enum
+{
+	PROPS_SHAPES_MOST = 256,
+	PROPS_SHAPE_POINTS_MOST = 4096,
+	PROPS_SHAPE_PLANES_MOST = 128,
+	/* (a list within a list within ...: deeper is not Halo 2's) */
+	PROPS_SHAPE_DEPTH = 4,
+};
+
+/* each kind's shapes, the object's frame, world units (shape points into
+points) */
+static struct
+{
+	short count;
+	long point_count;
+	struct props_shape
+	{
+		short type;             /* PHYSICS_JOLT_SHAPE_... */
+		real radius;
+		real a[3], b[3];
+		real half[3], centre[3], axes[9];
+		long first_point;
+		short point_count;
+		real friction, restitution;
+	} shapes[PROPS_SHAPES_MOST];
+	real points[3 * PROPS_SHAPE_POINTS_MOST];
+	/* (what was not read: logged as the map loads) */
+	short unread_types[16];
+} props_shapes;
+
+struct props_shape_blocks
+{
+	long spheres_count, pills_count, boxes_count, polyhedra_count, four_vectors_count, planes_count, lists_count,
+		list_shapes_count, multi_spheres_count;
+	unsigned long spheres, pills, boxes, polyhedra, four_vectors, planes, lists, list_shapes, multi_spheres;
+};
+
+/* the polyhedron's first four-vector in the four-vectors block (a polyhedron
+of more than three takes them there, in turn), and its first plane */
+static void props_polyhedron_starts(struct h2_cache *cache, struct props_shape_blocks const *blocks, long index,
+	long *four_vector, long *plane)
+{
+	long k;
+
+	*four_vector = 0;
+	*plane = 0;
+	for (k = 0; k < index; k++)
+	{
+		unsigned long at = blocks->polyhedra + H2_PHMO_POLYHEDRON_SIZE * (unsigned long)k;
+		long size = (long)h2_cache_read32(cache, at + H2_PHMO_POLYHEDRON_FOUR_VECTORS_SIZE);
+
+		if (size > 3)
+			*four_vector += size;
+		*plane += (long)h2_cache_read32(cache, at + 0x110);
+	}
+}
+
+/* Havok's radius about a hull: each vertex put out to where its faces' planes,
+each moved out by the radius, meet (the hull Jolt rounds inside by that radius
+is then Havok's: the solid the same) */
+static void props_hull_put_out(real *points, short count, real const *planes, long plane_count, real radius)
+{
+	short v;
+
+	for (v = 0; v < count; v++)
+	{
+		real *p = &points[3 * v];
+		double m[9] = { 0 }, rhs[3] = { 0 }, det;
+		real sum[3] = { 0.f, 0.f, 0.f };
+		long k;
+		short touching = 0;
+
+		for (k = 0; k < plane_count; k++)
+		{
+			real const *n = &planes[4 * k];
+			real distance = n[0] * p[0] + n[1] * p[1] + n[2] * p[2] + n[3];
+			int r, c;
+
+			if (fabsf(distance) > 2.e-3f)
+				continue;
+			touching++;
+			for (r = 0; r < 3; r++)
+			{
+				sum[r] += n[r];
+				rhs[r] += (double)n[r] * (double)(radius - n[3]);
+				for (c = 0; c < 3; c++)
+					m[3 * r + c] += (double)n[r] * (double)n[c];
+			}
+		}
+		det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+		if (touching >= 3 && fabs(det) > 1.e-6)
+		{
+			double x[3];
+			int c;
+
+			for (c = 0; c < 3; c++)
+			{
+				double t[9];
+				int r;
+
+				memcpy(t, m, sizeof(t));
+				for (r = 0; r < 3; r++)
+					t[3 * r + c] = rhs[r];
+				x[c] = (t[0] * (t[4] * t[8] - t[5] * t[7]) - t[1] * (t[3] * t[8] - t[5] * t[6]) +
+					t[2] * (t[3] * t[7] - t[4] * t[6])) / det;
+			}
+			p[0] = (real)x[0];
+			p[1] = (real)x[1];
+			p[2] = (real)x[2];
+		}
+		else
+		{
+			real length = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+
+			if (length > 1.e-6f)
+			{
+				p[0] += radius * sum[0] / length;
+				p[1] += radius * sum[1] / length;
+				p[2] += radius * sum[2] / length;
+			}
+		}
+	}
+}
+
+/* one shape (type, index) into the pool, a list's children in turn; FALSE:
+one not read */
+static boolean props_shape_read(struct h2_cache *cache, struct props_shape_blocks const *blocks, short type, short index,
+	short depth, char const *name)
+{
+	struct props_shape *shape;
+	unsigned long at;
+
+	if (type == 14)
+	{
+		unsigned long list;
+		long children, child, first_shared = 0, k;
+		boolean all = TRUE;
+
+		if (index < 0 || index >= blocks->lists_count || depth >= PROPS_SHAPE_DEPTH)
+			return FALSE;
+		list = blocks->lists + H2_PHMO_LIST_SIZE * (unsigned long)index;
+		children = (long)h2_cache_read32(cache, list + 0x20);
+		/* (a list of more than four: its children in the list shapes, after
+		those of the lists before it of more than four) */
+		for (k = 0; k < index; k++)
+		{
+			long before = (long)h2_cache_read32(cache, blocks->lists + H2_PHMO_LIST_SIZE * (unsigned long)k + 0x20);
+
+			if (before > 4)
+				first_shared += before;
+		}
+		if (children < 1 || children > 64 || (children > 4 && first_shared + children > blocks->list_shapes_count))
+			return FALSE;
+		for (child = 0; child < children; child++)
+		{
+			unsigned long entry = children <= 4 ? list + 0x28 + 0x10 * (unsigned long)child :
+				blocks->list_shapes + H2_PHMO_LIST_SHAPE_SIZE * (unsigned long)(first_shared + child);
+
+			if (!props_shape_read(cache, blocks, props_read_short(cache, entry), props_read_short(cache, entry + 2),
+				(short)(depth + 1), name))
+			{
+				all = FALSE;
+			}
+		}
+		return all;
+	}
+	if (props_shapes.count >= PROPS_SHAPES_MOST)
+		return FALSE;
+	shape = &props_shapes.shapes[props_shapes.count];
+	memset(shape, 0, sizeof(*shape));
+	shape->axes[0] = shape->axes[4] = shape->axes[8] = 1.f;
+	switch (type)
+	{
+	case 0:
+		if (index < 0 || index >= blocks->spheres_count)
+			return FALSE;
+		at = blocks->spheres + H2_PHMO_SPHERE_SIZE * (unsigned long)index;
+		shape->type = PHYSICS_JOLT_SHAPE_SPHERE;
+		shape->radius = props_read_real(cache, at + 0x38);
+		props_read_vector(cache, at + 0x60, shape->a);
+		break;
+	case 1:
+		if (index < 0 || index >= blocks->pills_count)
+			return FALSE;
+		at = blocks->pills + H2_PHMO_PILL_SIZE * (unsigned long)index;
+		shape->type = PHYSICS_JOLT_SHAPE_PILL;
+		shape->radius = props_read_real(cache, at + 0x38);
+		props_read_vector(cache, at + 0x40, shape->a);
+		props_read_vector(cache, at + 0x50, shape->b);
+		break;
+	case 2:
+		if (index < 0 || index >= blocks->boxes_count)
+			return FALSE;
+		at = blocks->boxes + H2_PHMO_BOX_SIZE * (unsigned long)index;
+		shape->type = PHYSICS_JOLT_SHAPE_BOX;
+		shape->radius = props_read_real(cache, at + 0x38);
+		props_read_vector(cache, at + 0x40, shape->half);
+		props_read_vector(cache, at + 0x70, &shape->axes[0]);
+		props_read_vector(cache, at + 0x80, &shape->axes[3]);
+		props_read_vector(cache, at + 0x90, &shape->axes[6]);
+		props_read_vector(cache, at + 0xA0, shape->centre);
+		break;
+	case 4:
+	{
+		long size, vertices, first_four, first_plane, plane_count, k;
+		unsigned long source;
+
+		if (index < 0 || index >= blocks->polyhedra_count)
+			return FALSE;
+		at = blocks->polyhedra + H2_PHMO_POLYHEDRON_SIZE * (unsigned long)index;
+		size = (long)h2_cache_read32(cache, at + H2_PHMO_POLYHEDRON_FOUR_VECTORS_SIZE);
+		vertices = (long)h2_cache_read32(cache, at + H2_PHMO_POLYHEDRON_VERTEX_COUNT);
+		plane_count = (long)h2_cache_read32(cache, at + 0x110);
+		props_polyhedron_starts(cache, blocks, index, &first_four, &first_plane);
+		if (size < 1 || vertices < 4 || vertices > 4 * size || vertices > 1024 ||
+			(size > 3 && first_four + size > blocks->four_vectors_count) ||
+			props_shapes.point_count + vertices > PROPS_SHAPE_POINTS_MOST)
+		{
+			return FALSE;
+		}
+		source = size <= 3 ? at + H2_PHMO_POLYHEDRON_INLINE_FOUR_VECTORS :
+			blocks->four_vectors + H2_PHMO_FOUR_VECTOR_SIZE * (unsigned long)first_four;
+		shape->type = PHYSICS_JOLT_SHAPE_HULL;
+		shape->radius = props_read_real(cache, at + 0x38);
+		shape->first_point = props_shapes.point_count;
+		shape->point_count = (short)vertices;
+		for (k = 0; k < vertices; k++)
+		{
+			unsigned long lane = source + H2_PHMO_FOUR_VECTOR_SIZE * (unsigned long)(k / 4) + 4 * (unsigned long)(k % 4);
+			real *point = &props_shapes.points[3 * (props_shapes.point_count + k)];
+
+			point[0] = props_read_real(cache, lane);
+			point[1] = props_read_real(cache, lane + 0x10);
+			point[2] = props_read_real(cache, lane + 0x20);
+		}
+		/* (Havok's radius outside the vertices) */
+		if (shape->radius > 1.e-4f && plane_count > 0 && plane_count <= PROPS_SHAPE_PLANES_MOST &&
+			first_plane + plane_count <= blocks->planes_count)
+		{
+			real planes[4 * PROPS_SHAPE_PLANES_MOST];
+
+			for (k = 0; k < 4 * plane_count; k++)
+				planes[k] = props_read_real(cache, blocks->planes + 0x10 * (unsigned long)first_plane + 4 * (unsigned long)k);
+			props_hull_put_out(&props_shapes.points[3 * props_shapes.point_count], shape->point_count, planes, plane_count,
+				shape->radius);
+		}
+		props_shapes.point_count += vertices;
+		break;
+	}
+	default:
+		if (type >= 0 && type < 16)
+			props_shapes.unread_types[type]++;
+		platform_log("h2 physics: %s: a shape of type %d (index %d) not read", name, (int)type, (int)index);
+		return FALSE;
+	}
+	if (!(shape->radius >= 0.f && shape->radius < 100.f))
+		shape->radius = 0.f;
+	shape->friction = props_read_real(cache, at + 0x0C);
+	shape->restitution = props_read_real(cache, at + 0x10);
+	if (!(shape->friction >= 0.f && shape->friction <= 4.f))
+		shape->friction = 0.5f;
+	if (!(shape->restitution >= 0.f && shape->restitution <= 1.f))
+		shape->restitution = 0.f;
+	props_shapes.count++;
+	return TRUE;
+}
+
+/* a loose prop's one rigid body's shapes and inertia (nothing for another) */
+static void props_kind_shapes_read(struct h2_cache *cache, unsigned long physics, unsigned long bodies, long body_count,
+	struct props_kind *kind)
+{
+	struct props_shape_blocks blocks;
+	short first = props_shapes.count;
+	long first_point = props_shapes.point_count;
+	int r, c;
+
+	kind->shape_first = first;
+	kind->shape_count = 0;
+	if (body_count != 1)
+		return;
+	memset(&blocks, 0, sizeof(blocks));
+	h2_cache_block(cache, physics + H2_PHMO_SPHERES, H2_PHMO_SPHERE_SIZE, &blocks.spheres_count, &blocks.spheres);
+	h2_cache_block(cache, physics + H2_PHMO_MULTI_SPHERES, 1, &blocks.multi_spheres_count, &blocks.multi_spheres);
+	h2_cache_block(cache, physics + H2_PHMO_PILLS, H2_PHMO_PILL_SIZE, &blocks.pills_count, &blocks.pills);
+	h2_cache_block(cache, physics + H2_PHMO_BOXES, H2_PHMO_BOX_SIZE, &blocks.boxes_count, &blocks.boxes);
+	h2_cache_block(cache, physics + H2_PHMO_POLYHEDRA, H2_PHMO_POLYHEDRON_SIZE, &blocks.polyhedra_count, &blocks.polyhedra);
+	h2_cache_block(cache, physics + H2_PHMO_FOUR_VECTORS, H2_PHMO_FOUR_VECTOR_SIZE, &blocks.four_vectors_count, &blocks.four_vectors);
+	h2_cache_block(cache, physics + H2_PHMO_PLANES, 0x10, &blocks.planes_count, &blocks.planes);
+	h2_cache_block(cache, physics + H2_PHMO_LISTS, H2_PHMO_LIST_SIZE, &blocks.lists_count, &blocks.lists);
+	h2_cache_block(cache, physics + H2_PHMO_LIST_SHAPES, H2_PHMO_LIST_SHAPE_SIZE, &blocks.list_shapes_count, &blocks.list_shapes);
+	if (!props_shape_read(cache, &blocks, props_read_short(cache, bodies + 0x38), props_read_short(cache, bodies + 0x3A), 0,
+		kind->name))
+	{
+		/* (not all of it: none, the props' old shapes then) */
+		props_shapes.count = first;
+		props_shapes.point_count = first_point;
+		platform_log("h2 physics: %s: its physics model's shape not read whole (type %d): its collision model's hull instead",
+			kind->name, (int)props_read_short(cache, bodies + 0x38));
+		return;
+	}
+	kind->shape_count = (short)(props_shapes.count - first);
+	for (r = 0; r < 3; r++)
+	{
+		for (c = 0; c < 3; c++)
+			kind->inertia_tensor[3 * r + c] = props_read_real(cache, bodies + 0x60 + 0x10 * (unsigned long)r + 4 * (unsigned long)c);
+	}
+}
+
 static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props_kind *kind)
 {
 	struct h2_cache_tag t, model, physics;
@@ -986,6 +1331,7 @@ static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props
 		kind->motion_type = props_read_short(cache, bodies + 0x1A);
 		kind->linear_damping = PIN(props_read_real(cache, bodies + 0x24), 0.f, 4.f);
 		kind->angular_damping = PIN(props_read_real(cache, bodies + 0x28), 0.f, 4.f);
+		props_kind_shapes_read(cache, physics.address, bodies, body_count, kind);
 	}
 	/* (its shape: Halo 2's convex hull - its one polyhedron's vertices,
 	four to a four-vector, inline in the polyhedron up to three of them, else
@@ -1390,6 +1736,9 @@ void ragdolls_props_map_loaded(
 	char why[160];
 
 	props.kind_count = 0;
+	props_shapes.count = 0;
+	props_shapes.point_count = 0;
+	memset(props_shapes.unread_types, 0, sizeof(props_shapes.unread_types));
 	props.map_name[0] = 0;
 	props.found = FALSE;
 	props_conveyors.count = 0;
@@ -1503,15 +1852,20 @@ void ragdolls_props_map_loaded(
 			struct props_kind *kind = &props.kinds[props.kind_count];
 			short other;
 
+			short shapes_before = props_shapes.count;
+			long points_before = props_shapes.point_count;
+
 			if (tag == NONE)
 				continue;
 			props_kind_read(cache, tag, kind);
-			if (!kind->name[0] || (!kind->dynamic && !kind->joint_count))
-				continue;
 			for (other = 0; other < props.kind_count && strcmp(props.kinds[other].name, kind->name); other++)
 				;
-			if (other < props.kind_count)
+			if (!kind->name[0] || (!kind->dynamic && !kind->joint_count) || other < props.kind_count)
+			{
+				props_shapes.count = shapes_before;
+				props_shapes.point_count = points_before;
 				continue;
+			}
 			if (props_log_level() >= 2 || getenv("HALO_H2_DEBUG"))
 			{
 				short j;
@@ -3758,9 +4112,11 @@ static boolean props_jolt_on(
 	{
 		char const *setting = getenv("HALO_PHYSICS_ENGINE");
 
-		on = setting && !strcasecmp(setting, "jolt");
-		if (on)
-			platform_log("h2 physics: the props' engine is Jolt (HALO_PHYSICS_ENGINE=jolt)");
+		/* (Jolt, each prop Halo 2's own shapes, unless HALO_PHYSICS_ENGINE
+		names the particle solver: "particles" or "ours") */
+		on = !(setting && (!strcasecmp(setting, "particles") || !strcasecmp(setting, "ours")));
+		platform_log("h2 physics: the props' engine is %s", on ? "Jolt, Halo 2's shapes" :
+			"the particle solver (HALO_PHYSICS_ENGINE)");
 	}
 	return on > 0;
 #else
@@ -3774,6 +4130,7 @@ static boolean props_jolt_on(
 #define PROPS_JOLT_VEHICLES 32
 #define PROPS_JOLT_MACHINE_PARTS 64
 #define PROPS_JOLT_HULL_POINTS 256
+#define PROPS_JOLT_PANES 256
 
 static struct
 {
@@ -3784,6 +4141,9 @@ static struct
 	unsigned char in_mesh[MAXIMUM_OBJECTS_PER_MAP / 8 + 1];
 	short level_structure;
 	unsigned long map_generation;
+	/* (the structure's breakable panes that stand: their bodies, NONE none) */
+	int panes[PROPS_JOLT_PANES];
+	short pane_count;
 	struct
 	{
 		long object_index;
@@ -3963,7 +4323,7 @@ static boolean props_jolt_mesh_room(struct props_jolt_mesh *mesh, long vertices,
 face along its plane; two-sided ones both ways), through matrix (NULL:
 none) */
 static void props_jolt_mesh_add_bsp(struct props_jolt_mesh *mesh, struct collision_bsp const *bsp,
-	real_matrix4x3 const *matrix)
+	real_matrix4x3 const *matrix, short pane)
 {
 	long surface_index;
 
@@ -3979,6 +4339,13 @@ static void props_jolt_mesh_add_bsp(struct props_jolt_mesh *mesh, struct collisi
 
 		if (TEST_FLAG(surface->flags, 1) || plane_index < 0 || plane_index >= bsp->bsp3d.planes.count)
 			continue;
+		/* (the structure's breakable panes (flag 3) each a body of its own, gone when
+		it breaks: pane NONE the rest, else only that pane's; -2 all, a machine's) */
+		if (!matrix && pane != -2 && (TEST_FLAG(surface->flags, 3) ?
+			surface->breakable_surface_index != pane : pane != NONE))
+		{
+			continue;
+		}
 		do
 		{
 			struct collision_edge const *edge;
@@ -4083,7 +4450,7 @@ static long props_jolt_level_mesh(
 	memset(&mesh, 0, sizeof(mesh));
 	memset(props_jolt.in_mesh, 0, sizeof(props_jolt.in_mesh));
 	if (structure && structure->collision_bsp.count > 0)
-		props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&structure->collision_bsp, 0, struct collision_bsp), NULL);
+		props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&structure->collision_bsp, 0, struct collision_bsp), NULL, NONE);
 	object_iterator_new(&iterator, _object_mask_scenery, 0);
 	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
 	{
@@ -4115,7 +4482,7 @@ static long props_jolt_level_mesh(
 			for (bsp_index = 0; bsp_index < node->bsps.count; bsp_index++)
 			{
 				props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&node->bsps, bsp_index, struct collision_bsp),
-					object_get_node_matrix(iterator.index, node_index));
+					object_get_node_matrix(iterator.index, node_index), NONE);
 			}
 		}
 		scenery++;
@@ -4133,6 +4500,32 @@ static long props_jolt_level_mesh(
 	props_jolt.level_structure = global_structure_bsp_index;
 	free(mesh.vertices);
 	free(mesh.triangles);
+	/* (the panes that stand) */
+	{
+		short pane;
+
+		props_jolt.pane_count = 0;
+		for (pane = 0; structure && structure->collision_bsp.count > 0 && pane < PROPS_JOLT_PANES; pane++)
+		{
+			props_jolt.panes[pane] = NONE;
+			if (pane >= structure->breakable_surfaces.count || !breakable_surface_extant(pane))
+				continue;
+			memset(&mesh, 0, sizeof(mesh));
+			props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&structure->collision_bsp, 0, struct collision_bsp), NULL, pane);
+			if (mesh.triangle_count > 0)
+			{
+				props_jolt.panes[pane] = physics_jolt_add_mesh(mesh.vertices, (int)mesh.vertex_count, mesh.triangles,
+					(int)mesh.triangle_count);
+				props_jolt.pane_count = pane + 1;
+			}
+			if (mesh.vertices)
+				free(mesh.vertices);
+			if (mesh.triangles)
+				free(mesh.triangles);
+		}
+		if (props_jolt.pane_count && props_log_level())
+			platform_log("h2 physics: jolt: %d breakable panes, each a body of its own", (int)structure->breakable_surfaces.count);
+	}
 	return scenery;
 }
 
@@ -4152,7 +4545,86 @@ static void props_jolt_world_build(
 		return;
 	props_jolt.built = TRUE;
 	props_jolt.map_generation = halo_map_generation;
+	/* (Halo 2's terrain's friction and restitution, as the props meet the level) */
+	physics_jolt_prop_material(0.9f, 0.2f);
 	props_jolt_level_mesh();
+}
+
+/* a prop's body of Halo 2's shapes (its physics model's: props_shapes), its
+mass, centre of mass, inertia and damping; NONE: none */
+static int props_jolt_add_tag_body(struct props_prop const *prop, struct props_kind const *kind,
+	struct object_datum const *object, real scale)
+{
+	static struct physics_jolt_shape shapes[PROPS_SHAPES_MOST];
+	static float points[3 * PROPS_SHAPE_POINTS_MOST];
+	struct physics_jolt_prop_desc desc;
+	float metres = scale * PROPS_JOLT_METRES;
+	long used = 0;
+	short index;
+	int c, body;
+
+	memset(&desc, 0, sizeof(desc));
+	for (index = 0; index < kind->shape_count; index++)
+	{
+		struct props_shape const *in = &props_shapes.shapes[kind->shape_first + index];
+		struct physics_jolt_shape *out = &shapes[index];
+
+		memset(out, 0, sizeof(*out));
+		out->type = in->type;
+		out->radius = in->radius * metres;
+		out->friction = in->friction;
+		out->restitution = in->restitution;
+		for (c = 0; c < 3; c++)
+		{
+			out->a[c] = in->a[c] * metres;
+			out->b[c] = in->b[c] * metres;
+			out->half[c] = in->half[c] * metres;
+			out->centre[c] = in->centre[c] * metres;
+		}
+		if (in->type == PHYSICS_JOLT_SHAPE_BOX)
+		{
+			real_vector3d forward, up;
+
+			forward.i = in->axes[0], forward.j = in->axes[1], forward.k = in->axes[2];
+			up.i = in->axes[6], up.j = in->axes[7], up.k = in->axes[8];
+			ragdolls_props_jolt_quaternion(&forward, &up, out->rotation);
+		}
+		if (in->type == PHYSICS_JOLT_SHAPE_HULL)
+		{
+			long k;
+
+			out->points = &points[3 * used];
+			out->point_count = in->point_count;
+			for (k = 0; k < 3 * in->point_count; k++)
+				points[3 * used + k] = props_shapes.points[3 * in->first_point + k] * metres;
+			used += in->point_count;
+		}
+	}
+	desc.shapes = shapes;
+	desc.shape_count = kind->shape_count;
+	desc.mass = kind->mass;
+	props_jolt_metres(&kind->center_of_mass, desc.centre);
+	for (c = 0; c < 3; c++)
+		desc.centre[c] *= scale;
+	for (c = 0; c < 9; c++)
+		desc.inertia[c] = kind->inertia_tensor[c] * metres * metres;
+	props_jolt_metres(&object->object.position, desc.position);
+	ragdolls_props_jolt_quaternion(&object->object.forward, &object->object.up, desc.rotation);
+	desc.linear_damping = kind->linear_damping;
+	desc.angular_damping = kind->angular_damping;
+	body = physics_jolt_add_prop(&desc);
+	if (body == NONE || props_log_level() >= 2)
+	{
+		platform_log("h2 physics: jolt: %s %08lx: body %d of Halo 2's %d shapes (first %s), mass %.1f, centre %.3f %.3f %.3f, "
+			"inertia %.2f %.2f %.2f, damping %.2f/%.2f, friction %.2f, restitution %.2f", kind->name,
+			(unsigned long)prop->object_index, body, (int)kind->shape_count,
+			shapes[0].type == PHYSICS_JOLT_SHAPE_SPHERE ? "sphere" : shapes[0].type == PHYSICS_JOLT_SHAPE_PILL ? "pill" :
+			shapes[0].type == PHYSICS_JOLT_SHAPE_BOX ? "box" : "hull", (double)desc.mass, (double)desc.centre[0],
+			(double)desc.centre[1], (double)desc.centre[2], (double)desc.inertia[0], (double)desc.inertia[4],
+			(double)desc.inertia[8], (double)desc.linear_damping, (double)desc.angular_damping, (double)shapes[0].friction,
+			(double)shapes[0].restitution);
+	}
+	return body;
 }
 
 static void props_jolt_build(
@@ -4185,6 +4657,16 @@ static void props_jolt_build(
 		desc.motion = PHYSICS_JOLT_DYNAMIC;
 		desc.cylinder_axis = -1;
 		desc.convex_radius = 0.02f;
+		/* (Halo 2's own shapes, mass, centre of mass and inertia) */
+		if (kind->shape_count > 0 && kind->mass > 0.f)
+		{
+			prop->jolt_body = props_jolt_add_tag_body(prop, kind, prop_object, scale);
+			prop->jolt_position = prop_object->object.position;
+			prop->jolt_forward = prop_object->object.forward;
+			prop->jolt_up = prop_object->object.up;
+			if (prop->jolt_body != NONE)
+				continue;
+		}
 		if (prop->round_axis >= 0 && !getenv("HALO_JOLT_HULLS_ONLY"))
 		{
 			desc.cylinder_axis = prop->round_axis;
@@ -4478,6 +4960,17 @@ static void props_jolt_tick(
 			physics_jolt_set_velocity(prop->jolt_body, zero, zero);
 		}
 	}
+	/* (a pane broken: gone, what rested on it falls - Beaver Creek's skylight) */
+	for (index = 0; index < props_jolt.pane_count; index++)
+	{
+		if (props_jolt.panes[index] != NONE && !breakable_surface_extant(index))
+		{
+			physics_jolt_remove_body(props_jolt.panes[index]);
+			props_jolt.panes[index] = NONE;
+			if (props_log_level())
+				platform_log("h2 physics: jolt: breakable pane %d broke: its body gone", (int)index);
+		}
+	}
 	props_jolt_vehicles();
 	h2_jolt_hulls_before_step();
 	physics_jolt_step(1.f / TICKS_PER_SECOND, 0);
@@ -4540,7 +5033,10 @@ static void props_jolt_tick(
 				(unsigned long)prop->object_index, prop->awake_ticks, (double)moved, (double)at.x, (double)at.y,
 				(double)at.z);
 		}
-		if (prop->awake_ticks >= (props_tier() == _props_tier_full ? PROPS_AWAKE_TICKS_FULL : PROPS_AWAKE_TICKS_REDUCED))
+		/* (Jolt puts a body to sleep when it comes to rest, as Havok does: no
+		limit of its own, which would leave one hanging; a body still moving
+		after a minute - wedged, rocking - is put to sleep where it is) */
+		if (prop->awake_ticks >= 60 * TICKS_PER_SECOND)
 			props_sleep(prop, "awake too long");
 	}
 	if (props_log_level() && props.ticks % (10 * TICKS_PER_SECOND) == 0)
@@ -4675,7 +5171,7 @@ static void props_jolt_machines(
 					continue;
 				memset(&mesh, 0, sizeof(mesh));
 				for (bsp_index = 0; bsp_index < node->bsps.count; bsp_index++)
-					props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&node->bsps, bsp_index, struct collision_bsp), NULL);
+					props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&node->bsps, bsp_index, struct collision_bsp), NULL, -2);
 				slot = props_jolt.machine_part_count++;
 				props_jolt.machine_parts[slot].object_index = iterator.index;
 				props_jolt.machine_parts[slot].node = node_index;
