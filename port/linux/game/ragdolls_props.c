@@ -786,7 +786,10 @@ plane equations 0x110), the four-vectors block 0x78 (0x30), plane equations
 0x80 (0x10: normal, w; inside n.x + w <= 0), lists 0x90 (0x68: children 0x20,
 up to four inline at 0x28, 0x10 each: type, index; more in the list shapes
 0x98, 0x10 each, in turn). Each shape friction 0x0C, restitution 0x10. A body's
-shape type: 0 sphere, 1 pill, 2 box, 4 polyhedron, 14 list, 15 MOPP) */
+shape type: 0 sphere, 1 pill, 2 box, 4 polyhedron, 14 list, 15 MOPP; 6 a
+phantom about a shape (its entry in the phantoms 0x108 names it at 0x18/0x1A):
+a trigger - Elongation's unseen crate_cushion, the lifts, the jump pads - not
+read, nothing solid) */
 #define H2_PHMO_SPHERES 0x48
 #define H2_PHMO_SPHERE_SIZE 0x70
 #define H2_PHMO_MULTI_SPHERES 0x50
