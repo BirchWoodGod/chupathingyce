@@ -31,6 +31,8 @@ enum
 boolean h2_skull_on(short skull);
 /* (ice_cream_flavor_stock) found: on from now, a white flash and its sound */
 void h2_skull_found(short skull);
+/* a game mode's skulls (1 << _h2_skull_*), on any level while set; 0 none */
+void h2_skulls_mode_set(unsigned long mask);
 /* (ice_cream_flavor_available) */
 boolean h2_skull_available(short skull);
 /* each game tick of a Halo 2 level */

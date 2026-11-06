@@ -1429,6 +1429,15 @@ void hud_draw_screen(
 
 		if (hud_scripted_globals->show_hud)
 		{
+#ifdef HALO_LINUX
+			/* port: Halo 2's Blind skull (h2_skulls.c; a FIREFIGHT set's too):
+			no unit, weapon or nav point HUD, its sounds kept */
+			extern boolean h2_skull_on(short skull);
+
+			if (h2_skull_on(6))
+				hud_play_unit_sounds_from_render(player, TRUE);
+			else
+#endif
 			if (perspective != _director_perspective_neutral &&
 				perspective != _director_perspective_scripted &&
 				player->unit_index != NONE)

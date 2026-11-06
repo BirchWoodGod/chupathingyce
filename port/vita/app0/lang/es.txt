@@ -3672,3 +3672,8 @@
 "Objective complete" = "Objetivo cumplido"
 "The zone is held" = "La zona está tomada"
 "The zone is lost" = "Se perdió la zona"
+"SET %d/%d  ROUND %d/%d" = "SERIE %d/%d  RONDA %d/%d"
+"SET %d  ROUND %d/%d" = "SERIE %d  RONDA %d/%d"
+"WAVE %d/%d" = "OLEADA %d/%d"
+"ENEMIES %d" = "ENEMIGOS %d"
+"LIVES" = "VIDAS"

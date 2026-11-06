@@ -267,6 +267,8 @@ Each logs what it did ("forge: ...").
 #include "forge.h"
 #include "forge_modes.h"
 #include "command_squads.h"
+#include "h2_skulls.h"
+#include "command_hud.h"
 #include "carnage_report.h"
 #include "forge_blocks.h"
 #include "forge_files.h"

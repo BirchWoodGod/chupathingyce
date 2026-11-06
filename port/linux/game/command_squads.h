@@ -73,6 +73,33 @@ long command_squad_spawn_team(
 	char const *composition,
 	real_point3d const *at);
 
+/* a squad's ship (command_squad_send_by_air) */
+enum
+{
+	/* (its species': marines the Pelican, the others the Covenant's dropship) */
+	COMMAND_SQUADS_SHIP_SPECIES = 0,
+	COMMAND_SQUADS_SHIP_PELICAN,
+	COMMAND_SQUADS_SHIP_DROPSHIP,
+};
+
+/* a squad as command_squad_spawn_team makes it, brought in by air as
+Command's waves are (its ship flown in from far out toward yaw - radians,
+where the ship comes from -, down to a hover over the ground under at, the
+squad out of its seats; shot down - its hull as Command's ships' -, its riders
+die with it, the kills of the player who shot it last); its handle, NONE if
+it could not fly (no open sky over at, every ship flying, ...: the caller
+makes it on the ground). While it flies it takes no orders
+(command_squad_airborne) */
+long command_squad_send_by_air(
+	short team,
+	char const *composition,
+	real_point3d const *at,
+	real yaw,
+	short ship);
+
+boolean command_squad_airborne(
+	long squad);
+
 /* a hosted squad ordered (_command_squad_*): to the point (MOVE, ADVANCE,
 HOLD there; NULL for HOLD where it stands), or at the unit (ATTACK) */
 boolean command_squad_order_hosted(
