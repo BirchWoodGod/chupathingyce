@@ -202,8 +202,10 @@ PLATFORMS = (
     Choice("other", "Other consoles", available=False),
 )
 MODES = (
-    Choice("automatic", "Automatic", "Everything comes from your own Halo: The Master Chief Collection."),
-    Choice("manual", "Manual", "Pick your disc image, the Halo Custom Edition files and the movies yourself."),
+    Choice("automatic", "Automatic (recommended)",
+           "Everything comes from your own Halo: The Master Chief Collection on Steam."),
+    Choice("manual", "Manual", "No MCC? Pick your Xbox disc image, the Halo Custom Edition files and the movies "
+           "yourself."),
 )
 ACTIONS = ("install", "repair", "uninstall")
 

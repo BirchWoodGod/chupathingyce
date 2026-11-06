@@ -60,8 +60,9 @@ right. Cancel asks first.
 3. **Where to Install.** PS Vita or PC. Platforms that are not ready yet are
    listed greyed out and cannot be picked.
 4. **Game Files.** One page.
-   - **Automatic** takes everything from your own Halo: The Master Chief
-     Collection, found the way the game does (see [the files](#the-files)).
+   - **Automatic (recommended)** takes everything from your own Halo: The
+     Master Chief Collection on Steam, found the way the game does (see
+     [the files](#the-files)). It is the way to install.
    - **Manual**: your Xbox disc image or game folder, the Halo Custom Edition
      installer or folder (required on the Vita, optional on PC), and on the
      Vita whether to convert the disc's movies. If MCC is not found, Manual is
