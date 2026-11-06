@@ -132,6 +132,16 @@ reported is fixed and the features under "Before the public beta" are in.
   objective (Hunters guarding a base), AI respawning, AI on a team, and
   points for AI kills and objectives in the game type editor. We make the
   tools; the modes are up to the players.
+  In progress for 1.2.0 (Nov 5): **WARZONE** and **FIREFIGHT** made in
+  Forge (design: docs/superpowers/specs/2026-11-05-forge-warzone-firefight-design.md).
+  Map makers place AI spawn zones, bosses worth points, capturable bases,
+  cores, drop points and Firefight objectives. An AI spawn zone can be a
+  base's **defenders** (a Hunter pair guarding base B: the base can't be
+  captured until they are killed). WARZONE: two teams fight each other and
+  the AI waves; first to 1000 wins, or destroy the enemy core early (its
+  shield is down while the other team holds that team's home base).
+  FIREFIGHT: co-op waves, rounds and sets with shared lives, a score, a
+  difficulty ramp and Halo 2's skulls. Bots in Warzone come later.
 - **Forge variants with AI played with the multiplayer bots.**
 - **Multiplayer lobbies with bots** on the Vita: bots filling the empty
   slots in games you host for other players.

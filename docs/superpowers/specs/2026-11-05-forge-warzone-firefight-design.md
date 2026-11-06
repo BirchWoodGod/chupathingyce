@@ -60,9 +60,9 @@ budget.
 
 | item | properties (the window's rows, reused by kind as the spawn point reuses them) |
 |---|---|
-| **AI SPAWN ZONE** | SQUAD (table below), COUNT (1-8 units, made as squads of up to 4), RADIUS (2-16 wu), TEAM (HOSTILE / RED / BLUE / PLAYERS for Firefight allies), MODE (both / Firefight / Warzone), ROUNDS (Firefight: all, or 1-5 as a mask), WAVES (Firefight: all, or 1-5 and BOSS as a mask), TIMING (Warzone: starts at minute 0-20, then every 30-300 s), DELIVERY (on the ground / by dropship to the nearest drop point) |
+| **AI SPAWN ZONE** | SQUAD (table below), COUNT (1-8 units, made as squads of up to 4), RADIUS (2-16 wu), TEAM (HOSTILE / RED / BLUE / PLAYERS for Firefight allies), MODE (both / Firefight / Warzone), ROUNDS (Firefight: all, or 1-5 as a mask), WAVES (Firefight: all, or 1-5 and BOSS as a mask), TIMING (Warzone: starts at minute 0-20, then every 30-300 s), DELIVERY (on the ground / by dropship to the nearest drop point), DEFENDS (none, or a base A-E: the zone's squads are that base's **defenders**, holding it; while one of them lives the base can't be captured, as in the owner's Oct 20 wish "Hunters guarding a base") |
 | **BOSS** | KIND (boss table), NAME (from our own list of names, never typed text, so shared variants carry no free text), POINTS (25-500), TOUGHNESS (x1-x8 body and shield), ROUND (Firefight: which round's last wave) or TIME (Warzone: minute it appears, and whether it comes back), DELIVERY |
-| **BASE** | LETTER (A-E, automatic in placing order), OWNER AT START (none / red / blue), HOME (a team's home base: it can only be taken after that team's other bases are lost), RADIUS (3-20 wu), CAPTURE TIME (5-30 s) |
+| **BASE** | LETTER (A-E, the first free one when placed, each base its own; saved in the base's record so a zone's DEFENDS link stays right whatever the records' order), OWNER AT START (none / red / blue), HOME (a team's home base: it can only be taken after that team's other bases are lost), RADIUS (3-20 wu), CAPTURE TIME (5-30 s) |
 | **CORE** | TEAM (red / blue), HULL (1000-10000), placed in that team's home base. Its shield is up (no damage taken) except while the other team holds this team's home base. The thing you shoot is a real object of the map (the default is the base's own structure point, marked with a ring and a health bar; the map maker can place any Forge object on the marker as the core's look). Damage is counted by the existing damage hook (as the dropship hulls are, because many tags have 0 vitality) |
 | **DROP POINT** | TEAM (any / red / blue / hostile), SHIP (by species / Pelican / Covenant dropship), YAW (where the ship comes from) |
 | **FIREFIGHT OBJECTIVE** | KIND (DEFEND ZONE: keep enemies out of it for the time; HOLD ZONE: a player inside it for the time; DEFEND OBJECT: the object placed on it must survive, health as a core's; KILL BOSS: the round's bosses dead), ROUND (1-5), RADIUS, TIME (30-300 s) |
@@ -145,6 +145,10 @@ lives), Blind (no HUD).
 | time limit | 0-60 min (20); when it runs out, the higher score wins |
 | players | 2-16, red and blue; bots filling teams is a later layer (they need to target AI: the bot lane's area) |
 
+A base's defenders (zones with DEFENDS) come at the start (or at their
+zone's start minute) and HOLD inside the base's radius. While any of them is
+alive the base shows as guarded and no capture progress is made. They don't
+come back once killed. A defended base taken later isn't guarded again.
 Warzone's hostile AI holds its spawn zone, the same as a Command HOLD with
 its leash. A boss stays near its marker. Allied AI garrison their team's
 bases. A capture works the same as Command's territories: more living units
@@ -167,7 +171,8 @@ already the rule.
   interval, `game_types` = mode bits, `ai_team` = TEAM. The 12 reserved
   bytes become, **in version 5 and for these kinds only**, a `mode` field:
   radius (u8, quarter wu), rounds mask (u8), waves mask (u8), points (u16),
-  toughness (u8), time seconds (u16), start minute (u8), name id (u8), flags
+  toughness (u8), time seconds (u16), start minute (u8), index (u8: a boss's
+  name id, a base's letter, a zone's defended base letter + 1), flags
   (u8: HOME, DELIVERY, comes back), 1 byte reserved and zero. For every
   other kind, and in every older version, they must still be zero.
 - **Player spawns**: the game types mask gets FIREFIGHT (1 << 6) and WARZONE

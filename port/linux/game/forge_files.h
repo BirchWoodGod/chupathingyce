@@ -92,6 +92,21 @@ as ever), never both, on an object's record (_forge_record_object) that is
 not a character's only. A file of version 6 or before holds neither (the
 bits must be zero in them); a layout with one is written as version 7, and
 a version 7 file has one at least.
+
+Version 8 (Nov 5 2026) adds the game modes' setup (FIREFIGHT and WARZONE,
+port/linux/game/forge_modes.c; the design:
+docs/superpowers/specs/2026-11-05-forge-warzone-firefight-design.md): the
+mode markers, records of the kinds from _forge_record_ai_zone on (an AI
+spawn zone, a boss, a base, a core, a drop point, a Firefight objective), no
+path, their 12 reserved bytes their mode fields (struct
+forge_file_mode_fields, each kind's own checked: forge_file_mode_record_check;
+every other kind's, and every older version's, still zeros); a player spawn's
+game types FIREFIGHT's and WARZONE's bits too; and the modes' settings
+(header flag bit 1, FORGE_FILE_FLAG_MODE_SETTINGS: a 64-byte block between
+the records and the meta). A layout with a mode marker or the settings is
+written as version 8, any other as before, so a variant without them stays
+readable by older builds (which refuse a version 5 file as another
+version); a version 8 file has one at least.
 */
 
 #ifndef __FORGE_FILES_H
@@ -101,7 +116,7 @@ a version 7 file has one at least.
 
 #define FORGE_FILE_EXTENSION ".hmv"
 /* the version written when a layout needs it, and the oldest read */
-#define FORGE_FILE_VERSION 7
+#define FORGE_FILE_VERSION 8
 #define FORGE_FILE_FIRST_VERSION 1
 #define FORGE_FILE_HEADER_SIZE 64
 #define FORGE_FILE_MAXIMUM_SIZE 65536
@@ -142,6 +157,15 @@ player spawns: infection too), a bit each in the engine's order */
 #define FORGE_FILE_GAME_TYPE_RACE (1 << 4)
 #define FORGE_FILE_GAME_TYPE_INFECTION (1 << 5)
 #define FORGE_FILE_SPAWN_GAME_TYPES_MASK 0x3F
+/* (version 8) the game modes: a player spawn's game types (with the six
+above), and a mode marker's (0: both) */
+#define FORGE_FILE_GAME_TYPE_FIREFIGHT (1 << 6)
+#define FORGE_FILE_GAME_TYPE_WARZONE (1 << 7)
+#define FORGE_FILE_MODE_GAME_TYPES_MASK (FORGE_FILE_GAME_TYPE_FIREFIGHT | FORGE_FILE_GAME_TYPE_WARZONE)
+#define FORGE_FILE_SPAWN_GAME_TYPES_MASK_8 0xFF
+/* the mode settings block's size (version 8) */
+#define FORGE_FILE_MODE_SETTINGS_SIZE 64
+#define FORGE_FILE_MODE_SETTINGS_VERSION 1
 /* a player spawn's teams: any (-1), red, blue */
 #define FORGE_FILE_MAXIMUM_SPAWN_TEAM 1
 /* (version 5) teleporters: their channels (a record's team), the most of
@@ -169,7 +193,10 @@ MAXIMUM_HILL_POINTS) */
 enum
 {
 	FORGE_FILE_FLAG_NETGAME_SPAWNS = 1 << 0,
-	FORGE_FILE_FLAGS_KNOWN = FORGE_FILE_FLAG_NETGAME_SPAWNS,
+	/* (version 8) the mode settings block follows the records */
+	FORGE_FILE_FLAG_MODE_SETTINGS = 1 << 1,
+	FORGE_FILE_FLAGS_VERSION_7 = FORGE_FILE_FLAG_NETGAME_SPAWNS,
+	FORGE_FILE_FLAGS_KNOWN = FORGE_FILE_FLAG_NETGAME_SPAWNS | FORGE_FILE_FLAG_MODE_SETTINGS,
 };
 
 /* a record's flags */
@@ -233,8 +260,123 @@ enum
 	_forge_record_teleporter_in,
 	_forge_record_teleporter_out,
 	_forge_record_kill_zone,
-	NUMBER_OF_FORGE_RECORD_KINDS
+	/* (version 8: the mode markers, no path, their mode fields) */
+	_forge_record_ai_zone,
+	_forge_record_boss,
+	_forge_record_base,
+	_forge_record_core,
+	_forge_record_drop_point,
+	_forge_record_ff_objective,
+	NUMBER_OF_FORGE_RECORD_KINDS,
+	FIRST_FORGE_MODE_RECORD_KIND = _forge_record_ai_zone
 };
+
+/* (version 8) the mode markers' ids, saved in files: stable, new ones at the
+end (forge_modes.c's tables are in this order) */
+enum
+{
+	/* an AI spawn zone's squad (its record's variant) */
+	_forge_mode_squad_marines = 0,
+	_forge_mode_squad_armored_marines,
+	_forge_mode_squad_grunts,
+	_forge_mode_squad_grunts_jackals,
+	_forge_mode_squad_elite_grunts,
+	_forge_mode_squad_elites,
+	_forge_mode_squad_stealth_elites,
+	_forge_mode_squad_hunters,
+	_forge_mode_squad_flood_combat,
+	_forge_mode_squad_flood_pod,
+	_forge_mode_squad_sentinels,
+	_forge_mode_squad_shade_crew,
+	NUMBER_OF_FORGE_MODE_SQUADS
+};
+
+enum
+{
+	/* a boss's kind (its record's variant) */
+	_forge_mode_boss_elite_commander = 0,
+	_forge_mode_boss_elite_major,
+	_forge_mode_boss_stealth_elite,
+	_forge_mode_boss_hunter,
+	_forge_mode_boss_flood_carrier,
+	_forge_mode_boss_sentinel_major,
+	NUMBER_OF_FORGE_MODE_BOSSES
+};
+
+/* a boss's name: one of forge_modes.c's own list (never typed text) */
+#define FORGE_FILE_MODE_BOSS_NAMES 16
+
+enum
+{
+	/* a drop point's ship (its record's variant) */
+	_forge_mode_ship_by_species = 0,
+	_forge_mode_ship_pelican,
+	_forge_mode_ship_covenant_dropship,
+	NUMBER_OF_FORGE_MODE_SHIPS
+};
+
+enum
+{
+	/* a Firefight objective's kind (its record's variant) */
+	_forge_mode_objective_defend_zone = 0,
+	_forge_mode_objective_hold_zone,
+	_forge_mode_objective_defend_object,
+	_forge_mode_objective_kill_boss,
+	NUMBER_OF_FORGE_MODE_OBJECTIVES
+};
+
+/* a mode marker's team (its record's team): an AI spawn zone's or a boss's
+side, a base's owner at the start, a core's team, a drop point's side */
+enum
+{
+	/* (a zone, a boss, a drop point: hostile to everyone - its species' own
+	AI team -; a base: no one's; a drop point: any side's) */
+	FORGE_MODE_TEAM_NONE = -1,
+	FORGE_MODE_TEAM_RED = 0,
+	FORGE_MODE_TEAM_BLUE = 1,
+	/* (a drop point's only: the hostile AI's, apart from any side's) */
+	FORGE_MODE_TEAM_HOSTILE = 2,
+};
+
+/* a mode marker's flags (its mode fields' flags) */
+enum
+{
+	/* (a base) a team's home base: taken only once that team's other bases
+	are lost; a core's shield is down while the other team holds it */
+	FORGE_MODE_FLAG_HOME = 1 << 0,
+	/* (a zone, a boss) brought by dropship to the nearest drop point, not
+	made on the ground */
+	FORGE_MODE_FLAG_DROPSHIP = 1 << 1,
+	/* (a boss, Warzone) back after its respawn time once killed */
+	FORGE_MODE_FLAG_RETURNS = 1 << 2,
+	FORGE_MODE_FLAGS_KNOWN = FORGE_MODE_FLAG_HOME | FORGE_MODE_FLAG_DROPSHIP | FORGE_MODE_FLAG_RETURNS,
+};
+
+/* the Firefight skulls (the settings' skull list): Halo 2's, by its names,
+applied to Halo CE's AI (the owner, Nov 5) */
+enum
+{
+	FORGE_MODE_SKULL_MYTHIC = 1 << 0,
+	FORGE_MODE_SKULL_CATCH = 1 << 1,
+	FORGE_MODE_SKULL_BLACK_EYE = 1 << 2,
+	FORGE_MODE_SKULL_FAMINE = 1 << 3,
+	FORGE_MODE_SKULL_THUNDERSTORM = 1 << 4,
+	FORGE_MODE_SKULL_IRON = 1 << 5,
+	FORGE_MODE_SKULL_BLIND = 1 << 6,
+	FORGE_MODE_SKULLS_KNOWN = 0x7F,
+};
+
+/* the mode markers' ranges (forge_file_mode_record_check) */
+#define FORGE_FILE_MAXIMUM_MODE_MARKERS 64
+#define FORGE_FILE_MAXIMUM_BASES 5
+#define FORGE_FILE_MAXIMUM_DROP_POINTS 8
+/* a radius in quarter world units */
+#define FORGE_FILE_MODE_RADIUS_UNITS 4
+/* the rounds' and the waves' masks: rounds 1 to 5; waves 1 to 5 and the boss
+wave (0: all) */
+#define FORGE_FILE_MODE_ROUNDS_MASK 0x1F
+#define FORGE_FILE_MODE_WAVES_MASK 0x3F
+#define FORGE_FILE_MODE_BOSS_WAVE (1 << 5)
 
 /* why a file was refused (forge_file_decode), in the order checked */
 enum
@@ -276,6 +418,32 @@ struct forge_file_path
 	char path[FORGE_FILE_PATH_MAXIMUM_LENGTH + 1];
 };
 
+/* (version 8) a mode marker's fields, its record's 12 reserved bytes in
+this order: radius u8 (quarter world units), rounds u8, waves u8, points
+u16, toughness u8, seconds u16, start minute u8, index u8, flags u8, a zero */
+struct forge_file_mode_fields
+{
+	unsigned char radius;
+	/* (FORGE_FILE_MODE_ROUNDS_MASK, FORGE_FILE_MODE_WAVES_MASK; 0 all) */
+	unsigned char rounds;
+	unsigned char waves;
+	/* a boss's points, a core's or a defended object's hull */
+	unsigned short points;
+	/* a boss's body and shield, times this (1 to 8) */
+	unsigned char toughness;
+	/* a base's capture time, a Firefight objective's time */
+	unsigned short seconds;
+	/* (Warzone) the minute a zone's waves or a boss begin */
+	unsigned char start_minute;
+	/* a boss's name (below FORGE_FILE_MODE_BOSS_NAMES); a base's letter (0
+	to FORGE_FILE_MAXIMUM_BASES - 1, A to E, each base its own); an AI spawn
+	zone's base it defends (0 none, else its letter + 1: its squads hold
+	that base, which cannot be taken while one of them lives) */
+	unsigned char index;
+	/* FORGE_MODE_FLAG_* */
+	unsigned char flags;
+};
+
 struct forge_file_record
 {
 	unsigned short path_index;
@@ -291,6 +459,70 @@ struct forge_file_record
 	unsigned char flags;
 	/* (version 2, a character's only: FORGE_AI_TEAM_*; else 0) */
 	unsigned char ai_team;
+	/* (version 8, a mode marker's only; else zeros) */
+	struct forge_file_mode_fields mode;
+};
+
+/* (version 8) the Firefight settings (the design's section 3), each a byte
+but the point limit */
+struct forge_file_firefight_settings
+{
+	/* 0 endless, 1 to 5 (3) */
+	unsigned char sets;
+	/* 1 to 5 (3) */
+	unsigned char rounds;
+	/* 1 to 5 (5) */
+	unsigned char waves;
+	/* the team's lives: 0 unlimited, 1 to 30 (7) */
+	unsigned char lives;
+	/* given back for each round cleared, 0 to 3 (1) */
+	unsigned char lives_per_round;
+	/* easy, normal, heroic, legendary (normal: 1) */
+	unsigned char difficulty;
+	/* off, each set, each round (each set: 1) */
+	unsigned char ramp;
+	/* off, one more each set, all from the start (each set: 1) */
+	unsigned char skull_mode;
+	/* 0 off, 3 to 15 (0) */
+	unsigned char round_minutes;
+	/* round time run out: 0 the game over, 1 a life lost (0) */
+	unsigned char round_time_rule;
+	/* the players' allied AI on (1) */
+	unsigned char allies;
+	/* the map's weapons put back between rounds (1) */
+	unsigned char resupply;
+};
+
+/* (version 8) the Warzone settings */
+struct forge_file_warzone_settings
+{
+	/* 250 to 2000 (1000) */
+	unsigned short point_limit;
+	/* the cores on (1): destroyed, the other team wins early */
+	unsigned char cores;
+	/* points: a player killed 0 to 100 (5), a base captured 0 to 100 (50),
+	each base held each 5 s 0 to 100 (1) */
+	unsigned char player_kill_points;
+	unsigned char base_capture_points;
+	unsigned char base_hold_points;
+	/* the first wave after 0 to 300 s (30), then every 30 to 300 s (90) */
+	unsigned short first_wave_seconds;
+	unsigned short wave_seconds;
+	/* the AI's shares: hostile 0 to 32 (16), each team's allies 0 to 16 (8);
+	32 in all at most */
+	unsigned char hostile_ai;
+	unsigned char red_ai;
+	unsigned char blue_ai;
+	/* 0 none, to 60 (20) */
+	unsigned char time_limit_minutes;
+};
+
+struct forge_file_mode_settings
+{
+	struct forge_file_firefight_settings firefight;
+	struct forge_file_warzone_settings warzone;
+	/* the Firefight skulls the map maker chose (FORGE_MODE_SKULL_*) */
+	unsigned short skulls;
 };
 
 /* a map variant, as read or to be written */
@@ -312,6 +544,8 @@ struct forge_file_layout
 	char author[FORGE_FILE_AUTHOR_SIZE];
 	char description[FORGE_FILE_DESCRIPTION_SIZE];
 	char date[FORGE_FILE_DATE_SIZE];
+	/* (version 8, with FORGE_FILE_FLAG_MODE_SETTINGS; else zeros) */
+	struct forge_file_mode_settings modes;
 };
 
 /* ---------- prototypes/FORGE_FILES.C */
@@ -350,10 +584,21 @@ int forge_file_layout_check(
 	char const *expected_map);
 
 /* the version a layout is written as: its own when set, else the lowest
-that holds it (7 with an object's physics, 6 with a game type object, 5 with a teleporter, 4 with a player spawn, 3 with a
+that holds it (8 with a mode marker or the mode settings, 7 with an object's physics, 6 with a game type object, 5 with a teleporter, 4 with a player spawn, 3 with a
 respawning character, 2 when a record has an AI setting) */
 int forge_file_layout_version(
 	struct forge_file_layout const *layout);
+
+/* (version 8) the mode settings' defaults (the design's), and whether
+settings are all within their ranges */
+void forge_file_mode_settings_default(
+	struct forge_file_mode_settings *settings);
+int forge_file_mode_settings_valid(
+	struct forge_file_mode_settings const *settings);
+
+/* whether a record's kind is a mode marker's (version 8) */
+int forge_file_kind_is_mode_marker(
+	int kind);
 
 /* a result's words (English, for the log) */
 char const *forge_file_result_name(
