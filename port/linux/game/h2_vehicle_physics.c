@@ -209,6 +209,8 @@ static struct
 	} definitions[H2VP_MAXIMUM_DEFINITIONS];
 	long definition_count;
 	struct h2vp_vehicle vehicles[H2VP_MAXIMUM_VEHICLES];
+	/* (halo_map_generation when the level's values were taken) */
+	unsigned long generation;
 } h2vp = { NONE };
 
 /* (HALO_H2_VEHICLE_LOG=2: each wheel's compression, normal, side and
@@ -217,6 +219,8 @@ static boolean h2vp_wheel_log;
 static char h2vp_wheel_log_text[512];
 static int h2vp_wheel_log_length;
 
+extern unsigned long halo_map_generation;
+
 /* ---------- private code */
 
 static void h2vp_level(void)
@@ -224,9 +228,15 @@ static void h2vp_level(void)
 	char const *name;
 	long i;
 
-	if (h2vp.scenario == global_scenario_index)
+	/* (the map's generation too: consecutive maps' scenarios can have the
+	same tag index - burial_mounds and coagulation, one after the other, did
+	-, and the definitions and vehicles kept then point into the map gone,
+	a vehicle of the same object index finding its slot with the last map's
+	definition: a segfault in h2vp_antigrav) */
+	if (h2vp.scenario == global_scenario_index && h2vp.generation == halo_map_generation)
 		return;
 	h2vp.scenario = global_scenario_index;
+	h2vp.generation = halo_map_generation;
 	name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : "";
 	h2vp.halo2 = name && !strncmp(name, "h2\\", 3) && !getenv("HALO_H2_STOCK_VEHICLE_PHYSICS");
 	h2vp.definition_count = 0;

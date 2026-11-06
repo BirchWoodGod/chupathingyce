@@ -200,7 +200,8 @@ static struct
 	char join_file[256];
 	boolean join_file_logged;
 	char map_name[64];
-	char variant_name[64];
+	/* (a list: "slayer,slayer@turf,...", a session's maps in a row) */
+	char variant_name[1024];
 	/* ("saved=<name>": the game time the game's rules were last logged at,
 	so that each game's are logged once) */
 	long rules_logged_time;
@@ -580,8 +581,16 @@ static void network_test_read_settings(
 		colon = strchr(network_test.map_name, ':');
 		if (colon)
 		{
+			/* (the variants' list from the setting itself, not the map's
+			64 characters: a list of maps in a row, slayer@burial_mounds...,
+			was cut there - "buri", no such map - and the session stuck at
+			the menus) */
+			char const *list = strchr(strchr(setting, ':') + 1, ':') + 1;
+
 			*colon = 0;
-			snprintf(network_test.variant_name, sizeof(network_test.variant_name), "%s", colon + 1);
+			if (strlen(list) >= sizeof(network_test.variant_name))
+				platform_log("network test: the variants' list is longer than %d characters: cut", (int)sizeof(network_test.variant_name) - 1);
+			snprintf(network_test.variant_name, sizeof(network_test.variant_name), "%s", list);
 		}
 	}
 	else if (!strcmp(setting, "join"))
@@ -2406,6 +2415,14 @@ void network_test_update(
 			network_test.map_checked_seconds = 0.0f;
 			network_test.setup_seconds = 0.0f;
 			network_test.menu_seconds = 0.0f;
+			/* (a local game: its server was let go with the game over, so the
+			split screen game is set up afresh, as Split Screen is picked
+			again - the level sweeps' multiplayer maps in a row, with bots) */
+			if (network_test.local)
+			{
+				network_test.set_up = FALSE;
+				network_test.player_added = FALSE;
+			}
 			/* (as picking the next game's map does: the scores' map choice
 			holds the countdown) */
 			if (global_network_game_server_get())

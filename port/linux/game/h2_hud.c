@@ -56,8 +56,9 @@ the screen in four mirrored quarters, dim, red).
 #include <strings.h>
 
 /* (the textures a level's HUD makes at most: Relic's 25 HUDs come to 257
-images - at 256 its last was refused and the whole HUD with it, the Halo 1
-HUD drawn on a Halo 2 map, insider.6) */
+images, 06b's and 07b's more - every HUD's images and the white texel -; at
+256 the last was refused and the whole HUD with it, the Halo 1 HUD drawn on a
+Halo 2 map, insider.6) */
 enum { H2_HUD_LOADED_MAXIMUM = 512 };
 
 /* ---------- constants */

@@ -137,12 +137,19 @@ static short value_short(long a) { union h2_campaign_value v; v.l = a; return v.
 static real value_real(long a) { union h2_campaign_value v; v.l = a; return v.r; }
 static boolean value_boolean(long a) { union h2_campaign_value v; v.l = a; return v.b; }
 
+/* (render_epoch.c: changes with every map and game state replaced) */
+extern unsigned long halo_map_generation;
+
 static void nav_points_for_level(void)
 {
-	if (h2_nav.scenario_index != global_scenario_index)
+	static unsigned long generation;
+
+	/* (the map's generation too: consecutive maps' scenarios can have the same tag index) */
+	if (h2_nav.scenario_index != global_scenario_index || generation != halo_map_generation)
 	{
 		memset(&h2_nav, 0, sizeof(h2_nav));
 		h2_nav.scenario_index = global_scenario_index;
+		generation = halo_map_generation;
 	}
 }
 

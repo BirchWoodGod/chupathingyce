@@ -4737,6 +4737,8 @@ static boolean main_test_trigger_volume(char const *name, boolean stand);
 static void main_test_goto(char const *command);
 static void main_test_bsp_switch_trigger(char const *arguments);
 static void main_test_autoplay(void);
+/* ("@autoplayevery N": the ticks between @autoplay's steps, 0 none) */
+static long main_test_autoplay_every;
 static void main_test_autoplay_toward_bsp(struct scenario *scenario, short wanted, char const *why);
 /* (@autoplay's own commands, run by the list: a command and the ticks it waits) */
 static struct { long delay; char command[120]; } main_test_injected[48];
@@ -4881,6 +4883,25 @@ static void main_test_commands_update(
 	}
 	if (!command_count || !game_in_progress())
 		return;
+	/* ("@autoplayevery N": @autoplay every N ticks of each level from then on,
+	level changes too - the level sweeps' sessions, a map change in a row
+	each played; first N ticks into each level) */
+	if (main_test_autoplay_every > 0 && !main_globals.main_menu_scenario_loaded)
+	{
+		static unsigned long autoplay_generation = (unsigned long)-1;
+		static long autoplay_last;
+
+		if (autoplay_generation != main_test_maps_loaded)
+		{
+			autoplay_generation = main_test_maps_loaded;
+			autoplay_last = 0;
+		}
+		if (game_time_get() - autoplay_last >= main_test_autoplay_every)
+		{
+			autoplay_last = game_time_get();
+			main_test_autoplay();
+		}
+	}
 	/* (commands the harness itself queued - @autoplay's boss helpers - run as
 	if listed: each in a spent slot, else a new one) */
 	while (main_test_injected_count > 0)
@@ -5686,6 +5707,8 @@ static void main_test_commands_update(
 			main_test_trigger_volume(commands[index].command + 4, FALSE);
 		else if (!strcmp(commands[index].command, "@autoplay"))
 			main_test_autoplay();
+		else if (!strncmp(commands[index].command, "@autoplayevery ", 15))
+			main_test_autoplay_every = atol(commands[index].command + 15);
 		/* "@difficulty N" (0 easy .. 3 legendary): the next level's */
 		else if (!strncmp(commands[index].command, "@difficulty ", 12))
 			global_difficulty_level = (short)atoi(commands[index].command + 12);

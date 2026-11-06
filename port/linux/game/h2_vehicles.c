@@ -2687,7 +2687,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	struct h2_cache *cache = build->cache;
 	struct h2v_kind const *k = &h2v_kinds[kind];
 	struct h2v_vehicle *v = calloc(1, sizeof(*v));
-	long p, piece_count = 0;
+	long p, piece_count = 0, pieces_in_map = 0;
 	long h2_vehicle;
 
 	if (!v)
@@ -2710,6 +2710,9 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	{
 		long tag = h2v_tag_named(cache, 'mode', k->pieces[p].render_model);
 		float at[3];
+
+		if (tag != NONE)
+			pieces_in_map++;
 		float const *offset = k->pieces[p].offset;
 
 		v->model.piece_region = p ? "hull" : NULL;
@@ -2785,7 +2788,12 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	if (!piece_count || (!k->own_graph && !h2v_model_reorder(&v->model, k->skeleton, k->skeleton_count, k->own_body || k->places_from_model)) ||
 		!h2w_model_finish(build, &v->model))
 	{
-		platform_log("h2 vehicles: %s not made (its models could not be read or are not its stand-in's rig): the stand-in stays", k->collection);
+		/* (a vehicle the level does not have - no Warthog on 01a - is not a
+		failure: said so, the sweeps' logs then showing the real ones) */
+		if (!pieces_in_map)
+			platform_log("h2 vehicles: %s: not in this map (none of its render models)", k->collection);
+		else
+			platform_log("h2 vehicles: %s not made (its models could not be read or are not its stand-in's rig): the stand-in stays", k->collection);
 		if (getenv("HALO_H2_DEBUG_MARKERS"))
 		{
 			long i;

@@ -58,6 +58,9 @@ comparison).
 #include <stdlib.h>
 #include <string.h>
 
+/* (render_epoch.c: changes with every map and game state replaced) */
+extern unsigned long halo_map_generation;
+
 void platform_log(char const *format, ...);
 
 /* ---------- constants */
@@ -111,9 +114,13 @@ static struct
 boolean h2_item_physics_level(
 	void)
 {
-	if (h2_item_physics.scenario_index != global_scenario_index)
+	static unsigned long generation;
+
+	/* (the map's generation too: consecutive maps' scenarios can have the same tag index) */
+	if (h2_item_physics.scenario_index != global_scenario_index || generation != halo_map_generation)
 	{
 		h2_item_physics.scenario_index = global_scenario_index;
+		generation = halo_map_generation;
 		h2_item_physics.level = h2_player_physics_level() && !getenv("HALO_H2_STOCK_ITEM_PHYSICS");
 	}
 	return h2_item_physics.level;

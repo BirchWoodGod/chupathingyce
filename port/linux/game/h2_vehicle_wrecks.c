@@ -967,6 +967,8 @@ static struct
 		unsigned char stages;
 	} slots[H2_EXPLOSIVES_MAXIMUM];
 } h2_explosives = { NONE };
+/* (halo_map_generation when the slots were begun) */
+static unsigned long h2_explosives_generation;
 
 static struct h2_explosive_port const *h2_explosive_port_of(struct object_datum const *object)
 {
@@ -991,9 +993,12 @@ void h2_explosive_damaged(long object_index)
 		return;
 	if (getenv("HALO_H2_HIT_LOG"))
 		platform_log("h2 explosive: %08lx body %.3f", (unsigned long)object_index, object->object.body_vitality);
-	if (h2_explosives.scenario != global_scenario_index)
+	/* (the map's generation too: consecutive maps' scenarios can have the
+	same tag index, and the slots kept name the map gone's objects) */
+	if (h2_explosives.scenario != global_scenario_index || h2_explosives_generation != halo_map_generation)
 	{
 		h2_explosives.scenario = global_scenario_index;
+		h2_explosives_generation = halo_map_generation;
 		h2_explosives.count = 0;
 	}
 	for (i = 0; i < h2_explosives.count && slot == NONE; i++)
@@ -1066,7 +1071,7 @@ void h2_explosives_tick(void)
 
 	if (!h2_explosives.count)
 		return;
-	if (h2_explosives.scenario != global_scenario_index)
+	if (h2_explosives.scenario != global_scenario_index || h2_explosives_generation != halo_map_generation)
 	{
 		h2_explosives.count = 0;
 		return;

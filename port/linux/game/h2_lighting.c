@@ -17,6 +17,9 @@ Halo 2's lighting on a converted Halo 2 level (h2_lighting.h).
 #include <stdlib.h>
 #include <string.h>
 
+/* (render_epoch.c: changes with every map and game state replaced) */
+extern unsigned long halo_map_generation;
+
 /* (the C library's allocator, as h2_level.c's: what this file allocates
 h2_level.c frees) */
 #undef malloc
@@ -189,12 +192,16 @@ void h2_lighting_level_resolved(char const *name, unsigned long build_key)
 
 boolean h2_lighting_overbright(void)
 {
-	if (h2_lighting_globals.scenario_index != global_scenario_index)
+	static unsigned long generation;
+
+	/* (the map's generation too: consecutive maps' scenarios can have the same tag index) */
+	if (h2_lighting_globals.scenario_index != global_scenario_index || generation != halo_map_generation)
 	{
 		char const *scenario = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
 		char const *leaf = scenario ? strrchr(scenario, '\\') : NULL;
 
 		h2_lighting_globals.scenario_index = global_scenario_index;
+		generation = halo_map_generation;
 		/* (a converted level's scenario is h2\<name>...: h2_level.c) */
 		h2_lighting_globals.overbright = scenario && !strncmp(scenario, "h2\\", 3) && leaf &&
 			!strcmp(leaf + 1, h2_lighting_globals.level) &&
