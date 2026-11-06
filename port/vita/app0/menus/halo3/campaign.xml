@@ -95,7 +95,7 @@ ui.map's own, the rest this folder's art. -->
 		<on event="a" open="h3/campnet/screen"/>
 	</widget>
 	<widget name="h3/campaign/mission_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
-		<on event="a" open="h3/mission/screen"/>
+		<on event="a" run="port cascade missions" open="h3/cascade/screen"/>
 	</widget>
 	<widget name="h3/campaign/difficulty_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
 		<on event="a" open="h3/difficulty/screen"/>

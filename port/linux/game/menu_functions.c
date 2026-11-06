@@ -525,6 +525,15 @@ enum
 	_function_online_main_focus,
 	_function_firefight_lobby_init,
 	_function_command_lobby_init,
+	/* (the two-column cascade picker) */
+	_function_cascade_forge,
+	_function_cascade_missions,
+	_function_cascade_pick,
+	_function_cascade_back,
+	_function_cascade_left,
+	_function_cascade_right,
+	_function_cascade_tab_previous,
+	_function_cascade_tab_next,
 };
 
 /* in port_game_data_input_names' order */
@@ -622,6 +631,7 @@ enum
 	_input_forge_group_question,
 	/* (1.2.0 menu rework: the main menu's list - its row's description) */
 	_input_online_main,
+	_input_cascade,
 };
 
 /* what a line of typing is for */
@@ -23467,6 +23477,669 @@ static void online_host_update(struct widget_instance *list)
 	}
 }
 
+/* ---- the two-column cascade picker (1.2.0 menu rework, owner Nov 5: Halo 3's SELECT GAME TYPE,
+SELECT MAP and SELECT MISSION, one widget for every lobby - menus/halo3/cascade.xml h3/cascade/screen,
+menus/online/cascade.xml its Menu style ElDewrito stand-in). Column 1 lists the groups (the maps, the
+games); the highlighted group's entries (its map variants, its missions) show greyed in column 2; A or
+right moves into column 2, B or left back to column 1, A on an entry chooses it and the screen closes
+(a group with no entries is chosen as it is). The right panel is the focused one's picture, words and
+author. L and R switch the game tabs (ALL, HALO CE, HALO 2) where the picker has them. After a mission,
+SELECT DIFFICULTY in the same screen (Halo 3's: the list, the difficulty's emblem and words). What is
+listed and what a choice does are the picker kind's (cascade_kind): the Forge, Firefight and Command
+lobbies' maps (forge.c's maps, then each one's map variants: forge_store.c) and the campaign's
+missions (Halo CE's, Halo 2's). */
+#define CASCADE_ROWS 12
+#define CASCADE_TABS 3
+#define CASCADE_MAXIMUM_GROUPS 64
+
+enum { CASCADE_COLUMN_GROUPS = 1, CASCADE_COLUMN_ITEMS, CASCADE_COLUMN_DIFFICULTY };
+
+struct cascade_kind
+{
+	char const *log_name;
+	char const *title;
+	boolean tabs;
+	/* (the groups of the tab chosen: their count) */
+	int (*groups)(void);
+	void (*group_name)(int group, char *text, int size);
+	/* (a group's entries: 0, the group is chosen as it is) */
+	int (*items)(int group);
+	void (*item_name)(int group, int item, char *text, int size);
+	/* (the right panel: item NONE, the group's) */
+	void (*panel)(struct widget_instance *screen, int group, int item);
+	/* (the lobby's choice: its group, and its entry in *item - NONE: none) */
+	int (*current)(int *item);
+	/* (A on a group with no entries - item NONE - or on an entry: TRUE, chosen) */
+	boolean (*choose)(int group, int item);
+	/* (after the choice, SELECT DIFFICULTY: the campaign's) */
+	boolean difficulty;
+};
+
+static struct
+{
+	struct cascade_kind const *kind;
+	short tab;
+	short column;
+	int group;
+	int item;
+	int difficulty;
+	boolean refocus;
+	int page;
+	struct browser_view view1;
+	struct browser_view view2;
+	char said[200];
+} cascade;
+
+static char const *const cascade_tab_names[CASCADE_TABS] = { N_("ALL"), N_("HALO CE"), N_("HALO 2") };
+static char const *const cascade_difficulty_names[4] = { N_("EASY"), N_("NORMAL"), N_("HEROIC"), N_("LEGENDARY") };
+
+static void cascade_show(struct widget_instance *screen, char const *name, boolean shown)
+{
+	struct widget_instance *found = named(screen, name);
+
+	if (found)
+		widget_instance_set_visibility_recursive(found, shown);
+}
+
+/* (the right panel's parts: each kind shows its own) */
+static void cascade_panel_clear(struct widget_instance *screen)
+{
+	static char const *const parts[] =
+	{
+		"map_picture", "maps_text", "mission_picture", "ce_text", "panel_name", "panel_text", "panel_author",
+		"difficulty_emblem", "difficulty_text"
+	};
+	short index;
+
+	for (index = 0; index < (short)NUMBEROF(parts); index++)
+		cascade_show(screen, parts[index], FALSE);
+}
+
+/* (the panel's own words: a name, its description, its author's line) */
+static void cascade_panel_words(struct widget_instance *screen, char const *name, char const *text, char const *author)
+{
+	text_show(named(screen, "panel_name"), name ? name : "");
+	h3_dialog_text_wrapped(named(screen, "panel_text"), text ? text : "");
+	text_show(named(screen, "panel_author"), author ? author : "");
+	cascade_show(screen, "panel_name", name && name[0]);
+	cascade_show(screen, "panel_text", text && text[0]);
+	cascade_show(screen, "panel_author", author && author[0]);
+}
+
+/* ---- the Forge, Firefight and Command lobbies' maps: forge.c's maps there (a damaged one marked), each
+one's entries the map itself and its saved map variants (forge_store.c), as the lobby's SELECT MAP had them */
+static short cascade_forge_maps[CASCADE_MAXIMUM_GROUPS];
+
+static int cascade_forge_groups(void)
+{
+	short map, count = 0;
+
+	/* (Halo CE's maps alone: the HALO 2 tab has none in Forge yet) */
+	if (cascade.tab == 2)
+		return 0;
+	for (map = 0; map < forge_map_count() && count < CASCADE_MAXIMUM_GROUPS; map++)
+	{
+		if (forge_map_state(map, NULL, 0) != _map_check_missing)
+			cascade_forge_maps[count++] = map;
+	}
+	return count;
+}
+
+static void cascade_forge_group_name(int group, char *text, int size)
+{
+	short map = cascade_forge_maps[group];
+
+	snprintf(text, (size_t)size, "%s", T(forge_map_name(map)));
+	h3_capitals(text);
+	if (forge_map_state(map, NULL, 0) == _map_check_unusable)
+		snprintf(text + strlen(text), (size_t)size - strlen(text), "%s", T(" (DAMAGED)"));
+}
+
+static int cascade_forge_items(int group)
+{
+	struct forge_store_entry const *entry;
+	int rows;
+
+	h3_variants_list(_variants_lobby, forge_map_short(cascade_forge_maps[group]), FALSE);
+	rows = h3_forge_pick_rows(-1, &entry);
+	/* (the map alone, no variant saved: the map is chosen as it is) */
+	return rows > 1 ? rows : 0;
+}
+
+static void cascade_forge_item_name(int group, int item, char *text, int size)
+{
+	struct forge_store_entry const *entry;
+
+	h3_variants_list(_variants_lobby, forge_map_short(cascade_forge_maps[group]), FALSE);
+	h3_forge_pick_rows(item, &entry);
+	snprintf(text, (size_t)size, "%s", entry ? entry->title : T(forge_map_name(cascade_forge_maps[group])));
+	if (!entry || !halo_menu_style_classic_plus())
+		h3_capitals(text);
+}
+
+static void cascade_forge_panel(struct widget_instance *screen, int group, int item)
+{
+	short map = cascade_forge_maps[group];
+	struct widget_instance *found;
+	struct forge_store_entry const *entry = NULL;
+	char why[160], text[256];
+
+	if ((found = named(screen, "map_picture")) != NULL)
+	{
+		found->animation.current_frame_index = map;
+		widget_instance_set_visibility_recursive(found, TRUE);
+	}
+	if (forge_map_state(map, why, sizeof(why)) == _map_check_unusable)
+	{
+		cascade_panel_words(screen, NULL, why, NULL);
+		return;
+	}
+	if (item > 0)
+	{
+		h3_variants_list(_variants_lobby, forge_map_short(map), FALSE);
+		h3_forge_pick_rows(item, &entry);
+	}
+	if (!entry)
+	{
+		/* (the map's own words, ui.map's, and its players) */
+		if ((found = named(screen, "maps_text")) != NULL)
+		{
+			string_show(found, map);
+			widget_instance_set_visibility_recursive(found, TRUE);
+		}
+		cascade_panel_words(screen, NULL, NULL, item == 0 ? T("The original map: nothing placed yet.") : NULL);
+		return;
+	}
+	h3_variant_details(entry, FALSE, text, sizeof(text));
+	cascade_panel_words(screen, entry->title, text, NULL);
+}
+
+static int cascade_forge_current(int *item)
+{
+	int group, count = cascade_forge_groups();
+	struct forge_store_entry const *entry;
+
+	*item = NONE;
+	for (group = 0; group < count; group++)
+	{
+		if (cascade_forge_maps[group] != h3_forge.map)
+			continue;
+		if (h3_forge.variant_file[0])
+		{
+			int row, rows;
+
+			h3_variants_list(_variants_lobby, forge_map_short(h3_forge.map), FALSE);
+			rows = h3_forge_pick_rows(-1, &entry);
+			for (row = 1; row < rows; row++)
+			{
+				h3_forge_pick_rows(row, &entry);
+				if (entry && !strcmp(entry->file_name, h3_forge.variant_file))
+					*item = row;
+			}
+		}
+		else
+			*item = 0;
+		return group;
+	}
+	return 0;
+}
+
+static boolean cascade_forge_choose(int group, int item)
+{
+	short map = cascade_forge_maps[group];
+	struct forge_store_entry const *entry = NULL;
+	char why[160];
+
+	if (forge_map_state(map, why, sizeof(why)) != _map_check_playable)
+	{
+		platform_log("menus: cascade: %s can't be chosen: %s", forge_map_name(map), why);
+		return FALSE;
+	}
+	if (item > 0)
+	{
+		h3_variants_list(_variants_lobby, forge_map_short(map), FALSE);
+		h3_forge_pick_rows(item, &entry);
+	}
+	h3_forge.map = map;
+	h3_forge.note[0] = 0;
+	if (entry)
+	{
+		snprintf(h3_forge.variant_file, sizeof(h3_forge.variant_file), "%s", entry->file_name);
+		snprintf(h3_forge.variant_title, sizeof(h3_forge.variant_title), "%s", entry->title);
+		platform_log("menus: forge lobby: %s, map variant %s (%s)", forge_map_name(map), entry->title, entry->file_name);
+	}
+	else
+	{
+		h3_forge.variant_file[0] = 0;
+		h3_forge.variant_title[0] = 0;
+		platform_log("menus: forge lobby: %s", forge_map_name(map));
+	}
+	h3_live_forge_follow();
+	return TRUE;
+}
+
+static struct cascade_kind const cascade_forge_kind =
+{
+	"forge maps", N_("SELECT MAP"), TRUE, cascade_forge_groups, cascade_forge_group_name, cascade_forge_items,
+	cascade_forge_item_name, cascade_forge_panel, cascade_forge_current, cascade_forge_choose, FALSE
+};
+
+/* ---- the campaign's missions: the games that have them (HALO CE, HALO 2), each one's missions */
+static short cascade_mission_folders[H3_MISSION_FOLDERS];
+
+static int cascade_mission_groups(void)
+{
+	short folder, count = 0;
+
+	for (folder = 0; folder < H3_MISSION_FOLDERS; folder++)
+	{
+		if (h3_mission_folder_count(folder) > 0)
+			cascade_mission_folders[count++] = folder;
+	}
+	return count;
+}
+
+static void cascade_mission_group_name(int group, char *text, int size)
+{
+	snprintf(text, (size_t)size, "%s", h3_mission_folder_name(cascade_mission_folders[group]));
+}
+
+static int cascade_mission_items(int group)
+{
+	return h3_mission_folder_count(cascade_mission_folders[group]);
+}
+
+static void cascade_mission_item_name(int group, int item, char *text, int size)
+{
+	snprintf(text, (size_t)size, "%s", cascade_mission_folders[group] == _h3_mission_folder_ce ? T(h3_level_names[item]) :
+		h3_h2_levels[h3_campaign.h2_levels[item]].name);
+	h3_capitals(text);
+}
+
+static void cascade_mission_panel(struct widget_instance *screen, int group, int item)
+{
+	short folder = cascade_mission_folders[group];
+	struct widget_instance *found;
+	char description[260];
+
+	if (item == NONE)
+	{
+		cascade_panel_words(screen, h3_mission_folder_name(folder), folder == _h3_mission_folder_ce ?
+			T("Halo CE's missions.") : T("Halo 2's missions, from your own files."), NULL);
+		return;
+	}
+	if ((found = named(screen, "mission_picture")) != NULL)
+	{
+		found->animation.current_frame_index = folder == _h3_mission_folder_ce ? item :
+			h2_map_picture_frame(h3_h2_levels[h3_campaign.h2_levels[item]].file, TRUE);
+		widget_instance_set_visibility_recursive(found, TRUE);
+	}
+	if (folder == _h3_mission_folder_ce)
+	{
+		char why[160];
+
+		if (h3_mission_check((short)item, why, sizeof(why)) == _map_check_playable)
+		{
+			if ((found = named(screen, "ce_text")) != NULL)
+			{
+				string_show(found, (short)item);
+				widget_instance_set_visibility_recursive(found, TRUE);
+			}
+		}
+		else
+			cascade_panel_words(screen, NULL, why, NULL);
+		return;
+	}
+	if (!h2_level_description(cache_files_map_directory(), h3_h2_levels[h3_campaign.h2_levels[item]].file, description,
+		sizeof(description)))
+	{
+		snprintf(description, sizeof(description), "%s", T("Halo 2's mission, from your own files."));
+	}
+	cascade_panel_words(screen, NULL, description, NULL);
+}
+
+static int cascade_mission_current(int *item)
+{
+	short folder = h3_campaign_h2() ? _h3_mission_folder_h2 : _h3_mission_folder_ce;
+	int group, count = cascade_mission_groups();
+
+	*item = h3_campaign_h2() ? h3_campaign.h2_mission : h3_campaign.level;
+	for (group = 0; group < count; group++)
+	{
+		if (cascade_mission_folders[group] == folder)
+			return group;
+	}
+	*item = NONE;
+	return 0;
+}
+
+static boolean cascade_mission_choose(int group, int item)
+{
+	short folder = cascade_mission_folders[group];
+
+	if (item == NONE)
+		return FALSE;
+	if (folder == _h3_mission_folder_ce)
+	{
+		char why[160];
+
+		if (h3_mission_check((short)item, why, sizeof(why)) != _map_check_playable)
+		{
+			platform_log("menus: h3 campaign: %s can't be chosen: %s", h3_level_names[item], why);
+			return FALSE;
+		}
+		h3_campaign.level = (short)item;
+		h3_campaign.halo2 = FALSE;
+		platform_log("menus: h3 campaign: Halo CE mission %s", h3_level_names[item]);
+	}
+	else
+	{
+		h3_campaign.h2_mission = (short)item;
+		h3_campaign.halo2 = TRUE;
+		h3_campaign.network = _h3_campaign_local;
+		platform_log("menus: h3 campaign: Halo 2 mission %s", h3_campaign_h2_name());
+	}
+	return TRUE;
+}
+
+static struct cascade_kind const cascade_mission_kind =
+{
+	"missions", N_("SELECT MISSION"), FALSE, cascade_mission_groups, cascade_mission_group_name, cascade_mission_items,
+	cascade_mission_item_name, cascade_mission_panel, cascade_mission_current, cascade_mission_choose, TRUE
+};
+
+/* (port cascade forge, port cascade missions: a picker opened on the lobby's choice) */
+static boolean cascade_open(struct cascade_kind const *kind)
+{
+	int item;
+
+	cascade.kind = kind;
+	cascade.tab = 0;
+	cascade.group = kind->current(&item);
+	cascade.item = item == NONE ? 0 : item;
+	/* (Halo 3's: the picker opens in column 1, on the lobby's group) */
+	cascade.column = CASCADE_COLUMN_GROUPS;
+	cascade.difficulty = h3_campaign.difficulty;
+	cascade.refocus = TRUE;
+	cascade.page = 0;
+	cascade.said[0] = 0;
+	browser_view_reset(&cascade.view1);
+	browser_view_reset(&cascade.view2);
+	platform_log("menus: cascade: %s", kind->log_name);
+	return TRUE;
+}
+
+/* the column the list stands in: its rows placed over column 1's or column 2's (c1_0, c2_0: the
+screen's static rows, laid out by the style) */
+static void cascade_list_place(struct widget_instance *screen, struct widget_instance *list, short column)
+{
+	struct widget_instance *c1 = named(screen, "c1_0"), *c2 = named(screen, "c2_0");
+	static short list_left_of_column1;
+	static long list_creation;
+
+	if (!c1 || !c2)
+		return;
+	if (list_creation != list->creation_time)
+	{
+		list_creation = list->creation_time;
+		list_left_of_column1 = list->horizontal_offset;
+	}
+	list->horizontal_offset = (short)(list_left_of_column1 +
+		(column == CASCADE_COLUMN_ITEMS ? c2->horizontal_offset - c1->horizontal_offset : 0));
+}
+
+/* (port cascade, the list) the rows of the column in use, the other column's static rows, the panel */
+static void cascade_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list);
+	struct widget_instance *child, *focus = NULL, *found;
+	struct cascade_kind const *kind = cascade.kind;
+	long index, focused_row = NONE;
+	int groups, count, target, items;
+	char text[160], title[160];
+
+	if (!kind || list->type != _ui_widget_type_column_list)
+		return;
+	groups = kind->groups();
+	for (index = 0, child = list->child; child; child = child->next, index++)
+	{
+		if (child == list->focused_child)
+			focused_row = index;
+	}
+	if (cascade.refocus)
+	{
+		focused_row = NONE;
+		cascade.refocus = FALSE;
+	}
+	cascade_list_place(screen, list, cascade.column);
+	cascade_panel_clear(screen);
+	if (cascade.column == CASCADE_COLUMN_DIFFICULTY)
+	{
+		count = 4;
+		target = browser_view_follow(&cascade.view2, CASCADE_ROWS, count, (int)focused_row, cascade.difficulty, 0);
+		cascade.difficulty = target;
+		snprintf(title, sizeof(title), "%s", T("SELECT DIFFICULTY"));
+	}
+	else if (cascade.column == CASCADE_COLUMN_ITEMS)
+	{
+		count = kind->items(cascade.group);
+		target = browser_view_follow(&cascade.view2, CASCADE_ROWS, count, (int)focused_row, cascade.item, cascade.page);
+		cascade.item = target;
+		snprintf(title, sizeof(title), "%s", T(kind->title));
+	}
+	else
+	{
+		count = groups;
+		target = browser_view_follow(&cascade.view1, CASCADE_ROWS, count, (int)focused_row, cascade.group, cascade.page);
+		cascade.group = target < 0 ? 0 : target;
+		snprintf(title, sizeof(title), "%s", T(kind->title));
+	}
+	cascade.page = 0;
+	text_show(named(screen, "title"), title);
+	/* (the list: the column in use's rows) */
+	{
+		struct browser_view const *view = cascade.column == CASCADE_COLUMN_GROUPS ? &cascade.view1 : &cascade.view2;
+
+		for (index = 0, child = list->child; child; child = child->next, index++)
+		{
+			boolean shown = index < view->visible;
+			int shown_index = view->offset + (int)index;
+
+			widget_instance_set_visibility_recursive(child, shown);
+			child->disabled = !shown;
+			if (!shown)
+				continue;
+			if (cascade.column == CASCADE_COLUMN_DIFFICULTY)
+				snprintf(text, sizeof(text), "%s", T(cascade_difficulty_names[shown_index]));
+			else if (cascade.column == CASCADE_COLUMN_ITEMS)
+				kind->item_name(cascade.group, shown_index, text, (int)sizeof(text));
+			else
+				kind->group_name(shown_index, text, (int)sizeof(text));
+			text_show(child, text);
+			if (index == view->row)
+				focus = child;
+		}
+		if (focus && focus != list->focused_child)
+			ui_widget_port_give_focus(list, focus);
+		h3_scroll_arrows(screen, view, count);
+	}
+	/* (the other column: column 1's groups, the chosen one marked, while in column 2; the highlighted
+	group's entries greyed in column 2 while in column 1) */
+	items = cascade.column == CASCADE_COLUMN_GROUPS && groups > 0 ? kind->items(cascade.group) : 0;
+	for (index = 0; index < CASCADE_ROWS; index++)
+	{
+		char name[8];
+		boolean shown;
+
+		snprintf(name, sizeof(name), "c1_%ld", index);
+		shown = cascade.column == CASCADE_COLUMN_ITEMS && index < cascade.view1.visible;
+		if ((found = named(screen, name)) != NULL)
+		{
+			widget_instance_set_visibility_recursive(found, shown);
+			if (shown)
+			{
+				kind->group_name(cascade.view1.offset + (int)index, text, (int)sizeof(text));
+				text_show(found, text);
+			}
+		}
+		snprintf(name, sizeof(name), "c2_%ld", index);
+		shown = cascade.column == CASCADE_COLUMN_GROUPS && index < items;
+		if ((found = named(screen, name)) != NULL)
+		{
+			widget_instance_set_visibility_recursive(found, shown);
+			if (shown)
+			{
+				kind->item_name(cascade.group, (int)index, text, (int)sizeof(text));
+				text_show(found, text);
+			}
+		}
+	}
+	if ((found = named(screen, "mark")) != NULL)
+	{
+		struct widget_instance *row;
+
+		snprintf(text, sizeof(text), "c1_%d", cascade.view1.row);
+		row = named(screen, text);
+		widget_instance_set_visibility_recursive(found, cascade.column == CASCADE_COLUMN_ITEMS && row != NULL);
+		if (row)
+			found->vertical_offset = row->vertical_offset;
+	}
+	cascade_show(screen, "arrow", cascade.column == CASCADE_COLUMN_GROUPS && items > 0);
+	if ((found = named(screen, "arrow")) != NULL)
+	{
+		snprintf(text, sizeof(text), "c1_%d", cascade.view1.row);
+		if (named(screen, text))
+			found->vertical_offset = named(screen, text)->vertical_offset;
+	}
+	/* (the game tabs, L and R: the one chosen marked) */
+	for (index = 0; index < CASCADE_TABS; index++)
+	{
+		snprintf(text, sizeof(text), "tab_%ld", index);
+		if ((found = named(screen, text)) != NULL)
+		{
+			widget_instance_set_visibility_recursive(found, kind->tabs);
+			text_show(found, T(cascade_tab_names[index]));
+			if (index == cascade.tab && named(screen, "tab_mark"))
+				named(screen, "tab_mark")->horizontal_offset = found->horizontal_offset;
+		}
+	}
+	cascade_show(screen, "tab_mark", kind->tabs);
+	cascade_show(screen, "l_butn", kind->tabs);
+	cascade_show(screen, "r_butn", kind->tabs);
+	/* (the panel) */
+	if (cascade.column == CASCADE_COLUMN_DIFFICULTY)
+	{
+		if ((found = named(screen, "difficulty_emblem")) != NULL)
+		{
+			found->animation.current_frame_index = cascade.difficulty;
+			widget_instance_set_visibility_recursive(found, TRUE);
+		}
+		if ((found = named(screen, "difficulty_text")) != NULL)
+		{
+			string_show(found, (short)cascade.difficulty);
+			widget_instance_set_visibility_recursive(found, TRUE);
+		}
+	}
+	else if (groups > 0)
+		kind->panel(screen, cascade.group, cascade.column == CASCADE_COLUMN_ITEMS ? cascade.item : NONE);
+	else
+		cascade_panel_words(screen, NULL, T("Nothing to choose from in this tab."), NULL);
+	{
+		char said[200];
+
+		snprintf(said, sizeof(said), "%s: column %d, %s, row %d of %d", kind->log_name, cascade.column,
+			kind->tabs ? cascade_tab_names[cascade.tab] : "-", target + 1, count);
+		if (strcmp(said, cascade.said))
+		{
+			snprintf(cascade.said, sizeof(cascade.said), "%s", said);
+			platform_log("menus: cascade: %s", said);
+		}
+	}
+}
+
+/* (port cascade pick, a row's A; port cascade right) column 1: into the group's entries (the screen
+stays: FALSE), or the group chosen as it is (TRUE, with A); column 2: the entry chosen, then SELECT
+DIFFICULTY where the kind has it; SELECT DIFFICULTY: the difficulty chosen */
+static boolean cascade_pick(struct widget_instance *widget, boolean choose)
+{
+	struct cascade_kind const *kind = cascade.kind;
+	int row = widget ? (int)h3_child_index(widget) : 0;
+
+	if (!kind)
+		return FALSE;
+	if (cascade.column == CASCADE_COLUMN_GROUPS)
+	{
+		int group = cascade.view1.offset + row, current_item;
+
+		if (group >= kind->groups())
+			return FALSE;
+		if (kind->items(group) <= 0)
+			return choose && kind->choose(group, NONE);
+		cascade.group = group;
+		cascade.column = CASCADE_COLUMN_ITEMS;
+		cascade.item = kind->current(&current_item) == group && current_item != NONE ? current_item : 0;
+		cascade.refocus = TRUE;
+		browser_view_reset(&cascade.view2);
+		platform_log("menus: cascade: into column 2");
+		return FALSE;
+	}
+	if (!choose)
+		return FALSE;
+	if (cascade.column == CASCADE_COLUMN_ITEMS)
+	{
+		if (!kind->choose(cascade.group, cascade.view2.offset + row))
+			return FALSE;
+		if (!kind->difficulty)
+			return TRUE;
+		cascade.column = CASCADE_COLUMN_DIFFICULTY;
+		cascade.difficulty = h3_campaign.difficulty;
+		cascade.refocus = TRUE;
+		browser_view_reset(&cascade.view2);
+		return FALSE;
+	}
+	h3_campaign.difficulty = (short)PIN(cascade.view2.offset + row, 0, 3);
+	h3_campaign_said();
+	return TRUE;
+}
+
+/* (port cascade back: B; port cascade left) one column back - the screen stays, FALSE -; from column 1
+the screen closes (TRUE, with B) */
+static boolean cascade_back(void)
+{
+	if (cascade.column == CASCADE_COLUMN_GROUPS)
+		return TRUE;
+	cascade.column = cascade.column == CASCADE_COLUMN_DIFFICULTY ? CASCADE_COLUMN_ITEMS : CASCADE_COLUMN_GROUPS;
+	if (cascade.column == CASCADE_COLUMN_ITEMS && cascade.kind)
+	{
+		int item;
+
+		cascade.kind->current(&item);
+		cascade.item = item == NONE ? 0 : item;
+	}
+	cascade.refocus = TRUE;
+	browser_view_reset(&cascade.view2);
+	platform_log("menus: cascade: back to column %d", cascade.column);
+	return FALSE;
+}
+
+/* (port cascade tab next / previous: R, L) the next game's tab, column 1 on its first group; without
+tabs a page of the list */
+static void cascade_tab(int direction)
+{
+	if (!cascade.kind)
+		return;
+	if (!cascade.kind->tabs || cascade.column != CASCADE_COLUMN_GROUPS)
+	{
+		cascade.page = direction;
+		return;
+	}
+	cascade.tab = (short)((cascade.tab + CASCADE_TABS + direction) % CASCADE_TABS);
+	cascade.group = 0;
+	cascade.refocus = TRUE;
+	browser_view_reset(&cascade.view1);
+	platform_log("menus: cascade: the %s tab", cascade_tab_names[cascade.tab]);
+}
+
 boolean pc_menu_event_function_invoke(
 	struct widget_instance *widget,
 	struct event_record *event,
@@ -23747,6 +24420,24 @@ boolean pc_menu_event_function_invoke(
 			if (list)
 				h3_focus_child(list, 0);
 		}
+		return TRUE;
+	case _function_cascade_forge:
+		return cascade_open(&cascade_forge_kind);
+	case _function_cascade_missions:
+		return cascade_open(&cascade_mission_kind);
+	case _function_cascade_pick:
+		return cascade_pick(widget, TRUE);
+	case _function_cascade_right:
+		return cascade_pick(cascade.kind && cascade.column == CASCADE_COLUMN_GROUPS && widget ? widget->focused_child : NULL, FALSE);
+	case _function_cascade_back:
+		return cascade_back();
+	case _function_cascade_left:
+		if (cascade.column == CASCADE_COLUMN_ITEMS)
+			cascade_back();
+		return FALSE;
+	case _function_cascade_tab_previous:
+	case _function_cascade_tab_next:
+		cascade_tab(function_index == _function_cascade_tab_next ? 1 : -1);
 		return TRUE;
 	case _function_online_main_focus:
 		h3_focus_child(widget, online_main_row);
@@ -24935,6 +25626,9 @@ void pc_menu_game_data_function_invoke(
 		break;
 	case _input_online_version:
 		online_main_update(widget);
+		break;
+	case _input_cascade:
+		cascade_update(widget);
 		break;
 	case _input_online_main:
 		if (widget->type == _ui_widget_type_column_list)

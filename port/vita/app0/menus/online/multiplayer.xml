@@ -601,7 +601,7 @@ and the map's picture and description in a card at the right. The art is this fo
 		<data input="port h3 network status" />
 	</widget>
 	<widget name="online/forge/map_row" type="text" width="344" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="2">
-		<on event="a" open="online/forge/maps/screen" />
+		<on event="a" run="port cascade forge" open="h3/cascade/screen" />
 	</widget>
 	<widget name="online/forge/packs_row" type="text" width="344" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="2">
 		<on event="a" open="h3/forge/packs/screen" />

@@ -50,3 +50,5 @@ online/browser.xml
 online/host.xml
 # Project Ark: the game hub (menus/online/hub.xml, menu_functions.c hub_update)
 online/hub.xml
+halo3/cascade.xml
+online/cascade.xml

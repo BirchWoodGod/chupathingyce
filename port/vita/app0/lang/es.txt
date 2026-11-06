@@ -3663,3 +3663,4 @@
 "Close Project Ark." = "Cierra Project Ark."
 "FIREFIGHT LOBBY" = "SALA DE FIREFIGHT"
 "COMMAND LOBBY" = "SALA DE MANDO"
+"Nothing to choose from in this tab." = "No hay nada que elegir en esta pestaña."
