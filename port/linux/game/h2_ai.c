@@ -2313,6 +2313,10 @@ static struct
 	h2_ai_command_scripts_run -: runs, scripts ended there, and ticks a due
 	thread was left unrun because its actor was not updated) */
 	boolean cs_in_actor;
+	/* (HALO_H2_ACTOR_ACTIVATION, default HALO_H2_CS_IN_ACTOR's: Halo 2's
+	actor activation - every actor of the loaded BSP updated, not this
+	engine's encounters out of the players' sight put to sleep) */
+	boolean actor_activation;
 	long cs_actor_runs, cs_actor_ends, cs_unrun_ticks, cs_rest_runs, cs_actor_aborts;
 	long cs_action_steps, cs_actions_done;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
@@ -3635,6 +3639,9 @@ H2_ALIGN void h2_ai_map_loaded(
 	h2_scripts_set_bsp_switcher(bsp_switcher, bsp_current);
 	rt.loaded = rt.squad_count > 0;
 	rt.cs_in_actor = getenv("HALO_H2_CS_IN_ACTOR") && atoi(getenv("HALO_H2_CS_IN_ACTOR")) != 0;
+	rt.actor_activation = getenv("HALO_H2_ACTOR_ACTIVATION") ? atoi(getenv("HALO_H2_ACTOR_ACTIVATION")) != 0 : rt.cs_in_actor;
+	if (rt.loaded && rt.actor_activation)
+		platform_log("h2 ai: %s: Halo 2's actor activation: every actor of the loaded BSP is updated, none put to sleep out of the players' sight (HALO_H2_ACTOR_ACTIVATION)", map_name);
 	rt.cs_actor_runs = rt.cs_actor_ends = rt.cs_unrun_ticks = rt.cs_rest_runs = rt.cs_actor_aborts = 0;
 	rt.cs_action_steps = rt.cs_actions_done = 0;
 	if (rt.loaded && rt.cs_in_actor)
@@ -5362,6 +5369,20 @@ boolean h2_ai_command_scripts_in_actor(void)
 	return rt.loaded && rt.cs_in_actor;
 }
 
+/* (HALO_H2_ACTOR_ACTIVATION; encounters.c's activation test) whether a Halo
+2 level's actors are all active: halo2-decompiled unknown_1e3920.cpp
+0x1e2f50 walks every actor and updates (0x1e34e0) each whose +0x84 is above
+0 - set to 3 when it is made (ai.cpp 0x1dfb90), 0 only by ai_braindead
+(unknown_272b70.cpp 0x274e70) - and whose +6 0x1e35f0 set: in the loaded BSP
+(+0x3e, or its BSP locations found again). Nothing there puts an actor to
+sleep by distance or by what the players see; it is deleted only when ai_erase
+(0x2736c0, +0xd for the actor being updated) or the disposal (ai_disposable)
+says so */
+boolean h2_ai_actors_always_active(void)
+{
+	return rt.loaded && rt.actor_activation;
+}
+
 boolean h2_ai_thread_is_command_script(long thread_index)
 {
 	return rt.loaded && command_script_of_thread(thread_index) != NULL;
@@ -5484,7 +5505,10 @@ void h2_ai_command_scripts_run_rest(void)
 	struct data_iterator iterator;
 	struct actor_datum *actor;
 
-	if (!rt.loaded || !rt.cs_in_actor)
+	/* (with Halo 2's actor activation the actors not updated are those Halo
+	2 does not update either - braindead, +0x84 0, or of another BSP, +6
+	clear - and their scripts wait) */
+	if (!rt.loaded || !rt.cs_in_actor || rt.actor_activation)
 		return;
 	data_iterator_new(&iterator, actor_data);
 	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
