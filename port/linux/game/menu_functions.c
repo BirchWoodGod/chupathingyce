@@ -23853,6 +23853,7 @@ static boolean cascade_mission_choose(int group, int item)
 		h3_campaign.network = _h3_campaign_local;
 		platform_log("menus: h3 campaign: Halo 2 mission %s", h3_campaign_h2_name());
 	}
+	h3_campaign_said();
 	return TRUE;
 }
 

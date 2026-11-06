@@ -168,6 +168,7 @@ and the map's picture and description in a card at the right. The art is this fo
 		<child widget="online/mp/start_link" x="0" y="94" />
 		<child widget="online/mp/start_adhoc" x="0" y="94" />
 		<child widget="online/mp/start_offline" x="0" y="94" />
+		<child widget="online/mp/browse_row" x="0" y="112" />
 		<child widget="online/mp/edit_row" x="0" y="130" />
 		<!-- (no BROWSE GAMES: the main menu's SERVER BROWSER, owner) 
 	With the live a30 backdrop (backdrop=, menu_backdrop.c): spot A pitched down to the basin's floor,
@@ -175,7 +176,6 @@ and the map's picture and description in a card at the right. The art is this fo
 	the sloping ground (slope=), 343 Guilty Spark hovering behind it and looking at it (look=1), a sniper
 	rifle leaning on its side and the active camouflage on the ground (the menu_forge pack) (owner) -->
 		<child widget="online/mp/code_row" x="0" y="148" />
-		<child widget="online/mp/browse_row" x="0" y="112" />
 	</widget>
 	<widget name="online/mp/panel" left="-54" top="62" width="344" height="386" bitmap="online/panel" />
 	<widget name="online/mp/band" left="-54" top="234" width="344" height="1" bitmap="online/rule" />

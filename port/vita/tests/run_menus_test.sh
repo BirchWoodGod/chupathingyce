@@ -804,8 +804,9 @@ for case in $cases; do
 			"$out/h3online/run.log" || fail h3online "the three fullest games were not shown" ;;
 	h3touch)
 		skip_null h3touch "taps" && continue
-		# (FORGE's row on the main menu, then the Forge lobby's Leave: icon and label)
-		run h3touch "$menus_data" 20 "wait:150:12000" HALO_MENU_STYLE=halo3 "HALO_TEST_TAPS=4000:60,318 8000:140,455"
+		# (FORGE's row on the main menu - the fourth since 1.2.0's CAMPAIGN, MULTIPLAYER, FIREFIGHT, FORGE -,
+		# then the Forge lobby's Leave: icon and label)
+		run h3touch "$menus_data" 20 "wait:150:12000" HALO_MENU_STYLE=halo3 "HALO_TEST_TAPS=4000:60,338 8000:140,455"
 		check_h3 h3touch halo3
 		grep -aq "ui: screen pc.h3.forge.lobby" "$out/h3touch/run.log" || fail h3touch "a tap on FORGE did not open the Forge lobby"
 		[ "$(grep -ac 'ui: screen pc.h3.main.screen' "$out/h3touch/run.log")" -ge 2 ] ||
@@ -847,9 +848,10 @@ for case in $cases; do
 		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
 			echo "--- h3campaign"; echo "SKIP: no HALO_TEST_PROFILE (a blam.sav with every level)"; continue
 		fi
-		# (the main menu: down to CAMPAIGN, A; the profile, A; the lobby: Mission, down three, A;
-		# Difficulty - the picker opens on Normal -, down one, A; Start Game)
-		profile_from=$campaign_profile run h3campaign "$menus_data" 75 "wait:150:3000 a wait:150:3000 a wait:150:3000 a wait:150:2500 down:150:600 down:150:600 down:150:600 a wait:150:2500 down:150:700 a wait:150:2500 down:150:600 a wait:150:2500 down:150:700 a wait:150:15000" \
+		# (the main menu: CAMPAIGN, A; the profile, A; the lobby: Mission - the cascade picker
+		# (1.2.0): HALO CE, A into its missions, down three, A; SELECT DIFFICULTY in the same
+		# screen, on Normal, down one, A -; down two to Start Game)
+		profile_from=$campaign_profile run h3campaign "$menus_data" 75 "wait:150:3000 a wait:150:3000 a wait:150:3000 a wait:150:2500 a wait:150:1500 down:150:600 down:150:600 down:150:600 a wait:150:2500 down:150:600 a wait:150:2500 down:150:700 down:150:700 a wait:150:15000" \
 			HALO_MENU_STYLE=halo3
 		check_h3 h3campaign halo3
 		log=$out/h3campaign/run.log
@@ -912,7 +914,9 @@ for case in $cases; do
 			# 3 rows' worth, up past the end, down past the top)
 			case $style in
 			halo3) reach="$h3mppad down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:3000 a wait:150:2000 a wait:150:2000 a wait:150:5000" ;;
-			online) reach="wait:150:3000 a wait:150:3000 a wait:150:3000" ;;
+			# (online: the title's A; MULTIPLAYER, its lobby's BROWSE GAMES - the main menu's SERVER
+			# BROWSER until 1.2.0 -, the profile)
+			online) reach="wait:150:3000 a wait:150:3000 down:150:500 a wait:150:4000 down:150:400 down:150:400 down:150:400 down:150:400 down:150:400 down:150:400 a wait:150:3000 wait:150:3000" ;;
 			esac
 			run touchdrag_$style "$menus_data" 46 "$reach wait:150:28000" \
 				HALO_MENU_STYLE=$style $h3net HALO_TEST_BROWSER_GAMES=16 HALO_TEST_BROWSER_PC=1 \
@@ -3116,7 +3120,8 @@ PY
 		grep -aq "menus: h3 live lobby: now Vita Slayer on Battle Creek, sent to its joiners" "$log" &&
 			grep -aq "menus: h3 mp: the game's rules: slayer, score 50, lives 0, respawn 300, growth 0, suicide 300, shields 0, .*vehicles 3" "$log" ||
 			fail h3gametypes "the live lobby's game was not hosted with the saved game type's rules"
-		grep -aq "ui: screen pc.h3.gametype.screen" "$log" || fail h3gametypes "the lobby's GAME picker did not open"
+		# (GAME TYPE opens the cascade picker since 1.2.0: SELECT GAME TYPE, the base games, then their game types)
+		grep -aq "ui: screen pc.h3.cascade.screen" "$log" && grep -aq "menus: cascade: game types" "$log" || fail h3gametypes "the lobby's GAME picker did not open"
 		grep -aq "menus: h3 live lobby: START GAME: the game's lobby" "$log" || fail h3gametypes "START GAME did not open the game's lobby"
 		grep -aq "menus: h3 gametypes: Vita Slayer copied as Vita Copy." "$log" || fail h3gametypes "COPY did not copy it"
 		grep -aq "menus: h3 gametypes: Vita Copy renamed Night Copy." "$log" || fail h3gametypes "RENAME did not rename the copy"
