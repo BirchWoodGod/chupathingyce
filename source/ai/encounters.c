@@ -281,6 +281,11 @@ symbols in this file:
 
 #include "cseries.h"
 #include "ai/actor_activation.h"
+#ifdef HALO_LINUX
+boolean h2_ai_actors_always_active(void); /* (port/linux/game/h2_ai.c) */
+boolean h2_ai_encounter_relocate(long encounter_index);
+void h2_ai_actors_activation_by_location(void);
+#endif
 #include "ai/actor_iterators.h"
 #include "encounters.h"
 
@@ -4097,6 +4102,11 @@ static void encounters_test_activation(
 		active |= game_in_editor();
 		active |= !actor->meta.dormant_desire;
 		active |= ai_debug.force_all_active;
+#ifdef HALO_LINUX
+		/* port (Halo 2 levels, HALO_H2_ACTOR_ACTIVATION): every actor of the
+		loaded BSP is active (h2_ai.c, halo2-decompiled 0x1e2f50) */
+		active |= h2_ai_actors_always_active();
+#endif
 		if (active)
 		{
 			encounterless_activate(actor_index);
@@ -4129,10 +4139,23 @@ static void encounters_test_activation(
 		{
 			encounter_compute_activation_cluster_bit_vector(iterator.datum_index, TRUE, MAXIMUM_CLUSTERS_PER_STRUCTURE, combined_pvs, activation_cluster_bit_vector);
 			active |= bit_vector_and(structure_bsp->clusters.count, combined_pvs, activation_cluster_bit_vector, NULL);
+#ifdef HALO_LINUX
+			/* port (Halo 2 levels, HALO_H2_ACTOR_ACTIVATION): an encounter of the
+			loaded BSP stays active whatever the players see - Halo 2 updates
+			every actor in the loaded BSP (h2_ai.c, halo2-decompiled 0x1e2f50 /
+			0x1e35f0) */
+			active |= h2_ai_actors_always_active();
+#endif
 		}
 		else
 		{
 			active = FALSE;
+#ifdef HALO_LINUX
+			/* port (Halo 2 levels, HALO_H2_ACTOR_ACTIVATION): one whose actors
+			stand in the loaded BSP goes on in it (h2_ai.c, halo2-decompiled
+			0x1e35f0) */
+			active = h2_ai_encounter_relocate(iterator.datum_index);
+#endif
 		}
 
 		if (active)
@@ -4164,6 +4187,11 @@ static void encounters_test_activation(
 				encounter_deactivate(iterator.datum_index);
 		}
 	}
+#ifdef HALO_LINUX
+	/* port (Halo 2 levels, HALO_H2_ACTOR_ACTIVATION): an active encounter's
+	actor out of the loaded BSP sleeps (h2_ai.c, halo2-decompiled 0x1e35f0) */
+	h2_ai_actors_activation_by_location();
+#endif
 
 	return;
 }

@@ -3016,6 +3016,26 @@ short hs_runtime_thread_run_if_due(
 	return result;
 }
 
+/* port (Halo 2 levels, h2_ai.c, HALO_H2_CS_IN_ACTOR): a command script's
+thread waits on its script's action - halo2-decompiled unknown_29f5b0.cpp's
+blocking cs_ evaluators: hs_thread_return_value, then hs_thread_set_sleep
+k_hs_sleep_command_script (-3); the scheduler never runs it (sleep below 0),
+its actor's update wakes it when the action is done (0x209580) */
+void hs_runtime_thread_sleep_command_script(
+	long thread_index)
+{
+	hs_thread_get(thread_index)->sleep_until = HS_THREAD_SLEEP_COMMAND_SCRIPT;
+
+	return;
+}
+
+boolean hs_runtime_thread_waits_on_command_script(
+	long thread_index)
+{
+	return hs_runtime_thread_alive(thread_index) &&
+		hs_thread_get(thread_index)->sleep_until==HS_THREAD_SLEEP_COMMAND_SCRIPT;
+}
+
 /* port (h2_ai.c): whether a thread is due to run this tick */
 boolean hs_runtime_thread_due(
 	long thread_index)
