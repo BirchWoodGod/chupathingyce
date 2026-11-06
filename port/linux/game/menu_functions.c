@@ -6632,11 +6632,19 @@ static long h3_profile_current(short controller_index)
 	profile_index = h3_plate.shown;
 	if (profile_index != NONE && player_profile_get(profile_index, &profile))
 		return profile_index;
-	for (attempt = 1; attempt <= 9; attempt++)
+	for (attempt = 0; attempt <= 9; attempt++)
 	{
-		char typed[16];
+		char typed[32];
+		char const *own = getenv("HALO_NET_PLAYER_NAME");
 
-		snprintf(typed, sizeof(typed), attempt == 1 ? "Player" : "Player %d", attempt);
+		/* (first the Vita's user name, as a player with no profile goes by
+		in network games - vita_settings.c -, then "Player") */
+		if (attempt == 0 && !(own && own[0]))
+			continue;
+		if (attempt == 0)
+			snprintf(typed, sizeof(typed), "%s", own);
+		else
+			snprintf(typed, sizeof(typed), attempt == 1 ? "Player" : "Player %d", attempt);
 		if (!h3_profile_name_check(typed, name, NULL, status, sizeof(status)))
 			continue;
 		profile_index = player_profile_new(controller_index != NONE ? controller_index : 0, name);
@@ -6811,6 +6819,54 @@ static void ce_profile_description_update(struct widget_instance *widget)
 		return;
 	description->child->parameters.text_box.string_list_index = index;
 	description->child->next->animation.current_frame_index = index;
+}
+
+/* (h2_menu.c) Halo 2's CAMPAIGN with no profile chosen - the game hub's
+way in, which no profile screen is on: the current profile played, as
+CAMPAIGN does with Menu style Online (the active one, the last used, the
+first there is), else a new one, the Vita's user name else "Player" - so
+the campaign's progress (campaign_h2.txt) and its save (savegame_h2.bin)
+are the profile's and Resume finds them. No screen (owner, Nov 5). TRUE
+when a profile is there to save in */
+boolean menus_campaign_profile_ensure(void)
+{
+	char path[256];
+
+	if (player_ui_get_path_to_local_player_profile_directory(0, path))
+		return TRUE;
+	if (!h3_profile_play_current(0))
+		return FALSE;
+	if (player_ui_get_path_to_local_player_profile_directory(0, path))
+		return TRUE;
+	/* (the current one a default profile, which is never saved to: a new one) */
+	{
+		char status[96];
+		wchar_t name[MAXIMUM_PLAYER_PROFILE_NAME_LENGTH];
+		struct player_profile profile;
+		long profile_index = NONE;
+		short attempt;
+
+		for (attempt = 0; attempt <= 9 && profile_index == NONE; attempt++)
+		{
+			char typed[32];
+			char const *own = getenv("HALO_NET_PLAYER_NAME");
+
+			if (attempt == 0 && !(own && own[0]))
+				continue;
+			if (attempt == 0)
+				snprintf(typed, sizeof(typed), "%s", own);
+			else
+				snprintf(typed, sizeof(typed), attempt == 1 ? "Player" : "Player %d", attempt);
+			if (h3_profile_name_check(typed, name, NULL, status, sizeof(status)))
+				profile_index = player_profile_new(0, name);
+		}
+		if (profile_index == NONE || !player_profile_get(profile_index, &profile))
+			return FALSE;
+		player_ui_set_active_player_profile(0, profile_index, &profile);
+		h3_nameplate_changed(profile_index);
+		platform_log("menus: campaign: a default profile was current: a new one made to save in");
+	}
+	return player_ui_get_path_to_local_player_profile_directory(0, path);
 }
 
 /* (CREATE NEW PROFILE, Triangle) its name asked for */
