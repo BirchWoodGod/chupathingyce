@@ -132,6 +132,7 @@ Each logs what it did ("command: ...").
 #include "command.h"
 #include "command_squads.h"
 #include "carnage_report.h"
+#include "command_hud.h"
 #include "forge.h"
 #include "scene_packs.h"
 /* (the desktop's button icons: display.button_icons) */
@@ -7855,14 +7856,7 @@ enum
 	NUMBER_OF_COMMAND_INPUTS
 };
 
-/* the menus' colours (the halo3 folder's XML) */
-#define COMMAND_HUD_LIGHT 0xFFF2F6FAUL
-#define COMMAND_HUD_ITEM 0xFFC5D0DDUL
-#define COMMAND_HUD_DIM 0xFF9FB6CCUL
-#define COMMAND_HUD_ORANGE 0xFFF0B070UL
-#define COMMAND_HUD_GREY 0xFF66707CUL
-#define COMMAND_HUD_RED 0xFFE06058UL
-#define COMMAND_HUD_BLUE 0xFF6C8CF0UL
+/* (the menus' colours: command_hud.h's) */
 
 static struct bitmap_data *command_art_get(
 	short art)
@@ -8197,6 +8191,71 @@ static char const *command_squad_kind(
 	return T("MARINES");
 }
 
+/* ---- command_hud.h: the HUD's drawing for the other modes */
+
+boolean command_hud_frame_begin(
+	real *width)
+{
+	command_hud.window = render.camera.window_bounds;
+	command_hud.unit = (real)(command_hud.window.y1 - command_hud.window.y0) / 480.f;
+	if (command_hud.unit <= 0.f)
+		return FALSE;
+	command_hud.width = (real)(command_hud.window.x1 - command_hud.window.x0) / command_hud.unit;
+	command_hud.font_item = command_hud_font("font_item", &command_hud.height_item);
+	command_hud.font_small = command_hud_font("font_small", &command_hud.height_small);
+	command_hud.font_title = command_hud_font("font_title", &command_hud.height_title);
+	*width = command_hud.width;
+	return TRUE;
+}
+
+static long command_hud_font_of(
+	short font)
+{
+	return font == COMMAND_HUD_FONT_TITLE ? command_hud.font_title : font == COMMAND_HUD_FONT_SMALL ? command_hud.font_small :
+		command_hud.font_item;
+}
+
+void command_hud_draw_art(
+	short art,
+	real x0,
+	real y0,
+	real x1,
+	real y1,
+	real alpha)
+{
+	if (art >= 0 && art < NUMBER_OF_COMMAND_ART)
+		command_hud_art(art, x0, y0, x1, y1, alpha);
+}
+
+void command_hud_draw_fill(
+	real x0,
+	real y0,
+	real x1,
+	real y1,
+	unsigned long color)
+{
+	command_hud_fill(x0, y0, x1, y1, color);
+}
+
+void command_hud_draw_text(
+	short font,
+	real x0,
+	real y0,
+	real x1,
+	short justification,
+	unsigned long color,
+	char const *text)
+{
+	command_hud_text(command_hud_font_of(font), x0, y0, x1, justification, color, text);
+}
+
+real command_hud_measure_text(
+	short font,
+	char const *text)
+{
+	return command_hud_text_width(command_hud_font_of(font), text);
+}
+
 /* the score box (top left) */
 static void command_hud_score(
 	real right,
@@ -8494,14 +8553,8 @@ void command_draw(
 	screen) */
 	if (!command_globals.active || local_player_index != command_globals.local_player_index || game_time_get_paused())
 		return;
-	command_hud.window = render.camera.window_bounds;
-	command_hud.unit = (real)(command_hud.window.y1 - command_hud.window.y0) / 480.f;
-	if (command_hud.unit <= 0.f)
+	if (!command_hud_frame_begin(&right))
 		return;
-	command_hud.width = (real)(command_hud.window.x1 - command_hud.window.x0) / command_hud.unit;
-	command_hud.font_item = command_hud_font("font_item", &command_hud.height_item);
-	command_hud.font_small = command_hud_font("font_small", &command_hud.height_small);
-	command_hud.font_title = command_hud_font("font_title", &command_hud.height_title);
 	font_index = command_hud.font_item;
 	height = command_hud.height_item;
 	if (font_index == NONE)
@@ -8835,15 +8888,19 @@ boolean command_squad_order_hosted(
 
 /* a drop point's way in: from far out toward yaw (where the ship comes
 from), at the cruise over the highest ground under it, down over the landing
-spot (on the ground under the point); FALSE if the sky over it is too low */
+spot (on the ground under the point). The farthest start whose cruise clears
+the ground under the way (under the level's sky); none, from the other side,
+then from either flank. FALSE if the sky over the drop is too low or no way
+clears the ground */
 static boolean command_path_to_point(
 	struct command_path *path,
 	real_point3d const *at,
 	real yaw)
 {
-	real dx = (real)cos(yaw), dy = (real)sin(yaw);
+	static real const turns[] = { 0.f, _pi, 0.5f * _pi, -0.5f * _pi };
 	real_point3d ground;
 	real highest, ceiling, cruise, back;
+	short turn;
 
 	csmemset(path, 0, sizeof(*path));
 	if (!command_ground(at, &path->landing, NULL))
@@ -8855,25 +8912,35 @@ static boolean command_path_to_point(
 		return FALSE;
 	}
 	path->muster = path->landing;
-	/* (the first point over the level's ground: nearer where the map ends
-	sooner) */
-	for (back = COMMAND_PATH_BACK + 30.f; back > 30.f; back -= 10.f)
+	for (turn = 0; turn < (short)NUMBEROF(turns); turn++)
 	{
-		path->points[0] = path->landing;
-		path->points[0].x += dx * back;
-		path->points[0].y += dy * back;
-		if (command_ground_highest(&path->points[0], &ground))
-			break;
+		real dx = (real)cos(yaw + turns[turn]), dy = (real)sin(yaw + turns[turn]);
+
+		for (back = COMMAND_PATH_BACK + 30.f; back >= 30.f; back -= 10.f)
+		{
+			/* (the first point over the level's ground) */
+			path->points[0] = path->landing;
+			path->points[0].x += dx * back;
+			path->points[0].y += dy * back;
+			if (!command_ground_highest(&path->points[0], &ground))
+				continue;
+			path->points[1] = path->landing;
+			path->points[1].x += dx * 20.f;
+			path->points[1].y += dy * 20.f;
+			path->points[2] = path->landing;
+			command_path_cruise(path, &highest, &ceiling, &cruise);
+			if (cruise < highest + 3.f)
+				continue;
+			platform_log("command: path: a drop at %.2f %.2f %.2f, in from %.2f %.2f at %.1f (the highest ground %.1f, the sky %.1f), "
+				"%.0f wu%s", path->landing.x, path->landing.y, path->landing.z, path->points[0].x, path->points[0].y, cruise, highest,
+				ceiling < 1e29f ? ceiling : -1.f, path->length, turn ? " (not from the side asked: its way does not clear the ground)" : "");
+			return TRUE;
+		}
 	}
-	path->points[1] = path->landing;
-	path->points[1].x += dx * 20.f;
-	path->points[1].y += dy * 20.f;
-	path->points[2] = path->landing;
-	command_path_cruise(path, &highest, &ceiling, &cruise);
-	platform_log("command: path: a drop at %.2f %.2f %.2f, in from %.2f %.2f at %.1f (the highest ground %.1f, the sky %.1f), %.0f wu",
-		path->landing.x, path->landing.y, path->landing.z, path->points[0].x, path->points[0].y, cruise, highest,
-		ceiling < 1e29f ? ceiling : -1.f, path->length);
-	return TRUE;
+	platform_log("command: path: no way in to the drop at %.2f %.2f %.2f clears the ground under the sky", path->landing.x,
+		path->landing.y, path->landing.z);
+	csmemset(path, 0, sizeof(*path));
+	return FALSE;
 }
 
 long command_squad_send_by_air(

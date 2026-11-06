@@ -40,6 +40,9 @@ Threads: forge_modes_update runs in forge_update (the main thread, before
 the tick); forge_modes_draw (the HUD's) reads what it wrote.
 */
 
+/* (menu_functions.c) the profile's name, as the nameplate shows it */
+void menus_player_name(char *name, int size);
+
 /* ---------- constants */
 
 enum
@@ -282,6 +285,10 @@ static struct
 	/* (tests, "mode hunt": the player kept facing the nearest enemy until
 	then, his own shots - HALO_TEST_COMMANDS' "@aim pad" trigger - the kills) */
 	long hunt_until;
+	/* (tests, "mode watch": the player kept facing the nearest enemy in a
+	ship - its dropship - until then) */
+	long watch_until;
+	long shot_ship;
 } forge_modes = { _forge_mode_none };
 
 /* ---------- private code */
@@ -1479,8 +1486,21 @@ static void forge_modes_hunt(
 	long best = NONE;
 	real best_distance = 1e30f;
 
-	if (game_time_get() >= forge_modes.hunt_until || !forge_modes_living_unit(unit_index))
+	boolean watch = game_time_get() < forge_modes.watch_until;
+	boolean hunt = game_time_get() < forge_modes.hunt_until;
+
+	if ((!hunt && !watch) || !forge_modes_living_unit(unit_index))
 		return;
+	/* (hunting: a ship flying in watched first - the shots at it his own) */
+	if (hunt && !watch)
+	{
+		for (index = 0; index < forge_modes.unit_count && !watch; index++)
+		{
+			struct unit_datum *unit = forge_modes_living_unit(forge_modes.units[index].unit_index);
+
+			watch = unit && !forge_modes.units[index].ally && unit->object.parent_object_index != NONE;
+		}
+	}
 	object_get_origin(unit_index, &eye);
 	eye.z += 0.6f;
 	for (index = 0; index < forge_modes.unit_count; index++)
@@ -1488,18 +1508,29 @@ static void forge_modes_hunt(
 		struct unit_datum *unit = forge_modes_living_unit(forge_modes.units[index].unit_index);
 		real_point3d at;
 
-		if (!unit || forge_modes.units[index].ally || unit->object.parent_object_index != NONE)
+		if (!unit || forge_modes.units[index].ally || (unit->object.parent_object_index != NONE) != watch)
 			continue;
 		object_get_origin(forge_modes.units[index].unit_index, &at);
 		if (distance3d(&at, &eye) < best_distance)
 		{
 			best_distance = distance3d(&at, &eye);
-			best = forge_modes.units[index].unit_index;
+			/* (watching: the ship it rides) */
+			best = watch ? unit->object.parent_object_index : forge_modes.units[index].unit_index;
 		}
 	}
 	if (best == NONE)
 		return;
-	if (best_distance > 14.f)
+	/* (tests, HALO_TEST_FIREFIGHT_SHOTS: a picture of each ship as it comes
+	near, once) */
+	if (watch && best_distance < 45.f && best != forge_modes.shot_ship && getenv("HALO_TEST_FIREFIGHT_SHOTS"))
+	{
+		extern char halo_screenshot_name[64];
+
+		forge_modes.shot_ship = best;
+		snprintf(halo_screenshot_name, sizeof(halo_screenshot_name), "ship-%ld", (long)game_time_get());
+		platform_log("forge modes: shot of the ship %lx at %.0f wu: %s", (unsigned long)best, best_distance, halo_screenshot_name);
+	}
+	if (best_distance > 14.f && !watch)
 	{
 		real_point3d at, place;
 
@@ -1871,89 +1902,140 @@ static void forge_modes_update(
 	forge_modes_firefight_update();
 }
 
-/* (forge_draw's, the HUD) the round, the score, the lives; the banner */
+/* the skulls' names (FORGE_MODE_SKULL_*' order: Halo 2's) */
+static char const *const forge_modes_skull_names[] =
+{
+	"MYTHIC", "CATCH", "BLACK EYE", "FAMINE", "THUNDERSTORM", "IRON", "BLIND",
+};
+
+/* (forge_draw's, the HUD) in the Halo 3 menus' look, as Command mode's
+(command_hud.h): the game's box at the top left - its set and round, the
+wave's band filling as the wave's enemies die, the score, the lives, the
+skulls on -, the round's objective and time and the boss's health under it;
+the banner in the middle. Blind: the banner only */
 static void forge_modes_draw(
 	short local_player_index)
 {
-	long font_index;
-	short height;
-	rectangle2d window = render.camera.window_bounds;
-	rectangle2d bounds;
+	real width, x, y;
+	real const box = 250.f;
 	char line[128];
+	char right[64];
 
-	if (!forge_modes.running || local_player_index != forge_globals.local_player_index)
+	if (!forge_modes.running || local_player_index != forge_globals.local_player_index || game_time_get_paused())
 		return;
-	font_index = forge_globals.hud_font_looked_up && forge_globals.hud_label_font_index != NONE ? forge_globals.hud_label_font_index :
-		hud_get_font_index();
-	if (font_index == NONE)
+	if (!command_hud_frame_begin(&width))
 		return;
-	height = forge_font_height(font_index);
-	bounds = window;
-	bounds.y0 = (short)(window.y0 + 14);
-	bounds.y1 = (short)(bounds.y0 + height);
-	if (forge_modes.firefight.sets)
-		snprintf(line, sizeof(line), T("%s  -  SET %d/%d  ROUND %d/%d  WAVE %d/%d"), T(FORGE_FIREFIGHT_NAME), forge_modes.set,
-			forge_modes.firefight.sets, forge_modes.round, forge_modes.firefight.rounds, forge_modes.wave, forge_modes.firefight.waves);
-	else
-		snprintf(line, sizeof(line), T("%s  -  SET %d  ROUND %d/%d  WAVE %d/%d"), T(FORGE_FIREFIGHT_NAME), forge_modes.set,
-			forge_modes.round, forge_modes.firefight.rounds, forge_modes.wave, forge_modes.firefight.waves);
-	forge_draw_line(font_index, &bounds, 2, 0.95f, 0.82f, 0.45f, line);
-	bounds.y0 = bounds.y1;
-	bounds.y1 = (short)(bounds.y0 + height);
-	if (forge_modes.lives == NONE)
-		snprintf(line, sizeof(line), T("SCORE %ld   LIVES -   ENEMIES %d"), forge_modes.score, forge_modes_alive(FALSE));
-	else
-		snprintf(line, sizeof(line), T("SCORE %ld   LIVES %d   ENEMIES %d"), forge_modes.score, forge_modes.lives,
-			forge_modes_alive(FALSE));
-	forge_draw_line(font_index, &bounds, 2, 0.88f, 0.92f, 0.97f, line);
-	/* (the round's objective, its time) */
-	if (forge_modes.objective != NONE && !forge_modes.objective_done && forge_modes.objective < forge_globals.spawn_count)
+	x = 12.f;
+	y = 12.f;
+	if (!(forge_modes.skulls_on & FORGE_MODE_SKULL_BLIND))
 	{
-		struct forge_spawn const *spawn = &forge_globals.spawns[forge_modes.objective];
+		short enemies = forge_modes_alive(FALSE);
+		short made = (short)MAX(forge_modes.wave_made, enemies);
+		real fill = forge_modes.state == _forge_modes_state_wave && made > 0 ? (real)(made - enemies) / (real)made :
+			forge_modes.state == _forge_modes_state_wave ? 0.f : 1.f;
 
-		bounds.y0 = bounds.y1;
-		bounds.y1 = (short)(bounds.y0 + height);
-		if (spawn->variant == _forge_mode_objective_hold_zone)
-			snprintf(line, sizeof(line), T("HOLD THE ZONE %ld/%d S"), forge_modes.objective_ticks / TICKS_PER_SECOND, spawn->mode.seconds);
-		else if (spawn->variant == _forge_mode_objective_defend_zone)
-			snprintf(line, sizeof(line), T("DEFEND THE ZONE: BREACHED %ld/%d S"), forge_modes.objective_ticks / TICKS_PER_SECOND,
-				spawn->mode.seconds);
+		/* (the title strip: the mode, its set and round) */
+		command_hud_draw_art(COMMAND_HUD_ART_STRIP, x, y, x + box, y + 18.f, 0.85f);
+		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + 6.f, y + 2.f, x + box, 0, COMMAND_HUD_LIGHT, T(FORGE_FIREFIGHT_NAME));
+		if (forge_modes.firefight.sets)
+			snprintf(line, sizeof(line), T("SET %d/%d  ROUND %d/%d"), forge_modes.set, forge_modes.firefight.sets, forge_modes.round,
+				forge_modes.firefight.rounds);
 		else
-			snprintf(line, sizeof(line), "%s", T("KILL THE BOSS"));
-		forge_draw_line(font_index, &bounds, 2, 1.f, 0.82f, 0.3f, line);
-	}
-	if (forge_modes.firefight.round_minutes)
-	{
-		long left = (long)forge_modes.firefight.round_minutes * 60 - (game_time_get() - forge_modes.round_start_time) / TICKS_PER_SECOND;
+			snprintf(line, sizeof(line), T("SET %d  ROUND %d/%d"), forge_modes.set, forge_modes.round, forge_modes.firefight.rounds);
+		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x, y + 2.f, x + box - 6.f, 1, COMMAND_HUD_DIM, line);
+		y += 19.f;
+		/* (the wave: its band filled by the enemies killed) */
+		command_hud_draw_art(COMMAND_HUD_ART_PANEL, x, y, x + box, y + 16.f, 0.8f);
+		command_hud_draw_art(COMMAND_HUD_ART_BAND_BLUE, x, y, x + MAX(4.f, box * PIN(fill, 0.f, 1.f)), y + 16.f, 0.95f);
+		snprintf(line, sizeof(line), forge_modes_boss_wave() ? T("BOSS WAVE") : T("WAVE %d/%d"), forge_modes.wave,
+			forge_modes.firefight.waves);
+		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + 6.f, y + 1.f, x + box, 0, COMMAND_HUD_LIGHT, line);
+		snprintf(right, sizeof(right), T("ENEMIES %d"), enemies);
+		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x, y + 1.f, x + box - 6.f, 1, COMMAND_HUD_LIGHT, right);
+		y += 17.f;
+		/* (the score, the lives) */
+		command_hud_draw_art(COMMAND_HUD_ART_PANEL, x, y, x + box, y + 16.f, 0.8f);
+		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + 6.f, y + 1.f, x + box, 0, COMMAND_HUD_ITEM, T("SCORE"));
+		snprintf(line, sizeof(line), "%ld", forge_modes.score);
+		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + 60.f, y + 1.f, x + box * 0.5f, 0, COMMAND_HUD_LIGHT, line);
+		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + box * 0.5f + 6.f, y + 1.f, x + box, 0, COMMAND_HUD_ITEM, T("LIVES"));
+		/* (unlimited: a dash) */
+		if (forge_modes.lives == NONE)
+			snprintf(line, sizeof(line), "%s", "-");
+		else
+			snprintf(line, sizeof(line), "%d", forge_modes.lives);
+		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x, y + 1.f, x + box - 6.f, 1,
+			forge_modes.lives != NONE && forge_modes.lives <= 1 ? COMMAND_HUD_RED : COMMAND_HUD_LIGHT, line);
+		y += 17.f;
+		/* (the skulls on) */
+		if (forge_modes.skulls_on)
+		{
+			short bit;
+			size_t length = 0;
 
-		left = MAX(0, left);
-		bounds.y0 = bounds.y1;
-		bounds.y1 = (short)(bounds.y0 + height);
-		snprintf(line, sizeof(line), T("ROUND TIME %ld:%02ld"), left / 60, left % 60);
-		forge_draw_line(font_index, &bounds, 2, 0.88f, 0.92f, 0.97f, line);
-	}
-	if (forge_modes.boss_unit_index != NONE && forge_modes_living_unit(forge_modes.boss_unit_index))
-	{
-		struct object_datum const *boss = object_get(forge_modes.boss_unit_index);
+			line[0] = 0;
+			for (bit = 0; bit < (short)NUMBEROF(forge_modes_skull_names); bit++)
+			{
+				if (forge_modes.skulls_on & (1 << bit))
+				{
+					snprintf(line + length, sizeof(line) - length, "%s%s", length ? "  " : "", T(forge_modes_skull_names[bit]));
+					length = strlen(line);
+				}
+			}
+			command_hud_draw_art(COMMAND_HUD_ART_STRIP, x, y, x + box, y + 16.f, 0.85f);
+			command_hud_draw_text(COMMAND_HUD_FONT_SMALL, x + 6.f, y + 2.f, x + box, 0, COMMAND_HUD_ORANGE, line);
+			y += 17.f;
+		}
+		/* (the round's objective, its time) */
+		if (forge_modes.objective != NONE && !forge_modes.objective_done && forge_modes.objective < forge_globals.spawn_count)
+		{
+			struct forge_spawn const *spawn = &forge_globals.spawns[forge_modes.objective];
 
-		bounds.y0 = bounds.y1;
-		bounds.y1 = (short)(bounds.y0 + height);
-		snprintf(line, sizeof(line), T("BOSS: %s %d%%"), forge_modes.boss_name,
-			(int)(100.f * PIN(1.f - boss->object.current_body_damage, 0.f, 1.f) + 0.5f));
-		forge_draw_line(font_index, &bounds, 2, 1.f, 0.55f, 0.35f, line);
+			if (spawn->variant == _forge_mode_objective_hold_zone)
+				snprintf(line, sizeof(line), T("HOLD THE ZONE %ld/%d S"), forge_modes.objective_ticks / TICKS_PER_SECOND, spawn->mode.seconds);
+			else if (spawn->variant == _forge_mode_objective_defend_zone)
+				snprintf(line, sizeof(line), T("DEFEND THE ZONE: BREACHED %ld/%d S"), forge_modes.objective_ticks / TICKS_PER_SECOND,
+					spawn->mode.seconds);
+			else
+				snprintf(line, sizeof(line), "%s", T("KILL THE BOSS"));
+			command_hud_draw_art(COMMAND_HUD_ART_STRIP, x, y, x + box, y + 16.f, 0.85f);
+			command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + 6.f, y + 1.f, x + box, 0, COMMAND_HUD_ORANGE, line);
+			y += 17.f;
+		}
+		if (forge_modes.firefight.round_minutes)
+		{
+			long left = (long)forge_modes.firefight.round_minutes * 60 - (game_time_get() - forge_modes.round_start_time) / TICKS_PER_SECOND;
+
+			left = MAX(0, left);
+			command_hud_draw_art(COMMAND_HUD_ART_PANEL, x, y, x + box, y + 16.f, 0.8f);
+			command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + 6.f, y + 1.f, x + box, 0, COMMAND_HUD_ITEM, T("ROUND TIME"));
+			snprintf(line, sizeof(line), "%ld:%02ld", left / 60, left % 60);
+			command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x, y + 1.f, x + box - 6.f, 1, left < 30 ? COMMAND_HUD_RED : COMMAND_HUD_LIGHT,
+				line);
+			y += 17.f;
+		}
+		/* (the boss: its name over its health's band, at the top's middle) */
+		if (forge_modes.boss_unit_index != NONE && forge_modes_living_unit(forge_modes.boss_unit_index))
+		{
+			struct object_datum const *boss = object_get(forge_modes.boss_unit_index);
+			real health = PIN(1.f - boss->object.current_body_damage, 0.f, 1.f);
+			real bx = width * 0.5f - 130.f;
+
+			command_hud_draw_art(COMMAND_HUD_ART_PANEL, bx, 12.f, bx + 260.f, 30.f, 0.8f);
+			command_hud_draw_art(COMMAND_HUD_ART_BAND_RED, bx, 12.f, bx + MAX(4.f, 260.f * health), 30.f, 0.95f);
+			command_hud_draw_text(COMMAND_HUD_FONT_ITEM, bx, 14.f, bx + 260.f, 2, COMMAND_HUD_LIGHT, forge_modes.boss_name);
+		}
 	}
+	/* (the banner: a round's start, a wave's, the end) */
 	if (forge_modes.banner[0] && system_milliseconds() < forge_modes.banner_until)
 	{
-		bounds = window;
-		bounds.y0 = (short)(window.y0 + (window.y1 - window.y0) * 30 / 100);
-		bounds.y1 = (short)(bounds.y0 + height);
-		forge_draw_line(font_index, &bounds, 2, 1.f, 0.9f, 0.55f, forge_modes.banner);
+		real top = 140.f;
+
+		command_hud_draw_art(COMMAND_HUD_ART_STRIP, width * 0.5f - 170.f, top, width * 0.5f + 170.f, top + (forge_modes.banner_line[0] ? 50.f : 32.f),
+			0.85f);
+		command_hud_draw_text(COMMAND_HUD_FONT_TITLE, 0.f, top + 4.f, width, 2, COMMAND_HUD_ORANGE, forge_modes.banner);
 		if (forge_modes.banner_line[0])
-		{
-			bounds.y0 = bounds.y1;
-			bounds.y1 = (short)(bounds.y0 + height);
-			forge_draw_line(font_index, &bounds, 2, 0.85f, 0.88f, 0.92f, forge_modes.banner_line);
-		}
+			command_hud_draw_text(COMMAND_HUD_FONT_ITEM, 0.f, top + 31.f, width, 2, COMMAND_HUD_LIGHT, forge_modes.banner_line);
 	}
 }
 
@@ -1973,6 +2055,8 @@ boolean forge_modes_carnage_report(
 	struct carnage_report_row *team;
 	long player_count = 0;
 	long index;
+	/* (the players' team's colour, as Command's rows: red's, blue's) */
+	short color = forge_modes_player_team() == 1 ? 3 : 2;
 
 	if (!forge_modes.reported)
 		return FALSE;
@@ -1990,7 +2074,7 @@ boolean forge_modes_carnage_report(
 	csmemset(team, 0, sizeof(*team));
 	team->team_row = TRUE;
 	team->team = 0;
-	team->color = 2;
+	team->color = color;
 	team->won = report->winning_team == 0;
 	team->player_index = NONE;
 	team->machine = NONE;
@@ -2010,7 +2094,11 @@ boolean forge_modes_carnage_report(
 
 		*player = players[index];
 		player->team = 0;
-		player->color = 2;
+		player->color = color;
+		/* (a local game's player has no name of the game's: his profile's,
+		as his nameplate shows it - Command's rows' fix) */
+		if (player->local && (!player->name[0] || !strcmp(player->name, "-")))
+			menus_player_name(player->name, (int)sizeof(player->name));
 		player->place = 0;
 		player->tied = FALSE;
 		player->won = team->won;
@@ -2077,6 +2165,11 @@ static boolean forge_modes_command(
 	{
 		forge_modes.hunt_until = game_time_get() + atol(rest + 5) * TICKS_PER_SECOND;
 		platform_log("forge modes: hunt for %ld s", atol(rest + 5));
+		return TRUE;
+	}
+	if (!strncmp(rest, "watch ", 6) && forge_modes.running)
+	{
+		forge_modes.watch_until = game_time_get() + atol(rest + 6) * TICKS_PER_SECOND;
 		return TRUE;
 	}
 	if (!strncmp(rest, "ally", 4) && forge_modes.running)
