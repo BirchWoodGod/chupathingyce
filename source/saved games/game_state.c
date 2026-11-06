@@ -1317,6 +1317,28 @@ struct lruv_cache *game_state_lruv_cache_new(
 }
 
 #ifdef HALO_LINUX
+/* (port) a game state lruv cache resized for the map (lruv_resize: the
+decal vertex cache, Halo 2's size on its levels - rasterizer_decals.c): its
+record follows, or every checkpoint of such a map read back from the file
+(no checkpoint copy: a Vita short of user RAM) is refused as "a cache of
+another size or place" - a cinematic's skip became a restart of the level */
+void game_state_lruv_cache_resized(
+	struct lruv_cache *cache,
+	long page_count)
+{
+	long index;
+
+	for (index = 0; index < game_state_allocation_count; index++)
+	{
+		struct game_state_allocation *allocation = &game_state_allocations[index];
+
+		if (allocation->kind == _game_state_allocation_lruv_cache && allocation->address == (void *)cache)
+			allocation->page_count = page_count;
+	}
+}
+#endif
+
+#ifdef HALO_LINUX
 /* (port) Was the campaign save made with the game state where it is now?
 The game state holds absolute pointers (each data array's to its own
 datums, the object headers' to the objects, the memory pools' links): on

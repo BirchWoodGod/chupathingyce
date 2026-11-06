@@ -555,6 +555,15 @@ static boolean game_state_writer_ready(
 	if (game_state_writer.unavailable)
 		return FALSE;
 	game_state_writer.unavailable = TRUE;
+	/* (debug) HALO_CHECKPOINT_COPY=0: no copy, as when the Vita's user RAM
+	has no 16 MB for it (an insider.6 tester's, 00a): checkpoints written
+	and reverted through the file */
+	if (getenv("HALO_CHECKPOINT_COPY") && !atoi(getenv("HALO_CHECKPOINT_COPY")))
+	{
+		platform_log("game state: no memory for the checkpoint copy (%ld bytes; HALO_CHECKPOINT_COPY=0): checkpoints "
+			"write the file as they are taken", (long)xbox_game_state_globals.buffer_size);
+		return FALSE;
+	}
 #ifdef HALO_VITA
 	{
 		SceUID block = sceKernelAllocMemBlock("game state checkpoint", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
