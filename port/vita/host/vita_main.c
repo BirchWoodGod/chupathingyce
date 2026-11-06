@@ -1406,7 +1406,12 @@ int main(int argc, char **argv)
 		/* (the maps where this game keeps them, else Xita's copy) */
 		SceIoStat stat;
 
-		int own = sceIoGetstat(VITA_DEFAULT_MAPS_ROOT "/ui.map", &stat) >= 0;
+		/* (an install from Halo: MCC alone - Setup's automatic mode - has no
+		Xbox maps folder: its ui.map is MCC's, in mcc/halo1/maps, which the
+		game's Halo content reads (xbox_files.c); that counts as the game's
+		files too, or the missing-files screen stopped every such install) */
+		int own = sceIoGetstat(VITA_DEFAULT_MAPS_ROOT "/ui.map", &stat) >= 0 ||
+			sceIoGetstat(VITA_DATA_DIRECTORY "/mcc/halo1/maps/ui.map", &stat) >= 0;
 
 #if !defined(HALO_VITA_INSIDER) && !defined(HALO_VITA_H2_PREVIEW)
 		/* (the old folder's maps, when it could not be renamed: data_folder_rename) */
@@ -1435,6 +1440,11 @@ int main(int argc, char **argv)
 
 		snprintf(stable_maps, sizeof(stable_maps), "%s/maps/ui.map", stable_folder);
 		stable = sceIoGetstat(stable_maps, &stat) >= 0;
+		if (!stable)
+		{
+			snprintf(stable_maps, sizeof(stable_maps), "%s/mcc/halo1/maps/ui.map", stable_folder);
+			stable = sceIoGetstat(stable_maps, &stat) >= 0;
+		}
 		sceIoMkdir(VITA_DEFAULT_MAPS_ROOT, 0777);
 		snprintf(fallback, sizeof(fallback),
 			VITA_DEFAULT_MAPS_ROOT "=%s/maps;" VITA_DATA_DIRECTORY "/default.xbe=%s/default.xbe;"
