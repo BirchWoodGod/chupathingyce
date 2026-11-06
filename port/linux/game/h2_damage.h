@@ -90,6 +90,12 @@ short h2_damage_player_material_type(short species, short layer);
 section that ignores shields */
 boolean h2_damage_material_ignores_shields(struct h2_cache *cache, long object_tag, unsigned long material_name);
 
+/* the flags of the damage section of a material (its string id) of a Halo 2
+object's model (0x80 headshotable, 0x100 ignores shields), *section its
+index; FALSE when the model has no such material or it no section */
+boolean h2_damage_material_section_flags(struct h2_cache *cache, long object_tag, unsigned long material_name, short *section,
+	unsigned long *flags);
+
 /* a Halo 2 object's (bipd, vehi...: its model at +0x34) damage info */
 boolean h2_damage_info_read(struct h2_cache *cache, long object_tag, struct h2_damage_info *info);
 
