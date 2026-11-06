@@ -283,6 +283,8 @@ symbols in this file:
 #include "ai/actor_activation.h"
 #ifdef HALO_LINUX
 boolean h2_ai_actors_always_active(void); /* (port/linux/game/h2_ai.c) */
+boolean h2_ai_encounter_relocate(long encounter_index);
+void h2_ai_actors_activation_by_location(void);
 #endif
 #include "ai/actor_iterators.h"
 #include "encounters.h"
@@ -4148,6 +4150,12 @@ static void encounters_test_activation(
 		else
 		{
 			active = FALSE;
+#ifdef HALO_LINUX
+			/* port (Halo 2 levels, HALO_H2_ACTOR_ACTIVATION): one whose actors
+			stand in the loaded BSP goes on in it (h2_ai.c, halo2-decompiled
+			0x1e35f0) */
+			active = h2_ai_encounter_relocate(iterator.datum_index);
+#endif
 		}
 
 		if (active)
@@ -4179,6 +4187,11 @@ static void encounters_test_activation(
 				encounter_deactivate(iterator.datum_index);
 		}
 	}
+#ifdef HALO_LINUX
+	/* port (Halo 2 levels, HALO_H2_ACTOR_ACTIVATION): an active encounter's
+	actor out of the loaded BSP sleeps (h2_ai.c, halo2-decompiled 0x1e35f0) */
+	h2_ai_actors_activation_by_location();
+#endif
 
 	return;
 }

@@ -2319,6 +2319,7 @@ static struct
 	boolean actor_activation;
 	long cs_actor_runs, cs_actor_ends, cs_unrun_ticks, cs_rest_runs, cs_actor_aborts;
 	long cs_action_steps, cs_actions_done;
+	long encounters_relocated, actors_relocated, actors_out_of_bsp;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
 	long turrets_deployed, script_grenades, units_attached, follow_updates, player_vehicle_boardings;
 	long actor_index_counts, actor_index_actions; /* (calls naming one actor: ai_index_names_actor) */
@@ -3039,6 +3040,9 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 		platform_log("h2 ai: %s left: command scripts in their actor's update: %ld thread runs (%ld of actors this engine did not update), %ld scripts returned there, %ld aborted there, %ld due threads left unrun; "
 			"%ld action steps while the thread slept -3, %ld actions done",
 			rt.map_name, rt.cs_actor_runs, rt.cs_rest_runs, rt.cs_actor_ends, rt.cs_actor_aborts, rt.cs_unrun_ticks, rt.cs_action_steps, rt.cs_actions_done);
+	if (rt.loaded && rt.actor_activation)
+		platform_log("h2 ai: %s left: Halo 2's actor activation: %ld encounters moved to the loaded BSP, %ld actors put to sleep out of it, %ld woken in it",
+			rt.map_name, rt.encounters_relocated, rt.actors_out_of_bsp, rt.actors_relocated);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
 	variants_dispose();
@@ -3644,6 +3648,7 @@ H2_ALIGN void h2_ai_map_loaded(
 		platform_log("h2 ai: %s: Halo 2's actor activation: every actor of the loaded BSP is updated, none put to sleep out of the players' sight (HALO_H2_ACTOR_ACTIVATION)", map_name);
 	rt.cs_actor_runs = rt.cs_actor_ends = rt.cs_unrun_ticks = rt.cs_rest_runs = rt.cs_actor_aborts = 0;
 	rt.cs_action_steps = rt.cs_actions_done = 0;
+	rt.encounters_relocated = rt.actors_relocated = rt.actors_out_of_bsp = 0;
 	if (rt.loaded && rt.cs_in_actor)
 		platform_log("h2 ai: %s: command scripts run in their actor's update (HALO_H2_CS_IN_ACTOR, 0x258660), not the scheduler", map_name);
 	if (rt.loaded)
@@ -5381,6 +5386,78 @@ says so */
 boolean h2_ai_actors_always_active(void)
 {
 	return rt.loaded && rt.actor_activation;
+}
+
+/* (HALO_H2_ACTOR_ACTIVATION) whether an actor's unit is in the loaded BSP:
+halo2-decompiled 0x1e35f0 - an actor whose BSP (+0x3e) is not the loaded one
+goes on only if actor_update_bsp_locations finds it in this one; here, its
+unit's (or its vehicle's) location has a cluster of the loaded BSP (an object
+that none of its leaves holds has none: objects_reconnect_to_structure_bsp) */
+static boolean actor_in_loaded_bsp(struct actor_datum const *actor)
+{
+	long object;
+
+	if (actor->meta.unit_index == NONE || !object_try_and_get(actor->meta.unit_index))
+		return actor->meta.swarm;
+	object = object_get_ultimate_parent(actor->meta.unit_index);
+	return object_get(object)->object.location.cluster_index != NONE;
+}
+
+/* (HALO_H2_ACTOR_ACTIVATION; encounters.c, an encounter placed in another
+BSP than the loaded one) an encounter whose actors stand in the loaded BSP
+goes on there - Halo 2 updates each actor that 0x1e35f0 finds in the loaded
+BSP, whichever BSP it was placed in: the encounter moved to this BSP (its
+starting locations and firing positions found in it, encounter_prepare).
+TRUE: moved */
+boolean h2_ai_encounter_relocate(long encounter_index)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+
+	if (!rt.loaded || !rt.actor_activation)
+		return FALSE;
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (actor->meta.encounter_index == encounter_index && actor_alive(iterator.datum_index) && actor_in_loaded_bsp(actor))
+		{
+			encounter_prepare((short)DATUM_INDEX_TO_ABSOLUTE_INDEX(encounter_index));
+			rt.encounters_relocated++;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* (HALO_H2_ACTOR_ACTIVATION; encounters.c, after its activation test) each
+actor of an active encounter active only while it is in the loaded BSP -
+Halo 2's +6 (0x1e35f0): one that is not there is not updated (here put to
+sleep, its unit with it, as this engine sleeps an encounter's), and goes on
+once it is found there again */
+void h2_ai_actors_activation_by_location(void)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+
+	if (!rt.loaded || !rt.actor_activation)
+		return;
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		boolean located;
+
+		if (actor->meta.encounter_index == NONE || actor->meta.swarm || !encounter_get(actor->meta.encounter_index)->active)
+			continue;
+		located = actor_in_loaded_bsp(actor);
+		if (located != actor->meta.active)
+		{
+			actor_set_active(iterator.datum_index, located);
+			if (located)
+				rt.actors_relocated++;
+			else
+				rt.actors_out_of_bsp++;
+		}
+	}
 }
 
 boolean h2_ai_thread_is_command_script(long thread_index)
@@ -11390,6 +11467,49 @@ H2_ALIGN static void h2_ai_berserk_update(void)
 	}
 }
 
+/* (HALO_H2_ACTIVATION_LOG=1, debugging Halo 2's actor activation) an active
+actor's unit falling fast, said once an actor: its encounter's BSP, the
+loaded one, its cluster, its last pathfinding surface */
+static void activation_watch(void)
+{
+	static boolean said[RT_MAXIMUM_ACTORS];
+	static long said_level = -1;
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+	long said_count = 0;
+
+	if (!getenv("HALO_H2_ACTIVATION_LOG"))
+		return;
+	if (game_time_get() < said_level || said_level < 0)
+		memset(said, 0, sizeof(said));
+	said_level = game_time_get();
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
+		struct object_datum *unit;
+		short encounter_bsp = NONE;
+
+		if (actor->meta.unit_index == NONE || absolute >= RT_MAXIMUM_ACTORS || said[absolute] || said_count > 4)
+			continue;
+		unit = object_get(actor->meta.unit_index);
+		if (unit->object.parent_object_index != NONE || unit->object.translational_velocity.k > -0.2f)
+			continue;
+		said[absolute] = TRUE;
+		said_count++;
+		if (actor->meta.encounter_index != NONE)
+			encounter_bsp = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters,
+				DATUM_INDEX_TO_ABSOLUTE_INDEX(actor->meta.encounter_index), struct encounter_definition)->runtime_structure_bsp_reference_index;
+		platform_log("h2 ai activation: actor %lx (%s, encounter %s, its BSP %d, loaded %d) falling %.2f/tick at %.2f %.2f %.2f: cluster %d, "
+			"pathfinding surface %ld, dormant %d, active %d, mode %d", (unsigned long)iterator.datum_index, tag_get_name(unit->definition_index),
+			actor->meta.encounter_index != NONE ? TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters,
+				DATUM_INDEX_TO_ABSOLUTE_INDEX(actor->meta.encounter_index), struct encounter_definition)->name : "none",
+			(int)encounter_bsp, (int)global_structure_bsp_index, unit->object.translational_velocity.k, unit->object.position.x,
+			unit->object.position.y, unit->object.position.z, (int)unit->object.location.cluster_index, actor->input.pathfinding_surface_index,
+			(int)actor->meta.dormant, (int)actor->meta.active, (int)actor->state.mode);
+	}
+}
+
 H2_ALIGN void h2_ai_update(
 	void)
 {
@@ -11405,6 +11525,7 @@ H2_ALIGN void h2_ai_update(
 	if (game_time_get() < rt.last_update_time)
 		h2_ai_game_state_reverted();
 	rt.last_update_time = game_time_get();
+	activation_watch();
 	/* (tests) HALO_H2_AI_TEST_PLACE="tick:squad,squad;tick:...": those squads
 	placed as ai_place places them, at that tick of the level */
 	if (getenv("HALO_H2_AI_TEST_PLACE"))
