@@ -292,21 +292,24 @@ H2_ALIGN boolean h2_damage_info_read(struct h2_cache *cache, long object_tag, st
 	return info->found;
 }
 
-/* whether a Halo 2 object's model's damage section of a material (by its
-string id) is flagged "ignores shields": the hlmt's materials at 0x58 (0x14 each:
-name, the section at 6), its damage info's sections at 0xBC (0x38 each: flags at
-4, 0x100). The Jackal's body and head, Regret's: a hit there goes to the body,
-whatever shield the object has; that shield is for the sections without it
-(the Jackal's arm shield) */
-H2_ALIGN boolean h2_damage_material_ignores_shields(
+/* the flags of the damage section of a Halo 2 object's model's material
+(by its string id): the hlmt's materials at 0x58 (0x14 each: name, the
+section at 6), its damage info's sections at 0xBC (0x38 each: flags at 4 -
+0x80 headshotable, damage.cpp function_d8cb0's head test; 0x100 ignores
+shields, function_d9110 skipped) */
+H2_ALIGN boolean h2_damage_material_section_flags(
 	struct h2_cache *cache,
 	long object_tag,
-	unsigned long material_name)
+	unsigned long material_name,
+	short *section_out,
+	unsigned long *flags)
 {
 	struct h2_cache_tag t, model;
 	long model_tag, material_count, info_count, section_count, i;
 	unsigned long materials, info, sections;
 
+	*section_out = NONE;
+	*flags = 0;
 	if (!h2_cache_tag_get(cache, object_tag, &t) ||
 		(model_tag = h2_cache_reference(cache, t.address + H2D_OBJECT_MODEL)) == NONE || !h2_cache_tag_get(cache, model_tag, &model) ||
 		!h2_cache_block(cache, model.address + 0x58, 0x14, &material_count, &materials) ||
@@ -321,10 +324,29 @@ H2_ALIGN boolean h2_damage_material_ignores_shields(
 		{
 			short section = (short)(h2_cache_read32(cache, materials + 0x14 * i + 4) >> 16);
 
-			return section >= 0 && section < section_count && (h2_cache_read32(cache, sections + 0x38 * section + 4) & 0x100) != 0;
+			if (section < 0 || section >= section_count)
+				return FALSE;
+			*section_out = section;
+			*flags = h2_cache_read32(cache, sections + 0x38 * section + 4);
+			return TRUE;
 		}
 	}
 	return FALSE;
+}
+
+/* whether a Halo 2 object's model's damage section of a material (by its
+string id) is flagged "ignores shields" (0x100). The Jackal's body and head,
+Regret's: a hit there goes to the body, whatever shield the object has; that
+shield is for the sections without it (the Jackal's arm shield) */
+H2_ALIGN boolean h2_damage_material_ignores_shields(
+	struct h2_cache *cache,
+	long object_tag,
+	unsigned long material_name)
+{
+	short section;
+	unsigned long flags;
+
+	return h2_damage_material_section_flags(cache, object_tag, material_name, &section, &flags) && (flags & 0x100) != 0;
 }
 
 /* a Halo 2 model's (hlmt) damage info */

@@ -6292,6 +6292,13 @@ static void main_test_commands_update(
 			sscanf(commands[index].command + 7, "%47s %f %f %f %f", name, &distance, &side, &height, &bearing);
 			snprintf(tag_name, sizeof(tag_name), "h2\\characters\\%s_mp\\%s_mp", name, name);
 			definition = tag_loaded('bipd', tag_name);
+			/* (a name with a backslash a biped tag's own name: a campaign
+			level's, objects\characters\elite\elite) */
+			if (strchr(name, '\\'))
+			{
+				snprintf(tag_name, sizeof(tag_name), "%s", name);
+				definition = tag_loaded('bipd', tag_name);
+			}
 			data_iterator_new(&iterator, player_data);
 			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL && viewer_unit == NONE)
 				viewer_unit = player->unit_index;
@@ -6327,6 +6334,11 @@ static void main_test_commands_update(
 				normalize3d(&data.forward);
 				made = object_new(&data);
 				main_test_biped = made;
+				/* (HALO_TEST_BIPED_TEAM=N: its team that one - an enemy of
+				the player in a campaign level, 3 the Covenant: the lunge's
+				and the aim assist's tests) */
+				if (made != NONE && getenv("HALO_TEST_BIPED_TEAM"))
+					object_get(made)->object.owner_team_index = (short)atoi(getenv("HALO_TEST_BIPED_TEAM"));
 				platform_log("test command: biped %s made %08lx at %.2f %.2f %.2f (body %.1f shield %.1f)", tag_name, (unsigned long)made,
 					data.position.x, data.position.y, data.position.z, made != NONE ? object_get(made)->object.maximum_body_vitality : 0.0f,
 					made != NONE ? object_get(made)->object.maximum_shield_vitality : 0.0f);

@@ -75,6 +75,15 @@ static struct
 	long game_time;
 } dual_wield_candidates[DUAL_WIELD_MAXIMUM_PLAYERS];
 
+/* (a unit's hands' last shots, the right's [0] and left's [1]: their game
+ticks, Halo 2's unit +0x1fa / +0x1fb counters - set to 0.3 seconds a shot,
+one less a tick -, for dual_wield_error_scale) */
+static struct
+{
+	long unit_index;
+	long fired_at[2];
+} dual_wield_shots[DUAL_WIELD_MAXIMUM_UNITS];
+
 /* (the switch button: held through a weapon that can be taken, and taken) */
 static struct
 {
@@ -111,6 +120,8 @@ void dual_wield_reset(void)
 		dual_wield_units[i].unit_index = dual_wield_units[i].weapon_index = NONE;
 	for (i = 0; i < DUAL_WIELD_MAXIMUM_PLAYERS; i++)
 		dual_wield_candidates[i].weapon_index = NONE;
+	for (i = 0; i < DUAL_WIELD_MAXIMUM_UNITS; i++)
+		dual_wield_shots[i].unit_index = NONE;
 	memset(dual_wield_buttons, 0, sizeof(dual_wield_buttons));
 }
 
@@ -144,6 +155,65 @@ boolean dual_wield_weapon_is_dual(long weapon_index)
 	struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
 
 	return weapon && weapon->object.parent_object_index != NONE && dual_wield_left_weapon(weapon->object.parent_object_index) != NONE;
+}
+
+/* Halo 2's counters' 0.3 seconds, in ticks (unit_action_round: rounded) */
+static long dual_wield_shot_ticks(void)
+{
+	return (long)((real)TICKS_PER_SECOND * 0.3f + 0.5f);
+}
+
+void dual_wield_note_fired(long weapon_index)
+{
+	struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
+	long unit_index = weapon ? weapon->object.parent_object_index : NONE;
+	long absolute_index;
+	int hand;
+
+	/* (a local player's unit's, as Halo 2's: function_ee680 sets them for
+	a local player's first-person weapon alone) */
+	if (unit_index == NONE || !object_try_and_get_and_verify_type(unit_index, _object_mask_unit) ||
+		unit_get_local_player_index(unit_index) == NONE)
+	{
+		return;
+	}
+	absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index);
+	if (absolute_index < 0 || absolute_index >= DUAL_WIELD_MAXIMUM_UNITS)
+		return;
+	if (dual_wield_shots[absolute_index].unit_index != unit_index)
+	{
+		dual_wield_shots[absolute_index].unit_index = unit_index;
+		dual_wield_shots[absolute_index].fired_at[0] = dual_wield_shots[absolute_index].fired_at[1] = NONE;
+	}
+	hand = dual_wield_left_weapon(unit_index) == weapon_index ? 1 : 0;
+	dual_wield_shots[absolute_index].fired_at[hand] = game_time_get();
+}
+
+real dual_wield_error_scale(long weapon_index, unsigned long h2_flags)
+{
+	struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
+	long unit_index = weapon ? weapon->object.parent_object_index : NONE;
+	long absolute_index, fired_at, counter;
+	real scale;
+
+	if (h2_flags & (1UL << 27))
+		return dual_wield_weapon_is_dual(weapon_index) ? 1.0f : 0.0f;
+	/* (function_d1490: no unit, 1) */
+	if (unit_index == NONE)
+		return 1.0f;
+	absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index);
+	if (absolute_index < 0 || absolute_index >= DUAL_WIELD_MAXIMUM_UNITS || dual_wield_shots[absolute_index].unit_index != unit_index)
+		return 0.0f;
+	/* (the right weapon - the unit's current - by the left hand's counter,
+	any other by the right hand's) */
+	fired_at = dual_wield_shots[absolute_index].fired_at[dual_wield_left_weapon(unit_index) == weapon_index ? 0 : 1];
+	if (fired_at == NONE)
+		return 0.0f;
+	counter = dual_wield_shot_ticks() - (game_time_get() - fired_at);
+	if (counter <= 0)
+		return 0.0f;
+	scale = (real)counter * (1.0f / (real)TICKS_PER_SECOND) * (10.0f / 3.0f);
+	return scale > 1.0f ? 1.0f : scale;
 }
 
 boolean dual_wield_can_pick_up(long unit_index, long weapon_index)

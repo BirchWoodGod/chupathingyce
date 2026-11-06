@@ -32,6 +32,9 @@ struct h2_weapon_fields
 	heat loss, as this engine's) - the plasma rifle's and the Sentinel
 	Beam's 0.35 against their 0.85 */
 	float overheated_heat_loss;
+	/* Halo 2's weapon flags (weap @12C: 27 "uses the old dual fire error
+	code", dual wielding all or nothing - units/dual_wield.h) */
+	unsigned long h2_flags;
 };
 
 /* (port/linux/game/h2_weapons.c) a weapon tag's fields; NULL if it has none

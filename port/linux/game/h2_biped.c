@@ -3225,7 +3225,23 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 			char name[64];
 
 			name_of(cache, h2_cache_read32(cache, h2_materials + 4 * i), name, sizeof(name));
-			material_map[i] = strstr(name, "head") ? 0 : strstr(name, "leg") ? 2 : 1;
+			/* (the stock model's head material - its hits headshots, damage.c
+			_damage_material_head_bit - where the model's material is of a
+			damage section flagged headshotable, 0x80: Halo 2's head test,
+			damage.cpp function_d8cb0, by the struck material's section; not
+			by its name. A material the model does not name has no section,
+			no headshot) */
+			{
+				short section;
+				unsigned long section_flags;
+				boolean found = h2_damage_material_section_flags(cache, biped->h2_biped_tag, h2_cache_read32(cache, h2_materials + 4 * i),
+					&section, &section_flags);
+
+				material_map[i] = found && (section_flags & 0x80) ? 0 : strstr(name, "leg") ? 2 : 1;
+				if (getenv("HALO_LOG_HEADSHOTS"))
+					platform_log("h2 bipeds: %s: material %s: section %d flags %04lx: %s (by its name: %s)", biped->name, name, (int)section,
+						section_flags, material_map[i] == 0 ? "headshotable" : "not headshotable", strstr(name, "head") ? "head" : "not head");
+			}
 			/* (a character's armor classes: the model's materials by name -> global
 			material -> its class, a material of its own for each (base, class), whose
 			hits take the damage table's multiplier for the class, h2_damage.h) */

@@ -26,6 +26,17 @@ right one of a unit with a left one): Halo 2's barrels are dual wielded
 then (error, damage scale) */
 boolean dual_wield_weapon_is_dual(long weapon_index);
 
+/* (items/weapons.c, a weapon's shot) a local player's hand fired (Halo 2's
+first-person fire states, unknown_0a76b0.cpp function_ee680: unit +0x1fa
+the right hand's, +0x1fb the left's, 0.3 seconds) */
+void dual_wield_note_fired(long weapon_index);
+
+/* how dual wielded a weapon's barrel is, 0 (its single error, damage) to 1
+(its dual ones): Halo 2's function_d1490 - the other hand's last shot's 0.3
+seconds running out; with Halo 2's weapon flag 27 ("uses the old dual fire
+error code", h2_flags) 1 when dual wielded, 0 when not */
+real dual_wield_error_scale(long weapon_index, unsigned long h2_flags);
+
 /* whether the unit could take the weapon (on the ground) in its left hand */
 boolean dual_wield_can_pick_up(long unit_index, long weapon_index);
 
