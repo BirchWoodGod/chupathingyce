@@ -82,6 +82,19 @@ ally alive */
 #define FORGE_MODES_OBJECTIVE_BONUS 250
 /* the dead hold this long (ticks) at least while no life is left */
 #define FORGE_MODES_RESPAWN_HOLD 45
+/* a ground squad's places out of every living player's sight: this many
+points of its zone tried; a player sees a point within his view's cone
+(this cosine of its half angle: wider than the widest field of view, the
+turn of a head taken in) with a clear line to it, or nearer than this; with
+every point in sight it waits, and after this long it comes by dropship */
+#define FORGE_MODES_HIDDEN_TRIES 16
+#define FORGE_MODES_SIGHT_COSINE 0.42f
+#define FORGE_MODES_SIGHT_NEAR 8.f
+#define FORGE_MODES_HIDDEN_WAIT_SECONDS 8
+/* allies follow the nearest player when farther than this */
+#define FORGE_MODES_ALLY_FOLLOW 9.f
+/* (a queued squad's yaw: none given, its drop point's or chosen) */
+#define FORGE_MODES_NO_YAW 1000.f
 
 /* each squad of the table (forge_files.h _forge_mode_squad_*' order): its
 composition for command_squad_spawn_team ("name:count,...", the first
@@ -139,7 +152,11 @@ static struct
 
 /* Blood Gulch's own Firefight when its layout has no AI spawn zone: our
 places in the canyon's middle, the Covenant's waves from both ends of it
-(a zone's squad, how many, its rounds, its waves) and a boss */
+(a zone's squad, how many, its rounds, its waves; whether its squads come by
+dropship - most, as Halo's Firefight brings them -, and from which end of the
+canyon: the blue base's, the red base's) and a boss */
+#define FORGE_MODES_GULCH_FROM_BLUE 2.18f
+#define FORGE_MODES_GULCH_FROM_RED -0.96f
 static struct
 {
 	real x, y, z;
@@ -147,13 +164,15 @@ static struct
 	unsigned char count;
 	unsigned char rounds;
 	unsigned char waves;
+	boolean dropship;
+	real yaw;
 } const forge_modes_gulch_zones[] =
 {
-	{ 63.f, -117.f, 1.f, _forge_mode_squad_grunts, 4, 0, 0 },
-	{ 74.f, -103.f, 1.f, _forge_mode_squad_grunts_jackals, 4, 0, 0x1E },
-	{ 52.f, -131.f, 1.f, _forge_mode_squad_elite_grunts, 4, 0x06, 0x1C },
-	{ 69.f, -127.f, 1.f, _forge_mode_squad_elites, 2, 0x04, 0x18 },
-	{ 58.f, -100.f, 1.f, _forge_mode_squad_hunters, 2, 0x04, FORGE_FILE_MODE_BOSS_WAVE },
+	{ 63.f, -117.f, 1.f, _forge_mode_squad_grunts, 4, 0, 0, FALSE, FORGE_MODES_GULCH_FROM_BLUE },
+	{ 74.f, -103.f, 1.f, _forge_mode_squad_grunts_jackals, 4, 0, 0x1E, TRUE, FORGE_MODES_GULCH_FROM_BLUE },
+	{ 52.f, -131.f, 1.f, _forge_mode_squad_elite_grunts, 4, 0x06, 0x1C, TRUE, FORGE_MODES_GULCH_FROM_RED },
+	{ 69.f, -127.f, 1.f, _forge_mode_squad_elites, 2, 0x04, 0x18, TRUE, FORGE_MODES_GULCH_FROM_RED },
+	{ 58.f, -100.f, 1.f, _forge_mode_squad_hunters, 2, 0x04, FORGE_FILE_MODE_BOSS_WAVE, TRUE, FORGE_MODES_GULCH_FROM_BLUE },
 };
 #define FORGE_MODES_GULCH_BOSS_X 64.f
 #define FORGE_MODES_GULCH_BOSS_Y -112.f
@@ -168,6 +187,8 @@ struct forge_modes_squad
 	boolean ally;
 	long target_unit_index;
 	long next_target_time;
+	/* (brought by dropship: still in the air when last looked at) */
+	boolean flying;
 };
 
 struct forge_modes_unit
@@ -192,6 +213,12 @@ struct forge_modes_pending
 	short boss_points;
 	short boss_toughness;
 	short boss_name;
+	/* by dropship (to the nearest drop point, or over its zone from yaw);
+	the ground's: since when every point of its zone is in sight (NONE not
+	waiting) */
+	boolean dropship;
+	real yaw;
+	long wait_since;
 };
 
 /* ---------- globals */
@@ -252,6 +279,9 @@ static struct
 	long objective_ticks;
 	boolean objective_done;
 	long objective_time;
+	/* (tests, "mode hunt": the player kept facing the nearest enemy until
+	then, his own shots - HALO_TEST_COMMANDS' "@aim pad" trigger - the kills) */
+	long hunt_until;
 } forge_modes = { _forge_mode_none };
 
 /* ---------- private code */
@@ -458,16 +488,205 @@ static void forge_modes_place_in(
 	forge_spawn_grounded(place);
 }
 
-/* a squad made of pending (as many of it as fit now): FALSE when no room */
+/* whether a living player sees a point of the ground (a unit standing
+there: its middle or its head) - within his view's cone with a clear line
+to it, or near him */
+static boolean forge_modes_point_seen(
+	real_point3d const *point)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct unit_datum *unit = forge_modes_living_unit(player->unit_index);
+		real_point3d eye;
+		short height;
+
+		if (!unit)
+			continue;
+		object_get_origin(player->unit_index, &eye);
+		eye.z += 0.6f;
+		for (height = 0; height < 2; height++)
+		{
+			real_point3d target = *point;
+			real_vector3d line;
+			real distance;
+			struct collision_result collision;
+
+			target.z += height ? 1.6f : 0.7f;
+			vector_from_points3d(&eye, &target, &line);
+			distance = magnitude3d(&line);
+			if (distance < FORGE_MODES_SIGHT_NEAR)
+				return TRUE;
+			if (dot_product3d(&line, &unit->unit.looking_vector) < FORGE_MODES_SIGHT_COSINE * distance)
+				break;
+			if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+					FLAG(_collision_test_objects_bit) | _collision_test_objects_sight_blocking_flags, &eye, &line, player->unit_index,
+					&collision))
+			{
+				return TRUE;
+			}
+		}
+	}
+	return FALSE;
+}
+
+/* a point within radius of at, on the ground there, that no living player
+sees (forge_modes_point_seen); FALSE if every one tried is in sight */
+static boolean forge_modes_place_hidden(
+	real_point3d const *at,
+	real radius,
+	real_point3d *place)
+{
+	short attempt;
+
+	for (attempt = 0; attempt < FORGE_MODES_HIDDEN_TRIES; attempt++)
+	{
+		forge_modes_place_in(at, radius, place);
+		if (!forge_modes_point_seen(place))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* where a squad of pending lands by dropship: the nearest drop point of
+its side (a zone's of the players: RED or ANY; the hostile's: HOSTILE or
+ANY), its yaw and ship; with none, over its zone, its ship coming from the
+yaw given or from away from the nearest player */
+static void forge_modes_drop_point(
+	struct forge_modes_pending const *pending,
+	real_point3d *at,
+	real *yaw,
+	short *ship)
+{
+	short index;
+	real best = 1e30f;
+
+	*at = pending->at;
+	*yaw = pending->yaw;
+	*ship = COMMAND_SQUADS_SHIP_SPECIES;
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
+	{
+		struct forge_spawn const *spawn = &forge_globals.spawns[index];
+		real distance;
+
+		if (spawn->kind != _forge_mode_marker_drop_point || spawn->team == FORGE_MODE_TEAM_BLUE ||
+			(spawn->team == FORGE_MODE_TEAM_RED && !pending->ally) || (spawn->team == FORGE_MODE_TEAM_HOSTILE && pending->ally))
+		{
+			continue;
+		}
+		distance = distance3d(&spawn->home.position, &pending->at);
+		if (distance < best)
+		{
+			best = distance;
+			*at = spawn->home.position;
+			*yaw = arctangent(spawn->home.forward.j, spawn->home.forward.i);
+			*ship = (short)(spawn->variant % NUMBER_OF_FORGE_MODE_SHIPS);
+		}
+	}
+	if (*yaw == FORGE_MODES_NO_YAW)
+	{
+		struct data_iterator iterator;
+		struct player_datum *player;
+		real nearest = 1e30f;
+
+		*yaw = 0.f;
+		data_iterator_new(&iterator, player_data);
+		while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			real_point3d origin;
+
+			if (!forge_modes_living_unit(player->unit_index))
+				continue;
+			object_get_origin(player->unit_index, &origin);
+			if (distance3d(&origin, at) < nearest)
+			{
+				nearest = distance3d(&origin, at);
+				*yaw = arctangent(at->y - origin.y, at->x - origin.x);
+			}
+		}
+	}
+}
+
+/* (Thunderstorm) a member's kind ranked up: its species' major with the same
+weapon, else its species' major, else as it is */
+static void forge_modes_rank_up(
+	char *name,
+	size_t size)
+{
+	char const *minor = strstr(name, " minor");
+	char major[64];
+
+	if (!minor)
+		return;
+	snprintf(major, sizeof(major), "%.*s major%s", (int)(minor - name), name, minor + 6);
+	if (forge_modes_variant_find(major) == NONE)
+		snprintf(major, sizeof(major), "%.*s major", (int)(minor - name), name);
+	if (forge_modes_variant_find(major) != NONE)
+		snprintf(name, size, "%s", major);
+}
+
+/* a squad's members not yet counted (its first, or those a ship's seats had
+no room for, made as it lands): the modes' units, a Mythic skull's on each
+enemy */
+static void forge_modes_register(
+	short slot,
+	real toughness)
+{
+	struct forge_modes_squad const *squad = &forge_modes.squads[slot];
+	long units[COMMAND_SQUADS_MEMBERS];
+	short index, other;
+
+	command_squad_units(squad->handle, units);
+	for (index = 0; index < COMMAND_SQUADS_MEMBERS; index++)
+	{
+		struct forge_modes_unit *unit;
+		struct unit_datum *datum = forge_modes_living_unit(units[index]);
+
+		if (!datum || forge_modes.unit_count >= FORGE_MODES_MAXIMUM_UNITS)
+			continue;
+		for (other = 0; other < forge_modes.unit_count && forge_modes.units[other].unit_index != units[index]; other++)
+			;
+		if (other < forge_modes.unit_count)
+			continue;
+		unit = &forge_modes.units[forge_modes.unit_count++];
+		csmemset(unit, 0, sizeof(*unit));
+		unit->unit_index = units[index];
+		unit->ally = squad->ally;
+		unit->points = (short)forge_modes_points_of(datum->unit.actor_index != NONE ?
+			actor_get(datum->unit.actor_index)->meta.variant_definition_index : NONE);
+		unit->boss = squad->boss;
+		/* (a boss tougher by its marker's toughness; a Mythic skull's on every
+		enemy) */
+		{
+			real times = toughness * (!squad->ally && (forge_modes.skulls_on & FORGE_MODE_SKULL_MYTHIC) ? 2.f : 1.f);
+
+			if (times > 1.f)
+			{
+				real body = datum->object.maximum_body_vitality * times;
+				real shield = datum->object.maximum_shield_vitality * times;
+
+				object_initialize_vitality(units[index], &body, &shield);
+			}
+		}
+		if (!squad->ally)
+			forge_modes.wave_made++;
+	}
+}
+
+/* a squad made of pending (as many of it as fit now): FALSE when no room,
+or (a ground squad) while every point of its zone is in sight */
 static boolean forge_modes_spawn(
 	struct forge_modes_pending *pending)
 {
 	char composition[160];
 	real_point3d place;
 	long handle;
-	long units[COMMAND_SQUADS_MEMBERS];
 	short slot;
 	short index;
+	boolean flown = FALSE;
 	short room = pending->ally ? (short)MAX(0, FORGE_MODES_TEAM_AI - forge_modes_alive(TRUE)) : forge_modes_enemy_room();
 	short count = (short)MIN(pending->count, COMMAND_SQUADS_MEMBERS);
 	boolean boss = pending->boss_kind != NONE;
@@ -507,6 +726,8 @@ static boolean forge_modes_spawn(
 			}
 			else
 				snprintf(name, sizeof(name), "%.*s", (int)(end - text), text);
+			if (!pending->ally && (forge_modes.skulls_on & FORGE_MODE_SKULL_THUNDERSTORM))
+				forge_modes_rank_up(name, sizeof(name));
 			take = MIN(part_count, count - members);
 			if (take > 0)
 			{
@@ -526,8 +747,46 @@ static boolean forge_modes_spawn(
 		}
 		count = (short)MAX(count, members);
 	}
-	forge_modes_place_in(&pending->at, pending->radius, &place);
-	handle = command_squad_spawn_team(forge_modes_squad_team(composition, pending->ally), composition, &place);
+	{
+		short team = forge_modes_squad_team(composition, pending->ally);
+		boolean waited = pending->wait_since != NONE &&
+			game_time_get() - pending->wait_since >= FORGE_MODES_HIDDEN_WAIT_SECONDS * TICKS_PER_SECOND;
+
+		handle = NONE;
+		/* (by dropship: the zone's, or a ground squad that has waited too long
+		for a place out of sight) */
+		if (pending->dropship || waited)
+		{
+			real yaw;
+			short ship;
+
+			forge_modes_drop_point(pending, &place, &yaw, &ship);
+			handle = command_squad_send_by_air(team, composition, &place, yaw, ship);
+			if (handle == NONE)
+				platform_log("forge modes: a squad of %s cannot come by dropship to %.2f %.2f %.2f: on the ground", composition,
+					place.x, place.y, place.z);
+			else
+			{
+				flown = TRUE;
+				if (waited && !pending->dropship)
+					platform_log("forge modes: every point of its zone in sight for %d s: the squad comes by dropship",
+						FORGE_MODES_HIDDEN_WAIT_SECONDS);
+			}
+		}
+		if (handle == NONE)
+		{
+			if (!forge_modes_place_hidden(&pending->at, pending->radius, &place))
+			{
+				if (pending->wait_since == NONE)
+				{
+					pending->wait_since = game_time_get();
+					platform_log("forge modes: a squad of %s waits: every point of its zone is in a player's sight", composition);
+				}
+				return FALSE;
+			}
+			handle = command_squad_spawn_team(team, composition, &place);
+		}
+	}
 	if (handle == NONE)
 	{
 		platform_log("forge modes: a squad of %s could not be made (no such characters loaded?)", composition);
@@ -539,49 +798,23 @@ static boolean forge_modes_spawn(
 	forge_modes.squads[slot].ally = pending->ally;
 	forge_modes.squads[slot].target_unit_index = NONE;
 	forge_modes.squads[slot].next_target_time = 0;
-	command_squad_units(handle, units);
-	for (index = 0; index < COMMAND_SQUADS_MEMBERS; index++)
+	forge_modes.squads[slot].flying = flown;
 	{
-		struct forge_modes_unit *unit;
-		struct unit_datum *datum = forge_modes_living_unit(units[index]);
+		short first = forge_modes.unit_count;
 
-		if (!datum)
-			continue;
-		unit = &forge_modes.units[forge_modes.unit_count++];
-		csmemset(unit, 0, sizeof(*unit));
-		unit->unit_index = units[index];
-		unit->ally = pending->ally;
-		unit->boss = boss;
-		unit->points = boss ? pending->boss_points : (short)forge_modes_points_of(datum->unit.actor_index != NONE ?
-			actor_get(datum->unit.actor_index)->meta.variant_definition_index : NONE);
-		/* (a boss: tougher by its marker's toughness, a Mythic skull's on
-		everyone; its name over it) */
+		forge_modes_register(slot, boss ? (real)MAX(1, pending->boss_toughness) : 1.f);
+		for (index = first; boss && index < forge_modes.unit_count; index++)
 		{
-			real toughness = boss ? (real)MAX(1, pending->boss_toughness) : 1.f;
-
-			if (!pending->ally && (forge_modes.skulls_on & FORGE_MODE_SKULL_MYTHIC))
-				toughness *= 2.f;
-			if (toughness > 1.f)
-			{
-				real body = datum->object.maximum_body_vitality * toughness;
-				real shield = datum->object.maximum_shield_vitality * toughness;
-
-				object_initialize_vitality(units[index], &body, &shield);
-			}
-		}
-		if (boss)
-		{
-			forge_modes.boss_unit_index = units[index];
+			forge_modes.units[index].points = pending->boss_points;
+			forge_modes.boss_unit_index = forge_modes.units[index].unit_index;
 			snprintf(forge_modes.boss_name, sizeof(forge_modes.boss_name), "%s",
 				T(forge_mode_boss_names[pending->boss_name % FORGE_FILE_MODE_BOSS_NAMES]));
 		}
-		if (!pending->ally)
-			forge_modes.wave_made++;
 	}
 	pending->count = (short)(pending->count - count);
-	platform_log("forge modes: %s squad of %s made at %.2f %.2f %.2f (enemies %d, allies %d)", boss ? "a boss's" :
-		pending->ally ? "an allied" : "an enemy", composition, place.x, place.y, place.z, forge_modes_alive(FALSE),
-		forge_modes_alive(TRUE));
+	platform_log("forge modes: %s squad of %s %s %.2f %.2f %.2f (enemies %d, allies %d)", boss ? "a boss's" :
+		pending->ally ? "an allied" : "an enemy", composition, flown ? "flying in to" : "made out of sight at", place.x, place.y,
+		place.z, forge_modes_alive(FALSE), forge_modes_alive(TRUE));
 	if (boss)
 	{
 		char line[96];
@@ -598,7 +831,9 @@ static void forge_modes_queue(
 	short count,
 	real_point3d const *at,
 	real radius,
-	boolean ally)
+	boolean ally,
+	boolean dropship,
+	real yaw)
 {
 	struct forge_modes_pending *pending;
 
@@ -612,6 +847,9 @@ static void forge_modes_queue(
 		pending->radius = radius;
 		pending->ally = ally;
 		pending->boss_kind = NONE;
+		pending->dropship = dropship;
+		pending->yaw = yaw;
+		pending->wait_since = NONE;
 		count = (short)(count - pending->count);
 	}
 }
@@ -621,7 +859,9 @@ static void forge_modes_queue_boss(
 	short points,
 	short toughness,
 	short name,
-	real_point3d const *at)
+	real_point3d const *at,
+	boolean dropship,
+	real yaw)
 {
 	struct forge_modes_pending *pending;
 
@@ -641,8 +881,11 @@ static void forge_modes_queue_boss(
 	pending->boss_points = points;
 	pending->boss_toughness = toughness;
 	pending->boss_name = name;
+	pending->dropship = dropship;
+	pending->yaw = yaw;
+	pending->wait_since = NONE;
 	if (forge_modes_bosses[kind].escort != NONE)
-		forge_modes_queue(forge_modes_bosses[kind].escort, 3, at, 5.f, FALSE);
+		forge_modes_queue(forge_modes_bosses[kind].escort, 3, at, 5.f, FALSE, dropship, yaw);
 }
 
 /* whether a mask (0: all) holds number (from 1) */
@@ -691,7 +934,8 @@ static void forge_modes_wave_begin(
 
 				if (round_fits && forge_modes.wave == forge_modes.firefight.waves)
 					forge_modes_queue_boss(spawn->variant % NUMBER_OF_FORGE_MODE_BOSSES, spawn->mode.points,
-						spawn->mode.toughness, spawn->mode.index, &spawn->home.position);
+						spawn->mode.toughness, spawn->mode.index, &spawn->home.position, (spawn->mode.flags & FORGE_MODE_FLAG_DROPSHIP) != 0,
+						FORGE_MODES_NO_YAW);
 				continue;
 			}
 			if (spawn->kind != _forge_mode_marker_ai_zone || spawn->team == FORGE_MODE_TEAM_BLUE)
@@ -705,7 +949,8 @@ static void forge_modes_wave_begin(
 			if (!forge_modes_mask_has(spawn->mode.rounds, forge_modes.round) || !wave_fits)
 				continue;
 			forge_modes_queue(spawn->variant % NUMBER_OF_FORGE_MODE_SQUADS, (short)MIN(8, spawn->count + (ally ? 0 : more)),
-				&spawn->home.position, forge_mode_marker_radius(spawn), ally);
+				&spawn->home.position, forge_mode_marker_radius(spawn), ally, (spawn->mode.flags & FORGE_MODE_FLAG_DROPSHIP) != 0,
+				FORGE_MODES_NO_YAW);
 			queued++;
 		}
 	}
@@ -723,14 +968,15 @@ static void forge_modes_wave_begin(
 			at.y = forge_modes_gulch_zones[index].y;
 			at.z = forge_modes_gulch_zones[index].z;
 			forge_modes_queue(forge_modes_gulch_zones[index].squad,
-				(short)MIN(8, forge_modes_gulch_zones[index].count + more), &at, 5.f, FALSE);
+				(short)MIN(8, forge_modes_gulch_zones[index].count + more), &at, 5.f, FALSE, forge_modes_gulch_zones[index].dropship,
+				forge_modes_gulch_zones[index].yaw);
 			queued++;
 		}
 		if (boss_wave)
 		{
 			real_point3d at = { FORGE_MODES_GULCH_BOSS_X, FORGE_MODES_GULCH_BOSS_Y, 1.f };
 
-			forge_modes_queue_boss(_forge_mode_boss_elite_commander, 250, 4, 0, &at);
+			forge_modes_queue_boss(_forge_mode_boss_elite_commander, 250, 4, 0, &at, TRUE, FORGE_MODES_GULCH_FROM_RED);
 		}
 	}
 	platform_log("forge modes: set %d round %d wave %d%s: %d squads to come (%d zones)", forge_modes.set, forge_modes.round,
@@ -763,6 +1009,26 @@ static void forge_modes_difficulty_update(
 	}
 }
 
+/* the skulls the engine's Halo 2 skull hooks carry out (h2_skulls.c: Catch's
+grenades, Black Eye's shields, Famine's dropped rounds, Blind's HUD), as a
+game mode's; Mythic, Thunderstorm and Iron are the modes' own (the squads'
+toughness and ranks, the lives) */
+static void forge_modes_engine_skulls(
+	unsigned short skulls)
+{
+	unsigned long mask = 0;
+
+	if (skulls & FORGE_MODE_SKULL_CATCH)
+		mask |= 1UL << _h2_skull_catch;
+	if (skulls & FORGE_MODE_SKULL_BLACK_EYE)
+		mask |= 1UL << _h2_skull_black_eye;
+	if (skulls & FORGE_MODE_SKULL_FAMINE)
+		mask |= 1UL << _h2_skull_famine;
+	if (skulls & FORGE_MODE_SKULL_BLIND)
+		mask |= 1UL << _h2_skull_blind;
+	h2_skulls_mode_set(mask);
+}
+
 /* the skulls on this set: the map maker's list, one more each set or all */
 static void forge_modes_skulls_update(
 	void)
@@ -780,6 +1046,7 @@ static void forge_modes_skulls_update(
 			on++;
 		}
 	}
+	forge_modes_engine_skulls(forge_modes.skulls_on);
 }
 
 static real forge_modes_score_multiplier(
@@ -1042,7 +1309,18 @@ static void forge_modes_targets_update(
 			squad->handle = NONE;
 			continue;
 		}
-		if (squad->ally || now < squad->next_target_time || !command_squad_middle(squad->handle, &middle))
+		/* (a squad by dropship: down, its members the seats had no room for
+		counted; its orders from now) */
+		if (squad->flying && !command_squad_airborne(squad->handle))
+		{
+			squad->flying = FALSE;
+			squad->next_target_time = 0;
+			forge_modes_register(slot, 1.f);
+			if (command_squad_middle(squad->handle, &middle))
+				platform_log("forge modes: a squad down from its dropship at %.2f %.2f %.2f (%d of it)", middle.x, middle.y, middle.z,
+					command_squad_living_count(squad->handle));
+		}
+		if (squad->flying || now < squad->next_target_time || !command_squad_middle(squad->handle, &middle))
 			continue;
 		squad->next_target_time = now + FORGE_MODES_TARGET_TICKS;
 		data_iterator_new(&iterator, player_data);
@@ -1061,10 +1339,24 @@ static void forge_modes_targets_update(
 				best = player->unit_index;
 			}
 		}
+		/* (allies: with the nearest player, following him when he goes) */
+		if (squad->ally)
+		{
+			if (best != NONE && best_distance > FORGE_MODES_ALLY_FOLLOW)
+			{
+				real_point3d at;
+
+				object_get_origin(best, &at);
+				at.x += (middle.x - at.x) * 4.f / best_distance;
+				at.y += (middle.y - at.y) * 4.f / best_distance;
+				command_squad_order_hosted(squad->handle, _command_squad_move, &at, NONE);
+			}
+			continue;
+		}
 		if (best != NONE && best != squad->target_unit_index)
 		{
-			squad->target_unit_index = best;
-			command_squad_order_hosted(squad->handle, _command_squad_attack, NULL, best);
+			if (command_squad_order_hosted(squad->handle, _command_squad_attack, NULL, best))
+				squad->target_unit_index = best;
 		}
 		else if (best == NONE && squad->target_unit_index != NONE)
 		{
@@ -1173,6 +1465,71 @@ teammates, with the modes' network step, wait for the next round) */
 		player->respawn_timer = FORGE_MODES_RESPAWN_HOLD;
 }
 
+#ifndef HALO_RELEASE
+/* (tests, "mode hunt") the player brought near the nearest enemy on the
+ground (within 14 wu) and turned to it: the shots are his own, the kill
+credit the game's own record of them */
+static void forge_modes_hunt(
+	void)
+{
+	long player_index = forge_modes_local_player();
+	long unit_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+	real_point3d eye;
+	short index;
+	long best = NONE;
+	real best_distance = 1e30f;
+
+	if (game_time_get() >= forge_modes.hunt_until || !forge_modes_living_unit(unit_index))
+		return;
+	object_get_origin(unit_index, &eye);
+	eye.z += 0.6f;
+	for (index = 0; index < forge_modes.unit_count; index++)
+	{
+		struct unit_datum *unit = forge_modes_living_unit(forge_modes.units[index].unit_index);
+		real_point3d at;
+
+		if (!unit || forge_modes.units[index].ally || unit->object.parent_object_index != NONE)
+			continue;
+		object_get_origin(forge_modes.units[index].unit_index, &at);
+		if (distance3d(&at, &eye) < best_distance)
+		{
+			best_distance = distance3d(&at, &eye);
+			best = forge_modes.units[index].unit_index;
+		}
+	}
+	if (best == NONE)
+		return;
+	if (best_distance > 14.f)
+	{
+		real_point3d at, place;
+
+		object_get_origin(best, &at);
+		place = at;
+		place.x += (eye.x - at.x) * 10.f / best_distance;
+		place.y += (eye.y - at.y) * 10.f / best_distance;
+		place.z += 1.5f;
+		forge_spawn_grounded(&place);
+		object_set_position(unit_index, &place, NULL, NULL);
+		object_get(unit_index)->object.translational_velocity = *global_zero_vector3d;
+		platform_log("forge modes: hunt: the player put 10 wu from an enemy at %.2f %.2f %.2f", at.x, at.y, at.z);
+		object_get_origin(unit_index, &eye);
+		eye.z += 0.6f;
+	}
+	{
+		real_vector3d direction;
+		struct player_control *control = player_control_get(forge_globals.local_player_index);
+
+		vector_from_points3d(&eye, &object_get(best)->object.bounding_sphere_center, &direction);
+		if (normalize3d(&direction) <= 0.f || !control)
+			return;
+		control->desired_angles.yaw = arctangent(direction.j, direction.i);
+		if (control->desired_angles.yaw < 0.f)
+			control->desired_angles.yaw += 2.f * _pi;
+		control->desired_angles.pitch = (real)asin(PIN(direction.k, -0.98f, 0.98f));
+	}
+}
+#endif
+
 static void forge_modes_firefight_update(
 	void)
 {
@@ -1180,6 +1537,9 @@ static void forge_modes_firefight_update(
 	long in_state = now - forge_modes.state_time;
 	short index;
 
+#ifndef HALO_RELEASE
+	forge_modes_hunt();
+#endif
 	forge_modes_kills_update();
 	forge_modes_targets_update();
 	if (!forge_modes.over)
@@ -1287,6 +1647,7 @@ static void forge_modes_firefight_update(
 		{
 			forge_modes.running = _forge_mode_none;
 			command_squads_host(FALSE);
+			forge_modes_engine_skulls(0);
 			platform_log("forge modes: the game ends (the carnage report)");
 			game_engine_end_game();
 		}
@@ -1393,6 +1754,10 @@ static void forge_modes_build_out(
 		if (other == count && count < (short)NUMBEROF(wanted))
 			wanted[count++] = recipe;
 	}
+	/* (the dropships and Pelicans the squads may come in: Command's, b40's)
+	*/
+	if (count < (short)NUMBEROF(wanted))
+		wanted[count++] = "command_dropships";
 	for (index = 0; index < count; index++)
 	{
 		unsigned long before = scene_packs_reserved_bytes();
@@ -1453,6 +1818,7 @@ static void forge_modes_map_loaded(
 	forge_modes.pending = _forge_mode_none;
 	forge_modes.over = FALSE;
 	forge_modes.reported = FALSE;
+	forge_modes_engine_skulls(0);
 	forge_modes.banner_until = 0;
 #ifndef HALO_RELEASE
 	if (getenv("HALO_TEST_FIREFIGHT_GAME") && forge_game)
@@ -1492,8 +1858,13 @@ static void forge_modes_update(
 	{
 		forge_modes.running = _forge_mode_none;
 		command_squads_host(FALSE);
+		forge_modes_engine_skulls(0);
 		return;
 	}
+	/* (Black Eye's shields held off each frame, as a Halo 2 level's scripts
+	do) */
+	if (forge_modes.skulls_on & FORGE_MODE_SKULL_BLACK_EYE)
+		h2_skulls_update();
 	if (game_time_get() < forge_modes.next_think_time && forge_modes.state != _forge_modes_state_wave)
 		return;
 	forge_modes.next_think_time = game_time_get() + FORGE_MODES_THINK_TICKS;
@@ -1697,6 +2068,31 @@ static boolean forge_modes_command(
 			unit_kill(forge_modes.units[index].unit_index);
 		}
 		platform_log("forge modes: clear: every enemy killed");
+		return TRUE;
+	}
+	/* (tests) "mode hunt <seconds>": the player kept near and facing the
+	nearest enemy (forge_modes_hunt); "mode ally [squad]": an allied squad
+	of the table (the marines by default) by Pelican to the player's place */
+	if (!strncmp(rest, "hunt ", 5) && forge_modes.running)
+	{
+		forge_modes.hunt_until = game_time_get() + atol(rest + 5) * TICKS_PER_SECOND;
+		platform_log("forge modes: hunt for %ld s", atol(rest + 5));
+		return TRUE;
+	}
+	if (!strncmp(rest, "ally", 4) && forge_modes.running)
+	{
+		long player_index = forge_modes_local_player();
+		long unit_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+		real_point3d at;
+		short squad = rest[4] == ' ' ? (short)atoi(rest + 5) : (short)_forge_mode_squad_marines;
+
+		if (!forge_modes_living_unit(unit_index))
+			return FALSE;
+		object_get_origin(unit_index, &at);
+		at.x += 6.f;
+		forge_modes_queue((short)(squad % NUMBER_OF_FORGE_MODE_SQUADS), 4, &at, 4.f, TRUE, TRUE, FORGE_MODES_NO_YAW);
+		platform_log("forge modes: ally: a squad of %s queued by air to %.2f %.2f %.2f",
+			forge_modes_squads[squad % NUMBER_OF_FORGE_MODE_SQUADS].composition, at.x, at.y, at.z);
 		return TRUE;
 	}
 	/* (tests) "mode put x y z": the player there */

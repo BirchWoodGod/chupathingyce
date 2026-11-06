@@ -58,6 +58,9 @@ void scripted_sound_new(long tag_index, long object_index, real scale);
 void main_lost_map(void);
 
 static unsigned long skulls_found;
+/* a game mode's skulls (FIREFIGHT's sets, forge_modes.inc): on whatever the
+level while it sets them */
+static unsigned long skulls_mode;
 static unsigned long skulls_chosen;
 static boolean skulls_chosen_read;
 
@@ -90,8 +93,17 @@ static boolean skulls_level(void)
 	return h2_scripts_level() && scenario && scenario->type == _scenario_type_solo;
 }
 
+void h2_skulls_mode_set(unsigned long mask)
+{
+	if (mask != skulls_mode)
+		platform_log("h2 skulls: a game mode's skulls %#lx", mask);
+	skulls_mode = mask;
+}
+
 boolean h2_skull_on(short skull)
 {
+	if (skull >= 0 && skull < NUMBER_OF_H2_SKULLS && (skulls_mode & (1UL << skull)))
+		return TRUE;
 	return skull >= 0 && skull < NUMBER_OF_H2_SKULLS && ((skulls_found | chosen_mask()) & (1UL << skull)) != 0 &&
 		skulls_level();
 }
@@ -203,7 +215,7 @@ void h2_skulls_update(void)
 	short player_team = NONE;
 	boolean someone_dead = FALSE, someone_alive = FALSE;
 
-	if (!h2_scripts_level() || !(skulls_found | chosen_mask()))
+	if (!skulls_mode && (!h2_scripts_level() || !(skulls_found | chosen_mask())))
 		return;
 	data_iterator_new(&players, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&players)) != NULL)
