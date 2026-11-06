@@ -3020,6 +3020,16 @@ static void distributed_handle_unit_state(
 	{
 		return;
 	}
+	/* (a player's unit is a biped, and no other player's: a host that named
+	a vehicle, or another player's biped, made it this player's anyway,
+	two players sharing one unit; security review 1.2.0) */
+	if (player->unit_index != state->unit_index &&
+		(!object_try_and_get_and_verify_type(state->unit_index, _object_mask_biped) ||
+			(unit_get(state->unit_index)->unit.player_index != NONE &&
+				unit_get(state->unit_index)->unit.player_index != player_index)))
+	{
+		return;
+	}
 	if (player->unit_index != state->unit_index)
 	{
 		if (player->unit_index != NONE)
