@@ -242,6 +242,7 @@ static int header_problem(char const *path, unsigned long long real)
 	return -1;
 }
 
+int halo_content_library_found(void);
 int xbox_files_read_fallback_directory(const char *host_directory, char *out, unsigned long out_size);
 
 static void scan_maps_in(int game, char const *host_directory, char const *skip_directory, boolean halo2, int *checked);
@@ -595,6 +596,15 @@ static void *worker(void *unused)
 			snprintf(fallback_maps, sizeof(fallback_maps), "%s", other);
 			scan_maps_in(_game_manager_halo_ce, other, own, FALSE, &checked);
 		}
+	}
+	/* (and the Halo content folder's: MCC's own Halo CE maps, d:\\mcc\\halo1\\maps - an install from MCC alone, the Vita's
+	Setup in automatic mode, has no Xbox maps but the PC's bitmaps, loc and sounds in the maps folder; only read) */
+	if (halo_content_library_found())
+	{
+		char mcc[1024];
+
+		host_folder("d:\\mcc\\halo1\\maps", mcc, sizeof(mcc));
+		scan_maps_in(_game_manager_halo_ce, mcc, NULL, FALSE, &checked);
 	}
 	pthread_mutex_lock(&manager.lock);
 	manager.games[_game_manager_halo_ce].installed = manager.games[_game_manager_halo_ce].map_count > 0;
