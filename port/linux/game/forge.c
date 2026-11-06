@@ -1113,6 +1113,7 @@ static void forge_mode_marker_choose(short kind);
 static short forge_mode_markers_capture(struct forge_file_layout *layout);
 static void forge_mode_markers_from_layout(struct forge_file_layout const *layout);
 static short forge_mode_markers_of_kind(short kind);
+static short forge_mode_markers_count(void);
 static void forge_mode_marker_color(struct forge_spawn const *spawn, real *red, real *green, real *blue);
 static real forge_mode_marker_radius(struct forge_spawn const *spawn);
 static void forge_spawn_grounded(real_point3d *position);
@@ -7588,6 +7589,8 @@ boolean forge_command(
 			forge_spawns_of_kind(_forge_spawn_teleporter_receiver), forge_spawns_of_kind(_forge_spawn_teleporter_sender),
 			forge_spawns_of_kind(_forge_spawn_teleporter_receiver), forge_globals.markers_drawn,
 			forge_globals.map_markers_drawn, forge_objects_counted(), FORGE_MAXIMUM_OBJECTS);
+		if (forge_mode_markers_count())
+			platform_log("forge: %d game mode markers", forge_mode_markers_count());
 		for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
 			forge_spawn_log("spawns:", &forge_globals.spawns[index]);
 		platform_log("forge: %d game type objects (%d CTF flags, %d hill points, %d oddball spawns, %d race checkpoints)",

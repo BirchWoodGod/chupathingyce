@@ -79,6 +79,7 @@ ally alive */
 #define FORGE_MODES_STRAGGLER_SECONDS 25
 #define FORGE_MODES_OVER_SECONDS 8
 #define FORGE_MODES_ROUND_BONUS 500
+#define FORGE_MODES_OBJECTIVE_BONUS 250
 /* the dead hold this long (ticks) at least while no life is left */
 #define FORGE_MODES_RESPAWN_HOLD 45
 
@@ -243,9 +244,19 @@ static struct
 	long player_kill_counts[FORGE_SPAWN_PLAYERS];
 	long player_deaths[FORGE_SPAWN_PLAYERS];
 	boolean reported;
+	/* this round's start (its time limit's), its objective (a Firefight
+	objective marker's index in the spawn table, NONE none), how far it is
+	(ticks: held, or breached), done, and when it was last looked at */
+	long round_start_time;
+	short objective;
+	long objective_ticks;
+	boolean objective_done;
+	long objective_time;
 } forge_modes = { _forge_mode_none };
 
 /* ---------- private code */
+
+static void forge_modes_end(boolean won);
 
 static boolean forge_modes_running(
 	void)
@@ -785,6 +796,131 @@ static real forge_modes_score_multiplier(
 	return multiplier;
 }
 
+/* this round's objective: the layout's first Firefight objective of its
+round (a defended object's hull needs the damage step: not yet, skipped) */
+static void forge_modes_objective_choose(
+	void)
+{
+	short index;
+
+	forge_modes.objective = NONE;
+	forge_modes.objective_ticks = 0;
+	forge_modes.objective_done = FALSE;
+	forge_modes.objective_time = NONE;
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
+	{
+		struct forge_spawn const *spawn = &forge_globals.spawns[index];
+
+		if (spawn->kind != _forge_mode_marker_ff_objective || !forge_modes_mask_has(spawn->mode.rounds, forge_modes.round) ||
+			spawn->variant == _forge_mode_objective_defend_object)
+		{
+			continue;
+		}
+		forge_modes.objective = index;
+		platform_log("forge modes: round %d's objective: %s at %.2f %.2f %.2f, radius %.1f, %d s", forge_modes.round,
+			forge_mode_objective_names[spawn->variant % NUMBER_OF_FORGE_MODE_OBJECTIVES], spawn->home.position.x,
+			spawn->home.position.y, spawn->home.position.z, forge_mode_marker_radius(spawn), spawn->mode.seconds);
+		return;
+	}
+}
+
+/* the round's objective and time limit looked at: a hold zone's player
+inside counts up, a defended zone's enemies inside count to its loss; the
+round's time run out ends the game or takes a life */
+static void forge_modes_objective_update(
+	void)
+{
+	long now = game_time_get();
+	long elapsed = forge_modes.objective_time != NONE ? now - forge_modes.objective_time : 0;
+	struct forge_spawn const *spawn = forge_modes.objective != NONE ? &forge_globals.spawns[forge_modes.objective] : NULL;
+
+	forge_modes.objective_time = now;
+	if (forge_modes.state != _forge_modes_state_wave && forge_modes.state != _forge_modes_state_wave_break)
+		return;
+	/* (the round's time) */
+	if (forge_modes.firefight.round_minutes &&
+		now - forge_modes.round_start_time >= (long)forge_modes.firefight.round_minutes * 60 * TICKS_PER_SECOND)
+	{
+		if (forge_modes.firefight.round_time_rule == 1 && forge_modes.lives != 0)
+		{
+			if (forge_modes.lives != NONE)
+				forge_modes.lives--;
+			forge_modes.round_start_time = now;
+			forge_modes_banner(T("Time's up"), T("A life lost"), 4.f);
+		}
+		else
+		{
+			forge_modes_banner(T("Time's up"), NULL, 3.f);
+			forge_modes_end(FALSE);
+			return;
+		}
+	}
+	if (!spawn || forge_modes.objective_done || spawn->kind != _forge_mode_marker_ff_objective)
+		return;
+	if (spawn->variant == _forge_mode_objective_hold_zone || spawn->variant == _forge_mode_objective_defend_zone)
+	{
+		real radius = forge_mode_marker_radius(spawn);
+		boolean inside = FALSE;
+		short index;
+
+		if (spawn->variant == _forge_mode_objective_hold_zone)
+		{
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			data_iterator_new(&iterator, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL && !inside)
+			{
+				real_point3d at;
+
+				if (!forge_modes_living_unit(player->unit_index))
+					continue;
+				object_get_origin(player->unit_index, &at);
+				inside = distance3d(&at, &spawn->home.position) <= radius;
+			}
+		}
+		else
+		{
+			for (index = 0; index < forge_modes.unit_count && !inside; index++)
+			{
+				real_point3d at;
+
+				if (forge_modes.units[index].ally || !forge_modes_living_unit(forge_modes.units[index].unit_index))
+					continue;
+				object_get_origin(forge_modes.units[index].unit_index, &at);
+				inside = distance3d(&at, &spawn->home.position) <= radius;
+			}
+		}
+		if (inside)
+			forge_modes.objective_ticks += elapsed;
+		if (forge_modes.objective_ticks >= (long)spawn->mode.seconds * TICKS_PER_SECOND)
+		{
+			if (spawn->variant == _forge_mode_objective_hold_zone)
+			{
+				forge_modes.objective_done = TRUE;
+				forge_modes.score += (long)(FORGE_MODES_OBJECTIVE_BONUS * forge_modes_score_multiplier());
+				forge_modes_banner(T("Objective complete"), T("The zone is held"), 4.f);
+			}
+			else
+			{
+				/* (the zone lost: a life, or the game) */
+				forge_modes.objective_ticks = 0;
+				if (forge_modes.lives == NONE || forge_modes.lives > 0)
+				{
+					if (forge_modes.lives != NONE)
+						forge_modes.lives--;
+					forge_modes_banner(T("The zone is lost"), T("A life lost"), 4.f);
+				}
+				else
+				{
+					forge_modes_banner(T("The zone is lost"), NULL, 3.f);
+					forge_modes_end(FALSE);
+				}
+			}
+		}
+	}
+}
+
 static void forge_modes_round_begin(
 	void)
 {
@@ -794,6 +930,8 @@ static void forge_modes_round_begin(
 	forge_modes.wave = 1;
 	forge_modes_difficulty_update();
 	forge_modes_skulls_update();
+	forge_modes.round_start_time = game_time_get() + FORGE_MODES_ROUND_START_SECONDS * TICKS_PER_SECOND;
+	forge_modes_objective_choose();
 	snprintf(title, sizeof(title), T("Round %d"), forge_modes.round);
 	if (forge_modes.firefight.sets)
 		snprintf(line, sizeof(line), T("Set %d of %d"), forge_modes.set, forge_modes.firefight.sets);
@@ -1046,6 +1184,8 @@ static void forge_modes_firefight_update(
 	forge_modes_targets_update();
 	if (!forge_modes.over)
 		forge_modes_lives_update();
+	if (!forge_modes.over)
+		forge_modes_objective_update();
 	switch (forge_modes.state)
 	{
 	case _forge_modes_state_round_start:
@@ -1091,7 +1231,14 @@ static void forge_modes_firefight_update(
 			platform_log("forge modes: wave %d of round %d done (%d made, %d left)", forge_modes.wave, forge_modes.round,
 				forge_modes.wave_made, enemies);
 			forge_modes.waves_cleared++;
-			if (forge_modes.wave >= forge_modes.firefight.waves)
+			/* (a round whose zone is not held yet: its last wave again) */
+			if (forge_modes.wave >= forge_modes.firefight.waves && forge_modes.objective != NONE && !forge_modes.objective_done &&
+				forge_globals.spawns[forge_modes.objective].variant == _forge_mode_objective_hold_zone)
+			{
+				forge_modes_banner(T("Hold the zone"), T("to clear the round"), 4.f);
+				forge_modes_state(_forge_modes_state_wave_break);
+			}
+			else if (forge_modes.wave >= forge_modes.firefight.waves)
 			{
 				char line[96];
 
@@ -1388,6 +1535,32 @@ static void forge_modes_draw(
 		snprintf(line, sizeof(line), T("SCORE %ld   LIVES %d   ENEMIES %d"), forge_modes.score, forge_modes.lives,
 			forge_modes_alive(FALSE));
 	forge_draw_line(font_index, &bounds, 2, 0.88f, 0.92f, 0.97f, line);
+	/* (the round's objective, its time) */
+	if (forge_modes.objective != NONE && !forge_modes.objective_done && forge_modes.objective < forge_globals.spawn_count)
+	{
+		struct forge_spawn const *spawn = &forge_globals.spawns[forge_modes.objective];
+
+		bounds.y0 = bounds.y1;
+		bounds.y1 = (short)(bounds.y0 + height);
+		if (spawn->variant == _forge_mode_objective_hold_zone)
+			snprintf(line, sizeof(line), T("HOLD THE ZONE %ld/%d S"), forge_modes.objective_ticks / TICKS_PER_SECOND, spawn->mode.seconds);
+		else if (spawn->variant == _forge_mode_objective_defend_zone)
+			snprintf(line, sizeof(line), T("DEFEND THE ZONE: BREACHED %ld/%d S"), forge_modes.objective_ticks / TICKS_PER_SECOND,
+				spawn->mode.seconds);
+		else
+			snprintf(line, sizeof(line), "%s", T("KILL THE BOSS"));
+		forge_draw_line(font_index, &bounds, 2, 1.f, 0.82f, 0.3f, line);
+	}
+	if (forge_modes.firefight.round_minutes)
+	{
+		long left = (long)forge_modes.firefight.round_minutes * 60 - (game_time_get() - forge_modes.round_start_time) / TICKS_PER_SECOND;
+
+		left = MAX(0, left);
+		bounds.y0 = bounds.y1;
+		bounds.y1 = (short)(bounds.y0 + height);
+		snprintf(line, sizeof(line), T("ROUND TIME %ld:%02ld"), left / 60, left % 60);
+		forge_draw_line(font_index, &bounds, 2, 0.88f, 0.92f, 0.97f, line);
+	}
 	if (forge_modes.boss_unit_index != NONE && forge_modes_living_unit(forge_modes.boss_unit_index))
 	{
 		struct object_datum const *boss = object_get(forge_modes.boss_unit_index);
@@ -1524,6 +1697,20 @@ static boolean forge_modes_command(
 			unit_kill(forge_modes.units[index].unit_index);
 		}
 		platform_log("forge modes: clear: every enemy killed");
+		return TRUE;
+	}
+	/* (tests) "mode put x y z": the player there */
+	if (!strncmp(rest, "put ", 4))
+	{
+		real_point3d at;
+		long player_index = forge_modes_local_player();
+		long unit_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+
+		if (sscanf(rest + 4, "%f %f %f", &at.x, &at.y, &at.z) != 3 || !forge_modes_living_unit(unit_index))
+			return FALSE;
+		object_set_position(unit_index, &at, NULL, NULL);
+		object_get(unit_index)->object.translational_velocity = *global_zero_vector3d;
+		platform_log("forge modes: put: the player at %.2f %.2f %.2f", at.x, at.y, at.z);
 		return TRUE;
 	}
 	if (!strcmp(rest, "die") && forge_modes.running)
