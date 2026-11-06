@@ -85,6 +85,46 @@ int physics_jolt_active(int body);
 /* the body's collision on or off (a kinematic unit out of play) */
 void physics_jolt_set_enabled(int body, int enabled);
 
+/* ---------- a Halo 2 prop's rigid body (ragdolls_props.c): its physics
+model's shapes as they are, in the body's frame (the object's, metres) - a
+sphere (radius about a), a pill (radius about the segment a..b), a box (half
+extents half, its centre and rotation; radius rounds it outside, as Havok's
+convex radius), a convex hull of points (radius outside it) -, each its own
+friction and restitution (combined with what it meets as Havok does: the square
+root of the product); the mass, centre of mass and inertia Halo 2's (kg m^2
+about the centre, the body's axes). */
+enum
+{
+	PHYSICS_JOLT_SHAPE_SPHERE = 0,
+	PHYSICS_JOLT_SHAPE_PILL,
+	PHYSICS_JOLT_SHAPE_BOX,
+	PHYSICS_JOLT_SHAPE_HULL,
+};
+
+struct physics_jolt_shape
+{
+	int type;
+	float radius;
+	float a[3], b[3];
+	float half[3], centre[3], rotation[4];
+	float const *points;
+	int point_count;
+	float friction, restitution;
+};
+
+struct physics_jolt_prop_desc
+{
+	struct physics_jolt_shape const *shapes;
+	int shape_count;
+	float mass, centre[3], inertia[9];
+	float position[3], rotation[4];
+	float linear_damping, angular_damping;
+};
+
+int physics_jolt_add_prop(struct physics_jolt_prop_desc const *desc);
+/* (the level's material as the props see it) */
+void physics_jolt_prop_material(float friction, float restitution);
+
 /* ---------- a vehicle's rigid hull (h2_jolt_hull.c)
 
 A compound of convex hulls about the body's origin (the object's position,

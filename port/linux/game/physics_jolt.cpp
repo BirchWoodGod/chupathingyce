@@ -214,8 +214,60 @@ struct hull_notes
 	float level_friction = 0.6f, level_restitution = 0.f;
 } hull;
 
+/* a Halo 2 prop's shape's material: its own friction and restitution; the
+level's as the props see it */
+class prop_material final : public PhysicsMaterial
+{
+public:
+	float friction, restitution;
+	prop_material(float f, float r) : friction(f), restitution(r) {}
+};
+
+struct prop_notes
+{
+	float level_friction = 0.9f, level_restitution = 0.2f;
+	unsigned long bodies = 0, shapes = 0;
+} props;
+
+/* (a prop body's user data: this bit) */
+const uint64 PROP_BODY = 1ull << 40;
+
 class contacts final : public ContactListener
 {
+	/* one side's friction and restitution: a prop's shape's own, the level's,
+	else the body's */
+	static void side_material(const Body &body, const SubShapeID &part, float &friction, float &restitution)
+	{
+		if (body.GetUserData() & PROP_BODY)
+		{
+			const prop_material *material = static_cast<const prop_material *>(body.GetShape()->GetMaterial(part));
+			if (material && material != PhysicsMaterial::sDefault)
+			{
+				friction = material->friction;
+				restitution = material->restitution;
+				return;
+			}
+		}
+		if (body.GetObjectLayer() == layers::STATIC)
+		{
+			friction = props.level_friction;
+			restitution = props.level_restitution;
+			return;
+		}
+		friction = body.GetFriction();
+		restitution = body.GetRestitution();
+	}
+	/* (a prop: Havok's combination, the square root of the products) */
+	static void prop_contact(const Body &a, const Body &b, const ContactManifold &manifold, ContactSettings &settings)
+	{
+		if (!((a.GetUserData() | b.GetUserData()) & PROP_BODY))
+			return;
+		float fa, ra, fb, rb;
+		side_material(a, manifold.mSubShapeID1, fa, ra);
+		side_material(b, manifold.mSubShapeID2, fb, rb);
+		settings.mCombinedFriction = sqrtf(fa * fb);
+		settings.mCombinedRestitution = sqrtf(ra * rb);
+	}
 	static void hull_contact(const Body &a, const Body &b, const ContactManifold &manifold, ContactSettings &settings, bool added)
 	{
 		/* (a ragdoll's body is only the picture: no note, no damage) */
@@ -228,7 +280,7 @@ class contacts final : public ContactListener
 			return;
 		/* (hull against level: Halo 2's shape's friction and restitution
 		with the level's, the square root of the product) */
-		if (hull_a != hull_b)
+		if (hull_a != hull_b && !((a.GetUserData() | b.GetUserData()) & PROP_BODY))
 		{
 			const Body &one = hull_a ? a : b;
 
@@ -288,11 +340,13 @@ class contacts final : public ContactListener
 public:
 	void OnContactAdded(const Body &a, const Body &b, const ContactManifold &manifold, ContactSettings &settings) override
 	{
+		prop_contact(a, b, manifold, settings);
 		one_way(a, b, settings);
 		hull_contact(a, b, manifold, settings, true);
 	}
 	void OnContactPersisted(const Body &a, const Body &b, const ContactManifold &manifold, ContactSettings &settings) override
 	{
+		prop_contact(a, b, manifold, settings);
 		one_way(a, b, settings);
 		hull_contact(a, b, manifold, settings, false);
 	}
@@ -749,6 +803,164 @@ int physics_jolt_add_hull(struct physics_jolt_hull_desc const *desc)
 		return -1;
 	}
 	return keep(id, true);
+}
+
+int physics_jolt_add_prop(struct physics_jolt_prop_desc const *desc)
+{
+	if (!the_world || desc->shape_count < 1 || !(desc->mass > 0.f))
+		return -1;
+	StaticCompoundShapeSettings compound;
+	RefConst<Shape> single;
+	Vec3 single_at = Vec3::sZero();
+	Quat single_turn = Quat::sIdentity();
+	for (int index = 0; index < desc->shape_count; index++)
+	{
+		physics_jolt_shape const *in = &desc->shapes[index];
+		RefConst<PhysicsMaterial> material = new prop_material(in->friction, in->restitution);
+		RefConst<Shape> shape;
+		Vec3 at = Vec3::sZero();
+		Quat turn = Quat::sIdentity();
+		switch (in->type)
+		{
+		case PHYSICS_JOLT_SHAPE_SPHERE:
+			if (!(in->radius > 0.f))
+				continue;
+			shape = new SphereShape(in->radius, material);
+			at = vec(in->a);
+			break;
+		case PHYSICS_JOLT_SHAPE_PILL:
+		{
+			Vec3 a = vec(in->a), b = vec(in->b), axis = b - a;
+			float length = axis.Length();
+			if (!(in->radius > 0.f))
+				continue;
+			if (length < 1.0e-4f)
+			{
+				shape = new SphereShape(in->radius, material);
+				at = 0.5f * (a + b);
+				break;
+			}
+			/* (Jolt's capsule stands along Y) */
+			shape = new CapsuleShape(0.5f * length, in->radius, material);
+			at = 0.5f * (a + b);
+			turn = Quat::sFromTo(Vec3::sAxisY(), axis / length);
+			break;
+		}
+		case PHYSICS_JOLT_SHAPE_BOX:
+		{
+			/* (Havok's box its half extents, its radius about them: Jolt's
+			its outside, rounded inside by the radius - the same solid) */
+			Vec3 half = vec(in->half) + Vec3::sReplicate(in->radius);
+			float least = half.ReduceMin();
+			if (!(least > 0.f))
+				continue;
+			float rounding = in->radius > 0.f ? in->radius : std::min(cDefaultConvexRadius, 0.5f * least);
+			shape = new BoxShape(half, std::min(rounding, 0.5f * least), material);
+			at = vec(in->centre);
+			turn = quat(in->rotation);
+			break;
+		}
+		case PHYSICS_JOLT_SHAPE_HULL:
+		{
+			if (in->point_count < 4)
+				continue;
+			Array<Vec3> points;
+			for (int k = 0; k < in->point_count; k++)
+				points.push_back(vec(in->points + 3 * k));
+			/* (the points are the hull's outside; Havok's radius, when there is
+			one, already put out from them by the caller) */
+			ConvexHullShapeSettings settings(points, in->radius > 0.f ? in->radius : 0.02f, material);
+			Shape::ShapeResult result = settings.Create();
+			if (result.HasError())
+			{
+				trace("prop hull: %s", result.GetError().c_str());
+				continue;
+			}
+			shape = result.Get();
+			break;
+		}
+		default:
+			continue;
+		}
+		props.shapes++;
+		if (desc->shape_count == 1)
+		{
+			single = shape;
+			single_at = at;
+			single_turn = turn;
+		}
+		else
+			compound.AddShape(at, turn, shape);
+	}
+	RefConst<Shape> whole;
+	if (single)
+	{
+		if (single_at.IsNearZero(1.0e-12f) && single_turn.IsClose(Quat::sIdentity()))
+			whole = single;
+		else
+			whole = new RotatedTranslatedShape(single_at, single_turn, single);
+	}
+	else
+	{
+		if (compound.mSubShapes.empty())
+			return -1;
+		Shape::ShapeResult result = compound.Create();
+		if (result.HasError())
+		{
+			trace("prop compound: %s", result.GetError().c_str());
+			return -1;
+		}
+		whole = result.Get();
+	}
+	/* (Halo 2's centre of mass) */
+	OffsetCenterOfMassShapeSettings offset(vec(desc->centre) - whole->GetCenterOfMass(), whole);
+	Shape::ShapeResult shape = offset.Create();
+	if (shape.HasError())
+	{
+		trace("prop centre: %s", shape.GetError().c_str());
+		return -1;
+	}
+	BodyCreationSettings body(shape.Get(), RVec3(vec(desc->position)), quat(desc->rotation), EMotionType::Dynamic, layers::MOVING);
+	/* (the body's own: what a contact the listener does not see takes) */
+	body.mFriction = desc->shapes[0].friction;
+	body.mRestitution = desc->shapes[0].restitution;
+	body.mLinearDamping = desc->linear_damping;
+	body.mAngularDamping = desc->angular_damping;
+	body.mMotionQuality = EMotionQuality::LinearCast;
+	body.mEnhancedInternalEdgeRemoval = true;
+	body.mUserData = PROP_BODY;
+	body.mOverrideMassProperties = EOverrideMassProperties::MassAndInertiaProvided;
+	body.mMassPropertiesOverride.mMass = desc->mass;
+	{
+		float const *i = desc->inertia;
+		Mat44 inertia = Mat44::sIdentity();
+
+		inertia.SetColumn3(0, Vec3(i[0], i[3], i[6]));
+		inertia.SetColumn3(1, Vec3(i[1], i[4], i[7]));
+		inertia.SetColumn3(2, Vec3(i[2], i[5], i[8]));
+		/* (no tensor in the tag: the shapes' own at Halo 2's mass) */
+		if (!(i[0] > 0.f && i[4] > 0.f && i[8] > 0.f))
+		{
+			MassProperties own = shape.Get()->GetMassProperties();
+			own.ScaleToMass(desc->mass);
+			inertia = own.mInertia;
+		}
+		body.mMassPropertiesOverride.mInertia = inertia;
+	}
+	BodyID id = the_world->system.GetBodyInterfaceNoLock().CreateAndAddBody(body, EActivation::DontActivate);
+	if (id.IsInvalid())
+	{
+		trace("no prop body (%d of at most %d)", (int)the_world->system.GetNumBodies(), (int)the_world->system.GetMaxBodies());
+		return -1;
+	}
+	props.bodies++;
+	return keep(id, true);
+}
+
+void physics_jolt_prop_material(float friction, float restitution)
+{
+	props.level_friction = friction;
+	props.level_restitution = restitution;
 }
 
 void physics_jolt_hull_material(float friction, float restitution)
