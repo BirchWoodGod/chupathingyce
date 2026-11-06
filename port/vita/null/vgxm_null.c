@@ -391,6 +391,9 @@ static long memory_os_free_kb(int user)
 
 static unsigned long memory_target_headroom(void);
 
+/* (vgxm_geometry_block_alloc's slots: vgxm_memory.h memory_geometry_get) */
+static struct block geometry_blocks[4];
+
 #include "vgxm_memory.h"
 
 /* (debug) HALO_CDRAM_HIDDEN_MB=<n>: n MB of CDRAM held that the model does
@@ -1773,6 +1776,21 @@ unsigned long vgxm_visibility_count(int buffer, unsigned long slot)
 void vgxm_wait_gpu_idle(void)
 {
 	/* (no GPU: the draws were done when they were made) */
+}
+
+/* (as vita_gxm.c's: a Halo 2 world's geometry apart from its tag cache, in
+the CDRAM the model counts: geometry_blocks, before vgxm_memory.h) */
+static void *memory_geometry_get(unsigned long size, int *slot);
+static void memory_geometry_put(int slot);
+
+void *vgxm_geometry_block_alloc(unsigned long size, int *slot)
+{
+	return memory_geometry_get(size, slot);
+}
+
+void vgxm_geometry_block_free(int slot)
+{
+	memory_geometry_put(slot);
 }
 
 /* (as vita_gxm.c's: the movies' frames in memory of the renderer's own,

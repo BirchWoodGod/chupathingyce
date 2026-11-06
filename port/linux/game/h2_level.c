@@ -2799,6 +2799,7 @@ pixels and describe_check checks its description against them. */
 H2_ALIGN static unsigned long derived_heavy_bytes(void);
 H2_ALIGN static boolean derived_heavy_kept(void);
 static boolean bitmap_made_tight_name(char const *path);
+static boolean tight_level(struct build const *build);
 
 /* a source image as image_pixels gives it - its top image's width, height
 and format, its entry's inflated bytes - from its tag and textures.dat's
@@ -2865,7 +2866,7 @@ H2_ALIGN static boolean describe_ok(struct build *build, char const *path, unsig
 		return FALSE;
 	}
 	/* (the Vita's tightened size, where the bitmap pass would tighten it) */
-	if (build->multiplayer && h2_caps_tier() == _h2_caps_tier_vita)
+	if (tight_level(build))
 		bitmap_tighten_size(format, type, path, &width, &height, &mipmaps, &size);
 	return size >= 4096 && (!maximum || size <= (unsigned long)atol(maximum) * 1024UL);
 }
@@ -3157,6 +3158,8 @@ H2_ALIGN static unsigned long h2_level_texture_limit(struct build const *build)
 	(void)build;
 	if (limit_text && atol(limit_text) > 0)
 		return (unsigned long)atol(limit_text);
+	if (h2_caps_tier() == _h2_caps_tier_vita && !h2_texture_sidecar_enabled() && !getenv("HALO_H2_VITA_256"))
+		return H2_TEXTURE_SIDECAR_DEFAULT_MAXIMUM;
 	return 256;
 }
 
@@ -5365,7 +5368,8 @@ H2_ALIGN static long bump_bitmap_make(struct build *build, long tag)
 	same, with or without the sidecar - its pixels the Halo 2 bump map's,
 	full size, as the PC tier's sidecar gives them (h2_texture_sidecar.c);
 	HALO_H2_BUMP_IN_FILE: P8 in the file at its size limit, as before) */
-	if ((build->multiplayer || build->bump_placeholder_models) && h2_cache_is_mcc(build->cache) && !getenv("HALO_H2_BUMP_IN_FILE"))
+	if ((build->multiplayer || build->bump_placeholder_models) && h2_cache_is_mcc(build->cache) && !getenv("HALO_H2_BUMP_IN_FILE") &&
+		h2_texture_sidecar_enabled())
 	{
 		unsigned char *flat;
 		char placeholder[256];
@@ -8419,7 +8423,7 @@ plasma_done:;
 						of the engine's multiplayer cache has no room - HALO_H2_BUMP) */
 						long bump_constant = detail_blend ? 3 : 0;
 
-						s->bump_bitmap = getenv("HALO_H2_BUMP") || (!build->multiplayer && !getenv("HALO_H2_NO_BUMP")) ?
+						s->bump_bitmap = getenv("HALO_H2_BUMP") || ((!build->multiplayer || !h2_texture_sidecar_enabled()) && !getenv("HALO_H2_NO_BUMP")) ?
 							bitmap_for(build, b) : NONE;
 						s->bump_scale = bump_constant < scale_count ? scales[bump_constant][0] : 1.0f;
 						if (s->bump_bitmap != NONE)
@@ -8835,6 +8839,62 @@ H2_ALIGN static unsigned long morton(unsigned long x, unsigned long y)
 	for (i = 0; i < 16; i++)
 		r |= ((x >> i) & 1) << (2 * i) | ((y >> i) & 1) << (2 * i + 1);
 	return r;
+}
+
+/* (bitmap_pixels) one level of w x h texels of bpp bytes, power-of-two
+sides, from rows to the Xbox's swizzle (Morton order in squares of the
+shorter side, the squares one after another), where it lies: each cycle of
+the permutation followed once, a bit a texel marking those placed. With a
+second whole copy, a 2048x2048 32-bit sky dome asked a derive worker for
+16 MB more, and when that was refused the rows were taken for the swizzle -
+Zanzibar's sky drawn in scrambled 64x64 squares on the Vita. FALSE: no room
+for the marks (w * h / 8 bytes) */
+H2_ALIGN static unsigned long swizzle_index(unsigned long x, unsigned long y, unsigned long w, unsigned long m)
+{
+	return (x / m + (y / m) * (w / m)) * m * m + morton(x % m, y % m);
+}
+
+H2_ALIGN static boolean swizzle_in_place(unsigned char *pixels, unsigned long w, unsigned long h, unsigned long bpp)
+{
+	unsigned long n = w * h, m = w < h ? w : h, start, shift = 0;
+	unsigned char *placed, held[16], moving[16];
+
+	if (n <= 1)
+		return TRUE;
+	if (bpp > sizeof(held) || (w & (w - 1)) || (h & (h - 1)))
+		return FALSE;
+	while ((1UL << shift) < w)
+		shift++;
+	placed = calloc((n + 7) / 8, 1);
+	if (!placed)
+		return FALSE;
+	for (start = 0; start < n; start++)
+	{
+		unsigned long at = start;
+
+		if (placed[start >> 3] & (1 << (start & 7)))
+			continue;
+		/* (the texel at row-major start goes to its swizzled place, the one
+		there to its own, until the cycle comes back to start) */
+		memcpy(moving, pixels + bpp * start, bpp);
+		for (;;)
+		{
+			unsigned long to = swizzle_index(at & (w - 1), at >> shift, w, m);
+
+			placed[at >> 3] |= (unsigned char)(1 << (at & 7));
+			if (to == start)
+			{
+				memcpy(pixels + bpp * to, moving, bpp);
+				break;
+			}
+			memcpy(held, pixels + bpp * to, bpp);
+			memcpy(pixels + bpp * to, moving, bpp);
+			memcpy(moving, held, bpp);
+			at = to;
+		}
+	}
+	free(placed);
+	return TRUE;
 }
 
 /* the neutral patch (a lit grey, for what has no lightmap) */
@@ -11615,6 +11675,30 @@ H2_ALIGN static unsigned long world_reserve_measure(struct build *build, unsigne
 	return world_room_align(total + total / 64 + 0x4000);
 }
 
+/* (a level whose tags, BSP and whole room are more than the tag cache
+holds - Old Mombasa's and Cairo Station's at Halo 2's full model detail):
+the room of the BSP's tables and collision alone; its materials' vertices
+and triangles - GPU data, nothing in the tags points at them, the world's
+runs alone - are read into a block apart from the tag cache at load, in
+video memory (h2_world_load.inc world_room_carve: the room left short of
+them). HALO_H2_WORLD_APART=0: never (the level not made, as before); =2:
+always (a test) */
+H2_ALIGN static int world_apart_setting(void)
+{
+	static int setting = -1;
+
+	if (setting < 0)
+		setting = getenv("HALO_H2_WORLD_APART") ? atoi(getenv("HALO_H2_WORLD_APART")) : 1;
+	return setting;
+}
+
+H2_ALIGN static unsigned long world_tables_reserve_measure(unsigned long bsp_bytes)
+{
+	unsigned long total = world_room_align(bsp_bytes + 16 + 0x400);
+
+	return world_room_align(total + total / 64 + 0x4000);
+}
+
 H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct tag_ids const *ids)
 {
 	struct h2_cache *cache = build->cache;
@@ -14106,9 +14190,10 @@ H2_ALIGN static void model_finish(struct model_made *model)
 }
 
 /* the detail a scenery's render model is made at (Halo 2's L1 lowest to L6
-highest): the PC tier's L6; the Vita tier's L4 (its scenery models a third
-to a half the size - their tags are most of a campaign level's tag cache:
-Space Station 11 MB of 27.6), HALO_H2_MODEL_LOD=1..6 either way */
+highest): L6 on both tiers - Halo 2's own finest, the Vita's too since
+feat/h2-vita-full-model-detail (it had L4, its containers and crates a
+third to a half the triangles: an accuracy cut testers saw);
+HALO_H2_MODEL_LOD=1..6, a test's */
 H2_ALIGN static long model_lod(void)
 {
 	static long lod = 0;
@@ -14117,7 +14202,7 @@ H2_ALIGN static long model_lod(void)
 	{
 		char const *setting = getenv("HALO_H2_MODEL_LOD");
 
-		lod = setting ? atol(setting) : h2_caps_tier() == _h2_caps_tier_vita ? 4 : 6;
+		lod = setting ? atol(setting) : 6;
 		if (lod < 1 || lod > 6)
 			lod = 6;
 	}
@@ -17785,6 +17870,19 @@ static long build_surfaces(struct build const *build)
 	return total;
 }
 
+/* (perf/h2-vita-textures-full) whether its masks are made half size: no
+more - a level is made in memory at load, its masks made again from the
+map as drawn (no 64 MB level file to fit), and the Vita draws them at
+Halo 2's size. HALO_H2_VITA_TIGHT=1: as before (a test) */
+static boolean tight_level(struct build const *build)
+{
+	static int tight = -1;
+
+	if (tight < 0)
+		tight = getenv("HALO_H2_VITA_TIGHT") && atoi(getenv("HALO_H2_VITA_TIGHT")) != 0;
+	return tight && build->multiplayer && build_surfaces(build) >= TIGHT_LEVEL_SURFACES && h2_caps_tier() == _h2_caps_tier_vita;
+}
+
 static boolean bitmap_made_tight_name(char const *path)
 {
 	static char const *const kinds[] = { " specular", " multipurpose", " multichannel", " glow", " plasma", " illum",
@@ -19376,24 +19474,16 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 		{
 			unsigned long bpp = b->format == 10 || b->format == 11 ? 4 : b->format == 3 || b->format == 6 ||
 				b->format == 8 || b->format == 9 ? 2 : 1;
-			unsigned long w = b->width, h = b->height, x, y;
-			unsigned char *swizzled = (w & (w - 1)) || (h & (h - 1)) || got < w * h * bpp ? NULL : malloc(w * h * bpp);
+			unsigned long w = b->width, h = b->height;
 
-			if (swizzled)
+			/* (swizzled where it lies: swizzle_in_place) */
+			if (!(w & (w - 1)) && !(h & (h - 1)) && got >= w * h * bpp)
 			{
-				unsigned long m = w < h ? w : h;
-
-				for (y = 0; y < h; y++)
+				if (!swizzle_in_place(p, w, h, bpp))
 				{
-					for (x = 0; x < w; x++)
-					{
-						unsigned long index = (x / m + (y / m) * (w / m)) * m * m + morton(x % m, y % m);
-
-						memcpy(swizzled + bpp * index, p + bpp * (y * w + x), bpp);
-					}
+					window_free(p, 0);
+					return FALSE;
 				}
-				window_free(p, 0);
-				p = swizzled;
 				got = w * h * bpp;
 			}
 		}
@@ -19478,7 +19568,7 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 			boolean dxt = b->format >= 14 && b->format <= 16;
 			unsigned long bpp = b->format == 10 || b->format == 11 ? 4 : b->format == 3 || b->format == 6 ||
 				b->format == 8 || b->format == 9 ? 2 : 1;
-			unsigned char *out = dxt ? NULL : malloc(got);
+			boolean swizzle_failed = FALSE;
 
 			for (;;)
 			{
@@ -19487,16 +19577,11 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 
 				if (at + bytes > got || (!dxt && ((lw & (lw - 1)) || (lh & (lh - 1)))))
 					break;
-				if (out)
+				/* (each level swizzled where it lies: swizzle_in_place) */
+				if (!dxt && !swizzle_in_place(p + at, lw, lh, bpp))
 				{
-					unsigned long m = lw < lh ? lw : lh, x, y;
-
-					for (y = 0; y < lh; y++)
-					{
-						for (x = 0; x < lw; x++)
-							memcpy(out + at + bpp * ((x / m + (y / m) * (lw / m)) * m * m + morton(x % m, y % m)),
-								p + at + bpp * (y * lw + x), bpp);
-					}
+					swizzle_failed = TRUE;
+					break;
 				}
 				at += bytes;
 				levels++;
@@ -19505,20 +19590,16 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 				lw = lw > 1 ? lw / 2 : 1;
 				lh = lh > 1 ? lh / 2 : 1;
 			}
-			if (!dxt && !out)
-				levels = 0;
+			if (swizzle_failed)
+			{
+				window_free(p, 0);
+				return FALSE;
+			}
 			if (levels > 0)
 			{
-				if (out)
-				{
-					window_free(p, 0);
-					p = out;
-				}
 				got = at;
 				b->mipmaps = (unsigned short)(levels - 1);
 			}
-			else
-				free(out);
 		}
 	}
 	/* (a detail map: both doubled as they are - Halo 2's pass is
@@ -21124,7 +21205,7 @@ H2_ALIGN static boolean level_make(
 	struct region tags = { { 0 }, XBOX_TAG_CACHE_ADDRESS };
 	struct region bsp = { { 0 }, 0 };
 	unsigned long kit_data_offset, bsp_file_offset, tag_file_offset;
-	unsigned long bsp_collision_reserve = 0, bsp_room_biggest = 0;   /* (the biggest BSP with the room its world read from the map takes) */
+	unsigned long bsp_collision_reserve = 0, bsp_room_biggest = 0, world_tables_bytes = 0;   /* (the biggest BSP with the room its world read from the map takes) */
 	/* (HALO_H2_KIT_AT_LOAD: where the kit's tags lie, and their record's) */
 	unsigned long kit_tags_offset = 0, kit_record[8] = { 0 };
 	boolean kit_record_made = FALSE;
@@ -21561,8 +21642,7 @@ H2_ALIGN static boolean level_make(
 		recipe - describe_ok promised the bitmap pass would) */
 		if (b->described)
 		{
-			boolean tighten = build->multiplayer && build_surfaces(build) >= TIGHT_LEVEL_SURFACES &&
-				h2_caps_tier() == _h2_caps_tier_vita;
+			boolean tighten = tight_level(build);
 			unsigned long flags = (build->multiplayer ? DERIVED_MULTIPLAYER : 0) | (tighten ? DERIVED_TIGHTEN : 0);
 			struct derived_recipe recipe;
 			unsigned long offset = 0;
@@ -21616,8 +21696,7 @@ H2_ALIGN static boolean level_make(
 				free(b->sidecar_pixels);
 				b->sidecar_pixels = NULL;
 			}
-			boolean tighten = build->multiplayer && build_surfaces(build) >= TIGHT_LEVEL_SURFACES &&
-				h2_caps_tier() == _h2_caps_tier_vita;
+			boolean tighten = tight_level(build);
 
 			if (tighten)
 				bitmap_made_tighten(b);
@@ -25016,6 +25095,7 @@ for their entries) */
 					long m;
 
 					build->world_reserve = world_reserve_measure(build, full.b.size);
+					world_tables_bytes = full.b.size;
 					for (m = 0; m < build->ce_material_count; m++)
 						vertices += world_material_room(build->materials[m].vertex_count, build->materials[m].triangle_count);
 					platform_log("h2 level: %s: the BSP a stub; its room %lu KB = the whole BSP %lu KB + %ld materials' %lu KB and a little",
@@ -25056,12 +25136,33 @@ for their entries) */
 			}
 			while (written && (bsp.b.size & 0xFFF))
 				bytes_grow(&bsp.b, 1), bsp.b.data[bsp.b.size - 1] = 0;
-			if (written && tags.b.size + bsp.b.size + build->world_reserve > XBOX_TAG_CACHE_SIZE)
+			/* (the tags, the room of those made at load - h2_load_tags.h - the
+			structure BSP and its world's room after them: what the level's
+			load asks of the tag cache, its header's 0x730) */
+			unsigned long before_bsp = bsp.link - tags.link;
+
+			if (written && world_from_map() && build->world_reserve && world_apart_setting() &&
+				(world_apart_setting() == 2 || before_bsp + bsp.b.size + build->world_reserve > XBOX_TAG_CACHE_SIZE))
+			{
+				unsigned long tables = world_tables_reserve_measure(world_tables_bytes);
+
+				if (tables < build->world_reserve)
+				{
+					platform_log("h2 level: %s: its world's geometry apart from the tag cache (%lu KB of tags, %lu KB of BSP and %lu KB "
+						"of room are more than its %lu KB): %lu KB of room for its tables and collision, %lu KB of vertices and "
+						"triangles read into video memory at load", b ? b->name : "bsp", before_bsp / 1024, bsp.b.size / 1024,
+						build->world_reserve / 1024, (unsigned long)XBOX_TAG_CACHE_SIZE / 1024, tables / 1024,
+						(build->world_reserve - tables) / 1024);
+					build->world_reserve = tables;
+				}
+			}
+			if (written && before_bsp + bsp.b.size + build->world_reserve > XBOX_TAG_CACHE_SIZE)
 			{
 				char text[H2_LEVEL_WHY_SIZE];
 
-				snprintf(text, sizeof(text), "the level is too big for the tag cache (%lu KB of tags and %lu KB of BSP, %lu KB room)",
-					tags.b.size / 1024, bsp.b.size / 1024, (unsigned long)XBOX_TAG_CACHE_SIZE / 1024);
+				snprintf(text, sizeof(text), "the level is too big for the tag cache (%lu KB of tags, %lu KB of BSP and %lu KB of its "
+					"world's room, %lu KB room)", before_bsp / 1024, bsp.b.size / 1024, build->world_reserve / 1024,
+					(unsigned long)XBOX_TAG_CACHE_SIZE / 1024);
 				build_fail(build, text);
 				written = FALSE;
 			}

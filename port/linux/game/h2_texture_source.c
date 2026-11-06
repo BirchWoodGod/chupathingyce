@@ -46,6 +46,11 @@ int halo_game_thread_index(void);
 boolean h2_level_derived_pixels(struct h2_cache *cache, unsigned char const *params, unsigned long bytes, int tail,
 	unsigned char **pixels, unsigned long *size);
 unsigned long long vita_host_time_us(void);
+/* (platform.h) the memory a read is about to write marked written - as
+xbox_files.c's reads do - so that a texture decoded from those addresses
+before is decoded again (vita_memory_watch.c: the Vita has no page
+protection; the host says so before it writes) */
+void memory_watch_prepare_write(void *address, unsigned long size);
 
 enum
 {
@@ -804,6 +809,7 @@ static unsigned char *derived_make(struct dat_entry const *e, struct h2_cache *c
 
 	if (!cache)
 		return NULL;
+	h2_derive_heap_make_begin();
 	/* (a record with no sum - a direct level made without its checks,
 	h2_level.c's direct_unverified - is taken by its size alone) */
 	if (!h2_level_derived_pixels(cache, h2_texture_source.params + e->reference, e->bytes, 0, &pixels, &size) ||
@@ -821,6 +827,16 @@ static unsigned char *derived_make(struct dat_entry const *e, struct h2_cache *c
 	if (pixels && getenv("HALO_H2_DERIVED_DEBUG"))
 		platform_log("h2 textures: derived %s made on thread %d (the game's %d) in %lu us", derived_path(e), halo_thread_index(),
 			halo_game_thread_index(), (unsigned long)*us);
+	/* (HALO_H2_DERIVED_MEMORY_LOG=2: each make's memory - its largest
+	allocation, the arena's most in use while it ran) */
+	if (getenv("HALO_H2_DERIVED_MEMORY_LOG") && atoi(getenv("HALO_H2_DERIVED_MEMORY_LOG")) >= 2)
+	{
+		unsigned long largest = 0, peak = 0;
+
+		h2_derive_heap_make_figures(&largest, &peak);
+		platform_log("h2 textures: derived %s %s: %lu KB, its largest allocation %lu KB, the arena %lu KB in use at most, %lu us",
+			derived_path(e), pixels ? "made" : "NOT made", e->kept / 1024, largest / 1024, peak / 1024, (unsigned long)*us);
+	}
 	return pixels;
 }
 
@@ -1206,6 +1222,7 @@ static void *worker_main(void *argument)
 						memset((unsigned char *)p.buffer + n, 0, (unsigned long)p.size - n);
 					free(small);
 					h2_texture_source.tails_made++;
+					memory_watch_prepare_write(p.buffer, (unsigned long)p.size);
 					if (p.request)
 						cache_file_request_finish(p.request, TRUE);
 					if (p.done)
@@ -1279,6 +1296,9 @@ static void *worker_main(void *argument)
 			if (made && !kept)
 				free(made);
 		}
+		/* (written now: marked again, after the decoder may have looked) */
+		if (p.buffer && p.size > 0)
+			memory_watch_prepare_write(p.buffer, (unsigned long)p.size);
 		if (p.request)
 			cache_file_request_finish(p.request, ok);
 		if (p.done)
@@ -1380,6 +1400,8 @@ int h2_texture_source_read(long tag_index, long offset, long size, void *buffer)
 	int ok = FALSE;
 	unsigned long long started = vita_host_time_us();
 
+	if (size > 0)
+		memory_watch_prepare_write(buffer, (unsigned long)size);
 	pthread_mutex_lock(source_lock());
 	struct dat_entry const *e = h2_texture_source.count && size > 0 ? entry_at((unsigned long)offset) : NULL;
 

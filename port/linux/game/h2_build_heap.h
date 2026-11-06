@@ -105,6 +105,11 @@ the allocation tried once more */
 void h2_build_heap_pressure_add(void (*release)(void));
 void h2_build_heap_pressure_remove(void (*release)(void));
 
+/* (debug) the calling thread's make in the derive arena: begun, and its
+largest allocation and the arena's bytes in use at most while it ran */
+void h2_derive_heap_make_begin(void);
+void h2_derive_heap_make_figures(unsigned long *largest, unsigned long *peak);
+
 /* (piece J) the derive arena: a second heap of the same kind for the
 derived bitmaps' worker threads (h2_texture_source.c) - reserved at a
 level's load (reserve_mb, in blocks of block_mb, at most room_mb), the

@@ -331,6 +331,93 @@ void halo_large_tag_cache_release(void *address)
 	large_tag_cache_bytes = 0;
 }
 
+/* A Halo 2 world's vertices and triangles apart from its tag cache (a
+level whose tags, structure BSP and whole world room are more than the
+tag cache holds: h2_world_load.inc world_room_carve). The GPU reads them
+where they are (d3d8_gxm.c memory_is_static asks halo_world_geometry_holds):
+on the Vita and its harness video memory first, the renderer's CDRAM
+bookkeeping counting it (vgxm_geometry_block_alloc), else user RAM mapped
+for the GPU, cached, as the large tag cache; elsewhere memory mapped of its
+own. One at a time (a BSP switch gives the last back first). */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+void *vgxm_geometry_block_alloc(unsigned long size, int *slot);
+void vgxm_geometry_block_free(int slot);
+#endif
+static struct
+{
+	unsigned char *base;
+	unsigned long bytes;
+	int slot, uid;
+	const char *kind;
+} world_geometry = { NULL, 0, -1, -1, NULL };
+
+unsigned char *halo_world_geometry_acquire(unsigned long bytes)
+{
+	void *result = NULL;
+	static int memory = -1;
+
+	if (world_geometry.base || !bytes)
+		return NULL;
+	/* (HALO_H2_WORLD_APART_MEMORY=user: user RAM first, a test) */
+	if (memory < 0)
+		memory = getenv("HALO_H2_WORLD_APART_MEMORY") && !strcmp(getenv("HALO_H2_WORLD_APART_MEMORY"), "user");
+	bytes = (bytes + 0xFFFFUL) & ~0xFFFFUL;
+	world_geometry.slot = world_geometry.uid = -1;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	if (!memory)
+	{
+		result = vgxm_geometry_block_alloc(bytes, &world_geometry.slot);
+		world_geometry.kind = "video memory (CDRAM)";
+	}
+#endif
+	if (!result)
+	{
+#ifdef HALO_VITA
+		result = vgxm_mapped_block_alloc("halo_h2_world_geometry", bytes, &world_geometry.uid);
+#else
+		result = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+		if (result == MAP_FAILED)
+			result = NULL;
+#endif
+		world_geometry.kind = "user RAM";
+	}
+	if (!result)
+	{
+		platform_log("memory: no room for a world's %lu KB of geometry (video memory nor user RAM)", bytes / 1024);
+		return NULL;
+	}
+	world_geometry.base = result;
+	world_geometry.bytes = bytes;
+	platform_log("memory: a world's geometry, %lu KB, in %s at %p", bytes / 1024, world_geometry.kind, result);
+	return world_geometry.base;
+}
+
+void halo_world_geometry_release(void *address)
+{
+	if (!address || address != world_geometry.base)
+		return;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	if (world_geometry.slot >= 0)
+		vgxm_geometry_block_free(world_geometry.slot);
+	else
+#endif
+#ifdef HALO_VITA
+		vgxm_mapped_block_free(world_geometry.base, world_geometry.uid);
+#else
+		munmap(world_geometry.base, world_geometry.bytes);
+#endif
+	world_geometry.base = NULL;
+	world_geometry.bytes = 0;
+	world_geometry.slot = world_geometry.uid = -1;
+}
+
+/* whether [address, address + size) lies in it */
+int halo_world_geometry_holds(const void *address, unsigned long size)
+{
+	return world_geometry.base && (const unsigned char *)address >= world_geometry.base &&
+		(const unsigned char *)address + size <= world_geometry.base + world_geometry.bytes;
+}
+
 /* Memory blocks of their own (user memory: neither the C heap, a fixed
 48 MB on the Vita that the system's libraries share, nor the window, whose
 room below the game's blocks the map's Direct3D buffers need) for a Custom
