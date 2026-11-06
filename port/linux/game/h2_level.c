@@ -455,6 +455,7 @@ struct bitmap
 	boolean described;          /* (a direct level made without its checks) its size alone: no pixels, made at load */
 	unsigned long sidecar_size;
 	unsigned short sidecar_width, sidecar_height, sidecar_mipmaps;
+	unsigned char sidecar_bump_image;   /* (a placeholder bump map) the image of it (an image copy's: shader_image_variants) */
 	long sidecar_bump_plus1;    /* (a placeholder bump map) the Halo 2 bump map whose pixels the PC
 	                            tier's sidecar holds for it, + 1; 0 none */
 	float sidecar_bump_scale;
@@ -472,6 +473,7 @@ struct bitmap
 	none: HALO_H2_DERIVED_AT_LOAD=1 leaves it out of the level, made again
 	from the map on demand at load (derived_make, h2_texture_source.h) */
 	long recipe_shader_plus1;
+	unsigned char recipe_shader_image;  /* (its shader's image: shader_image_variants' remake, build->variant_image) */
 	/* (made by another maker that is made again alone - alpha bump/base,
 	a model's specular mask, a character's multipurpose: derived_recipe;
 	kind_plus1 0 none) */
@@ -2678,6 +2680,7 @@ H2_ALIGN static long bitmap_made_at(struct build *build, char const *path, unsig
 	b->pixels_size = size;
 	b->size = size;
 	b->recipe_shader_plus1 = build->making_shader_plus1;
+	b->recipe_shader_image = build->making_shader_plus1 ? build->variant_image : 0;
 	b->recipe = build->making;
 	b->derive_heavy = build->making_heavy;
 	build->making_heavy = FALSE;
@@ -5376,9 +5379,11 @@ H2_ALIGN static long bump_bitmap_make(struct build *build, long tag)
 		long made;
 		int texel;
 
+		long image = described_image(build, tag);
+
 		for (k = 0; k < build->bump_placeholder_count; k++)
 		{
-			if (build->bump_placeholder_tags[k] == tag)
+			if (build->bump_placeholder_tags[k] == tag && build->bitmaps[build->bump_placeholders[k]].sidecar_bump_image == image)
 				return build->bump_placeholders[k];
 		}
 		if (build->bump_placeholder_count >= 512 || (flat = malloc(4 * 4 * 4)) == NULL)
@@ -5391,10 +5396,13 @@ H2_ALIGN static long bump_bitmap_make(struct build *build, long tag)
 			flat[4 * texel + 3] = 255;
 		}
 		snprintf(placeholder, sizeof(placeholder), "h2\\bitmaps\\%s bump", tag_short_name(h2_cache_tag_name(build->cache, tag)));
+		if (image)
+			snprintf(placeholder + strlen(placeholder), sizeof(placeholder) - strlen(placeholder), " image %ld", image);
 		made = bitmap_made(build, placeholder, 4, 4, 11, 0, 0, flat, 4 * 4 * 4);
 		if (made == NONE)
 			return NONE;
 		build->bitmaps[made].usage = 5;
+		build->bitmaps[made].sidecar_bump_image = (unsigned char)image;
 		build->bitmaps[made].sidecar_bump_plus1 = tag + 1;
 		build->bitmaps[made].sidecar_bump_scale = 1.0f;
 		build->bump_placeholder_tags[build->bump_placeholder_count] = tag;
@@ -5501,7 +5509,21 @@ base map's alpha (a multipurpose map's red, A4R4G4B4, 128 a side, 32 KB) -
 not for one with a glow's multipurpose map */
 /* (a model shader's maps, shader_model_maps_make: its three-channel glow,
 bump map, cut-out base, specular mask) 1 if a specular mask was made */
+H2_ALIGN static int shader_specular_made_image(struct build *build, struct shader *s);
+
+/* (an image copy's - shader_image_variants' remake -: made from that image of its maps) */
 H2_ALIGN static int shader_specular_made(struct build *build, struct shader *s)
+{
+	unsigned char saved = build->variant_image;
+	int made;
+
+	build->variant_image = s->image;
+	made = shader_specular_made_image(build, s);
+	build->variant_image = saved;
+	return made;
+}
+
+H2_ALIGN static int shader_specular_made_image(struct build *build, struct shader *s)
 {
 	unsigned short w, h, format;
 	unsigned long size, side = 128, k;
@@ -5572,6 +5594,8 @@ H2_ALIGN static int shader_specular_made(struct build *build, struct shader *s)
 		return 0;
 	}
 	snprintf(path, sizeof(path), "h2\\bitmaps\\%s specular", tag_short_name(h2_cache_tag_name(build->cache, s->h2_tag)));
+	if (s->image)
+		snprintf(path + strlen(path), sizeof(path) - strlen(path), " image %d", (int)s->image);
 	/* (described: whether its mask is made follows from the base map's
 	description - h2_material_alpha_mask's formats and sizes -, and the change
 	colour's use from its own; the mask 128 a side A4R4G4B4. With the checks
@@ -5788,6 +5812,37 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 			made += shader_specular_made(build, s);
 			build->making = saved;
 		}
+	}
+	/* (and the model shaders' image copies, shader_image_variants: their
+	maps from their own image - the heretic Banshee's plates' masks) */
+	for (i = 0; i < build->shader_count; i++)
+	{
+		struct shader *s = &build->shaders[i];
+		struct derived_recipe saved = build->making;
+		long base;
+
+		if (!s->image || s->group != 'senv')
+			continue;
+		for (base = 0; base < build->model_count; base++)
+		{
+			for (p = 0; p < build->models[base].part_count && build->shaders[build->models[base].parts[p].shader].h2_tag != s->h2_tag; p++)
+				;
+			if (p < build->models[base].part_count)
+				break;
+		}
+		if (base == build->model_count)
+			continue;
+		memset(&build->making, 0, sizeof(build->making));
+		build->making.kind_plus1 = _derived_recipe_specular + 1;
+		build->making.args[0] = (unsigned long)s->h2_tag;
+		build->making.args[1] = s->in_bsp ? 1 : 0;
+		build->making.args[2] = s->image;
+		made += shader_specular_made(build, s);
+		build->making = saved;
+		if (getenv("HALO_H2_SHADER_IMAGE_LOG"))
+			platform_log("h2 level: %s: its masks %s, bump %s", s->path,
+				s->specular_multipurpose != NONE ? build->bitmaps[s->specular_multipurpose].path : "-",
+				s->bump_bitmap != NONE ? build->bitmaps[s->bump_bitmap].path : "-");
 	}
 	platform_log("h2 level: model reflection masks: %ld", made);
 }
@@ -6677,6 +6732,28 @@ H2_ALIGN static short shader_vehicle_fade_source(struct build *build, struct h2_
 }
 
 H2_ALIGN static short shader_index_made(struct build *build, long tag);
+
+/* a placed vehicle's model variant (its name, Halo 2's placement 0x34): its
+index + 1 in its model's variants (hlmt 0x50, 0x38 each), -1 none */
+H2_ALIGN static short vehicle_variant_number(struct h2_cache *cache, long vehicle, unsigned long name)
+{
+	struct h2_cache_tag t, h;
+	long hlmt, count, i;
+	unsigned long variants;
+
+	if (vehicle == NONE || !name || name == 0xFFFFFFFFUL || !h2_cache_tag_get(cache, vehicle, &t) ||
+		(hlmt = h2_cache_reference(cache, t.address + 0x34)) == NONE || !h2_cache_tag_get(cache, hlmt, &h) ||
+		!h2_cache_block(cache, h.address + 0x50, 0x38, &count, &variants))
+	{
+		return -1;
+	}
+	for (i = 0; i < count && i < 32; i++)
+	{
+		if (h2_cache_read32(cache, variants + 0x38 * i) == name)
+			return (short)(i + 1);
+	}
+	return -1;
+}
 H2_ALIGN static void hologram_twin(struct build *build, long tag, short base);
 
 /* a Halo 2 animation property's function (an overlay's data: its type at 0,
@@ -6753,6 +6830,13 @@ H2_ALIGN static void shader_image_variants(struct build *build, long tag, short 
 	unsigned char const *data = NULL;
 	char input[32] = "";
 	int image;
+	/* (its maps of several images - the Banshee's plate, bump, detail and
+	change colour, swapped together -, and an input its vehicle's object
+	function gives from the vehicle's model variant: function_data, the
+	model's variant count) */
+	int several = 0;
+	unsigned char const *function_data = NULL;
+	long function_size = 0, variant_count = 0;
 
 	if (getenv("HALO_H2_NO_SHADER_IMAGES") || !h2_cache_tag_get(build->cache, tag, &t) ||
 		!h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
@@ -6775,9 +6859,9 @@ H2_ALIGN static void shader_image_variants(struct build *build, long tag, short 
 			continue;
 		}
 		if (multi != NONE && multi != b)
-			return;
+			several = 1;
 		multi = b;
-		multi_images = count > 8 ? 8 : count;
+		multi_images = count > 8 ? 8 : count > multi_images ? count : multi_images;
 	}
 	/* (its animation by an input this engine gives an object: a device's
 	position or power, an object's random constant - the military decals',
@@ -6790,19 +6874,108 @@ H2_ALIGN static void shader_image_variants(struct build *build, long tag, short 
 		if (!o || !read32(o))
 			continue;
 		h2_cache_string(build->cache, read32(o), name, sizeof(name));
-		if (strcmp(name, "position") && strcmp(name, "power") && strcmp(name, "random_constant"))
-			continue;
+		/* (a vehicle's object function from its model variant: the
+		Banshee's change_to_heretic. Halo 2's "variant" input is the
+		object's variant index + 1 over its model's variant count, 0 with
+		none - halo2 draw_queue.c, key 0x700055d) */
+		if (strcmp(name, "position") && strcmp(name, "power") && strcmp(name, "random_constant") && !getenv("HALO_H2_NO_VARIANT_IMAGES"))
+		{
+			long v, q, count;
+			unsigned long functions;
+
+			for (v = 0; v < h2_cache_tag_count(build->cache) && !function_data; v++)
+			{
+				struct h2_cache_tag vt, model;
+				long hlmt;
+				unsigned long variants;
+
+				if (!h2_cache_tag_get(build->cache, v, &vt) || vt.group_tag != 'vehi' ||
+					!h2_cache_block(build->cache, vt.address + 0x64, 0x20, &count, &functions))
+					continue;
+				for (q = 0; q < count && !function_data; q++)
+				{
+					char export_name[32] = "", import[32] = "";
+
+					h2_cache_string(build->cache, h2_cache_read32(build->cache, functions + 0x20 * q + 8), export_name, sizeof(export_name));
+					h2_cache_string(build->cache, h2_cache_read32(build->cache, functions + 0x20 * q + 4), import, sizeof(import));
+					if (strcmp(export_name, name) || strcmp(import, "variant") ||
+						(hlmt = h2_cache_reference(build->cache, vt.address + 0x34)) == NONE || !h2_cache_tag_get(build->cache, hlmt, &model) ||
+						!h2_cache_block(build->cache, model.address + 0x50, 0x38, &variant_count, &variants) || variant_count < 1)
+						continue;
+					function_size = (long)h2_cache_read32(build->cache, functions + 0x20 * q + 0x14);
+					function_data = function_size >= 20 && function_size <= 1024 ?
+						h2_cache_at(build->cache, h2_cache_read32(build->cache, functions + 0x20 * q + 0x18), (unsigned long)function_size) : NULL;
+					if (function_data && image_function_value(function_data, function_size, 0.0f) < 0.0f && function_data[0] > 5)
+						function_data = NULL;
+				}
+			}
+			if (!function_data)
+				continue;
+		}
 		size = (long)read32(o + 0xC);
 		data = size >= 20 && size <= 1024 ? h2_cache_at(build->cache, read32(o + 0x10), (unsigned long)size) : NULL;
 		if (data && image_function_value(data, size, 0.0f) < 0.0f && data[0] > 5)
 			data = NULL;
 		if (data)
-			snprintf(input, sizeof(input), "%s", name);
+			snprintf(input, sizeof(input), "%s", function_data ? "variant" : name);
+		else
+			function_data = NULL;
 	}
 	if (getenv("HALO_H2_SHADER_IMAGE_LOG") && multi != NONE)
 		platform_log("h2 level: %s: a map of %ld images, %s", build->shaders[base].path, multi_images, data ? input : "no input this engine gives");
 	if (multi == NONE || !data)
 		return;
+	/* (by the model variant, or several maps: the shader made again with
+	that image of each of its maps - shader_index_made under
+	build->variant_image -, its spans in variant numbers, the object's
+	variant index + 1, 0 none) */
+	if (function_data || several)
+	{
+		for (image = 1; image < multi_images; image++)
+		{
+			float low = 1000.0f, high = -1.0f;
+			long number, steps = function_data ? variant_count : 1000;
+			short made;
+
+			for (number = 0; number <= steps; number++)
+			{
+				float x = function_data ? image_function_value(function_data, function_size, (float)number / (float)variant_count) :
+					(float)number / 1000.0f;
+				long picked = (long)(image_function_value(data, size, x) + 0.001f);
+
+				picked = picked < 0 ? 0 : picked > multi_images - 1 ? multi_images - 1 : picked;
+				if (picked == image)
+				{
+					float at = function_data ? (float)number : (float)number / 1000.0f;
+
+					low = at < low ? at : low;
+					high = at > high ? at : high;
+				}
+			}
+			if (high < low)
+				continue;
+			build->variant_image = (unsigned char)image;
+			made = shader_index_made(build, tag);
+			build->variant_image = 0;
+			if (made == NONE || made == base)
+				continue;
+			snprintf(build->shaders[made].path, sizeof(build->shaders[made].path), "%s image %d %s %.4f %.4f", build->shaders[base].path,
+				image, input, low, high);
+			platform_log("h2 level: %s: image %d of its maps (%s) drawn for its object's %s %.4f..%.4f", build->shaders[base].path, image,
+				h2_cache_tag_name(build->cache, multi), input, low, high);
+			if (getenv("HALO_H2_SHADER_IMAGE_LOG"))
+			{
+				struct shader const *m = &build->shaders[made];
+				long const maps[] = { m->bitmap, m->detail_bitmap[0], m->detail_bitmap[1], m->bump_bitmap, m->multipurpose_bitmap,
+					m->specular_multipurpose, m->illum_bitmap, m->cube_bitmap };
+				int q;
+
+				for (q = 0; q < (int)(sizeof(maps) / sizeof(maps[0])); q++)
+					platform_log("h2 level:   map %d: %s", q, maps[q] != NONE ? build->bitmaps[maps[q]].path : "-");
+			}
+		}
+		return;
+	}
 	for (image = 1; image < multi_images; image++)
 	{
 		struct shader *v;
@@ -7161,9 +7334,11 @@ H2_ALIGN static short shader_index_made(struct build *build, long tag)
 
 	if (tag == NONE)
 		return NONE;
+	/* (build->variant_image: the shader made again with that image of
+	each of its maps of several - shader_image_variants' remake) */
 	for (i = 0; i < build->shader_count; i++)
 	{
-		if (build->shaders[i].h2_tag == tag && !build->shaders[i].image)
+		if (build->shaders[i].h2_tag == tag && build->shaders[i].image == build->variant_image)
 			return (short)i;
 	}
 	if (build->shader_count >= (build->shader_room ? build->shader_room : MAXIMUM_SHADERS) ||
@@ -7174,6 +7349,7 @@ H2_ALIGN static short shader_index_made(struct build *build, long tag)
 	s = &build->shaders[build->shader_count];
 	memset(s, 0, sizeof(*s));
 	s->h2_tag = tag;
+	s->image = build->variant_image;
 	s->bitmap = NONE;
 	s->alpha_bitmap = NONE;
 	s->ripple_bitmap = s->reflection_bitmap = NONE;
@@ -8656,6 +8832,8 @@ plasma_done:;
 	{
 		short made = (short)(build->shader_count - 1);
 
+		if (build->variant_image)
+			return made;
 		shader_image_variants(build, tag, made);
 		hologram_twin(build, tag, made);
 		return made;
@@ -18068,15 +18246,23 @@ H2_ALIGN static boolean derived_make(struct h2_cache *cache, unsigned long flags
 		free(build);
 		return found;
 	}
+	/* (args[1]: the shader's image, shader_image_variants' remake) */
 	if (kind == _derived_recipe_shader)
+	{
+		build->variant_image = (unsigned char)recipe->args[1];
 		k = shader_index(build, (long)recipe->args[0]);
+		build->variant_image = 0;
+	}
 	else if (kind == _derived_recipe_alpha_bump)
 		k = alpha_bump_make(build, (long)recipe->args[0], (long)recipe->args[1]);
 	else if (kind == _derived_recipe_alpha_base)
 		k = alpha_base_make(build, (long)recipe->args[0], (long)recipe->args[1], (long)recipe->args[2]);
 	else if (kind == _derived_recipe_specular)
 	{
+		/* (args[2]: the shader's image) */
+		build->variant_image = (unsigned char)recipe->args[2];
 		k = shader_index(build, (long)recipe->args[0]);
+		build->variant_image = 0;
 		if (k != NONE)
 		{
 			build->shaders[k].in_bsp = recipe->args[1] != 0;
@@ -20172,13 +20358,22 @@ H2_ALIGN static void sidecar_bump(struct build *build, struct bitmap const *plac
 	unsigned char *p, *e;
 	unsigned long got, offset;
 
+	unsigned char saved_image = build->variant_image;
+
 	if (!build->sidecar && !build->sidecar_direct)
 		return;
-	for (k = 0; k < build->sidecar_bump_count && build->sidecar_bump_tags[k] != source; k++)
+	for (k = 0; k < build->sidecar_bump_count && (build->sidecar_bump_tags[k] != source ||
+		build->sidecar_bump_made[k].image != placeholder->sidecar_bump_image); k++)
 		;
 	if (k == build->sidecar_bump_count)
 	{
-		if (k >= 512 || !bitmap_describe(build, source, &full) || full.format != 11)
+		/* (an image copy's: that image of the bump map) */
+		boolean described;
+
+		build->variant_image = placeholder->sidecar_bump_image;
+		described = k < 512 && bitmap_describe(build, source, &full);
+		build->variant_image = saved_image;
+		if (!described || full.format != 11)
 			return;
 		full.usage = 5;
 		/* (a direct level's: made again by its description at full size) */
@@ -21657,6 +21852,7 @@ H2_ALIGN static boolean level_make(
 				memset(&recipe, 0, sizeof(recipe));
 				recipe.kind_plus1 = _derived_recipe_shader + 1;
 				recipe.args[0] = (unsigned long)(b->recipe_shader_plus1 - 1);
+				recipe.args[1] = b->recipe_shader_image;
 			}
 			recorded = derived_record(build, &dl, i, flags, &recipe, b->path, NULL, b->pixels_size, &offset);
 			if (recorded <= 0)
@@ -21719,6 +21915,7 @@ H2_ALIGN static boolean level_make(
 					memset(&recipe, 0, sizeof(recipe));
 					recipe.kind_plus1 = _derived_recipe_shader + 1;
 					recipe.args[0] = (unsigned long)(b->recipe_shader_plus1 - 1);
+					recipe.args[1] = b->recipe_shader_image;
 				}
 				recorded = derived_record(build, &dl, i, flags, &recipe, b->path, b->pixels, b->pixels_size, &offset);
 				if (recorded < 0)
@@ -23101,6 +23298,12 @@ H2_ALIGN static boolean level_make(
 					o = region_at(&tags, out + item_kinds[kind].ce_size * done_items++);
 					write16(o, (short)slot_of[stand_in_of[entry]]);
 					write16(o + 6, -1);
+					/* (a vehicle's model variant - 04a's heretic Banshees -:
+					its index + 1 in its model's variants, which its shaders'
+					maps of several images go by: shader_image_variants) */
+					if (item_kinds[kind].group == 'vehi' && !getenv("HALO_H2_NO_VARIANT_IMAGES"))
+						write16(o + 6, vehicle_variant_number(build->cache, h2_cache_reference(build->cache, h2_palette + 0x28 * entry),
+							read32(h + 0x34)));
 					memcpy(o + 8, h + 8, 24);
 					o[0x24] = 0xFF;
 					campaign_placement_write(o, h2_placement_bsps(h), (read32(h + 4) & H2_PLACEMENT_NOT_AUTOMATIC) != 0,
