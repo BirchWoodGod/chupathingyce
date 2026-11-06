@@ -2313,7 +2313,7 @@ static struct
 	h2_ai_command_scripts_run -: runs, scripts ended there, and ticks a due
 	thread was left unrun because its actor was not updated) */
 	boolean cs_in_actor;
-	/* (HALO_H2_ACTOR_ACTIVATION, default HALO_H2_CS_IN_ACTOR's: Halo 2's
+	/* (HALO_H2_ACTOR_ACTIVATION, default off: Halo 2's
 	actor activation - every actor of the loaded BSP updated, not this
 	engine's encounters out of the players' sight put to sleep) */
 	boolean actor_activation;
@@ -3647,7 +3647,8 @@ H2_ALIGN void h2_ai_map_loaded(
 	h2_scripts_set_bsp_switcher(bsp_switcher, bsp_current);
 	rt.loaded = rt.squad_count > 0;
 	rt.cs_in_actor = getenv("HALO_H2_CS_IN_ACTOR") && atoi(getenv("HALO_H2_CS_IN_ACTOR")) != 0;
-	rt.actor_activation = getenv("HALO_H2_ACTOR_ACTIVATION") ? atoi(getenv("HALO_H2_ACTOR_ACTIVATION")) != 0 : rt.cs_in_actor;
+	/* (default off: see h2_ai_actors_activation_by_location's stand-in) */
+	rt.actor_activation = getenv("HALO_H2_ACTOR_ACTIVATION") && atoi(getenv("HALO_H2_ACTOR_ACTIVATION")) != 0;
 	if (rt.loaded && rt.actor_activation)
 		platform_log("h2 ai: %s: Halo 2's actor activation: every actor of the loaded BSP is updated, none put to sleep out of the players' sight (HALO_H2_ACTOR_ACTIVATION)", map_name);
 	rt.cs_actor_runs = rt.cs_actor_ends = rt.cs_unrun_ticks = rt.cs_rest_runs = rt.cs_actor_aborts = 0;
@@ -5404,6 +5405,20 @@ static boolean actor_in_loaded_bsp(long actor_index, struct actor_datum const *a
 {
 	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index), object;
 
+	/* (FLAGGED STAND-IN: a unit on its own feet that no leaf of the loaded BSP
+	holds sleeps whatever its BSP. The levels' scripts place squads at starting
+	locations in another BSP's ground - 03a's e1_cov_inf0 and e1_cov_inf2 while
+	BSP 1 is loaded, at -581 -620 0 -: Halo 2 updates them (+0x3e is the loaded
+	BSP) and they stand there; this engine's physics drops a unit with no
+	cluster through the world (8 m, autoplay with HALO_H2_ACTOR_ACTIVATION=1).
+	How Halo 2's objects keep such a unit up is not found yet; one riding a
+	vehicle - a Pelican flying beyond the leaves - goes on) */
+	if (actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index) &&
+		object_get(actor->meta.unit_index)->object.parent_object_index == NONE &&
+		object_get(actor->meta.unit_index)->object.location.cluster_index == NONE)
+	{
+		return FALSE;
+	}
 	if (absolute >= RT_MAXIMUM_ACTORS || rt.actor_bsp_datum[absolute] != actor_index ||
 		rt.actor_bsp[absolute] == global_structure_bsp_index)
 	{
@@ -12042,6 +12057,10 @@ H2_ALIGN void h2_ai_update(
 	/* ai_disposable's collector (halo2-decompiled unknown_26b230.cpp: the clumps'
 	update 0x268510 runs it when the tick is a whole second) */
 	squad_members_update();
+	/* (HALO_H2_ACTOR_ACTIVATION: each tick, as Halo 2's walk tests +6 each
+	tick - an actor whose ground went with a BSP switch sleeps before it
+	falls) */
+	h2_ai_actors_activation_by_location();
 	h2_ai_berserk_update();
 	if (ai_globals_ai_active_get())
 	{
