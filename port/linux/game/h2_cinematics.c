@@ -1411,6 +1411,22 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 					}
 				}
 			}
+			/* (the roots named apart - the In Amber Clad bridge's model
+			"iac_bridge", its animations "bridge" -: root to root, the rest
+			by name. Its seat_back stood still and hid Miranda in x05) */
+			if (animation->node_map && model->nodes.count > 0 && animation->node_map[0] == NONE && found > 0 &&
+				!getenv("HALO_H2_NO_ROOT_MATCH"))
+			{
+				boolean taken = FALSE;
+
+				for (n = 1; n < model->nodes.count; n++)
+					taken |= animation->node_map[n] == 0;
+				if (!taken)
+				{
+					animation->node_map[0] = 0;
+					found++;
+				}
+			}
 			animation->node_map_count = animation->node_map ? model->nodes.count : 0;
 			/* (a model the animation names none of the nodes of - this
 			engine's stand-in for it - is moved whole) */
@@ -1423,6 +1439,14 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 			if (getenv("HALO_H2_CINEMATIC_LOG"))
 				platform_log("h2 cinematics: %s: %d of its model's %d nodes in the animation's %d", name, found, (int)model->nodes.count,
 					(int)animation->track.node_count);
+			if (getenv("HALO_H2_CINEMATIC_LOG") && found < model->nodes.count && model->nodes.count <= 4)
+			{
+				for (n = 0; n < model->nodes.count; n++)
+					platform_log("h2 cinematics: %s: model node %d '%.31s'", name, n,
+						TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node)->name);
+				for (k = 0; k < animation->track.node_count && k < 4; k++)
+					platform_log("h2 cinematics: %s: animation node %d '%.31s'", name, k, animation->track.node_names[k]);
+			}
 			if (getenv("HALO_H2_CINEMATIC_LOG") && animation->node_map)
 			{
 				for (n = 0; n < model->nodes.count && n < 8; n++)
