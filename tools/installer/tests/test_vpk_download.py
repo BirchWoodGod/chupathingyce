@@ -11,7 +11,7 @@ import zipfile
 import pytest
 
 import halo_ce_vita_installer as hcv
-from test_flow import advance, complaints, fake_steam, to_game_files, wait_for_finish, wizard
+from test_flow import advance, complaints, fake_steam, no_vita, to_game_files, wait_for_finish, wizard
 from test_pc_download import LATEST, REPOSITORY, Release, key  # noqa: F401 (key: the fixture)
 from test_window import root  # noqa: F401 (the fixture)
 
@@ -157,10 +157,13 @@ def test_nothing_is_found_by_itself():
 # -- the window
 
 def to_destination(window, root, tmp_path, monkeypatch):
-    fake_steam(tmp_path, monkeypatch)
+    # (1.2.0's window looks for MCC as it opens: the stand-in is handed to it)
+    window.mcc_root.set(str(fake_steam(tmp_path, monkeypatch)))
+    window.mode.set("automatic")
     to_game_files(window, root, "vita")
     advance(window, root, "destination")
     window.host.set("192.168.1.20")
+    no_vita(monkeypatch)  # (1.2.0's What Is There page: the probe answers at once)
 
 
 def test_a_vpk_beside_setup_is_not_chosen_and_the_download_is_on(root, tmp_path, monkeypatch):
@@ -177,11 +180,11 @@ def test_the_window_downloads_the_signed_vpk(root, tmp_path, monkeypatch, releas
     errors = complaints(monkeypatch)
     uploaded = []
     monkeypatch.setattr(hcv, "upload_files", lambda host, items, *a, **k: uploaded.append(
-        [(item.name, open(item.source, "rb").read() if item.name.endswith(".vpk") else None) for item in items]) or {})
+        [(item.name, open(item.local, "rb").read() if item.name.endswith(".vpk") else None) for item in items]) or {})
     window = wizard(root, tmp_path)
     to_destination(window, root, tmp_path, monkeypatch)
     window.vpk.set(str(make_vpk(tmp_path / "typed.vpk", b"z")))  # (ignored while the download is on)
-    advance(window, root, "ready")
+    advance(window, root, "status", "ready")
     assert "downloaded from the project's GitHub releases" in window.summary_box.get("1.0", "end")
     window.next_button.invoke()
     wait_for_finish(window, root)
@@ -205,7 +208,8 @@ def test_a_chosen_vpk_asks_first_and_no_stays(root, tmp_path, monkeypatch, relea
     monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
     window.next_button.invoke()
     root.update()
-    assert window.page == "ready"
+    assert window.page == "status"
+    advance(window, root, "ready")
     assert "mine.vpk (not signature-checked)" in window.summary_box.get("1.0", "end")
 
 
@@ -216,7 +220,7 @@ def test_no_download_and_no_file_sends_nothing(root, tmp_path, monkeypatch, rele
     window = wizard(root, tmp_path)
     to_destination(window, root, tmp_path, monkeypatch)
     window.download_vpk_box.set(False)
-    advance(window, root, "ready")
+    advance(window, root, "status", "ready")
     window.next_button.invoke()
     wait_for_finish(window, root)
     assert not errors and window.outcome == "done", window.reason

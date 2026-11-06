@@ -365,7 +365,7 @@ def empty_folder(tmp_path, monkeypatch):
 def to_ready(window, root, tmp_path):
     window.install_folder.set(str(tmp_path / "Halo CE"))
     to_game_files(window, root, "pc")
-    advance(window, root, "destination", "ready")
+    advance(window, root, "destination", "status", "ready")
 
 
 def test_the_wizard_downloads_verifies_installs_and_launches(root, tmp_path, release, monkeypatch):
@@ -441,7 +441,8 @@ def test_a_chosen_archive_is_warned_about_and_no_means_no(root, tmp_path, monkey
     monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
     window.next_button.invoke()
     root.update()
-    assert window.page == "ready"
+    assert window.page == "status"
+    advance(window, root, "ready")
     assert "(not signature-checked)" in window.summary_box.get("1.0", "end")
 
 
@@ -455,9 +456,7 @@ def test_a_chosen_archive_that_is_the_signed_file_counts_as_checked(root, tmp_pa
     window.package.set(str(tmp_path / ARCHIVE))
     window.next_button.invoke()
     root.update()
-    window.next_button.invoke()
-    root.update()
-    assert window.page == "ready"
+    advance(window, root, "status", "ready")
     window.next_button.invoke()
     wait_for_finish(window, root)
     assert not errors and window.outcome == "done", window.reason
@@ -475,7 +474,7 @@ def test_a_local_archive_installs_but_is_not_started(root, tmp_path, monkeypatch
     window.install_folder.set(str(tmp_path / "Halo CE"))
     to_game_files(window, root, "pc")
     choose_package(window, tmp_path)
-    advance(window, root, "destination", "ready")
+    advance(window, root, "destination", "status", "ready")
     window.next_button.invoke()
     wait_for_finish(window, root)
     assert not errors and window.outcome == "done"
