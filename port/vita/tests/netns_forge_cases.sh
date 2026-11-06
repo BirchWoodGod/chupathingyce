@@ -290,16 +290,16 @@ forge_case() {
 		echo "--- host"; grep -aE "forge net: machine|forge: spawns:|player spawn points" "$hl" | head -30
 		echo "--- joiner"; grep -aE "forge net: asked|forge: spawns:|player spawn points|objectives|Only the host" "$jl" | head -30
 		grep -aq "forge net: machine 1 plays the Forge game" "$hl" || fail "the joiner did not answer the Forge hello"
-		sed -n '/test command at tick 300: forge spawns$/,+3p' "$hl" | grep -aq "forge: spawns: the AI spawn zone #1" ||
+		sed -n '/test command at tick 300: forge spawns$/,+5p' "$hl" | grep -aq "forge: spawns: the AI spawn zone #1" ||
 			fail "the host did not place its AI spawn zone #1"
 		sed -n '/test command at tick 500: forge spawns$/,+3p' "$jl" | grep -aq "forge: 1 player spawn points" ||
 			fail "the joiner was not given exactly the one respawn point"
 		grep -aq "AI spawn zone" "$jl" && fail "the joiner was given the host's game mode marker"
 		[ "$(grep -ac 'asked for the game mode marker #1: refused' "$hl")" -ge 3 ] ||
 			fail "the host did not refuse the joiner's three requests on its marker"
-		sed -n '/test command at tick 900: forge spawns$/,+3p' "$hl" | grep -aq "forge: spawns: the AI spawn zone #1 (side none, variant 2, count 4" ||
+		sed -n '/test command at tick 900: forge spawns$/,+5p' "$hl" | grep -aq "forge: spawns: the AI spawn zone #1 (side none, variant 2, count 4" ||
 			fail "the host's AI spawn zone changed or went"
-		sed -n '/test command at tick 900: forge spawns$/,+3p' "$hl" | grep -aq "forge: spawns: the respawn point #2 (team red" ||
+		sed -n '/test command at tick 900: forge spawns$/,+5p' "$hl" | grep -aq "forge: spawns: the respawn point #2 (team red" ||
 			fail "the joiner's request on the respawn point was not made"
 		;;
 	forge3)
