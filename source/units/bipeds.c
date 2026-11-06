@@ -1394,80 +1394,100 @@ static struct animation *biped_melee_first_person_animation(
 	return TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation);
 }
 
-/* the nearest living enemy player's unit in the weapon's lunge range and
-angle of the aim (Halo 2's aim assist target: the angle to the nearest
-point of its body - feet to head - within the autoaim angle), NONE none;
-*distance its distance */
+/* the unit a sword's lunge goes at, NONE none; *distance its distance
+(between the units' positions). Halo 2 (unknown_14b560.cpp, 0x14f820, a
+player's input): the unit's aim assist target (unit +0x1c8) when its
+autoaim level (unit +0x1e4) is full (>= 1) and it is a unit (function_bae20
+mask 3: biped or vehicle) - any unit the aim assist picks, AI included. A
+local player's is its player control's (local_player_aim_assist, the same
+target and level its shots use). A player whose aim assist is not run here
+(a remote one on a host) gets the nearest living enemy unit inside the full
+level's reach: half the autoaim range and angle (aim_assist.c
+compute_attenuation), measured to the nearest point of its body - feet to
+head - from the aim */
 static long biped_lunge_find_target(
 	long biped_index,
 	struct weapon_definition const *weapon_definition,
 	real *distance_out)
 {
 	struct biped_datum *biped = biped_get(biped_index);
-	struct data_iterator iterator;
-	struct player_datum *player;
+	struct object_iterator iterator;
+	struct unit_datum *target;
 	struct object_marker marker;
 	real_point3d eye;
 	long best_index = NONE;
 	real best_distance = 0.0f;
+	short local_player_index = unit_get_local_player_index(biped_index);
 
-	object_get_marker_by_name(biped_index, "head", &marker, 1);
-	eye = marker.matrix.position;
-	data_iterator_new(&iterator, player_data);
-	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	if (local_player_index!=NONE)
 	{
-		struct unit_datum *target;
-		real_point3d feet, head, nearest;
-		real_vector3d body, to_target;
-		real along, length, distance;
+		long target_index = player_control_get_target_object_index(local_player_index);
 
-		if (player->unit_index==NONE || player->unit_index==biped_index)
-			continue;
-		target = unit_get(player->unit_index);
-		if (TEST_FLAG(target->object.damage_flags, _object_dead_bit) ||
-			target->object.parent_object_index!=NONE ||
-			!game_team_is_enemy(biped->object.owner_team_index, target->object.owner_team_index))
+		if (target_index!=NONE && target_index!=biped_index &&
+			player_control_get_autoaim_level(local_player_index)>=1.0f &&
+			TEST_FLAG(_object_mask_unit, object_get(target_index)->object.type))
 		{
-			continue;
+			best_index = target_index;
 		}
-		/* (its body: its origin to as far above its centre) */
-		feet = target->object.position;
-		head = target->object.bounding_sphere_center;
-		head.z += target->object.bounding_sphere_center.z - feet.z;
-		vector_from_points3d(&feet, &head, &body);
-		length = magnitude_squared3d(&body);
-		/* (the body's point nearest the aim's line) */
-		vector_from_points3d(&eye, &feet, &to_target);
-		along = 0.0f;
-		if (length>0.0f)
+	}
+	else
+	{
+		object_get_marker_by_name(biped_index, "head", &marker, 1);
+		eye = marker.matrix.position;
+		object_iterator_new(&iterator, _object_mask_unit, 0);
+		while ((target = (struct unit_datum *)object_iterator_next(&iterator)) != NULL)
 		{
-			real_vector3d w;
-			real a = dot_product3d(&body, &biped->unit.aiming_vector);
-			real denominator = length - a * a;
+			real_point3d feet, head, nearest;
+			real_vector3d body, to_target;
+			real along, length, distance;
 
-			w = to_target;
-			if (denominator>0.0001f)
-				along = (a * dot_product3d(&w, &biped->unit.aiming_vector) - dot_product3d(&w, &body)) / denominator;
-			along = along<0.0f ? 0.0f : (along>1.0f ? 1.0f : along);
-		}
-		nearest.x = feet.x + body.i * along;
-		nearest.y = feet.y + body.j * along;
-		nearest.z = feet.z + body.k * along;
-		vector_from_points3d(&eye, &nearest, &to_target);
-		distance = magnitude3d(&to_target);
-		/* (the autoaim level is full inside half its range and half its angle,
-		aim_assist.c compute_attenuation; Halo 2's lunge asks for level >= 1,
-		unknown_14b560.cpp, unit +0x1e4. The tag test's real engine, range 6:
-		dash to 3.00 wu, none at 3.08) */
-		if (distance<0.001f || distance>weapon_definition->weapon.port_lunge_range*0.5f ||
-			dot_product3d(&to_target, &biped->unit.aiming_vector)<distance*cosf(weapon_definition->weapon.port_lunge_angle*0.5f))
-		{
-			continue;
-		}
-		if (best_index==NONE || distance<best_distance)
-		{
-			best_index = player->unit_index;
-			best_distance = distance;
+			if (iterator.index==biped_index)
+				continue;
+			if (TEST_FLAG(target->object.damage_flags, _object_dead_bit) ||
+				target->object.parent_object_index!=NONE ||
+				!game_team_is_enemy(biped->object.owner_team_index, target->object.owner_team_index))
+			{
+				continue;
+			}
+			/* (its body: its origin to as far above its centre) */
+			feet = target->object.position;
+			head = target->object.bounding_sphere_center;
+			head.z += target->object.bounding_sphere_center.z - feet.z;
+			vector_from_points3d(&feet, &head, &body);
+			length = magnitude_squared3d(&body);
+			/* (the body's point nearest the aim's line) */
+			vector_from_points3d(&eye, &feet, &to_target);
+			along = 0.0f;
+			if (length>0.0f)
+			{
+				real_vector3d w;
+				real a = dot_product3d(&body, &biped->unit.aiming_vector);
+				real denominator = length - a * a;
+
+				w = to_target;
+				if (denominator>0.0001f)
+					along = (a * dot_product3d(&w, &biped->unit.aiming_vector) - dot_product3d(&w, &body)) / denominator;
+				along = along<0.0f ? 0.0f : (along>1.0f ? 1.0f : along);
+			}
+			nearest.x = feet.x + body.i * along;
+			nearest.y = feet.y + body.j * along;
+			nearest.z = feet.z + body.k * along;
+			vector_from_points3d(&eye, &nearest, &to_target);
+			distance = magnitude3d(&to_target);
+			/* (the autoaim level is full inside half its range and half its angle,
+			aim_assist.c compute_attenuation; Halo 2's lunge asks for level >= 1,
+			unknown_14b560.cpp, unit +0x1e4. The tag test's real engine, range 6:
+			dash to 3.00 wu, none at 3.08) */
+			if (distance<0.001f || distance>weapon_definition->weapon.port_lunge_range*0.5f ||
+				dot_product3d(&to_target, &biped->unit.aiming_vector)<distance*cosf(weapon_definition->weapon.port_lunge_angle*0.5f))
+			{
+				continue;
+			}
+			if (best_index==NONE || distance<best_distance)
+			{
+				best_index = iterator.index;
+				best_distance = distance;
+			}
 		}
 	}
 	if (best_index!=NONE)
@@ -1563,6 +1583,17 @@ static boolean biped_h2_melee_begin(
 		target_index = biped_lunge_find_target(biped_index, weapon_definition, &distance);
 		if (target_index!=NONE && distance<=BIPED_LUNGE_MINIMUM_DISTANCE)
 			target_index = NONE;
+		if (getenv("HALO_LOG_LUNGES"))
+		{
+			void platform_log(char const *format, ...);
+			short local_player_index = unit_get_local_player_index(biped_index);
+
+			platform_log("lunge: biped %08lx tick %ld: %s %08lx (%.2f units; aim assist target %08lx, autoaim level %.2f)",
+				(unsigned long)biped_index, (long)game_time_get(), target_index!=NONE ? "at" : "none",
+				(unsigned long)target_index, distance,
+				(unsigned long)(local_player_index!=NONE ? player_control_get_target_object_index(local_player_index) : NONE),
+				local_player_index!=NONE ? player_control_get_autoaim_level(local_player_index) : 0.0f);
+		}
 	}
 	biped_melees[slot].h2 = TRUE;
 	biped_melees[slot].end_at_ticks = NONE;
