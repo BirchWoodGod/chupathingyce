@@ -10196,6 +10196,10 @@ void unit_cause_player_melee_damage_lunge(
 				/* port: Halo 2's lunge, its own damage */
 				if (lunge && h2_weapon_definition && h2_weapon_definition->weapon.port_lunge_damage!=NONE)
 					melee_damage_effect_index = h2_weapon_definition->weapon.port_lunge_damage;
+				/* port: and its own self damage (Halo 2's lunge entry's,
+				unit_object_type.cpp function_cf3d0 - h2_weapons.c) */
+				if (lunge && h2_weapon_definition)
+					melee_response_effect_index = h2_weapon_definition->weapon.port_lunge_response;
 			}
 		}
 
@@ -10338,6 +10342,13 @@ void unit_cause_player_melee_damage_lunge(
 			{
 				struct damage_data damage_data;
 
+				if (getenv("HALO_LOG_MELEE"))
+				{
+					void platform_log(char const *format, ...);
+
+					platform_log("melee: unit %08lx tick %ld self damage %s", (unsigned long)unit_index, (long)game_time_get(),
+						tag_get_name(melee_response_effect_index));
+				}
 				damage_data_new(&damage_data, melee_response_effect_index);
 				damage_data.direction.i = -unit->unit.aiming_vector.i;
 				damage_data.epicenter = unit->object.bounding_sphere_center;

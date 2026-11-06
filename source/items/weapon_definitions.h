@@ -277,7 +277,10 @@ struct _weapon_definition
 	may be, and how far off the aim (radians) - in what were unused words */
 	real port_lunge_range;
 	real port_lunge_angle;
-	long unused4[1];
+	/* port: (_weapon_h2_melee_bit) its lunge's self damage (a jpt! tag
+	index, NONE none: Halo 2's weap 0x1F4, the melee's melee_attack_response
+	its strikes') - in what was an unused word */
+	long port_lunge_response;
 	short unused5;
 	short weapon_type;
 	struct tag_block predicted_resources;
