@@ -39,6 +39,7 @@ extern unsigned char halo_blend_alpha_single;
 #ifdef HALO_VITA
 #include "vita_compat.h"
 #endif
+#include "xgpu_stage_dump.h"
 
 void d3d8_surface_initialize(D3DSurface *surface, D3DFORMAT format, unsigned long width, unsigned long height);
 void d3d8_surface_resize(D3DSurface *surface, D3DFORMAT format, unsigned long width, unsigned long height);
@@ -2934,6 +2935,95 @@ static void uniform_float(GLint location, float *shadow, float value)
 	glUniform1f(location, value);
 }
 
+extern char halo_screenshot_name[64];
+static const WORD *stage_dump_indices;
+static unsigned long stage_dump_index_count;
+
+/* (HALO_STAGE_DUMP, xgpu_stage_dump.h) the draw as prepare_draw made it */
+static void stage_dump_draw(const struct nv2a_pixel_shader_key *key, float texture_scale[4][4], unsigned long vertex_shader,
+	const char *custom, const float *values, int value_count)
+{
+	int stage, index;
+	char *source;
+
+	stage_dump_printf("draw %lu vs %lu modes %08lx c50 %g\n", stage_dump_draws++, vertex_shader,
+		(unsigned long)key->texture_modes, (double)device.constants[50][0]);
+	stage_dump_mesh(stage_dump_indices, stage_dump_index_count);
+	stage_dump_indices = NULL;
+	stage_dump_index_count = 0;
+	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+	{
+		D3DBaseTexture *texture = device.textures[stage];
+		const DWORD *ts = D3D__TextureState[stage];
+		struct xgpu_texture_description description;
+
+		if (!texture || !texture->Data || key->sampler_type[stage] == _xgpu_sampler_none)
+			continue;
+		xgpu_texture_describe(texture->Format, texture->Size, &description);
+		{
+			/* (HALO_STAGE_DUMP_TEXELS=<texels hash>: that texture's Xbox bytes, <dir>/texels-<hash>-WxH-fF-lL.bin) */
+			const char *want = getenv("HALO_STAGE_DUMP_TEXELS");
+			unsigned long texels = stage_dump_hash(PLATFORM_PHYSICAL_TO_VIRTUAL(texture->Data), 64);
+
+			if (want && strtoul(want, NULL, 16) == texels && !description.cube_map)
+			{
+				char path[512];
+				FILE *file;
+
+				snprintf(path, sizeof(path), "%s/texels-%08lx-%lux%lu-f%02lx-l%lu.bin", stage_dump_directory(), texels,
+					description.width, description.height, (unsigned long)description.format, description.levels);
+				if ((file = fopen(path, "wb")) != NULL)
+				{
+					fwrite(PLATFORM_PHYSICAL_TO_VIRTUAL(texture->Data), 1,
+						xgpu_texture_level_offset(&description, description.levels), file);
+					fclose(file);
+				}
+			}
+		}
+		stage_dump_printf(" stage %d format %08lx size %08lx texels %08lx desc %lux%lu f%02lx l%lu lin%d cube%d"
+			" sampler %lu %lu %lu u%lu v%lu bias %08lx scale %g %g type %u sign %u kill %u\n",
+			stage, (unsigned long)texture->Format, (unsigned long)texture->Size,
+			stage_dump_hash(PLATFORM_PHYSICAL_TO_VIRTUAL(texture->Data), 64),
+			description.width, description.height, (unsigned long)description.format, description.levels,
+			description.linear, description.cube_map, (unsigned long)ts[D3DTSS_MINFILTER],
+			(unsigned long)ts[D3DTSS_MAGFILTER], (unsigned long)ts[D3DTSS_MIPFILTER], (unsigned long)ts[D3DTSS_ADDRESSU],
+			(unsigned long)ts[D3DTSS_ADDRESSV], (unsigned long)ts[D3DTSS_MIPMAPLODBIAS],
+			(double)texture_scale[stage][0], (double)texture_scale[stage][1], (unsigned)key->sampler_type[stage],
+			(unsigned)key->color_sign[stage], (unsigned)key->alpha_kill[stage]);
+	}
+	stage_dump_printf(" cB");
+	for (index = 12; index < 17; index++)
+		stage_dump_printf(" | %g %g %g %g", (double)device.constants[index][0], (double)device.constants[index][1],
+			(double)device.constants[index][2], (double)device.constants[index][3]);
+	stage_dump_printf("\n cC1");
+	for (index = 17; index < 28; index++)
+		stage_dump_printf(" | %g %g %g %g", (double)device.constants[index][0], (double)device.constants[index][1],
+			(double)device.constants[index][2], (double)device.constants[index][3]);
+	stage_dump_printf("\n inputs");
+	for (index = 0; device.vertex_shader && index < (int)device.vertex_shader->element_count; index++)
+	{
+		const struct vertex_element *element = &device.vertex_shader->elements[index];
+
+		stage_dump_printf(" v%u:s%u+%u:t%02x/%u", (unsigned)element->reg, (unsigned)element->stream,
+			(unsigned)element->offset, (unsigned)element->type, (unsigned)device.streams[element->stream].stride);
+	}
+	stage_dump_printf("\n combiners");
+	for (index = 0; index < D3DRS_PS_MAX; index++)
+		stage_dump_printf(" %lx", (unsigned long)key->combiner_state[index]);
+	if (custom)
+	{
+		stage_dump_printf("\n custom %08lx vertex %08lx", stage_dump_program(custom),
+			stage_dump_program(custom == custom_program.fragment_source ? custom_program.vertex_source : NULL));
+		for (index = 0; values && index < value_count * 4; index++)
+			stage_dump_printf("%s%g", index % 4 ? " " : " | ", (double)values[index]);
+		stage_dump_printf("\n");
+		return;
+	}
+	source = nv2a_pixel_shader_to_glsl(key);
+	stage_dump_printf("\n program %08lx\n", stage_dump_program(source));
+	free(source);
+}
+
 static struct program_entry *prepare_draw(BOOL immediate)
 {
 	struct vertex_shader_object *program = current_program();
@@ -2987,6 +3077,17 @@ static struct program_entry *prepare_draw(BOOL immediate)
 	key.count_samples = device.visibility_test_active && xgpu_capabilities.atomic_counters;
 #endif
 
+	if (stage_dump_directory() && halo_screenshot_name[0])
+	{
+		if (custom_program.vertex_source)
+			stage_dump_draw(&key, uniforms.texture_scale, program->id, custom_program.fragment_source,
+				custom_program.uniforms, custom_program.uniform_count);
+		else if (custom_fragment.source)
+			stage_dump_draw(&key, uniforms.texture_scale, program->id, custom_fragment.source,
+				custom_fragment.uniforms[1], custom_fragment.uniform_count - 1);
+		else
+			stage_dump_draw(&key, uniforms.texture_scale, program->id, NULL, NULL, 0);
+	}
 	if (custom_program.vertex_source)
 	{
 		/* (compiled once for each pair of sources the caller has) */
@@ -4098,6 +4199,8 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 	BOOL mirrored;
 
 	debug_draw_key = (unsigned long)index_data;
+	stage_dump_indices = index_data;
+	stage_dump_index_count = vertex_count;
 	if (!vertex_count || !index_data || !prepare_draw(FALSE))
 		return;
 	/* quads are drawn as triangles, from indices made for the draw */
@@ -5388,6 +5491,7 @@ static void write_screenshot_pixels(unsigned char *pixels, unsigned long width, 
 		snprintf(path, sizeof(path), "%s/%s.bmp", directory, halo_screenshot_name);
 	else
 		snprintf(path, sizeof(path), "%s/frame%05lu.bmp", directory, device.frame);
+	stage_dump_frame_end(halo_screenshot_name[0] != 0, device.frame);
 	halo_screenshot_name[0] = 0;
 	file = fopen(path, "wb");
 	if (file)

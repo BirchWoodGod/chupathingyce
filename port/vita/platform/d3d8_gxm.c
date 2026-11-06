@@ -38,6 +38,7 @@ the game gave their surface, as in the OpenGL device.
 #include "vita_controls.h"
 #include "frame_timing.h"
 #include "vita_native.h"
+#include "../../linux/src/xgpu_stage_dump.h"
 
 void d3d8_surface_initialize(D3DSurface *surface, D3DFORMAT format, unsigned long width, unsigned long height);
 void d3d8_surface_resize(D3DSurface *surface, D3DFORMAT format, unsigned long width, unsigned long height);
@@ -4748,6 +4749,89 @@ static unsigned long custom_vertex_shader(const struct vertex_shader_object *pro
 static void execute_native(struct render_command *command);
 static void native_programs_resolve(void);
 
+/* (HALO_STAGE_DUMP, xgpu_stage_dump.h) the draw as the worker made it */
+static void stage_dump_draw(struct render_command *command, float texture_scale[4][4])
+{
+	const struct nv2a_pixel_shader_key *key = &command->key;
+	int stage, index;
+	char *source;
+
+	stage_dump_printf("draw %lu vs %lu modes %08lx\n", stage_dump_draws++, command->draw.vertex_shader,
+		(unsigned long)key->texture_modes);
+	stage_dump_mesh(command->draw.indices, command->draw.index_count);
+	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+	{
+		const DWORD *header = command->texture_header[stage];
+		const DWORD *ss = command->sampler_state[stage];
+		const struct vgxm_texture *texture = command->draw.textures[stage];
+		struct xgpu_texture_description description;
+
+		if (!command->texture_present[stage] || !header[1] || key->sampler_type[stage] == _xgpu_sampler_none)
+			continue;
+		xgpu_texture_describe(header[3], header[4], &description);
+		stage_dump_printf(" stage %d format %08lx size %08lx texels %08lx desc %lux%lu f%02lx l%lu lin%d cube%d"
+			" sampler %lu %lu %lu u%lu v%lu bias %08lx scale %g %g type %u sign %u kill %u\n",
+			stage, (unsigned long)header[3], (unsigned long)header[4],
+			stage_dump_hash(PLATFORM_PHYSICAL_TO_VIRTUAL(header[1]), 64),
+			description.width, description.height, (unsigned long)description.format, description.levels,
+			description.linear, description.cube_map, (unsigned long)ss[0], (unsigned long)ss[1], (unsigned long)ss[2],
+			(unsigned long)ss[3], (unsigned long)ss[4], (unsigned long)ss[5],
+			(double)texture_scale[stage][0], (double)texture_scale[stage][1], (unsigned)key->sampler_type[stage],
+			(unsigned)key->color_sign[stage], (unsigned)key->alpha_kill[stage]);
+		if (texture)
+			stage_dump_printf("  gxm %08lx %08lx %08lx %08lx raw %d wrapped %d projective %d border %d\n",
+				texture->control[0], texture->control[1], texture->control[2], texture->control[3],
+				(key->raw_coordinates >> stage) & 1, (key->wrapped_coordinates >> stage) & 1,
+				(key->projective_coordinates >> stage) & 1, (key->border_mask >> stage) & 1);
+	}
+	stage_dump_printf(" cB");
+	for (index = 0; index < 5; index++)
+	{
+		const float *b = command->draw.vertex_chunks[VITA_VC_B] ?
+			(const float *)command->draw.vertex_chunks[VITA_VC_B] + 4 * index : NULL;
+
+		if (b)
+			stage_dump_printf(" | %g %g %g %g", (double)b[0], (double)b[1], (double)b[2], (double)b[3]);
+		else
+			stage_dump_printf(" | -");
+	}
+	stage_dump_printf("\n cC1");
+	for (index = 0; index < 11; index++)
+	{
+		const float *b = command->draw.vertex_chunks[VITA_VC_C1] ?
+			(const float *)command->draw.vertex_chunks[VITA_VC_C1] + 4 * index : NULL;
+
+		if (b)
+			stage_dump_printf(" | %g %g %g %g", (double)b[0], (double)b[1], (double)b[2], (double)b[3]);
+		else
+			stage_dump_printf(" | -");
+	}
+	stage_dump_printf("\n inputs");
+	for (index = 0; index < (int)command->draw.attribute_count && index < VGXM_ATTRIBUTE_COUNT; index++)
+	{
+		const struct vgxm_attribute *attribute = &command->draw.attributes[index];
+
+		stage_dump_printf(" v%u:s%u+%u:f%u.%u/%lu", (unsigned)attribute->reg, (unsigned)attribute->stream,
+			(unsigned)attribute->offset, (unsigned)attribute->format, (unsigned)attribute->components,
+			attribute->stream < VGXM_STREAM_COUNT ? command->draw.strides[attribute->stream] : 0UL);
+	}
+	stage_dump_printf("\n combiners");
+	for (index = 0; index < D3DRS_PS_MAX; index++)
+		stage_dump_printf(" %lx", (unsigned long)key->combiner_state[index]);
+	if (command->custom)
+	{
+		stage_dump_printf("\n custom %08lx vertex %08lx", stage_dump_program(command->custom->body),
+			stage_dump_program(command->custom->vertex_body));
+		for (index = 0; index < CUSTOM_FRAGMENT_VALUES * 4; index++)
+			stage_dump_printf("%s%g", index % 4 ? " " : " | ", (double)command->custom->values[index / 4][index % 4]);
+		stage_dump_printf("\n");
+		return;
+	}
+	source = nv2a_pixel_shader_to_cg(key);
+	stage_dump_printf("\n program %08lx\n", stage_dump_program(source));
+	free(source);
+}
+
 static void execute_draw(struct render_command *command)
 {
 	struct vgxm_draw *draw = &command->draw;
@@ -4847,6 +4931,8 @@ static void execute_draw(struct render_command *command)
 	}
 	else
 		draw->fragment_shader = fragment_shader_get(&command->key);
+	if (stage_dump_directory())
+		stage_dump_draw(command, texture_scale);
 	if (command->custom)
 	{
 		/* (its program and values in place of the combiners'; h2u[0] the
@@ -5204,6 +5290,7 @@ static void execute_command(struct render_record *command)
 		{
 			if (command->present.screenshot)
 				write_screenshot(back_buffer);
+			stage_dump_frame_end(command->present.screenshot, command->present.frame);
 			/* (the frame's visibility counts: the game's frame they are of) */
 			vgxm_visibility_frame(command->present.frame);
 			if (command->present.movie_pixels)
