@@ -26314,6 +26314,22 @@ boolean h2_level_direct_make(char const *name, unsigned char *tags, unsigned lon
 	char path[512];
 	boolean ok;
 
+	/* (a level whose cache slot was kept from an earlier load - Halo 2's
+	main menu loaded again after a campaign level: the slot said "cached",
+	so its resolve, the prepare, was not run again and the direct level was
+	another's or let go: "Couldn't load the main menu: no direct level was
+	prepared for mainmenu", insider.6): prepared here, as its resolve
+	would have - its lighting, sun and world resolved for it too) */
+	if (name && (!direct.prepared || strcasecmp(direct.name, name)) && !getenv("HALO_H2_NO_DIRECT_REPREPARE"))
+	{
+		char again[512];
+
+		platform_log("h2 level: %s: its slot kept from an earlier load, prepared again (the direct level was %s)", name,
+			direct.prepared ? direct.name : "none");
+		why[0] = 0;
+		if (!h2_level_direct_prepare(h2_maps_directory_of(name), name, again, sizeof(again), why, why_size) && why[0])
+			return FALSE;
+	}
 	if (!direct.prepared || !name || strcasecmp(direct.name, name))
 	{
 		snprintf(why, (size_t)why_size, "no direct level was prepared for %s", name ? name : "?");
