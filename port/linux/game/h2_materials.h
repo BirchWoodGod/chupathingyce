@@ -25,7 +25,10 @@ shader's 0x70, zero in every Halo CE shader), marked 'h2mt'; the renderer
 
 Nothing of this reaches a Halo CE map: no Halo CE shader carries the mark.
 The quality tier (HALO_H2_MATERIALS, config.toml's graphics.h2_materials:
-"full" the desktop's default, "cheap" the Vita's) chooses at draw time; the
+"full" the default everywhere - the Vita's GXM device draws the models'
+per-pixel pass by its Cg twins, rasterizer_vita_custom_programs.h - "cheap"
+a choice: the Vita's settings panel's Halo 2 materials row) chooses at draw
+time; the
 file made is the same on every machine (the tier changes no tag).
 */
 
@@ -115,10 +118,11 @@ enum
 
 enum h2_materials_tier
 {
-	/* the Vita's default: base, details, the lightmap without bump; no
-	specular pass */
+	/* (a choice) base, details, the lightmap without bump; no specular
+	pass */
 	_h2_materials_cheap = 0,
-	/* the desktop's: bump, Halo 2's lightmap and specular passes */
+	/* the default: bump, Halo 2's lightmap and specular passes, the models'
+	per-pixel pass */
 	_h2_materials_full,
 };
 

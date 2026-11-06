@@ -615,6 +615,14 @@ static struct setting settings[] = {
 	waits for a restart; shaders.pak holds both sets) */
 	{ "Faster shaders", "HALO_FRAG_RANGE_CLAMPS", 1, 2, { "1", "0" }, { "On", "Off" },
 		"Fewer shader steps a pixel, same picture", 0, PAGE_GRAPHICS_PERFORMANCE },
+	/* (port/linux/game/h2_materials_render.c: a Halo 2 level's surfaces and
+	models answer the light as Halo 2's - bump maps, its lightmap and
+	specular passes, the models' per-pixel pass; Cheap: the base and detail
+	maps over the lightmap. The same variable as config.toml's
+	graphics.h2_materials. Live; on the Performance page,
+	beside Faster shaders: the Detail page is full) */
+	{ "Halo 2 materials", "HALO_H2_MATERIALS", 0, 2, { "full", "cheap" }, { "Full", "Cheap" },
+		"Halo 2 maps: bumps and shine (Cheap: faster)", 0, PAGE_GRAPHICS_PERFORMANCE },
 	/* (the menus: Halo CE's own, or the Halo 3-style ones over the same
 	animated Halo ring - port/vita/app0/menus/halo3, menu_tags.c, which
 	reads it each time a screen opens: live) */
