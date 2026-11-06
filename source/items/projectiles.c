@@ -840,7 +840,7 @@ boolean projectile_update(
 		if (!TEST_FLAG(projectile->projectile.flags, _projectile_counting_down_bit))
 		{
 			SET_FLAG(projectile->projectile.flags, _projectile_counting_down_bit, TRUE);
-			if (projectile_grenade_log && definition->projectile.timer_upper_bound > 0.0f)
+			if (projectile_grenade_log > 0 && definition->projectile.timer_upper_bound > 0.0f)
 				platform_log("grenade: fuse starts, %s projectile %ld tick %ld (collided %d attached %d)", tag_get_name(projectile->definition_index), projectile_index, (long)game_time_get(),
 					TEST_FLAG(projectile->projectile.flags, _projectile_collided_once_bit) ? 1 : 0,
 					TEST_FLAG(projectile->projectile.flags, _projectile_attached_bit) ? 1 : 0);
