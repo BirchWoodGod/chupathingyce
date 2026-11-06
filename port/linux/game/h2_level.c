@@ -7200,8 +7200,9 @@ H2_ALIGN static short shader_index_made(struct build *build, long tag)
 				second slot - Beaver Creek's water_pool, beavercreek_reflection3:
 				the sea's pass with that map, looked up at the screen's
 				coordinates as Halo 2's water pass reads its reflection map. With
-				the sky dome's reflection in its place the stream, 0.2 over its
-				grassy bed (beavercreek_ground_water), was a blue sheet) */
+				the sky dome's reflection in its place the stream was a blue
+				sheet. The stream itself: the BSP's own surfaces in their channel,
+				water_definition_is_sea) */
 				if (s->reflection_bitmap == build->water_reflection_bitmap - 1 && build->water_pass && bitmap_count > 1 &&
 					!getenv("HALO_H2_POOL_SKY_REFLECTION"))
 				{
@@ -15516,6 +15517,22 @@ H2_ALIGN static short sea_floor_shader(struct build *build)
 	return (short)build->shader_count++;
 }
 
+/* a water definition Halo 2 draws as a sea: its grid about the camera
+reaches out to its far distance (farz, 0x88 - Zanzibar's, Uplift's, Relic's
+512; Headlong's and 03a's 256), as its reflection's camera (fov at 0x7C)
+sees it. One with none is no sea: Beaver Creek's (water_beavercreek: farz,
+fov and height 0, its other fields the tag's defaults) only names its
+stream's shader - the stream is the BSP's own water surfaces, a channel at
+-0.61 (cluster 32's transparent part). Drawn as a sea at its height (0.00)
+over the whole level, it flooded the grass about the bases (-0.20) and the
+banks. HALO_H2_WATER_ANY: every definition a sea, as before */
+H2_ALIGN static boolean water_definition_is_sea(struct h2_cache *cache, unsigned long water)
+{
+	unsigned char const *w = h2_cache_at(cache, water, 0xAC);
+
+	return w && (readf(w + 0x88) > 0.0f || getenv("HALO_H2_WATER_ANY"));
+}
+
 H2_ALIGN static void water_add(struct build *build, short cluster, float const *bounds)
 {
 	struct h2_cache *cache = build->cache;
@@ -15544,7 +15561,7 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 
 		if (getenv("HALO_H2_DEBUG"))
 			fprintf(stderr, "h2 level: water %ld: shader %d\n", i, shader);
-		if (shader == NONE || !height_at)
+		if (shader == NONE || !height_at || !water_definition_is_sea(cache, waters + 0xAC * i))
 			continue;
 		memcpy(&height, height_at, 4);
 		if (!(height > -1000.0f && height < 1000.0f))
@@ -15686,7 +15703,9 @@ H2_ALIGN static boolean level_gather(struct build *build)
 			{
 				short sh = shader_for(build, h2_cache_reference(cache, waters + 0xAC * w));
 
-				if (sh != NONE)
+				/* (a sea's alone: water_definition_is_sea - Beaver Creek's
+				stream is its BSP surfaces, drawn) */
+				if (sh != NONE && water_definition_is_sea(cache, waters + 0xAC * w))
 					build->shaders[sh].sea_definition = TRUE;
 			}
 		}
