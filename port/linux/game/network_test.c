@@ -2327,6 +2327,14 @@ void network_test_update(
 			network_test.map_checked_seconds = 0.0f;
 			network_test.setup_seconds = 0.0f;
 			network_test.menu_seconds = 0.0f;
+			/* (a local game: its server was let go with the game over, so the
+			split screen game is set up afresh, as Split Screen is picked
+			again - the level sweeps' multiplayer maps in a row, with bots) */
+			if (network_test.local)
+			{
+				network_test.set_up = FALSE;
+				network_test.player_added = FALSE;
+			}
 			/* (as picking the next game's map does: the scores' map choice
 			holds the countdown) */
 			if (global_network_game_server_get())
