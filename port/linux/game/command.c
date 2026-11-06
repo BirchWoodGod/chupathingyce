@@ -130,6 +130,7 @@ Each logs what it did ("command: ...").
 #include "units/vehicles.h"
 
 #include "command.h"
+#include "command_squads.h"
 #include "carnage_report.h"
 #include "forge.h"
 #include "scene_packs.h"
@@ -328,6 +329,10 @@ struct command_squad
 	boolean crew;
 	/* (the AI commander's) the territory it was sent to take (NONE: none) */
 	short ai_goal;
+	/* (command_squads.h) another mode's: on its engine team, never in
+	Command's lists, no notices */
+	boolean hosted;
+	short team;
 };
 
 struct command_pad
@@ -447,6 +452,10 @@ static struct
 	/* the HUD's */
 	char notice[COMMAND_LINE_SIZE];
 	unsigned long notice_until;
+	/* (command_squads.h) another game mode hosts the squads: their orders
+	run without the commander's view (the last field: the initializer
+	is by position) */
+	boolean squads_hosted;
 } command_globals = { FALSE, 0, NONE, FALSE, NONE, NONE };
 
 /* (the AI commander's, command_ai_*) */
@@ -990,6 +999,10 @@ static long command_actor_variant_find(
 	return NONE;
 }
 
+/* (command_squads.h) a hosted squad's engine team while it is made (NONE:
+the side's, every Command squad's) */
+static short command_spawn_team = NONE;
+
 /* a unit of the actor variant, with a free actor, on the side's team (as
 forge.c's forge_place places a character) */
 static long command_unit_spawn(
@@ -1002,7 +1015,7 @@ static long command_unit_spawn(
 	struct object_placement_data placement;
 	struct unit_datum *unit;
 	long object_index;
-	short team = command_side_team(side);
+	short team = command_spawn_team != NONE ? command_spawn_team : command_side_team(side);
 
 	object_placement_data_new(&placement, variant->unit_reference.index, NONE);
 	SET_FLAG(placement.flags, _new_object_never_automatically_delete_bit, TRUE);
@@ -1125,7 +1138,7 @@ static struct command_squad *command_squad_spawn(
 	ai_update_team_status();
 	platform_log("command: squad %d (%s, %s) of %d spawned at %.2f %.2f %.2f, team %d", squad->number, squad->name,
 		command_side_names[side], command_squad_living(squad), squad->point.x, squad->point.y, squad->point.z,
-		command_side_team(side));
+		command_spawn_team != NONE ? command_spawn_team : command_side_team(side));
 	/* (the commander's first squad chosen) */
 	if (command_squad_selected() == NULL && side == _command_side_red)
 		command_selection_set(1UL << (squad - command_globals.squads), "as it came");
@@ -1194,6 +1207,8 @@ static void command_squad_order(
 	platform_log("command: squad %d ordered %s to %.2f %.2f %.2f (surface %ld), %.1f wu from its centre, tick %ld",
 		squad->number, command_order_log_names[order], point->x, point->y, point->z, surface_index, distance,
 		(long)game_time_get());
+	if (squad->hosted)
+		return;
 	/* (the commander's own squads' orders said: not the AI commander's) */
 	if (squad->side != _command_side_red || command_ai[squad->side].plays)
 		;
@@ -5995,6 +6010,7 @@ void command_map_loaded(
 {
 	/* (every object of the last map is gone, its squads with them) */
 	command_globals.active = FALSE;
+	command_globals.squads_hosted = FALSE;
 	command_combo_dpad = 0;
 	command_globals.possessed_unit_index = NONE;
 	command_globals.seat_unit_index = NONE;
@@ -7072,7 +7088,12 @@ void command_update(
 		}
 	}
 	if (!command_globals.active)
+	{
+		/* (command_squads.h: another mode's squads, their moves followed) */
+		if (command_globals.squads_hosted)
+			command_squads_update();
 		return;
+	}
 	player_index = command_player_index();
 	if (player_index == NONE || game_connection() != _game_connection_local)
 	{
@@ -7222,7 +7243,7 @@ void command_actor_orders(
 	boolean moving = FALSE;
 	boolean found;
 
-	if (!command_globals.active)
+	if (!command_globals.active && !command_globals.squads_hosted)
 		return;
 	actor = actor_get(actor_index);
 	unit = command_living_unit(actor->meta.unit_index);
@@ -8598,4 +8619,170 @@ void command_draw(
 		if (command_globals.game_running)
 			command_hud_hint(x, y, _command_input_hq, T("HQ"));
 	}
+}
+
+/* ---------- the squads for the other game modes (command_squads.h) */
+
+typedef char command_squads_members_match[COMMAND_SQUADS_MEMBERS == COMMAND_SQUAD_SIZE ? 1 : -1];
+
+/* a handle's squad: its table index and its number (16 bits each) */
+static long command_squad_handle(
+	struct command_squad const *squad)
+{
+	return (long)((squad - command_globals.squads) | ((unsigned long)(unsigned short)squad->number << 16));
+}
+
+static struct command_squad *command_squad_of_handle(
+	long handle)
+{
+	long index = handle & 0xFFFF;
+	struct command_squad *squad;
+
+	if (handle == NONE || index >= COMMAND_MAXIMUM_SQUADS)
+		return NULL;
+	squad = &command_globals.squads[index];
+	if (!squad->used || !squad->hosted || (unsigned short)squad->number != (unsigned short)((unsigned long)handle >> 16))
+		return NULL;
+	return squad;
+}
+
+void command_squads_host(
+	boolean host)
+{
+	short index;
+
+	if (command_globals.squads_hosted == host)
+		return;
+	command_globals.squads_hosted = host;
+	/* (no longer hosted: every hosted squad let go, its units left) */
+	if (!host)
+	{
+		for (index = 0; index < COMMAND_MAXIMUM_SQUADS; index++)
+		{
+			if (command_globals.squads[index].used && command_globals.squads[index].hosted)
+				command_globals.squads[index].used = FALSE;
+		}
+	}
+	platform_log("command: squads %s by a game mode", host ? "hosted" : "no longer hosted");
+}
+
+boolean command_squads_hosted(
+	void)
+{
+	return command_globals.squads_hosted;
+}
+
+long command_squad_spawn_team(
+	short team,
+	char const *composition,
+	real_point3d const *at)
+{
+	struct command_squad *squad;
+
+	if (!command_globals.squads_hosted || !composition || !at || command_globals.active)
+		return NONE;
+	command_spawn_team = team;
+	squad = command_squad_spawn(_command_side_blue, 1, composition, at);
+	command_spawn_team = NONE;
+	if (!squad)
+		return NONE;
+	squad->hosted = TRUE;
+	squad->team = team;
+	return command_squad_handle(squad);
+}
+
+boolean command_squad_order_hosted(
+	long handle,
+	short order,
+	real_point3d const *point,
+	long target_unit_index)
+{
+	struct command_squad *squad = command_squad_of_handle(handle);
+	real_point3d here;
+
+	if (!squad)
+		return FALSE;
+	switch (order)
+	{
+	case _command_squad_hold:
+		if (!point)
+		{
+			if (!command_squad_center(squad, &here))
+				return FALSE;
+			point = &here;
+		}
+		command_squad_order(squad, _command_order_hold, point, NONE, NONE);
+		return TRUE;
+	case _command_squad_move:
+	case _command_squad_advance:
+		if (!point)
+			return FALSE;
+		command_squad_order(squad, order == _command_squad_move ? _command_order_move : _command_order_advance, point, NONE, NONE);
+		return TRUE;
+	case _command_squad_attack:
+		if (!command_living_unit(target_unit_index))
+			return FALSE;
+		object_get_origin(target_unit_index, &here);
+		command_squad_order(squad, _command_order_attack, &here, NONE, target_unit_index);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+short command_squad_living_count(
+	long handle)
+{
+	struct command_squad *squad = command_squad_of_handle(handle);
+
+	return squad ? command_squad_living(squad) : 0;
+}
+
+short command_squad_units(
+	long handle,
+	long units[COMMAND_SQUADS_MEMBERS])
+{
+	struct command_squad *squad = command_squad_of_handle(handle);
+	short index;
+	short count = 0;
+
+	for (index = 0; index < COMMAND_SQUADS_MEMBERS; index++)
+	{
+		units[index] = squad ? squad->units[index] : NONE;
+		count += units[index] != NONE;
+	}
+	return count;
+}
+
+boolean command_squad_middle(
+	long handle,
+	real_point3d *middle)
+{
+	struct command_squad *squad = command_squad_of_handle(handle);
+
+	return squad && command_squad_center(squad, middle);
+}
+
+void command_squad_release(
+	long handle)
+{
+	struct command_squad *squad = command_squad_of_handle(handle);
+
+	if (squad)
+		squad->used = FALSE;
+}
+
+short command_squads_alive_on_team(
+	short team)
+{
+	short index;
+	short alive = 0;
+
+	for (index = 0; index < COMMAND_MAXIMUM_SQUADS; index++)
+	{
+		struct command_squad const *squad = &command_globals.squads[index];
+
+		if (squad->used && squad->hosted && (team == NONE || squad->team == team))
+			alive += command_squad_living(squad);
+	}
+	return alive;
 }
