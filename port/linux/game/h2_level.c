@@ -8841,6 +8841,62 @@ H2_ALIGN static unsigned long morton(unsigned long x, unsigned long y)
 	return r;
 }
 
+/* (bitmap_pixels) one level of w x h texels of bpp bytes, power-of-two
+sides, from rows to the Xbox's swizzle (Morton order in squares of the
+shorter side, the squares one after another), where it lies: each cycle of
+the permutation followed once, a bit a texel marking those placed. With a
+second whole copy, a 2048x2048 32-bit sky dome asked a derive worker for
+16 MB more, and when that was refused the rows were taken for the swizzle -
+Zanzibar's sky drawn in scrambled 64x64 squares on the Vita. FALSE: no room
+for the marks (w * h / 8 bytes) */
+H2_ALIGN static unsigned long swizzle_index(unsigned long x, unsigned long y, unsigned long w, unsigned long m)
+{
+	return (x / m + (y / m) * (w / m)) * m * m + morton(x % m, y % m);
+}
+
+H2_ALIGN static boolean swizzle_in_place(unsigned char *pixels, unsigned long w, unsigned long h, unsigned long bpp)
+{
+	unsigned long n = w * h, m = w < h ? w : h, start, shift = 0;
+	unsigned char *placed, held[16], moving[16];
+
+	if (n <= 1)
+		return TRUE;
+	if (bpp > sizeof(held) || (w & (w - 1)) || (h & (h - 1)))
+		return FALSE;
+	while ((1UL << shift) < w)
+		shift++;
+	placed = calloc((n + 7) / 8, 1);
+	if (!placed)
+		return FALSE;
+	for (start = 0; start < n; start++)
+	{
+		unsigned long at = start;
+
+		if (placed[start >> 3] & (1 << (start & 7)))
+			continue;
+		/* (the texel at row-major start goes to its swizzled place, the one
+		there to its own, until the cycle comes back to start) */
+		memcpy(moving, pixels + bpp * start, bpp);
+		for (;;)
+		{
+			unsigned long to = swizzle_index(at & (w - 1), at >> shift, w, m);
+
+			placed[at >> 3] |= (unsigned char)(1 << (at & 7));
+			if (to == start)
+			{
+				memcpy(pixels + bpp * to, moving, bpp);
+				break;
+			}
+			memcpy(held, pixels + bpp * to, bpp);
+			memcpy(pixels + bpp * to, moving, bpp);
+			memcpy(moving, held, bpp);
+			at = to;
+		}
+	}
+	free(placed);
+	return TRUE;
+}
+
 /* the neutral patch (a lit grey, for what has no lightmap) */
 static struct build *page_neutral_made_for;
 
@@ -19418,24 +19474,16 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 		{
 			unsigned long bpp = b->format == 10 || b->format == 11 ? 4 : b->format == 3 || b->format == 6 ||
 				b->format == 8 || b->format == 9 ? 2 : 1;
-			unsigned long w = b->width, h = b->height, x, y;
-			unsigned char *swizzled = (w & (w - 1)) || (h & (h - 1)) || got < w * h * bpp ? NULL : malloc(w * h * bpp);
+			unsigned long w = b->width, h = b->height;
 
-			if (swizzled)
+			/* (swizzled where it lies: swizzle_in_place) */
+			if (!(w & (w - 1)) && !(h & (h - 1)) && got >= w * h * bpp)
 			{
-				unsigned long m = w < h ? w : h;
-
-				for (y = 0; y < h; y++)
+				if (!swizzle_in_place(p, w, h, bpp))
 				{
-					for (x = 0; x < w; x++)
-					{
-						unsigned long index = (x / m + (y / m) * (w / m)) * m * m + morton(x % m, y % m);
-
-						memcpy(swizzled + bpp * index, p + bpp * (y * w + x), bpp);
-					}
+					window_free(p, 0);
+					return FALSE;
 				}
-				window_free(p, 0);
-				p = swizzled;
 				got = w * h * bpp;
 			}
 		}
@@ -19520,7 +19568,7 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 			boolean dxt = b->format >= 14 && b->format <= 16;
 			unsigned long bpp = b->format == 10 || b->format == 11 ? 4 : b->format == 3 || b->format == 6 ||
 				b->format == 8 || b->format == 9 ? 2 : 1;
-			unsigned char *out = dxt ? NULL : malloc(got);
+			boolean swizzle_failed = FALSE;
 
 			for (;;)
 			{
@@ -19529,16 +19577,11 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 
 				if (at + bytes > got || (!dxt && ((lw & (lw - 1)) || (lh & (lh - 1)))))
 					break;
-				if (out)
+				/* (each level swizzled where it lies: swizzle_in_place) */
+				if (!dxt && !swizzle_in_place(p + at, lw, lh, bpp))
 				{
-					unsigned long m = lw < lh ? lw : lh, x, y;
-
-					for (y = 0; y < lh; y++)
-					{
-						for (x = 0; x < lw; x++)
-							memcpy(out + at + bpp * ((x / m + (y / m) * (lw / m)) * m * m + morton(x % m, y % m)),
-								p + at + bpp * (y * lw + x), bpp);
-					}
+					swizzle_failed = TRUE;
+					break;
 				}
 				at += bytes;
 				levels++;
@@ -19547,20 +19590,16 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 				lw = lw > 1 ? lw / 2 : 1;
 				lh = lh > 1 ? lh / 2 : 1;
 			}
-			if (!dxt && !out)
-				levels = 0;
+			if (swizzle_failed)
+			{
+				window_free(p, 0);
+				return FALSE;
+			}
 			if (levels > 0)
 			{
-				if (out)
-				{
-					window_free(p, 0);
-					p = out;
-				}
 				got = at;
 				b->mipmaps = (unsigned short)(levels - 1);
 			}
-			else
-				free(out);
 		}
 	}
 	/* (a detail map: both doubled as they are - Halo 2's pass is

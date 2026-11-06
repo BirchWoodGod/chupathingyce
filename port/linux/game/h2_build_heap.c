@@ -834,6 +834,18 @@ static void *derive_allocate(size_t size)
 		platform_log("h2 derive heap: NO ROOM for %lu bytes (%lu KB in use of %ld MB, %lu KB of blocks): the arena is too small "
 			"- a sizing bug", (unsigned long)size, derive_heap_state.in_use / 1024, derive_heap_state.limit_mb,
 			derive_heap_state.block_bytes / 1024);
+#ifndef HALO_VITA
+	/* (harness, HALO_H2_DERIVED_DEBUG=1: an allocation of 4 MB or more, its callers) */
+	if (size >= 4UL * 1024 * 1024 && getenv("HALO_H2_DERIVED_DEBUG"))
+	{
+		void *frames[8];
+		int count = backtrace(frames, 8);
+
+		platform_log("h2 derive heap: %lu bytes %s, from %p %p %p %p %p %p", (unsigned long)size, p ? "given" : "REFUSED",
+			count > 1 ? frames[1] : NULL, count > 2 ? frames[2] : NULL, count > 3 ? frames[3] : NULL, count > 4 ? frames[4] : NULL,
+			count > 5 ? frames[5] : NULL, count > 6 ? frames[6] : NULL);
+	}
+#endif
 	return p;
 }
 
