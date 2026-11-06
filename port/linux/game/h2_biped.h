@@ -337,6 +337,31 @@ short h2_bipeds_variant_number(
 	long h2_biped_tag,
 	unsigned long variant_name);
 
+/* Halo 2's hologram pass (H2EK shaders\shader_passes\hologram\
+hologram_simple) of a shaders\shader_templates\hologram\hologram shader
+- Regret's regret_holo -: its pixel constants (C1.a background_invert, C2.a
+background_value, C3 background_color, C4.a alpha_value) and its alpha,
+2 alpha_value (base_map.b mult_map.b + add_map.b) - the scanline and noise
+maps -, here their mean over the maps as the pass's transforms tile them */
+struct h2_hologram_pass
+{
+	float invert, value, colour[3];
+	float alpha;
+};
+
+/* (FALSE: not of that template) */
+boolean h2_hologram_pass_read(
+	struct h2_cache *cache,
+	long h2_shader,
+	struct h2_hologram_pass *pass);
+
+/* the pass's colour of a texel x (0..1 each): R0 = lerp(x, 1 - x, invert),
+then times 2 value and times 2 colour, each stage clamped as the combiners */
+void h2_hologram_pass_texel(
+	struct h2_hologram_pass const *pass,
+	float const x[3],
+	float out[3]);
+
 /* what was made of one (FALSE: not made) */
 boolean h2_bipeds_report(
 	struct h2_bipeds const *bipeds,

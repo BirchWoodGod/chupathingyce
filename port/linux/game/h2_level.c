@@ -748,6 +748,8 @@ a maker that makes more than one may leave out what that one does not need */
 	unsigned char hologram_state;
 	char hologram_owner[64];
 	unsigned long hologram_colour;
+	struct h2_hologram_pass hologram_pass;  /* (its shader's Halo 2 hologram pass: hologram_bitmap) */
+	boolean hologram_real_pass;
 	short water_cluster;        /* (the cluster the sea is in, NONE none: drawn always - structure_visibility.c) */
 	long sky_model_plus1;       /* that model's index + 1; 0 none */
 	/* (a campaign level's skies: the scenario's skies its BSPs' clusters
@@ -7084,6 +7086,7 @@ H2_ALIGN static void hologram_find(struct build *build)
 			}
 		}
 		snprintf(build->hologram_owner, sizeof(build->hologram_owner), "%s", tag_short_name(h2_cache_tag_name(build->cache, k)));
+		build->hologram_real_pass = h2_hologram_pass_read(build->cache, hologram, &build->hologram_pass);
 		build->hologram_state = 2;
 	}
 }
@@ -7099,7 +7102,8 @@ H2_ALIGN static long hologram_bitmap(struct build *build, long tag, unsigned lon
 	char path[256];
 	long i;
 
-	snprintf(path, sizeof(path), "h2\\bitmaps\\%s hologram %06lx", tag_short_name(h2_cache_tag_name(build->cache, tag)), colour);
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s hologram %06lx%s", tag_short_name(h2_cache_tag_name(build->cache, tag)), colour,
+		build->hologram_real_pass ? " pass" : "");
 	for (i = 0; i < build->bitmap_count; i++)
 	{
 		if (!strcmp(build->bitmaps[i].path, path))
@@ -7151,6 +7155,20 @@ H2_ALIGN static long hologram_bitmap(struct build *build, long tag, unsigned lon
 			}
 			/* (a third opaque: hologram_twin's blend) */
 			o[3] = 85;
+			/* (Halo 2's hologram pass, its character's shader's -
+			h2_biped.c's h2_hologram_pass_texel -: the map's colour through
+			it, at the pass's alpha) */
+			if (build->hologram_real_pass)
+			{
+				float in[3], c[3];
+
+				for (k = 0; k < 3; k++)
+					in[k] = sum[2 - k] / (255.0f * n);   /* (R G B from the B G R A texels' sums) */
+				h2_hologram_pass_texel(&build->hologram_pass, in, c);
+				for (k = 0; k < 3; k++)
+					o[2 - k] = (unsigned char)(c[k] * 255.0f + 0.5f);
+				o[3] = (unsigned char)(build->hologram_pass.alpha * 255.0f + 0.5f);
+			}
 		}
 	}
 	free(rgba);
