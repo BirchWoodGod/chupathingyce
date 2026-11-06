@@ -6767,7 +6767,9 @@ H2_ALIGN static void shader_image_variants(struct build *build, long tag, short 
 		multi = b;
 		multi_images = count > 8 ? 8 : count;
 	}
-	/* (its animation by an input this engine gives an object: a device's) */
+	/* (its animation by an input this engine gives an object: a device's
+	position or power, an object's random constant - the military decals',
+	the Scorpion's number and icons', the containers' labels') */
 	for (k = 0; k < overlay_count && !data && multi != NONE; k++)
 	{
 		unsigned char const *o = h2_cache_at(build->cache, overlays + 0x14 * k, 0x14);
@@ -6776,15 +6778,17 @@ H2_ALIGN static void shader_image_variants(struct build *build, long tag, short 
 		if (!o || !read32(o))
 			continue;
 		h2_cache_string(build->cache, read32(o), name, sizeof(name));
-		if (strcmp(name, "position") && strcmp(name, "power"))
+		if (strcmp(name, "position") && strcmp(name, "power") && strcmp(name, "random_constant"))
 			continue;
 		size = (long)read32(o + 0xC);
-		data = size >= 24 && size <= 1024 ? h2_cache_at(build->cache, read32(o + 0x10), (unsigned long)size) : NULL;
+		data = size >= 20 && size <= 1024 ? h2_cache_at(build->cache, read32(o + 0x10), (unsigned long)size) : NULL;
 		if (data && image_function_value(data, size, 0.0f) < 0.0f && data[0] > 5)
 			data = NULL;
 		if (data)
 			snprintf(input, sizeof(input), "%s", name);
 	}
+	if (getenv("HALO_H2_SHADER_IMAGE_LOG") && multi != NONE)
+		platform_log("h2 level: %s: a map of %ld images, %s", build->shaders[base].path, multi_images, data ? input : "no input this engine gives");
 	if (multi == NONE || !data)
 		return;
 	for (image = 1; image < multi_images; image++)
@@ -6798,7 +6802,12 @@ H2_ALIGN static void shader_image_variants(struct build *build, long tag, short 
 		for (step = 0; step <= 1000; step++)
 		{
 			float x = (float)step / 1000.0f, value = image_function_value(data, size, x);
-			long picked = (long)(value * (float)(multi_images - 1) + 0.5f);
+			/* (the value is the image's index - the military decals' 0..4
+			over four images, the keypad's 0..1 over two -: its whole part,
+			the last image at the top) */
+			long picked = (long)(value + 0.001f);
+
+			picked = picked < 0 ? 0 : picked > multi_images - 1 ? multi_images - 1 : picked;
 
 			if (picked == image)
 			{
