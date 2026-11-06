@@ -153,6 +153,108 @@ static long h2_shader_image_shader(long object_index, long shader)
 	return shader;
 }
 
+/* a vehicle's shader drawn as the level's hologram character when the
+vehicle is attached to it (h2_level.c hologram_twin: the shader "NAME
+hologram CHARACTER"; Regret's gravity throne in 00a) - found by name each
+new map */
+enum
+{
+	H2_HOLOGRAM_TWINS = 64,
+};
+
+static struct
+{
+	long scenario;
+	long count;
+	struct
+	{
+		long base, twin;
+		char owner[64];
+	} twins[H2_HOLOGRAM_TWINS];
+} h2ht = { NONE };
+
+static void h2_hologram_twins_find(void)
+{
+	struct tag_iterator iterator;
+	long tag_index;
+
+	h2ht.scenario = global_scenario_index;
+	h2ht.count = 0;
+	tag_iterator_new(&iterator, 'shdr');
+	while ((tag_index = tag_iterator_next(&iterator)) != NONE && h2ht.count < H2_HOLOGRAM_TWINS)
+	{
+		char const *name = tag_get_name(tag_index);
+		char const *mark = name ? strstr(name, " hologram ") : NULL;
+		char base_name[256];
+		struct tag_iterator bases;
+		long base;
+
+		if (!mark || strncmp(name, "h2\\", 3) || mark - name >= (long)sizeof(base_name) || !mark[10])
+			continue;
+		/* (its base: the shader, and the model shader made of it - "NAME
+		model", which a model's parts draw with) */
+		snprintf(base_name, sizeof(base_name), "%.*s", (int)(mark - name), name);
+		tag_iterator_new(&bases, 'shdr');
+		while ((base = tag_iterator_next(&bases)) != NONE && h2ht.count < H2_HOLOGRAM_TWINS)
+		{
+			char const *base_tag_name = tag_get_name(base);
+			size_t length = strlen(base_name);
+
+			if (strncmp(base_tag_name, base_name, length) || (base_tag_name[length] && strcmp(base_tag_name + length, " model")))
+				continue;
+			h2ht.twins[h2ht.count].base = base;
+			h2ht.twins[h2ht.count].twin = tag_index;
+			snprintf(h2ht.twins[h2ht.count].owner, sizeof(h2ht.twins[0].owner), "%s", mark + 10);
+			if (getenv("HALO_H2_HOLOGRAM_LOG"))
+				platform_log("h2 hologram: %s drawn as %s on %s", base_tag_name, name, mark + 10);
+			h2ht.count++;
+		}
+	}
+}
+
+static long h2_hologram_shader(long object_index, long shader)
+{
+	struct object_datum *object, *root;
+	char const *root_name, *slash;
+	long k, root_index, steps;
+
+	if (h2ht.scenario != global_scenario_index)
+		h2_hologram_twins_find();
+	if (!h2ht.count || object_index == NONE || !(object = object_try_and_get(object_index)) ||
+		object->object.parent_object_index == NONE)
+	{
+		return shader;
+	}
+	for (k = 0; k < h2ht.count && h2ht.twins[k].base != shader; k++)
+		;
+	if (k == h2ht.count)
+		return shader;
+	/* (its outermost parent) */
+	root_index = object_index;
+	root = object;
+	for (steps = 0; root->object.parent_object_index != NONE && steps < 16; steps++)
+	{
+		struct object_datum *parent = object_try_and_get(root->object.parent_object_index);
+
+		if (!parent)
+			break;
+		root_index = root->object.parent_object_index;
+		root = parent;
+	}
+	(void)root_index;
+	root_name = root->definition_index != NONE ? tag_get_name(root->definition_index) : NULL;
+	if (!root_name)
+		return shader;
+	slash = strrchr(root_name, '\\');
+	root_name = slash ? slash + 1 : root_name;
+	for (; k < h2ht.count; k++)
+	{
+		if (h2ht.twins[k].base == shader && !strncmp(root_name, h2ht.twins[k].owner, strlen(h2ht.twins[k].owner)))
+			return h2ht.twins[k].twin;
+	}
+	return shader;
+}
+
 /* (models.c) the shader tag to draw a part of shader tag shader with, the
 object (the weapon, first or third person) its own */
 long h2_weapon_counter_shader(long object_index, long shader)
@@ -160,6 +262,15 @@ long h2_weapon_counter_shader(long object_index, long shader)
 	struct object_datum *object;
 	long rounds, place, digit, which;
 
+	/* (a vehicle attached to the level's hologram character: drawn as the
+	hologram, h2_hologram_shader) */
+	if (shader != NONE)
+	{
+		long twin = h2_hologram_shader(object_index, shader);
+
+		if (twin != shader)
+			return twin;
+	}
 	/* (a shader whose image the object picks: h2_shader_image_shader) */
 	{
 		long picked = shader != NONE ? h2_shader_image_shader(object_index, shader) : shader;

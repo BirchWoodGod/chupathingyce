@@ -739,6 +739,12 @@ a maker that makes more than one may leave out what that one does not need */
 	/* (shader_image_variants) the image of a Halo 2 bitmap of several the
 	readers take (a bitmap of fewer: its first), 0 the first */
 	unsigned char variant_image;
+	/* (hologram_twin) the level's hologram character - a biped whose
+	model's hologram is always on, Regret's in 00a -: 0 not looked for
+	yet, 1 none, 2 found; its short name and its hologram's colour */
+	unsigned char hologram_state;
+	char hologram_owner[64];
+	unsigned long hologram_colour;
 	short water_cluster;        /* (the cluster the sea is in, NONE none: drawn always - structure_visibility.c) */
 	long sky_model_plus1;       /* that model's index + 1; 0 none */
 	/* (a campaign level's skies: the scenario's skies its BSPs' clusters
@@ -6666,6 +6672,7 @@ H2_ALIGN static short shader_vehicle_fade_source(struct build *build, struct h2_
 }
 
 H2_ALIGN static short shader_index_made(struct build *build, long tag);
+H2_ALIGN static void hologram_twin(struct build *build, long tag, short base);
 
 /* a Halo 2 animation property's function (an overlay's data: its type at 0,
 its low and high at 4 and 8, its values from 20 - h2_effects.c's
@@ -6842,6 +6849,208 @@ H2_ALIGN static void shader_image_variants(struct build *build, long tag, short 
 		platform_log("h2 level: %s: image %d of %s drawn for its object's %s %.4f..%.4f", build->shaders[base].path, image,
 			h2_cache_tag_name(build->cache, multi), input, low, high);
 	}
+}
+
+/* the level's hologram character, looked for once a build: a biped whose
+model's hologram shader (hlmt 0xF0) is always drawn - its control function
+(0xF8) "one", Regret's in 00a, or a hologram's own control, the Heretic
+leader's: as h2_biped.c draws it whole as the hologram - and the colour its
+shader's brightest pixel constant gives (h2_biped.c shader_tint) */
+H2_ALIGN static void hologram_find(struct build *build)
+{
+	long count = h2_cache_tag_count(build->cache), k;
+
+	build->hologram_state = 1;
+	for (k = 0; k < count && build->hologram_state == 1; k++)
+	{
+		struct h2_cache_tag t, model, shader;
+		long hlmt, hologram, pixel_count, definition_count, p;
+		unsigned long definitions, pixels, best = 0, best_sum = 0;
+		char control[64] = "";
+
+		if (!h2_cache_tag_get(build->cache, k, &t) || t.group_tag != 'bipd' ||
+			(hlmt = h2_cache_reference(build->cache, t.address + 0x34)) == NONE || !h2_cache_tag_get(build->cache, hlmt, &model) ||
+			(hologram = h2_cache_reference(build->cache, model.address + 0xF0)) == NONE ||
+			!h2_cache_tag_get(build->cache, hologram, &shader) || shader.group_tag != 'shad')
+		{
+			continue;
+		}
+		h2_cache_string(build->cache, h2_cache_read32(build->cache, model.address + 0xF8), control, sizeof(control));
+		if (strcmp(control, "one") && !strstr(control, "hologram"))
+			continue;
+		if (h2_cache_block(build->cache, shader.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+			h2_cache_block(build->cache, definitions + 0xC, 4, &pixel_count, &pixels))
+		{
+			for (p = 0; p < pixel_count; p++)
+			{
+				unsigned long colour = h2_cache_read32(build->cache, pixels + 4 * p);
+				unsigned long sum = ((colour >> 16) & 255) + ((colour >> 8) & 255) + (colour & 255);
+
+				if (sum > best_sum)
+					best = colour, best_sum = sum;
+			}
+		}
+		build->hologram_colour = 0xFFFFFFUL;
+		if (best_sum)
+		{
+			unsigned long c[3] = { (best >> 16) & 255, (best >> 8) & 255, best & 255 }, top;
+			int i;
+
+			top = c[0] > c[1] ? (c[0] > c[2] ? c[0] : c[2]) : (c[1] > c[2] ? c[1] : c[2]);
+			build->hologram_colour = 0;
+			for (i = 0; i < 3; i++)
+			{
+				float v = 0.3f + 0.7f * (float)c[i] / (float)top;
+
+				build->hologram_colour |= (unsigned long)(v * 255.0f + 0.5f) << (16 - 8 * i);
+			}
+		}
+		snprintf(build->hologram_owner, sizeof(build->hologram_owner), "%s", tag_short_name(h2_cache_tag_name(build->cache, k)));
+		build->hologram_state = 2;
+	}
+}
+
+/* a map drawn as a hologram: its brightness (its colour's, else - a mask's
+alpha alone - its alpha's) in the hologram's colour, at most 64 texels a
+side, as h2_biped.c's tinted_make makes the hologram character's own */
+H2_ALIGN static long hologram_bitmap(struct build *build, long tag, unsigned long colour)
+{
+	unsigned short w = 0, h = 0;
+	unsigned char *rgba = image_decoded_alpha_limit(build, tag, &w, &h, 4096), *out;
+	unsigned long side_w, side_h, x, y, k;
+	char path[256];
+	long i;
+
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s hologram %06lx", tag_short_name(h2_cache_tag_name(build->cache, tag)), colour);
+	for (i = 0; i < build->bitmap_count; i++)
+	{
+		if (!strcmp(build->bitmaps[i].path, path))
+		{
+			free(rgba);
+			return i;
+		}
+	}
+	if (!rgba || (w & (w - 1)) || (h & (h - 1)))
+	{
+		free(rgba);
+		return NONE;
+	}
+	side_w = w > 64 ? 64 : w;
+	side_h = h > 64 ? 64 : h;
+	if (!(out = malloc(side_w * side_h * 4)))
+	{
+		free(rgba);
+		return NONE;
+	}
+	for (y = 0; y < side_h; y++)
+	{
+		for (x = 0; x < side_w; x++)
+		{
+			/* (the texels it covers, averaged) */
+			unsigned long x0 = x * w / side_w, x1 = (x + 1) * w / side_w, y0 = y * h / side_h, y1 = (y + 1) * h / side_h, xx, yy;
+			unsigned long sum[4] = { 0, 0, 0, 0 }, n = 0;
+			float level;
+			unsigned char *o = out + 4 * (y * side_w + x);
+
+			for (yy = y0; yy < y1; yy++)
+			{
+				for (xx = x0; xx < x1; xx++, n++)
+				{
+					for (k = 0; k < 4; k++)
+						sum[k] += rgba[4 * (yy * w + xx) + k];
+				}
+			}
+			n = n ? n : 1;
+			level = (sum[0] + sum[1] + sum[2]) / (3.0f * 255.0f * n);
+			if (level < 0.02f)
+				level = sum[3] / (255.0f * n);
+			/* (B G R A) */
+			for (k = 0; k < 3; k++)
+			{
+				float v = level * (float)((colour >> (8 * k)) & 255);
+
+				o[k] = (unsigned char)(v > 255.0f ? 255 : v);
+			}
+			/* (a third opaque: hologram_twin's blend) */
+			o[3] = 85;
+		}
+	}
+	free(rgba);
+	rgba = malloc(side_w * side_h * 4);
+	if (!rgba)
+	{
+		free(out);
+		return NONE;
+	}
+	swizzle_into(rgba, out, side_w, side_h, 4);
+	free(out);
+	return bitmap_made(build, path, (unsigned short)side_w, (unsigned short)side_h, 11, 0, 0, rgba, side_w * side_h * 4);
+}
+
+/* a vehicle's shader drawn as the level's hologram: Halo 2 draws what is
+attached to a hologram as the hologram too - 00a's Regret is one, and the
+gravity throne a script attaches him to (objects_attach regret ""
+throne_regret driver_cinematic) is drawn translucent with him on the Xbox,
+where here it was the throne's own opaque shaders, a black slab across
+Regret and Mercy (x01 scenes 02 and 05). The twin is a
+transparent chicago shader, alpha blended, of the shader's base map in the
+hologram's colour (as h2_biped.c draws the hologram character's own), a
+third opaque, named "<shader> hologram <character>": the model draw takes it for an
+object whose outermost parent is that character (h2_weapon_counter.c,
+h2_hologram_shader). Only a level with a hologram character, only the
+vehicles' opaque and added shaders (what its scripts attach to it).
+HALO_H2_NO_HOLOGRAM_TWINS: none */
+H2_ALIGN static void hologram_twin(struct build *build, long tag, short base)
+{
+	struct shader *v;
+	long base_map, made;
+
+	if (tag == NONE || base == NONE || strncmp(h2_cache_tag_name(build->cache, tag), "objects\\vehicles\\", 17) ||
+		getenv("HALO_H2_NO_HOLOGRAM_TWINS"))
+	{
+		return;
+	}
+	if (!build->hologram_state)
+		hologram_find(build);
+	if (getenv("HALO_H2_HOLOGRAM_LOG"))
+		platform_log("h2 level: %s: hologram %d, group %08lx, bitmap %ld (h2 %ld)", h2_cache_tag_name(build->cache, tag),
+			(int)build->hologram_state, build->shaders[base].group, build->shaders[base].bitmap,
+			build->shaders[base].bitmap != NONE ? build->bitmaps[build->shaders[base].bitmap].h2_tag : NONE);
+	if (build->hologram_state != 2 || (build->shaders[base].group != 'senv' && build->shaders[base].group != 'soso' &&
+		!(build->shaders[base].group == 'schi' && build->shaders[base].blend == 3)) ||
+		build->shaders[base].bitmap == NONE || (base_map = build->bitmaps[build->shaders[base].bitmap].h2_tag) == NONE ||
+		build->shader_count >= (build->shader_room ? build->shader_room : MAXIMUM_SHADERS))
+	{
+		return;
+	}
+	made = hologram_bitmap(build, base_map, build->hologram_colour);
+	if (made == NONE)
+	{
+		platform_log("h2 level: %s: its hologram's map not made from %s", h2_cache_tag_name(build->cache, tag),
+			h2_cache_tag_name(build->cache, base_map));
+		return;
+	}
+	v = &build->shaders[build->shader_count];
+	memset(v, 0, sizeof(*v));
+	v->h2_tag = tag;
+	v->bitmap = made;
+	v->group = 'schi';
+	/* (alpha blended, a third opaque: added, the throne's silver and its
+	layers over each other were a white glare where the Xbox's hologram
+	throne is a faint grey-blue over what is behind it) */
+	v->blend = 0;
+	v->rendered = TRUE;
+	v->alpha_bitmap = v->ripple_bitmap = v->reflection_bitmap = v->bump_bitmap = NONE;
+	v->detail_bitmap[0] = v->detail_bitmap[1] = NONE;
+	v->cube_bitmap = v->illum_bitmap = v->multipurpose_bitmap = v->specular_multipurpose = NONE;
+	v->illum_three_tag = NONE;
+	v->plasma_illum_bitmap = NONE;
+	v->sky_bitmap2 = NONE;
+	v->detail_alpha = -1.0f;
+	snprintf(v->path, sizeof(v->path), "%s hologram %s", build->shaders[base].path, build->hologram_owner);
+	build->shader_count++;
+	platform_log("h2 level: %s: drawn as %s's hologram when attached to it (colour %06lx)", h2_cache_tag_name(build->cache, tag),
+		build->hologram_owner, build->hologram_colour);
 }
 
 /* a Halo 2 texture camera's screen (template texture_camera\\texture_camera:
@@ -8421,6 +8630,7 @@ plasma_done:;
 		short made = (short)(build->shader_count - 1);
 
 		shader_image_variants(build, tag, made);
+		hologram_twin(build, tag, made);
 		return made;
 	}
 }
@@ -20356,12 +20566,32 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 		memcpy(region_at(r, strip), part->strip, part->strip_bytes);
 		write32(region_at(r, w->vertex_table + 12 * vb + 4), r->link + vertices);
 		write32(region_at(r, w->index_table + 12 * ib + 4), r->link + strip);
-		if (model->regions && getenv("HALO_H2_DEBUG"))
+		if (getenv("HALO_H2_DEBUG"))
 			platform_log("h2 level: model %ld part %ld: region %s permutation %d shader %d %s (%.4s)", i, k,
-				model->regions->names[part->region], part->permutation, part->shader,
+				model->regions ? model->regions->names[part->region] : "-", part->permutation, part->shader,
 				build->shaders[part->shader].h2_tag != NONE ? h2_cache_tag_name(build->cache, build->shaders[part->shader].h2_tag) :
 				build->shaders[part->shader].path,
 				(char const *)&build->shaders[part->shader].group);
+		if (getenv("HALO_H2_DEBUG") && part->vertex_count > 0 && part->vertex_bytes / part->vertex_count >= 12)
+		{
+			unsigned long stride = part->vertex_bytes / part->vertex_count;
+			float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
+			long v;
+			int c;
+
+			for (v = 0; v < part->vertex_count; v++)
+			{
+				for (c = 0; c < 3; c++)
+				{
+					float x = readf(part->vertices + stride * v + 4 * c);
+
+					lo[c] = x < lo[c] ? x : lo[c];
+					hi[c] = x > hi[c] ? x : hi[c];
+				}
+			}
+			platform_log("h2 level: model %ld part %ld: %ld vertices (%lu bytes each), %ld triangles, %.3f %.3f %.3f .. %.3f %.3f %.3f", i, k,
+				part->vertex_count, stride, part->triangle_count, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+		}
 		for (entry = 0; entry < unique_count && unique_shaders[entry] != part->shader; entry++)
 			;
 		if (entry == unique_count)
