@@ -162,16 +162,37 @@ def opus_sources() -> List[Path]:
     return [OPUS_DIR / line.strip() for line in (OPUS_DIR / "sources.txt").read_text().splitlines() if line.strip()]
 
 
+# MCC's Halo CE dialogue, music and streamed sounds (port/linux/src/fsb_celt.c):
+# libcelt 0.11, its files as sources.txt lists them, each with celt_port.h
+# first (its names prefixed: Opus has functions of the same names)
+CELT_DIR = Path("port/third_party/celt")
+CELT_FLAGS = (f"-I{CELT_DIR / 'libcelt'}", f"-include {CELT_DIR / 'celt_port.h'}")
+
+
+def celt_sources() -> List[Path]:
+    """libcelt's sources (port/third_party/celt/sources.txt)"""
+    return [CELT_DIR / line.strip() for line in (CELT_DIR / "sources.txt").read_text().splitlines() if line.strip()]
+
+
+def is_celt_source(source: Path) -> bool:
+    """whether `source` is one of libcelt's (built with CELT_FLAGS, not Opus's)"""
+    return CELT_DIR in Path(source).parents
+
+
 def ogg_sound_sources(tlsf: bool = True) -> List[Path]:
     """The sound decoders' sources: Tremor's and libogg's, Opus's, the WMA
     decoder's, and TLSF's unless the build has it already (the Vita's host
     layer)"""
     sources = [TREMOR_DIR / name for name in TREMOR_SOURCES] + [LIBOGG_DIR / name for name in LIBOGG_SOURCES]
-    return sources + opus_sources() + [WMA_DIR / "wma_decoder.c"] + ([TLSF_DIR / "tlsf.c"] if tlsf else [])
+    return (sources + opus_sources() + celt_sources() + [WMA_DIR / "wma_decoder.c"] +
+            ([TLSF_DIR / "tlsf.c"] if tlsf else []))
 
 
-def ogg_sound_cflags(abi: str) -> str:
-    """the decoders' flags: their own, with the platform's ABI"""
+def ogg_sound_cflags(abi: str, source: Path = None) -> str:
+    """the decoders' flags: their own, with the platform's ABI (libcelt's
+    files without Opus's)"""
+    if source is not None and is_celt_source(source):
+        return " ".join([abi, "-std=gnu11", "-O2", *CELT_FLAGS, "-DNDEBUG", "-w"])
     return " ".join([abi, "-std=gnu11", "-O2", LIBOGG_INCLUDE, *OPUS_DEFINES, *OPUS_INCLUDES, "-DNDEBUG", "-w"])
 # the self-updater's TLS (port/linux/src/posix_update.c) and the update
 # check's (posix_https.c)
@@ -703,7 +724,7 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
             add_object(EXPAT_DIR / name, " ".join([abi, "-std=gnu11", f"-I{EXPAT_DIR}", "-w"]))
         # Custom Edition's Ogg Vorbis sounds (port/linux/src/ogg_sound.c)
         for source in ogg_sound_sources():
-            add_object(source, ogg_sound_cflags(abi))
+            add_object(source, ogg_sound_cflags(abi, source))
         # Jolt and its C face, with the host's own C++ ABI (no -malign-double,
         # no short wchar_t), native objects; its small use of the C++ library
         # linked in, so a player's system needs no 32-bit libstdc++

@@ -28,6 +28,10 @@ enum
 	/* (the main menu music: each chunk an AM_MEDIA_TYPE, its WAVEFORMATEX
 	(WMA version 1 or 2) and the packets - port/third_party/ffmpeg-wma) */
 	H2_SOUND_CODEC_KIND_WMA = 3,
+	/* (MCC's Halo CE banks' dialogue, music and streams: each chunk FMOD's
+	CELT frames, 44100 Hz - fsb_celt.h; a link of a chain from the stream's
+	first_frame, as WMA's) */
+	H2_SOUND_CODEC_KIND_FSB_CELT = 4,
 
 	/* the chunks a stream may have */
 	H2_SOUND_CODEC_MAXIMUM_CHUNKS = 256,
@@ -71,7 +75,7 @@ struct h2_sound_codec_stream
 	uint32_t frames;
 	uint32_t chunk_count;
 	struct h2_sound_codec_chunk const *chunks;
-	/* (a link of a long WMA stream's chain, h2_sound.c: the stream's frame
+	/* (a link of a long WMA or CELT stream's chain, h2_sound.c, custom_edition_sounds.c: the stream's frame
 	the output starts at - `frames` then the link's own; 0 the stream's
 	start; another kind takes 0 only) */
 	uint32_t first_frame;
