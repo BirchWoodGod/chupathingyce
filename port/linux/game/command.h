@@ -95,6 +95,23 @@ char const *command_objective_text(
 void command_objective_next(
 	void);
 
+/* (the Command lobby's AI COMMANDER row) the AI commander's difficulty
+(Easy, Normal, Heroic, Legendary; the soldiers always fight on Legendary's
+rules): the row's words, and the next */
+char const *command_ai_level_text(
+	void);
+void command_ai_level_next(
+	void);
+
+/* (source/game/game_globals.c, source/objects/damage.c) a Command game is
+played: every soldier, both sides', on Halo CE's Legendary rules (C13);
+whether a damage's owner is a Command side's AI (its damage scaled as the
+player's enemies' is) */
+boolean command_legendary_rules(
+	void);
+boolean command_ai_damage_owner(
+	long owner_object_index);
+
 /* ("Preparing campaign files": the Forge lobby's START COMMAND where the
 build-out reads its pixels from the campaign maps' copies, the Vita's)
 whether a copy is missing; the copies begun (the card's room checked

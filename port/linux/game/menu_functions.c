@@ -541,6 +541,8 @@ enum
 	_function_start_tab,
 	_function_start_panel,
 	_function_start_desktop,
+	/* (the Command lobby's AI COMMANDER row: its difficulty, command.c) */
+	_function_command_ai_level,
 };
 
 /* in port_game_data_input_names' order */
@@ -21135,6 +21137,17 @@ static void h3_forge_lobby_network_update(struct widget_instance *screen)
 		h3_capitals(objective);
 		text_show(found, objective);
 	}
+	/* (the AI COMMANDER row: its difficulty, C13) */
+	if ((found = named(screen, "commander_row")) != NULL)
+	{
+		char level[64];
+
+		widget_instance_set_visibility_recursive(found, local);
+		found->disabled = !local;
+		snprintf(level, sizeof(level), "%s", command_ai_level_text());
+		h3_capitals(level);
+		text_show(found, level);
+	}
 	if ((found = named(screen, "network_status")) != NULL)
 		widget_instance_set_visibility_recursive(found, !local);
 	/* (not live: the network's words; live: the game's, h3_live) */
@@ -25008,6 +25021,9 @@ boolean pc_menu_event_function_invoke(
 	/* (OBJECTIVE: the Command game's next, command.c) */
 	case _function_forge_command_objective:
 		command_objective_next();
+		return TRUE;
+	case _function_command_ai_level:
+		command_ai_level_next();
 		return TRUE;
 	case _function_forge_start_live:
 		/* (START FORGE on ONLINE, SYSTEM LINK or AD HOC: the live game's

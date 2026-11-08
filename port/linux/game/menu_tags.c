@@ -472,6 +472,7 @@ static char const *const port_function_names[] =
 	"port cascade left", "port cascade right", "port cascade tab previous", "port cascade tab next",
 	"port cascade mp maps", "port cascade gametypes",
 	"port start open", "port start tab", "port start panel", "port start desktop",
+	"port command ai level",
 };
 
 /* the port's game data functions (menu_functions.c), from
