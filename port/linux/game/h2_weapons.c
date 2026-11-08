@@ -696,6 +696,7 @@ static void h3_weapons_damage_write(struct build *build, struct region *r, unsig
 static void h3_weapons_triggers_write(struct region *r, unsigned long root, unsigned long triggers, struct h2w_weapon const *w);
 static void h3_weapons_melee_area_write(struct region *r, unsigned long instances, unsigned long root, long weapon_index,
 	struct h2w_weapon const *w);
+static boolean h3_weapons_grenades_h3(void);
 /* (h2_vehicles.c, at this file's end) */
 static void h2_vehicles_gather(struct build *build);
 static long h2_vehicles_tag_count(void);
@@ -7038,7 +7039,9 @@ void h2_weapon_fields_map_loaded(char const *map_name)
 		extern struct cache_file_tag_instance *global_tag_instances;
 		unsigned long instances = (unsigned long)global_tag_instances - loaded.link;
 
-		for (kind = 0; kind < H2W_GRENADE_COUNT; kind++)
+		/* (Halo 3's grenades written at the make, h3_weapons.c: Halo 2's
+		values are not written over them) */
+		for (kind = 0; kind < H2W_GRENADE_COUNT && !h3_weapons_grenades_h3(); kind++)
 		{
 			struct h2w_grenade_data g;
 			struct tag_iterator iterator;

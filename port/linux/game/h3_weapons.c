@@ -1350,6 +1350,111 @@ H2_ALIGN static struct h2w_weapon *h3w_weapon_make(struct build *build, struct h
 	return w;
 }
 
+/* ---------- private code: the grenades */
+
+/* Halo 3's frag and plasma grenades on the kit's two (h2w_grenades' slots,
+in their order: frag, plasma - Halo 2's made first, h2_weapons_gather,
+replaced here): the thrown projectile's model (objects\weapons\grenade\
+<name>\<name>: its hlmt's render model) in h2w.grenades[k], its values in
+h2w.grenade_data[k] - the proj's flags, timer starts, arming, danger
+radius, timer, air gravity, its detonation damage (radii, core, bounds,
+acceleration) and its attached detonation's (the plasma grenade stuck) -
+which h2w_grenades_write writes on the kit's grenade projectile; the Halo 2
+tags NONE (the write's material modifiers, camera shake and flashes read
+Halo 2's cache by tag: the kit's kept). Halo 3's spike (claymore_grenade)
+and firebomb grenades are not made: this engine has two grenade types */
+static boolean h3w_grenades_made;
+
+H2_ALIGN static void h3_weapons_grenades_gather(struct build *build, struct h3_cache *cache)
+{
+	static char const *const names[H2W_GRENADE_COUNT] =
+	{
+		"objects\\weapons\\grenade\\frag_grenade\\frag_grenade",
+		"objects\\weapons\\grenade\\plasma_grenade\\plasma_grenade",
+	};
+	long k;
+
+	for (k = 0; k < H2W_GRENADE_COUNT; k++)
+	{
+		long tag = h3_cache_find_tag(cache, 'proj', names[k]);
+		struct h3_cache_tag t, hlmt;
+		struct h2w_grenade_data *g = &h2w.grenade_data[k];
+		struct h3w_jpt explosion, attached;
+		unsigned long a;
+
+		if (tag == NONE || !h3_cache_tag_get(cache, tag, &t))
+		{
+			platform_log("h3 weapons: grenade %s not found: Halo 2's stays", names[k]);
+			continue;
+		}
+		a = t.address;
+		/* its model */
+		if (h3_cache_tag_get(cache, h3_cache_reference(cache, a + H3W_WEAP_MODEL), &hlmt) && hlmt.group_tag == 'hlmt')
+		{
+			struct h2w_model m;
+
+			h2w_model_begin(&m);
+			if (h3w_model_add(build, &m, cache, h3_cache_reference(cache, hlmt.address), NULL))
+			{
+				h2w_model_finish(build, &m);
+				h2w.grenades[k] = m;
+			}
+		}
+		/* its values */
+		h3w_jpt_read(cache, h3_cache_reference(cache, a + H3W_PROJ_DETONATION_DAMAGE), &explosion);
+		h3w_jpt_read(cache, h3_cache_reference(cache, a + H3W_PROJ_ATTACHED_DAMAGE), &attached);
+		if (!explosion.valid)
+		{
+			platform_log("h3 weapons: grenade %s: no detonation damage: Halo 2's values stay", tag_short_name(names[k]));
+			continue;
+		}
+		memset(g, 0, sizeof(*g));
+		g->valid = TRUE;
+		g->flags = h3_cache_read32(cache, a + H3W_PROJ_FLAGS);
+		g->timer_starts = h3_cache_read16(cache, a + H3W_PROJ_TIMER_STARTS);
+		g->arming = h3_cache_readf(cache, a + H3W_PROJ_ARMING_TIME);
+		g->danger_radius = h3_cache_readf(cache, a + H3W_PROJ_DANGER_RADIUS);
+		g->timer[0] = h3_cache_readf(cache, a + H3W_PROJ_TIMER);
+		g->timer[1] = h3_cache_readf(cache, a + H3W_PROJ_TIMER + 4);
+		g->gravity_scale = h3_cache_readf(cache, a + H3W_PROJ_AIR_GRAVITY);
+		g->friction_parallel = g->friction_perpendicular = -1.0f;
+		g->explosion.valid = TRUE;
+		g->explosion.tag = NONE;
+		g->explosion.radius[0] = explosion.radius[0];
+		g->explosion.radius[1] = explosion.radius[1];
+		g->explosion.core_radius = explosion.radius[2];
+		g->explosion.damage_lower = explosion.damage[0];
+		g->explosion.damage_upper[0] = explosion.damage[1];
+		g->explosion.damage_upper[1] = explosion.damage[2];
+		g->explosion.acceleration = explosion.acceleration;
+		g->attached.valid = attached.valid;
+		g->attached.tag = NONE;
+		if (attached.valid)
+		{
+			g->attached.radius[0] = attached.radius[0];
+			g->attached.radius[1] = attached.radius[1];
+			g->attached.core_radius = attached.radius[2];
+			g->attached.damage_lower = attached.damage[0];
+			g->attached.damage_upper[0] = attached.damage[1];
+			g->attached.damage_upper[1] = attached.damage[2];
+			g->attached.acceleration = attached.acceleration;
+		}
+		h3w_grenades_made = TRUE;
+		platform_log("h3 weapons: grenade %s: model %ld; flags %lx, timer starts %d, arming %.2f, danger radius %.2f, timer %.2f..%.2f, "
+			"gravity %.2f; explosion %s radius %.2f..%.2f (core %.2f) damage %.0f / %.0f..%.0f acceleration %.2f%s%s", tag_short_name(names[k]),
+			h2w.grenades[k].model, g->flags, (int)g->timer_starts, g->arming, g->danger_radius, g->timer[0], g->timer[1], g->gravity_scale,
+			explosion.name, explosion.radius[0], explosion.radius[1], explosion.radius[2], explosion.damage[0], explosion.damage[1],
+			explosion.damage[2], explosion.acceleration, attached.valid ? "; attached " : "", attached.valid ? attached.name : "");
+	}
+}
+
+/* whether the grenades are Halo 3's: h2_weapons_map_loaded then leaves
+Halo 2's values unwritten over them */
+H2_ALIGN static boolean h3_weapons_grenades_h3(void)
+{
+	return h3w_grenades_made || h3_weapons_on();
+}
+
 /* ---------- private code: h2_weapons.c's hooks */
 
 /* whether a Halo 2 kind is not made because Halo 3's weapon takes its
@@ -1383,6 +1488,7 @@ H2_ALIGN static void h3_weapons_gather(struct build *build)
 	long i;
 
 	h3w_bitmaps.count = 0;
+	h3w_grenades_made = FALSE;
 	if (!h3_weapons_on() || !h2_cache_is_mcc(build->cache) || h2_level_is_main_menu(build->cache))
 		return;
 	why[0] = 0;
@@ -1434,6 +1540,7 @@ H2_ALIGN static void h3_weapons_gather(struct build *build)
 		else
 			platform_log("h3 weapons: %s not found in %s", h3w_kinds[i].h3, h3_cache_name(cache));
 	}
+	h3_weapons_grenades_gather(build, cache);
 	h3_cache_close(cache);
 }
 
@@ -1605,6 +1712,16 @@ H2_ALIGN static void h3_weapons_triggers_write(struct region *r, unsigned long r
 
 	if (!h3 || !triggers || r->b.failed)
 		return;
+	/* (the stand-in's shell-by-shell type - the kit shotgun's - only where
+	Halo 3's weapon reloads one round and its graph has the shotgun's reload
+	enter animation: the mauler on the kit shotgun reloads a magazine, and
+	items/weapons.c reads the enter animation of a shotgun type unguarded) */
+	if (read16(region_at(r, root + offsetof(struct weapon_definition, weapon.weapon_type))) == 1 /* _weapon_type_shotgun, items/weapons.h */ &&
+		(w->rounds_reloaded != 1 || !w->graph || w->graph->slots[0][23] == NONE))
+	{
+		write16(region_at(r, root + offsetof(struct weapon_definition, weapon.weapon_type)), 0 /* _weapon_type_undefined */);
+		platform_log("h3 weapons: %s: not a shell-by-shell weapon: the stand-in's shotgun type cleared", w->name);
+	}
 	if (h3->fires_nothing[0])
 		region_reference(r, triggers + offsetof(struct weapon_trigger_definition, projectile), 0, 0xFFFFFFFFUL);
 	if (trigger_count > 1 && w->second_barrel_index != NONE)
