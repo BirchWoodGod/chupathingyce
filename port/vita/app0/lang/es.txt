@@ -3660,7 +3660,7 @@
 "%ld kills: %ld points" = "%ld bajas: %ld puntos"
 "TIME %ld:%02ld" = "TIEMPO %ld:%02ld"
 "KILLS %ld" = "BAJAS %ld"
-"Firefight's own layout: your start, the waves' places\nand the bonus round's, ready to play." = "El diseño propio de Firefight: tu inicio, los lugares de\nlas oleadas y el de la ronda de bonificación, listo para jugar."
+"Firefight's own layout, ready to play." = "Diseño propio de Firefight, listo."
 "Game over" = "Fin del juego"
 "Bonus %d" = "Bonificación %d"
 "Round complete" = "Ronda completada"

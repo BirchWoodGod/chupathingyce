@@ -24137,7 +24137,7 @@ static void cascade_forge_panel(struct widget_instance *screen, int group, int i
 			widget_instance_set_visibility_recursive(found, TRUE);
 		}
 		cascade_panel_words(screen, NULL, NULL, h3_forge.mode == H3_FORGE_MODE_FIREFIGHT ?
-			T("Firefight's own layout: your start, the waves' places\nand the bonus round's, ready to play.") :
+			T("Firefight's own layout, ready to play.") :
 			item == 0 ? T("The original map: nothing placed yet.") : NULL);
 		return;
 	}
