@@ -5186,6 +5186,20 @@ void forge_variant_build(
 	variant->universal_variant.suicide_penalty = 0;
 }
 
+/* (1.2.0) a network Command game's variant: Forge's, named the mode's, in
+teams - red's commanders on team 0, blue's on team 1, as the lobby has them
+(command.c's command_player_side) */
+void forge_command_variant_build(
+	struct game_variant *variant)
+{
+	static wchar_t const command_name[] = L"Command";
+
+	forge_variant_build(variant);
+	csmemset(variant->human_readable_game_description, 0, sizeof(variant->human_readable_game_description));
+	csmemcpy(variant->human_readable_game_description, command_name, sizeof(command_name));
+	variant->universal_variant.teams = TRUE;
+}
+
 boolean forge_game_start(
 	short map_index,
 	char const *variant_file,

@@ -244,7 +244,13 @@ enum
 	no monitor; a build without this bit drops the hello as invalid and is
 	refused from the game, as one that does not play network Forge */
 	FORGE_NET_SESSION_PLAY = 1 << 1,
-	FORGE_NET_SESSION_FLAGS_KNOWN = FORGE_NET_SESSION_IN_PROGRESS | FORGE_NET_SESSION_PLAY,
+	/* (1.2.0) the game played is a Command game (command.c's network play:
+	command_net_protocol.h), with FORGE_NET_SESSION_PLAY: a build without
+	this bit drops the hello as invalid and is refused from the game, as one
+	that does not play network Forge; a joiner that plays it begins the
+	host's Command game as its map loads */
+	FORGE_NET_SESSION_COMMAND = 1 << 2,
+	FORGE_NET_SESSION_FLAGS_KNOWN = FORGE_NET_SESSION_IN_PROGRESS | FORGE_NET_SESSION_PLAY | FORGE_NET_SESSION_COMMAND,
 };
 
 /* a record's operation: a client's request, or the host's update */

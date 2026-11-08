@@ -188,6 +188,10 @@ struct game_options;
 #include "units/units.h"
 #include "units/vehicles.h"
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
+#ifdef HALO_LINUX
+/* port: port/linux/game/command.c */
+void command_player_quitting(long player_index);
+#endif
 
 /* network_game_globals.c's */
 boolean network_game_distributed_client(void);
@@ -1848,8 +1852,15 @@ void remove_quitting_players_from_game(
 			ticks it missed to the host's, game_time_set_distributed) */
 			if (current_time >= quit_time)
 			{
-				long unit_index = player->unit_index;
+				long unit_index;
 
+#ifdef HALO_LINUX
+				/* port: a Command game's commander in his side's Spartan out
+				of it first: the Spartan is his side's, not his to take along
+				(port/linux/game/command.c) */
+				command_player_quitting(iterator.datum_index);
+#endif
+				unit_index = player->unit_index;
 				player->quit_out_of_game = TRUE;
 				if (unit_index != NONE)
 				{

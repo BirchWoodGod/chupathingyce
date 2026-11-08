@@ -563,6 +563,22 @@ boolean forge_play_host_begin(
 	char const *variant_file,
 	char *why,
 	int why_size);
+/* (1.2.0) ... a Command game of the map (command.c's network play): a game
+played, its hello saying so - a build that does not play network Command is
+refused from it -; whether this machine's network game is one (the host's,
+or a joiner's told so); (the host) whether a machine answered the hello and
+plays the game */
+boolean forge_command_host_begin(
+	char const *map_path,
+	char *why,
+	int why_size);
+struct game_variant;
+void forge_command_variant_build(
+	struct game_variant *variant);
+boolean forge_net_command_session(
+	void);
+boolean forge_net_machine_plays(
+	long machine_index);
 /* ... the local game (split screen) about to start on the map at map_path
 plays that map variant: placed once the player has spawned, if the game's
 map is that one. FALSE with why if the variant could not be read */

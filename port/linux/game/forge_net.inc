@@ -241,6 +241,9 @@ static struct
 	/* (the host's) the game plays a map variant, not Forge
 	(forge_play_host_begin: the hello's FORGE_NET_SESSION_PLAY) */
 	boolean host_play;
+	/* (the host's, 1.2.0) the game played is a Command game
+	(forge_command_host_begin: the hello's FORGE_NET_SESSION_COMMAND) */
+	boolean host_command;
 	/* (the host's, a map variant played) the map and the variant's file
 	its session is of */
 	char host_map[256];
@@ -273,6 +276,9 @@ static struct
 	/* (a joiner) the host's game plays its map variant, not Forge (its
 	hello's FORGE_NET_SESSION_PLAY) */
 	boolean client_play;
+	/* (a joiner) the host's game is a Command game (its hello's
+	FORGE_NET_SESSION_COMMAND) */
+	boolean client_command;
 	/* (a joiner) its packs and blocks to be prebuilt in the lobby */
 	boolean prebuild_wanted;
 	/* (a joiner) each hello pack's own pack (NONE: not brought), the hello's
@@ -690,6 +696,7 @@ static boolean forge_net_host_begin_as(
 	char const *map_path,
 	char const *variant_file,
 	boolean play,
+	boolean command,
 	char *why,
 	int why_size)
 {
@@ -752,7 +759,7 @@ static boolean forge_net_host_begin_as(
 	/* (another game than the one hosted - Forge for a map variant played,
 	or another map variant -: a session of its own, every machine asked
 	again) */
-	if (!forge_net.hosting || forge_net.host_play != play ||
+	if (!forge_net.hosting || forge_net.host_play != play || forge_net.host_command != command ||
 		(play && (_stricmp(forge_net.host_map, forge_globals.game_map) ||
 			strcmp(forge_net.host_variant, forge_globals.variant_file))))
 	{
@@ -763,6 +770,7 @@ static boolean forge_net_host_begin_as(
 	}
 	forge_net.hosting = TRUE;
 	forge_net.host_play = play;
+	forge_net.host_command = command;
 	snprintf(forge_net.host_map, sizeof(forge_net.host_map), "%s", forge_globals.game_map);
 	snprintf(forge_net.host_variant, sizeof(forge_net.host_variant), "%s", forge_globals.variant_file);
 	forge_net.client_session = FALSE;
@@ -773,7 +781,7 @@ static boolean forge_net_host_begin_as(
 	p2p_lobby_set_never_listed(play ? 0 : 1);
 	halo_forge_net_hosting = play ? 0 : 1;
 	platform_log("forge net: hosting a %s of %s%s%s (session %08x): joiners are asked to play it",
-		play ? "game of a map variant" : "Forge game", map_path, forge_globals.variant_title[0] ? ", map variant " : "",
+		command ? "Command game" : play ? "game of a map variant" : "Forge game", map_path, forge_globals.variant_title[0] ? ", map variant " : "",
 		forge_globals.variant_title, (unsigned)forge_net.session);
 	return TRUE;
 }
@@ -784,7 +792,7 @@ boolean forge_net_host_begin(
 	char *why,
 	int why_size)
 {
-	return forge_net_host_begin_as(map_path, variant_file, FALSE, why, why_size);
+	return forge_net_host_begin_as(map_path, variant_file, FALSE, FALSE, why, why_size);
 }
 
 boolean forge_play_host_begin(
@@ -799,7 +807,44 @@ boolean forge_play_host_begin(
 			snprintf(why, (size_t)why_size, "%s", T("No map variant chosen."));
 		return FALSE;
 	}
-	return forge_net_host_begin_as(map_path, variant_file, TRUE, why, why_size);
+	return forge_net_host_begin_as(map_path, variant_file, TRUE, FALSE, why, why_size);
+}
+
+/* (1.2.0: the Command lobby's network game, the network test's "command")
+the game this machine hosts is a Command game of the map: a game played, no
+map variant, its joiners told so (a build that does not play network Command
+is refused from it) */
+boolean forge_command_host_begin(
+	char const *map_path,
+	char *why,
+	int why_size)
+{
+	return forge_net_host_begin_as(map_path, NULL, TRUE, TRUE, why, why_size);
+}
+
+/* whether this machine's network game is a Command game: the host's, or a
+joiner's told so by the host's hello */
+boolean forge_net_command_session(
+	void)
+{
+	return (forge_net.hosting && forge_net.host_command) || (forge_net.client_session && forge_net.client_command);
+}
+
+/* (the host) whether a machine said it plays the hosted game (its answer to
+the hello, not refused) */
+boolean forge_net_machine_plays(
+	long machine_index)
+{
+	short index;
+
+	if (!forge_net.hosting)
+		return FALSE;
+	for (index = 0; index < FORGE_NET_MAXIMUM_MACHINES; index++)
+	{
+		if (forge_net.machines[index].known && forge_net.machines[index].machine_index == machine_index)
+			return forge_net.machines[index].answered && !forge_net.machines[index].refused;
+	}
+	return FALSE;
 }
 
 /* the game hosted is a Forge game no more (the lobby closed, another game) */
@@ -810,6 +855,7 @@ void forge_net_host_end(
 		return;
 	forge_net.hosting = FALSE;
 	forge_net.host_play = FALSE;
+	forge_net.host_command = FALSE;
 	forge_net_machines_forget();
 	p2p_lobby_set_never_listed(0);
 	halo_forge_net_hosting = 0;
@@ -832,7 +878,8 @@ static void forge_net_hello_fill(
 	message->command = _forge_net_lobby_hello;
 	message->version = FORGE_NET_HOST_VERSION;
 	message->session = forge_net.session;
-	message->flags = (in_progress ? FORGE_NET_SESSION_IN_PROGRESS : 0) | (forge_net.host_play ? FORGE_NET_SESSION_PLAY : 0);
+	message->flags = (in_progress ? FORGE_NET_SESSION_IN_PROGRESS : 0) | (forge_net.host_play ? FORGE_NET_SESSION_PLAY : 0) |
+		(forge_net.host_command ? FORGE_NET_SESSION_COMMAND : 0);
 	for (pack = 0; pack < FORGE_PACK_COUNT && message->pack_count < FORGE_NET_MAXIMUM_PACKS; pack++)
 	{
 		unsigned long long hash;
@@ -1217,6 +1264,7 @@ void forge_net_client_handle_lobby_message(
 		forge_net.refused_said = FALSE;
 		forge_net.hosting = FALSE;
 		forge_net.client_play = (hello.flags & FORGE_NET_SESSION_PLAY) != 0;
+		forge_net.client_command = (hello.flags & FORGE_NET_SESSION_COMMAND) != 0;
 		forge_net.host_version = hello.version;
 		snprintf(forge_net.host_title, sizeof(forge_net.host_title), "%s", hello.title);
 		forge_globals.packs_session = 0;
@@ -1290,8 +1338,12 @@ void forge_net_client_handle_lobby_message(
 	built yet when the map loads is built then - its load stops a prebuild's
 	pauses, scene_packs_load_now -) */
 	forge_net.prebuild_wanted = TRUE;
-	platform_log("forge net: the host's game is a Forge game (session %08x%s%s): playing it, packs %lx%s%s",
-		(unsigned)hello.session, hello.title[0] ? ", map variant " : "", hello.title, forge_globals.packs_session,
+	/* (a Command game's: its packs - soldiers, dropships, Shades - built
+	meanwhile, at the lobby's pace) */
+	if (forge_net.client_command)
+		command_packs_prebuild(FALSE);
+	platform_log("forge net: the host's game is a %s game (session %08x%s%s): playing it, packs %lx%s%s",
+		forge_net.client_command ? "Command" : "Forge", (unsigned)hello.session, hello.title[0] ? ", map variant " : "", hello.title, forge_globals.packs_session,
 		forge_net.missing_packs[0] ? ", missing: " : "", forge_net.missing_packs);
 }
 
