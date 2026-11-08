@@ -16777,6 +16777,15 @@ static struct
 	/* (S7: the ammunition boxes - before the weapons, whose names theirs
 	hold: "ammo_battle_rifle" spawned a battle rifle -, each its weapon's
 	made box, h2_weapons.c; none made - its weapon not made -: left out) */
+	/* (a campaign level's: objects\powerups\<weapon>_ammo, each the same
+	made box as the multiplayer collection's, h2_level_ammo_collection) */
+	{ "powerups\\smg_ammo", 'eqip', "h2\\made only" },
+	{ "powerups\\battle_rifle_ammo", 'eqip', "h2\\made only" },
+	{ "powerups\\sniper_rifle_ammo", 'eqip', "h2\\made only" },
+	{ "powerups\\pistol_ammo", 'eqip', "h2\\made only" },
+	{ "powerups\\shotgun_ammo", 'eqip', "h2\\made only" },
+	{ "powerups\\needler_ammo", 'eqip', "h2\\made only" },
+	{ "powerups\\rocket_launcher_ammo", 'eqip', "powerups\\rocket launcher ammo\\rocket launcher ammo" },
 	{ "ammo_battle_rifle", 'eqip', "h2\\made only" },
 	{ "ammo_magnum", 'eqip', "h2\\made only" },
 	{ "ammo_needler", 'eqip', "h2\\made only" },
@@ -17086,6 +17095,31 @@ char const *h2_level_vehicle_alias(char const *last)
 	if (last && !strcmp(last, "plasma_cannon"))
 		return "c_turret_mp";
 	return last;
+}
+
+/* a campaign ammunition box's stand-in entry as the multiplayer
+collection of its weapon's box (h2_weapons.c makes one box a weapon):
+"powerups\smg_ammo" "ammo_smg"; the others as they are */
+static char const *h2_level_ammo_collection(char const *h2)
+{
+	static struct { char const *campaign, *collection; } const boxes[] =
+	{
+		{ "powerups\\smg_ammo", "ammo_smg" },
+		{ "powerups\\battle_rifle_ammo", "ammo_battle_rifle" },
+		{ "powerups\\sniper_rifle_ammo", "ammo_sniper_rifle" },
+		{ "powerups\\pistol_ammo", "ammo_magnum" },
+		{ "powerups\\shotgun_ammo", "ammo_shotgun" },
+		{ "powerups\\needler_ammo", "ammo_needler" },
+		{ "powerups\\rocket_launcher_ammo", "ammo_rocket_launcher" },
+	};
+	int k;
+
+	for (k = 0; k < (int)(sizeof(boxes) / sizeof(boxes[0])); k++)
+	{
+		if (!strcmp(h2, boxes[k].campaign))
+			return boxes[k].collection;
+	}
+	return h2;
 }
 
 static long netgame_stand_in(char const *name)
@@ -22801,7 +22835,7 @@ H2_ALIGN static boolean level_make(
 		/* (Halo 2's own weapons where they are made, for their stand-ins) */
 		for (i = 0; i < (long)(sizeof(netgame_stand_ins) / sizeof(netgame_stand_ins[0])); i++)
 		{
-			long made = h2_weapons_for(netgame_stand_ins[i].h2);
+			long made = h2_weapons_for(h2_level_ammo_collection(netgame_stand_ins[i].h2));
 
 			if (made != NONE)
 				stand_in_kit[i] = h2w_first + made;
