@@ -136,8 +136,7 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 		<child widget="h3/forge/start_live" x="0" y="78"/>
 		<child widget="h3/forge/command_row" x="0" y="98"/>
 		<child widget="h3/forge/objective_row" x="0" y="118"/>
-		<child widget="h3/forge/commander_row" x="0" y="138"/>
-		<child widget="h3/forge/firefight_row" x="0" y="158"/>
+		<child widget="h3/forge/firefight_row" x="0" y="138"/>
 	</widget>
 	<widget name="h3/forge/rule2" left="8" top="212" width="250" height="2" bitmap="h3/rule"/>
 	<widget name="h3/forge/ready" type="text" left="16" top="217" width="240" height="18" font="h3/font_item" color="#FFE6ECF2" text_y="1"/>

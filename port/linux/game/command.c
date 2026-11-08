@@ -126,6 +126,8 @@ Each logs what it did ("command: ...").
 #include "text/draw_string.h"
 #include "text/font_group.h"
 #include "units/units.h"
+#include "units/dialogue_definitions.h"
+#include "ai/ai_communication.h"
 #include "units/unit_definitions.h"
 #include "units/vehicle_definitions.h"
 #include "units/vehicles.h"
@@ -1757,6 +1759,8 @@ static void command_spartan_aware(
 }
 
 /* the Spartan the player's again: its actor let go */
+static void command_spartan_kit_trim(long spartan_index);
+
 static boolean command_spartan_from_ai(
 	void)
 {
@@ -1767,6 +1771,7 @@ static boolean command_spartan_from_ai(
 		return FALSE;
 	if (spartan->unit.actor_index != NONE)
 		actor_delete(spartan->unit.actor_index, FALSE);
+	command_spartan_kit_trim(spartan_index);
 	if (unit_get(spartan_index)->unit.player_index == NONE)
 		players_set_local_player_unit(command_globals.local_player_index, spartan_index);
 	platform_log("command: Spartan AI: the player back in the Spartan (%lx)", (unsigned long)spartan_index);
@@ -1938,6 +1943,40 @@ static void command_spartan_loadout(
 	platform_log("command: loadout: the Spartan with %s and %s, %d frag and %d plasma grenades%s", weapons[0], weapons[1],
 		command_hero_loadout.fragmentation_grenades, command_hero_loadout.plasma_grenades,
 		command_hero_loadout.overshield ? ", an overshield" : "");
+}
+
+/* (C8: the hero kit as a player holds it - two weapons -) what the AI
+picked up beside them thrown down, as he is taken back */
+void unit_drop_weapon_item(long unit_index, long item_index);
+
+static void command_spartan_kit_trim(
+	long spartan_index)
+{
+	{
+		short slot, held = 0;
+
+		for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
+		{
+			if (unit_inventory_get_weapon(spartan_index, slot) != NONE)
+				held++;
+		}
+		for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT && held > 2; slot++)
+		{
+			long weapon_index = unit_inventory_get_weapon(spartan_index, slot);
+
+			if (weapon_index == NONE || slot == unit_get(spartan_index)->unit.current_weapon_index)
+				continue;
+			if (command_weapon_tag_find(command_hero_loadout.primary) == object_get(weapon_index)->definition_index ||
+				command_weapon_tag_find(command_spartan_secondary(_command_side_red)) == object_get(weapon_index)->definition_index)
+			{
+				continue;
+			}
+			platform_log("command: Spartan AI: %s it picked up thrown down (a player holds two)",
+				tag_get_name(object_get(weapon_index)->definition_index));
+			unit_drop_weapon_item(spartan_index, weapon_index);
+			held--;
+		}
+	}
 }
 
 /* a Spartan in his side's colour, as a team game colours its players
@@ -2169,6 +2208,54 @@ static boolean command_squad_mine(
 	return squad->used && squad->side == _command_side_red && !squad->airborne && command_squad_living(squad) > 0;
 }
 
+/* (C12, the owner's idea) a squad chosen or ordered by the commander: one
+of its members says a line of its own - Halo CE's unit dialogue from the
+maps' tags (a Marine's, a Grunt's), the vocalization the game has for it
+(COMMAND_SPEAK_*) -, not every time (COMMAND_SPEAK_SECONDS apart) */
+#define COMMAND_SPEAK_SECONDS 4
+#define COMMAND_SPEAK_CHOSEN "sighted friend player"
+#define COMMAND_SPEAK_MOVE "advance"
+#define COMMAND_SPEAK_HOLD "cover"
+static long command_speak_next_time = 0;
+
+static void command_squad_speak(
+	struct command_squad const *squad,
+	char const *vocalization)
+{
+	short index;
+	short wanted = dialogue_get_vocalization_type_by_name(vocalization);
+
+	if (!squad || wanted == NONE || game_time_get() < command_speak_next_time)
+		return;
+	for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+	{
+		struct unit_datum *unit = command_living_unit(squad->units[index]);
+		short vocalization_type = wanted;
+		long sound_definition_index = NONE;
+		short speech_type;
+
+		if (!unit || unit->unit.player_index != NONE)
+			continue;
+		speech_type = unit_test_speech(squad->units[index], _unit_speech_scripted, TRUE, TRUE, NULL, &vocalization_type,
+			&sound_definition_index);
+		if (speech_type > 0 && sound_definition_index != NONE)
+		{
+			struct unit_speech_item speech_item;
+
+			csmemset(&speech_item, 0, sizeof(speech_item));
+			speech_item.vocalization_type = vocalization_type;
+			speech_item.sound_definition_index = sound_definition_index;
+			speech_item.priority = _unit_speech_scripted;
+			ai_communication_packet_new(&speech_item.ai);
+			unit_speak(squad->units[index], speech_type, &speech_item);
+			command_speak_next_time = game_time_get() + COMMAND_SPEAK_SECONDS * TICKS_PER_SECOND;
+			platform_log("command: squad %d's unit %d says \"%s\" (%s)", squad->number, index + 1, vocalization,
+				tag_get_name(sound_definition_index));
+			return;
+		}
+	}
+}
+
 static void command_selection_set(
 	unsigned long mask,
 	char const *how)
@@ -2194,6 +2281,9 @@ static void command_selection_set(
 				command_globals.squads[index].number);
 	}
 	platform_log("command: chosen %s: %d squads (%s)", how, count, numbers[0] ? numbers : "none");
+	/* (the commander's own choice: the first chosen answers, C12) */
+	if (count > 0 && strcmp(how, "as it came") && strncmp(how, "with ", 5))
+		command_squad_speak(&command_globals.squads[command_globals.selected], COMMAND_SPEAK_CHOSEN);
 	if (count == 1 && command_globals.squads[command_globals.selected].hero)
 		command_notice("%s", T("Spartan"));
 	else if (count == 1)
@@ -2341,6 +2431,9 @@ static void command_order_at(
 		}
 		order_index++;
 	}
+	/* (one of the first ordered answers, C12) */
+	if (order_index > 0 && command_globals.selected != NONE)
+		command_squad_speak(&command_globals.squads[command_globals.selected], COMMAND_SPEAK_MOVE);
 }
 
 static void command_order_at_cursor(
@@ -2370,6 +2463,8 @@ static void command_hold_here(
 		command_ground(&center, &ground, &surface_index);
 		command_squad_order(squad, _command_order_hold, &ground, surface_index, NONE);
 	}
+	if (command_globals.selected != NONE && command_squad_mine(&command_globals.squads[command_globals.selected]))
+		command_squad_speak(&command_globals.squads[command_globals.selected], COMMAND_SPEAK_HOLD);
 }
 
 /* ---- the mouse's pointer (the desktop: the keyboard and mouse's player,
@@ -2701,6 +2796,8 @@ static void command_alerts_update(
 	}
 }
 
+static void command_where_scores(void);
+
 static void command_where(
 	void)
 {
@@ -2713,6 +2810,7 @@ static void command_where(
 		command_globals.pitch * 180.f / _pi, command_globals.distance, command_globals.cursor_valid ? "on" : "off",
 		command_globals.cursor.x, command_globals.cursor.y, command_globals.cursor.z,
 		command_squad_selected() ? "a squad chosen" : "no squad chosen");
+	command_where_scores();
 	platform_log("command: where: the Shades' gunners hit %ld times (%.0f damage) red's, %ld (%.0f) blue's",
 		command_crew_hits[0], command_crew_damage[0], command_crew_hits[1], command_crew_damage[1]);
 	platform_log("command: where: the camera at %.2f %.2f %.2f, %.1f over the focus, rise %.2f, view pitch %.0f",
@@ -6785,6 +6883,16 @@ void command_objective_next(
 	command_objectives.objectives = command_objectives.objectives == _command_objectives_both ? _command_objectives_territories :
 		command_objectives.objectives == _command_objectives_territories ? _command_objectives_flag : _command_objectives_both;
 	platform_log("command: objectives: %s", command_objectives_log_names[command_objectives.objectives & 3]);
+}
+
+/* (the console's "where") the scores, the resources, each side's AI */
+static void command_where_scores(
+	void)
+{
+	platform_log("command: where: scores red %ld blue %ld (to %ld), resources red %ld blue %ld, AI alive red %d blue %d, squads red %d blue %d",
+		command_objectives.scores[0], command_objectives.scores[1], command_objectives.score_limit, command_globals.resources[0],
+		command_globals.resources[1], command_ai_alive(_command_side_red), command_ai_alive(_command_side_blue),
+		command_ai_squad_count(_command_side_red), command_ai_squad_count(_command_side_blue));
 }
 
 /* (the Command lobby's AI COMMANDER row, C13) the AI commander's
