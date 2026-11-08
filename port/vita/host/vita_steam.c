@@ -92,9 +92,10 @@ static void log_line(const char *line)
 }
 
 /* a power warning: the job aborted, its session ended in the time the system gives */
-static int power_callback(int notify, int argument, void *common)
+static int power_callback(int notify, int count, int argument, void *common)
 {
 	(void)notify;
+	(void)count;
 	(void)common;
 	if (argument & (SCE_POWER_CB_SYSTEM_SUSPEND | SCE_POWER_CB_LOW_BATTERY_SUSPEND | SCE_POWER_CB_APP_SUSPEND |
 		SCE_POWER_CB_BUTTON_POWER_PRESS | SCE_POWER_CB_LOW_BATTERY))

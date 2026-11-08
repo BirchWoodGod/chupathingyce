@@ -29,7 +29,8 @@ and log-off). --mode picks a failure to act out:
   connection cut 1.5 s after the first logon, the CDN slow: the job revokes on a
   new connection, signs in again with a new QR and resumes).
 
---cert/--key serve both over TLS (the test's own certificates).
+--host (a LAN address for the dev Vita), --chunk-kb (Steam's are 1024) and --scale (the made-up maps' size,
+times) shape a bigger test. --cert/--key serve both over TLS (the test's own certificates).
 
 --fixtures <dir> writes the chunk fixtures the C unit tests read and exits.
 
@@ -194,8 +195,12 @@ HOSTILE = ["..\\..\\evil.map", "/tmp/evil.map", "C:\\evil.map", "halo1\\maps\\..
 CHUNK = 48 * 1024
 
 
+SCALE = 1
+
+
 def map_bytes(rng, size):
     """made-up map contents: "daeh" + 13, then noise and runs (compressible)"""
+    size *= SCALE
     body = bytearray(b"daeh" + struct.pack("<I", 13))
     while len(body) < size:
         if rng.random() < 0.5:
@@ -636,18 +641,24 @@ def main():
     parser.add_argument("--mode", default="normal")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--fixtures")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--chunk-kb", type=int, default=48)
+    parser.add_argument("--scale", type=int, default=1)
     parser.add_argument("--cert")
     parser.add_argument("--key")
     args = parser.parse_args()
     if args.fixtures:
         write_fixtures(args.fixtures, args.seed)
         return
+    global CHUNK, SCALE
+    CHUNK = args.chunk_kb * 1024
+    SCALE = args.scale
     state = State(args)
     listeners = []
     for handler in (cm_client, cdn_client):
         listener = socket.socket()
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("127.0.0.1", 0))
+        listener.bind((args.host, 0))
         listener.listen(8)
         listeners.append(listener)
         threading.Thread(target=serve, args=(listener, handler, state), daemon=True).start()
