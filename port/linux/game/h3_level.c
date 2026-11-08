@@ -2902,6 +2902,307 @@ H3_ALIGN static void collision_free(struct collision_bsp *bsp)
 	memset(bsp, 0, sizeof(*bsp));
 }
 
+/* Halo 3's collision surfaces may have more than eight edges (Edge's and
+Narrows' long flat faces: 9 to 23 of them); this engine walks at most
+MAXIMUM_EDGES_PER_COLLISION_SURFACE (8: its polygons, prisms and the map
+checker's ring test, tag_schema_collision.c). Such a surface - a convex
+polygon - is cut here into a fan of pieces of at most eight edges from its
+first corner: each cut a new edge (the two pieces either side of it), each
+piece after the first a new surface of the same plane, material and flags,
+and in every 2D BSP that ends in the surface a chain of new nodes along the
+cuts (the line through the cut, in that reference's projection) choosing the
+piece. The collision geometry is the same; only its bookkeeping is split */
+enum
+{
+	SPLIT_EDGES = 8,                 /* MAXIMUM_EDGES_PER_COLLISION_SURFACE */
+	SPLIT_RING_MOST = 4096
+};
+
+struct collision_split
+{
+	long *pieces;        /* a surface's piece count (1 if not cut), NULL if none is */
+	long extra_nodes;    /* the most new 2D nodes the cuts need */
+};
+
+extern short const global_projection3d_mappings[3][2][2];
+
+H3_ALIGN static long split_piece_count(long edges)
+{
+	return edges <= SPLIT_EDGES ? 1 : 1 + (edges - SPLIT_EDGES + (SPLIT_EDGES - 3)) / (SPLIT_EDGES - 2);
+}
+
+/* the surfaces to cut (Halo 3's arrays): the new surfaces (and edges) they
+need; split->extra_nodes the 2D nodes, counting each place a surface ends a
+2D BSP (a node's child or a reference's root) */
+H3_ALIGN static long collision_split_count(struct collision_bsp const *bsp, struct collision_split *split)
+{
+	long i, extra = 0;
+
+	memset(split, 0, sizeof(*split));
+	for (i = 0; i < bsp->counts[5]; i++)
+	{
+		unsigned char const *surface = bsp->arrays[5] + 12 * i;
+		long first = (long)(unsigned short)read16(surface + 2), e = first, n = 0;
+
+		if (first == 0xFFFF)
+			continue;
+		while (e >= 0 && e < bsp->counts[6] && n < SPLIT_RING_MOST)
+		{
+			unsigned char const *edge = bsp->arrays[6] + 12 * e;
+
+			n++;
+			e = (long)(unsigned short)read16(edge + 4 + 2 * ((unsigned short)read16(edge + 10) == i));
+			if (e == first)
+				break;
+		}
+		if (e != first || n <= SPLIT_EDGES)
+			continue;
+		if (!split->pieces)
+		{
+			split->pieces = calloc(bsp->counts[5], sizeof(long));
+			if (!split->pieces)
+				return 0;
+		}
+		split->pieces[i] = split_piece_count(n);
+		extra += split->pieces[i] - 1;
+	}
+	if (!split->pieces)
+		return 0;
+	for (i = 0; i < bsp->counts[4]; i++)
+	{
+		unsigned char const *node = bsp->arrays[4] + 16 * i;
+		int c;
+
+		for (c = 0; c < 2; c++)
+		{
+			unsigned long child = (unsigned short)read16(node + 12 + 2 * c);
+
+			if ((child & 0x8000) && (long)(child & 0x7FFF) < bsp->counts[5] && split->pieces[child & 0x7FFF] > 1)
+				split->extra_nodes += split->pieces[child & 0x7FFF] - 1;
+		}
+	}
+	for (i = 0; i < bsp->counts[3]; i++)
+	{
+		unsigned long root = (unsigned short)read16(bsp->arrays[3] + 4 * i + 2);
+
+		if ((root & 0x8000) && (long)(root & 0x7FFF) < bsp->counts[5] && split->pieces[root & 0x7FFF] > 1)
+			split->extra_nodes += split->pieces[root & 0x7FFF] - 1;
+	}
+	return extra;
+}
+
+H3_ALIGN static void collision_split_free(struct collision_split *split)
+{
+	free(split->pieces);
+	split->pieces = NULL;
+}
+
+/* (a cut surface's pieces: its first surface index, and its corners) */
+struct split_surface
+{
+	long first_piece;    /* the second piece's surface; the rest follow */
+	long count;
+	long corners;        /* its ring's edge count */
+	long *vertices;      /* each edge's first corner, in ring order */
+};
+
+/* the cuts made in this engine's arrays (out[k] each block, counts Halo
+3's, the blocks counts plus the new elements) */
+H3_ALIGN static void collision_split_surfaces(struct region *r, unsigned long field, unsigned long const *out,
+	long const *counts, struct collision_split const *split)
+{
+	static unsigned long const ce_sizes[8] = { 12, 16, 8, 8, 20, 12, 24, 16 };
+	long surface_next = counts[5], edge_next = counts[6], node_next = counts[4], node_most;
+	long i, t, k;
+	struct split_surface *cut = calloc(counts[5], sizeof(*cut));
+	long *ring = malloc(SPLIT_RING_MOST * sizeof(long));
+	long *stack = NULL, stack_size = 0, stack_capacity = 0;
+	long cut_surfaces = 0;
+
+	node_most = counts[4] + split->extra_nodes;
+#define AT(k, i) (region_at(r, out[k] + ce_sizes[k] * (unsigned long)(i)))
+	if (!cut || !ring)
+		goto done;
+	/* the surfaces and edges */
+	for (i = 0; i < counts[5]; i++)
+	{
+		long n = 0, e, first, pieces = split->pieces[i], piece;
+		unsigned char *surface;
+
+		if (pieces <= 1)
+			continue;
+		surface = AT(5, i);
+		first = (long)read32(surface + 4);
+		e = first;
+		do
+		{
+			unsigned char *edge = AT(6, e);
+
+			ring[n++] = e;
+			e = (long)read32(edge + 8 + 4 * (read32(edge + 20) == (unsigned long)i));
+		} while (e != first && n < SPLIT_RING_MOST);
+		cut[i].vertices = malloc(n * sizeof(long));
+		if (!cut[i].vertices)
+			continue;
+		cut[i].first_piece = surface_next;
+		cut[i].count = pieces;
+		cut[i].corners = n;
+		for (t = 0; t < n; t++)
+		{
+			unsigned char *edge = AT(6, ring[t]);
+
+			cut[i].vertices[t] = (long)read32(edge + 4 * (read32(edge + 20) == (unsigned long)i));
+		}
+		/* piece 0: edges 0..6 then cut 0 (corner 7 to corner 0); piece p
+		(0 < p < last): cut p-1 the other way, edges 7+6(p-1).. six of them,
+		cut p; the last: cut p-1 the other way and the edges left */
+		for (piece = 0; piece < pieces; piece++)
+		{
+			long surface_index = piece ? surface_next + piece - 1 : i;
+			long from = piece ? SPLIT_EDGES - 1 + (SPLIT_EDGES - 2) * (piece - 1) : 0;
+			long to = piece == pieces - 1 ? n : SPLIT_EDGES - 1 + (SPLIT_EDGES - 2) * piece;  /* edges [from, to) */
+			long cut_in = piece ? edge_next + piece - 1 : NONE, cut_out = piece < pieces - 1 ? edge_next + piece : NONE;
+			long first_edge = piece ? cut_in : ring[0];
+
+			if (piece)
+			{
+				memcpy(AT(5, surface_index), surface, 12);
+				write32(AT(5, surface_index) + 4, (unsigned long)cut_in);
+			}
+			for (t = from; t < to; t++)
+			{
+				unsigned char *edge = AT(6, ring[t]);
+				int side = read32(edge + 20) == (unsigned long)i;
+
+				write32(edge + 16 + 4 * side, (unsigned long)surface_index);
+				if (t == to - 1)
+					write32(edge + 8 + 4 * side, (unsigned long)(cut_out != NONE ? cut_out : first_edge));
+			}
+			if (cut_in != NONE)
+			{
+				/* (the cut into this piece: its side 1, corner 0 to corner from) */
+				unsigned char *edge = AT(6, cut_in);
+
+				write32(edge + 12, (unsigned long)ring[from]);
+				write32(edge + 20, (unsigned long)surface_index);
+			}
+			if (cut_out != NONE)
+			{
+				/* (the cut out of it: side 0, corner to back to corner 0) */
+				unsigned char *edge = AT(6, cut_out);
+
+				write32(edge, (unsigned long)cut[i].vertices[to]);
+				write32(edge + 4, (unsigned long)cut[i].vertices[0]);
+				write32(edge + 8, (unsigned long)first_edge);
+				write32(edge + 16, (unsigned long)surface_index);
+			}
+		}
+		surface_next += pieces - 1;
+		edge_next += pieces - 1;
+		cut_surfaces++;
+	}
+	/* the 2D BSPs: each reference's tree walked; a child (or the root) that
+	is a cut surface becomes a chain of nodes along its cuts */
+	for (i = 0; i < counts[3]; i++)
+	{
+		unsigned char *reference = AT(3, i);
+		unsigned long designator = read32(reference);
+		long plane = (long)(designator & 0x7FFFFFFFUL);
+		float n3[3];
+		short projection, sign;
+		short const *mapping;
+
+		if (plane >= (long)read32(region_at(r, field + 12 * 1)))
+			continue;
+		for (k = 0; k < 3; k++)
+			n3[k] = readf(AT(1, plane) + 4 * k);
+		projection = fabsf(n3[2]) >= fabsf(n3[1]) && fabsf(n3[2]) >= fabsf(n3[0]) ? 2 : fabsf(n3[1]) >= fabsf(n3[0]) ? 1 : 0;
+		sign = (n3[projection] > 0.0f) != ((designator & 0x80000000UL) != 0);
+		mapping = global_projection3d_mappings[projection][sign];
+		stack_size = 0;
+		/* (slots to look at: the root's (-1 - i) or a node's child (node * 2 + c)) */
+		for (t = -1; ; )
+		{
+			unsigned char *slot = t < 0 ? reference + 4 : AT(4, t / 2) + 12 + 4 * (t & 1);
+			unsigned long child = read32(slot);
+
+			if (child & 0x80000000UL)
+			{
+				long surface_index = (long)(child & 0x7FFFFFFFUL);
+
+				if (child != 0xFFFFFFFFUL && surface_index < counts[5] && cut[surface_index].count > 1 &&
+					node_next + cut[surface_index].count - 1 <= node_most)
+				{
+					struct split_surface const *c = &cut[surface_index];
+					long piece;
+
+					write32(slot, (unsigned long)node_next);
+					for (piece = 0; piece < c->count - 1; piece++)
+					{
+						unsigned char *node = AT(4, node_next);
+						long corner = SPLIT_EDGES - 1 + (SPLIT_EDGES - 2) * piece;
+						unsigned char *a = AT(7, c->vertices[0]), *b = AT(7, c->vertices[corner]);
+						unsigned char *inside = AT(7, c->vertices[corner - 1]);
+						float ax = readf(a + 4 * mapping[0]), ay = readf(a + 4 * mapping[1]);
+						float bx = readf(b + 4 * mapping[0]), by = readf(b + 4 * mapping[1]);
+						float nx = by - ay, ny = ax - bx, length = sqrtf(nx * nx + ny * ny), d, in;
+						long other = piece == c->count - 2 ? (long)(0x80000000UL | (unsigned long)(c->first_piece + piece)) :
+							node_next + 1;
+
+						if (length > 0.0f)
+							nx /= length, ny /= length;
+						d = nx * ax + ny * ay;
+						in = nx * readf(inside + 4 * mapping[0]) + ny * readf(inside + 4 * mapping[1]) - d;
+						writef(node, nx);
+						writef(node + 4, ny);
+						writef(node + 8, d);
+						/* (this piece where its inside corner is; the rest the other side) */
+						write32(node + 12 + 4 * (in >= 0.0f), piece ? 0x80000000UL | (unsigned long)(c->first_piece + piece - 1) :
+							0x80000000UL | (unsigned long)surface_index);
+						write32(node + 12 + 4 * (in < 0.0f), (unsigned long)other);
+						node_next++;
+					}
+				}
+			}
+			else if ((long)child < counts[4])
+			{
+				/* (a node of the map's: its two children looked at) */
+				if (stack_size + 2 > stack_capacity)
+				{
+					long grown_capacity = stack_capacity ? stack_capacity * 2 : 256;
+					long *grown = realloc(stack, grown_capacity * sizeof(long));
+
+					if (!grown)
+						break;
+					stack = grown;
+					stack_capacity = grown_capacity;
+				}
+				stack[stack_size++] = (long)child * 2;
+				stack[stack_size++] = (long)child * 2 + 1;
+			}
+			if (!stack_size)
+				break;
+			t = stack[--stack_size];
+		}
+	}
+	/* (the 2D nodes block as many as made: a node shared by references is
+	cut once) */
+	write32(region_at(r, field + 12 * 4), (unsigned long)node_next);
+	if (getenv("HALO_H3_DEBUG"))
+		fprintf(stderr, "h3 level: collision: %ld surfaces of more than %d edges cut into %ld more, %ld 2D nodes added (of %ld)\n",
+			cut_surfaces, SPLIT_EDGES, surface_next - counts[5], node_next - counts[4], split->extra_nodes);
+done:
+#undef AT
+	if (cut)
+	{
+		for (i = 0; i < counts[5]; i++)
+			free(cut[i].vertices);
+	}
+	free(cut);
+	free(ring);
+	free(stack);
+}
+
 /* this engine's collision BSP (0x60 bytes) at field from a Halo 3 one (its
 arrays read), its surfaces' material material unless NONE */
 H3_ALIGN static boolean collision_convert(struct region *r, unsigned long field, struct collision_bsp const *bsp,
@@ -2911,15 +3212,26 @@ H3_ALIGN static boolean collision_convert(struct region *r, unsigned long field,
 	unsigned long out[8];
 	long i, k;
 
+	struct collision_split split;
+	long extra_surfaces;
+
 	for (k = 0; k < 8; k++)
 	{
 		if (bsp->counts[k] && !bsp->arrays[k])
 			return FALSE;
 	}
+	extra_surfaces = collision_split_count(bsp, &split);
 	for (k = 0; k < 8; k++)
-		out[k] = region_block(r, field + 12 * k, bsp->counts[k], ce_sizes[k]);
+	{
+		long extra = k == 5 || k == 6 ? extra_surfaces : k == 4 ? split.extra_nodes : 0;
+
+		out[k] = region_block(r, field + 12 * k, bsp->counts[k] + extra, ce_sizes[k]);
+	}
 	if (r->b.failed)
+	{
+		collision_split_free(&split);
 		return FALSE;
+	}
 #define H3_AT(k, i) (bsp->arrays[k] + h3_collision_sizes[k] * (i))
 #define CE_AT(k, i) (region_at(r, out[k] + ce_sizes[k] * (i)))
 #define FLAG16(v) (((unsigned long)(v) & 0x8000) ? (0x80000000UL | ((unsigned long)(v) & 0x7FFF)) : ((unsigned long)(v) & 0x7FFF))
@@ -3004,6 +3316,9 @@ H3_ALIGN static boolean collision_convert(struct region *r, unsigned long field,
 		writef(o + 8, readf(v + 8) * scale);
 		write32(o + 12, INDEX16(read16(v + 12)));
 	}
+	if (extra_surfaces)
+		collision_split_surfaces(r, field, out, bsp->counts, &split);
+	collision_split_free(&split);
 #undef H3_AT
 #undef CE_AT
 #undef FLAG16
@@ -7497,6 +7812,13 @@ H3_ALIGN static unsigned long tag_id(long index)
 	return ((unsigned long)(0xE174 + index) << 16) | (unsigned long)index;
 }
 
+/* the made static devices' scenario device groups (objects_write) */
+enum
+{
+	H3_STATIC_POWER_GROUP = 0,
+	H3_STATIC_POSITION_GROUP = 1
+};
+
 /* the kind of object a slot is: scenery (100), machines (100), light
 fixtures (100): each palette's most */
 H3_ALIGN static unsigned long slot_group(long slot)
@@ -7747,6 +8069,24 @@ H3_ALIGN static void objects_write(struct build *build, struct region *tags, uns
 	if (getenv("HALO_H3_DEBUG"))
 		fprintf(stderr, "h3 level: objects: scenery %ld types %ld placed, light fixtures %ld types %ld placed, machines %ld types %ld placed\n",
 			kind_count[0], kind_placed[0], kind_count[1], kind_placed[1], kind_count[2], kind_placed[2]);
+	/* the scenario's device groups: Halo 3's instanced geometry placed as
+	light fixtures and machines is static, so every such placement shares
+	one power group (on) and one position group (shut). A device with no
+	group gets two of its own (device_add_scenario_information), and the
+	game state holds 1024: Turf and Orbital place 500+ of them
+	("no more free device groups", then a crash on the NONE group) */
+	if (kind_placed[1] || kind_placed[2])
+	{
+		unsigned long groups = region_block(tags, scenario_root + 0x288, 2, 0x34);
+
+		if (!tags->b.failed)
+		{
+			memcpy(region_at(tags, groups + 0x34 * H3_STATIC_POWER_GROUP), "h3 static power", 16);
+			writef(region_at(tags, groups + 0x34 * H3_STATIC_POWER_GROUP + 0x20), 1.0f);
+			memcpy(region_at(tags, groups + 0x34 * H3_STATIC_POSITION_GROUP), "h3 static position", 19);
+			writef(region_at(tags, groups + 0x34 * H3_STATIC_POSITION_GROUP + 0x20), 0.0f);
+		}
+	}
 	for (k = 0; k < 3; k++)
 		placements[k] = region_block(tags, scenario_root + placement_fields[k],
 			kind_placed[k] + (k == 2 && layout->gear_object != NONE ? 1 : 0), placement_sizes[k]);
@@ -7793,10 +8133,11 @@ H3_ALIGN static void objects_write(struct build *build, struct region *tags, uns
 		}
 		else
 		{
-			/* (a device: no power or position group) */
+			/* (a device: the made static geometry's shared power and
+			position groups - one each, not two a placement) */
 			o[0x24] = 0xFF;
-			write16(o + 0x28, -1);
-			write16(o + 0x2A, -1);
+			write16(o + 0x28, H3_STATIC_POWER_GROUP);
+			write16(o + 0x2A, H3_STATIC_POSITION_GROUP);
 		}
 	}
 }
