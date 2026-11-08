@@ -118,8 +118,11 @@ void *raw_allocate(size_t bytes)
 	}
 	if (!block)
 	{
+		/* ("crash" in the line: the Vita's log writes it at once, not
+		through its thread's ring, which the abort leaves unwritten - the
+		owner's 03a revert ended on the line before it) */
 		platform_log("jolt: no memory for %lu bytes (the C heap's, user RAM, contiguous main memory nor video memory): "
-			"the game stops here", (unsigned long)bytes);
+			"the game stops here (a crash)", (unsigned long)bytes);
 		std::abort();
 	}
 	return block;
