@@ -10345,7 +10345,7 @@ void unit_cause_player_melee_damage_lunge(
 			landed: the weapon's port_melee_area_damage (its impact effect's
 			damage part, gravity_hammer_explosion) done over its area from the
 			strike's point, the striker its owner */
-			if (h2_weapon_definition && h2_weapon_definition->weapon.port_melee_area_damage>0 &&
+			if (h2_weapon_definition && h2_weapon_definition->weapon.port_melee_area_damage!=0 &&
 				h2_weapon_definition->weapon.port_melee_area_damage!=NONE &&
 				tag_get_group_tag(h2_weapon_definition->weapon.port_melee_area_damage)==DAMAGE_EFFECT_DEFINITION_TAG)
 			{
