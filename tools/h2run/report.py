@@ -24,7 +24,7 @@ def main():
              "tools/h2run.sh (feat/h2-campaign-autorun). Per mission: <dir>/timeline.txt, divergence.txt, shots/, run.log.",
              "beats = the expected walk's unconditional beats (scripts woken, squads placed, BSPs, segments, titles, music, "
              "the win) that fired. missing = the engine's missing-thing log lines (kinds). steps/assists = the harness's "
-             "own moves (fast: a step every 15 s; real: only after 45 s with no beat).", ""]
+             "own moves (fast: a fight or a move every 7.5 s; real: a move only after 45 s with no beat).", ""]
     for mode in ('fast', 'real'):
         rs = [r for r in rows if r['mode'] == mode]
         if not rs:
