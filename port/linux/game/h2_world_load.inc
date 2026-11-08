@@ -1332,6 +1332,25 @@ H2_ALIGN static boolean world_gather_room(struct build *build, unsigned char *ro
 			return FALSE;
 		}
 	}
+	/* (debug) HALO_H2_WORLD_SUM=1: the materials' vertices, lightmap
+	vertices, triangles and clusters' FNV-1a, a make's check against
+	another's */
+	if (getenv("HALO_H2_WORLD_SUM"))
+	{
+		unsigned long sum = 2166136261UL, q;
+
+		for (i = 0; i < build->ce_material_count; i++)
+		{
+			struct material const *m = &build->materials[i];
+			struct bytes const *parts[4] = { &m->vertices, &m->lightmap_vertices, &m->triangles, &m->clusters };
+			int k;
+
+			for (k = 0; k < 4; k++)
+				for (q = 0; q < parts[k]->size; q++)
+					sum = ((sum ^ parts[k]->data[q]) * 16777619UL) & 0xFFFFFFFFUL;
+		}
+		platform_log("h2 world: its %ld materials' buffers sum to %08lx", build->ce_material_count, sum);
+	}
 	return TRUE;
 }
 

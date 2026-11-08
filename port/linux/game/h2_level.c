@@ -10508,6 +10508,7 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 		long *remap;
 		struct material *m;
 		long used = 0;
+		boolean incident_normal, incident_directions;
 
 		/* opaque parts (2, 3) and transparent ones of shaders drawn so */
 		if (getenv("HALO_H2_DEBUG_PARTS"))
@@ -10603,6 +10604,10 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 				build_fail(build, "out of memory");
 				return;
 			}
+			/* (the switches the vertices' loop reads, read once a part: three
+			getenv a vertex were most of a BSP's fill on the Vita) */
+			incident_normal = getenv("HALO_H2_INCIDENT_NORMAL") != NULL;
+			incident_directions = h2_lighting_incident_directions();
 			for (n = 0; n < s->vertex_count; n++)
 			{
 				unsigned char *o;
@@ -10667,7 +10672,7 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 				as the square root of a - the pass's vertex shader gives it squared -
 				h2_materials.h); else the normal, its sign HALO_H2_INCIDENT_SIGN's
 				(a test) */
-				if (s->incident && !getenv("HALO_H2_INCIDENT_NORMAL"))
+				if (s->incident && !incident_normal)
 				{
 					float incident[3], length, normal[3];
 
@@ -10710,7 +10715,7 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 					space, as the lightmapper saw each placement) */
 					float const *incidents = build->instance_incident ? build->instance_incident : s->incident;
 
-					if (incidents && page->page >= 0 && h2_lighting_incident_directions())
+					if (incidents && page->page >= 0 && incident_directions)
 						write32(lo, pack_vector(incidents + 3 * n));
 					else if (sign < 0)
 					{
