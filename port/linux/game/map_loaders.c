@@ -9,6 +9,7 @@
 #include "cseries_windows.h"
 #include "map_loaders.h"
 #include "h2_level.h"
+#include "h3_level.h"
 
 #ifndef _WIN32
 #include <dirent.h>
@@ -149,8 +150,9 @@ LOADER_ALIGN static boolean halo2_resolve(char const *maps_directory, char const
 	return FALSE;
 }
 
-/* Halo 3 (MCC): named (0xC0: the name; 0xE0: the scenario), not yet made
-playable in the engine (tools/h3port converts it) */
+/* Halo 3 (MCC): named (0xC0: the name; 0xE0: the scenario); on PC, with the
+test switch HALO_H3_LEVELS, a direct level - made in memory as it loads from
+the MCC map and shared.map, no level file (h3_level.h); no menu lists it yet */
 LOADER_ALIGN static boolean halo3_mcc_describe(char const *path, struct map_loader_entry *entry)
 {
 	return describe_as(path, entry, _map_format_halo3_mcc, 0xC0, 0xE0);
@@ -159,6 +161,8 @@ LOADER_ALIGN static boolean halo3_mcc_describe(char const *path, struct map_load
 LOADER_ALIGN static boolean halo3_resolve(char const *maps_directory, char const *name, char *path, long path_size,
 	char *why, long why_size)
 {
+	if (h3_level_direct_enabled())
+		return h3_level_direct_prepare(maps_directory, name, path, path_size, why, why_size);
 	(void)maps_directory;
 	(void)name;
 	(void)path;

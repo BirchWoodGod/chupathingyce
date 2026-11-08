@@ -1840,6 +1840,9 @@ long scenario_tags_load(
 				boolean h2_level_direct_make(char const *name, unsigned char *tags, unsigned long room, void *header, char *why,
 					long why_size);
 				void cache_file_direct_header_set(struct cache_file_header const *header);
+				boolean cache_file_direct_open_halo3(void);
+				boolean h3_level_direct_make(char const *name, unsigned char *tags, unsigned long room, void *header, char *why,
+					long why_size);
 				void platform_log(char const *format, ...);
 				char why[192];
 				boolean made = FALSE;
@@ -1856,8 +1859,12 @@ long scenario_tags_load(
 					boolean large_needed;
 					void *texture_before = physical_memory_get_texture_cache_base_address();
 
-					made = h2_level_direct_make(stripped_scenario_name, tag_cache_base_address, (unsigned long)TAG_CACHE_SIZE,
-						&cache_file_globals.header, why, sizeof(why));
+					/* (a Halo 3 level's the same way: port/linux/game/h3_level.h) */
+					made = cache_file_direct_open_halo3() ?
+						h3_level_direct_make(stripped_scenario_name, tag_cache_base_address, (unsigned long)TAG_CACHE_SIZE,
+							&cache_file_globals.header, why, sizeof(why)) :
+						h2_level_direct_make(stripped_scenario_name, tag_cache_base_address, (unsigned long)TAG_CACHE_SIZE,
+							&cache_file_globals.header, why, sizeof(why));
 					/* (failed in the fixed one: perhaps for want of room - the large) */
 					large_needed = made ? cache_file_header_tag_cache_room(&cache_file_globals.header) > TAG_CACHE_FIXED_SIZE :
 						!large_held;

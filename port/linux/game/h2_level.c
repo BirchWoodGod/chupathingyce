@@ -26336,6 +26336,16 @@ H2_ALIGN static void *kit_first_thread(void *unused)
 	return NULL;
 }
 
+/* (h3_level.c: a Halo 3 level's kit - the game's globals, the player's
+weapons - is Halo 2's, h2kit.pack, the one pack the game keeps for both)
+the kit's pack made from the player's Halo CE map if it must be, and opened:
+*file and info; FALSE (logged) if not */
+boolean h2_level_kit_pack_open(struct scene_pack_info *info, FILE **file)
+{
+	h2_level_folder_create();
+	return kit_open(NULL, cache_files_map_directory(), info, file);
+}
+
 boolean h2_level_first_start(char const *maps_directory, char const *name)
 {
 	extern int halo_thread_index(void);

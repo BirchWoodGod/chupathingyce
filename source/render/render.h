@@ -14,6 +14,12 @@ header included in hcex build.
 #include "structures/structures.h"
 #include "structures/structure_render.h"
 
+#if defined(HALO_LINUX) && !defined(HALO_VITA)
+typedef long render_surface_count;
+#else
+typedef short render_surface_count;
+#endif
+
 /* ---------- constants */
 
 enum
@@ -21,12 +27,17 @@ enum
 	MAXIMUM_RENDERED_DISTANT_LIGHTS = 2,
 	MAXIMUM_RENDERED_POINT_LIGHTS = 2,
 #ifdef HALO_LINUX
-	/* (port) a frame's level surfaces: render.environment_surface_count is
-	a short, so no more than SHORT_MAX. A converted Halo 2 level (h2_level.c)
+	/* (port) a frame's level surfaces. A converted Halo 2 level (h2_level.c)
 	has 30-50 thousand - its decorators are level surfaces - and 16384 cut
 	off whatever clusters the traversal reached last: Coagulation's ground,
-	walls and sky went missing, which ones by where the camera looked */
+	walls and sky went missing, which ones by where the camera looked. A
+	Halo 3 level (h3_level.c), seen whole from over its middle, wants more
+	than a short's 32767: render_surface_count is a long on PC */
+#ifdef HALO_VITA
 	MAXIMUM_RENDERED_ENVIRONMENT_SURFACES = 32767, /* (16384) */
+#else
+	MAXIMUM_RENDERED_ENVIRONMENT_SURFACES = 131072, /* (16384) */
+#endif
 #else
 	MAXIMUM_RENDERED_ENVIRONMENT_SURFACES = 16384,
 #endif
@@ -107,7 +118,7 @@ struct render_globals
 #else
 	unsigned long environment_surface_flags[MAXIMUM_SURFACES_PER_STRUCTURE];
 #endif
-	short environment_surface_count;
+	render_surface_count environment_surface_count;
 	long environment_surface_indices[MAXIMUM_RENDERED_ENVIRONMENT_SURFACES];
 };
 
