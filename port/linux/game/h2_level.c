@@ -15140,6 +15140,22 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine,
 			m->anim = o->anim;
 			for (p = 0; p < m->part_count; p++)
 			{
+				/* (a test: HALO_H2_OBJANIM_DEBUG - which nodes a part's vertices sit on) */
+				if (getenv("HALO_H2_OBJANIM_DEBUG"))
+				{
+					unsigned long on[8] = { 0 };
+					long c = 0;
+
+					for (n = 0; m->parts[p].nodes && n < m->parts[p].vertex_count; n++)
+						on[m->parts[p].nodes[n] / 32 % 8] |= 1UL << (m->parts[p].nodes[n] % 32);
+					for (n = 0; n < 8; n++)
+						for (c = 0; c < 32; c++)
+							if (on[n] & (1UL << c))
+								break;
+					platform_log("h2 level: object %s part %ld: %ld vertices, nodes %s (%08lX %08lX), two %d", o->name, p,
+						(long)m->parts[p].vertex_count, m->parts[p].nodes ? "per vertex" : "NONE (node 0)", on[0], on[1],
+						(int)m->parts[p].two_nodes);
+				}
 				for (n = 0; n < m->parts[p].vertex_count; n++)
 				{
 					unsigned char *v = m->parts[p].vertices + 32 * n;

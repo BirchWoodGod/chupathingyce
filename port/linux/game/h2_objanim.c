@@ -1674,7 +1674,16 @@ H2_ALIGN void h2_objanim_placement_write(
 	if (control)
 		write16(o + 0x30, (long)(placement->flags & 1));    /* usable from both sides */
 	else
-		o[0x30] = (unsigned char)(placement->flags & 0x0F); /* does not operate automatically .. opened by melee */
+	{
+		/* does not operate automatically, one-sided, never appears locked,
+		opened by melee attack: the same bits; Halo 2's bit 5 "does not close
+		automatically" this engine's bit 4 (devices.h). Every device here
+		has a position group (a runtime one when the scenario gives none),
+		so a door-type machine closed again door_open_time after it opened
+		unless the bit was kept: Cairo's gun racks, opened by 1st_mission,
+		shut 2 s later (owner's report: the gun holders never animate) */
+		o[0x30] = (unsigned char)((placement->flags & 0x0F) | ((placement->flags >> 5) & 1) << 4);
+	}
 }
 
 H2_ALIGN long h2_objanim_write_device_groups(
