@@ -142,6 +142,21 @@ static void roots(char *ce_root, char *app_root, size_t size)
 	snprintf(app_root, size, "%s", HALO_VITA_DATA_DIRECTORY);
 }
 
+#ifdef HALO_STEAM_TEST
+/* (a test build alone: HALO_STEAM_TEST_AUTOSTART=<games> starts a download 15 s after the start, against the fake
+server, without the menus - the dev Vita's measurements: the job's log lines) */
+static void autostart_thread(void *argument)
+{
+	const char *games;
+
+	(void)argument;
+	vita_host_sleep_us(15 * 1000 * 1000);
+	games = getenv("HALO_STEAM_TEST_AUTOSTART");
+	if (games && atoi(games) > 0)
+		vita_host_log(steam_job_start_games(atoi(games)) > 0 ? "steam: test autostart" : "steam: test autostart refused");
+}
+#endif
+
 void vita_steam_init(void)
 {
 	struct steam_job_platform platform = { free_space, battery_low, keep_awake, busy, log_line, roots, battery_ok };
@@ -165,13 +180,8 @@ void vita_steam_init(void)
 		vita_settings_message(T("Steam"), text);
 	}
 #ifdef HALO_STEAM_TEST
-	{
-		/* (a test build alone: HALO_STEAM_TEST_AUTOSTART=<games> starts a download at once, against the fake
-		server, without the menus - the dev Vita's measurements: the job's log lines) */
-		const char *games = getenv("HALO_STEAM_TEST_AUTOSTART");
-
-		if (games && atoi(games) > 0)
-			vita_host_log(steam_job_start_games(atoi(games)) > 0 ? "steam: test autostart" : "steam: test autostart refused");
-	}
+	/* (env.txt is read after this: the autostart looks a little later) */
+	if (vita_host_thread_start_priority("halo steam test", autostart_thread, NULL, -1, 190) != 0)
+		vita_host_log("steam: no test autostart thread");
 #endif
 }
