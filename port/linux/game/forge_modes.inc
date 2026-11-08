@@ -1770,8 +1770,9 @@ static void forge_modes_begin(
 	forge_modes_round_begin();
 }
 
-/* the recipes the game's squads need, built in memory now (nothing written
-anywhere): Command's and the modes' own */
+/* the recipes the game's squads need, loaded now from the modes' own pack
+files (PREPARING COMMAND's; one not built yet built now, as the map loads):
+Command's and the modes' own */
 static void forge_modes_build_out(
 	void)
 {
@@ -1831,9 +1832,9 @@ static void forge_modes_build_out(
 				continue;
 			}
 		}
-		if (scene_packs_load_in_memory(wanted[index]))
+		if (scene_packs_load_now(wanted[index]))
 		{
-			platform_log("forge modes: build-out: %s in memory in %.1f s (%lu KB more of the tag cache)", wanted[index],
+			platform_log("forge modes: build-out: %s loaded in %.1f s (%lu KB more of the tag cache)", wanted[index],
 				(double)(vita_host_time_us() - started) / 1000000.0, (scene_packs_reserved_bytes() - before) / 1024);
 		}
 		else

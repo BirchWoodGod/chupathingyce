@@ -44,8 +44,8 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 		<string text="Leave"/>
 		<string text="EXTRA OBJECTS"/>
 		<string text="START COMMAND"/>
-		<string text="PREPARING CAMPAIGN FILES"/>
-		<string text="Command mode brings its soldiers, dropships and turrets\nfrom your Halo CE campaign. Halo CE copies those missions\nto its cache once, as it does when you play them,\nand uses that copy from then on."/>
+		<string text="PREPARING COMMAND"/>
+		<string text="Command mode and Firefight build their soldiers, dropships\nand turrets from your Halo CE campaign maps once, and\nkeep them on the memory card for every game after."/>
 		<string text="Cancel"/>
 		<string text="START FIREFIGHT"/>
 	</strings>
@@ -54,15 +54,41 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 		<string text="COMMAND LOBBY"/>
 	</strings>
 
-	<!-- PREPARING CAMPAIGN FILES (START COMMAND where the campaign missions' copies the game reads Command's
-	soldiers from are not in the cache yet - the Vita's: port/linux/game/command.c command_prepare_*): the copies
-	made, their progress shown, then the Command game started; Circle backs out (the copy under way ended) -->
+	<!-- PREPARING COMMAND / PREPARING FIREFIGHT (START COMMAND or START FIREFIGHT with the mode's own packs - its
+	soldiers, dropships and Shades, built from the player's campaign maps into pack files of the modes' own - not
+	built yet: port/linux/game/command.c command_prepare_*): the builds wanted now, the bar and the time left shown,
+	then the game started; Circle backs out (the builds go on at the lobby's pace) -->
 	<widget name="h3/command/prepare/panel" left="120" top="140" width="400" height="190" bitmap="h3/panel"/>
 	<widget name="h3/command/prepare/rule" left="120" top="170" width="400" height="2" bitmap="h3/rule"/>
 	<widget name="h3/command/prepare/strip" left="120" top="310" width="400" height="20" bitmap="h3/strip"/>
 	<widget name="h3/command/prepare/title" type="text" left="132" top="146" width="376" height="22" font="h3/font_title" color="#FFF2F6FA" string_list="h3/forge_text" string_index="10"/>
-	<widget name="h3/command/prepare/text" type="text" left="132" top="180" width="376" height="80" font="h3/font_small" color="#FFCFD9E3" string_list="h3/forge_text" string_index="11"/>
-	<widget name="h3/command/prepare/progress" type="text" left="132" top="270" width="376" height="36" font="h3/font_item" color="#FFF0B070" text_y="1"/>
+	<widget name="h3/command/prepare/text" type="text" left="132" top="180" width="376" height="76" font="h3/font_small" color="#FFCFD9E3" string_list="h3/forge_text" string_index="11"/>
+	<bitmap name="h3/prepare_fill">
+		<frame png="halo3/prepare_fill.png" width="8" height="8"/>
+	</bitmap>
+	<!-- (the bar: twenty pieces, each shown as its share is done; the track under them) -->
+	<widget name="h3/command/prepare/track" left="130" top="260" width="382" height="12" bitmap="h3/strip"/>
+	<widget name="h3/command/prepare/bar0" left="132" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar1" left="151" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar2" left="170" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar3" left="189" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar4" left="208" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar5" left="227" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar6" left="246" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar7" left="265" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar8" left="284" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar9" left="303" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar10" left="322" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar11" left="341" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar12" left="360" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar13" left="379" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar14" left="398" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar15" left="417" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar16" left="436" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar17" left="455" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar18" left="474" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/bar19" left="493" top="262" width="18" height="8" bitmap="h3/prepare_fill"/>
+	<widget name="h3/command/prepare/progress" type="text" left="132" top="276" width="376" height="32" font="h3/font_item" color="#FFF0B070" text_y="1"/>
 	<widget name="h3/command/prepare/b_butn" left="132" top="312" width="16" height="16" bitmap="h3/glyph_circle"/>
 	<widget name="h3/command/prepare/back" type="text" left="152" top="311" width="120" height="18" font="h3/font_item" color="#FFEEF2F6" text_y="1" string_list="h3/forge_text" string_index="12"/>
 	<widget name="h3/command/prepare/screen" flags="pass_unhandled_to_focused_child">
@@ -75,6 +101,27 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 		<child widget="h3/command/prepare/strip"/>
 		<child widget="h3/command/prepare/title"/>
 		<child widget="h3/command/prepare/text"/>
+		<child widget="h3/command/prepare/track"/>
+		<child widget="h3/command/prepare/bar0"/>
+		<child widget="h3/command/prepare/bar1"/>
+		<child widget="h3/command/prepare/bar2"/>
+		<child widget="h3/command/prepare/bar3"/>
+		<child widget="h3/command/prepare/bar4"/>
+		<child widget="h3/command/prepare/bar5"/>
+		<child widget="h3/command/prepare/bar6"/>
+		<child widget="h3/command/prepare/bar7"/>
+		<child widget="h3/command/prepare/bar8"/>
+		<child widget="h3/command/prepare/bar9"/>
+		<child widget="h3/command/prepare/bar10"/>
+		<child widget="h3/command/prepare/bar11"/>
+		<child widget="h3/command/prepare/bar12"/>
+		<child widget="h3/command/prepare/bar13"/>
+		<child widget="h3/command/prepare/bar14"/>
+		<child widget="h3/command/prepare/bar15"/>
+		<child widget="h3/command/prepare/bar16"/>
+		<child widget="h3/command/prepare/bar17"/>
+		<child widget="h3/command/prepare/bar18"/>
+		<child widget="h3/command/prepare/bar19"/>
 		<child widget="h3/command/prepare/progress"/>
 		<child widget="h3/command/prepare/b_butn"/>
 		<child widget="h3/command/prepare/back"/>
@@ -119,6 +166,7 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 	variant chosen, its AI spawn zones (Blood Gulch's own with none); a local game for now, its row
 	hidden on a network) -->
 	<widget name="h3/forge/firefight_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/forge_text" string_index="13">
+		<on event="a start" run="port forge firefight prepare" open="h3/command/prepare/screen"/>
 		<on event="a start" run="port forge start firefight"/>
 	</widget>
 	<widget name="h3/forge/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">

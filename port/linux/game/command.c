@@ -860,8 +860,9 @@ static void command_view_begin(
 
 /* the map built out for command mode: what a multiplayer map lacks - the
 AI characters and their data, the dropships - from the player's own
-campaign maps, built in memory and loaded now (scene_packs_load_in_memory:
-nothing written to the memory card), each once a map */
+campaign maps, the modes' own pack files (PREPARING COMMAND built them;
+one not built yet is built now, as the map loads), loaded now, each once a
+map */
 static char const *const command_build_out_packs[] = { "command_marines", "command_covenant", "command_dropships" };
 
 static void command_build_out(
@@ -876,9 +877,9 @@ static void command_build_out(
 		unsigned long before = scene_packs_reserved_bytes();
 		unsigned long long started = vita_host_time_us();
 
-		if (scene_packs_load_in_memory(command_build_out_packs[index]))
+		if (scene_packs_load_now(command_build_out_packs[index]))
 		{
-			platform_log("command: build-out: %s in memory in %.1f s (%lu KB more of the tag cache, %lu KB held by packs)",
+			platform_log("command: build-out: %s loaded in %.1f s (%lu KB more of the tag cache, %lu KB held by packs)",
 				command_build_out_packs[index], (double)(vita_host_time_us() - started) / 1000000.0,
 				(scene_packs_reserved_bytes() - before) / 1024, scene_packs_reserved_bytes() / 1024);
 		}
@@ -6159,31 +6160,31 @@ void command_objective_next(
 	platform_log("command: objectives: %s", command_objectives_log_names[command_objectives.objectives & 3]);
 }
 
-/* ---- "Preparing campaign files" (the owner's decision, Nov 5: option 1).
-Where the build-out's pixels and samples are left in their campaign maps'
-decompressed copies (the Vita: scene_packs_in_source), those copies must be
-in the game's cache partition before a Command game loads. One that is not
-(a mission never played, or its copy since replaced by another's: there are
-two campaign slots) is made now, once, as Halo CE makes it when the mission
-is played - the same copy, the same place, so a later play of the mission
-uses it: cache_files_precache_map_begin, its status, its end. Its slot's
-header is written last (cache_files_decompress_windows.c), so a copy cut
-short is never taken as good, and backing out ends it as the game ends any
-copy (cache_files_precache_map_queue_end). The scene packs' builds wait
-while it runs (scene_packs.c: a map's copy holds them). The card's free
-space is checked first. The maps: the build-out's recipes' (command_marines
-a30; command_covenant and command_dropships b40: two maps, as many as the
-cache's campaign slots) */
+/* ---- PREPARING COMMAND (FIREFIGHT): the modes' own packs. What a Command
+or Firefight game brings onto its multiplayer map - the AI characters, the
+dropships, the Shades - is built from the player's own Halo CE campaign maps
+(the Xbox's, or MCC's own halo1 maps: scene_pack.c, scene_pack_ce.c) into
+pack files of the modes' own on the card (t:\packs\<recipe>.pack, as
+Forge's), once: a later game loads them as they are, whatever was played
+meanwhile, and they are built again only when their recipe, the builder or
+their source map changes (scene_packs.c's stamp). Nothing is put in Halo
+CE's campaign cache slots (the old way copied a30 and b40 there: six minutes
+on a memory card, and every other mission played evicted the copies).
+The lobby begins the builds (command_packs_prebuild, paced, on the packs'
+worker thread below the game's); START, with a pack not built yet, opens
+PREPARING COMMAND: the builds wanted now, their progress and the time left
+shown, the game started once they are all ready; backing out leaves them
+to go on at the lobby's pace */
 
-static char const *const command_source_maps[] = { "a30", "b40" };
-#define COMMAND_SOURCE_MAPS ((short)NUMBEROF(command_source_maps))
-/* the card kept this much free past what the copies need */
-#define COMMAND_PREPARE_SPARE_BYTES (16ULL * 1024ULL * 1024ULL)
+static char const *const command_mode_packs[] = { "command_marines", "command_covenant", "command_dropships" };
+/* (Firefight's own, whatever its layout: the Covenant waves and the ships;
+a layout's other zones' recipes, if any, are built as its map loads) */
+static char const *const firefight_mode_packs[] = { "mode_covenant", "command_dropships" };
 
 enum
 {
 	_command_prepare_idle = 0,
-	_command_prepare_copying,
+	_command_prepare_building,
 	_command_prepare_cancelling,
 	_command_prepare_done,
 	_command_prepare_failed,
@@ -6192,71 +6193,100 @@ enum
 static struct
 {
 	short state;
-	short map;
-	boolean begun;
-	boolean queue_ended;
+	boolean firefight;
 	real progress;
+	/* (the build's start and the progress then: the time left from the
+	rate since) */
+	unsigned long long started_us;
+	long started_progress;
 	char note[256];
-	/* (the console's "command prepare": the copies alone, no game after) */
+	/* (the console's "command prepare": the packs alone, no game after) */
 	boolean no_game;
+	/* (the Forge lobby's own packs - EXTRA OBJECTS, which these games load
+	too - still being built when it began: waited for as one more piece) */
+	boolean forge_packs;
 } command_prepare;
+
+static void command_mode_packs_get(
+	boolean firefight,
+	char const *const **names,
+	short *count)
+{
+	*names = firefight ? firefight_mode_packs : command_mode_packs;
+	*count = firefight ? (short)NUMBEROF(firefight_mode_packs) : (short)NUMBEROF(command_mode_packs);
+}
+
+void command_packs_prebuild(
+	boolean firefight)
+{
+	char const *const *names;
+	short count, index;
+
+	command_mode_packs_get(firefight, &names, &count);
+	for (index = 0; index < count; index++)
+	{
+		short state = scene_packs_prebuild(names[index]);
+
+		platform_log("command: packs: %s wanted for the %s lobby: %s", names[index], firefight ? "Firefight" : "Command",
+			scene_packs_state_name(state));
+	}
+}
+
+/* whether a pack is not ready to load (not built, being checked or built) */
+static boolean command_pack_pending(
+	char const *name)
+{
+	short state = scene_packs_status(name, NULL, NULL, 0);
+
+	return state != _scene_pack_state_ready && state != _scene_pack_state_loaded && state != _scene_pack_state_failed;
+}
+
+boolean command_prepare_needed_for(
+	boolean firefight)
+{
+	char const *const *names;
+	short count, index;
+
+	command_mode_packs_get(firefight, &names, &count);
+	for (index = 0; index < count; index++)
+	{
+		/* (not asked for yet: asked now, its file checked on the worker) */
+		if (scene_packs_status(names[index], NULL, NULL, 0) == _scene_pack_state_none)
+			scene_packs_prebuild(names[index]);
+		if (command_pack_pending(names[index]))
+			return TRUE;
+	}
+	/* (and the Forge lobby's packs these games load: never built as the
+	map loads, a Vita's minute behind the loading screen) */
+	return forge_packs_building(NULL, 0, NULL);
+}
 
 boolean command_prepare_needed(
 	void)
 {
-	short index;
+	return command_prepare_needed_for(FALSE);
+}
 
-	if (!scene_packs_in_source())
-		return FALSE;
-	for (index = 0; index < COMMAND_SOURCE_MAPS; index++)
-	{
-		if (!cache_files_precache_map_loaded(command_source_maps[index]))
-			return TRUE;
-	}
-	return FALSE;
+boolean command_prepare_begin_for(
+	boolean firefight)
+{
+	if (command_prepare.state == _command_prepare_building)
+		return TRUE;
+	csmemset(&command_prepare, 0, sizeof(command_prepare));
+	command_prepare.firefight = firefight;
+	command_packs_prebuild(firefight);
+	command_prepare.state = _command_prepare_building;
+	command_prepare.started_us = vita_host_time_us();
+	command_prepare.started_progress = -1;
+	command_prepare.forge_packs = forge_packs_building(NULL, 0, NULL);
+	platform_log("command: prepare: the %s packs' builds wanted now", firefight ? "Firefight" : "Command");
+	return TRUE;
 }
 
 boolean command_prepare_begin(
 	void)
 {
-	short index;
-	unsigned long long needed = 0, free_bytes = (unsigned long long)-1;
-
-	if (command_prepare.state == _command_prepare_copying || command_prepare.state == _command_prepare_cancelling)
-		return TRUE;
-	csmemset(&command_prepare, 0, sizeof(command_prepare));
-	/* (the card's room first: a slot's file is most often its full size
-	already) */
-	for (index = 0; index < COMMAND_SOURCE_MAPS; index++)
-	{
-		unsigned long long map_needed, map_free;
-
-		if (cache_files_precache_map_loaded(command_source_maps[index]))
-			continue;
-		if (!cache_files_precache_space(command_source_maps[index], &map_needed, &map_free))
-		{
-			snprintf(command_prepare.note, sizeof(command_prepare.note),
-				T("Your Halo CE campaign files can't be read (%s.map). Check your game files and try again."),
-				command_source_maps[index]);
-			command_prepare.state = _command_prepare_failed;
-			platform_log("command: prepare: %s.map cannot be copied (its header, or no slot for it)", command_source_maps[index]);
-			return TRUE;
-		}
-		needed += map_needed;
-		free_bytes = MIN(free_bytes, map_free);
-	}
-	if (needed && free_bytes < needed + COMMAND_PREPARE_SPARE_BYTES)
-	{
-		snprintf(command_prepare.note, sizeof(command_prepare.note),
-			T("The memory card needs %lu MB more free space to prepare the campaign files."),
-			(unsigned long)((needed + COMMAND_PREPARE_SPARE_BYTES - free_bytes + 1024 * 1024 - 1) / (1024 * 1024)));
-		command_prepare.state = _command_prepare_failed;
-		platform_log("command: prepare: %llu bytes needed, %llu free: refused", needed, free_bytes);
-		return TRUE;
-	}
-	command_prepare.state = _command_prepare_copying;
-	platform_log("command: prepare: the campaign files' copies begun (%llu bytes more on the card)", needed);
-	return TRUE;
+	return command_prepare_begin_for(FALSE);
 }
 
 boolean command_prepare_starts_game(
@@ -6265,16 +6295,18 @@ boolean command_prepare_starts_game(
 	return !command_prepare.no_game;
 }
 
+boolean command_prepare_firefight(
+	void)
+{
+	return command_prepare.firefight;
+}
+
 void command_prepare_cancel(
 	void)
 {
-	if (command_prepare.state == _command_prepare_copying)
-	{
-		command_prepare.state = _command_prepare_cancelling;
-		platform_log("command: prepare: backed out of");
-	}
-	else if (command_prepare.state != _command_prepare_cancelling)
-		command_prepare.state = _command_prepare_idle;
+	if (command_prepare.state == _command_prepare_building)
+		platform_log("command: prepare: backed out of (the builds go on at the lobby's pace)");
+	command_prepare.state = _command_prepare_idle;
 }
 
 short command_prepare_update(
@@ -6282,104 +6314,115 @@ short command_prepare_update(
 	int line_size,
 	real *progress)
 {
-	real copied = 0.f;
+	char const *const *names;
+	short count, index;
 
 	if (line && line_size > 0)
 		line[0] = 0;
-	switch (command_prepare.state)
+	command_mode_packs_get(command_prepare.firefight, &names, &count);
+	if (command_prepare.state == _command_prepare_building)
 	{
-	case _command_prepare_cancelling:
-		/* (the copy under way ended as the game ends one: its slot's header
-		never written) */
-		if (command_prepare.begun)
-		{
-			if (!command_prepare.queue_ended)
-			{
-				cache_files_precache_map_queue_end();
-				command_prepare.queue_ended = TRUE;
-			}
-			if (cache_files_precache_map_status(&copied) == _cached_map_file_in_progress)
-				break;
-			cache_files_precache_map_end();
-			command_prepare.begun = FALSE;
-		}
-		command_prepare.state = _command_prepare_idle;
-		platform_log("command: prepare: stopped");
-		break;
-	case _command_prepare_copying:
-		while (command_prepare.map < COMMAND_SOURCE_MAPS && !command_prepare.begun &&
-			cache_files_precache_map_loaded(command_source_maps[command_prepare.map]))
-		{
-			command_prepare.map++;
-		}
-		if (command_prepare.map >= COMMAND_SOURCE_MAPS)
-		{
-			command_prepare.state = _command_prepare_done;
-			platform_log("command: prepare: the campaign files are ready");
-			break;
-		}
-		if (!command_prepare.begun)
-		{
-			/* (another copy under way - the menus' - finished or waited for) */
-			if (cache_files_precache_in_progress())
-			{
-				if (cache_files_precache_map_status(&copied) != _cached_map_file_in_progress)
-					cache_files_precache_map_end();
-				break;
-			}
-			if (!cache_files_precache_map_begin(command_source_maps[command_prepare.map], TRUE))
-			{
-				snprintf(command_prepare.note, sizeof(command_prepare.note),
-					T("Your Halo CE campaign files can't be read (%s.map). Check your game files and try again."),
-					command_source_maps[command_prepare.map]);
-				command_prepare.state = _command_prepare_failed;
-				platform_log("command: prepare: %s.map's copy could not begin", command_source_maps[command_prepare.map]);
-				break;
-			}
-			command_prepare.begun = TRUE;
-			platform_log("command: prepare: copying %s.map", command_source_maps[command_prepare.map]);
-		}
-		switch (cache_files_precache_map_status(&copied))
-		{
-		case _cached_map_file_in_progress:
-			command_prepare.progress = PIN(copied, 0.f, 1.f);
-			break;
-		case _cached_map_file_success:
-			cache_files_precache_map_end();
-			command_prepare.begun = FALSE;
-			command_prepare.progress = 1.f;
-			platform_log("command: prepare: %s.map copied", command_source_maps[command_prepare.map]);
-			command_prepare.map++;
-			break;
-		default:
-			{
-				char why[160];
+		long done = 0;
+		short ready = 0;
+		char building[96];
 
-				cache_files_precache_failure_describe(command_source_maps[command_prepare.map], why, sizeof(why));
-				cache_files_precache_map_end();
-				command_prepare.begun = FALSE;
-				snprintf(command_prepare.note, sizeof(command_prepare.note), "%s", why);
-				command_prepare.state = _command_prepare_failed;
-				platform_log("command: prepare: %s.map's copy failed: %s", command_source_maps[command_prepare.map], why);
+		building[0] = 0;
+		/* (the player waits: the builds at full pace) */
+		scene_packs_prebuilds_wanted_now();
+		for (index = 0; index < count && command_prepare.state == _command_prepare_building; index++)
+		{
+			long pack_progress = 0;
+			char why[160];
+			short state;
+
+			why[0] = 0;
+			state = scene_packs_status(names[index], &pack_progress, why, sizeof(why));
+			if (state == _scene_pack_state_none)
+				state = scene_packs_prebuild(names[index]);
+			if (state == _scene_pack_state_ready || state == _scene_pack_state_loaded)
+			{
+				ready++;
+				done += 100;
 			}
-			break;
+			else if (state == _scene_pack_state_failed)
+			{
+				snprintf(command_prepare.note, sizeof(command_prepare.note), "%s %s",
+					T("Your Halo CE campaign maps couldn't be read for this mode:"), why[0] ? why : "?");
+				command_prepare.state = _command_prepare_failed;
+				platform_log("command: prepare: %s failed: %s", names[index], why[0] ? why : "?");
+			}
+			else
+			{
+				done += PIN(pack_progress, 0, 99);
+				if (!building[0] || scene_packs_building_now(names[index]))
+					snprintf(building, sizeof(building), "%s", names[index]);
+			}
 		}
-		break;
+		if (command_prepare.state == _command_prepare_building)
+		{
+			short total = count;
+
+			if (command_prepare.forge_packs)
+			{
+				long forge_progress = 0;
+
+				total++;
+				if (forge_packs_building(NULL, 0, &forge_progress))
+					done += PIN(forge_progress, 0, 99);
+				else
+				{
+					ready++;
+					done += 100;
+				}
+			}
+			command_prepare.progress = (real)done / (real)(total * 100);
+			if (ready == total)
+			{
+				command_prepare.state = _command_prepare_done;
+				command_prepare.progress = 1.f;
+				platform_log("command: prepare: the %s packs are ready in %.1f s", command_prepare.firefight ? "Firefight" :
+					"Command", (double)(vita_host_time_us() - command_prepare.started_us) / 1000000.0);
+			}
+			else if (line && line_size > 0)
+			{
+				long percent = (long)(command_prepare.progress * 100.f);
+				unsigned long long now = vita_host_time_us();
+
+				/* (the time left from the rate since the first progress
+				seen: the first build's read of its map shows none for a
+				while) */
+				if (command_prepare.started_progress < 0 && percent > 0)
+				{
+					command_prepare.started_progress = percent;
+					command_prepare.started_us = now;
+				}
+				if (command_prepare.started_progress >= 0 && percent > command_prepare.started_progress &&
+					now - command_prepare.started_us > 3000000ULL)
+				{
+					double rate = (double)(percent - command_prepare.started_progress) /
+						((double)(now - command_prepare.started_us) / 1000000.0);
+					long left = (long)((double)(100 - percent) / rate + 0.5);
+
+					if (left >= 90)
+						snprintf(line, (size_t)line_size, T("%ld%% - about %ld minutes left"), percent, (left + 30) / 60);
+					else
+						snprintf(line, (size_t)line_size, T("%ld%% - about %ld seconds left"), percent, left < 5 ? 5L : left);
+				}
+				else
+				{
+					snprintf(line, (size_t)line_size, T("%ld%% - working out the time left..."), percent);
+				}
+			}
+		}
 	}
 	if (line && line_size > 0)
 	{
 		if (command_prepare.state == _command_prepare_failed)
 			snprintf(line, (size_t)line_size, "%s", command_prepare.note);
-		else if (command_prepare.state == _command_prepare_copying)
-			snprintf(line, (size_t)line_size, T("Campaign file %d of %d: %d%%"), command_prepare.map + 1, COMMAND_SOURCE_MAPS,
-				(int)(command_prepare.progress * 100.f));
-		else if (command_prepare.state == _command_prepare_cancelling)
-			snprintf(line, (size_t)line_size, "%s", T("Stopping..."));
 	}
 	if (progress)
-		*progress = command_prepare.state == _command_prepare_copying ?
-			((real)command_prepare.map + command_prepare.progress) / (real)COMMAND_SOURCE_MAPS :
-			command_prepare.state == _command_prepare_done ? 1.f : 0.f;
+		*progress = command_prepare.state == _command_prepare_done ? 1.f :
+			command_prepare.state == _command_prepare_building ? command_prepare.progress : 0.f;
 	return command_prepare.state;
 }
 
@@ -6680,12 +6723,14 @@ boolean command_command(
 		}
 		return TRUE;
 	}
-	/* (tests: the campaign files' copies made now, as PREPARING CAMPAIGN
-	FILES makes them, no game after) */
+	/* (tests: the mode's packs built now, as PREPARING COMMAND builds
+	them, no game after; "command prepare firefight": Firefight's) */
 	if (!strcmp(word, "prepare"))
 	{
-		platform_log("command: prepare: %s", command_prepare_needed() ? "the copies to make" : "nothing to make");
-		if (!command_prepare_begin())
+		boolean firefight = !strncmp(text, "firefight", 9);
+
+		platform_log("command: prepare: %s", command_prepare_needed_for(firefight) ? "packs to build" : "nothing to build");
+		if (!command_prepare_begin_for(firefight))
 			return FALSE;
 		command_prepare.no_game = TRUE;
 		return TRUE;

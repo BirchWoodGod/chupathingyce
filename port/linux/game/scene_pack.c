@@ -1220,6 +1220,49 @@ static boolean map_identity(char const *maps_directory, char const *map, unsigne
 
 static FILE *copy_open(char const *map, unsigned char const *header, unsigned long *token);
 
+boolean scene_pack_recipe_mcc_fallback(
+	struct scene_pack_recipe *recipe,
+	char const *maps_directory,
+	char const *mcc_directory)
+{
+	short index, count = 0;
+
+	if (!recipe->map_count || recipe->custom_edition_map_count || recipe->blocks || recipe->backdrop || recipe->globals ||
+		recipe->h3_spartan || recipe->h2_levels || !mcc_directory || !*mcc_directory ||
+		scene_pack_source_find(recipe, maps_directory, NULL, 0, NULL))
+	{
+		return FALSE;
+	}
+	for (index = 0; index < recipe->map_count; index++)
+	{
+		char path[512];
+		FILE *file;
+
+		map_path(path, sizeof(path), mcc_directory, recipe->maps[index]);
+		file = fopen(path, "rb");
+		if (!file)
+			continue;
+		fclose(file);
+		memcpy(recipe->custom_edition_maps[count].name, recipe->maps[index], SCENE_PACK_NAME_SIZE);
+		recipe->custom_edition_maps[count].file_size = 0;
+		recipe->custom_edition_maps[count].checksum = 0;
+		count++;
+	}
+	if (!count)
+		return FALSE;
+	recipe->custom_edition_map_count = count;
+	recipe->map_count = 0;
+	recipe->mcc_maps = TRUE;
+	{
+		char version[24];
+
+		snprintf(version, sizeof(version), "mcc%s", scene_pack_custom_edition_builder_version());
+		recipe->hash = fnv_bytes(recipe->hash, version, strlen(version) + 1);
+	}
+	return TRUE;
+}
+
+
 boolean scene_pack_source_check(
 	struct scene_pack_recipe const *recipe,
 	char const *maps_directory,
@@ -4091,6 +4134,33 @@ static void build_items(struct build_state *state, FILE *data, unsigned long *da
 				item->source_index, state->blob + tag->base_offset, data, data_size, data_crc, why, sizeof(why));
 			if (!tag)
 				snprintf(why, sizeof(why), "a bitmap of the pack is not its own");
+			/* (the texture cache reads a bitmap's whole levels, rounded as the
+			Xbox's bitmap_read_size says - a 4x4-padded level of a DXT one -,
+			which may be a few bytes more than its pixels: the data made to
+			hold them, as an Xbox map's range is - else the pack's last bitmap
+			read past its data and the pack was refused, MCC's c20 lightning) */
+			if (written)
+			{
+				struct bitmap_data bitmap;
+				unsigned long need;
+
+				memcpy(&bitmap, state->blob + item->location, sizeof(bitmap));
+				need = bitmap.pixels_size ? (unsigned long)bitmap.pixels_offset + bitmap_read_size(&bitmap) : 0;
+				while (written && need > *data_size)
+				{
+					static unsigned char const zeros[64];
+					unsigned long more = MIN(need - *data_size, (unsigned long)sizeof(zeros));
+
+					if (!pack_write(data, zeros, more))
+					{
+						written = FALSE;
+						snprintf(why, sizeof(why), "the pack cannot be written");
+						break;
+					}
+					*data_crc = crc_bytes(*data_crc, zeros, more);
+					*data_size += more;
+				}
+			}
 		}
 		else
 		{

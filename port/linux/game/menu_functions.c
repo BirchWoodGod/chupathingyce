@@ -543,6 +543,9 @@ enum
 	_function_start_tab,
 	_function_start_panel,
 	_function_start_desktop,
+	/* (START FIREFIGHT with its packs not built yet: PREPARING FIREFIGHT,
+	command.c's command_prepare_*) */
+	_function_forge_firefight_prepare,
 };
 
 /* in port_game_data_input_names' order */
@@ -21085,20 +21088,42 @@ static boolean h3_forge_command_start(void)
 	return TRUE;
 }
 
-/* PREPARING CAMPAIGN FILES: (each frame, the game's thread:
-pc_menu_functions_update) its copies driven (command_prepare_update: the
-map cache's calls are the game thread's), once done the Command game
-started; (port command prepare, as the screen draws) its words shown */
+/* (START FIREFIGHT) the Firefight game started: a local Forge game of the
+lobby's map and map variant that is the mode's (forge.c's forge_modes.inc) */
+static boolean h3_forge_firefight_start(void)
+{
+	if (forge_map_state(h3_forge.map, h3_forge.note, sizeof(h3_forge.note)) != _map_check_playable)
+		return FALSE;
+	platform_log("menus: forge lobby: START FIREFIGHT on %s%s%s", forge_map_path(h3_forge.map),
+		h3_forge.variant_file[0] ? " with the map variant " : "", h3_forge.variant_file);
+	forge_modes_game_request(FORGE_MODE_REQUEST_FIREFIGHT);
+	if (!forge_game_start(h3_forge.map, h3_forge.variant_file, h3_forge.note, sizeof(h3_forge.note)))
+	{
+		forge_modes_game_request(FORGE_MODE_REQUEST_NONE);
+		platform_log("menus: forge lobby: not started: %s", h3_forge.note);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* PREPARING COMMAND (FIREFIGHT): (each frame, the game's thread:
+pc_menu_functions_update) the modes' packs' builds watched (command.c's
+command_prepare_update; the builds are the packs' worker's), once they are
+all ready the game started; (port command prepare, as the screen draws) its
+words and its bar shown */
 static struct
 {
 	char line[256];
 	short state;
+	real progress;
 } h3_command_prepare;
 
 static void h3_command_prepare_frame(void)
 {
 	real progress = 0.f;
 	short state = command_prepare_update(h3_command_prepare.line, (int)sizeof(h3_command_prepare.line), &progress);
+
+	h3_command_prepare.progress = progress;
 
 	if (state != h3_command_prepare.state)
 	{
@@ -21111,14 +21136,29 @@ static void h3_command_prepare_frame(void)
 	{
 		command_prepare_cancel();
 		snprintf(h3_command_prepare.line, sizeof(h3_command_prepare.line), "%s", T("Starting..."));
-		if (!h3_forge_command_start())
+		if (!(command_prepare_firefight() ? h3_forge_firefight_start() : h3_forge_command_start()))
 			snprintf(h3_command_prepare.line, sizeof(h3_command_prepare.line), "%s", h3_forge.note);
 	}
 }
 
 static void h3_command_prepare_update(struct widget_instance *widget)
 {
-	text_show(named(screen_of(widget), "progress"), h3_command_prepare.line);
+	struct widget_instance *screen = screen_of(widget);
+	real progress = h3_command_prepare.progress;
+	short piece;
+
+	/* (the render thread's, perhaps: what the game thread's frame left) */
+	text_show(named(screen, "progress"), h3_command_prepare.line);
+	text_show(named(screen, "title"), command_prepare_firefight() ? T("PREPARING FIREFIGHT") : T("PREPARING COMMAND"));
+	for (piece = 0; piece < 20; piece++)
+	{
+		char name[16];
+		struct widget_instance *found;
+
+		snprintf(name, sizeof(name), "bar%d", (int)piece);
+		if ((found = named(screen, name)) != NULL)
+			widget_instance_set_visibility_recursive(found, progress * 20.f >= (real)piece + 0.5f);
+	}
 }
 
 /* (port forge lobby) the Forge lobby's NETWORK row (LOCAL for OFFLINE, a
@@ -24922,6 +24962,9 @@ boolean pc_menu_event_function_invoke(
 			}
 		}
 		platform_log("menus: %s lobby", h3_forge.mode == H3_FORGE_MODE_COMMAND ? "command" : "firefight");
+		/* (the mode's packs begun now, at the lobby's pace: START then
+		rarely waits) */
+		command_packs_prebuild(h3_forge.mode == H3_FORGE_MODE_FIREFIGHT);
 		{
 			struct widget_instance *list = named(screen_of(widget), "list");
 
@@ -25040,13 +25083,13 @@ boolean pc_menu_event_function_invoke(
 			return FALSE;
 		}
 		return TRUE;
-	/* (START COMMAND, where the campaign's copies the build-out reads are
-	missing: PREPARING CAMPAIGN FILES opened, its copies begun - the game
-	started from it, h3_command_prepare_update -) */
+	/* (START COMMAND, its packs - the soldiers, dropships and Shades -
+	not built yet: PREPARING COMMAND opened, their builds wanted now - the
+	game started from it, h3_command_prepare_frame -) */
 	case _function_forge_command_prepare:
 		if (h3_forge.network != _h3_network_offline || !command_prepare_needed() || !h3_forge_command_startable())
 			return FALSE;
-		platform_log("menus: forge lobby: START COMMAND: the campaign files to prepare first");
+		platform_log("menus: forge lobby: START COMMAND: its packs to build first");
 		return command_prepare_begin();
 	case _function_command_prepare_cancel:
 		command_prepare_cancel();
@@ -25057,7 +25100,7 @@ boolean pc_menu_event_function_invoke(
 	case _function_forge_start_command:
 		if (h3_forge.network != _h3_network_offline)
 			return FALSE;
-		/* (its campaign files being prepared: started from there) */
+		/* (its packs being built: started from PREPARING COMMAND) */
 		if (command_prepare_needed())
 			return FALSE;
 		if (!h3_forge_command_startable())
@@ -25069,18 +25112,20 @@ boolean pc_menu_event_function_invoke(
 	case _function_forge_start_firefight:
 		if (h3_forge.network != _h3_network_offline)
 			return FALSE;
-		if (forge_map_state(h3_forge.map, h3_forge.note, sizeof(h3_forge.note)) != _map_check_playable)
+		/* (its packs being built: started from PREPARING FIREFIGHT) */
+		if (command_prepare_needed_for(TRUE))
 			return FALSE;
-		platform_log("menus: forge lobby: START FIREFIGHT on %s%s%s", forge_map_path(h3_forge.map),
-			h3_forge.variant_file[0] ? " with the map variant " : "", h3_forge.variant_file);
-		forge_modes_game_request(FORGE_MODE_REQUEST_FIREFIGHT);
-		if (!forge_game_start(h3_forge.map, h3_forge.variant_file, h3_forge.note, sizeof(h3_forge.note)))
+		return h3_forge_firefight_start();
+	/* (START FIREFIGHT, its packs not built yet: PREPARING FIREFIGHT opened,
+	their builds wanted now - the game started from it -) */
+	case _function_forge_firefight_prepare:
+		if (h3_forge.network != _h3_network_offline || !command_prepare_needed_for(TRUE) ||
+			forge_map_state(h3_forge.map, h3_forge.note, sizeof(h3_forge.note)) != _map_check_playable)
 		{
-			forge_modes_game_request(FORGE_MODE_REQUEST_NONE);
-			platform_log("menus: forge lobby: not started: %s", h3_forge.note);
 			return FALSE;
 		}
-		return TRUE;
+		platform_log("menus: forge lobby: START FIREFIGHT: its packs to build first");
+		return command_prepare_begin_for(TRUE);
 	/* (OBJECTIVE: the Command game's next, command.c) */
 	case _function_forge_command_objective:
 		command_objective_next();

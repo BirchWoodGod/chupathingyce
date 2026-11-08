@@ -95,13 +95,22 @@ char const *command_objective_text(
 void command_objective_next(
 	void);
 
-/* ("Preparing campaign files": the Forge lobby's START COMMAND where the
-build-out reads its pixels from the campaign maps' copies, the Vita's)
-whether a copy is missing; the copies begun (the card's room checked
-first); each frame's progress (the state: 0 idle, 1 copying, 2 stopping, 3
-done, 4 failed; the words to show, the share done, 0 to 1); backing out */
+/* (PREPARING COMMAND: the lobbies' START COMMAND and START FIREFIGHT, the
+modes' own packs - their soldiers, dropships and Shades - built once from the
+player's campaign maps into pack files of their own) the lobby's builds
+begun (paced); whether a pack is not built yet (asked for now if it was
+not); the builds wanted now; each frame's progress (the state: 0 idle, 1
+building, 2 stopping, 3 done, 4 failed; the words to show - the share done
+and the time left -, the share done, 0 to 1); backing out (the builds go on
+at the lobby's pace); whether a game follows, and which */
+void command_packs_prebuild(
+	boolean firefight);
+boolean command_prepare_needed_for(
+	boolean firefight);
 boolean command_prepare_needed(
 	void);
+boolean command_prepare_begin_for(
+	boolean firefight);
 boolean command_prepare_begin(
 	void);
 short command_prepare_update(
@@ -111,6 +120,8 @@ short command_prepare_update(
 void command_prepare_cancel(
 	void);
 boolean command_prepare_starts_game(
+	void);
+boolean command_prepare_firefight(
 	void);
 
 /* (forge.c, as a Forge game's variant is made) whether the game is to be a

@@ -517,7 +517,11 @@ boolean scene_pack_ce_source_check(
 			ce_file_close(&file);
 			continue;
 		}
-		if (identity.file_size != wanted->file_size || identity.checksum != wanted->checksum ||
+		/* (no size or checksum: MCC's own map of that name, whatever MCC's
+		version of it - scene_pack_recipe_mcc_fallback -, its identity the
+		header's and size's below; a Custom Edition map is never taken so) */
+		if ((wanted->file_size || wanted->checksum ? identity.file_size != wanted->file_size ||
+			identity.checksum != wanted->checksum : identity.format != _cache_file_format_mcc_cea_cache) ||
 			!ce_file_read(&file, 0, CACHE_FILE_HEADER_BYTES, header))
 		{
 			other_version = TRUE;
