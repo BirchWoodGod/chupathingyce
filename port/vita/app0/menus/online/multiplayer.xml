@@ -113,11 +113,8 @@ and the map's picture and description in a card at the right. The art is this fo
 	<widget name="online/mp/network_status" type="text" left="150" top="3" width="186" height="14" font="online/font_small" color="#FF9FB6CC" align="right">
 		<data input="port h3 network status" />
 	</widget>
-	<!-- (GAME: HALO CE or HALO 2 - the owner, Oct 30: a game switcher in the multiplayer lobby -: Cross,
-	left or right the next game with maps, its first map the lobby's; SELECT MAP opens on that game) -->
-	<widget name="online/mp/game_switch" type="text" width="344" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="2">
-		<on event="a left right" run="port h3 mp game switch" />
-	</widget>
+	<!-- (no GAME row - the owner, Nov 7: MAP's picker is the game's chooser, column 1 HALO CE / HALO 2, column 2
+	that game's maps; the chosen map's game is the game played. MAP before GAME TYPE) -->
 	<widget name="online/mp/game_row" type="text" width="344" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="2">
 		<on event="a" run="port cascade gametypes" open="h3/cascade/screen" />
 	</widget>
@@ -160,22 +157,21 @@ and the map's picture and description in a card at the right. The art is this fo
 		<child widget="online/mp/switch_0" x="168" y="19" />
 		<child widget="online/mp/switch_1" x="168" y="38" />
 		<child widget="online/mp/switch_row" x="0" y="0" />
-		<child widget="online/mp/game_switch" x="0" y="18" />
-		<child widget="online/mp/network_row" x="0" y="36" />
+		<child widget="online/mp/network_row" x="0" y="18" />
+		<child widget="online/mp/map_row" x="0" y="36" />
 		<child widget="online/mp/game_row" x="0" y="54" />
-		<child widget="online/mp/map_row" x="0" y="72" />
-		<child widget="online/mp/start_online" x="0" y="94" />
-		<child widget="online/mp/start_link" x="0" y="94" />
-		<child widget="online/mp/start_adhoc" x="0" y="94" />
-		<child widget="online/mp/start_offline" x="0" y="94" />
-		<child widget="online/mp/browse_row" x="0" y="112" />
-		<child widget="online/mp/edit_row" x="0" y="130" />
+		<child widget="online/mp/start_online" x="0" y="76" />
+		<child widget="online/mp/start_link" x="0" y="76" />
+		<child widget="online/mp/start_adhoc" x="0" y="76" />
+		<child widget="online/mp/start_offline" x="0" y="76" />
+		<child widget="online/mp/browse_row" x="0" y="94" />
+		<child widget="online/mp/edit_row" x="0" y="112" />
 		<!-- (no BROWSE GAMES: the main menu's SERVER BROWSER, owner) 
 	With the live a30 backdrop (backdrop=, menu_backdrop.c): spot A pitched down to the basin's floor,
 	and backdrop_object= at fixed points of a30 (at= yaw=): the Warthog on the right third, its wheels on
 	the sloping ground (slope=), 343 Guilty Spark hovering behind it and looking at it (look=1), a sniper
 	rifle leaning on its side and the active camouflage on the ground (the menu_forge pack) (owner) -->
-		<child widget="online/mp/code_row" x="0" y="148" />
+		<child widget="online/mp/code_row" x="0" y="130" />
 	</widget>
 	<widget name="online/mp/panel" left="-54" top="62" width="344" height="386" bitmap="online/panel" />
 	<widget name="online/mp/band" left="-54" top="234" width="344" height="1" bitmap="online/rule" />
