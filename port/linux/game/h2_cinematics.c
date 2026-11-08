@@ -122,10 +122,6 @@ struct object_animation
 	float (*blend_rotation)[4];
 	float (*blend_translation)[3];
 	short blend_count;
-	/* (a device's position as this file last put it: a script's teleport
-	since - 03b's object_teleport scarab - is its new place) */
-	real_point3d placed;
-	boolean was_placed;
 	/* (a device's overlay track - device_set_overlay_track: 03b's Scarab's
 	main gun opening, firing, closing -: Halo 2's channel 1, its poses
 	deltas over the track's - rotations multiplied, translations added
@@ -1383,6 +1379,10 @@ void h2_cinematics_reset(void)
 	{
 		track_free(&h2_cine.objects[i].track);
 		free(h2_cine.objects[i].node_map);
+		free(h2_cine.objects[i].blend_rotation);
+		free(h2_cine.objects[i].blend_translation);
+		track_free(&h2_cine.objects[i].overlay);
+		free(h2_cine.objects[i].overlay_map);
 	}
 	h2_cine.object_count = 0;
 	h2_cine.camera_active = FALSE;
@@ -1747,26 +1747,6 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 	return animation->track.frame_count;
 }
 
-/* (a device's track) the device moved by another since this file placed
-it - a script's object_teleport -: its anchor where it is now (Halo 2
-moves the device's own transform, its root's motion above it) */
-static void device_track_moved(struct object_animation *a)
-{
-	struct object_datum *object = object_try_and_get(a->object_index);
-
-	if (!a->device_driven || !a->was_placed || !object)
-		return;
-	if (fabsf(object->object.position.x - a->placed.x) > 0.01f || fabsf(object->object.position.y - a->placed.y) > 0.01f ||
-		fabsf(object->object.position.z - a->placed.z) > 0.01f)
-	{
-		object_place(a->object_index, &a->anchor);
-		a->was_placed = FALSE;
-		if (getenv("HALO_H2_DEVICE_LOG"))
-			platform_log("h2 cinematics: device %08lx moved by another to %.2f %.2f %.2f: its track's anchor there",
-				(unsigned long)a->object_index, a->anchor.position.x, a->anchor.position.y, a->anchor.position.z);
-	}
-}
-
 /* an object's animation, if one plays on it */
 static struct object_animation *object_animation_find(long object_index)
 {
@@ -1909,14 +1889,14 @@ boolean h2_cinematics_device_track(long device_index, char const *name, real int
 	/* (where it stands: the last track's root motion from its first frame
 	to now added to that track's anchor; the first track's, the device's
 	own place) */
-	if (a)
-		device_track_moved(a);
-	if (a && a->device_driven && a->track.frame_count > 0 && !a->was_placed)
-	{
-		/* (moved by a teleport since it was last placed: from there) */
-		anchor = a->anchor;
-	}
-	else if (a && a->device_driven && a->track.frame_count > 0)
+	/* (the device's own place is its transform, Halo 2's: the root's
+	motion poses its nodes above it, and a track's end moves it there. So
+	a script's teleport - 03b's object_teleport scarab - and a revert to a
+	checkpoint - whose game state holds the device where it stood, not
+	this file's tracks - leave it right: the anchor is where it is) */
+	if (a && a->device_driven && a->track.frame_count > 0)
+		object_place(device_index, &a->anchor);
+	if (a && a->device_driven && a->track.frame_count > 0)
 	{
 		struct place inverse, moved;
 		long frame = animation_frame(a);
@@ -1970,7 +1950,8 @@ boolean h2_cinematics_device_track(long device_index, char const *name, real int
 	}
 	b->anchor = anchor;
 	b->device_driven = TRUE;
-	b->was_placed = FALSE;
+	/* (the device moved by the last track's motion: there now) */
+	object_set_position(device_index, &anchor.position, &anchor.forward, &anchor.up);
 	free(b->blend_rotation);
 	free(b->blend_translation);
 	b->blend_rotation = rotation;
@@ -2273,7 +2254,15 @@ void h2_cinematics_update(void)
 			SET_FLAG(object_get(a->object_index)->object.damage_flags, _object_cannot_take_damage_bit, TRUE);
 			a->spared = TRUE;
 		}
-		device_track_moved(a);
+		/* (a device's track: the device stays at its own place, the
+		anchor - moved by a teleport or a revert, it is the anchor -; its
+		nodes are posed above it, h2_cinematics_node_matrices) */
+		if (a->device_driven)
+		{
+			object_place(a->object_index, &a->anchor);
+			i++;
+			continue;
+		}
 		place_compose(&a->anchor, &a->track.frames[a->in_place ? 0 : animation_frame(a)], &place);
 		if (valid_real_vector3d_axes2(&place.forward, &place.up) && fabsf(place.position.x) < 5000.0f &&
 			fabsf(place.position.y) < 5000.0f && fabsf(place.position.z) < 5000.0f)
@@ -2316,11 +2305,6 @@ void h2_cinematics_update(void)
 				set_real_vector3d(&object->object.angular_velocity, 0.0f, 0.0f, 0.0f);
 			}
 			object_set_position(a->object_index, &place.position, &place.forward, &place.up);
-			if (a->device_driven)
-			{
-				a->placed = object_get(a->object_index)->object.position;
-				a->was_placed = TRUE;
-			}
 			/* (its scale the animation's: Halo 2's cinematic sets are models
 			shrunk by their animations - x01's ships and matte paintings;
 			drawn whole size, the camera stood inside them) */
