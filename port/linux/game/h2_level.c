@@ -3998,6 +3998,15 @@ H2_ALIGN static boolean plasma_mask_offset_fill(struct build *build, long shader
 		s->plasma_bitmap[k] = made[k];
 	s->plasma_kind = _plasma_kind_mask_offset;
 	s->plasma_pass = TRUE;
+	for (k = 0; k < o.colour_count && k < 2; k++)
+	{
+		struct plasma_function const *f = &o.colour[k];
+
+		platform_log("h2 level: plasma mask offset pass %s: its %s function shape %d period %.3fs rate %.2f, %02x%02x%02x .. %02x%02x%02x",
+			h2_cache_tag_name(cache, shader_tag), k ? "glow" : "tint", f->shape, f->period, f->rate,
+			(int)(f->colour[0][0] * 255.0f), (int)(f->colour[0][1] * 255.0f), (int)(f->colour[0][2] * 255.0f),
+			(int)(f->colour[1][0] * 255.0f), (int)(f->colour[1][1] * 255.0f), (int)(f->colour[1][2] * 255.0f));
+	}
 	platform_log("h2 level: plasma mask offset pass %s: tint %02x%02x%02x glow %02x%02x%02x factors %.2f %.2f, %d colour functions, %d value functions "
 		"(%d %.2f..%.2f %.2fs; %d %.2f..%.2f %.2fs), noise1 u %d/%.2f/%.2f v %d/%.2f/%.2f, noise2 u %d/%.2f/%.2f v %d/%.2f/%.2f",
 		h2_cache_tag_name(cache, shader_tag), (int)(s->plasma_colours[2][0] * 255.0f), (int)(s->plasma_colours[2][1] * 255.0f),

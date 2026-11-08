@@ -1022,9 +1022,10 @@ in a window after one whose lens was drawn its opaque parts are held back
 and drawn then instead (rasterizer_models_first_person_hold/_draw, their
 depth nearer than the world's - rasterizer_set_frustum_z). Its first
 window with the rifle shows its own near parts in the lens.
-The Vita tier's levels have no stand-in (h2_weapons.c makes it for the PC
-tier's: on the Vita each copy splits the screen's scene and waits for the
-GPU), so there none of this runs.
+Every tier's levels have the stand-in now (h2_weapons.c), the Vita's too:
+there each copy splits the screen's scene and waits for the GPU, a cost
+paid only while the rifle is out unzoomed (HALO_H2_SCOPE_CAMERA_PC_ONLY=1:
+the PC tier's alone, as before).
 HALO_SCOPE_CAMERA=0 leaves the stand-in (a dim glass under the overlay);
 HALO_SCOPE_CAMERA_HOLD=0 draws the weapon first as before (in the lens) */
 enum

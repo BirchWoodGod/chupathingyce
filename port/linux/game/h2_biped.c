@@ -225,6 +225,13 @@ struct made_region
 struct made_biped
 {
 	boolean made;
+	/* (its unit camera's track - Halo 2's biped's, at 0xE8: the Spartan's and
+	Elite's camera\\biped_follow_camera, the follow and death camera -: a
+	'trak' tag of its own, the last of its tags (camera_local, NONE none:
+	the stand-in's, camera\\biped_small_tight), its control points) */
+	long camera_local;
+	long camera_point_count;
+	float camera_points[16][7];
 	/* (h2_bipeds_write: its own collision model made, not the stock one's) */
 	boolean collision_made;
 	/* (a biped of another's model: that one - its model, graph and
@@ -4088,6 +4095,62 @@ H2_ALIGN static void biped_values_write(struct h2_cache *cache, struct made_bipe
 	}
 }
 
+/* its Halo 2 biped's (unit's) first camera track (its tracks at 0xE8, 8
+bytes each, a 'trak' reference; the track's control points at 4, 0x1C
+each: a position and an orientation): its control points kept, their count */
+H2_ALIGN static long biped_camera_track_read(struct h2_cache *cache, struct made_biped *biped)
+{
+	struct h2_cache_tag t, track_tag;
+	long tracks, track, point_count, n;
+	unsigned long track_block, point_block;
+
+	biped->camera_point_count = 0;
+	if (biped->h2_biped_tag == NONE || !h2_cache_tag_get(cache, biped->h2_biped_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0xE8, 8, &tracks, &track_block) || tracks < 1 ||
+		(track = h2_cache_reference(cache, track_block)) == NONE || !h2_cache_tag_get(cache, track, &track_tag) ||
+		!h2_cache_block(cache, track_tag.address + 4, 0x1C, &point_count, &point_block))
+	{
+		return 0;
+	}
+	for (n = 0; n < point_count && n < 16; n++)
+	{
+		unsigned char const *p = h2_cache_at(cache, point_block + 0x1C * (unsigned long)n, 0x1C);
+		int q;
+
+		if (!p)
+			return 0;
+		for (q = 0; q < 7; q++)
+			memcpy(&biped->camera_points[n][q], p + 4 * q, 4);
+	}
+	biped->camera_point_count = n;
+	platform_log("h2 bipeds: %s: its camera track %s, %ld points (level %.2f back, %.2f up)", biped->name, h2_cache_tag_name(cache, track), n,
+		n ? biped->camera_points[n / 2][0] : 0.0f, n ? biped->camera_points[n / 2][2] : 0.0f);
+	return n;
+}
+
+/* (h2_bipeds_write) its camera track's tag written */
+H2_ALIGN static void biped_camera_track_write(struct h2_biped_host const *host, struct made_biped const *biped)
+{
+	void *c = host->context;
+	unsigned long root, points;
+	long n;
+
+	if (biped->camera_local == NONE)
+		return;
+	root = host->alloc(c, 0x30);
+	if (host->failed(c))
+		return;
+	points = host->block(c, root + 4, biped->camera_point_count, 0x3C);
+	for (n = 0; n < biped->camera_point_count && !host->failed(c); n++)
+	{
+		int q;
+
+		for (q = 0; q < 7; q++)
+			memcpy(host->at(c, points + 0x3C * (unsigned long)n + 4 * (unsigned long)q), &biped->camera_points[n][q], 4);
+	}
+	host->set_root(c, biped->first_tag + biped->camera_local, root);
+}
+
 H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct made_biped *biped, struct made_biped const *model,
 	long graph_tag, long kit_biped, boolean collision_made)
 {
@@ -4122,6 +4185,14 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 	if (collision_made)
 		host->reference(c, root + offsetof(struct biped_definition, object.collision_model), 'coll',
 			host->tag_id(c, model->first_tag + _tag_collision));
+	/* (its unit camera's track Halo 2's - the follow and death camera) */
+	if (biped->shares == NONE && biped->camera_local != NONE)
+	{
+		unsigned long tracks = host->block(c, root + offsetof(struct biped_definition, unit.camera.unit_camera_tracks), 1, 28);
+
+		if (!host->failed(c))
+			host->reference(c, tracks, 'trak', host->tag_id(c, biped->first_tag + biped->camera_local));
+	}
 	o = host->at(c, root);
 	biped_values_write(host->cache, biped, o);
 	/* (its change colours: A and B white; C and D Halo 2's primary and
@@ -4624,6 +4695,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			struct made_biped const *base = &(*bipeds->bipeds[biped_sources[b].shares]);
 
 			biped->shares = biped_sources[b].shares;
+			biped->camera_local = NONE;
 			biped->h2_hlmt_tag = hlmt_tag;
 			biped->h2_model_tag = base->h2_model_tag;
 			biped->h2_coll_tag = base->h2_coll_tag;
@@ -4870,6 +4942,14 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 		biped->first_tag = tags;
 		biped->local_first_tag = tags;
 		tags += _tag_shaders + biped->shader_count + (biped->graph_of == b ? 1 : 0);
+		/* (its camera track Halo 2's: HALO_H2_BIPED_STOCK_CAMERA=1 the stand-in's) */
+		biped->camera_local = NONE;
+		biped->camera_point_count = 0;
+		if (biped->h2_group == 'bipd' && !getenv("HALO_H2_BIPED_STOCK_CAMERA") && biped_camera_track_read(host->cache, biped) >= 4)
+		{
+			biped->camera_local = _tag_shaders + biped->shader_count + (biped->graph_of == b ? 1 : 0);
+			tags++;
+		}
 		/* the report */
 		{
 			struct h2_biped_report *r = &biped->report;
@@ -5009,9 +5089,15 @@ H2_ALIGN boolean h2_bipeds_tag_describe(
 		long local = index - biped->first_tag;
 
 		if (!biped->made || local < 0 || local >= (biped->shares != NONE ? 1 : _tag_shaders + biped->shader_count +
-			(biped->graph_of == b ? 1 : 0)))
+			(biped->graph_of == b ? 1 : 0) + (biped->camera_local != NONE ? 1 : 0)))
 		{
 			continue;
+		}
+		if (biped->shares == NONE && biped->camera_local != NONE && local == biped->camera_local)
+		{
+			*group = 'trak';
+			snprintf(name, (size_t)name_size, "h2\\characters\\%s_mp\\%s camera", biped->name, biped->name);
+			return TRUE;
 		}
 		if (biped->shares == NONE && local == _tag_shaders + biped->shader_count)
 		{
@@ -5406,7 +5492,10 @@ H2_ALIGN boolean h2_bipeds_write(
 			continue;
 		}
 		if (!host->models_only)
+		{
 			shaders_write(&local, biped);
+			biped_camera_track_write(&local, biped);
+		}
 		/* (models at load, h2_models_load.inc: the level made without its
 		bipeds' models, graphs and collision models - made as it loads; the
 		collision model's outcome as a models_only pass found it) */

@@ -920,6 +920,14 @@ static void h3_live_public_chosen(void);
 static void h3_live_forge_follow(void);
 static boolean h3_live_forge_start(void);
 static boolean h3_live_forge_live(void);
+static boolean h3_live_has_game(void);
+/* (h3_mp_host_choices) the server's game was hosted from the multiplayer
+lobby - its START GAME, live or "as before" (the lobby not live then: not
+yet settled, refused, or hosted again for its wire) -: after the game the
+host comes back to the lobby, not to the Xbox's map choice; forgotten with
+the server */
+static boolean h3_lobby_game_hosted;
+
 
 static struct widget_instance *named(struct widget_instance *widget, char const *name)
 {
@@ -1359,6 +1367,20 @@ static void text_show(struct widget_instance *widget, char const *text)
 		return;
 	}
 	length = halo_menus_utf16(text ? text : "", characters, (long)NUMBEROF(characters));
+	/* (the same words already: left as they are - not taken and laid out again
+	each frame; the multiplayer lobby's status said "Ready" and then the live
+	lobby's "Lobby open" over it every frame, on Same Wi-Fi flipping between
+	the two on screen and slowing the menu, insider.7's testers) */
+	if (widget->parameters.text_box.text)
+	{
+		wchar_t const *old = widget->parameters.text_box.text;
+		long k;
+
+		for (k = 0; k < length && (unsigned short)old[k] == characters[k] && characters[k]; k++)
+			;
+		if (k < length && (unsigned short)old[k] == characters[k] && !characters[k])
+			return;
+	}
 	widget->parameters.text_box.text = ui_widget_realloc(widget->parameters.text_box.text,
 		(word)(length * sizeof(wchar_t)), __FILE__, __LINE__);
 	if (!widget->parameters.text_box.text)
@@ -5372,6 +5394,7 @@ static void h3_mp_game_switch_finish(void);
 
 static void h3_mp_lobby_update(struct widget_instance *widget)
 {
+	boolean live_status;
 	static char const *const rows[] = { "start_online", "start_link", "start_adhoc", "start_offline", "browse_online",
 		"browse_link", "browse_adhoc", "code_row" };
 	/* (each row's network: the code's ONLINE's) */
@@ -5450,9 +5473,16 @@ static void h3_mp_lobby_update(struct widget_instance *widget)
 	Xbox's 16: network_server_manager.c; HOST SETTINGS' MAX PLAYERS) */
 	maximum = (int)atol(setting_get("HALO_NET_MAX_PLAYERS", "16"));
 	maximum = h3_mp.network == _h3_network_offline ? 4 : maximum < 2 ? 16 : (int)PIN(maximum, 2, 16);
+	/* (the live lobby's status - its players, "Lobby open", who can join -
+	is h3_live_lobby_show's, below: not said first as "Ready" and then
+	over it, a flip between the two on screen every frame) */
+	live_status = named(screen, "network_row") && h3_live_has_game();
 	h3_party_players_text(text, (int)sizeof(text), maximum);
-	text_show(named(screen, "players"), text);
-	text_show(named(screen, "ready"), T("Ready"));
+	if (!live_status)
+	{
+		text_show(named(screen, "players"), text);
+		text_show(named(screen, "ready"), T("Ready"));
+	}
 	/* (online: who can join a game hosted, network.who_can_join - the
 	server browser lists the Vitas' games and the PCs' together, tagged) */
 	if (h3_mp.network == _h3_network_online)
@@ -5467,7 +5497,8 @@ static void h3_mp_lobby_update(struct widget_instance *widget)
 	/* (a Halo 2 level about to be made by the GAME switch) */
 	if (h3_mp_switch.wait)
 		snprintf(text, sizeof(text), "%s", T("Starting the game..."));
-	text_show(named(screen, "ready_sub"), text);
+	if (!live_status)
+		text_show(named(screen, "ready_sub"), text);
 	/* (the live lobby's players and status over these: h3_live) */
 	if (named(screen, "network_row"))
 		h3_live_lobby_show(screen);
@@ -19715,6 +19746,9 @@ static boolean h3_mp_host_choices(void)
 	network_game_server_change_game_variant(server, &variant);
 	platform_log("menus: h3 mp: hosting %s on %s (the lobby's GAME and MAP); the game's lobby", h3_mp_gametype_name(),
 		h3_mp_map_name());
+	/* (its game over, the host comes back to this lobby - live or not when it
+	started: pc_menu_functions_live_lobby_after_game) */
+	h3_lobby_game_hosted = TRUE;
 	{
 		char rules[512];
 
@@ -20940,6 +20974,13 @@ static struct
 	boolean said_joining;
 } h3_live = { FALSE, NONE, FALSE, FALSE, FALSE, 0, 0, "", FALSE, "", FALSE, FALSE, FALSE, FALSE, 0, FALSE, FALSE };
 
+/* (h3_mp_lobby_update) the lobby live with its game: its status
+h3_live_lobby_show's */
+static boolean h3_live_has_game(void)
+{
+	return h3_live.live && network_game_get_game() != NULL;
+}
+
 /* the network of the lobby whose game it is: the multiplayer lobby's, or
 the Forge lobby's own NETWORK */
 #define H3_LIVE_NETWORK (h3_live.forge ? h3_forge.network : h3_mp.network)
@@ -21246,7 +21287,16 @@ its joiners told the host left; reopen: the lobby opens again by itself on
 the chosen wire (h3_live_update, the lobby up). TRUE if it was closed */
 static boolean h3_live_follow_wire(boolean reopen)
 {
-	boolean with_pc = network_wire_host_crossplay() != 0;
+	struct network_game *game = h3_live.live ? network_game_get_game() : NULL;
+	/* (the wire its host would choose for the lobby's map: a Halo 2 level's is
+	always the Vitas' own, never the crossplay one (network_game_globals.c,
+	network_server_manager.c). Compared with WHO CAN JOIN alone, a lobby on a
+	Halo 2 level with WHO CAN JOIN EVERYONE was hosted again every second,
+	on the same wire each time: its status flipping Ready / Lobby open and
+	the menu slowed, insider.7's testers on Same Wi-Fi.
+	HALO_LIVE_WIRE_OLD=1: as before, to compare) */
+	boolean with_pc = network_wire_host_crossplay() != 0 &&
+		(getenv("HALO_LIVE_WIRE_OLD") || !game || !custom_edition_maps_h2_level(game->map.name));
 
 	if (!h3_live.live || !global_network_game_server_get() || (network_wire_crossplay() != 0) == with_pc)
 		return FALSE;
@@ -21634,7 +21684,7 @@ static void h3_live_update(boolean main_menu_loaded)
 	}
 	/* (the lobby's game gone - quit, closed, lost -: nothing to come back to) */
 	if (!server)
-		h3_live.game_of_lobby = FALSE;
+		h3_live.game_of_lobby = h3_lobby_game_hosted = FALSE;
 	if (h3_live.live)
 	{
 		short state = NONE;
@@ -21863,8 +21913,17 @@ boolean pc_menu_functions_live_lobby_after_game(void)
 	struct network_game_server *server = global_network_game_server_get();
 	struct widget_instance *screen;
 
-	if (!h3_live.game_of_lobby)
+	/* (a game the lobby hosted "as before" - not live as START GAME was
+	pressed - comes back to it too, its game kept: it went to the Xbox's
+	map choice and connected pregame, the classic screens, insider.7's
+	testers; HALO_LOBBY_AFTER_GAME_OLD=1 as before) */
+	boolean hosted = h3_lobby_game_hosted && !h3_live.forge && !getenv("HALO_LOBBY_AFTER_GAME_OLD");
+
+	h3_lobby_game_hosted = FALSE;
+	if (!h3_live.game_of_lobby && !hosted)
 		return FALSE;
+	if (!h3_live.game_of_lobby)
+		platform_log("menus: h3 live lobby: the game over: hosted from the lobby (not live then): back to the lobby");
 	h3_live.game_of_lobby = FALSE;
 	if (!server || !halo_menu_style_halo3() || lobby_tag == NONE || main_tag == NONE)
 		return FALSE;
