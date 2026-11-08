@@ -2264,6 +2264,9 @@ H2_ALIGN static short h2fx_volumes_for(struct build *build, long tag, char const
 	if (tag == NONE || getenv("HALO_H2_NO_LIGHT_VOLUMES") || !h2_cache_tag_get(cache, tag, &t) || t.group_tag != 'MGS2' ||
 		!h2_cache_block(cache, t.address + 8, 0x98, &count, &volumes))
 	{
+		if (getenv("HALO_H2_EFFECTS_DEBUG"))
+			platform_log("h2 effects: light volume tag %ld (%s): not read (group %08lx)", tag, tag != NONE ? h2_cache_tag_name(cache, tag) : "none",
+				tag != NONE && h2_cache_tag_get(cache, tag, &t) ? (unsigned long)t.group_tag : 0ul);
 		return NONE;
 	}
 	for (i = 0; i < count && i < 4; i++)
