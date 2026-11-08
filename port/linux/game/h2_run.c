@@ -54,6 +54,9 @@ char h2_run_wait_text[96];
 boolean h2_run_wait_seen;
 /* (a beat's shot asked for: main.c takes it, rate-limited) */
 char h2_run_shot_kind[16];
+/* (between cinematic_skip_start_internal and _stop_internal: a skip lands
+on the skip's save, not an older checkpoint - main.c skips only then) */
+boolean h2_run_skippable;
 
 boolean h2_run_enabled(
 	void)
@@ -124,6 +127,11 @@ char const *h2_run_watched_kind(
 		{
 			if (h2_run_watched[i].beat)
 				h2_run_beats++;
+			/* (a skip point set: the cinematic may be skipped - main.c) */
+			if (!strcmp(function_name, "cinematic_skip_start_internal"))
+				h2_run_skippable = TRUE;
+			else if (!strcmp(function_name, "cinematic_skip_stop_internal"))
+				h2_run_skippable = FALSE;
 			if (h2_run_watched[i].shot && !h2_run_shot_kind[0])
 				csstrncpy(h2_run_shot_kind, h2_run_watched[i].kind, sizeof(h2_run_shot_kind) - 1);
 			return h2_run_watched[i].kind;

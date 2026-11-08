@@ -50,6 +50,10 @@ def short(value):
         return None
 
 
+def flat(e):
+    return e if isinstance(e, str) else ' '.join(flat(x) for x in e)
+
+
 def main():
     dump, mission = sys.argv[1], sys.argv[2]
     scripts, kinds = {}, {}
@@ -113,7 +117,13 @@ def main():
             # (if: its condition is always evaluated, its branches may not run)
             if head == 'if':
                 walk(args[0] if args else None, script, cond, stack)
-                for x in args[1:]:
+                # ((if (> (player_count) 0) (start)): a level's whole mission,
+                # always run in a game with players - not a branch)
+                certain = bool(args) and isinstance(args[0], list) and 'player_count' in flat(args[0]) and \
+                    args[0][0] in ('>', '>=')
+                if args[1:]:
+                    walk(args[1], script, cond if certain else True, stack)
+                for x in args[2:]:
                     walk(x, script, True, stack)
             else:
                 for x in args:

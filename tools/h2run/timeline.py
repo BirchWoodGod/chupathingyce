@@ -19,7 +19,7 @@ import sys
 
 LINE = re.compile(r'h2run (-?\d+) (\d+) (\S+) (.*)$')
 CALL_THREAD = re.compile(r' \[([^\]]*)\]$')
-ERRORS = re.compile(r'assert|halt_and_catch|EXCEPTION|Segmentation|SIGSEGV|crash|stack overflow|corrupted stack|'
+ERRORS = re.compile(r'assert|halt_and_catch|EXCEPTION|Segmentation|SIGSEGV|crashed|stack overflow|corrupted stack|skip loop|'
                     r'bad script index|syntax error|i couldn\'t', re.I)
 MISSING = re.compile(r'no loaded |: no objects\\|not in this map|: no such |cannot be read|not found [1-9]|'
                      r'of kinds? with no stand-in left out|of objects not there [1-9]|no stand-in for|has no ', re.I)
@@ -99,6 +99,8 @@ def main():
                 tick = t
             wall = ms / 1000.0
             events.append((tick, wall, kind, text))
+            if kind == 'harness' and ('skip loop' in text or text.startswith('end: stuck')):
+                errors.append(f"[{clock(tick)}] harness: {text}")
             continue
         if line.startswith('exit '):
             exit_code = line[5:].strip()

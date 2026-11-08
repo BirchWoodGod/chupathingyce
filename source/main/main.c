@@ -9113,6 +9113,21 @@ static void main_test_autoplay(
 			/* (housekeeping threads - 06a's music and breadcrumbs took every
 			step, the mission's tv_hall_a none - after even that) */
 			(strstr(script, "music") || strstr(script, "breadcrumb") || strstr(script, "flavor") ? 300 : 0);
+#ifndef HALO_RELEASE
+		/* (the campaign auto-run harness: of the volumes waited for alike, the
+		nearest first - the next area, not one across the level - a point a
+		10 m) */
+		if (main_h2run_mode && local_player_get_player_index(0) != NONE &&
+			player_get(local_player_get_player_index(0))->unit_index != NONE)
+		{
+			struct scenario_trigger_volume *v = TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes, volumes[k],
+				struct scenario_trigger_volume);
+			real_point3d here;
+
+			object_get_origin(player_get(local_player_get_player_index(0))->unit_index, &here);
+			score += (long)(sqrtf(distance_squared3d(&here, &v->position)) / 10.0f);
+		}
+#endif
 		/* (one outside the loaded BSP last: going there switches BSPs, often
 		back to an earlier encounter's) */
 		{
@@ -9406,10 +9421,33 @@ static void main_test_h2run_update(
 		cinematic_since = now;
 		h2_run_log("cine", "%s", in_cinematic ? "cinematic began" : "cinematic ended");
 	}
+	/* (only with a skip point set - skipped without one, the game goes back
+	to the last checkpoint and plays to the cinematic again: 03b's end - and
+	not again once a skip went back to the same tick three times) */
 	if (in_cinematic && main_h2run_mode == 1 && now - cinematic_since >= 30 && (now - cinematic_since) % 60 == 30)
 	{
-		h2_run_log("harness", "skip the cinematic");
-		main_skip_cinematic();
+		extern boolean h2_run_skippable;
+		static long skipped_from = NONE;
+		static int skips;
+
+		if (!h2_run_skippable)
+		{
+			if ((now - cinematic_since) % 1800 == 30)
+				h2_run_log("harness", "cinematic: no skip point set (not skippable): watched");
+		}
+		else if (skipped_from == cinematic_since && skips >= 3)
+		{
+			if (skips++ == 3)
+				h2_run_log("harness", "cinematic: skip loop (3 skips went back to tick %ld): watched", cinematic_since);
+		}
+		else
+		{
+			if (skipped_from != cinematic_since)
+				skipped_from = cinematic_since, skips = 0;
+			skips++;
+			h2_run_log("harness", "skip the cinematic");
+			main_skip_cinematic();
+		}
 	}
 	/* (a tutorial's waits on the player's input - look up, look down, press
 	this: training_look, 01a, 04a - pretended every 2 s while waited on) */
@@ -9474,35 +9512,73 @@ static void main_test_h2run_update(
 	}
 	else if (!in_cinematic && now - last_fight == 1)
 		player_control_aim_test_command("pad 0 0 0 0 1 55 fight");
-	/* (the next step: fast, every 7.5 s in turn the enemies of the squads a
-	sleeping script waits to be few killed - its next wave comes - and
-	@autoplay's move; real, @autoplay's move after 45 s with no beat) */
+	/* (the next step. fast, every 7.5 s: the player's enemies within 40 m
+	killed (the fight here played out at once); else the enemies of the
+	squads a sleeping script waits to be few (its next wave comes); else,
+	with no beat for 20 s - or 2 minutes of that fighting with none -
+	@autoplay's move to what the scripts wait for next. real: @autoplay's
+	move only after 45 s with no beat) */
 	if (!in_cinematic && now - level_start >= 600 && now - last_step >= (main_h2run_mode == 1 ? 225 : 450) &&
 		(main_h2run_mode == 1 || now - last_beat_tick >= 45 * 30))
 	{
-		static boolean kill_turn;
-		short killed = 0;
+		short killed = 0, near = 0;
 
 		last_step = now;
-		kill_turn = !kill_turn;
-		if (main_h2run_mode == 1 && kill_turn && local_player_get_player_index(0) != NONE)
+		if (main_h2run_mode == 1 && local_player_get_player_index(0) != NONE && now - last_beat_tick < 120 * 30)
 		{
-			long hs_runtime_waited_ai(long *ai, char const **scripts, long maximum);
-			short h2_ai_harness_kill_enemies(long ai_index, short player_team);
-			long ai[32];
-			char const *scripts[32];
-			long n, waited = hs_runtime_waited_ai(ai, scripts, 32);
-			short team = (short)player_get(local_player_get_player_index(0))->team_index;
+			struct player_datum *player = player_get(local_player_get_player_index(0));
+			short team = (short)player->team_index;
 
-			for (n = 0; n < waited; n++)
+			if (player->unit_index != NONE)
 			{
-				if (!scripts[n] || (!strstr(scripts[n], "music") && !strstr(scripts[n], "breadcrumb")))
-					killed += h2_ai_harness_kill_enemies(ai[n], team);
+				struct object_iterator iterator;
+				struct object_datum *object;
+				real_point3d here;
+
+				object_get_origin(player->unit_index, &here);
+				object_iterator_new(&iterator, _object_mask_biped, 0);
+				while ((object = object_iterator_next(&iterator)) != NULL)
+				{
+					if (iterator.index != player->unit_index && !TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
+						game_team_is_enemy(team, object->object.owner_team_index) &&
+						distance_squared3d(&object->object.position, &here) < 40.0f * 40.0f)
+					{
+						/* (one killed before that did not die - a scripted
+						cannot-die actor - is left alone: the step goes on) */
+						static long tried[64];
+						static int tried_next;
+						int t;
+
+						for (t = 0; t < 64 && tried[t] != iterator.index; t++)
+							;
+						if (t < 64)
+							continue;
+						tried[tried_next++ % 64] = iterator.index;
+						unit_kill(iterator.index);
+						near++;
+					}
+				}
 			}
-			if (killed)
-				h2_run_log("harness", "wave: %d enemies killed (%ld ai values waited on by sleeping scripts)", (int)killed, waited);
+			if (near)
+				h2_run_log("harness", "fight: %d enemies within 40 m killed", (int)near);
+			else
+			{
+				long hs_runtime_waited_ai(long *ai, char const **scripts, long maximum);
+				short h2_ai_harness_kill_enemies(long ai_index, short player_team);
+				long ai[32];
+				char const *scripts[32];
+				long n, waited = hs_runtime_waited_ai(ai, scripts, 32);
+
+				for (n = 0; n < waited; n++)
+				{
+					if (!scripts[n] || (!strstr(scripts[n], "music") && !strstr(scripts[n], "breadcrumb")))
+						killed += h2_ai_harness_kill_enemies(ai[n], team);
+				}
+				if (killed)
+					h2_run_log("harness", "wave: %d enemies killed (%ld ai values waited on by sleeping scripts)", (int)killed, waited);
+			}
 		}
-		if (!killed)
+		if (!killed && !near && (main_h2run_mode != 1 || now - last_beat_tick >= 600))
 		{
 			h2_run_log("harness", "%s", main_h2run_mode == 1 ? "step" : "assist: no beat for 45 s");
 			main_test_autoplay();
