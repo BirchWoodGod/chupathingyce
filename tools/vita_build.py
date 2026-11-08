@@ -267,6 +267,8 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
         command=("$vita_sdk_bin/arm-vita-eabi-gcc -Wl,-q,--defsym=__sce_headroom=0x1000 "
                  "-Wl,--no-enum-size-warning -Wl,--no-wchar-size-warning -Wl,--gc-sections "
                  "-Wl,--wrap=sceKernelAllocMemBlock,--wrap=sceKernelFreeMemBlock "
+                 # (port/vita/host/vita_getenv.c: getenv's answers kept)
+                 "-Wl,--wrap=getenv,--wrap=setenv,--wrap=unsetenv,--wrap=putenv "
                  "-o $out @$out.rsp $libs"),
         description="VITA LINK $out",
         rspfile="$out.rsp",
