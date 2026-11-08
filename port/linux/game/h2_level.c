@@ -10610,6 +10610,9 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 			incident_directions = h2_lighting_incident_directions();
 			for (n = 0; n < s->vertex_count; n++)
 			{
+				unsigned long vertex_made_words[COMPRESSED_VERTEX_SIZE / 4], lightmap_vertex_made_words[2];
+				unsigned char *vertex_made = (unsigned char *)vertex_made_words;
+				unsigned char *lightmap_vertex_made = (unsigned char *)lightmap_vertex_made_words;
 				unsigned char *o;
 				unsigned char *lo;
 				float position[3];
@@ -10619,8 +10622,11 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 
 				if (remap[n] < 0)
 					continue;
-				o = out + remap[n] * COMPRESSED_VERTEX_SIZE;
-				lo = lightmap_out + remap[n] * COMPRESSED_LIGHTMAP_VERTEX_SIZE;
+				/* (the vertex made here and copied whole: its buffers are video
+				memory at a world's read - written a byte at a time there, the
+				Vita's fill took 2.8 s at the load and 6.7 s in play) */
+				o = vertex_made;
+				lo = lightmap_vertex_made;
 				for (k = 0; k < 3; k++)
 				{
 					position[k] = s->positions[3 * n + k];
@@ -10732,6 +10738,9 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 				}
 				write16(lo + 4, (long)(lu * 32767.0f + 0.5f));
 				write16(lo + 6, (long)(lv * 32767.0f + 0.5f));
+				memcpy(out + remap[n] * COMPRESSED_VERTEX_SIZE, vertex_made, COMPRESSED_VERTEX_SIZE);
+				memcpy(lightmap_out + remap[n] * COMPRESSED_LIGHTMAP_VERTEX_SIZE, lightmap_vertex_made,
+					COMPRESSED_LIGHTMAP_VERTEX_SIZE);
 			}
 			/* the triangles: Halo 2's counter-clockwise, this engine's clockwise */
 			for (t = 0; t < count; t += 3)
