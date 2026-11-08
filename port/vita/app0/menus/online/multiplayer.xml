@@ -693,6 +693,7 @@ and the map's picture and description in a card at the right. The art is this fo
 	forge lobby; port firefight lobby init, port command lobby init: its mode, NETWORK LOCAL, Command's
 	Blood Gulch); no Forge needed to play them) -->
 	<widget name="online/firefight/firefight_row" type="text" width="344" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="2" string_list="h3/forge_text" string_index="13">
+		<on event="a start" run="port forge firefight prepare" open="h3/command/prepare/screen" />
 		<on event="a start" run="port forge start firefight" />
 	</widget>
 	<widget name="online/command/objective_row" type="text" width="344" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="2">
