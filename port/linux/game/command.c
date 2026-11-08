@@ -95,6 +95,7 @@ Each logs what it did ("command: ...").
 #include "ai/actor_definitions.h"
 #include "ai/actors.h"
 #include "ai/props.h"
+#include "ai/path.h"
 #include "cache/cache_files.h"
 #include "camera/observer.h"
 #include "game/game.h"
@@ -299,6 +300,17 @@ leash is walked back */
 #define COMMAND_HOLD_LEASH 6.f
 /* a Spartan on a flag run goes on until this near the flag, or his stand */
 #define COMMAND_FLAG_RUN_ARRIVED 0.3f
+/* a place about an order's point (a member's on its ring, a squad's of an
+order given to several) is on the point's own ground: no higher or lower
+than this from it (not a base's roof over its floor, nor a rock's top), and
+nothing of the level between them a unit's knee high; else drawn in toward
+the point */
+#define COMMAND_PLACE_RISE 1.6f
+#define COMMAND_PLACE_LINE_HEIGHT 0.5f
+/* (a squad's own point of an order given to several) how much lower than
+the order's point it may be: a small hill's foot about it, not all of them
+crowding its top */
+#define COMMAND_PLACE_DROP 6.f
 
 /* (actors.c's actor_default_state_alert and _none, as forge.c names them) */
 #define COMMAND_ACTOR_DEFAULT_STATE_NONE 0
@@ -548,6 +560,11 @@ static struct
 	long next_think_time;
 	short next_squad_kind;
 } command_ai[NUMBER_OF_COMMAND_SIDES];
+#ifndef HALO_RELEASE
+/* (tests: "aiside", HALO_TEST_COMMAND_NO_AI) a side's AI commander kept from
+buying and ordering */
+static boolean command_ai_test_off[NUMBER_OF_COMMAND_SIDES];
+#endif
 
 /* each side's Spartan (the AI commander's and a human side's alike: made
 at its base's rally point once bought, AI while no one is in it, respawned
@@ -916,6 +933,70 @@ static void command_member_place(
 
 static boolean command_ground(real_point3d const *point, real_point3d *ground, long *surface_index);
 
+/* the ground at a place about an order's point (center, on its ground,
+surface its surface or NONE): the place's own on the point's level, else
+the place drawn in halfway, a quarter, else the point itself. The ground
+under a place is looked for from just over the point's height, not from
+over everything (a base's floor, not its roof; the canyon's floor beside a
+rock, not the rock's top), and the place taken only on the point's level
+(no higher than COMMAND_PLACE_RISE over it, no lower than drop under it)
+with nothing of the level between them (a base's wall, a rock): a unit sent
+there walks the point's ground, not a long way round up a hill - or
+nowhere */
+static void command_place_ground(
+	real_point3d const *center,
+	long center_surface_index,
+	real_point3d const *place,
+	real drop,
+	real_point3d *ground,
+	long *surface_index)
+{
+	short attempt;
+
+	for (attempt = 0; attempt < 3; attempt++)
+	{
+		static real const share[3] = { 1.f, 0.5f, 0.25f };
+		real_point3d at = *center;
+		real_point3d start;
+		real_vector3d vector = { 0.f, 0.f, 0.f };
+		struct collision_result collision;
+
+		at.x += (place->x - center->x) * share[attempt];
+		at.y += (place->y - center->y) * share[attempt];
+		start = at;
+		start.z = center->z + COMMAND_PLACE_RISE;
+		vector.k = -COMMAND_PLACE_RISE - drop;
+		if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+				&start, &vector, NONE, &collision))
+		{
+			continue;
+		}
+		at = collision.point;
+		/* (nothing of the level between the point and it, knee high - over
+		a lower place, level from the point: over a hill's shoulder down to
+		its foot, still into a wall) */
+		{
+			real_point3d from = *center;
+			struct collision_result between;
+
+			from.z += COMMAND_PLACE_LINE_HEIGHT;
+			vector.i = at.x - center->x;
+			vector.j = at.y - center->y;
+			vector.k = MAX(at.z - center->z, 0.f);
+			if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+					FLAG(_collision_test_back_facing_surfaces_bit), &from, &vector, NONE, &between))
+			{
+				continue;
+			}
+		}
+		*ground = at;
+		*surface_index = collision.surface_index;
+		return;
+	}
+	*ground = *center;
+	*surface_index = center_surface_index;
+}
+
 /* every member's place for the squad's point, each on the ground under it */
 static void command_squad_places(
 	struct command_squad *squad)
@@ -925,12 +1006,12 @@ static void command_squad_places(
 	for (member = 0; member < COMMAND_SQUAD_SIZE; member++)
 	{
 		real_point3d place;
-		real_point3d ground;
 
 		command_member_place(squad, member, &place);
-		squad->place_surfaces[member] = NONE;
-		if (command_ground(&place, &ground, &squad->place_surfaces[member]))
-			place = ground;
+		if (member == 0)
+			squad->place_surfaces[member] = squad->surface_index;
+		else
+			command_place_ground(&squad->point, squad->surface_index, &place, COMMAND_PLACE_RISE, &place, &squad->place_surfaces[member]);
 		squad->places[member] = place;
 	}
 }
@@ -995,12 +1076,15 @@ static boolean command_ground(
 	short attempt;
 
 	/* (near the point first - under an overhang the ground, not the rock
-	above -, then from high over it) */
-	for (attempt = 0; attempt < 2; attempt++)
+	above; in a base its floor, not its roof a little over the point -,
+	then from higher, then from high over it) */
+	for (attempt = 0; attempt < 3; attempt++)
 	{
+		static real const above[3] = { 0.5f, 3.f, 60.f };
+
 		start = *point;
-		start.z += attempt ? 60.f : 3.f;
-		down.k = attempt ? -200.f : -12.f;
+		start.z += above[attempt];
+		down.k = attempt == 2 ? -200.f : -12.f;
 		if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
 				&start, &down, NONE, &collision))
 		{
@@ -1620,6 +1704,63 @@ point is at the enemy flag (an order there is a flag run) */
 static boolean command_flag_goal(struct command_squad const *squad, real_point3d *goal);
 static boolean command_flag_at(short side, real_point3d const *point);
 
+/* (the log) how far each member has walked since its squad's order, the
+most of them said on arriving: a way round is seen against the straight
+distance the order's line gives */
+static struct
+{
+	long order_time;
+	real walked[COMMAND_SQUAD_SIZE];
+	real_point3d last[COMMAND_SQUAD_SIZE];
+	/* (a member that stopped) where, since when */
+	real_point3d still[COMMAND_SQUAD_SIZE];
+	long still_since[COMMAND_SQUAD_SIZE];
+} command_squad_walks[COMMAND_MAXIMUM_SQUADS];
+/* a member this near its place, standing (within a step) for this long,
+has gone as near as it can */
+#define COMMAND_STALLED_NEAR 14.f
+#define COMMAND_STALLED_SECONDS 6
+#define COMMAND_STALLED_STEP 0.75f
+
+static real command_squad_walked(
+	short squad_index)
+{
+	struct command_squad const *squad = &command_globals.squads[squad_index];
+	short index;
+	real most = 0.f;
+
+	if (command_squad_walks[squad_index].order_time != squad->order_time)
+	{
+		command_squad_walks[squad_index].order_time = squad->order_time;
+		csmemset(command_squad_walks[squad_index].walked, 0, sizeof(command_squad_walks[squad_index].walked));
+		for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+		{
+			if (command_living_unit(squad->units[index]))
+				object_get_origin(squad->units[index], &command_squad_walks[squad_index].last[index]);
+			command_squad_walks[squad_index].still[index] = command_squad_walks[squad_index].last[index];
+			command_squad_walks[squad_index].still_since[index] = game_time_get();
+		}
+		return 0.f;
+	}
+	for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+	{
+		real_point3d origin;
+
+		if (!command_living_unit(squad->units[index]))
+			continue;
+		object_get_origin(squad->units[index], &origin);
+		command_squad_walks[squad_index].walked[index] += command_distance2d(&origin, &command_squad_walks[squad_index].last[index]);
+		command_squad_walks[squad_index].last[index] = origin;
+		most = MAX(most, command_squad_walks[squad_index].walked[index]);
+		if (command_distance2d(&origin, &command_squad_walks[squad_index].still[index]) > COMMAND_STALLED_STEP)
+		{
+			command_squad_walks[squad_index].still[index] = origin;
+			command_squad_walks[squad_index].still_since[index] = game_time_get();
+		}
+	}
+	return most;
+}
+
 static void command_squads_update(
 	void)
 {
@@ -1631,6 +1772,7 @@ static void command_squads_update(
 		short index;
 		boolean all_there = TRUE;
 		short living = 0;
+		real walked;
 
 		if (!squad->used)
 			continue;
@@ -1679,6 +1821,7 @@ static void command_squads_update(
 		}
 		if (squad->order != _command_order_move && squad->order != _command_order_advance)
 			continue;
+		walked = command_squad_walked(squad_index);
 		for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
 		{
 			struct unit_datum *unit = command_living_unit(squad->units[index]);
@@ -1691,15 +1834,32 @@ static void command_squads_update(
 			object_get_origin(squad->units[index], &origin);
 			place = squad->places[index];
 			if (command_distance2d(&origin, &place) > COMMAND_ARRIVED)
-				all_there = FALSE;
+			{
+				/* (as near as its way goes: its actor's path ended there,
+				a little short of a place on a slope or a rock's foot) */
+				struct actor_datum const *actor = unit->unit.actor_index != NONE ? actor_get(unit->unit.actor_index) : NULL;
+
+				if (!actor || !actor->control.path.at_destination || actor->control.moving ||
+					command_distance2d(&origin, &place) > COMMAND_ARRIVED * 2.f)
+				{
+					/* (or as near as any way goes: near, and standing still
+					for a while with no way on - a hill's top the AI's
+					paths do not reach, a crowd on it) */
+					if (command_distance2d(&origin, &place) > COMMAND_STALLED_NEAR ||
+						game_time_get() - command_squad_walks[squad_index].still_since[index] < COMMAND_STALLED_SECONDS * TICKS_PER_SECOND)
+					{
+						all_there = FALSE;
+					}
+				}
+			}
 		}
 		if (living && all_there)
 		{
 			squad->order = _command_order_hold;
 			squad->arrived = TRUE;
-			platform_log("command: squad %d arrived at %.2f %.2f %.2f after %.1f s: holding", squad->number,
+			platform_log("command: squad %d arrived at %.2f %.2f %.2f after %.1f s, walked %.1f wu: holding", squad->number,
 				squad->point.x, squad->point.y, squad->point.z,
-				(real)(game_time_get() - squad->order_time) / (real)TICKS_PER_SECOND);
+				(real)(game_time_get() - squad->order_time) / (real)TICKS_PER_SECOND, walked);
 		}
 	}
 }
@@ -2751,7 +2911,8 @@ static void command_order_point(
 	real_point3d *squad_point,
 	long *surface_index)
 {
-	real_point3d ground;
+	real_point3d center = *point;
+	long center_surface_index = *surface_index;
 
 	*squad_point = *point;
 	if (order_index > 0)
@@ -2762,8 +2923,10 @@ static void command_order_point(
 		squad_point->x += ring * (real)cos(angle);
 		squad_point->y += ring * (real)sin(angle);
 	}
-	if (command_ground(squad_point, &ground, surface_index))
-		*squad_point = ground;
+	/* (on the order's point's ground, as a member's place) */
+	if (center_surface_index == NONE)
+		command_ground(point, &center, &center_surface_index);
+	command_place_ground(&center, center_surface_index, squad_point, COMMAND_PLACE_DROP, squad_point, surface_index);
 }
 
 /* (the host) a side's squads (a bit each) ordered at a point: an enemy
@@ -3347,6 +3510,19 @@ the line through the screen's middle) */
 					actor->control.path.at_destination, actor->control.path.path.valid, actor->control.moving,
 					actor->output.movement_type, actor->output.throttle.i, actor->output.throttle.j, actor->meta.dormant,
 					unit->object.owner_team_index, (long)unit->unit.player_index);
+				/* (its fight: its target's prop, how well it sees it, its
+				combat status, its firing, its body) */
+				{
+					long prop_index = actor->target.target_prop_index;
+					struct prop_datum const *prop = prop_index != NONE ? prop_get(prop_index) : NULL;
+
+					platform_log("command: where:   unit %d fight: target prop %lx (unit %lx) visibility %d line of sight %d,"
+						" combat status %d, firing at %d visible %d, body %.2f shield %.2f", index + 1,
+						(unsigned long)prop_index, prop ? (unsigned long)prop->unit_index : 0xffffffffUL,
+						prop ? prop->visibility : -1, prop ? prop->line_of_sight : -1, actor->state.combat_status,
+						actor->control.current_fire_target_type, actor->control.current_fire_target_visible,
+						unit->object.body_vitality, unit->object.shield_vitality);
+				}
 			}
 			else
 			{
@@ -7229,6 +7405,10 @@ static void command_ai_begin(
 	humans, command_humans_update) */
 	command_ai[_command_side_red].plays = command_network();
 	command_ai[_command_side_blue].plays = TRUE;
+#ifndef HALO_RELEASE
+	/* (tests: HALO_TEST_COMMAND_NO_AI=1, no AI commander on either side) */
+	command_ai_test_off[0] = command_ai_test_off[1] = getenv("HALO_TEST_COMMAND_NO_AI") != NULL;
+#endif
 }
 
 static void command_ai_update(
@@ -7241,6 +7421,10 @@ static void command_ai_update(
 		command_side_spartan_update(side);
 		if (!command_ai[side].plays)
 			continue;
+#ifndef HALO_RELEASE
+		if (command_ai_test_off[side])
+			continue;
+#endif
 		if (game_time_get() < command_ai[side].next_think_time)
 			continue;
 		command_ai[side].next_think_time = game_time_get() + command_ai_levels[command_ai_level].think_seconds * TICKS_PER_SECOND;
@@ -7249,11 +7433,15 @@ static void command_ai_update(
 	}
 }
 
+static void command_routes_build_step(void);
+static void command_routes_reset(void);
+
 static void command_game_update(
 	void)
 {
 	if (!command_globals.game_running)
 		return;
+	command_routes_build_step();
 	command_objectives_update();
 	if (command_objectives.over)
 		return;
@@ -7424,6 +7612,7 @@ void command_map_loaded(
 				command_globals.shades[side][shade] = NONE;
 	}
 	command_bounds_build();
+	command_routes_reset();
 	csmemset(command_flights, 0, sizeof(command_flights));
 	csmemset(command_paths, 0, sizeof(command_paths));
 #ifndef HALO_RELEASE
@@ -8129,6 +8318,61 @@ Legendary's), and the AI commander's level */
 		}
 		return FALSE;
 	}
+#ifndef HALO_RELEASE
+	/* (tests) "aiside red|blue on|off": that side's AI commander playing or
+	not; "order <n> x y z": squad n (either side's) moved there, as its
+	commander orders it */
+	if (!strcmp(word, "aiside"))
+	{
+		char side_word[16] = "", state[8] = "";
+		short side;
+
+		if (sscanf(text, "%15s %7s", side_word, state) != 2)
+			return FALSE;
+		side = !strcmp(side_word, "blue") ? _command_side_blue : _command_side_red;
+		command_ai_test_off[side] = strcmp(state, "on") != 0;
+		command_ai[side].next_think_time = game_time_get();
+		platform_log("command: AI commander of %s %s (test)", command_side_names[side], command_ai_test_off[side] ? "off" : "on");
+		return TRUE;
+	}
+	if (!strcmp(word, "order"))
+	{
+		char numbers[64] = "";
+		char *next = NULL;
+		char *part;
+		real_point3d point;
+		real_point3d ground;
+		long surface_index = NONE;
+		unsigned long mask = 0;
+		short side = NONE;
+
+		/* ("order 5,6,7 x y z": those squads together, as a box's) */
+		if (sscanf(text, "%63s %f %f %f", numbers, &point.x, &point.y, &point.z) != 4)
+			return FALSE;
+		for (part = strtok_r(numbers, ",", &next); part; part = strtok_r(NULL, ",", &next))
+		{
+			short squad_index;
+
+			for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+			{
+				struct command_squad *squad = &command_globals.squads[squad_index];
+
+				if (squad->used && squad->number == atoi(part))
+				{
+					squad->ai_goal = NONE;
+					side = squad->side;
+					mask |= 1UL << squad_index;
+				}
+			}
+		}
+		if (!mask)
+			return FALSE;
+		ground = point;
+		command_ground(&point, &ground, &surface_index);
+		command_order_squads(side, mask, &ground, surface_index, NONE);
+		return TRUE;
+	}
+#endif
 	if (!strcmp(word, "where"))
 	{
 		short index;
@@ -8897,6 +9141,322 @@ static real command_attack_range(
 	return PIN(range, 5.f, 25.f) * 0.8f;
 }
 
+/* ---- the route map (the host's): the AI's own path searches give up
+past a few dozen world units (path.c's PATH_NODE_LIST_SIZE nodes), and a
+Command order crosses a whole multiplayer map. So the map's ground is laid
+out at the game's start as a grid of points (COMMAND_ROUTE_SPACING apart,
+each on the ground at its top), two neighbours joined where the AI's path
+search finds a way from one to the other within a short bound (their
+ground walked, a hill gone round, a cliff not climbed) - a few each frame
+on the main thread, between ticks. A member with no way found to its place
+is sent through it: the way's length to the order's point from each point
+of the grid (from those about the point, on its level), and the member
+steps to the grid point near it that its own search reaches with the
+shortest way left; there, it searches again - the last part is short */
+
+#define COMMAND_ROUTE_SPACING 10.f
+#define COMMAND_ROUTE_COLUMNS 32
+#define COMMAND_ROUTE_ROWS 32
+#define COMMAND_ROUTE_NODES (COMMAND_ROUTE_COLUMNS * COMMAND_ROUTE_ROWS)
+#define COMMAND_ROUTE_DIRECTIONS 8
+/* (a soldier's own: an Elite's, wider than a marine's) */
+#define COMMAND_ROUTE_RADIUS 0.4f
+/* how far a link's search may go about the two (a way round a rock, not
+the map's) */
+#define COMMAND_ROUTE_SEARCH_BOUND (COMMAND_ROUTE_SPACING * 2.5f)
+/* the time a frame's links get (microseconds) */
+#define COMMAND_ROUTE_BUILD_MICROSECONDS 2500
+/* the grid points about the order's point (within this, on its level) the
+way's lengths start from, and the grid points about a member it may step to */
+#define COMMAND_ROUTE_GOAL_REACH (COMMAND_ROUTE_SPACING * 1.6f)
+#define COMMAND_ROUTE_LEVEL 1.5f
+#define COMMAND_ROUTE_STEP_REACH (COMMAND_ROUTE_SPACING * 2.3f)
+#define COMMAND_ROUTE_FAR 1e9f
+
+static short const command_route_steps[COMMAND_ROUTE_DIRECTIONS][2] =
+{
+	{ 1, 0 }, { 1, 1 }, { 0, 1 }, { -1, 1 }, { -1, 0 }, { -1, -1 }, { 0, -1 }, { 1, -1 },
+};
+
+static struct
+{
+	/* the grid laid out, its links searched up to next_link */
+	boolean laid_out;
+	boolean built;
+	long next_link;
+	short columns, rows;
+	real x0, y0;
+	short points, links;
+	boolean valid[COMMAND_ROUTE_NODES];
+	real_point3d point[COMMAND_ROUTE_NODES];
+	long surface[COMMAND_ROUTE_NODES];
+	/* a bit a direction: a way from this point to that neighbour */
+	unsigned char link[COMMAND_ROUTE_NODES];
+} command_routes;
+
+/* each squad's ways' lengths to its order's point, for the order (its time)
+they were reckoned for (the tick's: command_actor_orders) */
+static struct
+{
+	long order_time;
+	real_point3d point;
+	real left[COMMAND_ROUTE_NODES];
+} command_route_ways[COMMAND_MAXIMUM_SQUADS];
+
+static void command_routes_reset(
+	void)
+{
+	csmemset(&command_routes, 0, sizeof(command_routes));
+	{
+		short index;
+
+		for (index = 0; index < COMMAND_MAXIMUM_SQUADS; index++)
+			command_route_ways[index].order_time = NONE;
+	}
+}
+
+static void command_routes_lay_out(
+	void)
+{
+	real const *b = command_globals.bounds;
+	short column, row;
+
+	command_routes.laid_out = TRUE;
+	if (!command_globals.bounds_valid)
+		return;
+	command_routes.columns = (short)PIN((long)((b[1] - b[0]) / COMMAND_ROUTE_SPACING) + 1, 1, COMMAND_ROUTE_COLUMNS);
+	command_routes.rows = (short)PIN((long)((b[3] - b[2]) / COMMAND_ROUTE_SPACING) + 1, 1, COMMAND_ROUTE_ROWS);
+	command_routes.x0 = (b[0] + b[1]) / 2.f - (real)(command_routes.columns - 1) * COMMAND_ROUTE_SPACING / 2.f;
+	command_routes.y0 = (b[2] + b[3]) / 2.f - (real)(command_routes.rows - 1) * COMMAND_ROUTE_SPACING / 2.f;
+	for (row = 0; row < command_routes.rows; row++)
+	{
+		for (column = 0; column < command_routes.columns; column++)
+		{
+			short node = (short)(row * COMMAND_ROUTE_COLUMNS + column);
+			real_point3d at;
+			struct collision_result collision;
+			real_vector3d down = { 0.f, 0.f, -400.f };
+
+			at.x = command_routes.x0 + (real)column * COMMAND_ROUTE_SPACING;
+			at.y = command_routes.y0 + (real)row * COMMAND_ROUTE_SPACING;
+			at.z = 200.f;
+			if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+					&at, &down, NONE, &collision) &&
+				collision.surface_index != NONE)
+			{
+				command_routes.valid[node] = TRUE;
+				command_routes.point[node] = collision.point;
+				command_routes.surface[node] = collision.surface_index;
+				command_routes.points++;
+			}
+		}
+	}
+}
+
+/* whether the AI's path search finds a way from one grid point to another,
+not far round */
+static boolean command_route_search(
+	short from,
+	short to)
+{
+	static struct path_state state;
+	struct path_input input;
+
+	path_input_new(&input, COMMAND_ROUTE_RADIUS, FALSE, NONE);
+	path_input_set_start(&input, &command_routes.point[from], command_routes.surface[from]);
+	path_input_set_search_bounds(&input, COMMAND_ROUTE_SEARCH_BOUND);
+	path_state_new(&input, &state, NULL);
+	path_state_destination(&state, &command_routes.point[to], command_routes.surface[to], 0.f);
+	/* (the search alone: its path's steps, and the way about the objects in
+	it, are a unit's - path_state_build_path wants one) */
+	return path_state_find(&state);
+}
+
+/* (the main thread, a Command game's host, each frame: command_game_update)
+the route map's next links, for a little time */
+static void command_routes_build_step(
+	void)
+{
+	unsigned long long started;
+
+	if (command_routes.built || command_client())
+		return;
+	if (!command_routes.laid_out)
+	{
+		command_routes_lay_out();
+		return;
+	}
+	started = vita_host_time_us();
+	while (command_routes.next_link < (long)COMMAND_ROUTE_NODES * COMMAND_ROUTE_DIRECTIONS)
+	{
+		short node = (short)(command_routes.next_link / COMMAND_ROUTE_DIRECTIONS);
+		short direction = (short)(command_routes.next_link % COMMAND_ROUTE_DIRECTIONS);
+		short column = (short)(node % COMMAND_ROUTE_COLUMNS) + command_route_steps[direction][0];
+		short row = (short)(node / COMMAND_ROUTE_COLUMNS) + command_route_steps[direction][1];
+
+		command_routes.next_link++;
+		if (!command_routes.valid[node] || column < 0 || row < 0 || column >= command_routes.columns ||
+			row >= command_routes.rows || !command_routes.valid[row * COMMAND_ROUTE_COLUMNS + column])
+		{
+			continue;
+		}
+		if (command_route_search(node, (short)(row * COMMAND_ROUTE_COLUMNS + column)))
+		{
+			command_routes.link[node] |= (unsigned char)(1 << direction);
+			command_routes.links++;
+		}
+		if (vita_host_time_us() - started > COMMAND_ROUTE_BUILD_MICROSECONDS)
+			return;
+	}
+	command_routes.built = TRUE;
+	platform_log("command: route map: %d grid points (%d by %d, %.0f wu apart), %d links, built by tick %ld",
+		command_routes.points, command_routes.columns, command_routes.rows, COMMAND_ROUTE_SPACING, command_routes.links,
+		(long)game_time_get());
+}
+
+/* (the tick) a squad's ways' lengths to its order's point from each grid
+point (the links walked backward from the grid points about the point, on
+its level), reckoned once an order; FALSE if none reaches it */
+static boolean command_route_ways_reckon(
+	short squad_index,
+	real_point3d const *goal)
+{
+	real *left = command_route_ways[squad_index].left;
+	static boolean done[COMMAND_ROUTE_NODES];
+	short node;
+	boolean any = FALSE;
+
+	if (command_route_ways[squad_index].order_time == command_globals.squads[squad_index].order_time &&
+		distance3d(&command_route_ways[squad_index].point, goal) < 0.5f)
+	{
+		return TRUE;
+	}
+	command_route_ways[squad_index].order_time = command_globals.squads[squad_index].order_time;
+	command_route_ways[squad_index].point = *goal;
+	for (node = 0; node < COMMAND_ROUTE_NODES; node++)
+	{
+		left[node] = COMMAND_ROUTE_FAR;
+		done[node] = FALSE;
+		if (command_routes.valid[node] && command_distance2d(&command_routes.point[node], goal) < COMMAND_ROUTE_GOAL_REACH &&
+			fabs(command_routes.point[node].z - goal->z) < COMMAND_ROUTE_LEVEL)
+		{
+			left[node] = distance3d(&command_routes.point[node], goal);
+			any = TRUE;
+		}
+	}
+	if (!any)
+		return FALSE;
+	/* (the shortest ways: the nearest point not done each time - a few
+	hundred points) */
+	for (;;)
+	{
+		short best = NONE;
+		short direction;
+
+		for (node = 0; node < COMMAND_ROUTE_NODES; node++)
+		{
+			if (!done[node] && left[node] < COMMAND_ROUTE_FAR && (best == NONE || left[node] < left[best]))
+				best = node;
+		}
+		if (best == NONE)
+			break;
+		done[best] = TRUE;
+		/* (each neighbour with a link to this one) */
+		for (direction = 0; direction < COMMAND_ROUTE_DIRECTIONS; direction++)
+		{
+			short column = (short)(best % COMMAND_ROUTE_COLUMNS) + command_route_steps[direction][0];
+			short row = (short)(best / COMMAND_ROUTE_COLUMNS) + command_route_steps[direction][1];
+			short other;
+			short back = (short)((direction + COMMAND_ROUTE_DIRECTIONS / 2) % COMMAND_ROUTE_DIRECTIONS);
+			real length;
+
+			if (column < 0 || row < 0 || column >= command_routes.columns || row >= command_routes.rows)
+				continue;
+			other = (short)(row * COMMAND_ROUTE_COLUMNS + column);
+			if (done[other] || !(command_routes.link[other] & (1 << back)))
+				continue;
+			length = left[best] + distance3d(&command_routes.point[best], &command_routes.point[other]);
+			if (length < left[other])
+				left[other] = length;
+		}
+	}
+	return TRUE;
+}
+
+/* (the tick) a member with no way found to goal: a step through the route
+map - the grid point about it its own search reaches with the shortest way
+left (and shorter than from where it stands). TRUE if it is on its way */
+static boolean command_route_step(
+	long actor_index,
+	short squad_index,
+	real_point3d const *origin,
+	real_point3d const *goal)
+{
+	real *left = command_route_ways[squad_index].left;
+	short tried[3];
+	short tries;
+	real here = COMMAND_ROUTE_FAR;
+	short node;
+
+	if (!command_routes.built || !command_route_ways_reckon(squad_index, goal))
+		return FALSE;
+	/* (the way left from where it stands: its nearest grid point's on its
+	level) */
+	for (node = 0; node < COMMAND_ROUTE_NODES; node++)
+	{
+		if (command_routes.valid[node] && left[node] < COMMAND_ROUTE_FAR &&
+			command_distance2d(&command_routes.point[node], origin) < COMMAND_ROUTE_SPACING &&
+			fabs(command_routes.point[node].z - origin->z) < COMMAND_ROUTE_LEVEL * 2.f)
+		{
+			here = MIN(here, left[node] + distance3d(&command_routes.point[node], origin));
+		}
+	}
+	for (tries = 0; tries < (short)NUMBEROF(tried); tries++)
+	{
+		short best = NONE;
+		real best_score = here;
+
+		for (node = 0; node < COMMAND_ROUTE_NODES; node++)
+		{
+			real reach;
+			real score;
+			short previous;
+
+			if (!command_routes.valid[node] || left[node] >= COMMAND_ROUTE_FAR)
+				continue;
+			reach = distance3d(&command_routes.point[node], origin);
+			if (reach > COMMAND_ROUTE_STEP_REACH || reach < 2.f)
+				continue;
+			for (previous = 0; previous < tries && tried[previous] != node; previous++)
+				;
+			if (previous < tries)
+				continue;
+			score = left[node] + reach;
+			if (best == NONE ? score < best_score + COMMAND_ROUTE_SPACING : score < best_score)
+			{
+				best = node;
+				best_score = score;
+			}
+		}
+		if (best == NONE)
+			return FALSE;
+		tried[tries] = best;
+		if (actor_move_to_point(actor_index, &command_routes.point[best], command_routes.surface[best], NONE))
+		{
+#ifndef HALO_RELEASE
+			/* (tests: HALO_TEST_COMMAND_ROUTE_LOG=1, each step said) */
+			if (getenv("HALO_TEST_COMMAND_ROUTE_LOG"))
+				platform_log("command: route: squad %d actor %lx at %.1f %.1f %.1f (%.1f left) to grid %d at %.1f %.1f %.1f (%.1f left), try %d, tick %ld",
+					command_globals.squads[squad_index].number, (unsigned long)actor_index, origin->x, origin->y, origin->z, here,
+					best, command_routes.point[best].x, command_routes.point[best].y, command_routes.point[best].z, left[best], tries,
+					(long)game_time_get());
+#endif
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 /* (a member with no way to its place nor the order's point) the wait
 before it searches again */
 #define COMMAND_NO_PATH_RETRY_SECONDS 3
@@ -8904,6 +9464,10 @@ before it searches again */
 how long before the whole way is searched again */
 #define COMMAND_NO_PATH_STEP 16.f
 #define COMMAND_NO_PATH_STEP_SECONDS 2
+/* (no way found) the steps tried a tick, and the one tried first next time
+(each squad's members') */
+#define COMMAND_NO_PATH_STEP_TRIES 3
+static short command_step_next[COMMAND_MAXIMUM_SQUADS][COMMAND_SQUAD_SIZE];
 
 void command_actor_orders(
 	long actor_index)
@@ -8991,27 +9555,60 @@ void command_actor_orders(
 	if (!found)
 	{
 		/* (no way found - the long searches give up across a big map -: a
-		step toward it, searched again from there after a while) */
+		step toward it, searched again from there after a while: straight on,
+		else turned a little, then more, either way, nearer - a hill, a rock or
+		a base in the way -, each on the ground at about the unit's own height
+		(not a hill's top over it). A few tried a tick, the next ones next
+		time: a failed search walks the whole graph) */
 		real_point3d goal = (squad->place_unreachable & (1UL << member)) ? squad->point : place;
-		real_point3d step, ground;
-		long step_surface = NONE;
 		real dx = goal.x - origin.x, dy = goal.y - origin.y;
 		real length = (real)sqrt(dx * dx + dy * dy);
+		short squad_index = (short)(squad - command_globals.squads);
+		short *next = &command_step_next[squad_index][member];
+		short tries;
 
 		squad->path_retry_time[member] = game_time_get() + COMMAND_NO_PATH_RETRY_SECONDS * TICKS_PER_SECOND;
+		/* (through the route map first) */
+		if (length > COMMAND_NO_PATH_STEP * 0.5f && command_route_step(actor_index, squad_index, &origin, &goal))
+		{
+			squad->path_retry_time[member] = game_time_get() + COMMAND_NO_PATH_STEP_SECONDS * TICKS_PER_SECOND;
+			if (actor->orders.move.override_movement_type == NONE && actor->state.mode != COMMAND_ACTOR_MODE_COMBAT)
+				actor->orders.move.override_movement_type = _actor_movement_type_combat;
+			return;
+		}
 		if (length > COMMAND_NO_PATH_STEP)
 		{
-			step = origin;
-			step.x += dx / length * COMMAND_NO_PATH_STEP;
-			step.y += dy / length * COMMAND_NO_PATH_STEP;
-			if (command_ground(&step, &ground, &step_surface) &&
-				actor_move_to_point(actor_index, &ground, step_surface, NONE))
+			for (tries = 0; tries < COMMAND_NO_PATH_STEP_TRIES; tries++)
 			{
-				squad->path_retry_time[member] = game_time_get() + COMMAND_NO_PATH_STEP_SECONDS * TICKS_PER_SECOND;
-				if (actor->orders.move.override_movement_type == NONE && actor->state.mode != COMMAND_ACTOR_MODE_COMBAT)
-					actor->orders.move.override_movement_type = _actor_movement_type_combat;
-				return;
+				static real const turns[] = { 0.f, 25.f, -25.f, 50.f, -50.f, 80.f, -80.f };
+				short candidate = (short)(*next % (2 * (short)NUMBEROF(turns)));
+				real turn = turns[candidate % NUMBEROF(turns)] * _pi / 180.f;
+				real step_length = candidate < (short)NUMBEROF(turns) ? COMMAND_NO_PATH_STEP : COMMAND_NO_PATH_STEP * 0.55f;
+				real rise = step_length * 0.5f;
+				real ci = (real)cos(turn), si = (real)sin(turn);
+				real_point3d start = origin;
+				real_vector3d down = { 0.f, 0.f, 0.f };
+				struct collision_result collision;
+
+				start.x += (dx * ci - dy * si) / length * step_length;
+				start.y += (dx * si + dy * ci) / length * step_length;
+				start.z += rise;
+				down.k = -2.f * rise - 1.f;
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+						&start, &down, NONE, &collision) &&
+					actor_move_to_point(actor_index, &collision.point, collision.surface_index, NONE))
+				{
+					squad->path_retry_time[member] = game_time_get() + COMMAND_NO_PATH_STEP_SECONDS * TICKS_PER_SECOND;
+					if (actor->orders.move.override_movement_type == NONE && actor->state.mode != COMMAND_ACTOR_MODE_COMBAT)
+						actor->orders.move.override_movement_type = _actor_movement_type_combat;
+					/* (the same way first next time) */
+					*next = candidate;
+					return;
+				}
+				*next = (short)(candidate + 1);
 			}
+			/* (the rest soon) */
+			squad->path_retry_time[member] = game_time_get() + TICKS_PER_SECOND / 2;
 		}
 	}
 	/* (an actor asleep stands still - actor_move_update stops a move in the
