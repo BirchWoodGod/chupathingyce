@@ -313,6 +313,8 @@ struct shader
 	boolean water_pool;         /* (swat) a pool's: its own cube, darker */
 	boolean water_reflection_2d; /* (swat) a pool's own 2D reflection map on the sea's pass (Beaver Creek's) */
 	boolean sea_definition;     /* (the BSP's water definitions' shader: its BSP surfaces are not drawn - water_add draws the sea) */
+	boolean water_edge;         /* (schi) water_edge_blend's: its map's alpha into the frame's alpha, the sea faded by it */
+	boolean not_drawn;          /* (its BSP surfaces not drawn: a water_edge_blend with no map, or HALO_H2_WATER_EDGE_OFF) */
 	/* (a sky's, by its template: sky_kind_*) how its maps are drawn - its
 	second map (sky_bitmap2) multiplied in or its alpha's mask */
 	short sky_kind;
@@ -7771,10 +7773,27 @@ H2_ALIGN static short shader_index_made(struct build *build, long tag)
 		/* water as this engine's own water (shader_transparent_water, as
 		b30's sea; HALO_H2_WATER_SCHI the scrolling map instead):
 		ripples from Halo 2's ripple map, the sky reflected (a cube made
-		from the sky dome); the shore's fade not drawn - the sea reaches the
-		sand itself (water_add) */
+		from the sky dome). The shore's fade, water_edge_blend (Zanzibar's
+		blending_for_infinite_water_plane, a strip over the wet sand): its
+		pass writes its base map's alpha (alpha_fade) into the frame's
+		alpha alone - no colour, no depth - before the sea, whose
+		water_static pass blends by it (src x (1 - dst alpha) + dst x dst
+		alpha): the sea fades out over the sand. A transparent chicago
+		drawn before the water, flagged for that (water_edge_shader_write;
+		rasterizer_xbox_transparent_geometry.c). It was left a shader of no
+		map, the opaque environment's default: a flat white band along
+		the shore */
 		if (strstr(template_name, "edge"))
-			s->bitmap = NONE;
+		{
+			if (diffuse != NONE && !getenv("HALO_H2_WATER_EDGE_OFF"))
+			{
+				s->bitmap = bitmap_for(build, diffuse);
+				s->group = 'schi';
+				s->water_edge = s->bitmap != NONE;
+			}
+			if (!s->water_edge)
+				s->not_drawn = TRUE;
+		}
 		else
 		{
 			water_maps(build, t.address, &s->ripple_bitmap, &s->reflection_bitmap);
@@ -10487,6 +10506,8 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 		same surfaces near the shore too - drawn both, the shore's water
 		was drawn twice, a lighter plane with a hard edge (h2mapfx)) */
 		if (build->shaders[shader].sea_definition && !build->adding_plane && !getenv("HALO_H2_WATER_BSP_COPY"))
+			continue;
+		if (build->shaders[shader].not_drawn)
 			continue;
 		build->shaders[shader].in_bsp = TRUE;
 		if (first < 0 || count < 3 || first > s->index_count || count > s->index_count - first)
@@ -13267,6 +13288,17 @@ H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long ro
 		write16(o + 0xB6, 6);
 		writef(o + 0xB8, scroll_v);
 	}
+}
+
+/* water_edge_blend (shader_index_made) as a transparent chicago of its one
+map, drawn before the water (flags bit 4), two-sided, flagged (extra flag 13)
+for the renderer to write its alpha alone into the frame - the frame's alpha
+cleared first - for the sea's pass to fade by */
+H2_ALIGN static void water_edge_shader_write(struct region *r, unsigned long root, unsigned long bitmap_id)
+{
+	transparent_shader_write(r, root, bitmap_id, 0, 0.0f, 0.0f, 0);
+	write16(region_at(r, root + 0x28), (1 << 2) | (1 << 4));
+	write16(region_at(r, root + 0x60), 1 << 13);
 }
 
 /* a Halo 2 weapon's meter (shader_transparent_meter, 0x104 bytes): its map's
@@ -25271,6 +25303,11 @@ H2_ALIGN static boolean level_make(
 				for (k = 0; k < 4; k++)
 					ids[k] = build->shaders[i].plasma_bitmap[k] != NONE ? tag_id(bitmap_first + build->shaders[i].plasma_bitmap[k]) : 0xFFFFFFFFUL;
 				plasma_shader_write(&tags, root, ids, &build->shaders[i], (build->shaders[i].blend & 0x100) != 0);
+				continue;
+			}
+			if (build->shaders[i].group == 'schi' && build->shaders[i].water_edge)
+			{
+				water_edge_shader_write(&tags, root, bitmap);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi' && build->shaders[i].waves_count)

@@ -243,7 +243,11 @@ device's flipped target has gl_FragCoord: the eye rays' ndc.y turned over
 as the GL's are; the copy's lookup turned over by h2u[1].y (1 on the
 hardware, as on GL).
 h2u[10] the fog colour (the GL program's fog_color: D3DRS_FOGCOLOR). The
-bump flipbook sheet (h2u[8]) is the PC's alone: not here */
+bump flipbook sheet (h2u[8], its width in texels h2u[7].w - the GL's
+textureSize) as the PC's program reads it: the frame of the moment's cell,
+its level by the footprint's short axis, flattened past it by the long
+axis's - read before as one bump map, the sheet's 32 small frames averaged
+the Vita's sea flat, none of the PC's ripples or their glitter */
 static __attribute__((unused)) char const vita_h2_water_body[] =
 	"\tfloat2 uv = (wpos.xy - h2u[0].xy) / max(h2u[0].zw, float2(1.0, 1.0));\n"
 	"\tfloat2 ndc = uv * 2.0 - 1.0;\n"
@@ -253,7 +257,22 @@ static __attribute__((unused)) char const vita_h2_water_body[] =
 	"\tfloat along = h2u[6].w / max(-d.z, 0.001);\n"
 	"\tfloat2 world = float2(h2u[2].w, h2u[3].g) + d.xy * along;\n"
 	"\tfloat2 tc = world * h2u[1].z;\n"
-	"\tfloat4 b = tex2D(tex0, tc);\n"
+	"\tfloat4 b;\n"
+	"\tif (h2u[8].x > 0.5)\n"
+	"\t{\n"
+	"\t\tfloat2 sheet = float2(h2u[8].y, h2u[8].z);\n"
+	"\t\tfloat2 cell = float2(fmod(h2u[8].w, h2u[8].y), floor(h2u[8].w / h2u[8].y));\n"
+	"\t\tfloat2 ftc = tc + 0.5;\n"
+	"\t\tfloat2 px = ftc * h2u[7].w / h2u[8].y;\n"
+	"\t\tfloat2 dx = ddx(px), dy = ddy(px);\n"
+	"\t\tfloat lodshort = 0.5 * log2(max(min(dot(dx, dx), dot(dy, dy)), 1.0));\n"
+	"\t\tfloat lodlong = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1.0));\n"
+	"\t\tfloat lod = clamp(lodshort + h2u[9].w, 0.0, 3.0);\n"
+	"\t\tfloat edge = 0.5 * h2u[8].y / max(h2u[7].w, 1.0);\n"
+	"\t\tb = tex2Dlod(tex0, float4((cell + clamp(frac(ftc), edge, 1.0 - edge)) / sheet, 0.0, lod));\n"
+	"\t\tb.rgb = lerp(float3(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0), b.rgb, exp2(-0.5 * h2u[8].z * max(lodlong - lod, 0.0)));\n"
+	"\t}\n"
+	"\telse b = tex2D(tex0, tc);\n"
 	"\tfloat3 bn = (b.rgb * 255.0 - 128.0) / 127.0;\n"
 	"\tbn.xy *= h2u[9].x;\n"
 	"\tbn.xy /= 1.0 + along * h2u[3].b;\n"

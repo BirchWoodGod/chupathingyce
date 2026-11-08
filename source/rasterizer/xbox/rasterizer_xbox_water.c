@@ -902,7 +902,24 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 	}
 	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_CULLMODE, D3DCULL_NONE);
 	SetRenderStateSmart(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
-	SetRenderStateSmart(D3DRS_ALPHABLENDENABLE, FALSE);
+	/* (Halo 2's water_static blend - src x (1 - dst alpha) + dst x dst
+	alpha - where a water edge wrote the frame's alpha this frame
+	(rasterizer_xbox_transparent_geometry.c: the shore's alpha_fade strip,
+	the alpha cleared to 0 elsewhere): the sea fades out over the wet sand.
+	Without one, no blend, as before) */
+	{
+		extern boolean rasterizer_h2_water_edge_drawn;
+
+		if (rasterizer_h2_water_edge_drawn)
+		{
+			SetRenderStateSmart(D3DRS_ALPHABLENDENABLE, TRUE);
+			SetRenderStateSmart(D3DRS_SRCBLEND, D3DBLEND_INVDESTALPHA);
+			SetRenderStateSmart(D3DRS_DESTBLEND, D3DBLEND_DESTALPHA);
+			SetRenderStateSmart(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+		}
+		else
+			SetRenderStateSmart(D3DRS_ALPHABLENDENABLE, FALSE);
+	}
 	SetRenderStateSmart(D3DRS_ALPHATESTENABLE, FALSE);
 	SetRenderStateSmart(D3DRS_ZENABLE, TRUE);
 	SetRenderStateSmart(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
@@ -971,6 +988,7 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 	uniforms[6][0] = fog->atmospheric_minimum_distance;
 	uniforms[6][1] = fog->atmospheric_maximum_distance;
 	uniforms[6][2] = TEST_FLAG(water->flags, _shader_transparent_water_atmospheric_fog_bit) ? fog->atmospheric_maximum_density : 0.0f;
+	/* (the bump sheet's width in texels: the Vita's Cg program's textureSize, below) */
 	uniforms[6][3] = 0.0f;
 	/* (the bump flipbook's sheet: its frame count, 4 across, the sheet's
 	rows (8: h2_level.c), the frame of the moment - Halo 2's bitmap index
@@ -989,6 +1007,12 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 		uniforms[7][3] = (float)(long)(phase * frames);
 		if (uniforms[7][3] >= frames)
 			uniforms[7][3] = frames - 1.0f;
+		{
+			struct bitmap_data *sheet = water->ripple_maps.index != NONE ? bitmap_group_get_bitmap_from_sequence(water->ripple_maps.index, 0, 0) : NULL;
+
+			if (sheet)
+				uniforms[6][3] = (float)sheet->width;
+		}
 		/* (the sheet itself at stage 0, in the ripple target's place) */
 		rasterizer_set_texture(0, 0, 0, water->ripple_maps.index, 0);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);

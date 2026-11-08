@@ -424,6 +424,12 @@ static char const h2_particle_plasma_fragment_source[] =
 
 /* (the program is set for one chicago draw: cleared after it) */
 static boolean h2_plasma_program_set;
+#ifdef HALO_LINUX
+/* (port) a Halo 2 water edge's alpha in the frame (rasterizer_transparent_geometry.c
+clears it as the water's groups begin; the sea's pass reads it) */
+boolean rasterizer_h2_water_edge_drawn;
+static boolean h2_water_edge_set;
+#endif
 
 /* (port) a Halo 2 plasma shader's live colour (h2_level.c
 plasma_shader_write's layout in a chicago map's padding: the colour at 4,
@@ -710,6 +716,11 @@ enum
 	/* (port) a Halo 2 plasma_alpha pass's (h2_level.c plasma_shader_write):
 	its three maps noise a, noise b and the alpha map, drawn by
 	h2_plasma_fragment_source where the device has it */
+	/* (port) a Halo 2 water_edge_blend's (h2_level.c water_edge_shader_write):
+	its map's alpha written into the frame's alpha alone, the frame's alpha
+	cleared before the first of the frame's - the sea's pass fades by it
+	(rasterizer_xbox_water.c h2_water_pass_draw) */
+	_shader_transparent_chicago_extra_flag_h2_water_edge_bit = 13,
 	_shader_transparent_chicago_extra_flag_h2_plasma_bit = 14,
 	/* (port) a Halo 2 plasma_mask_offset pass's (four maps:
 	h2_plasma_mask_offset_fragment_source) */
@@ -3005,6 +3016,25 @@ void rasterizer_transparent_geometry_group_draw(
 							SetRenderStateSmart(D3DRS_ALPHAREF, 0x7F);
 							rasterizer_set_framebuffer_blend_function(
 								shader_transparent_chicago->chicago.framebuffer_blend_function);
+#ifdef HALO_LINUX
+							/* (port) Halo 2's water_edge_blend pass: channels alpha only, no
+							blend, depth tested and not written - its map's alpha (T0a) into
+							the frame's alpha, which the first of the frame's clears to 0
+							(the frame's alpha else holds what the level's passes left) */
+							if (TEST_FLAG(shader_transparent_chicago->chicago.extra_flags, _shader_transparent_chicago_extra_flag_h2_water_edge_bit))
+							{
+								if (!rasterizer_h2_water_edge_drawn)
+								{
+									IDirect3DDevice8_Clear(global_d3d_device, 0, NULL, D3DCLEAR_TARGET_A, 0, 1.0f, 0);
+									rasterizer_h2_water_edge_drawn = TRUE;
+								}
+								SetRenderStateSmart(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_ALPHA);
+								SetRenderStateSmart(D3DRS_ALPHABLENDENABLE, FALSE);
+								SetRenderStateSmart(D3DRS_ALPHATESTENABLE, FALSE);
+								SetRenderStateSmart(D3DRS_ZWRITEENABLE, FALSE);
+								h2_water_edge_set = TRUE;
+							}
+#endif
 
 							if (TEST_FLAG(shader_transparent_chicago->chicago.flags, _shader_transparent_flag_numeric_bit) &&
 								group->animation &&
@@ -4351,6 +4381,12 @@ void rasterizer_transparent_geometry_group_draw(
 					{
 						h2_custom_program(NULL, NULL, NULL, 0);
 						h2_plasma_program_set = FALSE;
+					}
+					if (h2_water_edge_set)
+					{
+						SetRenderStateSmart(D3DRS_COLORWRITEENABLE,
+							D3DCOLORWRITEENABLE_RED|D3DCOLORWRITEENABLE_GREEN|D3DCOLORWRITEENABLE_BLUE);
+						h2_water_edge_set = FALSE;
 					}
 #endif
 				}
