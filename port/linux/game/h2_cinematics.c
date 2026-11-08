@@ -1850,6 +1850,37 @@ static long device_graph_handle(long device_index)
 	return handle;
 }
 
+/* (a device's overlay set before its first track - 03b's
+scarab_gun_open_down_instant, then finale_enter -: kept until the track
+plays, then laid over it) */
+static struct
+{
+	long device_index;
+	char name[64];
+	real to, from;
+	long start, ticks;
+} h2_pending_overlays[8];
+
+static int pending_overlay_find(long device_index, boolean make)
+{
+	int k, free_slot = -1;
+
+	for (k = 0; k < (int)NUMBEROF(h2_pending_overlays); k++)
+	{
+		if (h2_pending_overlays[k].name[0] && h2_pending_overlays[k].device_index == device_index)
+			return k;
+		if (!h2_pending_overlays[k].name[0] && free_slot < 0)
+			free_slot = k;
+	}
+	if (!make)
+		return -1;
+	if (free_slot < 0)
+		free_slot = 0;
+	memset(&h2_pending_overlays[free_slot], 0, sizeof(h2_pending_overlays[free_slot]));
+	h2_pending_overlays[free_slot].device_index = device_index;
+	return free_slot;
+}
+
 /* (device_set_position_track: halo2-decompiled devices.cpp 0x107ed0) a
 device's track - an animation of its graph by name - played at its
 position from now on: the last track's root motion so far kept (the
@@ -1947,6 +1978,25 @@ boolean h2_cinematics_device_track(long device_index, char const *name, real int
 	b->blend_count = blend_count;
 	b->blend_start = game_time_get();
 	b->blend_ticks = blend_count ? (long)(interpolation_seconds * 30.0f + 0.5f) : 0;
+	{
+		int k = pending_overlay_find(device_index, FALSE);
+
+		if (k >= 0)
+		{
+			char pending[64];
+
+			snprintf(pending, sizeof(pending), "%s", h2_pending_overlays[k].name);
+			h2_pending_overlays[k].name[0] = 0;
+			if (h2_cinematics_device_overlay(device_index, pending))
+			{
+				b = object_animation_find(device_index);
+				b->overlay_from = h2_pending_overlays[k].from;
+				b->overlay_to = h2_pending_overlays[k].to;
+				b->overlay_start = h2_pending_overlays[k].start;
+				b->overlay_ticks = h2_pending_overlays[k].ticks;
+			}
+		}
+	}
 	if (getenv("HALO_H2_DEVICE_LOG"))
 		platform_log("h2 cinematics: device %08lx track %s: %d frames, anchor %.2f %.2f %.2f fwd %.2f %.2f %.2f, blend %ld ticks",
 			(unsigned long)device_index, name, (int)b->track.frame_count, anchor.position.x, anchor.position.y, anchor.position.z,
@@ -1965,6 +2015,16 @@ boolean h2_cinematics_device_overlay(long device_index, char const *name)
 	long handle;
 	short n, k;
 
+	/* (no track yet: kept for the first) */
+	if ((!a || !a->device_driven) && name && object_try_and_get(device_index))
+	{
+		int k = pending_overlay_find(device_index, TRUE);
+
+		snprintf(h2_pending_overlays[k].name, sizeof(h2_pending_overlays[k].name), "%s", name);
+		if (getenv("HALO_H2_DEVICE_LOG"))
+			platform_log("h2 cinematics: device %08lx overlay %s kept for its first track", (unsigned long)device_index, name);
+		return TRUE;
+	}
 	if (!a || !a->device_driven || !name || !(object = object_try_and_get(device_index)) ||
 		object_definition_get(object->definition_index)->object.model.index == NONE ||
 		(handle = device_graph_handle(device_index)) == NONE)
@@ -2008,7 +2068,20 @@ void h2_cinematics_device_overlay_animate(long device_index, real position, real
 {
 	struct object_animation *a = object_animation_find(device_index);
 
-	if (!a || !a->overlay.frame_count)
+	if (!a || !a->device_driven)
+	{
+		int k = pending_overlay_find(device_index, FALSE);
+
+		if (k >= 0)
+		{
+			h2_pending_overlays[k].from = h2_pending_overlays[k].to;
+			h2_pending_overlays[k].to = position;
+			h2_pending_overlays[k].start = game_time_get();
+			h2_pending_overlays[k].ticks = (long)(seconds * 30.0f + 0.5f);
+		}
+		return;
+	}
+	if (!a->overlay.frame_count)
 		return;
 	{
 		real now = a->overlay_to;
