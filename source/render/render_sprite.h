@@ -128,6 +128,19 @@ void build_sprite_mesh(
 	real fade);
 short build_sprite_mesh_quads(
 	void const *mesh);
+/* (port) build_sprites_begin for a particle model's particles: each one's
+model as its vertices once and its triangles indexed (no quads, no cap
+but the frame's dynamic pools); the models refused for want of room since
+last asked */
+void build_sprites_mesh_begin(
+	struct build_sprite_data *data,
+	short particle_count,
+	void const *mesh,
+	long bitmap_group_index,
+	struct shader_effect_definition const *shader,
+	unsigned long flags);
+unsigned long build_sprite_mesh_refused(
+	void);
 /* (port) one quad of world corners (in order about it) and texture
 coordinates of the caller's (the weather's background plates, tiled) */
 void build_sprite_quad(

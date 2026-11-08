@@ -451,10 +451,32 @@ void render_particles(
 #endif
 
 #ifdef HALO_LINUX
-					/* (port) a Halo 2 particle model's: its mesh's triangles
-					a quad each (render_sprite.c's build_sprite_mesh), at
-					most 4096 quads a group */
+					/* (port) a Halo 2 particle model's: each particle's
+					model as its vertices and its triangles indexed
+					(render_sprite.c's build_sprites_mesh_begin). Before,
+					each triangle a quad, at most 4096 quads a group: Turf's
+					steam drew ~300 of its ~780 particles.
+					HALO_PARTICLE_MESH_QUADS=1 the quads and their cap as
+					before (comparisons) */
 					struct h2_particle_mesh const *mesh = h2_particle_style_mesh(definition);
+					static int mesh_quads = -1;
+
+					if (mesh_quads < 0)
+						mesh_quads = getenv("HALO_PARTICLE_MESH_QUADS") && atoi(getenv("HALO_PARTICLE_MESH_QUADS"));
+					if (mesh && !mesh_quads)
+					{
+						build_sprites_mesh_begin(
+							&sprite_data,
+							particle_count,
+							mesh,
+							definition->bitmap.index,
+							&definition->shader,
+							rendered_particle->attached_to_first_person_weapon
+								? FLAG(_build_sprites_first_person_bit)
+								: 0);
+					}
+					else
+					{
 					short quads_each = mesh ? build_sprite_mesh_quads(mesh) : 1;
 					long group_quads = (long)particle_count*(quads_each > 0 ? quads_each : 1);
 #endif
@@ -471,6 +493,9 @@ void render_particles(
 						rendered_particle->attached_to_first_person_weapon
 							? FLAG(_build_sprites_first_person_bit)
 							: 0);
+#ifdef HALO_LINUX
+					}
+#endif
 
 					while (particle_count-- > 0)
 					{
@@ -771,10 +796,10 @@ void render_particles(
 	if (particles_profile_enabled > 0 && ++particles_profile_frames % 300 == 0)
 	{
 		platform_log("particles-profile (ms/frame): walk %.2f sort %.2f build %.2f draw %.2f; per frame %.0f visible, "
-			"%.1f groups, %.0f built, %.0f sprites drawn",
+			"%.1f groups, %.0f built, %.0f sprites drawn, %.1f models refused (no room)",
 			particles_profile_us[0] / 300000.0, particles_profile_us[1] / 300000.0, particles_profile_us[2] / 300000.0,
 			particles_profile_us[3] / 300000.0, particles_profile_counts[0] / 300.0, particles_profile_counts[1] / 300.0,
-			particles_profile_counts[2] / 300.0, particles_profile_counts[3] / 300.0);
+			particles_profile_counts[2] / 300.0, particles_profile_counts[3] / 300.0, build_sprite_mesh_refused() / 300.0);
 		memset(particles_profile_us, 0, sizeof(particles_profile_us));
 		memset(particles_profile_counts, 0, sizeof(particles_profile_counts));
 	}
