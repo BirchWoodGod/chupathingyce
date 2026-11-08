@@ -5,10 +5,31 @@ The game modes made in Forge (included by forge.c after
 forge_mode_markers.inc, for its statics; the design:
 docs/superpowers/specs/2026-11-05-forge-warzone-firefight-design.md). This
 step: FIREFIGHT, local - co-op against the AI's waves on a Forge map
-variant's AI spawn zones (Blood Gulch's own default zones when the layout has
-none), rounds of waves and sets of rounds, the team's lives, a score for each
-kill, a boss on a set's last wave, the difficulty climbing; its HUD; the game
+variant's AI spawn zones (a stock map's built-in layout when the variant has
+none: forge_modes_builtins), rounds of waves and sets of rounds, the team's
+lives, a score for each kill, the difficulty climbing; its HUD; the game
 over or won and the carnage report.
+
+Firefight round 3 (the owner, Nov 5: "Firefight didn't really have bosses,
+it had bonus rounds"), as ODST's and Reach's: no named bosses, no boss's
+health bar, no "A boss has come" - a layout's boss markers are Warzone's,
+its code kept for that game type (forge_modes_queue_boss, only when Warzone
+runs). Each round's last wave is the HEAVY WAVE, unannounced: Reach's
+heavier squads - every enemy of it a rank up (a minor its major, as
+Thunderstorm does), the zones of HEAVY WAVE ONLY with it (a built-in
+layout's Hunters and Elite commanders). After each set a BONUS ROUND
+(forge_modes_bonus_*): a minute (the bonus round marker's time) of a Grunt
+rush, each kill its big points (the marker's), a death no life, its timer on
+the HUD, its total at the end (and the carnage report's BONUS).
+
+Built-in layouts (forge_modes_builtins: Blood Gulch, Battle Creek, Hang
+'Em High): our own places - the players' start and respawn points, the AI spawn
+zones of each round and wave, their drop points, the bonus round's place -
+chosen from each map's own starting locations ("forge mode places" logs
+them), put in the Forge layout's table as the map loads (no Forge needed
+first; nothing of the map's copied); a map variant with Firefight zones of
+its own plays its own. A map with neither: zones at the map's own starting
+locations away from the player (forge_modes_zones_from_map).
 
 Asked for as Command's game is (forge_modes_game_request: the console's
 "forge mode firefight", the Forge lobby's START FIREFIGHT, HALO_TEST_FIREFIGHT_GAME
@@ -63,6 +84,10 @@ enum
 	_forge_modes_state_wave_break,
 	/* (a round cleared: its bonus, lives back, the map's weapons back) */
 	_forge_modes_state_round_break,
+	/* (after a set: the bonus round's banner, its minute, its total) */
+	_forge_modes_state_bonus_start,
+	_forge_modes_state_bonus,
+	_forge_modes_state_bonus_end,
 	_forge_modes_state_over,
 	NUMBER_OF_FORGE_MODES_STATES
 };
@@ -83,6 +108,12 @@ ally alive */
 #define FORGE_MODES_OVER_SECONDS 8
 #define FORGE_MODES_ROUND_BONUS 500
 #define FORGE_MODES_OBJECTIVE_BONUS 250
+/* the bonus round: its banner's seconds before it, its total's after; the
+enemies it keeps coming (the room allowing); its defaults with no marker
+(forge_mode_markers.inc's) */
+#define FORGE_MODES_BONUS_START_SECONDS 5
+#define FORGE_MODES_BONUS_END_SECONDS 7
+#define FORGE_MODES_BONUS_ALIVE 12
 /* the dead hold this long (ticks) at least while no life is left */
 #define FORGE_MODES_RESPAWN_HOLD 45
 /* a ground squad's places out of every living player's sight: this many
@@ -121,6 +152,7 @@ static struct
 	{ "floodcarrier:1,flood_infection:1", "mode_flood" },
 	{ "sentinel major:1,sentinel:3", "mode_sentinels" },
 	{ "grunt minor plasma pistol:1", "mode_covenant" },
+	{ "elite commander energy sword:1,elite major needler:2", "mode_covenant" },
 };
 
 /* each boss kind (_forge_mode_boss_*): its one unit's actor variant */
@@ -153,40 +185,91 @@ static struct
 	{ "floodcombat", 20 }, { "sentinel major", 50 }, { "sentinel", 30 },
 };
 
-/* Blood Gulch's own Firefight when its layout has no AI spawn zone: our
-places in the canyon's middle, the Covenant's waves from both ends of it
-(a zone's squad, how many, its rounds, its waves; whether its squads come by
-dropship - most, as Halo's Firefight brings them -, and from which end of the
-canyon: the blue base's, the red base's) and a boss */
-#define FORGE_MODES_GULCH_FROM_BLUE 2.18f
-#define FORGE_MODES_GULCH_FROM_RED -0.96f
-static struct
+/* the built-in layouts (Firefight round 3): a stock map's own Firefight, no
+Forge needed first. Our places on the map (chosen from its own starting
+locations, "forge mode places"): the players' start (initial spawns, the
+respawn points the same), the AI spawn zones (a squad, how many, its
+rounds' and waves' masks - 0 all; FORGE_FILE_MODE_HEAVY_WAVE alone: the
+heavy wave only -, its radius, by dropship from which way: a hostile drop
+point of ours there, its yaw), the bonus round's place */
+#define FORGE_MODES_BUILTIN_STARTS 4
+#define FORGE_MODES_BUILTIN_ZONES 8
+#define FORGE_MODES_GROUND 1000.f
+struct forge_modes_builtin_zone
 {
 	real x, y, z;
 	short squad;
 	unsigned char count;
 	unsigned char rounds;
 	unsigned char waves;
-	boolean dropship;
+	unsigned char radius;
+	/* (by dropship: from this yaw; FORGE_MODES_GROUND on the ground) */
 	real yaw;
-} const forge_modes_gulch_zones[] =
-{
-	{ 63.f, -117.f, 1.f, _forge_mode_squad_grunts, 4, 0, 0, FALSE, FORGE_MODES_GULCH_FROM_BLUE },
-	{ 74.f, -103.f, 1.f, _forge_mode_squad_grunts_jackals, 4, 0, 0x1E, TRUE, FORGE_MODES_GULCH_FROM_BLUE },
-	{ 52.f, -131.f, 1.f, _forge_mode_squad_elite_grunts, 4, 0x06, 0x1C, TRUE, FORGE_MODES_GULCH_FROM_RED },
-	{ 69.f, -127.f, 1.f, _forge_mode_squad_elites, 2, 0x04, 0x18, TRUE, FORGE_MODES_GULCH_FROM_RED },
-	{ 58.f, -100.f, 1.f, _forge_mode_squad_hunters, 2, 0x04, FORGE_FILE_MODE_BOSS_WAVE, TRUE, FORGE_MODES_GULCH_FROM_BLUE },
 };
-#define FORGE_MODES_GULCH_BOSS_X 64.f
-#define FORGE_MODES_GULCH_BOSS_Y -112.f
+static struct
+{
+	char const *map;
+	/* (x, y, z, facing) */
+	real starts[FORGE_MODES_BUILTIN_STARTS][4];
+	struct forge_modes_builtin_zone zones[FORGE_MODES_BUILTIN_ZONES];
+	/* the bonus round's place (x, y, z, radius) */
+	real bonus[4];
+} const forge_modes_builtins[] =
+{
+	/* Blood Gulch (Firefight 1 and 2's own zones): the players at the blue
+	base's front, the Covenant from the canyon's middle and both its ends */
+	{ "bloodgulch",
+		{ { 46.09f, -88.70f, 0.04f, -1.05f }, { 48.85f, -87.47f, 0.08f, -1.05f }, { 42.51f, -90.53f, 0.17f, -1.05f },
+			{ 50.48f, -86.17f, 0.11f, -1.05f } },
+		{
+			{ 63.f, -117.f, 1.f, _forge_mode_squad_grunts, 4, 0, 0, 5, FORGE_MODES_GROUND },
+			{ 74.f, -103.f, 1.f, _forge_mode_squad_grunts_jackals, 4, 0, 0x1E, 5, 2.18f },
+			{ 52.f, -131.f, 1.f, _forge_mode_squad_elite_grunts, 4, 0x06, 0x1C, 5, -0.96f },
+			{ 69.f, -127.f, 1.f, _forge_mode_squad_elites, 2, 0x04, 0x18, 5, -0.96f },
+			{ 58.f, -100.f, 1.f, _forge_mode_squad_hunters, 2, 0, FORGE_FILE_MODE_HEAVY_WAVE, 5, 2.18f },
+			{ 64.f, -112.f, 1.f, _forge_mode_squad_elite_commanders, 3, 0x06, FORGE_FILE_MODE_HEAVY_WAVE, 5, -0.96f },
+		},
+		{ 63.f, -117.f, 1.f, 10.f } },
+	/* Battle Creek: the players by the creek before the blue base, the
+	Covenant out of the red base, then from behind them */
+	{ "beavercreek",
+		{ { 11.38f, 18.55f, -0.22f, 0.f }, { 11.28f, 8.58f, -0.22f, 0.f }, { 7.21f, 7.15f, -0.22f, 0.3f },
+			{ 11.3f, 13.6f, -0.22f, 0.f } },
+		{
+			{ 25.54f, 8.19f, -0.22f, _forge_mode_squad_grunts, 4, 0, 0, 3, FORGE_MODES_GROUND },
+			{ 27.04f, 18.03f, -0.22f, _forge_mode_squad_grunts_jackals, 4, 0, 0x1E, 3, FORGE_MODES_GROUND },
+			{ 30.03f, 12.17f, -0.22f, _forge_mode_squad_elite_grunts, 4, 0x06, 0x1C, 3, FORGE_MODES_GROUND },
+			{ -2.11f, 10.44f, -0.15f, _forge_mode_squad_elites, 2, 0x04, 0x18, 3, FORGE_MODES_GROUND },
+			{ 22.14f, 20.37f, -0.22f, _forge_mode_squad_hunters, 2, 0, FORGE_FILE_MODE_HEAVY_WAVE, 3, FORGE_MODES_GROUND },
+			{ 0.2f, 16.98f, -0.15f, _forge_mode_squad_elite_commanders, 3, 0x06, FORGE_FILE_MODE_HEAVY_WAVE, 3,
+				FORGE_MODES_GROUND },
+		},
+		{ 27.8f, 13.5f, -0.22f, 4.f } },
+	/* Hang 'Em High: the players on the red side's floor, the Covenant
+	among the blue side's tombstones and the far corners */
+	{ "hangemhigh",
+		{ { 10.84f, 2.19f, -7.95f, -0.88f }, { 12.82f, 7.16f, -7.95f, -0.88f }, { 10.69f, -5.99f, -7.95f, -0.6f },
+			{ 6.79f, -7.93f, -7.95f, -0.6f } },
+		{
+			{ 25.20f, -16.84f, -7.95f, _forge_mode_squad_grunts, 4, 0, 0, 4, FORGE_MODES_GROUND },
+			{ 28.17f, -10.00f, -7.95f, _forge_mode_squad_grunts_jackals, 4, 0, 0x1E, 4, FORGE_MODES_GROUND },
+			{ 6.80f, -22.14f, -7.95f, _forge_mode_squad_elite_grunts, 4, 0x06, 0x1C, 4, FORGE_MODES_GROUND },
+			{ 35.16f, 4.97f, -7.95f, _forge_mode_squad_elites, 2, 0x04, 0x18, 4, FORGE_MODES_GROUND },
+			{ 25.21f, -22.25f, -7.95f, _forge_mode_squad_hunters, 2, 0, FORGE_FILE_MODE_HEAVY_WAVE, 4, FORGE_MODES_GROUND },
+			{ 31.10f, -7.02f, -7.95f, _forge_mode_squad_elite_commanders, 3, 0x06, FORGE_FILE_MODE_HEAVY_WAVE, 4,
+				FORGE_MODES_GROUND },
+		},
+		{ 26.f, -14.f, -7.95f, 8.f } },
+};
 
 /* ---------- structures */
 
 struct forge_modes_squad
 {
 	long handle;
-	/* (its zone's index in the spawn table, NONE Blood Gulch's own) */
+	/* (Warzone's boss's; the bonus round's rush) */
 	boolean boss;
+	boolean bonus;
 	boolean ally;
 	long target_unit_index;
 	long next_target_time;
@@ -199,6 +282,8 @@ struct forge_modes_unit
 	long unit_index;
 	short points;
 	boolean boss;
+	/* (the bonus round's: its points the bonus round's, its kill its total's) */
+	boolean bonus;
 	boolean ally;
 	boolean counted;
 };
@@ -211,7 +296,10 @@ struct forge_modes_pending
 	real_point3d at;
 	real radius;
 	boolean ally;
-	/* (a boss's: its kind, its marker's points and toughness) */
+	/* (the heavy wave's: its members a rank up; the bonus round's) */
+	boolean heavy;
+	boolean bonus;
+	/* (Warzone's boss's: its kind, its marker's points and toughness) */
 	short boss_kind;
 	short boss_points;
 	short boss_toughness;
@@ -262,7 +350,21 @@ static struct
 	char banner[96];
 	char banner_line[96];
 	unsigned long banner_until;
-	boolean default_zones;
+	/* (the layout's zones: the variant's, a built-in one's - its index in
+	forge_modes_builtins, else NONE -, or the map's own starts') */
+	short builtin;
+	/* the bonus round's settings (its marker's, or ours), when it ends, its
+	kills and points this time, every bonus round's points */
+	boolean bonus_on;
+	short bonus_seconds;
+	short bonus_points;
+	short bonus_squad;
+	short bonus_count;
+	long bonus_until;
+	long bonus_kills;
+	long bonus_score;
+	long bonus_total;
+	short bonus_next_zone;
 	char boss_name[48];
 	long boss_unit_index;
 	/* (the carnage report) the waves cleared, the bosses killed, each
@@ -670,6 +772,10 @@ static void forge_modes_register(
 		unit->points = (short)forge_modes_points_of(datum->unit.actor_index != NONE ?
 			actor_get(datum->unit.actor_index)->meta.variant_definition_index : NONE);
 		unit->boss = squad->boss;
+		/* (the bonus round's: its big points a kill) */
+		unit->bonus = squad->bonus;
+		if (squad->bonus)
+			unit->points = forge_modes.bonus_points;
 		/* (a boss tougher by its marker's toughness; a Mythic skull's on every
 		enemy) */
 		{
@@ -738,7 +844,8 @@ static boolean forge_modes_spawn(
 			}
 			else
 				snprintf(name, sizeof(name), "%.*s", (int)(end - text), text);
-			if (!pending->ally && (forge_modes.skulls_on & FORGE_MODE_SKULL_THUNDERSTORM))
+			/* (Thunderstorm's, and the heavy wave's: a rank up) */
+			if (!pending->ally && ((forge_modes.skulls_on & FORGE_MODE_SKULL_THUNDERSTORM) || pending->heavy))
 				forge_modes_rank_up(name, sizeof(name));
 			take = MIN(part_count, count - members);
 			if (take > 0)
@@ -807,6 +914,7 @@ static boolean forge_modes_spawn(
 	}
 	forge_modes.squads[slot].handle = handle;
 	forge_modes.squads[slot].boss = boss;
+	forge_modes.squads[slot].bonus = pending->bonus;
 	forge_modes.squads[slot].ally = pending->ally;
 	forge_modes.squads[slot].target_unit_index = NONE;
 	forge_modes.squads[slot].next_target_time = 0;
@@ -825,18 +933,18 @@ static boolean forge_modes_spawn(
 	}
 	pending->count = (short)(pending->count - count);
 	platform_log("forge modes: %s squad of %s %s %.2f %.2f %.2f (enemies %d, allies %d)", boss ? "a boss's" :
-		pending->ally ? "an allied" : "an enemy", composition, flown ? "flying in to" : "made out of sight at", place.x, place.y,
+		pending->ally ? "an allied" : pending->bonus ? "a bonus round's" : pending->heavy ? "a heavy wave's" : "an enemy", composition, flown ? "flying in to" : "made out of sight at", place.x, place.y,
 		place.z, forge_modes_alive(FALSE), forge_modes_alive(TRUE));
+	/* (Warzone's boss: no banner of Firefight's - Firefight has none) */
 	if (boss)
-	{
-		char line[96];
-
-		snprintf(line, sizeof(line), T("%s, %d points"), forge_modes.boss_name, pending->boss_points);
-		forge_modes_banner(T("A boss has come"), line, 4.f);
 		pending->boss_kind = NONE;
-	}
 	return TRUE;
 }
+
+/* (the pending squads the next queued are: the heavy wave's, the bonus
+round's) */
+static boolean forge_modes_queue_heavy;
+static boolean forge_modes_queue_bonus;
 
 static void forge_modes_queue(
 	short squad,
@@ -858,6 +966,8 @@ static void forge_modes_queue(
 		pending->at = *at;
 		pending->radius = radius;
 		pending->ally = ally;
+		pending->heavy = !ally && forge_modes_queue_heavy;
+		pending->bonus = !ally && forge_modes_queue_bonus;
 		pending->boss_kind = NONE;
 		pending->dropship = dropship;
 		pending->yaw = yaw;
@@ -908,91 +1018,67 @@ static boolean forge_modes_mask_has(
 	return !mask || (mask & (1 << (number - 1)));
 }
 
-static boolean forge_modes_boss_wave(
+/* (Firefight round 3) the heavy wave: each round's last, Reach's heavier
+squads, unannounced */
+static boolean forge_modes_heavy_wave(
 	void)
 {
-	return forge_modes.round == forge_modes.firefight.rounds && forge_modes.wave == forge_modes.firefight.waves;
+	return forge_modes.wave == forge_modes.firefight.waves;
 }
 
-/* this wave's squads queued: the layout's zones (Firefight's or both modes')
-of its round and wave, or Blood Gulch's own; a set's last wave its bosses */
+/* this wave's squads queued: the layout's zones (Firefight's or both modes'
+- the variant's or the built-in layout's) of its round and wave; the heavy
+wave's a rank up, with its HEAVY WAVE ONLY zones */
 static void forge_modes_wave_begin(
 	void)
 {
 	short index;
 	short queued = 0;
-	boolean boss_wave = forge_modes_boss_wave();
+	boolean heavy = forge_modes_heavy_wave();
 	/* (later waves of a round: one more of each zone each two waves) */
 	short more = (short)((forge_modes.wave - 1) / 2 + (forge_modes.set - 1));
 
 	forge_modes.wave_made = 0;
 	forge_modes.straggler_since = NONE;
 	forge_modes.pending_count = 0;
-	if (!forge_modes.default_zones)
+	forge_modes_queue_heavy = heavy;
+	forge_modes_queue_bonus = FALSE;
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
 	{
-		for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
+		struct forge_spawn const *spawn = &forge_globals.spawns[index];
+		boolean ally = spawn->team == FORGE_MODE_TEAM_RED;
+		boolean wave_fits;
+
+		if (spawn->game_types && !(spawn->game_types & FORGE_FILE_GAME_TYPE_FIREFIGHT))
+			continue;
+		/* (a boss: Warzone's alone - its later game type; Firefight has
+		none) */
+		if (spawn->kind == _forge_mode_marker_boss)
 		{
-			struct forge_spawn const *spawn = &forge_globals.spawns[index];
-			boolean ally = spawn->team == FORGE_MODE_TEAM_RED;
-			boolean wave_fits;
-
-			if (spawn->game_types && !(spawn->game_types & FORGE_FILE_GAME_TYPE_FIREFIGHT))
-				continue;
-			if (spawn->kind == _forge_mode_marker_boss)
-			{
-				/* (its round's last wave: the set's last round's when none) */
-				boolean round_fits = spawn->mode.rounds ? forge_modes_mask_has(spawn->mode.rounds, forge_modes.round) :
-					forge_modes.round == forge_modes.firefight.rounds;
-
-				if (round_fits && forge_modes.wave == forge_modes.firefight.waves)
-					forge_modes_queue_boss(spawn->variant % NUMBER_OF_FORGE_MODE_BOSSES, spawn->mode.points,
-						spawn->mode.toughness, spawn->mode.index, &spawn->home.position, (spawn->mode.flags & FORGE_MODE_FLAG_DROPSHIP) != 0,
-						FORGE_MODES_NO_YAW);
-				continue;
-			}
-			if (spawn->kind != _forge_mode_marker_ai_zone || spawn->team == FORGE_MODE_TEAM_BLUE)
-				continue;
-			/* (allies once, at the round's first wave) */
-			if (ally && (forge_modes.wave != 1 || !forge_modes.firefight.allies))
-				continue;
-			wave_fits = spawn->mode.waves == FORGE_FILE_MODE_BOSS_WAVE ? boss_wave :
-				forge_modes_mask_has((unsigned char)(spawn->mode.waves & (FORGE_FILE_MODE_BOSS_WAVE - 1)), forge_modes.wave) ||
-				(boss_wave && (spawn->mode.waves & FORGE_FILE_MODE_BOSS_WAVE));
-			if (!forge_modes_mask_has(spawn->mode.rounds, forge_modes.round) || !wave_fits)
-				continue;
-			forge_modes_queue(spawn->variant % NUMBER_OF_FORGE_MODE_SQUADS, (short)MIN(8, spawn->count + (ally ? 0 : more)),
-				&spawn->home.position, forge_mode_marker_radius(spawn), ally, (spawn->mode.flags & FORGE_MODE_FLAG_DROPSHIP) != 0,
-				FORGE_MODES_NO_YAW);
-			queued++;
+			if (forge_modes.running == _forge_mode_warzone && forge_modes_mask_has(spawn->mode.rounds, forge_modes.round))
+				forge_modes_queue_boss(spawn->variant % NUMBER_OF_FORGE_MODE_BOSSES, spawn->mode.points,
+					spawn->mode.toughness, spawn->mode.index, &spawn->home.position, (spawn->mode.flags & FORGE_MODE_FLAG_DROPSHIP) != 0,
+					FORGE_MODES_NO_YAW);
+			continue;
 		}
+		if (spawn->kind != _forge_mode_marker_ai_zone || spawn->team == FORGE_MODE_TEAM_BLUE)
+			continue;
+		/* (allies once, at the round's first wave) */
+		if (ally && (forge_modes.wave != 1 || !forge_modes.firefight.allies))
+			continue;
+		wave_fits = spawn->mode.waves == FORGE_FILE_MODE_HEAVY_WAVE ? heavy :
+			forge_modes_mask_has((unsigned char)(spawn->mode.waves & (FORGE_FILE_MODE_HEAVY_WAVE - 1)), forge_modes.wave) ||
+			(heavy && (spawn->mode.waves & FORGE_FILE_MODE_HEAVY_WAVE));
+		if (!forge_modes_mask_has(spawn->mode.rounds, forge_modes.round) || !wave_fits)
+			continue;
+		forge_modes_queue(spawn->variant % NUMBER_OF_FORGE_MODE_SQUADS, (short)MIN(8, spawn->count + (ally ? 0 : more)),
+			&spawn->home.position, forge_mode_marker_radius(spawn), ally, (spawn->mode.flags & FORGE_MODE_FLAG_DROPSHIP) != 0,
+			FORGE_MODES_NO_YAW);
+		queued++;
 	}
-	else
-	{
-		for (index = 0; index < (short)NUMBEROF(forge_modes_gulch_zones); index++)
-		{
-			real_point3d at;
-			boolean wave_fits = forge_modes_gulch_zones[index].waves == FORGE_FILE_MODE_BOSS_WAVE ? boss_wave :
-				forge_modes_mask_has(forge_modes_gulch_zones[index].waves, forge_modes.wave);
-
-			if (!forge_modes_mask_has(forge_modes_gulch_zones[index].rounds, forge_modes.round) || !wave_fits)
-				continue;
-			at.x = forge_modes_gulch_zones[index].x;
-			at.y = forge_modes_gulch_zones[index].y;
-			at.z = forge_modes_gulch_zones[index].z;
-			forge_modes_queue(forge_modes_gulch_zones[index].squad,
-				(short)MIN(8, forge_modes_gulch_zones[index].count + more), &at, 5.f, FALSE, forge_modes_gulch_zones[index].dropship,
-				forge_modes_gulch_zones[index].yaw);
-			queued++;
-		}
-		if (boss_wave)
-		{
-			real_point3d at = { FORGE_MODES_GULCH_BOSS_X, FORGE_MODES_GULCH_BOSS_Y, 1.f };
-
-			forge_modes_queue_boss(_forge_mode_boss_elite_commander, 250, 4, 0, &at, TRUE, FORGE_MODES_GULCH_FROM_RED);
-		}
-	}
+	forge_modes_queue_heavy = FALSE;
 	platform_log("forge modes: set %d round %d wave %d%s: %d squads to come (%d zones)", forge_modes.set, forge_modes.round,
-		forge_modes.wave, boss_wave ? " (the boss wave)" : "", forge_modes.pending_count, queued);
+		forge_modes.wave, heavy ? " (the heavy wave)" : "", forge_modes.pending_count, queued);
 }
 
 static void forge_modes_state(
@@ -1090,8 +1176,10 @@ static void forge_modes_objective_choose(
 	{
 		struct forge_spawn const *spawn = &forge_globals.spawns[index];
 
+		/* (KILL THE BOSS: none - Firefight has no bosses -; a file's own
+		skipped) */
 		if (spawn->kind != _forge_mode_marker_ff_objective || !forge_modes_mask_has(spawn->mode.rounds, forge_modes.round) ||
-			spawn->variant == _forge_mode_objective_defend_object)
+			spawn->variant == _forge_mode_objective_defend_object || spawn->variant == _forge_mode_objective_kill_boss)
 		{
 			continue;
 		}
@@ -1269,12 +1357,9 @@ static void forge_modes_kills_update(
 			}
 		}
 		forge_modes.kills++;
+		/* (Warzone's boss: no banner of Firefight's) */
 		if (unit->unit_index == forge_modes.boss_unit_index)
 		{
-			char line[96];
-
-			snprintf(line, sizeof(line), T("%s, %d points"), forge_modes.boss_name, unit->points);
-			forge_modes_banner(T("Boss down"), line, 4.f);
 			forge_modes.boss_unit_index = NONE;
 			forge_modes.bosses_killed++;
 		}
@@ -1286,6 +1371,13 @@ static void forge_modes_kills_update(
 			short absolute = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(killer);
 
 			forge_modes.score += points;
+			/* (the bonus round's kill: its total too) */
+			if (unit->bonus)
+			{
+				forge_modes.bonus_kills++;
+				forge_modes.bonus_score += points;
+				forge_modes.bonus_total += points;
+			}
 			if (absolute >= 0 && absolute < FORGE_SPAWN_PLAYERS)
 			{
 				forge_modes.player_scores[absolute] += points;
@@ -1455,6 +1547,13 @@ static void forge_modes_lives_update(
 		forge_modes.deaths++;
 		if (DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index) >= 0 && DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index) < FORGE_SPAWN_PLAYERS)
 			forge_modes.player_deaths[DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index)]++;
+		/* (the bonus round's death: no life - ODST's and Reach's) */
+		if (forge_modes.state == _forge_modes_state_bonus_start || forge_modes.state == _forge_modes_state_bonus ||
+			forge_modes.state == _forge_modes_state_bonus_end)
+		{
+			platform_log("forge modes: a death in the bonus round: no life lost");
+			return;
+		}
 		if (forge_modes.lives != NONE)
 		{
 			short cost = (forge_modes.skulls_on & FORGE_MODE_SKULL_IRON) ? 2 : 1;
@@ -1574,12 +1673,162 @@ static void forge_modes_hunt(
 }
 #endif
 
+/* the queue's squads made as the room comes (a wave's, the bonus round's) */
+static void forge_modes_pending_update(
+	void)
+{
+	short index;
+
+	for (index = 0; index < forge_modes.pending_count;)
+	{
+		if (forge_modes.pending_squads[index].count <= 0)
+		{
+			csmemmove(&forge_modes.pending_squads[index], &forge_modes.pending_squads[index + 1],
+				(size_t)(forge_modes.pending_count - index - 1) * sizeof(forge_modes.pending_squads[0]));
+			forge_modes.pending_count--;
+			continue;
+		}
+		if (!forge_modes_spawn(&forge_modes.pending_squads[index]))
+			break;
+		if (forge_modes.pending_squads[index].count > 0)
+			break;
+	}
+}
+
+/* (forge_modes_begin) the bonus round's settings: the layout's first bonus
+round marker's (its time, its points a kill, its squad and how many, or the
+bonus round off), else ours - a minute of Grunts, 100 points a kill */
+static void forge_modes_bonus_settings(
+	void)
+{
+	short index;
+
+	forge_modes.bonus_on = TRUE;
+	forge_modes.bonus_seconds = FORGE_MODE_BONUS_SECONDS;
+	forge_modes.bonus_points = FORGE_MODE_BONUS_POINTS;
+	forge_modes.bonus_squad = _forge_mode_squad_grunts;
+	forge_modes.bonus_count = 4;
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
+	{
+		struct forge_spawn const *spawn = &forge_globals.spawns[index];
+
+		if (spawn->kind != _forge_mode_marker_bonus_round)
+			continue;
+		forge_modes.bonus_on = !(spawn->mode.flags & FORGE_MODE_FLAG_OFF);
+		forge_modes.bonus_seconds = (short)PIN(spawn->mode.seconds, FORGE_FILE_BONUS_MINIMUM_SECONDS, FORGE_FILE_BONUS_MAXIMUM_SECONDS);
+		forge_modes.bonus_points = (short)PIN(spawn->mode.points, 25, 500);
+		forge_modes.bonus_squad = (short)(spawn->variant % NUMBER_OF_FORGE_MODE_SQUADS);
+		forge_modes.bonus_count = (short)PIN(spawn->count, 1, 8);
+		break;
+	}
+}
+
+/* the bonus round's rush kept coming: a squad at a time while fewer than
+FORGE_MODES_BONUS_ALIVE live, from the bonus round markers in turn, else
+from the layout's hostile zones (Grunts, on the ground) */
+static void forge_modes_bonus_queue(
+	void)
+{
+	short places[16];
+	short count = 0;
+	short index;
+	boolean markers = FALSE;
+	struct forge_spawn const *spawn;
+
+	if (forge_modes.pending_count > 0 || forge_modes_alive(FALSE) + forge_modes.bonus_count > FORGE_MODES_BONUS_ALIVE + 2)
+		return;
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE && count < (short)NUMBEROF(places); index++)
+	{
+		spawn = &forge_globals.spawns[index];
+		if (spawn->kind == _forge_mode_marker_bonus_round && !(spawn->mode.flags & FORGE_MODE_FLAG_OFF))
+		{
+			if (!markers)
+				count = 0;
+			markers = TRUE;
+			places[count++] = index;
+		}
+		else if (!markers && spawn->kind == _forge_mode_marker_ai_zone && spawn->team == FORGE_MODE_TEAM_NONE &&
+			(!spawn->game_types || (spawn->game_types & FORGE_FILE_GAME_TYPE_FIREFIGHT)))
+		{
+			places[count++] = index;
+		}
+	}
+	if (!count)
+		return;
+	spawn = &forge_globals.spawns[places[forge_modes.bonus_next_zone++ % count]];
+	forge_modes_queue_bonus = TRUE;
+	forge_modes_queue(markers ? forge_modes.bonus_squad : (short)_forge_mode_squad_grunts, forge_modes.bonus_count,
+		&spawn->home.position, MAX(4.f, forge_mode_marker_radius(spawn)), FALSE,
+		markers && (spawn->mode.flags & FORGE_MODE_FLAG_DROPSHIP) != 0, FORGE_MODES_NO_YAW);
+	forge_modes_queue_bonus = FALSE;
+}
+
+/* the next set (a round's banner), or the game won after the last */
+static void forge_modes_set_next(
+	void)
+{
+	if (forge_modes.firefight.sets && forge_modes.set >= forge_modes.firefight.sets)
+	{
+		forge_modes_end(TRUE);
+		return;
+	}
+	forge_modes.set++;
+	forge_modes.round = 1;
+	forge_modes_round_begin();
+}
+
+/* (a set's last round cleared) the bonus round's banner */
+static void forge_modes_bonus_begin(
+	void)
+{
+	char line[96];
+
+	forge_modes.bonus_kills = 0;
+	forge_modes.bonus_score = 0;
+	forge_modes.pending_count = 0;
+	snprintf(line, sizeof(line), T("%d seconds: %d points a kill"), forge_modes.bonus_seconds,
+		(int)(forge_modes.bonus_points * forge_modes_score_multiplier() + 0.5f));
+	forge_modes_banner(T("Bonus round"), line, FORGE_MODES_BONUS_START_SECONDS);
+	forge_modes_state(_forge_modes_state_bonus_start);
+	platform_log("forge modes: set %d's bonus round: %d s, %d points a kill, squads of %s", forge_modes.set,
+		forge_modes.bonus_seconds, forge_modes.bonus_points, forge_modes_squads[forge_modes.bonus_squad].composition);
+}
+
+/* the bonus round's time up: its enemies left gone (no points), its total */
+static void forge_modes_bonus_finish(
+	void)
+{
+	char line[96];
+	short index;
+	short erased = 0;
+
+	forge_modes.pending_count = 0;
+	for (index = 0; index < forge_modes.unit_count; index++)
+	{
+		struct forge_modes_unit *unit = &forge_modes.units[index];
+		struct unit_datum *datum = forge_modes_living_unit(unit->unit_index);
+
+		if (!datum || unit->ally || unit->counted)
+			continue;
+		unit->counted = TRUE;
+		if (datum->unit.actor_index != NONE)
+			actor_delete(datum->unit.actor_index, FALSE);
+		if (datum->unit.player_index == NONE)
+			object_delete(unit->unit_index);
+		erased++;
+	}
+	snprintf(line, sizeof(line), T("%ld kills: %ld points"), forge_modes.bonus_kills, forge_modes.bonus_score);
+	forge_modes_banner(T("Bonus round over"), line, FORGE_MODES_BONUS_END_SECONDS);
+	forge_modes_state(_forge_modes_state_bonus_end);
+	platform_log("forge modes: the bonus round over: %ld kills, %ld points (%ld in all), %d left gone", forge_modes.bonus_kills,
+		forge_modes.bonus_score, forge_modes.bonus_total, erased);
+}
+
 static void forge_modes_firefight_update(
 	void)
 {
 	long now = game_time_get();
 	long in_state = now - forge_modes.state_time;
-	short index;
 
 #ifndef HALO_RELEASE
 	forge_modes_hunt();
@@ -1604,20 +1853,7 @@ static void forge_modes_firefight_update(
 		short enemies;
 
 		/* (the queue made as room comes) */
-		for (index = 0; index < forge_modes.pending_count;)
-		{
-			if (forge_modes.pending_squads[index].count <= 0)
-			{
-				csmemmove(&forge_modes.pending_squads[index], &forge_modes.pending_squads[index + 1],
-					(size_t)(forge_modes.pending_count - index - 1) * sizeof(forge_modes.pending_squads[0]));
-				forge_modes.pending_count--;
-				continue;
-			}
-			if (!forge_modes_spawn(&forge_modes.pending_squads[index]))
-				break;
-			if (forge_modes.pending_squads[index].count > 0)
-				break;
-		}
+		forge_modes_pending_update();
 		enemies = forge_modes_alive(FALSE);
 		if (forge_modes.pending_count > 0)
 			break;
@@ -1630,7 +1866,7 @@ static void forge_modes_firefight_update(
 		else
 			forge_modes.straggler_since = NONE;
 		if (enemies == 0 || (forge_modes.straggler_since != NONE &&
-				now - forge_modes.straggler_since >= FORGE_MODES_STRAGGLER_SECONDS * TICKS_PER_SECOND && !forge_modes_boss_wave()))
+				now - forge_modes.straggler_since >= FORGE_MODES_STRAGGLER_SECONDS * TICKS_PER_SECOND))
 		{
 			platform_log("forge modes: wave %d of round %d done (%d made, %d left)", forge_modes.wave, forge_modes.round,
 				forge_modes.wave_made, enemies);
@@ -1671,20 +1907,41 @@ static void forge_modes_firefight_update(
 	case _forge_modes_state_round_break:
 		if (in_state >= FORGE_MODES_ROUND_BREAK_SECONDS * TICKS_PER_SECOND)
 		{
+			/* (a set's last round: its bonus round, then the next set) */
 			if (forge_modes.round >= forge_modes.firefight.rounds)
 			{
-				if (forge_modes.firefight.sets && forge_modes.set >= forge_modes.firefight.sets)
-				{
-					forge_modes_end(TRUE);
-					break;
-				}
-				forge_modes.set++;
-				forge_modes.round = 1;
+				if (forge_modes.bonus_on)
+					forge_modes_bonus_begin();
+				else
+					forge_modes_set_next();
+				break;
 			}
-			else
-				forge_modes.round++;
+			forge_modes.round++;
 			forge_modes_round_begin();
 		}
+		break;
+	case _forge_modes_state_bonus_start:
+		if (in_state >= FORGE_MODES_BONUS_START_SECONDS * TICKS_PER_SECOND)
+		{
+			forge_modes.bonus_until = now + (long)forge_modes.bonus_seconds * TICKS_PER_SECOND;
+			forge_modes.wave_made = 0;
+			forge_modes.bonus_next_zone = 0;
+			forge_modes_state(_forge_modes_state_bonus);
+			forge_modes_bonus_queue();
+		}
+		break;
+	case _forge_modes_state_bonus:
+		if (now >= forge_modes.bonus_until)
+		{
+			forge_modes_bonus_finish();
+			break;
+		}
+		forge_modes_bonus_queue();
+		forge_modes_pending_update();
+		break;
+	case _forge_modes_state_bonus_end:
+		if (in_state >= FORGE_MODES_BONUS_END_SECONDS * TICKS_PER_SECOND)
+			forge_modes_set_next();
 		break;
 	case _forge_modes_state_over:
 		if (in_state >= FORGE_MODES_OVER_SECONDS * TICKS_PER_SECOND && forge_modes.running)
@@ -1697,6 +1954,194 @@ static void forge_modes_firefight_update(
 		}
 		break;
 	}
+}
+
+/* the layout's Firefight zones (hostile or allied, of Firefight's or both
+modes') */
+static short forge_modes_zones_count(
+	void)
+{
+	short index;
+	short count = 0;
+
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
+	{
+		struct forge_spawn const *spawn = &forge_globals.spawns[index];
+
+		if (spawn->kind == _forge_mode_marker_ai_zone && spawn->team != FORGE_MODE_TEAM_BLUE &&
+			(!spawn->game_types || (spawn->game_types & FORGE_FILE_GAME_TYPE_FIREFIGHT)))
+		{
+			count++;
+		}
+	}
+	return count;
+}
+
+/* a mode marker of ours added to the layout's table (a built-in layout's,
+the map's own starts'), as a map variant's record would be */
+static boolean forge_modes_marker_add(
+	short kind,
+	real_point3d const *at,
+	real yaw,
+	short variant,
+	short count,
+	short radius,
+	unsigned char rounds,
+	unsigned char waves,
+	boolean dropship)
+{
+	struct forge_file_record record;
+	struct forge_transform home;
+
+	csmemset(&record, 0, sizeof(record));
+	csmemset(&home, 0, sizeof(home));
+	record.team = kind == _forge_mode_marker_drop_point ? FORGE_MODE_TEAM_HOSTILE : FORGE_MODE_TEAM_NONE;
+	record.variant = (unsigned char)variant;
+	record.count = (unsigned char)count;
+	record.game_types = FORGE_FILE_GAME_TYPE_FIREFIGHT;
+	record.mode.radius = (unsigned char)(radius * FORGE_FILE_MODE_RADIUS_UNITS);
+	record.mode.rounds = rounds;
+	record.mode.waves = waves;
+	record.mode.flags = (unsigned char)(dropship ? FORGE_MODE_FLAG_DROPSHIP : 0);
+	if (kind == _forge_mode_marker_bonus_round)
+	{
+		record.mode.seconds = FORGE_MODE_BONUS_SECONDS;
+		record.mode.points = FORGE_MODE_BONUS_POINTS;
+	}
+	if (kind == _forge_mode_marker_drop_point)
+	{
+		record.game_types = 0;
+		csmemset(&record.mode, 0, sizeof(record.mode));
+	}
+	home.position = *at;
+	home.forward.i = cosine(yaw);
+	home.forward.j = sine(yaw);
+	home.up = *global_up3d;
+	return forge_mode_marker_add(0, kind, &home, &record) != NULL;
+}
+
+/* (forge_modes_map_loaded) a stock map's built-in layout put in the
+Forge layout's table, when the map variant has no Firefight zone: its
+start's initial spawns and respawn points, its zones (by dropship: a
+hostile drop point of ours on each, facing the way the ship comes), its
+bonus round's place */
+static void forge_modes_builtin_load(
+	char const *scenario_name)
+{
+	char map[FORGE_FILE_MAP_NAME_SIZE];
+	short builtin, index;
+	short zones = 0;
+
+	forge_modes.builtin = NONE;
+	if (forge_modes_zones_count() || !forge_map_short_name(scenario_name, map, sizeof(map)))
+		return;
+	builtin = forge_modes_builtin_of(map);
+	if (builtin == NONE)
+		return;
+	for (index = 0; index < FORGE_MODES_BUILTIN_STARTS; index++)
+	{
+		real const *start = forge_modes_builtins[builtin].starts[index];
+		struct forge_transform home;
+		short kind;
+
+		csmemset(&home, 0, sizeof(home));
+		home.position.x = start[0];
+		home.position.y = start[1];
+		home.position.z = start[2];
+		home.forward.i = cosine(start[3]);
+		home.forward.j = sine(start[3]);
+		home.up = *global_up3d;
+		for (kind = 0; kind < 2; kind++)
+			forge_spawn_add(0, kind ? _forge_spawn_respawn : _forge_spawn_initial, NONE, 0, 0, &home);
+	}
+	for (index = 0; index < FORGE_MODES_BUILTIN_ZONES; index++)
+	{
+		struct forge_modes_builtin_zone const *zone = &forge_modes_builtins[builtin].zones[index];
+		real_point3d at;
+		boolean dropship = zone->yaw != FORGE_MODES_GROUND;
+
+		if (!zone->count)
+			continue;
+		at.x = zone->x;
+		at.y = zone->y;
+		at.z = zone->z;
+		if (forge_modes_marker_add(_forge_mode_marker_ai_zone, &at, 0.f, zone->squad, zone->count, zone->radius, zone->rounds,
+				zone->waves, dropship))
+		{
+			zones++;
+		}
+		if (dropship)
+			forge_modes_marker_add(_forge_mode_marker_drop_point, &at, zone->yaw, _forge_mode_ship_by_species, 0, 0, 0, 0, FALSE);
+	}
+	{
+		real const *bonus = forge_modes_builtins[builtin].bonus;
+		real_point3d at = { bonus[0], bonus[1], bonus[2] };
+
+		forge_modes_marker_add(_forge_mode_marker_bonus_round, &at, 0.f, _forge_mode_squad_grunts, 4, (short)bonus[3], 0, 0, FALSE);
+	}
+	forge_modes.builtin = builtin;
+	platform_log("forge modes: %s's built-in Firefight layout: %d zones, its start and bonus round", map, zones);
+}
+
+/* (forge_modes_begin) no zone of the variant's nor a built-in layout's:
+zones at the map's own starting locations away from the player - up to
+four, each the farthest from the player and the others -, our squads the
+built-in layouts' kinds, on the ground */
+static void forge_modes_zones_from_map(
+	void)
+{
+	static struct
+	{
+		short squad;
+		unsigned char count, rounds, waves;
+	} const kinds[] =
+	{
+		{ _forge_mode_squad_grunts, 4, 0, 0 },
+		{ _forge_mode_squad_grunts_jackals, 4, 0, 0x1E },
+		{ _forge_mode_squad_elite_grunts, 4, 0x06, 0x1C },
+		{ _forge_mode_squad_elites, 2, 0x04, 0x18 },
+	};
+	struct scenario *scenario = global_scenario_get();
+	long player_index = forge_modes_local_player();
+	real_point3d player;
+	real_point3d chosen[NUMBEROF(kinds)];
+	short count = 0;
+
+	if (!scenario || player_index == NONE || !forge_modes_living_unit(player_get(player_index)->unit_index))
+		return;
+	object_get_origin(player_get(player_index)->unit_index, &player);
+	while (count < (short)NUMBEROF(kinds))
+	{
+		long index, best = NONE;
+		real best_distance = 25.f;
+
+		for (index = 0; index < scenario->players.count; index++)
+		{
+			struct player_starting_location const *start =
+				TAG_BLOCK_GET_ELEMENT(&scenario->players, index, struct player_starting_location);
+			real nearest = distance3d(&start->position, &player);
+			short other;
+
+			for (other = 0; other < count; other++)
+				nearest = MIN(nearest, distance3d(&start->position, &chosen[other]) * 2.f);
+			if (nearest > best_distance)
+			{
+				best_distance = nearest;
+				best = index;
+			}
+		}
+		if (best == NONE)
+			break;
+		chosen[count] = TAG_BLOCK_GET_ELEMENT(&scenario->players, best, struct player_starting_location)->position;
+		forge_modes_marker_add(_forge_mode_marker_ai_zone, &chosen[count], 0.f, kinds[count].squad, kinds[count].count, 5,
+			kinds[count].rounds, kinds[count].waves, FALSE);
+		count++;
+	}
+	/* (the heavy wave's Hunters at the farthest) */
+	if (count)
+		forge_modes_marker_add(_forge_mode_marker_ai_zone, &chosen[0], 0.f, _forge_mode_squad_hunters, 2, 5, 0,
+			FORGE_FILE_MODE_HEAVY_WAVE, FALSE);
+	platform_log("forge modes: no Firefight zones: %d from the map's own starts", count);
 }
 
 /* the Firefight game begun, once the player has spawned: the monitor gone,
@@ -1735,6 +2180,8 @@ static void forge_modes_begin(
 	forge_modes.wave = 1;
 	forge_modes.score = forge_modes.kills = forge_modes.deaths = forge_modes.player_kills = 0;
 	forge_modes.waves_cleared = forge_modes.bosses_killed = 0;
+	forge_modes.bonus_kills = forge_modes.bonus_score = forge_modes.bonus_total = 0;
+	forge_modes.bonus_next_zone = 0;
 	csmemset(forge_modes.player_scores, 0, sizeof(forge_modes.player_scores));
 	csmemset(forge_modes.player_kill_counts, 0, sizeof(forge_modes.player_kill_counts));
 	csmemset(forge_modes.player_deaths, 0, sizeof(forge_modes.player_deaths));
@@ -1751,22 +2198,24 @@ static void forge_modes_begin(
 	if (forge_globals.active)
 		forge_end();
 	command_squads_host(TRUE);
-	forge_modes.default_zones = TRUE;
-	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
+	/* (no zone of the variant's nor a built-in layout's: the map's own
+	starts') */
 	{
-		struct forge_spawn const *spawn = &forge_globals.spawns[index];
+		boolean from_map = FALSE;
 
-		if (spawn->kind == _forge_mode_marker_ai_zone && spawn->team != FORGE_MODE_TEAM_BLUE &&
-			(!spawn->game_types || (spawn->game_types & FORGE_FILE_GAME_TYPE_FIREFIGHT)))
+		if (!forge_modes_zones_count())
 		{
-			forge_modes.default_zones = FALSE;
+			forge_modes_zones_from_map();
+			from_map = TRUE;
 		}
+		forge_modes_bonus_settings();
+		platform_log("forge modes: FIREFIGHT begun on %s: %d sets, %d rounds, %d waves, lives %d, difficulty %d, ramp %d, "
+			"skulls %d (mode %d), %d zones (%s), bonus round %s (%d s, %d points a kill)", main_get_map_name() ? main_get_map_name() : "?",
+			forge_modes.firefight.sets, forge_modes.firefight.rounds, forge_modes.firefight.waves, forge_modes.lives,
+			forge_modes.firefight.difficulty, forge_modes.firefight.ramp, forge_modes.skulls, forge_modes.firefight.skull_mode,
+			forge_modes_zones_count(), from_map ? "the map's own starts'" : forge_modes.builtin != NONE ? "the built-in layout's" :
+			"the map variant's", forge_modes.bonus_on ? "on" : "off", forge_modes.bonus_seconds, forge_modes.bonus_points);
 	}
-	platform_log("forge modes: FIREFIGHT begun on %s: %d sets, %d rounds, %d waves, lives %d, difficulty %d, ramp %d, "
-		"skulls %d (mode %d), %s zones", main_get_map_name() ? main_get_map_name() : "?", forge_modes.firefight.sets,
-		forge_modes.firefight.rounds, forge_modes.firefight.waves, forge_modes.lives, forge_modes.firefight.difficulty,
-		forge_modes.firefight.ramp, forge_modes.skulls, forge_modes.firefight.skull_mode,
-		forge_modes.default_zones ? "Blood Gulch's own" : "the layout's");
 	forge_modes_round_begin();
 }
 
@@ -1878,6 +2327,9 @@ static void forge_modes_map_loaded(
 	}
 	forge_modes.pending = forge_modes.requested;
 	forge_modes.requested = _forge_mode_none;
+	/* (the map variant's Firefight zones, else the map's built-in layout:
+	before anyone spawns, its start theirs) */
+	forge_modes_builtin_load(scenario_name);
 	forge_modes_build_out();
 	platform_log("forge modes: %s loaded for a FIREFIGHT game", scenario_name);
 }
@@ -1910,8 +2362,11 @@ static void forge_modes_update(
 	do) */
 	if (forge_modes.skulls_on & FORGE_MODE_SKULL_BLACK_EYE)
 		h2_skulls_update();
-	if (game_time_get() < forge_modes.next_think_time && forge_modes.state != _forge_modes_state_wave)
+	if (game_time_get() < forge_modes.next_think_time && forge_modes.state != _forge_modes_state_wave &&
+		forge_modes.state != _forge_modes_state_bonus)
+	{
 		return;
+	}
 	forge_modes.next_think_time = game_time_get() + FORGE_MODES_THINK_TICKS;
 	forge_modes_firefight_update();
 }
@@ -1923,65 +2378,105 @@ static char const *const forge_modes_skull_names[] =
 };
 
 /* (forge_draw's, the HUD) in the Halo 3 menus' look, as Command mode's
-(command_hud.h): the game's box at the top left - its set and round, the
-wave's band filling as the wave's enemies die, the score, the lives, the
-skulls on -, the round's objective and time and the boss's health under it;
-the banner in the middle. Blind: the banner only */
+(command_hud.h): the game's box at the bottom right, where ODST's and
+Reach's Firefight keep their score and lives (Halo 3's scoreboard's place;
+Firefight round 3: at the top left it lay over the game's own messages -
+"Respawn in", "was killed by") - its set and round, the wave's band filling
+as the wave's enemies die, the score, the lives, the skulls on, the round's
+objective and time; in the bonus round its time's band running down, its
+kills and points. The banner in the middle. Blind: the banner only */
+#define FORGE_MODES_HUD_BOX 250.f
+#define FORGE_MODES_HUD_ROW 17.f
+/* (the box's bottom above the screen's: clear of the game's own lower
+corner) */
+#define FORGE_MODES_HUD_BOTTOM 418.f
+
 static void forge_modes_draw(
 	short local_player_index)
 {
 	real width, x, y;
-	real const box = 250.f;
+	real const box = FORGE_MODES_HUD_BOX;
 	char line[128];
 	char right[64];
+	boolean bonus = forge_modes.state == _forge_modes_state_bonus_start || forge_modes.state == _forge_modes_state_bonus ||
+		forge_modes.state == _forge_modes_state_bonus_end;
 
 	if (!forge_modes.running || local_player_index != forge_globals.local_player_index || game_time_get_paused())
 		return;
 	if (!command_hud_frame_begin(&width))
 		return;
-	/* (under the game's own weapon and grenade panel at the top left) */
-	x = 12.f;
-	y = 50.f;
 	if (!(forge_modes.skulls_on & FORGE_MODE_SKULL_BLIND))
 	{
 		short enemies = forge_modes_alive(FALSE);
 		short made = (short)MAX(forge_modes.wave_made, enemies);
 		real fill = forge_modes.state == _forge_modes_state_wave && made > 0 ? (real)(made - enemies) / (real)made :
 			forge_modes.state == _forge_modes_state_wave ? 0.f : 1.f;
+		short rows = 3;
+		boolean objective = !bonus && forge_modes.objective != NONE && !forge_modes.objective_done &&
+			forge_modes.objective < forge_globals.spawn_count;
+		boolean round_time = !bonus && forge_modes.firefight.round_minutes;
 
-		/* (the title strip: the mode, its set and round) */
+		rows = (short)(rows + (forge_modes.skulls_on ? 1 : 0) + (objective ? 1 : 0) + (round_time ? 1 : 0));
+		/* (its rows from the bottom right up) */
+		x = width - box - 12.f;
+		y = FORGE_MODES_HUD_BOTTOM - 19.f - FORGE_MODES_HUD_ROW * (real)(rows - 1);
+		/* (the title strip: the mode, its set and round - or the bonus
+		round) */
 		command_hud_draw_art(COMMAND_HUD_ART_STRIP, x, y, x + box, y + 18.f, 0.85f);
 		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + 6.f, y + 2.f, x + box, 0, COMMAND_HUD_LIGHT, T(FORGE_FIREFIGHT_NAME));
-		if (forge_modes.firefight.sets)
+		if (bonus)
+			snprintf(line, sizeof(line), "%s", T("BONUS ROUND"));
+		else if (forge_modes.firefight.sets)
 			snprintf(line, sizeof(line), T("SET %d/%d  ROUND %d/%d"), forge_modes.set, forge_modes.firefight.sets, forge_modes.round,
 				forge_modes.firefight.rounds);
 		else
 			snprintf(line, sizeof(line), T("SET %d  ROUND %d/%d"), forge_modes.set, forge_modes.round, forge_modes.firefight.rounds);
-		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x, y + 2.f, x + box - 6.f, 1, COMMAND_HUD_DIM, line);
+		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x, y + 2.f, x + box - 6.f, 1, bonus ? COMMAND_HUD_ORANGE : COMMAND_HUD_DIM, line);
 		y += 19.f;
-		/* (the wave: its band filled by the enemies killed) */
-		command_hud_draw_art(COMMAND_HUD_ART_PANEL, x, y, x + box, y + 16.f, 0.8f);
-		command_hud_draw_art(COMMAND_HUD_ART_BAND_BLUE, x, y, x + MAX(4.f, box * PIN(fill, 0.f, 1.f)), y + 16.f, 0.95f);
-		snprintf(line, sizeof(line), forge_modes_boss_wave() ? T("BOSS WAVE") : T("WAVE %d/%d"), forge_modes.wave,
-			forge_modes.firefight.waves);
-		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + 6.f, y + 1.f, x + box, 0, COMMAND_HUD_LIGHT, line);
-		snprintf(right, sizeof(right), T("ENEMIES %d"), enemies);
-		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x, y + 1.f, x + box - 6.f, 1, COMMAND_HUD_LIGHT, right);
-		y += 17.f;
-		/* (the score, the lives) */
+		if (bonus)
+		{
+			/* (the bonus round's time: its band running down, its kills) */
+			long left = forge_modes.state == _forge_modes_state_bonus ? MAX(0, forge_modes.bonus_until - game_time_get()) :
+				forge_modes.state == _forge_modes_state_bonus_start ? (long)forge_modes.bonus_seconds * TICKS_PER_SECOND : 0;
+			long seconds = (left + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND;
+
+			fill = forge_modes.bonus_seconds > 0 ? (real)left / (real)((long)forge_modes.bonus_seconds * TICKS_PER_SECOND) : 0.f;
+			command_hud_draw_art(COMMAND_HUD_ART_PANEL, x, y, x + box, y + 16.f, 0.8f);
+			command_hud_draw_art(COMMAND_HUD_ART_BAND_RED, x, y, x + MAX(4.f, box * PIN(fill, 0.f, 1.f)), y + 16.f, 0.95f);
+			snprintf(line, sizeof(line), T("TIME %ld:%02ld"), seconds / 60, seconds % 60);
+			command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + 6.f, y + 1.f, x + box, 0, seconds <= 10 && left > 0 ? COMMAND_HUD_RED :
+				COMMAND_HUD_LIGHT, line);
+			snprintf(right, sizeof(right), T("KILLS %ld"), forge_modes.bonus_kills);
+			command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x, y + 1.f, x + box - 6.f, 1, COMMAND_HUD_LIGHT, right);
+		}
+		else
+		{
+			/* (the wave: its band filled by the enemies killed) */
+			command_hud_draw_art(COMMAND_HUD_ART_PANEL, x, y, x + box, y + 16.f, 0.8f);
+			command_hud_draw_art(COMMAND_HUD_ART_BAND_BLUE, x, y, x + MAX(4.f, box * PIN(fill, 0.f, 1.f)), y + 16.f, 0.95f);
+			snprintf(line, sizeof(line), T("WAVE %d/%d"), forge_modes.wave, forge_modes.firefight.waves);
+			command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + 6.f, y + 1.f, x + box, 0, COMMAND_HUD_LIGHT, line);
+			snprintf(right, sizeof(right), T("ENEMIES %d"), enemies);
+			command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x, y + 1.f, x + box - 6.f, 1, COMMAND_HUD_LIGHT, right);
+		}
+		y += FORGE_MODES_HUD_ROW;
+		/* (the score, the lives - in the bonus round its points) */
 		command_hud_draw_art(COMMAND_HUD_ART_PANEL, x, y, x + box, y + 16.f, 0.8f);
 		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + 6.f, y + 1.f, x + box, 0, COMMAND_HUD_ITEM, T("SCORE"));
 		snprintf(line, sizeof(line), "%ld", forge_modes.score);
 		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + 60.f, y + 1.f, x + box * 0.5f, 0, COMMAND_HUD_LIGHT, line);
-		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + box * 0.5f + 6.f, y + 1.f, x + box, 0, COMMAND_HUD_ITEM, T("LIVES"));
+		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + box * 0.5f + 6.f, y + 1.f, x + box, 0, COMMAND_HUD_ITEM,
+			bonus ? T("BONUS") : T("LIVES"));
 		/* (unlimited: a dash) */
-		if (forge_modes.lives == NONE)
+		if (bonus)
+			snprintf(line, sizeof(line), "%ld", forge_modes.bonus_score);
+		else if (forge_modes.lives == NONE)
 			snprintf(line, sizeof(line), "%s", "-");
 		else
 			snprintf(line, sizeof(line), "%d", forge_modes.lives);
 		command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x, y + 1.f, x + box - 6.f, 1,
-			forge_modes.lives != NONE && forge_modes.lives <= 1 ? COMMAND_HUD_RED : COMMAND_HUD_LIGHT, line);
-		y += 17.f;
+			bonus ? COMMAND_HUD_ORANGE : forge_modes.lives != NONE && forge_modes.lives <= 1 ? COMMAND_HUD_RED : COMMAND_HUD_LIGHT, line);
+		y += FORGE_MODES_HUD_ROW;
 		/* (the skulls on) */
 		if (forge_modes.skulls_on)
 		{
@@ -1999,25 +2494,23 @@ static void forge_modes_draw(
 			}
 			command_hud_draw_art(COMMAND_HUD_ART_STRIP, x, y, x + box, y + 16.f, 0.85f);
 			command_hud_draw_text(COMMAND_HUD_FONT_SMALL, x + 6.f, y + 2.f, x + box, 0, COMMAND_HUD_ORANGE, line);
-			y += 17.f;
+			y += FORGE_MODES_HUD_ROW;
 		}
 		/* (the round's objective, its time) */
-		if (forge_modes.objective != NONE && !forge_modes.objective_done && forge_modes.objective < forge_globals.spawn_count)
+		if (objective)
 		{
 			struct forge_spawn const *spawn = &forge_globals.spawns[forge_modes.objective];
 
 			if (spawn->variant == _forge_mode_objective_hold_zone)
 				snprintf(line, sizeof(line), T("HOLD THE ZONE %ld/%d S"), forge_modes.objective_ticks / TICKS_PER_SECOND, spawn->mode.seconds);
-			else if (spawn->variant == _forge_mode_objective_defend_zone)
+			else
 				snprintf(line, sizeof(line), T("DEFEND THE ZONE: BREACHED %ld/%d S"), forge_modes.objective_ticks / TICKS_PER_SECOND,
 					spawn->mode.seconds);
-			else
-				snprintf(line, sizeof(line), "%s", T("KILL THE BOSS"));
 			command_hud_draw_art(COMMAND_HUD_ART_STRIP, x, y, x + box, y + 16.f, 0.85f);
 			command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x + 6.f, y + 1.f, x + box, 0, COMMAND_HUD_ORANGE, line);
-			y += 17.f;
+			y += FORGE_MODES_HUD_ROW;
 		}
-		if (forge_modes.firefight.round_minutes)
+		if (round_time)
 		{
 			long left = (long)forge_modes.firefight.round_minutes * 60 - (game_time_get() - forge_modes.round_start_time) / TICKS_PER_SECOND;
 
@@ -2027,21 +2520,9 @@ static void forge_modes_draw(
 			snprintf(line, sizeof(line), "%ld:%02ld", left / 60, left % 60);
 			command_hud_draw_text(COMMAND_HUD_FONT_ITEM, x, y + 1.f, x + box - 6.f, 1, left < 30 ? COMMAND_HUD_RED : COMMAND_HUD_LIGHT,
 				line);
-			y += 17.f;
-		}
-		/* (the boss: its name over its health's band, at the top's middle) */
-		if (forge_modes.boss_unit_index != NONE && forge_modes_living_unit(forge_modes.boss_unit_index))
-		{
-			struct object_datum const *boss = object_get(forge_modes.boss_unit_index);
-			real health = PIN(1.f - boss->object.current_body_damage, 0.f, 1.f);
-			real bx = width * 0.5f - 130.f;
-
-			command_hud_draw_art(COMMAND_HUD_ART_PANEL, bx, 12.f, bx + 260.f, 30.f, 0.8f);
-			command_hud_draw_art(COMMAND_HUD_ART_BAND_RED, bx, 12.f, bx + MAX(4.f, 260.f * health), 30.f, 0.95f);
-			command_hud_draw_text(COMMAND_HUD_FONT_ITEM, bx, 14.f, bx + 260.f, 2, COMMAND_HUD_LIGHT, forge_modes.boss_name);
 		}
 	}
-	/* (the banner: a round's start, a wave's, the end) */
+	/* (the banner: a round's start, the bonus round's, the end) */
 	if (forge_modes.banner[0] && system_milliseconds() < forge_modes.banner_until)
 	{
 		real top = 96.f;
@@ -2052,6 +2533,21 @@ static void forge_modes_draw(
 		if (forge_modes.banner_line[0])
 			command_hud_draw_text(COMMAND_HUD_FONT_ITEM, 0.f, top + 31.f, width, 2, COMMAND_HUD_LIGHT, forge_modes.banner_line);
 	}
+}
+
+/* a map's built-in Firefight layout (its short name: bloodgulch), NONE
+none */
+short forge_modes_builtin_of(
+	char const *map)
+{
+	short index;
+
+	for (index = 0; map && index < (short)NUMBEROF(forge_modes_builtins); index++)
+	{
+		if (!strcmp(forge_modes_builtins[index].map, map))
+			return index;
+	}
+	return NONE;
 }
 
 void forge_modes_game_request(
@@ -2100,7 +2596,8 @@ boolean forge_modes_carnage_report(
 	team->kills = forge_modes.kills;
 	team->deaths = forge_modes.deaths;
 	team->objective[0] = forge_modes.waves_cleared;
-	team->objective[1] = forge_modes.bosses_killed;
+	/* (the bonus rounds' points: Firefight has no bosses) */
+	team->objective[1] = forge_modes.bonus_total;
 	report->row_count = 1;
 	for (index = 0; index < player_count && report->row_count < CARNAGE_REPORT_MAXIMUM_ROWS; index++)
 	{
@@ -2149,6 +2646,26 @@ static boolean forge_modes_command(
 			forge_modes.state, forge_modes.set, forge_modes.round, forge_modes.wave, forge_modes.score, forge_modes.kills,
 			forge_modes.player_kills, forge_modes.deaths, forge_modes.lives, forge_modes_alive(FALSE), forge_modes_alive(TRUE),
 			forge_modes.pending_count, game_difficulty_level_get(), forge_modes.skulls_on);
+		/* (and how far the nearest enemy is from the player) */
+		{
+			long player_index = forge_modes_local_player();
+			long unit_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+			real nearest = -1.f;
+			short index;
+
+			for (index = 0; forge_modes_living_unit(unit_index) && index < forge_modes.unit_count; index++)
+			{
+				real_point3d a, b;
+
+				if (forge_modes.units[index].ally || !forge_modes_living_unit(forge_modes.units[index].unit_index))
+					continue;
+				object_get_origin(unit_index, &a);
+				object_get_origin(forge_modes.units[index].unit_index, &b);
+				if (nearest < 0.f || distance3d(&a, &b) < nearest)
+					nearest = distance3d(&a, &b);
+			}
+			platform_log("forge modes: the nearest enemy %.1f wu from the player", nearest);
+		}
 		return TRUE;
 	}
 	/* (tests) "mode clear": every enemy killed as the local player's kill;
@@ -2217,6 +2734,34 @@ static boolean forge_modes_command(
 		platform_log("forge modes: put: the player at %.2f %.2f %.2f", at.x, at.y, at.z);
 		return TRUE;
 	}
+#ifndef HALO_RELEASE
+	/* (tests) "mode places": the map's own starting locations and netgame
+	flags logged (the built-in layouts' places were chosen from them) */
+	if (!strcmp(rest, "places"))
+	{
+		struct scenario *scenario = global_scenario_get();
+		long index;
+
+		for (index = 0; scenario && index < scenario->players.count; index++)
+		{
+			struct player_starting_location const *start =
+				TAG_BLOCK_GET_ELEMENT(&scenario->players, index, struct player_starting_location);
+
+			platform_log("forge modes: places: start %ld at %.2f %.2f %.2f facing %.2f team %d types %d %d %d %d", index,
+				start->position.x, start->position.y, start->position.z, start->facing, start->team_index, start->game_types[0],
+				start->game_types[1], start->game_types[2], start->game_types[3]);
+		}
+		for (index = 0; scenario && index < scenario->netgame_flags.count; index++)
+		{
+			struct scenario_netgame_flag const *flag =
+				TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, index, struct scenario_netgame_flag);
+
+			platform_log("forge modes: places: flag %ld type %d team %d at %.2f %.2f %.2f facing %.2f", index, flag->type,
+				flag->team_index, flag->position.x, flag->position.y, flag->position.z, flag->facing);
+		}
+		return TRUE;
+	}
+#endif
 	if (!strcmp(rest, "die") && forge_modes.running)
 	{
 		long player_index = forge_modes_local_player();

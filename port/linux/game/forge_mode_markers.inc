@@ -10,8 +10,14 @@ base it defends, its delivery), a BOSS (its kind, a name of our own list,
 its points, its toughness, its side, its round or its minute, its return,
 its delivery), a BASE (its letter, its owner at the start, a team's home
 base, its radius, its capture time), a CORE (its team, its hull), a DROP
-POINT (its side, its ship, its facing) and a FIREFIGHT OBJECTIVE (its kind,
-its round, its radius, its time, a defended object's hull).
+POINT (its side, its ship, its facing), a FIREFIGHT OBJECTIVE (its kind,
+its round, its radius, its time, a defended object's hull) and a BONUS ROUND
+(Firefight round 3: where the bonus round's rush comes from - its squad, how
+many, its radius, its delivery - and the bonus round's own settings, its
+time and its points a kill, or the bonus round off). The OBJECTIVES browser
+offers no BOSS now (the owner, Nov 5: "Firefight didn't really have bosses,
+it had bonus rounds"): a boss is Warzone's, a layout's own still read,
+drawn, edited and saved for its later game type, and Firefight ignores it.
 
 Each is no object of the map's: a marker in the player spawn points' table
 (forge_globals.spawns, its kind past theirs: forge.h _forge_mode_marker_*),
@@ -41,7 +47,7 @@ why).
 /* (the OBJECTIVES category's game modes' items' names: forge.c's forge_mode_marker_names) */
 static char const *const forge_mode_marker_log_names[NUMBER_OF_FORGE_MODE_MARKERS] =
 {
-	"AI spawn zone", "boss", "base", "core", "drop point", "Firefight objective",
+	"AI spawn zone", "boss", "base", "core", "drop point", "Firefight objective", "bonus round",
 };
 
 /* an AI spawn zone's squads (forge_files.h _forge_mode_squad_*' order) */
@@ -49,6 +55,7 @@ static char const *const forge_mode_squad_names[NUMBER_OF_FORGE_MODE_SQUADS] =
 {
 	N_("Marines"), N_("Armored marines"), N_("Grunts"), N_("Grunts and Jackals"), N_("Elite and Grunts"), N_("Elites"),
 	N_("Stealth Elites"), N_("Hunter pair"), N_("Flood combat forms"), N_("Flood pod"), N_("Sentinels"), N_("Shade crew"),
+	N_("Elite commanders"),
 };
 
 /* a boss's kinds (_forge_mode_boss_*) */
@@ -83,6 +90,10 @@ static unsigned short const forge_mode_wave_seconds[] = { 0, 30, 60, 90, 120, 18
 #define FORGE_MODE_BOSS_RETURN_STEP 60
 #define FORGE_MODE_POINTS_STEP 25
 #define FORGE_MODE_HULL_STEP 500
+#define FORGE_MODE_BONUS_SECONDS_STEP 15
+/* (a bonus round's: Reach's and ODST's minute) */
+#define FORGE_MODE_BONUS_SECONDS 60
+#define FORGE_MODE_BONUS_POINTS 100
 
 /* ---------- private code */
 
@@ -212,6 +223,13 @@ static void forge_mode_marker_defaults(
 		spawn->mode.radius = 5 * FORGE_FILE_MODE_RADIUS_UNITS;
 		spawn->mode.seconds = 60;
 		break;
+	case _forge_mode_marker_bonus_round:
+		spawn->variant = _forge_mode_squad_grunts;
+		spawn->count = 4;
+		spawn->mode.radius = 6 * FORGE_FILE_MODE_RADIUS_UNITS;
+		spawn->mode.seconds = FORGE_MODE_BONUS_SECONDS;
+		spawn->mode.points = FORGE_MODE_BONUS_POINTS;
+		break;
 	}
 }
 
@@ -252,6 +270,9 @@ static void forge_mode_marker_name(
 		break;
 	case _forge_mode_marker_ff_objective:
 		snprintf(name, (size_t)size, "%s", T(forge_mode_objective_names[spawn->variant % NUMBER_OF_FORGE_MODE_OBJECTIVES]));
+		break;
+	case _forge_mode_marker_bonus_round:
+		snprintf(name, (size_t)size, "%s: %s", kind, T(forge_mode_squad_names[spawn->variant % NUMBER_OF_FORGE_MODE_SQUADS]));
 		break;
 	default:
 		snprintf(name, (size_t)size, "%s", kind);
@@ -355,6 +376,13 @@ static void forge_mode_marker_color(
 		*green = 0.82f;
 		*blue = 0.3f;
 	}
+	/* (a bonus round's orange) */
+	else if (spawn->kind == _forge_mode_marker_bonus_round)
+	{
+		*red = 1.f;
+		*green = 0.55f;
+		*blue = 0.15f;
+	}
 }
 
 /* a modes value's words: both, Firefight's, Warzone's */
@@ -447,8 +475,8 @@ static void forge_mode_marker_properties_get(
 		else
 		{
 			forge_mode_round_text(row[rows++], size, T("ROUND"), spawn->mode.rounds, T("ALL"));
-			if (spawn->mode.waves == FORGE_FILE_MODE_BOSS_WAVE)
-				snprintf(row[rows++], size, "%s: %s", T("WAVE"), T("BOSS WAVE"));
+			if (spawn->mode.waves == FORGE_FILE_MODE_HEAVY_WAVE)
+				snprintf(row[rows++], size, "%s: %s", T("WAVE"), T("HEAVY WAVE ONLY"));
 			else
 				forge_mode_round_text(row[rows++], size, T("WAVE"), spawn->mode.waves, T("ALL"));
 		}
@@ -506,6 +534,16 @@ static void forge_mode_marker_properties_get(
 		}
 		if (spawn->variant == _forge_mode_objective_defend_object)
 			snprintf(row[rows++], size, "%s: %d", T("HULL"), spawn->mode.points);
+		break;
+	case _forge_mode_marker_bonus_round:
+		snprintf(row[rows++], size, "%s: %s", T("BONUS ROUND"), (spawn->mode.flags & FORGE_MODE_FLAG_OFF) ? T("OFF") : T("ON"));
+		snprintf(row[rows++], size, "%s: %s", T("SQUAD"), T(forge_mode_squad_names[spawn->variant % NUMBER_OF_FORGE_MODE_SQUADS]));
+		snprintf(row[rows++], size, "%s: %d", T("COUNT"), spawn->count);
+		snprintf(row[rows++], size, "%s: %d %s", T("RADIUS"), (int)forge_mode_marker_radius(spawn), T("WU"));
+		snprintf(row[rows++], size, T("TIME: %d S"), spawn->mode.seconds);
+		snprintf(row[rows++], size, T("POINTS A KILL: %d"), spawn->mode.points);
+		snprintf(row[rows++], size, "%s: %s", T("DELIVERY"), (spawn->mode.flags & FORGE_MODE_FLAG_DROPSHIP) ? T("DROPSHIP") :
+			T("ON THE GROUND"));
 		break;
 	}
 	properties->marker_rows = rows;
@@ -705,7 +743,11 @@ static void forge_mode_marker_property_apply(
 		switch (property)
 		{
 		case 0:
+			/* (KILL THE BOSS no more: Firefight has no bosses - Firefight
+			round 3; a file's own still read) */
 			spawn->variant = (unsigned char)forge_mode_step_within(spawn->variant, 0, NUMBER_OF_FORGE_MODE_OBJECTIVES - 1, 1, step);
+			if (spawn->variant == _forge_mode_objective_kill_boss)
+				spawn->variant = (unsigned char)forge_mode_step_within(spawn->variant, 0, NUMBER_OF_FORGE_MODE_OBJECTIVES - 1, 1, step);
 			/* (each kind's own fields, as forge_files.h checks them) */
 			spawn->mode.radius = spawn->variant == _forge_mode_objective_kill_boss ? 0 :
 				spawn->mode.radius ? spawn->mode.radius : 5 * FORGE_FILE_MODE_RADIUS_UNITS;
@@ -734,6 +776,22 @@ static void forge_mode_marker_property_apply(
 			spawn->mode.radius = 0;
 			spawn->mode.seconds = 0;
 			spawn->mode.points = 0;
+		}
+		break;
+	case _forge_mode_marker_bonus_round:
+		switch (property)
+		{
+		case 0: spawn->mode.flags ^= FORGE_MODE_FLAG_OFF; break;
+		case 1: spawn->variant = (unsigned char)forge_mode_step_within(spawn->variant, 0, NUMBER_OF_FORGE_MODE_SQUADS - 1, 1, step); break;
+		case 2: spawn->count = (unsigned char)forge_mode_step_within(spawn->count, 1, 8, 1, step); break;
+		case 3: spawn->mode.radius = forge_mode_radius_step(spawn->mode.radius, 2, 16, step); break;
+		case 4:
+			spawn->mode.seconds = (unsigned short)forge_mode_step_within(spawn->mode.seconds, FORGE_FILE_BONUS_MINIMUM_SECONDS,
+				FORGE_FILE_BONUS_MAXIMUM_SECONDS, FORGE_MODE_BONUS_SECONDS_STEP, step);
+			break;
+		case 5: spawn->mode.points = (unsigned short)forge_mode_step_within(spawn->mode.points, 25, 500, FORGE_MODE_POINTS_STEP, step); break;
+		case 6: spawn->mode.flags ^= FORGE_MODE_FLAG_DROPSHIP; break;
+		default: return;
 		}
 		break;
 	default:

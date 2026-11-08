@@ -450,8 +450,19 @@ static char const *const forge_category_log_names[NUMBER_OF_FORGE_CATEGORIES] =
 objects (forge.h's order) */
 static char const *const forge_mode_marker_names[NUMBER_OF_FORGE_MODE_MARKERS] =
 {
-	N_("AI Spawn Zone"), N_("Boss"), N_("Base"), N_("Core"), N_("Drop Point"), N_("Firefight Objective"),
+	N_("AI Spawn Zone"), N_("Boss"), N_("Base"), N_("Core"), N_("Drop Point"), N_("Firefight Objective"), N_("Bonus Round"),
 };
+/* the OBJECTIVES browser's game modes' items, in its order (Firefight round
+3, the owner Nov 5: "Firefight didn't really have bosses, it had bonus
+rounds" - the BOSS item's place the BONUS ROUND's; the boss marker stays
+Warzone's, a layout's own still read, drawn, edited and saved, for its
+later game type) */
+static short const forge_mode_marker_browser[] =
+{
+	_forge_mode_marker_ai_zone, _forge_mode_marker_bonus_round, _forge_mode_marker_base, _forge_mode_marker_core,
+	_forge_mode_marker_drop_point, _forge_mode_marker_ff_objective,
+};
+#define FORGE_MODE_MARKER_BROWSER_ITEMS ((short)NUMBEROF(forge_mode_marker_browser))
 /* (forge_spawns.inc) the markers' categories' items (SPAWNING's,
 TELEPORTERS'), its kinds' names */
 static char const *const forge_spawn_kind_names[NUMBER_OF_FORGE_MARKER_KINDS] =
@@ -5924,7 +5935,7 @@ short forge_category_item_count(
 	game modes' markers - forge_mode_markers.inc -; in a Forge game) */
 	if (forge_marker_category_first(category) != NONE)
 		return forge_globals.game_active && !forge_globals.playing ? (short)(forge_marker_category_count(category) +
-			(category == _forge_category_objectives ? NUMBER_OF_FORGE_MODE_MARKERS : 0)) : 0;
+			(category == _forge_category_objectives ? FORGE_MODE_MARKER_BROWSER_ITEMS : 0)) : 0;
 
 	forge_palette_ready();
 	return forge_globals.palette_counts[category];
@@ -5942,11 +5953,11 @@ boolean forge_category_item(
 	/* (OBJECTIVES' game modes' markers, after its game type objects) */
 	if (category == _forge_category_objectives && item_index >= forge_marker_category_count(category))
 	{
-		short marker = (short)(item_index - forge_marker_category_count(category));
+		short kind = forge_mode_marker_browser[item_index - forge_marker_category_count(category)];
 
 		csmemset(item, 0, sizeof(*item));
-		snprintf(item->name, sizeof(item->name), "%s", T(forge_mode_marker_names[marker]));
-		item->placed = forge_mode_markers_of_kind((short)(FIRST_FORGE_MODE_MARKER + marker));
+		snprintf(item->name, sizeof(item->name), "%s", T(forge_mode_marker_names[kind - FIRST_FORGE_MODE_MARKER]));
+		item->placed = forge_mode_markers_of_kind(kind);
 		return TRUE;
 	}
 	if (forge_marker_category_first(category) != NONE)
@@ -5973,7 +5984,7 @@ void forge_browser_choose(
 	if (item_index < 0 || item_index >= forge_category_item_count(category))
 		return;
 	forge_globals.browser_choice = category == _forge_category_objectives && item_index >= forge_marker_category_count(category) ?
-		(short)(FORGE_BROWSER_SPAWN_CHOICE + FIRST_FORGE_MODE_MARKER + item_index - forge_marker_category_count(category)) :
+		(short)(FORGE_BROWSER_SPAWN_CHOICE + forge_mode_marker_browser[item_index - forge_marker_category_count(category)]) :
 		forge_marker_category_first(category) != NONE ?
 		(short)(FORGE_BROWSER_SPAWN_CHOICE + forge_marker_category_first(category) + item_index) :
 		(short)(forge_globals.palette_first[category] + item_index);
@@ -7575,7 +7586,8 @@ boolean forge_command(
 	steps its rows) */
 	if (!strcmp(word, "objective"))
 	{
-		static char const *const kinds[NUMBER_OF_FORGE_MODE_MARKERS] = { "zone", "boss", "base", "core", "drop", "ffobjective" };
+		static char const *const kinds[NUMBER_OF_FORGE_MODE_MARKERS] = { "zone", "boss", "base", "core", "drop", "ffobjective",
+			"bonus" };
 		short kind;
 
 		if (!forge_globals.active)

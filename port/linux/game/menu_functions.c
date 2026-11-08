@@ -24063,6 +24063,11 @@ static int cascade_forge_groups(void)
 		return 0;
 	for (map = 0; map < forge_map_count() && count < CASCADE_MAXIMUM_GROUPS; map++)
 	{
+		/* (the Firefight lobby's: the maps with a built-in Firefight layout -
+		forge_modes.inc -, each its own and its map variants; a map variant of
+		another map is played from the Forge lobby's START FIREFIGHT) */
+		if (h3_forge.mode == H3_FORGE_MODE_FIREFIGHT && forge_modes_builtin_of(forge_map_short(map)) == NONE)
+			continue;
 		if (forge_map_state(map, NULL, 0) != _map_check_missing)
 			cascade_forge_maps[count++] = map;
 	}
@@ -24131,7 +24136,9 @@ static void cascade_forge_panel(struct widget_instance *screen, int group, int i
 			string_show(found, map);
 			widget_instance_set_visibility_recursive(found, TRUE);
 		}
-		cascade_panel_words(screen, NULL, NULL, item == 0 ? T("The original map: nothing placed yet.") : NULL);
+		cascade_panel_words(screen, NULL, NULL, h3_forge.mode == H3_FORGE_MODE_FIREFIGHT ?
+			T("Firefight's own layout, ready to play.") :
+			item == 0 ? T("The original map: nothing placed yet.") : NULL);
 		return;
 	}
 	h3_variant_details(entry, FALSE, text, sizeof(text));
@@ -25563,7 +25570,10 @@ boolean pc_menu_event_function_invoke(
 		h3_forge.network_set = TRUE;
 		h3_forge.network = _h3_network_offline;
 		h3_forge_lobby_initialize();
-		if (h3_forge.mode == H3_FORGE_MODE_COMMAND)
+		/* (Firefight's maps: those with a built-in layout - forge_modes.inc -;
+		another lobby's map not one of them, Blood Gulch) */
+		if (h3_forge.mode == H3_FORGE_MODE_COMMAND ||
+			(h3_forge.mode == H3_FORGE_MODE_FIREFIGHT && forge_modes_builtin_of(forge_map_short(h3_forge.map)) == NONE))
 		{
 			short map;
 
