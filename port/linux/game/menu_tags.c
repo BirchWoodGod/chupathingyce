@@ -478,6 +478,7 @@ static char const *const port_function_names[] =
 	"port forge firefight prepare",
 	"port sound left", "port sound right",
 	"port h3 steam row", "port h3 steam back",
+	"port command side",
 };
 
 /* the port's game data functions (menu_functions.c), from

@@ -470,7 +470,9 @@ static void command_net_drop(
 	short why)
 {
 	command_net.machines[slot].drops[why]++;
-	if (why == _command_net_drop_rate)
+	/* (a burst, or what the game refused - squads gone, a point past the
+	map's edge -, as a commander's view can ask: not against it) */
+	if (why == _command_net_drop_rate || why == _command_net_drop_refused)
 		return;
 	if (command_net.machines[slot].anticheat_tick == game_time_get() + 1)
 		return;
@@ -527,7 +529,9 @@ static void command_net_host_request(
 		platform_log("command net: machine %ld's request (%d) for %s refused: its player %s", machine_index, (int)request->op,
 			request->side < NUMBER_OF_COMMAND_SIDES ? command_side_names[request->side] : "?",
 			player_index == NONE ? "is not in the game" : side == NONE ? "is on no side" : "commands the other side");
-		command_net_drop(slot, _command_net_drop_refused);
+		/* (another side claimed: never a commander's view's - counted
+		against the machine as a malformed request) */
+		command_net_drop(slot, player_index != NONE && side != NONE ? _command_net_drop_malformed : _command_net_drop_refused);
 		return;
 	}
 	command_net.machines[slot].taken++;

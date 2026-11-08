@@ -7934,8 +7934,11 @@ void command_object_damaged(
 {
 	short index;
 
-	if ((!command_globals.game_running && !command_globals.squads_hosted) || damage <= 0.f || object_index == NONE)
+	if ((!command_globals.game_running && !command_globals.squads_hosted) || damage <= 0.f || object_index == NONE ||
+		command_client())
+	{
 		return;
+	}
 	if (command_globals.game_running)
 		command_hurt_note(object_index, owner_object_index);
 	if (command_globals.game_running && owner_object_index != NONE)
@@ -8001,7 +8004,8 @@ void command_object_damaged(
 void command_tick(
 	void)
 {
-	if (!command_globals.game_running && !command_globals.squads_hosted)
+	/* (a network game's client: the host flies them, the netcode moves them) */
+	if ((!command_globals.game_running && !command_globals.squads_hosted) || command_client())
 		return;
 	command_flights_tick();
 }
@@ -8885,7 +8889,10 @@ void command_actor_orders(
 	boolean moving = FALSE;
 	boolean found;
 
-	if (!command_globals.active && !command_globals.squads_hosted)
+	/* (a Command game's squads follow their orders whether or not this
+	machine's own commander is above the map: a network game's are its
+	clients' too) */
+	if (!command_globals.active && !command_globals.squads_hosted && !command_globals.game_running)
 		return;
 	actor = actor_get(actor_index);
 	unit = command_living_unit(actor->meta.unit_index);

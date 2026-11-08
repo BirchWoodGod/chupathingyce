@@ -558,6 +558,9 @@ enum
 	/* (GAME MANAGER's DOWNLOAD FROM STEAM: halo3/steam.xml) */
 	_function_h3_steam_row,
 	_function_h3_steam_back,
+	/* (the Command lobby's SIDE, live: this machine's commanders to the
+	other team) */
+	_function_command_side,
 };
 
 /* in port_game_data_input_names' order */
@@ -4247,6 +4250,10 @@ static struct
 	they are local games) */
 	short mode;
 	short network_kept;
+	/* (the Command lobby's NETWORK: its own, LOCAL until chosen - 1.2.0's
+	network Command, command.c's command_net.inc) */
+	short command_network;
+	boolean command_network_set;
 } h3_forge;
 
 enum { H3_FORGE_MODE_FORGE, H3_FORGE_MODE_FIREFIGHT, H3_FORGE_MODE_COMMAND };
@@ -21284,6 +21291,9 @@ static struct
 	/* the lobby is the Forge lobby's (halo3/forge_lobby.xml): its game a
 	network Forge game of its map (forge_net.inc), START FORGE its start */
 	boolean forge;
+	/* (the Forge lobby's code, live) the lobby's mode its game was hosted for
+	(H3_FORGE_MODE_*: the Command lobby's a network Command game) */
+	short forge_mode;
 	/* (ONLINE: hosted on demand) the player asked for this lobby's game -
 	START GAME or START FORGE, INVITE FRIENDS, GAME OPTIONS' START GAME -:
 	kept while the lobby is (hosted again as its wire changes), forgotten
@@ -21325,6 +21335,8 @@ static char const *h3_live_map_name(void)
 game, as the multiplayer lobby's GAME and MAP are (h3_mp_host_choices), and
 the game a network Forge game (forge_net_host_begin: its joiners asked to
 play it, those that cannot refused from it): FALSE if it cannot be */
+static boolean h3_forge_command_startable(void);
+
 static boolean h3_forge_host_choices(void)
 {
 	struct game_variant variant;
@@ -21343,6 +21355,28 @@ static boolean h3_forge_host_choices(void)
 		cache_files_show_multiplayer_unavailable(map, build);
 		platform_log("menus: forge lobby: %s is not played with others", map);
 		return FALSE;
+	}
+	/* (the Command lobby's: a network Command game of Blood Gulch, in
+	teams - command.c's command_net.inc) */
+	h3_live.forge_mode = h3_forge.mode;
+	if (h3_forge.mode == H3_FORGE_MODE_COMMAND)
+	{
+		if (!h3_forge_command_startable())
+			return FALSE;
+		if (!forge_command_host_begin(map, why, (int)sizeof(why)))
+		{
+			snprintf(h3_forge.note, sizeof(h3_forge.note), "%s", why);
+			platform_log("menus: command lobby: not hosted: %s", why);
+			return FALSE;
+		}
+		main_set_multiplayer_map_name((char *)map);
+		game_engine_override_map_name((char *)map);
+		network_game_server_change_map_name(server, (char *)map);
+		forge_command_variant_build(&variant);
+		player_ui_set_game_variant(&variant);
+		network_game_server_change_game_variant(server, &variant);
+		platform_log("menus: command lobby: hosting Command on %s", forge_map_name(h3_forge.map));
+		return TRUE;
 	}
 	if (!forge_net_host_begin(map, h3_forge.variant_file, why, (int)sizeof(why)))
 	{
@@ -21483,6 +21517,47 @@ static void h3_command_prepare_update(struct widget_instance *widget)
 	}
 }
 
+/* (the Command lobby, live) this machine's player's team in its game -
+the side its commander plays: red's team 0, blue's 1 (command.c) */
+static short h3_command_side(void)
+{
+	struct network_game *game = network_game_get_game();
+	struct network_game_client *client = global_network_game_client_get();
+	short local_machine = client ? network_game_client_get_local_machine_index() : NONE;
+	long index;
+
+	for (index = 0; game && local_machine != NONE && index < (long)NUMBEROF(game->players); index++)
+	{
+		struct network_player const *player = &game->players[index];
+
+		if (network_player_is_valid((struct network_player *)player) && player->machine_index == local_machine)
+			return player->team_index == 1 ? 1 : 0;
+	}
+	return NONE;
+}
+
+static char const *h3_command_side_text(void)
+{
+	short side = h3_command_side();
+
+	return side == 0 ? T("RED") : side == 1 ? T("BLUE") : "-";
+}
+
+/* (the Command lobby's SIDE) this machine's commanders to the other side
+(its players' team in the game's lobby, as its pregame's left and right
+change it) */
+static void h3_command_side_swap(void)
+{
+	short side = h3_command_side();
+
+	if (side == NONE)
+		return;
+	if (network_game_client_set_team((char)(side == 1 ? 0 : 1)))
+		platform_log("menus: command lobby: SIDE %s", side == 1 ? "red" : "blue");
+	else
+		platform_log("menus: command lobby: SIDE not changed (its game not in its lobby)");
+}
+
 /* (port forge lobby) the Forge lobby's NETWORK row (LOCAL for OFFLINE, a
 local game; ONLINE, SYSTEM LINK, AD HOC: the connection's), START FORGE's
 row of it (a local game's, or the live game's), and, live, its players, who
@@ -21505,9 +21580,32 @@ static void h3_forge_lobby_network_update(struct widget_instance *screen)
 	if (h3_forge.network != _h3_network_offline)
 		h3_forge.network = h3_mp_network_of_connection();
 	local = h3_forge.network == _h3_network_offline;
+	/* (the Command lobby's NETWORK kept for it) */
+	if (h3_forge.mode == H3_FORGE_MODE_COMMAND)
+	{
+		h3_forge.command_network = h3_forge.network;
+		h3_forge.command_network_set = TRUE;
+	}
 	snprintf(text, sizeof(text), "%s: %s", T("NETWORK"), local ? T("LOCAL") : h3_network_name(h3_forge.network));
 	h3_capitals(text);
 	text_show(named(screen, "network_row"), text);
+	/* (the Command lobby on a network: START COMMAND the live game's; SIDE,
+	this machine's commanders' team - red or blue -, live) */
+	if ((found = named(screen, "command_live")) != NULL)
+	{
+		widget_instance_set_visibility_recursive(found, !local);
+		found->disabled = local;
+	}
+	if ((found = named(screen, "side_row")) != NULL)
+	{
+		boolean live = !local && h3_live_forge_live();
+
+		widget_instance_set_visibility_recursive(found, live);
+		found->disabled = !live;
+		snprintf(text, sizeof(text), "%s: %s", T("SIDE"), h3_command_side_text());
+		h3_capitals(text);
+		text_show(found, text);
+	}
 	if ((found = named(screen, "start_row")) != NULL)
 	{
 		widget_instance_set_visibility_recursive(found, local);
@@ -21533,9 +21631,11 @@ static void h3_forge_lobby_network_update(struct widget_instance *screen)
 	if ((found = named(screen, "objective_row")) != NULL)
 	{
 		char objective[64];
+		/* (the Command lobby's: its network game's too) */
+		boolean shown = local || h3_forge.mode == H3_FORGE_MODE_COMMAND;
 
-		widget_instance_set_visibility_recursive(found, local);
-		found->disabled = !local;
+		widget_instance_set_visibility_recursive(found, shown);
+		found->disabled = !shown;
 		snprintf(objective, sizeof(objective), "%s", command_objective_text());
 		h3_capitals(objective);
 		text_show(found, objective);
@@ -21544,9 +21644,10 @@ static void h3_forge_lobby_network_update(struct widget_instance *screen)
 	if ((found = named(screen, "commander_row")) != NULL)
 	{
 		char level[64];
+		boolean shown = local || h3_forge.mode == H3_FORGE_MODE_COMMAND;
 
-		widget_instance_set_visibility_recursive(found, local);
-		found->disabled = !local;
+		widget_instance_set_visibility_recursive(found, shown);
+		found->disabled = !shown;
 		snprintf(level, sizeof(level), "%s", command_ai_level_text());
 		h3_capitals(level);
 		text_show(found, level);
@@ -21563,10 +21664,16 @@ static void h3_forge_lobby_network_update(struct widget_instance *screen)
 		h3_party_players_text(text, (int)sizeof(text), local ? 0 : MIN(maximum < 2 ? 16 : maximum, 8));
 		text_show(named(screen, "players"), text);
 		text_show(named(screen, "ready"), T("Ready"));
-		text_show(named(screen, "ready_sub"), local ? T("This party is local to this PS Vita.") :
-			h3_forge.network == _h3_network_online ? T("Forge with friends on the Internet.") :
-			h3_forge.network == _h3_network_adhoc ? T("Forge with the PS Vitas near you.") :
-			T("Forge with the PS Vitas on your Wi-Fi."));
+		if (h3_forge.mode == H3_FORGE_MODE_COMMAND)
+			text_show(named(screen, "ready_sub"), local ? T("This party is local to this PS Vita.") :
+				h3_forge.network == _h3_network_online ? T("Command with friends on the Internet.") :
+				h3_forge.network == _h3_network_adhoc ? T("Command with the PS Vitas near you.") :
+				T("Command with the PS Vitas on your Wi-Fi."));
+		else
+			text_show(named(screen, "ready_sub"), local ? T("This party is local to this PS Vita.") :
+				h3_forge.network == _h3_network_online ? T("Forge with friends on the Internet.") :
+				h3_forge.network == _h3_network_adhoc ? T("Forge with the PS Vitas near you.") :
+				T("Forge with the PS Vitas on your Wi-Fi."));
 	}
 	h3_live_lobby_show(screen);
 	if (strcmp(text, h3_forge.network_said))
@@ -22033,11 +22140,14 @@ static void h3_live_update(boolean main_menu_loaded)
 	struct widget_instance *active = ui_widget_port_active_screen(0);
 	long lobby_tag = menu_tags_ingame_screen("h3/mp/screen");
 	long forge_tag = menu_tags_ingame_screen("h3/forge/lobby");
+	long command_tag = menu_tags_ingame_screen("h3/command/lobby");
 	long main_tag = menu_tags_ingame_screen("h3/main/screen");
 	/* (the multiplayer lobby, or the Forge lobby: each live the same way,
-	the Forge lobby's game a network Forge game, forge_net.inc) */
+	the Forge lobby's game a network Forge game, forge_net.inc; the Command
+	lobby's its network Command game, the Forge lobby's code) */
 	boolean mp_up = active && lobby_tag != NONE && active->definition_tag_index == lobby_tag;
-	boolean forge_up = active && forge_tag != NONE && active->definition_tag_index == forge_tag;
+	boolean forge_up = active && ((forge_tag != NONE && active->definition_tag_index == forge_tag) ||
+		(command_tag != NONE && active->definition_tag_index == command_tag));
 	boolean lobby_up = mp_up || forge_up;
 	struct network_game_server *server = global_network_game_server_get();
 	struct network_game_client *client = global_network_game_client_get();
@@ -22085,6 +22195,13 @@ static void h3_live_update(boolean main_menu_loaded)
 		if ((mp_up && h3_live.forge) || (forge_up && !h3_live.forge))
 		{
 			h3_live_close(forge_up ? "the Forge lobby opened" : "the multiplayer lobby opened");
+			return;
+		}
+		/* (the Forge lobby's code's other mode: the Forge lobby left for the
+		Command lobby, or back) */
+		if (forge_up && h3_live.forge && h3_live.forge_mode != h3_forge.mode)
+		{
+			h3_live_close(h3_forge.mode == H3_FORGE_MODE_COMMAND ? "the Command lobby opened" : "the Forge lobby opened");
 			return;
 		}
 		if (lobby_up)
@@ -22281,7 +22398,8 @@ lobby as between any two games - its GAME and MAP the lobby's
 boolean pc_menu_functions_live_lobby_after_game(void)
 {
 	/* (the Forge lobby's game: back to the Forge lobby) */
-	long lobby_tag = menu_tags_ingame_screen(h3_live.forge ? "h3/forge/lobby" : "h3/mp/screen");
+	long lobby_tag = menu_tags_ingame_screen(!h3_live.forge ? "h3/mp/screen" :
+		h3_live.forge_mode == H3_FORGE_MODE_COMMAND ? "h3/command/lobby" : "h3/forge/lobby");
 	long main_tag = menu_tags_ingame_screen("h3/main/screen");
 	struct network_game_server *server = global_network_game_server_get();
 	struct widget_instance *screen;
@@ -22310,7 +22428,8 @@ boolean pc_menu_functions_live_lobby_after_game(void)
 		static char const *const start_rows[NUMBER_OF_H3_NETWORKS] = { "start_online", "start_link", "start_adhoc",
 			"start_offline" };
 		struct widget_instance *list = named(screen, "list");
-		struct widget_instance *start = h3_live.forge ? named(screen, "start_live") :
+		struct widget_instance *start = h3_live.forge ? named(screen, h3_live.forge_mode == H3_FORGE_MODE_COMMAND ? "command_live" :
+			"start_live") :
 			h3_mp.network >= 0 && h3_mp.network < NUMBER_OF_H3_NETWORKS ? named(screen, start_rows[h3_mp.network]) : NULL;
 
 		if (list && start)
@@ -23929,6 +24048,7 @@ static void online_host_update(struct widget_instance *list)
 	/* (the subtitle: the lobby's; the connection under the rows, as the
 	lobby's HOST SETTINGS row says it) */
 	text_show(named(screen, "subtitle"), online_host.lobby == _online_host_campaign ? T("CAMPAIGN LOBBY") :
+		online_host.lobby == _online_host_forge && h3_forge.mode == H3_FORGE_MODE_COMMAND ? T("COMMAND LOBBY") :
 		online_host.lobby == _online_host_forge ? T("FORGE LOBBY") : T("MULTIPLAYER LOBBY"));
 	if (network != _h3_network_offline)
 		network_connection_status(text, (int)sizeof(text));
@@ -25561,7 +25681,10 @@ boolean pc_menu_event_function_invoke(
 			h3_forge.network_kept = h3_forge.network_set ? h3_forge.network : _h3_network_offline;
 		h3_forge.mode = function_index == _function_command_lobby_init ? H3_FORGE_MODE_COMMAND : H3_FORGE_MODE_FIREFIGHT;
 		h3_forge.network_set = TRUE;
-		h3_forge.network = _h3_network_offline;
+		/* (Command's NETWORK its own - LOCAL until chosen -; Firefight a local
+		game) */
+		h3_forge.network = h3_forge.mode == H3_FORGE_MODE_COMMAND && h3_forge.command_network_set ? h3_forge.command_network :
+			_h3_network_offline;
 		h3_forge_lobby_initialize();
 		if (h3_forge.mode == H3_FORGE_MODE_COMMAND)
 		{
@@ -25757,7 +25880,12 @@ boolean pc_menu_event_function_invoke(
 		command_objective_next();
 		return TRUE;
 	case _function_command_ai_level:
+		/* (a network game's: the host's alone - a joiner's lobby is the
+		host's game's) */
 		command_ai_level_next();
+		return TRUE;
+	case _function_command_side:
+		h3_command_side_swap();
 		return TRUE;
 	case _function_forge_start_live:
 		/* (START FORGE on ONLINE, SYSTEM LINK or AD HOC: the live game's
@@ -25765,6 +25893,23 @@ boolean pc_menu_event_function_invoke(
 		network not ready, no profile -: said, nothing opened) */
 		if (h3_forge.network == _h3_network_offline || !forge_map_available(h3_forge.map))
 			return FALSE;
+		/* (the Command lobby's START COMMAND on a network: Blood Gulch, and
+		the mode's packs - soldiers, dropships, Shades - built first, as the
+		lobby builds them meanwhile; the Halo 3 menus' live game alone) */
+		if (h3_forge.mode == H3_FORGE_MODE_COMMAND)
+		{
+			if (!h3_forge_command_startable())
+				return FALSE;
+			if (command_prepare_needed())
+			{
+				snprintf(h3_forge.note, sizeof(h3_forge.note), "%s",
+					T("Command's soldiers are still being made from\nyour campaign maps: START again when done."));
+				platform_log("menus: command lobby: START COMMAND: its packs not built yet");
+				return FALSE;
+			}
+			if (!halo_menu_style_halo3())
+				return FALSE;
+		}
 		/* (Menu style Halo CE, the lobby opened from the Xbox main menu's
 		FORGE: no live lobby there - the settings panel's network Forge game's
 		way, the profile, then the game hosted and the Xbox's pregame) */

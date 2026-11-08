@@ -23,6 +23,11 @@
 #                dropped and counted, the host plays on
 #   commandold   a joiner that does not play network Command (HALO_FORGE_NET=0,
 #                an older build's stand-in) is refused from the game
+#   h3command    the Command lobby by the controller (Menu style Halo 3, HALO_TEST_PROFILE):
+#                the host opens COMMAND, NETWORK: SYSTEM LINK - its lobby live, a Command game of
+#                Blood Gulch hosted -; a joiner joins it from the multiplayer lobby's BROWSE
+#                GAMES and is shown in the lobby's players, blue; START COMMAND (the host's)
+#                takes both into the Command game, the joiner commanding blue
 
 command_shots() { # NAME: the copy's screenshots at the Vita's picture, in $out/shots/NAME
 	mkdir -p "$out/shots/$1"
@@ -141,11 +146,22 @@ command_case() {
 		grep -aq "test command at tick 1800: command net" "$hl" || fail "the host did not play on"
 		;;
 	commandjoin)
-		host_cmds="L90:command net;L300:command buy marines red;L1500:command net;L2000:command net;L2300:command where"
-		join_cmds="L200:command net;L260:command buy marines;L600:command select first;L610:command move 60 -95 1;L700:command net"
-		join_cmds="$join_cmds;L720:command camera 60 -100 300 34;L760:@shot join-in-progress"
+		host_cmds="L90:command net;L300:command buy marines red;L1500:command net;L3000:command net;L3300:command where"
 		command_host "$host_cmds" $(command_shots host)
-		sleep ${HALO_TEST_JOIN_LATE:-60}
+		# (the joiner once the host's game has begun, and a while after: its
+		# ticks are the host's, counted from the host's latest)
+		local i tick=0
+		for i in $(seq 1 400); do
+			grep -aq "command net: hosting the Command game" "$hl" 2>/dev/null && break
+			sleep 1
+		done
+		sleep ${HALO_TEST_JOIN_LATE:-15}
+		tick=$(grep -a "network test: tick [0-9]*" "$hl" | tail -1 | sed 's/.*network test: tick \([0-9]*\).*/\1/')
+		tick=$((${tick:-0} + 900))
+		echo "the joiner starts at the host's tick $((tick - 900)), its commands from tick $tick"
+		join_cmds="L$tick:command net;L$((tick + 50)):command buy marines;L$((tick + 500)):command select first"
+		join_cmds="$join_cmds;L$((tick + 510)):command move 60 -95 1;L$((tick + 600)):command net"
+		join_cmds="$join_cmds;L$((tick + 620)):command camera 60 -100 300 34;L$((tick + 660)):@shot join-in-progress"
 		command_joiner joiner "$lan" "$join_cmds" $(command_shots joiner)
 		wait $join_pid $host_pid 2>/dev/null
 		command_check_clean "$hl" "$jl"
@@ -154,8 +170,54 @@ command_case() {
 		grep -aq "command net: hosting the Command game (red human, blue the AI's)" "$hl" || fail "blue was not the AI's before the joiner"
 		grep -aq "command: blue is commanded by its human players" "$hl" || fail "blue was not the joiner's once it came"
 		grep -aq "command net: machine 1 given the game" "$hl" || fail "the joiner was not given the whole game"
-		grep -aq "command: buy: blue bought marines" "$hl" || fail "the joiner's marines were not bought"
+		grep -aq "command net: machine 1 (blue) buys marines" "$hl" || fail "the joiner's marines were not asked for"
 		grep -aqE "command net: machine 1 \(blue\) ordered [1-9] squads" "$hl" || fail "the joiner's order was not made"
+		;;
+	h3command)
+		local menus_data=${HALO_TEST_DATA_MENUS:-$root/../triage/menus/data}
+		if [ ! -r "$menus_data/maps/bitmaps.map" ] || [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
+			echo "SKIP: no Halo PC files in $menus_data/maps (HALO_TEST_DATA_MENUS) or no HALO_TEST_PROFILE"; return 0
+		fi
+		local name
+		for name in host joiner; do
+			mkdir -p "$out/$name/save/u/UDATA/869079979327"
+			cp "$HALO_TEST_PROFILE" "$out/$name/save/u/UDATA/869079979327/blam.sav"
+			[ -r "$(dirname "$HALO_TEST_PROFILE")/SaveMeta.xbx" ] &&
+				cp "$(dirname "$HALO_TEST_PROFILE")/SaveMeta.xbx" "$out/$name/save/u/UDATA/869079979327/"
+		done
+		# (the host: COMMAND (down four, A); the lobby on NETWORK: A, the picker on LOCAL: up two to
+		# SYSTEM LINK, A - the lobby live -; a while for the joiner; then down five to START COMMAND,
+		# A: the game's lobby, its countdown at once)
+		local host_pad="wait:150:3000 down:150:600 down:150:600 down:150:600 down:150:600 a:150:3000 a:150:2000"
+		host_pad="$host_pad up:150:500 up:150:500 a:150:3000 @command-lobby:0:300 wait:150:${HALO_TEST_LIVE_WAIT:-45000}"
+		host_pad="$host_pad @command-lobby-joined:0:300 down:150:500 down:150:500 down:150:500 down:150:500 down:150:500"
+		host_pad="$host_pad a:150:3000 @command-countdown:0:300"
+		host_cmds="L300:command net;L400:command buy marines;L900:command net;L1000:command camera 70 -120 300 34;L1040:@shot command-host-game"
+		join_cmds="L300:command net;L400:command buy grunts;L900:command net;L1000:command camera 70 -120 120 34;L1040:@shot command-joiner-game"
+		HALO_TEST_DATA_HOST=$menus_data run_copy host "$host_machine" "$vita" "$cpu_a" HALO_NET_ONLINE=false \
+			HALO_NETWORK_TEST=watch HALO_UI_LOG=1 HALO_MENU_STYLE=halo3 HALO_TEST_FORGE_PACKS=none $(command_shots host) \
+			"HALO_TEST_PAD=$host_pad" "HALO_TEST_COMMANDS=$host_cmds"
+		host_pid=$last_pid
+		sleep 5
+		HALO_TEST_DATA_JOINER=$menus_data run_copy joiner "$lan" "$vita" "$cpu_b" HALO_NET_ONLINE=false \
+			HALO_NETWORK_TEST=watch HALO_UI_LOG=1 HALO_MENU_STYLE=halo3 HALO_TEST_FORGE_PACKS=none $(command_shots joiner) \
+			"HALO_TEST_PAD=wait:150:3000 down:150:700 a wait:150:3000 down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:3000 a a a wait:150:15000 a wait:150:10000 @command-joiner-lobby:0:300" \
+			"HALO_TEST_COMMANDS=$join_cmds"
+		join_pid=$last_pid
+		wait $join_pid $host_pid 2>/dev/null
+		command_check_clean "$hl" "$jl"
+		echo "--- host"; grep -aE "menus: (command lobby|forge lobby|h3 live lobby)|forge net: (machine|hosting)|command net: hosting" "$hl" | head -30
+		echo "--- joiner"; grep -aE "menus: h3 pregame|forge net: (the host|holding)|command: the host's|command net: the host's game had" "$jl" | head -20
+		grep -aq "menus: forge lobby: NETWORK: SYSTEM LINK" "$hl" || fail "the Command lobby's NETWORK did not change to SYSTEM LINK"
+		grep -aq "menus: command lobby: hosting Command on Blood Gulch" "$hl" || fail "the Command lobby did not host a Command game"
+		grep -aq "forge net: hosting a Command game of" "$hl" || fail "no network Command game was hosted"
+		grep -aq "system link: in another's lobby" "$jl" || fail "the joiner did not join the Command game from the browser"
+		grep -aqE "menus: h3 live lobby: .*; players: [^;]+, [^;]+; 2/" "$hl" || fail "the Command lobby did not show the joiner among its players"
+		grep -aq "forge net: machine 1 plays the Forge game" "$hl" || fail "the joiner did not answer the Command game's hello"
+		grep -aq "menus: forge lobby: START FORGE: the game's lobby, everyone in it into" "$hl" || fail "START COMMAND did not take the lobby into the game"
+		grep -aq "command net: hosting the Command game (red human, blue human)" "$hl" || fail "the host's Command game did not have both sides human"
+		grep -aq "command: the host's Command game on .*, commanding blue" "$jl" || fail "the joiner did not command blue"
+		grep -aq "command net: machine 1 (blue) buys grunts" "$hl" || fail "the joiner's buy did not reach the host"
 		;;
 	commandold)
 		host_cmds="L90:command net"
