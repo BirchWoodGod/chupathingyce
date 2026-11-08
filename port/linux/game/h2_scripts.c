@@ -3597,8 +3597,16 @@ static long function_for_name(char const *name, short kind, short engine_index, 
 
 	for (i = 0; i < h2_scripts_globals.count; i++)
 	{
-		if (!strcmp(h2_scripts_globals.functions[i].name, name) && h2_scripts_globals.functions[i].kind == kind)
+		/* (a name Halo 2 has twice - object_set_velocity (object forward)
+		and (object forward left up) - is two functions: 03a's falling
+		Warthog, the second form, ran as the first one's parameters and
+		halted the script "corrupted syntax tree" at the tunnel Scarab) */
+		if (!strcmp(h2_scripts_globals.functions[i].name, name) && h2_scripts_globals.functions[i].kind == kind &&
+			(!native || h2_scripts_globals.functions[i].definition.parameter_count ==
+				(native->parameter_count == NONE ? 0 : native->parameter_count)))
+		{
 			return i;
+		}
 	}
 	if (h2_scripts_globals.count == h2_scripts_globals.capacity)
 	{
