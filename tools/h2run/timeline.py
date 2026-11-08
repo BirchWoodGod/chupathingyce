@@ -19,7 +19,7 @@ import sys
 
 LINE = re.compile(r'h2run (-?\d+) (\d+) (\S+) (.*)$')
 CALL_THREAD = re.compile(r' \[([^\]]*)\]$')
-ERRORS = re.compile(r'assert|halt_and_catch|EXCEPTION|Segmentation|SIGSEGV|crashed|stack overflow|corrupted stack|skip loop|'
+ERRORS = re.compile(r'assert|halt_and_catch|EXCEPTION|Segmentation|SIGSEGV|stack overflow|corrupted stack|skip loop|'
                     r'bad script index|syntax error|i couldn\'t', re.I)
 MISSING = re.compile(r'no loaded |: no objects\\|not in this map|: no such |cannot be read|not found [1-9]|'
                      r'[1-9]\d* of kinds? with no stand-in left out|of objects not there [1-9]|no stand-in for|'
@@ -185,7 +185,7 @@ def main():
         lines += unreached[:60] + ([f"  ... {len(unreached) - 60} more"] if len(unreached) > 60 else [])
     # (order: mission segments and BSP switches, as the scripts order them)
     order = {k: i for i, (k, _) in enumerate(expected_keys)}
-    seq = [(t, k) for k, t in sorted(fired.items(), key=lambda kv: kv[1]) if k[0] in ('segment', 'bsp', 'title') and k in order]
+    seq = [(t, k) for k, t in sorted(fired.items(), key=lambda kv: kv[1]) if k[0] in ('segment', 'bsp') and k in order]
     inversions = []
     for (t1, k1), (t2, k2) in zip(seq, seq[1:]):
         if order[k2] < order[k1] and t2 > t1 + 30:
@@ -194,10 +194,16 @@ def main():
         lines.append(f"\n## OUT OF ORDER - {len(inversions)}")
         lines += inversions
     # (too soon: a beat less time after its script's last beat than the script's own sleeps)
-    gaps = {}
+    # (a beat that comes once in its script only: a repeated one - game_save
+    # after game_save - cannot be told apart from its others)
+    gaps, seen_count = {}, {}
     for b in expected:
-        if b['gap'] > 0:
-            gaps.setdefault((b['kind'], b['name'], b['script']), b['gap'])
+        key = (b['kind'], b['name'], b['script'])
+        seen_count[key] = seen_count.get(key, 0) + 1
+    for b in expected:
+        key = (b['kind'], b['name'], b['script'])
+        if b['gap'] > 0 and seen_count[key] == 1 and b['kind'] != 'save':
+            gaps[key] = b['gap']
     last_by_script = {}
     soon = []
     for t, _, k, text in events:

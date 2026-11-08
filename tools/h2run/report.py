@@ -47,6 +47,10 @@ def main():
         if r.get('top'):
             lines.append(f"- **{r['dir']}** ({r['mode']}):")
             lines += [f"  - {t.strip()}" for t in r['top']]
+    # (OUT/FINDINGS.md, written by hand: read-out of the runs, kept on top)
+    findings = os.path.join(out, 'FINDINGS.md')
+    if os.path.exists(findings):
+        lines[5:5] = open(findings).read().rstrip('\n').split('\n') + ['']
     with open(os.path.join(out, 'SUMMARY.md'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
 
