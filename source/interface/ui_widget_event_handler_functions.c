@@ -3412,6 +3412,20 @@ static boolean multiplayer_level_list_initialize(
 		event_handler_functions.multiplayer_levels,
 		level_count,
 		&level_count);
+	/* (port, 1.2.0 menu round 3: Menu style Classic+ plays Halo CE's maps
+	alone - Halo 2's are the Halo 2 menu's and ElDewrito's) */
+	{
+		int halo_menu_style_classic_plus(void);
+
+		if (halo_menu_style_classic_plus())
+		{
+			short all = level_count;
+
+			level_count = custom_edition_maps_level_list_halo1_count(level_count);
+			if (level_count != all)
+				{ void platform_log(char const *format, ...); platform_log("classic+: the multiplayer level list: %d of %d levels (Halo 2's left out)", (int)level_count, (int)all); }
+		}
+	}
 #endif
 
 	match_vassert("c:\\halo\\SOURCE\\interface\\ui_widget_event_handler_functions.c", 1228,

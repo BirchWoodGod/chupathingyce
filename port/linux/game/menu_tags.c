@@ -479,6 +479,7 @@ static char const *const port_function_names[] =
 	"port sound left", "port sound right",
 	"port h3 steam row", "port h3 steam back",
 	"port command side",
+	"port hub remind", "port hub default", "port hub ask back",
 };
 
 /* the port's game data functions (menu_functions.c), from
@@ -522,6 +523,7 @@ static char const *const port_game_data_input_names[] =
 	"port online main", "port cascade", "port start",
 	"port sound",
 	"port h3 steam",
+	"port hub ask",
 };
 
 static struct

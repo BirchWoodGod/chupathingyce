@@ -69,6 +69,7 @@ skin's words' height below the one before.
 #include "game/players.h"
 #include "game/game_engine.h"
 #include "../src/p2p.h"
+#include "../src/lang.h"
 #include "units/units.h"
 #include "networking/network_game_manager.h"
 #include "networking/network_client_manager.h"
@@ -675,6 +676,100 @@ static long h2_menu_tag(char const *name)
 }
 
 /* the level's menu file read (once a level) */
+/* ---- (1.2.0 menu round 3, owner Nov 8) the main menu's two rows of this
+project's, in Halo 2's own look - the main menu's list, its font and skin -
+above QUIT: MEDIA (File Share, Friends, the Game Manager, as ElDewrito's
+START > MEDIA) and EXTRAS (Forge, Command, Firefight) last. Each opens
+a dialog in CAMPAIGN OPTIONS' own look (its frame, header, items and their
+descriptions, its button key: h2_menu_campaign_refresh fills it), whose item
+leaves Halo 2's menu for this engine's main menu with that screen opened
+over it (h2_menu_target_take, menu_functions.c's hub). */
+enum
+{
+	_h2_menu_dialog_campaign = 0,
+	_h2_menu_dialog_media,
+	_h2_menu_dialog_modes,
+};
+static short h2_menu_dialog;
+static char h2_menu_target[32];
+/* (the words of Halo 2's own menu are its map's language - MCC's English -:
+these rows and dialogs in that language too, never a mix; T's otherwise) */
+static boolean h2_menu_words_english;
+
+static char const *h2_menu_words(char const *english)
+{
+	return h2_menu_words_english ? english : T(english);
+}
+
+static struct
+{
+	short dialog;
+	char const *id;
+	char const *words;
+	char const *description;
+	char const *target;
+} const h2_menu_dialog_items[] =
+{
+	{ _h2_menu_dialog_media, "ark_fileshare", N_("File Share"),
+		N_("Your game types and Forge maps, and the files your friends share with you."), "fileshare" },
+	{ _h2_menu_dialog_media, "ark_friends", N_("Friends"),
+		N_("Your friends and your party: see who is on, invite them and play together."), "friends" },
+	{ _h2_menu_dialog_media, "ark_mods", N_("Game Manager"),
+		N_("Your custom maps and MCC mods: turn them on or off, see what they need."), "mods" },
+	{ _h2_menu_dialog_modes, "ark_forge", N_("Forge"),
+		N_("Edit the objects of a Halo CE multiplayer map, alone or with friends."), "forge" },
+	{ _h2_menu_dialog_modes, "ark_command", N_("Command"),
+		N_("Command squads of Marines or the Covenant from above the map, and drop into the fight."), "command" },
+	{ _h2_menu_dialog_modes, "ark_firefight", N_("Firefight"),
+		N_("Hold out against waves of the Covenant with your friends."), "firefight" },
+};
+
+static void h2_menu_main_additions(struct h2_menu_file_screen *screen)
+{
+	static char const *const rows[][2] = { { "ark_media", N_("MEDIA") }, { "ark_modes", N_("EXTRAS") } };
+	long quit, k, r;
+
+	h2_menu_words_english = FALSE;
+	for (k = 0; k < screen->item_count; k++)
+	{
+		if (!strcmp(screen->item_ids[k], "campaign"))
+			h2_menu_words_english = !strcmp(screen->items[k], "CAMPAIGN");
+	}
+	for (quit = 0; quit < screen->item_count && strcmp(screen->item_ids[quit], "quit"); quit++)
+		;
+	for (r = 0; r < (long)NUMBEROF(rows) && screen->item_count < H2_MENU_MAXIMUM_ITEMS; r++)
+	{
+		for (k = screen->item_count; k > quit; k--)
+		{
+			memcpy(screen->items[k], screen->items[k - 1], sizeof(screen->items[0]));
+			memcpy(screen->item_ids[k], screen->item_ids[k - 1], sizeof(screen->item_ids[0]));
+			memcpy(screen->descriptions[k], screen->descriptions[k - 1], sizeof(screen->descriptions[0]));
+		}
+		snprintf(screen->items[quit], H2_MENU_WORDS, "%s", h2_menu_words(rows[r][1]));
+		snprintf(screen->item_ids[quit], sizeof(screen->item_ids[0]), "%s", rows[r][0]);
+		screen->descriptions[quit][0] = 0;
+		screen->item_count++;
+		quit++;
+	}
+	/* (every row shown: the list's room grows down by the two) */
+	if (screen->list_visible > 0 && screen->list_visible < screen->item_count)
+		screen->list_visible = (short)screen->item_count;
+}
+
+/* (menu_functions.c, at this engine's main menu) the screen a dialog's item
+left Halo 2's menu for, once: "forge", "command", "firefight", "fileshare",
+"friends", "mods"; NULL none */
+char const *h2_menu_target_take(void)
+{
+	static char taken[32];
+
+	if (!h2_menu_target[0])
+		return NULL;
+	snprintf(taken, sizeof(taken), "%s", h2_menu_target);
+	h2_menu_target[0] = 0;
+	return taken;
+}
+
 static void h2_menu_load(void)
 {
 	long k;
@@ -791,6 +886,7 @@ static void h2_menu_load(void)
 		}
 		h2_menu.loaded = TRUE;
 		h2_menu_campaign_master_valid = FALSE;
+		h2_menu_main_additions(&f->screens[H2_MENU_SCREEN_MAIN]);
 		/* (asked again from the lobby: its game select open over the main menu) */
 		if (!h2_menu.lobby_loading && h2_menu.reopen != NONE && h2_menu.reopen > 0 && h2_menu.reopen < H2_MENU_SCREENS)
 		{
@@ -2603,6 +2699,25 @@ static void h2_menu_campaign_refresh(short screen)
 	}
 	*shown = *master;
 	shown->item_count = 0;
+	/* (MEDIA's and EXTRAS' dialogs: CAMPAIGN OPTIONS' look, their own
+	header and items) */
+	if (h2_menu_dialog != _h2_menu_dialog_campaign)
+	{
+		snprintf(shown->header, sizeof(shown->header), "%s",
+			h2_menu_words(h2_menu_dialog == _h2_menu_dialog_media ? "MEDIA" : "EXTRAS"));
+		for (k = 0; k < (long)NUMBEROF(h2_menu_dialog_items) && count < H2_MENU_MAXIMUM_ITEMS; k++)
+		{
+			if (h2_menu_dialog_items[k].dialog != h2_menu_dialog)
+				continue;
+			snprintf(shown->items[count], sizeof(shown->items[0]), "%s", h2_menu_words(h2_menu_dialog_items[k].words));
+			snprintf(shown->item_ids[count], sizeof(shown->item_ids[0]), "%s", h2_menu_dialog_items[k].id);
+			snprintf(shown->descriptions[count], sizeof(shown->descriptions[0]), "%s", h2_menu_words(h2_menu_dialog_items[k].description));
+			count++;
+		}
+		shown->item_count = count;
+		platform_log("h2 menu: %s dialog: %ld items", shown->header, count);
+		return;
+	}
 	for (k = 0; k < master->item_count; k++)
 	{
 		char const *id = master->item_ids[k];
@@ -2840,6 +2955,33 @@ static void h2_menu_choose(short screen, long item)
 	{
 		platform_log("h2 menu: %s is not available here (greyed)", id);
 		h2_menu_sound(_h2_menu_sound_error);
+		return;
+	}
+	/* (MEDIA, EXTRAS: their dialogs, in CAMPAIGN OPTIONS' look; CAMPAIGN
+	its own) */
+	if (screen == H2_MENU_SCREEN_MAIN)
+	{
+		h2_menu_dialog = !strcmp(id, "ark_media") ? _h2_menu_dialog_media : !strcmp(id, "ark_modes") ? _h2_menu_dialog_modes :
+			_h2_menu_dialog_campaign;
+		if (h2_menu_dialog != _h2_menu_dialog_campaign)
+		{
+			h2_menu_open(H2_MENU_SCREEN_CAMPAIGN_OPTIONS);
+			return;
+		}
+	}
+	/* (a dialog's item: Halo 2's menu left for this engine's main menu, that
+	screen opened over it) */
+	if (screen == H2_MENU_SCREEN_CAMPAIGN_OPTIONS && h2_menu_dialog != _h2_menu_dialog_campaign)
+	{
+		for (k = 0; k < (long)NUMBEROF(h2_menu_dialog_items); k++)
+		{
+			if (!strcmp(h2_menu_dialog_items[k].id, id))
+			{
+				snprintf(h2_menu_target, sizeof(h2_menu_target), "%s", h2_menu_dialog_items[k].target);
+				h2_menu_leave_for_hub(h2_menu_dialog_items[k].target);
+				return;
+			}
+		}
 		return;
 	}
 	/* (QUIT: Halo 2 left - for the game hub, Project Ark's, as its main
@@ -3785,7 +3927,8 @@ static void h2_menu_leave_for_hub(char const *why)
 	h2_menu.leaving = TRUE;
 	if (h2_menu.hub)
 	{
-		h2_menu.hub_return = TRUE;
+		/* (a dialog's item: its screen opens, not the hub) */
+		h2_menu.hub_return = !h2_menu_target[0];
 		h2_menu.hub = FALSE;
 	}
 	main_goto_main_menu();
