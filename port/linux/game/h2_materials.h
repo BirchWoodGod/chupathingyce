@@ -75,6 +75,10 @@ enum
 	_h2_material_specular_bit = 0x0002,
 	/* the detail maps' v scales: their u scales times detail_aspect */
 	_h2_material_detail_aspect_bit = 0x0004,
+	/* (a Halo 3 level's, h3_level.c) the relief as the formula has it, once:
+	Halo 3's dominant light's share is its a - not H2_LEVEL_RELIEF's
+	doubling, chosen against Halo 2's frames */
+	_h2_material_relief_once_bit = 0x0008,
 };
 
 /* the model extension's flags */

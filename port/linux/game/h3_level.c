@@ -66,6 +66,7 @@ lighting averaged into a small patch of its own, the rest neutral.
 #include "h3_cache.h"
 #include "h2_level.h"
 #include "h2_lighting.h"
+#include "h2_materials.h"
 #include "scene_pack.h"
 #include "tag_schema.h"
 
@@ -263,6 +264,15 @@ struct shader
 	short blend;
 	boolean rendered;
 	char path[256];
+	/* (Halo 3's material on this engine's environment shader: the Halo 2
+	extension's passes - h2_materials.h) */
+	long bump;                  /* its bump map (mode 7: this engine's P8 bump), NONE none */
+	float bump_scale[2];        /* over the base map's */
+	float detail_aspect;        /* the primary detail's v scale over its u scale (1 the same) */
+	unsigned long specular_color;   /* X8R8G8B8, 0 none: its cook-torrance's analytical highlight */
+	unsigned char lightmap_type;    /* _h2_lightmap_type_*: its highlight's curve */
+	long terrain_bumps[4];      /* (a terrain) its materials' bump maps: the most used one's its bump */
+	float terrain_bump_scales[4][2];
 };
 
 struct bitmap
@@ -1254,6 +1264,9 @@ H3_ALIGN static long bitmap_for_mode(struct build *build, long tag, short mode)
 		limit = 128;
 	if (mode == 6)
 		limit = 64;
+	/* (a bump map: this engine's P8 bump, a byte a texel, 512 a side at most) */
+	if (mode == 7 && limit > 512)
+		limit = 512;
 	convert = !(format >= 14 && format <= 16) || !is_power_of_two(top_w) || !is_power_of_two(top_h) || mode != 0;
 	/* the mip read: the first not more than the limit a side (made: the
 	smallest not less than the side it is made at) */
@@ -1356,7 +1369,8 @@ H3_ALIGN static long bitmap_for_mode(struct build *build, long tag, short mode)
 	/* (what it will be: a DXT5's bytes at its made sides, its mips a third) */
 	build->bitmap_planned += convert ? mip_bytes(16, b->made_width, b->made_height) * 4 / 3 : b->size;
 	snprintf(b->path, sizeof(b->path), "h3\\bitmaps\\%s%s", tag_short_name(h3_cache_tag_name(cache, tag)),
-		mode == 1 ? " detail" : mode == 2 ? " source" : mode == 6 ? " mean" : mode == 3 ? " lit" : mode == 4 ? " ripples" : mode == 5 ? " bright" : "");
+		mode == 1 ? " detail" : mode == 2 ? " source" : mode == 6 ? " mean" : mode == 3 ? " lit" : mode == 4 ? " ripples" : mode == 5 ? " bright" :
+		mode == 7 ? " bump" : "");
 
 	return build->bitmap_count++;
 }
@@ -2156,6 +2170,11 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 	s->bitmap = s->detail = s->detail2 = NONE;
 	s->ripple = s->reflection = NONE;
 	s->base_scale[0] = s->base_scale[1] = 1.0f;
+	s->bump = NONE;
+	s->bump_scale[0] = s->bump_scale[1] = 1.0f;
+	s->detail_aspect = 1.0f;
+	for (i = 0; i < 4; i++)
+		s->terrain_bumps[i] = NONE;
 	s->group = 'senv';
 	name = tag_short_name(h3_cache_tag_name(cache, tag));
 	if (getenv("HALO_H3_SHADER_DUMP") && strstr(name, getenv("HALO_H3_SHADER_DUMP")) &&
@@ -2199,6 +2218,17 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 
 			if (composite != NONE)
 			{
+				static char const *const bump_names[4] = { "bump_map_m_0", "bump_map_m_1", "bump_map_m_2", "bump_map_m_3" };
+
+				for (i = 0; i < 4 && !getenv("HALO_H3_NO_BUMP"); i++)
+				{
+					long bump_tag = shader_texture(build, postprocess, template_tag, bump_names[i], s->terrain_bump_scales[i]);
+
+					s = &build->shaders[build->shader_count];
+					if (bump_tag != NONE && bitmap_is_real(build, bump_tag))
+						s->terrain_bumps[i] = bitmap_for_mode(build, bump_tag, 7);
+					s = &build->shaders[build->shader_count];
+				}
 				build->bitmaps[composite].shader = (short)build->shader_count;
 				s->bitmap = composite;
 				s->blended = TRUE;
@@ -2270,6 +2300,47 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 				if (shader_texture(build, postprocess, template_tag, "alpha_test_map", unused) != NONE)
 					s->alpha_tested = TRUE;
 			}
+			/* (its bump map, at its scale over the base's; its cook-torrance
+			highlight - material model 2 - its normal specular tint times its
+			specular coefficient times its analytical (dominant light) share,
+			its curve by its power) */
+			if (t.group_tag == 'rmsh' && !getenv("HALO_H3_NO_BUMP"))
+			{
+				float bump_scale[2];
+				long bump_tag = shader_texture(build, postprocess, template_tag, "bump_map", bump_scale);
+
+				if (bump_tag != NONE && bitmap_is_real(build, bump_tag))
+				{
+					s->bump = bitmap_for_mode(build, bump_tag, 7);
+					s = &build->shaders[build->shader_count];
+					s->bump_scale[0] = bump_scale[0];
+					s->bump_scale[1] = bump_scale[1];
+				}
+			}
+			if (t.group_tag == 'rmsh' && template_option(build, template_tag, 4) == 2 && !getenv("HALO_H3_NO_SPECULAR"))
+			{
+				float tint[4], coefficient[4], analytical[4], power[4];
+
+				if (shader_constant(build, postprocess, template_tag, "normal_specular_tint", tint) &&
+					shader_constant(build, postprocess, template_tag, "specular_coefficient", coefficient) &&
+					shader_constant(build, postprocess, template_tag, "analytical_specular_contribution", analytical))
+				{
+					float k = coefficient[0] * analytical[0];
+					int c;
+
+					s->specular_color = 0;
+					for (c = 0; c < 3; c++)
+					{
+						float v = tint[c] * k;
+
+						s->specular_color |= (unsigned long)(v > 1.0f ? 255.0f : v < 0.0f ? 0.0f : v * 255.0f + 0.5f) << (16 - 8 * c);
+					}
+					s->lightmap_type = _h2_lightmap_type_default;
+					if (shader_constant(build, postprocess, template_tag, "normal_specular_power", power))
+						s->lightmap_type = power[0] >= 30.0f ? _h2_lightmap_type_shiny : power[0] < 6.0f ? _h2_lightmap_type_dull :
+							_h2_lightmap_type_default;
+				}
+			}
 		}
 	}
 	/* (a surface of a colour alone, its bump map its only texture: a lake's
@@ -2321,6 +2392,11 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 			s->bitmap = base;
 			s->detail = detail;
 			s->detail_scale = detail_scale[0] / (base_scale[0] > 0.0f ? base_scale[0] : 1.0f);
+			/* (its v scale apart from its u: Sandtrap's copper's base 1 x 0.25
+			under a detail of 0.25 x 0.25 - the detail 0.25 along u and 1 along
+			v over the base) */
+			if (detail_scale[0] > 0.0f && base_scale[1] > 0.0f)
+				s->detail_aspect = (detail_scale[1] / base_scale[1]) / (detail_scale[0] / (base_scale[0] > 0.0f ? base_scale[0] : 1.0f));
 			if (build->bitmaps[base].scale_source == NONE || build->bitmaps[base].scale_source == detail)
 				build->bitmaps[base].scale_source = detail;
 		}
@@ -2329,6 +2405,11 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 		s->bitmap = bitmap_for(build, base_tag);
 	s->base_scale[0] = base_scale[0];
 	s->base_scale[1] = base_scale[1];
+	if (s->bump != NONE)
+	{
+		s->bump_scale[0] /= base_scale[0] > 0.0f ? base_scale[0] : 1.0f;
+		s->bump_scale[1] /= base_scale[1] > 0.0f ? base_scale[1] : 1.0f;
+	}
 	(void)detail2_tag;
 	(void)detail2_scale;
 	if (s->water && s->ripple != NONE && s->reflection != NONE)
@@ -2835,6 +2916,63 @@ H3_ALIGN static float detail_multiplier_drawn(void);
 H3_ALIGN static float level_albedo(struct build *build);
 H3_ALIGN static void bitmap_generated_write(struct build *build, struct bitmap *b);
 
+/* the light's incident direction at a surface as this engine's lightmap
+vertex carries it (h2_materials.h: the relief pass, c(1 + a(N.L - Lz))):
+Halo 3's dominant light's direction, its length the square root of a -
+the dominant light's share of the surface's light (its cosine lobe's
+slope over the light: Halo 3 evaluates the whole at the bump's normal,
+ravi_order_2_with_dominant_light, whose change with the normal is the
+dominant light's alone). A surface of no light keeps its normal */
+H3_ALIGN static unsigned long incident_pack(float const sh[4][3], float const intensity[3], float const *normal)
+{
+	float d[3], light[3], length, total, share;
+	int k;
+
+	d[0] = -(sh[3][0] * 0.212656f + sh[3][1] * 0.715158f + sh[3][2] * 0.0721856f);
+	d[1] = -(sh[1][0] * 0.212656f + sh[1][1] * 0.715158f + sh[1][2] * 0.0721856f);
+	d[2] = sh[2][0] * 0.212656f + sh[2][1] * 0.715158f + sh[2][2] * 0.0721856f;
+	length = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+	ravi_light(sh, intensity, normal, light);
+	total = 0.2126f * light[0] + 0.7152f * light[1] + 0.0722f * light[2];
+	if (length < 1e-5f || total <= 1e-4f || getenv("HALO_H3_NO_INCIDENT"))
+		return pack_vector(normal);
+	share = (0.2126f * intensity[0] + 0.7152f * intensity[1] + 0.0722f * intensity[2]) * 0.281f / total;
+	share = share > 1.0f ? 1.0f : share < 0.0f ? 0.0f : share;
+	for (k = 0; k < 3; k++)
+		d[k] = d[k] / length * sqrtf(share);
+	return pack_vector(d);
+}
+
+/* the lightprobe's coefficients at a lightmap coordinate (its texel's
+4 x 4 block decoded); FALSE when not read */
+H3_ALIGN static boolean lightprobe_sample(struct build *build, float u, float v, float sh[4][3], float intensity[3])
+{
+	long blocks = H3_LIGHTPROBE_SIZE / 4, x, y, t;
+	unsigned long slice = (unsigned long)blocks * blocks * 16, at;
+	float block_sh[16][3], block_intensity[16][3];
+	int c, k;
+
+	if (!build->lightprobe_slices || !build->intensity_slices)
+		return FALSE;
+	x = (long)(u * H3_LIGHTPROBE_SIZE);
+	y = (long)(v * H3_LIGHTPROBE_SIZE);
+	x = x < 0 ? 0 : x >= H3_LIGHTPROBE_SIZE ? H3_LIGHTPROBE_SIZE - 1 : x;
+	y = y < 0 ? 0 : y >= H3_LIGHTPROBE_SIZE ? H3_LIGHTPROBE_SIZE - 1 : y;
+	at = 16UL * ((y / 4) * blocks + x / 4);
+	t = (y & 3) * 4 + (x & 3);
+	for (c = 0; c < 4; c++)
+	{
+		luvw_decode(build->lightprobe_slices + slice * (2 * c) + at, build->lightprobe_slices + slice * (2 * c + 1) + at,
+			build->lightprobe_ranges[c], block_sh);
+		for (k = 0; k < 3; k++)
+			sh[c][k] = block_sh[t][k];
+	}
+	luvw_decode(build->intensity_slices + at, build->intensity_slices + slice + at, build->lightprobe_ranges[4], block_intensity);
+	for (k = 0; k < 3; k++)
+		intensity[k] = block_intensity[t][k];
+	return TRUE;
+}
+
 /* the exposure the light is drawn at (the texels' light times it).
 Halo 3 exposes each frame automatically (exposure_downsample.hlsl: the
 frame's mean log intensity) toward its camera fx's target, within the
@@ -3245,7 +3383,19 @@ H3_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 					unpack_vector(packed[0], normal);
 					memcpy(bake_normals + 3 * remap[n], normal, sizeof(normal));
 				}
-				write32(lo, packed[0]);
+				/* (its incident direction: the lightprobe's dominant light there) */
+				{
+					float sh[4][3], intensity[3], normal[3];
+					unsigned long incident = packed[0];
+
+					if (page->whole && s->lightmap_coordinates &&
+						lightprobe_sample(build, s->lightmap_coordinates[2 * n], s->lightmap_coordinates[2 * n + 1], sh, intensity))
+					{
+						unpack_vector(packed[0], normal);
+						incident = incident_pack(sh, intensity, normal);
+					}
+					write32(lo, incident);
+				}
 				write16(lo + 4, (long)(lu * 32767.0f + 0.5f));
 				write16(lo + 6, (long)(lv * 32767.0f + 0.5f));
 			}
@@ -3435,7 +3585,16 @@ H3_ALIGN static boolean geometry_add_per_vertex(struct build *build, struct sect
 				light_pending(build, atlas, cx + (c == 1), cy + (c == 2), corner_light[c]);
 				lu = (cx + (c == 1) + 0.5f) / (float)LIGHTMAP_ATLAS;
 				lv = (cy + (c == 2) + 0.5f) / (float)LIGHTMAP_ATLAS;
-				write32(lo, packed[0]);
+				{
+					float const *v = vertex_sh + 15 * n;
+					float sh[4][3];
+					int q;
+
+					for (q = 0; q < 4; q++)
+						for (k = 0; k < 3; k++)
+							sh[q][k] = v[3 + 3 * q + k];
+					write32(lo, incident_pack(sh, v, normal));
+				}
 				write16(lo + 4, (long)(lu * 32767.0f + 0.5f));
 				write16(lo + 6, (long)(lv * 32767.0f + 0.5f));
 			}
@@ -5036,6 +5195,197 @@ H3_ALIGN static void curve_blocks(unsigned char const *table, unsigned char *p, 
 	}
 }
 
+/* a signed BC4 block (BC5's halves: Halo 3's DXN normal maps are signed,
+-1..1 - read unsigned, Last Resort's cliff bump's endpoints fall about 0
+and 255) as unsigned bytes about 128 */
+H3_ALIGN static void bc4_signed_decode(unsigned char const *block, unsigned char out[16])
+{
+	float a0 = (signed char)block[0] < -127 ? -1.0f : (signed char)block[0] / 127.0f;
+	float a1 = (signed char)block[1] < -127 ? -1.0f : (signed char)block[1] / 127.0f, values[8];
+	unsigned long long bits = 0;
+	int i;
+
+	for (i = 0; i < 6; i++)
+		bits |= (unsigned long long)block[2 + i] << (8 * i);
+	values[0] = a0;
+	values[1] = a1;
+	if ((signed char)block[0] > (signed char)block[1])
+	{
+		for (i = 1; i < 7; i++)
+			values[i + 1] = ((7 - i) * a0 + i * a1) / 7.0f;
+	}
+	else
+	{
+		for (i = 1; i < 5; i++)
+			values[i + 1] = ((5 - i) * a0 + i * a1) / 5.0f;
+		values[6] = -1.0f;
+		values[7] = 1.0f;
+	}
+	for (i = 0; i < 16; i++)
+	{
+		float v = values[(bits >> (3 * i)) & 7];
+
+		out[i] = (unsigned char)(v * 127.5f + 127.5f + 0.5f);
+	}
+}
+
+H3_ALIGN static boolean bc5_signed_decode(unsigned long w, unsigned long h, unsigned char const *p, unsigned long size,
+	unsigned char *rgba)
+{
+	unsigned long bw = (w + 3) / 4, bh = (h + 3) / 4, bx, by;
+
+	if (size < bw * bh * 16)
+		return FALSE;
+	for (by = 0; by < bh; by++)
+	{
+		for (bx = 0; bx < bw; bx++)
+		{
+			unsigned char nx[16], ny[16];
+			int i;
+
+			bc4_signed_decode(p + 16 * (by * bw + bx), nx);
+			bc4_signed_decode(p + 16 * (by * bw + bx) + 8, ny);
+			for (i = 0; i < 16; i++)
+			{
+				unsigned long x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+
+				if (x < w && y < h)
+				{
+					unsigned char *o = rgba + 4 * (y * w + x);
+
+					o[0] = nx[i];
+					o[1] = ny[i];
+					o[2] = 255;
+					o[3] = 255;
+				}
+			}
+		}
+	}
+	return TRUE;
+}
+
+/* a normal map (RGBA: x, y about 128; z made) as this engine's P8 bump:
+each texel the nearest of its vector palette (bitmaps.c's; h2_level.c's
+lookup), its mips the normals averaged, swizzled - the caller frees it */
+H3_ALIGN static unsigned char *bump_p8_make(unsigned char const *rgba, unsigned long w, unsigned long h, unsigned long *size,
+	unsigned short *mipmaps)
+{
+	extern unsigned long global_vector_palette[];
+	static unsigned char lookup[32][32][32];
+	static boolean lookup_made;
+	unsigned long total = 0, lw, lh, at = 0, x, y;
+	float *normals, *next;
+	unsigned char *out;
+	short levels = 0;
+
+	if (!lookup_made)
+	{
+		int r, g, bl;
+
+		for (r = 0; r < 32; r++)
+			for (g = 0; g < 32; g++)
+				for (bl = 0; bl < 32; bl++)
+				{
+					long best = 0, k;
+					unsigned long best_distance = 0xFFFFFFFFUL;
+
+					for (k = 0; k < 256; k++)
+					{
+						long dr = (long)((global_vector_palette[k] >> 16) & 255) - (r * 8 + 4);
+						long dg = (long)((global_vector_palette[k] >> 8) & 255) - (g * 8 + 4);
+						long db = (long)(global_vector_palette[k] & 255) - (bl * 8 + 4);
+						unsigned long distance = (unsigned long)(dr * dr + dg * dg + db * db);
+
+						if (distance < best_distance)
+							best_distance = distance, best = k;
+					}
+					lookup[r][g][bl] = (unsigned char)best;
+				}
+		lookup_made = TRUE;
+	}
+	if ((w & (w - 1)) || (h & (h - 1)) || !w || !h)
+		return NULL;
+	for (lw = w, lh = h; ; lw = lw > 1 ? lw / 2 : 1, lh = lh > 1 ? lh / 2 : 1)
+	{
+		total += lw * lh;
+		levels++;
+		if (lw == 1 && lh == 1)
+			break;
+	}
+	out = malloc(total);
+	normals = malloc(w * h * 3 * sizeof(float));
+	next = malloc(w * h * 3 * sizeof(float));
+	if (!out || !normals || !next)
+	{
+		free(out);
+		free(normals);
+		free(next);
+		return NULL;
+	}
+	for (y = 0; y < h * w; y++)
+	{
+		float nx = rgba[4 * y] / 127.5f - 1.0f, ny = rgba[4 * y + 1] / 127.5f - 1.0f, nz = 1.0f - nx * nx - ny * ny;
+
+		normals[3 * y] = nx;
+		normals[3 * y + 1] = ny;
+		normals[3 * y + 2] = nz > 0.0f ? sqrtf(nz) : 0.0f;
+	}
+	for (lw = w, lh = h; ; )
+	{
+		unsigned long m = lw < lh ? lw : lh;
+
+		for (y = 0; y < lh; y++)
+		{
+			for (x = 0; x < lw; x++)
+			{
+				float const *n = normals + 3 * (y * lw + x);
+				float length = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+				int c[3], k;
+
+				for (k = 0; k < 3; k++)
+				{
+					float v = length > 1e-5f ? n[k] / length : (k == 2 ? 1.0f : 0.0f);
+
+					c[k] = (int)((v * 0.5f + 0.5f) * 255.0f + 0.5f);
+					c[k] = c[k] < 0 ? 0 : c[k] > 255 ? 255 : c[k];
+				}
+				out[at + (x / m + (y / m) * (lw / m)) * m * m + morton(x % m, y % m)] = lookup[c[0] >> 3][c[1] >> 3][c[2] >> 3];
+			}
+		}
+		at += lw * lh;
+		if (lw == 1 && lh == 1)
+			break;
+		{
+			unsigned long nw = lw > 1 ? lw / 2 : 1, nh = lh > 1 ? lh / 2 : 1;
+
+			for (y = 0; y < nh; y++)
+			{
+				for (x = 0; x < nw; x++)
+				{
+					int k;
+
+					unsigned long x0 = lw > 1 ? 2 * x : x, x1 = lw > 1 ? 2 * x + 1 : x;
+					unsigned long y0 = lh > 1 ? 2 * y : y, y1 = lh > 1 ? 2 * y + 1 : y;
+
+					for (k = 0; k < 3; k++)
+					{
+						next[3 * (y * nw + x) + k] = 0.25f * (normals[3 * (y0 * lw + x0) + k] + normals[3 * (y0 * lw + x1) + k] +
+							normals[3 * (y1 * lw + x0) + k] + normals[3 * (y1 * lw + x1) + k]);
+					}
+				}
+			}
+			memcpy(normals, next, nw * nh * 3 * sizeof(float));
+			lw = nw;
+			lh = nh;
+		}
+	}
+	free(normals);
+	free(next);
+	*size = total;
+	*mipmaps = (unsigned short)(levels - 1);
+	return out;
+}
+
 /* a bitmap's pixels read: into the file (uncompressed ones swizzled as
 this engine's Xbox textures are; water's tinted) */
 H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned char *p)
@@ -5066,7 +5416,8 @@ H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned 
 		unsigned long made_size;
 		unsigned short format, mipmaps;
 
-		if (rgba && resized && image_decode(b->format, b->width, b->height, p, got, rgba))
+		if (rgba && resized && (b->mode == 7 && b->format == 33 ? bc5_signed_decode(b->width, b->height, p, got, rgba) :
+			image_decode(b->format, b->width, b->height, p, got, rgba)))
 		{
 			unsigned long n = (unsigned long)b->made_width * b->made_height, i;
 			double sum[4] = { 0, 0, 0, 0 };
@@ -5181,7 +5532,19 @@ H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned 
 				free(rgba);
 				return;
 			}
-			if (resized && b->mode == 4)
+			if (resized && b->mode == 7)
+			{
+				made = bump_p8_make(resized, b->made_width, b->made_height, &got, &b->mipmaps);
+				if (made)
+				{
+					b->width = b->made_width;
+					b->height = b->made_height;
+					b->format = 17;
+					b->swizzled = TRUE;
+					p = made;
+				}
+			}
+			else if (resized && b->mode == 4)
 			{
 				/* (the water's ripples: its normals (x, y; z made) as this
 				engine's water wants them, A8R8G8B8 B G R = z y x, 4 mips,
@@ -5895,6 +6258,12 @@ H3_ALIGN static void bitmap_composite_write(struct build *build, long index)
 		b->written = TRUE;
 		build->result->bitmap_bytes += made_size;
 		shader->detail = b->sources[2 + first];
+		if (shader->terrain_bumps[first] != NONE)
+		{
+			shader->bump = shader->terrain_bumps[first];
+			shader->bump_scale[0] = shader->terrain_bump_scales[first][0];
+			shader->bump_scale[1] = shader->terrain_bump_scales[first][1];
+		}
 		shader->detail_scale = b->source_scales[first];
 		shader->detail2 = second != NONE ? b->sources[2 + second] : NONE;
 		shader->detail2_scale = second != NONE ? b->source_scales[second] : 1.0f;
@@ -10373,6 +10742,40 @@ H3_ALIGN static boolean level_make(
 			}
 			shader_write(&tags, root, bitmap, s->detail != NONE ? tag_id(bitmap_first + s->detail) : 0xFFFFFFFFUL, s->detail_scale,
 				s->detail2 != NONE ? tag_id(bitmap_first + s->detail2) : 0xFFFFFFFFUL, s->detail2_scale);
+			/* (Halo 3's material on it: its bump map, and the Halo 2 extension -
+			the lightmap's relief by Halo 3's dominant light, the detail's own
+			v scale, its cook-torrance highlight: h2_materials.h) */
+			if (!tags.b.failed && (s->bump != NONE || s->detail_aspect != 1.0f || s->specular_color) && !s->water && !s->dome &&
+				!getenv("HALO_H3_NO_EXTENSION"))
+			{
+				struct h2_material material;
+
+				memset(&material, 0, sizeof(material));
+				material.known = TRUE;
+				material.blended = s->blended;
+				material.bump_scale[0] = s->bump_scale[0];
+				material.bump_scale[1] = s->bump_scale[1];
+				material.detail_scale[0] = material.secondary_scale[0] = 1.0f;
+				material.detail_scale[1] = s->blended ? 1.0f : s->detail_aspect;
+				material.secondary_scale[1] = s->blended ? s->detail_aspect : 1.0f;
+				material.specular_color = s->specular_color;
+				material.specular_glancing_color = s->specular_color;
+				material.lightmap_type = s->specular_color ? s->lightmap_type : _h2_lightmap_type_none;
+				material.shader_lightmap_type = -1;
+				material.shader_specular_type = -1;
+				if (s->bump != NONE)
+					region_reference(&tags, root + 0x128, 'bitm', tag_id(bitmap_first + s->bump));
+				if (!tags.b.failed)
+				{
+					unsigned char *extension = region_at(&tags, root) + H2_MATERIAL_EXTENSION_OFFSET;
+
+					h2_material_shader_write(region_at(&tags, root), &material, s->bump != NONE);
+					/* (no bump map: no relief - the pass would read none) */
+					if (s->bump == NONE)
+						extension[6] &= (unsigned char)~_h2_material_relative_bump_bit;
+					extension[6] |= _h2_material_relief_once_bit;
+				}
+			}
 			if (s->scrolled)
 			{
 				write16(region_at(&tags, root + 0x150), 6);
@@ -10389,11 +10792,12 @@ H3_ALIGN static boolean level_make(
 		{
 			struct bitmap *b = &build->bitmaps[i];
 			unsigned long root = region_alloc(&tags, 108);
-			unsigned short flags = b->format >= 14 && b->format <= 16 ? 0x83 : 0x89;
+			unsigned short flags = b->format >= 14 && b->format <= 16 ? 0x83 : b->format == 17 ? 0x8D : 0x89;
 
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (bitmap_first + i) + 20), tags.link + root);
+			/* (a bump map: a vector map, P8 bump palettized) */
 			bitmap_write(&tags, root, tag_id(bitmap_first + i), b->width, b->height, b->format, flags,
-				b->mipmaps, b->file_offset, b->file_size, 0, b->type);
+				b->mipmaps, b->file_offset, b->file_size, b->format == 17 ? 5 : 0, b->type);
 			/* (a detail object collection's: its sequence one sprite, all of
 			it, its registration point its bottom's middle) */
 			if (b->sprite && !tags.b.failed)
