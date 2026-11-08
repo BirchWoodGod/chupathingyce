@@ -4216,12 +4216,16 @@ static void build_items_place(struct build_state *state)
 	}
 }
 
-static boolean scene_pack_build_custom_edition(
+/* (a Custom Edition source's) the pack of `recipe` built from the map
+`ce` holds open (its name in result->map, its identity `source_hash`); the
+map is left open for the next pack built from it (scene_pack_build_custom_
+edition_shared) */
+static boolean scene_pack_build_custom_edition_from(
 	struct scene_pack_recipe const *recipe,
-	char const *maps_directory,
+	struct scene_pack_ce *ce,
+	unsigned long long source_hash,
 	char const *pack_path,
 	void *scratch,
-	unsigned long scratch_size,
 	int volatile const *cancel,
 	struct scene_pack_build_result *result)
 {
@@ -4230,7 +4234,6 @@ static boolean scene_pack_build_custom_edition(
 	struct build_state state;
 	unsigned char pack_header[SCENE_PACK_HEADER_SIZE];
 	unsigned long long started = vita_host_time_us();
-	unsigned long long source_hash = 0;
 	char temporary[512];
 	char data_path[512];
 	unsigned long data_size = 0, data_crc = 0, tags_crc;
@@ -4238,20 +4241,11 @@ static boolean scene_pack_build_custom_edition(
 	FILE *file = NULL;
 	long index;
 
-	memset(result, 0, sizeof(*result));
 	memset(&state, 0, sizeof(state));
 	state.recipe = recipe;
 	state.result = result;
 	state.cancel = cancel;
-	if (!scene_pack_source_check(recipe, maps_directory, result->map, sizeof(result->map), &source_hash, result->why,
-		sizeof(result->why)))
-	{
-		return FALSE;
-	}
-	state.custom_edition = scene_pack_ce_open(maps_directory, result->map, scratch, scratch_size, cancel, &result->progress,
-		result->why, sizeof(result->why));
-	if (!state.custom_edition)
-		return FALSE;
+	state.custom_edition = ce;
 	state.tags = scene_pack_ce_tags(state.custom_edition, &state.tags_size);
 	state.source_address = (unsigned long)state.tags;
 	state.pack_index = malloc(sizeof(long) * 0x8000);
@@ -4344,12 +4338,92 @@ static boolean scene_pack_build_custom_edition(
 	result->source_bytes = 0;
 	result->microseconds = vita_host_time_us() - started;
 	result->progress = state.failed ? 0 : 100;
-	scene_pack_ce_close(state.custom_edition);
 	state.custom_edition = NULL;
-	/* (its tags were the source's buffer, which closing it let go) */
+	/* (its tags are the source's buffer, which closing it lets go) */
 	state.tags = NULL;
 	build_state_free(&state, scratch);
 	return !state.failed;
+}
+
+static boolean scene_pack_build_custom_edition(
+	struct scene_pack_recipe const *recipe,
+	char const *maps_directory,
+	char const *pack_path,
+	void *scratch,
+	unsigned long scratch_size,
+	int volatile const *cancel,
+	struct scene_pack_build_result *result)
+{
+	return scene_pack_build_custom_edition_shared(&recipe, 1, maps_directory, &pack_path, scratch, scratch_size, cancel, result);
+}
+
+boolean scene_pack_build_custom_edition_shared(
+	struct scene_pack_recipe const *const *recipes,
+	short count,
+	char const *maps_directory,
+	char const *const *pack_paths,
+	void *scratch,
+	unsigned long scratch_size,
+	int volatile const *cancel,
+	struct scene_pack_build_result *results)
+{
+	struct scene_pack_ce *ce = NULL;
+	unsigned long long source_hash = 0;
+	unsigned long long opened_at = vita_host_time_us();
+	unsigned long long open_microseconds = 0;
+	boolean all_built = TRUE;
+	short index;
+
+	for (index = 0; index < count; index++)
+	{
+		struct scene_pack_build_result *result = &results[index];
+		boolean built;
+
+		memset(result, 0, sizeof(*result));
+		if (!scene_pack_source_check(recipes[index], maps_directory, result->map, sizeof(result->map), &source_hash,
+			result->why, sizeof(result->why)))
+		{
+			all_built = FALSE;
+			continue;
+		}
+		/* (the map read and converted once for the packs made of it: each
+		after the first takes the first's, which no build changes) */
+		if (index > 0 && (!ce || strcmp(result->map, results[0].map)))
+		{
+			/* (another map after all: read for it alone) */
+			struct scene_pack_ce *own = scene_pack_ce_open(maps_directory, result->map, scratch, scratch_size, cancel,
+				&result->progress, result->why, sizeof(result->why));
+
+			built = own && scene_pack_build_custom_edition_from(recipes[index], own, source_hash, pack_paths[index], scratch,
+				cancel, result);
+			if (own)
+				scene_pack_ce_close(own);
+			all_built = all_built && built;
+			continue;
+		}
+		if (!ce)
+		{
+			ce = scene_pack_ce_open(maps_directory, result->map, scratch, scratch_size, cancel, &result->progress,
+				result->why, sizeof(result->why));
+			open_microseconds = vita_host_time_us() - opened_at;
+			if (!ce)
+			{
+				all_built = FALSE;
+				break;
+			}
+		}
+		built = scene_pack_build_custom_edition_from(recipes[index], ce, source_hash, pack_paths[index], scratch, cancel, result);
+		/* (the open is the first's: the others' time is their own build's) */
+		if (index == 0)
+			result->microseconds += open_microseconds;
+		else
+			platform_log("scene packs: %s: made of %s as the pack before it was, the map read once (%.1f s of reading and "
+				"converting it spared)", recipes[index]->name, result->map, (double)open_microseconds / 1000000.0);
+		all_built = all_built && built;
+	}
+	if (ce)
+		scene_pack_ce_close(ce);
+	return all_built;
 }
 
 /* (a pack of a build of several, scene_pack_build_many) its build, its

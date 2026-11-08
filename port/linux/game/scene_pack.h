@@ -422,6 +422,22 @@ boolean scene_pack_build(
 	int volatile const *cancel,
 	struct scene_pack_build_result *result);
 
+/* (a Custom Edition source's) the packs of `count` recipes of Custom Edition
+maps (or MCC's own), each written to its pack_paths[i] with its results[i]
+as scene_pack_build's, the map they are made of read and converted once:
+the recipes are expected to come to the same map (scene_packs.c groups those
+whose maps are the same list), and one that does not is made of its own,
+read for it. TRUE if every one was made */
+boolean scene_pack_build_custom_edition_shared(
+	struct scene_pack_recipe const *const *recipes,
+	short count,
+	char const *maps_directory,
+	char const *const *pack_paths,
+	void *scratch,
+	unsigned long scratch_size,
+	int volatile const *cancel,
+	struct scene_pack_build_result *results);
+
 /* (count) packs, each of its recipe, made in one read of one source map,
 map (each recipe must name it: scene_pack_source_identity), Xbox maps only:
 the source's tag data read once (into scratch when it fits, otherwise the
