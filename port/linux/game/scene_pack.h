@@ -350,9 +350,11 @@ unsigned long scene_pack_recipe_size(
 maps_directory made one of MCC's own Halo CE maps of the same names, those
 of them in mcc_directory (the Halo content folder's halo1\maps): its map
 lines cemap lines of any size and checksum, which only MCC's own maps
-(version 13) answer, its hash told so. A recipe with blocks, a backdrop, a
-Halo 2 or Halo 3 line, or an Xbox map there is left as it is. TRUE if it was
-made so */
+(version 13) answer, its hash told so - a backdrop's too (the menus' live
+background from MCC's a30: its structure bsp read and made this build's as
+the game's loader makes it, scene_pack_ce.c). A recipe with blocks, a
+globals line, a Halo 2 or Halo 3 line, or an Xbox map there is left as it
+is. TRUE if it was made so */
 boolean scene_pack_recipe_mcc_fallback(
 	struct scene_pack_recipe *recipe,
 	char const *maps_directory,
