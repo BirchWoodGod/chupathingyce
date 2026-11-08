@@ -697,6 +697,95 @@ static int textures_565(void)
 	return textures_565_enabled;
 }
 
+/* one level of R5G6B5 texels in the Xbox's swizzle straight to GXM's
+twiddled BGRA (twiddle_level16's walk, each texel widened as convert_texel
+widens it): no level of scratch, no second pass. A Halo 2 level's lightmap
+atlas (1024x1024) took 115-130 ms on the Vita's render worker each time the
+pool let it go, through a 4 MB scratch in the C heap; FALSE when the
+offsets' tables find no heap (a few KB) */
+static BOOL twiddle_level565_bgra(unsigned long *destination, const void *source, unsigned long width,
+	unsigned long height)
+{
+	static const unsigned char block_x[16] = { 0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 2, 2, 3, 3 };
+	static const unsigned char block_y[16] = { 0, 1, 0, 1, 2, 3, 2, 3, 0, 1, 0, 1, 2, 3, 2, 3 };
+	struct swizzle_masks masks = swizzle_masks(width, height, 1);
+	const unsigned char *from = (const unsigned char *)source;
+	unsigned long *x_offsets = malloc((width + height) * sizeof(unsigned long)), *y_offsets;
+	unsigned long count = width * height, index, x, y, k;
+
+	if (!x_offsets)
+		return FALSE;
+	y_offsets = x_offsets + width;
+	for (x = 0; x < width; x++)
+		x_offsets[x] = spread(masks.x, x);
+	for (y = 0; y < height; y++)
+		y_offsets[y] = spread(masks.y, y);
+#define TEXEL565(offset) do { const unsigned char *t_ = from + 2 * (offset); unsigned long v_ = (unsigned long)t_[0] | \
+	(unsigned long)t_[1] << 8; *destination++ = argb(255, expand5(v_ >> 11), expand6((v_ >> 5) & 0x3f), expand5(v_ & 0x1f)); } while (0)
+	if (width >= 4 && height >= 4)
+	{
+		for (index = 0; index < count; index += 16)
+		{
+			gxm_twiddle_position(width, height, index, &x, &y);
+			for (k = 0; k < 16; k++)
+				TEXEL565(x_offsets[x + block_x[k]] | y_offsets[y + block_y[k]]);
+		}
+	}
+	else
+	{
+		for (index = 0; index < count; index++)
+		{
+			gxm_twiddle_position(width, height, index, &x, &y);
+			TEXEL565(x_offsets[x] | y_offsets[y]);
+		}
+	}
+#undef TEXEL565
+	free(x_offsets);
+	return TRUE;
+}
+
+/* (the other uncompressed formats: P8 - Halo 2's palettized bump maps,
+35-45 ms each on the Vita's render worker -, A8R8G8B8, A8...) the same walk,
+each texel converted by convert_texel itself */
+static BOOL twiddle_level_convert(unsigned long *destination, const void *source, unsigned long width,
+	unsigned long height, unsigned char kind, unsigned long bytes, const D3DCOLOR *palette)
+{
+	static const unsigned char block_x[16] = { 0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 2, 2, 3, 3 };
+	static const unsigned char block_y[16] = { 0, 1, 0, 1, 2, 3, 2, 3, 0, 1, 0, 1, 2, 3, 2, 3 };
+	struct swizzle_masks masks = swizzle_masks(width, height, 1);
+	const unsigned char *from = (const unsigned char *)source;
+	unsigned long *x_offsets = malloc((width + height) * sizeof(unsigned long)), *y_offsets;
+	unsigned long count = width * height, index, x, y, k;
+
+	if (!x_offsets)
+		return FALSE;
+	y_offsets = x_offsets + width;
+	for (x = 0; x < width; x++)
+		x_offsets[x] = spread(masks.x, x) * bytes;
+	for (y = 0; y < height; y++)
+		y_offsets[y] = spread(masks.y, y) * bytes;
+	if (width >= 4 && height >= 4)
+	{
+		for (index = 0; index < count; index += 16)
+		{
+			gxm_twiddle_position(width, height, index, &x, &y);
+			for (k = 0; k < 16; k++)
+				*destination++ = convert_texel(kind, from + (x_offsets[x + block_x[k]] | y_offsets[y + block_y[k]]), palette, 0,
+					NULL);
+		}
+	}
+	else
+	{
+		for (index = 0; index < count; index++)
+		{
+			gxm_twiddle_position(width, height, index, &x, &y);
+			*destination++ = convert_texel(kind, from + (x_offsets[x] | y_offsets[y]), palette, 0, NULL);
+		}
+	}
+	free(x_offsets);
+	return TRUE;
+}
+
 /* one level of DXT blocks, NV2A row order to GXM twiddled order */
 static void reorder_blocks(const unsigned char *source, unsigned char *destination, unsigned long width,
 	unsigned long height, unsigned long block_bytes)
@@ -1358,9 +1447,22 @@ static BOOL texture_decode_made(struct texture_build *build)
 
 		if (scratch_limit == -2)
 			scratch_limit = getenv("HALO_TEX_SCRATCH_LIMIT_KB") ? atol(getenv("HALO_TEX_SCRATCH_LIMIT_KB")) : -1;
-		scratch = build->measure || (scratch_limit >= 0 && width * height * 4 / 1024 > (unsigned long)scratch_limit) ?
-			NULL : malloc(width * height * 4);
-		if (!build->measure && !scratch)
+		/* (R5G6B5 in the Xbox's channels - a Halo 2 lightmap atlas - needs no
+		scratch: twiddle_level565_bgra; HALO_TEX_565_FAST=0 the old way) */
+		static int fast_565_setting = -1, fast_565_verify = -1;
+		static unsigned long fast_565_checked, fast_565_mismatches;
+		BOOL fast_565;
+
+		if (fast_565_setting < 0)
+		{
+			fast_565_setting = !getenv("HALO_TEX_565_FAST") || atoi(getenv("HALO_TEX_565_FAST")) != 0;
+			fast_565_verify = getenv("HALO_TEX_565_VERIFY") && atoi(getenv("HALO_TEX_565_VERIFY")) != 0;
+		}
+		fast_565 = fast_565_setting && !description->compressed && description->depth <= 1 &&
+			channel_order == _custom_edition_channels_xbox && information.kind != _texel_yuy2 && information.kind != _texel_uyvy;
+		scratch = build->measure || (fast_565 && !fast_565_verify) ||
+			(scratch_limit >= 0 && width * height * 4 / 1024 > (unsigned long)scratch_limit) ? NULL : malloc(width * height * 4);
+		if (!build->measure && !scratch && !fast_565)
 		{
 			static unsigned long logged;
 
@@ -1387,6 +1489,59 @@ static BOOL texture_decode_made(struct texture_build *build)
 			const unsigned char *source = base + xgpu_texture_level_offset(description, level);
 			unsigned long count = level_width * level_height;
 
+			/* (R5G6B5 in the Xbox's channels: widened straight into its
+			twiddled place - the same texels, HALO_TEX_565_VERIFY=1 compares) */
+			if (fast_565 && (information.kind == _texel_r5g6b5 ?
+				twiddle_level565_bgra(destination, source, level_width, level_height) :
+				twiddle_level_convert(destination, source, level_width, level_height, information.kind, information.bytes, palette)))
+			{
+				if (fast_565_verify && scratch)
+				{
+					unsigned long *check = malloc(count * 4);
+
+					decode_level(description, level, source, palette, scratch, 0);
+					if (check)
+					{
+						twiddle_level(check, scratch, level_width, level_height);
+						fast_565_checked++;
+						if (memcmp(check, destination, count * 4))
+						{
+							unsigned long first;
+
+							for (first = 0; first < count && check[first] == destination[first]; first++)
+								;
+							/* (the texels changed between the two decodes - a texture the
+							game writes as it is drawn -: decoded straight again, alike) */
+							if (information.kind == _texel_r5g6b5 ?
+								twiddle_level565_bgra(destination, source, level_width, level_height) :
+								twiddle_level_convert(destination, source, level_width, level_height, information.kind,
+									information.bytes, palette))
+							{
+								if (memcmp(check, destination, count * 4))
+								{
+									fast_565_mismatches++;
+									platform_log("texture straight check: %08lx kind %d %lux%lu level %lu: texel %lu %08lx, "
+										"as before %08lx", (unsigned long)base, (int)information.kind, level_width, level_height,
+										level, first, destination[first], check[first]);
+								}
+								else
+									platform_log("texture straight check: %08lx %lux%lu changed between the decodes; decoded "
+										"again, alike", (unsigned long)base, level_width, level_height);
+							}
+						}
+						if ((fast_565_checked & 63) == 1 || fast_565_mismatches)
+							platform_log("texture straight check: %lu levels decoded straight into place, %lu not alike", fast_565_checked,
+								fast_565_mismatches);
+						free(check);
+					}
+				}
+				destination += count;
+				continue;
+			}
+			if (!scratch)
+				scratch = malloc(width * height * 4);
+			if (!scratch)
+				return FALSE;
 			if (description->compressed)
 				dxt_decode_level(information.kind, source, level_width, level_height, 1, scratch);
 			else
@@ -1636,6 +1791,8 @@ struct decode_job
 	after them, the whole chain decoded; never done or waited for on the
 	game's thread */
 	int detail;
+	/* (a detail job) its read from the level file failed (else its decode) */
+	int read_failed;
 	struct h2_texture_stream_detail source;
 	unsigned char *scratch;
 	unsigned long detail_levels, base_bytes;
@@ -1645,6 +1802,7 @@ struct decode_job
 
 static struct decode_job decode_jobs[DECODE_JOBS];
 /* (halo.log's h2 texture streaming line) */
+static unsigned long detail_failed_read;
 static unsigned long detail_requests, detail_landed, detail_bytes, detail_failed, detail_stale, detail_no_job,
 	detail_pressure_held, detail_frame_held;
 static unsigned long long detail_read_us, detail_decode_us, detail_latency_us, detail_latency_longest_us;
@@ -1771,6 +1929,7 @@ static void decode_job_run(struct decode_job *job)
 		unsigned long long read_before = vita_host_time_us();
 		job->ok = h2_texture_stream_read(&job->source, job->scratch);
 		job->read_us = vita_host_time_us() - read_before;
+		job->read_failed = !job->ok;
 		if (job->ok)
 		{
 			memcpy(job->scratch + job->source.bytes, job->base_address, job->base_bytes);
@@ -1887,6 +2046,109 @@ static BOOL decode_in_background(const struct texture_entry *entry)
 		return FALSE;
 	}
 	return decoder_start();
+}
+
+/* (debug) HALO_TEX_CENSUS=1: the textures decoded on the worker, by address,
+with each frame report the ten that took the most source bytes since the
+last ("texture-census"): its size, format, levels, kind, the decodes and
+why not in the background */
+#define TEX_CENSUS_SLOTS 4096
+static struct tex_census_slot
+{
+	unsigned long address, decodes, bytes, us;
+	unsigned short width, height;
+	unsigned char format, levels, cube, why;
+} tex_census[TEX_CENSUS_SLOTS];
+static int tex_census_on = -1;
+
+static void tex_census_note(const struct texture_entry *entry, int streamed, unsigned long long us)
+{
+	unsigned long slot, tries;
+	struct tex_census_slot *found = NULL;
+
+	if (tex_census_on < 0)
+		tex_census_on = getenv("HALO_TEX_CENSUS") && atoi(getenv("HALO_TEX_CENSUS")) > 0;
+	if (!tex_census_on)
+		return;
+	slot = (entry->address * 2654435761ul >> 8) & (TEX_CENSUS_SLOTS - 1);
+	for (tries = 0; tries < 64; tries++, slot = (slot + 1) & (TEX_CENSUS_SLOTS - 1))
+		if (!tex_census[slot].address || tex_census[slot].address == entry->address)
+		{
+			found = &tex_census[slot];
+			break;
+		}
+	if (!found)
+		return;
+	found->address = entry->address;
+	found->decodes++;
+	found->bytes += entry->size;
+	found->us += (unsigned long)us;
+	found->width = (unsigned short)entry->description.width;
+	found->height = (unsigned short)entry->description.height;
+	found->format = (unsigned char)entry->description.format;
+	found->levels = (unsigned char)entry->description.levels;
+	found->cube = (unsigned char)entry->description.cube_map;
+	/* 0 not streamed (an immediate draw), 1 dynamic, 2 small, 3 not pow2 2D, 4 not the map's bitmaps, 5 other */
+	found->why = !streamed ? 0 : entry->dynamic ? 1 :
+		entry->description.width <= STAND_IN_SIZE && entry->description.height <= STAND_IN_SIZE ? 2 :
+		!texture_lowerable(&entry->description) ? 3 : !texture_of_map_bitmaps(entry) ? 4 : 5;
+}
+
+static void tex_census_report(void)
+{
+	static const char *whys[] = { "immediate", "dynamic", "small", "not-pow2-2d", "not-map", "other" };
+	unsigned long total_decodes = 0, total_bytes = 0, by_why[6] = { 0 }, by_why_bytes[6] = { 0 };
+	unsigned long long total_us = 0, by_why_us[6] = { 0 };
+	int top[10], count = 0, n, k;
+	char line[2048];
+	int length;
+
+	if (tex_census_on <= 0)
+		return;
+	for (n = 0; n < TEX_CENSUS_SLOTS; n++)
+	{
+		struct tex_census_slot *slot = &tex_census[n];
+
+		if (!slot->decodes)
+			continue;
+		total_decodes += slot->decodes;
+		total_bytes += slot->bytes;
+		total_us += slot->us;
+		by_why[slot->why] += slot->decodes;
+		by_why_bytes[slot->why] += slot->bytes;
+		by_why_us[slot->why] += slot->us;
+		for (k = 0; k < count && tex_census[top[k]].us >= slot->us; k++)
+			;
+		if (k < 10)
+		{
+			if (count < 10)
+				count++;
+			memmove(&top[k + 1], &top[k], (count - 1 - k) * sizeof(top[0]));
+			top[k] = n;
+		}
+	}
+	length = snprintf(line, sizeof(line), "texture-census: %lu decodes (%lu KB, %.1f ms) on the worker;", total_decodes,
+		total_bytes / 1024, total_us / 1000.0);
+	for (n = 0; n < 6; n++)
+		if (by_why[n])
+			length += snprintf(line + length, sizeof(line) - length, " %s %lu (%lu KB, %.1f ms)", whys[n], by_why[n],
+				by_why_bytes[n] / 1024, by_why_us[n] / 1000.0);
+	length += snprintf(line + length, sizeof(line) - length, "; costliest:");
+	for (k = 0; k < count && length < (int)sizeof(line); k++)
+	{
+		struct tex_census_slot *slot = &tex_census[top[k]];
+
+		length += snprintf(line + length, sizeof(line) - length, " %08lx %ux%u f%02x l%u%s %s x%lu %.1f ms;", slot->address,
+			slot->width, slot->height, slot->format, slot->levels, slot->cube ? " cube" : "", whys[slot->why],
+			slot->decodes, slot->us / 1000.0);
+	}
+	platform_log("%s", line);
+	for (n = 0; n < TEX_CENSUS_SLOTS; n++)
+	{
+		tex_census[n].decodes = 0;
+		tex_census[n].bytes = 0;
+		tex_census[n].us = 0;
+	}
 }
 
 /* ---------- the pool's pressure
@@ -2147,7 +2409,11 @@ static void decode_job_finish(struct decode_job *job)
 				detail_latency_longest_us = waited;
 		}
 		else if (!job->ok)
+		{
 			detail_failed++;
+			if (job->read_failed)
+				detail_failed_read++;
+		}
 		else
 			detail_stale++;
 	}
@@ -2683,6 +2949,7 @@ const struct vgxm_texture *vita_texture_get(const DWORD *resource, const D3DCOLO
 				entry->memory_size = pool_last ? pool_last_size : 0;
 				entry->segment = pool_segment_mark(pool_last);
 				decode_rate_emulate(before, entry->size);
+				tex_census_note(entry, streamed, vita_host_time_us() - before);
 				vita_texture_build_us += vita_host_time_us() - before;
 				frame_decode_us += vita_host_time_us() - before;
 				stream_worker_builds++;
@@ -2752,6 +3019,7 @@ void halo_texture_stats_report(void)
 		stream_worker_bytes / 1024, frame_decode_over33, frame_decode_over100, frame_decode_longest_us / 1000.0,
 		frame_decode_loading_us / 1000.0, frame_decode_loading_frames, stream_worker_reason[0], stream_worker_reason[1],
 		stream_worker_reason[2], stream_worker_reason[3]);
+	tex_census_report();
 	if (decoder_state > 0)
 		platform_log("texture streaming: %lu decoded in the background (%lu KB, %.1f ms on the decoder), drawn from a lower "
 			"level %lu times meanwhile (%lu stand-ins, %lu KB of the pool each at most), in after %.1f ms on average, "
@@ -2764,11 +3032,11 @@ void halo_texture_stats_report(void)
 			stream_quiesce_waits);
 	if (detail_requests)
 		platform_log("h2 texture streaming: %lu detail reads asked, %lu in (%lu KB; %.1f ms reading, %.1f ms decoding, on the "
-			"decoder), in after %.1f ms on average, %.1f ms at most; %lu failed, %lu stale, %lu for want of a job, held "
+			"decoder), in after %.1f ms on average, %.1f ms at most; %lu failed (%lu reading), %lu stale, %lu for want of a job, held "
 			"back %lu times by the pool's pressure, %lu by the frame's quota; the game's thread waited for none",
 			detail_requests, detail_landed, detail_bytes / 1024, detail_read_us / 1000.0, detail_decode_us / 1000.0,
 			detail_landed ? detail_latency_us / 1000.0 / detail_landed : 0.0, detail_latency_longest_us / 1000.0,
-			detail_failed, detail_stale, detail_no_job, detail_pressure_held, detail_frame_held);
+			detail_failed, detail_failed_read, detail_stale, detail_no_job, detail_pressure_held, detail_frame_held);
 }
 
 /* (h2_loading.c's reveal: whether the first view is in) the texture work

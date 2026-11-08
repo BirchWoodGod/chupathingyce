@@ -1533,6 +1533,12 @@ int main(int argc, char **argv)
 #endif
 	read_environment_file();
 	vita_settings_load();
+	{
+		/* (vita_getenv.c) what a getenv costs, uncached and cached */
+		void vita_getenv_report(void (*log)(const char *line), unsigned long long (*now_us)(void));
+
+		vita_getenv_report(vita_host_log, vita_host_time_us);
+	}
 	movie_placeholders();
 	vita_net_adhoc_probe();
 	vita_net_selftest();

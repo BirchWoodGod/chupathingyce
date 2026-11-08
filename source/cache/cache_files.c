@@ -1888,6 +1888,13 @@ long scenario_tags_load(
 					return NONE;
 				}
 				cache_file_direct_header_set(&cache_file_globals.header);
+				{
+					void h2_level_direct_room_remember(char const *name, unsigned long room);
+
+					/* (the room it came to: made in that tag cache at once next time) */
+					h2_level_direct_room_remember(stripped_scenario_name,
+						cache_file_header_tag_cache_room(&cache_file_globals.header));
+				}
 				read_complete = TRUE;
 			}
 			else

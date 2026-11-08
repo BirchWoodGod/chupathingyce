@@ -78,6 +78,9 @@ static struct
 	unsigned long apart_size;
 	/* the read's cost: its passes, microseconds */
 	unsigned long long us_collision, us_count, us_fill, us_take, us_total;
+	/* (each pass's - [0] the count, [1] the fill - sections read, lightmap
+	pages placed, geometry added, decorators: the read's line) */
+	unsigned long long us_parts[2][4];
 } h2_world;
 
 unsigned long long vita_host_time_us(void);
@@ -609,6 +612,10 @@ H2_ALIGN static boolean world_gather_begin(struct build *build)
 /* the BSP's clusters and instances laid out as level_gather lays them out
 (a pass: the count of each material's vertices and triangles when
 build->world_counting, else the geometry itself) */
+/* (the passes' parts timed: h2_world.us_parts) */
+#define WORLD_PART_TIMED(part, statement) do { unsigned long long part_from_ = vita_host_time_us(); statement; \
+	h2_world.us_parts[build->world_counting ? 0 : 1][part] += vita_host_time_us() - part_from_; } while (0)
+
 H2_ALIGN static boolean world_gather_pass(struct build *build)
 {
 	struct h2_cache *cache = build->cache;
@@ -661,14 +668,19 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 		{
 			unsigned char const *info = h2_cache_at(cache, cluster_info + 4 * i, 4);
 
-			page = page_place(build, read16(info), (signed char)info[2]);
+			WORLD_PART_TIMED(1, page = page_place(build, read16(info), (signed char)info[2]));
 		}
-		if (section_read(build, clusters + H2_CLUSTER_SIZE * i, &s))
 		{
-			/* (geometry_add: a cluster's triangles on a breakable pane their
-			own material - a run not drawn once the pane is broken) */
-			geometry_add(build, &s, (short)i, NULL, page);
-			section_free(&s);
+			boolean read;
+
+			WORLD_PART_TIMED(0, read = section_read(build, clusters + H2_CLUSTER_SIZE * i, &s));
+			if (read)
+			{
+				/* (geometry_add: a cluster's triangles on a breakable pane their
+				own material - a run not drawn once the pane is broken) */
+				WORLD_PART_TIMED(2, geometry_add(build, &s, (short)i, NULL, page));
+				section_free(&s);
+			}
 		}
 	}
 	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_INSTANCE_DEFINITIONS, H2_INSTANCE_DEFINITION_SIZE,
@@ -710,7 +722,7 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 		if (!definition_read[definition])
 		{
 			definition_read[definition] = TRUE;
-			section_read(build, definitions + H2_INSTANCE_DEFINITION_SIZE * definition, s);
+			WORLD_PART_TIMED(0, section_read(build, definitions + H2_INSTANCE_DEFINITION_SIZE * definition, s));
 		}
 		if (!s->vertex_count)
 			continue;
@@ -721,7 +733,7 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 		{
 			unsigned char const *info = h2_cache_at(cache, instance_info + 4 * i, 4);
 
-			page = page_place(build, read16(info), (signed char)info[2]);
+			WORLD_PART_TIMED(1, page = page_place(build, read16(info), (signed char)info[2]));
 		}
 		build->instance_incident = page->page >= 0 && !build->world_counting ?
 			h2_lighting_instance_incident(cache, build->lightmap_group, i, s->vertex_count) : NULL;
@@ -729,7 +741,7 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 		geometry_add splits them: 03a's windows) */
 		build->adding_instance_plus1 = i + 1;
 		build->adding_definition = definitions + H2_INSTANCE_DEFINITION_SIZE * definition;
-		geometry_add(build, s, NONE, matrix, page);
+		WORLD_PART_TIMED(2, geometry_add(build, s, NONE, matrix, page));
 		build->adding_instance_plus1 = 0;
 		free(build->instance_incident);
 		build->instance_incident = NULL;
@@ -747,7 +759,7 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 	{
 		h2_cache_trim(cache);
 		build->adding_decorators = TRUE;
-		decorators_add(build);
+		WORLD_PART_TIMED(3, decorators_add(build));
 		build->adding_decorators = FALSE;
 	}
 	/* (the sea: its plane, as level_gather adds it after the sky) */
@@ -783,6 +795,8 @@ H2_ALIGN static boolean world_atlas_close(struct build *build, short a)
 		struct bitmap_data *bitmap = &h2_world.atlas_bitmaps[a];
 		unsigned char *texels;
 		long x, y;
+		unsigned long atlas_sum = 0;
+		unsigned long long close_from, dithered_us, swizzled_us;
 
 		if (!atlas->rgb && atlas->spilled)
 		{
@@ -829,12 +843,15 @@ H2_ALIGN static boolean world_atlas_close(struct build *build, short a)
 
 			for (q = 0; q < n; q++)
 				sum += atlas->rgb[q];
-			platform_log("h2 world: atlas %d: its texels sum to %lu", (int)a, sum);
+			atlas_sum = sum;
 		}
 		/* (bsp_write's: r5g6b5 dithered, or 32-bit, swizzled as the Xbox's
 		power-of-two textures are) */
+		close_from = vita_host_time_us();
 		if (texel_bytes == 2)
 			h2_lighting_atlas_dither_565(atlas->rgb, LIGHTMAP_ATLAS);
+		dithered_us = vita_host_time_us() - close_from;
+		close_from = vita_host_time_us();
 		for (y = 0; y < LIGHTMAP_ATLAS; y++)
 		{
 			for (x = 0; x < LIGHTMAP_ATLAS; x++)
@@ -847,6 +864,16 @@ H2_ALIGN static boolean world_atlas_close(struct build *build, short a)
 					write16(texels + 2 * morton(x, y),
 						(long)(((unsigned long)(c[0] >> 3) << 11) | ((unsigned long)(c[1] >> 2) << 5) | (c[2] >> 3)));
 			}
+		}
+		{
+			/* (and the texels made: their FNV-1a, the swizzle's check) */
+			unsigned long made = 2166136261UL, q, n = (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes;
+
+			swizzled_us = vita_host_time_us() - close_from;
+			for (q = 0; q < n; q++)
+				made = (made ^ texels[q]) * 16777619UL;
+			platform_log("h2 world: atlas %d: its texels sum to %lu, made %08lx (dithered in %lu ms, swizzled in %lu ms)", (int)a,
+				atlas_sum, made & 0xFFFFFFFFUL, (unsigned long)(dithered_us / 1000), (unsigned long)(swizzled_us / 1000));
 		}
 		memset(bitmap, 0, sizeof(*bitmap));
 		bitmap->signature = 'bitm';
@@ -1305,6 +1332,25 @@ H2_ALIGN static boolean world_gather_room(struct build *build, unsigned char *ro
 			return FALSE;
 		}
 	}
+	/* (debug) HALO_H2_WORLD_SUM=1: the materials' vertices, lightmap
+	vertices, triangles and clusters' FNV-1a, a make's check against
+	another's */
+	if (getenv("HALO_H2_WORLD_SUM"))
+	{
+		unsigned long sum = 2166136261UL, q;
+
+		for (i = 0; i < build->ce_material_count; i++)
+		{
+			struct material const *m = &build->materials[i];
+			struct bytes const *parts[4] = { &m->vertices, &m->lightmap_vertices, &m->triangles, &m->clusters };
+			int k;
+
+			for (k = 0; k < 4; k++)
+				for (q = 0; q < parts[k]->size; q++)
+					sum = ((sum ^ parts[k]->data[q]) * 16777619UL) & 0xFFFFFFFFUL;
+		}
+		platform_log("h2 world: its %ld materials' buffers sum to %08lx", build->ce_material_count, sum);
+	}
 	return TRUE;
 }
 
@@ -1750,6 +1796,12 @@ H2_ALIGN static void world_load_body(char const *maps_directory, char const *nam
 			(unsigned long)(h2_world.us_total / 1000), (unsigned long)(h2_world.us_collision / 1000),
 			(unsigned long)(h2_world.us_count / 1000), (unsigned long)(h2_world.us_fill / 1000), (unsigned long)(h2_world.us_take / 1000),
 			room ? "" : " (the level's world drawn from the map beside its own)");
+		platform_log("h2 world: the passes' parts (ms; count / fill): sections read %lu / %lu, lightmap pages placed %lu / %lu, "
+			"geometry added %lu / %lu, decorators %lu / %lu",
+			(unsigned long)(h2_world.us_parts[0][0] / 1000), (unsigned long)(h2_world.us_parts[1][0] / 1000),
+			(unsigned long)(h2_world.us_parts[0][1] / 1000), (unsigned long)(h2_world.us_parts[1][1] / 1000),
+			(unsigned long)(h2_world.us_parts[0][2] / 1000), (unsigned long)(h2_world.us_parts[1][2] / 1000),
+			(unsigned long)(h2_world.us_parts[0][3] / 1000), (unsigned long)(h2_world.us_parts[1][3] / 1000));
 		if (room)
 			platform_log("h2 world: the BSP's room: %lu of %lu KB used%s", h2_world.room_used / 1024, h2_world.room_size / 1024,
 				h2_world.room_contiguous ? ", read by the GPU where it is" : ", NOT in the contiguous window: the triangles copied");

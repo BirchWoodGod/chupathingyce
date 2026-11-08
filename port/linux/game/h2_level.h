@@ -292,6 +292,8 @@ boolean h2_level_direct_header(char const *name, void *header);
 made into the tag cache at tags, room bytes, and its header made whole into
 header; FALSE and why if not */
 boolean h2_level_direct_make(char const *name, unsigned char *tags, unsigned long room, void *header, char *why, long why_size);
+/* (cache_files.c) the tag cache room a direct level's make came to, remembered for its next load */
+void h2_level_direct_room_remember(char const *name, unsigned long room);
 /* (the cache file thread) size bytes at offset of the direct level's virtual
 file into buffer (zeros where it holds nothing) */
 boolean h2_level_direct_read(unsigned long offset, unsigned long size, void *buffer);

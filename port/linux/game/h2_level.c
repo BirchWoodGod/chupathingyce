@@ -9256,12 +9256,21 @@ H2_ALIGN static short world_decorator_atlas_place(struct build *build, long w, l
 
 H2_ALIGN static unsigned long morton(unsigned long x, unsigned long y)
 {
-	unsigned long r = 0;
-	int i;
+	/* (each coordinate's low 16 bits spread to the even bits - x - and the
+	odd bits - y -: the bit loop's result in five steps; it was the
+	builder's costliest function, once a texel of every lightmap atlas and
+	swizzled bitmap) */
+	unsigned long sx = x & 0xFFFFUL, sy = y & 0xFFFFUL;
 
-	for (i = 0; i < 16; i++)
-		r |= ((x >> i) & 1) << (2 * i) | ((y >> i) & 1) << (2 * i + 1);
-	return r;
+	sx = (sx | (sx << 8)) & 0x00FF00FFUL;
+	sx = (sx | (sx << 4)) & 0x0F0F0F0FUL;
+	sx = (sx | (sx << 2)) & 0x33333333UL;
+	sx = (sx | (sx << 1)) & 0x55555555UL;
+	sy = (sy | (sy << 8)) & 0x00FF00FFUL;
+	sy = (sy | (sy << 4)) & 0x0F0F0F0FUL;
+	sy = (sy | (sy << 2)) & 0x33333333UL;
+	sy = (sy | (sy << 1)) & 0x55555555UL;
+	return (sx | sy << 1) & 0xFFFFFFFFUL;
 }
 
 /* (bitmap_pixels) one level of w x h texels of bpp bytes, power-of-two
@@ -9701,6 +9710,15 @@ H2_ALIGN static long page_tile_batch(void)
 
 	if (setting)
 		return atol(setting) > 0 ? atol(setting) : 1;
+#if H2_BUILD_HEAP
+	/* (the tiles' memory is the builder's heap's while it is on - a BSP's
+	world read at a switch or a revert, h2_world_load.inc world_load -: its
+	room, not the C heap's, says whether a batch fits. The C heap has under
+	10 MB free in play on the Vita, and its figure made every switch's pages
+	one at a time: Cairo's BSP 0 after a revert, 400 batches of one) */
+	if (h2_build_heap_active())
+		return h2_build_heap_room_left() < 10UL * 1024UL * 1024UL ? 1 : halo_mt_workers() + 1;
+#endif
 	platform_heap_usage(&in_use, &capacity);
 	if (capacity && capacity > in_use && capacity - in_use < 10UL * 1024UL * 1024UL)
 		return 1;
@@ -10490,6 +10508,7 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 		long *remap;
 		struct material *m;
 		long used = 0;
+		boolean incident_normal, incident_directions;
 
 		/* opaque parts (2, 3) and transparent ones of shaders drawn so */
 		if (getenv("HALO_H2_DEBUG_PARTS"))
@@ -10585,8 +10604,15 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 				build_fail(build, "out of memory");
 				return;
 			}
+			/* (the switches the vertices' loop reads, read once a part: three
+			getenv a vertex were most of a BSP's fill on the Vita) */
+			incident_normal = getenv("HALO_H2_INCIDENT_NORMAL") != NULL;
+			incident_directions = h2_lighting_incident_directions();
 			for (n = 0; n < s->vertex_count; n++)
 			{
+				unsigned long vertex_made_words[COMPRESSED_VERTEX_SIZE / 4], lightmap_vertex_made_words[2];
+				unsigned char *vertex_made = (unsigned char *)vertex_made_words;
+				unsigned char *lightmap_vertex_made = (unsigned char *)lightmap_vertex_made_words;
 				unsigned char *o;
 				unsigned char *lo;
 				float position[3];
@@ -10596,8 +10622,11 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 
 				if (remap[n] < 0)
 					continue;
-				o = out + remap[n] * COMPRESSED_VERTEX_SIZE;
-				lo = lightmap_out + remap[n] * COMPRESSED_LIGHTMAP_VERTEX_SIZE;
+				/* (the vertex made here and copied whole: its buffers are video
+				memory at a world's read - written a byte at a time there, the
+				Vita's fill took 2.8 s at the load and 6.7 s in play) */
+				o = vertex_made;
+				lo = lightmap_vertex_made;
 				for (k = 0; k < 3; k++)
 				{
 					position[k] = s->positions[3 * n + k];
@@ -10649,7 +10678,7 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 				as the square root of a - the pass's vertex shader gives it squared -
 				h2_materials.h); else the normal, its sign HALO_H2_INCIDENT_SIGN's
 				(a test) */
-				if (s->incident && !getenv("HALO_H2_INCIDENT_NORMAL"))
+				if (s->incident && !incident_normal)
 				{
 					float incident[3], length, normal[3];
 
@@ -10692,7 +10721,7 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 					space, as the lightmapper saw each placement) */
 					float const *incidents = build->instance_incident ? build->instance_incident : s->incident;
 
-					if (incidents && page->page >= 0 && h2_lighting_incident_directions())
+					if (incidents && page->page >= 0 && incident_directions)
 						write32(lo, pack_vector(incidents + 3 * n));
 					else if (sign < 0)
 					{
@@ -10709,6 +10738,9 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 				}
 				write16(lo + 4, (long)(lu * 32767.0f + 0.5f));
 				write16(lo + 6, (long)(lv * 32767.0f + 0.5f));
+				memcpy(out + remap[n] * COMPRESSED_VERTEX_SIZE, vertex_made, COMPRESSED_VERTEX_SIZE);
+				memcpy(lightmap_out + remap[n] * COMPRESSED_LIGHTMAP_VERTEX_SIZE, lightmap_vertex_made,
+					COMPRESSED_LIGHTMAP_VERTEX_SIZE);
 			}
 			/* the triangles: Halo 2's counter-clockwise, this engine's clockwise */
 			for (t = 0; t < count; t += 3)
@@ -27000,6 +27032,76 @@ void h2_load_draw_coarse(void)
 	load_draw_check();
 }
 
+/* ---------- a direct level's room, remembered
+
+The tag cache room a direct level's make came to (its header's 0x730), kept
+by name for the session and in H2_LEVEL_FOLDER\\<name>.room with the
+builder's version word, so that the next load makes it in the tag cache it
+ends in at the first try (cache_files.c makes it again in the other when it
+does not: a hint that is wrong costs that second make, no more) */
+enum { DIRECT_ROOMS = 64 };
+static struct { char name[32]; unsigned long room; } direct_rooms[DIRECT_ROOMS];
+
+static unsigned long direct_room_version(void)
+{
+	return (unsigned long)(H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION);
+}
+
+H2_ALIGN static unsigned long direct_room_hint(char const *name)
+{
+	char path[256], text[96];
+	unsigned long room = 0, version = 0;
+	FILE *file;
+	int k;
+
+	for (k = 0; k < DIRECT_ROOMS; k++)
+		if (direct_rooms[k].name[0] && !strncasecmp(direct_rooms[k].name, name, sizeof(direct_rooms[k].name) - 1))
+			return direct_rooms[k].room;
+	snprintf(path, sizeof(path), "%s\\%s.room", H2_LEVEL_FOLDER, name);
+	if (!(file = fopen(path, "rb")))
+		return 0;
+	if (!fgets(text, sizeof(text), file) || sscanf(text, "room %lu version %lu", &room, &version) != 2 ||
+		version != direct_room_version())
+	{
+		room = 0;
+	}
+	fclose(file);
+	return room;
+}
+
+/* (cache_files.c, a direct level made) the room it came to */
+void h2_level_direct_room_remember(char const *name, unsigned long room)
+{
+	char path[256];
+	FILE *file;
+	int k, free_slot = -1;
+
+	if (!name || !name[0] || !room)
+		return;
+	if (direct_room_hint(name) == room)
+		return;
+	for (k = 0; k < DIRECT_ROOMS; k++)
+	{
+		if (direct_rooms[k].name[0] && !strncasecmp(direct_rooms[k].name, name, sizeof(direct_rooms[k].name) - 1))
+			break;
+		if (!direct_rooms[k].name[0] && free_slot < 0)
+			free_slot = k;
+	}
+	if (k == DIRECT_ROOMS)
+		k = free_slot;
+	if (k >= 0)
+	{
+		snprintf(direct_rooms[k].name, sizeof(direct_rooms[k].name), "%s", name);
+		direct_rooms[k].room = room;
+	}
+	snprintf(path, sizeof(path), "%s\\%s.room", H2_LEVEL_FOLDER, name);
+	if ((file = fopen(path, "wb")) != NULL)
+	{
+		fprintf(file, "room %lu version %lu\n", room, direct_room_version());
+		fclose(file);
+	}
+}
+
 boolean h2_level_direct_enabled(void)
 {
 	return h2_level_switch("HALO_H2_DIRECT", H2_LEVEL_DIRECT_DEFAULT);
@@ -27085,8 +27187,15 @@ boolean h2_level_direct_prepare(char const *maps_directory, char const *name, ch
 	write32(h + 0x71C, h2_caps_level_word());
 	/* (the tag cache the make is first tried in: a mission's the large one,
 	a multiplayer level's the fixed one - cache_files.c makes it again in the
-	other when the room it came to says so, the file level's choice) */
-	write32(h + 0x730, h2_level_source_is_campaign(source) ? (unsigned long)TAG_CACHE_LARGE_MAXIMUM_SIZE : 0);
+	other when the room it came to says so, the file level's choice; the
+	room the last make of this level by this builder came to, when known,
+	so that it is made once - Zanzibar was made in the fixed one and again
+	in the large at every load, 45 s each on the Vita: direct_room_hint) */
+	{
+		unsigned long hint = direct_room_hint(name);
+
+		write32(h + 0x730, hint ? hint : h2_level_source_is_campaign(source) ? (unsigned long)TAG_CACHE_LARGE_MAXIMUM_SIZE : 0);
+	}
 	write32(h + 0x7FC, 'foot');
 	snprintf(direct.name, sizeof(direct.name), "%s", name);
 	snprintf(direct.maps_directory, sizeof(direct.maps_directory), "%s", maps_directory);
