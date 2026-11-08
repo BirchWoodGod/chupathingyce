@@ -805,7 +805,8 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
                                  obj_dir / (game_dir / "cache_file_formats.o"),
                                  obj_dir / "port/linux/src/ogg_sound.o",
                                  obj_dir / "port/linux/src/xbox_adpcm_encoder.o",
-                                 *(obj_dir / source.with_suffix(".o") for source in ogg_sound_sources()),
+                                 *(obj_dir / source.with_suffix(".o") for source in ogg_sound_sources()
+                                   if not is_celt_source(source)),
                                  obj_dir / (game_dir / "tag_validate.o"),
                                  obj_dir / "port/linux/src/tag_relocate.o",
                                  *(obj_dir / source.with_suffix(".o") for source in sorted(game_dir.glob("tag_schema*.c"))),
