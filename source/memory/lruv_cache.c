@@ -110,6 +110,7 @@ functions, as lra_cache.c. */
 #include <pthread.h>
 #include <sched.h>
 #include <stdlib.h>
+#include <string.h>
 void platform_log(const char *format, ...);
 
 /* The owner is cleared before the lock is let go, and a thread re-enters
@@ -342,6 +343,9 @@ static void lruv_resize_unlocked(
 	long new_page_count);
 static void lruv_flush_unlocked(
 	struct lruv_cache *cache);
+#ifdef HALO_LINUX
+static void lruv_search_selftest(void);
+#endif
 static long lruv_block_new_unlocked(
 	struct lruv_cache *cache,
 	long size);
@@ -743,6 +747,13 @@ struct lruv_cache *lruv_new(
 			delete_block_proc,
 			locked_block_proc);
 	}
+#ifdef HALO_LINUX
+	{
+		/* (the search's self-test, once: below) */
+		if (cache)
+			lruv_search_selftest();
+	}
+#endif
 
 	return cache;
 }
@@ -814,6 +825,52 @@ static struct lruv_search_window *lruv_search_window_get(
 	}
 	return NULL;
 }
+
+/* (port) the hole search in one pass: the walk's holes - one begun at each
+stretch of pages (a block or a gap), grown over the stretches after it until
+it holds the pages asked for, dropped at a locked block - kept as before, but
+a hole's pages and greatest tick read from running sums instead of every open
+hole being grown at every stretch: the open holes' pages from a running page
+count less the count where each began, their greatest tick from a window of
+the stretches' ticks kept falling (the greatest at its front). The walk grew
+each open hole at every stretch: for a large sound over a cache of small
+blocks ~25 holes open at once, 512 blocks a walk, each new sound's search on
+the tick (sound_render's prioritize). The holes close in the order they were
+begun, at the same stretch, with the same pages and tick, and are weighed
+against the best in that order with the same test: the same hole is chosen.
+HALO_LRUV_SEARCH=0: the walk as before; HALO_LRUV_SEARCH_CHECK=1 both, the
+chosen holes compared (a difference logged). Under the cache lock (one
+search at a time): the window's buffer is static. */
+enum
+{
+	LRUV_FAST_STRETCHES = 8192
+};
+
+static struct lruv_fast_stretch
+{
+	unsigned long last_used_tick;
+	long stretch;
+} lruv_fast_ticks[LRUV_FAST_STRETCHES];
+
+static struct lruv_fast_hole
+{
+	long block_index;
+	long first_page_index;
+	long pages_before;
+	long stretch;
+} lruv_fast_holes[MAXIMUM_LRUV_CACHE_HOLES];
+
+static int lruv_fast_search_setting = -1;
+static int lruv_fast_search_check = -1;
+static unsigned long lruv_fast_search_seen;
+extern volatile unsigned long halo_settings_generation __attribute__((weak));
+#define LRUV_SETTINGS_GENERATION (&halo_settings_generation ? halo_settings_generation : 0UL)
+static unsigned long lruv_fast_search_checks, lruv_fast_search_differences;
+
+/* (sound_manager.c's sound-split line) the sound cache's searches: count,
+stretches walked, holes grown (the walk's inner steps), microseconds */
+unsigned long long lruv_sound_search_stats[4];
+unsigned long long vita_host_time_us(void) __attribute__((weak));
 #endif
 
 static long lruv_block_new_unlocked(
@@ -858,6 +915,33 @@ static long lruv_block_new_unlocked(
 	struct lruv_search_window *window = lruv_search_window_get(cache);
 	boolean windowed = window != NULL;
 	long window_blocks_after_hole = 0;
+	/* (the one-pass search, above: its holes' ring, the ticks' window, the
+	running page count and stretch number, its own best) */
+	boolean fast, slow;
+	short fast_read = 0, fast_write = 0;
+	long tick_front = 0, tick_back = 0;
+	long pages_walked = 0, stretch = 0;
+	boolean fast_found = FALSE;
+	struct lruv_cache_hole fast_best;
+	boolean sound_stats = cache->name[0] == 'x' && !strncmp(cache->name, "xbox sound", 10);
+	unsigned long long started_us = sound_stats && vita_host_time_us ? vita_host_time_us() : 0;
+	unsigned long hole_steps = 0, stretches = 0;
+
+	/* (read again when a setting changes: "@set HALO_LRUV_SEARCH 0" in a
+	test, the two searches timed in one run) */
+	if (lruv_fast_search_setting < 0 || lruv_fast_search_seen != LRUV_SETTINGS_GENERATION)
+	{
+		lruv_fast_search_seen = LRUV_SETTINGS_GENERATION;
+		const char *setting = getenv("HALO_LRUV_SEARCH");
+		const char *check = getenv("HALO_LRUV_SEARCH_CHECK");
+
+		lruv_fast_search_check = check && atoi(check) != 0;
+		lruv_fast_search_setting = !setting || atoi(setting) != 0;
+	}
+	fast = !windowed && (lruv_fast_search_setting || lruv_fast_search_check) &&
+		cache->blocks->maximum_count * 2 + 2 <= LRUV_FAST_STRETCHES;
+	slow = !fast || lruv_fast_search_check;
+	csmemset(&fast_best, 0, sizeof(fast_best));
 
 walk:
 #endif
@@ -890,7 +974,20 @@ walk:
 			break;
 #endif
 		locked = FALSE;
+#ifdef HALO_LINUX
+		stretches++;
+		if (fast && NEXT_HOLE_INDEX(fast_write) != fast_read)
+		{
+			struct lruv_fast_hole *begun = &lruv_fast_holes[fast_write];
 
+			begun->block_index = pending_block_index;
+			begun->first_page_index = page_index;
+			begun->pages_before = pages_walked;
+			begun->stretch = stretch;
+			fast_write = NEXT_HOLE_INDEX(fast_write);
+		}
+		if (slow)
+#endif
 		if (NEXT_HOLE_INDEX(hole_write_index) != hole_read_index)
 		{
 			hole = &holes[hole_write_index];
@@ -942,6 +1039,50 @@ walk:
 			}
 		}
 
+#ifdef HALO_LINUX
+		if (fast)
+		{
+			if (locked)
+			{
+				fast_read = fast_write;
+				tick_front = tick_back = 0;
+			}
+			else
+			{
+				pages_walked += page_count;
+				while (tick_back > tick_front && lruv_fast_ticks[tick_back - 1].last_used_tick <= last_used_tick)
+					tick_back--;
+				lruv_fast_ticks[tick_back].last_used_tick = last_used_tick;
+				lruv_fast_ticks[tick_back].stretch = stretch;
+				tick_back++;
+				while (fast_read != fast_write &&
+					pages_walked - lruv_fast_holes[fast_read].pages_before >= desired_page_count)
+				{
+					struct lruv_fast_hole const *closed = &lruv_fast_holes[fast_read];
+					struct lruv_cache_hole whole;
+
+					while (lruv_fast_ticks[tick_front].stretch < closed->stretch)
+						tick_front++;
+					whole.block_index = closed->block_index;
+					whole.first_page_index = closed->first_page_index;
+					whole.last_used_tick = lruv_fast_ticks[tick_front].last_used_tick;
+					whole.page_count = pages_walked - closed->pages_before;
+					if (!fast_found ||
+						whole.last_used_tick < fast_best.last_used_tick ||
+						(whole.last_used_tick == fast_best.last_used_tick &&
+						 whole.page_count < fast_best.page_count))
+					{
+						fast_best = whole;
+						fast_found = TRUE;
+					}
+					fast_read = NEXT_HOLE_INDEX(fast_read);
+				}
+			}
+			stretch++;
+		}
+		if (!slow)
+			continue;
+#endif
 		if (locked)
 			hole_read_index = hole_write_index;
 		else
@@ -949,6 +1090,9 @@ walk:
 			hole_index = hole_read_index;
 			while (hole_index != hole_write_index)
 			{
+#ifdef HALO_LINUX
+				hole_steps++;
+#endif
 				hole = &holes[hole_index];
 				if (last_used_tick > hole->last_used_tick)
 					hole->last_used_tick = last_used_tick;
@@ -983,6 +1127,42 @@ walk:
 		windowed = FALSE;
 		oldest_unlocked_block_index = NONE;
 		goto walk;
+	}
+	if (fast)
+	{
+		if (slow)
+		{
+			lruv_fast_search_checks++;
+			if (fast_found != found_hole || (found_hole &&
+				(fast_best.block_index != best_hole.block_index ||
+				fast_best.first_page_index != best_hole.first_page_index ||
+				fast_best.last_used_tick != best_hole.last_used_tick ||
+				fast_best.page_count != best_hole.page_count)))
+			{
+				lruv_fast_search_differences++;
+				platform_log("lruv search check: %s: %ld pages asked: the walk %s block %ld page %ld tick %lu pages %ld, "
+					"the one pass %s block %ld page %ld tick %lu pages %ld (%lu of %lu searches differ)",
+					cache->name, desired_page_count, found_hole ? "found" : "found none", best_hole.block_index,
+					best_hole.first_page_index, best_hole.last_used_tick, best_hole.page_count,
+					fast_found ? "found" : "found none", fast_best.block_index, fast_best.first_page_index,
+					fast_best.last_used_tick, fast_best.page_count, lruv_fast_search_differences, lruv_fast_search_checks);
+			}
+			else if (!(lruv_fast_search_checks & 0x3FF))
+				platform_log("lruv search check: %lu searches, %lu differ", lruv_fast_search_checks, lruv_fast_search_differences);
+		}
+		else
+		{
+			found_hole = fast_found;
+			best_hole = fast_best;
+		}
+	}
+	if (sound_stats)
+	{
+		lruv_sound_search_stats[0]++;
+		lruv_sound_search_stats[1] += stretches;
+		lruv_sound_search_stats[2] += hole_steps;
+		if (started_us)
+			lruv_sound_search_stats[3] += vita_host_time_us() - started_us;
 	}
 	}
 #endif
@@ -1366,5 +1546,115 @@ long lruv_block_new_least_recent(
 	cache->tick--;
 	lruv_release();
 	return result;
+}
+#endif
+
+#ifdef HALO_LINUX
+/* (port) HALO_LRUV_SEARCH_SELFTEST=N: N allocations in a cache of its own
+(the sound cache's shape: 2048 pages of 4 KB, 512 blocks), of sizes from a
+sound's smallest to its largest, with random touches, ticks, deletions and
+a tenth of the blocks locked afresh before each allocation, every search
+made both ways (HALO_LRUV_SEARCH_CHECK's comparison); the second half
+of single pages and now and then most of the cache (more holes open at
+once than the walk's ring of 256 holds) - run once, at the
+first cache made, its count of differences logged */
+static unsigned long lruv_selftest_seed;
+static unsigned char lruv_selftest_alive[512];
+
+static boolean lruv_selftest_locked(
+	long block_index)
+{
+	unsigned long mix = ((unsigned long)DATUM_INDEX_TO_ABSOLUTE_INDEX(block_index) * 2654435761UL) ^ lruv_selftest_seed;
+
+	mix ^= mix >> 13;
+	mix *= 0x5bd1e995UL;
+	mix ^= mix >> 15;
+	return (mix % 10) == 0;
+}
+
+static void lruv_selftest_deleted(
+	long block_index)
+{
+	lruv_selftest_alive[DATUM_INDEX_TO_ABSOLUTE_INDEX(block_index) & 511] = 0;
+}
+
+static unsigned long lruv_selftest_random(void)
+{
+	static unsigned long long state = 0x2545F4914F6CDD1DULL;
+
+	state ^= state << 13;
+	state ^= state >> 7;
+	state ^= state << 17;
+	return (unsigned long)(state >> 16);
+}
+
+static void lruv_search_selftest(void)
+{
+	static int ran = 0;
+	const char *setting = getenv("HALO_LRUV_SEARCH_SELFTEST");
+	long rounds = setting ? atol(setting) : 0;
+	long blocks[512];
+	struct lruv_cache *cache;
+	long round, made = 0, failed = 0;
+	unsigned long checks_before, differences_before;
+	int check_before;
+
+	if (ran || rounds <= 0)
+		return;
+	ran = 1;
+	cache = lruv_new("lruv search selftest", 2048, 12, 512, lruv_selftest_deleted, lruv_selftest_locked);
+	if (!cache)
+		return;
+	csmemset(blocks, 0, sizeof(blocks));
+	lruv_fast_search_setting = 1;
+	lruv_fast_search_seen = LRUV_SETTINGS_GENERATION;
+	check_before = lruv_fast_search_check;
+	lruv_fast_search_check = 1;
+	checks_before = lruv_fast_search_checks;
+	differences_before = lruv_fast_search_differences;
+	for (round = 0; round < rounds; round++)
+	{
+		unsigned long pick = lruv_selftest_random() % 100;
+		/* (the first half sounds' sizes; the second a page each mostly and
+		now and then most of the cache - more holes open at once than the
+		walk's ring holds, its edge) */
+		long size = round < rounds / 2 ?
+			(pick < 70 ? 288 + (long)(lruv_selftest_random() % 16000) :
+			pick < 95 ? 16384 + (long)(lruv_selftest_random() % 86000) : 102400 + (long)(lruv_selftest_random() % 274664)) :
+			(pick < 90 ? 1 + (long)(lruv_selftest_random() % 4096) : 1048576 + (long)(lruv_selftest_random() % 7340032));
+		long block_index, touches = (long)(lruv_selftest_random() % 6);
+
+		lruv_selftest_seed = lruv_selftest_random();
+		while (touches-- > 0)
+		{
+			long slot = (long)(lruv_selftest_random() % 512);
+
+			if (lruv_selftest_alive[slot])
+				lruv_block_touch(cache, blocks[slot]);
+		}
+		if (lruv_selftest_random() % 4 == 0)
+			lruv_idle(cache);
+		if (lruv_selftest_random() % 8 == 0)
+		{
+			long slot = (long)(lruv_selftest_random() % 512);
+
+			if (lruv_selftest_alive[slot] && !lruv_selftest_locked(blocks[slot]))
+				lruv_block_delete(cache, blocks[slot]);
+		}
+		block_index = lruv_block_new(cache, size);
+		if (block_index != NONE)
+		{
+			blocks[DATUM_INDEX_TO_ABSOLUTE_INDEX(block_index) & 511] = block_index;
+			lruv_selftest_alive[DATUM_INDEX_TO_ABSOLUTE_INDEX(block_index) & 511] = 1;
+			made++;
+		}
+		else
+			failed++;
+	}
+	platform_log("lruv search selftest: %ld allocations (%ld made, %ld found no room): %lu searches compared, %lu differ",
+		rounds, made, failed, lruv_fast_search_checks - checks_before, lruv_fast_search_differences - differences_before);
+	lruv_fast_search_check = check_before;
+	lruv_fast_search_setting = -1;
+	lruv_delete(cache);
 }
 #endif

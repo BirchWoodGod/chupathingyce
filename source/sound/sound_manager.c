@@ -4450,7 +4450,7 @@ static void sound_split_report(void)
 {
 	static const char *const names[8] =
 		{ "begin_scene", "classes+listener", "looping", "refresh", "prioritize", "channels", "end_scene", "cache_idle" };
-	char line[512];
+	char line[768];
 	int n = 0, i;
 
 	if (sound_split_enabled <= 0 || ++sound_split_calls % 300)
@@ -4465,6 +4465,18 @@ static void sound_split_report(void)
 		prioritize_counts[2] / 300.0, prioritize_counts[3] / 300.0, prioritize_counts[4] / 300.0, prioritize_counts[5] / 300.0);
 	for (i = 0; i < 6; i++)
 		prioritize_counts[i] = 0;
+	{
+		/* (lruv_cache.c: the sound cache's searches for a new sound's block) */
+		extern unsigned long long lruv_sound_search_stats[4];
+		unsigned long long searches = lruv_sound_search_stats[0];
+
+		n += snprintf(line + n, sizeof(line) - n, " | cache searches %.2f a call, %.0f stretches and %.0f hole steps each, %.3f ms each",
+			searches / 300.0, searches ? (double)lruv_sound_search_stats[1] / searches : 0.0,
+			searches ? (double)lruv_sound_search_stats[2] / searches : 0.0,
+			searches ? (double)lruv_sound_search_stats[3] / searches / 1000.0 : 0.0);
+		for (i = 0; i < 4; i++)
+			lruv_sound_search_stats[i] = 0;
+	}
 	platform_log("sound-split (ms/call):%s", line);
 }
 #define SOUND_SPLIT(step) sound_split_mark(step)
