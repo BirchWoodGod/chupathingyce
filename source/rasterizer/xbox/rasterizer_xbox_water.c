@@ -675,6 +675,8 @@ map only: its custom programs' maps are 2D) */
 #include "rasterizer/vita/rasterizer_vita_custom_programs.h"
 #else
 #define vita_h2_water_body NULL
+#define vita_h2_water_sky_body NULL
+#define vita_h2_water_pool_body NULL
 #endif
 
 static char const h2_water_fragment_source[] =
@@ -1030,7 +1032,24 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 		uniforms[9][2] = (float)(fog_color & 0xFF) / 255.0f;
 		uniforms[9][3] = 0.0f;
 	}
-	halo_custom_fragment_program_cg(vita_h2_water_body, &uniforms[0][0], 10);
+	/* (HALO_H2_WATER_SPECIALIZED=1: the body's common cases as programs of
+	their own - the copy turned over, no debug view, the reflection off the
+	tilted normal: the sky's or a pool's map, rasterizer_vita_custom_programs.h
+	- ~6.5 ms less GPU with the sea filling the dev Vita's screen. Off by
+	default: not bit-identical to the general body - with the same history,
+	4 pixels of 522,240 a frame 1 level apart - and the sea refracts the
+	previous frame's sea where nothing is drawn under it, so a frame's
+	sub-level difference settles up to 6 levels apart near the camera
+	(perf9-runs/NOTES.md). Read live) */
+	{
+		char const *body = vita_h2_water_body;
+		char const *specialized = getenv("HALO_H2_WATER_SPECIALIZED");
+
+		if (specialized && atoi(specialized) != 0 &&
+			uniforms[0][1] > 0.5f && !(uniforms[2][3] > 0.5f) && uniforms[8][1] > 0.5f)
+			body = uniforms[0][3] > 0.5f ? vita_h2_water_sky_body : vita_h2_water_pool_body;
+		halo_custom_fragment_program_cg(body, &uniforms[0][0], 10);
+	}
 	rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
 	halo_custom_fragment_program_cg(NULL, NULL, 0);
 	return TRUE;
