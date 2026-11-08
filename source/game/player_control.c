@@ -2193,6 +2193,19 @@ void player_control_action_test_reset(
 	return;
 }
 
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+/* (port, test: the campaign auto-run harness, main.c) every action the
+scripts test for seen, as if the player had pressed everything since the
+last reset - a tutorial's "press X" waits passed */
+void player_control_action_test_pretend(
+	void)
+{
+	player_control_globals->action_flags = 0xFFFFFFFF;
+	player_control_port_melee_tested = TRUE;
+	player_control_port_vision_tested = TRUE;
+}
+#endif
+
 boolean player_control_action_test_melee(
 	void)
 {

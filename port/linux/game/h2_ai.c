@@ -67,6 +67,7 @@ heap's, not the C heap's - h2_build_heap.h) */
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
 
 void platform_log(char const *format, ...);
+void h2_run_log(char const *kind, char const *format, ...);
 
 /* ---------- constants */
 
@@ -4333,6 +4334,10 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 	rt.placed++;
 	if (getenv("HALO_H2_AI_DEBUG"))
 		platform_log("h2 ai: ai_place %s: %d actors (bsp %d)", s->name, placed, global_structure_bsp_index);
+#ifndef HALO_RELEASE
+	/* (the campaign auto-run harness's log, h2_run.c) */
+	h2_run_log("placed", "%s %d", s->name, placed);
+#endif
 }
 
 /* ---------- the runtime: natives' helpers */
@@ -4556,6 +4561,77 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 		result = value_short(total);
 	hs_return(thread_index, result);
 }
+
+#ifndef HALO_RELEASE
+/* (the campaign auto-run harness's fast mode, main.c) an ai value's living
+actors that are the player's enemies killed (a script's wave waited out at
+once; its allies, whom scripts wait for too, kept); how many */
+H2_ALIGN short h2_ai_harness_kill_enemies(long ai_index, short player_team)
+{
+	short squads[MAXIMUM_SQUADS], squad_count = squads_of(ai_index, squads, MAXIMUM_SQUADS), i, killed = 0;
+
+	for (i = 0; i < squad_count; i++)
+	{
+		long reference = squad_reference(squads[i]);
+		struct ai_script_actor_reference_iterator iterator;
+		struct actor_datum *actor;
+
+		if (reference == NONE)
+			continue;
+		ai_index_actor_iterator_new(reference, &iterator);
+		while ((actor = ai_index_actor_iterator_next(&iterator)) != NULL)
+		{
+			if (actor_alive(iterator.actor_index) && actor->meta.unit_index != NONE &&
+				game_team_is_enemy(player_team, object_get(actor->meta.unit_index)->object.owner_team_index))
+			{
+				/* (one killed before that did not die - a cannot-die actor,
+				06a - is left alone, so the harness moves on) */
+				static long tried[64];
+				static int tried_next;
+				int t;
+
+				for (t = 0; t < 64 && tried[t] != actor->meta.unit_index; t++)
+					;
+				if (t < 64)
+					continue;
+				tried[tried_next++ % 64] = actor->meta.unit_index;
+				unit_kill(actor->meta.unit_index);
+				killed++;
+			}
+		}
+	}
+	return killed;
+}
+
+/* (the harness's @waitsquad and @clear, main.c) the living actors of every
+squad whose name begins with name (-1: no squad so named); kill: they are
+killed */
+H2_ALIGN short h2_ai_harness_named(char const *name, boolean kill)
+{
+	short i, living = -1;
+	size_t length = strlen(name);
+
+	if (!length || !table_build())
+		return -1;
+	for (i = 0; i < rt.squad_count; i++)
+	{
+		long reference;
+
+		if (strncmp(rt.squads[i].name, name, length))
+			continue;
+		if (living < 0)
+			living = 0;
+		reference = squad_reference(i);
+		if (reference == NONE)
+			continue;
+		if (kill)
+			ai_scripting_kill(reference);
+		else
+			living += ai_scripting_living_count(reference);
+	}
+	return living;
+}
+#endif
 
 /* (the harness's @autoplay) an ai value's squads killed - an encounter a
 script waits to be cleared, (<= (ai_living_count squad) 0); how many */

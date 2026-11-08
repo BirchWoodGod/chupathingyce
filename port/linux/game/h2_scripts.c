@@ -4075,22 +4075,57 @@ when none is so named) */
 	}
 	/* (HALO_H2_SCRIPT_DUMP=<script>: its compiled tree logged as text, the
 	names its nodes have - the MCC map's own script, for a test) */
-	if (getenv("HALO_H2_SCRIPT_DUMP"))
+	/* (HALO_H2_SCRIPT_DUMP_FILE=<path>, test builds: every script written
+	there (when no file is there yet), one a line - name, type, text - with no length
+	cut: the campaign auto-run harness's expected timelines,
+	tools/h2run/expected.py) */
+#ifndef HALO_RELEASE
+	/* (the first level loaded only: a file there already is kept - the
+	harness's next level, loaded after the win, is not the one run) */
+	FILE *dump_file = NULL;
+
+	if (getenv("HALO_H2_SCRIPT_DUMP_FILE"))
+	{
+		FILE *there = fopen(getenv("HALO_H2_SCRIPT_DUMP_FILE"), "r");
+
+		if (there)
+			fclose(there);
+		else
+			dump_file = fopen(getenv("HALO_H2_SCRIPT_DUMP_FILE"), "w");
+	}
+	static char *dump_text;
+	enum { DUMP_FILE_TEXT = 1 << 20 };
+
+	if (dump_file && !dump_text)
+		dump_text = malloc(DUMP_FILE_TEXT);
+	if (dump_file && !dump_text)
+	{
+		fclose(dump_file);
+		dump_file = NULL;
+	}
+#else
+	FILE *dump_file = NULL;
+	static char *dump_text;
+	enum { DUMP_FILE_TEXT = 1 };
+#endif
+	if (getenv("HALO_H2_SCRIPT_DUMP") || dump_file)
 	{
 		long script_index;
 
 		for (script_index = 0; script_index < scenario->hs_scripts.count; script_index++)
 		{
 			struct hs_script const *script = TAG_BLOCK_GET_ELEMENT(&scenario->hs_scripts, script_index, struct hs_script);
-			static char text[16384];
+			static char log_text[16384];
+			char *text = dump_file ? dump_text : log_text;
+			long const text_size = dump_file ? (long)DUMP_FILE_TEXT : (long)sizeof(log_text);
 			long length = 0;
 			long stack[512], depth = 0, visited = 0;
 
-			if (strcmp(getenv("HALO_H2_SCRIPT_DUMP"), "*") && strcmp(script->name, getenv("HALO_H2_SCRIPT_DUMP")))
+			if (!dump_file && strcmp(getenv("HALO_H2_SCRIPT_DUMP"), "*") && strcmp(script->name, getenv("HALO_H2_SCRIPT_DUMP")))
 				continue;
 			/* (a node index, or -2 for a closing parenthesis) */
 			stack[depth++] = script->root_expression_index & 0xFFFF;
-			while (depth > 0 && visited++ < 65536 && length < (long)sizeof(text) - 300)
+			while (depth > 0 && visited++ < 65536 && length < text_size - 300)
 			{
 				long index = stack[--depth];
 				struct hs_syntax_node const *node;
@@ -4098,7 +4133,7 @@ when none is so named) */
 
 				if (index == -2)
 				{
-					length += snprintf(text + length, sizeof(text) - length, ")");
+					length += snprintf(text + length, text_size - length, ")");
 					continue;
 				}
 				if (index < 0 || index >= c.node_count)
@@ -4108,7 +4143,7 @@ when none is so named) */
 					stack[depth++] = node->next_node_index & 0xFFFF;
 				if (!(node->flags & NODE_PRIMITIVE))
 				{
-					length += snprintf(text + length, sizeof(text) - length, " (");
+					length += snprintf(text + length, text_size - length, " (");
 					if (depth < (long)NUMBEROF(stack))
 						stack[depth++] = -2;
 					if (node->data != NONE && depth < (long)NUMBEROF(stack))
@@ -4118,16 +4153,22 @@ when none is so named) */
 				{
 					name = string_at(&c, node->string_offset);
 					if (name && *name)
-						length += snprintf(text + length, sizeof(text) - length, " %.120s", name);
+						length += snprintf(text + length, text_size - length, " %.120s", name);
 					else if (node->type == _hs_type_real)
-						length += snprintf(text + length, sizeof(text) - length, " %g", (double)*(float const *)&node->data);
+						length += snprintf(text + length, text_size - length, " %g", (double)*(float const *)&node->data);
 					else
-						length += snprintf(text + length, sizeof(text) - length, " #%ld", (long)node->data);
+						length += snprintf(text + length, text_size - length, " #%ld", (long)node->data);
 				}
 			}
-			platform_log("h2 script dump: %.32s:%s", script->name, text);
+			text[length] = 0;
+			if (dump_file)
+				fprintf(dump_file, "%s\t%d\t%s\n", script->name, (int)script->script_type, text);
+			else
+				platform_log("h2 script dump: %.32s:%s", script->name, text);
 		}
 	}
+	if (dump_file)
+		fclose(dump_file);
 	/* (HALO_H2_LOOP_LOG: which script names which looping sound, to wake it in a test) */
 	if (getenv("HALO_H2_LOOP_LOG"))
 	{
