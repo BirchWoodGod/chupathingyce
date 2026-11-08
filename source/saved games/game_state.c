@@ -520,9 +520,13 @@ void game_state_revert(
 		/* port (from OpenCE, MrBruh's "Third hardening round"): a file
 		that is not a saved game of this build is not taken
 		(game_state_image_accept), and the map starts over */
-		if (!game_state_read_from_file())
+		boolean read = game_state_read_from_file();
+
+		if (!read)
 		{
 			game_state_globals.saved_game_valid = FALSE;
+			platform_log("game state: the checkpoint taken at tick %ld could not be read back: the level starts over",
+				game_state_checkpoint_tick);
 			main_reset_map();
 		}
 		halo_load_profile_add(_halo_load_game_state_revert, started, GAME_STATE_SIZE);
@@ -538,7 +542,7 @@ void game_state_revert(
 			h2_scripts_game_state_reverted();
 		}
 		halo_load_profile_add(_halo_load_persistent_after_load, after_load_started, 0);
-		if (game_state_revert_log_lines++ < 160)
+		if (read && game_state_revert_log_lines++ < 160)
 			platform_log("game state: reverted to the checkpoint taken at tick %ld (now tick %ld)",
 				game_state_checkpoint_tick, (long)game_time_get());
 	}

@@ -370,7 +370,8 @@ void game_state_port_persist_next_checkpoint(
 
 static struct
 {
-	void *snapshot;
+	/* (the copy's pieces: game_state_copy below; NULL none made) */
+	unsigned char **snapshot;
 	boolean snapshot_valid;
 	boolean unavailable;
 	boolean write_pending;
@@ -391,6 +392,209 @@ static struct
 #endif
 } game_state_writer;
 
+/* (port) The copy is kept in pieces of GAME_STATE_COPY_PIECE: a piece of the
+game state all zeros has none (most of the 16 MB is - a Halo 2 campaign
+level's checkpoint at its start had 1.3 MB that were not), the others are
+taken from slabs of GAME_STATE_COPY_SLAB, in user RAM while that leaves
+GAME_STATE_COPY_FLOOR_MB free, else in the C heap while that keeps as much;
+kept from checkpoint to checkpoint, given back with the copy. One 16 MB
+block, made whole at the first checkpoint, left a real Vita in a Halo 2
+campaign level 1 MB of user RAM (the dev Vita, 01b: its HUD, the shader
+compiler's heap and the derived textures then had none), or was refused
+(5ackwood's 01b). A checkpoint whose pieces find no room is written to the
+file as it is taken, as with no copy. */
+enum
+{
+	GAME_STATE_COPY_PIECE = 16 * 1024,
+	GAME_STATE_COPY_SLAB = 1024 * 1024,
+	GAME_STATE_COPY_PIECES_PER_SLAB = GAME_STATE_COPY_SLAB / GAME_STATE_COPY_PIECE,
+	GAME_STATE_COPY_SLABS = 32,
+	GAME_STATE_COPY_FLOOR_MB = 8
+};
+
+static struct
+{
+	long count;
+	unsigned char **spare;
+	long spare_count;
+	struct
+	{
+		unsigned char *base;
+		boolean own_block;
+	} slabs[GAME_STATE_COPY_SLABS];
+	long slab_count;
+	/* (the writer's: the pieces put together for a write) */
+	unsigned char *staging;
+	unsigned long refused;
+} game_state_copy;
+
+static unsigned char const game_state_copy_zeros[GAME_STATE_COPY_PIECE];
+
+void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
+#ifdef HALO_VITA
+unsigned long vita_host_free_user_bytes(void);
+#endif
+void *h2_user_block_alloc_named(char const *name, unsigned long size);
+void *h2_any_block_alloc_named(char const *name, unsigned long size, int *where);
+int h2_user_block_free(void *data);
+
+/* a piece for the copy: a spare one, else a new slab's; NULL none */
+static unsigned char *game_state_copy_piece_get(
+	void)
+{
+	unsigned char *slab = NULL;
+	boolean own_block = FALSE;
+	long k;
+
+	if (game_state_copy.spare_count)
+		return game_state_copy.spare[--game_state_copy.spare_count];
+	/* (debug) HALO_CHECKPOINT_COPY_MB=n: no more than n slabs - the
+	checkpoint that finds no room for its pieces */
+	if (game_state_copy.slab_count >= GAME_STATE_COPY_SLABS || (getenv("HALO_CHECKPOINT_COPY_MB") &&
+		game_state_copy.slab_count >= atol(getenv("HALO_CHECKPOINT_COPY_MB"))))
+	{
+		return NULL;
+	}
+#ifdef HALO_VITA
+	if (vita_host_free_user_bytes() >= GAME_STATE_COPY_SLAB + GAME_STATE_COPY_FLOOR_MB * 1024UL * 1024UL)
+	{
+		slab = h2_user_block_alloc_named("game state checkpoint", GAME_STATE_COPY_SLAB);
+		own_block = slab != NULL;
+	}
+#endif
+	if (!slab)
+	{
+		unsigned long in_use = 0, capacity = 0;
+
+		platform_heap_usage(&in_use, &capacity);
+		if (!capacity || capacity - in_use >= GAME_STATE_COPY_SLAB + GAME_STATE_COPY_FLOOR_MB * 1024UL * 1024UL)
+			slab = malloc(GAME_STATE_COPY_SLAB);
+	}
+	if (!slab)
+		return NULL;
+	game_state_copy.slabs[game_state_copy.slab_count].base = slab;
+	game_state_copy.slabs[game_state_copy.slab_count].own_block = own_block;
+	game_state_copy.slab_count++;
+	for (k = GAME_STATE_COPY_PIECES_PER_SLAB - 1; k > 0; k--)
+		game_state_copy.spare[game_state_copy.spare_count++] = slab + k * GAME_STATE_COPY_PIECE;
+	return slab;
+}
+
+static boolean game_state_copy_piece_zero(
+	unsigned char const *piece)
+{
+	unsigned long const *word = (unsigned long const *)piece;
+	long k;
+
+	for (k = 0; k < GAME_STATE_COPY_PIECE / (long)sizeof(*word); k += 4)
+	{
+		if (word[k] | word[k + 1] | word[k + 2] | word[k + 3])
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* the game state into the copy; FALSE: no room for its pieces (the copy
+not valid) */
+static boolean game_state_copy_take(
+	void)
+{
+	unsigned char const *buffer = xbox_game_state_globals.buffer;
+	long index;
+
+	for (index = 0; index < game_state_copy.count; index++)
+	{
+		unsigned char const *from = buffer + index * GAME_STATE_COPY_PIECE;
+		unsigned char **piece = &game_state_writer.snapshot[index];
+
+		if (game_state_copy_piece_zero(from))
+		{
+			if (*piece)
+				game_state_copy.spare[game_state_copy.spare_count++] = *piece;
+			*piece = NULL;
+			continue;
+		}
+		if (!*piece && !(*piece = game_state_copy_piece_get()))
+		{
+			if (game_state_copy.refused++ < 8)
+				platform_log("game state: no room for the checkpoint copy's pieces (%ld KB in %ld slabs): this checkpoint "
+					"written to the file as it is taken", game_state_copy.slab_count * (GAME_STATE_COPY_SLAB / 1024),
+					game_state_copy.slab_count);
+			return FALSE;
+		}
+		memcpy(*piece, from, GAME_STATE_COPY_PIECE);
+	}
+	return TRUE;
+}
+
+/* size bytes of the copy at offset into to */
+static void game_state_copy_read(
+	long offset,
+	void *to,
+	long size)
+{
+	unsigned char *out = to;
+
+	while (size > 0)
+	{
+		long index = offset / GAME_STATE_COPY_PIECE;
+		long within = offset - index * GAME_STATE_COPY_PIECE;
+		long length = GAME_STATE_COPY_PIECE - within;
+		unsigned char const *piece = index < game_state_copy.count ? game_state_writer.snapshot[index] : NULL;
+
+		if (length > size)
+			length = size;
+		memcpy(out, (piece ? piece : game_state_copy_zeros) + within, (size_t)length);
+		out += length;
+		offset += length;
+		size -= length;
+	}
+}
+
+/* every slab given back, the copy's pieces none */
+static void game_state_copy_free(
+	void)
+{
+	long k;
+
+	for (k = 0; k < game_state_copy.slab_count; k++)
+	{
+		if (!game_state_copy.slabs[k].own_block || !h2_user_block_free(game_state_copy.slabs[k].base))
+			free(game_state_copy.slabs[k].base);
+	}
+	game_state_copy.slab_count = 0;
+	game_state_copy.spare_count = 0;
+	if (game_state_writer.snapshot)
+		memset(game_state_writer.snapshot, 0, sizeof(*game_state_writer.snapshot) * (size_t)game_state_copy.count);
+}
+
+/* (no copy to take it: the read back, Resume's staged read) a whole image's
+memory beside the game state: the C heap's, else a block of its own from any
+memory; NULL none. *own_block: which */
+static void *game_state_image_alloc(
+	boolean *own_block)
+{
+	void *image = malloc(xbox_game_state_globals.buffer_size);
+
+	*own_block = FALSE;
+	if (!image)
+	{
+		image = h2_any_block_alloc_named("game state read back", (unsigned long)xbox_game_state_globals.buffer_size, NULL);
+		*own_block = image != NULL;
+	}
+	return image;
+}
+
+static void game_state_image_free(
+	void *image,
+	boolean own_block)
+{
+	if (own_block)
+		h2_user_block_free(image);
+	else
+		free(image);
+}
+
 static double game_state_writer_ms(
 	LARGE_INTEGER const *from)
 {
@@ -410,24 +614,32 @@ of the whole game state with the checksum field zero; the body first and
 the header last), instead of the checkpoint file, which nothing reads back
 while the copy is valid. Returns whether the file was written. */
 static boolean game_state_persist_snapshot(
-	byte *snapshot,
 	long size,
 	char const *path)
 {
-	struct game_state_header *header = (struct game_state_header *)snapshot;
 	long header_size = sizeof(struct game_state_header), offset;
 	unsigned long checksum, bytes_written = 0;
 	byte saved_header[2048];
 	boolean written = TRUE;
 	HANDLE file;
 
-	if (header_size > (long)sizeof(saved_header) || size != GAME_STATE_FILE_SIZE)
+	if (header_size > (long)sizeof(saved_header) || size != GAME_STATE_FILE_SIZE || !game_state_copy.staging)
 		return FALSE;
-	header->checksum = 0;
+	/* (the checksum: the whole state, the header's checksum field zero) */
+	game_state_copy_read(0, saved_header, header_size);
+	((struct game_state_header *)saved_header)->checksum = 0;
 	crc_new(&checksum);
-	crc_checksum_buffer(&checksum, snapshot, size);
-	header->checksum = checksum;
-	memcpy(saved_header, snapshot, header_size);
+	crc_checksum_buffer(&checksum, saved_header, header_size);
+	for (offset = header_size; offset < size; offset += GAME_STATE_WRITE_PIECE)
+	{
+		long piece = size - offset;
+
+		if (piece > GAME_STATE_WRITE_PIECE)
+			piece = GAME_STATE_WRITE_PIECE;
+		game_state_copy_read(offset, game_state_copy.staging, piece);
+		crc_checksum_buffer(&checksum, game_state_copy.staging, piece);
+	}
+	((struct game_state_header *)saved_header)->checksum = checksum;
 	file = CreateFileA(path, GENERIC_READ|GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, 0, NULL);
 	if (file == INVALID_HANDLE_VALUE)
 		return FALSE;
@@ -447,10 +659,11 @@ static boolean game_state_persist_snapshot(
 
 		if (piece > GAME_STATE_WRITE_PIECE)
 			piece = GAME_STATE_WRITE_PIECE;
+		game_state_copy_read(offset, game_state_copy.staging, piece);
 		memset(&overlapped, 0, sizeof(overlapped));
 		overlapped.Offset = (unsigned long)offset;
 		bytes_written = 0;
-		written = WriteFile(file, snapshot + offset, piece, &bytes_written, &overlapped) && bytes_written == (unsigned long)piece;
+		written = WriteFile(file, game_state_copy.staging, piece, &bytes_written, &overlapped) && bytes_written == (unsigned long)piece;
 		Sleep(1);
 	}
 	if (written)
@@ -503,8 +716,7 @@ static void *game_state_writer_thread(
 		{
 			/* (the profile's save in place of the checkpoint file; the lock
 			held by no one: the copy is read by nobody until this is done) */
-			if (game_state_persist_snapshot((byte *)game_state_writer.snapshot,
-				xbox_game_state_globals.buffer_size, game_state_writer.persist_path))
+			if (game_state_persist_snapshot(xbox_game_state_globals.buffer_size, game_state_writer.persist_path))
 			{
 				if (game_state_writer.writes++ < 4)
 					platform_log("game state: checkpoint written to the profile's campaign save in %.1f ms (in the background)",
@@ -524,10 +736,11 @@ static void *game_state_writer_thread(
 
 				if (piece > GAME_STATE_WRITE_PIECE)
 					piece = GAME_STATE_WRITE_PIECE;
+				game_state_copy_read(offset, game_state_copy.staging, piece);
 				memset(&overlapped, 0, sizeof(overlapped));
 				overlapped.Offset = (unsigned long)offset;
 				bytes_written = 0;
-				written = WriteFile(xbox_game_state_globals.handle, (byte *)game_state_writer.snapshot + offset,
+				written = WriteFile(xbox_game_state_globals.handle, game_state_copy.staging,
 					piece, &bytes_written, &overlapped) && bytes_written == (unsigned long)piece;
 				Sleep(1);
 			}
@@ -564,34 +777,22 @@ static boolean game_state_writer_ready(
 			"write the file as they are taken", (long)xbox_game_state_globals.buffer_size);
 		return FALSE;
 	}
-#ifdef HALO_VITA
+	/* (the pieces' table and the writer's staging: the pieces themselves
+	as checkpoints need them, game_state_copy_take) */
+	game_state_copy.count = xbox_game_state_globals.buffer_size / GAME_STATE_COPY_PIECE;
+	game_state_writer.snapshot = calloc((size_t)game_state_copy.count, sizeof(*game_state_writer.snapshot));
+	game_state_copy.spare = malloc(sizeof(*game_state_copy.spare) * GAME_STATE_COPY_SLABS * GAME_STATE_COPY_PIECES_PER_SLAB);
+	game_state_copy.staging = malloc(GAME_STATE_WRITE_PIECE);
+	if (!game_state_writer.snapshot || !game_state_copy.spare || !game_state_copy.staging ||
+		game_state_copy.count * GAME_STATE_COPY_PIECE != xbox_game_state_globals.buffer_size)
 	{
-		SceUID block = sceKernelAllocMemBlock("game state checkpoint", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
-			(xbox_game_state_globals.buffer_size + 0xFFF) & ~0xFFF, NULL);
-		void *base = NULL;
-
-		if (block < 0 || sceKernelGetMemBlockBase(block, &base) < 0)
-			base = NULL;
-		game_state_writer.snapshot = base;
-		game_state_writer.snapshot_block = block;
-	}
-#elif defined(HALO_GXM_NULL)
-	/* (the Vita's harness: a block of its own, as the Vita's memory block is
-	- not the C heap, which HALO_HEAP_LIMIT_KB caps as the Vita's 48 MB;
-	its 16 MB there read as a leak of every campaign level) */
-	{
-		void *base = mmap(NULL, (size_t)xbox_game_state_globals.buffer_size, PROT_READ | PROT_WRITE,
-			MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-
-		game_state_writer.snapshot = base != MAP_FAILED ? base : NULL;
-	}
-#else
-	game_state_writer.snapshot = malloc(xbox_game_state_globals.buffer_size);
-#endif
-	if (!game_state_writer.snapshot)
-	{
-		platform_log("game state: no memory for the checkpoint copy (%ld bytes): checkpoints write the file as they are taken",
-			(long)xbox_game_state_globals.buffer_size);
+		free(game_state_writer.snapshot);
+		free(game_state_copy.spare);
+		free(game_state_copy.staging);
+		game_state_writer.snapshot = NULL;
+		game_state_copy.spare = NULL;
+		game_state_copy.staging = NULL;
+		platform_log("game state: no memory for the checkpoint copy's table: checkpoints write the file as they are taken");
 		return FALSE;
 	}
 	pthread_mutex_init(&game_state_writer.lock, NULL);
@@ -641,7 +842,9 @@ TRUE if it was given back. */
 boolean game_state_checkpoint_copy_release(
 	void)
 {
-	if (!game_state_writer.snapshot || game_state_writer.snapshot_block < 0 || !game_state_writer.taker_known ||
+	long slabs = game_state_copy.slab_count;
+
+	if (!game_state_writer.snapshot || !slabs || !game_state_writer.taker_known ||
 		!pthread_equal(game_state_writer.taker, pthread_self()))
 	{
 		return FALSE;
@@ -649,13 +852,10 @@ boolean game_state_checkpoint_copy_release(
 	game_state_writer_wait();
 	pthread_mutex_lock(&game_state_writer.lock);
 	game_state_writer.snapshot_valid = FALSE;
-	game_state_writer.snapshot = NULL;
-	game_state_writer.unavailable = TRUE;
+	game_state_copy_free();
 	pthread_mutex_unlock(&game_state_writer.lock);
-	sceKernelFreeMemBlock(game_state_writer.snapshot_block);
-	game_state_writer.snapshot_block = -1;
-	platform_log("game state: the checkpoint copy (%ld KB) given back for room in user RAM: checkpoints write the file "
-		"as they are taken from now on", (long)xbox_game_state_globals.buffer_size / 1024);
+	platform_log("game state: the checkpoint copy's pieces (%ld KB) given back for room in user RAM: the next checkpoint "
+		"takes them again if there is room", slabs * (GAME_STATE_COPY_SLAB / 1024));
 	return TRUE;
 }
 #endif
@@ -814,9 +1014,15 @@ boolean game_state_write_to_file(
 		game_state_writer.taker_known = TRUE;
 #endif
 		game_state_writer_wait();
-		memcpy(game_state_writer.snapshot, xbox_game_state_globals.buffer, xbox_game_state_globals.buffer_size);
+		if (!game_state_copy_take())
+		{
+			game_state_writer.snapshot_valid = FALSE;
+			goto no_copy;
+		}
 		if (checkpoints_logged++ < 64)
-			platform_log("game state: checkpoint taken in %.1f ms", game_state_writer_ms(&started));
+			platform_log("game state: checkpoint taken in %.1f ms (%ld KB of pieces in %ld slabs)", game_state_writer_ms(&started),
+				(game_state_copy.slab_count * GAME_STATE_COPY_PIECES_PER_SLAB - game_state_copy.spare_count) *
+				(GAME_STATE_COPY_PIECE / 1024), game_state_copy.slab_count);
 		game_state_writer.snapshot_valid = TRUE;
 		xbox_game_state_globals.file_valid_for_read = TRUE;
 		pthread_mutex_lock(&game_state_writer.lock);
@@ -837,6 +1043,7 @@ boolean game_state_write_to_file(
 
 		return TRUE;
 	}
+no_copy:
 #endif
 	if (SetFilePointer(xbox_game_state_globals.handle, 0, NULL, FILE_BEGIN) !=
 			INVALID_SET_FILE_POINTER &&
@@ -862,7 +1069,7 @@ boolean game_state_write_to_file(
 boolean game_state_read_from_file(
 	void)
 {
-	unsigned long bytes_read;
+	unsigned long bytes_read = 0;
 	boolean result = FALSE;
 	void *image;
 
@@ -887,7 +1094,7 @@ boolean game_state_read_from_file(
 #ifdef HALO_VITA
 		memory_watch_prepare_write(xbox_game_state_globals.buffer, xbox_game_state_globals.buffer_size);
 #endif
-		memcpy(xbox_game_state_globals.buffer, game_state_writer.snapshot, xbox_game_state_globals.buffer_size);
+		game_state_copy_read(0, xbox_game_state_globals.buffer, xbox_game_state_globals.buffer_size);
 
 		return TRUE;
 	}
@@ -896,13 +1103,63 @@ boolean game_state_read_from_file(
 
 	/* port (from OpenCE, MrBruh's "Third hardening round"): the file is
 	read beside the game state, and taken once checked
-	(game_state_image_accept): into the checkpoint copy when there is one
-	(not valid: above), so that no more memory is needed */
+	(game_state_image_accept) */
 #ifdef HALO_LINUX
-	image = game_state_writer.snapshot ? game_state_writer.snapshot : malloc(xbox_game_state_globals.buffer_size);
+	/* (no copy - a Vita short of user RAM -: beside it in the C heap, else
+	a block of its own from any memory the system has; else read where the
+	game state is, as the Xbox did, and checked there. The 16 MB the C
+	heap, in pieces during a level, could not give was why a cinematic's
+	skip or a revert with no copy restarted the level: 5ackwood's 01b,
+	insider.7 - the read refused, the map reset) */
+	{
+		boolean own_block = FALSE;
+		boolean in_place = FALSE;
+		/* (debug) HALO_CHECKPOINT_READ_BACK=1: no C heap for it, =2: in
+		place only - the paths a Vita short of memory takes */
+		int forced = getenv("HALO_CHECKPOINT_READ_BACK") ? atoi(getenv("HALO_CHECKPOINT_READ_BACK")) : 0;
+
+		image = NULL;
+		if (!forced)
+			image = game_state_image_alloc(&own_block);
+		else if (forced < 2)
+		{
+			image = h2_any_block_alloc_named("game state read back", (unsigned long)xbox_game_state_globals.buffer_size, NULL);
+			own_block = image != NULL;
+		}
+		if (!image)
+		{
+			image = xbox_game_state_globals.buffer;
+			in_place = TRUE;
+#ifdef HALO_VITA
+			memory_watch_prepare_write(xbox_game_state_globals.buffer, xbox_game_state_globals.buffer_size);
+#endif
+		}
+		if (SetFilePointer(xbox_game_state_globals.handle, 0, NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER &&
+			ReadFile(xbox_game_state_globals.handle, image, xbox_game_state_globals.buffer_size, &bytes_read, NULL) &&
+			bytes_read == xbox_game_state_globals.buffer_size &&
+			(in_place ? game_state_image_valid(image, xbox_game_state_globals.buffer_size) :
+				game_state_image_accept(image, xbox_game_state_globals.buffer_size)))
+		{
+			result = TRUE;
+		}
+		else
+		{
+			platform_log("game state: the checkpoint read back from the file was not taken (%s, %lu of %ld bytes read, #%d)",
+				in_place ? "read in place" : own_block ? "read into a block of its own" : "read beside it",
+				(unsigned long)bytes_read, (long)xbox_game_state_globals.buffer_size, (int)GetLastError());
+		}
+		{
+			static unsigned long said;
+
+			if ((own_block || in_place) && said++ < 16)
+				platform_log("game state: no checkpoint copy and no C heap for the read back: read %s",
+					in_place ? "where the game state is" : "into a block of its own");
+		}
+		if (!in_place)
+			game_state_image_free(image, own_block);
+	}
 #else
 	image = malloc(xbox_game_state_globals.buffer_size);
-#endif
 	if (image &&
 		SetFilePointer(xbox_game_state_globals.handle, 0, NULL, FILE_BEGIN) !=
 			INVALID_SET_FILE_POINTER &&
@@ -921,10 +1178,8 @@ boolean game_state_read_from_file(
 			FALSE,
 			csprintf(temporary, "couldn't read saved game file (#%d)", GetLastError()));
 	}
-#ifdef HALO_LINUX
-	if (image != game_state_writer.snapshot)
+	free(image);
 #endif
-		free(image);
 
 	return result;
 }
@@ -1073,8 +1328,19 @@ boolean game_state_port_write_last_checkpoint(
 	game_state_writer_wait();
 	if (!game_state_writer.snapshot_valid)
 		return FALSE;
-	header = (struct game_state_header *)game_state_writer.snapshot;
-	game_state_write_to_persistent_storage(game_state_writer.snapshot, &header->checksum, sizeof(*header), GAME_STATE_SIZE);
+	/* (the copy whole beside the game state for the write; no memory for
+	that: as with no copy) */
+	{
+		boolean own_block;
+		void *image = game_state_image_alloc(&own_block);
+
+		if (!image)
+			return FALSE;
+		game_state_copy_read(0, image, xbox_game_state_globals.buffer_size);
+		header = (struct game_state_header *)image;
+		game_state_write_to_persistent_storage(image, &header->checksum, sizeof(*header), GAME_STATE_SIZE);
+		game_state_image_free(image, own_block);
+	}
 	return TRUE;
 }
 
@@ -1464,8 +1730,15 @@ void game_state_read_from_persistent_storage(
 	file = game_state_open_persistent_storage(NULL);
 	if (file != INVALID_HANDLE_VALUE)
 	{
-		/* port: read beside the game state, and taken once checked */
+		/* port: read beside the game state, and taken once checked (the C
+		heap's, else a block of its own) */
+#ifdef HALO_LINUX
+		boolean own_block = FALSE;
+		void *image = buffer_size == xbox_game_state_globals.buffer_size ? game_state_image_alloc(&own_block) :
+			malloc(buffer_size);
+#else
 		void *image = malloc(buffer_size);
+#endif
 
 		if (!image ||
 			SetFilePointer(file, 0, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER ||
@@ -1482,7 +1755,11 @@ void game_state_read_from_persistent_storage(
 			delete_persistent_storage();
 		}
 		(void)buffer;
+#ifdef HALO_LINUX
+		game_state_image_free(image, own_block);
+#else
 		free(image);
+#endif
 		CloseHandle(file);
 	}
 
@@ -1565,8 +1842,13 @@ boolean game_state_peek_persistent_storage_header(
 	return result;
 }
 
-/* 1: read and checked into the copy; 0: unreadable or the checksum failed;
--1: no copy to read into (the caller reads as the Xbox did) */
+/* 1: read and checked beside the game state; 0: unreadable or the checksum
+failed; -1: no memory to read it into (the caller reads as the Xbox did) */
+/* (the staged read's image, until game_state_load_staged_persistent_storage
+takes it) */
+static void *game_state_staged_image;
+static boolean game_state_staged_own_block;
+
 int game_state_read_persistent_storage_staged(
 	long header_size,
 	long checksum_offset,
@@ -1578,28 +1860,42 @@ int game_state_read_persistent_storage_staged(
 	unsigned long bytes_read;
 	HANDLE file;
 	int result = 0;
+	byte *image;
 
 	if (!game_state_writer_ready() || buffer_size > xbox_game_state_globals.buffer_size ||
 		header_size > (long)sizeof(saved_header))
 	{
 		return -1;
 	}
-	/* (the copy's last write is done before it is overwritten) */
+	/* (the copy's last write is done; the copy is the map left's, which no
+	revert can use now) */
 	game_state_writer_wait();
 	game_state_writer.snapshot_valid = FALSE;
+	/* (read beside the game state: the C heap, else a block of its own;
+	none - the caller reads as the Xbox did) */
+	if (game_state_staged_image)
+		game_state_image_free(game_state_staged_image, game_state_staged_own_block);
+	game_state_staged_image = game_state_image_alloc(&game_state_staged_own_block);
+	image = game_state_staged_image;
+	if (!image)
+		return -1;
 	file = game_state_open_persistent_storage(NULL);
 	if (file == INVALID_HANDLE_VALUE)
+	{
+		game_state_image_free(game_state_staged_image, game_state_staged_own_block);
+		game_state_staged_image = NULL;
 		return 0;
+	}
 	if (SetFilePointer(file, 0, NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER &&
-		ReadFile(file, game_state_writer.snapshot, buffer_size, &bytes_read, NULL) &&
+		ReadFile(file, image, buffer_size, &bytes_read, NULL) &&
 		bytes_read == (unsigned long)buffer_size)
 	{
-		memcpy(saved_header, game_state_writer.snapshot, header_size);
+		memcpy(saved_header, image, header_size);
 		memcpy(&stored_checksum, saved_header + checksum_offset, sizeof(stored_checksum));
 		memset(saved_header + checksum_offset, 0, sizeof(stored_checksum));
 		crc_new(&checksum);
 		crc_checksum_buffer(&checksum, saved_header, header_size);
-		crc_checksum_buffer(&checksum, (byte *)game_state_writer.snapshot + header_size, buffer_size - header_size);
+		crc_checksum_buffer(&checksum, image + header_size, buffer_size - header_size);
 		if (checksum != stored_checksum)
 			error(_error_silent, "checksum failed on persistent storage");
 		/* port (from OpenCE, MrBruh's "Third hardening round"): and an image
@@ -1607,7 +1903,7 @@ int game_state_read_persistent_storage_staged(
 		it was read: a crafted or damaged save is not loaded, and the level
 		starts over */
 		else if (buffer_size == xbox_game_state_globals.buffer_size &&
-			game_state_image_valid(game_state_writer.snapshot, buffer_size))
+			game_state_image_valid(image, buffer_size))
 			result = 1;
 	}
 	else
@@ -1615,6 +1911,11 @@ int game_state_read_persistent_storage_staged(
 		error(_error_silent, "failed to read from persistent storage (#%d)", (int)GetLastError());
 	}
 	CloseHandle(file);
+	if (result != 1)
+	{
+		game_state_image_free(game_state_staged_image, game_state_staged_own_block);
+		game_state_staged_image = NULL;
+	}
 	return result;
 }
 
@@ -1622,10 +1923,14 @@ void game_state_load_staged_persistent_storage(
 	void *buffer,
 	long buffer_size)
 {
+	if (!game_state_staged_image)
+		return;
 #ifdef HALO_VITA
 	memory_watch_prepare_write(buffer, buffer_size);
 #endif
-	memcpy(buffer, game_state_writer.snapshot, buffer_size);
+	memcpy(buffer, game_state_staged_image, buffer_size);
+	game_state_image_free(game_state_staged_image, game_state_staged_own_block);
+	game_state_staged_image = NULL;
 }
 #endif
 
