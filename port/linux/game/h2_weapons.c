@@ -2435,7 +2435,7 @@ H2_ALIGN static void h2w_model_add_regions(struct build *build, struct h2w_model
 		long permutation_count, r;
 		unsigned long permutations;
 		char name[32];
-		boolean whole;
+		boolean whole, has_base;
 
 		h2w_name(cache, h2_cache_read32(cache, regions + 0x10 * i), name, sizeof(name));
 		if (m->merge)
@@ -2457,6 +2457,16 @@ H2_ALIGN static void h2w_model_add_regions(struct build *build, struct h2w_model
 		}
 		if (r == NONE || !h2_cache_block(cache, regions + 0x10 * i + 8, 0x10, &permutation_count, &permutations))
 			continue;
+		/* (whether one of the region's permutations is named "base": the
+		Scorpion's "front" lists "destroyed" first and "base" second) */
+		has_base = FALSE;
+		for (j = 0; j < permutation_count && !has_base; j++)
+		{
+			char permutation_name[32];
+
+			h2w_name(cache, h2_cache_read32(cache, permutations + 0x10 * j), permutation_name, sizeof(permutation_name));
+			has_base = !strcmp(permutation_name, "base");
+		}
 		for (j = 0; j < permutation_count; j++)
 		{
 			char permutation_name[32];
@@ -2465,12 +2475,14 @@ H2_ALIGN static void h2w_model_add_regions(struct build *build, struct h2w_model
 			struct h2w_section s;
 
 			h2w_name(cache, h2_cache_read32(cache, permutations + 0x10 * j), permutation_name, sizeof(permutation_name));
-			if (strstr(permutation_name, "blur") || (whole && j))
+			if (strstr(permutation_name, "blur") || (whole && (has_base ? strcmp(permutation_name, "base") != 0 : j != 0)))
 				continue;
 			/* (a region's first permutation its undamaged one, the object's
 			"base", whatever Halo 2 names it: the Pelican's hull's "standard"
-			was drawn by no object) */
-			if (j == 0)
+			was drawn by no object - unless the region has a "base" of its
+			own: then each keeps its name (the Scorpion's front drew its
+			"destroyed" plate over its "base" one, a block on the hull)) */
+			if (j == 0 && !has_base)
 				snprintf(permutation_name, sizeof(permutation_name), "%s", "base");
 			p = whole ? MODEL_PERMUTATION_ALL : h2w_model_permutation(m, r, permutation_name);
 			section = read16((unsigned char const *)h2_cache_at(cache, permutations + 0x10 * j + 4 + 2 * detail, 2));
