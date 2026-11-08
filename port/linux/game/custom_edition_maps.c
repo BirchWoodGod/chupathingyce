@@ -844,6 +844,13 @@ static int custom_edition_map_compare(
 	{
 		return first_map->mod_order - second_map->mod_order;
 	}
+	/* (1.2.0 menu round 3: Halo 2's maps after all of Halo CE's, so that
+Classic+'s list - Halo CE's maps alone - is the list without its end:
+custom_edition_maps_level_list_halo1_count) */
+	if (first_map->halo2 != second_map->halo2)
+	{
+		return first_map->halo2 ? 1 : -1;
+	}
 	/* (the mods' maps last, in their order) */
 	if (first_map->mod != second_map->mod)
 	{
@@ -1520,6 +1527,24 @@ char **custom_edition_maps_level_list(
 	}
 
 	return globals->levels;
+}
+
+/* (1.2.0 menu round 3, owner Nov 8: Classic+ plays Halo CE's maps alone,
+the Halo 2 menu Halo 2's, ElDewrito every game's) the level list's count
+without Halo 2's maps, which are its last (custom_edition_map_compare):
+the Xbox's multiplayer map list's while the Menu style is Classic+ */
+short custom_edition_maps_level_list_halo1_count(
+	short level_count)
+{
+	struct custom_edition_maps_globals *globals = &custom_edition_maps_globals;
+	short count = level_count;
+
+	while (count > globals->xbox_level_count && count - globals->xbox_level_count <= globals->multiplayer_count &&
+		globals->maps[count - globals->xbox_level_count - 1].halo2)
+	{
+		count--;
+	}
+	return count;
 }
 
 short custom_edition_maps_level_display_index(

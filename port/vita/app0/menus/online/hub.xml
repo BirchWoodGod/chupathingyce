@@ -7,8 +7,11 @@ menu shares: FRIENDS (with PARTY), FILE SHARE, MOD MANAGER, CUSTOMIZATION; Start
 The card at the right says what the focused row is (menu_functions.c hub_update: "port hub"). The
 art is this folder's own and the Online set's. Everything is laid out within the 640 columns. The
 last menu picked is kept (HALO_HUB_LAST) and the hub opens on it; Start in: Last game
-(HALO_HUB_START=last) skips the hub for it. Every menu comes back here: the ElDewrito main menu's
-SWITCH MENU, Classic+'s PROJECT ARK, Halo 2's QUIT and B. -->
+(HALO_HUB_START=last) skips the hub for it. A menu picked asks first (1.2.0 menu round 3, owner
+Nov 8: online/hub/ask/screen below): REMIND ME NEXT TIME - the hub at the next start - or SET AS
+DEFAULT - Start in: Last game -; holding L as the game starts opens the hub anyway. Every menu
+comes back here: the ElDewrito main menu's SWITCH MENU, Halo 2's QUIT and B, and every style's
+settings panel's Open the game hub. -->
 <menus>
 	<bitmap name="online/ark_title" fit="widget">
 		<frame png="online/ark_title.png" width="1024" height="256"/>
@@ -41,7 +44,7 @@ SWITCH MENU, Classic+'s PROJECT ARK, Halo 2's QUIT and B. -->
 	</strings>
 	<!-- (the card's words, a line a row, as the rows are ordered) -->
 	<strings name="online/hub_text">
-		<string text="Halo CE's own menus as they shipped, with this\nproject's rows added in the same look: Forge, Friends,\nFile Share and the Mod Manager."/>
+		<string text="Halo CE's own menus as they shipped, with this\nproject's rows added in the same look: Media (File\nShare, Friends, the Game Manager) and Forge &amp; Modes."/>
 		<string text="Halo 2's own menus, read from your MCC files: its\ncampaign, its multiplayer maps and its lobby. QUIT on\nthat menu brings you back here."/>
 		<string text="The Halo Online style menu: one lobby for Halo CE and\nHalo 2, the server browser, Forge and Customization."/>
 		<string text="Halo 3 is not in this version yet."/>
@@ -60,7 +63,7 @@ SWITCH MENU, Classic+'s PROJECT ARK, Halo 2's QUIT and B. -->
 
 	<!-- the rows: the games, then what every game shares -->
 	<widget name="online/hub/halo1" type="text" width="226" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/hub_items" string_index="0">
-		<on event="a start" run="port hub halo1" back="true"/>
+		<on event="a start" run="port hub halo1"/>
 	</widget>
 	<widget name="online/hub/halo2" type="text" width="226" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/hub_items" string_index="1">
 		<on event="a start" run="port hub halo2"/>
@@ -69,7 +72,7 @@ SWITCH MENU, Classic+'s PROJECT ARK, Halo 2's QUIT and B. -->
 		<on event="a start" run="NULL"/>
 	</widget>
 	<widget name="online/hub/collection" type="text" width="226" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/hub_items" string_index="2">
-		<on event="a start" run="port hub collection" back="true"/>
+		<on event="a start" run="port hub collection"/>
 	</widget>
 	<widget name="online/hub/friends" type="text" width="226" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/hub_items" string_index="4">
 		<on event="a start" open="h3/friends/screen"/>
@@ -151,5 +154,50 @@ SWITCH MENU, Classic+'s PROJECT ARK, Halo 2's QUIT and B. -->
 		<child widget="online/lobby/main/nameplate"/>
 		<child widget="online/lobby/main/party_plates"/>
 		<child widget="online/hub/list" x="16" y="142"/>
+	</widget>
+
+	<!-- (1.2.0 menu round 3) the question as a menu is picked, in the hub's look: the menu's name,
+	REMIND ME NEXT TIME first and focused (the hub again at the next start: the other menus get tried),
+	SET AS DEFAULT (that menu at every start); opened in the hub's place over the main menu
+	(menu_functions.c hub_ask_update), its choice back to the main menu, B back to the hub -->
+	<strings name="online/hub_ask_text">
+		<string text="REMIND ME NEXT TIME"/>
+		<string text="SET AS DEFAULT"/>
+		<string text="Open this menu every time the game starts?\nChange it later in Settings &gt; Interface &gt; Menu style,\nor hold L as the game starts to choose again."/>
+	</strings>
+	<widget name="online/hub/ask/card" left="150" top="150" width="340" height="190" bitmap="online/hub_card"/>
+	<widget name="online/hub/ask/heading" type="text" left="166" top="160" width="310" height="34" font="online/font_header" color="#FFF0F4F8" string_list="online/hub_items" string_index="0">
+		<data input="port hub ask"/>
+	</widget>
+	<widget name="online/hub/ask/rule" left="166" top="198" width="308" height="1" bitmap="online/rule"/>
+	<widget name="online/hub/ask/text" type="text" left="166" top="206" width="310" height="54" font="online/font_small" color="#FFDCE4EE" string_list="online/hub_ask_text" string_index="2"/>
+	<widget name="online/hub/ask/remind" type="text" width="308" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/hub_ask_text" string_index="0">
+		<on event="a start" run="port hub remind" back="true"/>
+	</widget>
+	<widget name="online/hub/ask/default" type="text" width="308" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/hub_ask_text" string_index="1">
+		<on event="a start" run="port hub default" back="true"/>
+	</widget>
+	<widget name="online/hub/ask/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
+		<child widget="online/hub/ask/remind" x="0" y="0"/>
+		<child widget="online/hub/ask/default" x="0" y="19"/>
+	</widget>
+	<widget name="online/hub/ask/a_butn" left="166" top="316" width="16" height="16" bitmap="h3/glyph_cross"/>
+	<widget name="online/hub/ask/select" type="text" left="186" top="316" width="80" height="16" font="online/font_small" color="#FFDCE4EE" text_y="1" string_list="online/title_text" string_index="2"/>
+	<widget name="online/hub/ask/b_butn" left="270" top="316" width="16" height="16" bitmap="h3/glyph_circle"/>
+	<widget name="online/hub/ask/back" type="text" left="290" top="316" width="80" height="16" font="online/font_small" color="#FFDCE4EE" text_y="1" string_list="online/title_text" string_index="3"/>
+	<widget name="online/hub/ask/screen" flags="pass_unhandled_to_focused_child" scene="ring"
+		backdrop="load_campaign -46.0 25.5 69.0 34 6 0 70">
+		<on event="b back" run="port hub ask back" back="true"/>
+		<child widget="online/hub/haze"/>
+		<child widget="online/hub/title"/>
+		<child widget="online/hub/ask/card"/>
+		<child widget="online/hub/ask/heading"/>
+		<child widget="online/hub/ask/rule"/>
+		<child widget="online/hub/ask/text"/>
+		<child widget="online/hub/ask/a_butn"/>
+		<child widget="online/hub/ask/select"/>
+		<child widget="online/hub/ask/b_butn"/>
+		<child widget="online/hub/ask/back"/>
+		<child widget="online/hub/ask/list" x="166" y="266"/>
 	</widget>
 </menus>

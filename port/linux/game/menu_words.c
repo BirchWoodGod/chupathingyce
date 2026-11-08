@@ -1,8 +1,8 @@
 /*
 MENU_WORDS.C
 
-Menu style Halo CE's main menu rows (menus/classic/main.xml: FORGE, FRIENDS,
-FILE SHARE, MOD MANAGER) as words in the very letters of the game's own
+Menu style Halo CE's main menu rows (menus/classic/main.xml: MEDIA, FORGE &
+MODES) as words in the very letters of the game's own
 CAMPAIGN, MULTIPLAYER, SETTINGS and GAME DEMOS - the player's ui.map's word
 pictures (ui\shell\main_menu\menu_*), read and cut into letters on the
 player's machine as the menus load, never shipped. Each of those is two
@@ -77,10 +77,9 @@ static struct
 	char const *word;
 } const rows[] =
 {
-	{ "forge", "FORGE" },
-	{ "friends", "FRIENDS" },
-	{ "fileshare", "FILE SHARE" },
-	{ "mods", "MOD MANAGER" },
+	{ "media", "MEDIA" },
+	/* (its '&' is no letter of theirs: the port's own picture) */
+	{ "modes", "FORGE & MODES" },
 };
 
 /* ---------- types */

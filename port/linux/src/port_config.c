@@ -536,6 +536,17 @@ static const struct config_setting config_settings[] =
 		"for the screens it has). Read each\n"
 		"time a screen opens. The Vita's settings panel (Game, Menus, Menu\n"
 		"style) sets it." },
+	{ "menus.hub_start", _config_string, "\"hub\"", "HALO_HUB_START", _environment_value, _platform_all,
+		"Where the game starts: \"hub\" (Project Ark's menu selector, where\n"
+		"Classic+, Halo 2 or ElDewrito is picked) or \"last\" (the menu last\n"
+		"picked, menus.hub_last, straight away; holding L - the left trigger -\n"
+		"as the game starts opens the selector anyway). The selector's SET AS\n"
+		"DEFAULT sets \"last\", its REMIND ME NEXT TIME \"hub\". The Vita's settings\n"
+		"panel (Game, Menus, Start in) sets it." },
+	{ "menus.hub_last", _config_string, "\"halo1\"", "HALO_HUB_LAST", _environment_value, _platform_all,
+		"The menu last picked on the selector: \"classic\" (Classic+), \"halo2\"\n"
+		"(Halo 2's own menu) or \"eldewrito\"; the selector opens on it, and\n"
+		"menus.hub_start \"last\" starts in it." },
 	{ "menus.carnage_report", _config_string, "\"halo3\"", "HALO_CARNAGE_REPORT", _environment_value, _platform_all,
 		"With the Halo 3 menus, the report at a multiplayer game's end: \"halo3\"\n"
 		"(Halo 3's CARNAGE REPORT: port/vita/app0/menus/halo3/carnage.xml) or\n"
@@ -1973,6 +1984,25 @@ static void config_load(void)
 		case _environment_set_is_false:
 			config_values[index].boolean = 0;
 			break;
+		}
+	}
+	/* (1.2.0 menu round 3: the menus' choices the game reads from the
+	environment - the Menu style, the selector's Start in and last menu,
+	which the Vita's settings.txt gives it there - given from config.toml
+	on a desktop when no variable says otherwise: the selector's SET AS
+	DEFAULT, written here, holds at the next start) */
+	{
+		static const char *const exported[] = { "menus.style", "menus.hub_start", "menus.hub_last" };
+		size_t k;
+
+		for (k = 0; k < sizeof(exported) / sizeof(exported[0]); k++)
+		{
+			long setting_index = config_setting_index(exported[k]);
+
+			if (setting_index < 0 || getenv(config_settings[setting_index].environment) ||
+				!config_values[setting_index].string || !config_values[setting_index].string[0])
+				continue;
+			setenv(config_settings[setting_index].environment, config_values[setting_index].string, 0);
 		}
 	}
 }

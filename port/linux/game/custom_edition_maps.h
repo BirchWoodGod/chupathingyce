@@ -64,6 +64,9 @@ enum custom_edition_maps_kind
 	_custom_edition_maps_kind_mod,
 	NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS
 };
+/* the level list's count without Halo 2's maps (its last): Classic+'s */
+short custom_edition_maps_level_list_halo1_count(
+	short level_count);
 short custom_edition_maps_level_kind(
 	short level_index);
 

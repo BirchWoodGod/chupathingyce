@@ -3161,6 +3161,7 @@
 "PROJECT ARK" = "PROJECT ARK"
 "Every menu has a way back here." = "Cada menú tiene una forma de volver aquí."
 "Halo CE's own menus as they shipped, with this\nproject's rows added in the same look: Forge, Friends,\nFile Share and the Mod Manager." = "Los menús de Halo CE tal como salieron, con las filas\nde este proyecto en el mismo estilo: Forja, Amigos,\nCompartir archivos y el Gestor de mods."
+"Halo CE's own menus as they shipped, with this\nproject's rows added in the same look: Media (File\nShare, Friends, the Game Manager) and Forge & Modes." = "Los menús de Halo CE tal como salieron, con las filas\nde este proyecto en el mismo estilo: Medios (Archivos\ncompartidos, Amigos, Gestor de juegos) y Forja y Modos."
 "Halo 2's own menus, read from your MCC files: its\ncampaign, its multiplayer maps and its lobby. QUIT on\nthat menu brings you back here." = "Los menús de Halo 2, leídos de tus archivos de MCC: su\ncampaña, sus mapas multijugador y su sala. SALIR en\nese menú te trae de vuelta aquí."
 "The Halo Online style menu: one lobby for Halo CE and\nHalo 2, the server browser, Forge and Customization." = "El menú al estilo de Halo Online: una sala para Halo CE\ny Halo 2, el buscador de servidores, Forja y Personalización."
 "Your friends and your party, the same in every menu:\nsee who is on, invite them, and play together." = "Tus amigos y tu grupo, igual en todos los menús:\nmira quién está, invítalos y jugad juntos."
@@ -3811,3 +3812,19 @@
 # (the menus' footers: their own keys - "Select" and "Back" alone are the buttons' names above)
 "{footer}Select" = "Elegir"
 "{footer}Back" = "Atrás"
+
+# ---------- 1.2.0 menu round 3: Classic+'s and Halo 2's main menus' FORGE & MODES (Forge, Command,
+# Firefight) and MEDIA (File Share, Friends, Game Manager) - menus/classic/modes.xml, h2_menu.c
+"FORGE & MODES" = "FORJA Y MODOS"
+"%b-button =CANCEL" = "%b-button =CANCELAR"
+"REMIND ME NEXT TIME" = "RECORDAR LA PRÓXIMA VEZ"
+"SET AS DEFAULT" = "PREDETERMINAR"
+"Open this menu every time the game starts?\nChange it later in Settings > Interface > Menu style,\nor hold L as the game starts to choose again." = "¿Abrir este menú cada vez que empiece el juego?\nCámbialo en Ajustes > Interfaz > Estilo de menús,\no mantén L al empezar el juego para elegir otra vez."
+"Game Manager" = "Gestor de juegos"
+"Firefight" = "Firefight"
+"Your game types and Forge maps, and the files your friends share with you." = "Tus tipos de juego y mapas de Forja, y lo que tus amigos comparten contigo."
+"Your friends and your party: see who is on, invite them and play together." = "Tus amigos y tu grupo: mira quién está, invítalos y jugad juntos."
+"Your custom maps and MCC mods: turn them on or off, see what they need." = "Tus mapas personalizados y mods de MCC: actívalos o desactívalos y mira qué necesitan."
+"Edit the objects of a Halo CE multiplayer map, alone or with friends." = "Edita los objetos de un mapa multijugador de Halo CE, solo o con amigos."
+"Command squads of Marines or the Covenant from above the map, and drop into the fight." = "Dirige escuadras de marines o del Covenant desde lo alto del mapa y entra en combate."
+"Hold out against waves of the Covenant with your friends." = "Resiste oleadas del Covenant con tus amigos."

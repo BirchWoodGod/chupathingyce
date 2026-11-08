@@ -561,6 +561,11 @@ enum
 	/* (the Command lobby's SIDE, live: this machine's commanders to the
 	other team) */
 	_function_command_side,
+	/* (1.2.0 menu round 3: the hub's question - REMIND ME NEXT TIME, SET AS
+	DEFAULT - and its B, back to the hub) */
+	_function_hub_remind,
+	_function_hub_default,
+	_function_hub_ask_back,
 };
 
 /* in port_game_data_input_names' order */
@@ -663,6 +668,8 @@ enum
 	/* (SETTINGS > SOUND's rows, values and description) */
 	_input_sound,
 	_input_h3_steam,
+	/* (1.2.0 menu round 3: the hub's question's words) */
+	_input_hub_ask,
 };
 
 /* what a line of typing is for */
@@ -8479,6 +8486,16 @@ static struct
 	boolean shown;              /* (opened this run: the title screen stands down) */
 	boolean focus_pending;      /* (just opened: the focus to the last game's row) */
 	short said;                 /* (the row said: the tests read it) */
+	/* (1.2.0 menu round 3: a screen Halo 2's menu's MEDIA or FORGE & MODES
+	left it for - opened over this engine's main menu -, Halo 2's menu asked
+	for again once the main menu is the screen up; a game played meanwhile
+	lets that go) */
+	boolean h2_return;          /* (its screen opened: Halo 2's menu again when it is closed) */
+	boolean h2_away;            /* (its screen seen up) */
+	/* (1.2.0 menu round 3: the hub's question - REMIND ME NEXT TIME, SET AS
+	DEFAULT - the menu picked, 0 Classic+, 1 Halo 2, 2 ElDewrito) */
+	short asked;
+	boolean ask_pending;
 } hub;
 
 static char const hub_screen_name[] = "pc\\online\\hub\\screen";
@@ -8623,6 +8640,164 @@ static void hub_update(struct widget_instance *list)
 	}
 }
 
+static void hub_h2_target_prepare(char const *target);
+static void hub_ask_update(struct widget_instance *active);
+
+/* ---- (1.2.0 menu round 3, owner Nov 8) the hub's question as a menu is
+picked: REMIND ME NEXT TIME (first, focused: the hub again at the next start,
+so the other menus get tried) or SET AS DEFAULT (Start in: Last game - that
+menu straight away from now on; Settings > Interface > Menu style switches
+it, and holding L - the left trigger - as the game starts opens the hub
+anyway). In the hub's own look (menus/online/hub.xml), opened in the hub's
+place over the main menu: its choice goes to the main menu, its B back to
+the hub */
+static char const hub_ask_screen_name[] = "pc\\online\\hub\\ask\\screen";
+
+static void hub_ask(short menu)
+{
+	hub.asked = menu;
+	hub.ask_pending = TRUE;
+	platform_log("menus: hub: %s picked: the question", menu == 0 ? "Halo CE Classic+" : menu == 1 ? "Halo 2" : "the ElDewrito menu");
+}
+
+/* the menu picked opened (as the hub's rows did before the question), and
+the start's: the hub again (remind) or this menu straight away (default) */
+static void hub_pick_apply(short menu, boolean as_default)
+{
+	int config_write_string(const char *name, const char *value);
+
+	setting_set("HALO_HUB_START", as_default ? "last" : "hub");
+	platform_log("menus: hub: %s", as_default ? "SET AS DEFAULT: this menu at every start (Start in: Last game)" :
+		"REMIND ME NEXT TIME: the hub at the next start");
+	switch (menu)
+	{
+	case 1:
+		setting_set("HALO_HUB_LAST", "halo2");
+		h2_menu_hub_request();
+		platform_log("menus: hub: Halo 2: its main menu");
+		break;
+	case 2:
+		setting_set("HALO_HUB_LAST", "eldewrito");
+		h2_menu_hub_release();
+		if (!hub_style_is("halo3"))
+			setting_set("HALO_MENU_STYLE", "online");
+		platform_log("menus: hub: the ElDewrito menu");
+		break;
+	default:
+		setting_set("HALO_HUB_LAST", "classic");
+		h2_menu_hub_release();
+		/* (Classic, the settings panel's, stays: Classic+ is its rows on it;
+		the hidden Halo 3 set too) */
+		if (!halo_menu_style_original() && !hub_style_is("halo3"))
+			setting_set("HALO_MENU_STYLE", "classic");
+		platform_log("menus: hub: Halo CE Classic+: its main menu");
+		break;
+	}
+#if !defined(HALO_VITA)
+	/* (the desktop's: kept in config.toml - the Vita's settings panel keeps
+	them in settings.txt, halo_test_setting_hook) */
+	config_write_string("menus.hub_start", getenv("HALO_HUB_START"));
+	config_write_string("menus.hub_last", getenv("HALO_HUB_LAST"));
+	if (getenv("HALO_MENU_STYLE"))
+		config_write_string("menus.style", getenv("HALO_MENU_STYLE"));
+#endif
+}
+
+/* (port hub ask) the question's heading: the menu picked's name, as its hub
+row says it */
+static void hub_ask_words(struct widget_instance *widget)
+{
+	if (widget->name && !strcmp(widget->name, "heading"))
+		string_show(widget, hub.asked);
+}
+
+/* (each frame, the hub up) its question opened in its place, over the main
+menu (its choice back there, the hub closed) */
+static void hub_ask_update(struct widget_instance *active)
+{
+	long tag, main_menu;
+
+	if (!hub.ask_pending)
+		return;
+	hub.ask_pending = FALSE;
+	tag = tag_loaded(UI_WIDGET_DEFINITION_TAG, hub_ask_screen_name);
+	main_menu = tag_loaded(UI_WIDGET_DEFINITION_TAG, "ui\\shell\\main_menu\\main_menu");
+	if (tag == NONE)
+	{
+		/* (no question to ask: as before it, the menu opened, the hub kept at start) */
+		platform_log("menus: hub: no question screen (menus/online/hub.xml not read): the menu opened");
+		hub_pick_apply(hub.asked, FALSE);
+		return;
+	}
+	platform_log("menus: hub: the question over %s", tag_get_name(active->definition_tag_index));
+	ui_widget_load_by_name_or_tag(NULL, tag, NULL, active->local_player_index,
+		main_menu != NONE ? main_menu : active->definition_tag_index, NONE, NONE);
+}
+
+/* whether L - the left trigger - is held as the game starts: the hub then
+opens whatever Start in says (HALO_TEST_HUB_HOLD_L=1: the tests') */
+static boolean hub_start_held(void)
+{
+	char const *test = getenv("HALO_TEST_HUB_HOLD_L");
+
+	if (test && atoi(test))
+		return TRUE;
+	if (input_has_gamepad(0))
+	{
+		struct gamepad_state const *pad = input_get_gamepad_state(0);
+
+		return pad && pad->analog_buttons[_gamepad_analog_button_left_trigger] > 64;
+	}
+	return FALSE;
+}
+
+/* (1.2.0 menu round 3) a screen Halo 2's menu's MEDIA or FORGE & MODES
+dialog left it for, opened over this engine's main menu in the Menu style's
+own look (Classic+'s File Share and Game Manager its own screens); Halo 2's
+menu asked for again once it is closed, the main menu the screen up */
+static void hub_h2_target_update(struct widget_instance *active)
+{
+	char const *target = h2_menu_target_take();
+	char const *name = active->definition_tag_index != NONE ? tag_get_name(active->definition_tag_index) : "";
+	boolean at_main = !strcmp(name, "ui\\shell\\main_menu\\main_menu") || !strcmp(name, "pc\\online\\main\\screen") ||
+		!strcmp(name, "pc\\h3\\main\\screen");
+
+	if (target)
+	{
+		boolean classic = halo_menu_style_classic_plus();
+		char const *screen = !strcmp(target, "forge") ? "h3/forge/lobby" : !strcmp(target, "command") ? "h3/command/lobby" :
+			!strcmp(target, "firefight") ? "h3/firefight/lobby" : !strcmp(target, "friends") ? "h3/friends/screen" :
+			!strcmp(target, "fileshare") ? (classic ? "ce/fileshare/screen" : "h3/fileshare/screen") :
+			classic ? "ce/mods/screen" : "h3/mods/screen";
+		long tag = menu_tags_ingame_screen(screen);
+
+		hub_h2_target_prepare(target);
+		if (tag == NONE)
+		{
+			platform_log("menus: hub: Halo 2's menu left for %s: no screen %s", target, screen);
+			return;
+		}
+		platform_log("menus: hub: Halo 2's menu left for %s: %s opened over the main menu", target, screen);
+		ui_widget_load_by_name_or_tag(NULL, tag, NULL, active->local_player_index, active->definition_tag_index, NONE, NONE);
+		hub.h2_return = TRUE;
+		hub.h2_away = FALSE;
+		return;
+	}
+	if (!hub.h2_return)
+		return;
+	if (!at_main)
+	{
+		hub.h2_away = TRUE;
+		return;
+	}
+	if (hub.h2_away)
+	{
+		hub.h2_return = FALSE;
+		platform_log("menus: hub: back at the main menu: Halo 2's menu again");
+		h2_menu_hub_request();
+	}
+}
+
 /* (each frame, with the main menu's others) the hub opened over the main
 menu: at start, back from Halo 2's menu, as asked */
 static void hub_menus_update(void)
@@ -8642,9 +8817,15 @@ static void hub_menus_update(void)
 		hub_request_update(active && main_menu_is_active() && at_main);
 	}
 	if (!active || !main_menu_is_active())
+	{
+		if (!main_menu_is_active())
+			hub.h2_return = FALSE;
 		return;
+	}
 	if (h2_menu_hub_return_take())
 		hub.pending = TRUE;
+	hub_h2_target_update(active);
+	hub_ask_update(active);
 	if (!hub.start_done)
 	{
 		char const *start = setting_get("HALO_HUB_START", "hub");
@@ -8659,6 +8840,11 @@ static void hub_menus_update(void)
 		hub.start_done = TRUE;
 		if (h2_menu_dev_switch())
 			platform_log("menus: hub: not at start (HALO_H2_MENU asks for Halo 2's menu)");
+		else if (!strcmp(start, "last") && hub_start_held())
+		{
+			platform_log("menus: hub: L held at start: the hub, though Start in is Last game (%s)", last);
+			hub.pending = TRUE;
+		}
 		else if (!strcmp(start, "last"))
 		{
 			platform_log("menus: hub: not at start (Start in: Last game, %s)", last);
@@ -25908,6 +26094,14 @@ boolean pc_menu_event_function_invoke(
 	case _function_command_side:
 		h3_command_side_swap();
 		return TRUE;
+	case _function_hub_remind:
+	case _function_hub_default:
+		hub_pick_apply(hub.asked, function_index == _function_hub_default);
+		return TRUE;
+	case _function_hub_ask_back:
+		platform_log("menus: hub: the question let go: the hub again");
+		hub.pending = TRUE;
+		return TRUE;
 	case _function_forge_start_live:
 		/* (START FORGE on ONLINE, SYSTEM LINK or AD HOC: the live game's
 		lobby, everyone in it taken into the Forge game; not live - the
@@ -26745,14 +26939,10 @@ boolean pc_menu_event_function_invoke(
 	/* (the hub: HALO CE CLASSIC+ and ELDEWRITO MENU - their Menu style, the
 	hub closes, back="true" -, HALO 2+ - Halo 2's own menu asked for -; the
 	menu picked kept as the last) */
+	/* (the hub: HALO CE CLASSIC+, HALO 2+, ELDEWRITO MENU - each asks first,
+	REMIND ME NEXT TIME or SET AS DEFAULT: hub_ask_update, hub_pick_apply) */
 	case _function_hub_halo1:
-		setting_set("HALO_HUB_LAST", "classic");
-		h2_menu_hub_release();
-		/* (Classic, the settings panel's, stays: Classic+ is its rows on it;
-		the hidden Halo 3 set too) */
-		if (!halo_menu_style_original() && !hub_style_is("halo3"))
-			setting_set("HALO_MENU_STYLE", "classic");
-		platform_log("menus: hub: Halo CE Classic+: its main menu");
+		hub_ask(0);
 		return TRUE;
 	case _function_hub_halo2:
 		if (!h2_menu_available())
@@ -26765,24 +26955,32 @@ boolean pc_menu_event_function_invoke(
 			platform_log("menus: hub: Halo 2: no textures.dat (the card's status line says so): not opened");
 			return TRUE;
 		}
-		setting_set("HALO_HUB_LAST", "halo2");
-		h2_menu_hub_request();
-		platform_log("menus: hub: Halo 2: its main menu");
+		hub_ask(1);
 		return TRUE;
 	case _function_h3_mp_game_switch:
 		return h3_mp_game_switch();
 	case _function_hub_collection:
-		setting_set("HALO_HUB_LAST", "eldewrito");
-		h2_menu_hub_release();
-		if (!hub_style_is("halo3"))
-			setting_set("HALO_MENU_STYLE", "online");
-		platform_log("menus: hub: the ElDewrito menu");
+		hub_ask(2);
 		return TRUE;
 	case _function_coop_campaign:
 	case _function_unwired:
 	default:
 		return TRUE;
 	}
+}
+
+/* (hub_h2_target_update) what the main menu's row would have run before its
+screen opens: FILE SHARE's map variants, nothing said; the Game Manager's
+list read */
+static void hub_h2_target_prepare(char const *target)
+{
+	if (!strcmp(target, "fileshare"))
+	{
+		h3_fileshare.kind = _fileshare_map_variants;
+		h3_fileshare.status[0] = 0;
+	}
+	else if (!strcmp(target, "mods"))
+		h3_mods_initialize();
 }
 
 void pc_menu_game_data_function_invoke(
@@ -27027,6 +27225,9 @@ void pc_menu_game_data_function_invoke(
 		break;
 	case _input_hub_version:
 		hub_version_update(widget);
+		break;
+	case _input_hub_ask:
+		hub_ask_words(widget);
 		break;
 	case _input_online_custom:
 		if (widget->type == _ui_widget_type_column_list)
