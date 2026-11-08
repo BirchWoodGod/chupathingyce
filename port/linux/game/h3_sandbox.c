@@ -230,12 +230,23 @@ void h3_sandbox_tag_parents(unsigned long group, unsigned long *parent, unsigned
 	}
 }
 
-boolean h3_sandbox_write(struct h3_sandbox *sandbox, struct region *r, unsigned long instances, long first, unsigned long scenario_root,
-	unsigned long vertex_table, unsigned long index_table, long buffer_first, h3_sandbox_pixels_put put, void *context)
+boolean h3_sandbox_write(struct h3_sandbox *sandbox, struct region *r, unsigned long instances, long tag_count, long first,
+	unsigned long scenario_root, unsigned long vertex_table, unsigned long index_table, long buffer_first, h3_sandbox_pixels_put put,
+	void *context)
 {
 	struct build *build = sandbox->build;
 	long i;
 	unsigned long long started = vita_host_time_us();
+
+	/* the names h2_level.c's region_reference gives a reference: this level's
+	table's (its own static table is another level's, or none: the tag checker
+	then corrects every reference written here to none - the first run's
+	vehicles never spawned, the grenades lost their models) */
+	free(reference_names);
+	reference_names = calloc((size_t)(tag_count + 1), sizeof(*reference_names));
+	reference_name_count = reference_names ? tag_count : 0;
+	for (i = 0; i < reference_name_count; i++)
+		reference_names[i] = read32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * i + 16));
 
 	/* the models: their tags, their parts' buffers at the tables' entries
 	after the level's own */

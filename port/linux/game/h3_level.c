@@ -9477,8 +9477,8 @@ H3_ALIGN static boolean level_make(
 			goto done;
 		/* the sandbox's tags: the Halo 3 weapons, grenades and vehicles on
 		their kit stand-ins, their models, shaders and bitmaps (h3_sandbox.c) */
-		if (sandbox && !h3_sandbox_write(sandbox, &tags, instances, sandbox_first, scenario_root, build->vertex_table, build->index_table,
-			build->buffer_next, sandbox_pixels_put, stream))
+		if (sandbox && !h3_sandbox_write(sandbox, &tags, instances, tag_count, sandbox_first, scenario_root, build->vertex_table,
+			build->index_table, build->buffer_next, sandbox_pixels_put, stream))
 		{
 			build_fail(build, "the Halo 3 weapons and vehicles could not be written");
 			goto done;

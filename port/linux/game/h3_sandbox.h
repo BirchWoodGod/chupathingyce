@@ -82,7 +82,8 @@ void h3_sandbox_tag_parents(
 	unsigned long *grandparent);
 
 /* the tags written into the level's tag data (region: the level's struct
-region, its table at instances, the sandbox's first tag first) - the kit
+region, its table at instances - tag_count of them, named -, the sandbox's
+first tag first) - the kit
 already placed in it, the scenario (its root) with its starting profile -,
 their models' buffers at the tables' entries from buffer_first, their pixels
 through put; FALSE (why logged) if they could not be */
@@ -90,6 +91,7 @@ boolean h3_sandbox_write(
 	struct h3_sandbox *sandbox,
 	struct region *region,
 	unsigned long instances,
+	long tag_count,
 	long first,
 	unsigned long scenario_root,
 	unsigned long vertex_table,
