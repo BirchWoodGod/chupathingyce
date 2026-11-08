@@ -665,7 +665,17 @@ meets the water (Halo 2's bump coordinates), the fresnel map along its
 radius (the map is radial; its rim's compression noise read around it
 made columns) */
 extern void (*halo_custom_fragment_program)(const char *source, const float *uniforms, int vec4_count);
+extern void (*halo_custom_fragment_program_cg)(const char *body, const float *uniforms, int vec4_count);
 boolean h2_shadows_sun_get(real_vector3d *toward);
+
+/* (the Vita's GXM device draws the pass by its Cg twin,
+rasterizer_vita_custom_programs.h's vita_h2_water_body - a 2D reflection
+map only: its custom programs' maps are 2D) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+#include "rasterizer/vita/rasterizer_vita_custom_programs.h"
+#else
+#define vita_h2_water_body NULL
+#endif
 
 static char const h2_water_fragment_source[] =
 	"#version 450 core\n"
@@ -835,12 +845,34 @@ static float h2_water_env(char const *name, float fallback)
 	return value ? (float)atof(value) : fallback;
 }
 
+/* whether the reflection map is a cube (the sky dome's), not a 2D map */
+static boolean h2_water_reflection_cube(struct shader_transparent_water_definition const *water)
+{
+	struct bitmap_group const *group_definition = water->reflection_map.index != NONE ?
+		(struct bitmap_group const *)tag_get('bitm', water->reflection_map.index) : NULL;
+
+	return group_definition && group_definition->type == 2;
+}
+
+/* whether this device can draw the pass: the desktop's GLSL (either
+reflection), or the Vita's Cg twin (a 2D reflection map - Zanzibar's sky by
+azimuth and elevation, Beaver Creek's pool's map; a cube - a pool's own -
+keeps the cube path, which binds it as a cube). Before: the Vita drew every
+such sea by the cube path, which refused the 2D map and drew the default
+cube in its place */
+static boolean h2_water_pass_possible(struct shader_transparent_water_definition const *water)
+{
+	if (halo_custom_fragment_program)
+		return TRUE;
+	return vita_h2_water_body != NULL && halo_custom_fragment_program_cg != NULL && !h2_water_reflection_cube(water);
+}
+
 /* the pass drawn, TRUE; FALSE if it cannot be here (no scene copy: the
 cube path draws) */
 static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 	struct shader_transparent_water_definition *water, short vertex_type, short permutation_index, boolean write_depth)
 {
-	float uniforms[9][4];
+	float uniforms[10][4];
 	struct render_fog const *fog = &global_window_parameters.fog;
 	real_vector3d sun = { 0.0f, 0.0f, 1.0f };
 	struct render_camera const *camera = &global_window_parameters.camera;
@@ -855,12 +887,7 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 	rasterizer_set_texture(1, 0, 0, water->base_map.index, group->shader_permutation_index);
 	rasterizer_distortion_set_texture(2);
 	/* (the reflection: the sky dome's cube, or the shader's 2D map) */
-	{
-		struct bitmap_group const *group_definition = water->reflection_map.index != NONE ?
-			(struct bitmap_group const *)tag_get('bitm', water->reflection_map.index) : NULL;
-
-		cube = group_definition && group_definition->type == 2;
-	}
+	cube = h2_water_reflection_cube(water);
 	rasterizer_set_texture(3, cube ? 2 : 0, 0, water->reflection_map.index, group->shader_permutation_index);
 	for (stage = 1; stage < 4; stage += 2)
 	{
@@ -894,6 +921,11 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 	(owner3 065529's near water), 0.03 as a cell texture over the softened
 	sky map - runs/r6f vs r6g) */
 	uniforms[0][0] = h2_water_env("HALO_H2_WATER_BUMP", 0.02f);
+	/* (the copy upside down to the fragment's place: GL's to
+	gl_FragCoord, and on the Vita's hardware the GXM device's to its WPOS too
+	- read unflipped, the dev Vita's sea showed the scene above it mirrored
+	under the horizon. Vita3K, where the distortion particles' flip 0 was
+	checked, shows its copy the other way up) */
 	uniforms[0][1] = h2_water_env("HALO_H2_DISTORTION_FLIP", 1.0f);
 	/* (the bump map at the world's x y times its scale: Halo 2's 0.2 - one
 	repeat each 5 units; the ripple target repeats as the ripple map does) */
@@ -981,9 +1013,26 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 	uniforms[8][1] = h2_water_env("HALO_H2_WATER_REFLECT_PHYSICAL", 1.0f);
 	uniforms[8][2] = h2_water_env("HALO_H2_WATER_ANISO_FLATTEN", 1.0f);   /* (the far ripples flattened by the footprint's anisotropy, 1 = 1/sqrt(taps); 0 as before) */
 	uniforms[8][3] = h2_water_env("HALO_H2_WATER_LOD_BIAS", 0.0f);
-	halo_custom_fragment_program(cube ? h2_water_fragment_source_cube : h2_water_fragment_source, &uniforms[0][0], 9);
+	if (halo_custom_fragment_program)
+	{
+		halo_custom_fragment_program(cube ? h2_water_fragment_source_cube : h2_water_fragment_source, &uniforms[0][0], 9);
+		rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
+		halo_custom_fragment_program(NULL, NULL, 0);
+		return TRUE;
+	}
+	/* (the Cg twin: the fog colour its own value, the GL program's
+	fog_color - the device's D3DRS_FOGCOLOR) */
+	{
+		unsigned long fog_color = (unsigned long)D3D__RenderState[D3DRS_FOGCOLOR];
+
+		uniforms[9][0] = (float)((fog_color >> 16) & 0xFF) / 255.0f;
+		uniforms[9][1] = (float)((fog_color >> 8) & 0xFF) / 255.0f;
+		uniforms[9][2] = (float)(fog_color & 0xFF) / 255.0f;
+		uniforms[9][3] = 0.0f;
+	}
+	halo_custom_fragment_program_cg(vita_h2_water_body, &uniforms[0][0], 10);
 	rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
-	halo_custom_fragment_program(NULL, NULL, 0);
+	halo_custom_fragment_program_cg(NULL, NULL, 0);
 	return TRUE;
 }
 #endif
@@ -1276,7 +1325,8 @@ void rasterizer_water_draw(
 			/* (port) Halo 2's pass: the scene copied first - the copy draws
 			through stage 0, which the ripples take below */
 			h2_pass = TEST_FLAG(water->flags, _shader_transparent_water_h2_pass_bit) &&
-				!getenv("HALO_H2_WATER_PASS_OFF") && rasterizer_distortion_copy_screen();
+				!getenv("HALO_H2_WATER_PASS_OFF") && h2_water_pass_possible(water) &&
+				rasterizer_distortion_particles_copy_screen();
 #endif
 			halo_render_subphase_end(52);
 			halo_render_subphase_begin(46, "tg_w_bumptex");

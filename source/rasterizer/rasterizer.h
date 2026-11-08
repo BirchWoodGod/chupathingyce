@@ -50,16 +50,21 @@ enum
 #endif
 	RASTERIZER_MAXIMUM_TRANSPARENT_GEOMETRY_GROUPS2 = 32,
 #ifdef HALO_LINUX
-	RASTERIZER_MAXIMUM_DYNAMIC_TRIANGLES = 65536, /* (32768) */
+	/* (32768; 65536 was full on Turf once its particle models' triangles
+	were indexed - render_sprite.c build_sprites_mesh_begin: 768 KB) */
+	RASTERIZER_MAXIMUM_DYNAMIC_TRIANGLES = 131072,
 #else
 	RASTERIZER_MAXIMUM_DYNAMIC_TRIANGLES = 32768,
 #endif
 	RASTERIZER_MAXIMUM_DYNAMIC_TRIANGLE_BUFFERS = 1024,
 #ifdef HALO_LINUX
-	/* six per particle (build_sprites_begin takes four), for the native
-	builds' larger particle pool (halo_port_capacity.h) and what else draws
-	unlit (each buffer drawn from its own base vertex: past 65536 in all) */
-	RASTERIZER_MAXIMUM_DYNAMIC_UNLIT_VERTICES = 6 * HALO_PORT_MAXIMUM_PARTICLES,
+	/* twelve per particle (build_sprites_begin takes four, a trimmed
+	sprite twelve), for the native builds' larger particle pool
+	(halo_port_capacity.h) and what else draws unlit (each buffer drawn from
+	its own base vertex: past 65536 in all). Six a particle (49152) was full
+	on Turf: its steam's particle models (52 vertices each, two groups of
+	~390) were left out - render_sprite.c build_sprites_mesh_begin. 2.3 MB */
+	RASTERIZER_MAXIMUM_DYNAMIC_UNLIT_VERTICES = 12 * HALO_PORT_MAXIMUM_PARTICLES,
 #else
 	RASTERIZER_MAXIMUM_DYNAMIC_UNLIT_VERTICES = 8192,
 #endif

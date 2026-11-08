@@ -4049,6 +4049,14 @@ static boolean sound_discard_grace_waits(
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (HALO_RENDER_PROFILE, sound_split_report) prioritize_sounds's walk, counted:
+the sounds, those due, those playing, the cache requests, the channel
+searches and those that found none (counts, not clocks: a clock read is a
+system call on the Vita) */
+static unsigned long prioritize_counts[6];
+#endif
+
 static void prioritize_sounds(
 	void)
 {
@@ -4058,6 +4066,17 @@ static void prioritize_sounds(
 	{
 		struct sound_datum *sound = sound_get(sound_index);
 
+#ifdef HALO_LINUX
+		prioritize_counts[0]++;
+		if (sound->start_time <= sound_manager_globals.render_time)
+		{
+			prioritize_counts[1]++;
+			if (sound->playing_channel_index != NONE)
+				prioritize_counts[2]++;
+			else
+				prioritize_counts[3]++;
+		}
+#endif
 		if (sound->start_time <= sound_manager_globals.render_time)
 		{
 			if (sound->playing_channel_index != NONE ||
@@ -4074,6 +4093,14 @@ static void prioritize_sounds(
 
 				SET_FLAG(sound->flags, _sound_cached_bit, TRUE);
 				channel_index = sound_find_channel(sound_index);
+#ifdef HALO_LINUX
+				if (sound->playing_channel_index == NONE)
+				{
+					prioritize_counts[4]++;
+					if (channel_index == NONE)
+						prioritize_counts[5]++;
+				}
+#endif
 				if (channel_index != NONE)
 				{
 					struct sound_channel_datum *channel = channel_get(channel_index);
@@ -4433,6 +4460,11 @@ static void sound_split_report(void)
 		n += snprintf(line + n, sizeof(line) - n, " %s %.2f", names[i], (double)sound_split_us[i] / 1000.0 / 300.0);
 		sound_split_us[i] = 0;
 	}
+	n += snprintf(line + n, sizeof(line) - n, " | prioritize a call: %.1f sounds, %.1f due, %.1f playing, %.1f asked of the cache, "
+		"%.1f channel searches, %.1f found none", prioritize_counts[0] / 300.0, prioritize_counts[1] / 300.0,
+		prioritize_counts[2] / 300.0, prioritize_counts[3] / 300.0, prioritize_counts[4] / 300.0, prioritize_counts[5] / 300.0);
+	for (i = 0; i < 6; i++)
+		prioritize_counts[i] = 0;
 	platform_log("sound-split (ms/call):%s", line);
 }
 #define SOUND_SPLIT(step) sound_split_mark(step)
