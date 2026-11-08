@@ -2611,11 +2611,32 @@ union point2d *rasterizer_set_texture(
 			}
 			else
 			{
+#ifdef HALO_LINUX
+				/* (port) said once a map for each bitmap group and type, not
+				at every bind: Halo 2's water binds its 2D reflection map
+				where the water shader wants a cube map (the default cube map
+				drawn instead, below, as before), twice a frame, and each line
+				is a write and a flush of debug.txt - 7-14 ms a frame on the
+				Vita's memory card (Zanzibar's "sea stall") */
+				extern unsigned long halo_map_generation;
+				static struct { long definition; short type; unsigned long generation; } said[64];
+				unsigned long said_slot = ((unsigned long)bitmap_definition_index * 7UL + (unsigned long)type) & 63UL;
+
+				if (said[said_slot].definition != bitmap_definition_index || said[said_slot].type != type ||
+					said[said_slot].generation != halo_map_generation)
+				{
+					said[said_slot].definition = bitmap_definition_index;
+					said[said_slot].type = type;
+					said[said_slot].generation = halo_map_generation;
+#endif
 				error(
 					_error_silent,
 					"### ERROR incompatible bitmap type in shader got %s expected %s",
 					bitmap_type_get_string(bitmap->type),
 					bitmap_type_get_string(type));
+#ifdef HALO_LINUX
+				}
+#endif
 				bitmap = NULL;
 			}
 		}
