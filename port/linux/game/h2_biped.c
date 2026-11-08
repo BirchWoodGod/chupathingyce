@@ -3390,6 +3390,8 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	float region_threshold[CE_DAMAGE_REGIONS];
 	boolean damage_regions = FALSE;
 	long node_bsps[MAXIMUM_NODES];
+	short node_region[MAXIMUM_NODES];
+	boolean node_multi[MAXIMUM_NODES];
 	short coll_node[MAXIMUM_NODES];
 
 	if (!kit_root || biped->h2_coll_tag == NONE || !h2_cache_tag_get(cache, biped->h2_coll_tag, &t) ||
@@ -3623,23 +3625,63 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	}
 #define COLL_NODE(index) ((index) >= 0 && (index) < MAXIMUM_NODES ? coll_node[(index)] : NONE)
 	/* (how many collision BSPs each node has: its region's base
-	permutation's) */
+	permutation's. A region of the model with several permutations - the
+	Jackal's shield: active, major, giant, inactive, none - has Halo 2's
+	collision for each (collision_model regions 0x1C: permutations 4, bsps 4,
+	0x44 each, node 0): its nodes get one BSP slot per permutation of the
+	model's region, in the model's order, the slot of a permutation without
+	collision (none) empty; the collision test picks the slot by the object's
+	permutation of that region (collision_models.c, region_permutation_indices),
+	as Halo 2's does. Before this the first permutation's - the giant shield -
+	stood for every Jackal: the shieldless sniper's shots hit it (body x0) and
+	a minor's or major's kept it with its shield down) */
 	memset(node_bsps, 0, sizeof(node_bsps));
+	for (i = 0; i < MAXIMUM_NODES; i++)
+		node_region[i] = 0, node_multi[i] = FALSE;
 	for (i = 0; i < region_count; i++)
 	{
-		long permutation_count, bsp_count;
+		long permutation_count, bsp_count, p;
 		unsigned long permutations, bsps;
+		short model_region = NONE, mr;
+		char region_name[64];
 
-		if (!h2_cache_block(cache, regions + 0xC * i + 4, 0x14, &permutation_count, &permutations) || permutation_count < 1 ||
-			!h2_cache_block(cache, permutations + 4, 0x44, &bsp_count, &bsps))
+		if (!h2_cache_block(cache, regions + 0xC * i + 4, 0x14, &permutation_count, &permutations) || permutation_count < 1)
+			continue;
+		name_of(cache, h2_cache_read32(cache, regions + 0xC * i), region_name, sizeof(region_name));
+		for (mr = 0; mr < biped->region_count && model_region == NONE; mr++)
 		{
+			if (!strcmp(biped->regions[mr].name, region_name))
+				model_region = mr;
+		}
+		if (model_region != NONE && biped->regions[model_region].permutation_count > 1 && permutation_count > 1)
+		{
+			for (p = 0; p < permutation_count; p++)
+			{
+				if (!h2_cache_block(cache, permutations + 0x14 * p + 4, 0x44, &bsp_count, &bsps))
+					continue;
+				for (j = 0; j < bsp_count; j++)
+				{
+					short node = COLL_NODE(read16(h2_cache_at(cache, bsps + 0x44 * j, 2)));
+
+					if (node >= 0 && node < biped->node_count && !node_multi[node])
+					{
+						node_multi[node] = TRUE;
+						node_region[node] = model_region;
+						node_bsps[node] = biped->regions[model_region].permutation_count;
+					}
+				}
+			}
+			platform_log("h2 bipeds: %s: region %s: its collision by permutation (%ld of the model's %ld)", biped->name, region_name,
+				permutation_count, biped->regions[model_region].permutation_count);
 			continue;
 		}
+		if (!h2_cache_block(cache, permutations + 4, 0x44, &bsp_count, &bsps))
+			continue;
 		for (j = 0; j < bsp_count; j++)
 		{
 			short node = COLL_NODE(read16(h2_cache_at(cache, bsps + 0x44 * j, 2)));
 
-			if (node >= 0 && node < biped->node_count)
+			if (node >= 0 && node < biped->node_count && !node_multi[node])
 				node_bsps[node]++;
 		}
 	}
@@ -3742,7 +3784,7 @@ materials name */
 		unsigned char *o = host->at(c, nodes + CE_COLLISION_NODE_SIZE * i);
 
 		name_copy(o, biped->node_names[i]);
-		write16(o + 0x20, node_bsps[i] ? 0 : -1);
+		write16(o + 0x20, node_bsps[i] ? node_region[i] : -1);
 		write16(o + 0x22, biped->node_parent[i]);
 		write16(o + 0x24, biped->node_sibling[i]);
 		write16(o + 0x26, biped->node_child[i]);
@@ -3761,23 +3803,53 @@ materials name */
 		bsps_out = host->block(c, nodes + CE_COLLISION_NODE_SIZE * i + 0x34, node_bsps[i], CE_COLLISION_BSP_SIZE);
 		for (r = 0; r < region_count && !host->failed(c); r++)
 		{
-			long permutation_count, bsp_count;
+			long permutation_count, bsp_count, p;
 			unsigned long permutations, bsps;
+			char region_name[64];
 
-			if (!h2_cache_block(cache, regions + 0xC * r + 4, 0x14, &permutation_count, &permutations) || permutation_count < 1 ||
-				!h2_cache_block(cache, permutations + 4, 0x44, &bsp_count, &bsps))
-			{
+			if (!h2_cache_block(cache, regions + 0xC * r + 4, 0x14, &permutation_count, &permutations) || permutation_count < 1)
 				continue;
-			}
-			for (j = 0; j < bsp_count && written < node_bsps[i]; j++)
+			name_of(cache, h2_cache_read32(cache, regions + 0xC * r), region_name, sizeof(region_name));
+			/* (a node of a region with several permutations: only that
+			region's, each permutation's BSP in the slot of the model's
+			permutation of its name) */
+			if (node_multi[i] && strcmp(biped->regions[node_region[i]].name, region_name))
+				continue;
+			for (p = 0; p < (node_multi[i] ? permutation_count : 1) && !host->failed(c); p++)
 			{
+			long slot = NONE;
+
+			if (node_multi[i])
+			{
+				char permutation_name[64];
+				long q;
+
+				name_of(cache, h2_cache_read32(cache, permutations + 0x14 * p), permutation_name, sizeof(permutation_name));
+				for (q = 0; q < biped->regions[node_region[i]].permutation_count && slot == NONE; q++)
+				{
+					if (!strcmp(biped->regions[node_region[i]].permutations[q].name, permutation_name))
+						slot = q;
+				}
+				if (slot == NONE || slot >= node_bsps[i])
+				{
+					platform_log("h2 bipeds: %s: node %s: no permutation %s of region %s in the model", biped->name, biped->node_names[i],
+						permutation_name, region_name);
+					continue;
+				}
+			}
+			if (!h2_cache_block(cache, permutations + 0x14 * p + 4, 0x44, &bsp_count, &bsps))
+				continue;
+			for (j = 0; j < bsp_count && (node_multi[i] || written < node_bsps[i]); j++)
+			{
+				long at = node_multi[i] ? slot : written;
+
 				if (COLL_NODE(read16(h2_cache_at(cache, bsps + 0x44 * j, 2))) != i)
 					continue;
-				if (!host->collision_convert(c, bsps_out + CE_COLLISION_BSP_SIZE * written, bsps + 0x44 * j + 4, NONE))
+				if (!host->collision_convert(c, bsps_out + CE_COLLISION_BSP_SIZE * at, bsps + 0x44 * j + 4, NONE))
 					return FALSE;
 				/* (the surfaces' materials: the stock model's) */
 				{
-					unsigned char *b = host->at(c, bsps_out + CE_COLLISION_BSP_SIZE * written);
+					unsigned char *b = host->at(c, bsps_out + CE_COLLISION_BSP_SIZE * at);
 					long surface_count = (long)read32(b + 12 * 5);
 					unsigned long surfaces = read32(b + 12 * 5 + 4) - host->link;
 
@@ -3793,6 +3865,7 @@ materials name */
 				}
 				written++;
 			}
+			}
 		}
 		/* (its damage region: its surfaces' most) */
 		if (damage_regions)
@@ -3804,7 +3877,7 @@ materials name */
 				if (votes[r] && (best == NONE || votes[r] > votes[best]))
 					best = r;
 			}
-			write16(host->at(c, nodes + CE_COLLISION_NODE_SIZE * i + 0x20), best != NONE ? best : 0);
+			write16(host->at(c, nodes + CE_COLLISION_NODE_SIZE * i + 0x20), best != NONE && !node_multi[i] ? best : node_region[i]);
 		}
 	}
 	/* pathfinding spheres: Halo 2's (0x24, 0x14 each: node, flags,

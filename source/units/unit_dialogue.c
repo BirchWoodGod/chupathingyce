@@ -224,6 +224,10 @@ real const global_speech_queue_times[NUMBER_OF_UNIT_SPEECH_PRIORITIES] =
 };
 
 static long sequential_counter;
+#ifdef HALO_LINUX
+/* port: the unit unit_test_speech is testing speaks with a Halo 2 voice (h2_sound.c) */
+static boolean unit_dialogue_h2_voice_owned;
+#endif
 
 /* ---------- public code */
 
@@ -262,9 +266,32 @@ short unit_test_speech(
 	vocalization_type = *vocalization_type_reference;
 	sound_definition_index = *sound_definition_index_reference;
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 character (an AI's unit with a Halo 2 voice the level
+	carries, h2_sound.c) speaks its own lines only: its stand-in biped's
+	dialogue tag - the stock Chief's pains and deaths - is not looked up
+	(Halo 2's Grunts died with the Chief's grunt where a death's line was
+	not in the table) */
+	{
+		extern boolean h2_sound_voice_owned(char const *unit_definition_name);
+
+		if (sound_definition_index == NONE && unit->unit.player_index == NONE && vocalization_type != NONE &&
+			h2_sound_voice_owned(tag_get_name(object_get(unit_index)->definition_index)))
+		{
+			unit_dialogue_h2_voice_owned = TRUE;
+		}
+		else
+			unit_dialogue_h2_voice_owned = FALSE;
+	}
+	if (sound_definition_index == NONE &&
+		unit->unit.dialogue_index != NONE &&
+		vocalization_type != NONE &&
+		!unit_dialogue_h2_voice_owned)
+#else
 	if (sound_definition_index == NONE &&
 		unit->unit.dialogue_index != NONE &&
 		vocalization_type != NONE)
+#endif
 	{
 		struct dialogue_definition *dialogue_definition =
 			dialogue_definition_get(unit->unit.dialogue_index);
