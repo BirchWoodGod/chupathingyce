@@ -18,6 +18,12 @@ def main():
             r = json.load(open(p))
             r['dir'] = d
             rows.append(r)
+    # (OUT/before/<dir>/result.json: an earlier build's run, for a before/after column)
+    before = {}
+    for d in os.listdir(os.path.join(out, 'before')) if os.path.isdir(os.path.join(out, 'before')) else []:
+        p = os.path.join(out, 'before', d, 'result.json')
+        if os.path.exists(p):
+            before[d] = json.load(open(p))
     rank = {m: i for i, m in enumerate(ORDER)}
     rows.sort(key=lambda r: (r['mode'], rank.get(r['mission'], 99), r['dir']))
     lines = ["# Halo 2 campaign auto-run: summary", "",
@@ -30,12 +36,15 @@ def main():
         if not rs:
             continue
         lines += [f"## {mode.upper()}", "",
-                  "| mission | completed | game time | wall | beats | deaths | reverts | errors | missing | stand-ins | "
+                  "| mission | before | completed | game time | wall | beats | deaths | reverts | errors | missing | stand-ins | "
                   "steps/assists | kills | missing beats | out of order | too soon | end |",
-                  "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in rs:
             g = r['game_seconds']
-            lines.append(f"| {r['dir']} | {'YES' if r['completed'] else 'no'} | {int(g // 60)}:{g % 60:04.1f} | "
+            b = before.get(r['dir'])
+            was = (f"{'YES' if b['completed'] else 'no'} {int(b['game_seconds'] // 60)}:{int(b['game_seconds'] % 60):02d} "
+                   f"{b['beats_fired']}/{b['beats_expected']}") if b else '-'
+            lines.append(f"| {r['dir']} | {was} | {'YES' if r['completed'] else 'no'} | {int(g // 60)}:{g % 60:04.1f} | "
                          f"{r['wall_seconds']:.0f} s | {r['beats_fired']}/{r['beats_expected']} | {r['deaths']} | "
                          f"{r['reverts']} | {r['errors']} | {r['missing']} | {r['stand_ins']} | "
                          f"{r['steps'] if mode == 'fast' else r['assists']} | {r['kills']} | {r['missing_beats']}"
