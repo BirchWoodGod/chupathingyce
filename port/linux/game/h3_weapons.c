@@ -460,7 +460,9 @@ H2_ALIGN static short h3w_shader(struct build *build, struct h3_spartan const *s
 	sh->detail_alpha = -1.0f;
 	sh->multipurpose_bitmap = h3w_bitmap(build, sp, m->multipurpose_bitmap);
 	sh->detail_bitmap[0] = h3w_bitmap(build, sp, m->detail_bitmap);
-	sh->bump_bitmap = h3w_bitmap(build, sp, m->bump_bitmap);
+	/* (HALO_H3_WEAPON_NO_BUMP=1: no bump map on a Halo 3 weapon's or arms'
+	material - the red/green world hunt, ~/halo-test-out/h3-sandbox/NOTES.md) */
+	sh->bump_bitmap = getenv("HALO_H3_WEAPON_NO_BUMP") ? NONE : h3w_bitmap(build, sp, m->bump_bitmap);
 	sh->detail_scale[0] = m->detail_scale[0];
 	sh->detail_scale[1] = m->detail_scale[1];
 	sh->bump_scale = m->bump_scale[0];
@@ -491,6 +493,43 @@ was drawn. skip: a material name part not drawn (NULL none); offset: where
 the model's origin is in m (NULL: at m's - a vehicle's child object at its
 marker, h3_vehicles.c: its positions and its nodes' inverses moved, as
 h2w_model_add_renamed moves a Halo 2 piece's) */
+/* the first-person arms' model kept read between the weapons (every
+first-person model is the arms and the weapon's own: the arms' read, its
+pages inflated, took a second each of the twenty); let go after the gather */
+static struct
+{
+	struct h3_cache *cache;
+	long mode_tag;
+	struct h3_spartan *sp;
+} h3w_model_kept;
+
+H2_ALIGN static void h3w_model_kept_free(void)
+{
+	if (h3w_model_kept.sp)
+		h3_spartan_free(h3w_model_kept.sp);
+	memset(&h3w_model_kept, 0, sizeof(h3w_model_kept));
+}
+
+/* a model read done with: kept if it is the arms (not kept already), else
+let go unless it is the kept one */
+H2_ALIGN static void h3w_model_done(struct h3_cache *cache, long mode_tag, struct h3_spartan *sp)
+{
+	char const *name = h3_cache_tag_name(cache, mode_tag);
+	size_t length = name ? strlen(name) : 0;
+
+	if (sp == h3w_model_kept.sp)
+		return;
+	if (name && length > 6 && !strcmp(name + length - 6, "\\fp\\fp"))
+	{
+		h3w_model_kept_free();
+		h3w_model_kept.cache = cache;
+		h3w_model_kept.mode_tag = mode_tag;
+		h3w_model_kept.sp = sp;
+		return;
+	}
+	h3_spartan_free(sp);
+}
+
 H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, struct h3_cache *cache, long mode_tag, char const *skip,
 	float const *offset)
 {
@@ -510,7 +549,10 @@ H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, 
 		return FALSE;
 	}
 	why[0] = 0;
-	sp = h3_model_read(cache, mode_tag, NULL, NULL, why, sizeof(why));
+	if (h3w_model_kept.sp && h3w_model_kept.cache == cache && h3w_model_kept.mode_tag == mode_tag)
+		sp = h3w_model_kept.sp;
+	else
+		sp = h3_model_read(cache, mode_tag, NULL, NULL, why, sizeof(why));
 	if (!sp)
 	{
 		platform_log("h3 weapons: %s: not read: %s", h3_cache_tag_name(cache, mode_tag), why);
@@ -613,7 +655,7 @@ H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, 
 	{
 		free(shaders);
 		h2w_section_free(&s);
-		h3_spartan_free(sp);
+		h3w_model_done(cache, mode_tag, sp);
 		return FALSE;
 	}
 	for (i = 0; i < sp->material_count; i++)
@@ -671,7 +713,7 @@ H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, 
 			(int)sp->bitmap_count, m->made.part_count - parts_before);
 	free(shaders);
 	h2w_section_free(&s);
-	h3_spartan_free(sp);
+	h3w_model_done(cache, mode_tag, sp);
 	return m->made.part_count > parts_before;
 }
 
@@ -1630,6 +1672,7 @@ H2_ALIGN static void h3_weapons_gather(struct build *build)
 			platform_log("h3 weapons: %s not found in %s", h3w_kinds[i].h3, h3_cache_name(cache));
 	}
 	h3_weapons_grenades_gather(build, cache);
+	h3w_model_kept_free();
 	if (cache != h3w_level.cache)
 		h3_cache_close(cache);
 }

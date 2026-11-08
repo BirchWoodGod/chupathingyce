@@ -1362,6 +1362,7 @@ H2_ALIGN static void h3_vehicles_gather(struct build *build)
 		h3v_made_kind[h3v_made_count++] = k;
 		h2v.vehicles[h2v.count++] = v;
 	}
+	h3w_model_kept_free();
 	if (cache != h3w_level.cache)
 		h3_cache_close(cache);
 }
