@@ -707,6 +707,20 @@ void hs_object_set_permutation(
 				}
 			}
 		}
+#ifdef HALO_LINUX
+		/* port: a Halo 2 level's empty permutation is Halo 2's none - the
+		region hidden; its models (port/linux/game/h2_biped.c) have a "none"
+		of no geometry in each region. 01b's cinematic takes Johnson's dress
+		cap off his head for the one he holds ((object_set_permutation
+		johnson_x02_01 "helmet" "")): matched by no name, the cap stayed and
+		he wore two */
+		{
+			extern boolean h2_rules_level(void);
+
+			if (!permutation_name[0] && h2_rules_level())
+				permutation_name = "none";
+		}
+#endif
 		object_permute_region(
 			object_index,
 			permutation_name,
