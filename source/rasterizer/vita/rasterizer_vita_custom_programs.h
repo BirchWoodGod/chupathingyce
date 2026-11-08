@@ -104,8 +104,9 @@ static __attribute__((unused)) char const vita_h2_particle_plasma_body[] =
 copy (tex1, rasterizer_distortion_set_texture) read again offset by the
 map's normal (tex0: red and green about one half) times the distortion
 scale and the sprite's alpha. wpos is the fragment's place in the target's
-pixels (the device's WPOS, from the top left: the copy is the same way up,
-so h2u[1].y - the GL copy's flip - is 0 here); h2u[0] the viewport */
+pixels (the device's WPOS, from the top left; the copy upside down to it on
+the hardware, as the GL device's: h2u[1].y 1, the copy's lookup turned
+over); h2u[0] the viewport */
 static __attribute__((unused)) char const vita_h2_distortion_body[] =
 	"\tfloat4 n = tex2D(tex0, xT0.xy * texture_scale[0].xy);\n"
 	"\tfloat2 d = n.rg * 2.0 - 1.0;\n"
@@ -286,6 +287,73 @@ static __attribute__((unused)) char const vita_h2_water_body[] =
 	"\tif (h2u[3].a > 2.5) return float4(f.aaa, 1.0);\n"
 	"\tif (h2u[3].a > 1.5) return float4(n * 0.5 + 0.5, 1.0);\n"
 	"\tif (h2u[3].a > 0.5) return float4(scene, 1.0);\n"
+	"\treturn float4(lerp(c, h2u[10].rgb, fogged), 1.0);\n";
+
+/* vita_h2_water_body's two common cases as programs of their own (the
+values the body tests for its cases - the copy's flip, the debug view, the
+reflection's way - as the hardware has them: the copy turned over, no debug
+view, the reflection along the ray off the tilted normal), the sky's map by
+azimuth and elevation (a sea: Zanzibar) or a pool's own map at the screen's
+coordinates (Beaver Creek). Each is the body's own steps for its case, in
+the same order, the other cases' steps left out: compiled, the general
+body is 178 instructions and 30 temporaries a pixel, the sky's 123 and 17,
+the pool's 79 and 17 (the dev Vita's sea camera: GPU 37.4-37.7 ms -> 30.7-31.7).
+rasterizer_xbox_water.c picks one with HALO_H2_WATER_SPECIALIZED=1 (off by
+default: a frame differs from the general body's in a few pixels by one
+level, which the sea's refraction of its own last frame then carries) */
+static __attribute__((unused)) char const vita_h2_water_sky_body[] =
+	"\tfloat2 uv = (wpos.xy - h2u[0].xy) / max(h2u[0].zw, float2(1.0, 1.0));\n"
+	"\tfloat2 ndc = uv * 2.0 - 1.0;\n"
+	"\tndc.y = -ndc.y;\n"
+	"\tfloat3 d = normalize(h2u[4].xyz + h2u[5].xyz * (ndc.x * h2u[4].w * h2u[5].w) + h2u[6].xyz * (ndc.y * h2u[4].w));\n"
+	"\tfloat3 e = -d;\n"
+	"\tfloat along = h2u[6].w / max(-d.z, 0.001);\n"
+	"\tfloat2 world = float2(h2u[2].w, h2u[3].g) + d.xy * along;\n"
+	"\tfloat2 tc = world * h2u[1].z;\n"
+	"\tfloat4 b = tex2D(tex0, tc);\n"
+	"\tfloat3 bn = (b.rgb * 255.0 - 128.0) / 127.0;\n"
+	"\tbn.xy *= h2u[9].x;\n"
+	"\tbn.xy /= 1.0 + along * h2u[3].b;\n"
+	"\tfloat3 n = normalize(bn);\n"
+	"\tfloat2 o = n.xy * h2u[1].x;\n"
+	"\tfloat2 suv = uv, so = o;\n"
+	"\tsuv.y = 1.0 - suv.y; so.y = -so.y;\n"
+	"\tfloat3 scene = tex2D(tex2, clamp(suv + so, float2(0.002, 0.002), float2(0.998, 0.998))).rgb;\n"
+	"\tfloat3 r = reflect(d, n);\n"
+	"\tfloat el = asin(clamp(r.z, 0.02, 1.0)) / 1.5707963;\n"
+	"\tfloat az = atan2(r.y, r.x) / 6.2831853 + 0.5;\n"
+	"\tfloat3 refl = tex2D(tex3, float2(az, el)).rgb;\n"
+	"\tfloat4 f = tex2D(tex1, float2(0.5 + 0.5 * min(length(e.xy), 1.0), 0.5));\n"
+	"\tfloat3 fn = normalize(f.rgb * 2.0 - 1.0);\n"
+	"\tfloat glitter = pow(max(dot(fn, h2u[2].xyz), 0.0), 8.0);\n"
+	"\tfloat3 c = f.a * refl + (1.0 - f.a) * scene + glitter * h2u[3].r;\n"
+	"\tfloat fogged = saturate((along - h2u[7].x) / max(h2u[7].y - h2u[7].x, 0.001)) * h2u[7].z;\n"
+	"\treturn float4(lerp(c, h2u[10].rgb, fogged), 1.0);\n";
+
+static __attribute__((unused)) char const vita_h2_water_pool_body[] =
+	"\tfloat2 uv = (wpos.xy - h2u[0].xy) / max(h2u[0].zw, float2(1.0, 1.0));\n"
+	"\tfloat2 ndc = uv * 2.0 - 1.0;\n"
+	"\tndc.y = -ndc.y;\n"
+	"\tfloat3 d = normalize(h2u[4].xyz + h2u[5].xyz * (ndc.x * h2u[4].w * h2u[5].w) + h2u[6].xyz * (ndc.y * h2u[4].w));\n"
+	"\tfloat3 e = -d;\n"
+	"\tfloat along = h2u[6].w / max(-d.z, 0.001);\n"
+	"\tfloat2 world = float2(h2u[2].w, h2u[3].g) + d.xy * along;\n"
+	"\tfloat2 tc = world * h2u[1].z;\n"
+	"\tfloat4 b = tex2D(tex0, tc);\n"
+	"\tfloat3 bn = (b.rgb * 255.0 - 128.0) / 127.0;\n"
+	"\tbn.xy *= h2u[9].x;\n"
+	"\tbn.xy /= 1.0 + along * h2u[3].b;\n"
+	"\tfloat3 n = normalize(bn);\n"
+	"\tfloat2 o = n.xy * h2u[1].x;\n"
+	"\tfloat2 suv = uv, so = o;\n"
+	"\tsuv.y = 1.0 - suv.y; so.y = -so.y;\n"
+	"\tfloat3 scene = tex2D(tex2, clamp(suv + so, float2(0.002, 0.002), float2(0.998, 0.998))).rgb;\n"
+	"\tfloat3 refl = tex2D(tex3, uv + float2(o.x, -o.y)).rgb;\n"
+	"\tfloat4 f = tex2D(tex1, float2(0.5 + 0.5 * min(length(e.xy), 1.0), 0.5));\n"
+	"\tfloat3 fn = normalize(f.rgb * 2.0 - 1.0);\n"
+	"\tfloat glitter = pow(max(dot(fn, h2u[2].xyz), 0.0), 8.0);\n"
+	"\tfloat3 c = f.a * refl + (1.0 - f.a) * scene + glitter * h2u[3].r;\n"
+	"\tfloat fogged = saturate((along - h2u[7].x) / max(h2u[7].y - h2u[7].x, 0.001)) * h2u[7].z;\n"
 	"\treturn float4(lerp(c, h2u[10].rgb, fogged), 1.0);\n";
 
 #endif

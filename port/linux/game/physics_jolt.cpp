@@ -48,6 +48,7 @@ the caller's thread.
 #include "physics_jolt.h"
 
 extern "C" void platform_log(const char *format, ...);
+extern "C" volatile unsigned long halo_settings_generation;
 /* (h2_build_heap.c) a user RAM block of its own, and given back (0: not one) */
 extern "C" void *h2_any_block_alloc_named(char const *name, unsigned long size, int *where);
 extern "C" int h2_user_block_free(void *data);
@@ -505,6 +506,8 @@ struct step_window
 	/* (with worker threads: steps whose hull contacts could depend on their
 	order - a hull met by two other hulls - and steps past the notes' room) */
 	unsigned long order_steps = 0, overflow_steps = 0;
+	/* (steps on the workers) */
+	unsigned long threaded_steps = 0;
 } window;
 
 /* (HALO_JOLT_HASH=1: every body's position, rotation and velocities after
@@ -1475,12 +1478,27 @@ void physics_jolt_step(float dt, int collision_steps)
 	}
 	if (ragdolls_only && active > 0)
 		window.ragdoll_only_steps++;
+	/* (tests: a run begun with workers stops using them at "@set
+	HALO_JOLT_THREADS 0" and uses them again at a nonzero value - the whole
+	frame's A/B within one run; the workers are made only with the world) */
+	static unsigned long threads_seen = ~0UL;
+	static bool threads_wanted = true;
+	if (threads_seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_JOLT_THREADS");
+
+		threads_seen = halo_settings_generation;
+		threads_wanted = !setting || atoi(setting) != 0;
+	}
+	bool threaded = the_world->pool && threads_wanted;
+	if (threaded)
+		window.threaded_steps++;
 	auto started = std::chrono::steady_clock::now();
 	the_world->system.Update(dt, collision_steps, &the_world->temporary,
-		the_world->pool ? (JobSystem *)the_world->pool : (JobSystem *)&the_world->jobs);
+		threaded ? (JobSystem *)the_world->pool : (JobSystem *)&the_world->jobs);
 	unsigned long long us = (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(
 		std::chrono::steady_clock::now() - started).count();
-	if (the_world->pool && hull.count > 1)
+	if (threaded && hull.count > 1)
 	{
 		/* (HALO_JOLT_THREADS: the workers note the hulls' new contacts in the
 		order they find them, which is not the one thread's: put in one order
@@ -1552,9 +1570,9 @@ void halo_jolt_timing_report(void)
 		(double)window.active_layer[layers::RAGDOLL] / (double)window.steps,
 		window.ragdolls_max, (double)memory.now / 1048576.0, (double)memory.peak / 1048576.0, knob.collision_steps,
 		knob.velocity_steps, knob.position_steps);
-	platform_log("jolt-steps: %lu of %lu with only ragdoll parts awake | %d worker threads (hull contacts whose order could "
+	platform_log("jolt-steps: %lu of %lu with only ragdoll parts awake | %d worker threads, %lu steps on them (hull contacts whose order could "
 		"matter %lu, past the room %lu) | state hash %016llx (%lu steps)",
-		window.ragdoll_only_steps, window.steps, knob.threads, window.order_steps, window.overflow_steps,
+		window.ragdoll_only_steps, window.steps, knob.threads, window.threaded_steps, window.order_steps, window.overflow_steps,
 		jolt_hash_on > 0 ? jolt_state_hash : 0ULL,
 		(unsigned long)the_world->steps);
 	window = step_window();

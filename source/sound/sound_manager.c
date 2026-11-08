@@ -4055,6 +4055,13 @@ the sounds, those due, those playing, the cache requests, the channel
 searches and those that found none (counts, not clocks: a clock read is a
 system call on the Vita) */
 static unsigned long prioritize_counts[6];
+/* (the parts of prioritize timed, HALO_RENDER_PROFILE: the cache requests,
+the channel searches, the stops of sounds whose channel is taken, the other
+stops; microseconds) */
+static unsigned long long prioritize_us[4];
+unsigned long long vita_host_time_us(void) __attribute__((weak));
+#define PRIORITIZE_NOW() (prioritize_timed ? vita_host_time_us() : 0ULL)
+static int prioritize_timed;
 #endif
 
 static void prioritize_sounds(
@@ -4077,6 +4084,9 @@ static void prioritize_sounds(
 				prioritize_counts[3]++;
 		}
 #endif
+#ifdef HALO_LINUX
+		unsigned long long part_from = PRIORITIZE_NOW();
+#endif
 		if (sound->start_time <= sound_manager_globals.render_time)
 		{
 			if (sound->playing_channel_index != NONE ||
@@ -4091,8 +4101,24 @@ static void prioritize_sounds(
 			{
 				short channel_index;
 
+#ifdef HALO_LINUX
+				if (prioritize_timed && sound->playing_channel_index == NONE)
+				{
+					unsigned long long now = vita_host_time_us();
+					prioritize_us[0] += now - part_from;
+					part_from = now;
+				}
+#endif
 				SET_FLAG(sound->flags, _sound_cached_bit, TRUE);
 				channel_index = sound_find_channel(sound_index);
+#ifdef HALO_LINUX
+				if (prioritize_timed && sound->playing_channel_index == NONE)
+				{
+					unsigned long long now = vita_host_time_us();
+					prioritize_us[1] += now - part_from;
+					part_from = now;
+				}
+#endif
 #ifdef HALO_LINUX
 				if (sound->playing_channel_index == NONE)
 				{
@@ -4136,6 +4162,8 @@ static void prioritize_sounds(
 							sound_stop(channel->sound_index);
 #ifdef HALO_LINUX
 							dsound_fade_next_stop(0, NULL);
+							if (prioritize_timed)
+								prioritize_us[2] += vita_host_time_us() - part_from;
 #endif
 						}
 
@@ -4157,6 +4185,10 @@ static void prioritize_sounds(
 				else
 				{
 					sound_stop(sound_index);
+#ifdef HALO_LINUX
+					if (prioritize_timed)
+						prioritize_us[3] += vita_host_time_us() - part_from;
+#endif
 				}
 			}
 			else if (sound->playing_channel_index == NONE &&
@@ -4450,7 +4482,7 @@ static void sound_split_report(void)
 {
 	static const char *const names[8] =
 		{ "begin_scene", "classes+listener", "looping", "refresh", "prioritize", "channels", "end_scene", "cache_idle" };
-	char line[512];
+	char line[768];
 	int n = 0, i;
 
 	if (sound_split_enabled <= 0 || ++sound_split_calls % 300)
@@ -4465,6 +4497,22 @@ static void sound_split_report(void)
 		prioritize_counts[2] / 300.0, prioritize_counts[3] / 300.0, prioritize_counts[4] / 300.0, prioritize_counts[5] / 300.0);
 	for (i = 0; i < 6; i++)
 		prioritize_counts[i] = 0;
+	n += snprintf(line + n, sizeof(line) - n, " | prioritize parts (ms/call): cache requests %.2f channel searches %.2f stops of taken channels %.2f other stops %.2f",
+		prioritize_us[0] / 1000.0 / 300.0, prioritize_us[1] / 1000.0 / 300.0, prioritize_us[2] / 1000.0 / 300.0, prioritize_us[3] / 1000.0 / 300.0);
+	for (i = 0; i < 4; i++)
+		prioritize_us[i] = 0;
+	{
+		/* (lruv_cache.c: the sound cache's searches for a new sound's block) */
+		extern unsigned long long lruv_sound_search_stats[4];
+		unsigned long long searches = lruv_sound_search_stats[0];
+
+		n += snprintf(line + n, sizeof(line) - n, " | cache searches %.2f a call, %.0f stretches and %.0f hole steps each, %.3f ms each",
+			searches / 300.0, searches ? (double)lruv_sound_search_stats[1] / searches : 0.0,
+			searches ? (double)lruv_sound_search_stats[2] / searches : 0.0,
+			searches ? (double)lruv_sound_search_stats[3] / searches / 1000.0 : 0.0);
+		for (i = 0; i < 4; i++)
+			lruv_sound_search_stats[i] = 0;
+	}
 	platform_log("sound-split (ms/call):%s", line);
 }
 #define SOUND_SPLIT(step) sound_split_mark(step)
@@ -4514,6 +4562,7 @@ void sound_render(
 		const char *setting = getenv("HALO_RENDER_PROFILE");
 
 		sound_split_enabled = setting && atoi(setting) != 0;
+		prioritize_timed = sound_split_enabled > 0 && vita_host_time_us != NULL;
 	}
 	SOUND_SPLIT(-1);
 #endif
