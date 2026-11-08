@@ -10014,6 +10014,9 @@ void unit_cause_player_melee_damage_lunge(
 	real_point3d ray_origin;
 	short best_object_type;
 	real best_object_fraction;
+	/* port: where the strike landed (Halo 3's gravity hammer explodes there:
+	port_melee_area_damage, h3_weapons.c) */
+	real_point3d best_point;
 	long outer_index;
 	long outer_count;
 	struct weapon_definition *h2_weapon_definition = NULL;
@@ -10042,6 +10045,7 @@ void unit_cause_player_melee_damage_lunge(
 		object_get_marker_by_name(unit_index, "head", &marker, 1);
 		ray_origin = marker.matrix.position;
 	}
+	best_point = ray_origin;
 
 	match_assert(
 		"c:\\halo\\SOURCE\\units\\units.c",
@@ -10111,6 +10115,7 @@ void unit_cause_player_melee_damage_lunge(
 						if (best_object_index==NONE)
 						{
 							hit_material_type = collision.material_type;
+							best_point = collision.point;
 							if (TEST_FLAG(
 								collision.flags,
 								_collision_result_breakable_surface_bit))
@@ -10146,6 +10151,7 @@ void unit_cause_player_melee_damage_lunge(
 							best_object_type = hit_object->object.type;
 							hit_material_type = collision.material_type;
 							best_object_fraction = collision.t;
+							best_point = collision.point;
 						}
 					}
 						break;
@@ -10334,6 +10340,37 @@ void unit_cause_player_melee_damage_lunge(
 
 		if (hit_material_type!=NONE)
 		{
+			/* port: (Halo 3's gravity hammer, port/linux/game/h3_weapons.c) a
+			strike that lands - on an object or a surface - explodes where it
+			landed: the weapon's port_melee_area_damage (its impact effect's
+			damage part, gravity_hammer_explosion) done over its area from the
+			strike's point, the striker its owner */
+			if (h2_weapon_definition && h2_weapon_definition->weapon.port_melee_area_damage>0 &&
+				h2_weapon_definition->weapon.port_melee_area_damage!=NONE &&
+				tag_get_group_tag(h2_weapon_definition->weapon.port_melee_area_damage)==DAMAGE_EFFECT_DEFINITION_TAG)
+			{
+				struct damage_data area_damage;
+
+				damage_data_new(&area_damage, h2_weapon_definition->weapon.port_melee_area_damage);
+				SET_FLAG(area_damage.flags, _damage_area_of_effect_bit, TRUE);
+				area_damage.location = unit->object.location;
+				area_damage.owner_object_index = unit_index;
+				area_damage.owner_team_index = unit->object.owner_team_index;
+				area_damage.owner_player_index = unit->unit.player_index;
+				area_damage.origin = best_point;
+				area_damage.epicenter = best_point;
+				area_damage.direction = unit->unit.aiming_vector;
+				area_damage.material_type = hit_material_type;
+				area_of_effect_cause_damage(&area_damage, NONE);
+				if (getenv("HALO_LOG_MELEE"))
+				{
+					void platform_log(char const *format, ...);
+
+					platform_log("melee: unit %08lx tick %ld strike explosion %s at %.2f %.2f %.2f", (unsigned long)unit_index,
+						(long)game_time_get(), tag_get_name(h2_weapon_definition->weapon.port_melee_area_damage), best_point.x, best_point.y,
+						best_point.z);
+				}
+			}
 			unit_melee_sound(
 				unit_index,
 				hit_material_type,
