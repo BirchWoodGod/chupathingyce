@@ -220,6 +220,18 @@ H2_ALIGN void h2_cache_io_read_noted(
 	__atomic_add_fetch(&io.read_us, microseconds, __ATOMIC_RELAXED);
 }
 
+/* (a map's or a .dat's file, read at offsets) its reads straight from the
+card: newlib's stdio on the Vita buffers 1 KB at a time (BUFSIZ, no block
+size from the card's stat), so a 36 KB read was 36 reads of the card -
+the make of 01b read its 138 MB at 1.7 MB/s on the dev Vita, 21 ms a read,
+and 05a's load took 334 s on the owner's. Unbuffered, a read is one */
+H2_ALIGN void h2_file_unbuffered(
+	FILE *file)
+{
+	if (file)
+		setvbuf(file, NULL, _IONBF, 0);
+}
+
 H2_ALIGN static boolean file_read_at(
 	FILE *file,
 	unsigned long offset,
@@ -323,6 +335,7 @@ H2_ALIGN static FILE *resource_file(
 		if (h2_cache_file_is_halo2(path))
 		{
 			cache->files[selector] = fopen(path, "rb");
+			h2_file_unbuffered(cache->files[selector]);
 			if (cache->files[selector] && fseek(cache->files[selector], 0, SEEK_END) == 0)
 				cache->file_sizes[selector] = (unsigned long)ftell(cache->files[selector]);
 		}
@@ -513,6 +526,7 @@ H2_ALIGN static FILE *textures_dat_open(char const *directory)
 	errno = 0;
 	file = fopen(path, "rb");
 	code = errno;
+	h2_file_unbuffered(file);
 	if (file ? !said_open : !said_failed)
 	{
 		host[0] = 0;
@@ -1182,6 +1196,7 @@ H2_ALIGN static struct h2_cache *mcc_open(char const *maps_directory, char const
 	snprintf(path, sizeof(path), "%s%s.map", maps_directory, name);
 	snprintf(cache->path, sizeof(cache->path), "%s", path);
 	cache->files[0] = fopen(path, "rb");
+	h2_file_unbuffered(cache->files[0]);
 	cache->file_tried[0] = TRUE;
 	if (!cache->files[0] || fseek(cache->files[0], 0, SEEK_END) != 0)
 	{
@@ -1220,6 +1235,7 @@ H2_ALIGN static struct h2_cache *cache_open_fresh(
 	snprintf(path, sizeof(path), "%s%s.map", maps_directory, name);
 	snprintf(cache->path, sizeof(cache->path), "%s", path);
 	cache->files[0] = fopen(path, "rb");
+	h2_file_unbuffered(cache->files[0]);
 	cache->file_tried[0] = TRUE;
 	if (!cache->files[0] || fseek(cache->files[0], 0, SEEK_END) != 0)
 	{
@@ -1457,6 +1473,7 @@ H2_ALIGN struct h2_cache *h2_cache_open_view(
 	view->segment_budget = budget;
 	snprintf(view->path, sizeof(view->path), "%s", base->path);
 	view->files[0] = fopen(base->path, "rb");
+	h2_file_unbuffered(view->files[0]);
 	view->file_tried[0] = TRUE;
 	view->compressed = malloc(H2_MCC_CHUNK_SIZE * 2);
 	if (!view->files[0] || !view->compressed)

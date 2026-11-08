@@ -2344,6 +2344,11 @@ void h2_sounds_map_loaded(
 
 		snprintf(path, sizeof(path), "%s%s", h2_resource_directory(directory, dat_names[dat]), dat_names[dat]);
 		file = fopen(path, "rb");
+		{
+			void h2_file_unbuffered(FILE *file);
+
+			h2_file_unbuffered(file);
+		}
 		if (file)
 		{
 			fseek(file, 0, SEEK_END);
@@ -2421,6 +2426,11 @@ void h2_sounds_map_loaded(
 
 		snprintf(map_path, sizeof(map_path), "%s%s.map", directory, map_name);
 		map = fopen(map_path, "rb");
+		{
+			void h2_file_unbuffered(FILE *file);
+
+			h2_file_unbuffered(map);
+		}
 		if (map)
 		{
 			unsigned char header[0x800];

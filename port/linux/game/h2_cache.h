@@ -337,6 +337,11 @@ void h2_cache_io_counts(
 	unsigned long *inflate_us);
 /* a read of textures.dat made outside h2_cache (h2_texture_source.c's own
 file): counted with the rest */
+/* (a map's or a .dat's file, read at offsets) its reads unbuffered: one
+read of the card each (h2_cache.c) */
+void h2_file_unbuffered(
+	FILE *file);
+
 void h2_cache_io_read_noted(
 	unsigned long bytes,
 	unsigned long microseconds);
