@@ -110,6 +110,15 @@ enum
 };
 
 #ifdef HALO_LINUX
+enum
+{
+	BUILD_SPRITE_MESH_MODELS = 64,
+	BUILD_SPRITE_MESH_INDICES = 8192,
+	/* (a particle's model made on the stack, then copied whole) */
+	BUILD_SPRITE_MESH_LOCAL_VERTICES = 256,
+	BUILD_SPRITE_MESH_LOCAL_INDICES = 1536,
+};
+
 /* (port) a particle model batch's room (build_sprites_mesh_begin): each
 particle's model as its vertices once and its triangles as indices into
 them, a dynamic triangle buffer beside each group's vertices - no longer
@@ -125,6 +134,15 @@ static struct
 	short *triangles[MAXIMUM_BUILD_SPRITE_GROUPS];
 	long vertex_count[MAXIMUM_BUILD_SPRITE_GROUPS];
 	long triangle_count[MAXIMUM_BUILD_SPRITE_GROUPS];
+	/* (the batch's mesh, made once at its begin: each model's lowest and
+	highest vertex and its indices less its lowest - a particle's then a
+	copy with its first vertex added; models past the tables' room, or a
+	mesh past them, are scanned a particle as before) */
+	void const *mesh;
+	short model_count;
+	unsigned short model_low[BUILD_SPRITE_MESH_MODELS], model_high[BUILD_SPRITE_MESH_MODELS];
+	short model_first[BUILD_SPRITE_MESH_MODELS];
+	unsigned short rebased[BUILD_SPRITE_MESH_INDICES];
 } build_sprite_mesh_room;
 
 /* (the particles' profile, render_particles.c) the models refused for want
@@ -642,6 +660,10 @@ void build_sprites_mesh_begin(
 	long most_vertices = 1, most_triangles = 1;
 	short model;
 
+	long rebased_count = 0;
+
+	build_sprite_mesh_room.mesh = mesh;
+	build_sprite_mesh_room.model_count = 0;
 	for (model = 0; model < (short)header->model_count; model++)
 	{
 		long first = models[2*model], count = models[2*model + 1]/3*3, k;
@@ -662,6 +684,23 @@ void build_sprites_mesh_begin(
 			most_vertices = high - low + 1;
 		if (count/3 > most_triangles)
 			most_triangles = count/3;
+		/* (its row in the tables, while they have room) */
+		if (model == build_sprite_mesh_room.model_count && model < BUILD_SPRITE_MESH_MODELS &&
+			rebased_count + count <= BUILD_SPRITE_MESH_INDICES && count > 0)
+		{
+			build_sprite_mesh_room.model_low[model] = low;
+			build_sprite_mesh_room.model_high[model] = high;
+			build_sprite_mesh_room.model_first[model] = (short)rebased_count;
+			for (k = 0; k < count; k++)
+			{
+				unsigned short index = indices[first + k];
+
+				build_sprite_mesh_room.rebased[rebased_count + k] =
+					(unsigned short)((index >= header->vertex_count ? 0 : index) - low);
+			}
+			rebased_count += count;
+			build_sprite_mesh_room.model_count = (short)(model + 1);
+		}
 	}
 	build_sprites_begin(data, particle_count, bitmap_group_index, shader, flags);
 	SET_FLAG(data->flags, _build_sprites_mesh_bit, TRUE);
@@ -787,7 +826,18 @@ void build_sprite_mesh(
 	model batch's: its vertices and triangles after the batch's) */
 	if (triangle_count <= 0)
 		return;
-	if (TEST_FLAG(data->flags, _build_sprites_mesh_bit))
+	if (TEST_FLAG(data->flags, _build_sprites_mesh_bit) && mesh == build_sprite_mesh_room.mesh &&
+		model < build_sprite_mesh_room.model_count)
+	{
+		if (build_sprite_mesh_room.vertex_count[group_index] + (build_sprite_mesh_room.model_high[model] -
+				build_sprite_mesh_room.model_low[model] + 1) > build_sprite_mesh_room.maximum_vertices ||
+			build_sprite_mesh_room.triangle_count[group_index] + triangle_count > build_sprite_mesh_room.maximum_triangles)
+		{
+			build_sprite_mesh_refused_count++;
+			return;
+		}
+	}
+	else if (TEST_FLAG(data->flags, _build_sprites_mesh_bit))
 	{
 		unsigned short low = 0xFFFF, high = 0;
 		long k;
@@ -865,6 +915,90 @@ void build_sprite_mesh(
 	u1 = sprite->bounds.x1;
 	v0 = sprite->bounds.y0;
 	v1 = sprite->bounds.y1;
+
+	if (TEST_FLAG(data->flags, _build_sprites_mesh_bit) && mesh == build_sprite_mesh_room.mesh &&
+		model < build_sprite_mesh_room.model_count && !mesh_check_on() &&
+		build_sprite_mesh_room.model_high[model] - build_sprite_mesh_room.model_low[model] + 1 <= BUILD_SPRITE_MESH_LOCAL_VERTICES &&
+		3*(long)triangle_count <= BUILD_SPRITE_MESH_LOCAL_INDICES)
+	{
+		/* (the same with the batch's tables: the model's vertices made on the
+		stack by the same expressions, its indices its rebased ones plus the
+		batch's first vertex, each copied whole into the batch's buffers -
+		one stream of writes, not a scattered store each) */
+		long base = build_sprite_mesh_room.vertex_count[group_index];
+		unsigned short low = build_sprite_mesh_room.model_low[model], high = build_sprite_mesh_room.model_high[model];
+		unsigned short const *rebased = &build_sprite_mesh_room.rebased[build_sprite_mesh_room.model_first[model]];
+		struct build_sprite_vertex local_vertices[BUILD_SPRITE_MESH_LOCAL_VERTICES];
+		unsigned short local_indices[BUILD_SPRITE_MESH_LOCAL_INDICES];
+		struct build_sprite_vertex *out = local_vertices;
+		long k, index_count = 3*(long)triangle_count;
+		unsigned short which;
+
+		for (which = low; ; which++, out++)
+		{
+			real const *v = &vertices[5*which];
+			real x = v[0]*scale, y = v[1]*scale, z = v[2]*scale;
+
+			out->point.x = origin.x + axes[0].i*x + axes[1].i*y + axes[2].i*z;
+			out->point.y = origin.y + axes[0].j*x + axes[1].j*y + axes[2].j*z;
+			out->point.z = origin.z + axes[0].k*x + axes[1].k*y + axes[2].k*z;
+			out->texture_coordinates.x = u0 + (u1 - u0)*v[3];
+			out->texture_coordinates.y = v0 + (v1 - v0)*v[4];
+			out->color = pixel;
+			if (which == high)
+				break;
+		}
+		for (k = 0; k < index_count; k++)
+			local_indices[k] = (unsigned short)(rebased[k] + base);
+		{
+			static int fast_check = -1;
+
+			if (fast_check < 0)
+				fast_check = getenv("HALO_SPRITE_MESH_FAST_CHECK") && atoi(getenv("HALO_SPRITE_MESH_FAST_CHECK"));
+			if (fast_check)
+			{
+				/* (HALO_SPRITE_MESH_FAST_CHECK=1: each vertex and index as the
+				scanning path makes them, compared bit for bit) */
+				for (k = 0; k < index_count; k++)
+				{
+					unsigned short index = indices[first + k];
+
+					if (index >= header->vertex_count)
+						index = 0;
+					mesh_check_count(local_indices[k] != (unsigned short)(short)(base + (index - low)));
+				}
+				for (which = low; ; which++)
+				{
+					real const *v = &vertices[5*which];
+					real x = v[0]*scale, y = v[1]*scale, z = v[2]*scale;
+					struct build_sprite_vertex before;
+
+					memset(&before, 0, sizeof(before));
+					before.point.x = origin.x + axes[0].i*x + axes[1].i*y + axes[2].i*z;
+					before.point.y = origin.y + axes[0].j*x + axes[1].j*y + axes[2].j*z;
+					before.point.z = origin.z + axes[0].k*x + axes[1].k*y + axes[2].k*z;
+					before.texture_coordinates.x = u0 + (u1 - u0)*v[3];
+					before.texture_coordinates.y = v0 + (v1 - v0)*v[4];
+					before.color = pixel;
+					mesh_check_count(memcmp(&before, &local_vertices[which - low], sizeof(before)) != 0);
+					if (which == high)
+						break;
+				}
+			}
+		}
+		csmemcpy(&((struct build_sprite_vertex *)group->vertices)[base], local_vertices,
+			sizeof(local_vertices[0])*(size_t)(high - low + 1));
+		csmemcpy(build_sprite_mesh_room.triangles[group_index] + 3*build_sprite_mesh_room.triangle_count[group_index],
+			local_indices, sizeof(local_indices[0])*(size_t)index_count);
+		build_sprite_mesh_room.vertex_count[group_index] += high - low + 1;
+		build_sprite_mesh_room.triangle_count[group_index] += triangle_count;
+		data->centroid.x += origin.x;
+		data->centroid.y += origin.y;
+		data->centroid.z += origin.z;
+		group->sprite_count++;
+		data->sprite_count++;
+		return;
+	}
 
 	if (TEST_FLAG(data->flags, _build_sprites_mesh_bit))
 	{
