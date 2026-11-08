@@ -1,0 +1,68 @@
+/*
+HALO_EDITOR_KEYS.H
+
+The keyboard and mouse buttons Ark Editor reads (port/linux/src/xinput_sdl.c
+halo_linux_editor_keys; the editor: the private tools repository's editor
+module, over port/linux/game/ark_editor_hook.h): held at the last poll, a
+bit each, apart from the controller's layout and Forge's own keys. None on
+the Vita or Android (0).
+*/
+
+#ifndef HALO_EDITOR_KEYS_H
+#define HALO_EDITOR_KEYS_H
+
+enum
+{
+	HALO_EDITOR_KEY_W = 0,
+	HALO_EDITOR_KEY_A,
+	HALO_EDITOR_KEY_S,
+	HALO_EDITOR_KEY_D,
+	HALO_EDITOR_KEY_Q,
+	HALO_EDITOR_KEY_E,
+	HALO_EDITOR_KEY_SPACE,
+	HALO_EDITOR_KEY_C,
+	HALO_EDITOR_KEY_SHIFT,
+	HALO_EDITOR_KEY_CTRL,
+	HALO_EDITOR_KEY_ALT,
+	HALO_EDITOR_KEY_DELETE,
+	HALO_EDITOR_KEY_R,
+	HALO_EDITOR_KEY_G,
+	HALO_EDITOR_KEY_T,
+	HALO_EDITOR_KEY_F1,
+	HALO_EDITOR_KEY_F2,
+	HALO_EDITOR_KEY_F5,
+	HALO_EDITOR_KEY_ESCAPE,
+	HALO_EDITOR_KEY_RETURN,
+	HALO_EDITOR_KEY_TAB,
+	HALO_EDITOR_KEY_Z,
+	HALO_EDITOR_KEY_Y,
+	HALO_EDITOR_KEY_HOME,
+	HALO_EDITOR_KEY_PAGE_UP,
+	HALO_EDITOR_KEY_PAGE_DOWN,
+	HALO_EDITOR_KEY_LEFT,
+	HALO_EDITOR_KEY_RIGHT,
+	HALO_EDITOR_KEY_UP,
+	HALO_EDITOR_KEY_DOWN,
+	HALO_EDITOR_KEY_LBRACKET,
+	HALO_EDITOR_KEY_RBRACKET,
+	HALO_EDITOR_KEY_F,
+	HALO_EDITOR_KEY_H,
+	HALO_EDITOR_KEY_P,
+	HALO_EDITOR_KEY_L,
+	HALO_EDITOR_KEY_X,
+	HALO_EDITOR_KEY_V,
+	/* the mouse's right and middle buttons held */
+	HALO_EDITOR_MOUSE_RIGHT,
+	HALO_EDITOR_MOUSE_MIDDLE,
+	/* the digits 1 to 9: bit HALO_EDITOR_KEY_1 + digit - 1 */
+	HALO_EDITOR_KEY_1,
+	HALO_EDITOR_KEY_9 = HALO_EDITOR_KEY_1 + 8,
+	NUMBER_OF_HALO_EDITOR_KEYS
+};
+
+#define HALO_EDITOR_KEY_BIT(key) (1ULL << (key))
+
+/* the keys held at the last poll (none while the console has the keyboard) */
+unsigned long long halo_linux_editor_keys(void);
+
+#endif

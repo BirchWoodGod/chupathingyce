@@ -281,6 +281,7 @@ Each logs what it did ("forge: ...").
 #include "../src/lang.h"
 #include "map_checks.h"
 #include "../src/forge_store.h"
+#include "ark_editor_hook.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -451,6 +452,7 @@ objects (forge.h's order) */
 static char const *const forge_mode_marker_names[NUMBER_OF_FORGE_MODE_MARKERS] =
 {
 	N_("AI Spawn Zone"), N_("Boss"), N_("Base"), N_("Core"), N_("Drop Point"), N_("Firefight Objective"), N_("Bonus Round"),
+	N_("Boundary"),
 };
 /* the OBJECTIVES browser's game modes' items, in its order (Firefight round
 3, the owner Nov 5: "Firefight didn't really have bosses, it had bonus
@@ -1135,6 +1137,7 @@ static boolean forge_modes_running(void);
 static boolean forge_modes_asked(void);
 static void forge_modes_update(void);
 static void forge_modes_draw(short local_player_index);
+static void forge_mode_boundary_extents(struct forge_spawn const *spawn, real *along, real *across, real *up);
 static void forge_modes_map_loaded(char const *scenario_name, boolean forge_game);
 static boolean forge_modes_command(char const *rest);
 static void forge_net_update(void);
@@ -2402,6 +2405,17 @@ static void forge_pad_get(
 	if (pad->keys & FORGE_KEY_DELETE)
 		pad->down[_forge_button_delete] = TRUE;
 	pad->toggle = forge_combo_held || (pad->keys & FORGE_KEY_TAB) != 0;
+	/* (Ark Editor, ark_editor_hook.h: the editor owns the buttons, the keys
+	and the pointer; the sticks, Shift and the mouse's look stay the flying
+	camera's) */
+	if (ark_editor_active())
+	{
+		csmemset(pad->down, 0, sizeof(pad->down));
+		csmemset(pad->sticks, 0, sizeof(pad->sticks));
+		pad->keys &= FORGE_KEY_SHIFT;
+		pad->wheel = 0.f;
+		pad->toggle = FALSE;
+	}
 	/* (forge press, forge stick) */
 	if (forge_globals.test_buttons_frames > 0)
 	{
@@ -6262,6 +6276,9 @@ void forge_update(
 	if (forge_globals.test_sticks_frames > 0)
 		forge_globals.test_sticks_frames--;
 	forge_session_update();
+	/* (Ark Editor: its own update, after the session's, before the
+	monitor's buttons - which it owns while active) */
+	ark_editor_update();
 	/* (the layout's teleporters the engine's flags, before the tick) */
 	forge_netgame_update();
 	/* (FIREFIGHT's game: forge_modes.inc) */
@@ -6745,6 +6762,12 @@ void forge_draw(
 
 	/* (a FIREFIGHT game's HUD: forge_modes.inc) */
 	forge_modes_draw(local_player_index);
+	/* (Ark Editor: its own window in place of the monitor's HUD) */
+	if (ark_editor_active())
+	{
+		ark_editor_draw(local_player_index);
+		return;
+	}
 	/* (the Spartan's in a network Forge game: the other monitors' names
 	alone, over their balls) */
 	if ((!forge_globals.active && !(forge_globals.game_active && !forge_globals.playing &&
@@ -7607,7 +7630,7 @@ boolean forge_command(
 	if (!strcmp(word, "objective"))
 	{
 		static char const *const kinds[NUMBER_OF_FORGE_MODE_MARKERS] = { "zone", "boss", "base", "core", "drop", "ffobjective",
-			"bonus" };
+			"bonus", "boundary" };
 		short kind;
 
 		if (!forge_globals.active)
@@ -7825,6 +7848,9 @@ boolean forge_command(
 		return TRUE;
 	}
 
+	/* ("editor ...": Ark Editor's own commands, ark_editor_hook.h) */
+	if (!strcmp(word, "editor"))
+		return ark_editor_command(rest);
 	platform_log("forge: unknown command %s", word);
 	return FALSE;
 }
@@ -7839,6 +7865,7 @@ boolean forge_command(
 #include "forge_precision.inc"
 #include "forge_touch.inc"
 #include "forge_mode_markers.inc"
+#include "forge_editor.inc"
 /* (the host clock: vita_host.c) */
 unsigned long long vita_host_time_us(void);
 #include "forge_modes.inc"

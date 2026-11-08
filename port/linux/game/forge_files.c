@@ -598,6 +598,15 @@ static int forge_file_mode_record_check(
 			mode->seconds >= FORGE_FILE_BONUS_MINIMUM_SECONDS && mode->seconds <= FORGE_FILE_BONUS_MAXIMUM_SECONDS &&
 			mode->points >= 25 && mode->points <= 500 && !mode->rounds && !mode->waves && !mode->toughness &&
 			!mode->start_minute && !mode->index && !(mode->flags & (FORGE_MODE_FLAG_HOME | FORGE_MODE_FLAG_RETURNS));
+	case _forge_record_boundary:
+		/* (version 9) a wall or a kill zone, no side, its half extents (along
+		and across 1 to 500 world units, its half height 1/4 to 63 3/4),
+		nothing else */
+		return record->variant < NUMBER_OF_FORGE_FILE_BOUNDARY_KINDS && !record->count && !record->respawn_seconds &&
+			record->team == FORGE_MODE_TEAM_NONE && !record->game_types && mode->points >= 1 &&
+			mode->points <= FORGE_FILE_BOUNDARY_MAXIMUM_HALF_UNITS && mode->seconds >= 1 &&
+			mode->seconds <= FORGE_FILE_BOUNDARY_MAXIMUM_HALF_UNITS && mode->radius >= 1 && !mode->rounds && !mode->waves &&
+			!mode->toughness && !mode->start_minute && !mode->index && !mode->flags;
 	}
 	return 0;
 }
@@ -651,8 +660,9 @@ static int forge_file_record_check(
 	alone; none before version 8; every other record's mode fields zero) */
 	if (forge_file_kind_is_mode_marker(record->kind))
 	{
-		if (version < 8 || !forge_file_mode_record_check(record) || !forge_file_record_floats_check(record) ||
-			record->angles[1] != 0.f || record->angles[2] != 0.f)
+		/* (a version 9 boundary: none before version 9) */
+		if (version < 8 || (record->kind == _forge_record_boundary && version < 9) || !forge_file_mode_record_check(record) ||
+			!forge_file_record_floats_check(record) || record->angles[1] != 0.f || record->angles[2] != 0.f)
 		{
 			return 0;
 		}
@@ -785,14 +795,16 @@ int forge_file_layout_version(
 	if (layout->version)
 		return layout->version;
 	if (layout->flags & FORGE_FILE_FLAG_MODE_SETTINGS)
-		return 8;
+		version = 8;
 	/* (the highest any record needs) */
 	for (index = 0; index < layout->record_count && index < FORGE_FILE_MAXIMUM_RECORDS; index++)
 	{
 		struct forge_file_record const *record = &layout->records[index];
 		int needs = FORGE_FILE_FIRST_VERSION;
 
-		if (forge_file_kind_is_mode_marker(record->kind))
+		if (record->kind == _forge_record_boundary)
+			needs = 9;
+		else if (forge_file_kind_is_mode_marker(record->kind))
 			needs = 8;
 		else if (record->flags & FORGE_RECORD_PHYSICS_MASK)
 			needs = 7;
@@ -828,6 +840,7 @@ int forge_file_layout_check(
 	unsigned int sender_channels = 0;
 	unsigned int receiver_channels = 0;
 	int mode_markers = 0;
+	int boundaries = 0;
 	int bases = 0;
 	int drop_points = 0;
 	int cores[2] = { 0, 0 };
@@ -905,10 +918,12 @@ int forge_file_layout_check(
 			mode_markers++;
 			bases += record->kind == _forge_record_base;
 			drop_points += record->kind == _forge_record_drop_point;
+			boundaries += record->kind == _forge_record_boundary;
 			if (record->kind == _forge_record_core)
 				cores[record->team == FORGE_MODE_TEAM_BLUE]++;
 			if (mode_markers > FORGE_FILE_MAXIMUM_MODE_MARKERS || bases > FORGE_FILE_MAXIMUM_BASES ||
-				drop_points > FORGE_FILE_MAXIMUM_DROP_POINTS || cores[0] > 1 || cores[1] > 1)
+				drop_points > FORGE_FILE_MAXIMUM_DROP_POINTS || boundaries > FORGE_FILE_MAXIMUM_BOUNDARIES || cores[0] > 1 ||
+				cores[1] > 1)
 			{
 				return _forge_file_too_many;
 			}
@@ -956,7 +971,7 @@ int forge_file_layout_check(
 	without it is not one this writer made) */
 	if ((version == 3 && !respawning) || (version == 4 && !player_spawns) || (version == 5 && !teleporters) ||
 		(version == 6 && !game_objects) || (version == 7 && !physics) ||
-		(version == 8 && !mode_markers && !(layout->flags & FORGE_FILE_FLAG_MODE_SETTINGS)))
+		(version == 8 && !mode_markers && !(layout->flags & FORGE_FILE_FLAG_MODE_SETTINGS)) || (version == 9 && !boundaries))
 	{
 		return _forge_file_bad_version;
 	}

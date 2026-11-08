@@ -16,6 +16,7 @@ for the monitor).
 
 #include "cseries.h"
 #include "real_math.h"
+#include "forge_files.h"
 
 /* ---------- constants */
 
@@ -114,6 +115,9 @@ enum
 	_forge_mode_marker_ff_objective,
 	/* (Firefight round 3) the bonus round's place and settings */
 	_forge_mode_marker_bonus_round,
+	/* (the mode layouts, forge_files.h version 9) a BOUNDARY box: a wall or
+	a kill zone that blocks off an area */
+	_forge_mode_marker_boundary,
 	FORGE_MODE_MARKER_KINDS_END,
 	FIRST_FORGE_MODE_MARKER = _forge_mode_marker_ai_zone,
 	NUMBER_OF_FORGE_MODE_MARKERS = FORGE_MODE_MARKER_KINDS_END - FIRST_FORGE_MODE_MARKER
@@ -690,5 +694,159 @@ enum
 short forge_spawn_location(
 	long player_index,
 	struct player_starting_location *location);
+
+/* ---------- the layout editor's API (forge_editor.inc: the shared core of
+the mode layouts - Ark Editor on the PC (the private tools repository's
+editor module, through ark_editor_hook.h) and Forge on the Vita drive the
+same layout through these: the markers of the layout (player spawns, the
+game modes' markers, boundaries), added, moved, turned, deleted, their
+properties stepped as Forge's property window steps them, saved and read as
+map variants (forge_files.h), and a game of a mode started on them) */
+
+/* a marker of the layout as the editor sees it */
+struct forge_editor_marker
+{
+	long id;
+	/* _forge_spawn_* or _forge_mode_marker_* */
+	short kind;
+	real_point3d position;
+	/* degrees, the engine's yaw */
+	real yaw;
+	signed char team;
+	unsigned char variant;
+	unsigned char count;
+	unsigned short respawn_seconds;
+	unsigned short game_types;
+	/* (a teleporter's, a game type object's) its channel or index */
+	short channel;
+	struct forge_file_mode_fields mode;
+	/* its name as Forge shows it (translated) */
+	char name[FORGE_NAME_SIZE];
+};
+
+/* whether a Forge session is up with a layout to edit (the monitor's
+map loaded, not a network game's client) */
+boolean forge_editor_active(
+	void);
+
+/* the layout's markers: how many, each by index, or by id */
+short forge_editor_marker_count(
+	void);
+boolean forge_editor_marker_get(
+	short index,
+	struct forge_editor_marker *marker);
+boolean forge_editor_marker_of_id(
+	long id,
+	struct forge_editor_marker *marker);
+
+/* a marker of the kind added at position (put on the ground under it when
+ground), facing yaw degrees, with its kind's defaults; its id, or NONE when
+there is no room (the layout's budget, its kind's most) */
+long forge_editor_marker_add(
+	short kind,
+	real_point3d const *position,
+	real yaw,
+	boolean ground);
+boolean forge_editor_marker_move(
+	long id,
+	real_point3d const *position,
+	boolean ground);
+boolean forge_editor_marker_turn(
+	long id,
+	real yaw);
+boolean forge_editor_marker_delete(
+	long id);
+
+/* a marker's settings made the given ones (its team, variant, count,
+respawn, game types, channel and mode fields; not its place or facing),
+as undo puts a layout back; FALSE for no such marker */
+boolean forge_editor_marker_set(
+	long id,
+	struct forge_editor_marker const *marker);
+
+/* a marker's properties as Forge's property window shows them (its rows),
+and one row stepped (step +1 or -1) as that window does */
+boolean forge_editor_marker_properties(
+	long id,
+	struct forge_properties *properties);
+boolean forge_editor_marker_property_step(
+	long id,
+	short property,
+	short step);
+
+/* a kind's name (translated) */
+char const *forge_editor_kind_name(
+	short kind);
+
+/* the ground under a point (within 4 world units below it): the point
+brought to it, FALSE when there is none */
+boolean forge_editor_ground(
+	real_point3d *position);
+
+/* the structure along a ray from origin (direction's length is the reach):
+where it is hit */
+boolean forge_editor_structure_hit(
+	real_point3d const *origin,
+	real_vector3d const *direction,
+	real_point3d *hit);
+
+/* the marker nearest along a ray (within a marker's pick radius): its id,
+NONE if none; how far along the ray it is in distance */
+long forge_editor_pick(
+	real_point3d const *origin,
+	real_vector3d const *direction,
+	real *distance);
+
+/* the editing camera (the monitor's flying camera) */
+boolean forge_editor_camera_get(
+	real_point3d *position,
+	real_vector3d *forward);
+void forge_editor_camera_set(
+	real_point3d const *position,
+	real_vector3d const *forward);
+
+/* the layout saved now as a map variant titled title (the session's own
+file replaced when the title is its, else a new file); its file name in
+saved; FALSE with why */
+boolean forge_editor_save(
+	char const *title,
+	char const *author,
+	char *saved,
+	int saved_size,
+	char *why,
+	int why_size);
+
+/* a map variant of this map read (checked whole first) and its markers put
+in place of the layout's; FALSE with why (the layout as it was) */
+boolean forge_editor_load(
+	char const *file_name,
+	char *why,
+	int why_size);
+
+/* the session's own map variant's file and title ("" for none) */
+char const *forge_editor_variant_file(
+	void);
+char const *forge_editor_variant_title(
+	void);
+
+/* the map's short name (bloodgulch) and its lobby index */
+char const *forge_editor_map_short(
+	void);
+
+/* "play from here": a FIREFIGHT game of this map started on the map
+variant file (saved first by the caller), as the Forge lobby's START
+FIREFIGHT starts one; FALSE with why */
+boolean forge_editor_play_firefight(
+	char const *file_name,
+	char *why,
+	int why_size);
+
+/* the layout's checks (the editor's and Forge's live checks, the same
+list): each as a line of text, how many (at most capacity); 0 when the
+layout is sound */
+#define FORGE_EDITOR_CHECK_SIZE 96
+short forge_editor_checks(
+	char (*lines)[FORGE_EDITOR_CHECK_SIZE],
+	short capacity);
 
 #endif

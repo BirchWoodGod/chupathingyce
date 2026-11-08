@@ -47,7 +47,7 @@ why).
 /* (the OBJECTIVES category's game modes' items' names: forge.c's forge_mode_marker_names) */
 static char const *const forge_mode_marker_log_names[NUMBER_OF_FORGE_MODE_MARKERS] =
 {
-	"AI spawn zone", "boss", "base", "core", "drop point", "Firefight objective", "bonus round",
+	"AI spawn zone", "boss", "base", "core", "drop point", "Firefight objective", "bonus round", "boundary",
 };
 
 /* an AI spawn zone's squads (forge_files.h _forge_mode_squad_*' order) */
@@ -169,15 +169,32 @@ static short forge_mode_marker_most(
 	case _forge_mode_marker_base: return FORGE_FILE_MAXIMUM_BASES;
 	case _forge_mode_marker_core: return 2;
 	case _forge_mode_marker_drop_point: return FORGE_FILE_MAXIMUM_DROP_POINTS;
+	case _forge_mode_marker_boundary: return FORGE_FILE_MAXIMUM_BOUNDARIES;
 	}
 	return FORGE_MAXIMUM_MODE_MARKERS;
 }
 
-/* a marker's radius on the ground (world units; 0: none drawn) */
+/* a marker's radius on the ground (world units; 0: none drawn; a
+boundary's none: its box) */
 static real forge_mode_marker_radius(
 	struct forge_spawn const *spawn)
 {
+	if (spawn->kind == _forge_mode_marker_boundary)
+		return 0.f;
 	return (real)spawn->mode.radius / (real)FORGE_FILE_MODE_RADIUS_UNITS;
+}
+
+/* (the mode layouts) a boundary's half extents, world units: along its
+facing, across it, up */
+static void forge_mode_boundary_extents(
+	struct forge_spawn const *spawn,
+	real *along,
+	real *across,
+	real *up)
+{
+	*along = (real)spawn->mode.points / (real)FORGE_FILE_MODE_RADIUS_UNITS;
+	*across = (real)spawn->mode.seconds / (real)FORGE_FILE_MODE_RADIUS_UNITS;
+	*up = (real)spawn->mode.radius / (real)FORGE_FILE_MODE_RADIUS_UNITS;
 }
 
 /* a kind's defaults (the design's) */
@@ -230,6 +247,13 @@ static void forge_mode_marker_defaults(
 		spawn->mode.seconds = FORGE_MODE_BONUS_SECONDS;
 		spawn->mode.points = FORGE_MODE_BONUS_POINTS;
 		break;
+	case _forge_mode_marker_boundary:
+		/* (a wall 8 by 8 by 4 world units) */
+		spawn->variant = FORGE_FILE_BOUNDARY_WALL;
+		spawn->mode.points = 4 * FORGE_FILE_MODE_RADIUS_UNITS;
+		spawn->mode.seconds = 4 * FORGE_FILE_MODE_RADIUS_UNITS;
+		spawn->mode.radius = 2 * FORGE_FILE_MODE_RADIUS_UNITS;
+		break;
 	}
 }
 
@@ -273,6 +297,9 @@ static void forge_mode_marker_name(
 		break;
 	case _forge_mode_marker_bonus_round:
 		snprintf(name, (size_t)size, "%s: %s", kind, T(forge_mode_squad_names[spawn->variant % NUMBER_OF_FORGE_MODE_SQUADS]));
+		break;
+	case _forge_mode_marker_boundary:
+		snprintf(name, (size_t)size, "%s: %s", kind, spawn->variant == FORGE_FILE_BOUNDARY_KILL ? T("Kill zone") : T("Wall"));
 		break;
 	default:
 		snprintf(name, (size_t)size, "%s", kind);
@@ -339,6 +366,14 @@ static void forge_mode_marker_color(
 	real *green,
 	real *blue)
 {
+	/* (a boundary: a wall amber, a kill zone red) */
+	if (spawn->kind == _forge_mode_marker_boundary)
+	{
+		*red = 1.f;
+		*green = spawn->variant == FORGE_FILE_BOUNDARY_KILL ? 0.2f : 0.65f;
+		*blue = spawn->variant == FORGE_FILE_BOUNDARY_KILL ? 0.15f : 0.1f;
+		return;
+	}
 	if (spawn->team == 0)
 	{
 		*red = 1.f;
@@ -545,6 +580,17 @@ static void forge_mode_marker_properties_get(
 		snprintf(row[rows++], size, "%s: %s", T("DELIVERY"), (spawn->mode.flags & FORGE_MODE_FLAG_DROPSHIP) ? T("DROPSHIP") :
 			T("ON THE GROUND"));
 		break;
+	case _forge_mode_marker_boundary:
+	{
+		real along, across, up;
+
+		forge_mode_boundary_extents(spawn, &along, &across, &up);
+		snprintf(row[rows++], size, "%s: %s", T("KIND"), spawn->variant == FORGE_FILE_BOUNDARY_KILL ? T("KILL ZONE") : T("WALL"));
+		snprintf(row[rows++], size, "%s: %.1f %s", T("LENGTH"), along * 2.f, T("WU"));
+		snprintf(row[rows++], size, "%s: %.1f %s", T("WIDTH"), across * 2.f, T("WU"));
+		snprintf(row[rows++], size, "%s: %.1f %s", T("HEIGHT"), up * 2.f, T("WU"));
+		break;
+	}
 	}
 	properties->marker_rows = rows;
 }
@@ -791,6 +837,18 @@ static void forge_mode_marker_property_apply(
 			break;
 		case 5: spawn->mode.points = (unsigned short)forge_mode_step_within(spawn->mode.points, 25, 500, FORGE_MODE_POINTS_STEP, step); break;
 		case 6: spawn->mode.flags ^= FORGE_MODE_FLAG_DROPSHIP; break;
+		default: return;
+		}
+		break;
+	case _forge_mode_marker_boundary:
+		/* (its extents step a world unit, 1/2 to 500 along and across, 1/2
+		to 63 up: quarter units in the fields) */
+		switch (property)
+		{
+		case 0: spawn->variant = (unsigned char)forge_mode_step_within(spawn->variant, 0, NUMBER_OF_FORGE_FILE_BOUNDARY_KINDS - 1, 1, step); break;
+		case 1: spawn->mode.points = (unsigned short)PIN((int)spawn->mode.points + step * FORGE_FILE_MODE_RADIUS_UNITS, 2, FORGE_FILE_BOUNDARY_MAXIMUM_HALF_UNITS); break;
+		case 2: spawn->mode.seconds = (unsigned short)PIN((int)spawn->mode.seconds + step * FORGE_FILE_MODE_RADIUS_UNITS, 2, FORGE_FILE_BOUNDARY_MAXIMUM_HALF_UNITS); break;
+		case 3: spawn->mode.radius = (unsigned char)PIN((int)spawn->mode.radius + step * FORGE_FILE_MODE_RADIUS_UNITS, 2, 252); break;
 		default: return;
 		}
 		break;
