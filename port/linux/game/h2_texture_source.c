@@ -598,7 +598,8 @@ enum
 	HEAD_GUESS = 64            /* (else the head's read takes this many chunks' sizes) */
 };
 
-static boolean entry_read(struct dat_entry const *e, unsigned long from, unsigned long size, unsigned char *out)
+static boolean entry_read_as(struct dat_entry const *e, unsigned long from, unsigned long size, unsigned char *out,
+	boolean through_scratch)
 {
 	/* (not under the source's lock - its file's reads under a lock of
 	their own: a long inflate held the lock against the reads parked for
@@ -647,12 +648,13 @@ static boolean entry_read(struct dat_entry const *e, unsigned long from, unsigne
 	}
 	if (last >= chunks)
 		last = chunks - 1;
-	scratch = malloc(H2_TEXTURE_SOURCE_CHUNK_BYTES);
-	if (!scratch)
-	{
-		free(head);
-		return FALSE;
-	}
+	/* (a chunk the read takes from its start - every one but a read's
+	first, when the read begins inside it - is inflated straight into out,
+	only as far as the read wants: the 256 KB scratch only for a first chunk
+	read from inside. The C heap has a few MB free in a Quality game on the
+	Vita, and a refused scratch failed the read - a Halo 2 texture's detail
+	not drawn) */
+	scratch = NULL;
 	at = e->reference + 4 + 4 * chunks;
 	for (c = 0; c < first; c++)
 	{
@@ -697,53 +699,116 @@ static boolean entry_read(struct dat_entry const *e, unsigned long from, unsigne
 			break;
 		}
 		at += csize_abs;
-		if (csize < 0)
-		{
-			got = csize_abs < H2_TEXTURE_SOURCE_CHUNK_BYTES ? csize_abs : H2_TEXTURE_SOURCE_CHUNK_BYTES;
-			memcpy(scratch, compressed, got);
-		}
-		else
-		{
-			z_stream stream;
-			int status;
-
-			memset(&stream, 0, sizeof(stream));
-			if (inflateInit(&stream) != Z_OK)
-			{
-				ok = FALSE;
-				break;
-			}
-			stream.next_in = compressed;
-			stream.avail_in = (uInt)csize_abs;
-			stream.next_out = scratch;
-			stream.avail_out = H2_TEXTURE_SOURCE_CHUNK_BYTES;
-			status = inflate(&stream, Z_FINISH);
-			got = stream.total_out;
-			inflateEnd(&stream);
-			if (status != Z_STREAM_END && status != Z_BUF_ERROR)
-			{
-				ok = FALSE;
-				break;
-			}
-		}
-		h2_texture_source.chunks_inflated++;
-		/* the part of this chunk the read wants */
+		/* the part of this chunk the read wants: from take_from on */
 		take_from = from + done > chunk_start ? from + done - chunk_start : 0;
-		if (take_from >= got)
-			break;
-		take = got - take_from < size - done ? got - take_from : size - done;
-		memcpy(out + done, scratch + take_from, take);
-		done += take;
+		{
+			/* (straight into out: the chunk's first size - done bytes at most) */
+			boolean direct = take_from == 0 && !through_scratch;
+			unsigned char *into;
+			unsigned long room = H2_TEXTURE_SOURCE_CHUNK_BYTES;
+
+			if (direct)
+			{
+				into = out + done;
+				if (size - done < room)
+					room = size - done;
+			}
+			else
+			{
+				if (!scratch && (scratch = malloc(H2_TEXTURE_SOURCE_CHUNK_BYTES)) == NULL)
+				{
+					ok = FALSE;
+					break;
+				}
+				into = scratch;
+			}
+			if (csize < 0)
+			{
+				got = csize_abs < room ? csize_abs : room;
+				memcpy(into, compressed, got);
+			}
+			else
+			{
+				z_stream stream;
+				int status;
+
+				memset(&stream, 0, sizeof(stream));
+				if (inflateInit(&stream) != Z_OK)
+				{
+					ok = FALSE;
+					break;
+				}
+				stream.next_in = compressed;
+				stream.avail_in = (uInt)csize_abs;
+				stream.next_out = into;
+				stream.avail_out = (uInt)room;
+				status = inflate(&stream, Z_FINISH);
+				got = stream.total_out;
+				inflateEnd(&stream);
+				/* (Z_BUF_ERROR: out full - the read had what it wanted - or
+				the chunk short, as before) */
+				if (status != Z_STREAM_END && status != Z_BUF_ERROR)
+				{
+					ok = FALSE;
+					break;
+				}
+			}
+			h2_texture_source.chunks_inflated++;
+			if (direct)
+			{
+				if (!got)
+					break;
+				done += got;
+			}
+			else
+			{
+				if (take_from >= got)
+					break;
+				take = got - take_from < size - done ? got - take_from : size - done;
+				memcpy(out + done, scratch + take_from, take);
+				done += take;
+			}
+		}
 		if (done >= size)
 			break;
 	}
 	if (compressed)
 		free(compressed);
-	free(scratch);
+	if (scratch)
+		free(scratch);
 	free(head);
 	/* (past the entry's end - the read's sector rounding: zero) */
 	if (ok && done < size)
 		memset(out + done, 0, size - done);
+	return ok;
+}
+
+/* (debug) HALO_H2_DAT_VERIFY=1: each read made again through the scratch,
+as before the reads went straight into out, and compared ("h2 textures:
+read check" every 256 reads) */
+static unsigned long dat_verify_reads, dat_verify_mismatches;
+
+static boolean entry_read(struct dat_entry const *e, unsigned long from, unsigned long size, unsigned char *out)
+{
+	static int verify = -1;
+	boolean ok = entry_read_as(e, from, size, out, FALSE);
+
+	if (verify < 0)
+		verify = getenv("HALO_H2_DAT_VERIFY") && atoi(getenv("HALO_H2_DAT_VERIFY")) > 0;
+	if (verify && ok)
+	{
+		unsigned char *again = malloc(size);
+
+		if (again)
+		{
+			if (!entry_read_as(e, from, size, again, TRUE) || memcmp(again, out, size))
+				__atomic_add_fetch(&dat_verify_mismatches, 1, __ATOMIC_RELAXED);
+			free(again);
+			if ((__atomic_add_fetch(&dat_verify_reads, 1, __ATOMIC_RELAXED) & 255) == 0)
+				platform_log("h2 textures: read check: %lu reads made again through the scratch, %lu not alike",
+					dat_verify_reads, dat_verify_mismatches);
+		}
+	}
 	return ok;
 }
 
