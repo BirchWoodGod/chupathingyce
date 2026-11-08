@@ -1839,6 +1839,18 @@ H3_ALIGN static long bitmap_composite(struct build *build, unsigned long postpro
 			base[1], base[2], base[3], (int)overlay);
 	if (blend == NONE || count < 1)
 		return NONE;
+	/* (one real material - the others Halo 3's default grey -: no composite,
+	the material drawn as a plain environment shader. Valhalla's distant
+	hills, its distant cliff map alone at 10 and two grey defaults, came out
+	of the composite one flat grey slab) */
+	{
+		long real = 0;
+
+		for (i = 0; i < 4; i++)
+			real += base[i] != NONE && bitmap_is_real(build, base[i]);
+		if (real <= 1 && base[0] != NONE && bitmap_is_real(build, base[0]))
+			return NONE;
+	}
 	b = realloc(build->bitmaps, (build->bitmap_count + 1) * sizeof(*b));
 	if (!b)
 		return NONE;
@@ -2082,7 +2094,9 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 		detail_tag = NONE;
 	}
 	if (strstr(name, "invis") || strstr(name, "nodraw") || strstr(name, "portal") || strstr(name, "seamsealer") ||
-		strstr(name, "sky_override") || strstr(name, "collision_only"))
+		strstr(name, "sky_override") || strstr(name, "collision_only") ||
+		/* (tests: HALO_H3_HIDE="a b ..." - render methods left undrawn, by name) */
+		(getenv("HALO_H3_HIDE") && strstr(getenv("HALO_H3_HIDE"), name)))
 	{
 		base_tag = NONE;
 	}
@@ -2136,7 +2150,7 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 		s->bitmap = bitmap_generated(build, "h3\\bitmaps\\flat colour", 2);
 		s->rendered = s->bitmap != NONE;
 	}
-	else if (!strcmp(name, "skydome") && t.group_tag == 'rmsh')
+	else if (!strncmp(name, "skydome", 7) && t.group_tag == 'rmsh' && base_tag == NONE)
 	{
 		/* (Halo 3's sky dome: a constant albedo its atmosphere lights; here a
 		gradient made for it, horizon to zenith) */
@@ -3028,6 +3042,81 @@ struct tag_ids
 };
 
 /* the structure BSP laid out in r (h2_level.c's bsp_write, from Halo 3's) */
+/* the pathfinding surfaces (a byte each collision surface: bit 6 walkable -
+the bots' searches and lanes, bots_nav.c / bots_routes.c), h2_level.c's
+rule: a surface facing up (within about 46 degrees) that is not invisible,
+and a step's riser (steep, at most 0.35 units from bottom to top) */
+H3_ALIGN static void pathfinding_write(struct region *r, unsigned long root, unsigned long field)
+{
+	long surface_count = (long)read32(region_at(r, field + 12 * 5));
+	long plane_count = (long)read32(region_at(r, field + 12 * 1));
+	long edge_count = (long)read32(region_at(r, field + 12 * 6)), vertex_count = (long)read32(region_at(r, field + 12 * 7));
+	unsigned long surfaces = surface_count ? read32(region_at(r, field + 12 * 5 + 4)) - r->link : 0;
+	unsigned long planes = plane_count ? read32(region_at(r, field + 12 * 1 + 4)) - r->link : 0;
+	unsigned long edges = edge_count ? read32(region_at(r, field + 12 * 6 + 4)) - r->link : 0;
+	unsigned long vertices = vertex_count ? read32(region_at(r, field + 12 * 7 + 4)) - r->link : 0;
+	unsigned long flags = region_block(r, root + 0x1E4, surface_count, 1);
+	long i, walkable = 0, risers = 0;
+
+	if (r->b.failed)
+		return;
+	for (i = 0; i < surface_count; i++)
+	{
+		unsigned char const *surface = region_at(r, surfaces + 12 * i);
+		unsigned long designator = read32(surface);
+		long plane = (long)(designator & 0x7FFFFFFFUL);
+		float up;
+
+		if (plane >= plane_count || (surface[8] & 2))
+			continue;
+		up = readf(region_at(r, planes + 16 * plane + 8));
+		if (designator & 0x80000000UL)
+			up = -up;
+		if (up <= 0.7f && up > -0.2f && edge_count > 0)
+		{
+			unsigned long first = read32(surface + 4), edge = first;
+			float low = 1e30f, high = -1e30f;
+			int corners = 0;
+
+			do
+			{
+				unsigned char const *e;
+				int right;
+				unsigned long vertex;
+
+				if (edge >= (unsigned long)edge_count)
+				{
+					corners = 0;
+					break;
+				}
+				e = region_at(r, edges + 24 * edge);
+				right = read32(e + 20) == (unsigned long)i;
+				vertex = read32(e + 4 * right);
+				if (vertex >= (unsigned long)vertex_count)
+				{
+					corners = 0;
+					break;
+				}
+				{
+					float z = readf(region_at(r, vertices + 16 * vertex + 8));
+
+					low = z < low ? z : low;
+					high = z > high ? z : high;
+				}
+				edge = read32(e + 8 + 4 * right);
+			} while (edge != first && ++corners < 16);
+			if (corners >= 2 && high - low <= 0.35f)
+				up = 1.0f, risers++;
+		}
+		if (up > 0.7f)
+		{
+			region_at(r, flags)[i] = 1 << 6;
+			walkable++;
+		}
+	}
+	platform_log("h3 level: pathfinding: %ld of %ld surfaces walkable (%ld steps' risers)", walkable, surface_count, risers);
+}
+
 H3_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct tag_ids const *ids)
 {
 	struct h3_cache *cache = build->cache;
@@ -3119,6 +3208,7 @@ H3_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	field = region_block(r, root + 0xB0, 1, 0x60);
 	if (r->b.failed || !collision_convert(r, field, &build->collision, NONE, collision_material_count, 1.0f))
 		return build_fail(build, "its collision BSP is damaged"), FALSE;
+	pathfinding_write(r, root, field);
 	{
 		long node_count = build->collision.counts[0];
 
@@ -4316,6 +4406,9 @@ H3_ALIGN static void bitmap_composite_write(struct build *build, long index)
 			if (detail != NONE && build->bitmaps[detail].written)
 				means[i][k] *= build->bitmaps[detail].mean[k] * detail_multiplier;
 		}
+		if (getenv("HALO_H3_DEBUG"))
+			platform_log("h3 level: terrain %s: material %ld source %ld scale %.2f kept %d mean %.2f %.2f %.2f", b->path, i, source,
+				b->source_scales[i], source != NONE && build->bitmaps[source].kept ? 1 : 0, means[i][0], means[i][1], means[i][2]);
 	}
 	for (i = 0; i < (long)(w * h); i++)
 	{
@@ -5429,9 +5522,12 @@ H3_ALIGN static boolean level_read(struct build *build)
 				short index = shader_index(build, h3_cache_reference(cache, elements + 0x24 * i));
 				struct shader *sh = index != NONE ? &build->shaders[index] : NULL;
 
-				/* (the sky's clouds and sun are blended, sky_add: their alpha kept) */
+				/* (the sky's clouds and sun are blended, sky_add: their alpha kept;
+				and every other blended sky material's - Guardian's canopy and fog
+				plane, Valhalla's matte: drawn without it they were flat grey
+				shapes) */
 				if (sh && sh->bitmap != NONE && (strstr(tag_short_name(h3_cache_tag_name(cache, sh->h3_tag)), "cloud") ||
-					strstr(tag_short_name(h3_cache_tag_name(cache, sh->h3_tag)), "sundisk")))
+					strstr(tag_short_name(h3_cache_tag_name(cache, sh->h3_tag)), "sundisk") || sh->group == 'schi'))
 				{
 					build->bitmaps[sh->bitmap].needs_alpha = TRUE;
 				}
@@ -7707,6 +7803,274 @@ H3_ALIGN static void objects_write(struct build *build, struct region *tags, uns
 
 /* ---------- public code */
 
+/* ---------- private code: the multiplayer level's netgame items
+
+Halo 3's multiplayer scenario places its players' spawns as scenery (the
+objects\multi\spawning\respawn_point markers - every game type - and each
+game type's initial spawn points), its weapons (0x114, 0xA8 each), its
+equipment, grenades and powerups (0xFC, 0x8C each) and its vehicles (0xE4,
+0xA8 each) as placements: palette at 0, flags at 4 (never placed: 1, 8),
+position at 8, yaw pitch roll at 0x14. Here they become this engine's: the
+spawns its player starting locations (the game types this engine has: a
+game type of Halo 3's it lacks - VIP, Territories, Assault, Infection - left
+out), the items netgame equipment of an item collection each, the vehicles
+vehicle placements - every item and vehicle the kit's STAND-IN for Halo 3's
+(h3_stand_ins: each logged; M-B2/B3/B4/B5 replace them with Halo 3's own) */
+
+static struct
+{
+	char const *h3;         /* in the palette object's path */
+	unsigned long group;    /* the kit's tag's */
+	char const *ce;
+} const h3_stand_ins[] =
+{
+	{ "\\assault_rifle\\", 'weap', "weapons\\assault rifle\\assault rifle" },
+	{ "\\smg\\", 'weap', "weapons\\assault rifle\\assault rifle" },
+	{ "\\spike_rifle\\", 'weap', "weapons\\assault rifle\\assault rifle" },
+	{ "\\battle_rifle\\", 'weap', "weapons\\pistol\\pistol" },
+	{ "\\magnum\\", 'weap', "weapons\\pistol\\pistol" },
+	{ "\\covenant_carbine\\", 'weap', "weapons\\pistol\\pistol" },
+	{ "\\plasma_pistol\\", 'weap', "weapons\\plasma pistol\\plasma pistol" },
+	{ "\\plasma_rifle\\", 'weap', "weapons\\plasma rifle\\plasma rifle" },
+	{ "\\needler\\", 'weap', "weapons\\needler\\needler" },
+	{ "\\shotgun\\", 'weap', "weapons\\shotgun\\shotgun" },
+	{ "\\excavator\\", 'weap', "weapons\\shotgun\\shotgun" },
+	{ "\\sniper_rifle\\", 'weap', "weapons\\sniper rifle\\sniper rifle" },
+	{ "\\beam_rifle\\", 'weap', "weapons\\sniper rifle\\sniper rifle" },
+	{ "\\rocket_launcher\\", 'weap', "weapons\\rocket launcher\\rocket launcher" },
+	{ "\\spartan_laser\\", 'weap', "weapons\\rocket launcher\\rocket launcher" },
+	{ "\\brute_shot\\", 'weap', "weapons\\rocket launcher\\rocket launcher" },
+	{ "\\flak_cannon\\", 'weap', "weapons\\rocket launcher\\rocket launcher" },
+	{ "\\frag_grenade\\", 'eqip', "weapons\\frag grenade\\frag grenade" },
+	{ "\\plasma_grenade\\", 'eqip', "weapons\\plasma grenade\\plasma grenade" },
+	{ "\\powerup_blue\\", 'eqip', "powerups\\active camouflage" },
+	{ "\\powerup_red\\", 'eqip', "powerups\\over shield" },
+	{ "\\warthog\\", 'vehi', "vehicles\\warthog\\warthog" },
+	{ "\\ghost\\", 'vehi', "vehicles\\ghost\\ghost_mp" },
+	{ "\\mongoose\\", 'vehi', "vehicles\\ghost\\ghost_mp" },
+};
+
+enum
+{
+	H3_STAND_IN_COUNT = sizeof(h3_stand_ins) / sizeof(h3_stand_ins[0]),
+	NETGAME_MAXIMUM_STARTS = 128,
+	NETGAME_MAXIMUM_ITEMS = 256,
+};
+
+struct netgame_placement
+{
+	float position[3];
+	float yaw;
+	short stand_in;         /* h3_stand_ins' (a start: its game type) */
+};
+
+struct netgame
+{
+	boolean multiplayer;
+	long start_count, item_count, vehicle_count, left_out;
+	struct netgame_placement starts[NETGAME_MAXIMUM_STARTS];
+	struct netgame_placement items[NETGAME_MAXIMUM_ITEMS];
+	struct netgame_placement vehicles[NETGAME_MAXIMUM_ITEMS];
+	long kit[H3_STAND_IN_COUNT];     /* the kit's tag index of each stand-in (NONE: not in the kit) */
+	long itmc[H3_STAND_IN_COUNT];    /* each item stand-in's collection (NONE: unused), from 0 */
+	long vehicle_slot[H3_STAND_IN_COUNT];
+	long itmc_count, vehicle_kinds;
+};
+
+H3_ALIGN static long h3_stand_in(char const *path)
+{
+	long i;
+
+	for (i = 0; path && i < H3_STAND_IN_COUNT; i++)
+	{
+		if (strstr(path, h3_stand_ins[i].h3))
+			return i;
+	}
+	return NONE;
+}
+
+/* this engine's game type of a spawn marker (NONE: not one, or a game type
+it lacks): every game (12), CTF 1, Slayer 2, Oddball 3, King 4 */
+H3_ALIGN static short h3_spawn_game_type(char const *path)
+{
+	if (!path || !strstr(path, "\\multi\\"))
+		return NONE;
+	if (strstr(path, "\\spawning\\respawn_point"))
+		return 12;
+	if (strstr(path, "slayer_initial_spawn_point"))
+		return 2;
+	if (strstr(path, "ctf_initial_spawn_point"))
+		return 1;
+	if (strstr(path, "oddball_initial_spawn_point"))
+		return 3;
+	if (strstr(path, "koth_initial_spawn_point"))
+		return 4;
+	return NONE;
+}
+
+H3_ALIGN static void netgame_gather(struct build *build, unsigned char *kit, struct netgame *ng)
+{
+	static struct { unsigned long placements, palette, size; int kind; } const blocks[] = {
+		{ H3_SCNR_SCENERY, H3_SCNR_SCENERY_PALETTE, 0xB4, 0 },
+		{ H3_SCNR_WEAPONS, H3_SCNR_WEAPON_PALETTE, 0xA8, 1 },
+		{ H3_SCNR_EQUIPMENT, H3_SCNR_EQUIPMENT_PALETTE, 0x8C, 1 },
+		{ H3_SCNR_VEHICLES, H3_SCNR_VEHICLE_PALETTE, 0xA8, 2 },
+	};
+	struct h3_cache *cache = build->cache;
+	long left_out[H3_STAND_IN_COUNT + 1];
+	unsigned b;
+	long i;
+
+	memset(ng, 0, sizeof(*ng));
+	memset(left_out, 0, sizeof(left_out));
+	for (i = 0; i < H3_STAND_IN_COUNT; i++)
+	{
+		ng->kit[i] = scene_pack_find(kit, h3_stand_ins[i].group, h3_stand_ins[i].ce);
+		ng->itmc[i] = ng->vehicle_slot[i] = NONE;
+	}
+	if (getenv("HALO_H3_NO_NETGAME"))
+		return;
+	for (b = 0; b < sizeof(blocks) / sizeof(blocks[0]); b++)
+	{
+		long count, palette_count;
+		unsigned long placements, palette;
+
+		if (!h3_cache_block(cache, build->scenario + blocks[b].placements, blocks[b].size, &count, &placements) ||
+			!h3_cache_block(cache, build->scenario + blocks[b].palette, 0x10, &palette_count, &palette))
+		{
+			continue;
+		}
+		for (i = 0; i < count; i++)
+		{
+			unsigned char e[0x20];
+			short index;
+			char const *path;
+			struct netgame_placement p;
+
+			if (!h3_cache_read(cache, placements + blocks[b].size * i, sizeof(e), e))
+				continue;
+			index = read16(e);
+			if (index < 0 || index >= palette_count || (read32(e + 4) & 0x9))
+				continue;
+			path = h3_cache_tag_name(cache, h3_cache_reference(cache, palette + 0x10 * index));
+			memcpy(p.position, e + 8, 12);
+			p.yaw = readf(e + 0x14);
+			if (blocks[b].kind == 0)
+			{
+				p.stand_in = h3_spawn_game_type(path);
+				if (p.stand_in != NONE && ng->start_count < NETGAME_MAXIMUM_STARTS)
+					ng->starts[ng->start_count++] = p;
+				continue;
+			}
+			p.stand_in = (short)h3_stand_in(path);
+			if (p.stand_in == NONE || ng->kit[p.stand_in] == NONE ||
+				(blocks[b].kind == 2) != (h3_stand_ins[p.stand_in].group == 'vehi'))
+			{
+				ng->left_out++;
+				platform_log("h3 level: netgame: %s at %.1f %.1f %.1f left out (%s)", path ? path : "?", p.position[0],
+					p.position[1], p.position[2], p.stand_in == NONE ? "no stand-in" : "its stand-in not in the kit");
+				continue;
+			}
+			if (blocks[b].kind == 2)
+			{
+				if (ng->vehicle_count >= NETGAME_MAXIMUM_ITEMS)
+					continue;
+				if (ng->vehicle_slot[p.stand_in] == NONE)
+					ng->vehicle_slot[p.stand_in] = ng->vehicle_kinds++;
+				ng->vehicles[ng->vehicle_count++] = p;
+			}
+			else
+			{
+				if (ng->item_count >= NETGAME_MAXIMUM_ITEMS)
+					continue;
+				if (ng->itmc[p.stand_in] == NONE)
+					ng->itmc[p.stand_in] = ng->itmc_count++;
+				ng->items[ng->item_count++] = p;
+			}
+			left_out[p.stand_in]++;
+			platform_log("h3 level: netgame: STAND-IN %s -> %s at %.1f %.1f %.1f", path ? path : "?",
+				h3_stand_ins[p.stand_in].ce, p.position[0], p.position[1], p.position[2]);
+		}
+	}
+	ng->multiplayer = ng->start_count > 0;
+	platform_log("h3 level: netgame: %ld spawns, %ld items (%ld collections), %ld vehicles (%ld kinds), %ld placements left out",
+		ng->start_count, ng->item_count, ng->itmc_count, ng->vehicle_count, ng->vehicle_kinds, ng->left_out);
+}
+
+/* the scenario's multiplayer parts written (scenario_root: this engine's
+scenario; instances the tag table; itmc_first the item collections' first
+tag): the starting locations, netgame equipment, vehicle palette and
+placements, the item collections' tags, the scenario multiplayer */
+H3_ALIGN static void netgame_write(struct region *tags, struct netgame const *ng, unsigned long scenario_root,
+	unsigned long instances, long itmc_first)
+{
+	unsigned long starts, equipment, palette, vehicles;
+	long i;
+
+	if (!ng->multiplayer)
+		return;
+	write16(region_at(tags, scenario_root + 0x3C), 1);
+	starts = region_block(tags, scenario_root + 0x354, ng->start_count, 52);
+	for (i = 0; i < ng->start_count && !tags->b.failed; i++)
+	{
+		unsigned char *o = region_at(tags, starts + 52 * i);
+
+		memcpy(o, ng->starts[i].position, 12);
+		writef(o + 12, ng->starts[i].yaw);
+		write16(o + 0x14, ng->starts[i].stand_in);
+	}
+	equipment = region_block(tags, scenario_root + 0x384, ng->item_count, 144);
+	for (i = 0; i < ng->item_count && !tags->b.failed; i++)
+	{
+		unsigned char *o = region_at(tags, equipment + 144 * i);
+
+		write16(o + 4, 12);   /* every game */
+		write16(o + 0xC, -1);
+		write32(o + 0x10, 0xFFFFFFFFUL);
+		memcpy(o + 0x40, ng->items[i].position, 12);
+		writef(o + 0x4C, ng->items[i].yaw);
+		region_reference(tags, equipment + 144 * i + 0x50, 'itmc', tag_id(itmc_first + ng->itmc[ng->items[i].stand_in]));
+	}
+	palette = region_block(tags, scenario_root + 0x24C, ng->vehicle_kinds, 48);
+	for (i = 0; i < H3_STAND_IN_COUNT && !tags->b.failed; i++)
+	{
+		if (ng->vehicle_slot[i] != NONE)
+			region_reference(tags, palette + 48 * ng->vehicle_slot[i], 'vehi',
+				read32(region_at(tags, instances + XBOX_TAG_INSTANCE_SIZE * ng->kit[i] + 12)));
+	}
+	vehicles = region_block(tags, scenario_root + 0x240, ng->vehicle_count, 120);
+	for (i = 0; i < ng->vehicle_count && !tags->b.failed; i++)
+	{
+		unsigned char *o = region_at(tags, vehicles + 120 * i);
+
+		write16(o, (short)ng->vehicle_slot[ng->vehicles[i].stand_in]);
+		write16(o + 2, -1);
+		write16(o + 6, -1);
+		memcpy(o + 8, ng->vehicles[i].position, 12);
+		writef(o + 0x14, ng->vehicles[i].yaw);
+		o[0x24] = 0xFF;
+		writef(o + 0x48, 1.0f);
+		/* (its multiplayer spawn flags: every game type, placed by default) */
+		write16(o + 0x5A, 0x3F3F);
+	}
+	/* the item collections: one item each, the stand-in */
+	for (i = 0; i < H3_STAND_IN_COUNT && !tags->b.failed; i++)
+	{
+		unsigned long root, permutations;
+
+		if (ng->itmc[i] == NONE)
+			continue;
+		root = region_alloc(tags, 92);
+		write32(region_at(tags, instances + XBOX_TAG_INSTANCE_SIZE * (itmc_first + ng->itmc[i]) + 20), tags->link + root);
+		permutations = region_block(tags, root, 1, 84);
+		if (tags->b.failed)
+			break;
+		writef(region_at(tags, permutations + 0x20), 1.0f);
+		region_reference(tags, permutations + 0x24, h3_stand_ins[i].group,
+			read32(region_at(tags, instances + XBOX_TAG_INSTANCE_SIZE * ng->kit[i] + 12)));
+	}
+}
+
 /* the level maps_directory/name.map made: its tags into the tag cache at
 tags_base (room bytes, linked where they lie), the virtual file's ranges
 (the direct state's: nothing reads them until it is made), the header's
@@ -7728,6 +8092,8 @@ H3_ALIGN static boolean level_make(
 	struct stream *stream = NULL;
 	struct region tags = { { 0 }, 0 };
 	struct region bsp = { { 0 }, 0 };
+	struct netgame *ng = NULL;
+	long itmc_first = NONE;
 	unsigned long kit_data_offset, bsp_file_offset;
 	long h3_first, scenario_index, sbsp_index, lightmap_index, shader_first, bitmap_first, tag_count;
 	long collision_first, collision_count = 0;
@@ -7784,6 +8150,14 @@ H3_ALIGN static boolean level_make(
 		goto done;
 	scene_pack_instances(kit, &kit_count);
 	result->kit_tag_count = kit_count;
+	/* (a multiplayer level's spawns, items and vehicles) */
+	ng = malloc(sizeof(*ng));
+	if (!ng)
+	{
+		build_fail(build, "out of memory");
+		goto done;
+	}
+	netgame_gather(build, kit, ng);
 
 	/* the virtual file: its header, then as they are made the kit's pixels
 	and samples (h2kit.pack's data, read from it when asked), the bitmaps'
@@ -7910,6 +8284,9 @@ H3_ALIGN static boolean level_make(
 		layout.gear_object = tag_count++;
 		layout.gear_graph = tag_count++;
 	}
+	/* (the netgame items' collections) */
+	itmc_first = tag_count;
+	tag_count += ng->itmc_count;
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -7974,6 +8351,14 @@ H3_ALIGN static boolean level_make(
 				group = 'mach', snprintf(text, sizeof(text), "h3\\machines\\%s", build->gear.name);
 			else if (i == layout.gear_graph)
 				group = 'antr', snprintf(text, sizeof(text), "h3\\machines\\%s", build->gear.name);
+			else if (i >= itmc_first && i < itmc_first + ng->itmc_count)
+			{
+				long n;
+
+				for (n = 0; n < H3_STAND_IN_COUNT && ng->itmc[n] != i - itmc_first; n++)
+					;
+				group = 'itmc', snprintf(text, sizeof(text), "h3\\items\\%s", n < H3_STAND_IN_COUNT ? h3_stand_ins[n].ce : "item");
+			}
 			else
 				group = slot_group(i - layout.object_first), snprintf(text, sizeof(text), "h3\\instances\\object %ld",
 					i - layout.object_first);
@@ -8065,6 +8450,9 @@ H3_ALIGN static boolean level_make(
 				o[0x50] = 2;
 			}
 		}
+
+		/* the multiplayer level's spawns, items and vehicles */
+		netgame_write(&tags, ng, scenario_root, instances, itmc_first);
 
 		/* the sky: its model, in the scenario's skies */
 		if (sky_index != NONE)
@@ -8394,7 +8782,7 @@ H3_ALIGN static boolean level_make(
 	write32(header + 0x14, tags.b.size);
 	strncpy((char *)header + 0x20, name, 31);
 	strncpy((char *)header + 0x40, "01.10.12.2276", 31);
-	write16(header + 0x60, 0);
+	write16(header + 0x60, ng->multiplayer ? 1 : 0);
 	write32(header + 0x64, 0xFFFFFFFFUL);
 	write32(header + 0x700, 'h3lv');
 	write32(header + 0x704, H3_LEVEL_MAKE_VERSION);
@@ -8409,6 +8797,7 @@ done:
 	else if (kit_file)
 		fclose(kit_file);
 	free(kit);
+	free(ng);
 	free(stream);
 	bytes_free(&tags.b);
 	bytes_free(&bsp.b);
@@ -8577,6 +8966,86 @@ H3_ALIGN static int direct_range_compare(void const *a, void const *b)
 	return x->offset < y->offset ? -1 : x->offset > y->offset ? 1 : 0;
 }
 
+/* the make on a thread of its own while the caller - the game thread -
+keeps the loading screen drawn (h2_level.c's direct_make_run: made on the
+game thread the screen stood still for the whole make, 3.6-6.5 s on PC);
+HALO_H3_DIRECT_THREAD=0, or no thread to be had: on the caller */
+enum
+{
+	DIRECT_MAKE_STACK_BYTES = 8 * 1024 * 1024
+};
+
+struct direct_make_job
+{
+	char const *maps_directory, *name;
+	unsigned char *tags;
+	unsigned long room;
+	unsigned char *header;
+	struct h3_level_build_result *result;
+	boolean ok;
+	int done;
+};
+
+void game_loading_screen_frame(float progress);
+void Sleep(unsigned long milliseconds);
+
+H3_ALIGN static void *direct_make_thread(void *argument)
+{
+	struct direct_make_job *job = argument;
+
+	job->ok = level_make(job->maps_directory, job->name, job->tags, job->room, job->header, job->result);
+	__atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+	return NULL;
+}
+
+H3_ALIGN static boolean direct_make_run(char const *maps_directory, char const *name, unsigned char *tags, unsigned long room,
+	unsigned char *header, struct h3_level_build_result *result)
+{
+	struct direct_make_job job;
+	pthread_attr_t attributes;
+	pthread_t thread;
+	unsigned long long started = vita_host_time_us(), last, longest = 0;
+	char const *setting = getenv("HALO_H3_DIRECT_THREAD");
+	int made;
+
+	if (setting && !strcmp(setting, "0"))
+		return level_make(maps_directory, name, tags, room, header, result);
+	memset(&job, 0, sizeof(job));
+	job.maps_directory = maps_directory;
+	job.name = name;
+	job.tags = tags;
+	job.room = room;
+	job.header = header;
+	job.result = result;
+	pthread_attr_init(&attributes);
+	pthread_attr_setstacksize(&attributes, DIRECT_MAKE_STACK_BYTES);
+	made = pthread_create(&thread, &attributes, direct_make_thread, &job);
+	pthread_attr_destroy(&attributes);
+	if (made != 0)
+	{
+		platform_log("h3 level: %s: no thread for the make: made on the game thread", name);
+		return level_make(maps_directory, name, tags, room, header, result);
+	}
+	last = started;
+	while (!__atomic_load_n(&job.done, __ATOMIC_ACQUIRE))
+	{
+		unsigned long long now;
+		/* (the progress a curve toward 90% - the make has no count to go by) */
+		float progress = 0.9f - 0.8f * expf(-(float)((vita_host_time_us() - started) / 1000) / 4000.0f);
+
+		game_loading_screen_frame(progress);
+		now = vita_host_time_us();
+		if (now - last > longest)
+			longest = now - last;
+		last = now;
+		Sleep(2);
+	}
+	pthread_join(thread, NULL);
+	platform_log("h3 level: %s: made on its own thread in %.0f ms, the game thread's longest wait %.0f ms", name,
+		(vita_host_time_us() - started) / 1000.0, longest / 1000.0);
+	return job.ok;
+}
+
 H3_ALIGN boolean h3_level_direct_make(char const *name, unsigned char *tags, unsigned long room, void *header, char *why,
 	long why_size)
 {
@@ -8594,7 +9063,7 @@ H3_ALIGN boolean h3_level_direct_make(char const *name, unsigned char *tags, uns
 	direct.made = FALSE;
 	pthread_mutex_unlock(&direct.lock);
 	memset(&result, 0, sizeof(result));
-	ok = level_make(direct.maps_directory, name, tags, room, made_header, &result);
+	ok = direct_make_run(direct.maps_directory, name, tags, room, made_header, &result);
 	pthread_mutex_lock(&direct.lock);
 	if (!ok)
 	{

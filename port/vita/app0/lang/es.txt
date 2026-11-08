@@ -3120,6 +3120,7 @@
 "%s: %s   L/R: %s" = "%s: %s   L/R: %s"
 # (other 1.2.0 lanes' lines without an entry yet: Halo 2's territories, the Halo 2 badge and map note)
 "Halo 2 map,\r\nmade from your\r\nown Halo 2 files" = "Mapa de Halo 2,\r\nhecho de tus\r\npropios archivos"
+"Halo 3 map,\r\nplayed from your\r\nown Halo 3 files" = "Mapa de Halo 3,\r\njugado de tus\r\npropios archivos"
 "Red team" = "Equipo rojo"
 "Blue team" = "Equipo azul"
 "Territory %d lost" = "Territorio %d perdido"
@@ -3754,6 +3755,7 @@
 
 # ---------- 1.2.0 menu rework 2: the multiplayer map picker's games, SETTINGS > SOUND, the volumes
 "Halo 2's maps, from your own files. A map chosen here plays Halo 2." = "Los mapas de Halo 2, de tus propios archivos. Un mapa elegido aquí juega Halo 2."
+"Halo 3's maps, from your own files. A map chosen here plays Halo 3." = "Los mapas de Halo 3, de tus propios archivos. Un mapa elegido aquí juega Halo 3."
 "Halo CE's maps, and the custom maps and mods made for it. A map chosen here plays Halo CE." = "Los mapas de Halo CE, y los mapas personalizados y mods hechos para él. Un mapa elegido aquí juega Halo CE."
 "MASTER VOLUME" = "VOLUMEN GENERAL"
 "The volume of everything the game plays." = "El volumen de todo lo que suena en el juego."

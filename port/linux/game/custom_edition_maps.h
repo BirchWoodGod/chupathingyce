@@ -62,10 +62,15 @@ enum custom_edition_maps_kind
 	_custom_edition_maps_kind_halo2,
 	_custom_edition_maps_kind_custom,
 	_custom_edition_maps_kind_mod,
+	/* (port, h3/direct-level: the player's own MCC Halo 3 maps, HALO_H3_LEVELS) */
+	_custom_edition_maps_kind_halo3,
 	NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS
 };
 short custom_edition_maps_level_kind(
 	short level_index);
+/* how many of the level list's multiplayer maps are Halo 3's: its last */
+short custom_edition_maps_halo3_count(
+	void);
 
 /* Whether the map file named `name` (no path) is one of the level list's
 multiplayer maps that are not the Xbox's own (a Custom Edition or Xbox

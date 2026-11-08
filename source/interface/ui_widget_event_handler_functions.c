@@ -3412,6 +3412,10 @@ static boolean multiplayer_level_list_initialize(
 		event_handler_functions.multiplayer_levels,
 		level_count,
 		&level_count);
+
+	/* (port, h3/direct-level: Halo 3's maps - the list's last - are the
+	ElDewrito lobby's HALO 3 game's alone: the classic list ends before them) */
+	level_count -= custom_edition_maps_halo3_count();
 #endif
 
 	match_vassert("c:\\halo\\SOURCE\\interface\\ui_widget_event_handler_functions.c", 1228,
