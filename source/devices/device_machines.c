@@ -134,6 +134,15 @@ void machine_place(
 	{
 		machine->machine.flags |= FLAG(_machine_opened_by_melee_attack_bit);
 	}
+#ifdef HALO_LINUX
+	/* port: Halo 2's "does not close automatically" placement flag
+	(h2_objanim.c writes it as bit 4): a door-type machine a script opens
+	stays open - Cairo Station's gun racks */
+	if (TEST_FLAG(scenario_machine->flags, _machine_does_not_close_automatically_bit))
+	{
+		machine->machine.flags |= FLAG(_machine_does_not_close_automatically_bit);
+	}
+#endif
 
 	return;
 }
