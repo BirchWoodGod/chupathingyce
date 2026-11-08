@@ -792,9 +792,14 @@ static boolean hs_h2_threads_on_demand(
 	return h2_scripts_level() && global_scenario_get()->hs_globals.count + hs_external_global_count < HS_H2_ENDED_FIRST_GLOBAL;
 }
 
+/* (mode 1: remembered as ended; -1: forgotten - Halo 2's sleep_forever on
+an ended script makes its thread dormant again (hs_scheduler: its sleep is
+set to -2 whatever it was), so a later wake runs the script from its start;
+here the ended script has no thread, so the forgetting is what lets the wake
+make one) */
 static boolean hs_h2_script_ended(
 	short script_index,
-	boolean set)
+	short mode)
 {
 	struct hs_global_datum *datum;
 	long global_index = HS_H2_ENDED_FIRST_GLOBAL + script_index / 32;
@@ -804,8 +809,10 @@ static boolean hs_h2_script_ended(
 	{
 		return FALSE;
 	}
-	if (set)
+	if (mode > 0)
 		datum->value.long_integer |= (long)(1UL << (script_index % 32));
+	else if (mode < 0)
+		datum->value.long_integer &= ~(long)(1UL << (script_index % 32));
 	return (datum->value.long_integer >> (script_index % 32)) & 1;
 }
 #endif
@@ -2164,11 +2171,15 @@ void hs_evaluate_wake(
 #ifdef HALO_LINUX
 	/* port: a Halo 2 level's dormant script's thread made as it is first
 	woken (not again once it has ended) */
+	/* (a startup script too, once a sleep_forever of it has made it dormant
+	again after it ended: Halo 2 runs it from its start) */
 	if (wake_thread_index == NONE && hs_h2_threads_on_demand() &&
 		(short)script_name_node->data >= 0 && (short)script_name_node->data < global_scenario_get()->hs_scripts.count &&
+		(TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, (short)script_name_node->data, struct hs_script)->script_type ==
+			_hs_script_dormant ||
 		TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, (short)script_name_node->data, struct hs_script)->script_type ==
-			_hs_script_dormant &&
-		!hs_h2_script_ended((short)script_name_node->data, FALSE))
+			_hs_script_startup) &&
+		!hs_h2_script_ended((short)script_name_node->data, 0))
 	{
 		wake_thread_index = hs_thread_new(_hs_thread_type_script, (short)script_name_node->data);
 		if (wake_thread_index == NONE)
@@ -3077,20 +3088,25 @@ void hs_runtime_sleep_forever(
 {
 	long sleep_thread_index = script_index!=NONE ? hs_find_thread_by_script(script_index) : thread_index;
 
+	/* Halo 2 (hs_scheduler 0x208750): the thread's sleep is set to -2
+	(dormant) whatever it was - no saved sleep to restore, so a later wake
+	runs the thread on from where it is (a sleep_until's wait ends), and an
+	ended thread (sleep NONE) is made dormant: woken, it runs its script from
+	the start. (sleep N script) keeps its saved sleep, as Halo 2's does */
 	if (sleep_thread_index!=NONE)
 	{
 		struct hs_thread_datum *sleep_thread = hs_thread_get(sleep_thread_index);
 
-		if (sleep_thread->sleep_until!=NONE)
-		{
-			if (sleep_thread_index!=thread_index &&
-				!TEST_FLAG(sleep_thread->flags, _hs_thread_sleeping_bit))
-			{
-				SET_FLAG(sleep_thread->flags, _hs_thread_sleeping_bit, TRUE);
-				sleep_thread->previous_sleep_until = sleep_thread->sleep_until;
-			}
-			sleep_thread->sleep_until = NONE-1;
-		}
+		if (sleep_thread_index!=thread_index && TEST_FLAG(sleep_thread->flags, _hs_thread_sleeping_bit))
+			SET_FLAG(sleep_thread->flags, _hs_thread_sleeping_bit, FALSE);
+		sleep_thread->sleep_until = NONE-1;
+	}
+	else if (script_index!=NONE && hs_h2_threads_on_demand() && script_index>=0 &&
+		script_index<global_scenario_get()->hs_scripts.count)
+	{
+		/* (an ended startup or dormant script, its thread let go: dormant
+		again, a wake makes it a new thread) */
+		hs_h2_script_ended(script_index, -1);
 	}
 
 	return;
@@ -4008,7 +4024,7 @@ static void hs_thread_main(
 				/* port: a Halo 2 level's ended script lets its thread go */
 				if (hs_h2_threads_on_demand())
 				{
-					hs_h2_script_ended((short)thread->script_index, TRUE);
+					hs_h2_script_ended((short)thread->script_index, 1);
 					/* (hs_thread_delete keeps script threads) */
 					datum_delete(hs_thread_data, thread_index);
 				}
