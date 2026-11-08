@@ -1,0 +1,93 @@
+#!/bin/bash
+# h2run.sh MISSION|all [fast|real] [pc|vita]: the Halo 2 campaign auto-run harness.
+# Plays each mission unattended (headless on PC; on the dev Vita through
+# ~/halo-test-out/devvita) with "@h2run fast|real" (source/main/main.c) and the
+# event log of port/linux/game/h2_run.c (HALO_H2_RUN=1), then writes per mission
+#   $OUT/<mission>[-real]/run.log       the game's log
+#   $OUT/<mission>/timeline.txt  the events, timed (game seconds and wall seconds)
+#   $OUT/<mission>/shots/        a screenshot at each major beat (+ one a minute)
+#   $OUT/<mission>/divergence.txt  the run against tools/h2run/expected/<mission>.txt
+# and the table $OUT/SUMMARY.md (tools/h2run/report.py).
+#   MISSION  01b, 01b_spacestation, ... or "all" (the 15 missions in order)
+#   fast     cinematics skipped, a step to the next trigger every 15 s, waited-on encounters killed
+#   real     cinematics watched, no step unless no beat came for 45 s (an "assist", in the timeline)
+# Environment:
+#   OUT=~/halo-test-out/h2run  where the runs go     BIN=<tree>/build/linux/halo
+#   LIMIT=seconds              the game time a mission gets (fast 1800, real 3600)
+#   SPEED=240                  the frame cap on a fixed tick (8x real time at 240)
+#   CMDS="L600:@shot x;..."    more test commands (tick:command, see main.c)
+#   MCC=... CE_MAPS=...        MCC's halo2 maps folder; a folder of Halo CE maps
+#   ENVX="A=1 B=2"             more environment for the game
+#   JOBS=1                     missions run at once with "all" (at most 2)
+set -u
+root=$(cd "$(dirname "$0")/.." && pwd)
+mission=${1:?usage: h2run.sh MISSION\|all [fast\|real] [pc\|vita]}
+mode=${2:-fast}
+platform=${3:-pc}
+OUT=${OUT:-$HOME/halo-test-out/h2run}
+BIN=${BIN:-$root/build/linux/halo}
+MCC=${MCC:-$HOME/.local/share/Steam/steamapps/common/Halo The Master Chief Collection/halo2/h2_maps_win64_dx11}
+CE_MAPS=${CE_MAPS:-$HOME/github/vitaprojects/halo-ce/triage/menus/data/maps}
+SDL3_LIB=${SDL3_LIB:-$HOME/github/vitaprojects/halo-ce/sdl3-i686/lib}
+SPEED=${SPEED:-240}
+JOBS=${JOBS:-1}
+case $mode in fast) LIMIT=${LIMIT:-1800};; real) LIMIT=${LIMIT:-3600};; *) echo "mode: fast or real"; exit 2;; esac
+missions="00a_introduction 01a_tutorial 01b_spacestation 03a_oldmombasa 03b_newmombasa 04a_gasgiant 04b_floodlab
+05a_deltaapproach 05b_deltatowers 06a_sentinelwalls 06b_floodzone 07a_highcharity 07b_forerunnership 08a_deltacliffs 08b_deltacontrol"
+full() { for m in $missions; do case $m in $1|$1_*) echo $m; return;; esac; done; echo "no mission $1" >&2; exit 2; }
+next() { local found=; for m in $missions; do [ -n "$found" ] && { echo $m; return; }; [ $m = $1 ] && found=1; done; echo mainmenu; }
+
+run_pc() {
+	local m=$1 dir=$OUT/$1$suffix nx
+	nx=$(next $m)
+	rm -rf "$dir"; mkdir -p "$dir/data/maps" "$dir/shots" "$dir/save"
+	for f in "$CE_MAPS"/*.map; do ln -sf "$f" "$dir/data/maps/"; done
+	for f in $m $nx shared single_player_shared mainmenu; do [ -f "$MCC/$f.map" ] && ln -sf "$MCC/$f.map" "$dir/data/maps/"; done
+	for f in textures.dat sounds_neutral.dat sounds_en.dat; do ln -sf "$MCC/$f" "$dir/data/maps/"; done
+	# (every command but the level's load counts from the level's start: "L")
+	local cmds="30:map_name scenarios\\solo\\$m\\$m;L1:@h2run $mode $LIMIT${CMDS:+;$CMDS}"
+	echo "$cmds" > "$dir/commands.txt"
+	local wall=$(( LIMIT * 30 / (SPEED > 30 ? SPEED / 2 : 15) + 600 ))
+	echo "$(date +%T) $m $mode: started (limit $LIMIT s game, $wall s wall)"
+	(cd "$dir" && env -u DISPLAY LD_LIBRARY_PATH="$SDL3_LIB" SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy \
+		HALO_DATA_ROOT="$dir/data" HALO_SAVE_ROOT="$dir/save" HALO_NO_VSYNC=1 HALO_FIXED_TICK=1 HALO_FRAME_CAP=$SPEED \
+		HALO_EXIT_AFTER=$wall HALO_FULLSCREEN=0 HALO_HIDDEN_WINDOW=1 HALO_NO_AUDIO=1 HALO_LOCAL_SOLO=1 \
+		HALO_DEBUG_SCREEN_SIZE=960x540 HALO_UPDATE_AUTO=false HALO_NET_ONLINE=false HALO_PROFILE_DUMMY=1 \
+		HALO_MENUS_FOLDER="$root/port/vita/app0/menus/" HALO_H2_RUN=1 HALO_H2_SCRIPT_DUMP_FILE="$dir/scripts.tsv" ${ENVX:-} \
+		HALO_SCREENSHOT_DIR="$dir/shots" HALO_TEST_COMMANDS="$cmds" \
+		timeout -k 5 $((wall + 120)) "$BIN" > "$dir/run.log" 2>&1)
+	echo "exit $?" >> "$dir/run.log"
+	finish $m "$dir"
+}
+
+run_vita() {
+	# (the dev Vita: ~/halo-test-out/devvita's tools - its README; the rig's
+	# LOCK held, the game started with these commands in its env.txt, the log
+	# pulled back when the run ends; never written while the game runs)
+	local m=$1 dir=$OUT/$1-vita$suffix
+	local dv=${DEVVITA:-$HOME/halo-test-out/devvita}
+	[ -x "$dv/h2run-vita.sh" ] || { echo "no $dv/h2run-vita.sh (see tools/h2run/README.md)"; exit 2; }
+	rm -rf "$dir"; mkdir -p "$dir/shots"
+	"$dv/h2run-vita.sh" "$m" "$mode" "$LIMIT" "$dir" "${CMDS:-}"
+	finish $m "$dir"
+}
+
+finish() {
+	local m=$1 dir=$2
+	python3 "$root/tools/h2run/timeline.py" "$dir/run.log" "$dir" "$root/tools/h2run/expected/$m.txt" $mode
+	python3 "$root/tools/h2run/report.py" "$OUT"
+	echo "$(date +%T) $m $mode: $(head -1 "$dir/result.txt" 2>/dev/null)"
+}
+
+# (fast runs in <mission>/, real-time ones in <mission>-real/)
+suffix=; [ $mode = real ] && suffix=-real
+list=$mission; [ "$mission" = all ] && list=$missions
+pids=()
+for m in $list; do
+	m=$(full $m) || exit 2
+	if [ "$platform" = vita ]; then run_vita $m; continue; fi
+	run_pc $m &
+	pids+=($!)
+	while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
+done
+wait

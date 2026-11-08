@@ -285,6 +285,13 @@ symbols in this file:
 #ifdef HALO_LINUX
 #include "h2_scripts.h" /* port: Halo 2 levels' scripts */
 #endif
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+/* port, test: the campaign auto-run harness's event log (h2_run.c) */
+boolean h2_run_enabled(void);
+char const *h2_run_watched_kind(char const *function_name);
+void h2_run_log(char const *kind, char const *format, ...);
+static void hs_runtime_h2_run_call(long expression_index);
+#endif
 
 /* ---------- constants */
 
@@ -1301,6 +1308,103 @@ static void hs_runtime_expression_text(
 	if (used < size - 2)
 		snprintf(text + used, size - used, ") ");
 }
+
+#ifndef HALO_RELEASE
+/* (port, test: HALO_H2_RUN, h2_run.c) a watched function's call logged
+with its arguments as the script names them: the constants' own names (the
+scenario's script strings: squads, trigger volumes, sounds, cutscene
+titles), globals' names, a call's function name */
+static void hs_runtime_h2_run_call(
+	long expression_index)
+{
+	struct scenario *scenario = global_scenario_get();
+	struct hs_syntax_node *node = hs_syntax_get(expression_index);
+	char const *name = hs_runtime_node_function_name(expression_index);
+	char const *kind = h2_run_watched_kind(name);
+	char const *strings = (char const *)scenario->hs_string_constants.address;
+	long string_bytes = scenario->hs_string_constants.size;
+	char text[300];
+	long used = 0, child;
+	char const *thread = hs_runtime_get_executing_thread_name();
+
+	if (!kind)
+		return;
+	text[0] = 0;
+	for (child = hs_syntax_get(node->data)->next_node_index; child != NONE && used < (long)sizeof(text) - 64;
+		child = hs_syntax_get(child)->next_node_index)
+	{
+		struct hs_syntax_node *argument = hs_syntax_get(child);
+
+		if (TEST_FLAG(argument->flags, _hs_syntax_node_primitive_bit))
+		{
+			if (TEST_FLAG(argument->flags, _hs_syntax_node_global_bit) && argument->short_value >= 0 &&
+				argument->short_value < scenario->hs_globals.count)
+				used += snprintf(text + used, sizeof(text) - used, " %s", TAG_BLOCK_GET_ELEMENT(&scenario->hs_globals,
+					argument->short_value, struct hs_global)->name);
+			else if (argument->type == _hs_type_real || argument->constant_type == _hs_type_real)
+				used += snprintf(text + used, sizeof(text) - used, " %.2f", (double)argument->real_value);
+			else if (argument->type == _hs_type_short_integer || argument->constant_type == _hs_type_short_integer)
+				used += snprintf(text + used, sizeof(text) - used, " %d", (int)argument->short_value);
+			else if (argument->type == _hs_type_long_integer || argument->constant_type == _hs_type_long_integer)
+				used += snprintf(text + used, sizeof(text) - used, " %ld", (long)argument->data);
+			else if (argument->type == _hs_type_boolean || argument->constant_type == _hs_type_boolean)
+				used += snprintf(text + used, sizeof(text) - used, " %s", argument->boolean_value ? "true" : "false");
+			else if (strings && argument->string_offset >= 0 && argument->string_offset < string_bytes &&
+				memchr(strings + argument->string_offset, 0, string_bytes - argument->string_offset) &&
+				strings[argument->string_offset])
+				used += snprintf(text + used, sizeof(text) - used, " %.80s", strings + argument->string_offset);
+			else if (argument->type == _hs_type_real)
+				used += snprintf(text + used, sizeof(text) - used, " %.2f", (double)argument->real_value);
+			else
+				used += snprintf(text + used, sizeof(text) - used, " %ld", (long)argument->data);
+		}
+		else if (TEST_FLAG(argument->flags, _hs_syntax_node_script_bit))
+			used += snprintf(text + used, sizeof(text) - used, " (%s)", argument->index >= 0 &&
+				argument->index < scenario->hs_scripts.count ?
+				TAG_BLOCK_GET_ELEMENT(&scenario->hs_scripts, argument->index, struct hs_script)->name : "?");
+		else
+		{
+			char const *inner = hs_runtime_node_function_name(child);
+
+			used += snprintf(text + used, sizeof(text) - used, " (%s)", inner ? inner : "?");
+		}
+		if (used >= (long)sizeof(text))
+			used = (long)sizeof(text) - 1;
+	}
+	h2_run_log(kind, "%s%s [%s]", name, text, thread ? thread : "?");
+}
+#endif
+
+#ifndef HALO_RELEASE
+/* (port, test: main.c's "@waitscript name") whether the scenario script so
+named has ended: 1 ended, 0 not (yet), -1 no such script */
+int hs_runtime_script_ended_by_name(
+	char const *name)
+{
+	struct scenario *scenario = global_scenario_get();
+	short script_index;
+	long thread_index;
+
+	for (script_index = 0; script_index < scenario->hs_scripts.count; script_index++)
+	{
+		if (!strcmp(TAG_BLOCK_GET_ELEMENT(&scenario->hs_scripts, script_index, struct hs_script)->name, name))
+			break;
+	}
+	if (script_index >= scenario->hs_scripts.count)
+		return -1;
+	if (hs_h2_threads_on_demand())
+		return hs_h2_script_ended(script_index, FALSE) ? 1 : 0;
+	for (thread_index = data_next_index(hs_thread_data, NONE); thread_index != NONE;
+		thread_index = data_next_index(hs_thread_data, thread_index))
+	{
+		struct hs_thread_datum *thread = hs_thread_get(thread_index);
+
+		if (thread->type == _hs_thread_type_script && thread->script_index == script_index)
+			return thread->sleep_until == NONE ? 1 : 0;
+	}
+	return 0;
+}
+#endif
 
 long hs_runtime_waited_volumes(
 	short *volumes,
@@ -3906,6 +4010,13 @@ static void hs_thread_main(
 		match_assert("c:\\halo\\SOURCE\\hs\\hs_runtime.c", 0x2c3, script);
 
 		thread->stack->size = 0;
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+		if (h2_run_enabled() && h2_scripts_level() && (script->script_type==_hs_script_startup ||
+			script->script_type==_hs_script_dormant))
+		{
+			h2_run_log("script", "start %s", script->name);
+		}
+#endif
 		/* port: (the base frame, just emptied, has room) */
 		root_result = hs_stack_allocate(thread_index, sizeof(long));
 		if (root_result)
@@ -3974,6 +4085,10 @@ static void hs_thread_main(
 				script->script_type==_hs_script_dormant)
 			{
 				thread->sleep_until = NONE;
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+				if (h2_run_enabled() && h2_scripts_level())
+					h2_run_log("script", "end %s", script->name);
+#endif
 #ifdef HALO_LINUX
 				/* port: a Halo 2 level's ended script lets its thread go */
 				if (hs_h2_threads_on_demand())
@@ -4139,6 +4254,11 @@ static void hs_evaluate(
 		{
 			SET_FLAG(thread->flags, _hs_thread_in_function_call_bit, TRUE);
 			thread->stack->expression_index = expression_index;
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+			/* port, test (HALO_H2_RUN): a watched call logged (h2_run.c) */
+			if (h2_run_enabled() && h2_scripts_level())
+				hs_runtime_h2_run_call(expression_index);
+#endif
 		}
 	}
 

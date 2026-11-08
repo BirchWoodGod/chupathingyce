@@ -2735,11 +2735,24 @@ static void main_frame_rate_debug(
 	return;
 }
 
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+/* (the campaign auto-run harness's: main_test_h2run_update) */
+static int main_h2run_mode;
+static int main_h2run_won;
+void h2_run_log(char const *kind, char const *format, ...);
+#endif
+
 static void main_won_map_private(
 	void)
 {
 	short level;
 	short local_player_index;
+
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+	h2_run_log("won", "level won (%s)", main_globals.soloplayer_map_name);
+	if (main_h2run_mode)
+		main_h2run_won = 1;
+#endif
 
 	/* port: when a network co-op level is won, the round ends for everyone as
 	in multiplayer, back to the lobby, and the next round is the campaign's
@@ -4743,6 +4756,28 @@ static void main_test_autoplay_toward_bsp(struct scenario *scenario, short wante
 /* (@autoplay's own commands, run by the list: a command and the ticks it waits) */
 static struct { long delay; char command[120]; } main_test_injected[48];
 static short main_test_injected_count;
+#ifndef HALO_RELEASE
+/* (the Halo 2 campaign auto-run harness, tools/h2run.sh: "@h2run fast|real
+[seconds]" plays the level unattended - main_test_h2run_update - and its
+events are logged by h2_run.c, HALO_H2_RUN) */
+static int main_h2run_mode;          /* 0 off, 1 fast, 2 real time */
+static long main_h2run_limit;        /* the level's ticks before the run gives up (0: none) */
+static int main_h2run_won;           /* the level won: frames to the end of the run */
+extern unsigned long h2_run_beats;
+extern char h2_run_shot_kind[16];
+extern char h2_run_wait_text[96];
+extern boolean h2_run_wait_seen;
+void h2_run_log(char const *kind, char const *format, ...);
+boolean h2_run_enabled(void);
+short h2_ai_harness_named(char const *name, boolean kill);
+int hs_runtime_script_ended_by_name(char const *name);
+static void main_test_h2run_update(void);
+/* ("@waitscript name [s]", "@waitsquad name [s]", "@waitlog text [s]": the
+command list held - its later commands' ticks moved on by the wait - until
+the script ended, the squads' living are none, an h2run event line holds
+the text, or the seconds (default 300) ran out) */
+static struct { int kind; char what[96]; long started, until; } main_test_wait;
+#endif
 /* damage.c's */
 void damage_kill_object_for_player(long object_index, long player_index);
 
@@ -4881,6 +4916,9 @@ static void main_test_commands_update(
 			setting = *end ? end + 1 : end;
 		}
 	}
+#ifndef HALO_RELEASE
+	main_test_h2run_update();
+#endif
 	if (!command_count || !game_in_progress())
 		return;
 	/* ("@autoplayevery N": @autoplay every N ticks of each level from then on,
@@ -4923,8 +4961,42 @@ static void main_test_commands_update(
 		commands[slot].command[sizeof(commands[slot].command) - 1] = 0;
 		commands[slot].done = commands[slot].in_level = commands[slot].after_map = FALSE;
 	}
+#ifndef HALO_RELEASE
+	/* (a wait: the list held until it is over, then its later commands moved
+	on by how long it took) */
+	if (main_test_wait.kind)
+	{
+		long now = game_time_get();
+		boolean over = now >= main_test_wait.until;
+		char const *why = over ? "timed out" : NULL;
+
+		if (!over && main_test_wait.kind == 1 && hs_runtime_script_ended_by_name(main_test_wait.what) != 0)
+			over = TRUE, why = "script ended";
+		else if (!over && main_test_wait.kind == 2 && h2_ai_harness_named(main_test_wait.what, FALSE) <= 0)
+			over = TRUE, why = "squads clear";
+		else if (!over && main_test_wait.kind == 3 && h2_run_wait_seen)
+			over = TRUE, why = "seen";
+		if (now < main_test_wait.started)
+			over = TRUE, why = "reverted";
+		if (!over)
+			return;
+		platform_log("test command: wait for %s: %s after %ld ticks", main_test_wait.what, why, now - main_test_wait.started);
+		h2_run_log("harness", "wait %s: %s after %ld ticks", main_test_wait.what, why, now - main_test_wait.started);
+		for (index = 0; index < command_count; index++)
+		{
+			if (!commands[index].done && !commands[index].after_map && commands[index].tick > main_test_wait.started)
+				commands[index].tick += now - main_test_wait.started;
+		}
+		main_test_wait.kind = 0;
+		h2_run_wait_text[0] = 0;
+	}
+#endif
 	for (index = 0; index < command_count; index++)
 	{
+#ifndef HALO_RELEASE
+		if (main_test_wait.kind)
+			break;
+#endif
 		/* ("M<tick>:": in turn, each in the next map loaded after the one
 		before it ran - a menu or level reached by the one before - once its
 		time reaches the tick: map changes in a row, harness map cycles) */
@@ -5705,8 +5777,58 @@ static void main_test_commands_update(
 		}
 		else if (!strncmp(commands[index].command, "@tv ", 4))
 			main_test_trigger_volume(commands[index].command + 4, FALSE);
-		else if (!strcmp(commands[index].command, "@autoplay"))
+		else if (!strcmp(commands[index].command, "@autoplay") || !strcmp(commands[index].command, "@next"))
 			main_test_autoplay();
+#ifndef HALO_RELEASE
+		/* (the campaign auto-run harness: "@h2run fast|real [seconds]";
+		"@waitscript name [s]", "@waitsquad name [s]", "@waitlog text [s]";
+		"@clear name": every squad whose name begins with name killed) */
+		else if (!strncmp(commands[index].command, "@h2run ", 7))
+		{
+			char mode[16] = "";
+			long seconds = 0;
+
+			sscanf(commands[index].command + 7, "%15s %ld", mode, &seconds);
+			main_h2run_mode = !strcmp(mode, "real") ? 2 : 1;
+			main_h2run_limit = seconds * 30;
+		}
+		else if (!strncmp(commands[index].command, "@waitscript ", 12) || !strncmp(commands[index].command, "@waitsquad ", 11) ||
+			!strncmp(commands[index].command, "@waitlog ", 9))
+		{
+			char const *arguments = strchr(commands[index].command, ' ') + 1;
+			char const *last = strrchr(arguments, ' ');
+			long seconds = 300;
+			size_t length = strlen(arguments);
+
+			/* (a last word that is a number: the seconds) */
+			if (last && last[1] && strspn(last + 1, "0123456789") == strlen(last + 1))
+			{
+				seconds = atol(last + 1);
+				length = (size_t)(last - arguments);
+			}
+			if (length >= sizeof(main_test_wait.what))
+				length = sizeof(main_test_wait.what) - 1;
+			memcpy(main_test_wait.what, arguments, length);
+			main_test_wait.what[length] = 0;
+			main_test_wait.kind = commands[index].command[5] == 's' && commands[index].command[6] == 'c' ? 1 :
+				commands[index].command[5] == 's' ? 2 : 3;
+			main_test_wait.started = game_time_get();
+			main_test_wait.until = main_test_wait.started + seconds * 30;
+			if (main_test_wait.kind == 3)
+			{
+				csstrncpy(h2_run_wait_text, main_test_wait.what, sizeof(h2_run_wait_text) - 1);
+				h2_run_wait_seen = FALSE;
+			}
+		}
+		else if (!strncmp(commands[index].command, "@clear ", 7))
+		{
+			short living = h2_ai_harness_named(commands[index].command + 7, FALSE);
+
+			h2_ai_harness_named(commands[index].command + 7, TRUE);
+			platform_log("test command: @clear %s: %d living killed", commands[index].command + 7, (int)living);
+			h2_run_log("harness", "clear %s: %d living killed", commands[index].command + 7, (int)living);
+		}
+#endif
 		else if (!strncmp(commands[index].command, "@autoplayevery ", 15))
 			main_test_autoplay_every = atol(commands[index].command + 15);
 		/* "@difficulty N" (0 easy .. 3 legendary): the next level's */
@@ -9194,6 +9316,166 @@ static void main_test_autoplay(
 		}
 	}
 }
+
+#ifndef HALO_RELEASE
+/* the campaign auto-run harness (tools/h2run.sh, "@h2run fast|real"): a
+Halo 2 level played unattended, its events logged (h2_run.c). Both modes:
+the player deathless with infinite ammo, shooting what it sees (the aim
+test's fight); the run ends when the level is won (or the next map loads),
+or at the limit. FAST: cinematics skipped, @autoplay's step every 15 s (the
+volume a sleeping script waits for stood in, an encounter waited on
+killed). REAL: cinematics watched, a step only when no beat came for 45 s
+(an "assist", logged): the times between beats are the scripts' own */
+static void main_test_h2run_update(
+	void)
+{
+	static unsigned long generation = (unsigned long)-1;
+	static int levels_seen;
+	static long level_start, last_tick, last_beat_tick, last_step, last_fight, last_shot, cinematic_since;
+	static unsigned long last_beats;
+	static short last_bsp;
+	static boolean dead, in_cinematic;
+	static char level[48];
+	boolean h2_scripts_level(void);
+	char name[64];
+	long now;
+
+	if (!main_h2run_mode)
+		return;
+	if (main_h2run_won && ++main_h2run_won > 3)
+	{
+		h2_run_log("harness", "end: won");
+		exit(EXIT_SUCCESS);
+	}
+	if (!game_in_progress() || main_globals.main_menu_scenario_loaded || !h2_scripts_level())
+		return;
+	now = game_time_get();
+	if (generation != main_test_maps_loaded)
+	{
+		char const *path = tag_get_name(global_scenario_index);
+		char const *slash = strrchr(path, '\\');
+
+		generation = main_test_maps_loaded;
+		if (levels_seen++ > 0)
+		{
+			h2_run_log("harness", "end: the next level loaded (%s)", slash ? slash + 1 : path);
+			exit(EXIT_SUCCESS);
+		}
+		csstrncpy(level, slash ? slash + 1 : path, sizeof(level) - 1);
+		level_start = last_tick = last_beat_tick = now;
+		last_step = last_fight = 0;
+		last_shot = -100000;
+		last_beats = h2_run_beats;
+		last_bsp = global_structure_bsp_index_get();
+		dead = in_cinematic = FALSE;
+		h2_run_log("harness", "level %s: %s mode, limit %ld s, bsp %d", level, main_h2run_mode == 2 ? "real" : "fast",
+			main_h2run_limit / 30, (int)last_bsp);
+		hs_compile_and_evaluate("cheat_deathless_player 1");
+		hs_compile_and_evaluate("cheat_infinite_ammo 1");
+	}
+	if (now < last_tick - 1)
+	{
+		h2_run_log("revert", "the game went back from tick %ld to %ld", last_tick, now);
+		last_beat_tick = now;
+	}
+	last_tick = now;
+	if (h2_run_beats != last_beats)
+		last_beats = h2_run_beats, last_beat_tick = now;
+	/* (the BSP loaded) */
+	if (global_structure_bsp_index_get() != last_bsp)
+	{
+		last_bsp = global_structure_bsp_index_get();
+		h2_run_log("bsp", "bsp_loaded %d", (int)last_bsp);
+		if (!h2_run_shot_kind[0])
+			csstrncpy(h2_run_shot_kind, "bsp", sizeof(h2_run_shot_kind) - 1);
+	}
+	/* (the player's death) */
+	if (local_player_get_player_index(0) != NONE)
+	{
+		long unit_index = player_get(local_player_get_player_index(0))->unit_index;
+		boolean now_dead = unit_index == NONE || TEST_FLAG(object_get(unit_index)->object.damage_flags, _object_dead_bit);
+
+		if (now_dead && !dead && unit_index != NONE)
+			h2_run_log("death", "player 0 died");
+		dead = now_dead;
+	}
+	/* (cinematics: skipped in the fast mode once a second in) */
+	if (cinematic_in_progress() != in_cinematic)
+	{
+		in_cinematic = cinematic_in_progress();
+		cinematic_since = now;
+		h2_run_log("cine", "%s", in_cinematic ? "cinematic began" : "cinematic ended");
+	}
+	if (in_cinematic && main_h2run_mode == 1 && now - cinematic_since >= 30 && (now - cinematic_since) % 60 == 30)
+	{
+		h2_run_log("harness", "skip the cinematic");
+		main_skip_cinematic();
+	}
+	/* (the fight: the nearest seen enemy faced and shot at, as cmds.py's) */
+	if (!in_cinematic && now - last_fight >= 60)
+	{
+		last_fight = now;
+		player_control_aim_test_command((now / 60) % 10 == 5 ? "near fight" : "face visible fight");
+	}
+	else if (!in_cinematic && now - last_fight == 1)
+		player_control_aim_test_command("pad 0 0 0 0 1 55 fight");
+	/* (the next step: fast, every 7.5 s in turn the enemies of the squads a
+	sleeping script waits to be few killed - its next wave comes - and
+	@autoplay's move; real, @autoplay's move after 45 s with no beat) */
+	if (!in_cinematic && now - level_start >= 600 && now - last_step >= (main_h2run_mode == 1 ? 225 : 450) &&
+		(main_h2run_mode == 1 || now - last_beat_tick >= 45 * 30))
+	{
+		static boolean kill_turn;
+		short killed = 0;
+
+		last_step = now;
+		kill_turn = !kill_turn;
+		if (main_h2run_mode == 1 && kill_turn && local_player_get_player_index(0) != NONE)
+		{
+			long hs_runtime_waited_ai(long *ai, char const **scripts, long maximum);
+			short h2_ai_harness_kill_enemies(long ai_index, short player_team);
+			long ai[32];
+			char const *scripts[32];
+			long n, waited = hs_runtime_waited_ai(ai, scripts, 32);
+			short team = (short)player_get(local_player_get_player_index(0))->team_index;
+
+			for (n = 0; n < waited; n++)
+			{
+				if (!scripts[n] || (!strstr(scripts[n], "music") && !strstr(scripts[n], "breadcrumb")))
+					killed += h2_ai_harness_kill_enemies(ai[n], team);
+			}
+			if (killed)
+				h2_run_log("harness", "wave: %d enemies killed (%ld ai values waited on by sleeping scripts)", (int)killed, waited);
+		}
+		if (!killed)
+		{
+			h2_run_log("harness", "%s", main_h2run_mode == 1 ? "step" : "assist: no beat for 45 s");
+			main_test_autoplay();
+		}
+	}
+	/* (the shots: a beat's, five seconds apart at least; one a minute) */
+	if (h2_run_shot_kind[0] && now - last_shot >= 150)
+	{
+		snprintf(name, sizeof(name), "%.3s_%06ld_%s", level, now, h2_run_shot_kind);
+		csstrncpy(halo_screenshot_name, name, sizeof(halo_screenshot_name) - 1);
+		h2_run_log("shot", "%s", name);
+		h2_run_shot_kind[0] = 0;
+		last_shot = now;
+	}
+	else if (now - last_shot >= 1800)
+	{
+		snprintf(name, sizeof(name), "%.3s_%06ld_minute", level, now);
+		csstrncpy(halo_screenshot_name, name, sizeof(halo_screenshot_name) - 1);
+		h2_run_log("shot", "%s", name);
+		last_shot = now;
+	}
+	if (main_h2run_limit && now - level_start >= main_h2run_limit)
+	{
+		h2_run_log("harness", "end: the limit (%ld s) reached", main_h2run_limit / 30);
+		exit(3);
+	}
+}
+#endif
 
 static void main_test_goto(
 	char const *command)
