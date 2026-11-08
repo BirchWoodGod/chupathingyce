@@ -76,6 +76,10 @@ symbols in this file:
 /* ---------- headers */
 
 #include "cseries/cseries.h"
+#ifdef HALO_LINUX
+#include <stdlib.h>
+#include <string.h>
+#endif
 #include "bitmaps/bitmap_group.h"
 #include "cseries/errors.h"
 #include "interface/hud_draw.h"
@@ -526,6 +530,27 @@ void build_sprites_end(
 #ifdef HALO_LINUX
 #include "h2_particle_styles.h"
 
+void platform_log(const char *format, ...);
+
+static int mesh_check_on(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+		on = getenv("HALO_SPRITE_MESH_CHECK") && atoi(getenv("HALO_SPRITE_MESH_CHECK"));
+	return on;
+}
+
+static void mesh_check_count(int differs)
+{
+	static unsigned long corners, different;
+
+	corners++;
+	different += differs ? 1 : 0;
+	if (corners % 100000 == 0 || (differs && different <= 4))
+		platform_log("sprite mesh check: %lu corners, %lu made differently", corners, different);
+}
+
 short build_sprite_mesh_quads(
 	void const *mesh)
 {
@@ -703,24 +728,87 @@ void build_sprite_mesh(
 	{
 		short vertex_index = NUMBER_OF_VERTICES_PER_QUADRILATERAL*(group->sprite_count + group->pad0A);
 		struct build_sprite_vertex *out = &((struct build_sprite_vertex *)group->vertices)[vertex_index];
+		/* (each of the mesh's vertices made once a particle, the first time a
+		corner names it, and copied to every corner that names it - the same
+		expressions on the same values, so the same bits as made at each
+		corner, as before: a mesh's vertices are shared by its triangles and
+		each triangle is a quad of four corners, ~4 corners a vertex. Turf's
+		steam and smoke: ~34,000 corners a frame, the particles' build 13 ms
+		of the Vita's render) */
+		enum { MESH_MADE_MAXIMUM = 1024 };
+		static struct build_sprite_vertex made[MESH_MADE_MAXIMUM];
+		static unsigned long made_stamp[MESH_MADE_MAXIMUM], stamp;
+		unsigned short vertex_count = header->vertex_count;
 
-		for (triangle = 0; triangle < triangle_count; triangle++)
+		if (vertex_count <= MESH_MADE_MAXIMUM && ++stamp != 0)
 		{
-			short corner;
-
-			for (corner = 0; corner < NUMBER_OF_VERTICES_PER_QUADRILATERAL; corner++)
+			for (triangle = 0; triangle < triangle_count; triangle++)
 			{
-				unsigned short index = indices[first + 3*triangle + (corner < 3 ? corner : 2)];
-				real const *v = &vertices[5*(index < header->vertex_count ? index : 0)];
-				real x = v[0]*scale, y = v[1]*scale, z = v[2]*scale;
+				short corner;
 
-				out->point.x = origin.x + axes[0].i*x + axes[1].i*y + axes[2].i*z;
-				out->point.y = origin.y + axes[0].j*x + axes[1].j*y + axes[2].j*z;
-				out->point.z = origin.z + axes[0].k*x + axes[1].k*y + axes[2].k*z;
-				out->texture_coordinates.x = u0 + (u1 - u0)*v[3];
-				out->texture_coordinates.y = v0 + (v1 - v0)*v[4];
-				out->color = pixel;
-				out++;
+				for (corner = 0; corner < NUMBER_OF_VERTICES_PER_QUADRILATERAL; corner++)
+				{
+					unsigned short index = indices[first + 3*triangle + (corner < 3 ? corner : 2)];
+					unsigned short which = index < vertex_count ? index : 0;
+					struct build_sprite_vertex *vertex = &made[which];
+
+					if (made_stamp[which] != stamp)
+					{
+						real const *v = &vertices[5*which];
+						real x = v[0]*scale, y = v[1]*scale, z = v[2]*scale;
+
+						vertex->point.x = origin.x + axes[0].i*x + axes[1].i*y + axes[2].i*z;
+						vertex->point.y = origin.y + axes[0].j*x + axes[1].j*y + axes[2].j*z;
+						vertex->point.z = origin.z + axes[0].k*x + axes[1].k*y + axes[2].k*z;
+						vertex->texture_coordinates.x = u0 + (u1 - u0)*v[3];
+						vertex->texture_coordinates.y = v0 + (v1 - v0)*v[4];
+						vertex->color = pixel;
+						made_stamp[which] = stamp;
+					}
+					*out = *vertex;
+					if (mesh_check_on())
+					{
+						/* (HALO_SPRITE_MESH_CHECK=1: each corner made as
+						before, compared bit for bit) */
+						real const *v = &vertices[5*which];
+						real x = v[0]*scale, y = v[1]*scale, z = v[2]*scale;
+						struct build_sprite_vertex before;
+
+						memset(&before, 0, sizeof(before));
+						before.point.x = origin.x + axes[0].i*x + axes[1].i*y + axes[2].i*z;
+						before.point.y = origin.y + axes[0].j*x + axes[1].j*y + axes[2].j*z;
+						before.point.z = origin.z + axes[0].k*x + axes[1].k*y + axes[2].k*z;
+						before.texture_coordinates.x = u0 + (u1 - u0)*v[3];
+						before.texture_coordinates.y = v0 + (v1 - v0)*v[4];
+						before.color = pixel;
+						mesh_check_count(memcmp(&before, out, sizeof(before)) != 0);
+					}
+					out++;
+				}
+			}
+		}
+		else
+		{
+			if (!stamp)
+				memset(made_stamp, 0, sizeof(made_stamp));
+			for (triangle = 0; triangle < triangle_count; triangle++)
+			{
+				short corner;
+
+				for (corner = 0; corner < NUMBER_OF_VERTICES_PER_QUADRILATERAL; corner++)
+				{
+					unsigned short index = indices[first + 3*triangle + (corner < 3 ? corner : 2)];
+					real const *v = &vertices[5*(index < header->vertex_count ? index : 0)];
+					real x = v[0]*scale, y = v[1]*scale, z = v[2]*scale;
+
+					out->point.x = origin.x + axes[0].i*x + axes[1].i*y + axes[2].i*z;
+					out->point.y = origin.y + axes[0].j*x + axes[1].j*y + axes[2].j*z;
+					out->point.z = origin.z + axes[0].k*x + axes[1].k*y + axes[2].k*z;
+					out->texture_coordinates.x = u0 + (u1 - u0)*v[3];
+					out->texture_coordinates.y = v0 + (v1 - v0)*v[4];
+					out->color = pixel;
+					out++;
+				}
 			}
 		}
 	}
