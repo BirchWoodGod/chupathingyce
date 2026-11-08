@@ -3423,6 +3423,30 @@ static void biped_update_dead(
 		biped->biped.limp_body_current_relaxation_iterations <
 			biped->biped.limp_body_max_relaxation_iterations)
 	{
+#ifdef HALO_LINUX
+		/* (port) On a Halo 2 level, a few bodies relax a tick and the rest
+		wait their turn (each still gets its iterations, in update order):
+		Cairo Station places 19 dead Marines, and all of them relaxing at
+		once took the Vita 170 ms a tick over its cutscene's first second
+		(9570 collision tests a tick). HALO_CORPSE_RELAX_PER_TICK, 4; 0 as
+		before */
+		{
+			static long tick = NONE, relaxed;
+			static int cap = -1;
+			boolean h2_scripts_level(void);
+
+			if (cap < 0)
+				cap = getenv("HALO_CORPSE_RELAX_PER_TICK") ? atoi(getenv("HALO_CORPSE_RELAX_PER_TICK")) : 4;
+			if (tick != game_time_get())
+				tick = game_time_get(), relaxed = 0;
+			if (cap > 0 && h2_scripts_level() && relaxed >= cap)
+			{
+				animation->crouching = FALSE;
+				return;
+			}
+			relaxed++;
+		}
+#endif
 		if (!debug_biped_limp_body_disable)
 			biped_limp_noodle_relax_nodes_onto_environment(biped_index);
 		biped_verify_object_vectors(biped_index, "post-limp-noodle");

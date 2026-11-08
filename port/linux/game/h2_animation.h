@@ -139,4 +139,22 @@ boolean h2_animation_decode_raw(
 	short *frame_count,
 	short *type);
 
+/* an animation's compressed data kept (a copy of Halo 2's, a few hundred
+KB at most) and decoded a window of frames at a time: a cutscene's tracks,
+which decoded whole took frames x nodes x 32 bytes each (1.4 MB for a
+character of 55 nodes over 780 frames, 17 MB for Cairo's ceremony) and
+failed on the Vita's C heap ("cannot be played": the Arbiter, the Grunts
+and Marines of 01b's cutscene stood still or were not there) */
+struct h2_animation_source;
+struct h2_animation_source *h2_animation_source_open(struct h2_cache *cache, long jmad_tag, long animation_index);
+struct h2_animation_source *h2_animation_source_copy(struct h2_animation_source const *from);
+void h2_animation_source_close(struct h2_animation_source *source);
+void h2_animation_source_figures(struct h2_animation_source const *source, short *node_count, short *frame_count, short *type,
+	unsigned long *bytes);
+boolean h2_animation_source_same(struct h2_animation_source const *a, struct h2_animation_source const *b);
+/* frames [first, first + count) of every node into poses (count x
+node_count), the nodes it sets into sets (node_count + 1 bytes) */
+boolean h2_animation_source_decode(struct h2_animation_source const *source, short first, short count,
+	struct h2_animation_pose *poses, unsigned char *sets);
+
 #endif
