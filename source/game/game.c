@@ -1403,21 +1403,37 @@ boolean game_loading_screen_up_here(
 	return game_loading_screen.active && halo_thread_index() == game_loading_screen.thread;
 }
 
-/* (port) the load's progress hooks (tag_validate.c, tag_relocate.h) drawing
-Halo 2's loading screen as the level's tags are read: there is no count to go
-by on this path, so its progress rises from 60% toward 97%, slower as it goes */
+/* (port) the load's progress hooks (tag_validate.c, tag_relocate.h) and
+waits drawing Halo 2's loading screen as the level loads: its progress the
+load's own (h2_level.c h2_load_progress: the make's phases and the load's
+steps, each its share of the whole, as Halo 2's screen goes with its load) -
+not the time's, which ran to the end in seconds and left the sweep looping
+over a Vita's minute and a half of load */
 extern void (*tag_validate_progress)(void);
 extern void (*halo_tag_relocate_progress)(void);
-
-static unsigned long long game_loading_screen_h2_load_us;
+real h2_load_progress(void);
+void h2_load_progress_end(void);
 
 static void game_loading_screen_h2_tick(
 	void)
 {
-	unsigned long long elapsed_ms = (tick_now() - game_loading_screen_h2_load_us) / 1000;
-	real progress = 0.97f - 0.37f * (real)exp(-(real)elapsed_ms / 5000.0f);
+	real progress = h2_load_progress();
 
-	game_loading_screen_frame(MAX(progress, game_globals->loading_progress));
+	game_loading_screen_frame(progress >= 0.0f ? progress : game_globals->loading_progress);
+}
+
+/* (h2_level.c, a Halo 2 level's load begun) where its progress starts: the
+copy's share, when the screen came up for a copy that took a while; else 0 (a
+level made as it loads is copied in no time - its 60% was not the load's) */
+real game_loading_screen_h2_origin(
+	void)
+{
+	if (!game_loading_screen.active || !game_loading_screen.h2 ||
+		tick_now() - game_loading_screen.started_us < 1000000ULL)
+	{
+		return 0.0f;
+	}
+	return PIN(game_globals->loading_progress, 0.0f, 0.6f);
 }
 
 /* (cache_files.c's wait for the tags to read: a frame when one is due) */
@@ -1431,8 +1447,6 @@ void game_loading_screen_h2_wait(
 void game_loading_screen_h2_hooks(
 	boolean on)
 {
-	if (on)
-		game_loading_screen_h2_load_us = tick_now();
 	tag_validate_progress = on ? game_loading_screen_h2_tick : NULL;
 	halo_tag_relocate_progress = on ? game_loading_screen_h2_tick : NULL;
 }
@@ -1465,6 +1479,7 @@ void game_loading_screen_end(
 	if (game_loading_screen.h2)
 	{
 		game_loading_screen_h2_hooks(FALSE);
+		h2_load_progress_end();
 		/* (tests: HALO_H2_LOADING_HOLD_MS=n keeps Halo 2's screen up n
 		milliseconds after the level is in, its frames drawn, to be seen) */
 		char const *hold = getenv("HALO_H2_LOADING_HOLD_MS");

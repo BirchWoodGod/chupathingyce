@@ -97,6 +97,8 @@ static struct h2l_screen
 	/* the sweep as drawn (0..1), when it reached its end, and the time of the last frame */
 	real shown;
 	unsigned long arrived, last;
+	/* the progress last given (the reveal goes on from it) */
+	real given;
 	boolean looping;
 	/* tests */
 	real shot_progress;
@@ -116,6 +118,8 @@ static struct
 {
 	boolean covering, watching, no_player;
 	unsigned long began, unit_ms, settled_ms, frames, quiet;
+	/* (the screen's progress when the level came in) */
+	real from;
 	/* (the screen's frames drawn over the level's: the longest gap) */
 	unsigned long cover_last, cover_longest;
 	long busy_ms;
@@ -569,6 +573,8 @@ void h2_loading_draw(real progress)
 	else
 	{
 		real target = progress / 0.97f > 1.0f ? 1.0f : progress / 0.97f;
+
+		h2l.given = progress;
 		real step = H2L_SWEEP_SPEED * dt;
 
 		if (h2l.looping)
@@ -707,7 +713,10 @@ enum
 	H2R_DEFAULT_MS = 12000,
 	/* (watching alone, the screen gone: the most it watches) */
 	H2R_WATCH_MS = 30000,
+	/* (the reveal's sweep: two thirds of the way left to H2R_SWEEP_END in this long) */
+	H2R_SWEEP_MS = 3000,
 };
+#define H2R_SWEEP_END 0.965f
 
 static void vita_texture_settling_set(int on)
 {
@@ -756,6 +765,7 @@ boolean h2_loading_reveal_begin(void)
 	h2r.began = system_milliseconds();
 	h2r.unit_ms = h2r.settled_ms = (unsigned long)NONE;
 	h2r.frame_seen = render.frame_index;
+	h2r.from = h2l.given;
 	h2r_counts(h2r.at_begin);
 	memcpy(h2r.last, h2r.at_begin, sizeof(h2r.last));
 	/* (Halo 2's main menu: no player to wait for, its textures alone) */
@@ -885,7 +895,10 @@ void h2_loading_cover_draw(void)
 		if (now - last > h2r.cover_longest)
 			h2r.cover_longest = now - last;
 		h2r.cover_last = now;
-		h2_loading_draw(1.0f);
+		/* (the load done, the first view coming in: the sweep on toward its
+		end - never to it, which would hold and loop as a load that ran
+		long - until the view is whole and the screen goes) */
+		h2_loading_draw(h2r.from + (H2R_SWEEP_END - h2r.from) * (1.0f - (real)exp(-(real)(now - h2r.began) / (real)H2R_SWEEP_MS)));
 	}
 }
 

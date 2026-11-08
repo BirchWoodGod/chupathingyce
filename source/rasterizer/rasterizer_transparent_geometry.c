@@ -565,6 +565,14 @@ void rasterizer_transparent_geometry_draw(
 			rasterizer_sort_external();
 #endif
 			transparent_geometry_group_index = 0;
+#ifdef HALO_LINUX
+			{
+				/* (port) no Halo 2 water edge's alpha in this window's frame yet */
+				extern boolean rasterizer_h2_water_edge_drawn;
+
+				rasterizer_h2_water_edge_drawn = FALSE;
+			}
+#endif
 			if (global_window_parameters.window_index != NONE)
 			{
 				rasterizer_debug_options.transparent_pixel_counter_active = TRUE;

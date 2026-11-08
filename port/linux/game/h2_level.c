@@ -313,6 +313,8 @@ struct shader
 	boolean water_pool;         /* (swat) a pool's: its own cube, darker */
 	boolean water_reflection_2d; /* (swat) a pool's own 2D reflection map on the sea's pass (Beaver Creek's) */
 	boolean sea_definition;     /* (the BSP's water definitions' shader: its BSP surfaces are not drawn - water_add draws the sea) */
+	boolean water_edge;         /* (schi) water_edge_blend's: its map's alpha into the frame's alpha, the sea faded by it */
+	boolean not_drawn;          /* (its BSP surfaces not drawn: a water_edge_blend with no map, or HALO_H2_WATER_EDGE_OFF) */
 	/* (a sky's, by its template: sky_kind_*) how its maps are drawn - its
 	second map (sky_bitmap2) multiplied in or its alpha's mask */
 	short sky_kind;
@@ -2689,6 +2691,203 @@ H2_ALIGN static long bitmap_made_at(struct build *build, char const *path, unsig
 	return build->bitmap_count++;
 }
 
+/* ---------- the loading screen's progress (h2_loading.c's sweep)
+
+Halo 2's loading screen goes with the load: its beam is where the load is. A
+Halo 2 level's load here is the make's phases (h2p_mark, on the make's
+thread) and then the load's steps (h2_load_step, on the loading screen's),
+then the BSP's switch in; each a share of the whole by what it took on a Vita
+(Zanzibar's, the dev Vita's insider.8 log, Nov 8: make 45 s, steps 30 s, the
+switch 2 s), and within the one under way its share so far by the time it has
+taken against what it should take at the rate the load has gone so far (an
+x86 PC loads ~40 times faster than a Vita: the same shares, its own rate). A
+load that makes its level twice (h2_level_direct_make in the other tag
+cache) goes on from where the screen was, the second make and the rest in
+what is left. The load's end is H2LP_LOAD_END: the reveal (h2_loading.c)
+takes it on toward the end of the sweep while the first view comes in. */
+static struct h2lp_stage
+{
+	char const *name;
+	unsigned short ms;
+} const h2lp_make[] = {
+	{ "open and structure", 450 }, { "level gather", 8000 }, { "campaign BSPs", 1000 }, { "bump maps", 1500 },
+	{ "objects and decals", 2200 }, { "weapons and HUD", 14500 }, { "effects", 1450 }, { "model maps", 1650 },
+	{ "menu", 50 }, { "bipeds and AI", 2900 }, { "kit load", 2800 }, { "file begun", 10 }, { "kit data and sounds", 90 },
+	{ "bitmaps", 5800 }, { "lightmaps", 10 }, { "tags: the kit placed", 130 }, { "tags: the table and names", 20 },
+	{ "tags: the scenario", 80 }, { "tags: the sky", 50 }, { "tags: the objects, graphs", 2000 }, { "tags: the models", 10 },
+	{ "tags: the weapons and bipeds", 600 }, { "tags: the AI and effects", 300 }, { "tags: the shaders and bitmaps", 300 },
+	{ "tags: the decals", 300 }, { "tags and BSP made", 100 }, { "BSP written", 100 }, { "tags written", 100 },
+}, h2lp_steps[] = {
+	/* (the first: the make's end, or a level file's tags read) */
+	{ "the tags made or read", 0 }, { "the tags made at load", 10 }, { "the models at load", 40 },
+	{ "the tag check and buffers", 880 }, { "the in-game menus", 630 }, { "forge", 10 }, { "the player models", 10 },
+	{ "the bipeds' part palettes", 10 }, { "the AI", 530 }, { "sounds: the maps opened", 770 }, { "sounds: the classes", 35 },
+	{ "sounds: the rows", 150 }, { "sounds: the looping sounds", 105 }, { "sounds: the scripts' sounds", 5 },
+	{ "sounds: the main menu's", 5 }, { "sounds: the rows' Halo 2 sounds found", 6350 }, { "sounds: the block made", 25 },
+	{ "sounds: the emitters", 10 }, { "the sounds", 15 }, { "the texture sources", 230 },
+	{ "the texture streaming's bases", 4800 }, { "the player physics", 5 }, { "the ragdolls and props", 635 },
+	{ "the phantoms", 100 }, { "the rules", 135 }, { "the weapons' values", 4900 }, { "the overshields", 5 },
+	{ "the bipeds' globals", 210 }, { "the keep's end", 5 }, { "world: opened", 85 }, { "world: the skies and fogs", 4500 },
+	{ "world: the leaves", 5 }, { "world: the BSP's tables", 430 }, { "world: the BSP made", 5 },
+	{ "world: before the count", 5 }, { "world: counted", 1970 }, { "world: filled", 2110 },
+};
+enum
+{
+	H2LP_MAKE_COUNT = sizeof(h2lp_make) / sizeof(h2lp_make[0]),
+	H2LP_STEP_COUNT = sizeof(h2lp_steps) / sizeof(h2lp_steps[0]),
+	/* (the BSP's switch in, after the last step: game_load's end) */
+	H2LP_SWITCH_MS = 2000,
+};
+/* (the screen's place at the load's end; the reveal goes on from it) */
+#define H2LP_LOAD_END 0.90f
+
+static struct
+{
+	pthread_mutex_t lock;
+	boolean active;
+	real origin, last;
+	/* the shares done (Vita ms) and the next stage's, since the pass began */
+	double done, next;
+	unsigned long long pass_us, stage_us;
+	long make_at, step_at, makes;
+} h2lp = { PTHREAD_MUTEX_INITIALIZER };
+
+H2_ALIGN static double h2lp_total(void)
+{
+	static double total;
+	long k;
+
+	if (total <= 0.0)
+	{
+		for (k = 0; k < H2LP_MAKE_COUNT; k++)
+			total += h2lp_make[k].ms;
+		for (k = 0; k < H2LP_STEP_COUNT; k++)
+			total += h2lp_steps[k].ms;
+		total += H2LP_SWITCH_MS;
+	}
+	return total;
+}
+
+/* (the lock held) the load's place now, 0..1 of the load alone */
+H2_ALIGN static real h2lp_fraction(unsigned long long now)
+{
+	double total = h2lp_total(), rate, expected, frac, within;
+
+	/* (Vita ms of the shares a real ms: the load's own rate once a few
+	seconds' worth of Vita shares are done; before, a Vita's or a PC's) */
+#if defined(HALO_VITA)
+	rate = 1.0;
+#else
+	rate = 0.03;
+#endif
+	if (h2lp.done >= 2000.0 && now > h2lp.pass_us)
+		rate = (double)(now - h2lp.pass_us) / 1000.0 / h2lp.done;
+	expected = h2lp.next * rate;
+	frac = expected > 0.0 && now > h2lp.stage_us ? (double)(now - h2lp.stage_us) / 1000.0 / expected : 0.0;
+	/* (its share as the time goes, eased toward its end past 90% of it: a
+	stage that runs long never runs into the next's) */
+	within = frac <= 0.9 ? frac : 1.0 - 0.1 * exp(-(frac - 0.9) / 0.5);
+	return (real)((h2lp.done + h2lp.next * within) / total);
+}
+
+/* (h2_load_step(NULL)) a Halo 2 level's load begins, the screen at origin (the copy's share, if any) */
+H2_ALIGN static void h2lp_begin(boolean active, real origin)
+{
+	pthread_mutex_lock(&h2lp.lock);
+	h2lp.active = active;
+	h2lp.origin = h2lp.last = origin;
+	h2lp.done = 0.0;
+	h2lp.next = h2lp_make[0].ms;
+	h2lp.pass_us = h2lp.stage_us = vita_host_time_us();
+	h2lp.make_at = h2lp.step_at = -1;
+	h2lp.makes = 0;
+	pthread_mutex_unlock(&h2lp.lock);
+}
+
+/* (h2p_begin) a make begins: a second in the load goes on from where the screen is */
+H2_ALIGN static void h2lp_make_begin(void)
+{
+	pthread_mutex_lock(&h2lp.lock);
+	if (h2lp.active)
+	{
+		if (h2lp.makes++)
+		{
+			h2lp.origin = h2lp.last;
+			h2lp.done = 0.0;
+			h2lp.pass_us = vita_host_time_us();
+		}
+		h2lp.make_at = -1;
+		h2lp.next = h2lp_make[0].ms;
+		h2lp.stage_us = vita_host_time_us();
+	}
+	pthread_mutex_unlock(&h2lp.lock);
+}
+
+/* (h2p_mark, h2_load_step) the stage named done: the shares through it
+done, the next the one after it in the table (a name not in it changes
+nothing) */
+H2_ALIGN static void h2lp_done(boolean step, char const *name)
+{
+	struct h2lp_stage const *table = step ? h2lp_steps : h2lp_make;
+	long count = step ? H2LP_STEP_COUNT : H2LP_MAKE_COUNT, k, j;
+
+	pthread_mutex_lock(&h2lp.lock);
+	for (k = 0; h2lp.active && k < count; k++)
+	{
+		if (strncmp(name, table[k].name, strlen(table[k].name)))
+			continue;
+		h2lp.done = 0.0;
+		if (step)
+		{
+			for (j = 0; j < H2LP_MAKE_COUNT; j++)
+				h2lp.done += h2lp_make[j].ms;
+		}
+		for (j = 0; j <= k; j++)
+			h2lp.done += table[j].ms;
+		if (step)
+			h2lp.step_at = k;
+		else
+			h2lp.make_at = k;
+		h2lp.next = k + 1 < count ? table[k + 1].ms : step ? H2LP_SWITCH_MS : h2lp_steps[0].ms;
+		h2lp.stage_us = vita_host_time_us();
+		break;
+	}
+	pthread_mutex_unlock(&h2lp.lock);
+}
+
+/* (game.c, each frame of the screen while a Halo 2 level loads) the
+screen's progress, 0..H2LP_LOAD_END; -1 when no Halo 2 level's load is under
+way (the caller's own then) */
+real h2_load_progress(void)
+{
+	real progress = -1.0f;
+
+	pthread_mutex_lock(&h2lp.lock);
+	if (h2lp.active)
+	{
+		progress = h2lp.origin + (H2LP_LOAD_END - h2lp.origin) * h2lp_fraction(vita_host_time_us());
+		if (progress < h2lp.last)
+			progress = h2lp.last;
+		if (progress > H2LP_LOAD_END)
+			progress = H2LP_LOAD_END;
+		/* (tests: HALO_H2_LOAD_PROGRESS_LOG=1 says each 2% it passes, and when) */
+		if (getenv("HALO_H2_LOAD_PROGRESS_LOG") && (long)(progress * 50.0f) != (long)(h2lp.last * 50.0f))
+			platform_log("h2 load progress: %.3f at %.1f s (make phase %ld, step %ld)", progress,
+				(vita_host_time_us() - h2lp.pass_us) / 1e6, h2lp.make_at, h2lp.step_at);
+		h2lp.last = progress;
+	}
+	pthread_mutex_unlock(&h2lp.lock);
+	return progress;
+}
+
+/* (game_loading_screen_end) the load over: its steps no longer drive the screen */
+void h2_load_progress_end(void)
+{
+	pthread_mutex_lock(&h2lp.lock);
+	h2lp.active = FALSE;
+	pthread_mutex_unlock(&h2lp.lock);
+}
+
 /* a bitmap tag's first image's pixels (the top mip), its size and format */
 /* ---------- the build's time, by part (thin levels, Nov 3): HALO_H2_BUILD_PROFILE logs it
 (always kept: a few clock reads a phase and a bitmap) */
@@ -2713,6 +2912,7 @@ H2_ALIGN static void h2p_begin(void)
 	h2_build_heap_unit("the make's first phase (the map opened, its structure read)");
 	h2_cache_io_counts(&h2p_io[0], &h2p_io[1], &h2p_io[2], &h2p_io[3], &h2p_io[4]);
 	memcpy(h2p_io_mark, h2p_io, sizeof(h2p_io_mark));
+	h2lp_make_begin();
 }
 /* (the time since the last mark, said under `name`) */
 H2_ALIGN static void h2p_mark(char const *name)
@@ -2734,6 +2934,7 @@ H2_ALIGN static void h2p_mark(char const *name)
 	memcpy(h2p_io_mark, io_now, sizeof(h2p_io_mark));
 	h2p_last = now;
 	h2_level_phase_last = name;
+	h2lp_done(FALSE, name);
 	/* (what an allocation that gets no memory was for, until a maker names
 	its part: the make's next phase - h2_build_heap_unit; no maker's name
 	from before left standing) */
@@ -7572,10 +7773,27 @@ H2_ALIGN static short shader_index_made(struct build *build, long tag)
 		/* water as this engine's own water (shader_transparent_water, as
 		b30's sea; HALO_H2_WATER_SCHI the scrolling map instead):
 		ripples from Halo 2's ripple map, the sky reflected (a cube made
-		from the sky dome); the shore's fade not drawn - the sea reaches the
-		sand itself (water_add) */
+		from the sky dome). The shore's fade, water_edge_blend (Zanzibar's
+		blending_for_infinite_water_plane, a strip over the wet sand): its
+		pass writes its base map's alpha (alpha_fade) into the frame's
+		alpha alone - no colour, no depth - before the sea, whose
+		water_static pass blends by it (src x (1 - dst alpha) + dst x dst
+		alpha): the sea fades out over the sand. A transparent chicago
+		drawn before the water, flagged for that (water_edge_shader_write;
+		rasterizer_xbox_transparent_geometry.c). It was left a shader of no
+		map, the opaque environment's default: a flat white band along
+		the shore */
 		if (strstr(template_name, "edge"))
-			s->bitmap = NONE;
+		{
+			if (diffuse != NONE && !getenv("HALO_H2_WATER_EDGE_OFF"))
+			{
+				s->bitmap = bitmap_for(build, diffuse);
+				s->group = 'schi';
+				s->water_edge = s->bitmap != NONE;
+			}
+			if (!s->water_edge)
+				s->not_drawn = TRUE;
+		}
 		else
 		{
 			water_maps(build, t.address, &s->ripple_bitmap, &s->reflection_bitmap);
@@ -10288,6 +10506,8 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 		same surfaces near the shore too - drawn both, the shore's water
 		was drawn twice, a lighter plane with a hard edge (h2mapfx)) */
 		if (build->shaders[shader].sea_definition && !build->adding_plane && !getenv("HALO_H2_WATER_BSP_COPY"))
+			continue;
+		if (build->shaders[shader].not_drawn)
 			continue;
 		build->shaders[shader].in_bsp = TRUE;
 		if (first < 0 || count < 3 || first > s->index_count || count > s->index_count - first)
@@ -13068,6 +13288,17 @@ H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long ro
 		write16(o + 0xB6, 6);
 		writef(o + 0xB8, scroll_v);
 	}
+}
+
+/* water_edge_blend (shader_index_made) as a transparent chicago of its one
+map, drawn before the water (flags bit 4), two-sided, flagged (extra flag 13)
+for the renderer to write its alpha alone into the frame - the frame's alpha
+cleared first - for the sea's pass to fade by */
+H2_ALIGN static void water_edge_shader_write(struct region *r, unsigned long root, unsigned long bitmap_id)
+{
+	transparent_shader_write(r, root, bitmap_id, 0, 0.0f, 0.0f, 0);
+	write16(region_at(r, root + 0x28), (1 << 2) | (1 << 4));
+	write16(region_at(r, root + 0x60), 1 << 13);
 }
 
 /* a Halo 2 weapon's meter (shader_transparent_meter, 0x104 bytes): its map's
@@ -25074,6 +25305,11 @@ H2_ALIGN static boolean level_make(
 				plasma_shader_write(&tags, root, ids, &build->shaders[i], (build->shaders[i].blend & 0x100) != 0);
 				continue;
 			}
+			if (build->shaders[i].group == 'schi' && build->shaders[i].water_edge)
+			{
+				water_edge_shader_write(&tags, root, bitmap);
+				continue;
+			}
 			if (build->shaders[i].group == 'schi' && build->shaders[i].waves_count)
 			{
 				unsigned long ids[4];
@@ -26647,6 +26883,11 @@ void h2_load_step(char const *what)
 		h2_cache_io_counts(&load_step_io[0], &load_step_io[1], &load_step_io[2], &load_step_io[3], &load_step_io[4]);
 		load_step_thread = pthread_self();
 		load_step_thread_known = !what;
+		{
+			extern real game_loading_screen_h2_origin(void);
+
+			h2lp_begin(!what, !what ? game_loading_screen_h2_origin() : 0.0f);
+		}
 		return;
 	}
 	if (load_step_first)
@@ -26663,6 +26904,7 @@ void h2_load_step(char const *what)
 				(io[1] - load_step_io[1]) >> 10, (io[2] - load_step_io[2]) / 1000, io[3] - load_step_io[3], (io[4] - load_step_io[4]) / 1000);
 		memcpy(load_step_io, io, sizeof(io));
 		platform_log("h2 load: %s %.0f ms (%.1f s in%s)", what, (now - load_step_last) / 1000.0, (now - load_step_first) / 1e6, reads);
+		h2lp_done(TRUE, what);
 		load_gap_note(what, now);
 	}
 	game_loading_screen_h2_wait();

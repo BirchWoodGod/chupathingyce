@@ -2511,9 +2511,15 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 		}
 		/* (a variant that hides the region - an empty permutation, a
 		Marine's dress uniform without its helmet or armour, Hood's officers
-		- needs "none" to choose: one made, no geometry) */
+		- or a script's object_set_permutation to an empty one needs "none"
+		to choose: one made, no geometry. Every region gets it: 01b's
+		cinematic takes Johnson's dress cap off his head - (object_set_permutation
+		johnson_x02_01 "helmet" "") - for the cap he holds, a scenery of its
+		own (johnson_hat), and no variant hides the Marine's helmet, so the
+		script found no "none" and he wore two caps) */
 		if (region->permutation_count && region->permutation_count < H2_BIPED_MAXIMUM_PERMUTATIONS &&
-			strcmp(region->permutations[0].name, "none") && variants_hide(cache, biped->h2_hlmt_tag, region))
+			strcmp(region->permutations[0].name, "none") &&
+			(variants_hide(cache, biped->h2_hlmt_tag, region) || !getenv("HALO_H2_NONE_BY_VARIANT_ONLY")))
 		{
 			int level;
 
