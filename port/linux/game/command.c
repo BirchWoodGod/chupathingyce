@@ -349,6 +349,14 @@ struct command_squad
 	Command's lists, no notices */
 	boolean hosted;
 	short team;
+	/* (the lag Ben's log showed: a member with no path to its place searched
+	again for it and for the order's point every tick, two full searches each)
+	for the order given at path_order_time: the members whose place has no
+	path (a bit each: they go to the order's point), and when one with no
+	path at all may search again */
+	long path_order_time;
+	unsigned long place_unreachable;
+	long path_retry_time[COMMAND_SQUAD_SIZE];
 };
 
 struct command_pad
@@ -4624,33 +4632,47 @@ static void command_territories_update(
 	void)
 {
 	short index;
+	struct object_iterator iterator;
+	struct unit_datum *unit;
 
+	/* (who stands in each: one pass over the bipeds, each one's side found
+	once - the lag's per-frame cost was territories times bipeds times the
+	squads' table) */
 	for (index = 0; index < command_territory_count; index++)
+		command_territories[index].counts[0] = command_territories[index].counts[1] = 0;
+	object_iterator_new(&iterator, _object_mask_biped, 0);
+	while ((unit = object_iterator_next(&iterator)) != NULL)
 	{
-		struct command_territory *territory = &command_territories[index];
-		struct object_iterator iterator;
-		struct unit_datum *unit;
-		short leader = NONE;
+		real_point3d origin;
+		short side = NONE;
+		boolean side_known = FALSE;
 
-		territory->counts[0] = territory->counts[1] = 0;
-		object_iterator_new(&iterator, _object_mask_biped, 0);
-		while ((unit = object_iterator_next(&iterator)) != NULL)
+		if (TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+			continue;
+		object_get_origin(iterator.index, &origin);
+		for (index = 0; index < command_territory_count; index++)
 		{
-			real_point3d origin;
-			short side;
+			struct command_territory *territory = &command_territories[index];
 
-			if (TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
-				continue;
-			object_get_origin(iterator.index, &origin);
 			if (command_distance2d(&origin, &territory->center) > territory->radius ||
 				fabs(origin.z - territory->center.z) > COMMAND_TERRITORY_HEIGHT)
 			{
 				continue;
 			}
-			side = command_unit_side(iterator.index);
+			if (!side_known)
+			{
+				side = command_unit_side(iterator.index);
+				side_known = TRUE;
+			}
 			if (side != NONE)
 				territory->counts[side]++;
 		}
+	}
+	for (index = 0; index < command_territory_count; index++)
+	{
+		struct command_territory *territory = &command_territories[index];
+		short leader = NONE;
+
 		if (territory->counts[0] > territory->counts[1])
 			leader = _command_side_red;
 		else if (territory->counts[1] > territory->counts[0])
@@ -8036,6 +8058,14 @@ static real command_attack_range(
 	return PIN(range, 5.f, 25.f) * 0.8f;
 }
 
+/* (a member with no way to its place nor the order's point) the wait
+before it searches again */
+#define COMMAND_NO_PATH_RETRY_SECONDS 3
+/* (no way found to a far point) the step toward it walked meanwhile, and
+how long before the whole way is searched again */
+#define COMMAND_NO_PATH_STEP 16.f
+#define COMMAND_NO_PATH_STEP_SECONDS 2
+
 void command_actor_orders(
 	long actor_index)
 {
@@ -8062,6 +8092,9 @@ void command_actor_orders(
 		return;
 	object_get_origin(actor->meta.unit_index, &origin);
 	place = squad->places[member];
+	/* (one whose place has no way to it goes to the order's point) */
+	if (squad->path_order_time == squad->order_time && (squad->place_unreachable & (1UL << member)))
+		place = squad->point;
 	distance = command_distance2d(&origin, &place);
 	switch (squad->order)
 	{
@@ -8090,11 +8123,55 @@ void command_actor_orders(
 	}
 	if (!moving)
 		return;
-	found = actor_move_to_point(actor_index, &place, squad->place_surfaces[member], NONE);
-	/* (its place on the ring has no way to it - on a rock, past a wall -: the
-	order's own point) */
-	if (!found && member > 0)
+	/* (a new order: every member's place tried again) */
+	if (squad->path_order_time != squad->order_time)
+	{
+		squad->path_order_time = squad->order_time;
+		squad->place_unreachable = 0;
+		csmemset(squad->path_retry_time, 0, sizeof(squad->path_retry_time));
+	}
+	/* (no way at all last time: not searched again until its wait is over -
+	a failed search walks the whole map's graph) */
+	if (game_time_get() < squad->path_retry_time[member])
+		return;
+	if (!(squad->place_unreachable & (1UL << member)))
+	{
+		found = actor_move_to_point(actor_index, &place, squad->place_surfaces[member], NONE);
+		/* (its place on the ring has no way to it - on a rock, past a wall -:
+		the order's own point from now on, this order) */
+		if (!found && member > 0)
+			squad->place_unreachable |= 1UL << member;
+	}
+	else
+		found = FALSE;
+	if (squad->place_unreachable & (1UL << member))
 		found = actor_move_to_point(actor_index, &squad->point, squad->surface_index, NONE);
+	if (!found)
+	{
+		/* (no way found - the long searches give up across a big map -: a
+		step toward it, searched again from there after a while) */
+		real_point3d goal = (squad->place_unreachable & (1UL << member)) ? squad->point : place;
+		real_point3d step, ground;
+		long step_surface = NONE;
+		real dx = goal.x - origin.x, dy = goal.y - origin.y;
+		real length = (real)sqrt(dx * dx + dy * dy);
+
+		squad->path_retry_time[member] = game_time_get() + COMMAND_NO_PATH_RETRY_SECONDS * TICKS_PER_SECOND;
+		if (length > COMMAND_NO_PATH_STEP)
+		{
+			step = origin;
+			step.x += dx / length * COMMAND_NO_PATH_STEP;
+			step.y += dy / length * COMMAND_NO_PATH_STEP;
+			if (command_ground(&step, &ground, &step_surface) &&
+				actor_move_to_point(actor_index, &ground, step_surface, NONE))
+			{
+				squad->path_retry_time[member] = game_time_get() + COMMAND_NO_PATH_STEP_SECONDS * TICKS_PER_SECOND;
+				if (actor->orders.move.override_movement_type == NONE && actor->state.mode != COMMAND_ACTOR_MODE_COMBAT)
+					actor->orders.move.override_movement_type = _actor_movement_type_combat;
+				return;
+			}
+		}
+	}
 	/* (an actor asleep stands still - actor_move_update stops a move in the
 	asleep stance - and one alert walks its relaxed walk (a marine 0.35 wu a
 	second): on an order it goes in its combat stance, as it runs to a
