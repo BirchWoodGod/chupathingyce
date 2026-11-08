@@ -500,7 +500,19 @@ struct step_window
 	int active_max = 0;
 	int ragdolls_max = 0;
 	unsigned long long active_layer[5] = { 0, 0, 0, 0, 0 };
+	/* (steps whose awake bodies were all ragdoll parts) */
+	unsigned long ragdoll_only_steps = 0;
+	/* (with worker threads: steps whose hull contacts could depend on their
+	order - a hull met by two other hulls - and steps past the notes' room) */
+	unsigned long order_steps = 0, overflow_steps = 0;
 } window;
+
+/* (HALO_JOLT_HASH=1: every body's position, rotation and velocities after
+each step folded into one hash since the world was made, in the report -
+two runs or two settings that simulate alike agree) */
+int jolt_hash_on = -1;
+unsigned long long jolt_state_hash = 1469598103934665603ULL;
+
 
 struct ragdoll_map
 {
@@ -597,6 +609,36 @@ struct world
 };
 
 world *the_world = nullptr;
+
+void jolt_hash_step(void)
+{
+	BodyIDVector ids;
+	the_world->system.GetBodies(ids);
+	const BodyLockInterfaceNoLock &locks = the_world->system.GetBodyLockInterfaceNoLock();
+	for (const BodyID &id : ids)
+	{
+		BodyLockRead lock(locks, id);
+		if (!lock.Succeeded())
+			continue;
+		const Body &body = lock.GetBody();
+		float values[14];
+		RVec3 position = body.GetPosition();
+		Quat rotation = body.GetRotation();
+		Vec3 linear = body.GetLinearVelocity(), angular = body.GetAngularVelocity();
+		values[0] = (float)position.GetX(); values[1] = (float)position.GetY(); values[2] = (float)position.GetZ();
+		values[3] = rotation.GetX(); values[4] = rotation.GetY(); values[5] = rotation.GetZ(); values[6] = rotation.GetW();
+		values[7] = linear.GetX(); values[8] = linear.GetY(); values[9] = linear.GetZ();
+		values[10] = angular.GetX(); values[11] = angular.GetY(); values[12] = angular.GetZ();
+		values[13] = body.IsActive() ? 1.f : 0.f;
+		jolt_state_hash = (jolt_state_hash ^ id.GetIndexAndSequenceNumber()) * 1099511628211ULL;
+		for (float value : values)
+		{
+			uint32 word;
+			std::memcpy(&word, &value, 4);
+			jolt_state_hash = (jolt_state_hash ^ word) * 1099511628211ULL;
+		}
+	}
+}
 unsigned long world_generation = 0;
 bool registered = false;
 
@@ -1417,6 +1459,7 @@ void physics_jolt_step(float dt, int collision_steps)
 	hull.count = 0;
 	hull.touching[0] = hull.touching[1] = 0;
 	int active = (int)the_world->system.GetNumActiveBodies(EBodyType::RigidBody);
+	bool ragdolls_only = true;
 	{
 		/* (the awake bodies by layer: the props, the units, the ragdolls) */
 		const BodyID *ids = the_world->system.GetActiveBodiesUnsafe(EBodyType::RigidBody);
@@ -1426,13 +1469,48 @@ void physics_jolt_step(float dt, int collision_steps)
 			ObjectLayer layer = bodies.GetObjectLayer(ids[index]);
 			if (layer < layers::COUNT)
 				window.active_layer[layer]++;
+			if (layer != layers::RAGDOLL)
+				ragdolls_only = false;
 		}
 	}
+	if (ragdolls_only && active > 0)
+		window.ragdoll_only_steps++;
 	auto started = std::chrono::steady_clock::now();
 	the_world->system.Update(dt, collision_steps, &the_world->temporary,
 		the_world->pool ? (JobSystem *)the_world->pool : (JobSystem *)&the_world->jobs);
 	unsigned long long us = (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(
 		std::chrono::steady_clock::now() - started).count();
+	if (the_world->pool && hull.count > 1)
+	{
+		/* (HALO_JOLT_THREADS: the workers note the hulls' new contacts in the
+		order they find them, which is not the one thread's: put in one order
+		of their own (Jolt's simulation itself is the same with any number of
+		threads). h2_jolt_hull.c keeps of them the greatest closing speeds -
+		the same whatever their order - and with them the other hull met
+		fastest, which on an exact tie is the first: a hull met by two other
+		hulls in one step is counted, the one case the order could change) */
+		int count = hull.count < (int)(sizeof(hull.contacts) / sizeof(hull.contacts[0])) ? hull.count :
+			(int)(sizeof(hull.contacts) / sizeof(hull.contacts[0]));
+		bool order_matters = false;
+
+		if (hull.count > count)
+			window.overflow_steps++;
+		std::sort(hull.contacts, hull.contacts + count, [](const physics_jolt_contact &a, const physics_jolt_contact &b)
+		{
+			if (a.slot != b.slot)
+				return a.slot < b.slot;
+			if (a.other != b.other)
+				return a.other < b.other;
+			return std::memcmp(&a.speed, &b.speed, sizeof(physics_jolt_contact) - offsetof(physics_jolt_contact, speed)) < 0;
+		});
+		for (int index = 1; index < count && !order_matters; index++)
+			for (int earlier = index - 1; earlier >= 0 && hull.contacts[earlier].slot == hull.contacts[index].slot; earlier--)
+				if (hull.contacts[earlier].other >= 0 && hull.contacts[index].other >= 0 &&
+					hull.contacts[earlier].other != hull.contacts[index].other)
+					order_matters = true;
+		if (order_matters)
+			window.order_steps++;
+	}
 	the_world->step_us += us;
 	the_world->steps++;
 	window.us += us;
@@ -1442,6 +1520,10 @@ void physics_jolt_step(float dt, int collision_steps)
 	window.active_sum += (unsigned long long)active;
 	if (active > window.active_max)
 		window.active_max = active;
+	if (jolt_hash_on < 0)
+		jolt_hash_on = getenv("HALO_JOLT_HASH") && atoi(getenv("HALO_JOLT_HASH"));
+	if (jolt_hash_on)
+		jolt_hash_step();
 	int ragdolls = 0;
 	for (Ref<Ragdoll> &ragdoll : the_world->ragdolls)
 		ragdolls += ragdoll != nullptr;
@@ -1470,6 +1552,11 @@ void halo_jolt_timing_report(void)
 		(double)window.active_layer[layers::RAGDOLL] / (double)window.steps,
 		window.ragdolls_max, (double)memory.now / 1048576.0, (double)memory.peak / 1048576.0, knob.collision_steps,
 		knob.velocity_steps, knob.position_steps);
+	platform_log("jolt-steps: %lu of %lu with only ragdoll parts awake | %d worker threads (hull contacts whose order could "
+		"matter %lu, past the room %lu) | state hash %016llx (%lu steps)",
+		window.ragdoll_only_steps, window.steps, knob.threads, window.order_steps, window.overflow_steps,
+		jolt_hash_on > 0 ? jolt_state_hash : 0ULL,
+		(unsigned long)the_world->steps);
 	window = step_window();
 }
 
