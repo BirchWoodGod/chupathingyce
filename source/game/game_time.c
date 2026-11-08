@@ -191,6 +191,15 @@ long game_time_get(
 	return game_time_globals->local_time;
 }
 
+/* (port, logging) the tick, or -1 before game time exists: platform_log's
+HALO_LOG_TICKS prefix (xbox_kernel.c) stamps every log line with it, for
+timelines of a level's scripted events */
+long game_time_get_for_log(
+	void)
+{
+	return game_time_globals && game_time_globals->initialized ? game_time_globals->local_time : -1;
+}
+
 /* (port) with the tick on its own thread (tick_thread.c), game_time_update
 runs while the frame renders, and resets the elapsed ticks to 0 first: the
 render's once-a-frame countdowns (screen flashes, camera shake and
