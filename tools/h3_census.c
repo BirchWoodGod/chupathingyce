@@ -61,12 +61,12 @@ enum
 	CHUNK = 65536,
 	MAXIMUM_GROUPS = 256,
 	MAXIMUM_FILES = 8,
-	BITMAP_CAPS = 5,
+	BITMAP_CAPS = 7,
 	BITMAP_FROM = 4,
 	TOP_COUNT = 8,
 };
 
-static unsigned long const bitmap_caps[BITMAP_CAPS] = { 0x10000, 1024, 512, 256, 64 };
+static unsigned long const bitmap_caps[BITMAP_CAPS] = { 0x10000, 1024, 512, 256, 128, 64, 32 };
 static char const *bitmap_from_names[BITMAP_FROM] = { "levels", "characters", "objects", "rest" };
 
 enum
@@ -173,6 +173,7 @@ struct map_census
 	unsigned long long vita_deepest, vita_read, vita_indexed, vita_wanted;
 	unsigned long long vita_deepest_map, vita_read_map, vita_wanted_map;
 	long vita_largest_page;
+	unsigned long long bsp_declaration[32];   /* the Lbsp's vertex bytes by declaration */
 	double vita_pass_seconds[2];   /* the map's pages, shared.map's */
 	unsigned long vita_largest_deepest, vita_largest_size;
 	long armour_permutations[3];
@@ -192,12 +193,13 @@ struct shared_note
 	unsigned long bytes;
 	unsigned long end;
 	long map;
+	unsigned long group;
 };
 
 static struct shared_note *shared_notes;
 static long shared_note_count, shared_note_room, map_number;
 
-static void shared_note(unsigned long page, unsigned long offset, unsigned long bytes, unsigned long end)
+static void shared_note(unsigned long page, unsigned long offset, unsigned long bytes, unsigned long end, unsigned long group)
 {
 	if (shared_note_count == shared_note_room)
 	{
@@ -214,6 +216,7 @@ static void shared_note(unsigned long page, unsigned long offset, unsigned long 
 	shared_notes[shared_note_count].bytes = bytes;
 	shared_notes[shared_note_count].end = end;
 	shared_notes[shared_note_count].map = map_number;
+	shared_notes[shared_note_count].group = group;
 	shared_note_count++;
 }
 
@@ -547,8 +550,8 @@ static void bitmaps_capped(struct h3_cache *cache, struct map_census *c, unsigne
 		for (cap = 0; cap < BITMAP_CAPS; cap++)
 			c->bitmap_cap[cap][from] += bytes[cap];
 		if (getenv("H3_CENSUS_BITMAPS"))
-			printf("  bitmap %s %s full %llu 1024 %llu 512 %llu 256 %llu 64 %llu\n", bitmap_from_names[from], name, bytes[0],
-				bytes[1], bytes[2], bytes[3], bytes[4]);
+			printf("  bitmap %s %s full %llu 1024 %llu 512 %llu 256 %llu 128 %llu 64 %llu 32 %llu\n", bitmap_from_names[from], name,
+				bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6]);
 	}
 }
 
@@ -1352,7 +1355,13 @@ static boolean census_map(char const *name, struct map_census *c, boolean timing
 							unsigned long d;
 
 							if (h3_resource_pointer(&r, at + 12 * j, &kind_at, &d) && kind_at == 2)
+							{
+								unsigned long declaration = h3_resource_read32(&r, d + 4) & 0xFFFF;
+
 								sum_v += h3_resource_read32(&r, d + 8);
+								if (kind == KIND_GEOMETRY_BSP)
+									c->bsp_declaration[declaration < 32 ? declaration : 31] += h3_resource_read32(&r, d + 8);
+							}
 						}
 					}
 					n = (long)h3_resource_read32(&r, r.root + 0x24);
@@ -1380,7 +1389,7 @@ static boolean census_map(char const *name, struct map_census *c, boolean timing
 		{
 			p->vita_wanted += s->bytes;
 			if (p->shared >= 0)
-				shared_note(p->offset, s->offset, s->bytes, s->offset + s->size);
+				shared_note(p->offset, s->offset, s->bytes, s->offset + s->size, group);
 			if (s->offset + s->size > p->vita_deepest)
 				p->vita_deepest = s->offset + s->size;
 		}
@@ -1578,7 +1587,7 @@ static boolean census_map(char const *name, struct map_census *c, boolean timing
 			c->pages_touched, c->pages_shared, c->pages_stored, mb(c->page_compressed), mb(c->page_inflated),
 			mb(c->page_wanted), mb(c->page_deepest), c->largest_page, c->largest_shared >= 0 ? "shared" : "map",
 			mb(c->largest_size), mb(c->largest_deepest));
-		fprintf(detail, "  bitmaps: %ld images (%ld over 1024 a side); MB at full / 1024 / 512 / 256 / 64 a side:",
+		fprintf(detail, "  bitmaps: %ld images (%ld over 1024 a side); MB at full / 1024 / 512 / 256 / 128 / 64 / 32 a side:",
 			c->bitmap_images, c->bitmap_images_over_1024);
 		for (k = 0; k < BITMAP_FROM; k++)
 		{
@@ -1596,6 +1605,12 @@ static boolean census_map(char const *name, struct map_census *c, boolean timing
 				mb(c->armour_bitmaps[0][3]), c->armour_permutations[1], mb(c->armour_geometry[1]), mb(c->armour_bitmaps[1][0]),
 				mb(c->armour_bitmaps[1][2]), mb(c->armour_bitmaps[1][3]), c->armour_permutations[2], mb(c->armour_geometry[2]),
 				mb(c->armour_bitmaps[2][0]), mb(c->armour_bitmaps[2][2]), mb(c->armour_bitmaps[2][3]));
+		}
+		fprintf(detail, "\n  BSP vertices by declaration:");
+		for (k = 0; k < 32; k++)
+		{
+			if (c->bsp_declaration[k])
+				fprintf(detail, " [%ld: %.2f MB]", k, mb(c->bsp_declaration[k]));
 		}
 		fprintf(detail, "\n  tag section: %.1f MB the index, the resource controls and between\n  largest geometry/animation resources:",
 			mb(c->tag_index_bytes));
@@ -1778,9 +1793,10 @@ int main(int argc, char **argv)
 	}
 	maps_folder = argv[i++];
 	printf("| map | file | tag section | tags read | PC shader tags | BSP geometry | models (classic armour) | animation | "
-		"sbsp resources | bitmaps, all | MCC-only armour bitmaps | classic: full | at 1024 | at 512 | at 256 | bases (64) | "
+		"sbsp resources | bitmaps, all | MCC-only armour bitmaps | classic: full | at 1024 | at 512 | at 256 | at 128 | at 64 | "
+		"at 32 | "
 		"pages (shared.map) | inflated to the deepest required byte | largest page (deepest) |\n");
-	printf("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+	printf("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
 	for (; i < argc; i++)
 	{
 		unsigned long long bitmaps[BITMAP_CAPS], extra[BITMAP_CAPS], models, extra_geometry;
@@ -1803,11 +1819,12 @@ int main(int argc, char **argv)
 		models = c.kind_bytes[KIND_GEOMETRY_MODEL] + c.kind_bytes[KIND_GEOMETRY_OTHER];
 		models = models > extra_geometry ? models - extra_geometry : 0;
 		printf("ROW | %s | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f | "
+			"%.1f | %.1f | "
 			"%ld (%ld) | %.0f | %.0f %s (%.0f) |\n",
 			c.name, mb(c.file_size), mb(c.tag_section), mb(c.tag_level_groups), mb(c.tag_shader_groups),
 			mb(c.kind_bytes[KIND_GEOMETRY_BSP]), mb(models), mb(c.kind_bytes[KIND_ANIMATION]), mb(c.kind_bytes[KIND_BSP_TAG]),
 			mb(bitmaps[0]), mb(extra[0]), mb(bitmaps[0] - extra[0]), mb(bitmaps[1] - extra[1]), mb(bitmaps[2] - extra[2]),
-			mb(bitmaps[3] - extra[3]), mb(bitmaps[4] - extra[4]), c.pages_touched, c.pages_shared, mb(c.page_deepest_required),
+			mb(bitmaps[3] - extra[3]), mb(bitmaps[4] - extra[4]), mb(bitmaps[5] - extra[5]), mb(bitmaps[6] - extra[6]), c.pages_touched, c.pages_shared, mb(c.page_deepest_required),
 			mb(c.largest_size), c.largest_shared >= 0 ? "shared" : "map", mb(c.largest_deepest));
 		printf("MORE %s: tags wanted by the zone set %.1f MB, the gestalt %.1f MB, other groups %.1f MB, structure %.1f MB; "
 			"geometry vertex %.2f MB index %.2f MB; bitmap pages: required %.1f MB, optional %.1f MB; sound in pages %.1f MB; "
@@ -1831,7 +1848,9 @@ int main(int argc, char **argv)
 	{
 		long k, maps = map_number, distinct = 0;
 		unsigned long long every = 0, some = 0, every_deepest = 0, any_deepest = 0;
-		unsigned long page = 0xFFFFFFFFUL, page_every = 0, page_any = 0;
+		unsigned long page = 0xFFFFFFFFUL, page_every = 0, page_any = 0, every_groups[8] = { 0 };
+		unsigned long long every_group_bytes[8] = { 0 };
+		int g;
 
 		qsort(shared_notes, (size_t)shared_note_count, sizeof(*shared_notes), shared_note_compare);
 		for (k = 0; k < shared_note_count; )
@@ -1858,13 +1877,33 @@ int main(int argc, char **argv)
 			distinct++;
 			some += shared_notes[k].bytes;
 			if (users == maps)
+			{
+				int g;
+
 				every += shared_notes[k].bytes;
+				for (g = 0; g < 8 && every_groups[g] && every_groups[g] != shared_notes[k].group; g++)
+					;
+				if (g < 8)
+				{
+					every_groups[g] = shared_notes[k].group;
+					every_group_bytes[g] += shared_notes[k].bytes;
+				}
+			}
 			k = j;
 		}
 		every_deepest += page_every;
 		any_deepest += page_any;
 		printf("SHARED: %ld maps; %ld segments of shared.map wanted, %.1f MB; wanted by every map %.1f MB (its pages inflated to "
-			"%.0f MB); by any %.0f MB inflated\n", maps, distinct, mb(some), mb(every), mb(every_deepest), mb(any_deepest));
+			"%.0f MB); by any %.0f MB inflated; every map's by group:", maps, distinct, mb(some), mb(every), mb(every_deepest),
+			mb(any_deepest));
+		for (g = 0; g < 8 && every_groups[g]; g++)
+		{
+			char text[5];
+
+			group_text(every_groups[g], text);
+			printf(" %s %.1f MB", text, mb(every_group_bytes[g]));
+		}
+		printf("\n");
 	}
 	return failed ? 1 : 0;
 }
