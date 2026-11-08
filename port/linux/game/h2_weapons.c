@@ -1411,7 +1411,12 @@ programs (shaders.pak) have only what its levels drew; the tier is in the
 level's header, so a level of the other tier is made again) */
 H2_ALIGN static boolean h2w_scope_camera_wanted(void)
 {
-	return h2_caps_tier() == _h2_caps_tier_pc;
+	/* (every tier: Halo 2's lens shows the view down the barrel on the Vita
+	too - it had the flat "scope screen" glow, no view at all (Fable audit
+	Nov 7). Its cost, a copy of the screen while the rifle is out unzoomed,
+	is the PC's; HALO_H2_SCOPE_CAMERA_PC_ONLY=1: the PC tier's alone, as
+	before) */
+	return h2_caps_tier() == _h2_caps_tier_pc || !getenv("HALO_H2_SCOPE_CAMERA_PC_ONLY");
 }
 
 /* Halo 2's scope screen (the sniper rifle's: template texture_camera\scope,
