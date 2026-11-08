@@ -2689,6 +2689,203 @@ H2_ALIGN static long bitmap_made_at(struct build *build, char const *path, unsig
 	return build->bitmap_count++;
 }
 
+/* ---------- the loading screen's progress (h2_loading.c's sweep)
+
+Halo 2's loading screen goes with the load: its beam is where the load is. A
+Halo 2 level's load here is the make's phases (h2p_mark, on the make's
+thread) and then the load's steps (h2_load_step, on the loading screen's),
+then the BSP's switch in; each a share of the whole by what it took on a Vita
+(Zanzibar's, the dev Vita's insider.8 log, Nov 8: make 45 s, steps 30 s, the
+switch 2 s), and within the one under way its share so far by the time it has
+taken against what it should take at the rate the load has gone so far (an
+x86 PC loads ~40 times faster than a Vita: the same shares, its own rate). A
+load that makes its level twice (h2_level_direct_make in the other tag
+cache) goes on from where the screen was, the second make and the rest in
+what is left. The load's end is H2LP_LOAD_END: the reveal (h2_loading.c)
+takes it on toward the end of the sweep while the first view comes in. */
+static struct h2lp_stage
+{
+	char const *name;
+	unsigned short ms;
+} const h2lp_make[] = {
+	{ "open and structure", 450 }, { "level gather", 8000 }, { "campaign BSPs", 1000 }, { "bump maps", 1500 },
+	{ "objects and decals", 2200 }, { "weapons and HUD", 14500 }, { "effects", 1450 }, { "model maps", 1650 },
+	{ "menu", 50 }, { "bipeds and AI", 2900 }, { "kit load", 2800 }, { "file begun", 10 }, { "kit data and sounds", 90 },
+	{ "bitmaps", 5800 }, { "lightmaps", 10 }, { "tags: the kit placed", 130 }, { "tags: the table and names", 20 },
+	{ "tags: the scenario", 80 }, { "tags: the sky", 50 }, { "tags: the objects, graphs", 2000 }, { "tags: the models", 10 },
+	{ "tags: the weapons and bipeds", 600 }, { "tags: the AI and effects", 300 }, { "tags: the shaders and bitmaps", 300 },
+	{ "tags: the decals", 300 }, { "tags and BSP made", 100 }, { "BSP written", 100 }, { "tags written", 100 },
+}, h2lp_steps[] = {
+	/* (the first: the make's end, or a level file's tags read) */
+	{ "the tags made or read", 0 }, { "the tags made at load", 10 }, { "the models at load", 40 },
+	{ "the tag check and buffers", 880 }, { "the in-game menus", 630 }, { "forge", 10 }, { "the player models", 10 },
+	{ "the bipeds' part palettes", 10 }, { "the AI", 530 }, { "sounds: the maps opened", 770 }, { "sounds: the classes", 35 },
+	{ "sounds: the rows", 150 }, { "sounds: the looping sounds", 105 }, { "sounds: the scripts' sounds", 5 },
+	{ "sounds: the main menu's", 5 }, { "sounds: the rows' Halo 2 sounds found", 6350 }, { "sounds: the block made", 25 },
+	{ "sounds: the emitters", 10 }, { "the sounds", 15 }, { "the texture sources", 230 },
+	{ "the texture streaming's bases", 4800 }, { "the player physics", 5 }, { "the ragdolls and props", 635 },
+	{ "the phantoms", 100 }, { "the rules", 135 }, { "the weapons' values", 4900 }, { "the overshields", 5 },
+	{ "the bipeds' globals", 210 }, { "the keep's end", 5 }, { "world: opened", 85 }, { "world: the skies and fogs", 4500 },
+	{ "world: the leaves", 5 }, { "world: the BSP's tables", 430 }, { "world: the BSP made", 5 },
+	{ "world: before the count", 5 }, { "world: counted", 1970 }, { "world: filled", 2110 },
+};
+enum
+{
+	H2LP_MAKE_COUNT = sizeof(h2lp_make) / sizeof(h2lp_make[0]),
+	H2LP_STEP_COUNT = sizeof(h2lp_steps) / sizeof(h2lp_steps[0]),
+	/* (the BSP's switch in, after the last step: game_load's end) */
+	H2LP_SWITCH_MS = 2000,
+};
+/* (the screen's place at the load's end; the reveal goes on from it) */
+#define H2LP_LOAD_END 0.90f
+
+static struct
+{
+	pthread_mutex_t lock;
+	boolean active;
+	real origin, last;
+	/* the shares done (Vita ms) and the next stage's, since the pass began */
+	double done, next;
+	unsigned long long pass_us, stage_us;
+	long make_at, step_at, makes;
+} h2lp = { PTHREAD_MUTEX_INITIALIZER };
+
+H2_ALIGN static double h2lp_total(void)
+{
+	static double total;
+	long k;
+
+	if (total <= 0.0)
+	{
+		for (k = 0; k < H2LP_MAKE_COUNT; k++)
+			total += h2lp_make[k].ms;
+		for (k = 0; k < H2LP_STEP_COUNT; k++)
+			total += h2lp_steps[k].ms;
+		total += H2LP_SWITCH_MS;
+	}
+	return total;
+}
+
+/* (the lock held) the load's place now, 0..1 of the load alone */
+H2_ALIGN static real h2lp_fraction(unsigned long long now)
+{
+	double total = h2lp_total(), rate, expected, frac, within;
+
+	/* (Vita ms of the shares a real ms: the load's own rate once a few
+	seconds' worth of Vita shares are done; before, a Vita's or a PC's) */
+#if defined(HALO_VITA)
+	rate = 1.0;
+#else
+	rate = 0.03;
+#endif
+	if (h2lp.done >= 2000.0 && now > h2lp.pass_us)
+		rate = (double)(now - h2lp.pass_us) / 1000.0 / h2lp.done;
+	expected = h2lp.next * rate;
+	frac = expected > 0.0 && now > h2lp.stage_us ? (double)(now - h2lp.stage_us) / 1000.0 / expected : 0.0;
+	/* (its share as the time goes, eased toward its end past 90% of it: a
+	stage that runs long never runs into the next's) */
+	within = frac <= 0.9 ? frac : 1.0 - 0.1 * exp(-(frac - 0.9) / 0.5);
+	return (real)((h2lp.done + h2lp.next * within) / total);
+}
+
+/* (h2_load_step(NULL)) a Halo 2 level's load begins, the screen at origin (the copy's share, if any) */
+H2_ALIGN static void h2lp_begin(boolean active, real origin)
+{
+	pthread_mutex_lock(&h2lp.lock);
+	h2lp.active = active;
+	h2lp.origin = h2lp.last = origin;
+	h2lp.done = 0.0;
+	h2lp.next = h2lp_make[0].ms;
+	h2lp.pass_us = h2lp.stage_us = vita_host_time_us();
+	h2lp.make_at = h2lp.step_at = -1;
+	h2lp.makes = 0;
+	pthread_mutex_unlock(&h2lp.lock);
+}
+
+/* (h2p_begin) a make begins: a second in the load goes on from where the screen is */
+H2_ALIGN static void h2lp_make_begin(void)
+{
+	pthread_mutex_lock(&h2lp.lock);
+	if (h2lp.active)
+	{
+		if (h2lp.makes++)
+		{
+			h2lp.origin = h2lp.last;
+			h2lp.done = 0.0;
+			h2lp.pass_us = vita_host_time_us();
+		}
+		h2lp.make_at = -1;
+		h2lp.next = h2lp_make[0].ms;
+		h2lp.stage_us = vita_host_time_us();
+	}
+	pthread_mutex_unlock(&h2lp.lock);
+}
+
+/* (h2p_mark, h2_load_step) the stage named done: the shares through it
+done, the next the one after it in the table (a name not in it changes
+nothing) */
+H2_ALIGN static void h2lp_done(boolean step, char const *name)
+{
+	struct h2lp_stage const *table = step ? h2lp_steps : h2lp_make;
+	long count = step ? H2LP_STEP_COUNT : H2LP_MAKE_COUNT, k, j;
+
+	pthread_mutex_lock(&h2lp.lock);
+	for (k = 0; h2lp.active && k < count; k++)
+	{
+		if (strncmp(name, table[k].name, strlen(table[k].name)))
+			continue;
+		h2lp.done = 0.0;
+		if (step)
+		{
+			for (j = 0; j < H2LP_MAKE_COUNT; j++)
+				h2lp.done += h2lp_make[j].ms;
+		}
+		for (j = 0; j <= k; j++)
+			h2lp.done += table[j].ms;
+		if (step)
+			h2lp.step_at = k;
+		else
+			h2lp.make_at = k;
+		h2lp.next = k + 1 < count ? table[k + 1].ms : step ? H2LP_SWITCH_MS : h2lp_steps[0].ms;
+		h2lp.stage_us = vita_host_time_us();
+		break;
+	}
+	pthread_mutex_unlock(&h2lp.lock);
+}
+
+/* (game.c, each frame of the screen while a Halo 2 level loads) the
+screen's progress, 0..H2LP_LOAD_END; -1 when no Halo 2 level's load is under
+way (the caller's own then) */
+real h2_load_progress(void)
+{
+	real progress = -1.0f;
+
+	pthread_mutex_lock(&h2lp.lock);
+	if (h2lp.active)
+	{
+		progress = h2lp.origin + (H2LP_LOAD_END - h2lp.origin) * h2lp_fraction(vita_host_time_us());
+		if (progress < h2lp.last)
+			progress = h2lp.last;
+		if (progress > H2LP_LOAD_END)
+			progress = H2LP_LOAD_END;
+		/* (tests: HALO_H2_LOAD_PROGRESS_LOG=1 says each 2% it passes, and when) */
+		if (getenv("HALO_H2_LOAD_PROGRESS_LOG") && (long)(progress * 50.0f) != (long)(h2lp.last * 50.0f))
+			platform_log("h2 load progress: %.3f at %.1f s (make phase %ld, step %ld)", progress,
+				(vita_host_time_us() - h2lp.pass_us) / 1e6, h2lp.make_at, h2lp.step_at);
+		h2lp.last = progress;
+	}
+	pthread_mutex_unlock(&h2lp.lock);
+	return progress;
+}
+
+/* (game_loading_screen_end) the load over: its steps no longer drive the screen */
+void h2_load_progress_end(void)
+{
+	pthread_mutex_lock(&h2lp.lock);
+	h2lp.active = FALSE;
+	pthread_mutex_unlock(&h2lp.lock);
+}
+
 /* a bitmap tag's first image's pixels (the top mip), its size and format */
 /* ---------- the build's time, by part (thin levels, Nov 3): HALO_H2_BUILD_PROFILE logs it
 (always kept: a few clock reads a phase and a bitmap) */
@@ -2713,6 +2910,7 @@ H2_ALIGN static void h2p_begin(void)
 	h2_build_heap_unit("the make's first phase (the map opened, its structure read)");
 	h2_cache_io_counts(&h2p_io[0], &h2p_io[1], &h2p_io[2], &h2p_io[3], &h2p_io[4]);
 	memcpy(h2p_io_mark, h2p_io, sizeof(h2p_io_mark));
+	h2lp_make_begin();
 }
 /* (the time since the last mark, said under `name`) */
 H2_ALIGN static void h2p_mark(char const *name)
@@ -2734,6 +2932,7 @@ H2_ALIGN static void h2p_mark(char const *name)
 	memcpy(h2p_io_mark, io_now, sizeof(h2p_io_mark));
 	h2p_last = now;
 	h2_level_phase_last = name;
+	h2lp_done(FALSE, name);
 	/* (what an allocation that gets no memory was for, until a maker names
 	its part: the make's next phase - h2_build_heap_unit; no maker's name
 	from before left standing) */
@@ -26647,6 +26846,11 @@ void h2_load_step(char const *what)
 		h2_cache_io_counts(&load_step_io[0], &load_step_io[1], &load_step_io[2], &load_step_io[3], &load_step_io[4]);
 		load_step_thread = pthread_self();
 		load_step_thread_known = !what;
+		{
+			extern real game_loading_screen_h2_origin(void);
+
+			h2lp_begin(!what, !what ? game_loading_screen_h2_origin() : 0.0f);
+		}
 		return;
 	}
 	if (load_step_first)
@@ -26663,6 +26867,7 @@ void h2_load_step(char const *what)
 				(io[1] - load_step_io[1]) >> 10, (io[2] - load_step_io[2]) / 1000, io[3] - load_step_io[3], (io[4] - load_step_io[4]) / 1000);
 		memcpy(load_step_io, io, sizeof(io));
 		platform_log("h2 load: %s %.0f ms (%.1f s in%s)", what, (now - load_step_last) / 1000.0, (now - load_step_first) / 1e6, reads);
+		h2lp_done(TRUE, what);
 		load_gap_note(what, now);
 	}
 	game_loading_screen_h2_wait();
