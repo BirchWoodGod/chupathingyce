@@ -127,6 +127,8 @@ void *halo_d3d_resource_pointer(const void *resource)
 	return PLATFORM_PHYSICAL_TO_VIRTUAL(fields[1]);
 }
 
+static BOOL index_memory_placed(const void *indices);
+
 ULONG WINAPI D3DResource_Release(D3DResource *resource)
 {
 	DWORD *fields = (DWORD *)resource;
@@ -142,9 +144,9 @@ ULONG WINAPI D3DResource_Release(D3DResource *resource)
 	{
 		if ((fields[0] & D3DCOMMON_TYPE_MASK) == D3DCOMMON_TYPE_INDEXBUFFER)
 		{
-			/* (indices placed in the window are their placer's to free:
-			halo_d3d_index_buffer_place) */
-			if (!platform_is_contiguous((void *)fields[1]))
+			/* (indices placed in the window or a Halo 2 world's geometry
+			block are their placer's to free: halo_d3d_index_buffer_place) */
+			if (!index_memory_placed((void *)fields[1]))
 				free((void *)fields[1]);
 		}
 		else if (fields[1])
@@ -437,19 +439,33 @@ HRESULT WINAPI D3DDevice_CreateIndexBuffer(UINT length, DWORD usage, D3DFORMAT f
 	return S_OK;
 }
 
-/* (port) the index buffer's indices placed at `indices`, memory of the
-window its caller holds and frees after releasing the buffer (a Custom
-Edition map's model strips, read in place by the Vita's device:
-halo_d3d_static_indices); the memory it was made with is freed */
-void halo_d3d_index_buffer_place(void *buffer, void *indices)
+/* (port/linux/src/xbox_memory.c) a Halo 2 world's geometry apart from its tag cache */
+int halo_world_geometry_holds(const void *address, unsigned long size);
+
+/* memory an index buffer's indices may be placed at: its placer's, not freed
+with the buffer - the window, or a Halo 2 world's geometry block apart from
+the tag cache (h2_world_load.inc world_room_carve) */
+static BOOL index_memory_placed(const void *indices)
+{
+	return platform_is_contiguous(indices) || halo_world_geometry_holds(indices, 2);
+}
+
+/* (port) the index buffer's indices placed at `indices`, memory its caller
+holds and frees after releasing the buffer - the window (a Custom Edition
+map's model strips, read in place by the Vita's device:
+halo_d3d_static_indices) or a Halo 2 world's geometry block (its runs'
+triangles, read in place: d3d8_gxm.c memory_is_static); the memory it was
+made with is freed. FALSE, the buffer as it was, for other memory */
+BOOL halo_d3d_index_buffer_place(void *buffer, void *indices)
 {
 	D3DIndexBuffer *index_buffer = buffer;
 
-	if (!index_buffer || !indices || !platform_is_contiguous(indices))
-		return;
-	if (index_buffer->Data && !platform_is_contiguous((void *)index_buffer->Data))
+	if (!index_buffer || !indices || !index_memory_placed(indices))
+		return FALSE;
+	if (index_buffer->Data && !index_memory_placed((void *)index_buffer->Data))
 		free((void *)index_buffer->Data);
 	index_buffer->Data = (DWORD)indices;
+	return TRUE;
 }
 
 /* ---------- palettes */

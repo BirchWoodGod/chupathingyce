@@ -123,7 +123,7 @@ them in place (port/vita/platform/d3d8_gxm.c); and an index buffer's
 indices placed there instead of the memory it was made with
 (port/linux/src/d3d8_resources.c) */
 void halo_d3d_static_indices(const void *base, unsigned long bytes);
-void halo_d3d_index_buffer_place(void *buffer, void *indices);
+int halo_d3d_index_buffer_place(void *buffer, void *indices);
 /* whether a Halo Custom Edition map's multiplayer vehicles are chosen by
 their placements' spawn flags, as in retail Halo, and whether a vehicle
 placement is placed in the running game

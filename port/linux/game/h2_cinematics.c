@@ -334,6 +334,15 @@ static void track_free(struct track *track)
 
 /* a graph's (Halo 2's handle) animation named name, its root node's
 places; FALSE if it is not there */
+unsigned long long vita_host_time_us(void) __attribute__((weak));
+
+/* (a decode of over 50 ms logged: the search by name and the decode timed,
+"h2 cinematics: slow decode") */
+static unsigned long long decode_now(void)
+{
+	return vita_host_time_us ? vita_host_time_us() : 0;
+}
+
 H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct track *track)
 {
 	struct h2_cache *cache = h2_scripts_cache();
@@ -343,6 +352,8 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 	struct h2_animation_pose *poses = NULL;
 	unsigned char *sets = NULL;
 	short node_count = 0, frame_count = 0, type = 0;
+	unsigned long long started = decode_now(), searched = 0;
+	static int slow_logged;
 
 	memset(track, 0, sizeof(*track));
 	if (!cache || !name || (jmad = h2_cache_tag_from_handle(cache, (unsigned long)graph_handle)) == NONE ||
@@ -358,6 +369,7 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 		if (h2_cache_string(cache, h2_cache_read32(cache, animations + JMAD_ANIMATION_SIZE * i), text, sizeof(text)) && !strcmp(text, name))
 			animation = i;
 	}
+	searched = decode_now();
 	if (animation == NONE || !h2_animation_decode_raw(cache, jmad, animation, &poses, &sets, &node_count, &frame_count, &type) ||
 		node_count < 1 || frame_count < 1)
 	{
@@ -410,6 +422,10 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 	free(poses);
 	free(sets);
 	h2_cine.decoded++;
+	if (started && decode_now() - started > 50000 && slow_logged++ < 32)
+		platform_log("h2 cinematics: slow decode %s: %.1f ms (found %ld of %ld by name in %.1f ms, decoded %d nodes x %d frames in %.1f ms)",
+			name, (decode_now() - started) / 1000.0, animation, count, (searched - started) / 1000.0, (int)node_count, (int)frame_count,
+			(decode_now() - searched) / 1000.0);
 	return track->frames != NULL;
 }
 

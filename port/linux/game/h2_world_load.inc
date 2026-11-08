@@ -45,6 +45,7 @@ void texture_cache_hardware_format_make(struct bitmap_data *bitmap, void *textur
 where it is, for a world's geometry: NULL none */
 unsigned char *halo_world_geometry_acquire(unsigned long bytes);
 void halo_world_geometry_release(void *address);
+int halo_world_geometry_holds(const void *address, unsigned long size);
 unsigned long texture_cache_hardware_format_size(void);
 void *platform_contiguous_side_alloc(unsigned long size, unsigned long alignment);
 
@@ -81,7 +82,7 @@ static struct
 
 unsigned long long vita_host_time_us(void);
 void platform_memory_log(const char *when, const char *map_name);
-void halo_d3d_index_buffer_place(void *buffer, void *indices);
+int halo_d3d_index_buffer_place(void *buffer, void *indices);
 void halo_d3d_buffer_in_place(const void *buffer, int in_place);
 
 /* (world_gather_begin) the BSP's lightmap found: its clusters' and
@@ -1509,13 +1510,16 @@ H2_ALIGN static void world_last_free(void)
 	}
 	world_collision_install(FALSE);
 	free(h2_world.collision_memory);
+	/* (the index buffers' records before the block: one placed over its
+	triangles is told from a copy of its own by the block it lies in,
+	d3d8_resources.c index_memory_placed) */
+	for (i = 0; i < h2_world.group_count; i++)
+		if (h2_world.groups[i].index_buffer)
+			IDirect3DIndexBuffer8_Release((D3DIndexBuffer *)h2_world.groups[i].index_buffer);
 	/* (the buffers' records gone above, the GPU done with them: the block
 	given back - halo_world_geometry_release waits for the GPU) */
 	if (h2_world.apart)
 		halo_world_geometry_release(h2_world.apart);
-	for (i = 0; i < h2_world.group_count; i++)
-		if (h2_world.groups[i].index_buffer)
-			IDirect3DIndexBuffer8_Release((D3DIndexBuffer *)h2_world.groups[i].index_buffer);
 	free(h2_world.groups);
 	free(h2_world.buffers);
 	free(h2_world.atlas_hardware);
@@ -1675,7 +1679,10 @@ H2_ALIGN static void world_load_body(char const *maps_directory, char const *nam
 		for (i = 0; i < h2_world.group_count; i++)
 		{
 			struct h2_world_group *g = &h2_world.groups[i];
-			boolean in_place = g->in_room && h2_world.room_contiguous;
+			/* (a run in the room, or in the geometry block apart from it -
+			world_room_carve: the block is the GPU's, read where it is) */
+			boolean in_place = g->in_room && (h2_world.apart ? halo_world_geometry_holds(g->triangles, (unsigned long)g->triangle_count * 6) :
+				h2_world.room_contiguous);
 
 			{
 				D3DIndexBuffer *index_buffer = NULL;
@@ -1683,19 +1690,27 @@ H2_ALIGN static void world_load_body(char const *maps_directory, char const *nam
 
 				/* (in the room: the buffer's record over the room's triangles,
 				read where they are - a Custom Edition map's model strips are
-				placed so; else a copy of its own) */
-				if (IDirect3DDevice8_CreateIndexBuffer(global_d3d_device, in_place ? 2 : (UINT)(g->triangle_count * 6),
+				placed so; else a copy of its own. A record of 2 bytes whose
+				place was refused drew whatever followed them in the C heap as
+				the run's triangles: the Vita's Cairo Station and Old Mombasa
+				drawn with their world apart, torn across the screen) */
+				if (in_place && IDirect3DDevice8_CreateIndexBuffer(global_d3d_device, 2, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16,
+						D3DPOOL_MANAGED, &index_buffer) >= 0 && index_buffer && !halo_d3d_index_buffer_place(index_buffer, g->triangles))
+				{
+					platform_log("h2 world: run %ld's triangles not placed where they are (%p): copied", i, (void *)g->triangles);
+					IDirect3DIndexBuffer8_Release(index_buffer);
+					index_buffer = NULL;
+					in_place = FALSE;
+				}
+				if (in_place)
+					g->index_buffer = index_buffer;
+				else if (IDirect3DDevice8_CreateIndexBuffer(global_d3d_device, (UINT)(g->triangle_count * 6),
 						D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED, &index_buffer) >= 0 && index_buffer)
 				{
-					if (in_place)
-						halo_d3d_index_buffer_place(index_buffer, g->triangles);
-					else
-					{
-						IDirect3DIndexBuffer8_Lock(index_buffer, 0, (UINT)(g->triangle_count * 6), &locked, 0);
-						if (locked)
-							memcpy(locked, g->triangles, (unsigned long)g->triangle_count * 6);
-						IDirect3DIndexBuffer8_Unlock(index_buffer);
-					}
+					IDirect3DIndexBuffer8_Lock(index_buffer, 0, (UINT)(g->triangle_count * 6), &locked, 0);
+					if (locked)
+						memcpy(locked, g->triangles, (unsigned long)g->triangle_count * 6);
+					IDirect3DIndexBuffer8_Unlock(index_buffer);
 					g->index_buffer = index_buffer;
 				}
 			}
