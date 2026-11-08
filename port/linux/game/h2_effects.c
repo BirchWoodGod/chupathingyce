@@ -1907,6 +1907,11 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 			m->emission_radius[0], m->emission_radius[1], m->tint[0][0], m->tint[1][0], m->tint[0][1], m->tint[0][2], m->tint[0][3],
 			m->tint[1][1], m->tint[1][2], m->tint[1][3], m->attached, m->camera_mode, m->physics, m->direction[0] * 57.29578f,
 			m->direction[1] * 57.29578f, m->offset[0], m->offset[1], m->offset[2], m->style.sort_bias);
+		fprintf(stderr, "    size: present %d input %d range %d type %d flags %x min %.3f max %.3f; particle scale: present %d input %d range %d type %d "
+			"min %.3f max %.3f; alpha: present %d input %d type %d min %.3f max %.3f; particle alpha present %d input %d type %d min %.3f max %.3f\n",
+			size.present, size.input, size.range, size.type, size.flags, size.minimum, size.maximum, p_scale.present, p_scale.input,
+			p_scale.range, p_scale.type, p_scale.minimum, p_scale.maximum, alpha.present, alpha.input, alpha.type, alpha.minimum, alpha.maximum,
+			p_alpha.present, p_alpha.input, p_alpha.type, p_alpha.minimum, p_alpha.maximum);
 		for (i = 0; i < H2_PARTICLE_STYLE_SAMPLES; i++)
 			fprintf(stderr, "    %ld: scale %.2f alpha %.2f rgb %.2f %.2f %.2f\n", i, m->style.scale[i], m->style.alpha[i],
 				m->style.color[i][0], m->style.color[i][1], m->style.color[i][2]);
