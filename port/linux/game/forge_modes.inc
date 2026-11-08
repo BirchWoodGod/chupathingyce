@@ -22,8 +22,8 @@ layout's Hunters and Elite commanders). After each set a BONUS ROUND
 rush, each kill its big points (the marker's), a death no life, its timer on
 the HUD, its total at the end (and the carnage report's BONUS).
 
-Built-in layouts (forge_modes_builtins: Blood Gulch, Sidewinder, Hang 'Em
-High): our own places - the players' start and respawn points, the AI spawn
+Built-in layouts (forge_modes_builtins: Blood Gulch, Battle Creek, Hang
+'Em High): our own places - the players' start and respawn points, the AI spawn
 zones of each round and wave, their drop points, the bonus round's place -
 chosen from each map's own starting locations ("forge mode places" logs
 them), put in the Forge layout's table as the map loads (no Forge needed
@@ -230,27 +230,26 @@ static struct
 			{ 64.f, -112.f, 1.f, _forge_mode_squad_elite_commanders, 3, 0x06, FORGE_FILE_MODE_HEAVY_WAVE, 5, -0.96f },
 		},
 		{ 63.f, -117.f, 1.f, 10.f } },
-	/* Sidewinder: the players in the middle by the blast door's ridge, the
-	Covenant from the snow at the two far ends and the bases' sides */
-	{ "sidewinder",
-		{ { -5.95f, -12.70f, 0.17f, 1.50f }, { 4.13f, -12.74f, 0.17f, 1.51f }, { -1.f, -14.f, 0.17f, 1.57f },
-			{ 0.f, -11.f, 0.17f, 1.57f } },
+	/* Battle Creek: the players by the creek before the blue base, the
+	Covenant out of the red base, then from behind them */
+	{ "beavercreek",
+		{ { 11.38f, 18.55f, -0.22f, 0.f }, { 11.28f, 8.58f, -0.22f, 0.f }, { 7.21f, 7.15f, -0.22f, 0.3f },
+			{ 11.3f, 13.6f, -0.22f, 0.f } },
 		{
-			{ 43.02f, 40.96f, 0.16f, _forge_mode_squad_grunts, 4, 0, 0, 6, FORGE_MODES_GROUND },
-			{ -43.37f, 41.47f, 0.16f, _forge_mode_squad_grunts_jackals, 4, 0, 0x1E, 6, FORGE_MODES_GROUND },
-			{ 52.59f, 25.33f, 0.16f, _forge_mode_squad_elite_grunts, 4, 0x06, 0x1C, 6, FORGE_MODES_GROUND },
-			{ -52.88f, 25.30f, 0.16f, _forge_mode_squad_elites, 2, 0x04, 0x18, 6, FORGE_MODES_GROUND },
-			{ 11.05f, -33.31f, -3.84f, _forge_mode_squad_grunts, 3, 0x06, 0x0C, 5, FORGE_MODES_GROUND },
-			{ 43.02f, 40.96f, 0.16f, _forge_mode_squad_hunters, 2, 0, FORGE_FILE_MODE_HEAVY_WAVE, 6, FORGE_MODES_GROUND },
-			{ -43.37f, 41.47f, 0.16f, _forge_mode_squad_elite_commanders, 3, 0x06, FORGE_FILE_MODE_HEAVY_WAVE, 6,
+			{ 25.54f, 8.19f, -0.22f, _forge_mode_squad_grunts, 4, 0, 0, 3, FORGE_MODES_GROUND },
+			{ 27.04f, 18.03f, -0.22f, _forge_mode_squad_grunts_jackals, 4, 0, 0x1E, 3, FORGE_MODES_GROUND },
+			{ 30.03f, 12.17f, -0.22f, _forge_mode_squad_elite_grunts, 4, 0x06, 0x1C, 3, FORGE_MODES_GROUND },
+			{ -2.11f, 10.44f, -0.15f, _forge_mode_squad_elites, 2, 0x04, 0x18, 3, FORGE_MODES_GROUND },
+			{ 22.14f, 20.37f, -0.22f, _forge_mode_squad_hunters, 2, 0, FORGE_FILE_MODE_HEAVY_WAVE, 3, FORGE_MODES_GROUND },
+			{ 0.2f, 16.98f, -0.15f, _forge_mode_squad_elite_commanders, 3, 0x06, FORGE_FILE_MODE_HEAVY_WAVE, 3,
 				FORGE_MODES_GROUND },
 		},
-		{ 0.f, 30.f, 0.16f, 14.f } },
+		{ 27.8f, 13.5f, -0.22f, 4.f } },
 	/* Hang 'Em High: the players on the red side's floor, the Covenant
 	among the blue side's tombstones and the far corners */
 	{ "hangemhigh",
-		{ { 10.84f, 2.19f, -7.95f, -1.03f }, { 13.07f, 10.23f, -6.43f, -1.57f }, { 6.79f, 3.06f, -6.43f, -0.5f },
-			{ 12.82f, 7.16f, -7.95f, -1.2f } },
+		{ { 10.84f, 2.19f, -7.95f, -0.88f }, { 12.82f, 7.16f, -7.95f, -0.88f }, { 10.69f, -5.99f, -7.95f, -0.6f },
+			{ 6.79f, -7.93f, -7.95f, -0.6f } },
 		{
 			{ 25.20f, -16.84f, -7.95f, _forge_mode_squad_grunts, 4, 0, 0, 4, FORGE_MODES_GROUND },
 			{ 28.17f, -10.00f, -7.95f, _forge_mode_squad_grunts_jackals, 4, 0, 0x1E, 4, FORGE_MODES_GROUND },
@@ -2647,6 +2646,26 @@ static boolean forge_modes_command(
 			forge_modes.state, forge_modes.set, forge_modes.round, forge_modes.wave, forge_modes.score, forge_modes.kills,
 			forge_modes.player_kills, forge_modes.deaths, forge_modes.lives, forge_modes_alive(FALSE), forge_modes_alive(TRUE),
 			forge_modes.pending_count, game_difficulty_level_get(), forge_modes.skulls_on);
+		/* (and how far the nearest enemy is from the player) */
+		{
+			long player_index = forge_modes_local_player();
+			long unit_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+			real nearest = -1.f;
+			short index;
+
+			for (index = 0; forge_modes_living_unit(unit_index) && index < forge_modes.unit_count; index++)
+			{
+				real_point3d a, b;
+
+				if (forge_modes.units[index].ally || !forge_modes_living_unit(forge_modes.units[index].unit_index))
+					continue;
+				object_get_origin(unit_index, &a);
+				object_get_origin(forge_modes.units[index].unit_index, &b);
+				if (nearest < 0.f || distance3d(&a, &b) < nearest)
+					nearest = distance3d(&a, &b);
+			}
+			platform_log("forge modes: the nearest enemy %.1f wu from the player", nearest);
+		}
 		return TRUE;
 	}
 	/* (tests) "mode clear": every enemy killed as the local player's kill;
