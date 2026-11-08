@@ -9,7 +9,7 @@ next time) and leaves. The text and the rows are menu_functions.c's (port h3 ste
 <menus>
 	<strings name="h3/steam_text">
 		<string text="DOWNLOAD FROM STEAM"/>
-		<string text="Select"/>
+		<string text="{footer}Select"/>
 	</strings>
 
 	<widget name="h3/steam/title" type="text" left="52" top="46" width="536" height="24" font="h3/font_title" color="#FFF2F6FA" text_y="1" string_list="h3/steam_text" string_index="0"/>
