@@ -557,7 +557,7 @@ struct h2v_vehicle
 	unit_object_type.cpp's seat test - a boarder no faster or slower than
 	the vehicle by more than it) */
 	long seat_count;
-	struct
+	struct h2v_seat
 	{
 		char label[32];
 		char marker[32];        /* (its marker name, 8) */
@@ -566,7 +566,18 @@ struct h2v_vehicle
 		unsigned long flags;
 		char camera_marker[32];     /* (0x60, as h2w_name writes it) its camera's marker */
 		float camera_pitch[2];      /* (0x6C, 0x70) its camera's pitch range */
+		/* (0x74, its first camera track's control points - a position and an
+		orientation each -, h2v_seat_track_write; track_slot its tag's place
+		among the vehicle's seat tracks, h2v_seat_track_tag; NONE none) */
+		long camera_point_count;
+		float camera_points[16][7];
+		long track_slot;
 	} seats[16];
+	/* (its child objects' seats - the Warthog's gunner on its turret -: for
+	their cameras alone, h2v_seat_track_tag; their slots after the seats') */
+	long child_seat_count;
+	struct h2v_seat child_seats[4];
+	long seat_track_count;
 	/* (its sliding: maximum left and right slide, acceleration and
 	deceleration, a Ghost's strafe) */
 	float slide[4];
@@ -2709,6 +2720,61 @@ H2_ALIGN static long h2v_source_tag(struct h2_cache *cache, long kind)
 	return h2_vehicle;
 }
 
+/* a Halo 2 seat's (at: its 0xB0 bytes) first camera track's control
+points (0x74: its tracks, 8 bytes each, a 'trak' reference; the track's
+control points at 4, 0x1C each: a position and an orientation), at most 16;
+count 0 none */
+H2_ALIGN static void h2v_seat_track_read(struct h2_cache *cache, unsigned long at, long *count, float points[16][7])
+{
+	long tracks, track, n = 0;
+	unsigned long track_block, point_block;
+	struct h2_cache_tag track_tag;
+	long point_count;
+
+	*count = 0;
+	if (!h2_cache_block(cache, at + 0x74, 8, &tracks, &track_block) || tracks < 1 ||
+		(track = h2_cache_reference(cache, track_block)) == NONE || !h2_cache_tag_get(cache, track, &track_tag) ||
+		!h2_cache_block(cache, track_tag.address + 4, 0x1C, &point_count, &point_block))
+	{
+		return;
+	}
+	for (n = 0; n < point_count && n < 16; n++)
+	{
+		int q;
+
+		for (q = 0; q < 7; q++)
+			points[n][q] = h2w_read_real(cache, point_block + 0x1C * (unsigned long)n + 4 * (unsigned long)q);
+	}
+	*count = n;
+}
+
+/* a Halo 2 seat (at: its 0xB0 bytes) read: its label at 4, marker 8,
+flags 0, entry radius 0x98, camera marker 0x60, pitch range 0x6C..0x70, its
+camera track (0x74), maximum relative velocity 0xA4; FALSE with no label */
+H2_ALIGN static boolean h2v_seat_read(struct h2_cache *cache, unsigned long at, struct h2v_seat *seat)
+{
+	char none[4];
+
+	memset(seat, 0, sizeof(*seat));
+	seat->track_slot = NONE;
+	if (!h2_cache_string(cache, h2_cache_read32(cache, at + 4), seat->label, sizeof(seat->label)))
+		return FALSE;
+	if (!h2_cache_string(cache, h2_cache_read32(cache, at + 8), seat->marker, sizeof(seat->marker)))
+		seat->marker[0] = 0;
+	seat->flags = h2_cache_read32(cache, at);
+	seat->entry_radius = h2w_read_real(cache, at + 0x98);
+	h2w_name(cache, h2_cache_read32(cache, at + 0x60), seat->camera_marker, sizeof(seat->camera_marker));
+	/* (none - the Warthog's and Ghost's driver's -: the vehicle's origin, as
+	this engine's empty seat camera marker) */
+	if (!h2_cache_string(cache, h2_cache_read32(cache, at + 0x60), none, sizeof(none)) || !none[0])
+		seat->camera_marker[0] = 0;
+	seat->camera_pitch[0] = h2w_read_real(cache, at + 0x6C);
+	seat->camera_pitch[1] = h2w_read_real(cache, at + 0x70);
+	h2v_seat_track_read(cache, at, &seat->camera_point_count, seat->camera_points);
+	seat->maximum_relative_velocity = h2w_read_real(cache, at + 0xA4);
+	return TRUE;
+}
+
 H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long kind)
 {
 	struct h2_cache *cache = build->cache;
@@ -2887,16 +2953,8 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 				{
 					unsigned long at = seats + 0xB0 * (unsigned long)i;
 
-					if (h2_cache_string(cache, h2_cache_read32(cache, at + 4), v->seats[v->seat_count].label, sizeof(v->seats[0].label)))
+					if (h2v_seat_read(cache, at, &v->seats[v->seat_count]))
 					{
-						if (!h2_cache_string(cache, h2_cache_read32(cache, at + 8), v->seats[v->seat_count].marker, sizeof(v->seats[0].marker)))
-							v->seats[v->seat_count].marker[0] = 0;
-						v->seats[v->seat_count].flags = h2_cache_read32(cache, at);
-						v->seats[v->seat_count].entry_radius = h2w_read_real(cache, at + 0x98);
-						h2w_name(cache, h2_cache_read32(cache, at + 0x60), v->seats[v->seat_count].camera_marker,
-							sizeof(v->seats[0].camera_marker));
-						v->seats[v->seat_count].camera_pitch[0] = h2w_read_real(cache, at + 0x6C);
-						v->seats[v->seat_count].camera_pitch[1] = h2w_read_real(cache, at + 0x70);
 						if (getenv("HALO_H2_DEBUG"))
 							platform_log("h2 vehicles: %s seat %s: flags %lx, entry radius %.2f, maximum relative velocity %.2f", v->name,
 								v->seats[v->seat_count].label, v->seats[v->seat_count].flags, v->seats[v->seat_count].entry_radius,
@@ -2956,6 +3014,52 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 					v->h2_collision != NONE ? "read" : "missing", v->camera_marker, v->camera_pitch[0] * 57.29578f, v->camera_pitch[1] * 57.29578f,
 					v->camera_point_count);
 			}
+		}
+	}
+	/* (every other seat's camera track Halo 2's too - a tag each,
+	h2v_seat_track_tag -: the own-collision kinds' first seat has its own
+	above; HALO_H2_STANDIN_SEAT_CAMERAS=1 the stand-in's tracks, as before) */
+	if (!getenv("HALO_H2_STANDIN_SEAT_CAMERAS"))
+	{
+		long i, p;
+
+		/* (its child objects' vehicles' seats - a piece's render model's
+		name is its vehicle's -, those of labels its own lacks) */
+		for (p = 1; p < H2V_MAXIMUM_PIECES && k->pieces[p].render_model && v->child_seat_count < 4; p++)
+		{
+			long child = h2v_tag_named(cache, 'vehi', k->pieces[p].render_model), count, q;
+			struct h2_cache_tag ct;
+			unsigned long child_seats;
+
+			if (child == NONE || !h2_cache_tag_get(cache, child, &ct) || !h2_cache_block(cache, ct.address + 0x1C8, 0xB0, &count, &child_seats))
+				continue;
+			for (i = 0; i < count && v->child_seat_count < 4; i++)
+			{
+				struct h2v_seat *seat = &v->child_seats[v->child_seat_count];
+
+				if (!h2v_seat_read(cache, child_seats + 0xB0 * (unsigned long)i, seat) || seat->camera_point_count <= 0)
+					continue;
+				for (q = 0; q < v->seat_count && strcmp(v->seats[q].label, seat->label); q++)
+					;
+				if (q == v->seat_count)
+				{
+					seat->track_slot = v->seat_track_count++;
+					v->child_seat_count++;
+					if (getenv("HALO_H2_DEBUG"))
+						platform_log("h2 vehicles: %s child seat %s (%s): Halo 2's camera track, %ld points", v->name, seat->label,
+							k->pieces[p].render_model, seat->camera_point_count);
+				}
+			}
+		}
+		for (i = 0; i < v->seat_count; i++)
+		{
+			if (v->seats[i].camera_point_count > 0 && !(k->own_collision && i == 0 && v->camera_point_count > 0))
+				v->seats[i].track_slot = v->seat_track_count++;
+			if (getenv("HALO_H2_DEBUG") && v->seats[i].camera_point_count > 0)
+				platform_log("h2 vehicles: %s seat %s: Halo 2's camera track, %ld points, level %.2f back %.2f up (%s)", v->name,
+					v->seats[i].label, v->seats[i].camera_point_count, v->seats[i].camera_points[v->seats[i].camera_point_count / 2][0],
+					v->seats[i].camera_points[v->seats[i].camera_point_count / 2][2],
+					v->seats[i].track_slot != NONE ? "a tag of its own" : "the own seat's");
 		}
 	}
 	/* Halo 2's vehicle's vitality (its hlmt's damage info, 0x60: 0xF8 each,
@@ -3388,7 +3492,7 @@ H2_ALIGN static long h2v_tags(struct h2v_vehicle const *v)
 	/* (its vehicle, its gun's, its force model's values, and (own
 	collision) its collision model and its seat's camera track) */
 	return (h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1) + 1 + (h2v_own_collision(v) ? 2 : 0) + (h2v_kinds[v->kind].own_body ? 1 : 0) +
-		(v->graph ? 1 : 0) + (v->gun2_rate > 0.0f ? H2V_BOMB_TAGS : 0);
+		(v->graph ? 1 : 0) + (v->gun2_rate > 0.0f ? H2V_BOMB_TAGS : 0) + v->seat_track_count;
 }
 
 /* (own graph) its graph's tag: after its body's */
@@ -3402,6 +3506,29 @@ H2_ALIGN static long h2v_graph_tag(struct h2v_vehicle const *v)
 H2_ALIGN static long h2v_gun2_tag(struct h2v_vehicle const *v)
 {
 	return h2v_graph_tag(v) + (v->graph ? 1 : 0);
+}
+
+/* its seats' camera tracks' tags (Halo 2's, seat_track_count of them, by
+each seat's track_slot): its last, after its bomb's */
+H2_ALIGN static long h2v_seat_track_tag(struct h2v_vehicle const *v, long slot)
+{
+	return h2v_gun2_tag(v) + (v->gun2_rate > 0.0f ? H2V_BOMB_TAGS : 0) + slot;
+}
+
+/* the seat (its own, or its child objects') whose camera track is slot n,
+else of the label (label non-NULL); NULL none */
+H2_ALIGN static struct h2v_seat const *h2v_camera_seat(struct h2v_vehicle const *v, long slot, char const *label)
+{
+	long q;
+
+	for (q = 0; q < v->seat_count + v->child_seat_count; q++)
+	{
+		struct h2v_seat const *seat = q < v->seat_count ? &v->seats[q] : &v->child_seats[q - v->seat_count];
+
+		if (label ? !strcmp(seat->label, label) : seat->track_slot == slot && slot != NONE)
+			return seat;
+	}
+	return NULL;
 }
 
 /* (own body) its physics' tag: after its force model's values and its
@@ -3522,6 +3649,15 @@ H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char
 
 		*group = k == 0 ? 'proj' : k >= 2 + H2W_SLOT_DETONATION_EFFECT - H2W_SLOT_DETONATION_DAMAGE ? 'effe' : 'jpt!';
 		snprintf(text, size, "h2\\vehicles\\%s gun bomb%s", h2v.vehicles[i]->name, bomb_kinds[k]);
+		return;
+	}
+	if (h2v.vehicles[i]->seat_track_count > 0 && index >= h2v_seat_track_tag(h2v.vehicles[i], 0) &&
+		index < h2v_seat_track_tag(h2v.vehicles[i], h2v.vehicles[i]->seat_track_count))
+	{
+		struct h2v_seat const *seat = h2v_camera_seat(h2v.vehicles[i], index - h2v_seat_track_tag(h2v.vehicles[i], 0), NULL);
+
+		*group = 'trak';
+		snprintf(text, size, "h2\\vehicles\\%s %s camera", h2v.vehicles[i]->name, seat ? seat->label : "seat");
 		return;
 	}
 	if (h2v.vehicles[i]->graph && index == h2v_graph_tag(h2v.vehicles[i]))
@@ -3722,7 +3858,7 @@ static struct
 
 static short h2v_seat_text_gunner = NONE, h2v_seat_text_passenger = NONE;
 
-H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struct h2v_vehicle const *v, long track_index)
+H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struct h2v_vehicle const *v, long track_index, long first)
 {
 	enum { MAXIMUM_BOARDED_SEATS = 8 };
 	long extra_first = NONE;
@@ -4054,6 +4190,52 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 		copy = region_block(r, tracks_field, track_count, element);
 		if (!r->b.failed)
 			memcpy(region_at(r, copy), saved, element * (unsigned long)track_count);
+	}
+	/* (every seat's camera Halo 2's seat's - its marker, pitch range and
+	track, h2v_seat_track_tag -, by its Halo 2 label, where the model has
+	the marker: the Warthog's, Ghost's, Scorpion's, Wraith's, Spectre's,
+	Shadow's, turrets' and boarding seats' rode the stand-in's track before,
+	the Scorpion driver's 0.9 further and 1.05 higher than Halo 2's) */
+	for (i = 0; i < count + boarded && !r->b.failed; i++)
+	{
+		static char const *const labels[][2] =
+		{
+			{ "W-driver", "warthog_d" }, { "W-passenger", "warthog_p" }, { "W-gunner", "warthog_g" }, { "G-driver", "ghost_d" },
+		};
+		unsigned long at = to + sizeof(*seats) * (unsigned long)i, tracks;
+		struct unit_seat *seat = (struct unit_seat *)region_at(r, at);
+		char const *label = seat->label;
+		struct h2v_seat const *h2;
+		float place[3];
+		long l;
+
+		for (l = 0; l < (long)(sizeof(labels) / sizeof(labels[0])); l++)
+		{
+			if (!strcmp(label, labels[l][0]))
+				label = labels[l][1];
+		}
+		h2 = h2v_camera_seat(v, NONE, label);
+		if (!h2 || h2->track_slot == NONE || (i == 0 && track_index != NONE))
+			continue;
+		if (h2->camera_marker[0] && !h2v_marker_place(&v->model, h2->camera_marker, place))
+		{
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 vehicles: %s seat %s: its camera marker '%s' not on the model, the stand-in's camera kept", v->name, label,
+					h2->camera_marker);
+			continue;
+		}
+		snprintf(seat->camera.marker_name, sizeof(seat->camera.marker_name), "%s", h2->camera_marker);
+		if (h2->camera_pitch[1] > h2->camera_pitch[0])
+		{
+			seat->camera.pitch_minimum = h2->camera_pitch[0];
+			seat->camera.pitch_maximum = h2->camera_pitch[1];
+		}
+		tracks = region_block(r, at + offsetof(struct unit_seat, camera.unit_camera_tracks), 1, 28);
+		if (!r->b.failed)
+			region_reference(r, tracks, 'trak', tag_id(first + h2v_seat_track_tag(v, h2->track_slot)));
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 vehicles: %s seat %s (%s): Halo 2's camera '%s', its track", v->name, ((struct unit_seat *)region_at(r, at))->label,
+				label, h2->camera_marker);
 	}
 	if (getenv("HALO_H2_DEBUG"))
 		platform_log("h2 vehicles: %s: %ld seats, %ld boarding seats", v->name, count, boarded);
@@ -4685,6 +4867,30 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 			}
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * track_index + 20), r->link + track);
 		}
+		/* (its seats' camera tracks, Halo 2's, as the own seat's above) */
+		{
+			long slot;
+
+			for (slot = 0; slot < v->seat_track_count && !r->b.failed; slot++)
+			{
+				struct h2v_seat const *seat = h2v_camera_seat(v, slot, NULL);
+				unsigned long track, points;
+				long n;
+
+				track = region_alloc(r, 0x30);
+				if (r->b.failed)
+					break;
+				points = region_block(r, track + 4, seat ? seat->camera_point_count : 0, 0x3C);
+				for (n = 0; seat && n < seat->camera_point_count && !r->b.failed; n++)
+				{
+					int c;
+
+					for (c = 0; c < 7; c++)
+						writef(region_at(r, points + 0x3C * (unsigned long)n + 4 * (unsigned long)c), seat->camera_points[n][c]);
+				}
+				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (first + h2v_seat_track_tag(v, slot)) + 20), r->link + track);
+			}
+		}
 		if (!base_root)
 		{
 			platform_log("h2 vehicles: %s: the kit has no %s", v->name, h2v_kinds[v->kind].base);
@@ -4869,7 +5075,7 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 					h2v_seat_text_passenger = seat->icon_text_index;
 			}
 		}
-		h2v_seats_write(r, root, v, h2v_own_collision(v) ? first + h2v_physics_tag(v) + 2 : NONE);
+		h2v_seats_write(r, root, v, h2v_own_collision(v) ? first + h2v_physics_tag(v) + 2 : NONE, first);
 		h2v_root_values_write(r, root, v);
 		/* (its bounding sphere over Halo 2's model, not the stand-in's: the
 		Banshee's wings past the Ghost's sphere were never tested - bullets
