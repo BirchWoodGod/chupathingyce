@@ -350,9 +350,11 @@ unsigned long scene_pack_recipe_size(
 maps_directory made one of MCC's own Halo CE maps of the same names, those
 of them in mcc_directory (the Halo content folder's halo1\maps): its map
 lines cemap lines of any size and checksum, which only MCC's own maps
-(version 13) answer, its hash told so. A recipe with blocks, a backdrop, a
-Halo 2 or Halo 3 line, or an Xbox map there is left as it is. TRUE if it was
-made so */
+(version 13) answer, its hash told so - a backdrop's too (the menus' live
+background from MCC's a30: its structure bsp read and made this build's as
+the game's loader makes it, scene_pack_ce.c). A recipe with blocks, a
+globals line, a Halo 2 or Halo 3 line, or an Xbox map there is left as it
+is. TRUE if it was made so */
 boolean scene_pack_recipe_mcc_fallback(
 	struct scene_pack_recipe *recipe,
 	char const *maps_directory,
@@ -421,6 +423,22 @@ boolean scene_pack_build(
 	unsigned long scratch_size,
 	int volatile const *cancel,
 	struct scene_pack_build_result *result);
+
+/* (a Custom Edition source's) the packs of `count` recipes of Custom Edition
+maps (or MCC's own), each written to its pack_paths[i] with its results[i]
+as scene_pack_build's, the map they are made of read and converted once:
+the recipes are expected to come to the same map (scene_packs.c groups those
+whose maps are the same list), and one that does not is made of its own,
+read for it. TRUE if every one was made */
+boolean scene_pack_build_custom_edition_shared(
+	struct scene_pack_recipe const *const *recipes,
+	short count,
+	char const *maps_directory,
+	char const *const *pack_paths,
+	void *scratch,
+	unsigned long scratch_size,
+	int volatile const *cancel,
+	struct scene_pack_build_result *results);
 
 /* (count) packs, each of its recipe, made in one read of one source map,
 map (each recipe must name it: scene_pack_source_identity), Xbox maps only:

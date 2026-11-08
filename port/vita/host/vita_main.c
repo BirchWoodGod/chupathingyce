@@ -1378,6 +1378,27 @@ static void data_folder_rename(void)
 }
 #endif
 
+/* exit()'s last step (on_exit, registered first: after every other
+handler): the log's ring written, every stream flushed, and the process
+ended there, with the game's threads still running - before newlib's own
+end closes the files under them. A test's @exit and debug.exit_after call
+exit() on the game thread while the cache file thread, the sound decoder
+and the others read their files: newlib closed every stream and freed the
+descriptors, and the next fseek of a reading thread (a Halo 2 sound dat,
+h2_sound.c dat_read; a texture source, h2_texture_source_read) faulted in
+_lseek_r on the freed descriptor (Nov 7 and 8 2026, dumps
+20261107-214025, 20261108-004025). The system closes what is open as the
+process ends. */
+static void log_drain(void);
+
+static void process_end(int status, void *argument)
+{
+	(void)argument;
+	log_drain();
+	fflush(NULL);
+	sceKernelExitProcess(status);
+}
+
 int main(int argc, char **argv)
 {
 	static char *arguments[] = { "halo", NULL };
@@ -1386,6 +1407,7 @@ int main(int argc, char **argv)
 
 	(void)argc;
 	(void)argv;
+	on_exit(process_end, NULL);
 #if !defined(HALO_VITA_INSIDER) && !defined(HALO_VITA_H2_PREVIEW)
 	data_folder_rename();
 #endif

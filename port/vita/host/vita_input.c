@@ -8,9 +8,17 @@ touch zones held on the front screen and the rear pad (sceTouch;
 vita_controls.c says where the zones are and when a finger counts).
 
 (debug) HALO_PAD_FILE=ux0:data/haloce-vita/pad.txt: presses for automated
-tests in Vita3K, without typing into its window. The file is looked for every
-half second; its steps, "name:hold_ms:pause_ms" separated by spaces, are
-pressed one after another and the file is deleted. Names: x c z v (cross
+tests in Vita3K and on a Vita, without typing into its window. The file is
+looked for every half second; its steps, "name:hold_ms:pause_ms" separated by
+spaces, are pressed one after another and the file is deleted. A press is
+held for its hold time and at least three frames (a frame of the first
+start's work - a pack's build, the shaders' compiles - took longer than a
+hold, and its press went unseen: the dev Vita's walkthrough of Nov 8 lost its
+second down). "idle" presses none until the game has run 120 frames in a row
+of 80 ms or less (the first start's work done), its hold and pause counted
+from then; "@name" presses none and has the next frame saved as name (main.c's
+@shot: HALO_SCREENSHOT_DIR, name<frame>.bmp); "wait" presses none. halo.log
+says each step as it begins ("pad: ..."). Names: x c z v (cross
 circle square triangle), up down left right, start select, l r, w a s d (the
 left stick), i j k ll (the right stick), a+b for buttons together, and the
 touch zones: tl tr (the front screen's top corners), el er (its left and
@@ -57,6 +65,8 @@ struct pad_step
 	float gyro[3];
 	unsigned int hold_ms;
 	unsigned int pause_ms;
+	/* its name in the file (for the log, and "idle" and "@name") */
+	char name[32];
 };
 
 static struct pad_step pad_steps[MAXIMUM_PAD_STEPS];
@@ -64,6 +74,12 @@ static int pad_step_count;
 static int pad_step_index;
 static unsigned long long pad_step_start;
 static unsigned long long pad_last_poll;
+/* (the step under way: begun - logged -, the frames it was held, and for
+"idle" the frames in a row short enough and the last frame's time) */
+static int pad_step_begun;
+static unsigned int pad_step_frames;
+static unsigned int pad_idle_frames;
+static unsigned long long pad_last_frame;
 
 static void pad_step_add_key(struct pad_step *step, const char *name)
 {
@@ -146,6 +162,7 @@ static void pad_script_poll(unsigned long long now)
 		char *key, *key_end;
 
 		memset(step, 0, sizeof(*step));
+		snprintf(step->name, sizeof(step->name), "%s", token);
 		step->lx = step->ly = step->rx = step->ry = 128;
 		step->hold_ms = 150;
 		step->pause_ms = 1500;
@@ -159,10 +176,21 @@ static void pad_script_poll(unsigned long long now)
 			*pause = 0;
 			step->pause_ms = (unsigned int)atoi(pause + 1);
 		}
+		if (hold && strchr(step->name, ':'))
+			*strchr(step->name, ':') = 0;
 		for (key = strtok_r(token, "+", &key_end); key; key = strtok_r(NULL, "+", &key_end))
 			pad_step_add_key(step, key);
 	}
 	pad_step_start = now;
+	pad_step_begun = 0;
+	pad_step_frames = 0;
+	pad_idle_frames = 0;
+	{
+		char line[64];
+
+		snprintf(line, sizeof(line), "pad: %d steps read from the pad file", pad_step_count);
+		vita_host_log(line);
+	}
 }
 
 /* the zones the script touches now, and the gyroscope's rates it sets
@@ -173,15 +201,55 @@ static float pad_script_gyro[3];
 
 static void pad_script_apply(struct vita_host_pad *pad, unsigned long long now)
 {
+	/* (this frame's time, for "idle") */
+	unsigned long long frame_us = pad_last_frame ? now - pad_last_frame : 0;
+
+	pad_last_frame = now;
 	pad_script_touch = 0;
 	pad_script_gyro_set = 0;
 	while (pad_step_index < pad_step_count)
 	{
 		const struct pad_step *step = &pad_steps[pad_step_index];
-		unsigned long long elapsed_ms = (now - pad_step_start) / 1000;
+		unsigned long long elapsed_ms;
 
-		if (elapsed_ms < step->hold_ms)
+		if (!pad_step_begun)
 		{
+			char line[96];
+
+			pad_step_begun = 1;
+			pad_step_frames = 0;
+			pad_idle_frames = 0;
+			snprintf(line, sizeof(line), "pad: step %d of %d: %s", pad_step_index + 1, pad_step_count, step->name);
+			vita_host_log(line);
+			if (step->name[0] == '@' && step->name[1])
+			{
+				extern char halo_screenshot_name[64];
+
+				snprintf(halo_screenshot_name, 64, "%s", step->name + 1);
+			}
+		}
+		/* ("idle": until 120 frames in a row of 80 ms or less) */
+		if (!strcmp(step->name, "idle"))
+		{
+			pad_idle_frames = frame_us && frame_us <= 80000 ? pad_idle_frames + 1 : 0;
+			if (pad_idle_frames < 120)
+			{
+				pad_step_start = now;
+				return;
+			}
+			vita_host_log("pad: idle (120 frames of 80 ms or less)");
+			pad_step_start = now;
+			pad_step_begun = 0;
+			pad_step_index++;
+			continue;
+		}
+		elapsed_ms = (now - pad_step_start) / 1000;
+		/* (held its time and three frames at least: a long frame does not
+		swallow it) */
+		if (pad_step_frames != 0xFFFFFFFFu && (elapsed_ms < step->hold_ms || (pad_step_frames < 3 && (step->buttons || step->touch ||
+			step->lx != 128 || step->ly != 128 || step->rx != 128 || step->ry != 128))))
+		{
+			pad_step_frames++;
 			pad->buttons |= step->buttons;
 			pad_script_touch = step->touch;
 			pad_script_gyro_set = step->gyro_set;
@@ -196,9 +264,18 @@ static void pad_script_apply(struct vita_host_pad *pad, unsigned long long now)
 				pad->ry = step->ry;
 			return;
 		}
+		/* (the pause from the release: a hold that went on for its frames
+		does not shorten it) */
+		if (pad_step_frames != 0xFFFFFFFFu)
+		{
+			pad_step_frames = 0xFFFFFFFFu;
+			pad_step_start = now - (unsigned long long)step->hold_ms * 1000;
+			elapsed_ms = step->hold_ms;
+		}
 		if (elapsed_ms < step->hold_ms + step->pause_ms)
 			return;
-		pad_step_start += (unsigned long long)(step->hold_ms + step->pause_ms) * 1000;
+		pad_step_start = now;
+		pad_step_begun = 0;
 		pad_step_index++;
 	}
 }

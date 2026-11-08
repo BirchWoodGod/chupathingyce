@@ -112,6 +112,9 @@ def main() -> int:
     # Halo 2 (MCC)'s Opus sound effects (port/third_party/opus), in every
     # build, whose BSD license asks the same
     shutil.copy2(ROOT / "port/third_party/opus/COPYING", dist / "opus-COPYING.txt")
+    # MCC's Halo CE dialogue and music (port/third_party/celt), in every
+    # build, whose BSD license asks the same
+    shutil.copy2(ROOT / "port/third_party/celt/COPYING", dist / "celt-COPYING.txt")
     return 0
 
 

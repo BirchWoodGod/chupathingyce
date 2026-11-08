@@ -934,6 +934,32 @@ static boolean build_map_choose(struct scene_pack_slot *const *slots, short coun
 	return best_score >= 0;
 }
 
+/* whether two recipes of Custom Edition maps (or MCC's own) name the same
+maps, in the same order, in the same folder: their packs are made of the
+same map, which one read serves (scene_pack_build_custom_edition_shared) */
+static boolean recipes_share_custom_edition_maps(
+	struct scene_pack_recipe const *a,
+	struct scene_pack_recipe const *b)
+{
+	short index;
+
+	if (!a->custom_edition_map_count || a->custom_edition_map_count != b->custom_edition_map_count ||
+		strcmp(recipe_directory(a), recipe_directory(b)))
+	{
+		return FALSE;
+	}
+	for (index = 0; index < a->custom_edition_map_count; index++)
+	{
+		if (strcmp(a->custom_edition_maps[index].name, b->custom_edition_maps[index].name) ||
+			a->custom_edition_maps[index].file_size != b->custom_edition_maps[index].file_size ||
+			a->custom_edition_maps[index].checksum != b->custom_edition_maps[index].checksum)
+		{
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
 /* (the worker; or the caller of scene_packs_load_now) the slots' packs
 checked, and those not current built - those that can share one read of a
 map in one (scene_pack_build_many), the first's group first; each slot
@@ -1107,14 +1133,41 @@ static void packs_prepare(struct scene_pack_slot **slots, short count, unsigned 
 		if (lead == count || scene_packs.cancel)
 			break;
 		CreateDirectoryA(SCENE_PACKS_FOLDER, NULL);
-		/* (a Custom Edition map's: alone) */
+		/* (a Custom Edition map's: with the others waiting whose maps are the
+		same list in the same folder - command_covenant's and
+		command_dropships' b40 -, the map read and converted once for them:
+		scene_pack_build_custom_edition_shared) */
 		if (need[lead]->recipe->custom_edition_map_count)
 		{
 			struct scene_pack_slot *slot = need[lead];
+			struct scene_pack_recipe const *shared_recipes[MAXIMUM_SCENE_PACK_SLOTS];
+			char const *shared_paths[MAXIMUM_SCENE_PACK_SLOTS];
+			struct scene_pack_slot *shared_slots[MAXIMUM_SCENE_PACK_SLOTS];
+			short shared_count = 0;
+			short member;
 
 			need[lead] = NULL;
-			platform_log("scene packs: %s: building it (%s)", slot->name, slot->why);
-			slot->progress = &scene_packs_build_results[0].progress;
+			shared_slots[shared_count] = slot;
+			shared_recipes[shared_count] = slot->recipe;
+			shared_paths[shared_count++] = slot->path;
+			for (index = lead + 1; index < count; index++)
+			{
+				struct scene_pack_recipe const *other = need[index] ? need[index]->recipe : NULL;
+
+				if (!other || !recipes_share_custom_edition_maps(slot->recipe, other))
+					continue;
+				shared_slots[shared_count] = need[index];
+				shared_recipes[shared_count] = other;
+				shared_paths[shared_count++] = need[index]->path;
+				need[index] = NULL;
+			}
+			for (member = 0; member < shared_count; member++)
+			{
+				platform_log("scene packs: %s: building it (%s)%s", shared_slots[member]->name, shared_slots[member]->why,
+					shared_count > 1 ? (member ? ", the map read for the pack before it" : ", its map read once for the next") : "");
+				scene_packs_build_results[member].progress = 0;
+				shared_slots[member]->progress = &scene_packs_build_results[member].progress;
+			}
 			/* (its map's tags - 6 to 8 MB, and 4 MB of room past them - and
 			the pack's blob in the memory window, as the backdrop's build
 			has them, the C heap only when the window has no room: behind
@@ -1129,8 +1182,8 @@ static void packs_prepare(struct scene_pack_slot **slots, short count, unsigned 
 			scene_pack_scratch_free = pack_window_free;
 			pack_window_held = pack_window_held_most = 0;
 			pack_window_free_least = platform_contiguous_largest_free();
-			built = scene_pack_build(slot->recipe, recipe_directory(slot->recipe), slot->path, scratch, scratch_size,
-				&scene_packs.cancel, &scene_packs_build_results[0]);
+			built = scene_pack_build_custom_edition_shared(shared_recipes, shared_count, recipe_directory(slot->recipe),
+				shared_paths, scratch, scratch_size, &scene_packs.cancel, scene_packs_build_results);
 			if (pack_window_held_most)
 			{
 				platform_log("scene packs: %s's build: %lu KB of the memory window at most at once, %lu KB of it free "
@@ -1141,8 +1194,20 @@ static void packs_prepare(struct scene_pack_slot **slots, short count, unsigned 
 			scene_pack_big_alloc = NULL;
 			scene_pack_big_free = NULL;
 			scene_pack_big_grow = NULL;
-			state_set(slot, pack_built(slot, &scene_packs_build_results[0], built, 0) ? _scene_pack_state_ready :
-				_scene_pack_state_failed);
+			(void)built;
+			for (member = 0; member < shared_count; member++)
+			{
+				/* (stopped to make way for another: built again later) */
+				if (scene_packs.cancel && scene_packs.job.preempted)
+				{
+					shared_slots[member]->progress = NULL;
+					state_set(shared_slots[member], _scene_pack_state_failed);
+					continue;
+				}
+				state_set(shared_slots[member], pack_built(shared_slots[member], &scene_packs_build_results[member],
+					!scene_packs_build_results[member].why[0], (short)(shared_count - 1)) ? _scene_pack_state_ready :
+					_scene_pack_state_failed);
+			}
 			if (only_first)
 				break;
 			continue;
@@ -2562,10 +2627,25 @@ boolean scene_packs_load_now(
 		room = tag_cache_room(&room_end);
 		if (state == _scene_pack_state_building)
 		{
-			struct scene_pack_slot *slots[1];
+			struct scene_pack_slot *slots[MAXIMUM_SCENE_PACK_SLOTS];
+			short slot_count = 0;
 
-			slots[0] = slot;
-			packs_prepare(slots, 1, room, (unsigned long)(room_end - room), TRUE, FALSE, NULL);
+			slots[slot_count++] = slot;
+			/* (a Custom Edition map's: and the packs asked for, not built yet,
+			that are made of the same map - Command's build-out asks for its
+			three first: command_covenant's and command_dropships' b40 read
+			once) */
+			for (index = 0; slot->recipe->custom_edition_map_count && index < scene_packs.pack_count; index++)
+			{
+				struct scene_pack_slot *other = &scene_packs.packs[index];
+
+				if (other != slot && other->recipe && state_get(other) == _scene_pack_state_building &&
+					recipes_share_custom_edition_maps(slot->recipe, other->recipe))
+				{
+					slots[slot_count++] = other;
+				}
+			}
+			packs_prepare(slots, slot_count, room, (unsigned long)(room_end - room), TRUE, FALSE, NULL);
 		}
 		if (state_get(slot) != _scene_pack_state_ready)
 			break;

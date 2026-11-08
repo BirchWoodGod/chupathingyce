@@ -1302,6 +1302,11 @@ static void command_build_out(
 {
 	short index;
 
+	/* (all three asked for first: the builds of those made of the same map
+	share its read, scene_packs_load_now - command_covenant's and
+	command_dropships' b40) */
+	for (index = 0; index < (short)NUMBEROF(command_build_out_packs); index++)
+		scene_packs_prebuild(command_build_out_packs[index]);
 	for (index = 0; index < (short)NUMBEROF(command_build_out_packs); index++)
 	{
 		char why[160];

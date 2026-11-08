@@ -10,6 +10,9 @@ stores its length negated (65536 - length, so 0x8000 or more). A decoder is
 started for each chunk. Xbox ADPCM: whole blocks of 36 bytes a channel for
 64 frames (xbox_adpcm_block_decode, as the mixer decodes them).
 
+FMOD's CELT (MCC's Halo CE dialogue, music and streamed sounds, fsb_celt.h):
+each chunk a run of FMOD's frames (celt_stream).
+
 WMA (the main menu music): each chunk an AM_MEDIA_TYPE (64 bytes: its
 format block's size at 60), its WAVEFORMATEX at 64 (format 0x160 or 0x161,
 channels, rate, average bytes a second, block alignment, its extra data),
@@ -40,6 +43,7 @@ to the Xbox ADPCM encoder.
 #endif
 #include <stdlib.h>
 #include "wma_decoder.h"
+#include "fsb_celt.h"
 
 /* ---------- constants */
 
@@ -442,6 +446,93 @@ static enum h2_sound_codec_status opus_stream(
 #endif
 }
 
+/* (FMOD's CELT, MCC's Halo CE banks: fsb_celt.h) each chunk a run of
+frames, each an 8-byte header and its payload; one decoder for the chunk.
+From `stream->first_frame` (a link of a long sound's chain): the frames
+before a few ahead of it are passed over by their headers alone, those few
+decoded to bring the decoder's state (its overlap and energy prediction) in
+line, and their samples before the first frame left out */
+static enum h2_sound_codec_status celt_stream(
+	struct h2_sound_codec_stream const *stream,
+	struct reader *reader,
+	struct work *work,
+	struct frames const *frames_out)
+{
+	enum
+	{
+		/* the frames decoded before a link's first and left out */
+		WARM_FRAMES = 4
+	};
+	uint32_t chunk_index;
+	int channels = stream->channels;
+	uint64_t position = 0;
+	uint64_t first = stream->first_frame;
+	uint64_t decode_from = first > (uint64_t)WARM_FRAMES * FSB_CELT_FRAME_SAMPLES ?
+		first - (uint64_t)WARM_FRAMES * FSB_CELT_FRAME_SAMPLES : 0;
+
+	if (stream->rate != FSB_CELT_RATE || fsb_celt_decoder_bytes(channels) > sizeof(work->opus_state) ||
+		!fsb_celt_decoder_bytes(channels))
+	{
+		return _h2_sound_codec_unsupported;
+	}
+	for (chunk_index = 0; chunk_index < stream->chunk_count && !frames_out->done(frames_out->context); chunk_index++)
+	{
+		struct h2_sound_codec_chunk const *chunk = &stream->chunks[chunk_index];
+		uint32_t at = chunk->offset;
+		uint32_t end;
+		int started = 0;
+
+		if (chunk->offset > UINT32_MAX - chunk->bytes)
+			return _h2_sound_codec_bad_stream;
+		end = chunk->offset + chunk->bytes;
+		/* (FMOD pads a stream to its alignment after the last frame: what
+		is not a frame's header ends it) */
+		while (at + FSB_CELT_HEADER_BYTES <= end && !frames_out->done(frames_out->context))
+		{
+			uint8_t const *header = reader_get(reader, at, FSB_CELT_HEADER_BYTES, end);
+			uint32_t length;
+			uint8_t const *payload;
+			int frame;
+
+			if (!header)
+				return reader->failed ? _h2_sound_codec_read_failed : _h2_sound_codec_bad_stream;
+			if (header[0] != 0x17 || header[1] != 0xC3 || header[2] != 0x0D || header[3] != 0xF3)
+				break;
+			length = (uint32_t)header[4] | (uint32_t)header[5] << 8 | (uint32_t)header[6] << 16 | (uint32_t)header[7] << 24;
+			if (!length || length > FSB_CELT_MAXIMUM_PAYLOAD_BYTES || length > end - at - FSB_CELT_HEADER_BYTES)
+				return _h2_sound_codec_bad_stream;
+			if (position + FSB_CELT_FRAME_SAMPLES <= decode_from)
+			{
+				/* (before a link's first frame and its warming: passed over) */
+				position += FSB_CELT_FRAME_SAMPLES;
+				at += FSB_CELT_HEADER_BYTES + length;
+				continue;
+			}
+			if (!started)
+			{
+				if (!fsb_celt_decoder_start(work->opus_state, sizeof(work->opus_state), channels))
+					return _h2_sound_codec_unsupported;
+				started = 1;
+			}
+			payload = reader_get(reader, at + FSB_CELT_HEADER_BYTES, length, end);
+			if (!payload)
+				return reader->failed ? _h2_sound_codec_read_failed : _h2_sound_codec_bad_stream;
+			if (fsb_celt_decode(work->opus_state, payload, length, work->pcm) != FSB_CELT_FRAME_SAMPLES)
+				return _h2_sound_codec_bad_stream;
+			for (frame = 0; frame < FSB_CELT_FRAME_SAMPLES && !frames_out->done(frames_out->context); frame++, position++)
+			{
+				int left = work->pcm[channels * frame];
+				int right = channels == 2 ? work->pcm[2 * frame + 1] : left;
+
+				if (position >= first)
+					frames_out->give(frames_out->context, left, right);
+			}
+			at += FSB_CELT_HEADER_BYTES + length;
+		}
+	}
+	return _h2_sound_codec_ok;
+}
+
 /* (WMA) a decoder's frames to the output, its delay left out: each frame
 it gives is the stream's samples from (index - 2) x its length (its delay,
 two frames), index the frame's in the stream; those before `first` left
@@ -804,12 +895,12 @@ enum h2_sound_codec_status h2_sound_codec_transcode_from(
 		return result->status = _h2_sound_codec_bad_arguments;
 	}
 	if (stream->kind != H2_SOUND_CODEC_KIND_OPUS && stream->kind != H2_SOUND_CODEC_KIND_XBOX_ADPCM &&
-		stream->kind != H2_SOUND_CODEC_KIND_WMA)
+		stream->kind != H2_SOUND_CODEC_KIND_WMA && stream->kind != H2_SOUND_CODEC_KIND_FSB_CELT)
 	{
 		return result->status = _h2_sound_codec_unsupported;
 	}
 	if (!rates_ok(stream->rate, output_rate) || (stream->kind == H2_SOUND_CODEC_KIND_OPUS && stream->rate != OPUS_RATE) ||
-		(stream->first_frame && stream->kind != H2_SOUND_CODEC_KIND_WMA))
+		(stream->first_frame && stream->kind != H2_SOUND_CODEC_KIND_WMA && stream->kind != H2_SOUND_CODEC_KIND_FSB_CELT))
 	{
 		return result->status = _h2_sound_codec_unsupported;
 	}
@@ -861,6 +952,7 @@ enum h2_sound_codec_status h2_sound_codec_transcode_from(
 		frames_out.context = &output;
 		status = stream->kind == H2_SOUND_CODEC_KIND_OPUS ? opus_stream(stream, &reader, work, &frames_out) :
 			stream->kind == H2_SOUND_CODEC_KIND_WMA ? wma_stream(&from, &reader, &frames_out) :
+			stream->kind == H2_SOUND_CODEC_KIND_FSB_CELT ? celt_stream(&from, &reader, work, &frames_out) :
 			adpcm_stream(stream, &reader, &frames_out);
 	}
 	result->source_frames = (uint32_t)work->converter.given;
@@ -926,7 +1018,7 @@ enum h2_sound_codec_status h2_sound_codec_decode(
 		return _h2_sound_codec_bad_arguments;
 	}
 	if (stream->kind != H2_SOUND_CODEC_KIND_OPUS && stream->kind != H2_SOUND_CODEC_KIND_XBOX_ADPCM &&
-		stream->kind != H2_SOUND_CODEC_KIND_WMA)
+		stream->kind != H2_SOUND_CODEC_KIND_WMA && stream->kind != H2_SOUND_CODEC_KIND_FSB_CELT)
 		return _h2_sound_codec_unsupported;
 	reader.read = read;
 	reader.context = read_context;
@@ -943,6 +1035,7 @@ enum h2_sound_codec_status h2_sound_codec_decode(
 	frames_out.context = &decode;
 	status = stream->kind == H2_SOUND_CODEC_KIND_OPUS ? opus_stream(stream, &reader, work, &frames_out) :
 		stream->kind == H2_SOUND_CODEC_KIND_WMA ? wma_stream(stream, &reader, &frames_out) :
+		stream->kind == H2_SOUND_CODEC_KIND_FSB_CELT ? celt_stream(stream, &reader, work, &frames_out) :
 		adpcm_stream(stream, &reader, &frames_out);
 	*count = decode.count < decode.limit ? decode.count : decode.limit;
 	return status;

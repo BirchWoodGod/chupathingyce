@@ -58,6 +58,12 @@ static const struct steam_plan_file plan[] = {
 	CE_SHARED("maps/custom_edition/sounds.map", STEAM_KIND_RESOURCE, 0),
 	CE_SHARED("maps/custom_edition/loc.map", STEAM_KIND_RESOURCE, 0),
 	CE_SHARED("sound/pc/sounds_adpcm.fsb", STEAM_KIND_BANK, 0),
+	/* (MCC_SOUND_CELT_BANKS: the dialogue, music, streams and Anniversary's
+	own sound effects, made Xbox ADPCM as they play - fsb_celt.h) */
+	CE_SHARED("sound/pc/sounds_dialogs.fsb", STEAM_KIND_BANK, 0),
+	CE_SHARED("sound/pc/sounds_music.fsb", STEAM_KIND_BANK, 0),
+	CE_SHARED("sound/pc/sounds_stream.fsb", STEAM_KIND_BANK, 0),
+	CE_SHARED("sound/pc/sounds_debug.fsb", STEAM_KIND_BANK, 0),
 	CE_SHARED("sound/pc/lst/sounds_adpcm.lst.bin", STEAM_KIND_LIST, 0),
 	CE_SHARED("sound/pc/lst/sounds_dialogs.lst.bin", STEAM_KIND_LIST, 0),
 	CE_SHARED("sound/pc/lst/sounds_music.lst.bin", STEAM_KIND_LIST, 0),
