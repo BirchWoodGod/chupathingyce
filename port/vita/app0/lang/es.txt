@@ -1445,6 +1445,7 @@
 "The original map: nothing placed yet." = "El mapa original: nada colocado aún."
 "%s Variant" = "Variante de %s"
 "Forge" = "Forja"
+"Command" = "Mando"
 "Map variant name" = "Nombre de la variante"
 "Renamed \"%s\"." = "Renombrada: \"%s\"."
 "MAP VARIANTS" = "VARIANTES DE MAPA"
@@ -2258,6 +2259,8 @@
 "Command's soldiers are still being made from\nyour campaign maps: START again when done." = "Los soldados de Mando aún se están creando con\ntus mapas de campaña: pulsa EMPEZAR al terminar."
 "The PS Vitas near you can join.\nSTART FORGE takes everyone here." = "Pueden unirse las PS Vita cercanas.\nEMPEZAR FORJA lleva a todos."
 "The PS Vitas on your Wi-Fi can join.\nSTART FORGE takes everyone here." = "Pueden unirse las PS Vita de tu Wi-Fi.\nEMPEZAR FORJA lleva a todos."
+"The PS Vitas near you can join.\nSTART COMMAND takes everyone here." = "Pueden unirse las PS Vita cercanas.\nEMPEZAR MANDO lleva a todos."
+"The PS Vitas on your Wi-Fi can join.\nSTART COMMAND takes everyone here." = "Pueden unirse las PS Vita de tu Wi-Fi.\nEMPEZAR MANDO lleva a todos."
 # (the settings panel's Forge page: Network, for the Halo CE menus too)
 "No network: choose a connection on the Play page" = "Sin red: elige una conexión en la página Jugar"
 "Local" = "Local"

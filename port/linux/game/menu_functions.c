@@ -21323,7 +21323,8 @@ the Forge lobby's own NETWORK */
 /* the lobby's game type and map as said (the Forge lobby's: Forge, its map) */
 static char const *h3_live_gametype_name(void)
 {
-	return h3_live.forge ? T("Forge") : h3_mp_gametype_name();
+	return h3_live.forge && h3_forge.mode == H3_FORGE_MODE_COMMAND ? T("Command") : h3_live.forge ? T("Forge") :
+		h3_mp_gametype_name();
 }
 
 static char const *h3_live_map_name(void)
@@ -22105,7 +22106,7 @@ static void h3_live_lobby_show(struct widget_instance *screen)
 		int password = 0;
 		boolean listed = p2p_lobby_hosting_listed(&password) != 0;
 
-		if (h3_live.forge)
+		if (h3_live.forge && h3_live.forge_mode != H3_FORGE_MODE_COMMAND)
 			text_show(named(screen, "ready_sub"), T("Never listed: friends, the party, your\ninvites and your code join it."));
 		else if (with_pc)
 			text_show(named(screen, "ready_sub"), listed ? T("Public, Vitas and PC: friends join,\nand anyone from the games browser.") :
@@ -22115,7 +22116,10 @@ static void h3_live_lobby_show(struct widget_instance *screen)
 				T("Private: friends, your invites and\nyour code join it."));
 	}
 	else
-		text_show(named(screen, "ready_sub"), h3_live.forge ? (h3_live.network == _h3_network_adhoc ?
+		text_show(named(screen, "ready_sub"), h3_live.forge && h3_live.forge_mode == H3_FORGE_MODE_COMMAND ?
+			(h3_live.network == _h3_network_adhoc ? T("The PS Vitas near you can join.\nSTART COMMAND takes everyone here.") :
+			T("The PS Vitas on your Wi-Fi can join.\nSTART COMMAND takes everyone here.")) :
+			h3_live.forge ? (h3_live.network == _h3_network_adhoc ?
 			T("The PS Vitas near you can join.\nSTART FORGE takes everyone here.") :
 			T("The PS Vitas on your Wi-Fi can join.\nSTART FORGE takes everyone here.")) :
 			h3_live.network == _h3_network_adhoc ?
@@ -25677,14 +25681,21 @@ boolean pc_menu_event_function_invoke(
 		/* (FIREFIGHT, COMMAND: their own lobbies, local games - the Forge
 		lobby's NETWORK kept for it -; Command's map Blood Gulch, the one it
 		plays on for now) */
-		if (h3_forge.mode == H3_FORGE_MODE_FORGE)
-			h3_forge.network_kept = h3_forge.network_set ? h3_forge.network : _h3_network_offline;
-		h3_forge.mode = function_index == _function_command_lobby_init ? H3_FORGE_MODE_COMMAND : H3_FORGE_MODE_FIREFIGHT;
-		h3_forge.network_set = TRUE;
-		/* (Command's NETWORK its own - LOCAL until chosen -; Firefight a local
-		game) */
-		h3_forge.network = h3_forge.mode == H3_FORGE_MODE_COMMAND && h3_forge.command_network_set ? h3_forge.command_network :
-			_h3_network_offline;
+		{
+			short was = h3_forge.mode;
+
+			if (h3_forge.mode == H3_FORGE_MODE_FORGE)
+				h3_forge.network_kept = h3_forge.network_set ? h3_forge.network : _h3_network_offline;
+			h3_forge.mode = function_index == _function_command_lobby_init ? H3_FORGE_MODE_COMMAND : H3_FORGE_MODE_FIREFIGHT;
+			/* (Command's NETWORK its own - LOCAL until chosen, as its picker
+			left it when the lobby opens again from it -; Firefight a local
+			game) */
+			if (h3_forge.mode != H3_FORGE_MODE_COMMAND)
+				h3_forge.network = _h3_network_offline;
+			else if (was != H3_FORGE_MODE_COMMAND || !h3_forge.network_set)
+				h3_forge.network = h3_forge.command_network_set ? h3_forge.command_network : _h3_network_offline;
+			h3_forge.network_set = TRUE;
+		}
 		h3_forge_lobby_initialize();
 		if (h3_forge.mode == H3_FORGE_MODE_COMMAND)
 		{
