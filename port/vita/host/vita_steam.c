@@ -89,6 +89,12 @@ static void busy(int on)
 static void log_line(const char *line)
 {
 	vita_host_log(line);
+	/* (the memory around a download: its start, its measurements' line at the end) */
+	if (!strncmp(line, "steam job: started", 18) || !strncmp(line, "steam job: CM connection", 24) ||
+		!strncmp(line, "depot ", 6))
+	{
+		vita_host_log_memory("steam download");
+	}
 }
 
 /* a power warning: the job aborted, its session ended in the time the system gives */
@@ -158,4 +164,14 @@ void vita_steam_init(void)
 		/* (the marker stays until a sign-in signs out: DOWNLOAD FROM STEAM says it too) */
 		vita_settings_message(T("Steam"), text);
 	}
+#ifdef HALO_STEAM_TEST
+	{
+		/* (a test build alone: HALO_STEAM_TEST_AUTOSTART=<games> starts a download at once, against the fake
+		server, without the menus - the dev Vita's measurements: the job's log lines) */
+		const char *games = getenv("HALO_STEAM_TEST_AUTOSTART");
+
+		if (games && atoi(games) > 0)
+			vita_host_log(steam_job_start_games(atoi(games)) > 0 ? "steam: test autostart" : "steam: test autostart refused");
+	}
+#endif
 }

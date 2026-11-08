@@ -62,6 +62,8 @@ def main():
     parser.add_argument("--scale", type=int, default=8)
     parser.add_argument("--chunk-kb", type=int, default=1024)
     parser.add_argument("--language", default="")
+    # (start at once, no menus: the device's measurements alone; the menus need the card's Halo PC files)
+    parser.add_argument("--autostart", type=int, default=0)
     args = parser.parse_args()
     os.makedirs(args.out, exist_ok=True)
     fake = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "steam_fake_server.py"), "--work", args.out,
@@ -75,6 +77,8 @@ def main():
         out.write("HALO_STEAM_TEST_CM=wss://%s:%d/cmsocket/\n" % (args.host, ports["cm"]))
         out.write("HALO_STEAM_TEST_CDN=https://%s:%d\n" % (args.host, ports["cdn"]))
         out.write("HALO_STEAM_TEST_ROOT=ux0:data/steamdl-test\n")
+        if args.autostart:
+            out.write("HALO_STEAM_TEST_AUTOSTART=%d\n" % args.autostart)
         if args.language:
             out.write("HALO_LANGUAGE=%s\n" % args.language)
     run = subprocess.Popen([os.path.join(DEVVITA, "vita"), "run", args.vpk, env, "--elf", args.elf, "--timeout", "900",
@@ -93,6 +97,9 @@ def main():
         (r"steam job: QR 1 up", lambda: (time.sleep(0.5), grab(args.out, "5-qr"))),
         (r"done \(", lambda: (time.sleep(3), grab(args.out, "6-progress"))),
     ]
+    if args.autostart:
+        steps = [(r"steam job: QR 1 up", lambda: (time.sleep(0.5), grab(args.out, "5-qr"))),
+                 (r"done \(", lambda: (time.sleep(3), grab(args.out, "6-progress")))]
     step = 0
     seen = ""
     for line in run.stdout:
@@ -109,7 +116,7 @@ def main():
     fake.stdin.close()
     fake.wait()
     print("vita run exit %d; steps reached %d of %d" % (run.returncode, step, len(steps)))
-    for pattern in (r"steam: the CM connection took \d+ ms", r"steam job: .*MB/s\)", r"steam job: CM connection.*",
+    for pattern in (r"steam: the CM connection took \d+ ms", r"memory.*steam download.*", r"depot \d+: .*", r"steam job: .*MB/s\)", r"steam job: CM connection.*",
                     r"steam job: sign-in \d ended: .*", r"steam: PS button .*"):
         for match in re.findall(pattern, seen):
             print("  " + match)
