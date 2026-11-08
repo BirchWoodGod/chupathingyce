@@ -53,4 +53,5 @@ online/hub.xml
 halo3/cascade.xml
 online/cascade.xml
 halo3/start.xml
+halo3/sound.xml
 online/start.xml

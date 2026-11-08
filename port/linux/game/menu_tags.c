@@ -476,6 +476,7 @@ static char const *const port_function_names[] =
 	"port start open", "port start tab", "port start panel", "port start desktop",
 	"port command ai level",
 	"port forge firefight prepare",
+	"port sound left", "port sound right",
 };
 
 /* the port's game data functions (menu_functions.c), from
@@ -517,6 +518,7 @@ static char const *const port_game_data_input_names[] =
 	"port fileshare share", "port fileshare send", "port fileshare friend", "port fileshare friend question",
 	"port forge groups", "port forge group question",
 	"port online main", "port cascade", "port start",
+	"port sound",
 };
 
 static struct
@@ -594,6 +596,8 @@ static struct
 	boolean failed;
 	/* a level's map (the in-game set) */
 	boolean ingame;
+	/* the map's tags the files named and the map has not (map_tag) */
+	long missing_tags;
 } build;
 
 /* ---------- private code */
@@ -734,7 +738,13 @@ static long map_tag(long group_tag, char const *name, char const *file, long lin
 	long index = tag_loaded(group_tag, name);
 
 	if (index == NONE)
-		problem(file, line, "the map has no tag", name);
+	{
+		/* (MCC's ui.map - Halo PC's - has not every Xbox ui.map tag the files name (the Xbox's split
+		screen profile screens, its button key...): what names one is left out of this set, said once a
+		build, the rest of the set kept - not the whole set left out for one tag, Nov 8) */
+		build.missing_tags++;
+		platform_log("menus: %s:%ld: the map has no tag %s: left out here", file ? file : "?", line, name);
+	}
 	return index;
 }
 
@@ -2743,6 +2753,45 @@ void menu_tags_loaded(
 			alias_widgets[alias_count++] = mp_pause;
 		}
 	}
+	/* (MCC's ui.map - Halo PC's - has not the Xbox shell screens the game and our flows open: the split screen
+	and System Link profile screens, the game's lobby, the profile pickers. Each one the Halo 3 set stands for
+	is ours under its name, the rest of the map's kept; Nov 8, the MCC-only install) */
+	if (!ingame)
+	{
+		for (index = 0; index < menus->screen_count && alias_count < MAXIMUM_H3_SCREENS; index++)
+		{
+			struct halo_menu_screen const *screen = &menus->screens[index];
+			long widget = widget_named(screen->root), k;
+
+			/* (pc\\...: a screen of this set's own, not the map's) */
+			if (widget == NONE || !screen->replaces || !strchr(screen->replaces, '\\') ||
+				!strncmp(screen->replaces, "pc\\", 3) || tag_loaded(UI_WIDGET_DEFINITION_TAG, screen->replaces) != NONE)
+			{
+				continue;
+			}
+			for (k = 0; k < alias_count && strcmp(alias_names[k], screen->replaces); k++)
+				;
+			if (k < alias_count)
+				continue;
+			platform_log("menus: this map has no %s: %s named for it", screen->replaces, screen->root);
+			alias_names[alias_count] = screen->replaces;
+			alias_widgets[alias_count++] = widget;
+		}
+		/* (and the System Link list, which the flows go through to the game's lobby, the server browser and the
+		LAN browser - menu_functions.c pc_menu_functions_screen sends each on -: the Halo 3 LAN browser named
+		for it, which is what it shows when nothing else is pending) */
+		{
+			static char const server_list[] = "ui\\shell\\main_menu\\multiplayer_type_select\\connected\\server_list\\server_list_screen";
+			long widget = widget_named("h3/lan/screen");
+
+			if (widget != NONE && alias_count < MAXIMUM_H3_SCREENS && tag_loaded(UI_WIDGET_DEFINITION_TAG, server_list) == NONE)
+			{
+				platform_log("menus: this map has no %s: h3/lan/screen named for it", server_list);
+				alias_names[alias_count] = server_list;
+				alias_widgets[alias_count++] = widget;
+			}
+		}
+	}
 	total = widget_count + own_lists + menus->string_list_count + menus->bitmap_count + menus->font_count + alias_count;
 	instances = build.failed ? NULL : instances_grow(total, &build.first_index, &build.first_salt);
 	if (!instances)
@@ -2833,7 +2882,7 @@ void menu_tags_loaded(
 			instances[DATUM_INDEX_TO_ABSOLUTE_INDEX(build.widget_tags[alias_widgets[index]])].base_address;
 	}
 	if (alias_count)
-		platform_log("menus: this map has none of the in-game screens: %ld of the Halo 3 set's named for them", alias_count);
+		platform_log("menus: %ld of the Halo 3 set's screens named for the map's missing ones", alias_count);
 	if (build.failed)
 		goto failed;
 	menu_tags.root_tag = ingame ? NONE : build.widget_tags[widget_named(menus->root)];

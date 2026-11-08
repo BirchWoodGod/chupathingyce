@@ -68,7 +68,7 @@ opening its screen or the settings panel on its tab (the PS Vita's); the focused
 		<on event="a" run="port start panel"/>
 	</widget>
 	<widget name="h3/start/sound" type="text" width="200" height="18" bitmap="h3/row" font="h3/font_item" color="#FFF0F4F8" text_x="8" text_y="2" string_list="h3/start/text" string_index="12">
-		<on event="a" run="port start panel"/>
+		<on event="a" open="h3/sound/screen"/>
 	</widget>
 	<widget name="h3/start/interface" type="text" width="200" height="18" bitmap="h3/row" font="h3/font_item" color="#FFF0F4F8" text_x="8" text_y="2" string_list="h3/start/text" string_index="13">
 		<on event="a" run="port start panel"/>

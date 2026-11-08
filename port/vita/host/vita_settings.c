@@ -657,8 +657,10 @@ static struct setting settings[] = {
 	features here alone; Classic+, "classic" - the Halo CE style before
 	insider.25, so a saved one keeps its rows -: the Xbox menus with the
 	port's rows and screens in their look. The owner, insider.25) */
-	{ "Menu style", "HALO_MENU_STYLE", 0, 3, { "original", "classic", "online" }, { "Classic", "Classic+", "ElDewrito" },
-		"ElDewrito: Halo Online style. Classic: as shipped. Classic+: with the new rows.", 2, PAGE_MENUS },
+	/* (1.2.0, owner Nov 5: plain Classic is no choice any more - only the fallback when Classic+'s files are
+	missing (the Halo PC menus' files: halo_pc_menus_state); a saved "original" is Classic+, find_choice) */
+	{ "Menu style", "HALO_MENU_STYLE", 0, 2, { "classic", "online" }, { "Classic+", "ElDewrito" },
+		"ElDewrito: Halo Online style. Classic+: the original menus with the new rows.", 1, PAGE_MENUS },
 #else
 	/* (vita_settings_test.c: the panel's every page as the hidden Halo 3
 	style lays it out - its checks were written for it) */
@@ -841,6 +843,19 @@ static struct setting settings[] = {
 		"Experimental: betas too. Stable: releases only", 1, TAB_GAME },
 	{ "Show dev settings", "HALO_DEV_SETTINGS", 0, 2, { "0", "1" }, { "Off", "On" },
 		"The Dev tab: switches for testers, Save report", 0, TAB_GAME },
+	/* (dsound_sdl.c halo_sound_class_volume, config.toml's audio.volume and audio.*_volume: the master
+	volume and Halo's sound classes', both games; live. The menus' SETTINGS > SOUND sets the same, 1.2.0
+	menu rework, owner Nov 5) */
+	{ "Master volume", "HALO_VOLUME", 0, 11, { "1.0", "0.9", "0.8", "0.7", "0.6", "0.5", "0.4", "0.3", "0.2", "0.1", "0.0" },
+		{ "100%", "90%", "80%", "70%", "60%", "50%", "40%", "30%", "20%", "10%", "Off" }, "Everything the game plays", 0, TAB_AUDIO },
+	{ "Music volume", "HALO_MUSIC_VOLUME", 0, 11, { "1.0", "0.9", "0.8", "0.7", "0.6", "0.5", "0.4", "0.3", "0.2", "0.1", "0.0" },
+		{ "100%", "90%", "80%", "70%", "60%", "50%", "40%", "30%", "20%", "10%", "Off" }, "The music, both games", 0, TAB_AUDIO },
+	{ "Effects volume", "HALO_EFFECTS_VOLUME", 0, 11, { "1.0", "0.9", "0.8", "0.7", "0.6", "0.5", "0.4", "0.3", "0.2", "0.1", "0.0" },
+		{ "100%", "90%", "80%", "70%", "60%", "50%", "40%", "30%", "20%", "10%", "Off" }, "Weapons, vehicles, impacts, footsteps", 0, TAB_AUDIO },
+	{ "Dialogue volume", "HALO_DIALOGUE_VOLUME", 0, 11, { "1.0", "0.9", "0.8", "0.7", "0.6", "0.5", "0.4", "0.3", "0.2", "0.1", "0.0" },
+		{ "100%", "90%", "80%", "70%", "60%", "50%", "40%", "30%", "20%", "10%", "Off" }, "Voices: the characters and the story", 0, TAB_AUDIO },
+	{ "Ambience volume", "HALO_AMBIENCE_VOLUME", 0, 11, { "1.0", "0.9", "0.8", "0.7", "0.6", "0.5", "0.4", "0.3", "0.2", "0.1", "0.0" },
+		{ "100%", "90%", "80%", "70%", "60%", "50%", "40%", "30%", "20%", "10%", "Off" }, "The levels' ambience: wind, machines, computers", 0, TAB_AUDIO },
 	/* (menu_backdrop.c, config.toml's menus.backdrop_music: the menu music's
 	level under the live backdrop - the level's ambience under it -; read
 	each frame: live. Shown with Menu style ElDewrito: setting_shown) */
@@ -1776,6 +1791,10 @@ static int find_choice(const struct setting *setting, const char *value)
 	/* (Menu style Halo 3, saved by an older build: ElDewrito replaced it) */
 	if (setting->variable && !strcmp(setting->variable, "HALO_MENU_STYLE") && !strcmp(value, "halo3"))
 		return find_choice(setting, "online");
+	/* (Menu style Classic, saved by an older build: Classic+ now - Classic is only its fallback) */
+	if (setting->variable && !strcmp(setting->variable, "HALO_MENU_STYLE") && !strcmp(value, "original") &&
+		strcmp(setting->values[0], "original"))
+		return find_choice(setting, "classic");
 	/* (a value not on the list, from env.txt: the nearest by number) */
 	{
 		double wanted = atof(value), best_distance = 1e30;
@@ -5613,9 +5632,11 @@ static int classic_panel(void)
 	return style && (!strcmp(style->values[style->choice], "classic") || !strcmp(style->values[style->choice], "original"));
 }
 
-/* Menu style Classic ("original"): the Xbox menus as they shipped - no
-OpenCE Multiplayer screen, so its Direct Link and FRIENDS are not in the
-menus: the panel has them */
+/* Menu style Classic: the Xbox menus as they shipped - no OpenCE
+Multiplayer screen, so its Direct Link and FRIENDS are not in the menus:
+the panel has them. Since 1.2.0 no choice of its own (Classic+ whose
+files - the Halo PC menus' - are missing falls back to the Xbox screens
+by itself, and this panel then says what the online menus need) */
 static int original_style(void)
 {
 	const struct setting *style = setting_named("HALO_MENU_STYLE");

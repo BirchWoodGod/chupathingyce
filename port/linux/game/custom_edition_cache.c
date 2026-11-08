@@ -2917,6 +2917,14 @@ boolean custom_edition_cache_packs_allowed(
 		(!sounds->opened || COMBINED_SOUNDS_OFFSET + (unsigned long)sounds->source.size <= first_offset);
 }
 
+/* whether the map loaded is MCC's own halo1\maps\ui.map (the menus' map of an MCC-only install) */
+boolean custom_edition_cache_mcc_menus(
+	void)
+{
+	return custom_edition_cache_globals.tags_loaded && custom_edition_cache_globals.map_from_mcc &&
+		!csstrcmp(custom_edition_cache_globals.map_mcc_stem, "ui");
+}
+
 boolean custom_edition_cache_relies_on(
 	short behaviour)
 {

@@ -204,8 +204,8 @@ The map pictures and descriptions are ui.map's own; the rest this folder's art
 		<on event="x" run="port h3 game options"/>
 		<on event="left_trigger" run="port h3 invite ask" open="h3/invite/screen"/>
 		<child widget="h3/mp/network_row" x="0" y="0"/>
-		<child widget="h3/mp/game_row" x="0" y="38"/>
-		<child widget="h3/mp/map_row" x="0" y="58"/>
+		<child widget="h3/mp/map_row" x="0" y="38"/>
+		<child widget="h3/mp/game_row" x="0" y="58"/>
 		<child widget="h3/mp/start_online" x="0" y="84"/>
 		<child widget="h3/mp/start_link" x="0" y="84"/>
 		<child widget="h3/mp/start_adhoc" x="0" y="84"/>

@@ -216,6 +216,9 @@ boolean custom_edition_cache_model_data_submit(
 one is due (the loading thread's) */
 void custom_edition_load_progress_set(
 	real progress);
+/* whether the map loaded is MCC's own ui.map (an MCC-only install's menus) */
+boolean custom_edition_cache_mcc_menus(
+	void);
 boolean custom_edition_cache_tags_loaded(
 	void);
 /* (port) whether scene packs (scene_packs.c) may be put beside the map

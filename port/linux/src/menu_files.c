@@ -1161,14 +1161,16 @@ int halo_menu_style_classic_plus(void)
 {
 	char const *style = getenv("HALO_MENU_STYLE");
 
-	return style && strcmp(style, "classic") == 0;
+	/* (1.2.0, owner Nov 5: Classic, "original", is no choice any more - a saved one is Classic+, written so
+	once at the main menu: menu_functions.c menu_style_update) */
+	return style && (strcmp(style, "classic") == 0 || strcmp(style, "original") == 0);
 }
 
+/* (Classic since 1.2.0: only Classic+'s fallback - the Xbox's own screens when the Halo PC menus' files
+are missing, which menu_tags.c falls back to by itself -, never a style of its own) */
 int halo_menu_style_original(void)
 {
-	char const *style = getenv("HALO_MENU_STYLE");
-
-	return style && strcmp(style, "original") == 0;
+	return 0;
 }
 
 /* (Menu style Online: the Halo 3 set's flows, menus/online's screens in

@@ -30,13 +30,8 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<child widget="online/campaign/host_label"/>
 		<child widget="online/campaign/network_status"/>
 	</widget>
-	<!-- (GAME: HALO CE or HALO 2 - the owner, Oct 30: a game switcher in the campaign lobby -: Cross, left or
-	right the other game whose missions are in the maps folder (Halo 2's from the player's own MCC files; they
-	play on this machine alone, at their start). MISSION: Halo CE's opens its picker; Halo 2's steps through
-	its missions on the row itself) -->
-	<widget name="online/campaign/game_switch" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
-		<on event="a left right" run="port h3 campaign game switch"/>
-	</widget>
+	<!-- (no GAME row - the owner, Nov 5 and 7: MISSION's picker chooses the game, column 1 HALO CE / HALO 2, column 2
+	its missions. MISSION's left and right step through Halo 2's missions on the row itself) -->
 	<widget name="online/campaign/mission_row" type="text" width="337" height="24" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="14" text_y="3">
 		<on event="a" run="port cascade missions" open="h3/cascade/screen"/>
 		<on event="left" run="port h3 campaign mission previous"/>
