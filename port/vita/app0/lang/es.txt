@@ -3759,3 +3759,6 @@
 "Voices: the characters and the story" = "Voces: los personajes y la historia"
 "The levels' ambience: wind, machines, computers" = "El ambiente de los niveles: viento, máquinas, computadoras"
 "ElDewrito: Halo Online style. Classic+: the original menus with the new rows." = "ElDewrito: estilo Halo Online. Clásico+: los menús originales con las filas nuevas."
+# (the menus' footers: their own keys - "Select" and "Back" alone are the buttons' names above)
+"{footer}Select" = "Elegir"
+"{footer}Back" = "Atrás"

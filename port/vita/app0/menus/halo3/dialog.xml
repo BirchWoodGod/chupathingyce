@@ -27,8 +27,8 @@ With Menu style Halo CE the Xbox's own boxes open, as ever.
 		<frame png="halo3/dim.png" width="64" height="64"/>
 	</bitmap>
 	<strings name="h3/dlg_text">
-		<string text="Select"/>
-		<string text="Back"/>
+		<string text="{footer}Select"/>
+		<string text="{footer}Back"/>
 		<string text="OK"/>
 		<string text="CANCEL"/>
 		<string text="REVERT TO CHECKPOINT"/>

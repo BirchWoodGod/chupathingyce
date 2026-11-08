@@ -23,10 +23,10 @@ The art is this folder's own (tools/halo3_menu_art.py). -->
 		<string text="TEAM"/>
 		<string text="FRIENDS"/>
 		<string text="Options"/>
-		<string text="Back"/>
+		<string text="{footer}Back"/>
 		<string text="ADD FRIEND"/>
 		<string text="BLOCK"/>
-		<string text="Select"/>
+		<string text="{footer}Select"/>
 		<string text="INVITE TO PARTY"/>
 		<string text="KICK"/>
 		<string text="BAN"/>

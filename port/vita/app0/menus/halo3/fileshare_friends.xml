@@ -16,7 +16,7 @@ asks again. Menu style Classic+ shows classic/fileshare_friends.xml's cp/ screen
 		<string text="Download"/>
 		<string text="Ask again"/>
 		<string text="DOWNLOAD?"/>
-		<string text="Select"/>
+		<string text="{footer}Select"/>
 	</strings>
 
 	<!-- SHARING: the file's name, whether it is shared, its rows (their words written by port

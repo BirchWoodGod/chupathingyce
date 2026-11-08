@@ -14,8 +14,8 @@ menus (SELECT + D-pad left opens it at once, in play too). The art is this folde
 		<string text="NAME"/>
 		<string text="STATUS"/>
 		<string text="Options"/>
-		<string text="Back"/>
-		<string text="Select"/>
+		<string text="{footer}Back"/>
+		<string text="{footer}Select"/>
 		<string text="PARTY CHAT"/>
 		<string text="QUICK CHAT"/>
 		<string text="Type"/>

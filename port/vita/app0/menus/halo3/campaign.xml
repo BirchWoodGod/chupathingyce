@@ -45,7 +45,7 @@ ui.map's own, the rest this folder's art. -->
 		<string text="START GAME"/>
 		<string text="Ready"/>
 		<string text="This party is local to this PS Vita."/>
-		<string text="Select"/>
+		<string text="{footer}Select"/>
 		<string text="SELECT MISSION"/>
 		<string text="SELECT DIFFICULTY"/>
 		<string text="SELECT NETWORK"/>

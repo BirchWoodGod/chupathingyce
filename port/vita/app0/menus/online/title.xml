@@ -17,8 +17,8 @@ set's title and glyphs). -->
 	<strings name="online/title_text">
 		<string text="Menu controls"/>
 		<string text="Move"/>
-		<string text="Select"/>
-		<string text="Back"/>
+		<string text="{footer}Select"/>
+		<string text="{footer}Back"/>
 		<string text="Press"/>
 		<string text="to continue"/>
 		<string text="Project Ark is a fan-made port. It is not endorsed by or affiliated with Microsoft, Bungie or 343 Industries."/>

@@ -150,7 +150,7 @@ art is this folder's own (tools/halo3_menu_art.py). -->
 		<string text="MUTE CHAT"/>
 		<string text="ADD FRIEND"/>
 		<string text="KICK"/>
-		<string text="Select"/>
+		<string text="{footer}Select"/>
 		<string text="to activate"/>
 		<string text="Options"/>
 		<string text="to open"/>

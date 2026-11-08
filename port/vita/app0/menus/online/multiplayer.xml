@@ -81,7 +81,7 @@ and the map's picture and description in a card at the right. The art is this fo
 		<string text="FORGE" />
 		<string text="CAMPAIGN" />
 		<string text="Settings" />
-		<string text="Select" />
+		<string text="{footer}Select" />
 		<string text="Leave" />
 	</strings>
 	<strings name="online/switch_text">

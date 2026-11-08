@@ -41,7 +41,7 @@ The art is this folder's own (tools/halo3_menu_art.py). -->
 	<strings name="h3/forge_menu">
 		<string text="OBJECT BROWSER"/>
 		<string text="Place"/>
-		<string text="Back"/>
+		<string text="{footer}Back"/>
 		<string text="Category"/>
 		<string text="RESUME"/>
 		<string text="LEAVE FORGE"/>
@@ -59,7 +59,7 @@ The art is this folder's own (tools/halo3_menu_art.py). -->
 		<string text="Clear"/>
 		<string text="DELETE ALL"/>
 		<string text="Delete"/>
-		<string text="Select"/>
+		<string text="{footer}Select"/>
 	</strings>
 
 	<!-- the object browser: its rows (a name, a count), written by port forge browser -->

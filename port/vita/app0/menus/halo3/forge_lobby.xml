@@ -39,7 +39,7 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 		<string text="START FORGE"/>
 		<string text="Ready"/>
 		<string text="This party is local to this PS Vita."/>
-		<string text="Select"/>
+		<string text="{footer}Select"/>
 		<string text="SELECT MAP"/>
 		<string text="Leave"/>
 		<string text="EXTRA OBJECTS"/>
