@@ -17,6 +17,31 @@ threat model: docs/superpowers/specs/2026-10-18-friends-design.md).
   key for one direction (presence, invites, removals); inside, the sender's
   and recipient's keys, the epoch and counter (replays), the body, and an
   Ed25519 signature by the sender's identity.
+- The identity's console (identity-device.dat): a hash of this console's
+  id (p2p_hardware_id's keyed hash of the Vita's OpenPSID or the PC's
+  machine id, hashed again for this use: never the raw id). An identity
+  whose console is another's came with a copied folder or a moved card: it
+  is not used here, and the player told once (p2p_friends_status). Its
+  identity, friends list and marks are set aside under that console's name
+  (<name>.<first 8 bytes of its tag in hex>.other-console, a numbered group
+  if one is there already: none ever deleted), and this console's own, if
+  the card was here before and they were set aside then, are used again;
+  if there are none, a new identity is made. So a card going A -> B -> A
+  gets A's friend code and list back on A, and B's on B again.
+  An identity with no console file (made before 1.1.3) takes this
+  console's; a console with no id to tell checks nothing.
+  Threat model: this is a guard against ACCIDENTAL copies (a folder copied
+  to a friend's Vita, a backup restored on a second console), so that two
+  consoles never speak as one identity. It is not theft protection: the
+  seed is in plain text on the card, anyone copying the folder on purpose
+  can delete identity-device.dat (an identity with no console file is
+  adopted), and the tag is not secret (p2p_hardware_id goes to every host
+  joined, for bans). The set-aside files keep the other console's private
+  seed on the card on purpose: it is that console's identity, needed to
+  give it back when the card returns (deleting it would lose that
+  console's friend code and every friendship for good). It is no new
+  exposure - identity.dat held the same seed on the same card before -
+  and it is never read except to put it back on its own console.
 - The list (friends.dat) and the identity are written whole and atomically
   (a .tmp written, read back and checked, then put in place as
   forge_store.c does) and checked as they are read.
@@ -188,6 +213,9 @@ enum
 	/* milliseconds */
 	PRESENCE_INTERVAL = 60000,
 	PRESENCE_CHANGE_INTERVAL = 3000,
+	/* (the presence asking for replies sent again for a broker come back:
+	at most this often, but at once for a broker never asked before) */
+	PRESENCE_RESEND_INTERVAL = PRESENCE_INTERVAL / 2,
 	PRESENCE_TIMEOUT = 150000,
 	PRESENCE_BUDGET = 6,
 	PRESENCE_BUDGET_INTERVAL = 2000,
@@ -228,6 +256,11 @@ enum
 	/* the files */
 	IDENTITY_VERSION = 1,
 	IDENTITY_SIZE = 4 + 1 + P2P_SEED_SIZE + 8 + P2P_SHA256_SIZE,
+	/* identity-device.dat: "HFDV", its version, the console's tag, a SHA-256 */
+	DEVICE_VERSION = 1,
+	DEVICE_SIZE = 4 + 1 + P2P_SHA256_SIZE + P2P_SHA256_SIZE,
+	/* how long p2p_friends_status says a copied identity was replaced */
+	IDENTITY_COPIED_NOTICE_TIME = 60000,
 	LIST_VERSION = 1,
 	LIST_HEADER_SIZE = 4 + 1 + 6,
 	FRIEND_RECORD_SIZE = P2P_KEY_SIZE + 1 + NAME_LENGTH + FRIENDSHIP_LENGTH + 8 + 8 + 4,
@@ -661,6 +694,11 @@ struct friends_state
 	/* the identity: its seed, keys, code, topics; the epoch of this run
 	and the counter of the messages sent in it */
 	int has_identity;
+	/* this run's identity replaced one copied from another console (1: a new
+	one made, 2: this console's own, set aside before, used again); when
+	p2p_friends_status first said so */
+	int identity_copied;
+	unsigned long identity_copied_shown;
 	unsigned char seed[P2P_SEED_SIZE];
 	unsigned char key[P2P_KEY_SIZE];
 	unsigned char x25519_secret[P2P_KEY_SIZE];
@@ -746,7 +784,15 @@ struct friends_state
 	is sent; a friend on a broker that came later heard none of it until the
 	next PRESENCE_INTERVAL, 1.1.2's "online only after a while") */
 	int brokers_ready_mask;
-	int broker_came;
+	/* (sec113 M2: the brokers ready since, still ready; those that have had
+	a presence asking for replies; when the last such resend went out. A
+	broker that drops and comes back over and over - a flaky public broker,
+	a reset on the path - makes friends answer at most once a
+	PRESENCE_RESEND_INTERVAL, the first time at once) */
+	int brokers_came_mask;
+	int brokers_asked_mask;
+	int presence_resent;
+	unsigned long presence_resend_time;
 	int appear_offline;
 
 	struct budget request_budget;
@@ -1229,6 +1275,50 @@ static int identity_decode(const unsigned char *bytes, int size, unsigned char *
 	return p2p_ed25519_to_x25519(public_key, x25519);
 }
 
+/* the identity's console: a hash of this console's id (p2p_hardware_id's,
+itself a keyed hash, never the raw id), or 0 if it has none to tell */
+#ifdef P2P_FRIENDS_TEST
+void p2p_friends_test_device_id(char *text, int size);
+#endif
+static int device_tag(unsigned char *tag)
+{
+	static const char label[] = "halo-ce-vita friend identity's console v1";
+	char id[96];
+
+#ifdef P2P_FRIENDS_TEST
+	p2p_friends_test_device_id(id, (int)sizeof(id));
+#else
+	p2p_hardware_id(id, (int)sizeof(id));
+#endif
+	if (!id[0])
+		return 0;
+	p2p_hmac_sha256((const unsigned char *)label, (int)sizeof(label) - 1, id, (int)strlen(id), tag);
+	return 1;
+}
+
+static int device_encode(const unsigned char *tag, unsigned char *bytes)
+{
+	memcpy(bytes, "HFDV", 4);
+	bytes[4] = DEVICE_VERSION;
+	memcpy(bytes + 5, tag, P2P_SHA256_SIZE);
+	p2p_sha256(bytes, 5 + P2P_SHA256_SIZE, bytes + 5 + P2P_SHA256_SIZE);
+	return DEVICE_SIZE;
+}
+
+/* read: 1 and the tag, or 0 if the bytes are no console file */
+static int device_decode(const unsigned char *bytes, int size, unsigned char *tag)
+{
+	unsigned char digest[P2P_SHA256_SIZE];
+
+	if (size != DEVICE_SIZE || memcmp(bytes, "HFDV", 4) || bytes[4] != DEVICE_VERSION)
+		return 0;
+	p2p_sha256(bytes, 5 + P2P_SHA256_SIZE, digest);
+	if (!p2p_equal(digest, bytes + 5 + P2P_SHA256_SIZE, P2P_SHA256_SIZE))
+		return 0;
+	memcpy(tag, bytes + 5, P2P_SHA256_SIZE);
+	return 1;
+}
+
 /* a key usable as a friend's: an X25519 form, not this machine's */
 static int key_usable(const unsigned char *key)
 {
@@ -1699,6 +1789,111 @@ static void file_set_aside(const char *name)
 		platform_log("friends: %s failed its checks; kept as %s, not used", path, bad);
 }
 
+/* a console's set-aside files: <name><source>.<tag>[.<n>].other-console,
+<tag> the first 8 bytes of that console's tag in hex (identity-device.dat's,
+itself a keyed hash: never the raw id), <n> a group set aside before under
+the same console's name, never overwritten */
+static const char *const console_names[] = { "identity.dat", "friends.dat", "marks.dat" };
+static const char *const console_sources[] = { "", ".prev", ".old" };
+enum
+{
+	CONSOLE_NAMES = (int)(sizeof(console_names) / sizeof(console_names[0])),
+	CONSOLE_SOURCES = (int)(sizeof(console_sources) / sizeof(console_sources[0])),
+	CONSOLE_GROUPS = 16
+};
+
+static int console_aside_path(int name, int source, const unsigned char *tag, int group, char *path, int size)
+{
+	char extension[64];
+	int index, length;
+
+	length = snprintf(extension, sizeof(extension), "%s.", console_sources[source]);
+	for (index = 0; index < 8; index++)
+		length += snprintf(extension + length, sizeof(extension) - (size_t)length, "%02x", tag[index]);
+	if (group)
+		snprintf(extension + length, sizeof(extension) - (size_t)length, ".%d.other-console", group);
+	else
+		snprintf(extension + length, sizeof(extension) - (size_t)length, ".other-console");
+	return file_path(console_names[name], extension, path, size);
+}
+
+/* (friends_file_lock held) another console's identity and lists, which came
+with a copied folder, out of the way under that console's name (its tag,
+`tag`), never read as this console's and never deleted: kept so that the
+card back in that console gives it its own identity again
+(console_files_restored) */
+static void files_of_another_console(const unsigned char *tag)
+{
+	char path[PATH_SIZE], aside[PATH_SIZE];
+	int name, source, group, taken = 1;
+
+	/* (the first group of that console's names wholly free) */
+	for (group = 0; group < CONSOLE_GROUPS && taken; group += taken)
+	{
+		taken = 0;
+		for (name = 0; name < CONSOLE_NAMES && !taken; name++)
+			for (source = 0; source < CONSOLE_SOURCES && !taken; source++)
+				taken = console_aside_path(name, source, tag, group, aside, sizeof(aside)) && access(aside, F_OK) == 0;
+	}
+	for (name = 0; name < CONSOLE_NAMES; name++)
+	{
+		for (source = 0; source < CONSOLE_SOURCES; source++)
+		{
+			if (!file_path(console_names[name], console_sources[source], path, sizeof(path)) || access(path, F_OK) != 0)
+				continue;
+			/* (a file that cannot be moved aside - every group taken, or the
+			rename failing - is removed: never read as this console's) */
+			if (taken || !console_aside_path(name, source, tag, group, aside, sizeof(aside)) || rename(path, aside) != 0)
+			{
+				platform_log("friends: %s%s could not be set aside: removed", console_names[name], console_sources[source]);
+				remove(path);
+			}
+		}
+	}
+}
+
+/* (friends_file_lock held, this console's files just moved out of the way)
+this console's own identity and lists, set aside when the card was in
+another console, put back: the group whose identity reads and is newest
+(its epoch). 1 if one was */
+static int console_files_restored(const unsigned char *tag)
+{
+	unsigned char bytes[IDENTITY_SIZE + 1], seed[P2P_SEED_SIZE];
+	unsigned long long epoch, best_epoch = 0;
+	char path[PATH_SIZE], aside[PATH_SIZE];
+	int group, source, name, best = -1, size;
+
+	for (group = 0; group < CONSOLE_GROUPS; group++)
+	{
+		for (source = 0; source < CONSOLE_SOURCES; source++)
+		{
+			if (!console_aside_path(0, source, tag, group, aside, sizeof(aside)))
+				continue;
+			size = file_read(aside, bytes, (int)sizeof(bytes));
+			if (size >= 0 && identity_decode(bytes, size, seed, &epoch) && (best < 0 || epoch > best_epoch))
+			{
+				best = group;
+				best_epoch = epoch;
+			}
+		}
+	}
+	memset(seed, 0, sizeof(seed));
+	if (best < 0)
+		return 0;
+	for (name = 0; name < CONSOLE_NAMES; name++)
+	{
+		for (source = 0; source < CONSOLE_SOURCES; source++)
+		{
+			if (console_aside_path(name, source, tag, best, aside, sizeof(aside)) && access(aside, F_OK) == 0 &&
+				file_path(console_names[name], console_sources[source], path, sizeof(path)) && rename(aside, path) != 0)
+			{
+				platform_log("friends: %s%s of this console could not be put back", console_names[name], console_sources[source]);
+			}
+		}
+	}
+	return 1;
+}
+
 /* the identity and the list read, once; a new identity made if there is
 none (under friends_lock) */
 /* (friends_lock held) the identity's public key and code in friends/tester-id.txt,
@@ -1726,12 +1921,17 @@ static void tester_id_write(void)
 static void load(void)
 {
 	unsigned char bytes[MAXIMUM_LIST_SIZE + 1];
-	int size, taken = 0, old;
+	unsigned char tag[P2P_SHA256_SIZE], stored_tag[P2P_SHA256_SIZE];
+	int size, taken = 0, old, has_tag, has_stored_tag, copied = 0;
 
 	if (friends->loaded)
 		return;
 	friends->loaded = 1;
 	pthread_mutex_lock(&friends_file_lock);
+	/* (the console the identity was made on: identity-device.dat) */
+	has_tag = device_tag(tag);
+	size = has_tag ? file_take("identity-device.dat", bytes, DEVICE_SIZE + 1, 0) : -1;
+	has_stored_tag = size >= 0 && device_decode(bytes, size, stored_tag);
 	for (old = 0; old < 3 && !taken; old++)
 	{
 		size = file_take("identity.dat", bytes, IDENTITY_SIZE + 1, old);
@@ -1744,12 +1944,45 @@ static void load(void)
 				file_set_aside("identity.dat");
 		}
 	}
+	if (taken && has_tag && has_stored_tag && !p2p_equal(tag, stored_tag, P2P_SHA256_SIZE))
+	{
+		/* (another console's identity, its folder copied here: two consoles
+		with one friend code. Its seed wiped, its files and the lists that
+		were its friends' set aside under that console's name) */
+		copied = 1;
+		taken = 0;
+		memset(friends->seed, 0, sizeof(friends->seed));
+		files_of_another_console(stored_tag);
+		/* (a card back in a console it was in before: that console's own
+		identity, friends and marks, set aside then, used again) */
+		if (console_files_restored(tag))
+		{
+			for (old = 0; old < 3 && !taken; old++)
+			{
+				size = file_take("identity.dat", bytes, IDENTITY_SIZE + 1, old);
+				if (size >= 0)
+					taken = identity_decode(bytes, size, friends->seed, &friends->epoch);
+			}
+		}
+		if (taken)
+		{
+			copied = 2;
+			platform_log("friends: this friend identity came from another console (a card moved): set aside, and "
+				"this console's own identity, set aside before, used again");
+		}
+		else
+		{
+			platform_log("friends: this friend identity came from another console (a copied folder): a new one made, "
+				"the other console's friends list kept out (*.other-console)");
+		}
+	}
 	if (!taken)
 	{
 		posix_random_bytes(friends->seed, sizeof(friends->seed));
 		friends->epoch = 0;
 		platform_log("friends: a new friend identity made");
 	}
+	friends->identity_copied = copied;
 	identity_from_seed();
 	/* (this run's epoch: newer than every one before, written before
 	anything is sent) */
@@ -1758,8 +1991,20 @@ static void load(void)
 	friends->epoch_written = file_put("identity.dat", bytes, size);
 	if (!friends->epoch_written)
 		platform_log("friends: the identity could not be written; friends will see this run's messages, not keep it");
+	/* (this console's, once the identity is written: an identity made before
+	1.1.3 takes it now) */
+	if (friends->epoch_written && has_tag && !(has_stored_tag && p2p_equal(tag, stored_tag, P2P_SHA256_SIZE)))
+	{
+		size = device_encode(tag, bytes);
+		if (file_put("identity-device.dat", bytes, size))
+			platform_log("friends: the identity's console recorded");
+		else
+			platform_log("friends: the identity's console could not be written");
+	}
 	tester_id_write();
-	taken = 0;
+	/* (another console's list and marks: none read; this console's own,
+	put back: read) */
+	taken = copied == 1;
 	for (old = 0; old < 3 && !taken; old++)
 	{
 		size = file_take("friends.dat", bytes, sizeof(bytes), old);
@@ -1773,7 +2018,7 @@ static void load(void)
 		}
 	}
 	/* (the marks: none, a file an older build left, read as none) */
-	taken = 0;
+	taken = copied == 1;
 	for (old = 0; old < 3 && !taken; old++)
 	{
 		size = file_take("marks.dat", bytes, MAXIMUM_MARKS_SIZE + 1, old);
@@ -4358,12 +4603,12 @@ void p2p_friends_outgoing_settle(int ready_mask)
 	int index;
 
 	pthread_mutex_lock(&friends_lock);
-	if (ready_mask & ~friends->brokers_ready_mask)
-		friends->broker_came = 1;
+	/* (a broker gone again before the resend: no longer waiting for it) */
+	friends->brokers_came_mask = (friends->brokers_came_mask | (ready_mask & ~friends->brokers_ready_mask)) & ready_mask;
 #ifndef HALO_RELEASE
 	/* (tests: HALO_TEST_FRIENDS_NO_RESEND=1, 1.1.2's way, for the A/B) */
 	if (getenv("HALO_TEST_FRIENDS_NO_RESEND"))
-		friends->broker_came = 0;
+		friends->brokers_came_mask = 0;
 #endif
 	friends->brokers_ready_mask = ready_mask;
 	for (index = friends->outbound_count - 1; index >= 0; index--)
@@ -4584,15 +4829,22 @@ void p2p_friends_update(const struct p2p_friends_host *host)
 			presence_sign(1, 1);
 			signatures++;
 			friends->activity_changed = 0;
-			friends->broker_came = 0;
+			friends->brokers_came_mask = 0;
+			friends->brokers_asked_mask |= friends->brokers_ready_mask;
 			presence_due_all();
 		}
-		else if (friends->broker_came)
+		else if (friends->brokers_came_mask && ((friends->brokers_came_mask & ~friends->brokers_asked_mask) ||
+			!friends->presence_resent || elapsed(friends->presence_resend_time, PRESENCE_RESEND_INTERVAL)))
 		{
 			/* (a broker ready since it went out: again, on every broker ready
 			now, the friends asked to answer - theirs may have gone where this
-			machine was not yet) */
-			friends->broker_came = 0;
+			machine was not yet. At once the first time, and for a broker never
+			asked; then at most once a PRESENCE_RESEND_INTERVAL, a broker come
+			back sooner waiting for it) */
+			friends->brokers_came_mask = 0;
+			friends->brokers_asked_mask |= friends->brokers_ready_mask;
+			friends->presence_resent = 1;
+			friends->presence_resend_time = now_stamp();
 			platform_log("friends: a broker ready since this machine's presence went out: sent again");
 			presence_sign(1, 1);
 			signatures++;
@@ -5526,7 +5778,17 @@ int p2p_friends_status(char *text, int size)
 	count = friends->friend_count;
 	for (index = 0; index < count; index++)
 		online += on && friends->friends[index].heard_time && friends->friends[index].presence.online;
-	if (!setting_on("friends.enabled", "HALO_FRIENDS"))
+	if (friends->identity_copied && (!friends->identity_copied_shown ||
+		!elapsed(friends->identity_copied_shown, IDENTITY_COPIED_NOTICE_TIME)))
+	{
+		/* (said for a minute from the first time it is shown) */
+		if (!friends->identity_copied_shown)
+			friends->identity_copied_shown = now_stamp();
+		snprintf(text, (size_t)size, "%s", friends->identity_copied == 2 ?
+			T("This friend identity came from another console: this console's own friend code is back") :
+			T("This friend identity came from another console: a new friend code was made"));
+	}
+	else if (!setting_on("friends.enabled", "HALO_FRIENDS"))
 		snprintf(text, (size_t)size, "%s", T("Friends are off"));
 	else if (!on)
 		snprintf(text, (size_t)size, "%s", T("Go online to see your friends"));
