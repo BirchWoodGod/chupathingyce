@@ -548,6 +548,11 @@ static struct
 	long next_think_time;
 	short next_squad_kind;
 } command_ai[NUMBER_OF_COMMAND_SIDES];
+#ifndef HALO_RELEASE
+/* (tests: "aiside", HALO_TEST_COMMAND_NO_AI) a side's AI commander kept from
+buying and ordering */
+static boolean command_ai_test_off[NUMBER_OF_COMMAND_SIDES];
+#endif
 
 /* each side's Spartan (the AI commander's and a human side's alike: made
 at its base's rally point once bought, AI while no one is in it, respawned
@@ -1620,6 +1625,48 @@ point is at the enemy flag (an order there is a flag run) */
 static boolean command_flag_goal(struct command_squad const *squad, real_point3d *goal);
 static boolean command_flag_at(short side, real_point3d const *point);
 
+/* (the log) how far each member has walked since its squad's order, the
+most of them said on arriving: a way round is seen against the straight
+distance the order's line gives */
+static struct
+{
+	long order_time;
+	real walked[COMMAND_SQUAD_SIZE];
+	real_point3d last[COMMAND_SQUAD_SIZE];
+} command_squad_walks[COMMAND_MAXIMUM_SQUADS];
+
+static real command_squad_walked(
+	short squad_index)
+{
+	struct command_squad const *squad = &command_globals.squads[squad_index];
+	short index;
+	real most = 0.f;
+
+	if (command_squad_walks[squad_index].order_time != squad->order_time)
+	{
+		command_squad_walks[squad_index].order_time = squad->order_time;
+		csmemset(command_squad_walks[squad_index].walked, 0, sizeof(command_squad_walks[squad_index].walked));
+		for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+		{
+			if (command_living_unit(squad->units[index]))
+				object_get_origin(squad->units[index], &command_squad_walks[squad_index].last[index]);
+		}
+		return 0.f;
+	}
+	for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+	{
+		real_point3d origin;
+
+		if (!command_living_unit(squad->units[index]))
+			continue;
+		object_get_origin(squad->units[index], &origin);
+		command_squad_walks[squad_index].walked[index] += command_distance2d(&origin, &command_squad_walks[squad_index].last[index]);
+		command_squad_walks[squad_index].last[index] = origin;
+		most = MAX(most, command_squad_walks[squad_index].walked[index]);
+	}
+	return most;
+}
+
 static void command_squads_update(
 	void)
 {
@@ -1631,6 +1678,7 @@ static void command_squads_update(
 		short index;
 		boolean all_there = TRUE;
 		short living = 0;
+		real walked;
 
 		if (!squad->used)
 			continue;
@@ -1693,13 +1741,14 @@ static void command_squads_update(
 			if (command_distance2d(&origin, &place) > COMMAND_ARRIVED)
 				all_there = FALSE;
 		}
+		walked = command_squad_walked(squad_index);
 		if (living && all_there)
 		{
 			squad->order = _command_order_hold;
 			squad->arrived = TRUE;
-			platform_log("command: squad %d arrived at %.2f %.2f %.2f after %.1f s: holding", squad->number,
+			platform_log("command: squad %d arrived at %.2f %.2f %.2f after %.1f s, walked %.1f wu: holding", squad->number,
 				squad->point.x, squad->point.y, squad->point.z,
-				(real)(game_time_get() - squad->order_time) / (real)TICKS_PER_SECOND);
+				(real)(game_time_get() - squad->order_time) / (real)TICKS_PER_SECOND, walked);
 		}
 	}
 }
@@ -3347,6 +3396,19 @@ the line through the screen's middle) */
 					actor->control.path.at_destination, actor->control.path.path.valid, actor->control.moving,
 					actor->output.movement_type, actor->output.throttle.i, actor->output.throttle.j, actor->meta.dormant,
 					unit->object.owner_team_index, (long)unit->unit.player_index);
+				/* (its fight: its target's prop, how well it sees it, its
+				combat status, its firing, its body) */
+				{
+					long prop_index = actor->target.target_prop_index;
+					struct prop_datum const *prop = prop_index != NONE ? prop_get(prop_index) : NULL;
+
+					platform_log("command: where:   unit %d fight: target prop %lx (unit %lx) visibility %d line of sight %d,"
+						" combat status %d, firing at %d visible %d, body %.2f shield %.2f", index + 1,
+						(unsigned long)prop_index, prop ? (unsigned long)prop->unit_index : 0xffffffffUL,
+						prop ? prop->visibility : -1, prop ? prop->line_of_sight : -1, actor->state.combat_status,
+						actor->control.current_fire_target_type, actor->control.current_fire_target_visible,
+						unit->object.body_vitality, unit->object.shield_vitality);
+				}
 			}
 			else
 			{
@@ -7229,6 +7291,10 @@ static void command_ai_begin(
 	humans, command_humans_update) */
 	command_ai[_command_side_red].plays = command_network();
 	command_ai[_command_side_blue].plays = TRUE;
+#ifndef HALO_RELEASE
+	/* (tests: HALO_TEST_COMMAND_NO_AI=1, no AI commander on either side) */
+	command_ai_test_off[0] = command_ai_test_off[1] = getenv("HALO_TEST_COMMAND_NO_AI") != NULL;
+#endif
 }
 
 static void command_ai_update(
@@ -7241,6 +7307,10 @@ static void command_ai_update(
 		command_side_spartan_update(side);
 		if (!command_ai[side].plays)
 			continue;
+#ifndef HALO_RELEASE
+		if (command_ai_test_off[side])
+			continue;
+#endif
 		if (game_time_get() < command_ai[side].next_think_time)
 			continue;
 		command_ai[side].next_think_time = game_time_get() + command_ai_levels[command_ai_level].think_seconds * TICKS_PER_SECOND;
@@ -8129,6 +8199,61 @@ Legendary's), and the AI commander's level */
 		}
 		return FALSE;
 	}
+#ifndef HALO_RELEASE
+	/* (tests) "aiside red|blue on|off": that side's AI commander playing or
+	not; "order <n> x y z": squad n (either side's) moved there, as its
+	commander orders it */
+	if (!strcmp(word, "aiside"))
+	{
+		char side_word[16] = "", state[8] = "";
+		short side;
+
+		if (sscanf(text, "%15s %7s", side_word, state) != 2)
+			return FALSE;
+		side = !strcmp(side_word, "blue") ? _command_side_blue : _command_side_red;
+		command_ai_test_off[side] = strcmp(state, "on") != 0;
+		command_ai[side].next_think_time = game_time_get();
+		platform_log("command: AI commander of %s %s (test)", command_side_names[side], command_ai_test_off[side] ? "off" : "on");
+		return TRUE;
+	}
+	if (!strcmp(word, "order"))
+	{
+		char numbers[64] = "";
+		char *next = NULL;
+		char *part;
+		real_point3d point;
+		real_point3d ground;
+		long surface_index = NONE;
+		unsigned long mask = 0;
+		short side = NONE;
+
+		/* ("order 5,6,7 x y z": those squads together, as a box's) */
+		if (sscanf(text, "%63s %f %f %f", numbers, &point.x, &point.y, &point.z) != 4)
+			return FALSE;
+		for (part = strtok_r(numbers, ",", &next); part; part = strtok_r(NULL, ",", &next))
+		{
+			short squad_index;
+
+			for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+			{
+				struct command_squad *squad = &command_globals.squads[squad_index];
+
+				if (squad->used && squad->number == atoi(part))
+				{
+					squad->ai_goal = NONE;
+					side = squad->side;
+					mask |= 1UL << squad_index;
+				}
+			}
+		}
+		if (!mask)
+			return FALSE;
+		ground = point;
+		command_ground(&point, &ground, &surface_index);
+		command_order_squads(side, mask, &ground, surface_index, NONE);
+		return TRUE;
+	}
+#endif
 	if (!strcmp(word, "where"))
 	{
 		short index;
