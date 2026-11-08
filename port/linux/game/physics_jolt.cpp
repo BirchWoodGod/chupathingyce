@@ -814,6 +814,18 @@ int physics_jolt_add_mesh(float const *vertices, int vertex_count, int const *tr
 			return -1;
 		return keep(id, true);
 	}
+	/* (another level mesh - a revert or a switch to another structure BSP
+	of the level -: the kept one let go before this one is built, not held
+	beside its build. Its world, and with it its body, is gone (a revert)
+	or its body taken out (a switch); a small one - a pane - is no level's
+	and keeps it: 03a's revert in the tunnel, a level
+	mesh made again with the last one's 3 MB still held, had 7 MB of user
+	RAM left and stopped the owner's Vita) */
+	if (level_kept && key != level_kept_key && triangle_count > mesh_piece_triangles())
+	{
+		level_kept = nullptr;
+		level_kept_key = 0;
+	}
 	std::vector<int> order((size_t)triangle_count);
 	std::vector<std::pair<int, int>> pieces;
 	for (int index = 0; index < triangle_count; index++)
