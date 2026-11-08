@@ -65,6 +65,7 @@ lighting averaged into a small patch of its own, the rest neutral.
 #include "h3_level.h"
 #include "h3_cache.h"
 #include "h2_level.h"
+#include "h2_lighting.h"
 #include "scene_pack.h"
 #include "tag_schema.h"
 
@@ -197,6 +198,7 @@ struct vertex_buffer
 	unsigned char *data;
 	float light[3];          /* (per-vertex lighting's) its average */
 	boolean light_done;
+	float *sh;               /* (per-vertex lighting) each vertex's light: the dominant light's intensity, then the four coefficients, RGB each (15 floats) */
 };
 
 struct index_buffer
@@ -296,6 +298,8 @@ struct bitmap
 	boolean sprite;              /* a detail object collection's: its sequence a sprite of all of it */      /* (composite, no overlay) its materials' own detail maps: their mean colours only */
 	short shader;
 	unsigned short made_width, made_height;
+	unsigned char curve;         /* its image's curve (0x15): 0 unknown, 1 xRGB, 2 gamma 2, 3 linear, 5 sRGB */
+	boolean not_colour;          /* (a terrain's blend map) weights, not colours: no curve */
 };
 
 struct material
@@ -316,6 +320,7 @@ struct atlas
 {
 	unsigned char *rgb;
 	long x, y, row;
+	float *light;   /* (per-vertex lighting's texels, linear light as Halo 3's, encoded once the exposure is known: lightprobe_bake) RGB, negative none; NULL none */
 };
 
 struct placed_page
@@ -422,6 +427,9 @@ struct build
 	float lightprobe_ranges[5];  /* the Lbsp's compression: each coefficient's, then the intensity's */
 	float lightmap_scale;
 	float vertex_light_scale;
+	boolean exposure_set;        /* HALO_H3_LIGHTMAP_SCALE given: no auto exposure */
+	float exposure_range[3];     /* the level's camera fx (cfxs): exposure stops, least and most, and its target (log2) */
+	boolean exposure_known;
 
 	struct geometry bsp_geometry;
 	struct geometry sky_geometry;
@@ -784,7 +792,10 @@ H3_ALIGN static void geometry_close(struct geometry *g)
 	long i;
 
 	for (i = 0; i < g->vertex_buffer_count; i++)
+	{
 		free(g->vertex_buffers[i].data);
+		free(g->vertex_buffers[i].sh);
+	}
 	for (i = 0; i < g->index_buffer_count; i++)
 		free(g->index_buffers[i].data);
 	free(g->vertex_buffers);
@@ -1313,6 +1324,7 @@ H3_ALIGN static long bitmap_for_mode(struct build *build, long tag, short mode)
 		b->size += more;
 	}
 	b->mode = mode;
+	b->curve = image[0x15];
 	b->scale_source = NONE;
 	/* (what it will be: a DXT5's bytes at its made sides, its mips a third) */
 	build->bitmap_planned += convert ? mip_bytes(16, b->made_width, b->made_height) * 4 / 3 : b->size;
@@ -1892,6 +1904,8 @@ H3_ALIGN static long bitmap_composite(struct build *build, unsigned long postpro
 		for (i = 0; i < 4; i++)
 			details[i] = !overlay && base[i] != NONE && detail[i] != NONE && bitmap_is_real(build, detail[i]) ?
 				bitmap_for_mode(build, detail[i], 6) : NONE;
+		if (sources[1] != NONE)
+			build->bitmaps[sources[1]].not_colour = TRUE;
 		b = &build->bitmaps[index];
 		memcpy(b->detail_sources, details, sizeof(details));
 		memcpy(b->sources, sources, sizeof(sources));
@@ -2259,22 +2273,36 @@ H3_ALIGN static short atlas_place(struct build *build, long w, long h, long *x, 
 	return (short)(build->atlas_count - 1);
 }
 
-/* a light (0..) as this engine's lightmap texel: its pass squares the
-texel (h2_level.c: measured), so the square root */
+/* a light (0..: Halo 3's linear light, times the exposure) as this
+engine's lightmap texel. Halo 3 lights in linear space - its albedo maps
+decoded from their curve (xRGB, about gamma 2), the light times the
+albedo, the frame encoded again for the screen (final_composite) - while
+this engine multiplies the colours as they are on the screen: the texel
+is the light's square root, which makes the product the same (the square
+root of a product the product of the square roots). With the overbright
+pass (h2_lighting_h3_overbright: the texture pass doubles it) the texel
+holds half, so the light reaches twice its albedo, as Halo 3's sun does;
+without it, it stops at the albedo */
 /* the lightmap's response (HALO_H3_LIGHTMAP_GAMMA): the light to this
-power before it is clamped - under 1 lifts the shade without washing out
-the sunlit faces as a larger scale would */
+power first (a test) */
 static float light_gamma = 1.0f;
+static float light_texel_scale = 1.0f;   /* 0.5 overbright (light_texel_begin) */
+
+H3_ALIGN static void light_texel_begin(void)
+{
+	light_texel_scale = h2_lighting_h3_overbright() ? 0.5f : 1.0f;
+}
 
 H3_ALIGN static unsigned char light_texel(float value)
 {
 	if (value > 0.0f && light_gamma != 1.0f)
 		value = powf(value, light_gamma);
-	if (value > 1.0f)
-		value = 1.0f;
 	if (value < 0.0f)
 		value = 0.0f;
-	return (unsigned char)(sqrtf(value) * 255.0f + 0.5f);
+	value = sqrtf(value) * light_texel_scale;
+	if (value > 1.0f)
+		value = 1.0f;
+	return (unsigned char)(value * 255.0f + 0.5f);
 }
 
 /* a patch of one light (4 x 4 texels, its middle used) */
@@ -2448,24 +2476,206 @@ H3_ALIGN static void luvw_decode(unsigned char const *block0, unsigned char cons
 	}
 }
 
+static int float_compare(void const *a, void const *b)
+{
+	float x = *(float const *)a, y = *(float const *)b;
+
+	return x < y ? -1 : x > y;
+}
+
+/* Halo 3's static light at a surface of normal n (unit): its
+ravi_order_2_with_dominant_light (the kit's spherical_harmonics.fx, read
+for its rule) - the order-2 spherical harmonics less the dominant light,
+the dominant light's cosine lobe. sh[c][k]: coefficient c (0 the
+constant, 1 2 3 the linear y z x as Halo 3 orders them), channel k;
+intensity the dominant light's; its direction the linear terms' luminance */
+H3_ALIGN static void ravi_light(float const sh[4][3], float const intensity[3], float const *normal, float light[3])
+{
+	float d[3], n[3], length, cosine;
+	int k;
+
+	d[0] = -(sh[3][0] * 0.212656f + sh[3][1] * 0.715158f + sh[3][2] * 0.0721856f);
+	d[1] = -(sh[1][0] * 0.212656f + sh[1][1] * 0.715158f + sh[1][2] * 0.0721856f);
+	d[2] = sh[2][0] * 0.212656f + sh[2][1] * 0.715158f + sh[2][2] * 0.0721856f;
+	length = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+	if (length > 1e-5f)
+	{
+		d[0] /= length;
+		d[1] /= length;
+		d[2] /= length;
+	}
+	else
+	{
+		d[0] = d[1] = 0.0f;
+		d[2] = 1.0f;
+	}
+	n[0] = d[0];
+	n[1] = d[1];
+	n[2] = d[2];
+	if (normal)
+	{
+		length = sqrtf(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+		if (length > 1e-3f)
+		{
+			n[0] = normal[0] / length;
+			n[1] = normal[1] / length;
+			n[2] = normal[2] / length;
+		}
+	}
+	cosine = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
+	if (cosine < 0.0f)
+		cosine = 0.0f;
+	for (k = 0; k < 3; k++)
+	{
+		/* (each channel's linear terms, the dominant light out of them) */
+		float lx = sh[3][k] + 0.4886025f * d[0] * intensity[k];
+		float ly = sh[1][k] + 0.4886025f * d[1] * intensity[k];
+		float lz = -sh[2][k] + 0.4886025f * d[2] * intensity[k];
+		float linear = n[0] * lx + n[1] * ly + n[2] * lz;
+		float constant = sh[0][k] - 0.2820948f * intensity[k];
+
+		light[k] = (0.886227f * constant - 2.0f * 0.511664f * linear) / 3.1415926535f + cosine * intensity[k] * 0.281f;
+	}
+}
+
+/* a vertex's light from its per-vertex lighting (15 floats: intensity,
+then the coefficients) at its normal */
+H3_ALIGN static void vertex_light(float const *vertex_sh, float const *normal, float light[3])
+{
+	float sh[4][3];
+	int c, k;
+
+	for (c = 0; c < 4; c++)
+		for (k = 0; k < 3; k++)
+			sh[c][k] = vertex_sh[3 + 3 * c + k];
+	ravi_light(sh, vertex_sh, normal, light);
+}
+
+H3_ALIGN static float detail_multiplier_drawn(void);
+H3_ALIGN static float level_albedo(struct build *build);
+
+/* the exposure the light is drawn at (the texels' light times it).
+Halo 3 exposes each frame automatically (exposure_downsample.hlsl: the
+frame's mean log intensity) toward its camera fx's target, within the
+level's least and most stops (cfxs: 0x10, 0x14 stops, 0x18 the target's
+log2 - the owner's maps: Last Resort 0..3 and -4.47, Valhalla 0..3 and
+-4.84, Guardian 1.25..2.5, Narrows -0.5..3, Foundry 0.5..1.5). Here once
+for the level, the exposure that brings its middle - its lit texels'
+median light times its surfaces' albedo (level_albedo) - to the target:
+Last Resort comes out at its least stop, 1, where the owner's MCC frames
+of its sand and seawall are met (measured); Valhalla 1, Guardian 2.8,
+Narrows 1.2, Foundry 2.2, Sandtrap its least, 1.19.
+HALO_H3_LIGHTMAP_SCALE a fixed one (a test), HALO_H3_SCENE_ALBEDO a fixed
+albedo */
+H3_ALIGN static float exposure_auto(struct build *build, float median)
+{
+	float albedo = getenv("HALO_H3_SCENE_ALBEDO") ? env_float("HALO_H3_SCENE_ALBEDO", 0.15f) : level_albedo(build), stops;
+
+	if (albedo <= 0.0f)
+		albedo = 0.15f;
+	if (build->exposure_set || !build->exposure_known || median <= 0.0f)
+		return build->lightmap_scale;
+	stops = build->exposure_range[2] - log2f(albedo * median);
+	if (stops < build->exposure_range[0])
+		stops = build->exposure_range[0];
+	if (stops > build->exposure_range[1])
+		stops = build->exposure_range[1];
+	return exp2f(stops);
+}
+
+/* the level's albedo (linear, as Halo 3 lights it): its surfaces' base
+maps' mean colours as drawn (squared back to light), weighted by area -
+the drawn mean is the base's (its detail averages out), times its lit
+factor (a detail's mean, mode 3); terrains' composites, water and the
+sky's left out. 0 none known */
+H3_ALIGN static float level_albedo(struct build *build)
+{
+	double area_sum = 0.0, albedo_sum = 0.0;
+	long i, t;
+
+	for (i = 0; i < build->ce_material_count; i++)
+	{
+		struct material const *m = &build->materials[i];
+		struct shader const *sh = m->shader >= 0 && m->shader < build->shader_count ? &build->shaders[m->shader] : NULL;
+		struct bitmap const *b = sh && sh->bitmap != NONE ? &build->bitmaps[sh->bitmap] : NULL;
+		double area = 0.0;
+		float drawn;
+
+		if (!b || b->composite || b->generated || sh->water || sh->dome || sh->group != 'senv' || b->mean[3] <= 0.0f)
+			continue;
+		drawn = b->mean[3];
+		if (b->mode == 3 && b->scale_source != NONE)
+			drawn *= detail_multiplier_drawn() * build->bitmaps[b->scale_source].mean[3];
+		for (t = 0; t < m->triangle_count; t++)
+		{
+			unsigned char const *tri = m->triangles.data + 6 * t;
+			float p[3][3], u[3], v[3], c[3];
+			int k, j;
+
+			for (k = 0; k < 3; k++)
+			{
+				unsigned short index = (unsigned short)read16(tri + 2 * k);
+
+				for (j = 0; j < 3; j++)
+					p[k][j] = readf(m->vertices.data + (unsigned long)index * COMPRESSED_VERTEX_SIZE + 4 * j);
+			}
+			for (j = 0; j < 3; j++)
+			{
+				u[j] = p[1][j] - p[0][j];
+				v[j] = p[2][j] - p[0][j];
+			}
+			c[0] = u[1] * v[2] - u[2] * v[1];
+			c[1] = u[2] * v[0] - u[0] * v[2];
+			c[2] = u[0] * v[1] - u[1] * v[0];
+			area += 0.5 * sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+		}
+		area_sum += area;
+		albedo_sum += area * drawn * drawn;
+	}
+	return area_sum > 0.0 ? (float)(albedo_sum / area_sum) : 0.0f;
+}
+
+/* a texel's light kept for later (per-vertex lighting's: the exposure is
+the lightprobe's, lightprobe_bake) */
+H3_ALIGN static void light_pending(struct build *build, short atlas, long x, long y, float const light[3])
+{
+	struct atlas *a = &build->atlases[atlas];
+	long i;
+
+	if (!a->light)
+	{
+		a->light = malloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3 * sizeof(float));
+		if (!a->light)
+			return;
+		for (i = 0; i < (long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3; i++)
+			a->light[i] = -1.0f;
+	}
+	memcpy(a->light + 3 * (y * LIGHTMAP_ATLAS + x), light, 3 * sizeof(float));
+}
+
 /* the lightprobe atlas baked: each texel's light as Halo 3's static lighting
-makes it at that texel's surface's normal (ravi_order_2_with_dominant_light,
-the rule read from the kit's shaders): the first-order spherical harmonics
-less the dominant light, the dominant light's cosine lobe, times the scale.
-The bump maps' normals are not here: this engine's lightmap is one colour a
-texel. A texel of no surface takes its dominant light's direction. */
+makes it at that texel's surface's normal (ravi_light). The bump maps'
+normals are not here: this engine's lightmap is one colour a texel. A texel
+of no surface takes its dominant light's direction. Then the exposure
+(exposure_auto), then every texel encoded (light_texel), the per-vertex
+lighting's too */
 H3_ALIGN static void lightprobe_bake(struct build *build)
 {
 	struct placed_page *p = &build->lightprobe;
 	long blocks = H3_LIGHTPROBE_SIZE / 4, bx, by, i;
 	unsigned long slice = (unsigned long)blocks * blocks * 16;
 	float ambient = env_float("HALO_H3_LIGHTMAP_AMBIENT", 0.0f);
-	float *grown;
+	float *grown, *light_stats = NULL, *lights = NULL, exposure;
+	long stats_count = 0, a;
+	boolean debug = getenv("HALO_H3_VERTEX_DEBUG") != NULL;
 
-	if (p->atlas == NONE || !p->whole || !build->lightprobe_slices)
-		return;
+	if (p->atlas != NONE && p->whole && build->lightprobe_slices)
+	{
+		lights = malloc((unsigned long)LIGHTPROBE_KEPT * LIGHTPROBE_KEPT * 3 * sizeof(float));
+		light_stats = malloc((unsigned long)LIGHTPROBE_KEPT * LIGHTPROBE_KEPT * sizeof(float));
+	}
 	/* (two rounds of a chart's normals past its rim) */
-	grown = build->lightprobe_normals ? malloc((unsigned long)LIGHTPROBE_KEPT * LIGHTPROBE_KEPT * 3 * sizeof(float)) : NULL;
+	grown = lights && build->lightprobe_normals ? malloc((unsigned long)LIGHTPROBE_KEPT * LIGHTPROBE_KEPT * 3 * sizeof(float)) : NULL;
 	for (i = 0; grown && i < 2; i++)
 	{
 		long x, y;
@@ -2496,7 +2706,7 @@ H3_ALIGN static void lightprobe_bake(struct build *build)
 		}
 	}
 	free(grown);
-	for (by = 0; by < blocks; by++)
+	for (by = 0; lights && by < blocks; by++)
 	{
 		for (bx = 0; bx < blocks; bx++)
 		{
@@ -2514,57 +2724,59 @@ H3_ALIGN static void lightprobe_bake(struct build *build)
 			{
 				long x = bx * 4 + (t & 3), y = by * 4 + (t >> 2);
 				float const *normal = build->lightprobe_normals ? build->lightprobe_normals + 3 * (y * LIGHTPROBE_KEPT + x) : NULL;
-				float d[3], n[3], length, cosine, light[3];
-				unsigned char *o = build->atlases[p->atlas].rgb + 3 * ((p->y + y) * LIGHTMAP_ATLAS + p->x + x);
+				float texel_sh[4][3], *light = lights + 3 * (y * LIGHTPROBE_KEPT + x);
 				int k;
 
-				/* (the dominant light: the luminance of the linear terms) */
-				d[0] = -(sh[3][t][0] * 0.212656f + sh[3][t][1] * 0.715158f + sh[3][t][2] * 0.0721856f);
-				d[1] = -(sh[1][t][0] * 0.212656f + sh[1][t][1] * 0.715158f + sh[1][t][2] * 0.0721856f);
-				d[2] = sh[2][t][0] * 0.212656f + sh[2][t][1] * 0.715158f + sh[2][t][2] * 0.0721856f;
-				length = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-				if (length > 1e-5f)
-				{
-					d[0] /= length;
-					d[1] /= length;
-					d[2] /= length;
-				}
-				else
-				{
-					d[0] = d[1] = 0.0f;
-					d[2] = 1.0f;
-				}
-				n[0] = d[0];
-				n[1] = d[1];
-				n[2] = d[2];
-				if (normal)
-				{
-					length = sqrtf(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
-					if (length > 1e-3f)
-					{
-						n[0] = normal[0] / length;
-						n[1] = normal[1] / length;
-						n[2] = normal[2] / length;
-					}
-				}
-				cosine = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
-				if (cosine < 0.0f)
-					cosine = 0.0f;
-				for (k = 0; k < 3; k++)
-				{
-					/* (each channel's linear terms, the dominant light out of them) */
-					float lx = sh[3][t][k] + 0.4886025f * d[0] * intensity[t][k];
-					float ly = sh[1][t][k] + 0.4886025f * d[1] * intensity[t][k];
-					float lz = -sh[2][t][k] + 0.4886025f * d[2] * intensity[t][k];
-					float linear = n[0] * lx + n[1] * ly + n[2] * lz;
-					float constant = sh[0][t][k] - 0.2820948f * intensity[t][k];
-
-					light[k] = (0.886227f * constant - 2.0f * 0.511664f * linear) / 3.1415926535f +
-						cosine * intensity[t][k] * 0.281f;
-					o[k] = light_texel(light[k] * build->lightmap_scale + ambient);
-				}
+				for (c = 0; c < 4; c++)
+					for (k = 0; k < 3; k++)
+						texel_sh[c][k] = sh[c][t][k];
+				ravi_light(texel_sh, intensity[t], normal, light);
+				if (debug && (x % 128) == 64 && (y % 128) == 64 && normal && (normal[0] != 0.0f || normal[1] != 0.0f))
+					platform_log("h3 texel light: %ld %ld normal %.2f %.2f %.2f light %.3f %.3f %.3f I %.3f %.3f %.3f sh0 %.3f %.3f %.3f dir %.2f %.2f %.2f", x, y,
+						normal[0], normal[1], normal[2], light[0], light[1], light[2], intensity[t][0], intensity[t][1], intensity[t][2],
+						texel_sh[0][0], texel_sh[0][1], texel_sh[0][2], -texel_sh[3][1], -texel_sh[1][1], texel_sh[2][1]);
+				/* (the median of the texels of a surface: the exposure's) */
+				if (light_stats && normal && (normal[0] != 0.0f || normal[1] != 0.0f || normal[2] != 0.0f))
+					light_stats[stats_count++] = 0.2126f * light[0] + 0.7152f * light[1] + 0.0722f * light[2];
 			}
 		}
+	}
+	exposure = build->lightmap_scale;
+	if (light_stats && stats_count)
+	{
+		qsort(light_stats, (size_t)stats_count, sizeof(float), float_compare);
+		exposure = exposure_auto(build, light_stats[stats_count / 2]);
+		platform_log("h3 level: lighting: %ld lit texels, median light %.3f (p90 %.3f, p99 %.3f), albedo %.3f; exposure %.2f (stops %.2f..%.2f, target %.2f)%s",
+			stats_count, light_stats[stats_count / 2], light_stats[stats_count * 9 / 10], light_stats[stats_count * 99 / 100], level_albedo(build), exposure,
+			build->exposure_range[0], build->exposure_range[1], build->exposure_range[2], build->exposure_set ? " (set)" : "");
+	}
+	free(light_stats);
+	for (i = 0; lights && i < (long)LIGHTPROBE_KEPT * LIGHTPROBE_KEPT; i++)
+	{
+		long x = i % LIGHTPROBE_KEPT, y = i / LIGHTPROBE_KEPT;
+		unsigned char *o = build->atlases[p->atlas].rgb + 3 * ((p->y + y) * LIGHTMAP_ATLAS + p->x + x);
+		int k;
+
+		for (k = 0; k < 3; k++)
+			o[k] = light_texel(lights[3 * i + k] * exposure + ambient);
+	}
+	free(lights);
+	/* (the per-vertex lighting's texels) */
+	for (a = 0; a < build->atlas_count; a++)
+	{
+		struct atlas *atlas = &build->atlases[a];
+
+		for (i = 0; atlas->light && i < (long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS; i++)
+		{
+			int k;
+
+			if (atlas->light[3 * i] < 0.0f)
+				continue;
+			for (k = 0; k < 3; k++)
+				atlas->rgb[3 * i + k] = light_texel(atlas->light[3 * i + k] * exposure + ambient);
+		}
+		free(atlas->light);
+		atlas->light = NULL;
 	}
 }
 
@@ -2804,6 +3016,178 @@ H3_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 		}
 		free(remap);
 	}
+}
+
+/* a section's parts added with its per-vertex lighting (Halo 3's
+static_per_vertex: each vertex's own order-2 light, vertex_sh 15 floats a
+vertex): each triangle its own 2 x 2 texels of a block of the atlas, its
+corners' light at three of them (the light at the vertex's normal, placed)
+and the fourth their plane's (b + c - a), its lightmap coordinates the
+three texels' centres - the bilinear filter then draws the light across
+the triangle as Halo 3's interpolation does. Its vertices are its
+triangles' corners, unshared. FALSE when the atlas has no room (the
+caller's patch then) */
+H3_ALIGN static boolean geometry_add_per_vertex(struct build *build, struct section const *s, short cluster, float const *matrix,
+	float const *vertex_sh)
+{
+	long p;
+	boolean added = FALSE;
+
+	for (p = 0; p < s->part_count; p++)
+	{
+		struct section_part const *part = &s->parts[p];
+		long first = part->first, count = part->count, t, triangles, all, columns, rows, bx, by, done;
+		short shader, atlas;
+		struct material *m;
+		unsigned char *out, *lightmap_out;
+		long base;
+		float const *scale;
+
+		if (part->material < 0 || part->material >= build->material_count || count < 3 ||
+			first < 0 || first > s->index_count || count > s->index_count - first)
+		{
+			continue;
+		}
+		shader = build->material_shader[part->material];
+		if (shader == NONE || (getenv("HALO_H3_SKIP") && strstr(getenv("HALO_H3_SKIP"), tag_short_name(build->shaders[shader].path))))
+			continue;
+		all = (count - count % 3) / 3;
+		/* (in pieces a material holds: 3 vertices a triangle) */
+		for (; all > 0; all -= triangles, first += 3 * triangles)
+		{
+		done = 0;
+		triangles = all < MAXIMUM_MATERIAL_VERTICES / 3 - 1 ? all : MAXIMUM_MATERIAL_VERTICES / 3 - 1;
+		columns = (long)ceilf(sqrtf((float)triangles));
+		rows = (triangles + columns - 1) / columns;
+		atlas = atlas_place(build, 2 * columns, 2 * rows, &bx, &by);
+		if (atlas == NONE)
+		{
+			/* (no room: nothing added yet, the caller's patch; else this
+			piece left out, logged) */
+			if (!added)
+				return FALSE;
+			platform_log("h3 level: no lightmap room for %ld triangles of per-vertex light: left out", triangles);
+			continue;
+		}
+		added = TRUE;
+		if (cluster >= 0 && cluster < 512)
+			build->cluster_surfaces[cluster] += triangles;
+		m = material_for(build, shader, atlas, 3 * triangles, triangles);
+		if (!m)
+		{
+			build_fail(build, "out of memory");
+			return FALSE;
+		}
+		base = m->vertex_count;
+		out = bytes_grow(&m->vertices, (unsigned long)3 * triangles * COMPRESSED_VERTEX_SIZE);
+		lightmap_out = bytes_grow(&m->lightmap_vertices, (unsigned long)3 * triangles * COMPRESSED_LIGHTMAP_VERTEX_SIZE);
+		if (!out || !lightmap_out)
+		{
+			build_fail(build, "out of memory");
+			return FALSE;
+		}
+		scale = build->shaders[shader].base_scale;
+		for (t = 0; t < triangles; t++)
+		{
+			long cx = bx + 2 * (t % columns), cy = by + 2 * (t / columns);
+			float corner_light[3][3], fourth[3], bounds[6];
+			unsigned char triangle[6];
+			int c, k;
+
+			for (c = 0; c < 3; c++)
+			{
+				long n = s->indices[first + 3 * t + c];
+				unsigned char *o = out + (3 * done + c) * COMPRESSED_VERTEX_SIZE;
+				unsigned char *lo = lightmap_out + (3 * done + c) * COMPRESSED_LIGHTMAP_VERTEX_SIZE;
+				float position[3], normal[3], lu, lv;
+				unsigned long packed[3];
+
+				for (k = 0; k < 3; k++)
+				{
+					position[k] = s->positions[3 * n + k];
+					packed[k] = s->packed[3 * n + k];
+				}
+				if (matrix)
+				{
+					float world[3], vector[3], turned[3];
+					int axis;
+
+					for (k = 0; k < 3; k++)
+					{
+						world[k] = matrix[9 + k] + matrix[12] *
+							(position[0] * matrix[k] + position[1] * matrix[3 + k] + position[2] * matrix[6 + k]);
+					}
+					memcpy(position, world, sizeof(world));
+					for (axis = 0; axis < 3; axis++)
+					{
+						unpack_vector(packed[axis], vector);
+						for (k = 0; k < 3; k++)
+							turned[k] = vector[0] * matrix[k] + vector[1] * matrix[3 + k] + vector[2] * matrix[6 + k];
+						packed[axis] = pack_vector(turned);
+					}
+				}
+				for (k = 0; k < 3; k++)
+				{
+					writef(o + 4 * k, position[k]);
+					write32(o + 12 + 4 * k, packed[k]);
+					m->centroid[k] += position[k];
+				}
+				writef(o + 24, s->coordinates[2 * n] * scale[0]);
+				writef(o + 28, s->coordinates[2 * n + 1] * scale[1]);
+				unpack_vector(packed[0], normal);
+				vertex_light(vertex_sh + 15 * n, normal, corner_light[c]);
+				if (getenv("HALO_H3_VERTEX_DEBUG") && t == 0 && c == 0)
+				{
+					float const *v = vertex_sh + 15 * n;
+					float d[3] = { -(v[12] * 0.2127f + v[13] * 0.7152f + v[14] * 0.0722f), -(v[6] * 0.2127f + v[7] * 0.7152f + v[8] * 0.0722f),
+						v[9] * 0.2127f + v[10] * 0.7152f + v[11] * 0.0722f };
+
+					platform_log("h3 vertex light: at %.1f %.1f %.1f normal %.2f %.2f %.2f light %.3f %.3f %.3f I %.3f %.3f %.3f sh0 %.3f %.3f %.3f dir %.2f %.2f %.2f",
+						position[0], position[1], position[2], normal[0], normal[1], normal[2], corner_light[c][0], corner_light[c][1],
+						corner_light[c][2], v[0], v[1], v[2], v[3], v[4], v[5], d[0], d[1], d[2]);
+				}
+				for (k = 0; k < 3; k++)
+					if (corner_light[c][k] < 0.0f)
+						corner_light[c][k] = 0.0f;
+				light_pending(build, atlas, cx + (c == 1), cy + (c == 2), corner_light[c]);
+				lu = (cx + (c == 1) + 0.5f) / (float)LIGHTMAP_ATLAS;
+				lv = (cy + (c == 2) + 0.5f) / (float)LIGHTMAP_ATLAS;
+				write32(lo, packed[0]);
+				write16(lo + 4, (long)(lu * 32767.0f + 0.5f));
+				write16(lo + 6, (long)(lv * 32767.0f + 0.5f));
+			}
+			for (k = 0; k < 3; k++)
+			{
+				fourth[k] = corner_light[1][k] + corner_light[2][k] - corner_light[0][k];
+				if (fourth[k] < 0.0f)
+					fourth[k] = 0.0f;
+			}
+			light_pending(build, atlas, cx + 1, cy + 1, fourth);
+			/* the triangle: Halo 3's counter-clockwise, this engine's clockwise */
+			write16(triangle, base + 3 * done);
+			write16(triangle + 2, base + 3 * done + 2);
+			write16(triangle + 4, base + 3 * done + 1);
+			bytes_put(&m->triangles, triangle, 6);
+			bytes_put(&m->clusters, &cluster, sizeof(cluster));
+			for (k = 0; k < 3; k++)
+			{
+				float pa = readf(out + (3 * done) * COMPRESSED_VERTEX_SIZE + 4 * k);
+				float pb = readf(out + (3 * done + 1) * COMPRESSED_VERTEX_SIZE + 4 * k);
+				float pc = readf(out + (3 * done + 2) * COMPRESSED_VERTEX_SIZE + 4 * k);
+
+				bounds[k] = fminf(pa, fminf(pb, pc));
+				bounds[3 + k] = fmaxf(pa, fmaxf(pb, pc));
+			}
+			bytes_put(&m->bounds, bounds, sizeof(bounds));
+			m->triangle_count++;
+			build->result->surfaces++;
+			done++;
+		}
+		m->vertex_count += 3 * done;
+		build->result->vertices += 3 * done;
+		}
+	}
+	return TRUE;
 }
 
 /* ---------- private code: laying tags out (h2_level.c's) */
@@ -4267,6 +4651,108 @@ H3_ALIGN static unsigned long morton(unsigned long x, unsigned long y)
 	return r;
 }
 
+/* a colour as this engine draws it from Halo 3's texel of a curve. Halo 3
+reads its maps as linear light (each decoded from its image's curve: xRGB
+and gamma 2 squared, sRGB its curve, linear as they are), lights them,
+and encodes the frame about gamma 2 for the screen (final_composite); this
+engine multiplies the colours as they are on the screen. So a texel of the
+linear curve - most of Halo 3's level maps - is drawn as its square root,
+an sRGB one as its light's square root, xRGB and gamma 2 as they are
+(HALO_H3_CURVES=0: every map as it is, as before) */
+static unsigned char curve_tables[6][256];
+static boolean curve_tables_made;
+
+H3_ALIGN static unsigned char const *curve_table(unsigned char curve)
+{
+	if (getenv("HALO_H3_CURVES") && !atoi(getenv("HALO_H3_CURVES")))
+		return NULL;
+	if (curve != 3 && curve != 5)
+		return NULL;
+	if (!curve_tables_made)
+	{
+		int i;
+
+		for (i = 0; i < 256; i++)
+		{
+			float v = i / 255.0f;
+			float srgb = v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
+
+			curve_tables[3][i] = (unsigned char)(sqrtf(v) * 255.0f + 0.5f);
+			curve_tables[5][i] = (unsigned char)(sqrtf(srgb) * 255.0f + 0.5f);
+		}
+		curve_tables_made = TRUE;
+	}
+	return curve_tables[curve];
+}
+
+/* Halo 3's detail multiplier (DETAIL_MULTIPLIER, 4.59479: a detail map's
+grey, linear, made 1) as this engine's colours take it: its square root
+(the drawn colours the light's square roots, curve_table) */
+H3_ALIGN static float detail_multiplier_drawn(void)
+{
+	float multiplier = env_float("HALO_H3_DETAIL_MULTIPLIER", 4.59479f);
+
+	return getenv("HALO_H3_CURVES") && !atoi(getenv("HALO_H3_CURVES")) ? multiplier : sqrtf(multiplier);
+}
+
+/* a 5- or 6-bit channel through the table */
+H3_ALIGN static unsigned long curve_channel(unsigned char const *table, unsigned long value, unsigned long top)
+{
+	unsigned long v = table[(value * 255 + top / 2) / top];
+
+	return (v * top + 127) / 255;
+}
+
+H3_ALIGN static unsigned long curve_565(unsigned char const *table, unsigned long c)
+{
+	return curve_channel(table, c >> 11 & 31, 31) << 11 | curve_channel(table, c >> 5 & 63, 63) << 5 | curve_channel(table, c & 31, 31);
+}
+
+/* DXT1/3/5 blocks' colours through the table (their two end colours: the
+texels between them follow; a DXT1 block keeps its kind - four colours
+when the first is the greater, three and transparent black when not) */
+H3_ALIGN static void curve_blocks(unsigned char const *table, unsigned char *p, unsigned long size, unsigned short format)
+{
+	unsigned long step = format == 14 ? 8 : 16, colour = format == 14 ? 0 : 8, k;
+
+	for (k = 0; k + step <= size; k += step)
+	{
+		unsigned char *b = p + k + colour;
+		unsigned long c0 = read16(b), c1 = read16(b + 2), n0 = curve_565(table, c0), n1 = curve_565(table, c1);
+		unsigned long bits = read32(b + 4), swapped = 0;
+		int i;
+
+		if (format == 14 && (c0 > c1) != (n0 > n1))
+		{
+			if (n0 == n1)
+			{
+				/* (one colour now: every texel the first) */
+				if (c0 > c1)
+					bits = 0;
+			}
+			else
+			{
+				unsigned long t = n0;
+
+				n0 = n1;
+				n1 = t;
+				for (i = 0; i < 16; i++)
+				{
+					unsigned long index = bits >> (2 * i) & 3;
+
+					/* (four colours: 0 1 2 3 -> 1 0 3 2; three: 0 1 -> 1 0, 2 and 3 kept) */
+					index = index < 2 ? index ^ 1 : c0 > c1 ? index ^ 1 : index;
+					swapped |= index << (2 * i);
+				}
+				bits = swapped;
+			}
+		}
+		write16(b, (unsigned short)n0);
+		write16(b + 2, (unsigned short)n1);
+		write32(b + 4, bits);
+	}
+}
+
 /* a bitmap's pixels read: into the file (uncompressed ones swizzled as
 this engine's Xbox textures are; water's tinted) */
 H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned char *p)
@@ -4303,6 +4789,17 @@ H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned 
 			double sum[4] = { 0, 0, 0, 0 };
 
 			image_resize(rgba, b->width, b->height, resized, b->made_width, b->made_height);
+			if (b->mode != 4 && !b->not_colour && curve_table(b->curve))
+			{
+				unsigned char const *table = curve_table(b->curve);
+
+				for (i = 0; i < n; i++)
+				{
+					resized[4 * i] = table[resized[4 * i]];
+					resized[4 * i + 1] = table[resized[4 * i + 1]];
+					resized[4 * i + 2] = table[resized[4 * i + 2]];
+				}
+			}
 			for (i = 0; i < n; i++)
 			{
 				sum[0] += resized[4 * i];
@@ -4378,7 +4875,7 @@ H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned 
 				/* (a detail: its colours over its mean lightness, a half on
 				average; a lit base: times 4.59 times its detail's mean) */
 				float factor = b->mode == 1 ? (b->mean[3] > 0.01f ? 0.5f / b->mean[3] : 1.0f) :
-					b->scale_source != NONE ? env_float("HALO_H3_DETAIL_MULTIPLIER", 4.59f) * build->bitmaps[b->scale_source].mean[3] : 1.0f;
+					b->scale_source != NONE ? detail_multiplier_drawn() * build->bitmaps[b->scale_source].mean[3] : 1.0f;
 
 				for (i = 0; i < n; i++)
 				{
@@ -4480,6 +4977,8 @@ H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned 
 			got = 8;
 		}
 	}
+	else if (b->format >= 14 && b->format <= 16 && !b->not_colour && curve_table(b->curve))
+		curve_blocks(curve_table(b->curve), p, got, b->format);
 	else if (!(b->format >= 14 && b->format <= 16))
 	{
 		unsigned long bpp = b->format == 10 || b->format == 11 ? 4 : b->format == 3 || b->format == 6 ||
@@ -4728,7 +5227,7 @@ H3_ALIGN static void bitmap_composite_write(struct build *build, long index)
 	float means[4][3];
 	struct shader *shader = &build->shaders[b->shader];
 	boolean swap = getenv("HALO_H3_TERRAIN_SWAP") != NULL;
-	float detail_multiplier = env_float("HALO_H3_DETAIL_MULTIPLIER", 4.59f);
+	float detail_multiplier = detail_multiplier_drawn();
 	float sampled_tiling = env_float("HALO_H3_TERRAIN_SAMPLED", 8.0f);
 
 	unsigned char *stand_in = NULL;
@@ -4978,18 +5477,34 @@ H3_ALIGN static void request_done(void *context, struct h3_page_request *r)
 		}
 		case REQUEST_VERTEX_LIGHT:
 		{
-			/* (five words a vertex; the first the light's colour: B, G, R) */
+			/* (five words a vertex, each R G B E - the sun's warm colour
+			came out blue read as B G R - : the dominant light's
+			intensity, then the four coefficients - Halo 3's static_per_vertex
+			vertex shader: each byte made signed, x 2 - 1, the colour times
+			2 to the 31.75 E) */
 			struct vertex_buffer *v = &build->bsp_geometry.vertex_buffers[c->index];
 			double sum[3] = { 0.0, 0.0, 0.0 };
 			long n, count = (long)(r->size / 20);
 
+			free(v->sh);
+			v->sh = malloc((unsigned long)count * 15 * sizeof(float));
 			for (n = 0; n < count; n++)
 			{
 				double magnitude = r->out[20 * n + 3] / 255.0;
+				int w;
 
 				sum[0] += r->out[20 * n + 2] * magnitude;
 				sum[1] += r->out[20 * n + 1] * magnitude;
 				sum[2] += r->out[20 * n] * magnitude;
+				for (w = 0; v->sh && w < 5; w++)
+				{
+					unsigned char const *word = r->out + 20 * n + 4 * w;
+					float scale = exp2f((word[3] / 255.0f * 2.0f - 1.0f) * 31.75f);
+
+					v->sh[15 * n + 3 * w] = (word[0] / 255.0f * 2.0f - 1.0f) * scale;
+					v->sh[15 * n + 3 * w + 1] = (word[1] / 255.0f * 2.0f - 1.0f) * scale;
+					v->sh[15 * n + 3 * w + 2] = (word[2] / 255.0f * 2.0f - 1.0f) * scale;
+				}
 			}
 			if (count)
 			{
@@ -7229,10 +7744,37 @@ H3_ALIGN static boolean level_gather(struct build *build)
 	}
 
 	/* the lighting */
-	build->lightmap_scale = env_float("HALO_H3_LIGHTMAP_SCALE", 3.0f);
+	build->lightmap_scale = env_float("HALO_H3_LIGHTMAP_SCALE", 1.0f);
+	build->exposure_set = getenv("HALO_H3_LIGHTMAP_SCALE") != NULL;
+	/* (the level's camera fx: its exposure's stops and target - the one
+	that is not globals\default, else that) */
+	{
+		long n, chosen = NONE;
+		struct h3_cache_tag cfxs;
+
+		for (n = 0; n < h3_cache_tag_count(cache); n++)
+		{
+			if (h3_cache_tag_get(cache, n, &cfxs) && cfxs.group_tag == 'cfxs' &&
+				(chosen == NONE || strcmp(h3_cache_tag_name(cache, n), "globals\\default")))
+			{
+				chosen = n;
+			}
+		}
+		if (chosen != NONE && h3_cache_tag_get(cache, chosen, &cfxs))
+		{
+			build->exposure_range[0] = h3_cache_readf(cache, cfxs.address + 0x10);
+			build->exposure_range[1] = h3_cache_readf(cache, cfxs.address + 0x14);
+			build->exposure_range[2] = h3_cache_readf(cache, cfxs.address + 0x18);
+			build->exposure_known = build->exposure_range[0] <= build->exposure_range[1] &&
+				build->exposure_range[1] - build->exposure_range[0] < 32.0f && fabsf(build->exposure_range[2]) < 32.0f;
+			platform_log("h3 level: camera fx %s: exposure stops %.2f..%.2f, target %.3f", h3_cache_tag_name(cache, chosen),
+				build->exposure_range[0], build->exposure_range[1], build->exposure_range[2]);
+		}
+	}
 	for (i = 0; i < 5; i++)
 		build->lightprobe_ranges[i] = h3_cache_readf(cache, build->lbsp + 8 + 24 * i);
 	light_gamma = env_float("HALO_H3_LIGHTMAP_GAMMA", 1.0f);
+	light_texel_begin();
 	build->vertex_light_scale = env_float("HALO_H3_VERTEX_LIGHT_SCALE", 6.0f);
 	lightprobe_place(build);
 	page_neutral(build);
@@ -7363,6 +7905,7 @@ H3_ALIGN static boolean level_gather(struct build *build)
 		struct placed_page patch;
 		struct placed_page const *page = page_neutral(build);
 		float centre[3] = { 0.0f, 0.0f, 0.0f };
+		float const *per_vertex_sh = NULL;
 		long v;
 		int k;
 
@@ -7407,7 +7950,13 @@ H3_ALIGN static boolean level_gather(struct build *build)
 			{
 				long vb = (long)h3_cache_read32(cache, per_vertex + 0x10 * block + 0xC);
 
-				if (vb >= 0 && vb < build->bsp_geometry.vertex_buffer_count && build->bsp_geometry.vertex_buffers[vb].light_done)
+				if (vb >= 0 && vb < build->bsp_geometry.vertex_buffer_count && build->bsp_geometry.vertex_buffers[vb].light_done &&
+					build->bsp_geometry.vertex_buffers[vb].sh && build->bsp_geometry.vertex_buffers[vb].count >= s->vertex_count &&
+					!(getenv("HALO_H3_VERTEX_LIGHTING") && !atoi(getenv("HALO_H3_VERTEX_LIGHTING"))))
+				{
+					per_vertex_sh = build->bsp_geometry.vertex_buffers[vb].sh;
+				}
+				if (vb >= 0 && vb < build->bsp_geometry.vertex_buffer_count && build->bsp_geometry.vertex_buffers[vb].light_done && !per_vertex_sh)
 				{
 					float light[3];
 
@@ -7448,15 +7997,21 @@ H3_ALIGN static boolean level_gather(struct build *build)
 					}
 				}
 			}
-			geometry_add(build, s, cluster_of_room(build, centre, s->index_count / 3), instance->matrix, page);
+			if (!(page != &build->lightprobe && per_vertex_sh &&
+				geometry_add_per_vertex(build, s, cluster_of_room(build, centre, s->index_count / 3), instance->matrix, per_vertex_sh)))
+			{
+				geometry_add(build, s, cluster_of_room(build, centre, s->index_count / 3), instance->matrix, page);
+			}
+			else
+				build->result->instances_vertex_lit++;
 			s->lightmap_coordinates = shared;
 			free(own);
 		}
 		build->result->instances++;
 	}
 
-	platform_log("h3 level: %ld instances of %ld baked on the lightprobe atlas's own coordinates", build->result->instances_lightmapped,
-		build->result->instances);
+	platform_log("h3 level: %ld instances of %ld baked on the lightprobe atlas's own coordinates, %ld lit by their per-vertex light",
+		build->result->instances_lightmapped, build->result->instances, build->result->instances_vertex_lit);
 
 	/* the decorators kept (geometry: decorators_add) */
 	decorators_add(build);
@@ -8741,7 +9296,13 @@ H3_ALIGN static boolean level_make(
 				for (x = 0; x < LIGHTMAP_ATLAS; x++)
 				{
 					unsigned char const *c = build->atlases[i].rgb + 3 * (y * LIGHTMAP_ATLAS + x);
-					unsigned long v = ((unsigned long)(c[0] >> 3) << 11) | ((unsigned long)(c[1] >> 2) << 5) | (c[2] >> 3);
+					/* (ordered dither, 4 x 4: the light's steps - 32 a channel,
+					its half the albedo's overbright - spread, not banded) */
+					static unsigned char const bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+					unsigned long d = bayer[(y & 3) * 4 + (x & 3)];
+					unsigned long r = c[0] + (d >> 1), g = c[1] + (d >> 2), b = c[2] + (d >> 1);
+					unsigned long v = ((unsigned long)((r > 255 ? 255 : r) >> 3) << 11) | ((unsigned long)((g > 255 ? 255 : g) >> 2) << 5) |
+						((b > 255 ? 255 : b) >> 3);
 
 					write16(p + 2 * morton(x, y), (long)v);
 				}
@@ -9378,7 +9939,10 @@ done:
 	}
 	free(build->materials);
 	for (i = 0; i < build->atlas_count; i++)
+	{
 		free(build->atlases[i].rgb);
+		free(build->atlases[i].light);
+	}
 	free(build->lightprobe_slices);
 	free(build->intensity_slices);
 	free(build->lightprobe_normals);

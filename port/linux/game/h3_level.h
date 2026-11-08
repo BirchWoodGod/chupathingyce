@@ -48,6 +48,7 @@ struct h3_level_build_result
 	long instances;
 	long instances_left_out;
 	long instances_lightmapped;
+	long instances_vertex_lit;    /* (instances lit by their per-vertex light, a texel block a triangle) */
 	long object_instances;
 	long model_vertices;
 	long sceneries;

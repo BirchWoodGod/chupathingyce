@@ -206,10 +206,26 @@ boolean h2_lighting_overbright(void)
 		h2_lighting_globals.overbright = scenario && !strncmp(scenario, "h2\\", 3) && leaf &&
 			!strcmp(leaf + 1, h2_lighting_globals.level) &&
 			(h2_lighting_globals.build_key >> 8 & 0xFF) == _h2_lighting_tier_h2;
+		/* (a Halo 3 level made at load - h3_level.c, its scenario h3\<name> -
+		bakes its lightmap for this pass whenever h2_lighting_h3_overbright
+		says so, which a level's make and its drawing ask alike) */
+		if (scenario && !strncmp(scenario, "h3\\", 3))
+			h2_lighting_globals.overbright = h2_lighting_h3_overbright();
 		if (scenario && !strncmp(scenario, "h2\\", 3))
 			platform_log("h2 lighting: %s: %s", scenario, h2_lighting_globals.overbright ? "Halo 2 tier (overbright lightmap)" : "classic tier");
 	}
 	return h2_lighting_globals.overbright;
+}
+
+boolean h2_lighting_h3_overbright(void)
+{
+	/* (Halo 3's light goes past its albedo - its sun on the sand and the
+	cliffs - which this engine's lightmap can reach only through the
+	modulate-2x texture pass Halo 2's levels have; HALO_H3_OVERBRIGHT=0 a
+	test: the texel clamped at the albedo, as before) */
+	char const *setting = getenv("HALO_H3_OVERBRIGHT");
+
+	return h2_lighting_tier() == _h2_lighting_tier_h2 && !(setting && !atoi(setting));
 }
 
 void h2_lighting_object_lightmap_color(float color[3])
