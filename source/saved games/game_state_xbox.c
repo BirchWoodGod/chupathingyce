@@ -406,9 +406,11 @@ file as it is taken, as with no copy. */
 enum
 {
 	GAME_STATE_COPY_PIECE = 16 * 1024,
-	GAME_STATE_COPY_SLAB = 1024 * 1024,
+	/* (256 KB: a level's 1.2-1.4 MB of pieces held 2 MB in 1 MB slabs,
+	and the dev Vita's 03a then missed its HUD's 2 MB block by 104 KB) */
+	GAME_STATE_COPY_SLAB = 256 * 1024,
 	GAME_STATE_COPY_PIECES_PER_SLAB = GAME_STATE_COPY_SLAB / GAME_STATE_COPY_PIECE,
-	GAME_STATE_COPY_SLABS = 32,
+	GAME_STATE_COPY_SLABS = 64,
 	GAME_STATE_COPY_FLOOR_MB = 8
 };
 
@@ -448,10 +450,10 @@ static unsigned char *game_state_copy_piece_get(
 
 	if (game_state_copy.spare_count)
 		return game_state_copy.spare[--game_state_copy.spare_count];
-	/* (debug) HALO_CHECKPOINT_COPY_MB=n: no more than n slabs - the
+	/* (debug) HALO_CHECKPOINT_COPY_MB=n: no more than n MB of slabs - the
 	checkpoint that finds no room for its pieces */
 	if (game_state_copy.slab_count >= GAME_STATE_COPY_SLABS || (getenv("HALO_CHECKPOINT_COPY_MB") &&
-		game_state_copy.slab_count >= atol(getenv("HALO_CHECKPOINT_COPY_MB"))))
+		game_state_copy.slab_count * (GAME_STATE_COPY_SLAB / 1024) >= atol(getenv("HALO_CHECKPOINT_COPY_MB")) * 1024))
 	{
 		return NULL;
 	}
