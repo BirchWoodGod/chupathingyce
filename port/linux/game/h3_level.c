@@ -8701,8 +8701,10 @@ H3_ALIGN static void grass_gather(struct build *build)
 }
 
 /* (level_make_fitted: the budgets of a make again, its BSP too big for the
-tag cache's room after its tags; 0 the defaults) */
+tag cache's room after its tags; 0 the defaults - and first the per-vertex
+light averaged an instance, its vertices shared) */
 static long fit_vertex_budget, fit_surface_budget;
+static boolean fit_shared_vertex_light;
 
 H3_ALIGN static boolean level_gather(struct build *build)
 {
@@ -8945,8 +8947,47 @@ H3_ALIGN static boolean level_gather(struct build *build)
 					!(getenv("HALO_H3_VERTEX_LIGHTING") && !atoi(getenv("HALO_H3_VERTEX_LIGHTING"))))
 				{
 					per_vertex_sh = build->bsp_geometry.vertex_buffers[vb].sh;
+					/* (a level made again to fit the tag cache - Edge, Waterfall:
+					a texel block a triangle triples their vertices - takes the
+					instance's per-vertex light averaged, a patch, so its instances
+					all fit; flagged) */
+					if (fit_shared_vertex_light)
+					{
+						float light[3] = { 0.0f, 0.0f, 0.0f }, one[3], normal[3];
+						long px, py, count = 0;
+						short atlas;
+
+						for (v = 0; v < s->vertex_count; v++, count++)
+						{
+							float turned[3];
+
+							unpack_vector(s->packed[3 * v], normal);
+							for (k = 0; k < 3; k++)
+								turned[k] = normal[0] * instance->matrix[k] + normal[1] * instance->matrix[3 + k] + normal[2] * instance->matrix[6 + k];
+							vertex_light(per_vertex_sh + 15 * v, turned, one);
+							for (k = 0; k < 3; k++)
+								light[k] += one[k] > 0.0f ? one[k] : 0.0f;
+						}
+						per_vertex_sh = NULL;
+						atlas = count ? atlas_place(build, 4, 4, &px, &py) : NONE;
+						if (atlas != NONE)
+						{
+							for (k = 0; k < 3; k++)
+								light[k] /= (float)count;
+							for (k = 0; k < 16; k++)
+								light_pending(build, atlas, px + (k & 3), py + (k >> 2), light);
+							patch.atlas = atlas;
+							patch.x = px;
+							patch.y = py;
+							patch.w = patch.h = 4;
+							patch.whole = FALSE;
+							page = &patch;
+							build->result->instances_vertex_averaged++;
+						}
+					}
 				}
-				if (vb >= 0 && vb < build->bsp_geometry.vertex_buffer_count && build->bsp_geometry.vertex_buffers[vb].light_done && !per_vertex_sh)
+				if (vb >= 0 && vb < build->bsp_geometry.vertex_buffer_count && build->bsp_geometry.vertex_buffers[vb].light_done &&
+					!per_vertex_sh && page != &patch)
 				{
 					float light[3];
 
@@ -9000,8 +9041,9 @@ H3_ALIGN static boolean level_gather(struct build *build)
 		build->result->instances++;
 	}
 
-	platform_log("h3 level: %ld instances of %ld baked on the lightprobe atlas's own coordinates, %ld lit by their per-vertex light",
-		build->result->instances_lightmapped, build->result->instances, build->result->instances_vertex_lit);
+	platform_log("h3 level: %ld instances of %ld baked on the lightprobe atlas's own coordinates, %ld lit by their per-vertex light, %ld by it averaged",
+		build->result->instances_lightmapped, build->result->instances, build->result->instances_vertex_lit,
+		build->result->instances_vertex_averaged);
 
 	/* the decorators kept (geometry: decorators_add) */
 	decorators_add(build);
@@ -11140,7 +11182,18 @@ H3_ALIGN static boolean level_make_fitted(char const *maps_directory, char const
 	int attempt;
 
 	fit_vertex_budget = fit_surface_budget = 0;
+	fit_shared_vertex_light = FALSE;
 	ok = level_make(maps_directory, name, tags, room, header, result);
+	if (!ok && result->too_big && !getenv("HALO_H3_FIT_SCALE_FIRST"))
+	{
+		platform_log("h3 level: %s: %ld KB of tags and %ld KB of BSP over %lu KB room: made again, its instances' per-vertex light averaged (STAND-IN)",
+			name, result->tag_bytes / 1024, result->bsp_bytes / 1024, room / 1024);
+		fit_shared_vertex_light = TRUE;
+		pthread_mutex_lock(&direct.lock);
+		direct_ranges_free();
+		pthread_mutex_unlock(&direct.lock);
+		ok = level_make(maps_directory, name, tags, room, header, result);
+	}
 	for (attempt = 0; !ok && result->too_big && attempt < 3; attempt++)
 	{
 		long margin = 256 * 1024;
@@ -11160,6 +11213,7 @@ H3_ALIGN static boolean level_make_fitted(char const *maps_directory, char const
 		ok = level_make(maps_directory, name, tags, room, header, result);
 	}
 	fit_vertex_budget = fit_surface_budget = 0;
+	fit_shared_vertex_light = FALSE;
 	return ok;
 }
 
