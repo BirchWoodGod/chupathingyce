@@ -37,6 +37,7 @@ camera's forward and its z axis to its up.
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
 #include "tag_files/tag_groups.h"
+#include "devices/devices.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -110,6 +111,30 @@ struct object_animation
 	boolean loop;
 	/* (a unit in a cutscene: spared the scene's blasts until its track ends) */
 	boolean spared;
+	/* (a device's position track - device_set_position_track: 03a's and
+	03b's Scarabs walking -: its frame the device's position, not the time;
+	never let go while the device is there) */
+	boolean device_driven;
+	/* (the track before it, blended out over the track's interpolation
+	seconds: each model node's local pose then - halo2-decompiled
+	devices.cpp 0x107ed0, function_ba350) */
+	long blend_start, blend_ticks;
+	float (*blend_rotation)[4];
+	float (*blend_translation)[3];
+	short blend_count;
+	/* (a device's position as this file last put it: a script's teleport
+	since - 03b's object_teleport scarab - is its new place) */
+	real_point3d placed;
+	boolean was_placed;
+	/* (a device's overlay track - device_set_overlay_track: 03b's Scarab's
+	main gun opening, firing, closing -: Halo 2's channel 1, its poses
+	deltas over the track's - rotations multiplied, translations added
+	(halo2-decompiled unknown_279d80.cpp, blend method 2) -, its frame the
+	overlay's own position, device_animate_overlay's) */
+	struct track overlay;
+	short *overlay_map;
+	real overlay_from, overlay_to;
+	long overlay_start, overlay_ticks;
 };
 
 /* ---------- globals */
@@ -620,6 +645,47 @@ static long track_frame(struct track const *track, long start, boolean loop)
 	if (loop && track->frame_count > 0)
 		return frame % track->frame_count;
 	return frame < track->frame_count ? frame : track->frame_count - 1;
+}
+
+/* an animated object's frame now: a device's position track's at its
+position (0 the first frame, 1 the last), else the time's */
+static long animation_frame(struct object_animation const *a)
+{
+	if (a->device_driven && a->track.frame_count > 0)
+	{
+		real position = object_try_and_get_and_verify_type(a->object_index, _object_mask_device) ?
+			device_get_position(a->object_index) : 0.0f;
+		long frame;
+
+		if (!(position > 0.0f))
+			position = 0.0f;
+		if (position > 1.0f)
+			position = 1.0f;
+		frame = (long)(position * (real)(a->track.frame_count - 1) + 0.5f);
+		return MIN(frame, (long)a->track.frame_count - 1);
+	}
+	return track_frame(&a->track, a->start_time, a->loop);
+}
+
+/* a device's overlay's frame now: its position, moving from where it was to
+where device_animate_overlay sent it over its seconds */
+static long overlay_frame(struct object_animation const *a)
+{
+	real position = a->overlay_to, t;
+
+	if (a->overlay_ticks > 0)
+	{
+		t = (real)(game_time_get() - a->overlay_start) / (real)a->overlay_ticks;
+		if (t < 0.0f)
+			t = 0.0f;
+		if (t < 1.0f)
+			position = a->overlay_from + (a->overlay_to - a->overlay_from) * t;
+	}
+	if (!(position > 0.0f))
+		position = 0.0f;
+	if (position > 1.0f)
+		position = 1.0f;
+	return a->overlay.frame_count > 0 ? MIN((long)(position * (real)(a->overlay.frame_count - 1) + 0.5f), (long)a->overlay.frame_count - 1) : 0;
 }
 
 
@@ -1555,6 +1621,9 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 	animation->node_map = NULL;
 	animation->node_map_count = 0;
 	animation->object_index = object_index;
+	/* (h2_cinematics_device_track sets its own after this) */
+	animation->device_driven = FALSE;
+	animation->blend_ticks = 0;
 	if (!track_decode(graph_handle, name, &animation->track))
 	{
 		*animation = h2_cine.objects[--h2_cine.object_count];
@@ -1678,6 +1747,286 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 	return animation->track.frame_count;
 }
 
+/* (a device's track) the device moved by another since this file placed
+it - a script's object_teleport -: its anchor where it is now (Halo 2
+moves the device's own transform, its root's motion above it) */
+static void device_track_moved(struct object_animation *a)
+{
+	struct object_datum *object = object_try_and_get(a->object_index);
+
+	if (!a->device_driven || !a->was_placed || !object)
+		return;
+	if (fabsf(object->object.position.x - a->placed.x) > 0.01f || fabsf(object->object.position.y - a->placed.y) > 0.01f ||
+		fabsf(object->object.position.z - a->placed.z) > 0.01f)
+	{
+		object_place(a->object_index, &a->anchor);
+		a->was_placed = FALSE;
+		if (getenv("HALO_H2_DEVICE_LOG"))
+			platform_log("h2 cinematics: device %08lx moved by another to %.2f %.2f %.2f: its track's anchor there",
+				(unsigned long)a->object_index, a->anchor.position.x, a->anchor.position.y, a->anchor.position.z);
+	}
+}
+
+/* an object's animation, if one plays on it */
+static struct object_animation *object_animation_find(long object_index)
+{
+	long i;
+
+	for (i = 0; i < h2_cine.object_count; i++)
+	{
+		if (h2_cine.objects[i].object_index == object_index)
+			return &h2_cine.objects[i];
+	}
+	return NULL;
+}
+
+/* a place's inverse (its axes orthonormal; its scale 1) */
+static void place_inverse(struct place const *p, struct place *out)
+{
+	struct place r;
+
+	r.forward.i = p->forward.i, r.forward.j = p->left.i, r.forward.k = p->up.i;
+	r.left.i = p->forward.j, r.left.j = p->left.j, r.left.k = p->up.j;
+	r.up.i = p->forward.k, r.up.j = p->left.k, r.up.k = p->up.k;
+	r.position.x = -(r.forward.i * p->position.x + r.left.i * p->position.y + r.up.i * p->position.z);
+	r.position.y = -(r.forward.j * p->position.x + r.left.j * p->position.y + r.up.j * p->position.z);
+	r.position.z = -(r.forward.k * p->position.x + r.left.k * p->position.y + r.up.k * p->position.z);
+	r.scale = 1.0f;
+	*out = r;
+}
+
+/* a device's Halo 2 animation graph's handle (NONE): its machine's tag -
+this engine's "h2\objects\<name>[ <variant>]" is Halo 2's machine of that
+name - its model's graph */
+static long device_graph_handle(long device_index)
+{
+	static struct { long definition_index, handle; } known[16];
+	static short known_count;
+	static void const *known_cache;
+	struct h2_cache *cache = h2_scripts_cache();
+	char const *name = tag_get_name(object_get(device_index)->definition_index), *leaf;
+	char short_name[64];
+	long definition_index = object_get(device_index)->definition_index, i, count, handle = NONE;
+	short k;
+
+	if (!cache)
+		return NONE;
+	if (known_cache != cache)
+		known_cache = cache, known_count = 0;
+	for (k = 0; k < known_count; k++)
+	{
+		if (known[k].definition_index == definition_index)
+			return known[k].handle;
+	}
+	if (strncmp(name, "h2\\objects\\", 11))
+		return NONE;
+	snprintf(short_name, sizeof(short_name), "%s", name + 11);
+	if (strchr(short_name, ' '))
+		*strchr(short_name, ' ') = 0;
+	count = h2_cache_tag_count(cache);
+	for (i = 0; i < count && handle == NONE; i++)
+	{
+		struct h2_cache_tag t, model, graph;
+		long hlmt, jmad;
+
+		if (!h2_cache_tag_get(cache, i, &t) || t.group_tag != 'mach')
+			continue;
+		leaf = strrchr(h2_cache_tag_name(cache, i), '\\');
+		leaf = leaf ? leaf + 1 : h2_cache_tag_name(cache, i);
+		if (strcmp(leaf, short_name))
+			continue;
+		if ((hlmt = h2_cache_reference(cache, t.address + 0x34)) == NONE || !h2_cache_tag_get(cache, hlmt, &model) ||
+			(jmad = h2_cache_reference(cache, model.address + 0x10)) == NONE || !h2_cache_tag_get(cache, jmad, &graph))
+		{
+			continue;
+		}
+		handle = (long)graph.handle;
+	}
+	if (known_count < (short)NUMBEROF(known))
+	{
+		known[known_count].definition_index = definition_index;
+		known[known_count++].handle = handle;
+	}
+	return handle;
+}
+
+/* (device_set_position_track: halo2-decompiled devices.cpp 0x107ed0) a
+device's track - an animation of its graph by name - played at its
+position from now on: the last track's root motion so far kept (the
+device moved by it, as Halo 2 moves the object by its root's way from
+frame 0), the last track's pose blended out over the interpolation's
+seconds. FALSE: the device has no graph or no such animation (Halo 2
+then plays "default" - this engine's device keeps its pose) */
+boolean h2_cinematics_device_track(long device_index, char const *name, real interpolation_seconds)
+{
+	struct object_animation *a = object_animation_find(device_index), *b;
+	struct place anchor;
+	float (*rotation)[4] = NULL;
+	float (*translation)[3] = NULL;
+	short blend_count = 0;
+	long handle;
+
+	if (device_index == NONE || !object_try_and_get_and_verify_type(device_index, _object_mask_device) || !name)
+		return FALSE;
+	handle = device_graph_handle(device_index);
+	if (handle == NONE)
+	{
+		if (h2_cine.objects_missing++ < 16)
+			platform_log("h2 cinematics: device track %s: its device has no Halo 2 graph", name);
+		return FALSE;
+	}
+	/* (where it stands: the last track's root motion from its first frame
+	to now added to that track's anchor; the first track's, the device's
+	own place) */
+	if (a)
+		device_track_moved(a);
+	if (a && a->device_driven && a->track.frame_count > 0 && !a->was_placed)
+	{
+		/* (moved by a teleport since it was last placed: from there) */
+		anchor = a->anchor;
+	}
+	else if (a && a->device_driven && a->track.frame_count > 0)
+	{
+		struct place inverse, moved;
+		long frame = animation_frame(a);
+
+		place_inverse(&a->track.frames[0], &inverse);
+		place_compose(&a->anchor, &a->track.frames[frame], &moved);
+		place_compose(&moved, &inverse, &anchor);
+		/* (the last track's local poses now, its nodes by the model's) */
+		if (a->node_map && interpolation_seconds > 0.0f)
+		{
+			struct object_datum *object = object_get(device_index);
+			struct model *model = object_definition_get(object->definition_index)->object.model.index != NONE ?
+				model_definition_get(object_definition_get(object->definition_index)->object.model.index) : NULL;
+			short n, count = model ? (short)MIN(model->nodes.count, a->node_map_count) : 0;
+
+			rotation = count > 0 ? malloc(sizeof(*rotation) * count) : NULL;
+			translation = count > 0 ? malloc(sizeof(*translation) * count) : NULL;
+			for (n = 0; rotation && translation && n < count; n++)
+			{
+				struct model_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node);
+				short k = a->node_map[n];
+
+				rotation[n][0] = -node->default_rotation.v.i, rotation[n][1] = -node->default_rotation.v.j;
+				rotation[n][2] = -node->default_rotation.v.k, rotation[n][3] = node->default_rotation.w;
+				translation[n][0] = node->default_translation.x, translation[n][1] = node->default_translation.y;
+				translation[n][2] = node->default_translation.z;
+				if (k != NONE && k < a->track.node_count)
+				{
+					struct h2_animation_pose const *pose = &a->track.poses[(long)a->track.node_count * frame + k];
+
+					if (a->track.sets[k] & 1)
+						memcpy(rotation[n], pose->rotation, sizeof(rotation[n]));
+					if (a->track.sets[k] & 2)
+						memcpy(translation[n], pose->translation, sizeof(translation[n]));
+				}
+			}
+			if (rotation && translation)
+				blend_count = count;
+		}
+	}
+	else if (!object_place(device_index, &anchor))
+		return FALSE;
+	if (!h2_cinematics_object_animation(device_index, handle, name, NONE, NONE, FALSE) ||
+		!(b = object_animation_find(device_index)))
+	{
+		free(rotation);
+		free(translation);
+		if (h2_cine.objects_missing++ < 16)
+			platform_log("h2 cinematics: device track %s: not in its graph", name);
+		return FALSE;
+	}
+	b->anchor = anchor;
+	b->device_driven = TRUE;
+	b->was_placed = FALSE;
+	free(b->blend_rotation);
+	free(b->blend_translation);
+	b->blend_rotation = rotation;
+	b->blend_translation = translation;
+	b->blend_count = blend_count;
+	b->blend_start = game_time_get();
+	b->blend_ticks = blend_count ? (long)(interpolation_seconds * 30.0f + 0.5f) : 0;
+	if (getenv("HALO_H2_DEVICE_LOG"))
+		platform_log("h2 cinematics: device %08lx track %s: %d frames, anchor %.2f %.2f %.2f fwd %.2f %.2f %.2f, blend %ld ticks",
+			(unsigned long)device_index, name, (int)b->track.frame_count, anchor.position.x, anchor.position.y, anchor.position.z,
+			anchor.forward.i, anchor.forward.j, anchor.forward.k, b->blend_ticks);
+	return TRUE;
+}
+
+/* (device_set_overlay_track: halo2-decompiled devices.cpp 0x108530) a
+device's overlay by name, at position 0 - its nodes the model's by name;
+FALSE: no such overlay, or the device plays no track to lay it over */
+boolean h2_cinematics_device_overlay(long device_index, char const *name)
+{
+	struct object_animation *a = object_animation_find(device_index);
+	struct object_datum *object;
+	struct model *model;
+	long handle;
+	short n, k;
+
+	if (!a || !a->device_driven || !name || !(object = object_try_and_get(device_index)) ||
+		object_definition_get(object->definition_index)->object.model.index == NONE ||
+		(handle = device_graph_handle(device_index)) == NONE)
+	{
+		return FALSE;
+	}
+	track_free(&a->overlay);
+	free(a->overlay_map);
+	a->overlay_map = NULL;
+	a->overlay_from = a->overlay_to = 0.0f;
+	a->overlay_ticks = 0;
+	if (!track_decode(handle, name, &a->overlay) || a->overlay.node_count < 1)
+	{
+		track_free(&a->overlay);
+		return FALSE;
+	}
+	model = model_definition_get(object_definition_get(object->definition_index)->object.model.index);
+	a->overlay_map = malloc(sizeof(short) * (size_t)(model->nodes.count > 0 ? model->nodes.count : 1));
+	for (n = 0; a->overlay_map && n < model->nodes.count; n++)
+	{
+		struct model_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node);
+
+		a->overlay_map[n] = NONE;
+		for (k = 0; k < a->overlay.node_count; k++)
+		{
+			if (node_names_match(node->name, a->overlay.node_names[k]))
+			{
+				a->overlay_map[n] = k;
+				break;
+			}
+		}
+	}
+	if (getenv("HALO_H2_DEVICE_LOG"))
+		platform_log("h2 cinematics: device %08lx overlay %s: %d frames", (unsigned long)device_index, name, (int)a->overlay.frame_count);
+	return TRUE;
+}
+
+/* (device_animate_overlay device position seconds ...) the overlay's
+position moved there over the seconds */
+void h2_cinematics_device_overlay_animate(long device_index, real position, real seconds)
+{
+	struct object_animation *a = object_animation_find(device_index);
+
+	if (!a || !a->overlay.frame_count)
+		return;
+	{
+		real now = a->overlay_to;
+
+		if (a->overlay_ticks > 0)
+		{
+			real t = (real)(game_time_get() - a->overlay_start) / (real)a->overlay_ticks;
+
+			if (t >= 0.0f && t < 1.0f)
+				now = a->overlay_from + (a->overlay_to - a->overlay_from) * t;
+		}
+		a->overlay_from = now;
+	}
+	a->overlay_to = position;
+	a->overlay_start = game_time_get();
+	a->overlay_ticks = (long)(seconds * 30.0f + 0.5f);
+}
+
 /* the ticks an object's animation has left (NONE: none plays) */
 long h2_cinematics_object_time(long object_index)
 {
@@ -1728,6 +2077,10 @@ H2_ALIGN static void object_animation_release(struct object_animation *a)
 		SET_FLAG(object->object.damage_flags, _object_cannot_take_damage_bit, FALSE);
 	track_free(&a->track);
 	free(a->node_map);
+	free(a->blend_rotation);
+	free(a->blend_translation);
+	track_free(&a->overlay);
+	free(a->overlay_map);
 	*a = h2_cine.objects[--h2_cine.object_count];
 }
 
@@ -1833,7 +2186,7 @@ void h2_cinematics_update(void)
 		struct place place;
 		long elapsed = game_time_get() - a->start_time;
 
-		if (!object_try_and_get(a->object_index) || (!a->loop && elapsed > a->track.frame_count + 30))
+		if (!object_try_and_get(a->object_index) || (!a->loop && !a->device_driven && elapsed > a->track.frame_count + 30))
 		{
 			object_animation_release(a);
 			continue;
@@ -1847,7 +2200,8 @@ void h2_cinematics_update(void)
 			SET_FLAG(object_get(a->object_index)->object.damage_flags, _object_cannot_take_damage_bit, TRUE);
 			a->spared = TRUE;
 		}
-		place_compose(&a->anchor, &a->track.frames[a->in_place ? 0 : track_frame(&a->track, a->start_time, a->loop)], &place);
+		device_track_moved(a);
+		place_compose(&a->anchor, &a->track.frames[a->in_place ? 0 : animation_frame(a)], &place);
 		if (valid_real_vector3d_axes2(&place.forward, &place.up) && fabsf(place.position.x) < 5000.0f &&
 			fabsf(place.position.y) < 5000.0f && fabsf(place.position.z) < 5000.0f)
 		{
@@ -1889,6 +2243,11 @@ void h2_cinematics_update(void)
 				set_real_vector3d(&object->object.angular_velocity, 0.0f, 0.0f, 0.0f);
 			}
 			object_set_position(a->object_index, &place.position, &place.forward, &place.up);
+			if (a->device_driven)
+			{
+				a->placed = object_get(a->object_index)->object.position;
+				a->was_placed = TRUE;
+			}
 			/* (its scale the animation's: Halo 2's cinematic sets are models
 			shrunk by their animations - x01's ships and matte paintings;
 			drawn whole size, the camera stood inside them) */
@@ -2019,7 +2378,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 	face = face_of(object_index);
 	emotion = emotion_of(object_index);
 	count = (short)MIN(MIN(model->nodes.count, a->node_map_count), MIN(matrix_count, MAXIMUM_NODES_PER_MODEL));
-	frame = track_frame(&a->track, a->start_time, a->loop);
+	frame = animation_frame(a);
 	memset(done, 0, sizeof(done));
 	/* (parents first: a pass for each depth, the models' parents before
 	their children as a rule) */
@@ -2063,6 +2422,53 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 					memcpy(translation, (a->in_place && k == 0 ? &a->track.poses[k] : pose)->translation, sizeof(translation));
 				if ((a->track.sets[k] & 4) && pose->scale > 0.001f && pose->scale < 100.0f && !ENV_NO_SCALE())
 					scale = pose->scale;
+			}
+			/* (a device's new position track: its nodes but the root
+			blended from the last track's pose over the interpolation) */
+			if (a->blend_ticks > 0 && i > 0 && i < a->blend_count && a->blend_rotation)
+			{
+				real t = (real)(game_time_get() - a->blend_start) / (real)a->blend_ticks;
+
+				if (t < 1.0f)
+				{
+					float const *from = a->blend_rotation[i];
+					float sign = from[0] * rotation[0] + from[1] * rotation[1] + from[2] * rotation[2] + from[3] * rotation[3] < 0.0f ? -1.0f : 1.0f;
+					short c;
+
+					if (t < 0.0f)
+						t = 0.0f;
+					for (c = 0; c < 4; c++)
+						rotation[c] = from[c] * sign * (1.0f - t) + rotation[c] * t;
+					for (c = 0; c < 3; c++)
+						translation[c] = a->blend_translation[i][c] * (1.0f - t) + translation[c] * t;
+				}
+			}
+			/* (a device's overlay: its delta over the pose) */
+			if (a->overlay_map && a->overlay.frame_count > 0 && i < a->node_map_count && a->overlay_map[i] != NONE &&
+				a->overlay_map[i] < a->overlay.node_count)
+			{
+				short ko = a->overlay_map[i];
+				struct h2_animation_pose const *delta = &a->overlay.poses[(long)a->overlay.node_count * overlay_frame(a) + ko];
+
+				if (a->overlay.sets[ko] & 1)
+				{
+					/* (Halo 2's base x delta; this engine's quaternions
+					are Halo 2's conjugated: delta x base here) */
+					float const *d = delta->rotation;
+					float r[4];
+
+					r[0] = d[3] * rotation[0] + d[0] * rotation[3] + d[1] * rotation[2] - d[2] * rotation[1];
+					r[1] = d[3] * rotation[1] - d[0] * rotation[2] + d[1] * rotation[3] + d[2] * rotation[0];
+					r[2] = d[3] * rotation[2] + d[0] * rotation[1] - d[1] * rotation[0] + d[2] * rotation[3];
+					r[3] = d[3] * rotation[3] - d[0] * rotation[0] - d[1] * rotation[1] - d[2] * rotation[2];
+					memcpy(rotation, r, sizeof(r));
+				}
+				if (a->overlay.sets[ko] & 2)
+				{
+					translation[0] += delta->translation[0];
+					translation[1] += delta->translation[1];
+					translation[2] += delta->translation[2];
+				}
 			}
 			emotion_pose(emotion, (short)i, rotation, translation);
 			face_pose(face, (short)i, rotation, translation);
