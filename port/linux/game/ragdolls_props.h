@@ -29,6 +29,8 @@ its Halo 2 map (nothing for any other) */
 void ragdolls_props_map_loaded(char const *map_name);
 /* (ragdolls_reset) none left: a new map, a revert */
 void ragdolls_props_reset(void);
+/* (objects_dispose_from_old_map) a map left: its level mesh no longer kept for a revert */
+void ragdolls_props_map_left(void);
 /* (game_time.c) after each game tick, before its poses are copied */
 void ragdolls_props_tick(void);
 /* (objects.c, object_new_by_name) an object a script made by its name

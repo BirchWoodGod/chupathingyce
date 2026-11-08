@@ -459,6 +459,26 @@ void *vita_host_phycont_block_alloc(const char *name, unsigned long size, int *u
 	return base;
 }
 
+/* (h2_build_heap.c h2_any_block_alloc_named: the last resort of an
+allocation nothing else could give) a block of video memory the CPU uses,
+in the 256 KB steps the kernel gives that type; given back by
+vita_host_block_free. NULL: none */
+void *vita_host_cdram_block_alloc(const char *name, unsigned long size, int *uid)
+{
+	SceUID block;
+	void *base = NULL;
+
+	if (!size)
+		return NULL;
+	size = (size + 0x3FFFFUL) & ~0x3FFFFUL;
+	block = sceKernelAllocMemBlock(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, size, NULL);
+	if (block < 0)
+		return NULL;
+	sceKernelGetMemBlockBase(block, &base);
+	*uid = block;
+	return base;
+}
+
 /* (our contiguous main memory blocks' bytes, as the census holds them) */
 static unsigned long census_phycont_bytes(void)
 {
