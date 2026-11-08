@@ -744,6 +744,48 @@ static BOOL twiddle_level565_bgra(unsigned long *destination, const void *source
 	return TRUE;
 }
 
+/* (the other uncompressed formats: P8 - Halo 2's palettized bump maps,
+35-45 ms each on the Vita's render worker -, A8R8G8B8, A8...) the same walk,
+each texel converted by convert_texel itself */
+static BOOL twiddle_level_convert(unsigned long *destination, const void *source, unsigned long width,
+	unsigned long height, unsigned char kind, unsigned long bytes, const D3DCOLOR *palette)
+{
+	static const unsigned char block_x[16] = { 0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 2, 2, 3, 3 };
+	static const unsigned char block_y[16] = { 0, 1, 0, 1, 2, 3, 2, 3, 0, 1, 0, 1, 2, 3, 2, 3 };
+	struct swizzle_masks masks = swizzle_masks(width, height, 1);
+	const unsigned char *from = (const unsigned char *)source;
+	unsigned long *x_offsets = malloc((width + height) * sizeof(unsigned long)), *y_offsets;
+	unsigned long count = width * height, index, x, y, k;
+
+	if (!x_offsets)
+		return FALSE;
+	y_offsets = x_offsets + width;
+	for (x = 0; x < width; x++)
+		x_offsets[x] = spread(masks.x, x) * bytes;
+	for (y = 0; y < height; y++)
+		y_offsets[y] = spread(masks.y, y) * bytes;
+	if (width >= 4 && height >= 4)
+	{
+		for (index = 0; index < count; index += 16)
+		{
+			gxm_twiddle_position(width, height, index, &x, &y);
+			for (k = 0; k < 16; k++)
+				*destination++ = convert_texel(kind, from + (x_offsets[x + block_x[k]] | y_offsets[y + block_y[k]]), palette, 0,
+					NULL);
+		}
+	}
+	else
+	{
+		for (index = 0; index < count; index++)
+		{
+			gxm_twiddle_position(width, height, index, &x, &y);
+			*destination++ = convert_texel(kind, from + (x_offsets[x] | y_offsets[y]), palette, 0, NULL);
+		}
+	}
+	free(x_offsets);
+	return TRUE;
+}
+
 /* one level of DXT blocks, NV2A row order to GXM twiddled order */
 static void reorder_blocks(const unsigned char *source, unsigned char *destination, unsigned long width,
 	unsigned long height, unsigned long block_bytes)
@@ -1416,8 +1458,8 @@ static BOOL texture_decode_made(struct texture_build *build)
 			fast_565_setting = !getenv("HALO_TEX_565_FAST") || atoi(getenv("HALO_TEX_565_FAST")) != 0;
 			fast_565_verify = getenv("HALO_TEX_565_VERIFY") && atoi(getenv("HALO_TEX_565_VERIFY")) != 0;
 		}
-		fast_565 = fast_565_setting && information.kind == _texel_r5g6b5 && !description->compressed &&
-			channel_order == _custom_edition_channels_xbox;
+		fast_565 = fast_565_setting && !description->compressed && description->depth <= 1 &&
+			channel_order == _custom_edition_channels_xbox && information.kind != _texel_yuy2 && information.kind != _texel_uyvy;
 		scratch = build->measure || (fast_565 && !fast_565_verify) ||
 			(scratch_limit >= 0 && width * height * 4 / 1024 > (unsigned long)scratch_limit) ? NULL : malloc(width * height * 4);
 		if (!build->measure && !scratch && !fast_565)
@@ -1449,7 +1491,9 @@ static BOOL texture_decode_made(struct texture_build *build)
 
 			/* (R5G6B5 in the Xbox's channels: widened straight into its
 			twiddled place - the same texels, HALO_TEX_565_VERIFY=1 compares) */
-			if (fast_565 && twiddle_level565_bgra(destination, source, level_width, level_height))
+			if (fast_565 && (information.kind == _texel_r5g6b5 ?
+				twiddle_level565_bgra(destination, source, level_width, level_height) :
+				twiddle_level_convert(destination, source, level_width, level_height, information.kind, information.bytes, palette)))
 			{
 				if (fast_565_verify && scratch)
 				{
@@ -1461,9 +1505,32 @@ static BOOL texture_decode_made(struct texture_build *build)
 						twiddle_level(check, scratch, level_width, level_height);
 						fast_565_checked++;
 						if (memcmp(check, destination, count * 4))
-							fast_565_mismatches++;
+						{
+							unsigned long first;
+
+							for (first = 0; first < count && check[first] == destination[first]; first++)
+								;
+							/* (the texels changed between the two decodes - a texture the
+							game writes as it is drawn -: decoded straight again, alike) */
+							if (information.kind == _texel_r5g6b5 ?
+								twiddle_level565_bgra(destination, source, level_width, level_height) :
+								twiddle_level_convert(destination, source, level_width, level_height, information.kind,
+									information.bytes, palette))
+							{
+								if (memcmp(check, destination, count * 4))
+								{
+									fast_565_mismatches++;
+									platform_log("texture straight check: %08lx kind %d %lux%lu level %lu: texel %lu %08lx, "
+										"as before %08lx", (unsigned long)base, (int)information.kind, level_width, level_height,
+										level, first, destination[first], check[first]);
+								}
+								else
+									platform_log("texture straight check: %08lx %lux%lu changed between the decodes; decoded "
+										"again, alike", (unsigned long)base, level_width, level_height);
+							}
+						}
 						if ((fast_565_checked & 63) == 1 || fast_565_mismatches)
-							platform_log("texture 565 check: %lu levels widened straight, %lu not alike", fast_565_checked,
+							platform_log("texture straight check: %lu levels decoded straight into place, %lu not alike", fast_565_checked,
 								fast_565_mismatches);
 						free(check);
 					}
