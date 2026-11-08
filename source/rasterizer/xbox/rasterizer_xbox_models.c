@@ -136,7 +136,7 @@ static unsigned long model_part_profile_parts;
 /* (Halo 2 materials' per-pixel passes, rasterizer_model_h2_pass: the states
 before them, each pass's program values, each pass's draw, the states after;
 the calls and the passes drawn) */
-static unsigned long long h2_pass_profile_us[4];
+static unsigned long long h2_pass_profile_us[7];
 static unsigned long h2_pass_profile_calls, h2_pass_profile_draws;
 #define MODEL_PART_PROFILE_ON() (model_part_profile_on > 0 && halo_fine_render_on)
 #define MODEL_PART_NOW() (MODEL_PART_PROFILE_ON() ? halo_fine_render_now() : 0)
@@ -156,6 +156,9 @@ void halo_model_part_profile_report(unsigned long frames)
 				(double)h2_pass_profile_calls / frames, (double)h2_pass_profile_draws / frames,
 				h2_pass_profile_us[0] / 1000.0 / frames, h2_pass_profile_us[1] / 1000.0 / frames,
 				h2_pass_profile_us[2] / 1000.0 / frames, h2_pass_profile_us[3] / 1000.0 / frames);
+		if (h2_pass_profile_calls)
+			platform_log("h2 pass states (ms/frame): base map %.2f bump map %.2f pixel shader %.2f",
+				h2_pass_profile_us[4] / 1000.0 / frames, h2_pass_profile_us[5] / 1000.0 / frames, h2_pass_profile_us[6] / 1000.0 / frames);
 		memset(h2_pass_profile_us, 0, sizeof(h2_pass_profile_us));
 		h2_pass_profile_calls = h2_pass_profile_draws = 0;
 	}
@@ -2124,12 +2127,18 @@ static void rasterizer_model_h2_pass(
 	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
 	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
 	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
+#ifdef HALO_LINUX
+	H2_PASS_ADD(4, pass_from);
+#endif
 	rasterizer_set_texture(1, 0, 3, (long)extension->bump_map, shader_permutation_index);
 	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
 	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
 	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
 	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
+#ifdef HALO_LINUX
+	H2_PASS_ADD(5, pass_from);
+#endif
 	/* (the texture stages read: 2D maps on 0 and 1 - the program is the
 	pass's own) */
 	csmemset(&pixel_shader, 0, sizeof(pixel_shader));
@@ -2137,6 +2146,9 @@ static void rasterizer_model_h2_pass(
 		PS_TEXTUREMODES_NONE, PS_TEXTUREMODES_NONE);
 	pixel_shader.combiner_count = PS_COMBINERCOUNT(1, 0);
 	rasterizer_set_pixel_shader(&pixel_shader);
+#ifdef HALO_LINUX
+	H2_PASS_ADD(6, pass_from);
+#endif
 	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHATESTENABLE, FALSE);
 	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHABLENDENABLE, TRUE);
 	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_BLENDOP, D3DBLENDOP_ADD);
