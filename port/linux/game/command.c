@@ -98,6 +98,7 @@ Each logs what it did ("command: ...").
 #include "cache/cache_files.h"
 #include "camera/observer.h"
 #include "game/game.h"
+#include "game/game_globals.h"
 #include "game/game_engine.h"
 #include "game/players.h"
 #include "hs/object_lists.h"
@@ -125,6 +126,8 @@ Each logs what it did ("command: ...").
 #include "text/draw_string.h"
 #include "text/font_group.h"
 #include "units/units.h"
+#include "units/dialogue_definitions.h"
+#include "ai/ai_communication.h"
 #include "units/unit_definitions.h"
 #include "units/vehicle_definitions.h"
 #include "units/vehicles.h"
@@ -179,6 +182,20 @@ extern int forge_combo_held;
 /* (xinput_sdl.c's forge_combo_filter) set while command mode runs: Back + D-pad
 up is its combo too on a desktop's pad (the owner's Select + D-pad up) */
 int command_combo_dpad = 0;
+
+/* (port/vita/platform/vita_pad.c) set while the HQ panel is open above the
+map: the Vita's buttons in the menus' fixed layout meanwhile - its D-pad the
+D-pad (in play it is the sticks' clicks and the black and white buttons),
+Cross A, Circle B -, so the panel moves and buys as every other menu does */
+int command_menu_pad = 0;
+
+/* (the HQ panel: its row moved again while the D-pad or the left stick is
+held, as the menus' lists do) */
+#define COMMAND_HQ_REPEAT_FIRST_MILLISECONDS 350
+#define COMMAND_HQ_REPEAT_MILLISECONDS 120
+#define COMMAND_HQ_STICK_PUSH 0.5f
+static short command_hq_held_direction = 0;
+static unsigned long command_hq_repeat_at = 0;
 
 /* (objects.c, forge.c) set around object_new: the object the tag names, not
 the game type's vehicle set's */
@@ -334,6 +351,14 @@ struct command_squad
 	Command's lists, no notices */
 	boolean hosted;
 	short team;
+	/* (the lag Ben's log showed: a member with no path to its place searched
+	again for it and for the order's point every tick, two full searches each)
+	for the order given at path_order_time: the members whose place has no
+	path (a bit each: they go to the order's point), and when one with no
+	path at all may search again */
+	long path_order_time;
+	unsigned long place_unreachable;
+	long path_retry_time[COMMAND_SQUAD_SIZE];
 };
 
 struct command_pad
@@ -460,10 +485,62 @@ static struct
 } command_globals = { FALSE, 0, NONE, FALSE, NONE, NONE };
 
 /* (the AI commander's, command_ai_*) */
-#define COMMAND_AI_THINK_SECONDS 2
 #define COMMAND_AI_SQUADS_FIRST 2
 #define COMMAND_AI_SQUADS_SECOND 3
-#define COMMAND_AI_SQUADS_PER_GOAL 2
+/* (defending) enemies this near its rally point are an attack on its base */
+#define COMMAND_AI_BASE_THREAT 25.f
+
+/* (C13, the owner, Nov 7) the AI commander's difficulty, the Command
+lobby's row: how fast it reacts and buys, how it expands, defends and
+attacks. The soldiers - both sides' - always fight on Halo CE's Legendary
+rules whatever this is (command_legendary_rules) */
+enum
+{
+	_command_ai_easy = 0,
+	_command_ai_normal,
+	_command_ai_heroic,
+	_command_ai_legendary,
+	NUMBER_OF_COMMAND_AI_LEVELS
+};
+
+static struct
+{
+	char const *name;
+	char const *log_name;
+	/* how often it thinks (reacts) */
+	short think_seconds;
+	/* its first squad bought this long after the start */
+	short first_buy_seconds;
+	/* the squads it keeps in the field at most */
+	short field_squads;
+	/* squads with nothing to take, held at its base until this many: then
+	they attack the enemy's base */
+	short attack_squads;
+	/* the squads sent to one territory at most */
+	short per_goal;
+	/* the resources it keeps back from more squads (a slow spender) */
+	short reserve;
+	/* a territory it holds, or its base, under attack: squads sent back */
+	boolean defends;
+	/* its flag taken: the carrier hunted */
+	boolean hunts_carrier;
+	/* the late game's Spartan bought */
+	boolean buys_spartan;
+	/* the upgrades it builds, in order, after its first squads (keys) */
+	char const *upgrades[6];
+} const command_ai_levels[NUMBER_OF_COMMAND_AI_LEVELS] =
+{
+	{ N_("Easy"), "easy", 8, 40, 3, 99, 1, 120, FALSE, FALSE, FALSE, { "barracks", "supply", NULL } },
+	{ N_("Normal"), "normal", 4, 15, 5, 4, 2, 40, TRUE, TRUE, TRUE,
+		{ "barracks", "supply", "defence", "armory", "vehiclebay", NULL } },
+	{ N_("Heroic"), "heroic", 2, 4, 7, 3, 2, 0, TRUE, TRUE, TRUE,
+		{ "supply", "barracks", "armory", "defence", "vehiclebay", NULL } },
+	{ N_("Legendary"), "legendary", 1, 0, 8, 2, 3, 0, TRUE, TRUE, TRUE,
+		{ "supply", "barracks", "armory", "defence", "vehiclebay", NULL } },
+};
+
+/* (the lobby's AI COMMANDER row; Heroic unless chosen) */
+static short command_ai_level = _command_ai_heroic;
 /* the Hunter pair bought when this rich */
 #define COMMAND_AI_HUNTERS_RICH 320
 
@@ -481,6 +558,11 @@ static struct
 } command_ai[NUMBER_OF_COMMAND_SIDES];
 
 static char const *const command_side_names[NUMBER_OF_COMMAND_SIDES] = { "red", "blue" };
+
+/* (C1: the Shades' gunners firing: the hits their shots made, each
+side's, the console's "where" says) */
+static long command_crew_hits[NUMBER_OF_COMMAND_SIDES];
+static real command_crew_damage[NUMBER_OF_COMMAND_SIDES];
 static char const *const command_order_log_names[NUMBER_OF_COMMAND_ORDERS] = { "none", "move", "attack", "hold", "advance", "flag" };
 static char const *const command_order_names[NUMBER_OF_COMMAND_ORDERS] =
 {
@@ -782,42 +864,128 @@ static boolean command_ground_top(
 	return FALSE;
 }
 
-/* the camera's pose: its tilt fixed, along its line from the focus as far
-as the zoom says - nearer where the level (a hill, a base's roof) stands
-between them, so that it never sees from inside it -, and above the ground
-under it. seconds: how far the nearer distance eases back out (0: at once) */
+/* (C3, the owner: the camera kept at a steady height over the ground, not
+zooming with every hill) the ground's height about a point, smoothed: the
+mean of the tops under it and about it (COMMAND_GROUND_SMOOTH_RADIUS), so a
+bump, a rock or a base's roof barely moves the view */
+#define COMMAND_GROUND_SMOOTH_RADIUS 9.f
+#define COMMAND_GROUND_SMOOTH_RATE 1.5f
+/* (a hill between the camera and the focus) the camera rises over it, at
+once; it comes down again this slowly */
+#define COMMAND_CAMERA_RISE_DOWN_RATE 0.8f
+
+static boolean command_ground_smooth(
+	real_point3d const *point,
+	real *height)
+{
+	real total = 0.f;
+	short count = 0;
+	short index;
+
+	for (index = 0; index < 9; index++)
+	{
+		real_point3d sample = *point;
+		real_point3d ground;
+
+		if (index > 0)
+		{
+			real angle = (real)(index - 1) * _pi / 4.f;
+
+			sample.x += (real)cos(angle) * COMMAND_GROUND_SMOOTH_RADIUS;
+			sample.y += (real)sin(angle) * COMMAND_GROUND_SMOOTH_RADIUS;
+		}
+		if (command_ground_top(&sample, &ground))
+		{
+			total += ground.z;
+			count++;
+		}
+	}
+	if (!count)
+		return FALSE;
+	*height = total / (real)count;
+	return TRUE;
+}
+
+/* the camera's rise over a hill between it and the focus (eased down), its
+pitch as the view has it (toward the focus from where it is) */
+static real command_camera_rise = 0.f;
+static real command_camera_view_pitch = COMMAND_PITCH_DEFAULT;
+
+/* the camera's pose: its tilt and its distance the zoom's - never pulled in
+by the level -, raised where a hill stands between it and the focus (so that
+it never sees from inside it), and above the ground under it. seconds: how
+far the rise eases back down (0: at once) */
 static void command_camera_pose(
 	real seconds,
 	real_point3d *position,
 	real_vector3d *forward)
 {
-	struct collision_result collision;
 	real_point3d from = command_globals.focus;
-	real_vector3d back;
 	real distance = command_globals.distance;
 	real_point3d ground;
+	real rise = 0.f;
+	real_vector3d look;
+	short pass;
 
 	forward->i = (real)(cos(command_globals.pitch) * cos(command_globals.yaw));
 	forward->j = (real)(cos(command_globals.pitch) * sin(command_globals.yaw));
 	forward->k = (real)sin(command_globals.pitch);
-	from.z += 0.5f;
-	back.i = -forward->i * distance;
-	back.j = -forward->j * distance;
-	back.k = -forward->k * distance;
-	if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
-			FLAG(_collision_test_back_facing_surfaces_bit), &from, &back, NONE, &collision))
-	{
-		distance = MAX(COMMAND_CLIP_MINIMUM, collision.t * distance - COMMAND_CLIP_MARGIN);
-	}
-	/* (nearer at once, further eased back) */
-	if (seconds > 0.f && command_globals.clip_distance > 0.f && distance > command_globals.clip_distance)
-		distance = command_globals.clip_distance + (distance - command_globals.clip_distance) * PIN(seconds * 3.f, 0.f, 1.f);
-	command_globals.clip_distance = distance;
 	position->x = command_globals.focus.x - forward->i * distance;
 	position->y = command_globals.focus.y - forward->j * distance;
 	position->z = command_globals.focus.z - forward->k * distance;
+	/* (the line's start over the ground at the focus: the smoothed focus
+	can be under a hilltop) */
+	if (command_ground_top(&from, &ground) && from.z < ground.z)
+		from.z = ground.z;
+	from.z += 0.5f;
+	/* (a hill between: the camera raised until the line from the focus to
+	it passes over what was met, with a margin) */
+	for (pass = 0; pass < 3; pass++)
+	{
+		struct collision_result collision;
+		real_vector3d back;
+		real_point3d camera = *position;
+
+		camera.z += rise;
+		back.i = camera.x - from.x;
+		back.j = camera.y - from.y;
+		back.k = camera.z - from.z;
+		if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+				FLAG(_collision_test_back_facing_surfaces_bit), &from, &back, NONE, &collision))
+		{
+			break;
+		}
+		{
+			real hit = (real)sqrt((collision.point.x - from.x) * (collision.point.x - from.x) +
+				(collision.point.y - from.y) * (collision.point.y - from.y));
+			real across = (real)sqrt(back.i * back.i + back.j * back.j);
+			real wanted = hit > 0.5f ?
+				from.z + (collision.point.z + COMMAND_CLIP_MARGIN - from.z) * across / hit :
+				collision.point.z + COMMAND_CLIP_MARGIN;
+
+			if (wanted - position->z <= rise + 0.05f)
+				break;
+			rise = wanted - position->z;
+		}
+	}
+	/* (up at once, down eased: a hill passing behind does not jolt it) */
+	if (seconds > 0.f && rise < command_camera_rise)
+		rise = command_camera_rise + (rise - command_camera_rise) * PIN(seconds * COMMAND_CAMERA_RISE_DOWN_RATE, 0.f, 1.f);
+	command_camera_rise = rise;
+	position->z += rise;
 	if (command_ground_top(position, &ground) && position->z < ground.z + COMMAND_CLIP_MARGIN)
 		position->z = ground.z + COMMAND_CLIP_MARGIN;
+	/* (the view toward the focus from where the camera is) */
+	look.i = command_globals.focus.x - position->x;
+	look.j = command_globals.focus.y - position->y;
+	look.k = command_globals.focus.z - position->z;
+	if (normalize3d(&look) > 0.f)
+	{
+		*forward = look;
+		command_camera_view_pitch = (real)asin(PIN(look.k, -1.f, 1.f));
+	}
+	else
+		command_camera_view_pitch = command_globals.pitch;
 }
 
 /* the flying camera put above the focus */
@@ -827,9 +995,10 @@ static void command_camera_place(
 	real_vector3d forward;
 
 	command_globals.clip_distance = 0.f;
+	command_camera_rise = 0.f;
 	command_camera_pose(0.f, &command_globals.camera_position, &forward);
 	command_globals.camera_yaw = command_globals.yaw;
-	command_globals.camera_pitch = command_globals.pitch;
+	command_globals.camera_pitch = command_camera_view_pitch;
 	director_forge_camera(command_globals.local_player_index, TRUE, &command_globals.camera_position, &forward);
 	command_globals.camera_placed = TRUE;
 }
@@ -897,6 +1066,8 @@ static boolean command_spartan_from_ai(void);
 struct command_squad;
 static struct command_squad *command_hero_squad(boolean make);
 
+static void command_bounds_build(void);
+
 static boolean command_begin(
 	void)
 {
@@ -917,6 +1088,10 @@ static boolean command_begin(
 		platform_log("command: no local player with a living unit");
 		return FALSE;
 	}
+	/* (the view's bounds: the map's scenario may not have been there yet as
+	it loaded) */
+	if (!command_globals.bounds_valid)
+		command_bounds_build();
 	/* (Forge's monitor first back to its Spartan: one flying camera) */
 	if (forge_monitor_active())
 		forge_command("off");
@@ -1338,6 +1513,14 @@ game's respawn takes when it dies as AI */
 #define COMMAND_SPARTAN_RESPAWN_SECONDS 5
 #define COMMAND_SPARTAN_AWARE 25.f
 
+/* (the owner, Nov 7: the Spartan late in the game) each side's Spartan
+bought at its HQ - from then on in the field or respawning (each respawn
+paid); none at the start */
+static boolean command_spartan_owned[NUMBER_OF_COMMAND_SIDES];
+static long command_spartan_new(short side);
+static boolean command_spartan_bought(short side);
+static void command_spartan_withdraw(void);
+
 static boolean command_rally_point(short side, real_point3d *point);
 static boolean command_base_point(short side, real_point3d *point);
 static struct command_squad *command_hero_squad(boolean make);
@@ -1577,6 +1760,8 @@ static void command_spartan_aware(
 }
 
 /* the Spartan the player's again: its actor let go */
+static void command_spartan_kit_trim(long spartan_index);
+
 static boolean command_spartan_from_ai(
 	void)
 {
@@ -1587,6 +1772,7 @@ static boolean command_spartan_from_ai(
 		return FALSE;
 	if (spartan->unit.actor_index != NONE)
 		actor_delete(spartan->unit.actor_index, FALSE);
+	command_spartan_kit_trim(spartan_index);
 	if (unit_get(spartan_index)->unit.player_index == NONE)
 		players_set_local_player_unit(command_globals.local_player_index, spartan_index);
 	platform_log("command: Spartan AI: the player back in the Spartan (%lx)", (unsigned long)spartan_index);
@@ -1639,6 +1825,12 @@ static boolean command_spartan_in(
 
 	if (!command_living_unit(unit_index))
 	{
+		if (command_globals.game_running && !command_spartan_owned[_command_side_red])
+		{
+			platform_log("command: in: no Spartan yet (not bought)");
+			command_notice("%s", T("No Spartan yet: the HQ sells one"));
+			return FALSE;
+		}
 		platform_log("command: in: no Spartan alive (respawning)");
 		command_notice("%s", T("Your Spartan is respawning"));
 		return FALSE;
@@ -1754,6 +1946,40 @@ static void command_spartan_loadout(
 		command_hero_loadout.overshield ? ", an overshield" : "");
 }
 
+/* (C8: the hero kit as a player holds it - two weapons -) what the AI
+picked up beside them thrown down, as he is taken back */
+void unit_drop_weapon_item(long unit_index, long item_index);
+
+static void command_spartan_kit_trim(
+	long spartan_index)
+{
+	{
+		short slot, held = 0;
+
+		for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
+		{
+			if (unit_inventory_get_weapon(spartan_index, slot) != NONE)
+				held++;
+		}
+		for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT && held > 2; slot++)
+		{
+			long weapon_index = unit_inventory_get_weapon(spartan_index, slot);
+
+			if (weapon_index == NONE || slot == unit_get(spartan_index)->unit.current_weapon_index)
+				continue;
+			if (command_weapon_tag_find(command_hero_loadout.primary) == object_get(weapon_index)->definition_index ||
+				command_weapon_tag_find(command_spartan_secondary(_command_side_red)) == object_get(weapon_index)->definition_index)
+			{
+				continue;
+			}
+			platform_log("command: Spartan AI: %s it picked up thrown down (a player holds two)",
+				tag_get_name(object_get(weapon_index)->definition_index));
+			unit_drop_weapon_item(spartan_index, weapon_index);
+			held--;
+		}
+	}
+}
+
 /* a Spartan in his side's colour, as a team game colours its players
 (game_engine_player_get_change_color: red, blue), the colours a function
 drives (the shield's glow) left as they are (players_coop_color_unit) */
@@ -1811,6 +2037,88 @@ static void command_spartan_spawned(
 	}
 	if (command_globals.active && command_globals.possessed_unit_index == NONE)
 		command_spartan_to_ai();
+}
+
+/* a side's Spartan made at its rally point (the commander's biped - his
+placeholder's -, his side's colour, the hero loadout): NONE if it could not */
+static long command_spartan_new(
+	short side)
+{
+	struct unit_datum *model = command_living_unit(command_globals.seat_unit_index);
+	struct object_placement_data placement;
+	real_point3d rally;
+	long unit_index;
+
+	if (!model)
+		model = command_living_unit(command_globals.commander_unit_index);
+	if (!model || !command_rally_point(side, &rally))
+		return NONE;
+	object_placement_data_new(&placement, model->definition_index, NONE);
+	placement.position = rally;
+	placement.position.z += 0.6f;
+	placement_data_set_change_color(&placement, side == _command_side_red ? global_real_rgb_red : global_real_rgb_blue);
+	unit_index = object_new(&placement);
+	if (unit_index == NONE)
+		return NONE;
+	object_get(unit_index)->object.owner_team_index = command_side_team(side);
+	command_unit_team_color(unit_index, side);
+	command_spartan_loadout(unit_index);
+	return unit_index;
+}
+
+/* (C9) a side's HQ bought its Spartan: the commander's at his base, the AI
+from the start (the combo takes him into it); the AI commander's made by
+command_ai_spartan_update. FALSE if it could not come */
+static boolean command_spartan_bought(
+	short side)
+{
+	if (side == _command_side_red)
+	{
+		long unit_index = command_spartan_new(side);
+
+		if (unit_index == NONE)
+		{
+			platform_log("command: buy: red's Spartan could not be made");
+			return FALSE;
+		}
+		command_spartan_owned[side] = TRUE;
+		command_globals.commander_unit_index = unit_index;
+		command_globals.spartan_first_spawn = FALSE;
+		if (command_globals.possessed_unit_index == NONE)
+			command_spartan_to_ai();
+		command_notice("%s", T("Your Spartan is here"));
+		platform_log("command: red's Spartan (%lx) in at its base", (unsigned long)unit_index);
+		return TRUE;
+	}
+	command_spartan_owned[side] = TRUE;
+	command_ai[side].spartan_first = FALSE;
+	command_ai[side].spartan_respawn_time = game_time_get();
+	return TRUE;
+}
+
+/* (a Command game's start) the commander's Spartan - the game's spawn -
+taken away until his HQ buys one (C9): above the map in his placeholder */
+static void command_spartan_withdraw(
+	void)
+{
+	long unit_index = command_globals.commander_unit_index;
+	struct unit_datum *unit = command_living_unit(unit_index);
+	struct command_squad *hero = command_hero_squad(FALSE);
+
+	if (hero)
+	{
+		hero->used = FALSE;
+		command_globals.selection &= ~(1UL << (hero - command_globals.squads));
+	}
+	if (unit && unit_index != command_globals.seat_unit_index)
+	{
+		if (unit->unit.actor_index != NONE)
+			actor_delete(unit->unit.actor_index, FALSE);
+		if (unit_get(unit_index)->unit.player_index == NONE)
+			object_delete(unit_index);
+	}
+	command_globals.commander_unit_index = NONE;
+	platform_log("command: no Spartan at the start: the HQ sells one (barracks and armory first)");
 }
 
 /* ---- the controls */
@@ -1901,6 +2209,54 @@ static boolean command_squad_mine(
 	return squad->used && squad->side == _command_side_red && !squad->airborne && command_squad_living(squad) > 0;
 }
 
+/* (C12, the owner's idea) a squad chosen or ordered by the commander: one
+of its members says a line of its own - Halo CE's unit dialogue from the
+maps' tags (a Marine's, a Grunt's), the vocalization the game has for it
+(COMMAND_SPEAK_*) -, not every time (COMMAND_SPEAK_SECONDS apart) */
+#define COMMAND_SPEAK_SECONDS 4
+#define COMMAND_SPEAK_CHOSEN "sighted friend player"
+#define COMMAND_SPEAK_MOVE "advance"
+#define COMMAND_SPEAK_HOLD "cover"
+static long command_speak_next_time = 0;
+
+static void command_squad_speak(
+	struct command_squad const *squad,
+	char const *vocalization)
+{
+	short index;
+	short wanted = dialogue_get_vocalization_type_by_name(vocalization);
+
+	if (!squad || wanted == NONE || game_time_get() < command_speak_next_time)
+		return;
+	for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+	{
+		struct unit_datum *unit = command_living_unit(squad->units[index]);
+		short vocalization_type = wanted;
+		long sound_definition_index = NONE;
+		short speech_type;
+
+		if (!unit || unit->unit.player_index != NONE)
+			continue;
+		speech_type = unit_test_speech(squad->units[index], _unit_speech_scripted, TRUE, TRUE, NULL, &vocalization_type,
+			&sound_definition_index);
+		if (speech_type > 0 && sound_definition_index != NONE)
+		{
+			struct unit_speech_item speech_item;
+
+			csmemset(&speech_item, 0, sizeof(speech_item));
+			speech_item.vocalization_type = vocalization_type;
+			speech_item.sound_definition_index = sound_definition_index;
+			speech_item.priority = _unit_speech_scripted;
+			ai_communication_packet_new(&speech_item.ai);
+			unit_speak(squad->units[index], speech_type, &speech_item);
+			command_speak_next_time = game_time_get() + COMMAND_SPEAK_SECONDS * TICKS_PER_SECOND;
+			platform_log("command: squad %d's unit %d says \"%s\" (%s)", squad->number, index + 1, vocalization,
+				tag_get_name(sound_definition_index));
+			return;
+		}
+	}
+}
+
 static void command_selection_set(
 	unsigned long mask,
 	char const *how)
@@ -1926,6 +2282,9 @@ static void command_selection_set(
 				command_globals.squads[index].number);
 	}
 	platform_log("command: chosen %s: %d squads (%s)", how, count, numbers[0] ? numbers : "none");
+	/* (the commander's own choice: the first chosen answers, C12) */
+	if (count > 0 && strcmp(how, "as it came") && strncmp(how, "with ", 5))
+		command_squad_speak(&command_globals.squads[command_globals.selected], COMMAND_SPEAK_CHOSEN);
 	if (count == 1 && command_globals.squads[command_globals.selected].hero)
 		command_notice("%s", T("Spartan"));
 	else if (count == 1)
@@ -2073,6 +2432,9 @@ static void command_order_at(
 		}
 		order_index++;
 	}
+	/* (one of the first ordered answers, C12) */
+	if (order_index > 0 && command_globals.selected != NONE)
+		command_squad_speak(&command_globals.squads[command_globals.selected], COMMAND_SPEAK_MOVE);
 }
 
 static void command_order_at_cursor(
@@ -2102,6 +2464,8 @@ static void command_hold_here(
 		command_ground(&center, &ground, &surface_index);
 		command_squad_order(squad, _command_order_hold, &ground, surface_index, NONE);
 	}
+	if (command_globals.selected != NONE && command_squad_mine(&command_globals.squads[command_globals.selected]))
+		command_squad_speak(&command_globals.squads[command_globals.selected], COMMAND_SPEAK_HOLD);
 }
 
 /* ---- the mouse's pointer (the desktop: the keyboard and mouse's player,
@@ -2433,6 +2797,8 @@ static void command_alerts_update(
 	}
 }
 
+static void command_where_scores(void);
+
 static void command_where(
 	void)
 {
@@ -2445,6 +2811,33 @@ static void command_where(
 		command_globals.pitch * 180.f / _pi, command_globals.distance, command_globals.cursor_valid ? "on" : "off",
 		command_globals.cursor.x, command_globals.cursor.y, command_globals.cursor.z,
 		command_squad_selected() ? "a squad chosen" : "no squad chosen");
+	command_where_scores();
+	platform_log("command: where: the Shades' gunners hit %ld times (%.0f damage) red's, %ld (%.0f) blue's",
+		command_crew_hits[0], command_crew_damage[0], command_crew_hits[1], command_crew_damage[1]);
+	platform_log("command: where: the camera at %.2f %.2f %.2f, %.1f over the focus, rise %.2f, view pitch %.0f",
+		command_globals.camera_position.x, command_globals.camera_position.y, command_globals.camera_position.z,
+		command_globals.camera_position.z - command_globals.focus.z, command_camera_rise,
+		command_camera_view_pitch * 180.f / _pi);
+	/* (in first person: what the Spartan has - the hero kit, C8) */
+	{
+		struct unit_datum *in = command_living_unit(command_globals.possessed_unit_index);
+
+		if (in)
+		{
+			short slot;
+
+			for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
+			{
+				long weapon_index = unit_inventory_get_weapon(command_globals.possessed_unit_index, slot);
+
+				if (weapon_index != NONE)
+					platform_log("command: where:   in hand %d: %s", slot, tag_get_name(object_get(weapon_index)->definition_index));
+			}
+			platform_log("command: where:   in the Spartan: body %.2f shield %.2f, grenades %d frag %d plasma",
+				in->object.body_vitality, in->object.shield_vitality,
+				in->unit.grenade_counts[_unit_grenade_human_fragmentation], in->unit.grenade_counts[_unit_grenade_covenant_plasma]);
+		}
+	}
 	/* (the screen: its windows, the cursor where the screen shows it, and
 the line through the screen's middle) */
 	if (command_globals.cursor_valid)
@@ -2500,12 +2893,13 @@ the line through the screen's middle) */
 				long weapon_index = unit_inventory_get_weapon(squad->units[index], unit->unit.current_weapon_index);
 				struct actor_datum *actor = unit->unit.actor_index != NONE ? actor_get(unit->unit.actor_index) : NULL;
 
-				platform_log("command: where:   the Spartan's target prop %lx, its weapon %s with %d loaded %d more, body %.2f shield %.2f",
+				platform_log("command: where:   the Spartan's target prop %lx, its weapon %s with %d loaded %d more, body %.2f shield %.2f, grenades %d frag %d plasma",
 					actor ? (unsigned long)actor->target.target_prop_index : 0xffffffffUL,
 					weapon_index != NONE ? tag_get_name(object_get(weapon_index)->definition_index) : "none",
 					weapon_index != NONE ? weapon_get(weapon_index)->weapon.magazines[0].rounds_loaded : 0,
 					weapon_index != NONE ? weapon_get(weapon_index)->weapon.magazines[0].rounds_total : 0,
-					unit->object.body_vitality, unit->object.shield_vitality);
+					unit->object.body_vitality, unit->object.shield_vitality,
+					unit->unit.grenade_counts[_unit_grenade_human_fragmentation], unit->unit.grenade_counts[_unit_grenade_covenant_plasma]);
 			}
 			if (unit->unit.actor_index != NONE)
 			{
@@ -2793,28 +3187,28 @@ static void command_wave_send(
 	command_wave_landed(squad);
 }
 
-/* a base's Shade's spot: on its roof's edge before its flag stand, toward
-the other base (the field), to its left and right (the map's own bases:
-their roofs found by a ray down; FALSE if no roof is there) */
+/* (C1, the owner: the Shades were where they could not shoot) a base's
+Shade's spot: on the ground before the base, covering its approaches - the
+first two either side of the line toward the other base, the defence's two
+on its flanks -, each on flat ground at the base's level with a clear line
+of fire outward (COMMAND_SHADE_CLEAR wu); it faces out from the base */
+#define COMMAND_SHADE_DISTANCE_NEAREST 10.f
+#define COMMAND_SHADE_DISTANCE_FARTHEST 16.f
+#define COMMAND_SHADE_CLEAR 25.f
+#define COMMAND_SHADE_GUN_HEIGHT 1.4f
+
 static boolean command_shade_spot(
 	short side,
 	short shade,
 	real_point3d *point,
 	real_vector3d *forward)
 {
-	real_point3d base, other, ground;
-	real dx, dy, length;
-	/* (the first two near the middle of the roof's front, the defence's two
-	further out on its flanks) */
-	real const *outs, *sides;
-	static real const near_outs[] = { 4.f, 3.f, 5.f, 2.f };
-	static real const near_sides[] = { 3.f, 2.5f, 4.f, 3.5f };
-	static real const far_outs[] = { 1.5f, 0.f, 2.5f, -1.5f };
-	static real const far_sides[] = { 5.f, 4.5f, 5.5f, 4.f };
+	real_point3d base, other, base_ground;
+	real dx, dy, length, field;
+	/* (the angle off the line toward the other base: the first two its
+	front's two sides, the defence's two its flanks) */
+	static real const angles[COMMAND_SHADES_PER_BASE] = { 32.f, -32.f, 80.f, -80.f };
 	short attempt;
-
-	outs = shade < COMMAND_SHADES_STANDARD ? near_outs : far_outs;
-	sides = shade < COMMAND_SHADES_STANDARD ? near_sides : far_sides;
 
 	if (!command_base_point(side, &base) || !command_base_point(side == _command_side_red ? _command_side_blue :
 		_command_side_red, &other))
@@ -2826,42 +3220,69 @@ static boolean command_shade_spot(
 	length = (real)sqrt(dx * dx + dy * dy);
 	if (length < 1.f)
 		return FALSE;
-	dx /= length;
-	dy /= length;
-	forward->i = dx;
-	forward->j = dy;
-	forward->k = 0.f;
-	for (attempt = 0; attempt < (short)(NUMBEROF(near_outs) * NUMBEROF(near_sides)); attempt++)
+	field = (real)atan2(dy, dx);
+	if (!command_ground(&base, &base_ground, NULL))
+		base_ground = base;
+	/* (from the angle wanted, a little either way; from near the base out) */
+	for (attempt = 0; attempt < 5 * 7; attempt++)
 	{
-		real side_offset = (shade & 1 ? 1.f : -1.f) * sides[attempt / (short)NUMBEROF(near_outs)];
+		static real const turns[5] = { 0.f, 8.f, -8.f, 16.f, -16.f };
+		real angle = field + (angles[shade % COMMAND_SHADES_PER_BASE] + turns[attempt / 7]) * _pi / 180.f;
+		real distance = COMMAND_SHADE_DISTANCE_NEAREST + (real)(attempt % 7) *
+			(COMMAND_SHADE_DISTANCE_FARTHEST - COMMAND_SHADE_DISTANCE_NEAREST) / 6.f;
+		real_point3d at, ground;
+		short around, level = 0;
 
-		point->x = base.x + dx * outs[attempt % (short)NUMBEROF(near_outs)] - dy * side_offset;
-		point->y = base.y + dy * outs[attempt % (short)NUMBEROF(near_outs)] + dx * side_offset;
-		point->z = base.z;
-		if (command_ground_top(point, &ground) && ground.z > base.z + 1.5f)
+		at.x = base.x + (real)cos(angle) * distance;
+		at.y = base.y + (real)sin(angle) * distance;
+		at.z = base_ground.z + 2.f;
+		if (!command_ground(&at, &ground, NULL) || fabs(ground.z - base_ground.z) > 2.5f)
+			continue;
+		/* (flat all about it: a Shade on a slope tips, and its Grunt gets
+		out) */
+		for (around = 0; around < 4; around++)
 		{
-			/* (the roof flat all about it: a Shade on its edge tips, and its
-			Grunt gets out) */
-			short around;
-			short level = 0;
-			boolean flat;
+			real_point3d probe = ground;
+			real_point3d under;
 
-			for (around = 0; around < 4; around++)
-			{
-				real_point3d at = ground;
-				real_point3d under;
-
-				at.x += around == 0 ? 0.9f : around == 1 ? -0.9f : 0.f;
-				at.y += around == 2 ? 0.9f : around == 3 ? -0.9f : 0.f;
-				if (command_ground_top(&at, &under) && fabs(under.z - ground.z) < 0.5f)
-					level++;
-			}
-			flat = level >= 3;
-			if (!flat)
-				continue;
-			*point = ground;
-			return TRUE;
+			probe.x += around == 0 ? 1.2f : around == 1 ? -1.2f : 0.f;
+			probe.y += around == 2 ? 1.2f : around == 3 ? -1.2f : 0.f;
+			if (command_ground(&probe, &under, NULL) && fabs(under.z - ground.z) < 0.5f)
+				level++;
 		}
+		if (level < 4)
+			continue;
+		forward->i = (real)cos(angle);
+		forward->j = (real)sin(angle);
+		forward->k = 0.f;
+		/* (a clear line of fire outward, and toward the field, from the gun's
+		height) */
+		{
+			struct collision_result collision;
+			real_point3d gun = ground;
+			real_vector3d line;
+			short look;
+			boolean clear = TRUE;
+
+			gun.z += COMMAND_SHADE_GUN_HEIGHT;
+			for (look = 0; look < 2 && clear; look++)
+			{
+				real heading = look ? field : angle;
+
+				line.i = (real)cos(heading) * COMMAND_SHADE_CLEAR;
+				line.j = (real)sin(heading) * COMMAND_SHADE_CLEAR;
+				line.k = 0.f;
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+						&gun, &line, NONE, &collision) && collision.t < 0.6f)
+				{
+					clear = FALSE;
+				}
+			}
+			if (!clear)
+				continue;
+		}
+		*point = ground;
+		return TRUE;
 	}
 	return FALSE;
 }
@@ -2934,7 +3355,7 @@ static void command_shades_update(
 
 				if (!command_shade_spot(side, shade, &spot, &forward))
 				{
-					platform_log("command: shades: %s's base has no roof for its Shade %d", command_side_names[side], shade + 1);
+					platform_log("command: shades: %s's base has no clear ground for its Shade %d", command_side_names[side], shade + 1);
 					continue;
 				}
 				object_placement_data_new(&placement, tag_index, NONE);
@@ -4054,20 +4475,23 @@ grouped by hill, as the king game type groups them). A side takes one by
 having more of its living units in it than the other side for a few
 seconds (squads, Shade crews, Spartans) */
 
-#define COMMAND_START_RESOURCES 100
+/* (the owner, Nov 7: no free waves - each side starts with this and buys
+its first squads; every unit comes only when bought) */
+#define COMMAND_START_RESOURCES 250
 #define COMMAND_INCOME_SECONDS 5
 /* a payday's: the base's trickle (twice with the supply upgrade), each
 territory held */
 #define COMMAND_TRICKLE 4
 #define COMMAND_TERRITORY_INCOME 5
-#define COMMAND_TERRITORIES 8
+#define COMMAND_TERRITORIES 12
 #define COMMAND_TERRITORY_RADIUS_MINIMUM 5.f
 #define COMMAND_TERRITORY_HEIGHT 4.f
 #define COMMAND_CAPTURE_SECONDS 5
 /* a hill this near a base's flag stand is the base's own */
 #define COMMAND_TERRITORY_BASE_DISTANCE 10.f
-/* with the barracks the free waves come this often */
-#define COMMAND_WAVE_SECONDS_BARRACKS 45
+/* each base's upkeep this often: its Shades manned again, its upgrades'
+objects made again where gone (no free squads: the owner's, Nov 7) */
+#define COMMAND_UPKEEP_SECONDS 60
 
 struct command_territory
 {
@@ -4096,6 +4520,9 @@ enum
 	_command_buy_upgrade,
 	/* (no price: a choice the upgrade allows) */
 	_command_buy_option,
+	/* (the owner, Nov 7: the commander's Spartan late in the game - bought
+	once the barracks and the armory stand, dear; each respawn after paid) */
+	_command_buy_spartan,
 };
 
 enum
@@ -4114,6 +4541,8 @@ struct command_buy
 	char const *key;
 	char const *name;
 	char const *composition;
+	/* an upgrade: the one it builds; an option: the one it needs; a squad:
+	the one it needs (NONE: none) */
 	short upgrade;
 	short cost;
 	/* a squad: seconds after the order it leaves; an upgrade: its build time */
@@ -4124,14 +4553,15 @@ static struct command_buy const command_buys[] =
 {
 	{ _command_buy_squad, "marines", N_("Marines"), "marine assault rifle:4", NONE, 40, 0 },
 	{ _command_buy_squad, "grunts", N_("Grunts"), "grunt minor plasma pistol:4", NONE, 40, 0 },
-	{ _command_buy_squad, "jackals", N_("Grunts and Jackals"), "grunt minor plasma pistol:2,jackal minor plasma pistol:2", NONE, 60, 0 },
-	{ _command_buy_squad, "elites", N_("Elite and Grunts"), "elite minor plasma rifle:1,grunt minor plasma pistol:3", NONE, 90, 0 },
-	{ _command_buy_squad, "hunters", N_("Hunter pair"), "hunter:2", NONE, 220, 60 },
+	{ _command_buy_squad, "jackals", N_("Grunts and Jackals"), "grunt minor plasma pistol:2,jackal minor plasma pistol:2", _command_upgrade_barracks, 60, 0 },
+	{ _command_buy_squad, "elites", N_("Elite and Grunts"), "elite minor plasma rifle:1,grunt minor plasma pistol:3", _command_upgrade_barracks, 90, 0 },
+	{ _command_buy_squad, "hunters", N_("Hunter pair"), "hunter:2", _command_upgrade_barracks, 220, 60 },
 	{ _command_buy_upgrade, "barracks", N_("Barracks"), NULL, _command_upgrade_barracks, 150, 20 },
 	{ _command_buy_upgrade, "supply", N_("Supply depot"), NULL, _command_upgrade_supply, 100, 15 },
 	{ _command_buy_upgrade, "vehiclebay", N_("Vehicle bay"), NULL, _command_upgrade_vehicle_bay, 200, 25 },
 	{ _command_buy_upgrade, "defence", N_("Defences"), NULL, _command_upgrade_defence, 120, 20 },
 	{ _command_buy_upgrade, "armory", N_("Armory"), NULL, _command_upgrade_armory, 150, 20 },
+	{ _command_buy_spartan, "spartan", N_("Spartan"), NULL, _command_upgrade_armory, 350, 0 },
 	{ _command_buy_option, "secondary", N_("Spartan's secondary: switch"), NULL, _command_upgrade_armory, 0, 0 },
 };
 #define COMMAND_BUYS ((short)NUMBEROF(command_buys))
@@ -4154,6 +4584,20 @@ static struct
 	short buy;
 	long time;
 } command_pending_buys[COMMAND_PENDING_BUYS];
+
+/* a side's squads bought that have not left yet (the Hunters' wait) */
+static short command_squads_coming(
+	short side)
+{
+	short index, count = 0;
+
+	for (index = 0; index < COMMAND_PENDING_BUYS; index++)
+	{
+		if (command_pending_buys[index].used && command_pending_buys[index].side == side)
+			count++;
+	}
+	return count;
+}
 
 /* the commander's pick with the armory: the Spartan's secondary (0: the
 sniper rifle, 1: the rocket launcher) */
@@ -4287,33 +4731,47 @@ static void command_territories_update(
 	void)
 {
 	short index;
+	struct object_iterator iterator;
+	struct unit_datum *unit;
 
+	/* (who stands in each: one pass over the bipeds, each one's side found
+	once - the lag's per-frame cost was territories times bipeds times the
+	squads' table) */
 	for (index = 0; index < command_territory_count; index++)
+		command_territories[index].counts[0] = command_territories[index].counts[1] = 0;
+	object_iterator_new(&iterator, _object_mask_biped, 0);
+	while ((unit = object_iterator_next(&iterator)) != NULL)
 	{
-		struct command_territory *territory = &command_territories[index];
-		struct object_iterator iterator;
-		struct unit_datum *unit;
-		short leader = NONE;
+		real_point3d origin;
+		short side = NONE;
+		boolean side_known = FALSE;
 
-		territory->counts[0] = territory->counts[1] = 0;
-		object_iterator_new(&iterator, _object_mask_biped, 0);
-		while ((unit = object_iterator_next(&iterator)) != NULL)
+		if (TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+			continue;
+		object_get_origin(iterator.index, &origin);
+		for (index = 0; index < command_territory_count; index++)
 		{
-			real_point3d origin;
-			short side;
+			struct command_territory *territory = &command_territories[index];
 
-			if (TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
-				continue;
-			object_get_origin(iterator.index, &origin);
 			if (command_distance2d(&origin, &territory->center) > territory->radius ||
 				fabs(origin.z - territory->center.z) > COMMAND_TERRITORY_HEIGHT)
 			{
 				continue;
 			}
-			side = command_unit_side(iterator.index);
+			if (!side_known)
+			{
+				side = command_unit_side(iterator.index);
+				side_known = TRUE;
+			}
 			if (side != NONE)
 				territory->counts[side]++;
 		}
+	}
+	for (index = 0; index < command_territory_count; index++)
+	{
+		struct command_territory *territory = &command_territories[index];
+		short leader = NONE;
+
 		if (territory->counts[0] > territory->counts[1])
 			leader = _command_side_red;
 		else if (territory->counts[1] > territory->counts[0])
@@ -4334,7 +4792,11 @@ static void command_territories_update(
 			territory->taker = NONE;
 			platform_log("command: territory %d taken by %s (%d to %d)", index + 1, command_side_names[leader],
 				territory->counts[leader], territory->counts[!leader]);
-			if (leader == _command_side_red)
+			if (territory->letter && leader == _command_side_red)
+				command_notice(T("Territory %c taken"), territory->letter);
+			else if (territory->letter)
+				command_notice(T("Territory %c lost"), territory->letter);
+			else if (leader == _command_side_red)
 				command_notice(T("Supply point %d taken"), index + 1);
 			else
 				command_notice(T("Supply point %d lost"), index + 1);
@@ -4416,10 +4878,17 @@ static char const *command_buy_blocked(
 
 	if (buy->kind == _command_buy_squad)
 	{
-		if (!command_upgrade_built(side, _command_upgrade_barracks))
+		if (buy->upgrade != NONE && !command_upgrade_built(side, buy->upgrade))
 			return N_("Needs the barracks");
-		if (command_ai_alive(side) + COMMAND_SQUAD_SIZE > COMMAND_AI_MAXIMUM_PER_TEAM)
+		if (command_ai_alive(side) + command_squads_coming(side) * COMMAND_SQUAD_SIZE + COMMAND_SQUAD_SIZE > COMMAND_AI_MAXIMUM_PER_TEAM)
 			return N_("No room for more troops");
+	}
+	else if (buy->kind == _command_buy_spartan)
+	{
+		if (!command_upgrade_built(side, _command_upgrade_barracks) || !command_upgrade_built(side, _command_upgrade_armory))
+			return N_("Needs the barracks and the armory");
+		if (command_spartan_owned[side])
+			return N_("Already in the field");
 	}
 	else if (buy->kind == _command_buy_option)
 	{
@@ -4476,8 +4945,18 @@ static boolean command_buy(
 		}
 		else if (!command_flight_send(side, buy->composition))
 		{
+			/* (its troops not in the map's tags nor the packs: said, not
+			paid) */
+			platform_log("command: buy: %s's %s could not be sent (not paid)", command_side_names[side], buy->key);
+			if (side == _command_side_red)
+				command_notice("%s", T("Those troops can't come: their files are missing"));
 			return FALSE;
 		}
+	}
+	else if (buy->kind == _command_buy_spartan)
+	{
+		if (!command_spartan_bought(side))
+			return FALSE;
 	}
 	else if (buy->kind == _command_buy_option)
 	{
@@ -4517,13 +4996,16 @@ static void command_spartan_respawn_hold(
 }
 
 /* the HQ panel's buttons: Y (Triangle; F) opens and closes it, the D-pad up
-and down choose its row, A (Cross) buys it, B (Circle) closes; the keys 1
-to 9 buy their row */
+and down or the left stick choose its row (held: again and again, as the
+menus' lists), A (Cross) buys it, B (Circle) closes; the keys 1 to 9 buy
+their row */
 static void command_hq_input(
+	struct command_pad const *pad,
 	boolean const *pressed,
 	unsigned long keys_pressed)
 {
 	short digit;
+	short direction;
 
 	if (pressed[_gamepad_analog_button_y] || (keys_pressed & COMMAND_KEY_F))
 	{
@@ -4531,11 +5013,27 @@ static void command_hq_input(
 		platform_log("command: HQ %s", command_globals.hq_open ? "open" : "closed");
 	}
 	if (!command_globals.hq_open)
+	{
+		command_hq_held_direction = 0;
 		return;
-	if (pressed[_gamepad_binary_button_dpad_up])
-		command_globals.hq_row = (short)((command_globals.hq_row + COMMAND_BUYS - 1) % COMMAND_BUYS);
-	if (pressed[_gamepad_binary_button_dpad_down])
-		command_globals.hq_row = (short)((command_globals.hq_row + 1) % COMMAND_BUYS);
+	}
+	direction = 0;
+	if (pad->down[_gamepad_binary_button_dpad_up] || pad->sticks[_gamepad_stick_left][1] > COMMAND_HQ_STICK_PUSH)
+		direction = -1;
+	else if (pad->down[_gamepad_binary_button_dpad_down] || pad->sticks[_gamepad_stick_left][1] < -COMMAND_HQ_STICK_PUSH)
+		direction = 1;
+	if (direction != command_hq_held_direction)
+	{
+		command_hq_held_direction = direction;
+		command_hq_repeat_at = system_milliseconds() + COMMAND_HQ_REPEAT_FIRST_MILLISECONDS;
+		if (direction)
+			command_globals.hq_row = (short)((command_globals.hq_row + COMMAND_BUYS + direction) % COMMAND_BUYS);
+	}
+	else if (direction && (long)(system_milliseconds() - command_hq_repeat_at) >= 0)
+	{
+		command_hq_repeat_at = system_milliseconds() + COMMAND_HQ_REPEAT_MILLISECONDS;
+		command_globals.hq_row = (short)((command_globals.hq_row + COMMAND_BUYS + direction) % COMMAND_BUYS);
+	}
 	if (pressed[_gamepad_analog_button_a])
 		command_buy(_command_side_red, command_globals.hq_row);
 	if (pressed[_gamepad_analog_button_b])
@@ -4824,7 +5322,8 @@ wins, or the higher score when the time runs out (the same: a draw); the
 game then ends as the game's own do (game_engine_end_game: its game over,
 its scores, the carnage report, command_carnage_report) */
 
-#define COMMAND_SCORE_LIMIT 300
+/* (C4, the owner: too quick to win - 300 was three territories held for 100 s) */
+#define COMMAND_SCORE_LIMIT 1000
 #define COMMAND_CAPTURE_POINTS 100
 #define COMMAND_TIME_LIMIT_MINUTES 20
 #define COMMAND_OBJECTIVE_TERRITORIES 3
@@ -5013,63 +5512,156 @@ static void command_losses_update(
 
 /* (the game begun) the objective territories: those nearest the middle
 between the bases, lettered from red's */
+/* (C2, the owner: the objectives in proper spots) the objective
+territories are the field's own: its middle between the bases and its two
+flanks, across the line between them - A on red's left, B the middle, C on
+its right -, each on flat open ground (COMMAND_OBJECTIVE_FLAT within
+COMMAND_OBJECTIVE_RADIUS about it, near the middle's height: the canyon's
+floor, not a hilltop or a cliff), a clear capture area of their own. A
+supply point (a hill) on one is let go */
+#define COMMAND_OBJECTIVE_RADIUS 7.f
+#define COMMAND_OBJECTIVE_FLAT 1.4f
+#define COMMAND_OBJECTIVE_FLOOR 4.f
+#define COMMAND_OBJECTIVE_FLANK_FARTHEST 30.f
+#define COMMAND_OBJECTIVE_FLANK_NEAREST 14.f
+#define COMMAND_OBJECTIVE_SUPPLY_APART 14.f
+
+/* whether a spot is flat open ground near a height (its ground in *ground) */
+static boolean command_objective_spot_flat(
+	real_point3d const *point,
+	real floor_height,
+	real_point3d *ground)
+{
+	short index;
+
+	if (!command_ground(point, ground, NULL) || fabs(ground->z - floor_height) > COMMAND_OBJECTIVE_FLOOR)
+		return FALSE;
+	for (index = 0; index < 8; index++)
+	{
+		real angle = (real)index * _pi / 4.f;
+		real_point3d probe = *ground;
+		real_point3d probe_ground;
+
+		probe.x += (real)cos(angle) * COMMAND_OBJECTIVE_RADIUS * 0.8f;
+		probe.y += (real)sin(angle) * COMMAND_OBJECTIVE_RADIUS * 0.8f;
+		if (!command_ground(&probe, &probe_ground, NULL) || fabs(probe_ground.z - ground->z) > COMMAND_OBJECTIVE_FLAT)
+			return FALSE;
+	}
+	return TRUE;
+}
+
 static void command_objective_territories_choose(
 	void)
 {
 	real_point3d bases[NUMBER_OF_COMMAND_SIDES];
-	short index, chosen;
+	real_point3d middle, middle_ground, spots[COMMAND_OBJECTIVE_TERRITORIES];
+	real along_x, along_y, across_x, across_y, length;
+	short index, spot;
 
-	for (index = 0; index < command_territory_count; index++)
+	/* (the objectives of a game before let go: the supply points stay) */
 	{
-		command_territories[index].objective = FALSE;
-		command_territories[index].letter = 0;
+		short kept = 0;
+
+		for (index = 0; index < command_territory_count; index++)
+		{
+			if (command_territories[index].hill != NONE)
+				command_territories[kept++] = command_territories[index];
+		}
+		command_territory_count = kept;
 	}
 	if (!(command_objectives.objectives & _command_objectives_territories) ||
 		!command_base_point(_command_side_red, &bases[0]) || !command_base_point(_command_side_blue, &bases[1]))
 	{
 		return;
 	}
-	for (chosen = 0; chosen < COMMAND_OBJECTIVE_TERRITORIES && chosen < command_territory_count; chosen++)
+	middle.x = (bases[0].x + bases[1].x) / 2.f;
+	middle.y = (bases[0].y + bases[1].y) / 2.f;
+	middle.z = (bases[0].z + bases[1].z) / 2.f;
+	along_x = bases[1].x - bases[0].x;
+	along_y = bases[1].y - bases[0].y;
+	length = (real)sqrt(along_x * along_x + along_y * along_y);
+	if (length < 1.f || !command_ground(&middle, &middle_ground, NULL))
+		return;
+	along_x /= length;
+	along_y /= length;
+	/* (red's left, looking toward blue) */
+	across_x = -along_y;
+	across_y = along_x;
+	for (spot = 0; spot < COMMAND_OBJECTIVE_TERRITORIES; spot++)
 	{
-		short best = NONE;
-		real best_off = 0.f;
+		/* (A: the left flank, B: the middle, C: the right flank) */
+		real side = spot == 0 ? 1.f : spot == 2 ? -1.f : 0.f;
+		boolean found = FALSE;
+		short step;
 
-		for (index = 0; index < command_territory_count; index++)
+		for (step = 0; step < 24 && !found; step++)
 		{
-			struct command_territory const *territory = &command_territories[index];
-			real off = (real)fabs(command_distance2d(&territory->center, &bases[0]) -
-				command_distance2d(&territory->center, &bases[1]));
+			real_point3d point = middle_ground;
+			real offset, shift;
 
-			if (!territory->objective && (best == NONE || off < best_off))
+			if (side == 0.f)
 			{
-				best = index;
-				best_off = off;
+				/* (the middle: about it, outward, along and across) */
+				offset = (real)((step + 1) / 2) * 3.f * ((step & 1) ? 1.f : -1.f);
+				shift = (real)(step / 8) * 3.f * ((step & 2) ? 1.f : -1.f);
 			}
+			else
+			{
+				/* (a flank: from the farthest in, a little along the line too) */
+				offset = side * (COMMAND_OBJECTIVE_FLANK_FARTHEST - (real)(step % 9) *
+					(COMMAND_OBJECTIVE_FLANK_FARTHEST - COMMAND_OBJECTIVE_FLANK_NEAREST) / 8.f);
+				shift = (real)(step / 9) * 6.f * ((step / 9) & 1 ? 1.f : -1.f);
+			}
+			point.x += across_x * offset + along_x * shift;
+			point.y += across_y * offset + along_y * shift;
+			found = command_objective_spot_flat(&point, middle_ground.z, &spots[spot]);
 		}
-		if (best == NONE)
-			break;
-		command_territories[best].objective = TRUE;
+		if (!found)
+		{
+			platform_log("command: objective territory %c: no flat open ground found", 'A' + spot);
+			spots[spot] = middle_ground;
+			spots[spot].x += across_x * side * COMMAND_OBJECTIVE_FLANK_NEAREST;
+			spots[spot].y += across_y * side * COMMAND_OBJECTIVE_FLANK_NEAREST;
+			if (!command_ground(&spots[spot], &spots[spot], NULL))
+				return;
+		}
 	}
-	/* (A the nearest red, on to blue's) */
-	for (chosen = 0; chosen < COMMAND_OBJECTIVE_TERRITORIES; chosen++)
+	/* (a supply point on one let go) */
 	{
-		short best = NONE;
+		short kept = 0;
 
 		for (index = 0; index < command_territory_count; index++)
 		{
-			struct command_territory const *territory = &command_territories[index];
+			boolean near = FALSE;
 
-			if (territory->objective && !territory->letter && (best == NONE ||
-				command_distance2d(&territory->center, &bases[0]) < command_distance2d(&command_territories[best].center, &bases[0])))
+			for (spot = 0; spot < COMMAND_OBJECTIVE_TERRITORIES; spot++)
 			{
-				best = index;
+				if (command_distance2d(&command_territories[index].center, &spots[spot]) < COMMAND_OBJECTIVE_SUPPLY_APART)
+					near = TRUE;
 			}
+			if (near)
+			{
+				platform_log("command: supply point %d is on an objective: let go", index + 1);
+				continue;
+			}
+			command_territories[kept++] = command_territories[index];
 		}
-		if (best == NONE)
-			break;
-		command_territories[best].letter = (char)('A' + chosen);
-		platform_log("command: objective territory %c: supply point %d at %.2f %.2f %.2f", command_territories[best].letter,
-			best + 1, command_territories[best].center.x, command_territories[best].center.y, command_territories[best].center.z);
+		command_territory_count = kept;
+	}
+	for (spot = 0; spot < COMMAND_OBJECTIVE_TERRITORIES && command_territory_count < COMMAND_TERRITORIES; spot++)
+	{
+		struct command_territory *territory = &command_territories[command_territory_count++];
+
+		csmemset(territory, 0, sizeof(*territory));
+		territory->center = spots[spot];
+		territory->radius = COMMAND_OBJECTIVE_RADIUS;
+		territory->hill = NONE;
+		territory->owner = NONE;
+		territory->taker = NONE;
+		territory->objective = TRUE;
+		territory->letter = (char)('A' + spot);
+		platform_log("command: objective territory %c (territory %d) at %.2f %.2f %.2f, %.1f wu across", territory->letter,
+			command_territory_count, territory->center.x, territory->center.y, territory->center.z, territory->radius);
 	}
 }
 
@@ -5619,13 +6211,17 @@ static boolean command_ai_try(
 	return command_buy(side, row);
 }
 
-/* a squad of what it can afford, each kind in turn */
+/* a squad of what it can afford, each kind in turn (reserved: its level's
+reserve kept back) */
 static boolean command_ai_buy_squad(
-	short side)
+	short side,
+	boolean reserved)
 {
 	static char const *const kinds[] = { "elites", "marines", "jackals", "grunts" };
 	short attempt;
 
+	if (reserved && command_globals.resources[side] < command_ai_levels[command_ai_level].reserve + 40)
+		return FALSE;
 	if (command_globals.resources[side] >= COMMAND_AI_HUNTERS_RICH && command_ai_try(side, "hunters"))
 		return TRUE;
 	for (attempt = 0; attempt < (short)NUMBEROF(kinds); attempt++)
@@ -5654,44 +6250,46 @@ static boolean command_ai_upgrade_wanted(
 static void command_ai_spend(
 	short side)
 {
-	static char const *const later[] = { "vehiclebay", "defence", "armory" };
 	short squads = command_ai_squad_count(side);
 	short index;
 
-	/* (the Spartan's respawn first, when he is down) */
-	if (command_ai[side].spartan_index == NONE && command_globals.resources[side] < COMMAND_SPARTAN_COST + 40)
-		return;
-	if (command_ai_upgrade_wanted(side, "barracks"))
+	/* (its Spartan's respawn first, when he is down) */
+	if (command_spartan_owned[side] && command_ai[side].spartan_index == NONE &&
+		command_globals.resources[side] < COMMAND_SPARTAN_COST + 40)
 	{
-		command_ai_try(side, "barracks");
 		return;
 	}
-	if (!command_upgrade_built(side, _command_upgrade_barracks))
-		return;
+	/* (its first squads first: no free ones, as the commander's) */
 	if (squads < COMMAND_AI_SQUADS_FIRST)
 	{
-		command_ai_buy_squad(side);
+		command_ai_buy_squad(side, FALSE);
 		return;
 	}
-	if (command_ai_upgrade_wanted(side, "supply"))
+	/* (then its upgrades in its level's order, a squad more between the
+	first two) */
+	for (index = 0; index < (short)NUMBEROF(command_ai_levels[0].upgrades) && command_ai_levels[command_ai_level].upgrades[index]; index++)
 	{
-		command_ai_try(side, "supply");
-		return;
-	}
-	if (squads < COMMAND_AI_SQUADS_SECOND)
-	{
-		command_ai_buy_squad(side);
-		return;
-	}
-	for (index = 0; index < (short)NUMBEROF(later); index++)
-	{
-		if (command_ai_upgrade_wanted(side, later[index]))
+		char const *key = command_ai_levels[command_ai_level].upgrades[index];
+
+		if (index == 2 && squads < COMMAND_AI_SQUADS_SECOND)
 		{
-			command_ai_try(side, later[index]);
+			command_ai_buy_squad(side, FALSE);
+			return;
+		}
+		if (command_ai_upgrade_wanted(side, key))
+		{
+			command_ai_try(side, key);
 			return;
 		}
 	}
-	command_ai_buy_squad(side);
+	/* (the late game's Spartan) */
+	if (command_ai_levels[command_ai_level].buys_spartan && !command_spartan_owned[side] &&
+		command_ai_try(side, "spartan"))
+	{
+		return;
+	}
+	if (squads < command_ai_levels[command_ai_level].field_squads)
+		command_ai_buy_squad(side, TRUE);
 }
 
 /* the squads sent to a territory (on their way or holding it) */
@@ -5732,7 +6330,7 @@ static short command_ai_goal_choose(
 
 			if (pass == 0 ? !objective : objective)
 				continue;
-			if (territory->owner == side || command_ai_goal_count(side, index) >= COMMAND_AI_SQUADS_PER_GOAL)
+			if (territory->owner == side || command_ai_goal_count(side, index) >= command_ai_levels[command_ai_level].per_goal)
 				continue;
 			distance = command_distance2d(from, &territory->center);
 			if (best == NONE || distance < best_distance)
@@ -5747,12 +6345,133 @@ static short command_ai_goal_choose(
 	return NONE;
 }
 
+/* (defending) a squad's goal its own base's (not a territory) */
+#define COMMAND_AI_GOAL_BASE 100
+
+/* the enemy's living units within radius of a point: how many, the nearest */
+static short command_ai_threat(
+	short side,
+	real_point3d const *point,
+	real radius,
+	real_point3d *nearest)
+{
+	struct object_iterator iterator;
+	struct unit_datum *unit;
+	short count = 0;
+	real best = radius;
+
+	object_iterator_new(&iterator, _object_mask_biped, 0);
+	while ((unit = object_iterator_next(&iterator)) != NULL)
+	{
+		real_point3d origin;
+		real distance;
+
+		if (TEST_FLAG(unit->object.damage_flags, _object_dead_bit) || command_unit_side(iterator.index) != !side)
+			continue;
+		object_get_origin(iterator.index, &origin);
+		distance = command_distance2d(&origin, point);
+		if (distance > radius)
+			continue;
+		count++;
+		if (distance <= best)
+		{
+			best = distance;
+			*nearest = origin;
+		}
+	}
+	return count;
+}
+
+/* (its level's defends) a territory it holds being taken, or its base under
+attack: the nearest squad free for it sent there (one a threat) */
+static void command_ai_defend(
+	short side)
+{
+	short index;
+	real_point3d rally, threat;
+
+	for (index = -1; index < command_territory_count; index++)
+	{
+		real_point3d goal;
+		short goal_index;
+		short squad_index;
+		struct command_squad *best = NULL;
+		real best_distance = 0.f;
+
+		if (index < 0)
+		{
+			if (!command_rally_point(side, &rally) || !command_ai_threat(side, &rally, COMMAND_AI_BASE_THREAT, &threat))
+				continue;
+			goal = threat;
+			goal_index = COMMAND_AI_GOAL_BASE;
+		}
+		else
+		{
+			struct command_territory const *territory = &command_territories[index];
+
+			if (territory->owner != side || territory->counts[!side] == 0)
+				continue;
+			goal = territory->center;
+			goal_index = index;
+		}
+		if (command_ai_goal_count(side, goal_index) > 0)
+			continue;
+		for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+		{
+			struct command_squad *squad = &command_globals.squads[squad_index];
+			real_point3d center;
+			real distance;
+
+			if (!squad->used || squad->side != side || squad->hero || squad->crew || squad->airborne ||
+				!command_squad_center(squad, &center))
+			{
+				continue;
+			}
+			/* (one holding a territory alone keeps it; one already
+			defending stays) */
+			if (squad->ai_goal == COMMAND_AI_GOAL_BASE ||
+				(squad->ai_goal != NONE && squad->ai_goal < command_territory_count &&
+				command_territories[squad->ai_goal].owner == side && command_ai_goal_count(side, squad->ai_goal) <= 1))
+			{
+				continue;
+			}
+			distance = command_distance2d(&center, &goal);
+			if (!best || distance < best_distance)
+			{
+				best = squad;
+				best_distance = distance;
+			}
+		}
+		if (best)
+		{
+			best->ai_goal = goal_index;
+			platform_log("command: AI commander (%s): squad %d defends %s", command_side_names[side], best->number,
+				goal_index == COMMAND_AI_GOAL_BASE ? "its base" : "a territory");
+			command_squad_order(best, _command_order_advance, &goal, NONE, NONE);
+		}
+	}
+}
+
 static void command_ai_orders(
 	short side)
 {
 	short squad_index;
-	real_point3d enemy_rally;
+	real_point3d enemy_rally, own_rally;
 	boolean enemy_rally_valid = command_rally_point((short)!side, &enemy_rally);
+	boolean own_rally_valid = command_rally_point(side, &own_rally);
+	short free_squads = 0;
+
+	if (command_ai_levels[command_ai_level].defends)
+		command_ai_defend(side);
+	/* (the squads with nothing to take: they attack the enemy's base once
+	there are enough of them, else wait at their own) */
+	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+	{
+		struct command_squad const *squad = &command_globals.squads[squad_index];
+
+		if (squad->used && squad->side == side && !squad->hero && !squad->crew && !squad->airborne && squad->ai_goal == NONE)
+			free_squads++;
+	}
 
 	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
 	{
@@ -5764,6 +6483,19 @@ static void command_ai_orders(
 			!command_squad_center(squad, &center))
 		{
 			continue;
+		}
+		/* (one defending its base: there while the enemy is) */
+		if (squad->ai_goal == COMMAND_AI_GOAL_BASE)
+		{
+			real_point3d threat;
+
+			if (own_rally_valid && command_ai_threat(side, &own_rally, COMMAND_AI_BASE_THREAT, &threat))
+			{
+				if (squad->order == _command_order_hold || squad->order == _command_order_none)
+					command_squad_order(squad, _command_order_advance, &threat, NONE, NONE);
+				continue;
+			}
+			squad->ai_goal = NONE;
 		}
 		/* (one sent to a territory: on while it is not held; there, it holds
 		it - the first there; another goes on) */
@@ -5792,10 +6524,16 @@ static void command_ai_orders(
 				command_territories[goal].objective ? "objective territory" : "supply point", goal + 1);
 			command_squad_order(squad, _command_order_advance, &command_territories[goal].center, NONE, NONE);
 		}
-		else if (enemy_rally_valid)
+		else if (enemy_rally_valid && free_squads >= command_ai_levels[command_ai_level].attack_squads)
 		{
 			platform_log("command: AI commander (%s): squad %d on at the enemy base", command_side_names[side], squad->number);
 			command_squad_order(squad, _command_order_advance, &enemy_rally, NONE, NONE);
+		}
+		else if (own_rally_valid && squad->order != _command_order_hold &&
+			command_distance2d(&center, &own_rally) > COMMAND_HOLD_LEASH * 2.f)
+		{
+			platform_log("command: AI commander (%s): squad %d waits at its base", command_side_names[side], squad->number);
+			command_squad_order(squad, _command_order_hold, &own_rally, NONE, NONE);
 		}
 	}
 	/* (its own flag taken: the squad nearest the carrier after him - his
@@ -5803,8 +6541,8 @@ static void command_ai_orders(
 	{
 		struct command_flag const *own = &command_objectives.flags[side];
 
-		if ((command_objectives.objectives & _command_objectives_flag) && own->valid &&
-			command_living_unit(own->carrier_index))
+		if (command_ai_levels[command_ai_level].hunts_carrier && (command_objectives.objectives & _command_objectives_flag) &&
+			own->valid && command_living_unit(own->carrier_index))
 		{
 			struct command_squad *nearest = NULL;
 			real nearest_distance = 0.f;
@@ -5893,26 +6631,20 @@ static void command_ai_spartan_update(
 	}
 	if (unit_index != NONE || game_time_get() < command_ai[side].spartan_respawn_time)
 		return;
+	/* (none until its HQ bought one: C9) */
+	if (!command_spartan_owned[side])
+		return;
 	if (command_ai[side].spartan_first && command_globals.resources[side] < COMMAND_SPARTAN_COST)
 		return;
 	{
-		struct unit_datum *model = command_living_unit(command_globals.commander_unit_index);
-		struct object_placement_data placement;
 		real_point3d rally;
 		long variant = command_actor_variant_find(COMMAND_SPARTAN_ACTOR);
 
-		if (!model || variant == NONE || !command_rally_point(side, &rally))
+		if (variant == NONE || !command_rally_point(side, &rally))
 			return;
-		object_placement_data_new(&placement, model->definition_index, NONE);
-		placement.position = rally;
-		placement.position.z += 0.6f;
-		placement_data_set_change_color(&placement, side == _command_side_red ? global_real_rgb_red : global_real_rgb_blue);
-		unit_index = object_new(&placement);
+		unit_index = command_spartan_new(side);
 		if (unit_index == NONE)
 			return;
-		object_get(unit_index)->object.owner_team_index = command_side_team(side);
-		command_unit_team_color(unit_index, side);
-		command_spartan_loadout(unit_index);
 		ai_scripting_attach_free(unit_index, variant);
 		{
 			struct unit_datum *unit = unit_get(unit_index);
@@ -5956,8 +6688,10 @@ static void command_ai_begin(
 	{
 		csmemset(&command_ai[side], 0, sizeof(command_ai[side]));
 		command_ai[side].spartan_index = NONE;
-		command_ai[side].next_think_time = game_time_get() + TICKS_PER_SECOND;
+		command_ai[side].next_think_time = game_time_get() + TICKS_PER_SECOND +
+			command_ai_levels[command_ai_level].first_buy_seconds * TICKS_PER_SECOND;
 	}
+	platform_log("command: AI commander: %s", command_ai_levels[command_ai_level].log_name);
 	/* (red's the human's in a local game) */
 	command_ai[_command_side_blue].plays = TRUE;
 }
@@ -5974,7 +6708,7 @@ static void command_ai_update(
 		command_ai_spartan_update(side);
 		if (game_time_get() < command_ai[side].next_think_time)
 			continue;
-		command_ai[side].next_think_time = game_time_get() + COMMAND_AI_THINK_SECONDS * TICKS_PER_SECOND;
+		command_ai[side].next_think_time = game_time_get() + command_ai_levels[command_ai_level].think_seconds * TICKS_PER_SECOND;
 		command_ai_spend(side);
 		command_ai_orders(side);
 	}
@@ -5994,6 +6728,9 @@ static void command_game_update(
 	command_flights_update();
 	command_squads_free_dead();
 	command_ai_update();
+	/* (each base's upkeep: its Shades manned, its upgrades' objects made
+	again where gone. No free squads: the owner's, Nov 7 - every squad is
+	bought, both sides', and comes by air) */
 	{
 		short side;
 		boolean shades = FALSE;
@@ -6002,18 +6739,11 @@ static void command_game_update(
 		{
 			if (game_time_get() < command_globals.next_side_wave_time[side])
 				continue;
-			command_globals.next_side_wave_time[side] = game_time_get() + (command_upgrade_built(side, _command_upgrade_barracks) ?
-				COMMAND_WAVE_SECONDS_BARRACKS : COMMAND_WAVE_SECONDS) * TICKS_PER_SECOND;
-			platform_log("command: %s's wave %d at tick %ld (%d of its AI alive)", command_side_names[side],
-				command_globals.side_waves[side] + 1, (long)game_time_get(), command_ai_alive(side));
+			command_globals.next_side_wave_time[side] = game_time_get() + COMMAND_UPKEEP_SECONDS * TICKS_PER_SECOND;
 			if (!shades)
 				command_shades_update();
 			shades = TRUE;
 			command_upgrade_objects_update(side);
-			command_globals.waves = command_globals.side_waves[side];
-			command_wave_send(side, command_globals.side_waves[side]);
-			command_globals.side_waves[side]++;
-			command_globals.waves = MAX(command_globals.side_waves[0], command_globals.side_waves[1]);
 		}
 	}
 }
@@ -6050,6 +6780,7 @@ static void command_game_begin(
 		command_globals.hq_open = FALSE;
 		command_globals.hq_row = 0;
 		command_globals.spartan_first_spawn = TRUE;
+		csmemset(command_spartan_owned, 0, sizeof(command_spartan_owned));
 		command_territories_build();
 		{
 			short index;
@@ -6070,8 +6801,8 @@ static void command_game_begin(
 	/* (each base's landing spot and its way in) */
 	command_path_build(_command_side_red);
 	command_path_build(_command_side_blue);
-	/* (his Spartan in at his base: the map's spawns are anyone's) */
-	command_spartan_spawned(command_globals.commander_unit_index);
+	/* (no Spartan at the start: bought late in the game, C9) */
+	command_spartan_withdraw();
 	if (command_base_point(_command_side_red, &base))
 		command_camera_jump(&base, "the base");
 	platform_log("command: the Command game begun on %s", main_get_map_name() ? main_get_map_name() : "?");
@@ -6158,6 +6889,53 @@ void command_objective_next(
 	command_objectives.objectives = command_objectives.objectives == _command_objectives_both ? _command_objectives_territories :
 		command_objectives.objectives == _command_objectives_territories ? _command_objectives_flag : _command_objectives_both;
 	platform_log("command: objectives: %s", command_objectives_log_names[command_objectives.objectives & 3]);
+}
+
+/* (the console's "where") the scores, the resources, each side's AI */
+static void command_where_scores(
+	void)
+{
+	platform_log("command: where: scores red %ld blue %ld (to %ld), resources red %ld blue %ld, AI alive red %d blue %d, squads red %d blue %d",
+		command_objectives.scores[0], command_objectives.scores[1], command_objectives.score_limit, command_globals.resources[0],
+		command_globals.resources[1], command_ai_alive(_command_side_red), command_ai_alive(_command_side_blue),
+		command_ai_squad_count(_command_side_red), command_ai_squad_count(_command_side_blue));
+}
+
+/* (the Command lobby's AI COMMANDER row, C13) the AI commander's
+difficulty: the row's words, and the next (Easy, Normal, Heroic, Legendary) */
+char const *command_ai_level_text(
+	void)
+{
+	static char text[64];
+
+	snprintf(text, sizeof(text), "%s: %s", T("AI COMMANDER"), T(command_ai_levels[command_ai_level].name));
+	return text;
+}
+
+boolean command_legendary_rules(
+	void)
+{
+	return command_globals.game_running;
+}
+
+boolean command_ai_damage_owner(
+	long owner_object_index)
+{
+	struct object_datum *object;
+
+	if (!command_globals.game_running || owner_object_index == NONE)
+		return FALSE;
+	object = object_try_and_get(owner_object_index);
+	if (!object || !TEST_FLAG(_object_mask_unit, FLAG(object->object.type)))
+		return FALSE;
+	return unit_get(owner_object_index)->unit.actor_index != NONE && command_unit_side(owner_object_index) != NONE;
+}
+
+void command_ai_level_next(
+	void)
+{
+	command_ai_level = (short)((command_ai_level + 1) % NUMBER_OF_COMMAND_AI_LEVELS);
+	platform_log("command: AI commander: %s", command_ai_levels[command_ai_level].log_name);
 }
 
 /* ---- PREPARING COMMAND (FIREFIGHT): the modes' own packs. What a Command
@@ -6576,6 +7354,31 @@ void command_object_damaged(
 		return;
 	if (command_globals.game_running)
 		command_hurt_note(object_index, owner_object_index);
+	if (command_globals.game_running && owner_object_index != NONE)
+	{
+		struct command_squad const *owner = command_squad_of_unit(owner_object_index, NULL);
+		short side, shade;
+
+		if (owner && owner->crew)
+		{
+			command_crew_hits[owner->side]++;
+			command_crew_damage[owner->side] += damage;
+		}
+		else
+		{
+			for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+			{
+				for (shade = 0; shade < COMMAND_SHADES_PER_BASE; shade++)
+				{
+					if (command_globals.shades[side][shade] == owner_object_index)
+					{
+						command_crew_hits[side]++;
+						command_crew_damage[side] += damage;
+					}
+				}
+			}
+		}
+	}
 	for (index = 0; index < COMMAND_FLIGHTS; index++)
 	{
 		struct command_flight *flight = &command_flights[index];
@@ -6656,6 +7459,36 @@ boolean command_command(
 	{
 		command_end();
 		return TRUE;
+	}
+	/* (C13) Halo CE's difficulty table, each level's (the soldiers on
+Legendary's), and the AI commander's level */
+	if (!strcmp(word, "rules"))
+	{
+		extern real game_difficulty_value_at(short value_type, short difficulty);
+		short value;
+
+		for (value = 0; value <= _game_difficulty_value_grenade_timer_scale; value++)
+		{
+			platform_log("command: rules: value %d: easy %.3f normal %.3f heroic %.3f legendary %.3f, now %.3f", value,
+				game_difficulty_value_at(value, 0), game_difficulty_value_at(value, 1), game_difficulty_value_at(value, 2),
+				game_difficulty_value_at(value, 3), game_difficulty_get_value(value));
+		}
+		return TRUE;
+	}
+	if (!strcmp(word, "ai"))
+	{
+		short level;
+
+		for (level = 0; level < NUMBER_OF_COMMAND_AI_LEVELS; level++)
+		{
+			if (!strcmp(text, command_ai_levels[level].log_name))
+			{
+				command_ai_level = level;
+				platform_log("command: AI commander: %s", command_ai_levels[level].log_name);
+				return TRUE;
+			}
+		}
+		return FALSE;
 	}
 	if (!strcmp(word, "where"))
 	{
@@ -7138,6 +7971,9 @@ boolean command_camera_input(
 		speed *= COMMAND_PAN_FAST;
 	pan_i = pad.sticks[_gamepad_stick_left][1];
 	pan_j = -pad.sticks[_gamepad_stick_left][0];
+	/* (the HQ panel open: the left stick its rows') */
+	if (command_globals.hq_open)
+		pan_i = pan_j = 0.f;
 	command_edge_scroll(&pan_i, &pan_j);
 	pan_i = PIN(pan_i, -1.f, 1.f) * speed;
 	pan_j = PIN(pan_j, -1.f, 1.f) * speed;
@@ -7163,14 +7999,20 @@ boolean command_camera_input(
 	if (pad.keys & COMMAND_KEY_WHEEL)
 		command_globals.distance *= 1.f - pad.wheel * COMMAND_WHEEL_ZOOM;
 	command_globals.distance = PIN(command_globals.distance, COMMAND_DISTANCE_MINIMUM, COMMAND_DISTANCE_MAXIMUM);
-	/* (the focus on the ground under it - the top of what is there, a base's
-	roof over its floor -, eased: a hill does not jolt the camera) */
-	if (command_ground_top(&command_globals.focus, &ground))
+	/* (the focus at the ground's smoothed height about it - the tops there,
+	a base's roof over its floor -, eased slowly: the camera keeps a steady
+	height over the ground, C3) */
 	{
-		real ease = command_globals.camera_jump ? 1.f : PIN(seconds * 6.f, 0.f, 1.f);
+		real height;
 
-		command_globals.focus.z += (ground.z - command_globals.focus.z) * ease;
+		if (command_ground_smooth(&command_globals.focus, &height))
+		{
+			real ease = command_globals.camera_jump ? 1.f : PIN(seconds * COMMAND_GROUND_SMOOTH_RATE, 0.f, 1.f);
+
+			command_globals.focus.z += (height - command_globals.focus.z) * ease;
+		}
 	}
+	(void)ground;
 	command_camera_pose(seconds, &position, &forward);
 	if (command_globals.camera_jump)
 	{
@@ -7183,7 +8025,7 @@ boolean command_camera_input(
 	yaw_cos = (real)cos(command_globals.yaw);
 	yaw_sin = (real)sin(command_globals.yaw);
 	input->facing_delta.yaw = command_globals.yaw - command_globals.camera_yaw;
-	input->facing_delta.pitch = command_globals.pitch - command_globals.camera_pitch;
+	input->facing_delta.pitch = command_camera_view_pitch - command_globals.camera_pitch;
 	dx = position.x - command_globals.camera_position.x;
 	dy = position.y - command_globals.camera_position.y;
 	input->translation.i = yaw_cos * dx + yaw_sin * dy;
@@ -7191,7 +8033,7 @@ boolean command_camera_input(
 	input->translation.k = position.z - command_globals.camera_position.z;
 	command_globals.camera_position = position;
 	command_globals.camera_yaw = command_globals.yaw;
-	command_globals.camera_pitch = command_globals.pitch;
+	command_globals.camera_pitch = command_camera_view_pitch;
 
 	return TRUE;
 }
@@ -7206,6 +8048,7 @@ void command_update(
 	short button;
 	long player_index;
 
+	command_menu_pad = 0;
 	if (__atomic_exchange_n(&command_globals.toggle_requested, 0, __ATOMIC_ACQ_REL))
 	{
 		if (command_globals.active)
@@ -7299,12 +8142,15 @@ void command_update(
 	command_cursor_update();
 	/* (the HQ panel: open, its buttons are its own) */
 	if (command_globals.game_running)
-		command_hq_input(pressed, keys_pressed);
+		command_hq_input(&pad, pressed, keys_pressed);
 	if (command_globals.hq_open)
 	{
 		pressed[_gamepad_analog_button_a] = FALSE;
 		pad.down[_gamepad_analog_button_a] = FALSE;
+		/* (the panel's: B closes it, X is no hold order meanwhile) */
+		pressed[_gamepad_analog_button_x] = FALSE;
 	}
+	command_menu_pad = command_globals.hq_open && command_globals.game_running;
 	/* (A: a tap chooses the squad at the cursor; held, a circle grows about
 	the cursor and every squad in it is chosen as it is let go) */
 	if (pressed[_gamepad_analog_button_a])
@@ -7370,6 +8216,14 @@ static real command_attack_range(
 	return PIN(range, 5.f, 25.f) * 0.8f;
 }
 
+/* (a member with no way to its place nor the order's point) the wait
+before it searches again */
+#define COMMAND_NO_PATH_RETRY_SECONDS 3
+/* (no way found to a far point) the step toward it walked meanwhile, and
+how long before the whole way is searched again */
+#define COMMAND_NO_PATH_STEP 16.f
+#define COMMAND_NO_PATH_STEP_SECONDS 2
+
 void command_actor_orders(
 	long actor_index)
 {
@@ -7396,6 +8250,9 @@ void command_actor_orders(
 		return;
 	object_get_origin(actor->meta.unit_index, &origin);
 	place = squad->places[member];
+	/* (one whose place has no way to it goes to the order's point) */
+	if (squad->path_order_time == squad->order_time && (squad->place_unreachable & (1UL << member)))
+		place = squad->point;
 	distance = command_distance2d(&origin, &place);
 	switch (squad->order)
 	{
@@ -7424,11 +8281,55 @@ void command_actor_orders(
 	}
 	if (!moving)
 		return;
-	found = actor_move_to_point(actor_index, &place, squad->place_surfaces[member], NONE);
-	/* (its place on the ring has no way to it - on a rock, past a wall -: the
-	order's own point) */
-	if (!found && member > 0)
+	/* (a new order: every member's place tried again) */
+	if (squad->path_order_time != squad->order_time)
+	{
+		squad->path_order_time = squad->order_time;
+		squad->place_unreachable = 0;
+		csmemset(squad->path_retry_time, 0, sizeof(squad->path_retry_time));
+	}
+	/* (no way at all last time: not searched again until its wait is over -
+	a failed search walks the whole map's graph) */
+	if (game_time_get() < squad->path_retry_time[member])
+		return;
+	if (!(squad->place_unreachable & (1UL << member)))
+	{
+		found = actor_move_to_point(actor_index, &place, squad->place_surfaces[member], NONE);
+		/* (its place on the ring has no way to it - on a rock, past a wall -:
+		the order's own point from now on, this order) */
+		if (!found && member > 0)
+			squad->place_unreachable |= 1UL << member;
+	}
+	else
+		found = FALSE;
+	if (squad->place_unreachable & (1UL << member))
 		found = actor_move_to_point(actor_index, &squad->point, squad->surface_index, NONE);
+	if (!found)
+	{
+		/* (no way found - the long searches give up across a big map -: a
+		step toward it, searched again from there after a while) */
+		real_point3d goal = (squad->place_unreachable & (1UL << member)) ? squad->point : place;
+		real_point3d step, ground;
+		long step_surface = NONE;
+		real dx = goal.x - origin.x, dy = goal.y - origin.y;
+		real length = (real)sqrt(dx * dx + dy * dy);
+
+		squad->path_retry_time[member] = game_time_get() + COMMAND_NO_PATH_RETRY_SECONDS * TICKS_PER_SECOND;
+		if (length > COMMAND_NO_PATH_STEP)
+		{
+			step = origin;
+			step.x += dx / length * COMMAND_NO_PATH_STEP;
+			step.y += dy / length * COMMAND_NO_PATH_STEP;
+			if (command_ground(&step, &ground, &step_surface) &&
+				actor_move_to_point(actor_index, &ground, step_surface, NONE))
+			{
+				squad->path_retry_time[member] = game_time_get() + COMMAND_NO_PATH_STEP_SECONDS * TICKS_PER_SECOND;
+				if (actor->orders.move.override_movement_type == NONE && actor->state.mode != COMMAND_ACTOR_MODE_COMBAT)
+					actor->orders.move.override_movement_type = _actor_movement_type_combat;
+				return;
+			}
+		}
+	}
 	/* (an actor asleep stands still - actor_move_update stops a move in the
 	asleep stance - and one alert walks its relaxed walk (a marine 0.35 wu a
 	second): on an order it goes in its combat stance, as it runs to a

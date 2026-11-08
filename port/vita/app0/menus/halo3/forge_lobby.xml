@@ -162,6 +162,11 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 	<widget name="h3/forge/objective_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
 		<on event="a" run="port forge command objective"/>
 	</widget>
+	<!-- (AI COMMANDER: the Command game's AI commander's difficulty - Easy, Normal, Heroic, Legendary -,
+	A the next; its words port forge lobby's. The soldiers always fight on Legendary's rules) -->
+	<widget name="h3/forge/commander_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
+		<on event="a" run="port command ai level"/>
+	</widget>
 	<!-- (START FIREFIGHT: a FIREFIGHT game - port/linux/game/forge_modes.inc - on the map and map
 	variant chosen, its AI spawn zones (Blood Gulch's own with none); a local game for now, its row
 	hidden on a network) -->
@@ -282,7 +287,8 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 		<on event="y" open="h3/friends/screen"/>
 		<child widget="h3/forge/map_row" x="0" y="0"/>
 		<child widget="h3/forge/objective_row" x="0" y="20"/>
-		<child widget="h3/forge/command_row" x="0" y="44"/>
+		<child widget="h3/forge/commander_row" x="0" y="40"/>
+		<child widget="h3/forge/command_row" x="0" y="64"/>
 	</widget>
 	<widget name="h3/command/lobby" flags="pass_unhandled_to_focused_child" scene="new_campaign -10 -20 5 40 20 0 40"
 		scene_object="menu_campaign:warthog 3.4 0.77 -0.42 235 suspension=0.5;
