@@ -5712,6 +5712,34 @@ rider mass, turnover, flags, collision limits, gears, aim limits. Not what
 it places by the model's markers and nodes (friction and anti-gravity
 points, the hull, the death push, the centre of mass and damping): those
 stay the level's. Only a force model of this version, whole */
+/* whether the vehicle made under name (h2\\vehicles\\<collection>) is a Halo 3
+one (h3_vehicles.c marks its force model's pad word) */
+H2_ALIGN static boolean h2v_made_is_h3(char const *vehicle_name)
+{
+	char name[192];
+	struct tag_iterator iterator;
+	long index;
+
+	snprintf(name, sizeof(name), "%s physics", vehicle_name);
+	tag_iterator_new(&iterator, 'str#');
+	while ((index = tag_iterator_next(&iterator)) != NONE)
+	{
+		struct tag_block const *strings;
+		struct tag_data const *string;
+		struct h2vp_definition const *to;
+
+		if (!tag_get_name(index) || strcmp(tag_get_name(index), name))
+			continue;
+		strings = (struct tag_block const *)tag_get('str#', index);
+		if (strings->count < 1 || !strings->address)
+			return FALSE;
+		string = (struct tag_data const *)strings->address;
+		to = (struct h2vp_definition const *)string->address;
+		return string->size == (long)sizeof(*to) && to && to->magic == H2VP_MAGIC && to->pad == 1;
+	}
+	return FALSE;
+}
+
 H2_ALIGN static void h2v_force_model_scalars_write(struct h2_cache *cache, struct h2v_vehicle *v, unsigned long address,
 	char const *vehicle_name)
 {
@@ -5819,6 +5847,10 @@ H2_ALIGN static long h2v_values_map_loaded(struct h2_cache *cache, struct region
 				made = index;
 		}
 		if (made == NONE || (source = h2v_source_tag(cache, kind)) == NONE || !h2_cache_tag_get(cache, source, &t))
+			continue;
+		/* (a Halo 3 vehicle made under the name - its force model's pad word
+		marks it, h3_vehicles.c -: its values are its own map's) */
+		if (h2v_made_is_h3(name))
 			continue;
 		memset(v, 0, sizeof(*v));
 		v->kind = kind;

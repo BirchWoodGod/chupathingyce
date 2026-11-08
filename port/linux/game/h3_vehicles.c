@@ -525,6 +525,7 @@ H2_ALIGN static void h3v_physics_read(struct h3_cache *cache, struct h2v_vehicle
 	memset(p, 0, sizeof(*p));
 	p->magic = H2VP_MAGIC;
 	p->version = H2VP_VERSION;
+	p->pad = 1;     /* (a Halo 3 vehicle's: h2v_values_map_loaded leaves it alone) */
 	p->vehicle_flags = h3_cache_read32(cache, vehicle + H3V_VEHI_FLAGS);
 	h3->flags = p->vehicle_flags;
 	p->type = -1;
@@ -550,11 +551,15 @@ H2_ALIGN static void h3v_physics_read(struct h3_cache *cache, struct h2v_vehicle
 			p->engine_maximum_angular_velocity = h3_cache_readf(cache, at + 0x18);
 			h3v_gears_read(cache, at + 0x1C, p);
 			p->wheel_circumference = h3_cache_readf(cache, at + 0x38);
-			/* (the force model's slide rates turn a jeep's steering: Halo 2's
-			jeeps have them from the vehicle's 0x22C; Halo 3 keeps none for a
-			jeep - the turn rate alone) */
+			/* (Halo 3's jeep has no speed or slide fields - its engine takes
+			the stick, its steering the turn rate -: the force model's speed
+			state, which Halo 2's jeep slews toward speed x throttle and
+			scales the brake test and the written vehicle speed by, is made
+			the stick itself - bounds 1, slewed at once) */
+			p->speed[0] = p->speed[1] = 1.0f;
+			p->speed[2] = p->speed[3] = 1000.0f;
 			p->slide[0] = p->slide[1] = 1.0f;
-			p->slide[2] = p->slide[3] = 10.0f;
+			p->slide[2] = p->slide[3] = 1000.0f;
 			v->driving[4] = h3_cache_readf(cache, at + 8);
 			v->driving[5] = h3_cache_readf(cache, at + 0xC);
 			v->driving[6] = p->wheel_circumference;
@@ -612,9 +617,9 @@ H2_ALIGN static void h3v_physics_read(struct h3_cache *cache, struct h2v_vehicle
 			accelerations, 0xC..0x18) */
 			for (q = 0; q < 4; q++)
 				p->slide[q] = h3_cache_readf(cache, at + 0xC + 4 * q);
-			p->speed[0] = p->speed[1] = h3_cache_readf(cache, at + 0x1C);
-			p->speed[2] = h3_cache_readf(cache, at + 0x24);
-			p->speed[3] = h3_cache_readf(cache, at + 0x28);
+			/* (as the jeep's: the engine takes the stick) */
+			p->speed[0] = p->speed[1] = 1.0f;
+			p->speed[2] = p->speed[3] = 1000.0f;
 			v->driving[6] = p->wheel_circumference;
 			v->driving[7] = p->slide[0] * 57.29578f;
 		}
@@ -1232,7 +1237,7 @@ H2_ALIGN static struct h2v_vehicle *h3v_vehicle_make(struct build *build, struct
 	{
 		long weapon = h3_cache_reference(cache, block);
 
-		if (weapon != NONE && !strstr(h3_cache_tag_name(cache, weapon), "horn"))
+		if (weapon != NONE && !strstr(h3_cache_tag_name(cache, weapon), "_horn"))
 			h3v_gun_read(cache, v, h3, weapon);
 	}
 	for (i = 0; i < v->seat_count; i++)
