@@ -448,11 +448,21 @@ H2_ALIGN static char const *short_name(char const *path)
 
 H2_ALIGN static unsigned long morton(unsigned long x, unsigned long y)
 {
-	unsigned long result = 0, bit;
+	/* (each coordinate's low 16 bits spread to the even bits - x - and the
+	odd bits - y -: the bit loop's result in five steps; it was the
+	builder's costliest function, once a texel of every lightmap atlas and
+	swizzled bitmap) */
+	unsigned long sx = x & 0xFFFFUL, sy = y & 0xFFFFUL;
 
-	for (bit = 0; bit < 16; bit++)
-		result |= ((x >> bit) & 1) << (2 * bit) | ((y >> bit) & 1) << (2 * bit + 1);
-	return result;
+	sx = (sx | (sx << 8)) & 0x00FF00FFUL;
+	sx = (sx | (sx << 4)) & 0x0F0F0F0FUL;
+	sx = (sx | (sx << 2)) & 0x33333333UL;
+	sx = (sx | (sx << 1)) & 0x55555555UL;
+	sy = (sy | (sy << 8)) & 0x00FF00FFUL;
+	sy = (sy | (sy << 4)) & 0x0F0F0F0FUL;
+	sy = (sy | (sy << 2)) & 0x33333333UL;
+	sy = (sy | (sy << 1)) & 0x55555555UL;
+	return (sx | sy << 1) & 0xFFFFFFFFUL;
 }
 
 /* a DXT1/3/5 image (Halo 2's formats 14, 15, 16) decoded: w x h, R G B A

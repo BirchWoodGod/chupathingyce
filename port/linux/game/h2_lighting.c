@@ -417,8 +417,15 @@ void h2_lighting_atlas_dither_565(unsigned char *rgb, long size)
 				int bits = k == 1 ? 6 : 5;
 				float levels = (float)((1 << bits) - 1);
 				float want = (float)c[k] / 255.0f * levels + row[3 * (x + 1) + k];
-				long level = (long)floorf(want + 0.5f);
+				/* (floorf(want + 0.5f) without the library call - a call a
+				channel on the Vita, 3 million an atlas: the truncation, one
+				less below a negative fraction - the same whole number) */
+				float half_up = want + 0.5f;
+				long level = (long)half_up;
 				float e;
+
+				if ((float)level > half_up)
+					level--;
 
 				if (level < 0)
 					level = 0;

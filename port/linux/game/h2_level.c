@@ -9256,12 +9256,21 @@ H2_ALIGN static short world_decorator_atlas_place(struct build *build, long w, l
 
 H2_ALIGN static unsigned long morton(unsigned long x, unsigned long y)
 {
-	unsigned long r = 0;
-	int i;
+	/* (each coordinate's low 16 bits spread to the even bits - x - and the
+	odd bits - y -: the bit loop's result in five steps; it was the
+	builder's costliest function, once a texel of every lightmap atlas and
+	swizzled bitmap) */
+	unsigned long sx = x & 0xFFFFUL, sy = y & 0xFFFFUL;
 
-	for (i = 0; i < 16; i++)
-		r |= ((x >> i) & 1) << (2 * i) | ((y >> i) & 1) << (2 * i + 1);
-	return r;
+	sx = (sx | (sx << 8)) & 0x00FF00FFUL;
+	sx = (sx | (sx << 4)) & 0x0F0F0F0FUL;
+	sx = (sx | (sx << 2)) & 0x33333333UL;
+	sx = (sx | (sx << 1)) & 0x55555555UL;
+	sy = (sy | (sy << 8)) & 0x00FF00FFUL;
+	sy = (sy | (sy << 4)) & 0x0F0F0F0FUL;
+	sy = (sy | (sy << 2)) & 0x33333333UL;
+	sy = (sy | (sy << 1)) & 0x55555555UL;
+	return (sx | sy << 1) & 0xFFFFFFFFUL;
 }
 
 /* (bitmap_pixels) one level of w x h texels of bpp bytes, power-of-two
@@ -9701,6 +9710,15 @@ H2_ALIGN static long page_tile_batch(void)
 
 	if (setting)
 		return atol(setting) > 0 ? atol(setting) : 1;
+#if H2_BUILD_HEAP
+	/* (the tiles' memory is the builder's heap's while it is on - a BSP's
+	world read at a switch or a revert, h2_world_load.inc world_load -: its
+	room, not the C heap's, says whether a batch fits. The C heap has under
+	10 MB free in play on the Vita, and its figure made every switch's pages
+	one at a time: Cairo's BSP 0 after a revert, 400 batches of one) */
+	if (h2_build_heap_active())
+		return h2_build_heap_room_left() < 10UL * 1024UL * 1024UL ? 1 : halo_mt_workers() + 1;
+#endif
 	platform_heap_usage(&in_use, &capacity);
 	if (capacity && capacity > in_use && capacity - in_use < 10UL * 1024UL * 1024UL)
 		return 1;
