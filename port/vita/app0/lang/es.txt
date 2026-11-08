@@ -3788,3 +3788,6 @@
 "SIGN IN WITH THE STEAM APP" = "INICIAR SESIÓN CON LA APP DE STEAM"
 "Choose at least one game." = "Elige al menos un juego."
 "Charge the Vita to 30 percent or plug in the charger first." = "Primero carga la Vita al 30 por ciento o conecta el cargador."
+# (the menus' footers: their own keys - "Select" and "Back" alone are the buttons' names above)
+"{footer}Select" = "Elegir"
+"{footer}Back" = "Atrás"

@@ -903,7 +903,18 @@ static char const *menu_text_translated(char const *original, char *buffer, long
 	}
 	buffer[used] = 0;
 	/* (a text longer than the buffer: as the file has it) */
-	return *text ? original : T(buffer);
+	if (*text)
+		return original;
+	/* (a footer's button word, "{footer}Select": its own key - the plain word is a button's name elsewhere
+	("Select", "Back": the Vita's and the Xbox's buttons, kept as they are) -, shown without the mark when the
+	language has none for it) */
+	if (!strncmp(buffer, "{footer}", 8))
+	{
+		char const *translated = T(buffer);
+
+		return translated && strcmp(translated, buffer) ? translated : buffer + 8;
+	}
+	return T(buffer);
 }
 
 static void *string_list_build(char const *const *strings, long count)

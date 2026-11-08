@@ -20,7 +20,7 @@ The settings panel's Multiplayer > Friends does the same. The art is this folder
 		<string text="NAME"/>
 		<string text="STATUS"/>
 		<string text="Options"/>
-		<string text="Back"/>
+		<string text="{footer}Back"/>
 		<string text="Friends"/>
 		<string text="Give your code to a friend, or type theirs: both must agree."/>
 	</strings>

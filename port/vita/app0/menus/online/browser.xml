@@ -28,7 +28,7 @@ functions ("port h3 lan ...", "port browser ..."). -->
 		<string text="Sort"/>
 		<string text="Network"/>
 		<string text="Filter"/>
-		<string text="Back"/>
+		<string text="{footer}Back"/>
 		<string text="RULES"/>
 	</strings>
 	<widget name="online/lan/haze" left="-80" top="0" width="800" height="480" bitmap="online/haze_light"/>

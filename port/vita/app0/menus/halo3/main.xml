@@ -101,7 +101,7 @@ art is this folder's own (tools/halo3_menu_art.py). -->
 		<!-- (8: FORGE's "coming later" words, kept for the indices after it) -->
 		<string text="Build your own maps with anything from\nany map. It comes in a later update."/>
 		<string text="Save your maps and games and share them\nwith friends. It comes in a later update."/>
-		<string text="Back"/>
+		<string text="{footer}Back"/>
 		<string text="CUSTOMIZATION"/>
 		<string text="MOD MANAGER"/>
 		<string text="FRIENDS"/>

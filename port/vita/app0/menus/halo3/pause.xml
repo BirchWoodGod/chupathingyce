@@ -94,8 +94,8 @@ the bottom, over the game, paused. The art is this folder's own
 		<string text="RESTART MISSION"/>
 		<string text="SAVE AND QUIT"/>
 		<string text="OBJECTIVES"/>
-		<string text="Select"/>
-		<string text="Back"/>
+		<string text="{footer}Select"/>
+		<string text="{footer}Back"/>
 		<string text="1 Player"/>
 	</strings>
 

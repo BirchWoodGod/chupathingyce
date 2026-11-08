@@ -24,7 +24,7 @@ The art is this folder's own (tools/halo3_menu_art.py). -->
 		<string text="DELETE"/>
 		<string text="YES, DELETE IT"/>
 		<string text="NO, KEEP IT"/>
-		<string text="Select"/>
+		<string text="{footer}Select"/>
 		<string text="Off: kept on the memory card, but in no map list. Map variants are in FILE SHARE."/>
 	</strings>
 

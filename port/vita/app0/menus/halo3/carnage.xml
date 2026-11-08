@@ -37,7 +37,7 @@ joined machine's the host's (port/linux/game/carnage_report.c); menu_functions.c
 		<string text="LEAVE GAME?"/>
 		<string text="You leave this game and go back to the menus."/>
 		<string text="Leave"/>
-		<string text="Back"/>
+		<string text="{footer}Back"/>
 	</strings>
 
 	<widget name="h3/carnage/haze" left="0" top="0" width="640" height="480" bitmap="h3/haze"/>
