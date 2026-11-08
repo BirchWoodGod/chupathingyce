@@ -343,6 +343,7 @@ own. One at a time (a BSP switch gives the last back first). */
 void *vgxm_geometry_block_alloc(unsigned long size, int *slot);
 void vgxm_geometry_block_free(int slot);
 #endif
+extern void (*platform_renderer_map_unloaded)(void);
 static struct
 {
 	unsigned char *base;
@@ -381,6 +382,21 @@ unsigned char *halo_world_geometry_acquire(unsigned long bytes)
 #endif
 		world_geometry.kind = "user RAM";
 	}
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	/* (none: the texture pool - a cache, which grew into the video memory
+	the last BSP's geometry gave back - given back as at a map's change, its
+	textures decoded again as they are drawn, and the video memory tried
+	again. The dev Vita's 03a: a revert to BSP 0 after BSP 3 found 6 MB of
+	CDRAM for its 13 MB and the switch was refused, the game stopped at its
+	tick) */
+	if (!result && !memory && platform_renderer_map_unloaded)
+	{
+		platform_log("memory: no room for a world's %lu KB of geometry: the texture pool given back for it", bytes / 1024);
+		platform_renderer_map_unloaded();
+		result = vgxm_geometry_block_alloc(bytes, &world_geometry.slot);
+		world_geometry.kind = "video memory (CDRAM)";
+	}
+#endif
 	if (!result)
 	{
 		platform_log("memory: no room for a world's %lu KB of geometry (video memory nor user RAM)", bytes / 1024);
