@@ -477,6 +477,7 @@ static char const *const port_function_names[] =
 	"port command ai level",
 	"port forge firefight prepare",
 	"port sound left", "port sound right",
+	"port h3 steam row", "port h3 steam back",
 };
 
 /* the port's game data functions (menu_functions.c), from
@@ -519,6 +520,7 @@ static char const *const port_game_data_input_names[] =
 	"port forge groups", "port forge group question",
 	"port online main", "port cascade", "port start",
 	"port sound",
+	"port h3 steam",
 };
 
 static struct

@@ -274,6 +274,8 @@ int steam_session_connect(struct steam_session *session, const char *url, char *
 		snprintf(error, (size_t)error_size, "out of memory");
 		return 0;
 	}
+	if (url != session->url)
+		snprintf(session->url, sizeof(session->url), "%s", url);
 	if (!steam_net_open(&stream, url, host, sizeof(host), path, sizeof(path), error, error_size))
 		return 0;
 	if (!steam_ws_open(&session->ws, &stream, host, path, CALL_TIMEOUT_MS, error, error_size))
@@ -937,6 +939,19 @@ void steam_session_end(struct steam_session *session)
 	if (session->ended)
 		return;
 	session->ended = 1;
+	/* (the connection lost with the token live: a new one, only to revoke it) */
+	if (secrets && !session->connected && secrets->refresh_token[0] && session->url[0])
+	{
+		char error[160];
+
+		if (session->ws.stream.close || session->ws.input)
+			steam_ws_close(&session->ws);
+		session->logged_on = 0;
+		if (steam_session_connect(session, session->url, error, sizeof(error)))
+			say(session, "steam: connected again to revoke the sign-in");
+		else
+			say(session, "steam: could not connect again to revoke the sign-in");
+	}
 	if (secrets && session->connected && secrets->refresh_token[0])
 	{
 		uint8_t *body;

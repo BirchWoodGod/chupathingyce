@@ -23,10 +23,13 @@ secret), and may cancel at any callback.
 struct steam_download_callbacks
 {
 	void *context;
-	/* a QR to draw (a new one when Steam rotates it): nonzero cancels */
+	/* a QR to draw (a new one when Steam rotates it; the URL is a secret of the session's: never logged): nonzero
+	cancels */
 	int (*show_qr)(void *context, const char *url);
 	/* the QR is still waiting: nonzero cancels (called each poll) */
 	int (*waiting)(void *context);
+	/* a depot begun (index of count, in the order steam_plan_depots gives): nonzero cancels; NULL: none */
+	int (*depot_start)(void *context, uint32_t depot, int index, int count);
 	/* bytes done of the total, and the file in hand: nonzero cancels */
 	int (*progress)(void *context, uint64_t done, uint64_t total, const char *file);
 	steam_log_proc log;
@@ -34,6 +37,9 @@ struct steam_download_callbacks
 	int64_t (*free_space)(void *context, const char *root);
 	/* waits ms (the QR's poll interval; NULL: the session's own wait) */
 	void (*sleep_ms)(void *context, int ms);
+	/* nonzero while the download must pause (the Vita's battery low and not charging); NULL: never. progress is
+	still called meanwhile (file NULL), so the player can cancel */
+	int (*device_gate)(void *context);
 };
 
 struct steam_download_options
@@ -59,6 +65,16 @@ struct steam_download_result
 	unsigned int chunks_retried;
 	/* the session's end (for the tests): the token revoked, logged off */
 	int revoked, logged_off;
+	/* the CM session ended under the download (the Wi-Fi lost too long, the server's log-off): a new QR resumes it */
+	int session_lost;
+	/* rounds of waits for the network (the Wi-Fi lost for a while) */
+	unsigned int network_waits;
+	/* the decoders' time and output, by container (0 VZa LZMA, 1 VSZa zstd, 2 zip), the largest chunk buffer */
+	uint64_t decode_us[3], decoded_bytes[3];
+	unsigned int decoded_chunks[3];
+	size_t peak_chunk_buffer;
+	/* the CM connection's time (DNS, TCP, the TLS handshake and the WebSocket upgrade), ms */
+	unsigned int connect_ms;
 };
 
 /* runs it all; result says how it went. Never leaves a session open */

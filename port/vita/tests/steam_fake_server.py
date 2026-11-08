@@ -25,9 +25,13 @@ and log-off). --mode picks a failure to act out:
   drop_once (the connection cut mid-body once), logon_refuse, qr_refuse,
   not_owned (no key for 976734), kick (the server logs the client off during
   PICS), badmulti (a malformed Multi first), slow (each CDN answer 0.25 s late:
-  the client's heartbeats must go on during the download).
+  the client's heartbeats must go on during the download), losesession (the CM
+  connection cut 1.5 s after the first logon (outage: the CDN gone for 8 s mid-download: the client waits
+  and goes on),, the CDN slow: the job revokes on a
+  new connection, signs in again with a new QR and resumes).
 
---cert/--key serve both over TLS (the test's own certificates).
+--host (a LAN address for the dev Vita), --chunk-kb (Steam's are 1024) and --scale (the made-up maps' size,
+times) shape a bigger test. --cert/--key serve both over TLS (the test's own certificates).
 
 --fixtures <dir> writes the chunk fixtures the C unit tests read and exits.
 
@@ -192,8 +196,12 @@ HOSTILE = ["..\\..\\evil.map", "/tmp/evil.map", "C:\\evil.map", "halo1\\maps\\..
 CHUNK = 48 * 1024
 
 
+SCALE = 1
+
+
 def map_bytes(rng, size):
     """made-up map contents: "daeh" + 13, then noise and runs (compressible)"""
+    size *= SCALE
     body = bytearray(b"daeh" + struct.pack("<I", 13))
     while len(body) < size:
         if rng.random() < 0.5:
@@ -294,6 +302,8 @@ class State:
             self.tls.load_cert_chain(args.cert, args.key)
         self.corrupted = set()
         self.dropped = False
+        self.lost = False
+        self.outage_start = None
 
     def log(self, line):
         with self.lock:
@@ -445,6 +455,12 @@ def cm_client(state, conn):
             response = cm_message(751, pb_varint(1, 1 if ok else 5) + pb_varint(3, 5) + pb_varint(7, 7),
                                   steamid=steamid if ok else 0, session=42 if ok else 0)
             logged_on = ok
+            if ok and state.mode == "losesession" and not state.lost:
+                # (the first session dies under the download: the client must revoke on a new connection and sign in
+                # again with a new QR)
+                state.lost = True
+                threading.Timer(1.5, lambda c=conn: (state.log("cm: connection dropped"),
+                                                      c.shutdown(socket.SHUT_RDWR))).start()
             # (the response inside a gzipped Multi, beside two others)
             ws_send(conn, multi([cm_message(768, pb_bytes(1, "fake")), response, cm_message(780, b"")]))
         elif emsg == 703:
@@ -523,13 +539,21 @@ def cdn_client(state, conn):
                     state.log("cdn: chunk corrupted")
         except (IndexError, ValueError, KeyError):
             pass
+        if state.mode == "outage" and status == 200 and parts[2] == "chunk":
+            # (the Wi-Fi gone for 8 s after the fourth chunk: every connection cut at once meanwhile)
+            if state.outage_start is None and count > 3:
+                state.outage_start = time.time()
+                state.log("cdn: outage begins")
+            if state.outage_start is not None and time.time() - state.outage_start < 8:
+                conn.close()
+                return
         if state.mode == "drop_once" and not state.dropped and status == 200 and parts[2] == "chunk" and count > 3:
             state.dropped = True
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body[:len(body) // 2])
             state.log("cdn: dropped")
             conn.close()
             return
-        if state.mode == "slow":
+        if state.mode in ("slow", "losesession"):
             time.sleep(0.25)
         reason = {200: "OK", 403: "Forbidden", 404: "Not Found"}[status]
         if count % 3 == 0:
@@ -627,18 +651,24 @@ def main():
     parser.add_argument("--mode", default="normal")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--fixtures")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--chunk-kb", type=int, default=48)
+    parser.add_argument("--scale", type=int, default=1)
     parser.add_argument("--cert")
     parser.add_argument("--key")
     args = parser.parse_args()
     if args.fixtures:
         write_fixtures(args.fixtures, args.seed)
         return
+    global CHUNK, SCALE
+    CHUNK = args.chunk_kb * 1024
+    SCALE = args.scale
     state = State(args)
     listeners = []
     for handler in (cm_client, cdn_client):
         listener = socket.socket()
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("127.0.0.1", 0))
+        listener.bind((args.host, 0))
         listener.listen(8)
         listeners.append(listener)
         threading.Thread(target=serve, args=(listener, handler, state), daemon=True).start()

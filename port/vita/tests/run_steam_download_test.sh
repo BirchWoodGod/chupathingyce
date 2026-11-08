@@ -30,7 +30,7 @@ test_out_begin "$out"
 cc=${CC:-clang}
 mkdir -p "$out"
 server_pid=
-client= client_env= server_tls=
+client= client_env= server_tls= sub=
 cleanup() {
 	rc=$?
 	[ -n "$server_pid" ] && kill "$server_pid" 2>/dev/null || true
@@ -41,15 +41,15 @@ mbed=$root/port/third_party/mbedtls
 config='-DMBEDTLS_USER_CONFIG_FILE="mbedtls_linux_config.h"'
 sanitize="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
 include="-I$root/port/steamdl -I$mbed/include -I$root/port/linux/src -I$root/port/third_party/libdeflate
-	-I$root/port/third_party/lzma -I$root/port/third_party/zstd"
+	-I$root/port/third_party/lzma -I$root/port/third_party/zstd -I$root/port/third_party/qrcodegen"
 vendored="$root/port/third_party/lzma/LzmaDec.c $root/port/third_party/zstd/zstddeclib.c
 	$root/port/third_party/libdeflate/lib/deflate_decompress.c $root/port/third_party/libdeflate/lib/utils.c
-	$root/port/third_party/libdeflate/lib/x86/cpu_features.c"
+	$root/port/third_party/libdeflate/lib/x86/cpu_features.c $root/port/third_party/qrcodegen/qrcodegen.c"
 steam="$root/port/steamdl/steam_pb.c $root/port/steamdl/steam_crypto.c $root/port/steamdl/steam_zip.c
 	$root/port/steamdl/steam_manifest.c $root/port/steamdl/steam_chunk.c $root/port/steamdl/steam_file.c
 	$root/port/steamdl/steam_kv.c $root/port/steamdl/steam_ws.c $root/port/steamdl/steam_http.c
 	$root/port/steamdl/steam_cm.c $root/port/steamdl/steam_plan.c $root/port/steamdl/steam_session.c
-	$root/port/steamdl/steam_download.c"
+	$root/port/steamdl/steam_download.c $root/port/steamdl/steam_job.c"
 export ASAN_OPTIONS=detect_leaks=1:exitcode=99 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1:exitcode=98
 bits=-m32
 echo 'int main(void) { return 0; }' > "$out/probe.c"
@@ -95,7 +95,7 @@ flow() {
 	token=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$work/server.json")
 	access=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["access"])' "$work/server.json")
 	set -- $ports
-	line=$(${client_env:-} "${client:-$out/steam_download_test}" flow "$1" "$2" "$work" "$games" $cancel) || \
+	line=$(${client_env:-} "${client:-$out/steam_download_test}" ${sub:-flow} "$1" "$2" "$work" "$games" $cancel) || \
 		{ echo "FAIL $name: the test crashed"; status=1; }
 	exec 3>&-
 	wait "$server_pid" 2>/dev/null || true
@@ -110,7 +110,12 @@ flow() {
 	cancel) [ "$cancelled" = 1 ] || { echo "FAIL $name: not cancelled"; status=1; } ;;
 	esac
 	# signed out: the token revoked (and, once signed in, logged off after it)
-	if grep -q "cm: kicked" "$work/transcript.txt"; then
+	if [ "$mode" = losesession ]; then
+		# (the first session lost: revoked over a new connection; the second ends as usual)
+		order=$(grep -E "cm: (revoke|logoff|connection dropped)" "$work/transcript.txt" | tr '\n' ' ')
+		[ "$order" = "cm: connection dropped cm: revoke ok cm: revoke ok cm: logoff " ] || \
+			{ echo "FAIL $name: end was '$order'"; status=1; }
+	elif grep -q "cm: kicked" "$work/transcript.txt"; then
 		# (the server logged it off: the revoke alone, not signed in)
 		order=$(grep -E "cm: (revoke|logoff)" "$work/transcript.txt" | tr '\n' ' ')
 		[ "$order" = "cm: revoke ok " ] || { echo "FAIL $name: end was '$order'"; status=1; }
@@ -162,6 +167,18 @@ flow kicked kick 1 fail
 flow badmulti badmulti 1 ok
 flow slow slow 1 ok
 grep -q "cm: heartbeat" "$out/flow-slow/transcript.txt" || { echo "FAIL slow: no heartbeat during the download"; status=1; }
+
+echo "--- the job (steam_job.c: the worker thread, the QR, the snapshot, a lost session started again)"
+sub=job
+flow job-ce normal 1 ok
+grep -q "qr=25 serials=2 attempts=1" "$out/flow-job-ce/line" || { echo "FAIL job-ce: QR or attempts"; status=1; }
+flow job-cancel slow 1 cancel 3
+flow job-lost losesession 1 ok
+grep -q "attempts=2" "$out/flow-job-lost/line" || { echo "FAIL job-lost: not signed in again"; status=1; }
+grep -q "resumed\|already there" "$out/flow-job-lost/log.txt" || { echo "FAIL job-lost: nothing kept"; status=1; }
+flow job-outage outage 1 ok
+grep -q "waits=[1-9]" "$out/flow-job-outage/line" || { echo "FAIL job-outage: no wait for the network"; status=1; }
+sub=
 
 echo "--- TLS (the test's own authority built into a test build; never in a game build)"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=Steam Download Test CA" \

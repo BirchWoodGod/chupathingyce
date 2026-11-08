@@ -17,6 +17,7 @@ steam_chunk.h: decrypt, decompress, check.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static uint32_t le32(const uint8_t *p)
 {
@@ -153,7 +154,34 @@ static int decompress_vzstd(struct steam_chunk_work *work, const uint8_t *plain,
 	return 1;
 }
 
+static uint64_t now_us(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
+}
+
+static int decompress_any(struct steam_chunk_work *work, const uint8_t *plain, size_t plain_size, uint8_t *output,
+	size_t output_size, char *error, int error_size);
+
 int steam_chunk_decompress(struct steam_chunk_work *work, const uint8_t *plain, size_t plain_size, uint8_t *output,
+	size_t output_size, char *error, int error_size)
+{
+	uint64_t started = now_us();
+	int kind = plain_size >= 4 && !memcmp(plain, "VSZa", 4) ? 1 : plain_size >= 3 && !memcmp(plain, "VZa", 3) ? 0 : 2;
+	int ok = decompress_any(work, plain, plain_size, output, output_size, error, error_size);
+
+	if (ok)
+	{
+		work->decode_us[kind] += now_us() - started;
+		work->decoded_bytes[kind] += output_size;
+		work->decoded_chunks[kind]++;
+	}
+	return ok;
+}
+
+static int decompress_any(struct steam_chunk_work *work, const uint8_t *plain, size_t plain_size, uint8_t *output,
 	size_t output_size, char *error, int error_size)
 {
 	error[0] = 0;
@@ -210,6 +238,8 @@ int steam_chunk_process(struct steam_chunk_work *work, const uint8_t key[32], co
 		}
 		work->plain = grown;
 		work->plain_capacity = size;
+		if (size > work->peak_plain)
+			work->peak_plain = size;
 	}
 	plain_size = steam_symmetric_decrypt(key, data, size, work->plain);
 	if (plain_size < 16)
