@@ -2017,12 +2017,17 @@ boolean h2_cinematics_device_track(long device_index, char const *name, real int
 				translation[n][2] = node->default_translation.z;
 				if (k != NONE && k < a->track.node_count)
 				{
-					struct h2_animation_pose const *pose = &a->track.poses[(long)a->track.node_count * frame + k];
+					/* (through the decode window: poses holds WINDOW_FRAMES
+					frames from window_first, not the whole track - indexed
+					by the frame it read past its end, 03b's crash in
+					device_set_position_track, found by tools/h2run.sh) */
+					struct h2_animation_pose pose;
 
+					track_pose(&a->track, frame, k, &pose);
 					if (a->track.sets[k] & 1)
-						memcpy(rotation[n], pose->rotation, sizeof(rotation[n]));
+						memcpy(rotation[n], pose.rotation, sizeof(rotation[n]));
 					if (a->track.sets[k] & 2)
-						memcpy(translation[n], pose->translation, sizeof(translation[n]));
+						memcpy(translation[n], pose.translation, sizeof(translation[n]));
 				}
 			}
 			if (rotation && translation)
