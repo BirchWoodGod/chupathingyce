@@ -4584,6 +4584,17 @@ H2_ALIGN short h2_ai_harness_kill_enemies(long ai_index, short player_team)
 			if (actor_alive(iterator.actor_index) && actor->meta.unit_index != NONE &&
 				game_team_is_enemy(player_team, object_get(actor->meta.unit_index)->object.owner_team_index))
 			{
+				/* (one killed before that did not die - a cannot-die actor,
+				06a - is left alone, so the harness moves on) */
+				static long tried[64];
+				static int tried_next;
+				int t;
+
+				for (t = 0; t < 64 && tried[t] != actor->meta.unit_index; t++)
+					;
+				if (t < 64)
+					continue;
+				tried[tried_next++ % 64] = actor->meta.unit_index;
 				unit_kill(actor->meta.unit_index);
 				killed++;
 			}

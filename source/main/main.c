@@ -9472,10 +9472,17 @@ static void main_test_h2run_update(
 		/* (a wait for the player to leave a volume - 01a's tv_start_spot,
 		where the training wants a step forward: a few metres one way, then
 		the others in turn, onto ground of the loaded BSP) */
-		if (local_player_get_player_index(0) != NONE && hs_runtime_waits_for_text("(not (volume_test_object") &&
+		static long stepped_out_at = -100000;
+
+		/* (only when nothing else moved the mission for 20 s, once in 10 s:
+		music and flavour scripts wait for volumes to be left too - 06a) */
+		if (local_player_get_player_index(0) != NONE && now - last_beat_tick >= 600 && now - stepped_out_at >= 300 &&
+			hs_runtime_waits_for_text("(not (volume_test_object") &&
 			player_get(local_player_get_player_index(0))->unit_index != NONE)
 		{
 			static int turn;
+
+			stepped_out_at = now;
 			long unit_index = player_get(local_player_get_player_index(0))->unit_index;
 			real_point3d where, to;
 			int k;
@@ -9612,7 +9619,10 @@ threads and what they wait on logged, and the run ends) */
 	}
 	if (main_h2run_limit && now - level_start >= main_h2run_limit)
 	{
+		void hs_runtime_log_threads(void);
+
 		h2_run_log("harness", "end: the limit (%ld s) reached", main_h2run_limit / 30);
+		hs_runtime_log_threads();
 		exit(3);
 	}
 }
