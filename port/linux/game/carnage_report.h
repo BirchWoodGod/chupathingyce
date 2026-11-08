@@ -32,7 +32,8 @@ menu_functions.c ("port h3 carnage ...").
 territory time) */
 #define CARNAGE_REPORT_TYPE_COMMAND 100
 /* (a FIREFIGHT game's: forge.c's forge_modes.inc forge_modes_carnage_report:
-the team's score, its waves cleared and bosses killed, each player's own) */
+the team's score, its waves cleared and its bonus rounds' points, each
+player's own) */
 #define CARNAGE_REPORT_TYPE_FIREFIGHT 101
 
 struct carnage_report_row

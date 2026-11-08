@@ -533,7 +533,7 @@ static int forge_file_mode_record_check(
 			forge_file_mode_radius_in(mode->radius, 2, 16) &&
 			(record->respawn_seconds == 0 || (record->respawn_seconds >= 30 && record->respawn_seconds <= 300)) &&
 			!mode->points && !mode->toughness && !mode->seconds && mode->index <= FORGE_FILE_MAXIMUM_BASES &&
-			!(mode->flags & (FORGE_MODE_FLAG_HOME | FORGE_MODE_FLAG_RETURNS));
+			!(mode->flags & (FORGE_MODE_FLAG_HOME | FORGE_MODE_FLAG_RETURNS | FORGE_MODE_FLAG_OFF));
 	case _forge_record_boss:
 		/* a kind, a name of the list, 25 to 500 points, toughness 1 to 8,
 		its side, its leash 0 (the design's) to 16; its rounds (Firefight)
@@ -543,7 +543,7 @@ static int forge_file_mode_record_check(
 			(mode->radius == 0 || forge_file_mode_radius_in(mode->radius, 2, 16)) &&
 			mode->index < FORGE_FILE_MODE_BOSS_NAMES && mode->points >= 25 && mode->points <= 500 &&
 			mode->toughness >= 1 && mode->toughness <= 8 && !mode->waves && !mode->seconds &&
-			!(mode->flags & FORGE_MODE_FLAG_HOME) &&
+			!(mode->flags & (FORGE_MODE_FLAG_HOME | FORGE_MODE_FLAG_OFF)) &&
 			((mode->flags & FORGE_MODE_FLAG_RETURNS) ? record->respawn_seconds >= 30 : record->respawn_seconds == 0);
 	case _forge_record_base:
 		/* its letter, its owner at the start (a home base a team's), a
@@ -554,7 +554,7 @@ static int forge_file_mode_record_check(
 			forge_file_mode_radius_in(mode->radius, 3, 20) && mode->seconds >= 5 && mode->seconds <= 30 &&
 			mode->index < FORGE_FILE_MAXIMUM_BASES &&
 			!mode->rounds && !mode->waves && !mode->points && !mode->toughness && !mode->start_minute &&
-			!(mode->flags & (FORGE_MODE_FLAG_DROPSHIP | FORGE_MODE_FLAG_RETURNS));
+			!(mode->flags & (FORGE_MODE_FLAG_DROPSHIP | FORGE_MODE_FLAG_RETURNS | FORGE_MODE_FLAG_OFF));
 	case _forge_record_core:
 		/* red's or blue's, a hull of 1000 to 10000 */
 		return !record->variant && !record->count && !record->respawn_seconds &&
@@ -589,6 +589,15 @@ static int forge_file_mode_record_check(
 		default:
 			return !mode->radius && !mode->seconds && !mode->points;
 		}
+	case _forge_record_bonus_round:
+		/* (Firefight round 3) the bonus round's squad, 1 to 8 of it, hostile,
+		a radius of 2 to 16, 30 to 120 s, 25 to 500 points a kill; by
+		dropship or not, the bonus round off or not */
+		return record->variant < NUMBER_OF_FORGE_MODE_SQUADS && record->count >= 1 && record->count <= 8 &&
+			record->team == FORGE_MODE_TEAM_NONE && !record->respawn_seconds && forge_file_mode_radius_in(mode->radius, 2, 16) &&
+			mode->seconds >= FORGE_FILE_BONUS_MINIMUM_SECONDS && mode->seconds <= FORGE_FILE_BONUS_MAXIMUM_SECONDS &&
+			mode->points >= 25 && mode->points <= 500 && !mode->rounds && !mode->waves && !mode->toughness &&
+			!mode->start_minute && !mode->index && !(mode->flags & (FORGE_MODE_FLAG_HOME | FORGE_MODE_FLAG_RETURNS));
 	}
 	return 0;
 }

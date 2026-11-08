@@ -267,6 +267,9 @@ enum
 	_forge_record_core,
 	_forge_record_drop_point,
 	_forge_record_ff_objective,
+	/* (Firefight round 3, Nov 8 2026) a BONUS ROUND marker: where the
+	bonus round's rush comes from and its settings */
+	_forge_record_bonus_round,
 	NUMBER_OF_FORGE_RECORD_KINDS,
 	FIRST_FORGE_MODE_RECORD_KIND = _forge_record_ai_zone
 };
@@ -288,6 +291,9 @@ enum
 	_forge_mode_squad_flood_pod,
 	_forge_mode_squad_sentinels,
 	_forge_mode_squad_shade_crew,
+	/* (Firefight round 3) an Elite commander with his majors: a heavy
+	wave's */
+	_forge_mode_squad_elite_commanders,
 	NUMBER_OF_FORGE_MODE_SQUADS
 };
 
@@ -349,7 +355,9 @@ enum
 	FORGE_MODE_FLAG_DROPSHIP = 1 << 1,
 	/* (a boss, Warzone) back after its respawn time once killed */
 	FORGE_MODE_FLAG_RETURNS = 1 << 2,
-	FORGE_MODE_FLAGS_KNOWN = FORGE_MODE_FLAG_HOME | FORGE_MODE_FLAG_DROPSHIP | FORGE_MODE_FLAG_RETURNS,
+	/* (a bonus round marker) the bonus round off */
+	FORGE_MODE_FLAG_OFF = 1 << 3,
+	FORGE_MODE_FLAGS_KNOWN = FORGE_MODE_FLAG_HOME | FORGE_MODE_FLAG_DROPSHIP | FORGE_MODE_FLAG_RETURNS | FORGE_MODE_FLAG_OFF,
 };
 
 /* the Firefight skulls (the settings' skull list): Halo 2's, by its names,
@@ -372,11 +380,17 @@ enum
 #define FORGE_FILE_MAXIMUM_DROP_POINTS 8
 /* a radius in quarter world units */
 #define FORGE_FILE_MODE_RADIUS_UNITS 4
-/* the rounds' and the waves' masks: rounds 1 to 5; waves 1 to 5 and the boss
-wave (0: all) */
+/* the rounds' and the waves' masks: rounds 1 to 5; waves 1 to 5 and the
+heavy wave (0: all). The heavy wave is each round's last (Firefight round 3:
+Reach's, heavier squads; before it the set's last wave, its bosses'): a
+zone of that bit alone comes on it only, HEAVY WAVE ONLY */
 #define FORGE_FILE_MODE_ROUNDS_MASK 0x1F
 #define FORGE_FILE_MODE_WAVES_MASK 0x3F
-#define FORGE_FILE_MODE_BOSS_WAVE (1 << 5)
+#define FORGE_FILE_MODE_HEAVY_WAVE (1 << 5)
+#define FORGE_FILE_MODE_BOSS_WAVE FORGE_FILE_MODE_HEAVY_WAVE
+/* a bonus round marker's seconds and points a kill (Firefight round 3) */
+#define FORGE_FILE_BONUS_MINIMUM_SECONDS 30
+#define FORGE_FILE_BONUS_MAXIMUM_SECONDS 120
 
 /* why a file was refused (forge_file_decode), in the order checked */
 enum
@@ -427,11 +441,13 @@ struct forge_file_mode_fields
 	/* (FORGE_FILE_MODE_ROUNDS_MASK, FORGE_FILE_MODE_WAVES_MASK; 0 all) */
 	unsigned char rounds;
 	unsigned char waves;
-	/* a boss's points, a core's or a defended object's hull */
+	/* a boss's points, a core's or a defended object's hull; a bonus round's
+	points a kill */
 	unsigned short points;
 	/* a boss's body and shield, times this (1 to 8) */
 	unsigned char toughness;
-	/* a base's capture time, a Firefight objective's time */
+	/* a base's capture time, a Firefight objective's time, a bonus round's
+	length */
 	unsigned short seconds;
 	/* (Warzone) the minute a zone's waves or a boss begin */
 	unsigned char start_minute;

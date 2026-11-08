@@ -191,8 +191,9 @@ char const *carnage_report_objective_name(long type, int index)
 		/* (flags scored; seconds of the objective territories held) */
 		return index == 0 ? N_("CAPTURES") : index == 1 ? N_("TERRITORY") : NULL;
 	case CARNAGE_REPORT_TYPE_FIREFIGHT:
-		/* (the waves cleared; the bosses killed) */
-		return index == 0 ? N_("WAVES") : index == 1 ? N_("BOSSES") : NULL;
+		/* (the waves cleared; the bonus rounds' points - Firefight round 3:
+		no bosses) */
+		return index == 0 ? N_("WAVES") : index == 1 ? N_("BONUS") : NULL;
 	}
 	return NULL;
 }

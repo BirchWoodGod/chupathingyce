@@ -112,6 +112,8 @@ enum
 	_forge_mode_marker_core,
 	_forge_mode_marker_drop_point,
 	_forge_mode_marker_ff_objective,
+	/* (Firefight round 3) the bonus round's place and settings */
+	_forge_mode_marker_bonus_round,
 	FORGE_MODE_MARKER_KINDS_END,
 	FIRST_FORGE_MODE_MARKER = _forge_mode_marker_ai_zone,
 	NUMBER_OF_FORGE_MODE_MARKERS = FORGE_MODE_MARKER_KINDS_END - FIRST_FORGE_MODE_MARKER
@@ -219,8 +221,14 @@ enum
 void forge_modes_game_request(
 	short mode);
 
+/* (the Firefight lobby's maps) a map's built-in Firefight layout (Firefight
+round 3: its short name, "bloodgulch"), NONE when it has none */
+short forge_modes_builtin_of(
+	char const *map);
+
 /* (carnage_report.c, after each read) a FIREFIGHT game's report over the
-game's rows: the team's score, its waves and bosses, each player's own;
+game's rows: the team's score, its waves and its bonus rounds' points,
+each player's own;
 FALSE (the report as it was) when the last game was none */
 struct carnage_report;
 boolean forge_modes_carnage_report(

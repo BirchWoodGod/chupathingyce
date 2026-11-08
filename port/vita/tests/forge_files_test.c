@@ -1453,7 +1453,7 @@ static struct forge_file_record *add_marker(struct forge_file_layout *layout, in
 }
 
 /* the version 4 sample (records 0-4 objects, 5-7 spawns), a Firefight spawn
-and a Warzone one, then one marker of each kind (records 10-16) and the
+and a Warzone one, then one marker of each kind (records 10-17) and the
 settings */
 static void sample_layout_8(struct forge_file_layout *layout)
 {
@@ -1500,6 +1500,15 @@ static void sample_layout_8(struct forge_file_layout *layout)
 	record->mode.radius = 5 * FORGE_FILE_MODE_RADIUS_UNITS;
 	record->mode.rounds = 0x02;
 	record->mode.seconds = 60;
+	/* 17: (Firefight round 3) a bonus round, Grunts and Jackals, 90 s, 150
+	points a kill, by dropship */
+	record = add_marker(layout, _forge_record_bonus_round, 67.f, -107.f, FORGE_MODE_TEAM_NONE, _forge_mode_squad_grunts_jackals);
+	record->count = 4;
+	record->mode.radius = 6 * FORGE_FILE_MODE_RADIUS_UNITS;
+	record->mode.seconds = 90;
+	record->mode.points = 150;
+	record->mode.flags = FORGE_MODE_FLAG_DROPSHIP;
+	record->game_types = FORGE_FILE_GAME_TYPE_FIREFIGHT;
 	forge_file_mode_settings_default(&layout->modes);
 	layout->modes.skulls = FORGE_MODE_SKULL_MYTHIC | FORGE_MODE_SKULL_BLIND;
 	layout->modes.warzone.point_limit = 1500;
@@ -1605,6 +1614,17 @@ static void test_version_8(void)
 			{ 16, 15, 29, "a hold of 29 s" },
 			{ 16, 0, 0, "a red objective" },
 			{ 16, 10, 0, "a hold zone of no radius" },
+			{ 17, 2, NUMBER_OF_FORGE_MODE_SQUADS, "a bonus round of an unknown squad" },
+			{ 17, 1, 0, "a bonus round of nobody" },
+			{ 17, 0, FORGE_MODE_TEAM_RED, "a red bonus round" },
+			{ 17, 15, 29, "a bonus round of 29 s" },
+			{ 17, 15, 121, "a bonus round of 121 s" },
+			{ 17, 13, 24, "a bonus round of 24 points a kill" },
+			{ 17, 13, 501, "a bonus round of 501 points a kill" },
+			{ 17, 11, 1, "a bonus round's rounds" },
+			{ 17, 18, FORGE_MODE_FLAG_RETURNS, "a returning bonus round" },
+			{ 17, 3, 30, "a bonus round's respawn" },
+			{ 10, 18, FORGE_MODE_FLAG_OFF, "a zone turned off" },
 		};
 
 		for (index = 0; index < (int)(sizeof(cases) / sizeof(cases[0])); index++)
@@ -1716,9 +1736,9 @@ static void test_version_8(void)
 			{ 20, 1, "a reserved Firefight byte" }, { 45, 1, "a reserved Warzone byte" }, { 63, 1, "the last byte" },
 		};
 
-		records = good8_size - FORGE_FILE_MODE_SETTINGS_SIZE - (FORGE_FILE_RECORD_SIZE * 17) -
+		records = good8_size - FORGE_FILE_MODE_SETTINGS_SIZE - (FORGE_FILE_RECORD_SIZE * 18) -
 			(int)(strlen(layout.title) + strlen(layout.author) + strlen(layout.description) + strlen(layout.date) + 4);
-		settings = records + FORGE_FILE_RECORD_SIZE * 17;
+		settings = records + FORGE_FILE_RECORD_SIZE * 18;
 		for (index = 0; index < (int)(sizeof(cases) / sizeof(cases[0])); index++)
 		{
 			char what[96];
