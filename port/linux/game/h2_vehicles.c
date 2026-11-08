@@ -1247,6 +1247,7 @@ H2_ALIGN static struct h2w_graph *h2v_graph_make(struct build *build, struct h2v
 			struct h2w_samples s, kept;
 			char h2_name[48], name[48];
 			int type, screen;
+			boolean starts_at_rest;
 			struct h2w_animation *a;
 
 			if (!e || (type = e[0x10]) > 1)
@@ -1272,6 +1273,15 @@ H2_ALIGN static struct h2w_graph *h2v_graph_make(struct build *build, struct h2v
 					(int)read16(e + 0x14), (unsigned long)read32(e + 0x28), (unsigned long)read32(e + 0x2C), (int)e[0x30], (int)e[0x31],
 					(int)read16(e + 0x36), h2_cache_at(cache, read32(e + 0x2C) + read16(e + 0x36), 1) ? (int)*(unsigned char const *)h2_cache_at(cache, read32(e + 0x2C) + read16(e + 0x36), 1) : -1);
 				continue;
+			}
+			/* (a hatch's animation that starts at the rest pose - every turned
+			node's first frame Halo 2's identity: the one that moves the hatch
+			away from its rest, h2v_hatch_make) */
+			starts_at_rest = TRUE;
+			for (n = 0; n < node_count; n++)
+			{
+				if (s.rotation[n] && s.rotation_animated[n] && fabsf(s.rotation[n][3]) < 0.9995f)
+					starts_at_rest = FALSE;
 			}
 			memset(&kept, 0, sizeof(kept));
 			kept.frames = s.frames;
@@ -1351,12 +1361,29 @@ H2_ALIGN static struct h2w_graph *h2v_graph_make(struct build *build, struct h2v
 				}
 			}
 			graph->animation_count++;
-			/* (its hatch: the opening an overlay too, the closing's length;
-			HALO_H2_NO_HATCH none) */
-			if (type == 0 && !strcmp(h2_name, "combat:opening") && !getenv("HALO_H2_NO_HATCH"))
-				h2v_hatch_make(graph, v, &kept, p);
-			else if (type == 0 && !strcmp(h2_name, "combat:closing"))
-				v->physics.hatch_seconds[1] = (float)kept.frames / 30.0f;
+			/* (its hatch: of "combat:opening" and "combat:closing" the one
+			that starts at the rest pose made an overlay - the Scorpion's and
+			the Spectre's opening (their rest shut: open while a rider gets in
+			or out, has_hatch 1), the Banshee's closing (its rest the canopy
+			open: shut while a rider sits, has_hatch 2, as Halo 2 holds the
+			closing's last frame until the rider leaves and the opening plays
+			back to rest); the other's length the way back. HALO_H2_NO_HATCH
+			none; HALO_H2_HATCH_OLD: the opening always, as before) */
+			if (type == 0 && (!strcmp(h2_name, "combat:opening") || !strcmp(h2_name, "combat:closing")) && !getenv("HALO_H2_NO_HATCH"))
+			{
+				boolean closing = !strcmp(h2_name, "combat:closing");
+
+				if (closing ? starts_at_rest && !v->physics.has_hatch && !getenv("HALO_H2_HATCH_OLD") : v->physics.has_hatch != 2)
+				{
+					h2v_hatch_make(graph, v, &kept, p);
+					if (v->physics.has_hatch && closing)
+						v->physics.has_hatch = 2;
+					platform_log("h2 vehicles: %s: its hatch the %s's overlay (%s at rest)", v->name, h2_name,
+						v->physics.has_hatch == 2 ? "open" : "shut");
+				}
+				else
+					v->physics.hatch_seconds[1] = (float)kept.frames / 30.0f;
+			}
 			h2w_samples_free(&kept);
 		}
 	}

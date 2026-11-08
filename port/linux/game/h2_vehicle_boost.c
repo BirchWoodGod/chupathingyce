@@ -413,14 +413,18 @@ static long h2vb_hatch_slot(long vehicle_index, boolean create)
 }
 
 /* (each vehicle's update) its hatch or canopy: Halo 2 plays "combat:opening"
-as a rider gets in or out and "combat:closing" after - here open toward 1
-over the opening's length while any rider is entering or leaving its seat,
-shut toward 0 over the closing's after */
+as a rider gets in or out and "combat:closing" after, each held at its last
+frame. The overlay is the one of the two that leaves the rest pose
+(h2_vehicles.c h2v_hatch_make), its value toward 1 over that one's length,
+back to 0 over the other's. has_hatch 1 (the Scorpion's, the Spectre's: shut
+at rest): toward 1 while any rider is entering or leaving its seat. has_hatch
+2 (the Banshee's canopy: open at rest): toward 1 - shut - once a rider is
+seated, back open while one gets in or out and while it is empty */
 static void h2vb_hatch_update(long unit_index, struct unit_datum *unit)
 {
 	struct h2vp_definition const *definition = h2_vehicle_physics_definition(unit->definition_index);
 	long rider, slot;
-	boolean opening = FALSE;
+	boolean opening = FALSE, seated = FALSE;
 	real rate;
 
 	if (!definition || !definition->has_hatch || (slot = h2vb_hatch_slot(unit_index, TRUE)) == NONE)
@@ -435,9 +439,14 @@ static void h2vb_hatch_update(long unit_index, struct unit_datum *unit)
 
 			if (child_unit->unit.animation.state == _unit_state_entering_seat || child_unit->unit.animation.state == _unit_state_exiting_seat)
 				opening = TRUE;
+			else
+				seated = TRUE;
 		}
 		rider = child->object.next_object_index;
 	}
+	/* (the canopy's: "toward 1" is shut, when someone sits and no one gets in or out) */
+	if (definition->has_hatch == 2)
+		opening = seated && !opening;
 	rate = definition->hatch_seconds[opening ? 0 : 1];
 	rate = rate > 0.01f ? 1.0f / (rate * TICKS_PER_SECOND) : 1.0f;
 	{
@@ -445,7 +454,8 @@ static void h2vb_hatch_update(long unit_index, struct unit_datum *unit)
 
 		h2vb.hatches[slot].open = opening ? MIN(1.0f, was + rate) : MAX(0.0f, was - rate);
 		if (h2vb.hatches[slot].open != was && getenv("HALO_H2_VEHICLE_LOG"))
-			platform_log("h2 hatch: vehicle %08lx %s %.2f", (unsigned long)unit_index, opening ? "opening" : "closing", h2vb.hatches[slot].open);
+			platform_log("h2 hatch: vehicle %08lx %s %.2f", (unsigned long)unit_index, (definition->has_hatch == 2) == opening ? "closing" : "opening",
+				h2vb.hatches[slot].open);
 	}
 }
 
