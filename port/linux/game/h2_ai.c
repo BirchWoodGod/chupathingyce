@@ -7468,9 +7468,38 @@ H2_ALIGN static void jackal_shields_update(void)
 			struct object_definition *definition = object_definition_get(object->definition_index);
 			struct model *model = definition->object.model.index != NONE ? model_definition_get(definition->object.model.index) : NULL;
 			short region = model ? model_region_find(model, "shield") : NONE;
-			short permutation = region != NONE ? model_permutation_find(TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region),
-				object->object.shield_vitality > 0.0f ? "active" : "inactive") : NONE;
+			short inactive = region != NONE ? model_permutation_find(TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region),
+				"inactive") : NONE;
+			short permutation = NONE;
 
+			/* (with shield left: its variant's own permutation - a major's
+			"major", a minor's "active" (the model's variants' state
+			"shielded"); the variant it was placed with: h2_ai_object_variant.
+			Its collision follows the permutation: h2_biped.c) */
+			if (region != NONE && object->object.shield_vitality > 0.0f)
+			{
+				short b, chosen = (short)(object->object.variant_number - 1);
+
+				for (b = 0; b < RT_VARIANT_BIPEDS && !(rt_variant_bipeds[b].count && rt_variant_bipeds[b].definition == object->definition_index); b++)
+					;
+				if (b < RT_VARIANT_BIPEDS && chosen >= 0 && chosen < rt_variant_bipeds[b].count)
+				{
+					struct rt_variant const *v = &rt_variant_bipeds[b].variants[chosen];
+					short r;
+
+					for (r = 0; r < v->region_count && permutation == NONE; r++)
+					{
+						if (v->regions[r].region == region && v->regions[r].choice_count > 0)
+							permutation = v->regions[r].choices[0];
+					}
+				}
+				if (permutation == NONE)
+					permutation = model_permutation_find(TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region), "active");
+			}
+			else if (region != NONE)
+				permutation = inactive;
+			if (permutation != NONE && permutation != inactive && object->object.region_permutations[region] != inactive)
+				permutation = NONE;      /* (its own already, or a scripted one: left) */
 			if (permutation != NONE)
 				object->object.region_permutations[region] = (byte)permutation;
 		}
