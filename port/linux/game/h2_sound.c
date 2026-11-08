@@ -264,6 +264,11 @@ static struct
 } const h2_voice_lines[] =
 {
 	{ 6, "20_cry\\pain" }, { 15, "20_cry\\dth_mjr" }, { 18, "20_cry\\dth_hdsht" }, { 14, "20_cry\\dth_slnt" },
+	/* (an agonizing death Halo 2's slow one, a death thrown through the
+	air its fall's; a quiet one its plain death where the silent one is not
+	carried: every death this engine names has a line, none falls back to
+	the stand-in's - the Chief's - voice) */
+	{ 17, "20_cry\\dth_slw" }, { 19, "20_cry\\dth_fall" }, { 14, "20_cry\\dth" }, { 17, "20_cry\\dth" }, { 15, "20_cry\\dth" },
 	{ 7, "20_cry\\pain_mjr" }, { 108, "01_alert\\seefoe" }, { 117, "02_danger\\warn_incmn_grnd" }, { 53, "07_exclaim\\chr_kllfoe" },
 	{ 154, "16_taunt\\tnt" }, { 16, "20_cry\\dth_fall" }, { 9, "20_cry\\pain_fall" }, { 10, "21_yelp\\panic" },
 	{ 115, "03_strike\\strk_grnd" }, { 96, "07_exclaim\\lmnt_deadally" }, { 110, "01_alert\\foundfoe" }, { 111, "01_alert\\seefoe_srprs" },
@@ -4170,6 +4175,34 @@ char const *h2_sound_voice_line(
 		return NULL;
 	}
 	return NULL;
+}
+
+/* (unit_dialogue.c) whether a unit speaks with a Halo 2 character's voice:
+one of the voice families is its and the level carries a voice of it. Its
+speech is then its lines alone - none: silence -, never the stand-in biped's
+dialogue tag's (the Chief's grunts on a Grunt) */
+boolean h2_sound_voice_owned(
+	char const *unit_definition_name)
+{
+	long f, v, w;
+
+	if (!h2_sound_globals.loaded || !unit_definition_name || !h2_voice.voice_count)
+		return FALSE;
+	for (f = 0; h2_voice_families[f].word; f++)
+	{
+		if (!strstr(unit_definition_name, h2_voice_families[f].word))
+			continue;
+		for (v = 0; v < 4 && h2_voice_families[f].voices[v]; v++)
+		{
+			for (w = 0; w < h2_voice.voice_count; w++)
+			{
+				if (!strcmp(h2_voice.voices[w], h2_voice_families[f].voices[v]))
+					return TRUE;
+			}
+		}
+		return FALSE;
+	}
+	return FALSE;
 }
 
 /* A unit's pain or death sound: a Halo 2 Elite's (the unit's definition tag has "elite" in its name) is
