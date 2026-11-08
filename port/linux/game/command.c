@@ -4944,6 +4944,11 @@ static boolean command_buy(
 		}
 		else if (!command_flight_send(side, buy->composition))
 		{
+			/* (its troops not in the map's tags nor the packs: said, not
+			paid) */
+			platform_log("command: buy: %s's %s could not be sent (not paid)", command_side_names[side], buy->key);
+			if (side == _command_side_red)
+				command_notice("%s", T("Those troops can't come: their files are missing"));
 			return FALSE;
 		}
 	}

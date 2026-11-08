@@ -3729,3 +3729,4 @@
 "Needs the barracks and the armory" = "Hacen falta el cuartel y la armería"
 "Already in the field" = "Ya está en el campo"
 "AI COMMANDER" = "COMANDANTE IA"
+"Those troops can't come: their files are missing" = "Esas tropas no pueden venir: faltan sus archivos"
