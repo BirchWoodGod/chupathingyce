@@ -8486,7 +8486,7 @@ static struct
 	boolean shown;              /* (opened this run: the title screen stands down) */
 	boolean focus_pending;      /* (just opened: the focus to the last game's row) */
 	short said;                 /* (the row said: the tests read it) */
-	/* (1.2.0 menu round 3: a screen Halo 2's menu's MEDIA or FORGE & MODES
+	/* (1.2.0 menu round 3: a screen Halo 2's menu's MEDIA or EXTRAS
 	left it for - opened over this engine's main menu -, Halo 2's menu asked
 	for again once the main menu is the screen up; a game played meanwhile
 	lets that go) */
@@ -8751,7 +8751,7 @@ static boolean hub_start_held(void)
 	return FALSE;
 }
 
-/* (1.2.0 menu round 3) a screen Halo 2's menu's MEDIA or FORGE & MODES
+/* (1.2.0 menu round 3) a screen Halo 2's menu's MEDIA or EXTRAS
 dialog left it for, opened over this engine's main menu in the Menu style's
 own look (Classic+'s File Share and Game Manager its own screens); Halo 2's
 menu asked for again once it is closed, the main menu the screen up */

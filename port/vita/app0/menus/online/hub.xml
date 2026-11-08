@@ -44,7 +44,7 @@ settings panel's Open the game hub. -->
 	</strings>
 	<!-- (the card's words, a line a row, as the rows are ordered) -->
 	<strings name="online/hub_text">
-		<string text="Halo CE's own menus as they shipped, with this\nproject's rows added in the same look: Media (File\nShare, Friends, the Game Manager) and Forge &amp; Modes."/>
+		<string text="Halo CE's own menus as they shipped, with this\nproject's rows added in the same look: Media (File\nShare, Friends, the Game Manager) and Extras."/>
 		<string text="Halo 2's own menus, read from your MCC files: its\ncampaign, its multiplayer maps and its lobby. QUIT on\nthat menu brings you back here."/>
 		<string text="The Halo Online style menu: one lobby for Halo CE and\nHalo 2, the server browser, Forge and Customization."/>
 		<string text="Halo 3 is not in this version yet."/>

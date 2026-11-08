@@ -679,7 +679,7 @@ static long h2_menu_tag(char const *name)
 /* ---- (1.2.0 menu round 3, owner Nov 8) the main menu's two rows of this
 project's, in Halo 2's own look - the main menu's list, its font and skin -
 above QUIT: MEDIA (File Share, Friends, the Game Manager, as ElDewrito's
-START > MEDIA) and FORGE & MODES (Forge, Command, Firefight) last. Each opens
+START > MEDIA) and EXTRAS (Forge, Command, Firefight) last. Each opens
 a dialog in CAMPAIGN OPTIONS' own look (its frame, header, items and their
 descriptions, its button key: h2_menu_campaign_refresh fills it), whose item
 leaves Halo 2's menu for this engine's main menu with that screen opened
@@ -726,7 +726,7 @@ static struct
 
 static void h2_menu_main_additions(struct h2_menu_file_screen *screen)
 {
-	static char const *const rows[][2] = { { "ark_media", N_("MEDIA") }, { "ark_modes", N_("FORGE & MODES") } };
+	static char const *const rows[][2] = { { "ark_media", N_("MEDIA") }, { "ark_modes", N_("EXTRAS") } };
 	long quit, k, r;
 
 	h2_menu_words_english = FALSE;
@@ -2699,12 +2699,12 @@ static void h2_menu_campaign_refresh(short screen)
 	}
 	*shown = *master;
 	shown->item_count = 0;
-	/* (MEDIA's and FORGE & MODES' dialogs: CAMPAIGN OPTIONS' look, their own
+	/* (MEDIA's and EXTRAS' dialogs: CAMPAIGN OPTIONS' look, their own
 	header and items) */
 	if (h2_menu_dialog != _h2_menu_dialog_campaign)
 	{
 		snprintf(shown->header, sizeof(shown->header), "%s",
-			h2_menu_words(h2_menu_dialog == _h2_menu_dialog_media ? "MEDIA" : "FORGE & MODES"));
+			h2_menu_words(h2_menu_dialog == _h2_menu_dialog_media ? "MEDIA" : "EXTRAS"));
 		for (k = 0; k < (long)NUMBEROF(h2_menu_dialog_items) && count < H2_MENU_MAXIMUM_ITEMS; k++)
 		{
 			if (h2_menu_dialog_items[k].dialog != h2_menu_dialog)
@@ -2957,7 +2957,7 @@ static void h2_menu_choose(short screen, long item)
 		h2_menu_sound(_h2_menu_sound_error);
 		return;
 	}
-	/* (MEDIA, FORGE & MODES: their dialogs, in CAMPAIGN OPTIONS' look; CAMPAIGN
+	/* (MEDIA, EXTRAS: their dialogs, in CAMPAIGN OPTIONS' look; CAMPAIGN
 	its own) */
 	if (screen == H2_MENU_SCREEN_MAIN)
 	{

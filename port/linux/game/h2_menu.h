@@ -333,7 +333,7 @@ menu at once (h2_menu_main_menu_update); its B then wants the hub again
 void h2_menu_hub_request(void);
 void h2_menu_hub_release(void);
 boolean h2_menu_hub_return_take(void);
-/* (1.2.0 menu round 3) the screen the main menu's MEDIA or FORGE & MODES
+/* (1.2.0 menu round 3) the screen the main menu's MEDIA or EXTRAS
 dialog left Halo 2's menu for, once ("forge", "command", "firefight",
 "fileshare", "friends", "mods"; NULL none): menu_functions.c opens it over
 this engine's main menu, and Halo 2's menu again once it is closed */
