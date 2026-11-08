@@ -2295,6 +2295,150 @@ static void sound_tables_dump(char const *path, char const *map_name)
 	platform_log("h2 sound: %s: the tables written to %s", map_name, path);
 }
 
+/* ---------- the lengths of the scripts' sounds and the mission dialogue's lines
+
+Halo 2's scripts time themselves on their sounds' lengths -
+(sleep (sound_impulse_language_time line)), (sleep (ai_play_line ...)), a
+command script's cs_play_line -, and Halo 2 knows every sound's length from
+its tag (function_18a1c0: the duration, in ticks). Here a sound no pool sound
+carries has no tag of its own, so its length is kept from the load, while the
+gestalt is open: each script sound's and each mission dialogue line's longest
+permutation, in ticks (decoded bytes over 2 bytes a sample, the codec's
+channels and rate). h2_sound_length_ticks gives it, -1 for a sound not
+known */
+enum { SOUND_LENGTHS_MAXIMUM = 4096 };
+static struct
+{
+	unsigned long hash;
+	short ticks;
+} sound_lengths[SOUND_LENGTHS_MAXIMUM];
+static long sound_length_count;
+
+static unsigned long sound_name_hash(char const *name)
+{
+	unsigned long h = 2166136261UL;
+
+	for (; *name; name++)
+	{
+		unsigned char c = (unsigned char)*name;
+
+		if (c >= 'A' && c <= 'Z')
+			c = (unsigned char)(c - 'A' + 'a');
+		h = (h ^ c) * 16777619UL;
+	}
+	return h;
+}
+
+static void sound_length_add(struct h2_caches const *caches, struct sound_name const *sound_names, long sound_name_count, char const *h2_name)
+{
+	char name[NAME_BYTES];
+	long which, r, i;
+	struct h2_cache_tag tag;
+	struct h2_snd snd;
+	unsigned long hash;
+	double longest = 0.0;
+	int channels;
+	long rate;
+
+	if (!h2_name || !*h2_name || sound_length_count >= SOUND_LENGTHS_MAXIMUM)
+		return;
+	hash = sound_name_hash(bare(h2_name));
+	for (i = 0; i < sound_length_count; i++)
+	{
+		if (sound_lengths[i].hash == hash)
+			return;
+	}
+	snprintf(name, sizeof(name), "sound\\%s", bare(h2_name));
+	if (!h2_sound_find(sound_names, sound_name_count, name, &which, &tag) || !caches->gestalt[which] ||
+		!h2_gestalt_sound(caches->gestalt[which], tag.address, &snd) || snd.range_count < 1)
+	{
+		return;
+	}
+	channels = h2_gestalt_codec_channels(snd.codec);
+	rate = h2_gestalt_codec_rate(snd.codec);
+	if (!channels || !rate)
+		return;
+	for (r = 0; r < snd.range_count; r++)
+	{
+		struct h2_snd_range range;
+		long k;
+
+		if (!h2_gestalt_range(caches->gestalt[which], snd.first_range + r, &range))
+			continue;
+		for (k = 0; k < range.permutation_count; k++)
+		{
+			struct h2_snd_permutation permutation;
+			double seconds;
+
+			if (!h2_gestalt_permutation(caches->gestalt[which], range.first_permutation + k, 0, &permutation))
+				continue;
+			seconds = (double)permutation.decoded_bytes / (2.0 * channels * rate);
+			if (seconds > longest)
+				longest = seconds;
+		}
+	}
+	if (longest <= 0.0)
+		return;
+	sound_lengths[sound_length_count].hash = hash;
+	sound_lengths[sound_length_count].ticks = (short)MIN(longest * 30.0 + 0.5, 32000.0);
+	sound_length_count++;
+}
+
+/* the mission dialogue's lines ('mdlg' tags of the level: each line's
+variants' sounds) given their lengths */
+static void sound_lengths_add_dialogue(struct h2_caches const *caches, struct sound_name const *sound_names, long sound_name_count)
+{
+	long tag, count;
+
+	if (!caches->cache[0])
+		return;
+	count = h2_cache_tag_count(caches->cache[0]);
+	for (tag = 0; tag < count; tag++)
+	{
+		struct h2_cache_tag t;
+		long line_count, i;
+		unsigned long lines;
+
+		if (!h2_cache_tag_get(caches->cache[0], tag, &t) || t.group_tag != 'mdlg' ||
+			!h2_cache_block(caches->cache[0], t.address, 0x10, &line_count, &lines) || line_count <= 0)
+		{
+			continue;
+		}
+		for (i = 0; i < line_count; i++)
+		{
+			long variant_count, v;
+			unsigned long variants;
+
+			if (!h2_cache_block(caches->cache[0], lines + 0x10 * i + 4, 0x10, &variant_count, &variants))
+				continue;
+			for (v = 0; v < variant_count; v++)
+			{
+				long sound = h2_cache_reference(caches->cache[0], variants + 0x10 * v + 4);
+
+				if (sound != NONE)
+					sound_length_add(caches, sound_names, sound_name_count, h2_cache_tag_name(caches->cache[0], sound));
+			}
+		}
+	}
+}
+
+long h2_sound_length_ticks(
+	char const *h2_name)
+{
+	unsigned long hash;
+	long i;
+
+	if (!h2_name || !*h2_name)
+		return -1;
+	hash = sound_name_hash(bare(h2_name));
+	for (i = 0; i < sound_length_count; i++)
+	{
+		if (sound_lengths[i].hash == hash)
+			return sound_lengths[i].ticks;
+	}
+	return -1;
+}
+
 void h2_sounds_map_loaded(
 	char const *map_name)
 {
@@ -2582,6 +2726,12 @@ void h2_sounds_map_loaded(
 		long n = h2_scripts_sound_names(script_sound_names, MAXIMUM_SCRIPT_GROUPS * H2_SOUND_RANGE_PERMUTATIONS), q, groups;
 
 		script_sound_count = 0;
+		sound_length_count = 0;
+		for (q = 0; q < n; q++)
+			sound_length_add(&caches, sound_names, sound_name_count, script_sound_names[q]);
+		sound_lengths_add_dialogue(&caches, sound_names, sound_name_count);
+		if (dump)
+			platform_log("h2 sound: %ld script sounds and dialogue lines with their lengths", sound_length_count);
 		for (q = 0; q < n; q++)
 		{
 			long r;
@@ -3849,28 +3999,67 @@ void h2_sounds_update(
 	if (!h2_sound_globals.loaded || global_structure_bsp_tag_index_get() == NONE)
 		return;
 	palette_update();
-	/* (test: HALO_H2_LOOP_TEST="<seconds>:<looping sound>" starts it then,
-	as sound_looping_start would - a cue the level's play does not reach
-	headless) */
+	/* (test: HALO_H2_LOOP_TEST="<seconds>:<looping sound>[;<seconds>:[stop=|alt=|noalt=|scale=<x>=]<looping sound>...]"
+	starts each then, as sound_looping_start would - a cue the level's play
+	does not reach headless -, or stops it / sets its alternate / its scale
+	as the scripts' functions would) */
 	{
 		static char const *test;
-		static double test_at = -1.0;
+		static long test_cue;
 		char const *setting_text = getenv("HALO_H2_LOOP_TEST");
 
 		if (setting_text && test != setting_text)
 		{
 			test = setting_text;
-			test_at = atof(setting_text);
+			test_cue = 0;
 		}
-		if (test && test_at >= 0.0 && h2_sound_globals.time + (double)dt >= test_at && strchr(test, ':'))
+		while (test && test_cue >= 0)
 		{
-			long tag_index = h2_sound_looping(strchr(test, ':') + 1);
+			char const *cue = test;
+			char const *colon, *end, *name;
+			char what[16] = "start", loop_name[160];
+			double at;
+			long tag_index, k;
 
-			platform_log("h2 sound: test: %s started at %.1f s (%s)", strchr(test, ':') + 1, h2_sound_globals.time,
+			for (k = 0; k < test_cue && cue; k++)
+				cue = strchr(cue, ';') ? strchr(cue, ';') + 1 : NULL;
+			if (!cue || !*cue || !(colon = strchr(cue, ':')))
+			{
+				test_cue = -1;
+				break;
+			}
+			at = atof(cue);
+			if (h2_sound_globals.time + (double)dt < at)
+				break;
+			name = colon + 1;
+			/* (the kind before the name, '=' between - no spaces: the harness
+			passes the setting through a word list) */
+			if (!strncmp(name, "stop=", 5) || !strncmp(name, "alt=", 4) || !strncmp(name, "noalt=", 6) || !strncmp(name, "scale=", 6))
+			{
+				snprintf(what, sizeof(what), "%.*s", (int)(strchr(name, '=') - name), name);
+				name = strchr(name, '=') + 1;
+				if (!strcmp(what, "scale"))
+					name = strchr(name, '=') ? strchr(name, '=') + 1 : name;
+			}
+			end = strchr(name, ';');
+			snprintf(loop_name, sizeof(loop_name), "%.*s", end ? (int)(end - name) : (int)strlen(name), name);
+			tag_index = h2_sound_looping(loop_name);
+			platform_log("h2 sound: test: %s %s at %.1f s (%s)", what, loop_name, h2_sound_globals.time,
 				tag_index != NONE ? tag_get_name(tag_index) : "not carried");
 			if (tag_index != NONE)
-				scripted_looping_sound_start(tag_index, NONE, 1.f);
-			test_at = -1.0;
+			{
+				if (!strcmp(what, "stop"))
+					scripted_looping_sound_stop(tag_index);
+				else if (!strcmp(what, "alt"))
+					scripted_looping_sound_set_alternate(tag_index, TRUE);
+				else if (!strcmp(what, "noalt"))
+					scripted_looping_sound_set_alternate(tag_index, FALSE);
+				else if (!strcmp(what, "scale"))
+					scripted_looping_sound_set_scale(tag_index, (real)atof(colon + 7));
+				else
+					scripted_looping_sound_start(tag_index, NONE, 1.f);
+			}
+			test_cue++;
 		}
 	}
 	if (!h2_sound_globals.emitter_count)

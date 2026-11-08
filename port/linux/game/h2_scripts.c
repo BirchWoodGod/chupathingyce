@@ -1076,7 +1076,13 @@ H2_ALIGN static void print_evaluate(short function_index, long thread_index, boo
 
 	if (!a)
 		return;
-	platform_log("h2 script print: %s", a[0] ? (char const *)a[0] : "");
+	/* (the tick and the script, for a timeline of a level's scripted events
+	against Halo 2's scripts) */
+	{
+		char const *thread = hs_runtime_get_executing_thread_name();
+
+		platform_log("h2 script print: %s [tick %ld %s]", a[0] ? (char const *)a[0] : "", (long)game_time_get(), thread ? thread : "?");
+	}
 	hs_return(thread_index, 0);
 }
 
@@ -1611,12 +1617,29 @@ H2_ALIGN static void sound_impulse_language_time_evaluate(short function_index, 
 	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0], &seconds) : NONE;
 	if (tag_index != NONE)
 		ticks = (long)(seconds * 30.0f + 0.5f);
-	/* (a line no pool sound carries: three seconds, a dialogue line's
+	/* (a sound no pool sound carries: its length from the level's gestalt
+	(h2_sound_length_ticks), as Halo 2 reads every sound's from its tag
+	(function_18a1c0); one not even known: three seconds, a dialogue line's
 	length - 0 made `(sleep (- (sound_impulse_language_time line) 60))`
 	a sleep of negative ticks, forever: 01b's 1st_malta never docked the
 	boarding craft) */
 	else if (a[0] != NONE)
+	{
+		long i;
+
 		ticks = 90;
+		for (i = 0; i < h2_scripts_globals.sound_count; i++)
+		{
+			if (h2_scripts_globals.sounds[i].handle == (unsigned long)a[0])
+			{
+				long known = h2_sound_length_ticks(h2_scripts_globals.sounds[i].name);
+
+				if (known > 0)
+					ticks = known;
+				break;
+			}
+		}
+	}
 	hs_return(thread_index, ticks);
 }
 
@@ -3800,6 +3823,29 @@ static boolean call_convert(struct conversion *c, struct hs_syntax_node *call)
 
 	if (!name || name_node->type != _hs_function_name)
 		return FALSE;
+	/* (HALO_H2_SCRIPT_INDEX_LOG=1: each function's index in the MCC map's
+	own numbering, once - to find it in the Halo 2 decomp's function table,
+	whose evaluators are annotated with their index) */
+	if (getenv("HALO_H2_SCRIPT_INDEX_LOG"))
+	{
+		for (i = 0; i < h2_scripts_globals.count && strcmp(h2_scripts_globals.functions[i].name, name); i++)
+			;
+		if (i == h2_scripts_globals.count)
+		{
+			char signature[256];
+			struct hs_syntax_node const *argument;
+			int used = 0;
+
+			/* (the first call's argument types, this engine's names, to tell
+			the decomp's entry of the same index from a neighbour's) */
+			for (argument = node_get(c, name_node->next_node_index); argument && used < 200; argument = node_get(c, argument->next_node_index))
+			{
+				used += snprintf(signature + used, sizeof(signature) - used, "%s%s", used ? "," : "",
+					hs_type_valid(argument->type) ? hs_type_names[argument->type] : "?");
+			}
+			platform_log("h2 script index: %d %s (%s)", (int)call->function_index, name, signature);
+		}
+	}
 	/* this engine's, where it does what Halo 2's does with these arguments */
 	engine_name = name;
 	for (i = 0; i < (int)NUMBEROF(engine_aliases); i++)

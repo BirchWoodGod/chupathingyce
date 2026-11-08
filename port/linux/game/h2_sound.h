@@ -100,6 +100,12 @@ played by this engine's looping sounds (scripted_looping_sound_start...);
 NONE if none */
 long h2_sound_looping(
 	char const *h2_name);
+/* (h2_scripts.c, h2_ai.c) the length in ticks of a script sound or a
+mission dialogue line, carried or not (the longest permutation, from the
+level's gestalt at load - Halo 2's sound_impulse_language_time knows every
+sound's); -1 for one not known */
+long h2_sound_length_ticks(
+	char const *h2_name);
 /* (h2_scripts.c) a script's sound, named as above: the pool sound carrying
 it, made to play its own permutation next, and that permutation's length;
 FALSE if none carries it */
