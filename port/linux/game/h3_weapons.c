@@ -468,8 +468,16 @@ H2_ALIGN static short h3w_shader(struct build *build, struct h3_spartan const *s
 	sh->bump_scale = m->bump_scale[0];
 	memcpy(sh->illum_color, m->illum_color, sizeof(sh->illum_color));
 	/* (Halo 2's material record: what the soso writer and the per-pixel pass
-	read - its detail and bump scales, its highlight's colours and curve) */
-	sh->material.known = TRUE;
+	read - its detail and bump scales, its highlight's colours and curve.
+	OFF by default for now - a STAND-IN look, the plain model shader -:
+	with it, once a Halo 3 weapon is made again after the spawn's (a death,
+	a pickup, "@weapon") the world draws through the weapon's maps - red/green
+	bump bands, or black - until the level is left: a texture stage the
+	per-pixel model pass leaves set that the environment pass inherits
+	(~/halo-test-out/h3-sandbox/NOTES.md: HALO_H2_MATERIALS_OLD=1 clears it;
+	the renderer's fix is the h3/lighting lane's). HALO_H3_WEAPON_MATERIALS=1
+	brings the record back) */
+	sh->material.known = getenv("HALO_H3_WEAPON_MATERIALS") && atoi(getenv("HALO_H3_WEAPON_MATERIALS")) > 0;
 	sh->material.bump_tag = sh->material.base_tag = sh->material.detail_tag = sh->material.secondary_tag = NONE;
 	sh->material.cube_tag = sh->material.change_colour_tag = NONE;
 	sh->material.bump_scale[0] = m->bump_scale[0];
