@@ -26,7 +26,8 @@ and log-off). --mode picks a failure to act out:
   not_owned (no key for 976734), kick (the server logs the client off during
   PICS), badmulti (a malformed Multi first), slow (each CDN answer 0.25 s late:
   the client's heartbeats must go on during the download), losesession (the CM
-  connection cut 1.5 s after the first logon, the CDN slow: the job revokes on a
+  connection cut 1.5 s after the first logon (outage: the CDN gone for 8 s mid-download: the client waits
+  and goes on),, the CDN slow: the job revokes on a
   new connection, signs in again with a new QR and resumes).
 
 --host (a LAN address for the dev Vita), --chunk-kb (Steam's are 1024) and --scale (the made-up maps' size,
@@ -302,6 +303,7 @@ class State:
         self.corrupted = set()
         self.dropped = False
         self.lost = False
+        self.outage_start = None
 
     def log(self, line):
         with self.lock:
@@ -537,6 +539,14 @@ def cdn_client(state, conn):
                     state.log("cdn: chunk corrupted")
         except (IndexError, ValueError, KeyError):
             pass
+        if state.mode == "outage" and status == 200 and parts[2] == "chunk":
+            # (the Wi-Fi gone for 8 s after the fourth chunk: every connection cut at once meanwhile)
+            if state.outage_start is None and count > 3:
+                state.outage_start = time.time()
+                state.log("cdn: outage begins")
+            if state.outage_start is not None and time.time() - state.outage_start < 8:
+                conn.close()
+                return
         if state.mode == "drop_once" and not state.dropped and status == 200 and parts[2] == "chunk" and count > 3:
             state.dropped = True
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body[:len(body) // 2])

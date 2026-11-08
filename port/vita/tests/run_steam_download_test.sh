@@ -176,6 +176,8 @@ flow job-cancel slow 1 cancel 3
 flow job-lost losesession 1 ok
 grep -q "attempts=2" "$out/flow-job-lost/line" || { echo "FAIL job-lost: not signed in again"; status=1; }
 grep -q "resumed\|already there" "$out/flow-job-lost/log.txt" || { echo "FAIL job-lost: nothing kept"; status=1; }
+flow job-outage outage 1 ok
+grep -q "waits=[1-9]" "$out/flow-job-outage/line" || { echo "FAIL job-outage: no wait for the network"; status=1; }
 sub=
 
 echo "--- TLS (the test's own authority built into a test build; never in a game build)"
