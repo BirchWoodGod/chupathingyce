@@ -3216,7 +3216,11 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 			short first = h2fx_volumes_for(build, type, marker, &made);
 
 			if (first == NONE)
+			{
 				h2fx.left_out_light_volumes++;
+				if (getenv("HALO_H2_EFFECTS_DEBUG"))
+					platform_log("h2 effects: light volume %s of %s left out", h2_cache_tag_name(build->cache, type), name);
+			}
 			for (n = 0; n < made; n++)
 				h2fx_attachment_add(build, tag, name, group, NONE, NONE, NONE, (short)(first + n), marker, scale);
 			continue;
