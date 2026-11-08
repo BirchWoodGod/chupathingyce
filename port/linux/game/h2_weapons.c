@@ -1962,27 +1962,29 @@ H2_ALIGN static short h2w_plasma_masked_made(struct build *build, long shader_ta
 		light = p[2] > light ? p[2] : light;
 		if (kind == 2)
 		{
-			/* (a sword's blade - plasma_mask_offset: its mask's channels
-			are masks, not colours - red the blade's body, green its
-			outline; its offset map the plasma's veins, dark lines across a
-			grey blade. Drawn as the owner's MCC frames show it: a deep
-			blue body (the plasma constant's blue, its cyan's green
-			halved), lighter blue-white veins along the offset map's lines,
-			pink-magenta only at the very edge - alpha blended by the body,
-			so it stays blue over bright ground; added, or the mask drawn as
-			colour, it was a pale white-lavender sheet) */
+			/* (a sword's blade - plasma_mask_offset - where the pass itself
+			cannot be drawn (h2_level.c plasma_mask_offset_fill: the PC's
+			and the Vita's renderers draw it; this is only its fallback): the
+			pass's colour as it is with its plasma full on - the mask's
+			colour times the tint, plus the glow where the mask's alpha is
+			not (Halo 2's "dull and colorize": tint 5bffff, glow 15061a) -
+			lightened along the offset map's veins, alpha blended by the
+			mask's body. No colour of its own: the old stand-in's
+			pink-magenta edge (255,110,225) over a deep blue read purple) */
 			float body = p[2] / 255.0f, edge = p[1] / 255.0f;
 			float vein = veins ? veins[k] / 255.0f : 0.0f;
-			float rgb[3], e = edge * edge, a;
+			float rgb[3], a, mask_a = p[3] / 255.0f;
 			int c;
 
-			rgb[0] = 60.0f + 140.0f * vein;     /* R */
-			rgb[1] = 105.0f + 130.0f * vein;    /* G */
-			rgb[2] = 245.0f + 10.0f * vein;     /* B */
-			rgb[0] += (255.0f - rgb[0]) * e;
-			rgb[1] += (110.0f - rgb[1]) * e;
-			rgb[2] += (225.0f - rgb[2]) * e;
-			a = body * 1.3f + e;
+			for (c = 0; c < 3; c++)
+			{
+				float tint = (float)((blade_colours[0] >> (16 - 8 * c)) & 255);
+				float glow = (float)((blade_colours[1] >> (16 - 8 * c)) & 255);
+
+				rgb[c] = (p[2 - c] / 255.0f) * tint + (1.0f - mask_a) * glow;
+				rgb[c] += (255.0f - rgb[c]) * 0.5f * vein;
+			}
+			a = body * 1.3f + edge * edge;
 			a = a > 1.0f ? 1.0f : a;
 			for (c = 0; c < 3; c++)
 				p[2 - c] = (unsigned char)(rgb[c] > 255.0f ? 255.0f : rgb[c]);

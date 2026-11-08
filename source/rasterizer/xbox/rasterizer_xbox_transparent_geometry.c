@@ -181,6 +181,8 @@ extern void (*halo_custom_fragment_program)(const char *source, const float *uni
 NULL elsewhere */
 void (*halo_custom_fragment_program_cg)(const char *body, const float *uniforms, int vec4_count) = NULL;
 
+#include "math/h2_periodic_functions.h"
+
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 #include "rasterizer/vita/rasterizer_vita_custom_programs.h"
 #else
@@ -442,17 +444,17 @@ static void h2_plasma_live_colour(byte const *map, real time, float out[3])
 	csmemcpy(&rate, map + 0x34, sizeof(float));
 	if (shape <= 0 || shape > 11 || period <= 0.0f || rate <= 0.0f || getenv("HALO_H2_PLASMA_STILL"))
 		return;
-	/* (a variable-period shape - 3, 5, 7 - runs by an input the shader
-	has none of: at its start. The sword's tint and glow are diagonal
-	waves of variable period at 0.01 s: cyan 5bffff to a lavender cda4ff
-	(MCC shared.map energy_blade_top's 22nd animated parameter), 15061a to
-	332500. HALO_H2_PLASMA_FAST_MEAN=1 shows a wave shorter than a frame
-	at its time average instead (its middle): tried for MCC's brighter,
-	whiter blade (owner4 214104) - the blade went pink-lavender over the
-	mask's own violet (runs/sw6), not MCC's cyan-white, so the start stays) */
-	v = (shape & 1) && shape >= 3 && shape <= 7 ?
-		(period < 1.0f / 30.0f && getenv("HALO_H2_PLASMA_FAST_MEAN") ? 0.5f : 0.0f) :
-		periodic_function_evaluate(shape, time * rate / period);
+	/* (every shape by Halo 2's own evaluator and table, the "variable
+	period" ones - 3, 5, 7 - too, as Halo 2 does (function_17c900,
+	h2_periodic_functions.h). The sword's tint and glow are diagonal waves
+	of variable period at 0.01 s: cyan 5bffff to a lavender cda4ff (MCC
+	shared.map energy_blade_top's 22nd animated parameter), 15061a to
+	its second colour - sampled a frame at a time, a shimmer between the two, as the
+	real Halo 2's held sword measures ((150,203,249)..(241,182,240) frame to
+	frame, fable-audit h2ref sword_f*). Held at their start before, a still
+	cyan. HALO_H2_PLASMA_VARIABLE_STILL=1: the old start, to compare) */
+	v = (shape & 1) && shape >= 3 && shape <= 7 && getenv("HALO_H2_PLASMA_VARIABLE_STILL") ? 0.0f :
+		h2_periodic_function_evaluate(shape, time * rate / period);
 	v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
 	csmemcpy(a, map + 4, sizeof(a));
 	csmemcpy(b, map + 16, sizeof(b));
@@ -475,9 +477,8 @@ static float h2_plasma_live_value(float low, float high, float shape, float peri
 
 	if (type <= 0 || type > 11 || period <= 0.0f || rate <= 0.0f || getenv("HALO_H2_PLASMA_STILL"))
 		return low;
-	v = (type & 1) && type >= 3 && type <= 7 ?
-		(period < 1.0f / 30.0f && getenv("HALO_H2_PLASMA_FAST_MEAN") ? 0.5f : 0.0f) :
-		periodic_function_evaluate(type, time * rate / period);
+	v = (type & 1) && type >= 3 && type <= 7 && getenv("HALO_H2_PLASMA_VARIABLE_STILL") ? 0.0f :
+		h2_periodic_function_evaluate(type, time * rate / period);
 	v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
 	return low + (high - low) * v;
 }
