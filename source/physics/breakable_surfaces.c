@@ -389,33 +389,47 @@ static boolean breakable_surface_port_instance_pane(
 	return TRUE;
 }
 
-/* port: the bsp's surfaces that are instances' panes, counted once a bsp
-(none: no object test reads them) */
+/* port: the bsp's surfaces that are instances' panes, listed once a bsp
+(none: no object test reads them). Every collision test against a scenery or
+machine asks for its panes (collision_models.c): the walk over all the bsp's
+breakable surfaces for each - an element lookup a surface, ~500 tests a tick
+for each of 01b's 19 settling bodies - now over the marked ones alone, in the
+same order (an unmarked surface is no instance's pane: the same answers) */
+static short breakable_surface_port_marked[MAXIMUM_BREAKABLE_SURFACES_PER_MAP];
+static struct structure_breakable_surface const *breakable_surface_port_marked_surfaces[MAXIMUM_BREAKABLE_SURFACES_PER_MAP];
+static short breakable_surface_port_marked_count;
+
 static boolean breakable_surface_port_bsp_has_instances(
 	struct structure_bsp const *structure_bsp)
 {
 	static struct structure_bsp const *counted_bsp;
 	static unsigned long counted_generation;
-	static boolean has_instances;
+	static long counted_count = -1;
 	extern unsigned long halo_structure_bsp_generation;
 
-	if (counted_bsp != structure_bsp || counted_generation != halo_structure_bsp_generation)
+	if (counted_bsp != structure_bsp || counted_generation != halo_structure_bsp_generation ||
+		counted_count != structure_bsp->breakable_surfaces.count)
 	{
 		long index;
 
-		has_instances = FALSE;
+		breakable_surface_port_marked_count = 0;
 		for (index = 0; index < structure_bsp->breakable_surfaces.count && index < MAXIMUM_BREAKABLE_SURFACES_PER_MAP; index++)
 		{
-			if (TAG_BLOCK_GET_ELEMENT(&structure_bsp->breakable_surfaces, index, struct structure_breakable_surface)->unused[0] ==
-				BREAKABLE_SURFACE_PORT_INSTANCE_MARK)
+			struct structure_breakable_surface const *surface =
+				TAG_BLOCK_GET_ELEMENT(&structure_bsp->breakable_surfaces, index, struct structure_breakable_surface);
+
+			if (surface->unused[0] == BREAKABLE_SURFACE_PORT_INSTANCE_MARK)
 			{
-				has_instances = TRUE;
+				breakable_surface_port_marked[breakable_surface_port_marked_count] = (short)index;
+				breakable_surface_port_marked_surfaces[breakable_surface_port_marked_count] = surface;
+				breakable_surface_port_marked_count++;
 			}
 		}
 		counted_bsp = structure_bsp;
 		counted_generation = halo_structure_bsp_generation;
+		counted_count = structure_bsp->breakable_surfaces.count;
 	}
-	return has_instances;
+	return breakable_surface_port_marked_count > 0;
 }
 
 short breakable_surface_port_object_pane(
@@ -424,7 +438,7 @@ short breakable_surface_port_object_pane(
 {
 	struct structure_bsp *structure_bsp;
 	struct object_datum *object;
-	short index;
+	short index, marked;
 
 	if (!globals || local_pane < 0 || global_structure_bsp_index == NONE ||
 		(structure_bsp = global_structure_bsp_get()) == NULL ||
@@ -433,13 +447,12 @@ short breakable_surface_port_object_pane(
 	{
 		return NONE;
 	}
-	for (index = 0; index < structure_bsp->breakable_surfaces.count && index < MAXIMUM_BREAKABLE_SURFACES_PER_MAP; index++)
+	for (marked = 0; marked < breakable_surface_port_marked_count; marked++)
 	{
 		short local;
 
-		if (breakable_surface_port_instance_pane(
-				TAG_BLOCK_GET_ELEMENT(&structure_bsp->breakable_surfaces, index, struct structure_breakable_surface),
-				object, &local) &&
+		index = breakable_surface_port_marked[marked];
+		if (breakable_surface_port_instance_pane(breakable_surface_port_marked_surfaces[marked], object, &local) &&
 			local == local_pane)
 		{
 			return index;
@@ -455,7 +468,7 @@ short breakable_surface_port_object_flags(
 {
 	struct structure_bsp *structure_bsp;
 	struct object_datum *object;
-	short index, count = 0;
+	short index, marked, count = 0;
 
 	if (!globals || global_structure_bsp_index == NONE ||
 		(structure_bsp = global_structure_bsp_get()) == NULL ||
@@ -464,13 +477,12 @@ short breakable_surface_port_object_flags(
 	{
 		return 0;
 	}
-	for (index = 0; index < structure_bsp->breakable_surfaces.count && index < MAXIMUM_BREAKABLE_SURFACES_PER_MAP; index++)
+	for (marked = 0; marked < breakable_surface_port_marked_count; marked++)
 	{
 		short local;
 
-		if (breakable_surface_port_instance_pane(
-				TAG_BLOCK_GET_ELEMENT(&structure_bsp->breakable_surfaces, index, struct structure_breakable_surface),
-				object, &local) &&
+		index = breakable_surface_port_marked[marked];
+		if (breakable_surface_port_instance_pane(breakable_surface_port_marked_surfaces[marked], object, &local) &&
 			local >= 0 && local < 8 * flags_size)
 		{
 			if (!count)

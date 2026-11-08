@@ -133,8 +133,14 @@ void platform_log(const char *format, ...);
 static int model_part_profile_on = -1;
 static unsigned long long model_part_profile_us[5];
 static unsigned long model_part_profile_parts;
+/* (Halo 2 materials' per-pixel passes, rasterizer_model_h2_pass: the states
+before them, each pass's program values, each pass's draw, the states after;
+the calls and the passes drawn) */
+static unsigned long long h2_pass_profile_us[4];
+static unsigned long h2_pass_profile_calls, h2_pass_profile_draws;
 #define MODEL_PART_PROFILE_ON() (model_part_profile_on > 0 && halo_fine_render_on)
 #define MODEL_PART_NOW() (MODEL_PART_PROFILE_ON() ? halo_fine_render_now() : 0)
+#define H2_PASS_ADD(slot, from) do { if (MODEL_PART_PROFILE_ON()) { unsigned long long now_ = halo_fine_render_now(); h2_pass_profile_us[slot] += now_ - (from); (from) = now_; } } while (0)
 #define MODEL_PART_ADD(slot, from) do { if (MODEL_PART_PROFILE_ON()) { unsigned long long now_ = halo_fine_render_now(); model_part_profile_us[slot] += now_ - (from); (from) = now_; } } while (0)
 void halo_model_part_profile_report(unsigned long frames)
 {
@@ -145,6 +151,13 @@ void halo_model_part_profile_report(unsigned long frames)
 			model_part_profile_us[2] / 1000.0 / frames, model_part_profile_us[3] / 1000.0 / frames, model_part_profile_us[4] / 1000.0 / frames);
 		memset(model_part_profile_us, 0, sizeof(model_part_profile_us));
 		model_part_profile_parts = 0;
+		if (h2_pass_profile_calls)
+			platform_log("h2 pass split (ms/frame over %.1f parts, %.1f pass draws a frame): states %.2f program %.2f draw %.2f after %.2f",
+				(double)h2_pass_profile_calls / frames, (double)h2_pass_profile_draws / frames,
+				h2_pass_profile_us[0] / 1000.0 / frames, h2_pass_profile_us[1] / 1000.0 / frames,
+				h2_pass_profile_us[2] / 1000.0 / frames, h2_pass_profile_us[3] / 1000.0 / frames);
+		memset(h2_pass_profile_us, 0, sizeof(h2_pass_profile_us));
+		h2_pass_profile_calls = h2_pass_profile_draws = 0;
 	}
 }
 #endif
@@ -2075,6 +2088,12 @@ static void rasterizer_model_h2_pass(
 	short light_count = lighting->distant_light_count > 2 ? 2 : lighting->distant_light_count;
 	short light_index;
 	int pass;
+#ifdef HALO_LINUX
+	unsigned long long pass_from = MODEL_PART_NOW();
+
+	if (MODEL_PART_PROFILE_ON())
+		h2_pass_profile_calls++;
+#endif
 
 	/* (a cinematic's lights: object_lights.c's mark) */
 	{
@@ -2139,8 +2158,14 @@ static void rasterizer_model_h2_pass(
 		rasterizer_set_texture(0, 0, 1, shader_model->model.multipurpose_map.index, shader_permutation_index);
 		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_SRCBLEND, D3DBLEND_DESTCOLOR);
 		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_DESTBLEND, D3DBLEND_ZERO);
+#ifdef HALO_LINUX
+		H2_PASS_ADD(0, pass_from);
+#endif
 		h2_material_model_pass_program(extension, (float const (*)[3])directions, (float const (*)[3])colors,
 			light_count, secondary, camera, _h2_model_pass_secondary, uniforms[2]);
+#ifdef HALO_LINUX
+		H2_PASS_ADD(1, pass_from);
+#endif
 		rasterizer_draw(
 			triangle_buffer,
 			dynamic_triangle_buffer_index,
@@ -2148,6 +2173,11 @@ static void rasterizer_model_h2_pass(
 			triangle_count,
 			vertex_buffer,
 			dynamic_vertex_buffer_index);
+#ifdef HALO_LINUX
+		H2_PASS_ADD(2, pass_from);
+		if (MODEL_PART_PROFILE_ON())
+			h2_pass_profile_draws++;
+#endif
 		rasterizer_set_texture(0, 0, 1, shader_model->model.base_map.index, shader_permutation_index);
 	}
 	for (pass = _h2_model_pass_relief; pass <= _h2_model_pass_specular; pass++)
@@ -2173,8 +2203,14 @@ static void rasterizer_model_h2_pass(
 			IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_SRCBLEND, D3DBLEND_ONE);
 			IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_DESTBLEND, D3DBLEND_ZERO);
 		}
+#ifdef HALO_LINUX
+		H2_PASS_ADD(0, pass_from);
+#endif
 		h2_material_model_pass_program(extension, (float const (*)[3])directions, (float const (*)[3])colors,
 			light_count, ambient, camera, mode, uniforms[pass]);
+#ifdef HALO_LINUX
+		H2_PASS_ADD(1, pass_from);
+#endif
 		rasterizer_draw(
 			triangle_buffer,
 			dynamic_triangle_buffer_index,
@@ -2182,6 +2218,11 @@ static void rasterizer_model_h2_pass(
 			triangle_count,
 			vertex_buffer,
 			dynamic_vertex_buffer_index);
+#ifdef HALO_LINUX
+		H2_PASS_ADD(2, pass_from);
+		if (MODEL_PART_PROFILE_ON())
+			h2_pass_profile_draws++;
+#endif
 	}
 	h2_material_model_pass_program(extension, NULL, NULL, 0, NULL, NULL, 0, NULL);
 	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHABLENDENABLE, FALSE);
@@ -2191,6 +2232,7 @@ static void rasterizer_model_h2_pass(
 #ifdef HALO_LINUX
 	local_part_state_valid = FALSE;
 	local_static_states_valid = FALSE;
+	H2_PASS_ADD(3, pass_from);
 #endif
 }
 
