@@ -548,6 +548,9 @@ enum
 	/* (START FIREFIGHT with its packs not built yet: PREPARING FIREFIGHT,
 	command.c's command_prepare_*) */
 	_function_forge_firefight_prepare,
+	/* (SETTINGS > SOUND: left and right on a row) */
+	_function_sound_left,
+	_function_sound_right,
 };
 
 /* in port_game_data_input_names' order */
@@ -647,6 +650,8 @@ enum
 	_input_online_main,
 	_input_cascade,
 	_input_start,
+	/* (SETTINGS > SOUND's rows, values and description) */
+	_input_sound,
 };
 
 /* what a line of typing is for */
@@ -24868,6 +24873,142 @@ static void cascade_tab(int direction)
 	platform_log("menus: cascade: the %s tab", cascade_tab_names[cascade.tab]);
 }
 
+/* ---- SETTINGS > SOUND (1.2.0 menu rework, owner Nov 5: menus/halo3/sound.xml h3/sound/screen, every menu
+style): the master volume, Halo's sound classes' volumes - music, effects, dialogue, ambience, both games
+(dsound_sdl.c halo_sound_class_volume, live) - and the menu music under the live background; each row's
+value in the second column, "(DEFAULT)" on the default, the selected row's description under them. Left
+and right change it by a tenth (the menu music by the settings panel's steps), set as the settings panel
+sets it - on the Vita its row (settings.txt), on a PC config.toml */
+static struct
+{
+	char const *row;
+	char const *name;
+	char const *variable;
+	char const *config;
+	char const *description;
+} const sound_rows[] =
+{
+	{ "master", N_("MASTER VOLUME"), "HALO_VOLUME", "audio.volume", N_("The volume of everything the game plays.") },
+	{ "music", N_("MUSIC"), "HALO_MUSIC_VOLUME", "audio.music_volume", N_("The music's volume, in Halo CE and Halo 2.") },
+	{ "effects", N_("EFFECTS"), "HALO_EFFECTS_VOLUME", "audio.effects_volume",
+		N_("Weapons, vehicles, impacts, footsteps: every sound but the music, the voices and the ambience.") },
+	{ "dialogue", N_("DIALOGUE"), "HALO_DIALOGUE_VOLUME", "audio.dialogue_volume",
+		N_("The voices: the characters' dialogue and the story's.") },
+	{ "ambience", N_("AMBIENCE"), "HALO_AMBIENCE_VOLUME", "audio.ambience_volume",
+		N_("The levels' ambience: wind, water, machines, computers.") },
+	{ "menu_music", N_("MENU MUSIC"), "HALO_MENU_MUSIC", "menus.backdrop_music",
+		N_("The menus' music under the live background: lower lets the level's ambience come through.") },
+};
+#define SOUND_MENU_MUSIC_ROW 5
+/* (the settings panel's Menu music steps, percent; 30 the default) */
+static short const sound_menu_music_steps[] = { 100, 70, 50, 40, 30, 20, 0 };
+
+static int sound_row_of(struct widget_instance *row)
+{
+	short index;
+
+	for (index = 0; row && row->name && index < (short)NUMBEROF(sound_rows); index++)
+	{
+		if (!strcmp(row->name, sound_rows[index].row))
+			return index;
+	}
+	return NONE;
+}
+
+/* a row's value, percent */
+static int sound_value(int row)
+{
+	char const *value = getenv(sound_rows[row].variable);
+
+	if (row == SOUND_MENU_MUSIC_ROW)
+	{
+		char const *kept = value && *value ? value : config_string(sound_rows[row].config);
+
+		return kept && *kept ? (int)PIN(atol(kept), 0, 100) : 30;
+	}
+	return (int)PIN(floor((value && *value ? strtod(value, NULL) : config_real(sound_rows[row].config)) * 100.0 + 0.5),
+		0, 100);
+}
+
+static void sound_set(int row, int percent)
+{
+	char text[16];
+
+	if (row == SOUND_MENU_MUSIC_ROW)
+		snprintf(text, sizeof(text), "%d", percent);
+	else
+		snprintf(text, sizeof(text), "%d.%d", percent / 100, (percent % 100) / 10);
+	setting_set(sound_rows[row].variable, text);
+#if !defined(HALO_VITA)
+	if (row == SOUND_MENU_MUSIC_ROW)
+		config_write_string(sound_rows[row].config, text);
+	else
+		config_write_real(sound_rows[row].config, percent / 100.0);
+#endif
+	platform_log("menus: sound: %s %d%%", sound_rows[row].row, percent);
+}
+
+/* (port sound left / right) the focused row's value a step down or up */
+static void sound_step(struct widget_instance *list, int direction)
+{
+	int row = list ? sound_row_of(list->focused_child) : NONE;
+	int value, index, at = 0;
+
+	if (row == NONE)
+		return;
+	value = sound_value(row);
+	if (row == SOUND_MENU_MUSIC_ROW)
+	{
+		/* (the steps run from 100 down: right is louder, a step up the list) */
+		for (index = 0; index < (int)NUMBEROF(sound_menu_music_steps); index++)
+		{
+			if (abs(sound_menu_music_steps[index] - value) < abs(sound_menu_music_steps[at] - value))
+				at = index;
+		}
+		at = PIN(at - direction, 0, (int)NUMBEROF(sound_menu_music_steps) - 1);
+		sound_set(row, sound_menu_music_steps[at]);
+		return;
+	}
+	sound_set(row, PIN((value + 5) / 10 * 10 + direction * 10, 0, 100));
+}
+
+/* (port sound, the list) the rows' names, their values, the focused one's description */
+static void sound_page_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list);
+	struct widget_instance *child;
+	static int said = NONE;
+	char text[96], name[24];
+	int row;
+
+	for (child = list->child; child; child = child->next)
+	{
+		if ((row = sound_row_of(child)) != NONE)
+			text_show(child, T(sound_rows[row].name));
+	}
+	for (row = 0; row < (int)NUMBEROF(sound_rows); row++)
+	{
+		int value = sound_value(row);
+		boolean standard = row == SOUND_MENU_MUSIC_ROW ? value == 30 : value == 100;
+
+		if (!value)
+			snprintf(text, sizeof(text), "%s", T("OFF"));
+		else
+			snprintf(text, sizeof(text), "%d%%", value);
+		if (standard)
+			snprintf(text + strlen(text), sizeof(text) - strlen(text), " %s", T("(DEFAULT)"));
+		snprintf(name, sizeof(name), "v_%s", sound_rows[row].row);
+		text_show(named(screen, name), text);
+	}
+	row = sound_row_of(list->focused_child);
+	h3_dialog_text_wrapped(named(screen, "desc"), row != NONE ? T(sound_rows[row].description) : "");
+	if (row != said && row != NONE)
+	{
+		said = row;
+		platform_log("menus: sound: %s", sound_rows[row].row);
+	}
+}
+
 boolean pc_menu_event_function_invoke(
 	struct widget_instance *widget,
 	struct event_record *event,
@@ -25165,6 +25306,11 @@ boolean pc_menu_event_function_invoke(
 		return TRUE;
 	case _function_start_panel:
 		return start_hub_panel(widget);
+	case _function_sound_left:
+	case _function_sound_right:
+		sound_step(widget && widget->type == _ui_widget_type_column_list ? widget : widget ? widget->parent : NULL,
+			function_index == _function_sound_right ? 1 : -1);
+		return TRUE;
 	case _function_start_desktop:
 		/* (a row the PS Vita's panel has, another screen's on a PC) */
 #if defined(HALO_VITA)
@@ -26392,6 +26538,10 @@ void pc_menu_game_data_function_invoke(
 		if (widget->type == _ui_widget_type_column_list)
 			start_hub_update(widget);
 		break;
+	case _input_sound:
+		if (widget->type == _ui_widget_type_column_list)
+			sound_page_update(widget);
+		break;
 	case _input_cascade:
 		cascade_update(widget);
 		break;
@@ -27098,7 +27248,7 @@ static void menu_style_current(char *style, int size)
 {
 	char const *value = getenv("HALO_MENU_STYLE");
 
-	snprintf(style, (size_t)size, "%s", halo_menu_style_original() ? "original" : !halo_menu_style_halo3() ? "classic" :
+	snprintf(style, (size_t)size, "%s", !halo_menu_style_halo3() ? "classic" :
 		value && !strcmp(value, "online") ? "online" : "halo3");
 }
 
@@ -27142,6 +27292,21 @@ static void menu_style_update(boolean main_menu_loaded)
 		}
 	}
 #endif
+	/* (1.2.0, owner Nov 5: Menu style Classic is no choice any more - a player on it moves to Classic+ once,
+	written where the setting is kept: settings.txt on the Vita, config.toml on a PC) */
+	{
+		char const *value = getenv("HALO_MENU_STYLE");
+
+		if (value && !strcmp(value, "original"))
+		{
+			setting_set("HALO_MENU_STYLE", "classic");
+#if !defined(HALO_VITA)
+			config_write_string("menus.style", "classic");
+#endif
+			platform_log("menus: Menu style Classic moved to Classic+ (Classic is only its fallback now, when the Halo PC "
+				"menus' files are missing)");
+		}
+	}
 	menu_style_current(style, (int)sizeof(style));
 	if (!menu_style_watch.known)
 	{

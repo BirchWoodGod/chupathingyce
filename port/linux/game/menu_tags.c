@@ -476,6 +476,7 @@ static char const *const port_function_names[] =
 	"port start open", "port start tab", "port start panel", "port start desktop",
 	"port command ai level",
 	"port forge firefight prepare",
+	"port sound left", "port sound right",
 };
 
 /* the port's game data functions (menu_functions.c), from
@@ -517,6 +518,7 @@ static char const *const port_game_data_input_names[] =
 	"port fileshare share", "port fileshare send", "port fileshare friend", "port fileshare friend question",
 	"port forge groups", "port forge group question",
 	"port online main", "port cascade", "port start",
+	"port sound",
 };
 
 static struct

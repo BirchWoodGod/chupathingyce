@@ -685,12 +685,13 @@ static void entry_position(struct menu_scene_object const *object, real_point3d 
 		position->z = object->camera.position.z + (frame.view.k * object->distance + frame.right.k * object->right +
 			frame.up.k * object->up) * scale;
 	}
-	/* (ground=: on the structure straight below, from 2 units above) */
+	/* (ground=: on the structure straight below - the first under it, up to 62 units down, so a spot needs no
+	exact height -, from 2 units above) */
 	if (object->grounded)
 	{
 		struct collision_result collision;
 		real_point3d start = *position;
-		real_vector3d down = { 0.f, 0.f, -12.f };
+		real_vector3d down = { 0.f, 0.f, -64.f };
 
 		start.z += 2.f;
 		if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
