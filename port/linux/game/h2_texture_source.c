@@ -443,6 +443,11 @@ void h2_texture_source_map_loaded(char const *map_name)
 	free(table);
 	snprintf(dat_path, sizeof(dat_path), "%stextures.dat", h2_resource_directory(H2_MAPS_FOLDER, "textures.dat"));
 	h2_texture_source.file = dat_count ? fopen(dat_path, "rb") : NULL;
+	{
+		void h2_file_unbuffered(FILE *file);
+
+		h2_file_unbuffered(h2_texture_source.file);
+	}
 	if ((dat_count && !h2_texture_source.file) || !h2_texture_source.count)
 	{
 		platform_log("h2 textures: %s: %lu bitmaps are textures.dat's, which %s", map_name, dat_count,

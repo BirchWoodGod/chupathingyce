@@ -1326,6 +1326,15 @@ void objects_initialize_for_new_map(
 void objects_dispose_from_old_map(
 	void)
 {
+#ifdef HALO_LINUX
+	/* port: the map's Jolt level mesh no longer kept for a revert
+	(port/linux/game/ragdolls_props.c) */
+	{
+		void ragdolls_props_map_left(void);
+
+		ragdolls_props_map_left();
+	}
+#endif
 	damage_dispose_from_old_map();
 	widgets_dispose_from_old_map();
 	object_types_dispose_from_old_map();

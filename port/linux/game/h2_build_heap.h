@@ -89,6 +89,7 @@ void *h2_user_block_alloc(unsigned long size);
 /* (the same, the block named for the user RAM census: Jolt's large
 allocations the C heap had no room for, physics_jolt.cpp) */
 void *h2_user_block_alloc_named(char const *name, unsigned long size);
+void *h2_any_block_alloc_named(char const *name, unsigned long size, int *where);
 int h2_user_block_free(void *data);
 
 /* whether pointer is in the heap's blocks */

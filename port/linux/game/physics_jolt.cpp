@@ -49,7 +49,7 @@ the caller's thread.
 
 extern "C" void platform_log(const char *format, ...);
 /* (h2_build_heap.c) a user RAM block of its own, and given back (0: not one) */
-extern "C" void *h2_user_block_alloc_named(char const *name, unsigned long size);
+extern "C" void *h2_any_block_alloc_named(char const *name, unsigned long size, int *where);
 extern "C" int h2_user_block_free(void *data);
 #ifdef JPH_PLATFORM_BLUE
 #include <psp2/kernel/threadmgr.h>
@@ -89,12 +89,16 @@ void note(long delta)
 		__atomic_add_fetch(&memory.allocations, 1ul, __ATOMIC_RELAXED);
 }
 
-/* the C heap's, else - a large one - a user RAM block of its own: Jolt's
-level mesh is sanitized through a hash table of several MB (MeshShape.cpp),
-which the Vita's 48 MB newlib heap, in pieces after a level, may have no
-room for (Vita3K 07a -> 08b: the table written at NULL plus 2.5 MB, the
-emulator down). Jolt does not check what it is given: an allocation
-nothing could give is said and the game stops there, not a wild write */
+/* the C heap's, else - a large one - a block of its own: user RAM, else
+the contiguous main memory, else video memory (h2_any_block_alloc_named).
+Jolt's level mesh is sanitized through a hash table of several MB
+(MeshShape.cpp), which the Vita's 48 MB newlib heap, in pieces after a
+level, may have no room for (Vita3K 07a -> 08b: the table written at NULL
+plus 2.5 MB, the emulator down); a real Vita in a campaign level had 8 MB
+of user RAM free and no contiguous main memory, and 05a's packed tree's
+reserve stopped the game (Nov 6) - video memory had 57 MB free. Jolt does
+not check what it is given: an allocation nothing could give is said and
+the game stops there, not a wild write */
 const size_t OWN_BLOCK_FROM = 64 * 1024;
 
 void *raw_allocate(size_t bytes)
@@ -102,11 +106,19 @@ void *raw_allocate(size_t bytes)
 	void *block = std::malloc(bytes);
 
 	if (!block && bytes >= OWN_BLOCK_FROM)
-		block = h2_user_block_alloc_named("halo_jolt", (unsigned long)bytes);
+	{
+		int where = 0;
+		static unsigned long said;
+
+		block = h2_any_block_alloc_named("halo_jolt", (unsigned long)bytes, &where);
+		if (block && where && said++ < 8)
+			platform_log("jolt: %lu KB in %s: the C heap and user RAM had no room", (unsigned long)bytes / 1024,
+				where == 1 ? "contiguous main memory" : "video memory");
+	}
 	if (!block)
 	{
-		platform_log("jolt: no memory for %lu bytes (the C heap's nor a user RAM block of its own): the game stops here",
-			(unsigned long)bytes);
+		platform_log("jolt: no memory for %lu bytes (the C heap's, user RAM, contiguous main memory nor video memory): "
+			"the game stops here", (unsigned long)bytes);
 		std::abort();
 	}
 	return block;
@@ -436,6 +448,37 @@ void knobs_read(void)
 
 FILE *recording = nullptr;
 
+/* (physics_jolt_add_mesh) the last level mesh made, and what it was made
+from (mesh_key); physics_jolt_forget_meshes lets it go */
+ShapeRefC level_kept;
+unsigned long long level_kept_key;
+
+unsigned long long mesh_key(float const *vertices, int vertex_count, int const *triangles, int triangle_count)
+{
+	unsigned long long key = 1469598103934665603ULL ^ ((unsigned long long)vertex_count << 32) ^ (unsigned)triangle_count;
+	uint32 word;
+
+	for (int k = 0; k < 3 * vertex_count; k++)
+	{
+		std::memcpy(&word, &vertices[k], 4);
+		key = (key ^ word) * 1099511628211ULL;
+	}
+	for (int k = 0; k < 3 * triangle_count; k++)
+		key = (key ^ (uint32)triangles[k]) * 1099511628211ULL;
+	return key;
+}
+
+/* (physics_jolt_add_mesh) the most triangles in one piece of a large mesh
+(HALO_JOLT_MESH_PIECE, 512 to 1000000) */
+int mesh_piece_triangles(void)
+{
+	static int most;
+
+	if (!most)
+		most = knob_int("HALO_JOLT_MESH_PIECE", 4096, 512, 1000000);
+	return most;
+}
+
 void record(char kind, const void *data, unsigned int size)
 {
 	if (!recording)
@@ -476,6 +519,62 @@ struct rig_joint
 	float friction;
 };
 
+/* the step's temporary memory: a fixed 512 KB, then a spill kept from step
+to step, grown to what the busiest step needed (raw_allocate's: the C
+heap, else a block of its own), not an allocation of each step's overflow:
+on the dev Vita in 01b's opening (86 props awake) every step's 840 KB went
+past the 512 KB, the C heap was full, and each step took a block of video
+memory and read its contacts from it - ticks of 470 ms */
+class step_temporary final : public TempAllocator
+{
+public:
+	JPH_OVERRIDE_NEW_DELETE
+
+	explicit step_temporary(uint size) : primary(size) {}
+	~step_temporary() override { delete spill; }
+
+	void *Allocate(uint size) override
+	{
+		if (size == 0)
+			return nullptr;
+		if (primary.CanAllocate(size))
+			return primary.Allocate(size);
+		if (spill && spill->CanAllocate(size))
+			return spill->Allocate(size);
+		if (!spill || spill->IsEmpty())
+		{
+			size_t want = std::max<size_t>((size_t)size + JPH_RVECTOR_ALIGNMENT, spill ? 2 * spill->GetSize() : primary.GetSize());
+			want = (want + 0xFFFF) & ~(size_t)0xFFFF;
+			delete spill;
+			spill = new TempAllocatorImpl((uint)want);
+			if (grown++ < 8)
+				platform_log("jolt: the step's temporary memory: %u KB past its %u KB kept for the steps to come",
+					(unsigned)(want / 1024), (unsigned)(primary.GetSize() / 1024));
+			if (spill->CanAllocate(size))
+				return spill->Allocate(size);
+		}
+		/* (the spill in use and too small: this one alone) */
+		return AlignedAllocate(size, JPH_RVECTOR_ALIGNMENT);
+	}
+
+	void Free(void *address, uint size) override
+	{
+		if (!address)
+			return;
+		if (primary.OwnsMemory(address))
+			primary.Free(address, size);
+		else if (spill && spill->OwnsMemory(address))
+			spill->Free(address, size);
+		else
+			AlignedFree(address);
+	}
+
+private:
+	TempAllocatorImpl primary;
+	TempAllocatorImpl *spill = nullptr;
+	unsigned grown = 0;
+};
+
 struct world
 {
 	contacts contact_listener;
@@ -487,7 +586,7 @@ struct world
 	object_vs_broad broad_filter;
 	object_vs_object pair_filter;
 	PhysicsSystem system;
-	TempAllocatorImplWithMallocFallback temporary { 512 * 1024 };
+	step_temporary temporary { 512 * 1024 };
 	JobSystemSingleThreaded jobs { cMaxPhysicsJobs };
 	/* (HALO_JOLT_THREADS=N: N workers beside the caller, which helps too) */
 	JobSystemThreadPool *pool = nullptr;
@@ -621,6 +720,12 @@ unsigned long physics_jolt_generation(void)
 	return world_generation;
 }
 
+void physics_jolt_forget_meshes(void)
+{
+	level_kept = nullptr;
+	level_kept_key = 0;
+}
+
 int physics_jolt_exists(void)
 {
 	return the_world != nullptr;
@@ -639,23 +744,153 @@ int physics_jolt_add_mesh(float const *vertices, int vertex_count, int const *tr
 		std::memcpy(&blob[8 + 12 * (size_t)vertex_count], triangles, 12 * (size_t)triangle_count);
 		record('M', blob.data(), (unsigned int)blob.size());
 	}
-	VertexList points;
-	IndexedTriangleList list;
-
-	points.reserve(vertex_count);
-	for (int index = 0; index < vertex_count; index++)
-		points.push_back(Float3(vertices[3 * index], vertices[3 * index + 1], vertices[3 * index + 2]));
-	list.reserve(triangle_count);
-	for (int index = 0; index < triangle_count; index++)
-		list.push_back(IndexedTriangle(triangles[3 * index], triangles[3 * index + 1], triangles[3 * index + 2], 0));
-	MeshShapeSettings settings(std::move(points), std::move(list));
-	Shape::ShapeResult shape = settings.Create();
-	if (shape.HasError())
+	/* (a large mesh - a campaign level's structure and scenery, 78000
+	triangles on 01b - made in spatial pieces of MESH_PIECE_TRIANGLES, one
+	after another, under one static compound: Jolt's build of a mesh holds
+	some 250 bytes a triangle at once (its sanitizing hash table, the tree's
+	nodes, the packed tree), 20 MB for 01b's whole, which a real Vita in a
+	campaign level - 8-15 MB of user RAM free, the C heap in pieces - did
+	not have: 05a's static mesh stopped the game, Nov 6. Each piece's build
+	is about 1 MB; every triangle is kept. The props and hulls remove the
+	pieces' seams' edges as they do the triangles' (mEnhancedInternalEdgeRemoval)) */
+	/* (the same level mesh as the last one made - the world made again
+	after a revert, a death's: the props are the game state's, the level's
+	mesh is not - kept, not made again: 3.2 s on the Vita for 01b's) */
+	unsigned long long key = mesh_key(vertices, vertex_count, triangles, triangle_count);
+	if (level_kept && key == level_kept_key)
 	{
-		trace("mesh: %s", shape.GetError().c_str());
-		return -1;
+		trace("mesh: %d triangles: the level's kept from before", triangle_count);
+		BodyCreationSettings body(level_kept, RVec3::sZero(), Quat::sIdentity(), EMotionType::Static, layers::STATIC);
+		BodyID id = the_world->system.GetBodyInterfaceNoLock().CreateAndAddBody(body, EActivation::DontActivate);
+		if (id.IsInvalid())
+			return -1;
+		return keep(id, true);
 	}
-	BodyCreationSettings body(shape.Get(), RVec3::sZero(), Quat::sIdentity(), EMotionType::Static, layers::STATIC);
+	std::vector<int> order((size_t)triangle_count);
+	std::vector<std::pair<int, int>> pieces;
+	for (int index = 0; index < triangle_count; index++)
+		order[(size_t)index] = index;
+	{
+		int piece_most = mesh_piece_triangles();
+		std::vector<std::pair<int, int>> stack;
+
+		stack.push_back(std::make_pair(0, triangle_count));
+		while (!stack.empty())
+		{
+			std::pair<int, int> range = stack.back();
+			stack.pop_back();
+			if (range.second - range.first <= piece_most)
+			{
+				pieces.push_back(range);
+				continue;
+			}
+			/* (split at the median of the triangles' centres along the
+			range's longest side) */
+			float low[3] = { 1e30f, 1e30f, 1e30f }, high[3] = { -1e30f, -1e30f, -1e30f };
+			for (int k = range.first; k < range.second; k++)
+			{
+				int const *t = &triangles[3 * order[(size_t)k]];
+				for (int axis = 0; axis < 3; axis++)
+				{
+					float centre = vertices[3 * t[0] + axis] + vertices[3 * t[1] + axis] + vertices[3 * t[2] + axis];
+					low[axis] = std::min(low[axis], centre);
+					high[axis] = std::max(high[axis], centre);
+				}
+			}
+			int axis = 0;
+			for (int a = 1; a < 3; a++)
+			{
+				if (high[a] - low[a] > high[axis] - low[axis])
+					axis = a;
+			}
+			int middle = range.first + (range.second - range.first) / 2;
+			std::nth_element(order.begin() + range.first, order.begin() + middle, order.begin() + range.second,
+				[&](int a, int b)
+				{
+					int const *ta = &triangles[3 * a], *tb = &triangles[3 * b];
+					float ca = vertices[3 * ta[0] + axis] + vertices[3 * ta[1] + axis] + vertices[3 * ta[2] + axis];
+					float cb = vertices[3 * tb[0] + axis] + vertices[3 * tb[1] + axis] + vertices[3 * tb[2] + axis];
+					return ca < cb || (ca == cb && a < b);
+				});
+			stack.push_back(std::make_pair(middle, range.second));
+			stack.push_back(std::make_pair(range.first, middle));
+		}
+	}
+	std::vector<int> remap((size_t)vertex_count, -1);
+	StaticCompoundShapeSettings compound;
+	ShapeRefC whole;
+	for (std::pair<int, int> const &piece : pieces)
+	{
+		VertexList points;
+		IndexedTriangleList list;
+
+		list.reserve((size_t)(piece.second - piece.first));
+		for (int k = piece.first; k < piece.second; k++)
+		{
+			int const *t = &triangles[3 * order[(size_t)k]];
+			int corner[3];
+			for (int c = 0; c < 3; c++)
+			{
+				int v = t[c];
+				if (v < 0 || v >= vertex_count)
+					v = 0;
+				if (remap[(size_t)v] < 0)
+				{
+					remap[(size_t)v] = (int)points.size();
+					points.push_back(Float3(vertices[3 * v], vertices[3 * v + 1], vertices[3 * v + 2]));
+				}
+				corner[c] = remap[(size_t)v];
+			}
+			list.push_back(IndexedTriangle((uint32)corner[0], (uint32)corner[1], (uint32)corner[2], 0));
+		}
+		/* (the remap made ready for the next piece) */
+		for (int k = piece.first; k < piece.second; k++)
+		{
+			int const *t = &triangles[3 * order[(size_t)k]];
+			for (int c = 0; c < 3; c++)
+				remap[(size_t)(t[c] >= 0 && t[c] < vertex_count ? t[c] : 0)] = -1;
+		}
+		MeshShapeSettings settings(std::move(points), std::move(list));
+		Shape::ShapeResult shape = settings.Create();
+		if (shape.HasError())
+		{
+			/* (a piece all of degenerate triangles has none to keep) */
+			trace("mesh: %s", shape.GetError().c_str());
+			continue;
+		}
+		if (pieces.size() == 1)
+			whole = shape.Get();
+		else
+			compound.AddShape(Vec3::sZero(), Quat::sIdentity(), shape.Get());
+	}
+	if (pieces.size() > 1)
+	{
+		if (compound.mSubShapes.empty())
+			return -1;
+		if (compound.mSubShapes.size() == 1)
+			whole = compound.mSubShapes[0].mShapePtr;
+		else
+		{
+			Shape::ShapeResult shape = compound.Create();
+			if (shape.HasError())
+			{
+				trace("mesh: %s", shape.GetError().c_str());
+				return -1;
+			}
+			whole = shape.Get();
+		}
+		trace("mesh: %d triangles made in %d pieces of %d at most", triangle_count, (int)compound.mSubShapes.size(),
+				mesh_piece_triangles());
+	}
+	if (!whole)
+		return -1;
+	/* (a level's, in pieces: kept for the next world of this map) */
+	if (pieces.size() > 1)
+	{
+		level_kept = whole;
+		level_kept_key = key;
+	}
+	BodyCreationSettings body(whole, RVec3::sZero(), Quat::sIdentity(), EMotionType::Static, layers::STATIC);
 	BodyID id = the_world->system.GetBodyInterfaceNoLock().CreateAndAddBody(body, EActivation::DontActivate);
 	if (id.IsInvalid())
 		return -1;

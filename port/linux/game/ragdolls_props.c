@@ -129,6 +129,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "h2_cache.h"
 #include "h2_damage.h"
 #include "h2_level.h"
+#include "h2_build_heap.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -4292,6 +4293,8 @@ struct props_jolt_mesh
 	float *vertices;
 	int *triangles;
 	long vertex_count, vertex_most, triangle_count, triangle_most;
+	/* (only counted: props_jolt_level_mesh sizes its arrays first) */
+	boolean counting;
 };
 
 static boolean props_jolt_mesh_room(struct props_jolt_mesh *mesh, long vertices, long triangles)
@@ -4380,8 +4383,21 @@ static void props_jolt_mesh_add_bsp(struct props_jolt_mesh *mesh, struct collisi
 		props_between(&corners[0], &corners[2], &b);
 		props_cross(&a, &b, &c);
 		flip = props_dot(&c, &normal) < 0.f;
+		if (mesh->counting)
+		{
+			mesh->vertex_count += count;
+			mesh->triangle_count += (two_sided ? 2 : 1) * (count - 2);
+			continue;
+		}
 		if (!props_jolt_mesh_room(mesh, count, 2 * (count - 2)))
+		{
+			static long said;
+
+			if (said++ < 4)
+				platform_log("h2 physics: jolt: no memory for the level's mesh past %ld triangles: the rest of it left out",
+					mesh->triangle_count);
 			return;
+		}
 		first = mesh->vertex_count;
 		for (k = 0; k < count; k++)
 		{
@@ -4437,20 +4453,31 @@ static void props_jolt_material(struct props_kind const *kind, float *friction, 
 		*restitution = 0.05f;
 }
 
-/* the level's mesh: the structure's collision, the fixed scenery's */
-static long props_jolt_level_mesh(
-	void)
+/* (the level's mesh's arrays: the C heap's, else a block of their own) */
+static void *props_jolt_mesh_alloc(unsigned long bytes)
+{
+	void *p = malloc(bytes);
+
+	return p ? p : h2_any_block_alloc_named("halo_jolt_level_mesh", bytes, NULL);
+}
+
+static void props_jolt_mesh_free(void *p)
+{
+	if (p && (((unsigned long)p & 4095) || !h2_user_block_free(p)))
+		free(p);
+}
+
+/* the structure's collision and the fixed scenery's into mesh (counting:
+only counted); the scenery objects in it */
+static long props_jolt_level_gather(struct props_jolt_mesh *mesh)
 {
 	struct structure_bsp *structure = global_structure_bsp_get();
-	struct props_jolt_mesh mesh;
 	struct object_iterator iterator;
 	struct object_datum *object;
 	long scenery = 0;
 
-	memset(&mesh, 0, sizeof(mesh));
-	memset(props_jolt.in_mesh, 0, sizeof(props_jolt.in_mesh));
 	if (structure && structure->collision_bsp.count > 0)
-		props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&structure->collision_bsp, 0, struct collision_bsp), NULL, NONE);
+		props_jolt_mesh_add_bsp(mesh, TAG_BLOCK_GET_ELEMENT(&structure->collision_bsp, 0, struct collision_bsp), NULL, NONE);
 	object_iterator_new(&iterator, _object_mask_scenery, 0);
 	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
 	{
@@ -4464,7 +4491,7 @@ static long props_jolt_level_mesh(
 			continue;
 		}
 		model = collision_model_definition_get(definition->object.collision_model.index);
-		if (getenv("HALO_H2_HULL_MESH_LOG"))
+		if (!mesh->counting && getenv("HALO_H2_HULL_MESH_LOG"))
 		{
 			real_matrix4x3 const *m = object_get_node_matrix(iterator.index, 0);
 
@@ -4481,11 +4508,12 @@ static long props_jolt_level_mesh(
 				continue;
 			for (bsp_index = 0; bsp_index < node->bsps.count; bsp_index++)
 			{
-				props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&node->bsps, bsp_index, struct collision_bsp),
+				props_jolt_mesh_add_bsp(mesh, TAG_BLOCK_GET_ELEMENT(&node->bsps, bsp_index, struct collision_bsp),
 					object_get_node_matrix(iterator.index, node_index), NONE);
 			}
 		}
 		scenery++;
+		if (!mesh->counting)
 		{
 			long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.index);
 
@@ -4493,13 +4521,57 @@ static long props_jolt_level_mesh(
 				props_jolt.in_mesh[absolute_index / 8] |= (unsigned char)(1 << (absolute_index & 7));
 		}
 	}
+	return scenery;
+}
+
+/* the level's mesh: the structure's collision, the fixed scenery's (its
+arrays sized by a count first, never grown: 01b's 78000 triangles doubled
+their way up through the C heap, and a growth it refused left the rest of
+the level out of the mesh) */
+static long props_jolt_level_mesh(
+	void)
+{
+	struct structure_bsp *structure = global_structure_bsp_get();
+	struct props_jolt_mesh mesh;
+	long scenery;
+
+	memset(&mesh, 0, sizeof(mesh));
+	memset(props_jolt.in_mesh, 0, sizeof(props_jolt.in_mesh));
+	/* (room() asks for a surface's whole fan both ways: a surface's worth more) */
+	{
+		long counted_vertices, counted_triangles;
+		struct props_jolt_mesh count;
+
+		memset(&count, 0, sizeof(count));
+		count.counting = TRUE;
+		props_jolt_level_gather(&count);
+		counted_vertices = count.vertex_count + MAXIMUM_VERTICES_PER_COLLISION_SURFACE + 8;
+		counted_triangles = count.triangle_count + 2 * (MAXIMUM_VERTICES_PER_COLLISION_SURFACE + 8);
+		mesh.vertices = props_jolt_mesh_alloc(sizeof(float) * 3 * (unsigned long)counted_vertices);
+		mesh.triangles = props_jolt_mesh_alloc(sizeof(int) * 3 * (unsigned long)counted_triangles);
+		if (mesh.vertices && mesh.triangles)
+		{
+			mesh.vertex_most = counted_vertices;
+			mesh.triangle_most = counted_triangles;
+		}
+		else
+		{
+			platform_log("h2 physics: jolt: no memory for the level's mesh (%ld vertices, %ld triangles)", count.vertex_count,
+				count.triangle_count);
+			props_jolt_mesh_free(mesh.vertices);
+			props_jolt_mesh_free(mesh.triangles);
+			mesh.vertices = NULL;
+			mesh.triangles = NULL;
+		}
+	}
+	scenery = props_jolt_level_gather(&mesh);
 	props_jolt.level_triangles = mesh.triangle_count;
 	props_jolt.level_scenery = scenery;
 	props_jolt.level_body = physics_jolt_add_mesh(mesh.vertices, (int)mesh.vertex_count, mesh.triangles,
 		(int)mesh.triangle_count);
 	props_jolt.level_structure = global_structure_bsp_index;
-	free(mesh.vertices);
-	free(mesh.triangles);
+	props_jolt_mesh_free(mesh.vertices);
+	props_jolt_mesh_free(mesh.triangles);
 	/* (the panes that stand) */
 	{
 		short pane;
@@ -5263,6 +5335,16 @@ void ragdolls_props_hull_step(
 
 static void props_swings_tick(void);
 static void props_swings_reset(void);
+
+/* (objects_dispose_from_old_map) a map left: its level mesh no longer kept
+for a revert's world */
+void ragdolls_props_map_left(
+	void)
+{
+#ifdef HALO_JOLT
+	physics_jolt_forget_meshes();
+#endif
+}
 
 void ragdolls_props_reset(
 	void)

@@ -56,6 +56,9 @@ struct physics_jolt_stats
 /* a world for at most this many bodies; 0: failed */
 int physics_jolt_create(int maximum_bodies, float const gravity[3]);
 void physics_jolt_destroy(void);
+/* the level mesh kept for the next world of the same map (physics_jolt_add_mesh's, made again after a revert) let go: a
+map left */
+void physics_jolt_forget_meshes(void);
 int physics_jolt_exists(void);
 
 /* a static triangle mesh (vertices xyz, triangles' vertex indices counter-

@@ -187,6 +187,8 @@ boolean transport_network_available(void);
 boolean menu_functions_forge_host(short map_index, char const *variant_file, char *why, int why_size);
 /* menu_tags.c's: a screen of the set by its widget's name (NONE: none) */
 long menu_tags_ingame_screen(char const *name);
+long menu_tags_ingame_screen_tag(char const *name);
+boolean menu_tags_art_ready(void);
 /* (ui_widget.c: a screen held up over a player's view; the pointer) */
 struct widget_instance *ui_widget_port_held_screen_show(short local_player_index, long tag_index, short x, short y);
 void ui_widget_port_held_screen_hide(short local_player_index);
@@ -22907,15 +22909,23 @@ static void h3_dialog_port_update(void)
 	long menu_tags_generation(void);
 	/* (the screens' tags, looked up once for each map's) */
 	static long message_tag = NONE, question_tag = NONE, generation = -1;
+	static boolean lazy;
 	struct widget_instance *active = ui_widget_port_active_screen(0);
 	boolean ready, open_message = FALSE, open_question = FALSE;
 	char title[80], text[640];
 
 	if (generation != menu_tags_generation())
 	{
+		boolean main_current_level_is_h2_campaign(void);
+
 		generation = menu_tags_generation();
-		message_tag = menu_tags_ingame_screen("h3/dlg/message/screen");
-		question_tag = menu_tags_ingame_screen("h3/dlg/question/screen");
+		/* (a Halo 2 campaign level's: looked up, their pictures read only
+		when one opens - menu_tags_ingame_screen_tag) */
+		lazy = main_current_level_is_h2_campaign();
+		message_tag = lazy ? menu_tags_ingame_screen_tag("h3/dlg/message/screen") :
+			menu_tags_ingame_screen("h3/dlg/message/screen");
+		question_tag = lazy ? menu_tags_ingame_screen_tag("h3/dlg/question/screen") :
+			menu_tags_ingame_screen("h3/dlg/question/screen");
 	}
 	ready = halo_menu_style_halo3() && message_tag != NONE && question_tag != NONE;
 
@@ -22984,6 +22994,13 @@ static void h3_dialog_port_update(void)
 	pthread_mutex_unlock(&h3_dialog.lock);
 	if ((!open_question && !open_message) || cinematic_in_progress())
 		return;
+	/* (looked up only: its pictures read now - none, the platform's own
+	box from the next frame) */
+	if (lazy && !menu_tags_art_ready())
+	{
+		message_tag = question_tag = NONE;
+		return;
+	}
 	if (ui_widget_load_by_name_or_tag(NULL, open_question ? question_tag : message_tag, NULL, 0,
 		active ? active->definition_tag_index : NONE, NONE, NONE))
 	{

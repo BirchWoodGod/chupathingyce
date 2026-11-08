@@ -26,6 +26,7 @@ void *vita_host_block_alloc(const char *name, unsigned long size, int *uid);
 void vita_host_block_free(int uid);
 unsigned long vita_host_free_user_bytes(void);
 void *vita_host_phycont_block_alloc(const char *name, unsigned long size, int *uid);
+void *vita_host_cdram_block_alloc(const char *name, unsigned long size, int *uid);
 unsigned long vita_host_free_phycont_bytes(void);
 #else
 #include <sys/mman.h>
@@ -505,8 +506,11 @@ static void *allocate_unlocked(struct user_heap *h, size_t size)
 			h->in_use += bytes;
 		}
 		/* (no room for a block of its own: the small blocks' free room, if
-		any is that long - what smaller ones let go of there) */
-		else if (h->heap && size <= h->small_block_bytes / 2 &&
+		any is that long - what smaller ones let go of there; up to a whole
+		small block: the derive arena's 5.5 MB earth_matte on the dev Vita's
+		01b, refused every second with 18 MB of its 24 MB free in its 8 MB
+		blocks) */
+		else if (h->heap && size < h->small_block_bytes &&
 			(p = tlsf_memalign(h->heap, BUILD_HEAP_ALIGNMENT, size)) != NULL)
 		{
 			long block = small_block_of(h, p);
@@ -1261,7 +1265,9 @@ void *h2_user_block_alloc(unsigned long size)
 	return h2_user_block_alloc_named("halo_h2_cache_pieces", size);
 }
 
-void *h2_user_block_alloc_named(char const *name, unsigned long size)
+/* (kind 0 user RAM - never below USER_BLOCKS_SPARE_MB free -, 1 contiguous
+main memory, 2 video memory) */
+static void *user_block_alloc_kind(char const *name, unsigned long size, int kind)
 {
 	unsigned long bytes = (size + BUILD_HEAP_PAGE - 1) & ~(unsigned long)(BUILD_HEAP_PAGE - 1);
 	void *base = NULL;
@@ -1270,7 +1276,10 @@ void *h2_user_block_alloc_named(char const *name, unsigned long size)
 	if (!bytes)
 		bytes = BUILD_HEAP_PAGE;
 #ifdef HALO_VITA
-	if (vita_host_free_user_bytes() < bytes + USER_BLOCKS_SPARE_MB * 1024UL * 1024UL)
+	if (kind == 0 && vita_host_free_user_bytes() < bytes + USER_BLOCKS_SPARE_MB * 1024UL * 1024UL)
+		return NULL;
+#else
+	if (kind != 0)
 		return NULL;
 #endif
 	pthread_mutex_lock(&user_blocks.lock);
@@ -1279,7 +1288,12 @@ void *h2_user_block_alloc_named(char const *name, unsigned long size)
 	if (k < USER_BLOCKS_MAXIMUM)
 	{
 #ifdef HALO_VITA
-		base = vita_host_block_alloc(name, bytes, &uid);
+		if (kind == 0)
+			base = vita_host_block_alloc(name, bytes, &uid);
+		else if (kind == 1)
+			base = vita_host_phycont_block_alloc(name, bytes, &uid);
+		else
+			base = vita_host_cdram_block_alloc(name, bytes, &uid);
 #else
 		base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 		if (base == MAP_FAILED)
@@ -1295,6 +1309,34 @@ void *h2_user_block_alloc_named(char const *name, unsigned long size)
 	}
 	pthread_mutex_unlock(&user_blocks.lock);
 	return base;
+}
+
+void *h2_user_block_alloc_named(char const *name, unsigned long size)
+{
+	return user_block_alloc_kind(name, size, 0);
+}
+
+/* a block of its own from any memory the system has: user RAM (never its
+last USER_BLOCKS_SPARE_MB), else the contiguous main memory, else video
+memory (CDRAM, which the CPU reads slower: only what nothing else could
+give - Jolt's, physics_jolt.cpp, rather than the game stopping); given back
+by h2_user_block_free. *where: 0, 1 or 2 as found (NULL: not said) */
+void *h2_any_block_alloc_named(char const *name, unsigned long size, int *where)
+{
+	int kind;
+
+	for (kind = 0; kind < 3; kind++)
+	{
+		void *base = user_block_alloc_kind(name, size, kind);
+
+		if (base)
+		{
+			if (where)
+				*where = kind;
+			return base;
+		}
+	}
+	return NULL;
 }
 
 int h2_user_block_free(void *data)
@@ -1461,6 +1503,14 @@ void *h2_user_block_alloc_named(char const *name, unsigned long size)
 {
 	(void)name;
 	(void)size;
+	return NULL;
+}
+
+void *h2_any_block_alloc_named(char const *name, unsigned long size, int *where)
+{
+	(void)name;
+	(void)size;
+	(void)where;
 	return NULL;
 }
 

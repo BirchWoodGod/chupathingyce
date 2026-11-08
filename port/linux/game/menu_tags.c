@@ -95,6 +95,8 @@ long pc_menu_functions_profile_skip(long tag_index);
 /* forge.c's: whether a Forge game is played (its Start opens the Forge menu) */
 boolean forge_game_active(void);
 long menu_tags_ingame_screen(char const *name);
+long menu_tags_ingame_screen_tag(char const *name);
+boolean menu_tags_art_ready(void);
 static void menu_tags_dump(long tag_index, int depth);
 
 /* ---------- constants */
@@ -3230,7 +3232,9 @@ long menu_tags_screen(
 name, its pictures read the first time (as menu_tags_screen reads them for
 the screens that stand for the game's); NONE if the set or the screen is not
 there, or its pictures could not be read */
-long menu_tags_ingame_screen(
+/* (menu_tags_ingame_screen, menu_tags_ingame_screen_tag) the widget so
+named in the set, NONE none */
+static long menu_tags_ingame_tag(
 	char const *name)
 {
 	long tag_index;
@@ -3249,9 +3253,49 @@ long menu_tags_ingame_screen(
 	tag_index = tag_loaded(UI_WIDGET_DEFINITION_TAG, path);
 	if (tag_index == NONE || !pc_menu_tag(tag_index))
 		return NONE;
+	return tag_index;
+}
+
+long menu_tags_ingame_screen(
+	char const *name)
+{
+	long tag_index = menu_tags_ingame_tag(name);
+
+	if (tag_index == NONE)
+		return NONE;
 	if (!menu_tags.art)
 		menu_tags.art = menu_tags_art_load_retried() ? 1 : -1;
 	return menu_tags.art > 0 ? menu_tags_online(tag_index) : NONE;
+}
+
+/* (menu_functions.c's Halo 3 dialogs on a Halo 2 campaign level) the screen
+as menu_tags_ingame_screen finds it, its pictures not read: they are read
+when it opens (menu_tags_art_ready). A Halo 2 campaign level's pause and
+menus are its own: the Halo PC pictures - 8 to 11 MB of user RAM on the
+Vita - read at every such level's start only to look the dialogs up left
+no room for the 16 MB checkpoint copy (5ackwood's 01b, insider.7) */
+long menu_tags_ingame_screen_tag(
+	char const *name)
+{
+	long tag_index = menu_tags_ingame_tag(name);
+
+	if (tag_index == NONE || menu_tags.art < 0)
+		return NONE;
+	/* (what was read ahead for them let go: they may never open) */
+	if (!menu_tags.art)
+		halo_menus_art_release();
+	return menu_tags_online(tag_index);
+}
+
+/* the pictures read, if they have not been: whether they are there */
+boolean menu_tags_art_ready(
+	void)
+{
+	if (!menu_tags.loaded)
+		return FALSE;
+	if (!menu_tags.art)
+		menu_tags.art = menu_tags_art_load_retried() ? 1 : -1;
+	return menu_tags.art > 0;
 }
 
 boolean pc_menu_tag(
