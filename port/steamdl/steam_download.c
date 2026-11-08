@@ -19,6 +19,7 @@ steam_download.h: the download's flow, the session always ended.
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 
 #define FONTS_MAXIMUM 32
 #define CDN_MAXIMUM 16
@@ -185,32 +186,69 @@ struct cdn
 	const char *const *servers;
 	int count, current, tries;
 	struct steam_http http;
+	/* (the Wi-Fi's loss: rounds of waits between tries, the session kept meanwhile) */
+	struct steam_session *session;
+	const struct steam_download_callbacks *callbacks;
+	struct steam_download_result *result;
 };
+
+/* waits ms in steps, the CM session pumped (its heartbeat): 0 if the session ended or the player cancelled */
+static int cdn_wait(struct cdn *cdn, int ms)
+{
+	while (ms > 0)
+	{
+		int step = ms < 1000 ? ms : 1000;
+
+		if (cdn->session)
+		{
+			if (!steam_session_pump(cdn->session, step) || cdn->session->kicked)
+				return 0;
+		}
+		else if (cdn->callbacks && cdn->callbacks->sleep_ms)
+			cdn->callbacks->sleep_ms(cdn->callbacks->context, step);
+		if (cdn->callbacks && cdn->callbacks->progress && cdn->callbacks->progress(cdn->callbacks->context, 0, 0, NULL))
+			return 0;
+		ms -= step;
+	}
+	return 1;
+}
 
 static uint8_t *cdn_get(struct cdn *cdn, const char *path, size_t maximum, size_t *size, char *error, int error_size,
 	int timeout_ms)
 {
-	int attempt;
+	/* (a round tries each server twice, at most 6 tries; between rounds the Wi-Fi may come back: waits of 2, 5, 10,
+	20, 30 and 30 s, about 1.5 minutes in all, before the download stops - resumable) */
+	static const int waits_ms[] = { 2000, 5000, 10000, 20000, 30000, 30000 };
+	int attempt, round, refused = 0;
 
-	for (attempt = 0; attempt < cdn->count * 2 && attempt < 6; attempt++)
+	for (round = 0; round <= (int)(sizeof(waits_ms) / sizeof(waits_ms[0])) && !refused; round++)
 	{
-		uint8_t *body;
-		int status;
-
-		if (!cdn->http.open)
+		if (round)
 		{
-			if (!steam_net_http_open(&cdn->http, cdn->servers[cdn->current], error, error_size))
+			if (cdn->result)
+				cdn->result->network_waits++;
+			if (!cdn_wait(cdn, waits_ms[round - 1]))
+				return NULL;
+		}
+		for (attempt = 0; attempt < cdn->count * 2 && attempt < 6; attempt++)
+		{
+			uint8_t *body;
+			int status = 0;
+
+			if (!cdn->http.open && !steam_net_http_open(&cdn->http, cdn->servers[cdn->current], error, error_size))
 			{
 				cdn->current = (cdn->current + 1) % cdn->count;
 				continue;
 			}
+			body = steam_http_get(&cdn->http, path, maximum, size, &status, timeout_ms, error, error_size);
+			if (body)
+				return body;
+			/* (this server failed: the next one; a server's own refusal is no Wi-Fi loss: no more rounds) */
+			steam_http_close(&cdn->http);
+			cdn->current = (cdn->current + 1) % cdn->count;
+			if (status == 403 || status == 404)
+				refused = 1;
 		}
-		body = steam_http_get(&cdn->http, path, maximum, size, &status, timeout_ms, error, error_size);
-		if (body)
-			return body;
-		/* (a 404 or the like from this server: the next one) */
-		steam_http_close(&cdn->http);
-		cdn->current = (cdn->current + 1) % cdn->count;
 	}
 	return NULL;
 }
@@ -287,8 +325,15 @@ static int download_file(struct steam_session *session, struct planned *planned,
 		/* (the CM session kept: its heartbeat, a log-off seen) */
 		if (!steam_session_pump(session, 0) || session->kicked)
 		{
+			result->session_lost = 1;
 			fail(result, "the Steam session ended during the download");
 			goto stop;
+		}
+		/* (the device's own gate: a low battery pauses, the player may cancel meanwhile) */
+		while (callbacks->device_gate && callbacks->device_gate(callbacks->context))
+		{
+			if (!cdn_wait(cdn, 2000))
+				break;
 		}
 		if (callbacks->progress && callbacks->progress(callbacks->context, *done, total, planned->destination))
 		{
@@ -360,6 +405,18 @@ static int download_file(struct steam_session *session, struct planned *planned,
 stop:
 	steam_file_close(&job);
 stopped:
+	{
+		int kind;
+
+		for (kind = 0; kind < 3; kind++)
+		{
+			result->decode_us[kind] += work.decode_us[kind];
+			result->decoded_bytes[kind] += work.decoded_bytes[kind];
+			result->decoded_chunks[kind] += work.decoded_chunks[kind];
+		}
+		if (work.peak_plain > result->peak_chunk_buffer)
+			result->peak_chunk_buffer = work.peak_plain;
+	}
 	steam_chunk_work_free(&work);
 	free(output);
 	return ok;
@@ -394,6 +451,9 @@ int steam_download_depot(struct steam_session *session, const struct steam_kv *a
 	memset(&cdn, 0, sizeof(cdn));
 	cdn.servers = cdn_servers;
 	cdn.count = cdn_count;
+	cdn.session = session;
+	cdn.callbacks = callbacks;
+	cdn.result = result;
 	if (!steam_kv_depot_manifest(app_info, depot, "public", &gid))
 	{
 		fail(result, "depot %u has no public manifest in the app's info", (unsigned int)depot);
@@ -563,8 +623,23 @@ void steam_download_run(const struct steam_download_options *options, const stru
 		steam_session_end(&session);
 		return;
 	}
-	if (!steam_session_connect(&session, options->cm_url, error, sizeof(error)) ||
-		!steam_session_qr_begin(&session, url, sizeof(url), &interval, error, sizeof(error)))
+	{
+		struct timespec before, after;
+		int connected;
+
+		clock_gettime(CLOCK_MONOTONIC, &before);
+		connected = steam_session_connect(&session, options->cm_url, error, sizeof(error));
+		clock_gettime(CLOCK_MONOTONIC, &after);
+		result->connect_ms = (unsigned int)((after.tv_sec - before.tv_sec) * 1000 + (after.tv_nsec - before.tv_nsec) / 1000000);
+		if (connected)
+			say(callbacks, "steam: the CM connection took %u ms", result->connect_ms);
+		else
+		{
+			fail(result, "%s", error);
+			goto end;
+		}
+	}
+	if (!steam_session_qr_begin(&session, url, sizeof(url), &interval, error, sizeof(error)))
 	{
 		fail(result, "%s", error);
 		goto end;
@@ -620,8 +695,12 @@ void steam_download_run(const struct steam_download_options *options, const stru
 	}
 	depot_count = steam_plan_depots(options->games, depots);
 	for (index = 0; index < depot_count; index++)
+	{
+		if (callbacks->depot_start && callbacks->depot_start(callbacks->context, depots[index], (int)index, (int)depot_count))
+			goto cancelled;
 		if (!steam_download_depot(&session, &app_info, depots[index], options, callbacks, cdn, cdn_count, result))
 			goto end;
+	}
 	result->ok = 1;
 	goto end;
 cancelled:

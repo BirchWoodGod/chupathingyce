@@ -25,7 +25,9 @@ and log-off). --mode picks a failure to act out:
   drop_once (the connection cut mid-body once), logon_refuse, qr_refuse,
   not_owned (no key for 976734), kick (the server logs the client off during
   PICS), badmulti (a malformed Multi first), slow (each CDN answer 0.25 s late:
-  the client's heartbeats must go on during the download).
+  the client's heartbeats must go on during the download), losesession (the CM
+  connection cut 1.5 s after the first logon, the CDN slow: the job revokes on a
+  new connection, signs in again with a new QR and resumes).
 
 --cert/--key serve both over TLS (the test's own certificates).
 
@@ -294,6 +296,7 @@ class State:
             self.tls.load_cert_chain(args.cert, args.key)
         self.corrupted = set()
         self.dropped = False
+        self.lost = False
 
     def log(self, line):
         with self.lock:
@@ -445,6 +448,12 @@ def cm_client(state, conn):
             response = cm_message(751, pb_varint(1, 1 if ok else 5) + pb_varint(3, 5) + pb_varint(7, 7),
                                   steamid=steamid if ok else 0, session=42 if ok else 0)
             logged_on = ok
+            if ok and state.mode == "losesession" and not state.lost:
+                # (the first session dies under the download: the client must revoke on a new connection and sign in
+                # again with a new QR)
+                state.lost = True
+                threading.Timer(1.5, lambda c=conn: (state.log("cm: connection dropped"),
+                                                      c.shutdown(socket.SHUT_RDWR))).start()
             # (the response inside a gzipped Multi, beside two others)
             ws_send(conn, multi([cm_message(768, pb_bytes(1, "fake")), response, cm_message(780, b"")]))
         elif emsg == 703:
@@ -529,7 +538,7 @@ def cdn_client(state, conn):
             state.log("cdn: dropped")
             conn.close()
             return
-        if state.mode == "slow":
+        if state.mode in ("slow", "losesession"):
             time.sleep(0.25)
         reason = {200: "OK", 403: "Forbidden", 404: "Not Found"}[status]
         if count % 3 == 0:

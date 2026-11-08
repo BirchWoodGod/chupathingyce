@@ -31,6 +31,11 @@ struct steam_chunk_work
 	uint8_t *plain;
 	size_t plain_capacity;
 	void *zstd;
+	/* the decoders' time (microseconds), output and chunks, by container: 0 VZa, 1 VSZa, 2 zip; the largest
+	plaintext buffer */
+	uint64_t decode_us[3], decoded_bytes[3];
+	unsigned int decoded_chunks[3];
+	size_t peak_plain;
 };
 
 void steam_chunk_work_init(struct steam_chunk_work *work);

@@ -85,6 +85,8 @@ struct steam_session
 	/* the no-secret marker (steam-session.txt) written at sign-in and
 	removed after a revoke; "" for none */
 	char marker_path[512];
+	/* the CM's URL (a connection lost with a token still live is opened again to revoke it) */
+	char url[STEAM_HOST_MAXIMUM + 64];
 };
 
 /* a CDN server: its host name (a plain DNS name) */

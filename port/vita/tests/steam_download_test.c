@@ -19,6 +19,7 @@ The Steam download's tests on the PC (run_steam_download_test.sh), no Steam:
 #include "steam_crypto.h"
 #include "steam_download.h"
 #include "steam_file.h"
+#include "steam_job.h"
 #include "steam_kv.h"
 #include "steam_manifest.h"
 #include "steam_net.h"
@@ -32,6 +33,7 @@ The Steam download's tests on the PC (run_steam_download_test.sh), no Steam:
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static int failures, checks;
@@ -721,8 +723,100 @@ static int flow(int argc, char **argv)
 	return 0;
 }
 
+/* ---------- the job (steam_job.c) against the fake server */
+
+static void job_log(const char *line)
+{
+	fprintf(log_file, "%s\n", line);
+	fflush(log_file);
+}
+
+static int job(int argc, char **argv)
+{
+	struct steam_job_options options;
+	struct steam_job_platform hooks;
+	struct steam_job_status status;
+	char log_path[600];
+	unsigned int qr_serial = 0;
+	int qr_size = 0, phases = 0, last_phase = -1, polls = 0, cancel_at = argc > 6 ? atoi(argv[6]) : -1;
+
+	if (argc < 6)
+		return 2;
+	snprintf(log_path, sizeof(log_path), "%s/log.txt", argv[4]);
+	log_file = fopen(log_path, "a");
+	if (!log_file)
+		return 2;
+	memset(&hooks, 0, sizeof(hooks));
+	hooks.log = job_log;
+	steam_job_set_platform(&hooks);
+	memset(&options, 0, sizeof(options));
+	options.games = atoi(argv[5]);
+	if (getenv("STEAM_TEST_TLS"))
+	{
+		snprintf(options.cm_url, sizeof(options.cm_url), "wss://localhost:%s/cmsocket/", argv[2]);
+		snprintf(options.cdn_override, sizeof(options.cdn_override), "https://localhost:%s", argv[3]);
+	}
+	else
+	{
+		snprintf(options.cm_url, sizeof(options.cm_url), "ws://127.0.0.1:%s/cmsocket/", argv[2]);
+		snprintf(options.cdn_override, sizeof(options.cdn_override), "http://127.0.0.1:%s", argv[3]);
+	}
+	snprintf(options.ce_root, sizeof(options.ce_root), "%s/card/project-ark", argv[4]);
+	snprintf(options.app_root, sizeof(options.app_root), "%s/card/project-ark-insider", argv[4]);
+	snprintf(options.marker_path, sizeof(options.marker_path), "%s/steam-session.txt", argv[4]);
+	if (!steam_job_start(&options) || steam_job_start(&options))
+	{
+		printf("result job did not start (or started twice)\n");
+		return 1;
+	}
+	for (;;)
+	{
+		struct timespec step = { 0, 20 * 1000 * 1000 };
+
+		steam_job_get(&status);
+		if (status.phase != last_phase)
+		{
+			phases++;
+			last_phase = status.phase;
+			fprintf(log_file, "phase %d\n", status.phase);
+		}
+		if (status.qr_size)
+			qr_size = status.qr_size;
+		if (status.qr_serial > qr_serial)
+			qr_serial = status.qr_serial;
+		if (status.phase == STEAM_JOB_DOWNLOADING && cancel_at >= 0 && ++polls > cancel_at)
+		{
+			steam_job_cancel();
+			cancel_at = -1;
+		}
+		if (status.phase == STEAM_JOB_DONE || status.phase == STEAM_JOB_FAILED || status.phase == STEAM_JOB_CANCELLED)
+			break;
+		nanosleep(&step, NULL);
+	}
+	printf("result ok=%d cancelled=%d files=%u already=%u qr=%d serials=%u attempts=%d revoked=%d logged_off=%d "
+		"session_lost=%d waits=%u phases=%d error=%s\n", status.phase == STEAM_JOB_DONE,
+		status.phase == STEAM_JOB_CANCELLED, status.files_done, status.files_already, qr_size, qr_serial, status.attempts,
+		status.revoked, status.logged_off, status.session_lost, status.network_waits, phases,
+		status.error[0] ? status.error : "-");
+	CHECK(steam_job_forget());
+	fclose(log_file);
+	return 0;
+}
+
+static void test_qr(void)
+{
+	uint8_t modules[57 * 57];
+	int size = steam_job_qr_encode("https://s.team/q/1/1234567890123456789", modules, 57);
+
+	/* (version 3, medium: 29 modules; the finder's corner dark, its ring light) */
+	CHECK(size == 29 && modules[0] == 1 && modules[1 * 29 + 1] == 0 && modules[3 * 29 + 3] == 1);
+	CHECK(steam_job_qr_encode("https://s.team/q/1/x", modules, 20) == 0);
+}
+
 int main(int argc, char **argv)
 {
+	if (argc >= 2 && !strcmp(argv[1], "job"))
+		return job(argc, argv);
 	if (argc >= 3 && !strcmp(argv[1], "units"))
 	{
 		test_pb();
@@ -736,6 +830,7 @@ int main(int argc, char **argv)
 		test_manifest(argv[2]);
 		test_file(argv[2]);
 		test_net();
+		test_qr();
 		printf("-- %d of %d checks failed\n", failures, checks);
 		return failures != 0;
 	}
