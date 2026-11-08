@@ -24,7 +24,8 @@ and log-off). --mode picks a failure to act out:
   normal, corrupt_once (one chunk damaged the first time it is sent),
   drop_once (the connection cut mid-body once), logon_refuse, qr_refuse,
   not_owned (no key for 976734), kick (the server logs the client off during
-  PICS), badmulti (a malformed Multi first).
+  PICS), badmulti (a malformed Multi first), slow (each CDN answer 0.25 s late:
+  the client's heartbeats must go on during the download).
 
 --cert/--key serve both over TLS (the test's own certificates).
 
@@ -46,6 +47,7 @@ import ssl
 import struct
 import sys
 import threading
+import time
 import zipfile
 import zlib
 from compression import zstd
@@ -440,7 +442,7 @@ def cm_client(state, conn):
             if state.mode == "logon_refuse":
                 ok = False
             state.log("cm: logon %s" % ("ok" if ok else "refused"))
-            response = cm_message(751, pb_varint(1, 1 if ok else 5) + pb_varint(3, 9) + pb_varint(7, 7),
+            response = cm_message(751, pb_varint(1, 1 if ok else 5) + pb_varint(3, 5) + pb_varint(7, 7),
                                   steamid=steamid if ok else 0, session=42 if ok else 0)
             logged_on = ok
             # (the response inside a gzipped Multi, beside two others)
@@ -527,6 +529,8 @@ def cdn_client(state, conn):
             state.log("cdn: dropped")
             conn.close()
             return
+        if state.mode == "slow":
+            time.sleep(0.25)
         reason = {200: "OK", 403: "Forbidden", 404: "Not Found"}[status]
         if count % 3 == 0:
             # (chunked, in two pieces)

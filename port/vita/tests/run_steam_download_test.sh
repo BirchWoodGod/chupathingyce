@@ -160,6 +160,8 @@ flow qr-refused qr_refuse 1 fail
 flow not-owned not_owned 1 fail
 flow kicked kick 1 fail
 flow badmulti badmulti 1 ok
+flow slow slow 1 ok
+grep -q "cm: heartbeat" "$out/flow-slow/transcript.txt" || { echo "FAIL slow: no heartbeat during the download"; status=1; }
 
 echo "--- TLS (the test's own authority built into a test build; never in a game build)"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=Steam Download Test CA" \

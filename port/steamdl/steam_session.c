@@ -173,9 +173,11 @@ static int wait_for(struct steam_session *session, uint32_t emsg, uint64_t job, 
 		long remaining = deadline - now_ms();
 		int result;
 
-		if (remaining <= 0)
-			return 0;
+		/* (a wait of 0 still sends a heartbeat that is due and reads what is
+		there: steam_session_pump between chunks) */
 		heartbeat(session);
+		if (remaining < 0)
+			remaining = 0;
 		result = steam_ws_receive(&session->ws, &data, &size, remaining > 1000 ? 1000 : (int)remaining);
 		if (result < 0)
 		{
@@ -183,7 +185,11 @@ static int wait_for(struct steam_session *session, uint32_t emsg, uint64_t job, 
 			return 0;
 		}
 		if (result == 0)
+		{
+			if (now_ms() >= deadline)
+				return 0;
 			continue;
+		}
 		if (!steam_cm_parse(data, size, &message))
 		{
 			say(session, "steam: a malformed message was dropped");

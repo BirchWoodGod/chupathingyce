@@ -238,7 +238,8 @@ static int make_parents(const char *path)
 	return 1;
 }
 
-static int download_file(struct planned *planned, uint32_t depot, uint64_t gid, const uint8_t *key, struct cdn *cdn,
+static int download_file(struct steam_session *session, struct planned *planned, uint32_t depot, uint64_t gid,
+	const uint8_t *key, struct cdn *cdn,
 	const struct steam_download_options *options, const struct steam_download_callbacks *callbacks,
 	struct steam_download_result *result, uint64_t *done, uint64_t total)
 {
@@ -283,6 +284,12 @@ static int download_file(struct planned *planned, uint32_t depot, uint64_t gid, 
 
 		if (job.done[index])
 			continue;
+		/* (the CM session kept: its heartbeat, a log-off seen) */
+		if (!steam_session_pump(session, 0) || session->kicked)
+		{
+			fail(result, "the Steam session ended during the download");
+			goto stop;
+		}
 		if (callbacks->progress && callbacks->progress(callbacks->context, *done, total, planned->destination))
 		{
 			result->cancelled = 1;
@@ -478,7 +485,7 @@ int steam_download_depot(struct steam_session *session, const struct steam_kv *a
 
 		if (planned->kind != STEAM_KIND_FONT_TABLE)
 			continue;
-		if (!download_file(planned, depot, gid, key, &cdn, options, callbacks, result, &done, total))
+		if (!download_file(session, planned, depot, gid, key, &cdn, options, callbacks, result, &done, total))
 			goto done;
 		{
 			char table_path[STEAM_PATH_MAXIMUM], text[4097], names[FONTS_MAXIMUM][64];
@@ -500,7 +507,7 @@ int steam_download_depot(struct steam_session *session, const struct steam_kv *a
 					struct planned *font = &collected.fonts[font_index];
 					if (!font->file || !same_name(font->depot_path + 15, names[name_index]))
 						continue;
-					if (!download_file(font, depot, gid, key, &cdn, options, callbacks, result, &done, total))
+					if (!download_file(session, font, depot, gid, key, &cdn, options, callbacks, result, &done, total))
 						goto done;
 					free_planned(font);
 					break;
@@ -516,7 +523,7 @@ int steam_download_depot(struct steam_session *session, const struct steam_kv *a
 
 		if (planned->kind == STEAM_KIND_FONT_TABLE)
 			continue;
-		if (!download_file(planned, depot, gid, key, &cdn, options, callbacks, result, &done, total))
+		if (!download_file(session, planned, depot, gid, key, &cdn, options, callbacks, result, &done, total))
 			goto done;
 	}
 	ok = 1;

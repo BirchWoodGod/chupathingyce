@@ -400,7 +400,7 @@ int steam_ws_receive(struct steam_ws *ws, const uint8_t **data, size_t *size, in
 		if (!ensure_capacity(&ws->input, &ws->input_capacity, ws->input_used + 16384))
 			return -1;
 		remaining = deadline - now_ms();
-		if (remaining <= 0)
+		if (remaining < 0)
 			return 0;
 		got = ws->stream.read(ws->stream.context, ws->input + ws->input_used, ws->input_capacity - ws->input_used,
 			(int)remaining);
@@ -410,6 +410,8 @@ int steam_ws_receive(struct steam_ws *ws, const uint8_t **data, size_t *size, in
 			return -1;
 		}
 		ws->input_used += (size_t)got;
+		if (!got && now_ms() >= deadline)
+			return 0;
 	}
 }
 
