@@ -5634,14 +5634,14 @@ static int classic_panel(void)
 
 /* Menu style Classic: the Xbox menus as they shipped - no OpenCE
 Multiplayer screen, so its Direct Link and FRIENDS are not in the menus:
-the panel has them. Since 1.2.0 no choice of its own: Classic+ whose
-files (the Halo PC menus') are missing falls back to it */
+the panel has them. Since 1.2.0 no choice of its own (Classic+ whose
+files - the Halo PC menus' - are missing falls back to the Xbox screens
+by itself, and this panel then says what the online menus need) */
 static int original_style(void)
 {
 	const struct setting *style = setting_named("HALO_MENU_STYLE");
 
-	return style && (!strcmp(style->values[style->choice], "original") ||
-		(!strcmp(style->values[style->choice], "classic") && halo_pc_menus_state < 0));
+	return style && !strcmp(style->values[style->choice], "original");
 }
 
 /* the PC menus (OpenCE's Multiplayer screen: menu_tags.c) are what the
