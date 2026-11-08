@@ -9585,8 +9585,16 @@ static void main_test_h2run_update(
 					h2_run_log("harness", "wave: %d enemies killed (%ld ai values waited on by sleeping scripts)", (int)killed, waited);
 			}
 		}
-		if (!killed && !near && (main_h2run_mode != 1 || now - last_beat_tick >= 600))
+		/* (and a move at least once a minute, fighting or not: 06a's Flood
+		keep coming within 40 m and the ai_place loops keep the beats going) */
+		static long last_move;
+
+		if (last_move > now)
+			last_move = now;
+		if ((!killed && !near && (main_h2run_mode != 1 || now - last_beat_tick >= 600)) ||
+			(main_h2run_mode == 1 && now - last_move >= 1800))
 		{
+			last_move = now;
 			h2_run_log("harness", "%s", main_h2run_mode == 1 ? "step" : "assist: no beat for 45 s");
 			main_test_autoplay();
 		}
