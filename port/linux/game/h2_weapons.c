@@ -96,7 +96,7 @@ enum
 	/* (this engine's 28 and Halo 2's pitch_and_turn, 28: first_person_weapons.c) */
 	H2W_FIRST_PERSON_SLOTS = 29,
 	H2W_PITCH_AND_TURN_SLOT = 28,
-	H2W_MAXIMUM_WEAPONS = 20,
+	H2W_MAXIMUM_WEAPONS = 32,   /* (32: Halo 3's twenty-two sandbox weapons beside the level's own - h3_weapons.c) */
 	/* weapon, graph, projectile, damage, two firing effects, the Elite's
 	graph, melee and lunge damage; the second trigger's projectile and
 	damage (the plasma pistol's charged bolt), the projectile's detonation,
@@ -140,6 +140,9 @@ enum
 	/* (a weapon's looping sounds made: the Sentinel Beam's firing hum and
 	its overheated hiss - h2w_loops_read) */
 	H2W_MAXIMUM_LOOPS = 8,
+	/* (h2w_effect_make's sound: the stand-in effect's own kept - a Halo 3
+	weapon's, whose sounds are not read yet, h3_weapons.c) */
+	H2W_SOUND_KEEP = -2,
 };
 
 /* Halo 2's render models' levels of detail taken (0 L1, the least, to 5
@@ -402,6 +405,8 @@ struct h2w_weapon
 	float light_radius, light_color[3], light_recovery;
 	/* the kit's tags it is made from */
 	long base_weapon;
+	/* (h3_weapons.c) Halo 3's weapon this is, its own values; NULL: Halo 2's */
+	struct h3w_weapon *h3;
 };
 
 /* the weapons converted: the netgame collection's name (as h2_level.c's
@@ -502,6 +507,19 @@ static struct
 		"weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "sen", TRUE },
 	{ "sent_agg_beam_elim", "objects\\characters\\sentinel_aggressor\\weapons\\beam_elim\\sent_agg_beam_elim",
 		"weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "sen", TRUE },
+	/* (h3_weapons.c: Halo 3's weapons of no Halo 2 twin, the kit stand-in
+	each is made on and its Halo 3 type label; their "Halo 2" name is their
+	Halo 3 one, which no Halo 2 level holds - never made from a Halo 2 map,
+	made from the Halo 3 maps with HALO_H3_WEAPONS: the Spartan laser on the
+	kit's plasma pistol for its charge trigger, the gravity hammer a sword
+	kind - its melee lunges, its primary trigger melees) */
+	{ "assault_rifle", "objects\\weapons\\rifle\\assault_rifle\\assault_rifle", "weapons\\assault rifle\\assault rifle", FALSE, FALSE, "ar" },
+	{ "spike_rifle", "objects\\weapons\\rifle\\spike_rifle\\spike_rifle", "weapons\\assault rifle\\assault rifle", FALSE, FALSE, "spr" },
+	{ "excavator", "objects\\weapons\\pistol\\excavator\\excavator", "weapons\\shotgun\\shotgun", FALSE, FALSE, "ex" },
+	{ "flak_cannon", "objects\\weapons\\support_high\\flak_cannon\\flak_cannon", "weapons\\rocket launcher\\rocket launcher", FALSE, FALSE, "fc" },
+	{ "spartan_laser", "objects\\weapons\\support_high\\spartan_laser\\spartan_laser", "weapons\\plasma pistol\\plasma pistol", FALSE, FALSE, "sl" },
+	{ "gravity_hammer", "objects\\weapons\\melee\\gravity_hammer\\gravity_hammer", "weapons\\plasma pistol\\plasma pistol", FALSE, TRUE, "hammer" },
+	{ "flamethrower", "objects\\weapons\\turret\\flamethrower\\flamethrower", "weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "ftt" },
 };
 
 /* the first-person animations' names (Halo 2's state, this engine's slot) */
@@ -667,6 +685,18 @@ static struct
 	} loops[H2W_MAXIMUM_LOOPS];
 } h2w;
 
+/* (h3_weapons.c, which h2_level.c compiles after this file: Halo 3's
+weapons in h2w.weapons, HALO_H3_WEAPONS) */
+struct h3w_weapon;
+static boolean h3_weapons_replaces(long kind);
+static void h3_weapons_gather(struct build *build);
+static char const *h3_weapons_label(struct h2w_weapon const *w);
+static void h3_weapons_damage_write(struct build *build, struct region *r, unsigned long instances, unsigned long projectile_root,
+	unsigned long base_projectile_root, long slot, struct h2w_weapon const *w, int which);
+static void h3_weapons_triggers_write(struct region *r, unsigned long root, unsigned long triggers, struct h2w_weapon const *w);
+static void h3_weapons_melee_area_write(struct region *r, unsigned long instances, unsigned long root, long weapon_index,
+	struct h2w_weapon const *w);
+static boolean h3_weapons_grenades_h3(void);
 /* (h2_vehicles.c, at this file's end) */
 static void h2_vehicles_gather(struct build *build);
 static long h2_vehicles_tag_count(void);
@@ -5160,6 +5190,9 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		characters carry, their variants' too) */
 		if (h2w_kinds[k].ai_only && !strstr(h2_cache_scenario_path(build->cache), "\\solo\\"))
 			continue;
+		/* (Halo 3's weapon takes this collection: h3_weapons_gather below) */
+		if (h3_weapons_replaces(k))
+			continue;
 		if (!h2w_kinds[k].ai_only && !h2w_level_uses(build->cache, h2w_kinds[k].h2) &&
 			strcmp(h2w_kinds[k].collection, "battle_rifle") && strcmp(h2w_kinds[k].collection, "smg") &&
 			/* (the oddball: the game type's own, in no collection) */
@@ -5261,6 +5294,7 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 			h2w.powerups[k].model = NONE;
 		h2w_powerup_materials = FALSE;
 	}
+	h3_weapons_gather(build);
 	h2_vehicles_gather(build);
 	if (h2w_gather_models_only)
 		return;
@@ -5654,6 +5688,9 @@ H2_ALIGN static void h2w_effect_make(struct region *r, unsigned long instances, 
 				offsetof(struct effect_part_definition, reference);
 
 			if (read32(region_at(r, reference)) != 'snd!')
+				continue;
+			/* (H2W_SOUND_KEEP: the stand-in effect's own sound stays) */
+			if (sound == H2W_SOUND_KEEP)
 				continue;
 			if (sound != NONE && !placed)
 			{
@@ -7002,7 +7039,9 @@ void h2_weapon_fields_map_loaded(char const *map_name)
 		extern struct cache_file_tag_instance *global_tag_instances;
 		unsigned long instances = (unsigned long)global_tag_instances - loaded.link;
 
-		for (kind = 0; kind < H2W_GRENADE_COUNT; kind++)
+		/* (Halo 3's grenades written at the make, h3_weapons.c: Halo 2's
+		values are not written over them) */
+		for (kind = 0; kind < H2W_GRENADE_COUNT && !h3_weapons_grenades_h3(); kind++)
 		{
 			struct h2w_grenade_data g;
 			struct tag_iterator iterator;
@@ -7667,7 +7706,9 @@ H2_ALIGN static void h2w_weapon_root_values_write(struct region *r, unsigned lon
 	writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.autoaim_distance)), w->autoaim[1]);
 	writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.magnetism_angle)), w->magnetism[0]);
 	writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.magnetism_distance)), w->magnetism[1]);
-	writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.deviation_angle)), w->deviation);
+	/* (none read - a Halo 3 weapon's, h3_weapons.c -: the stand-in's kept) */
+	if (w->deviation >= 0.0f)
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.deviation_angle)), w->deviation);
 	/* (its movement penalties Halo 2's - none for any multiplayer weapon,
 	where the kit's rocket launcher's 0.25 stayed on the rocket launcher
 	and the Brute Shot) */
@@ -7966,7 +8007,8 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		/* its muzzle light: Halo 2's, on its illumination (h2w_light_read) */
 		own_light = w->light_slot != NONE && h2w_light_attach(r, instances, root, i, tag_id(first + h2w_light_first() + w->light_slot));
 		/* (none where Halo 2's weapon has none: h2w_light_strip) */
-		if (w->light_slot == NONE && !h2w_kinds[w->kind].ai_only)
+		/* (a Halo 3 weapon's kept: its own light is not read yet, h3_weapons.c) */
+		if (w->light_slot == NONE && !h2w_kinds[w->kind].ai_only && !w->h3)
 			h2w_light_strip(r, root, i);
 		/* its firing effects: the stand-in's first trigger's firing effect
 		copied twice, with Halo 2's firing sounds (a burst's second silent:
@@ -8054,6 +8096,9 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				writef(region_at(r, root + offsetof(struct weapon_definition, weapon.port_first_person_offset) + 4 * c), w->first_person_offset[c]);
 		}
 		h2w_melee_write(build, r, instances, root, weapon_index, w);
+		/* (a Halo 3 melee weapon's strike explosion - the gravity hammer's) */
+		if (w->h3)
+			h3_weapons_melee_area_write(r, instances, root, weapon_index, w);
 		/* its ready effect: Halo 2's where it has one (h2_effects.c fills the
 		slot: the sword's blade_activate_fp ignites it with its sound as it is
 		picked up or drawn - owner playtest Oct 30 item 3 -, the SMG's and
@@ -8117,12 +8162,12 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		/* (its ammunition box Halo 2's, where the level places one) */
 		if (magazines && w->rounds_loaded > 0)
 			h2w_ammo_attach(r, magazines, w, first);
-		/* (its animation label Halo 2's type's) */
-		if (h2w_kinds[w->kind].label)
+		/* (its animation label Halo 2's type's; a Halo 3 weapon's its own) */
+		if (h3_weapons_label(w))
 		{
 			memset(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), 0, 32);
-			memcpy(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), h2w_kinds[w->kind].label,
-				strlen(h2w_kinds[w->kind].label));
+			memcpy(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), h3_weapons_label(w),
+				strlen(h3_weapons_label(w)) < 32 ? strlen(h3_weapons_label(w)) : 31);
 		}
 		/* a sword: no triggers, no magazine; its melee lunges (its melee's
 		and lunge's damage h2w_melee_write's) */
@@ -8138,7 +8183,9 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			sword class now) */
 			{
 				memset(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), 0, 32);
-				memcpy(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), "sword", 5);
+				/* (a Halo 3 melee weapon's its class's - "sword", "hammer") */
+				memcpy(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), h3_weapons_label(w) ? h3_weapons_label(w) : "sword",
+					h3_weapons_label(w) && strlen(h3_weapons_label(w)) < 32 ? strlen(h3_weapons_label(w)) : 5);
 			}
 			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.port_lunge_range)), w->lunge_range);
 			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.port_lunge_angle)), w->lunge_angle);
@@ -8204,6 +8251,10 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		{
 			base_projectile = (short)read16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile) + 12));
 			h2w_trigger_values_write(r, root, triggers, w);
+			/* (a Halo 3 weapon's second trigger: its charge, heat and
+			battery; a barrel of no shot) */
+			if (w->h3)
+				h3_weapons_triggers_write(r, root, triggers, w);
 			/* (its illumination - its muzzle light's scale: full as a round
 			fires, none again after Halo 2's barrel's recovery time, items/
 			weapons.c - on each trigger; none recovers in a tick) */
@@ -8269,6 +8320,9 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 					readf(region_at(r, base_projectile_root + offsetof(struct projectile_definition, projectile.initial_velocity))),
 					readf(region_at(r, base_projectile_root + offsetof(struct projectile_definition, projectile.maximum_range))));
 			h2w_projectile_write(build, r, instances, projectile_root, &w->projectiles[0], weapon_index + 3, weapon_index, w->name);
+			/* (a Halo 3 weapon's impact damage: h3_weapons.c's, no Halo 2 tag) */
+			if (w->h3)
+				h3_weapons_damage_write(build, r, instances, projectile_root, base_projectile_root, weapon_index + 3, w, 0);
 		}
 		/* the second trigger's (the plasma pistol's charged bolt: its
 		second barrel's projectile, made from the stand-in's second
@@ -8287,6 +8341,10 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + H2W_SLOT_SECOND_PROJECTILE) + 20), r->link + second_root);
 				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + H2W_SLOT_SECOND_PROJECTILE) + 4), 'obje');
 				h2w_projectile_write(build, r, instances, second_root, &w->projectiles[1], weapon_index + H2W_SLOT_SECOND_DAMAGE, NONE, w->name);
+				/* (a Halo 3 weapon's second barrel's impact damage: the
+				charged bolt's, the laser's beam's) */
+				if (w->h3)
+					h3_weapons_damage_write(build, r, instances, second_root, stand_in_root, weapon_index + H2W_SLOT_SECOND_DAMAGE, w, 1);
 				region_reference(r, second + offsetof(struct weapon_trigger_definition, projectile), 'proj',
 					tag_id(weapon_index + H2W_SLOT_SECOND_PROJECTILE));
 			}
@@ -8316,6 +8374,7 @@ H2_ALIGN static void h2_weapons_dispose(void)
 	{
 		h2w_graph_free(h2w.weapons[i]->graph);
 		h2w_graph_free(h2w.weapons[i]->graph_elite);
+		free(h2w.weapons[i]->h3);
 		free(h2w.weapons[i]);
 	}
 	h2w.count = 0;
