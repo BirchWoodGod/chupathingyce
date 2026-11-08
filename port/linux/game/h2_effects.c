@@ -2282,6 +2282,10 @@ H2_ALIGN static short h2fx_volumes_for(struct build *build, long tag, char const
 		if (sheet == NONE || sprites < 1 ||
 			!h2fx_room((void **)&h2fx.volumes, &h2fx.volume_capacity, h2fx.volume_count, 8, 64, sizeof(*h2fx.volumes)))
 		{
+			if (getenv("HALO_H2_EFFECTS_DEBUG"))
+				platform_log("h2 effects: light volume %s %ld: sheet %d (bitmap %s), %ld sprites, %ld volumes made", h2_cache_tag_name(cache, tag), i,
+					(int)sheet, h2_cache_reference(cache, v + 4) != NONE ? h2_cache_tag_name(cache, h2_cache_reference(cache, v + 4)) : "none",
+					sprites, h2fx.volume_count);
 			continue;
 		}
 		h2fx_function_data(cache, v + 0x10, &offset);
