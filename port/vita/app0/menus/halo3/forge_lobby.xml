@@ -283,12 +283,26 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 		<child widget="h3/firefight/list" x="8" y="50"/>
 	</widget>
 	<widget name="h3/command/title" type="text" left="16" top="18" width="240" height="24" font="h3/font_title" color="#FFF2F6FA" text_y="1" string_list="h3/mode_text" string_index="1"/>
+	<!-- (1.2.0 network Command: NETWORK as the Forge lobby's - LOCAL a local game; ONLINE, SYSTEM LINK, AD HOC
+	the lobby's live game, a network Command game, port/linux/game/command.c's command_net.inc -; SIDE, live:
+	this machine's commanders' team, red or blue, A or left and right the other, as the game's lobby's left and
+	right; START COMMAND on a network the live game's, its host's alone) -->
+	<widget name="h3/command/side_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
+		<on event="a left right" run="port command side"/>
+	</widget>
+	<widget name="h3/command/command_live" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/forge_text" string_index="9">
+		<on event="a start" run="port forge start live" open="ui\shell\main_menu\multiplayer_type_select\connected\4way_profile_select\4way_start2join_screen"/>
+	</widget>
 	<widget name="h3/command/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<on event="y" open="h3/friends/screen"/>
-		<child widget="h3/forge/map_row" x="0" y="0"/>
-		<child widget="h3/forge/objective_row" x="0" y="20"/>
-		<child widget="h3/forge/commander_row" x="0" y="40"/>
-		<child widget="h3/forge/command_row" x="0" y="64"/>
+		<on event="left_trigger" run="port h3 invite ask" open="h3/invite/screen"/>
+		<child widget="h3/forge/network_row" x="0" y="0"/>
+		<child widget="h3/forge/map_row" x="0" y="38"/>
+		<child widget="h3/forge/objective_row" x="0" y="58"/>
+		<child widget="h3/forge/commander_row" x="0" y="78"/>
+		<child widget="h3/command/side_row" x="0" y="98"/>
+		<child widget="h3/forge/command_row" x="0" y="122"/>
+		<child widget="h3/command/command_live" x="0" y="122"/>
 	</widget>
 	<widget name="h3/command/lobby" flags="pass_unhandled_to_focused_child" scene="new_campaign -10 -20 5 40 20 0 40"
 		scene_object="menu_campaign:warthog 3.4 0.77 -0.42 235 suspension=0.5;
@@ -302,6 +316,7 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 		<child widget="h3/campaign/column"/>
 		<child widget="h3/command/title"/>
 		<child widget="h3/campaign/rule1"/>
+		<child widget="h3/forge/network_status"/>
 		<child widget="h3/forge/rule2"/>
 		<child widget="h3/forge/ready"/>
 		<child widget="h3/forge/ready_sub"/>
@@ -318,6 +333,17 @@ vehicles, the dropships, the Covenant AI), built in the background while the lob
 		<child widget="h3/main/nameplate"/>
 		<child widget="h3/main/party_plates"/>
 		<child widget="h3/friends/lobby_panel"/>
+		<!-- (live: L, INVITE FRIENDS online, and the game's players - their sides - in the nameplate's place) -->
+		<child widget="h3/mp/l_butn"/>
+		<child widget="h3/mp/invite"/>
+		<child widget="h3/pregame/row_1" x="380" y="38"/>
+		<child widget="h3/pregame/row_2" x="380" y="56"/>
+		<child widget="h3/pregame/row_3" x="380" y="74"/>
+		<child widget="h3/pregame/row_4" x="380" y="92"/>
+		<child widget="h3/pregame/row_5" x="380" y="110"/>
+		<child widget="h3/pregame/row_6" x="380" y="128"/>
+		<child widget="h3/pregame/row_7" x="380" y="146"/>
+		<child widget="h3/pregame/row_8" x="380" y="164"/>
 		<child widget="h3/command/list" x="8" y="50"/>
 	</widget>
 

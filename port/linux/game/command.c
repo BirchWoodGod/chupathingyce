@@ -138,6 +138,9 @@ Each logs what it did ("command: ...").
 #include "command_hud.h"
 #include "forge.h"
 #include "scene_packs.h"
+#include "command_net_protocol.h"
+#include "network_distributed.h"
+#include "network_anticheat.h"
 /* (the desktop's button icons: display.button_icons) */
 #if !defined(HALO_VITA) && !defined(HALO_ANDROID)
 #define COMMAND_BUTTON_ICONS 1
@@ -376,8 +379,6 @@ static struct
 {
 	boolean active;
 	short local_player_index;
-	/* the commander's own unit, hidden above the map */
-	long commander_unit_index;
 	/* (the economy, command_economy_*) each side's resources, the next
 	payday; the HQ panel open and its row; the Spartan's first spawn paid
 	(free) */
@@ -385,12 +386,6 @@ static struct
 	long next_income_time;
 	boolean hq_open;
 	short hq_row;
-	boolean spartan_first_spawn;
-	/* (above the map) the player's placeholder body: command_seat_body */
-	long seat_unit_index;
-	/* (the Spartan taken over by the AI) the game time its new actor sees
-	the enemies near it (its first update past: NONE, none pending) */
-	long spartan_aware_time;
 	/* the unit dropped into, NONE above the map */
 	long possessed_unit_index;
 	short possessed_squad;
@@ -482,7 +477,10 @@ static struct
 	run without the commander's view (the last field: the initializer
 	is by position) */
 	boolean squads_hosted;
-} command_globals = { FALSE, 0, NONE, FALSE, NONE, NONE };
+	/* the side this machine's commander plays (red in a local game; his
+	team's in a network game: command_player_side) */
+	short side;
+} command_globals = { FALSE, 0 };
 
 /* (the AI commander's, command_ai_*) */
 #define COMMAND_AI_SQUADS_FIRST 2
@@ -549,13 +547,31 @@ static struct
 	boolean plays;
 	long next_think_time;
 	short next_squad_kind;
-	/* its Spartan's unit (NONE: none), when it may come again, its death
-	counted, its first spawn (free) made */
-	long spartan_index;
-	long spartan_respawn_time;
-	boolean spartan_counted;
-	boolean spartan_first;
 } command_ai[NUMBER_OF_COMMAND_SIDES];
+
+/* each side's Spartan (the AI commander's and a human side's alike: made
+at its base's rally point once bought, AI while no one is in it, respawned
+there for COMMAND_SPARTAN_COST): its unit (NONE: none), when it may come
+again, its death counted, its first spawn (free) made; the player in it
+(an absolute index: the side's commander who took it over, NONE: the AI
+drives it) */
+static struct
+{
+	long unit_index;
+	long respawn_time;
+	boolean counted;
+	boolean paid;
+	short possessor;
+	/* (given its AI) the game time its new actor sees the enemies near it
+	(its first update past: NONE, none pending) */
+	long aware_time;
+} command_spartans[NUMBER_OF_COMMAND_SIDES];
+
+/* (each human's, the host's, by absolute player index) the body a
+commander has while he is above the map: unseen, unhurt, ignored by the
+AI (his game spawn, or one made when he left his Spartan) */
+#define COMMAND_PLAYERS 128
+static long command_seats[COMMAND_PLAYERS];
 
 static char const *const command_side_names[NUMBER_OF_COMMAND_SIDES] = { "red", "blue" };
 
@@ -583,6 +599,79 @@ static void command_notice(
 	command_globals.notice_until = system_milliseconds() + COMMAND_NOTICE_MILLISECONDS;
 }
 
+/* what the host's game says to the commanders (a notice each: shown on the
+host to its own commander, sent to a network game's clients -
+command_net.inc - each shown to the commanders it is for). subject: the
+side it is of; a and b its numbers */
+enum
+{
+	/* (the subject's) a squad's order: a its number (0: the Spartan), b the order */
+	_command_event_order = 0,
+	/* (the subject's) a squad down by air: a its number */
+	_command_event_arrived,
+	/* (the subject's) a squad inbound: a its number, b the ship */
+	_command_event_inbound,
+	/* (everyone's) the subject's ship shot down: a its squad's number, b the ship */
+	_command_event_ship_lost,
+	/* (everyone's) a territory taken by the subject: a its letter (0: a supply
+	point), b its number */
+	_command_event_territory,
+	/* (the subject's) an upgrade built: a its HQ row */
+	_command_event_built,
+	/* (the subject's) a buy or a request refused: a why (command_reasons) */
+	_command_event_refused,
+	/* (the subject's) a squad ordered that leaves later: a its row, b seconds */
+	_command_event_ordered,
+	/* (the subject's) an upgrade begun: a its row */
+	_command_event_building,
+	/* (the subject's) the Spartan's secondary chosen: a the pick */
+	_command_event_secondary,
+	/* (everyone's) the subject's flag taken, scored, dropped, returned */
+	_command_event_flag_taken,
+	_command_event_flag_scored,
+	_command_event_flag_dropped,
+	_command_event_flag_returned,
+	/* (everyone's) the game won: a the winner (COMMAND_DRAW: a draw) */
+	_command_event_winner,
+	/* (the subject's) its Spartan down, its Spartan here */
+	_command_event_spartan_down,
+	_command_event_spartan_here,
+	NUMBER_OF_COMMAND_EVENTS
+};
+/* (an event's audience) every commander's */
+#define COMMAND_EVENT_EVERYONE (-2)
+
+/* the reasons a buy or a request is refused, as the notices say them */
+static char const *const command_reasons[] =
+{
+	"",
+	N_("Needs the barracks"), N_("No room for more troops"), N_("Needs the barracks and the armory"),
+	N_("Already in the field"), N_("Needs the armory"), N_("Already built"), N_("Being built"), N_("Can't afford"),
+	N_("Those troops can't come: their files are missing"), N_("No Spartan yet: the HQ sells one"),
+	N_("Your Spartan is respawning"), N_("Another commander is in your Spartan"),
+};
+#define COMMAND_REASONS ((short)NUMBEROF(command_reasons))
+
+/* a reason's number (0: none known) */
+static short command_reason_of(
+	char const *why)
+{
+	short index;
+
+	for (index = 1; why && index < COMMAND_REASONS; index++)
+	{
+		if (!strcmp(command_reasons[index], why))
+			return index;
+	}
+	return 0;
+}
+
+static void command_event(short audience, short subject, short code, long a, long b);
+/* (network play, command_net.inc) each frame's: the host's state sent, a
+client's requests */
+static void command_net_frame(void);
+static boolean command_net_command(char const *text);
+
 static struct unit_datum *command_living_unit(
 	long unit_index)
 {
@@ -607,15 +696,105 @@ static long command_player_index(
 /* a side's team, whatever the species of its units (a grunt of red's is
 red's, as Forge gives a character the player's team): red the commander's
 own (his allies), blue another the engine's allegiance makes his enemy */
+/* whether the Command game is a network game's (the host's or a client's) */
+static boolean command_network(
+	void)
+{
+	return game_connection() == _game_connection_network_server || game_connection() == _game_connection_network_client;
+}
+
+/* (network play) this machine is a client of the host's Command game: the
+host runs the game, this machine shows it and asks */
+static boolean command_client(
+	void)
+{
+	return game_connection() == _game_connection_network_client;
+}
+
 static short command_side_team(
 	short side)
 {
-	long player_index = command_player_index();
-	short red = player_index != NONE ? (short)player_get(player_index)->team_index : (short)_game_team_player;
+	long player_index;
+	short red;
 
+	/* (a network game: a team game, red's team 0 and blue's 1 - each human
+	commands his team's side) */
+	if (command_network())
+		return side == _command_side_blue ? 1 : 0;
+	player_index = command_player_index();
+	red = player_index != NONE ? (short)player_get(player_index)->team_index : (short)_game_team_player;
 	if (side == _command_side_red)
 		return red;
 	return red == _game_team_covenant ? (short)_game_team_human : (short)_game_team_covenant;
+}
+
+/* the side a player commands: his team's in a network game (NONE: neither
+red's nor blue's), red in a local game */
+static short command_player_side(
+	long player_index)
+{
+	struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+
+	if (!player)
+		return NONE;
+	if (!command_network())
+		return _command_side_red;
+	if (player->team_index == 0)
+		return _command_side_red;
+	if (player->team_index == 1)
+		return _command_side_blue;
+	return NONE;
+}
+
+/* a side's Spartan's unit, NONE */
+static long command_side_spartan(
+	short side)
+{
+	return side >= 0 && side < NUMBER_OF_COMMAND_SIDES ? command_spartans[side].unit_index : NONE;
+}
+
+/* this machine's commander's Spartan */
+static long command_my_spartan(
+	void)
+{
+	return command_side_spartan(command_globals.side);
+}
+
+/* a player's absolute index (for the seats' table: NONE past it) */
+static short command_player_slot(
+	long player_index)
+{
+	long absolute;
+
+	if (player_index == NONE)
+		return NONE;
+	absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index);
+	return absolute >= 0 && absolute < COMMAND_PLAYERS ? (short)absolute : NONE;
+}
+
+/* whether a unit is a commander's seat (above the map) */
+static boolean command_unit_is_seat(
+	long unit_index)
+{
+	short slot;
+
+	if (unit_index == NONE)
+		return FALSE;
+	/* (a client: a player's unit that is no side's Spartan) */
+	if (command_client())
+	{
+		struct object_datum *object = object_try_and_get(unit_index);
+
+		return object && (FLAG(object->object.type) & _object_mask_unit) &&
+			((struct unit_datum *)object)->unit.player_index != NONE &&
+			unit_index != command_side_spartan(_command_side_red) && unit_index != command_side_spartan(_command_side_blue);
+	}
+	for (slot = 0; slot < COMMAND_PLAYERS; slot++)
+	{
+		if (command_seats[slot] == unit_index)
+			return TRUE;
+	}
+	return FALSE;
 }
 
 static short command_squad_living(
@@ -787,7 +966,7 @@ static void command_cursor_update(
 			FLAG(_collision_test_objects_vehicles_bit),
 			&camera->position,
 			&vector,
-			command_globals.commander_unit_index,
+			command_my_spartan(),
 			&collision))
 	{
 		command_globals.cursor_valid = TRUE;
@@ -1013,8 +1192,8 @@ static void command_view_begin(
 
 	if (object_try_and_get(command_globals.possessed_unit_index))
 		object_get_origin(command_globals.possessed_unit_index, &from);
-	else if (object_try_and_get(command_globals.commander_unit_index))
-		object_get_origin(command_globals.commander_unit_index, &from);
+	else if (object_try_and_get(command_my_spartan()))
+		object_get_origin(command_my_spartan(), &from);
 	else if (camera)
 		from = camera->position;
 	else
@@ -1061,24 +1240,34 @@ static void command_build_out(
 	}
 }
 
-static void command_spartan_to_ai(void);
-static boolean command_spartan_from_ai(void);
 struct command_squad;
 static struct command_squad *command_hero_squad(boolean make);
-
 static void command_bounds_build(void);
+static void command_player_set_unit(long player_index, long unit_index);
+static void command_seat_prepare(long unit_index);
+static long command_seat_new(long player_index, short side);
+static void command_spartan_ai_attach(short side);
+static boolean command_possess(long player_index, char const **why);
+static void command_unpossess(short side, char const *why);
+static void command_view_follow(void);
+static boolean command_spartan_owned[NUMBER_OF_COMMAND_SIDES];
+static real_point3d command_seat_spots[COMMAND_PLAYERS];
+static boolean command_seat_spot_valid[COMMAND_PLAYERS];
 
 static boolean command_begin(
 	void)
 {
 	long player_index;
 	struct unit_datum *unit;
+	short side;
 
 	if (command_globals.active)
 		return TRUE;
-	if (game_connection() != _game_connection_local)
+	/* (a network game: a Command game's alone, the host's or a client's of
+	it - the prototype's "command on" is a local game's) */
+	if (game_connection() != _game_connection_local && !command_globals.game_pending && !command_globals.game_running)
 	{
-		platform_log("command: only in a local game (for now)");
+		platform_log("command: only in a local game, or a network Command game");
 		return FALSE;
 	}
 	command_globals.local_player_index = 0;
@@ -1088,6 +1277,13 @@ static boolean command_begin(
 		platform_log("command: no local player with a living unit");
 		return FALSE;
 	}
+	side = command_player_side(player_index);
+	if (side == NONE)
+	{
+		platform_log("command: the player is on neither red's nor blue's team");
+		return FALSE;
+	}
+	command_globals.side = side;
 	/* (the view's bounds: the map's scenario may not have been there yet as
 	it loaded) */
 	if (!command_globals.bounds_valid)
@@ -1098,9 +1294,6 @@ static boolean command_begin(
 	/* (a Command game's map was built out as it loaded) */
 	if (!command_globals.game_pending)
 		command_build_out();
-	/* (his Spartan stays where it stands, seen and hurt as any: the owner's,
-	Nov 5) */
-	command_globals.commander_unit_index = player_get(player_index)->unit_index;
 	players_unzoom_all();
 	command_globals.possessed_unit_index = NONE;
 	command_globals.possessed_squad = NONE;
@@ -1108,13 +1301,31 @@ static boolean command_begin(
 	command_globals.distance = COMMAND_DISTANCE_DEFAULT;
 	command_globals.active = TRUE;
 	command_combo_dpad = 1;
-	object_get_origin(command_globals.commander_unit_index, &command_globals.start);
+	object_get_origin(player_get(player_index)->unit_index, &command_globals.start);
 	command_globals.start_valid = TRUE;
 	command_view_begin();
-	/* (above the map his Spartan fights on as AI) */
-	command_spartan_to_ai();
-	platform_log("command: %s on: the commander above %.2f %.2f %.2f (yaw %.0f, distance %.1f)", COMMAND_MODE_NAME,
-		command_globals.focus.x, command_globals.focus.y, command_globals.focus.z,
+	/* (the prototype's "command on", no Command game: his own unit is his
+	Spartan, the AI's while he commands, and he is above the map in a seat
+	made where it stands) */
+	if (!command_globals.game_pending && !command_globals.game_running)
+	{
+		long spartan_index = player_get(player_index)->unit_index;
+		short slot = command_player_slot(player_index);
+
+		command_spartans[side].unit_index = spartan_index;
+		command_spartans[side].possessor = NONE;
+		command_spartan_owned[side] = TRUE;
+		if (slot != NONE)
+		{
+			command_seat_spots[slot] = command_globals.start;
+			command_seat_spot_valid[slot] = TRUE;
+			if (command_seat_new(player_index, side) != NONE)
+				command_player_set_unit(player_index, command_seats[slot]);
+		}
+		command_spartan_ai_attach(side);
+	}
+	platform_log("command: %s on (%s): the commander above %.2f %.2f %.2f (yaw %.0f, distance %.1f)", COMMAND_MODE_NAME,
+		command_side_names[side], command_globals.focus.x, command_globals.focus.y, command_globals.focus.z,
 		command_globals.yaw * 180.f / _pi, command_globals.distance);
 	command_notice("%s", T(COMMAND_MODE_NAME));
 
@@ -1127,31 +1338,43 @@ static void command_leave(
 static void command_end(
 	void)
 {
-	struct object_datum *unit;
+	long player_index = command_player_index();
+	short side = command_globals.side;
+	short slot = command_player_slot(player_index);
 
 	if (!command_globals.active)
 		return;
-	if (command_globals.possessed_unit_index != NONE)
-		command_leave("command mode ended");
-	unit = object_try_and_get(command_globals.commander_unit_index);
-	(void)unit;
-	/* (the player back in his Spartan, its actor let go; his placeholder
-	gone, the Spartan's entry with it) */
-	command_spartan_from_ai();
-	if (object_try_and_get(command_globals.seat_unit_index))
-		object_delete(command_globals.seat_unit_index);
-	command_globals.seat_unit_index = NONE;
+	/* (the player back in his Spartan, its actor let go; his seat gone, the
+	Spartan's entry with it - a local game's: the host's game decides a
+	network one's) */
+	if (!command_network() && player_index != NONE && side != NONE)
 	{
-		struct command_squad *hero = command_hero_squad(FALSE);
+		char const *why = NULL;
+		long seat_index = slot != NONE ? command_seats[slot] : NONE;
 
-		if (hero)
-			hero->used = FALSE;
+		if (command_globals.possessed_unit_index == NONE && command_possess(player_index, &why) && seat_index != NONE &&
+			object_try_and_get(seat_index))
+		{
+			object_delete(seat_index);
+		}
+		if (slot != NONE)
+			command_seats[slot] = NONE;
+		command_spartans[side].possessor = NONE;
+		if (!command_globals.game_running)
+		{
+			struct command_squad *hero = command_hero_squad(FALSE);
+
+			if (hero)
+				hero->used = FALSE;
+			command_spartans[side].unit_index = NONE;
+			command_spartan_owned[side] = FALSE;
+		}
 	}
 	director_forge_camera(command_globals.local_player_index, FALSE, NULL, NULL);
 	command_globals.active = FALSE;
 	command_combo_dpad = 0;
 	command_globals.camera_placed = FALSE;
-	command_globals.commander_unit_index = NONE;
+	command_globals.possessed_unit_index = NONE;
 	platform_log("command: off: the player back in his own unit");
 }
 
@@ -1317,7 +1540,7 @@ static struct command_squad *command_squad_spawn(
 		command_side_names[side], command_squad_living(squad), squad->point.x, squad->point.y, squad->point.z,
 		command_spawn_team != NONE ? command_spawn_team : command_side_team(side));
 	/* (the commander's first squad chosen) */
-	if (command_squad_selected() == NULL && side == _command_side_red)
+	if (command_squad_selected() == NULL && side == command_globals.side && command_globals.active)
 		command_selection_set(1UL << (squad - command_globals.squads), "as it came");
 	return squad;
 }
@@ -1387,12 +1610,8 @@ static void command_squad_order(
 	if (squad->hosted)
 		return;
 	/* (the commander's own squads' orders said: not the AI commander's) */
-	if (squad->side != _command_side_red || command_ai[squad->side].plays)
-		;
-	else if (squad->hero)
-		command_notice(T("Spartan: %s"), T(command_order_names[order]));
-	else
-		command_notice(T("Squad %d: %s"), squad->number, T(command_order_names[order]));
+	if (!command_ai[squad->side].plays)
+		command_event(squad->side, squad->side, _command_event_order, squad->hero ? 0 : squad->number, order);
 }
 
 /* (the objectives) a Spartan's flag run's goal now: the enemy flag where it
@@ -1516,10 +1735,8 @@ game's respawn takes when it dies as AI */
 /* (the owner, Nov 7: the Spartan late in the game) each side's Spartan
 bought at its HQ - from then on in the field or respawning (each respawn
 paid); none at the start */
-static boolean command_spartan_owned[NUMBER_OF_COMMAND_SIDES];
 static long command_spartan_new(short side);
 static boolean command_spartan_bought(short side);
-static void command_spartan_withdraw(void);
 
 static boolean command_rally_point(short side, real_point3d *point);
 static boolean command_base_point(short side, real_point3d *point);
@@ -1582,72 +1799,166 @@ static struct command_squad *command_side_hero_squad(
 	return free_squad;
 }
 
-/* the commander's Spartan's entry (red's) */
+/* the commander's Spartan's entry (his side's) */
 static struct command_squad *command_hero_squad(
 	boolean make)
 {
-	return command_side_hero_squad(_command_side_red, make);
+	return command_side_hero_squad(command_globals.side, make);
 }
 
-/* the placeholder body the player has above the map (made once a map, at
-his first spawn: unseen, unhurt, the AI's actors ignore it) */
-static long command_seat_body(
+static void command_spartan_kit_trim(long spartan_index, short side);
+static void command_spartan_loadout(long unit_index);
+
+/* (the host) a player's unit set: his side's Spartan, or his seat above the
+map. A local game's as the cheats' bump possession; a network game's as the
+netcode gives a player the unit the host spawned (network_player_attach_unit):
+his machine takes the host's word on his unit (network_distributed.c) */
+void network_player_attach_unit(long player_index, long unit_index);
+
+static void command_player_set_unit(
+	long player_index,
+	long unit_index)
+{
+	struct player_datum *player = player_get(player_index);
+	long old_unit_index = player->unit_index;
+
+	if (!command_network())
+	{
+		if (player->local_player_index != NONE)
+			players_set_local_player_unit(player->local_player_index, unit_index);
+		return;
+	}
+	if (old_unit_index != NONE && object_try_and_get_and_verify_type(old_unit_index, _object_mask_unit))
+	{
+		struct unit_datum *old = unit_get(old_unit_index);
+
+		if (old->unit.player_index == player_index)
+		{
+			old->unit.player_index = NONE;
+			unit_set_actively_controlled(old_unit_index, FALSE);
+		}
+	}
+	if (unit_index == NONE)
+	{
+		player->unit_index = NONE;
+		if (player->local_player_index != NONE)
+			player_control_new_unit(player->local_player_index, NONE);
+		return;
+	}
+	network_player_attach_unit(player_index, unit_index);
+}
+
+/* (the host) a commander's seat made ready: unseen, unhurt, the AI's actors
+ignore it (each machine hides it: command_seats_hide) */
+static void command_seat_prepare(
+	long unit_index)
+{
+	struct unit_datum *seat = command_living_unit(unit_index);
+
+	if (!seat)
+		return;
+	SET_FLAG(seat->object.damage_flags, _object_cannot_take_damage_bit, TRUE);
+	SET_FLAG(seat->unit.flags, _unit_ignored_by_actors_bit, TRUE);
+	command_unit_set_visible(unit_index, FALSE);
+}
+
+/* a biped for a Spartan or a seat: the players' own (a seat's or a
+player's unit), NONE if none */
+static long command_player_biped_definition(
 	void)
 {
+	struct data_iterator iterator;
+	struct player_datum *player;
+	short slot;
+
+	for (slot = 0; slot < COMMAND_PLAYERS; slot++)
+	{
+		struct unit_datum *seat = command_living_unit(command_seats[slot]);
+
+		if (seat && seat->object.type == _object_type_biped)
+			return seat->definition_index;
+	}
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct unit_datum *unit = command_living_unit(player->unit_index);
+
+		if (unit && unit->object.type == _object_type_biped)
+			return unit->definition_index;
+	}
+	return NONE;
+}
+
+/* (the host) a seat made for a player where he first came in (his seat's
+spot: a seat lost - none before -), NONE if it could not */
+
+static long command_seat_new(
+	long player_index,
+	short side)
+{
+	short slot = command_player_slot(player_index);
+	long definition_index = command_player_biped_definition();
 	struct object_placement_data placement;
-	struct unit_datum *spartan = command_living_unit(command_globals.commander_unit_index);
-	struct unit_datum *seat = command_living_unit(command_globals.seat_unit_index);
 	long object_index;
 
-	if (seat)
-		return command_globals.seat_unit_index;
-	if (!spartan || !command_globals.start_valid)
+	if (slot == NONE || definition_index == NONE)
 		return NONE;
-	object_placement_data_new(&placement, spartan->definition_index, NONE);
+	object_placement_data_new(&placement, definition_index, NONE);
 	SET_FLAG(placement.flags, _new_object_never_automatically_delete_bit, TRUE);
-	placement.position = command_globals.start;
+	if (command_seat_spot_valid[slot])
+		placement.position = command_seat_spots[slot];
+	else if (!command_base_point(side, &placement.position))
+		return NONE;
 	placement.position.z += 0.3f;
 	object_index = object_new(&placement);
 	if (object_index == NONE)
 	{
-		platform_log("command: the placeholder body could not be made");
+		platform_log("command: player %d's seat could not be made", (int)slot);
 		return NONE;
 	}
-	seat = unit_get(object_index);
-	seat->object.owner_team_index = spartan->object.owner_team_index;
-	SET_FLAG(seat->object.damage_flags, _object_cannot_take_damage_bit, TRUE);
-	SET_FLAG(seat->unit.flags, _unit_ignored_by_actors_bit, TRUE);
-	command_unit_set_visible(object_index, FALSE);
-	command_globals.seat_unit_index = object_index;
-	platform_log("command: the placeholder body %lx at %.2f %.2f %.2f", (unsigned long)object_index, placement.position.x,
-		placement.position.y, placement.position.z);
+	object_get(object_index)->object.owner_team_index = command_side_team(side);
+	command_seat_prepare(object_index);
+	command_seats[slot] = object_index;
+	platform_log("command: player %d's seat %lx made at %.2f %.2f %.2f", (int)slot, (unsigned long)object_index,
+		placement.position.x, placement.position.y, placement.position.z);
 	return object_index;
 }
 
-/* the Spartan the AI's: the player into his placeholder body, a free actor
-on the Spartan, its entry in the squads' list (defending the base if it has
-no order) */
-static void command_spartan_to_ai(
-	void)
+/* the player at an absolute index (NONE: none) */
+static long command_player_of_slot(
+	short slot)
 {
-	long spartan_index = command_globals.commander_unit_index;
-	struct unit_datum *spartan = command_living_unit(spartan_index);
-	long seat_index;
-	long variant;
-	struct command_squad *hero;
-	short team = command_side_team(_command_side_red);
+	struct data_iterator iterator;
+	struct player_datum *player;
 
-	if (!spartan)
+	if (slot == NONE)
+		return NONE;
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (command_player_slot(iterator.datum_index) == slot)
+			return iterator.datum_index;
+	}
+	return NONE;
+}
+
+/* (the host) a side's Spartan given its AI: a free actor of
+COMMAND_SPARTAN_ACTOR on it, its entry in the squads' list (defending the
+base if it has no order) */
+static void command_spartan_ai_attach(
+	short side)
+{
+	long spartan_index = command_side_spartan(side);
+	struct unit_datum *spartan = command_living_unit(spartan_index);
+	struct command_squad *hero;
+	short team = command_side_team(side);
+
+	if (!spartan || spartan->unit.player_index != NONE)
 		return;
-	seat_index = command_seat_body();
-	if (seat_index == NONE)
-		return;
-	if (spartan->unit.player_index != NONE)
-		players_set_local_player_unit(command_globals.local_player_index, seat_index);
-	spartan = unit_get(spartan_index);
 	if (spartan->unit.actor_index == NONE)
 	{
-		variant = command_actor_variant_find(COMMAND_SPARTAN_ACTOR);
+		long variant = command_actor_variant_find(COMMAND_SPARTAN_ACTOR);
+
 		if (variant == NONE)
 		{
 			platform_log("command: Spartan AI: no actor variant named like \"%s\"", COMMAND_SPARTAN_ACTOR);
@@ -1664,7 +1975,8 @@ static void command_spartan_to_ai(
 			actor_set_dormant(spartan->unit.actor_index, FALSE);
 		}
 	}
-	hero = command_hero_squad(TRUE);
+	spartan->object.owner_player_index = NONE;
+	hero = command_side_hero_squad(side, TRUE);
 	if (hero)
 	{
 		hero->units[0] = spartan_index;
@@ -1674,7 +1986,7 @@ static void command_spartan_to_ai(
 		{
 			real_point3d rally, base, defend, ground;
 
-			if (command_rally_point(_command_side_red, &rally) && command_base_point(_command_side_red, &base))
+			if (command_rally_point(side, &rally) && command_base_point(side, &base))
 			{
 				real dx = base.x - rally.x, dy = base.y - rally.y;
 				real length = (real)sqrt(dx * dx + dy * dy);
@@ -1695,37 +2007,34 @@ static void command_spartan_to_ai(
 	}
 	/* (the fight it was in goes on: the enemies near it seen once its new
 	actor has had its first update) */
-	command_globals.spartan_aware_time = game_time_get() + 2;
+	command_spartans[side].aware_time = game_time_get() + 2;
 	ai_update_team_status();
-	platform_log("command: Spartan AI: the Spartan (%lx) fights as AI (actor %lx), the player in his placeholder (%lx)",
-		(unsigned long)spartan_index, (unsigned long)spartan->unit.actor_index, (unsigned long)seat_index);
+	platform_log("command: Spartan AI: %s's Spartan (%lx) fights as AI (actor %lx)", command_side_names[side],
+		(unsigned long)spartan_index, (unsigned long)spartan->unit.actor_index);
 }
 
-/* (a few ticks after the Spartan was taken over) the enemies near it seen
+/* (a few ticks after a Spartan was given its AI) the enemies near it seen
 at once, as an attack order's target: the fight it was in goes on (a new
 actor knows nothing yet) */
 static void command_spartan_aware(
-	void)
+	short side)
 {
-	long spartan_index = command_globals.commander_unit_index;
+	long spartan_index = command_side_spartan(side);
 	struct unit_datum *spartan = command_living_unit(spartan_index);
+	long aware_time = command_spartans[side].aware_time;
 
-	if (command_globals.spartan_aware_time == NONE || game_time_get() < command_globals.spartan_aware_time)
+	if (aware_time == NONE || game_time_get() < aware_time)
 		return;
 	if (!spartan || spartan->unit.player_index != NONE || spartan->unit.actor_index == NONE)
 	{
-		command_globals.spartan_aware_time = NONE;
+		command_spartans[side].aware_time = NONE;
 		return;
 	}
 	/* (a prop is made only for an active actor: a new one is active after
 	its first updates - waited for, a few seconds at most) */
-	if (!actor_get(spartan->unit.actor_index)->meta.active &&
-		game_time_get() < command_globals.spartan_aware_time + 3 * TICKS_PER_SECOND)
-	{
+	if (!actor_get(spartan->unit.actor_index)->meta.active && game_time_get() < aware_time + 3 * TICKS_PER_SECOND)
 		return;
-	}
-	command_globals.spartan_aware_time = NONE;
-	if (spartan->unit.actor_index != NONE)
+	command_spartans[side].aware_time = NONE;
 	{
 		real_point3d at;
 		short squad_index, member, seen = 0;
@@ -1735,7 +2044,7 @@ static void command_spartan_aware(
 		{
 			struct command_squad const *squad = &command_globals.squads[squad_index];
 
-			if (!squad->used || squad->side == _command_side_red)
+			if (!squad->used || squad->side == side)
 				continue;
 			for (member = 0; member < COMMAND_SQUAD_SIZE; member++)
 			{
@@ -1755,115 +2064,267 @@ static void command_spartan_aware(
 				}
 			}
 		}
-		platform_log("command: Spartan AI: it sees the %d enemies within %.0f wu of it", seen, COMMAND_SPARTAN_AWARE);
+		platform_log("command: Spartan AI: %s's sees the %d enemies within %.0f wu of it", command_side_names[side], seen,
+			COMMAND_SPARTAN_AWARE);
 	}
 }
 
-/* the Spartan the player's again: its actor let go */
-static void command_spartan_kit_trim(long spartan_index);
-
-static boolean command_spartan_from_ai(
-	void)
+/* (the host) a commander into his side's Spartan, its actor let go: the
+player's unit (his seat kept for his way back). FALSE if he can't (why: a
+notice's words) */
+static boolean command_possess(
+	long player_index,
+	char const **why)
 {
-	long spartan_index = command_globals.commander_unit_index;
+	short side = command_player_side(player_index);
+	short slot = command_player_slot(player_index);
+	long spartan_index = command_side_spartan(side);
 	struct unit_datum *spartan = command_living_unit(spartan_index);
+	struct player_datum *player;
 
-	if (!spartan)
+	*why = NULL;
+	if (side == NONE || slot == NONE)
 		return FALSE;
+	player = player_get(player_index);
+	if (!spartan)
+	{
+		*why = command_globals.game_running && !command_spartan_owned[side] ? N_("No Spartan yet: the HQ sells one") :
+			N_("Your Spartan is respawning");
+		return FALSE;
+	}
+	if (player->unit_index == spartan_index)
+		return TRUE;
+	if (command_spartans[side].possessor != NONE || spartan->unit.player_index != NONE)
+	{
+		*why = N_("Another commander is in your Spartan");
+		return FALSE;
+	}
+	if (!command_living_unit(player->unit_index) || player->unit_index != command_seats[slot])
+	{
+		*why = N_("Your Spartan is respawning");
+		return FALSE;
+	}
 	if (spartan->unit.actor_index != NONE)
 		actor_delete(spartan->unit.actor_index, FALSE);
-	command_spartan_kit_trim(spartan_index);
-	if (unit_get(spartan_index)->unit.player_index == NONE)
-		players_set_local_player_unit(command_globals.local_player_index, spartan_index);
-	platform_log("command: Spartan AI: the player back in the Spartan (%lx)", (unsigned long)spartan_index);
+	command_spartan_kit_trim(spartan_index, side);
+	command_player_set_unit(player_index, spartan_index);
+	command_spartans[side].possessor = slot;
+	command_spartans[side].aware_time = NONE;
+	platform_log("command: in: player %d in %s's Spartan (%lx), first person", (int)slot, command_side_names[side],
+		(unsigned long)spartan_index);
 	return TRUE;
 }
 
-/* (each frame above the map) the Spartan dead as AI: the player's death,
-the game respawning him */
-static void command_spartan_ai_update(
+/* (the host) a side's Spartan's commander back above the map, in his seat;
+the Spartan AI again if it lives */
+static void command_unpossess(
+	short side,
+	char const *why)
+{
+	short slot = command_spartans[side].possessor;
+	long spartan_index = command_side_spartan(side);
+	long player_index = command_player_of_slot(slot);
+
+	if (slot == NONE)
+		return;
+	command_spartans[side].possessor = NONE;
+	if (player_index != NONE && player_get(player_index)->unit_index == spartan_index && spartan_index != NONE)
+	{
+		long seat_index = command_living_unit(command_seats[slot]) ? command_seats[slot] : command_seat_new(player_index, side);
+
+		command_player_set_unit(player_index, seat_index);
+	}
+	platform_log("command: out (%s): player %d left %s's Spartan, which %s", why, (int)slot, command_side_names[side],
+		command_living_unit(spartan_index) ? "fights on as AI" : "is dead");
+	if (command_living_unit(spartan_index))
+		command_spartan_ai_attach(side);
+}
+
+/* (the host, each frame of a Command game) the humans: each one's new unit
+(his spawn) his seat, the side's Spartan's commander gone or dead let go,
+each side commanded by a human or the AI commander */
+static void command_humans_update(
 	void)
 {
-	long spartan_index = command_globals.commander_unit_index;
-	long player_index = command_player_index();
-	struct object_datum *spartan = object_try_and_get(spartan_index);
+	struct data_iterator iterator;
+	struct player_datum *player;
+	boolean humans[NUMBER_OF_COMMAND_SIDES] = { FALSE, FALSE };
+	short side;
 
-	if (player_index == NONE || !spartan || !TEST_FLAG(spartan->object.damage_flags, _object_dead_bit))
-		return;
-	if (player_get(player_index)->unit_index == NONE || player_get(player_index)->unit_index == spartan_index)
-		return;
-	/* (his: the game's death and respawn, as if he had been in it) */
-	players_set_local_player_unit(command_globals.local_player_index, spartan_index);
-	unit_get(spartan_index)->unit.player_index = NONE;
-	player_died(player_index);
-	/* (the game's countdown runs for a player who has died: his death
-	counted, its time the game's own respawn's) */
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 	{
-		struct player_datum *player = player_get(player_index);
+		long player_index = iterator.datum_index;
+		short slot = command_player_slot(player_index);
+		long unit_index = player->unit_index;
+		boolean leaving = player->quit_out_of_game || player->quit_out_of_game_time != NONE;
 
-		player->statistics.deaths++;
-		player->respawn_timer = MAX(player->respawn_timer, COMMAND_SPARTAN_RESPAWN_SECONDS * TICKS_PER_SECOND);
-	}
-	{
-		struct command_squad *hero = command_hero_squad(FALSE);
-
-		/* (respawned, it defends the base until ordered again) */
-		if (hero)
+		side = command_player_side(player_index);
+		if (slot == NONE || side == NONE)
+			continue;
+		if (!leaving)
+			humans[side] = TRUE;
+		/* (leaving the game: his Spartan the AI's before the game kills
+		his unit) */
+		if (leaving)
 		{
-			hero->units[0] = NONE;
-			hero->order = _command_order_none;
+			if (command_spartans[side].possessor == slot)
+				command_unpossess(side, "the player is leaving");
+			continue;
+		}
+		if (!command_living_unit(unit_index))
+		{
+			/* (his Spartan dead under him: back in his seat at once, not
+			the game's respawn) */
+			if (command_spartans[side].possessor == slot)
+			{
+				command_spartans[side].possessor = NONE;
+				if (command_living_unit(command_seats[slot]))
+				{
+					command_player_set_unit(player_index, command_seats[slot]);
+					player->respawn_timer = 0;
+				}
+				platform_log("command: player %d's Spartan died under him: back above the map", (int)slot);
+			}
+			continue;
+		}
+		if (unit_index == command_side_spartan(side) && command_spartans[side].possessor == slot)
+			continue;
+		if (unit_index == command_seats[slot])
+			continue;
+		/* (a unit of his the game gave him - his first spawn, or a respawn -:
+		his seat now, the last one gone) */
+		if (command_living_unit(command_seats[slot]) && command_seats[slot] != command_side_spartan(_command_side_red) &&
+			command_seats[slot] != command_side_spartan(_command_side_blue))
+		{
+			object_delete(command_seats[slot]);
+		}
+		if (command_spartans[side].possessor == slot)
+			command_spartans[side].possessor = NONE;
+		command_seats[slot] = unit_index;
+		object_get_origin(unit_index, &command_seat_spots[slot]);
+		command_seat_spot_valid[slot] = TRUE;
+		command_seat_prepare(unit_index);
+		platform_log("command: player %d (%s) above the map in his seat %lx", (int)slot, command_side_names[side],
+			(unsigned long)unit_index);
+	}
+	for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+	{
+		short slot = command_spartans[side].possessor;
+
+		/* (its commander gone from the game) */
+		if (slot != NONE && command_player_of_slot(slot) == NONE)
+			command_unpossess(side, "the player is gone");
+		if (command_ai[side].plays == humans[side])
+		{
+			command_ai[side].plays = !humans[side];
+			command_ai[side].next_think_time = game_time_get() + TICKS_PER_SECOND;
+			platform_log("command: %s is commanded by %s", command_side_names[side], humans[side] ? "its human players" :
+				"the AI commander");
+			if (command_globals.game_running && command_globals.active && side == command_globals.side)
+				command_notice("%s", humans[side] ? T("You command your side") : T("The AI commands your side"));
+			else if (command_globals.game_running && command_globals.active && !humans[side])
+				command_notice("%s", T("The AI commands the other side"));
 		}
 	}
-	platform_log("command: Spartan AI: the Spartan died as AI: the player respawns");
-	command_notice("%s", T("Your Spartan is down"));
 }
+
+/* (a player leaving the game, game.c, before his unit is killed) his
+Spartan the AI's again */
+void command_player_quitting(
+	long player_index)
+{
+	short side = command_player_side(player_index);
+	short slot = command_player_slot(player_index);
+
+	if (!command_globals.game_running || command_client() || side == NONE || slot == NONE)
+		return;
+	if (command_spartans[side].possessor == slot)
+		command_unpossess(side, "the player quit");
+}
+
+/* (each frame, every machine) every commander's seat unseen */
+static void command_seats_hide(
+	void)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct object_datum *object = object_try_and_get(player->unit_index);
+
+		if (object && !TEST_FLAG(object->object.damage_flags, _object_dead_bit) && command_unit_is_seat(player->unit_index))
+			command_unit_set_visible(player->unit_index, FALSE);
+	}
+}
+
+/* the combo above the map: into his Spartan (the host's to do: a client
+asks it) */
+static void command_net_request_possess(boolean in);
 
 static boolean command_spartan_in(
 	void)
 {
-	long unit_index = command_globals.commander_unit_index;
+	char const *why = NULL;
 
-	if (!command_living_unit(unit_index))
+	if (command_client())
 	{
-		if (command_globals.game_running && !command_spartan_owned[_command_side_red])
-		{
-			platform_log("command: in: no Spartan yet (not bought)");
-			command_notice("%s", T("No Spartan yet: the HQ sells one"));
-			return FALSE;
-		}
-		platform_log("command: in: no Spartan alive (respawning)");
-		command_notice("%s", T("Your Spartan is respawning"));
+		command_net_request_possess(TRUE);
+		return TRUE;
+	}
+	if (!command_possess(command_player_index(), &why))
+	{
+		platform_log("command: in: %s", why ? why : "not now");
+		if (why)
+			command_notice("%s", T(why));
 		return FALSE;
 	}
-	command_spartan_from_ai();
-	command_globals.possessed_unit_index = unit_index;
-	command_globals.possessed_squad = NONE;
-	director_forge_camera(command_globals.local_player_index, FALSE, NULL, NULL);
-	command_globals.camera_placed = FALSE;
-	command_globals.possessed_hint_until = system_milliseconds() + COMMAND_POSSESSED_HINT_MILLISECONDS;
-	platform_log("command: in: first person in the Spartan (%lx)", (unsigned long)unit_index);
 	return TRUE;
 }
 
+/* the combo in first person: back above the map (the host's to do) */
 static void command_leave(
 	char const *why)
 {
-	long unit_index = command_globals.possessed_unit_index;
-	struct unit_datum *unit;
-
-	if (unit_index == NONE)
+	if (command_globals.possessed_unit_index == NONE)
 		return;
-	command_globals.possessed_unit_index = NONE;
-	command_globals.possessed_squad = NONE;
-	unit = command_living_unit(unit_index);
-	platform_log("command: out (%s): the Spartan %s", why, unit ? "fights on as AI" : "is dead");
-	if (unit && command_globals.active)
-		command_spartan_to_ai();
-	if (command_globals.active)
+	if (command_client())
 	{
-		/* (the view from above, over where he was) */
-		if (unit)
-			object_get_origin(unit_index, &command_globals.focus);
+		command_net_request_possess(FALSE);
+		return;
+	}
+	command_unpossess(command_globals.side, why);
+}
+
+/* (each frame) the view follows this machine's player's unit: his side's
+Spartan in first person, above the map otherwise */
+static void command_view_follow(
+	void)
+{
+	long player_index = command_player_index();
+	long unit_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+	boolean in = unit_index != NONE && unit_index == command_my_spartan() && command_living_unit(unit_index);
+
+	if (in && command_globals.possessed_unit_index != unit_index)
+	{
+		command_globals.possessed_unit_index = unit_index;
+		command_globals.possessed_squad = NONE;
+		director_forge_camera(command_globals.local_player_index, FALSE, NULL, NULL);
+		command_globals.camera_placed = FALSE;
+		command_globals.possessed_hint_until = system_milliseconds() + COMMAND_POSSESSED_HINT_MILLISECONDS;
+		platform_log("command: in: first person in the Spartan (%lx)", (unsigned long)unit_index);
+	}
+	else if (!in && command_globals.possessed_unit_index != NONE)
+	{
+		long was = command_globals.possessed_unit_index;
+
+		command_globals.possessed_unit_index = NONE;
+		command_globals.possessed_squad = NONE;
+		platform_log("command: out: above the map again (the Spartan %s)", command_living_unit(was) ? "fights on as AI" : "is dead");
+		if (command_living_unit(was))
+			object_get_origin(was, &command_globals.focus);
 		command_camera_place();
 	}
 }
@@ -1951,7 +2412,8 @@ picked up beside them thrown down, as he is taken back */
 void unit_drop_weapon_item(long unit_index, long item_index);
 
 static void command_spartan_kit_trim(
-	long spartan_index)
+	long spartan_index,
+	short side)
 {
 	{
 		short slot, held = 0;
@@ -1968,7 +2430,7 @@ static void command_spartan_kit_trim(
 			if (weapon_index == NONE || slot == unit_get(spartan_index)->unit.current_weapon_index)
 				continue;
 			if (command_weapon_tag_find(command_hero_loadout.primary) == object_get(weapon_index)->definition_index ||
-				command_weapon_tag_find(command_spartan_secondary(_command_side_red)) == object_get(weapon_index)->definition_index)
+				command_weapon_tag_find(command_spartan_secondary(side)) == object_get(weapon_index)->definition_index)
 			{
 				continue;
 			}
@@ -2008,52 +2470,19 @@ static void command_unit_team_color(
 	}
 }
 
-/* (a Command game) the commander's Spartan just spawned: at his base (the
-map's spawns are anyone's; a Command game's commander comes in at his own
-base's rally point), and above the map the AI's */
-static void command_spartan_spawned(
-	long unit_index)
-{
-	real_point3d point;
-
-	command_globals.commander_unit_index = unit_index;
-	if (command_globals.game_running && command_rally_point(_command_side_red, &point))
-	{
-		point.z += 0.6f;
-		object_set_position(unit_index, &point, NULL, NULL);
-		object_get(unit_index)->object.translational_velocity = *global_zero_vector3d;
-		platform_log("command: the Spartan comes in at the base at %.2f %.2f %.2f", point.x, point.y, point.z);
-		command_spartan_loadout(unit_index);
-		command_unit_team_color(unit_index, _command_side_red);
-		/* (his first spawn free, each respawn paid: spec 12b) */
-		if (command_globals.spartan_first_spawn)
-			command_globals.spartan_first_spawn = FALSE;
-		else
-		{
-			command_globals.resources[_command_side_red] -= COMMAND_SPARTAN_COST;
-			platform_log("command: the Spartan's respawn paid: %d (%ld left)", COMMAND_SPARTAN_COST,
-				command_globals.resources[_command_side_red]);
-		}
-	}
-	if (command_globals.active && command_globals.possessed_unit_index == NONE)
-		command_spartan_to_ai();
-}
-
-/* a side's Spartan made at its rally point (the commander's biped - his
-placeholder's -, his side's colour, the hero loadout): NONE if it could not */
+/* a side's Spartan made at its rally point (the players' biped, his side's
+colour, the hero loadout): NONE if it could not */
 static long command_spartan_new(
 	short side)
 {
-	struct unit_datum *model = command_living_unit(command_globals.seat_unit_index);
+	long definition_index = command_player_biped_definition();
 	struct object_placement_data placement;
 	real_point3d rally;
 	long unit_index;
 
-	if (!model)
-		model = command_living_unit(command_globals.commander_unit_index);
-	if (!model || !command_rally_point(side, &rally))
+	if (definition_index == NONE || !command_rally_point(side, &rally))
 		return NONE;
-	object_placement_data_new(&placement, model->definition_index, NONE);
+	object_placement_data_new(&placement, definition_index, NONE);
 	placement.position = rally;
 	placement.position.z += 0.6f;
 	placement_data_set_change_color(&placement, side == _command_side_red ? global_real_rgb_red : global_real_rgb_blue);
@@ -2066,59 +2495,16 @@ static long command_spartan_new(
 	return unit_index;
 }
 
-/* (C9) a side's HQ bought its Spartan: the commander's at his base, the AI
-from the start (the combo takes him into it); the AI commander's made by
-command_ai_spartan_update. FALSE if it could not come */
+/* (C9) a side's HQ bought its Spartan: made at its base by
+command_side_spartan_update (the first one free), the AI's until a
+commander of the side takes it (the combo) */
 static boolean command_spartan_bought(
 	short side)
 {
-	if (side == _command_side_red)
-	{
-		long unit_index = command_spartan_new(side);
-
-		if (unit_index == NONE)
-		{
-			platform_log("command: buy: red's Spartan could not be made");
-			return FALSE;
-		}
-		command_spartan_owned[side] = TRUE;
-		command_globals.commander_unit_index = unit_index;
-		command_globals.spartan_first_spawn = FALSE;
-		if (command_globals.possessed_unit_index == NONE)
-			command_spartan_to_ai();
-		command_notice("%s", T("Your Spartan is here"));
-		platform_log("command: red's Spartan (%lx) in at its base", (unsigned long)unit_index);
-		return TRUE;
-	}
 	command_spartan_owned[side] = TRUE;
-	command_ai[side].spartan_first = FALSE;
-	command_ai[side].spartan_respawn_time = game_time_get();
+	command_spartans[side].paid = FALSE;
+	command_spartans[side].respawn_time = game_time_get();
 	return TRUE;
-}
-
-/* (a Command game's start) the commander's Spartan - the game's spawn -
-taken away until his HQ buys one (C9): above the map in his placeholder */
-static void command_spartan_withdraw(
-	void)
-{
-	long unit_index = command_globals.commander_unit_index;
-	struct unit_datum *unit = command_living_unit(unit_index);
-	struct command_squad *hero = command_hero_squad(FALSE);
-
-	if (hero)
-	{
-		hero->used = FALSE;
-		command_globals.selection &= ~(1UL << (hero - command_globals.squads));
-	}
-	if (unit && unit_index != command_globals.seat_unit_index)
-	{
-		if (unit->unit.actor_index != NONE)
-			actor_delete(unit->unit.actor_index, FALSE);
-		if (unit_get(unit_index)->unit.player_index == NONE)
-			object_delete(unit_index);
-	}
-	command_globals.commander_unit_index = NONE;
-	platform_log("command: no Spartan at the start: the HQ sells one (barracks and armory first)");
 }
 
 /* ---- the controls */
@@ -2206,7 +2592,7 @@ table's order), the first of them the one dropped into and logged */
 static boolean command_squad_mine(
 	struct command_squad const *squad)
 {
-	return squad->used && squad->side == _command_side_red && !squad->airborne && command_squad_living(squad) > 0;
+	return squad->used && squad->side == command_globals.side && !squad->airborne && command_squad_living(squad) > 0;
 }
 
 /* (C12, the owner's idea) a squad chosen or ordered by the commander: one
@@ -2380,9 +2766,13 @@ static void command_order_point(
 		*squad_point = ground;
 }
 
-/* R: the squads chosen ordered at the cursor (or point): an enemy unit
-under it attacked, else moved there */
-static void command_order_at(
+/* (the host) a side's squads (a bit each) ordered at a point: an enemy
+unit there attacked, else moved there (a Spartan onto the enemy flag: its
+flag run). Only the side's squads that may be ordered (down, not a Shade's
+crew) take it; how many did */
+static short command_order_squads(
+	short side,
+	unsigned long mask,
 	real_point3d const *point,
 	long surface_index,
 	long unit_index)
@@ -2391,22 +2781,27 @@ static void command_order_at(
 	struct command_squad *target_squad = command_squad_of_unit(unit_index, NULL);
 	short squad_index;
 	short order_index = 0;
+	short first = NONE;
 	boolean enemy;
 
-	enemy = target && (target_squad ? target_squad->side != _command_side_red :
-		target->object.owner_team_index != command_side_team(_command_side_red));
+	enemy = target && (target_squad ? target_squad->side != side : target->object.owner_team_index != command_side_team(side));
 	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
 	{
 		struct command_squad *squad = &command_globals.squads[squad_index];
 
-		if (!command_squad_mine(squad) || !command_squad_is_selected(squad))
+		if (!(mask & (1UL << squad_index)) || !squad->used || squad->side != side || squad->airborne ||
+			squad->hosted || command_squad_living(squad) <= 0)
+		{
 			continue;
+		}
+		if (first == NONE)
+			first = squad_index;
 		if (enemy)
 		{
 			command_squad_order(squad, _command_order_attack, point, NONE, unit_index);
 		}
 		/* (a Spartan ordered onto the enemy flag: a flag run) */
-		else if (squad->hero && command_flag_at(_command_side_blue, point))
+		else if (squad->hero && command_flag_at(!side, point))
 		{
 			real_point3d goal;
 
@@ -2433,8 +2828,60 @@ static void command_order_at(
 		order_index++;
 	}
 	/* (one of the first ordered answers, C12) */
-	if (order_index > 0 && command_globals.selected != NONE)
-		command_squad_speak(&command_globals.squads[command_globals.selected], COMMAND_SPEAK_MOVE);
+	if (first != NONE)
+		command_squad_speak(&command_globals.squads[first], COMMAND_SPEAK_MOVE);
+	return order_index;
+}
+
+/* (the host) a side's squads (a bit each) hold where each stands */
+static short command_hold_squads(
+	short side,
+	unsigned long mask)
+{
+	short squad_index;
+	short count = 0;
+	short first = NONE;
+
+	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+	{
+		struct command_squad *squad = &command_globals.squads[squad_index];
+		real_point3d center;
+		real_point3d ground;
+		long surface_index = NONE;
+
+		if (!(mask & (1UL << squad_index)) || !squad->used || squad->side != side || squad->airborne ||
+			squad->hosted || !command_squad_center(squad, &center))
+		{
+			continue;
+		}
+		ground = center;
+		command_ground(&center, &ground, &surface_index);
+		command_squad_order(squad, _command_order_hold, &ground, surface_index, NONE);
+		if (first == NONE)
+			first = squad_index;
+		count++;
+	}
+	if (first != NONE)
+		command_squad_speak(&command_globals.squads[first], COMMAND_SPEAK_HOLD);
+	return count;
+}
+
+/* (network play, command_net.inc) a client's orders and buys asked of the
+host */
+static void command_net_request_order(unsigned long mask, real_point3d const *point, long unit_index);
+static void command_net_request_hold(unsigned long mask);
+static void command_net_request_buy(short row);
+
+/* R: the squads chosen ordered at the cursor (or point) */
+static void command_order_at(
+	real_point3d const *point,
+	long surface_index,
+	long unit_index)
+{
+	if (command_client())
+		command_net_request_order(command_globals.selection, point, unit_index);
+	else
+		command_order_squads(command_globals.side, command_globals.selection, point, surface_index, unit_index);
 }
 
 static void command_order_at_cursor(
@@ -2449,23 +2896,10 @@ static void command_order_at_cursor(
 static void command_hold_here(
 	void)
 {
-	short squad_index;
-
-	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
-	{
-		struct command_squad *squad = &command_globals.squads[squad_index];
-		real_point3d center;
-		real_point3d ground;
-		long surface_index = NONE;
-
-		if (!command_squad_mine(squad) || !command_squad_is_selected(squad) || !command_squad_center(squad, &center))
-			continue;
-		ground = center;
-		command_ground(&center, &ground, &surface_index);
-		command_squad_order(squad, _command_order_hold, &ground, surface_index, NONE);
-	}
-	if (command_globals.selected != NONE && command_squad_mine(&command_globals.squads[command_globals.selected]))
-		command_squad_speak(&command_globals.squads[command_globals.selected], COMMAND_SPEAK_HOLD);
+	if (command_client())
+		command_net_request_hold(command_globals.selection);
+	else
+		command_hold_squads(command_globals.side, command_globals.selection);
 }
 
 /* ---- the mouse's pointer (the desktop: the keyboard and mouse's player,
@@ -2534,7 +2968,7 @@ render_camera_view_to_screen makes them before the viewport's pixels) */
 			FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
 			FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_bipeds_bit) |
 			FLAG(_collision_test_objects_vehicles_bit),
-			&command_globals.view_camera.position, &direction, command_globals.commander_unit_index, &collision))
+			&command_globals.view_camera.position, &direction, command_my_spartan(), &collision))
 	{
 		return FALSE;
 	}
@@ -2744,7 +3178,7 @@ static void command_jump_button(
 		return;
 	}
 	command_globals.jump_pressed_at = now;
-	if (command_base_point(_command_side_red, &point))
+	if (command_base_point(command_globals.side, &point))
 	{
 		command_camera_jump(&point, "the base");
 		command_notice("%s", T("Base"));
@@ -2774,7 +3208,7 @@ static void command_alerts_update(
 				vitality += unit->object.body_vitality + unit->object.shield_vitality;
 		}
 		/* (not his Spartan while he is in it: he knows) */
-		if (squad->side == _command_side_red && vitality + 0.001f < squad->last_vitality &&
+		if (squad->side == command_globals.side && vitality + 0.001f < squad->last_vitality &&
 			system_milliseconds() - command_globals.alert_at > 2000 &&
 			!(squad->hero && command_globals.possessed_unit_index != NONE))
 		{
@@ -3151,12 +3585,8 @@ static void command_wave_landed(
 	struct command_squad *squad)
 {
 	/* (an AI commander's: its next thought sends it on, command_ai_orders) */
-	if (command_ai[squad->side].plays)
-		;
-	else
-	{
-		command_notice(T("Squad %d has arrived"), squad->number);
-	}
+	if (!command_ai[squad->side].plays)
+		command_event(squad->side, squad->side, _command_event_arrived, squad->number, 0);
 }
 
 static boolean command_flight_send(short side, char const *composition);
@@ -4053,8 +4483,8 @@ static struct command_squad *command_flight_send_on(
 		(int)(flight - command_flights) + 1, command_ship_log_names[ship], (unsigned long)flight->vehicle_index,
 		command_side_names[side], squad->number, squad->name, seated, path->points[0].x, path->points[0].y,
 		path->points[0].z);
-	if (side == _command_side_red && team == NONE)
-		command_notice(T(command_ship_inbound[ship]), squad->number);
+	if (team == NONE && !command_ai[side].plays)
+		command_event(side, side, _command_event_inbound, squad->number, ship);
 	*flying = TRUE;
 	return squad;
 }
@@ -4180,12 +4610,8 @@ static void command_flights_update(
 				}
 				squad->airborne = FALSE;
 				flight->squad_index = NONE;
-				if (flight->hosted)
-					;
-				else if (flight->side == _command_side_red)
-					command_notice(T(command_ship_lost[flight->ship]), flight->number);
-				else
-					command_notice("%s", T(command_ship_enemy_down[flight->ship]));
+				if (!flight->hosted)
+					command_event(COMMAND_EVENT_EVERYONE, flight->side, _command_event_ship_lost, flight->number, flight->ship);
 			}
 			if (!ship)
 			{
@@ -4566,6 +4992,141 @@ static struct command_buy const command_buys[] =
 };
 #define COMMAND_BUYS ((short)NUMBEROF(command_buys))
 
+/* (network play, command_net.inc) an event sent to the clients; the
+machine a request being handled came from (its refusals go to it alone) */
+static void command_net_event_send(short audience, short subject, short code, long a, long b);
+static long command_event_machine = NONE;
+static void command_net_event_send_to_machine(long machine_index, short subject, short code, long a, long b);
+
+/* an event's notice, in this machine's words (FALSE: none for it) */
+static boolean command_event_text(
+	short subject,
+	short code,
+	long a,
+	long b,
+	char *text,
+	size_t size)
+{
+	boolean mine = subject == command_globals.side;
+
+	text[0] = 0;
+	switch (code)
+	{
+	case _command_event_order:
+		if (b < 0 || b >= NUMBER_OF_COMMAND_ORDERS)
+			return FALSE;
+		if (a == 0)
+			snprintf(text, size, T("Spartan: %s"), T(command_order_names[b]));
+		else
+			snprintf(text, size, T("Squad %d: %s"), (int)a, T(command_order_names[b]));
+		return TRUE;
+	case _command_event_arrived:
+		snprintf(text, size, T("Squad %d has arrived"), (int)a);
+		return TRUE;
+	case _command_event_inbound:
+		if (b < 0 || b >= NUMBER_OF_COMMAND_SHIPS)
+			return FALSE;
+		snprintf(text, size, T(command_ship_inbound[b]), (int)a);
+		return TRUE;
+	case _command_event_ship_lost:
+		if (b < 0 || b >= NUMBER_OF_COMMAND_SHIPS)
+			return FALSE;
+		if (mine)
+			snprintf(text, size, T(command_ship_lost[b]), (int)a);
+		else
+			snprintf(text, size, "%s", T(command_ship_enemy_down[b]));
+		return TRUE;
+	case _command_event_territory:
+		if (a >= 'A' && a <= 'Z')
+			snprintf(text, size, mine ? T("Territory %c taken") : T("Territory %c lost"), (char)a);
+		else
+			snprintf(text, size, mine ? T("Supply point %d taken") : T("Supply point %d lost"), (int)b);
+		return TRUE;
+	case _command_event_built:
+		if (a < 0 || a >= COMMAND_BUYS)
+			return FALSE;
+		snprintf(text, size, T("%s built"), T(command_buys[a].name));
+		return TRUE;
+	case _command_event_refused:
+		if (a <= 0 || a >= COMMAND_REASONS)
+			return FALSE;
+		snprintf(text, size, "%s", T(command_reasons[a]));
+		return TRUE;
+	case _command_event_ordered:
+		if (a < 0 || a >= COMMAND_BUYS)
+			return FALSE;
+		snprintf(text, size, T("%s ordered: %d s"), T(command_buys[a].name), (int)b);
+		return TRUE;
+	case _command_event_building:
+		if (a < 0 || a >= COMMAND_BUYS)
+			return FALSE;
+		snprintf(text, size, T("%s: building"), T(command_buys[a].name));
+		return TRUE;
+	case _command_event_secondary:
+		snprintf(text, size, T("Spartan's secondary: %s"), T(a ? N_("Rocket Launcher") : N_("Sniper Rifle")));
+		return TRUE;
+	case _command_event_flag_taken:
+		snprintf(text, size, "%s", mine ? T("The enemy has your flag") : T("Your team has the enemy flag"));
+		return TRUE;
+	case _command_event_flag_scored:
+		snprintf(text, size, "%s", mine ? T("The enemy scored your flag") : T("Your team scored the flag"));
+		return TRUE;
+	case _command_event_flag_dropped:
+		snprintf(text, size, "%s", mine ? T("Your flag was dropped") : T("The enemy flag was dropped"));
+		return TRUE;
+	case _command_event_flag_returned:
+		snprintf(text, size, "%s", mine ? T("Your flag was returned") : T("The enemy flag was returned"));
+		return TRUE;
+	case _command_event_winner:
+		snprintf(text, size, "%s", a == NUMBER_OF_COMMAND_SIDES ? T("Draw") : a == _command_side_red ? T("Red team wins") : T("Blue team wins"));
+		return TRUE;
+	case _command_event_spartan_down:
+		snprintf(text, size, "%s", T("Your Spartan is down"));
+		return TRUE;
+	case _command_event_spartan_here:
+		snprintf(text, size, "%s", T("Your Spartan is here"));
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
+/* an event shown to this machine's commander if it is for him (his side's,
+or everyone's) */
+static void command_event_show(
+	short audience,
+	short subject,
+	short code,
+	long a,
+	long b)
+{
+	char text[COMMAND_LINE_SIZE];
+
+	if (!command_globals.active || (audience != COMMAND_EVENT_EVERYONE && audience != command_globals.side))
+		return;
+	if (command_event_text(subject, code, a, b, text, sizeof(text)))
+		command_notice("%s", text);
+}
+
+/* (the host's game) an event: its notice here, and to the clients it is
+for (a refusal of a client's request to its machine alone) */
+static void command_event(
+	short audience,
+	short subject,
+	short code,
+	long a,
+	long b)
+{
+	if (code == _command_event_refused && command_event_machine != NONE)
+	{
+		command_net_event_send_to_machine(command_event_machine, subject, code, a, b);
+		return;
+	}
+	command_event_show(audience, subject, code, a, b);
+	if (command_network() && !command_client())
+		command_net_event_send(audience, subject, code, a, b);
+}
+
 static char const *const command_upgrade_log_names[NUMBER_OF_COMMAND_UPGRADES] =
 {
 	"barracks", "vehicle bay", "defence", "supply", "armory",
@@ -4586,11 +5147,15 @@ static struct
 } command_pending_buys[COMMAND_PENDING_BUYS];
 
 /* a side's squads bought that have not left yet (the Hunters' wait) */
+static short command_net_coming(short side);
+
 static short command_squads_coming(
 	short side)
 {
 	short index, count = 0;
 
+	if (command_client())
+		return command_net_coming(side);
 	for (index = 0; index < COMMAND_PENDING_BUYS; index++)
 	{
 		if (command_pending_buys[index].used && command_pending_buys[index].side == side)
@@ -4601,7 +5166,7 @@ static short command_squads_coming(
 
 /* the commander's pick with the armory: the Spartan's secondary (0: the
 sniper rifle, 1: the rocket launcher) */
-static short command_armory_pick = 1;
+static short command_armory_pick[NUMBER_OF_COMMAND_SIDES] = { 1, 1 };
 
 static boolean command_upgrade_built(
 	short side,
@@ -4715,13 +5280,10 @@ static short command_unit_side(
 	if (squad)
 		return squad->side;
 	unit = command_living_unit(unit_index);
-	if (unit && unit->unit.player_index != NONE && unit_index != command_globals.seat_unit_index)
-	{
-		if (unit->object.owner_team_index == command_side_team(_command_side_red))
-			return _command_side_red;
-		if (unit->object.owner_team_index == command_side_team(_command_side_blue))
-			return _command_side_blue;
-	}
+	if (unit && unit_index == command_side_spartan(_command_side_red))
+		return _command_side_red;
+	if (unit && unit_index == command_side_spartan(_command_side_blue))
+		return _command_side_blue;
 	return NONE;
 }
 
@@ -4792,14 +5354,7 @@ static void command_territories_update(
 			territory->taker = NONE;
 			platform_log("command: territory %d taken by %s (%d to %d)", index + 1, command_side_names[leader],
 				territory->counts[leader], territory->counts[!leader]);
-			if (territory->letter && leader == _command_side_red)
-				command_notice(T("Territory %c taken"), territory->letter);
-			else if (territory->letter)
-				command_notice(T("Territory %c lost"), territory->letter);
-			else if (leader == _command_side_red)
-				command_notice(T("Supply point %d taken"), index + 1);
-			else
-				command_notice(T("Supply point %d lost"), index + 1);
+			command_event(COMMAND_EVENT_EVERYONE, leader, _command_event_territory, territory->letter, index + 1);
 		}
 	}
 }
@@ -4837,21 +5392,16 @@ static void command_economy_update(
 				command_upgrades[side][index] = TRUE;
 				platform_log("command: %s's %s built", command_side_names[side], command_upgrade_log_names[index]);
 				command_upgrade_objects_update(side);
-				if (index == _command_upgrade_armory && side == _command_side_red &&
-					command_living_unit(command_globals.commander_unit_index))
-				{
-					command_spartan_loadout(command_globals.commander_unit_index);
-				}
-				else if (index == _command_upgrade_armory && command_living_unit(command_ai[side].spartan_index))
-					command_spartan_loadout(command_ai[side].spartan_index);
-				if (side == _command_side_red)
+				if (index == _command_upgrade_armory && command_living_unit(command_spartans[side].unit_index))
+					command_spartan_loadout(command_spartans[side].unit_index);
+				if (!command_ai[side].plays)
 				{
 					short row;
 
 					for (row = 0; row < COMMAND_BUYS; row++)
 					{
 						if (command_buys[row].kind == _command_buy_upgrade && command_buys[row].upgrade == index)
-							command_notice(T("%s built"), T(command_buys[row].name));
+							command_event(side, side, _command_event_built, row, 0);
 					}
 				}
 			}
@@ -4909,7 +5459,7 @@ static char const *command_buy_blocked(
 
 /* a side buys a row: a squad sent (the Hunters later), an upgrade begun.
 FALSE if it could not */
-static void command_armory_choose(short pick);
+static void command_armory_choose(short side, short pick);
 
 static boolean command_buy(
 	short side,
@@ -4922,8 +5472,8 @@ static boolean command_buy(
 	{
 		platform_log("command: buy: %s's %s: %s (%ld of %d)", command_side_names[side], buy->key, blocked,
 			command_globals.resources[side], buy->cost);
-		if (side == _command_side_red)
-			command_notice("%s", T(blocked));
+		if (!command_ai[side].plays)
+			command_event(side, side, _command_event_refused, command_reason_of(blocked), 0);
 		return FALSE;
 	}
 	if (buy->kind == _command_buy_squad)
@@ -4940,16 +5490,16 @@ static boolean command_buy(
 			command_pending_buys[index].side = side;
 			command_pending_buys[index].buy = buy_index;
 			command_pending_buys[index].time = game_time_get() + buy->seconds * TICKS_PER_SECOND;
-			if (side == _command_side_red)
-				command_notice(T("%s ordered: %d s"), T(buy->name), buy->seconds);
+			if (!command_ai[side].plays)
+				command_event(side, side, _command_event_ordered, buy_index, buy->seconds);
 		}
 		else if (!command_flight_send(side, buy->composition))
 		{
 			/* (its troops not in the map's tags nor the packs: said, not
 			paid) */
 			platform_log("command: buy: %s's %s could not be sent (not paid)", command_side_names[side], buy->key);
-			if (side == _command_side_red)
-				command_notice("%s", T("Those troops can't come: their files are missing"));
+			if (!command_ai[side].plays)
+				command_event(side, side, _command_event_refused, command_reason_of(N_("Those troops can't come: their files are missing")), 0);
 			return FALSE;
 		}
 	}
@@ -4960,17 +5510,17 @@ static boolean command_buy(
 	}
 	else if (buy->kind == _command_buy_option)
 	{
-		if (side == _command_side_red)
+		if (!command_ai[side].plays)
 		{
-			command_armory_choose((short)!command_armory_pick);
-			command_notice(T("Spartan's secondary: %s"), T(command_armory_pick ? N_("Rocket Launcher") : N_("Sniper Rifle")));
+			command_armory_choose(side, (short)!command_armory_pick[side]);
+			command_event(side, side, _command_event_secondary, command_armory_pick[side], 0);
 		}
 	}
 	else
 	{
 		command_upgrade_done_time[side][buy->upgrade] = game_time_get() + buy->seconds * TICKS_PER_SECOND;
-		if (side == _command_side_red)
-			command_notice(T("%s: building"), T(buy->name));
+		if (!command_ai[side].plays)
+			command_event(side, side, _command_event_building, buy_index, 0);
 	}
 	command_globals.resources[side] -= buy->cost;
 	platform_log("command: buy: %s bought %s for %d (%ld left)", command_side_names[side], buy->key, buy->cost,
@@ -4978,21 +5528,15 @@ static boolean command_buy(
 	return TRUE;
 }
 
-/* (each frame) the Spartan's respawn waits until his side can pay for it
-(the first spawn free): the game's respawn held; paid as he spawns */
-static void command_spartan_respawn_hold(
-	void)
+/* the HQ's row bought by this machine's commander (the host's to do: a
+client asks it) */
+static void command_buy_here(
+	short row)
 {
-	long player_index = command_player_index();
-	struct player_datum *player;
-
-	if (player_index == NONE)
-		return;
-	player = player_get(player_index);
-	if (player->unit_index != NONE)
-		return;
-	if (command_globals.resources[_command_side_red] < COMMAND_SPARTAN_COST && player->respawn_timer < 45)
-		player->respawn_timer = 45;
+	if (command_client())
+		command_net_request_buy(row);
+	else
+		command_buy(command_globals.side, row);
 }
 
 /* the HQ panel's buttons: Y (Triangle; F) opens and closes it, the D-pad up
@@ -5035,13 +5579,13 @@ static void command_hq_input(
 		command_globals.hq_row = (short)((command_globals.hq_row + COMMAND_BUYS + direction) % COMMAND_BUYS);
 	}
 	if (pressed[_gamepad_analog_button_a])
-		command_buy(_command_side_red, command_globals.hq_row);
+		command_buy_here(command_globals.hq_row);
 	if (pressed[_gamepad_analog_button_b])
 		command_globals.hq_open = FALSE;
 	for (digit = 0; digit < 9 && digit < COMMAND_BUYS; digit++)
 	{
 		if (keys_pressed & (1UL << (COMMAND_KEY_DIGIT_FIRST + digit)))
-			command_buy(_command_side_red, digit);
+			command_buy_here(digit);
 	}
 }
 
@@ -5094,7 +5638,7 @@ static char const *command_spartan_secondary(
 {
 	/* (the commander's pick; an AI commander's the rocket launcher) */
 	if (command_upgrade_built(side, _command_upgrade_armory))
-		return command_armory_items[side == _command_side_red ? command_armory_pick : 1];
+		return command_armory_items[command_ai[side].plays ? 1 : command_armory_pick[side]];
 	return command_hero_loadout.secondary;
 }
 
@@ -5298,12 +5842,14 @@ static long command_pelican_cargo(
 
 /* the armory's pick: the Spartan's secondary, now and at every spawn */
 static void command_armory_choose(
+	short side,
 	short pick)
 {
-	command_armory_pick = (short)(pick ? 1 : 0);
-	platform_log("command: armory: the Spartan's secondary is the %s", command_armory_items[command_armory_pick]);
-	if (command_living_unit(command_globals.commander_unit_index))
-		command_spartan_loadout(command_globals.commander_unit_index);
+	command_armory_pick[side] = (short)(pick ? 1 : 0);
+	platform_log("command: armory: %s's Spartan's secondary is the %s", command_side_names[side],
+		command_armory_items[command_armory_pick[side]]);
+	if (command_living_unit(command_side_spartan(side)))
+		command_spartan_loadout(command_side_spartan(side));
 }
 
 /* ---- the objectives (the owner's step 5; spec sections 1 and 2): the
@@ -5418,7 +5964,7 @@ static boolean command_unit_is_spartan(
 	struct unit_datum *unit = command_living_unit(unit_index);
 	struct command_squad const *squad;
 
-	if (!unit || unit_index == command_globals.seat_unit_index || unit->object.type != _object_type_biped)
+	if (!unit || command_unit_is_seat(unit_index) || unit->object.type != _object_type_biped)
 		return FALSE;
 	squad = command_squad_of_unit(unit_index, NULL);
 	if (squad)
@@ -5453,7 +5999,8 @@ static void command_hurt_note(
 	command_objectives.hurts[slot].unit_index = unit_index;
 	command_objectives.hurts[slot].attacker_index = attacker_index;
 	command_objectives.hurts[slot].attacker_side = attacker_side;
-	command_objectives.hurts[slot].attacker_spartan = attacker_index == command_globals.commander_unit_index;
+	command_objectives.hurts[slot].attacker_spartan = attacker_index != NONE &&
+		(attacker_index == command_side_spartan(_command_side_red) || attacker_index == command_side_spartan(_command_side_blue));
 }
 
 /* a side's unit dead: its loss, and the kill of whoever hurt it last */
@@ -5485,8 +6032,6 @@ static void command_losses_update(
 	void)
 {
 	short squad_index, member;
-	long spartan_index = command_globals.commander_unit_index;
-	struct object_datum *spartan = object_try_and_get(spartan_index);
 
 	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
 	{
@@ -5501,12 +6046,6 @@ static void command_losses_update(
 			squad->counted[member] = TRUE;
 			command_death_count(squad->units[member], squad->side);
 		}
-	}
-	if (spartan && spartan_index != command_objectives.spartan_counted_index &&
-		TEST_FLAG(spartan->object.damage_flags, _object_dead_bit))
-	{
-		command_objectives.spartan_counted_index = spartan_index;
-		command_death_count(spartan_index, _command_side_red);
 	}
 }
 
@@ -5859,7 +6398,7 @@ static void command_flags_update(
 				if (!flag->away)
 					command_flag_announce(other == _command_side_red ? _command_sound_red_team_has_the_flag :
 						_command_sound_blue_team_has_the_flag);
-				command_notice("%s", other == _command_side_red ? T("Your team has the enemy flag") : T("The enemy has your flag"));
+				command_event(COMMAND_EVENT_EVERYONE, side, _command_event_flag_taken, 0, 0);
 				flag->away = TRUE;
 			}
 			/* (scored at the carrier's own stand, his own flag at home) */
@@ -5876,12 +6415,12 @@ static void command_flags_update(
 				}
 				command_objectives.captures[other]++;
 				command_objectives.scores[other] += COMMAND_CAPTURE_POINTS;
-				if (holder == command_globals.commander_unit_index)
+				if (holder == command_side_spartan(other) && command_spartans[other].possessor != NONE)
 					command_objectives.spartan_captures++;
 				platform_log("command: flag: %s scores %s's flag at tick %ld (%ld captures, score %ld)", command_side_names[other],
 					command_side_names[side], now, command_objectives.captures[other], command_objectives.scores[other]);
 				command_flag_announce(other == _command_side_red ? _command_sound_red_team_score : _command_sound_blue_team_score);
-				command_notice("%s", other == _command_side_red ? T("Your team scored the flag") : T("The enemy scored your flag"));
+				command_event(COMMAND_EVENT_EVERYONE, side, _command_event_flag_scored, 0, 0);
 				command_flag_reset(side);
 			}
 			else
@@ -5894,7 +6433,7 @@ static void command_flags_update(
 			platform_log("command: flag: %s's flag dropped at tick %ld", command_side_names[side], now);
 			flag->carrier_index = NONE;
 			flag->dropped_time = now;
-			command_notice("%s", side == _command_side_red ? T("Your flag was dropped") : T("The enemy flag was dropped"));
+			command_event(COMMAND_EVENT_EVERYONE, side, _command_event_flag_dropped, 0, 0);
 		}
 		if (flag->away && flag->dropped_time == NONE)
 			flag->dropped_time = now;
@@ -5905,7 +6444,7 @@ static void command_flags_update(
 			command_flag_reset(side);
 			command_flag_announce(side == _command_side_red ? _command_sound_red_team_flag_returned :
 				_command_sound_blue_team_flag_returned);
-			command_notice("%s", side == _command_side_red ? T("Your flag was returned") : T("The enemy flag was returned"));
+			command_event(COMMAND_EVENT_EVERYONE, side, _command_event_flag_returned, 0, 0);
 			continue;
 		}
 		object_get_origin(flag->weapon_index, &at);
@@ -5923,7 +6462,7 @@ static void command_flags_update(
 					command_flag_reset(side);
 					command_flag_announce(side == _command_side_red ? _command_sound_red_team_flag_returned :
 						_command_sound_blue_team_flag_returned);
-					command_notice("%s", side == _command_side_red ? T("Your flag was returned") : T("The enemy flag was returned"));
+					command_event(COMMAND_EVENT_EVERYONE, side, _command_event_flag_returned, 0, 0);
 				}
 				continue;
 			}
@@ -6038,7 +6577,7 @@ static void command_game_end(
 		command_objectives.territory_seconds[0], command_objectives.territory_seconds[1], command_objectives.kills[0],
 		command_objectives.kills[1], command_objectives.losses[0], command_objectives.losses[1], command_objectives.spartan_kills,
 		command_objectives.spartan_captures);
-	command_notice("%s", winner == COMMAND_DRAW ? T("Draw") : winner == _command_side_red ? T("Red team wins") : T("Blue team wins"));
+	command_event(COMMAND_EVENT_EVERYONE, NONE, _command_event_winner, winner, 0);
 	game_engine_end_game();
 }
 
@@ -6254,7 +6793,7 @@ static void command_ai_spend(
 	short index;
 
 	/* (its Spartan's respawn first, when he is down) */
-	if (command_spartan_owned[side] && command_ai[side].spartan_index == NONE &&
+	if (command_spartan_owned[side] && command_spartans[side].unit_index == NONE &&
 		command_globals.resources[side] < COMMAND_SPARTAN_COST + 40)
 	{
 		return;
@@ -6607,75 +7146,70 @@ static void command_ai_orders(
 
 /* (each frame) an AI commander's Spartan: made at its base when it may come
 (the first free, each later paid), AI from the start; its death counted */
-static void command_ai_spartan_update(
+/* (the host, each frame of a Command game) a side's Spartan: its death
+counted, its commander back above the map; made again at its base after
+COMMAND_SPARTAN_RESPAWN_SECONDS once its side can pay (the first one free),
+the AI's until a commander takes it */
+static void command_side_spartan_update(
 	short side)
 {
 	struct command_squad *hero;
-	long unit_index = command_ai[side].spartan_index;
+	long unit_index = command_spartans[side].unit_index;
 	struct object_datum *object = object_try_and_get(unit_index);
+	boolean human = !command_ai[side].plays;
 
 	if (unit_index != NONE && (!object || TEST_FLAG(object->object.damage_flags, _object_dead_bit)))
 	{
-		if (!command_ai[side].spartan_counted)
+		if (!command_spartans[side].counted)
 			command_death_count(unit_index, side);
-		platform_log("command: AI commander (%s): its Spartan is down", command_side_names[side]);
-		command_ai[side].spartan_index = NONE;
-		command_ai[side].spartan_respawn_time = game_time_get() + COMMAND_SPARTAN_RESPAWN_SECONDS * TICKS_PER_SECOND;
+		platform_log("command: %s's Spartan is down", command_side_names[side]);
+		command_spartans[side].unit_index = NONE;
+		command_spartans[side].respawn_time = game_time_get() + COMMAND_SPARTAN_RESPAWN_SECONDS * TICKS_PER_SECOND;
 		hero = command_side_hero_squad(side, FALSE);
 		if (hero)
 		{
 			hero->units[0] = NONE;
 			hero->order = _command_order_none;
 		}
+		if (human)
+			command_event(side, side, _command_event_spartan_down, 0, 0);
 		return;
 	}
-	if (unit_index != NONE || game_time_get() < command_ai[side].spartan_respawn_time)
+	if (unit_index == NONE)
+		command_spartans[side].possessor = NONE;
+	if (unit_index != NONE || game_time_get() < command_spartans[side].respawn_time)
 		return;
 	/* (none until its HQ bought one: C9) */
 	if (!command_spartan_owned[side])
 		return;
-	if (command_ai[side].spartan_first && command_globals.resources[side] < COMMAND_SPARTAN_COST)
+	if (command_spartans[side].paid && command_globals.resources[side] < COMMAND_SPARTAN_COST)
 		return;
 	{
 		real_point3d rally;
-		long variant = command_actor_variant_find(COMMAND_SPARTAN_ACTOR);
 
-		if (variant == NONE || !command_rally_point(side, &rally))
+		if (command_actor_variant_find(COMMAND_SPARTAN_ACTOR) == NONE || !command_rally_point(side, &rally))
 			return;
 		unit_index = command_spartan_new(side);
 		if (unit_index == NONE)
 			return;
-		ai_scripting_attach_free(unit_index, variant);
-		{
-			struct unit_datum *unit = unit_get(unit_index);
-
-			if (unit->unit.actor_index != NONE)
-			{
-				struct actor_datum *actor = actor_get(unit->unit.actor_index);
-
-				actor->meta.team_index = command_side_team(side);
-				actor->meta.force_active = TRUE;
-				actor_set_dormant(unit->unit.actor_index, FALSE);
-			}
-		}
-		if (command_ai[side].spartan_first)
+		if (command_spartans[side].paid)
 		{
 			command_globals.resources[side] -= COMMAND_SPARTAN_COST;
-			platform_log("command: AI commander (%s): its Spartan's respawn paid: %d (%ld left)", command_side_names[side],
+			platform_log("command: %s's Spartan's respawn paid: %d (%ld left)", command_side_names[side],
 				COMMAND_SPARTAN_COST, command_globals.resources[side]);
 		}
-		command_ai[side].spartan_first = TRUE;
-		command_ai[side].spartan_index = unit_index;
-		command_ai[side].spartan_counted = FALSE;
+		command_spartans[side].paid = TRUE;
+		command_spartans[side].unit_index = unit_index;
+		command_spartans[side].counted = FALSE;
+		command_spartans[side].possessor = NONE;
 		hero = command_side_hero_squad(side, TRUE);
 		if (hero)
-		{
-			hero->units[0] = unit_index;
 			hero->order = _command_order_none;
-		}
-		ai_update_team_status();
-		platform_log("command: AI commander (%s): its Spartan (%lx) at its base at %.2f %.2f %.2f", command_side_names[side],
+		command_spartan_ai_attach(side);
+		platform_log("command: %s's Spartan (%lx) at its base at %.2f %.2f %.2f", command_side_names[side],
 			(unsigned long)unit_index, rally.x, rally.y, rally.z);
+		if (human)
+			command_event(side, side, _command_event_spartan_here, 0, 0);
 	}
 }
 
@@ -6687,12 +7221,13 @@ static void command_ai_begin(
 	for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
 	{
 		csmemset(&command_ai[side], 0, sizeof(command_ai[side]));
-		command_ai[side].spartan_index = NONE;
 		command_ai[side].next_think_time = game_time_get() + TICKS_PER_SECOND +
 			command_ai_levels[command_ai_level].first_buy_seconds * TICKS_PER_SECOND;
 	}
 	platform_log("command: AI commander: %s", command_ai_levels[command_ai_level].log_name);
-	/* (red's the human's in a local game) */
+	/* (red's the human's in a local game; a network game's sides by their
+	humans, command_humans_update) */
+	command_ai[_command_side_red].plays = command_network();
 	command_ai[_command_side_blue].plays = TRUE;
 }
 
@@ -6703,9 +7238,9 @@ static void command_ai_update(
 
 	for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
 	{
+		command_side_spartan_update(side);
 		if (!command_ai[side].plays)
 			continue;
-		command_ai_spartan_update(side);
 		if (game_time_get() < command_ai[side].next_think_time)
 			continue;
 		command_ai[side].next_think_time = game_time_get() + command_ai_levels[command_ai_level].think_seconds * TICKS_PER_SECOND;
@@ -6724,7 +7259,6 @@ static void command_game_update(
 		return;
 	command_territories_update();
 	command_economy_update();
-	command_spartan_respawn_hold();
 	command_flights_update();
 	command_squads_free_dead();
 	command_ai_update();
@@ -6751,36 +7285,66 @@ static void command_game_update(
 static boolean command_begin(void);
 static void command_build_out(void);
 
-/* the Command game begun: the commander above his base, the first wave */
+/* the Command game begun: the commander above his base (a network game's
+client: the host's game shown, nothing of it run here) */
+static void command_net_client_begin(void);
+static void command_net_host_begin(void);
+
 static void command_game_begin(
 	void)
 {
 	real_point3d base;
+	short side;
 
-	if (!command_begin())
+	command_globals.side = command_player_side(command_player_index());
+	if (command_globals.side == NONE || !command_begin())
 		return;
 	command_globals.game_pending = FALSE;
 	command_globals.game_running = TRUE;
 	command_globals.waves = 0;
 	command_globals.next_wave_time = game_time_get();
+	command_globals.hq_open = FALSE;
+	command_globals.hq_row = 0;
+	for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+	{
+		command_spartans[side].unit_index = NONE;
+		command_spartans[side].possessor = NONE;
+		command_spartans[side].aware_time = NONE;
+		command_spartans[side].paid = FALSE;
+		command_spartans[side].counted = FALSE;
+		command_armory_pick[side] = 1;
+	}
+	csmemset(command_spartan_owned, 0, sizeof(command_spartan_owned));
+	{
+		short slot;
+
+		for (slot = 0; slot < COMMAND_PLAYERS; slot++)
+		{
+			command_seats[slot] = NONE;
+			command_seat_spot_valid[slot] = FALSE;
+		}
+	}
+	csmemset(command_upgrades, 0, sizeof(command_upgrades));
+	csmemset(command_upgrade_done_time, 0, sizeof(command_upgrade_done_time));
+	csmemset(command_pending_buys, 0, sizeof(command_pending_buys));
+	if (command_client())
+	{
+		command_net_client_begin();
+		if (command_base_point(command_globals.side, &base))
+			command_camera_jump(&base, "the base");
+		platform_log("command: the host's Command game on %s, commanding %s", main_get_multiplayer_map_name() ? main_get_multiplayer_map_name() : "?",
+			command_side_names[command_globals.side]);
+		return;
+	}
 	/* (the economy: each side's resources, its territories, no upgrades) */
 	{
-		short side;
-
 		for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
 		{
 			command_globals.resources[side] = COMMAND_START_RESOURCES;
 			command_globals.next_side_wave_time[side] = game_time_get();
 			command_globals.side_waves[side] = 0;
 		}
-		csmemset(command_upgrades, 0, sizeof(command_upgrades));
-		csmemset(command_upgrade_done_time, 0, sizeof(command_upgrade_done_time));
-		csmemset(command_pending_buys, 0, sizeof(command_pending_buys));
 		command_globals.next_income_time = game_time_get() + COMMAND_INCOME_SECONDS * TICKS_PER_SECOND;
-		command_globals.hq_open = FALSE;
-		command_globals.hq_row = 0;
-		command_globals.spartan_first_spawn = TRUE;
-		csmemset(command_spartan_owned, 0, sizeof(command_spartan_owned));
 		command_territories_build();
 		{
 			short index;
@@ -6791,7 +7355,6 @@ static void command_game_begin(
 				command_crates[0][index] = command_crates[1][index] = NONE;
 			for (index = 0; index < COMMAND_ARMORY_ITEMS; index++)
 				command_armory[0][index] = command_armory[1][index] = NONE;
-			command_armory_pick = 1;
 		}
 	}
 	/* (the objectives: the territories, the flags, the scores; the AI
@@ -6801,10 +7364,13 @@ static void command_game_begin(
 	/* (each base's landing spot and its way in) */
 	command_path_build(_command_side_red);
 	command_path_build(_command_side_blue);
-	/* (no Spartan at the start: bought late in the game, C9) */
-	command_spartan_withdraw();
-	if (command_base_point(_command_side_red, &base))
+	/* (no Spartan at the start: bought late in the game, C9 - each human
+	above the map in his seat, his spawn) */
+	command_humans_update();
+	if (command_base_point(command_globals.side, &base))
 		command_camera_jump(&base, "the base");
+	if (command_network())
+		command_net_host_begin();
 	platform_log("command: the Command game begun on %s", main_get_map_name() ? main_get_map_name() : "?");
 }
 
@@ -6826,9 +7392,23 @@ void command_map_loaded(
 	command_globals.squads_hosted = FALSE;
 	command_combo_dpad = 0;
 	command_globals.possessed_unit_index = NONE;
-	command_globals.seat_unit_index = NONE;
-	command_globals.spartan_aware_time = NONE;
 	command_globals.camera_placed = FALSE;
+	{
+		short side, slot;
+
+		for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+		{
+			command_spartans[side].unit_index = NONE;
+			command_spartans[side].possessor = NONE;
+			command_spartans[side].aware_time = NONE;
+			command_spartan_owned[side] = FALSE;
+		}
+		for (slot = 0; slot < COMMAND_PLAYERS; slot++)
+		{
+			command_seats[slot] = NONE;
+			command_seat_spot_valid[slot] = FALSE;
+		}
+	}
 	command_globals.selection = 0;
 	command_globals.selected = NONE;
 	command_globals.game_running = FALSE;
@@ -6852,6 +7432,10 @@ void command_map_loaded(
 	if (getenv("HALO_TEST_COMMAND_GAME") && forge_game)
 		command_globals.game_requested = TRUE;
 #endif
+	/* (a network Command game, the host's or a client's of it: its hello
+	said so, forge_net.inc) */
+	if (forge_game && forge_net_command_session())
+		command_globals.game_requested = TRUE;
 	if (!command_globals.game_requested)
 		return;
 	command_globals.game_requested = FALSE;
@@ -7008,6 +7592,35 @@ void command_packs_prebuild(
 		platform_log("command: packs: %s wanted for the %s lobby: %s", names[index], firefight ? "Firefight" : "Command",
 			scene_packs_state_name(state));
 	}
+}
+
+/* (a joiner of a network Command game, in its lobby: forge_net.inc) whether
+Command's packs are still being built here, and how far (0 to 100) - the
+host's start waits for them, as for a Forge game's packs */
+boolean command_packs_building(
+	short *percent)
+{
+	char const *const *names;
+	short count, index, building = 0, finished = 0;
+	long done_sum = 0;
+
+	command_mode_packs_get(FALSE, &names, &count);
+	for (index = 0; index < count; index++)
+	{
+		long done = 0;
+		short state = scene_packs_status(names[index], &done, NULL, 0);
+
+		if (state == _scene_pack_state_building)
+		{
+			building++;
+			done_sum += PIN(done, 0, 100);
+		}
+		else if (state == _scene_pack_state_ready || state == _scene_pack_state_loaded)
+			finished++;
+	}
+	if (percent)
+		*percent = building ? (short)((done_sum + 100L * finished) / (building + finished)) : 100;
+	return building != 0;
 }
 
 /* whether a pack is not ready to load (not built, being checked or built) */
@@ -7211,7 +7824,7 @@ boolean command_game_asked(
 	if (getenv("HALO_TEST_COMMAND_GAME"))
 		return TRUE;
 #endif
-	return command_globals.game_requested;
+	return command_globals.game_requested || forge_net_command_session();
 }
 
 /* (carnage_report.c) the report's rows as the Command game's sides: each a
@@ -7350,8 +7963,11 @@ void command_object_damaged(
 {
 	short index;
 
-	if ((!command_globals.game_running && !command_globals.squads_hosted) || damage <= 0.f || object_index == NONE)
+	if ((!command_globals.game_running && !command_globals.squads_hosted) || damage <= 0.f || object_index == NONE ||
+		command_client())
+	{
 		return;
+	}
 	if (command_globals.game_running)
 		command_hurt_note(object_index, owner_object_index);
 	if (command_globals.game_running && owner_object_index != NONE)
@@ -7417,7 +8033,8 @@ void command_object_damaged(
 void command_tick(
 	void)
 {
-	if (!command_globals.game_running && !command_globals.squads_hosted)
+	/* (a network game's client: the host flies them, the netcode moves them) */
+	if ((!command_globals.game_running && !command_globals.squads_hosted) || command_client())
 		return;
 	command_flights_tick();
 }
@@ -7453,6 +8070,28 @@ boolean command_command(
 	}
 	while (*text == ' ')
 		text++;
+	/* (a network game's client: its commander's view, his requests to the
+	host and the logs alone - the game is the host's) */
+	if (command_client())
+	{
+		static char const *const client_words[] =
+		{
+			"where", "net", "select", "move", "attack", "hold", "buy", "possess", "leave", "camera", "press", "stick", "mouse",
+			"lclick", "rclick", "drag", "flag", "colours",
+		};
+		short index;
+
+		for (index = 0; index < (short)NUMBEROF(client_words); index++)
+		{
+			if (!strcmp(word, client_words[index]))
+				break;
+		}
+		if (index == (short)NUMBEROF(client_words))
+		{
+			platform_log("command: %s: the host's to do (a network game's client)", word);
+			return FALSE;
+		}
+	}
 	if (!strcmp(word, "on"))
 		return command_begin();
 	if (!strcmp(word, "off"))
@@ -7632,7 +8271,7 @@ Legendary's), and the AI commander's level */
 	{
 		real_point3d at;
 		long unit_index = command_globals.possessed_unit_index != NONE ? command_globals.possessed_unit_index :
-			command_globals.commander_unit_index;
+			command_my_spartan();
 
 		if (!command_point_parse(text, &at) || !command_living_unit(unit_index))
 			return FALSE;
@@ -7681,6 +8320,23 @@ Legendary's), and the AI commander's level */
 	{
 		short squad_index;
 		short number = (short)atoi(text);
+
+		/* ("select first": the commander's first squad down; "select all") */
+		if (!strncmp(text, "first", 5) || !strncmp(text, "all", 3))
+		{
+			for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
+			{
+				struct command_squad const *squad = &command_globals.squads[squad_index];
+
+				if (command_squad_mine(squad) && !squad->hero && !squad->crew)
+				{
+					command_selection_set(text[0] == 'a' ? ~0UL : 1UL << squad_index, "by the console");
+					return TRUE;
+				}
+			}
+			platform_log("command: select: no squad of the commander's");
+			return FALSE;
+		}
 
 		for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
 		{
@@ -7732,7 +8388,7 @@ Legendary's), and the AI commander's level */
 				if (leader != NONE && target->side != squad->side)
 				{
 					object_get_origin(leader, &at);
-					command_squad_order(squad, _command_order_attack, &at, NONE, leader);
+					command_order_at(&at, NONE, leader);
 					return TRUE;
 				}
 			}
@@ -7778,6 +8434,13 @@ Legendary's), and the AI commander's level */
 			return FALSE;
 		for (row = 0; row < COMMAND_BUYS; row++)
 		{
+			/* (a network game's: this machine's commander's, its side his;
+			a client's asked of the host) */
+			if (!strcmp(command_buys[row].key, key) && command_network() && !side_word[0])
+			{
+				command_buy_here(row);
+				return TRUE;
+			}
 			if (!strcmp(command_buys[row].key, key))
 				return command_buy(!strcmp(side_word, "blue") ? _command_side_blue : _command_side_red, row);
 		}
@@ -7789,7 +8452,7 @@ Legendary's), and the AI commander's level */
 		char side_word[16];
 		long amount;
 
-		if (sscanf(text, "%15s %ld", side_word, &amount) < 2)
+		if (sscanf(text, "%15s %ld", side_word, &amount) < 2 || command_client())
 			return FALSE;
 		command_globals.resources[!strcmp(side_word, "blue") ? _command_side_blue : _command_side_red] = amount;
 		platform_log("command: money: %s has %ld", side_word, amount);
@@ -7813,10 +8476,10 @@ Legendary's), and the AI commander's level */
 	/* (tests) "spartan kill": the commander's Spartan killed where it stands */
 	if (!strcmp(word, "spartan"))
 	{
-		if (strncmp(text, "kill", 4) || !command_living_unit(command_globals.commander_unit_index))
+		if (strncmp(text, "kill", 4) || !command_living_unit(command_my_spartan()))
 			return FALSE;
-		unit_kill(command_globals.commander_unit_index);
-		platform_log("command: spartan kill: the Spartan (%lx) killed", (unsigned long)command_globals.commander_unit_index);
+		platform_log("command: spartan kill: the Spartan (%lx) killed", (unsigned long)command_my_spartan());
+		unit_kill(command_my_spartan());
 		return TRUE;
 	}
 	if (!strcmp(word, "shoot"))
@@ -7827,6 +8490,10 @@ Legendary's), and the AI commander's level */
 			return FALSE;
 		return command_flight_shoot((short)number, (short)PIN(hits, 1, 100));
 	}
+	/* (tests) "net junk": a client's volley of bad requests (command_net.inc);
+	"net": the network game's counts */
+	if (!strcmp(word, "net"))
+		return command_net_command(text);
 	if (!strcmp(word, "possess"))
 	{
 		if (*text)
@@ -8047,6 +8714,7 @@ void command_update(
 	unsigned long keys_pressed;
 	short button;
 	long player_index;
+	boolean host = !command_client();
 
 	command_menu_pad = 0;
 	if (__atomic_exchange_n(&command_globals.toggle_requested, 0, __ATOMIC_ACQ_REL))
@@ -8067,6 +8735,18 @@ void command_update(
 			command_game_begin();
 		}
 	}
+	/* (the host's game: its humans, in their seats or their Spartans, each
+	side commanded by them or the AI; the Spartans' new actors) */
+	if (host && (command_globals.game_running || command_globals.active))
+	{
+		short side;
+
+		command_humans_update();
+		for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+			command_spartan_aware(side);
+	}
+	if (command_globals.game_running)
+		command_seats_hide();
 	if (!command_globals.active)
 	{
 		/* (command_squads.h: another mode's squads, their moves followed) */
@@ -8075,10 +8755,17 @@ void command_update(
 			command_squads_update();
 			command_flights_update();
 		}
+		/* (the host's game goes on with its commander out of command mode) */
+		else if (host && command_globals.game_running)
+		{
+			command_squads_update();
+			command_game_update();
+		}
+		command_net_frame();
 		return;
 	}
 	player_index = command_player_index();
-	if (player_index == NONE || game_connection() != _game_connection_local)
+	if (player_index == NONE || (game_connection() != _game_connection_local && !command_globals.game_running))
 	{
 		command_globals.active = FALSE;
 		command_combo_dpad = 0;
@@ -8103,31 +8790,21 @@ void command_update(
 	keys_pressed = pad.keys & ~command_globals.keys_was_down;
 	command_globals.keys_was_down = pad.keys;
 
-	/* (his Spartan new - spawned again at the base -: where it comes in;
-	not his placeholder above the map) */
-	if (player_get(player_index)->unit_index != command_globals.commander_unit_index &&
-		player_get(player_index)->unit_index != command_globals.seat_unit_index &&
-		command_living_unit(player_get(player_index)->unit_index))
-	{
-		command_spartan_spawned(player_get(player_index)->unit_index);
-	}
-	/* (his Spartan dead as AI: his death) */
-	if (command_globals.possessed_unit_index == NONE)
-	{
-		command_spartan_ai_update();
-		command_spartan_aware();
-	}
-	/* (in first person: the combo back above the map; his Spartan's death
-	too, until he respawns) */
+	/* (the view follows his unit: his Spartan in first person, his seat
+	above the map) */
+	command_view_follow();
+	/* (in first person: the combo back above the map) */
 	if (command_globals.possessed_unit_index != NONE)
 	{
-		if (!command_living_unit(command_globals.possessed_unit_index))
-			command_leave("the Spartan died");
-		else if (toggle_pressed)
+		if (toggle_pressed)
 			command_leave("the combo");
-		command_squads_update();
+		if (host)
+		{
+			command_squads_update();
+			command_game_update();
+		}
 		command_alerts_update();
-		command_game_update();
+		command_net_frame();
 		return;
 	}
 	if (!command_globals.camera_placed)
@@ -8194,9 +8871,13 @@ void command_update(
 	/* (the combo, as Forge's flip: into his Spartan, wherever it stands) */
 	if (toggle_pressed)
 		command_spartan_in();
-	command_squads_update();
+	if (host)
+	{
+		command_squads_update();
+		command_game_update();
+	}
 	command_alerts_update();
-	command_game_update();
+	command_net_frame();
 }
 
 /* how near an attacker closes before it fights as it will: its variant's
@@ -8237,7 +8918,10 @@ void command_actor_orders(
 	boolean moving = FALSE;
 	boolean found;
 
-	if (!command_globals.active && !command_globals.squads_hosted)
+	/* (a Command game's squads follow their orders whether or not this
+	machine's own commander is above the map: a network game's are its
+	clients' too) */
+	if (!command_globals.active && !command_globals.squads_hosted && !command_globals.game_running)
 		return;
 	actor = actor_get(actor_index);
 	unit = command_living_unit(actor->meta.unit_index);
@@ -8559,7 +9243,7 @@ static void command_render_teammates(
 	{
 		struct command_squad const *squad = &command_globals.squads[squad_index];
 
-		if (!squad->used || squad->side != _command_side_red || squad->airborne)
+		if (!squad->used || squad->side != command_globals.side || squad->airborne)
 			continue;
 		for (member = 0; member < COMMAND_SQUAD_SIZE && *count + 3 <= COMMAND_RING_VERTICES; member++)
 		{
@@ -8621,7 +9305,7 @@ void command_render_world(
 	for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
 	{
 		struct command_squad const *squad = &command_globals.squads[squad_index];
-		boolean mine = squad->used && squad->side == _command_side_red;
+		boolean mine = squad->used && squad->side == command_globals.side;
 		boolean chosen = mine && command_squad_is_selected(squad);
 		unsigned long color = !mine ? command_color(0.95f, 0.30f, 0.25f, 0.55f) :
 			chosen ? command_color(0.55f, 1.f, 0.65f, 0.95f) : command_color(0.45f, 0.75f, 1.f, 0.5f);
@@ -8655,8 +9339,8 @@ void command_render_world(
 		for (index = 0; index < command_territory_count; index++)
 		{
 			struct command_territory const *territory = &command_territories[index];
-			unsigned long color = territory->owner == _command_side_red ? command_color(0.45f, 0.9f, 1.f, 0.6f) :
-				territory->owner == _command_side_blue ? command_color(0.95f, 0.30f, 0.25f, 0.6f) :
+			unsigned long color = territory->owner == command_globals.side ? command_color(0.45f, 0.9f, 1.f, 0.6f) :
+				territory->owner != NONE ? command_color(0.95f, 0.30f, 0.25f, 0.6f) :
 				command_color(1.f, 1.f, 1.f, 0.45f);
 
 			command_ring(vertices, &count, &territory->center, territory->radius - 0.3f, territory->radius, color);
@@ -9294,11 +9978,11 @@ static void command_hud_resources(
 	real right = x + width;
 	char text[COMMAND_LINE_SIZE];
 	short index, held = 0;
-	long income = COMMAND_TRICKLE * (command_upgrade_built(_command_side_red, _command_upgrade_supply) ? 2 : 1);
+	long income = COMMAND_TRICKLE * (command_upgrade_built(command_globals.side, _command_upgrade_supply) ? 2 : 1);
 
 	for (index = 0; index < command_territory_count; index++)
 	{
-		if (command_territories[index].owner == _command_side_red)
+		if (command_territories[index].owner == command_globals.side)
 		{
 			held++;
 			income += COMMAND_TERRITORY_INCOME;
@@ -9306,7 +9990,7 @@ static void command_hud_resources(
 	}
 	command_hud_art(_command_art_strip, x, y, right, y + 18.f, 0.85f);
 	command_hud_text(command_hud.font_item, x + 6.f, y + 2.f, right, 0, COMMAND_HUD_ITEM, T("RESOURCES"));
-	snprintf(text, sizeof(text), "%ld", command_globals.resources[_command_side_red]);
+	snprintf(text, sizeof(text), "%ld", command_globals.resources[command_globals.side]);
 	command_hud_text(command_hud.font_item, x, y + 2.f, right - 6.f, 1, COMMAND_HUD_ORANGE, text);
 	y += 19.f;
 	command_hud_art(_command_art_panel, x, y, right, y + 16.f, 0.8f);
@@ -9331,17 +10015,17 @@ static void command_hud_hq(
 
 	command_hud_art(_command_art_panel, x, y, right, y + height, 0.92f);
 	command_hud_text(command_hud.font_title, x + 8.f, y + 4.f, right, 0, COMMAND_HUD_LIGHT, T("HQ"));
-	snprintf(text, sizeof(text), T("RESOURCES %ld"), command_globals.resources[_command_side_red]);
+	snprintf(text, sizeof(text), T("RESOURCES %ld"), command_globals.resources[command_globals.side]);
 	command_hud_text(command_hud.font_item, x, y + 7.f, right - 8.f, 1, COMMAND_HUD_ORANGE, text);
 	command_hud_art(_command_art_rule, x + 6.f, y + 27.f, right - 6.f, y + 29.f, 1.f);
 	y += 30.f;
 	for (row = 0; row < COMMAND_BUYS; row++)
 	{
 		struct command_buy const *buy = &command_buys[row];
-		char const *blocked = command_buy_blocked(_command_side_red, row);
-		boolean building = buy->kind == _command_buy_upgrade && command_upgrade_done_time[0][buy->upgrade] &&
-			!command_upgrades[0][buy->upgrade];
-		boolean built = buy->kind == _command_buy_upgrade && command_upgrades[0][buy->upgrade];
+		char const *blocked = command_buy_blocked(command_globals.side, row);
+		boolean building = buy->kind == _command_buy_upgrade && command_upgrade_done_time[command_globals.side][buy->upgrade] &&
+			!command_upgrades[command_globals.side][buy->upgrade];
+		boolean built = buy->kind == _command_buy_upgrade && command_upgrades[command_globals.side][buy->upgrade];
 		boolean chosen = row == command_globals.hq_row;
 		unsigned long color = chosen ? COMMAND_HUD_LIGHT : blocked && !built ? COMMAND_HUD_GREY : COMMAND_HUD_ITEM;
 
@@ -9350,7 +10034,7 @@ static void command_hud_hq(
 		command_hud_text(command_hud.font_item, x + 10.f, y + 1.f, right, 0, color, T(buy->name));
 		if (building)
 		{
-			long done = command_upgrade_done_time[0][buy->upgrade];
+			long done = command_upgrade_done_time[command_globals.side][buy->upgrade];
 			real share = buy->seconds > 0 ? 1.f - (real)(done - game_time_get()) / (real)(buy->seconds * TICKS_PER_SECOND) : 1.f;
 			real bar_x0 = right - 74.f, bar_x1 = right - 10.f;
 
@@ -9374,10 +10058,10 @@ static void command_hud_hq(
 	command_hud_art(_command_art_rule, x + 6.f, y + 2.f, right - 6.f, y + 4.f, 1.f);
 	if (command_globals.hq_row >= 0 && command_globals.hq_row < COMMAND_BUYS)
 	{
-		char const *blocked = command_buy_blocked(_command_side_red, command_globals.hq_row);
+		char const *blocked = command_buy_blocked(command_globals.side, command_globals.hq_row);
 		struct command_buy const *buy = &command_buys[command_globals.hq_row];
 
-		if (buy->kind == _command_buy_upgrade && command_upgrades[0][buy->upgrade])
+		if (buy->kind == _command_buy_upgrade && command_upgrades[command_globals.side][buy->upgrade])
 			blocked = NULL;
 		if (blocked)
 			command_hud_text(command_hud.font_small, x + 10.f, y + 6.f, right - 8.f, 0, COMMAND_HUD_RED, T(blocked));
@@ -9386,7 +10070,7 @@ static void command_hud_hq(
 			snprintf(text, sizeof(text), T("Leaves %d s after the order"), buy->seconds);
 			command_hud_text(command_hud.font_small, x + 10.f, y + 6.f, right - 8.f, 0, COMMAND_HUD_DIM, text);
 		}
-		else if (buy->kind == _command_buy_upgrade && !command_upgrade_done_time[0][buy->upgrade])
+		else if (buy->kind == _command_buy_upgrade && !command_upgrade_done_time[command_globals.side][buy->upgrade])
 		{
 			snprintf(text, sizeof(text), T("Built in %d s"), buy->seconds);
 			command_hud_text(command_hud.font_small, x + 10.f, y + 6.f, right - 8.f, 0, COMMAND_HUD_DIM, text);
@@ -9429,7 +10113,7 @@ static real command_hud_card(
 
 		command_hud_fill(px, y + 18.f, px + 7.f, y + 24.f, member < living ? 0xFFA8E07CUL : 0x80404858UL);
 	}
-	if (squad->hero && !living && command_globals.game_running && command_globals.resources[_command_side_red] < COMMAND_SPARTAN_COST)
+	if (squad->hero && !living && command_globals.game_running && command_globals.resources[command_globals.side] < COMMAND_SPARTAN_COST)
 		snprintf(text, sizeof(text), T("%d TO RESPAWN"), COMMAND_SPARTAN_COST);
 	else if (squad->hero && command_globals.possessed_unit_index != NONE)
 		snprintf(text, sizeof(text), "%s", T("YOU"));
@@ -9440,7 +10124,7 @@ static real command_hud_card(
 	else
 		snprintf(text, sizeof(text), "%s", T(command_order_names[squad->order]));
 	command_hud_text(command_hud.font_small, x + 4.f, y + 26.f, x + width, 0,
-		squad->hero && !living && command_globals.resources[_command_side_red] < COMMAND_SPARTAN_COST ? COMMAND_HUD_RED :
+		squad->hero && !living && command_globals.resources[command_globals.side] < COMMAND_SPARTAN_COST ? COMMAND_HUD_RED :
 		COMMAND_HUD_DIM, text);
 	return width + 4.f;
 }
@@ -9562,7 +10246,7 @@ void command_draw(
 		real rows;
 
 		for (squad_index = 0; squad_index < COMMAND_MAXIMUM_SQUADS; squad_index++)
-			cards += command_globals.squads[squad_index].used && command_globals.squads[squad_index].side == _command_side_red;
+			cards += command_globals.squads[squad_index].used && command_globals.squads[squad_index].side == command_globals.side;
 		rows = (real)(cards ? (cards * 90 + (short)(right - 12.f) - 1) / (short)(right - 12.f) : 0);
 		if (cards)
 			command_hud_panel(12.f, foot - 18.f - 42.f - 44.f * (rows - 1.f), 12.f + 90.f * MIN(cards, (short)((right - 12.f) / 90.f)),
@@ -9600,7 +10284,7 @@ void command_draw(
 				snprintf(line, sizeof(line), "%s", T("Spartan"));
 			else
 				snprintf(line, sizeof(line), "%d", squad->number);
-			if (squad->side != _command_side_red)
+			if (squad->side != command_globals.side)
 				command_draw_marker(font_index, height, &position, squad->hero ? line : "", 0.95f, 0.35f, 0.30f);
 			else if (command_squad_is_selected(squad))
 				command_draw_marker(font_index, height, &position, line, 0.95f, 0.62f, 0.30f);
@@ -9636,7 +10320,7 @@ void command_draw(
 				continue;
 			command_flag_position(flag, &position);
 			position.z += flag->carrier_index != NONE ? 2.2f : 1.2f;
-			command_draw_marker(font_index, height, &position, index == _command_side_red ? T("Your flag") : T("Enemy flag"),
+			command_draw_marker(font_index, height, &position, index == command_globals.side ? T("Your flag") : T("Enemy flag"),
 				index == _command_side_red ? 0.95f : 0.42f, index == _command_side_red ? 0.38f : 0.55f,
 				index == _command_side_red ? 0.34f : 0.94f);
 		}
@@ -9687,7 +10371,7 @@ void command_draw(
 			{
 				struct command_squad const *squad = &command_globals.squads[squad_index];
 
-				if (!squad->used || squad->side != _command_side_red || (pass == 0) != squad->hero)
+				if (!squad->used || squad->side != command_globals.side || (pass == 0) != squad->hero)
 					continue;
 				if (x + 86.f > right)
 				{
@@ -9975,3 +10659,7 @@ short command_squads_alive_on_team(
 	}
 	return alive;
 }
+
+/* ---------- network play */
+
+#include "command_net.inc"

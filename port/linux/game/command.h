@@ -140,6 +140,10 @@ boolean command_prepare_starts_game(
 	void);
 boolean command_prepare_firefight(
 	void);
+/* (a joiner of a network Command game, in its lobby: forge_net.inc) whether
+Command's packs are still being built here, and how far (0 to 100) */
+boolean command_packs_building(
+	short *percent);
 
 /* (forge.c, as a Forge game's variant is made) whether the game is to be a
 Command game (its name the mode's) */
