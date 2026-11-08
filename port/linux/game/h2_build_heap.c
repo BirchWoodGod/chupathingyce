@@ -506,8 +506,11 @@ static void *allocate_unlocked(struct user_heap *h, size_t size)
 			h->in_use += bytes;
 		}
 		/* (no room for a block of its own: the small blocks' free room, if
-		any is that long - what smaller ones let go of there) */
-		else if (h->heap && size <= h->small_block_bytes / 2 &&
+		any is that long - what smaller ones let go of there; up to a whole
+		small block: the derive arena's 5.5 MB earth_matte on the dev Vita's
+		01b, refused every second with 18 MB of its 24 MB free in its 8 MB
+		blocks) */
+		else if (h->heap && size < h->small_block_bytes &&
 			(p = tlsf_memalign(h->heap, BUILD_HEAP_ALIGNMENT, size)) != NULL)
 		{
 			long block = small_block_of(h, p);
