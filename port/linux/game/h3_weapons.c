@@ -1193,8 +1193,14 @@ H2_ALIGN static void h3_weapons_damage_write(struct build *build, struct region 
 	write32(region_at(r, root + offsetof(struct damage_effect_definition, damage.flags)), flags);
 	region_reference(r, projectile_root + offsetof(struct projectile_definition, projectile.impact_damage), 'jpt!', tag_id(slot));
 	if (getenv("HALO_H2_WEAPON_LOG") || getenv("HALO_H2_DEBUG"))
-		platform_log("h3 weapons: %s: impact damage %.1f / %.1f..%.1f, acceleration %.3f, flags %lx (%s) on the stand-in's damage effect",
-			w->name, w->h3->damage[0], w->h3->damage[1], w->h3->damage[2], w->h3->damage[3], flags, w->h3->category);
+		platform_log("h3 weapons: %s: impact damage %.1f / %.1f..%.1f, acceleration %.3f, flags %lx (%s) on the stand-in's damage effect; "
+			"the projectile written: velocity %.1f..%.1f wu/s, range %.1f, damage range %.1f..%.1f",
+			w->name, w->h3->damage[0], w->h3->damage[1], w->h3->damage[2], w->h3->damage[3], flags, w->h3->category,
+			readf(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.initial_velocity))) * 30.0f,
+			readf(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.final_velocity))) * 30.0f,
+			readf(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.maximum_range))),
+			readf(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.air_damage_range_lower_bound))),
+			readf(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.air_damage_range_upper_bound))));
 }
 
 #else
