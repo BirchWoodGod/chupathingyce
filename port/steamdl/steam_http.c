@@ -239,9 +239,12 @@ uint8_t *steam_http_get(struct steam_http *http, const char *path, size_t maximu
 	if (length <= 0 || (size_t)length >= sizeof(request) || strpbrk(path, "\r\n ") ||
 		!http->stream.write(http->stream.context, request, (size_t)length))
 	{
+		steam_wipe(request, sizeof(request));
 		snprintf(error, (size_t)error_size, "cannot send the request");
 		goto broken;
 	}
+	/* (a manifest's path holds its request code) */
+	steam_wipe(request, sizeof(request));
 	/* the headers */
 	for (;;)
 	{
