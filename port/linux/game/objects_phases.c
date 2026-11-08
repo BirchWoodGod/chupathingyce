@@ -7,6 +7,7 @@ in another is taken out of it and the parts add up to objects_update. */
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "fine_profile.h"
 #include "objects_phases.h"
@@ -40,6 +41,10 @@ static unsigned long phase_calls[TYPES + 1][NUMBER_OF_OBJECTS_PHASES];
 static unsigned long objects[TYPES];
 static unsigned long long child_us;
 static unsigned long children;
+/* (a slow tick named alone: the phases' times at its start, "objects-phases-hitch") */
+static unsigned long long tick_start_us[TYPES + 1][NUMBER_OF_OBJECTS_PHASES];
+static unsigned long tick_start_calls[TYPES + 1][NUMBER_OF_OBJECTS_PHASES];
+static unsigned long hitch_ticks;
 
 /* snprintf at the line's end, never past it */
 #define APPEND(...) do { if (n < (int)sizeof(line) - 1) { int written = snprintf(line + n, sizeof(line) - n, __VA_ARGS__); \
@@ -121,8 +126,48 @@ void halo_objects_phases_begin(void)
 	depth = 0;
 	overflow = 0;
 	object_depth = 0;
+	memcpy(tick_start_us, phase_us, sizeof(tick_start_us));
+	memcpy(tick_start_calls, phase_calls, sizeof(tick_start_calls));
 	last = halo_fine_tick_now();
 	push(TYPE_LOOP, _objects_phase_object, 0);
+}
+
+/* (a tick of over 100 ms) its six costliest type/phase entries, "objects-phases-hitch":
+the 300-tick averages hide a few slow ticks among fast ones */
+static void hitch_report(void)
+{
+	char line[512];
+	int n = 0, type, phase, k;
+	unsigned long long total = 0;
+	unsigned char taken[TYPES + 1][NUMBER_OF_OBJECTS_PHASES];
+
+	for (type = 0; type <= TYPES; type++)
+		for (phase = 0; phase < NUMBER_OF_OBJECTS_PHASES; phase++)
+			total += phase_us[type][phase] - tick_start_us[type][phase];
+	if (total < 100000ULL || hitch_ticks++ >= 64)
+		return;
+	memset(taken, 0, sizeof(taken));
+	APPEND("objects-phases-hitch: %.1f ms:", total / 1000.0);
+	for (k = 0; k < 6; k++)
+	{
+		unsigned long long best = 0;
+		int best_type = -1, best_phase = -1;
+
+		for (type = 0; type <= TYPES; type++)
+			for (phase = 0; phase < NUMBER_OF_OBJECTS_PHASES; phase++)
+				if (!taken[type][phase] && phase_us[type][phase] - tick_start_us[type][phase] > best)
+				{
+					best = phase_us[type][phase] - tick_start_us[type][phase];
+					best_type = type;
+					best_phase = phase;
+				}
+		if (best_type < 0)
+			break;
+		taken[best_type][best_phase] = 1;
+		APPEND(" %s:%s %.1f(%lu)", type_names[best_type], phase_names[best_phase], best / 1000.0,
+			phase_calls[best_type][best_phase] - tick_start_calls[best_type][best_phase]);
+	}
+	platform_log("%s", line);
 }
 
 void halo_objects_phases_object_push(short type)
@@ -174,6 +219,7 @@ void halo_objects_phases_end(void)
 	{
 		pop();
 		halo_objects_phases_on = 0;
+		hitch_report();
 	}
 	if (enabled <= 0 || ++runs % 300)
 		return;
