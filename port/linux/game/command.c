@@ -7594,6 +7594,35 @@ void command_packs_prebuild(
 	}
 }
 
+/* (a joiner of a network Command game, in its lobby: forge_net.inc) whether
+Command's packs are still being built here, and how far (0 to 100) - the
+host's start waits for them, as for a Forge game's packs */
+boolean command_packs_building(
+	short *percent)
+{
+	char const *const *names;
+	short count, index, building = 0, finished = 0;
+	long done_sum = 0;
+
+	command_mode_packs_get(FALSE, &names, &count);
+	for (index = 0; index < count; index++)
+	{
+		long done = 0;
+		short state = scene_packs_status(names[index], &done, NULL, 0);
+
+		if (state == _scene_pack_state_building)
+		{
+			building++;
+			done_sum += PIN(done, 0, 100);
+		}
+		else if (state == _scene_pack_state_ready || state == _scene_pack_state_loaded)
+			finished++;
+	}
+	if (percent)
+		*percent = building ? (short)((done_sum + 100L * finished) / (building + finished)) : 100;
+	return building != 0;
+}
+
 /* whether a pack is not ready to load (not built, being checked or built) */
 static boolean command_pack_pending(
 	char const *name)

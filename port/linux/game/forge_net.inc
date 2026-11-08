@@ -1090,8 +1090,10 @@ void forge_net_server_handle_lobby_message(
 	}
 	if (answer.command == _forge_net_lobby_building)
 	{
-		/* (after its answer only; the packs it brings only) */
-		uint32_t building = answer.packs_ready & forge_net.machines[slot].packs_ready;
+		/* (after its answer only; the packs it brings only - and a Command
+		game's own, its packs' bit) */
+		uint32_t building = answer.packs_ready & (forge_net.machines[slot].packs_ready |
+			(forge_net.host_command ? FORGE_NET_BUILDING_COMMAND_PACKS : 0));
 
 		if (!forge_net.machines[slot].answered)
 			return;
@@ -1384,6 +1386,18 @@ static void forge_net_client_building_update(
 		}
 		else if (state == _scene_pack_state_ready || state == _scene_pack_state_loaded)
 			finished++;
+	}
+	/* (a Command game's own packs, its bit) */
+	if (forge_net.client_command)
+	{
+		short command_percent = 0;
+
+		if (command_packs_building(&command_percent))
+		{
+			building.packs_ready |= FORGE_NET_BUILDING_COMMAND_PACKS;
+			done_sum += PIN(command_percent, 0, 100);
+			count++;
+		}
 	}
 	/* (how far all of them are, not the average of those under way: that
 	fell back to 0% as each pack finished and the next began, and a build

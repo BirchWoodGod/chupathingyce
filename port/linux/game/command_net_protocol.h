@@ -107,6 +107,9 @@ enum
 	_command_net_state_territory,
 	/* a notice: event, its subject and audience, its numbers */
 	_command_net_state_event,
+	/* the game's tally, the carnage report's: each side's captures, seconds
+	of territory, kills, losses; the Spartans' kills and captures */
+	_command_net_state_tally,
 	NUMBER_OF_COMMAND_NET_STATES
 };
 
@@ -250,6 +253,20 @@ struct command_net_state_event
 	uint8_t reserved2[48];
 };
 
+struct command_net_state_tally
+{
+	int32_t captures[COMMAND_NET_SIDES];
+	int32_t territory_seconds[COMMAND_NET_SIDES];
+	int32_t kills[COMMAND_NET_SIDES];
+	int32_t losses[COMMAND_NET_SIDES];
+	int32_t spartan_kills;
+	int32_t spartan_captures;
+	uint8_t reserved[20];
+};
+
+/* the most of a tally's count */
+#define COMMAND_NET_MAXIMUM_TALLY 1000000
+
 struct command_net_state
 {
 	uint8_t kind;
@@ -262,6 +279,7 @@ struct command_net_state
 		struct command_net_state_squad squad;
 		struct command_net_state_territory territory;
 		struct command_net_state_event event;
+		struct command_net_state_tally tally;
 		uint8_t bytes[60];
 	} u;
 };

@@ -146,32 +146,41 @@ command_case() {
 		grep -aq "test command at tick 1800: command net" "$hl" || fail "the host did not play on"
 		;;
 	commandjoin)
-		host_cmds="L90:command net;L300:command buy marines red;L1500:command net;L3000:command net;L3300:command where"
+		# (a network game starts with two players: the host and a first joiner, who leaves; a
+		# second machine then joins the game in progress - blue the AI's meanwhile -, given the
+		# whole state, and commands blue; its ticks are the host's, counted from the host's latest)
+		local j2l=$out/joiner2/run.log i tick=0
+		host_cmds="L90:command net;L300:command buy marines red;L1500:command net;L4000:command net;L4300:command where"
 		command_host "$host_cmds" $(command_shots host)
-		# (the joiner once the host's game has begun, and a while after: its
-		# ticks are the host's, counted from the host's latest)
-		local i tick=0
-		for i in $(seq 1 400); do
-			grep -aq "command net: hosting the Command game" "$hl" 2>/dev/null && break
+		sleep 5
+		command_joiner joiner "$lan" "L200:command net" HALO_EXIT_AFTER=${HALO_TEST_FIRST_JOINER_SECONDS:-70}
+		wait $join_pid 2>/dev/null
+		for i in $(seq 1 60); do
+			grep -aq "command: blue is commanded by the AI commander" "$hl" 2>/dev/null && break
 			sleep 1
 		done
-		sleep ${HALO_TEST_JOIN_LATE:-15}
+		sleep 5
 		tick=$(grep -a "network test: tick [0-9]*" "$hl" | tail -1 | sed 's/.*network test: tick \([0-9]*\).*/\1/')
 		tick=$((${tick:-0} + 900))
-		echo "the joiner starts at the host's tick $((tick - 900)), its commands from tick $tick"
+		echo "the second joiner starts at the host's tick $((tick - 900)), its commands from tick $tick"
 		join_cmds="L$tick:command net;L$((tick + 50)):command buy marines;L$((tick + 500)):command select first"
 		join_cmds="$join_cmds;L$((tick + 510)):command move 60 -95 1;L$((tick + 600)):command net"
 		join_cmds="$join_cmds;L$((tick + 620)):command camera 60 -100 300 34;L$((tick + 660)):@shot join-in-progress"
-		command_joiner joiner "$lan" "$join_cmds" $(command_shots joiner)
-		wait $join_pid $host_pid 2>/dev/null
-		command_check_clean "$hl" "$jl"
-		echo "--- host"; grep -aE "command net: |command: (player|.* is commanded|buy)" "$hl" | head -40
-		echo "--- joiner"; grep -aE "command net: |command: the host's" "$jl" | head -20
-		grep -aq "command net: hosting the Command game (red human, blue the AI's)" "$hl" || fail "blue was not the AI's before the joiner"
-		grep -aq "command: blue is commanded by its human players" "$hl" || fail "blue was not the joiner's once it came"
-		grep -aq "command net: machine 1 given the game" "$hl" || fail "the joiner was not given the whole game"
-		grep -aq "command net: machine 1 (blue) buys marines" "$hl" || fail "the joiner's marines were not asked for"
-		grep -aqE "command net: machine 1 \(blue\) ordered [1-9] squads" "$hl" || fail "the joiner's order was not made"
+		run_copy joiner2 "$lan" "$vita" "$cpu_b" HALO_NET_ONLINE=false HALO_NETWORK_TEST=join HALO_TEST_FORGE_PACKS=none \
+			"HALO_TEST_COMMANDS=$join_cmds" $(command_shots joiner2)
+		wait $last_pid $host_pid 2>/dev/null
+		command_check_clean "$hl" "$jl" "$j2l"
+		echo "--- host"; grep -aE "command net: |command: (player|.* is commanded|buy: blue)" "$hl" | head -40
+		echo "--- second joiner"; grep -aE "command net: |command: the host's|forge net: the host" "$j2l" | head -20
+		grep -aq "command: blue is commanded by the AI commander" "$hl" || fail "blue was not the AI's once the first joiner left"
+		[ "$(grep -ac "command: blue is commanded by its human players" "$hl")" -ge 2 ] ||
+			fail "blue was not the second joiner's once it came"
+		grep -aq "forge net: the host's game is a Command game" "$j2l" || fail "the second joiner was not told the game is Command"
+		grep -aq "command: the host's Command game on .*, commanding blue" "$j2l" || fail "the second joiner did not command blue"
+		grep -aq "command net: the host's game had" "$j2l" || fail "the second joiner was not given the host's game"
+		grep -aq "command net: machine [0-9]* given the game" "$hl" || fail "the host did not give the second joiner the whole game"
+		grep -aqE "command net: machine [0-9]+ \(blue\) buys marines" "$hl" || fail "the second joiner's marines were not asked for"
+		grep -aqE "command net: machine [0-9]+ \(blue\) ordered [1-9] squads" "$hl" || fail "the second joiner's order was not made"
 		;;
 	h3command)
 		local menus_data=${HALO_TEST_DATA_MENUS:-$root/../triage/menus/data}

@@ -132,6 +132,16 @@ static void fuzz_state(
 			abort();
 		}
 		break;
+	case _command_net_state_tally:
+		for (index = 0; index < COMMAND_NET_SIDES; index++)
+		{
+			if (state.u.tally.kills[index] < 0 || state.u.tally.losses[index] > COMMAND_NET_MAXIMUM_TALLY ||
+				state.u.tally.captures[index] < 0 || state.u.tally.territory_seconds[index] < 0)
+			{
+				abort();
+			}
+		}
+		break;
 	case _command_net_state_event:
 		if (state.u.event.code >= FUZZ_EVENTS ||
 			(state.u.event.audience >= COMMAND_NET_SIDES && state.u.event.audience != COMMAND_NET_AUDIENCE_EVERYONE))
@@ -430,6 +440,21 @@ int net_fuzz_checks(void)
 	bad = state;
 	bad.kind = NUMBER_OF_COMMAND_NET_STATES;
 	check(!command_net_state_valid(&bad, FUZZ_ROWS, FUZZ_EVENTS), "an unknown entry is refused");
+	memset(&state, 0, sizeof(state));
+	state.kind = _command_net_state_tally;
+	state.u.tally.kills[0] = 12;
+	state.u.tally.captures[1] = 2;
+	state.u.tally.spartan_kills = 3;
+	check(command_net_state_valid(&state, FUZZ_ROWS, FUZZ_EVENTS), "a tally is taken");
+	bad = state;
+	bad.u.tally.losses[1] = -1;
+	check(!command_net_state_valid(&bad, FUZZ_ROWS, FUZZ_EVENTS), "a negative count is refused");
+	bad = state;
+	bad.u.tally.spartan_captures = COMMAND_NET_MAXIMUM_TALLY + 1;
+	check(!command_net_state_valid(&bad, FUZZ_ROWS, FUZZ_EVENTS), "a count past the most is refused");
+	bad = state;
+	bad.index = 1;
+	check(!command_net_state_valid(&bad, FUZZ_ROWS, FUZZ_EVENTS), "a tally with a slot is refused");
 	/* the replay window and the rate */
 	{
 		struct command_net_sequence sequence;

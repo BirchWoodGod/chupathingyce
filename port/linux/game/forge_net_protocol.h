@@ -183,6 +183,11 @@ places the whole layout again */
 waited for, to be held when it comes */
 #define FORGE_NET_SPAWN_HOLD_MILLISECONDS 5000
 
+/* (a joiner's _forge_net_lobby_building in a Command game: hello's pack
+bits below it) Command's own packs - its soldiers, dropships, Shades - still
+being built from its campaign maps */
+#define FORGE_NET_BUILDING_COMMAND_PACKS 0x80u
+
 /* the lobby message's commands */
 enum
 {

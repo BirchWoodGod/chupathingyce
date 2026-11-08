@@ -207,6 +207,21 @@ int command_net_state_valid(
 		}
 		return 1;
 	}
+	case _command_net_state_tally:
+	{
+		struct command_net_state_tally const *tally = &state->u.tally;
+		int32_t const *counts = &tally->captures[0];
+
+		if (state->index || !command_net_zero(tally->reserved, sizeof(tally->reserved)))
+			return 0;
+		/* (every count: the eight sides' and the Spartans' two) */
+		for (index = 0; index < 4 * COMMAND_NET_SIDES + 2; index++)
+		{
+			if (counts[index] < 0 || counts[index] > COMMAND_NET_MAXIMUM_TALLY)
+				return 0;
+		}
+		return 1;
+	}
 	default:
 		return 0;
 	}

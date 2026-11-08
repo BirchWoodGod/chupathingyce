@@ -79,6 +79,7 @@ static struct
 	once sent), when it last compared; each client machine's requests'
 	sequence, rate, drops, its sync asked */
 	struct command_net_state sent_game;
+	struct command_net_state sent_tally;
 	struct command_net_state sent_squads[COMMAND_MAXIMUM_SQUADS];
 	struct command_net_state sent_territories[COMMAND_TERRITORIES];
 	boolean sent_valid;
@@ -264,6 +265,25 @@ static void command_net_territory_fill(
 		entry->center[0] = entry->center[1] = entry->center[2] = 0.f;
 }
 
+static void command_net_tally_fill(
+	struct command_net_state *state)
+{
+	struct command_net_state_tally *tally = &state->u.tally;
+	short side;
+
+	csmemset(state, 0, sizeof(*state));
+	state->kind = _command_net_state_tally;
+	for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+	{
+		tally->captures[side] = (int32_t)PIN(command_objectives.captures[side], 0, COMMAND_NET_MAXIMUM_TALLY);
+		tally->territory_seconds[side] = (int32_t)PIN(command_objectives.territory_seconds[side], 0, COMMAND_NET_MAXIMUM_TALLY);
+		tally->kills[side] = (int32_t)PIN(command_objectives.kills[side], 0, COMMAND_NET_MAXIMUM_TALLY);
+		tally->losses[side] = (int32_t)PIN(command_objectives.losses[side], 0, COMMAND_NET_MAXIMUM_TALLY);
+	}
+	tally->spartan_kills = (int32_t)PIN(command_objectives.spartan_kills, 0, COMMAND_NET_MAXIMUM_TALLY);
+	tally->spartan_captures = (int32_t)PIN(command_objectives.spartan_captures, 0, COMMAND_NET_MAXIMUM_TALLY);
+}
+
 /* states sent in messages: to every client (machine NONE) or to one */
 static void command_net_send_states(
 	struct command_net_state const *states,
@@ -294,6 +314,7 @@ static short command_net_snapshot(
 	short count = 0, index;
 
 	command_net_game_fill(&states[count++]);
+	command_net_tally_fill(&states[count++]);
 	for (index = 0; index < COMMAND_MAXIMUM_SQUADS; index++)
 		command_net_squad_fill(index, &states[count++]);
 	for (index = 0; index < COMMAND_TERRITORIES; index++)
@@ -306,8 +327,8 @@ it; the whole to a client that asked */
 static void command_net_host_frame(
 	void)
 {
-	struct command_net_state now[1 + COMMAND_MAXIMUM_SQUADS + COMMAND_TERRITORIES];
-	struct command_net_state changed[1 + COMMAND_MAXIMUM_SQUADS + COMMAND_TERRITORIES + COMMAND_NET_EVENTS];
+	struct command_net_state now[2 + COMMAND_MAXIMUM_SQUADS + COMMAND_TERRITORIES];
+	struct command_net_state changed[2 + COMMAND_MAXIMUM_SQUADS + COMMAND_TERRITORIES + COMMAND_NET_EVENTS];
 	short count, changes = 0, index;
 	unsigned long time = system_milliseconds();
 
@@ -319,17 +340,19 @@ static void command_net_host_frame(
 	count = command_net_snapshot(now);
 	if (!command_net.sent_valid || memcmp(&now[0], &command_net.sent_game, sizeof(now[0])))
 		changed[changes++] = now[0];
+	if (!command_net.sent_valid || memcmp(&now[1], &command_net.sent_tally, sizeof(now[0])))
+		changed[changes++] = now[1];
 	for (index = 0; index < COMMAND_MAXIMUM_SQUADS; index++)
 	{
-		if (!command_net.sent_valid || memcmp(&now[1 + index], &command_net.sent_squads[index], sizeof(now[0])))
-			changed[changes++] = now[1 + index];
+		if (!command_net.sent_valid || memcmp(&now[2 + index], &command_net.sent_squads[index], sizeof(now[0])))
+			changed[changes++] = now[2 + index];
 	}
 	for (index = 0; index < COMMAND_TERRITORIES; index++)
 	{
-		if (!command_net.sent_valid || memcmp(&now[1 + COMMAND_MAXIMUM_SQUADS + index], &command_net.sent_territories[index],
+		if (!command_net.sent_valid || memcmp(&now[2 + COMMAND_MAXIMUM_SQUADS + index], &command_net.sent_territories[index],
 				sizeof(now[0])))
 		{
-			changed[changes++] = now[1 + COMMAND_MAXIMUM_SQUADS + index];
+			changed[changes++] = now[2 + COMMAND_MAXIMUM_SQUADS + index];
 		}
 	}
 	/* (the events after the state they speak of) */
@@ -339,8 +362,9 @@ static void command_net_host_frame(
 	if (changes)
 		command_net_send_states(changed, changes, NONE);
 	command_net.sent_game = now[0];
-	csmemcpy(command_net.sent_squads, &now[1], sizeof(command_net.sent_squads));
-	csmemcpy(command_net.sent_territories, &now[1 + COMMAND_MAXIMUM_SQUADS], sizeof(command_net.sent_territories));
+	command_net.sent_tally = now[1];
+	csmemcpy(command_net.sent_squads, &now[2], sizeof(command_net.sent_squads));
+	csmemcpy(command_net.sent_territories, &now[2 + COMMAND_MAXIMUM_SQUADS], sizeof(command_net.sent_territories));
 	command_net.sent_valid = TRUE;
 	/* (a client's sync: the whole, to it alone) */
 	for (index = 0; index < COMMAND_NET_MACHINES; index++)
@@ -953,6 +977,21 @@ void command_net_handle_state(
 		case _command_net_state_territory:
 			command_net_take_territory(state.index, &state.u.territory);
 			break;
+		case _command_net_state_tally:
+		{
+			short side;
+
+			for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+			{
+				command_objectives.captures[side] = state.u.tally.captures[side];
+				command_objectives.territory_seconds[side] = state.u.tally.territory_seconds[side];
+				command_objectives.kills[side] = state.u.tally.kills[side];
+				command_objectives.losses[side] = state.u.tally.losses[side];
+			}
+			command_objectives.spartan_kills = state.u.tally.spartan_kills;
+			command_objectives.spartan_captures = state.u.tally.spartan_captures;
+			break;
+		}
 		case _command_net_state_event:
 		{
 			short audience = state.u.event.audience == COMMAND_NET_AUDIENCE_EVERYONE ? COMMAND_EVENT_EVERYONE :
