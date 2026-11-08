@@ -502,6 +502,8 @@ static union hs_conversion_result hs_real_to_short(
 	union hs_conversion_result value);
 static long hs_real_to_long(
 	union hs_conversion_result value);
+static long hs_short_to_long(
+	union hs_conversion_result value);
 static long hs_long_to_short(
 	union hs_conversion_result value);
 #ifdef HALO_LINUX
@@ -687,7 +689,10 @@ hs_typecasting_procedure typecasting_procedures[NUMBER_OF_HS_TYPES][NUMBER_OF_HS
 		NULL, NULL, NULL, NULL,
 		NULL, NULL,
 		hs_real_to_long,
-		NULL,
+		/* port: a short to a long (Halo 2's scripts pass short globals as
+		long arguments - 03a's (sleep_until X 30 30_seconds) -; Halo CE's
+		never do, the cast was refused at compile time), sign-extended */
+		hs_short_to_long,
 		hs_long_to_short,
 	},
 	{ NULL }, /* string */
@@ -2621,6 +2626,12 @@ static long hs_real_to_long(
 	return (long)value.real;
 }
 
+static long hs_short_to_long(
+	union hs_conversion_result value)
+{
+	return (long)value.short_integer;
+}
+
 static long hs_long_to_short(
 	union hs_conversion_result value)
 {
@@ -3738,6 +3749,25 @@ void hs_evaluate_sleep_until(
 		if (condition->boolean ||
 			(*timeout!=NONE && game_time_get()>=*timeout+*start_time))
 		{
+#ifdef HALO_LINUX
+			/* port: (HALO_HS_SLEEP_LOG=1) each wait's end - its condition
+			or its timeout - and how long it waited: a level's pacing
+			against its script */
+			{
+				static signed char logging = -1;
+
+				if (logging < 0)
+					logging = getenv("HALO_HS_SLEEP_LOG") != NULL;
+				if (logging)
+				{
+					void platform_log(const char *format, ...);
+
+					platform_log("hs sleep_until: %s at tick %ld after %ld ticks: %s (timeout %ld)", hs_thread_format(thread_index),
+						(long)game_time_get(), (long)(game_time_get() - *start_time),
+						condition->boolean ? "its condition" : "its timeout", (long)*timeout);
+				}
+			}
+#endif
 			hs_return(thread_index, 0);
 		}
 		else
