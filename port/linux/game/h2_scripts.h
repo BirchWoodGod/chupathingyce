@@ -192,6 +192,11 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 	boolean loop);
 long h2_cinematics_object_time(long object_index);
 void h2_cinematics_object_stop(long object_index);
+/* (device_set_position_track) a device's track by name played at its position, its last track's motion kept */
+boolean h2_cinematics_device_track(long device_index, char const *name, real interpolation_seconds);
+/* (device_set_overlay_track, device_animate_overlay) a device's overlay by name over its track, and its position */
+boolean h2_cinematics_device_overlay(long device_index, char const *name);
+void h2_cinematics_device_overlay_animate(long device_index, real position, real seconds);
 /* (sound_impulse_start on a character) its line's lip-sync on its face */
 boolean h2_cinematics_face_start(long object_index, char const *sound_name);
 /* (unit_set_emotional_state) the unit's emotion on its face */

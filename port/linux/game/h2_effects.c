@@ -2264,6 +2264,9 @@ H2_ALIGN static short h2fx_volumes_for(struct build *build, long tag, char const
 	if (tag == NONE || getenv("HALO_H2_NO_LIGHT_VOLUMES") || !h2_cache_tag_get(cache, tag, &t) || t.group_tag != 'MGS2' ||
 		!h2_cache_block(cache, t.address + 8, 0x98, &count, &volumes))
 	{
+		if (getenv("HALO_H2_EFFECTS_DEBUG"))
+			platform_log("h2 effects: light volume tag %ld (%s): not read (group %08lx)", tag, tag != NONE ? h2_cache_tag_name(cache, tag) : "none",
+				tag != NONE && h2_cache_tag_get(cache, tag, &t) ? (unsigned long)t.group_tag : 0ul);
 		return NONE;
 	}
 	for (i = 0; i < count && i < 4; i++)
@@ -2282,6 +2285,10 @@ H2_ALIGN static short h2fx_volumes_for(struct build *build, long tag, char const
 		if (sheet == NONE || sprites < 1 ||
 			!h2fx_room((void **)&h2fx.volumes, &h2fx.volume_capacity, h2fx.volume_count, 8, 64, sizeof(*h2fx.volumes)))
 		{
+			if (getenv("HALO_H2_EFFECTS_DEBUG"))
+				platform_log("h2 effects: light volume %s %ld: sheet %d (bitmap %s), %ld sprites, %ld volumes made", h2_cache_tag_name(cache, tag), i,
+					(int)sheet, h2_cache_reference(cache, v + 4) != NONE ? h2_cache_tag_name(cache, h2_cache_reference(cache, v + 4)) : "none",
+					sprites, h2fx.volume_count);
 			continue;
 		}
 		h2fx_function_data(cache, v + 0x10, &offset);
@@ -3216,7 +3223,11 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 			short first = h2fx_volumes_for(build, type, marker, &made);
 
 			if (first == NONE)
+			{
 				h2fx.left_out_light_volumes++;
+				if (getenv("HALO_H2_EFFECTS_DEBUG"))
+					platform_log("h2 effects: light volume %s of %s left out", h2_cache_tag_name(build->cache, type), name);
+			}
 			for (n = 0; n < made; n++)
 				h2fx_attachment_add(build, tag, name, group, NONE, NONE, NONE, (short)(first + n), marker, scale);
 			continue;

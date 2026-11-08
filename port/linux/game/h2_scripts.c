@@ -1758,21 +1758,58 @@ H2_ALIGN static void device_animate_position_evaluate(short function_index, long
 }
 
 /* device_set_position_track (device track interpolation): a new track
-starts at its beginning (this engine's devices have one animation: the
-position goes back to 0, so a script's track-by-track walk - set track,
-animate to 1, wait for 1 - waits on each in turn); true */
+starts at its beginning (the position goes back to 0, so a script's
+track-by-track walk - set track, animate to 1, wait for 1 - waits on each
+in turn); whether the device's graph has the track (halo2-decompiled
+devices.cpp 0x107ed0) */
 H2_ALIGN static void device_set_position_track_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	boolean played = FALSE;
+
+	if (!a)
+		return;
+
+	if (a[0] != NONE && object_try_and_get(a[0]))
+	{
+		object_set_automatic_deactivation(a[0], FALSE);
+		/* (its track, an animation of its graph by name, played at its
+		position - the Scarabs' walks, idles and turns - its last track's
+		motion kept: h2_cinematics.c. HALO_H2_NO_DEVICE_TRACKS: as before,
+		the device standing still) */
+		played = !getenv("HALO_H2_NO_DEVICE_TRACKS") &&
+			h2_cinematics_device_track(a[0], a[1] ? (char const *)a[1] : "", argument_real(a, 2));
+		device_animation_start(a[0], 0.0f, 0.0f);
+	}
+	hs_return(thread_index, return_boolean(played));
+}
+
+/* device_set_overlay_track (device track): the device's overlay by name,
+at its position 0, over the track it plays (h2_cinematics.c); whether the
+graph has it */
+H2_ALIGN static void device_set_overlay_track_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	boolean played = FALSE;
+
+	if (!a)
+		return;
+	if (a[0] != NONE && object_try_and_get(a[0]) && !getenv("HALO_H2_NO_DEVICE_TRACKS"))
+		played = h2_cinematics_device_overlay(a[0], a[1] ? (char const *)a[1] : "");
+	hs_return(thread_index, return_boolean(played));
+}
+
+/* device_animate_overlay (device position seconds acceleration
+deceleration): the overlay's position moved there over the seconds */
+H2_ALIGN static void device_animate_overlay_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	long *a = arguments_get(function_index, thread_index, initialize);
 
 	if (!a)
 		return;
 	if (a[0] != NONE && object_try_and_get(a[0]))
-	{
-		object_set_automatic_deactivation(a[0], FALSE);
-		device_animation_start(a[0], 0.0f, 0.0f);
-	}
-	hs_return(thread_index, return_boolean(TRUE));
+		h2_cinematics_device_overlay_animate(a[0], argument_real(a, 1), argument_real(a, 2));
+	hs_return(thread_index, 0);
 }
 
 /* (the other functions that only return true) */
@@ -3395,9 +3432,9 @@ static struct native_function const native_functions[] =
 	{ "object_clear_all_function_variables", _hs_type_void, object_clear_function_variable_evaluate, 1, { _hs_type_object } },
 	{ "objectives_clear", _hs_type_void, objectives_clear_evaluate, 0, { 0 } },
 	{ "object_model_targets_destroyed", _hs_type_short_integer, zero_evaluate, 2, { _hs_type_object, _hs_type_string } },
-	{ "device_animate_overlay", _hs_type_void, nothing_evaluate, 5,
+	{ "device_animate_overlay", _hs_type_void, device_animate_overlay_evaluate, 5,
 		{ _hs_type_device, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real } },
-	{ "device_set_overlay_track", _hs_type_boolean, true_evaluate, 2, { _hs_type_device, _hs_type_string } },
+	{ "device_set_overlay_track", _hs_type_boolean, device_set_overlay_track_evaluate, 2, { _hs_type_device, _hs_type_string } },
 	{ "camera_control", _hs_type_void, camera_control_evaluate, 1, { _hs_type_boolean } },
 	{ "camera_set", _hs_type_void, camera_set_evaluate, 2, { _hs_type_cutscene_camera_point, _hs_type_short_integer } },
 	{ "camera_set_animation_relative", _hs_type_void, camera_set_animation_evaluate, 4,
@@ -3597,8 +3634,16 @@ static long function_for_name(char const *name, short kind, short engine_index, 
 
 	for (i = 0; i < h2_scripts_globals.count; i++)
 	{
-		if (!strcmp(h2_scripts_globals.functions[i].name, name) && h2_scripts_globals.functions[i].kind == kind)
+		/* (a name Halo 2 has twice - object_set_velocity (object forward)
+		and (object forward left up) - is two functions: 03a's falling
+		Warthog, the second form, ran as the first one's parameters and
+		halted the script "corrupted syntax tree" at the tunnel Scarab) */
+		if (!strcmp(h2_scripts_globals.functions[i].name, name) && h2_scripts_globals.functions[i].kind == kind &&
+			(!native || h2_scripts_globals.functions[i].definition.parameter_count ==
+				(native->parameter_count == NONE ? 0 : native->parameter_count)))
+		{
 			return i;
+		}
 	}
 	if (h2_scripts_globals.count == h2_scripts_globals.capacity)
 	{

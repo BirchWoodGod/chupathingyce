@@ -6001,7 +6001,10 @@ static void main_test_commands_update(
 		/* "@vorbit distance yaw pitch": the debug camera on the vehicle @vspawn
 		made last, as @orbit on a unit (yaw from the way it faces, 0 in front):
 		an empty vehicle's look (Halo 2's vehicles' lights' tests) */
-		else if (!strncmp(commands[index].command, "@vorbit ", 8))
+		/* (not "@vorbit name ...", below: its first word is no number) */
+		else if (!strncmp(commands[index].command, "@vorbit ", 8) &&
+			((commands[index].command[8] >= '0' && commands[index].command[8] <= '9') || commands[index].command[8] == '-' ||
+				commands[index].command[8] == '.'))
 		{
 			float distance, yaw, pitch;
 			struct object_datum *object = main_test_vehicle != NONE ? object_try_and_get(main_test_vehicle) : NULL;
@@ -6274,7 +6277,8 @@ static void main_test_commands_update(
 
 			if (sscanf(commands[index].command + 8, "%63s %f %f %f %ld", name, &distance, &yaw, &pitch, &which) >= 4)
 			{
-				object_iterator_new(&iterator, _object_mask_vehicle, 0);
+				/* (a device too: 03b's Scarab) */
+				object_iterator_new(&iterator, _object_mask_vehicle | _object_mask_device, 0);
 				while ((object = object_iterator_next(&iterator)) != NULL)
 				{
 					if (!strstr(tag_get_name(object->definition_index), name) || seen++ != which)

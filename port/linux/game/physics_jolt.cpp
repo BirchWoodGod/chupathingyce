@@ -118,8 +118,11 @@ void *raw_allocate(size_t bytes)
 	}
 	if (!block)
 	{
+		/* ("crash" in the line: the Vita's log writes it at once, not
+		through its thread's ring, which the abort leaves unwritten - the
+		owner's 03a revert ended on the line before it) */
 		platform_log("jolt: no memory for %lu bytes (the C heap's, user RAM, contiguous main memory nor video memory): "
-			"the game stops here", (unsigned long)bytes);
+			"the game stops here (a crash)", (unsigned long)bytes);
 		std::abort();
 	}
 	return block;
@@ -813,6 +816,18 @@ int physics_jolt_add_mesh(float const *vertices, int vertex_count, int const *tr
 		if (id.IsInvalid())
 			return -1;
 		return keep(id, true);
+	}
+	/* (another level mesh - a revert or a switch to another structure BSP
+	of the level -: the kept one let go before this one is built, not held
+	beside its build. Its world, and with it its body, is gone (a revert)
+	or its body taken out (a switch); a small one - a pane - is no level's
+	and keeps it: 03a's revert in the tunnel, a level
+	mesh made again with the last one's 3 MB still held, had 7 MB of user
+	RAM left and stopped the owner's Vita) */
+	if (level_kept && key != level_kept_key && triangle_count > mesh_piece_triangles())
+	{
+		level_kept = nullptr;
+		level_kept_key = 0;
 	}
 	std::vector<int> order((size_t)triangle_count);
 	std::vector<std::pair<int, int>> pieces;

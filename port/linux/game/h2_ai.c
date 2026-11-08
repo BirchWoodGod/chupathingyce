@@ -5804,8 +5804,12 @@ H2_ALIGN static short cs_go_to_step(struct rt_command_script *c, struct rt_cs_ac
 	/* (a Hunter, charging, led over the mesh: it is wide, its point at a wall) */
 	if (actor_alive(c->actor_index) && actor_get(c->actor_index)->state.action == _actor_action_charge)
 		tolerance = MAX(tolerance, 1.5f);
+	/* (a flier - cs_fly_to, cs_fly_by - arrives in all three axes: 03a's
+	Pelican, over its landing point 3 wu up, "arrived" by the ground units'
+	level test and set its Marines down from the air, never landing) */
 	if (distance_squared(&origin, &point) <= tolerance * tolerance ||
-		(origin.x - point.x) * (origin.x - point.x) + (origin.y - point.y) * (origin.y - point.y) <= tolerance * tolerance * 0.5f)
+		(strncmp(name, "cs_fly", 6) &&
+			(origin.x - point.x) * (origin.x - point.x) + (origin.y - point.y) * (origin.y - point.y) <= tolerance * tolerance * 0.5f))
 	{
 		rt.go_to_arrived++;
 		if (game_time_get() - action->started > RT_GO_TO_TIMEOUT && getenv("HALO_H2_AI_INDEX_LOG"))
