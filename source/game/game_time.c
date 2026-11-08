@@ -429,6 +429,7 @@ ticks with the update queues, the distributed netcode's per-tick work and
 the frame's particles and sounds - is logged by step ("tick-run-hitch"),
 to name what the main thread waits a second for in a hitch */
 #include <stdlib.h>
+#include <stdio.h>
 enum { _run_update_queues, _run_game_ticks, _run_distributed, _run_game_frame, NUMBER_OF_RUN_STEPS };
 static unsigned long long run_last, run_us[NUMBER_OF_RUN_STEPS];
 /* the game ticks' time since start-up, the update's other work apart (read
@@ -500,7 +501,46 @@ static void halo_run_report(void)
 }
 #define HALO_RUN_MARK(step) halo_run_mark(step)
 #define HALO_RUN_REPORT() halo_run_report()
+
+/* (HALO_TICK_PROFILE) the "distributed" step's parts, a tick each: what
+runs after each game tick (the Halo 2 level's physics props, its vehicles'
+hulls, its phantoms and explosives, the interpolation, the dead bodies'
+ragdolls and the tester's helmet, the netcode's per-tick state), every 300
+ticks as "tick-run-after" */
+enum { _after_props, _after_hulls, _after_phantoms, _after_explosives, _after_interpolation, _after_ragdolls,
+	_after_helmet, _after_distributed, NUMBER_OF_AFTER_STEPS };
+static char const *const after_names[NUMBER_OF_AFTER_STEPS] = { "props", "hulls", "phantoms", "explosives",
+	"interpolation", "ragdolls", "helmet", "netcode" };
+static unsigned long long after_last, after_us[NUMBER_OF_AFTER_STEPS];
+static unsigned long after_ticks;
+
+static void halo_after_mark(int step)
+{
+	unsigned long long now;
+
+	if (run_enabled <= 0)
+		return;
+	now = vita_host_time_us();
+	if (step >= 0)
+		after_us[step] += now - after_last;
+	after_last = now;
+	if (step == _after_distributed && ++after_ticks >= 300)
+	{
+		char line[256];
+		int n = 0, i;
+
+		for (i = 0; i < NUMBER_OF_AFTER_STEPS; i++)
+		{
+			n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %.3f", after_names[i], after_us[i] / 1000.0 / after_ticks);
+			after_us[i] = 0;
+		}
+		platform_log("tick-run-after (ms/tick):%s", line);
+		after_ticks = 0;
+	}
+}
+#define HALO_AFTER_MARK(step) halo_after_mark(step)
 #else
+#define HALO_AFTER_MARK(step) ((void)0)
 #define HALO_RUN_MARK(step) ((void)0)
 #define HALO_RUN_REPORT() ((void)0)
 #endif
@@ -649,6 +689,7 @@ void game_time_update(
 						if (!global_structure_bsp)
 							break;
 #endif
+						HALO_AFTER_MARK(-1);
 #ifdef HALO_LINUX
 						/* port: a Halo 2 level's physics props a tick on
 						(port/linux/game/ragdolls_props.c: the host's game
@@ -658,6 +699,7 @@ void game_time_update(
 
 							ragdolls_props_tick();
 						}
+						HALO_AFTER_MARK(_after_props);
 						/* port: the Halo 2 vehicles' rigid hulls a step on
 						(port/linux/game/h2_jolt_hull.c) */
 						{
@@ -665,21 +707,25 @@ void game_time_update(
 
 							h2_jolt_hulls_tick();
 						}
+						HALO_AFTER_MARK(_after_hulls);
 						/* port: a Halo 2 level's phantoms (gravity lifts)
 						push what is in them (port/linux/game/h2_phantoms.c) */
 						{
 							void h2_phantoms_tick(void);
 
 							h2_phantoms_tick();
+							HALO_AFTER_MARK(_after_phantoms);
 							/* (and its explosive objects' fuses, h2_vehicle_wrecks.c) */
 							{
 								void h2_explosives_tick(void);
 
 								h2_explosives_tick();
 							}
+							HALO_AFTER_MARK(_after_explosives);
 						}
 #endif
 						render_interpolation_tick();
+						HALO_AFTER_MARK(_after_interpolation);
 #ifdef HALO_LINUX
 						/* port: the dead bodies' ragdolls a tick on, after the
 						game's (port/linux/game/ragdolls.c: their own state
@@ -689,15 +735,18 @@ void game_time_update(
 							void flaming_helmet_tick(void);
 
 							ragdolls_tick();
+							HALO_AFTER_MARK(_after_ragdolls);
 							/* (the tester's flaming helmet: particles of its
 							own, port/linux/game/flaming_helmet.c) */
 							flaming_helmet_tick();
+							HALO_AFTER_MARK(_after_helmet);
 						}
 #endif
 						game_time_globals->server_time++;
 						game_time_globals->local_time++;
 						/* the distributed netcode's per-tick state */
 						network_distributed_tick();
+						HALO_AFTER_MARK(_after_distributed);
 						HALO_RUN_MARK(_run_distributed);
 						/* (debug) HALO_TICK_HASH: the simulation oracle */
 						halo_tick_hash_after_tick();
