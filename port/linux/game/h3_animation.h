@@ -30,7 +30,27 @@ masterchief graph; HALO_H3_ANIMATION_MAP=<name> names the Halo 3 map read
 #include "cseries.h"
 #include "h2_animation.h"
 
+struct h3_cache;
+
+/* a Halo 3 graph opened as an h2_animation.h source (h3_weapons.c: the
+first-person graphs): its animations' data gathered from the pages in one
+pass, its blocks read through the source's calls with the Halo 3 layout
+(source->layout) */
+struct h3_animation_source;
+
 /* ---------- prototypes/H3_ANIMATION.C */
+
+/* the jmad tag at jmad_tag of an open cache (the caller's: it stays open)
+as a graph source, source filled in; NULL and why if it cannot be read */
+struct h3_animation_source *h3_animation_source_open(
+	struct h3_cache *cache,
+	long jmad_tag,
+	struct h2_graph_source *source,
+	char *why,
+	long why_size);
+
+void h3_animation_source_close(
+	struct h3_animation_source *opened);
 
 /* whether a biped of a level (h2_biped.c's names: "spartan"...) plays a Halo
 3 graph on this machine */

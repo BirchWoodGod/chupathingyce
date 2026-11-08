@@ -18690,6 +18690,8 @@ H2_ALIGN static unsigned long long microseconds_now(void)
 /* the weapons (h2_weapons.c: a part of this file) */
 #define H2_LEVEL_INTERNAL
 #include "h2_weapons.c"
+/* Halo 3's weapons (h3_weapons.c: a part of this file too, on h2_weapons.c's) */
+#include "h3_weapons.c"
 /* Halo 2's effects (h2_effects.c: a part of this file too) */
 #include "h2_effects.c"
 

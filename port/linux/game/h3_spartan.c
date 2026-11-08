@@ -1858,12 +1858,14 @@ H3_ALIGN static boolean read_stopped(struct h3_cache_read_control const *control
 	return TRUE;
 }
 
-H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *skeleton, char const *look,
-	struct h3_cache_read_control const *control, char *why, long why_size)
+/* a render model (the tag at index tag of cache) read and rebound to skeleton:
+the Spartan or the Elite (biped: the look's armour, its idle and hands read
+with it - h3_spartan_read), or any other model on its own bones (h3_model_read:
+a weapon's, its first-person arms' - no idle, a region's permutation the look
+names, else "base", else its first with a mesh). The cache stays the caller's */
+H3_ALIGN static struct h3_spartan *model_read(struct h3_cache *cache, long tag, struct h3_spartan_skeleton const *skeleton, char const *look,
+	boolean biped, struct h3_cache_read_control const *control, char *why, long why_size)
 {
-	char directory[1100];
-	char const *mode_tag = look_model(look) == H3_MODEL_ELITE ? ELITE_MODE_TAG : SPARTAN_MODE_TAG;
-	struct h3_cache *cache = spartan_cache(why, why_size, directory, sizeof(directory), mode_tag);
 	struct h3_spartan *spartan = NULL;
 	struct h3_resource geometry;
 	struct h3_resource *image_resources = NULL;
@@ -1882,13 +1884,13 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	short *part_materials[MAXIMUM_MESHES];
 	long image_count = 0;
 	float bounds[10];
-	long tag, i, j, wanted = 0;
+	long i, j, wanted = 0;
 	boolean ok = FALSE;
 	char log_look[256] = "";
 	int log_length = 0;
 	char flag_text[8];
-	boolean own = look_value(look, "own", flag_text, sizeof(flag_text));
-	boolean armoury = look_value(look, "armoury", flag_text, sizeof(flag_text));
+	boolean own = biped && look_value(look, "own", flag_text, sizeof(flag_text));
+	boolean armoury = biped && look_value(look, "armoury", flag_text, sizeof(flag_text));
 	struct idle_wanted idle, aim;
 	short slot_count = 1, slot_choices[H3_SPARTAN_MAXIMUM_SLOTS];
 	unsigned long long started = vita_host_time_us(), times[3] = { 0, 0, 0 };
@@ -1900,8 +1902,7 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	memset(part_materials, 0, sizeof(part_materials));
 	if (!cache)
 		return NULL;
-	tag = h3_cache_find_tag(cache, 'mode', mode_tag);
-	if (tag == NONE || !h3_cache_tag_get(cache, tag, &mode) ||
+	if (tag == NONE || !h3_cache_tag_get(cache, tag, &mode) || mode.group_tag != 'mode' ||
 		!h3_cache_block(cache, mode.address + MODE_NODES, MODE_NODE_SIZE, &node_count, &nodes) || node_count < 1 || node_count > MAXIMUM_H3_NODES ||
 		!h3_cache_block(cache, mode.address + MODE_REGIONS, MODE_REGION_SIZE, &region_count, &regions) || region_count < 1 ||
 		!h3_cache_block(cache, mode.address + MODE_MATERIALS, MODE_MATERIAL_SIZE, &material_count, &materials) ||
@@ -2073,6 +2074,10 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 			}
 			if (!strcmp(text, "base"))
 				chosen = j;
+			/* (another model - a weapon's "standard" -: its first with a mesh
+			where it has no "base"; the biped's shared regions keep none) */
+			if (!biped && chosen == NONE && !named)
+				chosen = j;
 		}
 		if (chosen == NONE)
 			continue;
@@ -2178,9 +2183,12 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	}
 	/* (a pack on a level's bones is only drawn: only the preview's has an idle; each
 reads it, for its fingers: fingers_held) */
-	idle_plan(cache, look_model(look), "combat:rifle:idle", &idle, requests, &request_count);
-	if (!skeleton->nodes || own)
-		idle_plan(cache, look_model(look), "combat:rifle:aim_still_up", &aim, requests, &request_count);
+	if (biped)
+	{
+		idle_plan(cache, look_model(look), "combat:rifle:idle", &idle, requests, &request_count);
+		if (!skeleton->nodes || own)
+			idle_plan(cache, look_model(look), "combat:rifle:aim_still_up", &aim, requests, &request_count);
+	}
 	times[0] = vita_host_time_us();
 	if (read_stopped(control, why, why_size) || !h3_cache_pages_read(cache, requests, request_count, why, why_size, control))
 		goto done;
@@ -2204,7 +2212,7 @@ reads it, for its fingers: fingers_held) */
 	if (idle.data && !own)
 		fingers_held(cache, skeleton, nodes, node_count, &idle, maps);
 	/* (its own idle's hands: where the weapon goes in them) */
-	if (!skeleton->nodes || own)
+	if (biped && (!skeleton->nodes || own))
 		hand_read(cache, spartan, mode.address, own, maps, node_count);
 	for (i = 0; i < wanted; i++)
 	{
@@ -2338,12 +2346,72 @@ done:
 	h3_resource_free(&idle.resource);
 	h3_resource_free(&aim.resource);
 	h3_resource_free(&geometry);
-	h3_cache_close(cache);
 	if (!ok && spartan)
 	{
 		h3_spartan_free(spartan);
 		spartan = NULL;
 	}
+	return spartan;
+}
+
+H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *skeleton, char const *look,
+	struct h3_cache_read_control const *control, char *why, long why_size)
+{
+	char directory[1100];
+	char const *mode_tag = look_model(look) == H3_MODEL_ELITE ? ELITE_MODE_TAG : SPARTAN_MODE_TAG;
+	struct h3_cache *cache = spartan_cache(why, why_size, directory, sizeof(directory), mode_tag);
+	struct h3_spartan *spartan;
+
+	if (!cache)
+		return NULL;
+	spartan = model_read(cache, h3_cache_find_tag(cache, 'mode', mode_tag), skeleton, look, TRUE, control, why, why_size);
+	h3_cache_close(cache);
+	return spartan;
+}
+
+H3_ALIGN struct h3_spartan *h3_model_read(struct h3_cache *cache, long mode_tag, char const *look,
+	struct h3_cache_read_control const *control, char *why, long why_size)
+{
+	struct h3_spartan_skeleton *skeleton = calloc(1, sizeof(*skeleton));
+	struct h3_cache_tag mode;
+	struct h3_spartan *spartan;
+	long node_count = 0, i;
+	unsigned long nodes = 0;
+
+	if (!skeleton)
+	{
+		why_set(why, why_size, "out of memory%s", NULL);
+		return NULL;
+	}
+	/* its own skeleton: each node's name, parent and inverse as the model
+	holds them (every node its own: nothing moved, every bone kept) */
+	if (mode_tag == NONE || !h3_cache_tag_get(cache, mode_tag, &mode) || mode.group_tag != 'mode' ||
+		!h3_cache_block(cache, mode.address + MODE_NODES, MODE_NODE_SIZE, &node_count, &nodes) || node_count < 1 ||
+		node_count > H3_SPARTAN_MAXIMUM_NODES)
+	{
+		why_set(why, why_size, "Halo 3's model is not as expected%s", NULL);
+		free(skeleton);
+		return NULL;
+	}
+	skeleton->node_count = (short)node_count;
+	for (i = 0; i < node_count; i++)
+	{
+		unsigned char node[MODE_NODE_SIZE];
+		int f;
+
+		if (!h3_cache_read(cache, nodes + MODE_NODE_SIZE * (unsigned long)i, MODE_NODE_SIZE, node))
+		{
+			why_set(why, why_size, "Halo 3's model's nodes cannot be read%s", NULL);
+			free(skeleton);
+			return NULL;
+		}
+		snprintf(skeleton->names[i], sizeof(skeleton->names[i]), "%s", h3_cache_string(cache, read32(node)));
+		skeleton->parents[i] = read16(node + 4);
+		for (f = 0; f < 13; f++)
+			skeleton->inverse[i][f] = readf(node + 0x28 + 4 * f);
+	}
+	spartan = model_read(cache, mode_tag, skeleton, look, FALSE, control, why, why_size);
+	free(skeleton);
 	return spartan;
 }
 

@@ -90,6 +90,7 @@ struct animation_data
 struct h3_graph
 {
 	struct h3_cache *cache;
+	boolean cache_borrowed;     /* (h3_animation_source_open: the caller's, not closed here) */
 	long tag;
 	unsigned long address;
 	long animation_count;
@@ -385,9 +386,24 @@ H3_ALIGN static void h3_graph_free(struct h3_graph *g)
 		return;
 	free(g->data);
 	free(g->bytes);
-	if (g->cache)
+	if (g->cache && !g->cache_borrowed)
 		h3_cache_close(g->cache);
 	free(g);
+}
+
+/* the source's calls over a graph */
+H3_ALIGN static void source_fill(struct h2_graph_source *source, struct h3_graph *g)
+{
+	memset(source, 0, sizeof(*source));
+	source->context = g;
+	source->layout = &h3_layout;
+	source->tag_get = source_tag_get;
+	source->tag_name = source_tag_name;
+	source->block = source_block;
+	source->at = source_at;
+	source->reference = source_reference;
+	source->string = source_string;
+	source->animation_data = source_animation_data;
 }
 
 /* (HALO_H2_DEBUG) the graph's skeleton beside the model's: each graph node,
@@ -523,16 +539,7 @@ H3_ALIGN struct h2_graph *h3_animation_graph_make(
 	}
 	read_done = vita_host_time_us();
 	skeletons_log(g, node_names, node_parents, node_count);
-	memset(&source, 0, sizeof(source));
-	source.context = g;
-	source.layout = &h3_layout;
-	source.tag_get = source_tag_get;
-	source.tag_name = source_tag_name;
-	source.block = source_block;
-	source.at = source_at;
-	source.reference = source_reference;
-	source.string = source_string;
-	source.animation_data = source_animation_data;
+	source_fill(&source, g);
 	graph = h2_graph_make_from(&source, g->tag, node_names, node_defaults, node_parents, node_count, FALSE, why, why_size);
 	if (graph)
 	{
@@ -549,4 +556,54 @@ H3_ALIGN struct h2_graph *h3_animation_graph_make(
 		platform_log("h3 animation: %s: %s's graph not made: %s", biped_name, graph_name, why && why[0] ? why : "?");
 	h3_graph_free(g);
 	return graph;
+}
+
+H3_ALIGN struct h3_animation_source *h3_animation_source_open(
+	struct h3_cache *cache,
+	long jmad_tag,
+	struct h2_graph_source *source,
+	char *why,
+	long why_size)
+{
+	struct h3_graph *g;
+	struct h3_cache_tag t;
+
+	if (why && why_size > 0)
+		why[0] = 0;
+	if (!cache || !source || jmad_tag == NONE)
+	{
+		why_set(why, why_size, "no graph to open");
+		return NULL;
+	}
+	g = calloc(1, sizeof(*g));
+	if (!g)
+	{
+		why_set(why, why_size, "out of memory");
+		return NULL;
+	}
+	g->cache = cache;
+	g->cache_borrowed = TRUE;
+	g->tag = jmad_tag;
+	if (!h3_cache_tag_get(cache, jmad_tag, &t) || t.group_tag != 'jmad' || !t.address ||
+		!h3_cache_block(cache, t.address + JMAD_ANIMATIONS, JMAD_ANIMATION_SIZE, &g->animation_count, &g->animations) ||
+		g->animation_count < 1 || g->animation_count > MAXIMUM_ANIMATIONS)
+	{
+		why_set(why, why_size, "the animation graph cannot be read");
+		h3_graph_free(g);
+		return NULL;
+	}
+	g->address = t.address;
+	if (!animations_read(g, why, why_size))
+	{
+		h3_graph_free(g);
+		return NULL;
+	}
+	source_fill(source, g);
+	return (struct h3_animation_source *)g;
+}
+
+H3_ALIGN void h3_animation_source_close(
+	struct h3_animation_source *opened)
+{
+	h3_graph_free((struct h3_graph *)opened);
 }
