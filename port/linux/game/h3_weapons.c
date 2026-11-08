@@ -422,8 +422,12 @@ H2_ALIGN static short h3w_shader(struct build *build, struct h3_spartan const *s
 nodes by name - one there already is shared -, its markers, its parts of
 the look's permutations (h3_model_read: the first-person arms' and the
 weapon's own), their materials the build's shaders; FALSE if nothing of it
-was drawn. skip: a material name part not drawn (NULL none) */
-H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, struct h3_cache *cache, long mode_tag, char const *skip)
+was drawn. skip: a material name part not drawn (NULL none); offset: where
+the model's origin is in m (NULL: at m's - a vehicle's child object at its
+marker, h3_vehicles.c: its positions and its nodes' inverses moved, as
+h2w_model_add_renamed moves a Halo 2 piece's) */
+H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, struct h3_cache *cache, long mode_tag, char const *skip,
+	float const *offset)
 {
 	struct h3_cache_tag t;
 	struct h3_spartan *sp;
@@ -471,6 +475,18 @@ H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, 
 			memcpy(o->rotation, c + 0x18, 16);
 			memcpy(&o->scale, c + 0x28, 4);
 			memcpy(o->inverse, c + 0x2C, 48);
+			if (offset)
+			{
+				int a;
+
+				for (a = 0; a < 3; a++)
+					o->inverse[9 + a] -= o->inverse[a] * offset[0] + o->inverse[3 + a] * offset[1] + o->inverse[6 + a] * offset[2];
+				if (o->parent == NONE)
+				{
+					for (a = 0; a < 3; a++)
+						o->translation[a] += offset[a];
+				}
+			}
 			n = (short)m->node_count++;
 		}
 		node_map[i] = n;
@@ -561,6 +577,12 @@ H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, 
 			else if (w0 < 1)
 				w0 = 1;
 			memcpy(s.positions + 3 * o, in->position, sizeof(in->position));
+			if (offset)
+			{
+				s.positions[3 * o] += offset[0];
+				s.positions[3 * o + 1] += offset[1];
+				s.positions[3 * o + 2] += offset[2];
+			}
 			memcpy(s.coordinates + 2 * o, in->uv, sizeof(in->uv));
 			s.packed[3 * o] = pack_vector(in->normal);
 			s.packed[3 * o + 1] = pack_vector(in->binormal);
@@ -1249,7 +1271,7 @@ H2_ALIGN static struct h2w_weapon *h3w_weapon_make(struct build *build, struct h
 	/* the world model: its hlmt's render model */
 	if (h3_cache_tag_get(cache, h3_cache_reference(cache, t.address + H3W_WEAP_MODEL), &hlmt) && hlmt.group_tag == 'hlmt')
 	{
-		if (h3w_model_add(build, &w->world, cache, h3_cache_reference(cache, hlmt.address), NULL))
+		if (h3w_model_add(build, &w->world, cache, h3_cache_reference(cache, hlmt.address), NULL, NULL))
 			h2w_model_finish(build, &w->world);
 	}
 	/* the first-person model and graph: the Spartan's arms and the weapon's
@@ -1263,7 +1285,7 @@ H2_ALIGN static struct h2w_weapon *h3w_weapon_make(struct build *build, struct h
 		for (i = 0; i < (long)(sizeof(arms_names) / sizeof(arms_names[0])) && arms == NONE; i++)
 			arms = h3_cache_find_tag(cache, 'mode', arms_names[i]);
 		if (arms != NONE && fp_model != NONE && jmad != NONE &&
-			h3w_model_add(build, &w->first_person, cache, arms, NULL) && h3w_model_add(build, &w->first_person, cache, fp_model, NULL))
+			h3w_model_add(build, &w->first_person, cache, arms, NULL, NULL) && h3w_model_add(build, &w->first_person, cache, fp_model, NULL, NULL))
 		{
 			struct h2_graph_source source;
 			struct h3_animation_source *opened;
@@ -1394,7 +1416,7 @@ H2_ALIGN static void h3_weapons_grenades_gather(struct build *build, struct h3_c
 			struct h2w_model m;
 
 			h2w_model_begin(&m);
-			if (h3w_model_add(build, &m, cache, h3_cache_reference(cache, hlmt.address), NULL))
+			if (h3w_model_add(build, &m, cache, h3_cache_reference(cache, hlmt.address), NULL, NULL))
 			{
 				h2w_model_finish(build, &m);
 				h2w.grenades[k] = m;
