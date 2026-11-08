@@ -94,8 +94,22 @@ static void default_log(const char *line)
 	fprintf(stderr, "%s\n", line);
 }
 
+/* (the PC: HALO_STEAM_ROOT, else steam-download beside the game) */
+static void default_roots(char *ce_root, char *app_root, size_t size)
+{
+	const char *root = getenv("HALO_STEAM_ROOT");
+
+	snprintf(ce_root, size, "%s", root && root[0] ? root : "steam-download");
+	snprintf(app_root, size, "%s", root && root[0] ? root : "steam-download");
+}
+
+static int default_battery_ok(void)
+{
+	return 1;
+}
+
 static struct steam_job_platform platform = { default_free_space, default_battery_low, default_nothing, default_busy,
-	default_log };
+	default_log, default_roots, default_battery_ok };
 
 void steam_job_set_platform(const struct steam_job_platform *given)
 {
@@ -111,6 +125,52 @@ void steam_job_set_platform(const struct steam_job_platform *given)
 		platform.busy = given->busy;
 	if (given->log)
 		platform.log = given->log;
+	if (given->roots)
+		platform.roots = given->roots;
+	if (given->battery_ok)
+		platform.battery_ok = given->battery_ok;
+}
+
+static void job_options(struct steam_job_options *options, int games)
+{
+	memset(options, 0, sizeof(*options));
+	options->games = games;
+	platform.roots(options->ce_root, options->app_root, sizeof(options->ce_root));
+#ifdef HALO_STEAM_TEST
+	{
+		/* (a test build alone: the fake server and a scratch folder, never the game's files) */
+		const char *value;
+
+		if ((value = getenv("HALO_STEAM_TEST_ROOT")) != NULL && value[0])
+		{
+			snprintf(options->ce_root, sizeof(options->ce_root), "%s/project-ark", value);
+			snprintf(options->app_root, sizeof(options->app_root), "%s/project-ark-insider", value);
+		}
+		if ((value = getenv("HALO_STEAM_TEST_CM")) != NULL)
+			snprintf(options->cm_url, sizeof(options->cm_url), "%s", value);
+		if ((value = getenv("HALO_STEAM_TEST_CDN")) != NULL)
+			snprintf(options->cdn_override, sizeof(options->cdn_override), "%s", value);
+	}
+#endif
+	snprintf(options->marker_path, sizeof(options->marker_path), "%.200s/steam-session.txt", options->app_root);
+}
+
+int steam_job_start_games(int games)
+{
+	struct steam_job_options options;
+
+	if (!platform.battery_ok())
+		return -1;
+	job_options(&options, games);
+	return steam_job_start(&options);
+}
+
+int steam_job_marker_check(char *date, size_t date_size)
+{
+	struct steam_job_options options;
+
+	job_options(&options, 0);
+	return steam_job_marker_stale(options.marker_path, date, date_size);
 }
 
 static void say(const char *format, ...) __attribute__((format(printf, 1, 2)));
@@ -439,6 +499,33 @@ void steam_job_get(struct steam_job_status *status)
 	if (job.cancel && job.running)
 		status->phase = STEAM_JOB_ENDING;
 	pthread_mutex_unlock(&job.lock);
+}
+
+void steam_job_view(struct steam_job_view *view)
+{
+	struct steam_job_status status;
+
+	steam_job_get(&status);
+	memset(view, 0, sizeof(*view));
+	view->phase = status.phase;
+	view->games = status.games;
+	view->qr_size = status.qr_size;
+	view->qr_serial = status.qr_serial;
+	memcpy(view->qr, status.qr, sizeof(view->qr));
+	view->depot_index = status.depot_index;
+	view->depot_count = status.depot_count;
+	view->depot_game = status.depot_game;
+	view->done_kb = (unsigned int)(status.done >> 10);
+	view->total_kb = (unsigned int)(status.total >> 10);
+	view->rate_kb = (unsigned int)(status.rate / 1024.0);
+	view->seconds_left = (int)status.seconds_left;
+	memcpy(view->file, status.file, sizeof(view->file));
+	view->attempts = status.attempts;
+	memcpy(view->error, status.error, sizeof(view->error));
+	view->files_done = status.files_done;
+	view->files_already = status.files_already;
+	view->revoked = status.revoked;
+	steam_wipe(status.qr, sizeof(status.qr));
 }
 
 int steam_job_forget(void)

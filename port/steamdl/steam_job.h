@@ -94,6 +94,10 @@ struct steam_job_platform
 	/* a job begun (1) or ended (0): the PS button's lock on the Vita */
 	void (*busy)(int on);
 	void (*log)(const char *line);
+	/* where Halo CE's files go (ux0:data/project-ark) and the app's own folder (Halo 2's, the marker) */
+	void (*roots)(char *ce_root, char *app_root, size_t size);
+	/* nonzero: the battery allows a start (the Vita: 30% or charging) */
+	int (*battery_ok)(void);
 };
 
 /* the device's side; NULL or a NULL member keeps the default (statvfs, never low, nothing, nothing, stderr) */
@@ -101,12 +105,40 @@ void steam_job_set_platform(const struct steam_job_platform *platform);
 
 /* a job begun: 1, or 0 if one is running already */
 int steam_job_start(const struct steam_job_options *options);
+/* (the screens') a job for these games (STEAM_GAME_*) begun with the platform's folders - in a test build
+(HALO_STEAM_TEST) the environment's HALO_STEAM_TEST_ROOT, _CM and _CDN: 1, 0 if one runs, -1 if the battery is too
+low to start */
+int steam_job_start_games(int games);
+/* (the screens') a sign-in left behind (its marker in the app's folder): 1 with its date */
+int steam_job_marker_check(char *date, size_t date_size);
+
 /* the player's cancel (Circle): the session ends as on any path */
 void steam_job_cancel(void);
 /* a power warning or the app's exit: cancel and wait (at most timeout_ms) until the session has ended */
 void steam_job_abort(int timeout_ms);
 /* where the job is */
 void steam_job_get(struct steam_job_status *status);
+/* the snapshot for the game's own code (the menus: port/linux/game/steam_screen.c), in ints and bytes alone -
+the game's units are built with another ABI than this file's (the Linux harness's -malign-double), so no 64-bit
+field or double crosses */
+struct steam_job_view
+{
+	int phase, games;
+	int qr_size;
+	unsigned int qr_serial;
+	unsigned char qr[STEAM_JOB_QR_MAXIMUM * STEAM_JOB_QR_MAXIMUM];
+	int depot_index, depot_count, depot_game;
+	/* the depot's bytes on the card done and in all, in kilobytes; kilobytes a second; seconds left (-1 unknown) */
+	unsigned int done_kb, total_kb, rate_kb;
+	int seconds_left;
+	char file[96];
+	int attempts;
+	char error[256];
+	unsigned int files_done, files_already;
+	int revoked;
+};
+void steam_job_view(struct steam_job_view *view);
+
 /* a finished job's state cleared (back to IDLE); 0 while one runs */
 int steam_job_forget(void);
 /* a marker left by a sign-in never signed out (the app killed mid-download): 1, with its date as text */
