@@ -1369,6 +1369,14 @@ void object_types_place_objects(
 							{
 								scenario_object->on_bsp_flags |= FLAG(global_structure_bsp_index);
 							}
+							/* port: and Halo 3's instanced geometry (h3_level.c, its
+							objects h3\instances\...) is part of its structure as
+							well: a palm's foot in the ground, a brace's end in a
+							wall - placed wherever it is */
+							else if (!strncmp(tag_get_name(palette_entry->reference.index), "h3\\instances\\", 13))
+							{
+								scenario_object->on_bsp_flags |= FLAG(global_structure_bsp_index);
+							}
 							else
 #endif
 							if (scenario_leaf_index_from_point(&scenario_object->position)==NONE &&

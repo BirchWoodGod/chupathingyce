@@ -155,6 +155,7 @@ enum
 	MAXIMUM_SHADERS = 1024,
 	MAXIMUM_ATLASES = 8,
 	MAXIMUM_OBJECT_PALETTE = 100,
+	MAXIMUM_PARTS_PER_GEOMETRY = 32,      /* a model geometry's parts, a model's shaders and regions */
 	/* the H3 lightprobe atlas, kept at its size: 8 slices (two for each of
 	the four spherical harmonics' coefficients), its intensity's 2 */
 	H3_LIGHTPROBE_SIZE = 1024,
@@ -4730,11 +4731,32 @@ H3_ALIGN static void bitmap_composite_write(struct build *build, long index)
 	float detail_multiplier = env_float("HALO_H3_DETAIL_MULTIPLIER", 4.59f);
 	float sampled_tiling = env_float("HALO_H3_TERRAIN_SAMPLED", 8.0f);
 
-	if (!blend->kept || !(rgba = malloc(w * h * 4)))
+	unsigned char *stand_in = NULL;
+	unsigned char const *kept = blend->kept;
+
+	if (!kept || !w || !h)
 	{
-		platform_log("h3 level: %s: its blend map (format %d) was not kept", b->path, (int)blend->format);
+		/* (a blend map not read - Sandbox's rubble's, R5G6B5, is never
+		asked for: its first material alone, 4 x 4, a stand-in) */
+		platform_log("h3 level: %s: its blend map (format %d) was not read: its first material alone (STAND-IN)", b->path,
+			(int)blend->format);
+		w = h = 4;
+		stand_in = calloc(w * h, 4);
+		for (i = 0; stand_in && i < (long)(w * h); i++)
+			stand_in[4 * i] = 255;
+		kept = stand_in;
+	}
+	if (!kept || !(rgba = malloc(w * h * 4)))
+	{
+		free(stand_in);
+		platform_log("h3 level: %s: no memory for its blend map", b->path);
 		return;
 	}
+	/* (its size the blend map's as it was made, not as it was when the
+	composite was named - Sandbox's rubble's blend map was made later: the
+	composite's 0 x 31925 was cut by the map checker) */
+	b->width = b->made_width = (unsigned short)w;
+	b->height = b->made_height = (unsigned short)h;
 	for (i = 0; i < 4; i++)
 	{
 		long source = b->sources[2 + i];
@@ -4760,7 +4782,7 @@ H3_ALIGN static void bitmap_composite_write(struct build *build, long index)
 		int k;
 
 		for (k = 0; k < 4; k++)
-			use[k] += b->sources[2 + k] != NONE ? blend->kept[4 * i + k] : 0;
+			use[k] += b->sources[2 + k] != NONE ? kept[4 * i + k] : 0;
 	}
 	for (i = 0; i < 4; i++)
 	{
@@ -4775,13 +4797,14 @@ H3_ALIGN static void bitmap_composite_write(struct build *build, long index)
 	{
 		platform_log("h3 level: %s: no material of its blend", b->path);
 		free(rgba);
+		free(stand_in);
 		return;
 	}
 	for (y = 0; y < h; y++)
 	{
 		for (x = 0; x < w; x++)
 		{
-			unsigned char const *weights = blend->kept + 4 * (y * w + x);
+			unsigned char const *weights = kept + 4 * (y * w + x);
 			float total = 0.0f, c[3] = { 0, 0, 0 }, o[3] = { 1.0f, 1.0f, 1.0f }, a;
 			int k;
 
@@ -4867,6 +4890,7 @@ H3_ALIGN static void bitmap_composite_write(struct build *build, long index)
 	}
 	free(made);
 	free(rgba);
+	free(stand_in);
 }
 
 /* the context of a page request: what it is for */
@@ -6310,6 +6334,10 @@ H3_ALIGN static short compress_model_real(float value)
 
 /* a definition's mesh made a model (at scale): its parts, one a shader,
 compressed vertices and a strip each; FALSE if it has none drawn */
+/* (a made model part's most triangles: its strip at most six indices a
+triangle (strip_triangle), under 65535) */
+enum { MODEL_PART_TRIANGLES = 10000 };
+
 H3_ALIGN static boolean model_make(struct build *build, struct section const *s, float scale, struct model_made *model,
 	float uv_scale)
 {
@@ -6317,8 +6345,16 @@ H3_ALIGN static boolean model_make(struct build *build, struct section const *s,
 	float largest = 0.0f;
 	long *remap = malloc((s->vertex_count + 1) * sizeof(long));
 
+	long chunk_parts = 0;
+
 	memset(model, 0, sizeof(*model));
-	model->parts = calloc(s->part_count + 1, sizeof(*model->parts));
+	/* (a part of more triangles than a strip of this engine's holds - 65535
+	indices, MAXIMUM_TRIANGLES_PER_MODEL_GEOMETRY_PART - made several:
+	Guardian's and Longshore's biggest, 74509 and 67099 triangles, were
+	refused whole by the map checker) */
+	for (p = 0; p < s->part_count; p++)
+		chunk_parts += s->parts[p].count / 3 / MODEL_PART_TRIANGLES + 1;
+	model->parts = calloc(chunk_parts + 1, sizeof(*model->parts));
 	if (!remap || !model->parts)
 	{
 		free(remap);
@@ -6360,10 +6396,15 @@ H3_ALIGN static boolean model_make(struct build *build, struct section const *s,
 		model->scale = uv_scale;
 	for (p = 0; p < s->part_count; p++)
 	{
+	long part_first = s->parts[p].first, part_count = s->parts[p].count - s->parts[p].count % 3, chunk_first;
+
+	for (chunk_first = 0; chunk_first < part_count || (chunk_first == 0 && part_count == 0); chunk_first += 3 * MODEL_PART_TRIANGLES)
+	{
 		short shader = s->parts[p].material >= 0 && s->parts[p].material < build->material_count ?
 			build->material_shader[s->parts[p].material] : NONE;
 		struct model_part_made *part;
-		long first = s->parts[p].first, count = s->parts[p].count - s->parts[p].count % 3, t, used = 0;
+		long first = part_first + chunk_first, t, used = 0;
+		long count = part_count - chunk_first < 3 * MODEL_PART_TRIANGLES ? part_count - chunk_first : 3 * MODEL_PART_TRIANGLES;
 		unsigned short *strip;
 		unsigned char *out;
 		double centroid[3] = { 0.0, 0.0, 0.0 };
@@ -6443,6 +6484,7 @@ H3_ALIGN static boolean model_make(struct build *build, struct section const *s,
 			part->centroid[n] = used ? (float)(centroid[n] / used) : 0.0f;
 		model->part_count++;
 		build->result->model_vertices += used;
+	}
 	}
 	free(remap);
 
@@ -7588,7 +7630,10 @@ of Halo 3's angles, which instance_angles gives back) */
 				outside_placements++;
 			}
 		}
-		if (order_keys && !getenv("HALO_H3_NO_OUTSIDE_MACHINES"))
+		/* (now only with HALO_H3_OUTSIDE_MACHINES=1: the engine places Halo
+		3's instances as scenery wherever they are, object_types.c - Orbital's
+		outside kinds took 450 of the machines' 400 placements) */
+		if (order_keys && getenv("HALO_H3_OUTSIDE_MACHINES"))
 		{
 			/* (the inside keys in order, then the outside ones; those of
 			the latter that land before the machines' slots stay lost) */
@@ -7613,8 +7658,69 @@ of Halo 3's angles, which instance_angles gives back) */
 			}
 		}
 		free(order_keys);
-		platform_log("h3 level: objects: %ld placements of %ld kinds outside the level's leaves made machines (%ld kinds left scenery)",
+		platform_log("h3 level: objects: %ld placements outside the level's leaves; %ld kinds of them made machines (%ld kinds left scenery)",
 			outside_placements, outside_keys, lost);
+	}
+	/* the palettes' placements within the scenario's most (scenery 2000,
+	light fixtures 500, machines 400: Orbital's 580 machines were cut to
+	400 by the map checker, 180 of its pieces missing): a light fixture's or
+	machine's kind of the most placements (not one outside the leaves)
+	traded for a scenery kind of fewer while its palette is over */
+	{
+		static long const most[3] = { 2000, 500, 400 };
+		long *placed = calloc(build->key_count + 1, sizeof(long));
+		long total[3] = { 0, 0, 0 }, swaps = 0;
+		int g;
+
+		if (placed)
+		{
+			for (i = 0; i < build->instance_count; i++)
+			{
+				if (build->instances[i].key != NONE && build->instances[i].placed)
+					placed[build->instances[i].key]++;
+			}
+			for (i = 0; i < build->slot_count; i++)
+				total[i / MAXIMUM_OBJECT_PALETTE < 3 ? i / MAXIMUM_OBJECT_PALETTE : 2] += placed[build->slot_key[i]];
+			for (g = 1; g < 3; g++)
+			{
+				while (total[g] > most[g] && swaps < 1000)
+				{
+					long heavy = NONE, light = NONE, j;
+
+					for (j = g * MAXIMUM_OBJECT_PALETTE; j < (g + 1) * MAXIMUM_OBJECT_PALETTE && j < build->slot_count; j++)
+					{
+						if ((!build->keys[build->slot_key[j]].outside || !getenv("HALO_H3_OUTSIDE_MACHINES")) &&
+							(heavy == NONE || placed[build->slot_key[j]] > placed[build->slot_key[heavy]]))
+							heavy = j;
+					}
+					for (j = 0; j < MAXIMUM_OBJECT_PALETTE && j < build->slot_count; j++)
+					{
+						if (light == NONE || placed[build->slot_key[j]] < placed[build->slot_key[light]])
+							light = j;
+					}
+					if (getenv("HALO_H3_DEBUG"))
+						fprintf(stderr, "h3 trade: group %d total %ld heavy %ld (%ld) light %ld (%ld) scenery %ld\n", g, total[g], heavy,
+							heavy != NONE ? placed[build->slot_key[heavy]] : -1, light, light != NONE ? placed[build->slot_key[light]] : -1, total[0]);
+					if (heavy == NONE || light == NONE || placed[build->slot_key[light]] >= placed[build->slot_key[heavy]] ||
+						total[0] - placed[build->slot_key[light]] + placed[build->slot_key[heavy]] > most[0])
+					{
+						break;
+					}
+					total[0] += placed[build->slot_key[heavy]] - placed[build->slot_key[light]];
+					total[g] += placed[build->slot_key[light]] - placed[build->slot_key[heavy]];
+					j = build->slot_key[heavy];
+					build->slot_key[heavy] = build->slot_key[light];
+					build->slot_key[light] = j;
+					build->keys[build->slot_key[heavy]].slot = heavy;
+					build->keys[build->slot_key[light]].slot = light;
+					swaps++;
+				}
+			}
+			if (swaps || total[1] > most[1] || total[2] > most[2])
+				platform_log("h3 level: objects: %ld kinds traded into the scenery palette: placements scenery %ld, light fixtures %ld, machines %ld",
+					swaps, total[0], total[1], total[2]);
+			free(placed);
+		}
 	}
 	{
 		long collision_only = 0, collision_placements = 0;
@@ -7978,7 +8084,6 @@ H3_ALIGN static void objects_write(struct build *build, struct region *tags, uns
 			writef(region_at(tags, root + 0x30), model->scale);
 			writef(region_at(tags, root + 0x34), model->scale);
 			node = region_block(tags, root + 0xB8, 1, 0x9C);
-			region = region_block(tags, root + 0xC4, 1, 0x4C);
 			if (tags->b.failed)
 				return;
 			memcpy(region_at(tags, node), "frame", 6);
@@ -7990,53 +8095,106 @@ H3_ALIGN static void objects_write(struct build *build, struct region *tags, uns
 			writef(region_at(tags, node + 0x68 + 4), 1.0f);
 			writef(region_at(tags, node + 0x68 + 20), 1.0f);
 			writef(region_at(tags, node + 0x68 + 36), 1.0f);
-			memcpy(region_at(tags, region), "base", 5);
-			permutation = region_block(tags, region + 0x40, 1, 0x58);
-			if (tags->b.failed)
-				return;
-			memcpy(region_at(tags, permutation), "base", 5);
-			geometry = region_block(tags, root + 0xD0, 1, 0x30);
-			if (tags->b.failed)
-				return;
-			parts = region_block(tags, geometry + 0x24, model->part_count, 0x68);
-			shaders = region_block(tags, root + 0xDC, model->part_count, 0x20);
-			for (k = 0; k < model->part_count && !tags->b.failed; k++)
+			/* (a model of more parts than a geometry's 32 - Assembly's,
+			Icebox's, Waterfall's biggest, 48 to 85 - a geometry of 32 a
+			region, each region's one permutation drawing its own; its
+			shaders each once, at most the model's 32) */
 			{
-				struct model_part_made *part = &model->parts[k];
-				struct shader const *s = &build->shaders[part->shader];
-				unsigned long vertices = region_alloc(tags, part->vertex_bytes);
-				unsigned long strip = region_alloc(tags, part->strip_bytes);
-				unsigned char *o;
-				long vb = kit_vertex_count + next, ib = kit_index_count + next;
+				long geometry_count = (model->part_count + MAXIMUM_PARTS_PER_GEOMETRY - 1) / MAXIMUM_PARTS_PER_GEOMETRY;
+				long *unique = malloc((model->part_count + 1) * sizeof(long)), unique_count = 0, g;
 
-				if (tags->b.failed)
+				if (!unique)
+				{
+					tags->b.failed = TRUE;
 					return;
-				next++;
-				memcpy(region_at(tags, vertices), part->vertices, part->vertex_bytes);
-				memcpy(region_at(tags, strip), part->strip, part->strip_bytes);
-				write32(region_at(tags, vertex_table + 12 * vb + 4), tags->link + vertices);
-				write32(region_at(tags, index_table + 12 * ib + 4), tags->link + strip);
-				o = region_at(tags, parts + 0x68 * k);
-				write16(o + 0x04, k);
-				o[6] = 0xFF;
-				o[7] = 0xFF;
-				writef(o + 0x0C, 1.0f);
-				for (vb = 0; vb < 3; vb++)
-					writef(o + 0x14 + 4 * vb, part->centroid[vb]);
-				write16(o + 0x44, 1);   /* a strip */
-				write32(o + 0x48, (unsigned long)part->triangle_count);
-				write32(o + 0x4C, tags->link + strip);
-				write32(o + 0x50, tags->link + index_table + 12 * ib);
-				write16(o + 0x54, 5);   /* compressed model vertices */
-				write32(o + 0x58, (unsigned long)part->vertex_count);
-				write32(o + 0x60, tags->link + vertices);
-				write32(o + 0x64, tags->link + vertex_table + 12 * (kit_vertex_count + next - 1));
-				/* its shader: a model shader of an environment one's maps, a
-				transparent one as it is */
-				if (s->group == 'senv' && layout->shader_soso[part->shader] != NONE)
-					region_reference(tags, shaders + 0x20 * k, 'soso', tag_id(layout->soso_first + layout->shader_soso[part->shader]));
-				else
-					region_reference(tags, shaders + 0x20 * k, s->group, tag_id(layout->shader_first + part->shader));
+				}
+				if (geometry_count < 1)
+					geometry_count = 1;
+				if (geometry_count > MAXIMUM_PARTS_PER_GEOMETRY)
+					geometry_count = MAXIMUM_PARTS_PER_GEOMETRY;
+				for (k = 0; k < model->part_count; k++)
+				{
+					long u;
+
+					for (u = 0; u < unique_count && unique[u] != model->parts[k].shader; u++)
+						;
+					if (u == unique_count)
+						unique[unique_count++] = model->parts[k].shader;
+				}
+				if (unique_count > MAXIMUM_PARTS_PER_GEOMETRY)
+					platform_log("h3 level: model %ld: %ld shaders, the model's most 32: the rest drawn with its 32nd", i, unique_count);
+				region = region_block(tags, root + 0xC4, geometry_count, 0x4C);
+				geometry = region_block(tags, root + 0xD0, geometry_count, 0x30);
+				shaders = region_block(tags, root + 0xDC, unique_count < MAXIMUM_PARTS_PER_GEOMETRY ? unique_count : MAXIMUM_PARTS_PER_GEOMETRY, 0x20);
+				if (tags->b.failed)
+				{
+					free(unique);
+					return;
+				}
+				for (k = 0; k < unique_count && k < MAXIMUM_PARTS_PER_GEOMETRY; k++)
+				{
+					struct shader const *s = &build->shaders[unique[k]];
+
+					if (s->group == 'senv' && layout->shader_soso[unique[k]] != NONE)
+						region_reference(tags, shaders + 0x20 * k, 'soso', tag_id(layout->soso_first + layout->shader_soso[unique[k]]));
+					else
+						region_reference(tags, shaders + 0x20 * k, s->group, tag_id(layout->shader_first + unique[k]));
+				}
+				for (g = 0; g < geometry_count && !tags->b.failed; g++)
+				{
+					long first_part = g * MAXIMUM_PARTS_PER_GEOMETRY;
+					long part_count = model->part_count - first_part < MAXIMUM_PARTS_PER_GEOMETRY ? model->part_count - first_part :
+						MAXIMUM_PARTS_PER_GEOMETRY;
+					unsigned long region_at_g = region + 0x4C * g;
+
+					if (g)
+						snprintf((char *)region_at(tags, region_at_g), 32, "base%ld", g);
+					else
+						memcpy(region_at(tags, region_at_g), "base", 5);
+					permutation = region_block(tags, region_at_g + 0x40, 1, 0x58);
+					if (tags->b.failed)
+						break;
+					memcpy(region_at(tags, permutation), "base", 5);
+					for (k = 0; k < 5; k++)
+						write16(region_at(tags, permutation + 0x40 + 2 * k), (unsigned short)g);
+					parts = region_block(tags, geometry + 0x30 * g + 0x24, part_count, 0x68);
+					for (k = 0; k < part_count && !tags->b.failed; k++)
+					{
+						struct model_part_made *part = &model->parts[first_part + k];
+						unsigned long vertices = region_alloc(tags, part->vertex_bytes);
+						unsigned long strip = region_alloc(tags, part->strip_bytes);
+						unsigned char *o;
+						long vb = kit_vertex_count + next, ib = kit_index_count + next, u;
+
+						if (tags->b.failed)
+							break;
+						for (u = 0; u < unique_count && unique[u] != part->shader; u++)
+							;
+						if (u >= MAXIMUM_PARTS_PER_GEOMETRY)
+							u = MAXIMUM_PARTS_PER_GEOMETRY - 1;
+						next++;
+						memcpy(region_at(tags, vertices), part->vertices, part->vertex_bytes);
+						memcpy(region_at(tags, strip), part->strip, part->strip_bytes);
+						write32(region_at(tags, vertex_table + 12 * vb + 4), tags->link + vertices);
+						write32(region_at(tags, index_table + 12 * ib + 4), tags->link + strip);
+						o = region_at(tags, parts + 0x68 * k);
+						write16(o + 0x04, (unsigned short)u);
+						o[6] = 0xFF;
+						o[7] = 0xFF;
+						writef(o + 0x0C, 1.0f);
+						for (vb = 0; vb < 3; vb++)
+							writef(o + 0x14 + 4 * vb, part->centroid[vb]);
+						write16(o + 0x44, 1);   /* a strip */
+						write32(o + 0x48, (unsigned long)part->triangle_count);
+						write32(o + 0x4C, tags->link + strip);
+						write32(o + 0x50, tags->link + index_table + 12 * ib);
+						write16(o + 0x54, 5);   /* compressed model vertices */
+						write32(o + 0x58, (unsigned long)part->vertex_count);
+						write32(o + 0x60, tags->link + vertices);
+						write32(o + 0x64, tags->link + vertex_table + 12 * (kit_vertex_count + next - 1));
+					}
+				}
+				free(unique);
 			}
 		}
 	}
