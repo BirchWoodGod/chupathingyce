@@ -1994,6 +1994,15 @@ boolean custom_edition_maps_h2_level(
 	return level_name && halo2_level_map(tag_name_strip_path(level_name));
 }
 
+/* (port, h3/sandbox-on-maps) whether a level name (a scenario tag's name,
+h3\riverworld, or a map's) is a Halo 3 multiplayer map played as a direct
+level (player_looks.c: the Halo 3 Spartan by default on it) */
+boolean custom_edition_maps_h3_level(
+	char const *level_name)
+{
+	return level_name && halo3_multiplayer_map(tag_name_strip_path(level_name));
+}
+
 boolean custom_edition_maps_h2_level_differs(
 	char const *level_name,
 	unsigned long host_identity)

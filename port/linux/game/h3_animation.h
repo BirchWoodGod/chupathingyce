@@ -69,4 +69,16 @@ struct h2_graph *h3_animation_graph_make(
 	char *why,
 	long why_size);
 
+/* the same from an open Halo 3 map where it holds the graph (a Halo 3
+level's own, h3_level.c: borrowed, not closed), else as above */
+struct h2_graph *h3_animation_graph_make_from(
+	struct h3_cache *cache,
+	char const *biped_name,
+	char const (*node_names)[32],
+	struct h2_animation_pose const *node_defaults,
+	short const *node_parents,
+	short node_count,
+	char *why,
+	long why_size);
+
 #endif

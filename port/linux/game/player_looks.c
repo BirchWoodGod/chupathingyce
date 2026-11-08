@@ -77,6 +77,7 @@ void platform_log(char const *format, ...);
 void platform_translate_path(const char *xbox_path, char *host_path, unsigned long host_path_size);
 long menu_scene_spartan_object(void);
 boolean custom_edition_maps_h2_level(char const *level_name);
+boolean custom_edition_maps_h3_level(char const *level_name);
 unsigned long scene_packs_map_epoch(void);
 unsigned long long vita_host_time_us(void);
 
@@ -991,6 +992,17 @@ static boolean level_halo2(void)
 	return global_scenario_index != NONE && custom_edition_maps_h2_level(tag_get_name(global_scenario_index));
 }
 
+/* (h3/sandbox-on-maps) a Halo 3 level (h3_level.c's direct level): its
+Spartan is Halo 3's by default */
+static boolean level_h3(void)
+{
+	char const *lobby_map = look_net_lobby_map();
+
+	if (lobby_map)
+		return custom_edition_maps_h3_level(lobby_map);
+	return global_scenario_index != NONE && custom_edition_maps_h3_level(tag_get_name(global_scenario_index));
+}
+
 static void saved_to_look(struct player_look_saved const *saved, short secondary, struct player_look *look)
 {
 	/* (a look saved with files this machine has no more: the first model) */
@@ -1204,6 +1216,22 @@ void player_looks_local(short local_player_index, struct player_look *look)
 		return;
 	player_looks_profile_get(profile_index, &profile);
 	h2_emblem_profile_get(profile_index, &emblem);
+	/* (a Halo 3 level: the profile's Halo 3 look; a look of another game's
+	model there - the stock Halo CE one, a profile that never chose - is Halo
+	3's Spartan in its default armour, the player's colours) */
+	if (level_h3())
+	{
+		struct player_look_saved saved = *player_looks_profile_look(&profile, PLAYER_LOOK_SLOT_HALO3);
+
+		if (saved.model != PLAYER_LOOK_MODEL_H3_SPARTAN && saved.model != PLAYER_LOOK_MODEL_H3_ELITE &&
+			player_looks_model_offered(PLAYER_LOOK_MODEL_H3_SPARTAN) && !getenv("HALO_H3_LEVEL_ANY_LOOK"))
+		{
+			memset(&saved, 0, sizeof(saved));
+			saved.model = PLAYER_LOOK_MODEL_H3_SPARTAN;
+		}
+		saved_to_look(&saved, emblem.colors[1], look);
+		return;
+	}
 	saved_to_look(player_looks_profile_look(&profile, level_halo2() ? PLAYER_LOOK_SLOT_HALO2 : PLAYER_LOOK_SLOT_HALO1),
 		emblem.colors[1], look);
 }

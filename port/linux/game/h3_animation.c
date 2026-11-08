@@ -495,6 +495,19 @@ H3_ALIGN struct h2_graph *h3_animation_graph_make(
 	char *why,
 	long why_size)
 {
+	return h3_animation_graph_make_from(NULL, biped_name, node_names, node_defaults, node_parents, node_count, why, why_size);
+}
+
+H3_ALIGN struct h2_graph *h3_animation_graph_make_from(
+	struct h3_cache *cache,
+	char const *biped_name,
+	char const (*node_names)[32],
+	struct h2_animation_pose const *node_defaults,
+	short const *node_parents,
+	short node_count,
+	char *why,
+	long why_size)
+{
 	char const *graph_name = biped_name ? graph_of(biped_name) : NULL;
 	struct h3_graph *g;
 	struct h3_cache_tag t;
@@ -516,7 +529,15 @@ H3_ALIGN struct h2_graph *h3_animation_graph_make(
 		why_set(why, why_size, "out of memory");
 		return NULL;
 	}
-	g->cache = graph_cache_open(graph_name, why, why_size);
+	/* (the caller's open map - a Halo 3 level's own, h3_level.c - where it
+	holds the graph; else one found) */
+	if (cache && h3_cache_find_tag(cache, 'jmad', graph_name) != NONE)
+	{
+		g->cache = cache;
+		g->cache_borrowed = TRUE;
+	}
+	else
+		g->cache = graph_cache_open(graph_name, why, why_size);
 	if (!g->cache)
 	{
 		h3_graph_free(g);

@@ -66,6 +66,9 @@ lighting averaged into a small patch of its own, the rest neutral.
 #include "h3_cache.h"
 #include "h2_level.h"
 #include "h3_sandbox.h"
+#include "h3_animation.h"
+#include "h2_animation.h"
+#include "h2_biped.h"
 #include "scene_pack.h"
 #include "tag_schema.h"
 
@@ -8776,6 +8779,128 @@ H3_ALIGN static void netgame_write(struct region *tags, struct netgame const *ng
 	}
 }
 
+/* ---------- private code: the Spartan's Halo 3 animation graph
+
+The level's player is the kit's multiplayer cyborg (characters\cyborg_mp:
+Halo CE's biped, whose bones Halo 3's Spartan has - h3_spartan.h - and whose
+look the player's Halo 3 Spartan is drawn over, player_looks.c). Its graph
+is made Halo 3's own (h3_animation.c: the map's masterchief jmad on the
+cyborg's skeleton - names matched loosely, "bip01 l thigh" = "l_thigh" -)
+and written as an antr tag of the level the biped points at.
+HALO_H3_LEVEL_CE_ANIMATION=1 keeps Halo CE's graph. */
+
+enum { SPARTAN_GRAPH_MAXIMUM_NODES = 64 };
+
+/* the graph made from the kit's cyborg model (the pack as read, not yet
+relinked) and the level's own map; NULL (why logged) if not */
+H3_ALIGN static struct h2_graph *spartan_graph_make(struct build *build, unsigned char *kit)
+{
+	long count = 0, model, node_count, n;
+	unsigned char *kit_instances = scene_pack_instances(kit, &count);
+	unsigned long pack_link, nodes;
+	unsigned char const *root;
+	char names[SPARTAN_GRAPH_MAXIMUM_NODES][32];
+	struct h2_animation_pose defaults[SPARTAN_GRAPH_MAXIMUM_NODES];
+	short parents[SPARTAN_GRAPH_MAXIMUM_NODES];
+	struct h2_graph *graph;
+	char why[160];
+
+	if (getenv("HALO_H3_LEVEL_CE_ANIMATION") || !kit_instances)
+		return NULL;
+	model = scene_pack_find(kit, 'mode', "characters\\cyborg\\cyborg");
+	if (model == NONE)
+	{
+		platform_log("h3 level: the Spartan's graph: the kit has no cyborg model: Halo CE's graph stays");
+		return NULL;
+	}
+	/* (the pack's addresses: its table's address, read from its header, is
+	where its table lies) */
+	pack_link = read32(kit) - (unsigned long)(kit_instances - kit);
+	root = kit + (read32(kit_instances + XBOX_TAG_INSTANCE_SIZE * model + 20) - pack_link);
+	node_count = (long)read32(root + 0xB8);
+	nodes = read32(root + 0xBC) - pack_link;
+	if (node_count < 1 || node_count > SPARTAN_GRAPH_MAXIMUM_NODES)
+	{
+		platform_log("h3 level: the Spartan's graph: the cyborg model has %ld nodes: Halo CE's graph stays", node_count);
+		return NULL;
+	}
+	for (n = 0; n < node_count; n++)
+	{
+		unsigned char const *node = kit + nodes + 0x9C * n;
+		int c;
+
+		memcpy(names[n], node, 32);
+		names[n][31] = 0;
+		parents[n] = (short)read16(node + 0x24);
+		for (c = 0; c < 3; c++)
+			defaults[n].translation[c] = readf(node + 0x28 + 4 * c);
+		for (c = 0; c < 4; c++)
+			defaults[n].rotation[c] = readf(node + 0x34 + 4 * c);
+		defaults[n].scale = 1.0f;
+	}
+	why[0] = 0;
+	graph = h3_animation_graph_make_from(build->cache, "spartan", (char const (*)[32])names, defaults, parents, (short)node_count, why,
+		sizeof(why));
+	if (!graph)
+		platform_log("h3 level: the Spartan's graph not made (%s): Halo CE's graph stays", why[0] ? why : "?");
+	return graph;
+}
+
+/* (h2_graph_write) the level's tag data as the graph writer's host */
+H3_ALIGN static unsigned long graph_host_alloc(void *context, unsigned long size)
+{
+	return region_alloc(context, size);
+}
+
+H3_ALIGN static unsigned char *graph_host_at(void *context, unsigned long offset)
+{
+	return region_at(context, offset);
+}
+
+H3_ALIGN static unsigned long graph_host_block(void *context, unsigned long field, long count, unsigned long element_size)
+{
+	return region_block(context, field, count, element_size);
+}
+
+H3_ALIGN static void graph_host_data(void *context, unsigned long field, void const *bytes, unsigned long size)
+{
+	region_data(context, field, bytes, size);
+}
+
+H3_ALIGN static boolean graph_host_failed(void *context)
+{
+	return ((struct region *)context)->b.failed;
+}
+
+/* the graph written as the level's antr tag index, the kit biped (its
+tag index) given it; FALSE if it could not be */
+H3_ALIGN static boolean spartan_graph_write(struct region *tags, unsigned long instances, struct h2_graph *graph, long index, long biped)
+{
+	struct h2_biped_host host;
+	unsigned long root;
+
+	memset(&host, 0, sizeof(host));
+	host.context = tags;
+	host.alloc = graph_host_alloc;
+	host.at = graph_host_at;
+	host.block = graph_host_block;
+	host.data = graph_host_data;
+	host.failed = graph_host_failed;
+	host.link = tags->link;
+	root = h2_graph_write(graph, &host);
+	if (!root || tags->b.failed)
+		return FALSE;
+	write32(region_at(tags, instances + XBOX_TAG_INSTANCE_SIZE * index + 20), tags->link + root);
+	if (biped != NONE)
+	{
+		unsigned long biped_root = read32(region_at(tags, instances + XBOX_TAG_INSTANCE_SIZE * biped + 20)) - tags->link;
+
+		/* (object_definition.animation_graph) */
+		region_reference(tags, biped_root + 0x38, 'antr', tag_id(index));
+	}
+	return !tags->b.failed;
+}
+
 /* (h3_sandbox_write) the sandbox's bitmaps' pixels at the level's file's
 end: their offset */
 H3_ALIGN static unsigned long sandbox_pixels_put(void *context, void const *pixels, unsigned long size)
@@ -8812,7 +8937,8 @@ H3_ALIGN static boolean level_make(
 	struct region bsp = { { 0 }, 0 };
 	struct netgame *ng = NULL;
 	struct h3_sandbox *sandbox = NULL;
-	long itmc_first = NONE, sandbox_first = NONE;
+	struct h2_graph *spartan_graph = NULL;
+	long itmc_first = NONE, sandbox_first = NONE, spartan_graph_index = NONE, cyborg_mp = NONE;
 	unsigned long kit_data_offset, bsp_file_offset;
 	long h3_first, scenario_index, sbsp_index, lightmap_index, shader_first, bitmap_first, tag_count;
 	long collision_first, collision_count = 0;
@@ -8889,6 +9015,9 @@ H3_ALIGN static boolean level_make(
 		sandbox = h3_sandbox_gather(maps_directory, name, build->cache, &palettes, kit);
 	}
 	netgame_resolve(ng, sandbox);
+	/* the Spartan's Halo 3 animation graph on the kit's cyborg */
+	spartan_graph = spartan_graph_make(build, kit);
+	cyborg_mp = scene_pack_find(kit, 'bipd', "characters\\cyborg_mp\\cyborg_mp");
 
 	/* the virtual file: its header, then as they are made the kit's pixels
 	and samples (h2kit.pack's data, read from it when asked), the bitmaps'
@@ -9022,6 +9151,8 @@ H3_ALIGN static boolean level_make(
 	sandbox_first = tag_count;
 	tag_count += h3_sandbox_tag_count(sandbox);
 	build->sandbox_buffer_count = h3_sandbox_buffer_count(sandbox);
+	/* (the Spartan's Halo 3 graph) */
+	spartan_graph_index = spartan_graph ? tag_count++ : NONE;
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -9100,6 +9231,8 @@ H3_ALIGN static boolean level_make(
 			}
 			else if (sandbox && i >= sandbox_first && i < sandbox_first + h3_sandbox_tag_count(sandbox))
 				h3_sandbox_tag_name(sandbox, i - sandbox_first, &group, text, sizeof(text));
+			else if (i == spartan_graph_index)
+				group = 'antr', snprintf(text, sizeof(text), "h3\\characters\\spartan");
 			else
 				group = slot_group(i - layout.object_first), snprintf(text, sizeof(text), "h3\\instances\\object %ld",
 					i - layout.object_first);
@@ -9350,6 +9483,17 @@ H3_ALIGN static boolean level_make(
 			build_fail(build, "the Halo 3 weapons and vehicles could not be written");
 			goto done;
 		}
+		/* the Spartan's Halo 3 graph: the kit's multiplayer cyborg plays it */
+		if (spartan_graph)
+		{
+			if (!spartan_graph_write(&tags, instances, spartan_graph, spartan_graph_index, cyborg_mp))
+			{
+				build_fail(build, "the Spartan's Halo 3 animation graph could not be written");
+				goto done;
+			}
+			platform_log("h3 level: the Spartan's Halo 3 graph written: tag %ld, the kit's %s plays it", spartan_graph_index,
+				cyborg_mp != NONE ? "cyborg_mp" : "(no cyborg_mp biped: nothing)");
+		}
 
 		/* the models' shaders (shader_model: the environment shader's base and
 		detail maps; alpha tested as it was) */
@@ -9551,6 +9695,7 @@ done:
 	free(kit);
 	free(ng);
 	h3_sandbox_free(sandbox);
+	h2_graph_free(spartan_graph);
 	free(stream);
 	bytes_free(&tags.b);
 	bytes_free(&bsp.b);
