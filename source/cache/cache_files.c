@@ -1315,6 +1315,13 @@ char const *cache_files_multiplayer_region(
 {
 	csstrncpy(build, cache_file_globals.header.build, 0x20);
 	build[0x1F] = 0;
+#ifdef HALO_LINUX
+	/* port: MCC's own ui.map (Halo PC's build) is an MCC-only install's menus: its multiplayer is MCC's maps',
+	each map's own build and copy checked as a custom map's (cache_files_map_plays_multiplayer,
+	custom_edition_maps_host_copy_matches) - the menus' map is no reason to refuse it (Nov 8) */
+	if (custom_edition_cache_mcc_menus())
+		return "MCC";
+#endif
 
 	return cache_files_build_region(cache_file_globals.header.build);
 }
