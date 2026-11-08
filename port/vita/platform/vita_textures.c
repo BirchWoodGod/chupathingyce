@@ -697,6 +697,53 @@ static int textures_565(void)
 	return textures_565_enabled;
 }
 
+/* one level of R5G6B5 texels in the Xbox's swizzle straight to GXM's
+twiddled BGRA (twiddle_level16's walk, each texel widened as convert_texel
+widens it): no level of scratch, no second pass. A Halo 2 level's lightmap
+atlas (1024x1024) took 115-130 ms on the Vita's render worker each time the
+pool let it go, through a 4 MB scratch in the C heap; FALSE when the
+offsets' tables find no heap (a few KB) */
+static BOOL twiddle_level565_bgra(unsigned long *destination, const void *source, unsigned long width,
+	unsigned long height)
+{
+	static const unsigned char block_x[16] = { 0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 2, 2, 3, 3 };
+	static const unsigned char block_y[16] = { 0, 1, 0, 1, 2, 3, 2, 3, 0, 1, 0, 1, 2, 3, 2, 3 };
+	struct swizzle_masks masks = swizzle_masks(width, height, 1);
+	const unsigned char *from = (const unsigned char *)source;
+	unsigned long *x_offsets = malloc((width + height) * sizeof(unsigned long)), *y_offsets;
+	unsigned long count = width * height, index, x, y, k;
+
+	if (!x_offsets)
+		return FALSE;
+	y_offsets = x_offsets + width;
+	for (x = 0; x < width; x++)
+		x_offsets[x] = spread(masks.x, x);
+	for (y = 0; y < height; y++)
+		y_offsets[y] = spread(masks.y, y);
+#define TEXEL565(offset) do { const unsigned char *t_ = from + 2 * (offset); unsigned long v_ = (unsigned long)t_[0] | \
+	(unsigned long)t_[1] << 8; *destination++ = argb(255, expand5(v_ >> 11), expand6((v_ >> 5) & 0x3f), expand5(v_ & 0x1f)); } while (0)
+	if (width >= 4 && height >= 4)
+	{
+		for (index = 0; index < count; index += 16)
+		{
+			gxm_twiddle_position(width, height, index, &x, &y);
+			for (k = 0; k < 16; k++)
+				TEXEL565(x_offsets[x + block_x[k]] | y_offsets[y + block_y[k]]);
+		}
+	}
+	else
+	{
+		for (index = 0; index < count; index++)
+		{
+			gxm_twiddle_position(width, height, index, &x, &y);
+			TEXEL565(x_offsets[x] | y_offsets[y]);
+		}
+	}
+#undef TEXEL565
+	free(x_offsets);
+	return TRUE;
+}
+
 /* one level of DXT blocks, NV2A row order to GXM twiddled order */
 static void reorder_blocks(const unsigned char *source, unsigned char *destination, unsigned long width,
 	unsigned long height, unsigned long block_bytes)
@@ -1358,9 +1405,22 @@ static BOOL texture_decode_made(struct texture_build *build)
 
 		if (scratch_limit == -2)
 			scratch_limit = getenv("HALO_TEX_SCRATCH_LIMIT_KB") ? atol(getenv("HALO_TEX_SCRATCH_LIMIT_KB")) : -1;
-		scratch = build->measure || (scratch_limit >= 0 && width * height * 4 / 1024 > (unsigned long)scratch_limit) ?
-			NULL : malloc(width * height * 4);
-		if (!build->measure && !scratch)
+		/* (R5G6B5 in the Xbox's channels - a Halo 2 lightmap atlas - needs no
+		scratch: twiddle_level565_bgra; HALO_TEX_565_FAST=0 the old way) */
+		static int fast_565_setting = -1, fast_565_verify = -1;
+		static unsigned long fast_565_checked, fast_565_mismatches;
+		BOOL fast_565;
+
+		if (fast_565_setting < 0)
+		{
+			fast_565_setting = !getenv("HALO_TEX_565_FAST") || atoi(getenv("HALO_TEX_565_FAST")) != 0;
+			fast_565_verify = getenv("HALO_TEX_565_VERIFY") && atoi(getenv("HALO_TEX_565_VERIFY")) != 0;
+		}
+		fast_565 = fast_565_setting && information.kind == _texel_r5g6b5 && !description->compressed &&
+			channel_order == _custom_edition_channels_xbox;
+		scratch = build->measure || (fast_565 && !fast_565_verify) ||
+			(scratch_limit >= 0 && width * height * 4 / 1024 > (unsigned long)scratch_limit) ? NULL : malloc(width * height * 4);
+		if (!build->measure && !scratch && !fast_565)
 		{
 			static unsigned long logged;
 
@@ -1387,6 +1447,34 @@ static BOOL texture_decode_made(struct texture_build *build)
 			const unsigned char *source = base + xgpu_texture_level_offset(description, level);
 			unsigned long count = level_width * level_height;
 
+			/* (R5G6B5 in the Xbox's channels: widened straight into its
+			twiddled place - the same texels, HALO_TEX_565_VERIFY=1 compares) */
+			if (fast_565 && twiddle_level565_bgra(destination, source, level_width, level_height))
+			{
+				if (fast_565_verify && scratch)
+				{
+					unsigned long *check = malloc(count * 4);
+
+					decode_level(description, level, source, palette, scratch, 0);
+					if (check)
+					{
+						twiddle_level(check, scratch, level_width, level_height);
+						fast_565_checked++;
+						if (memcmp(check, destination, count * 4))
+							fast_565_mismatches++;
+						if ((fast_565_checked & 63) == 1 || fast_565_mismatches)
+							platform_log("texture 565 check: %lu levels widened straight, %lu not alike", fast_565_checked,
+								fast_565_mismatches);
+						free(check);
+					}
+				}
+				destination += count;
+				continue;
+			}
+			if (!scratch)
+				scratch = malloc(width * height * 4);
+			if (!scratch)
+				return FALSE;
 			if (description->compressed)
 				dxt_decode_level(information.kind, source, level_width, level_height, 1, scratch);
 			else
