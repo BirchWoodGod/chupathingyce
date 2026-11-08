@@ -541,13 +541,13 @@ static float halo_distortion_flip(void)
 	{
 		char const *setting = getenv("HALO_H2_DISTORTION_FLIP");
 
-		/* (the GL device's copy is upside down to gl_FragCoord; the GXM
-		device's the same way up as its WPOS, both from the top) */
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
-		flip = setting ? atoi(setting) != 0 : 0;
-#else
+		/* (the copy is upside down to the fragment's place on every device:
+		the GL device's to gl_FragCoord, the GXM device's to its WPOS on the
+		Vita's hardware - read unflipped, the dev Vita's heat haze showed the
+		scene mirrored about the screen's middle (perf9 proof/cmp/v-scopy3:
+		the red wall above drawn into a haze low on the screen). Vita3K, where
+		0 was chosen, shows its copy the other way up, as the water found) */
 		flip = setting ? atoi(setting) != 0 : 1;
-#endif
 	}
 	return (float)flip;
 }
