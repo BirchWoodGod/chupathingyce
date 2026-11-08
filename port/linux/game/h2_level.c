@@ -6600,7 +6600,9 @@ H2_ALIGN static boolean vehicle_function_flashlight_input(struct build *build, c
 	struct h2_cache *cache = build->cache;
 	long i;
 
-	if (!function_name[0] || getenv("HALO_H2_FLASHLIGHTS_ALLOWED"))
+	/* (no Halo 2 map: a Halo 3 level's sandbox, h3_sandbox.c - its lights
+	stay) */
+	if (!cache || !function_name[0] || getenv("HALO_H2_FLASHLIGHTS_ALLOWED"))
 		return FALSE;
 	for (i = 0; i < h2_cache_tag_count(cache); i++)
 	{
@@ -21422,6 +21424,229 @@ H2_ALIGN static boolean build_memory_whole(struct build *build, char const *wher
 	return FALSE;
 }
 
+/* one of the build's shaders (i) written as the level's tag shader_first + i
+(h2 level's, and a Halo 3 level's sandbox: h3_sandbox.c) */
+H2_ALIGN static void level_shader_write(struct build *build, struct region *r, unsigned long instances, long shader_first, long i,
+	long bitmap_first)
+{
+	/* (a powerup's plasma and glass: copies of the kit's, Halo 2's
+	fields - h2_weapons.c) */
+	if (h2w_shell_shader_write(r, instances, shader_first + i, &build->shaders[i], bitmap_first))
+		return;
+	unsigned long root = region_alloc(r, build->shaders[i].group == 'schi' ? 108 :
+		build->shaders[i].group == 'swat' ? 0x140 : build->shaders[i].group == 'smet' ? 0x104 : 836);
+
+	write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (shader_first + i) + 20), r->link + root);
+	unsigned long bitmap = build->shaders[i].bitmap != NONE && !getenv("HALO_H2_NO_BASE_MAPS") ?
+		tag_id(bitmap_first + build->shaders[i].bitmap) : 0xFFFFFFFFUL;
+
+	if (build->shaders[i].group == 'swat')
+	{
+		water_shader_write(r, root, bitmap, build->shaders[i].reflection_bitmap != NONE ?
+			tag_id(bitmap_first + build->shaders[i].reflection_bitmap) : 0xFFFFFFFFUL, build->shaders[i].water_pool,
+			build->water_pass && build->water_fresnel_bitmap && (build->shaders[i].reflection_bitmap == build->water_reflection_bitmap - 1 ||
+				build->shaders[i].water_reflection_2d) ?
+				tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL,
+			build->water_sky_equirect && !build->shaders[i].water_reflection_2d,
+			build->water_atlas_bitmap && build->shaders[i].ripple_bitmap == build->water_atlas_bitmap - 1 ? build->water_atlas_frames : 0);
+		return;
+	}
+	if (build->shaders[i].group == 'schi' && build->shaders[i].texture_camera)
+	{
+		texture_camera_shader_write(r, root, bitmap, tag_id(bitmap_first + build->shaders[i].texture_camera_white),
+			build->shaders[i].texture_camera_transform);
+		return;
+	}
+	if (build->shaders[i].group == 'schi' && build->shaders[i].scope_camera)
+	{
+		scope_camera_shader_write(r, root, bitmap, tag_id(bitmap_first + build->shaders[i].scope_overlay_bitmap));
+		return;
+	}
+	if (build->shaders[i].group == 'schi' && build->shaders[i].plasma_pass)
+	{
+		unsigned long ids[4];
+		int k;
+
+		for (k = 0; k < 4; k++)
+			ids[k] = build->shaders[i].plasma_bitmap[k] != NONE ? tag_id(bitmap_first + build->shaders[i].plasma_bitmap[k]) : 0xFFFFFFFFUL;
+		plasma_shader_write(r, root, ids, &build->shaders[i], (build->shaders[i].blend & 0x100) != 0);
+		return;
+	}
+	if (build->shaders[i].group == 'schi' && build->shaders[i].waves_count)
+	{
+		unsigned long ids[4];
+		int k;
+
+		for (k = 0; k < build->shaders[i].waves_count; k++)
+			ids[k] = tag_id(bitmap_first + build->shaders[i].waves[k].bitmap);
+		waves_shader_write(r, root, bitmap, &build->shaders[i], ids);
+		return;
+	}
+	if (build->shaders[i].group == 'schi' && build->shaders[i].sky_kind != _sky_kind_none &&
+		build->shaders[i].sky_kind != _sky_kind_alpha_env && build->shaders[i].sky_bitmap2 != NONE)
+	{
+		sky_shader_write(r, root, build->shaders[i].sky_kind, bitmap,
+			tag_id(bitmap_first + build->shaders[i].sky_bitmap2), build->shaders[i].blend, build->shaders[i].scroll_u,
+			build->shaders[i].scroll_v, build->shaders[i].map_scale, build->shaders[i].fade_source);
+		return;
+	}
+	if (build->shaders[i].group == 'smet')
+	{
+		meter_shader_write(r, root, bitmap, build->shaders[i].meter_colour, build->shaders[i].meter_mode);
+		return;
+	}
+	if (build->shaders[i].group == 'schi')
+	{
+		transparent_shader_write(r, root, bitmap, build->shaders[i].blend,
+			build->shaders[i].scroll_u, build->shaders[i].scroll_v, build->shaders[i].fade_source);
+		return;
+	}
+	{
+		struct shader const *sh = &build->shaders[i];
+
+		shader_write(r, root, bitmap,
+			sh->detail_bitmap[0] != NONE ? tag_id(bitmap_first + sh->detail_bitmap[0]) : 0xFFFFFFFFUL, sh->detail_scale[0],
+			sh->detail_bitmap[1] != NONE ? tag_id(bitmap_first + sh->detail_bitmap[1]) : 0xFFFFFFFFUL, sh->detail_scale[1],
+			sh->bump_bitmap != NONE ? tag_id(bitmap_first + sh->bump_bitmap) : 0xFFFFFFFFUL, sh->bump_scale,
+			sh->cube_bitmap != NONE ? tag_id(bitmap_first + sh->cube_bitmap) : 0xFFFFFFFFUL,
+			(float const (*)[3])sh->cube_tint,
+			sh->illum_bitmap != NONE ? tag_id(bitmap_first + sh->illum_bitmap) : 0xFFFFFFFFUL, sh->illum_color,
+			sh->environment_type);
+		/* (Halo 2's material: blended details, bump scales, the
+		extension the renderer reads - h2_materials.h) */
+		h2_material_shader_write(region_at(r, root), &sh->material, sh->bump_bitmap != NONE);
+	}
+	if (build->shaders[i].alpha_tested)
+		write16(region_at(r, root + 0x28), 1);
+}
+
+/* a model shader (soso) of one of the build's environment shaders (sh)
+written as the level's tag index: the models' twin of a senv (h2 level's,
+and a Halo 3 level's sandbox: h3_sandbox.c) */
+H2_ALIGN static void soso_shader_write(struct build *build, struct region *r, unsigned long instances, long index, struct shader const *sh,
+	long bitmap_first)
+{
+	unsigned long root = region_alloc(r, 0x1B8);
+	unsigned char *o;
+
+	write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index) + 20), r->link + root);
+	region_reference(r, root + 0xA4, 'bitm', sh->bitmap != NONE ? tag_id(bitmap_first + sh->bitmap) : 0xFFFFFFFFUL);
+	region_reference(r, root + 0xBC, 'bitm', sh->multipurpose_bitmap != NONE ?
+		tag_id(bitmap_first + sh->multipurpose_bitmap) : 0xFFFFFFFFUL);
+	region_reference(r, root + 0xDC, 'bitm', 0xFFFFFFFFUL);
+	region_reference(r, root + 0x164, 'bitm', sh->cube_bitmap != NONE && !getenv("HALO_H2_NO_MODEL_ENV") ?
+		tag_id(bitmap_first + sh->cube_bitmap) : 0xFFFFFFFFUL);
+	o = region_at(r, root);
+	/* (Halo 2's environment map on a model - the Ghost's carapace
+	sheen: this engine's model reflection, its perpendicular and
+	parallel tints Halo 2's two, at half and full of the parallel's
+	brightness, as the senv's) */
+	if (sh->cube_bitmap != NONE && !getenv("HALO_H2_NO_MODEL_ENV"))
+	{
+		int c;
+		float parallel = 0.0f;
+
+		for (c = 0; c < 3; c++)
+		{
+			writef(o + 0x148 + 4 * c, sh->cube_tint[1][c]);
+			writef(o + 0x158 + 4 * c, sh->cube_tint[0][c]);
+			parallel += sh->cube_tint[0][c] / 3.0f;
+		}
+		writef(o + 0x144, 0.5f * parallel);
+		writef(o + 0x154, parallel);
+	}
+	/* (Halo 2's glow: the self-illumination colour, steady) */
+	if (sh->multipurpose_bitmap != NONE)
+	{
+		int c;
+
+		writef(o + 0x74, 1.0f);
+		for (c = 0; c < 3; c++)
+		{
+			writef(o + 0x78 + 4 * c, sh->glow_by_object ? 1.0f : sh->illum_color[c]);
+			writef(o + 0x84 + 4 * c, sh->glow_by_object ? 1.0f : sh->illum_color[c]);
+		}
+		/* (an explosive's: times its change colour A) */
+		if (sh->glow_by_object)
+			write16(o + 0x70, 1);
+	}
+	/* (Halo 2's plasma self-illumination: h2_materials_render.c) */
+	if (sh->plasma_illum_bitmap != NONE)
+	{
+		int c;
+
+		region_reference(r, root + 0xBC, 'bitm', tag_id(bitmap_first + sh->plasma_illum_bitmap));
+		o = region_at(r, root);
+		memcpy(o + H2_MODEL_PLASMA_ILLUM_MAGIC_OFFSET, sh->illum_three_period > 0.0f ? "H2TC" : "H2PI", 4);
+		for (c = 0; c < 3; c++)
+			write32(o + H2_MODEL_PLASMA_ILLUM_COLOUR_OFFSET + 4 * c, sh->illum_three_period > 0.0f ? sh->illum_three_low[c] : sh->plasma_illum_colours[c]);
+		if (sh->illum_three_period > 0.0f)
+		{
+			for (c = 0; c < 3; c++)
+				write32(o + H2_MODEL_THREE_FLASH_HIGH_OFFSET + 4 * c, sh->illum_three_high[c]);
+			writef(o + H2_MODEL_THREE_FLASH_PERIOD_OFFSET, sh->illum_three_period);
+		}
+	}
+	write16(o + 0x22, 7);
+	write16(o + 0x24, 4);
+	write16(o + 0x28, sh->alpha_tested ? 0 : 1 << 2);
+	writef(o + 0x74, 1.0f);
+	writef(o + 0x9C, 1.0f);
+	writef(o + 0xA0, 1.0f);
+	writef(o + 0xD8, 1.0f);
+	writef(o + 0xEC, 1.0f);
+	/* (Halo 2's material: its detail map; an environment mapped one's
+	cube, tints and brightnesses, its base map's alpha the mask -
+	h2_materials.h) */
+	if (sh->material.known && !getenv("HALO_H2_MATERIALS_OLD"))
+	{
+		struct h2_material const *m = &sh->material;
+
+		if (sh->detail_bitmap[0] != NONE && !m->blended)
+		{
+			region_reference(r, root + 0xDC, 'bitm', tag_id(bitmap_first + sh->detail_bitmap[0]));
+			o = region_at(r, root);
+			write16(o + 0xD4, 0);   /* biased multiply */
+			write16(o + 0xD6, 0);   /* everywhere */
+			writef(o + 0xD8, m->detail_scale[0]);
+			writef(o + 0xEC, m->detail_scale[0] > 0.0f ? m->detail_scale[1] / m->detail_scale[0] : 1.0f);
+		}
+		h2_material_model_shader_write(region_at(r, root), m,
+			sh->bump_bitmap != NONE ? tag_id(bitmap_first + sh->bump_bitmap) : 0xFFFFFFFFUL);
+		if (sh->detail_alpha >= 0.0f && !getenv("HALO_H2_NO_DETAIL_MASK"))
+			h2_material_model_detail_alpha_write(region_at(r, root), sh->detail_alpha);
+		/* (the plates' colour: the object's change colour C, the player's -
+		as the biped's armour has it) */
+		if (sh->change_colour && sh->multipurpose_bitmap == NONE && !getenv("HALO_H2_BIPED_NO_COLOUR"))
+			write16(region_at(r, root + 0x4C), 3);
+		/* (a change colour shader with no reflection - Turf's and
+		Elongation's crates, tex_bump_one/four_change_color -: its mask
+		map (blue the primary's, made above with the base's alpha) must
+		be the shader's multipurpose map too, else the change colour
+		tints every texel, the crates' COBB markings with it) */
+		if (sh->change_colour && sh->specular_multipurpose != NONE && sh->multipurpose_bitmap == NONE &&
+			!(m->has_env && sh->cube_bitmap != NONE))
+			region_reference(r, root + 0xBC, 'bitm', tag_id(bitmap_first + sh->specular_multipurpose));
+		if (m->has_env && sh->cube_bitmap != NONE && (sh->specular_multipurpose != NONE || sh->multipurpose_bitmap != NONE))
+		{
+			int c;
+
+			region_reference(r, root + 0x164, 'bitm', tag_id(bitmap_first + sh->cube_bitmap));
+			if (sh->multipurpose_bitmap == NONE)
+				region_reference(r, root + 0xBC, 'bitm', tag_id(bitmap_first + sh->specular_multipurpose));
+			o = region_at(r, root);
+			writef(o + 0x144, m->env_brightness);
+			writef(o + 0x154, m->env_glancing_brightness);
+			for (c = 0; c < 3; c++)
+			{
+				writef(o + 0x148 + 4 * c, m->env_tint[c]);
+				writef(o + 0x158 + 4 * c, m->env_glancing_tint[c]);
+			}
+		}
+	}
+}
+
+
 /* the level made into its sink: the builder's gathers, then its writers
 (the file sink: h2_level_build_made below) */
 H2_ALIGN static boolean level_make(
@@ -24387,127 +24612,7 @@ H2_ALIGN static boolean level_make(
 			}
 		}
 		for (i = 0; i < soso_count && !tags.b.failed; i++)
-		{
-			struct shader const *sh = &build->shaders[soso_shader[i]];
-			unsigned long root = region_alloc(&tags, 0x1B8);
-			unsigned char *o;
-
-			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (soso_first + i) + 20), tags.link + root);
-			region_reference(&tags, root + 0xA4, 'bitm', sh->bitmap != NONE ? tag_id(bitmap_first + sh->bitmap) : 0xFFFFFFFFUL);
-			region_reference(&tags, root + 0xBC, 'bitm', sh->multipurpose_bitmap != NONE ?
-				tag_id(bitmap_first + sh->multipurpose_bitmap) : 0xFFFFFFFFUL);
-			region_reference(&tags, root + 0xDC, 'bitm', 0xFFFFFFFFUL);
-			region_reference(&tags, root + 0x164, 'bitm', sh->cube_bitmap != NONE && !getenv("HALO_H2_NO_MODEL_ENV") ?
-				tag_id(bitmap_first + sh->cube_bitmap) : 0xFFFFFFFFUL);
-			o = region_at(&tags, root);
-			/* (Halo 2's environment map on a model - the Ghost's carapace
-			sheen: this engine's model reflection, its perpendicular and
-			parallel tints Halo 2's two, at half and full of the parallel's
-			brightness, as the senv's) */
-			if (sh->cube_bitmap != NONE && !getenv("HALO_H2_NO_MODEL_ENV"))
-			{
-				int c;
-				float parallel = 0.0f;
-
-				for (c = 0; c < 3; c++)
-				{
-					writef(o + 0x148 + 4 * c, sh->cube_tint[1][c]);
-					writef(o + 0x158 + 4 * c, sh->cube_tint[0][c]);
-					parallel += sh->cube_tint[0][c] / 3.0f;
-				}
-				writef(o + 0x144, 0.5f * parallel);
-				writef(o + 0x154, parallel);
-			}
-			/* (Halo 2's glow: the self-illumination colour, steady) */
-			if (sh->multipurpose_bitmap != NONE)
-			{
-				int c;
-
-				writef(o + 0x74, 1.0f);
-				for (c = 0; c < 3; c++)
-				{
-					writef(o + 0x78 + 4 * c, sh->glow_by_object ? 1.0f : sh->illum_color[c]);
-					writef(o + 0x84 + 4 * c, sh->glow_by_object ? 1.0f : sh->illum_color[c]);
-				}
-				/* (an explosive's: times its change colour A) */
-				if (sh->glow_by_object)
-					write16(o + 0x70, 1);
-			}
-			/* (Halo 2's plasma self-illumination: h2_materials_render.c) */
-			if (sh->plasma_illum_bitmap != NONE)
-			{
-				int c;
-
-				region_reference(&tags, root + 0xBC, 'bitm', tag_id(bitmap_first + sh->plasma_illum_bitmap));
-				o = region_at(&tags, root);
-				memcpy(o + H2_MODEL_PLASMA_ILLUM_MAGIC_OFFSET, sh->illum_three_period > 0.0f ? "H2TC" : "H2PI", 4);
-				for (c = 0; c < 3; c++)
-					write32(o + H2_MODEL_PLASMA_ILLUM_COLOUR_OFFSET + 4 * c, sh->illum_three_period > 0.0f ? sh->illum_three_low[c] : sh->plasma_illum_colours[c]);
-				if (sh->illum_three_period > 0.0f)
-				{
-					for (c = 0; c < 3; c++)
-						write32(o + H2_MODEL_THREE_FLASH_HIGH_OFFSET + 4 * c, sh->illum_three_high[c]);
-					writef(o + H2_MODEL_THREE_FLASH_PERIOD_OFFSET, sh->illum_three_period);
-				}
-			}
-			write16(o + 0x22, 7);
-			write16(o + 0x24, 4);
-			write16(o + 0x28, sh->alpha_tested ? 0 : 1 << 2);
-			writef(o + 0x74, 1.0f);
-			writef(o + 0x9C, 1.0f);
-			writef(o + 0xA0, 1.0f);
-			writef(o + 0xD8, 1.0f);
-			writef(o + 0xEC, 1.0f);
-			/* (Halo 2's material: its detail map; an environment mapped one's
-			cube, tints and brightnesses, its base map's alpha the mask -
-			h2_materials.h) */
-			if (sh->material.known && !getenv("HALO_H2_MATERIALS_OLD"))
-			{
-				struct h2_material const *m = &sh->material;
-
-				if (sh->detail_bitmap[0] != NONE && !m->blended)
-				{
-					region_reference(&tags, root + 0xDC, 'bitm', tag_id(bitmap_first + sh->detail_bitmap[0]));
-					o = region_at(&tags, root);
-					write16(o + 0xD4, 0);   /* biased multiply */
-					write16(o + 0xD6, 0);   /* everywhere */
-					writef(o + 0xD8, m->detail_scale[0]);
-					writef(o + 0xEC, m->detail_scale[0] > 0.0f ? m->detail_scale[1] / m->detail_scale[0] : 1.0f);
-				}
-				h2_material_model_shader_write(region_at(&tags, root), m,
-					sh->bump_bitmap != NONE ? tag_id(bitmap_first + sh->bump_bitmap) : 0xFFFFFFFFUL);
-				if (sh->detail_alpha >= 0.0f && !getenv("HALO_H2_NO_DETAIL_MASK"))
-					h2_material_model_detail_alpha_write(region_at(&tags, root), sh->detail_alpha);
-				/* (the plates' colour: the object's change colour C, the player's -
-				as the biped's armour has it) */
-				if (sh->change_colour && sh->multipurpose_bitmap == NONE && !getenv("HALO_H2_BIPED_NO_COLOUR"))
-					write16(region_at(&tags, root + 0x4C), 3);
-				/* (a change colour shader with no reflection - Turf's and
-				Elongation's crates, tex_bump_one/four_change_color -: its mask
-				map (blue the primary's, made above with the base's alpha) must
-				be the shader's multipurpose map too, else the change colour
-				tints every texel, the crates' COBB markings with it) */
-				if (sh->change_colour && sh->specular_multipurpose != NONE && sh->multipurpose_bitmap == NONE &&
-					!(m->has_env && sh->cube_bitmap != NONE))
-					region_reference(&tags, root + 0xBC, 'bitm', tag_id(bitmap_first + sh->specular_multipurpose));
-				if (m->has_env && sh->cube_bitmap != NONE && (sh->specular_multipurpose != NONE || sh->multipurpose_bitmap != NONE))
-				{
-					int c;
-
-					region_reference(&tags, root + 0x164, 'bitm', tag_id(bitmap_first + sh->cube_bitmap));
-					if (sh->multipurpose_bitmap == NONE)
-						region_reference(&tags, root + 0xBC, 'bitm', tag_id(bitmap_first + sh->specular_multipurpose));
-					o = region_at(&tags, root);
-					writef(o + 0x144, m->env_brightness);
-					writef(o + 0x154, m->env_glancing_brightness);
-					for (c = 0; c < 3; c++)
-					{
-						writef(o + 0x148 + 4 * c, m->env_tint[c]);
-						writef(o + 0x158 + 4 * c, m->env_glancing_tint[c]);
-					}
-				}
-			}
-		}
+			soso_shader_write(build, &tags, instances, soso_first + i, &build->shaders[soso_shader[i]], bitmap_first);
 		if ((build->model_count || h2_bipeds_buffer_count(bipeds)) && !tags.b.failed)
 		{
 			long total = 0, kit_vertex_count = (long)read32(region_at(&tags, header + 16));
@@ -25033,97 +25138,7 @@ H2_ALIGN static boolean level_make(
 		h2p_mark("tags: the AI and effects");
 		/* shaders and bitmaps */
 		for (i = 0; i < build->shader_count && !tags.b.failed; i++)
-		{
-			/* (a powerup's plasma and glass: copies of the kit's, Halo 2's
-			fields - h2_weapons.c) */
-			if (h2w_shell_shader_write(&tags, instances, shader_first + i, &build->shaders[i], bitmap_first))
-				continue;
-			unsigned long root = region_alloc(&tags, build->shaders[i].group == 'schi' ? 108 :
-				build->shaders[i].group == 'swat' ? 0x140 : build->shaders[i].group == 'smet' ? 0x104 : 836);
-
-			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (shader_first + i) + 20), tags.link + root);
-			unsigned long bitmap = build->shaders[i].bitmap != NONE && !getenv("HALO_H2_NO_BASE_MAPS") ?
-				tag_id(bitmap_first + build->shaders[i].bitmap) : 0xFFFFFFFFUL;
-
-			if (build->shaders[i].group == 'swat')
-			{
-				water_shader_write(&tags, root, bitmap, build->shaders[i].reflection_bitmap != NONE ?
-					tag_id(bitmap_first + build->shaders[i].reflection_bitmap) : 0xFFFFFFFFUL, build->shaders[i].water_pool,
-					build->water_pass && build->water_fresnel_bitmap && (build->shaders[i].reflection_bitmap == build->water_reflection_bitmap - 1 ||
-						build->shaders[i].water_reflection_2d) ?
-						tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL,
-					build->water_sky_equirect && !build->shaders[i].water_reflection_2d,
-					build->water_atlas_bitmap && build->shaders[i].ripple_bitmap == build->water_atlas_bitmap - 1 ? build->water_atlas_frames : 0);
-				continue;
-			}
-			if (build->shaders[i].group == 'schi' && build->shaders[i].texture_camera)
-			{
-				texture_camera_shader_write(&tags, root, bitmap, tag_id(bitmap_first + build->shaders[i].texture_camera_white),
-					build->shaders[i].texture_camera_transform);
-				continue;
-			}
-			if (build->shaders[i].group == 'schi' && build->shaders[i].scope_camera)
-			{
-				scope_camera_shader_write(&tags, root, bitmap, tag_id(bitmap_first + build->shaders[i].scope_overlay_bitmap));
-				continue;
-			}
-			if (build->shaders[i].group == 'schi' && build->shaders[i].plasma_pass)
-			{
-				unsigned long ids[4];
-				int k;
-
-				for (k = 0; k < 4; k++)
-					ids[k] = build->shaders[i].plasma_bitmap[k] != NONE ? tag_id(bitmap_first + build->shaders[i].plasma_bitmap[k]) : 0xFFFFFFFFUL;
-				plasma_shader_write(&tags, root, ids, &build->shaders[i], (build->shaders[i].blend & 0x100) != 0);
-				continue;
-			}
-			if (build->shaders[i].group == 'schi' && build->shaders[i].waves_count)
-			{
-				unsigned long ids[4];
-				int k;
-
-				for (k = 0; k < build->shaders[i].waves_count; k++)
-					ids[k] = tag_id(bitmap_first + build->shaders[i].waves[k].bitmap);
-				waves_shader_write(&tags, root, bitmap, &build->shaders[i], ids);
-				continue;
-			}
-			if (build->shaders[i].group == 'schi' && build->shaders[i].sky_kind != _sky_kind_none &&
-				build->shaders[i].sky_kind != _sky_kind_alpha_env && build->shaders[i].sky_bitmap2 != NONE)
-			{
-				sky_shader_write(&tags, root, build->shaders[i].sky_kind, bitmap,
-					tag_id(bitmap_first + build->shaders[i].sky_bitmap2), build->shaders[i].blend, build->shaders[i].scroll_u,
-					build->shaders[i].scroll_v, build->shaders[i].map_scale, build->shaders[i].fade_source);
-				continue;
-			}
-			if (build->shaders[i].group == 'smet')
-			{
-				meter_shader_write(&tags, root, bitmap, build->shaders[i].meter_colour, build->shaders[i].meter_mode);
-				continue;
-			}
-			if (build->shaders[i].group == 'schi')
-			{
-				transparent_shader_write(&tags, root, bitmap, build->shaders[i].blend,
-					build->shaders[i].scroll_u, build->shaders[i].scroll_v, build->shaders[i].fade_source);
-				continue;
-			}
-			{
-				struct shader const *sh = &build->shaders[i];
-
-				shader_write(&tags, root, bitmap,
-					sh->detail_bitmap[0] != NONE ? tag_id(bitmap_first + sh->detail_bitmap[0]) : 0xFFFFFFFFUL, sh->detail_scale[0],
-					sh->detail_bitmap[1] != NONE ? tag_id(bitmap_first + sh->detail_bitmap[1]) : 0xFFFFFFFFUL, sh->detail_scale[1],
-					sh->bump_bitmap != NONE ? tag_id(bitmap_first + sh->bump_bitmap) : 0xFFFFFFFFUL, sh->bump_scale,
-					sh->cube_bitmap != NONE ? tag_id(bitmap_first + sh->cube_bitmap) : 0xFFFFFFFFUL,
-					(float const (*)[3])sh->cube_tint,
-					sh->illum_bitmap != NONE ? tag_id(bitmap_first + sh->illum_bitmap) : 0xFFFFFFFFUL, sh->illum_color,
-					sh->environment_type);
-				/* (Halo 2's material: blended details, bump scales, the
-				extension the renderer reads - h2_materials.h) */
-				h2_material_shader_write(region_at(&tags, root), &sh->material, sh->bump_bitmap != NONE);
-			}
-			if (build->shaders[i].alpha_tested)
-				write16(region_at(&tags, root + 0x28), 1);
-		}
+			level_shader_write(build, &tags, instances, shader_first, i, bitmap_first);
 		for (i = 0; i < build->bitmap_count && !tags.b.failed; i++)
 		{
 			struct bitmap *b = &build->bitmaps[i];
@@ -27385,3 +27400,7 @@ void h2_level_direct_check(char const *map_name, unsigned char *tags, unsigned l
 load (h2_models_load.inc, feat/h2-models-at-load; HALO_H2_MODELS_AT_LOAD) */
 extern long halo_loaded_tag_count;
 #include "h2_models_load.inc"
+
+/* (port, h3/sandbox-on-maps) a Halo 3 level's weapons, grenades and vehicles made
+from its own map into its tags (h3_sandbox.h) */
+#include "h3_sandbox.c"

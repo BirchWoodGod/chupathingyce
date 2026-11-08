@@ -778,6 +778,9 @@ H2_ALIGN static long h2v_tag_named(struct h2_cache *cache, unsigned long group, 
 {
 	long i;
 
+	/* (no Halo 2 map: a Halo 3 level's sandbox, h3_sandbox.c) */
+	if (!cache)
+		return NONE;
 	for (i = 0; i < h2_cache_tag_count(cache); i++)
 	{
 		struct h2_cache_tag c;
@@ -4334,6 +4337,9 @@ H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct re
 	short parents[H2W_MAXIMUM_NODES];
 	long skeleton_count;
 
+	if (!cache)
+		return FALSE;
+
 	if (!h2_cache_tag_get(cache, v->h2_collision, &t) || !h2_cache_block(cache, t.address + 0x1C, 0xC, &region_count, &regions) ||
 		!h2_cache_tag_get(cache, v->h2_render_model, &model) || !h2_cache_block(cache, model.address + 0x48, 0x60, &node_count, &h2_nodes))
 	{
@@ -5038,7 +5044,7 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		tag's by variant, C and D as a biped's (h2_biped.c), A and B white.
 		None, the plates were the base map's bare white: tan and pink in the
 		sun. Human vehicles keep the stand-in's) */
-		if (h2v_kinds[v->kind].placed_only && strncmp(v->name, "warthog", 7) && strncmp(v->name, "scorpion", 8))
+		if (build->cache && h2v_kinds[v->kind].placed_only && strncmp(v->name, "warthog", 7) && strncmp(v->name, "scorpion", 8))
 		{
 			struct h2_change_colours *cc = malloc(sizeof(*cc));
 			long tag = h2_cache_tag_find(build->cache, 'vehi', h2v_kinds[v->kind].pieces[0].render_model);
@@ -5514,7 +5520,7 @@ Halo 2's is) */
 							offsetof(struct projectile_definition, projectile.impact_damage) + 12)) : NONE;
 						unsigned long bullet_root = bullet >= 0 ? h2w_root(r, instances, bullet) : 0;
 
-						if (bullet_root)
+						if (bullet_root && build->cache)
 							h2_damage_effect_write(build->cache, v->gun2_impact_tag, region_at(r, bullet_root), h2w_write_real);
 					}
 					/* (its detonation: the stand-in's effect copied, its damage
@@ -5621,7 +5627,7 @@ Halo 2's is) */
 							the kit rocket's explosion carrying the Banshee bomb's
 							damage, h2w_projectile_write; its particles Halo 2's
 							detonation's, h2_effects.c) */
-							if (v->gun2_projectile != NONE)
+							if (v->gun2_projectile != NONE && build->cache)
 							{
 								struct h2w_projectile p2;
 								char bomb_name[96];

@@ -65,6 +65,7 @@ lighting averaged into a small patch of its own, the rest neutral.
 #include "h3_level.h"
 #include "h3_cache.h"
 #include "h2_level.h"
+#include "h3_sandbox.h"
 #include "scene_pack.h"
 #include "tag_schema.h"
 
@@ -396,6 +397,12 @@ struct build
 	unsigned long sbsp;
 	unsigned long lbsp;
 	unsigned long scenario;
+	/* (h3_sandbox.c) the sandbox's models' parts: buffer entries after the
+	level's own - their count, and (objects_write) the tables written and the
+	first entry free past the level's */
+	long sandbox_buffer_count;
+	unsigned long vertex_table, index_table;
+	long buffer_next;
 
 	long material_count;
 	short *material_shader;
@@ -8043,10 +8050,15 @@ H3_ALIGN static void objects_write(struct build *build, struct region *tags, uns
 
 		for (i = 0; i < build->model_count; i++)
 			total += build->models[i].part_count;
+		/* (the sandbox's models' entries after the level's: h3_sandbox_write) */
+		total += build->sandbox_buffer_count;
 		vertex_table = region_alloc(tags, 12UL * (kit_vertex_count + total));
 		index_table = region_alloc(tags, 12UL * (kit_index_count + total));
 		if (tags->b.failed)
 			return;
+		build->vertex_table = vertex_table;
+		build->index_table = index_table;
+		build->buffer_next = kit_vertex_count;
 		/* (the kit's entries first, its parts' pointers to them moved) */
 		if (kit_vertex_count && kit_vertex_table)
 			memcpy(region_at(tags, vertex_table), region_at(tags, kit_vertex_table - tags->link), 12UL * kit_vertex_count);
@@ -8173,6 +8185,7 @@ H3_ALIGN static void objects_write(struct build *build, struct region *tags, uns
 						if (u >= MAXIMUM_PARTS_PER_GEOMETRY)
 							u = MAXIMUM_PARTS_PER_GEOMETRY - 1;
 						next++;
+						build->buffer_next = kit_vertex_count + next;
 						memcpy(region_at(tags, vertices), part->vertices, part->vertex_bytes);
 						memcpy(region_at(tags, strip), part->strip, part->strip_bytes);
 						write32(region_at(tags, vertex_table + 12 * vb + 4), tags->link + vertices);
@@ -8396,7 +8409,28 @@ struct netgame_placement
 {
 	float position[3];
 	float yaw;
-	short stand_in;         /* h3_stand_ins' (a start: its game type) */
+	short stand_in;         /* h3_stand_ins' (a start: its game type); NONE none */
+	short path;             /* its palette's path (ng->paths) */
+	short key;              /* (resolved) the collection it places, ng->keys'; NONE left out */
+};
+
+enum
+{
+	NETGAME_MAXIMUM_PATHS = 192,
+	NETGAME_MAXIMUM_KEYS = 96,
+	NETGAME_PATH_SIZE = 128,
+};
+
+/* a collection the level places: the sandbox's Halo 3 weapon or vehicle
+(sandbox: its tag from the sandbox's first) or the kit's stand-in (kit: the
+kit's tag index) */
+struct netgame_key
+{
+	long sandbox;
+	long kit;
+	unsigned long group;
+	boolean vehicle;
+	short path;
 };
 
 struct netgame
@@ -8407,8 +8441,17 @@ struct netgame
 	struct netgame_placement items[NETGAME_MAXIMUM_ITEMS];
 	struct netgame_placement vehicles[NETGAME_MAXIMUM_ITEMS];
 	long kit[H3_STAND_IN_COUNT];     /* the kit's tag index of each stand-in (NONE: not in the kit) */
-	long itmc[H3_STAND_IN_COUNT];    /* each item stand-in's collection (NONE: unused), from 0 */
-	long vehicle_slot[H3_STAND_IN_COUNT];
+	/* the palettes' tag paths: the weapons' and equipment's first, the
+	vehicles' after (what the sandbox makes: h3_sandbox_palettes) */
+	char paths[NETGAME_MAXIMUM_PATHS][NETGAME_PATH_SIZE];
+	char const *path_pointers[NETGAME_MAXIMUM_PATHS];
+	long path_count, weapon_path_count;
+	/* the collections placed (netgame_resolve) */
+	struct netgame_key keys[NETGAME_MAXIMUM_KEYS];
+	long key_count;
+	short start_key[2];                 /* the players' start: Halo 3's assault rifle and magnum (their keys; NONE none) */
+	long itmc[NETGAME_MAXIMUM_KEYS];    /* each key's item collection (NONE: a vehicle's), from 0 */
+	long vehicle_slot[NETGAME_MAXIMUM_KEYS];
 	long itmc_count, vehicle_kinds;
 };
 
@@ -8443,6 +8486,25 @@ H3_ALIGN static short h3_spawn_game_type(char const *path)
 	return NONE;
 }
 
+/* a palette's path kept (once), its index; NONE if there is no room */
+H3_ALIGN static short netgame_path(struct netgame *ng, char const *path)
+{
+	long i;
+
+	if (!path || !path[0])
+		return NONE;
+	for (i = 0; i < ng->path_count; i++)
+	{
+		if (!strcmp(ng->paths[i], path))
+			return (short)i;
+	}
+	if (ng->path_count >= NETGAME_MAXIMUM_PATHS)
+		return NONE;
+	snprintf(ng->paths[ng->path_count], NETGAME_PATH_SIZE, "%s", path);
+	ng->path_pointers[ng->path_count] = ng->paths[ng->path_count];
+	return (short)ng->path_count++;
+}
+
 H3_ALIGN static void netgame_gather(struct build *build, unsigned char *kit, struct netgame *ng)
 {
 	static struct { unsigned long placements, palette, size; int kind; } const blocks[] = {
@@ -8452,19 +8514,27 @@ H3_ALIGN static void netgame_gather(struct build *build, unsigned char *kit, str
 		{ H3_SCNR_VEHICLES, H3_SCNR_VEHICLE_PALETTE, 0xA8, 2 },
 	};
 	struct h3_cache *cache = build->cache;
-	long left_out[H3_STAND_IN_COUNT + 1];
 	unsigned b;
 	long i;
 
 	memset(ng, 0, sizeof(*ng));
-	memset(left_out, 0, sizeof(left_out));
 	for (i = 0; i < H3_STAND_IN_COUNT; i++)
-	{
 		ng->kit[i] = scene_pack_find(kit, h3_stand_ins[i].group, h3_stand_ins[i].ce);
-		ng->itmc[i] = ng->vehicle_slot[i] = NONE;
-	}
 	if (getenv("HALO_H3_NO_NETGAME"))
 		return;
+	/* the palettes' paths (the weapons' and equipment's, then the vehicles') */
+	for (b = 1; b < sizeof(blocks) / sizeof(blocks[0]); b++)
+	{
+		long palette_count;
+		unsigned long palette;
+
+		if (b == 3)
+			ng->weapon_path_count = ng->path_count;
+		if (!h3_cache_block(cache, build->scenario + blocks[b].palette, 0x10, &palette_count, &palette))
+			continue;
+		for (i = 0; i < palette_count; i++)
+			netgame_path(ng, h3_cache_tag_name(cache, h3_cache_reference(cache, palette + 0x10 * i)));
+	}
 	for (b = 0; b < sizeof(blocks) / sizeof(blocks[0]); b++)
 	{
 		long count, palette_count;
@@ -8490,6 +8560,8 @@ H3_ALIGN static void netgame_gather(struct build *build, unsigned char *kit, str
 			path = h3_cache_tag_name(cache, h3_cache_reference(cache, palette + 0x10 * index));
 			memcpy(p.position, e + 8, 12);
 			p.yaw = readf(e + 0x14);
+			p.key = NONE;
+			p.path = NONE;
 			if (blocks[b].kind == 0)
 			{
 				p.stand_in = h3_spawn_game_type(path);
@@ -8498,46 +8570,130 @@ H3_ALIGN static void netgame_gather(struct build *build, unsigned char *kit, str
 				continue;
 			}
 			p.stand_in = (short)h3_stand_in(path);
-			if (p.stand_in == NONE || ng->kit[p.stand_in] == NONE ||
-				(blocks[b].kind == 2) != (h3_stand_ins[p.stand_in].group == 'vehi'))
-			{
-				ng->left_out++;
-				platform_log("h3 level: netgame: %s at %.1f %.1f %.1f left out (%s)", path ? path : "?", p.position[0],
-					p.position[1], p.position[2], p.stand_in == NONE ? "no stand-in" : "its stand-in not in the kit");
-				continue;
-			}
+			p.path = netgame_path(ng, path);
+			/* (a stand-in of the other kind - an item's for a vehicle - is none) */
+			if (p.stand_in != NONE && (blocks[b].kind == 2) != (h3_stand_ins[p.stand_in].group == 'vehi'))
+				p.stand_in = NONE;
 			if (blocks[b].kind == 2)
 			{
-				if (ng->vehicle_count >= NETGAME_MAXIMUM_ITEMS)
-					continue;
-				if (ng->vehicle_slot[p.stand_in] == NONE)
-					ng->vehicle_slot[p.stand_in] = ng->vehicle_kinds++;
-				ng->vehicles[ng->vehicle_count++] = p;
+				if (ng->vehicle_count < NETGAME_MAXIMUM_ITEMS)
+					ng->vehicles[ng->vehicle_count++] = p;
 			}
-			else
-			{
-				if (ng->item_count >= NETGAME_MAXIMUM_ITEMS)
-					continue;
-				if (ng->itmc[p.stand_in] == NONE)
-					ng->itmc[p.stand_in] = ng->itmc_count++;
+			else if (ng->item_count < NETGAME_MAXIMUM_ITEMS)
 				ng->items[ng->item_count++] = p;
-			}
-			left_out[p.stand_in]++;
-			platform_log("h3 level: netgame: STAND-IN %s -> %s at %.1f %.1f %.1f", path ? path : "?",
-				h3_stand_ins[p.stand_in].ce, p.position[0], p.position[1], p.position[2]);
 		}
 	}
 	ng->multiplayer = ng->start_count > 0;
+}
+
+/* the collection a placement places: its key (made if new), NONE if the
+level has nothing for it (no Halo 3 one made, no stand-in in the kit) */
+H3_ALIGN static short netgame_key(struct netgame *ng, struct h3_sandbox const *sandbox, struct netgame_placement const *p, boolean vehicle)
+{
+	char const *path = p->path != NONE ? ng->paths[p->path] : NULL;
+	long sandbox_tag = vehicle ? h3_sandbox_vehicle(sandbox, path) : h3_sandbox_weapon(sandbox, path);
+	long kit = p->stand_in != NONE ? ng->kit[p->stand_in] : NONE;
+	long i;
+
+	if (sandbox_tag == NONE && kit == NONE)
+		return NONE;
+	for (i = 0; i < ng->key_count; i++)
+	{
+		if (ng->keys[i].vehicle == vehicle && ng->keys[i].sandbox == sandbox_tag && (sandbox_tag != NONE || ng->keys[i].kit == kit))
+			return (short)i;
+	}
+	if (ng->key_count >= NETGAME_MAXIMUM_KEYS)
+		return NONE;
+	ng->keys[ng->key_count].sandbox = sandbox_tag;
+	ng->keys[ng->key_count].kit = sandbox_tag != NONE ? NONE : kit;
+	ng->keys[ng->key_count].group = sandbox_tag != NONE ? (vehicle ? 'vehi' : 'weap') : h3_stand_ins[p->stand_in].group;
+	ng->keys[ng->key_count].vehicle = vehicle;
+	ng->keys[ng->key_count].path = p->path;
+	if (vehicle)
+	{
+		ng->itmc[ng->key_count] = NONE;
+		ng->vehicle_slot[ng->key_count] = ng->vehicle_kinds++;
+	}
+	else
+	{
+		ng->itmc[ng->key_count] = ng->itmc_count++;
+		ng->vehicle_slot[ng->key_count] = NONE;
+	}
+	return (short)ng->key_count++;
+}
+
+/* every placement given its collection: the sandbox's Halo 3 weapon or
+vehicle where one is made (h3_sandbox.c), else the kit's STAND-IN (logged),
+else left out (logged) */
+H3_ALIGN static void netgame_resolve(struct netgame *ng, struct h3_sandbox const *sandbox)
+{
+	/* (the players' start: Halo 3's default, the assault rifle in hand and
+	the magnum - the game engine's starting equipment, the first held) */
+	static char const *const start[2] =
+	{
+		"objects\\weapons\\rifle\\assault_rifle\\assault_rifle", "objects\\weapons\\pistol\\magnum\\magnum"
+	};
+	long i, kept, kind;
+
+	for (i = 0; i < 2; i++)
+	{
+		struct netgame_placement p;
+
+		memset(&p, 0, sizeof(p));
+		p.stand_in = (short)h3_stand_in(start[i]);
+		p.path = netgame_path(ng, start[i]);
+		ng->start_key[i] = netgame_key(ng, sandbox, &p, FALSE);
+		platform_log("h3 level: netgame: the players start with %s: %s", i ? "the magnum" : "the assault rifle in hand",
+			ng->start_key[i] == NONE ? "none (not made, no stand-in)" : ng->keys[ng->start_key[i]].sandbox != NONE ? "Halo 3's" :
+			"the kit's STAND-IN");
+	}
+	for (kind = 0; kind < 2; kind++)
+	{
+		struct netgame_placement *list = kind ? ng->vehicles : ng->items;
+		long *count = kind ? &ng->vehicle_count : &ng->item_count;
+
+		for (i = kept = 0; i < *count; i++)
+		{
+			struct netgame_placement *p = &list[i];
+			char const *path = p->path != NONE ? ng->paths[p->path] : "?";
+
+			p->key = netgame_key(ng, sandbox, p, kind != 0);
+			if (p->key == NONE)
+			{
+				ng->left_out++;
+				platform_log("h3 level: netgame: %s at %.1f %.1f %.1f left out (%s)", path, p->position[0], p->position[1], p->position[2],
+					p->stand_in == NONE ? "no Halo 3 one made, no stand-in" : "its stand-in not in the kit");
+				continue;
+			}
+			if (ng->keys[p->key].sandbox != NONE)
+				platform_log("h3 level: netgame: Halo 3's %s at %.1f %.1f %.1f", path, p->position[0], p->position[1], p->position[2]);
+			else
+				platform_log("h3 level: netgame: STAND-IN %s -> %s at %.1f %.1f %.1f", path, h3_stand_ins[p->stand_in].ce, p->position[0],
+					p->position[1], p->position[2]);
+			list[kept++] = *p;
+		}
+		*count = kept;
+	}
 	platform_log("h3 level: netgame: %ld spawns, %ld items (%ld collections), %ld vehicles (%ld kinds), %ld placements left out",
 		ng->start_count, ng->item_count, ng->itmc_count, ng->vehicle_count, ng->vehicle_kinds, ng->left_out);
 }
 
+/* a key's tag id: the sandbox's tag's (from sandbox_first) or the kit's
+instance's */
+H3_ALIGN static unsigned long netgame_key_id(struct region *tags, struct netgame const *ng, long key, unsigned long instances, long sandbox_first)
+{
+	if (ng->keys[key].sandbox != NONE)
+		return tag_id(sandbox_first + ng->keys[key].sandbox);
+	return read32(region_at(tags, instances + XBOX_TAG_INSTANCE_SIZE * ng->keys[key].kit + 12));
+}
+
 /* the scenario's multiplayer parts written (scenario_root: this engine's
 scenario; instances the tag table; itmc_first the item collections' first
-tag): the starting locations, netgame equipment, vehicle palette and
-placements, the item collections' tags, the scenario multiplayer */
+tag; sandbox_first the sandbox's): the starting locations, netgame
+equipment, vehicle palette and placements, the item collections' tags, the
+scenario multiplayer */
 H3_ALIGN static void netgame_write(struct region *tags, struct netgame const *ng, unsigned long scenario_root,
-	unsigned long instances, long itmc_first)
+	unsigned long instances, long itmc_first, long sandbox_first)
 {
 	unsigned long starts, equipment, palette, vehicles;
 	long i;
@@ -8564,21 +8720,36 @@ H3_ALIGN static void netgame_write(struct region *tags, struct netgame const *ng
 		write32(o + 0x10, 0xFFFFFFFFUL);
 		memcpy(o + 0x40, ng->items[i].position, 12);
 		writef(o + 0x4C, ng->items[i].yaw);
-		region_reference(tags, equipment + 144 * i + 0x50, 'itmc', tag_id(itmc_first + ng->itmc[ng->items[i].stand_in]));
+		region_reference(tags, equipment + 144 * i + 0x50, 'itmc', tag_id(itmc_first + ng->itmc[ng->items[i].key]));
+	}
+	/* the starting equipment (every game type): the start's collections */
+	if (ng->start_key[0] != NONE || ng->start_key[1] != NONE)
+	{
+		unsigned long starting = region_block(tags, scenario_root + 0x390, 1, 204);
+		long k, n = 0;
+
+		if (!tags->b.failed)
+		{
+			write16(region_at(tags, starting + 4), 12);   /* every game */
+			for (k = 0; k < 2; k++)
+			{
+				if (ng->start_key[k] != NONE)
+					region_reference(tags, starting + 0x3C + 16 * n++, 'itmc', tag_id(itmc_first + ng->itmc[ng->start_key[k]]));
+			}
+		}
 	}
 	palette = region_block(tags, scenario_root + 0x24C, ng->vehicle_kinds, 48);
-	for (i = 0; i < H3_STAND_IN_COUNT && !tags->b.failed; i++)
+	for (i = 0; i < ng->key_count && !tags->b.failed; i++)
 	{
 		if (ng->vehicle_slot[i] != NONE)
-			region_reference(tags, palette + 48 * ng->vehicle_slot[i], 'vehi',
-				read32(region_at(tags, instances + XBOX_TAG_INSTANCE_SIZE * ng->kit[i] + 12)));
+			region_reference(tags, palette + 48 * ng->vehicle_slot[i], 'vehi', netgame_key_id(tags, ng, i, instances, sandbox_first));
 	}
 	vehicles = region_block(tags, scenario_root + 0x240, ng->vehicle_count, 120);
 	for (i = 0; i < ng->vehicle_count && !tags->b.failed; i++)
 	{
 		unsigned char *o = region_at(tags, vehicles + 120 * i);
 
-		write16(o, (short)ng->vehicle_slot[ng->vehicles[i].stand_in]);
+		write16(o, (short)ng->vehicle_slot[ng->vehicles[i].key]);
 		write16(o + 2, -1);
 		write16(o + 6, -1);
 		memcpy(o + 8, ng->vehicles[i].position, 12);
@@ -8588,8 +8759,8 @@ H3_ALIGN static void netgame_write(struct region *tags, struct netgame const *ng
 		/* (its multiplayer spawn flags: every game type, placed by default) */
 		write16(o + 0x5A, 0x3F3F);
 	}
-	/* the item collections: one item each, the stand-in */
-	for (i = 0; i < H3_STAND_IN_COUNT && !tags->b.failed; i++)
+	/* the item collections: one item each, Halo 3's or the stand-in */
+	for (i = 0; i < ng->key_count && !tags->b.failed; i++)
 	{
 		unsigned long root, permutations;
 
@@ -8601,9 +8772,21 @@ H3_ALIGN static void netgame_write(struct region *tags, struct netgame const *ng
 		if (tags->b.failed)
 			break;
 		writef(region_at(tags, permutations + 0x20), 1.0f);
-		region_reference(tags, permutations + 0x24, h3_stand_ins[i].group,
-			read32(region_at(tags, instances + XBOX_TAG_INSTANCE_SIZE * ng->kit[i] + 12)));
+		region_reference(tags, permutations + 0x24, ng->keys[i].group, netgame_key_id(tags, ng, i, instances, sandbox_first));
 	}
+}
+
+/* (h3_sandbox_write) the sandbox's bitmaps' pixels at the level's file's
+end: their offset */
+H3_ALIGN static unsigned long sandbox_pixels_put(void *context, void const *pixels, unsigned long size)
+{
+	struct stream *s = context;
+	unsigned long at;
+
+	stream_pad(s, 0x80);
+	at = stream_offset(s);
+	stream_put(s, pixels, size);
+	return at;
 }
 
 /* the level maps_directory/name.map made: its tags into the tag cache at
@@ -8628,7 +8811,8 @@ H3_ALIGN static boolean level_make(
 	struct region tags = { { 0 }, 0 };
 	struct region bsp = { { 0 }, 0 };
 	struct netgame *ng = NULL;
-	long itmc_first = NONE;
+	struct h3_sandbox *sandbox = NULL;
+	long itmc_first = NONE, sandbox_first = NONE;
 	unsigned long kit_data_offset, bsp_file_offset;
 	long h3_first, scenario_index, sbsp_index, lightmap_index, shader_first, bitmap_first, tag_count;
 	long collision_first, collision_count = 0;
@@ -8693,6 +8877,18 @@ H3_ALIGN static boolean level_make(
 		goto done;
 	}
 	netgame_gather(build, kit, ng);
+	/* the Halo 3 weapons, grenades and vehicles the scenario can place, made
+	from this map (h3_sandbox.c); then each placement's collection */
+	{
+		struct h3_sandbox_palettes palettes;
+
+		palettes.weapons = ng->path_pointers;
+		palettes.weapon_count = ng->weapon_path_count;
+		palettes.vehicles = ng->path_pointers + ng->weapon_path_count;
+		palettes.vehicle_count = ng->path_count - ng->weapon_path_count;
+		sandbox = h3_sandbox_gather(maps_directory, name, build->cache, &palettes, kit);
+	}
+	netgame_resolve(ng, sandbox);
 
 	/* the virtual file: its header, then as they are made the kit's pixels
 	and samples (h2kit.pack's data, read from it when asked), the bitmaps'
@@ -8822,6 +9018,10 @@ H3_ALIGN static boolean level_make(
 	/* (the netgame items' collections) */
 	itmc_first = tag_count;
 	tag_count += ng->itmc_count;
+	/* (the sandbox's: h2_weapons.c's tags, shaders, bitmaps, models) */
+	sandbox_first = tag_count;
+	tag_count += h3_sandbox_tag_count(sandbox);
+	build->sandbox_buffer_count = h3_sandbox_buffer_count(sandbox);
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -8889,11 +9089,17 @@ H3_ALIGN static boolean level_make(
 			else if (i >= itmc_first && i < itmc_first + ng->itmc_count)
 			{
 				long n;
+				char const *path = "item", *slash;
 
-				for (n = 0; n < H3_STAND_IN_COUNT && ng->itmc[n] != i - itmc_first; n++)
+				for (n = 0; n < ng->key_count && ng->itmc[n] != i - itmc_first; n++)
 					;
-				group = 'itmc', snprintf(text, sizeof(text), "h3\\items\\%s", n < H3_STAND_IN_COUNT ? h3_stand_ins[n].ce : "item");
+				if (n < ng->key_count && ng->keys[n].path != NONE)
+					path = ng->paths[ng->keys[n].path];
+				slash = strrchr(path, '\\');
+				group = 'itmc', snprintf(text, sizeof(text), "h3\\items\\%s", slash ? slash + 1 : path);
 			}
+			else if (sandbox && i >= sandbox_first && i < sandbox_first + h3_sandbox_tag_count(sandbox))
+				h3_sandbox_tag_name(sandbox, i - sandbox_first, &group, text, sizeof(text));
 			else
 				group = slot_group(i - layout.object_first), snprintf(text, sizeof(text), "h3\\instances\\object %ld",
 					i - layout.object_first);
@@ -8905,10 +9111,12 @@ H3_ALIGN static boolean level_make(
 			{
 				unsigned char *instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
 
+				unsigned long parent, grandparent;
+
+				h3_sandbox_tag_parents(group, &parent, &grandparent);
 				write32(instance, group);
-				write32(instance + 4, group == 'senv' || group == 'schi' || group == 'soso' || group == 'swat' ? 'shdr' : group == 'scen' ? 'obje' :
-					group == 'mach' || group == 'lifi' ? 'devi' : 0xFFFFFFFFUL);
-				write32(instance + 8, group == 'mach' || group == 'lifi' ? 'obje' : 0xFFFFFFFFUL);
+				write32(instance + 4, parent);
+				write32(instance + 8, grandparent);
 				write32(instance + 12, tag_id(i));
 				write32(instance + 16, tags.link + name_offset);
 				if (reference_names)
@@ -8987,7 +9195,7 @@ H3_ALIGN static boolean level_make(
 		}
 
 		/* the multiplayer level's spawns, items and vehicles */
-		netgame_write(&tags, ng, scenario_root, instances, itmc_first);
+		netgame_write(&tags, ng, scenario_root, instances, itmc_first, sandbox_first);
 
 		/* the sky: its model, in the scenario's skies */
 		if (sky_index != NONE)
@@ -9134,6 +9342,14 @@ H3_ALIGN static boolean level_make(
 		objects_write(build, &tags, instances, header, scenario_root, &layout);
 		if (result->why[0])
 			goto done;
+		/* the sandbox's tags: the Halo 3 weapons, grenades and vehicles on
+		their kit stand-ins, their models, shaders and bitmaps (h3_sandbox.c) */
+		if (sandbox && !h3_sandbox_write(sandbox, &tags, instances, sandbox_first, scenario_root, build->vertex_table, build->index_table,
+			build->buffer_next, sandbox_pixels_put, stream))
+		{
+			build_fail(build, "the Halo 3 weapons and vehicles could not be written");
+			goto done;
+		}
 
 		/* the models' shaders (shader_model: the environment shader's base and
 		detail maps; alpha tested as it was) */
@@ -9334,6 +9550,7 @@ done:
 		fclose(kit_file);
 	free(kit);
 	free(ng);
+	h3_sandbox_free(sandbox);
 	free(stream);
 	bytes_free(&tags.b);
 	bytes_free(&bsp.b);

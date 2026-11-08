@@ -197,7 +197,7 @@ H2_ALIGN static boolean h3_vehicles_on(void)
 {
 	char const *setting = getenv("HALO_H3_VEHICLES");
 
-	return setting && atoi(setting) > 0;
+	return h3w_level.on || (setting && atoi(setting) > 0);
 }
 
 H2_ALIGN static struct h3_cache *h3v_cache_open(char *why, long why_size)
@@ -211,6 +211,10 @@ H2_ALIGN static struct h3_cache *h3v_cache_open(char *why, long why_size)
 		named = getenv("HALO_H3_WEAPONS_MAP");
 	if (!named)
 		named = getenv("HALO_H3_ANIMATION_MAP");
+	/* (a Halo 3 level: its own map - every multiplayer map holds its own
+	vehicles' tags) */
+	if (h3w_level.on)
+		return h3w_level.cache ? h3w_level.cache : h3_cache_open(h3w_level.directory, h3w_level.name, why, why_size);
 	if (!h3_spartan_maps_directory(directory, sizeof(directory)))
 	{
 		snprintf(why, (size_t)why_size, "no Halo 3 maps in the content folder");
@@ -1319,7 +1323,7 @@ H2_ALIGN static void h3_vehicles_gather(struct build *build)
 	long k;
 
 	h3v_made_count = 0;
-	if (!h3_vehicles_on() || !h2_cache_is_mcc(build->cache) || h2_level_is_main_menu(build->cache))
+	if (!h3_vehicles_on() || (!h3w_level.on && (!h2_cache_is_mcc(build->cache) || h2_level_is_main_menu(build->cache))))
 		return;
 	why[0] = 0;
 	cache = h3v_cache_open(why, sizeof(why));
@@ -1334,9 +1338,14 @@ H2_ALIGN static void h3_vehicles_gather(struct build *build)
 		struct h2v_vehicle *v;
 		struct h3v_vehicle *h3 = &h3v_made[h3v_made_count];
 
-		if (!getenv("HALO_H2_ALL_VEHICLES") && !h2v_placed(build->cache, h2v_kinds[k].collection))
+		/* (the vehicles the level places: a Halo 3 level's palette's,
+		else the Halo 2 level's netgame collections') */
+		if (!getenv("HALO_H2_ALL_VEHICLES") &&
+			(h3w_level.on ? !h3w_level_names(h2v_kinds[k].pieces[0].render_model) : !h2v_placed(build->cache, h2v_kinds[k].collection)))
+		{
 			continue;
-		if (build->gather_trim_bytes)
+		}
+		if (build->cache && build->gather_trim_bytes)
 			h2_cache_trim_past(build->cache, build->gather_trim_bytes);
 		{
 			char unit[96];
@@ -1353,7 +1362,8 @@ H2_ALIGN static void h3_vehicles_gather(struct build *build)
 		h3v_made_kind[h3v_made_count++] = k;
 		h2v.vehicles[h2v.count++] = v;
 	}
-	h3_cache_close(cache);
+	if (cache != h3w_level.cache)
+		h3_cache_close(cache);
 }
 
 /* ---------- public code: the h3/direct-level lane's lookup */

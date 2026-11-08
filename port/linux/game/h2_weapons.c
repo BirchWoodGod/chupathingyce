@@ -689,6 +689,7 @@ static struct
 weapons in h2w.weapons, HALO_H3_WEAPONS) */
 struct h3w_weapon;
 static boolean h3_weapons_replaces(long kind);
+static boolean h3_weapons_level_on(void);
 static void h3_weapons_gather(struct build *build);
 static char const *h3_weapons_label(struct h2w_weapon const *w);
 static void h3_weapons_damage_write(struct build *build, struct region *r, unsigned long instances, unsigned long projectile_root,
@@ -743,7 +744,8 @@ H2_ALIGN static void h2w_write_real(void *at, float value)
 modifiers for the players' material types Halo 2's damage table's */
 H2_ALIGN static void h2w_cache_damage_modifiers_write(struct h2_cache *cache, struct region *r, unsigned long damage_root, long damage_tag)
 {
-	if (damage_tag != NONE)
+	/* (no Halo 2 map - a Halo 3 level's, h3_sandbox.c: the stand-in's stay) */
+	if (cache && damage_tag != NONE)
 	{
 		h2_damage_modifiers_write(cache, damage_tag,
 			region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.material_modifiers)), h2w_write_real);
@@ -5949,7 +5951,7 @@ H2_ALIGN static void h2w_damage_values_write(struct h2_cache *cache, struct regi
 {
 	struct h2_cache_tag d;
 
-	if (damage_tag == NONE || !h2_cache_tag_get(cache, damage_tag, &d))
+	if (!cache || damage_tag == NONE || !h2_cache_tag_get(cache, damage_tag, &d))
 		return;
 	h2_damage_effect_write(cache, damage_tag, region_at(r, root), h2w_write_real);
 	writef(region_at(r, root + offsetof(struct damage_effect_definition, falloff_radius)), h2w_read_real(cache, d.address));
@@ -6446,7 +6448,7 @@ H2_ALIGN static void h2w_grenade_category_write(struct h2_cache *cache, struct r
 {
 	struct h2_cache_tag d;
 
-	if (tag != NONE && h2_cache_tag_get(cache, tag, &d))
+	if (cache && tag != NONE && h2_cache_tag_get(cache, tag, &d))
 	{
 		short category = (short)read16((unsigned char const *)h2_cache_at(cache, d.address + 0x12, 2));
 
@@ -6469,7 +6471,7 @@ H2_ALIGN static void h2w_grenade_explosion_values_write(struct h2_cache *cache, 
 	h2w_cache_damage_modifiers_write(cache, r, damage_root, g->explosion.tag);
 	/* (its camera impulse, shaking and shake radius Halo 2's too: the
 	kit's grenades' shook as the kit's) */
-	if (g->explosion.tag != NONE && h2_cache_tag_get(cache, g->explosion.tag, &jd))
+	if (cache && g->explosion.tag != NONE && h2_cache_tag_get(cache, g->explosion.tag, &jd))
 	{
 		h2w_damage_camera(cache, jd.address, r, damage_root, g->explosion.tag);
 		/* (its flashes Halo 2's: the kit grenade's full yellow, 0.7 for a
@@ -7748,6 +7750,49 @@ H2_ALIGN static void h2w_weapon_root_values_write(struct region *r, unsigned lon
 	}
 }
 
+/* whether made weapon i takes every reference to the kit's tag index (its
+stand-in): a Halo 2 level's rule, the first replaces_base weapon made on
+that stand-in (the battle rifle on the assault rifle, the magnum on the
+pistol); a Halo 3 level's (h3_sandbox.c), the Halo 3 weapon of the kit
+weapon's own kind where it is made - the assault rifle's, the pistol's magnum,
+the plasma pistol's... (the game engine's weapon list and the Spartan's own
+pistol then start the players with Halo 3's) -, else Halo 2's rule */
+H2_ALIGN static boolean h2w_replaces_base(long i, long index)
+{
+	static struct { char const *base; char const *collection; } const twins[] =
+	{
+		{ "weapons\\assault rifle\\assault rifle", "assault_rifle" },
+		{ "weapons\\pistol\\pistol", "magnum" },
+		{ "weapons\\plasma pistol\\plasma pistol", "plasma_pistol" },
+		{ "weapons\\plasma rifle\\plasma rifle", "plasma_rifle" },
+		{ "weapons\\needler\\needler", "needler" },
+		{ "weapons\\shotgun\\shotgun", "shotgun" },
+		{ "weapons\\sniper rifle\\sniper rifle", "sniper_rifle" },
+		{ "weapons\\rocket launcher\\rocket launcher", "rocket_launcher" },
+	};
+	struct h2w_weapon const *w = h2w.weapons[i];
+
+	if (index < 0 || index != w->base_weapon)
+		return FALSE;
+	if (h3_weapons_level_on())
+	{
+		unsigned long t;
+
+		for (t = 0; t < sizeof(twins) / sizeof(twins[0]); t++)
+		{
+			if (!strcmp(h2w_kinds[w->kind].base, twins[t].base))
+			{
+				long twin = h2_weapons_for(twins[t].collection);
+
+				if (twin != NONE)
+					return twin == i * H2W_TAGS_PER_WEAPON;
+				break;
+			}
+		}
+	}
+	return h2w_kinds[w->kind].replaces_base;
+}
+
 H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first,
 	unsigned long scenario_root)
 {
@@ -7845,7 +7890,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 
 				for (i = 0; i < h2w.count; i++)
 				{
-					if (index >= 0 && index == h2w.weapons[i]->base_weapon && h2w_kinds[h2w.weapons[i]->kind].replaces_base)
+					if (h2w_replaces_base(i, index))
 						region_reference(r, entry, 'weap', tag_id(first + H2W_TAGS_PER_WEAPON * i));
 				}
 			}
@@ -7873,7 +7918,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			index = (long)(read32(p + 12) & 0xFFFF);
 			for (i = 0; i < h2w.count; i++)
 			{
-				if (index == h2w.weapons[i]->base_weapon && h2w_kinds[h2w.weapons[i]->kind].replaces_base &&
+				if (h2w_replaces_base(i, index) &&
 					read32(p + 12) == read32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 12)))
 				{
 					region_reference(r, at, 'weap', tag_id(first + H2W_TAGS_PER_WEAPON * i));
@@ -7887,7 +7932,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			made only where the level hands it out -: Halo 2's SMG, the
 			multiplayer start's second weapon - the cyborg's own pistol, which
 			the game engine starts a player with, and the weapon sets' pistol) */
-			if (i == h2w.count && index == h2w.kit_pistol && smg_made != NONE &&
+			if (i == h2w.count && index == h2w.kit_pistol && smg_made != NONE && !h3_weapons_level_on() &&
 				read32(p + 12) == read32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 12)))
 			{
 				region_reference(r, at, 'weap', tag_id(first + smg_made));
@@ -7901,7 +7946,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 	rounds 0x30/0x32, secondary 0x34, rounds 0x3C/0x3E, frag and plasma
 	grenades 0x40/0x41) - 01a starts unarmed, 01b with nothing, 03a with
 	what Halo 2 gives -; a weapon not made here, or "unarmed", none */
-	if (strstr(h2_cache_scenario_path(build->cache), "\\solo\\") && read32(region_at(r, scenario_root + 0x348)))
+	if (build->cache && strstr(h2_cache_scenario_path(build->cache), "\\solo\\") && read32(region_at(r, scenario_root + 0x348)))
 	{
 		struct h2_cache *cache = build->cache;
 		struct h2_cache_tag scenario;
@@ -7948,15 +7993,18 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 	/* the players' starting weapons: Halo 2's battle rifle and SMG (its
 	multiplayer games' default start) where they are made (a campaign
 	level's profiles are its own, Halo 2's: h2_level.c) */
+	/* (a Halo 3 level's: Halo 3's default start, the assault rifle and the
+	magnum - h3_weapons.c) */
 	if (build->multiplayer)
 	{
 		static char const *const start[2] = { "battle_rifle", "smg" };
+		static char const *const h3_start[2] = { "assault_rifle", "magnum" };
 		long k;
 		unsigned long profiles = read32(region_at(r, scenario_root + 0x348 + 4));
 
 		for (k = 0; k < 2; k++)
 		{
-			long made = h2_weapons_for(start[k]);
+			long made = h2_weapons_for(h3_weapons_level_on() ? h3_start[k] : start[k]);
 
 			if (made != NONE && profiles && read32(region_at(r, scenario_root + 0x348)))
 			{
@@ -8107,13 +8155,13 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		{
 			struct h2_cache_tag ready_tag;
 
-			if (h2_cache_tag_get(build->cache, w->h2_tag, &ready_tag) && h2_cache_reference(build->cache, ready_tag.address + 0x140) != NONE)
+			if (build->cache && h2_cache_tag_get(build->cache, w->h2_tag, &ready_tag) && h2_cache_reference(build->cache, ready_tag.address + 0x140) != NONE)
 				region_reference(r, root + offsetof(struct weapon_definition, weapon.ready_effect), 'effe', tag_id(weapon_index + H2W_SLOT_READY_EFFECT));
 			else
 				region_reference(r, root + offsetof(struct weapon_definition, weapon.ready_effect), 0, 0xFFFFFFFFUL);
 			/* (its overheated effect the same way: Halo 2's weap @16C, no
 			stand-in's) */
-			if (h2_cache_tag_get(build->cache, w->h2_tag, &ready_tag) && h2_cache_reference(build->cache, ready_tag.address + 0x16C) != NONE)
+			if (build->cache && h2_cache_tag_get(build->cache, w->h2_tag, &ready_tag) && h2_cache_reference(build->cache, ready_tag.address + 0x16C) != NONE)
 				region_reference(r, root + offsetof(struct weapon_definition, weapon.overheated_effect), 'effe', tag_id(weapon_index + H2W_SLOT_OVERHEATED_EFFECT));
 			else
 				region_reference(r, root + offsetof(struct weapon_definition, weapon.overheated_effect), 0, 0xFFFFFFFFUL);

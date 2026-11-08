@@ -273,13 +273,75 @@ static struct
 	struct { char name[H3_SPARTAN_NAME_SIZE]; long bitmap; } made[H3W_MAXIMUM_BITMAPS];
 } h3w_bitmaps;
 
+/* (h3_sandbox.c: a Halo 3 level made from its own map) the level being
+made: on, its map, and the tag paths its scenario's palettes name - what it
+can place; the weapons and vehicles made are these (and the players' start)
+from that map, no Halo 2 level's rules */
+static struct
+{
+	boolean on;
+	char directory[256];
+	char name[64];
+	char const *const *paths;
+	long path_count;
+	struct h3_cache *cache;     /* the level's own map, open (borrowed: not closed here); NULL opens it */
+} h3w_level;
+
 /* ---------- private code: helpers */
 
 H2_ALIGN static boolean h3_weapons_on(void)
 {
 	char const *setting = getenv("HALO_H3_WEAPONS");
 
-	return setting && atoi(setting) > 0;
+	return h3w_level.on || (setting && atoi(setting) > 0);
+}
+
+/* (a Halo 3 level) whether its palettes name the tag path (a weap's or a
+vehi's full path) */
+H2_ALIGN static boolean h3w_level_names(char const *path)
+{
+	long i;
+
+	for (i = 0; path && i < h3w_level.path_count; i++)
+	{
+		if (h3w_level.paths[i] && !strcmp(h3w_level.paths[i], path))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* (a Halo 3 level) whether the weapon of a collection is made for it: one
+its palettes name, or the players' starting weapons (Halo 3's default start,
+the assault rifle and the magnum: h3_weapons_start), or every one
+(HALO_H2_ALL_WEAPONS) */
+H2_ALIGN static boolean h3w_level_wants(char const *h3_path, char const *collection)
+{
+	return h3w_level_names(h3_path) || !strcmp(collection, "assault_rifle") || !strcmp(collection, "magnum") ||
+		getenv("HALO_H2_ALL_WEAPONS") != NULL;
+}
+
+/* (h3_sandbox.c) the Halo 3 level being made named, and let go */
+H2_ALIGN static void h3_weapons_level_begin(char const *directory, char const *name, char const *const *paths, long path_count,
+	struct h3_cache *cache)
+{
+	memset(&h3w_level, 0, sizeof(h3w_level));
+	h3w_level.on = TRUE;
+	h3w_level.cache = cache;
+	snprintf(h3w_level.directory, sizeof(h3w_level.directory), "%s", directory ? directory : "");
+	snprintf(h3w_level.name, sizeof(h3w_level.name), "%s", name ? name : "");
+	h3w_level.paths = paths;
+	h3w_level.path_count = path_count;
+}
+
+H2_ALIGN static void h3_weapons_level_end(void)
+{
+	memset(&h3w_level, 0, sizeof(h3w_level));
+}
+
+/* (h2_weapons.c) whether a Halo 3 level is being made */
+H2_ALIGN static boolean h3_weapons_level_on(void)
+{
+	return h3w_level.on;
 }
 
 /* this engine's marker and node names are spaced, Halo 3's underscored */
@@ -307,6 +369,9 @@ H2_ALIGN static struct h3_cache *h3w_cache_open(char *why, long why_size)
 
 	if (!named)
 		named = getenv("HALO_H3_ANIMATION_MAP");
+	/* (a Halo 3 level: its own map, whatever it holds - the level's open one) */
+	if (h3w_level.on)
+		return h3w_level.cache ? h3w_level.cache : h3_cache_open(h3w_level.directory, h3w_level.name, why, why_size);
 	if (!h3_spartan_maps_directory(directory, sizeof(directory)))
 	{
 		snprintf(why, (size_t)why_size, "no Halo 3 maps in the content folder");
@@ -1511,7 +1576,7 @@ H2_ALIGN static void h3_weapons_gather(struct build *build)
 
 	h3w_bitmaps.count = 0;
 	h3w_grenades_made = FALSE;
-	if (!h3_weapons_on() || !h2_cache_is_mcc(build->cache) || h2_level_is_main_menu(build->cache))
+	if (!h3_weapons_on() || (!h3w_level.on && (!h2_cache_is_mcc(build->cache) || h2_level_is_main_menu(build->cache))))
 		return;
 	why[0] = 0;
 	cache = h3w_cache_open(why, sizeof(why));
@@ -1529,14 +1594,16 @@ H2_ALIGN static void h3_weapons_gather(struct build *build)
 			;
 		if (kind >= (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])))
 			continue;
-		/* (only the weapons the level can hand out, as h2_weapons_gather) */
-		if (!h2w_level_uses(build->cache, h2w_kinds[kind].h2) && strcmp(h2w_kinds[kind].collection, "battle_rifle") &&
-			strcmp(h2w_kinds[kind].collection, "smg") && !getenv("HALO_H2_ALL_WEAPONS"))
+		/* (only the weapons the level can hand out, as h2_weapons_gather; a
+		Halo 3 level's: its palettes' and the start's) */
+		if (h3w_level.on ? !h3w_level_wants(h3w_kinds[i].h3, h2w_kinds[kind].collection) :
+			(!h2w_level_uses(build->cache, h2w_kinds[kind].h2) && strcmp(h2w_kinds[kind].collection, "battle_rifle") &&
+			strcmp(h2w_kinds[kind].collection, "smg") && !getenv("HALO_H2_ALL_WEAPONS")))
 		{
 			platform_log("h3 weapons: %s: the level hands out no %s: not made", h3w_kinds[i].h3, h2w_kinds[kind].collection);
 			continue;
 		}
-		if (build->gather_trim_bytes)
+		if (build->cache && build->gather_trim_bytes)
 			h2_cache_trim_past(build->cache, build->gather_trim_bytes);
 		{
 			char unit[96];
@@ -1563,7 +1630,8 @@ H2_ALIGN static void h3_weapons_gather(struct build *build)
 			platform_log("h3 weapons: %s not found in %s", h3w_kinds[i].h3, h3_cache_name(cache));
 	}
 	h3_weapons_grenades_gather(build, cache);
-	h3_cache_close(cache);
+	if (cache != h3w_level.cache)
+		h3_cache_close(cache);
 }
 
 /* a Halo 3 damage effect's values on a damage effect of the build at root
