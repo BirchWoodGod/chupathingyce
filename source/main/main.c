@@ -9411,6 +9411,61 @@ static void main_test_h2run_update(
 		h2_run_log("harness", "skip the cinematic");
 		main_skip_cinematic();
 	}
+	/* (a tutorial's waits on the player's input - look up, look down, press
+	this: training_look, 01a, 04a - pretended every 2 s while waited on) */
+	if (!in_cinematic && (now - level_start) % 60 == 30)
+	{
+		long hs_runtime_waits_for_text(char const *needle);
+		void player_control_action_test_pretend(void);
+		struct player_control *control = local_player_get_player_index(0) != NONE ? player_control_get(0) : NULL;
+
+		if (control && hs_runtime_waits_for_text("player0_looking_up"))
+		{
+			control->desired_angles.pitch = DEGREES_TO_RADIANS(40.0f);
+			h2_run_log("harness", "input: looked up");
+			last_fight = now;
+		}
+		else if (control && hs_runtime_waits_for_text("player0_looking_down"))
+		{
+			control->desired_angles.pitch = DEGREES_TO_RADIANS(-40.0f);
+			h2_run_log("harness", "input: looked down");
+			last_fight = now;
+		}
+		/* (a wait for the player to leave a volume - 01a's tv_start_spot,
+		where the training wants a step forward: a few metres one way, then
+		the others in turn, onto ground of the loaded BSP) */
+		if (local_player_get_player_index(0) != NONE && hs_runtime_waits_for_text("(not (volume_test_object") &&
+			player_get(local_player_get_player_index(0))->unit_index != NONE)
+		{
+			static int turn;
+			long unit_index = player_get(local_player_get_player_index(0))->unit_index;
+			real_point3d where, to;
+			int k;
+
+			object_get_origin(unit_index, &where);
+			for (k = 0; k < 8; k++)
+			{
+				real angle = (real)((turn + k) % 8) * 0.785398f;
+				char command[96];
+
+				to.x = where.x + 4.0f * cosf(angle);
+				to.y = where.y + 4.0f * sinf(angle);
+				to.z = where.z + 0.3f;
+				if (scenario_leaf_index_from_point(&to) == NONE)
+					continue;
+				snprintf(command, sizeof(command), "@goto %.2f %.2f %.2f", (double)to.x, (double)to.y, (double)to.z);
+				main_test_goto(command);
+				h2_run_log("harness", "input: stepped out of a volume a script waits to be left (%s)", command);
+				break;
+			}
+			turn = (turn + k + 1) % 8;
+		}
+		if (hs_runtime_waits_for_text("player_action_test"))
+		{
+			player_control_action_test_pretend();
+			h2_run_log("harness", "input: every action pretended");
+		}
+	}
 	/* (the fight: the nearest seen enemy faced and shot at, as cmds.py's) */
 	if (!in_cinematic && now - last_fight >= 60)
 	{
@@ -9468,6 +9523,16 @@ static void main_test_h2run_update(
 		csstrncpy(halo_screenshot_name, name, sizeof(halo_screenshot_name) - 1);
 		h2_run_log("shot", "%s", name);
 		last_shot = now;
+	}
+	/* (stuck: no beat for 4 minutes - fast - or 10 - real: the script
+threads and what they wait on logged, and the run ends) */
+	if (now - last_beat_tick >= (main_h2run_mode == 1 ? 240 : 600) * 30)
+	{
+		void hs_runtime_log_threads(void);
+
+		h2_run_log("harness", "end: stuck (no beat for %ld s)", (now - last_beat_tick) / 30);
+		hs_runtime_log_threads();
+		exit(4);
 	}
 	if (main_h2run_limit && now - level_start >= main_h2run_limit)
 	{

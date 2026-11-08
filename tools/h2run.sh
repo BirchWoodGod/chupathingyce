@@ -61,14 +61,32 @@ run_pc() {
 }
 
 run_vita() {
-	# (the dev Vita: ~/halo-test-out/devvita's tools - its README; the rig's
-	# LOCK held, the game started with these commands in its env.txt, the log
-	# pulled back when the run ends; never written while the game runs)
+	# (the dev Vita, ~/halo-test-out/devvita - its README: `vita run` takes the
+	# rig's LOCK (queues behind other lanes), deploys the test VPK (VPK=, an
+	# insider-variant test build, not --release), writes this env.txt, starts
+	# the game, follows halo.log over FTP until the run's end line, restores the
+	# env file it found; shots are pulled after the game ended. Never written
+	# to while the game runs.)
 	local m=$1 dir=$OUT/$1-vita$suffix
 	local dv=${DEVVITA:-$HOME/halo-test-out/devvita}
-	[ -x "$dv/h2run-vita.sh" ] || { echo "no $dv/h2run-vita.sh (see tools/h2run/README.md)"; exit 2; }
+	local vpk=${VPK:-$root/build/vita/halo.vpk} elf=${ELF:-$root/build/vita/halo.elf}
+	local data=${VITA_DATA:-ux0:data/project-ark-insider}
 	rm -rf "$dir"; mkdir -p "$dir/shots"
-	"$dv/h2run-vita.sh" "$m" "$mode" "$LIMIT" "$dir" "${CMDS:-}"
+	local cmds="M30:map_name scenarios\\solo\\$m\\$m;L1:@h2run $mode $LIMIT${CMDS:+;$CMDS}"
+	printf '%s\n' HALO_NO_MOVIES=1 HALO_H2_RUN=1 HALO_FRAME_TIMING=300 "HALO_SCREENSHOT_DIR=$data/shots/h2run-$m" \
+		"HALO_TEST_COMMANDS=$cmds" ${VENVX:-} > "$dir/env.txt"
+	local before=$(ls "$dv/results" | sort | tail -1)
+	echo "$(date +%T) $m $mode (vita): waiting for the rig, then up to $(( LIMIT * 2 + 600 )) s"
+	(cd "$dv" && ./vita run "$vpk" "$dir/env.txt" --elf "$elf" --timeout $(( LIMIT * 2 + 600 )) --hang 300 --no-shot \
+		--done "h2run .* harness end: ") > "$dir/vita-run.txt" 2>&1
+	local res=$(ls "$dv/results" | sort | tail -1)
+	if [ "$res" != "$before" ]; then
+		cp "$dv/results/$res/run.log" "$dir/run.log" 2>/dev/null
+		cp "$dv/results/$res/summary.txt" "$dir/vita-summary.txt" 2>/dev/null
+		echo "devvita result: $dv/results/$res" >> "$dir/vita-run.txt"
+		(cd "$dv" && ./vita pull "$data/shots/h2run-$m" "$dir/shots") >> "$dir/vita-run.txt" 2>&1
+	fi
+	[ -f "$dir/run.log" ] || { echo "no log from the Vita: $dir/vita-run.txt"; return; }
 	finish $m "$dir"
 }
 
