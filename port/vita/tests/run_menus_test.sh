@@ -341,7 +341,7 @@
 #            else SKIP - a game build never takes a test server): the row opens the screen, the
 #            Halo 2 rows off, SIGN IN: the QR, the fake's approval, the progress, the end (Halo CE's
 #            made-up files in the case's own folder, revoked and logged off), Circle back; with
-#            HALO_TEST_SHOTS, each screen's picture
+#            HALO_TEST_SHOTS, each screen's picture (HALO_TEST_STEAM_SPANISH=1: in Spanish, the Vita's buttons)
 #   h3mods   the Halo 3 MOD MANAGER (menus/halo3/mods.xml, the main menu's) over
 #            content made at test time (mods_data: a modded Xbox map made from
 #            Blood Gulch, a corrupt file, a Custom Edition header with nothing
@@ -2383,7 +2383,8 @@ for case in $cases; do
 		# Halo 2 rows off, SIGN IN; the download; Circle back)
 		run h3steam "$menus_data" 75 "wait:150:3000 start:150:2500 down:150:500 down:150:500 down:150:500 a wait:150:4000 down:150:500 down:150:500 down:150:500 a wait:150:4000 down:150:500 a wait:150:800 down:150:500 a wait:150:800 down:150:500 a wait:150:40000 b wait:150:3000" \
 			HALO_MENU_STYLE=halo3 HALO_STEAM_TEST_CM="ws://127.0.0.1:$fake_cm/cmsocket/" \
-			HALO_STEAM_TEST_CDN="http://127.0.0.1:$fake_cdn" HALO_STEAM_TEST_ROOT="$out/h3steam/card"
+			HALO_STEAM_TEST_CDN="http://127.0.0.1:$fake_cdn" HALO_STEAM_TEST_ROOT="$out/h3steam/card" \
+			${HALO_TEST_STEAM_SPANISH:+HALO_LANGUAGE=es "HALO_TEST_LANG_DIR=$root/port/vita/app0/lang" HALO_BUTTON_ICONS=playstation}
 		exec 7>&-
 		wait "$fake_pid" 2>/dev/null || true
 		check_h3 h3steam halo3
