@@ -138,7 +138,7 @@ own. */
 /* model_pass_vertex_source's varyings: the model's compressed vertices
 skinned by its node matrices (c[60 + 3 node], cD), out: the base map's
 coordinates, the two lights' and the eye's directions in tangent space */
-static char const vita_h2_model_pass_vertex_body[] =
+static __attribute__((unused)) char const vita_h2_model_pass_vertex_body[] =
 	"\t\tfloat h_i0 = floor(v5.x * cA[7].w + 0.001);\n"
 	"\t\tfloat h_i1 = floor(v5.y * cA[7].w + 0.001);\n"
 	"\t\tfloat h_w0 = v6.x, h_w1 = v6.w - v6.x;\n"
@@ -230,5 +230,62 @@ static __attribute__((unused)) char const vita_h2_model_plasma_illum_fragment_bo
 	"\tif (time > 1.5) s2 = 1.0;\n"
 	"\tfloat3 c = s2 * h2u[0].rgb * t.r + t.g * h2u[1].rgb + t.b * h2u[2].rgb;\n"
 	"\treturn float4(saturate(c), 0.0);\n";
+
+/* h2_water_fragment_source's (rasterizer_xbox_water.c: Halo 2's
+water_static pass over a converted level's sea and its pools' 2D
+reflections): tex0 the ripple target (its levels 128, 64 and 32 chained -
+d3d8_gxm.c render_target_chain - so the sampler's own level is the GLSL's
+min(textureQueryLod, 2)), tex1 the fresnel map, tex2 the screen's copy,
+tex3 the reflection map (2D: the sky by azimuth and elevation, or a pool's
+own map at the screen's coordinates). wpos from the top, as the GL
+device's flipped target has gl_FragCoord: the eye rays' ndc.y turned over
+as the GL's are; the copy's lookup turned over by h2u[1].y (1 on the
+hardware, as on GL).
+h2u[10] the fog colour (the GL program's fog_color: D3DRS_FOGCOLOR). The
+bump flipbook sheet (h2u[8]) is the PC's alone: not here */
+static __attribute__((unused)) char const vita_h2_water_body[] =
+	"\tfloat2 uv = (wpos.xy - h2u[0].xy) / max(h2u[0].zw, float2(1.0, 1.0));\n"
+	"\tfloat2 ndc = uv * 2.0 - 1.0;\n"
+	"\tndc.y = -ndc.y;\n"
+	"\tfloat3 d = normalize(h2u[4].xyz + h2u[5].xyz * (ndc.x * h2u[4].w * h2u[5].w) + h2u[6].xyz * (ndc.y * h2u[4].w));\n"
+	"\tfloat3 e = -d;\n"
+	"\tfloat along = h2u[6].w / max(-d.z, 0.001);\n"
+	"\tfloat2 world = float2(h2u[2].w, h2u[3].g) + d.xy * along;\n"
+	"\tfloat2 tc = world * h2u[1].z;\n"
+	"\tfloat4 b = tex2D(tex0, tc);\n"
+	"\tfloat3 bn = (b.rgb * 255.0 - 128.0) / 127.0;\n"
+	"\tbn.xy *= h2u[9].x;\n"
+	"\tbn.xy /= 1.0 + along * h2u[3].b;\n"
+	"\tfloat3 n = normalize(bn);\n"
+	"\tfloat2 o = n.xy * h2u[1].x;\n"
+	"\tfloat2 suv = uv, so = o;\n"
+	"\tif (h2u[1].y > 0.5) { suv.y = 1.0 - suv.y; so.y = -so.y; }\n"
+	"\tfloat3 scene = tex2D(tex2, clamp(suv + so, float2(0.002, 0.002), float2(0.998, 0.998))).rgb;\n"
+	"\tfloat3 r;\n"
+	"\tif (h2u[9].y > 0.5) r = reflect(d, n);\n"
+	"\telse\n"
+	"\t{\n"
+	"\t\tfloat2 ndc2 = ndc + 2.0 * o * float2(1.0, -1.0);\n"
+	"\t\tr = normalize(h2u[4].xyz + h2u[5].xyz * (ndc2.x * h2u[4].w * h2u[5].w) + h2u[6].xyz * (ndc2.y * h2u[4].w));\n"
+	"\t\tr.z = -r.z;\n"
+	"\t}\n"
+	"\tfloat3 refl;\n"
+	"\tif (h2u[1].w > 0.5)\n"
+	"\t{\n"
+	"\t\tfloat el = asin(clamp(r.z, 0.02, 1.0)) / 1.5707963;\n"
+	"\t\tfloat az = atan2(r.y, r.x) / 6.2831853 + 0.5;\n"
+	"\t\trefl = tex2D(tex3, float2(az, el)).rgb;\n"
+	"\t}\n"
+	"\telse refl = tex2D(tex3, uv + float2(o.x, -o.y)).rgb;\n"
+	"\tfloat4 f = tex2D(tex1, float2(0.5 + 0.5 * min(length(e.xy), 1.0), 0.5));\n"
+	"\tfloat3 fn = normalize(f.rgb * 2.0 - 1.0);\n"
+	"\tfloat glitter = pow(max(dot(fn, h2u[2].xyz), 0.0), 8.0);\n"
+	"\tfloat3 c = f.a * refl + (1.0 - f.a) * scene + glitter * h2u[3].r;\n"
+	"\tfloat fogged = saturate((along - h2u[7].x) / max(h2u[7].y - h2u[7].x, 0.001)) * h2u[7].z;\n"
+	"\tif (h2u[3].a > 3.5) return float4(refl, 1.0);\n"
+	"\tif (h2u[3].a > 2.5) return float4(f.aaa, 1.0);\n"
+	"\tif (h2u[3].a > 1.5) return float4(n * 0.5 + 0.5, 1.0);\n"
+	"\tif (h2u[3].a > 0.5) return float4(scene, 1.0);\n"
+	"\treturn float4(lerp(c, h2u[10].rgb, fogged), 1.0);\n";
 
 #endif
