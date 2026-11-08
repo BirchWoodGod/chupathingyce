@@ -224,12 +224,27 @@ static struct
 
 /* ---------- private code */
 
+/* (debug switches read once: getenv walks the environment, and these were
+asked once a pose - 17000 times for one cutscene animation's decode, every
+node of every animated object a tick) */
+static boolean env_switch(char const *name, signed char *cached)
+{
+	if (*cached < 0)
+		*cached = getenv(name) != NULL;
+	return *cached != 0;
+}
+
+static signed char env_conjugate = -1, env_no_scale = -1, env_test_defaults = -1;
+#define ENV_CONJUGATE() env_switch("HALO_H2_CINEMATIC_CONJUGATE", &env_conjugate)
+#define ENV_NO_SCALE() env_switch("HALO_H2_CINEMATIC_NO_SCALE", &env_no_scale)
+#define ENV_TEST_DEFAULTS() env_switch("HALO_H2_CINEMATIC_TEST_DEFAULTS", &env_test_defaults)
+
 static void place_from_quaternion(float const q[4], float const t[3], struct place *place)
 {
 	float x = q[0], y = q[1], z = q[2], w = q[3];
 	float n = x * x + y * y + z * z + w * w;
 
-	if (getenv("HALO_H2_CINEMATIC_CONJUGATE"))
+	if (ENV_CONJUGATE())
 		x = -x, y = -y, z = -z;
 	if (n > 0.0f)
 	{
@@ -332,6 +347,137 @@ static void track_free(struct track *track)
 	memset(track, 0, sizeof(*track));
 }
 
+/* (port) the tracks decoded lately, kept: a looping animation a
+cutscene's Marines start again and again (marine_fist_loop 53 nodes x 177
+frames, 158-167 ms on the Vita each time) and the same animation on two
+objects decode once. Copies of the decode, by the level's cache, the
+graph's handle and the name, the latest used kept within KEPT_BYTES;
+emptied with the level (h2_cinematics_dispose) */
+enum { KEPT_TRACKS = 16, KEPT_BYTES = 2 << 20 };
+static struct
+{
+	struct
+	{
+		void const *cache;
+		long graph_handle;
+		char name[64];
+		struct track track;
+		unsigned long bytes, used;
+	} tracks[KEPT_TRACKS];
+	unsigned long bytes, clock, hits;
+} kept;
+
+static unsigned long track_bytes(struct track const *track)
+{
+	unsigned long bytes = sizeof(struct place) * (unsigned long)track->frame_count;
+
+	if (track->poses)
+		bytes += sizeof(struct h2_animation_pose) * (unsigned long)track->node_count * (unsigned long)track->frame_count +
+			(unsigned long)track->node_count + 1 + 32 * (unsigned long)track->node_count;
+	return bytes;
+}
+
+/* a copy of from in to, whole or not at all */
+static boolean track_copy(struct track *to, struct track const *from)
+{
+	memset(to, 0, sizeof(*to));
+	to->frame_count = from->frame_count;
+	to->node_count = from->node_count;
+	to->scaled = from->scaled;
+	to->frames = malloc(sizeof(struct place) * (size_t)from->frame_count);
+	if (to->frames)
+		memcpy(to->frames, from->frames, sizeof(struct place) * (size_t)from->frame_count);
+	if (from->poses)
+	{
+		size_t poses = sizeof(struct h2_animation_pose) * (size_t)from->node_count * (size_t)from->frame_count;
+
+		to->poses = malloc(poses);
+		to->sets = malloc((size_t)from->node_count + 1);
+		to->node_names = malloc(32 * (size_t)from->node_count);
+		if (to->poses)
+			memcpy(to->poses, from->poses, poses);
+		if (to->sets)
+			memcpy(to->sets, from->sets, (size_t)from->node_count + 1);
+		if (to->node_names)
+			memcpy(to->node_names, from->node_names, 32 * (size_t)from->node_count);
+	}
+	if (!to->frames || (from->poses && (!to->poses || !to->sets || !to->node_names)))
+	{
+		track_free(to);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static void kept_empty(void)
+{
+	long i;
+
+	for (i = 0; i < KEPT_TRACKS; i++)
+		track_free(&kept.tracks[i].track);
+	memset(&kept, 0, sizeof(kept));
+}
+
+static boolean kept_find(void const *cache, long graph_handle, char const *name, struct track *track)
+{
+	long i;
+
+	for (i = 0; i < KEPT_TRACKS; i++)
+	{
+		if (kept.tracks[i].track.frames && kept.tracks[i].cache == cache && kept.tracks[i].graph_handle == graph_handle &&
+			!strcmp(kept.tracks[i].name, name))
+		{
+			if (!track_copy(track, &kept.tracks[i].track))
+				return FALSE;
+			kept.tracks[i].used = ++kept.clock;
+			kept.hits++;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static void kept_add(void const *cache, long graph_handle, char const *name, struct track const *track)
+{
+	unsigned long bytes = track_bytes(track);
+	long i, slot;
+
+	if (bytes > KEPT_BYTES / 2 || strlen(name) >= sizeof(kept.tracks[0].name))
+		return;
+	for (;;)
+	{
+		long oldest = NONE, empty = NONE;
+
+		for (i = 0; i < KEPT_TRACKS; i++)
+		{
+			if (!kept.tracks[i].track.frames)
+			{
+				if (empty == NONE)
+					empty = i;
+			}
+			else if (oldest == NONE || kept.tracks[i].used < kept.tracks[oldest].used)
+				oldest = i;
+		}
+		if (empty != NONE && kept.bytes + bytes <= KEPT_BYTES)
+		{
+			slot = empty;
+			break;
+		}
+		if (oldest == NONE)
+			return;
+		kept.bytes -= kept.tracks[oldest].bytes;
+		track_free(&kept.tracks[oldest].track);
+	}
+	if (!track_copy(&kept.tracks[slot].track, track))
+		return;
+	kept.tracks[slot].cache = cache;
+	kept.tracks[slot].graph_handle = graph_handle;
+	strcpy(kept.tracks[slot].name, name);
+	kept.tracks[slot].bytes = bytes;
+	kept.tracks[slot].used = ++kept.clock;
+	kept.bytes += bytes;
+}
+
 /* a graph's (Halo 2's handle) animation named name, its root node's
 places; FALSE if it is not there */
 unsigned long long vita_host_time_us(void) __attribute__((weak));
@@ -343,7 +489,7 @@ static unsigned long long decode_now(void)
 	return vita_host_time_us ? vita_host_time_us() : 0;
 }
 
-H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct track *track)
+H2_ALIGN static boolean track_decode_fresh(long graph_handle, char const *name, struct track *track)
 {
 	struct h2_cache *cache = h2_scripts_cache();
 	struct h2_cache_tag tag;
@@ -352,7 +498,7 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 	struct h2_animation_pose *poses = NULL;
 	unsigned char *sets = NULL;
 	short node_count = 0, frame_count = 0, type = 0;
-	unsigned long long started = decode_now(), searched = 0;
+	unsigned long long started = decode_now(), searched = 0, raw = 0;
 	static int slow_logged;
 
 	memset(track, 0, sizeof(*track));
@@ -379,6 +525,7 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 		h2_cine.failed++;
 		return FALSE;
 	}
+	raw = decode_now();
 	track->frames = malloc(sizeof(struct place) * (size_t)frame_count);
 	if (track->frames)
 	{
@@ -389,7 +536,7 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 			place_from_quaternion(pose->rotation, pose->translation, &track->frames[i]);
 			/* (its root's scale, HALO_H2_CINEMATIC_NO_SCALE: none) */
 			if (pose->scale > 0.0001f && pose->scale < 10000.0f && fabsf(pose->scale - 1.0f) > 0.0001f &&
-				!getenv("HALO_H2_CINEMATIC_NO_SCALE"))
+				!ENV_NO_SCALE())
 			{
 				track->frames[i].scale = pose->scale;
 				track->scaled = TRUE;
@@ -407,7 +554,7 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 		track->sets = sets, sets = NULL;
 		track->node_count = node_count;
 		/* (any node scaled: its matrices' scales the animation's) */
-		for (i = 0; i < (long)node_count * frame_count && !track->scaled && !getenv("HALO_H2_CINEMATIC_NO_SCALE"); i++)
+		for (i = 0; i < (long)node_count * frame_count && !track->scaled && !ENV_NO_SCALE(); i++)
 		{
 			if ((track->sets[i % node_count] & 4) && fabsf(track->poses[i].scale - 1.0f) > 0.0001f)
 				track->scaled = TRUE;
@@ -423,10 +570,45 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 	free(sets);
 	h2_cine.decoded++;
 	if (started && decode_now() - started > 50000 && slow_logged++ < 32)
-		platform_log("h2 cinematics: slow decode %s: %.1f ms (found %ld of %ld by name in %.1f ms, decoded %d nodes x %d frames in %.1f ms)",
+		platform_log("h2 cinematics: slow decode %s: %.1f ms (found %ld of %ld by name in %.1f ms, decoded %d nodes x %d frames in %.1f ms: Halo 2's data read %.1f, the places made %.1f)",
 			name, (decode_now() - started) / 1000.0, animation, count, (searched - started) / 1000.0, (int)node_count, (int)frame_count,
-			(decode_now() - searched) / 1000.0);
+			(decode_now() - searched) / 1000.0, (raw - searched) / 1000.0, (decode_now() - raw) / 1000.0);
 	return track->frames != NULL;
+}
+
+/* (the kept copy when there is one: HALO_H2_CINEMATIC_KEPT_CHECK=1 decodes
+it again and compares, byte for byte) */
+H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct track *track)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	static signed char check = -1;
+
+	if (check < 0)
+		check = getenv("HALO_H2_CINEMATIC_KEPT_CHECK") != NULL;
+	if (cache && name && kept_find(cache, graph_handle, name, track))
+	{
+		h2_cine.decoded++;
+		if (check)
+		{
+			struct track fresh;
+			boolean same = track_decode_fresh(graph_handle, name, &fresh) && fresh.frame_count == track->frame_count &&
+				fresh.node_count == track->node_count && fresh.scaled == track->scaled &&
+				!memcmp(fresh.frames, track->frames, sizeof(struct place) * (size_t)track->frame_count) &&
+				!fresh.poses == !track->poses &&
+				(!fresh.poses || (!memcmp(fresh.poses, track->poses, sizeof(struct h2_animation_pose) * (size_t)track->node_count *
+					(size_t)track->frame_count) && !memcmp(fresh.sets, track->sets, (size_t)track->node_count) &&
+					!memcmp(fresh.node_names, track->node_names, 32 * (size_t)track->node_count)));
+
+			platform_log("h2 cinematics: kept %s: %s the decode", name, same ? "the same as" : "NOT THE SAME AS");
+			track_free(&fresh);
+		}
+		return TRUE;
+	}
+	if (!track_decode_fresh(graph_handle, name, track))
+		return FALSE;
+	if (cache)
+		kept_add(cache, graph_handle, name, track);
+	return TRUE;
 }
 
 static long track_frame(struct track const *track, long start, boolean loop)
@@ -1045,6 +1227,8 @@ boolean h2_cinematics_emotion(long object_index, char const *name, real weight, 
 void h2_cinematics_dispose(void)
 {
 	long i;
+
+	kept_empty();
 
 	track_free(&h2_cine.camera);
 	for (i = 0; i < h2_cine.object_count; i++)
@@ -1867,7 +2051,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 			animation's root) */
 			if (k == NONE && (parent < 0 || parent >= count))
 				k = 0;
-			if (getenv("HALO_H2_CINEMATIC_TEST_DEFAULTS") && parent >= 0 && parent < count)
+			if (ENV_TEST_DEFAULTS() && parent >= 0 && parent < count)
 				k = NONE;
 			if (k != NONE && k < a->track.node_count)
 			{
@@ -1877,7 +2061,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 					memcpy(rotation, pose->rotation, sizeof(rotation));
 				if (a->track.sets[k] & 2)
 					memcpy(translation, (a->in_place && k == 0 ? &a->track.poses[k] : pose)->translation, sizeof(translation));
-				if ((a->track.sets[k] & 4) && pose->scale > 0.001f && pose->scale < 100.0f && !getenv("HALO_H2_CINEMATIC_NO_SCALE"))
+				if ((a->track.sets[k] & 4) && pose->scale > 0.001f && pose->scale < 100.0f && !ENV_NO_SCALE())
 					scale = pose->scale;
 			}
 			emotion_pose(emotion, (short)i, rotation, translation);
