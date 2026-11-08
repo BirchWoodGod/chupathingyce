@@ -408,7 +408,10 @@ struct knobs
 	int position_steps = 1;
 	float sleep_velocity = 0.06f;
 	float sleep_time = 0.5f;
-	int threads = 0;
+	/* (2 workers beside the caller by default (owner, Nov 8): exact since
+	b9b5919f6 - the same results as none -, Turf with 15 bots +9-12% ticks a
+	second on the dev Vita (perf/h2-vita-speed-3); HALO_JOLT_THREADS=0 none) */
+	int threads = 2;
 	int thread_core = -1;
 	bool merge_leaves = true;
 	bool self_collide = true;
