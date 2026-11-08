@@ -1636,6 +1636,8 @@ struct decode_job
 	after them, the whole chain decoded; never done or waited for on the
 	game's thread */
 	int detail;
+	/* (a detail job) its read from the level file failed (else its decode) */
+	int read_failed;
 	struct h2_texture_stream_detail source;
 	unsigned char *scratch;
 	unsigned long detail_levels, base_bytes;
@@ -1645,6 +1647,7 @@ struct decode_job
 
 static struct decode_job decode_jobs[DECODE_JOBS];
 /* (halo.log's h2 texture streaming line) */
+static unsigned long detail_failed_read;
 static unsigned long detail_requests, detail_landed, detail_bytes, detail_failed, detail_stale, detail_no_job,
 	detail_pressure_held, detail_frame_held;
 static unsigned long long detail_read_us, detail_decode_us, detail_latency_us, detail_latency_longest_us;
@@ -1771,6 +1774,7 @@ static void decode_job_run(struct decode_job *job)
 		unsigned long long read_before = vita_host_time_us();
 		job->ok = h2_texture_stream_read(&job->source, job->scratch);
 		job->read_us = vita_host_time_us() - read_before;
+		job->read_failed = !job->ok;
 		if (job->ok)
 		{
 			memcpy(job->scratch + job->source.bytes, job->base_address, job->base_bytes);
@@ -1887,6 +1891,109 @@ static BOOL decode_in_background(const struct texture_entry *entry)
 		return FALSE;
 	}
 	return decoder_start();
+}
+
+/* (debug) HALO_TEX_CENSUS=1: the textures decoded on the worker, by address,
+with each frame report the ten that took the most source bytes since the
+last ("texture-census"): its size, format, levels, kind, the decodes and
+why not in the background */
+#define TEX_CENSUS_SLOTS 4096
+static struct tex_census_slot
+{
+	unsigned long address, decodes, bytes, us;
+	unsigned short width, height;
+	unsigned char format, levels, cube, why;
+} tex_census[TEX_CENSUS_SLOTS];
+static int tex_census_on = -1;
+
+static void tex_census_note(const struct texture_entry *entry, int streamed, unsigned long long us)
+{
+	unsigned long slot, tries;
+	struct tex_census_slot *found = NULL;
+
+	if (tex_census_on < 0)
+		tex_census_on = getenv("HALO_TEX_CENSUS") && atoi(getenv("HALO_TEX_CENSUS")) > 0;
+	if (!tex_census_on)
+		return;
+	slot = (entry->address * 2654435761ul >> 8) & (TEX_CENSUS_SLOTS - 1);
+	for (tries = 0; tries < 64; tries++, slot = (slot + 1) & (TEX_CENSUS_SLOTS - 1))
+		if (!tex_census[slot].address || tex_census[slot].address == entry->address)
+		{
+			found = &tex_census[slot];
+			break;
+		}
+	if (!found)
+		return;
+	found->address = entry->address;
+	found->decodes++;
+	found->bytes += entry->size;
+	found->us += (unsigned long)us;
+	found->width = (unsigned short)entry->description.width;
+	found->height = (unsigned short)entry->description.height;
+	found->format = (unsigned char)entry->description.format;
+	found->levels = (unsigned char)entry->description.levels;
+	found->cube = (unsigned char)entry->description.cube_map;
+	/* 0 not streamed (an immediate draw), 1 dynamic, 2 small, 3 not pow2 2D, 4 not the map's bitmaps, 5 other */
+	found->why = !streamed ? 0 : entry->dynamic ? 1 :
+		entry->description.width <= STAND_IN_SIZE && entry->description.height <= STAND_IN_SIZE ? 2 :
+		!texture_lowerable(&entry->description) ? 3 : !texture_of_map_bitmaps(entry) ? 4 : 5;
+}
+
+static void tex_census_report(void)
+{
+	static const char *whys[] = { "immediate", "dynamic", "small", "not-pow2-2d", "not-map", "other" };
+	unsigned long total_decodes = 0, total_bytes = 0, by_why[6] = { 0 }, by_why_bytes[6] = { 0 };
+	unsigned long long total_us = 0, by_why_us[6] = { 0 };
+	int top[10], count = 0, n, k;
+	char line[2048];
+	int length;
+
+	if (tex_census_on <= 0)
+		return;
+	for (n = 0; n < TEX_CENSUS_SLOTS; n++)
+	{
+		struct tex_census_slot *slot = &tex_census[n];
+
+		if (!slot->decodes)
+			continue;
+		total_decodes += slot->decodes;
+		total_bytes += slot->bytes;
+		total_us += slot->us;
+		by_why[slot->why] += slot->decodes;
+		by_why_bytes[slot->why] += slot->bytes;
+		by_why_us[slot->why] += slot->us;
+		for (k = 0; k < count && tex_census[top[k]].us >= slot->us; k++)
+			;
+		if (k < 10)
+		{
+			if (count < 10)
+				count++;
+			memmove(&top[k + 1], &top[k], (count - 1 - k) * sizeof(top[0]));
+			top[k] = n;
+		}
+	}
+	length = snprintf(line, sizeof(line), "texture-census: %lu decodes (%lu KB, %.1f ms) on the worker;", total_decodes,
+		total_bytes / 1024, total_us / 1000.0);
+	for (n = 0; n < 6; n++)
+		if (by_why[n])
+			length += snprintf(line + length, sizeof(line) - length, " %s %lu (%lu KB, %.1f ms)", whys[n], by_why[n],
+				by_why_bytes[n] / 1024, by_why_us[n] / 1000.0);
+	length += snprintf(line + length, sizeof(line) - length, "; costliest:");
+	for (k = 0; k < count && length < (int)sizeof(line); k++)
+	{
+		struct tex_census_slot *slot = &tex_census[top[k]];
+
+		length += snprintf(line + length, sizeof(line) - length, " %08lx %ux%u f%02x l%u%s %s x%lu %.1f ms;", slot->address,
+			slot->width, slot->height, slot->format, slot->levels, slot->cube ? " cube" : "", whys[slot->why],
+			slot->decodes, slot->us / 1000.0);
+	}
+	platform_log("%s", line);
+	for (n = 0; n < TEX_CENSUS_SLOTS; n++)
+	{
+		tex_census[n].decodes = 0;
+		tex_census[n].bytes = 0;
+		tex_census[n].us = 0;
+	}
 }
 
 /* ---------- the pool's pressure
@@ -2147,7 +2254,11 @@ static void decode_job_finish(struct decode_job *job)
 				detail_latency_longest_us = waited;
 		}
 		else if (!job->ok)
+		{
 			detail_failed++;
+			if (job->read_failed)
+				detail_failed_read++;
+		}
 		else
 			detail_stale++;
 	}
@@ -2683,6 +2794,7 @@ const struct vgxm_texture *vita_texture_get(const DWORD *resource, const D3DCOLO
 				entry->memory_size = pool_last ? pool_last_size : 0;
 				entry->segment = pool_segment_mark(pool_last);
 				decode_rate_emulate(before, entry->size);
+				tex_census_note(entry, streamed, vita_host_time_us() - before);
 				vita_texture_build_us += vita_host_time_us() - before;
 				frame_decode_us += vita_host_time_us() - before;
 				stream_worker_builds++;
@@ -2752,6 +2864,7 @@ void halo_texture_stats_report(void)
 		stream_worker_bytes / 1024, frame_decode_over33, frame_decode_over100, frame_decode_longest_us / 1000.0,
 		frame_decode_loading_us / 1000.0, frame_decode_loading_frames, stream_worker_reason[0], stream_worker_reason[1],
 		stream_worker_reason[2], stream_worker_reason[3]);
+	tex_census_report();
 	if (decoder_state > 0)
 		platform_log("texture streaming: %lu decoded in the background (%lu KB, %.1f ms on the decoder), drawn from a lower "
 			"level %lu times meanwhile (%lu stand-ins, %lu KB of the pool each at most), in after %.1f ms on average, "
@@ -2764,11 +2877,11 @@ void halo_texture_stats_report(void)
 			stream_quiesce_waits);
 	if (detail_requests)
 		platform_log("h2 texture streaming: %lu detail reads asked, %lu in (%lu KB; %.1f ms reading, %.1f ms decoding, on the "
-			"decoder), in after %.1f ms on average, %.1f ms at most; %lu failed, %lu stale, %lu for want of a job, held "
+			"decoder), in after %.1f ms on average, %.1f ms at most; %lu failed (%lu reading), %lu stale, %lu for want of a job, held "
 			"back %lu times by the pool's pressure, %lu by the frame's quota; the game's thread waited for none",
 			detail_requests, detail_landed, detail_bytes / 1024, detail_read_us / 1000.0, detail_decode_us / 1000.0,
 			detail_landed ? detail_latency_us / 1000.0 / detail_landed : 0.0, detail_latency_longest_us / 1000.0,
-			detail_failed, detail_stale, detail_no_job, detail_pressure_held, detail_frame_held);
+			detail_failed, detail_failed_read, detail_stale, detail_no_job, detail_pressure_held, detail_frame_held);
 }
 
 /* (h2_loading.c's reveal: whether the first view is in) the texture work
