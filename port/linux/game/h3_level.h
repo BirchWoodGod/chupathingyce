@@ -37,6 +37,7 @@ struct h3_level_build_result
 	long tag_count;
 	long kit_tag_count;
 	long bsp_bytes;
+	boolean too_big;            /* the tags and BSP more than the room */
 	long tag_bytes;
 	long bitmap_bytes;
 	long lightmap_bytes;

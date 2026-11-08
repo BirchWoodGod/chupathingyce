@@ -162,10 +162,13 @@ enum
 	H3_LIGHTPROBE_SLICES = 8,
 	H3_INTENSITY_SLICES = 2,
 	/* the vertices the BSP may hold (the tag cache: about 40 bytes each)
-	and its surfaces (this engine's most: 131072, structure_bsp_check) */
-	DEFAULT_VERTEX_BUDGET = 240000,
-	MAXIMUM_BSP_SURFACES = 131072,
-	DEFAULT_SURFACE_BUDGET = 128000,
+	and its surfaces (this engine's most: the PC tier's 524288 a structure
+	BSP, halo_port_capacity.h - the Xbox's 131072 left out 16 to 340
+	instances of nine levels, their geometry missing: Longshore's BSP is
+	361236 surfaces, 502917 vertices with all of them) */
+	DEFAULT_VERTEX_BUDGET = 900000,
+	MAXIMUM_BSP_SURFACES = HALO_PORT_MAXIMUM_SURFACES_PER_STRUCTURE,
+	DEFAULT_SURFACE_BUDGET = HALO_PORT_MAXIMUM_SURFACES_PER_STRUCTURE - 3072,
 };
 
 /* ---------- structures */
@@ -1994,6 +1997,33 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 	s->base_scale[0] = s->base_scale[1] = 1.0f;
 	s->group = 'senv';
 	name = tag_short_name(h3_cache_tag_name(cache, tag));
+	if (getenv("HALO_H3_SHADER_DUMP") && strstr(name, getenv("HALO_H3_SHADER_DUMP")) &&
+		h3_cache_block(cache, t.address + 0x28, 0x8C, &count, &postprocess) && count > 0)
+	{
+		struct h3_cache_tag tt;
+		long n, j, f;
+		unsigned long block;
+
+		fprintf(stderr, "h3 dump: %s template %s\n", name, h3_cache_tag_name(cache, h3_cache_reference(cache, postprocess)));
+		if (h3_cache_tag_get(cache, h3_cache_reference(cache, postprocess), &tt))
+		{
+			for (f = 0x3C; f <= 0x9C; f += 12)
+			{
+				if (!h3_cache_block(cache, tt.address + f, 4, &n, &block) || n <= 0 || n > 64)
+					continue;
+				fprintf(stderr, "h3 dump:  template +%lx:", f);
+				for (j = 0; j < n; j++)
+					fprintf(stderr, " %s", h3_cache_string(cache, h3_cache_read32(cache, block + 4 * j)));
+				fprintf(stderr, "\n");
+			}
+		}
+		if (h3_cache_block(cache, postprocess + 0x1C, 0x10, &n, &block))
+		{
+			for (j = 0; j < n; j++)
+				fprintf(stderr, "h3 dump:  constant %ld: %.3f %.3f %.3f %.3f\n", j, h3_cache_readf(cache, block + 16 * j),
+					h3_cache_readf(cache, block + 16 * j + 4), h3_cache_readf(cache, block + 16 * j + 8), h3_cache_readf(cache, block + 16 * j + 12));
+		}
+	}
 	if (h3_cache_block(cache, t.address + 0x28, 0x8C, &count, &postprocess) && count > 0)
 	{
 		template_tag = h3_cache_reference(cache, postprocess);
@@ -7123,6 +7153,10 @@ H3_ALIGN static void grass_gather(struct build *build)
 		kept_total, total, cell_side, build->grass_cell_count, build->grass_set_count);
 }
 
+/* (level_make_fitted: the budgets of a make again, its BSP too big for the
+tag cache's room after its tags; 0 the defaults) */
+static long fit_vertex_budget, fit_surface_budget;
+
 H3_ALIGN static boolean level_gather(struct build *build)
 {
 	struct h3_cache *cache = build->cache;
@@ -7132,8 +7166,10 @@ H3_ALIGN static boolean level_gather(struct build *build)
 	struct section *definition_sections;
 	boolean *definition_read;
 	struct instance_order *order;
-	long budget = getenv("HALO_H3_VERTEX_BUDGET") ? atol(getenv("HALO_H3_VERTEX_BUDGET")) : DEFAULT_VERTEX_BUDGET;
-	long surface_budget = getenv("HALO_H3_SURFACE_BUDGET") ? atol(getenv("HALO_H3_SURFACE_BUDGET")) : DEFAULT_SURFACE_BUDGET;
+	long budget = fit_vertex_budget ? fit_vertex_budget :
+		getenv("HALO_H3_VERTEX_BUDGET") ? atol(getenv("HALO_H3_VERTEX_BUDGET")) : DEFAULT_VERTEX_BUDGET;
+	long surface_budget = fit_surface_budget ? fit_surface_budget :
+		getenv("HALO_H3_SURFACE_BUDGET") ? atol(getenv("HALO_H3_SURFACE_BUDGET")) : DEFAULT_SURFACE_BUDGET;
 	long sky_cluster = 0, sky_cluster_size = -1;
 	boolean *modelled = NULL;
 
@@ -9090,6 +9126,7 @@ H3_ALIGN static boolean level_make(
 			snprintf(text, sizeof(text), "the level is too big for the tag cache (%lu KB of tags and %lu KB of BSP, %lu KB room)",
 				tags.b.size / 1024, bsp.b.size / 1024, room / 1024);
 			build_fail(build, text);
+			result->too_big = TRUE;
 			goto done;
 		}
 		write32(region_at(&tags, sbsp_instance + 20), 0);
@@ -9330,11 +9367,46 @@ struct direct_make_job
 void game_loading_screen_frame(float progress);
 void Sleep(unsigned long milliseconds);
 
+/* a level made, and made again with its BSP's instances cut to fit when
+the tags and BSP are more than the tag cache holds (Edge: 32 MB of tags and
+39 MB of BSP with all of its instanced geometry, 64 MB room): its surface
+and vertex budgets scaled down by the room over the BSP's bytes, at most
+three times. The instances left out are logged ("left out") */
+H3_ALIGN static boolean level_make_fitted(char const *maps_directory, char const *name, unsigned char *tags, unsigned long room,
+	unsigned char *header, struct h3_level_build_result *result)
+{
+	boolean ok;
+	int attempt;
+
+	fit_vertex_budget = fit_surface_budget = 0;
+	ok = level_make(maps_directory, name, tags, room, header, result);
+	for (attempt = 0; !ok && result->too_big && attempt < 3; attempt++)
+	{
+		long margin = 256 * 1024;
+		double scale = (double)((long)room - result->tag_bytes - margin) / (double)(result->bsp_bytes > 0 ? result->bsp_bytes : 1);
+
+		if (scale <= 0.05 || result->surfaces <= 0 || result->vertices <= 0)
+			break;
+		scale *= 0.97;
+		fit_vertex_budget = (long)(result->vertices * scale);
+		fit_surface_budget = (long)(result->surfaces * scale);
+		platform_log("h3 level: %s: %ld KB of tags and %ld KB of BSP over %lu KB room: made again, the BSP's budgets %ld surfaces, %ld vertices",
+			name, result->tag_bytes / 1024, result->bsp_bytes / 1024, room / 1024, fit_surface_budget, fit_vertex_budget);
+		/* (the failed make's ranges of the virtual file let go) */
+		pthread_mutex_lock(&direct.lock);
+		direct_ranges_free();
+		pthread_mutex_unlock(&direct.lock);
+		ok = level_make(maps_directory, name, tags, room, header, result);
+	}
+	fit_vertex_budget = fit_surface_budget = 0;
+	return ok;
+}
+
 H3_ALIGN static void *direct_make_thread(void *argument)
 {
 	struct direct_make_job *job = argument;
 
-	job->ok = level_make(job->maps_directory, job->name, job->tags, job->room, job->header, job->result);
+	job->ok = level_make_fitted(job->maps_directory, job->name, job->tags, job->room, job->header, job->result);
 	__atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
 	return NULL;
 }
@@ -9350,7 +9422,7 @@ H3_ALIGN static boolean direct_make_run(char const *maps_directory, char const *
 	int made;
 
 	if (setting && !strcmp(setting, "0"))
-		return level_make(maps_directory, name, tags, room, header, result);
+		return level_make_fitted(maps_directory, name, tags, room, header, result);
 	memset(&job, 0, sizeof(job));
 	job.maps_directory = maps_directory;
 	job.name = name;
@@ -9365,7 +9437,7 @@ H3_ALIGN static boolean direct_make_run(char const *maps_directory, char const *
 	if (made != 0)
 	{
 		platform_log("h3 level: %s: no thread for the make: made on the game thread", name);
-		return level_make(maps_directory, name, tags, room, header, result);
+		return level_make_fitted(maps_directory, name, tags, room, header, result);
 	}
 	last = started;
 	while (!__atomic_load_n(&job.done, __ATOMIC_ACQUIRE))

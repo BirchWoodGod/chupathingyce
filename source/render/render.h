@@ -36,7 +36,9 @@ enum
 #ifdef HALO_VITA
 	MAXIMUM_RENDERED_ENVIRONMENT_SURFACES = 32767, /* (16384) */
 #else
-	MAXIMUM_RENDERED_ENVIRONMENT_SURFACES = 131072, /* (16384) */
+	/* (and a Halo 3 level's instanced geometry in its bsp: Longshore's
+	361236 surfaces, a third of them seen from over the docks) */
+	MAXIMUM_RENDERED_ENVIRONMENT_SURFACES = 262144, /* (16384) */
 #endif
 #else
 	MAXIMUM_RENDERED_ENVIRONMENT_SURFACES = 16384,
