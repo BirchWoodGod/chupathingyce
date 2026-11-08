@@ -2187,6 +2187,17 @@ reads it, for its fingers: fingers_held) */
 	times[1] = vita_host_time_us();
 	for (i = 0; i < request_count; i++)
 		spartan->source_bytes += requests[i].size;
+	/* (HALO_H2_DEBUG: the idle's bytes hashed, beside h3_animation.c's read
+	of the same animation for the biped's graph: the two must agree) */
+	if (idle.data && getenv("HALO_H2_DEBUG"))
+	{
+		unsigned long k, hash = 2166136261UL;
+
+		for (k = 0; k < idle.size; k++)
+			hash = (hash ^ idle.data[k]) * 16777619UL;
+		platform_log("h3 spartan: idle check: combat:rifle:idle %d frames %ld nodes, %lu bytes (static %lu animated %lu flags %lu+%lu) hash %08lx",
+			(int)idle.frames, idle.jmad_nodes, idle.size, idle.static_size, idle.animated_size, idle.static_flags, idle.animated_flags, hash);
+	}
 	spartan->hand_node = NONE;
 	if (idle.data && (!skeleton->nodes || own))
 		idle_make(cache, spartan, skeleton, own, nodes, node_count, &idle, &aim);

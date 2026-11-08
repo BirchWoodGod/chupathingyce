@@ -329,6 +329,47 @@ H3_ALIGN static boolean animations_read(struct h3_graph *g, char *why, long why_
 	ok = g->got > 0;
 	if (!ok)
 		why_set(why, why_size, "none of its animations' data was read");
+	/* (HALO_H2_DEBUG: the rifle idle's bytes hashed, beside h3_spartan.c's
+	own read of the same animation - the two must agree byte for byte) */
+	if (ok && getenv("HALO_H2_DEBUG"))
+	{
+		for (i = 0; i < g->animation_count; i++)
+		{
+			unsigned long entry = g->animations + JMAD_ANIMATION_SIZE * (unsigned long)i;
+
+			if (g->data[i].got && !strcmp(h3_cache_string(cache, h3_cache_read32(cache, entry)), "combat:rifle:idle"))
+			{
+				struct animation_data const *d = &g->data[i];
+				unsigned long size = d->static_size + d->animated_size + d->static_flags + d->animated_flags + d->movement, k, hash = 2166136261UL;
+				unsigned long poses_hash = 2166136261UL;
+				short frames = h3_cache_read16(cache, entry + 0x10), nodes = (short)((unsigned char const *)h3_cache_at(cache, entry + 0xC, 4))[3];
+				struct h2_animation_pose *poses = calloc((size_t)frames * (size_t)nodes, sizeof(*poses));
+				unsigned char *sets = calloc((size_t)nodes + 1, 1);
+
+				for (k = 0; k < size; k++)
+					hash = (hash ^ g->bytes[d->offset + k]) * 16777619UL;
+				for (k = 0; poses && k < (unsigned long)frames * (unsigned long)nodes; k++)
+				{
+					poses[k].rotation[3] = 1.0f;
+					poses[k].scale = 1.0f;
+				}
+				if (poses && sets && h2_animation_blocks_decode(poses, sets, nodes, frames, g->bytes + d->offset, d->static_size, d->animated_size,
+					d->static_flags, d->animated_flags))
+				{
+					unsigned char const *b = (unsigned char const *)poses;
+
+					for (k = 0; k < (unsigned long)frames * (unsigned long)nodes * sizeof(*poses); k++)
+						poses_hash = (poses_hash ^ b[k]) * 16777619UL;
+				}
+				else
+					poses_hash = 0;
+				platform_log("h3 animation: idle check: combat:rifle:idle %d frames %d nodes, %lu bytes (static %lu animated %lu flags %lu+%lu movement %lu) hash %08lx, decoded poses hash %08lx",
+					(int)frames, (int)nodes, size, d->static_size, d->animated_size, d->static_flags, d->animated_flags, d->movement, hash, poses_hash);
+				free(poses);
+				free(sets);
+			}
+		}
+	}
 done:
 	for (i = 0; resources && i < group_count; i++)
 		h3_resource_free(&resources[i]);
