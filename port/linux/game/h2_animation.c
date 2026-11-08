@@ -242,6 +242,9 @@ struct decoded
 	float weight;
 	short next_variant;
 	unsigned long name_id;
+	/* (a window of the frames: poses holds window_count frames from
+	window_first; 0 and 0: all of them) */
+	short window_first, window_count;
 };
 
 /* ---------- private code: bytes and quaternions */
@@ -418,10 +421,15 @@ H2_ALIGN static boolean codec_decode(struct decoded *out, unsigned char const *d
 {
 	short rotated[H2_ANIMATION_MAXIMUM_NODES], translated[H2_ANIMATION_MAXIMUM_NODES], scaled[H2_ANIMATION_MAXIMUM_NODES];
 	long nr, nt, ns, f, i, frames = out->frame_count;
+	/* (the window of frames decoded: all of them as a rule; a cutscene's
+	track takes them a few dozen at a time, h2_animation_source_decode) */
+	long wf = out->window_first, we = out->window_count > 0 ? wf + out->window_count : frames;
 	unsigned char codec;
 
 	if (size < 12)
 		return size == 0;
+	if (wf < 0 || we > frames)
+		return FALSE;
 	codec = d[0];
 	nr = flag_nodes(flags, graph_nodes, rotated);
 	if (graph_nodes > (long)flag_size * 8)
@@ -450,10 +458,10 @@ H2_ALIGN static boolean codec_decode(struct decoded *out, unsigned char const *d
 		{
 			short node = map[rotated[i]];
 
-			for (f = 0; f < frames && node != NONE; f++)
+			for (f = wf; f < we && node != NONE; f++)
 			{
 				unsigned char const *v = d + 32 + (i * n + (codec == 1 ? 0 : f)) * quaternion_size;
-				float *q = out->poses[f * out->node_count + node].rotation;
+				float *q = out->poses[(f - wf) * out->node_count + node].rotation;
 				int k;
 
 				for (k = 0; k < 4; k++)
@@ -467,8 +475,8 @@ H2_ALIGN static boolean codec_decode(struct decoded *out, unsigned char const *d
 		{
 			short node = map[translated[i]];
 
-			for (f = 0; f < frames && node != NONE; f++)
-				memcpy(out->poses[f * out->node_count + node].translation, d + toff + (i * n + (codec == 1 ? 0 : f)) * 12, 12);
+			for (f = wf; f < we && node != NONE; f++)
+				memcpy(out->poses[(f - wf) * out->node_count + node].translation, d + toff + (i * n + (codec == 1 ? 0 : f)) * 12, 12);
 			if (node != NONE)
 				out->sets[node] |= 2;
 		}
@@ -476,8 +484,8 @@ H2_ALIGN static boolean codec_decode(struct decoded *out, unsigned char const *d
 		{
 			short node = map[scaled[i]];
 
-			for (f = 0; f < frames && node != NONE; f++)
-				out->poses[f * out->node_count + node].scale = readf(d + soff + (i * n + (codec == 1 ? 0 : f)) * 4);
+			for (f = wf; f < we && node != NONE; f++)
+				out->poses[(f - wf) * out->node_count + node].scale = readf(d + soff + (i * n + (codec == 1 ? 0 : f)) * 4);
 			if (node != NONE)
 				out->sets[node] |= 4;
 		}
@@ -524,11 +532,11 @@ H2_ALIGN static boolean codec_decode(struct decoded *out, unsigned char const *d
 				if (node == NONE)
 					continue;
 				out->sets[node] |= (unsigned char)(1 << kind);
-				for (f = 0; f < frames; f++)
+				for (f = wf; f < we; f++)
 				{
 					long a, b;
 					float t;
-					struct h2_animation_pose *pose = &out->poses[f * out->node_count + node];
+					struct h2_animation_pose *pose = &out->poses[(f - wf) * out->node_count + node];
 #define KEY_FRAME(index) ((long)(key_size == 1 ? d[keys + first + (index)] : (unsigned short)read16(d + keys + 2 * (first + (index)))))
 					while (k + 1 < key_count && KEY_FRAME(k + 1) <= f)
 						k++;
@@ -2862,6 +2870,141 @@ H2_ALIGN boolean h2_animation_decode_raw(
 	*type = d.type;
 	free(d.frame_info);
 	return TRUE;
+}
+
+/* ---------- an animation's source kept, its frames decoded a window at
+a time (a cutscene's tracks, h2_cinematics.c) */
+
+struct h2_animation_source
+{
+	unsigned char *data;        /* Halo 2's compressed animation, a copy */
+	unsigned long size, dd, comp, sf, af;
+	short frame_count, node_count, type;
+	short map[H2_ANIMATION_MAXIMUM_NODES];
+};
+
+H2_ALIGN struct h2_animation_source *h2_animation_source_open(struct h2_cache *cache, long jmad_tag, long animation_index)
+{
+	struct h2_animation_source *s;
+	struct h2_cache_tag t;
+	unsigned char const *e, *d;
+	long count, animation_count, i;
+	unsigned long nodes, animations, size, address, mv, dd, comp, sf, af;
+	short frame_count, type;
+
+	if (!h2_cache_tag_get(cache, jmad_tag, &t) || !h2_cache_block(cache, t.address + JMAD_NODES, JMAD_NODE_SIZE, &count, &nodes) ||
+		count < 1 || count > H2_ANIMATION_MAXIMUM_NODES ||
+		!h2_cache_block(cache, t.address + JMAD_ANIMATIONS, JMAD_ANIMATION_SIZE, &animation_count, &animations) ||
+		animation_index < 0 || animation_index >= animation_count ||
+		!(e = h2_cache_at(cache, animations + JMAD_ANIMATION_SIZE * animation_index, JMAD_ANIMATION_SIZE)))
+	{
+		return NULL;
+	}
+	type = e[0x10];
+	frame_count = read16(e + 0x14);
+	size = read32(e + 0x28);
+	address = read32(e + 0x2C);
+	sf = e[0x30];
+	af = e[0x31];
+	mv = (unsigned short)read16(e + 0x32);
+	dd = (unsigned short)read16(e + 0x36);
+	comp = read32(e + 0x3C);
+	if (frame_count < 1 || frame_count > MAXIMUM_FRAMES || type > 2 || size > MAXIMUM_ANIMATION_BYTES ||
+		dd + comp + sf + af + mv > size || (sf && sf != 36 && sf != 24 && sf != 12) || (af != 36 && af != 24 && af != 12) ||
+		!(d = h2_cache_at(cache, address, size)))
+	{
+		return NULL;
+	}
+	s = calloc(1, sizeof(*s));
+	if (!s || !(s->data = malloc(size ? size : 1)))
+	{
+		free(s);
+		return NULL;
+	}
+	memcpy(s->data, d, size);
+	s->size = size, s->dd = dd, s->comp = comp, s->sf = sf, s->af = af;
+	s->frame_count = frame_count;
+	s->node_count = (short)count;
+	s->type = type;
+	for (i = 0; i < count; i++)
+		s->map[i] = (short)i;
+	return s;
+}
+
+H2_ALIGN struct h2_animation_source *h2_animation_source_copy(struct h2_animation_source const *from)
+{
+	struct h2_animation_source *s = from ? malloc(sizeof(*s)) : NULL;
+
+	if (!s)
+		return NULL;
+	*s = *from;
+	s->data = malloc(from->size ? from->size : 1);
+	if (!s->data)
+	{
+		free(s);
+		return NULL;
+	}
+	memcpy(s->data, from->data, from->size);
+	return s;
+}
+
+H2_ALIGN void h2_animation_source_close(struct h2_animation_source *s)
+{
+	if (s)
+		free(s->data);
+	free(s);
+}
+
+H2_ALIGN void h2_animation_source_figures(struct h2_animation_source const *s, short *node_count, short *frame_count, short *type,
+	unsigned long *bytes)
+{
+	*node_count = s->node_count;
+	*frame_count = s->frame_count;
+	*type = s->type;
+	*bytes = s->size;
+}
+
+H2_ALIGN boolean h2_animation_source_same(struct h2_animation_source const *a, struct h2_animation_source const *b)
+{
+	return a && b && a->size == b->size && a->frame_count == b->frame_count && a->node_count == b->node_count &&
+		!memcmp(a->data, b->data, a->size);
+}
+
+/* frames [first, first + count) of every node into poses (count by
+node_count, Halo 2's convention: the nodes it does not set at identity),
+the nodes it sets into sets (node_count + 1 bytes) */
+H2_ALIGN boolean h2_animation_source_decode(struct h2_animation_source const *s, short first, short count,
+	struct h2_animation_pose *poses, unsigned char *sets)
+{
+	struct decoded out;
+	unsigned char const *d = s->data;
+	long f, n;
+
+	if (first < 0 || count < 1 || first + count > s->frame_count)
+		return FALSE;
+	memset(&out, 0, sizeof(out));
+	out.frame_count = s->frame_count;
+	out.node_count = s->node_count;
+	out.type = s->type;
+	out.poses = poses;
+	out.sets = sets;
+	out.window_first = first;
+	out.window_count = count;
+	memset(sets, 0, (size_t)s->node_count + 1);
+	for (f = 0; f < count; f++)
+	{
+		for (n = 0; n < s->node_count; n++)
+		{
+			struct h2_animation_pose *p = &poses[f * s->node_count + n];
+
+			p->rotation[0] = p->rotation[1] = p->rotation[2] = 0.0f;
+			p->rotation[3] = 1.0f;
+			p->translation[0] = p->translation[1] = p->translation[2] = 0.0f;
+			p->scale = 1.0f;
+		}
+	}
+	return (!s->dd || codec_decode(&out, d, s->dd, d + s->dd + s->comp, s->sf ? s->sf / 3 : s->af / 3, s->node_count, s->map, NULL)) &&
+		codec_decode(&out, d + s->dd, s->comp, d + s->dd + s->comp + s->sf, s->af / 3, s->node_count, s->map, NULL);
 }
 
 /* (keep the sampler for tests and debugging builds) */
