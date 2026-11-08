@@ -30,6 +30,10 @@ LINUX_DIR = Path("port/linux")
 VITA_DIR = Path("port/vita")
 # the shader compiler's heap (port/vita/host/vita_gxm.c)
 TLSF_DIR = Path("port/third_party/tlsf")
+# the Steam download (port/steamdl) and its decoders
+STEAMDL_DIR = Path("port/steamdl")
+LZMA_DIR = Path("port/third_party/lzma")
+ZSTD_DIR = Path("port/third_party/zstd")
 BUILD = Path("build/vita")
 # what tools/vita_shader_generator_id.py hashes
 SHADER_GENERATOR_SOURCES = [Path(name) for name in SHADER_GENERATOR_NAMES]
@@ -424,6 +428,15 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
     add(LINUX_DIR / "src" / "posix_ce_installer.c", "vita_host_cc", " ".join([host_cflags, *LIBMSPACK_FLAGS]))
     for name in LIBMSPACK_SOURCES:
         add(LIBMSPACK_DIR / name, "vita_host_cc", " ".join([host_cflags, *LIBMSPACK_FLAGS, "-w"]))
+    # the Steam download (port/steamdl; docs/steam_download_security.md): phase 1, built and linked
+    # but not called yet (no screen), with the update check's Mbed TLS and HTTPS stream; its
+    # decoders, the LZMA SDK's LzmaDec (public domain) and zstd's decompressor (BSD)
+    steam_flags = [host_cflags, *mbedtls_flags, f"-I{STEAMDL_DIR}", f"-I{LIBDEFLATE_DIR}", f"-I{LZMA_DIR}",
+                   f"-I{ZSTD_DIR}"]
+    for source in sorted(STEAMDL_DIR.glob("*.c")):
+        add(source, "vita_host_cc", " ".join(steam_flags))
+    add(LZMA_DIR / "LzmaDec.c", "vita_host_cc", " ".join(HOST_FLAGS + ["-w"]))
+    add(ZSTD_DIR / "zstddeclib.c", "vita_host_cc", " ".join(HOST_FLAGS + ["-DZSTD_DISABLE_ASM", "-w"]))
 
     # (configure.py --jolt) Jolt Physics with the SDK's g++,
     # through Jolt's JPH_PLATFORM_BLUE hook (port/third_party/jolt_vita), and
