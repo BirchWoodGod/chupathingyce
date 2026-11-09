@@ -15,6 +15,7 @@ second). */
 #include <time.h>
 
 #include "platform.h"
+#include "h2_build_heap.h"
 #include "render_epoch.h"
 #include "tick_thread.h"
 
@@ -310,6 +311,7 @@ static void *tick_thread(void *unused)
 	vita_host_thread_watch("tick");
 #endif
 	halo_epoch_register_mutator();
+	h2_build_heap_thread_plays();
 	for (;;)
 	{
 		float delta;
