@@ -9388,7 +9388,10 @@ static void main_test_autoplay(
 		if (volumes[k] > -2 || wanted == global_structure_bsp_index_get() || !scripts[k] ||
 			strstr(scripts[k], "kill") || strstr(scripts[k], "breadcrumb") || strstr(scripts[k], "music") ||
 			strstr(scripts[k], "save") || strstr(scripts[k], "flavor") || strstr(scripts[k], "spawner") ||
-			strstr(scripts[k], "reminder"))
+			strstr(scripts[k], "reminder") ||
+			/* (the mission thread's BSP first, when it waits for one: c10's
+			flicker_bridge (BSP 3) and mission_c10 (BSP 5) took turns) */
+			(mission_bsp && strncmp(scripts[k], "mission", 7)))
 		{
 			continue;
 		}
