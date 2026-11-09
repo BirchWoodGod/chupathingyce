@@ -970,7 +970,7 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "?absolute damage scale maximum", 0x8C, _k_f32, -1 }, /* h2_vehicles.c:1859 object collision damage group, 9 floats; world units/s; slot 0 also read at h2_vehicles.c:2695 */
 	{ "attachments", 0x94, _k_block, 127 }, /* h2_vehicles.c:1875 element size 0x18; only looping sounds ('lsnd') whose scale is 'boost'; max 2 kept */
 	{ "motion sensor blip size", 0x194, _k_enum16, -1 }, /* h2_vehicles.c:2699 read as 2 bytes; accepted if byte0<=2 and byte1==0 */
-	{ "seats", 0x1C8, _k_block, 130 }, /* h2_vehicles.c:2950,2983,3034,2001,2016 element size 0xB0; all seats read (max 16); the physics/yaw/camera reads use element 0 only (see seat rows) */
+	{ "seats", 0x1C8, _k_block, 130 }, /* h2_vehicles.c:2950,2983,3034,2001,2016 element size 0xB0; every seat (h2v_seat_read, up to 16: label, marker, camera marker, pitch, track, entry radius, relative velocity); yaw limits seat 0 of own-graph kinds without an aim screen (a vehicle has one aim here); turnover the driver (_d) seat */
 	{ "boost peak power", 0x1D0, _k_f32, -1 }, /* h2_vehicles.c:1866 name was '?boost peak power' (verify.py inferred it from the values) */
 	{ "boost rise power", 0x1D4, _k_f32, -1 }, /* h2_vehicles.c:1867 seconds to rise to peak (header comment); name was '?boost rise power' (verify.py inferred it from the values) */
 	{ "boost peak time", 0x1D8, _k_f32, -1 }, /* h2_vehicles.c:1868 seconds it may be held; name was '?boost peak time' (verify.py inferred it from the values) */
