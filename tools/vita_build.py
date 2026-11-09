@@ -109,6 +109,7 @@ VITA_ABI_FLAGS = [
     "-D__vita__",
     "-DHALO_VITA=1",
     "-DHALO_RELOCATABLE_TAG_CACHE=1",
+] + (["-DHALO_VITA_HEAP_CENSUS=1"] if os.environ.get("VITA_HEAP_CENSUS") == "1" else []) + [
     "-fms-extensions",
     "-fshort-wchar",
     "-fno-short-enums",
@@ -269,6 +270,8 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
                  "-Wl,--wrap=sceKernelAllocMemBlock,--wrap=sceKernelFreeMemBlock "
                  # (port/vita/host/vita_getenv.c: getenv's answers kept)
                  "-Wl,--wrap=getenv,--wrap=setenv,--wrap=unsetenv,--wrap=putenv "
+                 + ("-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=memalign,--wrap=free "
+                    if os.environ.get("VITA_HEAP_CENSUS") == "1" else "") +
                  "-o $out @$out.rsp $libs"),
         description="VITA LINK $out",
         rspfile="$out.rsp",
