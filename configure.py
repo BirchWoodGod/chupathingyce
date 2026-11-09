@@ -114,6 +114,16 @@ parser.add_argument(
     "uses one only when given here (triage/vita-lto-1.1.1.md: a harness's front-end instrumented profile)",
 )
 parser.add_argument(
+    "--vita-pgo-generate",
+    metavar="PROFILE_RUNTIME_DIR",
+    type=Path,
+    help="the Vita build instrumented to record a PGO profile ON THE VITA (a training build, never shipped): the "
+    "clang side compiled with -fprofile-instr-generate and linked with compiler-rt's profile runtime from this "
+    "directory (an LLVM checkout's compiler-rt/lib/profile, raw profile version 10 as the build's clang); the game "
+    "writes HALO_PGO_FILE every HALO_PGO_EVERY frame-timing lines (port/vita/platform/vita_pgo.c); "
+    "llvm-profdata merge, then --pgo-profile",
+)
+parser.add_argument(
     "--linux-d3d",
     choices=["gl", "gxm-null"],
     default="gl",
@@ -299,6 +309,7 @@ sln.port_lto = args.lto
 sln.port_portable = args.portable
 sln.port_pgo = args.pgo
 sln.port_pgo_profile = args.pgo_profile
+sln.vita_pgo_generate = args.vita_pgo_generate
 sln.vita_aligned = args.vita_aligned
 sln.jolt = not args.no_jolt
 sln.jolt_vita = not args.no_jolt

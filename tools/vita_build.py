@@ -292,6 +292,13 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
 
     lto = getattr(sln, "port_lto", "off") != "off"
     profile = vita_pgo_profile(sln)
+    # (configure.py --vita-pgo-generate: a training build that records its own
+    # profile on the Vita; no profile is used by it, and no LTO)
+    pgo_runtime = getattr(sln, "vita_pgo_generate", None)
+    if pgo_runtime:
+        if profile or lto:
+            raise SystemExit("configure.py: --vita-pgo-generate is a training build: no --pgo-profile, --lto off")
+        n.comment(f"PGO TRAINING BUILD (not for release): instrumented, profile runtime from {pgo_runtime}")
     if profile:
         n.comment(f"profile-guided optimisation from {profile} (configure.py --pgo-profile)")
     test_defines = vita_update_test_defines(sln)
@@ -301,6 +308,7 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
                    (["-DHALO_RELEASE"] if getattr(sln, "port_release", False) else []) +
                    (["-flto"] if lto else []) +
                    ([f"-fprofile-use={_quote(profile.resolve())}", *PROFILE_USE_FLAGS] if profile else []) +
+                   (["-fprofile-instr-generate", "-DHALO_VITA_PGO_GENERATE=1"] if pgo_runtime else []) +
                    test_defines + variant["defines"] + ["-DHALO_STEAM_DOWNLOAD=1"] +
                    # (configure.py --vita-version: the version this build
                    # says it is, the PC builds' alike)
@@ -395,6 +403,22 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
     for source in musl_math_sources():
         add(source, "vita_cc", " ".join([abi, "-std=gnu11", "-w", f"-I{MUSL_MATH_DIR}/include",
                                           f"-include {MUSL_MATH_DIR}/include/libm.h"]))
+
+    # (--vita-pgo-generate) compiler-rt's profile runtime, as for bare metal: the
+    # counters' bounds from the linker's __start_/__stop_ symbols, the file
+    # written by port/vita/platform/vita_pgo.c (InstrProfilingUtil.c, the file
+    # and mmap parts, left out); itself not instrumented
+    if pgo_runtime:
+        runtime = Path(pgo_runtime)
+        runtime_flags = " ".join([abi.replace(" -fprofile-instr-generate", ""), "-std=gnu11", "-w",
+                                  "-DCOMPILER_RT_PROFILE_BAREMETAL", f"-I{_quote(runtime.parent.parent / 'include')}"])
+        for name in ("InstrProfiling", "InstrProfilingInternal", "InstrProfilingValue", "InstrProfilingBuffer",
+                     "InstrProfilingWriter", "InstrProfilingNameVar", "InstrProfilingVersionVar",
+                     "InstrProfilingPlatformLinux", "InstrProfilingMerge"):
+            source = runtime / f"{name}.c"
+            obj = obj_dir / "pgo_runtime" / f"{name}.o"
+            (clang_objects if lto else objects).append(obj)
+            n.build(outputs=obj, rule="vita_cc", inputs=source, variables={"cflags": runtime_flags})
 
     # the shader generator id (vita_gxm.c's shader cache): a hash of the sources that write the Cg
     generator_header = BUILD / "gen" / "vita_shader_generator_id.h"
