@@ -1390,10 +1390,12 @@ _lseek_r on the freed descriptor (Nov 7 and 8 2026, dumps
 20261107-214025, 20261108-004025). The system closes what is open as the
 process ends. */
 static void log_drain(void);
+void vita_render_quiesce_for_exit(void);
 
 static void process_end(int status, void *argument)
 {
 	(void)argument;
+	vita_render_quiesce_for_exit();
 	log_drain();
 	fflush(NULL);
 	sceKernelExitProcess(status);
