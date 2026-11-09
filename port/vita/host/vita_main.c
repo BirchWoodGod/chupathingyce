@@ -954,8 +954,11 @@ static void read_environment_file(void)
 {
 	FILE *file = fopen(VITA_DATA_DIRECTORY "/env.txt", "r");
 	/* (long enough for a test script's HALO_TEST_COMMANDS line; static, so
-	it takes nothing from the stack) */
-	static char line[4096];
+	it takes nothing from the stack. A longer line is cut: said in halo.log,
+	the value kept to the cut and the rest of the line passed over - it was
+	read as a line of its own before, and a cut HALO_TEST_COMMANDS ended a
+	test run's list silently, Nov 9 2026) */
+	static char line[16384];
 
 	if (!file)
 		return;
@@ -963,6 +966,19 @@ static void read_environment_file(void)
 	{
 		char *equals = strchr(line, '=');
 		char *end = line + strlen(line);
+
+		if (end == line + sizeof(line) - 1 && end[-1] != '\n')
+		{
+			char message[160];
+			int c;
+			unsigned long dropped = 0;
+
+			while ((c = fgetc(file)) != EOF && c != '\n')
+				dropped++;
+			snprintf(message, sizeof(message), "vita: env.txt: a line longer than %lu bytes was cut (%lu bytes dropped): %.40s...",
+				(unsigned long)sizeof(line) - 1, dropped, line);
+			vita_host_log(message);
+		}
 
 		while (end > line && (end[-1] == '\n' || end[-1] == '\r' || end[-1] == ' '))
 			*--end = 0;
