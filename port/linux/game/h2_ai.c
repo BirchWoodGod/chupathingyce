@@ -8476,9 +8476,18 @@ H2_ALIGN static boolean deck_walk(long actor_index, struct actor_datum *actor, s
 	encounter = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters, encounter_index, struct encounter_definition);
 	object_get_origin(actor->meta.unit_index, &origin);
 	goal = rt_deck.goal[absolute] - 1;
+	/* (a goal another encounter's - left by the actor that had this slot
+	before, or by this one before it was migrated: 01b's elevator Grunts got
+	a stairs Grunt's position 413 of their encounter's 108, tag_groups.c's
+	index assert -: another) */
+	if (goal >= 0 && (goal >= rt_deck.link_count || rt_deck.links[goal].encounter != encounter_index ||
+		rt_deck.links[goal].position >= encounter->firing_positions.count))
+	{
+		goal = NONE;
+	}
 	/* (its goal left behind - the machine walked off, the actor fell -:
 	another) */
-	if (goal >= 0 && goal < rt_deck.link_count && rt_deck.links[goal].position < encounter->firing_positions.count)
+	if (goal >= 0)
 	{
 		f = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, rt_deck.links[goal].position, struct firing_position_definition);
 		if (distance_squared3d(&origin, &f->position) > 12.0f * 12.0f || fabsf(f->position.z - origin.z) > 3.0f)
