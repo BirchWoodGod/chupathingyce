@@ -13840,6 +13840,40 @@ void h2_ai_range_describe(long actor_index, char *out, size_t size)
 		(int)actor->emotions.berserk, (int)(actor->emotions.defensive_crouch || actor->orders.move.stationary_crouch || actor->orders.move.moving_crouch),
 		actor->state.action == _actor_action_flee ? (int)actor->state.action_data.flee.panic_type : -1,
 		TEST_FLAG(unit->object.damage_flags, _object_dead_bit) != 0, unit->object.body_vitality, unit->object.shield_vitality);
+	/* (the player as this actor knows it: its prop's state, visibility, line of sight, distance - the placement perception) */
+	{
+		struct prop_iterator props;
+		struct prop_datum *prop;
+		size_t used = strlen(out);
+
+		prop_iterator_new(&props, actor_index);
+		while ((prop = prop_iterator_next(&props)) != NULL)
+		{
+			if (prop->player && used < size)
+				used += snprintf(out + used, size - used, " player=st%d,vis%d,los%d,%.1fwu", (int)prop->state, (int)prop->visibility,
+					(int)prop->line_of_sight, (double)prop->distance);
+		}
+		if (used < size)
+			snprintf(out + used, size - used, " dormant=%d", (int)actor->meta.dormant);
+	}
+}
+
+/* (the range's animation log) the names of the animations an actor's unit plays in its base and action channels ("-": none) */
+void h2_ai_range_animations(long actor_index, char *base, char *action, size_t size)
+{
+	struct actor_datum *actor = actor_try_and_get(actor_index);
+	struct unit_datum *unit = actor && actor->meta.unit_index != NONE ? (struct unit_datum *)object_try_and_get(actor->meta.unit_index) : NULL;
+	struct animation_graph *graph;
+
+	snprintf(base, size, "-");
+	snprintf(action, size, "-");
+	if (!unit || unit->object.type != _object_type_biped || unit->object.animation.animation_graph_index == NONE)
+		return;
+	graph = animation_graph_definition_get(unit->object.animation.animation_graph_index);
+	if (unit->object.animation.state.index >= 0 && unit->object.animation.state.index < graph->animations.count)
+		snprintf(base, size, "%s", TAG_BLOCK_GET_ELEMENT(&graph->animations, unit->object.animation.state.index, struct animation)->name);
+	if (unit->unit.animation.action_animation.index >= 0 && unit->unit.animation.action_animation.index < graph->animations.count)
+		snprintf(action, size, "%s", TAG_BLOCK_GET_ELEMENT(&graph->animations, unit->unit.animation.action_animation.index, struct animation)->name);
 }
 
 long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d const *position, real facing, short team,

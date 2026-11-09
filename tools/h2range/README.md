@@ -66,6 +66,15 @@ no campaign characters.
     hs LINE                             a console line
     exit
 
+Special behaviours (behav10, `tests/behav_*.txt`): `watch` takes `shoot2=S` too (the other squad SHOT dead at second S - sniper
+rounds by no one, `damage_object`; the real engine's Grunts ignore an `ai_kill` of their leaders). Ours writes to range-track.tsv
+in `watch` and `fight` an `anim` row for every animation an actor starts that is not plain locomotion (base and action channel:
+dives, evades, surprises, throws, gestures, melee, flee/panic/stunned modes) and a `stat` row for each behaviour decision
+(`RANGE_STAT` in source/ai: grenade decisions and throws, dives, evades, surprises, leader-dead retreats, cower begins and
+"cower" lines, gestures), and in `fight` each squad's median distance to its nearest enemy every 5 s (`distance`). The real
+runner (`~/halo-test-out/behav10-runs/tools/real_behav.py`, private) writes `grenades`/`thrown` rows (each squad's grenades,
+`unit_get_total_grenade_count`) and the same `distance` rows.
+
 `fire`: per pull the damage the target took is sampled (shield and body, as a share of the maximum), because the real
 engine has no per-round log in AI mode. `rate` (default) tops the target up when its shield/body runs low; `ttk` does not
 and ends when it dies. Ours also counts rounds (`projectile_new` by the player), where each struck (target / other object /

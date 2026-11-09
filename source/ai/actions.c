@@ -374,6 +374,18 @@ struct encounter_actor_iterator
 	long next_actor_index;
 };
 
+#ifdef HALO_LINUX
+extern boolean h2_player_physics_level(void);
+#endif
+
+/* port: the test range's behaviour log (port/linux/game/h2_range.c; test builds only) */
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE) && !defined(HALO_VITA)
+void h2_range_stat(long actor_index, char const *key, long value);
+#define RANGE_STAT(actor_index, key, value) h2_range_stat((actor_index), (key), (long)(value))
+#else
+#define RANGE_STAT(actor_index, key, value) ((void)0)
+#endif
+
 struct actor_dive_animation
 {
 	short animation;
@@ -1889,7 +1901,7 @@ boolean actor_action_handle_surprise(
 			animation = _actor_animation_surprise_front;
 		}
 
-		actor_move_animation_impulse(actor_index, animation, &direction);
+		RANGE_STAT(actor_index, "surprise", actor_move_animation_impulse(actor_index, animation, &direction) ? animation : -animation);
 
 		{
 			long unit_index = NONE;
@@ -2354,6 +2366,7 @@ boolean actor_action_test_grenade(
 	if (actor->input.vehicle_index != NONE)
 	{
 		debug_info->grenade_decision = 0;
+		RANGE_STAT(actor_index, "grenade_decision", 0);
 		return FALSE;
 	}
 
@@ -2377,6 +2390,7 @@ boolean actor_action_test_grenade(
 				current_time)
 		{
 			debug_info->grenade_decision = 5;
+			RANGE_STAT(actor_index, "grenade_decision", 5);
 			debug_info->grenade_encounter_timeout_ticks =
 				(short)((short)(throw_delay_ticks - current_time) +
 					(short)encounter->last_grenade_throw_time);
@@ -2415,15 +2429,18 @@ boolean actor_action_test_grenade(
 						grenade_ignore_object_index))
 					{
 						debug_info->grenade_decision = 10;
+						RANGE_STAT(actor_index, "grenade_decision", 10);
 						return TRUE;
 					}
 
 					debug_info->grenade_decision = 9;
+					RANGE_STAT(actor_index, "grenade_decision", 9);
 				}
 				else
 				{
 					debug_info->grenade_enemy_count = enemy_count;
 					debug_info->grenade_decision = 7;
+					RANGE_STAT(actor_index, "grenade_decision", 7);
 					debug_info->grenade_required_enemy_count =
 						variant_definition->grenade_combat.minimum_enemy_count;
 				}
@@ -2431,11 +2448,13 @@ boolean actor_action_test_grenade(
 			else
 			{
 				debug_info->grenade_decision = 8;
+				RANGE_STAT(actor_index, "grenade_decision", 8);
 			}
 		}
 		else
 		{
 			debug_info->grenade_decision = 6;
+			RANGE_STAT(actor_index, "grenade_decision", 6);
 		}
 	}
 	}
@@ -3893,6 +3912,7 @@ boolean actor_action_try_to_dive(
 		if (best_animation == NONE)
 		{
 			debug_info->dive_decision = _dive_no_animation;
+			RANGE_STAT(actor_index, "dive_no_animation", 0);
 			result = FALSE;
 		}
 		else
@@ -3942,6 +3962,7 @@ boolean actor_action_try_to_dive(
 				best_animation,
 				&animation_alignment_vector);
 
+			RANGE_STAT(actor_index, result ? "dive" : "dive_animation_failure", best_animation);
 			if (result)
 			{
 				ai_communication_event(
@@ -3964,6 +3985,7 @@ boolean actor_action_try_to_dive(
 	else
 	{
 		debug_info->dive_decision = _dive_cannot_move;
+		RANGE_STAT(actor_index, "dive_cannot_move", 0);
 		result = FALSE;
 	}
 
