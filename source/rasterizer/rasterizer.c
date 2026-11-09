@@ -301,6 +301,7 @@ symbols in this file:
 #include "cseries.h"
 #ifdef HALO_LINUX
 #include "render_epoch.h"
+#include <stdlib.h>
 #else
 #define halo_epoch_threaded 0
 #endif
@@ -1836,6 +1837,25 @@ void rasterizer_models_begin(
 {
 	struct collision_result collision;
 	real_vector3d vector;
+#ifdef HALO_LINUX
+	/* (port, perf/cairo-30fps-2) the obscurer - the object straight ahead of
+	the camera, a 10000-unit ray through the level each frame - is read by
+	rasterizer_debug_model_vertices alone, and only while its debug option
+	is on: the ray is cast then only (HALO_OBSCURER_RAY=1: every frame, as
+	before). Nothing else reads the index; the frame draws the same. */
+	static int obscurer_ray_always = -1;
+
+	if (obscurer_ray_always < 0)
+	{
+		const char *setting = getenv("HALO_OBSCURER_RAY");
+		obscurer_ray_always = setting && atoi(setting) != 0;
+	}
+	if (!skip_obscurer_test && !obscurer_ray_always && !rasterizer_debug_model_vertices_enabled)
+	{
+		_rasterizer_models_begin(skip_obscurer_test);
+		return;
+	}
+#endif
 
 	if (!skip_obscurer_test)
 	{
