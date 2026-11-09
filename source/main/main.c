@@ -9336,12 +9336,23 @@ static void main_test_autoplay(
 	/* (a volume waited for in the loaded BSP goes first: a BSP waited for -
 	07a's crate swap thread waits for each exterior BSP in turn - only once
 	none is left here) */
+	/* (the mission thread itself waits for another BSP - 04b's (= (structure_bsp_index) 2),
+	the cable room -: a volume here visited three times already (04b's wind and
+	wraparound_left) no longer keeps the switch waiting) */
+	boolean mission_bsp = FALSE;
+
+	for (k = 0; k < count; k++)
+	{
+		if (volumes[k] <= -2 && (short)(-2 - volumes[k]) != global_structure_bsp_index_get() && scripts[k] &&
+			!strncmp(scripts[k], "mission", 7))
+			mission_bsp = TRUE;
+	}
 	for (k = 0; k < count; k++)
 	{
 		if (volumes[k] >= 0 && scripts[k] && !strstr(scripts[k], "kill") && !strstr(scripts[k], "breadcrumb") &&
 			!strstr(scripts[k], "music") && !strstr(scripts[k], "flavor") && !strstr(scripts[k], "reminder") &&
 			volumes[k] < scenario->trigger_volumes.count && volumes[k] < (long)sizeof(visits) &&
-			visits[volumes[k]] < 12 && main_test_volume_in_loaded_bsp(TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes,
+			visits[volumes[k]] < (mission_bsp ? 3 : 12) && main_test_volume_in_loaded_bsp(TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes,
 				volumes[k], struct scenario_trigger_volume)))
 		{
 			break;
