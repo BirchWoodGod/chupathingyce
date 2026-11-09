@@ -4136,6 +4136,40 @@ H2_ALIGN static short const *h2w_material_stand_ins(struct h2_cache *cache, unsi
 			char const *want;
 
 			stand_in[type] = NONE;
+			/* (a character's type: the body material its model's damage
+			info names, not its flesh. Halo 2 takes a hit's response from
+			the hit region's material - an Elite's armored parts are
+			hard_metal_thin_cov_elite (an impact), its skinned ones
+			soft_organic_flesh_elite (a Battle Rifle round passes through,
+			projectiles.cpp's overpenetrate); this engine's hit carries one
+			type for the whole Elite, which h2_effects.c's table stands in
+			for with its flesh (blue blood). The body material - the Elite's
+			armor - is the region most of it is (4 of its 8 materials, the
+			head, arms, torso and legs) and the material Halo 2's damage
+			info gives its body (read from the Elite's own model); the Grunt's, Jackal's, Marine's body
+			material is their flesh, as their tables have it) */
+			if (type == _material_elite)
+			{
+				/* (the Elite's model - its biped's hlmt at 0x34 - damage
+				info at 0x60, its body material at 4) */
+				long biped = h2_cache_tag_find(cache, 'bipd', "objects\\characters\\elite\\elite_mp");
+				struct h2_cache_tag b, model;
+				long info_count = 0;
+				unsigned long info = 0, body = 0;
+
+				if (biped == NONE)
+					biped = h2_cache_tag_find(cache, 'bipd', "objects\\characters\\elite\\elite");
+				if (biped != NONE && h2_cache_tag_get(cache, biped, &b) && h2_cache_tag_get(cache, h2_cache_reference(cache, b.address + 0x34), &model) &&
+					h2_cache_block(cache, model.address + 0x60, 0xF8, &info_count, &info) && info_count > 0)
+				{
+					body = h2_cache_read32(cache, info + 4);
+				}
+				for (m = 0; body && m < count && stand_in[type] == NONE; m++)
+				{
+					if (h2_cache_read32(cache, materials + 0xB4 * (unsigned long)m) == body)
+						stand_in[type] = (short)m;
+				}
+			}
 			for (k = 0; stand_in[type] == NONE && (want = h2fx_material_stand_in(type, k)) != NULL; k++)
 			{
 				for (m = 0; m < count && stand_in[type] == NONE; m++)
