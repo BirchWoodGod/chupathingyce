@@ -2380,6 +2380,8 @@ static boolean action_obey_command_begin(
 				if (speech_type > 0)
 				{
 					struct unit_speech_item speech_item;
+					/* port: cleared first (padding and unused union bytes went into the game state) */
+					memset(&speech_item, 0, sizeof(speech_item));
 
 					csmemset(&speech_item, 0, sizeof(speech_item));
 					speech_item.vocalization_type = vocalization_type;

@@ -3196,6 +3196,8 @@ void actor_communication_update(
 			if (play_type > 0)
 			{
 				struct unit_speech_item speech_item;
+				/* port: cleared first (padding and unused union bytes went into the game state) */
+				memset(&speech_item, 0, sizeof(speech_item));
 
 				csmemset(&speech_item, 0, sizeof(speech_item));
 				speech_item.vocalization_type = (short)vocalization_type;
@@ -5020,6 +5022,8 @@ void ai_communication_finished(
 									if (play_type > _unit_play_speech_none)
 									{
 										struct unit_speech_item speech;
+										/* port: cleared first (padding and unused union bytes went into the game state) */
+										memset(&speech, 0, sizeof(speech));
 
 										speech.priority = speech_priority;
 										speech.vocalization_type = reply_vocalization_type;
@@ -5547,6 +5551,8 @@ static boolean ai_conversation_line_perform(
 						else if (play_type > 0)
 						{
 							struct unit_speech_item speech_item;
+							/* port: cleared first (padding and unused union bytes went into the game state) */
+							memset(&speech_item, 0, sizeof(speech_item));
 							long line_sound_index;
 
 							csmemset(&speech_item, 0, sizeof(speech_item));
@@ -7151,6 +7157,8 @@ void ai_communication_event(
 	if (possibility_count > 0)
 	{
 		struct ai_information_packet information;
+		/* port: cleared first (padding and unused union bytes went into the game state) */
+		memset(&information, 0, sizeof(information));
 
 		selected_possibility = possibilities;
 		if (any_forced_possibility)
@@ -7273,6 +7281,8 @@ void ai_communication_event(
 		else
 		{
 			struct unit_speech_item speech;
+			/* port: cleared first (padding and unused union bytes went into the game state) */
+			memset(&speech, 0, sizeof(speech));
 
 			speech.priority = selected_possibility->priority;
 			speech.vocalization_type = selected_possibility->vocalization_type;

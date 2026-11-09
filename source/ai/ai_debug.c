@@ -4456,6 +4456,8 @@ void ai_debug_vocalize(
 				if (speech_type)
 				{
 					struct unit_speech_item item;
+					/* port: cleared first (padding and unused union bytes went into the game state) */
+					memset(&item, 0, sizeof(item));
 
 					csmemset(&item, 0, sizeof(item));
 
@@ -6104,6 +6106,8 @@ static void ai_debug_speech_update(
 		if (speech_type>=2)
 		{
 			struct unit_speech_item item;
+			/* port: cleared first (padding and unused union bytes went into the game state) */
+			memset(&item, 0, sizeof(item));
 
 			csmemset(&item, 0, sizeof(item));
 
