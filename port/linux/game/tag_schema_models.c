@@ -1099,8 +1099,10 @@ static struct tag_schema_field const animation_graph_weapon_class_fields[] =
 	TAG_SCHEMA_STRING(struct animation_graph_weapon_class, label),
 	TAG_SCHEMA_STRING(struct animation_graph_weapon_class, grip_marker_name),
 	TAG_SCHEMA_STRING(struct animation_graph_weapon_class, hand_marker_name),
+	/* (+8: Halo 2's gestures after this engine's 55, a made Halo 2 level's
+	graphs - units.h's _unit_weapon_class_animation_h2_*) */
 	TAG_SCHEMA_BLOCK(struct animation_graph_weapon_class, animations, animation_index_schema,
-		NUMBER_OF_UNIT_WEAPON_CLASS_ANIMATIONS),
+		NUMBER_OF_UNIT_WEAPON_CLASS_ANIMATIONS_H2),
 	TAG_SCHEMA_BLOCK(struct animation_graph_weapon_class, ik_points, animation_graph_ik_point_schema,
 		MAXIMUM_IK_POINTS),
 	TAG_SCHEMA_BLOCK(struct animation_graph_weapon_class, weapon_types, animation_graph_weapon_type_schema,

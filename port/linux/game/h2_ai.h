@@ -150,4 +150,10 @@ void h2_ai_behaviour_voice(
 void h2_ai_dispose_from_old_map(
 	void);
 
+/* (the dialogue) a Halo 2 vocalization's gesture played by its speaker: the dialogue globals' vocalization
+"animation impulse" (1 shakefist, 2 cheer, 5 taunt, 7 point, 8 hold, 9 wave, 10 advance, 11 fallback); TRUE: it plays */
+boolean h2_ai_vocalization_animation(
+	long unit_index,
+	short animation_impulse);
+
 #endif

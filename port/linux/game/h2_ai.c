@@ -2384,6 +2384,9 @@ static struct
 	short resolved_bsp[128];
 	/* an actor's (by absolute index) starting location (NONE) */
 	short actor_location[RT_MAXIMUM_ACTORS];
+	/* (h2_ai_vocalization_gesture) the dialogue globals' vocalizations with a gesture: their names and animation impulses */
+	struct { char name[32]; short impulse; } gestures[192];
+	short gesture_count;
 	/* (h2_ai_berserk_update: each actor charging at the last tick) */
 	boolean actor_charging[RT_MAXIMUM_ACTORS];
 	/* (squad_members_update: each actor's datum index and the squad it counts in) */
@@ -3802,6 +3805,30 @@ H2_ALIGN void h2_ai_map_loaded(
 	nav_read(cache);
 	flood_read(cache);
 	flood_feign_read(cache);
+	/* the vocalizations' gestures (the dialogue globals, ai\\ai_dialogue_globals: its vocalizations block at 0, 0x60
+	each - the name's string id at 0, the animation impulse at 0x18) */
+	rt.gesture_count = 0;
+	{
+		long adlg = h2_cache_tag_find(cache, 'adlg', "ai\\ai_dialogue_globals");
+		struct h2_cache_tag t;
+		long n, v;
+		unsigned long vocalizations;
+
+		if (adlg != NONE && h2_cache_tag_get(cache, adlg, &t) && h2_cache_block(cache, t.address, 0x60, &n, &vocalizations))
+		{
+			for (v = 0; v < n && rt.gesture_count < (short)NUMBEROF(rt.gestures); v++)
+			{
+				short impulse = read16(cache, vocalizations + 0x60 * v + 0x18);
+
+				if (impulse > 0 && h2_cache_string(cache, read32(cache, vocalizations + 0x60 * v),
+					rt.gestures[rt.gesture_count].name, (long)sizeof(rt.gestures[0].name)))
+				{
+					rt.gestures[rt.gesture_count++].impulse = impulse;
+				}
+			}
+		}
+		platform_log("h2 ai: %s: %d vocalizations with a gesture", map_name, (int)rt.gesture_count);
+	}
 	h2_cache_close(cache);
 	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
 		rt.actor_location[i] = NONE, rt.actor_disposable[i] = NONE;
@@ -7918,6 +7945,87 @@ H2_ALIGN void h2_ai_actor_vitality(
 		*body = legendary_body, *shield = legendary_shield;
 	else if (difficulty == _game_difficulty_level_hard)
 		*body = (*body + legendary_body) * 0.5f, *shield = (*shield + legendary_shield) * 0.5f;
+}
+
+/* (unit_dialogue.c, today's voices - h2_sound.c's lines) the gesture of the vocalization a line says ("...\\chr_kllfoe#2":
+chr_kllfoe's, a cheer), played by its speaker */
+H2_ALIGN boolean h2_ai_voice_line_gesture(
+	long unit_index,
+	char const *line)
+{
+	char name[48];
+	char const *slash = line ? strrchr(line, '\\') : NULL;
+	char *hash;
+	short g;
+
+	if (!line || !rt.gesture_count)
+		return FALSE;
+	snprintf(name, sizeof(name), "%s", slash ? slash + 1 : line);
+	if ((hash = strchr(name, '#')) != NULL)
+		*hash = 0;
+	for (g = 0; g < rt.gesture_count; g++)
+	{
+		if (!strcmp(rt.gestures[g].name, name))
+			return h2_ai_vocalization_animation(unit_index, rt.gestures[g].impulse);
+	}
+	return FALSE;
+}
+
+/* a Halo 2 vocalization's gesture played by its speaker (the dialogue globals' vocalization "animation impulse":
+1 shakefist, 2 cheer, 5 taunt, 7 point, 8 hold, 9 wave, 10 advance, 11 fallback - its line says it and its body shows
+it; the dialogue's caller, h2_sound.c / h2_dialogue.c, calls this as the line starts). The actor's own animation
+impulse (it stands, faces where it faces, plays the class's gesture: units.h's _unit_weapon_class_animation_h2_*); a
+unit that is busy (another impulse, a throw, a melee, a ping), in a seat, or without the gesture plays none.
+TRUE: it plays */
+H2_ALIGN boolean h2_ai_vocalization_animation(
+	long unit_index,
+	short animation_impulse)
+{
+	static short const gestures[12] = { NONE, 0, 1, NONE, NONE, 2, NONE, 3, 4, 5, 6, 7 };
+	struct unit_datum *unit;
+	short impulse;
+	real_vector2d facing;
+
+	if (!rt.loaded || animation_impulse < 0 || animation_impulse >= (short)NUMBEROF(gestures) || gestures[animation_impulse] == NONE ||
+		(unit = (struct unit_datum *)object_try_and_get(unit_index)) == NULL || unit->object.type != _object_type_biped ||
+		unit->unit.actor_index == NONE || unit->object.parent_object_index != NONE ||
+		TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+	{
+		return FALSE;
+	}
+	impulse = (short)(_unit_animation_impulse_h2_first_gesture + gestures[animation_impulse]);
+	if (!unit_test_animation_impulse(unit_index, impulse))
+	{
+		if (getenv("HALO_H2_GESTURE_LOG"))
+		{
+			struct unit_definition *d = unit_definition_get(unit->definition_index);
+			struct animation_graph *graph = d->object.animation_graph.index != NONE ? animation_graph_definition_get(d->object.animation_graph.index) : NULL;
+			struct animation_graph_unit_seat *seat = graph && unit->unit.animation.seat_index >= 0 && unit->unit.animation.seat_index < graph->unit_seats.count ?
+				TAG_BLOCK_GET_ELEMENT(&graph->unit_seats, unit->unit.animation.seat_index, struct animation_graph_unit_seat) : NULL;
+			struct animation_graph_weapon_class *wc = seat && unit->unit.animation.weapon_index >= 0 && unit->unit.animation.weapon_index < seat->weapon_classes.count ?
+				TAG_BLOCK_GET_ELEMENT(&seat->weapon_classes, unit->unit.animation.weapon_index, struct animation_graph_weapon_class) : NULL;
+
+			platform_log("h2 ai: gesture %d not played by %s: seat %s class %s (%ld slots) state %d", (int)animation_impulse,
+				tag_get_name(unit->definition_index), seat ? seat->label : "?", wc ? wc->label : "?", wc ? (long)wc->animations.count : -1L,
+				(int)unit->unit.animation.state);
+		}
+		return FALSE;
+	}
+	facing.i = unit->object.forward.i;
+	facing.j = unit->object.forward.j;
+	/* (the unit's own impulse, as this engine's communication gestures are
+	started, ai_communication.c: an actor's movement order would be cleared
+	before its next decision) */
+	if (actor_move_animation_busy(unit->unit.actor_index) || !unit_start_animation_impulse(unit_index, impulse, &facing))
+		return FALSE;
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+	{
+		void h2_range_stat(long actor_index, char const *key, long value);
+
+		h2_range_stat(unit->unit.actor_index, "gesture", animation_impulse);
+	}
+#endif
+	return TRUE;
 }
 
 /* (actor_stimulus.c) whether a friend's death counts as its leader's for an

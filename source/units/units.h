@@ -306,6 +306,31 @@ enum
 	NUMBER_OF_UNIT_WEAPON_CLASS_ANIMATIONS,
 };
 
+#ifdef HALO_LINUX
+/* port: Halo 2's gestures, which its vocalizations play (the dialogue
+globals' vocalization "animation impulse": shakefist, cheer, taunt, point,
+hold, wave, advance, fallback) - slots after this engine's, which only a
+made Halo 2 level's graphs have (port/linux/game/h2_animation.c); units.c
+plays them as animation impulses 14.. (h2_ai.c h2_ai_vocalization_animation) */
+enum
+{
+	_unit_weapon_class_animation_h2_shakefist = NUMBER_OF_UNIT_WEAPON_CLASS_ANIMATIONS,
+	_unit_weapon_class_animation_h2_cheer,
+	_unit_weapon_class_animation_h2_taunt,
+	_unit_weapon_class_animation_h2_point,
+	_unit_weapon_class_animation_h2_hold,
+	_unit_weapon_class_animation_h2_wave,
+	_unit_weapon_class_animation_h2_advance,
+	_unit_weapon_class_animation_h2_fallback,
+	NUMBER_OF_UNIT_WEAPON_CLASS_ANIMATIONS_H2,
+
+	/* (the animation impulses that play them, after this engine's 14) */
+	_unit_animation_impulse_h2_first_gesture = 14,
+	NUMBER_OF_UNIT_ANIMATION_IMPULSES_H2 = _unit_animation_impulse_h2_first_gesture +
+		(NUMBER_OF_UNIT_WEAPON_CLASS_ANIMATIONS_H2 - NUMBER_OF_UNIT_WEAPON_CLASS_ANIMATIONS),
+};
+#endif
+
 /* port: Halo 2's overlays a weapon type has after this engine's ten (only a
 made Halo 2 level's graphs have them: port/linux/game/h2_animation.c), and
 the seat's grip in its unused slot; units.c plays them */
