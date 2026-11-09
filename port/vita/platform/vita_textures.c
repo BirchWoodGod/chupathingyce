@@ -291,6 +291,20 @@ static unsigned long spread(unsigned long mask, unsigned long value)
 
 static unsigned long expand5(unsigned long v) { return (v << 3) | (v >> 2); }
 static unsigned long expand6(unsigned long v) { return (v << 2) | (v >> 4); }
+/* (HALO_TEX_565_ROUND=1, a test: R5G6B5 texels widened to the nearest 8-bit
+level, v * 255 / 31 rounded - 4 of the 32 5-bit and 10 of the 64 6-bit
+values one level off the bit copy above - to see which way the GPU widens
+the 16-bit lightmaps it is given (HALO_TEX_NATIVE_FORMATS); read again on
+a settings change) */
+static int round_565 = -1;
+static int rounding_565(void)
+{
+	if (round_565 < 0)
+		round_565 = getenv("HALO_TEX_565_ROUND") && atoi(getenv("HALO_TEX_565_ROUND")) != 0;
+	return round_565;
+}
+static unsigned long widen5_565(unsigned long v) { return rounding_565() ? (v * 510 + 31) / 62 : expand5(v); }
+static unsigned long widen6_565(unsigned long v) { return rounding_565() ? (v * 510 + 63) / 126 : expand6(v); }
 static unsigned long expand4(unsigned long v) { return v * 0x11; }
 
 static unsigned long argb(unsigned long a, unsigned long r, unsigned long g, unsigned long b)
@@ -332,7 +346,7 @@ static unsigned long convert_texel(unsigned char kind, const unsigned char *sour
 	{
 	case _texel_a8r8g8b8: return texel32(source);
 	case _texel_x8r8g8b8: return texel32(source) | 0xff000000UL;
-	case _texel_r5g6b5: return argb(255, expand5(texel16(source) >> 11), expand6((texel16(source) >> 5) & 0x3f), expand5(texel16(source) & 0x1f));
+	case _texel_r5g6b5: return argb(255, widen5_565(texel16(source) >> 11), widen6_565((texel16(source) >> 5) & 0x3f), widen5_565(texel16(source) & 0x1f));
 	case _texel_a1r5g5b5: return argb((texel16(source) & 0x8000) ? 255 : 0, expand5((texel16(source) >> 10) & 0x1f), expand5((texel16(source) >> 5) & 0x1f), expand5(texel16(source) & 0x1f));
 	case _texel_x1r5g5b5: return argb(255, expand5((texel16(source) >> 10) & 0x1f), expand5((texel16(source) >> 5) & 0x1f), expand5(texel16(source) & 0x1f));
 	case _texel_a4r4g4b4: return argb(expand4(texel16(source) >> 12), expand4((texel16(source) >> 8) & 0xf), expand4((texel16(source) >> 4) & 0xf), expand4(texel16(source) & 0xf));
@@ -780,7 +794,7 @@ static BOOL twiddle_level565_bgra(unsigned long *destination, const void *source
 	for (y = 0; y < height; y++)
 		y_offsets[y] = spread(masks.y, y);
 #define TEXEL565(offset) do { const unsigned char *t_ = from + 2 * (offset); unsigned long v_ = (unsigned long)t_[0] | \
-	(unsigned long)t_[1] << 8; *destination++ = argb(255, expand5(v_ >> 11), expand6((v_ >> 5) & 0x3f), expand5(v_ & 0x1f)); } while (0)
+	(unsigned long)t_[1] << 8; *destination++ = argb(255, widen5_565(v_ >> 11), widen6_565((v_ >> 5) & 0x3f), widen5_565(v_ & 0x1f)); } while (0)
 	if (width >= 4 && height >= 4)
 	{
 		for (index = 0; index < count; index += 16)
@@ -3250,6 +3264,14 @@ void vita_texture_cache_begin_frame(void)
 		if (settings_seen != halo_settings_generation)
 		{
 			int enabled = textures_565_setting(), native = textures_native_setting();
+			int rounded = getenv("HALO_TEX_565_ROUND") && atoi(getenv("HALO_TEX_565_ROUND")) != 0;
+
+			if (round_565 >= 0 && rounded != round_565)
+			{
+				platform_log("textures: R5G6B5 widened %s; all decoded again", rounded ? "to the nearest level" : "by bit copy");
+				pool_serial++;
+			}
+			round_565 = rounded;
 
 			settings_seen = halo_settings_generation;
 			if ((textures_565_enabled >= 0 && enabled != textures_565_enabled) ||
