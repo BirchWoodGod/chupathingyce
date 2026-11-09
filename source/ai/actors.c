@@ -2907,6 +2907,16 @@ short actors_spawn_from_unit(
 	short actor_count,
 	real throw_velocity)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return NONE;
+	}
+#endif
 	short spawned_actor_count = 0;
 
 	/* port: none on a client of the distributed netcode (actor_new) */

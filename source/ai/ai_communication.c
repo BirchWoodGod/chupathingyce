@@ -1825,6 +1825,16 @@ void ai_communication_dispose_from_old_map(
 void ai_communication_packet_new(
 	struct ai_information_packet *information)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	match_assert(
 		"c:\\halo\\SOURCE\\ai\\ai_communication.c",
 		0x300,
@@ -3864,6 +3874,16 @@ void ai_communication_started(
 	short vocalization_type,
 	struct ai_information_packet *information)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	switch (priority)
 	{
 		case _unit_speech_none:
@@ -4007,6 +4027,16 @@ void ai_communication_notify(
 	short vocalization_type,
 	struct ai_information_packet *ai_information)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	long sound_volume;
 	struct unit_datum *unit;
 	struct location const *sound_location;
@@ -4789,6 +4819,16 @@ void ai_communication_finished(
 	long preselected_reply_actor_index,
 	struct ai_information_packet *information)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	if (ai_globals->dialogue_triggers_enabled && vocalization_type != NONE)
 	{
 		char consider_string[512];

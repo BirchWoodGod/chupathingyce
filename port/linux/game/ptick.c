@@ -199,6 +199,8 @@ static __thread unsigned char *spec_copy;
 static __thread int spec_saved;
 static __thread unsigned long spec_seeds_end[2];
 static __thread int spec_drew;
+/* (the root trace) why the last speculation was dropped */
+static __thread const char *last_drop = "";
 
 /* ---------- the census (the tick thread's) */
 
@@ -761,6 +763,25 @@ static int speculate(long object_index, int (*update)(long object_index), int *r
 	return run.abort_reason;
 }
 
+/* HALO_PTICK_ROOT_TRACE=<file>: the seeds after every root, with the root and what
+became of it (both modes: two runs' traces diffed name the root the chains part at) */
+static void root_trace(long object_index, short type, const char *what)
+{
+	static FILE *trace;
+	static int state = -1;
+
+	if (state < 0)
+	{
+		const char *path = getenv("HALO_PTICK_ROOT_TRACE");
+
+		trace = path && *path ? fopen(path, "w") : NULL;
+		state = trace != NULL;
+	}
+	if (trace)
+		fprintf(trace, "%ld %lx %s %s %08lx %08lx\n", game_time_get(), (unsigned long)object_index, type_names[type & (CENSUS_TYPES - 1)], what,
+			get_random_seed(), *get_global_local_random_seed_address());
+}
+
 /* ---------- the DRY run (HALO_PTICK=1) */
 
 void halo_ptick_dry_run(long object_index, short type, int (*update)(long object_index))
@@ -847,6 +868,7 @@ void halo_ptick_dry_note_time(long object_index, unsigned long long us)
 {
 	int slot = census.last_type & (CENSUS_TYPES - 1);
 
+	root_trace(object_index, census.last_type, "serial");
 	/* (CHECK) the serial run has just finished: its tree against the speculative
 	result, byte for byte, except the cluster reference head the deferred list
 	half would have set */
@@ -933,14 +955,27 @@ int halo_ptick_speculate_commit(long object_index, short type, int (*update)(lon
 			census.aborts[outcome]++;
 		census.rerun++;
 		census.rerun_us += vita_host_time_us() - started;
+		last_drop = outcome != _ptick_abort_none ? abort_names[outcome] : "chain";
+		if (outcome == _ptick_abort_datum_new || outcome == _ptick_abort_datum_delete || outcome == _ptick_abort_other)
+			last_drop = run.abort_name ? run.abort_name : last_drop;
 		return 0;
 	}
 	deferred_replay();
 	for (k = 0; k < NUMBER_OF_PTICK_DEFERRALS; k++)
 		census.deferred[k] += run.deferred_counts[k];
 	census.kept++;
+	root_trace(object_index, type, "kept");
 	census.kept_us += vita_host_time_us() - started;
 	return 1;
+}
+
+/* (objects.c) a root rerun serially after its speculation was dropped, once the rerun is done */
+void halo_ptick_rerun_done(long object_index, short type)
+{
+	char what[64];
+
+	snprintf(what, sizeof(what), "rerun:%s", last_drop);
+	root_trace(object_index, type, what);
 }
 
 /* (objects.c, as objects_update ends) */

@@ -1635,11 +1635,6 @@ void object_disconnect_from_map_list_half(
 		),
 		object_index,
 		&object->object.first_cluster_reference_index);
-
-	if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
-	{
-		object_deactivate(object_index);
-	}
 }
 #endif
 
@@ -1656,8 +1651,17 @@ void object_disconnect_from_map(
 	{
 		object_remove_from_list(&object_get(object->object.parent_object_index)->object.first_child_object_index, object_index);
 	}
-	else if (!halo_ptick_defer_object(_ptick_deferred_disconnect, object_index)) /* (port, ptick.h: now, or at the commit) */
-		object_disconnect_from_map_list_half(object_index);
+	else
+	{
+		/* (port, ptick.h: the partition half now, or at the commit; the
+		deactivation now in both cases) */
+		if (!halo_ptick_defer_object(_ptick_deferred_disconnect, object_index))
+			object_disconnect_from_map_list_half(object_index);
+		if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
+		{
+			object_deactivate(object_index);
+		}
+	}
 
 	SET_FLAG(object->object.flags, _object_connected_to_map_bit, FALSE);
 	SET_FLAG(header->flags, _object_header_connected_to_map_bit, FALSE);
@@ -2366,24 +2370,6 @@ void object_reconnect_to_map_list_half(
 		center,
 		radius,
 		location);
-
-	if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
-	{
-		/* (port: a root carrying an always-active child stays active -
-		object_has_always_active_child, objects_update) */
-		if ((header->cluster_index==NONE || !BIT_VECTOR_TEST_FLAG(players_get_combined_pvs(), header->cluster_index)) &&
-			!(header->cluster_index != NONE && object_has_always_active_child(object_index)))
-		{
-			if (TEST_FLAG(object->object.flags, _object_deleted_when_deactivated_bit))
-			{
-				object_delete(object_index);
-			}
-		}
-		else
-		{
-			object_activate(object_index);
-		}
-	}
 }
 #endif
 
@@ -2469,6 +2455,27 @@ void object_reconnect_to_map(
 		/* (port, ptick.h) the shared-list half: now, or recorded for the commit */
 		if (!halo_ptick_defer_reconnect(object_index, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius, &object->object.location))
 			object_reconnect_to_map_list_half(object_index, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius, &object->object.location);
+
+		/* (the activation runs now in both cases: it reads the header's cluster and the
+		PVS, touches flags and lights, never the partition lists - the speculative
+		run's later code sees the active bit as the serial run's does) */
+		if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
+		{
+			/* (port: a root carrying an always-active child stays active -
+			object_has_always_active_child, objects_update) */
+			if ((header->cluster_index==NONE || !BIT_VECTOR_TEST_FLAG(players_get_combined_pvs(), header->cluster_index)) &&
+				!(header->cluster_index != NONE && object_has_always_active_child(object_index)))
+			{
+				if (TEST_FLAG(object->object.flags, _object_deleted_when_deactivated_bit))
+				{
+					object_delete(object_index);
+				}
+			}
+			else
+			{
+				object_activate(object_index);
+			}
+		}
 	}
 
 	SET_FLAG(object->object.flags, _object_connected_to_map_bit, TRUE);
@@ -5818,7 +5825,9 @@ static boolean objects_hitch_object_update(long object_index, short type)
 
 		if (halo_ptick_speculate_commit(object_index, type, object_update_for_ptick, &kept_result))
 			return (boolean)kept_result;
-		return object_update(object_index);
+		active = object_update(object_index);
+		halo_ptick_rerun_done(object_index, type);
+		return active;
 	}
 	/* (port) HALO_PTICK=1: the speculative DRY run before the update (ptick.h) */
 	if (halo_ptick_mode() == 1)
