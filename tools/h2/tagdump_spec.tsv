@@ -434,7 +434,7 @@ obje	change colors/permutations	0x20	0x00	f32	weight	h2_ai.c:2717
 obje	change colors/permutations	0x20	0x04	rgbf	color lower bound	h2_ai.c:2745	
 obje	change colors/permutations	0x20	0x10	rgbf	color upper bound	h2_ai.c:2745	
 obje	change colors/permutations	0x20	0x1C	sid	variant name	h2_ai.c:2719	
-phmo		-	0x30	block	node edges	h2_jolt_ragdoll.c:174	element 0x24
+phmo		-	0x30	block	node edges	h2_jolt_ragdoll.c:174	element 0x18
 phmo		-	0x38	block	rigid bodies	h2_jolt_ragdoll.c:167	element 0xA0; all read; needs >=2 bodies
 phmo		-	0x58	block	pills	h2_jolt_ragdoll.c:170	element 0x60; read via shape index
 phmo		-	0x60	block	boxes	h2_jolt_ragdoll.c:171	element 0xB0; read via shape index
@@ -456,7 +456,7 @@ phmo	limited hinges	0x84	0x6	bidx	node b (child)	h2_jolt_ragdoll.c:234
 phmo	limited hinges	0x84	0x7C	angle	limit minimum	h2_jolt_ragdoll.c:245	degrees -> radians
 phmo	limited hinges	0x84	0x80	angle	limit maximum	h2_jolt_ragdoll.c:246	degrees -> radians
 phmo	limited hinges	0x84	0xC	v3	frame a forward	h2_jolt_ragdoll.c:243	
-phmo	node edges	0x24	0x8	block	constraints	h2_jolt_ragdoll.c:275	element 0xC (comment at J:30 also lists nodes at +4,+6 -- not read)
+phmo	node edges	0x18	0x8	block	constraints	h2_jolt_ragdoll.c:275	element 0xC (comment at J:30 also lists nodes at +4,+6 -- not read)
 phmo	node edges/constraints	0xC	0x0	enum16	type	h2_jolt_ragdoll.c:280	1 limited hinge, 2 ragdoll
 phmo	node edges/constraints	0xC	0x2	s16	index	h2_jolt_ragdoll.c:280	index into hinges (type 1: ragdoll_count + index) or ragdolls (type 2: index)
 phmo	node edges/constraints	0xC	0x8	f32	friction	h2_jolt_ragdoll.c:284	joint friction
@@ -1079,5 +1079,5 @@ weap	new triggers	0x40	0x8	bidx	primary barrel	h2_weapons.c:4136	index into barr
 weap	new triggers	0x40	0xA	bidx	secondary barrel	h2_weapons.c:4138	index into barrels; if != primary it is the second barrel (plasma pistol overcharge); else barrel 1 when primary==0; trigger 0 only
 scnr		-	0xF8	block	player starting profile	h2_level.c:23221	element 0x44; campaign only
 
-phmo	node edges	0x24	0x4	bidx	node a	h2_jolt_ragdoll.c:20	comment only (nodes +4 and +6): dumped to check the element stride
-phmo	node edges	0x24	0x6	bidx	node b	h2_jolt_ragdoll.c:20	comment only: dumped to check the element stride
+phmo	node edges	0x18	0x4	bidx	node a	h2_jolt_ragdoll.c:20	comment only (nodes +4 and +6): dumped to check the element stride
+phmo	node edges	0x18	0x6	bidx	node b	h2_jolt_ragdoll.c:20	comment only: dumped to check the element stride

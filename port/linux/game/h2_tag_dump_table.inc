@@ -855,7 +855,7 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "materials", 0x60, _k_block, 47 }, /* h2_weapons.c:2604 element 0x20 */
 	{ "model", 0x34, _k_ref, -1 }, /* h2_ai.c:2555 object base; hlmt (biped/h2_ai.c variants) */
 	{ "change colors", 0xAC, _k_block, 52 }, /* h2_ai.c:2695 element 0x10; first 2 only (C and D); on bipd */
-	{ "node edges", 0x30, _k_block, 56 }, /* h2_jolt_ragdoll.c:174 element 0x24 */
+	{ "node edges", 0x30, _k_block, 56 }, /* h2_jolt_ragdoll.c:174 element 0x18 */
 	{ "rigid bodies", 0x38, _k_block, 61 }, /* h2_jolt_ragdoll.c:167 element 0xA0; all read; needs >=2 bodies */
 	{ "pills", 0x58, _k_block, 59 }, /* h2_jolt_ragdoll.c:170 element 0x60; read via shape index */
 	{ "boxes", 0x60, _k_block, 54 }, /* h2_jolt_ragdoll.c:171 element 0xB0; read via shape index */
@@ -1101,7 +1101,7 @@ static struct h2_dump_block const h2_dump_blocks[] =
 	{ "permutations", 0x20, 253, 4 },
 	{ "boxes", 0xB0, 257, 7 },
 	{ "limited hinges", 0x84, 264, 8 },
-	{ "node edges", 0x24, 272, 3 },
+	{ "node edges", 0x18, 272, 3 },
 	{ "constraints", 0xC, 275, 3 },
 	{ "nodes", 0xC, 278, 1 },
 	{ "pills", 0x60, 279, 5 },

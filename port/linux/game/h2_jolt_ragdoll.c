@@ -17,8 +17,11 @@ The physics model (phmo; a character's is at its biped's model 0x34, its hlmt's
   +0x40, top +0x50;
 - boxes 0x60, 0xB0 each: friction +0xC, restitution +0x10, half extents +0x40, axes +0x70, +0x80, +0x90, translation +0xA0;
 - nodes 0xC8, 0xC each: name +0, parent +6;
-- node edges 0x30, 0x24 each: nodes +4 and +6, constraints +8 (0xC each: type +0
-  - 1 limited hinge, 2 ragdoll -, index +2, friction +8);
+- node edges 0x30, 0x18 each (two shorts at +0 MCC fills - 63, 63 on the
+  Elite -, then the kit's fields): node a +4, node b +6, constraints +8 (0xC
+  each: type +0 - 1 limited hinge, 2 ragdoll -, index +2, friction +8), node a
+  material +0x10, node b material +0x14 (the Elite's 9 edges end where its
+  first constraint begins: 9 x 0x18);
 - ragdoll constraints 0xB8, 0x94 each: node a +4 (the child), node b +6 (the
   parent), each a frame of forward, left, up, position at +0xC, +0x40; twist
   +0x78, cone +0x80, plane +0x88, minimum then maximum, degrees;
@@ -69,7 +72,7 @@ enum
 	H2JR_BIPED_MODEL = 0x34,
 	H2JR_MODEL_PHYSICS = 0x20,
 	H2JR_EDGES = 0x30,
-	H2JR_EDGE_SIZE = 0x24,
+	H2JR_EDGE_SIZE = 0x18,
 	H2JR_EDGE_CONSTRAINT_SIZE = 0xC,
 	H2JR_BODIES = 0x38,
 	H2JR_BODY_SIZE = 0xA0,
