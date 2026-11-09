@@ -401,14 +401,6 @@ void h2_machine_riders_end(
 				(unsigned long)riders[k].biped_index, (unsigned long)machine_index, (int)riders[k].node_index,
 				moved.x - biped->object.position.x, moved.y - biped->object.position.y, moved.z - biped->object.position.z,
 				moved.x, moved.y, moved.z);
-		/* (its custom animation's anchor too, if it plays one: else the
-		animation puts it back where the machine was) */
-		{
-			extern void h2_cinematics_object_carried(long object_index, real_matrix4x3 const *from, real_matrix4x3 const *to);
-
-			h2_cinematics_object_carried(riders[k].biped_index, &before.nodes[riders[k].node_index],
-				object_get_node_matrix(machine_index, riders[k].node_index));
-		}
 		riders[k].carried.i = moved.x - biped->object.position.x;
 		riders[k].carried.j = moved.y - biped->object.position.y;
 		riders[k].carried.k = moved.z - biped->object.position.z;

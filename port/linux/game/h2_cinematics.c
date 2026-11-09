@@ -38,6 +38,7 @@ camera's forward and its z axis to its up.
 #include "scenario/scenario_definitions.h"
 #include "tag_files/tag_groups.h"
 #include "devices/devices.h"
+#include "physics/collisions.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -148,6 +149,12 @@ struct object_animation
 	long carrier_index;
 	short carrier_node;
 	real_matrix4x3 carrier_matrix;
+	/* (its anchor where the object was - custom_animation(_loop), not
+	relative to a cutscene's flag or object: only such an anchor is carried
+	by a parent or the deck under it; a cutscene's riders are animated in
+	the scene's own frame with their vehicle, and carrying them too would
+	move them twice) */
+	boolean anchored_here;
 };
 
 /* ---------- globals */
@@ -1724,6 +1731,7 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 	animation->blend_ticks = 0;
 	/* (its anchor carried by a parent from the next tick: a new anchor) */
 	animation->carrier_index = NONE;
+	animation->anchored_here = FALSE;
 	if (!track_decode(graph_handle, name, &animation->track))
 	{
 		*animation = h2_cine.objects[--h2_cine.object_count];
@@ -1742,6 +1750,7 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 		struct place here, first = animation->track.frames[0];
 
 		object_place(object_index, &here);
+		animation->anchored_here = TRUE;
 		/* (the anchor: here less the first frame's offset, its axes kept) */
 		animation->anchor = here;
 		animation->anchor.position.x -= here.forward.i * first.position.x + here.left.i * first.position.y + here.up.i * first.position.z;
@@ -2281,41 +2290,59 @@ static void place_carry(struct place *place, real_matrix4x3 const *from, real_ma
 	place->left.k = place->up.i * place->forward.j - place->up.j * place->forward.i;
 }
 
-/* (h2_machine_riders.c) an object playing an animation carried by the node
-it stands on, from `from` to `to` this tick: its animation's anchor carried
-too - a Scarab pilot let go of its seat, still in its idle, rides the deck
-instead of hanging where the Scarab was (Halo 2 plays a unit's custom
-animation where the unit is, its ground moving it) */
-void h2_cinematics_object_carried(long object_index, real_matrix4x3 const *from, real_matrix4x3 const *to)
-{
-	long i;
-
-	for (i = 0; i < h2_cine.object_count; i++)
-	{
-		struct object_animation *a = &h2_cine.objects[i];
-
-		if (a->object_index == object_index && !a->device_driven)
-			place_carry(&a->anchor, from, to);
-	}
-}
-
-/* (each tick, before its place) an attached object's anchor carried by its
-parent's node since last tick */
-static void object_animation_follow_parent(struct object_animation *a)
+/* (each tick, before its place) an animation anchored where its object was
+(custom_animation(_loop)) carried by what carries the object: an attached
+object's parent's node (03b's Scarab pilots hooked to its seats), or the
+machine's node under a unit standing on one (the pilots let go, still in
+their idle, on the walking Scarab's cockpit floor - Halo 2 plays a unit's
+custom animation where it is, its ground moving it): the node's move since
+last tick */
+static void object_animation_follow_carrier(struct object_animation *a)
 {
 	struct object_datum *object = object_try_and_get(a->object_index);
+	long carrier = NONE;
+	short node = NONE;
 	real_matrix4x3 const *now;
 
-	if (!object || object->object.parent_object_index == NONE || !object_try_and_get(object->object.parent_object_index))
+	if (!object || !a->anchored_here)
 	{
 		a->carrier_index = NONE;
 		return;
 	}
-	now = object_get_node_matrix(object->object.parent_object_index, object->object.parent_node_index);
-	if (a->carrier_index == object->object.parent_object_index && a->carrier_node == object->object.parent_node_index)
+	if (object->object.parent_object_index != NONE)
+	{
+		if (object_try_and_get(object->object.parent_object_index))
+		{
+			carrier = object->object.parent_object_index;
+			node = object->object.parent_node_index;
+		}
+	}
+	else if (TEST_FLAG(_object_mask_unit, object->object.type))
+	{
+		real_point3d start = object->object.position;
+		real_vector3d down = { 0.0f, 0.0f, -0.8f };
+		struct collision_result collision;
+
+		start.z += 0.3f;
+		if (collision_test_vector(FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_machines_bit) |
+				FLAG(_collision_test_front_facing_surfaces_bit), &start, &down, a->object_index, &collision) &&
+			collision.type == _collision_result_object && collision.node_index >= 0 &&
+			object_try_and_get_and_verify_type(collision.object_index, _object_mask_machine))
+		{
+			carrier = collision.object_index;
+			node = collision.node_index;
+		}
+	}
+	if (carrier == NONE)
+	{
+		a->carrier_index = NONE;
+		return;
+	}
+	now = object_get_node_matrix(carrier, node);
+	if (a->carrier_index == carrier && a->carrier_node == node)
 		place_carry(&a->anchor, &a->carrier_matrix, now);
-	a->carrier_index = object->object.parent_object_index;
-	a->carrier_node = object->object.parent_node_index;
+	a->carrier_index = carrier;
+	a->carrier_node = node;
 	a->carrier_matrix = *now;
 }
 
@@ -2426,7 +2453,7 @@ void h2_cinematics_update(void)
 			i++;
 			continue;
 		}
-		object_animation_follow_parent(a);
+		object_animation_follow_carrier(a);
 		place_compose(&a->anchor, &a->track.frames[a->in_place ? 0 : animation_frame(a)], &place);
 		if (valid_real_vector3d_axes2(&place.forward, &place.up) && fabsf(place.position.x) < 5000.0f &&
 			fabsf(place.position.y) < 5000.0f && fabsf(place.position.z) < 5000.0f)
