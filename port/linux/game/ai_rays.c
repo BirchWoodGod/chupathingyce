@@ -250,7 +250,10 @@ void ai_rays_phase_begin(void)
 	unsigned long long from;
 	long k;
 
-	if (rays.open || !ai_rays_setting() || !halo_epoch_threaded || !halo_epoch_on_mutator() || !halo_mt_spin_workers() ||
+	/* (the thread that runs the tick: the tick thread when there is one, else
+	the game's; the helpers made at the first phase when no tick thread made
+	them) */
+	if (rays.open || !ai_rays_setting() || (halo_epoch_threaded && !halo_epoch_on_mutator()) || !halo_mt_spin_workers() ||
 		ai_debug.render_lineofsight)
 		return;
 	from = now_us();
@@ -307,7 +310,7 @@ void ai_rays_world_changed_slow(void)
 {
 	long index;
 
-	if (!rays.open || !rays.helpers || !halo_epoch_on_mutator())
+	if (!rays.open || !rays.helpers || (halo_epoch_threaded && !halo_epoch_on_mutator()))
 		return;
 	stats.world_changes++;
 	halo_ptick_workers_end();

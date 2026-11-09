@@ -2489,13 +2489,13 @@ short ai_test_line_of_sight_unless_moot(
 		"c:\\halo\\SOURCE\\ai\\ai.c",
 		0x349,
 		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+	if (!halo_epoch_threaded && !ai_rays_helper_casting) global_current_collision_users[global_current_collision_user_depth++] =
 		_collision_user_ai_lineofsight;
 	ai_profile.meters[_ai_meter_line_of_sight].accumulator++;
 #ifdef HALO_LINUX
 	/* (perf/parallel-tick-2) HALO_PTICK_AI_LOS: an answer a helper cast ahead
 	for exactly this query, during the AI phase (ai_rays.c) */
-	if (!ai_rays_helper_casting && halo_epoch_on_mutator_inline() && ai_rays_setting())
+	if (!ai_rays_helper_casting && (!halo_epoch_threaded || halo_epoch_on_mutator_inline()) && ai_rays_setting())
 	{
 		struct ai_ray_query query;
 		short ahead, ahead_first, ahead_moot;
@@ -2825,8 +2825,8 @@ finish:
 	match_assert(
 		"c:\\halo\\SOURCE\\ai\\ai.c",
 		0x3F0,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(halo_epoch_threaded || ai_rays_helper_casting || ( global_current_collision_user_depth > 1)));
+	if (!halo_epoch_threaded && !ai_rays_helper_casting) --global_current_collision_user_depth;
 
 	return result;
 }
