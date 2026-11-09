@@ -7231,12 +7231,16 @@ H2_ALIGN void h2_ai_actor_orders(
 		return;
 	actor = actor_get(actor_index);
 	/* (its order's Force combat status: the least it may be, function_2662f0:
-	in that stance whether or not it has seen anyone) */
+	in that stance whether or not it has seen anyone. Not a fleeing actor's:
+	the status is a floor, not a stance over a panic - a Grunt that broke
+	under such an order crept away in its crouch, 0.26 wu/s, instead of its
+	flee run) */
 	{
 		short s = actor_h2_squad(actor_index);
 
 		if (s != NONE && rt.squads[s].order >= 0 && rt.squads[s].order < rt.order_count &&
-			rt.orders[rt.squads[s].order].force_status >= 3 && actor->orders.move.override_movement_type == NONE)
+			rt.orders[rt.squads[s].order].force_status >= 3 && actor->orders.move.override_movement_type == NONE &&
+			!actor->orders.move.panicked && !actor->orders.move.flaming)
 		{
 			actor->orders.move.override_movement_type = rt.orders[rt.squads[s].order].force_status >= 4 ?
 				_actor_movement_type_combat : _actor_movement_type_alert;

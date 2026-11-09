@@ -1352,7 +1352,8 @@ struct test_watch
 {
 	char name[32];
 	int seconds, every;
-	int see, flee, unflee, kill;
+	int see, flee, unflee, kill, kill2;
+	char other[48];
 	long start;
 	real_point3d last;
 	boolean have_last;
@@ -1421,6 +1422,13 @@ static boolean test_watch_squad_update(void)
 		hs_compile_and_evaluate("ai_debug_flee_always 0");
 		h2_ai_range_squad(W.name + 1, 3, actors, 32);
 		count = h2_ai_range_squad(W.name + 1, 1, actors, 32);
+		if (W.other[0])
+		{
+			long others[32];
+
+			h2_ai_range_squad(W.other, 3, others, 32);
+			h2_ai_range_squad(W.other, 1, others, 32);
+		}
 		if (count < 0)
 		{
 			platform_log("range: watch: no squad %s in this level", W.name + 1);
@@ -1450,6 +1458,13 @@ static boolean test_watch_squad_update(void)
 	{
 		hs_compile_and_evaluate("ai_debug_flee_always 0");
 		track_line("event\t%ld\t%ld\t%s\tunflee", (long)now, second, W.name);
+	}
+	if (on_second && W.kill2 >= 0 && second == W.kill2 && W.other[0])
+	{
+		long others[32];
+
+		h2_ai_range_squad(W.other, 2, others, 32);
+		track_line("event\t%ld\t%ld\t%s\tkill2 %s", (long)now, second, W.name, W.other);
 	}
 	if (on_second && W.kill >= 0 && second == W.kill)
 	{
@@ -1483,6 +1498,12 @@ static boolean test_watch_squad_update(void)
 		hs_compile_and_evaluate("ai_debug_flee_always 0");
 		track_line("end\t%ld\t%.2f\t%s", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name);
 		h2_ai_range_squad(W.name + 1, 3, actors, 32);
+		if (W.other[0])
+		{
+			long others[32];
+
+			h2_ai_range_squad(W.other, 3, others, 32);
+		}
 		return FALSE;
 	}
 	return TRUE;
@@ -1708,7 +1729,7 @@ static boolean line_start(char const *line)
 		memset(&W, 0, sizeof(W));
 		W.seconds = 20;
 		W.every = 3;
-		W.see = W.flee = W.unflee = W.kill = -1;
+		W.see = W.flee = W.unflee = W.kill = W.kill2 = -1;
 		if (sscanf(line, "%*s %31s %d", W.name, &W.seconds) < 1)
 			return FALSE;
 		if ((k = (char *)arg_value(line, "see=")) != NULL)
@@ -1719,6 +1740,10 @@ static boolean line_start(char const *line)
 			W.unflee = atoi(k);
 		if ((k = (char *)arg_value(line, "kill=")) != NULL)
 			W.kill = atoi(k);
+		if ((k = (char *)arg_value(line, "kill2=")) != NULL)
+			W.kill2 = atoi(k);
+		if ((k = (char *)arg_value(line, "other=")) != NULL)
+			sscanf(k, "%47s", W.other);
 		if ((k = (char *)arg_value(line, "every=")) != NULL && atoi(k) > 0)
 			W.every = atoi(k);
 		return TRUE;
