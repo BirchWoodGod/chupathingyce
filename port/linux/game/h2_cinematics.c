@@ -698,8 +698,10 @@ static long animation_by_name(struct h2_cache *cache, long jmad, unsigned long a
 
 	for (g = 0; g < NAME_GRAPHS && slot == NONE; g++)
 	{
-		if (name_index.graphs[g].names && name_index.graphs[g].cache == cache && name_index.graphs[g].jmad == jmad &&
-			name_index.graphs[g].count == count)
+		/* (the graph's tag index and its count alone: the level's map is
+		opened afresh at a BSP switch during play - h2_cache.h - and a
+		graph's names are the map's, not the handle's) */
+		if (name_index.graphs[g].names && name_index.graphs[g].jmad == jmad && name_index.graphs[g].count == count)
 			slot = g;
 	}
 	if (slot == NONE)
