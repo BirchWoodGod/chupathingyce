@@ -9200,7 +9200,9 @@ static void main_test_autoplay(
 				long v;
 
 				for (v = 0; v < count && (volumes[v] < 0 || !scripts[v] || strstr(scripts[v], "music") ||
-					strstr(scripts[v], "kill") || strstr(scripts[v], "breadcrumb")); v++)
+					strstr(scripts[v], "kill") || strstr(scripts[v], "breadcrumb") || strstr(scripts[v], "save") ||
+					strstr(scripts[v], "dialog") || strstr(scripts[v], "help") || !strncmp(scripts[v], "obj", 3) ||
+					strstr(scripts[v], "flavor")); v++)
 					;
 				if (v < count)
 					continue;
