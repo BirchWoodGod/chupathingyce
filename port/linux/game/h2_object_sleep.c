@@ -193,7 +193,15 @@ void h2_object_sleep_end(
 	}
 	if (!active)
 	{
+		/* (HALO_H2_SLEEP_MASK=<hex object type mask>: only those types may
+		sleep - to find which sleeping kind moves a test's path) */
+		static long mask = -1;
+
+		if (mask < 0)
+			mask = getenv("HALO_H2_SLEEP_MASK") ? strtol(getenv("HALO_H2_SLEEP_MASK"), NULL, 16) : 0xffff;
 		if (TEST_FLAG(slot->flags, _sleep_woken_bit))
+			sleep_census.kept_woken++;
+		else if (header && !TEST_FLAG(mask, header->type))
 			sleep_census.kept_woken++;
 		else
 		{
