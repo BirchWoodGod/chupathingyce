@@ -12,7 +12,7 @@ line (wall time: on a fixed tick it runs ahead of the game's), kind:
 
 	script    a startup or dormant script's thread began (start) or ended (end)
 	wake      a script woke another
-	squad     ai_place / ai_place_in_vehicle / ai_kill / ai_erase / ai_migrate
+	squad     ai_place / ai_place_in_vehicle / ai_kill / ai_erase / ai_migrate / ai_disposable / ai_renew / ai_vehicle_exit
 	placed    the actors ai_place made (h2_ai.c)
 	drop      vehicle_unload / vehicle_load_magic / a dropship made
 	cine      cinematic_start / _stop / skip start and stop, camera control,
@@ -85,6 +85,10 @@ static struct
 	{ "ai_kill", "squad", TRUE, FALSE, FALSE },
 	{ "ai_erase", "squad", TRUE, FALSE, FALSE },
 	{ "ai_migrate", "squad", FALSE, FALSE, FALSE },
+	/* (the H2EK reference's timeline has them: ai_print_disposal / ai_print_scripting) */
+	{ "ai_disposable", "squad", FALSE, FALSE, FALSE },
+	{ "ai_renew", "squad", FALSE, FALSE, FALSE },
+	{ "ai_vehicle_exit", "squad", FALSE, FALSE, FALSE },
 	{ "vehicle_unload", "drop", FALSE, TRUE, FALSE },
 	{ "vehicle_load_magic", "drop", FALSE, FALSE, FALSE },
 	{ "cinematic_start", "cine", FALSE, TRUE, TRUE },
