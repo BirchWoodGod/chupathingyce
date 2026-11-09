@@ -1543,6 +1543,14 @@ static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 		collision_bsp_bound_make(bsp, &packed_bsp_slots[slot].bound_center, &packed_bsp_slots[slot].bound_radius) : 0);
 	if (packed_bsp_slots[slot].bounded == 2)
 		packed_bsp_bounded++;
+	if (!level && nodes && packed_bsp_mode() == 2)
+	{
+		static long sphere_only;
+
+		sphere_only += packed_bsp_slots[slot].bounded == 1;
+		platform_log("packed bsp bounds: %ld bsps packed (%ld nodes), %ld bound for lines, %ld for spheres only; this one %ld nodes: %d",
+			packed_bsp_count, packed_bsp_nodes, packed_bsp_bounded, sphere_only, node_count, packed_bsp_slots[slot].bounded);
+	}
 	/* (kept either way: a bsp left unpacked is not tried again) */
 	packed_bsp_slots[slot].nodes_address = bsp->bsp3d.nodes.address;
 	packed_bsp_slots[slot].node_count = node_count;
