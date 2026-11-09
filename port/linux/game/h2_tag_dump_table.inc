@@ -2,7 +2,7 @@
 
 static struct h2_dump_field const h2_dump_fields[] =
 {
-	{ "track", 0x0, _k_ref, -1 }, /* h2_biped.c:4199 trak reference; first element only; name was 'camera track' (verify.py inferred it from the values) */
+	{ "track", 0x0, _k_ref, -1 }, /* h2_biped.c:4199 trak reference; element 0 (the only one in every unit); name was 'camera track' (verify.py inferred it from the values) */
 	{ "flags", 0x0, _k_flags32, -1 }, /* h2_ai.c:1252 bit 1 = berserk whenever charge */
 	{ "?melee attack range (melee_range)", 0xC, _k_f32, -1 }, /* h2_ai.c:1243 also variant melee_range (h2_ai.c:1408) */
 	{ "?melee abort range", 0x10, _k_f32, -1 }, /* h2_ai.c:1409 */
@@ -128,19 +128,23 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "?accuracy bound lower", 0x98, _k_f32, -1 }, /* h2_ai.c:1366 matched element for the weapon; no fallback to other weapon */
 	{ "?accuracy bound upper", 0x9C, _k_f32, -1 }, /* h2_ai.c:1366 matched element for the weapon; no fallback to other weapon */
 	{ "?accuracy time", 0xA0, _k_f32, -1 }, /* h2_ai.c:1366 matched element for the weapon; no fallback to other weapon */
+	{ "name", 0x0, _k_sid, -1 }, /* h2_level.c:11738 every element */
+	{ "node", 0x0, _k_bidx, -1 }, /* h2_level.c:11828 every element */
+	{ "center", 0x4, _k_p3, -1 }, /* h2_level.c:11834 every element */
+	{ "radius", 0x10, _k_f32, -1 }, /* h2_level.c:11849 every element */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_level.c:14700 only for variant matching (variant_permutation_index) */
-	{ "permutations", 0x4, _k_block, 17 }, /* h2_level.c:11652 element 0x14; ONE permutation per region: the variant's named permutation else index 0 (11654) */
+	{ "permutations", 0x4, _k_block, 19 }, /* h2_level.c:11652 element 0x14; the object's permutation: its variant's named one, else index 0 (an object is made a variant at a time) */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_level.c:14715 variant matching only */
-	{ "bsps", 0x4, _k_block, 18 }, /* h2_level.c:11655 element 0x44; all BSPs of the chosen permutation kept (cap 256 total) */
+	{ "bsps", 0x4, _k_block, 20 }, /* h2_level.c:11655 element 0x44; all BSPs of the chosen permutation kept (cap 256 total) */
 	{ "node", 0x0, _k_bidx, -1 }, /* h2_level.c:11706 render model node index; the node's inverse (render model +0x2C) decides offset / left-out (11708-11714) */
-	{ "bsp3d nodes", 0x4, _k_block, 21 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 8; bsp struct inline at bsps+4 */
-	{ "planes", 0xC, _k_block, 24 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 0x10; bsp struct inline at bsps+4 */
-	{ "leaves", 0x14, _k_block, 23 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 4; bsp struct inline at bsps+4 */
-	{ "bsp2d references", 0x1C, _k_block, 20 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 4; bsp struct inline at bsps+4 */
-	{ "bsp2d nodes", 0x24, _k_block, 19 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 0x10; bsp struct inline at bsps+4 */
-	{ "surfaces", 0x2C, _k_block, 25 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 8; bsp struct inline at bsps+4 */
-	{ "edges", 0x34, _k_block, 22 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 0xC; bsp struct inline at bsps+4 */
-	{ "vertices", 0x3C, _k_block, 26 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 0x10; bsp struct inline at bsps+4 */
+	{ "bsp3d nodes", 0x4, _k_block, 23 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 8; bsp struct inline at bsps+4 */
+	{ "planes", 0xC, _k_block, 26 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 0x10; bsp struct inline at bsps+4 */
+	{ "leaves", 0x14, _k_block, 25 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 4; bsp struct inline at bsps+4 */
+	{ "bsp2d references", 0x1C, _k_block, 22 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 4; bsp struct inline at bsps+4 */
+	{ "bsp2d nodes", 0x24, _k_block, 21 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 0x10; bsp struct inline at bsps+4 */
+	{ "surfaces", 0x2C, _k_block, 27 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 8; bsp struct inline at bsps+4 */
+	{ "edges", 0x34, _k_block, 24 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 0xC; bsp struct inline at bsps+4 */
+	{ "vertices", 0x3C, _k_block, 28 }, /* h2_level.c:11165 BSP struct (0x40): 8 blocks at +8*k, element 0x10; bsp struct inline at bsps+4 */
 	{ "plane (2d)", 0x0, _k_v3, -1 }, /* h2_level.c:11214 12 bytes copied */
 	{ "left child", 0xC, _k_u16, -1 }, /* h2_level.c:11215 top bit flag */
 	{ "right child", 0xE, _k_u16, -1 }, /* h2_level.c:11216 top bit flag */
@@ -177,27 +181,27 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "shield minimum stun damage", 0x94, _k_f32, -1 }, /* h2_damage.c:288 first element only */
 	{ "shield stun time", 0x98, _k_f32, -1 }, /* h2_damage.c:289 first element only */
 	{ "shield recharge time", 0x9C, _k_f32, -1 }, /* h2_damage.c:290 first element only */
-	{ "damage sections", 0xBC, _k_block, 29 }, /* h2_damage.c:317 element 0x38 */
+	{ "damage sections", 0xBC, _k_block, 31 }, /* h2_damage.c:317 element 0x38 */
 	{ "flags", 0x4, _k_flags32, -1 }, /* h2_damage.c:330 0x80 headshotable, 0x100 ignores shields (D); L:14864 tests bit 2 (takes full damage as object dies) */
 	{ "vitality", 0x8, _k_f32, -1 }, /* h2_level.c:14865 */
-	{ "instant responses", 0xC, _k_block, 30 }, /* h2_level.c:14867 element 0x50 */
+	{ "instant responses", 0xC, _k_block, 32 }, /* h2_level.c:14867 element 0x50 */
 	{ "flags", 0x4, _k_flags32, -1 }, /* h2_level.c:14872 & 0x81 = ends (kills/destroys object) */
 	{ "response threshold", 0x8, _k_f32, -1 }, /* h2_level.c:14873 */
 	{ "damage effect", 0x14, _k_ref, -1 }, /* h2_level.c:15144 code reads the handle word at +0x18 only to test != NONE (explosive flag) */
 	{ "region new state", 0x20, _k_s16, -1 }, /* h2_level.c:14875 */
 	{ "delay", 0x2C, _k_f32, -1 }, /* h2_level.c:14874 */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_ai.c:2579 */
-	{ "regions", 0x14, _k_block, 32 }, /* h2_ai.c:2596 element 0x14 */
+	{ "regions", 0x14, _k_block, 34 }, /* h2_ai.c:2596 element 0x14 */
 	{ "region name", 0x0, _k_sid, -1 }, /* h2_ai.c:2605 */
-	{ "permutations", 0x8, _k_block, 33 }, /* h2_ai.c:2607 element 0x20 */
+	{ "permutations", 0x8, _k_block, 35 }, /* h2_ai.c:2607 element 0x20 */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_ai.c:2616 */
 	{ "probability", 0x8, _k_f32, -1 }, /* h2_level.c:14964 */
-	{ "states", 0xC, _k_block, 34 }, /* h2_ai.c:2625 element 0x18 */
-	{ "permutation name", 0x0, _k_sid, -1 }, /* h2_ai.c:2649 first state only; name was 'name' (verify.py inferred it from the values) */
+	{ "states", 0xC, _k_block, 36 }, /* h2_ai.c:2625 element 0x18 */
+	{ "permutation name", 0x0, _k_sid, -1 }, /* h2_ai.c:2649 every state (h2_ai.c rt_variant: each one's chance, one draw); name was 'name' (verify.py inferred it from the values) */
 	{ "state", 0x6, _k_s16, -1 }, /* h2_level.c:14900 read as read32(+4)>>16; compared with response 'region new state'; name was '?state' (verify.py inferred it from the values) */
 	{ "looping effect", 0x8, _k_ref, -1 }, /* h2_level.c:14902 */
 	{ "looping effect marker name", 0x10, _k_sid, -1 }, /* h2_level.c:14904 stage_marker; name was '?marker' (verify.py inferred it from the values) */
-	{ "initial probability", 0x14, _k_f32, -1 }, /* h2_level.c:14976 element 0 only */
+	{ "initial probability", 0x14, _k_f32, -1 }, /* h2_level.c:14976 every state */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_cinematics.c:593 other fields via h2_animation.c (not listed) */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_cinematics.c:673 */
 	{ "response type", 0x0, _k_enum16, -1 }, /* h2_weapons.c:5822 0 shielded, 1 unshielded, 2 both */
@@ -212,20 +216,20 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "color b", 0x20, _k_f32, -1 }, /* h2_weapons.c:5849 argb order per comment at 5795 (a r g b); 4 floats from 0x14 = argbf */
 	{ "import name", 0x4, _k_sid, -1 }, /* h2_level.c:15087 */
 	{ "export name", 0x8, _k_sid, -1 }, /* h2_level.c:15077 */
-	{ "damage groups", 0x0, _k_block, 40 }, /* h2_damage.c:205 element 0xC */
+	{ "damage groups", 0x0, _k_block, 42 }, /* h2_damage.c:205 element 0xC */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_damage.c:217 */
-	{ "armor modifiers", 0x4, _k_block, 41 }, /* h2_damage.c:219 element 0x8 */
+	{ "armor modifiers", 0x4, _k_block, 43 }, /* h2_damage.c:219 element 0x8 */
 	{ "armor name", 0x0, _k_sid, -1 }, /* h2_damage.c:227 */
 	{ "damage multiplier", 0x4, _k_f32, -1 }, /* h2_damage.c:229 */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_damage.c:186 */
 	{ "general armor", 0x10, _k_sid, -1 }, /* h2_damage.c:188 */
 	{ "specific armor", 0x14, _k_sid, -1 }, /* h2_damage.c:189 */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_ai.c:2949 */
-	{ "variants", 0x4, _k_block, 44 }, /* h2_ai.c:2950 element 0x10; first only */
+	{ "variants", 0x4, _k_block, 46 }, /* h2_ai.c:2950 element 0x10; first only */
 	{ "default sound effect", 0xC, _k_sid, -1 }, /* h2_ai.c:2960 */
 	{ "sound", 0x4, _k_ref, -1 }, /* h2_ai.c:2951 */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_level.c:10911 object markers; underscores turned to spaces */
-	{ "markers", 0x4, _k_block, 46 }, /* h2_weapons.c:2674 element 0x24; weapons: all markers, but a marker of permutation > 0 is dropped if the same region has a marker with permutation <= 0 (2688-2697); h2_level.c: first 16 markers a group */
+	{ "markers", 0x4, _k_block, 48 }, /* h2_weapons.c:2674 element 0x24; weapons: all markers, but a marker of permutation > 0 is dropped if the same region has a marker with permutation <= 0 (2688-2697); h2_level.c: first 16 markers a group */
 	{ "region index", 0x0, _k_u8, -1 }, /* h2_weapons.c:2697 used only to match copies; h2_level.c does not read it (instances put in region 0) */
 	{ "permutation index", 0x1, _k_s8, -1 }, /* h2_weapons.c:2688 h2_level.c does not read it (permutation 0) */
 	{ "node index", 0x2, _k_s8, -1 }, /* h2_weapons.c:2680 */
@@ -244,7 +248,7 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "inverse up", 0x44, _k_v3, -1 }, /* h2_weapons.c:2648 */
 	{ "inverse position", 0x50, _k_v3, -1 }, /* h2_weapons.c:2648 also L:11714, 10962 (transpose gives node transform) */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_weapons.c:2440 */
-	{ "permutations", 0x8, _k_block, 50 }, /* h2_weapons.c:2458 element 0x10 */
+	{ "permutations", 0x8, _k_block, 52 }, /* h2_weapons.c:2458 element 0x10 */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_weapons.c:2467 */
 	{ "L1 section index", 0x4, _k_s16, -1 }, /* h2_weapons.c:2488 detail 0..5 selects L1..L6; weapon world 5, first person 5, vehicles 5 by default (H2W_*_DETAIL_DEFAULT); h2_level.c model_lod_section 14688 reads 4+2*(lod-1) and falls to a higher LOD if <0; name was 'section index L1' (verify.py inferred it from the values) */
 	{ "L2 section index", 0x6, _k_s16, -1 }, /* h2_weapons.c:2488 name was 'section index L2' (verify.py inferred it from the values) */
@@ -254,7 +258,7 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "L6 section index", 0xE, _k_s16, -1 }, /* h2_weapons.c:2488 name was 'section index L6' (verify.py inferred it from the values) */
 	{ "geometry compression flags", 0x1A, _k_flags16, -1 }, /* h2_weapons.c:800 bit 2 = coordinates compressed */
 	{ "rigid node", 0x2C, _k_bidx, -1 }, /* h2_weapons.c:801 rigid section's vertices placed by this node (also L:14358) */
-	{ "permutations", 0x0, _k_block, 53 }, /* h2_ai.c:2707 element 0x20 */
+	{ "permutations", 0x0, _k_block, 55 }, /* h2_ai.c:2707 element 0x20 */
 	{ "weight", 0x0, _k_f32, -1 }, /* h2_ai.c:2717 */
 	{ "color lower bound", 0x4, _k_rgbf, -1 }, /* h2_ai.c:2745 */
 	{ "color upper bound", 0x10, _k_rgbf, -1 }, /* h2_ai.c:2745 */
@@ -276,7 +280,7 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "limit maximum", 0x80, _k_angle, -1 }, /* h2_jolt_ragdoll.c:246 degrees -> radians */
 	{ "node a", 0x4, _k_bidx, -1 }, /* h2_jolt_ragdoll.c:20 comment only (nodes +4 and +6): dumped to check the element stride */
 	{ "node b", 0x6, _k_bidx, -1 }, /* h2_jolt_ragdoll.c:20 comment only: dumped to check the element stride */
-	{ "constraints", 0x8, _k_block, 57 }, /* h2_jolt_ragdoll.c:275 element 0xC (comment at J:30 also lists nodes at +4,+6 -- not read) */
+	{ "constraints", 0x8, _k_block, 59 }, /* h2_jolt_ragdoll.c:275 element 0xC (comment at J:30 also lists nodes at +4,+6 -- not read) */
 	{ "type", 0x0, _k_enum16, -1 }, /* h2_jolt_ragdoll.c:280 1 limited hinge, 2 ragdoll */
 	{ "index", 0x2, _k_s16, -1 }, /* h2_jolt_ragdoll.c:280 index into hinges (type 1: ragdoll_count + index) or ragdolls (type 2: index) */
 	{ "friction", 0x8, _k_f32, -1 }, /* h2_jolt_ragdoll.c:284 joint friction */
@@ -323,11 +327,11 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "maximum distance", 0x4C, _k_f32, -1 }, /* h2_weapons.c:4169 every element */
 	{ "parallel friction", 0x50, _k_f32, -1 }, /* h2_weapons.c:4169 every element */
 	{ "perpendicular friction", 0x54, _k_f32, -1 }, /* h2_weapons.c:4169 every element */
-	{ "sectors", 0x0, _k_block, 68 }, /* h2_ai.c:10198 element 8 */
-	{ "links", 0x8, _k_block, 65 }, /* h2_ai.c:10199 element 0x10 */
-	{ "vertices", 0x28, _k_block, 141 }, /* h2_ai.c:10200 element 12 (p3) */
-	{ "object refs", 0x30, _k_block, 66 }, /* h2_ai.c:3124 element 0x1C */
-	{ "hints", 0x38, _k_block, 64 }, /* h2_ai.c:10277 element 0x14; type at 0, vertices at 4/6/8 read */
+	{ "sectors", 0x0, _k_block, 70 }, /* h2_ai.c:10198 element 8 */
+	{ "links", 0x8, _k_block, 67 }, /* h2_ai.c:10199 element 0x10 */
+	{ "vertices", 0x28, _k_block, 143 }, /* h2_ai.c:10200 element 12 (p3) */
+	{ "object refs", 0x30, _k_block, 68 }, /* h2_ai.c:3124 element 0x1C */
+	{ "hints", 0x38, _k_block, 66 }, /* h2_ai.c:10277 element 0x14; type at 0, vertices at 4/6/8 read */
 	{ "type", 0x0, _k_enum16, -1 }, /* h2_ai.c:10283 */
 	{ "vertex a", 0x4, _k_u16, -1 }, /* h2_ai.c:10301 */
 	{ "vertex b", 0x6, _k_u16, -1 }, /* h2_ai.c:10314 */
@@ -341,7 +345,7 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "left sector", 0xC, _k_u16, -1 }, /* h2_ai.c:10239 */
 	{ "right sector", 0xE, _k_u16, -1 }, /* h2_ai.c:10239 */
 	{ "flags", 0x0, _k_flags16, -1 }, /* h2_ai.c:3134 bit 0 = mobile reference frame */
-	{ "nodes", 0x14, _k_block, 67 }, /* h2_ai.c:3136 element 4 */
+	{ "nodes", 0x14, _k_block, 69 }, /* h2_ai.c:3136 element 4 */
 	{ "reference frame index", 0x0, _k_s16, -1 }, /* h2_ai.c:3141 */
 	{ "first link", 0x4, _k_s32, -1 }, /* h2_ai.c:10227 */
 	{ "color", 0x4, _k_rgbf, -1 }, /* h2_level.c:12028 3 floats at 4/8/0xC; name was '?fog colour' (verify.py inferred it from the values) */
@@ -443,12 +447,12 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "force combat status", 0x28, _k_enum16, -1 }, /* h2_ai.c:3442 */
 	{ "follow squad", 0x4E, _k_bidx, -1 }, /* h2_ai.c:3443 */
 	{ "follow radius", 0x50, _k_f32, -1 }, /* h2_ai.c:3444 */
-	{ "primary area set", 0x54, _k_block, 93 }, /* h2_ai.c:3446 element 8; also read at order_positions */
-	{ "endings", 0x74, _k_block, 91 }, /* h2_ai.c:3471 element 0x14 */
+	{ "primary area set", 0x54, _k_block, 95 }, /* h2_ai.c:3446 element 8; also read at order_positions */
+	{ "endings", 0x74, _k_block, 93 }, /* h2_ai.c:3471 element 0x14 */
 	{ "next order", 0x0, _k_bidx, -1 }, /* h2_ai.c:3485 */
 	{ "combination rule", 0x2, _k_enum16, -1 }, /* h2_ai.c:3486 */
 	{ "delay", 0x4, _k_f32, -1 }, /* h2_ai.c:3487 seconds */
-	{ "triggers", 0xC, _k_block, 92 }, /* h2_ai.c:3488 count at 0x0C, address at 0x10 (get32 pair); element 8 */
+	{ "triggers", 0xC, _k_block, 94 }, /* h2_ai.c:3488 count at 0x0C, address at 0x10 (get32 pair); element 8 */
 	{ "flags", 0x0, _k_flags32, -1 }, /* h2_ai.c:3497 */
 	{ "trigger", 0x4, _k_bidx, -1 }, /* h2_ai.c:3498 */
 	{ "zone", 0x4, _k_bidx, -1 }, /* h2_ai.c:1482 */
@@ -478,16 +482,16 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "name", 0x0, _k_ref, -1 }, /* h2_level.c:15420 */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_ai.c:3560 */
 	{ "flags", 0x4, _k_flags32, -1 }, /* h2_ai.c:3561 */
-	{ "trigger conditions", 0x8, _k_block, 100 }, /* h2_ai.c:3562 element 0xC; only element 0 used */
-	{ "roles", 0x10, _k_block, 99 }, /* h2_ai.c:3578 element 0x10 */
+	{ "trigger conditions", 0x8, _k_block, 102 }, /* h2_ai.c:3562 element 0xC; only element 0 used */
+	{ "roles", 0x10, _k_block, 101 }, /* h2_ai.c:3578 element 0x10 */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_ai.c:3587 */
 	{ "group", 0x4, _k_bidx, -1 }, /* h2_ai.c:3588 squad group index */
 	{ "combination rule", 0x0, _k_enum16, -1 }, /* h2_ai.c:3567 first element only */
-	{ "conditions", 0x4, _k_block, 101 }, /* h2_ai.c:3568 element 8; first parent element only */
+	{ "conditions", 0x4, _k_block, 103 }, /* h2_ai.c:3568 element 8; first parent element only */
 	{ "flags", 0x0, _k_flags16, -1 }, /* h2_ai.c:3573 bit 0 = not */
 	{ "trigger", 0x4, _k_bidx, -1 }, /* h2_ai.c:3574 */
-	{ "point sets", 0x0, _k_block, 103 }, /* h2_ai.c:3602 element 0x30 */
-	{ "points", 0x20, _k_block, 104 }, /* h2_ai.c:3610 element 0x3C; capped 1024 */
+	{ "point sets", 0x0, _k_block, 105 }, /* h2_ai.c:3602 element 0x30 */
+	{ "points", 0x20, _k_block, 106 }, /* h2_ai.c:3610 element 0x3C; capped 1024 */
 	{ "position", 0x20, _k_p3, -1 }, /* h2_ai.c:3620 */
 	{ "reference frame", 0x2C, _k_bidx, -1 }, /* h2_ai.c:3626 */
 	{ "name", 0x0, _k_str32, -1 }, /* h2_scripts.c:654 32 bytes copied */
@@ -515,7 +519,7 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "character type", 0x36, _k_bidx, -1 }, /* h2_ai.c:900 index into character palette */
 	{ "initial weapon", 0x3C, _k_bidx, -1 }, /* h2_ai.c:902 index into weapon palette (0x98); the "weapon" field */
 	{ "initial order", 0x42, _k_bidx, -1 }, /* h2_ai.c:903 order index */
-	{ "starting locations", 0x48, _k_block, 110 }, /* h2_ai.c:904 count at 0x48, address at 0x4C read as get32 pair; count rejected if >256, engine caps 32 (MAXIMUM_CE_STARTING_LOCATIONS) */
+	{ "starting locations", 0x48, _k_block, 112 }, /* h2_ai.c:904 count at 0x48, address at 0x4C read as get32 pair; count rejected if >256, engine caps 32 (MAXIMUM_CE_STARTING_LOCATIONS) */
 	{ "placement script (name)", 0x50, _k_str32, -1 }, /* h2_ai.c:3368 32-char name; command-script validated by index at 0x70 */
 	{ "placement script (index)", 0x70, _k_bidx, -1 }, /* h2_ai.c:3368 index into scripts block (0x1B8), must be type 5 (command script) */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_ai.c:3382 string id */
@@ -553,14 +557,15 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "starting plasma grenade count", 0x41, _k_u8, -1 }, /* h2_level.c:23271 */
 	{ "name", 0x0, _k_str32, -1 }, /* h2_ai.c:3521 */
 	{ "combination rule", 0x24, _k_enum16, -1 }, /* h2_ai.c:3515 */
-	{ "conditions", 0x28, _k_block, 114 }, /* h2_ai.c:3523 element 0x38 */
+	{ "conditions", 0x28, _k_block, 116 }, /* h2_ai.c:3523 element 0x38 */
 	{ "rule type", 0x0, _k_enum16, -1 }, /* h2_ai.c:3535 */
 	{ "squad", 0x2, _k_bidx, -1 }, /* h2_ai.c:3536 */
 	{ "squad group", 0x4, _k_bidx, -1 }, /* h2_ai.c:3537 */
 	{ "a", 0x6, _k_s16, -1 }, /* h2_ai.c:3538 */
 	{ "x", 0x8, _k_f32, -1 }, /* h2_ai.c:3539 */
 	{ "trigger volume", 0xC, _k_bidx, -1 }, /* h2_ai.c:3540 */
-	{ "flags", 0x30, _k_flags32, -1 }, /* h2_ai.c:3541 */
+	{ "exit condition script", 0x10, _k_str32, -1 }, /* h2_ai.c:3584 dumped to check the layout (not read) */
+	{ "flags", 0x34, _k_flags32, -1 }, /* h2_ai.c:3584 */
 	{ "name", 0x0, _k_sid, -1 }, /* h2_level.c:23322 */
 	{ "object name", 0x4, _k_bidx, -1 }, /* h2_level.c:23331 object name index (attach-to-object volumes) */
 	{ "node name", 0x8, _k_sid, -1 }, /* h2_level.c:23335 */
@@ -593,8 +598,8 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "flags", 0x50, _k_flags32, -1 }, /* h2_level.c:23667 low 3 bits */
 	{ "flags", 0x20, _k_flags32, -1 }, /* h2_ai.c:1494 bit 0 = manual bsp */
 	{ "manual bsp", 0x24, _k_bidx, -1 }, /* h2_ai.c:1495 structure bsp index; name was 'manual bsp index' (verify.py inferred it from the values) */
-	{ "firing positions", 0x28, _k_block, 122 }, /* h2_ai.c:1489 element 0x20 */
-	{ "areas", 0x30, _k_block, 121 }, /* h2_ai.c:1490 element 0x88 */
+	{ "firing positions", 0x28, _k_block, 124 }, /* h2_ai.c:1489 element 0x20 */
+	{ "areas", 0x30, _k_block, 123 }, /* h2_ai.c:1490 element 0x88 */
 	{ "position (centre)", 0x24, _k_p3, -1 }, /* h2_ai.c:3462 x,y,z at 0x24/0x28/0x2C */
 	{ "radius", 0x34, _k_f32, -1 }, /* h2_ai.c:3465 */
 	{ "runtime starting index", 0x38, _k_s16, -1 }, /* h2_ai.c:1496 runtime range start; used only if sorted/in range; name was 'first firing position index' (verify.py inferred it from the values) */
@@ -650,15 +655,15 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "label", 0x4, _k_sid, -1 }, /* h2_vehicles.c:2760 seat label; also matched by suffix '_d' for the driver's seat (h2_vehicles.c:2023) */
 	{ "marker name", 0x8, _k_sid, -1 }, /* h2_vehicles.c:2762 */
 	{ "turnover time", 0x20, _k_f32, -1 }, /* h2_vehicles.c:2026 read from the first seat whose label ends '_d' (driver); seconds; name was '?turnover time' (verify.py inferred it from the values) */
-	{ "camera marker name", 0x60, _k_sid, -1 }, /* h2_vehicles.c:2766,2988 also first seat only at h2_vehicles.c:2988; empty string = vehicle origin */
-	{ "camera pitch minimum", 0x6C, _k_angle, -1 }, /* h2_vehicles.c:2771 radians (logged *57.29578); first seat only at h2_vehicles.c:2989 */
-	{ "camera pitch maximum", 0x70, _k_angle, -1 }, /* h2_vehicles.c:2772 radians; first seat only at h2_vehicles.c:2990 */
-	{ "camera tracks", 0x74, _k_block, 129 }, /* h2_vehicles.c:2735,2991 element size 8; first element only (track 0) */
+	{ "camera marker name", 0x60, _k_sid, -1 }, /* h2_vehicles.c:2766,2988 every seat (h2v_seat_read for each seat at 2956, written per seat by its label at 4196); seat 0 again for own-collision kinds at 2988; empty string = vehicle origin */
+	{ "camera pitch minimum", 0x6C, _k_angle, -1 }, /* h2_vehicles.c:2771 radians (logged *57.29578); every seat (h2v_seat_read); seat 0 again at h2_vehicles.c:2989 */
+	{ "camera pitch maximum", 0x70, _k_angle, -1 }, /* h2_vehicles.c:2772 radians; every seat (h2v_seat_read); seat 0 again at h2_vehicles.c:2990 */
+	{ "camera tracks", 0x74, _k_block, 131 }, /* h2_vehicles.c:2735,2991 element size 8; every seat's (h2v_seat_track_read); element 0 - one in every kit seat that has any */
 	{ "yaw minimum", 0x88, _k_angle, -1 }, /* h2_vehicles.c:2003 first seat only, only for own_graph kinds (aim_limits fallback); radians; name was '?yaw minimum' (verify.py inferred it from the values) */
 	{ "yaw maximum", 0x8C, _k_angle, -1 }, /* h2_vehicles.c:2003 first seat only, own_graph kinds; used if range < 6.2 rad and not both 0; name was '?yaw maximum' (verify.py inferred it from the values) */
 	{ "?entry radius", 0x98, _k_f32, -1 }, /* h2_vehicles.c:2765 world units */
 	{ "maximum relative velocity", 0xA4, _k_f32, -1 }, /* h2_vehicles.c:2773,2961 */
-	{ "track", 0x0, _k_ref, -1 }, /* h2_vehicles.c:2736,2993 trak reference; first element only; points in trak+4 (0x1C each); name was 'camera track' (verify.py inferred it from the values) */
+	{ "track", 0x0, _k_ref, -1 }, /* h2_vehicles.c:2736,2993 trak reference; every seat's element 0 (one per seat); points in trak+4 (0x1C each); name was 'camera track' (verify.py inferred it from the values) */
 	{ "type", 0x0, _k_ref, -1 }, /* h2_weapons.c:5030 lsnd (looping sound) in loops_read; ligh (light) in light_read:5136 */
 	{ "marker", 0x8, _k_sid, -1 }, /* h2_weapons.c:5145 muzzle light marker name; read only for 'ligh' attachments whose primary scale is named 'illumination' */
 	{ "primary scale", 0x10, _k_sid, -1 }, /* h2_weapons.c:5044 function name: matched with strstr 'firing'/'overheat' (lsnd) or equal 'illumination' (ligh) */
@@ -695,22 +700,22 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "recoil rise time", 0xB8, _k_f32, -1 }, /* h2_weapons.c:4170 */
 	{ "recoil fall time", 0xBC, _k_f32, -1 }, /* h2_weapons.c:4171 */
 	{ "angle change function", 0xC0, _k_enum16, -1 }, /* h2_weapons.c:4172 name was 'recoil function' (verify.py inferred it from the values) */
-	{ "firing effects", 0xE4, _k_block, 132 }, /* h2_weapons.c:4474 element 0x34; first barrel only; at most 2 elements (H2W_FIRING_EFFECTS) */
+	{ "firing effects", 0xE4, _k_block, 134 }, /* h2_weapons.c:4474 element 0x34; the first trigger's barrel's; every element (at most 2 in every MCC barrel: the plasma rifles' upper/lower) (H2W_FIRING_EFFECTS) */
 	{ "firing effect", 0x4, _k_ref, -1 }, /* h2_weapons.c:4478 effe; only its sound is taken (h2w_effect_sound) */
 	{ "first person model", 0x0, _k_ref, -1 }, /* h2_weapons.c:4391 hlmt? render model 'mode' fed to model_add (treated as mode tag) */
 	{ "first person animations", 0x8, _k_ref, -1 }, /* h2_weapons.c:4392 jmad graph */
-	{ "rounds total initial", 0x6, _k_s16, -1 }, /* h2_weapons.c:4200 first element only; name was 'rounds initial' (verify.py inferred it from the values) */
-	{ "rounds total maximum", 0x8, _k_s16, -1 }, /* h2_weapons.c:4201 first element only; name was 'rounds maximum' (verify.py inferred it from the values) */
-	{ "rounds loaded maximum", 0xA, _k_s16, -1 }, /* h2_weapons.c:4202 first element only; name was 'rounds loaded' (verify.py inferred it from the values) */
-	{ "rounds held", 0xC, _k_s16, -1 }, /* h2_weapons.c:4203 first element only */
-	{ "reload time", 0x10, _k_f32, -1 }, /* h2_weapons.c:4204 first element only; seconds (Halo 2 plays the animation length) */
-	{ "rounds reloaded", 0x14, _k_s16, -1 }, /* h2_weapons.c:4205 first element only */
-	{ "magazines", 0x54, _k_block, 135 }, /* h2_weapons.c:4210 element 0xC; first element only */
+	{ "rounds total initial", 0x6, _k_s16, -1 }, /* h2_weapons.c:4200 element 0 (one magazine at most in every MCC weapon); name was 'rounds initial' (verify.py inferred it from the values) */
+	{ "rounds total maximum", 0x8, _k_s16, -1 }, /* h2_weapons.c:4201 element 0 (one magazine at most in every MCC weapon); name was 'rounds maximum' (verify.py inferred it from the values) */
+	{ "rounds loaded maximum", 0xA, _k_s16, -1 }, /* h2_weapons.c:4202 element 0 (one magazine at most in every MCC weapon); name was 'rounds loaded' (verify.py inferred it from the values) */
+	{ "rounds held", 0xC, _k_s16, -1 }, /* h2_weapons.c:4203 element 0 (one magazine at most in every MCC weapon) */
+	{ "reload time", 0x10, _k_f32, -1 }, /* h2_weapons.c:4204 element 0 (one magazine at most in every MCC weapon); seconds (Halo 2 plays the animation length) */
+	{ "rounds reloaded", 0x14, _k_s16, -1 }, /* h2_weapons.c:4205 element 0 (one magazine at most in every MCC weapon) */
+	{ "magazines", 0x54, _k_block, 137 }, /* h2_weapons.c:4210 element 0xC; element 0 (one magazine at most in every MCC weapon) */
 	{ "rounds", 0x0, _k_s16, -1 }, /* h2_weapons.c:4212 first element only */
 	{ "equipment", 0x4, _k_ref, -1 }, /* h2_weapons.c:4213 ammo box equipment (eqip); first element only */
 	{ "?trigger_behavior", 0x6, _k_enum16, -1 }, /* h2_weapons.c:4220 first element only */
-	{ "primary barrel", 0x8, _k_bidx, -1 }, /* h2_weapons.c:4136 index into barrels; out of range -> 0; trigger 0 only */
-	{ "secondary barrel", 0xA, _k_bidx, -1 }, /* h2_weapons.c:4138 index into barrels; if != primary it is the second barrel (plasma pistol overcharge); else barrel 1 when primary==0; trigger 0 only */
+	{ "primary barrel", 0x8, _k_bidx, -1 }, /* h2_weapons.c:4136 index into barrels; out of range -> 0; trigger 0; trigger 1's primary barrel when trigger 0 has no other secondary (h2w_barrels_read) */
+	{ "secondary barrel", 0xA, _k_bidx, -1 }, /* h2_weapons.c:4138 index into barrels; if != primary it is the second barrel (plasma pistol overcharge); trigger 0; trigger 1's primary barrel when trigger 0 has no other secondary (h2w_barrels_read) */
 	{ "bounding radius", 0x4, _k_f32, -1 }, /* h2_biped.c:3056,4006 also h2_biped.c:4008 read as readf(h+4); used if 0.1<x<8 as object bounding radius and for LOD cutoffs (model_cutoffs_halo2 h2_biped.c:3056-3071) */
 	{ "acceleration scale", 0x14, _k_f32, -1 }, /* h2_biped.c:4171 used if 0..10; object acceleration scale (damage instantaneous acceleration multiplier) */
 	{ "default model variant", 0x30, _k_sid, -1 }, /* h2_biped.c:5810 h2_bipeds_default_variant; 0xFFFFFFFF -> 0; name was 'default variant' (verify.py inferred it from the values) */
@@ -720,7 +725,7 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "?collision damage game damage scale minimum", 0x78, _k_f32, -1 }, /* h2_vehicles.c:3348 read from objects\characters\masterchief\masterchief_mp only (splatter limits, h2v.splatter[q]); object collision damage group 0x6C..0x8C */
 	{ "?collision damage game damage scale maximum", 0x7C, _k_f32, -1 }, /* h2_vehicles.c:3348 read from objects\characters\masterchief\masterchief_mp only (splatter limits, h2v.splatter[q]); object collision damage group 0x6C..0x8C */
 	{ "default team", 0xC0, _k_enum16, -1 }, /* h2_ai.c:535 unit (biped) tag; accepted if 2..7; name was '?default team' (verify.py inferred it from the values) */
-	{ "camera tracks", 0xE8, _k_block, 0 }, /* h2_biped.c:4198 unit camera tracks, element size 8; first element only (track 0) */
+	{ "camera tracks", 0xE8, _k_block, 0 }, /* h2_biped.c:4198 unit camera tracks, element size 8; element 0 - every kit unit (135 bipeds and vehicles) has exactly one */
 	{ "grenade velocity", 0x1B0, _k_f32, -1 }, /* h2_biped.c:4098 used if 0.5..100; world units; to unit.grenade_velocity; name was '?grenade throw speed' (verify.py inferred it from the values) */
 	{ "grenade type", 0x1B4, _k_s16, -1 }, /* h2_biped.c:4099 used if 0..1; name was '?grenade type' (verify.py inferred it from the values) */
 	{ "grenade count", 0x1B6, _k_s16, -1 }, /* h2_biped.c:4099 used if >=0; name was '?grenade count' (verify.py inferred it from the values) */
@@ -775,7 +780,7 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "perception properties", 0x4C, _k_block, 10 }, /* h2_ai.c:114 element 0x34; first element of the first character up the parent chain whose block is non-empty (property_find) */
 	{ "look properties", 0x54, _k_block, 8 }, /* h2_ai.c:115 element 0x50; first element of the first character up the parent chain whose block is non-empty (property_find) */
 	{ "movement properties", 0x5C, _k_block, 9 }, /* h2_ai.c:116 element 0x24; first element of the first character up the parent chain whose block is non-empty (property_find) */
-	{ "engage properties", 0x74, _k_block, 137 }, /* h2_ai.c:117 element 0x10; block located but no field read */
+	{ "engage properties", 0x74, _k_block, 139 }, /* h2_ai.c:117 element 0x10; block located but no field read */
 	{ "charge properties", 0x7C, _k_block, 1 }, /* h2_ai.c:118 element 0x40; first element of the first character up the parent chain whose block is non-empty (property_find) */
 	{ "evasion properties", 0x84, _k_block, 3 }, /* h2_ai.c:119 element 0x14; first element of the first character up the parent chain whose block is non-empty (property_find) */
 	{ "cover properties", 0x8C, _k_block, 2 }, /* h2_ai.c:120 element 0x40; first element of the first character up the parent chain whose block is non-empty (property_find) */
@@ -784,7 +789,9 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "weapons properties", 0xCC, _k_block, 15 }, /* h2_ai.c:123 element 0xCC; all elements searched by weapon ref at +4, each chain level kept */
 	{ "firing pattern properties", 0xD4, _k_block, 4 }, /* h2_ai.c:124 element 0x10 (weapon ref at +0, patterns block at +8); entries matched by weapon else first with patterns */
 	{ "grenades properties", 0xDC, _k_block, 7 }, /* h2_ai.c:125 element 0x3C; first element of the first character up the parent chain whose block is non-empty (property_find) */
-	{ "regions", 0x1C, _k_block, 16 }, /* h2_level.c:11641 element 0xC; up to 64 regions read; no materials/nodes/pathfinding spheres/root fields read -- the CE collision model is written with one default material, one 'default' region, one '__base' permutation, one node 'frame' (L:11669-11690) */
+	{ "materials", 0x14, _k_block, 16 }, /* h2_level.c:11714 element 4; every material (object_collision_write: one CE material each, its type collision_global_material_type; surfaces keep their index) */
+	{ "regions", 0x1C, _k_block, 18 }, /* h2_level.c:11641 element 0xC; up to 64 regions read: the object's permutation of each (its variant's: objects are made a variant at a time; bipeds every permutation, h2_biped.c collision_write) */
+	{ "pathfinding spheres", 0x24, _k_block, 17 }, /* h2_level.c:11818 element 0x14; every sphere (up to 64) on the object's node, moved as its BSPs; a turned node's left out */
 	{ "bounding radius", 0x4, _k_f32, -1 }, /* h2_biped.c:4008 */
 	{ "?physics flags (bit 4 flying)", 0xD4, _k_flags32, -1 }, /* h2_biped.c:3932,4009,5829 creature physics struct embedded at 0xD4; tag size >= 0x168 (physics+0x94) */
 	{ "?collision pill standing height", 0xD8, _k_f32, -1 }, /* h2_biped.c:4006 physics+4 */
@@ -807,14 +814,14 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "animation", 0x10, _k_ref, -1 }, /* h2_cinematics.c:888 name was 'animation graph' (verify.py inferred it from the values) */
 	{ "physics model", 0x20, _k_ref, -1 }, /* h2_jolt_ragdoll.c:365 H2JR_MODEL_PHYSICS */
 	{ "?disappear distance", 0x28, _k_f32, -1 }, /* h2_ai.c:2558 */
-	{ "variants", 0x50, _k_block, 31 }, /* h2_ai.c:2563 element 0x38 */
-	{ "materials", 0x58, _k_block, 27 }, /* h2_damage.c:315 element 0x14 */
-	{ "damage info", 0x60, _k_block, 138 }, /* h2_level.c:15132 element 0xF8; first element only */
+	{ "variants", 0x50, _k_block, 33 }, /* h2_ai.c:2563 element 0x38 */
+	{ "materials", 0x58, _k_block, 29 }, /* h2_damage.c:315 element 0x14 */
+	{ "damage info", 0x60, _k_block, 140 }, /* h2_level.c:15132 element 0xF8; first element only */
 	{ "?hologram shader", 0xF0, _k_ref, -1 }, /* h2_level.c:7263 bipd models only */
 	{ "?hologram control function name", 0xF8, _k_sid, -1 }, /* h2_level.c:7268 'one' or contains 'hologram' */
 	{ "?spawn time", 0x8, _k_s16, -1 }, /* h2_level.c:17161 item/vehicle collection spawn time seconds */
-	{ "skeleton nodes", 0xC, _k_block, 139 }, /* h2_cinematics.c:62 element 0x20; name sid at +0 */
-	{ "animations", 0x2C, _k_block, 35 }, /* h2_cinematics.c:64 element 0x60; name sid at +0 */
+	{ "skeleton nodes", 0xC, _k_block, 141 }, /* h2_cinematics.c:62 element 0x20; name sid at +0 */
+	{ "animations", 0x2C, _k_block, 37 }, /* h2_cinematics.c:64 element 0x60; name sid at +0 */
 	{ "falloff radius", 0x0, _k_f32, -1 }, /* h2_weapons.c:5950 jpt radius lower; grenade reader radius[0] (4958) */
 	{ "cutoff radius", 0x4, _k_f32, -1 }, /* h2_weapons.c:5951 radius[1] (4959) */
 	{ "cutoff scale", 0x8, _k_f32, -1 }, /* h2_weapons.c:5952 */
@@ -836,7 +843,7 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "general_damage", 0x50, _k_sid, -1 }, /* h2_damage.c:380 damage table lookup key; name was 'damage group general' (verify.py inferred it from the values) */
 	{ "specific_damage", 0x54, _k_sid, -1 }, /* h2_damage.c:381 name was 'damage group specific' (verify.py inferred it from the values) */
 	{ "shake radius", 0x64, _k_f32, -1 }, /* h2_weapons.c:5920 kept in engine area_of_effect_unused if 0 < r < 1000 */
-	{ "player responses", 0x6C, _k_block, 37 }, /* h2_weapons.c:5817 element 0x4C; first 4 elements only (k < 4, 5820) */
+	{ "player responses", 0x6C, _k_block, 39 }, /* h2_weapons.c:5817 element 0x4C; first 4 elements only (k < 4, 5820) */
 	{ "duration", 0x74, _k_f32, -1 }, /* h2_weapons.c:5889 name was 'camera impulse duration' (verify.py inferred it from the values) */
 	{ "fade function", 0x78, _k_enum16, -1 }, /* h2_weapons.c:5890 transition map {0,3,4,1,2,5}; name was 'camera impulse fade function' (verify.py inferred it from the values) */
 	{ "camera impulse rotation", 0x7C, _k_f32, -1 }, /* h2_weapons.c:5892 */
@@ -853,28 +860,28 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "forward velocity", 0xB0, _k_f32, -1 }, /* h2_weapons.c:5933 read for the log line only; name was '?breaking effect forward' (verify.py inferred it from the values) */
 	{ "outward velocity", 0xBC, _k_f32, -1 }, /* h2_weapons.c:5933 log only; name was '?breaking effect outward' (verify.py inferred it from the values) */
 	{ "model", 0x34, _k_ref, -1 }, /* h2_cinematics.c:1910 cinematics: finds animation graph via mach tag by leaf name */
-	{ "functions", 0x64, _k_block, 38 }, /* h2_level.c:15073 element 0x20; object base */
+	{ "functions", 0x64, _k_block, 40 }, /* h2_level.c:15073 element 0x20; object base */
 	{ "?turns per second (velocity)", 0xC8, _k_f32, -1 }, /* h2_level.c:15225 read only when machine type == 2; sanity 0.0001..10 else 0.05 */
 	{ "type", 0x11C, _k_enum16, -1 }, /* h2_level.c:15218 2 = gear (turning); name was '?machine type' (verify.py inferred it from the values) */
 	{ "pathfinding policy", 0x130, _k_enum16, -1 }, /* h2_ai.c:3107 1 = sectors (mobile: reference frame); h2_ai.c frames_read; name was '?pathfinding policy' (verify.py inferred it from the values) */
-	{ "damage table", 0xD0, _k_block, 39 }, /* h2_damage.c:204 element 0x8; first element only */
-	{ "materials", 0x150, _k_block, 42 }, /* h2_damage.c:180 element 0xB4 (extra: global materials, h2_damage.c) */
-	{ "lines", 0x0, _k_block, 43 }, /* h2_ai.c:2936 element 0x10 */
-	{ "compression info", 0x14, _k_block, 140 }, /* h2_weapons.c:965 element 0x38 (section compression at section+0x1C otherwise); position bounds 6 f32 at +0, coordinate bounds 4 f32 at +0x18; first element only */
-	{ "regions", 0x1C, _k_block, 49 }, /* h2_weapons.c:2602 element 0x10 */
-	{ "sections", 0x24, _k_block, 51 }, /* h2_weapons.c:2603 element 0x5C */
-	{ "nodes", 0x48, _k_block, 48 }, /* h2_weapons.c:2605 element 0x60 */
-	{ "marker groups", 0x58, _k_block, 45 }, /* h2_weapons.c:2665 element 0xC */
-	{ "materials", 0x60, _k_block, 47 }, /* h2_weapons.c:2604 element 0x20 */
+	{ "damage table", 0xD0, _k_block, 41 }, /* h2_damage.c:204 element 0x8; first element only */
+	{ "materials", 0x150, _k_block, 44 }, /* h2_damage.c:180 element 0xB4 (extra: global materials, h2_damage.c) */
+	{ "lines", 0x0, _k_block, 45 }, /* h2_ai.c:2936 element 0x10 */
+	{ "compression info", 0x14, _k_block, 142 }, /* h2_weapons.c:965 element 0x38 (section compression at section+0x1C otherwise); position bounds 6 f32 at +0, coordinate bounds 4 f32 at +0x18; first element only */
+	{ "regions", 0x1C, _k_block, 51 }, /* h2_weapons.c:2602 element 0x10 */
+	{ "sections", 0x24, _k_block, 53 }, /* h2_weapons.c:2603 element 0x5C */
+	{ "nodes", 0x48, _k_block, 50 }, /* h2_weapons.c:2605 element 0x60 */
+	{ "marker groups", 0x58, _k_block, 47 }, /* h2_weapons.c:2665 element 0xC */
+	{ "materials", 0x60, _k_block, 49 }, /* h2_weapons.c:2604 element 0x20 */
 	{ "model", 0x34, _k_ref, -1 }, /* h2_ai.c:2555 object base; hlmt (biped/h2_ai.c variants) */
-	{ "change colors", 0xAC, _k_block, 52 }, /* h2_ai.c:2695 element 0x10; first 2 only (C and D); on bipd */
-	{ "node edges", 0x30, _k_block, 56 }, /* h2_jolt_ragdoll.c:174 element 0x18 */
-	{ "rigid bodies", 0x38, _k_block, 61 }, /* h2_jolt_ragdoll.c:167 element 0xA0; all read; needs >=2 bodies */
-	{ "pills", 0x58, _k_block, 59 }, /* h2_jolt_ragdoll.c:170 element 0x60; read via shape index */
-	{ "boxes", 0x60, _k_block, 54 }, /* h2_jolt_ragdoll.c:171 element 0xB0; read via shape index */
-	{ "ragdoll constraints", 0xB8, _k_block, 60 }, /* h2_jolt_ragdoll.c:172 element 0x94 */
-	{ "nodes", 0xC8, _k_block, 58 }, /* h2_jolt_ragdoll.c:169 element 0xC */
-	{ "limited hinges", 0xE8, _k_block, 55 }, /* h2_jolt_ragdoll.c:173 element 0x84 */
+	{ "change colors", 0xAC, _k_block, 54 }, /* h2_ai.c:2695 element 0x10; first 2 only (C and D); on bipd */
+	{ "node edges", 0x30, _k_block, 58 }, /* h2_jolt_ragdoll.c:174 element 0x18 */
+	{ "rigid bodies", 0x38, _k_block, 63 }, /* h2_jolt_ragdoll.c:167 element 0xA0; all read; needs >=2 bodies */
+	{ "pills", 0x58, _k_block, 61 }, /* h2_jolt_ragdoll.c:170 element 0x60; read via shape index */
+	{ "boxes", 0x60, _k_block, 56 }, /* h2_jolt_ragdoll.c:171 element 0xB0; read via shape index */
+	{ "ragdoll constraints", 0xB8, _k_block, 62 }, /* h2_jolt_ragdoll.c:172 element 0x94 */
+	{ "nodes", 0xC8, _k_block, 60 }, /* h2_jolt_ragdoll.c:169 element 0xC */
+	{ "limited hinges", 0xE8, _k_block, 57 }, /* h2_jolt_ragdoll.c:173 element 0x84 */
 	{ "flags", 0xBC, _k_flags32, -1 }, /* h2_weapons.c:4079 */
 	{ "detonation timer starts", 0xC0, _k_enum16, -1 }, /* h2_weapons.c:4080 3 -> 1 (timer from first bounce), 0..2 kept */
 	{ "ai perception radius", 0xC4, _k_f32, -1 }, /* h2_weapons.c:4081 */
@@ -903,52 +910,52 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "guided angular velocity upper", 0x188, _k_angle, -1 }, /* h2_weapons.c:4106 */
 	{ "acceleration range min", 0x18C, _k_f32, -1 }, /* h2_weapons.c:4107 world units */
 	{ "acceleration range max", 0x190, _k_f32, -1 }, /* h2_weapons.c:4108 */
-	{ "material responses", 0x19C, _k_block, 62 }, /* h2_weapons.c:4169 element 0x58; every element (h2w_responses_read: grenades and every weapon projectile), each of this engine's material types its response by the global material parent chain */
-	{ "pathfinding data", 0xC4, _k_block, 63 }, /* h2_ai.c:3123 element 0x38; first element only */
-	{ "skies", 0x8, _k_block, 107 }, /* h2_level.c:4416 element 8 (ref only) */
-	{ "object names", 0x48, _k_block, 89 }, /* h2_scripts.c:143 element 0x24 (actual read in h2_level.c) */
-	{ "scenery", 0x50, _k_block, 96 }, /* h2_level.c:15420 element 0x5C; placement header is the common H2_PLACEMENT_SIZE 0x34 */
-	{ "scenery palette", 0x58, _k_block, 97 }, /* h2_level.c:15420 element 0x28; ref at +0 only */
-	{ "bipeds", 0x60, _k_block, 71 }, /* h2_level.c:23699 element 0x54; placement header is the common H2_PLACEMENT_SIZE 0x34 */
-	{ "biped palette", 0x68, _k_block, 70 }, /* h2_level.c:23699 element 0x28; ref at +0 only */
-	{ "vehicles", 0x70, _k_block, 117 }, /* h2_level.c:23724 element 0x54; placement header is the common H2_PLACEMENT_SIZE 0x34 */
-	{ "vehicle palette", 0x78, _k_block, 116 }, /* h2_ai.c:3282 element 0x28; reads ref at +0 only */
-	{ "equipment", 0x80, _k_block, 82 }, /* h2_level.c:23573 element 0x38; placement header is the common H2_PLACEMENT_SIZE 0x34 */
-	{ "equipment palette", 0x88, _k_block, 83 }, /* h2_level.c:23573 element 0x28; ref at +0 only */
-	{ "weapons", 0x90, _k_block, 119 }, /* h2_level.c:23572 element 0x54; placement header is the common H2_PLACEMENT_SIZE 0x34 */
-	{ "weapon palette", 0x98, _k_block, 118 }, /* h2_ai.c:93 element 0x28; reads ref at +0 only */
-	{ "machines", 0xA8, _k_block, 86 }, /* h2_ai.c:3093 element 0x48 */
-	{ "machine palette", 0xB0, _k_block, 85 }, /* h2_ai.c:3094 element 0x28; ref at +0 */
-	{ "controls", 0xB8, _k_block, 75 }, /* h2_level.c:15423 element 0x44; placement header is the common H2_PLACEMENT_SIZE 0x34 */
-	{ "control palette", 0xC0, _k_block, 74 }, /* h2_level.c:15423 element 0x28; ref at +0 only */
-	{ "player starting profile", 0xF8, _k_block, 112 }, /* h2_level.c:23221 element 0x44; campaign only; capped 32 */
-	{ "player starting locations", 0x100, _k_block, 95 }, /* h2_level.c:23167 element 0x34; engine caps 64 */
-	{ "trigger volumes", 0x108, _k_block, 115 }, /* h2_level.c:23310 element 0x44 */
-	{ "netgame flags", 0x118, _k_block, 88 }, /* h2_level.c:23853 element 0x20; capped 256 */
-	{ "netgame equipment", 0x120, _k_block, 87 }, /* h2_level.c:22723 element 0x90 */
-	{ "starting equipment", 0x128, _k_block, 111 }, /* h2_level.c:22767 element 0x9C; capped 16 */
-	{ "bsp switch trigger volumes", 0x130, _k_block, 72 }, /* h2_level.c:23352 element 0xE; only first 6 bytes read */
-	{ "decal palette", 0x140, _k_block, 80 }, /* h2_level.c:15402 element 8 */
-	{ "squad groups", 0x158, _k_block, 108 }, /* h2_ai.c:80 element 0x24 */
-	{ "squads", 0x160, _k_block, 109 }, /* h2_ai.c:81 element 0x74 */
-	{ "zones", 0x168, _k_block, 120 }, /* h2_ai.c:82 element 0x38 */
-	{ "scenes", 0x170, _k_block, 98 }, /* h2_ai.c:88 element 0x18 */
-	{ "character palette", 0x178, _k_block, 73 }, /* h2_ai.c:83 element 8 (ref only) */
+	{ "material responses", 0x19C, _k_block, 64 }, /* h2_weapons.c:4169 element 0x58; every element (h2w_responses_read: grenades and every weapon projectile), each of this engine's material types its response by the global material parent chain */
+	{ "pathfinding data", 0xC4, _k_block, 65 }, /* h2_ai.c:3123 element 0x38; first element only */
+	{ "skies", 0x8, _k_block, 109 }, /* h2_level.c:4416 element 8 (ref only) */
+	{ "object names", 0x48, _k_block, 91 }, /* h2_scripts.c:143 element 0x24 (actual read in h2_level.c) */
+	{ "scenery", 0x50, _k_block, 98 }, /* h2_level.c:15420 element 0x5C; placement header is the common H2_PLACEMENT_SIZE 0x34 */
+	{ "scenery palette", 0x58, _k_block, 99 }, /* h2_level.c:15420 element 0x28; ref at +0 only */
+	{ "bipeds", 0x60, _k_block, 73 }, /* h2_level.c:23699 element 0x54; placement header is the common H2_PLACEMENT_SIZE 0x34 */
+	{ "biped palette", 0x68, _k_block, 72 }, /* h2_level.c:23699 element 0x28; ref at +0 only */
+	{ "vehicles", 0x70, _k_block, 119 }, /* h2_level.c:23724 element 0x54; placement header is the common H2_PLACEMENT_SIZE 0x34 */
+	{ "vehicle palette", 0x78, _k_block, 118 }, /* h2_ai.c:3282 element 0x28; reads ref at +0 only */
+	{ "equipment", 0x80, _k_block, 84 }, /* h2_level.c:23573 element 0x38; placement header is the common H2_PLACEMENT_SIZE 0x34 */
+	{ "equipment palette", 0x88, _k_block, 85 }, /* h2_level.c:23573 element 0x28; ref at +0 only */
+	{ "weapons", 0x90, _k_block, 121 }, /* h2_level.c:23572 element 0x54; placement header is the common H2_PLACEMENT_SIZE 0x34 */
+	{ "weapon palette", 0x98, _k_block, 120 }, /* h2_ai.c:93 element 0x28; reads ref at +0 only */
+	{ "machines", 0xA8, _k_block, 88 }, /* h2_ai.c:3093 element 0x48 */
+	{ "machine palette", 0xB0, _k_block, 87 }, /* h2_ai.c:3094 element 0x28; ref at +0 */
+	{ "controls", 0xB8, _k_block, 77 }, /* h2_level.c:15423 element 0x44; placement header is the common H2_PLACEMENT_SIZE 0x34 */
+	{ "control palette", 0xC0, _k_block, 76 }, /* h2_level.c:15423 element 0x28; ref at +0 only */
+	{ "player starting profile", 0xF8, _k_block, 114 }, /* h2_level.c:23221 element 0x44; campaign only; capped 32 */
+	{ "player starting locations", 0x100, _k_block, 97 }, /* h2_level.c:23167 element 0x34; engine caps 64 */
+	{ "trigger volumes", 0x108, _k_block, 117 }, /* h2_level.c:23310 element 0x44 */
+	{ "netgame flags", 0x118, _k_block, 90 }, /* h2_level.c:23853 element 0x20; capped 256 */
+	{ "netgame equipment", 0x120, _k_block, 89 }, /* h2_level.c:22723 element 0x90 */
+	{ "starting equipment", 0x128, _k_block, 113 }, /* h2_level.c:22767 element 0x9C; capped 16 */
+	{ "bsp switch trigger volumes", 0x130, _k_block, 74 }, /* h2_level.c:23352 element 0xE; only first 6 bytes read */
+	{ "decal palette", 0x140, _k_block, 82 }, /* h2_level.c:15402 element 8 */
+	{ "squad groups", 0x158, _k_block, 110 }, /* h2_ai.c:80 element 0x24 */
+	{ "squads", 0x160, _k_block, 111 }, /* h2_ai.c:81 element 0x74 */
+	{ "zones", 0x168, _k_block, 122 }, /* h2_ai.c:82 element 0x38 */
+	{ "scenes", 0x170, _k_block, 100 }, /* h2_ai.c:88 element 0x18 */
+	{ "character palette", 0x178, _k_block, 75 }, /* h2_ai.c:83 element 8 (ref only) */
 	{ "script string data", 0x1B0, _k_data, -1 }, /* h2_ai.c:84 size at +0, address at +4 (read32 pair, not h2_cache_block) */
-	{ "scripts", 0x1B8, _k_block, 105 }, /* h2_scripts.c:146 element 0x28 */
-	{ "globals", 0x1C0, _k_block, 84 }, /* h2_scripts.c:147 element 0x28 */
-	{ "scripting data", 0x1D8, _k_block, 102 }, /* h2_ai.c:3601 element 0x84; only element 0 used (data_count>0 then block at +0 of that element read at data address) */
-	{ "cutscene flags", 0x1E0, _k_block, 79 }, /* h2_scripts.c:148 element 0x38 (copied whole to CE 0x5C element, name[32] at +4 NUL-terminated) */
-	{ "cutscene camera points", 0x1E8, _k_block, 78 }, /* h2_scripts.c:149 element 0x40 */
-	{ "script syntax nodes", 0x238, _k_block, 106 }, /* h2_ai.c:85 element 0x14 (H2_NODE_SIZE 20) */
-	{ "orders", 0x240, _k_block, 90 }, /* h2_ai.c:86 element 0x7C */
-	{ "triggers", 0x248, _k_block, 113 }, /* h2_ai.c:87 element 0x30 */
-	{ "crates", 0x328, _k_block, 77 }, /* h2_level.c:15421 element 0x4C; placement header is the common H2_PLACEMENT_SIZE 0x34 */
-	{ "crate palette", 0x330, _k_block, 76 }, /* h2_level.c:15421 element 0x28; ref at +0 only */
-	{ "atmospheric fog palette", 0x340, _k_block, 69 }, /* h2_level.c:12022 element 0xF4 */
-	{ "planar fog palette", 0x348, _k_block, 94 }, /* h2_level.c:11887 element 0x10 */
-	{ "decorator sets palette", 0x378, _k_block, 81 }, /* h2_level.c:15872 element 8; also h2_world_load.inc:2039 and h2_level.c planar */
-	{ "control points", 0x4, _k_block, 123 }, /* h2_biped.c:4200 camera track control points, element 0x1C; first 16 kept; also h2_vehicles.c:2737,3000 */
+	{ "scripts", 0x1B8, _k_block, 107 }, /* h2_scripts.c:146 element 0x28 */
+	{ "globals", 0x1C0, _k_block, 86 }, /* h2_scripts.c:147 element 0x28 */
+	{ "scripting data", 0x1D8, _k_block, 104 }, /* h2_ai.c:3601 element 0x84; only element 0 used (data_count>0 then block at +0 of that element read at data address) */
+	{ "cutscene flags", 0x1E0, _k_block, 81 }, /* h2_scripts.c:148 element 0x38 (copied whole to CE 0x5C element, name[32] at +4 NUL-terminated) */
+	{ "cutscene camera points", 0x1E8, _k_block, 80 }, /* h2_scripts.c:149 element 0x40 */
+	{ "script syntax nodes", 0x238, _k_block, 108 }, /* h2_ai.c:85 element 0x14 (H2_NODE_SIZE 20) */
+	{ "orders", 0x240, _k_block, 92 }, /* h2_ai.c:86 element 0x7C */
+	{ "triggers", 0x248, _k_block, 115 }, /* h2_ai.c:87 element 0x30 */
+	{ "crates", 0x328, _k_block, 79 }, /* h2_level.c:15421 element 0x4C; placement header is the common H2_PLACEMENT_SIZE 0x34 */
+	{ "crate palette", 0x330, _k_block, 78 }, /* h2_level.c:15421 element 0x28; ref at +0 only */
+	{ "atmospheric fog palette", 0x340, _k_block, 71 }, /* h2_level.c:12022 element 0xF4 */
+	{ "planar fog palette", 0x348, _k_block, 96 }, /* h2_level.c:11887 element 0x10 */
+	{ "decorator sets palette", 0x378, _k_block, 83 }, /* h2_level.c:15872 element 8; also h2_world_load.inc:2039 and h2_level.c planar */
+	{ "control points", 0x4, _k_block, 125 }, /* h2_biped.c:4200 camera track control points, element 0x1C; first 16 kept; also h2_vehicles.c:2737,3000 */
 	{ "bounding radius", 0x4, _k_f32, -1 }, /* h2_biped.c:3979 used by the vehicle-as-flying-biped path (Enforcer); used if 0.1..8 */
 	{ "acceleration scale", 0x14, _k_f32, -1 }, /* h2_vehicles.c:2696 */
 	{ "model", 0x34, _k_ref, -1 }, /* h2_vehicles.c:1792 hlmt reference (turret aim limits: hlmt+0x10 animation graph) */
@@ -961,9 +968,9 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "?absolute acceleration maximum", 0x84, _k_f32, -1 }, /* h2_vehicles.c:1859 object collision damage group, 9 floats; world units/s; slot 0 also read at h2_vehicles.c:2695 */
 	{ "?absolute damage scale minimum", 0x88, _k_f32, -1 }, /* h2_vehicles.c:1859 object collision damage group, 9 floats; world units/s; slot 0 also read at h2_vehicles.c:2695 */
 	{ "?absolute damage scale maximum", 0x8C, _k_f32, -1 }, /* h2_vehicles.c:1859 object collision damage group, 9 floats; world units/s; slot 0 also read at h2_vehicles.c:2695 */
-	{ "attachments", 0x94, _k_block, 125 }, /* h2_vehicles.c:1875 element size 0x18; only looping sounds ('lsnd') whose scale is 'boost'; max 2 kept */
+	{ "attachments", 0x94, _k_block, 127 }, /* h2_vehicles.c:1875 element size 0x18; only looping sounds ('lsnd') whose scale is 'boost'; max 2 kept */
 	{ "motion sensor blip size", 0x194, _k_enum16, -1 }, /* h2_vehicles.c:2699 read as 2 bytes; accepted if byte0<=2 and byte1==0 */
-	{ "seats", 0x1C8, _k_block, 128 }, /* h2_vehicles.c:2950,2983,3034,2001,2016 element size 0xB0; all seats read (max 16); the physics/yaw/camera reads use element 0 only (see seat rows) */
+	{ "seats", 0x1C8, _k_block, 130 }, /* h2_vehicles.c:2950,2983,3034,2001,2016 element size 0xB0; all seats read (max 16); the physics/yaw/camera reads use element 0 only (see seat rows) */
 	{ "boost peak power", 0x1D0, _k_f32, -1 }, /* h2_vehicles.c:1866 name was '?boost peak power' (verify.py inferred it from the values) */
 	{ "boost rise power", 0x1D4, _k_f32, -1 }, /* h2_vehicles.c:1867 seconds to rise to peak (header comment); name was '?boost rise power' (verify.py inferred it from the values) */
 	{ "boost peak time", 0x1D8, _k_f32, -1 }, /* h2_vehicles.c:1868 seconds it may be held; name was '?boost peak time' (verify.py inferred it from the values) */
@@ -993,7 +1000,7 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "overdampen exponent", 0x254, _k_f32, -1 }, /* h2_vehicles.c:1851 name was '?overdampen exponent' (verify.py inferred it from the values) */
 	{ "engine moment", 0x260, _k_f32, -1 }, /* h2_vehicles.c:1853 name was '?engine momentum' (verify.py inferred it from the values) */
 	{ "engine max angular velocity", 0x264, _k_f32, -1 }, /* h2_vehicles.c:1854 name was '?engine maximum angular velocity' (verify.py inferred it from the values) */
-	{ "gears", 0x268, _k_block, 127 }, /* h2_vehicles.c:1923 element size 0x44; up to 8 (H2VP_MAXIMUM_GEARS) */
+	{ "gears", 0x268, _k_block, 129 }, /* h2_vehicles.c:1923 element size 0x44; up to 8 (H2VP_MAXIMUM_GEARS) */
 	{ "?flying torque scale", 0x270, _k_f32, -1 }, /* h2_vehicles.c:1855 */
 	{ "seat enterance acceleration scale", 0x274, _k_f32, -1 }, /* h2_vehicles.c:1856 name was '?seat entrance scale' (verify.py inferred it from the values) */
 	{ "seat exit accelersation scale", 0x278, _k_f32, -1 }, /* h2_vehicles.c:1865 name was '?seat exit scale' (verify.py inferred it from the values) */
@@ -1008,10 +1015,10 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "steering_bank_reaction_scale", 0x2DC, _k_f32, -1 }, /* h2_vehicles.c:1920 havok vehicle physics struct embedded at 0x2AC, field +0x30; name was '?bank reaction' (verify.py inferred it from the values) */
 	{ "?gravity scale", 0x2E0, _k_f32, -1 }, /* h2_vehicles.c:1921 havok vehicle physics struct embedded at 0x2AC, field +0x34; 0x2E0 also cited in h2_vehicle_physics.c:1334 as the body gravity scale */
 	{ "?radius", 0x2E4, _k_f32, -1 }, /* h2_vehicles.c:1922 havok vehicle physics struct embedded at 0x2AC, field +0x38 */
-	{ "anti gravity points", 0x2E8, _k_block, 124 }, /* h2_vehicles.c:1942 physics+0x3C; element size 0x4C; max 16; each placed at its marker (point left out if marker not found) */
-	{ "friction points", 0x2F0, _k_block, 126 }, /* h2_vehicles.c:1967 physics+0x44; element size 0x4C; max 16; each placed at its marker */
+	{ "anti gravity points", 0x2E8, _k_block, 126 }, /* h2_vehicles.c:1942 physics+0x3C; element size 0x4C; max 16; each placed at its marker (point left out if marker not found) */
+	{ "friction points", 0x2F0, _k_block, 128 }, /* h2_vehicles.c:1967 physics+0x44; element size 0x4C; max 16; each placed at its marker */
 	{ "model", 0x34, _k_ref, -1 }, /* h2_weapons.c:4381 object root model reference = hlmt; render model is hlmt+0 (line 4386). Not read for ai_only kinds */
-	{ "attachments", 0x94, _k_block, 130 }, /* h2_weapons.c:5023 element 0x18; loops_read (5022) and light_read (5129) iterate every element */
+	{ "attachments", 0x94, _k_block, 132 }, /* h2_weapons.c:5023 element 0x18; loops_read (5022) and light_read (5129) iterate every element */
 	{ "multiplayer on-ground scale", 0xC4, _k_f32, -1 }, /* h2_weapons.c:4218 also read from eqip (ammo box, grenades, powerups) at the same offset: 5094,5259,5283; name was '?ground_scale (multiplayer on-ground scale)' (verify.py inferred it from the values) */
 	{ "weapon flags", 0x12C, _k_flags32, -1 }, /* h2_weapons.c:4325 bit 22 = can be dual wielded; stored as h2_flags */
 	{ "ready time", 0x13C, _k_f32, -1 }, /* h2_weapons.c:4217 seconds */
@@ -1049,10 +1056,10 @@ static struct h2_dump_field const h2_dump_fields[] =
 	{ "age misfire start", 0x25C, _k_f32, -1 }, /* h2_weapons.c:4279 comment at struct h2w_weapon: @254 heat recovery, @258 rate of fire, @25C misfire start, @260 misfire chance; name was 'age misfire start penalty' (verify.py inferred it from the values) */
 	{ "age misfire chance", 0x260, _k_f32, -1 }, /* h2_weapons.c:4279 comment at struct h2w_weapon: @254 heat recovery, @258 rate of fire, @25C misfire start, @260 misfire chance; name was 'age misfire chance penalty' (verify.py inferred it from the values) */
 	{ "tracking type", 0x294, _k_enum16, -1 }, /* h2_weapons.c:4372 0 none, human (rocket lock), plasma */
-	{ "first person", 0x2A8, _k_block, 133 }, /* h2_weapons.c:4389 element 0x10; first element only for the Chief's set (4389 count>0); element 1 (+0x10) = Elite/dervish set read when count>1 (4426,4427; also 6927) */
-	{ "magazines", 0x2C0, _k_block, 134 }, /* h2_weapons.c:4198 element 0x5C; first element only (magazine 0 only); also 4408 (rounds for ammo animation) */
-	{ "new triggers", 0x2C8, _k_block, 136 }, /* h2_weapons.c:4219 element 0x40; first element only for trigger_behavior (4219-4220); barrels_read 4135 also first trigger only */
-	{ "barrels", 0x2D0, _k_block, 131 }, /* h2_weapons.c:4133 element 0xEC; reads the barrel the first trigger's primary barrel names (not necessarily barrel 0) plus the secondary/second barrel's projectile only (4254) */
+	{ "first person", 0x2A8, _k_block, 135 }, /* h2_weapons.c:4389 element 0x10; both elements: element 0 the Chief's set (4389), element 1 the Elite's/dervish set (4426, 4427; also 6927) */
+	{ "magazines", 0x2C0, _k_block, 136 }, /* h2_weapons.c:4198 element 0x5C; element 0: every weapon in every MCC map has one magazine at most (checked: all maps' weapons); also 4408 (rounds for ammo animation) */
+	{ "new triggers", 0x2C8, _k_block, 138 }, /* h2_weapons.c:4219 element 0x40; trigger_behavior of element 0 (hand weapons: one trigger each in every MCC map; the two-trigger banshee_gun and cannon_turret are vehicle guns, h2_vehicles.c); barrels_read reads element 1's primary barrel too */
+	{ "barrels", 0x2D0, _k_block, 133 }, /* h2_weapons.c:4133 element 0xEC; the barrel the first trigger's primary barrel names, and the second barrel a trigger fires (first trigger's secondary, else second trigger's primary): its projectile (h2w_barrels_read) */
 	{ "first person weapon offset", 0x308, _k_v3, -1 }, /* h2_weapons.c:4340 name was 'first person offset' (verify.py inferred it from the values) */
 };
 
@@ -1074,155 +1081,157 @@ static struct h2_dump_block const h2_dump_blocks[] =
 	{ "variants", 0xC, 90, 1 },
 	{ "vitality properties", 0x70, 91, 4 },
 	{ "weapons properties", 0xCC, 95, 31 },
-	{ "regions", 0xC, 126, 2 },
-	{ "permutations", 0x14, 128, 2 },
-	{ "bsps", 0x44, 130, 9 },
-	{ "bsp2d nodes", 0x10, 139, 3 },
-	{ "bsp2d references", 0x4, 142, 2 },
-	{ "bsp3d nodes", 0x8, 144, 1 },
-	{ "edges", 0xC, 145, 6 },
-	{ "leaves", 0x4, 151, 3 },
-	{ "planes", 0x10, 154, 1 },
-	{ "surfaces", 0x8, 155, 5 },
-	{ "vertices", 0x10, 160, 2 },
-	{ "materials", 0x14, 162, 2 },
-	{ "new damage info", 0xF8, 164, 12 },
-	{ "damage sections", 0x38, 176, 3 },
-	{ "instant responses", 0x50, 179, 5 },
-	{ "variants", 0x38, 184, 2 },
-	{ "regions", 0x14, 186, 2 },
-	{ "permutations", 0x20, 188, 3 },
-	{ "states", 0x18, 191, 5 },
-	{ "animations", 0x60, 196, 1 },
-	{ "nodes", 0x20, 197, 1 },
-	{ "player responses", 0x4C, 198, 10 },
-	{ "functions", 0x20, 208, 2 },
-	{ "damage table", 0x8, 210, 1 },
-	{ "damage groups", 0xC, 211, 2 },
-	{ "armor modifiers", 0x8, 213, 2 },
-	{ "materials", 0xB4, 215, 3 },
-	{ "lines", 0x10, 218, 3 },
-	{ "variants", 0x10, 221, 1 },
-	{ "marker groups", 0xC, 222, 2 },
-	{ "markers", 0x24, 224, 6 },
-	{ "materials", 0x20, 230, 2 },
-	{ "nodes", 0x60, 232, 9 },
-	{ "regions", 0x10, 241, 2 },
-	{ "permutations", 0x10, 243, 7 },
-	{ "sections", 0x5C, 250, 2 },
-	{ "change colors", 0x10, 252, 1 },
-	{ "permutations", 0x20, 253, 4 },
-	{ "boxes", 0xB0, 257, 7 },
-	{ "limited hinges", 0x84, 264, 8 },
-	{ "node edges", 0x18, 272, 3 },
-	{ "constraints", 0xC, 275, 3 },
-	{ "nodes", 0xC, 278, 1 },
-	{ "pills", 0x60, 279, 5 },
-	{ "ragdoll constraints", 0x94, 284, 12 },
-	{ "rigid bodies", 0xA0, 296, 10 },
-	{ "material responses", 0x58, 306, 15 },
-	{ "pathfinding data", 0x38, 321, 5 },
-	{ "hints", 0x14, 326, 4 },
-	{ "links", 0x10, 330, 8 },
-	{ "object refs", 0x1C, 338, 2 },
-	{ "nodes", 0x4, 340, 1 },
-	{ "sectors", 0x8, 341, 1 },
-	{ "atmospheric fog palette", 0xF4, 342, 4 },
-	{ "biped palette", 0x28, 346, 1 },
-	{ "bipeds", 0x54, 347, 11 },
-	{ "bsp switch trigger volumes", 0xE, 358, 3 },
-	{ "character palette", 0x8, 361, 1 },
-	{ "control palette", 0x28, 362, 1 },
-	{ "controls", 0x44, 363, 9 },
-	{ "crate palette", 0x28, 372, 1 },
-	{ "crates", 0x4C, 373, 10 },
-	{ "cutscene camera points", 0x40, 383, 7 },
-	{ "cutscene flags", 0x38, 390, 3 },
-	{ "decal palette", 0x8, 393, 1 },
-	{ "decorator sets palette", 0x8, 394, 1 },
-	{ "equipment", 0x38, 395, 8 },
-	{ "equipment palette", 0x28, 403, 1 },
-	{ "globals", 0x28, 404, 3 },
-	{ "machine palette", 0x28, 407, 1 },
-	{ "machines", 0x48, 408, 9 },
-	{ "netgame equipment", 0x90, 417, 13 },
-	{ "netgame flags", 0x20, 430, 5 },
-	{ "object names", 0x24, 435, 1 },
-	{ "orders", 0x7C, 436, 7 },
-	{ "endings", 0x14, 443, 4 },
-	{ "triggers", 0x8, 447, 2 },
-	{ "primary area set", 0x8, 449, 2 },
-	{ "planar fog palette", 0x10, 451, 1 },
-	{ "player starting locations", 0x34, 452, 11 },
-	{ "scenery", 0x5C, 463, 10 },
-	{ "scenery palette", 0x28, 473, 1 },
-	{ "scenes", 0x18, 474, 4 },
-	{ "roles", 0x10, 478, 2 },
-	{ "trigger conditions", 0xC, 480, 2 },
-	{ "conditions", 0x8, 482, 2 },
-	{ "scripting data", 0x84, 484, 1 },
-	{ "point sets", 0x30, 485, 1 },
-	{ "points", 0x3C, 486, 2 },
-	{ "scripts", 0x28, 488, 4 },
-	{ "script syntax nodes", 0x14, 492, 7 },
-	{ "skies", 0x8, 499, 1 },
-	{ "squad groups", 0x24, 500, 3 },
-	{ "squads", 0x74, 503, 13 },
-	{ "starting locations", 0x64, 516, 11 },
-	{ "starting equipment", 0x9C, 527, 11 },
-	{ "player starting profile", 0x44, 538, 11 },
-	{ "triggers", 0x30, 549, 3 },
-	{ "conditions", 0x38, 552, 7 },
-	{ "trigger volumes", 0x44, 559, 8 },
-	{ "vehicle palette", 0x28, 567, 1 },
-	{ "vehicles", 0x54, 568, 9 },
-	{ "weapon palette", 0x28, 577, 1 },
-	{ "weapons", 0x54, 578, 11 },
-	{ "zones", 0x38, 589, 4 },
-	{ "areas", 0x88, 593, 4 },
-	{ "firing positions", 0x20, 597, 2 },
-	{ "control points", 0x1C, 599, 7 },
-	{ "anti gravity points", 0x4C, 606, 9 },
-	{ "attachments", 0x18, 615, 4 },
-	{ "friction points", 0x4C, 619, 8 },
-	{ "gears", 0x44, 627, 17 },
-	{ "seats", 0xB0, 644, 12 },
-	{ "camera tracks", 0x8, 656, 1 },
-	{ "attachments", 0x18, 657, 3 },
-	{ "barrels", 0xEC, 660, 34 },
-	{ "firing effects", 0x34, 694, 1 },
-	{ "first person", 0x10, 695, 2 },
-	{ "magazines", 0x5C, 697, 7 },
-	{ "magazines", 0xC, 704, 2 },
-	{ "new triggers", 0x40, 706, 3 },
-	{ "engage properties", 0x10, 709, 0 },
-	{ "damage info", 0xF8, 709, 0 },
-	{ "skeleton nodes", 0x20, 709, 0 },
-	{ "compression info", 0x38, 709, 0 },
-	{ "vertices", 0xC, 709, 0 },
+	{ "materials", 0x4, 126, 1 },
+	{ "pathfinding spheres", 0x14, 127, 3 },
+	{ "regions", 0xC, 130, 2 },
+	{ "permutations", 0x14, 132, 2 },
+	{ "bsps", 0x44, 134, 9 },
+	{ "bsp2d nodes", 0x10, 143, 3 },
+	{ "bsp2d references", 0x4, 146, 2 },
+	{ "bsp3d nodes", 0x8, 148, 1 },
+	{ "edges", 0xC, 149, 6 },
+	{ "leaves", 0x4, 155, 3 },
+	{ "planes", 0x10, 158, 1 },
+	{ "surfaces", 0x8, 159, 5 },
+	{ "vertices", 0x10, 164, 2 },
+	{ "materials", 0x14, 166, 2 },
+	{ "new damage info", 0xF8, 168, 12 },
+	{ "damage sections", 0x38, 180, 3 },
+	{ "instant responses", 0x50, 183, 5 },
+	{ "variants", 0x38, 188, 2 },
+	{ "regions", 0x14, 190, 2 },
+	{ "permutations", 0x20, 192, 3 },
+	{ "states", 0x18, 195, 5 },
+	{ "animations", 0x60, 200, 1 },
+	{ "nodes", 0x20, 201, 1 },
+	{ "player responses", 0x4C, 202, 10 },
+	{ "functions", 0x20, 212, 2 },
+	{ "damage table", 0x8, 214, 1 },
+	{ "damage groups", 0xC, 215, 2 },
+	{ "armor modifiers", 0x8, 217, 2 },
+	{ "materials", 0xB4, 219, 3 },
+	{ "lines", 0x10, 222, 3 },
+	{ "variants", 0x10, 225, 1 },
+	{ "marker groups", 0xC, 226, 2 },
+	{ "markers", 0x24, 228, 6 },
+	{ "materials", 0x20, 234, 2 },
+	{ "nodes", 0x60, 236, 9 },
+	{ "regions", 0x10, 245, 2 },
+	{ "permutations", 0x10, 247, 7 },
+	{ "sections", 0x5C, 254, 2 },
+	{ "change colors", 0x10, 256, 1 },
+	{ "permutations", 0x20, 257, 4 },
+	{ "boxes", 0xB0, 261, 7 },
+	{ "limited hinges", 0x84, 268, 8 },
+	{ "node edges", 0x18, 276, 3 },
+	{ "constraints", 0xC, 279, 3 },
+	{ "nodes", 0xC, 282, 1 },
+	{ "pills", 0x60, 283, 5 },
+	{ "ragdoll constraints", 0x94, 288, 12 },
+	{ "rigid bodies", 0xA0, 300, 10 },
+	{ "material responses", 0x58, 310, 15 },
+	{ "pathfinding data", 0x38, 325, 5 },
+	{ "hints", 0x14, 330, 4 },
+	{ "links", 0x10, 334, 8 },
+	{ "object refs", 0x1C, 342, 2 },
+	{ "nodes", 0x4, 344, 1 },
+	{ "sectors", 0x8, 345, 1 },
+	{ "atmospheric fog palette", 0xF4, 346, 4 },
+	{ "biped palette", 0x28, 350, 1 },
+	{ "bipeds", 0x54, 351, 11 },
+	{ "bsp switch trigger volumes", 0xE, 362, 3 },
+	{ "character palette", 0x8, 365, 1 },
+	{ "control palette", 0x28, 366, 1 },
+	{ "controls", 0x44, 367, 9 },
+	{ "crate palette", 0x28, 376, 1 },
+	{ "crates", 0x4C, 377, 10 },
+	{ "cutscene camera points", 0x40, 387, 7 },
+	{ "cutscene flags", 0x38, 394, 3 },
+	{ "decal palette", 0x8, 397, 1 },
+	{ "decorator sets palette", 0x8, 398, 1 },
+	{ "equipment", 0x38, 399, 8 },
+	{ "equipment palette", 0x28, 407, 1 },
+	{ "globals", 0x28, 408, 3 },
+	{ "machine palette", 0x28, 411, 1 },
+	{ "machines", 0x48, 412, 9 },
+	{ "netgame equipment", 0x90, 421, 13 },
+	{ "netgame flags", 0x20, 434, 5 },
+	{ "object names", 0x24, 439, 1 },
+	{ "orders", 0x7C, 440, 7 },
+	{ "endings", 0x14, 447, 4 },
+	{ "triggers", 0x8, 451, 2 },
+	{ "primary area set", 0x8, 453, 2 },
+	{ "planar fog palette", 0x10, 455, 1 },
+	{ "player starting locations", 0x34, 456, 11 },
+	{ "scenery", 0x5C, 467, 10 },
+	{ "scenery palette", 0x28, 477, 1 },
+	{ "scenes", 0x18, 478, 4 },
+	{ "roles", 0x10, 482, 2 },
+	{ "trigger conditions", 0xC, 484, 2 },
+	{ "conditions", 0x8, 486, 2 },
+	{ "scripting data", 0x84, 488, 1 },
+	{ "point sets", 0x30, 489, 1 },
+	{ "points", 0x3C, 490, 2 },
+	{ "scripts", 0x28, 492, 4 },
+	{ "script syntax nodes", 0x14, 496, 7 },
+	{ "skies", 0x8, 503, 1 },
+	{ "squad groups", 0x24, 504, 3 },
+	{ "squads", 0x74, 507, 13 },
+	{ "starting locations", 0x64, 520, 11 },
+	{ "starting equipment", 0x9C, 531, 11 },
+	{ "player starting profile", 0x44, 542, 11 },
+	{ "triggers", 0x30, 553, 3 },
+	{ "conditions", 0x38, 556, 8 },
+	{ "trigger volumes", 0x44, 564, 8 },
+	{ "vehicle palette", 0x28, 572, 1 },
+	{ "vehicles", 0x54, 573, 9 },
+	{ "weapon palette", 0x28, 582, 1 },
+	{ "weapons", 0x54, 583, 11 },
+	{ "zones", 0x38, 594, 4 },
+	{ "areas", 0x88, 598, 4 },
+	{ "firing positions", 0x20, 602, 2 },
+	{ "control points", 0x1C, 604, 7 },
+	{ "anti gravity points", 0x4C, 611, 9 },
+	{ "attachments", 0x18, 620, 4 },
+	{ "friction points", 0x4C, 624, 8 },
+	{ "gears", 0x44, 632, 17 },
+	{ "seats", 0xB0, 649, 12 },
+	{ "camera tracks", 0x8, 661, 1 },
+	{ "attachments", 0x18, 662, 3 },
+	{ "barrels", 0xEC, 665, 34 },
+	{ "firing effects", 0x34, 699, 1 },
+	{ "first person", 0x10, 700, 2 },
+	{ "magazines", 0x5C, 702, 7 },
+	{ "magazines", 0xC, 709, 2 },
+	{ "new triggers", 0x40, 711, 3 },
+	{ "engage properties", 0x10, 714, 0 },
+	{ "damage info", 0xF8, 714, 0 },
+	{ "skeleton nodes", 0x20, 714, 0 },
+	{ "compression info", 0x38, 714, 0 },
+	{ "vertices", 0xC, 714, 0 },
 };
 
 static struct h2_dump_group const h2_dump_groups[] =
 {
-	{ 'bipd', "bipd", 709, 54 },
-	{ 'char', "char", 763, 19 },
-	{ 'coll', "coll", 782, 1 },
-	{ 'crea', "crea", 783, 16 },
-	{ 'eqip', "eqip", 799, 1 },
-	{ 'hlmt', "hlmt", 800, 10 },
-	{ 'itmc', "itmc", 810, 1 },
-	{ 'jmad', "jmad", 811, 2 },
-	{ 'jpt!', "jpt_", 813, 37 },
-	{ 'mach', "mach", 850, 5 },
-	{ 'matg', "matg", 855, 2 },
-	{ 'mdlg', "mdlg", 857, 1 },
-	{ 'mode', "mode", 858, 6 },
-	{ 'obje', "obje", 864, 2 },
-	{ 'phmo', "phmo", 866, 7 },
-	{ 'proj', "proj", 873, 29 },
-	{ 'sbsp', "sbsp", 902, 1 },
-	{ 'scnr', "scnr", 903, 43 },
-	{ 'trak', "trak", 946, 1 },
-	{ 'vehi', "vehi", 947, 61 },
-	{ 'weap', "weap", 1008, 44 },
+	{ 'bipd', "bipd", 714, 54 },
+	{ 'char', "char", 768, 19 },
+	{ 'coll', "coll", 787, 3 },
+	{ 'crea', "crea", 790, 16 },
+	{ 'eqip', "eqip", 806, 1 },
+	{ 'hlmt', "hlmt", 807, 10 },
+	{ 'itmc', "itmc", 817, 1 },
+	{ 'jmad', "jmad", 818, 2 },
+	{ 'jpt!', "jpt_", 820, 37 },
+	{ 'mach', "mach", 857, 5 },
+	{ 'matg', "matg", 862, 2 },
+	{ 'mdlg', "mdlg", 864, 1 },
+	{ 'mode', "mode", 865, 6 },
+	{ 'obje', "obje", 871, 2 },
+	{ 'phmo', "phmo", 873, 7 },
+	{ 'proj', "proj", 880, 29 },
+	{ 'sbsp', "sbsp", 909, 1 },
+	{ 'scnr', "scnr", 910, 43 },
+	{ 'trak', "trak", 953, 1 },
+	{ 'vehi', "vehi", 954, 61 },
+	{ 'weap', "weap", 1015, 44 },
 };

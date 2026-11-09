@@ -202,9 +202,15 @@ char	weapons properties	0xCC	0x96	s16	?weapon ammo max	h2_ai.c:1448	matched elem
 char	weapons properties	0xCC	0x98	f32	?accuracy bound lower	h2_ai.c:1366	matched element for the weapon; no fallback to other weapon
 char	weapons properties	0xCC	0x9C	f32	?accuracy bound upper	h2_ai.c:1366	matched element for the weapon; no fallback to other weapon
 char	weapons properties	0xCC	0xA0	f32	?accuracy time	h2_ai.c:1366	matched element for the weapon; no fallback to other weapon
-coll		-	0x1C	block	regions	h2_level.c:11641	element 0xC; up to 64 regions read; no materials/nodes/pathfinding spheres/root fields read -- the CE collision model is written with one default material, one 'default' region, one '__base' permutation, one node 'frame' (L:11669-11690)
+coll		-	0x14	block	materials	h2_level.c:11714	element 4; every material (object_collision_write: one CE material each, its type collision_global_material_type; surfaces keep their index)
+coll	materials	0x4	0x0	sid	name	h2_level.c:11738	every element
+coll		-	0x24	block	pathfinding spheres	h2_level.c:11818	element 0x14; every sphere (up to 64) on the object's node, moved as its BSPs; a turned node's left out
+coll	pathfinding spheres	0x14	0x0	bidx	node	h2_level.c:11828	every element
+coll	pathfinding spheres	0x14	0x4	p3	center	h2_level.c:11834	every element
+coll	pathfinding spheres	0x14	0x10	f32	radius	h2_level.c:11849	every element
+coll		-	0x1C	block	regions	h2_level.c:11641	element 0xC; up to 64 regions read: the object's permutation of each (its variant's: objects are made a variant at a time; bipeds every permutation, h2_biped.c collision_write)
 coll	regions	0xC	0x0	sid	name	h2_level.c:14700	only for variant matching (variant_permutation_index)
-coll	regions	0xC	0x4	block	permutations	h2_level.c:11652	element 0x14; ONE permutation per region: the variant's named permutation else index 0 (11654)
+coll	regions	0xC	0x4	block	permutations	h2_level.c:11652	element 0x14; the object's permutation: its variant's named one, else index 0 (an object is made a variant at a time)
 coll	regions/permutations	0x14	0x0	sid	name	h2_level.c:14715	variant matching only
 coll	regions/permutations	0x14	0x4	block	bsps	h2_level.c:11655	element 0x44; all BSPs of the chosen permutation kept (cap 256 total)
 coll	regions/permutations/bsps	0x44	0x0	bidx	node	h2_level.c:11706	render model node index; the node's inverse (render model +0x2C) decides offset / left-out (11708-11714)
