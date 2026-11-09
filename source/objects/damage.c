@@ -148,6 +148,7 @@ boolean command_ai_damage_owner(long owner_object_index);
 #include "units/vehicles.h"
 #ifdef HALO_LINUX
 #include "../port/linux/game/h2_skulls.h"
+#include "h2_object_sleep.h" /* port: Halo 2's object sleep */
 real h2_skulls_vitality_scale(long object_index);
 #endif
 
@@ -1815,6 +1816,12 @@ void object_cause_damage(
 		if (h2_scripts_damage_passes_by(object_index, damage->owner_team_index))
 			return;
 	}
+#endif
+
+#ifdef HALO_LINUX
+	/* (port) struck: awake (Halo 2 wakes through the impulse and the region
+	change; h2_object_sleep.c) */
+	h2_object_sleep_wake(object_index);
 #endif
 
 #ifdef HALO_LINUX

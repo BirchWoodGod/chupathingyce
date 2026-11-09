@@ -83,6 +83,7 @@ symbols in this file:
 #include "units/units.h"
 #ifdef HALO_LINUX
 #include "h2_item_physics.h" /* port: Halo 2's item motion, port/linux/game/h2_item_physics.c */
+#include "h2_object_sleep.h" /* port: Halo 2's object sleep */
 #include "scenario/scenario.h"
 #endif
 
@@ -440,6 +441,10 @@ void item_accelerate(
 	{
 		item->object.flags &= ~FLAG(_object_at_rest_bit);
 	}
+#ifdef HALO_LINUX
+	/* (port) pushed: awake (Halo 2's 0xb77d0; h2_object_sleep.c) */
+	h2_object_sleep_wake(item_index);
+#endif
 
 	add_vectors3d(
 		&item->object.translational_velocity,

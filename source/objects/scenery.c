@@ -43,6 +43,7 @@ symbols in this file:
 #include "scenario/scenario_definitions.h"
 #include "tag_files/tag_files.h"
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
+#include "h2_object_sleep.h" /* port: Halo 2's object sleep */
 
 /* ---------- constants */
 
@@ -249,6 +250,9 @@ static void code_00134eb0(
 	if (object_index != NONE && animation_graph_index != NONE)
 	{
 		scenery = scenery_get(object_index);
+#ifdef HALO_LINUX
+		h2_object_sleep_wake(object_index); /* (port) its animation starts: awake (Halo 2's object sleep) */
+#endif
 		animation_graph = animation_graph_definition_get(animation_graph_index);
 		animation_index = animation_graph_get_animation_by_name(animation_graph_index, animation_name);
 		if (animation_index != NONE)

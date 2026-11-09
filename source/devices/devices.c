@@ -100,6 +100,7 @@ symbols in this file:
 #include "sound/sound_definitions.h"
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #include "h2_objanim.h" /* port: Halo 2 machines' sounds, port/linux/game/h2_objanim.c */
+#include "h2_object_sleep.h" /* port: Halo 2's object sleep */
 
 /* ---------- constants */
 
@@ -636,6 +637,11 @@ void device_group_set_actual_value(
 			device->device.position = actual_value;
 			device->device.position_velocity = 0.0f;
 		}
+#ifdef HALO_LINUX
+		/* (port) a member: awake (Halo 2's 0x1071e0/0x107430; h2_object_sleep.c) */
+		if (device->device.power_group_index == group_index || device->device.position_group_index == group_index)
+			h2_object_sleep_wake(iterator.index);
+#endif
 	}
 
 	return;
@@ -800,6 +806,11 @@ static boolean device_group_change(
 				struct device_definition *definition =
 					device_definition_get(device->definition_index);
 
+#ifdef HALO_LINUX
+				/* (port) a member: awake, its update moves it (Halo 2's 0x1071e0/0x107430) */
+				if (device->device.power_group_index == group_index || device->device.position_group_index == group_index)
+					h2_object_sleep_wake(iterator.index);
+#endif
 				if (device->device.power_group_index == group_index)
 				{
 					long effect_index = desired_value > 0.0f
@@ -893,6 +904,9 @@ void device_touched(
 	long unit_index)
 {
 	struct device_datum *device = device_get(device_index);
+#ifdef HALO_LINUX
+		h2_object_sleep_wake(device_index); /* (port) Halo 2's object sleep (devices.cpp's 0x107140-0x107840) */
+#endif
 
 	switch (device->object.type)
 	{
@@ -993,6 +1007,9 @@ void device_set_actual_position(
 {
 	if (device_index != NONE)
 	{
+#ifdef HALO_LINUX
+		h2_object_sleep_wake(device_index); /* (port) Halo 2's object sleep (devices.cpp's 0x107140-0x107840) */
+#endif
 		struct device_datum *device = device_get(device_index);
 
 		if (device->device.position_group_index != NONE)
@@ -1010,6 +1027,9 @@ boolean device_set_desired_position(
 	long device_index,
 	real position)
 {
+#ifdef HALO_LINUX
+	h2_object_sleep_wake(device_index); /* (port) Halo 2's object sleep */
+#endif
 	if (device_index != NONE)
 	{
 		struct device_datum *device = device_get(device_index);
@@ -1040,6 +1060,9 @@ void device_set_power(
 {
 	if (device_index != NONE)
 	{
+#ifdef HALO_LINUX
+		h2_object_sleep_wake(device_index); /* (port) Halo 2's object sleep (devices.cpp's 0x107140-0x107840) */
+#endif
 		struct device_datum *device = device_get(device_index);
 
 		device->device.flags |= FLAG(_device_position_changed_bit);
