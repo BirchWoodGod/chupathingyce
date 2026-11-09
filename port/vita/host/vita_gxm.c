@@ -2445,16 +2445,16 @@ int vgxm_texture_initialize(struct vgxm_texture *texture, const void *data, unsi
 	case _vgxm_texture_dxt1: texture_format = SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR; break;
 	case _vgxm_texture_dxt3: texture_format = SCE_GXM_TEXTURE_FORMAT_UBC2_ABGR; break;
 	case _vgxm_texture_dxt5: texture_format = SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR; break;
-	/* (Direct3D's R5G6B5 words, R in the top bits: drawn right in Vita3K as
-	U5U6U5_BGR - _RGB, the SDK's legacy R5G6B5 name, swapped red and blue
-	there. HALO_TEX_565_RGB=1: _RGB, should the hardware read it the other
-	way) */
+	/* (Direct3D's R5G6B5 words, R in the top bits: U5U6U5_RGB on the
+	hardware - the dev Vita, Nov 8 2026: Cairo's lightmaps kept 16-bit drew
+	pixel for pixel what their BGRA decode draws, where _BGR swapped red and
+	blue. Vita3K reads them the other way round: HALO_TEX_565_RGB=0 there) */
 	case _vgxm_texture_rgb565:
 	{
 		static int rgb = -1;
 
 		if (rgb < 0)
-			rgb = getenv("HALO_TEX_565_RGB") && atoi(getenv("HALO_TEX_565_RGB")) != 0;
+			rgb = !getenv("HALO_TEX_565_RGB") || atoi(getenv("HALO_TEX_565_RGB")) != 0;
 		texture_format = rgb ? SCE_GXM_TEXTURE_FORMAT_U5U6U5_RGB : SCE_GXM_TEXTURE_FORMAT_U5U6U5_BGR;
 		break;
 	}

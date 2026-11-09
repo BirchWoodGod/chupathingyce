@@ -694,9 +694,8 @@ static BOOL twiddle_level16(void *destination, const void *source, unsigned long
 	return TRUE;
 }
 
-/* HALO_TEX_565=1: single-level R5G6B5 textures kept 16-bit (off unless set:
-GXM's channel order for them is Vita3K's until the hardware is seen -
-HALO_TEX_565_RGB, vita_gxm.c); read again when the settings change - the
+/* HALO_TEX_565=1: single-level R5G6B5 textures kept 16-bit (off unless set;
+GXM's U5U6U5_RGB, the hardware's order - HALO_TEX_565_RGB, vita_gxm.c); read again when the settings change - the
 tests' @set -, every texture then decoded again: vita_texture_frame_end */
 /* twiddle_level16's walk for 8-bit texels (P8 indices) */
 static BOOL twiddle_level8(void *destination, const void *source, unsigned long width, unsigned long height)
