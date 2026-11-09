@@ -1881,6 +1881,9 @@ H2_ALIGN boolean h2_ai_write(
 
 H2_ALIGN static void ram_reset(void);
 H2_ALIGN static boolean actor_fighting(long actor_index);
+H2_ALIGN static void deck_read(struct h2_cache *cache, unsigned long scenario);
+H2_ALIGN static boolean deck_link(short encounter_index, short index, struct firing_position_definition const *f);
+H2_ALIGN static void deck_carry(void);
 #include "h2_sound.h"
 #include "units/vehicle_scripting.h"
 #include "units/bipeds.h"
@@ -3660,6 +3663,7 @@ H2_ALIGN void h2_ai_map_loaded(
 	variants_read(cache);
 	dialogue_read(cache);
 	frames_read(cache, scenario.address);
+	deck_read(cache, scenario.address);
 	nav_read(cache);
 	flood_read(cache);
 	flood_feign_read(cache);
@@ -3951,7 +3955,7 @@ H2_ALIGN static void encounter_prepare(short encounter_index)
 	struct scenario *scenario = global_scenario_get();
 	struct encounter_definition *encounter;
 	short bsp = global_structure_bsp_index, q;
-	long k, unresolved = 0;
+	long k, unresolved = 0, linked = 0;
 
 	if (encounter_index < 0 || encounter_index >= scenario->ai_encounters.count || encounter_index >= 128)
 		return;
@@ -3969,6 +3973,12 @@ H2_ALIGN static void encounter_prepare(short encounter_index)
 		struct firing_position_definition *f = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, k,
 			struct firing_position_definition);
 
+		/* (one in a machine's frame: carried by it, deck_carry) */
+		if (deck_link(encounter_index, (short)k, f))
+		{
+			linked++;
+			continue;
+		}
 		point_resolve(&f->position, &f->cluster_index, &f->surface_index);
 		unresolved += f->cluster_index == NONE || f->surface_index == NONE;
 	}
@@ -3987,6 +3997,9 @@ H2_ALIGN static void encounter_prepare(short encounter_index)
 	if (unresolved)
 		platform_log("h2 ai: %s: %ld of %ld firing positions not on this BSP's (%d) ground", encounter->name, unresolved,
 			(long)encounter->firing_positions.count, bsp);
+	if (linked)
+		platform_log("h2 ai: %s: %ld of %ld firing positions in a machine's frame, carried by it", encounter->name, linked,
+			(long)encounter->firing_positions.count);
 }
 
 /* the actors of an encounter now (absolute indices set in a bit vector) */
@@ -7874,6 +7887,239 @@ H2_ALIGN boolean h2_ai_actor_may_speak(
 	return !c || (c->flags & CS_DIALOGUE) != 0;
 }
 
+/* ---------- firing positions on a moving machine (the Scarab's deck) */
+
+/* Halo 2's firing positions may stand in a reference frame - a node of a
+mobile machine, 03b's Scarab: its zone's firing positions (0x20 each) have
+their frame at 0x0C, their position the frame's - and its actors move
+between them as the machine walks. This engine's firing positions are the
+world's and its paths the structure's, so: at the level's load the frame
+positions are listed (rt_deck.points); an encounter made ready finds its own
+among them by their position (the builder copies Halo 2's position as it
+is) and they are not put on this BSP's ground; every few ticks each is put
+where its frame's node now is (frame_transform); and an actor on foot of
+such an encounter standing among them (one within 12 wu and 3 wu of its
+height: on the machine) walks from one to another itself, straight across
+the deck,
+holding each for its combat position time (its actor definition's, Halo
+2's character's 3-8 s), facing and fighting as its own AI has it. */
+
+enum
+{
+	RT_DECK_POINTS = 512,
+	RT_DECK_LINKS = 512
+};
+
+static struct
+{
+	struct
+	{
+		real_point3d local;
+		short frame;
+	} points[RT_DECK_POINTS];
+	short point_count;
+	struct
+	{
+		short encounter, position, frame;
+		real_point3d local;
+	} links[RT_DECK_LINKS];
+	short link_count;
+	unsigned long encounters[128 / 32];   /* the encounters with links */
+	short goal[RT_MAXIMUM_ACTORS];        /* its link + 1 (0 none) */
+	long until[RT_MAXIMUM_ACTORS];        /* when it moves on */
+	unsigned long arrived[RT_MAXIMUM_ACTORS / 32];
+	long moves, carried, arrivals;
+} rt_deck;
+
+/* (h2_ai_map_loaded) the level's frame firing positions */
+H2_ALIGN static void deck_read(struct h2_cache *cache, unsigned long scenario)
+{
+	long zone_count, z;
+	unsigned long zones;
+
+	memset(&rt_deck, 0, sizeof(rt_deck));
+	if (!h2_cache_block(cache, scenario + H2S_ZONES, H2_ZONE_SIZE, &zone_count, &zones))
+		return;
+	for (z = 0; z < zone_count; z++)
+	{
+		long count, k;
+		unsigned long positions;
+
+		if (!h2_cache_block(cache, zones + H2_ZONE_SIZE * z + 0x28, H2_FIRING_POSITION_SIZE, &count, &positions))
+			continue;
+		for (k = 0; k < count && rt_deck.point_count < RT_DECK_POINTS; k++)
+		{
+			unsigned char const *p = h2_cache_at(cache, positions + H2_FIRING_POSITION_SIZE * k, H2_FIRING_POSITION_SIZE);
+			short frame = p ? get16(p + 0x0C) : NONE;
+
+			if (frame < 0)
+				continue;
+			memcpy(&rt_deck.points[rt_deck.point_count].local, p, 12);
+			rt_deck.points[rt_deck.point_count].frame = frame;
+			rt_deck.point_count++;
+		}
+	}
+	if (rt_deck.point_count)
+		platform_log("h2 ai: %d firing positions in reference frames (machines' nodes)", rt_deck.point_count);
+}
+
+/* (encounter_prepare) whether firing position `index` of the encounter is a
+frame position (then linked: carried by its machine) */
+H2_ALIGN static boolean deck_link(short encounter_index, short index, struct firing_position_definition const *f)
+{
+	short k, l;
+
+	for (l = 0; l < rt_deck.link_count; l++)
+	{
+		if (rt_deck.links[l].encounter == encounter_index && rt_deck.links[l].position == index)
+			return TRUE;
+	}
+	for (k = 0; k < rt_deck.point_count; k++)
+	{
+		if (memcmp(&rt_deck.points[k].local, &f->position, sizeof(real_point3d)))
+			continue;
+		if (rt_deck.link_count >= RT_DECK_LINKS || encounter_index >= 128)
+			return TRUE;
+		rt_deck.links[rt_deck.link_count].encounter = encounter_index;
+		rt_deck.links[rt_deck.link_count].position = index;
+		rt_deck.links[rt_deck.link_count].frame = rt_deck.points[k].frame;
+		rt_deck.links[rt_deck.link_count].local = rt_deck.points[k].local;
+		rt_deck.link_count++;
+		rt_deck.encounters[encounter_index / 32] |= 1UL << (encounter_index % 32);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* (h2_ai_update, every third tick) the linked firing positions put where
+their machines' nodes are */
+H2_ALIGN static void deck_carry(void)
+{
+	struct scenario *scenario;
+	short l;
+
+	if (!rt_deck.link_count || game_time_get() % 3 || global_scenario_index == NONE)
+		return;
+	scenario = global_scenario_get();
+	for (l = 0; l < rt_deck.link_count; l++)
+	{
+		struct encounter_definition *encounter;
+		struct firing_position_definition *f;
+		real_point3d at = rt_deck.links[l].local;
+		struct location location;
+
+		if (rt_deck.links[l].encounter >= scenario->ai_encounters.count)
+			continue;
+		encounter = TAG_BLOCK_GET_ELEMENT(&scenario->ai_encounters, rt_deck.links[l].encounter, struct encounter_definition);
+		if (rt_deck.links[l].position >= encounter->firing_positions.count || !frame_transform(rt_deck.links[l].frame, &at))
+			continue;
+		f = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, rt_deck.links[l].position, struct firing_position_definition);
+		f->position = at;
+		scenario_location_from_point(&location, &at);
+		f->cluster_index = location.cluster_index;
+		f->surface_index = NONE;
+		rt_deck.carried++;
+		if (l == 0 && game_time_get() % 150 == 0 && getenv("HALO_H2_DECK_LOG"))
+			platform_log("h2 ai: deck: %s's position %d (frame %d, local %.2f %.2f %.2f) at %.2f %.2f %.2f", encounter->name,
+				(int)rt_deck.links[l].position, (int)rt_deck.links[l].frame, rt_deck.links[l].local.x, rt_deck.links[l].local.y,
+				rt_deck.links[l].local.z, at.x, at.y, at.z);
+	}
+}
+
+/* (h2_ai_actor_output) an actor on foot of an encounter with linked
+positions, off this structure's surfaces: its walk between them; TRUE: its
+throttle set */
+H2_ALIGN static boolean deck_walk(long actor_index, struct actor_datum *actor, struct object_datum *unit)
+{
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index), now = game_time_get();
+	short encounter_index, l, goal, choices[64], choice_count = 0;
+	struct encounter_definition *encounter;
+	struct firing_position_definition *f;
+	real_point3d origin;
+	real_vector3d to, left;
+	real distance;
+
+	if (!rt_deck.link_count || absolute >= RT_MAXIMUM_ACTORS || actor->meta.encounter_index == NONE)
+		return FALSE;
+	encounter_index = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(actor->meta.encounter_index);
+	if (encounter_index < 0 || encounter_index >= 128 || !(rt_deck.encounters[encounter_index / 32] & (1UL << (encounter_index % 32))))
+		return FALSE;
+	if (encounter_index >= global_scenario_get()->ai_encounters.count)
+		return FALSE;
+	encounter = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters, encounter_index, struct encounter_definition);
+	object_get_origin(actor->meta.unit_index, &origin);
+	goal = rt_deck.goal[absolute] - 1;
+	/* (its goal left behind - the machine walked off, the actor fell -:
+	another) */
+	if (goal >= 0 && goal < rt_deck.link_count && rt_deck.links[goal].position < encounter->firing_positions.count)
+	{
+		f = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, rt_deck.links[goal].position, struct firing_position_definition);
+		if (distance_squared3d(&origin, &f->position) > 12.0f * 12.0f || fabsf(f->position.z - origin.z) > 3.0f)
+			goal = NONE;
+	}
+	if (goal < 0 || goal >= rt_deck.link_count || now >= rt_deck.until[absolute])
+	{
+		/* (another of its encounter's, on the same machine - within 12 wu -,
+		at random) */
+		for (l = 0; l < rt_deck.link_count && choice_count < 64; l++)
+		{
+			if (rt_deck.links[l].encounter != encounter_index || l == goal || rt_deck.links[l].position >= encounter->firing_positions.count)
+				continue;
+			f = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, rt_deck.links[l].position, struct firing_position_definition);
+			if (distance_squared3d(&origin, &f->position) < 12.0f * 12.0f && fabsf(f->position.z - origin.z) < 3.0f)
+				choices[choice_count++] = l;
+		}
+		if (!choice_count)
+		{
+			if (now % 150 == 0 && getenv("HALO_H2_DECK_LOG"))
+				platform_log("h2 ai: deck: %lx at %.2f %.2f %.2f: none of %s's positions near", (unsigned long)actor_index, origin.x, origin.y,
+					origin.z, encounter->name);
+			rt_deck.goal[absolute] = 0;
+			return FALSE;
+		}
+		goal = choices[random_range(0, choice_count)];
+		rt_deck.goal[absolute] = goal + 1;
+		rt_deck.arrived[absolute / 32] &= ~(1UL << (absolute % 32));
+		/* (the way there: at most 10 s) */
+		rt_deck.until[absolute] = now + 10 * TICKS_PER_SECOND;
+		rt_deck.moves++;
+		if (getenv("HALO_H2_DECK_LOG"))
+			platform_log("h2 ai: deck: %lx to %s's position %d", (unsigned long)actor_index, encounter->name, (int)rt_deck.links[goal].position);
+	}
+	f = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, rt_deck.links[goal].position, struct firing_position_definition);
+	to.i = f->position.x - origin.x, to.j = f->position.y - origin.y, to.k = 0.0f;
+	distance = (real)sqrt(to.i * to.i + to.j * to.j);
+	if (distance < 1.0f || fabsf(f->position.z - origin.z) > 3.0f)
+	{
+		if (distance < 1.0f && rt_deck.goal[absolute] > 0 && !(rt_deck.arrived[absolute / 32] & (1UL << (absolute % 32))))
+		{
+			struct actor_definition *definition = actor_definition_get(actor->meta.definition_index);
+			real lower = MAX(definition->firing_position.combat_position_time_lower_bound, 1.0f);
+			real upper = MAX(definition->firing_position.combat_position_time_upper_bound, lower);
+
+			/* (held there for its combat position time) */
+			rt_deck.until[absolute] = now + (long)(real_random_range(lower, upper) * TICKS_PER_SECOND);
+			rt_deck.arrived[absolute / 32] |= 1UL << (absolute % 32);
+			rt_deck.arrivals++;
+			if (getenv("HALO_H2_DECK_LOG"))
+				platform_log("h2 ai: deck: %lx at %s's position %d", (unsigned long)actor_index, encounter->name, (int)rt_deck.links[goal].position);
+		}
+		actor->output.throttle.i = actor->output.throttle.j = actor->output.throttle.k = 0.0f;
+		return TRUE;
+	}
+	to.i /= distance, to.j /= distance;
+	/* (a walker's throttle is its own: forward, left) */
+	left.i = -actor->input.facing_vector.j, left.j = actor->input.facing_vector.i, left.k = 0.0f;
+	actor->output.throttle.i = to.i * actor->input.facing_vector.i + to.j * actor->input.facing_vector.j;
+	actor->output.throttle.j = to.i * left.i + to.j * left.j;
+	actor->output.throttle.k = 0.0f;
+	if (getenv("HALO_H2_DECK_LOG") && atoi(getenv("HALO_H2_DECK_LOG")) >= 2 && now % 15 == 0)
+		platform_log("h2 ai: deck: %lx %.2f wu from position %d, throttle %.2f %.2f, speed %.2f wu/s, action %d", (unsigned long)actor_index,
+			distance, (int)rt_deck.links[goal].position, actor->output.throttle.i, actor->output.throttle.j,
+			magnitude3d(&unit->object.translational_velocity) * (real)TICKS_PER_SECOND, (int)actor->state.action);
+	return TRUE;
+}
+
 /* ---------- Halo 2's vehicle charge (ram) */
 
 /* A driver whose character's vehicle properties for its vehicle give a
@@ -8327,6 +8573,13 @@ H2_ALIGN void h2_ai_actor_output(
 	engine's paths cross but its biped does not step up, 03a's Elites out of their
 	pods stood at the fort's slab for good -: a jump. Halo 2 crosses these by its
 	sector links' jump and hoist hints, which this engine's paths do not have) */
+	/* (on foot, on a machine's deck: deck_walk) */
+	if (actor->meta.unit_index != NONE && (unit = object_try_and_get(actor->meta.unit_index)) != NULL &&
+		unit->object.parent_object_index == NONE && unit->object.type == _object_type_biped && !command_script_of_actor(actor_index) &&
+		deck_walk(actor_index, actor, unit))
+	{
+		return;
+	}
 	if (actor->meta.unit_index != NONE && (unit = object_try_and_get(actor->meta.unit_index)) != NULL &&
 		unit->object.parent_object_index == NONE && unit->object.type == _object_type_biped &&
 		DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS)
@@ -12110,6 +12363,7 @@ H2_ALIGN void h2_ai_update(
 		return;
 	if (!rt.flood_ready)
 		flood_ready();
+	deck_carry();
 	/* (a revert this side did not hear of: let go now) */
 	if (game_time_get() < rt.last_update_time)
 		h2_ai_game_state_reverted();
