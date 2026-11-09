@@ -142,6 +142,12 @@ struct object_animation
 	short *overlay_map;
 	real overlay_from, overlay_to;
 	long overlay_start, overlay_ticks;
+	/* (an object attached to another - 03b's Scarab pilots, hooked to its
+	seats while they idle in their custom animation -: the parent's node
+	last tick, its anchor carried as that node moves) */
+	long carrier_index;
+	short carrier_node;
+	real_matrix4x3 carrier_matrix;
 };
 
 /* ---------- globals */
@@ -1716,6 +1722,8 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 	/* (h2_cinematics_device_track sets its own after this) */
 	animation->device_driven = FALSE;
 	animation->blend_ticks = 0;
+	/* (its anchor carried by a parent from the next tick: a new anchor) */
+	animation->carrier_index = NONE;
 	if (!track_decode(graph_handle, name, &animation->track))
 	{
 		*animation = h2_cine.objects[--h2_cine.object_count];
@@ -2253,6 +2261,64 @@ void h2_cinematics_object_stop(long object_index)
 
 /* (h2_scripts_update, each tick) the animated objects moved; those done
 or gone let go */
+/* a place carried as a frame moved from `from` to `to` (the place's point and
+axes in from's space put in to's) */
+static void place_carry(struct place *place, real_matrix4x3 const *from, real_matrix4x3 const *to)
+{
+	real_point3d local;
+	real_vector3d forward, up;
+
+	matrix4x3_inverse_transform_point(from, &place->position, &local);
+	matrix4x3_transform_point(to, &local, &place->position);
+	matrix4x3_inverse_transform_normal(from, &place->forward, &forward);
+	matrix4x3_transform_normal(to, &forward, &place->forward);
+	matrix4x3_inverse_transform_normal(from, &place->up, &up);
+	matrix4x3_transform_normal(to, &up, &place->up);
+	normalize3d(&place->forward);
+	normalize3d(&place->up);
+	place->left.i = place->up.j * place->forward.k - place->up.k * place->forward.j;
+	place->left.j = place->up.k * place->forward.i - place->up.i * place->forward.k;
+	place->left.k = place->up.i * place->forward.j - place->up.j * place->forward.i;
+}
+
+/* (h2_machine_riders.c) an object playing an animation carried by the node
+it stands on, from `from` to `to` this tick: its animation's anchor carried
+too - a Scarab pilot let go of its seat, still in its idle, rides the deck
+instead of hanging where the Scarab was (Halo 2 plays a unit's custom
+animation where the unit is, its ground moving it) */
+void h2_cinematics_object_carried(long object_index, real_matrix4x3 const *from, real_matrix4x3 const *to)
+{
+	long i;
+
+	for (i = 0; i < h2_cine.object_count; i++)
+	{
+		struct object_animation *a = &h2_cine.objects[i];
+
+		if (a->object_index == object_index && !a->device_driven)
+			place_carry(&a->anchor, from, to);
+	}
+}
+
+/* (each tick, before its place) an attached object's anchor carried by its
+parent's node since last tick */
+static void object_animation_follow_parent(struct object_animation *a)
+{
+	struct object_datum *object = object_try_and_get(a->object_index);
+	real_matrix4x3 const *now;
+
+	if (!object || object->object.parent_object_index == NONE || !object_try_and_get(object->object.parent_object_index))
+	{
+		a->carrier_index = NONE;
+		return;
+	}
+	now = object_get_node_matrix(object->object.parent_object_index, object->object.parent_node_index);
+	if (a->carrier_index == object->object.parent_object_index && a->carrier_node == object->object.parent_node_index)
+		place_carry(&a->anchor, &a->carrier_matrix, now);
+	a->carrier_index = object->object.parent_object_index;
+	a->carrier_node = object->object.parent_node_index;
+	a->carrier_matrix = *now;
+}
+
 void h2_cinematics_update(void)
 {
 	long i;
@@ -2360,6 +2426,7 @@ void h2_cinematics_update(void)
 			i++;
 			continue;
 		}
+		object_animation_follow_parent(a);
 		place_compose(&a->anchor, &a->track.frames[a->in_place ? 0 : animation_frame(a)], &place);
 		if (valid_real_vector3d_axes2(&place.forward, &place.up) && fabsf(place.position.x) < 5000.0f &&
 			fabsf(place.position.y) < 5000.0f && fabsf(place.position.z) < 5000.0f)
