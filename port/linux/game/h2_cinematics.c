@@ -100,7 +100,11 @@ Grunts, Marines, Miranda and Cortana standing in their rest pose) */
 enum { WINDOW_FRAMES = 64 };
 struct track
 {
+	/* the root's place at every frame; a graph of nodes fills them a
+	window at a time as the frames are asked for (frames_done a bit a
+	window; NULL: all filled at the decode) */
 	struct place *frames;
+	unsigned char *frames_done;
 	short frame_count;
 	struct h2_animation_pose *poses;        /* the window: window_count frames from window_first */
 	short window_first, window_count;
@@ -390,6 +394,7 @@ static boolean object_place(long object_index, struct place *place)
 static void track_free(struct track *track)
 {
 	free(track->frames);
+	free(track->frames_done);
 	free(track->poses);
 	free(track->poses0);
 	h2_animation_source_close(track->source);
@@ -398,8 +403,46 @@ static void track_free(struct track *track)
 	memset(track, 0, sizeof(*track));
 }
 
+/* a window of WINDOW_FRAMES poses from an aligned first frame decoded into
+the track's window (under window_lock), and - a graph of nodes whose root
+places are filled as asked for - the window's root places made from them,
+once (frames_done), as the decode's first pass made them: the same codec
+call over the same aligned window, frame by frame the same places */
+static boolean window_load(struct track *track, long first)
+{
+	short count = (short)MIN(WINDOW_FRAMES, track->frame_count - first);
+
+	if (!track->source || !track->poses || !h2_animation_source_decode(track->source, (short)first, count, track->poses, track->sets))
+		return FALSE;
+	track->window_first = (short)first;
+	track->window_count = count;
+	if (track->frames_done && !(track->frames_done[first / WINDOW_FRAMES / 8] & (1 << ((first / WINDOW_FRAMES) & 7))))
+	{
+		long f, n;
+
+		for (f = 0; f < count; f++)
+		{
+			struct h2_animation_pose const *pose = &track->poses[(long)track->node_count * f];
+
+			place_from_quaternion(pose->rotation, pose->translation, &track->frames[first + f]);
+			if (pose->scale > 0.0001f && pose->scale < 10000.0f && fabsf(pose->scale - 1.0f) > 0.0001f && !ENV_NO_SCALE())
+			{
+				track->frames[first + f].scale = pose->scale;
+				track->scaled = TRUE;
+			}
+			for (n = 0; n < track->node_count && !track->scaled && !ENV_NO_SCALE(); n++)
+			{
+				if ((track->sets[n] & 4) && fabsf(pose[n].scale - 1.0f) > 0.0001f)
+					track->scaled = TRUE;
+			}
+		}
+		track->frames_done[first / WINDOW_FRAMES / 8] |= (unsigned char)(1 << ((first / WINDOW_FRAMES) & 7));
+	}
+	return TRUE;
+}
+
 /* the pose of node k at a frame, copied to out: the window moved there
-when the frame is outside it (forward as a rule; a loop's start again).
+when the frame is outside it (an aligned window of WINDOW_FRAMES).
 (Under a lock: the node matrices are computed on the tick's thread and,
 for a drawn frame between ticks, the game's) */
 static pthread_mutex_t window_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -413,19 +456,41 @@ static void track_pose(struct track *track, long frame, long k, struct h2_animat
 	pthread_mutex_lock(&window_lock);
 	if (frame < track->window_first || frame >= track->window_first + track->window_count)
 	{
-		short count = (short)MIN(WINDOW_FRAMES, track->frame_count - frame);
-
-		if (!track->source || !track->poses || !h2_animation_source_decode(track->source, (short)frame, count, track->poses, track->sets))
+		if (!window_load(track, frame - frame % WINDOW_FRAMES))
 		{
 			*out = track->poses0[k];
 			pthread_mutex_unlock(&window_lock);
 			return;
 		}
-		track->window_first = (short)frame;
-		track->window_count = count;
 	}
 	*out = track->poses[(frame - track->window_first) * track->node_count + k];
 	pthread_mutex_unlock(&window_lock);
+}
+
+/* the root's place at a frame (its window of places filled first when it
+is not yet) */
+static struct place const *track_place(struct track *track, long frame)
+{
+	if (frame < 0)
+		frame = 0;
+	if (frame >= track->frame_count)
+		frame = track->frame_count - 1;
+	if (track->frames_done && !(track->frames_done[frame / WINDOW_FRAMES / 8] & (1 << ((frame / WINDOW_FRAMES) & 7))))
+	{
+		pthread_mutex_lock(&window_lock);
+		window_load(track, frame - frame % WINDOW_FRAMES);
+		pthread_mutex_unlock(&window_lock);
+	}
+	return &track->frames[frame];
+}
+
+/* every window's root places filled (the kept copies' check compares them all) */
+static void track_fill_all(struct track *track)
+{
+	long first;
+
+	for (first = 0; track->frames_done && first < track->frame_count; first += WINDOW_FRAMES)
+		track_place(track, first);
 }
 
 /* (port) the tracks decoded lately, kept: a looping animation a
@@ -475,6 +540,18 @@ static boolean track_copy(struct track *to, struct track const *from)
 	to->frames = malloc(sizeof(struct place) * (size_t)from->frame_count);
 	if (to->frames)
 		memcpy(to->frames, from->frames, sizeof(struct place) * (size_t)from->frame_count);
+	if (from->frames_done)
+	{
+		size_t bits = ((size_t)from->frame_count / WINDOW_FRAMES + 8) / 8;
+
+		to->frames_done = malloc(bits);
+		if (!to->frames_done)
+		{
+			track_free(to);
+			return FALSE;
+		}
+		memcpy(to->frames_done, from->frames_done, bits);
+	}
 	if (from->poses)
 	{
 		size_t window = sizeof(struct h2_animation_pose) * (size_t)from->node_count * WINDOW_FRAMES;
@@ -584,6 +661,96 @@ static unsigned long long decode_now(void)
 	return vita_host_time_us ? vita_host_time_us() : 0;
 }
 
+/* ---------- the graphs' animation names, read once a level
+
+Finding an animation by name read every name of its graph through the
+cache (h2_cache_string: the string table's chunk inflated again after the
+cache's trim between actors): 15-30 ms an actor on the Vita (johnson_01
+"found 0 of 32 by name in 29.6 ms"). The names of a graph are read once
+and kept for the level (a few dozen graphs, ~4 KB each) */
+
+enum { NAME_GRAPHS = 32, NAME_LENGTH = 128 };
+
+static struct
+{
+	struct
+	{
+		void const *cache;
+		long jmad;
+		long count;
+		char (*names)[NAME_LENGTH];
+		unsigned long used;
+	} graphs[NAME_GRAPHS];
+	unsigned long clock;
+} name_index;
+
+static void name_index_empty(void)
+{
+	long i;
+
+	for (i = 0; i < NAME_GRAPHS; i++)
+		free(name_index.graphs[i].names);
+	memset(&name_index, 0, sizeof(name_index));
+}
+
+/* the animation of the name in the graph (its animations block at
+animations, count of them), NONE */
+static long animation_by_name(struct h2_cache *cache, long jmad, unsigned long animations, long count, char const *name)
+{
+	long g, slot = NONE, i;
+
+	for (g = 0; g < NAME_GRAPHS && slot == NONE; g++)
+	{
+		/* (the graph's tag index and its count alone: the level's map is
+		opened afresh at a BSP switch during play - h2_cache.h - and a
+		graph's names are the map's, not the handle's) */
+		if (name_index.graphs[g].names && name_index.graphs[g].jmad == jmad && name_index.graphs[g].count == count)
+			slot = g;
+	}
+	if (slot == NONE)
+	{
+		long oldest = 0;
+		char (*names)[NAME_LENGTH] = count > 0 ? calloc((size_t)count, NAME_LENGTH) : NULL;
+
+		if (!names)
+		{
+			/* (no room: the search as before) */
+			for (i = 0; i < count; i++)
+			{
+				char text[NAME_LENGTH];
+
+				if (h2_cache_string(cache, h2_cache_read32(cache, animations + JMAD_ANIMATION_SIZE * i), text, sizeof(text)) && !strcmp(text, name))
+					return i;
+			}
+			return NONE;
+		}
+		for (i = 0; i < count; i++)
+			if (!h2_cache_string(cache, h2_cache_read32(cache, animations + JMAD_ANIMATION_SIZE * i), names[i], NAME_LENGTH))
+				names[i][0] = 0;
+		for (g = 0; g < NAME_GRAPHS; g++)
+		{
+			if (!name_index.graphs[g].names)
+			{
+				oldest = g;
+				break;
+			}
+			if (name_index.graphs[g].used < name_index.graphs[oldest].used)
+				oldest = g;
+		}
+		free(name_index.graphs[oldest].names);
+		name_index.graphs[oldest].names = names;
+		name_index.graphs[oldest].cache = cache;
+		name_index.graphs[oldest].jmad = jmad;
+		name_index.graphs[oldest].count = count;
+		slot = oldest;
+	}
+	name_index.graphs[slot].used = ++name_index.clock;
+	for (i = 0; i < count; i++)
+		if (!strcmp(name_index.graphs[slot].names[i], name))
+			return i;
+	return NONE;
+}
+
 H2_ALIGN static boolean track_decode_fresh(long graph_handle, char const *name, struct track *track)
 {
 	struct h2_cache *cache = h2_scripts_cache();
@@ -603,13 +770,7 @@ H2_ALIGN static boolean track_decode_fresh(long graph_handle, char const *name, 
 		h2_cine.failed++;
 		return FALSE;
 	}
-	for (i = 0; i < count && animation == NONE; i++)
-	{
-		char text[128];
-
-		if (h2_cache_string(cache, h2_cache_read32(cache, animations + JMAD_ANIMATION_SIZE * i), text, sizeof(text)) && !strcmp(text, name))
-			animation = i;
-	}
+	animation = animation_by_name(cache, jmad, animations, count, name);
 	searched = decode_now();
 	source = animation != NONE ? h2_animation_source_open(cache, jmad, animation) : NULL;
 	if (source)
@@ -625,16 +786,24 @@ H2_ALIGN static boolean track_decode_fresh(long graph_handle, char const *name, 
 	opened = decode_now();
 	track->source = source;
 	track->node_count = node_count;
-	track->frames = malloc(sizeof(struct place) * (size_t)frame_count);
+	track->frames = calloc((size_t)frame_count, sizeof(struct place));
 	track->poses = malloc(sizeof(struct h2_animation_pose) * (size_t)node_count * WINDOW_FRAMES);
 	track->poses0 = malloc(sizeof(struct h2_animation_pose) * (size_t)node_count);
 	track->sets = calloc((size_t)node_count + 1, 1);
 	track->node_names = malloc(32 * (size_t)node_count);
+	/* (a graph of nodes: the first window's root places now, the rest as
+	the frames are asked for - window_load, track_place -: a scene's dozen
+	actors took 10-59 ms each here on the Vita for places the scene reads
+	a window at a time anyway; a root alone - a camera's, a scenery's -
+	is filled whole, its source let go below) */
+	if (node_count > 1 && !(track->frames_done = calloc(((size_t)frame_count / WINDOW_FRAMES + 8) / 8, 1)))
+		why = "no memory for its frames";
 	if (!track->frames || !track->poses || !track->poses0 || !track->sets || !track->node_names)
 		why = "no memory for its frames";
 	/* (every frame once, a window at a time: the root's places, frame 0's
-	poses, whether any node is scaled; the last window stays) */
-	for (first = 0; !why && first < frame_count; first += WINDOW_FRAMES)
+	poses, whether any node is scaled; the last window stays - a graph of
+	nodes: its first window alone) */
+	for (first = 0; !why && first < frame_count && (first == 0 || !track->frames_done); first += WINDOW_FRAMES)
 	{
 		short window = (short)MIN(WINDOW_FRAMES, frame_count - first);
 		long f, n;
@@ -668,6 +837,8 @@ H2_ALIGN static boolean track_decode_fresh(long graph_handle, char const *name, 
 			}
 		}
 	}
+	if (!why && track->frames_done)
+		track->frames_done[0] |= 1;
 	if (why)
 	{
 		platform_log("h2 cinematics: %s of %s cannot be played (%s)", name, h2_cache_tag_name(cache, jmad), why);
@@ -721,7 +892,14 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 		if (check)
 		{
 			struct track fresh;
-			boolean same = track_decode_fresh(graph_handle, name, &fresh) && fresh.frame_count == track->frame_count &&
+			boolean same;
+
+			track_fill_all(track);
+			if (track_decode_fresh(graph_handle, name, &fresh))
+				track_fill_all(&fresh);
+			else
+				memset(&fresh, 0, sizeof(fresh));
+			same = fresh.frames && fresh.frame_count == track->frame_count &&
 				fresh.node_count == track->node_count && fresh.scaled == track->scaled &&
 				!memcmp(fresh.frames, track->frames, sizeof(struct place) * (size_t)track->frame_count) &&
 				!fresh.poses == !track->poses &&
@@ -1425,6 +1603,7 @@ void h2_cinematics_dispose(void)
 	long i;
 
 	kept_empty();
+	name_index_empty();
 
 	track_free(&h2_cine.camera);
 	for (i = 0; i < h2_cine.object_count; i++)
@@ -1679,7 +1858,7 @@ boolean h2_cinematics_camera_frame(real_point3d *position, real_vector3d *forwar
 
 	if (!h2_cine.camera_active || !h2_cine.camera.frame_count)
 		return FALSE;
-	place_compose(&h2_cine.camera_anchor, &h2_cine.camera.frames[track_frame(&h2_cine.camera, h2_cine.camera_start, FALSE)], &place);
+	place_compose(&h2_cine.camera_anchor, track_place(&h2_cine.camera, track_frame(&h2_cine.camera, h2_cine.camera_start, FALSE)), &place);
 	*position = place.position;
 	*forward = place.forward;
 	*up = place.up;
@@ -2039,8 +2218,8 @@ boolean h2_cinematics_device_track(long device_index, char const *name, real int
 		struct place inverse, moved;
 		long frame = animation_frame(a);
 
-		place_inverse(&a->track.frames[0], &inverse);
-		place_compose(&a->anchor, &a->track.frames[frame], &moved);
+		place_inverse(track_place(&a->track, 0), &inverse);
+		place_compose(&a->anchor, track_place(&a->track, frame), &moved);
 		place_compose(&moved, &inverse, &anchor);
 		/* (the last track's local poses now, its nodes by the model's) */
 		if (a->node_map && interpolation_seconds > 0.0f)
@@ -2483,7 +2662,7 @@ void h2_cinematics_update(void)
 			continue;
 		}
 		object_animation_follow_carrier(a);
-		place_compose(&a->anchor, &a->track.frames[a->in_place ? 0 : animation_frame(a)], &place);
+		place_compose(&a->anchor, track_place(&a->track, a->in_place ? 0 : animation_frame(a)), &place);
 		if (valid_real_vector3d_axes2(&place.forward, &place.up) && fabsf(place.position.x) < 5000.0f &&
 			fabsf(place.position.y) < 5000.0f && fabsf(place.position.z) < 5000.0f)
 		{

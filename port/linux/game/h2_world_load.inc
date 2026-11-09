@@ -83,6 +83,12 @@ static struct
 	unsigned long long us_parts[2][4];
 } h2_world;
 
+/* (h2_world_snapshot.inc) a BSP's world kept as a file and read back */
+static void world_buffers_make(void);
+static boolean world_snapshot_restore(char const *maps_directory, char const *name, long bsp, unsigned char *room, unsigned long room_size);
+static void world_snapshot_write_begin(char const *maps_directory, char const *name, long bsp, unsigned char *room, unsigned long room_size);
+static void world_snapshot_write_finish(void);
+
 unsigned long long vita_host_time_us(void);
 void platform_memory_log(const char *when, const char *map_name);
 int halo_d3d_index_buffer_place(void *buffer, void *indices);
@@ -1530,6 +1536,8 @@ H2_ALIGN static void world_last_free(void)
 {
 	long i;
 
+	/* (a snapshot of this world still being written reads it: finished first) */
+	world_snapshot_write_finish();
 	for (i = 0; i < h2_world.group_count; i++)
 	{
 		struct h2_world_group *g = &h2_world.groups[i];
@@ -1574,6 +1582,85 @@ H2_ALIGN static void world_last_free(void)
 	memset(&h2_world, 0, sizeof(h2_world));
 }
 
+/* the runs' buffers made over their vertices and triangles (in the room or
+the block apart: read where they are; else copies of their own, the runs'
+bytes let go): the read's end and a snapshot's */
+H2_ALIGN static void world_buffers_make(void)
+{
+	long i;
+
+	/* (the buffers made now, on the loading thread, as a Custom Edition
+	map's converted structure's are - custom_edition_geometry.c - and
+	read in place) */
+	boolean rasterizer_vertex_buffer_new(struct vertex_buffer *vertex_buffer, long vertex_type, long count,
+		void const *vertices, long buffer_size);
+
+	for (i = 0; i < h2_world.group_count; i++)
+	{
+		struct h2_world_group *g = &h2_world.groups[i];
+		/* (a run in the room, or in the geometry block apart from it -
+		world_room_carve: the block is the GPU's, read where it is) */
+		boolean in_place = g->in_room && (h2_world.apart ? halo_world_geometry_holds(g->triangles, (unsigned long)g->triangle_count * 6) :
+			h2_world.room_contiguous);
+
+		{
+			D3DIndexBuffer *index_buffer = NULL;
+			BYTE *locked = NULL;
+
+			/* (in the room: the buffer's record over the room's triangles,
+			read where they are - a Custom Edition map's model strips are
+			placed so; else a copy of its own. A record of 2 bytes whose
+			place was refused drew whatever followed them in the C heap as
+			the run's triangles: the Vita's Cairo Station and Old Mombasa
+			drawn with their world apart, torn across the screen) */
+			if (in_place && IDirect3DDevice8_CreateIndexBuffer(global_d3d_device, 2, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16,
+					D3DPOOL_MANAGED, &index_buffer) >= 0 && index_buffer && !halo_d3d_index_buffer_place(index_buffer, g->triangles))
+			{
+				platform_log("h2 world: run %ld's triangles not placed where they are (%p): copied", i, (void *)g->triangles);
+				IDirect3DIndexBuffer8_Release(index_buffer);
+				index_buffer = NULL;
+				in_place = FALSE;
+			}
+			if (in_place)
+				g->index_buffer = index_buffer;
+			else if (IDirect3DDevice8_CreateIndexBuffer(global_d3d_device, (UINT)(g->triangle_count * 6),
+					D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED, &index_buffer) >= 0 && index_buffer)
+			{
+				IDirect3DIndexBuffer8_Lock(index_buffer, 0, (UINT)(g->triangle_count * 6), &locked, 0);
+				if (locked)
+					memcpy(locked, g->triangles, (unsigned long)g->triangle_count * 6);
+				IDirect3DIndexBuffer8_Unlock(index_buffer);
+				g->index_buffer = index_buffer;
+			}
+		}
+		if (g->in_room)
+		{
+			/* (the room's vertices read where they are: nothing copied) */
+			world_vertex_buffer_place(&g->buffers[0], _rasterizer_vertex_type_environment_compressed, g->vertex_count, g->vertices);
+			world_vertex_buffer_place(&g->buffers[1], _rasterizer_vertex_type_environment_lightmap_compressed, g->vertex_count,
+				g->lightmap_vertices);
+		}
+		else if (rasterizer_vertex_buffer_new(&g->buffers[0], _rasterizer_vertex_type_environment_compressed, g->vertex_count,
+				g->vertices, g->vertex_count * 32) &&
+			rasterizer_vertex_buffer_new(&g->buffers[1], _rasterizer_vertex_type_environment_lightmap_compressed,
+				g->vertex_count, g->lightmap_vertices, g->vertex_count * 8))
+		{
+			halo_d3d_buffer_in_place(g->buffers[0].hardware_format, TRUE);
+			halo_d3d_buffer_in_place(g->buffers[1].hardware_format, TRUE);
+		}
+		/* (the buffers hold their own copies: the run's let go; a run in
+		the room owns nothing) */
+		if (!g->in_room)
+		{
+			window_free(g->vertices, 0);
+			window_free(g->lightmap_vertices, 0);
+			free(g->triangles);
+		}
+		g->vertices = g->lightmap_vertices = NULL;
+		g->triangles = NULL;
+	}
+}
+
 H2_ALIGN static void world_load_body(char const *maps_directory, char const *name, long bsp, unsigned char *room,
 	unsigned long room_size)
 {
@@ -1587,6 +1674,10 @@ H2_ALIGN static void world_load_body(char const *maps_directory, char const *nam
 
 	world_last_free();
 	if (!h2_world_enabled() || !maps_directory)
+		return;
+	/* (its snapshot from an earlier read of this BSP: the room filled from
+	it, nothing gathered - h2_world_snapshot.inc) */
+	if (room && world_snapshot_restore(maps_directory, name, bsp, room, room_size))
 		return;
 #if defined(HALO_VITA)
 	platform_memory_log("h2 world: begun", name);
@@ -1716,76 +1807,11 @@ H2_ALIGN static void world_load_body(char const *maps_directory, char const *nam
 		snprintf(why, sizeof(why), "its collision BSP not read");
 	if (ok)
 	{
-		/* (the buffers made now, on the loading thread, as a Custom Edition
-		map's converted structure's are - custom_edition_geometry.c - and
-		read in place) */
-		boolean rasterizer_vertex_buffer_new(struct vertex_buffer *vertex_buffer, long vertex_type, long count,
-			void const *vertices, long buffer_size);
-
-		for (i = 0; i < h2_world.group_count; i++)
-		{
-			struct h2_world_group *g = &h2_world.groups[i];
-			/* (a run in the room, or in the geometry block apart from it -
-			world_room_carve: the block is the GPU's, read where it is) */
-			boolean in_place = g->in_room && (h2_world.apart ? halo_world_geometry_holds(g->triangles, (unsigned long)g->triangle_count * 6) :
-				h2_world.room_contiguous);
-
-			{
-				D3DIndexBuffer *index_buffer = NULL;
-				BYTE *locked = NULL;
-
-				/* (in the room: the buffer's record over the room's triangles,
-				read where they are - a Custom Edition map's model strips are
-				placed so; else a copy of its own. A record of 2 bytes whose
-				place was refused drew whatever followed them in the C heap as
-				the run's triangles: the Vita's Cairo Station and Old Mombasa
-				drawn with their world apart, torn across the screen) */
-				if (in_place && IDirect3DDevice8_CreateIndexBuffer(global_d3d_device, 2, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16,
-						D3DPOOL_MANAGED, &index_buffer) >= 0 && index_buffer && !halo_d3d_index_buffer_place(index_buffer, g->triangles))
-				{
-					platform_log("h2 world: run %ld's triangles not placed where they are (%p): copied", i, (void *)g->triangles);
-					IDirect3DIndexBuffer8_Release(index_buffer);
-					index_buffer = NULL;
-					in_place = FALSE;
-				}
-				if (in_place)
-					g->index_buffer = index_buffer;
-				else if (IDirect3DDevice8_CreateIndexBuffer(global_d3d_device, (UINT)(g->triangle_count * 6),
-						D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED, &index_buffer) >= 0 && index_buffer)
-				{
-					IDirect3DIndexBuffer8_Lock(index_buffer, 0, (UINT)(g->triangle_count * 6), &locked, 0);
-					if (locked)
-						memcpy(locked, g->triangles, (unsigned long)g->triangle_count * 6);
-					IDirect3DIndexBuffer8_Unlock(index_buffer);
-					g->index_buffer = index_buffer;
-				}
-			}
-			if (g->in_room)
-			{
-				/* (the room's vertices read where they are: nothing copied) */
-				world_vertex_buffer_place(&g->buffers[0], _rasterizer_vertex_type_environment_compressed, g->vertex_count, g->vertices);
-				world_vertex_buffer_place(&g->buffers[1], _rasterizer_vertex_type_environment_lightmap_compressed, g->vertex_count,
-					g->lightmap_vertices);
-			}
-			else if (rasterizer_vertex_buffer_new(&g->buffers[0], _rasterizer_vertex_type_environment_compressed, g->vertex_count,
-					g->vertices, g->vertex_count * 32) &&
-				rasterizer_vertex_buffer_new(&g->buffers[1], _rasterizer_vertex_type_environment_lightmap_compressed,
-					g->vertex_count, g->lightmap_vertices, g->vertex_count * 8))
-			{
-				halo_d3d_buffer_in_place(g->buffers[0].hardware_format, TRUE);
-				halo_d3d_buffer_in_place(g->buffers[1].hardware_format, TRUE);
-			}
-			/* (the buffers hold their own copies: the run's let go; a run in
-			the room owns nothing) */
-			if (!g->in_room)
-			{
-				window_free(g->vertices, 0);
-				window_free(g->lightmap_vertices, 0);
-				free(g->triangles);
-			}
-			g->vertices = g->lightmap_vertices = NULL;
-			g->triangles = NULL;
-		}
+		/* (its snapshot written now, while the runs still point at their
+		bytes: the buffers made next let those pointers go) */
+		if (room)
+			world_snapshot_write_begin(maps_directory, name, bsp, room, room_size);
+		world_buffers_make();
 		h2_world.loaded = TRUE;
 		/* (the decals' boxes of its triangles, made now rather than at the first decal) */
 		world_boxes_make();
@@ -2174,3 +2200,5 @@ boolean h2_world_structure_bsp_read(struct scenario_structure_bsp_reference cons
 	world_load(world_maps_directory, name, index, bsp_base, file_size + room_size);
 	return h2_world.loaded;
 }
+
+#include "h2_world_snapshot.inc"

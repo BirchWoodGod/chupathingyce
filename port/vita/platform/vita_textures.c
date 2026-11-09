@@ -1111,6 +1111,18 @@ struct texture_build
 	unsigned long format, layout, width, height, levels;
 };
 
+/* HALO_TEX_CUBE_COMPRESSED=1: a DXT cube kept compressed (below); off until the
+layout is seen on the hardware (dev Vita rig run 3, cut10-runs/NOTES.md) -
+Vita3K drew the bridge differently from run to run and could not judge it */
+static int cube_compressed_setting(void)
+{
+	static int setting = -1;
+
+	if (setting < 0)
+		setting = getenv("HALO_TEX_CUBE_COMPRESSED") && atoi(getenv("HALO_TEX_CUBE_COMPRESSED")) != 0;
+	return setting;
+}
+
 static void *build_alloc(struct texture_build *build, unsigned long size)
 {
 	void *memory;
@@ -1259,6 +1271,65 @@ static BOOL texture_decode_made(struct texture_build *build)
 	unsigned char channel_order = build->channel_order;
 	/* (the rows below: decoded in place, no copy in the C heap) */
 	BOOL direct;
+
+	if (description->cube_map && description->compressed && channel_order == _custom_edition_channels_xbox &&
+		width == height && power_of_two(width) && width >= 16 && cube_compressed_setting())
+	{
+		/* a block-compressed cube kept compressed: six faces, each its
+		chain of levels in GXM's block order (reorder_blocks, as the 2D
+		DXT path lays them), the faces laid out as the BGRA cube below -
+		every level down to 1x1 (one block where the level is under 4x4),
+		each face 2 KB-aligned. Decoded to BGRA, a 256x256 DXT1 cube took
+		2.1 MB of the pool (and a 256 KB scratch of the C heap) and was
+		refused when the pool was full: Cairo Station's bridge cube
+		("texture ... format 0c 256x256 (cube 1) not handled", 13 times
+		through the x02 cutscene, the bridge screens drawn without their
+		reflection). Compressed it is 270 KB. The mip count given to GXM
+		stops at the Xbox's levels of 4x4 or more, as the 2D path's does */
+		unsigned long block_bytes = information.bytes;
+		unsigned long format = information.kind == _texel_dxt1 ? _vgxm_texture_dxt1 :
+			information.kind == _texel_dxt3 ? _vgxm_texture_dxt3 : _vgxm_texture_dxt5;
+		unsigned long face_size = xgpu_texture_face_size(description), face;
+		unsigned long chain = 0, face_stride, level_count = 0, original_levels, used_levels, l;
+
+		for (l = 0; (width >> l) > 0; l++)
+		{
+			unsigned long d = width >> l, blocks = (d + 3) / 4;
+
+			chain += blocks * blocks * block_bytes;
+			level_count++;
+		}
+		original_levels = levels < 1 ? 1 : levels > level_count ? level_count : levels;
+		used_levels = original_levels;
+		while (used_levels > 1 && (width >> (used_levels - 1)) < 4)
+			used_levels--;
+		face_stride = (chain + 2047) & ~2047UL;
+		memory = build_alloc(build, face_stride * 6);
+		if (!memory)
+			return FALSE;
+		for (face = 0; face < 6; face++)
+		{
+			unsigned char *face_memory = memory + face * face_stride;
+			unsigned long offset = 0;
+
+			for (l = 0; l < level_count; l++)
+			{
+				unsigned long d = width >> l, blocks = (d + 3) / 4, bytes = blocks * blocks * block_bytes;
+				const unsigned char *source = base + face * face_size + xgpu_texture_level_offset(description, l);
+
+				if (l < original_levels && d >= 4)
+					reorder_blocks(source, face_memory + offset, d, d, block_bytes);
+				else if (l < original_levels)
+					memcpy(face_memory + offset, source, bytes);
+				else
+					memset(face_memory + offset, 0, bytes);
+				offset += bytes;
+			}
+			if (face_stride > chain)
+				memset(face_memory + chain, 0, face_stride - chain);
+		}
+		return build_layout(build, memory, format, _vgxm_texture_cube, width, height, used_levels);
+	}
 
 	if (description->cube_map)
 	{
