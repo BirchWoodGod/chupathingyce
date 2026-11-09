@@ -1591,6 +1591,11 @@ void objects_dispose_from_old_map(
 		void ragdolls_props_map_left(void);
 
 		ragdolls_props_map_left();
+		/* (and the map's ragdolls, props and Jolt world let go now, as the
+		next map's objects_initialize_for_new_map does: kept until then,
+		03b's world - 3.2 MB of the Vita's C heap - lay through 04a's load,
+		its AI's and sounds' steps, which ran the heap out) */
+		ragdolls_reset();
 	}
 #endif
 	damage_dispose_from_old_map();
