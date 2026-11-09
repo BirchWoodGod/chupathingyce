@@ -9116,7 +9116,11 @@ static void main_test_autoplay(
 			(!strncmp(script, "mission", 7) ? 150 : 0) +
 			/* (housekeeping threads - 06a's music and breadcrumbs took every
 			step, the mission's tv_hall_a none - after even that) */
-			(strstr(script, "music") || strstr(script, "breadcrumb") || strstr(script, "flavor") ? 300 : 0);
+			(strstr(script, "music") || strstr(script, "breadcrumb") || strstr(script, "flavor") ||
+			/* (05a's lights and waterfall toggles: the steps went back and
+			forth between their volumes and never to the mission's
+			vol_approach) */
+			!strcmp(script, "lights") || strstr(script, "_toggle") || strstr(script, "_looper") ? 300 : 0);
 #ifndef HALO_RELEASE
 		/* (the campaign auto-run harness: of the volumes waited for alike, the
 		nearest first - the next area, not one across the level - a point a
