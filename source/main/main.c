@@ -9562,7 +9562,10 @@ static void main_test_autoplay(
 					}
 					/* (and no dropship: 04a's Phantom, its crew killed in the intro) */
 					if (strstr(tag_get_name(object->definition_index), "phantom") ||
-						strstr(tag_get_name(object->definition_index), "pelican"))
+						strstr(tag_get_name(object->definition_index), "pelican") ||
+						/* (Halo CE's: b30's Covenant dropship and its guns) */
+						strstr(tag_get_name(object->definition_index), "dropship") ||
+						strstr(tag_get_name(object->definition_index), "cd_gun"))
 					{
 						manned = TRUE;
 					}
@@ -9676,6 +9679,24 @@ static void main_test_autoplay(
 						(double)object->object.bounding_sphere_center.x, (double)object->object.bounding_sphere_center.y,
 						(double)object->object.bounding_sphere_center.z);
 				}
+			}
+		}
+		/* (a Halo CE level's volume stood in three times and still waited
+		for: its BSPs overlap in space (a50's hangar: the player stood in the
+		void under it) - every other visit, the next BSP first) */
+		{
+			boolean h2_scripts_level(void);
+
+			if (!h2_scripts_level() && visits[volumes[best]] >= 4 && (visits[volumes[best]] & 1) == 0 &&
+				scenario->structure_bsp_references.count > 1)
+			{
+				short next = (short)((global_structure_bsp_index_get() + 1) % scenario->structure_bsp_references.count);
+
+				platform_log("autoplay: %s stood in %d times and still waited for: BSP %d tried", volume->name,
+					(int)visits[volumes[best]] - 1, (int)next);
+				scenario_switch_structure_bsp(next);
+				switched_for = volumes[best];
+				return;
 			}
 		}
 		/* (outside the loaded BSP: a switch trigger pulled instead - stood
