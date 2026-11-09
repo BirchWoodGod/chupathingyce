@@ -3558,6 +3558,24 @@ void lights_prepare_for_object_static(
 				gain = getenv("HALO_H2_PRT_LIGHT_GAIN") ? (float)atof(getenv("HALO_H2_PRT_LIGHT_GAIN")) : 1.0f;
 			*lighting = bsp->default_lighting;
 			lighting->distant_light_count = 2;
+			/* (Halo 2's: the lighting environment at the object - the nearest
+			of its BSP's samples and the one across from it, blended
+			(h2_lighting_prt_object); the BSP's average only with none) */
+			{
+				float environment[16];
+
+				if (h2_lighting_prt_object(global_structure_bsp_index, object->object.position.n, environment))
+				{
+					for (c = 0; c < 3; c++)
+					{
+						lighting->ambient_color.n[c] = environment[c];
+						lighting->distant_lights[0].color.n[c] = environment[4 + c];
+						lighting->distant_lights[0].direction.n[c] = environment[7 + c];
+						lighting->distant_lights[1].color.n[c] = environment[10 + c];
+						lighting->distant_lights[1].direction.n[c] = environment[13 + c];
+					}
+				}
+			}
 			for (c = 0; c < 3; c++)
 			{
 				lighting->ambient_color.n[c] = PIN(lighting->ambient_color.n[c] * gain, 0.0f, 1.0f);

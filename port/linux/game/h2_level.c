@@ -215,7 +215,7 @@ struct section
 	unsigned long *packed;       /* normal, binormal, tangent each */
 	float *lightmap_coordinates; /* 2 each, or NULL */
 	float *incident;             /* (MCC 0x2F) 3 each: toward the light, or NULL (h2_lighting.h) */
-	float *prt;                  /* (a PRT model's) 4 each: its transfer's first four SH coefficients, or NULL (prt_read) */
+	float *prt;                  /* (a PRT model's) 5 each: its vertex's PRT cluster and four PCA weights, or NULL (prt_read) */
 	unsigned char *nodes;        /* each one's model node (h2_objanim.c's models), or NULL */
 	boolean two_nodes;           /* (skinned: see section_read) */
 	long index_count;
@@ -593,7 +593,9 @@ struct model_made
 	struct h2_objanim const *anim;  /* (an animated object's: its nodes, h2_objanim.c) */
 	struct model_regions_made *regions;     /* NULL: one region, one permutation */
 	long h2_render_model_plus1;             /* (a level object's) its Halo 2 render model tag + 1, its markers' (model_markers_write) */
-	boolean prt_vertices;                   /* (a PRT model's) its vertices' binormal and tangent its transfer (prt_read) */
+	boolean prt_vertices;                   /* (a PRT model's) its vertices' binormal and tangent its PRT cluster and weights (prt_read) */
+	float *prt_basis;                       /* (a PRT model's) its CPCA basis: order, clusters, PCA vectors, 0, then each cluster's mean and PCA vectors (3 colours x order^2 each) */
+	long prt_basis_count;
 };
 
 enum { OBJECT_VARIANT_REGIONS = 8 };
@@ -1654,10 +1656,15 @@ each cluster its mean, then its PCA vectors, each order^2 coefficients a
 channel, 3 channels), its PCA data a resource (laid out as a section's
 geometry from 0x0C: reference at 0x34, size 0x38, section size 0x3C,
 resources 0x44) - each vertex its cluster and weights. Each vertex's
-transfer: its cluster's mean plus its weights times the PCA vectors -
-kept here as its first channel's first four coefficients (order 2: the
-constant and the linear terms). NULL if the section has none */
-H2_ALIGN static float *prt_read(struct build *build, unsigned long model, long section, long vertex_count)
+transfer: its cluster's mean plus its weights times the PCA vectors.
+Kept as Halo 2 keeps them (its prt_lightmap vertex shader sums them from
+per-cluster constants, rasterizer_xbox_models.c): each vertex its cluster
+and weights (5 floats), and the model its basis once (basis_out, count:
+order, clusters, PCA vectors, 0, then each cluster's mean and PCA vectors,
+each 3 colours x order^2 coefficients, as D3DX lays them out). NULL if the
+section has none */
+H2_ALIGN static float *prt_read(struct build *build, unsigned long model, long section, long vertex_count,
+	float **basis_out, long *basis_count_out)
 {
 	struct h2_cache *cache = build->cache;
 	long info_count, lod_count, section_count, basis_count, k, n;
@@ -1743,42 +1750,42 @@ H2_ALIGN static float *prt_read(struct build *build, unsigned long model, long s
 		float const *b = (float const *)h2_cache_at(cache, basis, (unsigned long)basis_count * 4);
 		double sum0 = 0.0;
 
-		if (data && b && (unsigned long)(first + vertex_count) * (unsigned long)stride <= data_size &&
-			(out = malloc((size_t)vertex_count * 4 * sizeof(float))) != NULL)
+		if (data && b && pca <= 4 && clusters <= 64 && (unsigned long)(first + vertex_count) * (unsigned long)stride <= data_size &&
+			(out = malloc((size_t)vertex_count * 5 * sizeof(float))) != NULL)
 		{
+			/* (the model's basis, once: as D3DX lays it out - each cluster
+			its mean then its PCA vectors, each 3 colours x order^2) */
+			if (basis_out && !*basis_out)
+			{
+				long floats = (long)clusters * cluster_size;
+				float *basis_copy = malloc((size_t)(4 + floats) * sizeof(float));
+
+				if (basis_copy)
+				{
+					basis_copy[0] = (float)order, basis_copy[1] = (float)clusters, basis_copy[2] = (float)pca, basis_copy[3] = 0.0f;
+					memcpy(basis_copy + 4, b, (size_t)floats * sizeof(float));
+					*basis_out = basis_copy;
+					*basis_count_out = 4 + floats;
+				}
+			}
 			for (n = 0; n < vertex_count; n++)
 			{
 				unsigned char const *v = data + (unsigned long)(first + n) * (unsigned long)stride;
-				float cluster_value, weights[24];
-				long cluster, j, q;
+				float cluster_value;
+				long cluster, q;
 
 				memcpy(&cluster_value, v, 4);
 				cluster = (long)(cluster_value + 0.5f) + cluster_offset;
-				for (q = 0; q < pca; q++)
-					weights[q] = (float)read16(v + 4 + 2 * q) / 32767.0f;
 				if (cluster < 0 || cluster >= clusters || (cluster + 1) * cluster_size > basis_count)
-				{
-					for (j = 0; j < 4; j++)
-						out[4 * n + j] = 0.0f;
-					out[4 * n] = 0.282f;
-					continue;
-				}
-				for (j = 0; j < 4; j++)
-				{
-					/* (the first channel's: each vector's coefficients, then the
-					next channel's - the three alike in Halo 2's) */
-					float const *mean = b + cluster * cluster_size;
-					float t = mean[j];
-
-					for (q = 0; q < pca; q++)
-						t += weights[q] * mean[(q + 1) * coefficients * 3 + j];
-					out[4 * n + j] = t;
-				}
-				sum0 += out[4 * n];
+					cluster = 0;
+				out[5 * n] = (float)cluster;
+				for (q = 0; q < 4; q++)
+					out[5 * n + 1 + q] = q < pca ? (float)read16(v + 4 + 2 * q) / 32767.0f : 0.0f;
+				sum0 += b[cluster * cluster_size];
 			}
 			if (getenv("HALO_H2_DEBUG_PRT"))
-				platform_log("h2 level: PRT section %ld: %ld vertices, mean DC transfer %.3f, first %.3f %.3f %.3f %.3f", section, vertex_count,
-					sum0 / vertex_count, out[0], out[1], out[2], out[3]);
+				platform_log("h2 level: PRT section %ld: %ld vertices, order %d, %d clusters, %d PCA vectors, mean DC transfer %.3f, first vertex cluster %.0f weights %.3f %.3f %.3f %.3f",
+					section, vertex_count, order, clusters, pca, sum0 / vertex_count, out[0], out[1], out[2], out[3], out[4]);
 		}
 	}
 	free(raw);
@@ -14733,15 +14740,11 @@ H2_ALIGN static void model_add_section(struct build *build, struct section const
 			vertex shaders read neither; nv2a_vsh.c lights by them) */
 			if (s->prt)
 			{
-				float a[3], b2[3];
-
-				a[0] = 2.0f * s->prt[4 * n];
-				a[1] = 2.0f * s->prt[4 * n + 1];
-				a[2] = 2.0f * s->prt[4 * n + 2];
-				b2[0] = 2.0f * s->prt[4 * n + 3];
-				b2[1] = b2[2] = 0.0f;
-				binormal[0] = a[0], binormal[1] = a[1], binormal[2] = a[2];
-				tangent[0] = b2[0], tangent[1] = b2[1], tangent[2] = b2[2];
+				/* (Halo 2's prt_lightmap: the PRT weights in the binormal's
+				place, the fourth weight and the cluster ((cluster + 0.5) / 64)
+				in the tangent's; nv2a_vsh.c sums the cluster's constants by them) */
+				binormal[0] = s->prt[5 * n + 1], binormal[1] = s->prt[5 * n + 2], binormal[2] = s->prt[5 * n + 3];
+				tangent[0] = s->prt[5 * n + 4], tangent[1] = (s->prt[5 * n] + 0.5f) / 64.0f, tangent[2] = 0.0f;
 				model->prt_vertices = TRUE;
 			}
 			write32(out + 16, compress_model_vector(binormal));
@@ -14948,7 +14951,7 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag, stru
 		done[section] = 1;
 		if (!section_read(build, sections + 0x5C * section + 0x10, &s))
 			continue;
-		s.prt = prt_read(build, t.address, section, s.vertex_count);
+		s.prt = prt_read(build, t.address, section, s.vertex_count, &model.prt_basis, &model.prt_basis_count);
 		if (s.prt && getenv("HALO_H2_DEBUG_PRT"))
 			platform_log("h2 level: PRT model %s section %d: %ld vertices", h2_cache_tag_name(cache, tag), section, s.vertex_count);
 		if (render_section_prepare(build, t.address, sections + 0x5C * section, &s))
@@ -21377,6 +21380,15 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 
 	writef(region_at(r, root + 0x30), model->scale);
 	writef(region_at(r, root + 0x34), model->scale);
+	/* (a PRT model's CPCA basis: a block of floats in the model's unused
+	words at 0x38 - models.c hands it to rasterizer_xbox_models.c) */
+	if (model->prt_basis && model->prt_basis_count > 4 && model->prt_vertices && !getenv("HALO_H2_NO_PRT_LIGHT"))
+	{
+		unsigned long floats = region_block(r, root + 0x38, model->prt_basis_count, 4);
+
+		for (k = 0; k < model->prt_basis_count; k++)
+			writef(region_at(r, floats + 4 * (unsigned long)k), model->prt_basis[k]);
+	}
 	/* (an animated object's model: Halo 2's nodes, h2_objanim.c) */
 	if (model->anim)
 	{
@@ -26397,6 +26409,7 @@ done:
 		}
 		free(build->models[i].parts);
 		free(build->models[i].regions);
+		free(build->models[i].prt_basis);
 	}
 	free(build->models);
 	h2_bipeds_free(bipeds);
@@ -27049,6 +27062,8 @@ H2_ALIGN boolean h2_level_cache_path(
 		if (lighting_cache)
 		{
 			h2_lighting_global_lighting_read(lighting_cache);
+			/* (and its PRT objects' light by position: the lighting environments) */
+			h2_lighting_environments_read(lighting_cache);
 			h2_cache_close(lighting_cache);
 		}
 	}
@@ -27410,6 +27425,8 @@ boolean h2_level_direct_prepare(char const *maps_directory, char const *name, ch
 		if (lighting_cache)
 		{
 			h2_lighting_global_lighting_read(lighting_cache);
+			/* (and its PRT objects' light by position: the lighting environments) */
+			h2_lighting_environments_read(lighting_cache);
 			h2_cache_close(lighting_cache);
 		}
 	}

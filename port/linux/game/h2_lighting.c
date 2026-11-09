@@ -9,6 +9,7 @@ Halo 2's lighting on a converted Halo 2 level (h2_lighting.h).
 #include "cseries.h"
 #include "h2_lighting.h"
 #include "h2_cache.h"
+#include "math/real_math.h"
 #include "scenario/scenario.h"
 #include "tag_files/tag_files.h"
 
@@ -465,44 +466,14 @@ static int h2_prt_old_signs(void)
 	return old;
 }
 
-void h2_lighting_prt_environment(struct h2_cache *cache, unsigned long lightmap_group, float lighting[16])
+/* (the first four coefficients of each colour's spherical harmonics - L00,
+L1-1 (y), L10 (z), L11 (x) - as this engine's lighting: ambient, pad, light
+0 colour and direction, light 1 colour and direction) */
+static void h2_lighting_sh_to_lighting(float const l[3][4], float lighting[16])
 {
-	long count = 0, i;
-	unsigned long samples = 0;
-	float l[3][4] = { { 0 } };   /* (each colour's first four coefficients: L00, L1-1 (y), L10 (z), L11 (x)) */
 	float direction[3], length, luma_dc, luma_dir[3];
 	int c, k;
 
-	if (getenv("HALO_H2_NO_PRT_LIGHT"))
-		return;
-	if (h2_cache_block(cache, lightmap_group + 0x38, 0xDC, &count, &samples) && count > 0)
-	{
-		for (i = 0; i < count; i++)
-		{
-			unsigned char const *e = h2_cache_at(cache, samples + 0xDC * (unsigned long)i, 0xDC);
-
-			for (c = 0; c < 3 && e; c++)
-			{
-				for (k = 0; k < 4; k++)
-				{
-					float v;
-
-					memcpy(&v, e + 12 + 36 * c + 4 * k, 4);
-					l[c][k] += v / (float)count;
-				}
-			}
-		}
-	}
-	else
-	{
-		/* (Halo 2's: a unit white light straight down projected - its
-		irradiance about 0.28 L00 - and its first band along -z) */
-		for (c = 0; c < 3; c++)
-		{
-			l[c][0] = 0.886f;
-			l[c][2] = 1.023f;
-		}
-	}
 	/* (irradiance: E0 = 0.886 L00 everywhere, and the first band's
 	1.023 |L1| along its direction (x L11, y L1-1, z L10); this engine's
 	ambient E0 less half of it, its light 0 the first band's along it) */
@@ -539,9 +510,369 @@ void h2_lighting_prt_environment(struct h2_cache *cache, unsigned long lightmap_
 		lighting[7 + k] = -direction[k];
 		lighting[13 + k] = direction[k];
 	}
+}
+
+/* (Halo 2's own default, with no samples: a unit white light straight down
+projected - its irradiance about 0.28 L00 - and its first band along -z) */
+static void h2_lighting_sh_default(float l[3][4])
+{
+	int c;
+
+	memset(l, 0, 3 * 4 * sizeof(float));
+	for (c = 0; c < 3; c++)
+	{
+		l[c][0] = 0.886f;
+		l[c][2] = 1.023f;
+	}
+}
+
+void h2_lighting_prt_environment(struct h2_cache *cache, unsigned long lightmap_group, float lighting[16])
+{
+	long count = 0, i;
+	unsigned long samples = 0;
+	float l[3][4] = { { 0 } };   /* (each colour's first four coefficients: L00, L1-1 (y), L10 (z), L11 (x)) */
+	int c, k;
+
+	if (getenv("HALO_H2_NO_PRT_LIGHT"))
+		return;
+	if (h2_cache_block(cache, lightmap_group + 0x38, 0xDC, &count, &samples) && count > 0)
+	{
+		for (i = 0; i < count; i++)
+		{
+			unsigned char const *e = h2_cache_at(cache, samples + 0xDC * (unsigned long)i, 0xDC);
+
+			for (c = 0; c < 3 && e; c++)
+			{
+				for (k = 0; k < 4; k++)
+				{
+					float v;
+
+					memcpy(&v, e + 12 + 36 * c + 4 * k, 4);
+					l[c][k] += v / (float)count;
+				}
+			}
+		}
+	}
+	else
+		h2_lighting_sh_default(l);
+	h2_lighting_sh_to_lighting(l, lighting);
 	if (getenv("HALO_H2_DEBUG"))
 		fprintf(stderr, "h2 lighting: PRT environment from %ld samples: ambient %.2f %.2f %.2f, light %.2f %.2f %.2f towards %.2f %.2f %.2f\n",
 			count, lighting[0], lighting[1], lighting[2], lighting[4], lighting[5], lighting[6], lighting[7], lighting[8], lighting[9]);
+}
+
+/* ---------- the lighting environments by position (Halo 2's PRT objects' light)
+
+Halo 2 lights a PRT object (prt_ templates: the Scarab's hull, legs and
+turrets, vehicles' and bipeds' PRT shaders) from the lighting environments
+of its structure BSP's lightmap group - sample points through the level,
+each with order-2 spherical harmonics of the light there -, not from the
+lightmap under it: function_23690 of the decompilation (GPL-3.0-or-later)
+takes, for every render section of the model, the world position of the
+section's node and asks function_22cf0 for the environment there: the
+nearest sample, and the nearest sample on the far side of it (the
+position's offset from the first projected on its offset to the other at
+or below zero), the two blended by where the position falls between them
+(function_022c30: the projection's fraction of the segment); with one
+sample that one, with none a default light. The level build averaged
+every sample of the group into the BSP's default lighting - 03b's city
+average, dark and warm, lit the Scarab's interior black and its deck orange
+wherever it walked. The samples are read here as the level is resolved
+(the MCC map is open then for the global lighting tag) and kept by
+structure BSP; object_lights.c asks for the object's. */
+
+struct h2_light_sample
+{
+	float position[3];
+	float sh[3][9];   /* (each colour's order-3 coefficients, D3DX's order and signs) */
+};
+
+static struct
+{
+	long bsp_count;
+	long *counts;
+	struct h2_light_sample **samples;
+} h2_light_environments;
+
+static void h2_lighting_environments_free(void)
+{
+	long k;
+
+	for (k = 0; k < h2_light_environments.bsp_count; k++)
+		free(h2_light_environments.samples[k]);
+	free(h2_light_environments.samples);
+	free(h2_light_environments.counts);
+	memset(&h2_light_environments, 0, sizeof(h2_light_environments));
+}
+
+void h2_lighting_environments_read(struct h2_cache *cache)
+{
+	long structures = h2_cache_structure_count(cache), k;
+	long total = 0;
+
+	h2_lighting_environments_free();
+	if (structures <= 0 || getenv("HALO_H2_NO_PRT_LIGHT") || getenv("HALO_H2_PRT_LIGHT_AVERAGE"))
+		return;
+	h2_light_environments.counts = calloc((size_t)structures, sizeof(long));
+	h2_light_environments.samples = calloc((size_t)structures, sizeof(struct h2_light_sample *));
+	if (!h2_light_environments.counts || !h2_light_environments.samples)
+	{
+		h2_lighting_environments_free();
+		return;
+	}
+	h2_light_environments.bsp_count = structures;
+	for (k = 0; k < structures; k++)
+	{
+		unsigned long sbsp = 0, lightmap = 0, group = 0, samples = 0;
+		long groups = 0, count = 0, i;
+		char why[128];
+		struct h2_light_sample *out;
+
+		if (!h2_cache_structure_load(cache, k, &sbsp, &lightmap, why, sizeof(why)) || !lightmap ||
+			!h2_cache_block(cache, lightmap + 0x80, 0x68, &groups, &group) || groups < 1 ||
+			!h2_cache_block(cache, group + 0x38, 0xDC, &count, &samples) || count <= 0)
+		{
+			continue;
+		}
+		out = calloc((size_t)count, sizeof(*out));
+		if (!out)
+			continue;
+		for (i = 0; i < count; i++)
+		{
+			unsigned char const *e = h2_cache_at(cache, samples + 0xDC * (unsigned long)i, 0xDC);
+			int c, j;
+
+			if (!e)
+				continue;
+			memcpy(out[i].position, e, 12);
+			for (c = 0; c < 3; c++)
+				for (j = 0; j < 9; j++)
+					memcpy(&out[i].sh[c][j], e + 12 + 36 * c + 4 * j, 4);
+			if (getenv("HALO_H2_DEBUG_PRT"))
+			{
+				char text[400] = "";
+				float v;
+
+				for (c = 0; c < 3; c++)
+				{
+					for (j = 0; j < 9; j++)
+					{
+						memcpy(&v, e + 12 + 36 * c + 4 * j, 4);
+						snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s%.3f", j ? " " : c ? " | " : "", v);
+					}
+				}
+				platform_log("h2 lighting: bsp %ld environment %ld at %.1f %.1f %.1f: %s", k, i,
+					out[i].position[0], out[i].position[1], out[i].position[2], text);
+			}
+		}
+		h2_light_environments.counts[k] = count;
+		h2_light_environments.samples[k] = out;
+		total += count;
+	}
+	platform_log("h2 lighting: %ld lighting environments over %ld structure bsps (PRT objects' light by position)", total, structures);
+}
+
+boolean h2_lighting_prt_object_sh(short structure_bsp_index, float const position[3], float l[3][9])
+{
+	struct h2_light_sample const *samples, *first, *second = NULL;
+	float delta[3], closest = 1048576.0f, other = 1048576.0f, fraction = 0.0f;
+	long count, nearest = 0, opposite = NONE, i;
+	int c, j;
+
+	if (structure_bsp_index < 0 || structure_bsp_index >= h2_light_environments.bsp_count ||
+		(count = h2_light_environments.counts[structure_bsp_index]) <= 0)
+	{
+		return FALSE;
+	}
+	samples = h2_light_environments.samples[structure_bsp_index];
+	for (i = 0; i < count; i++)
+	{
+		float x = position[0] - samples[i].position[0], y = position[1] - samples[i].position[1], z = position[2] - samples[i].position[2];
+		float distance = z * z + x * x + y * y;
+
+		if (distance < closest)
+		{
+			closest = distance;
+			nearest = i;
+		}
+	}
+	first = &samples[nearest];
+	for (j = 0; j < 3; j++)
+		delta[j] = position[j] - first->position[j];
+	for (i = 0; i < count; i++)
+	{
+		float x, y, z, projection;
+
+		if (i == nearest)
+			continue;
+		x = position[0] - samples[i].position[0], y = position[1] - samples[i].position[1], z = position[2] - samples[i].position[2];
+		projection = delta[2] * z + delta[1] * y + delta[0] * x;
+		if (projection <= 0.0f)
+		{
+			float distance = z * z + y * y + x * x;
+
+			if (distance < other)
+			{
+				other = distance;
+				opposite = i;
+			}
+		}
+	}
+	if (opposite != NONE)
+	{
+		/* (function_022c30: where the position falls along the segment
+		from the first sample to the other) */
+		float segment[3], length2 = 0.0f, along = 0.0f;
+
+		second = &samples[opposite];
+		for (j = 0; j < 3; j++)
+		{
+			segment[j] = second->position[j] - first->position[j];
+			length2 += segment[j] * segment[j];
+			along += delta[j] * segment[j];
+		}
+		fraction = length2 > 1e-6f ? along / length2 : 0.0f;
+	}
+	if (fraction <= 0.0f || !second)
+		memcpy(l, first->sh, 3 * 9 * sizeof(float));
+	else if (fraction >= 1.0f)
+		memcpy(l, second->sh, 3 * 9 * sizeof(float));
+	else
+	{
+		for (c = 0; c < 3; c++)
+			for (j = 0; j < 9; j++)
+				l[c][j] = (second->sh[c][j] - first->sh[c][j]) * fraction + first->sh[c][j];
+	}
+	return TRUE;
+}
+
+boolean h2_lighting_prt_object(short structure_bsp_index, float const position[3], float lighting[16])
+{
+	float l[3][9], l4[3][4];
+	int c, j;
+
+	if (!h2_lighting_prt_object_sh(structure_bsp_index, position, l))
+		return FALSE;
+	for (c = 0; c < 3; c++)
+		for (j = 0; j < 4; j++)
+			l4[c][j] = l[c][j];
+	h2_lighting_sh_to_lighting(l4, lighting);
+	return TRUE;
+}
+
+/* ---------- the PRT vertices' light (Halo 2's CPCA, function_23690 / function_023ca0)
+
+Halo 2's PRT models carry D3DX's compressed PRT: each vertex a cluster
+and four PCA weights, the model a basis - each cluster its mean transfer
+and four PCA vectors, each order-3 spherical harmonics (9 coefficients) a
+colour. The light of the section's environment (above) is turned into the
+node's frame (function_143600, D3DX's SH rotation) and dotted with every
+basis vector (function_023ca0): the vertex shader then sums its weights'
+dots - prt_lightmap: oD0 = (PCA_M + PCA_WEIGHTS . PCA_R/G/B) x prt scale -
+and the pass draws 2 oD0 x base. The dots here, as nv2a_vsh.c's prt[]:
+each cluster four vectors - the means' red, green, blue; the four PCA
+vectors' red; green; blue.
+
+The rotation of order-3 real spherical harmonics (D3DX's basis: Y1-1 = -y,
+Y10 = z, Y11 = -x times 0.488603; Y2-2 = xy, Y2-1 = -yz, Y21 = -xz times
+1.092548, Y20 = 0.315392 (3 z^2 - 1), Y22 = 0.546274 (x^2 - y^2)): the first
+band is a vector, turned as one; the second a traceless symmetric form
+n^T Q n, turned as R^T Q R; the constant band stays. */
+
+static void sh_rotate_into_node(float const l[9], real_matrix4x3 const *node, float out[9])
+{
+	/* (the node's axes in the world: forward, left, up - the world to node
+	turn is the transpose; its scale divided out) */
+	float ax[3][3], q[3][3], t[3][3], qn[3][3], d[3], dn[3];
+	float scale = node->scale > 0.0001f ? node->scale : 1.0f;
+	int i, j, k;
+
+	ax[0][0] = node->forward.i / scale, ax[0][1] = node->forward.j / scale, ax[0][2] = node->forward.k / scale;
+	ax[1][0] = node->left.i / scale, ax[1][1] = node->left.j / scale, ax[1][2] = node->left.k / scale;
+	ax[2][0] = node->up.i / scale, ax[2][1] = node->up.j / scale, ax[2][2] = node->up.k / scale;
+	out[0] = l[0];
+	/* band 1: f(n) = n . d, d = 0.4886 (-l3, -l1, l2); d' = R^T d */
+	d[0] = -l[3], d[1] = -l[1], d[2] = l[2];
+	for (i = 0; i < 3; i++)
+		dn[i] = d[0] * ax[i][0] + d[1] * ax[i][1] + d[2] * ax[i][2];
+	out[1] = -dn[1], out[2] = dn[2], out[3] = -dn[0];
+	/* band 2: f(n) = n^T Q n */
+	q[0][1] = q[1][0] = 1.092548f * l[4] * 0.5f;
+	q[1][2] = q[2][1] = -1.092548f * l[5] * 0.5f;
+	q[0][2] = q[2][0] = -1.092548f * l[7] * 0.5f;
+	q[0][0] = -0.315392f * l[6] + 0.546274f * l[8];
+	q[1][1] = -0.315392f * l[6] - 0.546274f * l[8];
+	q[2][2] = 2.0f * 0.315392f * l[6];
+	/* Q' = R^T Q R: R's columns are the axes (world = R node), so R[i][j] = ax[j][i] */
+	for (i = 0; i < 3; i++)
+		for (j = 0; j < 3; j++)
+		{
+			t[i][j] = 0.0f;
+			for (k = 0; k < 3; k++)
+				t[i][j] += q[i][k] * ax[j][k];   /* (Q R)[i][j] = sum_k Q[i][k] R[k][j], R[k][j] = ax[j][k] */
+		}
+	for (i = 0; i < 3; i++)
+		for (j = 0; j < 3; j++)
+		{
+			qn[i][j] = 0.0f;
+			for (k = 0; k < 3; k++)
+				qn[i][j] += ax[i][k] * t[k][j];   /* (R^T)[i][k] = R[k][i] = ax[i][k] */
+		}
+	out[4] = 2.0f * qn[0][1] / 1.092548f;
+	out[5] = -2.0f * qn[1][2] / 1.092548f;
+	out[7] = -2.0f * qn[0][2] / 1.092548f;
+	out[6] = qn[2][2] / (2.0f * 0.315392f);
+	out[8] = (qn[0][0] - qn[1][1]) / (2.0f * 0.546274f);
+}
+
+long h2_lighting_prt_cluster_constants(float const sh[3][9], real_matrix4x3 const *node, float const *basis, long basis_count,
+	float gain, float (*constants)[4], long maximum)
+{
+	long order, clusters, pca, coefficients, vector_size, cluster_size, k, v, c, j, out = 0;
+	float l[3][9];
+
+	if (!basis || basis_count < 4)
+		return 0;
+	order = (long)basis[0], clusters = (long)basis[1], pca = (long)basis[2];
+	coefficients = order * order;
+	if (order < 1 || order > 3 || clusters < 1 || pca < 0 || pca > 4)
+		return 0;
+	vector_size = coefficients * 3;
+	cluster_size = (pca + 1) * vector_size;
+	if (4 + clusters * cluster_size > basis_count)
+		return 0;
+	for (c = 0; c < 3; c++)
+	{
+		if (node)
+			sh_rotate_into_node(sh[c], node, l[c]);
+		else
+			memcpy(l[c], sh[c], sizeof(l[c]));
+	}
+	for (k = 0; k < clusters && out + 4 <= maximum; k++)
+	{
+		float const *cluster = basis + 4 + k * cluster_size;
+
+		memset(constants[out], 0, 4 * 4 * sizeof(float));
+		for (v = 0; v <= pca; v++)
+		{
+			float const *vector = cluster + v * vector_size;
+
+			for (c = 0; c < 3; c++)
+			{
+				float dot = 0.0f;
+
+				for (j = 0; j < coefficients; j++)
+					dot += vector[c * coefficients + j] * l[c][j];
+				dot *= gain;
+				if (v == 0)
+					constants[out][c] = dot;
+				else
+					constants[out + 1 + c][v - 1] = dot;
+			}
+		}
+		out += 4;
+	}
+	return out;
 }
 
 static short h2_lighting_type;

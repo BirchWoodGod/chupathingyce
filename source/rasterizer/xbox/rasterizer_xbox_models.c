@@ -880,20 +880,31 @@ void _rasterizer_model_end(
 }
 
 #ifdef HALO_LINUX
-/* (port) a Halo 2 PRT model's per-vertex lighting (geometry flag bit 30:
-its vertices' binormal and tangent hold its precomputed radiance
-transfer's first four SH coefficients, twice over - h2_level.c prt_read):
-its lighting - object_lights.c's from its BSP's lighting environment, an
-ambient E0 and a distant light - turned back into the environment's first
-four coefficients (E0 = 0.886 L00 - 0.5 d, d = 1.023 |L1|; D3DX's signs:
-L1-1 = -y, L10 = z, L11 = -x of the direction towards the light), the
-direction in the model's frame (its first node's), given the vertex
-shader at c[50..54] (c[50].w the switch, .x pi over the packing's 2 -
-exit radiance pi times the transfer's dot product, as the engine's own
-lights give irradiance); nv2a_vsh.c lights the vertex by them. Off for
-every other model. HALO_H2_PRT_VERTEX_GAIN scales it, HALO_H2_NO_PRT_VERTEX
-leaves the even lighting */
+/* (port) a Halo 2 PRT model's per-vertex lighting (geometry flag bit 30):
+Halo 2's own (its prt_lightmap vertex shader, function_23690 of the
+decompilation): each vertex its PRT cluster and four PCA weights (in its
+binormal and tangent, h2_level.c), the model its CPCA basis (models.c
+hands it here), the light the lighting environment of the structure BSP
+at the model's first node (h2_lighting_prt_object_sh) turned into that
+node's frame and dotted with the basis (h2_lighting_prt_cluster_constants)
+- four vec4 a cluster in the vertex shader's prt[] (D3DDevice_SetPrtConstants),
+c[50].w the switch, c[50].x the scale; nv2a_vsh.c sums the vertex's. Halo
+2's pass draws 2 x that x the base map (OUT_SCALE_BY_2): the dots are
+doubled (HALO_H2_PRT_VERTEX_GAIN, 2). Off for every other model and with
+HALO_H2_NO_PRT_VERTEX (the even lighting) */
+#include "scenario/scenario.h"
+#include "h2_lighting.h"
+void WINAPI D3DDevice_SetPrtConstants(CONST float *data, DWORD count);
+
 static boolean rasterizer_model_prt_on = FALSE;
+static float const *rasterizer_model_prt_basis;
+static long rasterizer_model_prt_basis_count;
+
+void rasterizer_model_prt_basis_set(float const *basis, long count)
+{
+	rasterizer_model_prt_basis = basis;
+	rasterizer_model_prt_basis_count = count;
+}
 
 /* (port) the PRT switch off again, c[50] cleared: after each model, so that
 nothing drawn after a PRT model - the transparent geometry, the effects,
@@ -918,73 +929,49 @@ static void rasterizer_model_prt_constants(
 	struct rasterizer_model_begin_parameters const *parameters)
 {
 	static float gain = -1.0f;
-	float constants[5][4];
-	int c, k;
+	float constants[4], sh[3][9], clusters[64][4], position[3];
+	real_matrix4x3 const *node = parameters->skinning.node_matrix_count > 0 && parameters->skinning.node_matrices ?
+		&parameters->skinning.node_matrices[0] : NULL;
+	long count;
 
 	if (gain < 0.0f)
-		gain = getenv("HALO_H2_PRT_VERTEX_GAIN") ? (float)atof(getenv("HALO_H2_PRT_VERTEX_GAIN")) : 1.0f;
+		gain = getenv("HALO_H2_PRT_VERTEX_GAIN") ? (float)atof(getenv("HALO_H2_PRT_VERTEX_GAIN")) : 2.0f;
 	if (!(parameters->geometry_flags & 0x40000000UL) || getenv("HALO_H2_NO_PRT_VERTEX") ||
-		parameters->effect.type != _render_model_effect_type_none)
+		parameters->effect.type != _render_model_effect_type_none || !rasterizer_model_prt_basis || !node)
 	{
 		rasterizer_model_prt_constants_off();
 		return;
 	}
-	memset(constants, 0, sizeof(constants));
-	constants[0][0] = 0.5f * 3.14159265f * gain;
-	constants[0][3] = 1.0f;
-	for (k = 0; k < parameters->lighting.distant_light_count && k < 2; k++)
+	position[0] = node->position.x, position[1] = node->position.y, position[2] = node->position.z;
+	if (!h2_lighting_prt_object_sh(global_structure_bsp_index, position, sh))
 	{
-		struct render_distant_light const *light = &parameters->lighting.distant_lights[k];
-		real_vector3d toward, model_toward;
-		real_matrix4x3 const *node = parameters->skinning.node_matrix_count > 0 && parameters->skinning.node_matrices ?
-			&parameters->skinning.node_matrices[0] : NULL;
+		/* (Halo 2's own default with no samples: a white light straight down) */
+		int c;
 
-		toward.i = -light->direction.i;
-		toward.j = -light->direction.j;
-		toward.k = -light->direction.k;
-		if (node)
-		{
-			model_toward.i = toward.i * node->forward.i + toward.j * node->forward.j + toward.k * node->forward.k;
-			model_toward.j = toward.i * node->left.i + toward.j * node->left.j + toward.k * node->left.k;
-			model_toward.k = toward.i * node->up.i + toward.j * node->up.j + toward.k * node->up.k;
-			if (node->scale > 0.0001f)
-			{
-				model_toward.i /= node->scale;
-				model_toward.j /= node->scale;
-				model_toward.k /= node->scale;
-			}
-		}
-		else
-			model_toward = toward;
+		memset(sh, 0, sizeof(sh));
 		for (c = 0; c < 3; c++)
-		{
-			float d = c == 0 ? light->color.red : c == 1 ? light->color.green : light->color.blue;
-			float m = d / 1.023f;
-
-			constants[2][c] += -model_toward.j * m;     /* L1-1 */
-			constants[3][c] += model_toward.k * m;      /* L10 */
-			constants[4][c] += -model_toward.i * m;     /* L11 */
-			if (k == 0)
-				constants[1][c] = 0.5f * d;
-		}
+			sh[c][0] = 0.886f, sh[c][2] = 1.023f;
 	}
-	for (c = 0; c < 3; c++)
+	count = h2_lighting_prt_cluster_constants(sh, node, rasterizer_model_prt_basis, rasterizer_model_prt_basis_count, gain, clusters, 64);
+	if (count <= 0)
 	{
-		float a = c == 0 ? parameters->lighting.ambient_color.red : c == 1 ? parameters->lighting.ambient_color.green :
-			parameters->lighting.ambient_color.blue;
-
-		constants[1][c] = (a + constants[1][c]) / 0.886f;
+		rasterizer_model_prt_constants_off();
+		return;
 	}
-	D3DDevice_SetVertexShaderConstant(50 - 96, constants, 5);
+	D3DDevice_SetPrtConstants(&clusters[0][0], (DWORD)count);
+	constants[0] = 1.0f;
+	constants[1] = constants[2] = 0.0f;
+	constants[3] = 1.0f;
+	D3DDevice_SetVertexShaderConstant(50 - 96, constants, 1);
 	rasterizer_model_prt_on = TRUE;
 	if (getenv("HALO_H2_DEBUG_PRT"))
 	{
 		static long logged = 0;
 
 		if (logged++ < 40)
-			platform_log("rasterizer: PRT model %lx: L00 %.2f %.2f %.2f, L1 (r) %.2f %.2f %.2f, %d lights",
-				(unsigned long)parameters->unique_identifier, constants[1][0], constants[1][1], constants[1][2],
-				constants[2][0], constants[3][0], constants[4][0], (int)parameters->lighting.distant_light_count);
+			platform_log("rasterizer: PRT model %lx at %.1f %.1f %.1f: L00 %.2f %.2f %.2f, %ld clusters, mean 0 %.2f %.2f %.2f",
+				(unsigned long)parameters->unique_identifier, position[0], position[1], position[2], sh[0][0], sh[1][0], sh[2][0],
+				count / 4, clusters[0][0], clusters[0][1], clusters[0][2]);
 	}
 }
 #endif

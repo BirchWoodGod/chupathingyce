@@ -161,6 +161,28 @@ lighting (lighting: ambient, pad, light 0 colour and direction, light 1
 colour and direction); without samples Halo 2's own default, a white light
 straight down */
 void h2_lighting_prt_environment(struct h2_cache *cache, unsigned long lightmap_group, float lighting[16]);
+/* (h2_level.c, as a level is resolved - the MCC map open) every structure
+BSP's lighting environments kept for h2_lighting_prt_object (HALO_H2_PRT_LIGHT_AVERAGE:
+none - the BSP's averaged default lighting as before) */
+void h2_lighting_environments_read(struct h2_cache *cache);
+/* (object_lights.c) a PRT object's light as Halo 2 gives it: the lighting
+environment at a position of the structure BSP - the nearest sample and the
+nearest on its far side, blended (function_22cf0) - as this engine's lighting
+(h2_lighting_prt_environment's layout); FALSE with no samples kept for the BSP */
+boolean h2_lighting_prt_object(short structure_bsp_index, float const position[3], float lighting[16]);
+/* the same environment's order-3 coefficients, each colour's nine (D3DX's
+order and signs, as the lightmap holds them) */
+boolean h2_lighting_prt_object_sh(short structure_bsp_index, float const position[3], float sh[3][9]);
+/* (rasterizer_xbox_models.c) a PRT model's vertex shader constants - Halo
+2's CPCA (function_023ca0): the environment's coefficients turned into the
+node's frame (NULL: left in the world's) and dotted with the model's basis
+(h2_level.c's block: order, clusters, PCA vectors, 0, then each cluster its
+mean and PCA vectors, each 3 colours x order^2 coefficients), times gain;
+four vec4 a cluster (the means' r, g, b; the PCA vectors' r; g; b) into
+constants, at most maximum; the number written */
+struct real_matrix4x3;
+long h2_lighting_prt_cluster_constants(float const sh[3][9], struct real_matrix4x3 const *node, float const *basis, long basis_count,
+	float gain, float (*constants)[4], long maximum);
 /* whether Halo 2's own object light is used (HALO_H2_OBJECT_LIGHT_OLD: the
 tuned shares): its secondary light then comes from the side away from its
 primary - object_lights.c turns it */

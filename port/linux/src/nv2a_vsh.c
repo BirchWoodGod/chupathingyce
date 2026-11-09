@@ -148,6 +148,8 @@ static const char shader_prologue[] =
 	"#version 450 core\n"
 #endif
 	"uniform vec4 c[192];\n"
+	/* (port) a Halo 2 PRT model's cluster constants (rasterizer_xbox_models.c) */
+	"uniform vec4 prt[64];\n"
 	"uniform vec4 viewport_scale;\n"
 	"uniform vec4 viewport_offset;\n"
 	"uniform float point_size;\n"
@@ -362,10 +364,12 @@ char *nv2a_vertex_shader_to_glsl(const DWORD *instructions, unsigned long instru
 		"\tgl_Position.z = 2.0 * gl_Position.z - gl_Position.w;\n"
 #endif
 		"\tgl_PointSize = oPts.x;\n"
-		/* (port) a Halo 2 PRT model's vertex lit by its own transfer (its
-		binormal and tangent - rasterizer_xbox_models.c's
-		rasterizer_model_prt_constants, c[50..54]) */
-		"\tif (c[50].w > 0.5) oD0.xyz = c[50].x * (v2.x * c[51].xyz + v2.y * c[52].xyz + v2.z * c[53].xyz + v3.x * c[54].xyz);\n"
+		/* (port) a Halo 2 PRT model's vertex lit as Halo 2's prt_lightmap
+		lights it: its cluster (tangent y) and PCA weights (binormal, tangent
+		x) sum the cluster's constants - rasterizer_xbox_models.c's
+		rasterizer_model_prt_constants, prt[] and c[50] */
+		"\tif (c[50].w > 0.5) { int pk = 4 * clamp(int(v3.y * 64.0), 0, 15); vec4 pw = vec4(v2.xyz, v3.x);\n"
+		"\t\toD0.xyz = c[50].x * (prt[pk].xyz + vec3(dot(pw, prt[pk + 1]), dot(pw, prt[pk + 2]), dot(pw, prt[pk + 3]))); }\n"
 		"\txD0 = clamp(oD0, 0.0, 1.0);\n"
 		"\txD1 = clamp(oD1, 0.0, 1.0);\n"
 		"\txB0 = clamp(oB0, 0.0, 1.0);\n"
