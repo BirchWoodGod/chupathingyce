@@ -9087,6 +9087,21 @@ static short main_test_player_team(
 	return (short)player->team_index;
 }
 
+/* (the same) whether a team is one the harness kills: an enemy of the
+player's - on a Halo CE level never the player's or the humans' team (1, 2):
+its allegiance table holds only each team's own until a script's
+ai_allegiance, and a10's crew read as enemies */
+static boolean main_test_is_enemy(
+	short player_team,
+	short team)
+{
+	boolean h2_scripts_level(void);
+
+	if (!h2_scripts_level() && (team == 1 || team == 2))
+		return FALSE;
+	return game_team_is_enemy(player_team, team);
+}
+
 #if defined(HALO_LINUX) && !defined(HALO_RELEASE)
 /* (the campaign harness on a Halo CE level) the living enemies of the
 player's team in a Halo CE ai reference - an encounter, platoon or squad a
@@ -9111,7 +9126,7 @@ static short main_test_ce_kill_enemies(
 		int t;
 
 		if (!object || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
-			!game_team_is_enemy(player_team, object->object.owner_team_index))
+			!main_test_is_enemy(player_team, object->object.owner_team_index))
 			continue;
 		for (t = 0; t < 64 && tried[t] != actor->meta.unit_index; t++)
 			;
@@ -9509,7 +9524,7 @@ static void main_test_autoplay(
 			while ((object = object_iterator_next(&iterator)) != NULL)
 			{
 				if (iterator.index != player->unit_index && !TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
-					game_team_is_enemy(main_test_player_team(player), object->object.owner_team_index))
+					main_test_is_enemy(main_test_player_team(player), object->object.owner_team_index))
 				{
 					unit_kill(iterator.index);
 					killed++;
@@ -9798,6 +9813,7 @@ static void main_test_h2run_update(
 		objects_can_see_object (player0) <the tech> 15) -: the player faced
 		at the living friendly bipeds within 20 m, the next one each time) */
 		if (control && hs_runtime_waits_for_text("objects_can_see_object (player") &&
+			!hs_runtime_waits_for_text("player0_looking_up") && !hs_runtime_waits_for_text("player0_looking_down") &&
 			player_get(local_player_get_player_index(0))->unit_index != NONE)
 		{
 			static int look_turn;
@@ -9814,7 +9830,7 @@ static void main_test_h2run_update(
 			while ((object = object_iterator_next(&iterator)) != NULL)
 			{
 				if (iterator.index == player->unit_index || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
-					game_team_is_enemy(main_test_player_team(player), object->object.owner_team_index) ||
+					main_test_is_enemy(main_test_player_team(player), object->object.owner_team_index) ||
 					distance_squared3d(&object->object.bounding_sphere_center, &eye) > 20.0f * 20.0f)
 					continue;
 				if (found++ == look_turn % 8 || chosen == NONE)
@@ -9828,7 +9844,7 @@ static void main_test_h2run_update(
 
 				control->desired_angles.yaw = yaw < 0.0f ? yaw + 2.0f * (real)_pi : yaw;
 				control->desired_angles.pitch = atan2f(target.z - eye.z, MAX(flat, 0.1f));
-				h2_run_log("harness", "input: looked at %s (%ld near)", tag_get_name(object_get(chosen)->definition_index), found);
+				h2_run_log("harness", "input: looked at a friendly near: %s (%ld near)", tag_get_name(object_get(chosen)->definition_index), found);
 				last_fight = now;
 			}
 		}
@@ -9872,7 +9888,7 @@ static void main_test_h2run_update(
 				while ((object = object_iterator_next(&iterator)) != NULL)
 				{
 					if (iterator.index != player->unit_index && !TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
-						game_team_is_enemy(team, object->object.owner_team_index) &&
+						main_test_is_enemy(team, object->object.owner_team_index) &&
 						distance_squared3d(&object->object.position, &here) < 40.0f * 40.0f)
 					{
 						/* (one killed before that did not die - a scripted

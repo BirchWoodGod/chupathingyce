@@ -601,22 +601,32 @@ void player_control_aim_test_command(
 			eye.position.z += 0.6f;
 			camera = &eye;
 		}
+		/* (a Halo CE campaign level: the player's unit's team - the player's
+		own is the multiplayer one, 0 - and never the player's or the humans'
+		team (1, 2): its allegiance table holds only each team's own until a
+		script's ai_allegiance - the campaign harness shot a10's crew) */
+		boolean h2_scripts_level(void);
+		boolean ce_campaign = !h2_scripts_level() && global_scenario_get()->type == _scenario_type_solo;
+		short our_team = ce_campaign ? object_get(player->unit_index)->object.owner_team_index : (short)player->team_index;
+
 		object_iterator_new(&iterator, _object_mask_biped, 0);
 		while ((object = object_iterator_next(&iterator)) != NULL)
 		{
 			real_vector3d direction;
 			real distance;
+			boolean enemy = game_team_is_enemy(our_team, object->object.owner_team_index) &&
+				!(ce_campaign && (object->object.owner_team_index == 1 || object->object.owner_team_index == 2));
 
 			if (iterator.index != player->unit_index && !TEST_FLAG(object->object.damage_flags, _object_dead_bit))
 			{
 				living_count++;
 				if (object->object.owner_team_index >= 0 && object->object.owner_team_index < 16)
 					team_counts[object->object.owner_team_index]++;
-				if (game_team_is_enemy((short)player->team_index, object->object.owner_team_index))
+				if (enemy)
 					enemy_count++;
 			}
 			if (iterator.index == player->unit_index || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
-				!game_team_is_enemy((short)player->team_index, object->object.owner_team_index) ||
+				!enemy ||
 				(iterator.index == aim_test_ignored && game_time_get() < aim_test_ignored_until))
 			{
 				continue;

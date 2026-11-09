@@ -196,10 +196,23 @@ void h2_run_log(
 		if (!strcmp(kind, "harness"))
 		{
 			/* (the harness's own bookkeeping: no new view) */
+			static char last_input[96];
+			static long last_input_tick;
+
 			if (!strncmp(text, "wait ", 5) || !strncmp(text, "level ", 6) || !strncmp(text, "end:", 4))
 				beat = !strncmp(text, "end:", 4);
+			/* (an input pretended again and again while a script waits for
+			it - looked up, every 2 s -: its first only, and one a minute) */
+			else if (!strncmp(text, "input:", 6) && !strncmp(text, last_input, 32) &&
+				(long)game_time_get() - last_input_tick < 1800 && (long)game_time_get() >= last_input_tick)
+				beat = FALSE;
 			else
 				beat = TRUE, delay = 10;
+			if (!strncmp(text, "input:", 6) && beat)
+			{
+				csstrncpy(last_input, text, sizeof(last_input) - 1);
+				last_input_tick = (long)game_time_get();
+			}
 		}
 		else if (!strcmp(kind, "bsp") || !strcmp(kind, "death") || !strcmp(kind, "revert") || !strcmp(kind, "won") ||
 			(!strcmp(kind, "cine") && strstr(text, "cinematic ")))
