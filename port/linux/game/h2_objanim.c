@@ -184,6 +184,10 @@ struct h2_objanim
 	/* the position animation, this engine's */
 	boolean has_graph;          /* (Halo 2's model names a graph) */
 	boolean animated;
+	/* (its graph read, but with no device position animation: a machine
+	its scripts move by named tracks alone - 03b's and 08b's Scarabs,
+	device_set_position_track, h2_cinematics.c) */
+	boolean tracks_only;
 	short frame_count, h2_frame_count, codec;
 	boolean position_snaps;     /* (a looping position) no frame from its last to its first */
 	/* (64 bits: an object has up to H2_OBJANIM_MAXIMUM_NODES nodes, 44 -
@@ -621,6 +625,7 @@ H2_ALIGN static boolean animation_make(struct h2_objanim *anim, struct h2_cache 
 	if (index == NONE)
 	{
 		snprintf(why, (size_t)why_size, "its graph has no device position animation");
+		anim->tracks_only = TRUE;
 		return FALSE;
 	}
 	/* (the graph's nodes are the model's by name) */
@@ -1380,8 +1385,12 @@ H2_ALIGN boolean h2_objanim_has_collision(
 	struct h2_objanim const *anim)
 {
 	/* (not a machine whose graph could not be read: a door that never
-	opens would close its way for good - it stays walk-through) */
-	return anim->collision_nodes > 0 && (anim->animated || !anim->has_graph);
+	opens would close its way for good - it stays walk-through. A machine
+	whose graph reads but has no position animation keeps it, node by node:
+	its scripts' tracks pose its nodes (h2_cinematics.c), and its collision
+	moves with them - 03b's Scarab, walked on, boarded and fought on, as
+	Halo 2's per-node collision BSPs ride their animated nodes) */
+	return anim->collision_nodes > 0 && (anim->animated || !anim->has_graph || anim->tracks_only);
 }
 
 H2_ALIGN long h2_objanim_sound(

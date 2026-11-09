@@ -396,6 +396,16 @@ void director_set_mode(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port: (test commands, "@ridecam off") the game's own camera chosen again
+for the players - the first person view back after a debug camera */
+void director_reinitialize_camera(
+	void)
+{
+	director_globals.initialize_camera = TRUE;
+}
+#endif
+
 void director_save_camera(
 	void)
 {

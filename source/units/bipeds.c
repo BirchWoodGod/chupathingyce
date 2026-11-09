@@ -3939,6 +3939,9 @@ static void biped_update_physics(
 	real_vector3d velocity;
 	real_point3d clipped_position;
 	real_vector3d clipped_velocity;
+#ifdef HALO_LINUX
+	real_vector3d machine_left_velocity = { 0.0f, 0.0f, 0.0f };
+#endif
 	struct collision_plane collisions[16];
 	short collision_count;
 	unsigned long collision_flags;
@@ -4659,7 +4662,7 @@ static void biped_update_physics(
 	biped rides the node it touches (h2_machine_riders.c) */
 	{
 		extern void h2_machine_rider_contact(long biped_index, long machine_index, real_point3d const *point, real_vector3d const *normal);
-		extern void h2_machine_rider_no_contact(long biped_index);
+		extern void h2_machine_rider_no_contact(long biped_index, real_vector3d *velocity);
 		short collision_index;
 		boolean riding = FALSE;
 
@@ -4675,8 +4678,9 @@ static void biped_update_physics(
 				riding = TRUE;
 			}
 		}
+		set_real_vector3d(&machine_left_velocity, 0.0f, 0.0f, 0.0f);
 		if (!riding)
-			h2_machine_rider_no_contact(physics->biped_index);
+			h2_machine_rider_no_contact(physics->biped_index, &machine_left_velocity);
 	}
 #endif
 
@@ -4690,6 +4694,13 @@ static void biped_update_physics(
 		velocity_delta.k = clipped_velocity.k - velocity.k;
 		physics->collision_velocity = magnitude3d(&velocity_delta);
 	}
+#ifdef HALO_LINUX
+	/* (a machine's rider that left it this tick keeps its move: not a
+	collision's change of velocity) */
+	physics->new_velocity.i += machine_left_velocity.i;
+	physics->new_velocity.j += machine_left_velocity.j;
+	physics->new_velocity.k += machine_left_velocity.k;
+#endif
 	physics->new_velocity.k -= physics->crouch_velocity;
 
 	if (TEST_FLAG(physics->in_flags, _biped_physics_in_crouched_bit) &&

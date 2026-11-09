@@ -38,6 +38,7 @@ camera's forward and its z axis to its up.
 #include "scenario/scenario_definitions.h"
 #include "tag_files/tag_groups.h"
 #include "devices/devices.h"
+#include "physics/collisions.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -142,6 +143,18 @@ struct object_animation
 	short *overlay_map;
 	real overlay_from, overlay_to;
 	long overlay_start, overlay_ticks;
+	/* (an object attached to another - 03b's Scarab pilots, hooked to its
+	seats while they idle in their custom animation -: the parent's node
+	last tick, its anchor carried as that node moves) */
+	long carrier_index;
+	short carrier_node;
+	real_matrix4x3 carrier_matrix;
+	/* (its anchor where the object was - custom_animation(_loop), not
+	relative to a cutscene's flag or object: only such an anchor is carried
+	by a parent or the deck under it; a cutscene's riders are animated in
+	the scene's own frame with their vehicle, and carrying them too would
+	move them twice) */
+	boolean anchored_here;
 };
 
 /* ---------- globals */
@@ -1716,6 +1729,9 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 	/* (h2_cinematics_device_track sets its own after this) */
 	animation->device_driven = FALSE;
 	animation->blend_ticks = 0;
+	/* (its anchor carried by a parent from the next tick: a new anchor) */
+	animation->carrier_index = NONE;
+	animation->anchored_here = FALSE;
 	if (!track_decode(graph_handle, name, &animation->track))
 	{
 		*animation = h2_cine.objects[--h2_cine.object_count];
@@ -1734,6 +1750,7 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 		struct place here, first = animation->track.frames[0];
 
 		object_place(object_index, &here);
+		animation->anchored_here = TRUE;
 		/* (the anchor: here less the first frame's offset, its axes kept) */
 		animation->anchor = here;
 		animation->anchor.position.x -= here.forward.i * first.position.x + here.left.i * first.position.y + here.up.i * first.position.z;
@@ -2253,6 +2270,82 @@ void h2_cinematics_object_stop(long object_index)
 
 /* (h2_scripts_update, each tick) the animated objects moved; those done
 or gone let go */
+/* a place carried as a frame moved from `from` to `to` (the place's point and
+axes in from's space put in to's) */
+static void place_carry(struct place *place, real_matrix4x3 const *from, real_matrix4x3 const *to)
+{
+	real_point3d local;
+	real_vector3d forward, up;
+
+	matrix4x3_inverse_transform_point(from, &place->position, &local);
+	matrix4x3_transform_point(to, &local, &place->position);
+	matrix4x3_inverse_transform_normal(from, &place->forward, &forward);
+	matrix4x3_transform_normal(to, &forward, &place->forward);
+	matrix4x3_inverse_transform_normal(from, &place->up, &up);
+	matrix4x3_transform_normal(to, &up, &place->up);
+	normalize3d(&place->forward);
+	normalize3d(&place->up);
+	place->left.i = place->up.j * place->forward.k - place->up.k * place->forward.j;
+	place->left.j = place->up.k * place->forward.i - place->up.i * place->forward.k;
+	place->left.k = place->up.i * place->forward.j - place->up.j * place->forward.i;
+}
+
+/* (each tick, before its place) an animation anchored where its object was
+(custom_animation(_loop)) carried by what carries the object: an attached
+object's parent's node (03b's Scarab pilots hooked to its seats), or the
+machine's node under a unit standing on one (the pilots let go, still in
+their idle, on the walking Scarab's cockpit floor - Halo 2 plays a unit's
+custom animation where it is, its ground moving it): the node's move since
+last tick */
+static void object_animation_follow_carrier(struct object_animation *a)
+{
+	struct object_datum *object = object_try_and_get(a->object_index);
+	long carrier = NONE;
+	short node = NONE;
+	real_matrix4x3 const *now;
+
+	if (!object || !a->anchored_here)
+	{
+		a->carrier_index = NONE;
+		return;
+	}
+	if (object->object.parent_object_index != NONE)
+	{
+		if (object_try_and_get(object->object.parent_object_index))
+		{
+			carrier = object->object.parent_object_index;
+			node = object->object.parent_node_index;
+		}
+	}
+	else if (TEST_FLAG(_object_mask_unit, object->object.type))
+	{
+		real_point3d start = object->object.position;
+		real_vector3d down = { 0.0f, 0.0f, -0.8f };
+		struct collision_result collision;
+
+		start.z += 0.3f;
+		if (collision_test_vector(FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_machines_bit) |
+				FLAG(_collision_test_front_facing_surfaces_bit), &start, &down, a->object_index, &collision) &&
+			collision.type == _collision_result_object && collision.node_index >= 0 &&
+			object_try_and_get_and_verify_type(collision.object_index, _object_mask_machine))
+		{
+			carrier = collision.object_index;
+			node = collision.node_index;
+		}
+	}
+	if (carrier == NONE)
+	{
+		a->carrier_index = NONE;
+		return;
+	}
+	now = object_get_node_matrix(carrier, node);
+	if (a->carrier_index == carrier && a->carrier_node == node)
+		place_carry(&a->anchor, &a->carrier_matrix, now);
+	a->carrier_index = carrier;
+	a->carrier_node = node;
+	a->carrier_matrix = *now;
+}
+
 void h2_cinematics_update(void)
 {
 	long i;
@@ -2360,6 +2453,7 @@ void h2_cinematics_update(void)
 			i++;
 			continue;
 		}
+		object_animation_follow_carrier(a);
 		place_compose(&a->anchor, &a->track.frames[a->in_place ? 0 : animation_frame(a)], &place);
 		if (valid_real_vector3d_axes2(&place.forward, &place.up) && fabsf(place.position.x) < 5000.0f &&
 			fabsf(place.position.y) < 5000.0f && fabsf(place.position.z) < 5000.0f)
@@ -2603,7 +2697,14 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 				a->overlay_map[i] < a->overlay.node_count)
 			{
 				short ko = a->overlay_map[i];
-				struct h2_animation_pose const *delta = &a->overlay.poses[(long)a->overlay.node_count * overlay_frame(a) + ko];
+				/* (through the decode window, as the track's own poses: the
+				overlay's poses hold its window alone, and its frame read
+				straight from them was past the window's end - garbage, NaN
+				nodes: 03b's Scarab's legs at its arrival, idle under
+				fire_down, the halt "cc0.red" in the model's fog) */
+				struct h2_animation_pose delta_pose, *delta = &delta_pose;
+
+				track_pose(&a->overlay, overlay_frame(a), ko, &delta_pose);
 
 				if (a->overlay.sets[ko] & 1)
 				{

@@ -1680,6 +1680,22 @@ BOOL platform_test_input_hold(const char *name, int milliseconds)
 		platform_log("test hold: no key or button \"%s\"", name);
 		return FALSE;
 	}
+	/* (a negative time: that input's hold let go now - a hold timed in
+	game ticks by the command list, "@hold W 60000" ... "@hold W -1", whatever
+	the frame rate: the Scarab riding tests' steps off a bridge) */
+	if (milliseconds < 0)
+	{
+		for (index = 0; index < 16; index++)
+		{
+			if (test_holds[index].up_at && test_holds[index].input == input)
+			{
+				test_holds[index].up_at = 0;
+				test_input_event(input, FALSE);
+			}
+		}
+		platform_log("test hold: %s let go", name);
+		return TRUE;
+	}
 	platform_log("test hold: %s for %d ms", name, milliseconds);
 	test_input_event(input, TRUE);
 	for (index = 0; index < 16; index++)

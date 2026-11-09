@@ -15,7 +15,7 @@ surface facing normal (the node it rides found there), or (no_contact) on
 none this tick */
 void h2_machine_rider_contact(long biped_index, long machine_index, real_point3d const *point,
 	real_vector3d const *normal);
-void h2_machine_rider_no_contact(long biped_index);
+void h2_machine_rider_no_contact(long biped_index, real_vector3d *velocity);
 
 /* (objects.c) a machine's update begins (its node matrices kept, when a
 biped rides it) and ends (its node matrices recomputed: its riders moved

@@ -23,6 +23,13 @@ short where the level's own geometry would stop it, so a ride never goes
 through the structure, and one longer than a step (a node teleported, the
 machine reset) is not followed.
 
+03b's Scarab is such a machine too: its named tracks walk it down the
+street and under the bridges (h2_cinematics.c), its collision node by node
+(h2_objanim.c), and a player who drops onto its deck, or the Elites placed
+there, ride it. A rider that leaves - a jump, a step off its edge - keeps
+the machine's last move as its velocity, as Halo 2's jump keeps its
+ground's (halo2-decompiled bipeds.cpp 0xe4770).
+
 A converted Halo 2 level only (h2_shadows_level); HALO_H2_MACHINE_RIDE=0
 turns it off.
 
@@ -79,6 +86,10 @@ static struct
 	long machine_index;
 	short node_index;
 	short ticks;
+	/* (the machine's move under it this tick: kept by a rider that leaves -
+	jumps, steps off -, as Halo 2's biped keeps its ground's velocity,
+	halo2-decompiled bipeds.cpp 0xe4770) */
+	real_vector3d carried;
 } riders[MAXIMUM_RIDERS];
 
 static struct
@@ -175,6 +186,7 @@ void h2_machine_rider_contact(
 	}
 	if (free_slot != NONE)
 	{
+		set_real_vector3d(&riders[free_slot].carried, 0.0f, 0.0f, 0.0f);
 		riders[free_slot].biped_index = biped_index;
 		riders[free_slot].machine_index = machine_index;
 		riders[free_slot].node_index = node_index;
@@ -183,14 +195,28 @@ void h2_machine_rider_contact(
 }
 
 void h2_machine_rider_no_contact(
-	long biped_index)
+	long biped_index,
+	real_vector3d *velocity)
 {
 	long k;
 
 	for (k = 0; k < MAXIMUM_RIDERS; k++)
 	{
-		if (riders[k].ticks > 0 && riders[k].biped_index == biped_index)
-			riders[k].ticks--;
+		if (riders[k].ticks > 0 && riders[k].biped_index == biped_index && --riders[k].ticks == 0)
+		{
+			/* (off the machine: its last move kept in the biped's velocity -
+			Halo 2's jump adds its ground's velocity to the jump's
+			(halo2-decompiled bipeds.cpp 0xe4770), so a player jumping on the
+			walking Scarab lands where he took off; this engine's velocities
+			are a tick's) */
+			velocity->i += riders[k].carried.i;
+			velocity->j += riders[k].carried.j;
+			velocity->k += riders[k].carried.k;
+			if (logging())
+				platform_log("h2 machine riders: %08lx left %08lx, its move %.3f %.3f %.3f kept", (unsigned long)biped_index,
+					(unsigned long)riders[k].machine_index, riders[k].carried.i, riders[k].carried.j, riders[k].carried.k);
+			set_real_vector3d(&riders[k].carried, 0.0f, 0.0f, 0.0f);
+		}
 	}
 }
 
@@ -346,6 +372,7 @@ void h2_machine_riders_end(
 		delta.j = moved.y - biped->object.position.y;
 		delta.k = moved.z - biped->object.position.z;
 		length2 = delta.i * delta.i + delta.j * delta.j + delta.k * delta.k;
+		set_real_vector3d(&riders[k].carried, 0.0f, 0.0f, 0.0f);
 		if (length2 < 1e-10f)
 			continue;
 		if (length2 > MAXIMUM_CARRY * MAXIMUM_CARRY)
@@ -374,6 +401,9 @@ void h2_machine_riders_end(
 				(unsigned long)riders[k].biped_index, (unsigned long)machine_index, (int)riders[k].node_index,
 				moved.x - biped->object.position.x, moved.y - biped->object.position.y, moved.z - biped->object.position.z,
 				moved.x, moved.y, moved.z);
+		riders[k].carried.i = moved.x - biped->object.position.x;
+		riders[k].carried.j = moved.y - biped->object.position.y;
+		riders[k].carried.k = moved.z - biped->object.position.z;
 		object_translate(riders[k].biped_index, &moved, NULL);
 	}
 }

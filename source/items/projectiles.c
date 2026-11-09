@@ -1098,10 +1098,16 @@ boolean projectile_update(
 			where: run_forge_test.sh phaseshot, netns forgephase */
 			if (getenv("HALO_TEST_SHOT_LOG"))
 			{
-				platform_log("shot test: struck %s at %.2f %.2f %.2f",
+				/* (the object's tag and node too: shots and grenades on 03b's
+				Scarab's moving deck, h2_machine_riders.c's tests) */
+				platform_log("shot test: struck %s at %.2f %.2f %.2f%s%s node %d (%s)",
 					collision.type == _collision_result_object ? "an object" :
 					collision.type == _collision_result_structure ? "the structure" : "something else",
-					collision.point.x, collision.point.y, collision.point.z);
+					collision.point.x, collision.point.y, collision.point.z,
+					collision.type == _collision_result_object ? ": " : "",
+					collision.type == _collision_result_object ? tag_get_name(object_get(collision.object_index)->definition_index) : "",
+					collision.type == _collision_result_object ? (int)collision.node_index : -1,
+					tag_get_name(projectile->definition_index));
 			}
 #endif
 			projectile->projectile.ignore_object_index = NONE;

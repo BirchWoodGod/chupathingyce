@@ -57,7 +57,9 @@ enum
 	/* (part of the level cache's builder version: h2_level.c) */
 	/* (7: a machine's apply collision damage scale, in its first unused word) */
 	/* (8: a campaign level's scenery of nodes keeps them, for its cutscenes) */
-	H2_OBJANIM_BUILDER_VERSION = 8,
+	/* (9: a machine moved by named tracks alone - the Scarab - keeps its
+	collision node by node) */
+	H2_OBJANIM_BUILDER_VERSION = 9,
 
 	/* (RASTERIZER_MAXIMUM_NODES_PER_MODEL) */
 	H2_OBJANIM_MAXIMUM_NODES = 44,
