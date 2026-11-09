@@ -9488,6 +9488,15 @@ static void main_test_autoplay(
 		}
 	}
 	switched_for = NONE;
+	/* (only housekeeping volumes left - b30's save_beach_* - and a vehicle
+	waited for: the vehicle) */
+	if (best != NONE && best_score >= 250)
+	{
+		for (k = 0; k < count && volumes[k] != -1 && volumes[k] > -100; k++)
+			;
+		if (k < count)
+			best = NONE;
+	}
 	if (best == NONE)
 	{
 		/* (a vehicle the players are waited for in: the nearest one with a
