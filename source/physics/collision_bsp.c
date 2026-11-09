@@ -1164,6 +1164,7 @@ read by the same arithmetic in the same order, so the walk is the same
 (HALO_PACKED_BSP=0: the tag's nodes; HALO_PACKED_BSP_CHECK=1: both walks,
 their answers compared). Made for the global collision bsp at its first line
 in a map (another bsp - a switch - makes its own), freed with the map. */
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "render_epoch.h"
@@ -1196,6 +1197,11 @@ static struct
 	void const *planes_address;
 	/* (NULL: not packed) */
 	struct collision_bsp_packed_node const *nodes;
+	/* (a model's bsp: whether every line it can stop lies in the sphere
+	below - collision_bsp_vector_bound) */
+	boolean bounded;
+	real_point3d bound_center;
+	real bound_radius;
 } packed_bsp_slots[PACKED_BSP_SLOTS];
 static unsigned long packed_bsp_generation = ~0UL;
 static volatile int packed_bsp_lock;
@@ -1203,10 +1209,14 @@ static void *packed_bsp_level_allocation[4];
 static void *packed_bsp_arena_allocation;
 static struct collision_bsp_packed_node *packed_bsp_arena;
 static long packed_bsp_arena_used;
-static long packed_bsp_count, packed_bsp_nodes;
+static long packed_bsp_count, packed_bsp_nodes, packed_bsp_bounded;
+
+extern int halo_line_ab_off;
 
 static int packed_bsp_mode(void)
 {
+	if ((halo_line_ab_off & 1) && halo_epoch_mutator_alone_inline())
+		return 0;
 	/* (read again at each "@set": a run's A/B, the same fight both ways) */
 	extern volatile unsigned long halo_settings_generation;
 	static unsigned long seen = ~0UL;
@@ -1221,6 +1231,169 @@ static int packed_bsp_mode(void)
 		mode = setting && atoi(setting) == 0 ? 0 : (check && atoi(check) ? 2 : 1);
 	}
 	return mode;
+}
+
+/* (perf/cairo-30fps-2) a model's bsp's bound for lines: a line can stop
+only where it enters or leaves the solid space (a solid leaf's cell: the
+walk's NONE leaves) or on a two-sided surface (its polygon: the surface
+test). Each solid cell is found here as a box holding it - the box of a
+node's space split by its plane, exactly as the box's part on either side
+(its corners and the crossings of its edges), in double - inside the box of
+the bsp's vertices (which holds every surface), widened by a margin for the
+float walk: then every point a line stops at lies in that box, and a line
+that misses the sphere around it stops nowhere in the bsp. A solid cell
+that reaches past it (an open mesh's unbounded solid side), or a bsp
+without vertices, deeper than the walk's stack, or with a plane out of its
+block: no bound. */
+struct bound_box
+{
+	double low[3], high[3];
+};
+
+static boolean bound_box_split(
+	struct bound_box const *box,
+	real_plane3d const *plane,
+	boolean front,
+	struct bound_box *part)
+{
+	double corners[8][3], side[8];
+	static const unsigned char edges[12][2] = {
+		{ 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 }, { 0, 2 }, { 1, 3 }, { 4, 6 }, { 5, 7 }, { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 },
+	};
+	int corner, axis, edge;
+	boolean any = FALSE;
+
+	for (corner = 0; corner < 8; corner++)
+	{
+		for (axis = 0; axis < 3; axis++)
+			corners[corner][axis] = (corner >> axis) & 1 ? box->high[axis] : box->low[axis];
+		side[corner] = corners[corner][0] * plane->n.i + corners[corner][1] * plane->n.j + corners[corner][2] * plane->n.k -
+			plane->d;
+	}
+#define BOUND_TAKE(point) do { for (axis = 0; axis < 3; axis++) { \
+	if (!any || (point)[axis] < part->low[axis]) part->low[axis] = (point)[axis]; \
+	if (!any || (point)[axis] > part->high[axis]) part->high[axis] = (point)[axis]; } any = TRUE; } while (0)
+	for (corner = 0; corner < 8; corner++)
+		if (front ? side[corner] >= 0.0 : side[corner] <= 0.0)
+			BOUND_TAKE(corners[corner]);
+	for (edge = 0; edge < 12; edge++)
+	{
+		double a = side[edges[edge][0]], b = side[edges[edge][1]];
+
+		if ((a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0))
+		{
+			double t = a / (a - b), crossing[3];
+
+			for (axis = 0; axis < 3; axis++)
+				crossing[axis] = corners[edges[edge][0]][axis] +
+					(corners[edges[edge][1]][axis] - corners[edges[edge][0]][axis]) * t;
+			BOUND_TAKE(crossing);
+		}
+	}
+#undef BOUND_TAKE
+	return any;
+}
+
+static boolean bound_solid_cells_inside(
+	struct collision_bsp const *bsp,
+	long node_index,
+	struct bound_box const *box,
+	struct bound_box const *limit,
+	int depth)
+{
+	struct bsp3d_node const *node;
+	struct bound_box part;
+	int axis;
+
+	if (node_index & LONG_MIN)
+	{
+		if (node_index != NONE)
+			return TRUE;
+		for (axis = 0; axis < 3; axis++)
+			if (box->low[axis] < limit->low[axis] || box->high[axis] > limit->high[axis])
+				return FALSE;
+		return TRUE;
+	}
+	if (depth >= 256 || node_index >= bsp->bsp3d.nodes.count)
+		return FALSE;
+	node = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.nodes, node_index, struct bsp3d_node);
+	if (node->plane_designator < 0 || node->plane_designator >= bsp->bsp3d.planes.count)
+		return FALSE;
+	{
+		real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes, node->plane_designator, real_plane3d);
+
+		/* (children[0] behind the plane, [1] in front: the walks') */
+		if (bound_box_split(box, plane, FALSE, &part) &&
+			!bound_solid_cells_inside(bsp, node->children[0], &part, limit, depth + 1))
+		{
+			return FALSE;
+		}
+		if (bound_box_split(box, plane, TRUE, &part) &&
+			!bound_solid_cells_inside(bsp, node->children[1], &part, limit, depth + 1))
+		{
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+static boolean collision_bsp_bound_make(
+	struct collision_bsp const *bsp,
+	real_point3d *center,
+	real *radius)
+{
+	struct bound_box limit, start;
+	double extent = 0.0, margin;
+	long index;
+	int axis;
+
+	if (bsp->vertices.count <= 0 || !bsp->vertices.address)
+		return FALSE;
+	for (index = 0; index < bsp->vertices.count; index++)
+	{
+		struct collision_vertex const *vertex = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, index, struct collision_vertex);
+		double point[3];
+
+		point[0] = vertex->point.x;
+		point[1] = vertex->point.y;
+		point[2] = vertex->point.z;
+		for (axis = 0; axis < 3; axis++)
+		{
+			if (!(point[axis] == point[axis]) || point[axis] > 1.0e6 || point[axis] < -1.0e6)
+				return FALSE;
+			if (!index || point[axis] < limit.low[axis])
+				limit.low[axis] = point[axis];
+			if (!index || point[axis] > limit.high[axis])
+				limit.high[axis] = point[axis];
+		}
+	}
+	for (axis = 0; axis < 3; axis++)
+		if (limit.high[axis] - limit.low[axis] > extent)
+			extent = limit.high[axis] - limit.low[axis];
+	margin = extent * 1.0e-3 + 1.0e-3;
+	for (axis = 0; axis < 3; axis++)
+	{
+		limit.low[axis] -= margin;
+		limit.high[axis] += margin;
+		start.low[axis] = limit.low[axis] - 10.0 * extent - 100.0;
+		start.high[axis] = limit.high[axis] + 10.0 * extent + 100.0;
+	}
+	if (!bound_solid_cells_inside(bsp, 0, &start, &limit, 0))
+		return FALSE;
+	center->x = (real)((limit.low[0] + limit.high[0]) * 0.5);
+	center->y = (real)((limit.low[1] + limit.high[1]) * 0.5);
+	center->z = (real)((limit.low[2] + limit.high[2]) * 0.5);
+	{
+		double half[3], radius_squared = 0.0;
+
+		for (axis = 0; axis < 3; axis++)
+		{
+			half[axis] = (limit.high[axis] - limit.low[axis]) * 0.5;
+			radius_squared += half[axis] * half[axis];
+		}
+		*radius = (real)(sqrt(radius_squared) * (1.0 + 1.0e-4) + margin);
+	}
+	return TRUE;
 }
 
 static unsigned long packed_bsp_slot(struct collision_bsp const *bsp)
@@ -1363,6 +1536,11 @@ static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 			packed_bsp_nodes += node_count;
 		}
 	}
+	/* (a model's: its lines' bound) */
+	packed_bsp_slots[slot].bounded = !level && nodes &&
+		collision_bsp_bound_make(bsp, &packed_bsp_slots[slot].bound_center, &packed_bsp_slots[slot].bound_radius);
+	if (packed_bsp_slots[slot].bounded)
+		packed_bsp_bounded++;
 	/* (kept either way: a bsp left unpacked is not tried again) */
 	packed_bsp_slots[slot].nodes_address = bsp->bsp3d.nodes.address;
 	packed_bsp_slots[slot].node_count = node_count;
@@ -1371,6 +1549,41 @@ static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 	__atomic_store_n(&packed_bsp_slots[slot].bsp, bsp, __ATOMIC_RELEASE);
 	__atomic_store_n(&packed_bsp_lock, 0, __ATOMIC_RELEASE);
 	return nodes;
+}
+
+/* (perf/cairo-30fps-2) a model's bsp's sphere outside which no line stops
+(collision_bsp_bound_make); FALSE when it has none (yet) */
+boolean collision_bsp_vector_bound(
+	struct collision_bsp const *bsp,
+	real_point3d *center,
+	real *radius)
+{
+	unsigned long slot, probe;
+
+	if (!collision_bsp_packed_nodes(bsp))
+		return FALSE;
+	slot = packed_bsp_slot(bsp);
+	for (probe = 0; probe < PACKED_BSP_SLOTS; probe++, slot = (slot + 1) % PACKED_BSP_SLOTS)
+	{
+		struct collision_bsp const *kept = __atomic_load_n(&packed_bsp_slots[slot].bsp, __ATOMIC_ACQUIRE);
+
+		if (kept == bsp)
+		{
+			if (!packed_bsp_slots[slot].bounded)
+				return FALSE;
+			*center = packed_bsp_slots[slot].bound_center;
+			*radius = packed_bsp_slots[slot].bound_radius;
+			return TRUE;
+		}
+		if (!kept)
+			break;
+	}
+	return FALSE;
+}
+
+int collision_bsp_packed_mode(void)
+{
+	return packed_bsp_mode();
 }
 #endif
 

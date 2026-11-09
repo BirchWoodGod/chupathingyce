@@ -12,6 +12,12 @@ COLLISION_MODELS.C
 #include "collision_bsp_definitions.h"
 #include "collision_model_definitions.h"
 #include "collision_models.h"
+#ifdef HALO_LINUX
+#include <math.h>
+#include <stdlib.h>
+#include "collision_bsp.h"
+#include "render_epoch.h"
+#endif
 #include "breakable_surfaces.h" /* port: Halo 2 instances' panes */
 #include "collision_usage.h"
 
@@ -192,6 +198,90 @@ boolean collision_model_test_point(
 
 static LARGE_INTEGER collision_model_test_vector_time;
 
+#ifdef HALO_LINUX
+/* (perf/cairo-30fps-2) a line misses a node's bsp when it misses the
+sphere its bsp's lines can stop in (collision_bsp_vector_bound), carried to
+the world by the node's matrix (its center by the matrix, its radius by the
+scale and the basis' stretch: 1 for an orthonormal basis, else the basis'
+Frobenius norm, which bounds any stretch), widened by a part in a thousand:
+the bsp's test is then left out, with its inverse - no line it could stop
+(HALO_MODEL_LINE_BOUNDS=0: every node tested as before; HALO_PACKED_BSP_CHECK
+tests them anyway and logs a line that stopped) */
+void platform_log(const char *format, ...);
+
+extern int halo_line_ab_off;
+
+static boolean model_line_bounds_on(void)
+{
+	if ((halo_line_ab_off & 2) && halo_epoch_mutator_alone_inline())
+		return FALSE;
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static int on = -1;
+
+	if (on < 0 || seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_MODEL_LINE_BOUNDS");
+
+		seen = halo_settings_generation;
+		on = !(setting && atoi(setting) == 0);
+	}
+	return on > 0;
+}
+
+static boolean model_line_misses_bound(
+	real_matrix4x3 const *matrix,
+	struct collision_bsp const *bsp,
+	real_point3d const *point,
+	real_vector3d const *vector)
+{
+	real_point3d local_center, center;
+	real local_radius, stretch, radius, along, length_squared, t;
+	real_vector3d to_center, closest;
+	real_vector3d const *f = &matrix->forward, *l = &matrix->left, *u = &matrix->up;
+	real ff, ll, uu, fl, fu, lu;
+
+	if (!model_line_bounds_on() || !collision_bsp_vector_bound(bsp, &local_center, &local_radius))
+		return FALSE;
+	ff = f->i*f->i + f->j*f->j + f->k*f->k;
+	ll = l->i*l->i + l->j*l->j + l->k*l->k;
+	uu = u->i*u->i + u->j*u->j + u->k*u->k;
+	fl = f->i*l->i + f->j*l->j + f->k*l->k;
+	fu = f->i*u->i + f->j*u->j + f->k*u->k;
+	lu = l->i*u->i + l->j*u->j + l->k*u->k;
+	if (!(ff == ff && ll == ll && uu == uu && fl == fl && fu == fu && lu == lu) || !(matrix->scale == matrix->scale))
+		return FALSE;
+	if (fabs(ff - 1.0f) < 1.0e-3f && fabs(ll - 1.0f) < 1.0e-3f && fabs(uu - 1.0f) < 1.0e-3f &&
+		fabs(fl) < 1.0e-3f && fabs(fu) < 1.0e-3f && fabs(lu) < 1.0e-3f)
+		stretch = 1.01f;
+	else
+		stretch = (real)sqrt((double)(ff + ll + uu)) * 1.01f;
+	matrix4x3_transform_point(matrix, &local_center, &center);
+	radius = local_radius * (real)fabs(matrix->scale) * stretch * 1.001f + 1.0e-3f;
+	/* (the point of the line nearest the center, t in [0, 1]) */
+	to_center.i = center.x - point->x;
+	to_center.j = center.y - point->y;
+	to_center.k = center.z - point->z;
+	length_squared = vector->i*vector->i + vector->j*vector->j + vector->k*vector->k;
+	along = to_center.i*vector->i + to_center.j*vector->j + to_center.k*vector->k;
+	t = length_squared > 0.0f ? along / length_squared : 0.0f;
+	if (!(t == t))
+		return FALSE;
+	if (t < 0.0f)
+		t = 0.0f;
+	else if (t > 1.0f)
+		t = 1.0f;
+	closest.i = to_center.i - vector->i*t;
+	closest.j = to_center.j - vector->j*t;
+	closest.k = to_center.k - vector->k*t;
+	{
+		real distance_squared = closest.i*closest.i + closest.j*closest.j + closest.k*closest.k;
+
+		return distance_squared == distance_squared && distance_squared > radius*radius;
+	}
+}
+#endif
+
 boolean collision_model_test_vector(
 		struct collision_model_instance const *instance,
 		unsigned long flags,
@@ -238,6 +328,22 @@ boolean collision_model_test_vector(
 					real_matrix4x3 inverted_matrix;
 					real_point3d transformed_point;
 					real_vector3d transformed_vector;
+#ifdef HALO_LINUX
+					boolean outside = model_line_misses_bound(&instance->matrices[node_index], collision_bsp, point, vector);
+
+					if (collision_bsp_packed_mode() == 2)
+					{
+						static unsigned long lines, outside_lines;
+
+						lines++;
+						outside_lines += outside;
+						if (lines % 100000 == 0)
+							platform_log("model line bounds check: %lu node lines, %lu outside their bound", lines, outside_lines);
+					}
+
+					if (outside && collision_bsp_packed_mode() != 2)
+						continue;
+#endif
 
 					matrix4x3_inverse(&instance->matrices[node_index], &inverted_matrix);
 					matrix4x3_transform_point(&inverted_matrix, point, &transformed_point);
@@ -245,6 +351,17 @@ boolean collision_model_test_vector(
 
 					if (collision_bsp_test_vector(flags, collision_bsp, pane_count, pane_count ? pane_flags : NULL, &transformed_point, &transformed_vector, result->bsp_result.t, &result->bsp_result))
 					{
+#ifdef HALO_LINUX
+						if (outside)
+						{
+							/* (HALO_PACKED_BSP_CHECK=1: a line the bound passed over
+							that stopped in the bsp) */
+							static unsigned long differ;
+
+							if (differ++ < 8)
+								platform_log("model line bounds check: a line outside a bound stopped in its bsp (%lu)", differ);
+						}
+#endif
 						result->node_index = node_index;
 						result->region_index = collision_node->region_index;
 						result->bsp_index = perm;

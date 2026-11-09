@@ -472,6 +472,12 @@ static void obstruction_memo_store(
 }
 
 unsigned long obstruction_memo_hits, obstruction_memo_misses;
+
+/* (HALO_LINE_AB, collision_test_vector) the speed-ups off for the tick's
+line under way */
+int halo_line_ab_off;
+unsigned long long vita_host_time_us(void) __attribute__((weak));
+void platform_log(const char *format, ...);
 #endif
 
 #ifdef HALO_LINUX
@@ -1095,6 +1101,39 @@ boolean collision_test_vector(
 	long ignore_object_index,
 	struct collision_result *collision)
 {
+#ifdef HALO_LINUX
+	/* (perf/cairo-30fps-2) HALO_LINE_AB=<bits>: the tick's lines made with
+	those exact speed-ups off and on in turn, each way timed - an A/B on the
+	same mix of lines, in one run (1 the packed bsps, 2 the models' line
+	bounds: collision_bsp.c, collision_models.c) */
+	static int line_ab = -1;
+
+	if (line_ab < 0)
+	{
+		const char *setting = getenv("HALO_LINE_AB");
+
+		line_ab = setting ? atoi(setting) : 0;
+	}
+	if (line_ab > 0 && halo_epoch_mutator_alone_inline())
+	{
+		static unsigned long calls, count[2];
+		static unsigned long long spent[2];
+		int on = (int)(calls++ & 1);
+		unsigned long long from = vita_host_time_us ? vita_host_time_us() : 0;
+		boolean hit;
+
+		halo_line_ab_off = on ? 0 : line_ab;
+		hit = collision_test_vector_internal(flags, point, vector, ignore_object_index, collision, NONE, FALSE);
+		halo_line_ab_off = 0;
+		if (vita_host_time_us)
+			spent[on] += vita_host_time_us() - from;
+		count[on]++;
+		if (calls % 4000 == 0)
+			platform_log("line A/B (HALO_LINE_AB=%d): off %.2f us a line (%lu), on %.2f us (%lu)", line_ab,
+				count[0] ? (double)spent[0] / count[0] : 0.0, count[0], count[1] ? (double)spent[1] / count[1] : 0.0, count[1]);
+		return hit;
+	}
+#endif
 	return collision_test_vector_internal(flags, point, vector, ignore_object_index, collision, NONE, FALSE);
 }
 

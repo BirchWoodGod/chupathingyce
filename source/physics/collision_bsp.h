@@ -186,4 +186,11 @@ void render_debug_collision_surface(
 
 /* ---------- public code */
 
+#ifdef HALO_LINUX
+/* (perf/cairo-30fps-2, collision_bsp.c) a model's bsp's sphere outside which
+no line stops, FALSE when it has none; HALO_PACKED_BSP's mode (2: check) */
+boolean collision_bsp_vector_bound(struct collision_bsp const *bsp, real_point3d *center, real *radius);
+int collision_bsp_packed_mode(void);
+#endif
+
 #endif // __COLLISION_BSP_H
