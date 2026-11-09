@@ -25,11 +25,15 @@ Wine prefix, results) is PRIVATE and lives outside the repo, in `~/halo-test-out
     # comment
     origin player                      # the lane origin is where the player stands when the layout is loaded (default)
     origin X Y Z YAW                   # or an absolute place of the map, YAW in degrees (a map-specific line: ours only)
-    actor NAME CHARACTER WEAPON DIST BEARING [team=covenant|human|player|flood|sentinel] [group=G] [face=player|away|DEG]
+    actor NAME CHARACTER WEAPON DIST BEARING [team=covenant|human|player|flood|sentinel] [group=G] [face=player|away|DEG] [rank=regular|major]
     weapon NAME WEAPON-TAG DIST BEARING
     vehicle NAME VEHICLE-TAG DIST BEARING [face=DEG]
 
 DIST is wu from the origin, BEARING degrees left of the origin's facing; an actor faces the origin unless `face=`.
+`rank=` pins the character's rank (the squad's "major upgrade": regular = none, the default; major = all). Unpinned, Halo 2
+places the major character by chance (an `elite` comes up as `elite_major`, 105/45 instead of 70/30; a `jackal` as
+`jackal_major`, 60 instead of 40), which made the real range's fractions read as 2/3 of the damage now and then.
+Both engines pin it (ours: the carrier squad's major upgrade; the real side: make_layout.py writes the squad's 0x30).
 CHARACTER is a campaign character's tag name (`jackal`, `jackal_sniper`, `grunt_heavy`, `elite_zealot`, `marine_odst`,
 `hunter`, `bugger` ...) and WEAPON a weapon tag name (`*` = the character's own); both must be a (character, weapon)
 the loaded map's own squads use (`@range_variants` lists them). Weapons and vehicles match on a tag-name part

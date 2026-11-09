@@ -13760,7 +13760,7 @@ static short range_variant_find(char const *character, char const *weapon)
 orders matter - the actor is braindead or given orders after) location 0 rewritten and that location
 placed. Returns its unit (NONE and why in `why` if not) */
 long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d const *position, real facing, short team,
-	boolean braindead, long *out_actor_index, char *why, size_t why_size)
+	short rank, boolean braindead, long *out_actor_index, char *why, size_t why_size)
 {
 	static short carrier = NONE;
 	short variant, s, k;
@@ -13819,6 +13819,10 @@ long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d c
 		q->location_scripts[0] = NONE;
 		q->script = NONE;
 		d->actor_palette_index = variant;
+		/* (the rank pinned: Halo 2's squad "major upgrade" none (3) = always the character asked for, all (4) = always its
+		major; the carrier squad's own setting would give the major by chance - a range Elite or Jackal of 1.5x the
+		vitality now and then) */
+		d->major_upgrade = rank == _actor_major_upgrade_all ? _actor_major_upgrade_all : _actor_major_upgrade_none;
 		before_count = actors_of(carrier, before, RT_MAXIMUM_ACTORS);
 		squad_place(carrier, 1, 0);
 		after_count = actors_of(carrier, after, RT_MAXIMUM_ACTORS);

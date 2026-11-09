@@ -54,7 +54,7 @@ The measurements are the same ones the real engine's scripts produce (tools/h2ra
 void platform_log(char const *format, ...);
 long h2_ai_range_variants(char const *filter);
 long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d const *position, real facing, short team,
-	boolean braindead, long *out_actor_index, char *why, size_t why_size);
+	short rank, boolean braindead, long *out_actor_index, char *why, size_t why_size);
 long hs_runtime_end_all_threads(void);
 void h2_range_inject(char const *command, long delay);
 void actor_braindead(long actor_index, boolean braindead);
@@ -74,6 +74,7 @@ struct range_thing
 	real distance, bearing;     /* wu, degrees left of the lane's forward */
 	real face;                  /* degrees; 1000 = toward the origin, 1001 = away */
 	short team;
+	short rank;                 /* 3: the regular character (default), 4: its major (rank=major) - the squad's "major upgrade" */
 	long object_index;
 	long actor_index;
 	real_point3d position;
@@ -484,7 +485,7 @@ static boolean thing_spawn(struct range_thing *thing)
 		thing->object_index = h2_ai_range_spawn(thing->what1, thing->what2, &lifted,
 			(thing->face >= 1000.0f ? (real)atan2((thing->face == 1000.0f ? 1 : -1) * (R.origin.y - at.y), (thing->face == 1000.0f ? 1 : -1) * (R.origin.x - at.x)) :
 				thing->face * (real)(3.14159265358979 / 180.0)),
-			team, TRUE, &actor_index, why, sizeof(why));
+			team, thing->rank, TRUE, &actor_index, why, sizeof(why));
 		thing->actor_index = actor_index;
 		if (thing->object_index == NONE)
 		{
@@ -616,6 +617,8 @@ static boolean layout_read(char const *name)
 				if (!strncmp(tok, "team=", 5))
 					t->team = !strcmp(tok + 5, "covenant") ? 3 : !strcmp(tok + 5, "human") ? 2 : !strcmp(tok + 5, "player") ? 1 :
 						!strcmp(tok + 5, "flood") ? 4 : !strcmp(tok + 5, "sentinel") ? 5 : -1;
+				else if (!strncmp(tok, "rank=", 5))
+					t->rank = !strcmp(tok + 5, "major") ? 4 : 3;
 				else if (!strncmp(tok, "group=", 6))
 					snprintf(t->group, sizeof(t->group), "%s", tok + 6);
 				else if (!strncmp(tok, "face=", 5))
