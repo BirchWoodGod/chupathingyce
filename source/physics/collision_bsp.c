@@ -1615,6 +1615,41 @@ static boolean collision_bsp_bound_get(
 	return FALSE;
 }
 
+/* (perf/cairo-30fps-2) the packed nodes of a bsp3d that is a packed
+collision bsp's own (its first field), NULL otherwise - looked up, never
+made: bsp3d.c's point tests on the level's bsp */
+void const *collision_bsp_packed_lookup(void const *bsp3d)
+{
+	unsigned long slot, probe;
+
+	if (!bsp3d || !packed_bsp_mode() ||
+		__atomic_load_n(&packed_bsp_generation, __ATOMIC_ACQUIRE) != halo_map_generation)
+	{
+		return NULL;
+	}
+	slot = packed_bsp_slot((struct collision_bsp const *)bsp3d);
+	for (probe = 0; probe < PACKED_BSP_SLOTS; probe++, slot = (slot + 1) % PACKED_BSP_SLOTS)
+	{
+		struct collision_bsp const *kept = __atomic_load_n(&packed_bsp_slots[slot].bsp, __ATOMIC_ACQUIRE);
+
+		if ((void const *)kept == bsp3d)
+		{
+			struct collision_bsp const *bsp = kept;
+
+			if (packed_bsp_slots[slot].nodes && packed_bsp_slots[slot].nodes_address == bsp->bsp3d.nodes.address &&
+				packed_bsp_slots[slot].node_count == bsp->bsp3d.nodes.count &&
+				packed_bsp_slots[slot].planes_address == bsp->bsp3d.planes.address)
+			{
+				return packed_bsp_slots[slot].nodes;
+			}
+			return NULL;
+		}
+		if (!kept)
+			break;
+	}
+	return NULL;
+}
+
 int collision_bsp_packed_mode(void)
 {
 	return packed_bsp_mode();

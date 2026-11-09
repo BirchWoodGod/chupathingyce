@@ -103,12 +103,101 @@ static boolean warned_about_bsp3d_nodes;
 
 /* ---------- public code */
 
+#ifdef HALO_LINUX
+void const *collision_bsp_packed_lookup(void const *bsp3d);
+int collision_bsp_packed_mode(void);
+#endif
+
 long bsp3d_test_point(
 	struct bsp3d const *bsp,
 	long node_index,
 	union real_point3d const *point)
 {
 	short depth = 0;
+#ifdef HALO_LINUX
+	/* (perf/cairo-30fps-2) a packed collision bsp's nodes (collision_bsp.c:
+	each with its plane in one line): the same walk, the same values */
+	struct bsp3d_packed_node
+	{
+		real n_i, n_j, n_k, d;
+		long children[2];
+		long plane_designator;
+		long pad;
+	} const *packed = (struct bsp3d_packed_node const *)collision_bsp_packed_lookup(bsp);
+	static int checking = -1;
+
+	if (packed && checking)
+	{
+		if (checking < 0)
+			checking = collision_bsp_packed_mode() == 2;
+		if (checking)
+		{
+			/* (HALO_PACKED_BSP_CHECK=1: both walks, compared) */
+			static unsigned long checks, differ;
+			long packed_leaf, tag_leaf;
+			void platform_log(const char *format, ...);
+
+			checking = 0;
+			packed_leaf = bsp3d_test_point(bsp, node_index, point);
+			checking = -1;
+			packed = NULL;
+			tag_leaf = -2;
+			{
+				long tag_index = node_index;
+				short tag_depth = 0;
+
+				do
+				{
+					struct bsp3d_node const *node;
+
+					if (tag_index < 0 || tag_index >= bsp->nodes.count || tag_depth++ >= MAXIMUM_BSP3D_TRAVERSAL_DEPTH)
+					{
+						tag_leaf = NONE;
+						break;
+					}
+					node = TAG_BLOCK_GET_ELEMENT(&bsp->nodes, tag_index, struct bsp3d_node);
+					tag_index = node->children[plane3d_distance_to_point(
+						TAG_BLOCK_GET_ELEMENT(&bsp->planes, node->plane_designator, real_plane3d), point) >= 0.f];
+				}
+				while (!(tag_index & LONG_MIN));
+				if (tag_leaf == -2)
+					tag_leaf = tag_index != NONE ? tag_index & LONG_MAX : NONE;
+			}
+			checks++;
+			if (tag_leaf != packed_leaf && differ++ < 8)
+				platform_log("packed bsp check: a point's leaf differs (%lu of %lu)", differ, checks);
+			if (checks % 100000 == 0)
+				platform_log("packed bsp check: %lu points, %lu differ", checks, differ);
+			return packed_leaf;
+		}
+	}
+	if (packed)
+	{
+		do
+		{
+			struct bsp3d_packed_node const *node;
+
+			if (node_index < 0 ||
+				node_index >= bsp->nodes.count ||
+				depth++ >= MAXIMUM_BSP3D_TRAVERSAL_DEPTH)
+			{
+				if (!warned_about_bsp3d_nodes)
+				{
+					error(_error_silent, "a bsp3d node is not one of the bsp's, or is more than %d deep",
+						MAXIMUM_BSP3D_TRAVERSAL_DEPTH);
+					warned_about_bsp3d_nodes = TRUE;
+				}
+				return NONE;
+			}
+			node = &packed[node_index];
+			node_index = node->children[((point->x*node->n_i + point->y*node->n_j + point->z*node->n_k) - node->d) >= 0.f];
+		}
+		while (!(node_index & LONG_MIN));
+		if (node_index != NONE)
+			return node_index & LONG_MAX;
+		return NONE;
+	}
+#endif
 
 	do
 	{
