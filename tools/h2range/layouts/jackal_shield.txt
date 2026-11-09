@@ -1,0 +1,5 @@
+# the Jackals with the arm shield (jackal, jackal_major) at 10 wu, for hit registration: a shield held up in front
+# absorbs rounds. Real beach: bearings >= 0 only (a rock stands right of its line).
+origin -274.2 -597.9 22.69 90       # 05a_deltaapproach
+actor jj10 jackal plasma_pistol 10 6
+actor jm10 jackal_major plasma_pistol 10 18

@@ -17,6 +17,7 @@ Wine prefix, results) is PRIVATE and lives outside the repo, in `~/halo-test-out
 |---|---|
 | `layouts/*.txt` | layouts (below). `hit_test` = sniper Jackals at 10 / 20 / 40 wu + Elites; `ai_fight` = Marines vs Elites |
 | `tests/first_uses.txt` | the test script of the first uses: sniper Jackal hit registration, BR on an Elite's shield, Ghost crashes |
+| `tests/jackal_shield.txt`, `tests/ai_fight.txt` | BR / carbine at the Jackals with the arm shield; Marines vs Elites |
 | `compare.py` | `compare.py OURS.jsonl REAL.jsonl [-o table.md]`: one row per test and measure, ratio ours / real |
 
 ## Layout format
@@ -89,10 +90,21 @@ the overlay over it in the game's own mount namespace): one squad per actor at i
 (`rng.py`), fired with XTEST on the lane's own display. Shots at the real Elite and Jackal are measured from `unit_get_shield` /
 `unit_get_health` after each tap. Rules: one tag test at a time (`ps -eo comm | grep halo2_tag_test` first), never DISPLAY :1.
 
+## First results (Nov 9 2026; the tables are in the lane notes, ~/halo-test-out/range-runs/FIRST-USES.md)
+
+* A stationary sniper Jackal (no shield) is hit and hurt by every BR / carbine tap in our engine at 10 / 20 / 30 wu; the real engine's taps hurt it 50-80% of the time.
+* In ours a BR round that hits a Jackal with the arm shield (`jackal`, `jackal_major`) registers and deals 0 to shield and body (36/36 rounds, 60 -> 60); the real engine kills
+  the plain Jackal in 3 BR taps. (`tests/jackal_shield.txt`)
+* BR on an Elite's shield: 6.0 a round on torso/limbs in both engines; the real engine takes 4.0 for hits in the head band, ours 6.0 everywhere.
+* Ghost crash: ours takes 0.53-0.65 of the real body damage at 20 wu/s (none at 10 wu/s dropped); different surfaces, a lead only.
+
 ## Caveats (read before quoting a number)
 
 * The arenas differ: ours is a level's open ground (`05a_deltaapproach`), the real one Zanzibar's beach. Hit registration and
   per-hit damage do not depend on it; anything that does (crash into a wall, fights) does.
 * Our `unit_get_shield`-style numbers are exact per round; the real ones are per tap, divided by the rounds a tap fires
   (BR 3, carbine 1) where a per-round figure is quoted.
-* The real engine's aim height is calibrated per character (a sweep of aim heights at 10 wu, see NOTES).
+* The real engine's bullets meet an AI actor ~0.85 wu above the height `objects_distance_to_position` reports for it, so the real runner sweeps the aim height (one tap per
+  height, lowest that registers = body) at every test; `aim_landed` in its results says whether the sweep found it, and a test where it did not is not a hit rate.
+* The real beach takes no actor 31-44 wu out and has a rock right of its line: real layouts use bearings >= 0 and distances <= 30 (45 works at +20..+60).
+* Ours: BR rounds expire between 40 and 45 wu.
