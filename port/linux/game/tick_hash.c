@@ -254,6 +254,13 @@ void halo_tick_hash_after_tick(void)
 	long time;
 
 	halo_ticks_simulated++;
+	{
+		extern int halo_tick_hash_main_menu_loaded(void);
+
+		/* (the main menu's scene builds its objects as its workers finish: wall-clock, not simulation) */
+		if (halo_tick_hash_main_menu_loaded())
+			return;
+	}
 	if (state < 0)
 	{
 		const char *dump = getenv("HALO_TICK_HASH_DUMP");

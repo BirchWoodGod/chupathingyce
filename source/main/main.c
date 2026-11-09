@@ -1105,6 +1105,15 @@ boolean main_checkpoint_pending_immediate(
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (tick_hash.c) whether the main menu's scenery scene is the loaded map: its objects are the menu's own
+(built by workers when they finish), not the simulation under test */
+int halo_tick_hash_main_menu_loaded(void)
+{
+	return main_globals.main_menu_scenario_loaded;
+}
+#endif
+
 void main_skip_cinematic(
 	void)
 {
