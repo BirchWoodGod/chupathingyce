@@ -218,23 +218,43 @@ static void profile_write(void)
 /* HALO_PROFILE_SECONDS: writes the profile and ends the process after that
 long (a headless run has no window to close, and SDL swallows SIGTERM),
 counted from HALO_PROFILE_START when that is given */
+static void sleep_until(double deadline)
+{
+	struct timespec now;
+
+	/* (sleep() loses up to half a second each time the profiling signal
+	lands on this thread - it rounds the remainder -, which ended runs
+	minutes early: waits against the monotonic clock instead) */
+	for (;;)
+	{
+		double left;
+		struct timespec wait;
+
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		left = deadline - (now.tv_sec + now.tv_nsec * 1e-9);
+		if (left <= 0.0)
+			return;
+		wait.tv_sec = (time_t)left;
+		wait.tv_nsec = (long)((left - (double)wait.tv_sec) * 1e9);
+		nanosleep(&wait, NULL);
+	}
+}
+
 static void *profile_watchdog(void *seconds)
 {
-	/* (sleep returns early when the profiling signal lands on this thread,
-	which ended runs after half a minute: it sleeps out the remainder) */
-	unsigned remaining = (unsigned)(unsigned long)seconds;
 	const char *start = getenv("HALO_PROFILE_START");
+	struct timespec now;
+	double base;
 
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	base = now.tv_sec + now.tv_nsec * 1e-9;
 	if (start && atoi(start) > 0)
 	{
-		unsigned delay = (unsigned)atoi(start);
-
-		while (delay)
-			delay = sleep(delay);
+		base += atoi(start);
+		sleep_until(base);
 		sampling = 1;
 	}
-	while (remaining)
-		remaining = sleep(remaining);
+	sleep_until(base + (double)(unsigned long)seconds);
 	profile_write();
 	_exit(0);
 	return NULL;

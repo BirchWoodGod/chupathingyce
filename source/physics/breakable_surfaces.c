@@ -399,6 +399,130 @@ static short breakable_surface_port_marked[MAXIMUM_BREAKABLE_SURFACES_PER_MAP];
 static struct structure_breakable_surface const *breakable_surface_port_marked_surfaces[MAXIMUM_BREAKABLE_SURFACES_PER_MAP];
 static short breakable_surface_port_marked_count;
 
+/* (perf/cairo-30fps) the marked surfaces by their instance's x (an
+instance's panes are the marked surfaces standing within 0.01 of it: on
+01b ~700 collision tests a tick each walked every marked surface, 3.5% of a
+fight's tick on the harness): the ones whose x is a number in x order, the
+rest (infinite or not a number: the walk's test passes or fails them as
+before) apart. For an object at a finite x, (at - x) only grows with at,
+so the surfaces within 0.01 are one run of the sorted list, found by a
+binary search; each is then tested as the walk tests it. The answers are
+the walk's: the flags are the same whatever order the panes come in, and
+the pane asked for by its local index is the first in the walk's order.
+HALO_BREAKABLE_SORTED=0: the walk, as before. */
+static real breakable_surface_port_sorted_x[MAXIMUM_BREAKABLE_SURFACES_PER_MAP];
+static short breakable_surface_port_sorted[MAXIMUM_BREAKABLE_SURFACES_PER_MAP];
+static short breakable_surface_port_sorted_count;
+static short breakable_surface_port_unsorted[MAXIMUM_BREAKABLE_SURFACES_PER_MAP];
+static short breakable_surface_port_unsorted_count;
+
+/* (a number, not infinite: x - x is NaN for both others) */
+static __inline boolean breakable_surface_port_finite(real x)
+{
+	real difference = x - x;
+
+	return difference == 0.0f;
+}
+
+static boolean breakable_surface_port_sorted_on(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+	{
+		const char *setting = getenv("HALO_BREAKABLE_SORTED");
+
+		on = !setting || atoi(setting) != 0;
+	}
+	return on > 0;
+}
+
+static boolean breakable_surface_port_check_on(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+	{
+		const char *setting = getenv("HALO_BREAKABLE_SORTED_CHECK");
+
+		on = setting && atoi(setting) != 0;
+	}
+	return on > 0;
+}
+
+static void breakable_surface_port_check_note(boolean same, short count)
+{
+	static unsigned long checks, differ, with_panes;
+	void platform_log(const char *format, ...);
+
+	checks++;
+	differ += !same;
+	with_panes += count > 0;
+	if (!same || checks % 100000 == 0)
+		platform_log("breakable sorted check: %lu tests, %lu with panes, %lu differ%s", checks, with_panes, differ,
+			same ? "" : " (THIS ONE)");
+}
+
+static void breakable_surface_port_sort_marked(void)
+{
+	short marked, sorted_count = 0, unsorted_count = 0;
+
+	for (marked = 0; marked < breakable_surface_port_marked_count; marked++)
+	{
+		real x = ((real const *)&breakable_surface_port_marked_surfaces[marked]->unused[2])[0];
+
+		if (breakable_surface_port_finite(x))
+		{
+			/* (insertion: equal x keep the walk's order) */
+			short at = sorted_count;
+
+			while (at > 0 && breakable_surface_port_sorted_x[at - 1] > x)
+			{
+				breakable_surface_port_sorted_x[at] = breakable_surface_port_sorted_x[at - 1];
+				breakable_surface_port_sorted[at] = breakable_surface_port_sorted[at - 1];
+				at--;
+			}
+			breakable_surface_port_sorted_x[at] = x;
+			breakable_surface_port_sorted[at] = marked;
+			sorted_count++;
+		}
+		else
+			breakable_surface_port_unsorted[unsorted_count++] = marked;
+	}
+	breakable_surface_port_sorted_count = sorted_count;
+	breakable_surface_port_unsorted_count = unsorted_count;
+}
+
+/* the marked surfaces (their places in the marked list) that may be panes
+of an instance at x, into candidates; NONE: x is not finite, every marked
+surface may be */
+static short breakable_surface_port_candidates(
+	real x,
+	short *candidates)
+{
+	short low = 0, high = breakable_surface_port_sorted_count, count = 0, index;
+
+	if (!breakable_surface_port_finite(x))
+		return NONE;
+	while (low < high)
+	{
+		short middle = (short)((low + high) / 2);
+
+		if (breakable_surface_port_sorted_x[middle] - x >= -0.01f)
+			high = middle;
+		else
+			low = (short)(middle + 1);
+	}
+	for (index = low; index < breakable_surface_port_sorted_count &&
+		breakable_surface_port_sorted_x[index] - x <= 0.01f; index++)
+	{
+		candidates[count++] = breakable_surface_port_sorted[index];
+	}
+	for (index = 0; index < breakable_surface_port_unsorted_count; index++)
+		candidates[count++] = breakable_surface_port_unsorted[index];
+	return count;
+}
+
 static boolean breakable_surface_port_bsp_has_instances(
 	struct structure_bsp const *structure_bsp)
 {
@@ -425,6 +549,7 @@ static boolean breakable_surface_port_bsp_has_instances(
 				breakable_surface_port_marked_count++;
 			}
 		}
+		breakable_surface_port_sort_marked();
 		counted_bsp = structure_bsp;
 		counted_generation = halo_structure_bsp_generation;
 		counted_count = structure_bsp->breakable_surfaces.count;
@@ -446,6 +571,31 @@ short breakable_surface_port_object_pane(
 		(object = object_try_and_get_and_verify_type(object_index, _object_mask_scenery | _object_mask_machine)) == NULL)
 	{
 		return NONE;
+	}
+	if (breakable_surface_port_sorted_on())
+	{
+		short candidates[MAXIMUM_BREAKABLE_SURFACES_PER_MAP];
+		short count = breakable_surface_port_candidates(object->object.position.x, candidates);
+
+		if (count != NONE)
+		{
+			short candidate, first = NONE;
+
+			/* (the first in the walk's order) */
+			for (candidate = 0; candidate < count; candidate++)
+			{
+				short local;
+
+				marked = candidates[candidate];
+				if ((first == NONE || marked < first) &&
+					breakable_surface_port_instance_pane(breakable_surface_port_marked_surfaces[marked], object, &local) &&
+					local == local_pane)
+				{
+					first = marked;
+				}
+			}
+			return first == NONE ? NONE : breakable_surface_port_marked[first];
+		}
 	}
 	for (marked = 0; marked < breakable_surface_port_marked_count; marked++)
 	{
@@ -476,6 +626,60 @@ short breakable_surface_port_object_flags(
 		(object = object_try_and_get_and_verify_type(object_index, _object_mask_scenery | _object_mask_machine)) == NULL)
 	{
 		return 0;
+	}
+	if (breakable_surface_port_sorted_on())
+	{
+		short candidates[MAXIMUM_BREAKABLE_SURFACES_PER_MAP];
+		short candidate_count = breakable_surface_port_candidates(object->object.position.x, candidates);
+
+		if (candidate_count != NONE)
+		{
+			short candidate;
+
+			/* (the flags are the same in any order: the first pane clears
+			them, each clears its own bit if broken, the count the largest) */
+			for (candidate = 0; candidate < candidate_count; candidate++)
+			{
+				short local;
+
+				marked = candidates[candidate];
+				index = breakable_surface_port_marked[marked];
+				if (breakable_surface_port_instance_pane(breakable_surface_port_marked_surfaces[marked], object, &local) &&
+					local >= 0 && local < 8 * flags_size)
+				{
+					if (!count)
+						csmemset(flags, NONE, flags_size);
+					if (!breakable_surface_extant(index))
+						BIT_VECTOR_SET_FLAG((long *)flags, local, FALSE);
+					count = MAX(count, local + 1);
+				}
+			}
+			if (breakable_surface_port_check_on() && flags_size <= 64)
+			{
+				/* (HALO_BREAKABLE_SORTED_CHECK=1: the walk's answer beside) */
+				byte walked[64];
+				short walked_count = 0;
+
+				for (marked = 0; marked < breakable_surface_port_marked_count; marked++)
+				{
+					short local;
+
+					index = breakable_surface_port_marked[marked];
+					if (breakable_surface_port_instance_pane(breakable_surface_port_marked_surfaces[marked], object, &local) &&
+						local >= 0 && local < 8 * flags_size)
+					{
+						if (!walked_count)
+							csmemset(walked, NONE, flags_size);
+						if (!breakable_surface_extant(index))
+							BIT_VECTOR_SET_FLAG((long *)walked, local, FALSE);
+						walked_count = MAX(walked_count, local + 1);
+					}
+				}
+				breakable_surface_port_check_note(walked_count == count &&
+					(!count || !memcmp(walked, flags, (size_t)flags_size)), count);
+			}
+			return count;
+		}
 	}
 	for (marked = 0; marked < breakable_surface_port_marked_count; marked++)
 	{
