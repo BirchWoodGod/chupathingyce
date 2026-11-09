@@ -1877,6 +1877,9 @@ H2_ALIGN boolean h2_ai_write(
 #include "cache/cache_files.h"
 #include "devices/devices.h"
 #include "game/players.h"
+#include "game/cheats.h"
+
+H2_ALIGN static void ram_reset(void);
 #include "h2_sound.h"
 #include "units/vehicle_scripting.h"
 #include "units/bipeds.h"
@@ -3656,6 +3659,7 @@ H2_ALIGN void h2_ai_map_loaded(
 		rt.command_scripts[i].actor_index = NONE;
 	snprintf(rt.map_name, sizeof(rt.map_name), "%s", map_name);
 	memset(rt.actor_charging, 0, sizeof(rt.actor_charging));
+	ram_reset();
 	platform_log("h2 ai: %s: berserk: Halo 2's charge trigger (0x1aa990) ported; its last-of-type (0x1a9bc0), 0x1a9c50 and "
 		"behaviour 0x42 triggers are this engine's berserk rules, a stand-in until they are decompiled", map_name);
 	rt.pending_bsp = NONE;
@@ -7839,6 +7843,367 @@ H2_ALIGN boolean h2_ai_actor_may_speak(
 	return !c || (c->flags & CS_DIALOGUE) != 0;
 }
 
+/* ---------- Halo 2's vehicle charge (ram) */
+
+/* A driver whose character's vehicle properties for its vehicle give a
+vehicle ram timeout - the generic character's Ghost (3 s), Wraith (0.9 s)
+and Creep (3 s) - rams its target as Halo 2's vehicle_charge and
+vehicle_ram_behavior do. Halo 2's behaviour code is not in the
+decompilation; this follows what the H2EK's tag test shows (h2ekref
+behaviour/ghost_ramming.md, an Elite's Ghost against a mortal player on
+Zanzibar's beach) and the character's fields (the vehicle properties block,
+0xE4, 0xB4 each: ai throttle maximum 0x50, ai ideal turning radius 0x28, ai
+charge repeat timeout 0x7C, ai charge look-ahead time 0x80, ai charge
+consider distance 0x84, ai charge abort distance 0x88, vehicle ram timeout
+0x8C; the element whose unit is the vehicle, the character's own block
+first, then its parents'):
+- it charges a target it fights, within its consider distance (0: any
+distance it fights at - the Ghost charged from 18 wu), no target that cannot
+be hurt (with a deathless player the Ghost parked at 1.8 wu: this engine's
+fight goes on);
+- it steers at where the target will be after its look-ahead time (or
+sooner, as far as it is at its speed) at its throttle maximum (the Ghost
+closed at ~3 wu/s radial, 0.9 throttle);
+- past the target (nearest under its ideal turning radius and drawing
+away, or touching) it runs straight on at full throttle for its ram timeout
+(the Ghost ran out to 15-20 wu), then turns back and charges again (its
+vehicle's own turning: a pass every 8-13 s);
+- farther than its abort distance (when it has one), pressing on a second
+without moving (against a wall, a rock), or with the level between it and
+the target (Halo 2's charge drives its path; this one drives straight), it
+gives up, for its charge repeat timeout (at least a second): this engine's
+own driving takes it on.
+HALO_H2_RAM_LOG=1 logs each phase. */
+
+enum
+{
+	RT_RAM_PROFILES = 32,
+	RT_RAM_NONE = 0,
+	RT_RAM_APPROACH,
+	RT_RAM_RUNOUT,
+	RT_RAM_RESTING
+};
+
+struct rt_ram_profile
+{
+	long variant;               /* the actor variant tag and the vehicle tag it is of */
+	long vehicle;
+	boolean rams;
+	real throttle, ideal_turning_radius, repeat_timeout, look_ahead, consider, abort, ram_timeout;
+};
+
+static struct
+{
+	struct rt_ram_profile profiles[RT_RAM_PROFILES];
+	short profile_count;
+	unsigned char phase[RT_MAXIMUM_ACTORS];
+	long phase_time[RT_MAXIMUM_ACTORS];
+	long target[RT_MAXIMUM_ACTORS];
+	real nearest[RT_MAXIMUM_ACTORS];
+	short stuck[RT_MAXIMUM_ACTORS];   /* ticks pressing on without moving */
+	real_vector3d heading[RT_MAXIMUM_ACTORS];
+	long passes, charges;
+} rt_ram;
+
+static int ram_log(void)
+{
+	static int level = -1;
+
+	if (level < 0)
+		level = getenv("HALO_H2_RAM_LOG") ? atoi(getenv("HALO_H2_RAM_LOG")) : 0;
+	return level;
+}
+
+H2_ALIGN static void ram_reset(void)
+{
+	memset(&rt_ram, 0, sizeof(rt_ram));
+}
+
+/* the last part of a tag's name ("objects\vehicles\ghost\ghost" -> "ghost") */
+static char const *ram_last_part(char const *name)
+{
+	char const *slash = strrchr(name, '\\');
+
+	return slash ? slash + 1 : name;
+}
+
+/* the ram profile of an actor variant (its Halo 2 character, named by
+h2_ai_tag_describe) in a vehicle */
+H2_ALIGN static struct rt_ram_profile const *ram_profile(long variant, long vehicle_definition)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	struct rt_ram_profile *p;
+	char character[96];
+	char const *name, *vehicle_name;
+	long tag = NONE, i, guard;
+	short k;
+
+	for (k = 0; k < rt_ram.profile_count; k++)
+	{
+		if (rt_ram.profiles[k].variant == variant && rt_ram.profiles[k].vehicle == vehicle_definition)
+			return &rt_ram.profiles[k];
+	}
+	if (rt_ram.profile_count >= RT_RAM_PROFILES)
+		return NULL;
+	p = &rt_ram.profiles[rt_ram.profile_count++];
+	memset(p, 0, sizeof(*p));
+	p->variant = variant;
+	p->vehicle = vehicle_definition;
+	name = tag_get_name(variant);
+	vehicle_name = ram_last_part(tag_get_name(vehicle_definition));
+	if (!cache || strncmp(name, "h2\\ai\\", 6))
+		return p;
+	snprintf(character, sizeof(character), "%s", name + 6);
+	if (strchr(character, ' '))
+		*strchr(character, ' ') = '\0';
+	for (i = 0; i < h2_cache_tag_count(cache) && tag == NONE; i++)
+	{
+		struct h2_cache_tag t;
+		char const *n;
+		size_t a, b;
+
+		if (!h2_cache_tag_get(cache, i, &t) || t.group_tag != 'char')
+			continue;
+		n = h2_cache_tag_name(cache, i);
+		a = strlen(n), b = strlen(character);
+		if (a > b && n[a - b - 1] == '\\' && !strcmp(n + a - b, character))
+			tag = i;
+	}
+	/* (the character's own vehicle properties first, then its parents') */
+	for (guard = 0; tag != NONE && guard < MAXIMUM_INHERITANCE; guard++)
+	{
+		struct h2_cache_tag t;
+		long count;
+		unsigned long elements;
+
+		if (!h2_cache_tag_get(cache, tag, &t) || t.group_tag != 'char')
+			break;
+		if (h2_cache_block(cache, t.address + 0xE4, 0xB4, &count, &elements) && count > 0)
+		{
+			for (i = 0; i < count; i++)
+			{
+				unsigned long e = elements + 0xB4 * (unsigned long)i;
+				long unit = h2_cache_reference(cache, e);
+
+				if (unit == NONE || strcmp(ram_last_part(h2_cache_tag_name(cache, unit)), vehicle_name))
+					continue;
+				p->throttle = readf_or(cache, e + 0x50, 1.0f);
+				p->ideal_turning_radius = readf_or(cache, e + 0x28, 4.5f);
+				p->repeat_timeout = readf_or(cache, e + 0x7C, 0.0f);
+				p->look_ahead = readf_or(cache, e + 0x80, 0.0f);
+				p->consider = readf_or(cache, e + 0x84, 0.0f);
+				p->abort = readf_or(cache, e + 0x88, 0.0f);
+				p->ram_timeout = readf_or(cache, e + 0x8C, 0.0f);
+				p->rams = p->ram_timeout > 0.0f;
+				if (p->throttle <= 0.0f)
+					p->throttle = 1.0f;
+				platform_log("h2 ai: ram: %s in %s: %s (%s's vehicle properties: throttle %.2f, ideal turning radius %.2f, look-ahead %.2f s, "
+					"consider %.1f, abort %.1f, repeat %.2f s, ram timeout %.2f s)", name, tag_get_name(vehicle_definition),
+					p->rams ? "rams" : "does not ram", h2_cache_tag_name(cache, tag), p->throttle, p->ideal_turning_radius, p->look_ahead,
+					p->consider, p->abort, p->repeat_timeout, p->ram_timeout);
+				return p;
+			}
+		}
+		tag = h2_cache_reference(cache, t.address + H2C_PARENT);
+	}
+	return p;
+}
+
+/* whether the target can be hurt: Halo 2's Ghost does not charge a
+deathless player (h2ekref ghost_ramming.md) */
+static boolean ram_target_mortal(long unit_index)
+{
+	struct object_datum const *object = object_try_and_get(unit_index);
+
+	if (!object || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
+		TEST_FLAG(object->object.damage_flags, _object_cannot_take_damage_bit))
+	{
+		return FALSE;
+	}
+	if (cheat.deathless_player && object->object.type == _object_type_biped && unit_get(unit_index)->unit.player_index != NONE)
+		return FALSE;
+	return TRUE;
+}
+
+/* whether the level stands between a driver's vehicle and its target (a
+ray a little over the ground, the structure and scenery) */
+static boolean ram_line_blocked(real_point3d const *from, real_point3d const *to)
+{
+	struct collision_result collision;
+	real_point3d start = *from;
+	real_vector3d delta;
+
+	start.z += 0.6f;
+	delta.i = to->x - from->x, delta.j = to->y - from->y, delta.k = to->z + 0.6f - start.z;
+	return collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit), &start, &delta, NONE, &collision);
+}
+
+/* (h2_ai_actor_output) a driver this engine's AI drives: the charge, when
+it rams; TRUE: its output set */
+H2_ALIGN static boolean ram_drive(long actor_index, struct actor_datum *actor, struct object_datum *vehicle, long vehicle_index,
+	struct rt_command_script const *c)
+{
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+	struct rt_ram_profile const *p;
+	struct prop_datum *prop;
+	long target_unit, now = game_time_get();
+	real_point3d origin, at;
+	real_vector3d to, target_velocity, steer, aim;
+	real distance, speed, ahead, throttle;
+	unsigned char phase;
+
+	if (absolute < 0 || absolute >= RT_MAXIMUM_ACTORS || actor->meta.variant_definition_index == NONE)
+		return FALSE;
+	phase = rt_ram.phase[absolute];
+	p = ram_profile(actor->meta.variant_definition_index, vehicle->definition_index);
+	if (ram_log() >= 3 && now % 30 == 0)
+	{
+		struct prop_datum *t = actor->target.target_prop_index != NONE ? prop_try_and_get(actor->target.target_prop_index) : NULL;
+
+		platform_log("h2 ai: ram: %lx rams %d script %d mode %d target prop %lx (unit %lx, enemy %d, mortal %d)", (unsigned long)actor_index,
+			p ? (int)p->rams : -1, c != NULL, (int)actor->state.mode, (unsigned long)actor->target.target_prop_index,
+			t ? (unsigned long)t->unit_index : 0UL, t ? (int)t->enemy : -1, t ? (int)ram_target_mortal(t->unit_index) : -1);
+		if (t && object_try_and_get(t->unit_index))
+			platform_log("h2 ai: ram:   target %s type %d damage flags %lx player %ld deathless %d", tag_get_name(object_get(t->unit_index)->definition_index),
+				(int)object_get(t->unit_index)->object.type, (unsigned long)object_get(t->unit_index)->object.damage_flags,
+				object_get(t->unit_index)->object.type <= _object_type_vehicle ? (long)unit_get(t->unit_index)->unit.player_index : -2L, (int)cheat.deathless_player);
+	}
+	if (!p || !p->rams || c || actor->state.mode < 3 /* combat */ || actor->target.target_prop_index == NONE ||
+		!(prop = prop_try_and_get(actor->target.target_prop_index)) || !prop->enemy || !ram_target_mortal(prop->unit_index))
+	{
+		if (phase != RT_RAM_NONE && phase != RT_RAM_RESTING)
+			rt_ram.phase[absolute] = RT_RAM_NONE;
+		if (phase == RT_RAM_RESTING && now - rt_ram.phase_time[absolute] > (long)(p ? p->repeat_timeout * TICKS_PER_SECOND : 0))
+			rt_ram.phase[absolute] = RT_RAM_NONE;
+		return FALSE;
+	}
+	target_unit = prop->unit_index;
+	/* (a target in a vehicle: the vehicle) */
+	if (object_get(target_unit)->object.parent_object_index != NONE && object_try_and_get(object_get(target_unit)->object.parent_object_index))
+		target_unit = object_get(target_unit)->object.parent_object_index;
+	object_get_origin(vehicle_index, &origin);
+	object_get_origin(target_unit, &at);
+	to.i = at.x - origin.x, to.j = at.y - origin.y, to.k = 0.0f;
+	distance = (real)sqrt(to.i * to.i + to.j * to.j);
+	speed = (real)sqrt(vehicle->object.translational_velocity.i * vehicle->object.translational_velocity.i +
+		vehicle->object.translational_velocity.j * vehicle->object.translational_velocity.j) * (real)TICKS_PER_SECOND;
+	target_velocity = object_get(target_unit)->object.translational_velocity;
+	if (rt_ram.target[absolute] != target_unit && phase != RT_RAM_RESTING)
+		phase = RT_RAM_NONE;
+	switch (phase)
+	{
+	case RT_RAM_RESTING:
+		if (now - rt_ram.phase_time[absolute] <= (long)(MAX(p->repeat_timeout, 1.0f) * TICKS_PER_SECOND))
+			return FALSE;
+		phase = RT_RAM_NONE;
+		/* (fall through) */
+	case RT_RAM_NONE:
+		if ((p->consider > 0.0f && distance > p->consider) || ram_line_blocked(&origin, &at))
+		{
+			if (ram_log() >= 3 && now % 30 == 0)
+				platform_log("h2 ai: ram: %lx not charging %lx at %.1f wu: %s", (unsigned long)actor_index, (unsigned long)target_unit,
+					(double)distance, p->consider > 0.0f && distance > p->consider ? "beyond its consider distance" : "the level in the way");
+			return FALSE;
+		}
+		phase = RT_RAM_APPROACH;
+		rt_ram.phase_time[absolute] = now;
+		rt_ram.nearest[absolute] = distance;
+		rt_ram.stuck[absolute] = 0;
+		rt_ram.target[absolute] = target_unit;
+		rt_ram.charges++;
+		if (ram_log())
+			platform_log("h2 ai: ram: %lx charges %lx from %.1f wu", (unsigned long)actor_index, (unsigned long)target_unit, (double)distance);
+		break;
+	case RT_RAM_APPROACH:
+		if (p->abort > 0.0f && distance > p->abort)
+		{
+			rt_ram.phase[absolute] = RT_RAM_RESTING;
+			rt_ram.phase_time[absolute] = now;
+			if (ram_log())
+				platform_log("h2 ai: ram: %lx gives up at %.1f wu", (unsigned long)actor_index, (double)distance);
+			return FALSE;
+		}
+		if (distance < rt_ram.nearest[absolute])
+			rt_ram.nearest[absolute] = distance;
+		rt_ram.stuck[absolute] = speed < 0.5f && distance > 1.5f ? rt_ram.stuck[absolute] + 1 : 0;
+		if (rt_ram.stuck[absolute] > TICKS_PER_SECOND || ((now + absolute) % 10 == 0 && ram_line_blocked(&origin, &at)))
+		{
+			rt_ram.stuck[absolute] = 0;
+			rt_ram.phase[absolute] = RT_RAM_RESTING;
+			rt_ram.phase_time[absolute] = now;
+			if (ram_log())
+				platform_log("h2 ai: ram: %lx gives up, held at %.1f wu", (unsigned long)actor_index, (double)distance);
+			return FALSE;
+		}
+		/* (past it: nearest within its ideal turning radius and drawing
+		away, or touching) */
+		if (distance < 1.0f || (rt_ram.nearest[absolute] < p->ideal_turning_radius && distance > rt_ram.nearest[absolute] + 0.5f))
+		{
+			phase = RT_RAM_RUNOUT;
+			rt_ram.phase_time[absolute] = now;
+			rt_ram.heading[absolute] = vehicle->object.forward;
+			rt_ram.heading[absolute].k = 0.0f;
+			rt_ram.passes++;
+			if (ram_log())
+				platform_log("h2 ai: ram: %lx passes %lx at %.2f wu (nearest %.2f), %.1f wu/s", (unsigned long)actor_index,
+					(unsigned long)target_unit, (double)distance, (double)rt_ram.nearest[absolute], (double)speed);
+		}
+		break;
+	case RT_RAM_RUNOUT:
+		if (now - rt_ram.phase_time[absolute] >= (long)(p->ram_timeout * TICKS_PER_SECOND + 0.5f))
+		{
+			phase = RT_RAM_APPROACH;
+			rt_ram.phase_time[absolute] = now;
+			rt_ram.nearest[absolute] = distance;
+			if (ram_log())
+				platform_log("h2 ai: ram: %lx turns back at %.1f wu", (unsigned long)actor_index, (double)distance);
+		}
+		break;
+	}
+	rt_ram.phase[absolute] = phase;
+	if (distance > 0.01f)
+		aim.i = to.i / distance, aim.j = to.j / distance, aim.k = 0.0f;
+	else
+		aim = vehicle->object.forward;
+	if (phase == RT_RAM_RUNOUT)
+	{
+		real length = (real)sqrt(rt_ram.heading[absolute].i * rt_ram.heading[absolute].i + rt_ram.heading[absolute].j * rt_ram.heading[absolute].j);
+
+		steer = rt_ram.heading[absolute];
+		if (length > 0.01f)
+			steer.i /= length, steer.j /= length;
+		throttle = 1.0f;
+		aim = steer;
+	}
+	else
+	{
+		/* (where it will be: its look-ahead time on, or the time to get
+		there at this speed when that is sooner) */
+		ahead = speed > 1.0f ? MIN(p->look_ahead, distance / speed) : 0.0f;
+		steer.i = at.x + target_velocity.i * (real)TICKS_PER_SECOND * ahead - origin.x;
+		steer.j = at.y + target_velocity.j * (real)TICKS_PER_SECOND * ahead - origin.y;
+		steer.k = 0.0f;
+		{
+			real length = (real)sqrt(steer.i * steer.i + steer.j * steer.j);
+
+			if (length > 0.01f)
+				steer.i /= length, steer.j /= length;
+			else
+				steer = aim;
+		}
+		throttle = p->throttle;
+	}
+	actor->output.throttle.i = throttle;
+	actor->output.throttle.j = actor->output.throttle.k = 0.0f;
+	actor->output.facing_vector = steer;
+	actor->output.aiming_vector = aim;
+	actor->output.looking_vector = aim;
+	if (ram_log() >= 2 && now % 3 == 0)
+		platform_log("h2 ai: ram: %lx phase %d distance %.2f speed %.2f", (unsigned long)actor_index, (int)phase, (double)distance, (double)speed);
+	return TRUE;
+}
+
 /* (actors.c, after the actor's own moves) a driver of a ground vehicle this
 engine's AI does not drive (its tag no AI driver: the Warthog) driven where
 the actor is going - its path's next point (this engine paths it with its
@@ -8333,6 +8698,12 @@ H2_ALIGN void h2_ai_actor_output(
 		return;
 	}
 	c = command_script_of_actor(actor_index);
+	/* (a driver that rams - Halo 2's vehicle charge -: ram_drive) */
+	if (actor->input.vehicle_driver_type != _actor_vehicle_driver_unknown &&
+		ram_drive(actor_index, actor, vehicle, unit->object.parent_object_index, c))
+	{
+		return;
+	}
 	/* (a driver this engine's AI drives - a Ghost, a Shadow -: its own,
 	unless a command script sends it somewhere it finds no path to for a
 	second: then Halo 2's mesh, as for a Warthog - 03a e13's second Shadow
