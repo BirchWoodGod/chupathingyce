@@ -1036,8 +1036,9 @@ unsigned long long halo_tick_hash_live_objects(void)
 		bytes = (const unsigned char *)header->datum;
 		for (size = 0; size + 4 <= header->data_size; size += 4)
 		{
-			/* (the marker stamp, at 8, is set by the render thread's marking too, at any moment) */
-			hash = (hash ^ (size == 8 ? 0 : *(const unsigned int *)(bytes + size))) * 0x100000001B3ULL;
+			/* (the marker stamp, at 8, and the cached render state index are set by the render thread's marking too, at any moment) */
+			hash = (hash ^ (size == 8 || size == 4 + (long)offsetof(struct _object_datum, cached_render_state_index) ? 0 :
+				*(const unsigned int *)(bytes + size))) * 0x100000001B3ULL;
 		}
 	}
 	return hash;

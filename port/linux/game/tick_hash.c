@@ -334,6 +334,14 @@ void halo_tick_hash_after_tick(void)
 				allocation_hash = hash_words(0xCBF29CE484222325ULL, words, 1);
 				allocation_hash = hash_words(allocation_hash, words + 0xB4 / 4, (0x100 - 0xB4) / 4);
 			}
+			else if (mask && name && !strcmp(name, "object globals") && allocation_size == 152)
+			{
+				/* (the object marker session flag, at 1: the render thread's marking sets it for a while) */
+				unsigned int first = words[0] & ~0xFF00u;
+
+				allocation_hash = hash_words(0xCBF29CE484222325ULL, &first, 1);
+				allocation_hash = hash_words(allocation_hash, words + 1, allocation_size / 4 - 1);
+			}
 			else if (mask && name && !strcmp(name, "objects"))
 				allocation_hash = halo_tick_hash_live_objects();
 			else if (mask && name && !strcmp(name, "effect") && allocation_size > 0x38 && (allocation_size - 0x38) % 0xFC == 0)
