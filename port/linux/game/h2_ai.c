@@ -3215,9 +3215,23 @@ H2_ALIGN static boolean frame_transform(short frame, real_point3d *point)
 		struct object_definition *definition = object_definition_get(object_get(best_object)->definition_index);
 		struct model *model = definition->object.model.index != NONE ? model_definition_get(definition->object.model.index) : NULL;
 		short node = model && f->node < model->nodes.count ? f->node : 0;
-		real_point3d local = *point;
+		real_point3d local = *point, world;
 
-		matrix4x3_transform_point(object_get_node_matrix(best_object, node), &local, point);
+		matrix4x3_transform_point(object_get_node_matrix(best_object, node), &local, &world);
+		/* (a node posed from garbage - 08b e8's Scarab under its twist before
+		track_pose, 57f50ccab - gave its gunners' cs_shoot_point points at
+		1e38 and actor_looking.c's assert: no point but a finite one in the
+		world) */
+		if (!(fabsf(world.x) < 1.0e5f && fabsf(world.y) < 1.0e5f && fabsf(world.z) < 1.0e5f))
+		{
+			static long warnings;
+
+			if (warnings++ < 8)
+				platform_log("h2 ai: reference frame %d: %s's node %d gives %g %g %g - not used", (int)frame, tag_get_name(object_get(best_object)->definition_index),
+					(int)node, (double)world.x, (double)world.y, (double)world.z);
+			return FALSE;
+		}
+		*point = world;
 	}
 	return TRUE;
 }
