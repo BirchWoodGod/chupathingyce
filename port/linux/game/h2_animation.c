@@ -1246,6 +1246,11 @@ static struct
 	{ 25, "aim_still_up", _make_overlay },
 	{ 26, "aim_move_up", _make_overlay },
 	{ 26, "aim_still_up", _make_overlay },
+	/* (Halo 2's dives: the AI's dive from a grenade, actions.c's impulses 8
+	10 11 - Halo 2 has no dive back) */
+	{ 4, "dive_front", _make_base },
+	{ 6, "dive_left", _make_base },
+	{ 7, "dive_right", _make_base },
 	{ 30, "evade_left", _make_base },
 	{ 31, "evade_right", _make_base },
 	{ 35, "stunned_front", _make_base },

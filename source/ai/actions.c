@@ -3835,6 +3835,65 @@ boolean actor_action_try_to_evade(
 	return result;
 }
 
+#ifdef HALO_LINUX
+#include "models/model_animation_definitions.h"
+extern boolean h2_player_physics_level(void);
+
+/* port: Halo 2's unit tag has no dive or evade distance - a dive or an
+evade goes as far as its animation's root motion carries the actor (a
+Grunt's dive 2.0-2.2 wu, its evade 0.6-0.7; an Elite's 2.9 and 1.1; a
+Jackal's 2.3 and 0.9; a Brute's 3.1 and 1.6-1.8). Its bipeds are made here
+with none (0: this engine never dives nor evades, the clear-space test
+needs the distance), so on a Halo 2 level an AI unit whose definition has
+none uses its animation's own: the net displacement of the weapon class's
+animation in that slot (units.h's weapon class animations) */
+real actor_h2_impulse_distance(
+	long unit_index,
+	short weapon_class_animation,
+	real distance)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	struct unit_definition *unit_definition = unit_definition_get(unit->definition_index);
+	struct animation_graph *graph;
+	struct animation_graph_unit_seat *unit_seat;
+	struct animation_graph_weapon_class *weapon_class;
+	struct animation const *animation;
+	short index, frame;
+	real dx = 0.0f, dy = 0.0f;
+
+	if (distance > 0.0f || !h2_player_physics_level() || unit_definition->object.animation_graph.index == NONE)
+		return distance;
+	graph = animation_graph_definition_get(unit_definition->object.animation_graph.index);
+	if (unit->unit.animation.seat_index < 0 || unit->unit.animation.seat_index >= graph->unit_seats.count)
+		return distance;
+	unit_seat = TAG_BLOCK_GET_ELEMENT(&graph->unit_seats, unit->unit.animation.seat_index, struct animation_graph_unit_seat);
+	if (unit->unit.animation.weapon_index < 0 || unit->unit.animation.weapon_index >= unit_seat->weapon_classes.count)
+		return distance;
+	weapon_class = TAG_BLOCK_GET_ELEMENT(&unit_seat->weapon_classes, unit->unit.animation.weapon_index, struct animation_graph_weapon_class);
+	if (weapon_class_animation < 0 || weapon_class_animation >= weapon_class->animations.count)
+		return distance;
+	index = animation_graph_animation_index_get(&weapon_class->animations)[weapon_class_animation].animation_index;
+	if (index < 0 || index >= graph->animations.count)
+		return distance;
+	animation = TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation);
+	if (animation->frame_info_type == 0)
+		return distance;
+	for (frame = 0; frame < animation->frame_count; frame++)
+	{
+		/* (dx dy first in each frame info: dx dy, dx dy dyaw, dx dy dz dyaw) */
+		static short const sizes[4] = { 0, 8, 12, 16 };
+		real const *step;
+
+		if (animation->frame_info_type < 1 || animation->frame_info_type > 3)
+			return distance;
+		step = (real const *)animation_get_frame_info(animation, frame, sizes[animation->frame_info_type]);
+		dx += step[0];
+		dy += step[1];
+	}
+	return (real)sqrt(dx * dx + dy * dy);
+}
+#endif
+
 boolean actor_action_try_to_dive(
 	long actor_index,
 	short escape_direction,
@@ -4365,6 +4424,10 @@ static boolean actor_action_find_escape_from_danger(
 	boolean selected_is_ledge = FALSE;
 	real evade_distance = unit_definition->unit.dive_distance;
 	real_vector2d alignment_vector;
+#ifdef HALO_LINUX
+	/* port: a Halo 2 unit's dive goes as far as its animation (above) */
+	evade_distance = actor_h2_impulse_distance(actor->meta.unit_index, _unit_weapon_class_animation_diving_front, evade_distance);
+#endif
 
 	match_assert(
 		"c:\\halo\\SOURCE\\ai\\actions.c",
