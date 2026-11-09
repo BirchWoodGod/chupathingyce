@@ -9353,6 +9353,7 @@ static void main_test_autoplay(
 	{
 		if (volumes[k] >= 0 && scripts[k] && !strstr(scripts[k], "kill") && !strstr(scripts[k], "breadcrumb") &&
 			!strstr(scripts[k], "music") && !strstr(scripts[k], "flavor") && !strstr(scripts[k], "reminder") &&
+			/* (fall kill volumes: 04b's plummet_*) */ !strstr(scripts[k], "plummet") &&
 			volumes[k] < scenario->trigger_volumes.count && volumes[k] < (long)sizeof(visits) &&
 			visits[volumes[k]] < (mission_bsp ? 3 : 12) && main_test_volume_in_loaded_bsp(TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes,
 				volumes[k], struct scenario_trigger_volume)))
@@ -9407,7 +9408,7 @@ static void main_test_autoplay(
 				strstr(script, "hell") || strstr(script, "tutorial")) ? 300 : 0) +
 			/* (housekeeping threads - 06a's music and breadcrumbs took every
 			step, the mission's tv_hall_a none - after even that) */
-			(strstr(script, "music") || strstr(script, "breadcrumb") || strstr(script, "flavor") ||
+			(strstr(script, "music") || strstr(script, "breadcrumb") || strstr(script, "flavor") || strstr(script, "plummet") ||
 			/* (05a's lights and waterfall toggles: the steps went back and
 			forth between their volumes and never to the mission's
 			vol_approach) */
