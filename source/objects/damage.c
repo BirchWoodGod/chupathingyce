@@ -972,7 +972,16 @@ static void object_damage_shield(
 				_object_being_damaged_by_friendly_bit) ||
 			!TEST_FLAG(
 				damage_resistance->flags,
-				_damage_resistance_always_shields_friendly_damage_bit))
+				_damage_resistance_always_shields_friendly_damage_bit)
+#ifdef HALO_LINUX
+			/* port: not on a Halo 2 level: Halo 2's shield has no friend case
+			(damage.cpp function_d9110 0xd9110: the shield takes the hit's damage
+			by its armor class, whoever struck; the Halo 1 flag "always shields
+			friendly damage" of the stand-in collision model made a friend's
+			hit take the whole damage as shield damage, leak or not) */
+			|| h2_damage_rules()
+#endif
+			)
 		{
 			shield_damage =
 				(1.f - damage_material->shield_leak_fraction) * total_damage;

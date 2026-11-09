@@ -467,12 +467,24 @@ static boolean thing_spawn(struct range_thing *thing)
 	{
 		long actor_index = NONE;
 		real_point3d lifted = at;
+		short team = thing->team;
+
+		/* (no team= : the character's own side - the carrier squad's team would make a Jackal a Marine's friend, and a
+		friend's hit is not an enemy's in the damage rules) */
+		if (team < 0)
+		{
+			char const *c = thing->what1;
+
+			team = strstr(c, "marine") || strstr(c, "odst") || strstr(c, "johnson") || strstr(c, "miranda") || strstr(c, "sergeant") ||
+				strstr(c, "pilot") ? 2 : strstr(c, "flood") || strstr(c, "infection") || strstr(c, "carrier") ? 4 :
+				strstr(c, "sentinel") || strstr(c, "enforcer") ? 5 : 3;
+		}
 
 		lifted.z += 0.05f;
 		thing->object_index = h2_ai_range_spawn(thing->what1, thing->what2, &lifted,
 			(thing->face >= 1000.0f ? (real)atan2((thing->face == 1000.0f ? 1 : -1) * (R.origin.y - at.y), (thing->face == 1000.0f ? 1 : -1) * (R.origin.x - at.x)) :
 				thing->face * (real)(3.14159265358979 / 180.0)),
-			thing->team, TRUE, &actor_index, why, sizeof(why));
+			team, TRUE, &actor_index, why, sizeof(why));
 		thing->actor_index = actor_index;
 		if (thing->object_index == NONE)
 		{
