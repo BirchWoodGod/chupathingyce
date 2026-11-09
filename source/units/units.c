@@ -9869,6 +9869,23 @@ void unit_cause_melee_damage(
 	struct unit_definition *unit_definition =
 		unit_definition_get(unit->definition_index);
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 weapon's strike (an AI's melee animation): Halo 2's
+	one target in the weapon's melee pyramid and the weapon's melee damage
+	(halo2-upstream-work unit_object_type.cpp function_cf3d0 0xcf3d0), not
+	this engine's area damage of the biped's own melee - the stand-in
+	biped's, a cyborg's, killed the Marine beside the one striking */
+	if (target_object_index==NONE &&
+		unit->unit.current_weapon_index!=NONE &&
+		unit->unit.weapon_object_indices[unit->unit.current_weapon_index]!=NONE &&
+		TEST_FLAG(weapon_definition_get(weapon_get(unit->unit.weapon_object_indices[unit->unit.current_weapon_index])->definition_index)->weapon.flags,
+			_weapon_h2_melee_bit))
+	{
+		unit_cause_player_melee_damage_lunge(unit_index, FALSE);
+		unit->unit.melee_attack_state = 0;
+		return;
+	}
+#endif
 	if (unit_definition->unit.melee_damage.index!=NONE)
 	{
 		struct object_marker marker;
