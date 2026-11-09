@@ -1271,6 +1271,15 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		a->defensive.evasion_danger_threshold_defending = readf_or(cache, e ? e + 0x00 : 0, 4.0f);
 		a->defensive.evasion_delay_timer = readf_or(cache, e ? e + 0x04 : 0, 4.0f);
 		a->defensive.evasion_seek_cover_chance = readf_or(cache, e ? e + 0x08 : 0, 0.5f);
+		/* (its evasion proximity threshold and its evasion chance, which this
+		engine's defensive block has no field for: its unused words 0 and 1 -
+		actions.c's Halo 2 evasion) */
+		{
+			real proximity = readf_or(cache, e ? e + 0x0C : 0, 0.0f), chance = readf_or(cache, e ? e + 0x08 : 0, 0.5f);
+
+			memcpy(&a->defensive.unused[0], &proximity, sizeof(real));
+			memcpy(&a->defensive.unused[1], &chance, sizeof(real));
+		}
 		a->defensive.cover_max_distance = 10.0f;
 		a->defensive.cover_damage_threshold = readf_or(cache, v ? v + 0x0C : 0, 0.5f);
 		a->defensive.stalking_discovery_time = 1.0f;

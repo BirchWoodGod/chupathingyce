@@ -3739,6 +3739,10 @@ boolean actor_action_consider_grenade(
 	return result;
 }
 
+#ifdef HALO_LINUX
+real actor_h2_impulse_distance(long unit_index, short weapon_class_animation, real distance);
+#endif
+
 boolean actor_action_try_to_evade(
 	long actor_index)
 {
@@ -3756,8 +3760,15 @@ boolean actor_action_try_to_evade(
 		struct unit_definition *unit_definition =
 			unit_definition_get(unit->definition_index);
 		struct prop_datum *prop = prop_get(actor->target.target_prop_index);
+#ifdef HALO_LINUX
+		/* port: a Halo 2 unit's evade goes as far as its animation (actor_h2_impulse_distance) */
+		real evade_distance = actor_h2_impulse_distance(actor->meta.unit_index, _unit_weapon_class_animation_evade_left,
+			unit_definition->unit.evade_distance);
+#else
+		real evade_distance = unit_definition->unit.evade_distance;
+#endif
 
-		if (unit_definition->unit.evade_distance > 0.0f)
+		if (evade_distance > 0.0f)
 		{
 			real_vector2d const *attractor_vector;
 			real dot;
@@ -3798,7 +3809,7 @@ boolean actor_action_try_to_evade(
 				if (actor_move_try_evasion_direction(
 					actor_index,
 					&alignment_vector,
-					unit_definition->unit.evade_distance,
+					evade_distance,
 					&evade_direction,
 					0.0f,
 					&is_ledge,
@@ -3825,6 +3836,7 @@ boolean actor_action_try_to_evade(
 							actor_index,
 							animation,
 							&alignment_vector);
+						RANGE_STAT(actor_index, result ? "evade" : "evade_failed", animation);
 					}
 				}
 		}
@@ -4721,6 +4733,40 @@ boolean actor_action_handle_evasion(
 		}
 	}
 
+#ifdef HALO_LINUX
+	/* port: Halo 2's evasion (its impulse 0x2e, retail 0x1aea20), not
+	this engine's: with a target it perceives, when its danger passes the
+	character's evasion danger threshold (0: never - a Jackal's) or the
+	target is nearer than its evasion proximity threshold (a Jackal's 1.5
+	wu, others' 0), once its evasion delay since the last has passed, it
+	evades with the evasion chance a second (1 - (1 - chance) ^ seconds a
+	tick; a Grunt's 0.5). This engine read a threshold of 0 as "always"
+	(a Jackal evaded 14-33 times a 40 s fight) and the chance as one to
+	seek cover. The proximity threshold and the chance are kept in the
+	definition's defensive block (h2_ai.c: its unused words 0 and 1) */
+	if (!result && h2_player_physics_level())
+	{
+		real threshold = definition->defensive.evasion_danger_threshold_attacking;
+		real proximity = *(real const *)&definition->defensive.unused[0];
+		real chance = *(real const *)&definition->defensive.unused[1];
+		struct prop_datum const *prop = actor->target.target_prop_index != NONE ? prop_get(actor->target.target_prop_index) : NULL;
+
+		if (prop && prop->visibility > 0 && actor->input.vehicle_index == NONE &&
+			((threshold > 0.0f && actor->emotions.perceived_danger > threshold) || proximity > prop->distance) &&
+			!actor->emotions.evasion_delay_timer)
+		{
+			chance = 1.0f - (real)pow(1.0f - PIN(chance, 0.0f, 1.0f), 1.0f / 30.0f);
+			if (real_seed_random(get_global_random_seed_address()) < chance && actor_action_try_to_evade(actor_index))
+			{
+				actor->emotions.perceived_danger = 0.0f;
+				actor->emotions.evasion_delay_timer = (short)(definition->defensive.evasion_delay_timer * 30.0f);
+				actor->firing_positions.moved_away_from_firing_position = TRUE;
+				result = TRUE;
+			}
+		}
+		return result;
+	}
+#endif
 	if (!result)
 	{
 		if (!actor->emotions.currently_defending || actor->emotions.berserk)
