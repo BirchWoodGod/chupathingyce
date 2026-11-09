@@ -561,6 +561,48 @@ static __inline void *object_header_block_get_inline(long object_index, struct o
 	object_try_and_get_and_verify_type_inline((object_index), (valid_type_flags))
 #define object_header_block_get(object_index, reference) \
 	object_header_block_get_inline((object_index), (reference))
+#elif defined(HALO_LINUX) && !defined(HALO_OBJECTS_C) && !defined(HALO_OBJECTS_NO_INLINE)
+/* (perf/cairo-30fps, test builds - the insider builds testers play) the
+lookups inline when every check objects.c's functions make passes; anything
+else goes to them, which assert as before */
+static __inline void *object_get_and_verify_type_inline(long object_index, unsigned long valid_type_flags)
+{
+	struct object_datum *result = (struct object_datum *)object_header_get(object_index)->datum;
+
+	if (__builtin_expect(TEST_FLAG(valid_type_flags, result->object.type) != 0, 1))
+		return result;
+	return (object_get_and_verify_type)(object_index, valid_type_flags);
+}
+
+static __inline void *object_try_and_get_and_verify_type_inline(long object_index, unsigned long valid_type_flags)
+{
+	struct object_header_datum *header = object_header_try_and_get(object_index);
+	void *result = NULL;
+
+	if (header && TEST_FLAG(valid_type_flags, header->type))
+		result = header->datum;
+	return result;
+}
+
+static __inline void *object_header_block_get_inline(long object_index, struct object_header_block_reference *reference)
+{
+	struct object_header_datum *header = object_header_get(object_index);
+
+	if (__builtin_expect(reference->offset > 0 && reference->offset + reference->size <= header->data_size, 1))
+	{
+		/* (objects.c's function asks object_get too: its type check, all
+		types, passes for any object) */
+		return (byte *)header->datum + reference->offset;
+	}
+	return (object_header_block_get)(object_index, reference);
+}
+
+#define object_get_and_verify_type(object_index, valid_type_flags) \
+	object_get_and_verify_type_inline((object_index), (valid_type_flags))
+#define object_try_and_get_and_verify_type(object_index, valid_type_flags) \
+	object_try_and_get_and_verify_type_inline((object_index), (valid_type_flags))
+#define object_header_block_get(object_index, reference) \
+	object_header_block_get_inline((object_index), (reference))
 #endif
 
 #ifdef HALO_LINUX

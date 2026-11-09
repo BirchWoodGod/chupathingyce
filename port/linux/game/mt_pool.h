@@ -13,6 +13,11 @@ int halo_mt_workers(void);
 the caller; returns once all are done */
 void halo_mt_run(long count, void (*function)(void *context, long index), void *context);
 
+/* the same for the tick's own items, from the tick: each item sees the game
+state as the tick does (render_epoch.h halo_epoch_tick_view) - for reads
+only, while the tick waits for the batch */
+void halo_mt_run_tick(long count, void (*function)(void *context, long index), void *context);
+
 /* the same begun on the workers alone, the caller going on; halo_mt_wait
 finishes it (any items left run on the waiter) - before the next batch, and
 before anything the batch reads changes */

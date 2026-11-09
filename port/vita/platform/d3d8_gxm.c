@@ -8083,6 +8083,9 @@ static const struct record_state *record_state_current(void)
 	const struct record_texture *textures[D3DTSS_MAXSTAGES];
 	struct record_state *block;
 	int stage;
+	/* (HALO_DRAW_PROFILE's "record fine" slots 1-4 for a split record:
+	the textures' blocks, the material, the values, the state block) */
+	unsigned long long fine_from = draw_sampled ? vita_host_time_us() : 0;
 
 	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
 	{
@@ -8090,6 +8093,7 @@ static const struct record_state *record_state_current(void)
 		if (device.textures[stage] && !(textures[stage] = record_texture_current(stage)))
 			return NULL;
 	}
+	DRAW_FINE_ADD(1, fine_from);
 	/* the render and stage states: the last material while nothing of it
 	changed, or one equal to it; else a new one (with the draw's values at
 	0); likewise the values */
@@ -8176,6 +8180,7 @@ static const struct record_state *record_state_current(void)
 	material_found:
 		material_log_reset();
 	}
+	DRAW_FINE_ADD(2, fine_from);
 	if (!values_last || (device_state_dirty & STATE_DIRTY_VALUES))
 	{
 		if (!values_last || !values_match_current(values_last))
@@ -8226,6 +8231,7 @@ static const struct record_state *record_state_current(void)
 		}
 	}
 	device_state_dirty = 0;
+	DRAW_FINE_ADD(3, fine_from);
 	/* (a texture is what its header says; another texture object with the
 	same header draws the same) */
 	if (state_last && state_last->material == material_last && state_last->values == values_last &&
@@ -11053,7 +11059,7 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 			draw_profile_us[3] * per, draw_profile_us[10] * per,
 			draw_profile_us[4] * worker_per, draw_profile_us[5] * worker_per, draw_profile_us[6] * worker_per, draw_profile_us[7] * worker_per);
 		worker_profile_draws = 0;
-		platform_log("record fine (us/draw): begin %.1f key-clear %.1f stages %.1f fu-gather %.1f fu-build %.1f",
+		platform_log("record fine (us/draw): begin %.1f | full: key-clear / split: textures %.1f | stages / material %.1f | fu-gather / values %.1f | fu-build %.1f",
 			draw_fine_us[0] * per, draw_fine_us[1] * per, draw_fine_us[2] * per, draw_fine_us[3] * per, draw_fine_us[4] * per);
 		memset(draw_fine_us, 0, sizeof(draw_fine_us));
 		memset(draw_profile_us, 0, sizeof(draw_profile_us));

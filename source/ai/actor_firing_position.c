@@ -175,6 +175,8 @@ symbols in this file:
 #include "lines_profile.h"
 /* (HALO_AI_PATH_STATE_VERIFY) the nearby test's search made when needed, checked (path_state_verify.c) */
 #include "path_state_verify.h"
+#include "mt_pool.h"
+#include "render_epoch.h"
 #endif
 
 /* ---------- constants */
@@ -1941,6 +1943,66 @@ boolean actor_nearby_firing_positions(
 	return FALSE;
 }
 
+#ifdef HALO_LINUX
+/* (perf/cairo-30fps) HALO_MT_FIRING_LOS=1 (OFF by default: slower on the dev Vita, below; with the tick on its own
+thread and the multi-core workers): the selection's lines of sight cast
+FIRING_LOS_BATCH at a time on the workers and the tick (halo_mt_run_tick),
+ahead of the walk that uses them. A batch is the next candidates in the
+walk's order that its stop test (the post-evaluation bound against the best
+so far) lets through now; the best only rises, so the walk reaches a prefix
+of them and the rest are cast for nothing. Each is cast in full (no moot
+question: firing_position_line_of_sight_needed), where the walk alone may
+leave the expand-source mode's extra lines uncast as moot: a moot candidate's
+full answer is one of the two answers the question found could not make it
+the best, so its post-evaluation finds it not the best as the NONE skipped
+it. A line of sight writes nothing of the game's (the collision tests' marker
+stamps aside), so the walk's choice is the walk's alone (tick hash). On 01b
+a fight's selections cast ~24 lines of sight each, 85-93 ms the longest on
+the Vita, on the tick's core alone. Measured on the dev Vita (01b fights,
+the switch alternated every 600 ticks in one run): on, firing positions 9.1
+ms a frame (longest 67) and ai_update 12.8 ms a tick; off, 7.3 (60) and
+10.8 - the workers' cores (the render worker's, and the fourth with its
+system share) do not give the time back. Kept for a machine where they do. */
+#define FIRING_LOS_BATCH 6
+
+struct firing_los_batch
+{
+	long actor_index;
+	struct firing_position_evaluation_context *evaluation_context;
+	struct firing_position *positions[FIRING_LOS_BATCH];
+	short results[FIRING_LOS_BATCH];
+};
+
+static void firing_los_cast(
+	void *context,
+	long index)
+{
+	struct firing_los_batch *batch= (struct firing_los_batch *)context;
+	struct firing_position copy= *batch->positions[index];
+
+	firing_position_compute_line_of_sight(batch->actor_index, batch->evaluation_context, &copy, NULL);
+	batch->results[index]= copy.line_of_sight;
+}
+
+static boolean firing_los_parallel_on(
+	void)
+{
+	/* (read again at each "@set": a run's A/B, the same fight both ways) */
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen= ~0UL;
+	static int on= -1;
+
+	if (on<0 || seen!=halo_settings_generation)
+	{
+		const char *setting= getenv("HALO_MT_FIRING_LOS");
+
+		seen= halo_settings_generation;
+		on= setting && atoi(setting)!=0;
+	}
+	return on>0 && halo_epoch_threaded && halo_epoch_on_mutator() && halo_mt_workers()>0;
+}
+#endif
+
 short actor_select_firing_position(
 	long actor_index,
 	struct firing_position_evaluation_context *evaluation_context,
@@ -2588,6 +2650,20 @@ short actor_select_firing_position(
 				flying path test is part of its post-evaluation) */
 				lines_of_sight_may_be_moot= !debug_evaluation && !evaluation_context->flying &&
 					(game_connection()!=_game_connection_local || !ai_debug.evaluate_all_positions);
+#ifdef HALO_LINUX
+				/* (the lines of sight cast ahead on the workers: their answers
+				by sorted index, cast_ahead[] set) */
+				boolean parallel_lines= evaluation_context->has_target && !debug_evaluation &&
+					(game_connection()!=_game_connection_local || !ai_debug.evaluate_all_positions) &&
+					firing_los_parallel_on();
+				short ahead_results[MAXIMUM_NUMBER_OF_FIRING_POSITIONS_PER_ENCOUNTER];
+				boolean cast_ahead[MAXIMUM_NUMBER_OF_FIRING_POSITIONS_PER_ENCOUNTER];
+
+				if (parallel_lines)
+				{
+					csmemset(cast_ahead, 0, sizeof(cast_ahead));
+				}
+#endif
 
 				for (index= 0; index<firing_position_count; index++)
 				{
@@ -2624,6 +2700,43 @@ short actor_select_firing_position(
 					}
 					if (firing_position->valid)
 					{
+#ifdef HALO_LINUX
+						if (parallel_lines && !cast_ahead[sorted_index])
+						{
+							/* (this candidate and the next ones the stop test lets
+							through with the best so far) */
+							struct firing_los_batch batch;
+							short ahead, count= 0;
+
+							batch.actor_index= actor_index;
+							batch.evaluation_context= evaluation_context;
+							for (ahead= index; ahead<firing_position_count && count<FIRING_LOS_BATCH; ahead++)
+							{
+								struct firing_position *candidate= &firing_positions[sorted_indices[ahead]];
+
+								if (!candidate->valid ||
+									(evaluation_context->post_evaluation_bounded &&
+										candidate->evaluation+evaluation_context->post_evaluation_bound<=best_evaluation))
+								{
+									break;
+								}
+								batch.positions[count++]= candidate;
+							}
+							halo_mt_run_tick(count, firing_los_cast, &batch);
+							for (ahead= 0; ahead<count; ahead++)
+							{
+								short ahead_index= (short)(batch.positions[ahead]-firing_positions);
+
+								ahead_results[ahead_index]= batch.results[ahead];
+								cast_ahead[ahead_index]= TRUE;
+							}
+						}
+						if (parallel_lines)
+						{
+							firing_position->line_of_sight= ahead_results[sorted_index];
+						}
+						else
+#endif
 						if (evaluation_context->has_target)
 						{
 							firing_position_compute_line_of_sight(actor_index, evaluation_context, firing_position,

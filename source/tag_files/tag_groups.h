@@ -145,6 +145,24 @@ static __inline__ void *tag_block_get_element_inline(struct tag_block const *blo
 #undef TAG_BLOCK_GET_ELEMENT
 #define TAG_BLOCK_GET_ELEMENT(block_address, index, type) \
 	((type *)tag_block_get_element_inline((block_address), (index), sizeof(type)))
+#elif defined(HALO_LINUX) && !defined(HALO_TAG_GROUPS_NO_INLINE)
+/* (perf/cairo-30fps, test builds - the insider builds testers play) the
+element of a block whose index and size pass every check
+tag_block_get_element_with_size makes, inline; anything else goes to it,
+which asserts and logs as before. A call per element of every BSP and
+collision walk otherwise. */
+static __inline__ void *tag_block_get_element_checked_inline(struct tag_block const *block, long index, long element_size)
+{
+	if (__builtin_expect(block && index >= 0 && index < block->count && block->address &&
+		(!block->definition || block->definition->element_size == element_size), 1))
+	{
+		return (void *)((char *)block->address + index * element_size);
+	}
+	return tag_block_get_element_with_size(block, index, element_size);
+}
+#undef TAG_BLOCK_GET_ELEMENT
+#define TAG_BLOCK_GET_ELEMENT(block_address, index, type) \
+	((type *)tag_block_get_element_checked_inline((block_address), (index), sizeof(type)))
 #endif
 
 /* ---------- prototypes/CACHE_FILES.C */
@@ -197,6 +215,41 @@ static __inline__ void *tag_get_inline(long group_tag, long tag_index)
 	return instance->base_address;
 }
 #define tag_get(group_tag, tag_index) tag_get_inline((group_tag), (tag_index))
+#elif defined(HALO_LINUX) && !defined(HALO_CACHE_FILES_C) && !defined(HALO_TAG_GROUPS_NO_INLINE)
+/* (perf/cairo-30fps, test builds) a tag that passes every check of
+cache_files.c's tag_get and cache_get_tag_instance, inline; anything else
+goes to it, which asserts and logs as before */
+struct cache_file_tag_instance;
+extern struct cache_file_tag_instance *global_tag_instances;
+extern long halo_loaded_tag_count;
+struct halo_tag_instance_layout
+{
+	long group_tag;
+	long parent_group_tags[2];
+	long tag_index;
+	char *name;
+	void *base_address;
+	unsigned long unused[2];
+};
+static __inline__ void *tag_get_checked_inline(long group_tag, long tag_index)
+{
+	short absolute_index = (short)tag_index;
+	struct halo_tag_instance_layout *instance;
+
+	if (__builtin_expect(absolute_index >= 0 && absolute_index < halo_loaded_tag_count && global_tag_instances, 1))
+	{
+		instance = &((struct halo_tag_instance_layout *)global_tag_instances)[absolute_index];
+		if (__builtin_expect(instance->base_address &&
+			(instance->group_tag == group_tag || instance->parent_group_tags[0] == group_tag ||
+				instance->parent_group_tags[1] == group_tag) &&
+			(!(tag_index & 0xFFFF0000) || instance->tag_index == tag_index), 1))
+		{
+			return instance->base_address;
+		}
+	}
+	return tag_get(group_tag, tag_index);
+}
+#define tag_get(group_tag, tag_index) tag_get_checked_inline((group_tag), (tag_index))
 #endif
 
 /* ---------- globals */

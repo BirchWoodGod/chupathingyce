@@ -109,6 +109,13 @@ void halo_epoch_register_mutator(void)
 		(unsigned long)(mutator_stack_high - mutator_stack_low) / 1024);
 }
 
+__thread int halo_epoch_tick_view;
+
+int halo_epoch_sees_tick(void)
+{
+	return halo_epoch_on_mutator() || (halo_mt_parallel && halo_epoch_tick_view);
+}
+
 int halo_epoch_on_mutator(void)
 {
 	uintptr_t here = (uintptr_t)__builtin_frame_address(0);
@@ -382,7 +389,7 @@ int halo_epoch_datum_hidden_from_caller(const struct data_array *data, long abso
 	headers a tick in objects_update alone) paid a dmb each on the Vita. */
 	if (halo_epoch_active)
 	{
-		mutator = halo_epoch_on_mutator();
+		mutator = halo_epoch_sees_tick();
 		if (!mutator)
 			__atomic_thread_fence(__ATOMIC_ACQUIRE);
 	}
@@ -394,7 +401,7 @@ int halo_epoch_datum_hidden_from_caller(const struct data_array *data, long abso
 	if (state == _halo_epoch_datum_live)
 		return 0;
 	if (mutator < 0)
-		mutator = halo_epoch_on_mutator();
+		mutator = halo_epoch_sees_tick();
 	return mutator ? state == _halo_epoch_datum_tombstoned : state == _halo_epoch_datum_created;
 }
 
@@ -451,15 +458,27 @@ void halo_epoch_guard_constructions(struct data_array *data)
 int halo_epoch_datum_hidden_from_get(const struct data_array *data, long absolute_index)
 {
 	int state;
+	int tick = -1;
 
+	/* (the fence orders a reader's identifier read before its marks read;
+	the tick reads what it wrote itself, in its own order, and its batch
+	workers after the batch's lock: no fence for them - a dmb on every
+	datum_get of the tick's on the Vita, as halo_epoch_datum_hidden_from_
+	caller already left out) */
 	if (halo_epoch_active)
-		__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	{
+		tick = halo_epoch_sees_tick();
+		if (!tick)
+			__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	}
 	if (!MARK_FLAG(data))
 		return 0;
 	state = halo_epoch_datum_state(data, absolute_index);
 	if (state == _halo_epoch_datum_live)
 		return 0;
-	if (halo_epoch_on_mutator())
+	if (tick < 0)
+		tick = halo_epoch_sees_tick();
+	if (tick)
 		return state == _halo_epoch_datum_tombstoned;
 	if (state == _halo_epoch_datum_created)
 	{

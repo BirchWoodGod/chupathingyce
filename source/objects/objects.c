@@ -379,6 +379,22 @@ static __inline void *object_try_and_get_and_verify_type_local(long object_index
 	object_try_and_get_and_verify_type_local((object_index), (valid_type_flags))
 #endif
 
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE) && !defined(HALO_OBJECTS_NO_INLINE)
+/* (perf/cairo-30fps, test builds) this file's own lookups inline from here
+on when the function's check passes; else the function, which asserts */
+static __inline void *object_get_and_verify_type_local(long object_index, unsigned long valid_type_flags)
+{
+	struct object_datum *result = (struct object_datum *)object_header_get(object_index)->datum;
+
+	if (__builtin_expect(TEST_FLAG(valid_type_flags, result->object.type) != 0, 1))
+		return result;
+	return (object_get_and_verify_type)(object_index, valid_type_flags);
+}
+
+#define object_get_and_verify_type(object_index, valid_type_flags) \
+	object_get_and_verify_type_local((object_index), (valid_type_flags))
+#endif
+
 void object_iterator_new(
 	struct object_iterator *iterator,
 	unsigned long type_flags,
