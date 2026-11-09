@@ -8496,7 +8496,17 @@ static void main_test_autoplay_toward_bsp(
 	char const *why)
 {
 	short n, nth = 0;
+	boolean h2_scripts_level(void);
 
+	/* (a Halo CE level: straight there - its switches are its scripts' own,
+	and a switch trigger's BSP on the way (c10's 4 for 5) left the next step
+	to pull elsewhere) */
+	if (!h2_scripts_level() && wanted >= 0 && wanted < scenario->structure_bsp_references.count)
+	{
+		platform_log("autoplay: %s waits for BSP %d: switched to it (Halo CE level)", why, (int)wanted);
+		scenario_switch_structure_bsp(wanted);
+		return;
+	}
 	for (n = 0; n < scenario->bsp_switch_trigger_volumes.count; n++)
 	{
 		struct main_test_bsp_switch_trigger_volume *switch_volume = TAG_BLOCK_GET_ELEMENT(
