@@ -42,6 +42,7 @@ The measurements are the same ones the real engine's scripts produce (tools/h2ra
 #include "items/projectiles.h"
 #include "math/real_math.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,6 +57,10 @@ long h2_ai_range_variants(char const *filter);
 long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d const *position, real facing, short team,
 	short rank, boolean braindead, long *out_actor_index, char *why, size_t why_size);
 long hs_runtime_end_all_threads(void);
+void h2_ai_range_see(long actor_index, long unit_index);
+short h2_ai_range_squad(char const *name, int place, long *actors, short maximum);
+void h2_ai_range_describe(long actor_index, char *out, size_t size);
+void unit_kill(long unit_index);
 void h2_range_inject(char const *command, long delay);
 void actor_braindead(long actor_index, boolean braindead);
 boolean cinematic_in_progress(void);
@@ -1336,6 +1341,281 @@ static void script_file_add(char const *path)
 	fclose(file);
 }
 
+/* ---- watch: one actor over time - where it is, how fast it moves, the animation it plays, its action, status and
+voice (the AI / animation / sound audit, tools/h2range/tests/audit_*.txt). "watch NAME SECONDS [see=S] [flee=S]
+[unflee=S] [kill=S] [every=TICKS]": NAME spawned fresh and awake, the player made known to it at second S (see=), the
+ai_debug_flee_always switch on / off (flee=, unflee=), killed (kill=); a row every TICKS (3) to range-track.tsv:
+tick, seconds, name, x y z, horizontal speed wu/s over the row's ticks, animation, frame, action, combat status,
+target type, fire state, emotions. Its voice's lines go to the same file (h2_range_voice). */
+
+struct test_watch
+{
+	char name[32];
+	int seconds, every;
+	int see, flee, unflee, kill;
+	long start;
+	real_point3d last;
+	boolean have_last;
+};
+static struct test_watch W;
+static FILE *track_file;
+
+static void track_line(char const *format, ...) __attribute__((format(printf, 1, 2)));
+static void track_line(char const *format, ...)
+{
+	va_list arguments;
+
+	if (!track_file)
+	{
+		char path[300];
+
+		snprintf(path, sizeof(path), "%s/range-track.tsv", R.out_folder[0] ? R.out_folder : ".");
+		track_file = fopen(path, "a");
+		if (!track_file)
+			return;
+	}
+	va_start(arguments, format);
+	vfprintf(track_file, format, arguments);
+	va_end(arguments);
+	fputc('\n', track_file);
+	fflush(track_file);
+}
+
+/* (unit_dialogue.c) a unit's vocalization chosen, the Halo 2 line it speaks ("-": none) */
+H2_ALIGN void h2_range_voice(long unit_index, short vocalization_type, char const *type_name, char const *line)
+{
+	int i;
+	char const *who = "?";
+	char unit_name[16];
+
+	if (!R.env_started)
+		return;
+	for (i = 0; i < R.thing_count; i++)
+	{
+		if (R.things[i].object_index == unit_index)
+			who = R.things[i].name;
+	}
+	if (!strcmp(who, "?"))
+	{
+		snprintf(unit_name, sizeof(unit_name), "u%lx", (unsigned long)unit_index);
+		who = unit_name;
+	}
+	track_line("voice\t%ld\t%.2f\t%s\t%d\t%s\t%s", (long)game_time_get(), (double)(game_time_get() - W.start) / RANGE_TICKS_PER_SECOND, who,
+		(int)vocalization_type, type_name ? type_name : "?", line ? line : "-");
+}
+
+/* "watch @SQUAD ...": a level squad placed (its own orders and zones), every actor of it tracked as SQUAD/N */
+static boolean test_watch_squad_update(void)
+{
+	long now = game_time_get();
+	long second = (now - W.start) / RANGE_TICKS_PER_SECOND;
+	boolean on_second = R.step != 0 && (now - W.start) % RANGE_TICKS_PER_SECOND == 0;
+	long actors[32];
+	short count, k;
+	char line[200];
+	static real_point3d last[32];
+	static boolean have[32];
+
+	if (R.step == 0)
+	{
+		hs_compile_and_evaluate("ai_debug_flee_always 0");
+		h2_ai_range_squad(W.name + 1, 3, actors, 32);
+		count = h2_ai_range_squad(W.name + 1, 1, actors, 32);
+		if (count < 0)
+		{
+			platform_log("range: watch: no squad %s in this level", W.name + 1);
+			return FALSE;
+		}
+		memset(have, 0, sizeof(have));
+		W.start = now;
+		R.step = 1;
+		track_line("start\t%ld\t0\t%s\t%d actors", (long)now, W.name, (int)count);
+		return TRUE;
+	}
+	count = h2_ai_range_squad(W.name + 1, 0, actors, 32);
+	if (count < 0)
+		count = 0;
+	if (on_second && W.see >= 0 && second == W.see && player_unit_get())
+	{
+		for (k = 0; k < count; k++)
+			h2_ai_range_see(actors[k], R.player_unit);
+		track_line("event\t%ld\t%ld\t%s\tsee", (long)now, second, W.name);
+	}
+	if (on_second && W.flee >= 0 && second == W.flee)
+	{
+		hs_compile_and_evaluate("ai_debug_flee_always 1");
+		track_line("event\t%ld\t%ld\t%s\tflee", (long)now, second, W.name);
+	}
+	if (on_second && W.unflee >= 0 && second == W.unflee)
+	{
+		hs_compile_and_evaluate("ai_debug_flee_always 0");
+		track_line("event\t%ld\t%ld\t%s\tunflee", (long)now, second, W.name);
+	}
+	if (on_second && W.kill >= 0 && second == W.kill)
+	{
+		h2_ai_range_squad(W.name + 1, 2, actors, 32);
+		track_line("event\t%ld\t%ld\t%s\tkill", (long)now, second, W.name);
+	}
+	if ((now - W.start) % W.every == 0)
+	{
+		for (k = 0; k < count && k < 32; k++)
+		{
+			struct actor_datum *actor = (struct actor_datum *)datum_try_and_get(actor_data, actors[k]);
+			long unit_index = actor ? actor->meta.unit_index : NONE;
+			real_point3d at;
+			real speed = 0.0f;
+			char what[300];
+
+			if (unit_index == NONE || !object_try_and_get(unit_index))
+				continue;
+			object_get_origin(unit_index, &at);
+			if (have[k])
+				speed = (real)sqrt((at.x - last[k].x) * (at.x - last[k].x) + (at.y - last[k].y) * (at.y - last[k].y)) * RANGE_TICKS_PER_SECOND / (real)W.every;
+			last[k] = at;
+			have[k] = TRUE;
+			h2_ai_range_describe(actors[k], what, sizeof(what));
+			track_line("track\t%ld\t%.2f\t%s/%d\t%.3f\t%.3f\t%.3f\t%.3f\t%s\tu%lx", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name + 1, (int)k,
+				(double)at.x, (double)at.y, (double)at.z, (double)speed, what, (unsigned long)unit_index);
+		}
+	}
+	if (now - W.start >= W.seconds * RANGE_TICKS_PER_SECOND)
+	{
+		hs_compile_and_evaluate("ai_debug_flee_always 0");
+		track_line("end\t%ld\t%.2f\t%s", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name);
+		h2_ai_range_squad(W.name + 1, 3, actors, 32);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* "fight SECONDS SQUAD...": level squads placed together and left to fight SECONDS (their voices to range-track.tsv), then erased */
+static struct { int seconds; char squads[6][48]; int count; long start; } FG;
+
+static boolean test_fight_update(void)
+{
+	long now = game_time_get(), actors[32];
+	int i;
+
+	if (R.step == 0)
+	{
+		for (i = 0; i < FG.count; i++)
+		{
+			h2_ai_range_squad(FG.squads[i], 3, actors, 32);
+			if (h2_ai_range_squad(FG.squads[i], 1, actors, 32) < 0)
+				platform_log("range: fight: no squad %s in this level", FG.squads[i]);
+		}
+		FG.start = now;
+		W.start = now;
+		R.step = 1;
+		track_line("start\t%ld\t0\tfight:%s\t%d squads", (long)now, FG.squads[0], FG.count);
+		return TRUE;
+	}
+	if ((now - FG.start) % (5 * RANGE_TICKS_PER_SECOND) == 0)
+	{
+		char counts[200] = "";
+
+		for (i = 0; i < FG.count; i++)
+			snprintf(counts + strlen(counts), sizeof(counts) - strlen(counts), " %s=%d", FG.squads[i], (int)h2_ai_range_squad(FG.squads[i], 0, actors, 32));
+		track_line("living\t%ld\t%.2f\tfight\t%s", (long)now, (double)(now - FG.start) / RANGE_TICKS_PER_SECOND, counts);
+	}
+	if (now - FG.start >= FG.seconds * RANGE_TICKS_PER_SECOND)
+	{
+		track_line("end\t%ld\t%.2f\tfight", (long)now, (double)(now - FG.start) / RANGE_TICKS_PER_SECOND);
+		for (i = 0; i < FG.count; i++)
+			h2_ai_range_squad(FG.squads[i], 3, actors, 32);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static boolean test_watch_update(void)
+{
+	long now = game_time_get();
+	struct range_thing *t = thing_find(W.name);
+	long second = (now - W.start) / RANGE_TICKS_PER_SECOND;
+	boolean on_second = R.step != 0 && (now - W.start) % RANGE_TICKS_PER_SECOND == 0;
+
+	if (!t || t->kind != THING_ACTOR)
+	{
+		platform_log("range: watch: no actor %s in the layout", W.name);
+		return FALSE;
+	}
+	if (R.step == 0)
+	{
+		int i;
+
+		/* (alone: the layout's other actors, spawned by "load", taken away) */
+		for (i = 0; i < R.thing_count; i++)
+		{
+			if (R.things[i].kind == THING_ACTOR && R.things[i].object_index != NONE && object_try_and_get(R.things[i].object_index))
+				object_delete(R.things[i].object_index);
+			if (R.things[i].kind == THING_ACTOR)
+				R.things[i].object_index = R.things[i].actor_index = NONE;
+		}
+		if (!thing_spawn(t))
+			return FALSE;
+		if (t->actor_index != NONE)
+			actor_braindead(t->actor_index, FALSE);
+		hs_compile_and_evaluate("ai_debug_flee_always 0");
+		W.start = now;
+		W.have_last = FALSE;
+		R.step = 1;
+		track_line("start\t%ld\t0\t%s\t%s\t%s", (long)now, W.name, t->what1, t->what2);
+		return TRUE;
+	}
+	if (on_second && W.see >= 0 && second == W.see && t->actor_index != NONE && player_unit_get())
+	{
+		h2_ai_range_see(t->actor_index, R.player_unit);
+		track_line("event\t%ld\t%ld\t%s\tsee", (long)now, second, W.name);
+	}
+	if (on_second && W.flee >= 0 && second == W.flee)
+	{
+		hs_compile_and_evaluate("ai_debug_flee_always 1");
+		track_line("event\t%ld\t%ld\t%s\tflee", (long)now, second, W.name);
+	}
+	if (on_second && W.unflee >= 0 && second == W.unflee)
+	{
+		hs_compile_and_evaluate("ai_debug_flee_always 0");
+		track_line("event\t%ld\t%ld\t%s\tunflee", (long)now, second, W.name);
+	}
+	if (on_second && W.kill >= 0 && second == W.kill && t->object_index != NONE && object_try_and_get(t->object_index))
+	{
+		unit_kill(t->object_index);
+		track_line("event\t%ld\t%ld\t%s\tkill", (long)now, second, W.name);
+	}
+	if ((now - W.start) % W.every == 0 && t->object_index != NONE && object_try_and_get(t->object_index))
+	{
+		real_point3d at;
+		real speed = 0.0f;
+		char what[300];
+
+		object_get_origin(t->object_index, &at);
+		if (W.have_last)
+		{
+			real dx = at.x - W.last.x, dy = at.y - W.last.y;
+
+			speed = (real)sqrt(dx * dx + dy * dy) * RANGE_TICKS_PER_SECOND / (real)W.every;
+		}
+		W.last = at;
+		W.have_last = TRUE;
+		what[0] = 0;
+		if (t->actor_index != NONE)
+			h2_ai_range_describe(t->actor_index, what, sizeof(what));
+		track_line("track\t%ld\t%.2f\t%s\t%.3f\t%.3f\t%.3f\t%.3f\t%s", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name,
+			(double)at.x, (double)at.y, (double)at.z, (double)speed, what);
+	}
+	if (now - W.start >= W.seconds * RANGE_TICKS_PER_SECOND)
+	{
+		hs_compile_and_evaluate("ai_debug_flee_always 0");
+		track_line("end\t%ld\t%.2f\t%s", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name);
+		if (t->object_index != NONE && object_try_and_get(t->object_index))
+			object_delete(t->object_index);
+		t->object_index = t->actor_index = NONE;
+		return FALSE;
+	}
+	return TRUE;
+}
+
 static boolean line_start(char const *line)
 {
 	char word[16] = "";
@@ -1421,6 +1701,50 @@ static boolean line_start(char const *line)
 			return FALSE;
 		return TRUE;
 	}
+	if (!strcmp(word, "watch"))
+	{
+		char *k;
+
+		memset(&W, 0, sizeof(W));
+		W.seconds = 20;
+		W.every = 3;
+		W.see = W.flee = W.unflee = W.kill = -1;
+		if (sscanf(line, "%*s %31s %d", W.name, &W.seconds) < 1)
+			return FALSE;
+		if ((k = (char *)arg_value(line, "see=")) != NULL)
+			W.see = atoi(k);
+		if ((k = (char *)arg_value(line, "flee=")) != NULL)
+			W.flee = atoi(k);
+		if ((k = (char *)arg_value(line, "unflee=")) != NULL)
+			W.unflee = atoi(k);
+		if ((k = (char *)arg_value(line, "kill=")) != NULL)
+			W.kill = atoi(k);
+		if ((k = (char *)arg_value(line, "every=")) != NULL && atoi(k) > 0)
+			W.every = atoi(k);
+		return TRUE;
+	}
+	if (!strcmp(word, "fight"))
+	{
+		char const *p = line + 5;
+		int n = 0;
+
+		memset(&FG, 0, sizeof(FG));
+		if (sscanf(p, "%d%n", &FG.seconds, &n) < 1)
+			return FALSE;
+		p += n;
+		while (FG.count < 6 && sscanf(p, "%47s%n", FG.squads[FG.count], &n) == 1)
+		{
+			FG.count++;
+			p += n;
+		}
+		return FG.count > 0;
+	}
+	if (!strcmp(word, "hs"))
+	{
+		/* "hs LINE": a console line (ours: the script compiler's; the real runner sends it to the tag test's console) */
+		hs_compile_and_evaluate(line + 3);
+		return FALSE;
+	}
 	if (!strcmp(word, "heal"))
 	{
 		char name[32];
@@ -1505,6 +1829,10 @@ static boolean line_update(void)
 		return test_ai_update();
 	if (!strcmp(word, "crash"))
 		return test_crash_update();
+	if (!strcmp(word, "fight"))
+		return test_fight_update();
+	if (!strcmp(word, "watch"))
+		return W.name[0] == '@' ? test_watch_squad_update() : test_watch_update();
 	return FALSE;
 }
 

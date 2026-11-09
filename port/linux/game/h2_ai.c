@@ -13759,6 +13759,85 @@ static short range_variant_find(char const *character, char const *weapon)
 /* an actor of the level's palette made at a place: a carrier squad's (one with a starting location, no
 orders matter - the actor is braindead or given orders after) location 0 rewritten and that location
 placed. Returns its unit (NONE and why in `why` if not) */
+/* (test range, "watch @SQUAD") a level squad by name: placed (place 1), killed (2, as ai_kill), erased (3, as ai_erase); its
+living actors */
+short h2_ai_range_squad(char const *name, int place, long *actors, short maximum)
+{
+	short i, squad = NONE;
+
+	if (!rt.loaded)
+		return -1;
+	for (i = 0; i < rt.squad_count; i++)
+	{
+		if (!strcmp(rt.squads[i].name, name))
+			squad = i;
+	}
+	if (squad == NONE)
+		return -1;
+	if (place == 1)
+		squad_place(squad, NONE, NONE);
+	else if (place >= 2 && squad_reference(squad) != NONE)
+	{
+		if (place == 2)
+			ai_scripting_kill(squad_reference(squad));
+		else
+		{
+			ai_scripting_erase(squad_reference(squad));
+			squad_vehicles_erase(squad);
+		}
+	}
+	return actors_of(squad, actors, maximum);
+}
+
+/* (test range, h2_range.c "watch") the player made known to one actor, as ai_magically_see_object does */
+void h2_ai_range_see(long actor_index, long unit_index)
+{
+	long prop_index;
+	struct actor_datum *actor = actor_try_and_get(actor_index);
+
+	if (!actor || unit_index == NONE)
+		return;
+	if (actor->meta.encounter_index != NONE)
+		encounter_force_activate(actor->meta.encounter_index);
+	prop_index = prop_get_base_by_unit_index(actor_index, unit_index, TRUE, FALSE);
+	if (prop_index != NONE)
+		actor_handle_unit_effect(actor_index, prop_index, 3);   /* (_ai_unit_effect_magic_sight, ai.c) */
+}
+
+/* (test range, "watch") one actor now: its animation (name, frame), action, combat status, target, fire state and
+emotions, tab separated */
+void h2_ai_range_describe(long actor_index, char *out, size_t size)
+{
+	static char const *const actions[] = { "none", "sleep", "alert", "fight", "flee", "uncover", "guard", "search", "wait", "vehicle",
+		"charge", "obey", "converse", "avoid" };
+	struct actor_datum *actor = actor_try_and_get(actor_index);
+	struct object_datum *unit = actor && actor->meta.unit_index != NONE ? object_try_and_get(actor->meta.unit_index) : NULL;
+	char const *animation = "-";
+	short frame = -1;
+
+	out[0] = 0;
+	if (!actor || !unit)
+		return;
+	if (unit->object.type == _object_type_biped || unit->object.type == _object_type_vehicle)
+	{
+		struct animation_graph *graph = unit->object.animation.animation_graph_index != NONE ?
+			animation_graph_definition_get(unit->object.animation.animation_graph_index) : NULL;
+		short index = unit->object.animation.state.index;
+
+		if (graph && index >= 0 && index < graph->animations.count)
+		{
+			animation = TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation)->name;
+			frame = unit->object.animation.state.frame_index;
+		}
+	}
+	snprintf(out, size, "%s\t%d\t%s\t%d\t%d\t%d\tberserk=%d crouch=%d flee_panic=%d dead=%d body=%.2f shield=%.2f",
+		animation, (int)frame, (int)actor->state.action < (int)NUMBEROF(actions) && actor->state.action >= 0 ? actions[actor->state.action] : "?",
+		(int)actor_combat_status(actor_index), (int)actor->target.target_type, (int)actor->control.fire_state,
+		(int)actor->emotions.berserk, (int)(actor->emotions.defensive_crouch || actor->orders.move.stationary_crouch || actor->orders.move.moving_crouch),
+		actor->state.action == _actor_action_flee ? (int)actor->state.action_data.flee.panic_type : -1,
+		TEST_FLAG(unit->object.damage_flags, _object_dead_bit) != 0, unit->object.body_vitality, unit->object.shield_vitality);
+}
+
 long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d const *position, real facing, short team,
 	short rank, boolean braindead, long *out_actor_index, char *why, size_t why_size)
 {
