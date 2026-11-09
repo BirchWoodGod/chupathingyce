@@ -76,7 +76,10 @@ long data_prev_index(struct data_array *data, long index);
 void data_compact(struct data_array *data);
 void data_make_valid(struct data_array *data);
 
-#if defined(HALO_LINUX) && defined(HALO_RELEASE) && !defined(HALO_DATA_C)
+#if defined(HALO_LINUX) && !defined(HALO_DATA_C)
+/* (perf/cairo-30fps) test builds too, with data.c's assertions inline:
+the insider builds testers play are test builds, and their tick paid the
+two calls on each of its thousands of lookups a tick */
 /* (port, release builds) datum_get and datum_try_and_get inline for the
 datum found the usual way: the index in range, the slot in use with a
 matching identifier, and the array carrying no render-epoch marks
@@ -120,6 +123,14 @@ static __inline void *datum_get_inline(struct data_array *data, long index)
 	short absolute_index = (short)index;
 	short identifier = (short)(index >> 16);
 
+#ifndef HALO_RELEASE
+	match_assert("c:\\halo\\SOURCE\\memory\\data.c", 396, data->valid);
+	match_assert(
+		"c:\\halo\\SOURCE\\memory\\data.c",
+		397,
+		identifier || !data->identifier_zero_invalid);
+#endif
+
 	if (absolute_index >= 0 && absolute_index < data->count)
 	{
 		struct datum_header *header = (struct datum_header *)((char *)data->data + data->size * absolute_index);
@@ -135,6 +146,17 @@ static __inline void *datum_try_and_get_inline(struct data_array *data, long ind
 {
 	short absolute_index = (short)index;
 	short identifier = (short)(index >> 16);
+
+#ifndef HALO_RELEASE
+	if (index != -1)
+	{
+		match_assert("c:\\halo\\SOURCE\\memory\\data.c", 371, data->valid);
+		match_assert(
+			"c:\\halo\\SOURCE\\memory\\data.c",
+			372,
+			identifier || !data->identifier_zero_invalid);
+	}
+#endif
 
 	if (index != -1 && absolute_index >= 0 && absolute_index < data->maximum_count)
 	{
