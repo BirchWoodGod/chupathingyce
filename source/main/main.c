@@ -5373,6 +5373,42 @@ static void main_test_commands_update(
 					TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "");
 			}
 		}
+		/* (@nanscan: every object whose place, bounding sphere or node
+		matrices are not numbers, logged - a NaN hunt) */
+		else if (!strcmp(commands[index].command, "@nanscan"))
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+			long bad = 0;
+
+			object_iterator_new(&iterator, -1, 0);
+			while ((object = object_iterator_next(&iterator)) != NULL)
+			{
+				short n, count = (short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3));
+				short first_bad_node = NONE;
+				boolean place_bad = !(object->object.position.x == object->object.position.x) ||
+					!(object->object.position.z == object->object.position.z) ||
+					!(object->object.bounding_sphere_center.x == object->object.bounding_sphere_center.x) ||
+					!(object->object.bounding_sphere_radius == object->object.bounding_sphere_radius);
+
+				for (n = 0; n < count && first_bad_node == NONE; n++)
+				{
+					real_matrix4x3 const *m = object_get_node_matrix(iterator.index, n);
+
+					if (!(m->position.x == m->position.x) || !(m->forward.i == m->forward.i) || !(m->scale == m->scale))
+						first_bad_node = n;
+				}
+				if (place_bad || first_bad_node != NONE)
+				{
+					bad++;
+					platform_log("test command: @nanscan %08lx %s: place %s, node %d bad, parent %08lx", (unsigned long)iterator.index,
+						tag_get_name(object->definition_index), place_bad ? "bad" : "ok", (int)first_bad_node,
+						(unsigned long)object->object.parent_object_index);
+				}
+			}
+			if (!bad)
+				platform_log("test command: @nanscan clean");
+		}
 		else if (!strncmp(commands[index].command, "@deck", 5))
 		{
 			void main_test_deck(char const *arguments, boolean go);

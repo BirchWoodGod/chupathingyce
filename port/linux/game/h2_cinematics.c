@@ -2670,7 +2670,14 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 				a->overlay_map[i] < a->overlay.node_count)
 			{
 				short ko = a->overlay_map[i];
-				struct h2_animation_pose const *delta = &a->overlay.poses[(long)a->overlay.node_count * overlay_frame(a) + ko];
+				/* (through the decode window, as the track's own poses: the
+				overlay's poses hold its window alone, and its frame read
+				straight from them was past the window's end - garbage, NaN
+				nodes: 03b's Scarab's legs at its arrival, idle under
+				fire_down, the halt "cc0.red" in the model's fog) */
+				struct h2_animation_pose delta_pose, *delta = &delta_pose;
+
+				track_pose(&a->overlay, overlay_frame(a), ko, &delta_pose);
 
 				if (a->overlay.sets[ko] & 1)
 				{
