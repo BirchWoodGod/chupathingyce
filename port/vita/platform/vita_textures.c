@@ -736,8 +736,9 @@ static BOOL twiddle_level8(void *destination, const void *source, unsigned long 
 	return TRUE;
 }
 
-/* HALO_TEX_NATIVE_FORMATS=1 (off by default, the owner's call: the GPU's
-own 565 widening and palette filtering against the decode's): R5G6B5 kept
+/* HALO_TEX_NATIVE_FORMATS (on by default since Nov 8 2026, the owner's call
+after the dev Vita showed 0 differing pixels against the decode in every Cairo
+and Outskirts view; =0 goes back to the 32-bit decode): R5G6B5 kept
 16-bit as HALO_TEX_565=1 does, and P8 textures (Halo 2's palettized bump
 maps) kept 8-bit with their palette, every level, in GXM's palette format -
 a quarter of the BGRA's pool, no per-texel decode. Read again with
@@ -748,7 +749,7 @@ static int textures_native_setting(void)
 {
 	const char *setting = getenv("HALO_TEX_NATIVE_FORMATS");
 
-	return setting && atoi(setting) != 0;
+	return !setting || atoi(setting) != 0;
 }
 static int textures_565_setting(void)
 {
