@@ -1801,7 +1801,7 @@ boolean h2_vehicle_physics_update(
 		h2vp_scale(&extra_force, per_mass);
 		h2vp_scale(&extra_torque, per_mass);
 		h2_jolt_hull_push(vehicle_index, &extra_force, &extra_torque);
-		h2_collision_damage_tick(vehicle_index, d->has_collision ? d->collision : NULL);
+		h2_collision_damage_tick(vehicle_index, d->has_collision ? d->collision : NULL, -1.0f);
 	}
 	else
 	{
@@ -1810,8 +1810,9 @@ boolean h2_vehicle_physics_update(
 		h2_collision_damage_hull(vehicle_index, passive);
 		physics_update_with_forces(vehicle_index, mass_points, passive, touching_mask, H2VP_HULL_FRICTION, &force, &torque);
 		vector_from_points3d((real_point3d *)&before, (real_point3d *)&vehicle->object.translational_velocity, &s->physics_change);
-		/* (Halo 2's collision damage over this tick's contacts: h2_collision_damage.c) */
-		h2_collision_damage_tick(vehicle_index, d->has_collision ? d->collision : NULL);
+		/* (Halo 2's collision damage over this tick's contacts, its speed
+		the one before its physics: h2_collision_damage.c) */
+		h2_collision_damage_tick(vehicle_index, d->has_collision ? d->collision : NULL, magnitude3d(&before) * (real)TICKS_PER_SECOND);
 	}
 
 	/* (the body's damping, its heaviest rigid body's: a second's fraction

@@ -39,6 +39,20 @@ closing speed along their mass points' line, each body's share by the other's
 mass, on the tick they meet. Only Halo 2 force-model vehicles are noted
 (h2_vehicle_physics.c calls the tick).
 
+A contact's impulse in 1d96d0 is the body's velocity change from that one
+contact (its impulse over the body's mass): a point off the centre of mass
+turns the body as it stops it, so the centre loses only
+v_n / (1 + m n.((I^-1 (r x n)) x r)) of the point's speed into the surface
+(r the point from the centre of mass, n the surface's normal, I the body's
+inertia: its physics' inverse inertia matrix) - the rigid-body law for one
+contact, nothing of Havok's code. The H2EK's tag test (h2ekref
+behaviour/vehicle_crash_damage.md) shows it: a Ghost pushed into the sand at
+10-30 wu/s took the damage of 0.24-0.39 of its speed. The body's speed in
+1d96d0 is the rigid body's from before the step resolved the contact (a Ghost
+pushed straight down at 10 wu/s stops dead and still takes 0.21 of its body):
+h2_collision_damage_tick is given the speed the vehicle had before its
+physics ran.
+
 HALO_H2_DAMAGE_LOG logs each impulse that damages.
 */
 
@@ -49,6 +63,7 @@ HALO_H2_DAMAGE_LOG logs each impulse that damages.
 #include "objects/damage.h"
 #include "objects/object_definitions.h"
 #include "objects/objects.h"
+#include "physics/physics_definitions.h"
 #include "scenario/scenario.h"
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
@@ -93,6 +108,7 @@ struct h2cd_body
 	long object_index;
 	long tick;                  /* the tick the notes are of */
 	real fixed;                 /* the largest impulse against the world, wu/s */
+	real fixed_sum, fixed_raw;  /* this tick's world contacts' impulses together, and the largest point speed into a surface */
 	real moving;                /* the largest against a moving object, and it */
 	long other;
 	unsigned long grounded_last, grounded_now; /* the hull points on the ground last tick, this tick */
@@ -125,6 +141,8 @@ static struct h2cd_body *h2cd_body_get(long object_index, boolean create)
 			if (h2cd_bodies[i].tick != tick)
 			{
 				h2cd_bodies[i].fixed = 0.0f;
+				h2cd_bodies[i].fixed_sum = 0.0f;
+				h2cd_bodies[i].fixed_raw = 0.0f;
 				h2cd_bodies[i].moving = 0.0f;
 				h2cd_bodies[i].other = NONE;
 				h2cd_bodies[i].grounded_last = tick - h2cd_bodies[i].tick == 1 ? h2cd_bodies[i].grounded_now : 0;
@@ -164,10 +182,56 @@ static boolean h2cd_noted(long object_index)
 	return h2_vehicle_physics_definition(object->definition_index) != NULL;
 }
 
-static void h2cd_note_fixed(struct h2cd_body *body, real impulse)
+/* the share of a contact point's speed into a surface the body's centre of
+mass loses: 1 / (1 + m n.((I^-1 (r x n)) x r)), r from its centre of mass
+(world), n the surface's normal; 1 with no inertia known */
+static real h2cd_contact_share(long object_index, real_vector3d const *from_origin, real_vector3d const *normal)
+{
+	struct object_datum const *object = object_get(object_index);
+	struct object_definition const *definition = (struct object_definition const *)tag_get('obje', object->definition_index);
+	struct physics_definition const *physics;
+	real_matrix3x3 const *inverse;
+	real_vector3d left, center, r, rn, body, turned, world, back;
+	real k;
+
+	if (!from_origin || !normal || definition->object.physics.index == NONE)
+		return 1.0f;
+	physics = (struct physics_definition const *)tag_get('phys', definition->object.physics.index);
+	if (!physics || physics->inertial_matrix.count < 2 || physics->mass <= 0.0f)
+		return 1.0f;
+	inverse = TAG_BLOCK_GET_ELEMENT(&physics->inertial_matrix, 1, real_matrix3x3);
+	cross_product3d(&object->object.up, &object->object.forward, &left);
+	/* (its centre of mass, in its own axes from its origin) */
+	center.i = object->object.forward.i * physics->center_of_mass.x + left.i * physics->center_of_mass.y + object->object.up.i * physics->center_of_mass.z;
+	center.j = object->object.forward.j * physics->center_of_mass.x + left.j * physics->center_of_mass.y + object->object.up.j * physics->center_of_mass.z;
+	center.k = object->object.forward.k * physics->center_of_mass.x + left.k * physics->center_of_mass.y + object->object.up.k * physics->center_of_mass.z;
+	subtract_vectors3d(from_origin, &center, &r);
+	cross_product3d(&r, normal, &rn);
+	/* (I^-1 in the body's axes: forward, left, up) */
+	body.i = dot_product3d(&rn, &object->object.forward);
+	body.j = dot_product3d(&rn, &left);
+	body.k = dot_product3d(&rn, &object->object.up);
+	matrix3x3_transform_vector(inverse, &body, &turned);
+	world.i = object->object.forward.i * turned.i + left.i * turned.j + object->object.up.i * turned.k;
+	world.j = object->object.forward.j * turned.i + left.j * turned.j + object->object.up.j * turned.k;
+	world.k = object->object.forward.k * turned.i + left.k * turned.j + object->object.up.k * turned.k;
+	cross_product3d(&world, &r, &back);
+	k = physics->mass * dot_product3d(normal, &back);
+	if (h2cd_log() >= 3)
+		platform_log("h2 damage: %08lx contact at %.2f %.2f %.2f from its centre, normal %.2f %.2f %.2f: share %.3f", (unsigned long)object_index,
+			(double)r.i, (double)r.j, (double)r.k, (double)normal->i, (double)normal->j, (double)normal->k, (double)(1.0f / (1.0f + MAX(k, 0.0f))));
+	return k > 0.0f && k == k ? 1.0f / (1.0f + k) : 1.0f;
+}
+
+/* a contact with the world: impulse its centre of mass's share of raw, the
+point's speed into the surface */
+static void h2cd_note_fixed(struct h2cd_body *body, real impulse, real raw)
 {
 	if (impulse > body->fixed)
 		body->fixed = impulse;
+	body->fixed_sum += impulse;
+	if (raw > body->fixed_raw)
+		body->fixed_raw = raw;
 }
 
 static void h2cd_note_moving(struct h2cd_body *body, long other, real impulse)
@@ -190,7 +254,8 @@ void h2_collision_damage_hull(long vehicle_index, unsigned long hull_mask)
 		body->hull_mask = hull_mask;
 }
 
-void h2_collision_damage_ground(long object_index, short mass_point_index, real normal_velocity)
+void h2_collision_damage_ground(long object_index, short mass_point_index, real normal_velocity, real_vector3d const *from_origin,
+	real_vector3d const *normal)
 {
 	struct h2cd_body *body;
 
@@ -207,31 +272,39 @@ void h2_collision_damage_ground(long object_index, short mass_point_index, real 
 	new contact point and its impulse; a point resting on the ground, none) */
 	if (!(body->grounded_last & (1UL << mass_point_index)))
 	{
+		real share = h2cd_contact_share(object_index, from_origin, normal);
+
 		if (h2cd_log() >= 2)
-			platform_log("h2 damage: %08lx hull point %d meets a surface at %.2f wu/s", (unsigned long)object_index, mass_point_index,
-				(double)(-normal_velocity * (real)TICKS_PER_SECOND));
-		h2cd_note_fixed(body, -normal_velocity * (real)TICKS_PER_SECOND);
+			platform_log("h2 damage: %08lx hull point %d meets a surface at %.2f wu/s, its centre's share %.3f", (unsigned long)object_index,
+				mass_point_index, (double)(-normal_velocity * (real)TICKS_PER_SECOND), (double)share);
+		h2cd_note_fixed(body, -normal_velocity * share * (real)TICKS_PER_SECOND, -normal_velocity * (real)TICKS_PER_SECOND);
 	}
 	body->grounded_now |= 1UL << mass_point_index;
 }
 
-void h2_collision_damage_sweep(long object_index, long other_object_index, real delta_v)
+void h2_collision_damage_sweep(long object_index, long other_object_index, real delta_v, real_point3d const *point,
+	real_vector3d const *normal)
 {
 	struct h2cd_body *body;
+	real_vector3d from_origin;
+	real share;
 
 	if (delta_v <= 0.0f || !h2cd_noted(object_index))
 		return;
 	body = h2cd_body_get(object_index, TRUE);
 	if (!body)
 		return;
+	if (point)
+		vector_from_points3d(&object_get(object_index)->object.position, point, &from_origin);
+	share = h2cd_contact_share(object_index, point ? &from_origin : NULL, normal);
 	if (h2cd_log() >= 2)
-		platform_log("h2 damage: %08lx swept into %08lx at %.2f wu/s", (unsigned long)object_index, (unsigned long)other_object_index,
-			(double)(delta_v * (real)TICKS_PER_SECOND));
+		platform_log("h2 damage: %08lx swept into %08lx at %.2f wu/s, its centre's share %.3f", (unsigned long)object_index,
+			(unsigned long)other_object_index, (double)(delta_v * (real)TICKS_PER_SECOND), (double)share);
 	if (other_object_index != NONE && object_try_and_get(other_object_index) &&
 		object_get_type(other_object_index) == _object_type_vehicle)
-		h2cd_note_moving(body, other_object_index, delta_v * (real)TICKS_PER_SECOND);
+		h2cd_note_moving(body, other_object_index, delta_v * share * (real)TICKS_PER_SECOND);
 	else
-		h2cd_note_fixed(body, delta_v * (real)TICKS_PER_SECOND);
+		h2cd_note_fixed(body, delta_v * share * (real)TICKS_PER_SECOND, delta_v * (real)TICKS_PER_SECOND);
 }
 
 void h2_collision_damage_contact(long object_index, long other_object_index, real impulse)
@@ -248,7 +321,7 @@ void h2_collision_damage_contact(long object_index, long other_object_index, rea
 	if (other_object_index != NONE && object_try_and_get(other_object_index))
 		h2cd_note_moving(body, other_object_index, impulse);
 	else
-		h2cd_note_fixed(body, impulse);
+		h2cd_note_fixed(body, impulse, impulse);
 }
 
 /* whether the pair met before this tick (and remembers it met now) */
@@ -334,7 +407,7 @@ static void h2cd_damage(long vehicle_index, long responsible_index, real scale, 
 	object_cause_damage(&damage, vehicle_index, NONE, NONE, NONE, NULL);
 }
 
-void h2_collision_damage_tick(long vehicle_index, float const collision[9])
+void h2_collision_damage_tick(long vehicle_index, float const collision[9], real speed_before)
 {
 	struct h2cd_body *body = h2cd_body_get(vehicle_index, FALSE);
 	struct object_datum const *vehicle = object_get(vehicle_index);
@@ -345,7 +418,15 @@ void h2_collision_damage_tick(long vehicle_index, float const collision[9])
 
 	if (!body || body->tick != game_time_get() || !collision)
 		return;
+	/* (1d96d0's body speed: the rigid body's before the step) */
+	if (speed_before >= 0.0f)
+		speed = speed_before;
 	fixed = body->fixed;
+	/* (contacts made together share the stop: a solver's step gives them
+	impulses that together stop the body no more than its fastest point
+	was moving into the surface) */
+	if (body->fixed_sum > body->fixed_raw && body->fixed_sum > 0.0f)
+		fixed *= body->fixed_raw / body->fixed_sum;
 	moving = body->moving;
 	if (body->other != NONE && object_try_and_get(body->other))
 		other = body->other;
