@@ -7832,12 +7832,13 @@ static void main_test_commands_update(
 		{
 			boolean vitals = commands[index].command[1] == 'v';
 			long times = 0, definition_index = NONE, tag_index, k, local_unit = NONE;
-			char name[64], where[16] = "";
+			char name[64], where[16] = "", only[64] = "";
 			struct tag_iterator tags;
 			struct object_iterator iterator;
 			struct object_datum *object;
 
-			if (!vitals && sscanf(commands[index].command + 6, "%ld %63s %15s", &times, name, where) >= 2)
+			/* ("@pain N name where only": the first biped whose tag name has `only` in it) */
+			if (!vitals && sscanf(commands[index].command + 6, "%ld %63s %15s %63s", &times, name, where, only) >= 2)
 			{
 				char *plus;
 
@@ -7872,7 +7873,7 @@ static void main_test_commands_update(
 					continue;
 				}
 				if (definition_index == NONE || iterator.index == local_unit || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
-					definition->object.collision_model.index == NONE)
+					definition->object.collision_model.index == NONE || (*only && !strstr(tag_get_name(object->definition_index), only)))
 				{
 					continue;
 				}

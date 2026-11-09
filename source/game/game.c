@@ -681,6 +681,12 @@ void game_options_new(
 	options->code_version = 0;
 	options->difficulty = _game_difficulty_level_normal;
 	options->random_seed = 0xDEADBEEF;
+#ifdef HALO_LINUX
+	/* port: (tests) HALO_RANDOM_SEED=N: another game's random seed - the
+	same run's spread between seeds */
+	if (getenv("HALO_RANDOM_SEED"))
+		options->random_seed = (unsigned long)strtoul(getenv("HALO_RANDOM_SEED"), NULL, 0);
+#endif
 	return;
 }
 
