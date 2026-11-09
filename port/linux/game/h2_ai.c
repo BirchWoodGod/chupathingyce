@@ -139,6 +139,11 @@ enum
 	H2C_FIRING_PATTERN_PROPERTIES_SIZE = 0x10,
 	H2C_FIRING_PATTERN_SIZE = 0x40,
 	H2C_GRENADES_SIZE = 0x3C,
+	/* (a perception entry kept in an actor definition: vision distance,
+	central, maximum and peripheral angles, peripheral distance, hearing,
+	notice projectile and vehicle chances, awareness a tick in combat,
+	guarding, not in combat) */
+	H2_PERCEPTION_FIELDS = 11,
 
 	/* Halo 2's actor types past this engine's: the brute, the drone */
 	H2_ACTOR_BRUTE = 16,
@@ -208,6 +213,7 @@ struct character
 	unsigned long patterns[MAXIMUM_INHERITANCE];
 	long pattern_counts[MAXIMUM_INHERITANCE];
 	short chain_length;
+	long chain[MAXIMUM_INHERITANCE];
 	float camera_standing, camera_crouching;
 };
 
@@ -494,6 +500,7 @@ H2_ALIGN static short character_gather(struct h2_ai *ai, long tag)
 		}
 	}
 	c->chain_length = chain_length;
+	memcpy(c->chain, chain, sizeof(chain));
 	c->general = property_find(cache, chain, chain_length, H2C_GENERAL, H2C_GENERAL_SIZE);
 	c->vitality = property_find(cache, chain, chain_length, H2C_VITALITY, H2C_VITALITY_SIZE);
 	c->perception = property_find(cache, chain, chain_length, H2C_PERCEPTION, H2C_PERCEPTION_SIZE);
@@ -1118,6 +1125,55 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 	}
 	if (a->perception.maximum_vision_distance <= 0.0f)
 		a->perception.maximum_vision_distance = 30.0f;
+	/* (every entry of its perception block: Halo 2 picks one by the actor's
+	situation each time it looks - h2_ai_perception) */
+	{
+		long count = 0, k;
+		unsigned long elements = 0;
+		short i;
+
+		for (i = 0; i < c->chain_length && !elements; i++)
+		{
+			struct h2_cache_tag t;
+
+			if (h2_cache_tag_get(cache, c->chain[i], &t) &&
+				h2_cache_block(cache, t.address + H2C_PERCEPTION, H2C_PERCEPTION_SIZE, &count, &elements) && count > 0)
+			{
+				break;
+			}
+			elements = 0;
+		}
+		memset(a->unused_ranged, 0, sizeof(a->unused_ranged));
+		if (elements && count > 0)
+		{
+			float *f = (float *)&a->unused_ranged[2];
+
+			a->unused_ranged[0] = 0x68327063UL;  /* 'h2pc' */
+			a->unused_ranged[1] = (unsigned long)MIN(count, 4);
+			for (k = 0; k < MIN(count, 4); k++, f += H2_PERCEPTION_FIELDS)
+			{
+				unsigned long e = elements + H2C_PERCEPTION_SIZE * k;
+				real t;
+
+				f[0] = readf_or(cache, e + 0x04, a->perception.maximum_vision_distance);
+				if (f[0] <= 0.0f)
+					f[0] = a->perception.maximum_vision_distance;
+				f[1] = readf_or(cache, e + 0x08, a->perception.central_vision_angle);
+				f[2] = readf_or(cache, e + 0x0C, a->perception.maximum_vision_angle);
+				f[3] = readf_or(cache, e + 0x10, a->perception.peripheral_vision_angle);
+				f[4] = readf_or(cache, e + 0x14, a->perception.peripheral_distance);
+				f[5] = readf_or(cache, e + 0x18, a->perception.hearing_distance);
+				f[6] = readf_or(cache, e + 0x1C, a->perception.notice_projectile_chance);
+				f[7] = readf_or(cache, e + 0x20, a->perception.notice_vehicle_chance);
+				t = readf_or(cache, e + 0x24, 0.0f);
+				f[8] = t > 0.0f ? 1.0f / (t * 30.0f) : 1.0f;
+				t = readf_or(cache, e + 0x28, 0.0f);
+				f[9] = t > 0.0f ? 1.0f / (t * 30.0f) : 1.0f;
+				t = readf_or(cache, e + 0x2C, 0.0f);
+				f[10] = t > 0.0f ? 1.0f / (t * 30.0f) : 1.0f;
+			}
+		}
+	}
 	/* (the times as the engine reads them: a tick's share of awareness) */
 	t = a->perception.combat_awareness_time;
 	a->perception.runtime_awareness_delta_combat = t > 0.0f ? 1.0f / (t * 30.0f) : 1.0f;
@@ -1459,6 +1515,11 @@ same, actor_combat.c; 4 a second only with no firing pattern at all -
 	((float *)v->unused2)[0] = readf_or(cache, c->vitality ? c->vitality + 0x0C : 0, 0.0f);
 	((float *)v->unused2)[1] = readf_or(cache, c->vitality ? c->vitality + 0x10 : 0, 0.0f);
 	v->unit.forced_shader_permutation_index = NONE;
+	/* (its Halo 2 character and weapon: the firing patterns at run time,
+	h2_ai_fire_update) */
+	v->unused[0] = 0x68326670UL;  /* 'h2fp' */
+	v->unused[1] = (unsigned long)c->tag;
+	v->unused[2] = (unsigned long)weapon;
 }
 
 /* the firing positions of an order's areas, appended to an encounter's
@@ -7385,6 +7446,372 @@ H2_ALIGN void h2_ai_actor_orders(
 			actor->state.action);
 }
 
+/* ---------- Halo 2's firing patterns at run time
+
+A character's weapon has two firing patterns ("inaccurate" and "really
+accurate", the character's firing pattern properties for that weapon,
+0x40 each) and its weapons properties' accuracy ramp per difficulty (normal
+0x98, heroic 0xA4, legendary 0xB0: start, end, seconds). Each tick of an
+actor's combat (halo2-upstream-work unknown_1fc7e0.cpp, function_1fc7e0
+0x1fc7e0) its blend between the two goes back to the ramp's start when its
+fire target changes or it is not firing (no fire, the first burst's delay,
+wild fire), else climbs toward the end over the ramp's seconds; the pattern
+used is the two blended (function_1fe1e0 0x1fe1e0): the rate of fire, the
+target tracking and leading of the burst, the burst's duration, geometry
+(origin radius and angle, return length and angle, capped by the maximum
+error angle: function_1fe620 0x1fe620), its projectile error and damage
+modifier, and the separation after it (function_1fed70 0x1fed70).
+The builder's actor variants carry their Halo 2 character and weapon
+(variant_write: 'h2fp' in unused[0]); with none, this engine's own pattern. */
+
+enum
+{
+	H2F_FIELDS = 16,
+	H2F_MAXIMUM_SOURCES = 128,
+	H2F_MAXIMUM_WEAPONS = 64,
+	H2F_MARK = 0x68326670,  /* 'h2fp' */
+};
+
+struct h2f_source
+{
+	long character;
+	long weapon;
+	boolean valid;
+	short pattern_count;
+	float patterns[2][H2F_FIELDS];
+	float ramps[3][3];
+};
+
+static struct
+{
+	long scenario;
+	unsigned long generation;
+	struct h2f_source sources[H2F_MAXIMUM_SOURCES];
+	short source_count;
+	/* (this engine's weapon tag of a Halo 2 weapon, as the variants have them) */
+	long ce_weapons[H2F_MAXIMUM_WEAPONS], h2_weapons[H2F_MAXIMUM_WEAPONS];
+	short weapon_count;
+	struct
+	{
+		long actor_index;
+		short source;
+		boolean valid;
+		real blend;
+		float pattern[H2F_FIELDS];
+		long shots, bursts;
+	} actors[MAXIMUM_ACTORS];
+	short log;
+} h2f = { NONE };
+
+extern unsigned long halo_map_generation;
+
+H2_ALIGN static void h2f_reset(void)
+{
+	long i;
+
+	if (h2f.scenario == global_scenario_index && h2f.generation == halo_map_generation)
+		return;
+	h2f.scenario = global_scenario_index;
+	h2f.generation = halo_map_generation;
+	h2f.source_count = 0;
+	h2f.weapon_count = 0;
+	for (i = 0; i < MAXIMUM_ACTORS; i++)
+		h2f.actors[i].actor_index = NONE;
+	h2f.log = getenv("HALO_H2_FIRE_LOG") ? 1 : 0;
+}
+
+/* a character's patterns and ramps for a weapon (function_1e5280's and
+actor_get_character_weapon_extra's walks up the parents), its index (NONE) */
+H2_ALIGN static short h2f_source_get(long character, long weapon)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	struct h2f_source *s;
+	unsigned long entry = 0, patterns = 0;
+	long pattern_count = 0, at, depth;
+	short i, k;
+
+	for (i = 0; i < h2f.source_count; i++)
+	{
+		if (h2f.sources[i].character == character && h2f.sources[i].weapon == weapon)
+			return i;
+	}
+	if (!cache || h2f.source_count >= H2F_MAXIMUM_SOURCES)
+		return NONE;
+	s = &h2f.sources[h2f.source_count];
+	memset(s, 0, sizeof(*s));
+	s->character = character;
+	s->weapon = weapon;
+	for (at = character, depth = 0; at != NONE && depth < MAXIMUM_INHERITANCE && (!entry || !patterns); depth++)
+	{
+		struct h2_cache_tag t;
+		long count, n;
+		unsigned long elements;
+
+		if (!h2_cache_tag_get(cache, at, &t) || t.group_tag != 'char')
+			break;
+		if (!entry && h2_cache_block(cache, t.address + H2C_WEAPONS, H2C_WEAPON_SIZE, &count, &elements))
+		{
+			for (n = 0; n < count && !entry; n++)
+			{
+				if (h2_cache_reference(cache, elements + H2C_WEAPON_SIZE * n + 4) == weapon)
+					entry = elements + H2C_WEAPON_SIZE * n;
+			}
+		}
+		if (!patterns && h2_cache_block(cache, t.address + H2C_FIRING_PATTERNS, H2C_FIRING_PATTERN_PROPERTIES_SIZE, &count, &elements))
+		{
+			for (n = 0; n < count && !patterns; n++)
+			{
+				unsigned long properties = elements + H2C_FIRING_PATTERN_PROPERTIES_SIZE * n;
+				long c;
+				unsigned long p;
+
+				if (h2_cache_reference(cache, properties) == weapon &&
+					h2_cache_block(cache, properties + 8, H2C_FIRING_PATTERN_SIZE, &c, &p) && c > 0)
+				{
+					patterns = p;
+					pattern_count = c;
+				}
+			}
+		}
+		at = h2_cache_reference(cache, t.address + H2C_PARENT);
+	}
+	if (entry && patterns)
+	{
+		s->valid = TRUE;
+		s->pattern_count = (short)MIN(pattern_count, 2);
+		for (i = 0; i < s->pattern_count; i++)
+		{
+			for (k = 0; k < H2F_FIELDS; k++)
+				s->patterns[i][k] = readf(cache, patterns + H2C_FIRING_PATTERN_SIZE * i + 4 * k);
+		}
+		for (i = 0; i < 3; i++)
+		{
+			for (k = 0; k < 3; k++)
+				s->ramps[i][k] = readf(cache, entry + 0x98 + 12 * i + 4 * k);
+		}
+	}
+	if (h2f.log)
+		platform_log("h2 fire: source %d: %s with %s: %s, %d patterns, ramps normal %.2f..%.2f in %.1f s, heroic %.2f..%.2f in %.1f s, "
+			"legendary %.2f..%.2f in %.1f s", (int)h2f.source_count, h2_cache_tag_name(cache, character),
+			weapon != NONE ? h2_cache_tag_name(cache, weapon) : "-", s->valid ? "found" : "none (this engine's pattern)",
+			(int)s->pattern_count, s->ramps[0][0], s->ramps[0][1], s->ramps[0][2], s->ramps[1][0], s->ramps[1][1], s->ramps[1][2],
+			s->ramps[2][0], s->ramps[2][1], s->ramps[2][2]);
+	return h2f.source_count++;
+}
+
+/* (actor_combat.c) each tick of an actor's combat, before its fire state
+changes: its blend and its blended pattern (state: its fire state;
+changed: its fire target changed this tick) */
+H2_ALIGN void h2_ai_fire_update(
+	long actor_index,
+	short state,
+	boolean changed)
+{
+	struct actor_datum *actor;
+	struct actor_variant_definition const *variant;
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index), character, weapon, held, i;
+	struct h2f_source const *s;
+	short source = NONE, difficulty;
+	real start, end, seconds, blend;
+
+	if (!rt.loaded || absolute < 0 || absolute >= MAXIMUM_ACTORS)
+		return;
+	h2f_reset();
+	h2f.actors[absolute].valid = FALSE;
+	if (getenv("HALO_H2_FIRE_OLD"))
+		return;
+	actor = actor_get(actor_index);
+	if (actor->meta.variant_definition_index == NONE)
+		return;
+	variant = actor_variant_definition_get(actor->meta.variant_definition_index);
+	if (variant->unused[0] != H2F_MARK)
+		return;
+	character = (long)variant->unused[1];
+	weapon = (long)variant->unused[2];
+	/* (the weapon it holds: Halo 2 looks its properties up by the held
+	weapon's tag; one another variant of the level has) */
+	for (i = 0; i < h2f.weapon_count && h2f.ce_weapons[i] != variant->ranged_combat.reference.index; i++)
+		;
+	if (i == h2f.weapon_count && h2f.weapon_count < H2F_MAXIMUM_WEAPONS && variant->ranged_combat.reference.index != NONE)
+	{
+		h2f.ce_weapons[h2f.weapon_count] = variant->ranged_combat.reference.index;
+		h2f.h2_weapons[h2f.weapon_count++] = weapon;
+	}
+	held = actor_get_weapon(actor_index);
+	if (held != NONE)
+	{
+		long definition = object_get(held)->definition_index;
+
+		if (definition != variant->ranged_combat.reference.index)
+		{
+			for (i = 0; i < h2f.weapon_count; i++)
+			{
+				if (h2f.ce_weapons[i] == definition)
+				{
+					weapon = h2f.h2_weapons[i];
+					break;
+				}
+			}
+		}
+	}
+	source = h2f_source_get(character, weapon);
+	if (source == NONE || !(s = &h2f.sources[source])->valid)
+		return;
+	difficulty = game_difficulty_level_get();
+	i = difficulty == _game_difficulty_level_hard ? 1 : difficulty == _game_difficulty_level_impossible ? 2 : 0;
+	start = s->ramps[i][0];
+	end = s->ramps[i][1];
+	seconds = s->ramps[i][2];
+	blend = h2f.actors[absolute].blend;
+	if (h2f.actors[absolute].actor_index != actor_index || h2f.actors[absolute].source != source || changed ||
+		state == _actor_fire_state_none || state == _actor_fire_state_holding || state == _actor_fire_state_wild)
+	{
+		blend = start;
+	}
+	else
+		blend += seconds > 0.0f ? (end - start) / (TICKS_PER_SECOND * seconds) : end - start;
+	if (blend < 0.0f)
+		blend = 0.0f;
+	else if (blend > end)
+		blend = end;
+	if (h2f.actors[absolute].actor_index != actor_index)
+		h2f.actors[absolute].shots = h2f.actors[absolute].bursts = 0;
+	h2f.actors[absolute].actor_index = actor_index;
+	h2f.actors[absolute].source = source;
+	h2f.actors[absolute].blend = blend;
+	h2f.actors[absolute].valid = TRUE;
+	for (i = 0; i < H2F_FIELDS; i++)
+	{
+		h2f.actors[absolute].pattern[i] = s->pattern_count < 2 ? s->patterns[0][i] :
+			s->patterns[0][i] * (1.0f - blend) + s->patterns[1][i] * blend;
+	}
+}
+
+/* (actor_perception.c) the perception entry a Halo 2 actor sees with now
+(halo2-upstream-work character_tag_accessors.cpp function_1e51a0 0x1e51a0:
+the second when it has a target, the third at combat status 4 or more,
+the fourth at 1 or less, else the first; each only if the character has
+that many - generic's: 30 wu and no delay alert, 90 wu with a target, 30
+wu searching, 20 wu idle); NULL: the definition's own. Fields as
+H2_PERCEPTION_FIELDS says */
+H2_ALIGN real const *h2_ai_perception(
+	long actor_index)
+{
+	struct actor_datum *actor;
+	struct actor_definition const *definition;
+	long count;
+	short status, entry = 0;
+
+	if (!rt.loaded || getenv("HALO_H2_PERCEPTION_OLD"))
+		return NULL;
+	actor = actor_get(actor_index);
+	if (actor->meta.definition_index == NONE)
+		return NULL;
+	definition = actor_definition_get(actor->meta.definition_index);
+	if (definition->unused_ranged[0] != 0x68327063UL)
+		return NULL;
+	count = (long)definition->unused_ranged[1];
+	status = actor_combat_status(actor_index);
+	if (count > 1 && actor->target.target_prop_index != NONE)
+		entry = 1;
+	else if (count > 2 && status >= 4)
+		entry = 2;
+	else if (count > 3 && status <= 1)
+		entry = 3;
+	return (real const *)&definition->unused_ranged[2] + H2_PERCEPTION_FIELDS * entry;
+}
+
+/* (actor_combat.c) an actor's blended Halo 2 firing pattern this tick
+(0x40 bytes: rate of fire, tracking, leading, origin radius and angle,
+return length bounds and angle, duration and separation bounds, damage
+modifier, projectile error, angular velocity, maximum error angle - the
+tag's order); NULL: this engine's own */
+H2_ALIGN real const *h2_ai_fire_pattern(
+	long actor_index)
+{
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+
+	if (!rt.loaded || absolute < 0 || absolute >= MAXIMUM_ACTORS || !h2f.actors[absolute].valid ||
+		h2f.actors[absolute].actor_index != actor_index)
+	{
+		return NULL;
+	}
+	return h2f.actors[absolute].pattern;
+}
+
+/* (actor_combat.c, HALO_H2_FIRE_LOG) a burst started */
+H2_ALIGN void h2_ai_fire_log_burst(
+	long actor_index,
+	real distance,
+	real origin_radius,
+	real return_radius,
+	real error,
+	short ticks)
+{
+	struct actor_datum *actor;
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+	short squad;
+
+	h2f_reset();
+	if (!rt.loaded || !h2f.log || absolute < 0 || absolute >= MAXIMUM_ACTORS)
+		return;
+	actor = actor_get(actor_index);
+	squad = actor_h2_squad(actor_index);
+	if (h2f.actors[absolute].actor_index == actor_index)
+		h2f.actors[absolute].bursts++;
+	platform_log("h2 fire: burst %ld actor %lx unit %lx %s %s distance %.1f blend %.2f%s radius %.2f return %.2f error %.2f deg ticks %d",
+		(long)game_time_get(), (unsigned long)actor_index, (unsigned long)actor->meta.unit_index,
+		squad != NONE ? rt.squads[squad].name : "-",
+		actor->meta.variant_definition_index != NONE ? tag_get_name(actor->meta.variant_definition_index) : "?", distance,
+		h2f.actors[absolute].actor_index == actor_index ? h2f.actors[absolute].blend : -1.0f,
+		h2_ai_fire_pattern(actor_index) ? "" : " (own)", origin_radius, return_radius, error * 57.29578f, (int)ticks);
+}
+
+/* (weapons.c, HALO_H2_FIRE_LOG) a projectile an actor fired */
+H2_ALIGN void h2_ai_fire_log_shot(
+	long actor_index)
+{
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+
+	h2f_reset();
+	if (!rt.loaded || !h2f.log || absolute < 0 || absolute >= MAXIMUM_ACTORS)
+		return;
+	if (h2f.actors[absolute].actor_index == actor_index)
+		h2f.actors[absolute].shots++;
+	platform_log("h2 fire: shot %ld actor %lx", (long)game_time_get(), (unsigned long)actor_index);
+}
+
+/* (damage.c, HALO_H2_FIRE_LOG) a unit damaged: by whom, how much */
+H2_ALIGN void h2_ai_fire_log_hit(
+	long object_index,
+	long owner_object_index,
+	long definition_index,
+	real shield_before,
+	real body_before)
+{
+	struct object_datum *object, *owner;
+	real_point3d a, b;
+
+	h2f_reset();
+	if (!rt.loaded || !h2f.log || !(object = object_try_and_get(object_index)) || object->object.type != _object_type_biped)
+		return;
+	owner = owner_object_index != NONE ? object_try_and_get(owner_object_index) : NULL;
+	object_get_origin(object_index, &a);
+	b = a;
+	if (owner)
+		object_get_origin(owner_object_index, &b);
+	platform_log("h2 fire: hit %ld victim %lx (actor %lx) %s by %lx (actor %lx) %s with %s distance %.1f shield %.1f -> %.1f body %.1f -> %.1f%s",
+		(long)game_time_get(), (unsigned long)object_index,
+		(unsigned long)(object->object.type == _object_type_biped ? ((struct unit_datum *)object)->unit.actor_index : NONE),
+		tag_get_name(object->definition_index), (unsigned long)owner_object_index,
+		(unsigned long)(owner && TEST_FLAG(_object_mask_unit, owner->object.type) ? ((struct unit_datum *)owner)->unit.actor_index : NONE),
+		owner ? tag_get_name(owner->definition_index) : "-", definition_index != NONE ? tag_get_name(definition_index) : "-",
+		(real)sqrt(distance_squared3d(&a, &b)), shield_before * object->object.maximum_shield_vitality,
+		object->object.shield_vitality * object->object.maximum_shield_vitality, body_before * object->object.maximum_body_vitality,
+		object->object.body_vitality * object->object.maximum_body_vitality,
+		TEST_FLAG(object->object.damage_flags, _object_dead_bit) || object->object.body_vitality <= 0.0f ? " (dead)" : "");
+}
+
 /* (actors.c) the vitality an actor of a Halo 2 level is placed with, by
 difficulty (halo2-upstream-work function_1e04a0): easy and normal the
 character's normal values, legendary its legendary ones, heroic half way -
@@ -12697,10 +13124,20 @@ H2_ALIGN void h2_ai_update(
 				ai_index_actor_iterator_new(reference, &iterator);
 				while ((actor = ai_index_actor_iterator_next(&iterator)) != NULL)
 				{
+					struct object_datum *unit;
+
 					if (!actor_alive(iterator.actor_index))
 						continue;
 					fighting += actor_fighting(iterator.actor_index);
 					status = MAX(status, actor_combat_status(iterator.actor_index));
+					/* (each one's body and shield, as the reference samples them) */
+					if (game_time_get() % 60 == 0 && (unit = object_try_and_get(actor->meta.unit_index)) != NULL)
+					{
+						platform_log("h2 ai vitals: %ld %s actor %lx body %.1f/%.0f shield %.1f/%.0f", game_time_get(), rt.squads[i].name,
+							(unsigned long)iterator.actor_index, unit->object.body_vitality * unit->object.maximum_body_vitality,
+							unit->object.maximum_body_vitality, unit->object.shield_vitality * unit->object.maximum_shield_vitality,
+							unit->object.maximum_shield_vitality);
+					}
 				}
 			}
 			platform_log("h2 ai counts: %ld %s living %d fighting %d status %d", game_time_get(), prefix, (int)living, (int)fighting, (int)status);

@@ -2634,6 +2634,13 @@ static void trigger_create_projectiles(
 			else if (actor_index!=NONE)
 			{
 				target_object_index= actor_aim_projectile(actor_index, &origin, &forward, &error);
+#ifdef HALO_LINUX
+				{
+					extern void h2_ai_fire_log_shot(long actor_index);
+
+					h2_ai_fire_log_shot(actor_index);
+				}
+#endif
 			}
 		}
 
