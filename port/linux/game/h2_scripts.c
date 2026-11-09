@@ -2004,6 +2004,11 @@ H2_ALIGN static void objects_attach_evaluate(short function_index, long thread_i
 		{
 			object_detach(child);
 		}
+		/* (HALO_H2_ATTACH_LOG: 03b's Scarab pilots, hooked to its seats and
+		let go as the player comes near) */
+		if (getenv("HALO_H2_ATTACH_LOG"))
+			platform_log("h2 scripts: objects_detach %08lx from %08lx at tick %ld", (unsigned long)child, (unsigned long)parent,
+				(long)game_time_get());
 	}
 	else if (count >= 4)
 	{
@@ -2011,6 +2016,10 @@ H2_ALIGN static void objects_attach_evaluate(short function_index, long thread_i
 
 		if (parent != NONE && child != NONE && parent != child)
 			objects_scripting_attach(parent, script_string(a[1]), child, script_string(a[3]));
+		if (getenv("HALO_H2_ATTACH_LOG"))
+			platform_log("h2 scripts: objects_attach %08lx to %08lx at '%s' at tick %ld: parent %08lx", (unsigned long)child,
+				(unsigned long)parent, script_string(a[1]) ? script_string(a[1]) : "", (long)game_time_get(),
+				child != NONE ? (unsigned long)object_get(child)->object.parent_object_index : 0UL);
 	}
 	hs_return(thread_index, 0);
 }

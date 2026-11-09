@@ -5346,6 +5346,40 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* (@deck name forward left [height]: the first local player's unit
+		stood on the top surface of the first object whose tag's name has
+		name in it, forward and left world units from its middle along its
+		root node's axes (the first of its surfaces a vector down from above
+		it meets) - 03b's Scarab's deck; @deckpos name: where the player is in
+		that object's root node's space, logged - riding tests) */
+		/* (@objlist name: every object whose tag's name has name in it, where
+		it is in the world, its parent and its body - 03b's Scarab pilots) */
+		else if (!strncmp(commands[index].command, "@objlist ", 9))
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			object_iterator_new(&iterator, -1, 0);
+			while ((object = object_iterator_next(&iterator)) != NULL)
+			{
+				real_point3d origin;
+
+				if (!strstr(tag_get_name(object->definition_index), commands[index].command + 9))
+					continue;
+				object_get_origin(iterator.index, &origin);
+				platform_log("test command: @objlist %08lx %s at %.2f %.2f %.2f, parent %08lx, body %.2f%s",
+					(unsigned long)iterator.index, tag_get_name(object->definition_index), origin.x, origin.y, origin.z,
+					(unsigned long)object->object.parent_object_index, object->object.body_vitality,
+					TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "");
+			}
+		}
+		else if (!strncmp(commands[index].command, "@deck", 5))
+		{
+			void main_test_deck(char const *arguments, boolean go);
+
+			main_test_deck(commands[index].command + (commands[index].command[5] == 'p' ? 8 : 5),
+				commands[index].command[5] != 'p');
+		}
 		else if (!strncmp(commands[index].command, "@objgo ", 7))
 		{
 			char name[64];
@@ -6159,6 +6193,13 @@ static void main_test_commands_update(
 				&ridecam[2], &ridecam[3]) >= 4;
 			if (ridecam_active && sscanf(commands[index].command + 9, "%*ld %*f %*f %*f %f", &ridecam[3]) != 1)
 				ridecam[3] = 0.0f;
+			/* ("@ridecam off": the players' own camera back) */
+			if (!ridecam_active)
+			{
+				void director_reinitialize_camera(void);
+
+				director_reinitialize_camera();
+			}
 		}
 		else if (!strncmp(commands[index].command, "@vlook ", 7))
 		{
@@ -10634,3 +10675,68 @@ void main_loop(
 }
 
 /* ---------- private code */
+
+/* (@deck / @deckpos, above) */
+void main_test_deck(
+	char const *arguments,
+	boolean go)
+{
+	char name[64];
+	float forward = 0.0f, left = 0.0f, height = 0.3f;
+	struct object_iterator iterator;
+	struct object_datum *object;
+	long player_index = local_player_get_player_index(0);
+	struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+
+	if (!player || player->unit_index == NONE || sscanf(arguments, "%63s %f %f %f", name, &forward, &left, &height) < 1)
+		return;
+	object_iterator_new(&iterator, _object_mask_device | _object_mask_vehicle | _object_mask_scenery, 0);
+	while ((object = object_iterator_next(&iterator)) != NULL)
+	{
+		real_matrix4x3 const *root;
+		real_point3d start, local, where;
+		real_vector3d down;
+		struct collision_result collision;
+
+		if (!strstr(tag_get_name(object->definition_index), name))
+			continue;
+		root = object_get_node_matrix(iterator.index, 0);
+		object_get_origin(player->unit_index, &where);
+		if (!go)
+		{
+			matrix4x3_inverse_transform_point(root, &where, &local);
+			platform_log("test command: @deckpos %.2f %.2f %.2f, in %s's root %.2f %.2f %.2f (root at %.2f %.2f %.2f)", where.x,
+				where.y, where.z, name, local.x, local.y, local.z, root->position.x, root->position.y, root->position.z);
+			return;
+		}
+		start = object->object.bounding_sphere_center;
+		start.x += root->forward.i * forward + root->left.i * left;
+		start.y += root->forward.j * forward + root->left.j * left;
+		start.z += root->forward.k * forward + root->left.k * left + object->object.bounding_sphere_radius;
+		set_real_vector3d(&down, 0.0f, 0.0f, -2.0f * object->object.bounding_sphere_radius);
+		while (collision_test_vector(FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_machines_bit) |
+			FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_vehicles_bit) |
+			FLAG(_collision_test_front_facing_surfaces_bit), &start, &down, player->unit_index, &collision))
+		{
+			if (collision.object_index == iterator.index)
+			{
+				where = collision.point;
+				where.z += height;
+				object_set_position(player->unit_index, &where, NULL, NULL);
+				set_real_vector3d(&object_get(player->unit_index)->object.translational_velocity, 0.0f, 0.0f, 0.0f);
+				platform_log("test command: @deck %s %08lx node %d at %.2f %.2f %.2f", name, (unsigned long)iterator.index,
+					(int)collision.node_index, where.x, where.y, where.z);
+				return;
+			}
+			/* (another object over it: on past it) */
+			start = collision.point;
+			start.z -= 0.01f;
+			down.k *= 1.0f - collision.t;
+			if (down.k > -0.05f)
+				break;
+		}
+		platform_log("test command: @deck %s: nothing of it under %.2f %.2f", name, start.x, start.y);
+		return;
+	}
+	platform_log("test command: @deck %s: no such object", name);
+}
