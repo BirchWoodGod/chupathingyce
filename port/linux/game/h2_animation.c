@@ -1253,6 +1253,9 @@ static struct
 	{ 7, "dive_right", _make_base },
 	{ 30, "evade_left", _make_base },
 	{ 31, "evade_right", _make_base },
+	/* (Halo 2's surprises: the AI's surprise, actions.c's impulses 4 5) */
+	{ 27, "surprise_front", _make_base },
+	{ 28, "surprise_back", _make_base },
 	{ 35, "stunned_front", _make_base },
 	{ 36, "stunned_back", _make_base },
 	{ 37, "stunned_left", _make_base },
