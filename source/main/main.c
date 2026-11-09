@@ -8555,7 +8555,8 @@ likely in: of the BSP switch volume nearest it, the side that is not loaded
 (NONE: none) */
 static short main_test_autoplay_volume_bsp(
 	struct scenario *scenario,
-	real_point3d const *centre)
+	real_point3d const *centre,
+	unsigned long not_here)
 {
 	short n, best = NONE;
 	real best_distance = 1.0e18f;
@@ -8574,12 +8575,28 @@ static short main_test_autoplay_volume_bsp(
 		d = distance_squared3d(&trigger->position, centre);
 		if (d < best_distance)
 		{
-			best_distance = d;
-			best = switch_volume->destination_structure_bsp_index != global_structure_bsp_index_get() ?
+			short side = switch_volume->destination_structure_bsp_index != global_structure_bsp_index_get() ?
 				switch_volume->destination_structure_bsp_index : switch_volume->source_structure_bsp_index;
+
+			/* (a side already found not to hold it: not this switch's - a
+			volume in neither of its BSPs, 01b's tv_elv_enter in BSP 3 nearest
+			the 0-2 switch, sent the player 0, 2, 0, 2... for good) */
+			if (side >= 0 && side < 32 && (not_here & (1UL << side)))
+				continue;
+			best_distance = d;
+			best = side;
 		}
 	}
-	return best == global_structure_bsp_index_get() ? NONE : best;
+	if (best == global_structure_bsp_index_get())
+		best = NONE;
+	/* (none, once it was found outside some: the first BSP not yet found
+	without it) */
+	for (n = 0; not_here && best == NONE && n < scenario->structure_bsp_references.count && n < 32; n++)
+	{
+		if (n != global_structure_bsp_index_get() && !(not_here & (1UL << n)))
+			best = n;
+	}
+	return best;
 }
 
 /* (@autoplay) a command for the test list, run `delay` ticks from now */
@@ -9081,6 +9098,8 @@ static void main_test_autoplay(
 {
 	long hs_runtime_waited_volumes(short *volumes, char const **scripts, long maximum);
 	static unsigned char visits[1024], object_tries[2048];
+	/* (each volume's BSPs it was found outside of: bit n, BSP n) */
+	static unsigned long not_here[1024];
 	static unsigned long generation = (unsigned long)-1;
 	static int switch_turn;
 	short volumes[64];
@@ -9092,6 +9111,7 @@ static void main_test_autoplay(
 	{
 		generation = main_test_maps_loaded;
 		memset(visits, 0, sizeof(visits));
+		memset(not_here, 0, sizeof(not_here));
 		memset(object_tries, 0, sizeof(object_tries));
 		switch_turn = 0;
 	}
@@ -9182,7 +9202,7 @@ static void main_test_autoplay(
 			if (kinds[n] == 3 && object && object->object.location.cluster_index == NONE && names[n] < 1024 &&
 				object_tries[names[n]] < 12)
 			{
-				short likely = main_test_autoplay_volume_bsp(scenario, &object->object.position);
+				short likely = main_test_autoplay_volume_bsp(scenario, &object->object.position, 0);
 
 				if (likely != NONE)
 				{
@@ -9502,7 +9522,12 @@ static void main_test_autoplay(
 
 			matrix4x3_from_point_and_vectors(&matrix, &volume->position, &volume->forward, &volume->up);
 			matrix4x3_transform_point(&matrix, &middle, &centre);
-			likely = main_test_autoplay_volume_bsp(scenario, &centre);
+			if (!main_test_volume_in_loaded_bsp(volume) && global_structure_bsp_index_get() >= 0 &&
+				global_structure_bsp_index_get() < 32)
+			{
+				not_here[volumes[best]] |= 1UL << global_structure_bsp_index_get();
+			}
+			likely = main_test_autoplay_volume_bsp(scenario, &centre, not_here[volumes[best]]);
 			/* (toward the BSP it is likely in, the first visits; then in turn) */
 			if (likely != NONE && visits[volumes[best]] <= 6)
 			{
