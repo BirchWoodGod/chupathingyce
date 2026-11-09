@@ -541,6 +541,10 @@ H2_ALIGN static boolean nodes_read(struct h2_objanim *anim, struct h2_cache *cac
 			return FALSE;
 		o->id = read32(n);
 		string_of(cache, o->id, o->name, sizeof(o->name));
+		/* (the node read again: the name's read may let go the piece of the
+		map it lay in - under the Vita's budget, h2_cache.c's mcc_bytes) */
+		if (!(n = h2_cache_at(cache, nodes + MODE_NODE_SIZE * i, MODE_NODE_SIZE)))
+			return FALSE;
 		o->parent = read16(n + 4);
 		o->first_child = read16(n + 6);
 		o->next_sibling = read16(n + 8);

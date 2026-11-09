@@ -7049,6 +7049,10 @@ H2_ALIGN static void shader_image_variants(struct build *build, long tag, short 
 	int several = 0;
 	unsigned char const *function_data = NULL;
 	long function_size = 0, variant_count = 0;
+	/* (the two functions' bytes copied: the variants' makes below read much
+	of the map, and the pieces they lay in may be let go meanwhile - under
+	the Vita's budget, h2_cache.c's mcc_bytes) */
+	unsigned char data_copy[1024], function_copy[1024];
 
 	if (getenv("HALO_H2_NO_SHADER_IMAGES") || !h2_cache_tag_get(build->cache, tag, &t) ||
 		!h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
@@ -7119,15 +7123,25 @@ H2_ALIGN static void shader_image_variants(struct build *build, long tag, short 
 						h2_cache_at(build->cache, h2_cache_read32(build->cache, functions + 0x20 * q + 0x18), (unsigned long)function_size) : NULL;
 					if (function_data && image_function_value(function_data, function_size, 0.0f) < 0.0f && function_data[0] > 5)
 						function_data = NULL;
+					if (function_data)
+						function_data = memcpy(function_copy, function_data, (size_t)function_size);
 				}
 			}
 			if (!function_data)
 				continue;
+			/* (the overlay read again: the vehicles' walk read past it) */
+			if (!(o = h2_cache_at(build->cache, overlays + 0x14 * k, 0x14)))
+			{
+				function_data = NULL;
+				continue;
+			}
 		}
 		size = (long)read32(o + 0xC);
 		data = size >= 20 && size <= 1024 ? h2_cache_at(build->cache, read32(o + 0x10), (unsigned long)size) : NULL;
 		if (data && image_function_value(data, size, 0.0f) < 0.0f && data[0] > 5)
 			data = NULL;
+		if (data)
+			data = memcpy(data_copy, data, (size_t)size);
 		if (data)
 			snprintf(input, sizeof(input), "%s", function_data ? "variant" : name);
 		else
@@ -16079,7 +16093,7 @@ H2_ALIGN static void decorator_cells_walk(struct h2_cache *cache, unsigned long 
 	long y, long z, int depth, long (*block_cell)[3], long block_count)
 {
 	unsigned char const *c;
-	short block;
+	short block, children[8];
 	int k;
 
 	if (cell < 0 || cell >= cell_count || depth > 12 || !(c = h2_cache_at(cache, cells + 0x18 * cell, 0x18)))
@@ -16091,9 +16105,14 @@ H2_ALIGN static void decorator_cells_walk(struct h2_cache *cache, unsigned long 
 		block_cell[block][1] = y;
 		block_cell[block][2] = z;
 	}
+	/* (its children copied first: a child's walk reads other pieces of the
+	map, and under the Vita's budget the piece c lies in may be let go -
+	h2_cache.c's mcc_bytes) */
+	for (k = 0; k < 8; k++)
+		children[k] = read16(c + 2 * k);
 	for (k = 0; k < 8; k++)
 	{
-		short child = read16(c + 2 * k);
+		short child = children[k];
 
 		if (child >= 0)
 			decorator_cells_walk(cache, cells, cell_count, child, 2 * x + ((k >> 2) & 1), 2 * y + ((k >> 1) & 1),
@@ -16150,7 +16169,15 @@ H2_ALIGN static void decorators_add(struct build *build)
 			signed char set_index = group ? (signed char)group[0] : -1;
 			short cluster = group ? read16(group + 4) : NONE, block = group ? read16(group + 6) : NONE;
 			short first = group ? read16(group + 8) : 0, count = group ? read16(group + 0xA) : 0;
+			/* (the cache block's resource reference, size and section size
+			copied now: the set's read, the quads' count and each shader's pass
+			read other pieces of the map, and under the Vita's budget the piece
+			the block lies in may be let go meanwhile - h2_cache.c's mcc_bytes.
+			Held as a pointer, the dev Vita's Cairo Station read it after it
+			was unmapped at the switch to BSP 2: a data abort) */
 			unsigned char const *b = block >= 0 && block < block_count ? h2_cache_at(cache, blocks + 0x34 * block, 0x34) : NULL;
+			unsigned long const block_reference = b ? read32(b) : 0xFFFFFFFFUL;
+			unsigned long const block_size = b ? read32(b + 4) : 0, block_section_size = b ? read32(b + 8) : 0;
 			struct decorator_set *set;
 			unsigned char *raw = NULL;
 			unsigned char const *placements = NULL;
@@ -16202,9 +16229,9 @@ H2_ALIGN static void decorators_add(struct build *build)
 				placement_count = 0;
 				vertices = indices = 0;
 				/* (its cache block's placements) */
-				reference = read32(b);
-				size = read32(b + 4);
-				section_size = read32(b + 8);
+				reference = block_reference;
+				size = block_size;
+				section_size = block_section_size;
 				if (reference != 0xFFFFFFFFUL && !(reference >> 30))
 					reference |= (unsigned long)h2_cache_address_source(cache, blocks + 0x34 * block) << 30;
 				if (!size || size > (1UL << 20) || section_size > size || reference == 0xFFFFFFFFUL ||
