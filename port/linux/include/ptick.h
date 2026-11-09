@@ -90,6 +90,9 @@ with its object or light for the commit. Returns nonzero when speculating
 (the caller skips the list half) */
 int halo_ptick_defer(int what);
 int halo_ptick_defer_object(int what, long index);
+/* (objects.c) a reconnect's list half with the bounding sphere and location the
+update had at that moment (the node matrices change them later in the update) */
+int halo_ptick_defer_reconnect(long object_index, const void *center, float radius, const void *location);
 
 /* (objects.c) the DRY run of one root: snapshot, speculative update (the
 loop's own update function), restore, census; the caller then runs the

@@ -2348,7 +2348,10 @@ cluster lists and the activation: run at once by a serial update, recorded by a
 speculative one and replayed at its commit (the object's fields are then
 what the serial run would have had at this point) */
 void object_reconnect_to_map_list_half(
-	long object_index)
+	long object_index,
+	real_point3d const *center,
+	real radius,
+	struct location const *location)
 {
 	struct object_header_datum *header = object_header_get(object_index);
 	struct object_datum *object = header->datum;
@@ -2360,9 +2363,9 @@ void object_reconnect_to_map_list_half(
 		),
 		object_index,
 		&object->object.first_cluster_reference_index,
-		&object->object.bounding_sphere_center,
-		object->object.bounding_sphere_radius,
-		&object->object.location);
+		center,
+		radius,
+		location);
 
 	if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
 	{
@@ -2464,8 +2467,8 @@ void object_reconnect_to_map(
 		SET_FLAG(header->flags, _object_header_child_bit, FALSE);
 
 		/* (port, ptick.h) the shared-list half: now, or recorded for the commit */
-		if (!halo_ptick_defer_object(_ptick_deferred_reconnect, object_index))
-			object_reconnect_to_map_list_half(object_index);
+		if (!halo_ptick_defer_reconnect(object_index, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius, &object->object.location))
+			object_reconnect_to_map_list_half(object_index, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius, &object->object.location);
 	}
 
 	SET_FLAG(object->object.flags, _object_connected_to_map_bit, TRUE);

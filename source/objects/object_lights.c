@@ -2020,6 +2020,22 @@ void light_particle(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port, ptick.h) the list half of light_disconnect_from_map, replayed at a
+speculation's commit (its flag was cleared during the run) */
+void light_disconnect_from_map_list_half(
+	long light_index)
+{
+	struct light_datum *light = light_get(light_index);
+
+	if (TEST_FLAG(light->flags, _point_light_connects_to_map_bit))
+		cluster_partition_disconnect(
+			&light_cluster_partition,
+			light_index,
+			&light->cluster_reference);
+}
+#endif
+
 void light_disconnect_from_map(
 	long light_index)
 {
@@ -2027,9 +2043,16 @@ void light_disconnect_from_map(
 	struct light_datum *light = light_get(light_index);
 
 #ifdef HALO_LINUX
-	/* (port, ptick.h) recorded by a speculative run, done at its commit */
-	if (halo_ptick_defer_object(_ptick_deferred_light_disconnect, light_index))
+	/* (port, ptick.h) a speculative run: the light's own flag now (the
+	update's later tests of it must see what the serial run's would), the
+	list half recorded for the commit */
+	if (halo_ptick_speculating)
 	{
+		if (TEST_FLAG(light->flags, _point_light_connects_to_map_bit))
+		{
+			halo_ptick_defer_object(_ptick_deferred_light_disconnect, light_index);
+			LIGHT_SET_FLAG(light, _point_light_connected_to_map_bit, FALSE);
+		}
 		HALO_OBJECTS_PHASE_POP();
 		return;
 	}
@@ -2643,8 +2666,13 @@ void light_reconnect_to_map(
 #ifdef HALO_LINUX
 	/* (port, ptick.h) the shared-list half: now, or recorded for the commit
 	(the position above is the light's own, written now) */
-	if (halo_ptick_defer_object(_ptick_deferred_lights, light_index))
+	if (halo_ptick_speculating)
 	{
+		if (TEST_FLAG(light->flags, _point_light_connects_to_map_bit))
+		{
+			halo_ptick_defer_object(_ptick_deferred_lights, light_index);
+			LIGHT_SET_FLAG(light, _point_light_connected_to_map_bit, TRUE);
+		}
 		HALO_OBJECTS_PHASE_POP();
 		return;
 	}
@@ -2674,10 +2702,7 @@ void light_reconnect_to_map_list_half(
 			TRUE,
 			&position,
 			&radius);
-		match_assert(
-			"c:\\halo\\SOURCE\\objects\\object_lights.c",
-			0x4F9,
-			!TEST_FLAG(light->flags, _point_light_connected_to_map_bit));
+		/* (ptick: a replay at a commit finds the flag already set by the run) */
 		if (light->object_index != NONE && object_try_and_get(light->object_index))
 		{
 			object_get_location(light->object_index, &location);
@@ -2790,8 +2815,9 @@ static boolean light_dark_lights_enabled(
 /* (ptick.c) an attached light's datum and size, for the tree's snapshot */
 void *halo_ptick_light_datum(long light_index, long *size)
 {
+	/* (an object's unused attachment slots read as light 0: not a light) */
 	*size = light_data->size;
-	return light_get(light_index);
+	return datum_try_and_get(light_data, light_index);
 }
 
 void light_attached_reconnect(

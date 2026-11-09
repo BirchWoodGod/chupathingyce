@@ -47,11 +47,14 @@ void halo_ptick_unit_globals_set(void *block);
 int halo_ptick_unit_globals_merge(const void *start, const void *end);
 /* (object_lights.c) an attached light's datum */
 void *halo_ptick_light_datum(long light_index, long *size);
+/* the other attachments' arrays (game_sound.c, effects.c, contrails.c, particle_systems.c): the update writes
+their datums too (a looping sound's volume, an effect's scale), so they are the tree's */
+extern struct data_array *game_looping_sound_data, *effect_data, *contrail_data, *particle_systems;
 /* the deferred list halves (objects.c, object_lights.c) */
-void object_reconnect_to_map_list_half(long object_index);
+void object_reconnect_to_map_list_half(long object_index, real_point3d const *center, real radius, struct location const *location);
 void object_disconnect_from_map_list_half(long object_index);
 void light_reconnect_to_map_list_half(long light_index);
-void light_disconnect_from_map(long light_index);
+void light_disconnect_from_map_list_half(long light_index);
 /* (random_math.c) the real seeds */
 unsigned long get_random_seed(void);
 unsigned long *get_global_local_random_seed_address(void);
@@ -151,6 +154,10 @@ struct deferred_entry
 {
 	short what;
 	long index;
+	/* a reconnect's sphere and location at the moment it was recorded */
+	real_point3d center;
+	real radius;
+	struct location location;
 };
 
 static __thread struct
@@ -412,6 +419,21 @@ int halo_ptick_defer(int what)
 	return halo_ptick_defer_object(what, NONE);
 }
 
+int halo_ptick_defer_reconnect(long object_index, const void *center, float radius, const void *location)
+{
+	if (!halo_ptick_speculating)
+		return 0;
+	halo_ptick_defer_object(_ptick_deferred_reconnect, object_index);
+	{
+		struct deferred_entry *entry = &run.deferred[run.deferred_count - 1];
+
+		entry->center = *(const real_point3d *)center;
+		entry->radius = radius;
+		entry->location = *(const struct location *)location;
+	}
+	return 1;
+}
+
 int halo_ptick_defer_object(int what, long index)
 {
 	if (!halo_ptick_speculating)
@@ -461,17 +483,34 @@ static int tree_add(long object_index)
 	object = header->datum;
 	if (!snapshot_add(object_index, 0, object, (unsigned long)header->data_size, header))
 		return 0;
-	/* the attached lights (their position half is written in the update) */
+	/* the attachments: the lights (their position half is written in the
+	update), the looping sounds, effects, contrails and particle systems
+	(their function values); an unused slot reads as light 0, which the
+	lookups refuse */
 	for (k = 0; k < MAXIMUM_NUMBER_OF_ATTACHMENTS_PER_OBJECT; k++)
 	{
-		if (object->object.attachment_types[k] == _object_attachment_type_light && object->object.attachment_indices[k] != NONE)
-		{
-			long size;
-			void *light = halo_ptick_light_datum(object->object.attachment_indices[k], &size);
+		long index = object->object.attachment_indices[k];
+		struct data_array *array = NULL;
+		void *datum = NULL;
+		long size = 0;
 
-			if (light && !snapshot_add(object->object.attachment_indices[k], 1, light, (unsigned long)size, NULL))
-				return 0;
+		if (index == NONE)
+			continue;
+		switch (object->object.attachment_types[k])
+		{
+		case _object_attachment_type_light: datum = halo_ptick_light_datum(index, &size); break;
+		case _object_attachment_type_looping_sound: array = game_looping_sound_data; break;
+		case _object_attachment_type_effect: array = effect_data; break;
+		case _object_attachment_type_contrail: array = contrail_data; break;
+		case _object_attachment_type_particle_system: array = particle_systems; break;
 		}
+		if (array)
+		{
+			datum = datum_try_and_get(array, index);
+			size = array->size;
+		}
+		if (datum && !snapshot_add(index, 1, datum, (unsigned long)size, NULL))
+			return 0;
 	}
 	/* the children, then this object's next sibling */
 	if (!tree_add(object->object.first_child_object_index))
@@ -606,7 +645,7 @@ static void deferred_replay(void)
 		{
 		case _ptick_deferred_reconnect:
 			if (entry->index != NONE && object_header_try_and_get(entry->index))
-				object_reconnect_to_map_list_half(entry->index);
+				object_reconnect_to_map_list_half(entry->index, &entry->center, entry->radius, &entry->location);
 			break;
 		case _ptick_deferred_disconnect:
 			if (entry->index != NONE && object_header_try_and_get(entry->index))
@@ -618,7 +657,7 @@ static void deferred_replay(void)
 			break;
 		case _ptick_deferred_light_disconnect:
 			if (entry->index != NONE)
-				light_disconnect_from_map(entry->index);
+				light_disconnect_from_map_list_half(entry->index);
 			break;
 		}
 	}
@@ -679,8 +718,14 @@ static int speculate(long object_index, int (*update)(long object_index), int *r
 	run.collision_user_depth = global_current_collision_user_depth;
 	if (setjmp(run.escape) == 0)
 	{
+		/* HALO_PTICK_SKIP_RUN=1 (DRY): the A side of a speed-matched A/B -
+		the snapshot and restore's cost without the run */
+		static int skip = -1;
+
+		if (skip < 0)
+			skip = getenv("HALO_PTICK_SKIP_RUN") && atoi(getenv("HALO_PTICK_SKIP_RUN"));
 		halo_ptick_speculating = 1;
-		*result = update(object_index);
+		*result = skip ? 0 : update(object_index);
 		halo_ptick_speculating = 0;
 		globals_end();
 		return _ptick_abort_none;
