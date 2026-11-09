@@ -13570,3 +13570,157 @@ H2_ALIGN void h2_ai_update(
 	ground_cargo_update();
 	flood_update();
 }
+
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+/* ---------- the test range (port/linux/game/h2_range.c; test builds only) */
+
+/* the tags of the level's actor palette: "i: actor tag | unit tag | weapon tag" logged; the
+count returned */
+long h2_ai_range_variants(char const *filter)
+{
+	short n, count = global_scenario_get()->ai_actor_palette.count;
+
+	for (n = 0; n < count; n++)
+	{
+		struct tag_reference const *reference = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_actor_palette, n, struct tag_reference);
+		struct actor_variant_definition const *v;
+		char line[400];
+
+		if (reference->index == NONE)
+			continue;
+		v = actor_variant_definition_get(reference->index);
+		snprintf(line, sizeof(line), "%s | %s | %s", v->actor_reference.index != NONE ? tag_get_name(v->actor_reference.index) : "-",
+			v->unit_reference.index != NONE ? tag_get_name(v->unit_reference.index) : "-",
+			v->ranged_combat.reference.index != NONE ? tag_get_name(v->ranged_combat.reference.index) : "-");
+		if (!filter || !*filter || strstr(line, filter))
+			platform_log("range: variant %d: %s | %s", (int)n, tag_get_name(reference->index), line);
+	}
+	return count;
+}
+
+/* the level's actor variant whose actor tag name has `character` and (not "*") whose weapon tag has
+`weapon`; the first so named, NONE if there is none */
+static short range_variant_find(char const *character, char const *weapon)
+{
+	short n, count = global_scenario_get()->ai_actor_palette.count;
+
+	for (n = 0; n < count; n++)
+	{
+		struct tag_reference const *reference = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_actor_palette, n, struct tag_reference);
+		struct actor_variant_definition const *v;
+		char const *actor_name, *weapon_name;
+		size_t character_length = strlen(character);
+
+		if (reference->index == NONE)
+			continue;
+		v = actor_variant_definition_get(reference->index);
+		actor_name = v->actor_reference.index != NONE ? tag_get_name(v->actor_reference.index) : "";
+		weapon_name = v->ranged_combat.reference.index != NONE ? tag_get_name(v->ranged_combat.reference.index) : "";
+		/* (the character: its tag's last name exactly, "jackal" is not "jackal_sniper"; else has it) */
+		{
+			char const *last = strrchr(actor_name, '\\');
+
+			last = last ? last + 1 : actor_name;
+			if (strcmp(last, character) && !(strchr(character, '\\') && strstr(actor_name, character)))
+				continue;
+		}
+		if (strcmp(weapon, "*") && !strstr(weapon_name, weapon))
+			continue;
+		return n;
+	}
+	return NONE;
+}
+
+/* an actor of the level's palette made at a place: a carrier squad's (one with a starting location, no
+orders matter - the actor is braindead or given orders after) location 0 rewritten and that location
+placed. Returns its unit (NONE and why in `why` if not) */
+long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d const *position, real facing, short team,
+	boolean braindead, long *out_actor_index, char *why, size_t why_size)
+{
+	static short carrier = NONE;
+	short variant, s, k;
+	long before[RT_MAXIMUM_ACTORS], after[RT_MAXIMUM_ACTORS];
+	short before_count, after_count;
+
+	why[0] = 0;
+	if (!rt.loaded || !table_build())
+	{
+		snprintf(why, why_size, "this level has no Halo 2 AI (no squads)");
+		return NONE;
+	}
+	variant = range_variant_find(character, weapon);
+	if (variant == NONE)
+	{
+		snprintf(why, why_size, "no actor variant %s with weapon %s in this level (see @range_variants)", character, weapon);
+		return NONE;
+	}
+	/* (a carrier: the first squad with a starting location and a made encounter) */
+	if (carrier == NONE || carrier >= rt.squad_count || rt.squads[carrier].encounter == NONE)
+	{
+		for (s = 0; s < rt.squad_count; s++)
+		{
+			if (rt.squads[s].encounter != NONE && rt.squads[s].location_count > 0 && squad_reference(s) != NONE)
+			{
+				carrier = s;
+				break;
+			}
+		}
+		if (s >= rt.squad_count)
+		{
+			snprintf(why, why_size, "no squad to carry the actor");
+			return NONE;
+		}
+	}
+	{
+		struct rt_squad *q = &rt.squads[carrier];
+		struct encounter_definition *e;
+		struct squad_definition *d;
+		struct actor_starting_location *l;
+
+		encounter_prepare(q->encounter);
+		e = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters, q->encounter, struct encounter_definition);
+		d = TAG_BLOCK_GET_ELEMENT(&e->squads, q->squad, struct squad_definition);
+		l = TAG_BLOCK_GET_ELEMENT(&d->starting_locations, 0, struct actor_starting_location);
+		l->position = *position;
+		l->facing = facing;
+		l->actor_variant_index = variant;
+		l->cluster_index = NONE;
+		q->locations[0] = *position;
+		q->location_yaws[0] = facing;
+		q->location_vehicles[0] = NONE;
+		q->location_seats[0] = 7;
+		q->location_nobody[0] = FALSE;
+		q->location_frames[0] = NONE;
+		q->location_scripts[0] = NONE;
+		q->script = NONE;
+		d->actor_palette_index = variant;
+		before_count = actors_of(carrier, before, RT_MAXIMUM_ACTORS);
+		squad_place(carrier, 1, 0);
+		after_count = actors_of(carrier, after, RT_MAXIMUM_ACTORS);
+	}
+	for (s = 0; s < after_count; s++)
+	{
+		boolean old = FALSE;
+
+		for (k = 0; k < before_count; k++)
+			old |= before[k] == after[s];
+		if (!old)
+		{
+			struct actor_datum *actor = actor_get(after[s]);
+
+			if (actor->meta.unit_index == NONE)
+				break;
+			if (team >= 0)
+				actor_set_team(after[s], team);
+			if (braindead)
+				actor_braindead(after[s], TRUE);
+			if (out_actor_index)
+				*out_actor_index = after[s];
+			object_set_position(actor->meta.unit_index, position, NULL, NULL);
+			return actor->meta.unit_index;
+		}
+	}
+	snprintf(why, why_size, "the carrier squad %s placed no one", rt.squads[carrier].name);
+	return NONE;
+}
+#endif

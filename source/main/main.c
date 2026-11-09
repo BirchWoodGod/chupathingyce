@@ -4939,6 +4939,13 @@ static void main_test_commands_update(
 #ifndef HALO_RELEASE
 	main_test_h2run_update();
 #endif
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+	{
+		extern void h2_range_update(void);
+
+		h2_range_update();
+	}
+#endif
 	if (!command_count || !game_in_progress())
 		return;
 	/* ("@autoplayevery N": @autoplay every N ticks of each level from then on,
@@ -5943,6 +5950,15 @@ static void main_test_commands_update(
 		/* "@difficulty N" (0 easy .. 3 legendary): the next level's */
 		else if (!strncmp(commands[index].command, "@difficulty ", 12))
 			global_difficulty_level = (short)atoi(commands[index].command + 12);
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+		/* "@range_xxx": the Halo 2 test range (port/linux/game/h2_range.c) */
+		else if (!strncmp(commands[index].command, "@range_", 7))
+		{
+			extern void h2_range_command(char const *text);
+
+			h2_range_command(commands[index].command + 7);
+		}
+#endif
 		else if (!strncmp(commands[index].command, "@aitest ", 8))
 		{
 			extern void h2_ai_test_command(char const *text);
@@ -8580,6 +8596,16 @@ static void main_test_inject(
 		main_test_injected_count++;
 	}
 }
+
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+/* (the test range's: a test command run a tick on) */
+void h2_range_inject(
+	char const *command,
+	long delay)
+{
+	main_test_inject(command, delay);
+}
+#endif
 
 /* (@autoplay: the three boss levels' fights, which the levels' scripts wait
 on and the general rules do not reach; harness only) returns TRUE when it took
