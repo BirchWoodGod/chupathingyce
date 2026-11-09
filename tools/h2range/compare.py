@@ -14,7 +14,7 @@ AI fights. A test run more than once in a file is averaged. Measures every engin
 """
 import json, sys, collections
 
-FIRE = ("hit_pull_rate", "shield_frac_per_pull", "body_frac_per_pull", "pulls_to_kill", "ttk_s", "round_hit_rate", "rounds_per_pull")
+FIRE = ("hit_pull_rate", "shield_frac_per_pull", "shield_pts_per_pull", "body_frac_per_pull", "body_pts_per_pull", "pulls_to_kill", "ttk_s", "round_hit_rate", "rounds_per_pull", "aim_landed")
 CRASH = ("damage_fraction", "min_health")
 AI = ("first_death_s", "a_living", "b_living")
 
@@ -32,8 +32,14 @@ def load(path):
         rows[key].append(d)
     return rows
 
+def points(rows, ours_rows, m):
+    """shield / body points per pull: the fraction per pull times the maximum our engine reports for that target (the same tag in both)"""
+    mx = mean(ours_rows, "max_shield" if m == "shield_pts_per_pull" else "max_body")
+    fr = mean(rows, "shield_frac_per_pull" if m == "shield_pts_per_pull" else "body_frac_per_pull")
+    return fr * mx if fr is not None and mx else None
+
 def mean(rows, m):
-    v = [r[m] for r in rows if isinstance(r.get(m), (int, float)) and not isinstance(r.get(m), bool)]
+    v = [float(r[m]) for r in rows if isinstance(r.get(m), (int, float))]     # (a bool is a 0 or 1)
     return sum(v) / len(v) if v else None
 
 def fmt(x):
@@ -49,9 +55,12 @@ def main():
         name = "%s %s %s%s" % (key[0], key[1], key[2], (" " + str(key[3])) if key[3] else "")
         if key[0] == "fire" and (o or r):
             name += " (%s wu)" % (o or r)[0].get("dist")
+        errs = [x["error"] for x in r if x.get("error")]
+        if errs: lines.append("| %s | real engine | | %s | |" % (name, errs[0]))
         measures = FIRE if key[0] == "fire" else CRASH if key[0] == "crash" else AI
         for m in measures:
-            vo, vr = mean(o, m), mean(r, m)
+            if m.endswith("_pts_per_pull"): vo, vr = points(o, o, m), points(r, o, m)
+            else: vo, vr = mean(o, m), mean(r, m)
             if vo is None and vr is None: continue
             ratio = "-" if not vo or not vr else "%.2f" % (vo / vr)
             lines.append("| %s | %s | %s | %s | %s |" % (name, m, fmt(vo), fmt(vr), ratio))

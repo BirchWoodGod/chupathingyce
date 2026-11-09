@@ -240,6 +240,7 @@ H2_ALIGN void h2_range_shot(long projectile_index, struct collision_result const
 	struct object_datum *projectile = object_try_and_get(projectile_index);
 	char const *what = "nothing";
 	long target;
+	real err_degrees;
 
 	if (!T.active || !projectile || projectile->object.owner_object_index != T.player_unit)
 		return;
@@ -289,12 +290,31 @@ H2_ALIGN void h2_range_shot(long projectile_index, struct collision_result const
 	}
 	else
 		T.nothing++;
-	rounds_line("shot\t%ld\t%s\t%s\t%s\tregion=%s\tmaterial=%s\tnode=%d\tdist=%.2f", (long)game_time_get(), tag_short(projectile->definition_index), what,
+	/* (how far the round's own heading is off the line from the player's eye to the target's centre, degrees: the spread) */
+	err_degrees = -1.0;
+	if (T.target_object != NONE && object_try_and_get(T.target_object) && R.player_unit != NONE && object_try_and_get(R.player_unit))
+	{
+		real_point3d eye;
+		real_vector3d to_target, heading = projectile->object.translational_velocity;
+
+		object_get_origin(R.player_unit, &eye);
+		eye.z += 0.6f;
+		vector_from_points3d(&eye, &object_get(T.target_object)->object.bounding_sphere_center, &to_target);
+		if (normalize3d(&to_target) > 0.0f && normalize3d(&heading) > 0.0f)
+		{
+			real_vector3d across;
+			real dot = dot_product3d(&to_target, &heading);
+
+			cross_product3d(&to_target, &heading, &across);
+			err_degrees = (real)(atan2((double)magnitude3d(&across), (double)dot) * 180.0 / 3.14159265358979);
+		}
+	}
+	rounds_line("shot\t%ld\t%s\t%s\t%s\tregion=%s\tmaterial=%s\tnode=%d\tdist=%.2f\terr=%.2f", (long)game_time_get(), tag_short(projectile->definition_index), what,
 		collision->type == _collision_result_object && collision->object_index != NONE && object_try_and_get(collision->object_index) ?
 		tag_short(object_get(collision->object_index)->definition_index) : (collision->type == _collision_result_structure ? "bsp" : "-"),
 		collision->type == _collision_result_object ? region_name(collision->object_index, collision->region_index) : "-",
 		collision->type == _collision_result_object ? material_name(collision->object_index, collision->material_index) : "-",
-		(int)collision->node_index, (double)distance_from_player(&collision->point));
+		(int)collision->node_index, (double)distance_from_player(&collision->point), (double)err_degrees);
 }
 
 /* damage an object took */
@@ -800,6 +820,7 @@ struct test_fire
 	char weapon[48], target[32], mode[8], aim[16];
 	int pulls, interval, done_pulls;
 	long next_pull, trigger_off, end_tick;
+	int kill_pull;           /* the pull in whose window the target died (0: it did not) */
 	/* (the window of the pull now: what the counters were when it began) */
 	long window_fired, window_on, window_events;
 	double window_shield, window_body, window_shield_fraction, window_body_fraction;
@@ -847,7 +868,7 @@ static void fire_finish(void)
 {
 	char json[2200];
 	long ticks_to_kill = T.kill_tick && T.first_fire_tick ? T.kill_tick - T.first_fire_tick : 0;
-	int k, n, pulls_hit = 0, pulls = F.done_pulls < FIRE_MAXIMUM_PULLS ? F.done_pulls : FIRE_MAXIMUM_PULLS, killed_pull = 0;
+	int k, n, pulls_hit = 0, pulls = F.done_pulls < FIRE_MAXIMUM_PULLS ? F.done_pulls : FIRE_MAXIMUM_PULLS, killed_pull = F.kill_pull;
 	double shield_sum = 0.0, body_sum = 0.0, rounds_sum = 0.0, on_sum = 0.0, shield_frac_sum = 0.0, body_frac_sum = 0.0;
 	char regions[200] = "";
 
@@ -862,8 +883,8 @@ static void fire_finish(void)
 		if (F.shield_loss[n] > 0.0 || F.body_loss[n] > 0.0)
 			pulls_hit++;
 	}
-	if (T.kill_tick && F.pulls > 0 && T.first_fire_tick)
-		killed_pull = (int)((T.kill_tick - T.first_fire_tick) / (F.interval > 0 ? F.interval : 1)) + 1;
+	if (killed_pull > 0 && killed_pull < pulls)
+		pulls = killed_pull;       /* (the pulls up to the kill: what a runner that stops at the kill counts) */
 	for (k = 0; k < 8 && T.region_names[k][0]; k++)
 		snprintf(regions + strlen(regions), sizeof(regions) - strlen(regions), "%s%s:%ld", k ? "," : "", T.region_names[k], T.regions_hit[k]);
 	snprintf(json, sizeof(json),
@@ -997,6 +1018,8 @@ static boolean test_fire_update(void)
 			F.next_pull = now + F.interval;
 			F.done_pulls++;
 		}
+		if (T.kill_tick && !F.kill_pull)
+			F.kill_pull = F.done_pulls;
 		if (T.kill_tick || (F.done_pulls >= F.pulls && !F.trigger_off))
 		{
 			if (!F.end_tick)
@@ -1351,6 +1374,7 @@ static boolean line_start(char const *line)
 			return FALSE;
 		F.interval = fire_interval_default(F.weapon);
 		F.end_tick = 0;
+		F.kill_pull = 0;
 		if (F.pulls > FIRE_MAXIMUM_PULLS)
 			F.pulls = FIRE_MAXIMUM_PULLS;
 		if (strstr(line, " ttk"))

@@ -4,16 +4,16 @@
 log on
 load hit_test
 
-# (a) hit registration on a sniper Jackal: BR, SMG and carbine at 10 / 20 / 40 wu
+# (a) hit registration on a sniper Jackal: BR, SMG and carbine at 10 / 20 / 30 wu
 fire battle_rifle jsn10 12
 fire battle_rifle jsn20 12
-fire battle_rifle jsn40 12
+fire battle_rifle jsn30 12
 fire smg jsn10 12
 fire smg jsn20 12
-fire smg jsn40 12
+fire smg jsn30 12
 fire covenant_carbine jsn10 12
 fire covenant_carbine jsn20 12
-fire covenant_carbine jsn40 12
+fire covenant_carbine jsn30 12
 
 # (b) BR damage on an Elite's shield (and the time to kill it from full)
 fire battle_rifle elite10 6
