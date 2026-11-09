@@ -153,6 +153,21 @@ int vita_host_restart_game(void) { restarts_asked++; return 0x80010013; }
 /* (port/linux/src/network_wire.c's: the wire of the game hosted or joined,
 a test's; and whether the public games list PC games, a test's) */
 static int test_crossplay_wire, test_pc_games;
+/* (the fourth core refused, and config.toml's tip answer: the CapUnlocker tip's) */
+static int test_core_refused;
+static char test_tip_kept[64];
+int vita_host_fourth_core_refused(void) { return test_core_refused; }
+const char *config_string(const char *name)
+{
+	return !strcmp(name, "menus.capunlocker_tip") ? test_tip_kept : "";
+}
+int config_write_string(const char *name, const char *value)
+{
+	if (strcmp(name, "menus.capunlocker_tip"))
+		return 0;
+	snprintf(test_tip_kept, sizeof(test_tip_kept), "%s", value);
+	return 1;
+}
 /* the last setting put in effect at once (port_config.c's) */
 static char test_override_name[64], test_override_text[64];
 
@@ -4515,6 +4530,13 @@ static void test_fourth_core(void)
 	press(VITA_BUTTON_RIGHT);
 	press(VITA_BUTTON_RIGHT);
 	check(!strcmp(getenv("HALO_CPU3_AUX"), "2"), "Fourth core helpers back to All async");
+	/* the core refused (no CapUnlocker): the row says so, and it still fits */
+	test_core_refused = 1;
+	press(VITA_BUTTON_DOWN);
+	press(VITA_BUTTON_UP);
+	check(!strcmp(menu_line(menu_selected, line, sizeof(line)), "4th core: CapUnlocker*\x02< All async  ") &&
+		menu_fits(), "Fourth core helpers: the core refused: the row names CapUnlocker, and fits");
+	test_core_refused = 0;
 	for (index = 0; index < 20 && menu_selected > 2; index++)
 		press(VITA_BUTTON_UP);
 	/* (as after the restart it asked for: the rows after this one say
@@ -5209,6 +5231,77 @@ message, is not the game's while it is held: the game has it only once let
 go (Neff, 1.1.1 RC6: the Cross that answered Join anyway? on a large PC game
 reached the System Link list the join opened next - empty yet - as its own
 A, which hosted a game of the Vita's own and published it) */
+/* The CapUnlocker tip: only when the fourth core was refused, at the main
+menu idle for 3 s, never over the panel or in play, once; Cross or Circle
+OK (kept as this version), Triangle Don't show again */
+static void test_capunlocker_tip(void)
+{
+	int index;
+
+	main_menu_idle_now = 1;
+	for (index = 0; index < 400; index++)
+		frame(0);
+	check(!menu_visible, "CapUnlocker tip: the core not refused: no tip");
+	test_core_refused = 1;
+	main_menu_idle_now = 0;
+	for (index = 0; index < 400; index++)
+		frame(0);
+	check(!menu_visible, "CapUnlocker tip: not in play");
+	main_menu_idle_now = 1;
+	for (index = 0; index < 100; index++)
+		frame(0);
+	check(!menu_visible, "CapUnlocker tip: not before the menu has been idle three seconds");
+	for (index = 0; index < 100; index++)
+		frame(0);
+	check(menu_visible && strstr(menu, "CapUnlocker") && strstr(menu, "fourth CPU core") && strstr(menu, "Triangle: Don't show again") &&
+		strstr(menu, "Cross: OK") && menu_lines_fit(), "CapUnlocker tip: shown at the main menu, its lines fit");
+	check(frame(0) != 0, "CapUnlocker tip: holds the buttons");
+	check(frame(VITA_BUTTON_CROSS) != 0 && !menu_visible && !strcmp(test_tip_kept, HALO_VITA_VERSION),
+		"CapUnlocker tip: Cross OK, this version kept");
+	frame(0);
+	for (index = 0; index < 400; index++)
+		frame(0);
+	check(!menu_visible, "CapUnlocker tip: once a session");
+	check(strstr(log_text, "CapUnlocker tip shown at the main menu") && strstr(log_text, "CapUnlocker tip: OK"), "CapUnlocker tip: logged");
+	/* a later session of this version: not again; an older version's OK: again;
+	"never": never */
+	tip_decided = 0;
+	tip_idle_since = 0;
+	for (index = 0; index < 400; index++)
+		frame(0);
+	check(!menu_visible, "CapUnlocker tip: this version's OK kept: not shown again");
+	snprintf(test_tip_kept, sizeof(test_tip_kept), "1.1.2");
+	tip_decided = 0;
+	for (index = 0; index < 400; index++)
+		frame(0);
+	check(menu_visible, "CapUnlocker tip: after an update it comes again");
+	check(frame(VITA_BUTTON_TRIANGLE) != 0 && !menu_visible && !strcmp(test_tip_kept, "never"), "CapUnlocker tip: Triangle, Don't show again");
+	frame(0);
+	tip_decided = 0;
+	for (index = 0; index < 400; index++)
+		frame(0);
+	check(!menu_visible, "CapUnlocker tip: never means never");
+	/* Circle is OK as well; the panel open keeps it away */
+	test_tip_kept[0] = 0;
+	tip_decided = 0;
+	panel_open = 1;
+	for (index = 0; index < 400; index++)
+		frame(0);
+	check(!menu_visible || strstr(menu, "CapUnlocker") == NULL, "CapUnlocker tip: not over the settings panel");
+	panel_open = 0;
+	vgxm_menu_set(NULL, 0);
+	for (index = 0; index < 400; index++)
+		frame(0);
+	if (menu_visible && strstr(menu, "CapUnlocker"))
+		check(frame(VITA_BUTTON_CIRCLE) != 0 && !menu_visible && !strcmp(test_tip_kept, HALO_VITA_VERSION), "CapUnlocker tip: Circle is OK");
+	else
+		check(0, "CapUnlocker tip: shown after the panel closed");
+	main_menu_idle_now = 0;
+	test_core_refused = 0;
+	test_tip_kept[0] = 0;
+	tip_decided = 0;
+}
+
 static void test_answer_press_held(void)
 {
 	vita_settings_question("Halo: large PC game", "Large PC game: more than 16 players can make the Vita lag. Join anyway?");
@@ -7087,6 +7180,7 @@ int main(void)
 	test_languages();
 	test_menu_style_row();
 	test_answer_press_held();
+	test_capunlocker_tip();
 	test_menu_style_original();
 	test_carnage_report_row();
 	test_scoreboard_row();

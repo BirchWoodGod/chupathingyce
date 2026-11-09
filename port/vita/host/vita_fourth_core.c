@@ -66,6 +66,7 @@ static struct
 	volatile int ready;
 } watched[MAXIMUM_WATCHED];
 static volatile int watched_count;
+static volatile int fourth_core_refused;
 
 static SceKernelSystemInfo previous_system;
 static unsigned long long previous_report;
@@ -86,6 +87,11 @@ int vita_host_fourth_core_level(void)
 			level = level < 0 ? 0 : 2;
 	}
 	return level;
+}
+
+int vita_host_fourth_core_refused(void)
+{
+	return __atomic_load_n(&fourth_core_refused, __ATOMIC_ACQUIRE);
 }
 
 static int watch(const char *role, int fourth)
@@ -144,6 +150,8 @@ int vita_host_fourth_core_move(const char *role)
 		watch(role, 1);
 		return 3;
 	}
+	if (result < 0)
+		__atomic_store_n(&fourth_core_refused, 1, __ATOMIC_RELEASE);
 	/* refused, or another mask given: the one it had */
 	if (after != before && before >= 0)
 		sceKernelChangeThreadCpuAffinityMask(self, before);

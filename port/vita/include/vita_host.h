@@ -56,6 +56,9 @@ int vita_host_memory_window_made(void);
 /* Fourth core helpers' level (HALO_CPU3_AUX, read at start-up): 0 off,
 1 audio, 2 all async */
 int vita_host_fourth_core_level(void);
+/* 1 once a helper asked for the fourth core and the system refused (no
+CapUnlocker: the settings panel's row says so, the main menu's tip once) */
+int vita_host_fourth_core_refused(void);
 /* the calling thread onto the fourth core (affinity 0x80000) if Fourth core
 helpers is at `level` or above and the system allows it (a kernel plugin
 such as CapUnlocker): 3 when it moved, -1 when it stays where it was;
