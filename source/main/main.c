@@ -8503,9 +8503,25 @@ static void main_test_autoplay_toward_bsp(
 	to pull elsewhere) */
 	if (!h2_scripts_level() && wanted >= 0 && wanted < scenario->structure_bsp_references.count)
 	{
-		platform_log("autoplay: %s waits for BSP %d: switched to it (Halo CE level)", why, (int)wanted);
-		scenario_switch_structure_bsp(wanted);
-		return;
+		/* (a switch trigger from here straight to it: that one - c40's
+		volumes are only right with the BSP its own trigger loads) */
+		for (n = 0; n < scenario->bsp_switch_trigger_volumes.count; n++)
+		{
+			struct main_test_bsp_switch_trigger_volume *direct = TAG_BLOCK_GET_ELEMENT(
+				&scenario->bsp_switch_trigger_volumes, n, struct main_test_bsp_switch_trigger_volume);
+
+			if (direct->source_structure_bsp_index == global_structure_bsp_index_get() &&
+				direct->destination_structure_bsp_index == wanted)
+				break;
+		}
+		if (n == scenario->bsp_switch_trigger_volumes.count)
+		{
+			platform_log("autoplay: %s waits for BSP %d: no switch trigger from here straight to it: switched to it (Halo CE level)",
+				why, (int)wanted);
+			scenario_switch_structure_bsp(wanted);
+			return;
+		}
+		n = 0;
 	}
 	for (n = 0; n < scenario->bsp_switch_trigger_volumes.count; n++)
 	{
@@ -9679,24 +9695,6 @@ static void main_test_autoplay(
 						(double)object->object.bounding_sphere_center.x, (double)object->object.bounding_sphere_center.y,
 						(double)object->object.bounding_sphere_center.z);
 				}
-			}
-		}
-		/* (a Halo CE level's volume stood in three times and still waited
-		for: its BSPs overlap in space (a50's hangar: the player stood in the
-		void under it) - every other visit, the next BSP first) */
-		{
-			boolean h2_scripts_level(void);
-
-			if (!h2_scripts_level() && visits[volumes[best]] >= 4 && (visits[volumes[best]] & 1) == 0 &&
-				scenario->structure_bsp_references.count > 1)
-			{
-				short next = (short)((global_structure_bsp_index_get() + 1) % scenario->structure_bsp_references.count);
-
-				platform_log("autoplay: %s stood in %d times and still waited for: BSP %d tried", volume->name,
-					(int)visits[volumes[best]] - 1, (int)next);
-				scenario_switch_structure_bsp(next);
-				switched_for = volumes[best];
-				return;
 			}
 		}
 		/* (outside the loaded BSP: a switch trigger pulled instead - stood
