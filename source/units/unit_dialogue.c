@@ -334,6 +334,17 @@ short unit_test_speech(
 
 		if (line)
 			sound_definition_index = h2_sound_vessel(line);
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+		{
+			/* (the test range's audit log, h2_range.c: which vocalization, which line) */
+			extern void h2_range_voice(long unit_index, short vocalization_type, char const *type_name, char const *line);
+			extern char const *dialogue_vocalization_type_name[][2];
+
+			if (unit->unit.player_index == NONE)
+				h2_range_voice(unit_index, vocalization_type,
+					vocalization_type >= 0 && vocalization_type < 209 ? dialogue_vocalization_type_name[vocalization_type][0] : "?", line);
+		}
+#endif
 	}
 #endif
 	if ((!TEST_FLAG(unit->object.damage_flags, _object_dead_bit) ||
