@@ -68,6 +68,7 @@ symbols in this file:
 #include "data.h"
 #ifdef HALO_LINUX
 #include "render_epoch.h"
+#include "ptick.h"
 #endif
 
 /* ---------- constants */
@@ -282,6 +283,9 @@ long datum_new_at_index(
 {
 	struct datum_header *header;
 	short absolute_index = index;
+
+	if (HALO_PTICK_GUARDED_DATUM(_ptick_abort_datum_new, data))
+		return NONE;
 	short identifier = index>>16;
 	long result = NONE;
 
@@ -369,6 +373,11 @@ long datum_new(
 	short absolute_index;
 	long size;
 	long result = NONE;
+
+#ifdef HALO_LINUX
+	if (HALO_PTICK_GUARDED_DATUM(_ptick_abort_datum_new, data))
+		return NONE;
+#endif
 #ifdef HALO_LINUX
 	short maximum_count;
 #endif
@@ -448,6 +457,10 @@ void datum_delete(
 	struct data_array *data,
 	long index)
 {
+#ifdef HALO_LINUX
+	if (HALO_PTICK_GUARDED_DATUM(_ptick_abort_datum_delete, data))
+		return;
+#endif
 	struct datum_header *header = (struct datum_header *)datum_get(data, index);
 #ifdef HALO_LINUX
 	/* a tick overlapping a render: the datum stays until the join */

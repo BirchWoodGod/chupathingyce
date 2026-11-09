@@ -245,6 +245,76 @@ static long saved_render_states[MAXIMUM_SAVED_MARKS];
 #define MAXIMUM_SAVED_LIGHT_FIELDS (3 * 4096)
 static long saved_light_fields[MAXIMUM_SAVED_LIGHT_FIELDS];
 
+/* one allocation's hash, with the masks of mask_level (above) */
+static unsigned long long allocation_hash_of(int index, const char *name, const unsigned int *words,
+	unsigned long allocation_size, int mask_level)
+{
+	unsigned long long allocation_hash;
+
+	if (mask_level && masked_allocation(name))
+		allocation_hash = 0;
+	else if (mask_level >= 2 && name && !strcmp(name, "scenario globals") && allocation_size == 0x100)
+	{
+		/* (its atmospheric fog states, 4 to 0xB4, left out) */
+		allocation_hash = hash_words(0xCBF29CE484222325ULL, words, 1);
+		allocation_hash = hash_words(allocation_hash, words + 0xB4 / 4, (0x100 - 0xB4) / 4);
+	}
+	else if (mask_level && name && !strcmp(name, "object globals") && allocation_size == 152)
+	{
+		/* (the object marker session flag, at 1: the render thread's marking sets it for a while) */
+		unsigned int first = words[0] & ~0xFF00u;
+
+		allocation_hash = hash_words(0xCBF29CE484222325ULL, &first, 1);
+		allocation_hash = hash_words(allocation_hash, words + 1, allocation_size / 4 - 1);
+	}
+	else if (mask_level && name && !strcmp(name, "objects"))
+		allocation_hash = halo_tick_hash_live_objects();
+	else if (mask_level && name && !strcmp(name, "effect") && allocation_size > 0x38 && (allocation_size - 0x38) % 0xFC == 0)
+	{
+		/* (each effect datum's particle_counts, its last 32 bytes:
+		particles spawn frame-side, so the first shot's effect counts
+		5 in one run and 4 in another - the drift two runs of one
+		build showed at tick 13 - and nothing reads them back into the
+		simulation; effects.c's effect_datum, 0xFC bytes after the
+		data array's 0x38) */
+		unsigned long datum, datums = (allocation_size - 0x38) / 0xFC;
+
+		allocation_hash = hash_words(0xCBF29CE484222325ULL, words, 0x38 / 4);
+		for (datum = 0; datum < datums; datum++)
+			allocation_hash = hash_words(allocation_hash, words + (0x38 + 0xFC * datum) / 4, (0xFC - 32) / 4);
+	}
+	else if (halo_game_state_allocation_is_lruv_cache(index) && allocation_size >= 0x28)
+	{
+		/* (an lruv cache's two procs, at 0x20 and 0x24, are code
+		addresses, which differ between builds) */
+		static const unsigned int zeros[2];
+
+		allocation_hash = hash_words(0xCBF29CE484222325ULL, words, 8);
+		allocation_hash = hash_words(allocation_hash, zeros, 2);
+		allocation_hash = hash_words(allocation_hash, words + 10, allocation_size / 4 - 10);
+	}
+	else
+		allocation_hash = hash_words(0xCBF29CE484222325ULL, words, allocation_size / 4);
+	return allocation_hash;
+}
+
+/* (ptick.c, HALO_PTICK_CHECK) every allocation's hash now, the objects' marker stamps masked (mask 1):
+the game state compared before and after a speculative run; returns how many */
+int halo_tick_hash_allocations_now(unsigned long long *out, int maximum)
+{
+	int saved = halo_tick_hash_object_marks(saved_marks, MAXIMUM_SAVED_MARKS, 0);
+	const char *name;
+	void *allocation;
+	unsigned long allocation_size;
+	int index, count = 0;
+
+	for (index = 0; halo_game_state_allocation(index, &name, &allocation, &allocation_size); index++)
+		if (count < maximum)
+			out[count++] = allocation_hash_of(index, name, (const unsigned int *)allocation, allocation_size, 1);
+	halo_tick_hash_object_marks(saved_marks, saved, 1);
+	return count;
+}
+
 void halo_tick_hash_after_tick(void)
 {
 	int saved_mark_count = 0, saved_render_state_count = 0, saved_light_field_count = 0, saved_particle_frame_count = 0;
@@ -333,50 +403,7 @@ void halo_tick_hash_after_tick(void)
 			const unsigned int *words = (const unsigned int *)allocation;
 			unsigned long long allocation_hash;
 
-			if (mask && masked_allocation(name))
-				allocation_hash = 0;
-			else if (mask >= 2 && name && !strcmp(name, "scenario globals") && allocation_size == 0x100)
-			{
-				/* (its atmospheric fog states, 4 to 0xB4, left out) */
-				allocation_hash = hash_words(0xCBF29CE484222325ULL, words, 1);
-				allocation_hash = hash_words(allocation_hash, words + 0xB4 / 4, (0x100 - 0xB4) / 4);
-			}
-			else if (mask && name && !strcmp(name, "object globals") && allocation_size == 152)
-			{
-				/* (the object marker session flag, at 1: the render thread's marking sets it for a while) */
-				unsigned int first = words[0] & ~0xFF00u;
-
-				allocation_hash = hash_words(0xCBF29CE484222325ULL, &first, 1);
-				allocation_hash = hash_words(allocation_hash, words + 1, allocation_size / 4 - 1);
-			}
-			else if (mask && name && !strcmp(name, "objects"))
-				allocation_hash = halo_tick_hash_live_objects();
-			else if (mask && name && !strcmp(name, "effect") && allocation_size > 0x38 && (allocation_size - 0x38) % 0xFC == 0)
-			{
-				/* (each effect datum's particle_counts, its last 32 bytes:
-				particles spawn frame-side, so the first shot's effect counts
-				5 in one run and 4 in another - the drift two runs of one
-				build showed at tick 13 - and nothing reads them back into the
-				simulation; effects.c's effect_datum, 0xFC bytes after the
-				data array's 0x38) */
-				unsigned long datum, datums = (allocation_size - 0x38) / 0xFC;
-
-				allocation_hash = hash_words(0xCBF29CE484222325ULL, words, 0x38 / 4);
-				for (datum = 0; datum < datums; datum++)
-					allocation_hash = hash_words(allocation_hash, words + (0x38 + 0xFC * datum) / 4, (0xFC - 32) / 4);
-			}
-			else if (halo_game_state_allocation_is_lruv_cache(index) && allocation_size >= 0x28)
-			{
-				/* (an lruv cache's two procs, at 0x20 and 0x24, are code
-				addresses, which differ between builds) */
-				static const unsigned int zeros[2];
-
-				allocation_hash = hash_words(0xCBF29CE484222325ULL, words, 8);
-				allocation_hash = hash_words(allocation_hash, zeros, 2);
-				allocation_hash = hash_words(allocation_hash, words + 10, allocation_size / 4 - 10);
-			}
-			else
-				allocation_hash = hash_words(0xCBF29CE484222325ULL, words, allocation_size / 4);
+			allocation_hash = allocation_hash_of(index, name, words, allocation_size, mask);
 
 			if (allocations)
 				fwrite(&allocation_hash, sizeof(allocation_hash), 1, allocations);

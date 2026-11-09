@@ -82,6 +82,7 @@ void platform_log(const char *format, ...);
 #include "render/render.h"
 #include "units/bipeds.h"
 #include "h2_object_sleep.h" /* port: Halo 2's object sleep, port/linux/game/h2_object_sleep.c */
+#include "ptick.h" /* port: the parallel tick's speculative runs, port/linux/game/ptick.c */
 #endif
 
 /* ---------- constants */
@@ -954,6 +955,15 @@ void object_marker_end(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (ptick.c) a marker session a speculative run's longjmp left open */
+void halo_ptick_object_marker_cleanup(void)
+{
+	if (object_globals->object_marker_initialized)
+		object_marker_end();
+}
+#endif
+
 boolean object_unmarked_function(
 	long object_index)
 {
@@ -1581,7 +1591,7 @@ void object_disconnect_from_map(
 	{
 		object_remove_from_list(&object_get(object->object.parent_object_index)->object.first_child_object_index, object_index);
 	}
-	else
+	else if (!halo_ptick_defer(_ptick_deferred_disconnect)) /* (port, ptick.h: recorded for the commit) */
 	{
 		cluster_partition_disconnect(
 			(TEST_FLAG(object_get(object_index)->object.flags, _object_has_collision_model_bit) ?
@@ -2359,6 +2369,10 @@ void object_reconnect_to_map(
 
 		SET_FLAG(header->flags, _object_header_child_bit, FALSE);
 
+		/* (port, ptick.h) a speculative run records the list half and the
+		activation for the commit; the object's own fields above are set now */
+		if (!halo_ptick_defer(_ptick_deferred_reconnect))
+		{
 		cluster_partition_reconnect(
 			(TEST_FLAG(object_get(object_index)->object.flags, _object_has_collision_model_bit) ?
 				&collideable_object_cluster_partition :
@@ -2387,6 +2401,7 @@ void object_reconnect_to_map(
 				object_activate(object_index);
 			}
 		}
+		} /* (ptick deferral) */
 	}
 
 	SET_FLAG(object->object.flags, _object_connected_to_map_bit, TRUE);
@@ -4546,6 +4561,10 @@ static boolean objects_resting_lights_unchanged(
 	unsigned long hash = 2166136261ul;
 	boolean resting;
 
+	/* (ptick.h) a speculative run leaves the table alone: the commit, or
+	the serial run, decides and records */
+	if (halo_ptick_speculating)
+		return FALSE;
 	resting = game_engine_running() &&
 		TEST_FLAG(object->object.flags, _object_has_attached_lights_bit) &&
 		object->object.parent_object_index == NONE &&
@@ -4766,7 +4785,11 @@ static boolean object_update(
 			if (!objects_resting_lights_unchanged(object_index, header, object))
 #endif
 			{
+			/* (port, ptick.h: a speculative run records it for the commit) */
+			if (!halo_ptick_defer(_ptick_deferred_lights))
+			{
 			OBJECT_STEP_BEGIN(_objects_phase_lights); object_connect_lights(object_index, TRUE, TRUE); OBJECT_STEP_END();
+			}
 			}
 		}
 
@@ -5710,6 +5733,12 @@ static void objects_hitch_begin(void)
 	}
 }
 
+/* (ptick.c) the loop's update as a plain function */
+static int object_update_for_ptick(long object_index)
+{
+	return object_update(object_index);
+}
+
 /* one object's update: its time, and the waits and reads in it */
 static boolean objects_hitch_object_update(long object_index, short type)
 {
@@ -5717,6 +5746,15 @@ static boolean objects_hitch_object_update(long object_index, short type)
 	int slot;
 	boolean active;
 
+	/* (port) HALO_PTICK=1: the speculative DRY run before the update (ptick.h) */
+	if (halo_ptick_mode() == 1)
+	{
+		halo_ptick_dry_run(object_index, type, object_update_for_ptick);
+		started = vita_host_time_us();
+		active = object_update(object_index);
+		halo_ptick_dry_note_time(object_index, vita_host_time_us() - started);
+		return active;
+	}
 	if (!objects_hitch_on)
 		return object_update(object_index);
 	started = vita_host_time_us();
@@ -6017,6 +6055,7 @@ void objects_update(
 	profile_exit(section);
 #ifdef HALO_LINUX
 	halo_objects_phases_end();
+	halo_ptick_objects_update_end();
 	objects_hitch_end(hitch_lock_wait, hitch_read);
 #endif
 
