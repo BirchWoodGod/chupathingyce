@@ -151,7 +151,7 @@ element of a block whose index and size pass every check
 tag_block_get_element_with_size makes, inline; anything else goes to it,
 which asserts and logs as before. A call per element of every BSP and
 collision walk otherwise. */
-static __inline__ void *tag_block_get_element_checked_inline(struct tag_block const *block, long index, long element_size)
+static __inline__ __attribute__((always_inline)) void *tag_block_get_element_checked_inline(struct tag_block const *block, long index, long element_size)
 {
 	if (__builtin_expect(block && index >= 0 && index < block->count && block->address &&
 		(!block->definition || block->definition->element_size == element_size), 1))
@@ -231,7 +231,7 @@ struct halo_tag_instance_layout
 	void *base_address;
 	unsigned long unused[2];
 };
-static __inline__ void *tag_get_checked_inline(long group_tag, long tag_index)
+static __inline__ __attribute__((always_inline)) void *tag_get_checked_inline(long group_tag, long tag_index)
 {
 	short absolute_index = (short)tag_index;
 	struct halo_tag_instance_layout *instance;
