@@ -196,7 +196,20 @@ void h2_object_sleep_end(
 		if (TEST_FLAG(slot->flags, _sleep_woken_bit))
 			sleep_census.kept_woken++;
 		else
+		{
 			SET_FLAG(slot->flags, _sleep_awake_bit, FALSE);
+			/* (HALO_H2_SLEEP_LOG=2: each unit that falls asleep, with why) */
+			if (sleep_log_enabled >= 2 && header && TEST_FLAG(_object_mask_unit, header->type))
+			{
+				struct object_datum *object = object_get(object_index);
+
+				platform_log("h2 sleep: unit %08lx (%s) asleep at tick %ld: damage flags %04x flags %08lx at rest %d idle %d pose %d parent %08lx",
+					(unsigned long)object_index, tag_get_name(object->definition_index), game_time_get(),
+					(unsigned)object->object.damage_flags, (unsigned long)object->object.flags,
+					TEST_FLAG(object->object.flags, _object_at_rest_bit) ? 1 : 0, (int)object->object.idle_ticks,
+					ragdolls_object_has_pose(object_index) ? 1 : 0, (unsigned long)object->object.parent_object_index);
+			}
+		}
 	}
 }
 
@@ -260,8 +273,8 @@ static boolean sleep_weapon_busy(
 		return TRUE;
 	for (i = 0; i < 2; i++)
 	{
+		/* (idle_ticks counts up to 127 since the last shot and stays: not activity) */
 		if (weapon->weapon.triggers[i].state != 0 || weapon->weapon.triggers[i].state_timer != 0 ||
-			weapon->weapon.triggers[i].idle_ticks != 0 ||
 			weapon->weapon.magazines[i].state != 0 || weapon->weapon.magazines[i].state_timer != 0)
 			return TRUE;
 	}
@@ -421,8 +434,19 @@ boolean h2_object_sleep_object_activity(
 void h2_object_sleep_census(
 	void)
 {
+	/* a tick that does not follow the last one (a revert, a saved game
+	loaded, a new map): the game state came from elsewhere and the slots
+	here did not - every object awake again, as Halo 2's flags would say
+	after it restores them with the rest */
+	static long last_game_time = NONE;
+	long game_time = game_time_get();
+
+	if (last_game_time == NONE || game_time != last_game_time + 1)
+		h2_object_sleep_reset();
+	last_game_time = game_time;
+
 	if (sleep_log_enabled < 0)
-		sleep_log_enabled = getenv("HALO_H2_SLEEP_LOG") != NULL;
+		sleep_log_enabled = getenv("HALO_H2_SLEEP_LOG") ? atoi(getenv("HALO_H2_SLEEP_LOG")) : 0;
 	if (!sleep_log_enabled)
 		return;
 	if (++sleep_census.ticks >= SLEEP_CENSUS_TICKS)
