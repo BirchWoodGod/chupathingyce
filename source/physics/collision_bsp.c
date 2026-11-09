@@ -240,6 +240,35 @@ static int packed_bsp_mode(void);
 #include <string.h>
 #include "render_epoch.h"
 void platform_log(const char *format, ...);
+unsigned long long vita_host_time_us(void) __attribute__((weak));
+
+/* (HALO_PACKED_BSP_CHECK=1) the walk run first - packed and the tag's in
+turn, on the same question, the second warmed by the first - timed: by
+kind (lines, spheres), bsp (the level's, a model's) and walk (packed, the
+tag's) */
+static unsigned long long packed_timing_us[2][2][2];
+static unsigned long packed_timing_count[2][2][2];
+
+static void packed_timing_add(int kind, int level, int packed, unsigned long long us)
+{
+	packed_timing_us[kind][level][packed] += us;
+	packed_timing_count[kind][level][packed]++;
+}
+
+static void packed_timing_log(void)
+{
+	int kind, level;
+
+	for (kind = 0; kind < 2; kind++)
+		for (level = 0; level < 2; level++)
+			platform_log("packed bsp timing: %s, %s bsp: packed %.2f us (%lu), the tag's %.2f us (%lu)",
+				kind ? "spheres" : "lines", level ? "the level's" : "models'",
+				packed_timing_count[kind][level][1] ? (double)packed_timing_us[kind][level][1] / packed_timing_count[kind][level][1] : 0.0,
+				packed_timing_count[kind][level][1],
+				packed_timing_count[kind][level][0] ? (double)packed_timing_us[kind][level][0] / packed_timing_count[kind][level][0] : 0.0,
+				packed_timing_count[kind][level][0]);
+}
+#define PACKED_NOW() (vita_host_time_us ? vita_host_time_us() : 0ULL)
 #endif
 
 struct collision_bsp_usage_times
@@ -1071,7 +1100,6 @@ boolean collision_bsp_test_sphere(
 	result->edge_count = 0;
 	result->vertex_count = 0;
 
-	bsp3d_test_sphere_recursive(&context, 0);
 #ifdef HALO_LINUX
 	if (context.packed && packed_bsp_mode() == 2 && halo_epoch_mutator_alone_inline())
 	{
@@ -1079,12 +1107,29 @@ boolean collision_bsp_test_sphere(
 		static unsigned long checks, differ;
 		static struct collision_bsp_test_sphere_result tag_result;
 		struct collision_bsp_test_sphere_context tag_context = context;
+		unsigned long long from, to;
+		int level = bsp == global_collision_bsp;
 
 		tag_result.leaf_count = tag_result.surface_count = tag_result.edge_count = tag_result.vertex_count = 0;
 		tag_context.result = &tag_result;
 		tag_context.packed = NULL;
 		tag_context.stack_depth = 0;
-		bsp3d_test_sphere_recursive(&tag_context, 0);
+		if (checks & 1)
+		{
+			from = PACKED_NOW();
+			bsp3d_test_sphere_recursive(&context, 0);
+			to = PACKED_NOW();
+			bsp3d_test_sphere_recursive(&tag_context, 0);
+			packed_timing_add(1, level, 1, to - from);
+		}
+		else
+		{
+			from = PACKED_NOW();
+			bsp3d_test_sphere_recursive(&tag_context, 0);
+			to = PACKED_NOW();
+			bsp3d_test_sphere_recursive(&context, 0);
+			packed_timing_add(1, level, 0, to - from);
+		}
 		checks++;
 #define SPHERE_LIST_DIFFERS(count, list) (tag_result.count != result->count || \
 	memcmp(tag_result.list, result->list, MIN(result->count, 256) * sizeof(long)))
@@ -1098,7 +1143,9 @@ boolean collision_bsp_test_sphere(
 		if (checks % 20000 == 0)
 			platform_log("packed bsp check: %lu spheres, %lu differ", checks, differ);
 	}
+	else
 #endif
+	bsp3d_test_sphere_recursive(&context, 0);
 	collision_log_end_time(
 		collision_function,
 		collision_bsp_usage_times.sphere.QuadPart);
@@ -1375,8 +1422,27 @@ boolean collision_bsp_test_vector(
 			tag_result.leaf_count = 0;
 			tag_context.result = &tag_result;
 			tag_context.packed = NULL;
-			tag_return = collision_bsp_test_vector_recursive(&tag_context, 0, 0.f, t);
-			return_value = collision_bsp_test_vector_recursive(&context, 0, 0.f, t);
+			{
+				unsigned long long from, to;
+				int level = bsp == global_collision_bsp;
+
+				if (checks & 1)
+				{
+					from = PACKED_NOW();
+					return_value = collision_bsp_test_vector_recursive(&context, 0, 0.f, t);
+					to = PACKED_NOW();
+					tag_return = collision_bsp_test_vector_recursive(&tag_context, 0, 0.f, t);
+					packed_timing_add(0, level, 1, to - from);
+				}
+				else
+				{
+					from = PACKED_NOW();
+					tag_return = collision_bsp_test_vector_recursive(&tag_context, 0, 0.f, t);
+					to = PACKED_NOW();
+					return_value = collision_bsp_test_vector_recursive(&context, 0, 0.f, t);
+					packed_timing_add(0, level, 0, to - from);
+				}
+			}
 			checks++;
 			if (tag_return != return_value || tag_result.t != result->t || tag_result.leaf_count != result->leaf_count ||
 				memcmp(tag_result.leaf_indices, result->leaf_indices, MIN(result->leaf_count, 256) * sizeof(long)) ||
@@ -1390,7 +1456,10 @@ boolean collision_bsp_test_vector(
 					platform_log("packed bsp check: a line's answer differs (%lu of %lu)", differ, checks);
 			}
 			if (checks % 20000 == 0)
+			{
 				platform_log("packed bsp check: %lu lines, %lu differ", checks, differ);
+				packed_timing_log();
+			}
 			collision_log_end_time(collision_function, collision_bsp_usage_times.vector.QuadPart);
 			return return_value;
 		}
