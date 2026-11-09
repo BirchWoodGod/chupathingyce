@@ -235,6 +235,16 @@ void h2_run_log(
 	}
 }
 
+/* (hs_runtime.c's Halo CE script dump) a host path opened as is: the
+engine's own fopen takes paths as Xbox ones, under the data folder */
+#undef fopen
+FILE *h2_run_host_fopen(
+	char const *path,
+	char const *mode)
+{
+	return fopen(path, mode);
+}
+
 /* the level the log and harness follow: a Halo 2 level's scripts, or a
 Halo CE solo level's (not the main menu's) */
 boolean h2_run_level(

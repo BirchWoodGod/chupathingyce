@@ -9826,6 +9826,36 @@ static void main_test_h2run_update(
 
 			object_get_origin(player->unit_index, &eye);
 			eye.z += 0.6f;
+			/* (what the script names first: a Halo CE ai's first living
+			actor, or an object by name) */
+			{
+				long hs_runtime_waited_looks(long *targets, char *kinds, long maximum);
+				long targets[8];
+				char kinds[8];
+				long n, looks = hs_runtime_waited_looks(targets, kinds, 8);
+
+				for (n = 0; n < looks && chosen == NONE; n++)
+				{
+					if (kinds[n] == 1)
+						chosen = object_index_from_name_index((short)targets[n]);
+					else if (!h2_scripts_level())
+					{
+						struct ai_script_actor_reference_iterator actors;
+						struct actor_datum *actor;
+
+						ai_index_actor_iterator_new(targets[n], &actors);
+						while ((actor = ai_index_actor_iterator_next(&actors)) != NULL && chosen == NONE)
+						{
+							if (actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index))
+								chosen = actor->meta.unit_index;
+						}
+					}
+					if (chosen != NONE && object_try_and_get(chosen))
+						target = object_get(chosen)->object.bounding_sphere_center, found = -1;
+					else
+						chosen = NONE;
+				}
+			}
 			object_iterator_new(&iterator, _object_mask_biped, 0);
 			while ((object = object_iterator_next(&iterator)) != NULL)
 			{
@@ -9833,6 +9863,8 @@ static void main_test_h2run_update(
 					main_test_is_enemy(main_test_player_team(player), object->object.owner_team_index) ||
 					distance_squared3d(&object->object.bounding_sphere_center, &eye) > 20.0f * 20.0f)
 					continue;
+				if (found < 0)
+					break;
 				if (found++ == look_turn % 8 || chosen == NONE)
 					chosen = iterator.index, target = object->object.bounding_sphere_center;
 			}
@@ -9844,7 +9876,8 @@ static void main_test_h2run_update(
 
 				control->desired_angles.yaw = yaw < 0.0f ? yaw + 2.0f * (real)_pi : yaw;
 				control->desired_angles.pitch = atan2f(target.z - eye.z, MAX(flat, 0.1f));
-				h2_run_log("harness", "input: looked at a friendly near: %s (%ld near)", tag_get_name(object_get(chosen)->definition_index), found);
+				h2_run_log("harness", "input: looked at %s: %s (%ld near)", found < 0 ? "what a script waits to be seen" :
+					"a friendly near", tag_get_name(object_get(chosen)->definition_index), found);
 				last_fight = now;
 			}
 		}
