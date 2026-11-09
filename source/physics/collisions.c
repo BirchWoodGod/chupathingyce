@@ -523,6 +523,12 @@ boolean collision_test_vector(
 	collision->start_location.cluster_index = NONE;
 	collision->location.leaf_index = NONE;
 	collision->location.cluster_index = NONE;
+#ifdef HALO_LINUX
+	/* port: the bonus words too (nothing sets or reads them; a result's location is
+	copied whole into particles by point_physics.c: the stack's bytes went along) */
+	collision->start_location.bonus = (word)NONE;
+	collision->location.bonus = (word)NONE;
+#endif
 	collision->t = 1.0f;
 
 	if (test_environment)
@@ -1748,6 +1754,12 @@ boolean collision_test_pill_new(
 	collision->start_location.cluster_index = NONE;
 	collision->location.leaf_index = NONE;
 	collision->location.cluster_index = NONE;
+#ifdef HALO_LINUX
+	/* port: the bonus words too (nothing sets or reads them; a result's location is
+	copied whole into particles by point_physics.c: the stack's bytes went along) */
+	collision->start_location.bonus = (word)NONE;
+	collision->location.bonus = (word)NONE;
+#endif
 	collision->t = 1.0f;
 
 	if (collision_bsp_test_pill_new(
