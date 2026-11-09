@@ -2383,6 +2383,15 @@ void object_cause_damage(
 				victim_player_index);
 			/* (HALO_H2_DAMAGE_LOG: a Halo 2 level's biped's damage) */
 			h2_damage_log(current_object_index, damage->definition_index, h2_shield_before, h2_body_before);
+#if !defined(HALO_VITA) && !defined(HALO_RELEASE)
+			{
+				extern void h2_range_damage(long object_index, struct damage_data const *damage, real shield_before, real body_before,
+					short node_index, short region_index, short material_index, boolean direct);
+
+				h2_range_damage(current_object_index, damage, h2_shield_before, h2_body_before, node_index, region_index, material_index,
+					current_object_index == object_index);
+			}
+#endif
 			{
 				extern void h2_ai_fire_log_hit(long object_index, long owner_object_index, long definition_index, real shield_before,
 					real body_before);

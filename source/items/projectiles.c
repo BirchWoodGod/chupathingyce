@@ -608,6 +608,13 @@ boolean projectile_new(
 
 	projectile = projectile_runtime_get(projectile_index);
 	definition = projectile_definition_get(projectile->definition_index);
+#if defined(HALO_LINUX) && !defined(HALO_VITA) && !defined(HALO_RELEASE)
+	{
+		extern void h2_range_projectile_new(long projectile_index);
+
+		h2_range_projectile_new(projectile_index);
+	}
+#endif
 
 	SET_FLAG(projectile->object.flags, _object_dynamic_lighting_recompute_bit, TRUE);
 	projectile->projectile.flags = FLAG(_projectile_tracer_bit);
@@ -1108,6 +1115,13 @@ boolean projectile_update(
 					collision.type == _collision_result_object ? tag_get_name(object_get(collision.object_index)->definition_index) : "",
 					collision.type == _collision_result_object ? (int)collision.node_index : -1,
 					tag_get_name(projectile->definition_index));
+			}
+#endif
+#if defined(HALO_LINUX) && !defined(HALO_VITA) && !defined(HALO_RELEASE)
+			{
+				extern void h2_range_shot(long projectile_index, struct collision_result const *collision);
+
+				h2_range_shot(projectile_index, &collision);
 			}
 #endif
 			projectile->projectile.ignore_object_index = NONE;

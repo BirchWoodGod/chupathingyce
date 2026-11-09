@@ -1799,6 +1799,26 @@ void hs_runtime_end_script(
 	}
 }
 
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+/* (the test range, h2_range.c): every script thread of the level ended - a lab with no mission
+scripts placing, moving or killing */
+long hs_runtime_end_all_threads(
+	void)
+{
+	long thread_index, next, count = 0;
+
+	for (thread_index = data_next_index(hs_thread_data, NONE);
+		hs_runtime_globals.initialized && thread_index != NONE;
+		thread_index = next)
+	{
+		next = data_next_index(hs_thread_data, thread_index);
+		hs_runtime_thread_end(thread_index);
+		count++;
+	}
+	return count;
+}
+#endif
+
 void hs_runtime_log_threads(
 	void)
 {
