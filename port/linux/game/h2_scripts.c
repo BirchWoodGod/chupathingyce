@@ -4173,7 +4173,7 @@ when none is so named) */
 			struct hs_global const *global = TAG_BLOCK_GET_ELEMENT(&scenario->hs_globals, script_index, struct hs_global);
 			struct hs_syntax_node const *node = node_get(&c, global->initialization_expression_index);
 
-			if (strcmp(getenv("HALO_H2_SCRIPT_DUMP"), "*") && strcmp(getenv("HALO_H2_SCRIPT_DUMP"), "globals"))
+			if (!getenv("HALO_H2_SCRIPT_DUMP") || (strcmp(getenv("HALO_H2_SCRIPT_DUMP"), "*") && strcmp(getenv("HALO_H2_SCRIPT_DUMP"), "globals")))
 				break;
 			platform_log("h2 script dump: global %ld %s type %d init node %lx: %s", script_index, global->name, (int)global->type,
 				(unsigned long)global->initialization_expression_index,
