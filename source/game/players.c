@@ -4284,7 +4284,13 @@ static void player_examine_nearby_item(
 	player = player_get(player_index);
 	unit = unit_get(player->unit_index);
 	item = item_get(item_index);
-	if (item->object.parent_object_index != NONE ||
+	if ((item->object.parent_object_index != NONE
+#ifdef HALO_LINUX
+		/* (port: a Halo 2 level's weapon on a rack, taken off it as it is
+		taken: item_port_on_rack) */
+		&& !item_port_on_rack(item_index)
+#endif
+		) ||
 		item->item.ignore_object_index == player->unit_index)
 	{
 		return;
@@ -4658,6 +4664,30 @@ static void player_examine_nearby_objects(
 					break;
 				}
 			}
+#ifdef HALO_LINUX
+			/* port: a Halo 2 level's weapons on racks (item_port_on_rack):
+			children, which objects_in_sphere does not find - each one the
+			unit's sphere touches, as it would one on the floor */
+			{
+				boolean h2_scripts_level(void);
+
+				if (h2_scripts_level())
+				{
+					struct object_iterator items;
+
+					object_iterator_new(&items, _object_mask_item, 0);
+					while ((object = object_iterator_next(&items)) != NULL)
+					{
+						if (object->object.parent_object_index != NONE && item_port_on_rack(items.index) &&
+							point_in_sphere(&unit->object.bounding_sphere_center, &object->object.bounding_sphere_center,
+								object->object.bounding_sphere_radius + unit->object.bounding_sphere_radius))
+						{
+							player_examine_nearby_item(player_index, items.index);
+						}
+					}
+				}
+			}
+#endif
 		}
 	}
 

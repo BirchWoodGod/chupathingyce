@@ -23,6 +23,9 @@ enum
 	_item_on_object_bit,
 	_item_does_not_accelerate_bit,
 	_item_part_of_respawn_system_bit,
+	/* port: a Halo 2 level's item a script hung on a non-unit's marker -
+	01b's gun racks (objects_scripting_attach, item_port_on_rack) */
+	_item_port_on_rack_bit,
 	NUMBER_OF_ITEM_DATUM_FLAGS,
 };
 
@@ -77,6 +80,14 @@ boolean dangerous_items_near_player(
 void item_in_unit_inventory(
 	long item_index,
 	long owner_unit_index);
+#ifdef HALO_LINUX
+/* port: a Halo 2 level's item on a rack (still on its marker) and its
+taking off the rack by a unit that picks it up */
+boolean item_port_on_rack(
+	long item_index);
+void item_port_take_off_rack(
+	long item_index);
+#endif
 void item_get_position_even_if_in_inventory(
 	long item_index,
 	real_point3d *position);

@@ -220,6 +220,39 @@ void item_in_unit_inventory(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port: Halo 2 hangs a level's rack weapons on the rack's markers
+(objects_attach rack_bsp0a_1 smg_1 rack_bsp0a_1_smg_1 "", 01b's load_bsp0a):
+they stay on them - the big racks' arms swing them out as the rack opens -
+until someone takes one, which takes it off the rack. Attached, this engine
+neither finds them for a pickup (objects_in_sphere sees the map's objects,
+not children) nor lets them be added to an inventory; players.c and
+units.c ask here (TRUE: on a rack still) */
+boolean item_port_on_rack(
+	long item_index)
+{
+	struct item_datum *item = item_index != NONE ? item_try_and_get(item_index) : NULL;
+
+	return item && TEST_FLAG(item->item.flags, _item_port_on_rack_bit) && item->object.parent_object_index != NONE &&
+		!TEST_FLAG(_object_mask_unit, object_get(item->object.parent_object_index)->object.type);
+}
+
+/* (a unit takes it: off the rack, where the marker has it, still) */
+void item_port_take_off_rack(
+	long item_index)
+{
+	struct item_datum *item;
+
+	if (!item_port_on_rack(item_index))
+		return;
+	object_detach(item_index);
+	item = item_get(item_index);
+	item->item.flags &= ~FLAG(_item_port_on_rack_bit);
+	item->object.translational_velocity = *global_zero_vector3d;
+	item->object.angular_velocity = *global_zero_vector3d;
+}
+#endif
+
 void item_get_position_even_if_in_inventory(
 	long item_index,
 	real_point3d *position)

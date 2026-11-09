@@ -9423,6 +9423,15 @@ boolean unit_add_weapon_to_inventory(
 		return FALSE;
 	}
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's weapon on a rack (item_port_on_rack) a unit
+	can take into a free slot: off the rack first */
+	if (item_port_on_rack(weapon_index) && unit_can_use_weapon(unit_index, weapon_index) &&
+		(mode == _unit_add_weapon_replace || unit_first_free_weapon_index(unit_index) != NONE))
+	{
+		item_port_take_off_rack(weapon_index);
+	}
+#endif
 	if (TEST_FLAG(weapon->object.flags, _object_connected_to_map_bit) &&
 		weapon->object.parent_object_index==NONE &&
 		unit_can_use_weapon(unit_index, weapon_index) &&
