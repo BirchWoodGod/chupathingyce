@@ -3601,7 +3601,12 @@ H2_ALIGN void h2_ai_map_loaded(
 				c->a = get16(condition + 6);
 				c->x = getf(condition + 8);
 				c->volume = get16(condition + 0x0C);
-				c->flags = get32(condition + 0x30);
+				/* (its flags at 0x34, bit 0 "not": 0x10 is the exit
+				condition script's name, 32 characters, 0x30 its runtime
+				script index - read as the flags before, an odd script index
+				turned the condition round: 03a's e1_cov_inf0_grunts_alerted,
+				script 391, always true; generic_player_fired lost its "not") */
+				c->flags = get32(condition + 0x34);
 			}
 		}
 		if (!rt.triggers)

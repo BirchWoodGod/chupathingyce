@@ -827,7 +827,8 @@ scnr	triggers/conditions	0x38	0x04	bidx	squad group	h2_ai.c:3537
 scnr	triggers/conditions	0x38	0x06	s16	a	h2_ai.c:3538	
 scnr	triggers/conditions	0x38	0x08	f32	x	h2_ai.c:3539	
 scnr	triggers/conditions	0x38	0x0C	bidx	trigger volume	h2_ai.c:3540	
-scnr	triggers/conditions	0x38	0x30	flags32	flags	h2_ai.c:3541	
+scnr	triggers/conditions	0x38	0x10	str32	exit condition script	h2_ai.c:3584	dumped to check the layout (not read)
+scnr	triggers/conditions	0x38	0x34	flags32	flags	h2_ai.c:3584	
 scnr	trigger volumes	0x44	0x00	sid	name	h2_level.c:23322	
 scnr	trigger volumes	0x44	0x04	bidx	object name	h2_level.c:23331	object name index (attach-to-object volumes)
 scnr	trigger volumes	0x44	0x08	sid	node name	h2_level.c:23335	
