@@ -56,8 +56,8 @@ bipd		-	0x74	f32	?collision damage game acceleration maximum	h2_vehicles.c:3348	
 bipd		-	0x78	f32	?collision damage game damage scale minimum	h2_vehicles.c:3348	read from objects\characters\masterchief\masterchief_mp only (splatter limits, h2v.splatter[q]); object collision damage group 0x6C..0x8C
 bipd		-	0x7C	f32	?collision damage game damage scale maximum	h2_vehicles.c:3348	read from objects\characters\masterchief\masterchief_mp only (splatter limits, h2v.splatter[q]); object collision damage group 0x6C..0x8C
 bipd		-	0xC0	enum16	default team	h2_ai.c:535	unit (biped) tag; accepted if 2..7; name was '?default team' (verify.py inferred it from the values)
-bipd		-	0xE8	block	camera tracks	h2_biped.c:4198	unit camera tracks, element size 8; first element only (track 0)
-bipd	camera tracks	0x8	0x0	ref	track	h2_biped.c:4199	trak reference; first element only; name was 'camera track' (verify.py inferred it from the values)
+bipd		-	0xE8	block	camera tracks	h2_biped.c:4198	unit camera tracks, element size 8; element 0 - every kit unit (135 bipeds and vehicles) has exactly one
+bipd	camera tracks	0x8	0x0	ref	track	h2_biped.c:4199	trak reference; element 0 (the only one in every unit); name was 'camera track' (verify.py inferred it from the values)
 char		-	0x04	ref	parent character	h2_ai.c:493	inheritance chain up to 8; name was 'parent' (verify.py inferred it from the values)
 char		-	0x0C	ref	unit	h2_ai.c:490	biped (first in chain that has one)
 char		-	0x14	ref	creature	h2_ai.c:492	used if no unit
@@ -881,7 +881,7 @@ trak	control points	0x1C	0x8	f32	?position z	h2_biped.c:4212	7 floats copied raw
 trak	control points	0x1C	0xC	f32	?orientation 0	h2_biped.c:4212	7 floats copied raw; also h2_vehicles.c:2745 and h2_vehicles.c:3003 (vehicle seats); layout comment: 'a position and an orientation'
 vehi		-	0x14	f32	acceleration scale	h2_vehicles.c:2696	
 vehi		-	0x194	enum16	motion sensor blip size	h2_vehicles.c:2699	read as 2 bytes; accepted if byte0<=2 and byte1==0
-vehi		-	0x1C8	block	seats	h2_vehicles.c:2950,2983,3034,2001,2016	element size 0xB0; all seats read (max 16); the physics/yaw/camera reads use element 0 only (see seat rows)
+vehi		-	0x1C8	block	seats	h2_vehicles.c:2950,2983,3034,2001,2016	element size 0xB0; every seat (h2v_seat_read, up to 16: label, marker, camera marker, pitch, track, entry radius, relative velocity); yaw limits seat 0 of own-graph kinds without an aim screen (a vehicle has one aim here); turnover the driver (_d) seat
 vehi		-	0x1D0	f32	boost peak power	h2_vehicles.c:1866	name was '?boost peak power' (verify.py inferred it from the values)
 vehi		-	0x1D4	f32	boost rise power	h2_vehicles.c:1867	seconds to rise to peak (header comment); name was '?boost rise power' (verify.py inferred it from the values)
 vehi		-	0x1D8	f32	boost peak time	h2_vehicles.c:1868	seconds it may be held; name was '?boost peak time' (verify.py inferred it from the values)
@@ -984,16 +984,16 @@ vehi	gears	0x44	0xC	f32	past peak torque exponent	h2_vehicles.c:1932	header comm
 vehi	seats	0xB0	0x0	flags32	flags	h2_vehicles.c:2764	
 vehi	seats	0xB0	0x20	f32	turnover time	h2_vehicles.c:2026	read from the first seat whose label ends '_d' (driver); seconds; name was '?turnover time' (verify.py inferred it from the values)
 vehi	seats	0xB0	0x4	sid	label	h2_vehicles.c:2760	seat label; also matched by suffix '_d' for the driver's seat (h2_vehicles.c:2023)
-vehi	seats	0xB0	0x60	sid	camera marker name	h2_vehicles.c:2766,2988	also first seat only at h2_vehicles.c:2988; empty string = vehicle origin
-vehi	seats	0xB0	0x6C	angle	camera pitch minimum	h2_vehicles.c:2771	radians (logged *57.29578); first seat only at h2_vehicles.c:2989
-vehi	seats	0xB0	0x70	angle	camera pitch maximum	h2_vehicles.c:2772	radians; first seat only at h2_vehicles.c:2990
-vehi	seats	0xB0	0x74	block	camera tracks	h2_vehicles.c:2735,2991	element size 8; first element only (track 0)
+vehi	seats	0xB0	0x60	sid	camera marker name	h2_vehicles.c:2766,2988	every seat (h2v_seat_read for each seat at 2956, written per seat by its label at 4196); seat 0 again for own-collision kinds at 2988; empty string = vehicle origin
+vehi	seats	0xB0	0x6C	angle	camera pitch minimum	h2_vehicles.c:2771	radians (logged *57.29578); every seat (h2v_seat_read); seat 0 again at h2_vehicles.c:2989
+vehi	seats	0xB0	0x70	angle	camera pitch maximum	h2_vehicles.c:2772	radians; every seat (h2v_seat_read); seat 0 again at h2_vehicles.c:2990
+vehi	seats	0xB0	0x74	block	camera tracks	h2_vehicles.c:2735,2991	element size 8; every seat's (h2v_seat_track_read); element 0 - one in every kit seat that has any
 vehi	seats	0xB0	0x88	angle	yaw minimum	h2_vehicles.c:2003	first seat only, only for own_graph kinds (aim_limits fallback); radians; name was '?yaw minimum' (verify.py inferred it from the values)
 vehi	seats	0xB0	0x8C	angle	yaw maximum	h2_vehicles.c:2003	first seat only, own_graph kinds; used if range < 6.2 rad and not both 0; name was '?yaw maximum' (verify.py inferred it from the values)
 vehi	seats	0xB0	0x8	sid	marker name	h2_vehicles.c:2762	
 vehi	seats	0xB0	0x98	f32	?entry radius	h2_vehicles.c:2765	world units
 vehi	seats	0xB0	0xA4	f32	maximum relative velocity	h2_vehicles.c:2773,2961	
-vehi	seats/camera tracks	0x8	0x0	ref	track	h2_vehicles.c:2736,2993	trak reference; first element only; points in trak+4 (0x1C each); name was 'camera track' (verify.py inferred it from the values)
+vehi	seats/camera tracks	0x8	0x0	ref	track	h2_vehicles.c:2736,2993	trak reference; every seat's element 0 (one per seat); points in trak+4 (0x1C each); name was 'camera track' (verify.py inferred it from the values)
 weap		-	0x12C	flags32	weapon flags	h2_weapons.c:4325	bit 22 = can be dual wielded; stored as h2_flags
 weap		-	0x13C	f32	ready time	h2_weapons.c:4217	seconds
 weap		-	0x140	ref	ready effect	h2_weapons.c:8097	only tested for presence (!= NONE); effect built elsewhere (h2_effects.c)
