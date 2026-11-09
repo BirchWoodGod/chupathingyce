@@ -1880,6 +1880,7 @@ H2_ALIGN boolean h2_ai_write(
 #include "game/cheats.h"
 
 H2_ALIGN static void ram_reset(void);
+H2_ALIGN static boolean actor_fighting(long actor_index);
 #include "h2_sound.h"
 #include "units/vehicle_scripting.h"
 #include "units/bipeds.h"
@@ -4504,7 +4505,7 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 		else if (!strcmp(name, "ai_spawn_count"))
 			result = value_short(0);
 		else if (!strcmp(name, "ai_fighting_count"))
-			result = value_short(actor && actor->state.action == _actor_action_fight ? 1 : 0);
+			result = value_short(n && actor_fighting(actor_index) ? 1 : 0);
 		else
 			result = value_short(n);
 		rt.actor_index_counts++;
@@ -4544,7 +4545,7 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 			living = 0;
 			ai_index_actor_iterator_new(reference, &iterator);
 			while ((actor = ai_index_actor_iterator_next(&iterator)) != NULL)
-				living += actor_alive(iterator.actor_index) && actor->state.action == _actor_action_fight;
+				living += actor_alive(iterator.actor_index) && actor_fighting(iterator.actor_index);
 		}
 		else if (!strcmp(name, "ai_swarm_count"))
 			living = ai_scripting_swarm_count(reference);
@@ -5257,6 +5258,22 @@ H2_ALIGN static short actor_combat_status(long actor_index)
 		level = rt.orders[rt.squads[s].order].force_status - 1;
 	}
 	return level;
+}
+
+/* whether an actor counts as fighting (ai_fighting_count): Halo 2's
+(halo2-upstream-work actors_sse.cpp 0x1e1de0, a squad's +0x16 counter of
+unknown_2003a0.cpp) - an active actor whose combat status is above alert,
+raised within the last 20 s, and not in behaviour 0x38 (not decompiled:
+not checked here). This engine's status falls as its target goes stale
+(orphans 4-5, none 1-3), which stands in for the 20 s. Before: actors in
+this engine's fight action only - 03a e1's rooftop wave read 0-1 fighting
+where the H2EK tag test reads 5, and e1_cov_inf2's next wave (living <= 1,
+fighting 0) could come while the last one was still shooting */
+H2_ALIGN static boolean actor_fighting(long actor_index)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+
+	return actor_alive(actor_index) && !actor->meta.dormant && actor_combat_status(actor_index) > 2;
 }
 
 H2_ALIGN static void ai_combat_status_evaluate(short function_index, long thread_index, boolean initialize)
@@ -12400,6 +12417,39 @@ H2_ALIGN void h2_ai_update(
 					platform_log("h2 ai: test camera on actor %lx at %.1f %.1f %.1f", best_index, at.x, at.y, at.z);
 				}
 			}
+		}
+	}
+	/* (HALO_H2_COUNT_LOG=prefix,prefix...: each second, the squads so named
+	together - living, fighting as ai_fighting_count counts, the highest
+	combat status - the H2EK reference's counts.tsv side by side) */
+	if (game_time_get() % 30 == 0 && getenv("HALO_H2_COUNT_LOG"))
+	{
+		char list[256], *prefix, *save = NULL;
+
+		snprintf(list, sizeof(list), "%s", getenv("HALO_H2_COUNT_LOG"));
+		for (prefix = strtok_r(list, ",", &save); prefix; prefix = strtok_r(NULL, ",", &save))
+		{
+			short living = 0, fighting = 0, status = -1;
+
+			for (i = 0; i < rt.squad_count; i++)
+			{
+				long reference = squad_reference(i);
+				struct ai_script_actor_reference_iterator iterator;
+				struct actor_datum *actor;
+
+				if (strncmp(rt.squads[i].name, prefix, strlen(prefix)) || reference == NONE)
+					continue;
+				living += ai_scripting_living_count(reference);
+				ai_index_actor_iterator_new(reference, &iterator);
+				while ((actor = ai_index_actor_iterator_next(&iterator)) != NULL)
+				{
+					if (!actor_alive(iterator.actor_index))
+						continue;
+					fighting += actor_fighting(iterator.actor_index);
+					status = MAX(status, actor_combat_status(iterator.actor_index));
+				}
+			}
+			platform_log("h2 ai counts: %ld %s living %d fighting %d status %d", game_time_get(), prefix, (int)living, (int)fighting, (int)status);
 		}
 	}
 	/* (the log: each squad's deaths as they happen, and now and then the

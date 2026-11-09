@@ -9679,8 +9679,11 @@ static void main_test_h2run_update(
 			h2_run_log("harness", "input: every action pretended");
 		}
 	}
-	/* (the fight: the nearest seen enemy faced and shot at, as cmds.py's) */
-	if (!in_cinematic && now - last_fight >= 60)
+	/* (the fight: the nearest seen enemy faced and shot at, as cmds.py's;
+	HALO_H2_RUN_PASSIVE=1: none - the H2EK reference runner's passive player) */
+	if (getenv("HALO_H2_RUN_PASSIVE") && atoi(getenv("HALO_H2_RUN_PASSIVE")))
+		;
+	else if (!in_cinematic && now - last_fight >= 60)
 	{
 		last_fight = now;
 		player_control_aim_test_command((now / 60) % 10 == 5 ? "near fight" : "face visible fight");
