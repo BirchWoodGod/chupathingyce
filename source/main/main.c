@@ -4690,7 +4690,8 @@ without saving, "@error N [nonmodal]" shows error N's dialog (display_error),
 "@ask title|text" the platform's message and question (@answer logs its
 answer), @exit ends the game, "@h2pause [name ms]" opens a Halo 2 level's own pause
 menu (h2_menu_pause_open, as Start does; the frame ms later saved as name),
-"@shotlater name ms" the frame ms later saved as name (by the clock), and "@camera x y z yaw pitch" puts
+"@shotlater name ms" the frame ms later saved as name (by the clock; "C<ms>:command" runs a command
+by the clock, ms after the one before it ran, game time stopped or not), and "@camera x y z yaw pitch" puts
 the debug camera there (degrees; yaw 0 looks along +x, pitch up is
 positive), through d:\\camera.txt and debug_camera_load ("@pan x y z yaw
 pitch yaw_rate pitch_rate": from then on turned by the rates, in degrees a
@@ -4866,7 +4867,10 @@ static void main_test_commands_update(
 	static float pan[7];
 	static long pan_start;
 	static int parsed = 0;
-	static struct { long tick; char command[120]; boolean done; boolean in_level; boolean after_map; } commands[4000];
+	static struct { long tick; char command[120]; boolean done; boolean in_level; boolean after_map; boolean by_clock; } commands[4000];
+	/* ("C<ms>:" commands: when the last command ran, system_milliseconds) */
+	static unsigned long last_ran_ms;
+	boolean earlier_pending = FALSE;
 	static short command_count;
 	/* ("M" commands: the maps loaded when the last one ran) */
 	static unsigned long after_map_generation;
@@ -4904,7 +4908,14 @@ static void main_test_commands_update(
 				menus, HALO_TEST_PAD) */
 				commands[command_count].in_level = *setting == 'L';
 				commands[command_count].after_map = *setting == 'M';
-				commands[command_count].tick = atol(setting + (*setting == 'L' || *setting == 'M'));
+				/* ("C<ms>:": by the clock, ms milliseconds after the command
+				before it ran, once every command before it has - a level
+				whose game time is stopped (game_speed 0): the native
+				texture formats' same-frame screenshots, a setting changed
+				between them) */
+				commands[command_count].by_clock = *setting == 'C';
+				commands[command_count].in_level |= *setting == 'C';
+				commands[command_count].tick = atol(setting + (*setting == 'L' || *setting == 'M' || *setting == 'C'));
 				length = (size_t)(end - colon - 1);
 				if (length >= sizeof(commands[0].command))
 					length = sizeof(commands[0].command) - 1;
@@ -4959,7 +4970,7 @@ static void main_test_commands_update(
 		commands[slot].tick = game_time_get() + main_test_injected[main_test_injected_count].delay;
 		strncpy(commands[slot].command, main_test_injected[main_test_injected_count].command, sizeof(commands[slot].command) - 1);
 		commands[slot].command[sizeof(commands[slot].command) - 1] = 0;
-		commands[slot].done = commands[slot].in_level = commands[slot].after_map = FALSE;
+		commands[slot].done = commands[slot].in_level = commands[slot].after_map = commands[slot].by_clock = FALSE;
 	}
 #ifndef HALO_RELEASE
 	/* (a wait: the list held until it is over, then its later commands moved
@@ -4984,7 +4995,8 @@ static void main_test_commands_update(
 		h2_run_log("harness", "wait %s: %s after %ld ticks", main_test_wait.what, why, now - main_test_wait.started);
 		for (index = 0; index < command_count; index++)
 		{
-			if (!commands[index].done && !commands[index].after_map && commands[index].tick > main_test_wait.started)
+			if (!commands[index].done && !commands[index].after_map && !commands[index].by_clock &&
+				commands[index].tick > main_test_wait.started)
 				commands[index].tick += now - main_test_wait.started;
 		}
 		main_test_wait.kind = 0;
@@ -5006,17 +5018,35 @@ static void main_test_commands_update(
 				game_time_get() < commands[index].tick)
 			{
 				after_map_waiting = TRUE;
+				earlier_pending = TRUE;
 				continue;
 			}
 			after_map_waiting = TRUE;
 			after_map_generation = main_test_maps_loaded;
 		}
-		if (commands[index].done || game_time_get() < commands[index].tick ||
+		if (commands[index].by_clock && !commands[index].done)
+		{
+			unsigned long system_milliseconds(void);
+
+			if (earlier_pending || main_globals.main_menu_scenario_loaded ||
+				system_milliseconds() - last_ran_ms < (unsigned long)commands[index].tick)
+			{
+				earlier_pending = TRUE;
+				continue;
+			}
+		}
+		else if (commands[index].done || game_time_get() < commands[index].tick ||
 			(commands[index].in_level && main_globals.main_menu_scenario_loaded))
 		{
+			earlier_pending |= !commands[index].done;
 			continue;
 		}
 		commands[index].done = TRUE;
+		{
+			unsigned long system_milliseconds(void);
+
+			last_ran_ms = system_milliseconds();
+		}
 		platform_log("test command at tick %ld: %s", (long)game_time_get(), commands[index].command);
 		if (!strcmp(commands[index].command, "@skip"))
 			main_skip_cinematic();

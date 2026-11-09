@@ -684,17 +684,76 @@ static BOOL twiddle_level16(void *destination, const void *source, unsigned long
 GXM's channel order for them is Vita3K's until the hardware is seen -
 HALO_TEX_565_RGB, vita_gxm.c); read again when the settings change - the
 tests' @set -, every texture then decoded again: vita_texture_frame_end */
-static unsigned long textures_565_made, textures_565_bytes;
-static int textures_565_enabled = -1;
+/* twiddle_level16's walk for 8-bit texels (P8 indices) */
+static BOOL twiddle_level8(void *destination, const void *source, unsigned long width, unsigned long height)
+{
+	static const unsigned char block_x[16] = { 0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 2, 2, 3, 3 };
+	static const unsigned char block_y[16] = { 0, 1, 0, 1, 2, 3, 2, 3, 0, 1, 0, 1, 2, 3, 2, 3 };
+	struct swizzle_masks masks = swizzle_masks(width, height, 1);
+	const unsigned char *from = (const unsigned char *)source;
+	unsigned char *to = (unsigned char *)destination;
+	unsigned long *x_offsets = malloc((width + height) * sizeof(unsigned long)), *y_offsets;
+	unsigned long count = width * height, index, x, y, k;
+
+	if (!x_offsets)
+		return FALSE;
+	y_offsets = x_offsets + width;
+	for (x = 0; x < width; x++)
+		x_offsets[x] = spread(masks.x, x);
+	for (y = 0; y < height; y++)
+		y_offsets[y] = spread(masks.y, y);
+	if (width >= 4 && height >= 4)
+	{
+		for (index = 0; index < count; index += 16)
+		{
+			gxm_twiddle_position(width, height, index, &x, &y);
+			for (k = 0; k < 16; k++)
+				to[index + k] = from[x_offsets[x + block_x[k]] | y_offsets[y + block_y[k]]];
+		}
+	}
+	else
+	{
+		for (index = 0; index < count; index++)
+		{
+			gxm_twiddle_position(width, height, index, &x, &y);
+			to[index] = from[x_offsets[x] | y_offsets[y]];
+		}
+	}
+	free(x_offsets);
+	return TRUE;
+}
+
+/* HALO_TEX_NATIVE_FORMATS=1 (off by default, the owner's call: the GPU's
+own 565 widening and palette filtering against the decode's): R5G6B5 kept
+16-bit as HALO_TEX_565=1 does, and P8 textures (Halo 2's palettized bump
+maps) kept 8-bit with their palette, every level, in GXM's palette format -
+a quarter of the BGRA's pool, no per-texel decode. Read again with
+HALO_TEX_565 on a settings change */
+static unsigned long textures_565_made, textures_565_bytes, textures_p8_made, textures_p8_bytes;
+static int textures_565_enabled = -1, textures_native_enabled = -1;
+static int textures_native_setting(void)
+{
+	const char *setting = getenv("HALO_TEX_NATIVE_FORMATS");
+
+	return setting && atoi(setting) != 0;
+}
+static int textures_565_setting(void)
+{
+	const char *setting = getenv("HALO_TEX_565");
+
+	return (setting && atoi(setting) != 0) || textures_native_setting();
+}
 static int textures_565(void)
 {
 	if (textures_565_enabled < 0)
-	{
-		const char *setting = getenv("HALO_TEX_565");
-
-		textures_565_enabled = setting && atoi(setting) != 0;
-	}
+		textures_565_enabled = textures_565_setting();
 	return textures_565_enabled;
+}
+static int textures_native(void)
+{
+	if (textures_native_enabled < 0)
+		textures_native_enabled = textures_native_setting();
+	return textures_native_enabled;
 }
 
 /* one level of R5G6B5 texels in the Xbox's swizzle straight to GXM's
@@ -1130,9 +1189,10 @@ static int texture_initialize(struct vgxm_texture *texture, const struct texture
 		{
 			unsigned long w = level_dimension(width, index), h = level_dimension(height, index);
 			unsigned long pitch = format == _vgxm_texture_bgra8 ?
-				(layout == _vgxm_texture_linear ? LINEAR_ROW(w) : w) * 4 : format == _vgxm_texture_rgb565 ? w * 2 :
+				(layout == _vgxm_texture_linear ? LINEAR_ROW(w) : w) * 4 : format == _vgxm_texture_rgb565 ? w * 2 : format == _vgxm_texture_p8 ? w :
 				((w + 3) / 4) * (format == _vgxm_texture_dxt1 ? 8 : 16);
-			unsigned long bytes = pitch * (format == _vgxm_texture_bgra8 || format == _vgxm_texture_rgb565 ? h : (h + 3) / 4);
+			unsigned long bytes = pitch * (format == _vgxm_texture_bgra8 || format == _vgxm_texture_rgb565 || format == _vgxm_texture_p8 ? h :
+				(h + 3) / 4);
 			fprintf(file, "gpu_mip level=%lu offset=%lu bytes=%lu row_bytes=%lu\n", index, offset, bytes, pitch);
 			offset += bytes;
 		}
@@ -1399,6 +1459,40 @@ static BOOL texture_decode_made(struct texture_build *build)
 		free(scratch);
 		return build_layout(build, memory, _vgxm_texture_bgra8, _vgxm_texture_linear,
 			atlas_width, height, 1);
+	}
+
+	if (!description->linear && !description->compressed && description->depth <= 1 && palette &&
+		power_of_two(width) && power_of_two(height) && information.kind == _texel_p8 &&
+		channel_order == _custom_edition_channels_xbox && swizzled_textures() && textures_native())
+	{
+		/* A P8 texture (Halo 2's bump maps: 512x512, its palette the
+		normals) kept 8-bit: its palette's 256 D3DCOLOR entries (1 KB, the
+		pool's 128-byte alignment) then each level's indices moved from the
+		Xbox's swizzle to GXM's twiddle as they are, the levels one after
+		another as the BGRA ones are; GXM looks the indices up and filters
+		the colours (_vgxm_texture_p8). A quarter of the BGRA's pool, and
+		no texel converted (35-45 ms a 512x512 on the Vita's worker) */
+		unsigned char *to;
+
+		size = 1024;
+		for (level = 0; level < levels; level++)
+			size += level_dimension(width, level) * level_dimension(height, level);
+		memory = build_alloc(build, size);
+		if (!memory)
+			return FALSE;
+		memcpy(memory, palette, 1024);
+		to = (unsigned char *)memory + 1024;
+		for (level = 0; level < levels; level++)
+		{
+			unsigned long level_width = level_dimension(width, level), level_height = level_dimension(height, level);
+
+			if (!twiddle_level8(to, base + xgpu_texture_level_offset(description, level), level_width, level_height))
+				return FALSE;
+			to += level_width * level_height;
+		}
+		textures_p8_made++;
+		textures_p8_bytes += size;
+		return build_layout(build, memory, _vgxm_texture_p8, _vgxm_texture_swizzled, width, height, levels);
 	}
 
 	if (!description->linear && !description->compressed && description->depth <= 1 && levels == 1 &&
@@ -3008,11 +3102,11 @@ void halo_texture_stats_report(void)
 
 	platform_log("texture-stats: game cache %lu reads (%lu KB), %lu evicted | pool %lu decodes (%lu KB), at %lu KB, "
 		"%lu segments recycled, emptied %lu times; pressure %d (%lu textures drawn smaller, %lu KB less); decoded as rows "
-		"for want of heap %lu, drawn from a stand-in after a failed decode %lu (%lu decoded again); R5G6B5 kept 16-bit %lu (%lu KB)",
+		"for want of heap %lu, drawn from a stand-in after a failed decode %lu (%lu decoded again); R5G6B5 kept 16-bit %lu (%lu KB), P8 kept 8-bit %lu (%lu KB)",
 		halo_texture_cache_loads, halo_texture_cache_load_bytes / 1024, halo_texture_cache_evictions, stats_builds,
 		stats_build_bytes / 1024, (unsigned long)(vgxm_pool_used() / 1024), stats_pool_recycles, stats_pool_resets,
 		texture_pressure, pressure_lowered, pressure_lowered_bytes / 1024, swizzle_scratch_refused, failed_stand_ins,
-		failed_retries, textures_565_made, textures_565_bytes / 1024);
+		failed_retries, textures_565_made, textures_565_bytes / 1024, textures_p8_made, textures_p8_bytes / 1024);
 	platform_log("texture decoding on the worker: %lu textures (%lu KB); in play, frames it held up over 33 ms %lu, over "
 		"100 ms %lu, longest %.1f ms; %.1f ms in %lu frames of a map's or a revert's first 2 s; on the worker for: the "
 		"streaming off %lu, small %lu, not power-of-two 2D %lu, not the map's bitmaps %lu", stream_worker_builds,
@@ -3155,16 +3249,18 @@ void vita_texture_cache_begin_frame(void)
 
 		if (settings_seen != halo_settings_generation)
 		{
-			const char *setting = getenv("HALO_TEX_565");
-			int enabled = setting && atoi(setting) != 0;
+			int enabled = textures_565_setting(), native = textures_native_setting();
 
 			settings_seen = halo_settings_generation;
-			if (textures_565_enabled >= 0 && enabled != textures_565_enabled)
+			if ((textures_565_enabled >= 0 && enabled != textures_565_enabled) ||
+				(textures_native_enabled >= 0 && native != textures_native_enabled))
 			{
-				platform_log("textures: R5G6B5 %s; all decoded again", enabled ? "kept 16-bit" : "decoded to BGRA");
+				platform_log("textures: R5G6B5 %s, P8 %s; all decoded again", enabled ? "kept 16-bit" : "decoded to BGRA",
+					native ? "kept 8-bit with its palette" : "decoded to BGRA");
 				pool_serial++;
 			}
 			textures_565_enabled = enabled;
+			textures_native_enabled = native;
 		}
 	}
 	if (texture_pressure > 0 && texture_frame - pressure_last_soon > PRESSURE_EASE_FRAMES)

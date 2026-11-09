@@ -2435,6 +2435,7 @@ int vgxm_texture_initialize(struct vgxm_texture *texture, const void *data, unsi
 {
 	SceGxmTexture *gxm_texture = (SceGxmTexture *)texture;
 	SceGxmTextureFormat texture_format;
+	const void *palette = NULL;
 	int result;
 
 	halo_stall_note("gxm: a texture made (width << 16 | height, format)", (width << 16) | (height & 0xFFFF), format);
@@ -2457,6 +2458,14 @@ int vgxm_texture_initialize(struct vgxm_texture *texture, const void *data, unsi
 		texture_format = rgb ? SCE_GXM_TEXTURE_FORMAT_U5U6U5_RGB : SCE_GXM_TEXTURE_FORMAT_U5U6U5_BGR;
 		break;
 	}
+	/* (a palettized texture: its 256 D3DCOLOR entries - B,G,R,A bytes, as
+	U8U8U8U8_ARGB reads the BGRA textures - first, the indices after them;
+	the GPU looks each index up and filters the colours, HALO_TEX_NATIVE_FORMATS) */
+	case _vgxm_texture_p8:
+		texture_format = SCE_GXM_TEXTURE_FORMAT_P8_ARGB;
+		palette = data;
+		data = (const unsigned char *)data + 1024;
+		break;
 	default: texture_format = SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB; break;
 	}
 	switch (layout)
@@ -2475,6 +2484,11 @@ int vgxm_texture_initialize(struct vgxm_texture *texture, const void *data, unsi
 	{
 		log_line("gxm: texture %lux%lu format %lu layout %lu levels %lu: 0x%08x", width, height, format, layout,
 			levels, (unsigned)result);
+		return -1;
+	}
+	if (palette && (result = sceGxmTextureSetPalette(gxm_texture, palette)) < 0)
+	{
+		log_line("gxm: texture %lux%lu: palette refused: 0x%08x", width, height, (unsigned)result);
 		return -1;
 	}
 	return 0;
