@@ -8673,6 +8673,9 @@ static void main_test_drive(
 			real_point3d middle, centre;
 			real squared;
 
+			/* (a BSP or vehicle wait: no volume) */
+			if (volumes[k] < 0 || !scripts[k])
+				continue;
 			if (strstr(scripts[k], "music") || strstr(scripts[k], "breadcrumb") || strstr(scripts[k], "kill") || strstr(scripts[k], "flavor") ||
 				strstr(scripts[k], "_amb") || strstr(scripts[k], "dialog") || strstr(scripts[k], "reminder"))
 			{
@@ -9363,7 +9366,7 @@ static void main_test_autoplay(
 
 	for (k = 0; k < count; k++)
 	{
-		if (volumes[k] <= -2 && (short)(-2 - volumes[k]) != global_structure_bsp_index_get() && scripts[k] &&
+		if (volumes[k] <= -2 && volumes[k] > -100 && (short)(-2 - volumes[k]) != global_structure_bsp_index_get() && scripts[k] &&
 			!strncmp(scripts[k], "mission", 7))
 			mission_bsp = TRUE;
 	}
@@ -9387,7 +9390,7 @@ static void main_test_autoplay(
 
 		/* (only the mission's own threads: housekeeping loops - kill
 		volumes, music, breadcrumbs - wait on every BSP in turn) */
-		if (volumes[k] > -2 || wanted == global_structure_bsp_index_get() || !scripts[k] ||
+		if (volumes[k] > -2 || volumes[k] <= -100 || wanted == global_structure_bsp_index_get() || !scripts[k] ||
 			strstr(scripts[k], "kill") || strstr(scripts[k], "breadcrumb") || strstr(scripts[k], "music") ||
 			strstr(scripts[k], "save") || strstr(scripts[k], "flavor") || strstr(scripts[k], "spawner") ||
 			strstr(scripts[k], "reminder") ||
@@ -9489,7 +9492,7 @@ static void main_test_autoplay(
 	{
 		/* (a vehicle the players are waited for in: the nearest one with a
 		free seat, its first) */
-		for (k = 0; k < count && volumes[k] != -1; k++)
+		for (k = 0; k < count && volumes[k] != -1 && volumes[k] > -100; k++)
 			;
 		if (k < count && local_player_get_player_index(0) != NONE)
 		{
@@ -9499,6 +9502,10 @@ static void main_test_autoplay(
 			long nearest = NONE;
 			real nearest_distance = 1.0e9f;
 
+			/* (the vehicle the script names, when it is there: c40's Banshee,
+			not the nearest Ghost) */
+			long named = volumes[k] <= -100 ? object_index_from_name_index((short)(-100 - volumes[k])) : NONE;
+
 			if (unit_index != NONE && object_get(unit_index)->object.parent_object_index == NONE)
 			{
 				object_iterator_new(&iterator, _object_mask_vehicle, 0);
@@ -9507,6 +9514,9 @@ static void main_test_autoplay(
 					real d = distance_squared3d(&object->object.position, &object_get(unit_index)->object.position);
 					long child;
 					boolean manned = FALSE;
+
+					if (named != NONE && iterator.index != named)
+						continue;
 
 					/* (an empty one: the Banshee the mission waits for,
 					not the Phantom its pilots fly - 04a) */

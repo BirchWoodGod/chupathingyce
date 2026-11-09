@@ -1238,7 +1238,17 @@ static void hs_runtime_collect_volumes(
 	}
 	if (!negated && (!strncmp(name, "vehicle_test_seat", 17) || !strcmp(name, "unit_in_vehicle")))
 	{
-		volumes[(*count)++] = -1;
+		/* (a vehicle named first - Halo CE's (vehicle_test_seat_list
+		banshee_1 "B-driver" (players)), c40's end -: -100 - its name's
+		index; else -1, any vehicle) */
+		struct hs_syntax_node *vehicle = child != NONE ? hs_syntax_get(child) : NULL;
+
+		if (!strncmp(name, "vehicle_test_seat", 17) && vehicle && TEST_FLAG(vehicle->flags, _hs_syntax_node_primitive_bit) &&
+			!TEST_FLAG(vehicle->flags, _hs_syntax_node_global_bit) && HS_TYPE_IS_OBJECT_NAME(vehicle->type) &&
+			vehicle->short_value >= 0 && vehicle->short_value < 30000)
+			volumes[(*count)++] = (short)(-100 - vehicle->short_value);
+		else
+			volumes[(*count)++] = -1;
 		return;
 	}
 	if (!strcmp(name, "not"))
