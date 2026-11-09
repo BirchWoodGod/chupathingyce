@@ -15,6 +15,8 @@ header blocks - node matrices, orientations - which object_header_block
 _allocate places inside it), and each attached light's datum. */
 
 #include <setjmp.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -22,6 +24,9 @@ _allocate places inside it), and each attached light's datum. */
 #include "objects/objects.h"
 #include "render_epoch.h"
 #include "ptick.h"
+
+/* host paths, not the game's (port/linux/include/stdio.h; tick_hash.c does the same) */
+#undef fopen
 
 void platform_log(const char *format, ...);
 unsigned long long vita_host_time_us(void);
@@ -188,6 +193,12 @@ static __thread struct
 } run;
 static __thread unsigned char *snapshot;
 static __thread unsigned char *globals_storage;
+/* (DRY + CHECK) the tree's bytes as the speculative run left them, compared with
+the serial run's afterwards: a kept result that would differ */
+static __thread unsigned char *spec_copy;
+static __thread int spec_saved;
+static __thread unsigned long spec_seeds_end[2];
+static __thread int spec_drew;
 
 /* ---------- the census (the tick thread's) */
 
@@ -213,7 +224,7 @@ static struct
 	int last_outcome;
 	unsigned last_hits;
 	short last_type;
-	unsigned long check_items, check_differences;
+	unsigned long check_items, check_differences, spec_mismatches;
 	/* (HALO_PTICK_SOFT) roots and their time by the set of side effects
 	they hit: the share that stays valid under a set of deferrals */
 	unsigned long bins[1 << NUMBER_OF_PTICK_ABORTS];
@@ -322,7 +333,7 @@ static void census_report(int mode)
 	if (census.trees_too_big)
 		APPEND(", trees too big %lu", census.trees_too_big);
 	if (census.check_items)
-		APPEND("; check %lu items, %lu differ", census.check_items, census.check_differences);
+		APPEND("; check %lu items, %lu differ, %lu spec/serial mismatches", census.check_items, census.check_differences, census.spec_mismatches);
 	platform_log("%s", line);
 	if (soft_mask())
 	{
@@ -778,6 +789,24 @@ void halo_ptick_dry_run(long object_index, short type, int (*update)(long object
 		census.dry_us += vita_host_time_us() - started;
 		return;
 	}
+	/* (CHECK) the speculative result kept aside for the compare with the serial run */
+	spec_saved = 0;
+	if (check_enabled() && outcome == _ptick_abort_none)
+	{
+		if (!spec_copy)
+			spec_copy = (unsigned char *)malloc(PTICK_SNAPSHOT_BYTES);
+		if (spec_copy)
+		{
+			for (k = 0; k < run.count; k++)
+				memcpy(spec_copy + run.entries[k].offset, run.entries[k].base, run.entries[k].size);
+			spec_saved = 1;
+			/* (soft random: the stand-ins' ends, to compare with the real seeds
+			after the serial run - the same draws in the same order leave them equal) */
+			spec_seeds_end[0] = run.seeds[0];
+			spec_seeds_end[1] = run.seeds[1];
+			spec_drew = (soft_mask() & RANDOM_BITS) != 0;
+		}
+	}
 	snapshot_restore();
 	for (k = 0; k < 2; k++)
 		if (run.globals[k].real)
@@ -818,7 +847,50 @@ void halo_ptick_dry_note_time(long object_index, unsigned long long us)
 {
 	int slot = census.last_type & (CENSUS_TYPES - 1);
 
-	(void)object_index;
+	/* (CHECK) the serial run has just finished: its tree against the speculative
+	result, byte for byte, except the cluster reference head the deferred list
+	half would have set */
+	if (spec_saved)
+	{
+		static int reports;
+		int k;
+
+		spec_saved = 0;
+		if (spec_drew && (get_random_seed() != spec_seeds_end[0] || *get_global_local_random_seed_address() != spec_seeds_end[1]))
+		{
+			census.spec_mismatches++;
+			if (reports++ < 40)
+				platform_log("ptick-check: tick %ld root %lx %s: the serial run's random draws differ from the speculative run's (global %08lx vs %08lx, local %08lx vs %08lx)",
+					game_time_get(), (unsigned long)object_index, type_names[slot], get_random_seed(), spec_seeds_end[0], *get_global_local_random_seed_address(), spec_seeds_end[1]);
+		}
+		for (k = 0; k < run.count; k++)
+		{
+			struct snapshot_entry *entry = &run.entries[k];
+			unsigned long o, skip = entry->is_light ? ~0UL : (unsigned long)offsetof(struct object_datum, object.first_cluster_reference_index);
+			const unsigned char *now = (const unsigned char *)entry->base, *spec = spec_copy + entry->offset;
+
+			if (entry->is_light)
+				continue;
+			for (o = 0; o < entry->size; o++)
+			{
+				/* (the cluster reference head the deferred list half sets; the
+				marker stamp at 8 and the cached render state index: scratch
+				the tick hash masks too) */
+				if ((o >= skip && o < skip + 4) || (o >= 8 && o < 12) ||
+					(o >= 4 + (unsigned long)offsetof(struct _object_datum, cached_render_state_index) && o < 8 + (unsigned long)offsetof(struct _object_datum, cached_render_state_index)))
+					continue;
+				if (now[o] != spec[o])
+				{
+					census.spec_mismatches++;
+					if (reports++ < 40)
+						platform_log("ptick-check: tick %ld root %lx %s: object %lx (tree entry %d) differs between the speculative and the serial run at datum offset %lu: spec %02x%02x%02x%02x serial %02x%02x%02x%02x",
+							game_time_get(), (unsigned long)object_index, type_names[slot], (unsigned long)entry->index, k, o & ~3UL,
+							spec[o & ~3UL], spec[(o & ~3UL) + 1], spec[(o & ~3UL) + 2], spec[(o & ~3UL) + 3], now[o & ~3UL], now[(o & ~3UL) + 1], now[(o & ~3UL) + 2], now[(o & ~3UL) + 3]);
+					break;
+				}
+			}
+		}
+	}
 	census.roots_us += us;
 	census.by_type_us[slot] += us;
 	census.bins_us[census.last_hits] += us;
@@ -876,6 +948,27 @@ void halo_ptick_objects_update_end(void)
 {
 	int mode = halo_ptick_mode();
 
+	/* HALO_PTICK_SEED_TRACE=<file>: the two random seeds after every objects_update
+	(they are outside the game state the tick hash covers; two runs' traces diffed
+	name the first tick the chains part) */
+	{
+		static FILE *trace;
+		static int state = -1;
+
+		if (state < 0)
+		{
+			const char *path = getenv("HALO_PTICK_SEED_TRACE");
+
+			trace = path && *path ? fopen(path, "w") : NULL;
+			state = trace != NULL;
+		}
+		if (trace)
+		{
+			fprintf(trace, "%ld %08lx %08lx\n", game_time_get(), get_random_seed(), *get_global_local_random_seed_address());
+			if ((game_time_get() & 63) == 0)
+				fflush(trace);
+		}
+	}
 	if (mode == 1 || mode == 2)
 		census_report(mode);
 }
