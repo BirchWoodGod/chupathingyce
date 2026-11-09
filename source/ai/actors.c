@@ -284,6 +284,7 @@ symbols in this file:
 #include "actors.h"
 #include "actor_definitions.h"
 #include "actor_iterators.h"
+#include "h2_ai_budget.h" /* port: Halo 2's AI scheduling, port/linux/game/h2_ai_budget.c */
 #include "actor_placement.h"
 #include "actor_types.h"
 #include "encounters.h"
@@ -1430,6 +1431,16 @@ static boolean actor_get_timeslice(
 		}
 	}
 
+#ifdef HALO_LINUX
+	/* (port) Halo 2's counter goes up by 1 whatever the actor does
+	(0x1e3790; h2_ai_budget.c); its second slot, the prop set re-pick */
+	if (h2_ai_budget_active())
+	{
+		actor->meta.service_timer += 1;
+		h2_ai_budget_prop_slot(actor_index);
+	}
+	else
+#endif
 	actor->meta.service_timer += jumping ? 3 : 1;
 
 	if (!ai_globals->time_given_this_frame &&
@@ -4580,6 +4591,20 @@ void actors_update(
 	ai_globals->last_highest_service_timer = ai_globals->current_highest_service_timer;
 	ai_globals->current_highest_service_timer = 0;
 	ai_globals->time_given_this_frame = FALSE;
+#ifdef HALO_LINUX
+	/* (port) Halo 2's perception slice and second slot (h2_ai_budget.c) */
+	if (h2_ai_budget_active())
+	{
+		h2_ai_budget_tick_begin();
+		actor_iterator_new(&iterator, TRUE);
+		while ((actor = actor_iterator_next(&iterator)) != NULL)
+		{
+			if (!actor->meta.erase_next_tick && actor->state.mode > _actor_mode_braindead)
+				h2_ai_budget_tick_note_actor(iterator.index);
+		}
+		h2_ai_budget_tick_assign();
+	}
+#endif
 
 	actor_iterator_new(&iterator, TRUE);
 	while ((actor = actor_iterator_next(&iterator)) != NULL)

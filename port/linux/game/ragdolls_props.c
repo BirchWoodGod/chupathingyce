@@ -129,6 +129,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "h2_cache.h"
 #include "h2_damage.h"
 #include "h2_level.h"
+#include "h2_object_sleep.h"
 #include "h2_build_heap.h"
 
 #include <math.h>
@@ -2734,6 +2735,7 @@ static boolean props_wake(
 	prop->wake_up = object->object.up;
 	prop->state = _prop_awake;
 	prop->still_ticks = 0;
+	h2_object_sleep_wake(prop->object_index); /* (Halo 2's object sleep: a body moving wakes its object, 0x1c4a20) */
 	prop->creep_ticks = 0;
 	prop->awake_ticks = 0;
 	prop->rest_ticks = NONE;
@@ -4827,6 +4829,7 @@ static boolean props_jolt_wake(
 	physics_jolt_activate(prop->jolt_body);
 	prop->state = _prop_awake;
 	prop->still_ticks = 0;
+	h2_object_sleep_wake(prop->object_index); /* (Halo 2's object sleep: a body moving wakes its object, 0x1c4a20) */
 	prop->awake_ticks = 0;
 	prop->rest_ticks = NONE;
 	prop->woken = ++props.sequence;

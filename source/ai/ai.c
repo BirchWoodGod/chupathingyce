@@ -1949,6 +1949,13 @@ void ai_initialize_for_new_map(
 	void)
 {
 	csmemset(ai_globals, 0, sizeof(struct ai_globals_data));
+#ifdef HALO_LINUX
+	/* port: Halo 2's AI scheduling forgotten (port/linux/game/h2_ai_budget.c) */
+	{
+		extern void h2_ai_budget_reset(void);
+		h2_ai_budget_reset();
+	}
+#endif
 
 	ai_globals->ai_active = TRUE;
 	ai_globals->ai_has_control_data = TRUE;

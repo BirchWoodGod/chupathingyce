@@ -81,6 +81,7 @@ void platform_log(const char *format, ...);
 #ifdef HALO_LINUX
 #include "render/render.h"
 #include "units/bipeds.h"
+#include "h2_object_sleep.h" /* port: Halo 2's object sleep, port/linux/game/h2_object_sleep.c */
 #endif
 
 /* ---------- constants */
@@ -221,6 +222,9 @@ static void object_delete_attachments(long object_index);
 static void object_delete_recursive(long object_index, boolean delete_siblings);
 static void object_compute_function_values(long object_index);
 static void object_compute_change_colors(long object_index);
+#ifdef HALO_LINUX
+void objects_asleep_functions_update(long object_index);
+#endif
 static void object_model_nodes_error(long model_index, struct model const *model);
 static void object_definition_data_error(long definition_index, char const *problem);
 
@@ -1379,6 +1383,8 @@ void objects_initialize_for_new_map(
 	first_person_legs_reset();
 	/* port: the last map's ragdolls let go (port/linux/game/ragdolls.c) */
 	ragdolls_reset();
+	/* port: Halo 2's object sleep forgotten (port/linux/game/h2_object_sleep.c) */
+	h2_object_sleep_reset();
 #endif
 	
 	data_make_valid(object_header_data);
@@ -1511,6 +1517,9 @@ void object_reset(
 	object->object.translational_velocity = *global_zero_vector3d;
 	object->object.angular_velocity = *global_zero_vector3d;
 	SET_FLAG(object->object.flags, _object_at_rest_bit, FALSE);
+#ifdef HALO_LINUX
+	h2_object_sleep_wake(object_index); /* (port) Halo 2's object sleep */
+#endif
 	object_type_reset(object_index);
 
 	return;
@@ -2280,6 +2289,10 @@ void object_reconnect_to_map(
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 879, DATUM_INDEX_TO_IDENTIFIER(object_index));
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 880, !TEST_FLAG(object->object.flags, _object_connected_to_map_bit));
+#ifdef HALO_LINUX
+	/* (port) placed, moved or attached: awake (Halo 2's 0xb75a0, 0xb93b0; h2_object_sleep.c) */
+	h2_object_sleep_wake(object_index);
+#endif
 
 	if (object->object.parent_object_index!=NONE)
 	{
@@ -2544,6 +2557,10 @@ void object_detach(
 	struct object_datum *child_object = object_get(child_object_index);
 	struct object_datum *parent_object = object_get(child_object->object.parent_object_index);
 
+#ifdef HALO_LINUX
+	/* (port) the parent it leaves: awake (Halo 2's object sleep) */
+	h2_object_sleep_wake(child_object->object.parent_object_index);
+#endif
 	object_disconnect_from_map(child_object_index);
 	node_matrix = object_get_node_matrix(child_object->object.parent_object_index, child_object->object.parent_node_index);
 
@@ -4601,6 +4618,14 @@ static boolean object_update(
 	if (!TEST_FLAG(header->flags, _object_header_do_not_update_bit))
 	{
 #ifdef HALO_LINUX
+		/* (port) Halo 2's object sleep: the activity this update found
+		(h2_object_sleep.c; the result, TRUE here before, was never read) */
+		struct h2_object_sleep_snapshot sleep_snapshot;
+		boolean sleep_rule = h2_object_sleep_active();
+
+		result = FALSE;
+		if (sleep_rule)
+			h2_object_sleep_type_before(object_index, header->type, &sleep_snapshot);
 		/* (dead bipeds counted apart: "corpse", and "corpse_rest" once at
 		rest; objects_phases.c's slots 12 and 13) */
 		HALO_OBJECTS_OBJECT_PUSH(header->type == _object_type_biped && TEST_FLAG(object->object.damage_flags, _object_dead_bit) ?
@@ -4638,6 +4663,13 @@ static boolean object_update(
 		}
 #endif
 		OBJECT_STEP_BEGIN(_objects_phase_type); object_type_update(object_index); OBJECT_STEP_END();
+#ifdef HALO_LINUX
+		if (sleep_rule)
+		{
+			result |= h2_object_sleep_type_activity(object_index, header->type, &sleep_snapshot);
+			result |= h2_object_sleep_object_activity(object_index);
+		}
+#endif
 		if (object_definition->object.collision_model.index!=NONE)
 		{
 			OBJECT_STEP_BEGIN(_objects_phase_damage); object_damage_update(object_index); OBJECT_STEP_END();
@@ -4645,7 +4677,16 @@ static boolean object_update(
 
 		OBJECT_STEP_BEGIN(_objects_phase_functions); object_type_export_function_values(object_index); OBJECT_STEP_END();
 
+#ifdef HALO_LINUX
+		/* (port) Halo 2 rebuilds the node matrices and bounding sphere only
+		of objects woken this tick (0xb7060): an awake one that nothing moved
+		- a weapon on its rack, a machine whose power is changing - keeps
+		them (h2_object_sleep.c) */
+		if (!TEST_FLAG(object->object.flags, _object_do_not_recompute_node_matrices_bit) &&
+			(!sleep_rule || h2_object_sleep_woken(object_index)))
+#else
 		if (!TEST_FLAG(object->object.flags, _object_do_not_recompute_node_matrices_bit))
+#endif
 		{
 #ifdef HALO_LINUX
 			/* HALO_STATIC_SCENERY=1 (opt-in): a scenery object with no
@@ -4732,18 +4773,23 @@ static boolean object_update(
 		// Update children (if we have any)
 		if (object->object.first_child_object_index!=NONE)
 		{
-			object_update(object->object.first_child_object_index);
+			result |= object_update(object->object.first_child_object_index);
 		}
 
 		if (object->object.parent_object_index!=NONE)
 		{
 			if (object->object.next_object_index!=NONE)
 			{
-				object_update(object->object.next_object_index);
+				result |= object_update(object->object.next_object_index);
 			}
 		}
 
+#ifdef HALO_LINUX
+		if (!sleep_rule || h2_object_sleep_woken(object_index))
+#endif
+		{
 		OBJECT_STEP_BEGIN(_objects_phase_nodes); object_postprocess_node_matrices(object_index); OBJECT_STEP_END();
+		}
 #ifdef HALO_LINUX
 		HALO_OBJECTS_OBJECT_POP();
 #endif
@@ -4751,6 +4797,31 @@ static boolean object_update(
 
 	return result;
 }
+
+#ifdef HALO_LINUX
+/* (port) a root asleep (Halo 2's object sleep, h2_object_sleep.c): its
+object functions - this engine's time-driven periodic values, which Halo 2
+exports on demand - and the change colours they scale are kept current,
+for it and its children; nothing else of it changes while it sleeps */
+void objects_asleep_functions_update(
+	long object_index)
+{
+	struct object_datum *object = object_get(object_index);
+	struct object_definition *definition = object_definition_get(object->definition_index);
+	long child_index;
+
+	if (definition->object.functions.count > 0)
+	{
+		object_compute_function_values(object_index);
+		object_compute_change_colors(object_index);
+	}
+	for (child_index = object->object.first_child_object_index; child_index != NONE;
+		child_index = object_get(child_index)->object.next_object_index)
+	{
+		objects_asleep_functions_update(child_index);
+	}
+}
+#endif
 
 void object_compute_node_matrices_recursive(
 	long object_index)
@@ -5640,18 +5711,16 @@ static void objects_hitch_begin(void)
 }
 
 /* one object's update: its time, and the waits and reads in it */
-static void objects_hitch_object_update(long object_index, short type)
+static boolean objects_hitch_object_update(long object_index, short type)
 {
 	unsigned long long started, lock_wait = halo_cache_lock_wait_us[1], read = halo_map_read_us[1], us;
 	int slot;
+	boolean active;
 
 	if (!objects_hitch_on)
-	{
-		object_update(object_index);
-		return;
-	}
+		return object_update(object_index);
 	started = vita_host_time_us();
-	object_update(object_index);
+	active = object_update(object_index);
 	us = vita_host_time_us() - started;
 	objects_hitch_updated++;
 	for (slot = 0; slot < OBJECTS_HITCH_SLOWEST; slot++)
@@ -5668,6 +5737,7 @@ static void objects_hitch_object_update(long object_index, short type)
 			break;
 		}
 	}
+	return active;
 }
 
 static void objects_hitch_end(unsigned long long lock_wait_before, unsigned long long read_before)
@@ -5724,9 +5794,12 @@ void objects_update(
 	boolean dont_update_object = ((game_time_get()&1)!=0) && game_players_are_double_speed();
 #ifdef HALO_LINUX
 	unsigned long long hitch_lock_wait = halo_cache_lock_wait_us[1], hitch_read = halo_map_read_us[1];
+	/* (port) Halo 2's object sleep on a Halo 2 level (h2_object_sleep.c) */
+	boolean objects_sleep_rule = h2_object_sleep_active();
 
 	objects_hitch_begin();
 	halo_objects_phases_begin();
+	h2_object_sleep_census();
 #endif
 
 	profile_enter(section);
@@ -5868,7 +5941,29 @@ void objects_update(
 				if (!objects_scenery_update_skipped(i, object_header) &&
 					!objects_remote_lod_skipped(i, object_header))
 				{
-					objects_hitch_object_update(object_index, object_header->type);
+					/* (port) Halo 2's object sleep (h2_object_sleep.c): a root
+					asleep is left alone - its garbage still counted, as an
+					active garbage object -; an awake one's activity decides */
+					if (objects_sleep_rule)
+					{
+						if (h2_object_sleep_awake(object_index))
+						{
+							boolean active;
+
+							h2_object_sleep_begin(object_index);
+							active = objects_hitch_object_update(object_index, object_header->type);
+							h2_object_sleep_end(object_index, active);
+						}
+						else
+						{
+							h2_object_sleep_note_asleep(object_index, object_header->type);
+							if (TEST_FLAG(object_header->datum->object.flags, _object_garbage_bit))
+								++object_globals->active_garbage_object_count;
+							objects_asleep_functions_update(object_index);
+						}
+					}
+					else
+						objects_hitch_object_update(object_index, object_header->type);
 				}
 #else
 				object_update(object_index);

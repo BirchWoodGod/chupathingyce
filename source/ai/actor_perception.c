@@ -248,6 +248,7 @@ symbols in this file:
 /* ---------- headers */
 
 #include "cseries.h"
+#include "h2_ai_budget.h" /* port: Halo 2's AI scheduling, port/linux/game/h2_ai_budget.c */
 #include "cseries/errors.h"
 
 #include "actions.h"
@@ -6711,6 +6712,10 @@ void actor_perception_update(
 	struct actor_position_data position;
 #ifdef HALO_LINUX
 	boolean lod_resting = actor_perception_lod_resting(actor_index, actor);
+	/* (port) Halo 2's perception slice: the one prop status refresh only on
+	this actor's slice tick (0x1e2f50, 0x262ba0; h2_ai_budget.c) */
+	boolean ai_budget = h2_ai_budget_active();
+	boolean perception_slice = !ai_budget || h2_ai_budget_perception_slice(actor_index);
 	unsigned long long lines_started = halo_lines_now();
 	boolean first_prop = TRUE;
 
@@ -6721,7 +6726,13 @@ void actor_perception_update(
 
 	if (!actor->meta.dormant)
 	{
+#ifdef HALO_LINUX
+		/* (port) Halo 2 re-picks the tracked props on its second slot, not
+		the timeslice (0x1e3790, 0x263210; h2_ai_budget.c) */
+		if (ai_budget ? h2_ai_budget_prop_slot_given(actor_index) : actor->meta.timeslice)
+#else
 		if (actor->meta.timeslice)
+#endif
 		{
 			actor_perception_refresh(actor_index);
 		}
@@ -6943,6 +6954,8 @@ void actor_perception_update(
 #ifdef HALO_LINUX
 				/* (HALO_AI_PERCEPTION_LOD, above) */
 				&& (!lod_resting || prop->player)
+				/* (Halo 2's perception slice, above) */
+				&& perception_slice
 #endif
 				)
 			{
