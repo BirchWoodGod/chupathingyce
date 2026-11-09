@@ -6,7 +6,8 @@ import sys
 
 ORDER = ['00a_introduction', '01a_tutorial', '01b_spacestation', '03a_oldmombasa', '03b_newmombasa', '04a_gasgiant',
          '04b_floodlab', '05a_deltaapproach', '05b_deltatowers', '06a_sentinelwalls', '06b_floodzone', '07a_highcharity',
-         '07b_forerunnership', '08a_deltacliffs', '08b_deltacontrol']
+         '07b_forerunnership', '08a_deltacliffs', '08b_deltacontrol',
+         'a10', 'a30', 'a50', 'b30', 'b40', 'c10', 'c20', 'c40', 'd20', 'd40']
 
 
 def main():
@@ -26,7 +27,8 @@ def main():
             before[d] = json.load(open(p))
     rank = {m: i for i, m in enumerate(ORDER)}
     rows.sort(key=lambda r: (r['mode'], rank.get(r['mission'], 99), r['dir']))
-    lines = ["# Halo 2 campaign auto-run: summary", "",
+    rows = [r for r in rows if r['dir'] != 'smoke']
+    lines = ["# Campaign auto-run (Halo 2 + Halo CE): summary", "",
              "tools/h2run.sh (feat/h2-campaign-autorun). Per mission: <dir>/timeline.txt, divergence.txt, shots/, run.log.",
              "beats = the expected walk's unconditional beats (scripts woken, squads placed, BSPs, segments, titles, music, "
              "the win) that fired. missing = the engine's missing-thing log lines (kinds). steps/assists = the harness's "
