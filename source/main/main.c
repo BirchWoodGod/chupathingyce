@@ -9503,6 +9503,20 @@ static void main_test_autoplay(
 		free seat, its first) */
 		for (k = 0; k < count && volumes[k] != -1 && volumes[k] > -100; k++)
 			;
+		/* (a wait naming a vehicle that is there first: c40's banshee_music
+		named one gone, and the step took a gun turret) */
+		{
+			long n;
+
+			for (n = 0; n < count; n++)
+			{
+				if (volumes[n] <= -100 && object_index_from_name_index((short)(-100 - volumes[n])) != NONE)
+				{
+					k = n;
+					break;
+				}
+			}
+		}
 		if (k < count && local_player_get_player_index(0) != NONE)
 		{
 			long unit_index = player_get(local_player_get_player_index(0))->unit_index;
