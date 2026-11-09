@@ -137,7 +137,7 @@ def main():
             last_skip = t
         if k == 'revert' and text.startswith('the game went back') and not (0 <= t - last_skip < 120 or t <= last_skip):
             reverts += 1
-    steps = sum(1 for e in events if e[2] == 'harness' and e[3] in ('step',))
+    steps = sum(1 for e in events if e[2] == 'harness' and (e[3] == 'step' or re.match(r'step \d+$', e[3])))
     assists = sum(1 for e in events if e[2] == 'harness' and e[3].startswith('assist'))
     kills = sum(1 for e in events if e[2] == 'step' and ('killed' in e[3]))
 
