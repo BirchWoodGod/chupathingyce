@@ -2077,6 +2077,12 @@ struct rt_squad
 	long follow_time;
 	short follow_order;
 	long ending_true_since[RT_MAXIMUM_ENDINGS];
+	/* (Halo 2's squad +0x62/+0x64/+0x66: an order an ending chose that waits
+	for its delay - the order, its countdown in ticks (less two seconds each
+	pass), the ending - NONE: none; cleared whenever the squad is given an
+	order. halo2-decompiled unknown_2003a0.cpp 0x202be0, 0x202720) */
+	short pending_order, pending_ending;
+	long pending_ticks;
 	/* (ai_disposable: Halo 2's clump's +0x38 - the last time one of its actors
 	saw an enemy within 25 m, NONE never - and +0x3c, a disposal pending;
 	halo2-decompiled unknown_26b230.cpp 0x268c90. Halo 2 keeps these per
@@ -2105,6 +2111,10 @@ struct rt_trigger
 	char name[32];
 	short combination;          /* 0 OR, 1 AND */
 	short condition_count;
+	/* (its flags +0x20, bit 0 "latch on when true": once it held it holds
+	for the rest of the level - Halo 2's bit vector g_5044cc, 0x290e20) */
+	unsigned long flags;
+	boolean latched;
 	struct rt_condition conditions[RT_MAXIMUM_CONDITIONS];
 };
 
@@ -3637,6 +3647,7 @@ H2_ALIGN void h2_ai_map_loaded(
 			unsigned long conditions;
 
 			o->combination = read16(cache, elements + H2_TRIGGER_SIZE * i + 0x24);
+			o->flags = read32(cache, elements + H2_TRIGGER_SIZE * i + 0x20);
 			{
 				/* (its name 0, for ai_trigger_test) */
 				unsigned char const *n = h2_cache_at(cache, elements + H2_TRIGGER_SIZE * i, 32);
@@ -4954,9 +4965,17 @@ static boolean squad_order_set(short h2_squad, short order)
 			letter = p->group_index;
 		}
 	}
+	/* (Halo 2's squad +0x2c, the time its order was last given - written
+	every time an order is given, the same one again too (ai_set_orders,
+	a placement, an ending), and nowhere else: the "after A ticks" rule's
+	clock. halo2-decompiled unknown_2003a0.cpp 0x202e90; 0x200c20 sets it
+	NONE at creation) */
 	s->order = order;
 	s->order_time = game_time_get();
 	memset(s->ending_true_since, 0xFF, sizeof(s->ending_true_since));
+	s->pending_order = NONE;
+	s->pending_ending = NONE;
+	s->pending_ticks = 0;
 	if (getenv("HALO_H2_AI_DEBUG"))
 		platform_log("h2 ai: %s given order %d (letter %d)", s->name, order, letter);
 	if (letter == NONE)
@@ -10096,6 +10115,22 @@ static short player_units(long *out, short room)
 	return count;
 }
 
+/* HALO_H2_ORDER_TIMER_OLD=1: the orders' endings as before (the first
+ending whose triggers held for its delay, "after A ticks" from >= A, no
+latching triggers) - for A/B runs */
+static boolean order_timer_old(void)
+{
+	static int old = -1;
+
+	if (old < 0)
+	{
+		char const *v = getenv("HALO_H2_ORDER_TIMER_OLD");
+
+		old = v && *v && *v != '0';
+	}
+	return old != 0;
+}
+
 /* Halo 2's condition rules (the H2EK's names) */
 enum
 {
@@ -10198,7 +10233,12 @@ H2_ALIGN static boolean condition_test(struct rt_condition const *c, short self)
 		result = status >= 7;
 		break;
 	case _rule_after_a_ticks:
-		result = game_time_get() - rt.squads[self].order_time >= c->a;
+		/* (Halo 2: game time > the squad's order time + A, 0x290f60 case 5;
+		no squad - a scenario-wide test -: false) */
+		if (order_timer_old())
+			result = game_time_get() - rt.squads[self].order_time >= c->a;
+		else
+			result = self >= 0 && self < rt.squad_count && game_time_get() > rt.squads[self].order_time + c->a;
 		break;
 	case _rule_if_alerted:
 		result = status >= 2;
@@ -10249,19 +10289,31 @@ H2_ALIGN static boolean condition_test(struct rt_condition const *c, short self)
 
 H2_ALIGN static boolean trigger_test(short trigger, short self)
 {
-	struct rt_trigger const *t;
+	struct rt_trigger *t;
 	short k;
 	boolean any = FALSE, all = TRUE;
 
 	if (trigger < 0 || trigger >= rt.trigger_count)
 		return FALSE;
 	t = &rt.triggers[trigger];
+	if (!order_timer_old() && (t->flags & 1) && t->latched)
+		return TRUE;
 	for (k = 0; k < t->condition_count; k++)
 	{
 		boolean v = condition_test(&t->conditions[k], self);
 
 		any |= v;
 		all &= v;
+	}
+	if (!order_timer_old())
+	{
+		/* (Halo 2, 0x290e20: OR needs one condition, AND all of them - an
+		AND of none holds; a latching trigger stays true once it held) */
+		boolean result = t->combination == 1 ? all : any;
+
+		if (result && (t->flags & 1))
+			t->latched = TRUE;
+		return result;
 	}
 	return t->condition_count > 0 && (t->combination == 1 ? all : any);
 }
@@ -10338,6 +10390,76 @@ H2_ALIGN static void squad_endings_update(short h2_squad)
 	if (s->order < 0 || s->order >= rt.order_count)
 		return;
 	order = &rt.orders[s->order];
+	if (!order_timer_old())
+	{
+		/* Halo 2 (halo2-decompiled unknown_2003a0.cpp 0x202720 -> 0x202be0,
+		unknown_290e20.cpp 0x290cd0), each pass (two seconds): a waiting order's
+		countdown goes down by the pass's ticks and the order is given once it
+		is down to 0, whatever its triggers do by then; else every ending is
+		tested and the LAST one whose triggers hold is chosen - given at once
+		with no delay, else made to wait its delay */
+		short chosen = NONE;
+
+		if (s->pending_ticks > 0)
+			s->pending_ticks -= RT_ORDER_TICKS;
+		if (s->pending_order != NONE)
+		{
+			if (s->pending_ticks > 0)
+				return;
+			chosen = s->pending_ending;
+		}
+		else
+		{
+			for (e = 0; e < order->ending_count; e++)
+			{
+				struct rt_ending const *ending = &order->endings[e];
+				short t, count = 0, needed = ending->combination == 0 ? 1 : ending->trigger_count;
+
+				for (t = 0; t < ending->trigger_count; t++)
+				{
+					if (ending->triggers[t] != NONE &&
+						trigger_test(ending->triggers[t], h2_squad) != ((ending->trigger_flags[t] & 1) != 0))
+					{
+						if (++count >= needed)
+							break;
+					}
+				}
+				if (count >= needed)
+					chosen = e;
+			}
+			if (chosen != NONE)
+			{
+				long ticks = (long)lrintf(30.0f * order->endings[chosen].delay);
+
+				if (ticks > 0)
+				{
+					s->pending_order = order->endings[chosen].next_order;
+					s->pending_ending = chosen;
+					s->pending_ticks = ticks;
+					return;
+				}
+			}
+		}
+		if (chosen == NONE)
+			return;
+		e = chosen;
+		{
+			struct rt_ending const *ending = &order->endings[e];
+			short next = s->pending_order != NONE ? s->pending_order : ending->next_order;
+
+			/* (an ending with no next order: nothing given, 0x202be0) */
+			if (next < 0 || next >= rt.order_count)
+				return;
+
+			if (getenv("HALO_H2_AI_DEBUG") || getenv("HALO_H2_COUNT_LOG"))
+				platform_log("h2 ai: %ld %s: order %d %s ends (ending %d): order %d %s", (long)game_time_get(), s->name, s->order,
+					rt.orders[s->order].name, e, next, next >= 0 && next < rt.order_count ? rt.orders[next].name : "-");
+			rt.orders_ended++;
+			s->order = NONE;
+			squad_order_set(h2_squad, next);
+		}
+		return;
+	}
 	for (e = 0; e < order->ending_count; e++)
 	{
 		struct rt_ending const *ending = &order->endings[e];
