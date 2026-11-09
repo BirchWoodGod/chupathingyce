@@ -9369,6 +9369,7 @@ static void main_test_autoplay(
 	{
 		long score;
 		char const *script = scripts[k] ? scripts[k] : "";
+		boolean ce_level;
 
 		if (volumes[k] < 0)
 			continue;
@@ -9379,8 +9380,18 @@ static void main_test_autoplay(
 		the level's end volume, waited for from the start (07b's tv_e12_end)
 		- last of all, after every encounter's volume has had its 12 visits:
 		so the encounters are played on the way) */
+		{
+			boolean h2_scripts_level(void);
+
+			ce_level = !h2_scripts_level();
+		}
 		score = visits[volumes[k]] * 10 - ((strstr(script, "_main") || strstr(script, "start")) ? 5 : 0) +
-			(!strncmp(script, "mission", 7) ? 150 : 0) +
+			/* (a Halo CE level's mission_* threads are its progression - not
+			last; its save_* checkpoints, dialogue, objectives, tutorials and
+			kill volumes (a30's gotohell) are housekeeping: last) */
+			(!strncmp(script, "mission", 7) && !ce_level ? 150 : 0) +
+			(ce_level && (!strncmp(script, "save", 4) || strstr(script, "dialog") || !strncmp(script, "obj", 3) ||
+				strstr(script, "hell") || strstr(script, "tutorial")) ? 300 : 0) +
 			/* (housekeeping threads - 06a's music and breadcrumbs took every
 			step, the mission's tv_hall_a none - after even that) */
 			(strstr(script, "music") || strstr(script, "breadcrumb") || strstr(script, "flavor") ||
@@ -9860,6 +9871,16 @@ static void main_test_h2run_update(
 
 				for (n = 0; n < looks && chosen == NONE; n++)
 				{
+					if (kinds[n] == 2)
+					{
+						/* (a flag's point at 0x24 of its 0x5C, Halo CE's and as
+						h2_scripts.c reads Halo 2's) */
+						memcpy(&target, (unsigned char const *)global_scenario_get()->cutscene_flags.address + 0x5C * targets[n] +
+							0x24, sizeof(target));
+						found = -1;
+						chosen = player->unit_index;
+						break;
+					}
 					if (kinds[n] == 1)
 						chosen = object_index_from_name_index((short)targets[n]);
 					else if (!h2_scripts_level())

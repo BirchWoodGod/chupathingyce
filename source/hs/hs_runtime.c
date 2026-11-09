@@ -1781,6 +1781,13 @@ static void hs_runtime_collect_looks(
 			targets[*count] = node->short_value;
 			kinds[(*count)++] = 1;
 		}
+		/* (a cutscene flag - objects_can_see_flag: kind 2, its index) */
+		else if (inside && !TEST_FLAG(node->flags, _hs_syntax_node_global_bit) && node->type == _hs_type_cutscene_flag &&
+			node->short_value >= 0 && node->short_value < global_scenario_get()->cutscene_flags.count)
+		{
+			targets[*count] = node->short_value;
+			kinds[(*count)++] = 2;
+		}
 		return;
 	}
 	if (TEST_FLAG(node->flags, _hs_syntax_node_script_bit))
