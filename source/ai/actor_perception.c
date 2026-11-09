@@ -3580,6 +3580,51 @@ void actor_emotion_update(
 	else
 		actor->emotions.instantaneous_danger = 0.0f;
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 actor's danger is Halo 2's (retail 0x267c50), on its
+	scale, which its characters' thresholds are given in (evasion 4-6,
+	cover, retreat 9.5...): the AI globals' danger for what it faces - an
+	enemy broadly facing it 2, shooting near it 4, at it 6, extremely close
+	6.5, its shield damaged 7 (more than a quarter of it: 8), its body 9
+	(10) - reached with a half-life of a quarter second, left with one of a
+	second. This engine's danger runs 0-2: no Halo 2 threshold was ever
+	passed */
+	{
+		extern boolean h2_ai_danger_values(real *dangers);
+		real dangers[8];
+
+		if (h2_ai_danger_values(dangers))
+		{
+			real target = 0.0f;
+			real half_life_ticks;
+
+			if (priority >= _actor_threat_damaging_me)
+			{
+				if (actor->input.recent_body_damage > 0.25f)
+					target = dangers[7];
+				else if (actor->input.recent_body_damage > 0.0f)
+					target = dangers[6];
+				else if (actor->input.recent_shield_damage > 0.25f)
+					target = dangers[5];
+				else
+					target = dangers[4];
+			}
+			else if (priority >= _actor_threat_extremely_close_to_me)
+				target = dangers[3];
+			else if (priority >= _actor_threat_shooting_at_me)
+				target = dangers[2];
+			else if (priority >= _actor_threat_shooting_near_me)
+				target = dangers[1];
+			else if (priority >= _actor_threat_visible_facing_me)
+				target = dangers[0];
+			actor->emotions.instantaneous_danger = target;
+			half_life_ticks = target > actor->emotions.perceived_danger ? 0.25f * 30.0f : 30.0f;
+			actor->emotions.perceived_danger += (target - actor->emotions.perceived_danger) *
+				(1.0f - (real)exp(-0.6931472f / half_life_ticks));
+			goto danger_done;
+		}
+	}
+#endif
 	{
 		real interpolation =
 			1.0f -
@@ -3591,6 +3636,9 @@ void actor_emotion_update(
 				interpolation +
 			actor->emotions.perceived_danger;
 	}
+#ifdef HALO_LINUX
+danger_done:
+#endif
 
 	if (actor->external_orders.stand_down)
 	{

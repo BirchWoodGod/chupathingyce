@@ -376,6 +376,8 @@ struct encounter_actor_iterator
 
 #ifdef HALO_LINUX
 extern boolean h2_player_physics_level(void);
+/* (h2_ai.c: whether an actor's Halo 2 styles let it use a behaviour, by its retail index) */
+extern boolean h2_ai_behaviour_enabled(long actor_index, short behaviour);
 #endif
 
 /* port: the test range's behaviour log (port/linux/game/h2_range.c; test builds only) */
@@ -1886,7 +1888,12 @@ boolean actor_action_handle_surprise(
 	boolean result = FALSE;
 
 	if (!actor->input.vehicle_passenger &&
-		actor->stimuli.surprise_level >= surprise_level)
+		actor->stimuli.surprise_level >= surprise_level
+#ifdef HALO_LINUX
+		/* port: a Halo 2 actor whose styles have no surprise is not surprised (05a's "assaulting" squads) */
+		&& (!h2_player_physics_level() || h2_ai_behaviour_enabled(actor_index, 0x12))
+#endif
+		)
 	{
 		real_vector2d direction;
 		short animation;
@@ -3702,7 +3709,11 @@ boolean actor_action_consider_grenade(
 			trajectory (0x255b10: this engine's test below). This engine rolls
 			once a delay: a Grunt (chance 0.35, delay 6 s) would throw about
 			once in 17 s where Halo 2's throws about 3 s after its delay */
-			if (h2_player_physics_level() && !catch_skull)
+			if (h2_player_physics_level() && !catch_skull && !h2_ai_behaviour_enabled(actor_index, 0x13))
+			{
+				/* (its styles have no grenade impulse: an Elite's) */
+			}
+			else if (h2_player_physics_level() && !catch_skull)
 			{
 				real delay = variant_definition->grenade_combat.throw_grenade_delay *
 					game_difficulty_get_team_value(_game_difficulty_value_grenade_timer_scale, (word)actor->meta.team_index);
@@ -4763,6 +4774,9 @@ boolean actor_action_handle_evasion(
 	if (!result && h2_player_physics_level())
 	{
 		real threshold = definition->defensive.evasion_danger_threshold_attacking;
+
+		if (!h2_ai_behaviour_enabled(actor_index, 0x2e))
+			return result;
 		real proximity = *(real const *)&definition->defensive.unused[0];
 		real chance = *(real const *)&definition->defensive.unused[1];
 		struct prop_datum const *prop = actor->target.target_prop_index != NONE ? prop_get(actor->target.target_prop_index) : NULL;
@@ -5222,6 +5236,11 @@ boolean actor_action_handle_danger_avoidance(
 						break;
 					}
 
+#ifdef HALO_LINUX
+					/* port: a Halo 2 actor whose styles have no dive impulse dives not (a Marine's, a Jackal's) */
+					if (should_dive && h2_player_physics_level() && !h2_ai_behaviour_enabled(actor_index, 0x2f))
+						should_dive = FALSE;
+#endif
 					if (should_dive)
 					{
 						struct actor_definition *definition =
