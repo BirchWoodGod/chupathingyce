@@ -8960,7 +8960,9 @@ static boolean main_test_autoplay_boss(
 		if (hs_runtime_waits_for_text("tv_boss_platform") || platform_reached)
 		{
 			/* (once there it is kept: the fight is what is played) */
-			if (!platform_reached)
+			/* (and again whenever the fight's loop waits for it: each of
+			its cycles does - 08b stood there once and waited 4 minutes) */
+			if (!platform_reached || hs_runtime_waits_for_text("tv_boss_platform"))
 			{
 				platform_reached = TRUE;
 				platform_log("autoplay: tv_boss_platform is waited for: stood there (the boss fight)");
