@@ -1907,6 +1907,8 @@ static int aiming_frame_blocks_on(void)
 	return on;
 }
 
+static int aiming_ab_off;
+
 static struct aiming_frame_block const *aiming_frame_block_get(
 	struct animation const *animation,
 	short frame)
@@ -1915,7 +1917,7 @@ static struct aiming_frame_block const *aiming_frame_block_get(
 	unsigned long slot, rotation_flags = 0;
 	short node_index, rotation_index = 0;
 
-	if (!aiming_keyframe_cache_mode() || !aiming_frame_blocks_on() || !halo_epoch_mutator_alone_inline())
+	if (!aiming_keyframe_cache_mode() || !aiming_frame_blocks_on() || aiming_ab_off || !halo_epoch_mutator_alone_inline())
 		return NULL;
 	if (!aiming_frame_blocks)
 	{
@@ -1989,7 +1991,57 @@ static __inline void aiming_frame_rotation(
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (perf/cairo-30fps-2) HALO_AIMING_AB=1: the tick's aiming screens made with
+the frame blocks off and on in turn, each way timed */
+static int aiming_ab_off;
+unsigned long long vita_host_time_us(void) __attribute__((weak));
+static void aiming_screen_apply_body(
+	struct animation const *animation,
+	struct animation_aiming_screen_bounds const *aiming_screen_bounds,
+	real yaw,
+	real pitch,
+	struct real_orientation *node_orientations);
+
 void aiming_screen_apply(
+	struct animation const *animation,
+	struct animation_aiming_screen_bounds const *aiming_screen_bounds,
+	real yaw,
+	real pitch,
+	struct real_orientation *node_orientations)
+{
+	static int ab = -1;
+
+	if (ab < 0)
+	{
+		const char *setting = getenv("HALO_AIMING_AB");
+
+		ab = setting && atoi(setting) != 0;
+	}
+	if (ab && halo_epoch_mutator_alone_inline() && vita_host_time_us)
+	{
+		static unsigned long calls, count[2];
+		static unsigned long long spent[2];
+		int on = (int)(calls++ & 1);
+		unsigned long long from = vita_host_time_us();
+
+		aiming_ab_off = !on;
+		aiming_screen_apply_body(animation, aiming_screen_bounds, yaw, pitch, node_orientations);
+		aiming_ab_off = 0;
+		spent[on] += vita_host_time_us() - from;
+		count[on]++;
+		if (calls % 4000 == 0)
+			platform_log("aiming A/B: blocks off %.2f us an aiming screen (%lu), on %.2f us (%lu)",
+				count[0] ? (double)spent[0] / count[0] : 0.0, count[0], count[1] ? (double)spent[1] / count[1] : 0.0, count[1]);
+		return;
+	}
+	aiming_screen_apply_body(animation, aiming_screen_bounds, yaw, pitch, node_orientations);
+}
+
+static void aiming_screen_apply_body(
+#else
+void aiming_screen_apply(
+#endif
 	struct animation const *animation,
 	struct animation_aiming_screen_bounds const *aiming_screen_bounds,
 	real yaw,
