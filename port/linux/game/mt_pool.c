@@ -266,6 +266,184 @@ void halo_mt_wait(void)
 	__atomic_store_n(&pool_busy, 0, __ATOMIC_RELEASE);
 }
 
+/* ---------- (perf/cairo-30fps-2) the tick's futures (mt_pool.h) */
+
+static struct
+{
+	/* the open generation (0: none), the items, the next a helper takes, each
+	item's state (0 free, 1 taken by the game's thread, 3 by a worker, 2
+	done), the helpers inside */
+	volatile unsigned long open;
+	unsigned long generation;
+	void (*function)(void *context, long index);
+	void *context;
+	long count;
+	volatile long next;
+	volatile unsigned char state[HALO_MT_FUTURES_MAXIMUM];
+	volatile int helpers_in;
+	int used_pool;
+} futures;
+
+/* (the futures' counts, logged every 256 ends: items the tick ran, ran by
+the game's thread, by a worker, a worker's run again by the tick, waited
+for) */
+static struct
+{
+	unsigned long ends, items, tick, game, worker, again, waited;
+	unsigned long long end_wait_us;
+} futures_stats;
+
+unsigned long halo_mt_futures_open(void)
+{
+	return __atomic_load_n(&futures.open, __ATOMIC_ACQUIRE);
+}
+
+static void futures_help(unsigned char taken)
+{
+	unsigned long generation = __atomic_load_n(&futures.open, __ATOMIC_SEQ_CST);
+	int was;
+
+	if (!generation)
+		return;
+	__atomic_add_fetch(&futures.helpers_in, 1, __ATOMIC_SEQ_CST);
+	/* (ended meanwhile - or another begun -: not this helper's) */
+	if (__atomic_load_n(&futures.open, __ATOMIC_SEQ_CST) != generation)
+	{
+		__atomic_sub_fetch(&futures.helpers_in, 1, __ATOMIC_SEQ_CST);
+		return;
+	}
+	was = halo_epoch_tick_view;
+	halo_epoch_tick_view = 1;
+	while (__atomic_load_n(&futures.open, __ATOMIC_SEQ_CST) == generation)
+	{
+		long index = __atomic_fetch_add(&futures.next, 1, __ATOMIC_ACQ_REL);
+		unsigned char expected = 0;
+
+		if (index >= futures.count)
+			break;
+		if (__atomic_compare_exchange_n(&futures.state[index], &expected, taken, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+		{
+			futures.function(futures.context, index);
+			__atomic_store_n(&futures.state[index], 2, __ATOMIC_RELEASE);
+			__atomic_add_fetch(taken == 1 ? &futures_stats.game : &futures_stats.worker, 1, __ATOMIC_RELAXED);
+		}
+	}
+	halo_epoch_tick_view = was;
+	__atomic_sub_fetch(&futures.helpers_in, 1, __ATOMIC_SEQ_CST);
+}
+
+void halo_mt_futures_help(void)
+{
+	futures_help(1);
+}
+
+static void futures_helper_item(void *context, long index)
+{
+	(void)context;
+	(void)index;
+	futures_help(3);
+}
+
+int halo_mt_futures_begin(long count, void (*function)(void *context, long index), void *context)
+{
+	long index;
+	int workers = halo_mt_workers();
+
+	if (count <= 0 || count > HALO_MT_FUTURES_MAXIMUM || futures.open ||
+		__atomic_exchange_n(&pool_busy, 1, __ATOMIC_ACQ_REL))
+	{
+		return 0;
+	}
+	futures.function = function;
+	futures.context = context;
+	futures.count = count;
+	futures.next = 0;
+	futures.helpers_in = 0;
+	for (index = 0; index < count; index++)
+		futures.state[index] = 0;
+	/* (the markers locked and the tick's caches the caller's alone from
+	here: render_epoch.h) */
+	__atomic_store_n(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
+	if (++futures.generation == 0)
+		futures.generation = 1;
+	__atomic_store_n(&futures.open, futures.generation, __ATOMIC_SEQ_CST);
+	futures.used_pool = workers > 0;
+	if (futures.used_pool)
+	{
+		/* (each worker one helper's turn) */
+		pthread_mutex_lock(&pool.lock);
+		pool.function = futures_helper_item;
+		pool.context = NULL;
+		pool.count_items = workers;
+		pool.next = 0;
+		pool.done = 0;
+		pool.generation++;
+		pthread_cond_broadcast(&pool.wake);
+		pthread_mutex_unlock(&pool.lock);
+	}
+	halo_tick_wake_game_for_futures();
+	return 1;
+}
+
+int halo_mt_futures_claim(long index)
+{
+	unsigned char expected = 0;
+
+	if (index < 0 || index >= futures.count)
+		return 1;
+	if (__atomic_compare_exchange_n(&futures.state[index], &expected, 4, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+	{
+		futures_stats.tick++;
+		return 1;
+	}
+	/* (a worker's under way: run again by the tick - a worker's core may be
+	taken from it for long, the render worker's or the system's -, its
+	answer the same and unused; the game's thread's, on a core the game owns
+	and begun before the tick came to it, waited for) */
+	if (expected == 3)
+	{
+		futures_stats.again++;
+		return 1;
+	}
+	if (expected != 2)
+		futures_stats.waited++;
+	while (__atomic_load_n(&futures.state[index], __ATOMIC_ACQUIRE) != 2)
+		;
+	return 0;
+}
+
+void halo_mt_futures_end(void)
+{
+	unsigned long long end_from = vita_host_time_us ? vita_host_time_us() : 0;
+
+	if (!futures.open)
+		return;
+	__atomic_store_n(&futures.open, 0, __ATOMIC_SEQ_CST);
+	/* (the items under way finished: they read what the tick changes next) */
+	while (__atomic_load_n(&futures.helpers_in, __ATOMIC_SEQ_CST))
+		;
+	if (futures.used_pool)
+	{
+		/* (the workers' turns: those not taken end at once here) */
+		run_items(pool.function, pool.context, pool.count_items);
+		pthread_mutex_lock(&pool.lock);
+		while (__atomic_load_n(&pool.done, __ATOMIC_ACQUIRE) < pool.count_items || pool.workers_in)
+			pthread_cond_wait(&pool.finished, &pool.lock);
+		pthread_mutex_unlock(&pool.lock);
+	}
+	futures_stats.ends++;
+	futures_stats.items += futures.count;
+	if (end_from)
+		futures_stats.end_wait_us += vita_host_time_us() - end_from;
+	if (futures_stats.ends % 256 == 0)
+		platform_log("multi-core futures: %lu ends, %lu items: the tick ran %lu, the game's thread %lu, the workers %lu "
+			"(%lu run again by the tick), %lu waited for; %.1f us a end", futures_stats.ends, futures_stats.items,
+			futures_stats.tick, futures_stats.game, futures_stats.worker, futures_stats.again, futures_stats.waited,
+			(double)futures_stats.end_wait_us / futures_stats.ends);
+	__atomic_store_n(&halo_mt_parallel, 0, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&pool_busy, 0, __ATOMIC_RELEASE);
+}
+
 static void mt_pool_bench(int batches)
 {
 	unsigned long long started, empty_us, alone_us, parallel_us, calibrate_us;
