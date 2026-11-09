@@ -7129,7 +7129,18 @@ static int dynres_measured(float gpu_ms, float tail_ms, int frame_level, float i
 			dynres.summary_minimum = frame_level;
 		if (frame_level > dynres.summary_maximum)
 			dynres.summary_maximum = frame_level;
-		if (dynres.summary_frames == 300)
+		/* (HALO_DYNRES_SUMMARY_FRAMES=n, a measuring run: the line every n
+		frames rather than 300 - short fixed-camera windows, 60 to 1200) */
+		static int summary_every = -1;
+
+		if (summary_every < 0)
+		{
+			const char *setting = getenv("HALO_DYNRES_SUMMARY_FRAMES");
+			int every = setting ? atoi(setting) : 300;
+
+			summary_every = every < 60 ? 300 : every > 1200 ? 1200 : every;
+		}
+		if (dynres.summary_frames >= (unsigned long)summary_every)
 		{
 			platform_log("dynamic resolution: %lu frames at %d..%d%% (mean %.0f%%), GPU mean %.1f ms, max %.1f, "
 				"%lu over the %.1f ms budget, %lu changes", dynres.summary_frames,
