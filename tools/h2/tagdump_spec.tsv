@@ -1030,10 +1030,10 @@ weap		-	0x258	f32	age rate of fire penalty	h2_weapons.c:4279	comment at struct h
 weap		-	0x25c	f32	age misfire start	h2_weapons.c:4279	comment at struct h2w_weapon: @254 heat recovery, @258 rate of fire, @25C misfire start, @260 misfire chance; name was 'age misfire start penalty' (verify.py inferred it from the values)
 weap		-	0x260	f32	age misfire chance	h2_weapons.c:4279	comment at struct h2w_weapon: @254 heat recovery, @258 rate of fire, @25C misfire start, @260 misfire chance; name was 'age misfire chance penalty' (verify.py inferred it from the values)
 weap		-	0x294	enum16	tracking type	h2_weapons.c:4372	0 none, human (rocket lock), plasma
-weap		-	0x2A8	block	first person	h2_weapons.c:4389	element 0x10; first element only for the Chief's set (4389 count>0); element 1 (+0x10) = Elite/dervish set read when count>1 (4426,4427; also 6927)
-weap		-	0x2C0	block	magazines	h2_weapons.c:4198	element 0x5C; first element only (magazine 0 only); also 4408 (rounds for ammo animation)
-weap		-	0x2C8	block	new triggers	h2_weapons.c:4219	element 0x40; first element only for trigger_behavior (4219-4220); barrels_read 4135 also first trigger only
-weap		-	0x2D0	block	barrels	h2_weapons.c:4133	element 0xEC; reads the barrel the first trigger's primary barrel names (not necessarily barrel 0) plus the secondary/second barrel's projectile only (4254)
+weap		-	0x2A8	block	first person	h2_weapons.c:4389	element 0x10; both elements: element 0 the Chief's set (4389), element 1 the Elite's/dervish set (4426, 4427; also 6927)
+weap		-	0x2C0	block	magazines	h2_weapons.c:4198	element 0x5C; element 0: every weapon in every MCC map has one magazine at most (checked: all maps' weapons); also 4408 (rounds for ammo animation)
+weap		-	0x2C8	block	new triggers	h2_weapons.c:4219	element 0x40; trigger_behavior of element 0 (hand weapons: one trigger each in every MCC map; the two-trigger banshee_gun and cannon_turret are vehicle guns, h2_vehicles.c); barrels_read reads element 1's primary barrel too
+weap		-	0x2D0	block	barrels	h2_weapons.c:4133	element 0xEC; the barrel the first trigger's primary barrel names, and the second barrel a trigger fires (first trigger's secondary, else second trigger's primary): its projectile (h2w_barrels_read)
 weap		-	0x308	v3	first person weapon offset	h2_weapons.c:4340	name was 'first person offset' (verify.py inferred it from the values)
 weap		-	0x34	ref	model	h2_weapons.c:4381	object root model reference = hlmt; render model is hlmt+0 (line 4386). Not read for ai_only kinds
 weap		-	0x94	block	attachments	h2_weapons.c:5023	element 0x18; loops_read (5022) and light_read (5129) iterate every element
@@ -1074,22 +1074,22 @@ weap	barrels	0xEC	0xB8	f32	recoil rise time	h2_weapons.c:4170
 weap	barrels	0xEC	0xBC	f32	recoil fall time	h2_weapons.c:4171	
 weap	barrels	0xEC	0xC0	enum16	angle change function	h2_weapons.c:4172	name was 'recoil function' (verify.py inferred it from the values)
 weap	barrels	0xEC	0xC	f32	acceleration time	h2_weapons.c:4231	seconds; plasma rifle spin up; name was '?rate of fire rise time' (verify.py inferred it from the values)
-weap	barrels	0xEC	0xE4	block	firing effects	h2_weapons.c:4474	element 0x34; first barrel only; at most 2 elements (H2W_FIRING_EFFECTS)
+weap	barrels	0xEC	0xE4	block	firing effects	h2_weapons.c:4474	element 0x34; the first trigger's barrel's; every element (at most 2 in every MCC barrel: the plasma rifles' upper/lower) (H2W_FIRING_EFFECTS)
 weap	barrels/firing effects	0x34	0x4	ref	firing effect	h2_weapons.c:4478	effe; only its sound is taken (h2w_effect_sound)
 weap	first person	0x10	0x0	ref	first person model	h2_weapons.c:4391	hlmt? render model 'mode' fed to model_add (treated as mode tag)
 weap	first person	0x10	0x8	ref	first person animations	h2_weapons.c:4392	jmad graph
-weap	magazines	0x5C	0x10	f32	reload time	h2_weapons.c:4204	first element only; seconds (Halo 2 plays the animation length)
-weap	magazines	0x5C	0x14	s16	rounds reloaded	h2_weapons.c:4205	first element only
-weap	magazines	0x5C	0x54	block	magazines	h2_weapons.c:4210	element 0xC; first element only
-weap	magazines	0x5C	0x6	s16	rounds total initial	h2_weapons.c:4200	first element only; name was 'rounds initial' (verify.py inferred it from the values)
-weap	magazines	0x5C	0x8	s16	rounds total maximum	h2_weapons.c:4201	first element only; name was 'rounds maximum' (verify.py inferred it from the values)
-weap	magazines	0x5C	0xA	s16	rounds loaded maximum	h2_weapons.c:4202	first element only; name was 'rounds loaded' (verify.py inferred it from the values)
-weap	magazines	0x5C	0xC	s16	rounds held	h2_weapons.c:4203	first element only
+weap	magazines	0x5C	0x10	f32	reload time	h2_weapons.c:4204	element 0 (one magazine at most in every MCC weapon); seconds (Halo 2 plays the animation length)
+weap	magazines	0x5C	0x14	s16	rounds reloaded	h2_weapons.c:4205	element 0 (one magazine at most in every MCC weapon)
+weap	magazines	0x5C	0x54	block	magazines	h2_weapons.c:4210	element 0xC; element 0 (one magazine at most in every MCC weapon)
+weap	magazines	0x5C	0x6	s16	rounds total initial	h2_weapons.c:4200	element 0 (one magazine at most in every MCC weapon); name was 'rounds initial' (verify.py inferred it from the values)
+weap	magazines	0x5C	0x8	s16	rounds total maximum	h2_weapons.c:4201	element 0 (one magazine at most in every MCC weapon); name was 'rounds maximum' (verify.py inferred it from the values)
+weap	magazines	0x5C	0xA	s16	rounds loaded maximum	h2_weapons.c:4202	element 0 (one magazine at most in every MCC weapon); name was 'rounds loaded' (verify.py inferred it from the values)
+weap	magazines	0x5C	0xC	s16	rounds held	h2_weapons.c:4203	element 0 (one magazine at most in every MCC weapon)
 weap	magazines/magazines	0xC	0x0	s16	rounds	h2_weapons.c:4212	first element only
 weap	magazines/magazines	0xC	0x4	ref	equipment	h2_weapons.c:4213	ammo box equipment (eqip); first element only
 weap	new triggers	0x40	0x6	enum16	?trigger_behavior	h2_weapons.c:4220	first element only
-weap	new triggers	0x40	0x8	bidx	primary barrel	h2_weapons.c:4136	index into barrels; out of range -> 0; trigger 0 only
-weap	new triggers	0x40	0xA	bidx	secondary barrel	h2_weapons.c:4138	index into barrels; if != primary it is the second barrel (plasma pistol overcharge); else barrel 1 when primary==0; trigger 0 only
+weap	new triggers	0x40	0x8	bidx	primary barrel	h2_weapons.c:4136	index into barrels; out of range -> 0; trigger 0; trigger 1's primary barrel when trigger 0 has no other secondary (h2w_barrels_read)
+weap	new triggers	0x40	0xA	bidx	secondary barrel	h2_weapons.c:4138	index into barrels; if != primary it is the second barrel (plasma pistol overcharge); trigger 0; trigger 1's primary barrel when trigger 0 has no other secondary (h2w_barrels_read)
 scnr		-	0xF8	block	player starting profile	h2_level.c:23221	element 0x44; campaign only
 
 phmo	node edges	0x18	0x4	bidx	node a	h2_jolt_ragdoll.c:20	comment only (nodes +4 and +6): dumped to check the element stride

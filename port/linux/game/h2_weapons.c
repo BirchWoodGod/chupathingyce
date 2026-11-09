@@ -4365,10 +4365,13 @@ H2_ALIGN static void h2w_projectile_read(struct h2_cache *cache, long tag, struc
 /* a Halo 2 weapon's (its weap at address) barrels: the one its first
 trigger fires (the trigger's primary barrel, @8 of its 0x40; Halo 2's
 latch-zoom fires its secondary, @A, when zoomed - the carbine's and the
-battle rifle's the same barrel) and the second it has (the trigger's
-secondary barrel where it is another - the plasma pistol's overcharge -,
-else the barrel after the first, as before), from the barrels (@2D0, 0xEC
-each) */
+battle rifle's the same barrel) and the second a trigger fires (the first
+trigger's secondary barrel where it is another - the plasma pistol's
+overcharge, the rocket launcher's locked rocket, the horn's charge -, else
+the second trigger's primary - the Banshee's fuel rod, the Scorpion's
+machine gun -; none: no trigger fires another - the flak cannon's second
+barrel, empty in MCC, was taken as the barrel after the first), from the
+barrels (@2D0, 0xEC each) */
 H2_ALIGN static void h2w_barrels_read(struct h2_cache *cache, unsigned long address, struct h2w_weapon *w)
 {
 	long count, trigger_count;
@@ -4385,13 +4388,13 @@ H2_ALIGN static void h2w_barrels_read(struct h2_cache *cache, unsigned long addr
 		secondary = h2w_read_short(cache, triggers + 0xA);
 		if (primary < 0 || primary >= count)
 			primary = 0;
+		if ((secondary < 0 || secondary >= count || secondary == primary) && trigger_count > 1)
+			secondary = h2w_read_short(cache, triggers + 0x40 + 8);
 	}
 	w->barrel_index = primary;
 	w->barrel = barrels + 0xEC * (unsigned long)primary;
 	if (secondary >= 0 && secondary < count && secondary != primary)
 		w->second_barrel_index = secondary;
-	else if (primary == 0 && count > 1)
-		w->second_barrel_index = 1;
 }
 
 /* Halo 2's weapon of a kind made; NULL if it cannot be */
