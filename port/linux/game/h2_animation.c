@@ -95,7 +95,7 @@ enum
 	MAXIMUM_CLASSES = H2_CAPS_MAXIMUM_SEAT_CLASSES,
 	MAXIMUM_TYPES = H2_CAPS_MAXIMUM_CLASS_TYPES,
 	/* (mode_labels' first: combat, crouch, the stock vehicles' seats) */
-	ESSENTIAL_MODES = 7,
+	ESSENTIAL_MODES = 8,
 
 	/* (a slot left out on purpose: slots_fill fills NONE slots alone) */
 	SLOT_SKIPPED = -2,
@@ -1368,6 +1368,11 @@ static struct
 	seat, which an actor not yet in combat uses; a graph with no patrol mode, a
 	player's, keeps combat's as that seat) */
 	{ "patrol", { "alert", NULL } },
+	/* (Halo 2's flee: the run of a Grunt or Jackal that breaks - arms up, its
+	own move, 1.88 wu/s for a Grunt -, this engine's flee seat, which a
+	panicked actor's movement takes. Without it a fleeing Grunt fell back to
+	its combat or crouch seat and crept away crouched, 0.26 wu/s) */
+	{ "flee", { "flee", NULL } },
 	{ "warthog_d", { "warthog_d", "W-driver", NULL } },
 	{ "warthog_g", { "warthog_g", "W-gunner", NULL } },
 	{ "warthog_p", { "warthog_p", "W-passenger", "W-rider", NULL } },
@@ -1992,6 +1997,7 @@ static struct
 	{ "combat", "unarmed rifle pistol missile flag ball" },
 	{ "crouch", "unarmed rifle pistol missile flag ball" },
 	{ "patrol", "unarmed rifle pistol missile" },
+	{ "flee", "unarmed rifle pistol missile" },
 	{ "warthog_d", "*" },
 	{ "warthog_g", "*" },
 	{ "warthog_p", "unarmed rifle pistol missile" },
