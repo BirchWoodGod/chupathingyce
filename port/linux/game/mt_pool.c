@@ -158,6 +158,18 @@ game thread draws the loading screen - runs on its caller alone) */
 static int pool_busy;
 static pthread_t pool_owner;
 
+/* (mt_spin.c: the two pools' batches one at a time - a spin phase while a
+batch runs here, or the reverse, falls back to its caller) */
+int halo_mt_pool_busy_take(void)
+{
+	return !__atomic_exchange_n(&pool_busy, 1, __ATOMIC_ACQ_REL);
+}
+
+void halo_mt_pool_busy_release(void)
+{
+	__atomic_store_n(&pool_busy, 0, __ATOMIC_RELEASE);
+}
+
 void halo_mt_run(long count, void (*function)(void *context, long index), void *context)
 {
 	if (count <= 0)

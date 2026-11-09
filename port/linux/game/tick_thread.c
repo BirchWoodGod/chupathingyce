@@ -18,6 +18,7 @@ second). */
 #include "h2_build_heap.h"
 #include "render_epoch.h"
 #include "mt_pool.h"
+#include "mt_spin.h"
 #include "tick_thread.h"
 
 void sound_render(void);
@@ -313,6 +314,9 @@ static void *tick_thread(void *unused)
 #endif
 	halo_epoch_register_mutator();
 	h2_build_heap_thread_plays();
+	/* (perf/parallel-tick-2) the tick's spinning helpers, HALO_MT_SPIN=1:
+	made here so they take their priority from the tick's (mt_spin.c) */
+	halo_mt_spin_workers();
 	for (;;)
 	{
 		float delta;
@@ -330,7 +334,9 @@ static void *tick_thread(void *unused)
 			lights_stress_update();
 			decals_stress_update();
 			particle_systems_stress_update();
+			halo_mt_spin_tick_begin();
 			game_time_update(delta);
+			halo_mt_spin_tick_end();
 			/* (what lights_preprocess_scene and rasterizer_frame_begin do
 			unthreaded: the render deleting the retired lights crashed the
 			tick walking them, and its decal deletes raced the tick's

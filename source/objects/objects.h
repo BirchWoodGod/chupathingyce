@@ -609,8 +609,17 @@ static __inline void *object_header_block_get_inline(long object_index, struct o
 /* object_mark_function, inline (the collision queries' object walks) */
 static __inline__ boolean object_mark_inline(long object_index)
 {
-	struct object_datum *object = object_get(object_index);
+	struct object_datum *object;
 
+	/* (perf/parallel-tick-2) a helper thread's marks are its own
+	(objects.c object_mark_function) */
+	{
+		extern __thread int halo_thread_object_marks_active;
+
+		if (halo_thread_object_marks_active)
+			return object_mark_function(object_index);
+	}
+	object = object_get(object_index);
 	if (object->object.magic_number != global_object_marker)
 	{
 		object->object.magic_number = global_object_marker;

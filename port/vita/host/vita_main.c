@@ -154,6 +154,18 @@ void vita_host_thread_priority_set(int priority)
 		sceKernelChangeThreadPriority(sceKernelGetThreadId(), priority);
 }
 
+/* (mt_spin.c) the calling thread's priority now (64..191), -1 unknown */
+int vita_host_thread_priority_get(void)
+{
+	SceKernelThreadInfo info;
+
+	memset(&info, 0, sizeof(info));
+	info.size = sizeof(info);
+	if (sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) < 0)
+		return -1;
+	return info.currentPriority;
+}
+
 void vita_host_pin_current_thread(int core)
 {
 	static const int masks[3] = { 0x10000, 0x20000, 0x40000 }; /* SCE_KERNEL_CPU_MASK_USER_0..2 */
