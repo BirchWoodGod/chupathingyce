@@ -346,6 +346,8 @@ struct program_entry
 	/* (port) a Halo 2 PRT model's cluster constants, prt[] (prt_serial at its last upload) */
 	GLint prt;
 	unsigned long prt_serial;
+	GLint prt_palette;
+	unsigned long prt_palette_serial;
 	GLint viewport_scale;
 	GLint viewport_offset;
 	GLint point_size;
@@ -2182,6 +2184,27 @@ void WINAPI D3DDevice_SetPrtConstants(CONST float *data, DWORD count)
 	prt_serial++;
 }
 
+/* (port) the PRT model's palette of baked vertex colours (rgb floats), prt_palette[] */
+#define PRT_PALETTE_COUNT 256
+static float prt_palette[PRT_PALETTE_COUNT][4];
+static unsigned long prt_palette_serial = 1;
+
+void WINAPI D3DDevice_SetPrtPalette(CONST float *rgb, DWORD count)
+{
+	float next[PRT_PALETTE_COUNT][4];
+	DWORD k;
+
+	if (count > PRT_PALETTE_COUNT)
+		count = PRT_PALETTE_COUNT;
+	memset(next, 0, sizeof(next));
+	for (k = 0; k < count && rgb; k++)
+		next[k][0] = rgb[3 * k], next[k][1] = rgb[3 * k + 1], next[k][2] = rgb[3 * k + 2], next[k][3] = 1.0f;
+	if (!memcmp(prt_palette, next, sizeof(next)))
+		return;
+	memcpy(prt_palette, next, sizeof(next));
+	prt_palette_serial++;
+}
+
 void WINAPI D3DDevice_SetVertexShaderConstant(INT reg, CONST void *constant_data, DWORD constant_count)
 {
 	long first = reg + XGPU_VERTEX_CONSTANT_BIAS;
@@ -2337,6 +2360,8 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 	entry->constants = glGetUniformLocation(entry->program, "c");
 	entry->prt = glGetUniformLocation(entry->program, "prt");
 	entry->prt_serial = 0;
+	entry->prt_palette = glGetUniformLocation(entry->program, "prt_palette");
+	entry->prt_palette_serial = 0;
 	entry->constant_count = XGPU_VERTEX_CONSTANT_COUNT;
 	if (entry->constants >= 0)
 	{
@@ -3198,6 +3223,11 @@ static struct program_entry *prepare_draw(BOOL immediate)
 	{
 		glUniform4fv(entry->prt, PRT_CONSTANT_COUNT, &prt_constants[0][0]);
 		entry->prt_serial = prt_serial;
+	}
+	if (entry->prt_palette >= 0 && entry->prt_palette_serial != prt_palette_serial)
+	{
+		glUniform4fv(entry->prt_palette, PRT_PALETTE_COUNT, &prt_palette[0][0]);
+		entry->prt_palette_serial = prt_palette_serial;
 	}
 
 	if (custom_program.vertex_source && entry->custom_uniforms >= 0 && custom_program.uniform_count > 0)

@@ -215,6 +215,7 @@ struct section
 	unsigned long *packed;       /* normal, binormal, tangent each */
 	float *lightmap_coordinates; /* 2 each, or NULL */
 	float *incident;             /* (MCC 0x2F) 3 each: toward the light, or NULL (h2_lighting.h) */
+	unsigned long *colors;       /* (MCC 0x2E) a vertex's baked lightmap colour (BGRA bytes), or NULL: Halo 2's prt_lightmap adds it (va_color) */
 	float *prt;                  /* (a PRT model's) 5 each: its vertex's PRT cluster and four PCA weights, or NULL (prt_read) */
 	unsigned char *nodes;        /* each one's model node (h2_objanim.c's models), or NULL */
 	boolean two_nodes;           /* (skinned: see section_read) */
@@ -594,8 +595,10 @@ struct model_made
 	struct model_regions_made *regions;     /* NULL: one region, one permutation */
 	long h2_render_model_plus1;             /* (a level object's) its Halo 2 render model tag + 1, its markers' (model_markers_write) */
 	boolean prt_vertices;                   /* (a PRT model's) its vertices' binormal and tangent its PRT cluster and weights (prt_read) */
-	float *prt_basis;                       /* (a PRT model's) its CPCA basis: order, clusters, PCA vectors, 0, then each cluster's mean and PCA vectors (3 colours x order^2 each) */
+	float *prt_basis;                       /* (a PRT model's) its CPCA basis: order, clusters, PCA vectors, palette count, then each cluster's mean and PCA vectors (3 colours x order^2 each) */
 	long prt_basis_count;
+	unsigned long prt_palette[256];         /* (a PRT model's) its vertices' baked lightmap colours (BGRA), index 0 black: the tangent's z names one */
+	long prt_palette_count;
 };
 
 enum { OBJECT_VARIANT_REGIONS = 8 };
@@ -1640,6 +1643,7 @@ H2_ALIGN static void section_free(struct section *s)
 	free(s->packed);
 	free(s->lightmap_coordinates);
 	free(s->incident);
+	free(s->colors);
 	free(s->prt);
 	free(s->nodes);
 	free(s->indices);
@@ -1903,6 +1907,64 @@ H2_ALIGN static boolean section_read_made(struct build *build, unsigned long geo
 			world_inventory.buffer_count[descriptors[32 * i]]++;
 		}
 	}
+	if (getenv("HALO_H2_DEBUG_SECTION_BUFFERS"))
+	{
+		char text[600] = "";
+
+		for (i = 0; i < (long)(descriptors_size / 32) && i < 8; i++)
+			snprintf(text + strlen(text), sizeof(text) - strlen(text), " %02x:%lu/%lu", descriptors[32 * i], (unsigned long)descriptors[32 * i + 1],
+				buffer_sizes[i]);
+		for (i = 0; i < (long)(descriptors_size / 32) && i < 8; i++)
+		{
+			if ((descriptors[32 * i] == 0x2E || descriptors[32 * i] == 0x2F) && buffers[i])
+			{
+				unsigned long q, stride = descriptors[32 * i + 1], shown = 0;
+
+				snprintf(text + strlen(text), sizeof(text) - strlen(text), " |%02x:", descriptors[32 * i]);
+				for (q = 0; q + stride <= buffer_sizes[i] && shown < 6; q += stride * (buffer_sizes[i] / stride / 6 + 1), shown++)
+				{
+					if (stride == 4)
+					{
+						/* (the distinct colours: how many, the commonest) */
+						unsigned long values[64], counts[64], distinct = 0, r, w, best;
+
+						for (r = 0; r + 4 <= buffer_sizes[i]; r += 4)
+						{
+							unsigned long v = read32(buffers[i] + r);
+
+							for (w = 0; w < distinct && values[w] != v; w++)
+								;
+							if (w == distinct && distinct < 64)
+								values[distinct] = v, counts[distinct] = 0, distinct++;
+							if (w < 64)
+								counts[w]++;
+						}
+						snprintf(text + strlen(text), sizeof(text) - strlen(text), " distinct %lu:", distinct);
+						for (w = 0; w < 5 && w < distinct; w++)
+						{
+							unsigned long k;
+
+							best = w;
+							for (k = w; k < distinct; k++)
+								if (counts[k] > counts[best])
+									best = k;
+							{ unsigned long t = values[w]; values[w] = values[best]; values[best] = t; t = counts[w]; counts[w] = counts[best]; counts[best] = t; }
+							snprintf(text + strlen(text), sizeof(text) - strlen(text), " %08lx x%lu", values[w], counts[w]);
+						}
+						break;
+					}
+					else
+					{
+						float v[3];
+
+						memcpy(v, buffers[i] + q, 12);
+						snprintf(text + strlen(text), sizeof(text) - strlen(text), " (%.2f %.2f %.2f)", v[0], v[1], v[2]);
+					}
+				}
+			}
+		}
+		platform_log("h2 level: section at %lx buffers:%s", geometry, text);
+	}
 	for (i = 0; i < (long)(descriptors_size / 32) && i < 8; i++)
 	{
 		unsigned char type = descriptors[32 * i];
@@ -2023,6 +2085,8 @@ H2_ALIGN static boolean section_read_made(struct build *build, unsigned long geo
 		else if (type == 0x1D && (s->lightmap_coordinates = malloc(bs)) != NULL)
 			memcpy(s->lightmap_coordinates, b, bs);
 		/* (MCC: each vertex's incident radiance direction, 3 floats) */
+		else if (type == 0x2E && bs / 4 >= (unsigned long)s->vertex_count && s->vertex_count > 0 && (s->colors = malloc(bs)) != NULL)
+			memcpy(s->colors, b, bs);
 		else if (type == 0x2F && (s->incident = malloc(bs)) != NULL)
 		{
 			memcpy(s->incident, b, bs);
@@ -14743,8 +14807,39 @@ H2_ALIGN static void model_add_section(struct build *build, struct section const
 				/* (Halo 2's prt_lightmap: the PRT weights in the binormal's
 				place, the fourth weight and the cluster ((cluster + 0.5) / 64)
 				in the tangent's; nv2a_vsh.c sums the cluster's constants by them) */
+				/* (and its baked lightmap colour - the render model's per-vertex
+				lightmap colour, Halo 2's va_color, added to the PRT light -
+				as an index into the model's palette of them (index 0 black;
+				past 256 colours the nearest kept), in the tangent's z) */
+				unsigned long color = s->colors ? s->colors[n] & 0x00FFFFFFUL : 0;
+				long index = 0;
+
+				if (!model->prt_palette_count)
+					model->prt_palette[model->prt_palette_count++] = 0;
+				if (color)
+				{
+					long k2, best = 0;
+					unsigned long best_distance = ~0UL;
+
+					for (k2 = 0; k2 < model->prt_palette_count; k2++)
+					{
+						long dr = (long)((color >> 16) & 0xFF) - (long)((model->prt_palette[k2] >> 16) & 0xFF);
+						long dg = (long)((color >> 8) & 0xFF) - (long)((model->prt_palette[k2] >> 8) & 0xFF);
+						long db = (long)(color & 0xFF) - (long)(model->prt_palette[k2] & 0xFF);
+						unsigned long distance = (unsigned long)(dr * dr + dg * dg + db * db);
+
+						if (distance < best_distance)
+							best_distance = distance, best = k2;
+					}
+					if (best_distance == 0)
+						index = best;
+					else if (model->prt_palette_count < 256)
+						model->prt_palette[model->prt_palette_count] = color, index = model->prt_palette_count++;
+					else
+						index = best;
+				}
 				binormal[0] = s->prt[5 * n + 1], binormal[1] = s->prt[5 * n + 2], binormal[2] = s->prt[5 * n + 3];
-				tangent[0] = s->prt[5 * n + 4], tangent[1] = (s->prt[5 * n] + 0.5f) / 64.0f, tangent[2] = 0.0f;
+				tangent[0] = s->prt[5 * n + 4], tangent[1] = (s->prt[5 * n] + 0.5f) / 64.0f, tangent[2] = ((float)index + 0.5f) / 1024.0f;
 				model->prt_vertices = TRUE;
 			}
 			write32(out + 16, compress_model_vector(binormal));
@@ -21384,10 +21479,20 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 	words at 0x38 - models.c hands it to rasterizer_xbox_models.c) */
 	if (model->prt_basis && model->prt_basis_count > 4 && model->prt_vertices && !getenv("HALO_H2_NO_PRT_LIGHT"))
 	{
-		unsigned long floats = region_block(r, root + 0x38, model->prt_basis_count, 4);
+		long palette = model->prt_palette_count;
+		unsigned long floats = region_block(r, root + 0x38, model->prt_basis_count + 3 * palette, 4);
 
 		for (k = 0; k < model->prt_basis_count; k++)
-			writef(region_at(r, floats + 4 * (unsigned long)k), model->prt_basis[k]);
+			writef(region_at(r, floats + 4 * (unsigned long)k), k == 3 ? (float)palette : model->prt_basis[k]);
+		/* (then the palette of baked vertex colours, r g b each in 0..1) */
+		for (k = 0; k < palette; k++)
+		{
+			unsigned long c = model->prt_palette[k], at = floats + 4 * (unsigned long)(model->prt_basis_count + 3 * k);
+
+			writef(region_at(r, at), (float)((c >> 16) & 0xFF) / 255.0f);
+			writef(region_at(r, at + 4), (float)((c >> 8) & 0xFF) / 255.0f);
+			writef(region_at(r, at + 8), (float)(c & 0xFF) / 255.0f);
+		}
 	}
 	/* (an animated object's model: Halo 2's nodes, h2_objanim.c) */
 	if (model->anim)

@@ -895,6 +895,7 @@ HALO_H2_NO_PRT_VERTEX (the even lighting) */
 #include "scenario/scenario.h"
 #include "h2_lighting.h"
 void WINAPI D3DDevice_SetPrtConstants(CONST float *data, DWORD count);
+void WINAPI D3DDevice_SetPrtPalette(CONST float *rgb, DWORD count);
 
 static boolean rasterizer_model_prt_on = FALSE;
 static float const *rasterizer_model_prt_basis;
@@ -959,6 +960,18 @@ static void rasterizer_model_prt_constants(
 		return;
 	}
 	D3DDevice_SetPrtConstants(&clusters[0][0], (DWORD)count);
+	/* (the model's palette of baked vertex colours after its basis: Halo
+	2's va_color, the vertex shader adds the vertex's) */
+	{
+		float const *b = rasterizer_model_prt_basis;
+		long order = (long)b[0], nc = (long)b[1], pca = (long)b[2], palette = (long)b[3];
+		long at = 4 + nc * (pca + 1) * order * order * 3;
+
+		if (palette > 0 && palette <= 256 && at + 3 * palette <= rasterizer_model_prt_basis_count)
+			D3DDevice_SetPrtPalette(b + at, (DWORD)palette);
+		else
+			D3DDevice_SetPrtPalette(NULL, 0);
+	}
 	constants[0] = 1.0f;
 	constants[1] = constants[2] = 0.0f;
 	constants[3] = 1.0f;

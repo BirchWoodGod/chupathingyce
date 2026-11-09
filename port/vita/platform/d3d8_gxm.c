@@ -2452,6 +2452,12 @@ void WINAPI D3DDevice_SetPrtConstants(CONST float *data, DWORD count)
 	(void)count;
 }
 
+void WINAPI D3DDevice_SetPrtPalette(CONST float *rgb, DWORD count)
+{
+	(void)rgb;
+	(void)count;
+}
+
 void WINAPI D3DDevice_SetVertexShaderConstant(INT reg, CONST void *constant_data, DWORD constant_count)
 {
 	long first = reg + XGPU_VERTEX_CONSTANT_BIAS;
