@@ -746,10 +746,37 @@ static void peak_sample_end(void)
 }
 #endif
 
+/* (h2_build_heap_thread_plays) a thread that plays - the tick's
+(tick_thread.c) -, and the thread that began the build on now */
+static __thread int build_heap_thread_playing;
+static pthread_t build_heap_beginner;
+static int build_heap_beginner_set;
+
+void h2_build_heap_thread_plays(void)
+{
+	build_heap_thread_playing = 1;
+}
+
+/* whether the calling thread's allocations stay out of the build's heap: one
+that plays, while a build it did not begin is on (a make on another thread) */
+static int build_heap_thread_out(void)
+{
+	int out;
+
+	if (!build_heap_thread_playing)
+		return 0;
+	pthread_mutex_lock(&build_heap_state.lock);
+	out = !build_heap_beginner_set || !pthread_equal(build_heap_beginner, pthread_self());
+	pthread_mutex_unlock(&build_heap_state.lock);
+	return out;
+}
+
 void h2_build_heap_begin(void)
 {
 	peak_sample_begin();
 	pthread_mutex_lock(&build_heap_state.lock);
+	build_heap_beginner = pthread_self();
+	build_heap_beginner_set = 1;
 	build_failed_count = build_failed_first = 0;
 	build_failed_unit[0] = 0;
 	build_heap_state.active = 1;
@@ -772,6 +799,7 @@ void h2_build_heap_end(void)
 
 	pthread_mutex_lock(&build_heap_state.lock);
 	build_heap_state.active = 0;
+	build_heap_beginner_set = 0;
 	in_use = build_heap_state.in_use;
 	peak = build_heap_state.peak;
 	blocks = build_heap_state.block_peak;
@@ -959,6 +987,13 @@ void *h2_build_heap_malloc(size_t size)
 
 	if (derive_thread())
 		return derive_allocate(size);
+	/* (the tick's while another thread makes - the HUD's make at load on the
+	game thread -: the C heap's. Its play memory - a face's phonemes, decoded
+	in h2_animation.c - is freed by files outside the wrap, with the C
+	library's free: on the Vita newlib's free of a heap's pointer corrupted
+	the C heap, the dev Vita's 03a intro halt at tick ~80) */
+	if (build_heap_thread_out())
+		return malloc(size);
 #ifndef HALO_VITA
 	/* (harness, tests: HALO_H2_BUILD_HEAP_FAIL=<unit text>,<n> - the nth
 	allocation made for a part whose name holds that text gets no memory, as
@@ -1454,6 +1489,10 @@ void h2_derive_heap_figures(unsigned long *in_use, unsigned long *peak, unsigned
 }
 
 #else
+
+void h2_build_heap_thread_plays(void)
+{
+}
 
 void h2_build_heap_trace_log(char const *when)
 {

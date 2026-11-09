@@ -1960,8 +1960,10 @@ static void projectile_collision(
 		if (hit_log < 0)
 			hit_log = getenv("HALO_H2_HIT_LOG") != NULL;
 		if (hit_log)
-			platform_log("hit: %s type %d material %d response %d at %.2f %.2f %.2f effect %s", tag_get_name(projectile->definition_index),
-				(int)collision->type, (int)material_type, (int)response, collision->point.x, collision->point.y, collision->point.z,
+			platform_log("hit: %s type %d material %d response %d at %.2f %.2f %.2f projectile %08lx object %08lx effect %s",
+				tag_get_name(projectile->definition_index), (int)collision->type, (int)material_type, (int)response, collision->point.x,
+				collision->point.y, collision->point.z, (unsigned long)projectile_index,
+				(unsigned long)(collision->type == _collision_result_object ? collision->object_index : NONE),
 				effect_definition_index != NONE ? tag_get_name(effect_definition_index) : "none");
 	}
 #endif

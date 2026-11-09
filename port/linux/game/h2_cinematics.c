@@ -26,6 +26,7 @@ camera's forward and its z axis to its up.
 #include "h2_scripts.h"
 #include "h2_cache.h"
 #include "h2_animation.h"
+#include "h2_build_heap.h"
 #include "h2_biped.h"
 #include "h2_level.h"
 #include "game/game.h"
@@ -794,11 +795,27 @@ static long overlay_frame(struct object_animation const *a)
 
 H2_ALIGN static void face_free(struct face *face)
 {
-	free(face->poses);
+	/* (h2_animation_decode_raw's: the build's heap's if a build was on where
+	it was decoded - its free knows) */
+	h2_build_heap_free(face->poses);
 	free(face->node_names);
 	free(face->node_map);
 	memset(face, 0, sizeof(*face));
 	face->object_index = NONE;
+}
+
+/* a face's slot let go, the ones after it moved down (a line that could not
+start on a face it had - an existing slot, not the last -: the last slot was
+dropped, its face's memory with it, and the failed one kept) */
+H2_ALIGN static void face_drop(struct face *face)
+{
+	long index = (long)(face - h2_faces.faces);
+
+	if (index < 0 || index >= h2_faces.count)
+		return;
+	face_free(face);
+	memmove(&h2_faces.faces[index], &h2_faces.faces[index + 1], sizeof(h2_faces.faces[0]) * (size_t)(h2_faces.count - index - 1));
+	h2_faces.count--;
 }
 
 H2_ALIGN static unsigned long face_u32(unsigned char const *p)
@@ -1045,8 +1062,7 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 		!h2_cache_block(cache, tag.address + JMAD_NODES, JMAD_NODE_SIZE, &node_count_tag, &nodes))
 	{
 		h2_faces.failed++;
-		face_free(face);
-		h2_faces.count--;
+		face_drop(face);
 		return FALSE;
 	}
 	for (i = 0; i < count && phonemes == NONE; i++)
@@ -1062,13 +1078,12 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 	if (phonemes == NONE || !h2_animation_decode_raw(cache, jmad, phonemes, &face->poses, &sets, &face->node_count, &face->frame_count,
 		&type) || face->node_count < 1)
 	{
-		free(sets);
+		h2_build_heap_free(sets);
 		h2_faces.failed++;
-		face_free(face);
-		h2_faces.count--;
+		face_drop(face);
 		return FALSE;
 	}
-	free(sets);
+	h2_build_heap_free(sets);
 	face->node_names = malloc(32 * (size_t)face->node_count);
 	for (i = 0; face->node_names && i < face->node_count; i++)
 	{
@@ -1186,10 +1201,23 @@ H2_ALIGN static void face_pose(struct face const *face, short model_node, float 
 
 H2_ALIGN static void emotion_free(struct emotion *e)
 {
-	free(e->poses);
+	h2_build_heap_free(e->poses);
 	free(e->node_map);
 	memset(e, 0, sizeof(*e));
 	e->object_index = NONE;
+}
+
+/* an emotion's slot let go, the ones after it moved down (face_drop's) */
+H2_ALIGN static void emotion_drop(struct emotion *e)
+{
+	long index = (long)(e - h2_emotions.emotions);
+
+	if (index < 0 || index >= h2_emotions.count)
+		return;
+	emotion_free(e);
+	memmove(&h2_emotions.emotions[index], &h2_emotions.emotions[index + 1],
+		sizeof(h2_emotions.emotions[0]) * (size_t)(h2_emotions.count - index - 1));
+	h2_emotions.count--;
 }
 
 H2_ALIGN static struct emotion const *emotion_of(long object_index)
@@ -1334,8 +1362,7 @@ boolean h2_cinematics_emotion(long object_index, char const *name, real weight, 
 		!h2_cache_block(cache, tag.address + JMAD_ANIMATIONS, JMAD_ANIMATION_SIZE, &count, &animations) ||
 		!h2_cache_block(cache, tag.address + JMAD_NODES, JMAD_NODE_SIZE, &node_count_tag, &nodes))
 	{
-		emotion_free(e);
-		h2_emotions.count--;
+		emotion_drop(e);
 		return FALSE;
 	}
 	for (k = 0; k < count && animation == NONE; k++)
@@ -1351,9 +1378,8 @@ boolean h2_cinematics_emotion(long object_index, char const *name, real weight, 
 	if (animation == NONE || !h2_animation_decode_raw(cache, jmad, animation, &e->poses, &sets, &e->node_count, &e->frame_count,
 		&decoded_type) || e->node_count < 1)
 	{
-		free(sets);
-		emotion_free(e);
-		h2_emotions.count--;
+		h2_build_heap_free(sets);
+		emotion_drop(e);
 		return FALSE;
 	}
 	/* (the object's model's nodes in the overlay, by name: those it moves) */
@@ -1382,7 +1408,7 @@ boolean h2_cinematics_emotion(long object_index, char const *name, real weight, 
 			}
 		}
 	}
-	free(sets);
+	h2_build_heap_free(sets);
 	if (getenv("HALO_H2_FACE_LOG"))
 		platform_log("h2 faces: tick %ld: %08lx emotion %s (frame %d of %d) to %.2f over %ld ticks", (long)game_time_get(),
 			(unsigned long)object_index, name, (int)e->frame, (int)e->frame_count, weight, ticks);

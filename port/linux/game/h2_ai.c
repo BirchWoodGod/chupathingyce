@@ -2510,6 +2510,7 @@ enum
 	RT_MAXIMUM_VARIANTS = 32,
 	RT_VARIANT_REGIONS = 12,
 	RT_VARIANT_CHOICES = 6,
+	RT_VARIANT_STATES = 4,
 };
 
 H2_ALIGN static float h2_ai_read_real(struct h2_cache *cache, unsigned long address)
@@ -2532,11 +2533,13 @@ struct rt_variant
 		unsigned char choice_count;
 		signed char choices[RT_VARIANT_CHOICES];    /* its permutations' (NONE: Halo 2's empty, the region hidden - none made) */
 		float weights[RT_VARIANT_CHOICES];          /* (their probabilities, 0.2 a weight) */
-		/* (a state of Halo 2's the permutation may start in - a Marine's helmet,
-		destroyed one time in five: bare headed -: its chance, this engine's
-		permutation of it) */
-		float state_chances[RT_VARIANT_CHOICES];
-		signed char state_choices[RT_VARIANT_CHOICES];
+		/* (the states of Halo 2's the permutation may start in - a Marine's
+		helmet, destroyed one time in five: bare headed -: each one's chance,
+		this engine's permutation of it; the rest of the time none, the
+		permutation itself) */
+		float state_chances[RT_VARIANT_CHOICES][RT_VARIANT_STATES];
+		signed char state_choices[RT_VARIANT_CHOICES][RT_VARIANT_STATES];
+		unsigned char state_counts[RT_VARIANT_CHOICES];
 	} regions[RT_VARIANT_REGIONS];
 };
 
@@ -2707,23 +2710,32 @@ H2_ALIGN static void variants_read(struct h2_cache *cache)
 
 						v->regions[v->region_count].weights[choice] = h2_ai_read_real(cache, permutations + 0x20 * k + 8);
 						v->regions[v->region_count].choices[choice] = (signed char)permutation;
-						v->regions[v->region_count].state_chances[choice] = 0.0f;
-						if (permutation_name[0] && h2_cache_block(cache, permutations + 0x20 * k + 0xC, 0x18, &state_count, &states) &&
-							state_count > 0)
+						v->regions[v->region_count].state_counts[choice] = 0;
+						/* (every state it may start in, each by its initial
+						probability at 0x14, not the first alone) */
+						if (permutation_name[0] && h2_cache_block(cache, permutations + 0x20 * k + 0xC, 0x18, &state_count, &states))
 						{
-							char state_name[64];
-							short state;
+							long q;
 
-							h2_cache_string(cache, h2_cache_read32(cache, states), state_name, sizeof(state_name));
-							state = model_permutation_find(TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region),
-								state_name[0] ? state_name : "none");
-							if (getenv("HALO_H2_AI_DEBUG"))
-								platform_log("h2 ai: %s variant %s region %s: state '%s' at %.2f: permutation %d", ce_name, v->name, region_name,
-									state_name, h2_ai_read_real(cache, states + 0x14), (int)state);
-							if (state != NONE && state != permutation)
+							for (q = 0; q < state_count && v->regions[v->region_count].state_counts[choice] < RT_VARIANT_STATES; q++)
 							{
-								v->regions[v->region_count].state_chances[choice] = h2_ai_read_real(cache, states + 0x14);
-								v->regions[v->region_count].state_choices[choice] = (signed char)state;
+								char state_name[64];
+								short state;
+								float chance = h2_ai_read_real(cache, states + 0x18 * q + 0x14);
+								unsigned char at = v->regions[v->region_count].state_counts[choice];
+
+								h2_cache_string(cache, h2_cache_read32(cache, states + 0x18 * q), state_name, sizeof(state_name));
+								state = model_permutation_find(TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region),
+									state_name[0] ? state_name : "none");
+								if (getenv("HALO_H2_AI_DEBUG"))
+									platform_log("h2 ai: %s variant %s region %s: state '%s' at %.2f: permutation %d", ce_name, v->name, region_name,
+										state_name, chance, (int)state);
+								if (state != NONE && state != permutation && chance > 0.0f)
+								{
+									v->regions[v->region_count].state_chances[choice][at] = chance;
+									v->regions[v->region_count].state_choices[choice][at] = (signed char)state;
+									v->regions[v->region_count].state_counts[choice]++;
+								}
 							}
 						}
 						v->regions[v->region_count].choice_count++;
@@ -2870,8 +2882,28 @@ H2_ALIGN void h2_ai_object_variant(
 					pick -= v->regions[r].weights[k];
 			}
 
-			object->object.region_permutations[v->regions[r].region] = (byte)(v->regions[r].state_chances[k] > 0.0f &&
-				real_random_range(0.0f, 1.0f) < v->regions[r].state_chances[k] ? v->regions[r].state_choices[k] : v->regions[r].choices[k]);
+			/* (its state: one draw over the states' chances in turn, none
+			past them - the permutation as it is) */
+			{
+				short permutation = v->regions[r].choices[k];
+
+				if (v->regions[r].state_counts[k])
+				{
+					float draw = real_random_range(0.0f, 1.0f);
+					short q;
+
+					for (q = 0; q < v->regions[r].state_counts[k]; q++)
+					{
+						if (draw < v->regions[r].state_chances[k][q])
+						{
+							permutation = v->regions[r].state_choices[k][q];
+							break;
+						}
+						draw -= v->regions[r].state_chances[k][q];
+					}
+				}
+				object->object.region_permutations[v->regions[r].region] = (byte)permutation;
+			}
 		}
 		/* (not the players' Spartan and Elite: their colours the players') */
 		if (b >= H2_BIPED_FIRST_CAMPAIGN)
@@ -3630,7 +3662,12 @@ H2_ALIGN void h2_ai_map_loaded(
 				c->a = get16(condition + 6);
 				c->x = getf(condition + 8);
 				c->volume = get16(condition + 0x0C);
-				c->flags = get32(condition + 0x30);
+				/* (its flags at 0x34, bit 0 "not": 0x10 is the exit
+				condition script's name, 32 characters, 0x30 its runtime
+				script index - read as the flags before, an odd script index
+				turned the condition round: 03a's e1_cov_inf0_grunts_alerted,
+				script 391, always true; generic_player_fired lost its "not") */
+				c->flags = get32(condition + 0x34);
 			}
 		}
 		if (!rt.triggers)

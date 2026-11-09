@@ -11128,6 +11128,45 @@ level for the effects pass) TRUE: collision_convert writes nothing - the
 BSP's blocks stay empty - and succeeds */
 static boolean collision_convert_stub = FALSE;
 
+/* (collision_convert's material: each surface its own material index, the
+object's collision model's materials written one to one) */
+#define COLLISION_OWN_MATERIALS ((short)-2)
+/* (object_collision_write: this object's materials are its own) */
+static boolean collision_object_materials = FALSE;
+
+/* a Halo 2 global material's (by name) type in this engine: the level's
+surfaces' rule (h2fx_surface_material), else the old material type Halo 2's
+globals give it (matg @150, 0xB4 each: name 0, old material type 0xC);
+NONE none */
+H2_ALIGN static short collision_global_material_type(struct build *build, char const *name)
+{
+	short type = getenv("HALO_H2_NO_SURFACE_MATERIALS") ? NONE : h2fx_surface_material(name);
+	long matg, count, i;
+	struct h2_cache_tag t;
+	unsigned long materials;
+
+	if (type != NONE)
+		return type;
+	if ((matg = h2_cache_tag_find(build->cache, 'matg', "globals\\globals")) == NONE || !h2_cache_tag_get(build->cache, matg, &t) ||
+		!h2_cache_block(build->cache, t.address + 0x150, 0xB4, &count, &materials))
+	{
+		return NONE;
+	}
+	for (i = 0; i < count; i++)
+	{
+		char material[64];
+
+		if (h2_cache_string(build->cache, h2_cache_read32(build->cache, materials + 0xB4 * (unsigned long)i), material, sizeof(material)) &&
+			!strcmp(material, name))
+		{
+			short old = (short)read16((unsigned char const *)h2_cache_at(build->cache, materials + 0xB4 * (unsigned long)i + 0xC, 2));
+
+			return old >= 0 && old < 33 ? old : NONE;
+		}
+	}
+	return NONE;
+}
+
 /* a structure collision material's (the BSP's, index h2_material) this
 engine's material type, as bsp_write gives it; NONE none */
 H2_ALIGN static short sbsp_collision_material_type(struct build *build, short h2_material)
@@ -11224,10 +11263,13 @@ past 32767 (Sentinel Wall's 42810 edges, Delta Control's) are indices too */
 		write32(o + 4, INDEX16(read16(s + 2)));
 		o[8] = s[4] & 0x0F;
 		o[9] = s[5] == 0xFF ? 0xFF : s[5];
-		write16(o + 10, material != NONE ? material : read16(s + 6));
+		/* (COLLISION_OWN_MATERIALS: the surface's own, an object's
+		collision model's materials written one to one) */
+		write16(o + 10, material == COLLISION_OWN_MATERIALS ? ((short)read16(s + 6) >= 0 ? read16(s + 6) : 0) :
+			material != NONE ? material : read16(s + 6));
 		/* (an instance's breakable surface: its own material, the
 		instance's collision model's 1 + its index among them) */
-		if (material != NONE && (s[4] & 8))
+		if (material != NONE && material != COLLISION_OWN_MATERIALS && (s[4] & 8))
 		{
 			for (k = 0; k < build->convert_breakable_material_count; k++)
 			{
@@ -11668,13 +11710,45 @@ H2_ALIGN static boolean object_collision_write(struct build *build, struct regio
 		/* (its stages: its body held at the last, the blast from h2_vehicle_wrecks.c) */
 		explosive_port_write(r, root, object);
 	}
-	field = region_block(r, root + 0x234, 1, 72);
-	if (r->b.failed)
-		return FALSE;
-	memcpy(region_at(r, field), "default", 8);
-	write16(region_at(r, field + 0x24), 7);
-	writef(region_at(r, field + 0x2C), 1.0f);
-	writef(region_at(r, field + 0x3C), 1.0f);
+	/* (its materials Halo 2's - the collision model's at 0x14, a global
+	material's name each -, every surface keeping its own: a crate's
+	wood, a railing's metal; their types this engine's for the name, as
+	the level's surfaces get theirs. HALO_H2_OBJECT_MATERIALS_OLD: one
+	material, thick metal, as before) */
+	{
+		long material_count = 0, m;
+		unsigned long materials = 0;
+
+		if (getenv("HALO_H2_OBJECT_MATERIALS_OLD") ||
+			!h2_cache_block(cache, t.address + 0x14, 4, &material_count, &materials) || material_count < 1)
+		{
+			material_count = 0;
+		}
+		if (material_count > 64)
+			material_count = 64;
+		collision_object_materials = material_count > 0;
+		field = region_block(r, root + 0x234, material_count > 0 ? material_count : 1, 72);
+		if (r->b.failed)
+			return FALSE;
+		for (m = 0; m < (material_count > 0 ? material_count : 1); m++)
+		{
+			unsigned char *o = region_at(r, field + 72 * (unsigned long)m);
+			char name[64];
+			short type = NONE;
+
+			if (material_count > 0 && h2_cache_string(cache, h2_cache_read32(cache, materials + 4 * (unsigned long)m), name, sizeof(name)) &&
+				name[0])
+			{
+				snprintf((char *)o, 32, "%s", name);
+				type = collision_global_material_type(build, name);
+			}
+			else
+				memcpy(o, "default", 8);
+			write16(o + 0x24, type != NONE ? type : 7);
+			writef(o + 0x2C, 1.0f);
+			writef(o + 0x3C, 1.0f);
+		}
+	}
 	field = region_block(r, root + 0x240, 1, 84);
 	if (r->b.failed)
 		return FALSE;
@@ -11730,13 +11804,57 @@ H2_ALIGN static boolean object_collision_write(struct build *build, struct regio
 			return FALSE;
 		for (i = 0; i < count; i++)
 		{
-			if (!collision_convert(build, r, bsps + 0x60 * i, h2_bsps[i] + 4, 0))
+			if (!collision_convert(build, r, bsps + 0x60 * i, h2_bsps[i] + 4, collision_object_materials ? COLLISION_OWN_MATERIALS : 0))
 				return FALSE;
 			if (offsets[i][0] != 0.0f || offsets[i][1] != 0.0f || offsets[i][2] != 0.0f)
 				collision_translate(r, bsps + 0x60 * i, offsets[i]);
 		}
 		kept = count;
 	}
+	/* (its pathfinding spheres Halo 2's - 0x24, 0x14 each: node, flags,
+	centre, radius -, on the one node as its BSPs are: moved by their
+	node's place, a turned node's left out) */
+	{
+		long sphere_count = 0, s_index, written = 0;
+		unsigned long h2_spheres = 0, spheres;
+
+		if (h2_cache_block(cache, t.address + 0x24, 0x14, &sphere_count, &h2_spheres) && sphere_count > 0 && !getenv("HALO_H2_OBJECT_MATERIALS_OLD"))
+		{
+			if (sphere_count > 64)
+				sphere_count = 64;
+			spheres = region_block(r, root + 0x280, sphere_count, 0x20);
+			if (r->b.failed)
+				return FALSE;
+			for (s_index = 0; s_index < sphere_count; s_index++)
+			{
+				unsigned char const *h = h2_cache_at(cache, h2_spheres + 0x14 * (unsigned long)s_index, 0x14);
+				short node = h ? read16(h) : NONE;
+				unsigned char const *c = node >= 0 && node < node_count ? h2_cache_at(cache, nodes + 0x60 * node, 0x60) : NULL;
+				unsigned char *o = region_at(r, spheres + 0x20 * (unsigned long)written);
+				float m[12], centre[3];
+
+				if (!h)
+					continue;
+				memcpy(centre, h + 4, 12);
+				if (c)
+				{
+					memcpy(m, c + 0x2C, 48);
+					if (fabsf(m[0] - 1.0f) > 0.001f || fabsf(m[4] - 1.0f) > 0.001f || fabsf(m[8] - 1.0f) > 0.001f)
+						continue;
+					for (k = 0; k < 3; k++)
+						centre[k] -= m[9 + k];
+				}
+				for (k = 0; k < 3; k++)
+					centre[k] -= object->center[k];
+				write16(o, 0);
+				memcpy(o + 0x10, centre, 12);
+				memcpy(o + 0x1C, h + 0x10, 4);
+				written++;
+			}
+			write32(region_at(r, root + 0x280), (unsigned long)written);
+		}
+	}
+	collision_object_materials = FALSE;
 	if (getenv("HALO_H2_DEBUG"))
 		fprintf(stderr, "h2 level: collision of %s: %ld BSPs, %ld left out (their nodes turned)\n", object->name, kept, left_out);
 	return !r->b.failed;
@@ -14881,11 +14999,31 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag, stru
 	return build->model_count++;
 }
 
+/* the permutation an object has of a model variant's region (permutations at
+permutations, 0x20 each: probability at 8): the first likely one, else the
+first (Halo 2 draws it by the probabilities: the port's objects are made a
+variant at a time) */
+H2_ALIGN static long object_variant_permutation(struct h2_cache *cache, unsigned long permutations, long permutation_count)
+{
+	long k;
+
+	for (k = 0; k < permutation_count; k++)
+	{
+		unsigned char const *probability = h2_cache_at(cache, permutations + 0x20 * (unsigned long)k + 8, 4);
+
+		if (probability && readf(probability) > 0.0f)
+			return k;
+	}
+	return 0;
+}
+
 /* an explosive object's stages off its damage sections (the model's: 0xBC, 0x38
 each: flags 4, vitality 8, instant responses 0xC, 0x50 each: flags 4, threshold
-8, region's new state 0x20, delay 0x2C; a response's state's looping effect its
-default variant's first region's, 0x50: regions 0x14, permutations 8, states
-0xC, 0x18 each, state 6, effect 8, marker 0x10). A section's response fires at
+8, region 0x1C, region's new state 0x20, delay 0x2C; a response's state's
+looping effect the object's variant's - else the first - region the response
+names - none: the first that has the state -, of the permutation the object
+has there, 0x50: regions 0x14, permutations 8, states 0xC, 0x18 each, state
+6, effect 8, marker 0x10). A section's response fires at
 body 1 - vitality x (1 - threshold); one killing or destroying the object (flags
 1, 0x80) lights its fuse, its delay; a section taking full damage as the object
 dies (flags 2) holds the last delay, the blast's. A fusion coil sparks at a
@@ -14939,18 +15077,41 @@ H2_ALIGN static void object_stages_read(struct build *build, struct object_made 
 					o->death_delay = delay;
 				continue;
 			}
-			if (h2_cache_block(cache, model + 0x50, 0x38, &variants, &variant) && variants > 0 &&
-				h2_cache_block(cache, variant + 0x14, 0x14, &regions, &region) && regions > 0 &&
-				h2_cache_block(cache, region + 8, 0x20, &permutations, &permutation) && permutations > 0 &&
-				h2_cache_block(cache, permutation + 0xC, 0x18, &states, &list))
+			/* (the state's looping effect: the object's variant's - its own,
+			else the first -, the response's region's - none named: each
+			region in turn -, of the permutation the object has there:
+			object_variant_permutation) */
+			if (h2_cache_block(cache, model + 0x50, 0x38, &variants, &variant) && variants > 0)
 			{
-				for (q = 0; q < states; q++)
+				unsigned long region_name = h2_cache_read32(cache, a + 0x1C);
+				long v, g;
+
+				for (v = 0; v < variants && o->variant && h2_cache_read32(cache, variant + 0x38 * (unsigned long)v) != o->variant; v++)
+					;
+				if (v == variants || !o->variant)
+					v = 0;
+				variant += 0x38 * (unsigned long)v;
+				if (!h2_cache_block(cache, variant + 0x14, 0x14, &regions, &region))
+					regions = 0;
+				for (g = 0; g < regions && effect == NONE; g++)
 				{
-					if ((short)(h2_cache_read32(cache, list + 0x18 * (unsigned long)q + 4) >> 16) == state)
+					unsigned long at = region + 0x14 * (unsigned long)g;
+
+					if (region_name && h2_cache_read32(cache, at) != region_name)
+						continue;
+					if (!h2_cache_block(cache, at + 8, 0x20, &permutations, &permutation) || permutations < 1)
+						continue;
+					permutation += 0x20 * (unsigned long)object_variant_permutation(cache, permutation, permutations);
+					if (!h2_cache_block(cache, permutation + 0xC, 0x18, &states, &list))
+						continue;
+					for (q = 0; q < states; q++)
 					{
-						effect = h2_cache_reference(cache, list + 0x18 * (unsigned long)q + 8);
-						if (effect != NONE && !o->stage_marker[0])
-							h2_cache_string(cache, h2_cache_read32(cache, list + 0x18 * (unsigned long)q + 0x10), o->stage_marker, sizeof(o->stage_marker));
+						if ((short)(h2_cache_read32(cache, list + 0x18 * (unsigned long)q + 4) >> 16) == state)
+						{
+							effect = h2_cache_reference(cache, list + 0x18 * (unsigned long)q + 8);
+							if (effect != NONE && !o->stage_marker[0])
+								h2_cache_string(cache, h2_cache_read32(cache, list + 0x18 * (unsigned long)q + 0x10), o->stage_marker, sizeof(o->stage_marker));
+						}
 					}
 				}
 			}
@@ -15020,12 +15181,39 @@ H2_ALIGN static boolean object_variant_read(struct h2_cache *cache, unsigned lon
 		{
 			continue;
 		}
+		/* (its state from the start: Halo 2 draws one by the states'
+		initial probabilities - the "damaged" Warthog's hull base 0.1,
+		medium 0.5, major 0.3 -, none the rest of the time; made a variant
+		at a time, the object takes the likeliest - a state more likely than
+		none at all and than every other state -, every state weighed, not
+		the first alone) */
 		if (h2_cache_block(cache, permutations + 0x20 * (unsigned long)k + 0xC, 0x18, &state_count, &states) && state_count > 0)
 		{
-			unsigned char const *initial = h2_cache_at(cache, states + 0x14, 4);
+			float total = 0.0f, best_probability = 0.0f;
+			long best = NONE, q;
 
-			if (initial && readf(initial) >= 0.5f)
-				h2_cache_string(cache, h2_cache_read32(cache, states), permutation_name, 32);
+			for (q = 0; q < state_count; q++)
+			{
+				unsigned char const *initial = h2_cache_at(cache, states + 0x18 * (unsigned long)q + 0x14, 4);
+				float p = initial ? readf(initial) : 0.0f;
+
+				if (!(p > 0.0f))
+					continue;
+				total += p;
+				if (p > best_probability)
+					best_probability = p, best = q;
+			}
+			if (best != NONE && best_probability >= 1.0f - total)
+			{
+				char state_name[32];
+
+				/* (a state with no name - a destroyed one - is no permutation drawn) */
+				if (h2_cache_string(cache, h2_cache_read32(cache, states + 0x18 * (unsigned long)best), state_name, sizeof(state_name)) &&
+					state_name[0])
+				{
+					memcpy(permutation_name, state_name, sizeof(state_name));
+				}
+			}
 		}
 		if (region_name[0] && permutation_name[0])
 			o->variant_region_count++;

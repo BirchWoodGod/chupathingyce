@@ -40,6 +40,12 @@ before: the C library's allocator.
 #define H2_BUILD_HEAP 0
 #endif
 
+/* (tick_thread.c, at its start) the calling thread plays - the tick -: its
+allocations are the C heap's while a build another thread began is on (the
+HUD's make at load on the game thread), never the heap's - what it makes in
+the wrapped files is play memory that other files free */
+void h2_build_heap_thread_plays(void);
+
 /* a build begins (its allocations the heap's) and ends (the heap's blocks
 given back if nothing of it is in use; its figures logged) */
 void h2_build_heap_begin(void);

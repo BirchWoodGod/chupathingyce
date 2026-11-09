@@ -3986,7 +3986,15 @@ H2_ALIGN static void h2_scripts_runtime_cache_open(void)
 	h2_scripts_runtime_cache_close();
 	if (!name || strncmp(name, "h2\\", 3) || getenv("HALO_H2_NO_SCRIPT_CACHE"))
 		return;
-	runtime_cache = h2_cache_open(h2_level_maps_directory(), name + 3, why, sizeof(why));
+	/* (an open of its own, never the load's kept one: the scripts, the
+	cinematics and the AI read it on the tick's thread through the play,
+	while the game thread's users of the kept one - the HUD made after the
+	load, h2_hud_make.c, its window hooks and 2 MB budget put on it, all its
+	segments let go as they changed - read and evict on another thread: the
+	03a intro's faces and emotions read pieces the HUD's make had just let
+	go (the dev Vita's halts at tick 80: csmemcpy's overlap assert in
+	mcc_bytes, a data abort in h2_cinematics_face_start)) */
+	runtime_cache = h2_cache_open_own(h2_level_maps_directory(), name + 3, why, sizeof(why));
 	if (!runtime_cache)
 	{
 		platform_log("h2 scripts: %s.map cannot be read (no text or cinematics): %s", name + 3, why);
@@ -3995,6 +4003,9 @@ H2_ALIGN static void h2_scripts_runtime_cache_open(void)
 	/* (its pieces let go past a few MB: the animations are read as played) */
 	h2_cache_segment_budget(runtime_cache, 8UL * 1024UL * 1024UL);
 	h2_script_text_load(runtime_cache);
+	/* (what the text's load inflated let go: the play reads its pieces as
+	it needs them, as the kept one's trim at the load's end left it) */
+	h2_cache_trim(runtime_cache);
 }
 
 boolean h2_scripts_level(void)

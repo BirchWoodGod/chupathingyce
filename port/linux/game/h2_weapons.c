@@ -260,6 +260,38 @@ struct h2w_graph
 	short sounds[32];
 };
 
+/* a Halo 2 projectile's material response (proj @19C, 0x58 each, MCC's
+layout - the kit's fields in its order, a runtime material index after the
+material name): flags 0, response 2, material name 0xC, its global material
+index 0x10, potential response 0x14, its flags 0x16, chance 0x18, between
+(angles) 0x1C, and (velocities) 0x24, scale effects by 0x34, angular noise
+0x38, velocity noise 0x3C, initial friction 0x48, maximum distance 0x4C,
+parallel and perpendicular friction 0x50 (projectiles.cpp's
+s_projectile_material_response) */
+struct h2w_response
+{
+	unsigned short flags, potential_flags;
+	short response, potential, scale_by, material;
+	float chance, angles[2], velocities[2], angular_noise, velocity_noise, initial_friction, maximum_distance, frictions[2];
+};
+
+enum
+{
+	H2W_MAXIMUM_RESPONSES = 16,
+	H2W_MATERIAL_TYPES = 33,       /* this engine's material types */
+	H2W_RESPONSE_NONE = -1,        /* Halo 2 has no response for the type: its zero one (an impact) */
+	H2W_RESPONSE_STAND_IN = -2,    /* no Halo 2 material stands for the type: the stand-in's kept */
+};
+
+/* a Halo 2 projectile's material responses, and the one each of this
+engine's material types gets (h2w_responses_read) */
+struct h2w_responses
+{
+	short count;
+	struct h2w_response responses[H2W_MAXIMUM_RESPONSES];
+	signed char of_type[H2W_MATERIAL_TYPES];
+};
+
 /* a Halo 2 projectile's fields (its proj tag's, MCC's layout) */
 struct h2w_projectile
 {
@@ -273,6 +305,7 @@ struct h2w_projectile
 	long detonation_damage, attached_detonation_damage, super_detonation_damage, attached_super_detonation_damage, impact_damage;
 	float air_gravity_scale, air_damage_range[2], water_gravity_scale, water_damage_range[2];
 	float velocity[2], guided_angular_velocity[2], acceleration_range[2];
+	struct h2w_responses responses;
 };
 
 /* a Halo 2 weapon made */
@@ -608,8 +641,8 @@ struct h2w_grenade_data
 	unsigned long flags;
 	short timer_starts;
 	float arming, danger_radius, timer[2], gravity_scale;
-	/* (the default material's response: bounce, its frictions) */
-	float friction_parallel, friction_perpendicular;
+	/* (its material responses: the default material's a bounce) */
+	struct h2w_responses responses;
 	struct h2w_grenade_jpt explosion, attached;
 };
 
@@ -4064,6 +4097,253 @@ H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struc
 
 /* ---------- private code: the weapons */
 
+/* (h2_effects.c) the Halo 2 material names that stand for this engine's
+material type on an impact, k-th (0..2), NULL past them */
+H2_ALIGN static char const *h2fx_material_stand_in(short type, long k);
+
+/* the global material (matg @150, 0xB4 each: its name 0, its parent's
+index 8, its old material type 0xC) that stands for each of this engine's
+material types: the first of h2_effects.c's names for it the map has (the
+material its impacts' effects are found by), else the first whose old
+material type it is - Halo 2's own tie between the two -; NONE none. Made
+once a map (the map's globals and their first material's name its key) */
+H2_ALIGN static short const *h2w_material_stand_ins(struct h2_cache *cache, unsigned long *materials_out, long *count_out)
+{
+	static struct h2_cache *key_cache;
+	static unsigned long key_address, key_first, materials;
+	static long count;
+	static short stand_in[H2W_MATERIAL_TYPES];
+	long matg = h2_cache_tag_find(cache, 'matg', "globals\\globals");
+	struct h2_cache_tag t;
+	unsigned long first;
+	short type;
+
+	*materials_out = 0;
+	*count_out = 0;
+	if (matg == NONE || !h2_cache_tag_get(cache, matg, &t))
+		return NULL;
+	first = h2_cache_read32(cache, t.address + 0x150 + 4);
+	if (key_cache != cache || key_address != t.address || key_first != first)
+	{
+		key_cache = cache;
+		key_address = t.address;
+		key_first = first;
+		if (!h2_cache_block(cache, t.address + 0x150, 0xB4, &count, &materials))
+			count = 0, materials = 0;
+		for (type = 0; type < H2W_MATERIAL_TYPES; type++)
+		{
+			long k, m;
+			char const *want;
+
+			stand_in[type] = NONE;
+			/* (a character's type: the body material its model's damage
+			info names, not its flesh. Halo 2 takes a hit's response from
+			the hit region's material - an Elite's armored parts are
+			hard_metal_thin_cov_elite (an impact), its skinned ones
+			soft_organic_flesh_elite (a Battle Rifle round passes through,
+			projectiles.cpp's overpenetrate); this engine's hit carries one
+			type for the whole Elite, which h2_effects.c's table stands in
+			for with its flesh (blue blood). The body material - the Elite's
+			armor - is the region most of it is (4 of its 8 materials, the
+			head, arms, torso and legs) and the material Halo 2's damage
+			info gives its body (read from the Elite's own model); the Grunt's, Jackal's, Marine's body
+			material is their flesh, as their tables have it) */
+			if (type == _material_elite)
+			{
+				/* (the Elite's model - its biped's hlmt at 0x34 - damage
+				info at 0x60, its body material at 4) */
+				long biped = h2_cache_tag_find(cache, 'bipd', "objects\\characters\\elite\\elite_mp");
+				struct h2_cache_tag b, model;
+				long info_count = 0;
+				unsigned long info = 0, body = 0;
+
+				if (biped == NONE)
+					biped = h2_cache_tag_find(cache, 'bipd', "objects\\characters\\elite\\elite");
+				if (biped != NONE && h2_cache_tag_get(cache, biped, &b) && h2_cache_tag_get(cache, h2_cache_reference(cache, b.address + 0x34), &model) &&
+					h2_cache_block(cache, model.address + 0x60, 0xF8, &info_count, &info) && info_count > 0)
+				{
+					body = h2_cache_read32(cache, info + 4);
+				}
+				for (m = 0; body && m < count && stand_in[type] == NONE; m++)
+				{
+					if (h2_cache_read32(cache, materials + 0xB4 * (unsigned long)m) == body)
+						stand_in[type] = (short)m;
+				}
+			}
+			for (k = 0; stand_in[type] == NONE && (want = h2fx_material_stand_in(type, k)) != NULL; k++)
+			{
+				for (m = 0; m < count && stand_in[type] == NONE; m++)
+				{
+					char name[64];
+
+					if (h2_cache_string(cache, h2_cache_read32(cache, materials + 0xB4 * (unsigned long)m), name, sizeof(name)) &&
+						!strcmp(name, want))
+					{
+						stand_in[type] = (short)m;
+					}
+				}
+			}
+			for (m = 0; m < count && stand_in[type] == NONE; m++)
+			{
+				if (h2w_read_short(cache, materials + 0xB4 * (unsigned long)m + 0xC) == type)
+					stand_in[type] = (short)m;
+			}
+		}
+	}
+	*materials_out = materials;
+	*count_out = count;
+	return stand_in;
+}
+
+/* a Halo 2 projectile's (its proj at address) material responses read, and
+the one each of this engine's material types gets: Halo 2's for the global
+material standing for it (h2w_material_stand_ins), found as projectiles.cpp's
+projectile_get_material_response finds it - the material's own, else its
+parent's, and so on up; none at all: Halo 2's zero response, an impact */
+H2_ALIGN static void h2w_responses_read(struct h2_cache *cache, unsigned long address, struct h2w_responses *out)
+{
+	long count, i, material_count;
+	unsigned long block, materials;
+	short const *stand_in;
+	short type;
+
+	memset(out, 0, sizeof(*out));
+	for (type = 0; type < H2W_MATERIAL_TYPES; type++)
+		out->of_type[type] = H2W_RESPONSE_STAND_IN;
+	if (!h2_cache_block(cache, address + 0x19C, 0x58, &count, &block) || count < 1)
+		return;
+	for (i = 0; i < count && i < H2W_MAXIMUM_RESPONSES; i++)
+	{
+		unsigned long at = block + 0x58 * (unsigned long)i;
+		struct h2w_response *o = &out->responses[i];
+
+		o->flags = (unsigned short)h2w_read_short(cache, at);
+		o->response = h2w_read_short(cache, at + 2);
+		o->material = h2w_read_short(cache, at + 0x10);
+		o->potential = h2w_read_short(cache, at + 0x14);
+		o->potential_flags = (unsigned short)h2w_read_short(cache, at + 0x16);
+		o->chance = h2w_read_real(cache, at + 0x18);
+		o->angles[0] = h2w_read_real(cache, at + 0x1C);
+		o->angles[1] = h2w_read_real(cache, at + 0x20);
+		o->velocities[0] = h2w_read_real(cache, at + 0x24);
+		o->velocities[1] = h2w_read_real(cache, at + 0x28);
+		o->scale_by = h2w_read_short(cache, at + 0x34);
+		o->angular_noise = h2w_read_real(cache, at + 0x38);
+		o->velocity_noise = h2w_read_real(cache, at + 0x3C);
+		o->initial_friction = h2w_read_real(cache, at + 0x48);
+		o->maximum_distance = h2w_read_real(cache, at + 0x4C);
+		o->frictions[0] = h2w_read_real(cache, at + 0x50);
+		o->frictions[1] = h2w_read_real(cache, at + 0x54);
+	}
+	out->count = (short)i;
+	if (count > H2W_MAXIMUM_RESPONSES)
+		platform_log("h2 weapons: a projectile with %ld material responses: the first %d kept", count, (int)H2W_MAXIMUM_RESPONSES);
+	if (!(stand_in = h2w_material_stand_ins(cache, &materials, &material_count)))
+		return;
+	for (type = 0; type < H2W_MATERIAL_TYPES; type++)
+	{
+		short material = stand_in[type];
+		long depth;
+
+		if (material == NONE)
+			continue;
+		out->of_type[type] = H2W_RESPONSE_NONE;
+		for (depth = 0; depth < 32 && material >= 0 && material < material_count; depth++)
+		{
+			for (i = 0; i < out->count && out->responses[i].material != material; i++)
+				;
+			if (i < out->count)
+			{
+				out->of_type[type] = (signed char)i;
+				break;
+			}
+			material = h2w_read_short(cache, materials + 0xB4 * (unsigned long)material + 8);
+		}
+	}
+}
+
+/* Halo 2's response (impact, fizzle, overpenetrate, attach, bounce, bounce
+as a dud, fizzle with a ricochet - projectiles.cpp's switch on it) as this
+engine's (disappear, detonate, reflect, overpenetrate, attach) */
+H2_ALIGN static short h2w_response_type(short response)
+{
+	static short const types[] =
+	{
+		_projectile_material_response_detonate, _projectile_material_response_disappear, _projectile_material_response_overpenetrate,
+		_projectile_material_response_attach, _projectile_material_response_reflect, _projectile_material_response_reflect,
+		_projectile_material_response_disappear,
+	};
+
+	return response >= 0 && response < (short)NUMBEROF(types) ? types[response] : _projectile_material_response_detonate;
+}
+
+/* a projectile's material responses (the stand-in's, root's: a material
+type each) Halo 2's (h2w_responses_read's): what each does - its response,
+its potential one and when, the noises, frictions and how far it passes
+through -; their effects stay (h2_effects.c writes Halo 2's by the response
+each has now). HALO_H2_RESPONSES_OLD: the stand-in's as they were */
+H2_ALIGN static void h2w_responses_write(struct region *r, unsigned long root, struct h2w_responses const *in)
+{
+	static struct h2w_response const zero;
+	long count, e;
+	unsigned long responses;
+
+	if (!in->count || getenv("HALO_H2_RESPONSES_OLD"))
+		return;
+	count = (long)read32(region_at(r, root + offsetof(struct projectile_definition, projectile.material_responses)));
+	responses = read32(region_at(r, root + offsetof(struct projectile_definition, projectile.material_responses) + 4));
+	if (!responses)
+		return;
+	for (e = 0; e < count && e < H2W_MATERIAL_TYPES; e++)
+	{
+		unsigned long at = responses - r->link + sizeof(struct projectile_material_response_definition) * (unsigned long)e;
+		struct h2w_response const *h = in->of_type[e] >= 0 ? &in->responses[(long)in->of_type[e]] : &zero;
+		short potential = h2w_response_type(h->potential);
+
+		if (in->of_type[e] == H2W_RESPONSE_STAND_IN)
+			continue;
+#define H2W_RESPONSE_AT(field) region_at(r, at + offsetof(struct projectile_material_response_definition, field))
+		/* ("cannot be overpenetrated", bit 0 in both) */
+		write16(H2W_RESPONSE_AT(flags), h->flags & 1);
+		write16(H2W_RESPONSE_AT(default_response), h2w_response_type(h->response));
+		/* (the potential one: Halo 2's a chance of it, this engine's a
+		fraction skipped; none - no chance, or this engine's response 0,
+		which it takes as none - skipped always. "Only against units" bit 0
+		in both; Halo 2's "never against units" this engine has not) */
+		write16(H2W_RESPONSE_AT(potential_response), potential);
+		write16(H2W_RESPONSE_AT(potential_flags), h->potential_flags & 1);
+		writef(H2W_RESPONSE_AT(potential_skip_fraction), h->chance > 0.0f && potential ? (h->chance >= 1.0f ? 0.0f : 1.0f - h->chance) : 1.0f);
+		writef(H2W_RESPONSE_AT(potential_angle_lower_bound), h->angles[0]);
+		writef(H2W_RESPONSE_AT(potential_angle_upper_bound), h->angles[1]);
+		/* (speeds: Halo 2's world units a second, this engine's a tick) */
+		writef(H2W_RESPONSE_AT(potential_velocity_lower_bound), h->velocities[0] / 30.0f);
+		writef(H2W_RESPONSE_AT(potential_velocity_upper_bound), h->velocities[1] / 30.0f);
+		write16(H2W_RESPONSE_AT(scale_effects_by), h->scale_by);
+		writef(H2W_RESPONSE_AT(angular_noise), h->angular_noise);
+		writef(H2W_RESPONSE_AT(velocity_noise), h->velocity_noise / 30.0f);
+		writef(H2W_RESPONSE_AT(initial_friction), h->initial_friction);
+		writef(H2W_RESPONSE_AT(maximum_distance), h->maximum_distance);
+		writef(H2W_RESPONSE_AT(parallel_friction), h->frictions[0]);
+		writef(H2W_RESPONSE_AT(perpendicular_friction), h->frictions[1]);
+#undef H2W_RESPONSE_AT
+	}
+	if (getenv("HALO_H2_RESPONSES_LOG"))
+	{
+		char line[H2W_MATERIAL_TYPES * 4 + 1];
+
+		for (e = 0; e < H2W_MATERIAL_TYPES; e++)
+		{
+			short type = e < count ? (short)read16(region_at(r, responses - r->link +
+				sizeof(struct projectile_material_response_definition) * (unsigned long)e +
+				offsetof(struct projectile_material_response_definition, default_response))) : -1;
+
+			line[e] = in->of_type[e] == H2W_RESPONSE_STAND_IN ? '.' : "xdrpa"[type >= 0 && type < 5 ? type : 1];
+		}
+		line[H2W_MATERIAL_TYPES] = 0;
+		platform_log("h2 weapons: responses %s (%d of Halo 2's)", line, (int)in->count);
+	}
+}
+
 /* a Halo 2 projectile's fields (MCC's proj layout); p->tag NONE if none */
 H2_ALIGN static void h2w_projectile_read(struct h2_cache *cache, long tag, struct h2w_projectile *p)
 {
@@ -4106,6 +4386,7 @@ H2_ALIGN static void h2w_projectile_read(struct h2_cache *cache, long tag, struc
 	p->guided_angular_velocity[1] = h2w_read_real(cache, t.address + 0x188);
 	p->acceleration_range[0] = h2w_read_real(cache, t.address + 0x18C);
 	p->acceleration_range[1] = h2w_read_real(cache, t.address + 0x190);
+	h2w_responses_read(cache, t.address, &p->responses);
 	platform_log("h2 weapons: %s: flags %lx, timer %d %.2f..%.2f, range %.0f, super %d, velocity %.1f..%.1f over %.0f..%.0f, "
 		"guided %.1f..%.1f deg/s, damage range %.1f..%.1f, gravity %.2f; damage %s%s%s%s", tag_short_name(h2_cache_tag_name(cache, tag)),
 		p->flags, (int)p->timer_starts, p->timer[0], p->timer[1], p->maximum_range, (int)p->super_detonation_count, p->velocity[0], p->velocity[1],
@@ -4118,10 +4399,13 @@ H2_ALIGN static void h2w_projectile_read(struct h2_cache *cache, long tag, struc
 /* a Halo 2 weapon's (its weap at address) barrels: the one its first
 trigger fires (the trigger's primary barrel, @8 of its 0x40; Halo 2's
 latch-zoom fires its secondary, @A, when zoomed - the carbine's and the
-battle rifle's the same barrel) and the second it has (the trigger's
-secondary barrel where it is another - the plasma pistol's overcharge -,
-else the barrel after the first, as before), from the barrels (@2D0, 0xEC
-each) */
+battle rifle's the same barrel) and the second a trigger fires (the first
+trigger's secondary barrel where it is another - the plasma pistol's
+overcharge, the rocket launcher's locked rocket, the horn's charge -, else
+the second trigger's primary - the Banshee's fuel rod, the Scorpion's
+machine gun -; none: no trigger fires another - the flak cannon's second
+barrel, empty in MCC, was taken as the barrel after the first), from the
+barrels (@2D0, 0xEC each) */
 H2_ALIGN static void h2w_barrels_read(struct h2_cache *cache, unsigned long address, struct h2w_weapon *w)
 {
 	long count, trigger_count;
@@ -4138,13 +4422,13 @@ H2_ALIGN static void h2w_barrels_read(struct h2_cache *cache, unsigned long addr
 		secondary = h2w_read_short(cache, triggers + 0xA);
 		if (primary < 0 || primary >= count)
 			primary = 0;
+		if ((secondary < 0 || secondary >= count || secondary == primary) && trigger_count > 1)
+			secondary = h2w_read_short(cache, triggers + 0x40 + 8);
 	}
 	w->barrel_index = primary;
 	w->barrel = barrels + 0xEC * (unsigned long)primary;
 	if (secondary >= 0 && secondary < count && secondary != primary)
 		w->second_barrel_index = secondary;
-	else if (primary == 0 && count > 1)
-		w->second_barrel_index = 1;
 }
 
 /* Halo 2's weapon of a kind made; NULL if it cannot be */
@@ -4987,18 +5271,14 @@ H2_ALIGN static void h2w_grenade_read(struct h2_cache *cache, char const *name, 
 		out->gravity_scale = h2w_read_real(cache, t.address + 0x164);
 		h2w_grenade_jpt_read(cache, h2_cache_reference(cache, t.address + 0x100), &out->explosion);
 		h2w_grenade_jpt_read(cache, h2_cache_reference(cache, t.address + 0x108), &out->attached);
-		out->friction_parallel = out->friction_perpendicular = -1.0f;
-		/* (the material responses, 0x58 each: the first is the default material's) */
-		if (h2_cache_block(cache, t.address + 0x19C, 0x58, &count, &block) && count > 0)
-		{
-			out->friction_parallel = h2w_read_real(cache, block + 0x50);
-			out->friction_perpendicular = h2w_read_real(cache, block + 0x54);
-		}
+		/* (its material responses: every one, each material type its own) */
+		h2w_responses_read(cache, t.address, &out->responses);
 		out->valid = out->explosion.valid;
 		if (getenv("HALO_H2_DEBUG") || getenv("HALO_H2_GRENADE_LOG"))
 			fprintf(stderr, "h2 grenade: %s: timer starts %d arming %.2f timer %.2f..%.2f danger %.2f friction %.2f/%.2f explosion %.2f..%.2f "
 				"damage %.0f..%.0f..%.0f attached %.0f\n", name, out->timer_starts, out->arming, out->timer[0], out->timer[1],
-				out->danger_radius, out->friction_parallel, out->friction_perpendicular, out->explosion.radius[0],
+				out->danger_radius, out->responses.count ? out->responses.responses[0].frictions[0] : -1.0f,
+				out->responses.count ? out->responses.responses[0].frictions[1] : -1.0f, out->explosion.radius[0],
 				out->explosion.radius[1], out->explosion.damage_lower, out->explosion.damage_upper[0], out->explosion.damage_upper[1],
 				out->attached.valid ? out->attached.damage_upper[1] : 0.0f);
 		return;
@@ -6094,6 +6374,7 @@ H2_ALIGN static void h2w_projectile_values_write(struct region *r, unsigned long
 		port.damage_range = p->air_damage_range[1];
 	}
 	memcpy(region_at(r, root + offsetof(struct projectile_definition, object.unused2) + 4 * H2_OBJECT_PORT_WORD), &port, sizeof(port));
+	h2w_responses_write(r, root, &p->responses);
 }
 
 H2_ALIGN static void h2w_projectile_write(struct build *build, struct region *r, unsigned long instances, unsigned long root,
@@ -6534,30 +6815,22 @@ H2_ALIGN static unsigned long h2w_grenade_values_write(struct h2_cache *cache, s
 	attached_done:
 		h2w_grenade_category_write(cache, r, damage_root, g->explosion.tag);
 	}
-	/* the bounce: every response that reflects has Halo 2's frictions */
+	/* its material responses Halo 2's: the bounce (its frictions), passing
+	through water, sticking, a material type each (h2w_responses_write) */
+	h2w_responses_write(r, root, &g->responses);
 	count = (long)read32(region_at(r, root + offsetof(struct projectile_definition, projectile.material_responses)));
 	responses = read32(region_at(r, root + offsetof(struct projectile_definition, projectile.material_responses) + 4));
-	if (g->friction_parallel >= 0.0f && responses)
+	for (e = 0; e < count && responses && getenv("HALO_H2_GRENADE_LOG"); e++)
 	{
-		for (e = 0; e < count; e++)
-		{
-			unsigned long element = responses - r->link + sizeof(struct projectile_material_response_definition) * e;
+		unsigned long element = responses - r->link + sizeof(struct projectile_material_response_definition) * e;
 
-			if (getenv("HALO_H2_GRENADE_LOG"))
-				fprintf(stderr, "h2 grenade: slot %ld response %ld: default %d potential %d flags %04x chance-skip %.2f friction %.2f/%.2f\n", slot, e,
-					(short)read16(region_at(r, element + offsetof(struct projectile_material_response_definition, default_response))),
-					(short)read16(region_at(r, element + offsetof(struct projectile_material_response_definition, potential_response))),
-					read16(region_at(r, element + offsetof(struct projectile_material_response_definition, potential_flags))),
-					readf(region_at(r, element + offsetof(struct projectile_material_response_definition, potential_skip_fraction))),
-					readf(region_at(r, element + offsetof(struct projectile_material_response_definition, parallel_friction))),
-					readf(region_at(r, element + offsetof(struct projectile_material_response_definition, perpendicular_friction))));
-			if ((short)read16(region_at(r, element + offsetof(struct projectile_material_response_definition, default_response))) !=
-				_projectile_material_response_reflect)
-				continue;
-			writef(region_at(r, element + offsetof(struct projectile_material_response_definition, parallel_friction)), g->friction_parallel);
-			writef(region_at(r, element + offsetof(struct projectile_material_response_definition, perpendicular_friction)),
-				g->friction_perpendicular);
-		}
+		fprintf(stderr, "h2 grenade: slot %ld response %ld: default %d potential %d flags %04x chance-skip %.2f friction %.2f/%.2f\n", slot, e,
+			(short)read16(region_at(r, element + offsetof(struct projectile_material_response_definition, default_response))),
+			(short)read16(region_at(r, element + offsetof(struct projectile_material_response_definition, potential_response))),
+			read16(region_at(r, element + offsetof(struct projectile_material_response_definition, potential_flags))),
+			readf(region_at(r, element + offsetof(struct projectile_material_response_definition, potential_skip_fraction))),
+			readf(region_at(r, element + offsetof(struct projectile_material_response_definition, parallel_friction))),
+			readf(region_at(r, element + offsetof(struct projectile_material_response_definition, perpendicular_friction))));
 	}
 	return attached_root;
 }
