@@ -214,6 +214,10 @@ void platform_log(const char *format, ...);
 #ifdef HALO_LINUX
 /* (HALO_TICK_PROFILE=2) objects_update's phases: objects_phases.h */
 #include "objects_phases.h"
+#include "ptick.h"
+
+/* (port, ptick.h) the list half of light_reconnect_to_map, below */
+void light_reconnect_to_map_list_half(long light_index);
 #else
 #define HALO_OBJECTS_PHASE_PUSH(phase) ((void)0)
 #define HALO_OBJECTS_PHASE_POP() ((void)0)
@@ -2022,6 +2026,15 @@ void light_disconnect_from_map(
 	HALO_OBJECTS_PHASE_PUSH(_objects_phase_lights);
 	struct light_datum *light = light_get(light_index);
 
+#ifdef HALO_LINUX
+	/* (port, ptick.h) recorded by a speculative run, done at its commit */
+	if (halo_ptick_defer_object(_ptick_deferred_light_disconnect, light_index))
+	{
+		HALO_OBJECTS_PHASE_POP();
+		return;
+	}
+#endif
+
 	if (TEST_FLAG(light->flags, _point_light_connects_to_map_bit))
 	{
 		match_assert(
@@ -2627,6 +2640,31 @@ void light_reconnect_to_map(
 		normalize3d(&light->up);
 	}
 
+#ifdef HALO_LINUX
+	/* (port, ptick.h) the shared-list half: now, or recorded for the commit
+	(the position above is the light's own, written now) */
+	if (halo_ptick_defer_object(_ptick_deferred_lights, light_index))
+	{
+		HALO_OBJECTS_PHASE_POP();
+		return;
+	}
+	light_reconnect_to_map_list_half(light_index);
+	HALO_OBJECTS_PHASE_POP();
+	return;
+}
+
+/* (port, ptick.h) the half of light_reconnect_to_map that relinks the light into
+the light cluster partition (above) */
+void light_reconnect_to_map_list_half(
+	long light_index)
+{
+	HALO_OBJECTS_PHASE_PUSH(_objects_phase_lights);
+	struct light_datum *light = light_get(light_index);
+	struct location location;
+	real_point3d position;
+	real radius;
+
+#endif
 	if (TEST_FLAG(light->flags, _point_light_connects_to_map_bit))
 	{
 		light_compute_bounding_sphere(
@@ -2747,6 +2785,13 @@ static boolean light_dark_lights_enabled(
 		enabled = setting && *setting ? atoi(setting) != 0 : 1;
 	}
 	return enabled;
+}
+
+/* (ptick.c) an attached light's datum and size, for the tree's snapshot */
+void *halo_ptick_light_datum(long light_index, long *size)
+{
+	*size = light_data->size;
+	return light_get(light_index);
 }
 
 void light_attached_reconnect(

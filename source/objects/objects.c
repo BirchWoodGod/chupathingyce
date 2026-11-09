@@ -563,6 +563,13 @@ void object_set_garbage(
 	struct object_datum* object = object_get(object_index);
 	
 	long garbage_object_index;
+
+#ifdef HALO_LINUX
+	/* (ptick.h) the garbage list is the objects' global state: a speculative
+	run that would change it stops */
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "garbage list") || halo_ptick_speculating)
+		return;
+#endif
 	for (garbage_object_index = object_globals->first_garbage_object_index;
 		garbage_object_index!=NONE;
 		garbage_object_index = garbage_object->object.next_garbage_object_index)
@@ -620,6 +627,10 @@ void object_set_garbage(
 void garbage_collect_now(
 	void)
 {
+#ifdef HALO_LINUX
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "garbage collect now") || halo_ptick_speculating)
+		return;
+#endif
 	object_globals->force_garbage_collection = TRUE;
 
 	return;
@@ -956,6 +967,37 @@ void object_marker_end(
 }
 
 #ifdef HALO_LINUX
+/* (ptick.c) the object globals block, saved around a speculative run (its
+counters, the garbage list head) */
+void *halo_ptick_object_globals(long *size)
+{
+	*size = sizeof(*object_globals);
+	return object_globals;
+}
+
+void halo_ptick_object_globals_set(void *block)
+{
+	object_globals = (struct object_globals *)block;
+}
+
+/* (ptick.c) a speculation's private copy folded into the real block at its
+commit: the active garbage count is a sum (its increments added), the
+rest must not have changed meanwhile. Returns 0 when the speculation is
+invalid */
+int halo_ptick_object_globals_merge(const void *start, const void *end)
+{
+	const struct object_globals *s = (const struct object_globals *)start, *e = (const struct object_globals *)end;
+	struct object_globals real = *object_globals, probe = *s;
+
+	probe.active_garbage_object_count = real.active_garbage_object_count;
+	if (memcmp(&probe, &real, sizeof(real)) != 0)
+		return 0;
+	object_globals->active_garbage_object_count += (short)(e->active_garbage_object_count - s->active_garbage_object_count);
+	if (e->first_garbage_object_index != s->first_garbage_object_index || e->force_garbage_collection != s->force_garbage_collection)
+		return 0;
+	return 1;
+}
+
 /* (ptick.c) a marker session a speculative run's longjmp left open */
 void halo_ptick_object_marker_cleanup(void)
 {
@@ -1578,6 +1620,29 @@ void object_placement_data_new(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port, ptick.h) the shared-list half of object_disconnect_from_map (above) */
+void object_disconnect_from_map_list_half(
+	long object_index)
+{
+	struct object_header_datum *header = object_header_get(object_index);
+	struct object_datum *object = header->datum;
+
+	cluster_partition_disconnect(
+		(TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ?
+			&collideable_object_cluster_partition :
+			&noncollideable_object_cluster_partition
+		),
+		object_index,
+		&object->object.first_cluster_reference_index);
+
+	if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
+	{
+		object_deactivate(object_index);
+	}
+}
+#endif
+
 void object_disconnect_from_map(
 	long object_index)
 {
@@ -1591,21 +1656,8 @@ void object_disconnect_from_map(
 	{
 		object_remove_from_list(&object_get(object->object.parent_object_index)->object.first_child_object_index, object_index);
 	}
-	else if (!halo_ptick_defer(_ptick_deferred_disconnect)) /* (port, ptick.h: recorded for the commit) */
-	{
-		cluster_partition_disconnect(
-			(TEST_FLAG(object_get(object_index)->object.flags, _object_has_collision_model_bit) ?
-				&collideable_object_cluster_partition :
-				&noncollideable_object_cluster_partition
-			),
-			object_index,
-			&object->object.first_cluster_reference_index);
-
-		if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
-		{
-			object_deactivate(object_index);
-		}
-	}
+	else if (!halo_ptick_defer_object(_ptick_deferred_disconnect, object_index)) /* (port, ptick.h: now, or at the commit) */
+		object_disconnect_from_map_list_half(object_index);
 
 	SET_FLAG(object->object.flags, _object_connected_to_map_bit, FALSE);
 	SET_FLAG(header->flags, _object_header_connected_to_map_bit, FALSE);
@@ -2290,6 +2342,48 @@ static boolean object_carrier_location(
 
 static boolean object_has_always_active_child(long object_index);
 
+#ifdef HALO_LINUX
+/* (port, ptick.h) the half of object_reconnect_to_map that touches the shared
+cluster lists and the activation: run at once by a serial update, recorded by a
+speculative one and replayed at its commit (the object's fields are then
+what the serial run would have had at this point) */
+void object_reconnect_to_map_list_half(
+	long object_index)
+{
+	struct object_header_datum *header = object_header_get(object_index);
+	struct object_datum *object = header->datum;
+
+	cluster_partition_reconnect(
+		(TEST_FLAG(object_get(object_index)->object.flags, _object_has_collision_model_bit) ?
+			&collideable_object_cluster_partition :
+			&noncollideable_object_cluster_partition
+		),
+		object_index,
+		&object->object.first_cluster_reference_index,
+		&object->object.bounding_sphere_center,
+		object->object.bounding_sphere_radius,
+		&object->object.location);
+
+	if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
+	{
+		/* (port: a root carrying an always-active child stays active -
+		object_has_always_active_child, objects_update) */
+		if ((header->cluster_index==NONE || !BIT_VECTOR_TEST_FLAG(players_get_combined_pvs(), header->cluster_index)) &&
+			!(header->cluster_index != NONE && object_has_always_active_child(object_index)))
+		{
+			if (TEST_FLAG(object->object.flags, _object_deleted_when_deactivated_bit))
+			{
+				object_delete(object_index);
+			}
+		}
+		else
+		{
+			object_activate(object_index);
+		}
+	}
+}
+#endif
+
 void object_reconnect_to_map(
 	long object_index,
 	struct location const *location)
@@ -2369,39 +2463,9 @@ void object_reconnect_to_map(
 
 		SET_FLAG(header->flags, _object_header_child_bit, FALSE);
 
-		/* (port, ptick.h) a speculative run records the list half and the
-		activation for the commit; the object's own fields above are set now */
-		if (!halo_ptick_defer(_ptick_deferred_reconnect))
-		{
-		cluster_partition_reconnect(
-			(TEST_FLAG(object_get(object_index)->object.flags, _object_has_collision_model_bit) ?
-				&collideable_object_cluster_partition :
-				&noncollideable_object_cluster_partition
-			),
-			object_index,
-			&object->object.first_cluster_reference_index,
-			&object->object.bounding_sphere_center,
-			object->object.bounding_sphere_radius,
-			&object->object.location);
-
-		if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
-		{
-			/* (port: a root carrying an always-active child stays active -
-			object_has_always_active_child, objects_update) */
-			if ((header->cluster_index==NONE || !BIT_VECTOR_TEST_FLAG(players_get_combined_pvs(), header->cluster_index)) &&
-				!(header->cluster_index != NONE && object_has_always_active_child(object_index)))
-			{
-				if (TEST_FLAG(object->object.flags, _object_deleted_when_deactivated_bit))
-				{
-					object_delete(object_index);
-				}
-			}
-			else
-			{
-				object_activate(object_index);
-			}
-		}
-		} /* (ptick deferral) */
+		/* (port, ptick.h) the shared-list half: now, or recorded for the commit */
+		if (!halo_ptick_defer_object(_ptick_deferred_reconnect, object_index))
+			object_reconnect_to_map_list_half(object_index);
 	}
 
 	SET_FLAG(object->object.flags, _object_connected_to_map_bit, TRUE);
@@ -4785,11 +4849,8 @@ static boolean object_update(
 			if (!objects_resting_lights_unchanged(object_index, header, object))
 #endif
 			{
-			/* (port, ptick.h: a speculative run records it for the commit) */
-			if (!halo_ptick_defer(_ptick_deferred_lights))
-			{
+			/* (port, ptick.h: a speculative run records each light's list half, object_lights.c) */
 			OBJECT_STEP_BEGIN(_objects_phase_lights); object_connect_lights(object_index, TRUE, TRUE); OBJECT_STEP_END();
-			}
 			}
 		}
 
@@ -5746,6 +5807,16 @@ static boolean objects_hitch_object_update(long object_index, short type)
 	int slot;
 	boolean active;
 
+	/* (port) HALO_PTICK=2: the root speculated at its serial point and kept
+	when valid (ptick.h); otherwise the update as before */
+	if (halo_ptick_mode() == 2)
+	{
+		int kept_result;
+
+		if (halo_ptick_speculate_commit(object_index, type, object_update_for_ptick, &kept_result))
+			return (boolean)kept_result;
+		return object_update(object_index);
+	}
 	/* (port) HALO_PTICK=1: the speculative DRY run before the update (ptick.h) */
 	if (halo_ptick_mode() == 1)
 	{

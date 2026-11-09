@@ -1269,7 +1269,15 @@ void particle_new(
 	particle->definition_index = data->definition_index;
 	particle->local_player_index = (byte)data->local_player_index;
 	particle->object_index = data->object_index;
+#ifdef HALO_LINUX
+	/* port: a particle of no object has no node; the callers' creation data
+	leaves node_index whatever their stack held, which the particle then
+	copied into the game state (the tick hash saw it change with the depth
+	of the stack above; nothing reads it without an object) */
+	particle->node_index = data->object_index == NONE ? 0 : data->node_index;
+#else
 	particle->node_index = data->node_index;
+#endif
 	particle->state = _particle_state_next_sequence_initial;
 	particle->last_rendered_frame_index = render.frame_index;
 

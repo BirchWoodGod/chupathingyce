@@ -3380,6 +3380,16 @@ void actor_kill(
 void actor_died(
 	long actor_index)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	struct actor_datum *actor = actor_get(actor_index);
 	struct actor_variant_definition *actor_variant_definition =
 		actor_variant_definition_get(actor->meta.variant_definition_index);
@@ -3546,6 +3556,16 @@ void actor_swarm_unit_died(
 	long actor_index,
 	long unit_index)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	struct actor_datum *actor = actor_get(actor_index);
 
 	match_assert("c:\\halo\\SOURCE\\ai\\actors.c", 2272, actor->meta.swarm);
@@ -3980,6 +4000,16 @@ void actor_erase(
 	long actor_index,
 	boolean immediate)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	struct actor_datum *actor = actor_get(actor_index);
 
 	if (actor->meta.swarm)

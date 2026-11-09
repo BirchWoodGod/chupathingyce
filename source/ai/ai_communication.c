@@ -5909,6 +5909,16 @@ void ai_communication_event(
 	short information_type,
 	struct ai_information_data *information_data)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	long event_time = game_time_get();
 	char requirements_string[1024];
 	char debug_string[1024];

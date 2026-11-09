@@ -3,13 +3,16 @@
 The parallel game tick's speculation side (ptick.h; the design in
 ~/halo-test-out/ptick-runs/NOTES.md). This file: the mode switch, the
 speculative run of one root's update tree with its snapshot and restore,
-the guards' abort (longjmp), the deferrals' record, and the DRY census.
+the guards' abort (longjmp), the deferrals' record and replay, the chains
+(random seeds, the objects' and units' globals) and the census.
 
 A tree = the root object and every descendant (first_child_object_index,
-next_object_index): what object_update(root) updates. Its snapshot is each
-object's header datum and the whole datum block the header points to
-(data_size bytes: the object datum and its header blocks - node matrices,
-orientations - which object_header_block_allocate places inside it). */
+next_object_index): what object_update(root) updates - and the lights
+attached to them, whose position half light_reconnect_to_map writes during
+the update. Its snapshot is each object's header datum and the whole datum
+block the header points to (data_size bytes: the object datum and its
+header blocks - node matrices, orientations - which object_header_block
+_allocate places inside it), and each attached light's datum. */
 
 #include <setjmp.h>
 #include <stdlib.h>
@@ -31,8 +34,27 @@ void halo_ptick_cluster_marker_cleanup(void);
 /* (tick_hash.c, HALO_PTICK_CHECK) every game-state allocation's hash now */
 int halo_tick_hash_allocations_now(unsigned long long *out, int maximum);
 int halo_game_state_allocation(int index, const char **name, void **base, unsigned long *size);
+void halo_game_state_range(void **base, unsigned long *size);
 /* (collision_usage.c) the collision users' stack a longjmp may leave pushed */
 extern short global_current_collision_user_depth;
+/* (objects.c, units.c) the global blocks every root's update reads and
+writes, their private copies while speculating, and the merge at commit */
+void *halo_ptick_object_globals(long *size);
+void halo_ptick_object_globals_set(void *block);
+int halo_ptick_object_globals_merge(const void *start, const void *end);
+void *halo_ptick_unit_globals(long *size);
+void halo_ptick_unit_globals_set(void *block);
+int halo_ptick_unit_globals_merge(const void *start, const void *end);
+/* (object_lights.c) an attached light's datum */
+void *halo_ptick_light_datum(long light_index, long *size);
+/* the deferred list halves (objects.c, object_lights.c) */
+void object_reconnect_to_map_list_half(long object_index);
+void object_disconnect_from_map_list_half(long object_index);
+void light_reconnect_to_map_list_half(long light_index);
+void light_disconnect_from_map(long light_index);
+/* (random_math.c) the real seeds */
+unsigned long get_random_seed(void);
+unsigned long *get_global_local_random_seed_address(void);
 
 __thread int halo_ptick_speculating;
 
@@ -59,30 +81,76 @@ static int log_enabled(void)
 	return enabled;
 }
 
+/* (HALO_PTICK_CHECK_FROM / _TO: the ticks the check runs in - it hashes the
+whole game state twice per root; _EVERY=n: every nth root) */
 static int check_enabled(void)
 {
 	static int enabled = -1;
+	static long from, to, every;
+	static unsigned long counter;
 
 	if (enabled < 0)
 	{
 		const char *setting = getenv("HALO_PTICK_CHECK");
 
 		enabled = setting && atoi(setting) != 0;
+		from = getenv("HALO_PTICK_CHECK_FROM") ? atol(getenv("HALO_PTICK_CHECK_FROM")) : 0;
+		to = getenv("HALO_PTICK_CHECK_TO") ? atol(getenv("HALO_PTICK_CHECK_TO")) : 0x7FFFFFFFL;
+		every = getenv("HALO_PTICK_CHECK_EVERY") ? atol(getenv("HALO_PTICK_CHECK_EVERY")) : 1;
+		if (enabled)
+			platform_log("ptick-check: on, ticks %ld..%ld, every %ld root", from, to, every);
 	}
-	return enabled;
+	if (!enabled || game_time_get() < from || game_time_get() > to)
+		return 0;
+	if (every > 1 && (counter++ % (unsigned long)every) != 0)
+		return 0;
+	return 1;
 }
+
+static int soft_mask(void)
+{
+	static int mask = -1;
+
+	if (mask < 0)
+	{
+		const char *setting = getenv("HALO_PTICK_SOFT");
+
+		mask = setting ? (int)strtol(setting, NULL, 0) : 0;
+		/* never soft: a pool block refused makes object_new compact the
+		pool (every object moved: no snapshot survives that, and it takes
+		100+ ms); a datum refused in the objects array has the same callers.
+		"+creation" is then an upper bound: the roots clean under the other
+		deferrals plus those that stopped at a creation */
+		mask &= ~((1 << _ptick_abort_pool) | (1 << _ptick_abort_datum_new) | (1 << _ptick_abort_tree_too_big));
+	}
+	return mask;
+}
+
+/* the random draws are a chain: in KEEP (and later modes) a speculation
+draws from the stand-in seeds and the commit applies them (below) */
+#define RANDOM_BITS ((1 << _ptick_abort_random) | (1 << _ptick_abort_local_random))
 
 /* ---------- the speculative run's state (the thread's own) */
 
-#define PTICK_TREE_MAXIMUM 32
+#define PTICK_TREE_MAXIMUM 48
 #define PTICK_SNAPSHOT_BYTES (512 * 1024)
+#define PTICK_DEFERRED_MAXIMUM 128
 
-struct tree_object
+struct snapshot_entry
 {
-	long object_index;
+	/* an object (header kept too) or an attached light */
+	long index;
+	int is_light;
 	struct object_header_datum header;
+	void *base;
 	unsigned long offset;
 	unsigned long size;
+};
+
+struct deferred_entry
+{
+	short what;
+	long index;
 };
 
 static __thread struct
@@ -92,19 +160,27 @@ static __thread struct
 	int abort_reason;
 	const char *abort_name;
 	int phases_mark;
+	short collision_user_depth;
 	/* the tree's snapshot */
 	int count;
-	struct tree_object objects[PTICK_TREE_MAXIMUM];
+	struct snapshot_entry entries[PTICK_TREE_MAXIMUM];
 	unsigned long used;
-	/* the deferrals this item recorded */
-	unsigned long deferred[NUMBER_OF_PTICK_DEFERRALS];
-	/* HALO_PTICK_SOFT: the side effects passed over (a bit per reason) and
-	the stand-in random seeds (global, local) */
+	/* the deferrals this item recorded, in order */
+	struct deferred_entry deferred[PTICK_DEFERRED_MAXIMUM];
+	int deferred_count;
+	unsigned long deferred_counts[NUMBER_OF_PTICK_DEFERRALS];
+	/* HALO_PTICK_SOFT / the chains: the side effects passed over (a bit
+	per reason) and the stand-in random seeds (global, local), started at
+	the real values */
 	unsigned soft_hits;
 	unsigned long soft_counts[NUMBER_OF_PTICK_ABORTS];
-	unsigned long seeds[2];
+	unsigned long seeds_start[2], seeds[2];
+	/* the global blocks: the real pointers, the start copies and the
+	private copies the run works on */
+	struct { void *real; long size; unsigned char *start, *copy; } globals[2];
 } run;
 static __thread unsigned char *snapshot;
+static __thread unsigned char *globals_storage;
 
 /* ---------- the census (the tick thread's) */
 
@@ -137,41 +213,16 @@ static struct
 	unsigned long long bins_us[1 << NUMBER_OF_PTICK_ABORTS];
 	unsigned long soft_events[NUMBER_OF_PTICK_ABORTS];
 	unsigned long drawing_roots, random_draws;
+	/* KEEP: kept, rerun (by reason), chain conflicts, replays */
+	unsigned long kept, rerun, chain_conflicts[3], replayed;
+	unsigned long long kept_us, rerun_us;
 } census;
-
-static int soft_mask(void)
-{
-	static int mask = -1;
-
-	if (mask < 0)
-	{
-		const char *setting = getenv("HALO_PTICK_SOFT");
-
-		mask = setting ? (int)strtol(setting, NULL, 0) : 0;
-	}
-	return mask;
-}
-
-/* the roots whose side effects all lie in the set, and their time */
-static void bins_in_set(unsigned set, unsigned long *roots, unsigned long long *us)
-{
-	unsigned hits;
-
-	*roots = 0;
-	*us = 0;
-	for (hits = 0; hits < (1u << NUMBER_OF_PTICK_ABORTS); hits++)
-		if ((hits & ~set) == 0)
-		{
-			*roots += census.bins[hits];
-			*us += census.bins_us[hits];
-		}
-}
 
 static const char *const abort_names[NUMBER_OF_PTICK_ABORTS] = {
 	"none", "datum_new", "datum_delete", "pool", "random", "local_random", "damage", "sound", "network", "other",
 	"tree_too_big"
 };
-static const char *const deferral_names[NUMBER_OF_PTICK_DEFERRALS] = { "reconnect", "disconnect", "lights" };
+static const char *const deferral_names[NUMBER_OF_PTICK_DEFERRALS] = { "reconnect", "disconnect", "lights", "light_disconnect" };
 static const char *const type_names[CENSUS_TYPES] = {
 	"biped", "vehicle", "weapon", "equipment", "garbage", "projectile", "scenery", "machine", "control",
 	"light_fixture", "placeholder", "sound_scenery", "t12", "t13", "t14", "t15"
@@ -198,15 +249,56 @@ static void census_name(const char *name)
 	}
 }
 
-static void census_report(void)
+/* the roots whose side effects all lie in the set, and their time */
+static void bins_in_set(unsigned set, unsigned long *roots, unsigned long long *us)
+{
+	unsigned hits;
+
+	*roots = 0;
+	*us = 0;
+	for (hits = 0; hits < (1u << NUMBER_OF_PTICK_ABORTS); hits++)
+		if ((hits & ~set) == 0)
+		{
+			*roots += census.bins[hits];
+			*us += census.bins_us[hits];
+		}
+}
+
+#define APPEND(...) do { if (n < (int)sizeof(line) - 1) { int w = snprintf(line + n, sizeof(line) - n, __VA_ARGS__); \
+	n += w > 0 ? w : 0; if (n > (int)sizeof(line) - 1) n = (int)sizeof(line) - 1; } } while (0)
+
+static void census_report(int mode)
 {
 	char line[1024];
 	int n = 0, k;
 
 	if (++census.ticks % 300 || !log_enabled())
 		return;
-#define APPEND(...) do { if (n < (int)sizeof(line) - 1) { int w = snprintf(line + n, sizeof(line) - n, __VA_ARGS__); \
-	n += w > 0 ? w : 0; if (n > (int)sizeof(line) - 1) n = (int)sizeof(line) - 1; } } while (0)
+	if (mode == 2)
+	{
+		APPEND("ptick-keep (300 ticks): roots %.1f/tick, kept %.1f (%.0f%% of roots, %.0f%% of time: kept %.2f ms, rerun %.2f ms); rerun by:",
+			census.roots / 300.0, census.kept / 300.0, census.roots ? 100.0 * census.kept / census.roots : 0.0,
+			census.kept_us + census.rerun_us ? 100.0 * (double)census.kept_us / (double)(census.kept_us + census.rerun_us) : 0.0,
+			census.kept_us / 300000.0, census.rerun_us / 300000.0);
+		for (k = 1; k < NUMBER_OF_PTICK_ABORTS; k++)
+			if (census.aborts[k])
+				APPEND(" %s %.1f", abort_names[k], census.aborts[k] / 300.0);
+		APPEND("; chain conflicts seeds %lu objects %lu units %lu; replayed/tick %.1f (", census.chain_conflicts[0],
+			census.chain_conflicts[1], census.chain_conflicts[2], census.replayed / 300.0);
+		for (k = 0; k < NUMBER_OF_PTICK_DEFERRALS; k++)
+			APPEND("%s%s %.1f", k ? " " : "", deferral_names[k], census.deferred[k] / 300.0);
+		APPEND("); snapshot %.1f KB/tick", census.snapshot_bytes / 300.0 / 1024.0);
+		if (census.trees_too_big)
+			APPEND(", trees too big %lu", census.trees_too_big);
+		platform_log("%s", line);
+		n = 0;
+		APPEND("ptick-keep datum_new arrays:");
+		for (k = 0; k < CENSUS_NAMES && census.name_counts[k]; k++)
+			APPEND(" %s %.1f", census.names[k], census.name_counts[k] / 300.0);
+		platform_log("%s", line);
+		memset(&census, 0, sizeof(census));
+		return;
+	}
 	APPEND("ptick-dry (300 ticks): roots %.1f/tick %.2f ms, clean %.1f (%.0f%% of roots, %.0f%% of time %.2f ms); dry cost %.2f ms/tick;",
 		census.roots / 300.0, census.roots_us / 300000.0, census.clean / 300.0,
 		census.roots ? 100.0 * census.clean / census.roots : 0.0,
@@ -233,21 +325,23 @@ static void census_report(void)
 			{ "+sound", 1u << _ptick_abort_sound },
 			{ "+creation", (1u << _ptick_abort_datum_new) | (1u << _ptick_abort_datum_delete) | (1u << _ptick_abort_pool) },
 			{ "+damage", 1u << _ptick_abort_damage },
-			{ "+random", (1u << _ptick_abort_random) | (1u << _ptick_abort_local_random) },
+			{ "+random", RANDOM_BITS },
 			{ "+sound+creation", (1u << _ptick_abort_sound) | (1u << _ptick_abort_datum_new) | (1u << _ptick_abort_datum_delete) | (1u << _ptick_abort_pool) },
 			{ "+sound+creation+damage", (1u << _ptick_abort_sound) | (1u << _ptick_abort_datum_new) | (1u << _ptick_abort_datum_delete) | (1u << _ptick_abort_pool) | (1u << _ptick_abort_damage) },
-			{ "+all but random", ~((1u << _ptick_abort_random) | (1u << _ptick_abort_local_random) | (1u << _ptick_abort_tree_too_big)) },
+			{ "+all but random", ~(RANDOM_BITS | (1u << _ptick_abort_tree_too_big)) },
 			{ "+everything", ~(1u << _ptick_abort_tree_too_big) },
 		};
 		unsigned k;
 
 		n = 0;
-		APPEND("ptick-dry deferrals (valid roots %% / time %%):");
+		APPEND("ptick-dry deferrals (valid roots %% / time %%; creation = upper bound):");
 		for (k = 0; k < sizeof(sets) / sizeof(sets[0]); k++)
 		{
 			unsigned long roots;
 			unsigned long long us;
 
+			/* (a set with creation in it counts the roots that stopped at
+			a creation as if nothing else followed: an upper bound) */
 			bins_in_set(sets[k].set, &roots, &us);
 			APPEND(" %s %.0f/%.0f;", sets[k].name, census.roots ? 100.0 * roots / census.roots : 0.0,
 				census.roots_us ? 100.0 * (double)us / (double)census.roots_us : 0.0);
@@ -269,17 +363,18 @@ static void census_report(void)
 	for (k = 0; k < CENSUS_NAMES && census.name_counts[k]; k++)
 		APPEND(" %s %.1f", census.names[k], census.name_counts[k] / 300.0);
 	platform_log("%s", line);
-#undef APPEND
 	memset(&census, 0, sizeof(census));
 }
 
 /* ---------- the guards' side */
 
+static int soft_now;
+
 int halo_ptick_guard(int reason, const char *name)
 {
 	if (!halo_ptick_speculating)
 		return 0;
-	if (soft_mask() & (1 << reason))
+	if (soft_now & (1 << reason))
 	{
 		run.soft_hits |= 1u << reason;
 		run.soft_counts[reason]++;
@@ -293,8 +388,6 @@ int halo_ptick_guard(int reason, const char *name)
 	longjmp(run.escape, 1);
 	return 1;
 }
-
-void halo_game_state_range(void **base, unsigned long *size);
 
 int halo_ptick_guard_datum(int reason, const struct data_array *data)
 {
@@ -316,37 +409,74 @@ unsigned long *halo_ptick_soft_random_seed(int local)
 
 int halo_ptick_defer(int what)
 {
+	return halo_ptick_defer_object(what, NONE);
+}
+
+int halo_ptick_defer_object(int what, long index)
+{
 	if (!halo_ptick_speculating)
 		return 0;
 	if (what >= 0 && what < NUMBER_OF_PTICK_DEFERRALS)
-		run.deferred[what]++;
+		run.deferred_counts[what]++;
+	if (run.deferred_count >= PTICK_DEFERRED_MAXIMUM)
+		halo_ptick_guard(_ptick_abort_other, "deferred log full");
+	run.deferred[run.deferred_count].what = (short)what;
+	run.deferred[run.deferred_count].index = index;
+	run.deferred_count++;
 	return 1;
 }
 
 /* ---------- the tree's snapshot */
 
+static int snapshot_add(long index, int is_light, void *base, unsigned long size, const struct object_header_datum *header)
+{
+	struct snapshot_entry *entry;
+
+	if (run.count >= PTICK_TREE_MAXIMUM || run.used + size > PTICK_SNAPSHOT_BYTES)
+		return 0;
+	entry = &run.entries[run.count++];
+	entry->index = index;
+	entry->is_light = is_light;
+	if (header)
+		entry->header = *header;
+	entry->base = base;
+	entry->offset = run.used;
+	entry->size = size;
+	memcpy(snapshot + run.used, base, size);
+	run.used += size;
+	return 1;
+}
+
 static int tree_add(long object_index)
 {
 	struct object_header_datum *header;
+	struct object_datum *object;
+	int k;
 
 	if (object_index == NONE)
 		return 1;
 	header = object_header_get(object_index);
 	if (!header || !header->datum)
 		return 1;
-	if (run.count >= PTICK_TREE_MAXIMUM || run.used + header->data_size > PTICK_SNAPSHOT_BYTES)
+	object = header->datum;
+	if (!snapshot_add(object_index, 0, object, (unsigned long)header->data_size, header))
 		return 0;
-	run.objects[run.count].object_index = object_index;
-	run.objects[run.count].header = *header;
-	run.objects[run.count].offset = run.used;
-	run.objects[run.count].size = (unsigned long)header->data_size;
-	memcpy(snapshot + run.used, header->datum, header->data_size);
-	run.used += header->data_size;
-	run.count++;
+	/* the attached lights (their position half is written in the update) */
+	for (k = 0; k < MAXIMUM_NUMBER_OF_ATTACHMENTS_PER_OBJECT; k++)
+	{
+		if (object->object.attachment_types[k] == _object_attachment_type_light && object->object.attachment_indices[k] != NONE)
+		{
+			long size;
+			void *light = halo_ptick_light_datum(object->object.attachment_indices[k], &size);
+
+			if (light && !snapshot_add(object->object.attachment_indices[k], 1, light, (unsigned long)size, NULL))
+				return 0;
+		}
+	}
 	/* the children, then this object's next sibling */
-	if (!tree_add(header->datum->object.first_child_object_index))
+	if (!tree_add(object->object.first_child_object_index))
 		return 0;
-	if (header->datum->object.parent_object_index != NONE && !tree_add(header->datum->object.next_object_index))
+	if (object->object.parent_object_index != NONE && !tree_add(object->object.next_object_index))
 		return 0;
 	return 1;
 }
@@ -368,19 +498,129 @@ static void snapshot_restore(void)
 
 	for (k = 0; k < run.count; k++)
 	{
-		struct tree_object *entry = &run.objects[k];
-		struct object_header_datum *header = object_header_get(entry->object_index);
+		struct snapshot_entry *entry = &run.entries[k];
 
-		if (!header || !header->datum)
+		if (!entry->is_light)
+		{
+			struct object_header_datum *header = object_header_get(entry->index);
+
+			if (!header || header->datum != entry->base)
+				continue;
+			/* the datum pointer is the header's; everything else of the
+			header is put back, then the datum's bytes */
+			header->identifier = entry->header.identifier;
+			header->flags = entry->header.flags;
+			header->type = entry->header.type;
+			header->cluster_index = entry->header.cluster_index;
+			header->data_size = entry->header.data_size;
+		}
+		memcpy(entry->base, snapshot + entry->offset, entry->size);
+	}
+}
+
+/* ---------- the chains: the global blocks and the seeds */
+
+static void globals_begin(void)
+{
+	int k;
+	long size;
+	unsigned long offset = 0;
+
+	run.globals[0].real = halo_ptick_object_globals(&size);
+	run.globals[0].size = size;
+	run.globals[1].real = halo_ptick_unit_globals(&size);
+	run.globals[1].size = size;
+	if (!globals_storage)
+		globals_storage = (unsigned char *)malloc(4096);
+	for (k = 0; k < 2; k++)
+	{
+		run.globals[k].start = globals_storage + offset;
+		offset += (unsigned long)run.globals[k].size;
+		run.globals[k].copy = globals_storage + offset;
+		offset += (unsigned long)run.globals[k].size;
+		if (!run.globals[k].real || offset > 4096)
+		{
+			run.globals[k].real = NULL;
 			continue;
-		/* the datum pointer is the header's; everything else of the header
-		is put back, then the datum's bytes */
-		header->identifier = entry->header.identifier;
-		header->flags = entry->header.flags;
-		header->type = entry->header.type;
-		header->cluster_index = entry->header.cluster_index;
-		header->data_size = entry->header.data_size;
-		memcpy(header->datum, snapshot + entry->offset, entry->size);
+		}
+		memcpy(run.globals[k].start, run.globals[k].real, run.globals[k].size);
+		memcpy(run.globals[k].copy, run.globals[k].real, run.globals[k].size);
+	}
+	/* the run works on the private copies */
+	if (run.globals[0].real)
+		halo_ptick_object_globals_set(run.globals[0].copy);
+	if (run.globals[1].real)
+		halo_ptick_unit_globals_set(run.globals[1].copy);
+	run.seeds_start[0] = run.seeds[0] = get_random_seed();
+	run.seeds_start[1] = run.seeds[1] = *get_global_local_random_seed_address();
+}
+
+/* the real pointers back (always, after the run) */
+static void globals_end(void)
+{
+	if (run.globals[0].real)
+		halo_ptick_object_globals_set(run.globals[0].real);
+	if (run.globals[1].real)
+		halo_ptick_unit_globals_set(run.globals[1].real);
+}
+
+/* the commit's part: the seeds and the blocks folded into the real ones;
+0 when a chain moved under the speculation (the item is rerun) */
+static int chains_commit(void)
+{
+	/* (the guards are off here: these are the real seeds) */
+	unsigned long *get_global_random_seed_address(void);
+	unsigned long *local_seed = get_global_local_random_seed_address();
+
+	if (get_random_seed() != run.seeds_start[0] || *local_seed != run.seeds_start[1])
+	{
+		census.chain_conflicts[0]++;
+		return 0;
+	}
+	if (run.globals[0].real && !halo_ptick_object_globals_merge(run.globals[0].start, run.globals[0].copy))
+	{
+		census.chain_conflicts[1]++;
+		return 0;
+	}
+	if (run.globals[1].real && !halo_ptick_unit_globals_merge(run.globals[1].start, run.globals[1].copy))
+	{
+		census.chain_conflicts[2]++;
+		return 0;
+	}
+	*get_global_random_seed_address() = run.seeds[0];
+	*local_seed = run.seeds[1];
+	return 1;
+}
+
+/* the deferred list halves, in the order the run recorded them */
+static void deferred_replay(void)
+{
+	int k;
+
+	for (k = 0; k < run.deferred_count; k++)
+	{
+		struct deferred_entry *entry = &run.deferred[k];
+
+		census.replayed++;
+		switch (entry->what)
+		{
+		case _ptick_deferred_reconnect:
+			if (entry->index != NONE && object_header_try_and_get(entry->index))
+				object_reconnect_to_map_list_half(entry->index);
+			break;
+		case _ptick_deferred_disconnect:
+			if (entry->index != NONE && object_header_try_and_get(entry->index))
+				object_disconnect_from_map_list_half(entry->index);
+			break;
+		case _ptick_deferred_lights:
+			if (entry->index != NONE)
+				light_reconnect_to_map_list_half(entry->index);
+			break;
+		case _ptick_deferred_light_disconnect:
+			if (entry->index != NONE)
+				light_disconnect_from_map(entry->index);
+			break;
+		}
 	}
 }
 
@@ -417,68 +657,76 @@ static void check_report(long object_index)
 		census.check_differences++;
 }
 
-/* ---------- the DRY run */
+/* ---------- the speculative run itself (DRY and KEEP share it) */
+
+/* snapshot + run; returns the abort reason (none = completed). The tree is
+NOT restored and the chains' real pointers ARE back: the caller decides */
+static int speculate(long object_index, int (*update)(long object_index), int *result, int soft)
+{
+	run.aborted = 0;
+	run.abort_reason = _ptick_abort_none;
+	run.abort_name = NULL;
+	run.deferred_count = 0;
+	memset(run.deferred_counts, 0, sizeof(run.deferred_counts));
+	run.soft_hits = 0;
+	memset(run.soft_counts, 0, sizeof(run.soft_counts));
+	soft_now = soft;
+	if (!snapshot_take(object_index))
+		return _ptick_abort_tree_too_big;
+	census.snapshot_bytes += run.used;
+	globals_begin();
+	run.phases_mark = halo_objects_phases_mark();
+	run.collision_user_depth = global_current_collision_user_depth;
+	if (setjmp(run.escape) == 0)
+	{
+		halo_ptick_speculating = 1;
+		*result = update(object_index);
+		halo_ptick_speculating = 0;
+		globals_end();
+		return _ptick_abort_none;
+	}
+	/* the guard's longjmp: whatever the run left open (the phase stack,
+	the collision users' stack - a vehicle's update pushes one around its
+	physics -, a marker session) */
+	halo_ptick_speculating = 0;
+	globals_end();
+	global_current_collision_user_depth = run.collision_user_depth;
+	halo_objects_phases_unwind(run.phases_mark);
+	halo_ptick_object_marker_cleanup();
+	halo_ptick_cluster_marker_cleanup();
+	if (run.abort_reason == _ptick_abort_datum_new || run.abort_reason == _ptick_abort_datum_delete)
+		census_name(run.abort_name);
+	return run.abort_reason;
+}
+
+/* ---------- the DRY run (HALO_PTICK=1) */
 
 void halo_ptick_dry_run(long object_index, short type, int (*update)(long object_index))
 {
 	unsigned long long started = vita_host_time_us();
-	int outcome;
-	short collision_user_depth;
+	int outcome, result, k;
 
 	census.roots++;
 	census.by_type_roots[type & (CENSUS_TYPES - 1)]++;
 	census.last_type = type;
-	run.aborted = 0;
-	run.abort_reason = _ptick_abort_none;
-	run.abort_name = NULL;
-	memset(run.deferred, 0, sizeof(run.deferred));
-	run.soft_hits = 0;
-	memset(run.soft_counts, 0, sizeof(run.soft_counts));
-	{
-		/* the stand-in seeds start where the real ones are: a soft run
-		draws the values the serial run will */
-		unsigned long get_random_seed(void);
-		unsigned long *get_global_local_random_seed_address(void);
-
-		run.seeds[0] = get_random_seed();
-		run.seeds[1] = *get_global_local_random_seed_address();
-	}
 	census.last_hits = 0;
-	if (!snapshot_take(object_index))
+	if (check_enabled())
+		check_count = halo_tick_hash_allocations_now(check_before, CHECK_ALLOCATIONS);
+	outcome = speculate(object_index, update, &result, soft_mask());
+	if (outcome == _ptick_abort_tree_too_big)
 	{
 		census.trees_too_big++;
 		census.aborts[_ptick_abort_tree_too_big]++;
 		census.last_outcome = _ptick_abort_tree_too_big;
+		census.last_hits = 1u << _ptick_abort_tree_too_big;
+		census.bins[census.last_hits]++;
 		census.dry_us += vita_host_time_us() - started;
 		return;
 	}
-	census.snapshot_bytes += run.used;
-	if (check_enabled())
-		check_count = halo_tick_hash_allocations_now(check_before, CHECK_ALLOCATIONS);
-	run.phases_mark = halo_objects_phases_mark();
-	collision_user_depth = global_current_collision_user_depth;
-	if (setjmp(run.escape) == 0)
-	{
-		halo_ptick_speculating = 1;
-		update(object_index);
-		halo_ptick_speculating = 0;
-		outcome = _ptick_abort_none;
-	}
-	else
-	{
-		/* the guard's longjmp: whatever the run left open (the phase stack,
-		the collision users' stack - a vehicle's update pushes one around
-		its physics -, a marker session) */
-		halo_ptick_speculating = 0;
-		global_current_collision_user_depth = collision_user_depth;
-		halo_objects_phases_unwind(run.phases_mark);
-		halo_ptick_object_marker_cleanup();
-		halo_ptick_cluster_marker_cleanup();
-		outcome = run.abort_reason;
-		if (outcome == _ptick_abort_datum_new || outcome == _ptick_abort_datum_delete)
-			census_name(run.abort_name);
-	}
 	snapshot_restore();
+	for (k = 0; k < 2; k++)
+		if (run.globals[k].real)
+			memcpy(run.globals[k].real, run.globals[k].start, run.globals[k].size);
 	if (check_enabled())
 	{
 		halo_tick_hash_allocations_now(check_after, CHECK_ALLOCATIONS);
@@ -486,26 +734,20 @@ void halo_ptick_dry_run(long object_index, short type, int (*update)(long object
 	}
 	census.last_outcome = outcome;
 	census.last_hits = run.soft_hits | (outcome == _ptick_abort_none ? 0 : 1u << outcome);
+	for (k = 0; k < NUMBER_OF_PTICK_ABORTS; k++)
+		census.soft_events[k] += run.soft_counts[k];
+	if (run.soft_counts[_ptick_abort_random] || run.soft_counts[_ptick_abort_local_random])
 	{
-		int k;
-
-		for (k = 0; k < NUMBER_OF_PTICK_ABORTS; k++)
-			census.soft_events[k] += run.soft_counts[k];
-		if (run.soft_counts[_ptick_abort_random] || run.soft_counts[_ptick_abort_local_random])
-		{
-			census.drawing_roots++;
-			census.random_draws += run.soft_counts[_ptick_abort_random] + run.soft_counts[_ptick_abort_local_random];
-		}
+		census.drawing_roots++;
+		census.random_draws += run.soft_counts[_ptick_abort_random] + run.soft_counts[_ptick_abort_local_random];
 	}
 	/* "clean" = valid as designed: no side effect at all (soft ones count) */
 	if (census.last_hits == 0)
 	{
-		int k;
-
 		census.clean++;
 		census.by_type_clean[type & (CENSUS_TYPES - 1)]++;
 		for (k = 0; k < NUMBER_OF_PTICK_DEFERRALS; k++)
-			census.deferred[k] += run.deferred[k];
+			census.deferred[k] += run.deferred_counts[k];
 	}
 	else if (outcome != _ptick_abort_none)
 		census.aborts[outcome]++;
@@ -530,9 +772,51 @@ void halo_ptick_dry_note_time(long object_index, unsigned long long us)
 		census.abort_us[census.last_outcome] += us;
 }
 
+/* ---------- KEEP (HALO_PTICK=2): speculate at the serial point, keep when valid */
+
+int halo_ptick_speculate_commit(long object_index, short type, int (*update)(long object_index), int *result)
+{
+	unsigned long long started = vita_host_time_us();
+	int outcome, k;
+
+	census.roots++;
+	census.by_type_roots[type & (CENSUS_TYPES - 1)]++;
+	/* the random draws are a chain here: drawn from the stand-ins, applied
+	at the commit */
+	outcome = speculate(object_index, update, result, RANDOM_BITS);
+	if (outcome == _ptick_abort_tree_too_big)
+	{
+		census.trees_too_big++;
+		census.aborts[outcome]++;
+		census.rerun++;
+		return 0;
+	}
+	if (outcome != _ptick_abort_none || !chains_commit())
+	{
+		/* restored: the serial update follows on the caller */
+		snapshot_restore();
+		for (k = 0; k < 2; k++)
+			if (run.globals[k].real)
+				memcpy(run.globals[k].real, run.globals[k].start, run.globals[k].size);
+		if (outcome != _ptick_abort_none)
+			census.aborts[outcome]++;
+		census.rerun++;
+		census.rerun_us += vita_host_time_us() - started;
+		return 0;
+	}
+	deferred_replay();
+	for (k = 0; k < NUMBER_OF_PTICK_DEFERRALS; k++)
+		census.deferred[k] += run.deferred_counts[k];
+	census.kept++;
+	census.kept_us += vita_host_time_us() - started;
+	return 1;
+}
+
 /* (objects.c, as objects_update ends) */
 void halo_ptick_objects_update_end(void)
 {
-	if (halo_ptick_mode() == 1)
-		census_report();
+	int mode = halo_ptick_mode();
+
+	if (mode == 1 || mode == 2)
+		census_report(mode);
 }
