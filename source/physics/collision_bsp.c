@@ -175,10 +175,16 @@ struct collision_bsp_test_sphere_context
 	boolean projection_sign;
 	byte pad2;
 	real_point2d center2d;
+#ifdef HALO_LINUX
+	/* (perf/cairo-30fps-2: collision_bsp_packed_nodes; NULL: the tag's) */
+	struct collision_bsp_packed_node const *packed;
+#endif
 };
 
+#ifndef HALO_LINUX
 typedef char collision_bsp_test_sphere_context_size_assert[
 	sizeof(struct collision_bsp_test_sphere_context) == 0x228 ? 1 : -1];
+#endif
 typedef char collision_bsp_test_sphere_context_plane_stack_offset_assert[
 	offsetof(struct collision_bsp_test_sphere_context, plane_stack) == 0x1C ? 1 : -1];
 typedef char collision_bsp_test_sphere_context_projection_axis_offset_assert[
@@ -218,10 +224,23 @@ struct collision_bsp_test_vector_context
 	byte last_contents;
 	byte pad2[3];
 	long last_plane_index;
+#ifdef HALO_LINUX
+	/* (port, perf/cairo-30fps-2) the level's nodes with their planes, one
+	cache line each (collision_bsp_packed_nodes, below); NULL: the tag's */
+	struct collision_bsp_packed_node const *packed;
+#endif
 };
 
 typedef char collision_bsp_test_vector_context_size_assert[
-	sizeof(struct collision_bsp_test_vector_context) == 0x28 ? 1 : -1];
+	offsetof(struct collision_bsp_test_vector_context, last_plane_index) == 0x24 ? 1 : -1];
+#ifdef HALO_LINUX
+static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
+	struct collision_bsp const *bsp);
+static int packed_bsp_mode(void);
+#include <string.h>
+#include "render_epoch.h"
+void platform_log(const char *format, ...);
+#endif
 
 struct collision_bsp_usage_times
 {
@@ -1044,18 +1063,269 @@ boolean collision_bsp_test_sphere(
 	context.radius = radius;
 	context.result = result;
 	context.stack_depth = 0;
+#ifdef HALO_LINUX
+	context.packed = collision_bsp_packed_nodes(bsp);
+#endif
 	result->leaf_count = 0;
 	result->surface_count = 0;
 	result->edge_count = 0;
 	result->vertex_count = 0;
 
 	bsp3d_test_sphere_recursive(&context, 0);
+#ifdef HALO_LINUX
+	if (context.packed && packed_bsp_mode() == 2 && halo_epoch_mutator_alone_inline())
+	{
+		/* (HALO_PACKED_BSP_CHECK=1: the tag's walk beside, compared) */
+		static unsigned long checks, differ;
+		static struct collision_bsp_test_sphere_result tag_result;
+		struct collision_bsp_test_sphere_context tag_context = context;
+
+		tag_result.leaf_count = tag_result.surface_count = tag_result.edge_count = tag_result.vertex_count = 0;
+		tag_context.result = &tag_result;
+		tag_context.packed = NULL;
+		tag_context.stack_depth = 0;
+		bsp3d_test_sphere_recursive(&tag_context, 0);
+		checks++;
+#define SPHERE_LIST_DIFFERS(count, list) (tag_result.count != result->count || \
+	memcmp(tag_result.list, result->list, MIN(result->count, 256) * sizeof(long)))
+		if (SPHERE_LIST_DIFFERS(leaf_count, leaf_indices) || SPHERE_LIST_DIFFERS(surface_count, surface_indices) ||
+			SPHERE_LIST_DIFFERS(edge_count, edge_indices) || SPHERE_LIST_DIFFERS(vertex_count, vertex_indices))
+		{
+			if (differ++ < 8)
+				platform_log("packed bsp check: a sphere's answer differs (%lu of %lu)", differ, checks);
+		}
+#undef SPHERE_LIST_DIFFERS
+		if (checks % 20000 == 0)
+			platform_log("packed bsp check: %lu spheres, %lu differ", checks, differ);
+	}
+#endif
 	collision_log_end_time(
 		collision_function,
 		collision_bsp_usage_times.sphere.QuadPart);
 
 	return result->surface_count > 0 || result->edge_count > 0;
 }
+
+#ifdef HALO_LINUX
+/* (port, perf/cairo-30fps-2) the level's collision nodes packed with their
+planes: a line's walk (collision_bsp_test_vector_recursive) reads a node and
+then its plane, two cache misses a node on the Vita (a Halo 2 level's bsp:
+tens of thousands of nodes, ~40 a line of sight, seldom cached when the AI
+looks). Here each node is one 32-byte line holding the node's plane's four
+values, its children and its plane's index - copies of the tag's values,
+read by the same arithmetic in the same order, so the walk is the same
+(HALO_PACKED_BSP=0: the tag's nodes; HALO_PACKED_BSP_CHECK=1: both walks,
+their answers compared). Made for the global collision bsp at its first line
+in a map (another bsp - a switch - makes its own), freed with the map. */
+#include <stdlib.h>
+#include <string.h>
+#include "render_epoch.h"
+
+void platform_log(const char *format, ...);
+
+struct collision_bsp_packed_node
+{
+	real n_i, n_j, n_k, d;
+	long children[2];
+	long plane_designator;
+	long pad;
+};
+
+typedef char collision_bsp_packed_node_size_assert[
+	sizeof(struct collision_bsp_packed_node) == 32 ? 1 : -1];
+
+/* (a table by bsp: the level's own allocation; the objects' collision
+models' bsps from one arena - a bsp it has no room for left unpacked) */
+#define PACKED_BSP_SLOTS 2048
+#define PACKED_BSP_ARENA_NODES 32768
+#define PACKED_BSP_MINIMUM_NODES 8
+
+static struct
+{
+	/* (published last, with release: a reader that sees it sees the rest) */
+	struct collision_bsp const *volatile bsp;
+	void const *nodes_address;
+	long node_count;
+	void const *planes_address;
+	/* (NULL: not packed) */
+	struct collision_bsp_packed_node const *nodes;
+} packed_bsp_slots[PACKED_BSP_SLOTS];
+static unsigned long packed_bsp_generation = ~0UL;
+static volatile int packed_bsp_lock;
+static void *packed_bsp_level_allocation[4];
+static void *packed_bsp_arena_allocation;
+static struct collision_bsp_packed_node *packed_bsp_arena;
+static long packed_bsp_arena_used;
+static long packed_bsp_count, packed_bsp_nodes;
+
+static int packed_bsp_mode(void)
+{
+	/* (read again at each "@set": a run's A/B, the same fight both ways) */
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static int mode = -1;
+
+	if (mode < 0 || seen != halo_settings_generation)
+	{
+		seen = halo_settings_generation;
+		const char *setting = getenv("HALO_PACKED_BSP");
+		const char *check = getenv("HALO_PACKED_BSP_CHECK");
+
+		mode = setting && atoi(setting) == 0 ? 0 : (check && atoi(check) ? 2 : 1);
+	}
+	return mode;
+}
+
+static unsigned long packed_bsp_slot(struct collision_bsp const *bsp)
+{
+	unsigned long key = (unsigned long)(size_t)bsp;
+
+	key = (key >> 3) * 2654435761UL;
+	return (key ^ (key >> 15)) % PACKED_BSP_SLOTS;
+}
+
+/* the packed nodes of the bsp, NULL when it has none (yet) */
+static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
+	struct collision_bsp const *bsp)
+{
+	unsigned long slot, probe;
+	long index, plane_count, node_count;
+	struct collision_bsp_packed_node *nodes;
+	void *allocation = NULL;
+	boolean level;
+
+	if (!bsp || (node_count = bsp->bsp3d.nodes.count) < PACKED_BSP_MINIMUM_NODES || !packed_bsp_mode())
+		return NULL;
+	slot = packed_bsp_slot(bsp);
+	if (__atomic_load_n(&packed_bsp_generation, __ATOMIC_ACQUIRE) == halo_map_generation)
+	{
+		for (probe = 0; probe < PACKED_BSP_SLOTS; probe++, slot = (slot + 1) % PACKED_BSP_SLOTS)
+		{
+			struct collision_bsp const *kept = __atomic_load_n(&packed_bsp_slots[slot].bsp, __ATOMIC_ACQUIRE);
+
+			if (kept == bsp)
+			{
+				if (packed_bsp_slots[slot].nodes_address == bsp->bsp3d.nodes.address &&
+					packed_bsp_slots[slot].node_count == node_count &&
+					packed_bsp_slots[slot].planes_address == bsp->bsp3d.planes.address)
+				{
+					return packed_bsp_slots[slot].nodes;
+				}
+				return NULL;
+			}
+			if (!kept)
+				break;
+		}
+		if (probe == PACKED_BSP_SLOTS)
+			return NULL;
+	}
+	/* (made by the tick alone, one at a time; another thread meanwhile
+	walks the tag's nodes) */
+	if (!halo_epoch_mutator_alone_inline() || __atomic_exchange_n(&packed_bsp_lock, 1, __ATOMIC_ACQUIRE))
+		return NULL;
+	if (packed_bsp_generation != halo_map_generation)
+	{
+		/* (a new map: the last one's freed - nothing walks them now; the
+		C library's free, not cseries.h's tracked one, whose list the main
+		thread may be changing) */
+		for (index = 0; index < PACKED_BSP_SLOTS; index++)
+			__atomic_store_n(&packed_bsp_slots[index].bsp, NULL, __ATOMIC_RELEASE);
+		for (index = 0; index < (long)NUMBEROF(packed_bsp_level_allocation); index++)
+		{
+			if (packed_bsp_level_allocation[index])
+				(free)(packed_bsp_level_allocation[index]);
+			packed_bsp_level_allocation[index] = NULL;
+		}
+		packed_bsp_arena_used = 0;
+		packed_bsp_count = packed_bsp_nodes = 0;
+		__atomic_store_n(&packed_bsp_generation, halo_map_generation, __ATOMIC_RELEASE);
+	}
+	slot = packed_bsp_slot(bsp);
+	for (probe = 0; probe < PACKED_BSP_SLOTS && packed_bsp_slots[slot].bsp && packed_bsp_slots[slot].bsp != bsp; probe++)
+		slot = (slot + 1) % PACKED_BSP_SLOTS;
+	if (probe == PACKED_BSP_SLOTS || packed_bsp_slots[slot].bsp || probe >= PACKED_BSP_SLOTS / 2)
+	{
+		/* (the table full, or kept meanwhile) */
+		__atomic_store_n(&packed_bsp_lock, 0, __ATOMIC_RELEASE);
+		return NULL;
+	}
+	nodes = NULL;
+	plane_count = bsp->bsp3d.planes.count;
+	level = bsp == global_collision_bsp;
+	if (level)
+	{
+		for (index = 0; index < (long)NUMBEROF(packed_bsp_level_allocation) && packed_bsp_level_allocation[index]; index++)
+			;
+		if (index < (long)NUMBEROF(packed_bsp_level_allocation) && bsp->bsp3d.nodes.address &&
+			(allocation = (malloc)((size_t)node_count * sizeof(*nodes) + 32)) != NULL)
+		{
+			nodes = (struct collision_bsp_packed_node *)(((unsigned long)(size_t)allocation + 31) & ~31UL);
+		}
+	}
+	else
+	{
+		if (!packed_bsp_arena_allocation &&
+			(packed_bsp_arena_allocation = (malloc)(PACKED_BSP_ARENA_NODES * sizeof(*nodes) + 32)) != NULL)
+		{
+			packed_bsp_arena = (struct collision_bsp_packed_node *)(((unsigned long)(size_t)packed_bsp_arena_allocation + 31) & ~31UL);
+		}
+		if (packed_bsp_arena && bsp->bsp3d.nodes.address && packed_bsp_arena_used + node_count <= PACKED_BSP_ARENA_NODES)
+			nodes = packed_bsp_arena + packed_bsp_arena_used;
+	}
+	if (nodes)
+	{
+		for (index = 0; index < node_count; index++)
+		{
+			struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.nodes, index, struct bsp3d_node);
+			real_plane3d const *plane;
+
+			if (node->plane_designator < 0 || node->plane_designator >= plane_count)
+				break;
+			plane = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes, node->plane_designator, real_plane3d);
+			nodes[index].n_i = plane->n.i;
+			nodes[index].n_j = plane->n.j;
+			nodes[index].n_k = plane->n.k;
+			nodes[index].d = plane->d;
+			nodes[index].children[0] = node->children[0];
+			nodes[index].children[1] = node->children[1];
+			nodes[index].plane_designator = node->plane_designator;
+			nodes[index].pad = 0;
+		}
+		if (index < node_count)
+		{
+			/* (a plane index out of the block: the tag's walk, as before) */
+			nodes = NULL;
+			if (allocation)
+				(free)(allocation);
+		}
+		else if (level)
+		{
+			long free_index;
+
+			for (free_index = 0; packed_bsp_level_allocation[free_index]; free_index++)
+				;
+			packed_bsp_level_allocation[free_index] = allocation;
+			platform_log("collision: the level's bsp packed (%ld nodes, %ld KB; HALO_PACKED_BSP=0 off)",
+				node_count, (long)(node_count * (long)sizeof(*nodes) / 1024));
+		}
+		else
+			packed_bsp_arena_used += node_count;
+		if (nodes)
+		{
+			packed_bsp_count++;
+			packed_bsp_nodes += node_count;
+		}
+	}
+	/* (kept either way: a bsp left unpacked is not tried again) */
+	packed_bsp_slots[slot].nodes_address = bsp->bsp3d.nodes.address;
+	packed_bsp_slots[slot].node_count = node_count;
+	packed_bsp_slots[slot].planes_address = bsp->bsp3d.planes.address;
+	packed_bsp_slots[slot].nodes = nodes;
+	__atomic_store_n(&packed_bsp_slots[slot].bsp, bsp, __ATOMIC_RELEASE);
+	__atomic_store_n(&packed_bsp_lock, 0, __ATOMIC_RELEASE);
+	return nodes;
+}
+#endif
 
 boolean collision_bsp_test_vector(
 	unsigned long flags,
@@ -1089,6 +1359,43 @@ boolean collision_bsp_test_vector(
 	context.last_contents = _contents_unknown;
 
 	t = PIN(maximum_t, 0.f, 1.f);
+#ifdef HALO_LINUX
+	context.packed = collision_bsp_packed_nodes(bsp);
+	if (context.packed && packed_bsp_mode() == 2)
+	{
+		/* (HALO_PACKED_BSP_CHECK=1: the tag's walk beside, compared) */
+		static unsigned long checks, differ;
+		static struct collision_bsp_test_vector_result tag_result;
+		struct collision_bsp_test_vector_context tag_context = context;
+		boolean tag_return;
+
+		if (halo_epoch_mutator_alone_inline())
+		{
+			tag_result.t = result->t;
+			tag_result.leaf_count = 0;
+			tag_context.result = &tag_result;
+			tag_context.packed = NULL;
+			tag_return = collision_bsp_test_vector_recursive(&tag_context, 0, 0.f, t);
+			return_value = collision_bsp_test_vector_recursive(&context, 0, 0.f, t);
+			checks++;
+			if (tag_return != return_value || tag_result.t != result->t || tag_result.leaf_count != result->leaf_count ||
+				memcmp(tag_result.leaf_indices, result->leaf_indices, MIN(result->leaf_count, 256) * sizeof(long)) ||
+				tag_context.last_plane_index != context.last_plane_index ||
+				(return_value && (tag_result.plane != result->plane || tag_result.surface_index != result->surface_index ||
+					tag_result.plane_designator != result->plane_designator || tag_result.flags != result->flags ||
+					tag_result.breakable_surface_index != result->breakable_surface_index ||
+					tag_result.material_index != result->material_index)))
+			{
+				if (differ++ < 8)
+					platform_log("packed bsp check: a line's answer differs (%lu of %lu)", differ, checks);
+			}
+			if (checks % 20000 == 0)
+				platform_log("packed bsp check: %lu lines, %lu differ", checks, differ);
+			collision_log_end_time(collision_function, collision_bsp_usage_times.vector.QuadPart);
+			return return_value;
+		}
+	}
+#endif
 	return_value = collision_bsp_test_vector_recursive(&context, 0, 0.f, t);
 	collision_log_end_time(
 		collision_function,
@@ -1760,6 +2067,45 @@ static void bsp3d_test_sphere_recursive(
 	struct collision_bsp_test_sphere_context *data,
 	long node_index)
 {
+#ifdef HALO_LINUX
+	/* (perf/cairo-30fps-2) the packed nodes: the same walk, each node and
+	its plane in one line (collision_bsp_packed_nodes) */
+	struct collision_bsp_packed_node const *packed = data->packed;
+
+	while (packed && !(node_index & LONG_MIN))
+	{
+		struct collision_bsp_packed_node const *node = &packed[node_index];
+		real_point3d const *center = data->center;
+		real distance = (center->x*node->n_i + center->y*node->n_j + center->z*node->n_k) - node->d;
+		boolean reaches_second_child = distance < data->radius;
+		boolean child_index = distance > -data->radius;
+
+		if (child_index && reaches_second_child)
+		{
+			match_assert(
+				"c:\\halo\\SOURCE\\physics\\collision_bsp.c",
+				0x206,
+				data->stack_depth>=0 && data->stack_depth<MAXIMUM_BSP3D_DEPTH);
+			data->plane_stack[data->stack_depth++] =
+				node->plane_designator | LONG_MIN;
+			bsp3d_test_sphere_recursive(data, node->children[0]);
+
+			data->stack_depth--;
+			match_assert(
+				"c:\\halo\\SOURCE\\physics\\collision_bsp.c",
+				0x210,
+				data->stack_depth>=0 && data->stack_depth<MAXIMUM_BSP3D_DEPTH);
+			data->plane_stack[data->stack_depth++] =
+				node->plane_designator & LONG_MAX;
+			bsp3d_test_sphere_recursive(data, node->children[1]);
+			data->stack_depth--;
+
+			return;
+		}
+
+		node_index = node->children[child_index];
+	}
+#endif
 	while (!(node_index & LONG_MIN))
 	{
 		struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(
@@ -1923,7 +2269,53 @@ static boolean collision_bsp_test_vector_recursive(
 	real const vector_k = data->vector->k;
 	struct tag_block const nodes = data->bsp->bsp3d.nodes;
 	struct tag_block const planes = data->bsp->bsp3d.planes;
+	struct collision_bsp_packed_node const *packed = data->packed;
 
+	/* (perf/cairo-30fps-2) the packed nodes: the same walk, each node and
+	its plane in one line (collision_bsp_packed_nodes) */
+	while (packed && !(node_index & LONG_MIN))
+	{
+		struct collision_bsp_packed_node const *node = &packed[node_index];
+		real distance, dot, distance0, distance1;
+		boolean reaches_back, reaches_front;
+
+		if (node->children[0] >= 0)
+			__builtin_prefetch(&packed[node->children[0]]);
+		if (node->children[1] >= 0)
+			__builtin_prefetch(&packed[node->children[1]]);
+		distance = (point_x*node->n_i + point_y*node->n_j + point_z*node->n_k) - node->d;
+		dot = vector_i*node->n_i + vector_j*node->n_j + vector_k*node->n_k;
+		distance0 = dot*t0 + distance;
+		distance1 = dot*t1 + distance;
+		reaches_back = distance0 < 0.f || distance1 < 0.f;
+		reaches_front = distance0 >= 0.f || distance1 >= 0.f;
+
+		if (reaches_back && reaches_front)
+		{
+			boolean front = dot > 0.f;
+			real t = -(distance/dot);
+
+			if (collision_bsp_test_vector_recursive(
+				data,
+				node->children[!front],
+				t0,
+				t))
+			{
+				return TRUE;
+			}
+			if (data->result->t <= t)
+			{
+				return FALSE;
+			}
+			data->last_plane_index = node->plane_designator;
+			node_index = node->children[front];
+			t0 = t;
+		}
+		else
+		{
+			node_index = node->children[reaches_front];
+		}
+	}
 	while (!(node_index & LONG_MIN))
 	{
 		struct bsp3d_node const *node = collision_bsp_vector_node(&nodes, node_index);
