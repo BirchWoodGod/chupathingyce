@@ -215,7 +215,7 @@ struct section
 	unsigned long *packed;       /* normal, binormal, tangent each */
 	float *lightmap_coordinates; /* 2 each, or NULL */
 	float *incident;             /* (MCC 0x2F) 3 each: toward the light, or NULL (h2_lighting.h) */
-	unsigned long *colors;       /* (MCC 0x2E) a vertex's baked lightmap colour (BGRA bytes), or NULL: Halo 2's prt_lightmap adds it (va_color) */
+	unsigned long *colors;       /* (MCC 0x2E) a vertex's baked lightmap colour (R G B A bytes), or NULL: Halo 2's prt_lightmap adds it (va_color) */
 	float *prt;                  /* (a PRT model's) 5 each: its vertex's PRT cluster and four PCA weights, or NULL (prt_read) */
 	unsigned char *nodes;        /* each one's model node (h2_objanim.c's models), or NULL */
 	boolean two_nodes;           /* (skinned: see section_read) */
@@ -1790,6 +1790,21 @@ H2_ALIGN static float *prt_read(struct build *build, unsigned long model, long s
 			if (getenv("HALO_H2_DEBUG_PRT"))
 				platform_log("h2 level: PRT section %ld: %ld vertices, order %d, %d clusters, %d PCA vectors, mean DC transfer %.3f, first vertex cluster %.0f weights %.3f %.3f %.3f %.3f",
 					section, vertex_count, order, clusters, pca, sum0 / vertex_count, out[0], out[1], out[2], out[3], out[4]);
+			if (getenv("HALO_H2_DEBUG_PRT") && basis_out && *basis_out && !(*basis_out)[3])
+			{
+				/* (once: every cluster's mean transfer, red, as the cache holds it) */
+				long c2;
+
+				(*basis_out)[3] = -1.0f;
+				for (c2 = 0; c2 < clusters; c2++)
+				{
+					float const *m = b + c2 * cluster_size;
+
+					platform_log("h2 level: PRT cluster %ld mean red %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f green %.3f blue %.3f; pca0 red %.3f %.3f %.3f %.3f",
+						c2, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[18], m[27], m[28], m[29], m[30]);
+				}
+				(*basis_out)[3] = 0.0f;
+			}
 		}
 	}
 	free(raw);
@@ -8656,6 +8671,29 @@ plasma_done:;
 	else if (diffuse != NONE)
 	{
 		s->bitmap = bitmap_for(build, diffuse);
+		/* (a test, HALO_H2_PRT_WHITE_BASE=1: a prt_ template's base map a
+		white 8x8 - the lit term alone, read in numbers against the real
+		engine's frames) */
+		if (getenv("HALO_H2_PRT_WHITE_BASE") && strstr(template_name, "\\prt_"))
+		{
+			static long white_bitmap = -2;
+
+			if (white_bitmap == -2)
+			{
+				unsigned char *white = malloc(8 * 8 * 4);
+
+				white_bitmap = NONE;
+				if (white)
+				{
+					memset(white, 255, 8 * 8 * 4);
+					white_bitmap = bitmap_made(build, "h2\\bitmaps\\prt white base", 8, 8, 11, 0, 0, white, 8 * 8 * 4);
+					if (white_bitmap == NONE)
+						free(white);
+				}
+			}
+			if (white_bitmap != NONE)
+				s->bitmap = white_bitmap;
+		}
 		s->alpha_tested = strstr(template_name, "alpha_test") != NULL;
 		/* (Halo 2's other maps, from its postprocess definition (0x20, 0x7C
 		each): its bitmaps (0x04, 0xC each) in the template's order - the
@@ -14811,7 +14849,11 @@ H2_ALIGN static void model_add_section(struct build *build, struct section const
 				lightmap colour, Halo 2's va_color, added to the PRT light -
 				as an index into the model's palette of them (index 0 black;
 				past 256 colours the nearest kept), in the tangent's z) */
-				unsigned long color = s->colors ? s->colors[n] & 0x00FFFFFFUL : 0;
+				/* (the stream's bytes are R G B A - the little-endian word
+				0xAABBGGRR; the kit's "primary lightmap color" of the Scarab's
+				hull is bluish, mean 0.02 0.04 0.07 - kept here as 0x00RRGGBB) */
+				unsigned long word = s->colors ? s->colors[n] : 0;
+				unsigned long color = s->colors ? ((word & 0xFFUL) << 16) | (word & 0xFF00UL) | ((word >> 16) & 0xFFUL) : 0;
 				long index = 0;
 
 				if (!model->prt_palette_count)
@@ -14839,7 +14881,10 @@ H2_ALIGN static void model_add_section(struct build *build, struct section const
 						index = best;
 				}
 				binormal[0] = s->prt[5 * n + 1], binormal[1] = s->prt[5 * n + 2], binormal[2] = s->prt[5 * n + 3];
-				tangent[0] = s->prt[5 * n + 4], tangent[1] = (s->prt[5 * n] + 0.5f) / 64.0f, tangent[2] = ((float)index + 0.5f) / 1024.0f;
+				/* (the index over 256 in the tangent's z: its 10 bits (compress_model_vector,
+				floor(z x 511.5)) hold 1024ths only every other one - over 1024 half the indices
+				read one low, index 1 as black) */
+				tangent[0] = s->prt[5 * n + 4], tangent[1] = (s->prt[5 * n] + 0.5f) / 64.0f, tangent[2] = ((float)index + 0.5f) / 256.0f;
 				model->prt_vertices = TRUE;
 			}
 			write32(out + 16, compress_model_vector(binormal));

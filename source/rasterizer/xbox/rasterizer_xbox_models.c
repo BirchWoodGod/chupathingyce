@@ -759,6 +759,8 @@ filters) are as that part left them */
 unsigned long halo_d3d_state_serial(void);
 static boolean local_static_states_valid = FALSE;
 static unsigned long local_static_states_serial;
+static boolean local_static_states_prt;   /* (the PRT switch the states were set with: its pixel program differs) */
+static boolean rasterizer_model_prt_on = FALSE;
 #define MODEL_STATIC_STATE if (set_static_states)
 #else
 #define MODEL_STATIC_STATE
@@ -897,7 +899,6 @@ HALO_H2_NO_PRT_VERTEX (the even lighting) */
 void WINAPI D3DDevice_SetPrtConstants(CONST float *data, DWORD count);
 void WINAPI D3DDevice_SetPrtPalette(CONST float *rgb, DWORD count);
 
-static boolean rasterizer_model_prt_on = FALSE;
 static float const *rasterizer_model_prt_basis;
 static long rasterizer_model_prt_basis_count;
 
@@ -935,8 +936,12 @@ static void rasterizer_model_prt_constants(
 		&parameters->skinning.node_matrices[0] : NULL;
 	long count;
 
+	/* (prt_diffuse_scale, 1: the pass's 2x is the pixel stage's -
+	RASTERIZER_MODEL_DIFFUSE_OUTPUT - after the vertex colour's clamp, as
+	Halo 2's; HALO_H2_PRT_VERTEX_GAIN scales the whole vertex term,
+	the baked colour with it) */
 	if (gain < 0.0f)
-		gain = getenv("HALO_H2_PRT_VERTEX_GAIN") ? (float)atof(getenv("HALO_H2_PRT_VERTEX_GAIN")) : 2.0f;
+		gain = getenv("HALO_H2_PRT_VERTEX_GAIN") ? (float)atof(getenv("HALO_H2_PRT_VERTEX_GAIN")) : 1.0f;
 	if (!(parameters->geometry_flags & 0x40000000UL) || getenv("HALO_H2_NO_PRT_VERTEX") ||
 		parameters->effect.type != _render_model_effect_type_none || !rasterizer_model_prt_basis || !node)
 	{
@@ -953,7 +958,7 @@ static void rasterizer_model_prt_constants(
 		for (c = 0; c < 3; c++)
 			sh[c][0] = 0.886f, sh[c][2] = 1.023f;
 	}
-	count = h2_lighting_prt_cluster_constants(sh, node, rasterizer_model_prt_basis, rasterizer_model_prt_basis_count, gain, clusters, 128);
+	count = h2_lighting_prt_cluster_constants(sh, node, rasterizer_model_prt_basis, rasterizer_model_prt_basis_count, 1.0f, clusters, 128);
 	if (count <= 0)
 	{
 		rasterizer_model_prt_constants_off();
@@ -972,7 +977,7 @@ static void rasterizer_model_prt_constants(
 		else
 			D3DDevice_SetPrtPalette(NULL, 0);
 	}
-	constants[0] = 1.0f;
+	constants[0] = gain;
 	constants[1] = constants[2] = 0.0f;
 	constants[3] = 1.0f;
 	D3DDevice_SetVertexShaderConstant(50 - 96, constants, 1);
@@ -982,9 +987,15 @@ static void rasterizer_model_prt_constants(
 		static long logged = 0;
 
 		if (logged++ < 40)
+		{
 			platform_log("rasterizer: PRT model %lx at %.1f %.1f %.1f: L00 %.2f %.2f %.2f, %ld clusters, mean 0 %.2f %.2f %.2f",
 				(unsigned long)parameters->unique_identifier, position[0], position[1], position[2], sh[0][0], sh[1][0], sh[2][0],
 				count / 4, clusters[0][0], clusters[0][1], clusters[0][2]);
+			platform_log("rasterizer: PRT sh red %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f; node fwd %.2f %.2f %.2f left %.2f %.2f %.2f up %.2f %.2f %.2f scale %.2f; cluster 0: red pca %.2f %.2f %.2f %.2f",
+				sh[0][0], sh[0][1], sh[0][2], sh[0][3], sh[0][4], sh[0][5], sh[0][6], sh[0][7], sh[0][8],
+				node->forward.i, node->forward.j, node->forward.k, node->left.i, node->left.j, node->left.k, node->up.i, node->up.j, node->up.k, node->scale,
+				clusters[1][0], clusters[1][1], clusters[1][2], clusters[1][3]);
+		}
 	}
 }
 #endif
@@ -1110,6 +1121,21 @@ void _rasterizer_model_begin(
 
 /* ---------- private code */
 
+/* (port) the diffuse stage's output - base x the vertex's light (+ the
+reflection): as it is, or, for a Halo 2 PRT model, doubled: its pass
+(H2EK shaders\shader_passes\prt\prt_scarab) draws OUT_SCALE_BY_2(D0 x
+base) with D0 the clamped vertex light, so a lit surface reaches twice its
+map; the vertex light alone, clamped, cannot (the Scarab's deck half its
+real brightness, h2_lighting.c's PRT notes) */
+#if defined(HALO_LINUX) && !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+#define RASTERIZER_MODEL_DIFFUSE_OUTPUT (rasterizer_model_prt_on ? PS_COMBINEROUTPUT_SHIFTLEFT_1 : PS_COMBINEROUTPUT_IDENTITY)
+#else
+/* (the Vita's GXM programs carry no PRT vertex lighting - a PRT model
+takes the even lighting of its environment there, already Halo 2's
+colours times 2 (h2_lighting_sh_to_lighting) - so its pixel pass stays) */
+#define RASTERIZER_MODEL_DIFFUSE_OUTPUT PS_COMBINEROUTPUT_IDENTITY
+#endif
+
 static void set_environment_shader_pixel_shader(
 	pixel32 detail_color,
 	short detail_function,
@@ -1219,7 +1245,7 @@ static void set_environment_shader_pixel_shader(
 			PS_REGISTER_DISCARD,
 			PS_REGISTER_DISCARD,
 			PS_REGISTER_R0,
-			PS_COMBINEROUTPUT_IDENTITY);
+			RASTERIZER_MODEL_DIFFUSE_OUTPUT);
 		pixel_shader.rgb_inputs[7] =
 			detail_function_rgb_inputs[detail_function];
 		pixel_shader.rgb_outputs[7] = PS_COMBINEROUTPUTS(
@@ -1266,7 +1292,7 @@ static void set_environment_shader_pixel_shader(
 			PS_REGISTER_DISCARD,
 			PS_REGISTER_DISCARD,
 			PS_REGISTER_R0,
-			PS_COMBINEROUTPUT_IDENTITY);
+			RASTERIZER_MODEL_DIFFUSE_OUTPUT);
 	}
 
 	if (true_atmospheric_fog)
@@ -2586,7 +2612,8 @@ void _rasterizer_model_draw(
 				}
 				local_part_state_valid = FALSE;
 				set_static_states = !local_static_states_valid ||
-					halo_d3d_state_serial() != local_static_states_serial;
+					halo_d3d_state_serial() != local_static_states_serial ||
+					local_static_states_prt != rasterizer_model_prt_on;
 
 				if (local_model_constants_valid)
 				{
@@ -3294,6 +3321,7 @@ void _rasterizer_model_draw(
 
 #ifdef HALO_LINUX
 				local_static_states_serial = halo_d3d_state_serial();
+				local_static_states_prt = rasterizer_model_prt_on;
 				local_static_states_valid = TRUE;
 				MODEL_PART_ADD(3, part_from);
 #endif

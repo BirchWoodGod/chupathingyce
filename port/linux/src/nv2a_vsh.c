@@ -371,7 +371,7 @@ char *nv2a_vertex_shader_to_glsl(const DWORD *instructions, unsigned long instru
 		rasterizer_model_prt_constants, prt[] and c[50] */
 		"\tif (c[50].w > 0.5) { int pk = 4 * clamp(int(v3.y * 64.0), 0, 31); vec4 pw = vec4(v2.xyz, v3.x);\n"
 		"\t\toD0.xyz = c[50].x * (prt[pk].xyz + vec3(dot(pw, prt[pk + 1]), dot(pw, prt[pk + 2]), dot(pw, prt[pk + 3]))\n"
-		"\t\t\t+ prt_palette[clamp(int(v3.z * 1024.0), 0, 255)].xyz); }\n"
+		"\t\t\t+ prt_palette[clamp(int(v3.z * 256.0), 0, 255)].xyz); }\n"
 		"\txD0 = clamp(oD0, 0.0, 1.0);\n"
 		"\txD1 = clamp(oD1, 0.0, 1.0);\n"
 		"\txB0 = clamp(oB0, 0.0, 1.0);\n"
