@@ -1877,6 +1877,13 @@ H2_ALIGN boolean h2_ai_write(
 #include "cache/cache_files.h"
 #include "devices/devices.h"
 #include "game/players.h"
+#include "game/cheats.h"
+
+H2_ALIGN static void ram_reset(void);
+H2_ALIGN static boolean actor_fighting(long actor_index);
+H2_ALIGN static void deck_read(struct h2_cache *cache, unsigned long scenario);
+H2_ALIGN static boolean deck_link(short encounter_index, short index, struct firing_position_definition const *f);
+H2_ALIGN static void deck_carry(void);
 #include "h2_sound.h"
 #include "units/vehicle_scripting.h"
 #include "units/bipeds.h"
@@ -3212,9 +3219,23 @@ H2_ALIGN static boolean frame_transform(short frame, real_point3d *point)
 		struct object_definition *definition = object_definition_get(object_get(best_object)->definition_index);
 		struct model *model = definition->object.model.index != NONE ? model_definition_get(definition->object.model.index) : NULL;
 		short node = model && f->node < model->nodes.count ? f->node : 0;
-		real_point3d local = *point;
+		real_point3d local = *point, world;
 
-		matrix4x3_transform_point(object_get_node_matrix(best_object, node), &local, point);
+		matrix4x3_transform_point(object_get_node_matrix(best_object, node), &local, &world);
+		/* (a node posed from garbage - 08b e8's Scarab under its twist before
+		track_pose, 57f50ccab - gave its gunners' cs_shoot_point points at
+		1e38 and actor_looking.c's assert: no point but a finite one in the
+		world) */
+		if (!(fabsf(world.x) < 1.0e5f && fabsf(world.y) < 1.0e5f && fabsf(world.z) < 1.0e5f))
+		{
+			static long warnings;
+
+			if (warnings++ < 8)
+				platform_log("h2 ai: reference frame %d: %s's node %d gives %g %g %g - not used", (int)frame, tag_get_name(object_get(best_object)->definition_index),
+					(int)node, (double)world.x, (double)world.y, (double)world.z);
+			return FALSE;
+		}
+		*point = world;
 	}
 	return TRUE;
 }
@@ -3642,6 +3663,7 @@ H2_ALIGN void h2_ai_map_loaded(
 	variants_read(cache);
 	dialogue_read(cache);
 	frames_read(cache, scenario.address);
+	deck_read(cache, scenario.address);
 	nav_read(cache);
 	flood_read(cache);
 	flood_feign_read(cache);
@@ -3656,6 +3678,7 @@ H2_ALIGN void h2_ai_map_loaded(
 		rt.command_scripts[i].actor_index = NONE;
 	snprintf(rt.map_name, sizeof(rt.map_name), "%s", map_name);
 	memset(rt.actor_charging, 0, sizeof(rt.actor_charging));
+	ram_reset();
 	platform_log("h2 ai: %s: berserk: Halo 2's charge trigger (0x1aa990) ported; its last-of-type (0x1a9bc0), 0x1a9c50 and "
 		"behaviour 0x42 triggers are this engine's berserk rules, a stand-in until they are decompiled", map_name);
 	rt.pending_bsp = NONE;
@@ -3932,7 +3955,7 @@ H2_ALIGN static void encounter_prepare(short encounter_index)
 	struct scenario *scenario = global_scenario_get();
 	struct encounter_definition *encounter;
 	short bsp = global_structure_bsp_index, q;
-	long k, unresolved = 0;
+	long k, unresolved = 0, linked = 0;
 
 	if (encounter_index < 0 || encounter_index >= scenario->ai_encounters.count || encounter_index >= 128)
 		return;
@@ -3950,6 +3973,12 @@ H2_ALIGN static void encounter_prepare(short encounter_index)
 		struct firing_position_definition *f = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, k,
 			struct firing_position_definition);
 
+		/* (one in a machine's frame: carried by it, deck_carry) */
+		if (deck_link(encounter_index, (short)k, f))
+		{
+			linked++;
+			continue;
+		}
 		point_resolve(&f->position, &f->cluster_index, &f->surface_index);
 		unresolved += f->cluster_index == NONE || f->surface_index == NONE;
 	}
@@ -3968,6 +3997,9 @@ H2_ALIGN static void encounter_prepare(short encounter_index)
 	if (unresolved)
 		platform_log("h2 ai: %s: %ld of %ld firing positions not on this BSP's (%d) ground", encounter->name, unresolved,
 			(long)encounter->firing_positions.count, bsp);
+	if (linked)
+		platform_log("h2 ai: %s: %ld of %ld firing positions in a machine's frame, carried by it", encounter->name, linked,
+			(long)encounter->firing_positions.count);
 }
 
 /* the actors of an encounter now (absolute indices set in a bit vector) */
@@ -4486,7 +4518,7 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 		else if (!strcmp(name, "ai_spawn_count"))
 			result = value_short(0);
 		else if (!strcmp(name, "ai_fighting_count"))
-			result = value_short(actor && actor->state.action == _actor_action_fight ? 1 : 0);
+			result = value_short(n && actor_fighting(actor_index) ? 1 : 0);
 		else
 			result = value_short(n);
 		rt.actor_index_counts++;
@@ -4526,7 +4558,7 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 			living = 0;
 			ai_index_actor_iterator_new(reference, &iterator);
 			while ((actor = ai_index_actor_iterator_next(&iterator)) != NULL)
-				living += actor_alive(iterator.actor_index) && actor->state.action == _actor_action_fight;
+				living += actor_alive(iterator.actor_index) && actor_fighting(iterator.actor_index);
 		}
 		else if (!strcmp(name, "ai_swarm_count"))
 			living = ai_scripting_swarm_count(reference);
@@ -5239,6 +5271,22 @@ H2_ALIGN static short actor_combat_status(long actor_index)
 		level = rt.orders[rt.squads[s].order].force_status - 1;
 	}
 	return level;
+}
+
+/* whether an actor counts as fighting (ai_fighting_count): Halo 2's
+(halo2-upstream-work actors_sse.cpp 0x1e1de0, a squad's +0x16 counter of
+unknown_2003a0.cpp) - an active actor whose combat status is above alert,
+raised within the last 20 s, and not in behaviour 0x38 (not decompiled:
+not checked here). This engine's status falls as its target goes stale
+(orphans 4-5, none 1-3), which stands in for the 20 s. Before: actors in
+this engine's fight action only - 03a e1's rooftop wave read 0-1 fighting
+where the H2EK tag test reads 5, and e1_cov_inf2's next wave (living <= 1,
+fighting 0) could come while the last one was still shooting */
+H2_ALIGN static boolean actor_fighting(long actor_index)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+
+	return actor_alive(actor_index) && !actor->meta.dormant && actor_combat_status(actor_index) > 2;
 }
 
 H2_ALIGN static void ai_combat_status_evaluate(short function_index, long thread_index, boolean initialize)
@@ -7839,6 +7887,600 @@ H2_ALIGN boolean h2_ai_actor_may_speak(
 	return !c || (c->flags & CS_DIALOGUE) != 0;
 }
 
+/* ---------- firing positions on a moving machine (the Scarab's deck) */
+
+/* Halo 2's firing positions may stand in a reference frame - a node of a
+mobile machine, 03b's Scarab: its zone's firing positions (0x20 each) have
+their frame at 0x0C, their position the frame's - and its actors move
+between them as the machine walks. This engine's firing positions are the
+world's and its paths the structure's, so: at the level's load the frame
+positions are listed (rt_deck.points); an encounter made ready finds its own
+among them by their position (the builder copies Halo 2's position as it
+is) and they are not put on this BSP's ground; every few ticks each is put
+where its frame's node now is (frame_transform); and an actor on foot of
+such an encounter standing among them (one within 12 wu and 3 wu of its
+height: on the machine) walks from one to another itself, straight across
+the deck,
+holding each for its combat position time (its actor definition's, Halo
+2's character's 3-8 s), facing and fighting as its own AI has it. */
+
+enum
+{
+	RT_DECK_POINTS = 512,
+	RT_DECK_LINKS = 512
+};
+
+static struct
+{
+	struct
+	{
+		real_point3d local;
+		short frame;
+	} points[RT_DECK_POINTS];
+	short point_count;
+	struct
+	{
+		short encounter, position, frame;
+		real_point3d local;
+	} links[RT_DECK_LINKS];
+	short link_count;
+	unsigned long encounters[128 / 32];   /* the encounters with links */
+	short goal[RT_MAXIMUM_ACTORS];        /* its link + 1 (0 none) */
+	long until[RT_MAXIMUM_ACTORS];        /* when it moves on */
+	unsigned long arrived[RT_MAXIMUM_ACTORS / 32];
+	long moves, carried, arrivals;
+} rt_deck;
+
+/* (h2_ai_map_loaded) the level's frame firing positions */
+H2_ALIGN static void deck_read(struct h2_cache *cache, unsigned long scenario)
+{
+	long zone_count, z;
+	unsigned long zones;
+
+	memset(&rt_deck, 0, sizeof(rt_deck));
+	if (!h2_cache_block(cache, scenario + H2S_ZONES, H2_ZONE_SIZE, &zone_count, &zones))
+		return;
+	for (z = 0; z < zone_count; z++)
+	{
+		long count, k;
+		unsigned long positions;
+
+		if (!h2_cache_block(cache, zones + H2_ZONE_SIZE * z + 0x28, H2_FIRING_POSITION_SIZE, &count, &positions))
+			continue;
+		for (k = 0; k < count && rt_deck.point_count < RT_DECK_POINTS; k++)
+		{
+			unsigned char const *p = h2_cache_at(cache, positions + H2_FIRING_POSITION_SIZE * k, H2_FIRING_POSITION_SIZE);
+			short frame = p ? get16(p + 0x0C) : NONE;
+
+			if (frame < 0)
+				continue;
+			memcpy(&rt_deck.points[rt_deck.point_count].local, p, 12);
+			rt_deck.points[rt_deck.point_count].frame = frame;
+			rt_deck.point_count++;
+		}
+	}
+	if (rt_deck.point_count)
+		platform_log("h2 ai: %d firing positions in reference frames (machines' nodes)", rt_deck.point_count);
+}
+
+/* (encounter_prepare) whether firing position `index` of the encounter is a
+frame position (then linked: carried by its machine) */
+H2_ALIGN static boolean deck_link(short encounter_index, short index, struct firing_position_definition const *f)
+{
+	short k, l;
+
+	for (l = 0; l < rt_deck.link_count; l++)
+	{
+		if (rt_deck.links[l].encounter == encounter_index && rt_deck.links[l].position == index)
+			return TRUE;
+	}
+	for (k = 0; k < rt_deck.point_count; k++)
+	{
+		if (memcmp(&rt_deck.points[k].local, &f->position, sizeof(real_point3d)))
+			continue;
+		if (rt_deck.link_count >= RT_DECK_LINKS || encounter_index >= 128)
+			return TRUE;
+		rt_deck.links[rt_deck.link_count].encounter = encounter_index;
+		rt_deck.links[rt_deck.link_count].position = index;
+		rt_deck.links[rt_deck.link_count].frame = rt_deck.points[k].frame;
+		rt_deck.links[rt_deck.link_count].local = rt_deck.points[k].local;
+		rt_deck.link_count++;
+		rt_deck.encounters[encounter_index / 32] |= 1UL << (encounter_index % 32);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* (h2_ai_update, every third tick) the linked firing positions put where
+their machines' nodes are */
+H2_ALIGN static void deck_carry(void)
+{
+	struct scenario *scenario;
+	short l;
+
+	if (!rt_deck.link_count || game_time_get() % 3 || global_scenario_index == NONE)
+		return;
+	scenario = global_scenario_get();
+	for (l = 0; l < rt_deck.link_count; l++)
+	{
+		struct encounter_definition *encounter;
+		struct firing_position_definition *f;
+		real_point3d at = rt_deck.links[l].local;
+		struct location location;
+
+		if (rt_deck.links[l].encounter >= scenario->ai_encounters.count)
+			continue;
+		encounter = TAG_BLOCK_GET_ELEMENT(&scenario->ai_encounters, rt_deck.links[l].encounter, struct encounter_definition);
+		if (rt_deck.links[l].position >= encounter->firing_positions.count || !frame_transform(rt_deck.links[l].frame, &at))
+			continue;
+		f = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, rt_deck.links[l].position, struct firing_position_definition);
+		f->position = at;
+		scenario_location_from_point(&location, &at);
+		f->cluster_index = location.cluster_index;
+		f->surface_index = NONE;
+		rt_deck.carried++;
+		if (l == 0 && game_time_get() % 150 == 0 && getenv("HALO_H2_DECK_LOG"))
+			platform_log("h2 ai: deck: %s's position %d (frame %d, local %.2f %.2f %.2f) at %.2f %.2f %.2f", encounter->name,
+				(int)rt_deck.links[l].position, (int)rt_deck.links[l].frame, rt_deck.links[l].local.x, rt_deck.links[l].local.y,
+				rt_deck.links[l].local.z, at.x, at.y, at.z);
+	}
+}
+
+/* (h2_ai_actor_output) an actor on foot of an encounter with linked
+positions, off this structure's surfaces: its walk between them; TRUE: its
+throttle set */
+H2_ALIGN static boolean deck_walk(long actor_index, struct actor_datum *actor, struct object_datum *unit)
+{
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index), now = game_time_get();
+	short encounter_index, l, goal, choices[64], choice_count = 0;
+	struct encounter_definition *encounter;
+	struct firing_position_definition *f;
+	real_point3d origin;
+	real_vector3d to, left;
+	real distance;
+
+	if (!rt_deck.link_count || absolute >= RT_MAXIMUM_ACTORS || actor->meta.encounter_index == NONE)
+		return FALSE;
+	encounter_index = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(actor->meta.encounter_index);
+	if (encounter_index < 0 || encounter_index >= 128 || !(rt_deck.encounters[encounter_index / 32] & (1UL << (encounter_index % 32))))
+		return FALSE;
+	if (encounter_index >= global_scenario_get()->ai_encounters.count)
+		return FALSE;
+	encounter = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters, encounter_index, struct encounter_definition);
+	object_get_origin(actor->meta.unit_index, &origin);
+	goal = rt_deck.goal[absolute] - 1;
+	/* (its goal left behind - the machine walked off, the actor fell -:
+	another) */
+	if (goal >= 0 && goal < rt_deck.link_count && rt_deck.links[goal].position < encounter->firing_positions.count)
+	{
+		f = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, rt_deck.links[goal].position, struct firing_position_definition);
+		if (distance_squared3d(&origin, &f->position) > 12.0f * 12.0f || fabsf(f->position.z - origin.z) > 3.0f)
+			goal = NONE;
+	}
+	if (goal < 0 || goal >= rt_deck.link_count || now >= rt_deck.until[absolute])
+	{
+		/* (another of its encounter's, on the same machine - within 12 wu -,
+		at random) */
+		for (l = 0; l < rt_deck.link_count && choice_count < 64; l++)
+		{
+			if (rt_deck.links[l].encounter != encounter_index || l == goal || rt_deck.links[l].position >= encounter->firing_positions.count)
+				continue;
+			f = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, rt_deck.links[l].position, struct firing_position_definition);
+			if (distance_squared3d(&origin, &f->position) < 12.0f * 12.0f && fabsf(f->position.z - origin.z) < 3.0f)
+				choices[choice_count++] = l;
+		}
+		if (!choice_count)
+		{
+			if (now % 150 == 0 && getenv("HALO_H2_DECK_LOG"))
+				platform_log("h2 ai: deck: %lx at %.2f %.2f %.2f: none of %s's positions near", (unsigned long)actor_index, origin.x, origin.y,
+					origin.z, encounter->name);
+			rt_deck.goal[absolute] = 0;
+			return FALSE;
+		}
+		goal = choices[random_range(0, choice_count)];
+		rt_deck.goal[absolute] = goal + 1;
+		rt_deck.arrived[absolute / 32] &= ~(1UL << (absolute % 32));
+		/* (the way there: at most 10 s) */
+		rt_deck.until[absolute] = now + 10 * TICKS_PER_SECOND;
+		rt_deck.moves++;
+		if (getenv("HALO_H2_DECK_LOG"))
+			platform_log("h2 ai: deck: %lx to %s's position %d", (unsigned long)actor_index, encounter->name, (int)rt_deck.links[goal].position);
+	}
+	f = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, rt_deck.links[goal].position, struct firing_position_definition);
+	to.i = f->position.x - origin.x, to.j = f->position.y - origin.y, to.k = 0.0f;
+	distance = (real)sqrt(to.i * to.i + to.j * to.j);
+	if (distance < 1.0f || fabsf(f->position.z - origin.z) > 3.0f)
+	{
+		if (distance < 1.0f && rt_deck.goal[absolute] > 0 && !(rt_deck.arrived[absolute / 32] & (1UL << (absolute % 32))))
+		{
+			struct actor_definition *definition = actor_definition_get(actor->meta.definition_index);
+			real lower = MAX(definition->firing_position.combat_position_time_lower_bound, 1.0f);
+			real upper = MAX(definition->firing_position.combat_position_time_upper_bound, lower);
+
+			/* (held there for its combat position time) */
+			rt_deck.until[absolute] = now + (long)(real_random_range(lower, upper) * TICKS_PER_SECOND);
+			rt_deck.arrived[absolute / 32] |= 1UL << (absolute % 32);
+			rt_deck.arrivals++;
+			if (getenv("HALO_H2_DECK_LOG"))
+				platform_log("h2 ai: deck: %lx at %s's position %d", (unsigned long)actor_index, encounter->name, (int)rt_deck.links[goal].position);
+		}
+		actor->output.throttle.i = actor->output.throttle.j = actor->output.throttle.k = 0.0f;
+		return TRUE;
+	}
+	to.i /= distance, to.j /= distance;
+	/* (a walker's throttle is its own: forward, left) */
+	left.i = -actor->input.facing_vector.j, left.j = actor->input.facing_vector.i, left.k = 0.0f;
+	actor->output.throttle.i = to.i * actor->input.facing_vector.i + to.j * actor->input.facing_vector.j;
+	actor->output.throttle.j = to.i * left.i + to.j * left.j;
+	actor->output.throttle.k = 0.0f;
+	if (getenv("HALO_H2_DECK_LOG") && atoi(getenv("HALO_H2_DECK_LOG")) >= 2 && now % 15 == 0)
+		platform_log("h2 ai: deck: %lx %.2f wu from position %d, throttle %.2f %.2f, speed %.2f wu/s, action %d", (unsigned long)actor_index,
+			distance, (int)rt_deck.links[goal].position, actor->output.throttle.i, actor->output.throttle.j,
+			magnitude3d(&unit->object.translational_velocity) * (real)TICKS_PER_SECOND, (int)actor->state.action);
+	return TRUE;
+}
+
+/* ---------- Halo 2's vehicle charge (ram) */
+
+/* A driver whose character's vehicle properties for its vehicle give a
+vehicle ram timeout - the generic character's Ghost (3 s), Wraith (0.9 s)
+and Creep (3 s) - rams its target as Halo 2's vehicle_charge and
+vehicle_ram_behavior do. Halo 2's behaviour code is not in the
+decompilation; this follows what the H2EK's tag test shows (h2ekref
+behaviour/ghost_ramming.md, an Elite's Ghost against a mortal player on
+Zanzibar's beach) and the character's fields (the vehicle properties block,
+0xE4, 0xB4 each: ai throttle maximum 0x50, ai ideal turning radius 0x28, ai
+charge repeat timeout 0x7C, ai charge look-ahead time 0x80, ai charge
+consider distance 0x84, ai charge abort distance 0x88, vehicle ram timeout
+0x8C; the element whose unit is the vehicle, the character's own block
+first, then its parents'):
+- it charges a target it fights, within its consider distance (0: any
+distance it fights at - the Ghost charged from 18 wu), no target that cannot
+be hurt (with a deathless player the Ghost parked at 1.8 wu: this engine's
+fight goes on);
+- it steers at where the target will be after its look-ahead time (or
+sooner, as far as it is at its speed) at its throttle maximum (the Ghost
+closed at ~3 wu/s radial, 0.9 throttle);
+- past the target (nearest under its ideal turning radius and drawing
+away, or touching) it runs straight on at full throttle for its ram timeout
+(the Ghost ran out to 15-20 wu), then turns back and charges again (its
+vehicle's own turning: a pass every 8-13 s);
+- farther than its abort distance (when it has one), pressing on a second
+without moving (against a wall, a rock), or with the level between it and
+the target (Halo 2's charge drives its path; this one drives straight), it
+gives up, for its charge repeat timeout (at least a second): this engine's
+own driving takes it on.
+HALO_H2_RAM_LOG=1 logs each phase. */
+
+enum
+{
+	RT_RAM_PROFILES = 32,
+	RT_RAM_NONE = 0,
+	RT_RAM_APPROACH,
+	RT_RAM_RUNOUT,
+	RT_RAM_RESTING
+};
+
+struct rt_ram_profile
+{
+	long variant;               /* the actor variant tag and the vehicle tag it is of */
+	long vehicle;
+	boolean rams;
+	real throttle, ideal_turning_radius, repeat_timeout, look_ahead, consider, abort, ram_timeout;
+};
+
+static struct
+{
+	struct rt_ram_profile profiles[RT_RAM_PROFILES];
+	short profile_count;
+	unsigned char phase[RT_MAXIMUM_ACTORS];
+	long phase_time[RT_MAXIMUM_ACTORS];
+	long target[RT_MAXIMUM_ACTORS];
+	real nearest[RT_MAXIMUM_ACTORS];
+	short stuck[RT_MAXIMUM_ACTORS];   /* ticks pressing on without moving */
+	real_vector3d heading[RT_MAXIMUM_ACTORS];
+	long passes, charges;
+} rt_ram;
+
+static int ram_log(void)
+{
+	static int level = -1;
+
+	if (level < 0)
+		level = getenv("HALO_H2_RAM_LOG") ? atoi(getenv("HALO_H2_RAM_LOG")) : 0;
+	return level;
+}
+
+H2_ALIGN static void ram_reset(void)
+{
+	memset(&rt_ram, 0, sizeof(rt_ram));
+}
+
+/* the last part of a tag's name ("objects\vehicles\ghost\ghost" -> "ghost") */
+static char const *ram_last_part(char const *name)
+{
+	char const *slash = strrchr(name, '\\');
+
+	return slash ? slash + 1 : name;
+}
+
+/* the ram profile of an actor variant (its Halo 2 character, named by
+h2_ai_tag_describe) in a vehicle */
+H2_ALIGN static struct rt_ram_profile const *ram_profile(long variant, long vehicle_definition)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	struct rt_ram_profile *p;
+	char character[96];
+	char const *name, *vehicle_name;
+	long tag = NONE, i, guard;
+	short k;
+
+	for (k = 0; k < rt_ram.profile_count; k++)
+	{
+		if (rt_ram.profiles[k].variant == variant && rt_ram.profiles[k].vehicle == vehicle_definition)
+			return &rt_ram.profiles[k];
+	}
+	if (rt_ram.profile_count >= RT_RAM_PROFILES)
+		return NULL;
+	p = &rt_ram.profiles[rt_ram.profile_count++];
+	memset(p, 0, sizeof(*p));
+	p->variant = variant;
+	p->vehicle = vehicle_definition;
+	name = tag_get_name(variant);
+	vehicle_name = ram_last_part(tag_get_name(vehicle_definition));
+	if (!cache || strncmp(name, "h2\\ai\\", 6))
+		return p;
+	snprintf(character, sizeof(character), "%s", name + 6);
+	if (strchr(character, ' '))
+		*strchr(character, ' ') = '\0';
+	for (i = 0; i < h2_cache_tag_count(cache) && tag == NONE; i++)
+	{
+		struct h2_cache_tag t;
+		char const *n;
+		size_t a, b;
+
+		if (!h2_cache_tag_get(cache, i, &t) || t.group_tag != 'char')
+			continue;
+		n = h2_cache_tag_name(cache, i);
+		a = strlen(n), b = strlen(character);
+		if (a > b && n[a - b - 1] == '\\' && !strcmp(n + a - b, character))
+			tag = i;
+	}
+	/* (the character's own vehicle properties first, then its parents') */
+	for (guard = 0; tag != NONE && guard < MAXIMUM_INHERITANCE; guard++)
+	{
+		struct h2_cache_tag t;
+		long count;
+		unsigned long elements;
+
+		if (!h2_cache_tag_get(cache, tag, &t) || t.group_tag != 'char')
+			break;
+		if (h2_cache_block(cache, t.address + 0xE4, 0xB4, &count, &elements) && count > 0)
+		{
+			for (i = 0; i < count; i++)
+			{
+				unsigned long e = elements + 0xB4 * (unsigned long)i;
+				long unit = h2_cache_reference(cache, e);
+
+				if (unit == NONE || strcmp(ram_last_part(h2_cache_tag_name(cache, unit)), vehicle_name))
+					continue;
+				p->throttle = readf_or(cache, e + 0x50, 1.0f);
+				p->ideal_turning_radius = readf_or(cache, e + 0x28, 4.5f);
+				p->repeat_timeout = readf_or(cache, e + 0x7C, 0.0f);
+				p->look_ahead = readf_or(cache, e + 0x80, 0.0f);
+				p->consider = readf_or(cache, e + 0x84, 0.0f);
+				p->abort = readf_or(cache, e + 0x88, 0.0f);
+				p->ram_timeout = readf_or(cache, e + 0x8C, 0.0f);
+				p->rams = p->ram_timeout > 0.0f;
+				if (p->throttle <= 0.0f)
+					p->throttle = 1.0f;
+				platform_log("h2 ai: ram: %s in %s: %s (%s's vehicle properties: throttle %.2f, ideal turning radius %.2f, look-ahead %.2f s, "
+					"consider %.1f, abort %.1f, repeat %.2f s, ram timeout %.2f s)", name, tag_get_name(vehicle_definition),
+					p->rams ? "rams" : "does not ram", h2_cache_tag_name(cache, tag), p->throttle, p->ideal_turning_radius, p->look_ahead,
+					p->consider, p->abort, p->repeat_timeout, p->ram_timeout);
+				return p;
+			}
+		}
+		tag = h2_cache_reference(cache, t.address + H2C_PARENT);
+	}
+	return p;
+}
+
+/* whether the target can be hurt: Halo 2's Ghost does not charge a
+deathless player (h2ekref ghost_ramming.md) */
+static boolean ram_target_mortal(long unit_index)
+{
+	struct object_datum const *object = object_try_and_get(unit_index);
+
+	if (!object || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
+		TEST_FLAG(object->object.damage_flags, _object_cannot_take_damage_bit))
+	{
+		return FALSE;
+	}
+	if (cheat.deathless_player && object->object.type == _object_type_biped && unit_get(unit_index)->unit.player_index != NONE)
+		return FALSE;
+	return TRUE;
+}
+
+/* whether the level stands between a driver's vehicle and its target (a
+ray a little over the ground, the structure and scenery) */
+static boolean ram_line_blocked(real_point3d const *from, real_point3d const *to)
+{
+	struct collision_result collision;
+	real_point3d start = *from;
+	real_vector3d delta;
+
+	start.z += 0.6f;
+	delta.i = to->x - from->x, delta.j = to->y - from->y, delta.k = to->z + 0.6f - start.z;
+	return collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit), &start, &delta, NONE, &collision);
+}
+
+/* (h2_ai_actor_output) a driver this engine's AI drives: the charge, when
+it rams; TRUE: its output set */
+H2_ALIGN static boolean ram_drive(long actor_index, struct actor_datum *actor, struct object_datum *vehicle, long vehicle_index,
+	struct rt_command_script const *c)
+{
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+	struct rt_ram_profile const *p;
+	struct prop_datum *prop;
+	long target_unit, now = game_time_get();
+	real_point3d origin, at;
+	real_vector3d to, target_velocity, steer, aim;
+	real distance, speed, ahead, throttle;
+	unsigned char phase;
+
+	if (absolute < 0 || absolute >= RT_MAXIMUM_ACTORS || actor->meta.variant_definition_index == NONE)
+		return FALSE;
+	phase = rt_ram.phase[absolute];
+	p = ram_profile(actor->meta.variant_definition_index, vehicle->definition_index);
+	if (ram_log() >= 3 && now % 30 == 0)
+	{
+		struct prop_datum *t = actor->target.target_prop_index != NONE ? prop_try_and_get(actor->target.target_prop_index) : NULL;
+
+		platform_log("h2 ai: ram: %lx rams %d script %d mode %d target prop %lx (unit %lx, enemy %d, mortal %d)", (unsigned long)actor_index,
+			p ? (int)p->rams : -1, c != NULL, (int)actor->state.mode, (unsigned long)actor->target.target_prop_index,
+			t ? (unsigned long)t->unit_index : 0UL, t ? (int)t->enemy : -1, t ? (int)ram_target_mortal(t->unit_index) : -1);
+		if (t && object_try_and_get(t->unit_index))
+			platform_log("h2 ai: ram:   target %s type %d damage flags %lx player %ld deathless %d", tag_get_name(object_get(t->unit_index)->definition_index),
+				(int)object_get(t->unit_index)->object.type, (unsigned long)object_get(t->unit_index)->object.damage_flags,
+				object_get(t->unit_index)->object.type <= _object_type_vehicle ? (long)unit_get(t->unit_index)->unit.player_index : -2L, (int)cheat.deathless_player);
+	}
+	if (!p || !p->rams || c || actor->state.mode < 3 /* combat */ || actor->target.target_prop_index == NONE ||
+		!(prop = prop_try_and_get(actor->target.target_prop_index)) || !prop->enemy || !ram_target_mortal(prop->unit_index))
+	{
+		if (phase != RT_RAM_NONE && phase != RT_RAM_RESTING)
+			rt_ram.phase[absolute] = RT_RAM_NONE;
+		if (phase == RT_RAM_RESTING && now - rt_ram.phase_time[absolute] > (long)(p ? p->repeat_timeout * TICKS_PER_SECOND : 0))
+			rt_ram.phase[absolute] = RT_RAM_NONE;
+		return FALSE;
+	}
+	target_unit = prop->unit_index;
+	/* (a target in a vehicle: the vehicle) */
+	if (object_get(target_unit)->object.parent_object_index != NONE && object_try_and_get(object_get(target_unit)->object.parent_object_index))
+		target_unit = object_get(target_unit)->object.parent_object_index;
+	object_get_origin(vehicle_index, &origin);
+	object_get_origin(target_unit, &at);
+	to.i = at.x - origin.x, to.j = at.y - origin.y, to.k = 0.0f;
+	distance = (real)sqrt(to.i * to.i + to.j * to.j);
+	speed = (real)sqrt(vehicle->object.translational_velocity.i * vehicle->object.translational_velocity.i +
+		vehicle->object.translational_velocity.j * vehicle->object.translational_velocity.j) * (real)TICKS_PER_SECOND;
+	target_velocity = object_get(target_unit)->object.translational_velocity;
+	if (rt_ram.target[absolute] != target_unit && phase != RT_RAM_RESTING)
+		phase = RT_RAM_NONE;
+	switch (phase)
+	{
+	case RT_RAM_RESTING:
+		if (now - rt_ram.phase_time[absolute] <= (long)(MAX(p->repeat_timeout, 1.0f) * TICKS_PER_SECOND))
+			return FALSE;
+		phase = RT_RAM_NONE;
+		/* (fall through) */
+	case RT_RAM_NONE:
+		if ((p->consider > 0.0f && distance > p->consider) || ram_line_blocked(&origin, &at))
+		{
+			if (ram_log() >= 3 && now % 30 == 0)
+				platform_log("h2 ai: ram: %lx not charging %lx at %.1f wu: %s", (unsigned long)actor_index, (unsigned long)target_unit,
+					(double)distance, p->consider > 0.0f && distance > p->consider ? "beyond its consider distance" : "the level in the way");
+			return FALSE;
+		}
+		phase = RT_RAM_APPROACH;
+		rt_ram.phase_time[absolute] = now;
+		rt_ram.nearest[absolute] = distance;
+		rt_ram.stuck[absolute] = 0;
+		rt_ram.target[absolute] = target_unit;
+		rt_ram.charges++;
+		if (ram_log())
+			platform_log("h2 ai: ram: %lx charges %lx from %.1f wu", (unsigned long)actor_index, (unsigned long)target_unit, (double)distance);
+		break;
+	case RT_RAM_APPROACH:
+		if (p->abort > 0.0f && distance > p->abort)
+		{
+			rt_ram.phase[absolute] = RT_RAM_RESTING;
+			rt_ram.phase_time[absolute] = now;
+			if (ram_log())
+				platform_log("h2 ai: ram: %lx gives up at %.1f wu", (unsigned long)actor_index, (double)distance);
+			return FALSE;
+		}
+		if (distance < rt_ram.nearest[absolute])
+			rt_ram.nearest[absolute] = distance;
+		rt_ram.stuck[absolute] = speed < 0.5f && distance > 1.5f ? rt_ram.stuck[absolute] + 1 : 0;
+		if (rt_ram.stuck[absolute] > TICKS_PER_SECOND || ((now + absolute) % 10 == 0 && ram_line_blocked(&origin, &at)))
+		{
+			rt_ram.stuck[absolute] = 0;
+			rt_ram.phase[absolute] = RT_RAM_RESTING;
+			rt_ram.phase_time[absolute] = now;
+			if (ram_log())
+				platform_log("h2 ai: ram: %lx gives up, held at %.1f wu", (unsigned long)actor_index, (double)distance);
+			return FALSE;
+		}
+		/* (past it: nearest within its ideal turning radius and drawing
+		away, or touching) */
+		if (distance < 1.0f || (rt_ram.nearest[absolute] < p->ideal_turning_radius && distance > rt_ram.nearest[absolute] + 0.5f))
+		{
+			phase = RT_RAM_RUNOUT;
+			rt_ram.phase_time[absolute] = now;
+			rt_ram.heading[absolute] = vehicle->object.forward;
+			rt_ram.heading[absolute].k = 0.0f;
+			rt_ram.passes++;
+			if (ram_log())
+				platform_log("h2 ai: ram: %lx passes %lx at %.2f wu (nearest %.2f), %.1f wu/s", (unsigned long)actor_index,
+					(unsigned long)target_unit, (double)distance, (double)rt_ram.nearest[absolute], (double)speed);
+		}
+		break;
+	case RT_RAM_RUNOUT:
+		if (now - rt_ram.phase_time[absolute] >= (long)(p->ram_timeout * TICKS_PER_SECOND + 0.5f))
+		{
+			phase = RT_RAM_APPROACH;
+			rt_ram.phase_time[absolute] = now;
+			rt_ram.nearest[absolute] = distance;
+			if (ram_log())
+				platform_log("h2 ai: ram: %lx turns back at %.1f wu", (unsigned long)actor_index, (double)distance);
+		}
+		break;
+	}
+	rt_ram.phase[absolute] = phase;
+	if (distance > 0.01f)
+		aim.i = to.i / distance, aim.j = to.j / distance, aim.k = 0.0f;
+	else
+		aim = vehicle->object.forward;
+	if (phase == RT_RAM_RUNOUT)
+	{
+		real length = (real)sqrt(rt_ram.heading[absolute].i * rt_ram.heading[absolute].i + rt_ram.heading[absolute].j * rt_ram.heading[absolute].j);
+
+		steer = rt_ram.heading[absolute];
+		if (length > 0.01f)
+			steer.i /= length, steer.j /= length;
+		throttle = 1.0f;
+		aim = steer;
+	}
+	else
+	{
+		/* (where it will be: its look-ahead time on, or the time to get
+		there at this speed when that is sooner) */
+		ahead = speed > 1.0f ? MIN(p->look_ahead, distance / speed) : 0.0f;
+		steer.i = at.x + target_velocity.i * (real)TICKS_PER_SECOND * ahead - origin.x;
+		steer.j = at.y + target_velocity.j * (real)TICKS_PER_SECOND * ahead - origin.y;
+		steer.k = 0.0f;
+		{
+			real length = (real)sqrt(steer.i * steer.i + steer.j * steer.j);
+
+			if (length > 0.01f)
+				steer.i /= length, steer.j /= length;
+			else
+				steer = aim;
+		}
+		throttle = p->throttle;
+	}
+	actor->output.throttle.i = throttle;
+	actor->output.throttle.j = actor->output.throttle.k = 0.0f;
+	actor->output.facing_vector = steer;
+	actor->output.aiming_vector = aim;
+	actor->output.looking_vector = aim;
+	if (ram_log() >= 2 && now % 3 == 0)
+		platform_log("h2 ai: ram: %lx phase %d distance %.2f speed %.2f", (unsigned long)actor_index, (int)phase, (double)distance, (double)speed);
+	return TRUE;
+}
+
 /* (actors.c, after the actor's own moves) a driver of a ground vehicle this
 engine's AI does not drive (its tag no AI driver: the Warthog) driven where
 the actor is going - its path's next point (this engine paths it with its
@@ -7931,6 +8573,13 @@ H2_ALIGN void h2_ai_actor_output(
 	engine's paths cross but its biped does not step up, 03a's Elites out of their
 	pods stood at the fort's slab for good -: a jump. Halo 2 crosses these by its
 	sector links' jump and hoist hints, which this engine's paths do not have) */
+	/* (on foot, on a machine's deck: deck_walk) */
+	if (actor->meta.unit_index != NONE && (unit = object_try_and_get(actor->meta.unit_index)) != NULL &&
+		unit->object.parent_object_index == NONE && unit->object.type == _object_type_biped && !command_script_of_actor(actor_index) &&
+		deck_walk(actor_index, actor, unit))
+	{
+		return;
+	}
 	if (actor->meta.unit_index != NONE && (unit = object_try_and_get(actor->meta.unit_index)) != NULL &&
 		unit->object.parent_object_index == NONE && unit->object.type == _object_type_biped &&
 		DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS)
@@ -8333,6 +8982,12 @@ H2_ALIGN void h2_ai_actor_output(
 		return;
 	}
 	c = command_script_of_actor(actor_index);
+	/* (a driver that rams - Halo 2's vehicle charge -: ram_drive) */
+	if (actor->input.vehicle_driver_type != _actor_vehicle_driver_unknown &&
+		ram_drive(actor_index, actor, vehicle, unit->object.parent_object_index, c))
+	{
+		return;
+	}
 	/* (a driver this engine's AI drives - a Ghost, a Shadow -: its own,
 	unless a command script sends it somewhere it finds no path to for a
 	second: then Halo 2's mesh, as for a Warthog - 03a e13's second Shadow
@@ -11708,6 +12363,7 @@ H2_ALIGN void h2_ai_update(
 		return;
 	if (!rt.flood_ready)
 		flood_ready();
+	deck_carry();
 	/* (a revert this side did not hear of: let go now) */
 	if (game_time_get() < rt.last_update_time)
 		h2_ai_game_state_reverted();
@@ -12015,6 +12671,39 @@ H2_ALIGN void h2_ai_update(
 					platform_log("h2 ai: test camera on actor %lx at %.1f %.1f %.1f", best_index, at.x, at.y, at.z);
 				}
 			}
+		}
+	}
+	/* (HALO_H2_COUNT_LOG=prefix,prefix...: each second, the squads so named
+	together - living, fighting as ai_fighting_count counts, the highest
+	combat status - the H2EK reference's counts.tsv side by side) */
+	if (game_time_get() % 30 == 0 && getenv("HALO_H2_COUNT_LOG"))
+	{
+		char list[256], *prefix, *save = NULL;
+
+		snprintf(list, sizeof(list), "%s", getenv("HALO_H2_COUNT_LOG"));
+		for (prefix = strtok_r(list, ",", &save); prefix; prefix = strtok_r(NULL, ",", &save))
+		{
+			short living = 0, fighting = 0, status = -1;
+
+			for (i = 0; i < rt.squad_count; i++)
+			{
+				long reference = squad_reference(i);
+				struct ai_script_actor_reference_iterator iterator;
+				struct actor_datum *actor;
+
+				if (strncmp(rt.squads[i].name, prefix, strlen(prefix)) || reference == NONE)
+					continue;
+				living += ai_scripting_living_count(reference);
+				ai_index_actor_iterator_new(reference, &iterator);
+				while ((actor = ai_index_actor_iterator_next(&iterator)) != NULL)
+				{
+					if (!actor_alive(iterator.actor_index))
+						continue;
+					fighting += actor_fighting(iterator.actor_index);
+					status = MAX(status, actor_combat_status(iterator.actor_index));
+				}
+			}
+			platform_log("h2 ai counts: %ld %s living %d fighting %d status %d", game_time_get(), prefix, (int)living, (int)fighting, (int)status);
 		}
 	}
 	/* (the log: each squad's deaths as they happen, and now and then the

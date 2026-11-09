@@ -907,7 +907,7 @@ void physics_compute_new(
 			normal_velocity = dot_product3d(&mass_point->velocity, &mass_point->ground_plane.n);
 #ifdef HALO_LINUX
 			/* port: (a Halo 2 vehicle's collision damage: its speed into the ground as it lands) */
-			h2_collision_damage_ground(instance->object_index, mass_point_index, normal_velocity);
+			h2_collision_damage_ground(instance->object_index, mass_point_index, normal_velocity, &mass_point->radius, &mass_point->ground_plane.n);
 #endif
 			mass_point->normal_force_magnitude = physics->mass*
 				(global_gravity/ground_depth*mass_point->ground_depth - normal_velocity*ground_damp_fraction);
@@ -1739,7 +1739,8 @@ void physics_update_new(
 				{
 #ifdef HALO_LINUX
 					/* port: (a Halo 2 vehicle's collision damage: the velocity it loses into the surface) */
-					h2_collision_damage_sweep(instance->object_index, worst_collision.object_index, (t - 1.0f)*normal_dot_velocity);
+					h2_collision_damage_sweep(instance->object_index, worst_collision.object_index, (t - 1.0f)*normal_dot_velocity,
+						&worst_collision.point, &worst_collision.plane.n);
 #endif
 					PHYSICS_POINT_FROM_LINE3D(
 						&linear_velocity,
@@ -2665,7 +2666,7 @@ void physics_hull_move(
 
 			if (normal_dot_velocity < 0.0f)
 			{
-				h2_collision_damage_sweep(object_index, worst.object_index, (t - 1.0f) * normal_dot_velocity);
+				h2_collision_damage_sweep(object_index, worst.object_index, (t - 1.0f) * normal_dot_velocity, &worst.point, &worst.plane.n);
 				PHYSICS_POINT_FROM_LINE3D(velocity, &worst.plane.n, (t - 1.0f) * normal_dot_velocity, velocity);
 			}
 			position.x = object->object.position.x + (position.x - object->object.position.x) * t;

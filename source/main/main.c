@@ -6424,6 +6424,39 @@ static void main_test_commands_update(
 			main_test_vehicle = made;
 			platform_log("test command: vspawnat %s: %08lx", name, (unsigned long)made);
 		}
+		/* "@vvel forward left up": the vehicle @vspawn(at) made last given that
+		velocity in its own axes, world units a second, as Halo 2's
+		object_set_velocity does (the H2EK reference's crash tests) */
+		else if (!strncmp(commands[index].command, "@vvel ", 6))
+		{
+			float f = 0.0f, l = 0.0f, u = 0.0f;
+			struct object_datum *object = main_test_vehicle != NONE ? object_try_and_get(main_test_vehicle) : NULL;
+
+			if (object && sscanf(commands[index].command + 6, "%f %f %f", &f, &l, &u) >= 1)
+			{
+				real_vector3d left;
+
+				cross_product3d(&object->object.up, &object->object.forward, &left);
+				f /= (float)TICKS_PER_SECOND, l /= (float)TICKS_PER_SECOND, u /= (float)TICKS_PER_SECOND;
+				object->object.translational_velocity.i = f * object->object.forward.i + l * left.i + u * object->object.up.i;
+				object->object.translational_velocity.j = f * object->object.forward.j + l * left.j + u * object->object.up.j;
+				object->object.translational_velocity.k = f * object->object.forward.k + l * left.k + u * object->object.up.k;
+				object->object.flags &= ~FLAG(_object_at_rest_bit);
+				platform_log("test command: vvel %08lx: %.2f %.2f %.2f wu/s at %.2f %.2f %.2f, body %.3f", (unsigned long)main_test_vehicle,
+					(double)(object->object.translational_velocity.i * TICKS_PER_SECOND), (double)(object->object.translational_velocity.j * TICKS_PER_SECOND),
+					(double)(object->object.translational_velocity.k * TICKS_PER_SECOND), (double)object->object.position.x,
+					(double)object->object.position.y, (double)object->object.position.z, (double)object->object.body_vitality);
+			}
+		}
+		/* "@vgone": the vehicle @vspawn(at) made last deleted (the next
+		test's place left clear) */
+		else if (!strcmp(commands[index].command, "@vgone"))
+		{
+			if (main_test_vehicle != NONE && object_try_and_get(main_test_vehicle))
+				object_delete(main_test_vehicle);
+			platform_log("test command: vgone %08lx", (unsigned long)main_test_vehicle);
+			main_test_vehicle = NONE;
+		}
 		/* "@allyfront distance": the nearest friendly AI biped on foot stood
 		that far in front of the first local player's unit, facing it, and
 		what each holds logged (Halo 2's "take ally's weapon" tests) */
@@ -9646,8 +9679,11 @@ static void main_test_h2run_update(
 			h2_run_log("harness", "input: every action pretended");
 		}
 	}
-	/* (the fight: the nearest seen enemy faced and shot at, as cmds.py's) */
-	if (!in_cinematic && now - last_fight >= 60)
+	/* (the fight: the nearest seen enemy faced and shot at, as cmds.py's;
+	HALO_H2_RUN_PASSIVE=1: none - the H2EK reference runner's passive player) */
+	if (getenv("HALO_H2_RUN_PASSIVE") && atoi(getenv("HALO_H2_RUN_PASSIVE")))
+		;
+	else if (!in_cinematic && now - last_fight >= 60)
 	{
 		last_fight = now;
 		player_control_aim_test_command((now / 60) % 10 == 5 ? "near fight" : "face visible fight");
