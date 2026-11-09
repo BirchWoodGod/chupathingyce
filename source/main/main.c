@@ -9151,6 +9151,7 @@ static void main_test_autoplay(
 	static unsigned char visits[1024], object_tries[2048];
 	static unsigned long generation = (unsigned long)-1;
 	static int switch_turn;
+	static short switched_for = NONE;
 	short volumes[64];
 	char const *scripts[64];
 	long count = hs_runtime_waited_volumes(volumes, scripts, 64), k, best = NONE, best_score = 0x7FFFFFFF;
@@ -9162,6 +9163,7 @@ static void main_test_autoplay(
 		memset(visits, 0, sizeof(visits));
 		memset(object_tries, 0, sizeof(object_tries));
 		switch_turn = 0;
+		switched_for = NONE;
 	}
 	if (main_test_autoplay_boss())
 		return;
@@ -9447,6 +9449,20 @@ static void main_test_autoplay(
 		if (score < best_score)
 			best_score = score, best = k;
 	}
+	/* (the volume a BSP switch was made for last step, now in the loaded BSP:
+	stood in first - a50's hangar and prison volumes, each in another BSP, took
+	the steps in turn, each switching away from the other's) */
+	for (k = 0; k < count && switched_for != NONE; k++)
+	{
+		if (volumes[k] == switched_for && volumes[k] < scenario->trigger_volumes.count &&
+			main_test_volume_in_loaded_bsp(TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes, volumes[k],
+				struct scenario_trigger_volume)))
+		{
+			best = k;
+			break;
+		}
+	}
+	switched_for = NONE;
 	if (best == NONE)
 	{
 		/* (a vehicle the players are waited for in: the nearest one with a
@@ -9613,6 +9629,7 @@ static void main_test_autoplay(
 			/* (toward the BSP it is likely in, the first visits; then in turn) */
 			if (likely != NONE && visits[volumes[best]] <= 6)
 			{
+				switched_for = volumes[best];
 				main_test_autoplay_toward_bsp(scenario, likely, volume->name);
 				return;
 			}
