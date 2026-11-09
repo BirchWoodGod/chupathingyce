@@ -1111,13 +1111,15 @@ struct texture_build
 	unsigned long format, layout, width, height, levels;
 };
 
-/* HALO_TEX_CUBE_COMPRESSED=0: a DXT cube decoded to BGRA as before (a test) */
+/* HALO_TEX_CUBE_COMPRESSED=1: a DXT cube kept compressed (below); off until the
+layout is seen on the hardware (dev Vita rig run 3, cut10-runs/NOTES.md) -
+Vita3K drew the bridge differently from run to run and could not judge it */
 static int cube_compressed_setting(void)
 {
 	static int setting = -1;
 
 	if (setting < 0)
-		setting = !getenv("HALO_TEX_CUBE_COMPRESSED") || atoi(getenv("HALO_TEX_CUBE_COMPRESSED")) != 0;
+		setting = getenv("HALO_TEX_CUBE_COMPRESSED") && atoi(getenv("HALO_TEX_CUBE_COMPRESSED")) != 0;
 	return setting;
 }
 
