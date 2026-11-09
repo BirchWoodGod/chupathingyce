@@ -1274,8 +1274,28 @@ void object_types_place_objects(
 						!(h2_bsps & scenario_globals->h2_bsps_placed) &&
 						!TEST_FLAG(scenario_object->placement_flags, _scenario_object_placement_not_automatic_bit))
 					{
-						object_new_from_scenario(scenario_object, scenario_palette);
+						long made = object_new_from_scenario(scenario_object, scenario_palette);
+
+						/* (HALO_H2_DEBUG: each placement this BSP's load makes, or not) */
+						if (getenv("HALO_H2_DEBUG"))
+						{
+							extern void platform_log(const char *format, ...);
+
+							platform_log("h2 placements: bsp %d type %d placement %d name %d bsps %x: %s", (int)global_structure_bsp_index,
+								(int)object_type, (int)scenario_datum_index, (int)scenario_object->name_index, (unsigned)h2_bsps,
+								made != NONE ? "made" : scenario_object->name_index != NONE && object_index_from_name_index(scenario_object->name_index) != NONE ?
+								"not made: its name has an object" : "not made");
+						}
 						objects_garbage_collection();
+					}
+					else if (getenv("HALO_H2_DEBUG") && h2_campaign_placement_bsps(scenario_object, &h2_bsps) &&
+						TEST_FLAG(h2_bsps, global_structure_bsp_index))
+					{
+						extern void platform_log(const char *format, ...);
+
+						platform_log("h2 placements: bsp %d type %d placement %d name %d bsps %x: skipped (placed %x, flags %x)", (int)global_structure_bsp_index,
+							(int)object_type, (int)scenario_datum_index, (int)scenario_object->name_index, (unsigned)h2_bsps,
+							(unsigned)scenario_globals->h2_bsps_placed, (unsigned)scenario_object->placement_flags);
 					}
 				}
 			}

@@ -15239,6 +15239,8 @@ H2_ALIGN static void campaign_placement_write(unsigned char *o, unsigned short b
 	write16(o + H2_CAMPAIGN_PLACEMENT_BSPS_OFFSET, bsps);
 	write16(o + 4, (read16(o + 4) & ~1) | (not_automatic ? 1 : 0));
 	write16(o + 2, name >= 0 && name < name_count ? name : -1);
+	if (name >= name_count && getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 level: placement name %d dropped: %ld names\n", (int)name, name_count);
 }
 
 /* (a multiplayer level's) a placement of this engine's given its name and
@@ -15252,7 +15254,7 @@ H2_ALIGN static void multiplayer_placement_write(unsigned char *o, boolean not_a
 
 /* a Halo 2 object placement's (the scenario's object datum: its palette
 entry at 0, name 2, placement flags 4, position 8, rotation 0x14, scale
-0x20, manual BSP flags 0x24, origin BSP 0x2C, BSP policy 0x30) BSPs, a bit
+0x20, manual BSP flags 0x26 (MCC; the Xbox's 0x24), origin BSP 0x2C, BSP policy 0x30) BSPs, a bit
 each: its policy's - always placed every BSP, manual BSP placement its
 manual flags, the default its origin BSP (none: every BSP) */
 enum
@@ -15265,7 +15267,12 @@ enum
 H2_ALIGN static unsigned short h2_placement_bsps(unsigned char const *p)
 {
 	short origin = read16(p + 0x2C);
-	unsigned short manual = (unsigned short)read16(p + 0x24);
+	/* (the MCC maps' manual BSP flags are the word at 0x26 - the Xbox's
+	0x24 is a zero word there; 04b's specimen trays, policy manual, flags 8
+	(BSP 3) with their origin BSP 1, were given BSP 1 and never stood in the
+	silo: elev_go's objects_attach found no tray01..05; a door shared by two
+	BSPs (flags 9) stood in one) */
+	unsigned short manual = (unsigned short)read16(p + 0x26);
 
 	switch (p[0x30])
 	{
@@ -15474,13 +15481,15 @@ H2_ALIGN static void objects_gather(struct build *build)
 			memcpy(grown->position, p + 8, 12);
 			memcpy(grown->rotation, p + 0x14, 12);
 			grown->scale = readf((unsigned char const *)h2_cache_at(cache, placements + kinds[k].size * i + 0x20, 4));
-			if (getenv("HALO_H2_DEBUG"))
-				fprintf(stderr, "h2 level: placed %s at %.2f %.2f %.2f scale %.3f\n", build->objects[object].name, grown->position[0],
-					grown->position[1], grown->position[2], grown->scale);
 			p = h2_cache_at(cache, placements + kinds[k].size * i, H2_PLACEMENT_SIZE);
 			grown->bsps = p ? h2_placement_bsps(p) : 0xFFFF;
 			grown->not_automatic = p && (read32(p + 4) & H2_PLACEMENT_NOT_AUTOMATIC);
 			grown->name = p ? read16(p + 2) : NONE;
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 level: placed %s at %.2f %.2f %.2f scale %.3f (name %d, bsps %x%s; policy %d, manual %x, origin %d, flags %lx)\n",
+					build->objects[object].name, grown->position[0], grown->position[1], grown->position[2], grown->scale, (int)grown->name,
+					(unsigned)grown->bsps, grown->not_automatic ? ", not automatically" : "", p ? (int)p[0x30] : -1,
+					p ? (unsigned)read16(p + 0x26) : 0, p ? (int)read16(p + 0x2C) : -1, p ? (unsigned long)read32(p + 4) : 0UL);
 			/* (a machine's or control's power and position groups) */
 			memset(&grown->device, 0, sizeof(grown->device));
 			if (build->objects[object].anim && kinds[k].machine)
