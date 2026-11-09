@@ -3024,6 +3024,16 @@ H2_ALIGN static short dialogue_play(char const *line, long object_index)
 	if (getenv("HALO_H2_AI_DEBUG"))
 		platform_log("h2 ai: line '%s' not heard (%s, speaker %lx)", line ? line : "(none)",
 			i < rt_dialogue.count ? rt_dialogue.lines[i].sound : "no such line", object_index);
+	/* (a line not heard still takes its own time, as Halo 2's does: its
+	length from the level's gestalt (h2_sound_length_ticks); three seconds
+	for one not known) */
+	if (i < rt_dialogue.count)
+	{
+		long known = h2_sound_length_ticks(rt_dialogue.lines[i].sound);
+
+		if (known > 0)
+			return (short)known;
+	}
 	return 90;
 }
 
@@ -4559,6 +4569,14 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 		result = value_short(spawned);
 	else
 		result = value_short(total);
+	/* (the log, HALO_H2_AI_INDEX_LOG: every squad count a script asks -
+	what the encounter scripts' waits see; a pacing timeline's evidence) */
+	if (strcmp(name, "ai_strength") && getenv("HALO_H2_AI_INDEX_LOG"))
+	{
+		platform_log("h2 ai index: %s %s (%lx, %d squads) -> %d (living %d, placed %d of %d members)", name,
+			squad_count > 0 ? rt.squads[squads[0]].name : "?", (unsigned long)a[0], (int)squad_count,
+			(int)(!strcmp(name, "ai_spawn_count") ? spawned : total), (int)total, (int)spawned, (int)members);
+	}
 	hs_return(thread_index, result);
 }
 
@@ -6938,25 +6956,44 @@ H2_ALIGN static void ai_attach_units_evaluate(short function_index, long thread_
 (ai_play_line_on_object <object> <line>), (cs_play_line <line>): the
 mission dialogue's line spoken by the first living actor's unit (the
 object; the command script's actor); its length in ticks */
+/* (cs_play_line <line>): the command script's actor says the line and the
+script waits until it ends - Halo 2's evaluator (unknown_29f5b0.cpp 0x2a7cf0)
+plays it and puts the thread to its command-script sleep, which the actor's
+update ends with the line; here a step that is done when the line's ticks
+have passed (the line's length from dialogue_play; a line not heard: its
+stand-in length) */
+H2_ALIGN static short cs_play_line_step(struct rt_command_script *c, struct rt_cs_action *action)
+{
+	if (action->started == NONE)
+	{
+		long speaker = c && actor_alive(c->actor_index) ? actor_get(c->actor_index)->meta.unit_index : NONE;
+		short ticks = dialogue_play(action->count > 0 ? (char const *)action->arguments[0] : NULL, speaker);
+
+		action->started = game_time_get();
+		action->arguments[1] = ticks;
+	}
+	if (game_time_get() >= action->started + action->arguments[1])
+		return CS_STEP_DONE;
+	return CS_STEP_CONTINUE;
+}
+
 H2_ALIGN static void play_line_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	struct hs_function_definition const *function = h2_scripts_function_get(function_index);
 	short count, ticks;
-	long *a = arguments(thread_index, 2, &count, initialize);
+	long *a;
 	long speaker = NONE, actors[RT_MAXIMUM_ACTORS];
 	char const *line = NULL;
 
-	if (!a)
-		return;
 	if (function && !strcmp(function->name, "cs_play_line"))
 	{
-		struct rt_command_script *c = command_script_of_thread(thread_index);
-
-		line = count > 0 ? (char const *)a[0] : NULL;
-		if (c && actor_alive(c->actor_index))
-			speaker = actor_get(c->actor_index)->meta.unit_index;
+		command_script_action_evaluate(function_index, thread_index, initialize, 1, cs_play_line_step);
+		return;
 	}
-	else if (function && !strcmp(function->name, "ai_play_line_on_object"))
+	a = arguments(thread_index, 2, &count, initialize);
+	if (!a)
+		return;
+	if (function && !strcmp(function->name, "ai_play_line_on_object"))
 	{
 		line = count > 1 ? (char const *)a[1] : NULL;
 		speaker = a[0];

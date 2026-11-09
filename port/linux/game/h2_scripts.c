@@ -1076,7 +1076,13 @@ H2_ALIGN static void print_evaluate(short function_index, long thread_index, boo
 
 	if (!a)
 		return;
-	platform_log("h2 script print: %s", a[0] ? (char const *)a[0] : "");
+	/* (the tick and the script, for a timeline of a level's scripted events
+	against Halo 2's scripts) */
+	{
+		char const *thread = hs_runtime_get_executing_thread_name();
+
+		platform_log("h2 script print: %s [tick %ld %s]", a[0] ? (char const *)a[0] : "", (long)game_time_get(), thread ? thread : "?");
+	}
 	hs_return(thread_index, 0);
 }
 
@@ -1611,12 +1617,29 @@ H2_ALIGN static void sound_impulse_language_time_evaluate(short function_index, 
 	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0], &seconds) : NONE;
 	if (tag_index != NONE)
 		ticks = (long)(seconds * 30.0f + 0.5f);
-	/* (a line no pool sound carries: three seconds, a dialogue line's
+	/* (a sound no pool sound carries: its length from the level's gestalt
+	(h2_sound_length_ticks), as Halo 2 reads every sound's from its tag
+	(function_18a1c0); one not even known: three seconds, a dialogue line's
 	length - 0 made `(sleep (- (sound_impulse_language_time line) 60))`
 	a sleep of negative ticks, forever: 01b's 1st_malta never docked the
 	boarding craft) */
 	else if (a[0] != NONE)
+	{
+		long i;
+
 		ticks = 90;
+		for (i = 0; i < h2_scripts_globals.sound_count; i++)
+		{
+			if (h2_scripts_globals.sounds[i].handle == (unsigned long)a[0])
+			{
+				long known = h2_sound_length_ticks(h2_scripts_globals.sounds[i].name);
+
+				if (known > 0)
+					ticks = known;
+				break;
+			}
+		}
+	}
 	hs_return(thread_index, ticks);
 }
 
@@ -3800,6 +3823,29 @@ static boolean call_convert(struct conversion *c, struct hs_syntax_node *call)
 
 	if (!name || name_node->type != _hs_function_name)
 		return FALSE;
+	/* (HALO_H2_SCRIPT_INDEX_LOG=1: each function's index in the MCC map's
+	own numbering, once - to find it in the Halo 2 decomp's function table,
+	whose evaluators are annotated with their index) */
+	if (getenv("HALO_H2_SCRIPT_INDEX_LOG"))
+	{
+		for (i = 0; i < h2_scripts_globals.count && strcmp(h2_scripts_globals.functions[i].name, name); i++)
+			;
+		if (i == h2_scripts_globals.count)
+		{
+			char signature[256];
+			struct hs_syntax_node const *argument;
+			int used = 0;
+
+			/* (the first call's argument types, this engine's names, to tell
+			the decomp's entry of the same index from a neighbour's) */
+			for (argument = node_get(c, name_node->next_node_index); argument && used < 200; argument = node_get(c, argument->next_node_index))
+			{
+				used += snprintf(signature + used, sizeof(signature) - used, "%s%s", used ? "," : "",
+					hs_type_valid(argument->type) ? hs_type_names[argument->type] : "?");
+			}
+			platform_log("h2 script index: %d %s (%s)", (int)call->function_index, name, signature);
+		}
+	}
 	/* this engine's, where it does what Halo 2's does with these arguments */
 	engine_name = name;
 	for (i = 0; i < (int)NUMBEROF(engine_aliases); i++)
@@ -4112,6 +4158,22 @@ when none is so named) */
 	{
 		long script_index;
 
+		/* (the globals: each one's type and initial-value node, raw) */
+		for (script_index = 0; script_index < scenario->hs_globals.count; script_index++)
+		{
+			struct hs_global const *global = TAG_BLOCK_GET_ELEMENT(&scenario->hs_globals, script_index, struct hs_global);
+			struct hs_syntax_node const *node = node_get(&c, global->initialization_expression_index);
+
+			if (strcmp(getenv("HALO_H2_SCRIPT_DUMP"), "*") && strcmp(getenv("HALO_H2_SCRIPT_DUMP"), "globals"))
+				break;
+			platform_log("h2 script dump: global %ld %s type %d init node %lx: %s", script_index, global->name, (int)global->type,
+				(unsigned long)global->initialization_expression_index,
+				node ? "" : "(none)");
+			if (node)
+				platform_log("h2 script dump:   flags %x type %d index/constant_type %d data %lx next %lx", (unsigned)node->flags,
+					(int)node->type, (int)node->function_index, (unsigned long)node->data, (unsigned long)node->next_node_index);
+		}
+
 		for (script_index = 0; script_index < scenario->hs_scripts.count; script_index++)
 		{
 			struct hs_script const *script = TAG_BLOCK_GET_ELEMENT(&scenario->hs_scripts, script_index, struct hs_script);
@@ -4211,6 +4273,26 @@ when none is so named) */
 	snprintf(h2_scripts_globals.map_name, sizeof(h2_scripts_globals.map_name), "%s",
 		global_scenario_index != NONE ? tag_get_name(global_scenario_index) : "?");
 
+	/* the short constants' whole value: the MCC maps' compiled nodes hold a
+	short constant in the value's low word with 0xFFFF above it (a 1 arrives
+	as 0xFFFF0001), which the readers of a short see through, but the
+	engine's readers of the whole slot do not: sleep_until's timeout - its
+	third argument, (sleep_until <cond> 30 one_minute) - compared as a long
+	was a negative number, so every timed wait ended at its first period (the
+	encounters' waves one second apart; Halo 2's own nodes are whole values,
+	hs_scheduler reads them as longs). Each short constant, and so each short
+	global's initial value, is made the sign-extended whole value */
+	for (i = 0; i < c.node_count && !getenv("HALO_H2_SHORT_CONSTANTS_RAW"); i++)
+	{
+		struct hs_syntax_node *node = &c.nodes[i];
+
+		if (!node->datum_header || !(node->flags & NODE_PRIMITIVE) || (node->flags & NODE_GLOBAL))
+			continue;
+		if (node->constant_type == _hs_type_short_integer)
+			node->data = (long)(short)node->data;
+		else if (node->constant_type == _hs_type_boolean)
+			node->data = (long)(unsigned char)node->data;
+	}
 	/* the engine globals: made constants (Halo 2's AI and cutscene ones
 	this engine has not), and a set of one sets nothing (first: the set's
 	variable is its first argument) */
@@ -4323,6 +4405,16 @@ when none is so named) */
 		if (!hs_type_valid(actual) || !hs_can_cast(actual, node->type) ||
 			(node->type == _hs_type_object_list && actual == _hs_type_ai))
 		{
+			/* (HALO_H2_SCRIPT_DUMP: each such node) */
+			if (getenv("HALO_H2_SCRIPT_DUMP"))
+			{
+				platform_log("h2 script dump: node %ld made a constant: wanted type %d, actual %d, flags %x, %s %s", i, (int)node->type,
+					(int)actual, (unsigned)node->flags,
+					(node->flags & NODE_GLOBAL) ? "global" : (node->flags & NODE_PRIMITIVE) ? "constant" : (node->flags & NODE_SCRIPT) ? "script call" : "call",
+					(node->flags & NODE_GLOBAL) ? hs_global_get_name((short)node->short_value) :
+					(node->flags & (NODE_PRIMITIVE | NODE_SCRIPT)) ? "" :
+					(node_get(&c, node->data) && string_at(&c, node_get(&c, node->data)->string_offset) ? string_at(&c, node_get(&c, node->data)->string_offset) : "?"));
+			}
 			node_make_inert(&c, node);
 			c.casts_inert++;
 		}

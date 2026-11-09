@@ -44,11 +44,18 @@ void platform_log(const char *format, ...)
 	monotonic clock, the same for every copy of a run - after the prefix:
 	run_netns_online_test.sh partyfollow times the party's follows) */
 #ifndef HALO_RELEASE
-	static int log_times = -1;
+	static int log_times = -1, log_ticks = -1;
+	extern long game_time_get_for_log(void);
 
 	if (log_times < 0)
 		log_times = getenv("HALO_LOG_TIMES") != NULL;
-	if (log_times)
+	if (log_ticks < 0)
+		log_ticks = getenv("HALO_LOG_TICKS") != NULL;
+	/* (HALO_LOG_TICKS: the game tick after the prefix, -1 before game time
+	exists - a run's log as a timeline of a level's script events) */
+	if (log_ticks)
+		fprintf(stderr, "halo-linux: [%ld] ", game_time_get_for_log());
+	else if (log_times)
 	{
 		struct timespec now;
 

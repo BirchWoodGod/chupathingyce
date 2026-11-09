@@ -3281,6 +3281,33 @@ static void update_channel_for_looping_sound(
 						sound->pitch_range_index,
 						sound->permutation_index);
 
+#ifdef HALO_LINUX
+					/* port: a Halo 2 level's looping sound flagged "not a loop"
+					(its bit 1, this engine's fake impulse sound bit) plays its
+					loop sound once and ends (halo2-upstream-work
+					unknown_12a1b0.cpp: at the loop sound's last chunk,
+					definition flags & 2 -> the track's stopping state); below,
+					this engine ends it only where the permutations are linked
+					(a chain, whose next permutation runs out), so a one-permutation
+					stinger (01b_07's swell_trill4, 03a_066's swell3) looped for
+					good - "a track keeps looping instead of ending" */
+					{
+						extern boolean h2_scripts_level(void);
+
+						if (permutation_index != NONE && sound->type == _sound_loop_track &&
+							TEST_FLAG(looping_definition->flags, _looping_sound_fake_impulse_sound_bit) &&
+							!TEST_FLAG(definition->flags, _sound_definition_linked_permutations_bit) &&
+							h2_scripts_level())
+						{
+							permutation_index = NONE;
+							sound->type = _sound_stop_track;
+							looping_sound->ordered_sounds_finished = TRUE;
+						}
+					}
+					if (permutation_index == NONE && sound->type == _sound_stop_track)
+						;
+					else
+#endif
 					if (permutation_index == NONE)
 					{
 						match_assert(
