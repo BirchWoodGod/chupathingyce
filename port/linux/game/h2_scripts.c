@@ -123,6 +123,9 @@ short vehicle_scripting_load_magic(long vehicle_index, char const *seat_name, lo
 void unit_kill(long unit_index);
 #include "h2_sound.h"
 #include "h2_level.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h"
+#endif
 boolean player_control_action_test_look_relative_up(void);
 boolean player_control_action_test_look_relative_down(void);
 
@@ -1470,7 +1473,7 @@ H2_ALIGN static void sound_impulse_start_evaluate(short function_index, long thr
 	if (!a)
 		return;
 	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0], &seconds) : NONE;
-	if (getenv("HALO_H2_CINEMATIC_LOG") && a[0] != NONE)
+	if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG") && a[0] != NONE)
 	{
 		long i;
 
@@ -2377,7 +2380,7 @@ static void held_triggers_update(void)
 			held_triggers[k--] = held_triggers[--held_trigger_count];
 		else
 		{
-			if (getenv("HALO_H2_CINEMATIC_LOG") && game_time_get() % 30 == 0)
+			if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG") && game_time_get() % 30 == 0)
 				platform_log("h2 cine: tick %ld weapon held %08lx %s at %.1f %.1f %.1f parent %08lx", (long)game_time_get(), (unsigned long)held_triggers[k],
 					tag_get_name(weapon->definition_index), weapon->object.position.x, weapon->object.position.y, weapon->object.position.z,
 					(unsigned long)weapon->object.parent_object_index);
@@ -4293,7 +4296,7 @@ when none is so named) */
 	encounters' waves one second apart; Halo 2's own nodes are whole values,
 	hs_scheduler reads them as longs). Each short constant, and so each short
 	global's initial value, is made the sign-extended whole value */
-	for (i = 0; i < c.node_count && !getenv("HALO_H2_SHORT_CONSTANTS_RAW"); i++)
+	for (i = 0; i < c.node_count && !HALO_ENV_ONCE("HALO_H2_SHORT_CONSTANTS_RAW"); i++)
 	{
 		struct hs_syntax_node *node = &c.nodes[i];
 
@@ -4706,7 +4709,7 @@ boolean h2_scripts_cinematic_lighting(
 {
 	long i, depth;
 
-	if (getenv("HALO_H2_NO_CINEMATIC_LIGHTING") || !h2_scripts_globals.cinematic_lit_count)
+	if (HALO_ENV_ONCE("HALO_H2_NO_CINEMATIC_LIGHTING") || !h2_scripts_globals.cinematic_lit_count)
 		return FALSE;
 	/* (an object attached to a lit one - its weapon - lit with it) */
 	for (depth = 0; depth < 4 && object_index != NONE; depth++)
@@ -4748,7 +4751,7 @@ boolean h2_scripts_object_hidden(
 {
 	long i, depth;
 
-	if (getenv("HALO_H2_NO_OBJECT_HIDE"))
+	if (HALO_ENV_ONCE("HALO_H2_NO_OBJECT_HIDE"))
 		return FALSE;
 	for (depth = 0; depth < 4 && object_index != NONE && h2_scripts_globals.hidden_count; depth++)
 	{

@@ -45,6 +45,9 @@ camera's forward and its z axis to its up.
 #include <stdlib.h>
 #include <pthread.h>
 #include <string.h>
+#ifdef HALO_LINUX
+#include "render_epoch.h"
+#endif
 
 #undef malloc
 #undef free
@@ -926,7 +929,7 @@ H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *soun
 	}
 	if (sound == NONE || !h2_cache_tag_get(cache, sound, &t) || t.size < 0x14)
 	{
-		if (getenv("HALO_H2_FACE_LOG"))
+		if (HALO_ENV_ONCE("HALO_H2_FACE_LOG"))
 			platform_log("h2 faces: %s: no sound tag", sound_name);
 		return FALSE;
 	}
@@ -977,11 +980,11 @@ H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *soun
 		}
 		if (encoded && lipsync_size && lipsync <= encoded_size && lipsync_size <= encoded_size - lipsync)
 			read = face_lipsync_read(face, raw + encoded + lipsync, lipsync_size);
-		if (getenv("HALO_H2_FACE_LOG"))
+		if (HALO_ENV_ONCE("HALO_H2_FACE_LOG"))
 			platform_log("h2 faces: %s: extra info %u, %s at %lx (%lu bytes): lip-sync %lu bytes at %lu, %s", sound_name, (unsigned)extra, path,
 				offset, size, lipsync_size, lipsync, read ? "read" : "not read");
 	}
-	else if (getenv("HALO_H2_FACE_LOG"))
+	else if (HALO_ENV_ONCE("HALO_H2_FACE_LOG"))
 		platform_log("h2 faces: %s: extra info %u: no block at %lx of %s", sound_name, (unsigned)extra, offset, path);
 	free(raw);
 	if (file)
@@ -1037,7 +1040,7 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 	face->object_index = object_index;
 	face->start_time = game_time_get();
 	jmad = face_graph(cache, object_index);
-	if (getenv("HALO_H2_FACE_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_FACE_LOG"))
 		platform_log("h2 faces: %s on %08lx (%s): graph %s", sound_name, (unsigned long)object_index,
 			tag_get_name(object_get(object_index)->definition_index), jmad != NONE ? h2_cache_tag_name(cache, jmad) : "none");
 	if (jmad == NONE || !face_sound_read(cache, sound_name, permutation, face) || !h2_cache_tag_get(cache, jmad, &tag) ||
@@ -1102,7 +1105,7 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 		}
 	}
 	h2_faces.started++;
-	if (getenv("HALO_H2_FACE_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_FACE_LOG"))
 	{
 		short n, mapped = 0;
 
@@ -1110,7 +1113,7 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 			mapped += face->node_map[n] != NONE;
 		platform_log("h2 faces: %d face nodes of the model's %d in the overlay", mapped, face->node_map_count);
 	}
-	if (getenv("HALO_H2_FACE_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_FACE_LOG"))
 		platform_log("h2 faces: tick %ld: %s on %08lx: %d phonemes, %d keys, %.2f s; %s's phonemes (%d frames)", (long)game_time_get(),
 			sound_name, (unsigned long)object_index, face->phoneme_count, face->key_total, face->seconds, h2_cache_tag_name(cache, jmad),
 			face->frame_count);
@@ -1141,7 +1144,7 @@ H2_ALIGN static void face_pose(struct face const *face, short model_node, float 
 	seconds = (float)(game_time_get() - face->start_time) / 30.0f;
 	if (seconds < 0.0f || seconds > face->seconds + 0.5f)
 		return;
-	if (getenv("HALO_H2_FACE_LOG") && game_time_get() % 15 == 0 && !strncmp(face->node_names[k], "f_l_lip_upper", 13))
+	if (HALO_ENV_ONCE("HALO_H2_FACE_LOG") && game_time_get() % 15 == 0 && !strncmp(face->node_names[k], "f_l_lip_upper", 13))
 	{
 		float total = 0.0f;
 
@@ -1233,7 +1236,7 @@ H2_ALIGN static void emotion_pose(struct emotion const *e, short model_node, flo
 		struct face const *face = h2_faces.count ? face_of(e->object_index) : NULL;
 		short frame = e->frame;
 
-		if (face && !getenv("HALO_H2_EMOTION_FIRST_FRAME"))
+		if (face && !HALO_ENV_ONCE("HALO_H2_EMOTION_FIRST_FRAME"))
 		{
 			float seconds = (float)(game_time_get() - face->start_time) / 30.0f;
 
@@ -1297,7 +1300,7 @@ boolean h2_cinematics_emotion(long object_index, char const *name, real weight, 
 	}
 	if (type == NONE)
 	{
-		if (getenv("HALO_H2_FACE_LOG"))
+		if (HALO_ENV_ONCE("HALO_H2_FACE_LOG"))
 			platform_log("h2 faces: emotion %s: not known", name);
 		return FALSE;
 	}
@@ -1383,7 +1386,7 @@ boolean h2_cinematics_emotion(long object_index, char const *name, real weight, 
 		}
 	}
 	free(sets);
-	if (getenv("HALO_H2_FACE_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_FACE_LOG"))
 		platform_log("h2 faces: tick %ld: %08lx emotion %s (frame %d of %d) to %.2f over %ld ticks", (long)game_time_get(),
 			(unsigned long)object_index, name, (int)e->frame, (int)e->frame_count, weight, ticks);
 	return TRUE;
@@ -1517,7 +1520,7 @@ long h2_cinematics_camera_animation(long graph_handle, char const *name, long un
 	h2_cine.camera_start = game_time_get();
 	h2_cine.camera_active = TRUE;
 	snprintf(h2_cine.camera_name, sizeof(h2_cine.camera_name), "%s", name);
-	if (getenv("HALO_H2_CINEMATIC_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG"))
 		platform_log("h2 cinematics: camera %s: anchor %.2f %.2f %.2f fwd %.2f %.2f %.2f, first frame %.2f %.2f %.2f fwd %.2f %.2f %.2f",
 			name, h2_cine.camera_anchor.position.x, h2_cine.camera_anchor.position.y, h2_cine.camera_anchor.position.z,
 			h2_cine.camera_anchor.forward.i, h2_cine.camera_anchor.forward.j, h2_cine.camera_anchor.forward.k,
@@ -1814,10 +1817,10 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 				animation->node_map = NULL;
 				animation->node_map_count = 0;
 			}
-			if (getenv("HALO_H2_CINEMATIC_LOG"))
+			if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG"))
 				platform_log("h2 cinematics: %s: %d of its model's %d nodes in the animation's %d", name, found, (int)model->nodes.count,
 					(int)animation->track.node_count);
-			if (getenv("HALO_H2_CINEMATIC_LOG") && found < model->nodes.count && model->nodes.count <= 4)
+			if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG") && found < model->nodes.count && model->nodes.count <= 4)
 			{
 				for (n = 0; n < model->nodes.count; n++)
 					platform_log("h2 cinematics: %s: model node %d '%.31s'", name, n,
@@ -1825,7 +1828,7 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 				for (k = 0; k < animation->track.node_count && k < 4; k++)
 					platform_log("h2 cinematics: %s: animation node %d '%.31s'", name, k, animation->track.node_names[k]);
 			}
-			if (getenv("HALO_H2_CINEMATIC_LOG") && animation->node_map)
+			if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG") && animation->node_map)
 			{
 				for (n = 0; n < model->nodes.count && n < 8; n++)
 				{
@@ -1843,7 +1846,7 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 			}
 		}
 	}
-	if (getenv("HALO_H2_CINEMATIC_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG"))
 	{
 		struct place here;
 
@@ -2736,7 +2739,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 		if (all)
 			break;
 	}
-	if (getenv("HALO_H2_CINEMATIC_LOG") && frame % 30 == 0 && count > 0)
+	if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG") && frame % 30 == 0 && count > 0)
 	{
 		float change = 0.0f;
 		long n, c;
@@ -2752,7 +2755,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 		platform_log("h2 cinematics: frame %ld rotation change from frame 0: %.3f (sets %d %d %d)", frame, change,
 			a->track.sets[0], a->track.sets[1], a->track.sets[a->track.node_count / 2]);
 	}
-	if (getenv("HALO_H2_CINEMATIC_LOG") && frame % 30 == 0 && count > 0)
+	if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG") && frame % 30 == 0 && count > 0)
 	{
 		real_point3d origin;
 
@@ -2763,7 +2766,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 			TAG_BLOCK_GET_ELEMENT(&model->nodes, 0, struct model_node)->name, count - 1, world[count - 1].position.x,
 			world[count - 1].position.y, world[count - 1].position.z, origin.x, origin.y, origin.z);
 	}
-	if (getenv("HALO_H2_CINEMATIC_LOG") && frame % 60 == 1)
+	if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG") && frame % 60 == 1)
 	{
 		for (i = 0; i < count && i < 6; i++)
 		{

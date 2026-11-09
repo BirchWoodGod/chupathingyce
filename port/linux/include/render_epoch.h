@@ -168,4 +168,20 @@ void halo_marker_unlock(int which);
 /* memory_pool.c: releases a block by its header, no validation */
 void memory_pool_block_release(struct memory_pool *pool, void *block);
 
+
+/* (perf/cairo-30fps-2) getenv of a literal switch read again only when the
+settings change ("@set", the settings panel: halo_settings_generation) - for
+the switches the frame's and the tick's hot paths test, which getenv found by
+walking the whole environment each time */
+#define HALO_ENV_ONCE(name) (__extension__ ({ \
+	extern volatile unsigned long halo_settings_generation; \
+	static unsigned long halo_env_seen_ = ~0UL; \
+	static char const *halo_env_value_; \
+	if (halo_env_seen_ != halo_settings_generation) \
+	{ \
+		halo_env_value_ = getenv(name); \
+		halo_env_seen_ = halo_settings_generation; \
+	} \
+	halo_env_value_; }))
+
 #endif
