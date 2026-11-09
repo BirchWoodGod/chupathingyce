@@ -10016,7 +10016,7 @@ static void main_test_h2run_update(
 		long quiet = h2_scripts_level() ? now - last_beat_tick : MIN(now - last_beat_tick, now - last_activity_tick);
 
 		if ((!killed && !near && (main_h2run_mode != 1 || quiet >= 600)) ||
-			(main_h2run_mode == 1 && now - last_move >= 1800 && (h2_scripts_level() || quiet >= 600)))
+			(main_h2run_mode == 1 && now - last_move >= 1800 && (h2_scripts_level() || quiet >= 600 || now - last_move >= 3600)))
 		{
 			long hs_runtime_waited_looks(long *targets, char *kinds, long maximum);
 			static int look_holds;

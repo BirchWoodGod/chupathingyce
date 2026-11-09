@@ -185,7 +185,8 @@ void h2_run_log(
 	va_start(arguments, format);
 	vsnprintf(text, sizeof(text), format, arguments);
 	va_end(arguments);
-	if (strcmp(kind, "shot") && strcmp(kind, "harness"))
+	/* (not squads: a30's continuous ai_erase of its Banshee pilots, every 3 s) */
+	if (strcmp(kind, "shot") && strcmp(kind, "harness") && strcmp(kind, "squad") && strcmp(kind, "placed"))
 		h2_run_activity++;
 	if (h2_run_wait_text[0] && !h2_run_wait_seen && (strstr(text, h2_run_wait_text) || strstr(kind, h2_run_wait_text)))
 		h2_run_wait_seen = TRUE;

@@ -1628,6 +1628,18 @@ static void hs_runtime_collect_object_values(
 	}
 	child = hs_syntax_get(hs_syntax_get(expression_index)->data)->next_node_index;
 	other = child != NONE ? hs_syntax_get(child)->next_node_index : NONE;
+	/* (the constant first - Halo CE's (< 0 (device_group_get g)), a30's
+	cave -: the comparison turned round) */
+	if (other != NONE && TEST_FLAG(hs_syntax_get(child)->flags, _hs_syntax_node_primitive_bit) &&
+		!TEST_FLAG(hs_syntax_get(other)->flags, _hs_syntax_node_primitive_bit) &&
+		(!strcmp(name, "<=") || !strcmp(name, "<") || !strcmp(name, "=") || !strcmp(name, ">") || !strcmp(name, ">=")))
+	{
+		long swap = child;
+
+		child = other;
+		other = swap;
+		name = !strcmp(name, "<") ? ">" : !strcmp(name, "<=") ? ">=" : !strcmp(name, ">") ? "<" : !strcmp(name, ">=") ? "<=" : "=";
+	}
 	if (other != NONE && (!strcmp(name, "<=") || !strcmp(name, "<") || !strcmp(name, "=") || !strcmp(name, ">") ||
 		!strcmp(name, ">=")))
 	{
@@ -1732,6 +1744,17 @@ static void hs_runtime_collect_ai(
 		return;
 	}
 	child = hs_syntax_get(hs_syntax_get(expression_index)->data)->next_node_index;
+	/* (Halo CE: the constant first - (> 2 (ai_living_count x)), (= 0
+	(ai_living_count x)) -: turned round; = also a wait to be few) */
+	if (child != NONE && hs_syntax_get(child)->next_node_index != NONE &&
+		TEST_FLAG(hs_syntax_get(child)->flags, _hs_syntax_node_primitive_bit) &&
+		(!strcmp(name, ">") || !strcmp(name, ">=") || !strcmp(name, "=")))
+	{
+		child = hs_syntax_get(child)->next_node_index;
+		name = "<=";
+	}
+	else if (child != NONE && !strcmp(name, "="))
+		name = "<=";
 	if ((!strcmp(name, "<=") || !strcmp(name, "<")) && child != NONE)
 	{
 		char const *what = hs_runtime_node_function_name(child);

@@ -67,7 +67,7 @@ run_pc() {
 	local diff=${DIFFICULTY:-}; [ -z "$diff" ] && [ $m = a10 ] && diff=2
 	local cmds="${diff:+20:@difficulty $diff;}30:map_name $load;L1:@h2run $mode $LIMIT${CMDS:+;$CMDS}"
 	echo "$cmds" > "$dir/commands.txt"
-	local wall=$(( LIMIT * 30 / (SPEED > 30 ? SPEED / 2 : 15) + 600 ))
+	local wall=$(( LIMIT + 900 ))  # (the PC shared: 03b took 975 s of the old 1050)
 	echo "$(date +%T) $m $mode: started (limit $LIMIT s game, $wall s wall)"
 	(cd "$dir" && env -u DISPLAY LD_LIBRARY_PATH="$SDL3_LIB" SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy \
 		HALO_DATA_ROOT="$dir/data" HALO_SAVE_ROOT="$dir/save" HALO_NO_VSYNC=1 HALO_FIXED_TICK=1 HALO_FRAME_CAP=$SPEED \
