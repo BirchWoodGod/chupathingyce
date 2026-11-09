@@ -26,6 +26,7 @@ docs/TAGS-OBJECTS.md.)
 /* ---------- headers */
 
 #include "h2_cache.h"
+#include "h2_tag_dump.h"
 #include "../../third_party/zlib/zlib_prefixed.h"
 /* (the inflates whose sizes are known: libdeflate's decompressor, inflate_whole) */
 #include "../../third_party/libdeflate/libdeflate.h"
@@ -1606,6 +1607,10 @@ H2_ALIGN struct h2_cache *h2_cache_open(
 	}
 	started = system_milliseconds();
 	cache = cache_open_fresh(maps_directory, name, why, why_size);
+	/* (test builds: HALO_H2_TAG_DUMP, the tag fields this port reads
+	written for h2ekref's verify.py; nothing in release builds) */
+	if (cache)
+		h2_tag_dump_cache(cache);
 	if (cache && kept.window && game_thread)
 	{
 		kept.opened++;
