@@ -1017,6 +1017,188 @@ static boolean structure_render_world_range_visible(struct h2_world_range const 
 	return render_frustum_sphere_visible(&render.frustum, &center, range->radius) != 0;
 }
 
+/* (perf/cairo-30fps) what every pass of a frame's window walked again:
+1. the runs in the passes' order - atlas by atlas (-1 first), each atlas's
+   runs in index order - kept as one list (the walk scanned every run for
+   every atlas), made again when the world changes (its run count, atlas
+   count, first run or the bsp generation);
+2. each range's visibility without a light's filter (its cluster's flag and
+   its sphere in the frustum), kept while the scene, the frustum, the
+   visible clusters and the all-clusters switch are the ones it was found
+   with: a pass of the same window reads it, a light's pass adds its own
+   reach test to it (the same three tests, the same answers, in another
+   order - they have no effects). HALO_H2_WORLD_PASS_CACHE=0: as before. */
+static struct
+{
+	long *order;
+	long order_count, order_allocated;
+	long group_count;
+	short atlas_count;
+	unsigned long bsp_generation;
+	struct h2_world_group *first_group;
+	/* each run's first slot in visible[], by run index */
+	long *range_offset;
+	long range_offset_allocated;
+	unsigned char *visible;
+	long visible_allocated;
+	boolean visible_valid;
+	long scene_index;
+	boolean all_clusters;
+	struct render_frustum frustum;
+	unsigned long visible_cluster_flags[MAXIMUM_CLUSTERS_PER_STRUCTURE / LONG_BITS];
+} world_pass_cache;
+
+static boolean world_pass_cache_on(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static int on = -1;
+
+	if (on < 0 || seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_H2_WORLD_PASS_CACHE");
+
+		seen = halo_settings_generation;
+		on = !setting || atoi(setting) != 0;
+	}
+	return on > 0;
+}
+
+/* HALO_H2_WORLD_PASS_CACHE_CHECK=1: each range's kept answer against the
+walk's own test, counted (logged every 1M and at the first difference) */
+static boolean world_pass_cache_check(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+		on = getenv("HALO_H2_WORLD_PASS_CACHE_CHECK") && atoi(getenv("HALO_H2_WORLD_PASS_CACHE_CHECK"));
+	return on > 0;
+}
+
+static void world_pass_cache_check_note(boolean same)
+{
+	static unsigned long checks, differ;
+
+	checks++;
+	if (!same && differ++ < 8)
+		platform_log("h2 world pass cache: a range's visibility differs (%lu of %lu)", differ, checks);
+	if (checks % 1000000 == 0)
+		platform_log("h2 world pass cache check: %lu ranges, %lu differ", checks, differ);
+}
+
+/* the runs in the passes' order (FALSE: no memory - the walk as before) */
+static boolean world_pass_cache_order(long count, short atlases)
+{
+	extern unsigned long halo_structure_bsp_generation;
+	struct h2_world_group *first = count > 0 ? h2_world_group_get(0) : NULL;
+	long i, ranges = 0, n = 0;
+	short atlas;
+
+	if (world_pass_cache.order && world_pass_cache.group_count == count && world_pass_cache.atlas_count == atlases &&
+		world_pass_cache.first_group == first && world_pass_cache.bsp_generation == halo_structure_bsp_generation)
+	{
+		return TRUE;
+	}
+	world_pass_cache.order_count = 0;
+	world_pass_cache.visible_valid = FALSE;
+	if (count > world_pass_cache.order_allocated)
+	{
+		long *order = (long *)realloc(world_pass_cache.order, (size_t)count * sizeof(long));
+		long *offsets = (long *)realloc(world_pass_cache.range_offset, (size_t)count * sizeof(long));
+
+		if (order)
+			world_pass_cache.order = order;
+		if (offsets)
+			world_pass_cache.range_offset = offsets;
+		if (!order || !offsets)
+		{
+			world_pass_cache.group_count = -1;
+			return FALSE;
+		}
+		world_pass_cache.order_allocated = count;
+	}
+	for (atlas = -1; atlas < atlases; atlas++)
+	{
+		for (i = 0; i < count; i++)
+		{
+			if (h2_world_group_get(i)->atlas == atlas)
+				world_pass_cache.order[n++] = i;
+		}
+	}
+	for (i = 0; i < count; i++)
+	{
+		world_pass_cache.range_offset[i] = ranges;
+		ranges += h2_world_group_get(i)->range_count;
+	}
+	if (ranges > world_pass_cache.visible_allocated)
+	{
+		unsigned char *visible = (unsigned char *)realloc(world_pass_cache.visible, (size_t)ranges);
+
+		if (!visible)
+		{
+			world_pass_cache.group_count = -1;
+			return FALSE;
+		}
+		world_pass_cache.visible = visible;
+		world_pass_cache.visible_allocated = ranges;
+	}
+	world_pass_cache.order_count = n;
+	world_pass_cache.group_count = count;
+	world_pass_cache.atlas_count = atlases;
+	world_pass_cache.first_group = first;
+	world_pass_cache.bsp_generation = halo_structure_bsp_generation;
+	return TRUE;
+}
+
+/* whether the kept unfiltered visibility holds for this pass; if not, it is
+to be found again (the caller fills it) */
+static boolean world_pass_cache_visible_holds(boolean all_clusters)
+{
+	if (world_pass_cache.visible_valid && world_pass_cache.scene_index == render.scene_index &&
+		world_pass_cache.all_clusters == all_clusters &&
+		!memcmp(&world_pass_cache.frustum, &render.frustum, sizeof(render.frustum)) &&
+		!memcmp(world_pass_cache.visible_cluster_flags, render.visible_cluster_flags, sizeof(render.visible_cluster_flags)))
+	{
+		return TRUE;
+	}
+	world_pass_cache.visible_valid = FALSE;
+	world_pass_cache.scene_index = render.scene_index;
+	world_pass_cache.all_clusters = all_clusters;
+	memcpy(&world_pass_cache.frustum, &render.frustum, sizeof(render.frustum));
+	memcpy(world_pass_cache.visible_cluster_flags, render.visible_cluster_flags, sizeof(render.visible_cluster_flags));
+	return FALSE;
+}
+
+/* a range's visibility without the filter (the cluster flag and the frustum) */
+static boolean structure_render_world_range_visible_unfiltered(struct h2_world_range const *range, boolean all_clusters)
+{
+	real_point3d center;
+
+	if (!all_clusters && range->cluster >= 0 && range->cluster < MAXIMUM_CLUSTERS_PER_STRUCTURE &&
+		!BIT_VECTOR_TEST_FLAG(render.visible_cluster_flags, range->cluster))
+	{
+		return FALSE;
+	}
+	center.x = range->center[0];
+	center.y = range->center[1];
+	center.z = range->center[2];
+	return render_frustum_sphere_visible(&render.frustum, &center, range->radius) != 0;
+}
+
+/* the filter's own test (structure_render_world_range_visible's) */
+static boolean structure_render_world_range_in_filter(struct h2_world_range const *range)
+{
+	real dx, dy, dz, reach;
+
+	if (!structure_render_world_filter.on)
+		return TRUE;
+	dx = range->center[0] - structure_render_world_filter.center.x;
+	dy = range->center[1] - structure_render_world_filter.center.y;
+	dz = range->center[2] - structure_render_world_filter.center.z;
+	reach = range->radius + structure_render_world_filter.radius;
+	return !(dx * dx + dy * dy + dz * dz > reach * reach);
+}
+
 /* (port) h2_world.h: the world's runs drawn by the pass's own functions, a
 lightmap atlas at a time, each run's triangles as the view's surfaces' are
 (the dynamic triangles). Not yet: the clusters' visibility (every run), the
@@ -1111,18 +1293,51 @@ static void structure_render_world_pass(
 		}
 		world_lighting_known = TRUE;
 	}
+	{
+		/* (the kept order and visibility: world_pass_cache) */
+		static int all_clusters_cached = -1;
+		boolean cached = world_pass_cache_on() && world_pass_cache_order(count, atlases);
+		boolean visible_holds;
+		long walk = 0;
+
+		if (all_clusters_cached < 0)
+			all_clusters_cached = getenv("HALO_H2_WORLD_ALL_CLUSTERS") && atoi(getenv("HALO_H2_WORLD_ALL_CLUSTERS"));
+		visible_holds = cached && world_pass_cache_visible_holds(all_clusters_cached != 0);
+		/* (filled by this pass: valid for the next ones once it is done) */
+		if (cached && !visible_holds)
+		{
+			for (i = 0; i < count; i++)
+			{
+				struct h2_world_group *group = h2_world_group_get(i);
+				long r, offset = world_pass_cache.range_offset[i];
+
+				for (r = 0; r < group->range_count; r++)
+					world_pass_cache.visible[offset + r] =
+						(unsigned char)structure_render_world_range_visible_unfiltered(&group->ranges[r], all_clusters_cached != 0);
+			}
+			world_pass_cache.visible_valid = TRUE;
+		}
 	for (atlas = -1; atlas < atlases; atlas++)
 	{
 		boolean begun = FALSE;
 
-		for (i = 0; i < count; i++)
+		for (i = cached ? 0 : 0; cached ? walk < world_pass_cache.order_count : i < count; cached ? walk++ : i++)
 		{
-			struct h2_world_group *group = h2_world_group_get(i);
+			struct h2_world_group *group;
 			long triangles_index;
 			short *triangles;
 			struct shader *shader;
 			boolean transparent;
 
+			if (cached)
+			{
+				i = world_pass_cache.order[walk];
+				group = h2_world_group_get(i);
+				if (group->atlas != atlas)
+					break;
+			}
+			else
+				group = h2_world_group_get(i);
 			if (group->atlas != atlas || group->shader_tag == NONE || group->shader_tag == -2)
 				continue;
 			/* (a breakable pane's run, the pane broken: not drawn, as the
@@ -1164,7 +1379,13 @@ static void structure_render_world_pass(
 				group->visible_triangles = 0;
 				for (r = 0; r < group->range_count; r++)
 				{
-					group->ranges[r].pad_visible = structure_render_world_range_visible(&group->ranges[r], all_clusters);
+					group->ranges[r].pad_visible = cached ?
+						world_pass_cache.visible[world_pass_cache.range_offset[i] + r] &&
+							structure_render_world_range_in_filter(&group->ranges[r]) :
+						structure_render_world_range_visible(&group->ranges[r], all_clusters);
+					if (cached && world_pass_cache_check())
+						world_pass_cache_check_note(group->ranges[r].pad_visible ==
+							structure_render_world_range_visible(&group->ranges[r], all_clusters));
 					if (group->ranges[r].pad_visible)
 						group->visible_triangles += group->ranges[r].count;
 				}
@@ -1214,6 +1435,7 @@ static void structure_render_world_pass(
 		}
 		if (begun && end_lightmap)
 			end_lightmap();
+	}
 	}
 }
 #endif
