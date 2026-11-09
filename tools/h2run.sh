@@ -19,6 +19,7 @@
 #   CMDS="L600:@shot x;..."    more test commands (tick:command, see main.c)
 #   MCC=... CE_MAPS=...        MCC's halo2 maps folder; a folder of Halo CE maps
 #   ENVX="A=1 B=2"             more environment for the game
+#   DIFFICULTY=0..3            the level's difficulty (default the profile's: Normal; a10 Heroic - its tutorial)
 #   JOBS=1                     missions run at once with "all" (at most 2)
 #   SHOTS=1                    a screenshot at every beat and step (HALO_H2_RUN_SHOTS), made into a contact
 #                              sheet <mission>/index.html + $OUT/index.html (tools/h2run/sheet.py); 0: the old
@@ -60,7 +61,11 @@ run_pc() {
 		for f in textures.dat sounds_neutral.dat sounds_en.dat; do ln -sf "$MCC/$f" "$dir/data/maps/"; done
 	fi
 	# (every command but the level's load counts from the level's start: "L")
-	local cmds="30:map_name $load;L1:@h2run $mode $LIMIT${CMDS:+;$CMDS}"
+	# (DIFFICULTY=0..3 the level's; a10 on Heroic by default: its tutorial -
+	# look at five panels, follow the tech - runs only on Easy/Normal, its
+	# own script's choice, and the harness cannot play it)
+	local diff=${DIFFICULTY:-}; [ -z "$diff" ] && [ $m = a10 ] && diff=2
+	local cmds="${diff:+20:@difficulty $diff;}30:map_name $load;L1:@h2run $mode $LIMIT${CMDS:+;$CMDS}"
 	echo "$cmds" > "$dir/commands.txt"
 	local wall=$(( LIMIT * 30 / (SPEED > 30 ? SPEED / 2 : 15) + 600 ))
 	echo "$(date +%T) $m $mode: started (limit $LIMIT s game, $wall s wall)"

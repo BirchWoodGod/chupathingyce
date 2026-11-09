@@ -66,6 +66,9 @@ static unsigned long h2_run_started;
 /* (the beats logged: kinds that move a mission on, for main.c's real-time
 mode - nothing new for a while is when it steps in) */
 unsigned long h2_run_beats;
+/* (any script event - dialogue, a wake, a script's start or end - for the
+harness's Halo CE steps: a tutorial's talk is the mission going on) */
+unsigned long h2_run_activity;
 char h2_run_wait_text[96];
 boolean h2_run_wait_seen;
 /* (a beat's shot asked for: main.c takes it, rate-limited) */
@@ -182,6 +185,8 @@ void h2_run_log(
 	va_start(arguments, format);
 	vsnprintf(text, sizeof(text), format, arguments);
 	va_end(arguments);
+	if (strcmp(kind, "shot") && strcmp(kind, "harness"))
+		h2_run_activity++;
 	if (h2_run_wait_text[0] && !h2_run_wait_seen && (strstr(text, h2_run_wait_text) || strstr(kind, h2_run_wait_text)))
 		h2_run_wait_seen = TRUE;
 	platform_log("h2run %ld %lu %s %s", game_in_progress() ? (long)game_time_get() : -1L,

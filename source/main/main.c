@@ -9322,7 +9322,10 @@ static void main_test_autoplay(
 			}
 			else
 			{
-				snprintf(command, sizeof(command), "device_set_position %s %.3f", object_name, (double)values[n]);
+				/* (from the third try: at once - a10's crossfire door, asked
+				to close, stayed open: a door the player stood near) */
+				snprintf(command, sizeof(command), "device_set_position%s %s %.3f",
+					object_tries[names[n]] > 2 ? "_immediate" : "", object_name, (double)values[n]);
 				platform_log("autoplay: %s waits for %s's position %.3f: %s", object_scripts[n], object_name, (double)values[n],
 					command);
 				hs_compile_and_evaluate(command);
@@ -9526,6 +9529,8 @@ static void main_test_autoplay(
 				if (iterator.index != player->unit_index && !TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
 					main_test_is_enemy(main_test_player_team(player), object->object.owner_team_index))
 				{
+					platform_log("autoplay:   %s (team %d) killed", tag_get_name(object->definition_index),
+						(int)object->object.owner_team_index);
 					unit_kill(iterator.index);
 					killed++;
 				}
@@ -9635,7 +9640,8 @@ static void main_test_h2run_update(
 	static short last_bsp;
 	static boolean dead, in_cinematic;
 	static char level[48];
-	static long steps, shots;
+	static long steps, shots, last_activity_tick;
+	static unsigned long last_activity;
 	boolean h2_scripts_level(void);
 	boolean h2_run_level(void);
 	extern boolean h2_run_shots_every;
@@ -9666,7 +9672,7 @@ static void main_test_h2run_update(
 			exit(EXIT_SUCCESS);
 		}
 		csstrncpy(level, slash ? slash + 1 : path, sizeof(level) - 1);
-		level_start = last_tick = last_beat_tick = now;
+		level_start = last_tick = last_beat_tick = last_activity_tick = now;
 		last_step = last_fight = 0;
 		last_shot = -100000;
 		steps = shots = 0;
@@ -9695,6 +9701,16 @@ static void main_test_h2run_update(
 	last_tick = now;
 	if (h2_run_beats != last_beats)
 		last_beats = h2_run_beats, last_beat_tick = now;
+	/* (a Halo CE level: any script event is the mission going on - a
+	tutorial's talk, an encounter's waves - for the steps' "nothing for 20 s") */
+	{
+		extern unsigned long h2_run_activity;
+
+		if (h2_run_activity != last_activity)
+			last_activity = h2_run_activity, last_activity_tick = now;
+		if (last_activity_tick > now)
+			last_activity_tick = now;
+	}
 	/* (the BSP loaded) */
 	if (global_structure_bsp_index_get() != last_bsp)
 	{
@@ -9833,6 +9849,14 @@ static void main_test_h2run_update(
 				long targets[8];
 				char kinds[8];
 				long n, looks = hs_runtime_waited_looks(targets, kinds, 8);
+				static long looks_said = -1;
+
+				if (looks != looks_said)
+				{
+					looks_said = looks;
+					platform_log("autoplay: look-at: %ld things a script waits to be seen (first: kind %d, %lx)", looks,
+						looks ? (int)kinds[0] : -1, looks ? (unsigned long)targets[0] : 0UL);
+				}
 
 				for (n = 0; n < looks && chosen == NONE; n++)
 				{
@@ -9935,6 +9959,8 @@ static void main_test_h2run_update(
 						if (t < 64)
 							continue;
 						tried[tried_next++ % 64] = iterator.index;
+						platform_log("autoplay: fight: %s (team %d, player's %d) killed", tag_get_name(object->definition_index),
+							(int)object->object.owner_team_index, (int)team);
 						unit_kill(iterator.index);
 						near++;
 					}
@@ -9965,13 +9991,34 @@ static void main_test_h2run_update(
 
 		if (last_move > now)
 			last_move = now;
-		if ((!killed && !near && (main_h2run_mode != 1 || now - last_beat_tick >= 600)) ||
-			(main_h2run_mode == 1 && now - last_move >= 1800))
+		/* (Halo 2: no beat for 20 s; Halo CE: no script event either) */
+		long quiet = h2_scripts_level() ? now - last_beat_tick : MIN(now - last_beat_tick, now - last_activity_tick);
+
+		if ((!killed && !near && (main_h2run_mode != 1 || quiet >= 600)) ||
+			(main_h2run_mode == 1 && now - last_move >= 1800 && (h2_scripts_level() || quiet >= 600)))
 		{
+			long hs_runtime_waited_looks(long *targets, char *kinds, long maximum);
+			static int look_holds;
+			long look_targets[4];
+			char look_kinds[4];
+
 			last_move = now;
-			steps++;
-			h2_run_log("harness", "%s %ld", main_h2run_mode == 1 ? "step" : "assist: no beat for 45 s; step", steps);
-			main_test_autoplay();
+			/* (a script waits for the player to look at someone - a10's
+			tech -: the look-at input turns to them; a step now would take
+			the player into the next BSP, where they are not - held, 8 times) */
+			if (hs_runtime_waited_looks(look_targets, look_kinds, 4) > 0 && look_holds < 8)
+			{
+				look_holds++;
+				h2_run_log("harness", "step held: a script waits for the player to look at something (%d)", look_holds);
+			}
+			else
+			{
+				if (!hs_runtime_waited_looks(look_targets, look_kinds, 4))
+					look_holds = 0;
+				steps++;
+				h2_run_log("harness", "%s %ld", main_h2run_mode == 1 ? "step" : "assist: no beat for 45 s; step", steps);
+				main_test_autoplay();
+			}
 		}
 	}
 	/* (HALO_H2_RUN_SHOTS: a shot at every beat and step - h2_run.c's
