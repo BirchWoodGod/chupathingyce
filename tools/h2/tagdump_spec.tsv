@@ -505,7 +505,22 @@ proj		-	0x184	angle	guided angular velocity lower	h2_weapons.c:4105	radians per 
 proj		-	0x188	angle	guided angular velocity upper	h2_weapons.c:4106	
 proj		-	0x18C	f32	acceleration range min	h2_weapons.c:4107	world units
 proj		-	0x190	f32	acceleration range max	h2_weapons.c:4108	
-proj		-	0x19C	block	material responses	h2_weapons.c:4992	element 0x58; grenade reader only (h2w_grenade_read, 4981-4995); first element only (default material)
+proj		-	0x19C	block	material responses	h2_weapons.c:4169	element 0x58; every element (h2w_responses_read: grenades and every weapon projectile), each of this engine's material types its response by the global material parent chain
+proj	material responses	0x58	0x0	flags16	flags	h2_weapons.c:4169	every element
+proj	material responses	0x58	0x2	enum16	response	h2_weapons.c:4169	every element
+proj	material responses	0x58	0xC	sid	material name	h2_weapons.c:4169	every element
+proj	material responses	0x58	0x14	enum16	response#2	h2_weapons.c:4169	every element
+proj	material responses	0x58	0x16	flags16	flags#2	h2_weapons.c:4169	every element
+proj	material responses	0x58	0x18	f32	chance fraction	h2_weapons.c:4169	every element
+proj	material responses	0x58	0x1C	abounds	between	h2_weapons.c:4169	every element
+proj	material responses	0x58	0x24	bounds	and	h2_weapons.c:4169	every element
+proj	material responses	0x58	0x34	enum16	scale effects by	h2_weapons.c:4169	every element
+proj	material responses	0x58	0x38	angle	angular noise	h2_weapons.c:4169	every element
+proj	material responses	0x58	0x3C	f32	velocity noise	h2_weapons.c:4169	every element
+proj	material responses	0x58	0x48	f32	initial friction	h2_weapons.c:4169	every element
+proj	material responses	0x58	0x4C	f32	maximum distance	h2_weapons.c:4169	every element
+proj	material responses	0x58	0x50	f32	parallel friction	h2_weapons.c:4169	every element
+proj	material responses	0x58	0x54	f32	perpendicular friction	h2_weapons.c:4169	every element
 proj		-	0xBC	flags32	flags (grenade reader)	h2_weapons.c:4981	grenade proj read separately: flags 0xBC, timer starts 0xC0, arming 0xCC, danger 0xD0, timer 0xD4/0xD8, gravity 0x164, jpt refs 0x100/0x108 (4981-4989)
 proj		-	0xBC	flags32	flags	h2_weapons.c:4079	
 proj		-	0xC0	enum16	detonation timer starts	h2_weapons.c:4080	3 -> 1 (timer from first bounce), 0..2 kept
@@ -518,8 +533,6 @@ proj		-	0xD8	f32	detonation timer max	h2_weapons.c:4086
 proj		-	0xDC	f32	minimum velocity	h2_weapons.c:4087	/ 30 -> per tick (h2w_projectile_values_write)
 proj		-	0xE0	f32	maximum range	h2_weapons.c:4088	
 proj		-	0xE6	s16	super det. projectile count	h2_weapons.c:4091	at 0xE4 a detonation noise short is mentioned but not read; name was 'super detonation projectile count' (verify.py inferred it from the values)
-proj	material responses	0x58	0x50	f32	parallel friction	h2_weapons.c:4994	first element only; name was '?friction parallel' (verify.py inferred it from the values)
-proj	material responses	0x58	0x54	f32	perpendicular friction	h2_weapons.c:4995	first element only; name was '?friction perpendicular' (verify.py inferred it from the values)
 sbsp		-	0xC4	block	pathfinding data	h2_ai.c:3123	element 0x38; first element only
 sbsp	pathfinding data	0x38	0x00	block	sectors	h2_ai.c:10198	element 8
 sbsp	pathfinding data	0x38	0x08	block	links	h2_ai.c:10199	element 0x10

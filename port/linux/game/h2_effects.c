@@ -230,6 +230,21 @@ static struct h2fx_material
 	{ 32, { "hard_metal_thick", "hard_metal_thin", NULL } },                 /* hunter shield (the plasma cannon's armor) */
 };
 
+/* the Halo 2 material names that stand for this engine's material type on
+an impact (h2fx_materials'), k-th, NULL past them (h2_weapons.c: the
+material responses by type) */
+H2_ALIGN static char const *h2fx_material_stand_in(short type, long k)
+{
+	long m;
+
+	for (m = 0; m < (long)NUMBEROF(h2fx_materials); m++)
+	{
+		if (h2fx_materials[m].ce == type)
+			return k >= 0 && k < 3 ? h2fx_materials[m].h2[k] : NULL;
+	}
+	return NULL;
+}
+
 /* the effects made and where they go: an entry a weapon, projectile or
 vehicle of this engine's that has a Halo 2 one (h2fx_purposes_gather) */
 struct h2fx_target
