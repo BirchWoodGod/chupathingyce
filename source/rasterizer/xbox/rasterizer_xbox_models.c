@@ -929,7 +929,7 @@ static void rasterizer_model_prt_constants(
 	struct rasterizer_model_begin_parameters const *parameters)
 {
 	static float gain = -1.0f;
-	float constants[4], sh[3][9], clusters[64][4], position[3];
+	float constants[4], sh[3][9], clusters[128][4], position[3];
 	real_matrix4x3 const *node = parameters->skinning.node_matrix_count > 0 && parameters->skinning.node_matrices ?
 		&parameters->skinning.node_matrices[0] : NULL;
 	long count;
@@ -952,7 +952,7 @@ static void rasterizer_model_prt_constants(
 		for (c = 0; c < 3; c++)
 			sh[c][0] = 0.886f, sh[c][2] = 1.023f;
 	}
-	count = h2_lighting_prt_cluster_constants(sh, node, rasterizer_model_prt_basis, rasterizer_model_prt_basis_count, gain, clusters, 64);
+	count = h2_lighting_prt_cluster_constants(sh, node, rasterizer_model_prt_basis, rasterizer_model_prt_basis_count, gain, clusters, 128);
 	if (count <= 0)
 	{
 		rasterizer_model_prt_constants_off();

@@ -149,7 +149,7 @@ static const char shader_prologue[] =
 #endif
 	"uniform vec4 c[192];\n"
 	/* (port) a Halo 2 PRT model's cluster constants (rasterizer_xbox_models.c) */
-	"uniform vec4 prt[64];\n"
+	"uniform vec4 prt[128];\n"
 	"uniform vec4 viewport_scale;\n"
 	"uniform vec4 viewport_offset;\n"
 	"uniform float point_size;\n"
@@ -368,7 +368,7 @@ char *nv2a_vertex_shader_to_glsl(const DWORD *instructions, unsigned long instru
 		lights it: its cluster (tangent y) and PCA weights (binormal, tangent
 		x) sum the cluster's constants - rasterizer_xbox_models.c's
 		rasterizer_model_prt_constants, prt[] and c[50] */
-		"\tif (c[50].w > 0.5) { int pk = 4 * clamp(int(v3.y * 64.0), 0, 15); vec4 pw = vec4(v2.xyz, v3.x);\n"
+		"\tif (c[50].w > 0.5) { int pk = 4 * clamp(int(v3.y * 64.0), 0, 31); vec4 pw = vec4(v2.xyz, v3.x);\n"
 		"\t\toD0.xyz = c[50].x * (prt[pk].xyz + vec3(dot(pw, prt[pk + 1]), dot(pw, prt[pk + 2]), dot(pw, prt[pk + 3]))); }\n"
 		"\txD0 = clamp(oD0, 0.0, 1.0);\n"
 		"\txD1 = clamp(oD1, 0.0, 1.0);\n"

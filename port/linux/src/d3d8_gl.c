@@ -2168,7 +2168,7 @@ void WINAPI D3DDevice_GetVertexShaderSize(DWORD handle, UINT *size)
 /* (port) a Halo 2 PRT model's cluster constants (rasterizer_xbox_models.c):
 the vertex shaders' prt[] (nv2a_vsh.c), uploaded to a program when it next
 draws after a change */
-#define PRT_CONSTANT_COUNT 64
+#define PRT_CONSTANT_COUNT 128
 static float prt_constants[PRT_CONSTANT_COUNT][4];
 static unsigned long prt_serial = 1;
 
