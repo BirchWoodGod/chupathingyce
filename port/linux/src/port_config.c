@@ -589,6 +589,11 @@ static const struct config_setting config_settings[] =
 		"level in percent (100, 70, 50, 40, 30, 20, 0; 30 the default), so that the level's own ambience -\n"
 		"its wind, birds, insects, the waterfall - comes through under it. The\n"
 		"Vita's settings panel (Sound, Menu music) sets it." },
+	{ "menus.capunlocker_tip", _config_string, "\"\"", "HALO_CAPUNLOCKER_TIP", _environment_value, _platform_all,
+		"The PS Vita's one-time tip about the optional CapUnlocker plugin (the\n"
+		"fourth CPU core), shown at the main menu when the core was refused. The\n"
+		"game writes it: the version whose OK was pressed (the tip comes again\n"
+		"after an update), or \"never\" (Don't show again). Empty: not answered." },
 	{ "infection.players_per_zombie", _config_integer, "8", "HALO_INFECTION_ZOMBIES", _environment_value, _platform_all,
 		"Infection (port/linux/game/infection.c), the game's own Infection game\n"
 		"type as this machine hosts it: one first zombie for each this many\n"

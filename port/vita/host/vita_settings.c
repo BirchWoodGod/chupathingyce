@@ -5198,6 +5198,15 @@ static const char *setting_label(const struct setting *setting)
 	return T(row >= 0 && playstation_rows[row].label ? playstation_rows[row].label : setting->label);
 }
 
+/* a row's label: Fourth core helpers reads "4th core: CapUnlocker" while the
+system refuses the fourth core, so a player finds the plugin later */
+static const char *row_label(const struct setting *setting)
+{
+	if (setting->variable && !strcmp(setting->variable, "HALO_CPU3_AUX") && vita_host_fourth_core_refused())
+		return T("4th core: CapUnlocker");
+	return setting_label(setting);
+}
+
 /* Map downloads' help, by choice */
 static const char *const map_downloads_help[3] = {
 	N_("Asks before a host's map comes; public games warn"),
@@ -5860,7 +5869,7 @@ static int list_text(char *text, int size, const struct line *lines, int count, 
 						after |= choice > setting->choice;
 					}
 				/* (a row that applies after a restart: marked *) */
-				length += snprintf(text + length, (size_t)(size - length), "\n%s%s\x02%c %s %c", setting_label(setting),
+				length += snprintf(text + length, (size_t)(size - length), "\n%s%s\x02%c %s %c", row_label(setting),
 					setting->restart ? "*" : "", before ? '<' : ' ', setting_value_name(setting), after ? '>' : ' ');
 				/* (Menu style Online: where the choice stands among them,
 				'\x0b' choice/last, for its panel's slider: vita_gxm.c
@@ -6875,6 +6884,9 @@ no; -1 until answered */
 static char pending_question[3072];
 static int question_pending, question_visible, question_withdrawn;
 static volatile int question_result = -1;
+/* the question over the game is the CapUnlocker tip (tip_poll): Cross or
+Circle OK, Triangle Don't show again */
+static int question_tip;
 /* map sharing's progress: redrawn when it changes; circle cancels */
 static char pending_progress[3072];
 static int progress_changed, progress_visible, progress_hide;
@@ -6955,6 +6967,7 @@ void vita_settings_question(const char *title, const char *text)
 
     pthread_mutex_lock(&message_lock);
     question_result = -1;
+    question_tip = 0;
     if (text)
     {
         memcpy(pending_question, formatted, used + 1);
@@ -7003,6 +7016,74 @@ int vita_settings_progress_cancelled(void)
     return progress_cancel;
 }
 
+/* The CapUnlocker tip. The game asks for the Vita's fourth core for its
+helper threads (vita_fourth_core.c); without the optional CapUnlocker
+plugin the system refuses. Then, once, at the main menu (never in play, never
+over the panel or another message), a small box says so: Cross or Circle OK
+(config.toml's menus.capunlocker_tip keeps this version: it comes back after
+an update only), Triangle Don't show again ("never"). The settings panel's
+"Fourth core helpers" row names the plugin whenever the core is refused. */
+static int tip_decided;
+static unsigned long long tip_idle_since;
+
+static int tip_wanted(void)
+{
+	const char *kept = config_string("menus.capunlocker_tip");
+
+	return strcmp(kept, "never") != 0 && strcmp(kept, HALO_VITA_VERSION) != 0;
+}
+
+static void tip_answer(int never)
+{
+	config_write_string("menus.capunlocker_tip", never ? "never" : HALO_VITA_VERSION);
+	vita_host_log(never ? "settings: CapUnlocker tip: Don't show again" : "settings: CapUnlocker tip: OK (comes again after an update)");
+}
+
+static void tip_show(void)
+{
+	char formatted[3072];
+	size_t used = format_box(formatted, sizeof(formatted), T("Project Ark: tip"),
+		T("Tip: the optional CapUnlocker plugin lets Project Ark use the Vita's fourth CPU core for sound and loading - smoother big fights. Player Guide: 'More performance with plugins'."),
+		T("\n\nCross: OK     Triangle: Don't show again"));
+
+	pthread_mutex_lock(&message_lock);
+	if (!question_pending && !question_visible)
+	{
+		memcpy(pending_question, formatted, used + 1);
+		question_result = -1;
+		question_pending = 1;
+		question_withdrawn = 0;
+		question_tip = 1;
+		tip_decided = 1;
+		vita_host_log("settings: CapUnlocker tip shown at the main menu (the fourth core was refused)");
+	}
+	pthread_mutex_unlock(&message_lock);
+}
+
+/* (the input thread, each frame) the tip, once: the core refused, the main menu idle for
+three seconds, nothing else over the game */
+static void tip_poll(unsigned long long now)
+{
+	if (tip_decided)
+		return;
+	if (!vita_host_fourth_core_refused() || !halo_main_menu_idle() || panel_open || message_visible || question_visible ||
+		progress_visible)
+	{
+		tip_idle_since = 0;
+		return;
+	}
+	if (!tip_idle_since)
+		tip_idle_since = now;
+	if (now - tip_idle_since < 3000000ULL)
+		return;
+	if (!tip_wanted())
+	{
+		tip_decided = 1;
+		return;
+	}
+	tip_show();
+}
+
 /* (the input thread) the question and the progress line, below a message:
 nonzero when one holds the buttons */
 static int question_progress_input(unsigned long pressed)
@@ -7045,7 +7126,15 @@ static int question_progress_input(unsigned long pressed)
 
     if (question_visible)
     {
-        if (!shown_now && (pressed & (VITA_BUTTON_CROSS | VITA_BUTTON_CIRCLE)))
+        if (!shown_now && question_tip && (pressed & (VITA_BUTTON_CROSS | VITA_BUTTON_CIRCLE | VITA_BUTTON_TRIANGLE)))
+        {
+            tip_answer((pressed & VITA_BUTTON_TRIANGLE) != 0);
+            question_tip = 0;
+            question_visible = 0;
+            vgxm_menu_set(NULL, 0);
+            held_after_close = previous_buttons;
+        }
+        else if (!shown_now && !question_tip && (pressed & (VITA_BUTTON_CROSS | VITA_BUTTON_CIRCLE)))
         {
             question_result = (pressed & VITA_BUTTON_CROSS) ? 1 : 0;
             question_visible = 0;
@@ -8446,6 +8535,7 @@ int vita_settings_input(const struct vita_host_pad *pad)
         }
         return 1;
     }
+    tip_poll(now);
     if (question_progress_input(pressed))
     {
         both_since = 0;

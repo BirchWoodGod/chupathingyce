@@ -693,11 +693,28 @@ needed, and the game runs the same without them.
   the display queue, loading, map decompression, checkpoint writing, shader
   compiling and the log. It helps most in multiplayer. The game, render and
   tick threads never move. If core 3 stays very busy and the frame rate
-  drops, use Audio. Without CapUnlocker the helpers stay where they are and
-  `halo.log` says so. To install: copy `CapUnlocker.skprx` from its releases
-  to `ur0:tai/`, add the line `ur0:tai/CapUnlocker.skprx` under `*KERNEL` in
-  `ur0:tai/config.txt` (keep a copy of the file first: a mistake there stops
-  plugins loading), and reboot.
+  drops, use Audio. Without CapUnlocker the helpers stay where they are,
+  `halo.log` says so, and the main menu shows a one-time tip (OK, or Don't
+  show again); the settings row then reads "4th core:
+  CapUnlocker" (its help line: "Needs CapUnlocker"). In a big fight the sound mixer alone takes about 15 ms of a
+  frame from the three cores the game has without it.
+
+  **It is a kernel plugin, so install it with care.** A wrong
+  `config.txt` can stop the Vita from booting, and your backup is what
+  puts it right. If you are not sure, skip the plugin: the game runs the
+  same without it.
+  1. Copy `CapUnlocker.skprx` from its
+     [releases](https://github.com/GrapheneCt/CapUnlocker/releases) to
+     `ur0:tai/`.
+  2. **Back up `ur0:tai/config.txt` first** (copy it somewhere safe).
+  3. Add exactly one line, `ur0:tai/CapUnlocker.skprx`, under the
+     `*KERNEL` heading, and nothing else.
+  4. Reboot the Vita.
+
+  If `ux0:tai/config.txt` exists, taiHEN reads that file and not the one in
+  `ur0:tai/`: edit the one your Vita uses. To undo it, remove the line (or
+  restore your backup) and reboot. CapUnlocker is GrapheneCt's work; Project
+  Ark only asks for the core and carries on when the system says no.
 - **[PSVshell](https://github.com/Electry/PSVshell)** (or PSVshellPlus)
   raises the processor to 500 MHz, which helps in the biggest fights at some
   cost in battery and heat. The game keeps a higher speed set there; it only
