@@ -2396,7 +2396,11 @@ void h2_sounds_map_loaded(
 			/* (the kept open's names' index made now, in the C heap: it
 			outlives this load) */
 			h2_cache_tag_find(caches.cache[0], 'snd!', "");
-			h2_cache_tag_find(caches.cache[1], 'snd!', "");
+			/* (shared.map may not have opened - out of memory: the Vita's
+			04a after 03b's whole finale - its sounds then "not found", no
+			index made of no cache: h2_cache_tag_find read through NULL) */
+			if (caches.cache[1])
+				h2_cache_tag_find(caches.cache[1], 'snd!', "");
 			if (!h2_build_heap_active())
 			{
 				h2_build_heap_begin();
