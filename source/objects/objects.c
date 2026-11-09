@@ -2210,6 +2210,8 @@ static boolean object_carrier_location(
 }
 #endif
 
+static boolean object_has_always_active_child(long object_index);
+
 void object_reconnect_to_map(
 	long object_index,
 	struct location const *location)
@@ -2298,7 +2300,10 @@ void object_reconnect_to_map(
 
 		if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
 		{
-			if (header->cluster_index==NONE || !BIT_VECTOR_TEST_FLAG(players_get_combined_pvs(), header->cluster_index))
+			/* (port: a root carrying an always-active child stays active -
+			object_has_always_active_child, objects_update) */
+			if ((header->cluster_index==NONE || !BIT_VECTOR_TEST_FLAG(players_get_combined_pvs(), header->cluster_index)) &&
+				!(header->cluster_index != NONE && object_has_always_active_child(object_index)))
 			{
 				if (TEST_FLAG(object->object.flags, _object_deleted_when_deactivated_bit))
 				{
@@ -5478,6 +5483,43 @@ static boolean objects_remote_lod_skipped(
 		!object_drawn_within(DATUM_INDEX_NEW(absolute_index, header->identifier), 4);
 }
 
+/* (port, Halo 2 levels) whether a root object carries an always-active object
+(one whose header's automatically-deactivate bit is clear: an AI actor's unit,
+a scripted device) among its children: an AI-driven vehicle, a Phantom with
+its pilot. Such a root is not deactivated outside the players' PVS - Halo 2
+keeps its AI vehicles flying out of view (04a's dogfight Phantoms and Banshees
+fly their paths offscreen; the FAST harness looped for ever when they froze).
+HALO_H2_PVS_CHILDREN=0: the root alone decides, as CE's code reads */
+static boolean object_has_always_active_child(
+	long object_index)
+{
+	static int children_rule = -1;
+	long child_index;
+
+	if (children_rule < 0)
+	{
+		char const *knob = getenv("HALO_H2_PVS_CHILDREN");
+
+		children_rule = !knob || atoi(knob) != 0;
+	}
+	if (!children_rule)
+		return FALSE;
+	for (child_index = object_get(object_index)->object.first_child_object_index;
+		child_index != NONE;
+		child_index = object_get(child_index)->object.next_object_index)
+	{
+		struct object_header_datum const *child_header = object_header_try_and_get(child_index);
+
+		if (child_header && child_header->datum &&
+			(!TEST_FLAG(child_header->flags, _object_header_automatically_deactivate_bit) ||
+				object_has_always_active_child(child_index)))
+		{
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 static boolean objects_scenery_update_skipped(
 	short absolute_index,
 	struct object_header_datum const *header)
@@ -5651,7 +5693,8 @@ void objects_update(
 				if (TEST_FLAG(object_header->flags, _object_header_active_bit))
 				{
 					match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 369, object_header->cluster_index!=NONE);
-					if (!BIT_VECTOR_TEST_FLAG(active_cluster_bits, object_header->cluster_index))
+					if (!BIT_VECTOR_TEST_FLAG(active_cluster_bits, object_header->cluster_index) &&
+						!object_has_always_active_child(DATUM_INDEX_NEW(i, object_header->identifier)))
 					{
 						if (TEST_FLAG(object_header->datum->object.flags, _object_deleted_when_deactivated_bit))
 						{
@@ -5696,6 +5739,41 @@ void objects_update(
 				objects_scenery_update_divisor = 1;
 		}
 		objects_scenery_update_pass++;
+	}
+#endif
+#ifdef HALO_LINUX
+	/* (HALO_PVS_LOG=1) the activation's census every 300 ticks: the clusters
+	the players' PVS holds, the objects in the game and those active (the
+	roots this loop updates; a child goes with its root) */
+	{
+		static int pvs_log_enabled = -1;
+		static unsigned long pvs_log_ticks, pvs_log_objects, pvs_log_active, pvs_log_clusters;
+
+		if (pvs_log_enabled < 0)
+			pvs_log_enabled = getenv("HALO_PVS_LOG") != NULL;
+		if (pvs_log_enabled)
+		{
+			struct object_header_datum const *h = (struct object_header_datum const *)object_header_data->data;
+			short c;
+
+			for (i = 0; i < object_header_data->count; i++, h++)
+			{
+				if (h->identifier)
+				{
+					pvs_log_objects++;
+					if (TEST_FLAG(h->flags, _object_header_active_bit))
+						pvs_log_active++;
+				}
+			}
+			for (c = 0; c < cluster_count; c++)
+				pvs_log_clusters += BIT_VECTOR_TEST_FLAG(active_cluster_bits, c) ? 1 : 0;
+			if (++pvs_log_ticks == 300)
+			{
+				platform_log("pvs census (300 ticks, tick %ld): clusters active %.1f of %d, objects %.1f, active %.1f",
+					game_time_get(), pvs_log_clusters / 300.0, cluster_count, pvs_log_objects / 300.0, pvs_log_active / 300.0);
+				pvs_log_ticks = pvs_log_objects = pvs_log_active = pvs_log_clusters = 0;
+			}
+		}
 	}
 #endif
 	object_header = (struct object_header_datum *)object_header_data->data;

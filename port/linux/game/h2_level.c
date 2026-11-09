@@ -12931,15 +12931,64 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	free(cluster_surface_counts);
 	free(material_first);
 
-	/* every cluster sees every other (the portals cull) */
+	/* the clusters' PVS (this engine's cluster data: a bit vector of the
+	clusters each cluster sees, players.c's combined PVS, which activates
+	the objects in view and deactivates the rest - objects.c): Halo 2's own,
+	from its BSP's "cluster data" (0x54; h2ekref/tags/scenario_structure_bsp.md
+	"cluster data"; the data is two tables of clusters x ceil(clusters/32)
+	longs, 2 x 1744 bytes for 01b's 109 clusters: the PVS with every door
+	portal open first, then the PVS with every door closed, a subset of the
+	first - halo2-decomp draw_queue.c h2_visibility_build_sector_mask: a
+	cluster without the door flag reads the first; one with it starts from
+	the second and adds what its open doors show). The first table: exactly
+	Halo 2's for a cluster without doors, and what its door-aware PVS can
+	reach at most for one with (doors are not tracked here; keeping more
+	active is the accurate side). HALO_H2_PVS=0: every cluster sees every
+	other, as before (the portals cull the drawing; nothing deactivates: 01b
+	updated ~1000 of its ~1050 objects every tick). HALO_H2_PVS=2: the
+	doors-closed table (a measure only, not Halo 2's) */
 	{
 		long words = (build->cluster_count + 31) / 32;
 		unsigned long size = (unsigned long)build->cluster_count * words * 4;
 		unsigned char *all = malloc(size + 1);
+		char const *knob = getenv("HALO_H2_PVS");
+		int table = knob ? atoi(knob) : 1;
+		long h2_size = 0;
+		unsigned long h2_data = 0;
+		unsigned char const *pvs = NULL;
 
+		/* (a data field is read as a block of bytes: its size, its address) */
+		if (table != 0 && h2_cache_block(cache, build->sbsp + 0x54, 1, &h2_size, &h2_data) &&
+			h2_size == (long)size * 2)
+			pvs = h2_cache_at(cache, h2_data + (table == 2 ? size : 0), size);
 		if (all)
 		{
-			memset(all, 0xFF, size);
+			if (pvs)
+			{
+				long c, seen = 0, diagonal = 0;
+
+				memcpy(all, pvs, size);
+				/* (a cluster sees itself in every row of Halo 2's tables;
+				this engine's activation trusts that) */
+				for (c = 0; c < build->cluster_count; c++)
+				{
+					unsigned long const *row = (unsigned long const *)(all + c * words * 4);
+					long k;
+
+					if (row[c / 32] & (1UL << (c % 32)))
+						diagonal++;
+					for (k = 0; k < build->cluster_count; k++)
+						seen += (row[k / 32] >> (k % 32)) & 1;
+				}
+				platform_log("h2 level: cluster PVS from the map (table %d): %ld clusters, %ld of %ld pairs visible, %ld self",
+					table, build->cluster_count, seen, build->cluster_count * build->cluster_count, diagonal);
+			}
+			else
+			{
+				memset(all, 0xFF, size);
+				platform_log("h2 level: cluster PVS every-cluster-sees-every-other (%s)", table == 0 ? "HALO_H2_PVS=0" :
+					h2_size ? "the map's cluster data is not two tables" : "no cluster data in the map");
+			}
 			region_data(r, root + 0x140, all, size);
 			free(all);
 		}
