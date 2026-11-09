@@ -131,7 +131,7 @@ struct h2_cache
 	unsigned char header_bytes[H2_MCC_HEADER_SIZE];
 	unsigned long chunk_count;
 	unsigned long *chunk_sizes, *chunk_offsets;
-	struct mcc_segment { unsigned long start, size; unsigned char *data; } *segments;
+	struct mcc_segment { unsigned long start, size; unsigned char *data; boolean stress; } *segments;
 	unsigned long index_offset;
 	long segment_count, segment_capacity, segment_last;
 	long globals_index;
@@ -873,6 +873,105 @@ H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned
 	return status == Z_STREAM_END || status == Z_BUF_ERROR ? done : 0;
 }
 
+/* ---------- HALO_H2_CACHE_STRESS=1 (a test build's, never a release's nor
+the Vita's): every reader's pointer into an inflated segment checked by
+force. The budget 1 byte, so each new segment lets go every one but the
+newest H2_MCC_SEGMENTS_KEPT (the promise mcc_bytes makes); each segment its
+own pages, and a segment let go is filled with 0xDEADBEEF and its pages
+made PROT_NONE - a pointer kept past it faults at once, under gdb or ASan, at
+the line that read it. The pages are unmapped only after 256 MB of others
+were let go since (a 32-bit address space) */
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA) && !defined(_WIN32)
+#include <sys/mman.h>
+#include <unistd.h>
+#define H2_CACHE_STRESS_BUILD 1
+enum { CACHE_STRESS_QUARANTINE = 256 * 1024 * 1024, CACHE_STRESS_RING = 4096 };
+static struct
+{
+	pthread_mutex_t lock;
+	void *data[CACHE_STRESS_RING];
+	unsigned long size[CACHE_STRESS_RING];
+	long first, count;
+	unsigned long bytes, released;
+} cache_stress_ring = {PTHREAD_MUTEX_INITIALIZER};
+
+H2_ALIGN static boolean cache_stress(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+	{
+		on = getenv("HALO_H2_CACHE_STRESS") && atoi(getenv("HALO_H2_CACHE_STRESS")) != 0;
+		if (on)
+			platform_log("h2 cache: HALO_H2_CACHE_STRESS: segments budgeted to 1 byte, the newest %d kept, the rest "
+				"poisoned and made unreadable", (int)H2_MCC_SEGMENTS_KEPT);
+	}
+	return on;
+}
+
+H2_ALIGN static unsigned long cache_stress_pages(unsigned long size)
+{
+	unsigned long page = (unsigned long)sysconf(_SC_PAGESIZE);
+
+	return (size + page - 1) / page * page;
+}
+
+H2_ALIGN static unsigned char *cache_stress_alloc(unsigned long size)
+{
+	void *p = mmap(NULL, cache_stress_pages(size), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	return p == MAP_FAILED ? NULL : (unsigned char *)p;
+}
+
+H2_ALIGN static void cache_stress_free(unsigned char *data, unsigned long size)
+{
+	unsigned long pages = cache_stress_pages(size), i;
+
+	/* (poisoned first - a reader racing the release reads 0xDEADBEEF -, then
+	the pages replaced by unreadable ones: their memory given back, the
+	addresses kept) */
+	for (i = 0; i + 4 <= pages; i += 4)
+	{
+		data[i] = 0xEF, data[i + 1] = 0xBE, data[i + 2] = 0xAD, data[i + 3] = 0xDE;
+	}
+	if (mmap(data, pages, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+		mprotect(data, pages, PROT_NONE);
+	pthread_mutex_lock(&cache_stress_ring.lock);
+	/* (the count of segments let go, now and then: the mode's proof it bites) */
+	if (!(++cache_stress_ring.released & (cache_stress_ring.released - 1)) || !(cache_stress_ring.released % 20000))
+		platform_log("h2 cache: HALO_H2_CACHE_STRESS: %lu segments let go", cache_stress_ring.released);
+	while (cache_stress_ring.count &&
+		(cache_stress_ring.count >= CACHE_STRESS_RING || cache_stress_ring.bytes + pages > CACHE_STRESS_QUARANTINE))
+	{
+		long k = cache_stress_ring.first;
+
+		munmap(cache_stress_ring.data[k], cache_stress_ring.size[k]);
+		cache_stress_ring.bytes -= cache_stress_ring.size[k];
+		cache_stress_ring.first = (k + 1) % CACHE_STRESS_RING;
+		cache_stress_ring.count--;
+	}
+	{
+		long k = (cache_stress_ring.first + cache_stress_ring.count) % CACHE_STRESS_RING;
+
+		cache_stress_ring.data[k] = data;
+		cache_stress_ring.size[k] = pages;
+		cache_stress_ring.bytes += pages;
+		cache_stress_ring.count++;
+	}
+	pthread_mutex_unlock(&cache_stress_ring.lock);
+}
+#else
+#define cache_stress() FALSE
+#define cache_stress_alloc(size) NULL
+#define cache_stress_free(data, size) ((void)0)
+#endif
+
+/* the segments' budget: h2_cache_segment_budget's, 1 byte under HALO_H2_CACHE_STRESS */
+H2_ALIGN static unsigned long segment_budget_of(struct h2_cache const *cache)
+{
+	return cache_stress() ? 1UL : cache->segment_budget;
+}
+
 H2_ALIGN static void segment_release(struct h2_cache *cache, struct mcc_segment *segment)
 {
 	static int poison = -1;
@@ -883,6 +982,12 @@ H2_ALIGN static void segment_release(struct h2_cache *cache, struct mcc_segment 
 	budget's test) */
 	if (poison < 0)
 		poison = getenv("HALO_H2_SEGMENT_POISON") && atoi(getenv("HALO_H2_SEGMENT_POISON"));
+	if (segment->stress)
+	{
+		cache_stress_free(segment->data, segment->size ? segment->size : 1);
+		segment->data = NULL;
+		return;
+	}
 	if (poison && segment->data)
 		memset(segment->data, 0xA5, segment->size ? segment->size : 1);
 	if (h2_user_block_free(segment->data))
@@ -903,7 +1008,12 @@ a reader's pointer into an old piece went with the next read's new one: a
 placement's position, an animation's sizes) its data; segment_last it */
 H2_ALIGN static unsigned char *segment_used(struct h2_cache *cache, long i)
 {
-	if (cache->segment_budget && i < cache->segment_count - H2_MCC_SEGMENTS_KEPT)
+	/* (every hit made the newest, not only one past the kept: a piece
+	found among the kept but the oldest of them went with the very next new
+	piece - a reader's node record let go by its name's read, h2_objanim.c.
+	So a pointer a read gave holds through the next H2_MCC_SEGMENTS_KEPT - 1
+	new pieces at least) */
+	if (segment_budget_of(cache) && i != cache->segment_count - 1)
 	{
 		struct mcc_segment used = cache->segments[i];
 
@@ -957,13 +1067,13 @@ H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long o
 		end = cache->whole_size;
 	/* (a budget: the oldest segments let go first, the newest
 	H2_MCC_SEGMENTS_KEPT always kept - what the last reads gave stays) */
-	if (cache->segment_budget && cache->segment_bytes + (end - start) > cache->segment_budget &&
+	if (segment_budget_of(cache) && cache->segment_bytes + (end - start) > segment_budget_of(cache) &&
 		cache->segment_count > H2_MCC_SEGMENTS_KEPT)
 	{
 		long released = 0;
 
 		while (released < cache->segment_count - H2_MCC_SEGMENTS_KEPT &&
-			cache->segment_bytes + (end - start) > cache->segment_budget)
+			cache->segment_bytes + (end - start) > segment_budget_of(cache))
 		{
 			segment_release(cache, &cache->segments[released]);
 			released++;
@@ -988,7 +1098,12 @@ H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long o
 	segment = &cache->segments[cache->segment_count];
 	segment->start = start;
 	segment->size = end - start;
-	segment->data = cache->segment_alloc ? cache->segment_alloc(segment->size ? segment->size : 1) : NULL;
+	segment->stress = FALSE;
+	segment->data = NULL;
+	if (cache_stress())
+		segment->stress = (segment->data = cache_stress_alloc(segment->size ? segment->size : 1)) != NULL;
+	if (!segment->data)
+		segment->data = cache->segment_alloc ? cache->segment_alloc(segment->size ? segment->size : 1) : NULL;
 	if (!segment->data)
 		segment->data = malloc(segment->size ? segment->size : 1);
 	/* (neither the window nor the C heap had room - the owner's Vita after
