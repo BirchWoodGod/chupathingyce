@@ -1035,9 +1035,67 @@ unsigned long long halo_tick_hash_live_objects(void)
 		hash = (hash ^ (unsigned long)absolute_index) * 0x100000001B3ULL;
 		bytes = (const unsigned char *)header->datum;
 		for (size = 0; size + 4 <= header->data_size; size += 4)
-			hash = (hash ^ *(const unsigned int *)(bytes + size)) * 0x100000001B3ULL;
+		{
+			/* (the marker stamp, at 8, is set by the render thread's marking too, at any moment) */
+			hash = (hash ^ (size == 8 ? 0 : *(const unsigned int *)(bytes + size))) * 0x100000001B3ULL;
+		}
 	}
 	return hash;
+}
+
+/* (tick_hash.c, HALO_TICK_HASH_ARRAYS=objects) every live object: its header index, its size, its bytes;
+the size of the whole is returned first by halo_tick_hash_live_objects_size */
+unsigned long halo_tick_hash_live_objects_size(void)
+{
+	unsigned long total = 0;
+	short absolute_index;
+
+	for (absolute_index = 0; absolute_index < object_header_data->count; absolute_index++)
+	{
+		struct object_header_datum *header = (struct object_header_datum *)
+			((char *)object_header_data->data + object_header_data->size * absolute_index);
+
+		if (!header->identifier || !header->datum)
+			continue;
+		total += 8 + 128 + ((header->data_size & ~3) + 63) / 64 * 4;
+	}
+	return total;
+}
+
+void halo_tick_hash_live_objects_write(void *out)
+{
+	short absolute_index;
+
+	for (absolute_index = 0; absolute_index < object_header_data->count; absolute_index++)
+	{
+		struct object_header_datum *header = (struct object_header_datum *)
+			((char *)object_header_data->data + object_header_data->size * absolute_index);
+		unsigned int head[2];
+
+		if (!header->identifier || !header->datum)
+			continue;
+		head[0] = (unsigned int)absolute_index;
+		head[1] = (unsigned int)(header->data_size & ~3);
+		fwrite(head, sizeof(head), 1, (FILE *)out);
+		{
+			/* (the first 128 bytes whole, then a hash of each 64-byte block) */
+			const unsigned char *bytes = (const unsigned char *)header->datum;
+			unsigned char first[128];
+			unsigned long offset, k;
+
+			memset(first, 0, sizeof(first));
+			memcpy(first, bytes, head[1] < 128 ? head[1] : 128);
+			fwrite(first, 1, 128, (FILE *)out);
+			for (offset = 0; offset < head[1]; offset += 64)
+			{
+				unsigned int hash = 2166136261u;
+
+				for (k = offset; k < offset + 64 && k < head[1]; k++)
+					hash = (hash ^ bytes[k]) * 16777619u;
+				fwrite(&hash, sizeof(hash), 1, (FILE *)out);
+			}
+		}
+	}
 }
 #endif
 

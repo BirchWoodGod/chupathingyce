@@ -370,6 +370,69 @@ void halo_tick_hash_after_tick(void)
 		}
 	}
 	fprintf(file, "tick %ld %016llx\n", time, hash);
+	{
+		/* HALO_TICK_HASH_ARRAYS=name,name: every tick's bytes of those allocations to PATH.arrays
+		(record: tick, allocation index, size, bytes), for field-level run-to-run comparison */
+		static const char *list;
+		static FILE *arrays;
+		static int arrays_state = -1;
+
+		if (arrays_state < 0)
+		{
+			char name[512];
+
+			list = getenv("HALO_TICK_HASH_ARRAYS");
+			arrays_state = list && *list;
+			if (arrays_state)
+			{
+				snprintf(name, sizeof(name), "%s.arrays", path);
+				arrays = fopen(name, "wb");
+			}
+		}
+		if (arrays_state && arrays)
+		{
+			const char *name;
+			void *allocation;
+			unsigned long allocation_size;
+			int index;
+
+			for (index = 0; halo_game_state_allocation(index, &name, &allocation, &allocation_size); index++)
+			{
+				char token[128];
+				const char *at = list;
+				int found = 0;
+
+				while (name && *at)
+				{
+					const char *end = strchr(at, ',');
+					size_t length = end ? (size_t)(end - at) : strlen(at);
+
+					char *underscore;
+
+					snprintf(token, sizeof(token), "%.*s", (int)length, at);
+					while ((underscore = strchr(token, '_')) != NULL)
+						*underscore = ' ';
+					if (!strcmp(token, name))
+						found = 1;
+					at += length + (end ? 1 : 0);
+				}
+				if (found)
+				{
+					extern unsigned long halo_tick_hash_live_objects_size(void);
+					extern void halo_tick_hash_live_objects_write(void *out);
+					int live = !strcmp(name, "objects");
+					unsigned int header[3] = {(unsigned int)time, (unsigned int)index,
+						live ? (unsigned int)halo_tick_hash_live_objects_size() : (unsigned int)allocation_size};
+
+					fwrite(header, sizeof(header), 1, arrays);
+					if (live)
+						halo_tick_hash_live_objects_write(arrays);
+					else
+						fwrite(allocation, 1, allocation_size, arrays);
+				}
+			}
+		}
+	}
 	if (time == dump_tick)
 	{
 		char name[512];
