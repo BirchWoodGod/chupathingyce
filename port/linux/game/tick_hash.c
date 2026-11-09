@@ -394,6 +394,14 @@ void halo_tick_hash_after_tick(void)
 				fprintf(names, "%s %lu\n", name ? name : "?", allocation_size);
 			if (names)
 				fclose(names);
+			/* <path>.offsets: each allocation's offset from the arena's base and its size (the
+			allocations are aligned: cumulative sizes do not place them), for the dump's diff */
+			snprintf(names_path, sizeof(names_path), "%s.offsets", path);
+			names = fopen(names_path, "w");
+			for (index = 0; names && halo_game_state_allocation(index, &name, &allocation, &allocation_size); index++)
+				fprintf(names, "%lu %lu\n", (unsigned long)((char *)allocation - (char *)base), allocation_size);
+			if (names)
+				fclose(names);
 			named = 1;
 		}
 		if (allocations)

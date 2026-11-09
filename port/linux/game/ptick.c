@@ -682,7 +682,13 @@ static void check_report(long object_index)
 			void *base;
 			unsigned long size;
 
-			halo_game_state_allocation(index, &name, &base, &size);
+			if (index >= check_count - 2)
+			{
+				name = index == check_count - 2 ? "(global random seed)" : "(local random seed)";
+				size = 4;
+			}
+			else
+				halo_game_state_allocation(index, &name, &base, &size);
 			if (reports < 40)
 				platform_log("ptick-check: tick %ld root %lx (%s): allocation '%s' (%lu bytes) differs after the speculative run and restore%s",
 					game_time_get(), (unsigned long)object_index, abort_names[run.aborted ? run.abort_reason : 0],
@@ -756,7 +762,11 @@ void halo_ptick_dry_run(long object_index, short type, int (*update)(long object
 	census.last_type = type;
 	census.last_hits = 0;
 	if (check_enabled())
-		check_count = halo_tick_hash_allocations_now(check_before, CHECK_ALLOCATIONS);
+	{
+		check_count = halo_tick_hash_allocations_now(check_before, CHECK_ALLOCATIONS - 2);
+		check_before[check_count] = get_random_seed();
+		check_before[check_count + 1] = *get_global_local_random_seed_address();
+	}
 	outcome = speculate(object_index, update, &result, soft_mask());
 	if (outcome == _ptick_abort_tree_too_big)
 	{
@@ -774,8 +784,12 @@ void halo_ptick_dry_run(long object_index, short type, int (*update)(long object
 			memcpy(run.globals[k].real, run.globals[k].start, run.globals[k].size);
 	if (check_enabled())
 	{
-		halo_tick_hash_allocations_now(check_after, CHECK_ALLOCATIONS);
+		halo_tick_hash_allocations_now(check_after, CHECK_ALLOCATIONS - 2);
+		check_after[check_count] = get_random_seed();
+		check_after[check_count + 1] = *get_global_local_random_seed_address();
+		check_count += 2;
 		check_report(object_index);
+		check_count -= 2;
 	}
 	census.last_outcome = outcome;
 	census.last_hits = run.soft_hits | (outcome == _ptick_abort_none ? 0 : 1u << outcome);

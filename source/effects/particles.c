@@ -1303,6 +1303,12 @@ void particle_new(
 	particle->frame_time = -1.0f;
 
 	particle->location = location;
+#ifdef HALO_LINUX
+	/* port: the location's bonus word is never set by the locators and never read
+	(objects.c sets the objects' own): the stack's bytes otherwise went into the
+	game state, differing with the depth of the stack above */
+	particle->location.bonus = (word)NONE;
+#endif
 	particle->position = data->position;
 	particle->direction = data->direction;
 	particle->rotation = data->rotation;
