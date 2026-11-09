@@ -10362,8 +10362,42 @@ H2_ALIGN static void squad_endings_update(short h2_squad)
 			s->ending_true_since[e] = game_time_get();
 		if (game_time_get() - s->ending_true_since[e] >= (long)(ending->delay * 30.0f))
 		{
-			if (getenv("HALO_H2_AI_DEBUG"))
-				platform_log("h2 ai: %s: order %d ends (ending %d): order %d", s->name, s->order, e, ending->next_order);
+			if (getenv("HALO_H2_AI_DEBUG") || getenv("HALO_H2_COUNT_LOG"))
+				platform_log("h2 ai: %ld %s: order %d %s ends (ending %d): order %d %s", (long)game_time_get(), s->name, s->order,
+					rt.orders[s->order].name, e, ending->next_order,
+					ending->next_order >= 0 && ending->next_order < rt.order_count ? rt.orders[ending->next_order].name : "-");
+			if (getenv("HALO_H2_AI_DEBUG") || getenv("HALO_H2_COUNT_LOG"))
+			{
+				short k;
+
+				if (ending->next_order >= 0 && ending->next_order < rt.order_count)
+				{
+					for (k = 0; k < rt.orders[ending->next_order].area_count; k++)
+					{
+						struct rt_area const *ar = &rt.orders[ending->next_order].areas[k];
+
+						platform_log("h2 ai:   new order's area %d: centre %.2f %.2f %.2f radius %.2f", k, ar->centre.x, ar->centre.y,
+							ar->centre.z, ar->radius);
+					}
+				}
+
+				for (k = 0; k < ending->trigger_count; k++)
+				{
+					short g = ending->triggers[k], c;
+
+					if (g < 0 || g >= rt.trigger_count)
+						continue;
+					platform_log("h2 ai:   trigger %s%s (%s of %d)", (ending->trigger_flags[k] & 1) ? "not " : "", rt.triggers[g].name,
+						rt.triggers[g].combination ? "and" : "or", (int)rt.triggers[g].condition_count);
+					for (c = 0; c < rt.triggers[g].condition_count; c++)
+					{
+						struct rt_condition const *d = &rt.triggers[g].conditions[c];
+
+						platform_log("h2 ai:     condition rule %d squad %s group %d a %d x %.2f volume %d flags %lx", d->rule,
+							d->squad >= 0 && d->squad < rt.squad_count ? rt.squads[d->squad].name : "-", d->group, d->a, d->x, d->volume, d->flags);
+					}
+				}
+			}
 			rt.orders_ended++;
 			s->order = NONE;
 			squad_order_set(h2_squad, ending->next_order);
@@ -13179,10 +13213,30 @@ H2_ALIGN void h2_ai_update(
 					/* (each one's body and shield, as the reference samples them) */
 					if (game_time_get() % 60 == 0 && (unit = object_try_and_get(actor->meta.unit_index)) != NULL)
 					{
-						platform_log("h2 ai vitals: %ld %s actor %lx body %.1f/%.0f shield %.1f/%.0f", game_time_get(), rt.squads[i].name,
-							(unsigned long)iterator.actor_index, unit->object.body_vitality * unit->object.maximum_body_vitality,
+						/* (and the nearest living enemy actor's distance, the reference's
+						objects_distance_to_object of the other side's squads) */
+						struct data_iterator others;
+						struct actor_datum *other;
+						real_point3d here, there;
+						real nearest = -1.0f;
+
+						object_get_origin(actor->meta.unit_index, &here);
+						data_iterator_new(&others, actor_data);
+						while ((other = (struct actor_datum *)data_iterator_next(&others)) != NULL)
+						{
+							if (!actor_alive(others.datum_index) || other->meta.unit_index == NONE ||
+								!game_team_is_enemy(actor->meta.team_index, other->meta.team_index) || !object_try_and_get(other->meta.unit_index))
+							{
+								continue;
+							}
+							object_get_origin(other->meta.unit_index, &there);
+							if (nearest < 0.0f || distance3d(&here, &there) < nearest)
+								nearest = distance3d(&here, &there);
+						}
+						platform_log("h2 ai vitals: %ld %s actor %lx body %.1f/%.0f shield %.1f/%.0f nearest enemy %.1f at %.2f %.2f %.2f", game_time_get(),
+							rt.squads[i].name, (unsigned long)iterator.actor_index, unit->object.body_vitality * unit->object.maximum_body_vitality,
 							unit->object.maximum_body_vitality, unit->object.shield_vitality * unit->object.maximum_shield_vitality,
-							unit->object.maximum_shield_vitality);
+							unit->object.maximum_shield_vitality, nearest, here.x, here.y, here.z);
 					}
 				}
 			}

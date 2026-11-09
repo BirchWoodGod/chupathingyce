@@ -1835,6 +1835,29 @@ static void projectile_collision(
 	projectile = projectile_runtime_get(projectile_index);
 	definition = projectile_definition_get(projectile->definition_index);
 	material_type = collision->material_type;
+#ifdef HALO_LINUX
+	/* port: (HALO_H2_FIRE_LOG) what each projectile met: the structure, or
+	an object - its region, node, collision material - and where */
+	{
+		static int logging = -1;
+
+		if (logging < 0)
+			logging = getenv("HALO_H2_FIRE_LOG") != NULL;
+		if (logging)
+		{
+			struct object_datum *hit = collision->type == _collision_result_object && collision->object_index != NONE ?
+				object_try_and_get(collision->object_index) : NULL;
+
+			platform_log("h2 fire: impact %ld projectile %08lx %s owner %08lx: %s %08lx %s region %d node %d material %d type %d at %.3f %.3f %.3f odometer %.2f",
+				(long)game_time_get(), (unsigned long)projectile_index, tag_get_name(projectile->definition_index),
+				(unsigned long)projectile->object.owner_object_index,
+				collision->type == _collision_result_object ? "object" : collision->type == _collision_result_structure ? "structure" : "other",
+				(unsigned long)(hit ? collision->object_index : NONE), hit ? tag_get_name(hit->definition_index) : "-",
+				(int)collision->region_index, (int)collision->node_index, (int)collision->material_index, (int)collision->material_type,
+				collision->point.x, collision->point.y, collision->point.z, projectile->projectile.odometer);
+		}
+	}
+#endif
 	effect_scale = 1.0f;
 	material_effect_scale = 0.0f;
 
