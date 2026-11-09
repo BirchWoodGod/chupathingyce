@@ -1,0 +1,1083 @@
+# tools/h2/tagdump_spec.tsv: the Halo 2 tag fields this port reads, transcribed from its readers (tools/h2/tagdump_table.py makes
+# port/linux/game/h2_tag_dump_table.inc from it; h2_tag_dump.c dumps them). Columns: group, block path, element size, offset, kind,
+# H2EK field name ("?" prefix: not named by the reader - verify.py infers it from the values), reader file:line, note.
+bipd		-	0x14	f32	acceleration scale	h2_biped.c:4171	used if 0..10; object acceleration scale (damage instantaneous acceleration multiplier)
+bipd		-	0x1B0	f32	grenade velocity	h2_biped.c:4098	used if 0.5..100; world units; to unit.grenade_velocity; name was '?grenade throw speed' (verify.py inferred it from the values)
+bipd		-	0x1B4	s16	grenade type	h2_biped.c:4099	used if 0..1; name was '?grenade type' (verify.py inferred it from the values)
+bipd		-	0x1B6	s16	grenade count	h2_biped.c:4099	used if >=0; name was '?grenade count' (verify.py inferred it from the values)
+bipd		-	0x1EC	f32	?moving turning speed	h2_biped.c:4144	radians per second; used if 0.1..100
+bipd		-	0x1F4	angle	stationary turning threshold	h2_biped.c:4144	radians; used if 0..pi; cosine also stored; name was '?stationary turning threshold' (verify.py inferred it from the values)
+bipd		-	0x1F8	f32	jump velocity	h2_biped.c:4081	world units/s, /30 -> per tick; used if 0.5..10; name was '?jump velocity' (verify.py inferred it from the values)
+bipd		-	0x1FC	f32	maximum soft landing time	h2_biped.c:4082	seconds; all six applied together only if consistency checks pass; name was '?maximum soft landing time' (verify.py inferred it from the values)
+bipd		-	0x200	f32	maximum hard landing time	h2_biped.c:4082	seconds; all six applied together only if consistency checks pass; name was '?maximum hard landing time' (verify.py inferred it from the values)
+bipd		-	0x204	f32	minimum soft landing velocity	h2_biped.c:4083	world units/s; all six applied together only if consistency checks pass; name was '?minimum soft landing velocity' (verify.py inferred it from the values)
+bipd		-	0x208	f32	minimum hard landing velocity	h2_biped.c:4083	world units/s; all six applied together only if consistency checks pass; name was '?minimum hard landing velocity' (verify.py inferred it from the values)
+bipd		-	0x20C	f32	maximum hard landing velocity	h2_biped.c:4083	world units/s; all six applied together only if consistency checks pass; name was '?maximum hard landing velocity' (verify.py inferred it from the values)
+bipd		-	0x210	f32	?death hard landing velocity	h2_biped.c:4083	world units/s; all six applied together only if consistency checks pass
+bipd		-	0x218	f32	standing camera height	h2_ai.c:559	needs tag size >= 0x220; name was '?camera height standing' (verify.py inferred it from the values)
+bipd		-	0x218	f32	?standing camera height	h2_biped.c:4007	used if 0.2..2
+bipd		-	0x21C	f32	crouching camera height	h2_ai.c:559	name was '?camera height crouching' (verify.py inferred it from the values)
+bipd		-	0x21C	f32	?crouching camera height	h2_biped.c:4007	used if 0.1..standing
+bipd		-	0x220	f32	crouch transition time	h2_biped.c:4144	seconds; used if 0.01..5; runtime velocity = 1/(t*30); name was '?crouch transition time' (verify.py inferred it from the values)
+bipd		-	0x23C	f32	autoaim width	h2_biped.c:4084	used if 0..1; name was '?autoaim width' (verify.py inferred it from the values)
+bipd		-	0x264	flags32	?physics flags (bit 4 flying)	h2_biped.c:3932,4009,5827	character physics struct embedded at 0x264; bit 0x10 = flying; tag size must be >= 0x2F8 (physics+0x94)
+bipd		-	0x268	f32	height standing	h2_biped.c:4006	physics+4; used if 0.2..2; if 0 and radius set: sphere (2*radius); name was '?collision pill standing height' (verify.py inferred it from the values)
+bipd		-	0x26C	f32	height crouching	h2_biped.c:4006	physics+8; used if 0.1..standing; name was '?collision pill crouching height' (verify.py inferred it from the values)
+bipd		-	0x270	f32	radius	h2_biped.c:4006	physics+0xC; used if 0.05..1; name was '?collision pill radius' (verify.py inferred it from the values)
+bipd		-	0x274	f32	mass	h2_vehicles.c:2182	physics+0x10; read from objects\characters\masterchief\masterchief_mp only (vehicle rider mass, h2_vehicles.c); name was '?rider mass' (verify.py inferred it from the values)
+bipd		-	0x29C	angle	uphill cutoff angle	h2_biped.c:4081	physics+0x38; radians; used if 0.3..1.5; name was '?maximum slope angle' (verify.py inferred it from the values)
+bipd		-	0x2A0	angle	uphill falloff angle	h2_biped.c:4122	radians; applied with slope check; name was '?downhill falloff angle' (verify.py inferred it from the values)
+bipd		-	0x2A4	angle	downhill cutoff angle	h2_biped.c:4123	radians; applied with slope check; name was '?downhill cutoff angle' (verify.py inferred it from the values)
+bipd		-	0x2A8	angle	uphill falloff angle	h2_biped.c:4124	radians; applied with slope check; name was '?uphill falloff angle' (verify.py inferred it from the values)
+bipd		-	0x2AC	angle	uphill cutoff angle	h2_biped.c:4125	radians; applied with slope check; name was '?uphill cutoff angle' (verify.py inferred it from the values)
+bipd		-	0x2B0	f32	downhill velocity scale	h2_biped.c:4081	used if 0..4; name was '?downhill velocity scale' (verify.py inferred it from the values)
+bipd		-	0x2B4	f32	uphill velocity scale	h2_biped.c:4081	used if 0..4; name was '?uphill velocity scale' (verify.py inferred it from the values)
+bipd		-	0x2B8	f32	?runtime minimum normal k	h2_biped.c:4128	engine runtime values in tag (cosines/sines of slope angles); tag size must be >= 0x2CC
+bipd		-	0x2BC	f32	?runtime downhill k0	h2_biped.c:4129	engine runtime values in tag (cosines/sines of slope angles); tag size must be >= 0x2CC
+bipd		-	0x2C0	f32	?runtime downhill k1	h2_biped.c:4130	engine runtime values in tag (cosines/sines of slope angles); tag size must be >= 0x2CC
+bipd		-	0x2C4	f32	?runtime uphill k0	h2_biped.c:4131	engine runtime values in tag (cosines/sines of slope angles); tag size must be >= 0x2CC
+bipd		-	0x2C8	f32	?runtime uphill k1	h2_biped.c:4132	engine runtime values in tag (cosines/sines of slope angles); tag size must be >= 0x2CC
+bipd		-	0x2CC	f32	?flight bank angle	h2_biped.c:4035	physics+0x68+4k; read only if flying flag (0x10) set or biped named bugger; values outside 0..100 or NaN -> 0; turn rate used as radians/s
+bipd		-	0x2D0	f32	bank apply time	h2_biped.c:4035	physics+0x68+4k; read only if flying flag (0x10) set or biped named bugger; values outside 0..100 or NaN -> 0; turn rate used as radians/s; name was '?flight bank apply time' (verify.py inferred it from the values)
+bipd		-	0x2D4	f32	bank decay time	h2_biped.c:4035	physics+0x68+4k; read only if flying flag (0x10) set or biped named bugger; values outside 0..100 or NaN -> 0; turn rate used as radians/s; name was '?flight bank decay time' (verify.py inferred it from the values)
+bipd		-	0x2D8	f32	pitch ratio	h2_biped.c:4035	physics+0x68+4k; read only if flying flag (0x10) set or biped named bugger; values outside 0..100 or NaN -> 0; turn rate used as radians/s; name was '?flight pitch ratio' (verify.py inferred it from the values)
+bipd		-	0x2DC	f32	max velocity	h2_biped.c:4035	physics+0x68+4k; read only if flying flag (0x10) set or biped named bugger; values outside 0..100 or NaN -> 0; turn rate used as radians/s; name was '?flight speed' (verify.py inferred it from the values)
+bipd		-	0x2E0	f32	max sidestep velocity	h2_biped.c:4035	physics+0x68+4k; read only if flying flag (0x10) set or biped named bugger; values outside 0..100 or NaN -> 0; turn rate used as radians/s; name was '?flight sidestep speed' (verify.py inferred it from the values)
+bipd		-	0x2E4	f32	acceleration	h2_biped.c:4035	physics+0x68+4k; read only if flying flag (0x10) set or biped named bugger; values outside 0..100 or NaN -> 0; turn rate used as radians/s; name was '?flight acceleration' (verify.py inferred it from the values)
+bipd		-	0x2E8	f32	deceleration	h2_biped.c:4035	physics+0x68+4k; read only if flying flag (0x10) set or biped named bugger; values outside 0..100 or NaN -> 0; turn rate used as radians/s; name was '?flight deceleration' (verify.py inferred it from the values)
+bipd		-	0x2EC	f32	?flight turn rate	h2_biped.c:4035	physics+0x68+4k; read only if flying flag (0x10) set or biped named bugger; values outside 0..100 or NaN -> 0; turn rate used as radians/s
+bipd		-	0x2F0	f32	?flight turn acceleration	h2_biped.c:4035	physics+0x68+4k; read only if flying flag (0x10) set or biped named bugger; values outside 0..100 or NaN -> 0; turn rate used as radians/s
+bipd		-	0x2F4	f32	crouch velocity modifier	h2_biped.c:4035	physics+0x68+4k; read only if flying flag (0x10) set or biped named bugger; values outside 0..100 or NaN -> 0; turn rate used as radians/s; name was '?flight crouched speed' (verify.py inferred it from the values)
+bipd		-	0x30	sid	default model variant	h2_biped.c:5810	h2_bipeds_default_variant; 0xFFFFFFFF -> 0; name was 'default variant' (verify.py inferred it from the values)
+bipd		-	0x34	ref	model	h2_biped.c:4506,4772,5895	hlmt reference (read via h2_cache_reference); hlmt+0 render model, +0x8 collision, +0x10 animation graph read from the hlmt, not here
+bipd		-	0x4	f32	bounding radius	h2_biped.c:3056,4006	also h2_biped.c:4008 read as readf(h+4); used if 0.1<x<8 as object bounding radius and for LOD cutoffs (model_cutoffs_halo2 h2_biped.c:3056-3071)
+bipd		-	0x70	f32	?collision damage game acceleration minimum	h2_vehicles.c:3348	read from objects\characters\masterchief\masterchief_mp only (splatter limits, h2v.splatter[q]); object collision damage group 0x6C..0x8C
+bipd		-	0x74	f32	?collision damage game acceleration maximum	h2_vehicles.c:3348	read from objects\characters\masterchief\masterchief_mp only (splatter limits, h2v.splatter[q]); object collision damage group 0x6C..0x8C
+bipd		-	0x78	f32	?collision damage game damage scale minimum	h2_vehicles.c:3348	read from objects\characters\masterchief\masterchief_mp only (splatter limits, h2v.splatter[q]); object collision damage group 0x6C..0x8C
+bipd		-	0x7C	f32	?collision damage game damage scale maximum	h2_vehicles.c:3348	read from objects\characters\masterchief\masterchief_mp only (splatter limits, h2v.splatter[q]); object collision damage group 0x6C..0x8C
+bipd		-	0xC0	enum16	default team	h2_ai.c:535	unit (biped) tag; accepted if 2..7; name was '?default team' (verify.py inferred it from the values)
+bipd		-	0xE8	block	camera tracks	h2_biped.c:4198	unit camera tracks, element size 8; first element only (track 0)
+bipd	camera tracks	0x8	0x0	ref	track	h2_biped.c:4199	trak reference; first element only; name was 'camera track' (verify.py inferred it from the values)
+char		-	0x04	ref	parent character	h2_ai.c:493	inheritance chain up to 8; name was 'parent' (verify.py inferred it from the values)
+char		-	0x0C	ref	unit	h2_ai.c:490	biped (first in chain that has one)
+char		-	0x14	ref	creature	h2_ai.c:492	used if no unit
+char		-	0x24	ref	major character	h2_ai.c:962	
+char		-	0x2C	block	variants	h2_ai.c:2862	element 0xC; first char up chain with count>0; random element
+char		-	0x34	block	general properties	h2_ai.c:112	element 0x0C; first element of the first character up the parent chain whose block is non-empty (property_find)
+char		-	0x3C	block	vitality properties	h2_ai.c:113	element 0x70; first element of the first character up the parent chain whose block is non-empty (property_find)
+char		-	0x4C	block	perception properties	h2_ai.c:114	element 0x34; first element of the first character up the parent chain whose block is non-empty (property_find)
+char		-	0x54	block	look properties	h2_ai.c:115	element 0x50; first element of the first character up the parent chain whose block is non-empty (property_find)
+char		-	0x5C	block	movement properties	h2_ai.c:116	element 0x24; first element of the first character up the parent chain whose block is non-empty (property_find)
+char		-	0x74	block	engage properties	h2_ai.c:117	element 0x10; block located but no field read
+char		-	0x7C	block	charge properties	h2_ai.c:118	element 0x40; first element of the first character up the parent chain whose block is non-empty (property_find)
+char		-	0x84	block	evasion properties	h2_ai.c:119	element 0x14; first element of the first character up the parent chain whose block is non-empty (property_find)
+char		-	0x8C	block	cover properties	h2_ai.c:120	element 0x40; first element of the first character up the parent chain whose block is non-empty (property_find)
+char		-	0x94	block	retreat properties	h2_ai.c:121	element 0x4C; first element of the first character up the parent chain whose block is non-empty (property_find)
+char		-	0x9C	block	search properties	h2_ai.c:122	element 0x14; first element of the first character up the parent chain whose block is non-empty (property_find)
+char		-	0xCC	block	weapons properties	h2_ai.c:123	element 0xCC; all elements searched by weapon ref at +4, each chain level kept
+char		-	0xD4	block	firing pattern properties	h2_ai.c:124	element 0x10 (weapon ref at +0, patterns block at +8); entries matched by weapon else first with patterns
+char		-	0xDC	block	grenades properties	h2_ai.c:125	element 0x3C; first element of the first character up the parent chain whose block is non-empty (property_find)
+char	charge properties	0x40	0x00	flags32	flags	h2_ai.c:1252	bit 1 = berserk whenever charge
+char	charge properties	0x40	0x0C	f32	?melee attack range (melee_range)	h2_ai.c:1243	also variant melee_range (h2_ai.c:1408)
+char	charge properties	0x40	0x10	f32	?melee abort range	h2_ai.c:1409	
+char	charge properties	0x40	0x14	f32	?melee attack charge timer	h2_ai.c:1244	
+char	charge properties	0x40	0x18	f32	?melee attack delay timer	h2_ai.c:1242	
+char	charge properties	0x40	0x1C	f32	?melee leap range min	h2_ai.c:1245	
+char	charge properties	0x40	0x20	f32	?melee leap range max	h2_ai.c:1246	
+char	charge properties	0x40	0x24	f32	?melee leap chance	h2_ai.c:1248	
+char	charge properties	0x40	0x28	f32	?melee leap velocity	h2_ai.c:1247	/ 30 (per second -> per tick)
+char	charge properties	0x40	0x30	f32	?melee leap ballistic	h2_ai.c:1249	
+char	cover properties	0x40	0x04	f32	?hide time min	h2_ai.c:1198	seconds
+char	cover properties	0x40	0x08	f32	?hide time max	h2_ai.c:1199	seconds
+char	cover properties	0x40	0x0C	f32	?cover damage threshold	h2_ai.c:1219	
+char	cover properties	0x40	0x10	f32	?shield fraction hide	h2_ai.c:1201	
+char	cover properties	0x40	0x18	f32	?shield fraction emerge attack	h2_ai.c:1207	
+char	cover properties	0x40	0x1C	f32	?defensive threshold attacking	h2_ai.c:1209	
+char	cover properties	0x40	0x20	f32	?defensive threshold defending	h2_ai.c:1210	
+char	evasion properties	0x14	0x00	f32	?evasion danger threshold	h2_ai.c:1214	used for both attacking and defending thresholds
+char	evasion properties	0x14	0x04	f32	?evasion delay timer	h2_ai.c:1216	
+char	evasion properties	0x14	0x08	f32	?evasion seek cover chance	h2_ai.c:1217	
+char	evasion properties	0x14	0x10	f32	?dive cover chance (cover_dive_chance)	h2_ai.c:1135	
+char	firing pattern properties	0x10	0x00	ref	weapon	h2_ai.c:607	
+char	firing pattern properties	0x10	0x08	block	patterns	h2_ai.c:609	element 0x40; first element is the normal one; second element (f2 = f + 0x40) used as the "really accurate" pair when count > 1
+char	firing pattern properties/patterns	0x40	0x00	f32	?rate of fire	h2_ai.c:1326	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x04	f32	?target tracking	h2_ai.c:1328	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x08	f32	?target leading	h2_ai.c:1329	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x0C	f32	?burst origin radius	h2_ai.c:1330	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x10	angle	?burst origin angle	h2_ai.c:1331	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x14	f32	?burst return length min	h2_ai.c:1332	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x18	f32	?burst return length max	h2_ai.c:1333	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x1C	angle	?burst return angle	h2_ai.c:1334	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x20	f32	?burst duration min	h2_ai.c:1335	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x24	f32	?burst duration max	h2_ai.c:1336	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x28	f32	?burst separation min	h2_ai.c:1337	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x2C	f32	?burst separation max	h2_ai.c:1338	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x30	f32	?weapon damage modifier	h2_ai.c:1339	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x34	angle	?projectile error	h2_ai.c:1340	element 0 (and element 1 via f2 for accuracy blend: all offsets except 0x38)
+char	firing pattern properties/patterns	0x40	0x38	angle	?burst angular velocity	h2_ai.c:1342	element 0 only
+char	general properties	0x0C	0x00	flags32	flags	h2_ai.c:1085	bit 0 = swarm (infection forms)
+char	general properties	0x0C	0x04	enum16	type	h2_ai.c:523	actor type; default 7 (grunt?) if no general block
+char	grenades properties	0x3C	0x04	enum16	?grenade type	h2_ai.c:1420	
+char	grenades properties	0x3C	0x06	enum16	?trajectory type	h2_ai.c:1421	
+char	grenades properties	0x3C	0x0A	s16	?minimum enemy count	h2_ai.c:1423	
+char	grenades properties	0x3C	0x0C	f32	?enemy radius	h2_ai.c:1424	
+char	grenades properties	0x3C	0x14	f32	?grenade velocity	h2_ai.c:1425	velocity /30
+char	grenades properties	0x3C	0x18	f32	?grenade range min	h2_ai.c:1426	
+char	grenades properties	0x3C	0x1C	f32	?grenade range max	h2_ai.c:1427	
+char	grenades properties	0x3C	0x20	f32	?collateral damage radius	h2_ai.c:1428	
+char	grenades properties	0x3C	0x24	f32	?grenade chance	h2_ai.c:1429	
+char	grenades properties	0x3C	0x28	f32	?grenade check time	h2_ai.c:1430	
+char	grenades properties	0x3C	0x34	s16	?grenade count min	h2_ai.c:1436	
+char	grenades properties	0x3C	0x36	s16	?grenade count max	h2_ai.c:1437	
+char	grenades properties	0x3C	0x38	f32	?dont drop grenades chance	h2_ai.c:1438	
+char	look properties	0x50	0x00	angle	?maximum aiming deviation yaw	h2_ai.c:1144	radians
+char	look properties	0x50	0x04	angle	?maximum aiming deviation pitch	h2_ai.c:1145	radians
+char	look properties	0x50	0x08	angle	?maximum looking deviation yaw	h2_ai.c:1146	radians
+char	look properties	0x50	0x0C	angle	?maximum looking deviation pitch	h2_ai.c:1147	radians
+char	look properties	0x50	0x20	angle	?noncombat look delta left	h2_ai.c:1148	radians
+char	look properties	0x50	0x24	angle	?noncombat look delta right	h2_ai.c:1149	radians
+char	look properties	0x50	0x28	angle	?combat look delta left	h2_ai.c:1150	radians
+char	look properties	0x50	0x2C	angle	?combat look delta right	h2_ai.c:1151	radians
+char	look properties	0x50	0x30	f32	?noncombat idle look time min	h2_ai.c:1162	seconds
+char	look properties	0x50	0x34	f32	?noncombat idle look time max	h2_ai.c:1163	seconds
+char	look properties	0x50	0x38	f32	?noncombat idle aim time min	h2_ai.c:1160	seconds
+char	look properties	0x50	0x3C	f32	?noncombat idle aim time max	h2_ai.c:1161	seconds
+char	look properties	0x50	0x40	f32	?search/combat idle look time min	h2_ai.c:1169	seconds
+char	look properties	0x50	0x44	f32	?search/combat idle look time max	h2_ai.c:1170	seconds
+char	look properties	0x50	0x48	f32	?search/combat idle aim time min	h2_ai.c:1167	seconds
+char	look properties	0x50	0x4C	f32	?search/combat idle aim time max	h2_ai.c:1168	seconds
+char	movement properties	0x24	0x04	f32	?pathfinding radius	h2_ai.c:1131	
+char	movement properties	0x24	0x0C	f32	?dive grenade chance	h2_ai.c:1134	
+char	perception properties	0x34	0x04	f32	maximum vision distance	h2_ai.c:1106	
+char	perception properties	0x34	0x08	angle	central vision angle	h2_ai.c:1107	radians (degrees() fallback is actually deg->rad)
+char	perception properties	0x34	0x0C	angle	maximum vision angle	h2_ai.c:1108	
+char	perception properties	0x34	0x10	angle	peripheral vision angle	h2_ai.c:1109	
+char	perception properties	0x34	0x14	f32	peripheral distance	h2_ai.c:1110	
+char	perception properties	0x34	0x18	f32	hearing distance	h2_ai.c:1111	
+char	perception properties	0x34	0x1C	f32	notice projectile chance	h2_ai.c:1112	
+char	perception properties	0x34	0x20	f32	notice vehicle chance	h2_ai.c:1113	
+char	perception properties	0x34	0x24	f32	combat perception time	h2_ai.c:1114	seconds -> awareness delta 1/(t*30)
+char	perception properties	0x34	0x28	f32	guard perception time	h2_ai.c:1115	seconds -> 1/(t*30)
+char	perception properties	0x34	0x2C	f32	non-combat perception time	h2_ai.c:1116	seconds -> 1/(t*30)
+char	perception properties	0x34	0x30	f32	?surprise distance	h2_ai.c:1117	
+char	retreat properties	0x4C	0x14	f32	?cower time min	h2_ai.c:1185	seconds
+char	retreat properties	0x4C	0x18	f32	?cower time max	h2_ai.c:1186	seconds
+char	retreat properties	0x4C	0x2C	f32	?panic chance leader type killed	h2_ai.c:1191	
+char	retreat properties	0x4C	0x30	f32	?panic chance friend killed	h2_ai.c:1187	
+char	search properties	0x14	0x04	f32	?target location time min	h2_ai.c:1231	seconds
+char	search properties	0x14	0x08	f32	?target location time max	h2_ai.c:1232	seconds
+char	variants	0x0C	0x00	sid	variant name	h2_ai.c:2868	
+char	vitality properties	0x70	0x04	f32	?normal body vitality	h2_ai.c:1452	
+char	vitality properties	0x70	0x08	f32	?normal shield vitality	h2_ai.c:1453	
+char	vitality properties	0x70	0x0C	f32	?legendary body vitality	h2_ai.c:1459	
+char	vitality properties	0x70	0x10	f32	?legendary shield vitality	h2_ai.c:1460	
+char	weapons properties	0xCC	0x04	ref	weapon	h2_ai.c:548	also h2_cache_reference(.. + H2C_WEAPON_SIZE * k + 4) == weapon in character_weapon_properties (ai.c:581); default weapon = first element of first chain level
+char	weapons properties	0xCC	0x0C	f32	?maximum firing range	h2_ai.c:1291	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x14	f32	?combat range min	h2_ai.c:1294	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x18	f32	?combat range max	h2_ai.c:1295	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x1C	f32	?bombardment range	h2_ai.c:1317	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x34	f32	?super ballistic range	h2_ai.c:1316	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x48	f32	?first burst delay min	h2_ai.c:1298	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x4C	f32	?first burst delay max	h2_ai.c:1299	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x50	f32	?surprise delay time	h2_ai.c:1300	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x54	f32	?surprise fire wildly time	h2_ai.c:1301	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x58	f32	?death fire wildly chance	h2_ai.c:1302	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x5C	f32	?death fire wildly time	h2_ai.c:1303	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x60	f32	?gun offset stand i	h2_ai.c:1304	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x64	f32	?gun offset stand j	h2_ai.c:1305	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x68	f32	?gun offset stand k	h2_ai.c:1306	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x6C	f32	?gun offset crouch i	h2_ai.c:1307	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x70	f32	?gun offset crouch j	h2_ai.c:1308	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x74	f32	?gun offset crouch k	h2_ai.c:1309	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x78	enum16	?special fire mode	h2_ai.c:1310	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x7A	enum16	?special fire situation	h2_ai.c:1311	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x7C	f32	?special fire chance	h2_ai.c:1312	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x80	f32	?special fire delay	h2_ai.c:1313	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x84	f32	?special damage modifier	h2_ai.c:1314	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x88	angle	?special projectile error	h2_ai.c:1315	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x8C	f32	?weapon loaded fraction min	h2_ai.c:1445	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x90	f32	?weapon loaded fraction max	h2_ai.c:1446	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x94	s16	?weapon ammo min	h2_ai.c:1447	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x96	s16	?weapon ammo max	h2_ai.c:1448	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x98	f32	?accuracy bound lower	h2_ai.c:1366	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0x9C	f32	?accuracy bound upper	h2_ai.c:1366	matched element for the weapon; no fallback to other weapon
+char	weapons properties	0xCC	0xA0	f32	?accuracy time	h2_ai.c:1366	matched element for the weapon; no fallback to other weapon
+coll		-	0x1C	block	regions	h2_level.c:11641	element 0xC; up to 64 regions read; no materials/nodes/pathfinding spheres/root fields read -- the CE collision model is written with one default material, one 'default' region, one '__base' permutation, one node 'frame' (L:11669-11690)
+coll	regions	0xC	0x0	sid	name	h2_level.c:14700	only for variant matching (variant_permutation_index)
+coll	regions	0xC	0x4	block	permutations	h2_level.c:11652	element 0x14; ONE permutation per region: the variant's named permutation else index 0 (11654)
+coll	regions/permutations	0x14	0x0	sid	name	h2_level.c:14715	variant matching only
+coll	regions/permutations	0x14	0x4	block	bsps	h2_level.c:11655	element 0x44; all BSPs of the chosen permutation kept (cap 256 total)
+coll	regions/permutations/bsps	0x44	0x0	bidx	node	h2_level.c:11706	render model node index; the node's inverse (render model +0x2C) decides offset / left-out (11708-11714)
+coll	regions/permutations/bsps	0x44	0x4	block	bsp3d nodes	h2_level.c:11165	BSP struct (0x40): 8 blocks at +8*k, element 8; bsp struct inline at bsps+4
+coll	regions/permutations/bsps	0x44	0x14	block	leaves	h2_level.c:11165	BSP struct (0x40): 8 blocks at +8*k, element 4; bsp struct inline at bsps+4
+coll	regions/permutations/bsps	0x44	0x1C	block	bsp2d references	h2_level.c:11165	BSP struct (0x40): 8 blocks at +8*k, element 4; bsp struct inline at bsps+4
+coll	regions/permutations/bsps	0x44	0x24	block	bsp2d nodes	h2_level.c:11165	BSP struct (0x40): 8 blocks at +8*k, element 0x10; bsp struct inline at bsps+4
+coll	regions/permutations/bsps	0x44	0x2C	block	surfaces	h2_level.c:11165	BSP struct (0x40): 8 blocks at +8*k, element 8; bsp struct inline at bsps+4
+coll	regions/permutations/bsps	0x44	0x34	block	edges	h2_level.c:11165	BSP struct (0x40): 8 blocks at +8*k, element 0xC; bsp struct inline at bsps+4
+coll	regions/permutations/bsps	0x44	0x3C	block	vertices	h2_level.c:11165	BSP struct (0x40): 8 blocks at +8*k, element 0x10; bsp struct inline at bsps+4
+coll	regions/permutations/bsps	0x44	0xC	block	planes	h2_level.c:11165	BSP struct (0x40): 8 blocks at +8*k, element 0x10; bsp struct inline at bsps+4
+coll	regions/permutations/bsps/bsp2d nodes	0x10	0x0	v3	plane (2d)	h2_level.c:11214	12 bytes copied
+coll	regions/permutations/bsps/bsp2d nodes	0x10	0xC	u16	left child	h2_level.c:11215	top bit flag
+coll	regions/permutations/bsps/bsp2d nodes	0x10	0xE	u16	right child	h2_level.c:11216	top bit flag
+coll	regions/permutations/bsps/bsp2d references	4	0x0	u16	plane	h2_level.c:11206	top bit = 2d flag
+coll	regions/permutations/bsps/bsp2d references	4	0x2	u16	bsp2d node	h2_level.c:11207	top bit flag
+coll	regions/permutations/bsps/bsp3d nodes	8	0x0	u16	plane	h2_level.c:11186	INDEX16
+coll	regions/permutations/bsps/edges	0xC	0x0	u16	start vertex	h2_level.c:11245	6 u16 at +0,2,4,6,8,10: start vertex, end vertex, forward edge, reverse edge, left surface, right surface
+coll	regions/permutations/bsps/edges	0xC	0x2	u16	end vertex	h2_level.c:11245	
+coll	regions/permutations/bsps/edges	0xC	0x4	u16	forward edge	h2_level.c:11245	
+coll	regions/permutations/bsps/edges	0xC	0x6	u16	reverse edge	h2_level.c:11245	
+coll	regions/permutations/bsps/edges	0xC	0x8	u16	left surface	h2_level.c:11245	
+coll	regions/permutations/bsps/edges	0xC	0xA	u16	right surface	h2_level.c:11245	
+coll	regions/permutations/bsps/leaves	4	0x0	u8	flags	h2_level.c:11197	& 1
+coll	regions/permutations/bsps/leaves	4	0x1	u8	bsp2d reference count	h2_level.c:11198	
+coll	regions/permutations/bsps/leaves	4	0x2	u16	first bsp2d reference	h2_level.c:11199	
+coll	regions/permutations/bsps/planes	0x10	0x0	plane	plane	h2_level.c:11191	16 bytes copied
+coll	regions/permutations/bsps/surfaces	8	0x0	u16	plane	h2_level.c:11223	top bit flag
+coll	regions/permutations/bsps/surfaces	8	0x2	u16	first edge	h2_level.c:11224	
+coll	regions/permutations/bsps/surfaces	8	0x4	u8	flags	h2_level.c:11225	& 0x0F; bit 8 = breakable
+coll	regions/permutations/bsps/surfaces	8	0x5	u8	breakable surface	h2_level.c:11226	0xFF none
+coll	regions/permutations/bsps/surfaces	8	0x6	s16	material	h2_level.c:11227	overridden by the 'material' argument when not NONE
+coll	regions/permutations/bsps/vertices	0x10	0x0	v3	point	h2_level.c:11252	12 bytes copied
+coll	regions/permutations/bsps/vertices	0x10	0xC	u16	first edge	h2_level.c:11253	
+crea		-	0x13C	f32	?flight bank angle	h2_biped.c:4035	physics+0x68+4k (same read as bipd)
+crea		-	0x140	f32	?flight bank apply time	h2_biped.c:4035	physics+0x68+4k (same read as bipd)
+crea		-	0x144	f32	?flight bank decay time	h2_biped.c:4035	physics+0x68+4k (same read as bipd)
+crea		-	0x148	f32	?flight pitch ratio	h2_biped.c:4035	physics+0x68+4k (same read as bipd)
+crea		-	0x14C	f32	?flight speed	h2_biped.c:4035	physics+0x68+4k (same read as bipd)
+crea		-	0x150	f32	?flight sidestep speed	h2_biped.c:4035	physics+0x68+4k (same read as bipd)
+crea		-	0x154	f32	?flight acceleration	h2_biped.c:4035	physics+0x68+4k (same read as bipd)
+crea		-	0x158	f32	?flight deceleration	h2_biped.c:4035	physics+0x68+4k (same read as bipd)
+crea		-	0x15C	f32	?flight turn rate	h2_biped.c:4035	physics+0x68+4k (same read as bipd)
+crea		-	0x160	f32	?flight turn acceleration	h2_biped.c:4035	physics+0x68+4k (same read as bipd)
+crea		-	0x164	f32	?flight crouched speed	h2_biped.c:4035	physics+0x68+4k (same read as bipd)
+crea		-	0x4	f32	bounding radius	h2_biped.c:4008	
+crea		-	0xD4	flags32	?physics flags (bit 4 flying)	h2_biped.c:3932,4009,5829	creature physics struct embedded at 0xD4; tag size >= 0x168 (physics+0x94)
+crea		-	0xD8	f32	?collision pill standing height	h2_biped.c:4006	physics+4
+crea		-	0xDC	f32	?collision pill crouching height	h2_biped.c:4006	physics+8
+crea		-	0xE0	f32	?collision pill radius	h2_biped.c:4006	physics+0xC
+eqip		-	0x130	f32	powerup time	h2_level.c:24059	name was '?powerup time' (verify.py inferred it from the values)
+hlmt		-	0x00	ref	render model	h2_level.c:15004	
+hlmt		-	0x08	ref	collision model	h2_level.c:15123	
+hlmt		-	0x0	ref	render model	h2_level.c:15122	weapons: W:4386,4398 (object 0x34 -> hlmt -> +0); also 14728/15034
+hlmt		-	0x10	ref	animation	h2_cinematics.c:888	name was 'animation graph' (verify.py inferred it from the values)
+hlmt		-	0x20	ref	physics model	h2_jolt_ragdoll.c:365	H2JR_MODEL_PHYSICS
+hlmt		-	0x20	ref	physics model	h2_phantoms.c:88	
+hlmt		-	0x28	f32	?disappear distance	h2_ai.c:2558	
+hlmt		-	0x50	block	variants	h2_ai.c:2563	element 0x38
+hlmt		-	0x50	block	variants	h2_level.c:14944	element 0x38; object_variant_read picks the variant whose name sid (+0) matches; 7114/6957 use it by name or only check count>=1; object_stages_read (14893) uses variant 0 only
+hlmt		-	0x58	block	materials	h2_damage.c:315	element 0x14
+hlmt		-	0x60	block	damage info	h2_level.c:15132	element 0xF8; first element only
+hlmt		-	0x60	block	new damage info	h2_damage.c:276	element 0xF8; first element only in h2_damage.c:276,316,361 and h2_level.c:15132
+hlmt		-	0x8	ref	collision model	h2_level.c:15123	
+hlmt		-	0xF0	ref	?hologram shader	h2_level.c:7263	bipd models only
+hlmt		-	0xF8	sid	?hologram control function name	h2_level.c:7268	'one' or contains 'hologram'
+hlmt	materials	0x14	0x0	sid	name	h2_damage.c:323	global-material string id of the model material
+hlmt	materials	0x14	0x6	s16	damage section	h2_damage.c:325	read as read32(+4)>>16
+hlmt	new damage info	0xF8	0x28	f32	body vitality	h2_damage.c:281	first element only; also L:15135
+hlmt	new damage info	0xF8	0x2C	f32	body minimum stun damage	h2_damage.c:282	first element only
+hlmt	new damage info	0xF8	0x30	f32	body stun time	h2_damage.c:283	first element only
+hlmt	new damage info	0xF8	0x34	f32	body recharge time	h2_damage.c:284	first element only
+hlmt	new damage info	0xF8	0x38	f32	body recharge fraction	h2_damage.c:285	first element only
+hlmt	new damage info	0xF8	0x4	sid	body material	h2_damage.c:280	first element only
+hlmt	new damage info	0xF8	0x8C	f32	shield vitality	h2_damage.c:286	first element only
+hlmt	new damage info	0xF8	0x90	sid	shield material	h2_damage.c:287	first element only
+hlmt	new damage info	0xF8	0x94	f32	shield minimum stun damage	h2_damage.c:288	first element only
+hlmt	new damage info	0xF8	0x98	f32	shield stun time	h2_damage.c:289	first element only
+hlmt	new damage info	0xF8	0x9C	f32	shield recharge time	h2_damage.c:290	first element only
+hlmt	new damage info	0xF8	0xBC	block	damage sections	h2_damage.c:317	element 0x38
+hlmt	new damage info/damage sections	0x38	0x4	flags32	flags	h2_damage.c:330	0x80 headshotable, 0x100 ignores shields (D); L:14864 tests bit 2 (takes full damage as object dies)
+hlmt	new damage info/damage sections	0x38	0x8	f32	vitality	h2_level.c:14865	
+hlmt	new damage info/damage sections	0x38	0xC	block	instant responses	h2_level.c:14867	element 0x50
+hlmt	new damage info/damage sections/instant responses	0x50	0x14	ref	damage effect	h2_level.c:15144	code reads the handle word at +0x18 only to test != NONE (explosive flag)
+hlmt	new damage info/damage sections/instant responses	0x50	0x20	s16	region new state	h2_level.c:14875	
+hlmt	new damage info/damage sections/instant responses	0x50	0x2C	f32	delay	h2_level.c:14874	
+hlmt	new damage info/damage sections/instant responses	0x50	0x4	flags32	flags	h2_level.c:14872	& 0x81 = ends (kills/destroys object)
+hlmt	new damage info/damage sections/instant responses	0x50	0x8	f32	response threshold	h2_level.c:14873	
+hlmt	variants	0x38	0x00	sid	name	h2_ai.c:2579	
+hlmt	variants	0x38	0x0	sid	name	h2_level.c:14946	
+hlmt	variants	0x38	0x14	block	regions	h2_ai.c:2596	element 0x14
+hlmt	variants	0x38	0x14	block	regions	h2_level.c:14948	element 0x14; object_stages_read: first variant, first region only (14893-14894)
+hlmt	variants/regions	0x14	0x00	sid	region name	h2_ai.c:2605	
+hlmt	variants/regions	0x14	0x08	block	permutations	h2_ai.c:2607	element 0x20
+hlmt	variants/regions	0x14	0x0	sid	region name	h2_level.c:14970	matched to the render model region names
+hlmt	variants/regions	0x14	0x8	block	permutations	h2_level.c:14958	element 0x20; object_stages_read: first permutation only (14895)
+hlmt	variants/regions/permutations	0x20	0x00	sid	name	h2_ai.c:2616	
+hlmt	variants/regions/permutations	0x20	0x0C	block	states	h2_ai.c:2625	element 0x18
+hlmt	variants/regions/permutations	0x20	0x0	sid	permutation name	h2_level.c:14970	chosen = first permutation with probability > 0 (14963-14968)
+hlmt	variants/regions/permutations	0x20	0x8	f32	probability	h2_level.c:14964	
+hlmt	variants/regions/permutations	0x20	0xC	block	states	h2_level.c:14974	element 0x18; object_stages_read: whole block searched for state (14900); object_variant_read: element 0 only
+hlmt	variants/regions/permutations/states	0x18	0x00	sid	permutation name	h2_ai.c:2649	first state only; name was 'name' (verify.py inferred it from the values)
+hlmt	variants/regions/permutations/states	0x18	0x0	sid	?state name	h2_level.c:14979	if element 0's initial probability >= 0.5 the permutation name becomes this state's name ('destroyed')
+hlmt	variants/regions/permutations/states	0x18	0x10	sid	looping effect marker name	h2_level.c:14904	stage_marker; name was '?marker' (verify.py inferred it from the values)
+hlmt	variants/regions/permutations/states	0x18	0x14	f32	initial probability	h2_level.c:14976	element 0 only
+hlmt	variants/regions/permutations/states	0x18	0x6	s16	state	h2_level.c:14900	read as read32(+4)>>16; compared with response 'region new state'; name was '?state' (verify.py inferred it from the values)
+hlmt	variants/regions/permutations/states	0x18	0x8	ref	looping effect	h2_level.c:14902	
+itmc		-	0x08	s16	?spawn time	h2_level.c:17161	item/vehicle collection spawn time seconds
+jmad		-	0x0C	block	skeleton nodes	h2_cinematics.c:62	element 0x20; name sid at +0
+jmad		-	0x2C	block	animations	h2_cinematics.c:64	element 0x60; name sid at +0
+jmad	animations	0x60	0x00	sid	name	h2_cinematics.c:593	other fields via h2_animation.c (not listed)
+jmad	nodes	0x20	0x00	sid	name	h2_cinematics.c:673	
+jpt!		-	0x0	f32	falloff radius	h2_weapons.c:5950	jpt radius lower; grenade reader radius[0] (4958)
+jpt!		-	0x10	enum16	side effect	h2_weapons.c:5965	2 = lethal to the unsuspecting (melee from behind kills through shield)
+jpt!		-	0x12	enum16	category	h2_weapons.c:5982	0..12 = engine damage_category enum; sniper_rifle/beam_rifle jpt names forced to 5 (sniper); also 6446
+jpt!		-	0x14	flags32	flags	h2_weapons.c:5970	low 10 bits copied; bit 1 (headshots) -> engine bit 11 too; also read 4273, 4311
+jpt!		-	0x18	f32	AOE core radius	h2_weapons.c:5953	name was 'area of effect core radius' (verify.py inferred it from the values)
+jpt!		-	0x1C	f32	damage lower bound	h2_damage.c:548	damage at no scale -> engine damage_minimum (also W:4269, 4307)
+jpt!		-	0x20	f32	damage upper bound min	h2_damage.c:549	-> engine damage_lower_bound; replaced by upper if > upper or <= 0 (W:4270, 4308)
+jpt!		-	0x24	f32	?damage amount	h2_scripts.c:2298	h2_scripts.c damage_object
+jpt!		-	0x24	f32	damage upper bound max	h2_damage.c:550	-> engine damage_upper_bound (W:4271, 4309)
+jpt!		-	0x30	f32	active camouflage damage	h2_weapons.c:5954	
+jpt!		-	0x34	f32	stun	h2_weapons.c:5955	
+jpt!		-	0x38	f32	maximum stun	h2_weapons.c:5956	
+jpt!		-	0x3C	f32	stun time	h2_weapons.c:5957	
+jpt!		-	0x40	f32	instantaneous acceleration	h2_weapons.c:5959	world units per second, as engine (W:4272, 4310)
+jpt!		-	0x44	f32	rider direct damage scale	h2_damage.c:456	h2_damage.c:456
+jpt!		-	0x48	f32	rider maximum transfer damage scale	h2_damage.c:457	
+jpt!		-	0x4C	f32	rider minimum transfer damage scale	h2_damage.c:458	
+jpt!		-	0x4	f32	cutoff radius	h2_weapons.c:5951	radius[1] (4959)
+jpt!		-	0x50	sid	general_damage	h2_damage.c:380	damage table lookup key; name was 'damage group general' (verify.py inferred it from the values)
+jpt!		-	0x54	sid	specific_damage	h2_damage.c:381	name was 'damage group specific' (verify.py inferred it from the values)
+jpt!		-	0x64	f32	shake radius	h2_weapons.c:5920	kept in engine area_of_effect_unused if 0 < r < 1000
+jpt!		-	0x6C	block	player responses	h2_weapons.c:5817	element 0x4C; first 4 elements only (k < 4, 5820)
+jpt!		-	0x74	f32	duration	h2_weapons.c:5889	name was 'camera impulse duration' (verify.py inferred it from the values)
+jpt!		-	0x78	enum16	fade function	h2_weapons.c:5890	transition map {0,3,4,1,2,5}; name was 'camera impulse fade function' (verify.py inferred it from the values)
+jpt!		-	0x7C	f32	camera impulse rotation	h2_weapons.c:5892	
+jpt!		-	0x80	f32	pushback	h2_weapons.c:5893	-> temporary_translation; name was 'camera impulse pushback' (verify.py inferred it from the values)
+jpt!		-	0x84	f32	camera impulse jitter min	h2_weapons.c:5894	
+jpt!		-	0x88	f32	camera impulse jitter max	h2_weapons.c:5895	
+jpt!		-	0x8C	f32	camera shaking duration	h2_weapons.c:5896	
+jpt!		-	0x8	f32	cutoff scale	h2_weapons.c:5952	
+jpt!		-	0x90	enum16	falloff function	h2_weapons.c:5897	transition map; name was 'camera shaking falloff function' (verify.py inferred it from the values)
+jpt!		-	0x94	f32	random translation	h2_weapons.c:5899	name was 'camera shaking random translation' (verify.py inferred it from the values)
+jpt!		-	0x98	f32	camera shaking random rotation	h2_weapons.c:5900	
+jpt!		-	0x9C	enum16	wobble function	h2_weapons.c:5902	0..11 kept else 0; name was 'camera shaking wobble function' (verify.py inferred it from the values)
+jpt!		-	0xA0	f32	camera shaking wobble function period	h2_weapons.c:5909	<=0 -> 1.0
+jpt!		-	0xA4	f32	wobble weight	h2_weapons.c:5911	name was 'camera shaking wobble weight' (verify.py inferred it from the values)
+jpt!		-	0xB0	f32	forward velocity	h2_weapons.c:5933	read for the log line only; name was '?breaking effect forward' (verify.py inferred it from the values)
+jpt!		-	0xBC	f32	outward velocity	h2_weapons.c:5933	log only; name was '?breaking effect outward' (verify.py inferred it from the values)
+jpt!	player responses	0x4C	0x0	enum16	response type	h2_weapons.c:5822	0 shielded, 1 unshielded, 2 both
+jpt!	player responses	0x4C	0x10	f32	maximum intensity	h2_weapons.c:5846	
+jpt!	player responses	0x4C	0x14	f32	color a	h2_weapons.c:5849	argb order per comment at 5795 (a r g b); 4 floats from 0x14 = argbf
+jpt!	player responses	0x4C	0x18	f32	color r	h2_weapons.c:5849	argb order per comment at 5795 (a r g b); 4 floats from 0x14 = argbf
+jpt!	player responses	0x4C	0x1c	f32	color g	h2_weapons.c:5849	argb order per comment at 5795 (a r g b); 4 floats from 0x14 = argbf
+jpt!	player responses	0x4C	0x20	f32	color b	h2_weapons.c:5849	argb order per comment at 5795 (a r g b); 4 floats from 0x14 = argbf
+jpt!	player responses	0x4C	0x4	enum16	type	h2_weapons.c:5822	1..6 else skipped; name was 'type (screen flash type)' (verify.py inferred it from the values)
+jpt!	player responses	0x4C	0x6	s16	priority	h2_weapons.c:5838	
+jpt!	player responses	0x4C	0x8	f32	duration	h2_weapons.c:5839	
+jpt!	player responses	0x4C	0xC	enum16	fade function	h2_weapons.c:5845	transition map
+mach		-	0x11C	enum16	type	h2_level.c:15218	2 = gear (turning); name was '?machine type' (verify.py inferred it from the values)
+mach		-	0x130	enum16	pathfinding policy	h2_ai.c:3107	1 = sectors (mobile: reference frame); h2_ai.c frames_read; name was '?pathfinding policy' (verify.py inferred it from the values)
+mach		-	0x34	ref	model	h2_cinematics.c:1910	cinematics: finds animation graph via mach tag by leaf name
+mach		-	0x34	ref	model	h2_level.c:14995	object base: hlmt reference (same for all object tags)
+mach		-	0x64	block	functions	h2_level.c:15073	element 0x20; object base
+mach		-	0xC8	f32	?turns per second (velocity)	h2_level.c:15225	read only when machine type == 2; sanity 0.0001..10 else 0.05
+mach	functions	0x20	0x04	sid	import name	h2_level.c:15087	
+mach	functions	0x20	0x08	sid	export name	h2_level.c:15077	
+matg		-	0x150	block	materials	h2_damage.c:180	element 0xB4 (extra: global materials, h2_damage.c)
+matg		-	0xD0	block	damage table	h2_damage.c:204	element 0x8; first element only
+matg	damage table	0x8	0x0	block	damage groups	h2_damage.c:205	element 0xC
+matg	damage table/damage groups	0xC	0x0	sid	name	h2_damage.c:217	
+matg	damage table/damage groups	0xC	0x4	block	armor modifiers	h2_damage.c:219	element 0x8
+matg	damage table/damage groups/armor modifiers	0x8	0x0	sid	armor name	h2_damage.c:227	
+matg	damage table/damage groups/armor modifiers	0x8	0x4	f32	damage multiplier	h2_damage.c:229	
+matg	materials	0xB4	0x0	sid	name	h2_damage.c:186	
+matg	materials	0xB4	0x10	sid	general armor	h2_damage.c:188	
+matg	materials	0xB4	0x14	sid	specific armor	h2_damage.c:189	
+mdlg		-	0x00	block	lines	h2_ai.c:2936	element 0x10
+mdlg	lines	0x10	0x00	sid	name	h2_ai.c:2949	
+mdlg	lines	0x10	0x04	block	variants	h2_ai.c:2950	element 0x10; first only
+mdlg	lines	0x10	0x0C	sid	default sound effect	h2_ai.c:2960	
+mdlg	lines/variants	0x10	0x04	ref	sound	h2_ai.c:2951	
+mode		-	0x14	block	compression info	h2_weapons.c:965	element 0x38 (section compression at section+0x1C otherwise); position bounds 6 f32 at +0, coordinate bounds 4 f32 at +0x18; first element only
+mode		-	0x1C	block	regions	h2_weapons.c:2602	element 0x10
+mode		-	0x24	block	sections	h2_weapons.c:2603	element 0x5C
+mode		-	0x48	block	nodes	h2_weapons.c:2605	element 0x60
+mode		-	0x58	block	marker groups	h2_weapons.c:2665	element 0xC
+mode		-	0x60	block	materials	h2_weapons.c:2604	element 0x20
+mode	marker groups	0xC	0x0	sid	name	h2_level.c:10911	object markers; underscores turned to spaces
+mode	marker groups	0xC	0x0	sid	name	h2_weapons.c:2673	
+mode	marker groups	0xC	0x4	block	markers	h2_weapons.c:2674	element 0x24; weapons: all markers, but a marker of permutation > 0 is dropped if the same region has a marker with permutation <= 0 (2688-2697); h2_level.c: first 16 markers a group
+mode	marker groups/markers	0x24	0x0	u8	region index	h2_weapons.c:2697	used only to match copies; h2_level.c does not read it (instances put in region 0)
+mode	marker groups/markers	0x24	0x10	quat	rotation	h2_level.c:10945	
+mode	marker groups/markers	0x24	0x10	quat	rotation	h2_weapons.c:2705	
+mode	marker groups/markers	0x24	0x1	s8	permutation index	h2_weapons.c:2688	h2_level.c does not read it (permutation 0)
+mode	marker groups/markers	0x24	0x2	s8	node index	h2_weapons.c:2680	
+mode	marker groups/markers	0x24	0x2	u8	node index	h2_level.c:10949	
+mode	marker groups/markers	0x24	0x4	v3	translation	h2_level.c:10942	
+mode	marker groups/markers	0x24	0x4	v3	translation	h2_weapons.c:2704	
+mode	materials	0x20	0x0	ref	?material shader (fallback)	h2_weapons.c:2730	used when +8 is NONE
+mode	materials	0x20	0x8	ref	?material shader	h2_weapons.c:2730	preferred; also L:14760
+mode	nodes	0x60	0x0	sid	name	h2_weapons.c:2563	
+mode	nodes	0x60	0x18	quat	default rotation	h2_weapons.c:2646	Halo 2's quaternion; conjugated for this engine
+mode	nodes	0x60	0x28	f32	default scale	h2_weapons.c:2647	
+mode	nodes	0x60	0x2C	v3	inverse forward	h2_weapons.c:2648	12 f32 memcpy: inverse forward, left, up, position
+mode	nodes	0x60	0x38	v3	inverse left	h2_weapons.c:2648	
+mode	nodes	0x60	0x44	v3	inverse up	h2_weapons.c:2648	
+mode	nodes	0x60	0x4	bidx	parent node	h2_weapons.c:2640	
+mode	nodes	0x60	0x50	v3	inverse position	h2_weapons.c:2648	also L:11714, 10962 (transpose gives node transform)
+mode	nodes	0x60	0xC	v3	default translation	h2_weapons.c:2645	
+mode	regions	0x10	0x0	sid	name	h2_weapons.c:2440	
+mode	regions	0x10	0x8	block	permutations	h2_weapons.c:2458	element 0x10
+mode	regions/permutations	0x10	0x0	sid	name	h2_weapons.c:2467	
+mode	regions/permutations	0x10	0x4	s16	L1 section index	h2_weapons.c:2488	detail 0..5 selects L1..L6; weapon world 5, first person 5, vehicles 5 by default (H2W_*_DETAIL_DEFAULT); h2_level.c model_lod_section 14688 reads 4+2*(lod-1) and falls to a higher LOD if <0; name was 'section index L1' (verify.py inferred it from the values)
+mode	regions/permutations	0x10	0x6	s16	L2 section index	h2_weapons.c:2488	name was 'section index L2' (verify.py inferred it from the values)
+mode	regions/permutations	0x10	0x8	s16	L3 section index	h2_weapons.c:2488	name was 'section index L3' (verify.py inferred it from the values)
+mode	regions/permutations	0x10	0xa	s16	L4 section index	h2_weapons.c:2488	name was 'section index L4' (verify.py inferred it from the values)
+mode	regions/permutations	0x10	0xc	s16	L5 section index	h2_weapons.c:2488	name was 'section index L5' (verify.py inferred it from the values)
+mode	regions/permutations	0x10	0xe	s16	L6 section index	h2_weapons.c:2488	name was 'section index L6' (verify.py inferred it from the values)
+mode	sections	0x5C	0x1A	flags16	geometry compression flags	h2_weapons.c:800	bit 2 = coordinates compressed
+mode	sections	0x5C	0x2C	bidx	rigid node	h2_weapons.c:801	rigid section's vertices placed by this node (also L:14358)
+obje		-	0x34	ref	model	h2_ai.c:2555	object base; hlmt (biped/h2_ai.c variants)
+obje		-	0xAC	block	change colors	h2_ai.c:2695	element 0x10; first 2 only (C and D); on bipd
+obje	change colors	0x10	0x00	block	permutations	h2_ai.c:2707	element 0x20
+obje	change colors/permutations	0x20	0x00	f32	weight	h2_ai.c:2717	
+obje	change colors/permutations	0x20	0x04	rgbf	color lower bound	h2_ai.c:2745	
+obje	change colors/permutations	0x20	0x10	rgbf	color upper bound	h2_ai.c:2745	
+obje	change colors/permutations	0x20	0x1C	sid	variant name	h2_ai.c:2719	
+phmo		-	0x30	block	node edges	h2_jolt_ragdoll.c:174	element 0x24
+phmo		-	0x38	block	rigid bodies	h2_jolt_ragdoll.c:167	element 0xA0; all read; needs >=2 bodies
+phmo		-	0x58	block	pills	h2_jolt_ragdoll.c:170	element 0x60; read via shape index
+phmo		-	0x60	block	boxes	h2_jolt_ragdoll.c:171	element 0xB0; read via shape index
+phmo		-	0xB8	block	ragdoll constraints	h2_jolt_ragdoll.c:172	element 0x94
+phmo		-	0xC8	block	nodes	h2_jolt_ragdoll.c:169	element 0xC
+phmo		-	0xE8	block	limited hinges	h2_jolt_ragdoll.c:173	element 0x84
+phmo	boxes	0xB0	0x10	f32	restitution	h2_jolt_ragdoll.c:227	
+phmo	boxes	0xB0	0x40	v3	half extents	h2_jolt_ragdoll.c:215	
+phmo	boxes	0xB0	0x70	v3	rotation i	h2_jolt_ragdoll.c:216	name was 'axis 0' (verify.py inferred it from the values)
+phmo	boxes	0xB0	0x80	v3	rotation j	h2_jolt_ragdoll.c:217	name was 'axis 1' (verify.py inferred it from the values)
+phmo	boxes	0xB0	0x90	v3	rotation k	h2_jolt_ragdoll.c:218	name was 'axis 2' (verify.py inferred it from the values)
+phmo	boxes	0xB0	0xA0	v3	translation	h2_jolt_ragdoll.c:219	box centre
+phmo	boxes	0xB0	0xC	f32	friction	h2_jolt_ragdoll.c:226	
+phmo	limited hinges	0x84	0x24	v3	frame a up	h2_jolt_ragdoll.c:243	frame a at +0xC, up at +0x18 within it
+phmo	limited hinges	0x84	0x40	v3	frame b forward	h2_jolt_ragdoll.c:244	
+phmo	limited hinges	0x84	0x4	bidx	node a (parent)	h2_jolt_ragdoll.c:234	
+phmo	limited hinges	0x84	0x58	v3	frame b up	h2_jolt_ragdoll.c:244	
+phmo	limited hinges	0x84	0x6	bidx	node b (child)	h2_jolt_ragdoll.c:234	
+phmo	limited hinges	0x84	0x7C	angle	limit minimum	h2_jolt_ragdoll.c:245	degrees -> radians
+phmo	limited hinges	0x84	0x80	angle	limit maximum	h2_jolt_ragdoll.c:246	degrees -> radians
+phmo	limited hinges	0x84	0xC	v3	frame a forward	h2_jolt_ragdoll.c:243	
+phmo	node edges	0x24	0x8	block	constraints	h2_jolt_ragdoll.c:275	element 0xC (comment at J:30 also lists nodes at +4,+6 -- not read)
+phmo	node edges/constraints	0xC	0x0	enum16	type	h2_jolt_ragdoll.c:280	1 limited hinge, 2 ragdoll
+phmo	node edges/constraints	0xC	0x2	s16	index	h2_jolt_ragdoll.c:280	index into hinges (type 1: ragdoll_count + index) or ragdolls (type 2: index)
+phmo	node edges/constraints	0xC	0x8	f32	friction	h2_jolt_ragdoll.c:284	joint friction
+phmo	nodes	0xC	0x0	sid	name	h2_jolt_ragdoll.c:189	parent at +6 is in the header comment only; not read
+phmo	pills	0x60	0x10	f32	restitution	h2_jolt_ragdoll.c:227	
+phmo	pills	0x60	0x38	f32	radius	h2_jolt_ragdoll.c:205	must be > 0.001
+phmo	pills	0x60	0x40	v3	bottom	h2_jolt_ragdoll.c:206	
+phmo	pills	0x60	0x50	v3	top	h2_jolt_ragdoll.c:207	
+phmo	pills	0x60	0xC	f32	friction	h2_jolt_ragdoll.c:226	
+phmo	ragdoll constraints	0x94	0x18	v3	a left	h2_jolt_ragdoll.c:259	name was 'frame a left' (verify.py inferred it from the values)
+phmo	ragdoll constraints	0x94	0x40	v3	b forward	h2_jolt_ragdoll.c:258	name was 'frame b forward' (verify.py inferred it from the values)
+phmo	ragdoll constraints	0x94	0x4	bidx	node a	h2_jolt_ragdoll.c:234	name was 'node a (child)' (verify.py inferred it from the values)
+phmo	ragdoll constraints	0x94	0x4C	v3	b left	h2_jolt_ragdoll.c:258	name was 'frame b left' (verify.py inferred it from the values)
+phmo	ragdoll constraints	0x94	0x6	bidx	node b (parent)	h2_jolt_ragdoll.c:234	
+phmo	ragdoll constraints	0x94	0x78	angle	twist minimum	h2_jolt_ragdoll.c:250	degrees -> radians (x0.017453292)
+phmo	ragdoll constraints	0x94	0x7C	angle	twist maximum	h2_jolt_ragdoll.c:250	degrees -> radians
+phmo	ragdoll constraints	0x94	0x80	angle	cone minimum	h2_jolt_ragdoll.c:251	degrees -> radians
+phmo	ragdoll constraints	0x94	0x84	angle	cone maximum	h2_jolt_ragdoll.c:251	degrees -> radians
+phmo	ragdoll constraints	0x94	0x88	angle	plane minimum	h2_jolt_ragdoll.c:252	degrees -> radians; clamped to +-cone's largest
+phmo	ragdoll constraints	0x94	0x8C	angle	plane maximum	h2_jolt_ragdoll.c:252	
+phmo	ragdoll constraints	0x94	0xC	v3	a forward	h2_jolt_ragdoll.c:259	frame = forward, left, up, position at +0xC (a) and +0x40 (b); read forward and left only; name was 'frame a forward' (verify.py inferred it from the values)
+phmo	rigid bodies	0xA0	0x0	bidx	node	h2_jolt_ragdoll.c:183	index into nodes (comment lists region +2, permutation +4 -- not read)
+phmo	rigid bodies	0xA0	0x24	f32	linear damping	h2_jolt_ragdoll.c:194	
+phmo	rigid bodies	0xA0	0x28	f32	angular damping	h2_jolt_ragdoll.c:195	
+phmo	rigid bodies	0xA0	0x38	enum16	shape type	h2_jolt_ragdoll.c:183	1 = pill, 2 = box, else no rig
+phmo	rigid bodies	0xA0	0x3A	bidx	shape index	h2_jolt_ragdoll.c:183	index into pills or boxes
+phmo	rigid bodies	0xA0	0x40	f32	mass	h2_jolt_ragdoll.c:191	kg; must be > 0
+phmo	rigid bodies	0xA0	0x50	v3	center of mass	h2_jolt_ragdoll.c:196	
+phmo	rigid bodies	0xA0	0x60	v3	inertia tensor row 0	h2_jolt_ragdoll.c:200	3 f32 per row, rows 0x10 apart (0x60, 0x70, 0x80)
+phmo	rigid bodies	0xA0	0x70	v3	inertia tensor row 1	h2_jolt_ragdoll.c:200	3 f32 per row, rows 0x10 apart (0x60, 0x70, 0x80)
+phmo	rigid bodies	0xA0	0x80	v3	inertia tensor row 2	h2_jolt_ragdoll.c:200	3 f32 per row, rows 0x10 apart (0x60, 0x70, 0x80)
+proj		-	0x100	ref	detonation damage	h2_weapons.c:4092	jpt!
+proj		-	0x108	ref	attached detonation damage	h2_weapons.c:4093	jpt!
+proj		-	0x118	ref	super detonation damage	h2_weapons.c:4094	jpt!
+proj		-	0x12C	ref	super attached detonation damage	h2_weapons.c:4095	jpt!; name was 'attached super detonation damage' (verify.py inferred it from the values)
+proj		-	0x148	ref	impact damage	h2_weapons.c:4096	jpt!; also the jpt whose 0x1C/0x20/0x24/0x40/0x14 give the weapon's bullet damage (4259-4273)
+proj		-	0x164	f32	air gravity scale	h2_weapons.c:4097	
+proj		-	0x168	f32	air damage range min	h2_weapons.c:4098	
+proj		-	0x16C	f32	air damage range max	h2_weapons.c:4099	used as max range when maximum range is 0
+proj		-	0x170	f32	water gravity scale	h2_weapons.c:4100	
+proj		-	0x174	f32	water damage range min	h2_weapons.c:4101	
+proj		-	0x178	f32	water damage range max	h2_weapons.c:4102	
+proj		-	0x17C	f32	initial velocity	h2_weapons.c:4103	* 1.5 if flag bit 10 'faster when owned by player'; / 30 -> per tick
+proj		-	0x180	f32	final velocity	h2_weapons.c:4104	same scaling
+proj		-	0x184	angle	guided angular velocity lower	h2_weapons.c:4105	radians per second (logged x57.29578); stored as given
+proj		-	0x188	angle	guided angular velocity upper	h2_weapons.c:4106	
+proj		-	0x18C	f32	acceleration range min	h2_weapons.c:4107	world units
+proj		-	0x190	f32	acceleration range max	h2_weapons.c:4108	
+proj		-	0x19C	block	material responses	h2_weapons.c:4992	element 0x58; grenade reader only (h2w_grenade_read, 4981-4995); first element only (default material)
+proj		-	0xBC	flags32	flags (grenade reader)	h2_weapons.c:4981	grenade proj read separately: flags 0xBC, timer starts 0xC0, arming 0xCC, danger 0xD0, timer 0xD4/0xD8, gravity 0x164, jpt refs 0x100/0x108 (4981-4989)
+proj		-	0xBC	flags32	flags	h2_weapons.c:4079	
+proj		-	0xC0	enum16	detonation timer starts	h2_weapons.c:4080	3 -> 1 (timer from first bounce), 0..2 kept
+proj		-	0xC4	f32	ai perception radius	h2_weapons.c:4081	
+proj		-	0xC8	f32	collision radius	h2_weapons.c:4082	
+proj		-	0xCC	f32	arming time	h2_weapons.c:4083	
+proj		-	0xD0	f32	danger radius	h2_weapons.c:4084	
+proj		-	0xD4	f32	detonation timer min	h2_weapons.c:4085	
+proj		-	0xD8	f32	detonation timer max	h2_weapons.c:4086	
+proj		-	0xDC	f32	minimum velocity	h2_weapons.c:4087	/ 30 -> per tick (h2w_projectile_values_write)
+proj		-	0xE0	f32	maximum range	h2_weapons.c:4088	
+proj		-	0xE6	s16	super det. projectile count	h2_weapons.c:4091	at 0xE4 a detonation noise short is mentioned but not read; name was 'super detonation projectile count' (verify.py inferred it from the values)
+proj	material responses	0x58	0x50	f32	parallel friction	h2_weapons.c:4994	first element only; name was '?friction parallel' (verify.py inferred it from the values)
+proj	material responses	0x58	0x54	f32	perpendicular friction	h2_weapons.c:4995	first element only; name was '?friction perpendicular' (verify.py inferred it from the values)
+sbsp		-	0xC4	block	pathfinding data	h2_ai.c:3123	element 0x38; first element only
+sbsp	pathfinding data	0x38	0x00	block	sectors	h2_ai.c:10198	element 8
+sbsp	pathfinding data	0x38	0x08	block	links	h2_ai.c:10199	element 0x10
+sbsp	pathfinding data	0x38	0x28	block	vertices	h2_ai.c:10200	element 12 (p3)
+sbsp	pathfinding data	0x38	0x30	block	object refs	h2_ai.c:3124	element 0x1C
+sbsp	pathfinding data	0x38	0x38	block	hints	h2_ai.c:10277	element 0x14; type at 0, vertices at 4/6/8 read
+sbsp	pathfinding data/hints	0x14	0x00	enum16	type	h2_ai.c:10283	
+sbsp	pathfinding data/hints	0x14	0x04	u16	vertex a	h2_ai.c:10301	
+sbsp	pathfinding data/hints	0x14	0x06	u16	vertex b	h2_ai.c:10314	
+sbsp	pathfinding data/hints	0x14	0x08	u16	vertex c	h2_ai.c:10314	
+sbsp	pathfinding data/links	0x10	0x00	u16	vertex 1	h2_ai.c:10237	
+sbsp	pathfinding data/links	0x10	0x02	u16	vertex 2	h2_ai.c:10238	
+sbsp	pathfinding data/links	0x10	0x04	u16	flags	h2_ai.c:10238	
+sbsp	pathfinding data/links	0x10	0x06	s16	hint index	h2_ai.c:10238	
+sbsp	pathfinding data/links	0x10	0x08	u16	forward link	h2_ai.c:10239	
+sbsp	pathfinding data/links	0x10	0x0A	u16	reverse link	h2_ai.c:10239	
+sbsp	pathfinding data/links	0x10	0x0C	u16	left sector	h2_ai.c:10239	
+sbsp	pathfinding data/links	0x10	0x0E	u16	right sector	h2_ai.c:10239	
+sbsp	pathfinding data/object refs	0x1C	0x00	flags16	flags	h2_ai.c:3134	bit 0 = mobile reference frame
+sbsp	pathfinding data/object refs	0x1C	0x14	block	nodes	h2_ai.c:3136	element 4
+sbsp	pathfinding data/object refs/nodes	0x04	0x00	s16	reference frame index	h2_ai.c:3141	
+sbsp	pathfinding data/sectors	0x08	0x04	s32	first link	h2_ai.c:10227	
+scnr		-	0x08	block	skies	h2_level.c:4416	element 8 (ref only)
+scnr		-	0x100	block	player starting locations	h2_level.c:23167	element 0x34; engine caps 64
+scnr		-	0x108	block	trigger volumes	h2_level.c:23310	element 0x44
+scnr		-	0x108	block	trigger volumes	h2_scripts.c:144	element 0x44 (h2_scripts.c comment; actual read in h2_level.c)
+scnr		-	0x118	block	netgame flags	h2_level.c:23853	element 0x20; capped 256
+scnr		-	0x120	block	netgame equipment	h2_level.c:22723	element 0x90
+scnr		-	0x128	block	starting equipment	h2_level.c:22767	element 0x9C; capped 16
+scnr		-	0x130	block	bsp switch trigger volumes	h2_level.c:23352	element 0xE; only first 6 bytes read
+scnr		-	0x140	block	decal palette	h2_level.c:15402	element 8
+scnr		-	0x158	block	squad groups	h2_ai.c:80	element 0x24
+scnr		-	0x160	block	squads	h2_ai.c:81	element 0x74
+scnr		-	0x168	block	zones	h2_ai.c:82	element 0x38
+scnr		-	0x170	block	scenes	h2_ai.c:88	element 0x18
+scnr		-	0x178	block	character palette	h2_ai.c:83	element 8 (ref only)
+scnr		-	0x1B0	data	script string data	h2_ai.c:84	size at +0, address at +4 (read32 pair, not h2_cache_block)
+scnr		-	0x1B8	block	scripts	h2_scripts.c:146	element 0x28
+scnr		-	0x1C0	block	globals	h2_scripts.c:147	element 0x28
+scnr		-	0x1D8	block	scripting data	h2_ai.c:3601	element 0x84; only element 0 used (data_count>0 then block at +0 of that element read at data address)
+scnr		-	0x1E0	block	cutscene flags	h2_scripts.c:148	element 0x38 (copied whole to CE 0x5C element, name[32] at +4 NUL-terminated)
+scnr		-	0x1E8	block	cutscene camera points	h2_scripts.c:149	element 0x40
+scnr		-	0x238	block	script syntax nodes	h2_ai.c:85	element 0x14 (H2_NODE_SIZE 20)
+scnr		-	0x240	block	orders	h2_ai.c:86	element 0x7C
+scnr		-	0x248	block	triggers	h2_ai.c:87	element 0x30
+scnr		-	0x328	block	crates	h2_level.c:15421	element 0x4C; placement header is the common H2_PLACEMENT_SIZE 0x34
+scnr		-	0x330	block	crate palette	h2_level.c:15421	element 0x28; ref at +0 only
+scnr		-	0x340	block	atmospheric fog palette	h2_level.c:12022	element 0xF4
+scnr		-	0x348	block	planar fog palette	h2_level.c:11887	element 0x10
+scnr		-	0x378	block	decorator sets palette	h2_level.c:15872	element 8; also h2_world_load.inc:2039 and h2_level.c planar
+scnr		-	0x48	block	object names	h2_scripts.c:143	element 0x24 (actual read in h2_level.c)
+scnr		-	0x50	block	scenery	h2_level.c:15420	element 0x5C; placement header is the common H2_PLACEMENT_SIZE 0x34
+scnr		-	0x58	block	scenery palette	h2_level.c:15420	element 0x28; ref at +0 only
+scnr		-	0x60	block	bipeds	h2_level.c:23699	element 0x54; placement header is the common H2_PLACEMENT_SIZE 0x34
+scnr		-	0x68	block	biped palette	h2_level.c:23699	element 0x28; ref at +0 only
+scnr		-	0x70	block	vehicles	h2_level.c:23724	element 0x54; placement header is the common H2_PLACEMENT_SIZE 0x34
+scnr		-	0x78	block	vehicle palette	h2_ai.c:3282	element 0x28; reads ref at +0 only
+scnr		-	0x78	block	vehicle palette	h2_level.c:23724	element 0x28; ref at +0 only
+scnr		-	0x80	block	equipment	h2_level.c:23573	element 0x38; placement header is the common H2_PLACEMENT_SIZE 0x34
+scnr		-	0x88	block	equipment palette	h2_level.c:23573	element 0x28; ref at +0 only
+scnr		-	0x90	block	weapons	h2_level.c:23572	element 0x54; placement header is the common H2_PLACEMENT_SIZE 0x34
+scnr		-	0x98	block	weapon palette	h2_ai.c:93	element 0x28; reads ref at +0 only
+scnr		-	0x98	block	weapon palette	h2_level.c:23572	element 0x28; ref at +0 only
+scnr		-	0xA8	block	machines	h2_ai.c:3093	element 0x48
+scnr		-	0xA8	block	machines	h2_level.c:15422	element 0x48; placement header is the common H2_PLACEMENT_SIZE 0x34
+scnr		-	0xB0	block	machine palette	h2_ai.c:3094	element 0x28; ref at +0
+scnr		-	0xB0	block	machine palette	h2_level.c:15422	element 0x28; ref at +0 only
+scnr		-	0xB8	block	controls	h2_level.c:15423	element 0x44; placement header is the common H2_PLACEMENT_SIZE 0x34
+scnr		-	0xC0	block	control palette	h2_level.c:15423	element 0x28; ref at +0 only
+scnr		-	0xF8	block	player starting profile	h2_level.c:23221	element 0x44; campaign only; capped 32
+scnr	atmospheric fog palette	0xF4	0x04	rgbf	color	h2_level.c:12028	3 floats at 4/8/0xC; name was '?fog colour' (verify.py inferred it from the values)
+scnr	atmospheric fog palette	0xF4	0x18	f32	maximum density	h2_level.c:12029	name was '?maximum density' (verify.py inferred it from the values)
+scnr	atmospheric fog palette	0xF4	0x1C	f32	start distance	h2_level.c:12030	name was '?start distance' (verify.py inferred it from the values)
+scnr	atmospheric fog palette	0xF4	0x20	f32	opaque distance	h2_level.c:12031	name was '?opaque distance' (verify.py inferred it from the values)
+scnr	biped palette	0x28	0x00	ref	name	h2_level.c:23699	
+scnr	bipeds	0x54	0x00	bidx	type	h2_level.c:23608	palette index
+scnr	bipeds	0x54	0x02	bidx	name	h2_level.c:23662	object name index
+scnr	bipeds	0x54	0x04	flags32	placement flags	h2_level.c:23610	bit0 not automatically, bit6 never placed (also h2_phantoms.c:835 for scenery/crates/machines)
+scnr	bipeds	0x54	0x08	p3	position	h2_level.c:23659	position+rotation copied as 24 bytes from +8
+scnr	bipeds	0x54	0x14	euler3	rotation	h2_level.c:23659	yaw,pitch,roll radians
+scnr	bipeds	0x54	0x24	flags16	manual bsp flags	h2_level.c:15300	via h2_placement_bsps
+scnr	bipeds	0x54	0x2C	bidx	origin bsp index	h2_level.c:15299	via h2_placement_bsps
+scnr	bipeds	0x54	0x30	enum8	bsp policy	h2_level.c:15302	1 always placed, 2 manual, 0 default; via h2_placement_bsps
+scnr	bipeds	0x54	0x34	sid	variant name	h2_level.c:23658	
+scnr	bipeds	0x54	0x4C	f32	body vitality	h2_level.c:23802	accepted if 0<v<=1
+scnr	bipeds	0x54	0x50	flags32	flags	h2_level.c:23804	bit 0 dead
+scnr	bsp switch trigger volumes	0x0E	0x00	bidx	trigger volume	h2_level.c:23376	
+scnr	bsp switch trigger volumes	0x0E	0x02	bidx	source	h2_level.c:23377	structure bsp index
+scnr	bsp switch trigger volumes	0x0E	0x04	bidx	destination	h2_level.c:23378	structure bsp index
+scnr	character palette	0x08	0x00	ref	character	h2_ai.c:847	char tag; capped at 64
+scnr	control palette	0x28	0x00	ref	name	h2_level.c:15423	
+scnr	controls	0x44	0x00	bidx	type	h2_level.c:15447	palette index
+scnr	controls	0x44	0x02	bidx	name	h2_level.c:15515	object name index
+scnr	controls	0x44	0x04	flags32	placement flags	h2_level.c:15455	bit0 not automatically, bit6 never placed (also h2_phantoms.c:835 for scenery/crates/machines)
+scnr	controls	0x44	0x08	p3	position	h2_level.c:15506	
+scnr	controls	0x44	0x14	euler3	rotation	h2_level.c:15507	yaw,pitch,roll radians
+scnr	controls	0x44	0x20	f32	scale	h2_level.c:15508	objects_gather kinds only; campaign bipeds/vehicles/weapons/equipment ignore scale
+scnr	controls	0x44	0x24	flags16	manual bsp flags	h2_level.c:15300	via h2_placement_bsps
+scnr	controls	0x44	0x2C	bidx	origin bsp index	h2_level.c:15299	via h2_placement_bsps
+scnr	controls	0x44	0x30	enum8	bsp policy	h2_level.c:15302	1 always placed, 2 manual, 0 default; via h2_placement_bsps
+scnr	crate palette	0x28	0x00	ref	name	h2_level.c:15421	
+scnr	crates	0x4C	0x00	bidx	type	h2_level.c:15447	palette index
+scnr	crates	0x4C	0x02	bidx	name	h2_level.c:15515	object name index
+scnr	crates	0x4C	0x04	flags32	placement flags	h2_level.c:15455	bit0 not automatically, bit6 never placed (also h2_phantoms.c:835 for scenery/crates/machines)
+scnr	crates	0x4C	0x08	p3	position	h2_level.c:15506	
+scnr	crates	0x4C	0x14	euler3	rotation	h2_level.c:15507	yaw,pitch,roll radians
+scnr	crates	0x4C	0x20	f32	scale	h2_level.c:15508	objects_gather kinds only; campaign bipeds/vehicles/weapons/equipment ignore scale
+scnr	crates	0x4C	0x24	flags16	manual bsp flags	h2_level.c:15300	via h2_placement_bsps
+scnr	crates	0x4C	0x2C	bidx	origin bsp index	h2_level.c:15299	via h2_placement_bsps
+scnr	crates	0x4C	0x30	enum8	bsp policy	h2_level.c:15302	1 always placed, 2 manual, 0 default; via h2_placement_bsps
+scnr	crates	0x4C	0x34	sid	variant name	h2_level.c:15477	read at +H2_PLACEMENT_SIZE (0x34) as read32; permutation variant name
+scnr	cutscene camera points	0x40	0x00	flags32	flags	h2_scripts.c:723	comment only; not copied (CE flags left 0)
+scnr	cutscene camera points	0x40	0x04	str32	name	h2_scripts.c:723	
+scnr	cutscene camera points	0x40	0x24	p3	position (layout A)	h2_scripts.c:733	layout A (position 0x24, orientation 0x30, word at 0x3C == 0)
+scnr	cutscene camera points	0x40	0x28	p3	position (layout B)	h2_scripts.c:735	layout B when word at 0x24 == 0 and word at 0x3C != 0 (position 0x28, orientation yaw,pitch,roll at 0x34, roll at 0x3C)
+scnr	cutscene camera points	0x40	0x30	euler3	orientation (layout A)	h2_scripts.c:735	24 bytes (position 12 + orientation 12) copied to CE 0x28
+scnr	cutscene camera points	0x40	0x34	euler3	orientation (layout B)	h2_scripts.c:735	ibid
+scnr	cutscene camera points	0x40	0x3C	u32	?layout discriminator	h2_scripts.c:734	read only to choose layout A/B; field of view not in H2 (70 deg used)
+scnr	cutscene flags	0x38	0x04	str32	name	h2_scripts.c:706	32-byte name at +4; whole 0x38 element memcpy'd to CE (CE position 0x24 / yaw 0x30 / pitch 0x34 afterwards read by h2_cinematics.c:346-348 from the CE copy)
+scnr	cutscene flags	0x38	0x24	p3	position	h2_scripts.c:705	copied verbatim (same layout in CE struct); not read individually from cache
+scnr	cutscene flags	0x38	0x30	euler2	facing (yaw, pitch)	h2_scripts.c:705	copied verbatim; radians; offsets inferred from h2_scripts.c:H2_SCENARIO_CUTSCENE_FLAGS comment (position, facing 2)
+scnr	decal palette	0x08	0x00	ref	reference	h2_level.c:15409	deca tag; capped; name was 'decal' (verify.py inferred it from the values)
+scnr	decorator sets palette	0x08	0x00	ref	decorator set	h2_world_load.inc:2048	decorator set tag (its block 0x18/8 read for models: indices at +6)
+scnr	equipment	0x38	0x00	bidx	type	h2_level.c:23608	palette index
+scnr	equipment	0x38	0x02	bidx	name	h2_level.c:23662	object name index
+scnr	equipment	0x38	0x04	flags32	placement flags	h2_level.c:23610	bit0 not automatically, bit6 never placed (also h2_phantoms.c:835 for scenery/crates/machines)
+scnr	equipment	0x38	0x08	p3	position	h2_level.c:23659	position+rotation copied as 24 bytes from +8
+scnr	equipment	0x38	0x14	euler3	rotation	h2_level.c:23659	yaw,pitch,roll radians
+scnr	equipment	0x38	0x24	flags16	manual bsp flags	h2_level.c:15300	via h2_placement_bsps
+scnr	equipment	0x38	0x2C	bidx	origin bsp index	h2_level.c:15299	via h2_placement_bsps
+scnr	equipment	0x38	0x30	enum8	bsp policy	h2_level.c:15302	1 always placed, 2 manual, 0 default; via h2_placement_bsps
+scnr	equipment palette	0x28	0x00	ref	name	h2_level.c:23573	
+scnr	globals	0x28	0x00	str32	name	h2_scripts.c:673	
+scnr	globals	0x28	0x20	enum16	type	h2_scripts.c:675	
+scnr	globals	0x28	0x24	u32	initialization expression index	h2_scripts.c:676	
+scnr	machine palette	0x28	0x00	ref	name	h2_level.c:15422	
+scnr	machines	0x48	0x00	bidx	type	h2_ai.c:3105	h2_ai.c frames_read: only palette index (+0) and position (+8, 12 bytes) read; first 0x14 bytes
+scnr	machines	0x48	0x00	bidx	type	h2_level.c:15447	palette index
+scnr	machines	0x48	0x02	bidx	name	h2_level.c:15515	object name index
+scnr	machines	0x48	0x04	flags32	placement flags	h2_level.c:15455	bit0 not automatically, bit6 never placed (also h2_phantoms.c:835 for scenery/crates/machines)
+scnr	machines	0x48	0x08	p3	position	h2_ai.c:3112	
+scnr	machines	0x48	0x08	p3	position	h2_level.c:15506	
+scnr	machines	0x48	0x14	euler3	rotation	h2_level.c:15507	yaw,pitch,roll radians
+scnr	machines	0x48	0x20	f32	scale	h2_level.c:15508	objects_gather kinds only; campaign bipeds/vehicles/weapons/equipment ignore scale
+scnr	machines	0x48	0x24	flags16	manual bsp flags	h2_level.c:15300	via h2_placement_bsps
+scnr	machines	0x48	0x2C	bidx	origin bsp index	h2_level.c:15299	via h2_placement_bsps
+scnr	machines	0x48	0x30	enum8	bsp policy	h2_level.c:15302	1 always placed, 2 manual, 0 default; via h2_placement_bsps
+scnr	netgame equipment	0x90	0x00	flags32	flags	h2_level.c:23519	bit 0 levitate; low byte also -> respawn flags
+scnr	netgame equipment	0x90	0x04	enum16	type 0	h2_level.c:23521	name was 'game type 0' (verify.py inferred it from the values)
+scnr	netgame equipment	0x90	0x06	enum16	game type 1	h2_level.c:23521	
+scnr	netgame equipment	0x90	0x08	enum16	game type 2	h2_level.c:23521	
+scnr	netgame equipment	0x90	0x0A	enum16	game type 3	h2_level.c:23521	
+scnr	netgame equipment	0x90	0x0C	s16	team	h2_level.c:23533	
+scnr	netgame equipment	0x90	0x0E	s16	spawn time (in seconds, 0 = default)	h2_level.c:17155	seconds; 0 -> collection spawn time; name was 'spawn time' (verify.py inferred it from the values)
+scnr	netgame equipment	0x90	0x10	s16	respawn on empty time	h2_level.c:23529	
+scnr	netgame equipment	0x90	0x12	s16	respawn timer starts	h2_level.c:23530	0 on pickup,1 on body depletion; name was 'timer starts' (verify.py inferred it from the values)
+scnr	netgame equipment	0x90	0x14	enum8	classification	h2_level.c:23532	1..7 vehicle classification when no collection
+scnr	netgame equipment	0x90	0x40	p3	position	h2_level.c:23534	
+scnr	netgame equipment	0x90	0x4C	euler3	orientation	h2_level.c:23535	radians; yaw copied to CE facing, 3 angles at 0x4C/0x50/0x54 kept in padding
+scnr	netgame equipment	0x90	0x58	ref	item/vehicle collection	h2_level.c:22728	itmc or vehc
+scnr	netgame flags	0x20	0x00	p3	position	h2_level.c:23918	first 16 bytes copied (position + facing)
+scnr	netgame flags	0x20	0x0C	angle	facing	h2_level.c:23918	copied
+scnr	netgame flags	0x20	0x10	enum16	type	h2_level.c:23876	0 ctf,4 oddball,7/8 teleporter src/dst,11..18 hill 0..7
+scnr	netgame flags	0x20	0x12	enum16	team designator	h2_level.c:23904	name was 'team' (verify.py inferred it from the values)
+scnr	netgame flags	0x20	0x14	s16	identifier	h2_level.c:23935	teleporter pair / hill point identifier (also teleporter team)
+scnr	object names	0x24	0x00	str32	name	h2_level.c:23402	first 31 bytes; +0x20/+0x22 are runtime
+scnr	orders	0x7C	0x00	str32	name	h2_ai.c:3429	first 31 bytes
+scnr	orders	0x7C	0x24	flags32	flags	h2_ai.c:3441	
+scnr	orders	0x7C	0x28	enum16	force combat status	h2_ai.c:3442	
+scnr	orders	0x7C	0x4E	bidx	follow squad	h2_ai.c:3443	
+scnr	orders	0x7C	0x50	f32	follow radius	h2_ai.c:3444	
+scnr	orders	0x7C	0x54	block	primary area set	h2_ai.c:3446	element 8; also read at order_positions
+scnr	orders	0x7C	0x74	block	endings	h2_ai.c:3471	element 0x14
+scnr	orders/endings	0x14	0x00	bidx	next order	h2_ai.c:3485	
+scnr	orders/endings	0x14	0x00	bidx	next order	h2_ai.c:803	order_endings_follow reads next order of every ending, transitively
+scnr	orders/endings	0x14	0x02	enum16	combination rule	h2_ai.c:3486	
+scnr	orders/endings	0x14	0x04	f32	delay	h2_ai.c:3487	seconds
+scnr	orders/endings	0x14	0x0C	block	triggers	h2_ai.c:3488	count at 0x0C, address at 0x10 (get32 pair); element 8
+scnr	orders/endings/triggers	0x08	0x00	flags32	flags	h2_ai.c:3497	
+scnr	orders/endings/triggers	0x08	0x04	bidx	trigger	h2_ai.c:3498	
+scnr	orders/primary area set	0x08	0x04	bidx	zone	h2_ai.c:1482	
+scnr	orders/primary area set	0x08	0x06	bidx	area	h2_ai.c:1482	
+scnr	planar fog palette	0x10	0x04	ref	planar fog	h2_level.c:11935	fog tag; its own fields (0x0C max density, 0x10 opaque distance, 0x14 opaque depth, 0x24 colour) read in h2_level.c planar_fogs_gather (planar fog group, not listed here); name was 'fog' (verify.py inferred it from the values)
+scnr	player starting locations	0x34	0x00	p3	position	h2_level.c:23179	first 16 bytes copied (position 12 + facing 4)
+scnr	player starting locations	0x34	0x0C	angle	facing	h2_level.c:23179	copied; radians (field name unverified)
+scnr	player starting locations	0x34	0x10	enum16	team designator	h2_level.c:23184	MP only
+scnr	player starting locations	0x34	0x14	enum16	type 0	h2_level.c:23191	MP only; passed through h2_game_type; name was 'game type 0' (verify.py inferred it from the values)
+scnr	player starting locations	0x34	0x16	enum16	game type 1	h2_level.c:23191	MP only; passed through h2_game_type
+scnr	player starting locations	0x34	0x18	enum16	game type 2	h2_level.c:23191	MP only; passed through h2_game_type
+scnr	player starting locations	0x34	0x1A	enum16	game type 3	h2_level.c:23191	MP only; passed through h2_game_type
+scnr	player starting locations	0x34	0x1C	enum16	spawn type 0	h2_level.c:23192	MP only; 0 both,1 initial only,2 respawn only
+scnr	player starting locations	0x34	0x1E	enum16	spawn type 1	h2_level.c:23192	MP only; 0 both,1 initial only,2 respawn only
+scnr	player starting locations	0x34	0x20	enum16	spawn type 2	h2_level.c:23192	MP only; 0 both,1 initial only,2 respawn only
+scnr	player starting locations	0x34	0x22	enum16	spawn type 3	h2_level.c:23192	MP only; 0 both,1 initial only,2 respawn only
+scnr	scenery	0x5C	0x00	bidx	type	h2_level.c:15447	palette index
+scnr	scenery	0x5C	0x02	bidx	name	h2_level.c:15515	object name index
+scnr	scenery	0x5C	0x04	flags32	placement flags	h2_level.c:15455	bit0 not automatically, bit6 never placed (also h2_phantoms.c:835 for scenery/crates/machines)
+scnr	scenery	0x5C	0x04	flags32	placement flags	h2_phantoms.c:835	skips not-automatic and never-placed
+scnr	scenery	0x5C	0x08	p3	position	h2_level.c:15506	
+scnr	scenery	0x5C	0x08	p3	position	h2_phantoms.c:839	phantoms: palette 0x58, placements 0x50
+scnr	scenery	0x5C	0x14	euler3	rotation	h2_level.c:15507	yaw,pitch,roll radians
+scnr	scenery	0x5C	0x14	euler3	rotation (yaw,pitch,roll)	h2_phantoms.c:840	
+scnr	scenery	0x5C	0x20	f32	scale	h2_level.c:15508	objects_gather kinds only; campaign bipeds/vehicles/weapons/equipment ignore scale
+scnr	scenery	0x5C	0x20	f32	scale	h2_phantoms.c:843	phantoms also reads crates (0x328/0x4C, palette 0x330) and machines (0xA8/0x48, palette 0xB0) the same way
+scnr	scenery	0x5C	0x24	flags16	manual bsp flags	h2_level.c:15300	via h2_placement_bsps
+scnr	scenery	0x5C	0x2C	bidx	origin bsp index	h2_level.c:15299	via h2_placement_bsps
+scnr	scenery	0x5C	0x30	enum8	bsp policy	h2_level.c:15302	1 always placed, 2 manual, 0 default; via h2_placement_bsps
+scnr	scenery	0x5C	0x34	sid	variant name	h2_level.c:15477	read at +H2_PLACEMENT_SIZE (0x34) as read32; permutation variant name
+scnr	scenery palette	0x28	0x00	ref	name	h2_level.c:15420	
+scnr	scenes	0x18	0x00	sid	name	h2_ai.c:3560	
+scnr	scenes	0x18	0x04	flags32	flags	h2_ai.c:3561	
+scnr	scenes	0x18	0x08	block	trigger conditions	h2_ai.c:3562	element 0xC; only element 0 used
+scnr	scenes	0x18	0x10	block	roles	h2_ai.c:3578	element 0x10
+scnr	scenes/roles	0x10	0x00	sid	name	h2_ai.c:3587	
+scnr	scenes/roles	0x10	0x04	bidx	group	h2_ai.c:3588	squad group index
+scnr	scenes/trigger conditions	0x0C	0x00	enum16	combination rule	h2_ai.c:3567	first element only
+scnr	scenes/trigger conditions	0x0C	0x04	block	conditions	h2_ai.c:3568	element 8; first parent element only
+scnr	scenes/trigger conditions/conditions	0x08	0x00	flags16	flags	h2_ai.c:3573	bit 0 = not
+scnr	scenes/trigger conditions/conditions	0x08	0x04	bidx	trigger	h2_ai.c:3574	
+scnr	scripting data	0x84	0x00	block	point sets	h2_ai.c:3602	element 0x30
+scnr	scripting data/point sets	0x30	0x20	block	points	h2_ai.c:3610	element 0x3C; capped 1024
+scnr	scripting data/point sets/points	0x3C	0x20	p3	position	h2_ai.c:3620	
+scnr	scripting data/point sets/points	0x3C	0x2C	bidx	reference frame	h2_ai.c:3626	
+scnr	scripts	0x28	0x00	str32	name	h2_scripts.c:654	32 bytes copied
+scnr	scripts	0x28	0x20	enum16	script type	h2_scripts.c:656	5 = command script -> CE static
+scnr	scripts	0x28	0x22	enum16	return type	h2_scripts.c:658	
+scnr	scripts	0x28	0x24	u32	root expression index	h2_scripts.c:659	
+scnr	script syntax nodes	0x14	0x00	u16	salt/datum header	h2_scripts.c:496	nonzero = node in use; salt kept; indices remapped when too many
+scnr	script syntax nodes	0x14	0x02	s16	index/constant type	h2_scripts.c:760	for constants = value type (33 = effect); passes through type_from_h2
+scnr	script syntax nodes	0x14	0x04	s16	type	h2_scripts.c:573	H2 value type -> CE type via h2_type_to_ce
+scnr	script syntax nodes	0x14	0x06	flags16	flags	h2_scripts.c:572	bit0 primitive, bit1 script, bit2 global, bit3 permanent
+scnr	script syntax nodes	0x14	0x08	u32	next expression	h2_scripts.c:535	datum index (salt<<16|index)
+scnr	script syntax nodes	0x14	0x0C	u32	string offset	h2_ai.c:760	offset into script string data
+scnr	script syntax nodes	0x14	0x10	u32	value	h2_scripts.c:537	long value / node index; for effect constants = tag handle
+scnr	skies	0x08	0x00	ref	sky	h2_level.c:4451	sky tag; first non-NONE used for dome; all skies for sky list. reads the sky tag at +0 (render model) elsewhere
+scnr	squad groups	0x24	0x00	str32	name	h2_ai.c:866	first 31 bytes copied as char name
+scnr	squad groups	0x24	0x20	bidx	parent	h2_ai.c:867	squad group index
+scnr	squad groups	0x24	0x22	bidx	initial orders	h2_ai.c:868	order index
+scnr	squads	0x74	0x00	str32	name	h2_ai.c:894	first 31 bytes
+scnr	squads	0x74	0x24	enum16	team	h2_ai.c:895	team_ce: 1..5 as engine, 6->heretic, 7->prophet; 0 -> character team
+scnr	squads	0x74	0x26	bidx	parent	h2_ai.c:896	squad group index
+scnr	squads	0x74	0x2C	s16	normal diff count	h2_ai.c:898	
+scnr	squads	0x74	0x2E	s16	insane diff count	h2_ai.c:899	
+scnr	squads	0x74	0x30	enum16	major upgrade	h2_ai.c:897	
+scnr	squads	0x74	0x34	bidx	vehicle type	h2_ai.c:3389	index into vehicle palette (0x78); used as default for starting locations with vehicle NONE
+scnr	squads	0x74	0x36	bidx	character type	h2_ai.c:900	index into character palette
+scnr	squads	0x74	0x3C	bidx	initial weapon	h2_ai.c:902	index into weapon palette (0x98); the "weapon" field
+scnr	squads	0x74	0x42	bidx	initial order	h2_ai.c:903	order index
+scnr	squads	0x74	0x48	block	starting locations	h2_ai.c:904	count at 0x48, address at 0x4C read as get32 pair; count rejected if >256, engine caps 32 (MAXIMUM_CE_STARTING_LOCATIONS)
+scnr	squads	0x74	0x50	str32	placement script (name)	h2_ai.c:3368	32-char name; command-script validated by index at 0x70
+scnr	squads	0x74	0x70	bidx	placement script (index)	h2_ai.c:3368	index into scripts block (0x1B8), must be type 5 (command script)
+scnr	squads/starting locations	0x64	0x00	sid	name	h2_ai.c:3382	string id
+scnr	squads/starting locations	0x64	0x04	p3	position	h2_ai.c:1774	
+scnr	squads/starting locations	0x64	0x10	bidx	reference frame	h2_ai.c:3391	
+scnr	squads/starting locations	0x64	0x14	angle	facing (yaw)	h2_ai.c:1775	only yaw (first of the yaw,pitch pair at 0x14/0x18) read; radians
+scnr	squads/starting locations	0x64	0x1C	flags32	flags	h2_ai.c:3386	bit 3 -> seat priority 100
+scnr	squads/starting locations	0x64	0x20	bidx	character type	h2_ai.c:1776	character palette index; NONE -> squad character
+scnr	squads/starting locations	0x64	0x20	bidx	character type	h2_ai.c:911	read in h2_ai_gather (squad with no character takes its first location with one)
+scnr	squads/starting locations	0x64	0x22	bidx	initial weapon	h2_ai.c:1777	weapon palette index
+scnr	squads/starting locations	0x64	0x28	bidx	vehicle type	h2_ai.c:3380	vehicle palette index; NONE -> squad vehicle
+scnr	squads/starting locations	0x64	0x2A	s16	seat type	h2_ai.c:3385	also reused as priority when flags bit3 unset; seat 7 = no vehicle
+scnr	squads/starting locations	0x64	0x40	str32	Placement script	h2_ai.c:3377	name was 'placement script (name)' (verify.py inferred it from the values)
+scnr	squads/starting locations	0x64	0x60	bidx	placement script (index)	h2_ai.c:3377	
+scnr	starting equipment	0x9C	0x00	flags32	flags	h2_level.c:24024	bits 0,1 only (no grenades, plasma grenades)
+scnr	starting equipment	0x9C	0x04	enum16	type 0	h2_level.c:24026	name was 'game type 0' (verify.py inferred it from the values)
+scnr	starting equipment	0x9C	0x06	enum16	game type 1	h2_level.c:24026	
+scnr	starting equipment	0x9C	0x08	enum16	game type 2	h2_level.c:24026	
+scnr	starting equipment	0x9C	0x0A	enum16	game type 3	h2_level.c:24026	
+scnr	starting equipment	0x9C	0x3C	ref	item collection 1	h2_level.c:22777	itmc; 8 bytes apart
+scnr	starting equipment	0x9C	0x44	ref	item collection 2	h2_level.c:22777	itmc; 8 bytes apart
+scnr	starting equipment	0x9C	0x4C	ref	item collection 3	h2_level.c:22777	itmc; 8 bytes apart
+scnr	starting equipment	0x9C	0x54	ref	item collection 4	h2_level.c:22777	itmc; 8 bytes apart
+scnr	starting equipment	0x9C	0x5C	ref	item collection 5	h2_level.c:22777	itmc; 8 bytes apart
+scnr	starting equipment	0x9C	0x64	ref	item collection 6	h2_level.c:22777	itmc; 8 bytes apart
+scnr	player starting profile	0x44	0x00	str32	name	h2_level.c:23264	
+scnr	player starting profile	0x44	0x20	f32	starting health damage	h2_level.c:23268	CE gets 1 - value
+scnr	player starting profile	0x44	0x24	f32	starting shield damage	h2_level.c:23269	CE gets 1 - value
+scnr	player starting profile	0x44	0x28	ref	primary weapon	h2_level.c:23244	weapon tag
+scnr	player starting profile	0x44	0x30	s16	rounds loaded	h2_level.c:23254	name was 'primary rounds loaded' (verify.py inferred it from the values)
+scnr	player starting profile	0x44	0x32	s16	rounds total	h2_level.c:23255	total includes loaded; CE gets total-loaded; name was 'primary rounds total' (verify.py inferred it from the values)
+scnr	player starting profile	0x44	0x34	ref	secondary weapon	h2_level.c:23245	
+scnr	player starting profile	0x44	0x3C	s16	secondary rounds loaded	h2_level.c:23254	
+scnr	player starting profile	0x44	0x3E	s16	secondary rounds total	h2_level.c:23255	
+scnr	player starting profile	0x44	0x40	u8	starting fragmentation grenade count	h2_level.c:23270	
+scnr	player starting profile	0x44	0x41	u8	starting plasma grenade count	h2_level.c:23271	
+scnr	triggers	0x30	0x00	str32	name	h2_ai.c:3521	
+scnr	triggers	0x30	0x24	enum16	combination rule	h2_ai.c:3515	
+scnr	triggers	0x30	0x28	block	conditions	h2_ai.c:3523	element 0x38
+scnr	triggers/conditions	0x38	0x00	enum16	rule type	h2_ai.c:3535	
+scnr	triggers/conditions	0x38	0x02	bidx	squad	h2_ai.c:3536	
+scnr	triggers/conditions	0x38	0x04	bidx	squad group	h2_ai.c:3537	
+scnr	triggers/conditions	0x38	0x06	s16	a	h2_ai.c:3538	
+scnr	triggers/conditions	0x38	0x08	f32	x	h2_ai.c:3539	
+scnr	triggers/conditions	0x38	0x0C	bidx	trigger volume	h2_ai.c:3540	
+scnr	triggers/conditions	0x38	0x30	flags32	flags	h2_ai.c:3541	
+scnr	trigger volumes	0x44	0x00	sid	name	h2_level.c:23322	
+scnr	trigger volumes	0x44	0x04	bidx	object name	h2_level.c:23331	object name index (attach-to-object volumes)
+scnr	trigger volumes	0x44	0x08	sid	node name	h2_level.c:23335	
+scnr	trigger volumes	0x44	0x0C	v3	forward	h2_level.c:23325	48 bytes 0xC..0x3C copied: forward 0xC, up 0x18, position 0x24, extents 0x30
+scnr	trigger volumes	0x44	0x18	v3	up	h2_level.c:23325	copied verbatim
+scnr	trigger volumes	0x44	0x24	p3	position	h2_level.c:23325	copied verbatim (corner)
+scnr	trigger volumes	0x44	0x30	v3	extents	h2_level.c:23325	copied verbatim
+scnr	trigger volumes	0x44	0x40	bidx	kill trigger volume	h2_level.c:23343	kill trigger index, -1 none
+scnr	vehicle palette	0x28	0x00	ref	name	h2_level.c:23724	
+scnr	vehicle palette	0x28	0x00	ref	vehicle	h2_ai.c:3283	
+scnr	vehicles	0x54	0x00	bidx	type	h2_level.c:23608	palette index
+scnr	vehicles	0x54	0x02	bidx	name	h2_level.c:23662	object name index
+scnr	vehicles	0x54	0x04	flags32	placement flags	h2_level.c:23610	bit0 not automatically, bit6 never placed (also h2_phantoms.c:835 for scenery/crates/machines)
+scnr	vehicles	0x54	0x08	p3	position	h2_level.c:23659	position+rotation copied as 24 bytes from +8
+scnr	vehicles	0x54	0x14	euler3	rotation	h2_level.c:23659	yaw,pitch,roll radians
+scnr	vehicles	0x54	0x24	flags16	manual bsp flags	h2_level.c:15300	via h2_placement_bsps
+scnr	vehicles	0x54	0x2C	bidx	origin bsp index	h2_level.c:15299	via h2_placement_bsps
+scnr	vehicles	0x54	0x30	enum8	bsp policy	h2_level.c:15302	1 always placed, 2 manual, 0 default; via h2_placement_bsps
+scnr	vehicles	0x54	0x34	sid	variant name	h2_level.c:23657	
+scnr	vehicles	0x54	0x34	sid	variant name	h2_level.c:23658	
+scnr	weapon palette	0x28	0x00	ref	name	h2_level.c:23572	
+scnr	weapon palette	0x28	0x00	ref	weapon	h2_ai.c:664	
+scnr	weapons	0x54	0x00	bidx	type	h2_level.c:23608	palette index
+scnr	weapons	0x54	0x02	bidx	name	h2_level.c:23662	object name index
+scnr	weapons	0x54	0x04	flags32	placement flags	h2_level.c:23610	bit0 not automatically, bit6 never placed (also h2_phantoms.c:835 for scenery/crates/machines)
+scnr	weapons	0x54	0x08	p3	position	h2_level.c:23659	position+rotation copied as 24 bytes from +8
+scnr	weapons	0x54	0x14	euler3	rotation	h2_level.c:23659	yaw,pitch,roll radians
+scnr	weapons	0x54	0x24	flags16	manual bsp flags	h2_level.c:15300	via h2_placement_bsps
+scnr	weapons	0x54	0x2C	bidx	origin bsp index	h2_level.c:15299	via h2_placement_bsps
+scnr	weapons	0x54	0x30	enum8	bsp policy	h2_level.c:15302	1 always placed, 2 manual, 0 default; via h2_placement_bsps
+scnr	weapons	0x54	0x4C	s16	rounds left	h2_level.c:23665	
+scnr	weapons	0x54	0x4E	s16	rounds loaded	h2_level.c:23666	
+scnr	weapons	0x54	0x50	flags32	flags	h2_level.c:23667	low 3 bits
+scnr	zones	0x38	0x20	flags32	flags	h2_ai.c:1494	bit 0 = manual bsp
+scnr	zones	0x38	0x24	bidx	manual bsp	h2_ai.c:1495	structure bsp index; name was 'manual bsp index' (verify.py inferred it from the values)
+scnr	zones	0x38	0x28	block	firing positions	h2_ai.c:1489	element 0x20
+scnr	zones	0x38	0x30	block	areas	h2_ai.c:1490	element 0x88
+scnr	zones/areas	0x88	0x24	p3	position (centre)	h2_ai.c:3462	x,y,z at 0x24/0x28/0x2C
+scnr	zones/areas	0x88	0x34	f32	radius	h2_ai.c:3465	
+scnr	zones/areas	0x88	0x38	s16	runtime starting index	h2_ai.c:1496	runtime range start; used only if sorted/in range; name was 'first firing position index' (verify.py inferred it from the values)
+scnr	zones/areas	0x88	0x3A	s16	runtime count	h2_ai.c:1497	name was 'firing position count' (verify.py inferred it from the values)
+scnr	zones/firing positions	0x20	0x00	p3	position	h2_ai.c:1520	
+scnr	zones/firing positions	0x20	0x10	bidx	area	h2_ai.c:1511	index of area in zone
+trak		-	0x4	block	control points	h2_biped.c:4200	camera track control points, element 0x1C; first 16 kept; also h2_vehicles.c:2737,3000
+trak	control points	0x1C	0x0	f32	?position x	h2_biped.c:4212	7 floats copied raw; also h2_vehicles.c:2745 and h2_vehicles.c:3003 (vehicle seats); layout comment: 'a position and an orientation'
+trak	control points	0x1C	0x10	f32	?orientation 1	h2_biped.c:4212	7 floats copied raw; also h2_vehicles.c:2745 and h2_vehicles.c:3003 (vehicle seats); layout comment: 'a position and an orientation'
+trak	control points	0x1C	0x14	f32	?orientation 2	h2_biped.c:4212	7 floats copied raw; also h2_vehicles.c:2745 and h2_vehicles.c:3003 (vehicle seats); layout comment: 'a position and an orientation'
+trak	control points	0x1C	0x18	f32	?orientation 3	h2_biped.c:4212	7 floats copied raw; also h2_vehicles.c:2745 and h2_vehicles.c:3003 (vehicle seats); layout comment: 'a position and an orientation'
+trak	control points	0x1C	0x4	f32	?position y	h2_biped.c:4212	7 floats copied raw; also h2_vehicles.c:2745 and h2_vehicles.c:3003 (vehicle seats); layout comment: 'a position and an orientation'
+trak	control points	0x1C	0x8	f32	?position z	h2_biped.c:4212	7 floats copied raw; also h2_vehicles.c:2745 and h2_vehicles.c:3003 (vehicle seats); layout comment: 'a position and an orientation'
+trak	control points	0x1C	0xC	f32	?orientation 0	h2_biped.c:4212	7 floats copied raw; also h2_vehicles.c:2745 and h2_vehicles.c:3003 (vehicle seats); layout comment: 'a position and an orientation'
+vehi		-	0x14	f32	acceleration scale	h2_vehicles.c:2696	
+vehi		-	0x194	enum16	motion sensor blip size	h2_vehicles.c:2699	read as 2 bytes; accepted if byte0<=2 and byte1==0
+vehi		-	0x1C8	block	seats	h2_vehicles.c:2950,2983,3034,2001,2016	element size 0xB0; all seats read (max 16); the physics/yaw/camera reads use element 0 only (see seat rows)
+vehi		-	0x1D0	f32	boost peak power	h2_vehicles.c:1866	name was '?boost peak power' (verify.py inferred it from the values)
+vehi		-	0x1D4	f32	boost rise power	h2_vehicles.c:1867	seconds to rise to peak (header comment); name was '?boost rise power' (verify.py inferred it from the values)
+vehi		-	0x1D8	f32	boost peak time	h2_vehicles.c:1868	seconds it may be held; name was '?boost peak time' (verify.py inferred it from the values)
+vehi		-	0x1DC	f32	boost fall power	h2_vehicles.c:1869	seconds to fall back; name was '?boost fall power' (verify.py inferred it from the values)
+vehi		-	0x1E0	f32	dead time	h2_vehicles.c:1870	seconds before next boost; name was '?boost dead time' (verify.py inferred it from the values)
+vehi		-	0x1EC	flags32	?vehicle flags	h2_vehicles.c:1837	
+vehi		-	0x1F0	s16	type	h2_vehicles.c:1838	low half of a 32-bit read; physics type (jeep/hover etc); name was '?type' (verify.py inferred it from the values)
+vehi		-	0x1F2	s16	control	h2_vehicles.c:1839	high half of 0x1F0 read; name was '?control' (verify.py inferred it from the values)
+vehi		-	0x1F4	f32	maximum forward speed	h2_biped.c:3979	flying speed if 0..20; name was '?maximum forward speed' (verify.py inferred it from the values)
+vehi		-	0x1F4	f32	maximum forward speed	h2_vehicles.c:2689,1843	world units/s; stand-in write /30 per tick; name was '?maximum forward speed' (verify.py inferred it from the values)
+vehi		-	0x1F8	f32	maximum reverse speed	h2_vehicles.c:2689,1843	world units/s; /30; name was '?maximum reverse speed' (verify.py inferred it from the values)
+vehi		-	0x1FC	f32	speed acceleration	h2_biped.c:3979	if 0..50; name was '?acceleration' (verify.py inferred it from the values)
+vehi		-	0x1FC	f32	?speed acceleration	h2_vehicles.c:2689,1843	/900 per tick^2
+vehi		-	0x200	f32	speed deceleration	h2_biped.c:3979	if 0..50; name was '?deceleration' (verify.py inferred it from the values)
+vehi		-	0x200	f32	?speed deceleration	h2_vehicles.c:2689,1843	/900
+vehi		-	0x204	f32	maximum left turn	h2_vehicles.c:2689,1846	degrees (tag value; DEGREES_TO_RADIANS at h2_vehicle_physics.c:672); name was '?maximum left turn' (verify.py inferred it from the values)
+vehi		-	0x208	f32	maximum right turn (negative)	h2_vehicles.c:2689,1846	degrees (h2_vehicle_physics.c:671); name was '?maximum right turn' (verify.py inferred it from the values)
+vehi		-	0x20C	f32	wheel circumference	h2_vehicles.c:2689,1848	world units; name was '?wheel circumference' (verify.py inferred it from the values)
+vehi		-	0x210	f32	?turn rate	h2_vehicles.c:2689,1849	degrees/s (h2_vehicle_physics.c:670)
+vehi		-	0x214	f32	blur speed	h2_vehicles.c:2689	copied raw; /30 into stand-in at h2_vehicles.c:4658 for type 1 (jeep); name was '?driving[8] (0x214)' (verify.py inferred it from the values)
+vehi		-	0x218	s16	specific type	h2_vehicles.c:1840	low half of a 32-bit read; name was '?specific type' (verify.py inferred it from the values)
+vehi		-	0x220	f32	turn scale	h2_vehicles.c:1852	a tank's turn toward stick direction; name was '?turn scale' (verify.py inferred it from the values)
+vehi		-	0x22C	f32	maximum right slide	h2_vehicles.c:1844,2692	Ghost strafe; velocities /30, accelerations /900 on stand-in write (h2_vehicles.c:4674); name was '?maximum left slide' (verify.py inferred it from the values)
+vehi		-	0x230	f32	maximum right slide	h2_vehicles.c:1844,2692	Ghost strafe; velocities /30, accelerations /900 on stand-in write (h2_vehicles.c:4674); name was '?maximum right slide' (verify.py inferred it from the values)
+vehi		-	0x234	f32	slide acceleration	h2_vehicles.c:1844,2692	Ghost strafe; velocities /30, accelerations /900 on stand-in write (h2_vehicles.c:4674); name was '?slide acceleration' (verify.py inferred it from the values)
+vehi		-	0x238	f32	slide deceleration	h2_vehicles.c:1844,2692	Ghost strafe; velocities /30, accelerations /900 on stand-in write (h2_vehicles.c:4674); name was '?slide deceleration' (verify.py inferred it from the values)
+vehi		-	0x23C	f32	?flip back over minimum	h2_vehicles.c:2693	/30 into stand-in (4669)
+vehi		-	0x240	f32	?flip back over maximum	h2_vehicles.c:2694	/30 into stand-in (4670)
+vehi		-	0x250	f32	overdampen cusp angle	h2_vehicles.c:1850	degrees; name was '?overdampen cusp angle' (verify.py inferred it from the values)
+vehi		-	0x254	f32	overdampen exponent	h2_vehicles.c:1851	name was '?overdampen exponent' (verify.py inferred it from the values)
+vehi		-	0x260	f32	engine moment	h2_vehicles.c:1853	name was '?engine momentum' (verify.py inferred it from the values)
+vehi		-	0x264	f32	engine max angular velocity	h2_vehicles.c:1854	name was '?engine maximum angular velocity' (verify.py inferred it from the values)
+vehi		-	0x268	block	gears	h2_vehicles.c:1923	element size 0x44; up to 8 (H2VP_MAXIMUM_GEARS)
+vehi		-	0x270	f32	?flying torque scale	h2_vehicles.c:1855	
+vehi		-	0x274	f32	seat enterance acceleration scale	h2_vehicles.c:1856	name was '?seat entrance scale' (verify.py inferred it from the values)
+vehi		-	0x278	f32	seat exit accelersation scale	h2_vehicles.c:1865	name was '?seat exit scale' (verify.py inferred it from the values)
+vehi		-	0x2AC	flags32	?physics flags	h2_vehicles.c:1912	havok vehicle physics struct embedded at 0x2AC, field +0x0
+vehi		-	0x2B0	f32	ground friction	h2_vehicles.c:1913	havok vehicle physics struct embedded at 0x2AC, field +0x4; name was '?ground friction' (verify.py inferred it from the values)
+vehi		-	0x2B4	f32	ground depth	h2_vehicles.c:1914	havok vehicle physics struct embedded at 0x2AC, field +0x8; name was '?ground depth' (verify.py inferred it from the values)
+vehi		-	0x2B8	f32	ground damp factor	h2_vehicles.c:1915	havok vehicle physics struct embedded at 0x2AC, field +0xC; name was '?ground damp factor' (verify.py inferred it from the values)
+vehi		-	0x2BC	f32	ground moving friction	h2_vehicles.c:1916	havok vehicle physics struct embedded at 0x2AC, field +0x10; name was '?ground moving friction' (verify.py inferred it from the values)
+vehi		-	0x2C0	f32	?ground maximum slope 0	h2_vehicles.c:1917	havok vehicle physics struct embedded at 0x2AC, field +0x14
+vehi		-	0x2C4	f32	?ground maximum slope 1	h2_vehicles.c:1918	havok vehicle physics struct embedded at 0x2AC, field +0x18
+vehi		-	0x2D8	f32	anti_gravity_bank_lift	h2_vehicles.c:1919	havok vehicle physics struct embedded at 0x2AC, field +0x2C; name was '?bank lift' (verify.py inferred it from the values)
+vehi		-	0x2DC	f32	steering_bank_reaction_scale	h2_vehicles.c:1920	havok vehicle physics struct embedded at 0x2AC, field +0x30; name was '?bank reaction' (verify.py inferred it from the values)
+vehi		-	0x2E0	f32	?gravity scale	h2_vehicles.c:1921	havok vehicle physics struct embedded at 0x2AC, field +0x34; 0x2E0 also cited in h2_vehicle_physics.c:1334 as the body gravity scale
+vehi		-	0x2E4	f32	?radius	h2_vehicles.c:1922	havok vehicle physics struct embedded at 0x2AC, field +0x38
+vehi		-	0x2E8	block	anti gravity points	h2_vehicles.c:1942	physics+0x3C; element size 0x4C; max 16; each placed at its marker (point left out if marker not found)
+vehi		-	0x2F0	block	friction points	h2_vehicles.c:1967	physics+0x44; element size 0x4C; max 16; each placed at its marker
+vehi		-	0x34	ref	model	h2_vehicles.c:1792	hlmt reference (turret aim limits: hlmt+0x10 animation graph)
+vehi		-	0x4	f32	bounding radius	h2_biped.c:3979	used by the vehicle-as-flying-biped path (Enforcer); used if 0.1..8
+vehi		-	0x6C	f32	?collision damage: apply collision damage scale	h2_vehicles.c:1859	object collision damage group, 9 floats; world units/s; slot 0 also read at h2_vehicles.c:2695
+vehi		-	0x70	f32	?game acceleration minimum	h2_vehicles.c:1859	object collision damage group, 9 floats; world units/s; slot 0 also read at h2_vehicles.c:2695
+vehi		-	0x74	f32	?game acceleration maximum	h2_vehicles.c:1859	object collision damage group, 9 floats; world units/s; slot 0 also read at h2_vehicles.c:2695
+vehi		-	0x78	f32	?game damage scale minimum	h2_vehicles.c:1859	object collision damage group, 9 floats; world units/s; slot 0 also read at h2_vehicles.c:2695
+vehi		-	0x7C	f32	?game damage scale maximum	h2_vehicles.c:1859	object collision damage group, 9 floats; world units/s; slot 0 also read at h2_vehicles.c:2695
+vehi		-	0x80	f32	?absolute acceleration minimum	h2_vehicles.c:1859	object collision damage group, 9 floats; world units/s; slot 0 also read at h2_vehicles.c:2695
+vehi		-	0x84	f32	?absolute acceleration maximum	h2_vehicles.c:1859	object collision damage group, 9 floats; world units/s; slot 0 also read at h2_vehicles.c:2695
+vehi		-	0x88	f32	?absolute damage scale minimum	h2_vehicles.c:1859	object collision damage group, 9 floats; world units/s; slot 0 also read at h2_vehicles.c:2695
+vehi		-	0x8C	f32	?absolute damage scale maximum	h2_vehicles.c:1859	object collision damage group, 9 floats; world units/s; slot 0 also read at h2_vehicles.c:2695
+vehi		-	0x94	block	attachments	h2_vehicles.c:1875	element size 0x18; only looping sounds ('lsnd') whose scale is 'boost'; max 2 kept
+vehi	anti gravity points	0x4C	0x0	sid	marker name	h2_vehicles.c:1950	
+vehi	anti gravity points	0x4C	0x10	f32	antigrav height	h2_vehicles.c:1958	name was '?height' (verify.py inferred it from the values)
+vehi	anti gravity points	0x4C	0x14	f32	antigrav damp factor	h2_vehicles.c:1959	name was '?damp factor' (verify.py inferred it from the values)
+vehi	anti gravity points	0x4C	0x18	f32	antigrav normal k1	h2_vehicles.c:1960	name was '?normal k1' (verify.py inferred it from the values)
+vehi	anti gravity points	0x4C	0x1C	f32	antigrav normal k0	h2_vehicles.c:1961	name was '?normal k0' (verify.py inferred it from the values)
+vehi	anti gravity points	0x4C	0x20	f32	radius	h2_vehicles.c:1962	name was '?radius' (verify.py inferred it from the values)
+vehi	anti gravity points	0x4C	0x38	f32	minor damage error	h2_vehicles.c:1963	header: 'default damage state's error' at +0x38; name was '?damage source error' (verify.py inferred it from the values)
+vehi	anti gravity points	0x4C	0x4	flags32	flags	h2_vehicles.c:1956	
+vehi	anti gravity points	0x4C	0x8	f32	antigrav strength	h2_vehicles.c:1957	name was '?strength' (verify.py inferred it from the values)
+vehi	attachments	0x18	0x0	ref	type	h2_vehicles.c:1882	expects group lsnd
+vehi	attachments	0x18	0x10	sid	primary scale	h2_vehicles.c:1893	first non-zero string id of +0xC,+0x10,+0x14 taken as the primary scale; must equal 'boost'; name was '?primary scale candidate 2' (verify.py inferred it from the values)
+vehi	attachments	0x18	0x14	sid	secondary scale	h2_vehicles.c:1893	first non-zero string id of +0xC,+0x10,+0x14 taken as the primary scale; must equal 'boost'; name was '?primary scale candidate 3' (verify.py inferred it from the values)
+vehi	attachments	0x18	0xC	sid	?primary scale (first non-zero of 3 sids)	h2_vehicles.c:1893	first non-zero string id of +0xC,+0x10,+0x14 taken as the primary scale; must equal 'boost'
+vehi	friction points	0x4C	0x0	sid	marker name	h2_vehicles.c:1975	
+vehi	friction points	0x4C	0x18	f32	moving friction velocity diff	h2_vehicles.c:1984	name was '?moving friction velocity difference' (verify.py inferred it from the values)
+vehi	friction points	0x4C	0x1C	f32	e-brake moving friction	h2_vehicles.c:1985	name was '?e-brake moving friction' (verify.py inferred it from the values)
+vehi	friction points	0x4C	0x20	f32	e-brake friction	h2_vehicles.c:1986	name was '?e-brake friction' (verify.py inferred it from the values)
+vehi	friction points	0x4C	0x24	f32	e-brake moving friction vel diff	h2_vehicles.c:1987	name was '?e-brake moving friction velocity difference' (verify.py inferred it from the values)
+vehi	friction points	0x4C	0x4	flags32	flags	h2_vehicles.c:1981	
+vehi	friction points	0x4C	0x8	f32	fraction of total mass	h2_vehicles.c:1982	name was '?fraction of total mass' (verify.py inferred it from the values)
+vehi	friction points	0x4C	0xC	f32	radius	h2_vehicles.c:1983	name was '?radius' (verify.py inferred it from the values)
+vehi	gears	0x44	0x0	f32	min torque	h2_vehicles.c:1932	header comment: minimum, maximum, peak scale, past-peak exponent, at 1x and 2x max angular velocity; name was '?loaded torque minimum' (verify.py inferred it from the values)
+vehi	gears	0x44	0x10	f32	torque at max angular velocity	h2_vehicles.c:1932	header comment: minimum, maximum, peak scale, past-peak exponent, at 1x and 2x max angular velocity; name was '?loaded torque at maximum angular velocity' (verify.py inferred it from the values)
+vehi	gears	0x44	0x14	f32	torque at 2x max angular velocity	h2_vehicles.c:1932	header comment: minimum, maximum, peak scale, past-peak exponent, at 1x and 2x max angular velocity; name was '?loaded torque at 2x maximum angular velocity' (verify.py inferred it from the values)
+vehi	gears	0x44	0x18	f32	?cruising torque minimum	h2_vehicles.c:1933	
+vehi	gears	0x44	0x1C	f32	max torque	h2_vehicles.c:1933	name was '?cruising torque maximum' (verify.py inferred it from the values)
+vehi	gears	0x44	0x20	f32	?cruising torque peak scale	h2_vehicles.c:1933	
+vehi	gears	0x44	0x24	f32	?cruising torque past-peak exponent	h2_vehicles.c:1933	
+vehi	gears	0x44	0x28	f32	torque at max angular velocity	h2_vehicles.c:1933	name was '?cruising torque at maximum angular velocity' (verify.py inferred it from the values)
+vehi	gears	0x44	0x2C	f32	torque at 2x max angular velocity	h2_vehicles.c:1933	name was '?cruising torque at 2x maximum angular velocity' (verify.py inferred it from the values)
+vehi	gears	0x44	0x30	f32	min time to upshift	h2_vehicles.c:1935	name was '?minimum time to upshift' (verify.py inferred it from the values)
+vehi	gears	0x44	0x34	f32	engine up-shift scale	h2_vehicles.c:1936	name was '?upshift engine scale' (verify.py inferred it from the values)
+vehi	gears	0x44	0x38	f32	gear ratio	h2_vehicles.c:1937	name was '?gear ratio' (verify.py inferred it from the values)
+vehi	gears	0x44	0x3C	f32	min time to downshift	h2_vehicles.c:1938	name was '?minimum time to downshift' (verify.py inferred it from the values)
+vehi	gears	0x44	0x40	f32	engine down-shift scale	h2_vehicles.c:1939	name was '?downshift engine scale' (verify.py inferred it from the values)
+vehi	gears	0x44	0x4	f32	max torque	h2_vehicles.c:1932	header comment: minimum, maximum, peak scale, past-peak exponent, at 1x and 2x max angular velocity; name was '?loaded torque maximum' (verify.py inferred it from the values)
+vehi	gears	0x44	0x8	f32	peak torque scale	h2_vehicles.c:1932	header comment: minimum, maximum, peak scale, past-peak exponent, at 1x and 2x max angular velocity; name was '?loaded torque peak scale' (verify.py inferred it from the values)
+vehi	gears	0x44	0xC	f32	past peak torque exponent	h2_vehicles.c:1932	header comment: minimum, maximum, peak scale, past-peak exponent, at 1x and 2x max angular velocity; name was '?loaded torque past-peak exponent' (verify.py inferred it from the values)
+vehi	seats	0xB0	0x0	flags32	flags	h2_vehicles.c:2764	
+vehi	seats	0xB0	0x20	f32	turnover time	h2_vehicles.c:2026	read from the first seat whose label ends '_d' (driver); seconds; name was '?turnover time' (verify.py inferred it from the values)
+vehi	seats	0xB0	0x4	sid	label	h2_vehicles.c:2760	seat label; also matched by suffix '_d' for the driver's seat (h2_vehicles.c:2023)
+vehi	seats	0xB0	0x60	sid	camera marker name	h2_vehicles.c:2766,2988	also first seat only at h2_vehicles.c:2988; empty string = vehicle origin
+vehi	seats	0xB0	0x6C	angle	camera pitch minimum	h2_vehicles.c:2771	radians (logged *57.29578); first seat only at h2_vehicles.c:2989
+vehi	seats	0xB0	0x70	angle	camera pitch maximum	h2_vehicles.c:2772	radians; first seat only at h2_vehicles.c:2990
+vehi	seats	0xB0	0x74	block	camera tracks	h2_vehicles.c:2735,2991	element size 8; first element only (track 0)
+vehi	seats	0xB0	0x88	angle	yaw minimum	h2_vehicles.c:2003	first seat only, only for own_graph kinds (aim_limits fallback); radians; name was '?yaw minimum' (verify.py inferred it from the values)
+vehi	seats	0xB0	0x8C	angle	yaw maximum	h2_vehicles.c:2003	first seat only, own_graph kinds; used if range < 6.2 rad and not both 0; name was '?yaw maximum' (verify.py inferred it from the values)
+vehi	seats	0xB0	0x8	sid	marker name	h2_vehicles.c:2762	
+vehi	seats	0xB0	0x98	f32	?entry radius	h2_vehicles.c:2765	world units
+vehi	seats	0xB0	0xA4	f32	maximum relative velocity	h2_vehicles.c:2773,2961	
+vehi	seats/camera tracks	0x8	0x0	ref	track	h2_vehicles.c:2736,2993	trak reference; first element only; points in trak+4 (0x1C each); name was 'camera track' (verify.py inferred it from the values)
+weap		-	0x12C	flags32	weapon flags	h2_weapons.c:4325	bit 22 = can be dual wielded; stored as h2_flags
+weap		-	0x13C	f32	ready time	h2_weapons.c:4217	seconds
+weap		-	0x140	ref	ready effect	h2_weapons.c:8097	only tested for presence (!= NONE); effect built elsewhere (h2_effects.c)
+weap		-	0x150	f32	heat recovery threshold	h2_weapons.c:4183	names from the comment at 4175: recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination, loss a second overheated
+weap		-	0x154	f32	overheated threshold	h2_weapons.c:4183	names from the comment at 4175: recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination, loss a second overheated
+weap		-	0x158	f32	detonation threshold	h2_weapons.c:4183	names from the comment at 4175: recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination, loss a second overheated
+weap		-	0x15c	f32	detonation fraction	h2_weapons.c:4183	names from the comment at 4175: recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination, loss a second overheated
+weap		-	0x160	f32	heat loss per second	h2_weapons.c:4183	names from the comment at 4175: recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination, loss a second overheated; name was 'loss per second' (verify.py inferred it from the values)
+weap		-	0x164	f32	heat illumination	h2_weapons.c:4183	names from the comment at 4175: recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination, loss a second overheated; name was 'illumination' (verify.py inferred it from the values)
+weap		-	0x168	f32	overheated heat loss per second	h2_weapons.c:4183	names from the comment at 4175: recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination, loss a second overheated; name was 'loss per second overheated' (verify.py inferred it from the values)
+weap		-	0x16C	ref	overheated	h2_weapons.c:8103	presence test only; name was 'overheated effect' (verify.py inferred it from the values)
+weap		-	0x190	ref	?melee damage (weapon's own)	h2_weapons.c:4296	fallback for melee damage when 0x1BC is NONE (melee only, not lunge)
+weap		-	0x198	ref	?melee response (weapon's own)	h2_weapons.c:4299	fallback self damage when 0x1C4/0x1F4 is NONE
+weap		-	0x1b0	f32	melee damage pyramid width	h2_weapons.c:4285	world units; width/height are extents at depth, used halved over 5 rays
+weap		-	0x1b4	f32	melee damage pyramid height	h2_weapons.c:4285	world units; width/height are extents at depth, used halved over 5 rays
+weap		-	0x1b8	f32	melee damage pyramid depth	h2_weapons.c:4285	world units; width/height are extents at depth, used halved over 5 rays
+weap		-	0x1BC	ref	1st hit melee damage	h2_weapons.c:4288	jpt!; read by 'hit' reader as jpt 0x1C/0x20/0x24/0x40/0x14; name was 'melee damage (first hit)' (verify.py inferred it from the values)
+weap		-	0x1C4	ref	1st hit melee response	h2_weapons.c:4297	self damage jpt!; name was 'melee response' (verify.py inferred it from the values)
+weap		-	0x1EC	ref	lunge melee damage	h2_weapons.c:4288	jpt!; name was 'lunge damage' (verify.py inferred it from the values)
+weap		-	0x1F4	ref	lunge melee response	h2_weapons.c:4297	self damage jpt!; name was 'lunge response' (verify.py inferred it from the values)
+weap		-	0x1FE	s16	magnification levels	h2_weapons.c:4322	name was 'zoom levels' (verify.py inferred it from the values)
+weap		-	0x200	f32	zoom min	h2_weapons.c:4329	zoom[0]
+weap		-	0x204	f32	zoom max	h2_weapons.c:4330	zoom[1]
+weap		-	0x208	angle	autoaim angle	h2_weapons.c:4331	also read as lunge_angle for swords (4319)
+weap		-	0x20C	f32	autoaim range	h2_weapons.c:4332	also read as lunge_range for swords (4320); radians/world units unconverted here
+weap		-	0x210	angle	magnetism angle	h2_weapons.c:4333	
+weap		-	0x214	f32	magnetism range	h2_weapons.c:4334	
+weap		-	0x218	angle	deviation angle	h2_weapons.c:4335	
+weap		-	0x22C	s16	movement penalized	h2_weapons.c:4336	
+weap		-	0x230	f32	forward movement penalty	h2_weapons.c:4337	movement_penalty[0]
+weap		-	0x234	f32	sideways movement penalty	h2_weapons.c:4338	movement_penalty[1]; names are ?-guesses from index order
+weap		-	0x254	f32	age heat recovery penalty	h2_weapons.c:4279	comment at struct h2w_weapon: @254 heat recovery, @258 rate of fire, @25C misfire start, @260 misfire chance
+weap		-	0x258	f32	age rate of fire penalty	h2_weapons.c:4279	comment at struct h2w_weapon: @254 heat recovery, @258 rate of fire, @25C misfire start, @260 misfire chance
+weap		-	0x25c	f32	age misfire start	h2_weapons.c:4279	comment at struct h2w_weapon: @254 heat recovery, @258 rate of fire, @25C misfire start, @260 misfire chance; name was 'age misfire start penalty' (verify.py inferred it from the values)
+weap		-	0x260	f32	age misfire chance	h2_weapons.c:4279	comment at struct h2w_weapon: @254 heat recovery, @258 rate of fire, @25C misfire start, @260 misfire chance; name was 'age misfire chance penalty' (verify.py inferred it from the values)
+weap		-	0x294	enum16	tracking type	h2_weapons.c:4372	0 none, human (rocket lock), plasma
+weap		-	0x2A8	block	first person	h2_weapons.c:4389	element 0x10; first element only for the Chief's set (4389 count>0); element 1 (+0x10) = Elite/dervish set read when count>1 (4426,4427; also 6927)
+weap		-	0x2C0	block	magazines	h2_weapons.c:4198	element 0x5C; first element only (magazine 0 only); also 4408 (rounds for ammo animation)
+weap		-	0x2C8	block	new triggers	h2_weapons.c:4219	element 0x40; first element only for trigger_behavior (4219-4220); barrels_read 4135 also first trigger only
+weap		-	0x2D0	block	barrels	h2_weapons.c:4133	element 0xEC; reads the barrel the first trigger's primary barrel names (not necessarily barrel 0) plus the secondary/second barrel's projectile only (4254)
+weap		-	0x308	v3	first person weapon offset	h2_weapons.c:4340	name was 'first person offset' (verify.py inferred it from the values)
+weap		-	0x34	ref	model	h2_weapons.c:4381	object root model reference = hlmt; render model is hlmt+0 (line 4386). Not read for ai_only kinds
+weap		-	0x94	block	attachments	h2_weapons.c:5023	element 0x18; loops_read (5022) and light_read (5129) iterate every element
+weap		-	0xC4	f32	multiplayer on-ground scale	h2_weapons.c:4218	also read from eqip (ammo box, grenades, powerups) at the same offset: 5094,5259,5283; name was '?ground_scale (multiplayer on-ground scale)' (verify.py inferred it from the values)
+weap	attachments	0x18	0x0	ref	type	h2_weapons.c:5030	lsnd (looping sound) in loops_read; ligh (light) in light_read:5136
+weap	attachments	0x18	0x10	sid	primary scale	h2_weapons.c:5044	function name: matched with strstr 'firing'/'overheat' (lsnd) or equal 'illumination' (ligh)
+weap	attachments	0x18	0x8	sid	marker	h2_weapons.c:5145	muzzle light marker name; read only for 'ligh' attachments whose primary scale is named 'illumination'
+weap	barrels	0xEC	0x0	flags32	flags	h2_weapons.c:4228	name was 'barrel flags' (verify.py inferred it from the values)
+weap	barrels	0xEC	0x10	f32	deceleration time	h2_weapons.c:4232	seconds; name was '?rate of fire fall time' (verify.py inferred it from the values)
+weap	barrels	0xEC	0x1C	s16	?burst shots	h2_weapons.c:4233	shots a burst
+weap	barrels	0xEC	0x20	f32	fire recovery time	h2_weapons.c:4234	seconds after burst; name was '?burst recovery' (verify.py inferred it from the values)
+weap	barrels	0xEC	0x2E	s16	rounds between tracers	h2_weapons.c:4242	0 = every round; name was '?rounds between tracers' (verify.py inferred it from the values)
+weap	barrels	0xEC	0x38	f32	error rise time	h2_weapons.c:4237	error_times[0]
+weap	barrels	0xEC	0x3C	f32	error fall time	h2_weapons.c:4238	error_times[1]
+weap	barrels	0xEC	0x48	f32	dual error rise time	h2_weapons.c:4158	dual_error_times[0] (barrel rules read 4158)
+weap	barrels	0xEC	0x4C	f32	dual error fall time	h2_weapons.c:4159	
+weap	barrels	0xEC	0x4	f32	rounds per second min	h2_weapons.c:4229	rounds_per_second
+weap	barrels	0xEC	0x58	f32	dual error minimum	h2_weapons.c:4160	
+weap	barrels	0xEC	0x5C	f32	dual error angle min	h2_weapons.c:4161	
+weap	barrels	0xEC	0x60	f32	dual error angle max	h2_weapons.c:4162	
+weap	barrels	0xEC	0x64	f32	dual damage scale	h2_weapons.c:4163	
+weap	barrels	0xEC	0x6A	s16	projectiles per shot	h2_weapons.c:4241	
+weap	barrels	0xEC	0x6C	f32	distribution angle	h2_weapons.c:4247	
+weap	barrels	0xEC	0x70	f32	error minimum	h2_weapons.c:4239	
+weap	barrels	0xEC	0x74	f32	error angle min	h2_weapons.c:4235	error_angle[0]; radians
+weap	barrels	0xEC	0x78	f32	error angle max	h2_weapons.c:4236	error_angle[1]; radians
+weap	barrels	0xEC	0x7c	f32	first person offset forward	h2_weapons.c:4246	barrel first-person offset (where a player's projectile starts from the camera)
+weap	barrels	0xEC	0x80	f32	first person offset left	h2_weapons.c:4246	barrel first-person offset (where a player's projectile starts from the camera)
+weap	barrels	0xEC	0x84	f32	first person offset up	h2_weapons.c:4246	barrel first-person offset (where a player's projectile starts from the camera)
+weap	barrels	0xEC	0x8C	ref	projectile	h2_weapons.c:4248	proj; primary barrel at 4248, second barrel at 4254
+weap	barrels	0xEC	0x8	f32	rounds per second max	h2_weapons.c:4230	rounds_per_second_maximum
+weap	barrels	0xEC	0xA0	f32	illumination recovery time	h2_weapons.c:5150	muzzle light recovery (light_read)
+weap	barrels	0xEC	0xA4	f32	heat generated per round	h2_weapons.c:4243	
+weap	barrels	0xEC	0xA8	f32	age generated per round	h2_weapons.c:4244	battery age a round
+weap	barrels	0xEC	0xB0	f32	recoil angle min	h2_weapons.c:4168	view angle change a shot
+weap	barrels	0xEC	0xB4	f32	recoil angle max	h2_weapons.c:4169	
+weap	barrels	0xEC	0xB8	f32	recoil rise time	h2_weapons.c:4170	
+weap	barrels	0xEC	0xBC	f32	recoil fall time	h2_weapons.c:4171	
+weap	barrels	0xEC	0xC0	enum16	angle change function	h2_weapons.c:4172	name was 'recoil function' (verify.py inferred it from the values)
+weap	barrels	0xEC	0xC	f32	acceleration time	h2_weapons.c:4231	seconds; plasma rifle spin up; name was '?rate of fire rise time' (verify.py inferred it from the values)
+weap	barrels	0xEC	0xE4	block	firing effects	h2_weapons.c:4474	element 0x34; first barrel only; at most 2 elements (H2W_FIRING_EFFECTS)
+weap	barrels/firing effects	0x34	0x4	ref	firing effect	h2_weapons.c:4478	effe; only its sound is taken (h2w_effect_sound)
+weap	first person	0x10	0x0	ref	first person model	h2_weapons.c:4391	hlmt? render model 'mode' fed to model_add (treated as mode tag)
+weap	first person	0x10	0x8	ref	first person animations	h2_weapons.c:4392	jmad graph
+weap	magazines	0x5C	0x10	f32	reload time	h2_weapons.c:4204	first element only; seconds (Halo 2 plays the animation length)
+weap	magazines	0x5C	0x14	s16	rounds reloaded	h2_weapons.c:4205	first element only
+weap	magazines	0x5C	0x54	block	magazines	h2_weapons.c:4210	element 0xC; first element only
+weap	magazines	0x5C	0x6	s16	rounds total initial	h2_weapons.c:4200	first element only; name was 'rounds initial' (verify.py inferred it from the values)
+weap	magazines	0x5C	0x8	s16	rounds total maximum	h2_weapons.c:4201	first element only; name was 'rounds maximum' (verify.py inferred it from the values)
+weap	magazines	0x5C	0xA	s16	rounds loaded maximum	h2_weapons.c:4202	first element only; name was 'rounds loaded' (verify.py inferred it from the values)
+weap	magazines	0x5C	0xC	s16	rounds held	h2_weapons.c:4203	first element only
+weap	magazines/magazines	0xC	0x0	s16	rounds	h2_weapons.c:4212	first element only
+weap	magazines/magazines	0xC	0x4	ref	equipment	h2_weapons.c:4213	ammo box equipment (eqip); first element only
+weap	new triggers	0x40	0x6	enum16	?trigger_behavior	h2_weapons.c:4220	first element only
+weap	new triggers	0x40	0x8	bidx	primary barrel	h2_weapons.c:4136	index into barrels; out of range -> 0; trigger 0 only
+weap	new triggers	0x40	0xA	bidx	secondary barrel	h2_weapons.c:4138	index into barrels; if != primary it is the second barrel (plasma pistol overcharge); else barrel 1 when primary==0; trigger 0 only
+scnr		-	0xF8	block	player starting profile	h2_level.c:23221	element 0x44; campaign only
+
+phmo	node edges	0x24	0x4	bidx	node a	h2_jolt_ragdoll.c:20	comment only (nodes +4 and +6): dumped to check the element stride
+phmo	node edges	0x24	0x6	bidx	node b	h2_jolt_ragdoll.c:20	comment only: dumped to check the element stride
