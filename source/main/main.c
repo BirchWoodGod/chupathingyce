@@ -9191,6 +9191,20 @@ static void main_test_autoplay(
 			press would) */
 			/* (housekeeping loops - breadcrumbs, ambient dialogue, kill
 			volumes - wait on places all over the level: not followed) */
+			/* (the level's end waiting on a device - b40's game_win_script on
+			the control room door - is not pushed while any volume is still
+			waited for: the push ended b40 a minute in) */
+			if (object_scripts[n] && (strstr(object_scripts[n], "win") || strstr(object_scripts[n], "outro") ||
+				main_test_ends_with(object_scripts[n], "_end")))
+			{
+				long v;
+
+				for (v = 0; v < count && (volumes[v] < 0 || !scripts[v] || strstr(scripts[v], "music") ||
+					strstr(scripts[v], "kill") || strstr(scripts[v], "breadcrumb")); v++)
+					;
+				if (v < count)
+					continue;
+			}
 			if (!object_scripts[n] || strstr(object_scripts[n], "breadcrumb") || strstr(object_scripts[n], "kill") ||
 				strstr(object_scripts[n], "music") || main_test_ends_with(object_scripts[n], "_amb") || strstr(object_scripts[n], "flavor") ||
 				strstr(object_scripts[n], "reminder") ||

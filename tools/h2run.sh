@@ -14,7 +14,7 @@
 #   real     cinematics watched, no step unless no beat came for 45 s (an "assist", in the timeline)
 # Environment:
 #   OUT=~/halo-test-out/h2run  where the runs go     BIN=<tree>/build/linux/halo
-#   LIMIT=seconds              the game time a mission gets (fast 1800, real 3600)
+#   LIMIT=seconds              the game time a mission gets (fast 2700, real 3600)
 #   SPEED=240                  the frame cap on a fixed tick (8x real time at 240)
 #   CMDS="L600:@shot x;..."    more test commands (tick:command, see main.c)
 #   MCC=... CE_MAPS=...        MCC's halo2 maps folder; a folder of Halo CE maps
@@ -37,7 +37,7 @@ SDL3_LIB=${SDL3_LIB:-$HOME/github/vitaprojects/halo-ce/sdl3-i686/lib}
 SPEED=${SPEED:-240}
 JOBS=${JOBS:-1}
 SHOTS=${SHOTS:-1}
-case $mode in fast) LIMIT=${LIMIT:-1800};; real) LIMIT=${LIMIT:-3600};; *) echo "mode: fast or real"; exit 2;; esac
+case $mode in fast) LIMIT=${LIMIT:-2700};; real) LIMIT=${LIMIT:-3600};; *) echo "mode: fast or real"; exit 2;; esac
 missions="00a_introduction 01a_tutorial 01b_spacestation 03a_oldmombasa 03b_newmombasa 04a_gasgiant 04b_floodlab
 05a_deltaapproach 05b_deltatowers 06a_sentinelwalls 06b_floodzone 07a_highcharity 07b_forerunnership 08a_deltacliffs 08b_deltacontrol"
 ce_missions="a10 a30 a50 b30 b40 c10 c20 c40 d20 d40"
