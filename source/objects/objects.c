@@ -5682,6 +5682,41 @@ void objects_update(
 		objects_scenery_update_pass++;
 	}
 #endif
+#ifdef HALO_LINUX
+	/* (HALO_PVS_LOG=1) the activation's census every 300 ticks: the clusters
+	the players' PVS holds, the objects in the game and those active (the
+	roots this loop updates; a child goes with its root) */
+	{
+		static int pvs_log_enabled = -1;
+		static unsigned long pvs_log_ticks, pvs_log_objects, pvs_log_active, pvs_log_clusters;
+
+		if (pvs_log_enabled < 0)
+			pvs_log_enabled = getenv("HALO_PVS_LOG") != NULL;
+		if (pvs_log_enabled)
+		{
+			struct object_header_datum const *h = (struct object_header_datum const *)object_header_data->data;
+			short c;
+
+			for (i = 0; i < object_header_data->count; i++, h++)
+			{
+				if (h->identifier)
+				{
+					pvs_log_objects++;
+					if (TEST_FLAG(h->flags, _object_header_active_bit))
+						pvs_log_active++;
+				}
+			}
+			for (c = 0; c < cluster_count; c++)
+				pvs_log_clusters += BIT_VECTOR_TEST_FLAG(active_cluster_bits, c) ? 1 : 0;
+			if (++pvs_log_ticks == 300)
+			{
+				platform_log("pvs census (300 ticks, tick %ld): clusters active %.1f of %d, objects %.1f, active %.1f",
+					game_time_get(), pvs_log_clusters / 300.0, cluster_count, pvs_log_objects / 300.0, pvs_log_active / 300.0);
+				pvs_log_ticks = pvs_log_objects = pvs_log_active = pvs_log_clusters = 0;
+			}
+		}
+	}
+#endif
 	object_header = (struct object_header_datum *)object_header_data->data;
 	for (i = 0; i<object_header_data->count; ++object_header)
 	{
