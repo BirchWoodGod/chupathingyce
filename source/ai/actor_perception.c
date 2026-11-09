@@ -1101,6 +1101,10 @@ struct actor_perception_definition_view
 	real maximum_peripheral_distance;
 };
 
+#ifdef HALO_LINUX
+extern real const *h2_ai_perception(long actor_index);
+#endif
+
 /* ---------- prototypes */
 
 static long actor_perception_qsort_compare_optional_props(
@@ -1488,6 +1492,24 @@ void actor_get_vision_distances(
 			actor_definition_get(actor->meta.definition_index);
 	real full_distance;
 	real partial_distance;
+#ifdef HALO_LINUX
+	/* port: Halo 2's perception entry for the actor's situation (this
+	view's names: central = the maximum vision angle, maximum = the
+	central, peripheral distance = the peripheral angle) */
+	extern real const *h2_ai_perception(long actor_index);
+	real const *h2_perception = h2_ai_perception(actor_index);
+	struct actor_perception_definition_view h2_view;
+
+	if (h2_perception)
+	{
+		h2_view = *definition;
+		h2_view.maximum_vision_angle = h2_perception[1];
+		h2_view.central_vision_angle = h2_perception[2];
+		h2_view.peripheral_distance = h2_perception[3];
+		h2_view.maximum_peripheral_distance = h2_perception[4];
+		definition = &h2_view;
+	}
+#endif
 
 	if (horizontal_angle > definition->peripheral_distance)
 	{
@@ -2548,6 +2570,16 @@ short actor_visibility_at_point(
 		real distance_squared;
 		real full_distance;
 		real partial_distance;
+#ifdef HALO_LINUX
+		/* port: Halo 2's perception entry for the actor's situation */
+		extern real const *h2_ai_perception(long actor_index);
+		real const *h2_perception = h2_ai_perception(actor_index);
+
+		if (h2_perception)
+		{
+			maximum_distance = h2_perception[0];
+		}
+#endif
 
 		if (firing_variant->ranged_combat.modified_vision_range > 0.0f)
 		{
@@ -2750,6 +2782,10 @@ short actor_audibility_at_point(
 		source_location->cluster_index != NONE)
 	{
 		real maximum_distance =
+#ifdef HALO_LINUX
+			/* port: Halo 2's perception entry for the actor's situation */
+			h2_ai_perception(actor_index) ? h2_ai_perception(actor_index)[5] :
+#endif
 			definition->perception.hearing_distance;
 		real encoded_distance = -1.0f;
 		real audible_distance = -1.0f;
@@ -6728,10 +6764,18 @@ void actor_perception_update(
 				{
 				case _actor_danger_zone_vehicle:
 					notice_chance = definition->perception.notice_vehicle_chance;
+#ifdef HALO_LINUX
+					if (h2_ai_perception(actor_index))
+						notice_chance = h2_ai_perception(actor_index)[7];
+#endif
 					goto test_notice_chance;
 
 				case _actor_danger_zone_projectile:
 					notice_chance = definition->perception.notice_projectile_chance;
+#ifdef HALO_LINUX
+					if (h2_ai_perception(actor_index))
+						notice_chance = h2_ai_perception(actor_index)[6];
+#endif
 				test_notice_chance:
 					if (notice_chance > 0.0f &&
 						real_seed_random(get_global_random_seed_address()) < notice_chance)
@@ -7045,14 +7089,26 @@ void actor_perception_update(
 
 					case _awareness_speed_noncombat:
 						awareness_delta = definition->perception.runtime_awareness_delta_non_combat;
+#ifdef HALO_LINUX
+						if (h2_ai_perception(actor_index))
+							awareness_delta = h2_ai_perception(actor_index)[10];
+#endif
 						break;
 
 					case _awareness_speed_guard:
 						awareness_delta = definition->perception.runtime_awareness_delta_guard;
+#ifdef HALO_LINUX
+						if (h2_ai_perception(actor_index))
+							awareness_delta = h2_ai_perception(actor_index)[9];
+#endif
 						break;
 
 					case _awareness_speed_combat:
 						awareness_delta = definition->perception.runtime_awareness_delta_combat;
+#ifdef HALO_LINUX
+						if (h2_ai_perception(actor_index))
+							awareness_delta = h2_ai_perception(actor_index)[8];
+#endif
 						break;
 
 					case _awareness_speed_instant:

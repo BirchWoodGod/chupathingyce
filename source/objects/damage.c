@@ -2383,6 +2383,13 @@ void object_cause_damage(
 				victim_player_index);
 			/* (HALO_H2_DAMAGE_LOG: a Halo 2 level's biped's damage) */
 			h2_damage_log(current_object_index, damage->definition_index, h2_shield_before, h2_body_before);
+			{
+				extern void h2_ai_fire_log_hit(long object_index, long owner_object_index, long definition_index, real shield_before,
+					real body_before);
+
+				h2_ai_fire_log_hit(current_object_index, damage->owner_object_index, damage->definition_index, h2_shield_before,
+					h2_body_before);
+			}
 #endif
 			if (TEST_FLAG(
 				being_damaged_flags,

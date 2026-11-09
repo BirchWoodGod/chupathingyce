@@ -613,6 +613,22 @@ static void actor_start_pause(
 	{
 		burst_separation *= 1.7f;
 	}
+#ifdef HALO_LINUX
+	/* port: Halo 2's blended pattern's separation, by the team's
+	difficulty (function_1fed70) */
+	{
+		extern real const *h2_ai_fire_pattern(long actor_index);
+		real const *h2_pattern = h2_ai_fire_pattern(actor_index);
+
+		if (h2_pattern)
+		{
+			burst_separation = actor_combat_real_random_range_inline(h2_pattern[10], h2_pattern[11])*
+				game_difficulty_get_team_value(
+					_game_difficulty_value_burst_separation,
+					actor->meta.team_index);
+		}
+	}
+#endif
 
 	actor->control.fire_state_timer = (short)(burst_separation*TICKS_PER_SECOND);
 
@@ -1203,6 +1219,10 @@ static void actor_start_burst(
 	struct actor_burst_geometry *burst_geometry;
 	struct actor_firing_pattern *firing_pattern;
 	real new_target_time;
+#ifdef HALO_LINUX
+	extern real const *h2_ai_fire_pattern(long actor_index);
+	real const *h2_pattern = h2_ai_fire_pattern(actor_index);
+#endif
 
 	if (actor->control.next_burst_secondary &&
 		!actor_combat_allow_special_fire_situation(
@@ -1261,6 +1281,13 @@ static void actor_start_burst(
 				burst_duration *= 0.6f;
 			}
 		}
+#ifdef HALO_LINUX
+		/* port: Halo 2's blended pattern's duration (function_1fe620) */
+		if (h2_pattern && !(actor->orders.combat.override_burst_duration > 0.0f))
+		{
+			burst_duration = actor_combat_real_random_range_inline(h2_pattern[8], h2_pattern[9]);
+		}
+#endif
 		actor->control.fire_state_timer = (short)(burst_duration*TICKS_PER_SECOND);
 	}
 
@@ -1279,10 +1306,28 @@ static void actor_start_burst(
 		{
 			burst_error = 2.0f*burst_error + DEGREES_TO_RADIANS(1.0f);
 		}
+#ifdef HALO_LINUX
+		/* port: Halo 2's: the blended pattern's error, no difficulty
+		scale (0: the weapon's own error, weapons.c) */
+		if (h2_pattern)
+		{
+			burst_error = h2_pattern[13];
+		}
+#endif
 		actor->control.burst_error = burst_error;
 	}
 
 	actor->control.burst_damage_modifier = 0.0f;
+#ifdef HALO_LINUX
+	if (h2_pattern)
+	{
+		if (h2_pattern[12] > 0.0f)
+		{
+			actor->control.burst_damage_modifier = h2_pattern[12];
+		}
+	}
+	else
+#endif
 	if (firing_variant_definition->ranged_combat.weapon_damage_modifier > 0.0f)
 	{
 		actor->control.burst_damage_modifier =
@@ -1411,13 +1456,42 @@ static void actor_start_burst(
 			origin_radius *= 2.0f;
 			return_radius *= 2.0f;
 		}
+#ifdef HALO_LINUX
+		/* port: Halo 2's blended pattern's geometry, no difficulty scale,
+		the radii held inside its maximum error angle (function_1fe620) */
+		if (h2_pattern)
+		{
+			real distance = (real)sqrt(distance_squared3d(&actor->input.position.head_position, &target));
 
+			origin_angle = actor_combat_real_random_range_inline(-h2_pattern[4], h2_pattern[4]);
+			return_angle = actor_combat_real_random_range_inline(-h2_pattern[7], h2_pattern[7]) + origin_angle;
+			origin_radius = h2_pattern[3];
+			return_radius = actor_combat_real_random_range_inline(h2_pattern[5], h2_pattern[6]);
+			if (origin_radius > 0.0f && distance > 0.0f && atan2(origin_radius, distance) > h2_pattern[15])
+			{
+				origin_radius = (real)tan(h2_pattern[15])*distance;
+			}
+			if (return_radius > 0.0f && distance > 0.0f && atan2(return_radius, distance) > h2_pattern[15]*2.0f)
+			{
+				return_radius = (real)tan(h2_pattern[15]*2.0f)*distance;
+			}
+		}
+#endif
+
+		real angular_velocity = burst_geometry->burst_maximum_angular_velocity;
+
+#ifdef HALO_LINUX
+		if (h2_pattern)
+		{
+			angular_velocity = h2_pattern[14];
+		}
+#endif
 		if (actor->control.fire_state_timer > 0 &&
-			burst_geometry->burst_maximum_angular_velocity > 0.0f)
+			angular_velocity > 0.0f)
 		{
 			real burst_ticks = actor->control.fire_state_timer;
 			real sweep_angle = MIN(
-				burst_ticks*burst_geometry->burst_maximum_angular_velocity*(1.0f/TICKS_PER_SECOND),
+				burst_ticks*angular_velocity*(1.0f/TICKS_PER_SECOND),
 				_pi/4.0f);
 			real maximum_origin_radius = tangent(sweep_angle)*actor->control.current_fire_target_range;
 
@@ -1468,6 +1542,14 @@ static void actor_start_burst(
 			&actor->control.burst_initial_position,
 			&actor->control.burst_relative_position,
 			&actor->control.burst_target);
+#ifdef HALO_LINUX
+		{
+			extern void h2_ai_fire_log_burst(long actor_index, real distance, real origin_radius, real return_radius, real error, short ticks);
+
+			h2_ai_fire_log_burst(actor_index, (real)sqrt(distance_squared3d(&actor->input.position.head_position, &target)),
+				origin_radius, return_radius, actor->control.burst_error, actor->control.fire_state_timer);
+		}
+#endif
 	}
 
 	if (actor->state.combat_status >= _actor_combat_status_visible)
@@ -2064,6 +2146,16 @@ void actor_combat_update(
 		}
 	}
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 actor's blend between its weapon's two firing
+	patterns (port/linux/game/h2_ai.c h2_ai_fire_update) */
+	{
+		extern void h2_ai_fire_update(long actor_index, short state, boolean changed);
+
+		h2_ai_fire_update(actor_index, actor->control.fire_state, actor->control.current_fire_target_timer == 0);
+	}
+#endif
+
 	{
 		short new_state = NONE;
 
@@ -2164,11 +2256,30 @@ void actor_combat_update(
 				struct prop_datum *prop = prop_get(actor->control.current_fire_target_prop_index);
 				real target_tracking;
 				real target_leading;
+#ifdef HALO_LINUX
+				real h2_tracking, h2_leading;
+#endif
 
 				actor_debug_info->burst_last_known_position = prop->center_of_mass;
 				ignore_unit_index = prop->attached_to_unit_index;
 
 				target_tracking = firing_variant_definition->ranged_combat.target_track_fraction;
+				target_leading = firing_variant_definition->ranged_combat.target_lead_fraction;
+#ifdef HALO_LINUX
+				/* port: Halo 2's blended pattern's tracking and leading */
+				{
+					extern real const *h2_ai_fire_pattern(long actor_index);
+					real const *h2_pattern = h2_ai_fire_pattern(actor_index);
+
+					if (h2_pattern)
+					{
+						target_tracking = h2_pattern[1];
+						target_leading = h2_pattern[2];
+					}
+				}
+				h2_tracking = target_tracking;
+				h2_leading = target_leading;
+#endif
 				target_tracking += game_difficulty_get_team_value(
 					_game_difficulty_value_target_tracking,
 					actor->meta.team_index);
@@ -2184,12 +2295,18 @@ void actor_combat_update(
 					point_from_line3d(
 						&actor->control.burst_origin,
 						&tracking_vector,
+#ifdef HALO_LINUX
+						h2_tracking,
+#else
 						firing_variant_definition->ranged_combat.target_track_fraction,
+#endif
 						&actor->control.burst_origin);
 				}
 				actor_debug_info->burst_tracked_position = actor->control.burst_origin;
 
+#ifndef HALO_LINUX
 				target_leading = firing_variant_definition->ranged_combat.target_lead_fraction;
+#endif
 				target_leading += game_difficulty_get_team_value(
 					_game_difficulty_value_target_leading,
 					actor->meta.team_index);
@@ -2208,7 +2325,11 @@ void actor_combat_update(
 					point_from_line3d(
 						&actor->control.burst_origin,
 						&lead_vector,
+#ifdef HALO_LINUX
+						h2_leading,
+#else
 						firing_variant_definition->ranged_combat.target_lead_fraction,
+#endif
 						&actor->control.burst_origin);
 				}
 			}
@@ -2371,6 +2492,17 @@ void actor_combat_update(
 			if (fire_primary)
 			{
 				real rate_of_fire = firing_variant_definition->ranged_combat.rate_of_fire;
+#ifdef HALO_LINUX
+				/* port: Halo 2's blended pattern's rate (below 0.0001 the
+				trigger held), no difficulty scale (function_1fc7e0) */
+				extern real const *h2_ai_fire_pattern(long actor_index);
+				real const *h2_pattern = h2_ai_fire_pattern(actor_index);
+
+				if (h2_pattern)
+				{
+					rate_of_fire = h2_pattern[0] < 0.0001f ? 0.0f : h2_pattern[0];
+				}
+#endif
 
 				if (actor->control.overcharging_weapon)
 				{
@@ -2389,6 +2521,10 @@ void actor_combat_update(
 
 					primary_trigger = TRUE;
 					primary_trigger_value = 1.0f;
+#ifdef HALO_LINUX
+					if (!h2_pattern)
+#endif
+					{
 					rate_of_fire *= game_difficulty_get_team_value(
 						_game_difficulty_value_rate_of_fire,
 						actor->meta.team_index);
@@ -2400,6 +2536,7 @@ void actor_combat_update(
 					if (firing_pattern && firing_pattern->rate_of_fire_modifier > 0.0f)
 					{
 						rate_of_fire *= firing_pattern->rate_of_fire_modifier;
+					}
 					}
 					actor_debug_info->shooting_rof = rate_of_fire;
 					trigger_delay = (short)fast_ftol(TICKS_PER_SECOND/rate_of_fire);
