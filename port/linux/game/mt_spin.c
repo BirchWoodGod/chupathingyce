@@ -325,14 +325,19 @@ int halo_mt_spin_workers(void)
 	return spin.count;
 }
 
+/* (the game's thread as it starts the tick, then the tick itself as its
+update begins: the second call finds the window open) */
 void halo_mt_spin_tick_begin(void)
 {
 	if (!spin.count)
 		return;
-	stats.ticks++;
-	__atomic_store_n(&spin.tick_open, 1, __ATOMIC_SEQ_CST);
-	helpers_wake();
-	if (bench_tick > 0 && stats.ticks % (unsigned long)bench_tick == 0)
+	if (!__atomic_load_n(&spin.tick_open, __ATOMIC_SEQ_CST))
+	{
+		__atomic_store_n(&spin.tick_open, 1, __ATOMIC_SEQ_CST);
+		helpers_wake();
+	}
+	/* (the bench from the tick's own call, with the tick's view) */
+	if (bench_tick > 0 && halo_epoch_on_mutator_inline() && (stats.ticks + 1) % (unsigned long)bench_tick == 0)
 		spin_bench("in the tick");
 }
 
@@ -340,6 +345,7 @@ void halo_mt_spin_tick_end(void)
 {
 	if (!spin.count)
 		return;
+	stats.ticks++;
 	__atomic_store_n(&spin.tick_open, 0, __ATOMIC_SEQ_CST);
 	halo_mt_spin_stats_tick();
 }

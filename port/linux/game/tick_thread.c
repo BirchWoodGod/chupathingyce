@@ -426,6 +426,11 @@ void halo_tick_thread_start(float delta)
 {
 	pending_delta = delta;
 	render_tick_poses_tick_started();
+	/* (perf/parallel-tick-2) the tick's helpers woken here, by the game's
+	thread, alongside the tick: they are spinning by the time the tick's
+	first phase begins (a semaphore wake-up is 40+ us on the Vita; the AI
+	phase begins within that of the tick's start) */
+	halo_mt_spin_tick_begin();
 	tick_publish_begin();
 	__atomic_store_n(&started, started + 1, __ATOMIC_RELEASE);
 	tick_publish_end(TICK_WAITER);
