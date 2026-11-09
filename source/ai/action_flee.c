@@ -395,6 +395,48 @@ boolean action_flee_setup(
 	return success;
 }
 
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE) && !defined(HALO_VITA)
+void h2_range_stat(long actor_index, char const *key, long value);
+#define RANGE_STAT(actor_index, key, value) h2_range_stat((actor_index), (key), (long)(value))
+#else
+#define RANGE_STAT(actor_index, key, value) ((void)0)
+#endif
+
+#ifdef HALO_LINUX
+extern boolean h2_player_physics_level(void);
+
+/* port: Halo 2's retreat from a dead leader (leader_dead_retreat, retail
+0x1b52a0, into the retreat behaviour 0x38: its flee 0x3a, then its cower
+0x3b, action_guard.c): the H2EK tag test's leaderless Grunts run 7-11 wu
+and cower ("cower" lines); this engine's fled to the end of the fight. The
+flee ends where it gets to by the character's cower timeout (Grunt 5-7 s:
+the real Grunts' run, ~9 wu at their 1.3 wu/s), kept in the actor
+definition's panic block (h2_ai.c: its unused words 0 and 1) */
+static void action_flee_h2_retreat_begin(
+	long actor_index,
+	struct flee_state_data *state_data)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+	struct actor_definition *definition = actor_definition_get(actor->meta.definition_index);
+	real timeout_lower = *(real const *)&definition->panic.unused[0];
+	real timeout_upper = *(real const *)&definition->panic.unused[1];
+	real forced, timeout;
+
+	state_data->h2_retreat = FALSE;
+	if (!h2_player_physics_level() || state_data->panic_type != _actor_panic_friend_leader_type_killed)
+		return;
+	forced = real_seed_random_range(get_global_random_seed_address(),
+		definition->panic.cower_time_lower_bound, definition->panic.cower_time_upper_bound);
+	timeout = real_seed_random_range(get_global_random_seed_address(), timeout_lower, timeout_upper);
+	if (timeout < forced)
+		timeout = forced;
+	state_data->h2_retreat = TRUE;
+	state_data->h2_retreat_forced_ticks = (short)(forced * 30.0f);
+	state_data->h2_retreat_timeout_ticks = (short)(timeout * 30.0f);
+	RANGE_STAT(actor_index, "retreat_begin", state_data->h2_retreat_timeout_ticks);
+}
+#endif
+
 void action_flee_begin(
 	long actor_index)
 {
@@ -402,6 +444,9 @@ void action_flee_begin(
 	struct flee_state_data *state_data = &actor->state.action_data.flee;
 
 	state_data->flee_timer = 0;
+#ifdef HALO_LINUX
+	action_flee_h2_retreat_begin(actor_index, state_data);
+#endif
 	if (state_data->panic_type > _actor_panic_none)
 	{
 		actor->state.searching = FALSE;
@@ -428,6 +473,19 @@ void action_flee_update(
 	{
 		state_data->forced_flee_ticks -= 1;
 	}
+#ifdef HALO_LINUX
+	/* port: Halo 2's retreat ends at its cower timeout wherever the actor
+	got to (action_flee_h2_retreat_begin; its cower: action_guard.c) */
+	if (state_data->h2_retreat)
+	{
+		if (state_data->h2_retreat_forced_ticks > 0)
+			state_data->h2_retreat_forced_ticks -= 1;
+		if (state_data->h2_retreat_timeout_ticks > 0)
+			state_data->h2_retreat_timeout_ticks -= 1;
+		if (state_data->h2_retreat_timeout_ticks == 0)
+			state_data->done_fleeing = TRUE;
+	}
+#endif
 
 	if (state_data->flee_stationary_ticks > 0)
 	{

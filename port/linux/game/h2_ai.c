@@ -1246,6 +1246,14 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		a->panic.panic_leader_type = c->ce_type == _actor_grunt ? _actor_elite : _actor_none;
 		a->panic.panic_chance_leader_type_killed = readf_or(cache, r ? r + 0x2C : 0, 0.0f);
 		a->panic.panic_damage_threshold = 0.0f;
+		/* (the cower timeout, which this engine's panic has no field for: its
+		unused words 0 and 1 - action_flee.c's Halo 2 retreat) */
+		{
+			real timeout_lower = readf_or(cache, r ? r + 0x1C : 0, 5.0f), timeout_upper = readf_or(cache, r ? r + 0x20 : 0, 7.0f);
+
+			memcpy(&a->panic.unused[0], &timeout_lower, sizeof(real));
+			memcpy(&a->panic.unused[1], &timeout_upper, sizeof(real));
+		}
 	}
 	/* defensive (Halo 2's cover and evasion) */
 	{
@@ -2456,7 +2464,10 @@ static struct
 	long deaths, last_report_time;
 	/* (the log: who killed whom) each unit watched, its squad (Halo 2's;
 	NONE: a player's) */
-	struct { long unit_index; short squad; boolean dead; long encounter; short ce_squad; } watched[RT_MAXIMUM_ACTORS + 16];
+	struct { long unit_index; short squad; boolean dead; long encounter; short ce_squad; short type; short team; } watched[RT_MAXIMUM_ACTORS + 16];
+	/* (h2_ai_unit_killed_by_script) the units ai_kill killed lately (no leader-dead retreat for them) */
+	long script_killed[32];
+	short script_killed_next;
 	short watched_count;
 	long kills_by_player, kills_by_ai, player_deaths;
 	long last_update_time;
@@ -7922,6 +7933,10 @@ H2_ALIGN boolean h2_ai_leader_killed(
 
 	if (!rt.loaded)
 		return TRUE;
+	/* (a Halo 2 campaign level: the leader's death retreats its clump as it
+	happens - leader_dead_retreat -, not as this engine's actors perceive it) */
+	if (!getenv("HALO_H2_PERCEIVED_LEADER_DEATH"))
+		return FALSE;
 	if (dead_unit_index != NONE && object_try_and_get(dead_unit_index) &&
 		strstr(tag_get_name(object_get(dead_unit_index)->definition_index), "brute"))
 	{
@@ -10591,6 +10606,146 @@ static long unit_killer(long unit_index)
 	return best;
 }
 
+/* (source/ai: action_guard.c's cower, ...) a vocalization a Halo 2 behaviour makes that this engine's
+dialogue has no type for ("cower"): the test range counts it; the Halo 2 dialogue system plays its line */
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+void h2_range_stat(long actor_index, char const *key, long value);
+#endif
+H2_ALIGN void h2_ai_behaviour_voice(
+	long unit_index,
+	char const *vocalization)
+{
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+	char key[48];
+
+	snprintf(key, sizeof(key), "voice_%s", vocalization);
+	h2_range_stat(unit_index, key, 1);
+#endif
+	(void)unit_index;
+	(void)vocalization;
+}
+
+/* (actors.c actor_kill: ai_kill and the like) a unit a script kills: Halo 2's actors do not react to it as a death (the
+H2EK tag test's Grunts fight on when their Elites are ai_kill-ed and retreat when they are shot) */
+H2_ALIGN void h2_ai_unit_killed_by_script(
+	long unit_index)
+{
+	if (unit_index == NONE)
+		return;
+	rt.script_killed[rt.script_killed_next] = unit_index;
+	rt.script_killed_next = (short)((rt.script_killed_next + 1) % (short)NUMBEROF(rt.script_killed));
+}
+
+/* Halo 2's leader-dead retreat (retail 0x1b52a0, the retreat impulse
+0x3e): when an actor of the type that leads an actor's type dies in its
+clump and no other of that type is left in it, the actor retreats (the
+character's leader dead retreat chance: a Grunt's 1.0) from its target -
+to cover, a cower, back to fighting (action_flee.c, action_guard.c). It
+does not wait to see or hear the death, as this engine's panic does (its
+death scream or the corpse in view: an Elite shot by no one, or out of
+sight, left its Grunts fighting), and a scripted death (ai_kill, the act
+of god) leaves them be - the H2EK tag test's Grunts do not react to an
+ai_kill of their Elites and retreat 11 of 13 when they are shot. The
+clump (0x502420, its forming not decompiled) is taken as the actor's
+squad and the friends within 10 wu of it */
+#define H2_CLUMP_RADIUS 10.0f
+H2_ALIGN static boolean clump_has(struct actor_datum const *actor, long actor_index, short type, short team, long encounter,
+	real_point3d const *at, long excluded_unit)
+{
+	struct data_iterator iterator;
+	struct actor_datum *other;
+
+	data_iterator_new(&iterator, actor_data);
+	while ((other = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct object_datum *unit;
+
+		if (iterator.datum_index == actor_index || other->meta.type != type || other->meta.team_index != team ||
+			other->meta.unit_index == NONE || other->meta.unit_index == excluded_unit ||
+			(unit = object_try_and_get(other->meta.unit_index)) == NULL || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+		{
+			continue;
+		}
+		if ((encounter != NONE && other->meta.encounter_index == encounter) ||
+			distance_squared3d(&other->input.position.body_position, at) < H2_CLUMP_RADIUS * H2_CLUMP_RADIUS)
+		{
+			return TRUE;
+		}
+	}
+	(void)actor;
+	return FALSE;
+}
+
+H2_ALIGN static void leader_dead_retreat(long dead_unit_index, short dead_type, short dead_team, long dead_encounter)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+	real_point3d dead_at;
+
+	if (dead_type == NONE || getenv("HALO_H2_PERCEIVED_LEADER_DEATH"))
+		return;
+	object_get_origin(dead_unit_index, &dead_at);
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct actor_definition const *definition;
+		struct object_datum *unit;
+		long threat;
+
+		if (actor->meta.unit_index == NONE || actor->meta.team_index != dead_team || actor->meta.swarm ||
+			(unit = object_try_and_get(actor->meta.unit_index)) == NULL || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+		{
+			continue;
+		}
+		definition = actor_definition_get(actor->meta.definition_index);
+		if (definition->panic.panic_leader_type != dead_type)
+			continue;
+		/* (what it retreats from: its target, else the nearest enemy it knows of - none, no retreat: 0x1b56b0) */
+		threat = actor->target.target_prop_index;
+		if (threat == NONE)
+		{
+			struct prop_iterator props;
+			struct prop_datum *prop;
+			real nearest = 0.0f;
+
+			prop_iterator_new(&props, iterator.datum_index);
+			while ((prop = prop_iterator_next(&props)) != NULL)
+			{
+				if (prop->enemy && !prop->dead && prop->state >= _prop_state_becoming_unacknowledged &&
+					prop->state <= _prop_state_acknowledged && (threat == NONE || prop->distance < nearest))
+				{
+					threat = props.index;
+					nearest = prop->distance;
+				}
+			}
+		}
+		if (threat == NONE)
+			continue;
+		/* (the dead one was in its clump, and none of its type is left there) */
+		if (!(dead_encounter != NONE && actor->meta.encounter_index == dead_encounter) &&
+			!(distance_squared3d(&actor->input.position.body_position, &dead_at) < H2_CLUMP_RADIUS * H2_CLUMP_RADIUS))
+		{
+			continue;
+		}
+		if (clump_has(actor, iterator.datum_index, dead_type, dead_team, actor->meta.encounter_index, &actor->input.position.body_position, dead_unit_index))
+			continue;
+		if (actor->stimuli.panic_type < 8 /* _actor_panic_friend_leader_type_killed */ &&
+			real_seed_random(get_global_random_seed_address()) < definition->panic.panic_chance_leader_type_killed)
+		{
+			actor->stimuli.panic_type = 8;
+			actor->stimuli.panic_prop_index = threat;
+			actor_set_dormant(iterator.datum_index, FALSE);
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+			{
+				void h2_range_stat(long actor_index, char const *key, long value);
+
+				h2_range_stat(iterator.datum_index, "leader_dead_retreat", 1);
+			}
+#endif
+		}
+	}
+}
+
 /* the AI's units and the players' watched: each death logged with who did
 it */
 H2_ALIGN static void kills_update(void)
@@ -10619,6 +10774,8 @@ H2_ALIGN static void kills_update(void)
 			rt.watched[rt.watched_count].ce_squad = actor->meta.squad_index;
 			rt.watched[rt.watched_count].squad = squad;
 			rt.watched[rt.watched_count].dead = FALSE;
+			rt.watched[rt.watched_count].type = actor->meta.type;
+			rt.watched[rt.watched_count].team = actor->meta.team_index;
 			rt.watched_count++;
 		}
 	}
@@ -10633,6 +10790,8 @@ H2_ALIGN static void kills_update(void)
 			rt.watched[rt.watched_count].ce_squad = NONE;
 			rt.watched[rt.watched_count].squad = NONE;
 			rt.watched[rt.watched_count].dead = FALSE;
+			rt.watched[rt.watched_count].type = NONE;
+			rt.watched[rt.watched_count].team = NONE;
 			rt.watched_count++;
 		}
 	}
@@ -10719,6 +10878,14 @@ H2_ALIGN static void kills_update(void)
 					rt.kills_by_ai++;
 			}
 			platform_log("h2 ai: kill: %s (%s) killed by %s", victim, rt.watched[k].squad == NONE ? "player" : "actor", killer);
+			short x;
+
+			for (x = 0; x < (short)NUMBEROF(rt.script_killed) && rt.script_killed[x] != rt.watched[k].unit_index; x++)
+				;
+			if (rt.watched[k].squad != NONE && x == (short)NUMBEROF(rt.script_killed))
+			{
+				leader_dead_retreat(rt.watched[k].unit_index, rt.watched[k].type, rt.watched[k].team, rt.watched[k].encounter);
+			}
 		}
 		rt.watched[k] = rt.watched[--rt.watched_count];
 		k--;

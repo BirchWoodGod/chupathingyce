@@ -800,7 +800,12 @@ struct action_specification const global_action_functions[NUMBER_OF_ACTOR_ACTION
 		4,
 		"flee",
 		&global_real_argb_yellow,
+#ifdef HALO_LINUX
+		/* (port: with Halo 2's retreat fields after the original 48 bytes) */
+		sizeof(struct flee_state_data),
+#else
 		48u,
+#endif
 		2,
 		&action_flee_begin,
 		&action_flee_perform,
@@ -832,7 +837,12 @@ struct action_specification const global_action_functions[NUMBER_OF_ACTOR_ACTION
 		6,
 		"guard",
 		&global_real_argb_salmon,
+#ifdef HALO_LINUX
+		/* (port: with Halo 2's cower fields after the original 68 bytes) */
+		sizeof(struct guard_state_data),
+#else
 		68u,
+#endif
 		1,
 		&action_guard_begin,
 		&action_guard_perform,
@@ -1771,6 +1781,12 @@ boolean actor_action_can_stop_guarding(
 
 	if (actor->state.action_data.guard.cower)
 	{
+#ifdef HALO_LINUX
+		/* port: Halo 2's cower is not left before its forced cower time
+		(0x1adff0; action_guard.c) */
+		if (actor->state.action_data.guard.h2_cower && actor->state.action_data.guard.h2_cower_forced_ticks > 0)
+			return FALSE;
+#endif
 		return (boolean)(actor->state.combat_status >=
 			cower_investigate_threshold);
 	}

@@ -169,6 +169,13 @@ struct guard_state_data
 
 	long guard_look_prop_index;
 	boolean guard_look_until_reached_point;
+#ifdef HALO_LINUX
+	/* port: Halo 2's retreat's cower (action_guard.c): its forced cower ticks
+	left, and when the next "cower" line is due */
+	short h2_cower_forced_ticks;
+	short h2_cower_voice_ticks;
+	boolean h2_cower;
+#endif
 };
 
 struct flee_state_data
@@ -189,6 +196,13 @@ struct flee_state_data
 	long flee_prop_index;
 	boolean has_approach_point;
 	real_point3d approach_point;
+#ifdef HALO_LINUX
+	/* port: Halo 2's retreat (a leader's death: action_flee.c) - its forced
+	cower and cower timeout, ticks left since the retreat began */
+	boolean h2_retreat;
+	short h2_retreat_forced_ticks;
+	short h2_retreat_timeout_ticks;
+#endif
 };
 
 struct pursuit_location
@@ -373,6 +387,12 @@ struct avoid_state_data
 {
 	long pad;
 };
+
+#ifdef HALO_LINUX
+/* (the port's fields fit the union's old size: the actor's layout does not move) */
+typedef char flee_state_data_port_size_assert[sizeof(struct flee_state_data) <= 128 ? 1 : -1];
+typedef char guard_state_data_port_size_assert[sizeof(struct guard_state_data) <= 128 ? 1 : -1];
+#endif
 
 struct action_state_data
 {
