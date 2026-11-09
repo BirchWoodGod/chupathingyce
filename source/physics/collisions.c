@@ -2330,7 +2330,11 @@ static boolean object_test_vector(
 				struct collision_model_test_vector_result result;
 
 				if (collision_model_instance_new(&instance, object_index) &&
+#ifdef HALO_LINUX
+					collision_model_test_vector_before(&instance, bsp_flags, point, vector, collision->t, &result) &&
+#else
 					collision_model_test_vector(&instance, bsp_flags, point, vector, &result) &&
+#endif
 					collision->t > result.bsp_result.t)
 				{
 					collision->type = _collision_result_object;

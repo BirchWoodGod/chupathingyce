@@ -266,7 +266,8 @@ static boolean model_line_misses_bound(
 	real_matrix4x3 const *matrix,
 	struct collision_bsp const *bsp,
 	real_point3d const *point,
-	real_vector3d const *vector)
+	real_vector3d const *vector,
+	real maximum_t)
 {
 	real_point3d local_center, center;
 	real local_radius, radius, along, length_squared, t;
@@ -275,7 +276,12 @@ static boolean model_line_misses_bound(
 	if (!model_line_bounds_on() || !collision_bsp_vector_bound(bsp, &local_center, &local_radius) ||
 		!model_bound_world(matrix, &local_center, local_radius, &center, &radius))
 		return FALSE;
-	/* (the point of the line nearest the center, t in [0, 1]) */
+	/* (the point of the line nearest the center, t in [0, the most]: past
+	it no stop counts) */
+	if (!(maximum_t >= 0.0f))
+		return FALSE;
+	if (maximum_t > 1.0f)
+		maximum_t = 1.0f;
 	to_center.i = center.x - point->x;
 	to_center.j = center.y - point->y;
 	to_center.k = center.z - point->z;
@@ -286,8 +292,8 @@ static boolean model_line_misses_bound(
 		return FALSE;
 	if (t < 0.0f)
 		t = 0.0f;
-	else if (t > 1.0f)
-		t = 1.0f;
+	else if (t > maximum_t)
+		t = maximum_t;
 	closest.i = to_center.i - vector->i*t;
 	closest.j = to_center.j - vector->j*t;
 	closest.k = to_center.k - vector->k*t;
@@ -326,12 +332,103 @@ static boolean model_sphere_misses_bound(
 }
 #endif
 
+#ifdef HALO_LINUX
+static boolean collision_model_test_vector_internal(
+		struct collision_model_instance const *instance,
+		unsigned long flags,
+		real_point3d const *point,
+		real_vector3d const *vector,
+		real maximum_t,
+		struct collision_model_test_vector_result *result);
+
 boolean collision_model_test_vector(
 		struct collision_model_instance const *instance,
 		unsigned long flags,
 		real_point3d const *point,
 		real_vector3d const *vector,
 		struct collision_model_test_vector_result *result)
+{
+	return collision_model_test_vector_internal(instance, flags, point, vector, FLT_MAX, result);
+}
+
+/* (perf/cairo-30fps-2) the test for a line whose caller keeps only a stop
+nearer than `maximum_t` (object_test_vector: the nearest so far; its own
+test `collision->t > t`): a node whose bound the line misses before then is
+passed over, and the walks go no further than it - each walk visits its
+nodes in the line's order and gives the first stop, so a stop before
+`maximum_t` is the one the whole line's walk finds first, the same values
+(HALO_MODEL_LINE_CAP=0: the whole line, as before; HALO_PACKED_BSP_CHECK: both,
+the kept stop compared) */
+static boolean model_line_cap_on(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static int on = -1;
+
+	if ((halo_line_ab_off & 8) && halo_epoch_mutator_alone_inline())
+		return FALSE;
+	if (on < 0 || seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_MODEL_LINE_CAP");
+
+		seen = halo_settings_generation;
+		on = !(setting && atoi(setting) == 0);
+	}
+	return on > 0;
+}
+
+boolean collision_model_test_vector_before(
+		struct collision_model_instance const *instance,
+		unsigned long flags,
+		real_point3d const *point,
+		real_vector3d const *vector,
+		real maximum_t,
+		struct collision_model_test_vector_result *result)
+{
+	boolean hit;
+
+	if (!model_line_cap_on())
+		return collision_model_test_vector_internal(instance, flags, point, vector, FLT_MAX, result);
+	hit = collision_model_test_vector_internal(instance, flags, point, vector, maximum_t, result);
+	if (collision_bsp_packed_mode() == 2 && halo_epoch_mutator_alone_inline())
+	{
+		static unsigned long checks, differ;
+		struct collision_model_test_vector_result whole;
+		boolean whole_hit = collision_model_test_vector_internal(instance, flags, point, vector, FLT_MAX, &whole);
+		boolean kept = hit && maximum_t > result->bsp_result.t, whole_kept = whole_hit && maximum_t > whole.bsp_result.t;
+
+		checks++;
+		if (kept != whole_kept || (kept && (whole.bsp_result.t != result->bsp_result.t || whole.node_index != result->node_index ||
+			whole.region_index != result->region_index || whole.bsp_index != result->bsp_index ||
+			whole.bsp_result.plane != result->bsp_result.plane || whole.bsp_result.surface_index != result->bsp_result.surface_index ||
+			whole.bsp_result.plane_designator != result->bsp_result.plane_designator ||
+			whole.bsp_result.flags != result->bsp_result.flags || whole.bsp_result.material_index != result->bsp_result.material_index ||
+			whole.bsp_result.breakable_surface_index != result->bsp_result.breakable_surface_index)))
+		{
+			if (differ++ < 8)
+				platform_log("model line cap check: a capped line's kept stop differs (%lu of %lu)", differ, checks);
+		}
+		if (checks % 100000 == 0)
+			platform_log("model line cap check: %lu object lines, %lu differ", checks, differ);
+	}
+	return hit;
+}
+
+static boolean collision_model_test_vector_internal(
+		struct collision_model_instance const *instance,
+		unsigned long flags,
+		real_point3d const *point,
+		real_vector3d const *vector,
+		real maximum_t,
+		struct collision_model_test_vector_result *result)
+#else
+boolean collision_model_test_vector(
+		struct collision_model_instance const *instance,
+		unsigned long flags,
+		real_point3d const *point,
+		real_vector3d const *vector,
+		struct collision_model_test_vector_result *result)
+#endif
 {
 	short node_index;
 	boolean return_value = FALSE;
@@ -348,7 +445,11 @@ boolean collision_model_test_vector(
 	collision_log_usage(3);
 	collision_log_start_time(&collision_model_test_vector_time);
 
+#ifdef HALO_LINUX
+	result->bsp_result.t = maximum_t;
+#else
 	result->bsp_result.t = FLT_MAX;
+#endif
 
 	/* port: (instance->node_count, collision_node_region_valid) */
 	for (node_index = 0; node_index < instance->node_count; ++node_index)
@@ -373,7 +474,8 @@ boolean collision_model_test_vector(
 					real_point3d transformed_point;
 					real_vector3d transformed_vector;
 #ifdef HALO_LINUX
-					boolean outside = model_line_misses_bound(&instance->matrices[node_index], collision_bsp, point, vector);
+					boolean outside = model_line_misses_bound(&instance->matrices[node_index], collision_bsp, point, vector,
+						result->bsp_result.t);
 
 					if (collision_bsp_packed_mode() == 2)
 					{
