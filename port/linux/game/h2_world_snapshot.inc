@@ -420,8 +420,15 @@ static boolean world_snapshot_restore(char const *maps_directory, char const *na
 				why = "a copied run could not be read";
 		}
 	}
-	/* the room itself, and the block apart from it */
-	if (!why && !world_snapshot_read(&r, room, h.room_used))
+	/* the room itself, and the block apart from it - the room through the
+	scratch block too: it is GPU-mapped memory, and a read() straight into
+	it left Vita3K's renderer with the last BSP's bytes (its write tracking
+	sees the CPU's copies, not the kernel's: the bridge drew with its walls
+	black, cut10-runs/v3k/runs/testA); the hardware reads what the CPU wrote
+	either way */
+	if (!why && !scratch && !(scratch = malloc(WORLD_SNAPSHOT_CHUNK)))
+		why = "no scratch block";
+	if (!why && !world_snapshot_read_bounce(&r, room, h.room_used, scratch))
 		why = "the room could not be read";
 	if (!why && h.apart_size)
 	{
