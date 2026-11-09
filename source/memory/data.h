@@ -98,7 +98,7 @@ the slot is one: the usual answer, an unmarked slot, read inline from the
 array's table entry (the same entry and byte render_epoch.c reads), and a
 slot the tick created this epoch, which the tick sees; 0 for anything
 else, which data.c's function settles */
-static __inline __attribute__((always_inline)) int datum_unmarked_inline(const struct data_array *data, short absolute_index)
+static __inline int datum_unmarked_inline(const struct data_array *data, short absolute_index)
 {
 	unsigned long hint = *(const unsigned short *)((const unsigned char *)data + 38);
 
@@ -118,7 +118,7 @@ static __inline __attribute__((always_inline)) int datum_unmarked_inline(const s
 	return 0;
 }
 
-static __inline __attribute__((always_inline)) void *datum_get_inline(struct data_array *data, long index)
+static __inline void *datum_get_inline(struct data_array *data, long index)
 {
 	short absolute_index = (short)index;
 	short identifier = (short)(index >> 16);
@@ -142,7 +142,7 @@ static __inline __attribute__((always_inline)) void *datum_get_inline(struct dat
 	return datum_get(data, index);
 }
 
-static __inline __attribute__((always_inline)) void *datum_try_and_get_inline(struct data_array *data, long index)
+static __inline void *datum_try_and_get_inline(struct data_array *data, long index)
 {
 	short absolute_index = (short)index;
 	short identifier = (short)(index >> 16);
