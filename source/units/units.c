@@ -9423,6 +9423,15 @@ boolean unit_add_weapon_to_inventory(
 		return FALSE;
 	}
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's weapon on a rack (item_port_on_rack) a unit
+	can take into a free slot: off the rack first */
+	if (item_port_on_rack(weapon_index) && unit_can_use_weapon(unit_index, weapon_index) &&
+		(mode == _unit_add_weapon_replace || unit_first_free_weapon_index(unit_index) != NONE))
+	{
+		item_port_take_off_rack(weapon_index);
+	}
+#endif
 	if (TEST_FLAG(weapon->object.flags, _object_connected_to_map_bit) &&
 		weapon->object.parent_object_index==NONE &&
 		unit_can_use_weapon(unit_index, weapon_index) &&
@@ -10128,6 +10137,30 @@ void unit_cause_player_melee_damage_lunge(
 						long hit_object_index = collision.object_index;
 						struct object_datum *hit_object = object_get(hit_object_index);
 
+#ifdef HALO_LINUX
+						/* port: a Halo 2 instance's pane (the glass an instance
+						carries - Cairo Station's balcony and planter dividers,
+						01b's 58 panes all instances'): the structure's breakable
+						surface it is, struck as a structure's pane is
+						(projectiles.c does the same for a shot); the melee went
+						to the instance's scenery object and the glass held */
+						if (TEST_FLAG(collision.flags, _collision_result_breakable_surface_bit))
+						{
+							short breakable_surface_port_object_pane(long object_index, short local_pane);
+							short pane = breakable_surface_port_object_pane(hit_object_index, collision.breakable_surface_index);
+
+							if (pane!=NONE)
+							{
+								if (best_object_index==NONE)
+								{
+									hit_material_type = collision.material_type;
+									breakable_surface_index = pane;
+									breakable_surface_seed_surface_index = NONE;
+								}
+								break;
+							}
+						}
+#endif
 						if (hit_object->object.type!=_object_type_weapon &&
 							hit_object->object.parent_object_index!=NONE)
 						{

@@ -5957,13 +5957,22 @@ static void main_test_commands_update(
 			{
 				real_vector3d d;
 
-				if (name[0] && !strstr(tag_get_name(device->definition_index), name))
+				/* (its scenario name and, a machine, its machine flags; the
+				name looked for in either) */
+				struct scenario *device_scenario = global_scenario_get();
+				char const *device_name = device->object.name_index != NONE && device->object.name_index < device_scenario->object_names.count ?
+					TAG_BLOCK_GET_ELEMENT(&device_scenario->object_names, device->object.name_index, struct scenario_object_name)->name : "-";
+
+				if (name[0] && !strstr(tag_get_name(device->definition_index), name) && !strstr(device_name, name))
 					continue;
 				vector_from_points3d(&eye, &device->object.bounding_sphere_center, &d);
 				if (!face)
 				{
-					platform_log("test command: @device %s %08lx type %d at %.2f %.2f %.2f (middle %.2f %.2f %.2f r %.2f): power %.3f (group %d %.3f), position %.3f v %.4f (group %d %.3f), flags %lx",
-						tag_get_name(device->definition_index), (unsigned long)iterator.index, (int)device->object.type,
+
+					platform_log("test command: @device %s %08lx %s machine flags %lx type %d at %.2f %.2f %.2f (middle %.2f %.2f %.2f r %.2f): power %.3f (group %d %.3f), position %.3f v %.4f (group %d %.3f), flags %lx, forward %.2f %.2f %.2f",
+						tag_get_name(device->definition_index), (unsigned long)iterator.index, device_name,
+						device->object.type == _object_type_machine ? (unsigned long)((struct machine_datum *)device)->machine.flags : 0UL,
+						(int)device->object.type,
 						device->object.position.x, device->object.position.y, device->object.position.z,
 						device->object.bounding_sphere_center.x, device->object.bounding_sphere_center.y,
 						device->object.bounding_sphere_center.z, device->object.bounding_sphere_radius,
@@ -5971,7 +5980,7 @@ static void main_test_commands_update(
 						device->device.power_group_index != NONE ? device_group_get_value(device->device.power_group_index) : -1.0f,
 						device->device.position, device->device.position_velocity, (int)device->device.position_group_index,
 						device->device.position_group_index != NONE ? device_group_get_value(device->device.position_group_index) : -1.0f,
-						(unsigned long)device->device.flags);
+						(unsigned long)device->device.flags, device->object.forward.i, device->object.forward.j, device->object.forward.k);
 				}
 				else if (nearest == NONE || magnitude3d(&d) < nearest_distance)
 				{
@@ -7294,9 +7303,20 @@ static void main_test_commands_update(
 			object_iterator_new(&iterator, FLAG(_object_type_weapon) | FLAG(_object_type_equipment), 0);
 			while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
 			{
+				/* (with its scenario name, its velocity and whether it is at rest) */
+				struct scenario *item_scenario = global_scenario_get();
+				char const *item_name = object->object.name_index != NONE && object->object.name_index < item_scenario->object_names.count ?
+					TAG_BLOCK_GET_ELEMENT(&item_scenario->object_names, object->object.name_index, struct scenario_object_name)->name : "-";
+
+				if (object->object.parent_object_index != NONE && item_port_on_rack(iterator.index))
+					platform_log("test command: item %s %s on a rack at %.2f %.2f %.2f r %.2f", tag_get_name(object->definition_index),
+						item_name, object->object.bounding_sphere_center.x, object->object.bounding_sphere_center.y,
+						object->object.bounding_sphere_center.z, object->object.bounding_sphere_radius);
 				if (object->object.parent_object_index == NONE)
-					platform_log("test command: item %s at %.2f %.2f %.2f scale %.2f", tag_get_name(object->definition_index),
-						object->object.position.x, object->object.position.y, object->object.position.z, object->object.scale);
+					platform_log("test command: item %s %s at %.2f %.2f %.2f scale %.2f v %.3f %.3f %.3f flags %lx", tag_get_name(object->definition_index),
+						item_name, object->object.position.x, object->object.position.y, object->object.position.z, object->object.scale,
+						object->object.translational_velocity.i, object->object.translational_velocity.j, object->object.translational_velocity.k,
+						(unsigned long)object->object.flags);
 			}
 		}
 		else if (!strncmp(commands[index].command, "@hit ", 5))

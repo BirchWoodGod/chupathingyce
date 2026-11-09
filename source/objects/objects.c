@@ -4876,9 +4876,11 @@ void objects_scripting_attach(
 			}
 		}
 		/* port: a Halo 2 level's weapon or equipment put on a rack or
-		another non-unit (01b's weapon racks) is left where the marker put
-		it, free and at rest, rather than attached: an attached item can
-		not be picked up here, where Halo 2 takes it off the rack */
+		another non-unit (01b's weapon racks) stays on its marker, as Halo
+		2's do - the big racks' arms carry theirs out as the rack opens -,
+		marked so a unit can take it off the rack (item_port_on_rack,
+		players.c's pickup). Left free on the floor beneath, as before, the
+		racks' weapons fell out of them (tester's report on insider.8) */
 		{
 			boolean h2_scripts_level(void);
 
@@ -4886,12 +4888,10 @@ void objects_scripting_attach(
 			scripts fire, weapon_hold_trigger, that goes where it goes) */
 			if (h2_scripts_level() && TEST_FLAG(_object_mask_item, object_get(child_object_index)->object.type) &&
 				!TEST_FLAG(_object_mask_unit, object_get(parent_object_index)->object.type) &&
-				!(parent_marker_name && strstr(parent_marker_name, "trigger")))
+				!(parent_marker_name && strstr(parent_marker_name, "trigger")) &&
+				object_get(child_object_index)->object.parent_object_index == parent_object_index)
 			{
-				object_detach(child_object_index);
-				object_get(child_object_index)->object.translational_velocity = *global_zero_vector3d;
-				object_get(child_object_index)->object.angular_velocity = *global_zero_vector3d;
-				object_deactivate(child_object_index);
+				((struct item_datum *)object_get(child_object_index))->item.flags |= FLAG(_item_port_on_rack_bit);
 			}
 		}
 #endif

@@ -223,7 +223,9 @@ boolean dual_wield_can_pick_up(long unit_index, long weapon_index)
 	long current_weapon_index;
 
 	if (!unit || !weapon || unit->object.type != _object_type_biped || unit->object.parent_object_index != NONE ||
-		weapon->object.parent_object_index != NONE || !TEST_FLAG(weapon->object.flags, _object_connected_to_map_bit) ||
+		/* (a Halo 2 level's weapon on a rack: taken off it, dual_wield_pick_up) */
+		(!item_port_on_rack(weapon_index) &&
+			(weapon->object.parent_object_index != NONE || !TEST_FLAG(weapon->object.flags, _object_connected_to_map_bit))) ||
 		dual_wield_left_weapon(unit_index) != NONE ||
 		unit->unit.current_weapon_index == NONE || unit->unit.current_weapon_index != unit->unit.desired_weapon_index)
 	{
@@ -244,6 +246,7 @@ boolean dual_wield_pick_up(long unit_index, long weapon_index)
 	absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index);
 	if (absolute_index >= DUAL_WIELD_MAXIMUM_UNITS)
 		return FALSE;
+	item_port_take_off_rack(weapon_index);
 	/* (as unit_ready_desired_weapon readies one, in the left hand) */
 	item_in_unit_inventory(weapon_index, unit_index);
 	object_set_visibility(weapon_index, TRUE);
