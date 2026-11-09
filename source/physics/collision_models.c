@@ -229,6 +229,39 @@ static boolean model_line_bounds_on(void)
 	return on > 0;
 }
 
+/* a bsp's local sphere carried to the world by a node's matrix; FALSE
+when the matrix is not finite */
+static boolean model_bound_world(
+	real_matrix4x3 const *matrix,
+	real_point3d const *local_center,
+	real local_radius,
+	real_point3d *center,
+	real *radius)
+{
+	real_vector3d const *f = &matrix->forward, *l = &matrix->left, *u = &matrix->up;
+	real ff, ll, uu, fl, fu, lu, stretch;
+
+	ff = f->i*f->i + f->j*f->j + f->k*f->k;
+	ll = l->i*l->i + l->j*l->j + l->k*l->k;
+	uu = u->i*u->i + u->j*u->j + u->k*u->k;
+	fl = f->i*l->i + f->j*l->j + f->k*l->k;
+	fu = f->i*u->i + f->j*u->j + f->k*u->k;
+	lu = l->i*u->i + l->j*u->j + l->k*u->k;
+	if (!(ff == ff && ll == ll && uu == uu && fl == fl && fu == fu && lu == lu) || !(matrix->scale == matrix->scale) ||
+		ff > 1.0e6f || ll > 1.0e6f || uu > 1.0e6f)
+		return FALSE;
+	if (fabs(ff - 1.0f) < 1.0e-3f && fabs(ll - 1.0f) < 1.0e-3f && fabs(uu - 1.0f) < 1.0e-3f &&
+		fabs(fl) < 1.0e-3f && fabs(fu) < 1.0e-3f && fabs(lu) < 1.0e-3f)
+		stretch = 1.01f;
+	else
+		stretch = (real)sqrt((double)(ff + ll + uu)) * 1.01f;
+	matrix4x3_transform_point(matrix, local_center, center);
+	if (!(center->x == center->x && center->y == center->y && center->z == center->z))
+		return FALSE;
+	*radius = local_radius * (real)fabs(matrix->scale) * stretch * 1.001f + 1.0e-3f;
+	return TRUE;
+}
+
 static boolean model_line_misses_bound(
 	real_matrix4x3 const *matrix,
 	struct collision_bsp const *bsp,
@@ -236,28 +269,12 @@ static boolean model_line_misses_bound(
 	real_vector3d const *vector)
 {
 	real_point3d local_center, center;
-	real local_radius, stretch, radius, along, length_squared, t;
+	real local_radius, radius, along, length_squared, t;
 	real_vector3d to_center, closest;
-	real_vector3d const *f = &matrix->forward, *l = &matrix->left, *u = &matrix->up;
-	real ff, ll, uu, fl, fu, lu;
 
-	if (!model_line_bounds_on() || !collision_bsp_vector_bound(bsp, &local_center, &local_radius))
+	if (!model_line_bounds_on() || !collision_bsp_vector_bound(bsp, &local_center, &local_radius) ||
+		!model_bound_world(matrix, &local_center, local_radius, &center, &radius))
 		return FALSE;
-	ff = f->i*f->i + f->j*f->j + f->k*f->k;
-	ll = l->i*l->i + l->j*l->j + l->k*l->k;
-	uu = u->i*u->i + u->j*u->j + u->k*u->k;
-	fl = f->i*l->i + f->j*l->j + f->k*l->k;
-	fu = f->i*u->i + f->j*u->j + f->k*u->k;
-	lu = l->i*u->i + l->j*u->j + l->k*u->k;
-	if (!(ff == ff && ll == ll && uu == uu && fl == fl && fu == fu && lu == lu) || !(matrix->scale == matrix->scale))
-		return FALSE;
-	if (fabs(ff - 1.0f) < 1.0e-3f && fabs(ll - 1.0f) < 1.0e-3f && fabs(uu - 1.0f) < 1.0e-3f &&
-		fabs(fl) < 1.0e-3f && fabs(fu) < 1.0e-3f && fabs(lu) < 1.0e-3f)
-		stretch = 1.01f;
-	else
-		stretch = (real)sqrt((double)(ff + ll + uu)) * 1.01f;
-	matrix4x3_transform_point(matrix, &local_center, &center);
-	radius = local_radius * (real)fabs(matrix->scale) * stretch * 1.001f + 1.0e-3f;
 	/* (the point of the line nearest the center, t in [0, 1]) */
 	to_center.i = center.x - point->x;
 	to_center.j = center.y - point->y;
@@ -278,6 +295,33 @@ static boolean model_line_misses_bound(
 		real distance_squared = closest.i*closest.i + closest.j*closest.j + closest.k*closest.k;
 
 		return distance_squared == distance_squared && distance_squared > radius*radius;
+	}
+}
+
+/* (the same for a sphere test: every feature it reports - a vertex, an edge
+or a surface point within its radius - lies in the bsp's vertices' box, so
+a sphere apart from the box's sphere reports none: the node passed over) */
+static boolean model_sphere_misses_bound(
+	real_matrix4x3 const *matrix,
+	struct collision_bsp const *bsp,
+	real_point3d const *sphere_center,
+	real sphere_radius)
+{
+	real_point3d local_center, center;
+	real local_radius, radius, dx, dy, dz, reach;
+
+	if (!model_line_bounds_on() || ((halo_line_ab_off & 4) && halo_epoch_mutator_alone_inline()) ||
+		!collision_bsp_sphere_bound(bsp, &local_center, &local_radius) ||
+		!model_bound_world(matrix, &local_center, local_radius, &center, &radius) || !(sphere_radius >= 0.0f))
+		return FALSE;
+	dx = center.x - sphere_center->x;
+	dy = center.y - sphere_center->y;
+	dz = center.z - sphere_center->z;
+	reach = (radius + sphere_radius) * 1.001f + 1.0e-3f;
+	{
+		real distance_squared = dx*dx + dy*dy + dz*dz;
+
+		return distance_squared == distance_squared && distance_squared > reach*reach;
 	}
 }
 #endif
@@ -490,6 +534,22 @@ boolean collision_model_get_features_in_sphere(
 
 				if (collision_bsp->bsp3d.nodes.count > 0)
 				{
+#ifdef HALO_LINUX
+					boolean apart = model_sphere_misses_bound(&instance->matrices[i], collision_bsp, center, radius);
+
+					if (collision_bsp_packed_mode() == 2)
+					{
+						static unsigned long spheres, apart_spheres;
+
+						spheres++;
+						apart_spheres += apart;
+						if (spheres % 100000 == 0)
+							platform_log("model sphere bounds check: %lu node spheres, %lu apart from their bound", spheres, apart_spheres);
+					}
+
+					if (apart && collision_bsp_packed_mode() != 2)
+						continue;
+#endif
 					matrix = &instance->matrices[i];
 					matrix4x3_inverse(matrix, &inverted_matrix);
 					matrix4x3_transform_point(&inverted_matrix, center, &transformed_center);
@@ -504,6 +564,17 @@ boolean collision_model_get_features_in_sphere(
 						scaled_radius,
 						&result))
 					{
+#ifdef HALO_LINUX
+						if (apart)
+						{
+							/* (HALO_PACKED_BSP_CHECK=1: a sphere the bound passed over
+							that found features) */
+							static unsigned long differ;
+
+							if (differ++ < 8)
+								platform_log("model sphere bounds check: a sphere apart from a bound found features (%lu)", differ);
+						}
+#endif
 						collision_bsp_get_features_in_sphere(
 							collision_bsp,
 							&result,

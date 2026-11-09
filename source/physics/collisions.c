@@ -1325,7 +1325,61 @@ boolean collision_test_vector_exit(
 	return found;
 }
 
+#ifdef HALO_LINUX
+static boolean collision_get_features_in_sphere_body(
+	unsigned long flags,
+	real_point3d const *center,
+	real radius,
+	real height,
+	real width,
+	long ignore_object_index,
+	struct collision_feature_list *features);
+
+/* (perf/cairo-30fps-2) HALO_LINE_AB's bit 4: the tick's feature spheres made
+with the models' sphere bounds off and on in turn, each way timed */
 boolean collision_get_features_in_sphere(
+	unsigned long flags,
+	real_point3d const *center,
+	real radius,
+	real height,
+	real width,
+	long ignore_object_index,
+	struct collision_feature_list *features)
+{
+	static int line_ab = -1;
+
+	if (line_ab < 0)
+	{
+		const char *setting = getenv("HALO_LINE_AB");
+
+		line_ab = setting ? atoi(setting) & 4 : 0;
+	}
+	if (line_ab && halo_epoch_mutator_alone_inline())
+	{
+		static unsigned long calls, count[2];
+		static unsigned long long spent[2];
+		int on = (int)(calls++ & 1);
+		unsigned long long from = vita_host_time_us ? vita_host_time_us() : 0;
+		boolean found;
+
+		halo_line_ab_off = on ? 0 : line_ab;
+		found = collision_get_features_in_sphere_body(flags, center, radius, height, width, ignore_object_index, features);
+		halo_line_ab_off = 0;
+		if (vita_host_time_us)
+			spent[on] += vita_host_time_us() - from;
+		count[on]++;
+		if (calls % 4000 == 0)
+			platform_log("sphere A/B (HALO_LINE_AB 4): off %.2f us a sphere (%lu), on %.2f us (%lu)",
+				count[0] ? (double)spent[0] / count[0] : 0.0, count[0], count[1] ? (double)spent[1] / count[1] : 0.0, count[1]);
+		return found;
+	}
+	return collision_get_features_in_sphere_body(flags, center, radius, height, width, ignore_object_index, features);
+}
+
+static boolean collision_get_features_in_sphere_body(
+#else
+boolean collision_get_features_in_sphere(
+#endif
 	unsigned long flags,
 	real_point3d const *center,
 	real radius,

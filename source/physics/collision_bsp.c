@@ -1199,7 +1199,7 @@ static struct
 	struct collision_bsp_packed_node const *nodes;
 	/* (a model's bsp: whether every line it can stop lies in the sphere
 	below - collision_bsp_vector_bound) */
-	boolean bounded;
+	signed char bounded;
 	real_point3d bound_center;
 	real bound_radius;
 } packed_bsp_slots[PACKED_BSP_SLOTS];
@@ -1337,11 +1337,14 @@ static boolean bound_solid_cells_inside(
 	return TRUE;
 }
 
-static boolean collision_bsp_bound_make(
+/* (0: no bound; 1: the vertices' sphere - every feature a sphere test can
+report lies in it; 2: lines' too - every point a line can stop at) */
+static int collision_bsp_bound_make(
 	struct collision_bsp const *bsp,
 	real_point3d *center,
 	real *radius)
 {
+	boolean lines;
 	struct bound_box limit, start;
 	double extent = 0.0, margin;
 	long index;
@@ -1378,8 +1381,7 @@ static boolean collision_bsp_bound_make(
 		start.low[axis] = limit.low[axis] - 10.0 * extent - 100.0;
 		start.high[axis] = limit.high[axis] + 10.0 * extent + 100.0;
 	}
-	if (!bound_solid_cells_inside(bsp, 0, &start, &limit, 0))
-		return FALSE;
+	lines = bound_solid_cells_inside(bsp, 0, &start, &limit, 0);
 	center->x = (real)((limit.low[0] + limit.high[0]) * 0.5);
 	center->y = (real)((limit.low[1] + limit.high[1]) * 0.5);
 	center->z = (real)((limit.low[2] + limit.high[2]) * 0.5);
@@ -1393,7 +1395,7 @@ static boolean collision_bsp_bound_make(
 		}
 		*radius = (real)(sqrt(radius_squared) * (1.0 + 1.0e-4) + margin);
 	}
-	return TRUE;
+	return lines ? 2 : 1;
 }
 
 static unsigned long packed_bsp_slot(struct collision_bsp const *bsp)
@@ -1537,9 +1539,9 @@ static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 		}
 	}
 	/* (a model's: its lines' bound) */
-	packed_bsp_slots[slot].bounded = !level && nodes &&
-		collision_bsp_bound_make(bsp, &packed_bsp_slots[slot].bound_center, &packed_bsp_slots[slot].bound_radius);
-	if (packed_bsp_slots[slot].bounded)
+	packed_bsp_slots[slot].bounded = (signed char)(!level && nodes ?
+		collision_bsp_bound_make(bsp, &packed_bsp_slots[slot].bound_center, &packed_bsp_slots[slot].bound_radius) : 0);
+	if (packed_bsp_slots[slot].bounded == 2)
 		packed_bsp_bounded++;
 	/* (kept either way: a bsp left unpacked is not tried again) */
 	packed_bsp_slots[slot].nodes_address = bsp->bsp3d.nodes.address;
@@ -1553,8 +1555,32 @@ static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 
 /* (perf/cairo-30fps-2) a model's bsp's sphere outside which no line stops
 (collision_bsp_bound_make); FALSE when it has none (yet) */
+static boolean collision_bsp_bound_get(
+	struct collision_bsp const *bsp,
+	int needed,
+	real_point3d *center,
+	real *radius);
+
 boolean collision_bsp_vector_bound(
 	struct collision_bsp const *bsp,
+	real_point3d *center,
+	real *radius)
+{
+	return collision_bsp_bound_get(bsp, 2, center, radius);
+}
+
+/* (a model's bsp's sphere outside which a sphere test reports no feature) */
+boolean collision_bsp_sphere_bound(
+	struct collision_bsp const *bsp,
+	real_point3d *center,
+	real *radius)
+{
+	return collision_bsp_bound_get(bsp, 1, center, radius);
+}
+
+static boolean collision_bsp_bound_get(
+	struct collision_bsp const *bsp,
+	int needed,
 	real_point3d *center,
 	real *radius)
 {
@@ -1569,7 +1595,7 @@ boolean collision_bsp_vector_bound(
 
 		if (kept == bsp)
 		{
-			if (!packed_bsp_slots[slot].bounded)
+			if (packed_bsp_slots[slot].bounded < needed)
 				return FALSE;
 			*center = packed_bsp_slots[slot].bound_center;
 			*radius = packed_bsp_slots[slot].bound_radius;
