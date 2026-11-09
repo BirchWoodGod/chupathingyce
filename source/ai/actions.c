@@ -3628,6 +3628,12 @@ boolean actor_action_try_to_throw_grenade(
 
 				actor->orders.combat.throw_grenade = TRUE;
 				actor->control.grenade_trying_to_throw = FALSE;
+				RANGE_STAT(actor_index, "grenade_throw_order", 1);
+#ifdef HALO_LINUX
+				/* port: Halo 2 times the next throw from this one (above) */
+				if (h2_player_physics_level())
+					actor->control.grenade_last_check_time = game_time_get();
+#endif
 				encounter_index = actor->meta.encounter_index;
 
 				if (encounter_index != NONE)
@@ -3669,6 +3675,39 @@ boolean actor_action_consider_grenade(
 			boolean catch_skull = h2_skull_on(9);
 #else
 			boolean catch_skull = FALSE;
+#endif
+#ifdef HALO_LINUX
+			/* port: Halo 2's grenade impulse (0x1ae680): once the actor's own
+			delay since its last throw has passed (the throw delay times the
+			difficulty's grenade timer scale; there is no squad timer), it rolls
+			every tick, the character's grenade chance (times the difficulty's
+			scale) being a chance a second: 1 - (1 - chance) ^ (seconds a
+			tick). The throw then wants the target in front and a clear
+			trajectory (0x255b10: this engine's test below). This engine rolls
+			once a delay: a Grunt (chance 0.35, delay 6 s) would throw about
+			once in 17 s where Halo 2's throws about 3 s after its delay */
+			if (h2_player_physics_level() && !catch_skull)
+			{
+				real delay = variant_definition->grenade_combat.throw_grenade_delay *
+					game_difficulty_get_team_value(_game_difficulty_value_grenade_timer_scale, (word)actor->meta.team_index);
+
+				if (actor->control.grenade_last_check_time == NONE ||
+					(real)(current_time - actor->control.grenade_last_check_time) >= delay * ACTOR_GRENADE_TICKS_PER_SECOND)
+				{
+					chance = variant_definition->grenade_combat.throw_grenade_chance *
+						game_difficulty_get_team_value(_game_difficulty_value_grenade_chance_scale, (word)actor->meta.team_index);
+					chance = PIN(chance, 0.0f, 1.0f);
+					chance = 1.0f - (real)pow(1.0f - chance, 1.0f / (real)ACTOR_GRENADE_TICKS_PER_SECOND);
+					if (real_seed_random(get_global_random_seed_address()) < chance &&
+						actor_action_test_grenade(actor_index))
+					{
+						actor->control.grenade_trying_to_throw = TRUE;
+						actor_action_try_to_throw_grenade(actor_index, TRUE);
+						result = TRUE;
+					}
+				}
+			}
+			else
 #endif
 			if (catch_skull || actor->control.grenade_last_check_time == NONE ||
 				(real)current_time >=

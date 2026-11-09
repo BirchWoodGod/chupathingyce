@@ -1475,7 +1475,9 @@ same, actor_combat.c; 4 a second only with no firing pattern at all -
 
 		n->grenade_type = read16(cache, g + 0x04);
 		n->trajectory_type = read16(cache, g + 0x06);
-		n->stimulus_type = 0;
+		/* (Halo 2 throws at a target it sees - its grenade impulse, 0x1ae680 -:
+		this engine's "visible target" stimulus; 0 is "never") */
+		n->stimulus_type = 1;
 		n->minimum_enemy_count = read16(cache, g + 0x0A);
 		n->enemy_radius = readf_or(cache, g + 0x0C, 4.0f);
 		n->grenade_maximum_velocity = readf_or(cache, g + 0x14, 4.0f) / 30.0f;
@@ -1484,7 +1486,8 @@ same, actor_combat.c; 4 a second only with no firing pattern at all -
 		n->collateral_damage_radius = readf_or(cache, g + 0x20, 0.0f);
 		n->throw_grenade_chance = readf_or(cache, g + 0x24, 0.3f);
 		n->throw_grenade_delay = readf_or(cache, g + 0x28, 6.0f);
-		n->encounter_grenade_timeout = 5.0f;
+		/* (Halo 2 has no squad timer between throws: each actor its own delay) */
+		n->encounter_grenade_timeout = 0.0f;
 		if (n->grenade_type < 0 || n->grenade_type > 1)
 			n->grenade_type = 0;
 		if (n->trajectory_type < 0 || n->trajectory_type > 2)
