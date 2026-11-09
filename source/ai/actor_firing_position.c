@@ -1944,7 +1944,7 @@ boolean actor_nearby_firing_positions(
 }
 
 #ifdef HALO_LINUX
-/* (perf/cairo-30fps) HALO_MT_FIRING_LOS (default 1, with the tick on its own
+/* (perf/cairo-30fps) HALO_MT_FIRING_LOS=1 (OFF by default: slower on the dev Vita, below; with the tick on its own
 thread and the multi-core workers): the selection's lines of sight cast
 FIRING_LOS_BATCH at a time on the workers and the tick (halo_mt_run_tick),
 ahead of the walk that uses them. A batch is the next candidates in the
@@ -1958,7 +1958,11 @@ the best, so its post-evaluation finds it not the best as the NONE skipped
 it. A line of sight writes nothing of the game's (the collision tests' marker
 stamps aside), so the walk's choice is the walk's alone (tick hash). On 01b
 a fight's selections cast ~24 lines of sight each, 85-93 ms the longest on
-the Vita, on the tick's core alone. */
+the Vita, on the tick's core alone. Measured on the dev Vita (01b fights,
+the switch alternated every 600 ticks in one run): on, firing positions 9.1
+ms a frame (longest 67) and ai_update 12.8 ms a tick; off, 7.3 (60) and
+10.8 - the workers' cores (the render worker's, and the fourth with its
+system share) do not give the time back. Kept for a machine where they do. */
 #define FIRING_LOS_BATCH 6
 
 struct firing_los_batch
@@ -1993,7 +1997,7 @@ static boolean firing_los_parallel_on(
 		const char *setting= getenv("HALO_MT_FIRING_LOS");
 
 		seen= halo_settings_generation;
-		on= !setting || atoi(setting)!=0;
+		on= setting && atoi(setting)!=0;
 	}
 	return on>0 && halo_epoch_threaded && halo_epoch_on_mutator() && halo_mt_workers()>0;
 }
