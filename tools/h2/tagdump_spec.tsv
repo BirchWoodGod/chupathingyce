@@ -264,7 +264,7 @@ hlmt		-	0x20	ref	physics model	h2_jolt_ragdoll.c:365	H2JR_MODEL_PHYSICS
 hlmt		-	0x20	ref	physics model	h2_phantoms.c:88	
 hlmt		-	0x28	f32	?disappear distance	h2_ai.c:2558	
 hlmt		-	0x50	block	variants	h2_ai.c:2563	element 0x38
-hlmt		-	0x50	block	variants	h2_level.c:14944	element 0x38; object_variant_read picks the variant whose name sid (+0) matches; 7114/6957 use it by name or only check count>=1; object_stages_read (14893) uses variant 0 only
+hlmt		-	0x50	block	variants	h2_level.c:14944	element 0x38; object_variant_read picks the variant whose name sid (+0) matches; 7114/6957 use it by name or only check count>=1; object_stages_read the object's variant (else the first)
 hlmt		-	0x58	block	materials	h2_damage.c:315	element 0x14
 hlmt		-	0x60	block	damage info	h2_level.c:15132	element 0xF8; first element only
 hlmt		-	0x60	block	new damage info	h2_damage.c:276	element 0xF8; first element only in h2_damage.c:276,316,361 and h2_level.c:15132
@@ -296,20 +296,20 @@ hlmt	new damage info/damage sections/instant responses	0x50	0x8	f32	response thr
 hlmt	variants	0x38	0x00	sid	name	h2_ai.c:2579	
 hlmt	variants	0x38	0x0	sid	name	h2_level.c:14946	
 hlmt	variants	0x38	0x14	block	regions	h2_ai.c:2596	element 0x14
-hlmt	variants	0x38	0x14	block	regions	h2_level.c:14948	element 0x14; object_stages_read: first variant, first region only (14893-14894)
+hlmt	variants	0x38	0x14	block	regions	h2_level.c:14948	element 0x14; every region (object_variant_read; object_stages_read: the response's region, none named: each in turn)
 hlmt	variants/regions	0x14	0x00	sid	region name	h2_ai.c:2605	
 hlmt	variants/regions	0x14	0x08	block	permutations	h2_ai.c:2607	element 0x20
 hlmt	variants/regions	0x14	0x0	sid	region name	h2_level.c:14970	matched to the render model region names
-hlmt	variants/regions	0x14	0x8	block	permutations	h2_level.c:14958	element 0x20; object_stages_read: first permutation only (14895)
+hlmt	variants/regions	0x14	0x8	block	permutations	h2_level.c:14958	element 0x20; every permutation weighed (object_variant_permutation: the first likely one, as object_variant_read)
 hlmt	variants/regions/permutations	0x20	0x00	sid	name	h2_ai.c:2616	
 hlmt	variants/regions/permutations	0x20	0x0C	block	states	h2_ai.c:2625	element 0x18
 hlmt	variants/regions/permutations	0x20	0x0	sid	permutation name	h2_level.c:14970	chosen = first permutation with probability > 0 (14963-14968)
 hlmt	variants/regions/permutations	0x20	0x8	f32	probability	h2_level.c:14964	
-hlmt	variants/regions/permutations	0x20	0xC	block	states	h2_level.c:14974	element 0x18; object_stages_read: whole block searched for state (14900); object_variant_read: element 0 only
-hlmt	variants/regions/permutations/states	0x18	0x00	sid	permutation name	h2_ai.c:2649	first state only; name was 'name' (verify.py inferred it from the values)
-hlmt	variants/regions/permutations/states	0x18	0x0	sid	?state name	h2_level.c:14979	if element 0's initial probability >= 0.5 the permutation name becomes this state's name ('destroyed')
+hlmt	variants/regions/permutations	0x20	0xC	block	states	h2_level.c:14974	element 0x18; every state (object_stages_read: the one of the response's new state; object_variant_read: the likeliest by initial probability)
+hlmt	variants/regions/permutations/states	0x18	0x00	sid	permutation name	h2_ai.c:2649	every state (h2_ai.c rt_variant: each one's chance, one draw); name was 'name' (verify.py inferred it from the values)
+hlmt	variants/regions/permutations/states	0x18	0x0	sid	?state name	h2_level.c:14979	the likeliest state (initial probability over none and every other state) names the permutation ('destroyed')
 hlmt	variants/regions/permutations/states	0x18	0x10	sid	looping effect marker name	h2_level.c:14904	stage_marker; name was '?marker' (verify.py inferred it from the values)
-hlmt	variants/regions/permutations/states	0x18	0x14	f32	initial probability	h2_level.c:14976	element 0 only
+hlmt	variants/regions/permutations/states	0x18	0x14	f32	initial probability	h2_level.c:14976	every state
 hlmt	variants/regions/permutations/states	0x18	0x6	s16	state	h2_level.c:14900	read as read32(+4)>>16; compared with response 'region new state'; name was '?state' (verify.py inferred it from the values)
 hlmt	variants/regions/permutations/states	0x18	0x8	ref	looping effect	h2_level.c:14902	
 itmc		-	0x08	s16	?spawn time	h2_level.c:17161	item/vehicle collection spawn time seconds

@@ -14881,11 +14881,31 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag, stru
 	return build->model_count++;
 }
 
+/* the permutation an object has of a model variant's region (permutations at
+permutations, 0x20 each: probability at 8): the first likely one, else the
+first (Halo 2 draws it by the probabilities: the port's objects are made a
+variant at a time) */
+H2_ALIGN static long object_variant_permutation(struct h2_cache *cache, unsigned long permutations, long permutation_count)
+{
+	long k;
+
+	for (k = 0; k < permutation_count; k++)
+	{
+		unsigned char const *probability = h2_cache_at(cache, permutations + 0x20 * (unsigned long)k + 8, 4);
+
+		if (probability && readf(probability) > 0.0f)
+			return k;
+	}
+	return 0;
+}
+
 /* an explosive object's stages off its damage sections (the model's: 0xBC, 0x38
 each: flags 4, vitality 8, instant responses 0xC, 0x50 each: flags 4, threshold
-8, region's new state 0x20, delay 0x2C; a response's state's looping effect its
-default variant's first region's, 0x50: regions 0x14, permutations 8, states
-0xC, 0x18 each, state 6, effect 8, marker 0x10). A section's response fires at
+8, region 0x1C, region's new state 0x20, delay 0x2C; a response's state's
+looping effect the object's variant's - else the first - region the response
+names - none: the first that has the state -, of the permutation the object
+has there, 0x50: regions 0x14, permutations 8, states 0xC, 0x18 each, state
+6, effect 8, marker 0x10). A section's response fires at
 body 1 - vitality x (1 - threshold); one killing or destroying the object (flags
 1, 0x80) lights its fuse, its delay; a section taking full damage as the object
 dies (flags 2) holds the last delay, the blast's. A fusion coil sparks at a
@@ -14939,18 +14959,41 @@ H2_ALIGN static void object_stages_read(struct build *build, struct object_made 
 					o->death_delay = delay;
 				continue;
 			}
-			if (h2_cache_block(cache, model + 0x50, 0x38, &variants, &variant) && variants > 0 &&
-				h2_cache_block(cache, variant + 0x14, 0x14, &regions, &region) && regions > 0 &&
-				h2_cache_block(cache, region + 8, 0x20, &permutations, &permutation) && permutations > 0 &&
-				h2_cache_block(cache, permutation + 0xC, 0x18, &states, &list))
+			/* (the state's looping effect: the object's variant's - its own,
+			else the first -, the response's region's - none named: each
+			region in turn -, of the permutation the object has there:
+			object_variant_permutation) */
+			if (h2_cache_block(cache, model + 0x50, 0x38, &variants, &variant) && variants > 0)
 			{
-				for (q = 0; q < states; q++)
+				unsigned long region_name = h2_cache_read32(cache, a + 0x1C);
+				long v, g;
+
+				for (v = 0; v < variants && o->variant && h2_cache_read32(cache, variant + 0x38 * (unsigned long)v) != o->variant; v++)
+					;
+				if (v == variants || !o->variant)
+					v = 0;
+				variant += 0x38 * (unsigned long)v;
+				if (!h2_cache_block(cache, variant + 0x14, 0x14, &regions, &region))
+					regions = 0;
+				for (g = 0; g < regions && effect == NONE; g++)
 				{
-					if ((short)(h2_cache_read32(cache, list + 0x18 * (unsigned long)q + 4) >> 16) == state)
+					unsigned long at = region + 0x14 * (unsigned long)g;
+
+					if (region_name && h2_cache_read32(cache, at) != region_name)
+						continue;
+					if (!h2_cache_block(cache, at + 8, 0x20, &permutations, &permutation) || permutations < 1)
+						continue;
+					permutation += 0x20 * (unsigned long)object_variant_permutation(cache, permutation, permutations);
+					if (!h2_cache_block(cache, permutation + 0xC, 0x18, &states, &list))
+						continue;
+					for (q = 0; q < states; q++)
 					{
-						effect = h2_cache_reference(cache, list + 0x18 * (unsigned long)q + 8);
-						if (effect != NONE && !o->stage_marker[0])
-							h2_cache_string(cache, h2_cache_read32(cache, list + 0x18 * (unsigned long)q + 0x10), o->stage_marker, sizeof(o->stage_marker));
+						if ((short)(h2_cache_read32(cache, list + 0x18 * (unsigned long)q + 4) >> 16) == state)
+						{
+							effect = h2_cache_reference(cache, list + 0x18 * (unsigned long)q + 8);
+							if (effect != NONE && !o->stage_marker[0])
+								h2_cache_string(cache, h2_cache_read32(cache, list + 0x18 * (unsigned long)q + 0x10), o->stage_marker, sizeof(o->stage_marker));
+						}
 					}
 				}
 			}
@@ -15020,12 +15063,39 @@ H2_ALIGN static boolean object_variant_read(struct h2_cache *cache, unsigned lon
 		{
 			continue;
 		}
+		/* (its state from the start: Halo 2 draws one by the states'
+		initial probabilities - the "damaged" Warthog's hull base 0.1,
+		medium 0.5, major 0.3 -, none the rest of the time; made a variant
+		at a time, the object takes the likeliest - a state more likely than
+		none at all and than every other state -, every state weighed, not
+		the first alone) */
 		if (h2_cache_block(cache, permutations + 0x20 * (unsigned long)k + 0xC, 0x18, &state_count, &states) && state_count > 0)
 		{
-			unsigned char const *initial = h2_cache_at(cache, states + 0x14, 4);
+			float total = 0.0f, best_probability = 0.0f;
+			long best = NONE, q;
 
-			if (initial && readf(initial) >= 0.5f)
-				h2_cache_string(cache, h2_cache_read32(cache, states), permutation_name, 32);
+			for (q = 0; q < state_count; q++)
+			{
+				unsigned char const *initial = h2_cache_at(cache, states + 0x18 * (unsigned long)q + 0x14, 4);
+				float p = initial ? readf(initial) : 0.0f;
+
+				if (!(p > 0.0f))
+					continue;
+				total += p;
+				if (p > best_probability)
+					best_probability = p, best = q;
+			}
+			if (best != NONE && best_probability >= 1.0f - total)
+			{
+				char state_name[32];
+
+				/* (a state with no name - a destroyed one - is no permutation drawn) */
+				if (h2_cache_string(cache, h2_cache_read32(cache, states + 0x18 * (unsigned long)best), state_name, sizeof(state_name)) &&
+					state_name[0])
+				{
+					memcpy(permutation_name, state_name, sizeof(state_name));
+				}
+			}
 		}
 		if (region_name[0] && permutation_name[0])
 			o->variant_region_count++;
