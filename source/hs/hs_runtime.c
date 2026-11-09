@@ -288,6 +288,7 @@ symbols in this file:
 #if defined(HALO_LINUX) && !defined(HALO_RELEASE)
 /* port, test: the campaign auto-run harness's event log (h2_run.c) */
 boolean h2_run_enabled(void);
+boolean h2_run_level(void);
 char const *h2_run_watched_kind(char const *function_name);
 void h2_run_log(char const *kind, char const *format, ...);
 static void hs_runtime_h2_run_call(long expression_index);
@@ -1320,6 +1321,92 @@ static void hs_runtime_expression_text(
 	if (used < size - 2)
 		snprintf(text + used, size - used, ") ");
 }
+
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+/* (port, test: the campaign harness on a Halo CE level - tools/h2run.sh's
+expected timelines, tools/h2run/expected.py) an expression written out as
+the Halo 2 dump has it (h2_scripts.c): " ( function argument ...)", each
+constant as the script's source wrote it (the scenario's string constants) */
+static void hs_runtime_dump_expression(
+	long expression_index,
+	char *text,
+	long size,
+	long *used,
+	int depth)
+{
+	struct scenario *scenario = global_scenario_get();
+	char const *strings = (char const *)scenario->hs_string_constants.address;
+	long string_bytes = scenario->hs_string_constants.size;
+	struct hs_syntax_node *node;
+	char const *name;
+	long child;
+
+	if (expression_index == NONE || *used >= size - 160 || depth > 64)
+		return;
+	node = hs_syntax_get(expression_index);
+	if (TEST_FLAG(node->flags, _hs_syntax_node_primitive_bit))
+	{
+		if (TEST_FLAG(node->flags, _hs_syntax_node_global_bit) && node->short_value >= 0 &&
+			node->short_value < scenario->hs_globals.count)
+			name = TAG_BLOCK_GET_ELEMENT(&scenario->hs_globals, node->short_value, struct hs_global)->name;
+		else if (strings && node->string_offset >= 0 && node->string_offset < string_bytes &&
+			memchr(strings + node->string_offset, 0, string_bytes - node->string_offset) && strings[node->string_offset])
+			name = strings + node->string_offset;
+		else
+			name = NULL;
+		if (name)
+			*used += snprintf(text + *used, size - *used, " %.120s", name);
+		else
+			*used += snprintf(text + *used, size - *used, " %ld", (long)node->data);
+		return;
+	}
+	if (TEST_FLAG(node->flags, _hs_syntax_node_script_bit))
+	{
+		*used += snprintf(text + *used, size - *used, " ( %s)", node->index >= 0 && node->index < scenario->hs_scripts.count ?
+			TAG_BLOCK_GET_ELEMENT(&scenario->hs_scripts, node->index, struct hs_script)->name : "?");
+		return;
+	}
+	child = node->data;
+	if (child == NONE)
+		return;
+	*used += snprintf(text + *used, size - *used, " (");
+	/* (a call: its function's name, then its arguments; a list of calls -
+	a script's body - each in turn) */
+	name = hs_runtime_node_function_name(expression_index);
+	if (name)
+	{
+		*used += snprintf(text + *used, size - *used, " %s", name);
+		child = hs_syntax_get(child)->next_node_index;
+	}
+	for (; child != NONE && *used < size - 160; child = hs_syntax_get(child)->next_node_index)
+		hs_runtime_dump_expression(child, text, size, used, depth + 1);
+	*used += snprintf(text + *used, size - *used, ")");
+}
+
+/* every script of the loaded level, one a line: name, type, text */
+void hs_runtime_dump_scripts_file(
+	char const *path)
+{
+	struct scenario *scenario = global_scenario_get();
+	enum { DUMP_TEXT = 1 << 20 };
+	char *text = malloc(DUMP_TEXT);
+	FILE *file = text ? fopen(path, "w") : NULL;
+	long index;
+
+	for (index = 0; file && index < scenario->hs_scripts.count; index++)
+	{
+		struct hs_script *script = TAG_BLOCK_GET_ELEMENT(&scenario->hs_scripts, index, struct hs_script);
+		long used = 0;
+
+		text[0] = 0;
+		hs_runtime_dump_expression(script->root_expression_index, text, DUMP_TEXT, &used, 0);
+		fprintf(file, "%s\t%d\t%s\n", script->name, (int)script->script_type, text);
+	}
+	if (file)
+		fclose(file);
+	free(text);
+}
+#endif
 
 #ifndef HALO_RELEASE
 /* (port, test: HALO_H2_RUN, h2_run.c) a watched function's call logged
@@ -4057,7 +4144,7 @@ static void hs_thread_main(
 
 		thread->stack->size = 0;
 #if defined(HALO_LINUX) && !defined(HALO_RELEASE)
-		if (h2_run_enabled() && h2_scripts_level() && (script->script_type==_hs_script_startup ||
+		if (h2_run_enabled() && h2_run_level() && (script->script_type==_hs_script_startup ||
 			script->script_type==_hs_script_dormant))
 		{
 			h2_run_log("script", "start %s", script->name);
@@ -4132,7 +4219,7 @@ static void hs_thread_main(
 			{
 				thread->sleep_until = NONE;
 #if defined(HALO_LINUX) && !defined(HALO_RELEASE)
-				if (h2_run_enabled() && h2_scripts_level())
+				if (h2_run_enabled() && h2_run_level())
 					h2_run_log("script", "end %s", script->name);
 #endif
 #ifdef HALO_LINUX
@@ -4302,7 +4389,7 @@ static void hs_evaluate(
 			thread->stack->expression_index = expression_index;
 #if defined(HALO_LINUX) && !defined(HALO_RELEASE)
 			/* port, test (HALO_H2_RUN): a watched call logged (h2_run.c) */
-			if (h2_run_enabled() && h2_scripts_level())
+			if (h2_run_enabled() && h2_run_level())
 				hs_runtime_h2_run_call(expression_index);
 #endif
 		}

@@ -406,6 +406,8 @@ void platform_log(const char *format, ...);
 #include "devices/devices.h" /* port: @where logs the devices */
 #ifdef HALO_LINUX
 /* (@seat) */
+#include "ai/actors.h" /* port, test: the campaign harness on Halo CE levels */
+#include "ai/ai_script.h"
 #include "units/units.h"
 #include "units/unit_definitions.h"
 #endif
@@ -8972,6 +8974,41 @@ static boolean main_test_autoplay_boss(
 		/* (not while it waits for Johnson aboard: tv_e7_on_ledge, the general rules') */
 		if (hs_runtime_waits_for_text("g_e8_started") && !hs_runtime_waits_for_text("g_e7_mars_johnson_aboard"))
 		{
+			/* (the loop's own wait: the Scarab's rear-back / rear-idle
+			animation - device_animate_position scarab 1 over 2.3 / 4 s - to
+			reach position 1. Its position logged each step (does the
+			animation move it?); after three steps at the same position it is
+			put at 1, as the animation's end would) */
+			if (hs_runtime_waits_for_text("(device_get_position"))
+			{
+				static long same_steps;
+				static real last_position = -1.0f;
+				struct scenario *scenario = global_scenario_get();
+				short name;
+
+				for (name = 0; name < scenario->object_names.count; name++)
+				{
+					if (!strcmp(TAG_BLOCK_GET_ELEMENT(&scenario->object_names, name, struct scenario_object_name)->name, "scarab"))
+						break;
+				}
+				if (name < scenario->object_names.count && object_index_from_name_index(name) != NONE)
+				{
+					long scarab = object_index_from_name_index(name);
+					real position = device_get_position(scarab);
+
+					same_steps = position == last_position ? same_steps + 1 : 0;
+					last_position = position;
+					platform_log("autoplay: e7's scarab loop waits for the Scarab's position 1: it is %.3f (%ld steps the same)",
+						(double)position, same_steps);
+					if (same_steps >= 3)
+					{
+						platform_log("autoplay: the Scarab's position stays %.3f: device_set_position_immediate scarab 1",
+							(double)position);
+						hs_compile_and_evaluate("device_set_position_immediate scarab 1");
+						same_steps = 0;
+					}
+				}
+			}
 			if (global_structure_bsp_index_get() != 0)
 			{
 				platform_log("autoplay: e8 is waited for (e7's scarab loop) and BSP %d is loaded: back to BSP 0",
@@ -9035,6 +9072,58 @@ static boolean main_test_autoplay_boss(
 	}
 	return FALSE;
 }
+
+/* (@autoplay and the campaign harness) the team the first local player
+fights for: a Halo 2 level's player's team; a Halo CE campaign player's
+unit's own (the player's team there is the multiplayer one: 0, against
+which a10's crew were "enemies") */
+static short main_test_player_team(
+	struct player_datum *player)
+{
+	boolean h2_scripts_level(void);
+
+	if (!h2_scripts_level() && player->unit_index != NONE)
+		return object_get(player->unit_index)->object.owner_team_index;
+	return (short)player->team_index;
+}
+
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+/* (the campaign harness on a Halo CE level) the living enemies of the
+player's team in a Halo CE ai reference - an encounter, platoon or squad a
+sleeping script waits to be few - killed; one killed before that did not die
+(a scripted cannot-die actor) left alone */
+static short main_test_ce_kill_enemies(
+	long ai_reference,
+	short player_team)
+{
+	struct ai_script_actor_reference_iterator iterator;
+	struct actor_datum *actor;
+	static long tried[64];
+	static int tried_next;
+	short killed = 0;
+
+	if (ai_reference == NONE)
+		return 0;
+	ai_index_actor_iterator_new(ai_reference, &iterator);
+	while ((actor = ai_index_actor_iterator_next(&iterator)) != NULL)
+	{
+		struct object_datum *object = actor->meta.unit_index != NONE ? object_try_and_get(actor->meta.unit_index) : NULL;
+		int t;
+
+		if (!object || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
+			!game_team_is_enemy(player_team, object->object.owner_team_index))
+			continue;
+		for (t = 0; t < 64 && tried[t] != actor->meta.unit_index; t++)
+			;
+		if (t < 64)
+			continue;
+		tried[tried_next++ % 64] = actor->meta.unit_index;
+		unit_kill(actor->meta.unit_index);
+		killed++;
+	}
+	return killed;
+}
+#endif
 
 /* (@autoplay: a scripted playthrough's next step) the players stood in a
 trigger volume a sleeping script waits for them in (hs_runtime.c), the one
@@ -9382,13 +9471,25 @@ static void main_test_autoplay(
 			long hs_runtime_waited_ai(long *ai, char const **scripts, long maximum);
 			short h2_ai_harness_kill(long ai_index);
 			boolean h2_scripts_level(void);
-			long ai[32], n, waited = h2_scripts_level() ? hs_runtime_waited_ai(ai, scripts, 32) : 0;
+			long ai[32], n, waited = hs_runtime_waited_ai(ai, scripts, 32);
 			short squads = 0;
 
 			for (n = 0; n < waited; n++)
 			{
 				if (scripts[n] && (strstr(scripts[n], "music") || strstr(scripts[n], "breadcrumb")))
 					continue;
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+				/* (a Halo CE level's encounter or squad: its living enemies) */
+				if (!h2_scripts_level())
+				{
+					squads += main_test_ce_kill_enemies(ai[n], local_player_get_player_index(0) != NONE ?
+						main_test_player_team(player_get(local_player_get_player_index(0))) : 0) > 0;
+					continue;
+				}
+#else
+				if (!h2_scripts_level())
+					continue;
+#endif
 				squads += h2_ai_harness_kill(ai[n]);
 			}
 			if (squads)
@@ -9408,7 +9509,7 @@ static void main_test_autoplay(
 			while ((object = object_iterator_next(&iterator)) != NULL)
 			{
 				if (iterator.index != player->unit_index && !TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
-					game_team_is_enemy((short)player->team_index, object->object.owner_team_index))
+					game_team_is_enemy(main_test_player_team(player), object->object.owner_team_index))
 				{
 					unit_kill(iterator.index);
 					killed++;
@@ -9519,7 +9620,12 @@ static void main_test_h2run_update(
 	static short last_bsp;
 	static boolean dead, in_cinematic;
 	static char level[48];
+	static long steps, shots;
 	boolean h2_scripts_level(void);
+	boolean h2_run_level(void);
+	extern boolean h2_run_shots_every;
+	extern char h2_run_shot_pending[120];
+	extern long h2_run_shot_pending_count, h2_run_shot_due;
 	char name[64];
 	long now;
 
@@ -9530,7 +9636,7 @@ static void main_test_h2run_update(
 		h2_run_log("harness", "end: won");
 		exit(EXIT_SUCCESS);
 	}
-	if (!game_in_progress() || main_globals.main_menu_scenario_loaded || !h2_scripts_level())
+	if (!game_in_progress() || main_globals.main_menu_scenario_loaded || !h2_run_level())
 		return;
 	now = game_time_get();
 	if (generation != main_test_maps_loaded)
@@ -9548,6 +9654,8 @@ static void main_test_h2run_update(
 		level_start = last_tick = last_beat_tick = now;
 		last_step = last_fight = 0;
 		last_shot = -100000;
+		steps = shots = 0;
+		h2_run_shot_pending_count = 0;
 		last_beats = h2_run_beats;
 		last_bsp = global_structure_bsp_index_get();
 		dead = in_cinematic = FALSE;
@@ -9555,6 +9663,14 @@ static void main_test_h2run_update(
 			main_h2run_limit / 30, (int)last_bsp);
 		hs_compile_and_evaluate("cheat_deathless_player 1");
 		hs_compile_and_evaluate("cheat_infinite_ammo 1");
+		/* (a Halo CE level: its scripts written out as h2_scripts.c's dump
+		does a Halo 2 level's - the expected timeline's source) */
+		if (!h2_scripts_level() && getenv("HALO_H2_SCRIPT_DUMP_FILE"))
+		{
+			void hs_runtime_dump_scripts_file(char const *path);
+
+			hs_runtime_dump_scripts_file(getenv("HALO_H2_SCRIPT_DUMP_FILE"));
+		}
 	}
 	if (now < last_tick - 1)
 	{
@@ -9678,6 +9794,44 @@ static void main_test_h2run_update(
 			player_control_action_test_pretend();
 			h2_run_log("harness", "input: every action pretended");
 		}
+		/* (a wait for the player to look at someone - a10's tutorial: (
+		objects_can_see_object (player0) <the tech> 15) -: the player faced
+		at the living friendly bipeds within 20 m, the next one each time) */
+		if (control && hs_runtime_waits_for_text("objects_can_see_object (player") &&
+			player_get(local_player_get_player_index(0))->unit_index != NONE)
+		{
+			static int look_turn;
+			struct player_datum *player = player_get(local_player_get_player_index(0));
+			struct object_iterator iterator;
+			struct object_datum *object;
+			real_point3d eye;
+			long found = 0, chosen = NONE;
+			real_point3d target = { 0.0f, 0.0f, 0.0f };
+
+			object_get_origin(player->unit_index, &eye);
+			eye.z += 0.6f;
+			object_iterator_new(&iterator, _object_mask_biped, 0);
+			while ((object = object_iterator_next(&iterator)) != NULL)
+			{
+				if (iterator.index == player->unit_index || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
+					game_team_is_enemy(main_test_player_team(player), object->object.owner_team_index) ||
+					distance_squared3d(&object->object.bounding_sphere_center, &eye) > 20.0f * 20.0f)
+					continue;
+				if (found++ == look_turn % 8 || chosen == NONE)
+					chosen = iterator.index, target = object->object.bounding_sphere_center;
+			}
+			look_turn++;
+			if (chosen != NONE)
+			{
+				real yaw = atan2f(target.y - eye.y, target.x - eye.x);
+				real flat = sqrtf((target.x - eye.x) * (target.x - eye.x) + (target.y - eye.y) * (target.y - eye.y));
+
+				control->desired_angles.yaw = yaw < 0.0f ? yaw + 2.0f * (real)_pi : yaw;
+				control->desired_angles.pitch = atan2f(target.z - eye.z, MAX(flat, 0.1f));
+				h2_run_log("harness", "input: looked at %s (%ld near)", tag_get_name(object_get(chosen)->definition_index), found);
+				last_fight = now;
+			}
+		}
 	}
 	/* (the fight: the nearest seen enemy faced and shot at, as cmds.py's;
 	HALO_H2_RUN_PASSIVE=1: none - the H2EK reference runner's passive player) */
@@ -9705,7 +9859,7 @@ static void main_test_h2run_update(
 		if (main_h2run_mode == 1 && local_player_get_player_index(0) != NONE && now - last_beat_tick < 120 * 30)
 		{
 			struct player_datum *player = player_get(local_player_get_player_index(0));
-			short team = (short)player->team_index;
+			short team = main_test_player_team(player);
 
 			if (player->unit_index != NONE)
 			{
@@ -9750,7 +9904,7 @@ static void main_test_h2run_update(
 				for (n = 0; n < waited; n++)
 				{
 					if (!scripts[n] || (!strstr(scripts[n], "music") && !strstr(scripts[n], "breadcrumb")))
-						killed += h2_ai_harness_kill_enemies(ai[n], team);
+						killed += h2_scripts_level() ? h2_ai_harness_kill_enemies(ai[n], team) : main_test_ce_kill_enemies(ai[n], team);
 				}
 				if (killed)
 					h2_run_log("harness", "wave: %d enemies killed (%ld ai values waited on by sleeping scripts)", (int)killed, waited);
@@ -9766,12 +9920,49 @@ static void main_test_h2run_update(
 			(main_h2run_mode == 1 && now - last_move >= 1800))
 		{
 			last_move = now;
-			h2_run_log("harness", "%s", main_h2run_mode == 1 ? "step" : "assist: no beat for 45 s");
+			steps++;
+			h2_run_log("harness", "%s %ld", main_h2run_mode == 1 ? "step" : "assist: no beat for 45 s; step", steps);
 			main_test_autoplay();
 		}
 	}
+	/* (HALO_H2_RUN_SHOTS: a shot at every beat and step - h2_run.c's
+	pending one, the events since it was asked merged in - a third of a
+	second apart at least; the game's own shot path, one a frame. Named
+	<level>_<shot number>_<tick>_<first event's kind>; its "shot" line holds
+	the step count and the first event) */
+	if (h2_run_shots_every)
+	{
+		if (h2_run_shot_pending_count && now >= h2_run_shot_due && now - last_shot >= 10 && !halo_screenshot_name[0])
+		{
+			char kind[16];
+
+			sscanf(h2_run_shot_pending, "%15s", kind);
+			snprintf(name, sizeof(name), "%.8s_%04ld_%06ld_%s", level, ++shots, now, kind);
+			csstrncpy(halo_screenshot_name, name, sizeof(halo_screenshot_name) - 1);
+			real_point3d at = { 0.0f, 0.0f, 0.0f };
+
+			if (local_player_get_player_index(0) != NONE && player_get(local_player_get_player_index(0))->unit_index != NONE)
+				object_get_origin(player_get(local_player_get_player_index(0))->unit_index, &at);
+			h2_run_log("shot", "%s step %ld at %.1f %.1f %.1f bsp %d events %ld: %s", name, steps, (double)at.x, (double)at.y,
+				(double)at.z, (int)global_structure_bsp_index_get(), h2_run_shot_pending_count, h2_run_shot_pending);
+			h2_run_shot_pending_count = 0;
+			h2_run_shot_kind[0] = 0;
+			last_shot = now;
+		}
+		else if (now < last_shot)
+			last_shot = now;
+		else if (now - last_shot >= 900 && !h2_run_shot_pending_count && !halo_screenshot_name[0])
+		{
+			snprintf(name, sizeof(name), "%.8s_%04ld_%06ld_%s", level, shots + 1, now, shots ? "time" : "start");
+			shots++;
+			csstrncpy(halo_screenshot_name, name, sizeof(halo_screenshot_name) - 1);
+			h2_run_log("shot", "%s step %ld at - bsp %d events 0: 30 s with no beat", name, steps,
+				(int)global_structure_bsp_index_get());
+			last_shot = now;
+		}
+	}
 	/* (the shots: a beat's, five seconds apart at least; one a minute) */
-	if (h2_run_shot_kind[0] && now - last_shot >= 150)
+	else if (h2_run_shot_kind[0] && now - last_shot >= 150)
 	{
 		snprintf(name, sizeof(name), "%.3s_%06ld_%s", level, now, h2_run_shot_kind);
 		csstrncpy(halo_screenshot_name, name, sizeof(halo_screenshot_name) - 1);

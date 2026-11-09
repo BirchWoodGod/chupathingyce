@@ -30,10 +30,26 @@ line (wall time: on a fixed tick it runs ahead of the game's), kind:
 
 h2_run_wait_text: an event whose line holds this text is noted (main.c's
 "@waitlog text"), h2_run_wait_seen.
+
+Shots (HALO_H2_RUN_SHOTS=1, tools/h2run.sh's default): every beat (the
+watched calls that move a mission on), every harness line (a step, a fight,
+a skip, an input), a BSP loaded, a death, a revert, a cinematic's start and
+end asks for a shot: h2_run_shot_pending holds the first event's text, the
+count since, and the tick it is due (a step's a third of a second after, so
+the shot shows where the player went); main.c takes it at most every
+h2_run_shot_gap ticks, events in between merged into it (none lost: the
+contact sheet lists the timeline's events between shots, tools/h2run/sheet.py).
+
+Halo CE levels (tools/cerun.sh): the same log and harness on a Halo CE solo
+level's scripts (h2_run_level), the event kinds the same (Halo CE's own
+functions of the same names: ai_place, game_save, switch_bsp, cinematic_*,
+sound_looping_*, game_won...).
 */
 
 #include "cseries.h"
 #include "game/game.h"
+#include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -57,6 +73,12 @@ char h2_run_shot_kind[16];
 /* (between cinematic_skip_start_internal and _stop_internal: a skip lands
 on the skip's save, not an older checkpoint - main.c skips only then) */
 boolean h2_run_skippable;
+/* (shots at every beat and step: main.c reads and clears these) */
+boolean h2_run_shots_every;
+char h2_run_shot_pending[120];
+long h2_run_shot_pending_count;
+long h2_run_shot_due;
+static boolean h2_run_last_beat;
 
 boolean h2_run_enabled(
 	void)
@@ -67,6 +89,8 @@ boolean h2_run_enabled(
 
 		h2_run_state = setting && *setting && strcmp(setting, "0") != 0;
 		h2_run_started = system_milliseconds();
+		setting = getenv("HALO_H2_RUN_SHOTS");
+		h2_run_shots_every = setting && *setting && strcmp(setting, "0") != 0;
 	}
 	return h2_run_state > 0;
 }
@@ -131,6 +155,7 @@ char const *h2_run_watched_kind(
 		{
 			if (h2_run_watched[i].beat)
 				h2_run_beats++;
+			h2_run_last_beat = h2_run_watched[i].beat;
 			/* (a skip point set: the cinematic may be skipped - main.c) */
 			if (!strcmp(function_name, "cinematic_skip_start_internal"))
 				h2_run_skippable = TRUE;
@@ -161,10 +186,59 @@ void h2_run_log(
 		h2_run_wait_seen = TRUE;
 	platform_log("h2run %ld %lu %s %s", game_in_progress() ? (long)game_time_get() : -1L,
 		system_milliseconds() - h2_run_started, kind, text);
+	/* (a shot at every beat and step) */
+	if (h2_run_shots_every && game_in_progress())
+	{
+		boolean beat = h2_run_last_beat;
+		long delay = 0;
+
+		h2_run_last_beat = FALSE;
+		if (!strcmp(kind, "harness"))
+		{
+			/* (the harness's own bookkeeping: no new view) */
+			if (!strncmp(text, "wait ", 5) || !strncmp(text, "level ", 6) || !strncmp(text, "end:", 4))
+				beat = !strncmp(text, "end:", 4);
+			else
+				beat = TRUE, delay = 10;
+		}
+		else if (!strcmp(kind, "bsp") || !strcmp(kind, "death") || !strcmp(kind, "revert") || !strcmp(kind, "won") ||
+			(!strcmp(kind, "cine") && strstr(text, "cinematic ")))
+			beat = TRUE, delay = !strcmp(kind, "revert") || !strcmp(kind, "bsp") ? 5 : 0;
+		else if (!strcmp(kind, "shot") || !strcmp(kind, "script") || !strcmp(kind, "dialogue") || !strcmp(kind, "wake"))
+			beat = FALSE;
+		if (beat)
+		{
+			long due = (long)game_time_get() + delay;
+
+			if (!h2_run_shot_pending_count)
+			{
+				snprintf(h2_run_shot_pending, sizeof(h2_run_shot_pending), "%s %s", kind, text);
+				h2_run_shot_due = due;
+			}
+			else if (due > h2_run_shot_due)
+				h2_run_shot_due = due;
+			h2_run_shot_pending_count++;
+		}
+	}
+}
+
+/* the level the log and harness follow: a Halo 2 level's scripts, or a
+Halo CE solo level's (not the main menu's) */
+boolean h2_run_level(
+	void)
+{
+	boolean h2_scripts_level(void);
+	struct scenario *scenario;
+
+	if (h2_scripts_level())
+		return TRUE;
+	scenario = game_in_progress() ? global_scenario_try_and_get() : NULL;
+	return scenario && scenario->type == _scenario_type_solo;
 }
 
 #else
 
+boolean h2_run_level(void) { return FALSE; }
 boolean h2_run_enabled(void) { return FALSE; }
 char const *h2_run_watched_kind(char const *function_name) { (void)function_name; return NULL; }
 void h2_run_log(char const *kind, char const *format, ...) { (void)kind; (void)format; }
