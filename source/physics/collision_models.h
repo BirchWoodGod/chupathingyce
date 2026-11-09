@@ -46,6 +46,17 @@ boolean collision_model_test_vector(
 		real_point3d const *point,
 		real_vector3d const *vector,
 		struct collision_model_test_vector_result *result);
+#ifdef HALO_LINUX
+/* (perf/cairo-30fps-2) the same for a caller that keeps only a stop nearer
+than maximum_t (collision_models.c) */
+boolean collision_model_test_vector_before(
+		struct collision_model_instance const *instance,
+		unsigned long flags,
+		real_point3d const *point,
+		real_vector3d const *vector,
+		real maximum_t,
+		struct collision_model_test_vector_result *result);
+#endif
 
 boolean collision_model_test_pill(
 		struct collision_model_instance const *instance,

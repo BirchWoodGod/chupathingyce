@@ -55,6 +55,59 @@ the screen in four mirrored quarters, dim, red).
 #include <string.h>
 #include <strings.h>
 
+/* (perf/cairo-30fps-2) the HUD's settings and log switches read once until
+the settings change ("@set", the settings panel: halo_settings_generation),
+not each frame and widget - getenv walks the whole environment (HALO_HUD_GETENV=0:
+every time, as before) */
+extern volatile unsigned long halo_settings_generation;
+
+static char const *h2_hud_getenv(char const *name)
+{
+	static struct
+	{
+		char const *name;
+		char const *value;
+		unsigned long generation;
+	} kept[48];
+	static int count, on = -1;
+	int k;
+
+	if (on < 0)
+		on = !(getenv("HALO_HUD_GETENV") && atoi(getenv("HALO_HUD_GETENV")) == 0);
+	if (!on)
+		return getenv(name);
+	for (k = 0; k < count; k++)
+	{
+		if (kept[k].name == name)
+		{
+			if (kept[k].generation != halo_settings_generation)
+			{
+				kept[k].value = getenv(name);
+				kept[k].generation = halo_settings_generation;
+			}
+			return kept[k].value;
+		}
+	}
+	if (count < (int)(sizeof(kept) / sizeof(kept[0])))
+	{
+		kept[count].name = name;
+		kept[count].value = getenv(name);
+		kept[count].generation = halo_settings_generation;
+		return kept[count++].value;
+	}
+	return getenv(name);
+}
+#define getenv(name) h2_hud_getenv(name)
+
+/* (perf/cairo-30fps-2) floor of a screen coordinate: below 2^23 a float
+at or above 0 is floored by truncation (and is an integer from there on), the
+same value as the library's floor, without its call (NaN and the negative
+ones: the library's) */
+static __inline real h2_hud_floor(real value)
+{
+	return value >= 0.0f && value < 8388608.0f ? (real)(long)value : (real)floor(value);
+}
+
 /* (the textures a level's HUD makes at most: Relic's 25 HUDs come to 257
 images, 06b's and 07b's more - every HUD's images and the white texel -; at
 256 the last was refused and the whole HUD with it, the Halo 1 HUD drawn on a
@@ -779,7 +832,7 @@ static void h2_hud_image(struct bitmap_data *bitmap, struct h2_hud_file_widget c
 	real wide = (real)fabs(clip->x1 - clip->x0) * (real)f->canvas_width * scale;
 	real high = (real)fabs(clip->y1 - clip->y0) * (real)f->canvas_height * scale;
 
-	h2_hud_quad_blend(bitmap, x0, y0, (real)floor(x0 + wide + 0.5f), (real)floor(y0 + high + 0.5f), clip->x0, clip->y0, clip->x1,
+	h2_hud_quad_blend(bitmap, x0, y0, h2_hud_floor(x0 + wide + 0.5f), h2_hud_floor(y0 + high + 0.5f), clip->x0, clip->y0, clip->x1,
 		clip->y1, color, 0);
 }
 
@@ -832,8 +885,8 @@ static void h2_hud_draw_rounds(struct bitmap_data *bitmap, struct h2_hud_file_wi
 			y0 = (real)f->height - ((real)cell->y1 + 1.0f), y1 = (real)f->height - (real)cell->y0;
 			v0 = v1, v1 = t;
 		}
-		sx0 = (real)floor(point->x + x0 * scale + 0.5f), sx1 = (real)floor(point->x + x1 * scale + 0.5f);
-		sy0 = (real)floor(point->y + y0 * scale + 0.5f), sy1 = (real)floor(point->y + y1 * scale + 0.5f);
+		sx0 = h2_hud_floor(point->x + x0 * scale + 0.5f), sx1 = h2_hud_floor(point->x + x1 * scale + 0.5f);
+		sy0 = h2_hud_floor(point->y + y0 * scale + 0.5f), sy1 = h2_hud_floor(point->y + y1 * scale + 0.5f);
 		h2_hud_quad_blend(bitmap, sx0, sy0, sx1, sy1, u0, v0, u1, v1, (real)cell->threshold <= lit ? color : dim, 0);
 	}
 }
@@ -1065,7 +1118,7 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 				real y1 = (real)at.y + (real)f->height * scale - inset;
 
 				if (white && x1 > x0 + 1.0f)
-					h2_hud_quad_blend(white, x0, y0, (real)floor(x1 + 0.5f), (real)floor(y1 + 0.5f), 0.0f, 0.0f, 1.0f, 1.0f,
+					h2_hud_quad_blend(white, x0, y0, h2_hud_floor(x1 + 0.5f), h2_hud_floor(y1 + 0.5f), 0.0f, 0.0f, 1.0f, 1.0f,
 						0xD0000000UL | (r << 16) | (g << 8) | b, 0);
 			}
 			return;
@@ -1126,7 +1179,7 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 		unsigned long r = (unsigned long)(100.0f + 129.0f * fraction + 0.5f), g = (unsigned long)(162.0f - 91.0f * fraction + 0.5f),
 			b = (unsigned long)(226.0f - 160.0f * fraction + 0.5f);
 
-		h2_hud_quad_shaded(bitmap, x0, y0, (real)floor(x0 + wide + 0.5f), (real)floor(y0 + high + 0.5f), clip.x0, clip.y0, clip.x1, clip.y1,
+		h2_hud_quad_shaded(bitmap, x0, y0, h2_hud_floor(x0 + wide + 0.5f), h2_hud_floor(y0 + high + 0.5f), clip.x0, clip.y0, clip.x1, clip.y1,
 			0xFF64A2E2UL, 0xFF000000UL | (r << 16) | (g << 8) | b, 0);
 		return;
 	}
@@ -2926,8 +2979,8 @@ real h2_hud_weapon_icon_draw(long definition_index, real x, real bottom, real he
 	if (part[3] <= part[1] || part[2] <= part[0])
 		return x;
 	wide = height * ((part[2] - part[0]) * (real)f->width) / ((part[3] - part[1]) * (real)f->height);
-	h2_hud_quad_blend(bitmap, x, bottom - height, (real)floor(x + wide + 0.5f), bottom, u0, v0, u1, v1, color, 0);
-	return (real)floor(x + wide + 0.5f);
+	h2_hud_quad_blend(bitmap, x, bottom - height, h2_hud_floor(x + wide + 0.5f), bottom, u0, v0, u1, v1, color, 0);
+	return h2_hud_floor(x + wide + 0.5f);
 }
 
 

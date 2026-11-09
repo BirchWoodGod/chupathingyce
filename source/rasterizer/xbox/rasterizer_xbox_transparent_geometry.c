@@ -131,6 +131,9 @@ symbols in this file:
 /* ---------- headers */
 
 #include "cseries.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h"
+#endif
 #include "cseries/errors.h"
 #include "main/main_internal.h"
 #include "real_math.h"
@@ -3485,7 +3488,7 @@ void rasterizer_transparent_geometry_group_draw(
 							shader's colour and value functions evaluated now
 							(h2_level.c plasma_shader_write's layout); elsewhere the
 							chicago's own combiner (the maps multiplied) */
-							if (h2_custom_program_available(vita_h2_plasma_body) && !getenv("HALO_H2_PLASMA_PASS_OFF") &&
+							if (h2_custom_program_available(vita_h2_plasma_body) && !HALO_ENV_ONCE("HALO_H2_PLASMA_PASS_OFF") &&
 								((TEST_FLAG(shader_transparent_chicago->chicago.extra_flags, _shader_transparent_chicago_extra_flag_h2_plasma_bit) &&
 									shader_transparent_chicago->chicago.maps.count >= 3) ||
 								(TEST_FLAG(shader_transparent_chicago->chicago.extra_flags, _shader_transparent_chicago_extra_flag_h2_plasma_mask_offset_bit) &&

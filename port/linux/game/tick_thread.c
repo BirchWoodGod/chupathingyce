@@ -17,6 +17,7 @@ second). */
 #include "platform.h"
 #include "h2_build_heap.h"
 #include "render_epoch.h"
+#include "mt_pool.h"
 #include "tick_thread.h"
 
 void sound_render(void);
@@ -448,6 +449,26 @@ int halo_tick_thread_defer(void (*call)(void))
 	return 1;
 }
 
+/* (perf/cairo-30fps-2) the game's thread at the join helps with the tick's
+futures (mt_pool.h): woken for a generation it has not helped with yet */
+static unsigned long join_helped_generation;
+
+static int join_ready(void)
+{
+	unsigned long open;
+
+	return tick_done() || ((open = halo_mt_futures_open()) != 0 && open != join_helped_generation);
+}
+
+void halo_tick_wake_game_for_futures(void)
+{
+	if (enabled > 0 && __atomic_load_n(&main_joining, __ATOMIC_ACQUIRE))
+	{
+		tick_publish_begin();
+		tick_publish_end(GAME_WAITER);
+	}
+}
+
 void halo_tick_thread_join(void)
 {
 	unsigned long long join_began = tick_clock_us();
@@ -456,7 +477,19 @@ void halo_tick_thread_join(void)
 	tick_publish_begin();
 	__atomic_store_n(&main_joining, 1, __ATOMIC_RELEASE);
 	tick_publish_end(TICK_WAITER);
-	tick_wait(tick_done, 500, "the game's thread joining the tick", GAME_WAITER);
+	for (;;)
+	{
+		unsigned long open;
+
+		tick_wait(join_ready, 500, "the game's thread joining the tick", GAME_WAITER);
+		if (tick_done())
+			break;
+		if ((open = halo_mt_futures_open()) != 0)
+		{
+			join_helped_generation = open;
+			halo_mt_futures_help();
+		}
+	}
 	if (join_began)
 	{
 		/* a join of over 150 ms (a freeze the averages hide) logged with

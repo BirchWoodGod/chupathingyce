@@ -1951,6 +1951,9 @@ H2_ALIGN static void deck_carry(void);
 #include "models/model_definitions.h"
 #include "objects/object_definitions.h"
 #include "math/real_math.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h"
+#endif
 
 char const *cache_files_map_directory(void);
 long *hs_runtime_arguments_evaluate_all(long thread_index, short maximum, short *count, boolean initialize);
@@ -2853,7 +2856,7 @@ H2_ALIGN void h2_ai_object_variant(
 		return;
 	for (b = 0; b < RT_VARIANT_BIPEDS && !(rt_variant_bipeds[b].count && rt_variant_bipeds[b].definition == object->definition_index); b++)
 		;
-	if (getenv("HALO_H2_CINEMATIC_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG"))
 		platform_log("h2 variant: %s placed %d, table %d of %d", tag_get_name(object->definition_index), (int)variant_number, (int)b,
 			b < RT_VARIANT_BIPEDS ? (int)rt_variant_bipeds[b].count : 0);
 	if (b == RT_VARIANT_BIPEDS)
@@ -7268,7 +7271,7 @@ H2_ALIGN void h2_ai_actor_orders(
 	within 10 wu, and over once the target shoots or hurts them. Grunts: first
 	hit 25.6 s, closing to 0.7 wu, its stack not seen */
 	if (actor->target.target_prop_index != NONE && actor->meta.unit_index != NONE && !command_script_of_actor(actor_index) &&
-		DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS && !getenv("HALO_H2_AI_NO_SURPRISE"))
+		DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS && !HALO_ENV_ONCE("HALO_H2_AI_NO_SURPRISE"))
 	{
 		char const *name = actor->meta.definition_index != NONE ? tag_get_name(actor->meta.definition_index) : "";
 		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
@@ -9059,10 +9062,10 @@ H2_ALIGN void h2_ai_actor_output(
 	{
 		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
 		real_vector3d const *v = &unit->object.translational_velocity;
-		if (getenv("HALO_H2_AI_TRACE") && game_time_get() % 30 == 0)
+		if (HALO_ENV_ONCE("HALO_H2_AI_TRACE") && game_time_get() % 30 == 0)
 			platform_log("h2 ai: foot %x moving %d status %d target %x next %ld until %ld enc %x squad %d action %d", (unsigned)actor_index, (int)actor->control.moving, (int)actor->state.combat_status,
 				(unsigned)actor->target.target_prop_index, rt.foot_advance_next[absolute], rt.foot_route_until[absolute], (unsigned)actor->meta.encounter_index, (int)actor->meta.squad_index, (int)actor->state.action);
-		if (getenv("HALO_H2_AI_TRACE") && game_time_get() % 30 == 0 && rt.routes[absolute])
+		if (HALO_ENV_ONCE("HALO_H2_AI_TRACE") && game_time_get() % 30 == 0 && rt.routes[absolute])
 			platform_log("h2 ai: foot route %x free %d index %d of %d target %.1f %.1f %.1f at %.1f %.1f %.1f vel %.3f throttle %.2f %.2f", (unsigned)actor_index, (int)rt.foot_route_free[absolute], (int)rt.routes[absolute]->index,
 				(int)rt.routes[absolute]->count, rt.routes[absolute]->target.x, rt.routes[absolute]->target.y, rt.routes[absolute]->target.z, unit->object.position.x, unit->object.position.y, unit->object.position.z,
 				(real)sqrt(v->i * v->i + v->j * v->j), actor->output.throttle.i, actor->output.throttle.j);

@@ -129,6 +129,9 @@ it with render_model's split), in the frames fine_profile.h picks */
 #include "fine_profile.h"
 #include "h2_materials.h"
 #include "player_cosmetics.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h"
+#endif
 void platform_log(const char *format, ...);
 static int model_part_profile_on = -1;
 static unsigned long long model_part_profile_us[5];
@@ -2210,7 +2213,7 @@ static void rasterizer_model_h2_pass(
 		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_DESTBLEND,
 			pass == _h2_model_pass_relief ? D3DBLEND_SRCCOLOR : D3DBLEND_ONE);
 		/* (HALO_H2_MODEL_DEBUG: the bump normals drawn as they are) */
-		if (pass == _h2_model_pass_relief && getenv("HALO_H2_MODEL_DEBUG"))
+		if (pass == _h2_model_pass_relief && HALO_ENV_ONCE("HALO_H2_MODEL_DEBUG"))
 		{
 			IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_SRCBLEND, D3DBLEND_ONE);
 			IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_DESTBLEND, D3DBLEND_ZERO);

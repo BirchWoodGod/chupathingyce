@@ -3252,14 +3252,47 @@ static int worker_records_ready(unsigned long position)
 
 /* (the game's thread, after a record is committed) the worker woken if it
 sleeps and the record is one it wants now */
-static void worker_wake_for_records(void)
+/* (perf/cairo-30fps-2) HALO_COMMIT_WAKE_EVERY=<n>: the commits look for a
+sleeping worker - a full barrier, which on the Vita waits for the record's
+writes to uncached memory - only at every n-th record, and at every urgent
+one (a present, a flush) and at the end of a hold: a worker asleep wakes
+only for WORKER_WAKE_BATCH records or an urgent one, so it is woken at most
+n-1 records later than it could be - the same records, in the same order
+(1: every commit, as before) */
+static unsigned long commit_wake_every(void)
 {
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL, every = 1;
+
+	if (seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_COMMIT_WAKE_EVERY");
+		long value = setting ? atol(setting) : 1;
+
+		seen = halo_settings_generation;
+		every = value >= 1 && value <= 32 ? (unsigned long)value : 1;
+	}
+	return every;
+}
+
+static void worker_wake_for_records_forced(BOOL forced)
+{
+	if (!forced && command_recorded % commit_wake_every() != 0 &&
+		(long)(__atomic_load_n(&command_urgent, __ATOMIC_RELAXED) - command_recorded) < 0)
+	{
+		return;
+	}
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	if (__atomic_load_n(&worker_waiter.sleepers, __ATOMIC_RELAXED) &&
 		worker_records_ready(__atomic_load_n(&worker_sleep_from, __ATOMIC_RELAXED)))
 	{
 		waiter_wake(&worker_waiter);
 	}
+}
+
+static void worker_wake_for_records(void)
+{
+	worker_wake_for_records_forced(FALSE);
 }
 
 /* the game's waits for the worker: until it has presented all but `behind`
@@ -6295,7 +6328,7 @@ void halo_native_hold_end(void)
 			__atomic_store_n(&command_urgent, command_hold_urgent, __ATOMIC_RELAXED);
 		command_hold_urgent = 0;
 		__atomic_store_n(&command_head, command_recorded, __ATOMIC_RELEASE);
-		worker_wake_for_records();
+		worker_wake_for_records_forced(TRUE);
 		return;
 	}
 	/* (HALO_RENDER_THREAD=0: the held records run now, in order) */

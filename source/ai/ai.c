@@ -2367,6 +2367,88 @@ the answer is NONE. Every ray is cast in the original order up to there, the
 answers offered are computed as the classification below computes them, and
 nothing a ray leaves behind is game state but the collision tests' marker
 stamps (a fresh marker each test; the masked tick hash leaves them out) */
+#ifdef HALO_LINUX
+/* (perf/cairo-30fps-2) the extra lines of an expanded line of sight ask only
+whether something is in the way (their collision record is not read again:
+the answer's distances are the first line's), so each is answered as soon as
+that is known - collision_test_vector_obstructed, the same answer
+(HALO_AI_EXTRA_LINES_ANY=0: the whole test, as before; _CHECK=1: both,
+compared) */
+void platform_log(const char *format, ...);
+
+static boolean ai_extra_line_hits(
+	unsigned long flags,
+	real_point3d const *point0,
+	real_point3d const *point1,
+	long ignore_object_index,
+	struct collision_result *collision)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static int on = -1, check = -1;
+	real_vector3d vector;
+	boolean hit;
+
+	if (on < 0 || seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_AI_EXTRA_LINES_ANY");
+
+		seen = halo_settings_generation;
+		on = !(setting && atoi(setting) == 0);
+		check = getenv("HALO_AI_EXTRA_LINES_ANY_CHECK") && atoi(getenv("HALO_AI_EXTRA_LINES_ANY_CHECK"));
+	}
+	if (!on)
+		return collision_test_line(flags, point0, point1, ignore_object_index, collision);
+	{
+		/* (HALO_AI_EXTRA_AB=1: the extra lines made both ways in turn, each
+		way timed) */
+		static int ab = -1;
+		unsigned long long vita_host_time_us(void) __attribute__((weak));
+
+		if (ab < 0)
+			ab = getenv("HALO_AI_EXTRA_AB") && atoi(getenv("HALO_AI_EXTRA_AB")) && vita_host_time_us;
+		if (ab > 0)
+		{
+			static unsigned long calls, count[2];
+			static unsigned long long spent[2];
+			int any = (int)(calls++ & 1);
+			unsigned long long from = vita_host_time_us();
+
+			if (any)
+			{
+				vector_from_points3d(point0, point1, &vector);
+				hit = collision_test_vector_obstructed(flags, point0, &vector, ignore_object_index);
+			}
+			else
+				hit = collision_test_line(flags, point0, point1, ignore_object_index, collision);
+			spent[any] += vita_host_time_us() - from;
+			count[any]++;
+			if (calls % 2000 == 0)
+				platform_log("ai extra lines A/B: whole %.2f us a line (%lu), as soon as known %.2f us (%lu)",
+					count[0] ? (double)spent[0] / count[0] : 0.0, count[0], count[1] ? (double)spent[1] / count[1] : 0.0, count[1]);
+			return hit;
+		}
+	}
+	vector_from_points3d(point0, point1, &vector);
+	hit = collision_test_vector_obstructed(flags, point0, &vector, ignore_object_index);
+	if (check)
+	{
+		static unsigned long checks, differ;
+		boolean whole = collision_test_line(flags, point0, point1, ignore_object_index, collision);
+
+		checks++;
+		if (whole != hit && differ++ < 8)
+			platform_log("ai extra lines check: an answer differs (%lu of %lu)", differ, checks);
+		if (checks % 20000 == 0)
+			platform_log("ai extra lines check: %lu lines, %lu differ", checks, differ);
+	}
+	return hit;
+}
+#define AI_EXTRA_LINE ai_extra_line_hits
+#else
+#define AI_EXTRA_LINE collision_test_line
+#endif
+
 short ai_test_line_of_sight_unless_moot(
 	real_point3d const *p0,
 	short p0_cluster_index,
@@ -2534,7 +2616,7 @@ short ai_test_line_of_sight_unless_moot(
 #endif
 			if (clear_line_of_sight)
 			{
-				blocked = collision_test_line(
+				blocked = AI_EXTRA_LINE(
 					collision_flags,
 					&p0a,
 					p1,
@@ -2547,7 +2629,7 @@ short ai_test_line_of_sight_unless_moot(
 #ifdef HALO_LINUX
 					halo_lines_stats.ai_los_extra_lines++;
 #endif
-					blocked = collision_test_line(
+					blocked = AI_EXTRA_LINE(
 						collision_flags,
 						&p0b,
 						p1,
@@ -2557,7 +2639,7 @@ short ai_test_line_of_sight_unless_moot(
 			}
 			else
 			{
-				blocked = !collision_test_line(
+				blocked = !AI_EXTRA_LINE(
 					collision_flags,
 					&p0a,
 					p1,
@@ -2570,7 +2652,7 @@ short ai_test_line_of_sight_unless_moot(
 #ifdef HALO_LINUX
 					halo_lines_stats.ai_los_extra_lines++;
 #endif
-					blocked = !collision_test_line(
+					blocked = !AI_EXTRA_LINE(
 						collision_flags,
 						&p0b,
 						p1,
@@ -2596,7 +2678,7 @@ short ai_test_line_of_sight_unless_moot(
 #ifdef HALO_LINUX
 			halo_lines_stats.ai_los_extra_lines++;
 #endif
-			blocked = collision_test_line(
+			blocked = AI_EXTRA_LINE(
 				collision_flags,
 				&p1a,
 				p0,
@@ -2609,7 +2691,7 @@ short ai_test_line_of_sight_unless_moot(
 #ifdef HALO_LINUX
 				halo_lines_stats.ai_los_extra_lines++;
 #endif
-				blocked = collision_test_line(
+				blocked = AI_EXTRA_LINE(
 					collision_flags,
 					&p1b,
 					p0,
@@ -2623,7 +2705,7 @@ short ai_test_line_of_sight_unless_moot(
 #ifdef HALO_LINUX
 				halo_lines_stats.ai_los_extra_lines++;
 #endif
-				blocked = collision_test_line(
+				blocked = AI_EXTRA_LINE(
 					collision_flags,
 					&p1c,
 					p0,

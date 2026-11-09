@@ -964,6 +964,27 @@ void h2_phantoms_tick(
 		h2_phantoms_objects_find();
 		h2_phantoms.objects_found_at = game_time_get();
 	}
+	/* (perf/cairo-30fps-2) each owner looked up and its frame made once a
+	tick, not once for each unit and item: the loop below writes only the
+	riders' velocities and flags, nothing of a frame (HALO_PHANTOM_FRAMES=0:
+	as before) */
+	static struct phantom_frame owner_frames[PHANTOM_OBJECTS_MAXIMUM];
+	static boolean owner_present[PHANTOM_OBJECTS_MAXIMUM];
+	static int frames_on = -1;
+
+	if (frames_on < 0)
+		frames_on = !(getenv("HALO_PHANTOM_FRAMES") && atoi(getenv("HALO_PHANTOM_FRAMES")) == 0);
+	if (frames_on)
+	{
+		for (o = 0; o < h2_phantoms.object_count; o++)
+		{
+			struct object_datum const *owner_object = object_try_and_get(h2_phantoms.objects[o]);
+
+			owner_present[o] = owner_object != NULL;
+			if (owner_object)
+				h2_phantoms_object_frame(owner_object, &owner_frames[o]);
+		}
+	}
 	object_iterator_new(&iterator, _object_mask_unit | _object_mask_item, 0);
 	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
 	{
@@ -993,7 +1014,14 @@ void h2_phantoms_tick(
 			short s;
 
 			/* (the level's objects, then the placements none is at) */
-			if (o < h2_phantoms.object_count)
+			if (o < h2_phantoms.object_count && frames_on)
+			{
+				if (!owner_present[o])
+					continue;
+				owner = &owner_frames[o];
+				kind = &h2_phantoms.kinds[h2_phantoms.object_kinds[o]];
+			}
+			else if (o < h2_phantoms.object_count)
 			{
 				struct object_datum const *owner_object = object_try_and_get(h2_phantoms.objects[o]);
 
@@ -1011,8 +1039,21 @@ void h2_phantoms_tick(
 				frame = h2_phantoms.placements[p];
 				kind = &h2_phantoms.kinds[h2_phantoms.placement_kinds[p]];
 			}
-			if (distance3d(&owner->middle, &middle) > owner->radius + object->object.bounding_sphere_radius + 8.f)
-				continue;
+			{
+				/* (an axis apart by more than the reach, widened by far more
+				than the distance's rounding: the distance is more, passed over
+				without it) */
+				real reach_apart = owner->radius + object->object.bounding_sphere_radius + 8.f;
+				real apart = reach_apart * 1.001f + 0.01f;
+
+				if (frames_on && (fabs(owner->middle.x - middle.x) > apart || fabs(owner->middle.y - middle.y) > apart ||
+					fabs(owner->middle.z - middle.z) > apart))
+				{
+					continue;
+				}
+				if (distance3d(&owner->middle, &middle) > reach_apart)
+					continue;
+			}
 			for (s = 0; s < kind->shape_count; s++)
 			{
 				struct phantom_shape const *shape = &kind->shapes[s];

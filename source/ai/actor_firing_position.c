@@ -2001,6 +2001,67 @@ static boolean firing_los_parallel_on(
 	}
 	return on>0 && halo_epoch_threaded && halo_epoch_on_mutator() && halo_mt_workers()>0;
 }
+
+/* (perf/cairo-30fps-2) HALO_MT_FIRING_FUTURES=1: the selection's lines of
+sight cast ahead by helpers - the workers, and the game's thread while it
+waits at the tick's join (in a fight the render takes a third of the frame,
+the join the rest) - as futures (mt_pool.h): the candidates the walk may
+reach, in its order, each taken by a helper or by the walk, which never
+waits for one not begun and runs a worker's under way itself. The walk's
+own lines are cast as before (moot ones left NONE); a helper's line is cast
+in full, whose answer for a moot candidate is one that cannot make it the
+best (above), so the walk chooses as before (tick hash). */
+struct firing_los_futures
+{
+	long actor_index;
+	struct firing_position_evaluation_context *evaluation_context;
+	struct firing_position *positions[HALO_MT_FUTURES_MAXIMUM];
+	short results[HALO_MT_FUTURES_MAXIMUM];
+};
+
+static void firing_los_future_cast(
+	void *context,
+	long index)
+{
+	struct firing_los_futures *futures= (struct firing_los_futures *)context;
+	struct firing_position copy= *futures->positions[index];
+
+	firing_position_compute_line_of_sight(futures->actor_index, futures->evaluation_context, &copy, NULL);
+	futures->results[index]= copy.line_of_sight;
+}
+
+void platform_log(const char *format, ...);
+
+static boolean firing_los_futures_check(
+	void)
+{
+	static int on= -1;
+
+	if (on<0)
+	{
+		const char *setting= getenv("HALO_MT_FIRING_FUTURES_CHECK");
+
+		on= setting && atoi(setting)!=0;
+	}
+	return on>0;
+}
+
+static boolean firing_los_futures_on(
+	void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen= ~0UL;
+	static int on= -1;
+
+	if (on<0 || seen!=halo_settings_generation)
+	{
+		const char *setting= getenv("HALO_MT_FIRING_FUTURES");
+
+		seen= halo_settings_generation;
+		on= setting && atoi(setting)!=0;
+	}
+	return on>0 && halo_epoch_threaded && halo_epoch_on_mutator();
+}
 #endif
 
 short actor_select_firing_position(
@@ -2663,6 +2724,33 @@ short actor_select_firing_position(
 				{
 					csmemset(cast_ahead, 0, sizeof(cast_ahead));
 				}
+				/* (the futures: the valid candidates in the walk's order, by
+				sorted index their slot, NONE for none) */
+				boolean futures_lines= !parallel_lines && evaluation_context->has_target && !debug_evaluation &&
+					(game_connection()!=_game_connection_local || !ai_debug.evaluate_all_positions) &&
+					firing_los_futures_on();
+				struct firing_los_futures futures;
+				short future_slot[MAXIMUM_NUMBER_OF_FIRING_POSITIONS_PER_ENCOUNTER];
+
+				if (futures_lines)
+				{
+					long future_count= 0;
+
+					futures.actor_index= actor_index;
+					futures.evaluation_context= evaluation_context;
+					for (index= 0; index<firing_position_count; index++)
+					{
+						short candidate= (short)sorted_indices[index];
+
+						future_slot[candidate]= NONE;
+						if (firing_positions[candidate].valid && future_count<HALO_MT_FUTURES_MAXIMUM)
+						{
+							future_slot[candidate]= (short)future_count;
+							futures.positions[future_count++]= &firing_positions[candidate];
+						}
+					}
+					futures_lines= future_count>1 && halo_mt_futures_begin(future_count, firing_los_future_cast, &futures);
+				}
 #endif
 
 				for (index= 0; index<firing_position_count; index++)
@@ -2735,6 +2823,29 @@ short actor_select_firing_position(
 						{
 							firing_position->line_of_sight= ahead_results[sorted_index];
 						}
+						else if (futures_lines && future_slot[sorted_index]!=NONE &&
+							!halo_mt_futures_claim(future_slot[sorted_index]))
+						{
+							firing_position->line_of_sight= futures.results[future_slot[sorted_index]];
+							if (firing_los_futures_check())
+							{
+								/* (HALO_MT_FIRING_FUTURES_CHECK=1: the helper's
+								line cast again here, in full, compared) */
+								static unsigned long checks, differ;
+								struct firing_position copy= *firing_position;
+
+								firing_position_compute_line_of_sight(actor_index, evaluation_context, &copy, NULL);
+								checks++;
+								if (copy.line_of_sight!=firing_position->line_of_sight && differ++<8)
+								{
+									platform_log("firing futures check: a helper's line differs (%lu of %lu)", differ, checks);
+								}
+								if (checks%500==0)
+								{
+									platform_log("firing futures check: %lu helpers' lines, %lu differ", checks, differ);
+								}
+							}
+						}
 						else
 #endif
 						if (evaluation_context->has_target)
@@ -2759,6 +2870,12 @@ short actor_select_firing_position(
 						}
 					}
 				}
+#ifdef HALO_LINUX
+				if (futures_lines)
+				{
+					halo_mt_futures_end();
+				}
+#endif
 
 				if (debug_evaluation)
 				{

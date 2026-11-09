@@ -1871,9 +1871,177 @@ static void aiming_keyframe_rotation(
 	entry->rotation = *rotation;
 	entry->valid = 1;
 }
+
+/* (perf/cairo-30fps-2) the aiming frames' rotations kept a frame at a time:
+one lookup a frame (four a unit a tick) instead of one a node and frame,
+the frame's rotations side by side - each decoded as above, an identity not
+kept (decoded every time, as above). HALO_AIMING_FRAME_BLOCKS=0: the
+rotations kept one by one (above); _CACHE_CHECK=1 compares here too. */
+#define AIMING_FRAME_BLOCKS 128
+#define AIMING_FRAME_ROTATIONS 64
+
+static struct aiming_frame_block
+{
+	struct animation const *animation;
+	unsigned long generation;
+	short frame;
+	short valid;
+	unsigned long kept[AIMING_FRAME_ROTATIONS / 32];
+	real_quaternion rotation[AIMING_FRAME_ROTATIONS];
+} *aiming_frame_blocks;
+
+static int aiming_frame_blocks_on(void)
+{
+	/* (read again at each "@set": a run's A/B) */
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static int on = -1;
+
+	if (on < 0 || seen != halo_settings_generation)
+	{
+		seen = halo_settings_generation;
+		const char *setting = getenv("HALO_AIMING_FRAME_BLOCKS");
+
+		on = !(setting && atoi(setting) == 0);
+	}
+	return on;
+}
+
+static int aiming_ab_off;
+
+static struct aiming_frame_block const *aiming_frame_block_get(
+	struct animation const *animation,
+	short frame)
+{
+	struct aiming_frame_block *block;
+	unsigned long slot, rotation_flags = 0;
+	short node_index, rotation_index = 0;
+
+	if (!aiming_keyframe_cache_mode() || !aiming_frame_blocks_on() || aiming_ab_off || !halo_epoch_mutator_alone_inline())
+		return NULL;
+	if (!aiming_frame_blocks)
+	{
+		aiming_frame_blocks = (struct aiming_frame_block *)calloc(AIMING_FRAME_BLOCKS, sizeof(*aiming_frame_blocks));
+		if (!aiming_frame_blocks)
+			return NULL;
+	}
+	slot = ((unsigned long)(__SIZE_TYPE__)animation >> 2) * 2654435761UL ^ (unsigned long)(unsigned short)frame * 40503UL;
+	block = &aiming_frame_blocks[(slot ^ (slot >> 13)) % AIMING_FRAME_BLOCKS];
+	if (block->valid && block->animation == animation && block->frame == frame && block->generation == halo_map_generation)
+		return block;
+	block->valid = 0;
+	memset(block->kept, 0, sizeof(block->kept));
+	for (node_index = 0; node_index<animation->node_count; node_index++)
+	{
+		if (!(node_index&(LONG_BITS-1)))
+			rotation_flags = animation->nodes_with_rotation_flags[node_index>>LONG_BITS_BITS];
+		if (TEST_FLAG(rotation_flags, 0))
+		{
+			real_quaternion *rotation;
+
+			if (rotation_index >= AIMING_FRAME_ROTATIONS)
+				return NULL;
+			rotation = &block->rotation[rotation_index];
+			animation_get_keyframe_rotation(animation, (real)frame, rotation_index, node_index, rotation);
+			if (!(rotation->v.i == 0.0f && rotation->v.j == 0.0f && rotation->v.k == 0.0f && rotation->w == 1.0f))
+				block->kept[rotation_index >> 5] |= 1UL << (rotation_index & 31);
+			rotation_index++;
+		}
+		rotation_flags >>= 1;
+	}
+	block->animation = animation;
+	block->frame = frame;
+	block->generation = halo_map_generation;
+	block->valid = 1;
+	return block;
+}
+
+/* the frame's rotation from its block (NULL: as before) */
+static __inline void aiming_frame_rotation(
+	struct aiming_frame_block const *block,
+	struct animation const *animation,
+	short frame,
+	short adjusted_node_index,
+	short node_index,
+	real_quaternion *rotation)
+{
+	if (!block)
+	{
+		aiming_keyframe_rotation(animation, frame, adjusted_node_index, node_index, rotation);
+		return;
+	}
+	if (adjusted_node_index < AIMING_FRAME_ROTATIONS && (block->kept[adjusted_node_index >> 5] >> (adjusted_node_index & 31) & 1))
+	{
+		*rotation = block->rotation[adjusted_node_index];
+		if (aiming_keyframe_cache_mode() == 2)
+		{
+			static unsigned long checks, differ;
+			real_quaternion decoded;
+
+			animation_get_keyframe_rotation(animation, (real)frame, adjusted_node_index, node_index, &decoded);
+			checks++;
+			if (memcmp(&decoded, rotation, sizeof(decoded)) && differ++ < 8)
+				platform_log("aiming frame blocks: a kept rotation differs (%lu of %lu)", differ, checks);
+			if (checks % 1000000 == 0)
+				platform_log("aiming frame blocks check: %lu kept rotations, %lu differ", checks, differ);
+		}
+		return;
+	}
+	animation_get_keyframe_rotation(animation, (real)frame, adjusted_node_index, node_index, rotation);
+}
 #endif
 
+#ifdef HALO_LINUX
+/* (perf/cairo-30fps-2) HALO_AIMING_AB=1: the tick's aiming screens made with
+the frame blocks off and on in turn, each way timed */
+static int aiming_ab_off;
+unsigned long long vita_host_time_us(void) __attribute__((weak));
+static void aiming_screen_apply_body(
+	struct animation const *animation,
+	struct animation_aiming_screen_bounds const *aiming_screen_bounds,
+	real yaw,
+	real pitch,
+	struct real_orientation *node_orientations);
+
 void aiming_screen_apply(
+	struct animation const *animation,
+	struct animation_aiming_screen_bounds const *aiming_screen_bounds,
+	real yaw,
+	real pitch,
+	struct real_orientation *node_orientations)
+{
+	static int ab = -1;
+
+	if (ab < 0)
+	{
+		const char *setting = getenv("HALO_AIMING_AB");
+
+		ab = setting && atoi(setting) != 0;
+	}
+	if (ab && halo_epoch_mutator_alone_inline() && vita_host_time_us)
+	{
+		static unsigned long calls, count[2];
+		static unsigned long long spent[2];
+		int on = (int)(calls++ & 1);
+		unsigned long long from = vita_host_time_us();
+
+		aiming_ab_off = !on;
+		aiming_screen_apply_body(animation, aiming_screen_bounds, yaw, pitch, node_orientations);
+		aiming_ab_off = 0;
+		spent[on] += vita_host_time_us() - from;
+		count[on]++;
+		if (calls % 4000 == 0)
+			platform_log("aiming A/B: blocks off %.2f us an aiming screen (%lu), on %.2f us (%lu)",
+				count[0] ? (double)spent[0] / count[0] : 0.0, count[0], count[1] ? (double)spent[1] / count[1] : 0.0, count[1]);
+		return;
+	}
+	aiming_screen_apply_body(animation, aiming_screen_bounds, yaw, pitch, node_orientations);
+}
+
+static void aiming_screen_apply_body(
+#else
+void aiming_screen_apply(
+#endif
 	struct animation const *animation,
 	struct animation_aiming_screen_bounds const *aiming_screen_bounds,
 	real yaw,
@@ -1993,6 +2161,20 @@ void aiming_screen_apply(
 	{
 		return;
 	}
+#ifdef HALO_LINUX
+	/* (the four frames' blocks; each NULL: as before) */
+	struct aiming_frame_block const *block00 = compressed ? aiming_frame_block_get(animation, frame_index00) : NULL;
+	struct aiming_frame_block const *block10 = block00 ? aiming_frame_block_get(animation, frame_index10) : NULL;
+	struct aiming_frame_block const *block01 = block10 ? aiming_frame_block_get(animation, frame_index01) : NULL;
+	struct aiming_frame_block const *block11 = block01 ? aiming_frame_block_get(animation, frame_index11) : NULL;
+
+	/* (a later frame's block in an earlier one's place: none used) */
+	if (!block11 || block00->frame != frame_index00 || block10->frame != frame_index10 || block01->frame != frame_index01 ||
+		block00->animation != animation || block10->animation != animation || block01->animation != animation)
+	{
+		block00 = block10 = block01 = block11 = NULL;
+	}
+#endif
 	data00 = animation_get_frame_data(animation, frame_index00);
 	data10 = animation_get_frame_data(animation, frame_index10);
 	data01 = animation_get_frame_data(animation, frame_index01);
@@ -2025,10 +2207,10 @@ void aiming_screen_apply(
 			if (compressed)
 			{
 #ifdef HALO_LINUX
-				aiming_keyframe_rotation(animation, frame_index00, (short)rotation_index, node_index, &rotation00);
-				aiming_keyframe_rotation(animation, frame_index10, (short)rotation_index, node_index, &rotation10);
-				aiming_keyframe_rotation(animation, frame_index01, (short)rotation_index, node_index, &rotation01);
-				aiming_keyframe_rotation(animation, frame_index11, (short)rotation_index++, node_index, &rotation11);
+				aiming_frame_rotation(block00, animation, frame_index00, (short)rotation_index, node_index, &rotation00);
+				aiming_frame_rotation(block10, animation, frame_index10, (short)rotation_index, node_index, &rotation10);
+				aiming_frame_rotation(block01, animation, frame_index01, (short)rotation_index, node_index, &rotation01);
+				aiming_frame_rotation(block11, animation, frame_index11, (short)rotation_index++, node_index, &rotation11);
 #else
 				animation_get_keyframe_rotation(animation, (real)frame_index00, (short)rotation_index, node_index, &rotation00);
 				animation_get_keyframe_rotation(animation, (real)frame_index10, (short)rotation_index, node_index, &rotation10);

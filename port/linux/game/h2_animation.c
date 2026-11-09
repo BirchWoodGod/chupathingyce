@@ -43,6 +43,9 @@ Variants (Halo 2's next variant sibling) are this engine's permutations.
 heap's, not the C heap's - h2_build_heap.h) */
 #define H2_BUILD_HEAP_WRAP
 #include "h2_build_heap.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h"
+#endif
 
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
 
@@ -1509,7 +1512,7 @@ H2_ALIGN static void slots_fill(struct h2_graph *graph, unsigned long type_any, 
 		if (table[i].slot >= slot_count || slots[table[i].slot] != NONE)
 			continue;
 		/* (HALO_H2_ANIMATION_ONLY: those labels alone - tests) */
-		if (getenv("HALO_H2_ANIMATION_ONLY") && !strstr(getenv("HALO_H2_ANIMATION_ONLY"), table[i].h2))
+		if (HALO_ENV_ONCE("HALO_H2_ANIMATION_ONLY") && !strstr(HALO_ENV_ONCE("HALO_H2_ANIMATION_ONLY"), table[i].h2))
 			continue;
 		if (!where || !type_find(graph, where, table[i].h2, &g, &index))
 			continue;

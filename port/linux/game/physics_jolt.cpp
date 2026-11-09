@@ -1509,6 +1509,16 @@ void physics_jolt_step(float dt, int collision_steps)
 		threads_wanted = !setting || atoi(setting) != 0;
 	}
 	bool threaded = the_world->pool && threads_wanted;
+	/* (perf/cairo-30fps-2) HALO_JOLT_AB=1: the steps made on the workers and
+	on the tick alone in turn (the simulation the same either way, above),
+	each way timed - the workers' worth on this machine, in one run */
+	static int jolt_ab = -1;
+	static unsigned long ab_steps, ab_count[2];
+	static unsigned long long ab_us[2];
+	if (jolt_ab < 0)
+		jolt_ab = getenv("HALO_JOLT_AB") && atoi(getenv("HALO_JOLT_AB"));
+	if (jolt_ab > 0 && the_world->pool)
+		threaded = (ab_steps++ & 1) != 0;
 	if (threaded)
 		window.threaded_steps++;
 	auto started = std::chrono::steady_clock::now();
@@ -1546,6 +1556,15 @@ void physics_jolt_step(float dt, int collision_steps)
 					order_matters = true;
 		if (order_matters)
 			window.order_steps++;
+	}
+	if (jolt_ab > 0 && the_world->pool)
+	{
+		ab_us[threaded ? 1 : 0] += us;
+		ab_count[threaded ? 1 : 0]++;
+		if (ab_steps % 600 == 0)
+			platform_log("jolt A/B: one thread %.3f ms a step (%lu), workers %.3f ms (%lu)",
+				ab_count[0] ? (double)ab_us[0] / 1000.0 / (double)ab_count[0] : 0.0, ab_count[0],
+				ab_count[1] ? (double)ab_us[1] / 1000.0 / (double)ab_count[1] : 0.0, ab_count[1]);
 	}
 	the_world->step_us += us;
 	the_world->steps++;

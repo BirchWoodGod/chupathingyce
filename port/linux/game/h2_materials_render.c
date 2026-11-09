@@ -32,6 +32,9 @@ the specular pass a fifth full-screen-ish pass of 7 stages, 4 reads.
 /* ---------- headers */
 
 #include "cseries.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h"
+#endif
 #include "h2_materials.h"
 #include "rasterizer/xbox/rasterizer_xbox_pixel_shader.h"
 #include <stdio.h>
@@ -747,7 +750,7 @@ void h2_material_model_pass_program(
 
 		if (debug < 0.0f)
 		{
-			debug = getenv("HALO_H2_MODEL_DEBUG") ? (atoi(getenv("HALO_H2_MODEL_DEBUG")) >= 2 ? (float)atoi(getenv("HALO_H2_MODEL_DEBUG")) : 1.0f) : 0.0f;
+			debug = HALO_ENV_ONCE("HALO_H2_MODEL_DEBUG") ? (atoi(HALO_ENV_ONCE("HALO_H2_MODEL_DEBUG")) >= 2 ? (float)atoi(HALO_ENV_ONCE("HALO_H2_MODEL_DEBUG")) : 1.0f) : 0.0f;
 			relief_floor = getenv("HALO_H2_MODEL_RELIEF_FLOOR") ? (float)atof(getenv("HALO_H2_MODEL_RELIEF_FLOOR")) : 0.08f;
 		}
 		uniforms[8][3] = debug;

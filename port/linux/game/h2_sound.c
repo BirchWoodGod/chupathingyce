@@ -72,6 +72,9 @@ tag of the level (name, class, permutations, rate) and each row's outcome.
 /* ---------- headers */
 
 #include "cseries.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h"
+#endif
 #include "errors.h"
 #include "cseries_windows.h"
 #include "tag_files/tag_groups.h"
@@ -4186,7 +4189,7 @@ boolean h2_sound_permutation_radio(void const *permutation)
 
 static void radio_permutation_mark(void const *permutation)
 {
-	if (getenv("HALO_H2_CINEMATIC_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG"))
 		platform_log("h2 sound: radio permutation %p marked", permutation);
 	if (!h2_sound_permutation_radio(permutation) && radio_permutation_count < (long)NUMBEROF(radio_permutations))
 		radio_permutations[radio_permutation_count++] = permutation;

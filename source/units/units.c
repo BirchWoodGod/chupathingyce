@@ -11993,7 +11993,7 @@ static void unit_h2_overlays_apply(
 	/* (a made Halo 2 level's player graphs alone: no other graph's slots
 	are read, a Custom Edition map's unused seat slot whatever it holds) */
 	if (!weapon_type || !unit_h2_graph(unit_definition_get(unit->definition_index)->object.animation_graph.index) ||
-		getenv("HALO_H2_NO_OVERLAYS"))
+		HALO_ENV_ONCE("HALO_H2_NO_OVERLAYS"))
 	{
 		return;
 	}
@@ -12961,7 +12961,7 @@ void unit_preprocess_node_orientations(
 	model_node_count = unit_animation_model_node_count(unit_index);
 
 #ifdef HALO_LINUX
-	if (getenv("HALO_H2_NO_MOVE_BLEND") == NULL)
+	if (HALO_ENV_ONCE("HALO_H2_NO_MOVE_BLEND") == NULL)
 		unit_h2_move_blend(unit_index, animation_graph, model_node_count, node_orientations);
 #endif
 
