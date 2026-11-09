@@ -71,6 +71,17 @@ static void *worker(void *argument)
 		while (pool.generation == seen)
 			pthread_cond_wait(&pool.wake, &pool.lock);
 		seen = pool.generation;
+		/* (perf/cairo-30fps) a batch already finished - its caller gone,
+		which it may be once every item is done and no worker is in - is
+		not joined: its items counter is the next batch's once that begins,
+		and a worker that joined late ran the next batch's items with this
+		one's count (the firing positions' lines of sight: an item past the
+		batch's end) */
+		if (__atomic_load_n(&pool.done, __ATOMIC_ACQUIRE) >= pool.count_items)
+		{
+			pthread_mutex_unlock(&pool.lock);
+			continue;
+		}
 		function = pool.function;
 		context = pool.context;
 		count = pool.count_items;
@@ -180,6 +191,33 @@ here: render_epoch.h) */
 	pthread_mutex_unlock(&pool.lock);
 	__atomic_store_n(&halo_mt_parallel, 0, __ATOMIC_SEQ_CST);
 	__atomic_store_n(&pool_busy, 0, __ATOMIC_RELEASE);
+}
+
+/* (perf/cairo-30fps) a batch of the tick's own items: each run with the
+tick's view of the game state (render_epoch.h halo_epoch_tick_view) */
+struct tick_items
+{
+	void (*function)(void *context, long index);
+	void *context;
+};
+
+static void tick_item(void *context, long index)
+{
+	struct tick_items const *items = (struct tick_items const *)context;
+	int was = halo_epoch_tick_view;
+
+	halo_epoch_tick_view = 1;
+	items->function(items->context, index);
+	halo_epoch_tick_view = was;
+}
+
+void halo_mt_run_tick(long count, void (*function)(void *context, long index), void *context)
+{
+	struct tick_items items;
+
+	items.function = function;
+	items.context = context;
+	halo_mt_run(count, tick_item, &items);
 }
 
 /* a batch begun on the workers alone, the caller going on (one at a time:

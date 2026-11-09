@@ -426,12 +426,16 @@ static __inline boolean breakable_surface_port_finite(real x)
 
 static boolean breakable_surface_port_sorted_on(void)
 {
+	/* (read again at each "@set": a run's A/B) */
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
 	static int on = -1;
 
-	if (on < 0)
+	if (on < 0 || seen != halo_settings_generation)
 	{
 		const char *setting = getenv("HALO_BREAKABLE_SORTED");
 
+		seen = halo_settings_generation;
 		on = !setting || atoi(setting) != 0;
 	}
 	return on > 0;

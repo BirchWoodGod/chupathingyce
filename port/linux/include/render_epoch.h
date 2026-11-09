@@ -67,6 +67,19 @@ static __inline int halo_epoch_mutator_alone_inline(void)
 {
 	return (!halo_epoch_threaded && !halo_mt_parallel) || halo_epoch_on_mutator_inline();
 }
+/* (perf/cairo-30fps) set by a multi-core worker while it runs one of the
+tick's own items (halo_mt_run_tick): the worker then sees the game state as
+the tick does - the datums the tick made or deleted this epoch, the live
+poses and cluster lists, the tick's elapsed time - where any other reader
+sees the render's view. The tick's caches and scratch stay the tick's alone
+(halo_epoch_mutator_alone_inline). Read only while halo_mt_parallel. */
+extern __thread int halo_epoch_tick_view;
+/* does the calling thread see the game state as the tick does? */
+static __inline int halo_epoch_sees_tick_inline(void)
+{
+	return halo_epoch_on_mutator_inline() || (halo_mt_parallel && halo_epoch_tick_view);
+}
+int halo_epoch_sees_tick(void);
 /* changes with every game state / map replacement (halo_epoch_discard) */
 extern unsigned long halo_map_generation;
 /* a small number naming the calling thread, by its stack (no system call

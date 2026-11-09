@@ -1214,7 +1214,7 @@ static void tick_cluster_lists_capture(struct tick_list_buffer *buffer)
 left them? */
 boolean render_tick_cluster_lists_active(int which)
 {
-	return tick_cluster_lists_rendering && !halo_epoch_on_mutator() &&
+	return tick_cluster_lists_rendering && !halo_epoch_sees_tick() &&
 		which >= 0 && which < _tick_cluster_list_count &&
 		tick_list_buffers[tick_list_published].cluster_lists[which].valid;
 }
@@ -1615,7 +1615,7 @@ static struct tick_pose_entry *tick_pose_entry_get(long object_index)
 	struct tick_pose_entry *entry;
 	long absolute_index;
 
-	if (!tick_pose_rendering || object_index == NONE || halo_epoch_on_mutator())
+	if (!tick_pose_rendering || object_index == NONE || halo_epoch_sees_tick())
 		return NULL;
 	buffer = &tick_pose_buffers[tick_pose_published];
 	absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
@@ -1673,7 +1673,7 @@ static struct interpolated_object *interpolated_object_get(long object_index)
 	boolean snap;
 	short node_index;
 
-	if (object_index == NONE || halo_epoch_on_mutator())
+	if (object_index == NONE || halo_epoch_sees_tick())
 		return NULL;
 	latest_entry = tick_pose_buffer_entry(latest, object_index);
 	if (!latest_entry)
@@ -1800,7 +1800,7 @@ tick's thread steps the ragdolls; while it runs, the frame draws the copy
 of their poses the tick made, tick_poses_capture) */
 static boolean ragdoll_live_drawn(long object_index)
 {
-	return frame_drawing && !tick_pose_tick_in_flight && !halo_epoch_on_mutator() && object_index != NONE;
+	return frame_drawing && !tick_pose_tick_in_flight && !halo_epoch_sees_tick() && object_index != NONE;
 }
 
 static real_matrix4x3 *ragdoll_live_node_matrices(long object_index)
@@ -1859,7 +1859,7 @@ short render_ragdolls_find(
 		radii = buffer->ragdoll_radii;
 		clusters = buffer->ragdoll_clusters;
 	}
-	else if (frame_drawing && !tick_pose_tick_in_flight && !halo_epoch_on_mutator())
+	else if (frame_drawing && !tick_pose_tick_in_flight && !halo_epoch_sees_tick())
 		count = ragdolls_drawn_list(live_objects, live_centers, live_radii, live_clusters, RAGDOLLS_DRAWN_MAXIMUM);
 	else
 		count = 0;

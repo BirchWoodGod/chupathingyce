@@ -109,7 +109,7 @@ static __inline int datum_unmarked_inline(const struct data_array *data, short a
 
 			/* (the tick sees what it created this epoch: data.c's answer
 			for the tick, without the call) */
-			return !mark || (mark == _halo_epoch_datum_created && halo_epoch_on_mutator_inline());
+			return !mark || (mark == _halo_epoch_datum_created && halo_epoch_sees_tick_inline());
 		}
 	}
 	return 0;

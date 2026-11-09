@@ -209,11 +209,12 @@ the elapsed ticks of the update whose state it draws, which the tick
 thread publishes when it finishes (halo_tick_thread_join) */
 extern int halo_epoch_threaded;
 int halo_epoch_on_mutator(void);
+int halo_epoch_sees_tick(void);
 volatile short halo_render_elapsed_ticks;
 
 static short elapsed_for_caller(void)
 {
-	if (halo_epoch_threaded && !halo_epoch_on_mutator())
+	if (halo_epoch_threaded && !halo_epoch_sees_tick())
 		return halo_render_elapsed_ticks;
 	return game_time_globals->last_local_time_elapsed;
 }
@@ -226,7 +227,7 @@ volatile float halo_render_tick_fraction = 1.0f;
 
 real halo_render_tick_fraction_get(void)
 {
-	if (halo_epoch_threaded && !halo_epoch_on_mutator())
+	if (halo_epoch_threaded && !halo_epoch_sees_tick())
 		return halo_render_tick_fraction;
 	return game_time_get_tick_fraction();
 }
