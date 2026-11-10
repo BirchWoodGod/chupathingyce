@@ -65,6 +65,7 @@ every event and decision.
 #include "units/units.h"
 #include "tag_files/tag_groups.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -371,6 +372,13 @@ struct unit_state
 	/* its first sighting of a foe is behind it (one known as it was placed
 	counts: the H2EK's placed fights call out no foe) */
 	boolean first_sighting_done;
+	/* since when the player has been looking at it (0: not), and whether the
+	long look was remarked on */
+	long looked_at_since;
+	boolean long_look_done;
+	/* when it was last surprised (this engine's surprise comes again and
+	again in a long fight; Halo 2's is a behaviour's start) */
+	long surprise_time;
 };
 
 /* a line waiting its pre delay, or a response waiting the notification */
@@ -1901,8 +1909,17 @@ boolean h2_dialogue_communication(short communication_type, long subject, long c
 		h2_dialogue_event(_h2_dialogue_cowering, subject, cause, 0);
 		break;
 	case _ai_communication_surprise:
-		h2_dialogue_event(_h2_dialogue_surprised, subject, cause, 0);
-		h2_dialogue_involuntary(subject, _h2_involuntary_surprise);
+		{
+			struct unit_state *state = unit_state(subject);
+			long now = game_time_get();
+
+			if (state && state->surprise_time && now - state->surprise_time < 30 * TICKS_PER_SECOND)
+				break;
+			if (state)
+				state->surprise_time = now;
+			h2_dialogue_event(_h2_dialogue_surprised, subject, cause, 0);
+			h2_dialogue_involuntary(subject, _h2_involuntary_surprise);
+		}
 		break;
 	case _ai_communication_berserk:
 		if (!vocalize_named(subject, "brsrk"))
@@ -2203,6 +2220,64 @@ void h2_dialogue_speech_notified(long unit_index, short vocalization_type)
 	}
 }
 
+/* the player's look: an ally the player's aim rests on (within 6 wu, 7
+degrees) for a second is looked at - Halo 2's player_look event, its
+look_* lines; for eight seconds, player_look_longtime */
+static void player_look_update(long now)
+{
+	long player = player_unit();
+	struct unit_datum *unit;
+	real_point3d eye;
+	real_vector3d aim;
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+
+	if (player == NONE || !unit_alive(player))
+		return;
+	unit = unit_get(player);
+	aim = unit->unit.aiming_vector;
+	unit_get_camera_position(player, &eye);
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		long other = actor->meta.unit_index;
+		struct unit_state *state = other != NONE ? unit_state(other) : NULL;
+		real_point3d head;
+		real_vector3d to;
+		real distance, along;
+		boolean looked = FALSE;
+
+		if (!state || !unit_alive(other) || actor->meta.dormant || relation(player, other) != _hostility_friend)
+			continue;
+		unit_get_head_position(other, (union real_point3d *)&head);
+		to.i = head.x - eye.x;
+		to.j = head.y - eye.y;
+		to.k = head.z - eye.z;
+		distance = (real)sqrt(to.i * to.i + to.j * to.j + to.k * to.k);
+		if (distance > 0.1f && distance < 6.0f)
+		{
+			along = (to.i * aim.i + to.j * aim.j + to.k * aim.k) / distance;
+			/* (cos 7 degrees) */
+			looked = along > 0.9925f;
+		}
+		if (!looked)
+		{
+			state->looked_at_since = 0;
+			state->long_look_done = FALSE;
+			continue;
+		}
+		if (!state->looked_at_since)
+			state->looked_at_since = now;
+		else if (now - state->looked_at_since == TICKS_PER_SECOND)
+			h2_dialogue_event(_h2_dialogue_player_look, other, player, 0);
+		else if (now - state->looked_at_since >= 8 * TICKS_PER_SECOND && !state->long_look_done)
+		{
+			state->long_look_done = TRUE;
+			h2_dialogue_event(_h2_dialogue_player_look_longtime, other, player, 0);
+		}
+	}
+}
+
 /* ---------- the tick */
 
 void h2_dialogue_update(void)
@@ -2214,6 +2289,8 @@ void h2_dialogue_update(void)
 
 	if (!dlg.loaded)
 		return;
+	if (now % 3 == 0 && !suppressed())
+		player_look_update(now);
 	/* the lines waiting their pre delay */
 	for (i = 0; i < MAXIMUM_PENDING; i++)
 	{

@@ -276,8 +276,11 @@ short unit_test_speech(
 	(Halo 2's Grunts died with the Chief's grunt where a death's line was
 	not in the table) */
 	{
+		/* (every AI unit of a Halo 2 level: one with no voice of its own - a
+		crewman, a cutscene's extra - stays silent rather than grunt with the
+		stand-in's, the Chief's) */
 		if (sound_definition_index == NONE && unit->unit.player_index == NONE && vocalization_type != NONE &&
-			h2_dialogue_unit_voice(unit_index) != NONE)
+			h2_dialogue_active())
 		{
 			unit_dialogue_h2_voice_owned = TRUE;
 		}
