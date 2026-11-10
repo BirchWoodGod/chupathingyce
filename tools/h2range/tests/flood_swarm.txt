@@ -1,0 +1,10 @@
+# Flood infection swarms on 04b's lab (BSP 3): a squad of 4 swarm locations (swarm count 5 each) placed - how many forms
+log on
+load audit_campaign
+wait 30
+hs (switch_bsp 3)
+wait 30
+hs (object_teleport (list_get (players) 0) lab_player0)
+wait 15
+watch @lab_infection_01 20 see=2
+exit
