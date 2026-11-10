@@ -406,7 +406,8 @@ void h2_range_stat(long actor_index, char const *key, long value);
 extern boolean h2_player_physics_level(void);
 
 /* port: Halo 2's retreat - from a dead leader (leader_dead_retreat, retail
-0x1b52a0) or from danger (0x1b50e0, panic type 1 here: actions.c) - into
+0x1b52a0), a dead peer (0x1b53a0, panic type 3: h2_ai.c) or from danger
+(0x1b50e0, panic type 1 here: actions.c) - into
 the retreat behaviour 0x38: its flee 0x3a, then its cower
 0x3b, action_guard.c): the H2EK tag test's leaderless Grunts run 7-11 wu
 and cower ("cower" lines); this engine's fled to the end of the fight. The
@@ -425,7 +426,8 @@ static void action_flee_h2_retreat_begin(
 
 	state_data->h2_retreat = FALSE;
 	if (!h2_player_physics_level() ||
-		(state_data->panic_type != _actor_panic_friend_leader_type_killed && state_data->panic_type != 1 /* (danger: actions.c) */))
+		(state_data->panic_type != _actor_panic_friend_leader_type_killed && state_data->panic_type != 1 /* (danger: actions.c) */ &&
+			state_data->panic_type != 3 /* (a peer's death: h2_ai.c) */))
 	{
 		return;
 	}

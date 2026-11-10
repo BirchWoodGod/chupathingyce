@@ -1257,6 +1257,13 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 			memcpy(&a->panic.unused[1], &timeout_upper, sizeof(real));
 			/* (and its danger threshold: unused word 2 - actions.c's Halo 2 danger retreat) */
 			memcpy(&a->panic.unused[2], &danger, sizeof(real));
+			/* (and its second peer dead retreat chance: unused word 3 - h2_ai.c's peer_dead_retreat; the first is this
+			engine's friend killed chance) */
+			{
+				real second = readf_or(cache, r ? r + 0x34 : 0, 0.0f);
+
+				memcpy(&a->panic.unused[3], &second, sizeof(real));
+			}
 		}
 	}
 	/* defensive (Halo 2's cover and evasion) */
@@ -2482,6 +2489,8 @@ static struct
 	shield damage, extended shield damage, body damage, extended body damage */
 	real dangers[8];
 	boolean dangers_read;
+	/* (peer_dead_retreat) when each actor (its absolute index) last heard of a peer's death */
+	long peer_death_time[RT_MAXIMUM_ACTORS];
 	/* (h2_ai_unit_killed_by_script) the units ai_kill killed lately (no leader-dead retreat for them) */
 	long script_killed[32];
 	short script_killed_next;
@@ -8124,6 +8133,72 @@ H2_ALIGN boolean h2_ai_vocalization_animation(
 	return TRUE;
 }
 
+/* (the clump, 0x502420 - its forming not decompiled: an actor's squad and the friends within this of it) */
+#define H2_CLUMP_RADIUS 10.0f
+
+/* Halo 2's peer-dead retreat (impulse 0x3f, retail 0x1b53a0): an actor of the dead one's type in its clump retreats
+from its target at the character's peer dead retreat chance (a Grunt's 0.25), at its second peer dead retreat chance (0.5)
+when the last peer died less than 2 s before; it tests no style switch. In place of this engine's friend-killed panic,
+which wanted the killer in view (actor_stimulus.c: h2_ai_peer_deaths_own) */
+H2_ALIGN static void peer_dead_retreat(long dead_unit_index, short dead_type, short dead_team, long dead_encounter)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+	real_point3d dead_at;
+	long now = game_time_get();
+
+	if (dead_type == NONE || getenv("HALO_H2_PERCEIVED_LEADER_DEATH"))
+		return;
+	object_get_origin(dead_unit_index, &dead_at);
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct actor_definition const *definition;
+		struct object_datum *unit;
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
+		real chance;
+
+		if (actor->meta.type != dead_type || actor->meta.team_index != dead_team || actor->meta.swarm ||
+			actor->meta.unit_index == NONE || actor->meta.unit_index == dead_unit_index ||
+			(unit = object_try_and_get(actor->meta.unit_index)) == NULL || TEST_FLAG(unit->object.damage_flags, _object_dead_bit) ||
+			absolute < 0 || absolute >= RT_MAXIMUM_ACTORS)
+		{
+			continue;
+		}
+		if (!(dead_encounter != NONE && actor->meta.encounter_index == dead_encounter) &&
+			!(distance_squared3d(&actor->input.position.body_position, &dead_at) < H2_CLUMP_RADIUS * H2_CLUMP_RADIUS))
+		{
+			continue;
+		}
+		definition = actor_definition_get(actor->meta.definition_index);
+		chance = rt.peer_death_time[absolute] != 0 && now - rt.peer_death_time[absolute] < 2 * 30 ?
+			*(real const *)&definition->panic.unused[3] : definition->panic.panic_chance_friend_killed;
+		rt.peer_death_time[absolute] = now;
+		if (actor->target.target_prop_index == NONE || actor->stimuli.panic_type >= 3)
+			continue;
+		if (real_seed_random(get_global_random_seed_address()) < chance)
+		{
+			actor->stimuli.panic_type = 3;   /* (_actor_panic_friend_same_type_killed: action_flee.c's Halo 2 retreat) */
+			actor->stimuli.panic_prop_index = actor->target.target_prop_index;
+			actor_set_dormant(iterator.datum_index, FALSE);
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+			{
+				void h2_range_stat(long actor_index, char const *key, long value);
+
+				h2_range_stat(iterator.datum_index, "peer_dead_retreat", (long)(chance * 100.0f));
+			}
+#endif
+		}
+	}
+}
+
+/* (actor_stimulus.c) whether a Halo 2 level's peer deaths are h2_ai.c's (peer_dead_retreat) */
+H2_ALIGN boolean h2_ai_peer_deaths_own(
+	void)
+{
+	return rt.loaded && !getenv("HALO_H2_PERCEIVED_LEADER_DEATH");
+}
+
 /* (actor_stimulus.c) whether a friend's death counts as its leader's for an
 actor (function_1b52a0): a Brute is this engine's Elite but leads no Grunt,
 and with another of the leader's type near the actor stays */
@@ -10905,7 +10980,6 @@ of god) leaves them be - the H2EK tag test's Grunts do not react to an
 ai_kill of their Elites and retreat 11 of 13 when they are shot. The
 clump (0x502420, its forming not decompiled) is taken as the actor's
 squad and the friends within 10 wu of it */
-#define H2_CLUMP_RADIUS 10.0f
 H2_ALIGN static boolean clump_has(struct actor_datum const *actor, long actor_index, short type, short team, long encounter,
 	real_point3d const *at, long excluded_unit)
 {
@@ -11144,6 +11218,7 @@ H2_ALIGN static void kills_update(void)
 			if (rt.watched[k].squad != NONE && x == (short)NUMBEROF(rt.script_killed))
 			{
 				leader_dead_retreat(rt.watched[k].unit_index, rt.watched[k].type, rt.watched[k].team, rt.watched[k].encounter);
+				peer_dead_retreat(rt.watched[k].unit_index, rt.watched[k].type, rt.watched[k].team, rt.watched[k].encounter);
 			}
 		}
 		rt.watched[k] = rt.watched[--rt.watched_count];
