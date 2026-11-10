@@ -2303,11 +2303,10 @@ static int helper_take(void *context, int thread)
 			items_lock_give();
 			return 1;
 		}
+		/* (the far window: the helpers start m slots past the committer's
+		point; the roots between are the committer's, at the point) */
 		if (far_window > 0 && scan_absolute_index < committer_abs + far_window)
-		{
-			items_lock_give();
-			return 2;
-		}
+			scan_absolute_index = committer_abs + far_window;
 		absolute_index = scan_absolute_index++;
 		/* (a root that is in a pending item's tree already - a weapon a unit's
 		speculation dropped - is left to its serial point: one item per object) */
