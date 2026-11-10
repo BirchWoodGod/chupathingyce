@@ -5174,6 +5174,12 @@ long get_flag_definition_index(
 
 	global_scenario_get();
 	game_globals = scenario_get_game_globals();
+#ifdef HALO_LINUX
+	/* port: none on a campaign map (a Forge Firefight game on a campaign
+	mission, forge_campaign.inc) */
+	if (game_globals->multiplayer_information.count <= 0)
+		return NONE;
+#endif
 	multiplayer_information = TAG_BLOCK_GET_ELEMENT(
 		&game_globals->multiplayer_information,
 		0,
@@ -5190,6 +5196,11 @@ long get_ball_definition_index(
 
 	global_scenario_get();
 	game_globals = scenario_get_game_globals();
+#ifdef HALO_LINUX
+	/* port: none on a campaign map (above) */
+	if (game_globals->multiplayer_information.count <= 0)
+		return NONE;
+#endif
 	multiplayer_information = TAG_BLOCK_GET_ELEMENT(
 		&game_globals->multiplayer_information,
 		0,

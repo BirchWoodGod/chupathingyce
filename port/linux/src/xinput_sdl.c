@@ -86,6 +86,8 @@ static float mouse_wheel_accumulated = 0.0f;
 taken, and its keys held at the last poll */
 static float forge_wheel_pending = 0.0f;
 static unsigned long forge_keys_held = 0;
+/* (Ark Editor: port/linux/include/halo_editor_keys.h) */
+static unsigned long long editor_keys_held = 0;
 /* the wheel's switch (wheel_update): when the wheel last moved, until when
 Y is held, and whether a scroll is under way */
 static Uint64 wheel_moved_ms = 0;
@@ -758,9 +760,39 @@ static void keyboard_gamepad(const struct platform_input_state *input, XINPUT_GA
 	{
 		keyboard_actions_held = 0;
 		forge_keys_held = 0;
+		editor_keys_held = 0;
 		return;
 	}
 #endif
+	/* (Ark Editor's keys and mouse buttons: halo_linux_editor_keys) */
+	{
+		static const int editor_scancodes[] = { SDL_SCANCODE_W, SDL_SCANCODE_A, SDL_SCANCODE_S, SDL_SCANCODE_D, SDL_SCANCODE_Q,
+			SDL_SCANCODE_E, SDL_SCANCODE_SPACE, SDL_SCANCODE_C, -1, -1, -1, SDL_SCANCODE_DELETE, SDL_SCANCODE_R, SDL_SCANCODE_G,
+			SDL_SCANCODE_T, SDL_SCANCODE_F1, SDL_SCANCODE_F2, SDL_SCANCODE_F5, SDL_SCANCODE_ESCAPE, SDL_SCANCODE_RETURN,
+			SDL_SCANCODE_TAB, SDL_SCANCODE_Z, SDL_SCANCODE_Y, SDL_SCANCODE_HOME, SDL_SCANCODE_PAGEUP, SDL_SCANCODE_PAGEDOWN,
+			SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFTBRACKET,
+			SDL_SCANCODE_RIGHTBRACKET, SDL_SCANCODE_F, SDL_SCANCODE_H, SDL_SCANCODE_P, SDL_SCANCODE_L, SDL_SCANCODE_X,
+			SDL_SCANCODE_V };
+		unsigned long long held = 0;
+		size_t bit;
+
+		for (bit = 0; bit < sizeof(editor_scancodes) / sizeof(editor_scancodes[0]); bit++)
+			if (editor_scancodes[bit] >= 0 && k[editor_scancodes[bit]])
+				held |= 1ULL << bit;
+		if (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT]) held |= 1ULL << 8;
+		if (k[SDL_SCANCODE_LCTRL] || k[SDL_SCANCODE_RCTRL]) held |= 1ULL << 9;
+		if (k[SDL_SCANCODE_LALT] || k[SDL_SCANCODE_RALT]) held |= 1ULL << 10;
+		if (SDL_BUTTON_RIGHT < PLATFORM_MOUSE_BUTTON_COUNT && input->mouse_buttons[SDL_BUTTON_RIGHT]) held |= 1ULL << 38;
+		if (SDL_BUTTON_MIDDLE < PLATFORM_MOUSE_BUTTON_COUNT && input->mouse_buttons[SDL_BUTTON_MIDDLE]) held |= 1ULL << 39;
+		{
+			int digit;
+
+			for (digit = 0; digit < 9; digit++)
+				if (k[SDL_SCANCODE_1 + digit])
+					held |= 1ULL << (40 + digit);
+		}
+		editor_keys_held = held;
+	}
 	keyboard_menus(pad);
 	keyboard_play(pad);
 	/* (Forge's monitor's own: halo_linux_forge_keys) */
@@ -803,6 +835,15 @@ long halo_linux_forge_touch(struct forge_touch_finger *fingers, long maximum)
 	(void)fingers;
 	(void)maximum;
 	return 0;
+#endif
+}
+
+unsigned long long halo_linux_editor_keys(void)
+{
+#ifdef HALO_VITA
+	return 0;
+#else
+	return console_is_active() ? 0 : editor_keys_held;
 #endif
 }
 

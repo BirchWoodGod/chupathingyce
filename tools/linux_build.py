@@ -566,8 +566,9 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
         posix_extra = " ".join(flag for flag in extra_cflags if not flag.startswith("-flto"))
         objects: List[Path] = []
 
-        def add_object(source: Path, cflags: str, posix: bool = False) -> None:
-            obj = obj_dir / source.with_suffix(".o")
+        def add_object(source: Path, cflags: str, posix: bool = False, obj: Optional[Path] = None) -> None:
+            if obj is None:
+                obj = obj_dir / source.with_suffix(".o")
             objects.append(obj)
             n.build(
                 outputs=obj,
@@ -620,6 +621,16 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
             # sources do (port/linux/game).
             for source in sorted(Path(config["game_sources"]).glob("*.c")):
                 add_object(source, game_cflags)
+            # Ark Editor (configure --editor DIR: the private tools checkout):
+            # its editor units see the game as the port's own game units do
+            editor_dir = getattr(sln, "linux_editor", None)
+            if editor_dir:
+                editor_sources = sorted((Path(editor_dir) / "editor").glob("*.c"))
+                if not editor_sources:
+                    raise SystemExit(f"--editor {editor_dir}: no editor/*.c there")
+                for source in editor_sources:
+                    add_object(source, game_cflags + f" -DHALO_EDITOR=1 -I{_quote(Path(editor_dir) / 'editor')}",
+                               obj=obj_dir / "ark_editor" / source.with_suffix(".o").name)
 
         platform_dir = Path(config["platform_sources"])
         platform_cflags = " ".join([

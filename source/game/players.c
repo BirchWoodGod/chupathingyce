@@ -1537,7 +1537,14 @@ static void player_spawn(
 				struct game_globals_player_information);
 			if (player_information->player_unit.index != NONE)
 			{
+#ifdef HALO_LINUX
+				/* port: a campaign map's globals carry no multiplayer
+				information (a Forge Firefight game on a campaign mission,
+				forge_campaign.inc): its players are the campaign's unit */
+				if (game_engine_running() && game_globals->multiplayer_information.count > 0)
+#else
 				if (game_engine_running())
+#endif
 				{
 					multiplayer_information = TAG_BLOCK_GET_ELEMENT(
 						&game_globals->multiplayer_information,

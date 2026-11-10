@@ -148,6 +148,14 @@ parser.add_argument(
     "(HALO_TEST_FUZZ_HOST, HALO_TEST_FUZZ_JOINER)",
 )
 parser.add_argument(
+    "--editor",
+    metavar="DIR",
+    default=None,
+    help="the Linux build with Ark Editor (the private project-ark-tools checkout at DIR, or $ARK_EDITOR_DIR): "
+    "its editor/*.c units are compiled as the port's own game units are and linked into build/linux/halo, where "
+    "they take over the weak hooks of port/linux/game/ark_editor_hook.h; HALO_EDITOR=1 then turns the editor on",
+)
+parser.add_argument(
     "--jolt",
     action="store_true",
     help="(the default now: Jolt Physics is in every build, the Vita's too - Halo 2's props are Jolt bodies of their "
@@ -287,6 +295,7 @@ sln.csplit_path = args.csplit
 sln.ninja_path = args.ninja
 sln.ml_path = args.ml
 sln.linux_cc = args.linux_cc
+sln.linux_editor = args.editor or os.environ.get("ARK_EDITOR_DIR") or None
 sln.linux_d3d = args.linux_d3d
 sln.linux_net_vita = args.linux_net_vita
 sln.linux_fuzz = args.linux_fuzz

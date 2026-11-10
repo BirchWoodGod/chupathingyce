@@ -107,6 +107,28 @@ the records and the meta). A layout with a mode marker or the settings is
 written as version 8, any other as before, so a variant without them stays
 readable by older builds (which refuse a version 5 file as another
 version); a version 8 file has one at least.
+
+Version 9 (Nov 8 2026, the mode layouts: Ark Editor and Forge) adds a
+BOUNDARY: a record of kind _forge_record_boundary, no path, a box on the
+map that blocks off an area for a mode's game (a campaign Firefight map's
+rest of the mission) - its centre the position, its yaw the angles' first,
+its half extents in the mode fields (points: along its facing, seconds:
+across it, both quarter world units 1 to FORGE_FILE_BOUNDARY_MAXIMUM_HALF_UNITS;
+radius: its half height, quarter world units 1 to 255), its kind in the
+variant byte (FORGE_FILE_BOUNDARY_WALL: players and AI are held out of it;
+FORGE_FILE_BOUNDARY_KILL: a player inside it dies as in a map's own kill
+zone), nothing else; at most FORGE_FILE_MAXIMUM_BOUNDARIES. A file of
+version 8 or before holds none (the kind was never written: refused there);
+a layout with one is written as version 9, and a version 9 file has one at
+least.
+
+Version 10 (Nov 9 2026, the mode layouts step 2) adds the LOBBY CAMERA: a
+record of kind _forge_record_camera, no path, where the lobby's view of the
+map stands - its position, its yaw the angles' first, its pitch in the mode
+fields' radius as degrees up from level plus FORGE_FILE_CAMERA_PITCH_OFFSET
+(0 to 2 * FORGE_FILE_CAMERA_PITCH_OFFSET: straight down to straight up),
+nothing else; one a layout at most. A layout with one is written as version
+10, and a version 10 file has one.
 */
 
 #ifndef __FORGE_FILES_H
@@ -116,7 +138,7 @@ version); a version 8 file has one at least.
 
 #define FORGE_FILE_EXTENSION ".hmv"
 /* the version written when a layout needs it, and the oldest read */
-#define FORGE_FILE_VERSION 8
+#define FORGE_FILE_VERSION 10
 #define FORGE_FILE_FIRST_VERSION 1
 #define FORGE_FILE_HEADER_SIZE 64
 #define FORGE_FILE_MAXIMUM_SIZE 65536
@@ -270,6 +292,11 @@ enum
 	/* (Firefight round 3, Nov 8 2026) a BONUS ROUND marker: where the
 	bonus round's rush comes from and its settings */
 	_forge_record_bonus_round,
+	/* (version 9) a BOUNDARY box: its half extents in the mode fields, its
+	kind in the variant byte */
+	_forge_record_boundary,
+	/* (version 10) the lobby camera */
+	_forge_record_camera,
 	NUMBER_OF_FORGE_RECORD_KINDS,
 	FIRST_FORGE_MODE_RECORD_KIND = _forge_record_ai_zone
 };
@@ -391,6 +418,19 @@ zone of that bit alone comes on it only, HEAVY WAVE ONLY */
 /* a bonus round marker's seconds and points a kill (Firefight round 3) */
 #define FORGE_FILE_BONUS_MINIMUM_SECONDS 30
 #define FORGE_FILE_BONUS_MAXIMUM_SECONDS 120
+/* (version 9) a boundary's kinds (its record's variant), its half extents'
+range (quarter world units: 500 world units at most along and across, its
+half height a byte's), and the most of them in a layout */
+#define FORGE_FILE_BOUNDARY_WALL 0
+#define FORGE_FILE_BOUNDARY_KILL 1
+#define NUMBER_OF_FORGE_FILE_BOUNDARY_KINDS 2
+#define FORGE_FILE_BOUNDARY_MAXIMUM_HALF_UNITS 2000
+#define FORGE_FILE_BOUNDARY_MAXIMUM_HEIGHT_UNITS 255
+#define FORGE_FILE_MAXIMUM_BOUNDARIES 32
+/* (version 10) the lobby camera's pitch, degrees up from level, kept as
+pitch + this in its radius byte; one a layout */
+#define FORGE_FILE_CAMERA_PITCH_OFFSET 90
+#define FORGE_FILE_MAXIMUM_CAMERAS 1
 
 /* why a file was refused (forge_file_decode), in the order checked */
 enum
@@ -600,7 +640,7 @@ int forge_file_layout_check(
 	char const *expected_map);
 
 /* the version a layout is written as: its own when set, else the lowest
-that holds it (8 with a mode marker or the mode settings, 7 with an object's physics, 6 with a game type object, 5 with a teleporter, 4 with a player spawn, 3 with a
+that holds it (9 with a boundary, 8 with a mode marker or the mode settings, 7 with an object's physics, 6 with a game type object, 5 with a teleporter, 4 with a player spawn, 3 with a
 respawning character, 2 when a record has an AI setting) */
 int forge_file_layout_version(
 	struct forge_file_layout const *layout);

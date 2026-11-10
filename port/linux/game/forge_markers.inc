@@ -84,6 +84,9 @@ struct forge_marker
 	a filled centre too (a base's, a core's) */
 	real area_radius;
 	boolean filled;
+	/* (a boundary) its box's half extents along its facing, across it and
+	up (0: no box) */
+	real box[3];
 };
 
 /* ---------- private code */
@@ -338,6 +341,38 @@ static void forge_marker_draw(
 			forge_marker_triangle(vertices, &count, &tip, &end_in, &tip_in, forge_marker_pixel(marker, 1.f, alpha));
 		}
 	}
+	/* (a boundary's box: its four walls, see-through, standing on the
+	marker's ground up to its height, and a brighter band at their feet) */
+	if (marker->box[0] > 0.f && marker->box[1] > 0.f && marker->box[2] > 0.f)
+	{
+		real_point3d corner[4];
+		short side;
+		unsigned long wall = forge_marker_pixel(marker, 1.f, alpha * 0.22f);
+		unsigned long foot = forge_marker_pixel(marker, 1.f, alpha * 0.8f);
+
+		for (side = 0; side < 4; side++)
+		{
+			real along = (side == 0 || side == 3) ? marker->box[0] : -marker->box[0];
+			real across = (side < 2) ? marker->box[1] : -marker->box[1];
+
+			corner[side].x = center.x + forward.i * along + left.i * across;
+			corner[side].y = center.y + forward.j * along + left.j * across;
+			corner[side].z = center.z;
+		}
+		for (side = 0; side < 4; side++)
+		{
+			real_point3d a = corner[side], b = corner[(side + 1) % 4], a_up = a, b_up = b, a_foot = a, b_foot = b;
+
+			a_up.z += marker->box[2] * 2.f;
+			b_up.z += marker->box[2] * 2.f;
+			a_foot.z += 0.15f;
+			b_foot.z += 0.15f;
+			forge_marker_triangle(vertices, &count, &a, &b, &b_up, wall);
+			forge_marker_triangle(vertices, &count, &a, &b_up, &a_up, wall);
+			forge_marker_triangle(vertices, &count, &a, &b, &b_foot, foot);
+			forge_marker_triangle(vertices, &count, &a, &b_foot, &a_foot, foot);
+		}
+	}
 	if (count < 3)
 		return;
 	buffer = rasterizer_dynamic_vertices_new(_rasterizer_vertex_type_debug, count);
@@ -390,6 +425,11 @@ static void forge_marker_spawn_color(
 	{
 		forge_mode_marker_color(spawn, &marker->red, &marker->green, &marker->blue);
 		marker->area_radius = forge_mode_marker_radius(spawn);
+		if (spawn->kind == _forge_mode_marker_boundary)
+		{
+			forge_mode_boundary_extents(spawn, &marker->box[0], &marker->box[1], &marker->box[2]);
+			marker->area_radius = square_root(marker->box[0] * marker->box[0] + marker->box[1] * marker->box[1]);
+		}
 		marker->filled = spawn->kind == _forge_mode_marker_base || spawn->kind == _forge_mode_marker_core ||
 			spawn->kind == _forge_mode_marker_boss;
 		return;
@@ -898,4 +938,6 @@ void forge_render_world(
 {
 	forge_markers_render();
 	forge_net_render_monitors();
+	/* (Ark Editor: its own drawn things in the world) */
+	ark_editor_render_world();
 }

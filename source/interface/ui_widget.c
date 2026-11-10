@@ -6820,9 +6820,22 @@ static void ui_widgets_process_mouse(
 	extern boolean command_pointer_wanted(void);
 	extern void command_pointer_update(struct halo_ui_pointer const *pointer, boolean present);
 	boolean command = !ui_mouse_menus_active() && !halo2 && command_pointer_wanted();
-	boolean present = halo_ui_pointer_update(ui_mouse_menus_active() || halo2 || command, &pointer);
+	/* (port: Ark Editor's free pointer, port/linux/game/ark_editor_hook.h) */
+	extern boolean ark_editor_pointer_wanted(void);
+	extern void ark_editor_pointer_update(struct halo_ui_pointer const *pointer, boolean present);
+	boolean editor = !ui_mouse_menus_active() && !halo2 && !command && ark_editor_pointer_wanted();
+	boolean present = halo_ui_pointer_update(ui_mouse_menus_active() || halo2 || command || editor, &pointer);
 	boolean touch_dragging;
 
+	if (editor)
+	{
+		ark_editor_pointer_update(&pointer, present);
+		ui_widget_port_pointer_state.present = FALSE;
+		ui_mouse_press_count = 0;
+		ui_mouse_hover_pending = FALSE;
+		ui_mouse_click_pending = FALSE;
+		return;
+	}
 	if (command)
 	{
 		command_pointer_update(&pointer, present);
