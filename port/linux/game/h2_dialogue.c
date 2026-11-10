@@ -419,6 +419,7 @@ static struct
 	/* the lane's tunables (NOTES.md: measured against the H2EK) */
 	real minor_damage_chance;
 	real strike_chance;
+	real death_chance;
 	/* the unit whose death line is being spoken (dead already; NONE) */
 	long dying_unit_index;
 	long events, spoken, skipped, dropped;
@@ -1060,6 +1061,7 @@ void h2_dialogue_map_loaded(char const *map_name)
 	models_read(cache);
 	dlg.minor_damage_chance = getenv("HALO_H2_DIALOGUE_MINOR_CHANCE") ? (real)atof(getenv("HALO_H2_DIALOGUE_MINOR_CHANCE")) : 0.45f;
 	dlg.dying_unit_index = NONE;
+	dlg.death_chance = getenv("HALO_H2_DIALOGUE_DEATH_CHANCE") ? (real)atof(getenv("HALO_H2_DIALOGUE_DEATH_CHANCE")) : 0.08f;
 	dlg.strike_chance = getenv("HALO_H2_DIALOGUE_STRIKE_CHANCE") ? (real)atof(getenv("HALO_H2_DIALOGUE_STRIKE_CHANCE")) : 0.012f;
 	dlg.loaded = TRUE;
 	{
@@ -1658,6 +1660,13 @@ void h2_dialogue_event(short type, long subject, long cause, short damage_catego
 
 		if (p->type != type || !pattern_fits(p, subject, cause, damage_category, &specificity))
 			continue;
+		/* (a lament for the dead player is the player's: the pattern names no
+		subject kind, the H2EK's fights never said it for a dead AI) */
+		if (type == _h2_dialogue_death && p->vocalization >= 0 && !strcmp(dlg.vocalizations[p->vocalization].name, "lmnt_deadplr") &&
+			!unit_is_player(subject))
+		{
+			continue;
+		}
 		n = speaker_candidates(p->speaker, subject, cause, candidates, 32);
 		for (k = 0; k < n && option_count < MAXIMUM_OPTIONS; k++)
 		{
@@ -1791,7 +1800,8 @@ boolean h2_dialogue_communication(short communication_type, long subject, long c
 		lament - are rare in the H2EK's fights: one chr_kllfoe_blt in three,
 		no lament - the lament's conditions keep out a speaker with a dangerous
 		foe) */
-		h2_dialogue_event(_h2_dialogue_death, subject, cause, h2_damage_type(damage_category));
+		if (unit_is_player(subject) || (cause != NONE && unit_is_player(cause)) || random_unit() < dlg.death_chance)
+			h2_dialogue_event(_h2_dialogue_death, subject, cause, h2_damage_type(damage_category));
 		break;
 	case _ai_communication_hurt:
 	case _ai_communication_damage:
@@ -2007,14 +2017,14 @@ boolean h2_dialogue_damage(long unit_index, boolean died, boolean died_instantly
 
 		if (actor_index != NONE)
 			severe = actor_get(actor_index)->state.combat_status >= _actor_combat_status_definite;
+		/* (the H2EK's fights: dth for every death but a burning one's dth_slw
+		and a headshot's dth_hdsht - 28 of 30; no dth_slnt, no dth_mjr) */
+		(void)severe;
+		(void)died_instantly;
 		if (damage_category == _damage_category_falling)
 			type = _h2_involuntary_death_falling;
 		else if (damage_category == _damage_category_flame)
 			type = _h2_involuntary_death_slow;
-		else if (!severe)
-			type = _h2_involuntary_death_silent;
-		else if (died_instantly)
-			type = _h2_involuntary_death_violent;
 		else
 			type = _h2_involuntary_death;
 		/* (the death's line: not passed over, not refused for what the unit
