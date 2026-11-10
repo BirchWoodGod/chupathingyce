@@ -51,6 +51,7 @@ HALO_H2_PHANTOM_LOG=1 logs the phantoms found and each object entering one;
 #include "h2_cache.h"
 #include "h2_level.h"
 #include "h2_phantoms.h"
+#include "native_switch.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -997,11 +998,11 @@ void h2_phantoms_tick(
 	skipped whole. A middle that is not a number is not skipped.
 	(HALO_PHANTOM_BOUNDS=0: every object asked each volume, as before) */
 	static int bounds_on = -1;
+	static unsigned long bounds_seen;
 	double bounds_low[3] = {1.0e30, 1.0e30, 1.0e30}, bounds_high[3] = {-1.0e30, -1.0e30, -1.0e30};
 	double bounds_slack = 1.0;
 
-	if (bounds_on < 0)
-		bounds_on = !(getenv("HALO_PHANTOM_BOUNDS") && atoi(getenv("HALO_PHANTOM_BOUNDS")) == 0);
+	halo_native_switch("HALO_PHANTOM_BOUNDS", &bounds_on, &bounds_seen); /* (native_switch.h) */
 	if (bounds_on && frames_on)
 	{
 		double largest = 0.0;

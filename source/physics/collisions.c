@@ -96,6 +96,7 @@ symbols in this file:
 #include "cseries.h"
 #ifdef HALO_LINUX
 #include "render_epoch.h"
+#include "native_switch.h"
 #else
 #define halo_epoch_threaded 0
 #endif
@@ -1401,26 +1402,20 @@ static boolean collision_sphere_memo_test(
 {
 	extern unsigned long halo_structure_bsp_generation;
 	extern volatile unsigned long halo_breakable_surfaces_serial;
-	static int mode = -1, log_on;
+	static int mode = -1, log_on = -1;
+	static unsigned long mode_seen;
 	static struct collision_sphere_memo_entry *entries;
 	struct collision_sphere_memo_entry *entry;
 	boolean found;
 
-	if (mode < 0)
-	{
-		char const *setting = getenv("HALO_COLLISION_SPHERE_MEMO");
-
-		mode = setting && *setting ? atoi(setting) : 1;
+	/* (native_switch.h; its entries hold what they were asked with: good under any value) */
+	halo_native_switch("HALO_COLLISION_SPHERE_MEMO", &mode, &mode_seen);
+	if (log_on < 0)
 		log_on = getenv("HALO_COLLISION_SPHERE_MEMO_LOG") != NULL;
-		if (mode)
-		{
-			entries = (struct collision_sphere_memo_entry *)calloc(COLLISION_SPHERE_MEMO_ENTRIES, sizeof(*entries));
-			if (!entries)
-				mode = 0;
-		}
-	}
+	if (mode && !entries)
+		entries = (struct collision_sphere_memo_entry *)calloc(COLLISION_SPHERE_MEMO_ENTRIES, sizeof(*entries));
 	/* (the tick's own thread and a query with an asking object only) */
-	if (!mode || object_index == NONE || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
+	if (!mode || !entries || object_index == NONE || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
 	{
 		return collision_bsp_test_sphere(bsp, MAXIMUM_BREAKABLE_SURFACES_PER_MAP, breakable_surface_flags_get(), center, radius, result);
 	}

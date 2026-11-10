@@ -106,6 +106,7 @@ static long *code_00180fa0(
 
 #ifdef HALO_LINUX
 #include "render_epoch.h"
+#include "native_switch.h"
 void platform_log(const char *format, ...);
 /* reference_list_get_next_datum_index, ending the walk at a node the caller
 cannot get instead of loading through NULL: a node freed under the walk
@@ -253,17 +254,22 @@ static struct
 	unsigned long map_generation;
 } unlink_tables[UNLINK_TABLE_PARTITIONS];
 static int unlink_mode = -1;
+static unsigned long unlink_mode_seen;
 unsigned long cluster_list_unlink_census[3]; /* fast, walked, mismatches (=2) */
 
 static int unlink_table_get(struct data_array const *array, boolean create)
 {
 	int index;
 
-	if (unlink_mode < 0)
+	/* (native_switch.h; turned on again: what the tables say is from
+	before it was off, when they were not kept - forgotten) */
+	if (halo_native_switch("HALO_LIST_UNLINK", &unlink_mode, &unlink_mode_seen) && unlink_mode)
 	{
-		char const *setting = getenv("HALO_LIST_UNLINK");
-
-		unlink_mode = setting && *setting ? atoi(setting) : 1;
+		for (index = 0; index < UNLINK_TABLE_PARTITIONS; index++)
+		{
+			if (unlink_tables[index].array)
+				unlink_tables[index].generation = 0;
+		}
 	}
 	if (!unlink_mode || !halo_epoch_mutator_alone_inline())
 		return NONE;

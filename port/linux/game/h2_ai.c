@@ -3462,6 +3462,7 @@ nothing it writes is an object - a frame's machine is the one found for the
 link before. frame_machine_memo: the frames found in this deck_carry, NULL
 outside it; the point is transformed as ever. HALO_H2_FRAME_MEMO=0: found
 again for each link, as before. */
+#include "native_switch.h"
 #define FRAME_MACHINE_MEMO_ENTRIES 16
 struct frame_machine_memo
 {
@@ -9986,10 +9987,10 @@ H2_ALIGN static void deck_carry(void)
 	{
 		/* (perf/vita-native: frame_machine_memo, above) */
 		static int memo_on = -1;
+		static unsigned long memo_seen;
 		static struct frame_machine_memo memo;
 
-		if (memo_on < 0)
-			memo_on = !(getenv("HALO_H2_FRAME_MEMO") && atoi(getenv("HALO_H2_FRAME_MEMO")) == 0);
+		halo_native_switch("HALO_H2_FRAME_MEMO", &memo_on, &memo_seen); /* (native_switch.h) */
 		memo.count = 0;
 		frame_machine_memo = memo_on ? &memo : NULL;
 	}

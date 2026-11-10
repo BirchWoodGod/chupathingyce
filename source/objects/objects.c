@@ -24,6 +24,7 @@ objects_phases.h) */
 /* the bounding spheres' packed copy for the collision walks
 (object_bounds_cache.c) */
 #include "object_bounds_cache.h"
+#include "native_switch.h"
 #include <stdlib.h>
 void platform_log(const char *format, ...);
 #define OBJECT_STEP_BEGIN(phase) HALO_OBJECTS_PHASE_PUSH(phase)
@@ -2679,6 +2680,7 @@ struct object_relink_cache_entry
 };
 static struct object_relink_cache_entry *object_relink_cache_entries;
 static int object_relink_cache_mode = -1;
+static unsigned long object_relink_cache_mode_seen;
 unsigned long object_relink_cache_census[5]; /* location hits, misses, cluster hits, misses, mismatches */
 
 static struct object_relink_cache_entry *object_relink_cache_entry_get(
@@ -2688,20 +2690,14 @@ static struct object_relink_cache_entry *object_relink_cache_entry_get(
 	extern unsigned long halo_structure_bsp_generation;
 	struct object_relink_cache_entry *entry;
 
-	if (object_relink_cache_mode < 0)
+	/* (native_switch.h; its entries hold what they were asked with: good under any value) */
+	halo_native_switch("HALO_OBJECT_RELINK_CACHE", &object_relink_cache_mode, &object_relink_cache_mode_seen);
+	if (object_relink_cache_mode && !object_relink_cache_entries)
 	{
-		char const *setting = getenv("HALO_OBJECT_RELINK_CACHE");
-
-		object_relink_cache_mode = setting && *setting ? atoi(setting) : 1;
-		if (object_relink_cache_mode)
-		{
-			object_relink_cache_entries = (struct object_relink_cache_entry *)calloc(OBJECT_RELINK_CACHE_ENTRIES, sizeof(*object_relink_cache_entries));
-			if (!object_relink_cache_entries)
-				object_relink_cache_mode = 0;
-		}
+		object_relink_cache_entries = (struct object_relink_cache_entry *)calloc(OBJECT_RELINK_CACHE_ENTRIES, sizeof(*object_relink_cache_entries));
 	}
 	/* (the tick's own thread only: a helper's speculative run walks) */
-	if (!object_relink_cache_mode || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
+	if (!object_relink_cache_mode || !object_relink_cache_entries || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
 		return NULL;
 	entry = &object_relink_cache_entries[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) % OBJECT_RELINK_CACHE_ENTRIES];
 	if (entry->object_index != object_index ||
@@ -5501,6 +5497,7 @@ same objects. HALO_ASLEEP_FUNCTIONS_CACHE=0: every root walked, as before;
 static unsigned short *asleep_functions_none; /* by absolute index: the identifier of a root with none (0: not known) */
 static unsigned long asleep_functions_map_generation;
 static int asleep_functions_mode = -1;
+static unsigned long asleep_functions_mode_seen;
 unsigned long objects_asleep_functions_census[3]; /* kept, walked, mismatches */
 
 static void objects_asleep_functions_forget(
@@ -5530,20 +5527,15 @@ void objects_asleep_functions_update(
 	unsigned long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
 	unsigned short identifier = (unsigned short)DATUM_INDEX_TO_IDENTIFIER(object_index);
 
-	if (asleep_functions_mode < 0)
+	/* (native_switch.h; the table is kept right while off too: the trees' changes forget their roots) */
+	halo_native_switch("HALO_ASLEEP_FUNCTIONS_CACHE", &asleep_functions_mode, &asleep_functions_mode_seen);
+	if (asleep_functions_mode && !asleep_functions_none)
 	{
-		char const *setting = getenv("HALO_ASLEEP_FUNCTIONS_CACHE");
-
-		asleep_functions_mode = setting && *setting ? atoi(setting) : 1;
-		if (asleep_functions_mode)
-		{
-			asleep_functions_none = (unsigned short *)calloc(HALO_PORT_MAXIMUM_OBJECTS_PER_MAP, sizeof(*asleep_functions_none));
-			asleep_functions_map_generation = halo_map_generation;
-			if (!asleep_functions_none)
-				asleep_functions_mode = 0;
-		}
+		asleep_functions_none = (unsigned short *)calloc(HALO_PORT_MAXIMUM_OBJECTS_PER_MAP, sizeof(*asleep_functions_none));
+		asleep_functions_map_generation = halo_map_generation;
 	}
-	if (!asleep_functions_mode || absolute >= HALO_PORT_MAXIMUM_OBJECTS_PER_MAP || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
+	if (!asleep_functions_mode || !asleep_functions_none || absolute >= HALO_PORT_MAXIMUM_OBJECTS_PER_MAP ||
+		!halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
 	{
 		objects_asleep_functions_update_recursive(object_index);
 		return;
