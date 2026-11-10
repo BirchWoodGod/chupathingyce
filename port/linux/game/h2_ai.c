@@ -8236,6 +8236,22 @@ H2_ALIGN boolean h2_ai_presearch_hold(
 		return FALSE;
 	}
 	bounds = (real const *)&definition->unused[1];
+	/* (an enemy it sees now is its target in Halo 2 - the target choice comes
+	before the behaviour: no presearch while one is in sight) */
+	{
+		struct prop_iterator props;
+		struct prop_datum *other;
+
+		prop_iterator_new(&props, actor_index);
+		while ((other = prop_iterator_next(&props)) != NULL)
+		{
+			if (other != prop && other->enemy && !other->dead && other->visibility > _actor_perception_none &&
+				other->state < _prop_state_uninspected_orphan)
+			{
+				return FALSE;
+			}
+		}
+	}
 	if (presearch[absolute].target_unit_index != prop->unit_index)
 	{
 		/* (a new loss: join a clump member's on the same target, or start one) */
