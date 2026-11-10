@@ -88,6 +88,12 @@ static struct
 	join (halo_mt_spin_join_wait) wait for it, before any slot is reused
 	and before the epoch's sweep frees what it may read */
 	int end_wait;
+	/* HALO_MT_SPIN_PHASE_ONLY=1: a helper spins only while a phase is open
+	(woken by its begin: one semaphore wake-up, 40+ us on the Vita) and
+	sleeps the rest of the tick's window - for helpers at the game threads'
+	own priority (HALO_MT_SPIN_PRIORITY_DELTA=0), which must not hold a core
+	the render needs while there is nothing to do */
+	int phase_only;
 	/* the tick's window */
 	volatile int tick_open;
 	/* each helper's semaphore (its sleep outside the window or past its
@@ -248,11 +254,13 @@ static void *helper(void *argument)
 		unsigned long long woke = now_us();
 		unsigned long spins = 0;
 
-		/* outside the window: asleep */
-		while (!__atomic_load_n(&spin.tick_open, __ATOMIC_SEQ_CST) && !__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST))
+		/* outside the window: asleep (phases only: asleep until a phase) */
+		while (!__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST) &&
+			(spin.phase_only || !__atomic_load_n(&spin.tick_open, __ATOMIC_SEQ_CST)))
 			helper_sleep(index);
 		/* inside: spinning on the phase word, within the budget */
-		while (__atomic_load_n(&spin.tick_open, __ATOMIC_SEQ_CST) || __atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST))
+		while (__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST) ||
+			(!spin.phase_only && __atomic_load_n(&spin.tick_open, __ATOMIC_SEQ_CST)))
 		{
 			if (__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST))
 			{
@@ -321,6 +329,7 @@ int halo_mt_spin_workers(void)
 		spin.budget_us = getenv("HALO_MT_SPIN_BUDGET_US") ? (unsigned long)atol(getenv("HALO_MT_SPIN_BUDGET_US")) : 60000UL;
 		spin.log = getenv("HALO_MT_SPIN_LOG") && atoi(getenv("HALO_MT_SPIN_LOG"));
 		spin.end_wait = !(getenv("HALO_MT_SPIN_END_WAIT") && atoi(getenv("HALO_MT_SPIN_END_WAIT")) == 0);
+		spin.phase_only = getenv("HALO_MT_SPIN_PHASE_ONLY") && atoi(getenv("HALO_MT_SPIN_PHASE_ONLY"));
 		bench_start = getenv("HALO_MT_BENCH_SPIN") && atoi(getenv("HALO_MT_BENCH_SPIN"));
 		bench_tick = getenv("HALO_MT_BENCH_TICK") ? atoi(getenv("HALO_MT_BENCH_TICK")) : 0;
 		for (k = 0; k < wanted; k++)
@@ -341,8 +350,8 @@ int halo_mt_spin_workers(void)
 		}
 		if (wanted || spin.count)
 			platform_log("spin helpers: %d (HALO_MT_SPIN_WORKERS; cores %d,%d,%d; priority +%d; budget %lu us a wake-up; "
-				"end %s)", spin.count, spin.cores[0], spin.cores[1], spin.cores[2], spin.priority_delta, spin.budget_us,
-				spin.end_wait ? "waits" : "does not wait");
+				"end %s%s)", spin.count, spin.cores[0], spin.cores[1], spin.cores[2], spin.priority_delta, spin.budget_us,
+				spin.end_wait ? "waits" : "does not wait", spin.phase_only ? "; spinning in phases only" : "");
 		if (spin.count && bench_start)
 			spin_bench("at the start");
 	}
