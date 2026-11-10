@@ -800,10 +800,23 @@ boolean _sound_cache_sound_request(
 
 				result = TRUE;
 			}
+#ifdef HALO_LINUX
+			/* port: the yield only while this waits (block): a request that
+			does not wait came here once for each sound still loading, every
+			sound update - on the dev Vita's sound prioritize that was ~1 ms
+			per such sound per call (2-4 ms a tick in Cairo's fights, the
+			core given to another thread each time) for nothing: the answer
+			is the same the moment after (perf/h2-tick-gap) */
+			else if (block)
+			{
+				SwitchToThread();
+			}
+#else
 			else
 			{
 				SwitchToThread();
 			}
+#endif
 		}
 		while (!result && block);
 #ifdef HALO_LINUX
