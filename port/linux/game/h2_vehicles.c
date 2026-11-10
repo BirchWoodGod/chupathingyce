@@ -1824,6 +1824,16 @@ H2_ALIGN static boolean h2v_turret_aim_limits(struct h2_cache *cache, unsigned l
 	return FALSE;
 }
 
+/* (device_machines.c) a vehicle definition's Halo 2 vehicle flags (0x1EC), 0
+when it is not a Halo 2 vehicle - flag 20 "can trigger automatic opening
+doors" opens a Halo 2 door */
+unsigned long h2_vehicle_physics_definition_flags(long definition_index)
+{
+	struct h2vp_definition const *definition = h2_vehicle_physics_definition(definition_index);
+
+	return definition ? definition->vehicle_flags : 0;
+}
+
 H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle *v, unsigned long vehicle)
 {
 	struct h2vp_definition *p = &v->physics;

@@ -421,6 +421,20 @@ boolean h2_object_sleep_type_activity(
 			}
 			if (device->device.position_velocity != 0.f || device->device.power_velocity != 0.f)
 				return TRUE;
+			/* 0x1152e0: a door machine operating automatically is active every
+			update (it looks for units in its sphere every fourth tick), and one
+			fully open that closes by itself is active while it counts its open
+			time - a sleeping door never opened for a player at it (06a qz_door) */
+			if (type == _object_type_machine)
+			{
+				struct machine_datum *machine = (struct machine_datum *)object;
+				struct machine_definition *definition = machine_definition_get(object->definition_index);
+
+				if (definition->machine.type == 0 &&
+					(!TEST_FLAG(machine->machine.flags, _machine_does_not_operate_automatically_bit) ||
+						(device->device.position == 1.f && !TEST_FLAG(machine->machine.flags, _machine_does_not_close_automatically_bit))))
+					return TRUE;
+			}
 			/* (its group's value not reached yet: the next update moves it) */
 			if (device->device.position_group_index != NONE &&
 				device_group_get_value(device->device.position_group_index) != device->device.position)

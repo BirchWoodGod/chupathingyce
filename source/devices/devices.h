@@ -32,6 +32,9 @@ enum
 	_machine_opened_by_melee_attack_bit,
 	/* port: Halo 2's device_closes_automatically_set false */
 	_machine_does_not_close_automatically_bit,
+	/* port: Halo 2's "one-sided for player" placement flag (h2_objanim.c
+	writes it as bit 5): one-sided to a player's unit only */
+	_machine_one_sided_for_player_bit,
 	NUMBER_OF_MACHINE_DATUM_FLAGS,
 };
 
@@ -100,6 +103,11 @@ real device_get_power(
 void device_set_never_appears_locked(
 	long device_index,
 	boolean never_locked);
+#ifdef HALO_LINUX
+void device_h2_placement_scale(
+	long device_index,
+	void const *scenario_device);
+#endif
 void device_one_sided_set(
 	long device_index,
 	boolean one_sided);

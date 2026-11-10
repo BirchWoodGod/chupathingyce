@@ -142,6 +142,11 @@ void machine_place(
 	{
 		machine->machine.flags |= FLAG(_machine_does_not_close_automatically_bit);
 	}
+	if (TEST_FLAG(scenario_machine->flags, _machine_one_sided_for_player_bit))
+	{
+		machine->machine.flags |= FLAG(_machine_one_sided_for_player_bit);
+	}
+	device_h2_placement_scale(machine_index, scenario_machine);
 #endif
 
 	return;
@@ -498,6 +503,65 @@ void machine_elevator_test_tick(
 }
 #endif
 
+#ifdef HALO_LINUX
+unsigned long h2_vehicle_physics_definition_flags(long definition_index);
+
+/* (port) whether a unit in a Halo 2 level's automatic door's sphere opens
+it - Halo 2's machine update (retail 0x1152e0): a biped, or a vehicle whose
+definition can trigger automatic opening doors (vehicle flag 20: the
+Sentinel Enforcer), alive, not "cannot open doors automatically"; a
+one-sided door - or one one-sided for the player, to a player's unit -
+that is closed opens only to a unit on the far side of its "one_way"
+marker's forward (no marker: its bounding sphere centre and its forward).
+No team is asked: a one-sided door keeps everyone out from its front, the
+player's allies and enemies alike (Halo CE's let the player's enemies in
+from either side). door_sentinel's one_way marker faces backwards, so
+Halo CE's object-forward rule had 06a's qz_door open only from the side
+Halo 2 keeps it shut. */
+static boolean machine_door_h2_opener(
+	long machine_index,
+	long unit_index)
+{
+	struct machine_datum *machine = machine_get(machine_index);
+	struct unit_datum *unit = unit_get(unit_index);
+	struct unit_definition *unit_definition = unit_definition_get(unit->definition_index);
+
+	if (unit->object.type == _object_type_vehicle &&
+		!TEST_FLAG(h2_vehicle_physics_definition_flags(unit->definition_index), 20))
+	{
+		return FALSE;
+	}
+	if (TEST_FLAG(*((byte *)unit + 0xb6), _object_function2_active_bit) ||
+		TEST_FLAG(*(unsigned long *)((byte *)unit_definition + 0x17c), _object_runtime_unit_cannot_open_doors_automatically_bit))
+	{
+		return FALSE;
+	}
+	if ((TEST_FLAG(machine->machine.flags, _machine_one_sided_bit) ||
+			(TEST_FLAG(machine->machine.flags, _machine_one_sided_for_player_bit) && unit->unit.player_index != NONE)) &&
+		machine->device.position == 0.0f)
+	{
+		struct object_marker marker;
+		real_point3d at;
+		real_vector3d forward, to_unit;
+
+		if (object_get_marker_by_name(machine_index, "one_way", &marker, 1) > 0)
+		{
+			at = marker.matrix.position;
+			forward = marker.matrix.forward;
+		}
+		else
+		{
+			at = machine->object.bounding_sphere_center;
+			forward = machine->object.forward;
+		}
+		vector_from_points3d(&at, &unit->object.bounding_sphere_center, &to_unit);
+		if (dot_product3d(&forward, &to_unit) > 0.0f)
+			return FALSE;
+	}
+	return TRUE;
+}
+#endif
+
 boolean machine_update(
 	long machine_index)
 {
@@ -567,6 +631,45 @@ boolean machine_update(
 		automatic_activation_radius = definition->device.automatic_activation_radius < _real_epsilon
 			? machine->object.bounding_sphere_radius
 			: definition->device.automatic_activation_radius;
+#ifdef HALO_LINUX
+		/* (port) a Halo 2 level's door: Halo 2's own test (machine_door_h2_opener) */
+		if (h2_rules_level())
+		{
+			/* (Halo 2's sphere: the definition's bounding radius and offset
+			from the root node, times the scale - this engine's object
+			sphere is its geometry's, h2_level.c) */
+			real_point3d center = machine->object.bounding_sphere_center;
+
+			if (definition->machine.h2_bounding_radius > 0.0f)
+			{
+				real_vector3d const *offset = &definition->machine.h2_bounding_offset;
+				real_vector3d left;
+				real scale = machine->object.scale > 0.0f ? machine->object.scale : 1.0f;
+
+				cross_product3d(&machine->object.up, &machine->object.forward, &left);
+				center.x = machine->object.position.x + scale * (machine->object.forward.i * offset->i + left.i * offset->j + machine->object.up.i * offset->k);
+				center.y = machine->object.position.y + scale * (machine->object.forward.j * offset->i + left.j * offset->j + machine->object.up.j * offset->k);
+				center.z = machine->object.position.z + scale * (machine->object.forward.k * offset->i + left.k * offset->j + machine->object.up.k * offset->k);
+				if (definition->device.automatic_activation_radius < _real_epsilon)
+					automatic_activation_radius = scale * definition->machine.h2_bounding_radius;
+			}
+			object_count = objects_in_sphere(
+				_object_mask_biped,
+				_object_mask_biped | _object_mask_vehicle,
+				&machine->object.location,
+				&center,
+				automatic_activation_radius,
+				object_indices,
+				NUMBEROF(object_indices));
+			for (object_index = object_indices; object_index < object_indices + object_count; object_index++)
+			{
+				if (machine_door_h2_opener(machine_index, *object_index))
+					activate = TRUE;
+			}
+			object_count = 0;
+		}
+		else
+#endif
 		object_count = objects_in_sphere(
 			_object_mask_biped,
 			_object_mask_biped,

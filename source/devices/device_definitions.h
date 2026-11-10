@@ -96,7 +96,11 @@ struct _machine_definition
 	/* port: a converted Halo 2 level's machine's "apply collision damage
 	scale" (h2_objanim.c; port/linux/game/h2_machine_riders.c), 0 elsewhere */
 	real h2_collision_damage_scale;
-	unsigned long unused1[19];
+	/* port: a converted Halo 2 level's machine's own bounding radius and
+	offset (h2_objanim.c): its door's sphere, device_machines.c */
+	real h2_bounding_radius;
+	real_vector3d h2_bounding_offset;
+	unsigned long unused1[15];
 	short collision_response;
 	short elevator_node_index;
 	unsigned int unused2[13];

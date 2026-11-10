@@ -43,6 +43,7 @@ The measurements are the same ones the real engine's scripts produce (tools/h2ra
 #include "items/projectiles.h"
 #include "items/projectile_definitions.h"
 #include "math/real_math.h"
+#include "devices/devices.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -1371,8 +1372,14 @@ struct test_watch
 	long start;
 	real_point3d last;
 	boolean have_last;
+	/* (audit13) orders=NAME: the squad's orders set right after it is placed; moves=T:X,Y,Z;...: the player stood
+	at X Y Z at second T of the watch (allies following the player) - a "player" row each second */
+	char orders[48];
+	int move_count, move_next;
+	struct { float t, x, y, z; } moves[16];
 };
 static struct test_watch W;
+static struct { long object_index; int every; char name[48]; } DL = { NONE, 0, "" };
 static FILE *track_file;
 
 static void track_line(char const *format, ...) __attribute__((format(printf, 1, 2)));
@@ -1462,8 +1469,35 @@ static boolean test_watch_squad_update(void)
 		W.start = now;
 		R.step = 1;
 		track_line("start\t%ld\t0\t%s\t%d actors", (long)now, W.name, (int)count);
-		return TRUE;
+		if (W.orders[0])
+		{
+			char set[120];
+
+			snprintf(set, sizeof(set), "ai_set_orders %s %s", W.name + 1, W.orders);
+			hs_compile_and_evaluate(set);
+			track_line("event\t%ld\t0\t%s\torders %s", (long)now, W.name, W.orders);
+		}
+		W.move_next = 0;
 	}
+	while (W.move_next < W.move_count && (real)(now - W.start) >= W.moves[W.move_next].t * RANGE_TICKS_PER_SECOND && player_unit_get())
+	{
+		real_point3d at;
+
+		at.x = W.moves[W.move_next].x, at.y = W.moves[W.move_next].y, at.z = W.moves[W.move_next].z;
+		player_stand(&at, 0.0f);
+		track_line("event\t%ld\t%.2f\t%s\tmove %.2f %.2f %.2f", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name,
+			(double)at.x, (double)at.y, (double)at.z);
+		W.move_next++;
+	}
+	if (W.move_count && on_second && player_unit_get())
+	{
+		real_point3d at;
+
+		object_get_origin(R.player_unit, &at);
+		track_line("player\t%ld\t%ld\t%s\t%.3f\t%.3f\t%.3f", (long)now, second, W.name, (double)at.x, (double)at.y, (double)at.z);
+	}
+	if (R.step == 1 && now == W.start)
+		return TRUE;
 	count = h2_ai_range_squad(W.name + 1, 0, actors, 32);
 	if (count < 0)
 		count = 0;
@@ -2143,6 +2177,24 @@ static boolean line_start(char const *line)
 			sscanf(k, "%47s", W.other);
 		if ((k = (char *)arg_value(line, "every=")) != NULL && atoi(k) > 0)
 			W.every = atoi(k);
+		if ((k = (char *)arg_value(line, "orders=")) != NULL)
+			sscanf(k, "%47s", W.orders);
+		if ((k = (char *)arg_value(line, "moves=")) != NULL)
+		{
+			char const *m = k;
+			int n;
+
+			while (W.move_count < (int)NUMBEROF(W.moves) &&
+				sscanf(m, "%f:%f,%f,%f%n", &W.moves[W.move_count].t, &W.moves[W.move_count].x, &W.moves[W.move_count].y,
+					&W.moves[W.move_count].z, &n) == 4)
+			{
+				W.move_count++;
+				m += n;
+				if (*m != ';')
+					break;
+				m++;
+			}
+		}
 		return TRUE;
 	}
 	if (!strcmp(word, "fight"))
@@ -2160,6 +2212,25 @@ static boolean line_start(char const *line)
 			p += n;
 		}
 		return FG.count > 0;
+	}
+	if (!strcmp(word, "devlog"))
+	{
+		/* "devlog NAME [EVERY]" (audit13): a "dev" row to range-track.tsv every EVERY ticks (1) - the named scenario
+		object's device position and the player's origin (the door probe: tests/door_*.txt); "devlog off" stops */
+		char name[48] = "";
+
+		DL.every = 1;
+		sscanf(line, "%*s %47s %d", name, &DL.every);
+		DL.object_index = NONE;
+		if (strcmp(name, "off"))
+		{
+			short n = scenario_object_name_index_from_string(global_scenario_get(), name);
+
+			DL.object_index = n != NONE ? object_index_from_name_index(n) : NONE;
+			snprintf(DL.name, sizeof(DL.name), "%s", name);
+			platform_log("range: devlog %s -> object %ld", name, (long)DL.object_index);
+		}
+		return FALSE;
 	}
 	if (!strcmp(word, "hs"))
 	{
@@ -2357,6 +2428,42 @@ static boolean line_update(void)
 	return FALSE;
 }
 
+static void devlog_update(void)
+{
+	real_point3d at = { 0 };
+	long now = game_time_get();
+
+	if (DL.object_index == NONE || DL.every <= 0 || now % DL.every)
+		return;
+	if (!object_try_and_get(DL.object_index))
+	{
+		short n = scenario_object_name_index_from_string(global_scenario_get(), DL.name);
+
+		/* (made later: a BSP's objects come with the BSP) */
+		DL.object_index = n != NONE ? object_index_from_name_index(n) : NONE;
+		if (DL.object_index == NONE || !object_try_and_get(DL.object_index))
+			return;
+	}
+	if (player_unit_get())
+		object_get_origin(R.player_unit, &at);
+	{
+		struct machine_datum *m = (struct machine_datum *)object_get(DL.object_index);
+
+		track_line("dev\t%ld\t%s\t%.4f\t%.2f %.2f %.2f\tpower %.2f group %d mflags %lx open_ticks %ld sphere %.2f %.2f %.2f r %.2f fwd %.2f %.2f scale %.3f",
+			now, DL.name, (double)device_get_position(DL.object_index), (double)at.x, (double)at.y, (double)at.z,
+			(double)m->device.power, (int)m->device.position_group_index, (unsigned long)m->machine.flags, (long)m->machine.door_open_ticks,
+			(double)m->object.bounding_sphere_center.x, (double)m->object.bounding_sphere_center.y, (double)m->object.bounding_sphere_center.z,
+			(double)m->object.bounding_sphere_radius, (double)m->object.forward.i, (double)m->object.forward.j, (double)m->object.scale);
+		if (player_unit_get())
+		{
+			struct object_datum *p = object_get(R.player_unit);
+
+			track_line("devp\t%ld\tplayer sphere %.2f %.2f %.2f r %.2f", now, (double)p->object.bounding_sphere_center.x,
+				(double)p->object.bounding_sphere_center.y, (double)p->object.bounding_sphere_center.z, (double)p->object.bounding_sphere_radius);
+		}
+	}
+}
+
 /* every tick (main.c) */
 H2_ALIGN void h2_range_update(void)
 {
@@ -2401,6 +2508,7 @@ H2_ALIGN void h2_range_update(void)
 			platform_log("range: no player unit at tick %ld (%ld lines waiting)", (long)game_time_get(), (long)R.line_count);
 		return;
 	}
+	devlog_update();
 	if (R.busy)
 	{
 		if (!line_update())
