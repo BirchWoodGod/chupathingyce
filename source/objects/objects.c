@@ -6369,6 +6369,13 @@ void objects_update(
 	objects_hitch_begin();
 	halo_objects_phases_begin();
 	h2_object_sleep_census();
+	{
+		/* (Halo 2's effect play distances: this tick's view of the last
+		frame's visible clusters, h2_play_distance.c) */
+		extern void h2_play_distance_tick_begin(void);
+
+		h2_play_distance_tick_begin();
+	}
 #endif
 
 	profile_enter(section);
