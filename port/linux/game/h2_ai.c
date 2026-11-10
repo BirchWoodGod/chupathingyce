@@ -1184,6 +1184,9 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 				f[9] = t > 0.0f ? 1.0f / (t * 30.0f) : 1.0f;
 				t = readf_or(cache, e + 0x2C, 0.0f);
 				f[10] = t > 0.0f ? 1.0f / (t * 30.0f) : 1.0f;
+				if (getenv("HALO_H2_AI_DEBUG_WEAPONS"))
+					platform_log("h2 ai: character %s perception %ld: vision %.1f, awareness times combat %.2f guard %.2f noncombat %.2f",
+						c->name, k, f[0], readf_or(cache, e + 0x24, 0.0f), readf_or(cache, e + 0x28, 0.0f), readf_or(cache, e + 0x2C, 0.0f));
 			}
 		}
 	}

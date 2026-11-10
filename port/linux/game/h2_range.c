@@ -1820,7 +1820,7 @@ static boolean test_fight_update(void)
 			range_anim_log(actors, n);
 	}
 	/* (every 2 s each living actor's place and action: "pos", like the real runner's - where each one fights from) */
-	if ((now - FG.start) % (2 * RANGE_TICKS_PER_SECOND) == 0)
+	if ((now - FG.start) % (getenv("HALO_H2_RANGE_POS_TICKS") ? atoi(getenv("HALO_H2_RANGE_POS_TICKS")) : 2 * RANGE_TICKS_PER_SECOND) == 0)
 	{
 		for (i = 0; i < FG.count; i++)
 		{
@@ -1837,8 +1837,9 @@ static boolean test_fight_update(void)
 				h2_ai_range_describe(actors[k], what, sizeof(what));
 				while (*action && tabs < 2)
 					tabs += *action++ == '\t';
-				if (strchr(action, '\t'))
-					*strchr(action, '\t') = 0;
+				/* (its action and combat status) */
+				if (strchr(action, '\t') && strchr(strchr(action, '\t') + 1, '\t'))
+					*strchr(strchr(action, '\t') + 1, '\t') = 0;
 				track_line("pos\t%ld\t%.2f\t%s/%d\t%.3f\t%.3f\t%.3f\t%s", (long)now, (double)(now - FG.start) / RANGE_TICKS_PER_SECOND,
 					FG.squads[i], k, (double)a->input.position.body_position.x, (double)a->input.position.body_position.y,
 					(double)a->input.position.body_position.z, action);
