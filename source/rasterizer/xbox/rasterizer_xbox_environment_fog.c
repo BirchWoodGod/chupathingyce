@@ -1133,6 +1133,33 @@ static void rasterizer_environment_fog_screen_wind_update(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port, a measuring knob, never for play) HALO_FOG_SCREEN_SKIP=mask: parts of
+the fog screen left out to time them on the hardware - 1 the first pass's
+geometry, 2 the second's, 4 the first pass's screen quads, 8 the second's,
+32 the opaque models' passes, 16 the first pass's second quad alone (its pixel shader's every input zero:
+it adds nothing to the colour).
+Read again when a setting changes (@set) */
+extern volatile unsigned long halo_settings_generation;
+static int fog_screen_skip_mask(void)
+{
+	static unsigned long generation = (unsigned long)-1;
+	static int mask;
+
+	if (generation != halo_settings_generation)
+	{
+		char const *setting = getenv("HALO_FOG_SCREEN_SKIP");
+
+		generation = halo_settings_generation;
+		mask = setting ? atoi(setting) : 0;
+	}
+	return mask;
+}
+#define FOG_SCREEN_SKIPS(bit) (fog_screen_skip_mask() & (bit))
+#else
+#define FOG_SCREEN_SKIPS(bit) 0
+#endif
+
 void _rasterizer_environment_fog_screen_begin(
 	short pass)
 {
@@ -1627,7 +1654,7 @@ void _rasterizer_environment_fog_screen_begin(
 				short group_index;
 
 				for (group_index = 0;
-					group_index < opaque_model_count;
+					group_index < (FOG_SCREEN_SKIPS(32) ? 0 : opaque_model_count);
 					group_index++)
 				{
 					struct transparent_geometry_group *group =
@@ -1739,6 +1766,7 @@ void _rasterizer_environment_fog_screen_begin(
 	return;
 }
 
+
 void _rasterizer_environment_fog_screen_draw(
 	struct shader const *shader,
 	short shader_permutation_index,
@@ -1769,6 +1797,8 @@ void _rasterizer_environment_fog_screen_draw(
 				global_window_parameters.window_index>=0 &&
 					global_window_parameters.window_index<MAXIMUM_WINDOWS);
 
+			if (FOG_SCREEN_SKIPS(local_fog_pass ? 2 : 1))
+				return;
 			rasterizer_set_vertex_shader_permutation(
 				_rasterizer_vertex_shader_environment_fog_screen,
 				vertex_buffer->type,
@@ -1983,6 +2013,8 @@ void _rasterizer_environment_fog_screen_end(
 			0);
 		rasterizer_set_pixel_shader(&pixel_shader);
 
+		if (FOG_SCREEN_SKIPS(local_fog_pass ? 8 : 4))
+			goto fog_screen_quads_done;
 		IDirect3DDevice8_Begin(global_d3d_device, D3DPT_TRIANGLEFAN);
 		IDirect3DDevice8_SetVertexData2s(global_d3d_device, D3DVSDE_SPECULAR, -1, 1);
 		IDirect3DDevice8_SetVertexData2s(global_d3d_device, D3DVSDE_POSITION, -1, 1);
@@ -1994,7 +2026,7 @@ void _rasterizer_environment_fog_screen_end(
 		IDirect3DDevice8_SetVertexData2s(global_d3d_device, D3DVSDE_POSITION, -1, -1);
 		IDirect3DDevice8_End(global_d3d_device);
 
-		if (local_fog_pass == 0 && fog_screen_drawn)
+		if (local_fog_pass == 0 && fog_screen_drawn && !FOG_SCREEN_SKIPS(16))
 		{
 			IDirect3DDevice8_SetRenderState(
 				global_d3d_device,
@@ -2024,6 +2056,7 @@ void _rasterizer_environment_fog_screen_end(
 			IDirect3DDevice8_SetVertexData2s(global_d3d_device, D3DVSDE_POSITION, -1, -1);
 			IDirect3DDevice8_End(global_d3d_device);
 		}
+fog_screen_quads_done:;
 	}
 	if (local_fog_pass != 0)
 		rasterizer_profile_end(_rasterizer_profile_environment_fog_screen);

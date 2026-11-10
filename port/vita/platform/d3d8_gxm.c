@@ -754,17 +754,73 @@ void halo_d3d_scissor(const float *rectangle)
 
 static void scissor_apply(long clip[4])
 {
+	/* (perf/cairo-30fps-3) the rectangle in pixels kept for the scissor and
+	viewport it was made from: a light's passes record many draws with the
+	same ones, and the four floorf/ceilf were library calls (x86: 9% of the
+	game thread's render at Cairo's v0). The same inputs, bit for bit, give
+	the same rectangle. HALO_SCISSOR_MEMO=0: made every draw, as before; 2: checked */
+	static struct
+	{
+		int valid;
+		DWORD x, y, width, height;
+		float scissor[4];
+		long rectangle[4];
+	} memo;
+	static int memo_on = -1;
 	float width, height;
 	long x0, y0, x1, y1;
 
 	if (!device_scissor_on)
 		return;
+	if (memo_on < 0)
+	{
+		const char *setting = getenv("HALO_SCISSOR_MEMO");
+
+		memo_on = setting ? atoi(setting) : 1;
+	}
+	if (memo_on && memo.valid && memo.x == device.viewport.X && memo.y == device.viewport.Y &&
+		memo.width == device.viewport.Width && memo.height == device.viewport.Height &&
+		!memcmp(memo.scissor, device_scissor, sizeof(memo.scissor)))
+	{
+		x0 = memo.rectangle[0];
+		y0 = memo.rectangle[1];
+		x1 = memo.rectangle[2];
+		y1 = memo.rectangle[3];
+		if (memo_on > 1)
+		{
+			/* (HALO_SCISSOR_MEMO=2: each kept rectangle made again and
+			compared - the proof) */
+			static unsigned long checked, differ;
+
+			width = (float)device.viewport.Width;
+			height = (float)device.viewport.Height;
+			if (x0 != (long)floorf((float)device.viewport.X + (device_scissor[0] + 1.0f) * 0.5f * width) - 1 ||
+				y0 != (long)floorf((float)device.viewport.Y + (device_scissor[1] + 1.0f) * 0.5f * height) - 1 ||
+				x1 != (long)ceilf((float)device.viewport.X + (device_scissor[2] + 1.0f) * 0.5f * width) + 1 ||
+				y1 != (long)ceilf((float)device.viewport.Y + (device_scissor[3] + 1.0f) * 0.5f * height) + 1)
+				differ++;
+			if ((++checked & (checked - 1)) == 0)
+				platform_log("scissor memo check: %lu kept rectangles made again, %lu differ", checked, differ);
+		}
+		goto clip;
+	}
 	width = (float)device.viewport.Width;
 	height = (float)device.viewport.Height;
 	x0 = (long)floorf((float)device.viewport.X + (device_scissor[0] + 1.0f) * 0.5f * width) - 1;
 	y0 = (long)floorf((float)device.viewport.Y + (device_scissor[1] + 1.0f) * 0.5f * height) - 1;
 	x1 = (long)ceilf((float)device.viewport.X + (device_scissor[2] + 1.0f) * 0.5f * width) + 1;
 	y1 = (long)ceilf((float)device.viewport.Y + (device_scissor[3] + 1.0f) * 0.5f * height) + 1;
+	memo.valid = 1;
+	memo.x = device.viewport.X;
+	memo.y = device.viewport.Y;
+	memo.width = device.viewport.Width;
+	memo.height = device.viewport.Height;
+	memcpy(memo.scissor, device_scissor, sizeof(memo.scissor));
+	memo.rectangle[0] = x0;
+	memo.rectangle[1] = y0;
+	memo.rectangle[2] = x1;
+	memo.rectangle[3] = y1;
+clip:
 	if (x0 > clip[0]) clip[0] = x0;
 	if (y0 > clip[1]) clip[1] = y0;
 	if (x1 < clip[2]) clip[2] = x1;
@@ -7129,7 +7185,18 @@ static int dynres_measured(float gpu_ms, float tail_ms, int frame_level, float i
 			dynres.summary_minimum = frame_level;
 		if (frame_level > dynres.summary_maximum)
 			dynres.summary_maximum = frame_level;
-		if (dynres.summary_frames == 300)
+		/* (HALO_DYNRES_SUMMARY_FRAMES=n, a measuring run: the line every n
+		frames rather than 300 - short fixed-camera windows, 60 to 1200) */
+		static int summary_every = -1;
+
+		if (summary_every < 0)
+		{
+			const char *setting = getenv("HALO_DYNRES_SUMMARY_FRAMES");
+			int every = setting ? atoi(setting) : 300;
+
+			summary_every = every < 60 ? 300 : every > 1200 ? 1200 : every;
+		}
+		if (dynres.summary_frames >= (unsigned long)summary_every)
 		{
 			platform_log("dynamic resolution: %lu frames at %d..%d%% (mean %.0f%%), GPU mean %.1f ms, max %.1f, "
 				"%lu over the %.1f ms budget, %lu changes", dynres.summary_frames,
