@@ -41,6 +41,7 @@ The measurements are the same ones the real engine's scripts produce (tools/h2ra
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
 #include "items/projectiles.h"
+#include "items/projectile_definitions.h"
 #include "math/real_math.h"
 
 #include <stdarg.h>
@@ -1355,7 +1356,7 @@ struct test_watch
 {
 	char name[32];
 	int seconds, every;
-	int see, flee, unflee, kill, kill2, shoot2;
+	int see, flee, unflee, kill, kill2, shoot2, shoot, shootn, shot;
 	char other[48];
 	long start;
 	real_point3d last;
@@ -1475,12 +1476,13 @@ static boolean test_watch_squad_update(void)
 	}
 	/* (shoot2=S: the other squad shot dead - sniper rounds by no one, damage_object, as the real runner does: the real engine's
 	Grunts do not react to an ai_kill of their leaders) */
-	if (W.shoot2 >= 0 && second >= W.shoot2 && second < W.shoot2 + 2 && W.other[0] && (now - W.start) % 8 == 0)
+	if (((W.shoot2 >= 0 && second >= W.shoot2 && second < W.shoot2 + 5 && W.other[0]) || (W.shoot >= 0 && second >= W.shoot && second < W.shoot + 5)) &&
+		(now - W.start) % 6 == 0)
 	{
 		long others[32];
 		char line[300];
-
-		short n = h2_ai_range_squad(W.other, 0, others, 32);
+		char const *target = W.shoot >= 0 && second >= W.shoot && second < W.shoot + 5 ? W.name + 1 : W.other;
+		short n = h2_ai_range_squad(target, 0, others, 32);
 
 		(void)line;
 		if (n > 0)
@@ -1493,15 +1495,65 @@ static boolean test_watch_squad_update(void)
 				struct actor_datum *leader = (struct actor_datum *)datum_try_and_get(actor_data, others[k]);
 				struct object_datum *unit = leader && leader->meta.unit_index != NONE ? object_try_and_get(leader->meta.unit_index) : NULL;
 
-				if (unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+				if (unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit) && (W.shootn < 0 || W.shot < W.shootn))
 				{
-					object_deplete_shield(leader->meta.unit_index);
-					object_deplete_body(leader->meta.unit_index);
+					/* (a sniper round's damage effect, as the real runner's damage_object: pain, death lines and
+					the AI's reactions follow a real hit - the shield and body depleted as before when the level
+					has no such effect) */
+					static long sniper = NONE - 1;
+
+					if (sniper == NONE - 1)
+					{
+						struct tag_iterator tags;
+						long tag;
+
+						sniper = NONE;
+						tag_iterator_new(&tags, 'jpt!');
+						while ((tag = tag_iterator_next(&tags)) != NONE && sniper == NONE)
+						{
+							if (tag_get_name(tag) && strstr(tag_get_name(tag), "sniper_rifle_bullet"))
+								sniper = tag;
+						}
+						/* (a Halo 2 level: the sniper round's own impact damage, its converted projectile's) */
+						tag_iterator_new(&tags, 'proj');
+						while (sniper == NONE && (tag = tag_iterator_next(&tags)) != NONE)
+						{
+							if (tag_get_name(tag) && strstr(tag_get_name(tag), "sniper") && projectile_definition_get(tag)->projectile.impact_damage.index != NONE)
+								sniper = projectile_definition_get(tag)->projectile.impact_damage.index;
+						}
+						platform_log("range: shots deal %s", sniper != NONE ? tag_get_name(sniper) : "(none: depleted)");
+					}
+					static long last_target = NONE;
+					static int hits;
+
+					hits = last_target == leader->meta.unit_index ? hits + 1 : 1;
+					last_target = leader->meta.unit_index;
+					if (sniper != NONE && hits <= 5)
+					{
+						struct damage_data damage;
+
+						damage_data_new(&damage, sniper);
+						object_get_origin(leader->meta.unit_index, &damage.epicenter);
+						damage.origin = damage.epicenter;
+						damage.origin.z += 1.0f;
+						damage.direction.i = damage.direction.j = 0.0f, damage.direction.k = -1.0f;
+						object_cause_damage(&damage, leader->meta.unit_index, NONE, NONE, NONE, NULL);
+					}
+					else
+					{
+						/* (no such effect, or the target took 5 rounds and lives - a Hunter: depleted) */
+						track_line("event\t%ld\t%.2f\t%s\tdepleted u%lx", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name,
+							(unsigned long)leader->meta.unit_index);
+						object_deplete_shield(leader->meta.unit_index);
+						object_deplete_body(leader->meta.unit_index);
+					}
+					if (TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+						W.shot++;
 					break;
 				}
 			}
-			if (h2_ai_range_squad(W.other, 0, others, 32) == 0)
-				track_line("event\t%ld\t%.2f\t%s\tshot2 %s", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name, W.other);
+			if (h2_ai_range_squad(target, 0, others, 32) == 0)
+				track_line("event\t%ld\t%.2f\t%s\tshot2 %s", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name, target);
 		}
 	}
 	if (on_second && W.kill2 >= 0 && second == W.kill2 && W.other[0])
@@ -1516,6 +1568,97 @@ static boolean test_watch_squad_update(void)
 		h2_ai_range_squad(W.name + 1, 2, actors, 32);
 		track_line("event\t%ld\t%ld\t%s\tkill", (long)now, second, W.name);
 	}
+	/* (each second: the living actors of the squad and of the other squad, and every living biped of the level by its tag's
+	name - the Flood audit's carriers bursting, combat forms dropping infection forms, bodies getting up: "count TICK S SQ=N
+	[OTHER=M] | tag=n ...") */
+	/* (each living biped of the last tick that is not now: "gone TICK S TAG dead|deleted KILLER-TAG DAMAGE Z" - the attacker
+	that did it the most harm) */
+	{
+		static long previous[256], previous_tag[256];
+		static real previous_z[256];
+		static short previous_count;
+		long living[256], living_tag[256];
+		real living_z[256];
+		short living_count = 0, p;
+		struct object_iterator iterator;
+		struct object_datum *object;
+
+		for (p = 0; p < previous_count; p++)
+		{
+			struct object_datum *was = object_try_and_get(previous[p]);
+			char const *name = tag_get_name(previous_tag[p]), *killer_name = "-";
+			long killer = NONE;
+			real most = 0.0f;
+
+			if (was && was->definition_index == previous_tag[p] && !TEST_FLAG(was->object.damage_flags, _object_dead_bit))
+				continue;
+			if (was && was->definition_index == previous_tag[p])
+			{
+				struct unit_datum *unit = (struct unit_datum *)was;
+				struct object_datum *k_object;
+
+				for (k = 0; k < MAXIMUM_ATTACKERS_PER_UNIT; k++)
+				{
+					if (unit->unit.attackers[k].object_index != NONE && unit->unit.attackers[k].damage_inflicted > most)
+						most = unit->unit.attackers[k].damage_inflicted, killer = unit->unit.attackers[k].object_index;
+				}
+				if (killer != NONE && (k_object = object_try_and_get(killer)) != NULL)
+					killer_name = tag_get_name(k_object->definition_index);
+			}
+			track_line("gone\t%ld\t%.2f\t%s\t%s\t%s\t%s\t%.2f\t%.2f", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name,
+				name ? (strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name) : "?", was && was->definition_index == previous_tag[p] ? "dead" : "deleted",
+				strrchr(killer_name, '\\') ? strrchr(killer_name, '\\') + 1 : killer_name, (double)most, (double)previous_z[p]);
+		}
+		object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
+		while ((object = object_iterator_next(&iterator)) != NULL && living_count < 256)
+		{
+			if (TEST_FLAG(object->object.damage_flags, _object_dead_bit) || iterator.index == R.player_unit)
+				continue;
+			living[living_count] = iterator.index;
+			living_tag[living_count] = object->definition_index;
+			living_z[living_count++] = object->object.position.z;
+		}
+		memcpy(previous, living, sizeof(long) * living_count);
+		memcpy(previous_tag, living_tag, sizeof(long) * living_count);
+		memcpy(previous_z, living_z, sizeof(real) * living_count);
+		previous_count = living_count;
+	}
+	if (on_second || R.step == 1)
+	{
+		struct object_iterator iterator;
+		struct object_datum *object;
+		char const *names[24];
+		int counts[24], kinds = 0, j;
+		char census[600];
+		size_t used = 0;
+		long others[32];
+		short n_other = W.other[0] ? h2_ai_range_squad(W.other, 0, others, 32) : -1;
+
+		R.step = 2;
+		object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
+		while ((object = object_iterator_next(&iterator)) != NULL)
+		{
+			char const *name = tag_get_name(object->definition_index), *last;
+
+			if (TEST_FLAG(object->object.damage_flags, _object_dead_bit) || !name || iterator.index == R.player_unit)
+				continue;
+			last = strrchr(name, '\\');
+			last = last ? last + 1 : name;
+			for (j = 0; j < kinds && strcmp(names[j], last); j++)
+				;
+			if (j == kinds && kinds < 24)
+				names[kinds] = last, counts[kinds++] = 0;
+			if (j < kinds)
+				counts[j]++;
+		}
+		census[0] = 0;
+		for (j = 0; j < kinds && used < sizeof(census); j++)
+			used += snprintf(census + used, sizeof(census) - used, " %s=%d", names[j], counts[j]);
+		track_line("count\t%ld\t%.2f\t%s\t%s=%d |%s", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name, W.name + 1, (int)count,
+			census);
+		if (n_other >= 0)
+			track_line("count2\t%ld\t%.2f\t%s\t%s=%d", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name, W.other, (int)n_other);
+	}
 	if ((now - W.start) % W.every == 0)
 	{
 		for (k = 0; k < count && k < 32; k++)
@@ -1526,6 +1669,22 @@ static boolean test_watch_squad_update(void)
 			real speed = 0.0f;
 			char what[300];
 
+			/* (a swarm - the infection forms -: its first units, each a row "SQUAD/K.N" with no actor description) */
+			if (actor && actor->meta.swarm)
+			{
+				long u = actor->meta.swarm_unit_index;
+				int n;
+
+				for (n = 0; u != NONE && n < 4 && object_try_and_get(u); n++, u = unit_get(u)->unit.swarm_next_unit_index)
+				{
+					object_get_origin(u, &at);
+					track_line("track\t%ld\t%.2f\t%s/%d.%d\t%.3f\t%.3f\t%.3f\t-\t%s\t-1\tswarm\t%d\t-\t-\tbody=%.2f\tu%lx", (long)now,
+						(double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name + 1, (int)k, n, (double)at.x, (double)at.y, (double)at.z,
+						unit_get(u)->unit.melee_attack_state ? "melee" : "-", (int)actor->state.combat_status, (double)unit_get(u)->object.body_vitality,
+						(unsigned long)u);
+				}
+				continue;
+			}
 			if (unit_index == NONE || !object_try_and_get(unit_index))
 				continue;
 			object_get_origin(unit_index, &at);
@@ -1914,7 +2073,8 @@ static boolean line_start(char const *line)
 		memset(&W, 0, sizeof(W));
 		W.seconds = 20;
 		W.every = 3;
-		W.see = W.flee = W.unflee = W.kill = W.kill2 = W.shoot2 = -1;
+		W.see = W.flee = W.unflee = W.kill = W.kill2 = W.shoot2 = W.shoot = W.shootn = -1;
+		W.shot = 0;
 		if (sscanf(line, "%*s %31s %d", W.name, &W.seconds) < 1)
 			return FALSE;
 		if ((k = (char *)arg_value(line, "see=")) != NULL)
@@ -1929,6 +2089,10 @@ static boolean line_start(char const *line)
 			W.kill2 = atoi(k);
 		if ((k = (char *)arg_value(line, "shoot2=")) != NULL)
 			W.shoot2 = atoi(k);
+		if ((k = (char *)arg_value(line, "shoot=")) != NULL)
+			W.shoot = atoi(k);
+		if ((k = (char *)arg_value(line, "shootn=")) != NULL)
+			W.shootn = atoi(k);
 		if ((k = (char *)arg_value(line, "other=")) != NULL)
 			sscanf(k, "%47s", W.other);
 		if ((k = (char *)arg_value(line, "every=")) != NULL && atoi(k) > 0)

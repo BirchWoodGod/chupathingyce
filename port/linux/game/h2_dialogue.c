@@ -426,6 +426,9 @@ static struct
 	short model_count;
 	struct unit_state *units;
 	struct pending pending[MAXIMUM_PENDING];
+	/* (each team's line playing: Halo 2's team-wide dialogue queue, team_queue_busy) */
+	struct { long unit_index, until; short priority; } team_line[16];
+	long team_dropped;
 	/* the lane's tunables (NOTES.md: measured against the H2EK) */
 	real minor_damage_chance;
 	real strike_chance;
@@ -1337,6 +1340,17 @@ static void speak(long unit_index, short vocalization, short pattern, long liste
 		if (unit->unit.speech.sound_timer < 1)
 			unit->unit.speech.sound_timer = 1;
 	}
+	if (play_type >= _unit_play_speech_immediate && unit_index != dlg.dying_unit_index)
+	{
+		short team = unit_team(unit_index);
+
+		if (team >= 0 && team < (short)NUMBEROF(dlg.team_line))
+		{
+			dlg.team_line[team].unit_index = unit_index;
+			dlg.team_line[team].until = game_time_get() + unit->unit.speech.sound_timer + (long)(v->post_delay * TICKS_PER_SECOND);
+			dlg.team_line[team].priority = v->priority;
+		}
+	}
 	unit_remember(state, vocalization);
 	state->speaking = vocalization;
 	state->listener_unit_index = listener_unit_index;
@@ -1354,6 +1368,34 @@ static void speak(long unit_index, short vocalization, short pattern, long liste
 		h2_range_voice(unit_index, item.vocalization_type, v->name, line);
 	}
 #endif
+}
+
+/* Halo 2's dialogue queue is per TEAM (the H2EK tag test's ai_render_dialogue_queue_team; the queue code is not
+decompiled): an AI line - an event's, a behaviour's - waits its turn behind the team's line playing, and one that may
+not wait that long (its allowable queue delay) is not said. The real engine's 05a Grunts with their Elites shot: 13
+retreating, 0-1 fear_rtrt_ldrdead and 0-1 flee lines a watch, cower 6-11; with a per-unit repeat delay ours said 4-6
+of each and 23 cower. Involuntary lines (pain, death: the unit's own, unit_dialogue) do not queue.
+HALO_H2_DIALOGUE_NO_TEAM_QUEUE=1: off */
+static boolean team_queue_busy(long unit_index, short vocalization)
+{
+	short team = unit_team(unit_index);
+	struct vocalization const *v = &dlg.vocalizations[vocalization];
+	static int off = -1;
+
+	if (off < 0)
+		off = getenv("HALO_H2_DIALOGUE_NO_TEAM_QUEUE") != NULL;
+	if (off || team < 0 || team >= (short)NUMBEROF(dlg.team_line) || dlg.team_line[team].unit_index == NONE ||
+		dlg.team_line[team].unit_index == unit_index || game_time_get() >= dlg.team_line[team].until ||
+		!unit_alive(dlg.team_line[team].unit_index) || v->priority > dlg.team_line[team].priority)
+	{
+		return FALSE;
+	}
+	if (dlg.team_line[team].until - game_time_get() <= (long)(v->allowable_queue_delay * TICKS_PER_SECOND))
+		return FALSE;
+	dlg.team_dropped++;
+	if (logging())
+		platform_log("h2 dialogue: %ld: %s not said: its team is speaking", game_time_get(), v->name);
+	return TRUE;
 }
 
 /* the skip fraction: whether a vocalization is passed over this time */
@@ -1738,6 +1780,8 @@ void h2_dialogue_event(short type, long subject, long cause, short damage_catego
 				dlg.vocalizations[options[chosen].vocalization].name);
 		return;
 	}
+	if (team_queue_busy(options[chosen].unit_index, options[chosen].vocalization))
+		return;
 	speak(options[chosen].unit_index, options[chosen].vocalization, options[chosen].pattern, options[chosen].listener_unit_index, FALSE);
 }
 
@@ -1998,6 +2042,8 @@ static boolean vocalize_named(long unit_index, char const *name)
 		dlg.skipped++;
 		return FALSE;
 	}
+	if (team_queue_busy(unit_index, line))
+		return FALSE;
 	speak(unit_index, line, NONE, NONE, FALSE);
 	return TRUE;
 }
@@ -2353,8 +2399,12 @@ void h2_dialogue_update(void)
 		if (state->damage_major_timer > 0)
 			state->damage_major_timer--;
 		/* a fleeing one yelps as it runs (its flee vocalization's repeat delay
-		and skip fraction space them) */
-		if (actor->state.action == _actor_action_flee && !actor->meta.dormant && state->voice != -2)
+		and skip fraction space them). Not one in a Halo 2 retreat (our flee with the leader-dead or
+		peer-dead panic, 8 / 3: h2_ai.c): Halo 2's retreat runs to cover and cowers - the cower behaviour
+		voices it (action_guard.c) -; the real engine's 05a Grunts retreating from their shot Elites said
+		0-1 flee a watch, ours 6-11 */
+		if (actor->state.action == _actor_action_flee && !actor->meta.dormant && state->voice != -2 &&
+			actor->state.action_data.flee.panic_type != 8 && actor->state.action_data.flee.panic_type != 3)
 		{
 			if (state->flee_time == 0 || now - state->flee_time >= TICKS_PER_SECOND)
 			{

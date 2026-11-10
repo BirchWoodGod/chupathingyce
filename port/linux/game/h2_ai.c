@@ -1089,13 +1089,16 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		SET_FLAG(a->flags, _actor_definition_always_charge_bit, TRUE);
 	/* (Halo 2's swarm characters - its general properties' flags, bit 0:
 	the infection forms - this engine's swarm actors; a carrier's infection
-	forms are made only so) */
+	forms are made only so. Not forced to charge: Halo 2's swarms hold
+	their order's areas (swarm_root / guard) and go for a target the
+	swarm behaviour takes on - 04b's lab swarms stayed put, all alive, with
+	the player on a ledge 13 wu off; HALO_H2_AI_SWARM_CHARGE=1 = the old
+	always-charge, every form chasing it off the ledge) */
 	if (c->general && (read32(cache, c->general) & 1))
 	{
-		/* (a swarm fights by charging - this engine's swarms have no fight
-		action: the stock infection forms always charge) */
 		SET_FLAG(a->flags, _actor_definition_swarm_actor_bit, TRUE);
-		SET_FLAG(a->flags, _actor_definition_always_charge_bit, TRUE);
+		if (getenv("HALO_H2_AI_SWARM_CHARGE"))
+			SET_FLAG(a->flags, _actor_definition_always_charge_bit, TRUE);
 	}
 	/* (a Flood carrier walks up to its target and bursts there, as this
 	engine's carrier form's suicidal melee does) */
@@ -2096,6 +2099,9 @@ struct rt_squad
 	100, else its seat type 0x2A - halo2-decompiled unknown_2003a0.cpp
 	0x2039d0) */
 	short location_priorities[MAXIMUM_CE_STARTING_LOCATIONS];
+	/* (each location's swarm count 0x2E: the infection forms a swarm character's location places - 04b's lab
+	infection squads, 4 locations of 5) */
+	short location_swarms[MAXIMUM_CE_STARTING_LOCATIONS];
 	/* (its placement scripts: each location's command script, else the
 	squad's - the scenario's script index, NONE) */
 	short location_scripts[MAXIMUM_CE_STARTING_LOCATIONS];
@@ -2543,20 +2549,15 @@ static struct
 	struct { long biped, variant; short kind; } flood_combat[4];
 	short flood_combat_count;
 	long reanimated;
-	real_point3d reanimation_bodies[16];
+	/* (the bodies an infection form goes to: Halo 2's infect impulse, flood_update) */
+	struct { real_point3d marker; long body, form; } reanimation_bodies[16];
 	short reanimation_bodies_count;
 	unsigned long unit_spawn_count_offset;
 	/* (the combat forms' feign death: Halo 2's elite and human forms') */
-	struct { real time, chance, repeat; } feign[2];
-	/* (the bodies feigning: up again when due) */
-	struct { long body; long due; long encounter; short squad; long variant; } feigning[16];
-	short feigning_count;
+	struct { real threshold, time, chance, repeat; } feign[2];
 	/* (ai_trigger_test: its ai's squads, condition_squads) */
 	short trigger_self[MAXIMUM_SQUADS];
 	short trigger_self_count;
-	long risen[32];
-	short risen_count;
-	long feigns;
 } rt;
 
 /* ---------- the runtime: the characters' variants */
@@ -3561,6 +3562,7 @@ H2_ALIGN void h2_ai_map_loaded(
 				s->location_vehicles[k] = NONE;
 				s->location_seats[k] = 7;
 				s->location_priorities[k] = 0;
+				s->location_swarms[k] = 0;
 				s->location_frames[k] = NONE;
 				s->location_scripts[k] = l ? command_script_valid(cache, &scenario, (char const *)l + 0x40, get16(l + 0x60)) : NONE;
 				if (l)
@@ -3577,6 +3579,7 @@ H2_ALIGN void h2_ai_map_loaded(
 						vehicle = get16(squad + 0x34);
 					s->location_vehicles[k] = s->location_seats[k] != 7 ? vehicle_tag_of(cache, &scenario, vehicle) : NONE;
 					s->location_frames[k] = get16(l + 0x10);
+					s->location_swarms[k] = get16(l + 0x2E);
 				}
 			}
 		}
@@ -4371,6 +4374,29 @@ H2_ALIGN static void squad_vehicle_board(struct rt_squad *s, short location, lon
 
 static boolean command_script_run(long actor_index, short script, long caller_thread);
 
+/* (squad_place) how many units a starting location places: Halo 2's swarm count (0x2E) for a swarm character's location -
+the infection forms, a swarm of that many there -, else one (its location's variant, else its squad's) */
+static short location_place_count(struct rt_squad const *s, struct squad_definition const *squad, short location)
+{
+	struct actor_starting_location const *l;
+	short palette;
+	long variant;
+
+	if (location < 0 || location >= squad->starting_locations.count || location >= s->location_count || s->location_swarms[location] <= 1)
+		return 1;
+	l = TAG_BLOCK_GET_ELEMENT(&squad->starting_locations, location, struct actor_starting_location);
+	palette = l->actor_variant_index >= 0 ? l->actor_variant_index : squad->actor_palette_index;
+	if (palette < 0 || palette >= global_scenario_get()->ai_actor_palette.count)
+		return 1;
+	variant = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_actor_palette, palette, struct tag_reference)->index;
+	if (variant == NONE ||
+		!TEST_FLAG(actor_definition_get(actor_variant_definition_get(variant)->actor_reference.index)->flags, _actor_definition_swarm_actor_bit))
+	{
+		return 1;
+	}
+	return s->location_swarms[location];
+}
+
 H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 {
 	struct rt_squad *s = &rt.squads[h2_squad];
@@ -4403,9 +4429,9 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 
 		if (location < 0 || location >= locations.count)
 			return;
+		squad->min_count = squad->max_count = location_place_count(s, squad, location);
 		squad->starting_locations.count = 1;
 		squad->starting_locations.address = TAG_BLOCK_GET_ELEMENT(&locations, location, struct actor_starting_location);
-		squad->min_count = squad->max_count = 1;
 		encounter_create(s->encounter, NONE, s->squad);
 		squad->starting_locations = locations;
 	}
@@ -4468,9 +4494,9 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 			if (k >= locations.count || k >= s->location_count)
 				break;
 			available[k / 32] &= ~(1UL << (k % 32));
+			squad->min_count = squad->max_count = location_place_count(s, squad, k);
 			squad->starting_locations.count = 1;
 			squad->starting_locations.address = TAG_BLOCK_GET_ELEMENT(&locations, k, struct actor_starting_location);
-			squad->min_count = squad->max_count = 1;
 			encounter_create(s->encounter, NONE, s->squad);
 			squad->starting_locations = locations;
 			squad->min_count = minimum;
@@ -8584,10 +8610,13 @@ H2_ALIGN static void stuck_report(void)
 	}
 }
 
-/* brute.style's last_man_berserk: the last Brute of a squad of more, with an
-enemy, goes berserk (no code of it is decompiled: the name and the style's
-list are all there is; brute_no_berserk's orders and Tartarus are not told
-apart from the plain style but for Tartarus himself) */
+/* brute.style's last_man_berserk (retail 0x1a9bc0, halo2-upstream-work unknown_1a9b50.cpp): an actor of its
+squad with no other LIVING actor of its type left in that squad goes berserk (0x1e4650). The impulse tests nothing
+else; ours asks for an enemy known (Halo 2 combat status above 2), the impulse living under the engage
+behaviours. The Brute pair on 08a with one shot dead: the real survivor's "brsrk" line, ours none - the dead one
+still counted (a dead unit's actor stays in the squad's list a while) and a current target asked for. Brutes only:
+the other styles that list it (elite, marine, sentinels...) are not measured (brute_no_berserk's orders and Tartarus
+are not told apart from the plain style but for Tartarus himself) */
 H2_ALIGN static void brutes_last_man_update(void)
 {
 	struct data_iterator iterator;
@@ -8599,16 +8628,26 @@ H2_ALIGN static void brutes_last_man_update(void)
 		char const *name = actor->meta.definition_index != NONE ? tag_get_name(actor->meta.definition_index) : "";
 		short squad;
 
-		if (!strstr(name, "\\brute") || strstr(name, "tartarus") || actor->meta.swarm)
+		if (!strstr(name, "\\brute") || strstr(name, "tartarus") || actor->meta.swarm || !actor_alive(iterator.datum_index))
 			continue;
 		squad = actor_h2_squad(iterator.datum_index);
 		if (squad != NONE && squad < MAXIMUM_SQUADS)
 		{
 			long others[RT_MAXIMUM_ACTORS];
-			short count = actors_of(squad, others, RT_MAXIMUM_ACTORS);
+			short count = actors_of(squad, others, RT_MAXIMUM_ACTORS), k, alike = 0, living = 0;
 
-			rt.squad_peak[squad] = MAX(rt.squad_peak[squad], count);
-			if (count == 1 && rt.squad_peak[squad] > 1 && !actor->emotions.berserk && actor->target.target_prop_index != NONE)
+			for (k = 0; k < count; k++)
+			{
+				struct actor_datum *other = actor_try_and_get(others[k]);
+
+				if (!other || !actor_alive(others[k]))
+					continue;
+				living++;
+				if (others[k] != iterator.datum_index && other->meta.type == actor->meta.type)
+					alike++;
+			}
+			rt.squad_peak[squad] = MAX(rt.squad_peak[squad], living);
+			if (!alike && rt.squad_peak[squad] > 1 && !actor->emotions.berserk && actor_combat_status(iterator.datum_index) > 2)
 			{
 				actor_berserk(iterator.datum_index, TRUE);
 				rt.last_men++;
@@ -11232,34 +11271,6 @@ H2_ALIGN static void kills_update(void)
 
 		if (unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
 			continue;
-		/* (a Flood combat form dying may feign it - Halo 2's feign death
-		chance, its repeat chance once it has got up -: down for its feign
-		death time, then up again, flood_update) */
-		if (unit && unit->object.type == _object_type_biped && rt.flood_combat_count && rt.feigning_count < (short)NUMBEROF(rt.feigning))
-		{
-			short q, r;
-			boolean risen = FALSE;
-
-			for (q = 0; q < rt.flood_combat_count && rt.flood_combat[q].biped != unit->definition_index; q++)
-				;
-			for (r = 0; r < rt.risen_count && !risen; r++)
-				risen = rt.risen[r] == rt.watched[k].unit_index;
-			if (q < rt.flood_combat_count)
-			{
-				real chance = risen ? rt.feign[rt.flood_combat[q].kind].repeat : rt.feign[rt.flood_combat[q].kind].chance;
-
-				if (real_seed_random(get_global_random_seed_address()) < chance)
-				{
-					rt.feigning[rt.feigning_count].body = rt.watched[k].unit_index;
-					rt.feigning[rt.feigning_count].due = game_time_get() +
-						MAX(15, (long)(rt.feign[rt.flood_combat[q].kind].time * 30.0f));
-					rt.feigning[rt.feigning_count].encounter = rt.watched[k].encounter;
-					rt.feigning[rt.feigning_count].squad = rt.watched[k].ce_squad;
-					rt.feigning[rt.feigning_count].variant = rt.flood_combat[q].variant;
-					rt.feigning_count++;
-				}
-			}
-		}
 		/* (a Flood carrier bursts as it dies - Halo 2's "spawn death
 		children on destroy": its body destroyed, its infection forms out,
 		flood_ready) */
@@ -12670,6 +12681,7 @@ static void flood_ready(void)
 {
 	struct tag_iterator iterator;
 	long tag, carrier_variant = NONE, infection_variant = NONE;
+	short q;
 
 	rt.flood_ready = TRUE;
 	rt.flood_carrier_biped = NONE;
@@ -12710,6 +12722,21 @@ static void flood_ready(void)
 			rt.flood_combat[q].kind = strstr(name, "floodcombat_elite") ? 0 : 1;
 			rt.flood_combat_count++;
 		}
+	}
+	/* (the combat forms' feign death, Halo 2's biped fields - threshold, time, chance, repeat chance - are this engine's
+	unit's own: units.c arms it as the unit is made (chance), and a hit that takes more than the threshold of its body
+	without killing it drops it as dead for the time + 0..1 s, the same unit and actor getting up after (the repeat chance
+	arms it again). The elite form's threshold and time are 0: it never feigns - 04b's shot elite forms stayed down in
+	the real engine) */
+	for (q = 0; q < rt.flood_combat_count; q++)
+	{
+		struct unit_definition *u = unit_definition_get(rt.flood_combat[q].biped);
+		short kind = rt.flood_combat[q].kind;
+
+		u->unit.feign_death_threshold = rt.feign[kind].threshold;
+		u->unit.feign_death_time = rt.feign[kind].time;
+		u->unit.feign_death_chance = rt.feign[kind].chance;
+		u->unit.feign_death_repeat_chance = rt.feign[kind].repeat;
 	}
 	if (carrier_variant == NONE)
 		return;
@@ -12758,16 +12785,17 @@ H2_ALIGN static void flood_feign_read(struct h2_cache *cache)
 		{
 			continue;
 		}
+		rt.feign[b].threshold = getf(p);
 		rt.feign[b].time = getf(p + 4);
 		rt.feign[b].chance = getf(p + 20);
 		rt.feign[b].repeat = getf(p + 24);
 		if (!(rt.feign[b].chance >= 0.0f && rt.feign[b].chance <= 1.0f && rt.feign[b].repeat >= 0.0f && rt.feign[b].repeat <= 1.0f &&
-			rt.feign[b].time >= 0.0f && rt.feign[b].time < 30.0f))
+			rt.feign[b].time >= 0.0f && rt.feign[b].time < 30.0f && rt.feign[b].threshold >= 0.0f && rt.feign[b].threshold <= 1.0f))
 		{
 			rt.feign[b].chance = 0.0f;
 		}
-		platform_log("h2 ai: %s: feign death chance %.2f (again %.2f), down %.1f s", bipeds[b], rt.feign[b].chance, rt.feign[b].repeat,
-			rt.feign[b].time);
+		platform_log("h2 ai: %s: feign death threshold %.2f, chance %.2f (again %.2f), down %.1f s", bipeds[b], rt.feign[b].threshold,
+			rt.feign[b].chance, rt.feign[b].repeat, rt.feign[b].time);
 	}
 }
 
@@ -12822,94 +12850,35 @@ static void flood_update(void)
 	long infection[16];
 	short infection_count = 0, k;
 
-	/* (the feigning get up when due: a combat form of their own variant
-	where the body lies, the body gone) */
-	for (k = 0; k < rt.feigning_count;)
-	{
-		struct object_datum *body = object_try_and_get(rt.feigning[k].body);
-
-		if (body && game_time_get() < rt.feigning[k].due)
-		{
-			k++;
-			continue;
-		}
-		if (body && TEST_FLAG(body->object.damage_flags, _object_dead_bit) && body->object.type == _object_type_biped &&
-			unit_get(rt.feigning[k].body)->unit.actor_index == NONE && unit_get(rt.feigning[k].body)->unit.swarm_actor_index == NONE)
-		{
-			struct unit_datum *dead = unit_get(rt.feigning[k].body);
-			real_point3d at;
-
-			object_get_origin(rt.feigning[k].body, &at);
-			dead->unit.fake_encounter_index = (short)rt.feigning[k].encounter;
-			dead->unit.fake_squad_index = rt.feigning[k].squad;
-			if (actors_spawn_from_unit(rt.feigning[k].body, rt.feigning[k].variant, 1, 0.0f) > 0)
-			{
-				struct object_iterator newest;
-				struct object_datum *n;
-				long made = NONE;
-
-				object_iterator_new(&newest, FLAG(_object_type_biped), 0);
-				while ((n = object_iterator_next(&newest)) != NULL)
-				{
-					if (n->definition_index == body->definition_index && !TEST_FLAG(n->object.damage_flags, _object_dead_bit) &&
-						distance_squared(&n->object.position, &at) < 2.0f)
-					{
-						made = newest.index;
-					}
-				}
-				if (made != NONE)
-				{
-					object_set_position(made, &at, &body->object.forward, NULL);
-					if (rt.risen_count < (short)NUMBEROF(rt.risen))
-						rt.risen[rt.risen_count++] = made;
-				}
-				object_delete(rt.feigning[k].body);
-				rt.feigns++;
-				if (getenv("HALO_H2_AI_DEBUG"))
-					platform_log("h2 ai: a combat form feigning death gets up (%ld so far)", rt.feigns);
-			}
-		}
-		rt.feigning[k] = rt.feigning[--rt.feigning_count];
-	}
 	if (rt.flood_infection_biped == NONE || !rt.flood_combat_count)
 		return;
-	/* (each tick: an infection form with a dead combat form within 12 wu
-	goes for it, Halo 2's infection forms seeking bodies to take - pushed
-	along at 3.6 wu a second, the nearest body) */
-	if (rt.reanimation_bodies_count)
+	/* (each tick: an infection form given a body goes to it, its infection marker, a step a tick along a clear line - stopped
+	by the level's geometry, never through it) */
+	for (k = 0; k < rt.reanimation_bodies_count; k++)
 	{
-		object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
-		while ((object = object_iterator_next(&iterator)) != NULL)
+		struct object_datum *form = object_try_and_get(rt.reanimation_bodies[k].form);
+		real_point3d p, next;
+		real_vector3d step, facing;
+		real dx, dy, length;
+		struct collision_result collision;
+
+		if (!form || form->definition_index != rt.flood_infection_biped || TEST_FLAG(form->object.damage_flags, _object_dead_bit))
+			continue;
+		object_get_origin(rt.reanimation_bodies[k].form, &p);
+		dx = rt.reanimation_bodies[k].marker.x - p.x, dy = rt.reanimation_bodies[k].marker.y - p.y;
+		length = (real)sqrt(dx * dx + dy * dy);
+		if (length < 0.5f)
+			continue;
+		facing.i = dx / length, facing.j = dy / length, facing.k = 0.0f;
+		next = p;
+		next.x += 0.12f * facing.i, next.y += 0.12f * facing.j;
+		next.z += (rt.reanimation_bodies[k].marker.z - p.z) * 0.1f;
+		step.i = next.x - p.x, step.j = next.y - p.y, step.k = next.z - p.z;
+		p.z += 0.1f;
+		if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit), &p, &step,
+			rt.reanimation_bodies[k].form, &collision))
 		{
-			real_point3d p;
-			real best = 12.0f * 12.0f;
-			short b, nearest = NONE;
-
-			if (object->definition_index != rt.flood_infection_biped || TEST_FLAG(object->object.damage_flags, _object_dead_bit))
-				continue;
-			object_get_origin(iterator.index, &p);
-			for (b = 0; b < rt.reanimation_bodies_count; b++)
-			{
-				real d = distance_squared(&p, &rt.reanimation_bodies[b]);
-
-				if (d < best)
-					best = d, nearest = b;
-			}
-			if (nearest != NONE && best > 0.25f)
-			{
-				real dx = rt.reanimation_bodies[nearest].x - p.x, dy = rt.reanimation_bodies[nearest].y - p.y;
-				real length = (real)sqrt(dx * dx + dy * dy);
-
-				if (length > 0.01f)
-				{
-					real_point3d next = p;
-					real_vector3d facing = { dx / length, dy / length, 0.0f };
-
-					next.x += 0.12f * facing.i, next.y += 0.12f * facing.j;
-					next.z += (rt.reanimation_bodies[nearest].z - p.z) * 0.1f;
-					object_set_position(iterator.index, &next, &facing, NULL);
-				}
-			}
+			object_set_position(rt.reanimation_bodies[k].form, &next, &facing, NULL);
 		}
 	}
 	if (game_time_get() % 15)
@@ -12940,8 +12909,55 @@ static void flood_update(void)
 		if (q == rt.flood_combat_count)
 			continue;
 		object_get_origin(body, &at);
+		/* (Halo 2's infect impulse, retail 0x256810: a body the swarm perceives with an infection marker - front, else back -
+		facing up (only the combat forms' and the Juggernaut's models carry them: a Marine or an Elite is never taken), not
+		taken already, given to the nearest free form; the form must see it - within its vision, a clear line. Not ported:
+		the AI globals' cap of 13 at once, the props' own perception states) */
 		if (rt.reanimation_bodies_count < (short)NUMBEROF(rt.reanimation_bodies))
-			rt.reanimation_bodies[rt.reanimation_bodies_count++] = at;
+		{
+			struct object_marker marker;
+			boolean up = (object_get_marker_by_name(body, "infection front", &marker, 1) >= 1 && marker.matrix.forward.k > 0.0f) ||
+				(object_get_marker_by_name(body, "infection back", &marker, 1) >= 1 && marker.matrix.forward.k > 0.0f);
+			real best = 1.0e9f;
+			long form = NONE;
+			short f, b;
+
+			for (f = 0; up && f < infection_count; f++)
+			{
+				real_point3d p;
+				real_vector3d line;
+				struct collision_result collision;
+				struct unit_datum *u = infection[f] != NONE ? unit_get(infection[f]) : NULL;
+				long actor_index = u ? (u->unit.swarm_actor_index != NONE ? u->unit.swarm_actor_index : u->unit.actor_index) : NONE;
+				real vision = actor_index != NONE ? actor_definition_get(actor_get(actor_index)->meta.definition_index)->perception.maximum_vision_distance : 0.0f;
+				real d;
+
+				if (actor_index == NONE)
+					continue;
+				for (b = 0; b < rt.reanimation_bodies_count && rt.reanimation_bodies[b].form != infection[f]; b++)
+					;
+				if (b < rt.reanimation_bodies_count)
+					continue;
+				object_get_origin(infection[f], &p);
+				d = distance_squared(&p, &marker.matrix.position);
+				if (d >= best || d > vision * vision)
+					continue;
+				p.z += 0.1f;
+				line.i = marker.matrix.position.x - p.x, line.j = marker.matrix.position.y - p.y, line.k = marker.matrix.position.z + 0.1f - p.z;
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit), &p, &line, infection[f],
+					&collision))
+				{
+					continue;
+				}
+				best = d, form = infection[f];
+			}
+			if (form != NONE)
+			{
+				rt.reanimation_bodies[rt.reanimation_bodies_count].marker = marker.matrix.position;
+				rt.reanimation_bodies[rt.reanimation_bodies_count].body = body;
+				rt.reanimation_bodies[rt.reanimation_bodies_count++].form = form;
+			}
+		}
 		if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
 		{
 			real nearest = 1e9f;
@@ -13475,8 +13491,6 @@ H2_ALIGN void h2_ai_game_state_reverted(
 		rt.flyers[i].used = FALSE;
 	rt.dropped_count = 0;
 	rt.cargo_count = 0;
-	rt.feigning_count = 0;
-	rt.risen_count = 0;
 	rt.watched_count = 0;
 	rt.last_report_time = 0;
 	platform_log("h2 ai: the game reverted to tick %ld: the AI's own state let go", game_time_get());
