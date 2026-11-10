@@ -913,6 +913,89 @@ static void queue_keystroke(const SDL_KeyboardEvent *event)
 	keystroke_count++;
 }
 
+/* (Ark Editor's console, halo_editor_keys.h halo_linux_editor_text_take) the
+keys as typed: a ring of the last 64, a byte each */
+#define EDITOR_TEXT_QUEUE_SIZE 64
+static unsigned char editor_text_queue[EDITOR_TEXT_QUEUE_SIZE];
+static unsigned long editor_text_head, editor_text_count;
+
+/* (under input_lock, the event loop) a key down, its repeats too */
+static void editor_text_key(const SDL_KeyboardEvent *event)
+{
+	unsigned char code = 0;
+
+	if (!event->down || (event->mod & (SDL_KMOD_ALT | SDL_KMOD_GUI)))
+		return;
+	switch (event->scancode)
+	{
+	case SDL_SCANCODE_LEFT: code = 0x80; break;
+	case SDL_SCANCODE_RIGHT: code = 0x81; break;
+	case SDL_SCANCODE_UP: code = 0x82; break;
+	case SDL_SCANCODE_DOWN: code = 0x83; break;
+	case SDL_SCANCODE_HOME: code = 0x84; break;
+	case SDL_SCANCODE_END: code = 0x85; break;
+	case SDL_SCANCODE_PAGEUP: code = 0x86; break;
+	case SDL_SCANCODE_PAGEDOWN: code = 0x87; break;
+	case SDL_SCANCODE_DELETE: code = 0x88; break;
+	default:
+		if (event->mod & SDL_KMOD_CTRL)
+		{
+			if (event->key >= 'a' && event->key <= 'z')
+				code = (unsigned char)(0xA0 + (event->key - 'a'));
+		}
+		else
+			code = (unsigned char)ascii_from_key(event->key, event->mod);
+		break;
+	}
+	if (!code)
+		return;
+	if (editor_text_count == EDITOR_TEXT_QUEUE_SIZE)
+	{
+		editor_text_head = (editor_text_head + 1) % EDITOR_TEXT_QUEUE_SIZE;
+		editor_text_count--;
+	}
+	editor_text_queue[(editor_text_head + editor_text_count++) % EDITOR_TEXT_QUEUE_SIZE] = code;
+}
+
+long halo_linux_editor_text_take(char *buffer, long size)
+{
+	long count = 0;
+
+	pthread_mutex_lock(&input_lock);
+	while (editor_text_count && count < size)
+	{
+		buffer[count++] = (char)editor_text_queue[editor_text_head];
+		editor_text_head = (editor_text_head + 1) % EDITOR_TEXT_QUEUE_SIZE;
+		editor_text_count--;
+	}
+	pthread_mutex_unlock(&input_lock);
+	return count;
+}
+
+void halo_linux_editor_clipboard_set(char const *text)
+{
+	if (text)
+		SDL_SetClipboardText(text);
+}
+
+long halo_linux_editor_clipboard_get(char *buffer, long size)
+{
+	char *text = SDL_GetClipboardText();
+	long length = 0;
+
+	if (size <= 0)
+		return 0;
+	buffer[0] = 0;
+	if (text)
+	{
+		length = (long)SDL_strlcpy(buffer, text, (size_t)size);
+		if (length >= size)
+			length = size - 1;
+		SDL_free(text);
+	}
+	return length;
+}
+
 BOOL platform_next_keystroke(struct platform_keystroke *keystroke)
 {
 	BOOL result = FALSE;
@@ -1833,6 +1916,7 @@ void platform_pump_events(void)
 					keys_pressed[event.key.scancode] = 1;
 			}
 			queue_keystroke(&event.key);
+			editor_text_key(&event.key);
 #ifndef HALO_NOT_DESKTOP
 			if (event.key.down)
 				platform_input_device_used(_halo_input_device_keyboard);

@@ -103,4 +103,29 @@ whether the pointer comes back where it left when a look ends */
 float halo_linux_editor_wheel(void);
 void halo_linux_editor_pointer_keep(int keep);
 
+/* (step 5: the editor's console, its command line) the keys as TYPED since
+the last call, oldest first, a byte each: a character (32 to 126, with Shift
+and Caps Lock as the keyboard gives them, the key's repeats too), '\r'
+Return, '\b' Backspace, '\t' Tab, 27 Escape, or one of the codes below;
+Ctrl with a letter is HALO_EDITOR_TEXT_CTRL + the letter's place (0: a).
+How many were written (the buffer is not ended with a zero). Whoever reads
+must read every frame: the queue keeps the last 64. */
+enum
+{
+	HALO_EDITOR_TEXT_LEFT = 0x80,
+	HALO_EDITOR_TEXT_RIGHT,
+	HALO_EDITOR_TEXT_UP,
+	HALO_EDITOR_TEXT_DOWN,
+	HALO_EDITOR_TEXT_HOME,
+	HALO_EDITOR_TEXT_END,
+	HALO_EDITOR_TEXT_PAGE_UP,
+	HALO_EDITOR_TEXT_PAGE_DOWN,
+	HALO_EDITOR_TEXT_DELETE,
+	HALO_EDITOR_TEXT_CTRL = 0xA0
+};
+long halo_linux_editor_text_take(char *buffer, long size);
+/* the system's clipboard: set, and read (the bytes written, ended with a zero) */
+void halo_linux_editor_clipboard_set(char const *text);
+long halo_linux_editor_clipboard_get(char *buffer, long size);
+
 #endif

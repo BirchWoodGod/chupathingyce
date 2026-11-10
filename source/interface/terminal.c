@@ -348,6 +348,10 @@ boolean terminal_shows(
 	return kind <= level;
 }
 
+/* (port: Ark Editor, port/linux/game/ark_editor_hook.h) */
+extern boolean ark_editor_active(void);
+extern boolean ark_editor_console_output(char const *text, real_argb_color const *color);
+
 void terminal_printf(
 	real_argb_color const *color,
 	char const *format,
@@ -362,6 +366,26 @@ void terminal_printf(
 	default_terminal_printf_color.red = 0.7f;
 	default_terminal_printf_color.green = 0.7f;
 	default_terminal_printf_color.blue = 0.7f;
+
+	/* (port: while Ark Editor is on its console panel shows the game's
+	console output - port/linux/game/ark_editor_hook.h, idle and FALSE without
+	the editor -, and the line is not drawn over the view as well) */
+	if (terminal_globals.initialized && ark_editor_active())
+	{
+		char editor_line[256];
+		va_list editor_arglist;
+
+		va_start(editor_arglist, format);
+		_vsnprintf(editor_line, sizeof(editor_line) - 1, format, editor_arglist);
+		editor_line[sizeof(editor_line) - 1] = 0;
+		va_end(editor_arglist);
+		if (ark_editor_console_output(editor_line, color))
+		{
+			telnet_console_print(editor_line);
+			va_end(arglist);
+			return;
+		}
+	}
 
 	if (terminal_globals.initialized)
 	{

@@ -69,3 +69,12 @@ ARK_WEAK void ark_editor_pointer_update(
 	(void)pointer;
 	(void)present;
 }
+
+ARK_WEAK boolean ark_editor_console_output(
+	char const *text,
+	union real_argb_color const *color)
+{
+	(void)text;
+	(void)color;
+	return FALSE;
+}
