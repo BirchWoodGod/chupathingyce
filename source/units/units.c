@@ -9544,6 +9544,15 @@ static short unit_animation_impulse_get_index(
 {
 	short index = NONE;
 
+#ifdef HALO_LINUX
+	/* port: Halo 2's gestures (units.h) */
+	if (animation_impulse >= _unit_animation_impulse_h2_first_gesture && animation_impulse < NUMBER_OF_UNIT_ANIMATION_IMPULSES_H2)
+	{
+		if (interpolation_frame_count != NULL)
+			*interpolation_frame_count = 6;
+		return (short)(NUMBER_OF_UNIT_WEAPON_CLASS_ANIMATIONS + animation_impulse - _unit_animation_impulse_h2_first_gesture);
+	}
+#endif
 	match_assert(
 		"c:\\halo\\SOURCE\\units\\units.c",
 		5364,
@@ -9824,7 +9833,9 @@ boolean unit_start_animation_impulse(
 				{
 					unit_align_facing(unit_index, alignment_vector);
 				}
-				if (unit->unit.player_index == NONE)
+				/* (port: Halo 2's gestures are not sent - network_actors.c
+				numbers its own actions after this engine's 14 impulses) */
+				if (unit->unit.player_index == NONE && animation_impulse < NUMBER_OF_UNIT_ANIMATION_IMPULSES)
 					network_actors_note_impulse(unit_index, animation_impulse, alignment_vector);
 
 				result = TRUE;

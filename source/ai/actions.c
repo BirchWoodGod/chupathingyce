@@ -374,6 +374,20 @@ struct encounter_actor_iterator
 	long next_actor_index;
 };
 
+#ifdef HALO_LINUX
+extern boolean h2_player_physics_level(void);
+/* (h2_ai.c: whether an actor's Halo 2 styles let it use a behaviour, by its retail index) */
+extern boolean h2_ai_behaviour_enabled(long actor_index, short behaviour);
+#endif
+
+/* port: the test range's behaviour log (port/linux/game/h2_range.c; test builds only) */
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE) && !defined(HALO_VITA)
+void h2_range_stat(long actor_index, char const *key, long value);
+#define RANGE_STAT(actor_index, key, value) h2_range_stat((actor_index), (key), (long)(value))
+#else
+#define RANGE_STAT(actor_index, key, value) ((void)0)
+#endif
+
 struct actor_dive_animation
 {
 	short animation;
@@ -788,7 +802,12 @@ struct action_specification const global_action_functions[NUMBER_OF_ACTOR_ACTION
 		4,
 		"flee",
 		&global_real_argb_yellow,
+#ifdef HALO_LINUX
+		/* (port: with Halo 2's retreat fields after the original 48 bytes) */
+		sizeof(struct flee_state_data),
+#else
 		48u,
+#endif
 		2,
 		&action_flee_begin,
 		&action_flee_perform,
@@ -820,7 +839,12 @@ struct action_specification const global_action_functions[NUMBER_OF_ACTOR_ACTION
 		6,
 		"guard",
 		&global_real_argb_salmon,
+#ifdef HALO_LINUX
+		/* (port: with Halo 2's cower fields after the original 68 bytes) */
+		sizeof(struct guard_state_data),
+#else
 		68u,
+#endif
 		1,
 		&action_guard_begin,
 		&action_guard_perform,
@@ -1419,6 +1443,33 @@ boolean actor_action_handle_panic_from_damage(
 		actor_definition_get(actor->meta.definition_index);
 	boolean result = FALSE;
 
+#ifdef HALO_LINUX
+	/* port: Halo 2's danger retreat (impulse 0x40, retail 0x1b50e0), not
+	this engine's panic on damage: with a target, once its danger (Halo
+	2's, actor_perception.c) reaches the character's retreat danger
+	threshold (a Grunt's 9.5: body damage kept up; 0: never) it retreats
+	- to cover, a cower, back to the fight (action_flee.c, action_guard.c).
+	This engine's rule with Halo 2's threshold of 0 sent every actor whose
+	body was hurt at all fleeing. The threshold rides in the definition's
+	panic block (h2_ai.c: its unused word 2) */
+	if (h2_player_physics_level())
+	{
+		real threshold = *(real const *)&definition->panic.unused[2];
+
+		actor->stimuli.was_damaged = FALSE;
+		if (threshold > 0.0f && actor->emotions.perceived_danger >= threshold &&
+			h2_ai_behaviour_enabled(actor_index, 0x38) && h2_ai_behaviour_enabled(actor_index, 0x40) &&
+			actor->target.target_prop_index != NONE && actor->stimuli.panic_type == _actor_panic_none &&
+			actor->state.action != _actor_action_flee)
+		{
+			actor->stimuli.panic_type = _actor_panic_damage;
+			actor->stimuli.panic_prop_index = actor->target.target_prop_index;
+			RANGE_STAT(actor_index, "danger_retreat", (long)(actor->emotions.perceived_danger * 10.0f));
+			result = TRUE;
+		}
+		return result;
+	}
+#endif
 	if (actor->stimuli.was_damaged &&
 		((game_connection() == _game_connection_local &&
 			ai_debug.flee_always) ||
@@ -1759,6 +1810,12 @@ boolean actor_action_can_stop_guarding(
 
 	if (actor->state.action_data.guard.cower)
 	{
+#ifdef HALO_LINUX
+		/* port: Halo 2's cower is not left before its forced cower time
+		(0x1adff0; action_guard.c) */
+		if (actor->state.action_data.guard.h2_cower && actor->state.action_data.guard.h2_cower_forced_ticks > 0)
+			return FALSE;
+#endif
 		return (boolean)(actor->state.combat_status >=
 			cower_investigate_threshold);
 	}
@@ -1858,7 +1915,12 @@ boolean actor_action_handle_surprise(
 	boolean result = FALSE;
 
 	if (!actor->input.vehicle_passenger &&
-		actor->stimuli.surprise_level >= surprise_level)
+		actor->stimuli.surprise_level >= surprise_level
+#ifdef HALO_LINUX
+		/* port: a Halo 2 actor whose styles have no surprise is not surprised (05a's "assaulting" squads) */
+		&& (!h2_player_physics_level() || h2_ai_behaviour_enabled(actor_index, 0x12))
+#endif
+		)
 	{
 		real_vector2d direction;
 		short animation;
@@ -1889,7 +1951,7 @@ boolean actor_action_handle_surprise(
 			animation = _actor_animation_surprise_front;
 		}
 
-		actor_move_animation_impulse(actor_index, animation, &direction);
+		RANGE_STAT(actor_index, "surprise", actor_move_animation_impulse(actor_index, animation, &direction) ? animation : -animation);
 
 		{
 			long unit_index = NONE;
@@ -2354,6 +2416,7 @@ boolean actor_action_test_grenade(
 	if (actor->input.vehicle_index != NONE)
 	{
 		debug_info->grenade_decision = 0;
+		RANGE_STAT(actor_index, "grenade_decision", 0);
 		return FALSE;
 	}
 
@@ -2377,6 +2440,7 @@ boolean actor_action_test_grenade(
 				current_time)
 		{
 			debug_info->grenade_decision = 5;
+			RANGE_STAT(actor_index, "grenade_decision", 5);
 			debug_info->grenade_encounter_timeout_ticks =
 				(short)((short)(throw_delay_ticks - current_time) +
 					(short)encounter->last_grenade_throw_time);
@@ -2415,15 +2479,18 @@ boolean actor_action_test_grenade(
 						grenade_ignore_object_index))
 					{
 						debug_info->grenade_decision = 10;
+						RANGE_STAT(actor_index, "grenade_decision", 10);
 						return TRUE;
 					}
 
 					debug_info->grenade_decision = 9;
+					RANGE_STAT(actor_index, "grenade_decision", 9);
 				}
 				else
 				{
 					debug_info->grenade_enemy_count = enemy_count;
 					debug_info->grenade_decision = 7;
+					RANGE_STAT(actor_index, "grenade_decision", 7);
 					debug_info->grenade_required_enemy_count =
 						variant_definition->grenade_combat.minimum_enemy_count;
 				}
@@ -2431,11 +2498,13 @@ boolean actor_action_test_grenade(
 			else
 			{
 				debug_info->grenade_decision = 8;
+				RANGE_STAT(actor_index, "grenade_decision", 8);
 			}
 		}
 		else
 		{
 			debug_info->grenade_decision = 6;
+			RANGE_STAT(actor_index, "grenade_decision", 6);
 		}
 	}
 	}
@@ -3609,6 +3678,12 @@ boolean actor_action_try_to_throw_grenade(
 
 				actor->orders.combat.throw_grenade = TRUE;
 				actor->control.grenade_trying_to_throw = FALSE;
+				RANGE_STAT(actor_index, "grenade_throw_order", 1);
+#ifdef HALO_LINUX
+				/* port: Halo 2 times the next throw from this one (above) */
+				if (h2_player_physics_level())
+					actor->control.grenade_last_check_time = game_time_get();
+#endif
 				encounter_index = actor->meta.encounter_index;
 
 				if (encounter_index != NONE)
@@ -3651,6 +3726,51 @@ boolean actor_action_consider_grenade(
 #else
 			boolean catch_skull = FALSE;
 #endif
+#ifdef HALO_LINUX
+			/* port: Halo 2's grenade impulse (0x1ae680): once the actor's own
+			delay since its last throw has passed (the throw delay times the
+			difficulty's grenade timer scale; there is no squad timer), it rolls
+			every tick, the character's grenade chance (times the difficulty's
+			scale) being a chance a second: 1 - (1 - chance) ^ (seconds a
+			tick). The throw then wants the target in front and a clear
+			trajectory (0x255b10: this engine's test below). This engine rolls
+			once a delay: a Grunt (chance 0.35, delay 6 s) would throw about
+			once in 17 s where Halo 2's throws about 3 s after its delay */
+			if (h2_player_physics_level() && !catch_skull && !h2_ai_behaviour_enabled(actor_index, 0x13))
+			{
+				/* (its styles have no grenade impulse: an Elite's) */
+			}
+			else if (h2_player_physics_level() && !catch_skull &&
+				unit_get(actor->meta.unit_index)->unit.animation.base_seat_index != 2 /* (stand: units.c base_seat_labels) */)
+			{
+				/* (Halo 2 throws with the throw animation of the stance it is in,
+				0x255b10's overlay_get: Halo 2's graphs have it standing (combat)
+				only - a Grunt crouched behind cover, or walking its patrol, does
+				not throw) */
+			}
+			else if (h2_player_physics_level() && !catch_skull)
+			{
+				real delay = variant_definition->grenade_combat.throw_grenade_delay *
+					game_difficulty_get_team_value(_game_difficulty_value_grenade_timer_scale, (word)actor->meta.team_index);
+
+				if (actor->control.grenade_last_check_time == NONE ||
+					(real)(current_time - actor->control.grenade_last_check_time) >= delay * ACTOR_GRENADE_TICKS_PER_SECOND)
+				{
+					chance = variant_definition->grenade_combat.throw_grenade_chance *
+						game_difficulty_get_team_value(_game_difficulty_value_grenade_chance_scale, (word)actor->meta.team_index);
+					chance = PIN(chance, 0.0f, 1.0f);
+					chance = 1.0f - (real)pow(1.0f - chance, 1.0f / (real)ACTOR_GRENADE_TICKS_PER_SECOND);
+					if (real_seed_random(get_global_random_seed_address()) < chance &&
+						actor_action_test_grenade(actor_index))
+					{
+						actor->control.grenade_trying_to_throw = TRUE;
+						actor_action_try_to_throw_grenade(actor_index, TRUE);
+						result = TRUE;
+					}
+				}
+			}
+			else
+#endif
 			if (catch_skull || actor->control.grenade_last_check_time == NONE ||
 				(real)current_time >=
 					(real)actor->control.grenade_last_check_time +
@@ -3681,6 +3801,10 @@ boolean actor_action_consider_grenade(
 	return result;
 }
 
+#ifdef HALO_LINUX
+real actor_h2_impulse_distance(long unit_index, short weapon_class_animation, real distance);
+#endif
+
 boolean actor_action_try_to_evade(
 	long actor_index)
 {
@@ -3698,8 +3822,15 @@ boolean actor_action_try_to_evade(
 		struct unit_definition *unit_definition =
 			unit_definition_get(unit->definition_index);
 		struct prop_datum *prop = prop_get(actor->target.target_prop_index);
+#ifdef HALO_LINUX
+		/* port: a Halo 2 unit's evade goes as far as its animation (actor_h2_impulse_distance) */
+		real evade_distance = actor_h2_impulse_distance(actor->meta.unit_index, _unit_weapon_class_animation_evade_left,
+			unit_definition->unit.evade_distance);
+#else
+		real evade_distance = unit_definition->unit.evade_distance;
+#endif
 
-		if (unit_definition->unit.evade_distance > 0.0f)
+		if (evade_distance > 0.0f)
 		{
 			real_vector2d const *attractor_vector;
 			real dot;
@@ -3740,7 +3871,7 @@ boolean actor_action_try_to_evade(
 				if (actor_move_try_evasion_direction(
 					actor_index,
 					&alignment_vector,
-					unit_definition->unit.evade_distance,
+					evade_distance,
 					&evade_direction,
 					0.0f,
 					&is_ledge,
@@ -3767,6 +3898,7 @@ boolean actor_action_try_to_evade(
 							actor_index,
 							animation,
 							&alignment_vector);
+						RANGE_STAT(actor_index, result ? "evade" : "evade_failed", animation);
 					}
 				}
 		}
@@ -3776,6 +3908,65 @@ boolean actor_action_try_to_evade(
 	result_exit:
 	return result;
 }
+
+#ifdef HALO_LINUX
+#include "models/model_animation_definitions.h"
+extern boolean h2_player_physics_level(void);
+
+/* port: Halo 2's unit tag has no dive or evade distance - a dive or an
+evade goes as far as its animation's root motion carries the actor (a
+Grunt's dive 2.0-2.2 wu, its evade 0.6-0.7; an Elite's 2.9 and 1.1; a
+Jackal's 2.3 and 0.9; a Brute's 3.1 and 1.6-1.8). Its bipeds are made here
+with none (0: this engine never dives nor evades, the clear-space test
+needs the distance), so on a Halo 2 level an AI unit whose definition has
+none uses its animation's own: the net displacement of the weapon class's
+animation in that slot (units.h's weapon class animations) */
+real actor_h2_impulse_distance(
+	long unit_index,
+	short weapon_class_animation,
+	real distance)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	struct unit_definition *unit_definition = unit_definition_get(unit->definition_index);
+	struct animation_graph *graph;
+	struct animation_graph_unit_seat *unit_seat;
+	struct animation_graph_weapon_class *weapon_class;
+	struct animation const *animation;
+	short index, frame;
+	real dx = 0.0f, dy = 0.0f;
+
+	if (distance > 0.0f || !h2_player_physics_level() || unit_definition->object.animation_graph.index == NONE)
+		return distance;
+	graph = animation_graph_definition_get(unit_definition->object.animation_graph.index);
+	if (unit->unit.animation.seat_index < 0 || unit->unit.animation.seat_index >= graph->unit_seats.count)
+		return distance;
+	unit_seat = TAG_BLOCK_GET_ELEMENT(&graph->unit_seats, unit->unit.animation.seat_index, struct animation_graph_unit_seat);
+	if (unit->unit.animation.weapon_index < 0 || unit->unit.animation.weapon_index >= unit_seat->weapon_classes.count)
+		return distance;
+	weapon_class = TAG_BLOCK_GET_ELEMENT(&unit_seat->weapon_classes, unit->unit.animation.weapon_index, struct animation_graph_weapon_class);
+	if (weapon_class_animation < 0 || weapon_class_animation >= weapon_class->animations.count)
+		return distance;
+	index = animation_graph_animation_index_get(&weapon_class->animations)[weapon_class_animation].animation_index;
+	if (index < 0 || index >= graph->animations.count)
+		return distance;
+	animation = TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation);
+	if (animation->frame_info_type == 0)
+		return distance;
+	for (frame = 0; frame < animation->frame_count; frame++)
+	{
+		/* (dx dy first in each frame info: dx dy, dx dy dyaw, dx dy dz dyaw) */
+		static short const sizes[4] = { 0, 8, 12, 16 };
+		real const *step;
+
+		if (animation->frame_info_type < 1 || animation->frame_info_type > 3)
+			return distance;
+		step = (real const *)animation_get_frame_info(animation, frame, sizes[animation->frame_info_type]);
+		dx += step[0];
+		dy += step[1];
+	}
+	return (real)sqrt(dx * dx + dy * dy);
+}
+#endif
 
 boolean actor_action_try_to_dive(
 	long actor_index,
@@ -3893,6 +4084,7 @@ boolean actor_action_try_to_dive(
 		if (best_animation == NONE)
 		{
 			debug_info->dive_decision = _dive_no_animation;
+			RANGE_STAT(actor_index, "dive_no_animation", 0);
 			result = FALSE;
 		}
 		else
@@ -3942,6 +4134,7 @@ boolean actor_action_try_to_dive(
 				best_animation,
 				&animation_alignment_vector);
 
+			RANGE_STAT(actor_index, result ? "dive" : "dive_animation_failure", best_animation);
 			if (result)
 			{
 				ai_communication_event(
@@ -3964,6 +4157,7 @@ boolean actor_action_try_to_dive(
 	else
 	{
 		debug_info->dive_decision = _dive_cannot_move;
+		RANGE_STAT(actor_index, "dive_cannot_move", 0);
 		result = FALSE;
 	}
 
@@ -4304,6 +4498,10 @@ static boolean actor_action_find_escape_from_danger(
 	boolean selected_is_ledge = FALSE;
 	real evade_distance = unit_definition->unit.dive_distance;
 	real_vector2d alignment_vector;
+#ifdef HALO_LINUX
+	/* port: a Halo 2 unit's dive goes as far as its animation (above) */
+	evade_distance = actor_h2_impulse_distance(actor->meta.unit_index, _unit_weapon_class_animation_diving_front, evade_distance);
+#endif
 
 	match_assert(
 		"c:\\halo\\SOURCE\\ai\\actions.c",
@@ -4597,6 +4795,43 @@ boolean actor_action_handle_evasion(
 		}
 	}
 
+#ifdef HALO_LINUX
+	/* port: Halo 2's evasion (its impulse 0x2e, retail 0x1aea20), not
+	this engine's: with a target it perceives, when its danger passes the
+	character's evasion danger threshold (0: never - a Jackal's) or the
+	target is nearer than its evasion proximity threshold (a Jackal's 1.5
+	wu, others' 0), once its evasion delay since the last has passed, it
+	evades with the evasion chance a second (1 - (1 - chance) ^ seconds a
+	tick; a Grunt's 0.5). This engine read a threshold of 0 as "always"
+	(a Jackal evaded 14-33 times a 40 s fight) and the chance as one to
+	seek cover. The proximity threshold and the chance are kept in the
+	definition's defensive block (h2_ai.c: its unused words 0 and 1) */
+	if (!result && h2_player_physics_level())
+	{
+		real threshold = definition->defensive.evasion_danger_threshold_attacking;
+
+		if (!h2_ai_behaviour_enabled(actor_index, 0x2e))
+			return result;
+		real proximity = *(real const *)&definition->defensive.unused[0];
+		real chance = *(real const *)&definition->defensive.unused[1];
+		struct prop_datum const *prop = actor->target.target_prop_index != NONE ? prop_get(actor->target.target_prop_index) : NULL;
+
+		if (prop && prop->visibility > 0 && actor->input.vehicle_index == NONE &&
+			((threshold > 0.0f && actor->emotions.perceived_danger > threshold) || proximity > prop->distance) &&
+			!actor->emotions.evasion_delay_timer)
+		{
+			chance = 1.0f - (real)pow(1.0f - PIN(chance, 0.0f, 1.0f), 1.0f / 30.0f);
+			if (real_seed_random(get_global_random_seed_address()) < chance && actor_action_try_to_evade(actor_index))
+			{
+				actor->emotions.perceived_danger = 0.0f;
+				actor->emotions.evasion_delay_timer = (short)(definition->defensive.evasion_delay_timer * 30.0f);
+				actor->firing_positions.moved_away_from_firing_position = TRUE;
+				result = TRUE;
+			}
+		}
+		return result;
+	}
+#endif
 	if (!result)
 	{
 		if (!actor->emotions.currently_defending || actor->emotions.berserk)
@@ -5036,6 +5271,11 @@ boolean actor_action_handle_danger_avoidance(
 						break;
 					}
 
+#ifdef HALO_LINUX
+					/* port: a Halo 2 actor whose styles have no dive impulse dives not (a Marine's, a Jackal's) */
+					if (should_dive && h2_player_physics_level() && !h2_ai_behaviour_enabled(actor_index, 0x2f))
+						should_dive = FALSE;
+#endif
 					if (should_dive)
 					{
 						struct actor_definition *definition =

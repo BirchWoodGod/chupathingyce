@@ -141,7 +141,19 @@ object_cannot_die): hurt to nothing, not killed */
 boolean h2_ai_object_cannot_die(
 	long object_index);
 
+/* (source/ai) a vocalization a Halo 2 behaviour makes that this engine's dialogue has no type for ("cower", the
+retreat's cower each 2-3 s) */
+void h2_ai_behaviour_voice(
+	long unit_index,
+	char const *vocalization);
+
 void h2_ai_dispose_from_old_map(
 	void);
+
+/* (the dialogue) a Halo 2 vocalization's gesture played by its speaker: the dialogue globals' vocalization
+"animation impulse" (1 shakefist, 2 cheer, 5 taunt, 7 point, 8 hold, 9 wave, 10 advance, 11 fallback); TRUE: it plays */
+boolean h2_ai_vocalization_animation(
+	long unit_index,
+	short animation_impulse);
 
 #endif

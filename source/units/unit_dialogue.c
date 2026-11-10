@@ -1115,7 +1115,11 @@ void unit_dialogue_update(
 						{
 							extern boolean h2_cinematics_face_start(long object_index, char const *sound_name);
 
+							extern boolean h2_ai_voice_line_gesture(long unit_index, char const *line);
+
 							unit->unit.speech.impulse_sound_index = h2_sound_play_on_object(line, unit_index, NULL);
+							/* (its gesture, as Halo 2's vocalizations have them: a cheer, a taunt, a point... h2_ai.c) */
+							h2_ai_voice_line_gesture(unit_index, line);
 							/* (its lip-sync on its face, as Halo 2's: h2_cinematics.c) */
 							h2_cinematics_face_start(unit_index, line);
 						}

@@ -857,6 +857,12 @@ boolean actor_combat_find_grenade_target(
 	return result;
 }
 
+#ifdef HALO_LINUX
+extern boolean h2_player_physics_level(void);
+#include "game/game_allegiance.h"
+#include "memory/data.h"
+#endif
+
 boolean actor_combat_check_collateral_damage(
 	long actor_index,
 	real enemy_radius,
@@ -1003,6 +1009,50 @@ boolean actor_combat_check_collateral_damage(
 			}
 		}
 	}
+
+#ifdef HALO_LINUX
+	/* port: Halo 2's collateral test (0x255d60) refuses a throw when ANY
+	actor that is not the thrower's enemy - its squad or not, known to it or
+	not, the thrower itself - stands within the larger of the enemy and the
+	collateral radius of the point (a Grunt's 4 wu: its collateral radius is
+	0, which in this engine's test turns the friends' check off), and, for a
+	thrower that is not the player's enemy, a player within it. Without it
+	the 05a ledge Grunts' plasma grenades killed 7 of their 13 and an Elite
+	in 10 s; the real engine's lose none */
+	if (result && h2_player_physics_level())
+	{
+		real radius = enemy_radius > collateral_damage_radius ? enemy_radius : collateral_damage_radius;
+		struct data_iterator iterator;
+		struct actor_datum *other;
+
+		data_iterator_new(&iterator, actor_data);
+		while (result && (other = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			if (other->meta.unit_index != NONE && !game_team_is_enemy(actor->meta.team_index, other->meta.team_index) &&
+				actor_combat_distance_squared3d_inline(&other->input.position.body_position, test_point) < radius * radius)
+			{
+				result = FALSE;
+			}
+		}
+		if (result && !game_team_is_enemy(actor->meta.team_index, _game_team_player))
+		{
+			struct player_datum const *player;
+
+			data_iterator_new(&iterator, player_data);
+			while (result && (player = (struct player_datum const *)data_iterator_next(&iterator)) != NULL)
+			{
+				real_point3d at;
+
+				if (player->unit_index != NONE)
+				{
+					object_get_origin(player->unit_index, &at);
+					if (actor_combat_distance_squared3d_inline(&at, test_point) < radius * radius)
+						result = FALSE;
+				}
+			}
+		}
+	}
+#endif
 
 	if (threat_count)
 	{

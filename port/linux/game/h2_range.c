@@ -26,6 +26,7 @@ The measurements are the same ones the real engine's scripts produce (tools/h2ra
 #include "cseries.h"
 #include "cache/cache_files.h"
 #include "ai/actors.h"
+#include "game/game_allegiance.h"
 #include "game/game.h"
 #include "game/players.h"
 #include "game/player_control.h"
@@ -60,6 +61,8 @@ long hs_runtime_end_all_threads(void);
 void h2_ai_range_see(long actor_index, long unit_index);
 short h2_ai_range_squad(char const *name, int place, long *actors, short maximum);
 void h2_ai_range_describe(long actor_index, char *out, size_t size);
+void h2_ai_range_animations(long actor_index, char *base, char *action, size_t size);
+static void range_anim_log(long const *actors, int count);
 void unit_kill(long unit_index);
 void h2_range_inject(char const *command, long delay);
 void actor_braindead(long actor_index, boolean braindead);
@@ -1352,7 +1355,7 @@ struct test_watch
 {
 	char name[32];
 	int seconds, every;
-	int see, flee, unflee, kill, kill2;
+	int see, flee, unflee, kill, kill2, shoot2;
 	char other[48];
 	long start;
 	real_point3d last;
@@ -1405,6 +1408,16 @@ H2_ALIGN void h2_range_voice(long unit_index, short vocalization_type, char cons
 		(int)vocalization_type, type_name ? type_name : "?", line ? line : "-");
 }
 
+/* (source/ai: RANGE_STAT) a behaviour's decision - a grenade considered / thrown, a dive tried, a surprise, an evade ... -
+one row to range-track.tsv: "stat TICK S ACTOR KEY VALUE" */
+H2_ALIGN void h2_range_stat(long actor_index, char const *key, long value)
+{
+	if (!R.env_started)
+		return;
+	track_line("stat\t%ld\t%.2f\ta%lx\t%s\t%ld", (long)game_time_get(), (double)(game_time_get() - W.start) / RANGE_TICKS_PER_SECOND,
+		(unsigned long)actor_index, key, value);
+}
+
 /* "watch @SQUAD ...": a level squad placed (its own orders and zones), every actor of it tracked as SQUAD/N */
 static boolean test_watch_squad_update(void)
 {
@@ -1443,6 +1456,7 @@ static boolean test_watch_squad_update(void)
 	count = h2_ai_range_squad(W.name + 1, 0, actors, 32);
 	if (count < 0)
 		count = 0;
+	range_anim_log(actors, count);
 	if (on_second && W.see >= 0 && second == W.see && player_unit_get())
 	{
 		for (k = 0; k < count; k++)
@@ -1458,6 +1472,37 @@ static boolean test_watch_squad_update(void)
 	{
 		hs_compile_and_evaluate("ai_debug_flee_always 0");
 		track_line("event\t%ld\t%ld\t%s\tunflee", (long)now, second, W.name);
+	}
+	/* (shoot2=S: the other squad shot dead - sniper rounds by no one, damage_object, as the real runner does: the real engine's
+	Grunts do not react to an ai_kill of their leaders) */
+	if (W.shoot2 >= 0 && second >= W.shoot2 && second < W.shoot2 + 2 && W.other[0] && (now - W.start) % 8 == 0)
+	{
+		long others[32];
+		char line[300];
+
+		short n = h2_ai_range_squad(W.other, 0, others, 32);
+
+		(void)line;
+		if (n > 0)
+		{
+			/* (as ours' damage_object does - h2_scripts.c: the shield and body depleted, a death by damage) */
+			short k;
+
+			for (k = 0; k < n; k++)
+			{
+				struct actor_datum *leader = (struct actor_datum *)datum_try_and_get(actor_data, others[k]);
+				struct object_datum *unit = leader && leader->meta.unit_index != NONE ? object_try_and_get(leader->meta.unit_index) : NULL;
+
+				if (unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+				{
+					object_deplete_shield(leader->meta.unit_index);
+					object_deplete_body(leader->meta.unit_index);
+					break;
+				}
+			}
+			if (h2_ai_range_squad(W.other, 0, others, 32) == 0)
+				track_line("event\t%ld\t%.2f\t%s\tshot2 %s", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name, W.other);
+		}
 	}
 	if (on_second && W.kill2 >= 0 && second == W.kill2 && W.other[0])
 	{
@@ -1509,6 +1554,83 @@ static boolean test_watch_squad_update(void)
 	return TRUE;
 }
 
+/* (watch, fight) every animation an actor starts that is not plain locomotion - a dive, an evade, a surprise, a throw, a
+gesture, a melee, a mode of its own (flee, panic, stunned, cower ...) - one row each to range-track.tsv:
+"anim TICK S UNIT CHANNEL NAME ACTION" (the special behaviours' tables, ~/halo-test-out/behav10-runs) */
+static struct { long actor; char base[64], action[64]; } range_anim_seen[64];
+
+static boolean range_anim_plain(char const *name)
+{
+	static char const *const plain[] = { "idle", "move_", "turn_", "aim_", "airborne", "land_", "walk_", "-", "look" };
+	char const *state;
+	int i;
+
+	if (strncmp(name, "combat:", 7) && strncmp(name, "crouch:", 7) && strncmp(name, "patrol:", 7) && strcmp(name, "-"))
+		return FALSE;
+	char copy[64];
+
+	/* (a variant's ":varN" is the state's) */
+	snprintf(copy, sizeof(copy), "%s", name);
+	state = strrchr(copy, ':');
+	if (state && !strncmp(state, ":var", 4))
+		copy[state - copy] = 0;
+	state = strrchr(copy, ':');
+	state = state ? state + 1 : copy;
+	for (i = 0; i < (int)(sizeof(plain) / sizeof(plain[0])); i++)
+	{
+		if (!strncmp(state, plain[i], strlen(plain[i])))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void range_anim_log(long const *actors, int count)
+{
+	int k, j, free_slot;
+
+	for (k = 0; k < count; k++)
+	{
+		char base[64], action[64], what[300];
+		char *act;
+
+		h2_ai_range_animations(actors[k], base, action, sizeof(base));
+		free_slot = -1;
+		for (j = 0; j < (int)(sizeof(range_anim_seen) / sizeof(range_anim_seen[0])); j++)
+		{
+			if (range_anim_seen[j].actor == actors[k])
+				break;
+			if (free_slot < 0 && range_anim_seen[j].actor == 0)
+				free_slot = j;
+		}
+		if (j == (int)(sizeof(range_anim_seen) / sizeof(range_anim_seen[0])))
+		{
+			if (free_slot < 0)
+				continue;
+			j = free_slot;
+			range_anim_seen[j].actor = actors[k];
+			range_anim_seen[j].base[0] = range_anim_seen[j].action[0] = 0;
+		}
+		h2_ai_range_describe(actors[k], what, sizeof(what));
+		act = strchr(what, '\t');
+		act = act ? strchr(act + 1, '\t') : NULL;
+		if (act)
+		{
+			char *end = strchr(++act, '\t');
+
+			if (end)
+				*end = 0;
+		}
+		if (strcmp(base, range_anim_seen[j].base) && !range_anim_plain(base))
+			track_line("anim\t%ld\t%.2f\ta%lx\tbase\t%s\t%s", (long)game_time_get(), (double)(game_time_get() - W.start) / RANGE_TICKS_PER_SECOND,
+				(unsigned long)actors[k], base, act ? act : "?");
+		if (strcmp(action, range_anim_seen[j].action) && strcmp(action, "-"))
+			track_line("anim\t%ld\t%.2f\ta%lx\taction\t%s\t%s", (long)game_time_get(), (double)(game_time_get() - W.start) / RANGE_TICKS_PER_SECOND,
+				(unsigned long)actors[k], action, act ? act : "?");
+		snprintf(range_anim_seen[j].base, sizeof(range_anim_seen[j].base), "%s", base);
+		snprintf(range_anim_seen[j].action, sizeof(range_anim_seen[j].action), "%s", action);
+	}
+}
+
 /* "fight SECONDS SQUAD...": level squads placed together and left to fight SECONDS (their voices to range-track.tsv), then erased */
 static struct { int seconds; char squads[6][48]; int count; long start; } FG;
 
@@ -1531,6 +1653,13 @@ static boolean test_fight_update(void)
 		track_line("start\t%ld\t0\tfight:%s\t%d squads", (long)now, FG.squads[0], FG.count);
 		return TRUE;
 	}
+	for (i = 0; i < FG.count; i++)
+	{
+		short n = h2_ai_range_squad(FG.squads[i], 0, actors, 32);
+
+		if (n > 0)
+			range_anim_log(actors, n);
+	}
 	if ((now - FG.start) % (5 * RANGE_TICKS_PER_SECOND) == 0)
 	{
 		char counts[200] = "";
@@ -1538,6 +1667,62 @@ static boolean test_fight_update(void)
 		for (i = 0; i < FG.count; i++)
 			snprintf(counts + strlen(counts), sizeof(counts) - strlen(counts), " %s=%d", FG.squads[i], (int)h2_ai_range_squad(FG.squads[i], 0, actors, 32));
 		track_line("living\t%ld\t%.2f\tfight\t%s", (long)now, (double)(now - FG.start) / RANGE_TICKS_PER_SECOND, counts);
+		/* (each squad's median distance from its actors to their nearest living enemy actor of the other squads: where they
+		fight from - a Grunt throws inside 2-15 wu) */
+		{
+			char distances[300] = "";
+			int q;
+
+			for (i = 0; i < FG.count; i++)
+			{
+				long mine[32], theirs[32];
+				short n = h2_ai_range_squad(FG.squads[i], 0, mine, 32), k;
+				real nearest[32];
+				short m = 0;
+
+				for (k = 0; k < n && k < 32; k++)
+				{
+					struct actor_datum *a = (struct actor_datum *)datum_try_and_get(actor_data, mine[k]);
+					real best = -1.0f;
+
+					if (!a)
+						continue;
+					for (q = 0; q < FG.count; q++)
+					{
+						short o = q == i ? 0 : h2_ai_range_squad(FG.squads[q], 0, theirs, 32), j;
+
+						for (j = 0; j < o && j < 32; j++)
+						{
+							struct actor_datum *b = (struct actor_datum *)datum_try_and_get(actor_data, theirs[j]);
+							real d;
+
+							if (!b || !game_team_is_enemy(a->meta.team_index, b->meta.team_index))
+								continue;
+							d = (real)sqrt(distance_squared3d(&a->input.position.body_position, &b->input.position.body_position));
+							if (best < 0.0f || d < best)
+								best = d;
+						}
+					}
+					if (best >= 0.0f)
+						nearest[m++] = best;
+				}
+				if (m)
+				{
+					short x, y;
+
+					for (x = 1; x < m; x++)
+						for (y = x; y > 0 && nearest[y - 1] > nearest[y]; y--)
+						{
+							real t = nearest[y];
+
+							nearest[y] = nearest[y - 1];
+							nearest[y - 1] = t;
+						}
+					snprintf(distances + strlen(distances), sizeof(distances) - strlen(distances), " %s=%.1f", FG.squads[i], (double)nearest[m / 2]);
+				}
+			}
+			track_line("distance\t%ld\t%.2f\tfight\t%s", (long)now, (double)(now - FG.start) / RANGE_TICKS_PER_SECOND, distances);
+		}
 	}
 	if (now - FG.start >= FG.seconds * RANGE_TICKS_PER_SECOND)
 	{
@@ -1729,7 +1914,7 @@ static boolean line_start(char const *line)
 		memset(&W, 0, sizeof(W));
 		W.seconds = 20;
 		W.every = 3;
-		W.see = W.flee = W.unflee = W.kill = W.kill2 = -1;
+		W.see = W.flee = W.unflee = W.kill = W.kill2 = W.shoot2 = -1;
 		if (sscanf(line, "%*s %31s %d", W.name, &W.seconds) < 1)
 			return FALSE;
 		if ((k = (char *)arg_value(line, "see=")) != NULL)
@@ -1742,6 +1927,8 @@ static boolean line_start(char const *line)
 			W.kill = atoi(k);
 		if ((k = (char *)arg_value(line, "kill2=")) != NULL)
 			W.kill2 = atoi(k);
+		if ((k = (char *)arg_value(line, "shoot2=")) != NULL)
+			W.shoot2 = atoi(k);
 		if ((k = (char *)arg_value(line, "other=")) != NULL)
 			sscanf(k, "%47s", W.other);
 		if ((k = (char *)arg_value(line, "every=")) != NULL && atoi(k) > 0)

@@ -1246,6 +1246,25 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		a->panic.panic_leader_type = c->ce_type == _actor_grunt ? _actor_elite : _actor_none;
 		a->panic.panic_chance_leader_type_killed = readf_or(cache, r ? r + 0x2C : 0, 0.0f);
 		a->panic.panic_damage_threshold = 0.0f;
+		/* (the cower timeout, which this engine's panic has no field for: its
+		unused words 0 and 1 - action_flee.c's Halo 2 retreat) */
+		{
+			real timeout_lower = readf_or(cache, r ? r + 0x1C : 0, 5.0f), timeout_upper = readf_or(cache, r ? r + 0x20 : 0, 7.0f);
+
+			real danger = readf_or(cache, r ? r + 0x0C : 0, 0.0f);
+
+			memcpy(&a->panic.unused[0], &timeout_lower, sizeof(real));
+			memcpy(&a->panic.unused[1], &timeout_upper, sizeof(real));
+			/* (and its danger threshold: unused word 2 - actions.c's Halo 2 danger retreat) */
+			memcpy(&a->panic.unused[2], &danger, sizeof(real));
+			/* (and its second peer dead retreat chance: unused word 3 - h2_ai.c's peer_dead_retreat; the first is this
+			engine's friend killed chance) */
+			{
+				real second = readf_or(cache, r ? r + 0x34 : 0, 0.0f);
+
+				memcpy(&a->panic.unused[3], &second, sizeof(real));
+			}
+		}
 	}
 	/* defensive (Halo 2's cover and evasion) */
 	{
@@ -1271,6 +1290,15 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		a->defensive.evasion_danger_threshold_defending = readf_or(cache, e ? e + 0x00 : 0, 4.0f);
 		a->defensive.evasion_delay_timer = readf_or(cache, e ? e + 0x04 : 0, 4.0f);
 		a->defensive.evasion_seek_cover_chance = readf_or(cache, e ? e + 0x08 : 0, 0.5f);
+		/* (its evasion proximity threshold and its evasion chance, which this
+		engine's defensive block has no field for: its unused words 0 and 1 -
+		actions.c's Halo 2 evasion) */
+		{
+			real proximity = readf_or(cache, e ? e + 0x0C : 0, 0.0f), chance = readf_or(cache, e ? e + 0x08 : 0, 0.5f);
+
+			memcpy(&a->defensive.unused[0], &proximity, sizeof(real));
+			memcpy(&a->defensive.unused[1], &chance, sizeof(real));
+		}
 		a->defensive.cover_max_distance = 10.0f;
 		a->defensive.cover_damage_threshold = readf_or(cache, v ? v + 0x0C : 0, 0.5f);
 		a->defensive.stalking_discovery_time = 1.0f;
@@ -1475,7 +1503,9 @@ same, actor_combat.c; 4 a second only with no firing pattern at all -
 
 		n->grenade_type = read16(cache, g + 0x04);
 		n->trajectory_type = read16(cache, g + 0x06);
-		n->stimulus_type = 0;
+		/* (Halo 2 throws at a target it sees - its grenade impulse, 0x1ae680 -:
+		this engine's "visible target" stimulus; 0 is "never") */
+		n->stimulus_type = 1;
 		n->minimum_enemy_count = read16(cache, g + 0x0A);
 		n->enemy_radius = readf_or(cache, g + 0x0C, 4.0f);
 		n->grenade_maximum_velocity = readf_or(cache, g + 0x14, 4.0f) / 30.0f;
@@ -1484,7 +1514,8 @@ same, actor_combat.c; 4 a second only with no firing pattern at all -
 		n->collateral_damage_radius = readf_or(cache, g + 0x20, 0.0f);
 		n->throw_grenade_chance = readf_or(cache, g + 0x24, 0.3f);
 		n->throw_grenade_delay = readf_or(cache, g + 0x28, 6.0f);
-		n->encounter_grenade_timeout = 5.0f;
+		/* (Halo 2 has no squad timer between throws: each actor its own delay) */
+		n->encounter_grenade_timeout = 0.0f;
 		if (n->grenade_type < 0 || n->grenade_type > 1)
 			n->grenade_type = 0;
 		if (n->trajectory_type < 0 || n->trajectory_type > 2)
@@ -2154,6 +2185,7 @@ struct rt_area
 struct rt_order
 {
 	char name[32];
+	short style;          /* (its style: the scenario's style palette's, NONE) */
 	unsigned long flags;
 	short force_status;   /* (Force combat status: 0 none, .. 4 combat: its actors' least) */
 	short follow_squad;   /* (NONE) */
@@ -2364,6 +2396,9 @@ static struct
 	short resolved_bsp[128];
 	/* an actor's (by absolute index) starting location (NONE) */
 	short actor_location[RT_MAXIMUM_ACTORS];
+	/* (h2_ai_vocalization_gesture) the dialogue globals' vocalizations with a gesture: their names and animation impulses */
+	struct { char name[32]; short impulse; } gestures[192];
+	short gesture_count;
 	/* (h2_ai_berserk_update: each actor charging at the last tick) */
 	boolean actor_charging[RT_MAXIMUM_ACTORS];
 	/* (squad_members_update: each actor's datum index and the squad it counts in) */
@@ -2444,7 +2479,21 @@ static struct
 	long deaths, last_report_time;
 	/* (the log: who killed whom) each unit watched, its squad (Halo 2's;
 	NONE: a player's) */
-	struct { long unit_index; short squad; boolean dead; long encounter; short ce_squad; } watched[RT_MAXIMUM_ACTORS + 16];
+	struct { long unit_index; short squad; boolean dead; long encounter; short ce_squad; short type; short team; } watched[RT_MAXIMUM_ACTORS + 16];
+	/* (h2_ai_behaviour_enabled) the scenario's style palette and the characters' own styles: each style's five
+	behaviour bitfields (bit n: the behaviour of retail index n, re/behaviour names 0x46f0c8) */
+	struct { unsigned long bits[5]; boolean valid; } styles[16];
+	struct { char name[40]; unsigned long bits[5]; boolean valid; } character_styles[64];
+	short character_style_count;
+	/* (h2_ai_danger_values) the AI globals' dangers: broadly facing, shooting near, shooting at, extremely close,
+	shield damage, extended shield damage, body damage, extended body damage */
+	real dangers[8];
+	boolean dangers_read;
+	/* (peer_dead_retreat) when each actor (its absolute index) last heard of a peer's death */
+	long peer_death_time[RT_MAXIMUM_ACTORS];
+	/* (h2_ai_unit_killed_by_script) the units ai_kill killed lately (no leader-dead retreat for them) */
+	long script_killed[32];
+	short script_killed_next;
 	short watched_count;
 	long kills_by_player, kills_by_ai, player_deaths;
 	long last_update_time;
@@ -3575,6 +3624,7 @@ H2_ALIGN void h2_ai_map_loaded(
 
 				if (order)
 				{
+					rt.orders[i].style = get16(order + 0x20);
 					rt.orders[i].flags = get32(order + 0x24);
 					rt.orders[i].force_status = get16(order + 0x28);
 					rt.orders[i].follow_squad = get16(order + 0x4E);
@@ -3779,6 +3829,111 @@ H2_ALIGN void h2_ai_map_loaded(
 	nav_read(cache);
 	flood_read(cache);
 	flood_feign_read(cache);
+	/* the styles (Halo 2's behaviour switches): the scenario's style palette (0x150, tag references) for the orders'
+	style index (order 0x20), and each character's own (character 0x1C, else its parent's); a style's five behaviour
+	bitfields at 0x38 */
+	{
+		long n, k, count = h2_cache_tag_count(cache);
+		unsigned long refs;
+
+		memset(rt.styles, 0, sizeof(rt.styles));
+		if (h2_cache_block(cache, scenario.address + 0x150, 8, &n, &refs))
+		{
+			for (k = 0; k < n && k < (long)NUMBEROF(rt.styles); k++)
+			{
+				long style = h2_cache_tag_from_handle(cache, read32(cache, refs + 8 * k + 4));
+				struct h2_cache_tag t;
+				short b;
+
+				if (style != NONE && h2_cache_tag_get(cache, style, &t) && t.group_tag == 'styl')
+				{
+					for (b = 0; b < 5; b++)
+						rt.styles[k].bits[b] = read32(cache, t.address + 0x38 + 4 * b);
+					rt.styles[k].valid = TRUE;
+				}
+			}
+		}
+		rt.character_style_count = 0;
+		for (k = 0; k < count && rt.character_style_count < (short)NUMBEROF(rt.character_styles); k++)
+		{
+			struct h2_cache_tag t, st;
+			long c = k, style = NONE;
+			short depth, b;
+
+			if (!h2_cache_tag_get(cache, k, &t) || t.group_tag != 'char')
+				continue;
+			for (depth = 0; depth < 4 && c != NONE && style == NONE; depth++)
+			{
+				struct h2_cache_tag ct;
+
+				if (!h2_cache_tag_get(cache, c, &ct))
+					break;
+				style = h2_cache_tag_from_handle(cache, read32(cache, ct.address + 0x1C + 4));
+				c = h2_cache_tag_from_handle(cache, read32(cache, ct.address + 0x04 + 4));
+			}
+			if (style == NONE || !h2_cache_tag_get(cache, style, &st) || st.group_tag != 'styl')
+				continue;
+			snprintf(rt.character_styles[rt.character_style_count].name, sizeof(rt.character_styles[0].name), "%s",
+				last_part(h2_cache_tag_name(cache, k)));
+			for (b = 0; b < 5; b++)
+				rt.character_styles[rt.character_style_count].bits[b] = read32(cache, st.address + 0x38 + 4 * b);
+			rt.character_styles[rt.character_style_count++].valid = TRUE;
+		}
+		platform_log("h2 ai: %s: %ld styles in the palette, %d characters with a style", map_name, (long)n, (int)rt.character_style_count);
+	}
+	/* the AI globals' dangers (globals\\globals: its ai globals block at 0xC8 in MCC's layout; an actor's danger as it
+	sees an enemy face it, shoot near it, at it, come extremely close - at 0, 8, 0x10, 0x18 - and as it takes shield
+	damage, more of it, body damage, more of it - at 0x20, 0x24, 0x28, 0x2C: retail 0x267c50's table) */
+	{
+		static real const defaults[8] = { 2.0f, 4.0f, 6.0f, 6.5f, 7.0f, 8.0f, 9.0f, 10.0f };
+		long matg = h2_cache_tag_find(cache, 'matg', "globals\\globals");
+		struct h2_cache_tag t;
+		long n, d;
+		unsigned long ai_globals;
+		boolean sane = FALSE;
+
+		static unsigned short const offsets[8] = { 0x00, 0x08, 0x10, 0x18, 0x20, 0x24, 0x28, 0x2C };
+
+		if (matg != NONE && h2_cache_tag_get(cache, matg, &t) && h2_cache_block(cache, t.address + 0xC8, 0x30, &n, &ai_globals) && n > 0)
+		{
+			sane = TRUE;
+			for (d = 0; d < 8; d++)
+			{
+				rt.dangers[d] = readf(cache, ai_globals + offsets[d]);
+				if (!(rt.dangers[d] >= 0.0f && rt.dangers[d] < 100.0f) || (d && rt.dangers[d] < rt.dangers[d - 1]))
+					sane = FALSE;
+			}
+		}
+		if (!sane)
+			memcpy(rt.dangers, defaults, sizeof(defaults));
+		rt.dangers_read = TRUE;
+		platform_log("h2 ai: %s: dangers %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f%s", map_name, rt.dangers[0], rt.dangers[1], rt.dangers[2],
+			rt.dangers[3], rt.dangers[4], rt.dangers[5], rt.dangers[6], rt.dangers[7], sane ? "" : " (not read: Halo 2's own)");
+	}
+	/* the vocalizations' gestures (the dialogue globals, ai\\ai_dialogue_globals: its vocalizations block at 0, 0x60
+	each - the name's string id at 0, the animation impulse at 0x18) */
+	rt.gesture_count = 0;
+	{
+		long adlg = h2_cache_tag_find(cache, 'adlg', "ai\\ai_dialogue_globals");
+		struct h2_cache_tag t;
+		long n, v;
+		unsigned long vocalizations;
+
+		if (adlg != NONE && h2_cache_tag_get(cache, adlg, &t) && h2_cache_block(cache, t.address, 0x60, &n, &vocalizations))
+		{
+			for (v = 0; v < n && rt.gesture_count < (short)NUMBEROF(rt.gestures); v++)
+			{
+				short impulse = read16(cache, vocalizations + 0x60 * v + 0x18);
+
+				if (impulse > 0 && h2_cache_string(cache, read32(cache, vocalizations + 0x60 * v),
+					rt.gestures[rt.gesture_count].name, (long)sizeof(rt.gestures[0].name)))
+				{
+					rt.gestures[rt.gesture_count++].impulse = impulse;
+				}
+			}
+		}
+		platform_log("h2 ai: %s: %d vocalizations with a gesture", map_name, (int)rt.gesture_count);
+	}
 	h2_cache_close(cache);
 	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
 		rt.actor_location[i] = NONE, rt.actor_disposable[i] = NONE;
@@ -7897,6 +8052,153 @@ H2_ALIGN void h2_ai_actor_vitality(
 		*body = (*body + legendary_body) * 0.5f, *shield = (*shield + legendary_shield) * 0.5f;
 }
 
+/* (unit_dialogue.c, today's voices - h2_sound.c's lines) the gesture of the vocalization a line says ("...\\chr_kllfoe#2":
+chr_kllfoe's, a cheer), played by its speaker */
+H2_ALIGN boolean h2_ai_voice_line_gesture(
+	long unit_index,
+	char const *line)
+{
+	char name[48];
+	char const *slash = line ? strrchr(line, '\\') : NULL;
+	char *hash;
+	short g;
+
+	if (!line || !rt.gesture_count)
+		return FALSE;
+	snprintf(name, sizeof(name), "%s", slash ? slash + 1 : line);
+	if ((hash = strchr(name, '#')) != NULL)
+		*hash = 0;
+	for (g = 0; g < rt.gesture_count; g++)
+	{
+		if (!strcmp(rt.gestures[g].name, name))
+			return h2_ai_vocalization_animation(unit_index, rt.gestures[g].impulse);
+	}
+	return FALSE;
+}
+
+/* a Halo 2 vocalization's gesture played by its speaker (the dialogue globals' vocalization "animation impulse":
+1 shakefist, 2 cheer, 5 taunt, 7 point, 8 hold, 9 wave, 10 advance, 11 fallback - its line says it and its body shows
+it; the dialogue's caller, h2_sound.c / h2_dialogue.c, calls this as the line starts). The actor's own animation
+impulse (it stands, faces where it faces, plays the class's gesture: units.h's _unit_weapon_class_animation_h2_*); a
+unit that is busy (another impulse, a throw, a melee, a ping), in a seat, or without the gesture plays none.
+TRUE: it plays */
+H2_ALIGN boolean h2_ai_vocalization_animation(
+	long unit_index,
+	short animation_impulse)
+{
+	static short const gestures[12] = { NONE, 0, 1, NONE, NONE, 2, NONE, 3, 4, 5, 6, 7 };
+	struct unit_datum *unit;
+	short impulse;
+	real_vector2d facing;
+
+	if (!rt.loaded || animation_impulse < 0 || animation_impulse >= (short)NUMBEROF(gestures) || gestures[animation_impulse] == NONE ||
+		(unit = (struct unit_datum *)object_try_and_get(unit_index)) == NULL || unit->object.type != _object_type_biped ||
+		unit->unit.actor_index == NONE || unit->object.parent_object_index != NONE ||
+		TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+	{
+		return FALSE;
+	}
+	impulse = (short)(_unit_animation_impulse_h2_first_gesture + gestures[animation_impulse]);
+	if (!unit_test_animation_impulse(unit_index, impulse))
+	{
+		if (getenv("HALO_H2_GESTURE_LOG"))
+		{
+			struct unit_definition *d = unit_definition_get(unit->definition_index);
+			struct animation_graph *graph = d->object.animation_graph.index != NONE ? animation_graph_definition_get(d->object.animation_graph.index) : NULL;
+			struct animation_graph_unit_seat *seat = graph && unit->unit.animation.seat_index >= 0 && unit->unit.animation.seat_index < graph->unit_seats.count ?
+				TAG_BLOCK_GET_ELEMENT(&graph->unit_seats, unit->unit.animation.seat_index, struct animation_graph_unit_seat) : NULL;
+			struct animation_graph_weapon_class *wc = seat && unit->unit.animation.weapon_index >= 0 && unit->unit.animation.weapon_index < seat->weapon_classes.count ?
+				TAG_BLOCK_GET_ELEMENT(&seat->weapon_classes, unit->unit.animation.weapon_index, struct animation_graph_weapon_class) : NULL;
+
+			platform_log("h2 ai: gesture %d not played by %s: seat %s class %s (%ld slots) state %d", (int)animation_impulse,
+				tag_get_name(unit->definition_index), seat ? seat->label : "?", wc ? wc->label : "?", wc ? (long)wc->animations.count : -1L,
+				(int)unit->unit.animation.state);
+		}
+		return FALSE;
+	}
+	facing.i = unit->object.forward.i;
+	facing.j = unit->object.forward.j;
+	/* (the unit's own impulse, as this engine's communication gestures are
+	started, ai_communication.c: an actor's movement order would be cleared
+	before its next decision) */
+	if (actor_move_animation_busy(unit->unit.actor_index) || !unit_start_animation_impulse(unit_index, impulse, &facing))
+		return FALSE;
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+	{
+		void h2_range_stat(long actor_index, char const *key, long value);
+
+		h2_range_stat(unit->unit.actor_index, "gesture", animation_impulse);
+	}
+#endif
+	return TRUE;
+}
+
+/* (the clump, 0x502420 - its forming not decompiled: an actor's squad and the friends within this of it) */
+#define H2_CLUMP_RADIUS 10.0f
+
+/* Halo 2's peer-dead retreat (impulse 0x3f, retail 0x1b53a0): an actor of the dead one's type in its clump retreats
+from its target at the character's peer dead retreat chance (a Grunt's 0.25), at its second peer dead retreat chance (0.5)
+when the last peer died less than 2 s before; it tests no style switch. In place of this engine's friend-killed panic,
+which wanted the killer in view (actor_stimulus.c: h2_ai_peer_deaths_own) */
+H2_ALIGN static void peer_dead_retreat(long dead_unit_index, short dead_type, short dead_team, long dead_encounter)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+	real_point3d dead_at;
+	long now = game_time_get();
+
+	if (dead_type == NONE || getenv("HALO_H2_PERCEIVED_LEADER_DEATH"))
+		return;
+	object_get_origin(dead_unit_index, &dead_at);
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct actor_definition const *definition;
+		struct object_datum *unit;
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
+		real chance;
+
+		if (actor->meta.type != dead_type || actor->meta.team_index != dead_team || actor->meta.swarm ||
+			actor->meta.unit_index == NONE || actor->meta.unit_index == dead_unit_index ||
+			(unit = object_try_and_get(actor->meta.unit_index)) == NULL || TEST_FLAG(unit->object.damage_flags, _object_dead_bit) ||
+			absolute < 0 || absolute >= RT_MAXIMUM_ACTORS)
+		{
+			continue;
+		}
+		if (!(dead_encounter != NONE && actor->meta.encounter_index == dead_encounter) &&
+			!(distance_squared3d(&actor->input.position.body_position, &dead_at) < H2_CLUMP_RADIUS * H2_CLUMP_RADIUS))
+		{
+			continue;
+		}
+		definition = actor_definition_get(actor->meta.definition_index);
+		chance = rt.peer_death_time[absolute] != 0 && now - rt.peer_death_time[absolute] < 2 * 30 ?
+			*(real const *)&definition->panic.unused[3] : definition->panic.panic_chance_friend_killed;
+		rt.peer_death_time[absolute] = now;
+		if (actor->target.target_prop_index == NONE || actor->stimuli.panic_type >= 3)
+			continue;
+		if (real_seed_random(get_global_random_seed_address()) < chance)
+		{
+			actor->stimuli.panic_type = 3;   /* (_actor_panic_friend_same_type_killed: action_flee.c's Halo 2 retreat) */
+			actor->stimuli.panic_prop_index = actor->target.target_prop_index;
+			actor_set_dormant(iterator.datum_index, FALSE);
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+			{
+				void h2_range_stat(long actor_index, char const *key, long value);
+
+				h2_range_stat(iterator.datum_index, "peer_dead_retreat", (long)(chance * 100.0f));
+			}
+#endif
+		}
+	}
+}
+
+/* (actor_stimulus.c) whether a Halo 2 level's peer deaths are h2_ai.c's (peer_dead_retreat) */
+H2_ALIGN boolean h2_ai_peer_deaths_own(
+	void)
+{
+	return rt.loaded && !getenv("HALO_H2_PERCEIVED_LEADER_DEATH");
+}
+
 /* (actor_stimulus.c) whether a friend's death counts as its leader's for an
 actor (function_1b52a0): a Brute is this engine's Elite but leads no Grunt,
 and with another of the leader's type near the actor stays */
@@ -7910,6 +8212,10 @@ H2_ALIGN boolean h2_ai_leader_killed(
 
 	if (!rt.loaded)
 		return TRUE;
+	/* (a Halo 2 campaign level: the leader's death retreats its clump as it
+	happens - leader_dead_retreat -, not as this engine's actors perceive it) */
+	if (!getenv("HALO_H2_PERCEIVED_LEADER_DEATH"))
+		return FALSE;
 	if (dead_unit_index != NONE && object_try_and_get(dead_unit_index) &&
 		strstr(tag_get_name(object_get(dead_unit_index)->definition_index), "brute"))
 	{
@@ -10579,6 +10885,200 @@ static long unit_killer(long unit_index)
 	return best;
 }
 
+/* (source/ai: action_guard.c's cower, ...) a vocalization a Halo 2 behaviour makes that this engine's
+dialogue has no type for ("cower"): the test range counts it; the Halo 2 dialogue system plays its line */
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+void h2_range_stat(long actor_index, char const *key, long value);
+#endif
+H2_ALIGN void h2_ai_behaviour_voice(
+	long unit_index,
+	char const *vocalization)
+{
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+	char key[48];
+
+	snprintf(key, sizeof(key), "voice_%s", vocalization);
+	h2_range_stat(unit_index, key, 1);
+#endif
+	(void)unit_index;
+	(void)vocalization;
+}
+
+/* (actors.c actor_kill: ai_kill and the like) a unit a script kills: Halo 2's actors do not react to it as a death (the
+H2EK tag test's Grunts fight on when their Elites are ai_kill-ed and retreat when they are shot) */
+H2_ALIGN void h2_ai_unit_killed_by_script(
+	long unit_index)
+{
+	if (unit_index == NONE)
+		return;
+	rt.script_killed[rt.script_killed_next] = unit_index;
+	rt.script_killed_next = (short)((rt.script_killed_next + 1) % (short)NUMBEROF(rt.script_killed));
+}
+
+/* (source/ai) whether an actor's Halo 2 styles let it use a behaviour (retail index: 0x12 surprise, 0x13
+grenade_impulse, 0x2e evasion_impulse, 0x2f dive_impulse, 0x38 retreat, 0x3a flee, 0x3b cower, 0x3e leader_dead_retreat,
+0x40 danger_retreat ...): its squad's order's style (the scenario's palette) and its character's own both have its bit -
+05a's ledge squads' "assaulting" has no retreat at all (the real ledge Grunts never retreat in a fight; the ridge's,
+"guarding", do), the Elite's style no grenade impulse, the Marine's no dive. TRUE on any other level */
+H2_ALIGN boolean h2_ai_behaviour_enabled(
+	long actor_index,
+	short behaviour)
+{
+	struct actor_datum *actor;
+	short e, squad, order;
+	unsigned long bit;
+	short word;
+
+	if (!rt.loaded || behaviour < 0 || behaviour >= 160 || getenv("HALO_H2_NO_STYLES"))
+		return TRUE;
+	word = (short)(behaviour >> 5);
+	bit = 1UL << (behaviour & 31);
+	actor = actor_get(actor_index);
+	e = actor->meta.encounter_index != NONE ? (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(actor->meta.encounter_index) : NONE;
+	squad = e >= 0 && e < 128 && actor->meta.squad_index >= 0 && actor->meta.squad_index < MAXIMUM_SQUADS_PER_ENCOUNTER_H2 ?
+		rt.squad_of[e][actor->meta.squad_index] : NONE;
+	order = squad != NONE && squad < rt.squad_count ? rt.squads[squad].order : NONE;
+	if (order != NONE && order < rt.order_count && rt.orders[order].style >= 0 && rt.orders[order].style < (short)NUMBEROF(rt.styles) &&
+		rt.styles[rt.orders[order].style].valid && !(rt.styles[rt.orders[order].style].bits[word] & bit))
+	{
+		return FALSE;
+	}
+	if (actor->meta.definition_index != NONE)
+	{
+		char const *name = tag_get_name(actor->meta.definition_index);
+		short c;
+
+		name = strncmp(name, "h2\\ai\\", 6) ? name : name + 6;
+		for (c = 0; c < rt.character_style_count; c++)
+		{
+			if (!strcmp(rt.character_styles[c].name, name))
+				return (rt.character_styles[c].bits[word] & bit) != 0;
+		}
+	}
+	return TRUE;
+}
+
+/* (actor_perception.c) the AI globals' dangers on a Halo 2 campaign level (FALSE: not one) */
+H2_ALIGN boolean h2_ai_danger_values(
+	real *dangers)
+{
+	if (!rt.loaded || !rt.dangers_read)
+		return FALSE;
+	memcpy(dangers, rt.dangers, sizeof(rt.dangers));
+	return TRUE;
+}
+
+/* Halo 2's leader-dead retreat (retail 0x1b52a0, the retreat impulse
+0x3e): when an actor of the type that leads an actor's type dies in its
+clump and no other of that type is left in it, the actor retreats (the
+character's leader dead retreat chance: a Grunt's 1.0) from its target -
+to cover, a cower, back to fighting (action_flee.c, action_guard.c). It
+does not wait to see or hear the death, as this engine's panic does (its
+death scream or the corpse in view: an Elite shot by no one, or out of
+sight, left its Grunts fighting), and a scripted death (ai_kill, the act
+of god) leaves them be - the H2EK tag test's Grunts do not react to an
+ai_kill of their Elites and retreat 11 of 13 when they are shot. The
+clump (0x502420, its forming not decompiled) is taken as the actor's
+squad and the friends within 10 wu of it */
+H2_ALIGN static boolean clump_has(struct actor_datum const *actor, long actor_index, short type, short team, long encounter,
+	real_point3d const *at, long excluded_unit)
+{
+	struct data_iterator iterator;
+	struct actor_datum *other;
+
+	data_iterator_new(&iterator, actor_data);
+	while ((other = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct object_datum *unit;
+
+		if (iterator.datum_index == actor_index || other->meta.type != type || other->meta.team_index != team ||
+			other->meta.unit_index == NONE || other->meta.unit_index == excluded_unit ||
+			(unit = object_try_and_get(other->meta.unit_index)) == NULL || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+		{
+			continue;
+		}
+		if ((encounter != NONE && other->meta.encounter_index == encounter) ||
+			distance_squared3d(&other->input.position.body_position, at) < H2_CLUMP_RADIUS * H2_CLUMP_RADIUS)
+		{
+			return TRUE;
+		}
+	}
+	(void)actor;
+	return FALSE;
+}
+
+H2_ALIGN static void leader_dead_retreat(long dead_unit_index, short dead_type, short dead_team, long dead_encounter)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+	real_point3d dead_at;
+
+	if (dead_type == NONE || getenv("HALO_H2_PERCEIVED_LEADER_DEATH"))
+		return;
+	object_get_origin(dead_unit_index, &dead_at);
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct actor_definition const *definition;
+		struct object_datum *unit;
+		long threat;
+
+		if (actor->meta.unit_index == NONE || actor->meta.team_index != dead_team || actor->meta.swarm ||
+			(unit = object_try_and_get(actor->meta.unit_index)) == NULL || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+		{
+			continue;
+		}
+		definition = actor_definition_get(actor->meta.definition_index);
+		/* (the styles do not hold it back: the impulse, unlike the danger retreat's 0x1b50e0, tests no switch - the tag
+		test's ledge Grunts, "assaulting", which has no retreat, run and cower when their Elites are shot) */
+		if (definition->panic.panic_leader_type != dead_type)
+			continue;
+		/* (what it retreats from: its target, else the nearest enemy it knows of - none, no retreat: 0x1b56b0) */
+		threat = actor->target.target_prop_index;
+		if (threat == NONE)
+		{
+			struct prop_iterator props;
+			struct prop_datum *prop;
+			real nearest = 0.0f;
+
+			prop_iterator_new(&props, iterator.datum_index);
+			while ((prop = prop_iterator_next(&props)) != NULL)
+			{
+				if (prop->enemy && !prop->dead && prop->state >= _prop_state_becoming_unacknowledged &&
+					prop->state <= _prop_state_acknowledged && (threat == NONE || prop->distance < nearest))
+				{
+					threat = props.index;
+					nearest = prop->distance;
+				}
+			}
+		}
+		if (threat == NONE)
+			continue;
+		/* (the dead one was in its clump, and none of its type is left there) */
+		if (!(dead_encounter != NONE && actor->meta.encounter_index == dead_encounter) &&
+			!(distance_squared3d(&actor->input.position.body_position, &dead_at) < H2_CLUMP_RADIUS * H2_CLUMP_RADIUS))
+		{
+			continue;
+		}
+		if (clump_has(actor, iterator.datum_index, dead_type, dead_team, actor->meta.encounter_index, &actor->input.position.body_position, dead_unit_index))
+			continue;
+		if (actor->stimuli.panic_type < 8 /* _actor_panic_friend_leader_type_killed */ &&
+			real_seed_random(get_global_random_seed_address()) < definition->panic.panic_chance_leader_type_killed)
+		{
+			actor->stimuli.panic_type = 8;
+			actor->stimuli.panic_prop_index = threat;
+			actor_set_dormant(iterator.datum_index, FALSE);
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+			{
+				void h2_range_stat(long actor_index, char const *key, long value);
+
+				h2_range_stat(iterator.datum_index, "leader_dead_retreat", 1);
+			}
+#endif
+		}
+	}
+}
+
 /* the AI's units and the players' watched: each death logged with who did
 it */
 H2_ALIGN static void kills_update(void)
@@ -10607,6 +11107,8 @@ H2_ALIGN static void kills_update(void)
 			rt.watched[rt.watched_count].ce_squad = actor->meta.squad_index;
 			rt.watched[rt.watched_count].squad = squad;
 			rt.watched[rt.watched_count].dead = FALSE;
+			rt.watched[rt.watched_count].type = actor->meta.type;
+			rt.watched[rt.watched_count].team = actor->meta.team_index;
 			rt.watched_count++;
 		}
 	}
@@ -10621,6 +11123,8 @@ H2_ALIGN static void kills_update(void)
 			rt.watched[rt.watched_count].ce_squad = NONE;
 			rt.watched[rt.watched_count].squad = NONE;
 			rt.watched[rt.watched_count].dead = FALSE;
+			rt.watched[rt.watched_count].type = NONE;
+			rt.watched[rt.watched_count].team = NONE;
 			rt.watched_count++;
 		}
 	}
@@ -10707,6 +11211,15 @@ H2_ALIGN static void kills_update(void)
 					rt.kills_by_ai++;
 			}
 			platform_log("h2 ai: kill: %s (%s) killed by %s", victim, rt.watched[k].squad == NONE ? "player" : "actor", killer);
+			short x;
+
+			for (x = 0; x < (short)NUMBEROF(rt.script_killed) && rt.script_killed[x] != rt.watched[k].unit_index; x++)
+				;
+			if (rt.watched[k].squad != NONE && x == (short)NUMBEROF(rt.script_killed))
+			{
+				leader_dead_retreat(rt.watched[k].unit_index, rt.watched[k].type, rt.watched[k].team, rt.watched[k].encounter);
+				peer_dead_retreat(rt.watched[k].unit_index, rt.watched[k].type, rt.watched[k].team, rt.watched[k].encounter);
+			}
 		}
 		rt.watched[k] = rt.watched[--rt.watched_count];
 		k--;
@@ -13840,6 +14353,40 @@ void h2_ai_range_describe(long actor_index, char *out, size_t size)
 		(int)actor->emotions.berserk, (int)(actor->emotions.defensive_crouch || actor->orders.move.stationary_crouch || actor->orders.move.moving_crouch),
 		actor->state.action == _actor_action_flee ? (int)actor->state.action_data.flee.panic_type : -1,
 		TEST_FLAG(unit->object.damage_flags, _object_dead_bit) != 0, unit->object.body_vitality, unit->object.shield_vitality);
+	/* (the player as this actor knows it: its prop's state, visibility, line of sight, distance - the placement perception) */
+	{
+		struct prop_iterator props;
+		struct prop_datum *prop;
+		size_t used = strlen(out);
+
+		prop_iterator_new(&props, actor_index);
+		while ((prop = prop_iterator_next(&props)) != NULL)
+		{
+			if (prop->player && used < size)
+				used += snprintf(out + used, size - used, " player=st%d,vis%d,los%d,%.1fwu", (int)prop->state, (int)prop->visibility,
+					(int)prop->line_of_sight, (double)prop->distance);
+		}
+		if (used < size)
+			snprintf(out + used, size - used, " dormant=%d", (int)actor->meta.dormant);
+	}
+}
+
+/* (the range's animation log) the names of the animations an actor's unit plays in its base and action channels ("-": none) */
+void h2_ai_range_animations(long actor_index, char *base, char *action, size_t size)
+{
+	struct actor_datum *actor = actor_try_and_get(actor_index);
+	struct unit_datum *unit = actor && actor->meta.unit_index != NONE ? (struct unit_datum *)object_try_and_get(actor->meta.unit_index) : NULL;
+	struct animation_graph *graph;
+
+	snprintf(base, size, "-");
+	snprintf(action, size, "-");
+	if (!unit || unit->object.type != _object_type_biped || unit->object.animation.animation_graph_index == NONE)
+		return;
+	graph = animation_graph_definition_get(unit->object.animation.animation_graph_index);
+	if (unit->object.animation.state.index >= 0 && unit->object.animation.state.index < graph->animations.count)
+		snprintf(base, size, "%s", TAG_BLOCK_GET_ELEMENT(&graph->animations, unit->object.animation.state.index, struct animation)->name);
+	if (unit->unit.animation.action_animation.index >= 0 && unit->unit.animation.action_animation.index < graph->animations.count)
+		snprintf(action, size, "%s", TAG_BLOCK_GET_ELEMENT(&graph->animations, unit->unit.animation.action_animation.index, struct animation)->name);
 }
 
 long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d const *position, real facing, short team,

@@ -3331,6 +3331,16 @@ void actor_kill(
 	struct actor_datum *actor = actor_get(actor_index);
 	long encounter_index = actor->meta.encounter_index;
 
+#ifdef HALO_LINUX
+	/* port: a script's kill (ai_kill), which Halo 2's AI does not take as a
+	death it reacts to (h2_ai.c leader_dead_retreat) */
+	{
+		extern void h2_ai_unit_killed_by_script(long unit_index);
+
+		h2_ai_unit_killed_by_script(actor->meta.swarm ? NONE : actor->meta.unit_index);
+	}
+#endif
+
 	if (actor->meta.swarm)
 	{
 		long unit_index = actor->meta.swarm_unit_index;

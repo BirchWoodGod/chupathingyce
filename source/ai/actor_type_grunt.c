@@ -51,6 +51,10 @@ __declspec(align(4)) struct actor_type_definition actor_type_grunt=
 
 /* ---------- private code */
 
+#ifdef HALO_LINUX
+extern boolean h2_player_physics_level(void);
+#endif
+
 void grunt_decide_action(
 	long actor_index)
 {
@@ -101,6 +105,12 @@ void grunt_decide_action(
 		{
 			actor->state.action_data.flee.done_fleeing= TRUE;
 		}
+#ifdef HALO_LINUX
+		/* port: a Halo 2 Grunt's retreat ends in a cower and back on guard
+		(action_flee.c, action_guard.c), as this engine's Elites' and Jackals' */
+		if (h2_player_physics_level() && actor_action_handle_done_fleeing(actor_index))
+			return;
+#endif
 		if (actor->state.action_data.flee.unable_to_flee)
 		{
 			actor_action_handle_combat_status(actor_index, TRUE, TRUE);

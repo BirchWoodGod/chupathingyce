@@ -80,7 +80,8 @@ enum
 	CE_TYPE_SIZE = 0x3C,
 	CE_IK_SIZE = 0x40,
 	CE_SEAT_ANIMATIONS = 30,
-	CE_CLASS_ANIMATIONS = 55,
+	/* (this engine's 55 and Halo 2's 8 gestures after them: units.h) */
+	CE_CLASS_ANIMATIONS = 63,
 	/* (this engine's ten, then Halo 2's overlays units.c plays from the
 	slots after them: units.h's _unit_weapon_type_animation_h2_*) */
 	CE_TYPE_ANIMATIONS = 25,
@@ -1246,8 +1247,16 @@ static struct
 	{ 25, "aim_still_up", _make_overlay },
 	{ 26, "aim_move_up", _make_overlay },
 	{ 26, "aim_still_up", _make_overlay },
+	/* (Halo 2's dives: the AI's dive from a grenade, actions.c's impulses 8
+	10 11 - Halo 2 has no dive back) */
+	{ 4, "dive_front", _make_base },
+	{ 6, "dive_left", _make_base },
+	{ 7, "dive_right", _make_base },
 	{ 30, "evade_left", _make_base },
 	{ 31, "evade_right", _make_base },
+	/* (Halo 2's surprises: the AI's surprise, actions.c's impulses 4 5) */
+	{ 27, "surprise_front", _make_base },
+	{ 28, "surprise_back", _make_base },
 	{ 35, "stunned_front", _make_base },
 	{ 36, "stunned_back", _make_base },
 	{ 37, "stunned_left", _make_base },
@@ -1274,6 +1283,16 @@ static struct
 	{ 34, "warn", _make_base },
 	{ 40, "celebrate", _make_base },
 	{ 41, "panic", _make_base },
+	/* (Halo 2's gestures, which its vocalizations play: units.h's
+	_unit_weapon_class_animation_h2_*) */
+	{ 55, "shakefist", _make_base },
+	{ 56, "cheer", _make_base },
+	{ 57, "taunt", _make_base },
+	{ 58, "point", _make_base },
+	{ 59, "hold", _make_base },
+	{ 60, "wave", _make_base },
+	{ 61, "advance", _make_base },
+	{ 62, "fallback", _make_base },
 };
 
 /* weapon type animations */

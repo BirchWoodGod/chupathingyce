@@ -697,6 +697,7 @@ void actor_stimulus_damage(
 
 #ifdef HALO_LINUX
 extern boolean h2_ai_leader_killed(long actor_index, long dead_unit_index);
+extern boolean h2_ai_peer_deaths_own(void);
 #endif
 
 void actor_stimulus_prop_just_killed(
@@ -738,7 +739,12 @@ void actor_stimulus_prop_just_killed(
 			if (killer_prop->enemy)
 			{
 				if (killer_prop->visibility > 0 &&
-					killer_prop->quantized_facing <= _prop_facing_central)
+					killer_prop->quantized_facing <= _prop_facing_central
+#ifdef HALO_LINUX
+					/* port: a Halo 2 level's peer deaths are h2_ai.c's (peer_dead_retreat) */
+					&& !h2_ai_peer_deaths_own()
+#endif
+					)
 				{
 					real flee_chance =
 						definition->panic.panic_chance_friend_killed;

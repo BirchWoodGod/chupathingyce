@@ -54,6 +54,13 @@ symbols in this file:
 #include "ai_communication.h"
 #include "props.h"
 
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE) && !defined(HALO_VITA)
+void h2_range_stat(long actor_index, char const *key, long value);
+#define RANGE_STAT(actor_index, key, value) h2_range_stat((actor_index), (key), (long)(value))
+#else
+#define RANGE_STAT(actor_index, key, value) ((void)0)
+#endif
+
 /* ---------- constants */
 
 enum
@@ -307,6 +314,29 @@ action_guard_setup_from_fleeing(
 			action_guard_cower_retreat_timer(actor) > 0 &&
 			!state_data->cower_panicked;
 
+#ifdef HALO_LINUX
+		/* port: Halo 2's retreat ends in a cower where its flee got to
+		(action_flee.c): cowering, at least its forced cower, at most its
+		cower timeout */
+		if (flee_state->h2_retreat)
+		{
+			/* (the cower's own timers from its start, 0x1aded0: the forced
+			cower and the cower timeout, the character's retreat bounds) */
+			real forced = real_seed_random_range(get_global_random_seed_address(),
+				definition->panic.cower_time_lower_bound, definition->panic.cower_time_upper_bound);
+			real timeout = real_seed_random_range(get_global_random_seed_address(),
+				*(real const *)&definition->panic.unused[0], *(real const *)&definition->panic.unused[1]);
+
+			if (timeout < forced)
+				timeout = forced;
+			state_data->cower_ticks = (short)(timeout * 30.0f) > 0 ? (short)(timeout * 30.0f) : 1;
+			state_data->h2_cower = TRUE;
+			state_data->h2_cower_forced_ticks = (short)(forced * 30.0f);
+			state_data->h2_cower_voice_ticks = 0;
+			RANGE_STAT(actor_index, "cower_begin", state_data->cower_ticks);
+		}
+		else
+#endif
 		if (!state_data->cower_from_retreat)
 		{
 			if (state_data->cower_panicked)
@@ -573,12 +603,61 @@ static boolean action_guard_speak_post_combat(
 	return result;
 }
 
+#ifdef HALO_LINUX
+void h2_ai_behaviour_voice(long unit_index, char const *vocalization);
+
+/* port: Halo 2's cower (retail 0x1adff0) counts its time down wherever the
+actor is (this engine's cower waits for the guard's path), and while it
+cowers the actor says "cower" each 2-3 s (its vocalization 13, 0x114b60) */
+static void action_guard_h2_cower_update(
+	long actor_index,
+	struct guard_state_data *state_data)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+
+	if (!state_data->h2_cower || !state_data->cower)
+	{
+		state_data->h2_cower = FALSE;
+		return;
+	}
+	if (state_data->h2_cower_forced_ticks > 0)
+		state_data->h2_cower_forced_ticks--;
+	if (state_data->h2_cower_voice_ticks > 0)
+		state_data->h2_cower_voice_ticks--;
+	else if (actor->meta.unit_index != NONE)
+	{
+		h2_ai_behaviour_voice(actor->meta.unit_index, "cower");
+		state_data->h2_cower_voice_ticks = (short)((real_seed_random(get_global_random_seed_address()) + 2.0f) * 30.0f);
+	}
+	if (state_data->cower_ticks > 0)
+		state_data->cower_ticks--;
+	if (state_data->cower_ticks == 0)
+	{
+		actor_set_dormant(actor_index, FALSE);
+		state_data->cower = FALSE;
+		state_data->cower_panicked = FALSE;
+		state_data->cower_from_retreat = FALSE;
+		state_data->h2_cower = FALSE;
+		state_data->find_new_guard_position = TRUE;
+	}
+}
+#endif
+
 void
 action_guard_update(
 	long actor_index)
 {
 	struct actor_datum *actor = actor_get(actor_index);
 	struct guard_state_data *state_data = &actor->state.action_data.guard;
+
+#ifdef HALO_LINUX
+	if (state_data->h2_cower)
+	{
+		action_guard_h2_cower_update(actor_index, state_data);
+		if (state_data->cower)
+			return;
+	}
+#endif
 
 	if (!actor->meta.dormant &&
 		action_guard_actor_is_moving(actor) &&
