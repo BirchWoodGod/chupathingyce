@@ -553,10 +553,19 @@ static void census_report(int mode)
 
 static int tables_ensure(void)
 {
-	unsigned long count = object_header_data ? (unsigned long)object_header_data->maximum_count : 0;
+	/* (the array's maximum count is a short: a Halo 2 level's array is made
+	with more than SHORT_MAX slots and reads negative - taken as the 16 bits
+	it is; the absolute indices are 16 bits too) */
+	unsigned long count = object_header_data ? (unsigned long)(unsigned short)object_header_data->maximum_count : 0;
 
 	if (!count)
+	{
+		static int said;
+
+		if (!said++)
+			platform_log("ptick: the object header array has no maximum count (%p): the serial loop", (void *)object_header_data);
 		return 0;
+	}
 	if (count != table_count)
 	{
 		/* (the port's free asserts on NULL: the first call has nothing to free) */
@@ -574,6 +583,10 @@ static int tables_ensure(void)
 		final_at = (unsigned long *)calloc(count, sizeof(*final_at));
 		if (!gen || !foreign || !own_stamp || !logged_stamp || !gen_touched_at || !final_at)
 		{
+			static int said;
+
+			if (!said++)
+				platform_log("ptick: no memory for the side tables (%lu objects): the serial loop", count);
 			table_count = 0;
 			return 0;
 		}
