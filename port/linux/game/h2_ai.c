@@ -2549,7 +2549,8 @@ static struct
 	struct { long biped, variant; short kind; } flood_combat[4];
 	short flood_combat_count;
 	long reanimated;
-	real_point3d reanimation_bodies[16];
+	/* (the bodies an infection form goes to: Halo 2's infect impulse, flood_update) */
+	struct { real_point3d marker; long body, form; } reanimation_bodies[16];
 	short reanimation_bodies_count;
 	unsigned long unit_spawn_count_offset;
 	/* (the combat forms' feign death: Halo 2's elite and human forms') */
@@ -12838,43 +12839,33 @@ static void flood_update(void)
 
 	if (rt.flood_infection_biped == NONE || !rt.flood_combat_count)
 		return;
-	/* (each tick: an infection form with a dead combat form within 12 wu
-	goes for it, Halo 2's infection forms seeking bodies to take - pushed
-	along at 3.6 wu a second, the nearest body) */
-	if (rt.reanimation_bodies_count)
+	/* (each tick: an infection form given a body goes to it, its infection marker, a step a tick along a clear line - stopped
+	by the level's geometry, never through it) */
+	for (k = 0; k < rt.reanimation_bodies_count; k++)
 	{
-		object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
-		while ((object = object_iterator_next(&iterator)) != NULL)
+		struct object_datum *form = object_try_and_get(rt.reanimation_bodies[k].form);
+		real_point3d p, next;
+		real_vector3d step, facing;
+		real dx, dy, length;
+		struct collision_result collision;
+
+		if (!form || form->definition_index != rt.flood_infection_biped || TEST_FLAG(form->object.damage_flags, _object_dead_bit))
+			continue;
+		object_get_origin(rt.reanimation_bodies[k].form, &p);
+		dx = rt.reanimation_bodies[k].marker.x - p.x, dy = rt.reanimation_bodies[k].marker.y - p.y;
+		length = (real)sqrt(dx * dx + dy * dy);
+		if (length < 0.5f)
+			continue;
+		facing.i = dx / length, facing.j = dy / length, facing.k = 0.0f;
+		next = p;
+		next.x += 0.12f * facing.i, next.y += 0.12f * facing.j;
+		next.z += (rt.reanimation_bodies[k].marker.z - p.z) * 0.1f;
+		step.i = next.x - p.x, step.j = next.y - p.y, step.k = next.z - p.z;
+		p.z += 0.1f;
+		if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit), &p, &step,
+			rt.reanimation_bodies[k].form, &collision))
 		{
-			real_point3d p;
-			real best = 12.0f * 12.0f;
-			short b, nearest = NONE;
-
-			if (object->definition_index != rt.flood_infection_biped || TEST_FLAG(object->object.damage_flags, _object_dead_bit))
-				continue;
-			object_get_origin(iterator.index, &p);
-			for (b = 0; b < rt.reanimation_bodies_count; b++)
-			{
-				real d = distance_squared(&p, &rt.reanimation_bodies[b]);
-
-				if (d < best)
-					best = d, nearest = b;
-			}
-			if (nearest != NONE && best > 0.25f)
-			{
-				real dx = rt.reanimation_bodies[nearest].x - p.x, dy = rt.reanimation_bodies[nearest].y - p.y;
-				real length = (real)sqrt(dx * dx + dy * dy);
-
-				if (length > 0.01f)
-				{
-					real_point3d next = p;
-					real_vector3d facing = { dx / length, dy / length, 0.0f };
-
-					next.x += 0.12f * facing.i, next.y += 0.12f * facing.j;
-					next.z += (rt.reanimation_bodies[nearest].z - p.z) * 0.1f;
-					object_set_position(iterator.index, &next, &facing, NULL);
-				}
-			}
+			object_set_position(rt.reanimation_bodies[k].form, &next, &facing, NULL);
 		}
 	}
 	if (game_time_get() % 15)
@@ -12905,8 +12896,55 @@ static void flood_update(void)
 		if (q == rt.flood_combat_count)
 			continue;
 		object_get_origin(body, &at);
+		/* (Halo 2's infect impulse, retail 0x256810: a body the swarm perceives with an infection marker - front, else back -
+		facing up (only the combat forms' and the Juggernaut's models carry them: a Marine or an Elite is never taken), not
+		taken already, given to the nearest free form; the form must see it - within its vision, a clear line. Not ported:
+		the AI globals' cap of 13 at once, the props' own perception states) */
 		if (rt.reanimation_bodies_count < (short)NUMBEROF(rt.reanimation_bodies))
-			rt.reanimation_bodies[rt.reanimation_bodies_count++] = at;
+		{
+			struct object_marker marker;
+			boolean up = (object_get_marker_by_name(body, "infection front", &marker, 1) >= 1 && marker.matrix.forward.k > 0.0f) ||
+				(object_get_marker_by_name(body, "infection back", &marker, 1) >= 1 && marker.matrix.forward.k > 0.0f);
+			real best = 1.0e9f;
+			long form = NONE;
+			short f, b;
+
+			for (f = 0; up && f < infection_count; f++)
+			{
+				real_point3d p;
+				real_vector3d line;
+				struct collision_result collision;
+				struct unit_datum *u = infection[f] != NONE ? unit_get(infection[f]) : NULL;
+				long actor_index = u ? (u->unit.swarm_actor_index != NONE ? u->unit.swarm_actor_index : u->unit.actor_index) : NONE;
+				real vision = actor_index != NONE ? actor_definition_get(actor_get(actor_index)->meta.definition_index)->perception.maximum_vision_distance : 0.0f;
+				real d;
+
+				if (actor_index == NONE)
+					continue;
+				for (b = 0; b < rt.reanimation_bodies_count && rt.reanimation_bodies[b].form != infection[f]; b++)
+					;
+				if (b < rt.reanimation_bodies_count)
+					continue;
+				object_get_origin(infection[f], &p);
+				d = distance_squared(&p, &marker.matrix.position);
+				if (d >= best || d > vision * vision)
+					continue;
+				p.z += 0.1f;
+				line.i = marker.matrix.position.x - p.x, line.j = marker.matrix.position.y - p.y, line.k = marker.matrix.position.z + 0.1f - p.z;
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit), &p, &line, infection[f],
+					&collision))
+				{
+					continue;
+				}
+				best = d, form = infection[f];
+			}
+			if (form != NONE)
+			{
+				rt.reanimation_bodies[rt.reanimation_bodies_count].marker = marker.matrix.position;
+				rt.reanimation_bodies[rt.reanimation_bodies_count].body = body;
+				rt.reanimation_bodies[rt.reanimation_bodies_count++].form = form;
+			}
+		}
 		if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
 		{
 			real nearest = 1e9f;
