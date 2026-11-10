@@ -54,6 +54,24 @@ void vita_host_pin_current_thread(int core)
 	(void)core;
 }
 
+/* (mt_spin.c: the Vita's thread priorities; none here) */
+void vita_host_thread_priority_set(int priority)
+{
+	(void)priority;
+}
+
+int vita_host_thread_priority_get(void)
+{
+	return -1;
+}
+
+/* (mt_spin.c: the Vita's fourth core; none here) */
+int vita_host_fourth_core_move(const char *role)
+{
+	(void)role;
+	return -1;
+}
+
 unsigned long vita_host_thread_id(void)
 {
 	return (unsigned long)pthread_self();

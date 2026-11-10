@@ -659,6 +659,13 @@ void game_tick(
 	lights_port_recover();
 #ifdef HALO_LINUX
 	tick_phase_end(12, "player_effect_update");
+	/* (perf/parallel-tick-2) the next tick's AI lines of sight, cast ahead
+	by the tick's helpers from here (port/linux/game/ai_rays.c) */
+	{
+		extern void ai_rays_prefetch(void);
+
+		ai_rays_prefetch();
+	}
 	tick_phase_report();
 	{
 		void halo_tick_detail_report(void);

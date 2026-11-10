@@ -282,6 +282,9 @@ symbols in this file:
 
 #include "cseries.h"
 #include "actors.h"
+#ifdef HALO_LINUX
+#include "ai_rays.h" /* (perf/parallel-tick-2) */
+#endif
 #include "actor_definitions.h"
 #include "actor_iterators.h"
 #include "h2_ai_budget.h" /* port: Halo 2's AI scheduling, port/linux/game/h2_ai_budget.c */
@@ -4646,6 +4649,11 @@ void actors_update(
 	}
 #endif
 
+#ifdef HALO_LINUX
+	/* (perf/parallel-tick-2) the AI's lines of sight cast ahead by the
+	tick's helpers while the actors update (ai_rays.c) */
+	ai_rays_phase_begin();
+#endif
 	actor_iterator_new(&iterator, TRUE);
 	while ((actor = actor_iterator_next(&iterator)) != NULL)
 	{
@@ -4658,6 +4666,9 @@ void actors_update(
 			actor_update(iterator.index);
 		}
 	}
+#ifdef HALO_LINUX
+	ai_rays_phase_end();
+#endif
 #ifdef HALO_LINUX
 	/* port (Halo 2 levels, HALO_H2_CS_IN_ACTOR - nothing otherwise): the
 	command scripts of actors not updated above (h2_ai.c) */

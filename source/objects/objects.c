@@ -9,6 +9,9 @@ OBJECTS.C
 #include "cseries.h"
 #include "objects.h"
 #ifdef HALO_LINUX
+#include "ai_rays.h" /* (perf/parallel-tick-2) the AI rays' world-change hook */
+#endif
+#ifdef HALO_LINUX
 #include "render_epoch.h"
 /* the header walks below bypass data_iterator: the same test (a header the
 tick tombstoned this epoch is gone for the tick, one it created is not yet
@@ -942,10 +945,81 @@ void object_scripting_set_collideable(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (perf/parallel-tick-2) A helper thread's object marks (mt_spin.c: a
+thread beside the tick, halo_mt_parallel and not the mutator) are its own:
+a stamp per object slot in a table of the thread's, not the objects' magic
+numbers, so its collision queries neither take the marker lock (every
+parallel line of sight serialised on it before) nor touch what the tick's
+own marks read. The tick's path is as it was. */
+#include "render_epoch.h"
+static __thread struct
+{
+	unsigned long stamp;
+	unsigned long *stamps;
+	long count;
+} thread_object_marker;
+/* (objects.h object_mark_inline) nonzero between a helper's begin and end */
+__thread int halo_thread_object_marks_active;
+
+/* a helper running one of the tick's items (the render thread, which also
+walks objects under the marker while a phase is open, keeps the lock and
+the shared stamps: its session is decided at begin, held in the flag) */
+int halo_thread_marks_wanted(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0)
+		wanted = !(getenv("HALO_PTICK_THREAD_MARKS") && atoi(getenv("HALO_PTICK_THREAD_MARKS")) == 0);
+	return wanted;
+}
+
+static __inline__ int thread_object_marker_here(void)
+{
+	/* (the tick view is set on a helper only while it runs an item, and
+	stays through an item that outlives its phase) */
+	return halo_epoch_tick_view && !halo_epoch_on_mutator_inline() && halo_thread_marks_wanted();
+}
+
+static __inline__ unsigned long *thread_object_marker_slot(long object_index)
+{
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+
+	if (absolute < 0 || absolute >= thread_object_marker.count)
+		return NULL;
+	return &thread_object_marker.stamps[absolute];
+}
+
+/* (a helper's marker lock) */
+static boolean thread_object_marker_begin(void)
+{
+	long count = object_header_data ? object_header_data->maximum_count : 0;
+
+	if (!thread_object_marker_here())
+		return FALSE;
+	if (thread_object_marker.count != count)
+	{
+		/* (the array's size is the build's object count: made once; a new
+		size - none expected - leaves the old array behind, the game's free
+		being the debug allocator's) */
+		thread_object_marker.stamps = count > 0 ? (unsigned long *)malloc((size_t)count * sizeof(unsigned long)) : NULL;
+		if (thread_object_marker.stamps)
+			memset(thread_object_marker.stamps, 0, (size_t)count * sizeof(unsigned long));
+		thread_object_marker.count = thread_object_marker.stamps ? count : 0;
+		thread_object_marker.stamp = 0;
+	}
+	thread_object_marker.stamp++;
+	halo_thread_object_marks_active = 1;
+	return TRUE;
+}
+#endif
+
 void object_marker_begin(
 	void)
 {
 #ifdef HALO_LINUX
+	if (thread_object_marker_begin())
+		return;
 	halo_marker_lock(_halo_marker_object);
 #endif
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 3503, !object_globals->object_marker_initialized);
@@ -959,6 +1033,13 @@ void object_marker_begin(
 void object_marker_end(
 	void)
 {
+#ifdef HALO_LINUX
+	if (halo_thread_object_marks_active)
+	{
+		halo_thread_object_marks_active = 0;
+		return;
+	}
+#endif
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 3514, object_globals->object_marker_initialized);
 
 	object_globals->object_marker_initialized = FALSE;
@@ -1021,6 +1102,14 @@ boolean object_unmarked_function(
 	struct object_datum *object = object_get(object_index);
 	boolean result;
 
+#ifdef HALO_LINUX
+	if (halo_thread_object_marks_active)
+	{
+		unsigned long *slot = thread_object_marker_slot(object_index);
+
+		return slot ? *slot != thread_object_marker.stamp : FALSE;
+	}
+#endif
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 3526, object_globals->object_marker_initialized);
 
 	result = object->object.magic_number!=global_object_marker;
@@ -1171,6 +1260,19 @@ boolean object_mark_function(
 	boolean result;
 	struct object_datum *object = object_get(object_index);
 
+#ifdef HALO_LINUX
+	if (halo_thread_object_marks_active)
+	{
+		unsigned long *slot = thread_object_marker_slot(object_index);
+
+		if (slot && *slot != thread_object_marker.stamp)
+		{
+			*slot = thread_object_marker.stamp;
+			return TRUE;
+		}
+		return FALSE;
+	}
+#endif
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 3543, object_globals->object_marker_initialized);
 
 	if (object->object.magic_number!=global_object_marker)
@@ -1657,6 +1759,10 @@ void object_disconnect_from_map(
 {
 	struct object_header_datum *header = object_header_get(object_index);
 	struct object_datum *object = header->datum;
+
+#ifdef HALO_LINUX
+	ai_rays_world_changed_at(0);
+#endif
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 957, DATUM_INDEX_TO_IDENTIFIER(object_index));
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 958, TEST_FLAG(object->object.flags, _object_connected_to_map_bit));
@@ -2276,6 +2382,9 @@ static void object_delete_initial_recursive(
 		}
 	}
 
+#ifdef HALO_LINUX
+	ai_rays_world_changed_at(1);
+#endif
 	SET_FLAG(header->flags, _object_header_being_deleted_bit, TRUE);
 
 	object_set_visibility(object_index, FALSE);
@@ -2402,6 +2511,10 @@ void object_reconnect_to_map(
 {
 	struct object_header_datum *header = object_header_get(object_index);
 	struct object_datum *object = header->datum;
+
+#ifdef HALO_LINUX
+	ai_rays_world_changed_at(2);
+#endif
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 879, DATUM_INDEX_TO_IDENTIFIER(object_index));
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 880, !TEST_FLAG(object->object.flags, _object_connected_to_map_bit));
@@ -3121,6 +3234,9 @@ void object_compute_node_matrices(
 	long object_index)
 {
 	real_orientation cannot_interpolate_node_orientations_storage[MAXIMUM_NODES_PER_MODEL];
+#ifdef HALO_LINUX
+	ai_rays_world_changed_at(3);
+#endif
 	short node_stack[MAXIMUM_NODES_PER_MODEL];
 	real_matrix4x3 center_matrix;
 	real_matrix4x3 offset_matrix;

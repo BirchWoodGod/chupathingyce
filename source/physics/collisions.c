@@ -112,6 +112,9 @@ symbols in this file:
 #include "physics.h"
 #include "objects/object_types.h"
 #include "objects/objects.h"
+#ifdef HALO_LINUX
+extern __thread int halo_thread_object_marks_active; /* (perf/parallel-tick-2, objects.c) */
+#endif
 #include "game/game_globals.h"
 #include "math/real_math_planes.h"
 #include "scenario/fog_definitions.h"
@@ -955,9 +958,19 @@ boolean collision_test_vector(
 								header = object_header_get(object_index);
 							}
 							object = header->datum;
-							if (object->object.magic_number == global_object_marker)
-								continue;
-							object->object.magic_number = global_object_marker;
+							/* (perf/parallel-tick-2) a helper thread's marks are its
+							own (objects.c): the shared stamp untouched */
+							if (halo_thread_object_marks_active)
+							{
+								if (!object_mark_function(object_index))
+									continue;
+							}
+							else
+							{
+								if (object->object.magic_number == global_object_marker)
+									continue;
+								object->object.magic_number = global_object_marker;
+							}
 							if (object->object.next_object_index == NONE &&
 								(object_index == ignore_object_index ||
 									(TEST_FLAG(object->object.flags, _object_invisible_bit) && !collision_object_carries_collision(object)) ||
@@ -1519,9 +1532,18 @@ boolean collision_get_features_in_sphere(
 								}
 							}
 							object = object_get(object_index);
-							if (object->object.magic_number == global_object_marker)
-								continue;
-							object->object.magic_number = global_object_marker;
+							/* (perf/parallel-tick-2: as above) */
+							if (halo_thread_object_marks_active)
+							{
+								if (!object_mark_function(object_index))
+									continue;
+							}
+							else
+							{
+								if (object->object.magic_number == global_object_marker)
+									continue;
+								object->object.magic_number = global_object_marker;
+							}
 							if (object->object.next_object_index == NONE &&
 								(object_index == ignore_object_index ||
 									(TEST_FLAG(object->object.flags, _object_invisible_bit) && !collision_object_carries_collision(object)) ||

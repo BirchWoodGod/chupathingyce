@@ -37,6 +37,10 @@ void vita_host_log_memory(const char *when);
 
 /* the calling thread onto the given core (0-2) */
 void vita_host_pin_current_thread(int core);
+/* the calling thread's priority set (64..191, lower runs first) and read
+(-1 unknown) */
+void vita_host_thread_priority_set(int priority);
+int vita_host_thread_priority_get(void);
 unsigned long vita_host_thread_id(void);
 
 /* a thread of its own on the given core (0-2); 0 on success */
