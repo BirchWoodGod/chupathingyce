@@ -514,6 +514,8 @@ struct step_window
 	unsigned long order_steps = 0, overflow_steps = 0;
 	/* (steps on the workers) */
 	unsigned long threaded_steps = 0;
+	/* (perf/h2-tick-gap) steps with no body awake, Jolt's update not run */
+	unsigned long idle_steps = 0;
 } window;
 
 /* (HALO_JOLT_HASH=1: every body's position, rotation and velocities after
@@ -1496,6 +1498,29 @@ void physics_jolt_step(float dt, int collision_steps)
 	}
 	if (ragdolls_only && active > 0)
 		window.ragdoll_only_steps++;
+	/* (perf/h2-tick-gap) no body awake: nothing a step could move. Jolt's
+	update then only runs its job system and the broad phase's upkeep (on
+	the dev Vita 0.17-0.19 ms every quiet tick, 0.003 on a PC), and leaves
+	every body as it is - a body added, moved or given a velocity asleep
+	stays asleep until something activates it, in the update or not; a
+	contact only ends on an awake body's step. So the step is left out
+	(HALO_JOLT_IDLE_STEP=1 runs it as before; HALO_JOLT_HASH shows the
+	state the same either way). The hulls' notes are cleared above as
+	for any step, the counters count it */
+	static int idle_step = -1;
+	if (idle_step < 0)
+		idle_step = getenv("HALO_JOLT_IDLE_STEP") && atoi(getenv("HALO_JOLT_IDLE_STEP"));
+	if (active == 0 && !idle_step)
+	{
+		window.idle_steps++;
+		window.steps++;
+		the_world->steps++;
+		if (jolt_hash_on < 0)
+			jolt_hash_on = getenv("HALO_JOLT_HASH") && atoi(getenv("HALO_JOLT_HASH"));
+		if (jolt_hash_on)
+			jolt_hash_step();
+		return;
+	}
 	/* (tests: a run begun with workers stops using them at "@set
 	HALO_JOLT_THREADS 0" and uses them again at a nonzero value - the whole
 	frame's A/B within one run; the workers are made only with the world) */
@@ -1607,9 +1632,9 @@ void halo_jolt_timing_report(void)
 		(double)window.active_layer[layers::RAGDOLL] / (double)window.steps,
 		window.ragdolls_max, (double)memory.now / 1048576.0, (double)memory.peak / 1048576.0, knob.collision_steps,
 		knob.velocity_steps, knob.position_steps);
-	platform_log("jolt-steps: %lu of %lu with only ragdoll parts awake | %d worker threads, %lu steps on them (hull contacts whose order could "
+	platform_log("jolt-steps: %lu of %lu with only ragdoll parts awake, %lu idle (no body awake, not run) | %d worker threads, %lu steps on them (hull contacts whose order could "
 		"matter %lu, past the room %lu) | state hash %016llx (%lu steps)",
-		window.ragdoll_only_steps, window.steps, knob.threads, window.threaded_steps, window.order_steps, window.overflow_steps,
+		window.ragdoll_only_steps, window.steps, window.idle_steps, knob.threads, window.threaded_steps, window.order_steps, window.overflow_steps,
 		jolt_hash_on > 0 ? jolt_state_hash : 0ULL,
 		(unsigned long)the_world->steps);
 	window = step_window();

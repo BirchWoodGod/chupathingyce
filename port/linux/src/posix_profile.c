@@ -40,6 +40,15 @@ unsigned long long vita_host_time_us(void)
 	return (unsigned long long)now.tv_sec * 1000000ULL + (unsigned long)now.tv_nsec / 1000UL;
 }
 
+/* (tick_thread.c) the calling thread's CPU time, microseconds */
+unsigned long long vita_host_thread_run_us(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+	return (unsigned long long)now.tv_sec * 1000000ULL + (unsigned long)now.tv_nsec / 1000UL;
+}
+
 void vita_host_sleep_us(unsigned long microseconds)
 {
 	struct timespec wait;

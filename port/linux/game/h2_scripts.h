@@ -217,4 +217,26 @@ void h2_scripts_set_bsp_switcher(
 	boolean (*switcher)(short h2_bsp_index),
 	short (*current)(void));
 
+
+/* (perf/h2-tick-gap, HALO_TICK_PROFILE) hs_update's parts, timed:
+hs_runtime.c marks the script threads' walk and the lists' collection,
+h2_scripts_update the rest and reports ("hs-split") */
+enum
+{
+	_hs_split_threads,
+	_hs_split_list_gc,
+	_hs_split_h2_ai,
+	_hs_split_dialogue,
+	_hs_split_kill_volumes,
+	_hs_split_devices,
+	_hs_split_out_of_world,
+	_hs_split_triggers,
+	_hs_split_skulls,
+	_hs_split_cinematics,
+	_hs_split_variables,
+	_hs_split_rest,
+	NUMBER_OF_HS_SPLITS
+};
+void h2_scripts_split_mark(int step);
+
 #endif

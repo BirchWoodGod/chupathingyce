@@ -169,6 +169,19 @@ void vita_host_thread_priority_set_other(long id, int priority)
 		sceKernelChangeThreadPriority((SceUID)id, priority);
 }
 
+/* (tick_thread.c) the calling thread's kernel run time, microseconds: its
+wall time less this is time another thread had its core */
+unsigned long long vita_host_thread_run_us(void)
+{
+	SceKernelThreadInfo info;
+
+	memset(&info, 0, sizeof(info));
+	info.size = sizeof(info);
+	if (sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) < 0)
+		return 0;
+	return (unsigned long long)info.runClocks;
+}
+
 int vita_host_thread_priority_get(void)
 {
 	SceKernelThreadInfo info;
