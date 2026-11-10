@@ -57,6 +57,13 @@ no campaign characters.
     crash VEHICLE SPEED fwd|down        a vehicle dropped from 5 wu (down) or driven at the nearest wall (fwd) at SPEED wu/s
     stand X Y Z YAW / sight / scan R S / variants / tags GROUP [FILTER]   (ours only) place the player, how far a level shot goes,
                                         find level open ground, list the level's actors, list tags
+    watch NAME|@SQUAD SECONDS [see=S] [flee=S] [unflee=S] [kill=S] [other=SQ kill2=S] [every=T]   one layout actor (alone) or a level squad (its own orders and
+                                        zones) over time: a row every T ticks to range-track.tsv - place, horizontal speed, (ours) animation,
+                                        frame, action, combat status, fire state, emotions; the player made known at S, ai_debug_flee_always
+                                        on/off, killed. Both engines log the voices: ours each vocalization chosen and its Halo 2 line ("-":
+                                        none), the real runner the tag test's ai_dialogue_log_dump counts per phase
+    fight SECONDS SQUAD...              level squads placed together, left to fight (voices + living counts every 5 s), erased
+    hs LINE                             a console line
     exit
 
 `fire`: per pull the damage the target took is sampled (shield and body, as a share of the maximum), because the real

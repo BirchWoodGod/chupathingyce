@@ -2109,6 +2109,23 @@ short actor_select_firing_position(
 		short firing_position_count= 0;
 		boolean any_in_range= FALSE;
 
+#ifdef HALO_LINUX
+		/* port: a Halo 2 actor seated as a passenger asks for no firing
+		position (the assert below halted 03a's harness once Halo 2's AI moved
+		by root motion: an action of its own still running for a rider);
+		logged, none given */
+		if (actor->input.vehicle_passenger)
+		{
+			static long logged= 0;
+
+			if (logged++<8)
+			{
+				platform_log("ai: actor %lx, a vehicle passenger, asked for a firing position (action %d): none",
+					(unsigned long)actor_index, (int)actor->state.action);
+			}
+			return NONE;
+		}
+#endif
 		match_assert(
 			"c:\\halo\\SOURCE\\ai\\actor_firing_position.c",
 			1552,

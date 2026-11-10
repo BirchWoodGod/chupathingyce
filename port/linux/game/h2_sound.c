@@ -272,19 +272,19 @@ static struct
 	carried: every death this engine names has a line, none falls back to
 	the stand-in's - the Chief's - voice) */
 	{ 17, "20_cry\\dth_slw" }, { 19, "20_cry\\dth_fall" }, { 14, "20_cry\\dth" }, { 17, "20_cry\\dth" }, { 15, "20_cry\\dth" },
-	{ 7, "20_cry\\pain_mjr" }, { 108, "01_alert\\seefoe" }, { 117, "02_danger\\warn_incmn_grnd" }, { 53, "07_exclaim\\chr_kllfoe" },
+	{ 7, "20_cry\\pain_mjr" }, { 8, "20_cry\\pain_shld" }, { 108, "01_alert\\seefoe" }, { 117, "02_danger\\warn_incmn_grnd" }, { 53, "07_exclaim\\chr_kllfoe" },
 	{ 154, "16_taunt\\tnt" }, { 16, "20_cry\\dth_fall" }, { 9, "20_cry\\pain_fall" }, { 10, "21_yelp\\panic" },
 	{ 115, "03_strike\\strk_grnd" }, { 96, "07_exclaim\\lmnt_deadally" }, { 110, "01_alert\\foundfoe" }, { 111, "01_alert\\seefoe_srprs" },
 	{ 109, "01_alert\\morefoe" }, { 177, "21_yelp\\srprs" }, { 156, "06_outburst\\fear_rtrt" }, { 179, "22_roar\\melee" },
 	{ 180, "22_roar\\dive" }, { 188, "19_gloat\\glt" }, { 55, "08_judge\\prs_plr_kll" }, { 31, "08_judge\\scld_plr_hrtme" },
 	{ 29, "08_judge\\scld" }, { 148, "13_player\\grt_plr" }, { 131, "04_search\\srchstart" }, { 189, "05_postcombat\\chkfoebdy" },
-	{ 163, "14_vehicle\\entervcl" }, { 143, "11_group\\cvrme" }, { 178, "22_roar\\brsrk" }, { 8, "20_cry\\pain_mdm" },
+	{ 163, "14_vehicle\\entervcl" }, { 143, "11_group\\cvrme" }, { 178, "22_roar\\brsrk" },
 };
 
 /* (the flat voices') a line by another name */
 static struct { char const *line, *flat; } const h2_voice_flat[] =
 {
-	{ "pain_mdm", "pain_shld" }, { "chr_kllfoe", "chr" }, { "warn_incmn_grnd", "warn" }, { "strk_grnd", "strk" },
+	{ "chr_kllfoe", "chr" }, { "warn_incmn_grnd", "warn" }, { "strk_grnd", "strk" },
 	{ "lmnt_deadally", "whn" }, { "seefoe_srprs", "srprs" }, { "morefoe", "seefoe" }, { "fear_rtrt", "flee" },
 	{ "prs_plr_kll", "prs" }, { "scld_plr_hrtme", "scld" }, { "grt_plr", "grt" }, { "chkfoebdy", "pstcmbt" },
 	{ NULL, NULL }
@@ -2806,6 +2806,14 @@ void h2_sounds_map_loaded(
 						struct h2_snd_range range;
 						int flat;
 
+						long k2;
+
+						/* (a line two vocalizations share - the plain death of three - kept once: the voice's budget
+						is VOICE_GROUPS_EACH groups, and the copies pushed the table's last lines out) */
+						for (k2 = 0; k2 < k && strcmp(h2_voice_lines[k2].line, h2_voice_lines[k].line); k2++)
+							;
+						if (k2 < k)
+							continue;
 						for (flat = 0; flat < 2; flat++)
 						{
 							h2_voice_name(voice, h2_voice_lines[k].line, flat, line, sizeof(line));
@@ -2814,7 +2822,13 @@ void h2_sounds_map_loaded(
 								break;
 						}
 						if (flat == 2)
+						{
+							if (getenv("HALO_H2_VOICE_LOG"))
+								platform_log("h2 sound: voice %s: no line %s in the level", voice, h2_voice_lines[k].line);
 							continue;
+						}
+						if (getenv("HALO_H2_VOICE_LOG"))
+							platform_log("h2 sound: voice %s: line %s (kept so far %ld)", voice, line, kept);
 						/* (its variants - the sound's permutations - VOICE_VARIANTS at
 						most, each "<line>#<n>", the group's line that permutation) */
 						if (caches.gestalt[which] && h2_gestalt_sound(caches.gestalt[which], tag.address, &snd) && snd.range_count > 0 &&

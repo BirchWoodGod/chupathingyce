@@ -1807,6 +1807,31 @@ extern boolean h2_player_physics_level(void);
 #endif
 
 #ifdef HALO_LINUX
+/* port: Halo 2's AI moves by its animations' root motion - a Grunt's combat
+run 1.26 wu/s, a Jackal's 2.91, an Elite's 2.22, a patrol walk 0.4-0.5 -;
+only a player moves at the globals' speeds. This engine makes Halo 2's
+bipeds on the stock multiplayer biped, which uses player physics: every AI
+ran at the player's 2.25 / 2.0 wu/s (and walked at its walking speed). Test
+range, 05a's landing zone, the H2EK tag test: Grunts 1.24-1.36 wu/s,
+Jackals 2.79-2.83, Elites 2.17-2.33 - each its animation's root motion; ours
+2.0-2.2 for all three (AUDIT h2audit2-runs). An actor's biped on a Halo 2
+level whose animation now carries root motion moves by it, as Halo CE's
+own non-player bipeds do; one without it (a graph's move with no frame
+info) keeps the player's speeds. HALO_H2_AI_PLAYER_SPEEDS=1: the old rule */
+static boolean biped_h2_ai_root_motion(
+	struct biped_datum const *biped,
+	struct animation const *animation)
+{
+	static int old = -1;
+
+	if (old < 0)
+		old = getenv("HALO_H2_AI_PLAYER_SPEEDS") != NULL;
+	return !old && animation != NULL && animation->frame_info_type != _animation_frame_info_none &&
+		biped->unit.player_index == NONE && biped->unit.actor_index != NONE && h2_player_physics_level();
+}
+#endif
+
+#ifdef HALO_LINUX
 static int biped_trace_jump(void)
 {
 	static int trace = -1;
@@ -5194,6 +5219,9 @@ static void biped_update_moving(
 	struct biped_datum *biped;
 	real movement_scale;
 	word in_flags;
+#ifdef HALO_LINUX
+	struct animation const *root_motion_animation = NULL;
+#endif
 
 	biped = biped_get(biped_index);
 
@@ -5309,6 +5337,9 @@ static void biped_update_moving(
 		}
 
 		physics.movement_desired = *global_zero_vector3d;
+#ifdef HALO_LINUX
+		root_motion_animation = NULL;
+#endif
 		if (biped->object.animation.state.index != NONE &&
 			(TEST_FLAG(biped->object.damage_flags, _object_dead_bit) ||
 			!TEST_FLAG(definition->biped.flags, _biped_flying_bit)) &&
@@ -5328,6 +5359,9 @@ static void biped_update_moving(
 				&animation_graph->animations,
 				biped->object.animation.state.index,
 				struct animation);
+#ifdef HALO_LINUX
+			root_motion_animation = animation_definition;
+#endif
 
 			switch (animation_definition->frame_info_type)
 			{
@@ -5429,7 +5463,11 @@ static void biped_update_moving(
 			TEST_FLAG(biped->object.damage_flags, _object_dead_bit))
 		{
 			if (!TEST_FLAG(definition->biped.flags, _biped_uses_player_physics_bit) ||
-				biped->unit.animation.state == _unit_state_user_animation)
+				biped->unit.animation.state == _unit_state_user_animation
+#ifdef HALO_LINUX
+				|| biped_h2_ai_root_motion(biped, root_motion_animation)
+#endif
+				)
 			{
 				if (!TEST_FLAG(biped->biped.flags, _biped_slipping_bit) &&
 					!TEST_FLAG(biped->biped.flags, _biped_airborne_bit))
