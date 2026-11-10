@@ -283,6 +283,7 @@ Each logs what it did ("forge: ...").
 #include "../src/lang.h"
 #include "map_checks.h"
 #include "../src/forge_store.h"
+#include "../src/p2p_fileshare.h"
 #include "ark_editor_hook.h"
 
 #include <stdarg.h>
@@ -983,6 +984,9 @@ static struct
 	once the player has spawned (round_pending), the monitor again where it
 	was if it flew (round_monitor, round_camera) */
 	volatile boolean round_requested;
+	/* (the Forge menu's FIREFIGHT STARTER LAYOUT: placed at the next
+	forge_update around the camera, forge_editor_template_firefight) */
+	volatile boolean template_requested;
 	boolean round_resetting;
 	boolean round_pending;
 	boolean round_monitor;
@@ -5756,6 +5760,12 @@ void forge_ai_all_request(
 	forge_globals.ai_all_requested = TRUE;
 }
 
+void forge_template_request(
+	void)
+{
+	forge_globals.template_requested = TRUE;
+}
+
 short forge_ai_all_state(
 	void)
 {
@@ -5878,6 +5888,7 @@ void forge_map_reset(
 	forge_globals.clear_ai_requested = _forge_clear_ai_none;
 	forge_globals.delete_group_requested = 0;
 	forge_globals.round_requested = FALSE;
+	forge_globals.template_requested = FALSE;
 	forge_globals.round_resetting = FALSE;
 	/* (the spawn points kept; a new round's first spawns at its initial
 	spawns again) */
@@ -5925,6 +5936,7 @@ void forge_map_loaded(
 	forge_globals.deleted_count = 0;
 	forge_globals.notice[0] = 0;
 	forge_globals.round_requested = FALSE;
+	forge_globals.template_requested = FALSE;
 	forge_globals.round_resetting = FALSE;
 	forge_globals.round_pending = FALSE;
 	forge_globals.ai_all_requested = FALSE;
@@ -6429,6 +6441,27 @@ void forge_update(
 	if (forge_globals.game_active && forge_globals.ai_shots_counted)
 		forge_ai_shots_update();
 #endif
+	/* (the Forge menu's FIREFIGHT STARTER LAYOUT: the starter layout around
+	the monitor's camera - the layout's own markers, saved with the map
+	variant as every placed marker is) */
+	if (forge_globals.template_requested)
+	{
+		real_point3d position;
+		real_vector3d forward;
+
+		forge_globals.template_requested = FALSE;
+		if (forge_net_client())
+			forge_notice("%s", T("Only the host can place the starter layout"));
+		else if (forge_camera_get(&position, &forward))
+		{
+			short placed = forge_editor_template_firefight(&position, &forward);
+
+			if (placed)
+				forge_notice(T("Firefight starter layout placed: %d markers. Move them, then play FIREFIGHT on this map variant"), placed);
+			else
+				forge_notice("%s", T("No room in the layout for the starter layout"));
+		}
+	}
 	/* (ALL AI, CLEAR AI, NEW ROUND in a network game: the host's to make; a
 	client asks it, the host checks and makes it and says what came of it -
 	a host of insider.21 or before takes none: only the host can then) */
@@ -7938,6 +7971,12 @@ boolean forge_command(
 	/* ("editor ...": Ark Editor's own commands, ark_editor_hook.h) */
 	if (!strcmp(word, "editor"))
 		return ark_editor_command(rest);
+	/* ("template": the Forge menu's FIREFIGHT STARTER LAYOUT, as the menu asks it) */
+	if (!strcmp(word, "template"))
+	{
+		forge_template_request();
+		return TRUE;
+	}
 	platform_log("forge: unknown command %s", word);
 	return FALSE;
 }

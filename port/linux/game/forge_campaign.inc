@@ -24,12 +24,17 @@ Nothing here runs outside a Forge game (forge_globals.game_active).
 */
 
 #define FORGE_BOUNDARY_RETURN_SECONDS 10
-#define FORGE_CAMPAIGN_CLEAR_TICK 2
+#define FORGE_CAMPAIGN_CLEAR_TICK 0
+/* the clear watched this long for scripts that begin late, cleared at most this often */
+#define FORGE_CAMPAIGN_CLEAR_WATCH_TICKS (20 * TICKS_PER_SECOND)
+#define FORGE_CAMPAIGN_CLEARS_MOST 4
 
 static struct
 {
-	/* the mission's scripts and AI gone for this map */
+	/* the mission's scripts and AI gone for this map; how many times they
+	were cleared (a script that began late is cleared again) */
 	boolean cleared;
+	short clears;
 	/* the local player's time inside a wall: when it stepped in (0: out) */
 	long inside_since;
 	short said_seconds;
@@ -51,17 +56,26 @@ static void forge_campaign_map_loaded(
 	csmemset(&forge_campaign, 0, sizeof(forge_campaign));
 }
 
-/* the mission's scripts ended and its AI erased, once the game runs */
+/* the mission's scripts ended and its AI erased, once the game runs. Watched
+for the first seconds: a mission's startup script that began after the first
+clear (a load that stalled - the scene packs built on a first run - let a30's
+opening cinematic run on, its camera becoming the editor's) is ended again
+and the camera, input and HUD given back once more */
 static void forge_campaign_clear_update(
 	void)
 {
 	long hs_runtime_end_all_threads(void);
+	long ended;
 
-	if (forge_campaign.cleared || !game_in_progress())
+	if (!game_in_progress())
 		return;
 	if (game_time_get() < FORGE_CAMPAIGN_CLEAR_TICK)
 		return;
-	hs_runtime_end_all_threads();
+	if (forge_campaign.cleared && (game_time_get() > FORGE_CAMPAIGN_CLEAR_WATCH_TICKS || forge_campaign.clears >= FORGE_CAMPAIGN_CLEARS_MOST))
+		return;
+	ended = hs_runtime_end_all_threads();
+	if (forge_campaign.cleared && !ended)
+		return;
 	hs_compile_and_evaluate("ai_erase_all");
 	/* (what a script may have taken before it was ended) */
 	hs_compile_and_evaluate("cinematic_stop");
@@ -69,10 +83,12 @@ static void forge_campaign_clear_update(
 	hs_compile_and_evaluate("player_enable_input 1");
 	hs_compile_and_evaluate("show_hud 1");
 	hs_compile_and_evaluate("fade_in 0 0 0 0");
+	forge_campaign.clears++;
+	platform_log("forge campaign: %s: the mission's scripts ended (%ld thread%s) and its AI erased at tick %ld (a %s game on a campaign map; "
+		"the game engine %s)%s", tag_get_name(global_scenario_index), ended, ended == 1 ? "" : "s", game_time_get(),
+		forge_modes.running || forge_modes.pending ? "FIREFIGHT" : "Forge", game_engine_running() ? "running" : "NOT running",
+		forge_campaign.cleared ? " - again: a script had begun after the first clear" : "");
 	forge_campaign.cleared = TRUE;
-	platform_log("forge campaign: %s: the mission's scripts ended and its AI erased at tick %ld (a %s game on a campaign map; the "
-		"game engine %s)", tag_get_name(global_scenario_index), game_time_get(), forge_modes.running || forge_modes.pending ? "FIREFIGHT" :
-		"Forge", game_engine_running() ? "running" : "NOT running");
 }
 
 /* whether a point is inside a boundary's box (its ground to its height) */

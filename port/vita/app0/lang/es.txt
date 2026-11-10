@@ -3873,3 +3873,7 @@
 "A LIFE LOST" = "SE PIERDE UNA VIDA"
 "ALLIED AI" = "IA ALIADA"
 "WEAPONS BACK BETWEEN ROUNDS" = "ARMAS REPUESTAS ENTRE RONDAS"
+"FIREFIGHT STARTER LAYOUT" = "DISEÑO INICIAL DE TIROTEO"
+"Only the host can place the starter layout" = "Solo el anfitrión puede colocar el diseño inicial"
+"Firefight starter layout placed: %d markers. Move them, then play FIREFIGHT on this map variant" = "Diseño inicial de Tiroteo colocado: %d marcadores. Muévelos y juega TIROTEO en esta variante de mapa"
+"No room in the layout for the starter layout" = "No hay sitio en el diseño para el diseño inicial"

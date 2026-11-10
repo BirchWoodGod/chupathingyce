@@ -132,6 +132,13 @@ char const *scene_packs_owner(
 unsigned long long scene_packs_recipe_hash(
 	char const *name);
 
+/* whether a recipe's own tags (its "tag" lines) name a tag by its file
+name ("grunt minor plasma pistol"): what the pack brings to a map that
+lacks it (the mode layouts' squad checks, forge_editor.inc) */
+boolean scene_packs_recipe_has_tag_named(
+	char const *name,
+	char const *tag_name);
+
 /* whether every tag of a recipe's own (its "tag" lines) is a tag of the
 loaded map already (its pack would bring none of its objects) */
 boolean scene_packs_recipe_covered(

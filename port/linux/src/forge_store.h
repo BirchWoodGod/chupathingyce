@@ -96,6 +96,16 @@ int forge_store_rename(
 	char *why,
 	int why_size);
 
+/* a map variant's file copied to the Forge folder's export/ as
+<map>_<file> (a card, a mail, another File Share); its path in path. 1, or
+0 with why */
+int forge_store_export(
+	char const *map_name,
+	char const *file_name,
+	char *path,
+	int path_size,
+	char *why,
+	int why_size);
 /* whether a map variant's file is there */
 int forge_store_exists(
 	char const *map_name,

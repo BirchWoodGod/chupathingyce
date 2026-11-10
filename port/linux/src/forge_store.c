@@ -641,3 +641,55 @@ void forge_store_date_now(
 	snprintf(date, (size_t)size, "%04d-%02d-%02d %02d:%02d", local->tm_year + 1900, local->tm_mon + 1, local->tm_mday,
 		local->tm_hour, local->tm_min);
 }
+
+int forge_store_export(
+	char const *map_name,
+	char const *file_name,
+	char *path,
+	int path_size,
+	char *why,
+	int why_size)
+{
+	char root[FORGE_STORE_PATH_SIZE], from[FORGE_STORE_PATH_SIZE + 160], to[FORGE_STORE_PATH_SIZE + 160];
+	FILE *in, *out;
+	unsigned char buffer[4096];
+	size_t got;
+
+	if (why_size > 0)
+		why[0] = 0;
+	if (path_size > 0)
+		path[0] = 0;
+	if (!forge_file_map_name_valid(map_name) || !forge_file_name_valid(file_name))
+	{
+		snprintf(why, (size_t)why_size, "%s", "not a map variant's name");
+		return 0;
+	}
+	if (!forge_store_root(root, sizeof(root)))
+	{
+		snprintf(why, (size_t)why_size, "%s", "no Forge folder");
+		return 0;
+	}
+	snprintf(from, sizeof(from), "%s/%s/%s", root, map_name, file_name);
+	snprintf(to, sizeof(to), "%s/export", root);
+	posix_make_directory(to);
+	snprintf(to, sizeof(to), "%s/export/%s_%s", root, map_name, file_name);
+	in = fopen(from, "rb");
+	if (!in)
+	{
+		snprintf(why, (size_t)why_size, "%s cannot be read", from);
+		return 0;
+	}
+	out = fopen(to, "wb");
+	if (!out)
+	{
+		fclose(in);
+		snprintf(why, (size_t)why_size, "%s cannot be written", to);
+		return 0;
+	}
+	while ((got = fread(buffer, 1, sizeof(buffer), in)) > 0)
+		fwrite(buffer, 1, got, out);
+	fclose(in);
+	fclose(out);
+	snprintf(path, (size_t)path_size, "%s", to);
+	return 1;
+}

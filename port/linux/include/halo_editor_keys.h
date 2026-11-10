@@ -57,6 +57,11 @@ enum
 	/* the digits 1 to 9: bit HALO_EDITOR_KEY_1 + digit - 1 */
 	HALO_EDITOR_KEY_1,
 	HALO_EDITOR_KEY_9 = HALO_EDITOR_KEY_1 + 8,
+	/* (step 3: typed numbers) 0, minus, period, backspace */
+	HALO_EDITOR_KEY_0,
+	HALO_EDITOR_KEY_MINUS,
+	HALO_EDITOR_KEY_PERIOD,
+	HALO_EDITOR_KEY_BACKSPACE,
 	NUMBER_OF_HALO_EDITOR_KEYS
 };
 

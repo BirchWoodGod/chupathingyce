@@ -432,6 +432,9 @@ enum
 forge_update: off when the row shows ON or MIXED, on when it shows OFF;
 the characters placed after it get the same, those the game spawns too
 (a carrier's infection forms) */
+/* (the Forge menu's FIREFIGHT STARTER LAYOUT) */
+void forge_template_request(
+	void);
 void forge_ai_all_request(
 	void);
 short forge_ai_all_state(
@@ -969,5 +972,42 @@ long forge_editor_lobby_camera_set(
 boolean forge_editor_lobby_camera_get(
 	real_point3d *position,
 	real_vector3d *forward);
+
+/* ---------- step 3 (Nov 10 2026): AI reachability, drop point clearance,
+the Firefight starter layout */
+
+/* whether the AI can walk from the layout's Initial Spawn (its first player
+spawn) to a marker, by the map's pathfinding: 1 yes, 0 no, NONE not known
+yet (the checks test one pair each time they run) or not a walked-to kind */
+short forge_editor_marker_reachable(
+	long id);
+/* whether a drop point has open sky over it for a dropship to come down
+(FALSE with why: what is in the way) */
+boolean forge_editor_drop_point_clear(
+	long id,
+	char *why,
+	int why_size);
+/* the Firefight starter layout around a point looking a way: an initial
+spawn there, a respawn either side, three enemy zones and a drop point
+ahead, all on the ground (Ark Editor's "Firefight on this map"; Forge's
+menu). How many markers were placed */
+short forge_editor_template_firefight(
+	real_point3d const *position,
+	real_vector3d const *forward);
+/* File Share: whether the layout's saved file is marked shared with
+friends; marked or unmarked (FALSE with why); and the saved file copied
+to the Forge folder's export/ as <map>_<file> (its path in path), for a
+card, a mail, a File Share of another kind */
+boolean forge_editor_shared(
+	void);
+boolean forge_editor_share(
+	boolean on,
+	char *why,
+	int why_size);
+boolean forge_editor_export(
+	char *path,
+	int path_size,
+	char *why,
+	int why_size);
 
 #endif

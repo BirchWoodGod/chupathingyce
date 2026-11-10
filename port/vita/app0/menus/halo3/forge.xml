@@ -60,6 +60,8 @@ The art is this folder's own (tools/halo3_menu_art.py). -->
 		<string text="DELETE ALL"/>
 		<string text="Delete"/>
 		<string text="{footer}Select"/>
+		<!-- 21 (the mode layouts, step 3) -->
+		<string text="FIREFIGHT STARTER LAYOUT"/>
 	</strings>
 
 	<!-- the object browser: its rows (a name, a count), written by port forge browser -->
@@ -232,6 +234,11 @@ The art is this folder's own (tools/halo3_menu_art.py). -->
 	<widget name="h3/forge/pause/newround" type="text" width="220" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/forge_menu" string_index="14">
 		<on event="a" run="port forge new round" close="all"/>
 	</widget>
+	<!-- (the mode layouts, step 3) a Firefight starter layout around the monitor: an initial spawn, two
+	     respawns, three enemy zones and a drop point, on the ground (forge_editor_template_firefight) -->
+	<widget name="h3/forge/pause/template" type="text" width="220" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/forge_menu" string_index="21">
+		<on event="a" run="port forge template" close="all"/>
+	</widget>
 	<widget name="h3/forge/pause/leave" type="text" width="220" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/forge_menu" string_index="5">
 		<on event="a start" open="h3/forge/leave/screen"/>
 	</widget>
@@ -250,15 +257,16 @@ The art is this folder's own (tools/halo3_menu_art.py). -->
 		<child widget="h3/forge/pause/clearall" x="0" y="220"/>
 		<child widget="h3/forge/pause/deleteall" x="0" y="240"/>
 		<child widget="h3/forge/pause/newround" x="0" y="260"/>
-		<child widget="h3/forge/pause/leave" x="0" y="280"/>
+		<child widget="h3/forge/pause/template" x="0" y="280"/>
+		<child widget="h3/forge/pause/leave" x="0" y="300"/>
 	</widget>
 	<widget name="h3/forge/pause/title" type="text" left="56" top="49" width="540" height="26" font="h3/font_title" color="#FFF4F4F4">
 		<data input="port forge title"/>
 	</widget>
-	<!-- (15 rows with 1.2.0's COMMAND and 1.1.3's DELETE ALL: the column starts under the rule) -->
-	<widget name="h3/forge/pause/column" left="48" top="90" width="236" height="308" bitmap="h3/column"/>
+	<!-- (16 rows with 1.2.0's COMMAND, 1.1.3's DELETE ALL and the mode layouts' STARTER LAYOUT: the column starts under the rule) -->
+	<widget name="h3/forge/pause/column" left="48" top="90" width="236" height="328" bitmap="h3/column"/>
 	<!-- (what the last thing asked came to, and the map variant played: port forge title writes it) -->
-	<widget name="h3/forge/pause/status" type="text" left="56" top="402" width="488" height="36" font="h3/font_small" color="#FF9FD8FF"/>
+	<widget name="h3/forge/pause/status" type="text" left="56" top="422" width="488" height="36" font="h3/font_small" color="#FF9FD8FF"/>
 	<widget name="h3/forge/pause/controls_panel" left="300" top="140" width="320" height="224" bitmap="h3/panel"/>
 	<widget name="h3/forge/pause/controls_caption" type="text" left="312" top="146" width="296" height="16" font="h3/font_small" color="#FF9FB6CC" string_list="h3/forge_menu" string_index="6"/>
 	<widget name="h3/forge/pause/controls_rule" left="312" top="164" width="296" height="2" bitmap="h3/rule"/>

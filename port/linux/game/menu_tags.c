@@ -480,6 +480,7 @@ static char const *const port_function_names[] =
 	"port h3 steam row", "port h3 steam back",
 	"port command side",
 	"port hub remind", "port hub default", "port hub ask back",
+	"port forge template",
 };
 
 /* the port's game data functions (menu_functions.c), from
