@@ -3740,6 +3740,14 @@ boolean actor_action_consider_grenade(
 			{
 				/* (its styles have no grenade impulse: an Elite's) */
 			}
+			else if (h2_player_physics_level() && !catch_skull &&
+				unit_get(actor->meta.unit_index)->unit.animation.base_seat_index != 2 /* (stand: units.c base_seat_labels) */)
+			{
+				/* (Halo 2 throws with the throw animation of the stance it is in,
+				0x255b10's overlay_get: Halo 2's graphs have it standing (combat)
+				only - a Grunt crouched behind cover, or walking its patrol, does
+				not throw) */
+			}
 			else if (h2_player_physics_level() && !catch_skull)
 			{
 				real delay = variant_definition->grenade_combat.throw_grenade_delay *
