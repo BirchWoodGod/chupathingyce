@@ -32,12 +32,12 @@ speculation of its tree runs), foreign[] with the serial side's writes to
 it (its tree's serial update, odd while it runs; a write into it by another
 root's serial update - damage, an attach; its creation or deletion), and
 final_at[] holds the tick its tree's update was committed in. A read logged
-as (object, gen, foreign, untouched) is valid at the reader's serial point
-when: the object was untouched this tick as it was read, foreign is where it
-was, and its tree is not final (the serial reader sees it before its update
-too: its update comes later or not at all) - or it was touched (the reader
-saw a pending speculation's result), gen and foreign are where they were,
-and its tree is final (that result was kept, in order). */
+as (object, gen, foreign, gen-touched, saw-final) is valid at the reader's
+serial point when foreign is where it was and: the bytes seen were a
+speculation's (gen-touched) and that tree is final now with gen unchanged
+(the result was kept, in order) - or the tree is final now exactly if it was
+final as read (its update did not come between the read and this point: the
+serial reader sees the same before or after). */
 
 #include <setjmp.h>
 #include <stddef.h>
@@ -215,7 +215,9 @@ struct sphere
 struct read_entry
 {
 	unsigned short absolute_index;
-	unsigned short untouched;
+	/* as read: its tree's speculation had run this tick (the bytes seen are
+	a speculation's), and its tree was final already */
+	unsigned char gen_touched, saw_final;
 	unsigned gen, foreign;
 };
 
@@ -315,7 +317,7 @@ static unsigned long update_serial;
 
 /* the side tables by absolute object index */
 static unsigned *gen, *foreign, *own_stamp, *logged_stamp;
-static unsigned long *touched_at, *final_at;
+static unsigned long *gen_touched_at, *final_at;
 static unsigned long table_count;
 
 /* the relink events of this tick */
@@ -555,15 +557,15 @@ static int tables_ensure(void)
 		if (foreign) free(foreign);
 		if (own_stamp) free(own_stamp);
 		if (logged_stamp) free(logged_stamp);
-		if (touched_at) free(touched_at);
+		if (gen_touched_at) free(gen_touched_at);
 		if (final_at) free(final_at);
 		gen = (unsigned *)calloc(count, sizeof(*gen));
 		foreign = (unsigned *)calloc(count, sizeof(*foreign));
 		own_stamp = (unsigned *)calloc(count, sizeof(*own_stamp));
 		logged_stamp = (unsigned *)calloc(count, sizeof(*logged_stamp));
-		touched_at = (unsigned long *)calloc(count, sizeof(*touched_at));
+		gen_touched_at = (unsigned long *)calloc(count, sizeof(*gen_touched_at));
 		final_at = (unsigned long *)calloc(count, sizeof(*final_at));
-		if (!gen || !foreign || !own_stamp || !logged_stamp || !touched_at || !final_at)
+		if (!gen || !foreign || !own_stamp || !logged_stamp || !gen_touched_at || !final_at)
 		{
 			table_count = 0;
 			return 0;
@@ -583,17 +585,14 @@ static void gen_move(unsigned long absolute_index, unsigned delta)
 	if (absolute_index < table_count)
 	{
 		gen[absolute_index] += delta;
-		touched_at[absolute_index] = update_serial;
+		gen_touched_at[absolute_index] = update_serial;
 	}
 }
 
 static void foreign_move(unsigned long absolute_index, unsigned delta)
 {
 	if (absolute_index < table_count)
-	{
 		foreign[absolute_index] += delta;
-		touched_at[absolute_index] = update_serial;
-	}
 }
 
 static void final_mark(unsigned long absolute_index)
@@ -732,7 +731,8 @@ void halo_ptick_read_note(long object_index)
 		struct read_entry *entry = &item->reads[item->read_count++];
 
 		entry->absolute_index = (unsigned short)absolute_index;
-		entry->untouched = touched_at[absolute_index] != update_serial;
+		entry->gen_touched = gen_touched_at[absolute_index] == update_serial;
+		entry->saw_final = final_at[absolute_index] == update_serial;
 		entry->gen = gen[absolute_index];
 		entry->foreign = foreign[absolute_index];
 	}
@@ -1663,7 +1663,12 @@ static int item_validate(struct ptick_item *item, long object_index)
 	/* V4: nothing wrote into the tree since the run */
 	if (tree_hash(item) != item->tree_hash)
 		return _invalid_tree_hash;
-	/* V2: every object read outside the tree is in the serial order's state */
+	/* V2: every object read outside the tree is in the serial order's state:
+	no serial write into it since (foreign); the bytes of a speculation seen
+	were kept, in order (its tree final now, gen unchanged); otherwise its
+	tree's update did not come between the read and this point (final as it
+	was when read: before it = the serial reader's "before", after it = its
+	update came later or never) */
 	for (k = 0; k < item->read_count; k++)
 	{
 		struct read_entry *read = &item->reads[k];
@@ -1672,16 +1677,13 @@ static int item_validate(struct ptick_item *item, long object_index)
 
 		if (foreign[a] != read->foreign || (read->foreign & 1))
 			return _invalid_read;
-		if (read->untouched)
-		{
-			if (final)
-				return _invalid_read;
-		}
-		else
+		if (read->gen_touched)
 		{
 			if (!final || gen[a] != read->gen || (read->gen & 1))
 				return _invalid_read;
 		}
+		else if (final != read->saw_final)
+			return _invalid_read;
 	}
 	/* V3: no relink since the run within reach of a query */
 	if (event_overflow_at && item->event_start < event_count && (item->query_count || item->read_count))
@@ -1884,7 +1886,11 @@ void halo_ptick_lookahead(long object_index, int (*wanted)(long absolute_index, 
 {
 	long absolute_index = (long)absolute_of(object_index);
 
-	if (!lookahead || !items || !object_header_data)
+	if (!lookahead || !object_header_data)
+		return;
+	if (!items)
+		items = (struct ptick_item *)calloc(PTICK_ITEMS_MAXIMUM, sizeof(*items));
+	if (!items)
 		return;
 	if (scan_absolute_index <= absolute_index)
 		scan_absolute_index = absolute_index + 1;
