@@ -106,6 +106,9 @@ void object_reconnect_to_map_list_half(long object_index, real_point3d const *ce
 void object_disconnect_from_map_list_half(long object_index);
 void light_reconnect_to_map_list_half(long light_index);
 void light_disconnect_from_map_list_half(long light_index);
+/* (h2_object_sleep.c) a root's sleep slot (tree state on a Halo 2 level) and the loop's bracket before its update */
+void *halo_ptick_sleep_slot(long object_index, long *size);
+void halo_ptick_sleep_begin(long object_index);
 /* (random_math.c) the real seeds */
 unsigned long get_random_seed(void);
 unsigned long *get_global_random_seed_address(void);
@@ -230,13 +233,17 @@ enum
 {
 	_snapshot_object,
 	_snapshot_light,
-	_snapshot_array_datum
+	_snapshot_array_datum,
+	/* a plain block of the tree's state outside the arrays (a root's Halo 2
+	sleep slot): base + size */
+	_snapshot_bytes
 };
 
 struct snapshot_entry
 {
 	long index;
 	int kind;
+	void *base;
 	struct data_array *array;
 	struct object_header_datum header;
 	struct object_bounds bounds;
@@ -419,6 +426,11 @@ static int helpers_on;
 static int mutator_registered;
 static volatile int phase_stop;
 static int (*helper_wanted)(long absolute_index, long *object_index, short *type);
+/* HALO_PTICK_FAR=m: the helpers claim no root within m header slots after the
+committer's serial point (those it takes at the point; a caught-up committer
+then rarely meets an item under way) */
+static int far_window;
+static long committer_abs;
 static int (*helper_update)(long object_index);
 /* the serial side's list halves: odd while one runs */
 static volatile unsigned long relink_seq;
@@ -586,7 +598,7 @@ static struct
 	unsigned long reads, queries, events, pending_max, ring_full;
 	unsigned long check_verified, check_mismatches, check_tree, check_seeds, check_globals, check_result;
 	/* (P3) the helpers' items, the committer's steals and waits */
-	unsigned long helper_items, stolen, waits, torn, phases, phases_refused;
+	unsigned long helper_items, stolen, waits, torn, phases, phases_refused, boosts;
 	unsigned long long wait_us, wait_max_us;
 } census;
 
@@ -676,10 +688,10 @@ static void census_report(int mode)
 		n = 0;
 		if (census.phases || census.phases_refused)
 		{
-			APPEND("ptick-keep helpers: phases %lu (refused %lu), helper items %.1f/tick, stolen %.2f, committer waits %.2f/tick (%.1f us each, max %llu us, %.3f ms/tick), torn walks %.2f",
+			APPEND("ptick-keep helpers: phases %lu (refused %lu), helper items %.1f/tick, stolen %.2f, committer waits %.2f/tick (%.1f us each, max %llu us, %.3f ms/tick; boosted %.2f), torn walks %.2f, far %d",
 				census.phases, census.phases_refused, census.helper_items / 300.0, census.stolen / 300.0, census.waits / 300.0,
 				census.waits ? (double)census.wait_us / (double)census.waits : 0.0, census.wait_max_us, census.wait_us / 300000.0,
-				census.torn / 300.0);
+				census.boosts / 300.0, census.torn / 300.0, far_window);
 			platform_log("%s", line);
 			n = 0;
 		}
@@ -1259,6 +1271,7 @@ static int snapshot_add(struct ptick_item *item, long index, int kind, struct da
 	entry = &item->entries[item->count++];
 	entry->index = index;
 	entry->kind = kind;
+	entry->base = kind == _snapshot_bytes ? base : NULL;
 	entry->array = array;
 	if (header)
 		entry->header = *header;
@@ -1327,6 +1340,17 @@ static int tree_add(struct ptick_item *item, long object_index, unsigned long li
 	return 1;
 }
 
+/* (Halo 2 levels) the root's sleep slot as the last entry of the tree */
+static int slot_add(struct ptick_item *item, long object_index, unsigned long limit)
+{
+	long size;
+	void *slot = halo_ptick_sleep_slot(object_index, &size);
+
+	if (!slot || !size)
+		return 1;
+	return snapshot_add(item, object_index, _snapshot_bytes, NULL, slot, (unsigned long)size, NULL, limit);
+}
+
 /* the ring: positions grow for ever (head = the oldest live snapshot's
 start, moved by the committer as it frees; tail = the thread's own); a
 snapshot is contiguous in the bytes, so the end of the ring is skipped when
@@ -1350,7 +1374,7 @@ static int snapshot_take(struct ptick_thread *t, struct ptick_item *item, long o
 	if (limit > room)
 		limit = room;
 	item->ring_start = tail;
-	if (!tree_add(item, object_index, limit))
+	if (!tree_add(item, object_index, limit) || !slot_add(item, object_index, limit))
 	{
 		static int reports;
 		int entries_full = item->count >= PTICK_TREE_MAXIMUM;
@@ -1362,7 +1386,7 @@ static int snapshot_take(struct ptick_thread *t, struct ptick_item *item, long o
 			item->count = 0;
 			item->used = 0;
 			item->ring_start = tail + room;
-			if (tree_add(item, object_index, after_wrap))
+			if (tree_add(item, object_index, after_wrap) && slot_add(item, object_index, after_wrap))
 			{
 				item->ring_end = item->ring_start + item->used;
 				t->ring_tail = item->ring_end;
@@ -1402,6 +1426,8 @@ static void *entry_base(struct snapshot_entry *entry, struct object_header_datum
 	}
 	if (header_out)
 		*header_out = NULL;
+	if (entry->kind == _snapshot_bytes)
+		return entry->base;
 	if (entry->kind == _snapshot_light)
 	{
 		long size;
@@ -1587,10 +1613,19 @@ static void item_pop_head(void)
 
 /* a claimed item (nothing touched) is stolen: the helper backs off; a
 started one is waited for (bounded by one item's run - and a preemption) */
+static int boost_wanted(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0)
+		wanted = !(getenv("HALO_PTICK_BOOST") && atoi(getenv("HALO_PTICK_BOOST")) == 0);
+	return wanted;
+}
+
 static void item_settle(struct ptick_item *item)
 {
 	unsigned long long from = 0;
-	int state;
+	int state, boosted = 0;
 
 	for (;;)
 	{
@@ -1607,9 +1642,21 @@ static void item_settle(struct ptick_item *item)
 		if (state != _item_started)
 			break;
 		if (!from)
+		{
 			from = vita_host_time_us();
+			/* (the Vita: the helper may have lost its core to the render
+			worker; at the tick's priority it finishes its item) */
+			if (boost_wanted() && item->thread > 0)
+			{
+				halo_mt_spin_helper_boost(item->thread, 1);
+				boosted = 1;
+				census.boosts++;
+			}
+		}
 		spin_relax();
 	}
+	if (boosted)
+		halo_mt_spin_helper_boost(item->thread, 0);
 	if (from)
 	{
 		unsigned long long waited = vita_host_time_us() - from;
@@ -1891,6 +1938,9 @@ static int speculate(struct ptick_thread *t, struct ptick_item *item, int (*upda
 			own_stamp[absolute_of(item->entries[k].index)] = item->id;
 	tree_gen_move(item, 1);
 	FENCE();
+	/* (Halo 2) the loop's bracket before a root's update: woken cleared (the
+	slot is in the snapshot: a restore undoes it; the rerun does it again) */
+	halo_ptick_sleep_begin(item->object_index);
 	item->event_start = event_count;
 	item->relink_at_start = relink_seq;
 	item->serial_at_start = serial_seq;
@@ -2253,6 +2303,11 @@ static int helper_take(void *context, int thread)
 			items_lock_give();
 			return 1;
 		}
+		if (far_window > 0 && scan_absolute_index < committer_abs + far_window)
+		{
+			items_lock_give();
+			return 2;
+		}
 		absolute_index = scan_absolute_index++;
 		/* (a root that is in a pending item's tree already - a weapon a unit's
 		speculation dropped - is left to its serial point: one item per object) */
@@ -2334,8 +2389,7 @@ void halo_ptick_objects_update_begin(int allow_lookahead,
 		static int said;
 
 		if (!said++)
-			platform_log("ptick: look-ahead off on this level (the roots are bracketed by Halo 2's object sleep)");
-		lookahead = 0;
+			platform_log("ptick: look-ahead with Halo 2's object sleep: the root's slot is tree state, begin at the speculation, end at the serial point");
 	}
 	if (!tables_ensure())
 		lookahead = 0;
@@ -2353,6 +2407,14 @@ void halo_ptick_objects_update_begin(int allow_lookahead,
 	item_count = 0;
 	phase_stop = 0;
 	helpers_on = 0;
+	committer_abs = 0;
+	{
+		static int far = -1;
+
+		if (far < 0)
+			far = getenv("HALO_PTICK_FAR") ? atoi(getenv("HALO_PTICK_FAR")) : 0;
+		far_window = far;
+	}
 	halo_ptick_speculating = 1;
 	halo_ptick_logging = lookahead > 0;
 	if (lookahead > 0)
@@ -2643,6 +2705,8 @@ static int item_verify(struct ptick_item *item, short type, int (*update)(long o
 	seeds_before[1] = *get_global_local_random_seed_address();
 	if (item->globals_size)
 		memcpy(globals_before, real, item->globals_size);
+	/* (Halo 2: the loop's bracket before the update, as the speculation had it) */
+	halo_ptick_sleep_begin(item->object_index);
 	serial_begin(item->object_index);
 	result = update(item->object_index);
 	serial_end(item->object_index);
@@ -2730,6 +2794,7 @@ int halo_ptick_speculate_commit(long object_index, short type, int (*update)(lon
 	if (helpers_on)
 	{
 		items_lock_take();
+		committer_abs = (long)absolute_index;
 		if (scan_absolute_index <= (long)absolute_index)
 			scan_absolute_index = (long)absolute_index + 1;
 		items_lock_give();
@@ -2763,6 +2828,7 @@ int halo_ptick_speculate_commit(long object_index, short type, int (*update)(lon
 			t->ring_tail = tail_before;
 			census.rerun++;
 			last_drop = "tree_too_big";
+			halo_ptick_sleep_begin(object_index);
 			serial_begin(object_index);
 			return 0;
 		}
@@ -2780,6 +2846,7 @@ int halo_ptick_speculate_commit(long object_index, short type, int (*update)(lon
 		}
 		census.rerun++;
 		census.rerun_us += vita_host_time_us() - started;
+		halo_ptick_sleep_begin(object_index);
 		serial_begin(object_index);
 		return 0;
 	}

@@ -3437,6 +3437,14 @@ static void biped_update_dead(
 
 			if (cap < 0)
 				cap = getenv("HALO_CORPSE_RELAX_PER_TICK") ? atoi(getenv("HALO_CORPSE_RELAX_PER_TICK")) : 4;
+			/* (ptick.h) the budget is one per-tick count across bodies, taken in
+			update order: a speculation would take it out of that order - a
+			body under the budget's rule is updated serially */
+			if (cap > 0 && h2_scripts_level() && HALO_PTICK_GUARDED(_ptick_abort_other, "corpse relax budget"))
+			{
+				animation->crouching = FALSE;
+				return;
+			}
 			if (tick != game_time_get())
 				tick = game_time_get(), relaxed = 0;
 			if (cap > 0 && h2_scripts_level() && relaxed >= cap)

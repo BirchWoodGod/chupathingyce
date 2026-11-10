@@ -65,6 +65,18 @@ int vita_host_thread_priority_get(void)
 	return -1;
 }
 
+/* (mt_spin.c: the tick's boost of a helper it waits for; none here) */
+long vita_host_thread_self_id(void)
+{
+	return 0;
+}
+
+void vita_host_thread_priority_set_other(long id, int priority)
+{
+	(void)id;
+	(void)priority;
+}
+
 /* (mt_spin.c: the Vita's fourth core; none here) */
 int vita_host_fourth_core_move(const char *role)
 {

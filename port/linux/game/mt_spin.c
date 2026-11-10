@@ -51,6 +51,8 @@ int vita_host_wake_create(const char *name) __attribute__((weak));
 int vita_host_wake_wait(int id, unsigned long timeout_us) __attribute__((weak));
 void vita_host_wake_signal(int id) __attribute__((weak));
 void vita_host_sleep_us(unsigned long microseconds) __attribute__((weak));
+long vita_host_thread_self_id(void) __attribute__((weak));
+void vita_host_thread_priority_set_other(long id, int priority) __attribute__((weak));
 /* (vita_fourth_core.c) the calling thread onto core 3 whatever the setting: 3 when it moved */
 int vita_host_fourth_core_move(const char *role) __attribute__((weak));
 
@@ -115,6 +117,27 @@ static struct
 } spin;
 
 static __thread int spin_thread_index;
+/* (the boost, below) the helpers' thread ids and base priorities, and the owner's */
+static long helper_ids[4];
+static int helper_priorities[4], owner_priority;
+static unsigned long boosts;
+
+/* (ptick.c) the phase's owner waits for a helper's item: that helper raised
+to the owner's priority (it then preempts the render worker and finishes
+its item, ~0.2-0.4 ms) and put back after. No-op on a host without the
+primitive. The helpers hold no pure spin lock, so a boosted one cannot
+starve a holder it waits for (the marker lock sleeps in its spin). */
+void halo_mt_spin_helper_boost(int thread_index, int on)
+{
+	int index = thread_index - 1;
+
+	if (!vita_host_thread_priority_set_other || index < 0 || index >= 4 || !helper_ids[index] || !owner_priority ||
+		!helper_priorities[index] || owner_priority >= helper_priorities[index])
+		return;
+	vita_host_thread_priority_set_other(helper_ids[index], on ? owner_priority : helper_priorities[index]);
+	if (on)
+		boosts++;
+}
 
 /* the counts (HALO_MT_SPIN_LOG=1: logged every 300 ticks) */
 static struct
@@ -228,6 +251,8 @@ static void *helper(void *argument)
 	int index = (int)(long)argument;
 
 	spin_thread_index = index + 1;
+	if (vita_host_thread_self_id && index >= 0 && index < 4)
+		helper_ids[index] = vita_host_thread_self_id();
 	if (spin.cores[index] == 3)
 	{
 		/* (the Vita's fourth core, where a kernel plugin allows it: the
@@ -250,6 +275,8 @@ static void *helper(void *argument)
 		if (priority < 64)
 			priority = 64;
 		vita_host_thread_priority_set(priority);
+		if (index >= 0 && index < 4)
+			helper_priorities[index] = priority;
 	}
 	for (;;)
 	{
@@ -434,6 +461,8 @@ int halo_ptick_workers_begin(int (*take)(void *context, int thread), void *conte
 	spin.first_taken = 0;
 	spin.owner = pthread_self();
 	spin.began_us = now_us();
+	if (!owner_priority && vita_host_thread_priority_get)
+		owner_priority = vita_host_thread_priority_get();
 	/* (the markers locked and the tick's caches the caller's alone from
 	here: render_epoch.h) */
 	__atomic_add_fetch(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
