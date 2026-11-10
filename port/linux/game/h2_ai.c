@@ -195,6 +195,7 @@ enum
 	H2_AI_ORDER_MARK = 0x4F72,  /* 'Or' */
 	H2_PRESEARCH_MARK = 0x68327073UL,  /* 'h2ps' */
 	H2_SCARINESS_MARK = 0x68327363UL,  /* 'h2sc' */
+	H2_DANGER_CROUCH_MARK = 0x68326463UL,  /* 'h2dc' */
 	/* (a weapon's "AI scariness" in MCC's layout: after its sideways movement penalty 0x234, before its light
 	power-on and power-off times and effects - the tag test's 0x328; battle rifle 4, needler 6) */
 	H2_WEAPON_AI_SCARINESS = 0x238,
@@ -1184,6 +1185,9 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 				f[9] = t > 0.0f ? 1.0f / (t * 30.0f) : 1.0f;
 				t = readf_or(cache, e + 0x2C, 0.0f);
 				f[10] = t > 0.0f ? 1.0f / (t * 30.0f) : 1.0f;
+				if (getenv("HALO_H2_AI_DEBUG_WEAPONS"))
+					platform_log("h2 ai: character %s perception %ld: vision %.1f, awareness times combat %.2f guard %.2f noncombat %.2f",
+						c->name, k, f[0], readf_or(cache, e + 0x24, 0.0f), readf_or(cache, e + 0x28, 0.0f), readf_or(cache, e + 0x2C, 0.0f));
 			}
 		}
 	}
@@ -1311,6 +1315,24 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 
 			memcpy(&a->defensive.unused[0], &proximity, sizeof(real));
 			memcpy(&a->defensive.unused[1], &chance, sizeof(real));
+		}
+		/* (its engage properties' crouch and stand danger thresholds - tag test
+		character_engage_properties, 0x10 a element: flags, crouch +4, stand +8,
+		fight danger move +0xC - and its movement flags - 0x24 an element, flags
+		+0: 1 "danger crouch allow movement", 0x40 "disallow crouch" -, which
+		this engine's definition has no field for: its unused firing position
+		words - h2_ai_danger_crouch. A character with no engage properties in
+		its chain is never crouched by danger: the getter, 0xa05800, gives none) */
+		memset(a->firing_position.unused_firing_position, 0, sizeof(a->firing_position.unused_firing_position));
+		if (c->engage)
+		{
+			real crouch = readf_or(cache, c->engage + 0x04, 10.0f), stand = readf_or(cache, c->engage + 0x08, 10.0f);
+			unsigned long movement_flags = c->movement ? h2_cache_read32(cache, c->movement) : 0;
+
+			a->firing_position.unused_firing_position[0] = H2_DANGER_CROUCH_MARK;
+			memcpy(&a->firing_position.unused_firing_position[1], &crouch, sizeof(real));
+			memcpy(&a->firing_position.unused_firing_position[2], &stand, sizeof(real));
+			a->firing_position.unused_firing_position[3] = movement_flags;
 		}
 		a->defensive.cover_max_distance = 10.0f;
 		a->defensive.cover_damage_threshold = readf_or(cache, v ? v + 0x0C : 0, 0.5f);
@@ -15295,3 +15317,92 @@ long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d c
 	return NONE;
 }
 #endif
+
+/* (debug, HALO_H2_AI_DEBUG_LOS: what a blocked line of sight to an enemy
+met - actor_perception.c) */
+void h2_ai_debug_los(long actor_index, long unit_index, real_point3d const *from, real_point3d const *to,
+	long ignore_object_index, short result, short visibility, real awareness)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+	real_vector3d vector;
+	struct collision_result collision;
+	boolean hit;
+	char text[64];
+	struct unit_datum *u = actor->meta.unit_index != NONE ? unit_get(actor->meta.unit_index) : NULL;
+
+	vector_from_points3d(from, to, &vector);
+	hit = result != _ai_line_of_sight_clear && collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_back_facing_surfaces_bit) | FLAG(_collision_test_structure_bit) |
+		FLAG(_collision_test_objects_bit) | _collision_test_objects_sight_blocking_flags |
+		FLAG(_collision_test_ignore_two_sided_surfaces_bit), from, &vector, ignore_object_index, &collision);
+	describe_object(hit && collision.type == _collision_result_object ? collision.object_index : NONE, text, sizeof(text));
+	platform_log("h2 ai los: t %ld actor %lx unit %lx (base seat %d, seat power %.2f %.2f) eye %.2f %.2f %.2f -> %lx at %.2f %.2f %.2f: los %d vis %d awareness %.2f, "
+		"met %s t %.3f (%.2f wu) type %d object %s surface %ld at %.2f %.2f %.2f normal %.2f %.2f %.2f",
+		game_time_get(), actor_index, actor->meta.unit_index, u ? u->unit.animation.base_seat_index : -1, u ? u->unit.seat_power[0] : -1.0f, u ? u->unit.seat_power[1] : -1.0f,
+		from->x, from->y, from->z, unit_index, to->x, to->y, to->z, result, visibility, awareness, hit ? "yes" : "no", hit ? collision.t : 1.0f,
+		hit ? collision.t * magnitude3d(&vector) : 0.0f, hit ? collision.type : -1, hit ? text : "",
+		hit ? collision.surface_index : NONE, hit ? collision.point.x : 0.0f, hit ? collision.point.y : 0.0f,
+		hit ? collision.point.z : 0.0f, hit ? collision.plane.n.i : 0.0f, hit ? collision.plane.n.j : 0.0f,
+		hit ? collision.plane.n.k : 0.0f);
+}
+
+/* (tests: the h2 squad's current order's name, for the range's pos rows) */
+char const *h2_ai_actor_order_name(long actor_index)
+{
+	short h2_squad = rt.loaded ? actor_h2_squad(actor_index) : NONE;
+
+	if (h2_squad == NONE || rt.squads[h2_squad].order < 0 || rt.squads[h2_squad].order >= rt.order_count)
+		return "-";
+	return rt.orders[rt.squads[h2_squad].order].name;
+}
+
+/* (actor_moving.c) Halo 2's danger crouch impulse (behaviour 0x31, the H2EK
+tag test's 0xa20070): never chosen, it sets the actor's crouch orders each
+time it is tested - an actor standing crouches when its danger (actor
++0x3E0, this engine's perceived danger on Halo 2's scale) is over its engage
+properties' crouch danger threshold; one crouching (+0x5DC, the crouch last
+put on its unit) stands once the danger is under the stand threshold. Both
+its stationary and its moving crouch (+0x451, +0x452) are set to that; the
+behaviours after it only ever set them (the fight's partial cover, a friend's
+line of fire), never clear them. A character without "danger crouch allow
+movement" crouching so is also held (+0x488; not ported: what holds it is
+not traced, and no campaign character but the Monitor - 0 and 0, flying - can
+pass a threshold of its generic 10). TRUE: crouch */
+H2_ALIGN boolean h2_ai_danger_crouch(
+	long actor_index)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+	struct actor_definition const *definition;
+	real crouch_threshold, stand_threshold, danger;
+
+	static int off = -1;
+
+	/* (HALO_H2_DANGER_CROUCH_OFF=1: none, as before - for A/B runs) */
+	if (off < 0)
+		off = getenv("HALO_H2_DANGER_CROUCH_OFF") && atoi(getenv("HALO_H2_DANGER_CROUCH_OFF")) != 0;
+	if (off || !rt.loaded || actor->meta.definition_index == NONE)
+		return FALSE;
+	definition = actor_definition_get(actor->meta.definition_index);
+	if (definition->firing_position.unused_firing_position[0] != H2_DANGER_CROUCH_MARK)
+		return FALSE;
+	memcpy(&crouch_threshold, &definition->firing_position.unused_firing_position[1], sizeof(real));
+	memcpy(&stand_threshold, &definition->firing_position.unused_firing_position[2], sizeof(real));
+	danger = actor->emotions.perceived_danger;
+	if (!actor->control.crouching)
+		return danger > crouch_threshold;
+	return !(stand_threshold > danger);
+}
+
+/* (actor_moving.c) Halo 2's "disallow crouch" movement flag (0x40): such an
+actor's unit is never crouched (0xa6d5c2, as its orders are put on it) */
+H2_ALIGN boolean h2_ai_crouch_disallowed(
+	long actor_index)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+	struct actor_definition const *definition;
+
+	if (!rt.loaded || actor->meta.definition_index == NONE)
+		return FALSE;
+	definition = actor_definition_get(actor->meta.definition_index);
+	return definition->firing_position.unused_firing_position[0] == H2_DANGER_CROUCH_MARK && (definition->firing_position.unused_firing_position[3] & 0x40) != 0;
+}

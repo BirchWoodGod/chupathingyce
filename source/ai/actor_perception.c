@@ -4526,6 +4526,25 @@ void prop_status_refresh(
 						prop->last_visible_time = game_time;
 					}
 				}
+#ifdef HALO_LINUX
+				/* (debug: HALO_H2_AI_DEBUG_LOS=N - for the first N ticks, what a
+				blocked line of sight to an enemy met) */
+				{
+					static int debug_ticks = -1;
+
+					if (debug_ticks < 0)
+						debug_ticks = getenv("HALO_H2_AI_DEBUG_LOS") ? atoi(getenv("HALO_H2_AI_DEBUG_LOS")) : 0;
+					if (debug_ticks > 0 && prop->enemy && 
+						game_time_get() < debug_ticks)
+					{
+						extern void h2_ai_debug_los(long actor_index, long unit_index, real_point3d const *from,
+							real_point3d const *to, long ignore_object_index, short result, short visibility, real awareness);
+
+						h2_ai_debug_los(actor_index, prop->unit_index, &position->head_position, &prop->head_position,
+							prop->vehicle_index, prop->line_of_sight, prop->visibility, prop->awareness);
+					}
+				}
+#endif
 
 				if ((game_connection() == _game_connection_local && ai_debug.deaf) ||
 					(encounter != NULL && encounter->deaf))
