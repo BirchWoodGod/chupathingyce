@@ -500,7 +500,7 @@ static void bench_memory(void *context, long index)
 	unsigned long at = ((unsigned long)index * 2654435761UL) & (BENCH_TABLE_WORDS - 1);
 
 	for (k = 0; k < rounds; k++)
-		at = bench_table[at];
+		at = bench_table[at] & (BENCH_TABLE_WORDS - 1);
 	__atomic_add_fetch(&bench_sink, at, __ATOMIC_RELAXED);
 }
 
@@ -538,6 +538,10 @@ static void spin_bench(const char *when)
 		bench_table = (unsigned long *)malloc(BENCH_TABLE_WORDS * sizeof(unsigned long));
 		if (!bench_table)
 			return;
+		/* (zeroed first: the entries the scramble below never writes are
+		filled by the second loop, which looks for zeros - malloc's memory
+		held garbage indexes on the Vita, a data abort in the first run) */
+		memset(bench_table, 0, BENCH_TABLE_WORDS * sizeof(unsigned long));
 		/* a single cycle through the table in a scrambled order */
 		for (k = 0; k < BENCH_TABLE_WORDS; k++)
 		{
