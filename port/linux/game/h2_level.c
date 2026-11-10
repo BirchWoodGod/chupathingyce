@@ -27593,7 +27593,7 @@ void h2_load_step(char const *what)
 	if (load_step_first)
 	{
 		unsigned long io[5];
-		char reads[128];
+		char reads[224];
 
 		/* (the step's reads of the maps and textures.dat and its chunks
 		inflated, every thread's: the card's share of the step) */
@@ -27603,7 +27603,24 @@ void h2_load_step(char const *what)
 			snprintf(reads, sizeof(reads), "; reads %lu (%lu KB, %lu ms), inflates %lu (%lu ms)", io[0] - load_step_io[0],
 				(io[1] - load_step_io[1]) >> 10, (io[2] - load_step_io[2]) / 1000, io[3] - load_step_io[3], (io[4] - load_step_io[4]) / 1000);
 		memcpy(load_step_io, io, sizeof(io));
+		/* (the C heap after each step: the Vita's 48 MB newlib heap is the
+		load's tightest pool - 04a after 03b ran out of it at shared.map) */
+		{
+			unsigned long in_use = 0, capacity = 0;
+			size_t length = strlen(reads);
+
+			platform_heap_usage(&in_use, &capacity);
+			if (capacity)
+				snprintf(reads + length, sizeof(reads) - length, "; C heap %lu KB in use, %lu KB free", in_use >> 10,
+					capacity > in_use ? (capacity - in_use) >> 10 : 0UL);
+		}
 		platform_log("h2 load: %s %.0f ms (%.1f s in%s)", what, (now - load_step_last) / 1000.0, (now - load_step_first) / 1e6, reads);
+		{
+			void platform_heap_census_log(const char *when);
+
+			/* (HALO_HEAP_CENSUS=1: who holds the C heap after the step) */
+			platform_heap_census_log(what);
+		}
 		h2lp_done(TRUE, what);
 		load_gap_note(what, now);
 	}
