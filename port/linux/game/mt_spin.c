@@ -555,12 +555,31 @@ still under way finished */
 void halo_mt_spin_join_wait(void)
 {
 	unsigned long long from;
+	unsigned long spins = 0;
 
 	if (!spin.count || !__atomic_load_n(&spin.inside, __ATOMIC_SEQ_CST))
 		return;
 	from = now_us();
+	/* (NOT a pure spin: the waiter may be on a helper's core - the game
+	thread at the join on core 0 waited for the helper pinned to core 0, which
+	runs below it and so never did: the dev Vita hung at 20:25 - a sleep
+	every few hundred tests lets the helper finish its item) */
 	while (__atomic_load_n(&spin.inside, __ATOMIC_SEQ_CST))
-		spin_relax();
+	{
+		if (++spins > 200)
+		{
+			if (vita_host_sleep_us)
+				vita_host_sleep_us(50);
+			else
+			{
+				struct timespec rest = { 0, 50000 };
+
+				nanosleep(&rest, NULL);
+			}
+		}
+		else
+			spin_relax();
+	}
 	if (from)
 	{
 		unsigned long long waited = now_us() - from;
@@ -622,10 +641,20 @@ void halo_mt_spin_run(long count, void (*function)(void *context, long index), v
 		stats.items_owner += taken;
 	}
 	/* (every item done: the helpers' under way finished - the phase's end
-	waits for those inside take) */
+	waits for those inside take; with HALO_MT_SPIN_END_WAIT=0 the batch's
+	own wait here, sleeping now and then as halo_mt_spin_join_wait) */
 	halo_ptick_workers_end();
-	while (__atomic_load_n(&batch.done, __ATOMIC_ACQUIRE) < count)
-		spin_relax();
+	{
+		unsigned long spins = 0;
+
+		while (__atomic_load_n(&batch.done, __ATOMIC_ACQUIRE) < count)
+		{
+			if (++spins > 200 && vita_host_sleep_us)
+				vita_host_sleep_us(50);
+			else
+				spin_relax();
+		}
+	}
 }
 
 /* ---------- the grain bench */
