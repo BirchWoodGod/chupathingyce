@@ -386,6 +386,17 @@ long game_looping_sound_new(
 	char const *marker_name,
 	short function_index)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative run of an object update stops here, or passes
+		the side effect over (HALO_PTICK_SOFT) */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(7, "looping sound"))
+			return NONE;
+	}
+#endif
 	struct object_marker marker;
 	long looping_sound_index = NONE;
 	struct game_looping_sound_datum *sound;

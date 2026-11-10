@@ -917,6 +917,12 @@ static void scenario_location_from_leaf(
 	struct location *location)
 {
 	long cluster_index;
+
+	/* port: the bonus word, which only scenario_location_award_bonus ever set
+	and nothing reads, left the stack's bytes in every location the locators
+	made - copied whole into particles, effects and objects, into the game
+	state and its hash, differing with the depth of the stack above */
+	location->bonus = (word)NONE;
 #else
 	long cluster_index;
 

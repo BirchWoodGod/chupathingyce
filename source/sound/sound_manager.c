@@ -2536,6 +2536,17 @@ long sound_new_impulse(
 	void const *track_data,
 	short track_data_size)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative run of an object update stops here, or passes
+		the side effect over (HALO_PTICK_SOFT) */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(7, "impulse sound"))
+			return NONE;
+	}
+#endif
 	long sound_index = NONE;
 	struct sound_definition *definition = sound_definition_get(definition_index);
 	real scale = source->scale;

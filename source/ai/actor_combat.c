@@ -1112,6 +1112,16 @@ long actor_aim_projectile(
 	real_vector3d *vector,
 	real *error_reference)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return NONE;
+	}
+#endif
 	struct actor_datum *actor = actor_get(actor_index);
 	long target_unit_index = NONE;
 
@@ -1626,6 +1636,16 @@ long actor_aim_grenade(
 	real_point3d const *origin,
 	real_vector3d *vector)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return NONE;
+	}
+#endif
 	struct actor_datum *actor = actor_get(actor_index);
 	long target_unit_index = NONE;
 	real_vector3d aim_vector;

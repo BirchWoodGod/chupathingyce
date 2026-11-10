@@ -929,6 +929,16 @@ boolean ai_try_vehicle_eviction(
 	long entering_unit_index,
 	boolean immediate)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return FALSE;
+	}
+#endif
 	struct actor_datum *actor = actor_get(actor_index);
 	boolean result = FALSE;
 
@@ -993,6 +1003,16 @@ void ai_handle_death(
 	long killer_object_index,
 	short damage_category)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	long responsible_unit_index = ai_get_responsible_unit(
 		killer_object_index,
 		damage_category != _damage_category_vehicle);
@@ -1032,6 +1052,16 @@ boolean ai_handle_killing_spree(
 	long unit_index,
 	short killing_spree_count)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return FALSE;
+	}
+#endif
 	char description[AI_DESCRIPTION_BUFFER_SIZE];
 	struct unit_datum *unit = unit_get(unit_index);
 	long player_index = unit->unit.player_index;
@@ -1262,6 +1292,16 @@ void ai_handle_bump(
 	long object_index,
 	union real_vector3d const *old_velocity)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	long responsible_unit_index = ai_get_responsible_unit(object_index, FALSE);
 
 	(void)old_velocity;
@@ -1316,6 +1356,16 @@ void ai_handle_bump(
 void ai_create_mounted_weapons_for_unit(
 	long unit_index)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	if (ai_globals->ai_initialized_for_map)
 	{
 		if (ai_globals->mounted_weapon_unit_count < MAXIMUM_NUMBER_OF_MOUNTED_WEAPON_UNITS)
@@ -1343,6 +1393,16 @@ void ai_handle_damage(
 	union real_vector3d *damage_velocity,
 	boolean delayed)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	struct unit_datum *unit = unit_get(unit_index);
 	long responsible_unit_index = ai_get_responsible_unit(
 		shooter_object_index,
@@ -1486,6 +1546,16 @@ void ai_handle_unit_effect(
 	short effect_type,
 	short volume)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	if (!ai_globals->ai_initialized_for_map)
 		return;
 
@@ -1545,6 +1615,16 @@ void ai_handle_enter_vehicle(
 	long unit_index,
 	long vehicle_index)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	struct unit_datum *unit = unit_get(unit_index);
 
 	(void)vehicle_index;
@@ -1568,6 +1648,16 @@ void ai_handle_exit_vehicle(
 	long unit_index,
 	long vehicle_index)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	struct unit_datum *unit = unit_get(unit_index);
 	long actor_index = unit->unit.actor_index;
 	struct actor_datum *actor;

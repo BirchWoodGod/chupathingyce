@@ -74,6 +74,7 @@ symbols in this file:
 #include "memory_pool.h"
 #ifdef HALO_LINUX
 #include "render_epoch.h"
+#include "ptick.h"
 void platform_log(const char *format, ...);
 int halo_epoch_deferred_overlaps(const void *start, unsigned long size, const char *what);
 int halo_epoch_compaction_defer(struct memory_pool *pool);
@@ -158,6 +159,10 @@ boolean memory_pool_block_allocate(
 	void **reference,
 	long size)
 {
+#ifdef HALO_LINUX
+	if (HALO_PTICK_GUARDED(_ptick_abort_pool, pool->name))
+		return FALSE;
+#endif
 	long actual_size;
 	struct memory_pool_block *block;
 
@@ -205,6 +210,10 @@ void memory_pool_block_free(
 	struct memory_pool *pool,
 	void **reference)
 {
+#ifdef HALO_LINUX
+	if (HALO_PTICK_GUARDED(_ptick_abort_pool, pool->name))
+		return;
+#endif
 	struct memory_pool_block *block;
 
 	block = code_0010ddc0(pool, reference);

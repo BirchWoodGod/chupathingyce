@@ -60,6 +60,7 @@ symbols in this file:
 #include "geometry.h"
 #include "random_math.h"
 #include "game_engine.h"
+#include "ptick.h"
 #ifdef HALO_LINUX
 int halo_fixed_tick(void);
 #endif
@@ -158,12 +159,20 @@ unsigned long *get_global_random_seed_address(
 		56,
 		!game_engine_running() || !GLOBAL_RANDOM_SEED_LOCK,
 		"you should not be using global random(); use local random() instead");
+#if defined(HALO_LINUX)
+	if (HALO_PTICK_GUARDED(_ptick_abort_random, NULL))
+		return halo_ptick_soft_random_seed(0);
+#endif
 	return &random_math_globals.global_random_seed;
 }
 
 unsigned long *get_global_local_random_seed_address(
 	void)
 {
+#if defined(HALO_LINUX)
+	if (HALO_PTICK_GUARDED(_ptick_abort_local_random, NULL))
+		return halo_ptick_soft_random_seed(1);
+#endif
 	return &random_math_globals.global_local_random_seed;
 }
 

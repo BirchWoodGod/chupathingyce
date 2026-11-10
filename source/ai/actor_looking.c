@@ -612,7 +612,26 @@ boolean actor_look_secondary(
 	actor->control.secondary_look_type = type;
 	actor->control.secondary_look_priority = priority;
 	actor->control.secondary_look_timer = (short)ticks;
+#ifdef HALO_LINUX
+	/* port: the specification copied by its type, not whole: the struct has two
+	padding bytes after type and, for the index types, eight unused union bytes,
+	which a whole copy fills from the caller's stack (the game state's hash
+	saw them differ with the depth of the stack above) */
+	memset(&actor->control.secondary_look_direction, 0, sizeof(actor->control.secondary_look_direction));
+	actor->control.secondary_look_direction.type = direction->type;
+	switch (direction->type)
+	{
+	case _direction_specification_point: actor->control.secondary_look_direction.point = direction->point; break;
+	case _direction_specification_vector: actor->control.secondary_look_direction.vector = direction->vector; break;
+	case _direction_specification_prop:
+	case _direction_specification_target:
+	case _direction_specification_object:
+		actor->control.secondary_look_direction.prop_index = direction->prop_index; break;
+	default: actor->control.secondary_look_direction.vector = direction->vector; break;
+	}
+#else
 	actor->control.secondary_look_direction = *direction;
+#endif
 
 	return TRUE;
 }

@@ -327,6 +327,15 @@ boolean structure_cluster_unmarked(
 	return (boolean)(structure_globals.cluster_magic_numbers[cluster_index]!=structure_globals.cluster_marker);
 }
 
+#ifdef HALO_LINUX
+/* (ptick.c) a marker session a speculative run's longjmp left open */
+void halo_ptick_cluster_marker_cleanup(void)
+{
+	if (structure_globals.cluster_marker_initialized)
+		structure_cluster_marker_end();
+}
+#endif
+
 boolean structure_cluster_mark(
 	short cluster_index)
 {

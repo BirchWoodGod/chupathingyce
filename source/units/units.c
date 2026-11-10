@@ -1205,6 +1205,45 @@ void unit_handle_region_destroyed(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (ptick.c) the unit globals block - the units' timer budget, which every
+unit's update reads and writes - saved around a speculative run */
+void *halo_ptick_unit_globals(long *size)
+{
+	*size = sizeof(*unit_globals);
+	return unit_globals;
+}
+
+void halo_ptick_unit_globals_set(void *block)
+{
+	unit_globals = (struct unit_globals *)block;
+}
+
+/* (ptick.c) a speculation's private copy folded into the real block at its
+commit: next_timer is the tick's constant; highest_timer a maximum (order
+free); used_time the one contended value - a unit that TOOK the time
+(used_time went TRUE in its run) is valid only if nobody took it meanwhile
+(unit_update: used_time || timer <= next_timer takes the max branch either
+way, so a run that did not take it is valid whatever happened). Returns 0
+when the speculation is invalid */
+int halo_ptick_unit_globals_merge(const void *start, const void *end)
+{
+	const struct unit_globals *s = (const struct unit_globals *)start, *e = (const struct unit_globals *)end;
+
+	if (unit_globals->next_timer != s->next_timer)
+		return 0;
+	if (e->used_time && !s->used_time)
+	{
+		if (unit_globals->used_time)
+			return 0;
+		unit_globals->used_time = TRUE;
+	}
+	if (e->highest_timer > unit_globals->highest_timer)
+		unit_globals->highest_timer = e->highest_timer;
+	return 1;
+}
+#endif
+
 void units_update(
 	void)
 {

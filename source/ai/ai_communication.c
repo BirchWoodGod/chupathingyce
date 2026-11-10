@@ -1825,6 +1825,16 @@ void ai_communication_dispose_from_old_map(
 void ai_communication_packet_new(
 	struct ai_information_packet *information)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	match_assert(
 		"c:\\halo\\SOURCE\\ai\\ai_communication.c",
 		0x300,
@@ -3196,6 +3206,8 @@ void actor_communication_update(
 			if (play_type > 0)
 			{
 				struct unit_speech_item speech_item;
+				/* port: cleared first (padding and unused union bytes went into the game state) */
+				memset(&speech_item, 0, sizeof(speech_item));
 
 				csmemset(&speech_item, 0, sizeof(speech_item));
 				speech_item.vocalization_type = (short)vocalization_type;
@@ -3862,6 +3874,16 @@ void ai_communication_started(
 	short vocalization_type,
 	struct ai_information_packet *information)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	switch (priority)
 	{
 		case _unit_speech_none:
@@ -4005,6 +4027,16 @@ void ai_communication_notify(
 	short vocalization_type,
 	struct ai_information_packet *ai_information)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	long sound_volume;
 	struct unit_datum *unit;
 	struct location const *sound_location;
@@ -4787,6 +4819,16 @@ void ai_communication_finished(
 	long preselected_reply_actor_index,
 	struct ai_information_packet *information)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	if (ai_globals->dialogue_triggers_enabled && vocalization_type != NONE)
 	{
 		char consider_string[512];
@@ -5020,6 +5062,8 @@ void ai_communication_finished(
 									if (play_type > _unit_play_speech_none)
 									{
 										struct unit_speech_item speech;
+										/* port: cleared first (padding and unused union bytes went into the game state) */
+										memset(&speech, 0, sizeof(speech));
 
 										speech.priority = speech_priority;
 										speech.vocalization_type = reply_vocalization_type;
@@ -5547,6 +5591,8 @@ static boolean ai_conversation_line_perform(
 						else if (play_type > 0)
 						{
 							struct unit_speech_item speech_item;
+							/* port: cleared first (padding and unused union bytes went into the game state) */
+							memset(&speech_item, 0, sizeof(speech_item));
 							long line_sound_index;
 
 							csmemset(&speech_item, 0, sizeof(speech_item));
@@ -5909,6 +5955,16 @@ void ai_communication_event(
 	short information_type,
 	struct ai_information_data *information_data)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative object update may not write the AI's state */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	long event_time = game_time_get();
 	char requirements_string[1024];
 	char debug_string[1024];
@@ -7141,6 +7197,8 @@ void ai_communication_event(
 	if (possibility_count > 0)
 	{
 		struct ai_information_packet information;
+		/* port: cleared first (padding and unused union bytes went into the game state) */
+		memset(&information, 0, sizeof(information));
 
 		selected_possibility = possibilities;
 		if (any_forced_possibility)
@@ -7263,6 +7321,8 @@ void ai_communication_event(
 		else
 		{
 			struct unit_speech_item speech;
+			/* port: cleared first (padding and unused union bytes went into the game state) */
+			memset(&speech, 0, sizeof(speech));
 
 			speech.priority = selected_possibility->priority;
 			speech.vocalization_type = selected_possibility->vocalization_type;

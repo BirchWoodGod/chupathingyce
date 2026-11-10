@@ -1784,6 +1784,17 @@ void object_cause_damage(
 	   this function takes its address. */
 	static struct damage_resistance_material default_damage_material;
 	struct damage_effect_definition *damage_effect;
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) a speculative run of an object update stops here, or passes
+		the side effect over (HALO_PTICK_SOFT) */
+		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(6, NULL))
+			return ;
+	}
+#endif
 	struct damage_definition const *damage_definition;
 	boolean damage_was_modified;
 	boolean parent_takes_body_damage;
