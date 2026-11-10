@@ -368,6 +368,10 @@ struct shader
 	the desktop's program */
 	boolean shield_pass_read;
 	struct h2_plasma_shield_pass shield_pass;
+	/* (a level object's shield damaged shell: the CE function its intensity
+	reads - out k + 1, the object's current_shield_damage function -; 0 none,
+	the powerups' run by time) */
+	short shell_input;
 	/* ('smet': a Halo 2 weapon's meter - h2_weapons.c h2w_meter_shader) its
 	on colour and the weapon's value it shows (weapon_export_function_mode:
 	heat, primary ammunition, charge) */
@@ -628,6 +632,11 @@ struct object_made
 	float shield_vitality, shield_minimum_stun_damage, shield_stun_time, shield_recharge_time;
 	unsigned long shield_material;
 	boolean unit_child;         /* (a character variant's child object - the Enforcer's frontal shields) */
+	/* (its damage info's shield damaged shader (0x84) - the Enforcer's shields'
+	elite_plasma_shield -: a plasma shell in build->shaders, this engine's
+	modifier shader, run by its function whose input is current_shield_damage;
+	NONE: none) */
+	short shield_damaged_shader;
 	boolean explosive;
 	/* (an explosive's stages, h2_explosive_port: read in object_read) */
 	float stage_health[3], stage_fuse[3], death_delay;
@@ -11780,16 +11789,16 @@ permutation's BSPs of each region; a BSP of a node Halo 2 rotates from
 the object's frame left out (its 2D BSPs would not hold), one it moves
 moved (the render model's node, the inverse of its inverse at 0x2C) */
 H2_ALIGN static void explosive_port_write(struct region *r, unsigned long root, struct object_made const *object);
-/* (whether a level object carries its Halo 2 shield: the characters' variant
-child objects - the Enforcer's frontal shields. Every other shielded object
-(06a's door piston and plug absorbers, 50 points; antennae, a Phantom's
-interior) only with HALO_H2_OBJECT_SHIELDS_ALL=1: 06a's pistons open when a
-switch is pressed or their absorber's shield is down (open_piston_ins), and
-the campaign harness presses no switches - without a shield the absorbers
-read 0 and the doors open, as before) */
+/* (whether a level object carries its Halo 2 shield: every one whose damage
+info gives it one, as Halo 2 does - the characters' variant child objects
+(the Enforcer's frontal shields), 06a's door piston and plug absorbers (50
+points: open_piston_ins opens its piston when a switch is pressed or the
+absorber's shield is down; the campaign harness presses the switches as the
+player does, main.c), antennae, a Phantom's interior. HALO_H2_NO_OBJECT_SHIELDS:
+none) */
 H2_ALIGN static boolean object_shielded(struct object_made const *object)
 {
-	return object->shield_vitality > 0.0f && (object->unit_child || getenv("HALO_H2_OBJECT_SHIELDS_ALL"));
+	return object->shield_vitality > 0.0f;
 }
 
 H2_ALIGN static long variant_permutation_index(struct h2_cache *cache, struct object_made const *variant, unsigned long region,
@@ -15437,6 +15446,8 @@ H2_ALIGN static boolean object_variant_read(struct h2_cache *cache, unsigned lon
 	return o->variant_region_count > 0;
 }
 
+H2_ALIGN static short h2w_shell_shader(struct build *build, long shader_tag, char const *template_name);
+
 H2_ALIGN static short object_for(struct build *build, long tag, boolean machine, unsigned long variant)
 {
 	struct h2_cache *cache = build->cache;
@@ -15497,6 +15508,7 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine,
 	build->objects = grown;
 	o = &build->objects[build->object_count];
 	memset(o, 0, sizeof(*o));
+	o->shield_damaged_shader = NONE;
 	o->h2_tag = tag;
 	o->group = machine ? 'mach' : 'scen';
 	o->model = model;
@@ -15538,8 +15550,10 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine,
 					continue;
 				}
 				h2_cache_string(cache, h2_cache_read32(cache, functions + 0x20 * q + 4), import, sizeof(import));
+				/* (current_shield_damage: this engine's recent shield damage,
+				which reads the object's current_shield_damage - objects.c) */
 				o->function_mode[n] = !import[0] || !strcmp(import, "one") ? 18 : !strcmp(import, "body_vitality") ? 1 :
-					!strcmp(import, "shield_vitality") ? 2 : 0;
+					!strcmp(import, "shield_vitality") ? 2 : !strcmp(import, "current_shield_damage") ? 4 : 0;
 				o->function_count++;
 				/* (its model's transparent shaders animated by it) */
 				for (p = 0; p < build->models[model].part_count; p++)
@@ -15596,6 +15610,40 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine,
 				o->shield_recharge_time = readf((unsigned char const *)h2_cache_at(cache, info + 0x9C, 4));
 				if (!(o->shield_vitality > 0.0f && o->shield_vitality < 100000.0f))
 					o->shield_vitality = 0.0f;
+				/* (its shield damaged shader (0x84; 0x7C the first person's) - a
+				plasma_shield drawn over the object while its function of
+				current_shield_damage is up, as a character's shield hit) */
+				if (o->shield_vitality > 0.0f && !getenv("HALO_H2_PLASMA_SHIELD_OLD"))
+				{
+					long shield_shader = h2_cache_reference(cache, info + 0x84), template_tag;
+					struct h2_cache_tag st;
+					char const *template_name;
+					short f, input = 0;
+
+					for (f = 0; f < o->function_count; f++)
+					{
+						if (o->function_mode[f] == 4)
+						{
+							input = (short)(f + 1);
+							break;
+						}
+					}
+					if (shield_shader != NONE && input && h2_cache_tag_get(cache, shield_shader, &st) &&
+						(template_tag = h2_cache_reference(cache, st.address)) != NONE &&
+						(template_name = h2_cache_tag_name(cache, template_tag)) != NULL &&
+						(o->shield_damaged_shader = h2w_shell_shader(build, shield_shader, template_name)) != NONE)
+					{
+						struct shader *sh = &build->shaders[o->shield_damaged_shader];
+
+						if (sh->shell_input && sh->shell_input != input)
+							platform_log("h2 level: object %s: shield damaged shader %s already read by function %d, not %d", o->name,
+								sh->path, (int)sh->shell_input - 1, (int)input - 1);
+						else
+							sh->shell_input = input;
+						platform_log("h2 level: object %s: shield damaged shader %s, by function %d '%s'", o->name, sh->path,
+							(int)input - 1, o->function_names[input - 1]);
+					}
+				}
 			}
 			if (h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
 			{
@@ -25622,6 +25670,10 @@ H2_ALIGN static boolean level_make(
 					write16(region_at(&tags, root + 0x108 + 2 * n), object->function_mode[n]);
 				}
 			}
+			/* (its shield damaged shader: this engine's modifier shader) */
+			if (object->shield_damaged_shader != NONE && object_shielded(object))
+				region_reference(&tags, root + offsetof(struct object_definition, object.modifier_shader), 'spla',
+					tag_id(shader_first + object->shield_damaged_shader));
 			write16(region_at(&tags, root), object->anim ? h2_objanim_object_type(object->anim) : machine ? 7 : 6);
 			if (object_coll[i] != NONE)
 				region_reference(&tags, root + 0x70, 'coll', tag_id(objcoll_first + object_coll[i]));

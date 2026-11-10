@@ -1338,7 +1338,9 @@ H2_ALIGN static boolean h2w_shell_shader_write(struct region *r, unsigned long i
 			writef(region_at(r, root + 0x74 + 4 * c), sh->shell_colors[1][c]);
 		}
 		write16(region_at(r, root + 0x80), 0);
-		write16(region_at(r, root + 0x2C), 0);
+		/* (a level object's shield damaged shell: its intensity the object's
+		current_shield_damage function) */
+		write16(region_at(r, root + 0x2C), (unsigned short)sh->shell_input);
 		write16(region_at(r, root + 0x34), 0);
 		for (n = 0; n < 2; n++)
 		{
@@ -1352,7 +1354,7 @@ H2_ALIGN static boolean h2w_shell_shader_write(struct region *r, unsigned long i
 		/* (Halo 2's pass beside the CE fields, h2_plasma_shield.h: the
 		desktop's program; no input - the orbs' functions run by time) */
 		if (sh->shield_pass_read && !getenv("HALO_H2_PLASMA_SHIELD_OLD"))
-			h2_plasma_shield_write(region_at(r, root), &sh->shield_pass, 0);
+			h2_plasma_shield_write(region_at(r, root), &sh->shield_pass, sh->shell_input);
 		if (!from)
 			platform_log("h2 weapons: %s: the kit has no plasma (no noise volume): not drawn", sh->path);
 		return TRUE;

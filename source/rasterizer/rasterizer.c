@@ -1141,6 +1141,15 @@ void rasterizer_model_transparent_geometry_submit(
 		dynamic_vertex_buffer_index,
 		centroid,
 		sort_filth);
+#ifdef HALO_LINUX
+	{
+		void rasterizer_model_transparent_modifier_submit(short shader_permutation_index, struct triangle_buffer const *triangle_buffer,
+			long dynamic_triangle_buffer_index, long triangle_count, struct vertex_buffer const *vertex_buffer, long dynamic_vertex_buffer_index);
+
+		rasterizer_model_transparent_modifier_submit(shader_permutation_index, triangle_buffer, dynamic_triangle_buffer_index,
+			triangle_count, vertex_buffer, dynamic_vertex_buffer_index);
+	}
+#endif
 	return;
 }
 
