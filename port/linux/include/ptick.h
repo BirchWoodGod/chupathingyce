@@ -136,6 +136,8 @@ the objects outside the run's tree, with the object's generations */
 extern int halo_ptick_logging;
 void halo_ptick_read_note(long object_index);
 #define HALO_PTICK_READ(index) do { if (__builtin_expect(halo_ptick_logging, 0)) halo_ptick_read_note(index); } while (0)
+void halo_ptick_read_candidate(long object_index, int level);
+#define HALO_PTICK_READ_CANDIDATE(index, level) do { if (__builtin_expect(halo_ptick_logging, 0)) halo_ptick_read_candidate(index, level); } while (0)
 /* the QUERY LOG: a collision query's volume (collisions.c, objects.c), an
 illumination query's point (object_lights.c) */
 void halo_ptick_query_sphere(const void *center, float radius);

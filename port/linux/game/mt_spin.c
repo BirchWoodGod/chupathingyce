@@ -152,6 +152,8 @@ it is pinned to - equal priorities do not preempt each other on the Vita -
 which froze the game when that thread held the marker lock the tick waited
 for (the dev Vita, Nov 10). */
 static volatile int helper_boosted[4];
+/* (a boost was given in this phase: every helper is put back at its end, whatever the flags say) */
+static volatile int boosts_in_phase;
 
 /* (ptick.c) a helper's wait for the owner rests now and then for the same reason */
 void halo_mt_spin_helper_rest(void)
@@ -177,11 +179,18 @@ void halo_mt_spin_helper_boost(int thread_index, int on)
 
 		if (level < 64)
 			level = 64;
+		/* (the level first, the flag after: the helper puts itself back
+		when it sees the flag - seen before the level was raised, it lowered
+		itself, cleared the flag, and then got the raise with nobody left to
+		undo it: the dev Vita's second freeze, Nov 10) */
 		if (on)
+		{
+			vita_host_thread_priority_set_other(helper_ids[index], level);
 			__atomic_store_n(&helper_boosted[index], 1, __ATOMIC_SEQ_CST);
-		else if (!__atomic_exchange_n(&helper_boosted[index], 0, __ATOMIC_SEQ_CST))
-			return;
-		vita_host_thread_priority_set_other(helper_ids[index], on ? level : helper_level(index));
+			__atomic_store_n(&boosts_in_phase, 1, __ATOMIC_RELAXED);
+		}
+		else if (__atomic_exchange_n(&helper_boosted[index], 0, __ATOMIC_SEQ_CST))
+			vita_host_thread_priority_set_other(helper_ids[index], helper_level(index));
 	}
 	if (on)
 		boosts++;
@@ -573,14 +582,17 @@ void halo_ptick_workers_end(void)
 		halo_mt_spin_join_wait();
 	else if (__atomic_load_n(&spin.inside, __ATOMIC_SEQ_CST))
 		stats.stragglers++;
-	if (phase_raised)
+	if (phase_raised || __atomic_exchange_n(&boosts_in_phase, 0, __ATOMIC_SEQ_CST))
 	{
 		int index;
 
 		phase_raised = 0;
 		for (index = 0; index < spin.count && index < 4; index++)
-			if (helper_ids[index] && helper_priorities[index])
+			if (helper_ids[index] && helper_priorities[index] && vita_host_thread_priority_set_other)
+			{
+				__atomic_store_n(&helper_boosted[index], 0, __ATOMIC_SEQ_CST);
 				vita_host_thread_priority_set_other(helper_ids[index], helper_priorities[index]);
+			}
 	}
 	if (spin.first_taken)
 		stats.helped_phases++;
