@@ -2096,6 +2096,9 @@ struct rt_squad
 	100, else its seat type 0x2A - halo2-decompiled unknown_2003a0.cpp
 	0x2039d0) */
 	short location_priorities[MAXIMUM_CE_STARTING_LOCATIONS];
+	/* (each location's swarm count 0x2E: the infection forms a swarm character's location places - 04b's lab
+	infection squads, 4 locations of 5) */
+	short location_swarms[MAXIMUM_CE_STARTING_LOCATIONS];
 	/* (its placement scripts: each location's command script, else the
 	squad's - the scenario's script index, NONE) */
 	short location_scripts[MAXIMUM_CE_STARTING_LOCATIONS];
@@ -3561,6 +3564,7 @@ H2_ALIGN void h2_ai_map_loaded(
 				s->location_vehicles[k] = NONE;
 				s->location_seats[k] = 7;
 				s->location_priorities[k] = 0;
+				s->location_swarms[k] = 0;
 				s->location_frames[k] = NONE;
 				s->location_scripts[k] = l ? command_script_valid(cache, &scenario, (char const *)l + 0x40, get16(l + 0x60)) : NONE;
 				if (l)
@@ -3577,6 +3581,7 @@ H2_ALIGN void h2_ai_map_loaded(
 						vehicle = get16(squad + 0x34);
 					s->location_vehicles[k] = s->location_seats[k] != 7 ? vehicle_tag_of(cache, &scenario, vehicle) : NONE;
 					s->location_frames[k] = get16(l + 0x10);
+					s->location_swarms[k] = get16(l + 0x2E);
 				}
 			}
 		}
@@ -4371,6 +4376,29 @@ H2_ALIGN static void squad_vehicle_board(struct rt_squad *s, short location, lon
 
 static boolean command_script_run(long actor_index, short script, long caller_thread);
 
+/* (squad_place) how many units a starting location places: Halo 2's swarm count (0x2E) for a swarm character's location -
+the infection forms, a swarm of that many there -, else one (its location's variant, else its squad's) */
+static short location_place_count(struct rt_squad const *s, struct squad_definition const *squad, short location)
+{
+	struct actor_starting_location const *l;
+	short palette;
+	long variant;
+
+	if (location < 0 || location >= squad->starting_locations.count || location >= s->location_count || s->location_swarms[location] <= 1)
+		return 1;
+	l = TAG_BLOCK_GET_ELEMENT(&squad->starting_locations, location, struct actor_starting_location);
+	palette = l->actor_variant_index >= 0 ? l->actor_variant_index : squad->actor_palette_index;
+	if (palette < 0 || palette >= global_scenario_get()->ai_actor_palette.count)
+		return 1;
+	variant = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_actor_palette, palette, struct tag_reference)->index;
+	if (variant == NONE ||
+		!TEST_FLAG(actor_definition_get(actor_variant_definition_get(variant)->actor_reference.index)->flags, _actor_definition_swarm_actor_bit))
+	{
+		return 1;
+	}
+	return s->location_swarms[location];
+}
+
 H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 {
 	struct rt_squad *s = &rt.squads[h2_squad];
@@ -4403,9 +4431,9 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 
 		if (location < 0 || location >= locations.count)
 			return;
+		squad->min_count = squad->max_count = location_place_count(s, squad, location);
 		squad->starting_locations.count = 1;
 		squad->starting_locations.address = TAG_BLOCK_GET_ELEMENT(&locations, location, struct actor_starting_location);
-		squad->min_count = squad->max_count = 1;
 		encounter_create(s->encounter, NONE, s->squad);
 		squad->starting_locations = locations;
 	}
@@ -4468,9 +4496,9 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 			if (k >= locations.count || k >= s->location_count)
 				break;
 			available[k / 32] &= ~(1UL << (k % 32));
+			squad->min_count = squad->max_count = location_place_count(s, squad, k);
 			squad->starting_locations.count = 1;
 			squad->starting_locations.address = TAG_BLOCK_GET_ELEMENT(&locations, k, struct actor_starting_location);
-			squad->min_count = squad->max_count = 1;
 			encounter_create(s->encounter, NONE, s->squad);
 			squad->starting_locations = locations;
 			squad->min_count = minimum;
