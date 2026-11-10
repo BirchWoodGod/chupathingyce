@@ -1283,7 +1283,9 @@ piece when the window and the C heap have no room: h2_cache.c) */
 
 enum
 {
-	USER_BLOCKS_MAXIMUM = 128,
+	/* (the MCC caches' pieces made in user RAM ahead of the C heap outside a
+	build - a level's AI step's 9-23 MB of them, h2_cache.c - each one) */
+	USER_BLOCKS_MAXIMUM = 512,
 	/* (the user RAM a block must leave free) */
 	USER_BLOCKS_SPARE_MB = 4
 };
