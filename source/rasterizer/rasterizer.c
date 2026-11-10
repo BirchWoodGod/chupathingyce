@@ -1862,8 +1862,8 @@ void rasterizer_models_begin(
 		match_assert(
 			"c:\\halo\\SOURCE\\rasterizer\\rasterizer.c",
 			740,
-			(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-		if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = 21;
+			(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+		if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = 21;
 		vector.i = global_window_parameters.camera.forward.i * 10000.f;
 		vector.j = global_window_parameters.camera.forward.j * 10000.f;
 		vector.k = global_window_parameters.camera.forward.k * 10000.f;
@@ -1879,8 +1879,8 @@ void rasterizer_models_begin(
 		match_assert(
 			"c:\\halo\\SOURCE\\rasterizer\\rasterizer.c",
 			756,
-			(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-		if (!halo_epoch_threaded) --global_current_collision_user_depth;
+			(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+		if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 	}
 	else
 	{

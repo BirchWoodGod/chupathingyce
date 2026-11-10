@@ -2578,8 +2578,8 @@ short ai_test_line_of_sight_unless_moot(
 	match_assert(
 		"c:\\halo\\SOURCE\\ai\\ai.c",
 		0x349,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded && !ai_rays_helper_casting) global_current_collision_users[global_current_collision_user_depth++] =
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED && !ai_rays_helper_casting) global_current_collision_users[global_current_collision_user_depth++] =
 		_collision_user_ai_lineofsight;
 	ai_profile.meters[_ai_meter_line_of_sight].accumulator++;
 #ifdef HALO_LINUX
@@ -2915,8 +2915,8 @@ finish:
 	match_assert(
 		"c:\\halo\\SOURCE\\ai\\ai.c",
 		0x3F0,
-		(halo_epoch_threaded || ai_rays_helper_casting || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded && !ai_rays_helper_casting) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ai_rays_helper_casting || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED && !ai_rays_helper_casting) --global_current_collision_user_depth;
 
 	return result;
 }
@@ -2943,8 +2943,8 @@ boolean ai_test_ballistic_line_of_fire(
 	short pill_index;
 	boolean line_of_fire;
 
-	match_assert("c:\\halo\\SOURCE\\ai\\ai.c", 0x408, (halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+	match_assert("c:\\halo\\SOURCE\\ai\\ai.c", 0x408, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 		_collision_user_ai_lineoffire;
 
 	pill_count = ai_find_line_of_fire_friend_pills(
@@ -3066,8 +3066,8 @@ boolean ai_test_ballistic_line_of_fire(
 	if (!ai_debug.ballistic_lineoffire_freeze)
 		ai_debug.ballistic_lineoffire_success = line_of_fire;
 
-	match_assert("c:\\halo\\SOURCE\\ai\\ai.c", 0x478, (halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+	match_assert("c:\\halo\\SOURCE\\ai\\ai.c", 0x478, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	return line_of_fire;
 }

@@ -257,8 +257,8 @@ boolean aim_assist_clear_line_of_sight(
 	match_assert(
 		"c:\\halo\\SOURCE\\game\\aim_assist.c",
 		350,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = _collision_user_aim_assist;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = _collision_user_aim_assist;
 
 	ignore_parent_index = object_get_ultimate_parent(ignore_object_index);
 	vector.i = point1->x - point0->x;
@@ -284,8 +284,8 @@ boolean aim_assist_clear_line_of_sight(
 	match_assert(
 		"c:\\halo\\SOURCE\\game\\aim_assist.c",
 		367,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	return clear;
 }
@@ -607,8 +607,8 @@ long player_aim_projectile(
 	match_assert(
 		"c:\\halo\\SOURCE\\game\\aim_assist.c",
 		79,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = _collision_user_aim_assist;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = _collision_user_aim_assist;
 
 	if (unit_get_aim_assist_parameters(aiming_unit_index, unit_get_zoom_level(aiming_unit_index), &parameters))
 	{
@@ -700,8 +700,8 @@ long player_aim_projectile(
 	match_assert(
 		"c:\\halo\\SOURCE\\game\\aim_assist.c",
 		140,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	player->aim_assist_unit_index= target_object_index;
 	player->aim_assist_timestamp= game_time_get();

@@ -3021,8 +3021,8 @@ static void area_of_effect_cause_damage_to_object(
 	match_assert(
 		"c:\\halo\\SOURCE\\objects\\damage.c",
 		601,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 		_collision_user_area_damage;
 
 	if (can_damage &&
@@ -3123,8 +3123,8 @@ static void area_of_effect_cause_damage_to_object(
 	match_assert(
 		"c:\\halo\\SOURCE\\objects\\damage.c",
 		660,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	if (TEST_FLAG(damage_effect->damage.flags, _damage_does_not_hurt_owner_bit) &&
 		object_index == damage->owner_object_index)

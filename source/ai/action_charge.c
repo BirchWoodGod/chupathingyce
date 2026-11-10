@@ -886,8 +886,8 @@ static boolean action_charge_valid_melee_destination(
 		match_assert(
 			"c:\\halo\\SOURCE\\ai\\action_charge.c",
 			889,
-			(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-		if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+			(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+		if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 			_collision_user_ai_melee;
 
 		collision_test_line(
@@ -903,8 +903,8 @@ static boolean action_charge_valid_melee_destination(
 		match_assert(
 			"c:\\halo\\SOURCE\\ai\\action_charge.c",
 			897,
-			(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-		if (!halo_epoch_threaded) --global_current_collision_user_depth;
+			(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+		if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 	}
 
 	return result;

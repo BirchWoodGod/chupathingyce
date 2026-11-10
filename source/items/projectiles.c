@@ -1078,8 +1078,8 @@ boolean projectile_update(
 		match_assert(
 			"c:\\halo\\SOURCE\\items\\projectiles.c",
 			507,
-			(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-		if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+			(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+		if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 			_collision_user_projectiles;
 
 		if (collision_count != MAXIMUM_PROJECTILE_COLLISIONS_PER_UPDATE &&
@@ -1152,8 +1152,8 @@ boolean projectile_update(
 		match_assert(
 			"c:\\halo\\SOURCE\\items\\projectiles.c",
 			560,
-			(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-		if (!halo_epoch_threaded) --global_current_collision_user_depth;
+			(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+		if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 		if (moved)
 		{

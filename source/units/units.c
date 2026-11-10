@@ -385,7 +385,7 @@ symbols in this file:
 002A4DD4 000c:
 	??_C@_0M@CHPCMCIL@unit_update?$AA@ (0000)
 002A4DE0 000d:
-	??_C@_0N@KFMOFEIC@unit_globals?$AA@ (0000)
+	??_C@_0N@KFMOFEIC@UNIT_GLOBALS()?$AA@ (0000)
 002A4DF0 001d:
 	??_C@_0BN@LFBAPBJD@c?3?2halo?2SOURCE?2units?2units?4c?$AA@ (0000)
 002A4E10 000d:
@@ -1106,7 +1106,16 @@ extern char const *base_seat_labels[NUMBER_OF_UNIT_BASE_SEATS];
 
 short magic_base_animation_seat_index = NONE;
 
-static struct unit_globals *unit_globals;
+static struct unit_globals *unit_globals_real;
+#ifdef HALO_LINUX
+/* (port, ptick.h) a speculating thread works on a private copy of the block
+(the units' timer budget is a chain across roots); every read and write
+below picks the thread's */
+#include "ptick.h"
+#define UNIT_GLOBALS() ((struct unit_globals *)halo_ptick_unit_globals_pick(unit_globals_real))
+#else
+#define UNIT_GLOBALS() (unit_globals_real)
+#endif
 
 static struct profile_section unit_update_section = {"unit_update", NONE, TRUE};
 
@@ -1124,8 +1133,8 @@ boolean debug_unit_all_animations;
 void units_initialize(
 	void)
 {
-	unit_globals = (struct unit_globals *)game_state_malloc("unit globals", NULL, sizeof(*unit_globals));
-	match_assert("c:\\halo\\SOURCE\\units\\units.c", 264, unit_globals);
+	unit_globals_real = (struct unit_globals *)game_state_malloc("unit globals", NULL, sizeof(*unit_globals_real));
+	match_assert("c:\\halo\\SOURCE\\units\\units.c", 264, UNIT_GLOBALS());
 
 	return;
 }
@@ -1133,7 +1142,7 @@ void units_initialize(
 void units_initialize_for_new_map(
 	void)
 {
-	memset(unit_globals, 0, offsetof(struct unit_globals, used_time));
+	memset(UNIT_GLOBALS(), 0, offsetof(struct unit_globals, used_time));
 
 	return;
 }
@@ -1210,13 +1219,8 @@ void unit_handle_region_destroyed(
 unit's update reads and writes - saved around a speculative run */
 void *halo_ptick_unit_globals(long *size)
 {
-	*size = sizeof(*unit_globals);
-	return unit_globals;
-}
-
-void halo_ptick_unit_globals_set(void *block)
-{
-	unit_globals = (struct unit_globals *)block;
+	*size = sizeof(*unit_globals_real);
+	return unit_globals_real;
 }
 
 /* (ptick.c) a speculation's private copy folded into the real block at its
@@ -1230,16 +1234,16 @@ int halo_ptick_unit_globals_merge(const void *start, const void *end)
 {
 	const struct unit_globals *s = (const struct unit_globals *)start, *e = (const struct unit_globals *)end;
 
-	if (unit_globals->next_timer != s->next_timer)
+	if (UNIT_GLOBALS()->next_timer != s->next_timer)
 		return 0;
 	if (e->used_time && !s->used_time)
 	{
-		if (unit_globals->used_time)
+		if (UNIT_GLOBALS()->used_time)
 			return 0;
-		unit_globals->used_time = TRUE;
+		UNIT_GLOBALS()->used_time = TRUE;
 	}
-	if (e->highest_timer > unit_globals->highest_timer)
-		unit_globals->highest_timer = e->highest_timer;
+	if (e->highest_timer > UNIT_GLOBALS()->highest_timer)
+		UNIT_GLOBALS()->highest_timer = e->highest_timer;
 	return 1;
 }
 #endif
@@ -1247,9 +1251,9 @@ int halo_ptick_unit_globals_merge(const void *start, const void *end)
 void units_update(
 	void)
 {
-	unit_globals->next_timer = unit_globals->highest_timer;
-	unit_globals->highest_timer = 0;
-	unit_globals->used_time = 0;
+	UNIT_GLOBALS()->next_timer = UNIT_GLOBALS()->highest_timer;
+	UNIT_GLOBALS()->highest_timer = 0;
+	UNIT_GLOBALS()->used_time = 0;
 
 	return;
 }
@@ -6298,25 +6302,25 @@ boolean unit_update(
 
 	++unit->unit.timer;
 
-	if (unit_globals->used_time!=0 || unit->unit.timer <= unit_globals->next_timer)
+	if (UNIT_GLOBALS()->used_time!=0 || unit->unit.timer <= UNIT_GLOBALS()->next_timer)
 	{
 		long timer;
 
-		if (unit_globals->highest_timer>unit->unit.timer)
+		if (UNIT_GLOBALS()->highest_timer>unit->unit.timer)
 		{
-			timer = unit_globals->highest_timer;
+			timer = UNIT_GLOBALS()->highest_timer;
 		}
 		else
 		{
 			timer = unit->unit.timer;
 		}
 
-		unit_globals->highest_timer = timer;
+		UNIT_GLOBALS()->highest_timer = timer;
 	}
 	else
 	{
 		used_time = TRUE;
-		unit_globals->used_time = TRUE;
+		UNIT_GLOBALS()->used_time = TRUE;
 		unit->unit.timer = 0;
 	}
 
@@ -8529,8 +8533,8 @@ void unit_debug_ninja_rope(
 	match_assert(
 		"c:\\halo\\SOURCE\\units\\units.c",
 		6648,
-		(halo_epoch_threaded || global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = 21;
+		(HALO_COLLISION_USERS_SHARED || global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = 21;
 
 	if (collision_test_vector(
 		FLAG(_collision_test_back_facing_surfaces_bit) |
@@ -8550,8 +8554,8 @@ void unit_debug_ninja_rope(
 	match_assert(
 		"c:\\halo\\SOURCE\\units\\units.c",
 		6657,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	return;
 }
@@ -9941,9 +9945,9 @@ void unit_cause_melee_damage(
 			match_assert(
 				"c:\\halo\\SOURCE\\units\\units.c",
 				8640,
-				(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+				(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
 
-			if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = 7;
+			if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = 7;
 			collision_origin = &unit->object.bounding_sphere_center;
 			vector_from_points3d(collision_origin, &melee_position, &collision_vector);
 			if (collision_test_vector(
@@ -9959,8 +9963,8 @@ void unit_cause_melee_damage(
 			match_assert(
 				"c:\\halo\\SOURCE\\units\\units.c",
 				8648,
-				(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-			if (!halo_epoch_threaded) --global_current_collision_user_depth;
+				(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+			if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 		}
 		else
 		{
@@ -10111,8 +10115,8 @@ void unit_cause_player_melee_damage_lunge(
 	match_assert(
 		"c:\\halo\\SOURCE\\units\\units.c",
 		8729,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = 8;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = 8;
 	facing = &unit->unit.aiming_vector;
 
 	{
@@ -10255,8 +10259,8 @@ void unit_cause_player_melee_damage_lunge(
 	match_assert(
 		"c:\\halo\\SOURCE\\units\\units.c",
 		8797,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	{
 		short index = unit_get(unit_index)->unit.current_weapon_index;
@@ -13866,9 +13870,9 @@ static void unit_cause_continuous_melee_damage(
 
 		if (unit->unit.melee_continuous_damage_effect_timer==0)
 		{
-			match_assert("c:\\halo\\SOURCE\\units\\units.c", 8941, (halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+			match_assert("c:\\halo\\SOURCE\\units\\units.c", 8941, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
 
-			if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = 8;
+			if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = 8;
 
 			if (collision_model_instance_new(&instance, unit->object.parent_object_index))
 			{
@@ -13895,8 +13899,8 @@ static void unit_cause_continuous_melee_damage(
 				}
 			}
 
-			match_assert("c:\\halo\\SOURCE\\units\\units.c", 8965, (halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-			if (!halo_epoch_threaded) --global_current_collision_user_depth;
+			match_assert("c:\\halo\\SOURCE\\units\\units.c", 8965, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+			if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 		}
 		
 		damage_data_new(&damage_data, unit_definition->unit.melee_damage.index);

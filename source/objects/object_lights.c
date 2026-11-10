@@ -218,6 +218,9 @@ void platform_log(const char *format, ...);
 
 /* (port, ptick.h) the list half of light_reconnect_to_map, below */
 void light_reconnect_to_map_list_half(long light_index);
+/* (ptick.c; below) a light's placing sphere, its datum's position offset */
+int halo_ptick_light_sphere(long light_index, void *center, float *radius);
+unsigned long halo_ptick_light_position_offset(void);
 #else
 #define HALO_OBJECTS_PHASE_PUSH(phase) ((void)0)
 #define HALO_OBJECTS_PHASE_POP() ((void)0)
@@ -1713,10 +1716,26 @@ void light_delete(
 	/* port: not one let go of (lights_port_recover) */
 	if (!light)
 		return;
+#ifdef HALO_LINUX
+	/* (ptick.h) the serial side's deletion: an event for the pending
+	speculations' illumination queries, the relink bracketed */
+	if (TEST_FLAG(light->flags, _point_light_connects_to_map_bit))
+	{
+		real_point3d center;
+		real radius;
+
+		if (halo_ptick_light_sphere(light_index, &center, &radius))
+			halo_ptick_relink_event(&center, radius);
+	}
+	halo_ptick_relink_begin();
+#endif
 	cluster_partition_disconnect(
 		&light_cluster_partition,
 		light_index,
 		&light->cluster_reference);
+#ifdef HALO_LINUX
+	halo_ptick_relink_end();
+#endif
 	datum_delete(light_data, light_index);
 
 	return;
@@ -2029,10 +2048,22 @@ void light_disconnect_from_map_list_half(
 	struct light_datum *light = light_get(light_index);
 
 	if (TEST_FLAG(light->flags, _point_light_connects_to_map_bit))
+	{
+		real_point3d center;
+		real radius;
+
+		/* (ptick.h) the sphere it leaves the lists with (a replay at a commit
+		records the snapshot's position too), for the pending speculations'
+		illumination queries; the relink bracketed for the helpers' walks */
+		if (halo_ptick_light_sphere(light_index, &center, &radius))
+			halo_ptick_relink_event(&center, radius);
+		halo_ptick_relink_begin();
 		cluster_partition_disconnect(
 			&light_cluster_partition,
 			light_index,
 			&light->cluster_reference);
+		halo_ptick_relink_end();
+	}
 }
 #endif
 
@@ -2046,7 +2077,7 @@ void light_disconnect_from_map(
 	/* (port, ptick.h) a speculative run: the light's own flag now (the
 	update's later tests of it must see what the serial run's would), the
 	list half recorded for the commit */
-	if (halo_ptick_speculating)
+	if (HALO_PTICK_SPECULATING())
 	{
 		if (TEST_FLAG(light->flags, _point_light_connects_to_map_bit))
 		{
@@ -2666,7 +2697,7 @@ void light_reconnect_to_map(
 #ifdef HALO_LINUX
 	/* (port, ptick.h) the shared-list half: now, or recorded for the commit
 	(the position above is the light's own, written now) */
-	if (halo_ptick_speculating)
+	if (HALO_PTICK_SPECULATING())
 	{
 		if (TEST_FLAG(light->flags, _point_light_connects_to_map_bit))
 		{
@@ -2720,12 +2751,16 @@ void light_reconnect_to_map_list_half(
 
 			HALO_OBJECTS_PHASE_PUSH(_objects_phase_map);
 			cluster_count = light_clusters_in_sphere(light_index, &position, radius, &location, cluster_indices);
+			/* (ptick.h) the sphere it enters the lists with; the relink bracketed */
+			halo_ptick_relink_event(&position, radius);
+			halo_ptick_relink_begin();
 			cluster_partition_reconnect_to_clusters(
 				&light_cluster_partition,
 				light_index,
 				&light->cluster_reference,
 				cluster_count,
 				cluster_indices);
+			halo_ptick_relink_end();
 			HALO_OBJECTS_PHASE_POP();
 		}
 #else
@@ -2818,6 +2853,22 @@ void *halo_ptick_light_datum(long light_index, long *size)
 	/* (an object's unused attachment slots read as light 0: not a light) */
 	*size = light_data->size;
 	return datum_try_and_get(light_data, light_index);
+}
+
+/* (ptick.c) the sphere the lists place a light by (its maximum radius: the
+definition's, constant for the light) */
+int halo_ptick_light_sphere(long light_index, void *center, float *radius)
+{
+	if (!datum_try_and_get(light_data, light_index))
+		return 0;
+	light_compute_bounding_sphere(light_index, TRUE, FALSE, TRUE, (real_point3d *)center, radius);
+	return 1;
+}
+
+/* (ptick.c) where a light datum keeps its position (a snapshot's bytes) */
+unsigned long halo_ptick_light_position_offset(void)
+{
+	return (unsigned long)offsetof(struct light_datum, position);
 }
 
 void light_attached_reconnect(
@@ -2941,6 +2992,12 @@ void lights_illumination_at_point(
 	real_rgb_color *color)
 {
 	*color = *global_real_rgb_black;
+#ifdef HALO_LINUX
+	/* (ptick.h) a speculative run's illumination query: the point against the
+	lights relinked since; its walk over the light lists bracketed */
+	halo_ptick_query_sphere(point, 0.0f);
+	halo_ptick_walk_begin();
+#endif
 	{
 		short lightmap_index;
 		short material_index;
@@ -3028,6 +3085,9 @@ void lights_illumination_at_point(
 	color->red = PIN(color->red, 0.0f, 1.0f);
 	color->green = PIN(color->green, 0.0f, 1.0f);
 	color->blue = PIN(color->blue, 0.0f, 1.0f);
+#ifdef HALO_LINUX
+	halo_ptick_walk_end();
+#endif
 
 	return;
 }

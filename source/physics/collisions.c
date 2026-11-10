@@ -1650,8 +1650,8 @@ boolean collision_fix_pill(
 	match_assert(
 		"c:\\halo\\SOURCE\\physics\\collisions.c",
 		0x4F8,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 		_collision_user_bipeds;
 
 	{
@@ -1757,8 +1757,8 @@ boolean collision_fix_pill(
 	match_assert(
 		"c:\\halo\\SOURCE\\physics\\collisions.c",
 		0x562,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	HALO_OBJECTS_PHASE_POP();
 	return result;
@@ -2205,8 +2205,8 @@ short collision_move_pill(
 	struct collision_feature_list features;
 	real_point3d center;
 
-	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1214, (halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = 7;
+	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1214, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = 7;
 
 	center.x = position->x + velocity->i * 0.5f;
 	center.y = position->y + velocity->j * 0.5f;
@@ -2239,8 +2239,8 @@ short collision_move_pill(
 		*clipped_velocity = *velocity;
 	}
 
-	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1230, (halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1230, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	HALO_OBJECTS_PHASE_POP();
 	return result;

@@ -981,8 +981,8 @@ static boolean actor_look_find_random_vector(
 			match_assert(
 				"c:\\halo\\SOURCE\\ai\\actor_looking.c",
 				1066,
-				(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-			if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+				(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+			if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 				_collision_user_ai_look;
 			scale_vector3d(&direction, 3.0f, &collision_vector);
 			unobstructed = !collision_test_vector(
@@ -995,8 +995,8 @@ static boolean actor_look_find_random_vector(
 			match_assert(
 				"c:\\halo\\SOURCE\\ai\\actor_looking.c",
 				1070,
-				(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-			if (!halo_epoch_threaded) --global_current_collision_user_depth;
+				(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+			if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 		}
 
 		if (unobstructed)

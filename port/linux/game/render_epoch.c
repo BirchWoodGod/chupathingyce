@@ -176,6 +176,12 @@ static void stack_bounds(uintptr_t here, uintptr_t *low, uintptr_t *high)
 	}
 }
 
+/* (ptick.c) a thread's stack range, the kernel's answer when it has one */
+void halo_thread_stack_bounds(uintptr_t here, uintptr_t *low, uintptr_t *high)
+{
+	stack_bounds(here, low, high);
+}
+
 int halo_thread_index(void)
 {
 	uintptr_t here = (uintptr_t)__builtin_frame_address(0);

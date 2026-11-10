@@ -115,12 +115,12 @@ static void pop(void)
 /* (ptick.c) the stack's depth before a speculative run, and the stack cut back to it after the run's longjmp */
 int halo_objects_phases_mark(void)
 {
-	return halo_objects_phases_on ? depth : -1;
+	return halo_objects_phases_on && ours() ? depth : -1;
 }
 
 void halo_objects_phases_unwind(int mark)
 {
-	if (mark < 0 || !halo_objects_phases_on)
+	if (mark < 0 || !halo_objects_phases_on || !ours())
 		return;
 	overflow = 0;
 	while (depth > mark)

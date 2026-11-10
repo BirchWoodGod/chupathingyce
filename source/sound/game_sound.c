@@ -1500,8 +1500,8 @@ void compute_sound_obstruction(
 	match_assert(
 		"c:\\halo\\SOURCE\\sound\\game_sound.c",
 		882,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 		_collision_user_sounds;
 
 	source->obstruction = 0.6f;
@@ -1611,8 +1611,8 @@ void compute_sound_obstruction(
 	match_assert(
 		"c:\\halo\\SOURCE\\sound\\game_sound.c",
 		926,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 #ifdef HALO_LINUX
 	obstruction_cache[slot].valid = TRUE;
 	obstruction_cache[slot].game_time = now;

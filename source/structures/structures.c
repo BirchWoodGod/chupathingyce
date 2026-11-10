@@ -372,6 +372,14 @@ boolean structure_cluster_unmarked(
 /* (ptick.c) a marker session a speculative run's longjmp left open */
 void halo_ptick_cluster_marker_cleanup(void)
 {
+	/* (a helper's session is its thread-local one; nothing of the tick's is its to end) */
+	if (thread_cluster_marker.active)
+	{
+		structure_cluster_marker_end();
+		return;
+	}
+	if (halo_epoch_tick_view && !halo_epoch_on_mutator_inline())
+		return;
 	if (structure_globals.cluster_marker_initialized)
 		structure_cluster_marker_end();
 }
@@ -968,8 +976,8 @@ boolean structure_test_vector(
 		match_assert(
 			"c:\\halo\\SOURCE\\structures\\structures.c",
 			0x196,
-			(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-		if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+			(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+		if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 			_collision_user_structure_lighting;
 
 		if (collision_test_vector(
@@ -1013,8 +1021,8 @@ boolean structure_test_vector(
 		match_assert(
 			"c:\\halo\\SOURCE\\structures\\structures.c",
 			0x1AA,
-			(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-		if (!halo_epoch_threaded) --global_current_collision_user_depth;
+			(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+		if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 	}
 	while (!done);
 

@@ -678,8 +678,8 @@ static boolean observer_collision_test_with_t(
 	match_assert(
 		"c:\\halo\\SOURCE\\camera\\observer.c",
 		0x4B4,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = _collision_user_observer;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = _collision_user_observer;
 
 	vector_from_points3d(point0, point1, &vector);
 	if (collision_test_vector(flags, point0, &vector, NONE, &collision))
@@ -691,8 +691,8 @@ static boolean observer_collision_test_with_t(
 	match_assert(
 		"c:\\halo\\SOURCE\\camera\\observer.c",
 		0x4BA,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) global_current_collision_user_depth--;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_user_depth--;
 
 	return result;
 }

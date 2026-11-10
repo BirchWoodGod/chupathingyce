@@ -2817,8 +2817,8 @@ boolean vehicle_update(
 	}
 
 	match_assert("c:\\halo\\SOURCE\\units\\vehicles.c", 308,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 		_collision_user_vehicles;
 
 	/* port: and mass points that fit (a map's counts) */
@@ -2920,8 +2920,8 @@ boolean vehicle_update(
 	}
 
 	match_assert("c:\\halo\\SOURCE\\units\\vehicles.c", 372,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	if (TEST_FLAG(definition->flags, 6)
 #ifdef HALO_LINUX

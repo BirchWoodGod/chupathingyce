@@ -3050,8 +3050,8 @@ real ai_communication_get_player_rating(
 					match_assert(
 						"c:\\halo\\SOURCE\\ai\\ai_communication.c",
 						0xE91,
-						(halo_epoch_threaded || global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH));
-					if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+						(HALO_COLLISION_USERS_SHARED || global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH));
+					if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 						_collision_user_ai_comms;
 
 					vector_from_points3d(
@@ -3071,8 +3071,8 @@ real ai_communication_get_player_rating(
 					match_assert(
 						"c:\\halo\\SOURCE\\ai\\ai_communication.c",
 						0xE97,
-						(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-					if (!halo_epoch_threaded) --global_current_collision_user_depth;
+						(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+					if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 					clear_line_of_sight = (boolean)(distance_squared <
 						communication_player_ideal_range_min *
