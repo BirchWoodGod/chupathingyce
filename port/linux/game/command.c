@@ -2763,49 +2763,80 @@ static boolean command_squad_mine(
 /* (C12, the owner's idea) a squad chosen or ordered by the commander: one
 of its members says a line of its own - Halo CE's unit dialogue from the
 maps' tags (a Marine's, a Grunt's), the vocalization the game has for it
-(COMMAND_SPEAK_*) -, not every time (COMMAND_SPEAK_SECONDS apart) */
+(COMMAND_SPEAK_*: the first of each list the unit's dialogue has - a
+Grunt's has no "sighted friend player" -), not every time: a chosen line
+COMMAND_SPEAK_SECONDS after any line, an order's line COMMAND_SPEAK_SECONDS
+after the last order's (chosen then ordered at once: both heard, the order's
+queued after the chosen one - it was never heard) */
 #define COMMAND_SPEAK_SECONDS 4
-#define COMMAND_SPEAK_CHOSEN "sighted friend player"
-#define COMMAND_SPEAK_MOVE "advance"
-#define COMMAND_SPEAK_HOLD "cover"
-static long command_speak_next_time = 0;
+#define COMMAND_SPEAK_LINES 4
+static char const *const command_speak_chosen[COMMAND_SPEAK_LINES] = { "sighted friend player", "alert friend", "taunt", NULL };
+static char const *const command_speak_move[COMMAND_SPEAK_LINES] = { "advance", "search start", "uncover start", "alert friend" };
+static char const *const command_speak_hold[COMMAND_SPEAK_LINES] = { "cover", "hiding finished", "search abandon", NULL };
+#define COMMAND_SPEAK_CHOSEN command_speak_chosen
+#define COMMAND_SPEAK_MOVE command_speak_move
+#define COMMAND_SPEAK_HOLD command_speak_hold
+static long command_speak_last_time = NONE;
+static long command_speak_last_order_time = NONE;
 
 static void command_squad_speak(
 	struct command_squad const *squad,
-	char const *vocalization)
+	char const *const *vocalizations)
 {
 	short index;
-	short wanted = dialogue_get_vocalization_type_by_name(vocalization);
+	short line;
+	boolean order = vocalizations != command_speak_chosen;
+	long now = game_time_get();
 
-	if (!squad || wanted == NONE || game_time_get() < command_speak_next_time)
+	if (!squad)
 		return;
-	for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+	/* (a new game: its time from 0 again) */
+	if (command_speak_last_time != NONE && now < command_speak_last_time)
+		command_speak_last_time = command_speak_last_order_time = NONE;
+	if (order)
 	{
-		struct unit_datum *unit = command_living_unit(squad->units[index]);
-		short vocalization_type = wanted;
-		long sound_definition_index = NONE;
-		short speech_type;
-
-		if (!unit || unit->unit.player_index != NONE)
-			continue;
-		speech_type = unit_test_speech(squad->units[index], _unit_speech_scripted, TRUE, TRUE, NULL, &vocalization_type,
-			&sound_definition_index);
-		if (speech_type > 0 && sound_definition_index != NONE)
-		{
-			struct unit_speech_item speech_item;
-
-			csmemset(&speech_item, 0, sizeof(speech_item));
-			speech_item.vocalization_type = vocalization_type;
-			speech_item.sound_definition_index = sound_definition_index;
-			speech_item.priority = _unit_speech_scripted;
-			ai_communication_packet_new(&speech_item.ai);
-			unit_speak(squad->units[index], speech_type, &speech_item);
-			command_speak_next_time = game_time_get() + COMMAND_SPEAK_SECONDS * TICKS_PER_SECOND;
-			platform_log("command: squad %d's unit %d says \"%s\" (%s)", squad->number, index + 1, vocalization,
-				tag_get_name(sound_definition_index));
+		if (command_speak_last_order_time != NONE && now < command_speak_last_order_time + COMMAND_SPEAK_SECONDS * TICKS_PER_SECOND)
 			return;
+	}
+	else if (command_speak_last_time != NONE && now < command_speak_last_time + COMMAND_SPEAK_SECONDS * TICKS_PER_SECOND)
+		return;
+	for (line = 0; line < COMMAND_SPEAK_LINES && vocalizations[line]; line++)
+	{
+		short wanted = dialogue_get_vocalization_type_by_name(vocalizations[line]);
+
+		if (wanted == NONE)
+			continue;
+		for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+		{
+			struct unit_datum *unit = command_living_unit(squad->units[index]);
+			short vocalization_type = wanted;
+			long sound_definition_index = NONE;
+			short speech_type;
+
+			if (!unit || unit->unit.player_index != NONE)
+				continue;
+			speech_type = unit_test_speech(squad->units[index], _unit_speech_scripted, TRUE, TRUE, NULL, &vocalization_type,
+				&sound_definition_index);
+			if (speech_type > 0 && sound_definition_index != NONE)
+			{
+				struct unit_speech_item speech_item;
+
+				csmemset(&speech_item, 0, sizeof(speech_item));
+				speech_item.vocalization_type = vocalization_type;
+				speech_item.sound_definition_index = sound_definition_index;
+				speech_item.priority = _unit_speech_scripted;
+				ai_communication_packet_new(&speech_item.ai);
+				unit_speak(squad->units[index], speech_type, &speech_item);
+				command_speak_last_time = now;
+				if (order)
+					command_speak_last_order_time = now;
+				platform_log("command: squad %d's unit %d says \"%s\" (%s)", squad->number, index + 1, vocalizations[line],
+					tag_get_name(sound_definition_index));
+				return;
+			}
 		}
 	}
+	platform_log("command: squad %d has no line for \"%s\"", squad->number, vocalizations[0]);
 }
 
 static void command_selection_set(
@@ -5248,7 +5279,8 @@ static boolean command_event_text(
 		snprintf(text, size, T("%s: building"), T(command_buys[a].name));
 		return TRUE;
 	case _command_event_secondary:
-		snprintf(text, size, T("Spartan's secondary: %s"), T(a ? N_("Rocket Launcher") : N_("Sniper Rifle")));
+		snprintf(text, size, T("Spartan's secondary: %s"),
+			T(a == 2 ? N_("Rocket Launcher") : a == 1 ? N_("Sniper Rifle") : N_("Pistol")));
 		return TRUE;
 	case _command_event_flag_taken:
 		snprintf(text, size, "%s", mine ? T("The enemy has your flag") : T("Your team has the enemy flag"));
@@ -5350,8 +5382,11 @@ static short command_squads_coming(
 }
 
 /* the commander's pick with the armory: the Spartan's secondary (0: the
-sniper rifle, 1: the rocket launcher) */
-static short command_armory_pick[NUMBER_OF_COMMAND_SIDES] = { 1, 1 };
+hero kit's magnum - the owner's kit, C8 -, 1: the sniper rifle, 2: the
+rocket launcher); an AI commander's Spartan takes the rocket launcher */
+#define COMMAND_SECONDARIES 3
+#define COMMAND_SECONDARY_AI 2
+static short command_armory_pick[NUMBER_OF_COMMAND_SIDES] = { 0, 0 };
 
 static boolean command_upgrade_built(
 	short side,
@@ -5697,7 +5732,7 @@ static boolean command_buy(
 	{
 		if (!command_ai[side].plays)
 		{
-			command_armory_choose(side, (short)!command_armory_pick[side]);
+			command_armory_choose(side, (short)((command_armory_pick[side] + 1) % COMMAND_SECONDARIES));
 			command_event(side, side, _command_event_secondary, command_armory_pick[side], 0);
 		}
 	}
@@ -5823,7 +5858,13 @@ static char const *command_spartan_secondary(
 {
 	/* (the commander's pick; an AI commander's the rocket launcher) */
 	if (command_upgrade_built(side, _command_upgrade_armory))
-		return command_armory_items[command_ai[side].plays ? 1 : command_armory_pick[side]];
+	{
+		short pick = command_ai[side].plays ? COMMAND_SECONDARY_AI : command_armory_pick[side];
+
+		/* (the magnum: the kit's own) */
+		if (pick > 0)
+			return command_armory_items[pick - 1];
+	}
 	return command_hero_loadout.secondary;
 }
 
@@ -6030,9 +6071,9 @@ static void command_armory_choose(
 	short side,
 	short pick)
 {
-	command_armory_pick[side] = (short)(pick ? 1 : 0);
+	command_armory_pick[side] = (short)PIN(pick, 0, COMMAND_SECONDARIES - 1);
 	platform_log("command: armory: %s's Spartan's secondary is the %s", command_side_names[side],
-		command_armory_items[command_armory_pick[side]]);
+		command_spartan_secondary(side));
 	if (command_living_unit(command_side_spartan(side)))
 		command_spartan_loadout(command_side_spartan(side));
 }
@@ -7509,7 +7550,7 @@ static void command_game_begin(
 		command_spartans[side].aware_time = NONE;
 		command_spartans[side].paid = FALSE;
 		command_spartans[side].counted = FALSE;
-		command_armory_pick[side] = 1;
+		command_armory_pick[side] = 0;
 	}
 	csmemset(command_spartan_owned, 0, sizeof(command_spartan_owned));
 	{
