@@ -1372,6 +1372,11 @@ struct test_watch
 	long start;
 	real_point3d last;
 	boolean have_last;
+	/* (audit13) orders=NAME: the squad's orders set right after it is placed; moves=T:X,Y,Z;...: the player stood
+	at X Y Z at second T of the watch (allies following the player) - a "player" row each second */
+	char orders[48];
+	int move_count, move_next;
+	struct { float t, x, y, z; } moves[16];
 };
 static struct test_watch W;
 static struct { long object_index; int every; char name[48]; } DL = { NONE, 0, "" };
@@ -1464,8 +1469,35 @@ static boolean test_watch_squad_update(void)
 		W.start = now;
 		R.step = 1;
 		track_line("start\t%ld\t0\t%s\t%d actors", (long)now, W.name, (int)count);
-		return TRUE;
+		if (W.orders[0])
+		{
+			char set[120];
+
+			snprintf(set, sizeof(set), "ai_set_orders %s %s", W.name + 1, W.orders);
+			hs_compile_and_evaluate(set);
+			track_line("event\t%ld\t0\t%s\torders %s", (long)now, W.name, W.orders);
+		}
+		W.move_next = 0;
 	}
+	while (W.move_next < W.move_count && (real)(now - W.start) >= W.moves[W.move_next].t * RANGE_TICKS_PER_SECOND && player_unit_get())
+	{
+		real_point3d at;
+
+		at.x = W.moves[W.move_next].x, at.y = W.moves[W.move_next].y, at.z = W.moves[W.move_next].z;
+		player_stand(&at, 0.0f);
+		track_line("event\t%ld\t%.2f\t%s\tmove %.2f %.2f %.2f", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name,
+			(double)at.x, (double)at.y, (double)at.z);
+		W.move_next++;
+	}
+	if (W.move_count && on_second && player_unit_get())
+	{
+		real_point3d at;
+
+		object_get_origin(R.player_unit, &at);
+		track_line("player\t%ld\t%ld\t%s\t%.3f\t%.3f\t%.3f", (long)now, second, W.name, (double)at.x, (double)at.y, (double)at.z);
+	}
+	if (R.step == 1 && now == W.start)
+		return TRUE;
 	count = h2_ai_range_squad(W.name + 1, 0, actors, 32);
 	if (count < 0)
 		count = 0;
@@ -2145,6 +2177,24 @@ static boolean line_start(char const *line)
 			sscanf(k, "%47s", W.other);
 		if ((k = (char *)arg_value(line, "every=")) != NULL && atoi(k) > 0)
 			W.every = atoi(k);
+		if ((k = (char *)arg_value(line, "orders=")) != NULL)
+			sscanf(k, "%47s", W.orders);
+		if ((k = (char *)arg_value(line, "moves=")) != NULL)
+		{
+			char const *m = k;
+			int n;
+
+			while (W.move_count < (int)NUMBEROF(W.moves) &&
+				sscanf(m, "%f:%f,%f,%f%n", &W.moves[W.move_count].t, &W.moves[W.move_count].x, &W.moves[W.move_count].y,
+					&W.moves[W.move_count].z, &n) == 4)
+			{
+				W.move_count++;
+				m += n;
+				if (*m != ';')
+					break;
+				m++;
+			}
+		}
 		return TRUE;
 	}
 	if (!strcmp(word, "fight"))
