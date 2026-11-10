@@ -1697,14 +1697,20 @@ object is dropped in place: restored, marked for its own serial run */
 static void serial_touches(unsigned long absolute_index)
 {
 	unsigned id = own_stamp[absolute_index];
+	static int inside;
 	int k;
 
+	/* (the restore below looks headers up through the same hook) */
+	if (inside)
+		return;
+	inside = 1;
 	for (k = 0; k < item_count; k++)
 	{
 		struct ptick_item *item = item_at(k);
 
 		if (item->id != id)
 			continue;
+		item_unstamp(item);
 		if (item->state == _item_speculated)
 		{
 			snapshot_restore(item);
@@ -1713,11 +1719,12 @@ static void serial_touches(unsigned long absolute_index)
 			item->outcome = _ptick_abort_other;
 			item->abort_name = "serial touch";
 		}
-		item_unstamp(item);
+		inside = 0;
 		return;
 	}
 	/* (no pending item has it: a stale stamp) */
 	own_stamp[absolute_index] = 0;
+	inside = 0;
 }
 
 static void serial_end(long object_index)
