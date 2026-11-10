@@ -65,6 +65,13 @@ int vita_host_thread_priority_get(void)
 	return -1;
 }
 
+/* (mt_spin.c: the Vita's fourth core; none here) */
+int vita_host_fourth_core_move(const char *role)
+{
+	(void)role;
+	return -1;
+}
+
 unsigned long vita_host_thread_id(void)
 {
 	return (unsigned long)pthread_self();
