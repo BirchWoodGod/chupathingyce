@@ -63,6 +63,7 @@ exports' field names; private references, nothing of them kept here):
 heap's, not the C heap's - h2_build_heap.h) */
 #define H2_BUILD_HEAP_WRAP
 #include "h2_build_heap.h"
+#include "h2_dialogue.h"
 
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
 
@@ -2156,6 +2157,7 @@ struct rt_ending
 {
 	short next_order;
 	short combination;
+	short dialogue_type;  /* (0x08: none, advance, charge, fall_back, retreat, move_on, arrival, enter_vehicle, exit_vehicle, follow_player, leave_player, support) */
 	real delay;
 	short trigger_count;
 	short triggers[RT_MAXIMUM_ENDING_TRIGGERS];
@@ -3672,6 +3674,7 @@ H2_ALIGN void h2_ai_map_loaded(
 				o->next_order = get16(ending);
 				o->combination = get16(ending + 2);
 				o->delay = getf(ending + 4);
+				o->dialogue_type = get16(ending + 8);
 				trigger_count = (long)get32(ending + 0x0C);
 				triggers = get32(ending + 0x10);
 				if (trigger_count < 0)
@@ -8052,33 +8055,9 @@ H2_ALIGN void h2_ai_actor_vitality(
 		*body = (*body + legendary_body) * 0.5f, *shield = (*shield + legendary_shield) * 0.5f;
 }
 
-/* (unit_dialogue.c, today's voices - h2_sound.c's lines) the gesture of the vocalization a line says ("...\\chr_kllfoe#2":
-chr_kllfoe's, a cheer), played by its speaker */
-H2_ALIGN boolean h2_ai_voice_line_gesture(
-	long unit_index,
-	char const *line)
-{
-	char name[48];
-	char const *slash = line ? strrchr(line, '\\') : NULL;
-	char *hash;
-	short g;
-
-	if (!line || !rt.gesture_count)
-		return FALSE;
-	snprintf(name, sizeof(name), "%s", slash ? slash + 1 : line);
-	if ((hash = strchr(name, '#')) != NULL)
-		*hash = 0;
-	for (g = 0; g < rt.gesture_count; g++)
-	{
-		if (!strcmp(rt.gestures[g].name, name))
-			return h2_ai_vocalization_animation(unit_index, rt.gestures[g].impulse);
-	}
-	return FALSE;
-}
-
 /* a Halo 2 vocalization's gesture played by its speaker (the dialogue globals' vocalization "animation impulse":
 1 shakefist, 2 cheer, 5 taunt, 7 point, 8 hold, 9 wave, 10 advance, 11 fallback - its line says it and its body shows
-it; the dialogue's caller, h2_sound.c / h2_dialogue.c, calls this as the line starts). The actor's own animation
+it; h2_dialogue.c's h2_dialogue_speech_play calls this as the line starts). The actor's own animation
 impulse (it stands, faces where it faces, plays the class's gesture: units.h's _unit_weapon_class_animation_h2_*); a
 unit that is busy (another impulse, a throw, a melee, a ping), in a seat, or without the gesture plays none.
 TRUE: it plays */
@@ -8681,6 +8660,103 @@ H2_ALIGN boolean h2_ai_actor_may_speak(
 		return TRUE;
 	c = command_script_of_actor(actor_index);
 	return !c || (c->flags & CS_DIALOGUE) != 0;
+}
+
+H2_ALIGN boolean h2_ai_actor_may_speak_unit(
+	long unit_index)
+{
+	struct object_datum *object = unit_index != NONE ? object_try_and_get(unit_index) : NULL;
+	long actor_index;
+
+	if (!object || object->object.type != _object_type_biped)
+		return TRUE;
+	actor_index = unit_get(unit_index)->unit.actor_index;
+	return actor_index == NONE || h2_ai_actor_may_speak(actor_index);
+}
+
+/* (h2_dialogue.c) a campaign character's unit: its Halo 2 biped's tag path
+(h2_biped.c's table) and the model variant it shows (h2_ai_object_variant
+kept its number) */
+H2_ALIGN boolean h2_ai_object_character(
+	long object_index,
+	char *biped_path,
+	long path_size,
+	char *variant,
+	long variant_size)
+{
+	struct object_datum *object = object_index != NONE ? object_try_and_get(object_index) : NULL;
+	short b;
+
+	if (!object || object->object.type != _object_type_biped)
+		return FALSE;
+	for (b = 0; b < RT_VARIANT_BIPEDS && rt_variant_bipeds[b].definition != object->definition_index; b++)
+		;
+	if (b == RT_VARIANT_BIPEDS || !h2_bipeds_source_path(b))
+		return FALSE;
+	snprintf(biped_path, (size_t)path_size, "%s", h2_bipeds_source_path(b));
+	variant[0] = 0;
+	if (object->object.variant_number > 0 && object->object.variant_number <= rt_variant_bipeds[b].count)
+		snprintf(variant, (size_t)variant_size, "%s", rt_variant_bipeds[b].variants[object->object.variant_number - 1].name);
+	return TRUE;
+}
+
+H2_ALIGN boolean h2_ai_actor_follows_player(
+	long actor_index)
+{
+	short h2_squad = rt.loaded ? actor_h2_squad(actor_index) : NONE;
+	struct rt_squad const *s;
+
+	if (h2_squad == NONE)
+		return FALSE;
+	s = &rt.squads[h2_squad];
+	if (s->order < 0 || s->order >= rt.order_count)
+		return FALSE;
+	return (rt.orders[s->order].flags & H2_ORDER_FOLLOW_CLOSEST_PLAYER) != 0;
+}
+
+H2_ALIGN short h2_ai_actor_forced_combat_status(
+	long actor_index)
+{
+	short h2_squad = rt.loaded ? actor_h2_squad(actor_index) : NONE;
+	struct rt_squad const *s;
+
+	if (h2_squad == NONE)
+		return 0;
+	s = &rt.squads[h2_squad];
+	if (s->order < 0 || s->order >= rt.order_count)
+		return 0;
+	return rt.orders[s->order].force_status;
+}
+
+H2_ALIGN boolean h2_ai_actor_is_leader(
+	long actor_index)
+{
+	struct actor_datum *actor = actor_try_and_get(actor_index);
+	struct data_iterator iterator;
+	struct actor_datum *other;
+	boolean any_leader_type = FALSE, first = TRUE;
+
+	if (!actor || actor->meta.encounter_index == NONE)
+		return FALSE;
+	if (actor->meta.unique_leader)
+		return TRUE;
+	data_iterator_new(&iterator, actor_data);
+	while ((other = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (other->meta.encounter_index != actor->meta.encounter_index || other->meta.squad_index != actor->meta.squad_index ||
+			other->meta.unit_index == NONE || !object_try_and_get(other->meta.unit_index) ||
+			TEST_FLAG(object_get(other->meta.unit_index)->object.damage_flags, _object_dead_bit))
+		{
+			continue;
+		}
+		if (other->meta.type == _actor_elite && other->meta.type != actor->meta.type)
+			any_leader_type = TRUE;
+		if (iterator.datum_index < actor_index)
+			first = FALSE;
+	}
+	if (actor->meta.type == _actor_elite)
+		return TRUE;
+	return !any_leader_type && first;
 }
 
 /* ---------- firing positions on a moving machine (the Scarab's deck) */
@@ -10835,6 +10911,25 @@ H2_ALIGN static void squad_endings_update(short h2_squad)
 			}
 			rt.orders_ended++;
 			s->order = NONE;
+			/* (the ending's dialogue: Halo 2's new_order_* event on the squad) */
+			if (ending->dialogue_type > 0)
+			{
+				struct data_iterator iterator;
+				struct actor_datum *actor;
+				long first = NONE;
+
+				data_iterator_new(&iterator, actor_data);
+				while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+				{
+					if (actor_h2_squad(iterator.datum_index) == h2_squad && actor->meta.unit_index != NONE && actor_alive(iterator.datum_index))
+					{
+						if (first == NONE || h2_ai_actor_is_leader(iterator.datum_index))
+							first = actor->meta.unit_index;
+					}
+				}
+				if (first != NONE)
+					h2_dialogue_squad_order(first, ending->dialogue_type);
+			}
 			squad_order_set(h2_squad, ending->next_order);
 			return;
 		}
@@ -10886,7 +10981,8 @@ static long unit_killer(long unit_index)
 }
 
 /* (source/ai: action_guard.c's cower, ...) a vocalization a Halo 2 behaviour makes that this engine's
-dialogue has no type for ("cower"): the test range counts it; the Halo 2 dialogue system plays its line */
+dialogue has no type for ("cower"): the test range counts it; the Halo 2 dialogue system (h2_dialogue.c) chooses
+and plays its line by its own rules */
 #if !defined(HALO_RELEASE) && !defined(HALO_VITA)
 void h2_range_stat(long actor_index, char const *key, long value);
 #endif
@@ -10900,8 +10996,7 @@ H2_ALIGN void h2_ai_behaviour_voice(
 	snprintf(key, sizeof(key), "voice_%s", vocalization);
 	h2_range_stat(unit_index, key, 1);
 #endif
-	(void)unit_index;
-	(void)vocalization;
+	h2_dialogue_behaviour_voice(unit_index, vocalization);
 }
 
 /* (actors.c actor_kill: ai_kill and the like) a unit a script kills: Halo 2's actors do not react to it as a death (the

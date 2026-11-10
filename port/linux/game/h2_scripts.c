@@ -122,6 +122,7 @@ short vehicle_scripting_unload(long vehicle_index, char const *seat_name);
 short vehicle_scripting_load_magic(long vehicle_index, char const *seat_name, long object_list_index);
 void unit_kill(long unit_index);
 #include "h2_sound.h"
+#include "h2_dialogue.h"
 #include "h2_level.h"
 #ifdef HALO_LINUX
 #include "render_epoch.h"
@@ -4447,6 +4448,8 @@ when none is so named) */
 	/* the level's own map, open while it is played (its text, its
 	cinematics' animations) */
 	h2_scripts_runtime_cache_open();
+	/* (a campaign level's AI dialogue, read from that map: h2_dialogue.c) */
+	h2_dialogue_map_loaded(h2_scripts_globals.map_name);
 	/* (marked: the nodes are this engine's now) */
 	snprintf(c.syntax->name, sizeof(c.syntax->name), "h2 script node");
 	platform_log("h2 scripts: %s: %ld nodes; calls given this engine's functions %ld, Halo 2's of h2_scripts.c %ld, "
@@ -4783,8 +4786,9 @@ void h2_scripts_update(void)
 {
 	long time;
 
-	/* (the AI's orders and command scripts: h2_ai.c) */
+	/* (the AI's orders and command scripts: h2_ai.c; its dialogue's delays, h2_dialogue.c) */
 	h2_ai_update();
+	h2_dialogue_update();
 	/* (the scenario's kill triggers: a level with no scripts has them too -
 	Lockout's pit) */
 	kill_volumes_defaults();

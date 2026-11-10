@@ -102,6 +102,12 @@ tag of the level (name, class, permutations, rate) and each row's outcome.
 #include "cache_file_formats.h"
 #include "../src/h2_sound_codec.h"
 #include "../src/xbox_adpcm_encoder.h"
+#include "cache/sound_cache.h"
+#include "game/game.h"
+
+boolean sound_cache_sound_in_use(struct sound_permutation *sound);
+struct h2_cache *h2_scripts_cache(void);
+static void voice_slots_resolve(void);
 
 #include <math.h>
 #include <pthread.h>
@@ -163,11 +169,10 @@ enum
 	/* the pool sounds the scripts' sounds may take first (32 a sound): the
 	rest stay the scenery's and machines' */
 	MAXIMUM_SCRIPT_GROUPS = 24,
-	/* the pool sounds the AI's voices may take (32 lines a voice: h2_voice_*) */
-	MAXIMUM_VOICE_GROUPS = 30,
-	/* a voice's groups (32 lines each) and the variants of a line it keeps */
-	VOICE_GROUPS_EACH = 3,
-	VOICE_VARIANTS = 4,
+	/* the pool sounds the AI's voices take: VOICE_SLOTS reusable permutations
+	in two groups (h2_sound_voice_play) */
+	VOICE_SLOTS = 2 * H2_SOUND_RANGE_PERMUTATIONS,
+	VOICE_SLOT_CHUNKS = 16,
 	MAXIMUM_POOL = 160,
 	MAXIMUM_EMITTERS = 64,
 	SOUND_CLASS_COUNT = 64,
@@ -251,90 +256,17 @@ long h2_scripts_sound_names(char const **names, long maximum);
 static char const *script_sound_names[(24 + 30) * 32];
 static long script_sound_count;
 
-/* ---- the AI's voices: a character's combat dialogue (Halo 2's
-sound\dialog\combat\<voice>\<category>\<line>, or <voice>\<line> for the
-Jackal, the Hunter and the Drone) for this engine's vocalizations - pains,
-deaths, sighting the foe, a grenade's warning, a kill's cheer, a taunt -,
-each voice's lines (32 at most) a script group's lines: carried as the
-scripts' are, played by unit_dialogue.c through h2_sound_voice_line */
-
-/* this engine's vocalization (dialogue_definitions.c's order) and the line,
-in order of keeping */
-static struct
-{
-	short vocalization;
-	char const *line;
-} const h2_voice_lines[] =
-{
-	{ 6, "20_cry\\pain" }, { 15, "20_cry\\dth_mjr" }, { 18, "20_cry\\dth_hdsht" }, { 14, "20_cry\\dth_slnt" },
-	/* (an agonizing death Halo 2's slow one, a death thrown through the
-	air its fall's; a quiet one its plain death where the silent one is not
-	carried: every death this engine names has a line, none falls back to
-	the stand-in's - the Chief's - voice) */
-	{ 17, "20_cry\\dth_slw" }, { 19, "20_cry\\dth_fall" }, { 14, "20_cry\\dth" }, { 17, "20_cry\\dth" }, { 15, "20_cry\\dth" },
-	{ 7, "20_cry\\pain_mjr" }, { 8, "20_cry\\pain_shld" }, { 108, "01_alert\\seefoe" }, { 117, "02_danger\\warn_incmn_grnd" }, { 53, "07_exclaim\\chr_kllfoe" },
-	{ 154, "16_taunt\\tnt" }, { 16, "20_cry\\dth_fall" }, { 9, "20_cry\\pain_fall" }, { 10, "21_yelp\\panic" },
-	{ 115, "03_strike\\strk_grnd" }, { 96, "07_exclaim\\lmnt_deadally" }, { 110, "01_alert\\foundfoe" }, { 111, "01_alert\\seefoe_srprs" },
-	{ 109, "01_alert\\morefoe" }, { 177, "21_yelp\\srprs" }, { 156, "06_outburst\\fear_rtrt" }, { 179, "22_roar\\melee" },
-	{ 180, "22_roar\\dive" }, { 188, "19_gloat\\glt" }, { 55, "08_judge\\prs_plr_kll" }, { 31, "08_judge\\scld_plr_hrtme" },
-	{ 29, "08_judge\\scld" }, { 148, "13_player\\grt_plr" }, { 131, "04_search\\srchstart" }, { 189, "05_postcombat\\chkfoebdy" },
-	{ 163, "14_vehicle\\entervcl" }, { 143, "11_group\\cvrme" }, { 178, "22_roar\\brsrk" },
-};
-
-/* (the flat voices') a line by another name */
-static struct { char const *line, *flat; } const h2_voice_flat[] =
-{
-	{ "chr_kllfoe", "chr" }, { "warn_incmn_grnd", "warn" }, { "strk_grnd", "strk" },
-	{ "lmnt_deadally", "whn" }, { "seefoe_srprs", "srprs" }, { "morefoe", "seefoe" }, { "fear_rtrt", "flee" },
-	{ "prs_plr_kll", "prs" }, { "scld_plr_hrtme", "scld" }, { "grt_plr", "grt" }, { "chkfoebdy", "pstcmbt" },
-	{ NULL, NULL }
-};
-
-/* the characters' voices: a unit whose definition's name has the word, the
-voices it speaks with (the level's own of them, one by the unit) */
-static struct { char const *word; char const *voices[4]; } const h2_voice_families[] =
-{
-	{ "johnson", { "sgt_johnson" } },
-	{ "marine", { "marine_perez", "marine_aussie", "marine_cross", "marine_female" } },
-	{ "grunt", { "grunt_crazy", "grunt_dopey", "grunt_minor", "grunt_major" } },
-	{ "elite", { "elite_loose", "elite_dogmatic", "elite_mp" } },
-	{ "jackal", { "jackal" } },
-	{ "hunter", { "hunter" } },
-	{ "bugger", { "bugger" } },
-	{ "brute", { "brute_dogmatic", "brute_loose", "brute_chieftain" } },
-	{ NULL, { NULL } }
-};
-
-static struct
-{
-	char names[30 * 32][96];
-	long count;
-	/* which line of each voice is kept: the voice's name, its lines' first */
-	char voices[10][24];
-	long voice_count;
-} h2_voice;
-
-/* a voice's line's name (without "sound\\"), its flat form when flat */
-static void h2_voice_name(char const *voice, char const *line, boolean flat, char *out, size_t size)
-{
-	char const *leaf = strchr(line, '\\') ? strchr(line, '\\') + 1 : line;
-	long k;
-
-	if (!flat)
-	{
-		snprintf(out, size, "dialog\\combat\\%s\\%s", voice, line);
-		return;
-	}
-	for (k = 0; h2_voice_flat[k].line; k++)
-	{
-		if (!strcmp(h2_voice_flat[k].line, leaf))
-		{
-			leaf = h2_voice_flat[k].flat;
-			break;
-		}
-	}
-	snprintf(out, size, "dialog\\combat\\%s\\%s", voice, leaf);
-}
+/* ---- the AI's voices (h2_dialogue.c): a character's combat dialogue is
+the lines of its own dialogue tag - some 300 a voice, 900 permutations -,
+too many for the pool (SOURCE_MAXIMUM) and for the Vita; they are played
+through VOICE_SLOTS reusable permutations instead (two script groups, seeded
+at the load with any dialogue sounds of the maps), each bound to a line's
+permutation as it is asked for (h2_sound_voice_play): the line's chunks
+read from the gestalt of the level's cache the scripts keep open, a source
+of the slot's own, the slot's permutation rewritten (its old samples let
+go of the sound cache first) and forced as the one its group plays. A slot
+in use (playing or loading) is never taken; the oldest free one is. The
+structures follow the sources' (below). */
 
 #define H2_SOUND_ROW(ce, h2, trim) { ROW_PLAIN, ce, h2, trim, 0 },
 #define H2_SOUND_POOL(ce) { ROW_POOL, ce, NULL, 0.f },
@@ -423,6 +355,29 @@ struct vessel
 	/* (a script sound of a group) its permutation; NONE: any */
 	long permutation;
 };
+
+/* (the AI's voices, above) a slot and the slots */
+struct voice_slot
+{
+	struct sound_permutation *permutation;    /* NULL: not made */
+	long tag_index;
+	short index;                              /* in its group's range */
+	long sound_tag;                           /* the line bound (NONE) */
+	short sound_permutation;
+	long bound_time;
+};
+
+static struct
+{
+	char names[VOICE_SLOTS][96];
+	long count;
+	struct voice_slot slots[VOICE_SLOTS];
+	struct source sources[VOICE_SLOTS];
+	struct h2_sound_codec_chunk chunks[VOICE_SLOTS * VOICE_SLOT_CHUNKS];
+	struct h2_gestalt *gestalt;
+	struct h2_cache *gestalt_cache;
+	long plays, binds, refused;
+} h2_voice;
 
 /* a looping sound of the level (Halo 2's 'lsnd') as this engine's: its
 tracks' sounds (indices in the music names), as the maps have them */
@@ -2773,89 +2728,35 @@ void h2_sounds_map_loaded(
 			if (!known)
 				script_sound_names[script_sound_count++] = script_sound_names[q];
 		}
-		/* (the AI's voices the level has - its characters' combat dialogue -:
-		their lines after the scripts', a voice's to a group of its own; a
-		campaign level's only; HALO_H2_NO_VOICES=1: none) */
+		/* (the AI's voices: VOICE_SLOTS permutations in two groups of their
+		own, seeded with the maps' first dialogue sounds; h2_dialogue.c binds
+		the characters' lines to them as they speak - a campaign level's only;
+		HALO_H2_NO_VOICES=1: none) */
 		memset(&h2_voice, 0, sizeof(h2_voice));
 		if (!setting("HALO_H2_NO_VOICES", 0) && caches.cache[0] && strstr(h2_cache_scenario_path(caches.cache[0]), "\\solo\\"))
 		{
-			long f, v2, k;
+			long n;
 
-			/* (a group starts with each voice) */
 			while (script_sound_count % H2_SOUND_RANGE_PERMUTATIONS && script_sound_count < (long)NUMBEROF(script_sound_names))
 				script_sound_names[script_sound_count++] = NULL;
-			for (f = 0; h2_voice_families[f].word && h2_voice.voice_count < (long)NUMBEROF(h2_voice.voices); f++)
+			for (n = 0; n < sound_name_count && h2_voice.count < VOICE_SLOTS && script_sound_count < (long)NUMBEROF(script_sound_names); n++)
 			{
-				for (v2 = 0; v2 < 4 && h2_voice_families[f].voices[v2] && h2_voice.voice_count < (long)NUMBEROF(h2_voice.voices); v2++)
+				struct h2_snd snd;
+				struct h2_snd_range range;
+
+				if (strncmp(sound_names[n].name, "sound\\dialog\\combat\\", 20) || !caches.gestalt[sound_names[n].which] ||
+					!h2_gestalt_sound(caches.gestalt[sound_names[n].which], sound_names[n].tag.address, &snd) || snd.range_count < 1 ||
+					!h2_gestalt_range(caches.gestalt[sound_names[n].which], snd.first_range, &range) || range.permutation_count < 1)
 				{
-					char const *voice = h2_voice_families[f].voices[v2];
-					long kept = 0, first = script_sound_count;
-					long w;
-
-					for (w = 0; w < h2_voice.voice_count && strcmp(h2_voice.voices[w], voice); w++)
-						;
-					if (w < h2_voice.voice_count)
-						continue;
-					for (k = 0; k < (long)NUMBEROF(h2_voice_lines) && kept < VOICE_GROUPS_EACH * H2_SOUND_RANGE_PERMUTATIONS &&
-						script_sound_count < (long)NUMBEROF(script_sound_names) && h2_voice.count < (long)NUMBEROF(h2_voice.names); k++)
-					{
-						char name[NAME_BYTES], line[96];
-						long which, variants = 1, variant;
-						struct h2_cache_tag tag;
-						struct h2_snd snd;
-						struct h2_snd_range range;
-						int flat;
-
-						long k2;
-
-						/* (a line two vocalizations share - the plain death of three - kept once: the voice's budget
-						is VOICE_GROUPS_EACH groups, and the copies pushed the table's last lines out) */
-						for (k2 = 0; k2 < k && strcmp(h2_voice_lines[k2].line, h2_voice_lines[k].line); k2++)
-							;
-						if (k2 < k)
-							continue;
-						for (flat = 0; flat < 2; flat++)
-						{
-							h2_voice_name(voice, h2_voice_lines[k].line, flat, line, sizeof(line));
-							snprintf(name, sizeof(name), "sound\\%s", line);
-							if (h2_sound_find(sound_names, sound_name_count, name, &which, &tag))
-								break;
-						}
-						if (flat == 2)
-						{
-							if (getenv("HALO_H2_VOICE_LOG"))
-								platform_log("h2 sound: voice %s: no line %s in the level", voice, h2_voice_lines[k].line);
-							continue;
-						}
-						if (getenv("HALO_H2_VOICE_LOG"))
-							platform_log("h2 sound: voice %s: line %s (kept so far %ld)", voice, line, kept);
-						/* (its variants - the sound's permutations - VOICE_VARIANTS at
-						most, each "<line>#<n>", the group's line that permutation) */
-						if (caches.gestalt[which] && h2_gestalt_sound(caches.gestalt[which], tag.address, &snd) && snd.range_count > 0 &&
-							h2_gestalt_range(caches.gestalt[which], snd.first_range, &range))
-						{
-							variants = range.permutation_count < VOICE_VARIANTS ? range.permutation_count : VOICE_VARIANTS;
-						}
-						for (variant = 0; variant < variants && kept < VOICE_GROUPS_EACH * H2_SOUND_RANGE_PERMUTATIONS &&
-							script_sound_count < (long)NUMBEROF(script_sound_names) && h2_voice.count < (long)NUMBEROF(h2_voice.names); variant++)
-						{
-							snprintf(h2_voice.names[h2_voice.count], 96, "%s#%ld", line, variant);
-							script_sound_names[script_sound_count++] = h2_voice.names[h2_voice.count++];
-							kept++;
-						}
-					}
-					if (kept)
-					{
-						snprintf(h2_voice.voices[h2_voice.voice_count++], 24, "%s", voice);
-						/* (the group filled out, the next voice's its own) */
-						while (script_sound_count % H2_SOUND_RANGE_PERMUTATIONS && script_sound_count < (long)NUMBEROF(script_sound_names))
-							script_sound_names[script_sound_count++] = NULL;
-						platform_log("h2 sound: voice %s: %ld lines", voice, kept);
-					}
-					else
-						script_sound_count = first;
+					continue;
 				}
+				snprintf(h2_voice.names[h2_voice.count], 96, "%s#0", sound_names[n].name + 6);
+				script_sound_names[script_sound_count++] = h2_voice.names[h2_voice.count++];
 			}
+			while (script_sound_count % H2_SOUND_RANGE_PERMUTATIONS && script_sound_count < (long)NUMBEROF(script_sound_names))
+				script_sound_names[script_sound_count++] = NULL;
+			if (h2_voice.count)
+				platform_log("h2 sound: %ld voice slots", h2_voice.count);
 		}
 		groups = (script_sound_count + H2_SOUND_RANGE_PERMUTATIONS - 1) / H2_SOUND_RANGE_PERMUTATIONS;
 		if (groups && row_count + groups < MAXIMUM_ROWS - 1)
@@ -3633,6 +3534,7 @@ void h2_sounds_map_loaded(
 				d->gain_modifier = 0.f;
 		}
 	}
+	voice_slots_resolve();
 	custom_edition_sounds_h2_loaded();
 	{
 		unsigned long inflated = 0, evicted = 0;
@@ -3800,6 +3702,9 @@ void h2_sounds_unloaded(void)
 	/* (the decoding thread first: it reads these) */
 	custom_edition_sounds_stop();
 	close_files();
+	if (h2_voice.gestalt)
+		h2_gestalt_close(h2_voice.gestalt);
+	memset(&h2_voice, 0, sizeof(h2_voice));
 	if (h2_sound_globals.arena)
 		halo_custom_edition_memory_free(h2_sound_globals.arena);
 	h2_sound_globals.arena = NULL;
@@ -4322,97 +4227,252 @@ boolean h2_sound_machine_event(
 	return FALSE;
 }
 
-/* (unit_dialogue.c) a Halo 2 character's line for one of this engine's
-vocalizations: its voice's (by the word its unit's definition's name has,
-one of the level's voices for it by the unit), NULL if none carried */
-char const *h2_sound_voice_line(
-	char const *unit_definition_name,
-	long unit_index,
-	short vocalization_type)
+/* ---- the AI's voices' slots (h2_dialogue.c) */
+
+/* the gestalt of the level's cache the scripts keep open, opened as a voice
+first speaks */
+static struct h2_gestalt *voice_gestalt(struct h2_cache **cache_out)
 {
-	static char name[96];
-	long f, k;
+	struct h2_cache *cache = h2_scripts_cache();
 
-	if (!h2_sound_globals.loaded || !unit_definition_name || !h2_voice.voice_count)
+	*cache_out = cache;
+	if (!cache)
 		return NULL;
-	for (f = 0; h2_voice_families[f].word; f++)
+	if (h2_voice.gestalt && h2_voice.gestalt_cache == cache)
+		return h2_voice.gestalt;
+	if (h2_voice.gestalt)
+		h2_gestalt_close(h2_voice.gestalt);
+	h2_voice.gestalt = h2_gestalt_open(cache);
+	h2_voice.gestalt_cache = cache;
+	return h2_voice.gestalt;
+}
+
+/* the slots made: each seed's vessel (its group's tag and permutation) */
+static void voice_slots_resolve(void)
+{
+	long i, v, made = 0;
+
+	for (i = 0; i < h2_voice.count; i++)
 	{
-		char const *present[4];
-		long count = 0, v;
-
-		if (!strstr(unit_definition_name, h2_voice_families[f].word))
-			continue;
-		for (v = 0; v < 4 && h2_voice_families[f].voices[v]; v++)
+		h2_voice.slots[i].permutation = NULL;
+		h2_voice.slots[i].sound_tag = NONE;
+		for (v = 0; v < h2_sound_globals.vessel_count; v++)
 		{
-			long w;
+			struct vessel const *vessel = &h2_sound_globals.vessels[v];
+			struct sound_definition *d;
+			struct sound_pitch_range *range;
 
-			for (w = 0; w < h2_voice.voice_count; w++)
-			{
-				if (!strcmp(h2_voice.voices[w], h2_voice_families[f].voices[v]))
-					present[count++] = h2_voice_families[f].voices[v];
-			}
-		}
-		if (!count)
-			return NULL;
-		for (k = 0; k < (long)NUMBEROF(h2_voice_lines); k++)
-		{
-			char const *voice = present[(unit_index & 0xFFFF) % count];
-			int flat;
-
-			if (h2_voice_lines[k].vocalization != vocalization_type)
+			if (strcmp(vessel->name, h2_voice.names[i]) || vessel->permutation == NONE)
 				continue;
-			for (flat = 0; flat < 2; flat++)
-			{
-				char line[80];
-				long variants = 0, pick;
-
-				h2_voice_name(voice, h2_voice_lines[k].line, flat, line, sizeof(line));
-				/* (one of the line's variants carried, at random) */
-				while (variants < VOICE_VARIANTS)
-				{
-					snprintf(name, sizeof(name), "%s#%ld", line, variants);
-					if (h2_sound_vessel(name) == NONE)
-						break;
-					variants++;
-				}
-				if (!variants)
-					continue;
-				pick = (long)(random_unit() * (double)variants);
-				snprintf(name, sizeof(name), "%s#%ld", line, pick < variants ? pick : variants - 1);
-				return name;
-			}
+			d = (struct sound_definition *)tag_get(SOUND_DEFINITION_TAG, vessel->tag_index);
+			if (d->pitch_ranges.count < 1)
+				break;
+			range = TAG_BLOCK_GET_ELEMENT(&d->pitch_ranges, 0, struct sound_pitch_range);
+			if (vessel->permutation >= range->permutations.count)
+				break;
+			h2_voice.slots[i].permutation = TAG_BLOCK_GET_ELEMENT(&range->permutations, vessel->permutation, struct sound_permutation);
+			h2_voice.slots[i].tag_index = vessel->tag_index;
+			h2_voice.slots[i].index = (short)vessel->permutation;
+			made++;
+			break;
 		}
-		return NULL;
+	}
+	if (h2_voice.count)
+		platform_log("h2 sound: %ld of %ld voice slots made", made, h2_voice.count);
+}
+
+/* (h2_sound_stream) a slot's source for a permutation's key, and its chunks */
+static struct source const *voice_source_find(unsigned long pad, uint32_t dat_offset, uint32_t raw_bytes)
+{
+	long i;
+
+	for (i = 0; i < h2_voice.count; i++)
+	{
+		struct source const *s = &h2_voice.sources[i];
+
+		if (h2_voice.slots[i].sound_tag != NONE && s->dat_offset == dat_offset && s->raw_bytes == raw_bytes && permutation_pad(s) == pad)
+			return s;
 	}
 	return NULL;
 }
 
-/* (unit_dialogue.c) whether a unit speaks with a Halo 2 character's voice:
-one of the voice families is its and the level carries a voice of it. Its
-speech is then its lines alone - none: silence -, never the stand-in biped's
-dialogue tag's (the Chief's grunts on a Grunt) */
-boolean h2_sound_voice_owned(
-	char const *unit_definition_name)
+real h2_sound_voice_seconds(
+	long voice_tag,
+	long sound_tag)
 {
-	long f, v, w;
+	struct h2_cache *cache;
+	struct h2_gestalt *gestalt = voice_gestalt(&cache);
+	struct h2_cache_tag t;
+	struct h2_snd snd;
+	struct h2_snd_range range;
+	int channels;
+	long rate, k;
+	real best = 0.0f;
 
-	if (!h2_sound_globals.loaded || !unit_definition_name || !h2_voice.voice_count)
-		return FALSE;
-	for (f = 0; h2_voice_families[f].word; f++)
+	(void)voice_tag;
+	if (!gestalt || sound_tag == NONE || !h2_cache_tag_get(cache, sound_tag, &t) || t.group_tag != 'snd!' ||
+		!h2_gestalt_sound(gestalt, t.address, &snd) || snd.range_count < 1 || !h2_gestalt_range(gestalt, snd.first_range, &range))
 	{
-		if (!strstr(unit_definition_name, h2_voice_families[f].word))
-			continue;
-		for (v = 0; v < 4 && h2_voice_families[f].voices[v]; v++)
-		{
-			for (w = 0; w < h2_voice.voice_count; w++)
-			{
-				if (!strcmp(h2_voice.voices[w], h2_voice_families[f].voices[v]))
-					return TRUE;
-			}
-		}
-		return FALSE;
+		return 0.0f;
 	}
-	return FALSE;
+	channels = h2_gestalt_codec_channels(snd.codec);
+	rate = h2_gestalt_codec_rate(snd.codec);
+	if (!channels || !rate)
+		return 0.0f;
+	for (k = 0; k < range.permutation_count; k++)
+	{
+		struct h2_snd_permutation permutation;
+		real seconds;
+
+		if (!h2_gestalt_permutation(gestalt, range.first_permutation + k, 0, &permutation))
+			continue;
+		seconds = (real)((double)permutation.decoded_bytes / (2.0 * channels) / (double)rate);
+		if (seconds > best)
+			best = seconds;
+	}
+	return best;
+}
+
+long h2_sound_voice_play(
+	long voice_tag,
+	long sound_tag,
+	long unit_index,
+	short *last_permutation,
+	long last_time,
+	long repetition_ticks,
+	real *seconds)
+{
+	struct h2_cache *cache;
+	struct h2_gestalt *gestalt = voice_gestalt(&cache);
+	struct h2_cache_tag t;
+	struct h2_snd snd;
+	struct h2_snd_range range;
+	struct h2_snd_permutation permutation;
+	struct voice_slot *slot = NULL;
+	long k, i, now = game_time_get();
+	real_point3d origin = { 0.0f, 0.0f, 0.0f };
+	real_vector3d forward = { 1.0f, 0.0f, 0.0f };
+	struct sound_definition *d;
+	struct sound_pitch_range *group_range;
+	long sound;
+
+	(void)voice_tag;
+	if (seconds)
+		*seconds = 0.0f;
+	if (!h2_sound_globals.loaded || !gestalt || sound_tag == NONE || unit_index == NONE || !h2_voice.count)
+		return NONE;
+	if (!h2_cache_tag_get(cache, sound_tag, &t) || t.group_tag != 'snd!' || !h2_gestalt_sound(gestalt, t.address, &snd) || snd.range_count < 1 ||
+		!h2_gestalt_range(gestalt, snd.first_range, &range) || range.permutation_count < 1)
+	{
+		return NONE;
+	}
+	/* the permutation: another than the last within the sound's repetition
+	delay (Halo 2's, minutes) */
+	k = (long)(random_unit() * (double)range.permutation_count);
+	if (k >= range.permutation_count)
+		k = range.permutation_count - 1;
+	if (range.permutation_count > 1 && last_permutation && *last_permutation == k && (last_time == NONE || now - last_time < repetition_ticks))
+		k = (k + 1 + (long)(random_unit() * (double)(range.permutation_count - 1))) % range.permutation_count;
+	/* the slot: the one bound to this already, else the oldest free one */
+	for (i = 0; i < h2_voice.count; i++)
+	{
+		if (h2_voice.slots[i].permutation && h2_voice.slots[i].sound_tag == sound_tag && h2_voice.slots[i].sound_permutation == k)
+		{
+			slot = &h2_voice.slots[i];
+			break;
+		}
+	}
+	if (!slot)
+	{
+		for (i = 0; i < h2_voice.count; i++)
+		{
+			struct voice_slot *candidate = &h2_voice.slots[i];
+
+			if (!candidate->permutation)
+				continue;
+			if (candidate->permutation->unknown0 != NONE && sound_cache_sound_in_use(candidate->permutation))
+				continue;
+			if (!slot || candidate->bound_time < slot->bound_time)
+				slot = candidate;
+		}
+		if (!slot)
+		{
+			h2_voice.refused++;
+			return NONE;
+		}
+		{
+			struct source made[1];
+			long made_count = 0, pool_count = 0, source;
+			struct h2_sound_codec_chunk pool[H2_SOUND_MAXIMUM_CHUNKS];
+			struct sound_permutation *p = slot->permutation;
+			size_t length;
+			char const *bare_name;
+
+			if (!h2_gestalt_permutation(gestalt, range.first_permutation + k, 0, &permutation) || permutation.chunk_count > VOICE_SLOT_CHUNKS)
+			{
+				h2_voice.refused++;
+				return NONE;
+			}
+			source = source_add(made, &made_count, pool, &pool_count, gestalt, &snd, &permutation, 1, H2_SOUND_OUTPUT_RATE, SHORT_PERMUTATION_BYTES);
+			if (source == NONE)
+			{
+				h2_voice.refused++;
+				if (getenv("HALO_H2_VOICE_LOG"))
+					platform_log("h2 sound: voice line %s: no source: %s", h2_cache_tag_name(cache, sound_tag), source_why);
+				return NONE;
+			}
+			/* (its old samples let go of the sound cache) */
+			if (p->unknown0 != NONE)
+				sound_cache_sound_delete(p);
+			i = slot - h2_voice.slots;
+			slot->sound_tag = NONE;
+			memcpy(&h2_voice.chunks[i * VOICE_SLOT_CHUNKS], pool, (size_t)pool_count * sizeof(pool[0]));
+			made[0].first_chunk = (uint16_t)(i * VOICE_SLOT_CHUNKS);
+			made[0].permutation = p;
+			h2_voice.sources[i] = made[0];
+			bare_name = h2_cache_tag_name(cache, sound_tag);
+			length = strlen(bare_name);
+			memset(p->name, 0, sizeof(p->name));
+			strncpy(p->name, length > 28 ? bare_name + length - 28 : bare_name, sizeof(p->name) - 1);
+			p->skip_fraction = 0.f;
+			p->gain = 1.f;
+			p->compression = H2_SOUND_PERMUTATION_COMPRESSION;
+			p->next_permutation_index = NONE;
+			p->sample_buffer_size = made[0].adpcm_bytes;
+			memset(&p->samples, 0, sizeof(p->samples));
+			p->samples.size = (long)made[0].raw_bytes;
+			p->samples.pad = permutation_pad(&made[0]);
+			p->samples.file_offset = (long)made[0].dat_offset;
+			slot->sound_tag = sound_tag;
+			slot->sound_permutation = (short)k;
+			h2_voice.binds++;
+		}
+	}
+	slot->bound_time = now;
+	d = (struct sound_definition *)tag_get(SOUND_DEFINITION_TAG, slot->tag_index);
+	if (d->pitch_ranges.count < 1)
+		return NONE;
+	group_range = TAG_BLOCK_GET_ELEMENT(&d->pitch_ranges, 0, struct sound_pitch_range);
+	group_range->forced_permutation_index = slot->index;
+	sound = object_impulse_sound_new(unit_index, slot->tag_index, 0, &origin, &forward, 1.f);
+	if (sound == NONE)
+	{
+		group_range->forced_permutation_index = NONE;
+		return NONE;
+	}
+	if (seconds)
+	{
+		struct source const *made = &h2_voice.sources[slot - h2_voice.slots];
+
+		*seconds = made->rate ? (real)((double)made->frames / (double)made->rate) : 0.0f;
+	}
+	if (last_permutation)
+		*last_permutation = (short)k;
+	h2_voice.plays++;
+	if (getenv("HALO_H2_VOICE_LOG"))
+		platform_log("h2 voice: %s permutation %ld in slot %ld (%s)", h2_cache_tag_name(cache, sound_tag), k, (long)(slot - h2_voice.slots),
+			sound != NONE ? "playing" : "not heard");
+	return sound;
 }
 
 /* A unit's pain or death sound: a Halo 2 Elite's (the unit's definition tag has "elite" in its name) is
@@ -4486,14 +4546,24 @@ boolean h2_sound_stream(
 	index = source_find((unsigned long)permutation->samples.pad, (uint32_t)permutation->samples.file_offset,
 		(uint32_t)permutation->samples.size);
 	if (index == NONE)
-		return FALSE;
-	s = &h2_sound_globals.sources[index];
+	{
+		/* (a voice slot's line) */
+		s = voice_source_find((unsigned long)permutation->samples.pad, (uint32_t)permutation->samples.file_offset,
+			(uint32_t)permutation->samples.size);
+		if (!s)
+			return FALSE;
+		stream->chunks = h2_voice.chunks + s->first_chunk;
+	}
+	else
+	{
+		s = &h2_sound_globals.sources[index];
+		stream->chunks = h2_sound_globals.chunks + s->first_chunk;
+	}
 	stream->kind = s->kind;
 	stream->channels = s->channels;
 	stream->rate = (long)s->rate;
 	stream->frames = s->frames;
 	stream->chunk_count = s->chunk_count;
-	stream->chunks = h2_sound_globals.chunks + s->first_chunk;
 	stream->first_frame = s->first_frame;
 	return TRUE;
 }

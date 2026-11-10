@@ -94,6 +94,9 @@ symbols in this file:
 #include "tag_files/tag_groups.h"
 #include "unit_definitions.h"
 #include "game/players.h"
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_dialogue.h"
+#endif
 
 /* port: the AI's speech goes to the clients' copies (port/linux/game/network_actors.c) */
 void network_actors_note_speech(long unit_index, long sound_definition_index);
@@ -273,10 +276,11 @@ short unit_test_speech(
 	(Halo 2's Grunts died with the Chief's grunt where a death's line was
 	not in the table) */
 	{
-		extern boolean h2_sound_voice_owned(char const *unit_definition_name);
-
+		/* (every AI unit of a Halo 2 level: one with no voice of its own - a
+		crewman, a cutscene's extra - stays silent rather than grunt with the
+		stand-in's, the Chief's) */
 		if (sound_definition_index == NONE && unit->unit.player_index == NONE && vocalization_type != NONE &&
-			h2_sound_voice_owned(tag_get_name(object_get(unit_index)->definition_index)))
+			h2_dialogue_active())
 		{
 			unit_dialogue_h2_voice_owned = TRUE;
 		}
@@ -323,30 +327,6 @@ short unit_test_speech(
 		while (vocalization_type != NONE);
 	}
 
-#ifdef HALO_LINUX
-	/* port: a Halo 2 character's line, its voice's (h2_sound.c): its vessel
-	the sound here, the line itself played as the speech starts */
-	if (sound_definition_index == NONE && vocalization_type != NONE)
-	{
-		extern char const *h2_sound_voice_line(char const *unit_definition_name, long unit_index, short vocalization_type);
-		extern long h2_sound_vessel(char const *h2_name);
-		char const *line = h2_sound_voice_line(tag_get_name(object_get(unit_index)->definition_index), unit_index, vocalization_type);
-
-		if (line)
-			sound_definition_index = h2_sound_vessel(line);
-#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
-		{
-			/* (the test range's audit log, h2_range.c: which vocalization, which line) */
-			extern void h2_range_voice(long unit_index, short vocalization_type, char const *type_name, char const *line);
-			extern char const *dialogue_vocalization_type_name[][2];
-
-			if (unit->unit.player_index == NONE)
-				h2_range_voice(unit_index, vocalization_type,
-					vocalization_type >= 0 && vocalization_type < 209 ? dialogue_vocalization_type_name[vocalization_type][0] : "?", line);
-		}
-#endif
-	}
-#endif
 	if ((!TEST_FLAG(unit->object.damage_flags, _object_dead_bit) ||
 		priority == _unit_speech_death) &&
 		(AI_BEHAVIOR(force_vocalizations) || sound_definition_index != NONE))
@@ -718,6 +698,11 @@ void unit_speak(
 		}
 		else
 		{
+#ifdef HALO_LINUX
+			/* port: a Halo 2 line has no sound tag of its own (h2_dialogue.c
+			plays its voice's sound and sets the timer as it starts) */
+			if (speech_item->vocalization_type < H2_DIALOGUE_VOCALIZATION_BASE)
+#endif
 			match_assert(
 				"c:\\halo\\SOURCE\\units\\unit_dialogue.c",
 				360,
@@ -890,6 +875,19 @@ boolean unit_make_damage_sound(
 			}
 		}
 
+#ifdef HALO_LINUX
+		/* port: a Halo 2 character's pains and deaths are Halo 2's own
+		(h2_dialogue.c: its involuntary vocalizations, its voice's lines) */
+		{
+			boolean h2_spoke = FALSE;
+
+			if (h2_dialogue_damage(unit_index, died, died_instantly, damage_category, NONE, &h2_spoke))
+			{
+				spoke = h2_spoke;
+				vocalization_type = NONE;
+			}
+		}
+#endif
 		if (vocalization_type != NONE)
 		{
 			long sound_definition_index = NONE;
@@ -1087,6 +1085,25 @@ void unit_dialogue_update(
 					forward = *global_forward3d;
 				}
 
+#ifdef HALO_LINUX
+				/* port: a Halo 2 line (h2_dialogue.c): its voice's sound, on a
+				voice slot; its length the line's */
+				if (unit->unit.speech.current.sound_definition_index == NONE &&
+					unit->unit.speech.current.vocalization_type >= H2_DIALOGUE_VOCALIZATION_BASE)
+				{
+					real seconds = 0.0f;
+
+					unit->unit.speech.impulse_sound_index = h2_dialogue_speech_play(unit_index,
+						unit->unit.speech.current.vocalization_type, &seconds);
+					if (seconds > 0.0f)
+					{
+						short ticks = (short)(seconds * TICKS_PER_SECOND + 0.5f);
+
+						unit->unit.speech.sound_timer = ticks > 0 ? ticks : 1;
+					}
+				}
+				else
+#endif
 				if (unit->unit.speech.current.sound_definition_index != NONE)
 				{
 					long sound_definition_index = unit->unit.speech.current.sound_definition_index;
@@ -1102,49 +1119,6 @@ void unit_dialogue_update(
 					}
 #endif
 					{
-#ifdef HALO_LINUX
-						/* port: a Halo 2 character's line: its own (a script
-						group's line is one permutation of its vessel) */
-						extern char const *h2_sound_voice_line(char const *unit_definition_name, long unit_index,
-							short vocalization_type);
-						extern long h2_sound_play_on_object(char const *h2_name, long object_index, real *seconds);
-						char const *line = h2_sound_voice_line(tag_get_name(object_get(unit_index)->definition_index), unit_index,
-							(short)unit->unit.speech.current.vocalization_type);
-
-						if (line)
-						{
-							extern boolean h2_cinematics_face_start(long object_index, char const *sound_name);
-
-							extern boolean h2_ai_voice_line_gesture(long unit_index, char const *line);
-
-							unit->unit.speech.impulse_sound_index = h2_sound_play_on_object(line, unit_index, NULL);
-							/* (its gesture, as Halo 2's vocalizations have them: a cheer, a taunt, a point... h2_ai.c) */
-							h2_ai_voice_line_gesture(unit_index, line);
-							/* (its lip-sync on its face, as Halo 2's: h2_cinematics.c) */
-							h2_cinematics_face_start(unit_index, line);
-						}
-						if (line && getenv("HALO_H2_VOICE_LOG"))
-						{
-							void platform_log(char const *format, ...);
-							long player_index = local_player_get_player_index(0);
-							long listener = player_index != NONE ? player_get(player_index)->unit_index : NONE;
-							real distance = -1.0f;
-
-							if (listener != NONE && object_try_and_get(listener))
-							{
-								real_point3d a, b;
-
-								object_get_origin(unit_index, &a);
-								object_get_origin(listener, &b);
-								distance = distance3d(&a, &b);
-							}
-							platform_log("h2 voice: %s says %s (vocalization %d, %.1f units away): %s",
-								tag_get_name(object_get(unit_index)->definition_index), line,
-								(int)unit->unit.speech.current.vocalization_type, distance,
-								unit->unit.speech.impulse_sound_index != NONE ? "playing" : "not heard");
-						}
-						else
-#endif
 						unit->unit.speech.impulse_sound_index = object_impulse_sound_new(
 							unit_index,
 							sound_definition_index,
@@ -1164,6 +1138,9 @@ void unit_dialogue_update(
 					}
 				}
 
+#ifdef HALO_LINUX
+				if (unit->unit.speech.current.vocalization_type < H2_DIALOGUE_VOCALIZATION_BASE)
+#endif
 				ai_communication_started(
 					unit_index,
 					unit->unit.speech.current.priority,
@@ -1188,6 +1165,9 @@ void unit_dialogue_update(
 			{
 				if (!unit->unit.speech.finished)
 				{
+#ifdef HALO_LINUX
+					if (unit->unit.speech.current.vocalization_type < H2_DIALOGUE_VOCALIZATION_BASE)
+#endif
 					ai_communication_finished(
 						unit_index,
 						unit->unit.speech.current.priority,
@@ -1208,6 +1188,15 @@ void unit_dialogue_update(
 
 	if (unit->unit.speech.ai_delay_timer == 0 && !unit->unit.speech.notified_ai)
 	{
+#ifdef HALO_LINUX
+		/* port: a Halo 2 line's notification: the listeners' responses */
+		if (unit->unit.speech.current.vocalization_type >= H2_DIALOGUE_VOCALIZATION_BASE)
+		{
+			if (unit->unit.speech.current.priority > _unit_speech_none && unit->unit.speech.played)
+				h2_dialogue_speech_notified(unit_index, unit->unit.speech.current.vocalization_type);
+		}
+		else
+#endif
 		ai_communication_notify(
 			unit_index,
 			unit->unit.speech.current.priority,
