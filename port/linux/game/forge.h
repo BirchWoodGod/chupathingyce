@@ -118,6 +118,10 @@ enum
 	/* (the mode layouts, forge_files.h version 9) a BOUNDARY box: a wall or
 	a kill zone that blocks off an area */
 	_forge_mode_marker_boundary,
+	/* (the mode layouts, forge_files.h version 10) the LOBBY CAMERA: where
+	the lobby looks at the map from (one a layout; its pitch in its mode
+	fields) */
+	_forge_mode_marker_camera,
 	FORGE_MODE_MARKER_KINDS_END,
 	FIRST_FORGE_MODE_MARKER = _forge_mode_marker_ai_zone,
 	NUMBER_OF_FORGE_MODE_MARKERS = FORGE_MODE_MARKER_KINDS_END - FIRST_FORGE_MODE_MARKER
@@ -278,6 +282,16 @@ void director_forge_camera(
 /* the lobby's maps (the Xbox's multiplayer maps, in ui.map's picture
 order: mp_map_grafix): how many, each one's scenario path and English
 name, whether its file is in the maps folder */
+/* (the mode layouts) the lobby's maps come first (forge_map_lobby_count of
+them); the campaign missions Ark Editor builds Firefight layouts on follow
+(forge_map_campaign). A map by its lobby index, its short name (a30) or its
+level path, or NONE */
+short forge_map_lobby_count(
+	void);
+boolean forge_map_campaign(
+	short map_index);
+short forge_map_of_word(
+	char const *word);
 short forge_map_count(
 	void);
 char const *forge_map_path(
@@ -848,5 +862,112 @@ layout is sound */
 short forge_editor_checks(
 	char (*lines)[FORGE_EDITOR_CHECK_SIZE],
 	short capacity);
+
+/* ---- step 2 (Nov 9 2026): campaign maps, play and back, the settings,
+the squads, the objects, the lobby camera */
+
+/* whether a game of the layout is playing (play from here's FIREFIGHT, or
+a map variant played): the editor hides meanwhile and may come back */
+boolean forge_editor_game_playing(
+	void);
+
+/* "back to the editor": the editing session started again on the game's
+map and its map variant (as the lobby's START FORGE on that variant would);
+FALSE with why */
+boolean forge_editor_back(
+	char *why,
+	int why_size);
+
+/* whether the session's map is a campaign mission (forge_campaign.inc) */
+boolean forge_editor_campaign_map(
+	void);
+
+/* the mode settings a layout carries (Firefight's: sets, rounds, waves,
+lives...), as rows of text, and one stepped (+1 or -1, wrapping) */
+#define FORGE_EDITOR_SETTINGS_ROWS 12
+#define FORGE_EDITOR_SETTINGS_SIZE 48
+short forge_editor_settings_rows(
+	char (*rows)[FORGE_EDITOR_SETTINGS_SIZE],
+	short capacity);
+boolean forge_editor_settings_step(
+	short row,
+	short step);
+
+/* an AI spawn zone's squad (forge_files.h _forge_mode_squad_*): the
+characters of it this map does not have, named in missing (comma separated),
+how many; 0 when the map has them all */
+short forge_editor_squad_missing(
+	short squad,
+	char *missing,
+	int size);
+/* a squad's name (translated) */
+char const *forge_editor_squad_name(
+	short squad);
+
+/* the map's objects a layout may place (Forge's palette: weapons, ammo and
+equipment, vehicles, scenery), and the layout's placed objects (the pickups
+and the rest), edited as the markers are */
+struct forge_editor_palette_entry
+{
+	short index;
+	/* _forge_category_* */
+	short category;
+	long tag_index;
+	char name[FORGE_NAME_SIZE];
+};
+struct forge_editor_object
+{
+	long id;
+	long object_index;
+	long tag_index;
+	short palette;
+	short category;
+	real_point3d position;
+	/* where the object is now (its placed spot when gone) */
+	real_point3d now;
+	real yaw;
+	boolean alive;
+	char name[FORGE_NAME_SIZE];
+};
+short forge_editor_palette_count(
+	void);
+boolean forge_editor_palette_get(
+	short index,
+	struct forge_editor_palette_entry *entry);
+short forge_editor_object_count(
+	void);
+boolean forge_editor_object_get(
+	short index,
+	struct forge_editor_object *object);
+boolean forge_editor_object_of_id(
+	long id,
+	struct forge_editor_object *object);
+/* a palette entry placed at position (on the ground under it when ground),
+facing yaw degrees; its id, or NONE with why */
+long forge_editor_object_add(
+	short palette,
+	real_point3d const *position,
+	real yaw,
+	boolean ground,
+	char *why,
+	int why_size);
+boolean forge_editor_object_move(
+	long id,
+	real_point3d const *position,
+	boolean ground);
+boolean forge_editor_object_turn(
+	long id,
+	real yaw);
+boolean forge_editor_object_delete(
+	long id);
+
+/* the lobby camera marker put where the editing camera is (made if the
+layout has none), looking the way it looks; and where the layout's lobby
+camera is, FALSE if the layout has none */
+long forge_editor_lobby_camera_set(
+	void);
+boolean forge_editor_lobby_camera_get(
+	real_point3d *position,
+	real_vector3d *forward);
 
 #endif

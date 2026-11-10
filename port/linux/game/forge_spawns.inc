@@ -802,6 +802,31 @@ static unsigned short forge_spawn_game_bit(
 	return 0;
 }
 
+/* (the mode layouts, forge_campaign.inc) a campaign mission's own player
+starting locations are the campaign's (no game type: the engine's rating
+of them for a Forge game's game type is nil, so no one would spawn): the
+player's by its number, any type. Else the map's own choice */
+static short forge_spawn_location_campaign(
+	long player_index,
+	struct player_starting_location *location)
+{
+	struct scenario *scenario = global_scenario_get();
+	short absolute = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index);
+	struct player_starting_location const *start;
+
+	if (!forge_campaign_map() || !scenario || scenario->players.count <= 0)
+		return _forge_spawn_location_map;
+	start = TAG_BLOCK_GET_ELEMENT(&scenario->players, absolute % scenario->players.count, struct player_starting_location);
+	csmemset(location, 0, sizeof(*location));
+	location->position = start->position;
+	location->facing = start->facing;
+	location->team_index = (short)player_get(player_index)->team_index;
+	location->game_types[0] = (short)(game_engine_running() ? game_engine_get_variant()->game_engine_index : 0);
+	platform_log("forge: player %d spawns at the mission's own start %d of %d (a campaign map), at %.2f %.2f %.2f", absolute,
+		absolute % scenario->players.count, scenario->players.count, start->position.x, start->position.y, start->position.z);
+	return _forge_spawn_location_found;
+}
+
 /* ---------- public code */
 
 short forge_spawn_location(
@@ -818,12 +843,14 @@ short forge_spawn_location(
 	long now = game_time_get();
 	unsigned long spawn_seed;
 
-	if (!forge_globals.game_active || forge_globals.spawn_count <= 0 || player_index == NONE)
+	if (!forge_globals.game_active || player_index == NONE)
 		return _forge_spawn_location_map;
 	player = player_get(player_index);
 	absolute = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index);
 	if (absolute < 0 || absolute >= FORGE_SPAWN_PLAYERS)
 		return _forge_spawn_location_map;
+	if (forge_globals.spawn_count <= 0)
+		return forge_spawn_location_campaign(player_index, location);
 	game_bit = forge_spawn_game_bit();
 	teams = game_engine_running() && game_engine_has_teams();
 	first = !(forge_globals.spawns_spawned & (1UL << absolute));
@@ -909,5 +936,5 @@ short forge_spawn_location(
 	}
 	forge_globals.spawns_spawned |= 1UL << absolute;
 	forge_globals.spawn_wait_since[absolute] = 0;
-	return _forge_spawn_location_map;
+	return forge_spawn_location_campaign(player_index, location);
 }

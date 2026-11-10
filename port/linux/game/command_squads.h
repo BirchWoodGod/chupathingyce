@@ -73,6 +73,14 @@ long command_squad_spawn_team(
 	char const *composition,
 	real_point3d const *at);
 
+/* (the layout editor's checks) the actor variants a composition names that
+the loaded map (its packs and build-out counted) does not have: their names
+in missing, comma separated; how many (0: it can be made) */
+short command_squad_composition_missing(
+	char const *composition,
+	char *missing,
+	int size);
+
 /* a squad's ship (command_squad_send_by_air) */
 enum
 {

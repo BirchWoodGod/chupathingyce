@@ -47,7 +47,7 @@ why).
 /* (the OBJECTIVES category's game modes' items' names: forge.c's forge_mode_marker_names) */
 static char const *const forge_mode_marker_log_names[NUMBER_OF_FORGE_MODE_MARKERS] =
 {
-	"AI spawn zone", "boss", "base", "core", "drop point", "Firefight objective", "bonus round", "boundary",
+	"AI spawn zone", "boss", "base", "core", "drop point", "Firefight objective", "bonus round", "boundary", "lobby camera",
 };
 
 /* an AI spawn zone's squads (forge_files.h _forge_mode_squad_*' order) */
@@ -170,6 +170,7 @@ static short forge_mode_marker_most(
 	case _forge_mode_marker_core: return 2;
 	case _forge_mode_marker_drop_point: return FORGE_FILE_MAXIMUM_DROP_POINTS;
 	case _forge_mode_marker_boundary: return FORGE_FILE_MAXIMUM_BOUNDARIES;
+	case _forge_mode_marker_camera: return FORGE_FILE_MAXIMUM_CAMERAS;
 	}
 	return FORGE_MAXIMUM_MODE_MARKERS;
 }
@@ -179,7 +180,7 @@ boundary's none: its box) */
 static real forge_mode_marker_radius(
 	struct forge_spawn const *spawn)
 {
-	if (spawn->kind == _forge_mode_marker_boundary)
+	if (spawn->kind == _forge_mode_marker_boundary || spawn->kind == _forge_mode_marker_camera)
 		return 0.f;
 	return (real)spawn->mode.radius / (real)FORGE_FILE_MODE_RADIUS_UNITS;
 }
@@ -195,6 +196,13 @@ static void forge_mode_boundary_extents(
 	*along = (real)spawn->mode.points / (real)FORGE_FILE_MODE_RADIUS_UNITS;
 	*across = (real)spawn->mode.seconds / (real)FORGE_FILE_MODE_RADIUS_UNITS;
 	*up = (real)spawn->mode.radius / (real)FORGE_FILE_MODE_RADIUS_UNITS;
+}
+
+/* (the mode layouts) the lobby camera's pitch, degrees up from level */
+static real forge_mode_camera_pitch(
+	struct forge_spawn const *spawn)
+{
+	return (real)((int)spawn->mode.radius - FORGE_FILE_CAMERA_PITCH_OFFSET);
 }
 
 /* a kind's defaults (the design's) */
@@ -253,6 +261,10 @@ static void forge_mode_marker_defaults(
 		spawn->mode.points = 4 * FORGE_FILE_MODE_RADIUS_UNITS;
 		spawn->mode.seconds = 4 * FORGE_FILE_MODE_RADIUS_UNITS;
 		spawn->mode.radius = 2 * FORGE_FILE_MODE_RADIUS_UNITS;
+		break;
+	case _forge_mode_marker_camera:
+		/* (level) */
+		spawn->mode.radius = FORGE_FILE_CAMERA_PITCH_OFFSET;
 		break;
 	}
 }
@@ -366,6 +378,14 @@ static void forge_mode_marker_color(
 	real *green,
 	real *blue)
 {
+	/* (the lobby camera: cyan) */
+	if (spawn->kind == _forge_mode_marker_camera)
+	{
+		*red = 0.25f;
+		*green = 0.9f;
+		*blue = 1.f;
+		return;
+	}
 	/* (a boundary: a wall amber, a kill zone red) */
 	if (spawn->kind == _forge_mode_marker_boundary)
 	{
@@ -591,6 +611,9 @@ static void forge_mode_marker_properties_get(
 		snprintf(row[rows++], size, "%s: %.1f %s", T("HEIGHT"), up * 2.f, T("WU"));
 		break;
 	}
+	case _forge_mode_marker_camera:
+		snprintf(row[rows++], size, "%s: %d", T("PITCH"), (int)forge_mode_camera_pitch(spawn));
+		break;
 	}
 	properties->marker_rows = rows;
 }
@@ -851,6 +874,12 @@ static void forge_mode_marker_property_apply(
 		case 3: spawn->mode.radius = (unsigned char)PIN((int)spawn->mode.radius + step * FORGE_FILE_MODE_RADIUS_UNITS, 2, 252); break;
 		default: return;
 		}
+		break;
+	case _forge_mode_marker_camera:
+		/* (its pitch, 5 degrees a step, straight down to straight up) */
+		if (property != 0)
+			return;
+		spawn->mode.radius = (unsigned char)PIN((int)spawn->mode.radius + step * 5, 0, 2 * FORGE_FILE_CAMERA_PITCH_OFFSET);
 		break;
 	default:
 		return;

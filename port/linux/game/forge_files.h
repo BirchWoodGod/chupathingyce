@@ -121,6 +121,14 @@ zone), nothing else; at most FORGE_FILE_MAXIMUM_BOUNDARIES. A file of
 version 8 or before holds none (the kind was never written: refused there);
 a layout with one is written as version 9, and a version 9 file has one at
 least.
+
+Version 10 (Nov 9 2026, the mode layouts step 2) adds the LOBBY CAMERA: a
+record of kind _forge_record_camera, no path, where the lobby's view of the
+map stands - its position, its yaw the angles' first, its pitch in the mode
+fields' radius as degrees up from level plus FORGE_FILE_CAMERA_PITCH_OFFSET
+(0 to 2 * FORGE_FILE_CAMERA_PITCH_OFFSET: straight down to straight up),
+nothing else; one a layout at most. A layout with one is written as version
+10, and a version 10 file has one.
 */
 
 #ifndef __FORGE_FILES_H
@@ -130,7 +138,7 @@ least.
 
 #define FORGE_FILE_EXTENSION ".hmv"
 /* the version written when a layout needs it, and the oldest read */
-#define FORGE_FILE_VERSION 9
+#define FORGE_FILE_VERSION 10
 #define FORGE_FILE_FIRST_VERSION 1
 #define FORGE_FILE_HEADER_SIZE 64
 #define FORGE_FILE_MAXIMUM_SIZE 65536
@@ -287,6 +295,8 @@ enum
 	/* (version 9) a BOUNDARY box: its half extents in the mode fields, its
 	kind in the variant byte */
 	_forge_record_boundary,
+	/* (version 10) the lobby camera */
+	_forge_record_camera,
 	NUMBER_OF_FORGE_RECORD_KINDS,
 	FIRST_FORGE_MODE_RECORD_KIND = _forge_record_ai_zone
 };
@@ -417,6 +427,10 @@ half height a byte's), and the most of them in a layout */
 #define FORGE_FILE_BOUNDARY_MAXIMUM_HALF_UNITS 2000
 #define FORGE_FILE_BOUNDARY_MAXIMUM_HEIGHT_UNITS 255
 #define FORGE_FILE_MAXIMUM_BOUNDARIES 32
+/* (version 10) the lobby camera's pitch, degrees up from level, kept as
+pitch + this in its radius byte; one a layout */
+#define FORGE_FILE_CAMERA_PITCH_OFFSET 90
+#define FORGE_FILE_MAXIMUM_CAMERAS 1
 
 /* why a file was refused (forge_file_decode), in the order checked */
 enum

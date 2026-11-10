@@ -11079,6 +11079,42 @@ long command_squad_spawn_team(
 	return command_squad_handle(squad);
 }
 
+short command_squad_composition_missing(
+	char const *composition,
+	char *missing,
+	int size)
+{
+	char text[256];
+	char *part;
+	char *next = NULL;
+	short count = 0;
+
+	if (size > 0)
+		missing[0] = 0;
+	if (!composition)
+		return 0;
+	snprintf(text, sizeof(text), "%s", composition);
+	for (part = strtok_r(text, ",", &next); part; part = strtok_r(NULL, ",", &next))
+	{
+		char *colon = strchr(part, ':');
+
+		if (colon)
+			*colon = 0;
+		while (*part == ' ')
+			part++;
+		if (!*part || command_actor_variant_find(part) != NONE)
+			continue;
+		if (size > 0)
+		{
+			size_t length = strlen(missing);
+
+			snprintf(missing + length, (size_t)size - length, "%s%s", length ? ", " : "", part);
+		}
+		count++;
+	}
+	return count;
+}
+
 boolean command_squad_order_hosted(
 	long handle,
 	short order,

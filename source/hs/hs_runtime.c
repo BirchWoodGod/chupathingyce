@@ -2039,8 +2039,8 @@ void hs_runtime_end_script(
 	}
 }
 
-#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
-/* (the test range, h2_range.c): every script thread of the level ended - a lab with no mission
+/* (the test range, h2_range.c; the mode layouts' campaign Firefight maps, port/linux/game/forge_campaign.inc,
+every build): every script thread of the level ended - a lab, or a Firefight arena, with no mission
 scripts placing, moving or killing */
 long hs_runtime_end_all_threads(
 	void)
@@ -2057,7 +2057,6 @@ long hs_runtime_end_all_threads(
 	}
 	return count;
 }
-#endif
 
 void hs_runtime_log_threads(
 	void)

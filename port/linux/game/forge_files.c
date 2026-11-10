@@ -607,6 +607,12 @@ static int forge_file_mode_record_check(
 			mode->points <= FORGE_FILE_BOUNDARY_MAXIMUM_HALF_UNITS && mode->seconds >= 1 &&
 			mode->seconds <= FORGE_FILE_BOUNDARY_MAXIMUM_HALF_UNITS && mode->radius >= 1 && !mode->rounds && !mode->waves &&
 			!mode->toughness && !mode->start_minute && !mode->index && !mode->flags;
+	case _forge_record_camera:
+		/* (version 10) the lobby camera: its pitch (plus the offset) in its
+		radius, nothing else */
+		return !record->variant && !record->count && !record->respawn_seconds && record->team == FORGE_MODE_TEAM_NONE &&
+			!record->game_types && mode->radius <= 2 * FORGE_FILE_CAMERA_PITCH_OFFSET && !mode->rounds && !mode->waves &&
+			!mode->points && !mode->seconds && !mode->toughness && !mode->start_minute && !mode->index && !mode->flags;
 	}
 	return 0;
 }
@@ -660,8 +666,10 @@ static int forge_file_record_check(
 	alone; none before version 8; every other record's mode fields zero) */
 	if (forge_file_kind_is_mode_marker(record->kind))
 	{
-		/* (a version 9 boundary: none before version 9) */
-		if (version < 8 || (record->kind == _forge_record_boundary && version < 9) || !forge_file_mode_record_check(record) ||
+		/* (a version 9 boundary: none before version 9; a version 10
+		camera: none before 10) */
+		if (version < 8 || (record->kind == _forge_record_boundary && version < 9) ||
+			(record->kind == _forge_record_camera && version < 10) || !forge_file_mode_record_check(record) ||
 			!forge_file_record_floats_check(record) || record->angles[1] != 0.f || record->angles[2] != 0.f)
 		{
 			return 0;
@@ -802,7 +810,9 @@ int forge_file_layout_version(
 		struct forge_file_record const *record = &layout->records[index];
 		int needs = FORGE_FILE_FIRST_VERSION;
 
-		if (record->kind == _forge_record_boundary)
+		if (record->kind == _forge_record_camera)
+			needs = 10;
+		else if (record->kind == _forge_record_boundary)
 			needs = 9;
 		else if (forge_file_kind_is_mode_marker(record->kind))
 			needs = 8;
@@ -841,6 +851,7 @@ int forge_file_layout_check(
 	unsigned int receiver_channels = 0;
 	int mode_markers = 0;
 	int boundaries = 0;
+	int cameras = 0;
 	int bases = 0;
 	int drop_points = 0;
 	int cores[2] = { 0, 0 };
@@ -919,11 +930,12 @@ int forge_file_layout_check(
 			bases += record->kind == _forge_record_base;
 			drop_points += record->kind == _forge_record_drop_point;
 			boundaries += record->kind == _forge_record_boundary;
+			cameras += record->kind == _forge_record_camera;
 			if (record->kind == _forge_record_core)
 				cores[record->team == FORGE_MODE_TEAM_BLUE]++;
 			if (mode_markers > FORGE_FILE_MAXIMUM_MODE_MARKERS || bases > FORGE_FILE_MAXIMUM_BASES ||
-				drop_points > FORGE_FILE_MAXIMUM_DROP_POINTS || boundaries > FORGE_FILE_MAXIMUM_BOUNDARIES || cores[0] > 1 ||
-				cores[1] > 1)
+				drop_points > FORGE_FILE_MAXIMUM_DROP_POINTS || boundaries > FORGE_FILE_MAXIMUM_BOUNDARIES ||
+				cameras > FORGE_FILE_MAXIMUM_CAMERAS || cores[0] > 1 || cores[1] > 1)
 			{
 				return _forge_file_too_many;
 			}
@@ -971,7 +983,8 @@ int forge_file_layout_check(
 	without it is not one this writer made) */
 	if ((version == 3 && !respawning) || (version == 4 && !player_spawns) || (version == 5 && !teleporters) ||
 		(version == 6 && !game_objects) || (version == 7 && !physics) ||
-		(version == 8 && !mode_markers && !(layout->flags & FORGE_FILE_FLAG_MODE_SETTINGS)) || (version == 9 && !boundaries))
+		(version == 8 && !mode_markers && !(layout->flags & FORGE_FILE_FLAG_MODE_SETTINGS)) || (version == 9 && !boundaries) ||
+		(version == 10 && !cameras))
 	{
 		return _forge_file_bad_version;
 	}

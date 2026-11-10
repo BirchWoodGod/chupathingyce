@@ -515,7 +515,11 @@ short forge_editor_checks(
 {
 	short count = 0;
 	short index;
-	short spawns = 0, initial = 0, zones = 0, drops = 0, dropship_zones = 0, floating = 0, boundaries = 0;
+	short other;
+	short spawns = 0, initial = 0, zones = 0, drops = 0, dropship_zones = 0, floating = 0, boundaries = 0, cameras = 0;
+	short spawns_in_boundaries = 0, squads_missing = 0;
+	unsigned long squads_checked = 0;
+	char squad_missing_names[4][96];
 
 	if (!forge_editor_active() || capacity <= 0)
 		return 0;
@@ -539,14 +543,52 @@ short forge_editor_checks(
 		else if (spawn->kind == _forge_mode_marker_drop_point)
 			drops++;
 		else if (spawn->kind == _forge_mode_marker_boundary)
+		{
 			boundaries++;
+			/* (a player spawn inside a boundary: it kills or warns at once) */
+			for (other = 0; other < forge_globals.spawn_count && other < FORGE_SPAWN_TABLE; other++)
+			{
+				struct forge_spawn const *inside = &forge_globals.spawns[other];
+				real_point3d at = inside->home.position;
+
+				at.z += 0.5f;
+				if ((inside->kind == _forge_spawn_respawn || inside->kind == _forge_spawn_initial) && forge_boundary_contains(spawn, &at))
+					spawns_in_boundaries++;
+			}
+		}
+		else if (spawn->kind == _forge_mode_marker_camera)
+			cameras++;
 		/* (a marker with no ground within 4 world units under it floats:
 		nothing spawns there) */
 		ground.z += 0.5f;
-		if (spawn->kind != _forge_mode_marker_boundary && !forge_editor_ground(&ground))
+		if (spawn->kind != _forge_mode_marker_boundary && spawn->kind != _forge_mode_marker_camera && !forge_editor_ground(&ground))
 			floating++;
+		/* (a zone's squad this map cannot make: its characters are not in
+		the map nor its packs) */
+		if ((spawn->kind == _forge_mode_marker_ai_zone || spawn->kind == _forge_mode_marker_bonus_round) &&
+			!(squads_checked & (1UL << (spawn->variant % NUMBER_OF_FORGE_MODE_SQUADS))))
+		{
+			char missing[96];
+
+			squads_checked |= 1UL << (spawn->variant % NUMBER_OF_FORGE_MODE_SQUADS);
+			if (forge_editor_squad_missing((short)(spawn->variant % NUMBER_OF_FORGE_MODE_SQUADS), missing, sizeof(missing)) &&
+				squads_missing < (short)NUMBEROF(squad_missing_names))
+			{
+				snprintf(squad_missing_names[squads_missing], sizeof(squad_missing_names[0]), "%s (%s)",
+					forge_editor_squad_name((short)(spawn->variant % NUMBER_OF_FORGE_MODE_SQUADS)), missing);
+				squads_missing++;
+			}
+		}
 	}
 #define FORGE_EDITOR_CHECK(...) do { if (count < capacity) snprintf(lines[count++], FORGE_EDITOR_CHECK_SIZE, __VA_ARGS__); } while (0)
+	for (index = 0; index < squads_missing; index++)
+		FORGE_EDITOR_CHECK("%s %s", "This map has no", squad_missing_names[index]);
+	if (spawns_in_boundaries)
+		FORGE_EDITOR_CHECK("%d %s", spawns_in_boundaries, "player spawn(s) stand inside a boundary.");
+	if (forge_campaign_map() && !boundaries)
+		FORGE_EDITOR_CHECK("%s", "Campaign map with no boundary: the whole mission is open.");
+	if (!cameras)
+		FORGE_EDITOR_CHECK("%s", "No lobby camera (optional): set one from a good view.");
 	if (!spawns)
 		FORGE_EDITOR_CHECK("%s", "No player spawn: add a Respawn Point or an Initial Spawn.");
 	else if (!initial)
@@ -559,7 +601,476 @@ short forge_editor_checks(
 		FORGE_EDITOR_CHECK("%d %s", floating, "marker(s) have no ground under them.");
 	if (forge_globals.spawn_count > FORGE_SPAWN_TABLE - 4)
 		FORGE_EDITOR_CHECK("%s", "The layout is nearly full.");
-	(void)boundaries;
 #undef FORGE_EDITOR_CHECK
 	return count;
+}
+
+/* ---------- step 2 (Nov 9 2026): campaign maps, play and back, the
+settings, the squads, the objects, the lobby camera */
+
+boolean forge_editor_game_playing(
+	void)
+{
+	return forge_globals.game_active && (forge_globals.playing || forge_modes.pending != _forge_mode_none ||
+		forge_modes.running != _forge_mode_none || forge_modes.requested != _forge_mode_none);
+}
+
+boolean forge_editor_back(
+	char *why,
+	int why_size)
+{
+	short map_index;
+	char file[FORGE_FILE_NAME_SIZE];
+
+	if (why_size > 0)
+		why[0] = 0;
+	if (!forge_globals.game_active || !forge_globals.game_map[0])
+	{
+		snprintf(why, (size_t)why_size, "%s", "no game of a layout is playing");
+		return FALSE;
+	}
+	map_index = forge_map_of_word(forge_globals.game_map);
+	if (map_index == NONE)
+	{
+		snprintf(why, (size_t)why_size, "%s", "this map is not one of the lobby's");
+		return FALSE;
+	}
+	/* (copied: the game's start clears the global) */
+	snprintf(file, sizeof(file), "%s", forge_globals.variant_file);
+	forge_modes_game_request(FORGE_MODE_REQUEST_NONE);
+	if (!forge_game_start(map_index, file, why, why_size))
+		return FALSE;
+	platform_log("forge editor: back to the editor: a Forge session of %s on %s", forge_globals.game_map, file[0] ? file : "a new layout");
+	return TRUE;
+}
+
+boolean forge_editor_campaign_map(
+	void)
+{
+	return forge_campaign_map();
+}
+
+/* the Firefight settings' rows (forge_files.h struct forge_file_firefight_settings) */
+static char const *const forge_editor_difficulty_names[] = { N_("EASY"), N_("NORMAL"), N_("HEROIC"), N_("LEGENDARY") };
+static char const *const forge_editor_ramp_names[] = { N_("OFF"), N_("EACH SET"), N_("EACH ROUND") };
+static char const *const forge_editor_skull_mode_names[] = { N_("OFF"), N_("ONE MORE EACH SET"), N_("ALL FROM THE START") };
+
+short forge_editor_settings_rows(
+	char (*rows)[FORGE_EDITOR_SETTINGS_SIZE],
+	short capacity)
+{
+	struct forge_file_firefight_settings const *ff = &forge_globals.mode_settings.firefight;
+	short count = 0;
+
+	if (!forge_editor_active() || capacity <= 0)
+		return 0;
+#define FORGE_EDITOR_ROW(...) do { if (count < capacity) snprintf(rows[count++], FORGE_EDITOR_SETTINGS_SIZE, __VA_ARGS__); } while (0)
+	if (ff->sets)
+		FORGE_EDITOR_ROW("%s: %d", T("SETS"), ff->sets);
+	else
+		FORGE_EDITOR_ROW("%s: %s", T("SETS"), T("ENDLESS"));
+	FORGE_EDITOR_ROW("%s: %d", T("ROUNDS A SET"), ff->rounds);
+	FORGE_EDITOR_ROW("%s: %d", T("WAVES A ROUND"), ff->waves);
+	if (ff->lives)
+		FORGE_EDITOR_ROW("%s: %d", T("LIVES"), ff->lives);
+	else
+		FORGE_EDITOR_ROW("%s: %s", T("LIVES"), T("UNLIMITED"));
+	FORGE_EDITOR_ROW("%s: %d", T("LIVES BACK A ROUND"), ff->lives_per_round);
+	FORGE_EDITOR_ROW("%s: %s", T("DIFFICULTY"), T(forge_editor_difficulty_names[ff->difficulty % 4]));
+	FORGE_EDITOR_ROW("%s: %s", T("DIFFICULTY RAMP"), T(forge_editor_ramp_names[ff->ramp % 3]));
+	FORGE_EDITOR_ROW("%s: %s", T("SKULLS"), T(forge_editor_skull_mode_names[ff->skull_mode % 3]));
+	if (ff->round_minutes)
+		FORGE_EDITOR_ROW("%s: %d %s", T("ROUND TIME"), ff->round_minutes, T("MIN"));
+	else
+		FORGE_EDITOR_ROW("%s: %s", T("ROUND TIME"), T("OFF"));
+	FORGE_EDITOR_ROW("%s: %s", T("TIME RUN OUT"), ff->round_time_rule ? T("A LIFE LOST") : T("GAME OVER"));
+	FORGE_EDITOR_ROW("%s: %s", T("ALLIED AI"), ff->allies ? T("ON") : T("OFF"));
+	FORGE_EDITOR_ROW("%s: %s", T("WEAPONS BACK BETWEEN ROUNDS"), ff->resupply ? T("ON") : T("OFF"));
+#undef FORGE_EDITOR_ROW
+	return count;
+}
+
+boolean forge_editor_settings_step(
+	short row,
+	short step)
+{
+	struct forge_file_firefight_settings *ff = &forge_globals.mode_settings.firefight;
+	int by = step < 0 ? -1 : 1;
+
+	if (!forge_editor_active() || step == 0)
+		return FALSE;
+	switch (row)
+	{
+	case 0: ff->sets = (unsigned char)forge_mode_step_within(ff->sets, 0, 5, 1, (short)by); break;
+	case 1: ff->rounds = (unsigned char)forge_mode_step_within(ff->rounds, 1, 5, 1, (short)by); break;
+	case 2: ff->waves = (unsigned char)forge_mode_step_within(ff->waves, 1, 5, 1, (short)by); break;
+	case 3: ff->lives = (unsigned char)forge_mode_step_within(ff->lives, 0, 30, 1, (short)by); break;
+	case 4: ff->lives_per_round = (unsigned char)forge_mode_step_within(ff->lives_per_round, 0, 3, 1, (short)by); break;
+	case 5: ff->difficulty = (unsigned char)forge_mode_step_within(ff->difficulty, 0, 3, 1, (short)by); break;
+	case 6: ff->ramp = (unsigned char)forge_mode_step_within(ff->ramp, 0, 2, 1, (short)by); break;
+	case 7: ff->skull_mode = (unsigned char)forge_mode_step_within(ff->skull_mode, 0, 2, 1, (short)by); break;
+	case 8:
+		/* (off, 3 to 15 minutes) */
+		if (ff->round_minutes == 0)
+			ff->round_minutes = by > 0 ? 3 : 15;
+		else if (by > 0)
+			ff->round_minutes = (unsigned char)(ff->round_minutes >= 15 ? 0 : ff->round_minutes + 1);
+		else
+			ff->round_minutes = (unsigned char)(ff->round_minutes <= 3 ? 0 : ff->round_minutes - 1);
+		break;
+	case 9: ff->round_time_rule = (unsigned char)!ff->round_time_rule; break;
+	case 10: ff->allies = (unsigned char)!ff->allies; break;
+	case 11: ff->resupply = (unsigned char)!ff->resupply; break;
+	default: return FALSE;
+	}
+	platform_log("forge editor: Firefight settings: sets %d rounds %d waves %d lives %d (+%d a round) difficulty %d ramp %d skulls %d "
+		"round %d min (rule %d) allies %d resupply %d", ff->sets, ff->rounds, ff->waves, ff->lives, ff->lives_per_round, ff->difficulty,
+		ff->ramp, ff->skull_mode, ff->round_minutes, ff->round_time_rule, ff->allies, ff->resupply);
+	return TRUE;
+}
+
+short forge_editor_squad_missing(
+	short squad,
+	char *missing,
+	int size)
+{
+	if (size > 0)
+		missing[0] = 0;
+	if (global_scenario_index == NONE || squad < 0 || squad >= NUMBER_OF_FORGE_MODE_SQUADS)
+		return 0;
+	return command_squad_composition_missing(forge_modes_squads[squad].composition, missing, size);
+}
+
+char const *forge_editor_squad_name(
+	short squad)
+{
+	if (squad < 0 || squad >= NUMBER_OF_FORGE_MODE_SQUADS)
+		return "";
+	return T(forge_mode_squad_names[squad]);
+}
+
+/* ---- the objects (Forge's placed objects: the pickups among them) */
+
+static boolean forge_editor_palette_offered(
+	short category)
+{
+	return category == _forge_category_weapons || category == _forge_category_equipment || category == _forge_category_vehicles ||
+		category == _forge_category_scenery;
+}
+
+short forge_editor_palette_count(
+	void)
+{
+	short index;
+	short count = 0;
+
+	if (!forge_editor_active())
+		return 0;
+	forge_palette_ready();
+	for (index = 0; index < forge_globals.palette_count; index++)
+		count += forge_editor_palette_offered(forge_globals.palette[index].category) ? 1 : 0;
+	return count;
+}
+
+boolean forge_editor_palette_get(
+	short index,
+	struct forge_editor_palette_entry *entry)
+{
+	short at;
+	short count = 0;
+
+	if (!forge_editor_active() || index < 0)
+		return FALSE;
+	forge_palette_ready();
+	for (at = 0; at < forge_globals.palette_count; at++)
+	{
+		if (!forge_editor_palette_offered(forge_globals.palette[at].category))
+			continue;
+		if (count++ == index)
+		{
+			csmemset(entry, 0, sizeof(*entry));
+			entry->index = index;
+			entry->category = forge_globals.palette[at].category;
+			entry->tag_index = forge_globals.palette[at].tag_index;
+			snprintf(entry->name, sizeof(entry->name), "%s", forge_globals.palette[at].name);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static short forge_editor_palette_index_of_tag(
+	long tag_index)
+{
+	short at;
+	short count = 0;
+
+	for (at = 0; at < forge_globals.palette_count; at++)
+	{
+		if (!forge_editor_palette_offered(forge_globals.palette[at].category))
+			continue;
+		if (forge_globals.palette[at].tag_index == tag_index)
+			return count;
+		count++;
+	}
+	return NONE;
+}
+
+static void forge_editor_object_fill(
+	struct forge_placed const *placed,
+	struct forge_editor_object *object)
+{
+	struct forge_transform home;
+	short entry = forge_palette_of_tag(placed->tag_index);
+
+	csmemset(object, 0, sizeof(*object));
+	object->id = placed->id;
+	object->object_index = placed->object_index;
+	object->tag_index = placed->tag_index;
+	object->palette = forge_editor_palette_index_of_tag(placed->tag_index);
+	object->category = entry != NONE ? forge_globals.palette[entry].category : (short)NONE;
+	object->alive = forge_object_alive(placed->object_index);
+	if (placed->has_home)
+		home = placed->home;
+	else if (object->alive)
+		forge_transform_get(placed->object_index, &home);
+	else
+		csmemset(&home, 0, sizeof(home));
+	object->position = home.position;
+	object->yaw = RADIANS_TO_DEGREES(arctangent(home.forward.j, home.forward.i));
+	/* (where it is now, when it is: a pickup that fell) */
+	if (object->alive)
+	{
+		struct forge_transform now;
+
+		forge_transform_get(placed->object_index, &now);
+		object->now = now.position;
+	}
+	else
+		object->now = home.position;
+	if (entry != NONE)
+		snprintf(object->name, sizeof(object->name), "%s", forge_globals.palette[entry].name);
+	else
+		forge_tag_readable_name(placed->tag_index, object->name, sizeof(object->name));
+}
+
+short forge_editor_object_count(
+	void)
+{
+	if (!forge_editor_active())
+		return 0;
+	forge_placed_update();
+	return (short)MIN(forge_globals.placed_count, FORGE_MAXIMUM_OBJECTS);
+}
+
+boolean forge_editor_object_get(
+	short index,
+	struct forge_editor_object *object)
+{
+	if (index < 0 || index >= forge_editor_object_count())
+		return FALSE;
+	forge_palette_ready();
+	forge_editor_object_fill(&forge_globals.placed[index], object);
+	return TRUE;
+}
+
+static struct forge_placed *forge_editor_placed_of_id(
+	long id)
+{
+	short index;
+
+	if (!forge_editor_active() || id == NONE || !id)
+		return NULL;
+	for (index = 0; index < forge_globals.placed_count && index < FORGE_MAXIMUM_OBJECTS; index++)
+		if (forge_globals.placed[index].id == id)
+			return &forge_globals.placed[index];
+	return NULL;
+}
+
+boolean forge_editor_object_of_id(
+	long id,
+	struct forge_editor_object *object)
+{
+	struct forge_placed const *placed = forge_editor_placed_of_id(id);
+
+	if (!placed)
+		return FALSE;
+	forge_palette_ready();
+	forge_editor_object_fill(placed, object);
+	return TRUE;
+}
+
+long forge_editor_object_add(
+	short palette,
+	real_point3d const *position,
+	real yaw,
+	boolean ground,
+	char *why,
+	int why_size)
+{
+	struct forge_editor_palette_entry entry;
+	struct forge_transform home;
+	long object_index;
+	short refusal = _forge_place_ok;
+	struct forge_placed *placed;
+
+	if (why_size > 0)
+		why[0] = 0;
+	if (!forge_editor_palette_get(palette, &entry))
+	{
+		snprintf(why, (size_t)why_size, "%s", "no such object in the palette");
+		return NONE;
+	}
+	forge_editor_home(position, yaw, ground, &home);
+	/* (a little over the ground: it settles) */
+	home.position.z += 0.1f;
+	object_index = forge_place(entry.tag_index, &home.position, &home.forward, &home.up, TRUE, &refusal);
+	if (object_index == NONE)
+	{
+		snprintf(why, (size_t)why_size, "%s", refusal == _forge_place_budget ? T("Budget full: %d objects. Delete one to place another.") :
+			"it cannot be placed there");
+		return NONE;
+	}
+	/* (forge_place put it in the layout's table) */
+	placed = forge_placed_of_object(object_index);
+	if (!placed)
+		return NONE;
+	placed->home = home;
+	placed->has_home = TRUE;
+	platform_log("forge editor: placed %s (#%ld) at %.2f %.2f %.2f yaw %.0f", entry.name, placed->id, home.position.x, home.position.y,
+		home.position.z, yaw);
+	return placed->id;
+}
+
+boolean forge_editor_object_move(
+	long id,
+	real_point3d const *position,
+	boolean ground)
+{
+	struct forge_placed *placed = forge_editor_placed_of_id(id);
+	real_point3d where = *position;
+	short axis;
+
+	if (!placed || !forge_object_alive(placed->object_index))
+		return FALSE;
+	for (axis = 0; axis < 3; axis++)
+	{
+		real coordinate = axis == 0 ? where.x : axis == 1 ? where.y : where.z;
+
+		if (!(coordinate > -FORGE_FILE_MAXIMUM_COORDINATE + 1.f && coordinate < FORGE_FILE_MAXIMUM_COORDINATE - 1.f))
+			return FALSE;
+	}
+	if (ground)
+		forge_spawn_grounded(&where);
+	where.z += 0.1f;
+	placed->home.position = where;
+	placed->has_home = TRUE;
+	object_set_position(placed->object_index, &where, &placed->home.forward, &placed->home.up);
+	forge_settle(placed->object_index);
+	return TRUE;
+}
+
+boolean forge_editor_object_turn(
+	long id,
+	real yaw)
+{
+	struct forge_placed *placed = forge_editor_placed_of_id(id);
+	real radians = DEGREES_TO_RADIANS(yaw);
+	struct object_datum *object;
+
+	if (!placed || !(object = object_try_and_get(placed->object_index)))
+		return FALSE;
+	placed->home.forward.i = cosine(radians);
+	placed->home.forward.j = sine(radians);
+	placed->home.forward.k = 0.f;
+	placed->home.up = *global_up3d;
+	if (!placed->has_home)
+	{
+		placed->home.position = object->object.position;
+		placed->has_home = TRUE;
+	}
+	object_set_position(placed->object_index, &placed->home.position, &placed->home.forward, &placed->home.up);
+	return TRUE;
+}
+
+boolean forge_editor_object_delete(
+	long id)
+{
+	struct forge_placed *placed = forge_editor_placed_of_id(id);
+	long object_index;
+
+	if (!placed)
+		return FALSE;
+	object_index = placed->object_index;
+	if (forge_globals.held_object_index == object_index)
+		forge_globals.held_object_index = NONE;
+	if (forge_object_alive(object_index))
+		forge_delete(object_index);
+	else
+		forge_placed_remove((short)(placed - forge_globals.placed));
+	return TRUE;
+}
+
+/* ---- the lobby camera */
+
+static struct forge_spawn *forge_editor_lobby_camera(
+	void)
+{
+	short index;
+
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
+		if (forge_globals.spawns[index].kind == _forge_mode_marker_camera)
+			return &forge_globals.spawns[index];
+	return NULL;
+}
+
+long forge_editor_lobby_camera_set(
+	void)
+{
+	real_point3d position;
+	real_vector3d forward;
+	real yaw, pitch;
+	struct forge_spawn *spawn;
+
+	if (!forge_editor_active() || !forge_editor_camera_get(&position, &forward))
+		return NONE;
+	yaw = RADIANS_TO_DEGREES(arctangent(forward.j, forward.i));
+	pitch = RADIANS_TO_DEGREES(arctangent(forward.k, square_root(forward.i * forward.i + forward.j * forward.j)));
+	spawn = forge_editor_lobby_camera();
+	if (!spawn)
+	{
+		long id = forge_editor_marker_add(_forge_mode_marker_camera, &position, yaw, FALSE);
+
+		if (id == NONE)
+			return NONE;
+		spawn = forge_spawn_of_id(id);
+		if (!spawn)
+			return NONE;
+	}
+	else
+	{
+		forge_editor_marker_move(spawn->id, &position, FALSE);
+		forge_editor_marker_turn(spawn->id, yaw);
+	}
+	spawn->mode.radius = (unsigned char)PIN((int)(pitch + 0.5f) + FORGE_FILE_CAMERA_PITCH_OFFSET, 0, 2 * FORGE_FILE_CAMERA_PITCH_OFFSET);
+	platform_log("forge editor: the lobby camera (#%ld) at %.2f %.2f %.2f, yaw %.0f pitch %.0f", spawn->id, position.x, position.y,
+		position.z, yaw, pitch);
+	return spawn->id;
+}
+
+boolean forge_editor_lobby_camera_get(
+	real_point3d *position,
+	real_vector3d *forward)
+{
+	struct forge_spawn const *spawn = forge_editor_lobby_camera();
+	real pitch;
+
+	if (!spawn)
+		return FALSE;
+	pitch = DEGREES_TO_RADIANS(forge_mode_camera_pitch(spawn));
+	*position = spawn->home.position;
+	forward->i = spawn->home.forward.i * cosine(pitch);
+	forward->j = spawn->home.forward.j * cosine(pitch);
+	forward->k = sine(pitch);
+	return TRUE;
 }

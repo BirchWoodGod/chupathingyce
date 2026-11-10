@@ -240,6 +240,8 @@ Each logs what it did ("forge: ...").
 #include "items/weapon_definitions.h"
 #include "items/weapons.h"
 #include "main/main.h"
+#include "cutscene/cinematics.h"
+#include "hs/hs.h"
 #include "objects/damage.h"
 #include "objects/objects.h"
 #include "objects/object_types.h"
@@ -452,7 +454,7 @@ objects (forge.h's order) */
 static char const *const forge_mode_marker_names[NUMBER_OF_FORGE_MODE_MARKERS] =
 {
 	N_("AI Spawn Zone"), N_("Boss"), N_("Base"), N_("Core"), N_("Drop Point"), N_("Firefight Objective"), N_("Bonus Round"),
-	N_("Boundary"),
+	N_("Boundary"), N_("Lobby Camera"),
 };
 /* the OBJECTIVES browser's game modes' items, in its order (Firefight round
 3, the owner Nov 5: "Firefight didn't really have bosses, it had bonus
@@ -462,7 +464,7 @@ later game type) */
 static short const forge_mode_marker_browser[] =
 {
 	_forge_mode_marker_ai_zone, _forge_mode_marker_bonus_round, _forge_mode_marker_base, _forge_mode_marker_core,
-	_forge_mode_marker_drop_point, _forge_mode_marker_ff_objective,
+	_forge_mode_marker_drop_point, _forge_mode_marker_ff_objective, _forge_mode_marker_boundary, _forge_mode_marker_camera,
 };
 #define FORGE_MODE_MARKER_BROWSER_ITEMS ((short)NUMBEROF(forge_mode_marker_browser))
 /* (forge_spawns.inc) the markers' categories' items (SPAWNING's,
@@ -500,6 +502,8 @@ static struct
 {
 	char const *path;
 	char const *name;
+	/* a campaign mission (the mode layouts): not one of the lobby's */
+	boolean campaign;
 } const forge_maps[] =
 {
 	{ "levels\\test\\beavercreek\\beavercreek", N_("Battle Creek") },
@@ -515,7 +519,25 @@ static struct
 	{ "levels\\test\\wizard\\wizard", N_("Wizard") },
 	{ "levels\\test\\putput\\putput", N_("Chiron TL-34") },
 	{ "levels\\test\\longest\\longest", N_("Longest") },
+	/* (the mode layouts, Nov 9 2026) Halo CE's campaign missions, for the
+	Firefight layouts Ark Editor builds on them (a campaign Firefight map:
+	the mission's own scripts ended and its AI erased as the game begins,
+	the layout's boundaries blocking off the rest of it - forge_modes.inc
+	forge_modes_campaign_*). After the lobby's maps, so no lobby index
+	moves; offered by the lobby only when the editor is on
+	(forge_map_lobby_count, forge_map_state) */
+	{ "levels\\a10\\a10", N_("The Pillar of Autumn"), TRUE },
+	{ "levels\\a30\\a30", N_("Halo"), TRUE },
+	{ "levels\\a50\\a50", N_("The Truth and Reconciliation"), TRUE },
+	{ "levels\\b30\\b30", N_("The Silent Cartographer"), TRUE },
+	{ "levels\\b40\\b40", N_("Assault on the Control Room"), TRUE },
+	{ "levels\\c10\\c10", N_("343 Guilty Spark"), TRUE },
+	{ "levels\\c20\\c20", N_("The Library"), TRUE },
+	{ "levels\\c40\\c40", N_("Two Betrayals"), TRUE },
+	{ "levels\\d20\\d20", N_("Keyes"), TRUE },
+	{ "levels\\d40\\d40", N_("The Maw"), TRUE },
 };
+#define FORGE_LOBBY_MAPS 13
 
 /* the scene packs Forge offers (scene_packs.h: app0:packs/<name>.txt, built
 on the player's machine from the player's own campaign maps), in the order
@@ -1137,6 +1159,10 @@ static boolean forge_modes_running(void);
 static boolean forge_modes_asked(void);
 static void forge_modes_update(void);
 static void forge_modes_draw(short local_player_index);
+/* (forge_campaign.inc) */
+static void forge_campaign_map_loaded(void);
+static boolean forge_campaign_map(void);
+static void forge_campaign_update(void);
 static void forge_mode_boundary_extents(struct forge_spawn const *spawn, real *along, real *across, real *up);
 static void forge_modes_map_loaded(char const *scenario_name, boolean forge_game);
 static boolean forge_modes_command(char const *rest);
@@ -1638,6 +1664,23 @@ static void forge_placed_update(
 
 		if (placed->object_index != NONE && !forge_object_alive(placed->object_index))
 			placed->object_index = NONE;
+		/* (the mode layouts, Nov 9 2026) a placed item - a weapon, ammunition,
+		a health pack: a layout's pickup - stays while no one holds it: the
+		game engine's purge deletes every item unowned for 30 s
+		(game_engine_update_purge), which took a layout's pickups 30 s after
+		they were placed. Dropped by a player, it is the player's as any */
+		if (placed->object_index != NONE && !placed->ai)
+		{
+			short type = object_get_type(placed->object_index);
+
+			if (type == _object_type_weapon || type == _object_type_equipment)
+			{
+				struct item_datum *item = item_get(placed->object_index);
+
+				if (item && !TEST_FLAG(item->item.flags, _item_attached_to_unit_bit) && item->object.owner_player_index == NONE)
+					item->item.last_owned_time = game_time_get();
+			}
+		}
 		if (placed->ai)
 		{
 			forge_globals.ai_count++;
@@ -5116,6 +5159,41 @@ short forge_map_count(
 	return (short)NUMBEROF(forge_maps);
 }
 
+static short forge_map_of_level(
+	char const *level_name);
+
+short forge_map_lobby_count(
+	void)
+{
+	/* (the campaign missions after them: the lobby's pickers see them when
+	the editor is on - its own build, HALO_EDITOR=1 -, else not at all) */
+	return ark_editor_enabled() ? forge_map_count() : FORGE_LOBBY_MAPS;
+}
+
+boolean forge_map_campaign(
+	short map_index)
+{
+	return map_index >= 0 && map_index < forge_map_count() && forge_maps[map_index].campaign;
+}
+
+short forge_map_of_word(
+	char const *word)
+{
+	short map_index;
+	char *end = NULL;
+	long number;
+
+	if (!word || !word[0])
+		return NONE;
+	number = strtol(word, &end, 10);
+	if (end && *end == 0)
+		return number >= 0 && number < forge_map_count() ? (short)number : NONE;
+	map_index = forge_map_of_short(word);
+	if (map_index != NONE)
+		return map_index;
+	return forge_map_of_level(word);
+}
+
 /* (port) the level a lobby map is played as: the Xbox's, or - its file not
 in the maps folder - MCC's own copy of it in the Halo content folder
 (levels\test\mcc_bloodgulch\mcc_bloodgulch, map_checks.h), as an install
@@ -5166,6 +5244,8 @@ short forge_map_state(
 	if (why && why_size > 0)
 		why[0] = 0;
 	if (map_index < 0 || map_index >= forge_map_count())
+		return _map_check_missing;
+	if (forge_maps[map_index].campaign && !ark_editor_enabled())
 		return _map_check_missing;
 	/* (looked at once a run, map_checks.c: the lobby and its map picker ask
 	every frame, and each look was an fopen of the map - on Ben's insider.17
@@ -5903,6 +5983,7 @@ void forge_map_loaded(
 	command_map_loaded(scenario_name, forge_globals.game_active);
 	/* (and a FIREFIGHT game's: forge_modes.inc) */
 	forge_modes_map_loaded(scenario_name, forge_globals.game_active);
+	forge_campaign_map_loaded();
 	forge_net_monitor_pack_want();
 	/* (a network Forge game's host keeps its request between games: its
 	lobby's next START FORGE plays it again) */
@@ -6283,6 +6364,8 @@ void forge_update(
 	forge_netgame_update();
 	/* (FIREFIGHT's game: forge_modes.inc) */
 	forge_modes_update();
+	/* (a campaign mission's game, the boundaries: forge_campaign.inc) */
+	forge_campaign_update();
 	forge_game_playing = forge_globals.active || (forge_globals.game_active && !forge_globals.playing);
 	/* (a map variant played: the layout kept and given to joiners, nothing
 	of Forge's asked for or shown - no monitor, menu, save, AI or round
@@ -7253,6 +7336,10 @@ boolean forge_command(
 	firefight|where|clear|die" */
 	if (!strcmp(word, "mode"))
 		return forge_modes_command(rest);
+	/* ("editor ...": Ark Editor's own commands, ark_editor_hook.h; its
+	"back" from a game of the layout needs no monitor) */
+	if (!strcmp(word, "editor"))
+		return ark_editor_command(rest);
 	if (!forge_globals.active && strcmp(word, "where") && strcmp(word, "markers") && strcmp(word, "spawns"))
 	{
 		platform_log("forge: %s: not in monitor mode (\"forge on\")", word);
@@ -7865,7 +7952,9 @@ boolean forge_command(
 #include "forge_precision.inc"
 #include "forge_touch.inc"
 #include "forge_mode_markers.inc"
-#include "forge_editor.inc"
 /* (the host clock: vita_host.c) */
 unsigned long long vita_host_time_us(void);
 #include "forge_modes.inc"
+#include "forge_campaign.inc"
+/* (the layout editor's API: after the modes' and the campaign's, whose statics it reads) */
+#include "forge_editor.inc"

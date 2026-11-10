@@ -267,7 +267,14 @@ static void system_link_shortcut_test(
 		char const *file = strchr(map, ':');
 
 		halo_forge_request_network = network;
-		halo_forge_request_map = atoi(map);
+		/* (the map by its lobby index, its short name - a30 - or its level
+		path: forge_map_of_word) */
+		{
+			char word[64];
+
+			snprintf(word, sizeof(word), "%.*s", (int)(file ? file - map : (long)strlen(map)), map);
+			halo_forge_request_map = forge_map_of_word(word);
+		}
 		snprintf(halo_forge_request_variant, sizeof(halo_forge_request_variant), "%s", file ? file + 1 : "");
 		__atomic_store_n(&halo_system_link_request, SYSTEM_LINK_REQUEST_FORGE, __ATOMIC_RELEASE);
 		return;
