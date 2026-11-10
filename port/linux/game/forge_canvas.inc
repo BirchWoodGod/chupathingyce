@@ -34,6 +34,9 @@ allocated in a game).
 A network Forge game has no canvas (its clients are not sent one).
 */
 
+/* (h2_campaign.h) the BSPs a Halo 2 level's placement is in */
+boolean h2_campaign_placement_bsps(struct scenario_object_datum const *placement, unsigned short *bsps);
+
 /* ---------- constants */
 
 #define FORGE_CANVAS_INDICES (FORGE_FILE_CANVAS_MAXIMUM_INDEX + 1)
