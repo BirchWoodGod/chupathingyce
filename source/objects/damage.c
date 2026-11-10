@@ -2986,6 +2986,14 @@ static void object_destroy_region(
 
 			SET_FLAG(object->object.regions_destroyed_flags, region_index, TRUE);
 			object_type_handle_region_destroyed(object_index, region_index, region->flags);
+#ifdef HALO_LINUX
+			/* port: the Halo 2 child object the region's destruction takes
+			(the Enforcer's shield at its destroyed generator, h2_biped.c) */
+			{
+				extern void h2_bipeds_children_region_destroyed(long object_index, char const *region_name);
+				h2_bipeds_children_region_destroyed(object_index, region->name);
+			}
+#endif
 		}
 	}
 

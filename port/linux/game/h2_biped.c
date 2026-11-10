@@ -6258,6 +6258,8 @@ them needs no new level. HALO_H2_BIPED_VALUES_READER=0: the level's own.
 HALO_H2_WEAPON_VALUES_CHECK=1: the globals' bytes changed (none on a level
 this builder made); HALO_H2_WEAPON_VALUES_PERTURB=1 (a test's): a few
 spoiled first */
+static void h2_bipeds_children_reset(void);
+
 void h2_bipeds_globals_map_loaded(char const *map_name)
 {
 	char const *off = getenv("HALO_H2_BIPED_VALUES_READER");
@@ -6269,6 +6271,8 @@ void h2_bipeds_globals_map_loaded(char const *map_name)
 	long globals;
 	unsigned char *root, *before = NULL;
 
+	/* (the last map's units' children forgotten) */
+	h2_bipeds_children_reset();
 	if ((off && !strcmp(off, "0")) || !directory || !h2_level_is_halo2_map(directory, map_name))
 		return;
 	memset(&loaded, 0, sizeof(loaded));
@@ -6391,4 +6395,261 @@ void h2_bipeds_globals_map_loaded(char const *map_name)
 long h2_biped_multipurpose_again(struct h2_biped_host const *host, char const *name, unsigned long const *args)
 {
 	return multipurpose_make(host, name, (long)args[0], (long)args[1], (long)args[2], args[3] != 0);
+}
+
+/* ---- Halo 2's variant child objects on a unit (runtime) ----
+A Halo 2 model's variant names child objects ("objects", the variant's
++0x1C, 0x10 each: parent marker, child marker, child object): the Enforcer's
+frontal shields - scenery right_shield at its marker right_shield_gen,
+left_shield at left_shield_gen (variant "enforcer"; "no_shields" has none).
+h2_level.c makes those sceneries (h2\objects\<name>); here each unit made of
+a Halo 2 biped gets its variant's children as it is created, attached at
+their markers, and a child goes when the region whose damage section's
+"destroyed" response (state 4) names its marker as the "destroyed child
+object marker" (response +0x48) is destroyed. Read from the scripts' cache
+once a kind and variant per map. HALO_H2_NO_UNIT_CHILDREN=1: none. */
+#include "objects/objects.h"
+#include "game/game.h"
+#include "h2_scripts.h"
+#include "h2_rules.h"
+
+enum { H2_UNIT_CHILDREN = 4, H2_UNIT_CHILDREN_KINDS = 16 };
+
+struct h2_unit_children
+{
+	short biped;
+	short variant_number;   /* (the object's: its key) */
+	short variant;      /* (Halo 2's variant index) */
+	short count;
+	struct
+	{
+		char parent_marker[32];
+		char child_marker[32];
+		char destroyed_by_region[32];   /* (a parent's region whose destruction takes it; "" none) */
+		long definition_index;
+	} child[H2_UNIT_CHILDREN];
+};
+
+static struct
+{
+	short count;
+	struct h2_unit_children kinds[H2_UNIT_CHILDREN_KINDS];
+} unit_children;
+
+static void h2_bipeds_children_reset(void)
+{
+	unit_children.count = 0;
+}
+
+/* the Halo 2 biped a unit's definition was made of (h2\characters\NAME_mp\NAME_mp) */
+static short unit_children_biped_of(long definition_index)
+{
+	char const *name = definition_index != NONE ? tag_get_name(definition_index) : NULL;
+	char kind[64];
+	char const *end;
+	short b;
+
+	if (!name || strncmp(name, "h2\\characters\\", 14))
+		return NONE;
+	name += 14;
+	end = strstr(name, "_mp\\");
+	if (!end || end - name >= (long)sizeof(kind))
+		return NONE;
+	memcpy(kind, name, (size_t)(end - name));
+	kind[end - name] = 0;
+	for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
+	{
+		if (!strcmp(kind, biped_sources[b].name))
+			return b;
+	}
+	return NONE;
+}
+
+/* the kind's children for Halo 2's variant index variant (NONE: its default), read once a map */
+static struct h2_unit_children const *unit_children_get(short biped, short variant_number)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	struct h2_unit_children *k;
+	struct h2_cache_tag t, model;
+	long unit, variant_count, child_count, info_count, section_count, c, s, r;
+	unsigned long variants, children, info = 0, sections = 0;
+	short variant = NONE, i;
+
+	if (biped == NONE)
+		return NULL;
+	for (i = 0; i < unit_children.count; i++)
+	{
+		if (unit_children.kinds[i].biped == biped && unit_children.kinds[i].variant_number == variant_number)
+			return &unit_children.kinds[i];
+	}
+	if (!cache || (unit = h2_bipeds_made_from(cache, biped)) == NONE || !h2_cache_tag_get(cache, unit, &t) ||
+		!h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + 0x34), &model) ||
+		!h2_cache_block(cache, model.address + 0x50, 0x38, &variant_count, &variants) || variant_count < 1)
+	{
+		return NULL;
+	}
+	/* (the object's variant: its number Halo 2's index + 1, h2_bipeds_variant_number;
+	none, the unit's default variant, else the one named "default", else the first -
+	the variant the biped's regions were made of) */
+	if (variant_number > 0 && variant_number <= variant_count)
+		variant = (short)(variant_number - 1);
+	else
+	{
+		unsigned long default_name = h2_bipeds_default_variant(cache, unit);
+		long v;
+
+		for (v = 0; v < variant_count && variant == NONE; v++)
+		{
+			char name[64];
+
+			if (default_name && h2_cache_read32(cache, variants + 0x38 * (unsigned long)v) == default_name)
+				variant = (short)v;
+			else if (!default_name)
+			{
+				name_of(cache, h2_cache_read32(cache, variants + 0x38 * (unsigned long)v), name, sizeof(name));
+				if (!strcmp(name, "default"))
+					variant = (short)v;
+			}
+		}
+		if (variant == NONE)
+			variant = 0;
+	}
+	if (unit_children.count >= H2_UNIT_CHILDREN_KINDS)
+		return NULL;
+	k = &unit_children.kinds[unit_children.count++];
+	memset(k, 0, sizeof(*k));
+	k->biped = biped;
+	k->variant_number = variant_number;
+	k->variant = variant;
+	if (!h2_cache_block(cache, variants + 0x38 * (unsigned long)variant + 0x1C, 0x10, &child_count, &children))
+		return k;
+	/* (the model's damage info, 0x60 (0xF8 each): its sections at 0xBC (0x38), their responses at 0xC (0x50)) */
+	if (h2_cache_block(cache, model.address + 0x60, 0xF8, &info_count, &info) && info_count > 0)
+		h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections);
+	else
+		section_count = 0;
+	for (c = 0; c < child_count && k->count < H2_UNIT_CHILDREN; c++)
+	{
+		unsigned long element = children + 0x10 * (unsigned long)c;
+		long child = h2_cache_reference(cache, element + 8);
+		char path[256];
+		struct h2_cache_tag ct;
+		char const *short_name;
+
+		if (child == NONE || !h2_cache_tag_get(cache, child, &ct) || ct.group_tag != 'scen' || !h2_cache_tag_name(cache, child))
+			continue;
+		short_name = strrchr(h2_cache_tag_name(cache, child), '\\');
+		short_name = short_name ? short_name + 1 : h2_cache_tag_name(cache, child);
+		snprintf(path, sizeof(path), "h2\\objects\\%s", short_name);
+		k->child[k->count].definition_index = tag_loaded('scen', path);
+		if (k->child[k->count].definition_index == NONE)
+		{
+			platform_log("h2 bipeds: %s's child object %s: no scenery %s in the level", biped_sources[biped].name,
+				h2_cache_tag_name(cache, child), path);
+			continue;
+		}
+		name_of(cache, h2_cache_read32(cache, element), k->child[k->count].parent_marker, 32);
+		name_of(cache, h2_cache_read32(cache, element + 4), k->child[k->count].child_marker, 32);
+		/* (the region whose destroyed response names this marker) */
+		for (s = 0; s < section_count && !k->child[k->count].destroyed_by_region[0]; s++)
+		{
+			long response_count;
+			unsigned long responses;
+
+			if (!h2_cache_block(cache, sections + 0x38 * (unsigned long)s + 0xC, 0x50, &response_count, &responses))
+				continue;
+			for (r = 0; r < response_count; r++)
+			{
+				unsigned long response = responses + 0x50 * (unsigned long)r;
+				char marker[32];
+
+				unsigned char const *state = h2_cache_at(cache, response + 0x20, 2);
+
+				if (!state || (short)read16(state) != 4)
+					continue;
+				name_of(cache, h2_cache_read32(cache, response + 0x48), marker, sizeof(marker));
+				if (marker[0] && !strcmp(marker, k->child[k->count].parent_marker))
+				{
+					name_of(cache, h2_cache_read32(cache, response + 0x1C), k->child[k->count].destroyed_by_region, 32);
+					break;
+				}
+			}
+		}
+		platform_log("h2 bipeds: %s variant %d: child object %s at '%s', taken by its region '%s'", biped_sources[biped].name,
+			(int)variant, path, k->child[k->count].parent_marker, k->child[k->count].destroyed_by_region);
+		k->count++;
+	}
+	return k;
+}
+
+static boolean unit_children_on(void)
+{
+	static int off = -1;
+
+	if (off < 0)
+		off = getenv("HALO_H2_NO_UNIT_CHILDREN") && atoi(getenv("HALO_H2_NO_UNIT_CHILDREN"));
+	return !off && h2_rules_level() && game_connection() != _game_connection_network_client;
+}
+
+/* (objects.c, object_new: the unit complete) */
+void h2_bipeds_children_create(long object_index)
+{
+	struct object_datum *object;
+	struct h2_unit_children const *k;
+	short i;
+
+	if (!unit_children_on() || !(object = object_try_and_get(object_index)) ||
+		!TEST_FLAG(_object_mask_unit, object->object.type))
+	{
+		return;
+	}
+	k = unit_children_get(unit_children_biped_of(object->definition_index), object->object.variant_number);
+	for (i = 0; k && i < k->count; i++)
+	{
+		struct object_placement_data data;
+		long child;
+
+		object_placement_data_new(&data, k->child[i].definition_index, NONE);
+		data.position = object->object.position;
+		child = object_new(&data);
+		if (child == NONE)
+			continue;
+		object_attach_to_marker(object_index, k->child[i].parent_marker, child, k->child[i].child_marker);
+	}
+}
+
+/* (damage.c, object_destroy_region: the region named destroyed) */
+void h2_bipeds_children_region_destroyed(long object_index, char const *region_name)
+{
+	struct object_datum *object;
+	struct h2_unit_children const *k;
+	short i;
+
+	if (!unit_children_on() || !region_name || !(object = object_try_and_get(object_index)) ||
+		!TEST_FLAG(_object_mask_unit, object->object.type))
+	{
+		return;
+	}
+	k = unit_children_get(unit_children_biped_of(object->definition_index), object->object.variant_number);
+	for (i = 0; k && i < k->count; i++)
+	{
+		long child;
+
+		if (!k->child[i].destroyed_by_region[0] || strcmp(k->child[i].destroyed_by_region, region_name))
+			continue;
+		for (child = object->object.first_child_object_index; child != NONE; )
+		{
+			struct object_datum *c = object_get(child);
+			long next = c->object.next_object_index;
+
+			if (c->definition_index == k->child[i].definition_index)
+			{
+				if (getenv("HALO_H2_UNIT_CHILDREN_LOG"))
+					platform_log("h2 bipeds: %08lx's region %s destroyed: its child %08lx at '%s' goes", (unsigned long)object_index,
+						region_name, (unsigned long)child, k->child[i].parent_marker);
+				object_delete(child);
+			}
+			child = next;
+		}
+	}
 }

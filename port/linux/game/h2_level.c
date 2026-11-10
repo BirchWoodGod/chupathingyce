@@ -619,6 +619,8 @@ struct object_made
 	/* (Halo 2's damage info: its model's body vitality; explosive: a damage
 	section's response deals a damage effect - the fusion coils) */
 	float vitality;
+	unsigned long damage_flags; /* (Halo 2's damage info flags: bit 4 parent never takes body damage for us - the Enforcer's shields) */
+	boolean absorbs_body;       /* (its damage sections all absorb body damage: its materials' body damage x0) */
 	boolean explosive;
 	/* (an explosive's stages, h2_explosive_port: read in object_read) */
 	float stage_health[3], stage_fuse[3], death_delay;
@@ -11823,6 +11825,11 @@ H2_ALIGN static boolean object_collision_write(struct build *build, struct regio
 	for (k = 0; k < (long)(sizeof(collision_nulls) / sizeof(collision_nulls[0])); k++)
 		region_reference(r, root + collision_nulls[k], 0, 0xFFFFFFFFUL);
 	writef(region_at(r, root + 0x08), 1.0f);
+	/* (Halo 2's "parent never takes body damage for us" - the Enforcer's
+	frontal shields: a round they stop is not its hull's - this engine's
+	resistance flag 4, the same) */
+	if (object->damage_flags & 0x10)
+		write32(region_at(r, root), read32(region_at(r, root)) | 0x10);
 	/* (an explosive: Halo 2's body vitality, destroyed the moment it is
 	used up, the explosion (its effect's damage the area's) then) */
 	if (object->explosive)
@@ -11869,7 +11876,7 @@ H2_ALIGN static boolean object_collision_write(struct build *build, struct regio
 				memcpy(o, "default", 8);
 			write16(o + 0x24, type != NONE ? type : 7);
 			writef(o + 0x2C, 1.0f);
-			writef(o + 0x3C, 1.0f);
+			writef(o + 0x3C, object->absorbs_body ? 0.0f : 1.0f);
 		}
 	}
 	field = region_block(r, root + 0x240, 1, 84);
@@ -15527,8 +15534,17 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine,
 			info_count > 0)
 		{
 			o->vitality = readf((unsigned char const *)h2_cache_at(cache, info + 0x28, 4));
+			o->damage_flags = h2_cache_read32(cache, info);
 			if (h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
 			{
+				/* (every damage section "absorbs body damage" (its flags at 4, bit 0):
+				its body never hurt - the Enforcer's frontal shields) */
+				o->absorbs_body = section_count > 0;
+				for (k2 = 0; k2 < section_count; k2++)
+				{
+					if (!(h2_cache_read32(cache, sections + 0x38 * k2 + 4) & 1))
+						o->absorbs_body = FALSE;
+				}
 				for (k2 = 0; k2 < section_count && !o->explosive; k2++)
 				{
 					if (!h2_cache_block(cache, sections + 0x38 * k2 + 0xC, 0x50, &response_count, &responses))
@@ -15938,6 +15954,49 @@ H2_ALIGN static void objects_gather(struct build *build)
 					u[0] = -sp; u[1] = -cp * sr; u[2] = cp * cr;
 					for (a = 0; a < 3; a++)
 						grown->position[a] += c[0] * f[a] + c[1] * l[a] + c[2] * u[a];
+				}
+			}
+		}
+	}
+	/* (the characters' model variants' child sceneries - the Enforcer's
+	frontal shields, right_shield and left_shield at its shield generators:
+	their objects made here, unplaced, h2\objects\<name>; h2_biped.c's
+	h2_bipeds_children_create puts them on each unit as it is made.
+	HALO_H2_NO_UNIT_CHILDREN=1: none, as before) */
+	if (!getenv("HALO_H2_NO_UNIT_CHILDREN"))
+	{
+		short b;
+
+		for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
+		{
+			long unit = h2_bipeds_made_from(cache, b), variant_count, v;
+			unsigned long variants;
+			struct h2_cache_tag t, model;
+
+			if (unit == NONE || !h2_cache_tag_get(cache, unit, &t) ||
+				!h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + 0x34), &model) ||
+				!h2_cache_block(cache, model.address + 0x50, 0x38, &variant_count, &variants))
+			{
+				continue;
+			}
+			for (v = 0; v < variant_count; v++)
+			{
+				long child_count, c;
+				unsigned long children;
+
+				if (!h2_cache_block(cache, variants + 0x38 * (unsigned long)v + 0x1C, 0x10, &child_count, &children))
+					continue;
+				for (c = 0; c < child_count; c++)
+				{
+					long child = h2_cache_reference(cache, children + 0x10 * (unsigned long)c + 8);
+					struct h2_cache_tag ct;
+
+					if (child != NONE && h2_cache_tag_get(cache, child, &ct) && ct.group_tag == 'scen' &&
+						object_for(build, child, FALSE, 0) != NONE)
+					{
+						platform_log("h2 level: %s's variant child object %s made", h2_bipeds_source_name(b),
+							h2_cache_tag_name(cache, child));
+					}
 				}
 			}
 		}

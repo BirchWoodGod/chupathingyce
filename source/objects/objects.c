@@ -4733,6 +4733,14 @@ long object_new(
 						NULL,
 						NULL);
 				}
+#ifdef HALO_LINUX
+				/* port: Halo 2's variant child objects - the Enforcer's
+				frontal shields (h2_biped.c) */
+				{
+					extern void h2_bipeds_children_create(long object_index);
+					h2_bipeds_children_create(object_index);
+				}
+#endif
 			}
 		}
 	}
