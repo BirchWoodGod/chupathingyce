@@ -163,6 +163,9 @@ Each logs what it did ("command: ...").
 void platform_log(const char *format, ...);
 /* (h2_scripts.c) whether the level is a Halo 2 mission's, made in memory */
 boolean h2_scripts_level(void);
+/* (h2_dialogue.c) Halo 2's squad order dialogue, a vocalization by name */
+void h2_dialogue_squad_order(long unit_index, short ending_dialogue_type);
+boolean h2_dialogue_behaviour_voice(long unit_index, char const *vocalization_name);
 int halo_linux_mouse_look(short gamepad_index, float *yaw, float *pitch);
 unsigned long halo_linux_forge_keys(float *wheel_notches);
 long hud_get_font_index(void);
@@ -2895,6 +2898,40 @@ static void command_squad_speak(
 	}
 	else if (command_speak_last_time != NONE && now < command_speak_last_time + COMMAND_SPEAK_SECONDS * TICKS_PER_SECOND)
 		return;
+	/* (a Halo 2 mission: its units speak Halo 2's own dialogue, h2_dialogue.c -
+	an order Halo 2's new order of its squad, advance or charge; chosen, a
+	vocalization of Halo 2's by name, through its own rules) */
+	if (h2_scripts_level())
+	{
+		for (index = 0; index < COMMAND_SQUAD_SIZE; index++)
+		{
+			struct unit_datum *unit = command_living_unit(squad->units[index]);
+			boolean spoken = FALSE;
+
+			if (!unit || unit->unit.player_index != NONE)
+				continue;
+			/* (Halo 2's new orders: 1 advance, 2 charge, 6 arrival - a hold
+			there; chosen: its greeting of a friend) */
+			if (order)
+			{
+				h2_dialogue_squad_order(squad->units[index], vocalizations == command_speak_hold ? 6 :
+					squad->order == _command_order_attack ? 2 : 1);
+				spoken = TRUE;
+			}
+			else
+				spoken = h2_dialogue_behaviour_voice(squad->units[index], "greet");
+			if (spoken)
+			{
+				command_speak_last_time = now;
+				if (order)
+					command_speak_last_order_time = now;
+				platform_log("command: squad %d's unit %d answers in Halo 2's dialogue (%s)", squad->number, index + 1,
+					!order ? "greet" : vocalizations == command_speak_hold ? "new order: arrival" : "new order: advance or charge");
+			}
+			return;
+		}
+		return;
+	}
 	for (line = 0; line < COMMAND_SPEAK_LINES && vocalizations[line]; line++)
 	{
 		short wanted = dialogue_get_vocalization_type_by_name(vocalizations[line]);
