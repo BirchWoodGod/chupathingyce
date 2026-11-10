@@ -216,6 +216,10 @@ static void object_add_to_dump(long object_index, struct dump_datum *dump);
 static void object_dump_write(FILE *stream, struct dump_datum *dump);
 static short object_find_region_permutations_available_with_variant(struct model_region *region, short variant_number, short *available_indices);
 static boolean object_select_random_region_permutations_by_variant(long object_index, struct model *model, short variant_number);
+#ifdef HALO_LINUX
+static void object_extra_regions_allocate(void);
+static void object_extra_regions_clear(long object_index);
+#endif
 static short object_determine_variant_number(long object_index, struct model *model);
 static void object_choose_random_region_permutations(long object_index);
 static void object_add_to_list(long *first_object_reference, long object_index);
@@ -1534,6 +1538,9 @@ void objects_initialize(
 
 	object_globals = (struct object_globals *)game_state_malloc("object globals", NULL, sizeof(*object_globals));
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 219, object_globals);
+#ifdef HALO_LINUX
+	object_extra_regions_allocate();
+#endif
 
 	object_name_list_allocate();
 	cluster_partition_new(&collideable_object_cluster_partition, "collideable object");
@@ -1566,6 +1573,9 @@ void objects_initialize_for_new_map(
 	
 	data_make_valid(object_header_data);
 	object_name_list_clear();
+#ifdef HALO_LINUX
+	object_extra_regions_clear(NONE);
+#endif
 
 	cluster_partition_make_valid(&collideable_object_cluster_partition);
 	cluster_partition_make_valid(&noncollideable_object_cluster_partition);
@@ -2095,15 +2105,18 @@ void object_permute_region(
 MAXIMUM_REGIONS_PER_OBJECT (objects.h): one entry per absolute object index,
 valid for the object index (its identifier) that wrote it last - a new object
 in the slot reads permutation 0 and no damage until its creation chooses its
-regions (object_select_random_region_permutations_by_variant). Not in the game
-state: a saved game's extra regions come back whole. */
+regions (object_select_random_region_permutations_by_variant; object_new
+clears its slot first). It lives in the game state (game_state_malloc in
+objects_initialize, cleared for each map), so a saved game and a revert keep a
+destroyed region 8+ destroyed and its damage, as the datum's regions_destroyed
+flags and its first 8 regions are kept. */
 enum { OBJECT_EXTRA_REGIONS = OBJECT_REGIONS_WITH_STATE - MAXIMUM_REGIONS_PER_OBJECT };
 static struct object_extra_regions
 {
 	long object_index;
 	byte region_damage[OBJECT_EXTRA_REGIONS];
 	byte region_permutations[OBJECT_EXTRA_REGIONS];
-} object_extra_regions[HALO_PORT_MAXIMUM_OBJECTS_PER_MAP];
+} *object_extra_regions;
 
 static struct object_extra_regions *object_extra_regions_get(
 	long object_index,
@@ -2112,7 +2125,8 @@ static struct object_extra_regions *object_extra_regions_get(
 	long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
 	struct object_extra_regions *extra;
 
-	if (object_index == NONE || absolute_index < 0 || absolute_index >= HALO_PORT_MAXIMUM_OBJECTS_PER_MAP)
+	if (object_index == NONE || !object_extra_regions ||
+		absolute_index < 0 || absolute_index >= HALO_PORT_MAXIMUM_OBJECTS_PER_MAP)
 		return NULL;
 	extra = &object_extra_regions[absolute_index];
 	if (extra->object_index != object_index)
@@ -2123,6 +2137,41 @@ static struct object_extra_regions *object_extra_regions_get(
 		extra->object_index = object_index;
 	}
 	return extra;
+}
+
+static void object_extra_regions_allocate(
+	void)
+{
+	object_extra_regions = (struct object_extra_regions *)game_state_malloc("object extra regions", NULL,
+		HALO_PORT_MAXIMUM_OBJECTS_PER_MAP * sizeof(*object_extra_regions));
+	object_extra_regions_clear(NONE);
+}
+
+/* NONE: every slot (a new map); else the object's slot, owned by it with
+no damage and permutation 0 (a new object) */
+static void object_extra_regions_clear(
+	long object_index)
+{
+	long absolute_index;
+
+	if (!object_extra_regions)
+		return;
+	if (object_index == NONE)
+	{
+		long i;
+		for (i = 0; i < HALO_PORT_MAXIMUM_OBJECTS_PER_MAP; i++)
+		{
+			csmemset(&object_extra_regions[i], 0, sizeof(object_extra_regions[i]));
+			object_extra_regions[i].object_index = NONE;
+		}
+		return;
+	}
+	absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+	if (absolute_index >= 0 && absolute_index < HALO_PORT_MAXIMUM_OBJECTS_PER_MAP)
+	{
+		csmemset(&object_extra_regions[absolute_index], 0, sizeof(object_extra_regions[absolute_index]));
+		object_extra_regions[absolute_index].object_index = object_index;
+	}
 }
 
 byte object_region_permutation_get(
@@ -4486,6 +4535,8 @@ long object_new(
 			/* (port) a datum's earlier object's packed bounding sphere is not
 			this one's (object_bounds_cache.c) */
 			object_bounds_cache_forget(object_index);
+			/* (port) nor its regions past the datum's 8 */
+			object_extra_regions_clear(object_index);
 #endif
 			SET_FLAG(object_header->flags, _object_header_being_created_bit, TRUE);
 			SET_FLAG(object_header->flags, _object_header_automatically_deactivate_bit, TRUE);
