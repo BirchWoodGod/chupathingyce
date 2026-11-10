@@ -3312,6 +3312,10 @@ static boolean command_base_point(
 	struct scenario *scenario = global_scenario_try_and_get();
 	long index;
 
+	/* (the mode layouts, step 3: the layout's home base of the side - a Base
+	marker, OWNER red or blue, HOME BASE yes - before the map's own flags) */
+	if (forge_mode_home_base(side == _command_side_red ? 0 : 1, point, NULL))
+		return TRUE;
 	for (index = 0; scenario && index < scenario->netgame_flags.count; index++)
 	{
 		struct scenario_netgame_flag *flag = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, index,

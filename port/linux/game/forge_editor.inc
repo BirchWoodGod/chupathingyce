@@ -514,6 +514,37 @@ static void forge_editor_reach_update(
 	short capacity,
 	short *count);
 
+boolean forge_editor_play_command(
+	char const *file_name,
+	char *why,
+	int why_size)
+{
+	short map_index;
+	char file[FORGE_FILE_NAME_SIZE];
+
+	if (why_size > 0)
+		why[0] = 0;
+	snprintf(file, sizeof(file), "%s", file_name ? file_name : "");
+	map_index = forge_map_of_short(forge_editor_map_short());
+	if (map_index == NONE)
+	{
+		snprintf(why, (size_t)why_size, "%s", "this map is not one of the lobby's");
+		return FALSE;
+	}
+	if (!file[0])
+	{
+		snprintf(why, (size_t)why_size, "%s", "save the layout first");
+		return FALSE;
+	}
+	/* (the lobby's START COMMAND: the next Forge game a Command game) */
+	forge_modes_game_request(FORGE_MODE_REQUEST_NONE);
+	command_game_request();
+	if (!forge_game_start(map_index, file, why, why_size))
+		return FALSE;
+	platform_log("forge editor: play from here: a COMMAND game of %s on %s", forge_editor_map_short(), file);
+	return TRUE;
+}
+
 short forge_editor_checks(
 	char (*lines)[FORGE_EDITOR_CHECK_SIZE],
 	short capacity)
@@ -1240,7 +1271,8 @@ static void forge_editor_reach_update(
 		struct forge_spawn const *spawn = &forge_globals.spawns[index];
 
 		if (spawn->kind != _forge_spawn_respawn && spawn->kind != _forge_spawn_initial && spawn->kind != _forge_mode_marker_ai_zone &&
-			spawn->kind != _forge_mode_marker_bonus_round && spawn->kind != _forge_mode_marker_drop_point)
+			spawn->kind != _forge_mode_marker_bonus_round && spawn->kind != _forge_mode_marker_drop_point &&
+			spawn->kind != _forge_mode_marker_base)
 		{
 			continue;
 		}
@@ -1271,7 +1303,7 @@ static void forge_editor_reach_update(
 			struct forge_spawn const *spawn = &forge_globals.spawns[index];
 
 			if (spawn->kind != _forge_mode_marker_ai_zone && spawn->kind != _forge_mode_marker_bonus_round &&
-				spawn->kind != _forge_mode_marker_drop_point)
+				spawn->kind != _forge_mode_marker_drop_point && spawn->kind != _forge_mode_marker_base)
 			{
 				continue;
 			}
@@ -1308,7 +1340,7 @@ static void forge_editor_reach_update(
 			unreachable++;
 #define FORGE_EDITOR_CHECK(...) do { if (*count < capacity) snprintf(lines[(*count)++], FORGE_EDITOR_CHECK_SIZE, __VA_ARGS__); } while (0)
 	if (unreachable)
-		FORGE_EDITOR_CHECK("%d %s", unreachable, "zone(s)/drop point(s) the AI cannot walk to from the first spawn.");
+		FORGE_EDITOR_CHECK("%d %s", unreachable, "zone(s)/drop point(s)/base(s) the AI cannot walk to from the first spawn.");
 	if (forge_editor_reach.tested < forge_editor_reach.pair_count)
 		FORGE_EDITOR_CHECK("%s %d/%d", "Checking the AI's paths...", forge_editor_reach.tested, forge_editor_reach.pair_count);
 #undef FORGE_EDITOR_CHECK

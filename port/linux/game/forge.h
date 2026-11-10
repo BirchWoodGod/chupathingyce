@@ -288,6 +288,13 @@ them); the campaign missions Ark Editor builds Firefight layouts on follow
 level path, or NONE */
 short forge_map_lobby_count(
 	void);
+/* (step 3, command.c) the layout's home base of a team (0 red, 1 blue): its
+point and radius, FALSE when the layout has none */
+boolean forge_mode_home_base(
+	short team,
+	real_point3d *point,
+	real *radius);
+
 /* (step 3) whether a map is a Halo 2 mission (made in memory from the
 player's MCC map; the editor's when that folder is there) */
 boolean forge_map_halo2(
@@ -857,6 +864,12 @@ char const *forge_editor_map_short(
 /* "play from here": a FIREFIGHT game of this map started on the map
 variant file (saved first by the caller), as the Forge lobby's START
 FIREFIGHT starts one; FALSE with why */
+/* (step 3) the same as a Command game (the lobby's START COMMAND): its
+sides' bases the layout's home bases (forge_mode_home_base) */
+boolean forge_editor_play_command(
+	char const *file_name,
+	char *why,
+	int why_size);
 boolean forge_editor_play_firefight(
 	char const *file_name,
 	char *why,
