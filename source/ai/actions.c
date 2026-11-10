@@ -3071,7 +3071,25 @@ boolean actor_action_handle_lost_contact(
 			actor->firing_positions.pursuit_communicated_lost_contact = FALSE;
 		}
 
-		if (allow_target_uncover &&
+#ifdef HALO_LINUX
+		/* port: Halo 2's presearch - a lost target is guarded for the
+		pre-search time before it is uncovered or searched (h2_ai.c) */
+		{
+			extern boolean h2_ai_presearch_hold(long actor_index);
+
+			if (h2_ai_presearch_hold(actor_index))
+			{
+				if (actor->state.action != _actor_action_guard &&
+					action_guard_setup_current_position(actor_index, &action_data.guard))
+				{
+					actor_action_change(actor_index, _actor_action_guard, &action_data);
+				}
+				handled = TRUE;
+			}
+		}
+#endif
+		if (!handled &&
+			allow_target_uncover &&
 			action_uncover_setup_target(
 				actor_index,
 				allow_target_search,

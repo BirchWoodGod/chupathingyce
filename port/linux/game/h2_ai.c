@@ -121,6 +121,7 @@ enum
 	H2C_COVER = 0x8C,
 	H2C_RETREAT = 0x94,
 	H2C_SEARCH = 0x9C,
+	H2C_PRESEARCH = 0xA4,
 	H2C_WEAPONS = 0xCC,
 	H2C_FIRING_PATTERNS = 0xD4,
 	H2C_GRENADES = 0xDC,
@@ -136,6 +137,7 @@ enum
 	H2C_COVER_SIZE = 0x40,
 	H2C_RETREAT_SIZE = 0x4C,
 	H2C_SEARCH_SIZE = 0x14,
+	H2C_PRESEARCH_SIZE = 0x24,
 	H2C_WEAPON_SIZE = 0xCC,
 	H2C_FIRING_PATTERN_PROPERTIES_SIZE = 0x10,
 	H2C_FIRING_PATTERN_SIZE = 0x40,
@@ -191,6 +193,7 @@ enum
 	/* the firing position's unused word: the Halo 2 order it was given for
 	(kept + 1; 0 none) */
 	H2_AI_ORDER_MARK = 0x4F72,  /* 'Or' */
+	H2_PRESEARCH_MARK = 0x68327073UL,  /* 'h2ps' */
 };
 
 /* ---------- structures */
@@ -207,7 +210,7 @@ struct character
 	long default_weapon;  /* Halo 2's weapon tag (NONE) */
 	/* each property block's element (its first: the normal style's)
 	address, after inheritance (0: none) */
-	unsigned long general, vitality, perception, look, movement, engage, charge, evasion, cover, retreat, search, grenades;
+	unsigned long general, vitality, perception, look, movement, engage, charge, evasion, cover, retreat, search, presearch, grenades;
 	/* the blocks searched by weapon: each character up the chain's */
 	unsigned long weapons[MAXIMUM_INHERITANCE];
 	long weapon_counts[MAXIMUM_INHERITANCE];
@@ -513,6 +516,7 @@ H2_ALIGN static short character_gather(struct h2_ai *ai, long tag)
 	c->cover = property_find(cache, chain, chain_length, H2C_COVER, H2C_COVER_SIZE);
 	c->retreat = property_find(cache, chain, chain_length, H2C_RETREAT, H2C_RETREAT_SIZE);
 	c->search = property_find(cache, chain, chain_length, H2C_SEARCH, H2C_SEARCH_SIZE);
+	c->presearch = property_find(cache, chain, chain_length, H2C_PRESEARCH, H2C_PRESEARCH_SIZE);
 	c->grenades = property_find(cache, chain, chain_length, H2C_GRENADES, H2C_GRENADES_SIZE);
 	for (i = 0; i < chain_length; i++)
 	{
@@ -1322,6 +1326,23 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		a->pursuit.pursuit_position_time_upper_bound = 5.0f;
 		a->pursuit.coordinated_pursuit_positions = 4;
 		a->pursuit.uncoordinated_pursuit_positions = 4;
+	}
+	/* Halo 2's pre-search (character_presearch_block, the H2EK tag test's
+	layout: flags, min presearch time bounds +4, max presearch time bounds
+	+0xC, min certainty radius +0x14, a deprecated distance, min suppressing
+	time bounds +0x1C), kept in the definition's unused words for
+	h2_ai_presearch_hold */
+	{
+		unsigned long r = c->presearch;
+		real values[5];
+
+		values[0] = readf_or(cache, r ? r + 0x04 : 0, 0.0f);
+		values[1] = readf_or(cache, r ? r + 0x08 : 0, 0.0f);
+		values[2] = readf_or(cache, r ? r + 0x0C : 0, 0.0f);
+		values[3] = readf_or(cache, r ? r + 0x10 : 0, 0.0f);
+		values[4] = readf_or(cache, r ? r + 0x14 : 0, 0.0f);
+		a->unused[0] = r ? H2_PRESEARCH_MARK : 0;
+		memcpy(&a->unused[1], values, sizeof(values));
 	}
 	/* berserk (Halo 2's charge: melee) */
 	{
@@ -8157,6 +8178,108 @@ H2_ALIGN static short clump_of_actor(long actor_index)
 	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
 
 	return absolute >= 0 && absolute < RT_MAXIMUM_ACTORS ? (short)(rt.clump_of[absolute] - 1) : NONE;
+}
+
+/* (actions.c, the lost-target choice before uncover and search) whether an
+actor holds where it is in Halo 2's PRESEARCH (the H2EK tag test's
+behavior_presearch.inl, 0xa175c0; engage.presearch.guard in the real 05a
+frames): when its target is lost - an orphan - it guards for the pre-search
+time before it uncovers or searches. A joint behaviour: the clump's members
+on the same target share one start time and one min/max (the first starts
+it, the rest join - the joint record's +0x80/+0x84/+0x86), each drawn from
+the character's min and max presearch time bounds. It ends once the max
+time is up, or once the min time is up while the target is in fact farther
+than the min certainty radius from where it was last known (the tag's field
+notes). Once over, the target is uncovered and searched as before; a target
+seen again starts a new one. Not ported: the suppressing fire (min
+suppressing time) and the presearch uncover child. HALO_H2_PRESEARCH=0:
+none, as before */
+static struct
+{
+	long actor_index;
+	long target_unit_index;
+	long start;
+	short minimum_ticks, maximum_ticks;
+	boolean over;
+} presearch[RT_MAXIMUM_ACTORS];
+
+H2_ALIGN boolean h2_ai_presearch_hold(
+	long actor_index)
+{
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index), now = game_time_get(), k;
+	struct actor_datum *actor;
+	struct actor_definition const *definition;
+	struct prop_datum *prop;
+	real const *bounds;
+	real_point3d at;
+	short clump;
+	static int on = -1;
+
+	if (on < 0)
+		on = !(getenv("HALO_H2_PRESEARCH") && atoi(getenv("HALO_H2_PRESEARCH")) == 0);
+	if (!on || !rt.loaded || absolute < 0 || absolute >= RT_MAXIMUM_ACTORS)
+		return FALSE;
+	actor = actor_get(actor_index);
+	if (presearch[absolute].actor_index != actor_index)
+	{
+		presearch[absolute].actor_index = actor_index;
+		presearch[absolute].target_unit_index = NONE;
+	}
+	if (actor->meta.definition_index == NONE || actor->meta.swarm || actor->target.target_prop_index == NONE)
+		return FALSE;
+	definition = actor_definition_get(actor->meta.definition_index);
+	prop = prop_get(actor->target.target_prop_index);
+	if (definition->unused[0] != H2_PRESEARCH_MARK || prop->unit_index == NONE ||
+		prop->state < _prop_state_uninspected_orphan || prop->state > _prop_state_inspected_orphan)
+	{
+		presearch[absolute].target_unit_index = NONE;
+		return FALSE;
+	}
+	bounds = (real const *)&definition->unused[1];
+	if (presearch[absolute].target_unit_index != prop->unit_index)
+	{
+		/* (a new loss: join a clump member's on the same target, or start one) */
+		presearch[absolute].target_unit_index = prop->unit_index;
+		presearch[absolute].over = FALSE;
+		clump = clump_of_actor(actor_index);
+		for (k = 0; k < RT_MAXIMUM_ACTORS; k++)
+		{
+			if (k != absolute && clump != NONE && presearch[k].target_unit_index == prop->unit_index && !presearch[k].over &&
+				presearch[k].actor_index != NONE && actor_try_and_get(presearch[k].actor_index) &&
+				clump_of_actor(presearch[k].actor_index) == clump)
+			{
+				break;
+			}
+		}
+		if (k < RT_MAXIMUM_ACTORS)
+		{
+			presearch[absolute].start = presearch[k].start;
+			presearch[absolute].minimum_ticks = presearch[k].minimum_ticks;
+			presearch[absolute].maximum_ticks = presearch[k].maximum_ticks;
+		}
+		else
+		{
+			presearch[absolute].start = now;
+			presearch[absolute].minimum_ticks = (short)(real_random_range(bounds[0], MAX(bounds[0], bounds[1])) * 30.0f);
+			presearch[absolute].maximum_ticks = (short)(real_random_range(bounds[2], MAX(bounds[2], bounds[3])) * 30.0f);
+		}
+		if (getenv("HALO_H2_AI_DEBUG"))
+			platform_log("h2 ai: presearch %s: actor %lx unit %lx, %d..%d ticks (min %.1f-%.1f s max %.1f-%.1f s radius %.1f)",
+				k < RT_MAXIMUM_ACTORS ? "joined" : "started", (unsigned long)actor_index, (unsigned long)prop->unit_index,
+				(int)presearch[absolute].minimum_ticks, (int)presearch[absolute].maximum_ticks, bounds[0], bounds[1], bounds[2],
+				bounds[3], bounds[4]);
+	}
+	if (presearch[absolute].over)
+		return FALSE;
+	if (now - presearch[absolute].start >= presearch[absolute].maximum_ticks)
+		presearch[absolute].over = TRUE;
+	else if (now - presearch[absolute].start >= presearch[absolute].minimum_ticks && object_try_and_get(prop->unit_index))
+	{
+		object_get_origin(prop->unit_index, &at);
+		if (distance_squared3d(&at, &prop->body_position) > bounds[4] * bounds[4])
+			presearch[absolute].over = TRUE;
+	}
+	return !presearch[absolute].over;
 }
 
 H2_ALIGN static boolean clump_actor_counts(struct actor_datum const *actor)
