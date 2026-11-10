@@ -784,8 +784,16 @@ static void keyboard_gamepad(const struct platform_input_state *input, XINPUT_GA
 		if (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT]) held |= 1ULL << 8;
 		if (k[SDL_SCANCODE_LCTRL] || k[SDL_SCANCODE_RCTRL]) held |= 1ULL << 9;
 		if (k[SDL_SCANCODE_LALT] || k[SDL_SCANCODE_RALT]) held |= 1ULL << 10;
-		if (SDL_BUTTON_RIGHT < PLATFORM_MOUSE_BUTTON_COUNT && input->mouse_buttons[SDL_BUTTON_RIGHT]) held |= 1ULL << 38;
-		if (SDL_BUTTON_MIDDLE < PLATFORM_MOUSE_BUTTON_COUNT && input->mouse_buttons[SDL_BUTTON_MIDDLE]) held |= 1ULL << 39;
+		/* (the mouse's buttons as they are: while the editor's pointer is
+		free the clicks are the pointer's and input->mouse_buttons stays
+		empty - the right and middle buttons never reached the editor in a
+		window, the owner's "I can't fly around") */
+		{
+			unsigned long buttons = platform_mouse_buttons_raw();
+
+			if (input->mouse_buttons[SDL_BUTTON_RIGHT] || (buttons & (1UL << SDL_BUTTON_RIGHT)) != 0) held |= 1ULL << 38;
+			if (input->mouse_buttons[SDL_BUTTON_MIDDLE] || (buttons & (1UL << SDL_BUTTON_MIDDLE)) != 0) held |= 1ULL << 39;
+		}
 		{
 			int digit;
 
@@ -871,6 +879,28 @@ unsigned long long halo_linux_editor_keys(void)
 	return 0;
 #else
 	return console_is_active() ? 0 : editor_keys_held;
+#endif
+}
+
+/* (halo_editor_keys.h) the wheel's notches since the last call, whoever has
+the mouse (the editor's camera speed while it flies) */
+float halo_linux_editor_wheel(void)
+{
+#ifdef HALO_VITA
+	return 0.0f;
+#else
+	return platform_mouse_wheel_raw_take();
+#endif
+}
+
+/* (halo_editor_keys.h) the pointer comes back where it left when the editor
+gives the mouse back after a look, instead of at the window's centre */
+void halo_linux_editor_pointer_keep(int keep)
+{
+#if !defined(HALO_NOT_DESKTOP) && !defined(HALO_GXM_NULL)
+	platform_ui_pointer_keep_place(keep != 0);
+#else
+	(void)keep;
 #endif
 }
 

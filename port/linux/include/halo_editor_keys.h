@@ -96,4 +96,11 @@ enum
 };
 unsigned long long halo_linux_editor_keys2(void);
 
+/* (step 5) the mouse's right and middle buttons above are the buttons as
+they are, whether the editor's free pointer or the game's aim has the mouse.
+The wheel's notches since the last call (away from the user positive), and
+whether the pointer comes back where it left when a look ends */
+float halo_linux_editor_wheel(void);
+void halo_linux_editor_pointer_keep(int keep);
+
 #endif
