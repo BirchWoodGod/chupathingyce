@@ -6746,6 +6746,28 @@ static __inline void actor_perception_prefetch_props(
 }
 #endif
 
+#ifdef HALO_LINUX
+/* port: Halo 2's prop timer on a Halo 2 level (the H2EK tag test's
+actor_perception.cpp 0xaa5070): the prop the actor has waited on longest is
+serviced at its perception slice, its timer read before it grows; each other
+tick a prop's timer grows by its knowledge type's step (the table at
+0xeccf70: 5 an enemy unit's, 2 a friend's) and by 25 more when it is the
+actor's target - its target is looked at again almost every slice. This
+engine's (Halo CE's): +1 a tick, an eighth for a friend, half beyond the
+third distance band (HALO_H2_PROP_TIMER=0: that, as before; ai_rays.c
+predicts the serviced prop by the same rule) */
+boolean actor_perception_h2_prop_timer(
+	void)
+{
+	extern boolean h2_ai_running(void);
+	static int on = -1;
+
+	if (on < 0)
+		on = !(getenv("HALO_H2_PROP_TIMER") && atoi(getenv("HALO_H2_PROP_TIMER")) == 0);
+	return on && h2_ai_running();
+}
+#endif
+
 void actor_perception_update(
 	long actor_index)
 {
@@ -6985,7 +7007,20 @@ void actor_perception_update(
 		}
 		else
 		{
-			short prop_timer = ++prop->timer;
+			short prop_timer;
+#ifdef HALO_LINUX
+			/* port: Halo 2's prop timer (actor_perception_h2_prop_timer) */
+			if (actor_perception_h2_prop_timer())
+			{
+				long step = (prop->enemy ? 5 : 2) + (actor->target.target_prop_index == iterator.index ? 25 : 0);
+
+				prop_timer = prop->timer;
+				prop->timer = (short)MIN((long)prop->timer + step, (long)SHORT_MAX);
+			}
+			else
+#endif
+			{
+			prop_timer = ++prop->timer;
 
 			if (!prop->enemy)
 			{
@@ -6995,6 +7030,7 @@ void actor_perception_update(
 			if (prop->quantized_distance >= 3)
 			{
 				prop_timer >>= 1;
+			}
 			}
 
 			if (!prop_serviced &&

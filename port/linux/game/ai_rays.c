@@ -177,6 +177,8 @@ the list whose timer, advanced and scaled as there, reaches the actor's
 highest; its line of sight is the prop_status_refresh one. (The Halo 2
 perception slice and the LOD rest may skip it, a swarm prop's unit may be
 re-picked, the actor's vehicle may change: each a miss, cast by the tick.) */
+boolean actor_perception_h2_prop_timer(void);
+
 static void ai_rays_predict_actor(long actor_index, struct actor_datum *actor)
 {
 	struct prop_iterator iterator;
@@ -206,10 +208,15 @@ static void ai_rays_predict_actor(long actor_index, struct actor_datum *actor)
 	{
 		short prop_timer = (short)(prop->timer + 1);
 
-		if (!prop->enemy)
-			prop_timer >>= 3;
-		if (prop->quantized_distance >= 3)
-			prop_timer >>= 1;
+		if (actor_perception_h2_prop_timer())
+			prop_timer = prop->timer;
+		else
+		{
+			if (!prop->enemy)
+				prop_timer >>= 3;
+			if (prop->quantized_distance >= 3)
+				prop_timer >>= 1;
+		}
 		if (prop_timer >= actor->meta.highest_prop_timer)
 		{
 			struct ai_ray_query query;
