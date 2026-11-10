@@ -4029,6 +4029,14 @@ H2_ALIGN static void biped_values_write(struct h2_cache *cache, struct made_bipe
 			}
 			if (bounding > 0.1f && bounding < 8.0f)
 				writef(o + offsetof(struct biped_definition, object.bounding_radius), bounding);
+			/* (a creature's own flags, the word at its creature fields' start 0xBC: bit 2 "immune to falling damage" - the
+			infection forms, the Sentinel constructor -: this engine's biped flag; 04b's swarms had died of the drops they
+			leap down, the real engine's taking none) */
+			if (biped->h2_group == 'crea')
+			{
+				SET_FLAG(((struct biped_definition *)o)->biped.flags, _biped_immune_to_falling_damage_bit, (h[0xBC] & 4) != 0);
+				platform_log("h2 bipeds: %s: creature flags %02x%s", biped->name, (unsigned)h[0xBC], (h[0xBC] & 4) ? ", immune to falling damage" : "");
+			}
 			if ((physics_flags & 0x10) || !strcmp(biped->name, "bugger"))
 			{
 				struct biped_definition *d = (struct biped_definition *)o;
