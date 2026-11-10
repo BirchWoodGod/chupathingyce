@@ -1046,10 +1046,12 @@ static void h2_items_update(void)
 			continue;
 		object = state->object_index != NONE ? object_try_and_get(state->object_index) : NULL;
 		if (!object)
+		{
 			state->object_index = NONE;
-		/* (one the layout editor just put back: here within the second) */
-		if (!object && forge_canvas_item_due(k))
-			state->timer = 1;
+			/* (one the layout editor just put back: here within the second) */
+			if (forge_canvas_item_due(k))
+				state->timer = 1;
+		}
 		/* (one lying where it was placed, never taken, stays: this engine
 		takes away items no one has owned for 30 s, game_engine.c
 		game_engine_update_purge; Halo 2's wait to be picked up) */
