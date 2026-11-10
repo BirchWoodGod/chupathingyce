@@ -65,6 +65,9 @@ is used for. No Bungie text is kept here.
 #include "memory/data.h"
 #include "objects/objects.h"
 #include "objects/damage.h"
+#include "game/game_globals.h"
+#include "objects/damage_effect_definitions.h"
+#include "h2_damage.h"
 #include "cache/cache_files.h"
 #include "items/weapons.h"
 #include "scenario/scenario.h"
@@ -2316,30 +2319,85 @@ H2_ALIGN static void effect_new_evaluate(short function_index, long thread_index
 	hs_return(thread_index, 0);
 }
 
-/* (damage_object <damage> <object>): an effect with damage (upper bound 0x24:
-h2_damage.c) takes the object's shield and body - its only use, 06a's door
-absorbers (60), breaks them; 07a's flyby is a shake, no damage, not played
-here. Not 1:1: no damage amount against the object's vitality */
+/* (damage_object <damage> <object>): the damage effect dealt to the object -
+Halo 2's damage at full scale, no one's: its amount (lower bound at no scale,
+the upper bounds' range at full), its multipliers on the object's materials
+(h2_damage.c), category, side effect, flags and stun, against the object's
+shield and body as any damage is (object_cause_damage). This engine's damage
+reads a damage effect tag: a jpt! of the level's lends its definition for the
+call, written with Halo 2's values and put back after. The uses: 06a's door
+absorbers (60 plasma against a 50 shield and a body of 1: broken), 07a's flyby
+(no damage: its camera shake is not played here). The real engine's Hunters
+live through damage_object of the sniper round (03a, the audit's runner) */
+static void h2_scripts_write_real(void *at, float value)
+{
+	memcpy(at, &value, sizeof(value));
+}
+
+static float h2_scripts_cache_real(struct h2_cache *cache, unsigned long address)
+{
+	unsigned long bits = h2_cache_read32(cache, address);
+	float value;
+
+	memcpy(&value, &bits, sizeof(value));
+	return value == value ? value : 0.0f;
+}
+
 H2_ALIGN static void damage_object_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	long *a = arguments_any(function_index, thread_index, 2, initialize);
 	struct h2_cache *cache = h2_scripts_cache();
 	struct h2_cache_tag tag;
+	static long lender = NONE - 1;
 
 	if (!a)
 		return;
-	if (a[0] != NONE && a[1] != NONE && object_try_and_get(a[1]) && cache &&
+	if (lender == NONE - 1 || (lender != NONE && !tag_get('jpt!', lender)))
+	{
+		struct tag_iterator iterator;
+
+		tag_iterator_new(&iterator, 'jpt!');
+		lender = tag_iterator_next(&iterator);
+	}
+	if (a[0] != NONE && a[1] != NONE && object_try_and_get(a[1]) && cache && lender != NONE &&
 		h2_cache_tag_get(cache, h2_cache_tag_from_handle(cache, (unsigned long)a[0]), &tag))
 	{
-		unsigned long bits = h2_cache_read32(cache, tag.address + 0x24);
-		real damage;
+		struct damage_effect_definition *definition = (struct damage_effect_definition *)tag_get('jpt!', lender);
+		struct damage_effect_definition kept = *definition;
+		struct damage_data damage;
+		long m;
+		short side_effect = (short)(h2_cache_read32(cache, tag.address + 0x10) & 0xFFFF);
 
-		memcpy(&damage, &bits, sizeof(damage));
-		if (damage > 0.0f)
+		memset(definition, 0, sizeof(*definition));
+		for (m = 0; m < MAXIMUM_NUMBER_OF_MATERIAL_TYPES; m++)
+			definition->damage.material_modifiers[m] = 1.0f;
+		h2_damage_effect_write(cache, h2_cache_tag_from_handle(cache, (unsigned long)a[0]), definition, h2_scripts_write_real);
+		/* (Halo 2's category - its enum this engine's -, its first ten flags, its side effect when "lethal to the
+		unsuspecting" (the others harmless here), its stun) */
+		definition->damage.category = (short)(h2_cache_read32(cache, tag.address + 0x10) >> 16);
+		if (definition->damage.category < 0 || definition->damage.category >= 13)
+			definition->damage.category = 0;
+		definition->damage.flags = h2_cache_read32(cache, tag.address + 0x14) & 0x3FF;
+		definition->damage.side_effect = side_effect == 2 ? 2 : 0;
+		h2_scripts_write_real(&definition->damage.stun, h2_scripts_cache_real(cache, tag.address + 0x34));
+		h2_scripts_write_real(&definition->damage.maximum_stun, h2_scripts_cache_real(cache, tag.address + 0x38));
+		h2_scripts_write_real(&definition->damage.stun_time, h2_scripts_cache_real(cache, tag.address + 0x3C));
+		damage_data_new(&damage, lender);
+		object_get_origin(a[1], &damage.epicenter);
+		damage.origin = damage.epicenter;
+		damage.direction.i = damage.direction.j = 0.0f, damage.direction.k = -1.0f;
 		{
-			object_deplete_shield(a[1]);
-			object_deplete_body(a[1]);
+			struct object_datum *object = object_get(a[1]);
+			real shield = object->object.shield_vitality, body = object->object.body_vitality;
+
+			object_cause_damage(&damage, a[1], NONE, NONE, NONE, NULL);
+			object = object_try_and_get(a[1]);
+			platform_log("h2 scripts: damage_object %s on %lx: shield %.2f -> %.2f, body %.2f -> %.2f%s",
+				h2_cache_tag_name(cache, h2_cache_tag_from_handle(cache, (unsigned long)a[0])), (unsigned long)a[1], (double)shield,
+				object ? (double)object->object.shield_vitality : -1.0, (double)body, object ? (double)object->object.body_vitality : -1.0,
+				object && TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "");
 		}
+		*definition = kept;
 	}
 	hs_return(thread_index, 0);
 }

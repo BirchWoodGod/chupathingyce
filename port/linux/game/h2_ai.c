@@ -2487,7 +2487,12 @@ static struct
 	long deaths, last_report_time;
 	/* (the log: who killed whom) each unit watched, its squad (Halo 2's;
 	NONE: a player's) */
-	struct { long unit_index; short squad; boolean dead; long encounter; short ce_squad; short type; short team; } watched[RT_MAXIMUM_ACTORS + 16];
+	struct { long unit_index; short squad; boolean dead; long encounter; short ce_squad; short type; short team; short clump; } watched[RT_MAXIMUM_ACTORS + 16];
+	/* (clumps_update) Halo 2's clumps (0x502420): each actor's (its absolute index) clump + 1 (0: none), and the
+	clumps - a team's actors within 6 wu of the centroid of its members */
+	short clump_of[RT_MAXIMUM_ACTORS];
+	long clump_actor[RT_MAXIMUM_ACTORS];
+	struct { boolean used; short team; short count; real_point3d center; } clumps[RT_MAXIMUM_ACTORS];
 	/* (h2_ai_behaviour_enabled) the scenario's style palette and the characters' own styles: each style's five
 	behaviour bitfields (bit n: the behaviour of retail index n, re/behaviour names 0x46f0c8) */
 	struct { unsigned long bits[5]; boolean valid; } styles[16];
@@ -8138,23 +8143,118 @@ H2_ALIGN boolean h2_ai_vocalization_animation(
 	return TRUE;
 }
 
-/* (the clump, 0x502420 - its forming not decompiled: an actor's squad and the friends within this of it) */
-#define H2_CLUMP_RADIUS 10.0f
+/* Halo 2's clumps (0x502420, retail 0x268840 each tick): first each clump's centre is its members' centroid
+(0x268900); then each actor (0x2689d0) belongs to the first clump of its team (by index) whose centre is within
+6 wu of it (0x268bb0 scores a clump 0 beyond 6 wu and 1.0 inside: (short)(members * 10 / distance), at most 1),
+else to a new clump at its own position (0x269040). Squads play no part: a squad spread out is several clumps,
+two squads standing together one. The leader-dead and peer-dead retreats are the dead one's clump's */
+#define H2_CLUMP_RADIUS 6.0f
+
+H2_ALIGN static short clump_of_actor(long actor_index)
+{
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+
+	return absolute >= 0 && absolute < RT_MAXIMUM_ACTORS ? (short)(rt.clump_of[absolute] - 1) : NONE;
+}
+
+H2_ALIGN static boolean clump_actor_counts(struct actor_datum const *actor)
+{
+	struct object_datum *unit;
+
+	return actor->meta.unit_index != NONE && !actor->meta.swarm && (unit = object_try_and_get(actor->meta.unit_index)) != NULL &&
+		!TEST_FLAG(unit->object.damage_flags, _object_dead_bit);
+}
+
+H2_ALIGN static void clumps_update(void)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+	real_point3d sums[RT_MAXIMUM_ACTORS];
+	short counts[RT_MAXIMUM_ACTORS], c;
+
+	/* (the centres: the members' centroid; the members gone - dead, deleted - let go) */
+	memset(sums, 0, sizeof(sums));
+	memset(counts, 0, sizeof(counts));
+	for (c = 0; c < RT_MAXIMUM_ACTORS; c++)
+	{
+		struct actor_datum *member = rt.clump_of[c] ? (struct actor_datum *)datum_try_and_get(actor_data, rt.clump_actor[c]) : NULL;
+
+		if (rt.clump_of[c] && (!member || !clump_actor_counts(member)))
+			rt.clump_of[c] = 0;
+	}
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		short own = clump_of_actor(iterator.datum_index);
+
+		if (own != NONE && clump_actor_counts(actor))
+		{
+			sums[own].x += actor->input.position.body_position.x;
+			sums[own].y += actor->input.position.body_position.y;
+			sums[own].z += actor->input.position.body_position.z;
+			counts[own]++;
+		}
+	}
+	for (c = 0; c < RT_MAXIMUM_ACTORS; c++)
+	{
+		rt.clumps[c].count = counts[c];
+		if (!counts[c])
+			rt.clumps[c].used = FALSE;
+		else
+			set_real_point3d(&rt.clumps[c].center, sums[c].x / counts[c], sums[c].y / counts[c], sums[c].z / counts[c]);
+	}
+	/* (each actor to the first clump of its team within 6 wu, else a new one where it stands) */
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
+		short own, found = NONE;
+
+		if (absolute < 0 || absolute >= RT_MAXIMUM_ACTORS || !clump_actor_counts(actor))
+			continue;
+		own = clump_of_actor(iterator.datum_index);
+		for (c = 0; c < RT_MAXIMUM_ACTORS && found == NONE; c++)
+		{
+			if (rt.clumps[c].used && rt.clumps[c].team == actor->meta.team_index && rt.clumps[c].count > 0 &&
+				distance_squared3d(&rt.clumps[c].center, &actor->input.position.body_position) <= H2_CLUMP_RADIUS * H2_CLUMP_RADIUS)
+			{
+				found = c;
+			}
+		}
+		if (found == own && own != NONE)
+			continue;
+		if (found == NONE)
+		{
+			for (c = 0; c < RT_MAXIMUM_ACTORS && rt.clumps[c].used; c++)
+				;
+			if (c == RT_MAXIMUM_ACTORS)
+				continue;
+			found = c;
+			rt.clumps[c].used = TRUE;
+			rt.clumps[c].team = actor->meta.team_index;
+			rt.clumps[c].count = 0;
+			rt.clumps[c].center = actor->input.position.body_position;
+		}
+		if (own != NONE && rt.clumps[own].count > 0)
+			rt.clumps[own].count--;
+		rt.clumps[found].count++;
+		rt.clump_of[absolute] = (short)(found + 1);
+		rt.clump_actor[absolute] = iterator.datum_index;
+	}
+}
 
 /* Halo 2's peer-dead retreat (impulse 0x3f, retail 0x1b53a0): an actor of the dead one's type in its clump retreats
 from its target at the character's peer dead retreat chance (a Grunt's 0.25), at its second peer dead retreat chance (0.5)
 when the last peer died less than 2 s before; it tests no style switch. In place of this engine's friend-killed panic,
 which wanted the killer in view (actor_stimulus.c: h2_ai_peer_deaths_own) */
-H2_ALIGN static void peer_dead_retreat(long dead_unit_index, short dead_type, short dead_team, long dead_encounter)
+H2_ALIGN static void peer_dead_retreat(long dead_unit_index, short dead_type, short dead_team, short dead_clump)
 {
 	struct data_iterator iterator;
 	struct actor_datum *actor;
-	real_point3d dead_at;
 	long now = game_time_get();
 
 	if (dead_type == NONE || getenv("HALO_H2_PERCEIVED_LEADER_DEATH"))
 		return;
-	object_get_origin(dead_unit_index, &dead_at);
 	data_iterator_new(&iterator, actor_data);
 	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
 	{
@@ -8170,11 +8270,9 @@ H2_ALIGN static void peer_dead_retreat(long dead_unit_index, short dead_type, sh
 		{
 			continue;
 		}
-		if (!(dead_encounter != NONE && actor->meta.encounter_index == dead_encounter) &&
-			!(distance_squared3d(&actor->input.position.body_position, &dead_at) < H2_CLUMP_RADIUS * H2_CLUMP_RADIUS))
-		{
+		/* (the dead one's clump: its last one, clumps_update) */
+		if (dead_clump == NONE || clump_of_actor(iterator.datum_index) != dead_clump)
 			continue;
-		}
 		definition = actor_definition_get(actor->meta.definition_index);
 		chance = rt.peer_death_time[absolute] != 0 && now - rt.peer_death_time[absolute] < 2 * 30 ?
 			*(real const *)&definition->panic.unused[3] : definition->panic.panic_chance_friend_killed;
@@ -11114,42 +11212,34 @@ of god) leaves them be - the H2EK tag test's Grunts do not react to an
 ai_kill of their Elites and retreat 11 of 13 when they are shot. The
 clump (0x502420, its forming not decompiled) is taken as the actor's
 squad and the friends within 10 wu of it */
-H2_ALIGN static boolean clump_has(struct actor_datum const *actor, long actor_index, short type, short team, long encounter,
-	real_point3d const *at, long excluded_unit)
+H2_ALIGN static boolean clump_has(long actor_index, short type, long excluded_unit)
 {
 	struct data_iterator iterator;
 	struct actor_datum *other;
+	short clump = clump_of_actor(actor_index);
 
 	data_iterator_new(&iterator, actor_data);
 	while ((other = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
 	{
-		struct object_datum *unit;
-
-		if (iterator.datum_index == actor_index || other->meta.type != type || other->meta.team_index != team ||
-			other->meta.unit_index == NONE || other->meta.unit_index == excluded_unit ||
-			(unit = object_try_and_get(other->meta.unit_index)) == NULL || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
-		{
-			continue;
-		}
-		if ((encounter != NONE && other->meta.encounter_index == encounter) ||
-			distance_squared3d(&other->input.position.body_position, at) < H2_CLUMP_RADIUS * H2_CLUMP_RADIUS)
+		if (iterator.datum_index != actor_index && other->meta.type == type && other->meta.unit_index != excluded_unit &&
+			clump != NONE && clump_of_actor(iterator.datum_index) == clump && clump_actor_counts(other))
 		{
 			return TRUE;
 		}
 	}
-	(void)actor;
 	return FALSE;
 }
 
-H2_ALIGN static void leader_dead_retreat(long dead_unit_index, short dead_type, short dead_team, long dead_encounter)
+H2_ALIGN static void leader_dead_retreat(long dead_unit_index, short dead_type, short dead_team, short dead_clump)
 {
 	struct data_iterator iterator;
 	struct actor_datum *actor;
-	real_point3d dead_at;
 
 	if (dead_type == NONE || getenv("HALO_H2_PERCEIVED_LEADER_DEATH"))
 		return;
-	object_get_origin(dead_unit_index, &dead_at);
+	if (getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: a leader type %d of team %d died in clump %d (%d left in it)", (int)dead_type, (int)dead_team, (int)dead_clump,
+			dead_clump != NONE ? (int)rt.clumps[dead_clump].count : -1);
 	data_iterator_new(&iterator, actor_data);
 	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
 	{
@@ -11188,13 +11278,10 @@ H2_ALIGN static void leader_dead_retreat(long dead_unit_index, short dead_type, 
 		}
 		if (threat == NONE)
 			continue;
-		/* (the dead one was in its clump, and none of its type is left there) */
-		if (!(dead_encounter != NONE && actor->meta.encounter_index == dead_encounter) &&
-			!(distance_squared3d(&actor->input.position.body_position, &dead_at) < H2_CLUMP_RADIUS * H2_CLUMP_RADIUS))
-		{
+		/* (the dead one was in its clump - its last one, clumps_update -, and none of its type is left there) */
+		if (dead_clump == NONE || clump_of_actor(iterator.datum_index) != dead_clump)
 			continue;
-		}
-		if (clump_has(actor, iterator.datum_index, dead_type, dead_team, actor->meta.encounter_index, &actor->input.position.body_position, dead_unit_index))
+		if (clump_has(iterator.datum_index, dead_type, dead_unit_index))
 			continue;
 		if (actor->stimuli.panic_type < 8 /* _actor_panic_friend_leader_type_killed */ &&
 			real_seed_random(get_global_random_seed_address()) < definition->panic.panic_chance_leader_type_killed)
@@ -11234,8 +11321,12 @@ H2_ALIGN static void kills_update(void)
 			continue;
 		for (k = 0; k < rt.watched_count && rt.watched[k].unit_index != actor->meta.unit_index; k++)
 			;
+		/* (its clump while it lives: the retreats at its death are that clump's) */
+		if (k < rt.watched_count)
+			rt.watched[k].clump = clump_of_actor(iterator.datum_index);
 		if (k == rt.watched_count && rt.watched_count < (short)NUMBEROF(rt.watched))
 		{
+			rt.watched[rt.watched_count].clump = clump_of_actor(iterator.datum_index);
 			rt.watched[rt.watched_count].unit_index = actor->meta.unit_index;
 			rt.watched[rt.watched_count].encounter = actor->meta.encounter_index;
 			rt.watched[rt.watched_count].ce_squad = actor->meta.squad_index;
@@ -11259,6 +11350,7 @@ H2_ALIGN static void kills_update(void)
 			rt.watched[rt.watched_count].dead = FALSE;
 			rt.watched[rt.watched_count].type = NONE;
 			rt.watched[rt.watched_count].team = NONE;
+			rt.watched[rt.watched_count].clump = NONE;
 			rt.watched_count++;
 		}
 	}
@@ -11323,8 +11415,8 @@ H2_ALIGN static void kills_update(void)
 				;
 			if (rt.watched[k].squad != NONE && x == (short)NUMBEROF(rt.script_killed))
 			{
-				leader_dead_retreat(rt.watched[k].unit_index, rt.watched[k].type, rt.watched[k].team, rt.watched[k].encounter);
-				peer_dead_retreat(rt.watched[k].unit_index, rt.watched[k].type, rt.watched[k].team, rt.watched[k].encounter);
+				leader_dead_retreat(rt.watched[k].unit_index, rt.watched[k].type, rt.watched[k].team, rt.watched[k].clump);
+				peer_dead_retreat(rt.watched[k].unit_index, rt.watched[k].type, rt.watched[k].team, rt.watched[k].clump);
 			}
 		}
 		rt.watched[k] = rt.watched[--rt.watched_count];
@@ -13736,6 +13828,7 @@ H2_ALIGN void h2_ai_update(
 			at = *end ? end + 1 : end;
 		}
 	}
+	clumps_update();
 	if (game_time_get() % 5 == 0)
 		kills_update();
 	/* (tests) HALO_H2_AI_WATCH="name,name": each named object's index and
@@ -14476,7 +14569,7 @@ void h2_ai_range_describe(long actor_index, char *out, size_t size)
 					(int)prop->line_of_sight, (double)prop->distance);
 		}
 		if (used < size)
-			snprintf(out + used, size - used, " dormant=%d", (int)actor->meta.dormant);
+			snprintf(out + used, size - used, " dormant=%d clump=%d", (int)actor->meta.dormant, (int)clump_of_actor(actor_index));
 	}
 }
 
