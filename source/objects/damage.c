@@ -171,6 +171,17 @@ void network_damage_aftermath(long object_index, struct damage_data const *damag
 boolean h2_damage_rules(void);
 void unit_damage_mark(long unit_index, struct damage_definition const *damage_definition, real_point3d const *epicenter, real_vector3d const *direction);
 boolean unit_unsuspecting_h2(long unit_index, real_vector3d const *direction);
+#ifdef HALO_LINUX
+extern boolean h2_ai_object_cannot_die(long object_index);
+static boolean h2_unit_cannot_die(long object_index)
+{
+	struct object_datum *object = object_get(object_index);
+
+	return h2_ai_object_cannot_die(object_index) ||
+		(cheat.deathless_player && TEST_FLAG(_object_mask_unit, object->object.type) &&
+			unit_get(object_index)->unit.player_index != NONE);
+}
+#endif
 void h2_damage_body_damaged(long object_index, real damage);
 void h2_damage_body_update(long object_index);
 void h2_damage_log(long object_index, long definition_index, real shield_before, real body_before);
@@ -2265,6 +2276,9 @@ void object_cause_damage(
 					(0x1df560) */
 					(h2_damage_rules()
 						? current_object->object.parent_object_index == NONE &&
+							/* (nor one that cannot die - damage flag 14, object_cannot_die,
+							whose body Halo 2 keeps over 0: the deathless player too) */
+							!h2_unit_cannot_die(current_object_index) &&
 							unit_unsuspecting_h2(current_object_index, &damage->direction) &&
 							(!TEST_FLAG(_object_mask_unit, current_object->object.type) ||
 								damage->owner_team_index == NONE || current_object->object.owner_team_index == NONE ||
