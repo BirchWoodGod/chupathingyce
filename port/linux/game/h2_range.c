@@ -41,6 +41,7 @@ The measurements are the same ones the real engine's scripts produce (tools/h2ra
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
 #include "items/projectiles.h"
+#include "items/projectile_definitions.h"
 #include "math/real_math.h"
 
 #include <stdarg.h>
@@ -1475,12 +1476,12 @@ static boolean test_watch_squad_update(void)
 	}
 	/* (shoot2=S: the other squad shot dead - sniper rounds by no one, damage_object, as the real runner does: the real engine's
 	Grunts do not react to an ai_kill of their leaders) */
-	if (((W.shoot2 >= 0 && second >= W.shoot2 && second < W.shoot2 + 2 && W.other[0]) || (W.shoot >= 0 && second >= W.shoot && second < W.shoot + 2)) &&
-		(now - W.start) % 8 == 0)
+	if (((W.shoot2 >= 0 && second >= W.shoot2 && second < W.shoot2 + 5 && W.other[0]) || (W.shoot >= 0 && second >= W.shoot && second < W.shoot + 5)) &&
+		(now - W.start) % 6 == 0)
 	{
 		long others[32];
 		char line[300];
-		char const *target = W.shoot >= 0 && second >= W.shoot && second < W.shoot + 2 ? W.name + 1 : W.other;
+		char const *target = W.shoot >= 0 && second >= W.shoot && second < W.shoot + 5 ? W.name + 1 : W.other;
 		short n = h2_ai_range_squad(target, 0, others, 32);
 
 		(void)line;
@@ -1496,9 +1497,58 @@ static boolean test_watch_squad_update(void)
 
 				if (unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit) && (W.shootn < 0 || W.shot < W.shootn))
 				{
-					W.shot++;
-					object_deplete_shield(leader->meta.unit_index);
-					object_deplete_body(leader->meta.unit_index);
+					/* (a sniper round's damage effect, as the real runner's damage_object: pain, death lines and
+					the AI's reactions follow a real hit - the shield and body depleted as before when the level
+					has no such effect) */
+					static long sniper = NONE - 1;
+
+					if (sniper == NONE - 1)
+					{
+						struct tag_iterator tags;
+						long tag;
+
+						sniper = NONE;
+						tag_iterator_new(&tags, 'jpt!');
+						while ((tag = tag_iterator_next(&tags)) != NONE && sniper == NONE)
+						{
+							if (tag_get_name(tag) && strstr(tag_get_name(tag), "sniper_rifle_bullet"))
+								sniper = tag;
+						}
+						/* (a Halo 2 level: the sniper round's own impact damage, its converted projectile's) */
+						tag_iterator_new(&tags, 'proj');
+						while (sniper == NONE && (tag = tag_iterator_next(&tags)) != NONE)
+						{
+							if (tag_get_name(tag) && strstr(tag_get_name(tag), "sniper") && projectile_definition_get(tag)->projectile.impact_damage.index != NONE)
+								sniper = projectile_definition_get(tag)->projectile.impact_damage.index;
+						}
+						platform_log("range: shots deal %s", sniper != NONE ? tag_get_name(sniper) : "(none: depleted)");
+					}
+					static long last_target = NONE;
+					static int hits;
+
+					hits = last_target == leader->meta.unit_index ? hits + 1 : 1;
+					last_target = leader->meta.unit_index;
+					if (sniper != NONE && hits <= 5)
+					{
+						struct damage_data damage;
+
+						damage_data_new(&damage, sniper);
+						object_get_origin(leader->meta.unit_index, &damage.epicenter);
+						damage.origin = damage.epicenter;
+						damage.origin.z += 1.0f;
+						damage.direction.i = damage.direction.j = 0.0f, damage.direction.k = -1.0f;
+						object_cause_damage(&damage, leader->meta.unit_index, NONE, NONE, NONE, NULL);
+					}
+					else
+					{
+						/* (no such effect, or the target took 5 rounds and lives - a Hunter: depleted) */
+						track_line("event\t%ld\t%.2f\t%s\tdepleted u%lx", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name,
+							(unsigned long)leader->meta.unit_index);
+						object_deplete_shield(leader->meta.unit_index);
+						object_deplete_body(leader->meta.unit_index);
+					}
+					if (TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+						W.shot++;
 					break;
 				}
 			}
