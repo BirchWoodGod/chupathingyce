@@ -985,6 +985,62 @@ void h2_phantoms_tick(
 				h2_phantoms_object_frame(owner_object, &owner_frames[o]);
 		}
 	}
+	/* (perf/vita-native) every unit and item against every phantom volume
+	each tick (Cairo Station: ~250 of them against each of the level's
+	volumes; "phantoms" 0.85-1.0 ms a tick on the Vita, nearly all of them
+	nowhere near one): the box around all the volumes that can act this
+	tick, each by its radius, in doubles. An object whose middle is outside
+	it by more than its own reach - the loop's (owner radius + object radius
+	+ 8) * 1.001 + 0.01, the owner's radius taken by the box, and a slack of
+	1 + 0.002 * the largest radius over the float rounding - is passed over
+	by that test for every volume, so for it the loop below does nothing:
+	skipped whole. A middle that is not a number is not skipped.
+	(HALO_PHANTOM_BOUNDS=0: every object asked each volume, as before) */
+	static int bounds_on = -1;
+	double bounds_low[3] = {1.0e30, 1.0e30, 1.0e30}, bounds_high[3] = {-1.0e30, -1.0e30, -1.0e30};
+	double bounds_slack = 1.0;
+
+	if (bounds_on < 0)
+		bounds_on = !(getenv("HALO_PHANTOM_BOUNDS") && atoi(getenv("HALO_PHANTOM_BOUNDS")) == 0);
+	if (bounds_on && frames_on)
+	{
+		double largest = 0.0;
+
+		for (o = 0; o < h2_phantoms.object_count + h2_phantoms.placement_count; o++)
+		{
+			struct phantom_frame const *owner;
+
+			if (o < h2_phantoms.object_count)
+			{
+				if (!owner_present[o])
+					continue;
+				owner = &owner_frames[o];
+			}
+			else
+			{
+				if (!h2_phantoms.placement_static[o - h2_phantoms.object_count])
+					continue;
+				owner = &h2_phantoms.placements[o - h2_phantoms.object_count];
+			}
+			/* (a volume whose middle or radius is not a number: no box, every object asked) */
+			if (!(owner->radius >= 0.f) || !(owner->middle.x == owner->middle.x) || !(owner->middle.y == owner->middle.y) ||
+				!(owner->middle.z == owner->middle.z))
+			{
+				bounds_low[0] = bounds_low[1] = bounds_low[2] = -1.0e30;
+				bounds_high[0] = bounds_high[1] = bounds_high[2] = 1.0e30;
+				break;
+			}
+			if ((double)owner->radius > largest)
+				largest = (double)owner->radius;
+			if ((double)owner->middle.x - (double)owner->radius < bounds_low[0]) bounds_low[0] = (double)owner->middle.x - (double)owner->radius;
+			if ((double)owner->middle.y - (double)owner->radius < bounds_low[1]) bounds_low[1] = (double)owner->middle.y - (double)owner->radius;
+			if ((double)owner->middle.z - (double)owner->radius < bounds_low[2]) bounds_low[2] = (double)owner->middle.z - (double)owner->radius;
+			if ((double)owner->middle.x + (double)owner->radius > bounds_high[0]) bounds_high[0] = (double)owner->middle.x + (double)owner->radius;
+			if ((double)owner->middle.y + (double)owner->radius > bounds_high[1]) bounds_high[1] = (double)owner->middle.y + (double)owner->radius;
+			if ((double)owner->middle.z + (double)owner->radius > bounds_high[2]) bounds_high[2] = (double)owner->middle.z + (double)owner->radius;
+		}
+		bounds_slack = 1.0 + 0.002 * largest;
+	}
 	object_iterator_new(&iterator, _object_mask_unit | _object_mask_item, 0);
 	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
 	{
@@ -997,6 +1053,19 @@ void h2_phantoms_tick(
 
 		if (object->object.parent_object_index != NONE)
 			continue;
+		if (bounds_on && frames_on)
+		{
+			double gap = ((double)object->object.bounding_sphere_radius + 8.0) * 1.001 + 0.01 + bounds_slack;
+
+			/* (a radius that is not a number or below zero: asked as before) */
+			if (object->object.bounding_sphere_radius >= 0.f &&
+				((double)middle.x < bounds_low[0] - gap || (double)middle.x > bounds_high[0] + gap ||
+				(double)middle.y < bounds_low[1] - gap || (double)middle.y > bounds_high[1] + gap ||
+				(double)middle.z < bounds_low[2] - gap || (double)middle.z > bounds_high[2] + gap))
+			{
+				continue;
+			}
+		}
 		/* (how far into the pill it must be: a biped's capsule, a vehicle's
 		half its sphere, an item's middle) */
 		reach = biped ? MAX(0.1f, biped_definition_get(object->definition_index)->biped.collision_radius) :

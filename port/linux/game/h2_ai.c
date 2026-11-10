@@ -3455,6 +3455,22 @@ H2_ALIGN static void frames_read(struct h2_cache *cache, unsigned long scenario)
 /* a point in reference frame `frame` (the loaded BSP's) put in the world:
 the frame's machine (this engine's machine of the same tag nearest where
 Halo 2 places it) and its node; FALSE: the frame or machine is not here */
+/* (perf/vita-native) deck_carry asks for the same few frames link after link
+(every third tick, each link a walk of every object in the game for the
+frame's machine: 4% of Cairo Station's tick on the PC): while it runs -
+nothing it writes is an object - a frame's machine is the one found for the
+link before. frame_machine_memo: the frames found in this deck_carry, NULL
+outside it; the point is transformed as ever. HALO_H2_FRAME_MEMO=0: found
+again for each link, as before. */
+#define FRAME_MACHINE_MEMO_ENTRIES 16
+struct frame_machine_memo
+{
+	short count;
+	short frames[FRAME_MACHINE_MEMO_ENTRIES];
+	long objects[FRAME_MACHINE_MEMO_ENTRIES]; /* (NONE: no machine) */
+};
+static struct frame_machine_memo *frame_machine_memo;
+
 H2_ALIGN static boolean frame_transform(short frame, real_point3d *point)
 {
 	short bsp = global_structure_bsp_index;
@@ -3464,6 +3480,7 @@ H2_ALIGN static boolean frame_transform(short frame, real_point3d *point)
 	struct object_datum *object;
 	long best_object = NONE;
 	real best = 1.0e9f;
+	short memo_index;
 
 	if (frame < 0 || bsp < 0 || bsp >= RT_MAXIMUM_FRAME_BSPS || frame >= rt.frame_count[bsp] || !rt.frames[bsp] ||
 		!rt.frames[bsp][frame].tag[0])
@@ -3471,6 +3488,14 @@ H2_ALIGN static boolean frame_transform(short frame, real_point3d *point)
 		return FALSE;
 	}
 	f = &rt.frames[bsp][frame];
+	for (memo_index = 0; frame_machine_memo && memo_index < frame_machine_memo->count; memo_index++)
+	{
+		if (frame_machine_memo->frames[memo_index] == frame)
+		{
+			best_object = frame_machine_memo->objects[memo_index];
+			goto found;
+		}
+	}
 	base = strrchr(f->tag, '\\') ? strrchr(f->tag, '\\') + 1 : f->tag;
 	object_iterator_new(&iterator, _object_mask_machine, 0);
 	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
@@ -3488,6 +3513,13 @@ H2_ALIGN static boolean frame_transform(short frame, real_point3d *point)
 		if (d < best)
 			best = d, best_object = iterator.index;
 	}
+	if (frame_machine_memo && frame_machine_memo->count < FRAME_MACHINE_MEMO_ENTRIES)
+	{
+		frame_machine_memo->frames[frame_machine_memo->count] = frame;
+		frame_machine_memo->objects[frame_machine_memo->count] = best_object;
+		frame_machine_memo->count++;
+	}
+found:
 	if (best_object == NONE)
 		return FALSE;
 	{
@@ -9951,6 +9983,16 @@ H2_ALIGN static void deck_carry(void)
 	if (!rt_deck.link_count || game_time_get() % 3 || global_scenario_index == NONE)
 		return;
 	scenario = global_scenario_get();
+	{
+		/* (perf/vita-native: frame_machine_memo, above) */
+		static int memo_on = -1;
+		static struct frame_machine_memo memo;
+
+		if (memo_on < 0)
+			memo_on = !(getenv("HALO_H2_FRAME_MEMO") && atoi(getenv("HALO_H2_FRAME_MEMO")) == 0);
+		memo.count = 0;
+		frame_machine_memo = memo_on ? &memo : NULL;
+	}
 	for (l = 0; l < rt_deck.link_count; l++)
 	{
 		struct encounter_definition *encounter;
@@ -9974,6 +10016,7 @@ H2_ALIGN static void deck_carry(void)
 				(int)rt_deck.links[l].position, (int)rt_deck.links[l].frame, rt_deck.links[l].local.x, rt_deck.links[l].local.y,
 				rt_deck.links[l].local.z, at.x, at.y, at.z);
 	}
+	frame_machine_memo = NULL;
 }
 
 /* (h2_ai_actor_output) an actor on foot of an encounter with linked

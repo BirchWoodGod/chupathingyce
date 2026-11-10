@@ -232,6 +232,7 @@ static void object_compute_function_values(long object_index);
 static void object_compute_change_colors(long object_index);
 #ifdef HALO_LINUX
 void objects_asleep_functions_update(long object_index);
+static void objects_asleep_functions_forget(long object_index);
 #endif
 static void object_model_nodes_error(long model_index, struct model const *model);
 static void object_definition_data_error(long definition_index, char const *problem);
@@ -1795,6 +1796,9 @@ void object_disconnect_from_map(
 
 	if (object->object.parent_object_index!=NONE)
 	{
+#ifdef HALO_LINUX
+		objects_asleep_functions_forget(object->object.parent_object_index); /* (perf/vita-native: its tree changes) */
+#endif
 		object_remove_from_list(&object_get(object->object.parent_object_index)->object.first_child_object_index, object_index);
 	}
 	else
@@ -2650,6 +2654,168 @@ static boolean object_carrier_location(
 static boolean object_has_always_active_child(long object_index);
 
 #ifdef HALO_LINUX
+/* (perf/vita-native) An object put back in the map where it was: a machine
+whose device position changed is translated to its own position every tick
+(machine_update: ~37 gears and doors a tick on Cairo Station), and each
+time its bounding sphere's centre was walked down the bsp for its leaf and
+the sphere through the cluster portals for its clusters - both functions of
+the structure bsp (halo_structure_bsp_generation), the centre and the
+radius alone, as the lights' are (object_lights.c, light_clusters_in_sphere).
+Kept by object while those stay the same bits; the lists are then relinked
+as ever (cluster_partition_reconnect_to_clusters). HALO_OBJECT_RELINK_CACHE=0
+walks as before; =2 walks too and compares (the log names a difference). */
+#define OBJECT_RELINK_CACHE_ENTRIES 256
+#define OBJECT_RELINK_CACHE_CLUSTERS 12
+struct object_relink_cache_entry
+{
+	long object_index;
+	unsigned long structure_bsp_generation;
+	real_point3d center;
+	struct location location; /* (of the centre; cluster NONE: not kept) */
+	real radius;
+	short clusters_location_cluster_index;
+	short cluster_count; /* (NONE: not kept) */
+	short cluster_indices[OBJECT_RELINK_CACHE_CLUSTERS];
+};
+static struct object_relink_cache_entry *object_relink_cache_entries;
+static int object_relink_cache_mode = -1;
+unsigned long object_relink_cache_census[5]; /* location hits, misses, cluster hits, misses, mismatches */
+
+static struct object_relink_cache_entry *object_relink_cache_entry_get(
+	long object_index,
+	real_point3d const *center)
+{
+	extern unsigned long halo_structure_bsp_generation;
+	struct object_relink_cache_entry *entry;
+
+	if (object_relink_cache_mode < 0)
+	{
+		char const *setting = getenv("HALO_OBJECT_RELINK_CACHE");
+
+		object_relink_cache_mode = setting && *setting ? atoi(setting) : 1;
+		if (object_relink_cache_mode)
+		{
+			object_relink_cache_entries = (struct object_relink_cache_entry *)calloc(OBJECT_RELINK_CACHE_ENTRIES, sizeof(*object_relink_cache_entries));
+			if (!object_relink_cache_entries)
+				object_relink_cache_mode = 0;
+		}
+	}
+	/* (the tick's own thread only: a helper's speculative run walks) */
+	if (!object_relink_cache_mode || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
+		return NULL;
+	entry = &object_relink_cache_entries[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) % OBJECT_RELINK_CACHE_ENTRIES];
+	if (entry->object_index != object_index ||
+		entry->structure_bsp_generation != halo_structure_bsp_generation ||
+		memcmp(&entry->center, center, sizeof(entry->center)))
+	{
+		entry->object_index = object_index;
+		entry->structure_bsp_generation = halo_structure_bsp_generation;
+		entry->center = *center;
+		entry->location.cluster_index = NONE;
+		entry->cluster_count = NONE;
+	}
+	return entry;
+}
+
+/* scenario_location_from_point for an object's bounding sphere centre */
+static void object_relink_location_from_center(
+	long object_index,
+	struct location *location,
+	real_point3d const *center)
+{
+	struct object_relink_cache_entry *entry = object_relink_cache_entry_get(object_index, center);
+
+	if (entry && entry->location.cluster_index != NONE)
+	{
+		object_relink_cache_census[0]++;
+		*location = entry->location;
+		if (object_relink_cache_mode == 2)
+		{
+			struct location walked;
+
+			scenario_location_from_point(&walked, center);
+			if (walked.leaf_index != location->leaf_index || walked.cluster_index != location->cluster_index ||
+				walked.bonus != location->bonus)
+			{
+				if (object_relink_cache_census[4]++ < 8)
+					platform_log("object relink cache: object 0x%08lx kept leaf %ld cluster %d, the walk found leaf %ld cluster %d",
+						(unsigned long)object_index, (long)location->leaf_index, (int)location->cluster_index,
+						(long)walked.leaf_index, (int)walked.cluster_index);
+				*location = walked;
+			}
+		}
+		return;
+	}
+	object_relink_cache_census[1]++;
+	scenario_location_from_point(location, center);
+	if (entry && location->cluster_index != NONE)
+		entry->location = *location;
+}
+
+/* cluster_partition_clusters_in_sphere for an object's bounding sphere */
+static short object_relink_clusters_in_sphere(
+	long object_index,
+	real_point3d const *center,
+	real radius,
+	struct location const *location,
+	short *cluster_indices)
+{
+	struct object_relink_cache_entry *entry = object_relink_cache_entry_get(object_index, center);
+	short cluster_count;
+
+	{
+		/* (HALO_OBJECT_RELINK_CACHE_LOG=1: the census every 20000 relinks) */
+		static int log_on = -1;
+
+		if (log_on < 0)
+			log_on = getenv("HALO_OBJECT_RELINK_CACHE_LOG") != NULL;
+		if (log_on && (object_relink_cache_census[2] + object_relink_cache_census[3]) % 20000 == 19999)
+			platform_log("object relink cache: location %lu kept / %lu walked, clusters %lu kept / %lu walked, %lu mismatches",
+				object_relink_cache_census[0], object_relink_cache_census[1], object_relink_cache_census[2],
+				object_relink_cache_census[3], object_relink_cache_census[4]);
+	}
+	if (entry && entry->cluster_count != NONE &&
+		entry->clusters_location_cluster_index == location->cluster_index &&
+		!memcmp(&entry->radius, &radius, sizeof(radius)))
+	{
+		object_relink_cache_census[2]++;
+		cluster_count = entry->cluster_count;
+		memcpy(cluster_indices, entry->cluster_indices, cluster_count * sizeof(*cluster_indices));
+		if (object_relink_cache_mode == 2)
+		{
+			short walked_indices[CLUSTER_PARTITION_MAXIMUM_SPHERE_CLUSTERS];
+			short walked_count = cluster_partition_clusters_in_sphere(center, radius, location, walked_indices);
+
+			if (walked_count != cluster_count || memcmp(walked_indices, cluster_indices, cluster_count * sizeof(*cluster_indices)))
+			{
+				if (object_relink_cache_census[4]++ < 8)
+					platform_log("object relink cache: object 0x%08lx kept %d clusters, the walk found %d",
+						(unsigned long)object_index, (int)cluster_count, (int)walked_count);
+				memcpy(cluster_indices, walked_indices, walked_count * sizeof(*cluster_indices));
+				cluster_count = walked_count;
+			}
+		}
+		return cluster_count;
+	}
+	object_relink_cache_census[3]++;
+	cluster_count = cluster_partition_clusters_in_sphere(center, radius, location, cluster_indices);
+	if (entry)
+	{
+		if (cluster_count <= OBJECT_RELINK_CACHE_CLUSTERS)
+		{
+			entry->radius = radius;
+			entry->clusters_location_cluster_index = location->cluster_index;
+			entry->cluster_count = cluster_count;
+			memcpy(entry->cluster_indices, cluster_indices, cluster_count * sizeof(*cluster_indices));
+		}
+		else
+			entry->cluster_count = NONE;
+	}
+	return cluster_count;
+}
+#endif
+
+#ifdef HALO_LINUX
 /* (port, ptick.h) the half of object_reconnect_to_map that touches the shared
 cluster lists and the activation: run at once by a serial update, recorded by a
 speculative one and replayed at its commit (the object's fields are then
@@ -2666,16 +2832,25 @@ void object_reconnect_to_map_list_half(
 	/* (ptick.h) the sphere it enters the lists with, for the pending speculations' validation */
 	halo_ptick_relink_event(center, radius);
 	halo_ptick_relink_begin();
-	cluster_partition_reconnect(
-		(TEST_FLAG(object_get(object_index)->object.flags, _object_has_collision_model_bit) ?
-			&collideable_object_cluster_partition :
-			&noncollideable_object_cluster_partition
-		),
-		object_index,
-		&object->object.first_cluster_reference_index,
-		center,
-		radius,
-		location);
+	{
+		/* (perf/vita-native: cluster_partition_reconnect, its clusters kept
+		while the object's sphere stays - object_relink_clusters_in_sphere) */
+		short cluster_indices[CLUSTER_PARTITION_MAXIMUM_SPHERE_CLUSTERS];
+		short cluster_count;
+
+		HALO_OBJECTS_PHASE_PUSH(_objects_phase_map);
+		cluster_count = object_relink_clusters_in_sphere(object_index, center, radius, location, cluster_indices);
+		cluster_partition_reconnect_to_clusters(
+			(TEST_FLAG(object_get(object_index)->object.flags, _object_has_collision_model_bit) ?
+				&collideable_object_cluster_partition :
+				&noncollideable_object_cluster_partition
+			),
+			object_index,
+			&object->object.first_cluster_reference_index,
+			cluster_count,
+			cluster_indices);
+		HALO_OBJECTS_PHASE_POP();
+	}
 	halo_ptick_relink_end();
 }
 #endif
@@ -2701,6 +2876,9 @@ void object_reconnect_to_map(
 	if (object->object.parent_object_index!=NONE)
 	{
 		struct object_datum *parent_object = object_get(object->object.parent_object_index);
+#ifdef HALO_LINUX
+		objects_asleep_functions_forget(object->object.parent_object_index); /* (perf/vita-native: its tree changes) */
+#endif
 		object_add_to_list(&parent_object->object.first_child_object_index, object_index);
 
 		SET_FLAG(header->flags, _object_header_child_bit, TRUE);
@@ -2722,7 +2900,12 @@ void object_reconnect_to_map(
 			struct location bounding_sphere_location;
 #endif
 
+#ifdef HALO_LINUX
+			/* (perf/vita-native: kept while the centre stays) */
+			object_relink_location_from_center(object_index, &bounding_sphere_location, &object->object.bounding_sphere_center);
+#else
 			scenario_location_from_point(&bounding_sphere_location, &object->object.bounding_sphere_center);
+#endif
 			location = &bounding_sphere_location;
 
 			if (bounding_sphere_location.cluster_index==NONE)
@@ -5281,23 +5464,119 @@ static boolean object_update(
 object functions - this engine's time-driven periodic values, which Halo 2
 exports on demand - and the change colours they scale are kept current,
 for it and its children; nothing else of it changes while it sleeps */
-void objects_asleep_functions_update(
+static boolean objects_asleep_functions_update_recursive(
 	long object_index)
 {
 	struct object_datum *object = object_get(object_index);
 	struct object_definition *definition = object_definition_get(object->definition_index);
 	long child_index;
+	boolean any = FALSE;
 
 	if (definition->object.functions.count > 0)
 	{
 		object_compute_function_values(object_index);
 		object_compute_change_colors(object_index);
+		any = TRUE;
 	}
 	for (child_index = object->object.first_child_object_index; child_index != NONE;
 		child_index = object_get(child_index)->object.next_object_index)
 	{
-		objects_asleep_functions_update(child_index);
+		any |= objects_asleep_functions_update_recursive(child_index);
 	}
+	return any;
+}
+
+/* (perf/vita-native) A root asleep whose tree has no object function at all
+(a crate, a rock, a weapon on the floor: nearly all of Cairo Station's ~280
+roots asleep a tick) had its datum, its definition and its children read
+every tick to find that out again - "loop: object" 1.6 ms a tick on the
+Vita. Which roots those are is kept by slot, under the root's identifier:
+a definition's function count is the map's, an object's definition is its
+own for life, and its tree changes only through object_add_to_list and
+object_remove_from_list, which forget the tree's root here
+(objects_asleep_functions_forget). Forgotten whole when the game state is
+replaced (halo_map_generation). The same functions are computed, for the
+same objects. HALO_ASLEEP_FUNCTIONS_CACHE=0: every root walked, as before;
+=2: walked too, and a root kept as having none that has one named in the log. */
+static unsigned short *asleep_functions_none; /* by absolute index: the identifier of a root with none (0: not known) */
+static unsigned long asleep_functions_map_generation;
+static int asleep_functions_mode = -1;
+unsigned long objects_asleep_functions_census[3]; /* kept, walked, mismatches */
+
+static void objects_asleep_functions_forget(
+	long object_index)
+{
+	if (asleep_functions_none)
+	{
+		long depth;
+
+		/* (the tree's root: a parent's parent... - never deep; a loop in bad data ends) */
+		for (depth = 0; depth < 16; depth++)
+		{
+			struct object_datum *object = object_try_and_get(object_index);
+
+			if (!object || object->object.parent_object_index == NONE)
+				break;
+			object_index = object->object.parent_object_index;
+		}
+		if (DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) < HALO_PORT_MAXIMUM_OBJECTS_PER_MAP)
+			asleep_functions_none[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index)] = 0;
+	}
+}
+
+void objects_asleep_functions_update(
+	long object_index)
+{
+	unsigned long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+	unsigned short identifier = (unsigned short)DATUM_INDEX_TO_IDENTIFIER(object_index);
+
+	if (asleep_functions_mode < 0)
+	{
+		char const *setting = getenv("HALO_ASLEEP_FUNCTIONS_CACHE");
+
+		asleep_functions_mode = setting && *setting ? atoi(setting) : 1;
+		if (asleep_functions_mode)
+		{
+			asleep_functions_none = (unsigned short *)calloc(HALO_PORT_MAXIMUM_OBJECTS_PER_MAP, sizeof(*asleep_functions_none));
+			asleep_functions_map_generation = halo_map_generation;
+			if (!asleep_functions_none)
+				asleep_functions_mode = 0;
+		}
+	}
+	if (!asleep_functions_mode || absolute >= HALO_PORT_MAXIMUM_OBJECTS_PER_MAP || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
+	{
+		objects_asleep_functions_update_recursive(object_index);
+		return;
+	}
+	if (asleep_functions_map_generation != halo_map_generation)
+	{
+		memset(asleep_functions_none, 0, HALO_PORT_MAXIMUM_OBJECTS_PER_MAP * sizeof(*asleep_functions_none));
+		asleep_functions_map_generation = halo_map_generation;
+	}
+	{
+		/* (HALO_ASLEEP_FUNCTIONS_LOG=1: the census every 100000 roots) */
+		static int log_on = -1;
+
+		if (log_on < 0)
+			log_on = getenv("HALO_ASLEEP_FUNCTIONS_LOG") != NULL;
+		if (log_on && (objects_asleep_functions_census[0] + objects_asleep_functions_census[1]) % 100000 == 99999)
+			platform_log("asleep functions: %lu roots kept as having none, %lu walked, %lu mismatches",
+				objects_asleep_functions_census[0], objects_asleep_functions_census[1], objects_asleep_functions_census[2]);
+	}
+	if (identifier && asleep_functions_none[absolute] == identifier)
+	{
+		objects_asleep_functions_census[0]++;
+		if (asleep_functions_mode == 2 && objects_asleep_functions_update_recursive(object_index) &&
+			objects_asleep_functions_census[2]++ < 8)
+		{
+			platform_log("asleep functions: root 0x%08lx (%s) kept as having none has one", (unsigned long)object_index,
+				tag_get_name(object_get(object_index)->definition_index));
+		}
+		return;
+	}
+	objects_asleep_functions_census[1]++;
+	if (!objects_asleep_functions_update_recursive(object_index))
+		asleep_functions_none[absolute] = identifier;
 }
 #endif
 
