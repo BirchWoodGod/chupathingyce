@@ -950,6 +950,9 @@ numbers, so its collision queries neither take the marker lock (every
 parallel line of sight serialised on it before) nor touch what the tick's
 own marks read. The tick's path is as it was. */
 #include "render_epoch.h"
+#ifdef HALO_LINUX
+boolean h2_scripts_level(void);   /* port: h2_scripts.c */
+#endif
 static __thread struct
 {
 	unsigned long stamp;
@@ -6071,6 +6074,24 @@ void objects_update(
 			{
 				if (TEST_FLAG(object_header->flags, _object_header_active_bit))
 				{
+#ifdef HALO_LINUX
+					/* port: a Halo 2 level's switch_bsp can leave an active object of the map in no cluster of the
+					new BSP (08a: switch_bsp 1, the player teleported to e2_test - the mission's own test script): it
+					is in no active cluster, deactivated (or deleted) as one outside them; the assert halted here, the
+					real engine goes on */
+					if (object_header->cluster_index == NONE && h2_scripts_level())
+					{
+						if (!object_has_always_active_child(DATUM_INDEX_NEW(i, object_header->identifier)))
+						{
+							if (TEST_FLAG(object_header->datum->object.flags, _object_deleted_when_deactivated_bit))
+								object_delete_initial_recursive(i, FALSE);
+							else
+								object_deactivate(i);
+						}
+					}
+					else
+#endif
+					{
 					match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 369, object_header->cluster_index!=NONE);
 					if (!BIT_VECTOR_TEST_FLAG(active_cluster_bits, object_header->cluster_index) &&
 						!object_has_always_active_child(DATUM_INDEX_NEW(i, object_header->identifier)))
@@ -6083,6 +6104,7 @@ void objects_update(
 						{
 							object_deactivate(i);
 						}
+					}
 					}
 				}
 				else if (
