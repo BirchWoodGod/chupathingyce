@@ -2058,6 +2058,38 @@ long hs_runtime_end_all_threads(
 	return count;
 }
 
+/* (the test range, h2_range.c "load": a lab with no level script running on)
+every script thread of the level made dormant for good - as sleep_forever
+does (sleep NONE-1): nothing wakes them, a script's own wake of a dormant
+one included, since none runs. hs_runtime_end_all_threads above lets go of
+console threads only (hs_runtime_thread_end); a level's encounter scripts,
+woken at its start, went on placing squads in a lab (03a: e8_main placed
+e8_cov_phantom0 and e8_cov_inf1 when the test stood the player at e8_test;
+the H2EK tag test, whose mission_start is still in its intro, placed none) */
+long hs_runtime_sleep_all_script_threads(
+	void)
+{
+	long thread_index, count = 0;
+
+	for (thread_index = data_next_index(hs_thread_data, NONE);
+		hs_runtime_globals.initialized && thread_index != NONE;
+		thread_index = data_next_index(hs_thread_data, thread_index))
+	{
+		struct hs_thread_datum *thread = hs_thread_get(thread_index);
+
+		if (thread->type != _hs_thread_type_script ||
+			(long)hs_runtime_globals.executing_thread_index == DATUM_INDEX_TO_ABSOLUTE_INDEX(thread_index))
+		{
+			continue;
+		}
+		if (TEST_FLAG(thread->flags, _hs_thread_sleeping_bit))
+			SET_FLAG(thread->flags, _hs_thread_sleeping_bit, FALSE);
+		thread->sleep_until = NONE - 1;
+		count++;
+	}
+	return count;
+}
+
 void hs_runtime_log_threads(
 	void)
 {

@@ -60,6 +60,7 @@ long h2_ai_range_variants(char const *filter);
 long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d const *position, real facing, short team,
 	short rank, boolean braindead, long *out_actor_index, char *why, size_t why_size);
 long hs_runtime_end_all_threads(void);
+long hs_runtime_sleep_all_script_threads(void);
 void h2_ai_range_see(long actor_index, long unit_index);
 short h2_ai_range_squad(char const *name, int place, long *actors, short maximum);
 void h2_ai_range_describe(long actor_index, char *out, size_t size);
@@ -2411,6 +2412,9 @@ static boolean line_update(void)
 			if (!player_unit_get())
 				return TRUE;
 			hs_runtime_end_all_threads();
+			/* (a Halo 2 campaign level's scripts asleep for good - HALO_H2_RANGE_SCRIPTS=1 keeps them running, as before audit16) */
+			if (h2_ai_running() && !(getenv("HALO_H2_RANGE_SCRIPTS") && atoi(getenv("HALO_H2_RANGE_SCRIPTS"))))
+				platform_log("range: %ld script threads put to sleep", hs_runtime_sleep_all_script_threads());
 			hs_compile_and_evaluate("ai_erase_all");
 			/* (HALO_H2_RANGE_SEED=n: another sample of a deterministic run) */
 			if (getenv("HALO_H2_RANGE_SEED"))
