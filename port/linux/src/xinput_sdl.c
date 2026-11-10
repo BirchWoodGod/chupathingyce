@@ -101,6 +101,10 @@ whenever a setting is written */
 static unsigned long mouse_settings_generation = (unsigned long)-1;
 static float mouse_sensitivity_value = 1.0f;
 static int mouse_invert_value;
+/* (Ark Editor) the editor's own look sensitivity, 0 when it has none: the
+mouse then turns the flying camera by this alone - never the game's setting,
+never the system pointer's acceleration (raw motion) */
+static float editor_look_sensitivity;
 
 static void mouse_settings_read(void)
 {
@@ -115,14 +119,26 @@ static void mouse_settings_read(void)
 	/* (raw input: SDL's relative mode reports the mouse's own motion unless
 	told to scale it as the system's pointer is, its speed and acceleration;
 	SDL reads the hint as it changes) */
-	SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, config_boolean("input.raw_mouse") ? "0" : "1");
+	SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, (editor_look_sensitivity > 0.0f || config_boolean("input.raw_mouse")) ? "0" : "1");
 #endif
+}
+
+/* (halo_editor_keys.h) Ark Editor's look sensitivity (1 = the game's default
+turn per pixel), 0 to hand the mouse back to the game's setting */
+void halo_linux_editor_look_sensitivity(float sensitivity)
+{
+	if (sensitivity < 0.0f)
+		sensitivity = 0.0f;
+	if (sensitivity == editor_look_sensitivity)
+		return;
+	editor_look_sensitivity = sensitivity;
+	mouse_settings_generation = (unsigned long)-1;
 }
 
 static float mouse_sensitivity(void)
 {
 	mouse_settings_read();
-	return mouse_sensitivity_value;
+	return editor_look_sensitivity > 0.0f ? editor_look_sensitivity : mouse_sensitivity_value;
 }
 
 #if !defined(HALO_RELEASE) && !defined(HALO_VITA)

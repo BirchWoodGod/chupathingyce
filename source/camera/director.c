@@ -1166,6 +1166,25 @@ void director_forge_camera(
 	return;
 }
 
+/* port: (Ark Editor) the flying camera moved by delta, its facing left as the
+mouse's look has it: director_forge_camera would take the facing from the
+observer's last result - smoothed and a frame old -, and so lose the look made
+since while the camera flies. FALSE when the flying camera is not up */
+boolean director_forge_camera_move(
+	short local_player_index,
+	real_vector3d const *delta)
+{
+	struct director *director = director_get(local_player_index);
+	struct flying_camera *camera = (struct flying_camera *)director->camera_data;
+
+	if (director->camera_proc != (director_camera_update_proc)flying_camera_update)
+		return FALSE;
+	camera->position.x += delta->i;
+	camera->position.y += delta->j;
+	camera->position.z += delta->k;
+	return TRUE;
+}
+
 /* port: (command mode, port/linux/game/command.c) whether the flying camera
 director_forge_camera put up is still this player's: a respawn chooses
 the game's perspective again */
