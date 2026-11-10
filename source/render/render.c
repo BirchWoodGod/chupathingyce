@@ -613,6 +613,16 @@ static void render_window(
 	RENDER_PHASE_BEGIN_ID(0, "visibility");
 	structure_visibility_compute();
 	RENDER_PHASE_END(0, "visibility");
+#ifdef HALO_LINUX
+	/* (port) a player's window's visible clusters, for Halo 2's effect play
+	distances (h2_play_distance.c) */
+	if (rasterizer_target == _render_target_primary)
+	{
+		extern void h2_play_distance_note_visible(short local_player_index, unsigned long const *cluster_flags, long cluster_count);
+
+		h2_play_distance_note_visible(local_player_index, render.visible_cluster_flags, global_structure_bsp_get()->clusters.count);
+	}
+#endif
 	}
 	player_effect_get_screen_flash(local_player_index, &parameters.screen_flash);
 	RENDER_PHASE_BEGIN_ID(21, "window_begin");

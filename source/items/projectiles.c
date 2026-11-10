@@ -2222,6 +2222,18 @@ static void projectile_collision(
 		if (material_type == 18 && TEST_FLAG(projectile->object.flags, _object_wholly_under_media_bit))
 			effect_definition_index = NONE;
 #endif
+#ifdef HALO_LINUX
+		/* (port) Halo 2's play distances for an impact's material effect: not
+		made beyond its never play distance from every local camera, nor past
+		its always play distance in a cluster the renderer did not see
+		(h2_play_distance.c); the detonation effects below always are */
+		{
+			extern boolean h2_play_distance_allows(long effect_definition_index, struct collision_result const *collision);
+
+			if (impact_velocity > 1.0f / 120.0f && !h2_play_distance_allows(effect_definition_index, collision))
+				effect_definition_index = NONE;
+		}
+#endif
 		if (impact_velocity > 1.0f / 120.0f)
 		{
 			projectile_effect_new(

@@ -515,6 +515,11 @@ struct h2fx_effect
 	long first_part, part_count;    /* (h2fx.parts') */
 	boolean has_lights, has_decals; /* (Halo 2's own: the stand-in's of the kind dropped) */
 	boolean written;
+	/* (Halo 2's always and never play distances, 0x28 and 0x2C: kept in this
+	engine's effect's unused00c[0] and [1] for h2_play_distance.c; merged
+	sources: 0 - no rule - when any has none, else each the larger: it
+	makes an effect Halo 2 would make, never drops one it would not) */
+	float play_always, play_never;
 };
 
 /* particle physics: what kind of movement - this engine's point physics
@@ -2691,6 +2696,17 @@ H2_ALIGN static short h2fx_effect_for(struct build *build, long tag, long other)
 			e->flags = h2_cache_read32(cache, t.address) & 1;
 			e->loop_start = h2fx_read_short(cache, t.address + 4);
 		}
+		{
+			float always = h2fx_read_real(cache, t.address + 0x28), never = h2fx_read_real(cache, t.address + 0x2C);
+
+			if (!(always > 0.0f && never > 0.0f) || (s > 0 && e->play_never == 0.0f))
+				e->play_always = e->play_never = 0.0f;
+			else
+			{
+				e->play_always = s == 0 || always > e->play_always ? always : e->play_always;
+				e->play_never = s == 0 || never > e->play_never ? never : e->play_never;
+			}
+		}
 		/* its locations (merged by name) */
 		if (!h2_cache_block(cache, t.address + 0xC, 4, &location_count, &locations))
 			location_count = 0;
@@ -4771,6 +4787,8 @@ H2_ALIGN static unsigned long h2fx_effect_write(struct region *r, short index, u
 		event_count = MAXIMUM_EFFECT_EVENTS;
 	root = region_alloc(r, H2FX_EFFECT_SIZE);
 	write32(region_at(r, root), e->flags);
+	writef(region_at(r, root + 0x0C), e->play_always);
+	writef(region_at(r, root + 0x10), e->play_never);
 	write16(region_at(r, root + 4), h2fx_loop_all ? 0 : !once && e->loop_start >= 0 && e->loop_start < event_count ? e->loop_start : NONE);
 	write16(region_at(r, root + 6), h2fx_loop_all || (!once && e->loop_start >= 0 && e->loop_start < event_count) ? (short)(event_count - 1) : NONE);
 	locations = region_block(r, root + H2FX_EFFECT_LOCATIONS, name_count, H2FX_LOCATION_SIZE);
