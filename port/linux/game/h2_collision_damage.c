@@ -57,6 +57,7 @@ HALO_H2_DAMAGE_LOG logs each impulse that damages.
 */
 
 #include "cseries.h"
+#include "ptick.h"
 #include "game/game.h"
 #include "game/game_globals.h"
 #include "math/real_math.h"
@@ -138,6 +139,10 @@ static struct h2cd_body *h2cd_body_get(long object_index, boolean create)
 	{
 		if (h2cd_bodies[i].object_index == object_index)
 		{
+			/* (ptick.h) the bodies' notes are kept HERE, outside the game state a
+			speculative update's snapshot puts back: a body with one is not speculated */
+			if (HALO_PTICK_GUARDED(_ptick_abort_other, "h2 collision damage"))
+				return NULL;
 			if (h2cd_bodies[i].tick != tick)
 			{
 				h2cd_bodies[i].fixed = 0.0f;
@@ -156,6 +161,8 @@ static struct h2cd_body *h2cd_body_get(long object_index, boolean create)
 			free_slot = i;
 	}
 	if (!create || free_slot == NONE)
+		return NULL;
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "h2 collision damage"))
 		return NULL;
 	memset(&h2cd_bodies[free_slot], 0, sizeof(h2cd_bodies[free_slot]));
 	h2cd_bodies[free_slot].object_index = object_index;

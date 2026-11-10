@@ -154,6 +154,7 @@ kills them outright, "stats" and "check" log what the ragdolls are and cost,
 #include "tag_files/tag_groups.h"
 #include "cache/cache_files.h"
 #include "render_epoch.h"
+#include "ptick.h"
 
 #include "ragdolls.h"
 #include "ragdolls_solver.h"
@@ -3555,6 +3556,10 @@ void ragdolls_reset(
 void ragdolls_unit_died(
 	long unit_index)
 {
+	/* (ptick.h) the ragdolls and props keep their own state, outside the game state a
+	speculative update's snapshot puts back: such an update is not speculated */
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "ragdoll unit died"))
+		return;
 	struct object_datum *object;
 
 	if (!ragdolls_enabled())
@@ -3580,6 +3585,10 @@ void ragdolls_unit_died(
 void ragdolls_note_head_shot(
 	long object_index)
 {
+	/* (ptick.h) the ragdolls and props keep their own state, outside the game state a
+	speculative update's snapshot puts back: such an update is not speculated */
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "ragdoll note head shot"))
+		return;
 	ragdoll_head_shots[ragdoll_next_head_shot].object_index = object_index;
 	ragdoll_head_shots[ragdoll_next_head_shot].tick = ragdoll_ticks;
 	ragdoll_next_head_shot = (short)((ragdoll_next_head_shot + 1) % RAGDOLL_DAMAGE_NOTES);
@@ -3589,6 +3598,10 @@ void ragdolls_note_damage(
 	long object_index,
 	struct damage_data const *damage)
 {
+	/* (ptick.h) the ragdolls and props keep their own state, outside the game state a
+	speculative update's snapshot puts back: such an update is not speculated */
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "ragdoll note damage"))
+		return;
 	struct object_datum *object;
 	struct object_definition *definition;
 	struct damage_effect_definition *effect;

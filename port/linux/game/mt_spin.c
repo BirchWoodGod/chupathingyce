@@ -145,6 +145,23 @@ to the owner's priority (it then preempts the render worker and finishes
 its item, ~0.2-0.4 ms) and put back after. No-op on a host without the
 primitive. The helpers hold no pure spin lock, so a boosted one cannot
 starve a holder it waits for (the marker lock sleeps in its spin). */
+/* A boosted helper puts ITSELF back as its item ends (helper_phase): the
+owner may be busy with an item of its own by then, and a helper left at the
+game threads' level spinning on "nothing now" starves the thread whose core
+it is pinned to - equal priorities do not preempt each other on the Vita -
+which froze the game when that thread held the marker lock the tick waited
+for (the dev Vita, Nov 10). */
+static volatile int helper_boosted[4];
+/* (a boost was given in this phase: every helper is put back at its end, whatever the flags say) */
+static volatile int boosts_in_phase;
+
+/* (ptick.c) a helper's wait for the owner rests now and then for the same reason */
+void halo_mt_spin_helper_rest(void)
+{
+	if (vita_host_sleep_us)
+		vita_host_sleep_us(20);
+}
+
 void halo_mt_spin_helper_boost(int thread_index, int on)
 {
 	int index = thread_index - 1;
@@ -152,12 +169,43 @@ void halo_mt_spin_helper_boost(int thread_index, int on)
 	if (!vita_host_thread_priority_set_other || index < 0 || index >= 4 || !helper_ids[index] || !owner_priority ||
 		!helper_priorities[index] || owner_priority >= helper_priorities[index])
 		return;
-	vita_host_thread_priority_set_other(helper_ids[index], on ? owner_priority : helper_level(index));
+	{
+		/* HALO_PTICK_BOOST_DELTA (0): the boosted level against the owner's.
+		At the owner's own level (the render worker's and the game thread's
+		too) the Vita queues the helper behind the thread that has its core
+		- equal priorities do not preempt -; -1 puts it ahead of them */
+		const char *setting = HALO_ENV_ONCE("HALO_PTICK_BOOST_DELTA");
+		int level = owner_priority + (setting ? atoi(setting) : 0);
+
+		if (level < 64)
+			level = 64;
+		/* (the level first, the flag after: the helper puts itself back
+		when it sees the flag - seen before the level was raised, it lowered
+		itself, cleared the flag, and then got the raise with nobody left to
+		undo it: the dev Vita's second freeze, Nov 10) */
+		if (on)
+		{
+			vita_host_thread_priority_set_other(helper_ids[index], level);
+			__atomic_store_n(&helper_boosted[index], 1, __ATOMIC_SEQ_CST);
+			__atomic_store_n(&boosts_in_phase, 1, __ATOMIC_RELAXED);
+		}
+		else if (__atomic_exchange_n(&helper_boosted[index], 0, __ATOMIC_SEQ_CST))
+			vita_host_thread_priority_set_other(helper_ids[index], helper_level(index));
+	}
 	if (on)
 		boosts++;
 }
 
 /* the counts (HALO_MT_SPIN_LOG=1: logged every 300 ticks) */
+/* (ptick.c's adaptive switch) the last tick's time, window to window */
+static unsigned long long tick_began_us;
+static unsigned long last_tick_us;
+
+unsigned long halo_mt_spin_last_tick_us(void)
+{
+	return last_tick_us;
+}
+
 static struct
 {
 	unsigned long phases, items_helpers, items_owner, helped_phases, ticks, woken_sleeping, stragglers;
@@ -209,6 +257,9 @@ static void helper_phase(int index)
 		{
 			int result = take(context, index + 1);
 
+			if (index < 4 && __atomic_load_n(&helper_boosted[index], __ATOMIC_RELAXED) &&
+				__atomic_exchange_n(&helper_boosted[index], 0, __ATOMIC_SEQ_CST) && vita_host_thread_priority_set)
+				vita_host_thread_priority_set(helper_level(index));
 			if (result == 1)
 				break;
 			if (result == 0)
@@ -425,6 +476,7 @@ void halo_mt_spin_tick_begin(void)
 		return;
 	if (!__atomic_load_n(&spin.tick_open, __ATOMIC_SEQ_CST))
 	{
+		tick_began_us = now_us();
 		__atomic_store_n(&spin.tick_open, 1, __ATOMIC_SEQ_CST);
 		helpers_wake();
 	}
@@ -438,6 +490,8 @@ void halo_mt_spin_tick_end(void)
 	if (!spin.count)
 		return;
 	stats.ticks++;
+	if (tick_began_us)
+		last_tick_us = (unsigned long)(now_us() - tick_began_us);
 	__atomic_store_n(&spin.tick_open, 0, __ATOMIC_SEQ_CST);
 	halo_mt_spin_stats_tick();
 }
@@ -528,14 +582,17 @@ void halo_ptick_workers_end(void)
 		halo_mt_spin_join_wait();
 	else if (__atomic_load_n(&spin.inside, __ATOMIC_SEQ_CST))
 		stats.stragglers++;
-	if (phase_raised)
+	if (phase_raised || __atomic_exchange_n(&boosts_in_phase, 0, __ATOMIC_SEQ_CST))
 	{
 		int index;
 
 		phase_raised = 0;
 		for (index = 0; index < spin.count && index < 4; index++)
-			if (helper_ids[index] && helper_priorities[index])
+			if (helper_ids[index] && helper_priorities[index] && vita_host_thread_priority_set_other)
+			{
+				__atomic_store_n(&helper_boosted[index], 0, __ATOMIC_SEQ_CST);
 				vita_host_thread_priority_set_other(helper_ids[index], helper_priorities[index]);
+			}
 	}
 	if (spin.first_taken)
 		stats.helped_phases++;

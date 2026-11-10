@@ -113,6 +113,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "tag_files/tag_groups.h"
 #include "cache/cache_files.h"
 #include "render_epoch.h"
+#include "ptick.h"
 #include "objects/object_lights.h"
 #include "effects/effects.h"
 #include "network_distributed.h"
@@ -2491,6 +2492,10 @@ static void props_belt_momentum(
 void ragdolls_props_note_made_by_name(
 	long object_index)
 {
+	/* (ptick.h) the ragdolls and props keep their own state, outside the game state a
+	speculative update's snapshot puts back: such an update is not speculated */
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "ragdoll props note made by name"))
+		return;
 	if (object_index != NONE && props.kind_count && props_made.count < PROPS_MAXIMUM_MADE)
 		props_made.objects[props_made.count++] = object_index;
 }
@@ -2534,6 +2539,10 @@ void ragdolls_props_note_surface_broken(
 	real_point3d const *centre,
 	real radius)
 {
+	/* (ptick.h) the ragdolls and props keep their own state, outside the game state a
+	speculative update's snapshot puts back: such an update is not speculated */
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "ragdoll props note surface broken"))
+		return;
 	short index;
 
 	if (!props.kind_count || !centre || !props_authority())
@@ -6487,6 +6496,10 @@ void ragdolls_props_note_struck_node(
 	long object_index,
 	short node_index)
 {
+	/* (ptick.h) the ragdolls and props keep their own state, outside the game state a
+	speculative update's snapshot puts back: such an update is not speculated */
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "ragdoll props note struck node"))
+		return;
 	props_struck_object = object_index;
 	props_struck_node = node_index;
 }
@@ -6521,6 +6534,10 @@ void ragdolls_props_note_area_damage(
 	long object_index,
 	struct damage_data const *damage)
 {
+	/* (ptick.h) the ragdolls and props keep their own state, outside the game state a
+	speculative update's snapshot puts back: such an update is not speculated */
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "ragdoll props note area damage"))
+		return;
 	struct props_swing *swing = props_swing_of_object(object_index);
 	struct props_kind const *kind;
 	struct damage_effect_definition const *effect;

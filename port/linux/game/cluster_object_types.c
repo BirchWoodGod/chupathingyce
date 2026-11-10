@@ -81,6 +81,8 @@ static boolean cluster_object_types_read(
 	return TRUE;
 }
 
+extern int halo_ptick_loop_open;
+
 /* ---------- public code */
 
 struct cluster_object_type_table const *cluster_object_types_get(
@@ -89,7 +91,8 @@ struct cluster_object_type_table const *cluster_object_types_get(
 	struct cluster_object_type_table *table;
 	unsigned long changes;
 
-	if (cluster_object_types_held || cluster_index < 0 || !object_bounds_cache_usable())
+	/* (ptick.c: no cached tables while the object loop speculates) */
+	if (cluster_object_types_held || cluster_index < 0 || !object_bounds_cache_usable() || halo_ptick_loop_open)
 	{
 		return NULL;
 	}

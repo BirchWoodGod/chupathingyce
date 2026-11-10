@@ -108,6 +108,7 @@ void light_reconnect_to_map_list_half(long light_index);
 void light_disconnect_from_map_list_half(long light_index);
 /* (h2_object_sleep.c) a root's sleep slot (tree state on a Halo 2 level) and the loop's bracket before its update */
 void *halo_ptick_sleep_slot(long object_index, long *size);
+void *halo_ptick_unit_overlays_slot(long object_index, long *size);
 void halo_ptick_sleep_begin(long object_index);
 /* (random_math.c) the real seeds */
 unsigned long get_random_seed(void);
@@ -115,6 +116,8 @@ unsigned long *get_global_random_seed_address(void);
 unsigned long *get_global_local_random_seed_address(void);
 /* (render_epoch.c) a thread's stack range from the kernel */
 void halo_thread_stack_bounds(uintptr_t here, uintptr_t *low, uintptr_t *high);
+unsigned long halo_mt_spin_last_tick_us(void);
+void halo_mt_spin_helper_rest(void);
 
 int halo_ptick_speculating;
 int halo_ptick_logging;
@@ -130,13 +133,69 @@ static __inline void spin_relax(void)
 #endif
 }
 
+static int type_speculated(short type);
+static int slot_speculated(long absolute_index);
+
 /* ---------- the switch */
 
-int halo_ptick_mode(void)
+static int base_mode(void)
 {
 	const char *setting = HALO_ENV_ONCE("HALO_PTICK");
 
 	return setting ? atoi(setting) : 0;
+}
+
+/* HALO_PTICK_ADAPT=1 (with HALO_PTICK=2 and helpers): the loop runs with the
+helpers only while the tick is what holds the frame back. On the Vita the
+helpers get the time the render leaves on cores 1 and 0; in a frame the
+render fills (the tick well inside it) there is none, and the speculation's
+bookkeeping and its boosts only cost. So: a tick that took more than
+HALO_PTICK_ADAPT_ON_US (24000) switches the next ones to the helpers; with
+them on, a tick under HALO_PTICK_ADAPT_OFF_US (14000) switches back to the
+plain serial loop. Either loop gives the same game state (the hash proofs),
+so the choice per tick is free. HALO_PTICK_ADAPT_TEST=n (the proof's
+switch): n ticks with, n ticks without, by the game's time. */
+static int adapt_serial_now;
+
+static int adapt_setting(void)
+{
+	const char *setting = HALO_ENV_ONCE("HALO_PTICK_ADAPT");
+
+	return setting ? atoi(setting) : 0;
+}
+
+static void adapt_decide(void)
+{
+	static int on;
+	const char *on_setting = HALO_ENV_ONCE("HALO_PTICK_ADAPT_ON_US"), *off_setting = HALO_ENV_ONCE("HALO_PTICK_ADAPT_OFF_US");
+	const char *test_setting = HALO_ENV_ONCE("HALO_PTICK_ADAPT_TEST");
+	long on_us = on_setting ? atol(on_setting) : 24000, off_us = off_setting ? atol(off_setting) : 14000;
+	long test = test_setting ? atol(test_setting) : 0;
+
+	adapt_serial_now = 0;
+	if (base_mode() != 2)
+		return;
+	if (test > 0)
+	{
+		adapt_serial_now = (game_time_get() / test) & 1;
+		return;
+	}
+	if (!adapt_setting())
+		return;
+	{
+		unsigned long last = halo_mt_spin_last_tick_us();
+
+		if (on ? last < (unsigned long)off_us : last > (unsigned long)on_us)
+			on = !on;
+		adapt_serial_now = !on;
+	}
+}
+
+int halo_ptick_mode(void)
+{
+	int mode = base_mode();
+
+	return mode == 2 && adapt_serial_now ? 0 : mode;
 }
 
 static int log_enabled(void)
@@ -273,7 +332,13 @@ struct read_entry
 	/* as read: its tree's speculation had run this tick (the bytes seen are
 	a speculation's), and its tree was final already */
 	unsigned char gen_touched, saw_final;
-	unsigned gen, foreign;
+	/* parked as read (its bytes were its tree's state BEFORE its pending
+	speculation), and the parks of it this tick so far */
+	unsigned char parked;
+	/* a collision walk's candidate passed over so far (its type, its packed
+	sphere): nothing else of it read */
+	unsigned char weak;
+	unsigned gen, foreign, park_count;
 };
 
 /* an item's states: claimed (in the FIFO, nothing touched - the committer may
@@ -286,7 +351,10 @@ enum
 	_item_started,
 	_item_speculated,
 	_item_aborted,
-	_item_stolen
+	_item_stolen,
+	/* (the ready gate) in the FIFO at its place, nobody's yet: started by the
+	first thread that finds its root ready, or stolen by the committer at its point */
+	_item_reserved
 };
 
 enum
@@ -357,6 +425,9 @@ struct ptick_item
 	int compacted;
 	/* (helpers) a list walk of the run overlapped a relink on the committer */
 	int torn;
+	/* the park sequence as the run ended (a park begun after that changed
+	no byte the run read) */
+	unsigned long park_seq_end;
 	/* (diagnostics) the relink and serial sequences as the run began and ended */
 	unsigned long relink_at_start, relink_at_end, serial_at_start, serial_at_end;
 };
@@ -395,8 +466,10 @@ struct ptick_thread
 	unsigned char *ring;
 	unsigned long ring_size;
 	unsigned long ring_head, ring_tail;
+	unsigned long gate_seen;
 	/* the per-item dedupe of logged reads */
 	unsigned *logged_stamp;
+	unsigned short *logged_slot;
 	unsigned long logged_count;
 	/* the relink sequence as its current list walk began */
 	unsigned long walk_seq;
@@ -420,8 +493,19 @@ static int lookahead;
 static long scan_absolute_index;
 static unsigned long update_serial;
 
+/* (cluster_object_types.c) the object loop runs with speculation (DRY or
+KEEP): the clusters' cached type tables are not used meanwhile - a table
+holds each object's "child" header bit as it was when the table was made,
+valid until the partition lists change; a speculation attaches or detaches
+its objects in the header at once and in the lists only at its commit, so a
+table made while it ran (or while its tree was parked) outlives a restore
+unnoticed. Zanzibar's spawning bots (a weapon attached in the update) were
+passed over as candidates by the serial run after a dropped speculation. */
+int halo_ptick_loop_open;
+
 /* the helpers' phase */
 static int helpers_on;
+static unsigned long long loop_started_us, serial_started_us;
 /* the loop's thread registered as the epoch's mutator for this loop (cleared at its end) */
 static int mutator_registered;
 static volatile int phase_stop;
@@ -443,6 +527,49 @@ static unsigned long *serial_seen;
 static unsigned *gen, *foreign, *own_stamp;
 static unsigned long *gen_touched_at, *final_at;
 static unsigned long table_count;
+/* (the parks, below) by object: parked now; the tick its count is of, the
+parks of it this tick, the park sequence at the first of them; and the last
+tick a speculation of the root in this slot aborted (the claims' back-off) */
+static unsigned char *parked_now;
+static unsigned long *park_tick, *park_first_seq, *abort_at;
+static unsigned *park_count_of;
+static volatile unsigned long park_seq;
+/* by object: the sequence (park_seq's) at its tree's first speculation of the
+tick, and its bounding sphere as its tree's latest speculation began */
+static unsigned long *first_touch_seq;
+static struct sphere *pre_sphere;
+/* THE READY GATE (HALO_PTICK_GATE=0: off - every claimed root starts at once,
+as before). A root speculated ahead is worth its time only if what it reads
+of other roots is what the serial order shows it: every root it reads with a
+LOWER index done (final, or its own speculation complete - kept in order),
+none with a HIGHER index begun. What a root reads is predicted from what it
+read the tick before (its strong reads - lookups, not candidates passed
+over - mapped to their roots, both directions: who it read and who read it),
+kept per header slot with the object's identifier. A root without a history
+is not started ahead: the committer runs it at its point. A wrong prediction
+costs a rerun (the validation is what it was), never a result.
+On the dev Vita without the gate a third of b30's roots were rerun: a helper
+speculated a biped whose neighbour the committer was about to run. */
+#define PTICK_NEIGHBOURS 8
+struct neighbours
+{
+	unsigned long tick;
+	unsigned short identifier;
+	unsigned char count, known, many;
+	unsigned short roots[PTICK_NEIGHBOURS];
+};
+static struct neighbours *nb_now, *nb_next;
+/* moved whenever a root may have become ready (the committer's point, a
+speculation's end, an item freed): a helper that found nothing asks again
+only then - not through the items' lock at every turn of its loop */
+static volatile unsigned long gate_epoch;
+static unsigned long nb_now_serial;
+/* by root slot: the tick its pending speculation completed in (0 again when it is dropped), and began in */
+static unsigned long *spec_done_at, *started_at;
+/* a serial run's strong reads (the read hook), for the neighbours */
+static unsigned long *serial_strong;
+static unsigned short serial_reads[64];
+static int serial_read_count, serial_read_many;
 
 /* the relink events of this tick */
 static struct sphere events[PTICK_EVENTS_MAXIMUM];
@@ -539,7 +666,15 @@ static void thread_tables_ensure(struct ptick_thread *t)
 	{
 		if (t->logged_stamp)
 			free(t->logged_stamp);
+		if (t->logged_slot)
+			free(t->logged_slot);
 		t->logged_stamp = table_count ? (unsigned *)calloc(table_count, sizeof(*t->logged_stamp)) : NULL;
+		t->logged_slot = table_count ? (unsigned short *)calloc(table_count, sizeof(*t->logged_slot)) : NULL;
+		if (!t->logged_slot && t->logged_stamp)
+		{
+			free(t->logged_stamp);
+			t->logged_stamp = NULL;
+		}
 		t->logged_count = t->logged_stamp ? table_count : 0;
 	}
 	if (!t->ring)
@@ -603,6 +738,17 @@ static struct
 	/* the committer's own time by part (the Vita's question: where the loop's
 	wall time goes once the helpers speculate) */
 	unsigned long long validate_us, replay_us, point_us, drop_us, pending_us;
+	/* (ptick3) the committer's own look-ahead items while a helper's item is
+	under way at its point, its waits for the items' lock, its serial runs'
+	time, the loop's wall time, the ticks the loop ran serially (adaptive) */
+	unsigned long own_ahead, lock_waits, adapt_serial_ticks, adapt_ticks;
+	/* the parks: trees parked for a serial run, put back, void (written), and the plain drops; claims passed over (back-off) */
+	unsigned long parked, park_written, park_dropped, backed_off, weak_saved, gate_held;
+	/* the reads that failed a speculation: why (0 a serial write since, 1 parked at the read, 2 parked since, 3 under way
+	at the read, 4 a speculation seen that is not final, 5 one seen that was redone, 6 updated since an untouched read,
+	7 its speculation begun during the run), how weak the entry was, and reader type x read type */
+	unsigned long read_why[8], read_weak[3], read_pairs[16][16];
+	unsigned long long own_ahead_us, lock_wait_us, lock_wait_max_us, serial_us, loop_us;
 } census;
 
 static const char *const abort_names[NUMBER_OF_PTICK_ABORTS] = {
@@ -697,6 +843,26 @@ static void census_report(int mode)
 				census.boosts / 300.0, census.torn / 300.0, far_window,
 				census.validate_us / 300000.0, census.replay_us / 300000.0, census.point_us / 300000.0, census.drop_us / 300000.0, census.pending_us / 300000.0,
 				census.point_serial / 300.0, v4_wanted());
+			platform_log("%s", line);
+			n = 0;
+			APPEND("ptick-keep loop: %.2f ms/tick (serial runs %.2f, own look-ahead %.2f for %.1f items/tick, lock waits %.2f for %.2f/tick, max %llu us); adaptive: %lu of %lu ticks serial",
+				census.loop_us / 300000.0, census.serial_us / 300000.0, census.own_ahead_us / 300000.0, census.own_ahead / 300.0,
+				census.lock_wait_us / 300000.0, census.lock_waits / 300.0, census.lock_wait_max_us, census.adapt_serial_ticks, census.adapt_ticks);
+			APPEND("; parked %.2f/tick (void %.2f, dropped unparked %.2f), claims backed off %.1f/tick, kept by passed-over reads %.2f/tick, held by the gate to their point %.1f/tick",
+				census.parked / 300.0, census.park_written / 300.0, census.park_dropped / 300.0, census.backed_off / 300.0, census.weak_saved / 300.0, census.gate_held / 300.0);
+			platform_log("%s", line);
+			n = 0;
+			APPEND("ptick-keep failed reads/tick: serial write %.2f, parked at read %.2f, parked since %.2f, under way %.2f, seen not final %.2f, seen redone %.2f, updated since %.2f, begun during %.2f; strong %.2f sphere %.2f type %.2f; reader>read:",
+				census.read_why[0] / 300.0, census.read_why[1] / 300.0, census.read_why[2] / 300.0, census.read_why[3] / 300.0, census.read_why[4] / 300.0,
+				census.read_why[5] / 300.0, census.read_why[6] / 300.0, census.read_why[7] / 300.0, census.read_weak[0] / 300.0, census.read_weak[1] / 300.0, census.read_weak[2] / 300.0);
+			{
+				int r, o;
+
+				for (r = 0; r < 12; r++)
+					for (o = 0; o < 12; o++)
+						if (census.read_pairs[r][o] >= 15)
+							APPEND(" %s>%s %.2f", type_names[r], type_names[o], census.read_pairs[r][o] / 300.0);
+			}
 			platform_log("%s", line);
 			n = 0;
 		}
@@ -821,13 +987,39 @@ static int tables_ensure(void)
 		if (gen_touched_at) free(gen_touched_at);
 		if (final_at) free(final_at);
 		if (serial_seen) free(serial_seen);
+		if (parked_now) free(parked_now);
+		if (park_tick) free(park_tick);
+		if (park_first_seq) free(park_first_seq);
+		if (abort_at) free(abort_at);
+		if (park_count_of) free(park_count_of);
+		if (first_touch_seq) free(first_touch_seq);
+		if (pre_sphere) free(pre_sphere);
+		if (nb_now) free(nb_now);
+		if (nb_next) free(nb_next);
+		if (spec_done_at) free(spec_done_at);
+		if (started_at) free(started_at);
+		if (serial_strong) free(serial_strong);
+		nb_now = (struct neighbours *)calloc(count, sizeof(*nb_now));
+		nb_next = (struct neighbours *)calloc(count, sizeof(*nb_next));
+		spec_done_at = (unsigned long *)calloc(count, sizeof(*spec_done_at));
+		started_at = (unsigned long *)calloc(count, sizeof(*started_at));
+		serial_strong = (unsigned long *)calloc(count, sizeof(*serial_strong));
+		first_touch_seq = (unsigned long *)calloc(count, sizeof(*first_touch_seq));
+		pre_sphere = (struct sphere *)calloc(count, sizeof(*pre_sphere));
+		parked_now = (unsigned char *)calloc(count, sizeof(*parked_now));
+		park_tick = (unsigned long *)calloc(count, sizeof(*park_tick));
+		park_first_seq = (unsigned long *)calloc(count, sizeof(*park_first_seq));
+		abort_at = (unsigned long *)calloc(count, sizeof(*abort_at));
+		park_count_of = (unsigned *)calloc(count, sizeof(*park_count_of));
 		gen = (unsigned *)calloc(count, sizeof(*gen));
 		foreign = (unsigned *)calloc(count, sizeof(*foreign));
 		own_stamp = (unsigned *)calloc(count, sizeof(*own_stamp));
 		gen_touched_at = (unsigned long *)calloc(count, sizeof(*gen_touched_at));
 		final_at = (unsigned long *)calloc(count, sizeof(*final_at));
 		serial_seen = (unsigned long *)calloc(count, sizeof(*serial_seen));
-		if (!gen || !foreign || !own_stamp || !gen_touched_at || !final_at || !serial_seen)
+		if (!gen || !foreign || !own_stamp || !gen_touched_at || !final_at || !serial_seen ||
+			!parked_now || !park_tick || !park_first_seq || !abort_at || !park_count_of || !first_touch_seq || !pre_sphere ||
+			!nb_now || !nb_next || !spec_done_at || !started_at || !serial_strong)
 		{
 			static int said;
 
@@ -850,6 +1042,10 @@ static void gen_move(unsigned long absolute_index, unsigned delta)
 {
 	if (absolute_index < table_count)
 	{
+		/* (its tree's first speculation of the tick: numbered before its
+		generation says so and before a byte of it moves) */
+		if (gen_touched_at[absolute_index] != update_serial)
+			first_touch_seq[absolute_index] = __atomic_add_fetch(&park_seq, 1, __ATOMIC_SEQ_CST);
 		gen[absolute_index] += delta;
 		gen_touched_at[absolute_index] = update_serial;
 	}
@@ -903,11 +1099,74 @@ static __inline int item_state_cas(struct ptick_item *item, int from, int to)
 	return __atomic_compare_exchange_n(&item->state, &from, to, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
-/* (test, then test and set: a waiting core spins on its own copy of the line) */
+static int boost_wanted(void);
+
+/* the committer's boosts of a helper, counted: a helper waited for at its
+item and holding the items' lock at once is put back only when both are over */
+static int boost_depth[PTICK_THREADS_MAXIMUM];
+
+static void helper_boost(int thread, int on)
+{
+	if (thread <= 0 || thread >= PTICK_THREADS_MAXIMUM)
+		return;
+	if (on)
+	{
+		if (boost_depth[thread]++ == 0)
+			halo_mt_spin_helper_boost(thread, 1);
+	}
+	else if (boost_depth[thread] > 0 && --boost_depth[thread] == 0)
+		halo_mt_spin_helper_boost(thread, 0);
+}
+
+/* (test, then test and set: a waiting core spins on its own copy of the
+line.) The lock's word names its holder (thread slot + 1). A helper holds it
+over its scan for the next wanted root, and below the game's threads'
+priority it can lose its core there (the Vita): the COMMITTER waiting for it
+then lends it the tick's priority until it lets go (the same boost as for
+an item under way), and the wait is counted */
+static void items_lock_take_as(int slot)
+{
+	unsigned long spins = 0;
+	unsigned long long from = 0;
+	int boosted = 0, free_word;
+
+	for (;;)
+	{
+		free_word = 0;
+		if (!__atomic_load_n(&items_lock, __ATOMIC_RELAXED) &&
+			__atomic_compare_exchange_n(&items_lock, &free_word, slot + 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+			break;
+		spin_relax();
+		if (slot != 0 && (++spins & 127) == 0)
+			halo_mt_spin_helper_rest();
+		if (slot == 0 && ++spins == 64)
+		{
+			int holder = __atomic_load_n(&items_lock, __ATOMIC_RELAXED);
+
+			from = vita_host_time_us();
+			if (holder > 1 && boost_wanted())
+			{
+				boosted = holder - 1;
+				helper_boost(boosted, 1);
+			}
+		}
+	}
+	if (boosted)
+		helper_boost(boosted, 0);
+	if (from)
+	{
+		unsigned long long waited = vita_host_time_us() - from;
+
+		census.lock_waits++;
+		census.lock_wait_us += waited;
+		if (waited > census.lock_wait_max_us)
+			census.lock_wait_max_us = waited;
+	}
+}
+
 static void items_lock_take(void)
 {
-	while (__atomic_load_n(&items_lock, __ATOMIC_RELAXED) || __atomic_exchange_n(&items_lock, 1, __ATOMIC_ACQUIRE))
-		spin_relax();
+	items_lock_take_as(0);
 }
 
 static void items_lock_give(void)
@@ -1063,7 +1322,22 @@ int halo_ptick_defer_object(int what, long index)
 
 static void serial_touches(unsigned long absolute_index);
 
+static void read_note(long object_index, int weak);
+
 void halo_ptick_read_note(long object_index)
+{
+	read_note(object_index, 0);
+}
+
+/* (collisions.c) a walk's candidate: 2 before its type is tested (passed over
+by its type: nothing of it used that can change), 1 before its packed sphere
+is (passed over by where it is); a lookup of it afterwards makes it a read */
+void halo_ptick_read_candidate(long object_index, int level)
+{
+	read_note(object_index, level);
+}
+
+static void read_note(long object_index, int weak)
 {
 	struct ptick_thread *t = thread_here();
 	struct ptick_item *item;
@@ -1091,23 +1365,41 @@ void halo_ptick_read_note(long object_index)
 				if (helpers_on)
 					FENCE();
 			}
-			if (own_stamp[absolute_index])
+			if (!weak && serial_strong[absolute_index] != seq)
+			{
+				serial_strong[absolute_index] = seq;
+				if (serial_read_count < (int)(sizeof(serial_reads) / sizeof(serial_reads[0])))
+					serial_reads[serial_read_count++] = (unsigned short)absolute_index;
+				else
+					serial_read_many = 1;
+			}
+			if (own_stamp[absolute_index] && !parked_now[absolute_index])
 				serial_touches(absolute_index);
 		}
 		return;
 	}
-	if (own_stamp[absolute_index] == item->id || t->logged_stamp[absolute_index] == item->id)
+	if (own_stamp[absolute_index] == item->id)
 		return;
+	if (t->logged_stamp[absolute_index] == item->id)
+	{
+		if (t->logged_slot[absolute_index] < item->read_count && item->reads[t->logged_slot[absolute_index]].weak > weak)
+			item->reads[t->logged_slot[absolute_index]].weak = (unsigned char)weak;
+		return;
+	}
 	t->logged_stamp[absolute_index] = item->id;
+	t->logged_slot[absolute_index] = (unsigned short)item->read_count;
 	if (item->read_count < PTICK_READS_MAXIMUM)
 	{
 		struct read_entry *entry = &item->reads[item->read_count++];
 
+		entry->weak = (unsigned char)weak;
 		entry->absolute_index = (unsigned short)absolute_index;
 		entry->gen_touched = gen_touched_at[absolute_index] == update_serial;
 		entry->saw_final = final_at[absolute_index] == update_serial;
 		entry->gen = gen[absolute_index];
 		entry->foreign = foreign[absolute_index];
+		entry->park_count = park_tick[absolute_index] == update_serial ? park_count_of[absolute_index] : 0;
+		entry->parked = parked_now[absolute_index];
 		/* (helpers: the generations read before the bytes they vouch for) */
 		if (helpers_on)
 			FENCE();
@@ -1303,6 +1595,14 @@ static int tree_add(struct ptick_item *item, long object_index, unsigned long li
 	object = header->datum;
 	if (!snapshot_add(item, object_index, _snapshot_object, NULL, object, (unsigned long)header->data_size, header, limit))
 		return 0;
+	/* (a unit's Halo 2 overlays: animation state kept outside the game state, units.c) */
+	{
+		long size;
+		void *overlays = halo_ptick_unit_overlays_slot(object_index, &size);
+
+		if (overlays && size && !snapshot_add(item, object_index, _snapshot_bytes, NULL, overlays, (unsigned long)size, NULL, limit))
+			return 0;
+	}
 	/* the attachments: the lights (their position half is written in the
 	update), the looping sounds, effects, contrails and particle systems
 	(their function values); an unused slot reads as light 0, which the
@@ -1578,20 +1878,26 @@ start, else to its own end (the committer frees in FIFO order per thread) */
 static void ring_free(struct ptick_item *item)
 {
 	struct ptick_thread *t = &threads[item->thread];
-	unsigned long head = item->ring_end;
+	unsigned long head = ~0UL;
 	int k;
 
+	/* (an item never started holds nothing; the gate starts a thread's
+	items out of index order, so the head goes to the OLDEST snapshot the
+	thread still has in the FIFO - not the next item's -, and never back) */
+	if (item->ring_end == item->ring_start)
+		return;
 	for (k = 1; k < item_count; k++)
 	{
 		struct ptick_item *other = item_at(k);
 
-		if (other->thread == item->thread && item_state(other) != _item_free)
-		{
+		if (other->thread == item->thread && other->ring_end != other->ring_start && item_state(other) != _item_free &&
+			item_state(other) != _item_reserved && other->ring_start < head)
 			head = other->ring_start;
-			break;
-		}
 	}
-	__atomic_store_n(&t->ring_head, head, __ATOMIC_RELEASE);
+	if (head == ~0UL)
+		head = item->ring_end;
+	if (head > __atomic_load_n(&t->ring_head, __ATOMIC_ACQUIRE))
+		__atomic_store_n(&t->ring_head, head, __ATOMIC_RELEASE);
 }
 
 /* the oldest item freed (the committer's) */
@@ -1609,6 +1915,7 @@ static void item_pop_head(void)
 	item_unstamp(item);
 	ring_free(item);
 	item_set_state(item, _item_free);
+	__atomic_add_fetch(&gate_epoch, 1, __ATOMIC_RELEASE);
 	item_head = (item_head + 1) % PTICK_ITEMS_MAXIMUM;
 	__atomic_store_n(&item_count, item_count - 1, __ATOMIC_RELEASE);
 	items_lock_give();
@@ -1644,16 +1951,15 @@ static int point_wanted(void)
 
 static int boost_wanted(void)
 {
-	static int wanted = -1;
+	const char *setting = HALO_ENV_ONCE("HALO_PTICK_BOOST");
 
-	if (wanted < 0)
-		wanted = !(getenv("HALO_PTICK_BOOST") && atoi(getenv("HALO_PTICK_BOOST")) == 0);
-	return wanted;
+	return setting ? atoi(setting) : 1;
 }
 
 static void item_settle(struct ptick_item *item)
 {
 	unsigned long long from = 0;
+	unsigned long spins = 0;
 	int state, boosted = 0;
 
 	for (;;)
@@ -1668,6 +1974,15 @@ static void item_settle(struct ptick_item *item)
 			}
 			continue;
 		}
+		if (state == _item_reserved)
+		{
+			if (item_state_cas(item, _item_reserved, _item_stolen))
+			{
+				census.gate_held++;
+				break;
+			}
+			continue;
+		}
 		if (state != _item_started)
 			break;
 		if (!from)
@@ -1677,15 +1992,19 @@ static void item_settle(struct ptick_item *item)
 			worker; at the tick's priority it finishes its item) */
 			if (boost_wanted() && item->thread > 0)
 			{
-				halo_mt_spin_helper_boost(item->thread, 1);
+				helper_boost(item->thread, 1);
 				boosted = 1;
 				census.boosts++;
 			}
 		}
 		spin_relax();
+		/* (the helper drops a boost itself as its item ends, mt_spin.c: one
+		given as it finished the item before is gone - given again) */
+		if (boosted && (++spins & 1023) == 0)
+			halo_mt_spin_helper_boost(item->thread, 1);
 	}
 	if (boosted)
-		halo_mt_spin_helper_boost(item->thread, 0);
+		helper_boost(item->thread, 0);
 	if (from)
 	{
 		unsigned long long waited = vita_host_time_us() - from;
@@ -1695,6 +2014,52 @@ static void item_settle(struct ptick_item *item)
 		if (waited > census.wait_max_us)
 			census.wait_max_us = waited;
 	}
+}
+
+/* HALO_PTICK_OWN_AHEAD=0 turns this off. The committer at a root whose item
+a helper has under way: instead of only waiting it takes the next wanted
+root itself as a look-ahead item (as a helper would: claimed in index order
+under the lock, speculated on the committer's ring, validated at its own
+point), until the head item is done or the window is full. Without it the
+committer - the one thread sure of its core - idled behind every item the
+helpers had started: once it caught up the loop ran at the helpers' pace
+(the dev Vita, b30: 47 waits a tick, 12.9 ms). The helper is lent the tick's
+priority meanwhile as for a plain wait (HALO_PTICK_BOOST=2: only once the
+committer has run one item of its own and the head is still under way). */
+static int committer_ahead(void);
+
+static int own_ahead_wanted(void)
+{
+	const char *setting = HALO_ENV_ONCE("HALO_PTICK_OWN_AHEAD");
+
+	return !(setting && atoi(setting) == 0);
+}
+
+static void item_settle_at_point(struct ptick_item *item)
+{
+	if (helpers_on && item->thread > 0 && item_state(item) == _item_started && own_ahead_wanted())
+	{
+		int boosted = 0, lazy = boost_wanted() == 2;
+
+		if (boost_wanted() && !lazy)
+		{
+			helper_boost(item->thread, 1);
+			boosted = 1;
+			census.boosts++;
+		}
+		while (item_state(item) == _item_started && committer_ahead())
+		{
+			if (!boosted && boost_wanted() && item_state(item) == _item_started)
+			{
+				helper_boost(item->thread, 1);
+				boosted = 1;
+				census.boosts++;
+			}
+		}
+		if (boosted)
+			helper_boost(item->thread, 0);
+	}
+	item_settle(item);
 }
 
 /* ---------- the chains: the units' globals and the seeds */
@@ -1716,7 +2081,7 @@ static void chains_begin(struct ptick_thread *t, struct ptick_item *item, int in
 	then stands on what came before it) */
 	if (in_fifo)
 	{
-		items_lock_take();
+		items_lock_take_as(t->index);
 		count = item_count;
 		for (k = count - 1; k >= 0 && item_at(k) != item; k--)
 			;
@@ -1954,6 +2319,8 @@ static int speculate(struct ptick_thread *t, struct ptick_item *item, int (*upda
 	item->outcome = _ptick_abort_none;
 	item->abort_name = NULL;
 	item->started_us = vita_host_time_us();
+	if (in_fifo && (unsigned long)(unsigned short)item->absolute_index < table_count)
+		started_at[(unsigned short)item->absolute_index] = update_serial;
 	if (!snapshot_take(t, item, item->object_index))
 	{
 		run->item = NULL;
@@ -1964,7 +2331,16 @@ static int speculate(struct ptick_thread *t, struct ptick_item *item, int (*upda
 	t->tally.snapshot_bytes += item->used;
 	for (k = 0; k < item->count; k++)
 		if (item->entries[k].kind == _snapshot_object && absolute_of(item->entries[k].index) < table_count)
+		{
+			/* (the object's sphere before this speculation, from the snapshot:
+			item_validate's passed-over candidates) */
+			const struct object_datum *before = (const struct object_datum *)(item->ring + item->entries[k].offset);
+
+			pre_sphere[absolute_of(item->entries[k].index)].center = before->object.bounding_sphere_center;
+			pre_sphere[absolute_of(item->entries[k].index)].radius = before->object.bounding_sphere_radius;
 			own_stamp[absolute_of(item->entries[k].index)] = item->id;
+		}
+	FENCE();
 	tree_gen_move(item, 1);
 	FENCE();
 	/* (Halo 2) the loop's bracket before a root's update: woken cleared (the
@@ -1991,6 +2367,8 @@ static int speculate(struct ptick_thread *t, struct ptick_item *item, int (*upda
 		t->speculating = 0;
 		halo_ptick_speculating = was_speculating;
 		chains_end(t, item);
+		FENCE();
+		item->park_seq_end = __atomic_load_n(&park_seq, __ATOMIC_SEQ_CST);
 		item->relink_at_end = relink_seq;
 		item->serial_at_end = serial_seq;
 		if (lookahead > 0 && v4_wanted())
@@ -2000,7 +2378,10 @@ static int speculate(struct ptick_thread *t, struct ptick_item *item, int (*upda
 		item->us = vita_host_time_us() - item->started_us;
 		t->tally.spec_us += item->us;
 		run->item = NULL;
+		if (in_fifo && (unsigned long)(unsigned short)item->absolute_index < table_count)
+			spec_done_at[(unsigned short)item->absolute_index] = update_serial;
 		item_set_state(item, _item_speculated);
+		__atomic_add_fetch(&gate_epoch, 1, __ATOMIC_RELEASE);
 		return _ptick_abort_none;
 	}
 	/* the guard's longjmp: whatever the run left open (the phase stack,
@@ -2019,6 +2400,8 @@ static int speculate(struct ptick_thread *t, struct ptick_item *item, int (*upda
 	snapshot_restore(item);
 	FENCE();
 	tree_gen_move(item, 1);
+	if ((unsigned long)(unsigned short)item->absolute_index < table_count)
+		abort_at[(unsigned short)item->absolute_index] = update_serial;
 	item->outcome = run->abort_reason;
 	item->abort_name = run->abort_name;
 	item->us = vita_host_time_us() - item->started_us;
@@ -2049,6 +2432,70 @@ static void root_trace(long object_index, short type, const char *what)
 
 /* ---------- the DRY run (HALO_PTICK=1) */
 
+/* HALO_PTICK_CHECK_STATICS=1 (DRY + CHECK, a Linux debug build's tool): the
+program's own data and bss copied before a root's speculative run and
+compared after it - what a speculation changes OUTSIDE the game state (a
+static, a memo, a counter: nothing the tree's snapshot puts back, and
+nothing the arena compare sees). Each address is named once
+("ptick-statics"; nm on the binary gives the symbol); this file's own
+bookkeeping and the profilers' counters show up too. */
+#if defined(__linux__) && !defined(__vita__)
+extern char __data_start[], _end[];
+static unsigned char *statics_copy;
+static uintptr_t statics_seen[512];
+static int statics_seen_count;
+
+static int statics_wanted(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0)
+		wanted = getenv("HALO_PTICK_CHECK_STATICS") && atoi(getenv("HALO_PTICK_CHECK_STATICS"));
+	return wanted;
+}
+
+static void statics_before(void)
+{
+	unsigned long size = (unsigned long)(_end - __data_start);
+
+	if (!statics_copy)
+		statics_copy = (unsigned char *)malloc(size);
+	if (statics_copy)
+		memcpy(statics_copy, __data_start, size);
+}
+
+static void statics_after(long object_index, short type)
+{
+	unsigned long size = (unsigned long)(_end - __data_start), o;
+	const unsigned char *now = (const unsigned char *)__data_start;
+
+	if (!statics_copy || !memcmp(statics_copy, now, size))
+		return;
+	for (o = 0; o + 4 <= size; o += 4)
+	{
+		uintptr_t address = (uintptr_t)(now + o);
+		int k;
+
+		if (!memcmp(statics_copy + o, now + o, 4))
+			continue;
+		/* (this file's copy pointer itself, and what was named already - by 16 bytes) */
+		for (k = 0; k < statics_seen_count; k++)
+			if (statics_seen[k] == (address & ~(uintptr_t)15))
+				break;
+		if (k < statics_seen_count || statics_seen_count >= 512)
+			continue;
+		statics_seen[statics_seen_count++] = address & ~(uintptr_t)15;
+		platform_log("ptick-statics: tick %ld root %lx %s: %p was %02x%02x%02x%02x now %02x%02x%02x%02x",
+			game_time_get(), (unsigned long)object_index, type_names[type & (CENSUS_TYPES - 1)], (void *)address,
+			statics_copy[o + 3], statics_copy[o + 2], statics_copy[o + 1], statics_copy[o], now[o + 3], now[o + 2], now[o + 1], now[o]);
+	}
+}
+#else
+static int statics_wanted(void) { return 0; }
+static void statics_before(void) {}
+static void statics_after(long object_index, short type) { (void)object_index; (void)type; }
+#endif
+
 void halo_ptick_dry_run(long object_index, short type, int (*update)(long object_index))
 {
 	unsigned long long started = vita_host_time_us();
@@ -2064,6 +2511,9 @@ void halo_ptick_dry_run(long object_index, short type, int (*update)(long object
 	census.by_type_roots[type & (CENSUS_TYPES - 1)]++;
 	census.last_type = type;
 	census.last_hits = 0;
+	census.last_outcome = _ptick_abort_none;
+	if (!type_speculated(type) || !slot_speculated((long)absolute_of(object_index)))
+		return;
 	if (check_enabled())
 	{
 		check_count = halo_tick_hash_allocations_now(check_before, CHECK_ALLOCATIONS - 2);
@@ -2074,7 +2524,16 @@ void halo_ptick_dry_run(long object_index, short type, int (*update)(long object
 	item->thread = 0;
 	item->id = ++next_item_id;
 	t->ring_head = t->ring_tail = 0;
+	if (statics_wanted() && check_enabled())
+		statics_before();
 	outcome = speculate(t, item, update, soft_mask(), 0);
+	if (statics_wanted() && check_enabled())
+	{
+		/* (compared with the tree put back, as the serial run will find things) */
+		if (outcome == _ptick_abort_none)
+			snapshot_restore(item);
+		statics_after(object_index, type);
+	}
 	if (outcome == _ptick_abort_tree_too_big)
 	{
 		census.trees_too_big++;
@@ -2214,7 +2673,175 @@ void halo_ptick_dry_note_time(long object_index, unsigned long long us)
 		census.abort_us[census.last_outcome] += us;
 }
 
+/* ---------- the ready gate */
+
+static int gate_wanted(void)
+{
+	const char *setting = HALO_ENV_ONCE("HALO_PTICK_GATE");
+
+	return !(setting && atoi(setting) == 0);
+}
+
+/* an object's root slot (its tree's update is that root's) */
+static unsigned long root_slot_of(unsigned long absolute_index)
+{
+	int guard = 0;
+
+	while (absolute_index < table_count && guard++ < 8)
+	{
+		struct object_header_datum *header = (struct object_header_datum *)((char *)object_header_data->data + object_header_data->size * absolute_index);
+		struct object_datum *object = header->identifier ? header->datum : NULL;
+
+		if (!object || object->object.parent_object_index == NONE)
+			break;
+		absolute_index = (unsigned long)(object->object.parent_object_index & 0xFFFF);
+	}
+	return absolute_index;
+}
+
+static struct neighbours *nb_entry(unsigned long slot)
+{
+	struct neighbours *entry = &nb_next[slot];
+
+	if (entry->tick != update_serial)
+	{
+		entry->tick = update_serial;
+		entry->count = entry->known = entry->many = 0;
+	}
+	return entry;
+}
+
+static void nb_put(unsigned long slot, unsigned long other)
+{
+	struct neighbours *entry = nb_entry(slot);
+	int k;
+
+	for (k = 0; k < entry->count; k++)
+		if (entry->roots[k] == (unsigned short)other)
+			return;
+	if (entry->count < PTICK_NEIGHBOURS)
+		entry->roots[entry->count++] = (unsigned short)other;
+	else
+		entry->many = 1;
+}
+
+/* (the committer) a root's update is known: its entry for the next tick */
+static void nb_known(unsigned long slot)
+{
+	struct neighbours *entry;
+
+	if (slot >= table_count)
+		return;
+	entry = nb_entry(slot);
+	entry->known = 1;
+	entry->identifier = (unsigned short)((struct object_header_datum *)((char *)object_header_data->data + object_header_data->size * slot))->identifier;
+}
+
+/* (the committer) the root in `slot` read the object in `read` */
+static void nb_read(unsigned long slot, unsigned long read)
+{
+	unsigned long other;
+
+	if (slot >= table_count || read >= table_count)
+		return;
+	other = root_slot_of(read);
+	if (other == slot || other >= table_count)
+		return;
+	nb_put(slot, other);
+	nb_put(other, slot);
+}
+
+/* whether the root in `slot` may be speculated now (any thread; the tables it
+reads are last tick's and the states' stamps: a stale answer costs a rerun) */
+static int root_ready(long slot, long object_index)
+{
+	const struct neighbours *entry;
+	long point = committer_abs;
+	int k;
+
+	if (!gate_wanted())
+		return 1;
+	if ((unsigned long)slot >= table_count)
+		return 0;
+	entry = &nb_now[slot];
+	if (entry->tick != nb_now_serial || !entry->known || entry->many ||
+		entry->identifier != (unsigned short)((unsigned long)object_index >> 16))
+		return 0;
+	for (k = 0; k < entry->count; k++)
+	{
+		long other = entry->roots[k];
+
+		if (other < slot)
+		{
+			if (other < point || spec_done_at[other] == update_serial)
+				continue;
+			return 0;
+		}
+		if (started_at[other] == update_serial)
+			return 0;
+	}
+	return 1;
+}
+
+static void item_undone(struct ptick_item *item)
+{
+	if ((unsigned long)(unsigned short)item->absolute_index < table_count)
+		spec_done_at[(unsigned short)item->absolute_index] = 0;
+}
+
+/* HALO_PTICK_TYPES=<mask of object types> (all by default): only roots of
+these types are speculated, the others run serially at their point (a
+bisecting switch: which kind of root's speculation leaves something behind) */
+static int type_speculated(short type)
+{
+	const char *setting = HALO_ENV_ONCE("HALO_PTICK_TYPES");
+
+	return !setting || ((strtoul(setting, NULL, 0) >> (type & 31)) & 1);
+}
+
+/* HALO_PTICK_SLOTS=from-to (the same switch by header slot; "!from-to": all but) */
+static int slot_speculated(long absolute_index)
+{
+	const char *setting = HALO_ENV_ONCE("HALO_PTICK_SLOTS");
+	long from, to;
+	int inverted;
+
+	if (!setting || !*setting)
+		setting = "0-65535";
+	inverted = *setting == '!';
+	if (sscanf(setting + inverted, "%ld-%ld", &from, &to) != 2)
+		return 1;
+	if ((absolute_index >= from && absolute_index <= to) == inverted)
+		return 0;
+	/* HALO_PTICK_TICKS=from-to: and only in these ticks */
+	{
+		const char *ticks = HALO_ENV_ONCE("HALO_PTICK_TICKS");
+
+		if (ticks && sscanf(ticks, "%ld-%ld", &from, &to) == 2 && (game_time_get() < from || game_time_get() > to))
+			return 0;
+	}
+	return 1;
+}
+
 /* ---------- the helpers (P3): the look-ahead items taken by the tick's spinning helpers */
+
+/* HALO_PTICK_ABORT_BACKOFF=n (16; 0 off): a root whose speculation ABORTED
+(a guard: a grouped device, a firing weapon's sound, a creation) is not
+claimed again for n ticks - it runs serially at its point meanwhile, as it
+would have after the abort, without the snapshot, the restore and a window
+slot (Cairo: 32-39 of 55 roots a tick aborted every tick, the machines).
+Which roots are speculated never changes a result. */
+static int claim_backed_off(long absolute_index)
+{
+	const char *setting = HALO_ENV_ONCE("HALO_PTICK_ABORT_BACKOFF");
+	unsigned long ticks = setting ? (unsigned long)atol(setting) : 16;
+
+	if (!ticks || (unsigned long)absolute_index >= table_count || !abort_at[absolute_index] ||
+		update_serial - abort_at[absolute_index] > ticks)
+		return 0;
+	__atomic_add_fetch(&census.backed_off, 1, __ATOMIC_RELAXED);
+	return 1;
+}
 
 static int helper_take(void *context, int thread);
 
@@ -2280,8 +2907,19 @@ static void helper_speculate(struct ptick_thread *t, struct ptick_item *item)
 		for (k = 0; k < count; k++)
 			if (list[k] < table_count && serial_seen[list[k]] == seq)
 			{
-				while (__atomic_load_n(&serial_seq, __ATOMIC_SEQ_CST) == seq && item_state(item) == _item_claimed)
-					spin_relax();
+				{
+					/* (a wait for the committer: never a pure spin - this
+					helper may sit, boosted, on the core of a thread the
+					committer's run itself waits for: the marker lock's holder) */
+					unsigned long spins = 0;
+
+					while (__atomic_load_n(&serial_seq, __ATOMIC_SEQ_CST) == seq && item_state(item) == _item_claimed)
+					{
+						spin_relax();
+						if ((++spins & 127) == 0)
+							halo_mt_spin_helper_rest();
+					}
+				}
 				break;
 			}
 	}
@@ -2302,67 +2940,155 @@ static void helper_speculate(struct ptick_thread *t, struct ptick_item *item)
 
 /* mt_spin.h's take: the next wanted root claimed under the lock (the scan
 index is the committer's too: it moves it past its serial point) */
+/* the next root for thread t (helpers and the committer's own look-ahead):
+the lowest reserved item whose root is ready, else new slots reserved - in
+index order: the FIFO stays sorted - until one is ready or the window is
+full. The item comes back CLAIMED for t (its ring, nothing touched yet). */
+static struct ptick_item *claim_ready(struct ptick_thread *t)
+{
+	struct ptick_item *item = NULL;
+	long object_index = NONE, absolute_index;
+	short type = 0;
+	int k;
+
+	items_lock_take_as(t->index);
+	if (phase_stop || !items || !object_header_data)
+	{
+		items_lock_give();
+		return NULL;
+	}
+	for (k = 0; k < item_count; k++)
+	{
+		struct ptick_item *pending = item_at(k);
+
+		if (item_state(pending) == _item_reserved && root_ready((long)(unsigned short)pending->absolute_index, pending->object_index))
+		{
+			item = pending;
+			break;
+		}
+	}
+	while (!item && item_count < lookahead)
+	{
+		struct ptick_item *slot;
+
+		for (;;)
+		{
+			{
+				long point = __atomic_load_n(&committer_abs, __ATOMIC_SEQ_CST);
+
+				if (scan_absolute_index <= point)
+					scan_absolute_index = point + 1;
+			}
+			if (scan_absolute_index >= object_header_data->count)
+			{
+				absolute_index = NONE;
+				break;
+			}
+			/* (the far window: the helpers start m slots past the committer's
+			point; the roots between are the committer's, at the point) */
+			if (far_window > 0 && scan_absolute_index < committer_abs + far_window)
+				scan_absolute_index = committer_abs + far_window;
+			absolute_index = scan_absolute_index++;
+			/* (a root that is in a pending item's tree already - a weapon a unit's
+			speculation dropped - is left to its serial point: one item per object) */
+			if ((unsigned long)absolute_index < table_count && own_stamp[absolute_index])
+				continue;
+			if (claim_backed_off(absolute_index))
+				continue;
+			if (helper_wanted(absolute_index, &object_index, &type) && type_speculated(type) && slot_speculated(absolute_index))
+				break;
+		}
+		if (absolute_index == NONE)
+			break;
+		slot = item_slot();
+		if (!slot)
+		{
+			/* (the FIFO full: the window closes until the committer pops) */
+			scan_absolute_index = absolute_index;
+			break;
+		}
+		item_init(slot, object_index, absolute_index, type);
+		slot->thread = 0;
+		slot->ring = threads[0].ring;
+		slot->ring_size = threads[0].ring_size;
+		slot->ring_start = slot->ring_end = 0;
+		slot->id = ++next_item_id;
+		item_set_state(slot, _item_reserved);
+		item_counted();
+		if (root_ready(absolute_index, object_index))
+			item = slot;
+	}
+	if (item)
+	{
+		item->thread = t->index;
+		item->ring = t->ring;
+		item->ring_size = t->ring_size;
+		item->ring_start = item->ring_end = t->ring_tail;
+		/* (the committer may have stolen it at its point meanwhile; or passed
+		its slot as this claim was made - its point moves without the lock -:
+		the item is given up, the loop drops it) */
+		if (!item_state_cas(item, _item_reserved, _item_claimed))
+		{
+			item->ring_start = item->ring_end = 0;
+			item = NULL;
+		}
+		else if ((long)(unsigned short)item->absolute_index <= __atomic_load_n(&committer_abs, __ATOMIC_SEQ_CST) &&
+			item_state_cas(item, _item_claimed, _item_stolen))
+		{
+			item->ring_start = item->ring_end = 0;
+			item = NULL;
+		}
+	}
+	items_lock_give();
+	return item;
+}
+
+/* mt_spin.h's take: 0 ran an item, 1 the phase is over, 2 nothing now */
 static int helper_take(void *context, int thread)
 {
 	struct ptick_thread *t = helper_thread(thread);
 	struct ptick_item *item;
-	long object_index, absolute_index;
-	short type;
 
 	(void)context;
 	if (!t || phase_stop)
 		return 1;
-	if (items_pending() >= lookahead)
-		return 2;
-	items_lock_take();
-	if (phase_stop || !items)
 	{
-		items_lock_give();
-		return 1;
-	}
-	if (item_count >= lookahead)
-	{
-		items_lock_give();
-		return 2;
-	}
-	for (;;)
-	{
-		if (!object_header_data || scan_absolute_index >= object_header_data->count)
+		unsigned long epoch = __atomic_load_n(&gate_epoch, __ATOMIC_ACQUIRE);
+
+		if (epoch == t->gate_seen)
+			return 2;
+		item = claim_ready(t);
+		if (!item)
 		{
-			items_lock_give();
-			return 1;
+			t->gate_seen = epoch;
+			return phase_stop ? 1 : 2;
 		}
-		/* (the far window: the helpers start m slots past the committer's
-		point; the roots between are the committer's, at the point) */
-		if (far_window > 0 && scan_absolute_index < committer_abs + far_window)
-			scan_absolute_index = committer_abs + far_window;
-		absolute_index = scan_absolute_index++;
-		/* (a root that is in a pending item's tree already - a weapon a unit's
-		speculation dropped - is left to its serial point: one item per object) */
-		if ((unsigned long)absolute_index < table_count && own_stamp[absolute_index])
-			continue;
-		if (helper_wanted(absolute_index, &object_index, &type))
-			break;
 	}
-	item = item_slot();
-	if (!item)
-	{
-		/* (the FIFO full: the window closes until the committer pops) */
-		scan_absolute_index = absolute_index;
-		items_lock_give();
-		return 2;
-	}
-	item_init(item, object_index, absolute_index, type);
-	item->thread = t->index;
-	item->ring = t->ring;
-	item->ring_size = t->ring_size;
-	item->ring_start = item->ring_end = t->ring_tail;
-	item->id = ++next_item_id;
-	item_set_state(item, _item_claimed);
-	item_counted();
-	items_lock_give();
 	helper_speculate(t, item);
 	return 0;
+}
+
+/* (item_settle_at_point) the committer's own look-ahead item: 1 when it ran one */
+static int committer_ahead(void)
+{
+	struct ptick_thread *t = committer();
+	struct ptick_item *item;
+	unsigned long long from;
+
+	if (!helpers_on || phase_stop || !t->ring || !items || !object_header_data)
+		return 0;
+	item = claim_ready(t);
+	if (!item)
+		return 0;
+	item_set_state(item, _item_started);
+	from = vita_host_time_us();
+	if (speculate(t, item, helper_update, RANDOM_BITS, 1) == _ptick_abort_tree_too_big)
+		t->tally.trees_too_big++;
+	else
+		t->tally.ahead++;
+	census.own_ahead++;
+	census.own_ahead_us += vita_host_time_us() - from;
+	return 1;
 }
 
 /* ---------- KEEP (HALO_PTICK=2): the serial side of the loop */
@@ -2382,7 +3108,10 @@ void halo_ptick_objects_update_begin(int allow_lookahead,
 	(object_drawn_within, the sleep rule) must answer as they do with a tick
 	thread, where the tick is the mutator throughout. Cleared at the loop's
 	end: the render that follows on this thread keeps its own view) */
-	if (halo_ptick_mode() != 0 && !halo_epoch_threaded && !halo_mutator_stack_low)
+	adapt_decide();
+	loop_started_us = vita_host_time_us();
+	halo_ptick_loop_open = halo_ptick_mode() != 0;
+	if (base_mode() != 0 && !halo_epoch_threaded && !halo_mutator_stack_low)
 	{
 		thread_register(0);
 		if (threads[0].stack_high)
@@ -2404,6 +3133,14 @@ void halo_ptick_objects_update_begin(int allow_lookahead,
 		halo_ptick_speculating = 0;
 		halo_ptick_logging = 0;
 		return;
+	}
+	/* (the ready gate: what the roots read in the last loop predicts this one) */
+	{
+		struct neighbours *swap = nb_now;
+
+		nb_now = nb_next;
+		nb_next = swap;
+		nb_now_serial = update_serial;
 	}
 	update_serial++;
 	setting = HALO_ENV_ONCE("HALO_PTICK_LOOKAHEAD");
@@ -2436,6 +3173,7 @@ void halo_ptick_objects_update_begin(int allow_lookahead,
 	phase_stop = 0;
 	helpers_on = 0;
 	committer_abs = 0;
+	__atomic_add_fetch(&gate_epoch, 1, __ATOMIC_RELEASE);
 	{
 		static int far = -1;
 
@@ -2486,16 +3224,267 @@ static int tree_list(long object_index, unsigned short *out, int count, int maxi
 	return count;
 }
 
+/* ---------- the parks (HALO_PTICK_PARK=0: off, the drop as before)
+
+A serial run on the committer that READS an object of a pending speculation
+must see that tree as it was before the speculation (the serial order: the
+pending root is a later one). The tree's snapshot is put back for the run -
+and that used to be the end of the item (dropped, rerun at its point; on the
+dev Vita 24 of b30's 108 roots a tick, each rerun touching more). But the
+speculation's result is as good as it was: so its bytes are PARKED aside
+(the committer's buffer), and when the serial run ends they go back - unless
+the run WROTE into the tree (its bytes then differ from the snapshot: the
+old drop, the bytes staying as the run left them). The item's validity at
+its own point is what it was: its reads (V2), its queries (V3) and the
+chains say whether the serial run changed anything it had used.
+
+Another thread's speculation may read the parked objects meanwhile: bytes
+of the tree BEFORE its speculation where that reader's serial point has it
+after. So: a read of an object parked at that moment is invalid; and a read
+logged before a park is valid only if the reader's whole run had ended
+before the object's first park of the tick (park_seq, taken at each run's
+end after its last read; a park takes its number before it moves a byte). */
+struct park_record
+{
+	struct ptick_item *item;
+	unsigned long offset;
+	struct object_header_datum headers[PTICK_TREE_MAXIMUM];
+	struct object_bounds bounds[PTICK_TREE_MAXIMUM];
+	unsigned char gone[PTICK_TREE_MAXIMUM];
+};
+static struct park_record *parks;
+static int parks_open;
+static unsigned char *park_buffer;
+static unsigned long park_size, park_used;
+
+static int park_wanted(void)
+{
+	const char *setting = HALO_ENV_ONCE("HALO_PTICK_PARK");
+
+	return !(setting && atoi(setting) == 0);
+}
+
+/* (a serial run's read hook; the item speculated and at rest) 1 when parked */
+static int item_park(struct ptick_item *item)
+{
+	struct park_record *record;
+	unsigned long sequence, first;
+	int k;
+
+	if (item->compacted || !item->count || parks_open >= PTICK_ITEMS_MAXIMUM)
+		return 0;
+	if (!parks)
+		parks = (struct park_record *)malloc(PTICK_ITEMS_MAXIMUM * sizeof(*parks));
+	if (!park_buffer)
+	{
+		park_size = ring_bytes_setting();
+		park_buffer = (unsigned char *)malloc(park_size);
+	}
+	if (!parks || !park_buffer || park_used + item->used > park_size)
+		return 0;
+	record = &parks[parks_open];
+	record->item = item;
+	record->offset = park_used;
+	first = item->entries[0].offset;
+	sequence = __atomic_add_fetch(&park_seq, 1, __ATOMIC_SEQ_CST);
+	for (k = 0; k < item->count; k++)
+	{
+		unsigned long a;
+
+		if (item->entries[k].kind != _snapshot_object || (a = absolute_of(item->entries[k].index)) >= table_count)
+			continue;
+		if (park_tick[a] != update_serial)
+		{
+			park_count_of[a] = 0;
+			park_first_seq[a] = sequence;
+			park_tick[a] = update_serial;
+		}
+		park_count_of[a]++;
+		parked_now[a] = 1;
+	}
+	FENCE();
+	for (k = 0; k < item->count; k++)
+	{
+		struct snapshot_entry *entry = &item->entries[k];
+		struct object_header_datum *header;
+		void *base = entry_base(entry, &header);
+
+		record->gone[k] = base == NULL;
+		if (!base)
+			continue;
+		memcpy(park_buffer + record->offset + (entry->offset - first), base, entry->size);
+		if (entry->kind == _snapshot_object)
+		{
+			record->headers[k] = *header;
+			if (absolute_of(entry->index) < OBJECT_BOUNDS_CACHE_ENTRIES)
+				record->bounds[k] = object_bounds_cache[absolute_of(entry->index)];
+		}
+	}
+	snapshot_restore(item);
+	FENCE();
+	park_used += item->used;
+	parks_open++;
+	census.parked++;
+	return 1;
+}
+
+/* (the serial run over) the parked trees back as their speculations left
+them; one the run wrote into is void */
+static void parks_end(void)
+{
+	int p, k;
+
+	for (p = 0; p < parks_open; p++)
+	{
+		struct park_record *record = &parks[p];
+		struct ptick_item *item = record->item;
+		unsigned long first = item->entries[0].offset;
+		unsigned long marker_at = offsetof(struct object_datum, object.magic_number);
+		unsigned long cached_at = offsetof(struct object_datum, object.cached_render_state_index);
+		int written = item->compacted;
+
+		for (k = 0; k < item->count; k++)
+		{
+			struct snapshot_entry *entry = &item->entries[k];
+			struct object_header_datum *header;
+			const unsigned char *base = (const unsigned char *)entry_base(entry, &header);
+			const unsigned char *before = item->ring + entry->offset;
+
+			if (!base || record->gone[k])
+			{
+				written = 1;
+				break;
+			}
+			if (entry->kind == _snapshot_object)
+			{
+				/* (the marker stamp and the render's cached state index are
+				scratch: the run's own walks stamp what they pass) */
+				unsigned long from = marker_at < cached_at ? marker_at : cached_at, to = marker_at < cached_at ? cached_at : marker_at;
+
+				if (header->identifier != entry->header.identifier || header->flags != entry->header.flags ||
+					header->type != entry->header.type || header->cluster_index != entry->header.cluster_index ||
+					header->data_size != entry->header.data_size)
+					written = 1;
+				else if (to + sizeof(long) > entry->size)
+					written = memcmp(base, before, entry->size) != 0;
+				else
+					written = memcmp(base, before, from) != 0 ||
+						memcmp(base + from + sizeof(long), before + from + sizeof(long), to - from - sizeof(long)) != 0 ||
+						memcmp(base + to + sizeof(long), before + to + sizeof(long), entry->size - to - sizeof(long)) != 0;
+			}
+			else
+				written = memcmp(base, before, entry->size) != 0;
+			if (written)
+				break;
+		}
+		if (written)
+		{
+			static int reports;
+
+			if (log_enabled() && reports < 30 && !item->compacted && k < item->count)
+			{
+				struct snapshot_entry *entry = &item->entries[k];
+				struct object_header_datum *header;
+				const unsigned char *base = (const unsigned char *)entry_base(entry, &header);
+				const unsigned char *before = item->ring + entry->offset;
+				unsigned long o = 0;
+
+				if (base)
+					for (o = 0; o < entry->size && (base[o] == before[o] || (entry->kind == _snapshot_object &&
+						((o >= marker_at && o < marker_at + sizeof(long)) || (o >= cached_at && o < cached_at + sizeof(long))))); o++)
+						;
+				reports++;
+				platform_log("ptick-park: tick %ld serial root %lx wrote into the parked tree of root %lx: entry %d kind %d index %lx %s offset %lu of %lu (header flags %x/%x cluster %d/%d)",
+					game_time_get(), (unsigned long)serial.object_index, (unsigned long)item->object_index, k, entry->kind, (unsigned long)entry->index,
+					!base ? "gone" : record->gone[k] ? "was gone" : "bytes", o, entry->size,
+					base && header ? header->flags : 0, entry->header.flags, base && header ? header->cluster_index : 0, entry->header.cluster_index);
+			}
+			item_unstamp(item);
+			FENCE();
+			tree_gen_move(item, 2);
+			item->outcome = _ptick_abort_other;
+			item->abort_name = "serial touch";
+			item_undone(item);
+			item_set_state(item, _item_aborted);
+			census.park_written++;
+		}
+		else
+		{
+			for (k = 0; k < item->count; k++)
+			{
+				struct snapshot_entry *entry = &item->entries[k];
+				struct object_header_datum *header;
+				unsigned char *base = (unsigned char *)entry_base(entry, &header);
+				unsigned char *after = park_buffer + record->offset + (entry->offset - first);
+
+				if (!base)
+					continue;
+				if (entry->kind == _snapshot_object)
+				{
+					header->identifier = record->headers[k].identifier;
+					header->flags = record->headers[k].flags;
+					header->type = record->headers[k].type;
+					header->cluster_index = record->headers[k].cluster_index;
+					header->data_size = record->headers[k].data_size;
+					if (absolute_of(entry->index) < OBJECT_BOUNDS_CACHE_ENTRIES)
+						object_bounds_cache[absolute_of(entry->index)] = record->bounds[k];
+					if (marker_at + sizeof(long) <= entry->size)
+						memcpy(after + marker_at, base + marker_at, sizeof(long));
+					if (cached_at + sizeof(long) <= entry->size)
+						memcpy(after + cached_at, base + cached_at, sizeof(long));
+				}
+				memcpy(base, after, entry->size);
+			}
+		}
+		FENCE();
+		for (k = 0; k < item->count; k++)
+		{
+			unsigned long a;
+
+			if (item->entries[k].kind == _snapshot_object && (a = absolute_of(item->entries[k].index)) < table_count)
+				parked_now[a] = 0;
+		}
+	}
+	parks_open = 0;
+	park_used = 0;
+}
+
+/* (the serial side, the hook off) an event for every object of the tree with
+the bounding sphere it has now */
+static void tree_sphere_events(long object_index)
+{
+	struct object_header_datum *header;
+	struct object_datum *object;
+	int guard = 0;
+
+	while (object_index != NONE && guard++ < PTICK_TREE_MAXIMUM)
+	{
+		header = (struct object_header_datum *)datum_try_and_get(object_header_data, object_index);
+		if (!header || !header->datum)
+			return;
+		object = header->datum;
+		halo_ptick_relink_event(&object->object.bounding_sphere_center, object->object.bounding_sphere_radius);
+		if (object->object.first_child_object_index != NONE)
+			tree_sphere_events(object->object.first_child_object_index);
+		if (object->object.parent_object_index == NONE)
+			return;
+		object_index = object->object.next_object_index;
+	}
+}
+
 /* a serial update of a root is about to run on the committer */
 static void serial_begin(long object_index)
 {
 	int k;
 
+	serial_started_us = vita_host_time_us();
 	if (!lookahead)
 		return;
 	serial.open = 1;
 	serial.object_index = object_index;
 	serial.created_count = 0;
+	serial_read_count = 0;
+	serial_read_many = 0;
 	serial.count = tree_list(object_index, serial.absolute_indices, 0, PTICK_TREE_MAXIMUM);
 	for (k = 0; k < serial.count; k++)
 		foreign_move(serial.absolute_indices[k], 1);
@@ -2533,6 +3522,12 @@ static void serial_touches(unsigned long absolute_index)
 			inside = 0;
 			return;
 		}
+		/* (a serial run's read: the speculation parked for the run, above) */
+		if (item_state(item) == _item_speculated && serial.open && park_wanted() && item_park(item))
+		{
+			inside = 0;
+			return;
+		}
 		item_unstamp(item);
 		if (item_state(item) == _item_speculated)
 		{
@@ -2541,8 +3536,10 @@ static void serial_touches(unsigned long absolute_index)
 			tree_gen_move(item, 2);
 			item->outcome = _ptick_abort_other;
 			item->abort_name = "serial touch";
+			item_undone(item);
 			item_set_state(item, _item_aborted);
 		}
+		census.park_dropped++;
 		inside = 0;
 		return;
 	}
@@ -2558,14 +3555,31 @@ static void serial_end(long object_index)
 
 	if (!lookahead || !serial.open)
 		return;
+	/* (the hook off first: putting the parked trees back looks headers up) */
+	serial.logging = 0;
+	if (parks_open)
+		parks_end();
 	FENCE();
 	__atomic_add_fetch(&serial_seq, 1, __ATOMIC_SEQ_CST);
 	serial.open = 0;
-	serial.logging = 0;
 	for (k = 0; k < serial.count; k++)
 	{
 		foreign_move(serial.absolute_indices[k], 1);
 		final_mark(serial.absolute_indices[k]);
+	}
+	/* where the update left the tree's objects: an event each (the passed-over
+	candidates of the pending speculations: item_validate) */
+	tree_sphere_events(object_index);
+	/* (the ready gate) what this root read: its neighbours next tick */
+	{
+		unsigned long slot = absolute_of(object_index);
+
+		nb_known(slot);
+		for (k = 0; k < serial_read_count; k++)
+			nb_read(slot, serial_reads[k]);
+		if (serial_read_many && slot < table_count)
+			nb_entry(slot)->many = 1;
+		serial_read_count = 0;
 	}
 	/* the objects the update brought into the tree (an attach) */
 	after_count = tree_list(object_index, after, 0, PTICK_TREE_MAXIMUM);
@@ -2589,9 +3603,17 @@ static void serial_end(long object_index)
 }
 
 /* an item's validity at its serial point (V1-V4 and the chains) */
+/* HALO_PTICK_WEAK=0: a passed-over candidate is validated as a full read (as before) */
+static int weak_wanted(void)
+{
+	const char *setting = HALO_ENV_ONCE("HALO_PTICK_WEAK");
+
+	return !(setting && atoi(setting) == 0);
+}
+
 static int item_validate(struct ptick_item *item, long object_index)
 {
-	int k, e, reason, state = item_state(item);
+	int k, e, reason, state = item_state(item), weak_saved = 0;
 
 	if (state == _item_stolen)
 		return _invalid_stolen;
@@ -2627,16 +3649,104 @@ static int item_validate(struct ptick_item *item, long object_index)
 		unsigned long a = read->absolute_index;
 		int final = final_at[a] == update_serial;
 
+		int bad = 0, why = 0;
+
 		if (foreign[a] != read->foreign || (read->foreign & 1))
-			return _invalid_read;
-		if (read->gen_touched)
+			bad = 1;
+		/* (the parks) read while parked: its tree's state before its
+		speculation, where this root's serial run sees it after; parked
+		since the read: only harmless when this run had ended before the
+		first park of the object (it then read the speculation's bytes
+		throughout, and those are back) */
+		else if (read->parked)
+			bad = 1, why = 1;
+		else
 		{
-			if (!final || gen[a] != read->gen || (read->gen & 1))
-				return _invalid_read;
+			unsigned parks_now = park_tick[a] == update_serial ? park_count_of[a] : 0;
+
+			if (parks_now != read->park_count && !(read->park_count == 0 && item->park_seq_end < park_first_seq[a]))
+				bad = 1, why = 2;
+			else if (read->gen_touched)
+				bad = !final || gen[a] != read->gen || (read->gen & 1), why = (read->gen & 1) ? 3 : !final ? 4 : 5;
+			else if (final != read->saw_final)
+				bad = 1, why = 6;
+			/* (untouched when first read and not final now: its update comes
+			after this root, which sees it as the tick began - so no
+			speculation of its tree may have begun while this run was still
+			reading: begun at all this tick, it must have begun after the run
+			ended. A helper's run can last milliseconds on the Vita.) */
+			else if (!final && gen_touched_at[a] == update_serial && !(item->park_seq_end < first_touch_seq[a]))
+				bad = 1, why = 7;
 		}
-		else if (final != read->saw_final)
-			return _invalid_read;
+		if (!bad)
+			continue;
+		/* A PASSED-OVER CANDIDATE (weak; HALO_PTICK_WEAK=0: a read like any
+		other). The run only ever decided that its queries do not reach the
+		object - by its type (2: nothing of it that can change was used) or by
+		its packed sphere (1). The serial order's run makes the same decisions
+		when the object, AS THAT RUN SEES IT, is out of every query's reach:
+		- its tree FINAL now (its update is before this root): where it ended
+		  up is a relink event (every sphere a serial run or a commit leaves
+		  an object with is one; V3 below: none since this run began may touch
+		  a query) - or was in place before the run began;
+		- not final (its update comes after this root, which sees it as the
+		  tick began): its sphere before its tree's speculation (pre_sphere)
+		  and its sphere now - one of the two is that state whatever a helper
+		  is doing to it - must both miss every query of this run. */
+		if (read->weak && weak_wanted())
+		{
+			if (read->weak == 2 || final)
+			{
+				weak_saved = 1;
+				continue;
+			}
+			{
+				struct object_header_datum *header = (struct object_header_datum *)((char *)object_header_data->data + object_header_data->size * a);
+				struct object_datum *object = header->identifier ? header->datum : NULL;
+				struct sphere now, before;
+				int q, touched, reached = 0;
+
+				if (object)
+				{
+					now.center = object->object.bounding_sphere_center;
+					now.radius = object->object.bounding_sphere_radius;
+					FENCE();
+					touched = gen_touched_at[a] == update_serial;
+					before = pre_sphere[a];
+					for (q = 0; q < item->query_count && !reached; q++)
+					{
+						real reach = now.radius + item->queries[q].radius + 0.01f;
+						real dx = now.center.x - item->queries[q].center.x, dy = now.center.y - item->queries[q].center.y, dz = now.center.z - item->queries[q].center.z;
+
+						if (dx * dx + dy * dy + dz * dz <= reach * reach)
+							reached = 1;
+						if (touched && !reached)
+						{
+							reach = before.radius + item->queries[q].radius + 0.01f;
+							dx = before.center.x - item->queries[q].center.x, dy = before.center.y - item->queries[q].center.y, dz = before.center.z - item->queries[q].center.z;
+							if (dx * dx + dy * dy + dz * dz <= reach * reach)
+								reached = 1;
+						}
+					}
+					if (!reached)
+					{
+						weak_saved = 1;
+						continue;
+					}
+				}
+			}
+		}
+		census.read_why[why]++;
+		census.read_weak[read->weak]++;
+		{
+			struct object_header_datum *read_header = (struct object_header_datum *)((char *)object_header_data->data + object_header_data->size * a);
+
+			census.read_pairs[item->type & 15][read_header->type & 15]++;
+		}
+		return _invalid_read;
 	}
+	if (weak_saved)
+		census.weak_saved++;
 	/* V3: no relink since the run within reach of a query */
 	if (event_overflow_at && item->event_start < event_count && (item->query_count || item->read_count))
 		return _invalid_event_overflow;
@@ -2667,6 +3777,7 @@ static void item_drop(struct ptick_item *item, int reason)
 		snapshot_restore(item);
 		FENCE();
 		tree_gen_move(item, 2);
+		item_undone(item);
 	}
 	census.invalid[reason]++;
 	if (state == _item_aborted && item->abort_name != NULL && !strcmp(item->abort_name, "serial touch"))
@@ -2694,6 +3805,15 @@ static void item_commit(struct ptick_item *item, short type)
 	unsigned long long t0 = vita_host_time_us();
 
 	deferred_replay(item);
+	/* (where the kept update left the tree's objects: item_validate's passed-over candidates) */
+	for (k = 0; k < item->count; k++)
+		if (item->entries[k].kind == _snapshot_object)
+		{
+			struct object_datum *object = (struct object_datum *)entry_base(&item->entries[k], NULL);
+
+			if (object)
+				halo_ptick_relink_event(&object->object.bounding_sphere_center, object->object.bounding_sphere_radius);
+		}
 	census.replay_us += vita_host_time_us() - t0;
 	chains_apply(item);
 	tree_final(item);
@@ -2823,17 +3943,19 @@ int halo_ptick_speculate_commit(long object_index, short type, int (*update)(lon
 	/* (the helpers' scan moved past this root: none claims it from here) */
 	if (helpers_on)
 	{
-		items_lock_take();
-		committer_abs = (long)absolute_index;
-		if (scan_absolute_index <= (long)absolute_index)
-			scan_absolute_index = (long)absolute_index + 1;
-		items_lock_give();
+		/* (no lock: the claims move their scan past the point themselves,
+		claim_ready. On the dev Vita the committer waited 2.4 ms a tick for the
+		items' lock, taken here at every root while a helper scanned under it.
+		A slot claimed just as the committer passes it is safe as it was: its
+		tree stamped, the serial run that looks its objects up steals the item) */
+		__atomic_store_n(&committer_abs, (long)absolute_index, __ATOMIC_SEQ_CST);
+		__atomic_add_fetch(&gate_epoch, 1, __ATOMIC_RELEASE);
 	}
 	if (items_pending() && (unsigned long)(unsigned short)item_at(0)->absolute_index == absolute_index)
 	{
 		item = item_at(0);
 		from_ring = 1;
-		item_settle(item);
+		item_settle_at_point(item);
 		if (item_state(item) == _item_stolen)
 		{
 			/* claimed, never started: taken at the point */
@@ -2843,7 +3965,7 @@ int halo_ptick_speculate_commit(long object_index, short type, int (*update)(lon
 			from_ring = 0;
 		}
 	}
-	if (!item && helpers_on && !point_wanted())
+	if (!item && ((helpers_on && !point_wanted()) || !type_speculated(type) || !slot_speculated((long)absolute_index)))
 	{
 		/* (helpers on, HALO_PTICK_POINT=0) no speculation at the point: the
 		root runs serially, as the loop would */
@@ -2884,6 +4006,58 @@ int halo_ptick_speculate_commit(long object_index, short type, int (*update)(lon
 
 		reason = item_validate(item, object_index);
 		census.validate_us += vita_host_time_us() - t0;
+	}
+	/* (the ready gate) what this root's speculation read: its neighbours next
+	tick (a root rerun serially adds what the rerun reads) */
+	if (lookahead && (unsigned long)absolute_index < table_count)
+	{
+		int r;
+
+		nb_known(absolute_index);
+		for (r = 0; r < item->read_count; r++)
+			if (!item->reads[r].weak)
+				nb_read(absolute_index, item->reads[r].absolute_index);
+		if (item->read_overflow)
+			nb_entry(absolute_index)->many = 1;
+	}
+	/* HALO_PTICK_DEPS=<file>: every speculated root with its time and the
+	objects it read (a study's input: which roots depend on which) */
+	{
+		static FILE *deps;
+		static int state = -1;
+
+		if (state < 0)
+		{
+			const char *path = getenv("HALO_PTICK_DEPS");
+
+			deps = path && *path ? fopen(path, "w") : NULL;
+			state = deps != NULL;
+		}
+		if (deps)
+		{
+			int r;
+
+			fprintf(deps, "%ld %d %d %llu %d %d %d :", game_time_get(), (int)(unsigned short)item->absolute_index, (int)item->type, item->us,
+				item_state(item) == _item_speculated, reason, item->query_count);
+			for (r = 0; r < item->read_count; r++)
+			{
+				struct object_header_datum *read_header = (struct object_header_datum *)((char *)object_header_data->data +
+					object_header_data->size * item->reads[r].absolute_index);
+				struct object_datum *read_object = read_header->identifier ? read_header->datum : NULL;
+				long root = item->reads[r].absolute_index;
+				int guard = 0;
+
+				/* (the read object's root: where its tree's update is in the loop) */
+				while (read_object && read_object->object.parent_object_index != NONE && guard++ < 8)
+				{
+					root = read_object->object.parent_object_index & 0xFFFF;
+					read_header = (struct object_header_datum *)((char *)object_header_data->data + object_header_data->size * root);
+					read_object = read_header->identifier ? read_header->datum : NULL;
+				}
+				fprintf(deps, " %ld%s", root, item->reads[r].weak == 2 ? "t" : item->reads[r].weak == 1 ? "s" : "");
+			}
+			fprintf(deps, "\n");
+		}
 	}
 	if (reason != _invalid_none)
 	{
@@ -2990,7 +4164,7 @@ int halo_ptick_pending_root(long absolute_index, long *object_index, short *type
 
 		if ((long)(unsigned short)item->absolute_index == absolute_index)
 		{
-			item_settle(item);
+			item_settle_at_point(item);
 			if (item_state(item) != _item_speculated)
 				return 0;
 			*object_index = item->object_index;
@@ -3037,6 +4211,7 @@ void halo_ptick_rerun_done(long object_index, short type)
 	char what[64];
 
 	serial_end(object_index);
+	census.serial_us += vita_host_time_us() - serial_started_us;
 	snprintf(what, sizeof(what), "rerun:%s", last_drop);
 	root_trace(object_index, type, what);
 	last_drop = "";
@@ -3055,6 +4230,8 @@ static void mutator_release(void)
 void halo_ptick_objects_update_end(void)
 {
 	int mode = halo_ptick_mode();
+
+	halo_ptick_loop_open = 0;
 
 	/* no more claims (the stop under the lock: a claim under way completes
 	before it and is settled below); the items the loop never reached
@@ -3102,6 +4279,13 @@ void halo_ptick_objects_update_end(void)
 				fflush(trace);
 		}
 	}
-	if (mode == 1 || mode == 2)
-		census_report(mode);
+	if (base_mode() == 2)
+	{
+		census.loop_us += vita_host_time_us() - loop_started_us;
+		census.adapt_ticks++;
+		if (adapt_serial_now)
+			census.adapt_serial_ticks++;
+	}
+	if (mode == 1 || base_mode() == 2)
+		census_report(base_mode());
 }

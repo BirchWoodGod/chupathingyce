@@ -913,12 +913,15 @@ boolean collision_test_vector(
 							and written for nothing) */
 							object_index = objects[object_slot];
 							/* (ptick.h) a candidate passed over by its table entry or
-							packed sphere is a read of it all the same */
-							HALO_PTICK_READ(object_index);
+							packed sphere is logged as passed over: what a speculative
+							run then depends on is where the object is, which the
+							relink events and the query's volume decide; one looked
+							at further (below) is a read */
+							HALO_PTICK_READ_CANDIDATE(object_index, 2);
 							/* (ptick.h, P3) a candidate a helper's torn walk reached through a stale
 							reference may be gone: passed over (the walk's end invalidates the item);
 							a serial walk never meets one */
-							if (!object_header_try_and_get(object_index))
+							if (!datum_try_and_get(object_header_data, object_index))
 								continue;
 							if (table)
 							{
@@ -928,7 +931,7 @@ boolean collision_test_vector(
 							}
 							else
 							{
-								header = object_header_get(object_index);
+								header = (struct object_header_datum const *)datum_get(object_header_data, object_index);
 								type = header->type;
 								child = TEST_FLAG(header->flags, _object_header_child_bit);
 							}
@@ -948,6 +951,8 @@ boolean collision_test_vector(
 							{
 								struct object_bounds const *bounds = object_bounds_cache_get(object_index);
 
+								/* (ptick.h: past its type - passed over by its sphere, or read) */
+								HALO_PTICK_READ_CANDIDATE(object_index, 1);
 								if (bounds &&
 									!fast_vector_intersects_sphere_inline(
 										&point_value,
@@ -958,6 +963,8 @@ boolean collision_test_vector(
 									continue;
 								}
 							}
+							/* (ptick.h: looked at from here on - a read) */
+							HALO_PTICK_READ(object_index);
 							if (!header)
 							{
 								header = object_header_get(object_index);
@@ -1514,11 +1521,11 @@ boolean collision_get_features_in_sphere(
 							object_get_features_in_sphere would pass over at its
 							first tests passed over without the call) */
 							object_index = object_indices[object_slot];
-							HALO_PTICK_READ(object_index); /* (ptick.h: a candidate passed over is read all the same) */
+							HALO_PTICK_READ_CANDIDATE(object_index, 1); /* (ptick.h: a candidate, passed over by its sphere or - below - read) */
 							/* (ptick.h, P3) a candidate a helper's torn walk reached through a stale
 							reference may be gone: passed over (the walk's end invalidates the item);
 							a serial walk never meets one */
-							if (!object_header_try_and_get(object_index))
+							if (!datum_try_and_get(object_header_data, object_index))
 								continue;
 							/* (an object out of the sphere's reach by its
 							bounding sphere's packed copy passed over without
@@ -1528,7 +1535,7 @@ boolean collision_get_features_in_sphere(
 							second visit in this query passes it over again.
 							object_bounds_cache.c) */
 							if (use_bounds_cache &&
-								!TEST_FLAG(object_header_get(object_index)->flags, _object_header_child_bit))
+								!TEST_FLAG(((struct object_header_datum const *)datum_get(object_header_data, object_index))->flags, _object_header_child_bit))
 							{
 								struct object_bounds const *bounds = object_bounds_cache_get(object_index);
 
@@ -1541,6 +1548,8 @@ boolean collision_get_features_in_sphere(
 									continue;
 								}
 							}
+							/* (ptick.h: looked at from here on - a read) */
+							HALO_PTICK_READ(object_index);
 							object = object_try_and_get(object_index);
 							if (!object)
 								continue;

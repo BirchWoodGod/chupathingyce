@@ -55,6 +55,7 @@ HALO_H2_VEHICLE_LOG: each driven vehicle's state every 5 ticks.
 */
 
 #include "cseries.h"
+#include "ptick.h"
 #include "game/game.h"
 #include "game/game_globals.h"
 #include "math/real_math.h"
@@ -348,11 +349,21 @@ static struct h2vp_vehicle *h2vp_vehicle_get(long vehicle_index, struct h2vp_def
 	for (i = 0; i < H2VP_MAXIMUM_VEHICLES; i++)
 	{
 		if (h2vp.vehicles[i].vehicle == vehicle_index)
+		{
+			/* (ptick.h) a vehicle's Halo 2 physics state is kept HERE, outside
+			the game state a speculative update's snapshot puts back (its
+			gears, wheel spin, contact ticks: advanced every update): a
+			vehicle with it is not speculated */
+			if (HALO_PTICK_GUARDED(_ptick_abort_other, "h2 vehicle physics"))
+				return NULL;
 			return &h2vp.vehicles[i];
+		}
 		if (free_slot == NONE && (h2vp.vehicles[i].vehicle == NONE || !object_try_and_get(h2vp.vehicles[i].vehicle)))
 			free_slot = i;
 	}
 	if (!create || free_slot == NONE)
+		return NULL;
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "h2 vehicle physics"))
 		return NULL;
 	csmemset(&h2vp.vehicles[free_slot], 0, sizeof(h2vp.vehicles[free_slot]));
 	h2vp.vehicles[free_slot].vehicle = vehicle_index;

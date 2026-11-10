@@ -57,6 +57,7 @@ kill). HALO_H2_MACHINE_DAMAGE=0 turns it off.
 #include "units/units.h"
 #include "h2_machine_riders.h"
 #include "h2_shadows.h"
+#include "ptick.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -172,6 +173,12 @@ void h2_machine_rider_contact(
 		return;
 	}
 	node_index = collision.node_index;
+	/* (ptick.h) the riders are kept HERE, outside the game state a speculative
+	update's snapshot puts back: a biped on a machine is not speculated (01b
+	parted from the serial tick as a Marine stepped off the armory's lift: a
+	dropped speculation had counted his ticks off it once more) */
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "machine rider"))
+		return;
 	for (k = 0; k < MAXIMUM_RIDERS; k++)
 	{
 		if (riders[k].ticks > 0 && riders[k].biped_index == biped_index)
@@ -202,6 +209,10 @@ void h2_machine_rider_no_contact(
 
 	for (k = 0; k < MAXIMUM_RIDERS; k++)
 	{
+		/* (ptick.h: a rider's count is written here - not speculated; a biped
+		with no entry reads nothing another root could have made) */
+		if (riders[k].ticks > 0 && riders[k].biped_index == biped_index && HALO_PTICK_GUARDED(_ptick_abort_other, "machine rider"))
+			return;
 		if (riders[k].ticks > 0 && riders[k].biped_index == biped_index && --riders[k].ticks == 0)
 		{
 			/* (off the machine: its last move kept in the biped's velocity -
@@ -227,6 +238,16 @@ void h2_machine_riders_begin(
 	long k;
 	short node, count;
 
+	/* (ptick.h) a machine of a level with riders is not speculated: the
+	record below and the riders are one for the level (a helper's machine
+	would clear it under the committer's), and who rides it is decided by
+	the bipeds' updates before it in the serial order */
+	if (HALO_PTICK_SPECULATING())
+	{
+		if (enabled())
+			halo_ptick_guard(_ptick_abort_other, "machine riders");
+		return;
+	}
 	before.machine_index = NONE;
 	if (!enabled())
 		return;
@@ -341,6 +362,9 @@ void h2_machine_riders_end(
 	struct object_datum *machine;
 	long k;
 
+	/* (ptick.h: h2_machine_riders_begin stopped a speculation on a level with riders) */
+	if (HALO_PTICK_SPECULATING())
+		return;
 	machine_collision_damage(machine_index);
 
 	if (before.machine_index != machine_index || machine_index == NONE ||
