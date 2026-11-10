@@ -248,6 +248,9 @@ symbols in this file:
 #include "units/unit_definitions.h"
 #include "units/vehicle_definitions.h"
 #include "units/vehicles.h"
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_dialogue.h"
+#endif
 
 /* (port) the evasion tests' result is a struct path_collision_result
 (path_structure_bsp.h, 0x1C bytes) that this file keeps as a byte array:
@@ -3899,6 +3902,13 @@ boolean actor_action_try_to_evade(
 							animation,
 							&alignment_vector);
 						RANGE_STAT(actor_index, result ? "evade" : "evade_failed", animation);
+#ifdef HALO_LINUX
+						/* port: Halo 2's evasion impulse raises its "evade" dialogue event
+						(the patterns' evade -> dodge, said by the one who evades:
+						h2_dialogue.c); this engine's evade has no communication */
+						if (result)
+							h2_dialogue_event(_h2_dialogue_evade, actor->meta.unit_index, NONE, 0);
+#endif
 					}
 				}
 		}

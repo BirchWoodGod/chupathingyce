@@ -144,6 +144,22 @@ boolean h2_sound_machine_event(
 	real_point3d const *position);
 /* a unit's pain or death sound as its voice: a Halo 2 Elite's own (the unit's definition tag has "elite" in its
 name), else `sound_definition_index` (unit_dialogue.c) */
+/* (h2_dialogue.c) a voice's line - a Halo 2 sound tag of the level's map,
+the voice's dialogue tag - played on a unit through a voice slot: the sound
+index (NONE: not heard) and the line's seconds; a permutation other than
+the last (*last_permutation, the time it played) within repetition_ticks */
+long h2_sound_voice_play(
+	long voice_tag,
+	long sound_tag,
+	long unit_index,
+	short *last_permutation,
+	long last_time,
+	long repetition_ticks,
+	real *seconds);
+/* the length of a line's longest permutation, seconds (0: none) */
+real h2_sound_voice_seconds(
+	long voice_tag,
+	long sound_tag);
 long h2_sound_voice(
 	char const *unit_definition_name,
 	short vocalization_type,

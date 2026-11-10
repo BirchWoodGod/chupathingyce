@@ -616,6 +616,14 @@ boolean ai_globals_ai_active_get(
 	return ai_globals && ai_globals->ai_active;
 }
 
+/* port: (h2_dialogue.c) whether the AI's dialogue is on (ai_dialogue_enable,
+cs_suppress_dialogue_global) */
+boolean ai_globals_dialogue_triggers_are_enabled(
+	void)
+{
+	return ai_globals && ai_globals->dialogue_triggers_enabled;
+}
+
 void ai_globals_dialogue_triggers_enabled(
 	boolean enabled)
 {
