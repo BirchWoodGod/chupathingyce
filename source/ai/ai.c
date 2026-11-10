@@ -2653,13 +2653,15 @@ short ai_test_line_of_sight_unless_moot(
 	facings, invisible surfaces IGNORED; breakable ones ignored for a line of
 	fire; two-sided surfaces never ignored): on a Halo 2 level an invisible
 	wall (player clip) no longer hides a target, a two-sided one (a grate, a
-	fence) does, and water does (HALO_H2_AI_LOS_SURFACES=0: this engine's) */
+	fence) does, and water does. OFF by default until measured: with it on
+	03a's fast harness run skips e2 (the Hunter encounter's scripts never
+	start; 197/238 beats, 200 without) - HALO_H2_AI_LOS_SURFACES=1 turns it on */
 	{
 		extern boolean h2_rules_level(void);
 		static int h2_surfaces = -1;
 
 		if (h2_surfaces < 0)
-			h2_surfaces = !(getenv("HALO_H2_AI_LOS_SURFACES") && atoi(getenv("HALO_H2_AI_LOS_SURFACES")) == 0);
+			h2_surfaces = getenv("HALO_H2_AI_LOS_SURFACES") && atoi(getenv("HALO_H2_AI_LOS_SURFACES")) != 0;
 		if (h2_surfaces && h2_rules_level() && !(game_connection() == _game_connection_local && ai_debug.fast_los))
 		{
 			SET_FLAG(collision_flags, _collision_test_ignore_two_sided_surfaces_bit, FALSE);
