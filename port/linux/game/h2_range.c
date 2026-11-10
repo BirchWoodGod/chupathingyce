@@ -1819,6 +1819,32 @@ static boolean test_fight_update(void)
 		if (n > 0)
 			range_anim_log(actors, n);
 	}
+	/* (every 2 s each living actor's place and action: "pos", like the real runner's - where each one fights from) */
+	if ((now - FG.start) % (2 * RANGE_TICKS_PER_SECOND) == 0)
+	{
+		for (i = 0; i < FG.count; i++)
+		{
+			short n = h2_ai_range_squad(FG.squads[i], 0, actors, 32), k;
+
+			for (k = 0; k < n && k < 32; k++)
+			{
+				struct actor_datum *a = (struct actor_datum *)datum_try_and_get(actor_data, actors[k]);
+				char what[400], *action = what;
+				int tabs = 0;
+
+				if (!a)
+					continue;
+				h2_ai_range_describe(actors[k], what, sizeof(what));
+				while (*action && tabs < 2)
+					tabs += *action++ == '\t';
+				if (strchr(action, '\t'))
+					*strchr(action, '\t') = 0;
+				track_line("pos\t%ld\t%.2f\t%s/%d\t%.3f\t%.3f\t%.3f\t%s", (long)now, (double)(now - FG.start) / RANGE_TICKS_PER_SECOND,
+					FG.squads[i], k, (double)a->input.position.body_position.x, (double)a->input.position.body_position.y,
+					(double)a->input.position.body_position.z, action);
+			}
+		}
+	}
 	if ((now - FG.start) % (5 * RANGE_TICKS_PER_SECOND) == 0)
 	{
 		char counts[200] = "";

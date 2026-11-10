@@ -194,6 +194,11 @@ enum
 	(kept + 1; 0 none) */
 	H2_AI_ORDER_MARK = 0x4F72,  /* 'Or' */
 	H2_PRESEARCH_MARK = 0x68327073UL,  /* 'h2ps' */
+	H2_SCARINESS_MARK = 0x68327363UL,  /* 'h2sc' */
+	/* (a weapon's "AI scariness" in MCC's layout: after its sideways movement penalty 0x234, before its light
+	power-on and power-off times and effects - the tag test's 0x328; battle rifle 4, needler 6) */
+	H2_WEAPON_AI_SCARINESS = 0x238,
+	RT_MAXIMUM_WEAPON_SCARINESS = 128,
 };
 
 /* ---------- structures */
@@ -1344,6 +1349,18 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		a->unused[0] = r ? H2_PRESEARCH_MARK : 0;
 		memcpy(&a->unused[1], values, sizeof(values));
 	}
+	/* (its scariness - general properties 0x08 - and its retreat's scary target threshold 0x08: the
+	communication block's unused words 1 and 2, h2_ai_scary_target_retreat) */
+	{
+		real values[2];
+
+		values[0] = readf_or(cache, c->general ? c->general + 0x08 : 0, 0.0f);
+		values[1] = readf_or(cache, c->retreat ? c->retreat + 0x08 : 0, 0.0f);
+		a->communication.unused_communication[0] = H2_SCARINESS_MARK;
+		if (getenv("HALO_H2_AI_DEBUG_WEAPONS"))
+			platform_log("h2 ai: character %s: scariness %.3f, scary target threshold %.3f", c->name, values[0], values[1]);
+		memcpy(&a->communication.unused_communication[1], values, sizeof(values));
+	}
 	/* berserk (Halo 2's charge: melee) */
 	{
 		unsigned long g = c->charge;
@@ -1835,8 +1852,15 @@ H2_ALIGN boolean h2_ai_write(
 					if (order_letter[s->orders[o]] != NONE)
 						continue;
 					order_letter[s->orders[o]] = letters;
-					position_count += order_positions(ai, s->orders[o], letters, positions + position_count,
-						MAXIMUM_CE_FIRING_POSITIONS - position_count, &bsp);
+					{
+						long made = order_positions(ai, s->orders[o], letters, positions + position_count,
+							MAXIMUM_CE_FIRING_POSITIONS - position_count, &bsp);
+
+						if (getenv("HALO_H2_AI_DEBUG"))
+							platform_log("h2 ai: encounter %ld squad %s order %d letter %d: %ld positions (%ld in)", i, s->name,
+								(int)s->orders[o], (int)letters, made, position_count);
+						position_count += made;
+					}
 					letters++;
 				}
 			}
@@ -1999,7 +2023,9 @@ H2_ALIGN boolean h2_ai_write(
 H2_ALIGN static void ram_reset(void);
 H2_ALIGN static boolean actor_fighting(long actor_index);
 H2_ALIGN static void deck_read(struct h2_cache *cache, unsigned long scenario);
+H2_ALIGN static void zone_positions_read(struct h2_cache *cache, unsigned long scenario);
 H2_ALIGN static boolean deck_link(short encounter_index, short index, struct firing_position_definition const *f);
+H2_ALIGN static void deck_unlink(short encounter_index, short index);
 H2_ALIGN static void deck_carry(void);
 #include "h2_sound.h"
 #include "units/vehicle_scripting.h"
@@ -2210,6 +2236,15 @@ struct rt_area
 	real_point3d centre;
 	real radius;
 	short type;           /* (the order's area type: 0 default, 1 search, 2 goal) */
+	short zone, area;     /* (Halo 2's zone and its area: encounter_order_page_in) */
+};
+
+/* a Halo 2 zone's firing position (encounter_order_page_in): where (in its
+reference frame), its area */
+struct rt_firing_position
+{
+	real_point3d position;
+	short area;
 };
 
 struct rt_order
@@ -2424,6 +2459,19 @@ static struct
 	short squad_of[128][MAXIMUM_SQUADS_PER_ENCOUNTER_H2];
 	/* each encounter's firing positions resolved for (its BSP, NONE) */
 	short resolved_bsp[128];
+	/* (encounter_order_page_in) the zones' firing positions, each zone's first and count, and whether an
+	encounter's firing positions are now fp_pool's */
+	struct rt_firing_position *zone_positions;
+	long *zone_first, *zone_count;
+	short zone_total;
+	boolean pool_owned[128];
+	long orders_paged, orders_unpaged;
+	/* (h2_ai_scary_target_retreat) the AI globals' player and berserking actor scariness (0x160, 0x164 in
+	MCC's layout), each weapon's AI scariness by its name, this engine's weapon tag (NONE: not matched yet) */
+	real player_scariness, berserk_scariness;
+	short weapon_scariness_count;
+	struct { char name[96]; real value; long ce_tag; } weapon_scariness[RT_MAXIMUM_WEAPON_SCARINESS];
+	long scary_retreats;
 	/* an actor's (by absolute index) starting location (NONE) */
 	short actor_location[RT_MAXIMUM_ACTORS];
 	/* (h2_ai_vocalization_gesture) the dialogue globals' vocalizations with a gesture: their names and animation impulses */
@@ -3254,6 +3302,9 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 	if (rt.loaded && rt.actor_activation)
 		platform_log("h2 ai: %s left: Halo 2's actor activation: %ld encounters moved to the loaded BSP, %ld actors put to sleep out of it, %ld woken in it",
 			rt.map_name, rt.encounters_relocated, rt.actors_out_of_bsp, rt.actors_relocated);
+	if (rt.loaded && (rt.orders_paged || rt.orders_unpaged))
+		platform_log("h2 ai: %s left: %ld orders' firing positions paged into their encounter, %ld with none to page in",
+			rt.map_name, rt.orders_paged, rt.orders_unpaged);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
 	variants_dispose();
@@ -3263,6 +3314,9 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 	free(rt.orders);
 	free(rt.triggers);
 	free(rt.scene_table);
+	free(rt.zone_positions);
+	free(rt.zone_first);
+	free(rt.zone_count);
 	for (i = 0; i < rt.point_set_count; i++)
 	{
 		free(rt.point_sets[i].points);
@@ -3684,8 +3738,12 @@ H2_ALIGN void h2_ai_map_loaded(
 							rt.orders[i].areas[a].radius = getf(block + 0x34);
 						}
 						rt.orders[i].areas[a].type = entry ? get16(entry) : 0;
+						rt.orders[i].areas[a].zone = zone;
+						rt.orders[i].areas[a].area = area;
 						rt.orders[i].area_count = (short)(a + 1);
 					}
+					if (area_count > RT_MAXIMUM_ORDER_AREAS)
+						platform_log("h2 ai: order %s has %ld areas (%d kept)", rt.orders[i].name, area_count, (int)RT_MAXIMUM_ORDER_AREAS);
 				}
 			}
 			if (!h2_cache_block(cache, elements + H2_ORDER_SIZE * i + 0x74, H2_ORDER_ENDING_SIZE, &ending_count, &endings))
@@ -3860,6 +3918,42 @@ H2_ALIGN void h2_ai_map_loaded(
 	dialogue_read(cache);
 	frames_read(cache, scenario.address);
 	deck_read(cache, scenario.address);
+	zone_positions_read(cache, scenario.address);
+	/* (each weapon's AI scariness: h2_ai_scary_target_retreat) */
+	{
+		long n = h2_cache_tag_count(cache), k;
+
+		for (k = 0; k < n && rt.weapon_scariness_count < RT_MAXIMUM_WEAPON_SCARINESS; k++)
+		{
+			struct h2_cache_tag t;
+			char const *name;
+
+			if (!h2_cache_tag_get(cache, k, &t) || t.group_tag != 'weap' || !(name = h2_cache_tag_name(cache, k)))
+				continue;
+			snprintf(rt.weapon_scariness[rt.weapon_scariness_count].name, sizeof(rt.weapon_scariness[0].name), "%s", name);
+			rt.weapon_scariness[rt.weapon_scariness_count].value = readf(cache, t.address + H2_WEAPON_AI_SCARINESS);
+			if (!(rt.weapon_scariness[rt.weapon_scariness_count].value >= 0.0f && rt.weapon_scariness[rt.weapon_scariness_count].value < 100.0f))
+				rt.weapon_scariness[rt.weapon_scariness_count].value = 0.0f;
+			rt.weapon_scariness[rt.weapon_scariness_count].ce_tag = NONE;
+			if (getenv("HALO_H2_AI_DEBUG_WEAPONS"))
+			{
+				unsigned char const *raw = h2_cache_at(cache, t.address + 0x220, 0x30);
+				char hex[200] = "";
+				int b;
+
+				for (b = 0; raw && b < 0x30; b++)
+					snprintf(hex + strlen(hex), sizeof(hex) - strlen(hex), "%02x", raw[b]);
+				platform_log("h2 ai: weapon raw %s 0x220: %s", name, hex);
+			}
+			if (getenv("HALO_H2_AI_DEBUG"))
+				platform_log("h2 ai: weapon %s: AI scariness %.3f (0x238 %.3f 0x23C %.3f 0x240 %.3f 0x244 %.3f)", name,
+					rt.weapon_scariness[rt.weapon_scariness_count].value, readf(cache, t.address + 0x238), readf(cache, t.address + 0x23C),
+					readf(cache, t.address + 0x240), readf(cache, t.address + 0x244));
+			rt.weapon_scariness_count++;
+		}
+		platform_log("h2 ai: %s: player scariness %.2f, berserking actor %.2f, %d weapons' AI scariness", map_name,
+			rt.player_scariness, rt.berserk_scariness, (int)rt.weapon_scariness_count);
+	}
 	nav_read(cache);
 	flood_read(cache);
 	flood_feign_read(cache);
@@ -3937,6 +4031,19 @@ H2_ALIGN void h2_ai_map_loaded(
 				if (!(rt.dangers[d] >= 0.0f && rt.dangers[d] < 100.0f) || (d && rt.dangers[d] < rt.dangers[d - 1]))
 					sane = FALSE;
 			}
+		}
+		if (sane)
+		{
+			if (getenv("HALO_H2_AI_DEBUG_WEAPONS"))
+				platform_log("h2 ai: ai globals 0x150..0x168: %.3f %.3f %.3f %.3f %.3f %.3f", readf(cache, ai_globals + 0x150),
+					readf(cache, ai_globals + 0x154), readf(cache, ai_globals + 0x158), readf(cache, ai_globals + 0x15C),
+					readf(cache, ai_globals + 0x160), readf(cache, ai_globals + 0x164));
+			rt.player_scariness = readf(cache, ai_globals + 0x160);
+			rt.berserk_scariness = readf(cache, ai_globals + 0x164);
+			if (!(rt.player_scariness >= 0.0f && rt.player_scariness < 100.0f))
+				rt.player_scariness = 0.0f;
+			if (!(rt.berserk_scariness >= 0.0f && rt.berserk_scariness < 100.0f))
+				rt.berserk_scariness = 0.0f;
 		}
 		if (!sane)
 			memcpy(rt.dangers, defaults, sizeof(defaults));
@@ -5150,6 +5257,202 @@ H2_ALIGN static void ai_each_evaluate(short function_index, long thread_index, b
 	hs_return(thread_index, 0);
 }
 
+/* (h2_ai_map_loaded) every zone's firing positions - where (in its frame) and their area - for
+encounter_order_page_in: Halo 2 keeps them by zone, an order naming its zones' areas, so any order a squad is
+given has its positions (05a: 4531 in all) */
+H2_ALIGN static void zone_positions_read(struct h2_cache *cache, unsigned long scenario)
+{
+	long zone_count, z, total = 0, n = 0;
+	unsigned long zones;
+
+	if (!h2_cache_block(cache, scenario + H2S_ZONES, H2_ZONE_SIZE, &zone_count, &zones) || zone_count <= 0 || zone_count > 4096)
+		return;
+	for (z = 0; z < zone_count; z++)
+	{
+		long count;
+		unsigned long positions;
+
+		if (h2_cache_block(cache, zones + H2_ZONE_SIZE * z + 0x28, H2_FIRING_POSITION_SIZE, &count, &positions) && count > 0)
+			total += count;
+	}
+	rt.zone_first = calloc((size_t)zone_count, sizeof(long));
+	rt.zone_count = calloc((size_t)zone_count, sizeof(long));
+	rt.zone_positions = total ? malloc((size_t)total * sizeof(*rt.zone_positions)) : NULL;
+	if (!rt.zone_first || !rt.zone_count || (total && !rt.zone_positions))
+	{
+		free(rt.zone_first);
+		free(rt.zone_count);
+		free(rt.zone_positions);
+		rt.zone_first = rt.zone_count = NULL;
+		rt.zone_positions = NULL;
+		return;
+	}
+	for (z = 0; z < zone_count; z++)
+	{
+		long count, k;
+		unsigned long positions;
+
+		rt.zone_first[z] = n;
+		if (!h2_cache_block(cache, zones + H2_ZONE_SIZE * z + 0x28, H2_FIRING_POSITION_SIZE, &count, &positions))
+			continue;
+		for (k = 0; k < count && n < total; k++)
+		{
+			unsigned char const *p = h2_cache_at(cache, positions + H2_FIRING_POSITION_SIZE * k, H2_FIRING_POSITION_SIZE);
+
+			if (!p)
+				continue;
+			memcpy(&rt.zone_positions[n].position, p, 12);
+			rt.zone_positions[n].area = get16(p + 0x10);
+			n++;
+		}
+		rt.zone_count[z] = n - rt.zone_first[z];
+	}
+	rt.zone_total = (short)zone_count;
+}
+
+/* the encounters' firing positions when an order's are paged in (not freed with the level: an encounter of
+a level still loaded may point at them) */
+static struct firing_position_definition *fp_pool[MAXIMUM_CE_ENCOUNTERS];
+
+enum
+{
+	/* (a paged-out position's letter: no squad's groups have it - letters are 0..25) */
+	FIRING_POSITION_PAGED_OUT_LETTER = 30,
+};
+
+/* (squad_order_set) an order none of whose firing positions the squad's encounter holds: the builder gave
+an encounter the positions of its squads' orders while they fit in this engine's 512 (05a's Marine squads
+reach 26 orders and more: 21 of allies_lz_ridge's had none, so an ending or ai_set_orders left them on their
+old order's positions - Halo 2's ridge Marines move to allies_lz_entry_ledge's areas 3 s in, ours stayed).
+Its positions are written, with a free letter, over those of orders no squad of the encounter holds now (and
+past its count): the letter, NONE when none is free or the order has no positions. Each paged-out position
+left gets FIRING_POSITION_PAGED_OUT_LETTER and order 0 ("none") */
+H2_ALIGN static short encounter_order_page_in(short encounter_index, short order)
+{
+	struct scenario *scenario = global_scenario_get();
+	struct encounter_definition *encounter;
+	unsigned long held[(MAXIMUM_H2_ORDERS + 31) / 32];
+	unsigned long letters_used = 0;
+	short slots[MAXIMUM_CE_FIRING_POSITIONS];
+	short slot_count = 0, letter, x, a, used = 0;
+	long count, k;
+
+	if (!rt.zone_positions || order < 0 || order >= rt.order_count || encounter_index < 0 ||
+		encounter_index >= scenario->ai_encounters.count || encounter_index >= MAXIMUM_CE_ENCOUNTERS)
+	{
+		return NONE;
+	}
+	encounter = TAG_BLOCK_GET_ELEMENT(&scenario->ai_encounters, encounter_index, struct encounter_definition);
+	count = MIN(encounter->firing_positions.count, (long)MAXIMUM_CE_FIRING_POSITIONS);
+	/* (the orders held: each squad's of the encounter - its initial one while it has none) */
+	memset(held, 0, sizeof(held));
+	for (x = 0; x < rt.squad_count; x++)
+	{
+		short o = rt.squads[x].order != NONE ? rt.squads[x].order : rt.squads[x].initial_order;
+
+		if (rt.squads[x].encounter == encounter_index && o >= 0 && o < rt.order_count && o != order)
+			held[o / 32] |= 1UL << (o % 32);
+	}
+	for (k = 0; k < count; k++)
+	{
+		struct firing_position_definition const *p = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, k,
+			struct firing_position_definition);
+		short o = p->unresolved[0] == (byte)(H2_AI_ORDER_MARK & 0xFF) ? (short)(p->unresolved[2] | (p->unresolved[3] << 8)) - 1 : (short)NONE;
+
+		if (o < 0 || o >= rt.order_count || !(held[o / 32] & (1UL << (o % 32))))
+			continue;
+		if (p->group_index >= 0 && p->group_index < 32)
+			letters_used |= 1UL << p->group_index;
+	}
+	for (letter = 0; letter < MAXIMUM_ORDERS_PER_SQUAD && (letters_used & (1UL << letter)); letter++)
+		;
+	if (letter >= MAXIMUM_ORDERS_PER_SQUAD)
+		return NONE;
+	/* (the free places: past the count first, then the paged-out and unheld ones from the last back - the
+	order just left keeps its places as long as there are others) */
+	for (k = count; k < MAXIMUM_CE_FIRING_POSITIONS; k++)
+		slots[slot_count++] = (short)k;
+	for (k = count - 1; k >= 0; k--)
+	{
+		struct firing_position_definition const *p = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, k,
+			struct firing_position_definition);
+		short o = p->unresolved[0] == (byte)(H2_AI_ORDER_MARK & 0xFF) ? (short)(p->unresolved[2] | (p->unresolved[3] << 8)) - 1 : (short)NONE;
+
+		if (p->unresolved[0] == (byte)(H2_AI_ORDER_MARK & 0xFF) && (o < 0 || o >= rt.order_count || !(held[o / 32] & (1UL << (o % 32)))))
+			slots[slot_count++] = (short)k;
+	}
+	/* (the encounter's positions in fp_pool, where there is room for 512) */
+	if (!rt.pool_owned[encounter_index])
+	{
+		if (!fp_pool[encounter_index] &&
+			!(fp_pool[encounter_index] = malloc(sizeof(struct firing_position_definition) * MAXIMUM_CE_FIRING_POSITIONS)))
+		{
+			return NONE;
+		}
+		if (count)
+			memcpy(fp_pool[encounter_index], encounter->firing_positions.address, sizeof(struct firing_position_definition) * (size_t)count);
+		encounter->firing_positions.address = fp_pool[encounter_index];
+		rt.pool_owned[encounter_index] = TRUE;
+	}
+	/* (the order's areas' positions, in its areas' order - as the builder's order_positions) */
+	for (a = 0; a < rt.orders[order].area_count && used < slot_count; a++)
+	{
+		short zone = rt.orders[order].areas[a].zone, area = rt.orders[order].areas[a].area;
+
+		if (zone < 0 || zone >= rt.zone_total)
+			continue;
+		for (k = 0; k < rt.zone_count[zone] && used < slot_count; k++)
+		{
+			struct rt_firing_position const *z = &rt.zone_positions[rt.zone_first[zone] + k];
+			struct firing_position_definition *o;
+			short index;
+
+			if (z->area != area)
+				continue;
+			index = slots[used++];
+			deck_unlink(encounter_index, index);
+			o = &fp_pool[encounter_index][index];
+			memset(o, 0, sizeof(*o));
+			o->position = z->position;
+			o->group_index = letter;
+			o->cluster_index = NONE;
+			o->surface_index = NONE;
+			o->unresolved[0] = (byte)(H2_AI_ORDER_MARK & 0xFF);
+			o->unresolved[1] = (byte)MIN(a, 255);
+			o->unresolved[2] = (byte)((order + 1) & 0xFF);
+			o->unresolved[3] = (byte)((order + 1) >> 8);
+			if (index >= encounter->firing_positions.count)
+				encounter->firing_positions.count = index + 1;
+			/* (placed now in the encounter's BSP - else encounter_prepare does it - or carried by its machine) */
+			if (!deck_link(encounter_index, index, o) && rt.resolved_bsp[encounter_index] != NONE)
+				point_resolve(&o->position, &o->cluster_index, &o->surface_index);
+		}
+	}
+	if (!used)
+		return NONE;
+	/* (the free places left: paged out) */
+	for (x = used; x < slot_count; x++)
+	{
+		struct firing_position_definition *o;
+
+		if (slots[x] >= encounter->firing_positions.count)
+			continue;
+		o = &fp_pool[encounter_index][slots[x]];
+		if (o->group_index == FIRING_POSITION_PAGED_OUT_LETTER && !o->unresolved[2] && !o->unresolved[3])
+			continue;
+		deck_unlink(encounter_index, slots[x]);
+		o->group_index = FIRING_POSITION_PAGED_OUT_LETTER;
+		o->unresolved[0] = (byte)(H2_AI_ORDER_MARK & 0xFF);
+		o->unresolved[1] = 0;
+		o->unresolved[2] = o->unresolved[3] = 0;
+	}
+	rt.orders_paged++;
+	if (getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: encounter %s: order %s paged in, %d positions as letter %d (%d places were free)", encounter->name,
+			rt.orders[order].name, (int)used, (int)letter, (int)slot_count);
+	return letter;
+}
+
 /* a squad given an order: its firing positions those of the order's letter
 (the builder lettered each order a squad may be given); FALSE if the
 squad has none for it */
@@ -5179,6 +5482,13 @@ static boolean squad_order_set(short h2_squad, short order)
 		{
 			letter = p->group_index;
 		}
+	}
+	/* (one the encounter has no positions for: paged in) */
+	if (letter == NONE)
+	{
+		letter = encounter_order_page_in(s->encounter, order);
+		if (letter == NONE)
+			rt.orders_unpaged++;
 	}
 	/* (Halo 2's squad +0x2c, the time its order was last given - written
 	every time an order is given, the same one again too (ai_set_orders,
@@ -8436,6 +8746,120 @@ H2_ALIGN static void peer_dead_retreat(long dead_unit_index, short dead_type, sh
 	}
 }
 
+H2_ALIGN boolean h2_ai_behaviour_enabled(long actor_index, short behaviour);
+
+/* a weapon object's AI scariness (its Halo 2 tag's, by name) */
+H2_ALIGN static real weapon_scariness(long weapon_index)
+{
+	struct object_datum *weapon = weapon_index != NONE ? object_try_and_get(weapon_index) : NULL;
+	char const *name;
+	short k;
+
+	if (!weapon)
+		return 0.0f;
+	for (k = 0; k < rt.weapon_scariness_count; k++)
+	{
+		if (rt.weapon_scariness[k].ce_tag == weapon->definition_index)
+			return rt.weapon_scariness[k].value;
+	}
+	name = tag_get_name(weapon->definition_index);
+	name = strncmp(name, "h2\\", 3) ? name : name + 3;
+	for (k = 0; k < rt.weapon_scariness_count; k++)
+	{
+		if (rt.weapon_scariness[k].ce_tag == NONE && !strcmp(rt.weapon_scariness[k].name, name))
+		{
+			rt.weapon_scariness[k].ce_tag = weapon->definition_index;
+			return rt.weapon_scariness[k].value;
+		}
+	}
+	return 0.0f;
+}
+
+/* a unit's scariness (tag test 0xaa3a20): its character's (an actor's) or the AI globals' player scariness (a
+player's), its weapon's AI scariness, the berserking actor scariness while berserk. Not ported: the vehicle seat's
+scariness and a second (dual wielded) weapon's */
+H2_ALIGN static real unit_scariness(long unit_index)
+{
+	struct unit_datum *unit = unit_index != NONE ? (struct unit_datum *)object_try_and_get(unit_index) : NULL;
+	struct actor_datum *actor;
+	real scariness = 0.0f;
+
+	if (!unit || (unit->object.type != _object_type_biped && unit->object.type != _object_type_vehicle))
+		return 0.0f;
+	actor = unit->unit.actor_index != NONE ? actor_try_and_get(unit->unit.actor_index) : NULL;
+	if (actor && actor->meta.definition_index != NONE)
+	{
+		struct actor_definition const *definition = actor_definition_get(actor->meta.definition_index);
+
+		if (definition->communication.unused_communication[0] == H2_SCARINESS_MARK)
+			scariness = *(real const *)&definition->communication.unused_communication[1];
+	}
+	else if (unit->unit.player_index != NONE)
+		scariness = rt.player_scariness;
+	if (unit->unit.current_weapon_index >= 0 && unit->unit.current_weapon_index < MAXIMUM_WEAPONS_PER_UNIT)
+		scariness += weapon_scariness(unit->unit.weapon_object_indices[unit->unit.current_weapon_index]);
+	if (actor && actor->emotions.berserk)
+		scariness += rt.berserk_scariness;
+	return scariness;
+}
+
+/* (actions.c) Halo 2's scary target retreat (impulse 0x3d, tag test 0xa22a40): an actor whose target is
+scarier than it by the character's retreat scary target threshold or more (target scariness minus its own, the
+prop's tracking 0x60: 0xaa6500) and is facing it - the tracking's 0x54 at 0.8: seen, and the target's aim
+within 25 degrees of it or passing within 1.5 wu (0xaa7da0's classes 0 and 1) - retreats from it (behaviour
+0x38, dialogue retreat_from_scary_target). A threshold of 0 never does. 05a: the ridge Grunts placed without
+their Elites face two ODSTs with battle rifles and run (tag test ridge-n1..n5: 5-15 flee lines in 2.5 s) */
+H2_ALIGN boolean h2_ai_scary_target_retreat(
+	long actor_index)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+	struct actor_definition const *definition;
+	struct prop_datum *prop;
+	struct unit_datum *target;
+	real threshold, difference, c, distance, lateral;
+	real_vector3d to_me;
+
+	if (!rt.loaded || actor->meta.definition_index == NONE || actor->target.target_prop_index == NONE ||
+		actor->meta.unit_index == NONE || getenv("HALO_H2_NO_SCARY_RETREAT"))
+	{
+		return FALSE;
+	}
+	definition = actor_definition_get(actor->meta.definition_index);
+	if (definition->communication.unused_communication[0] != H2_SCARINESS_MARK)
+		return FALSE;
+	threshold = *(real const *)&definition->communication.unused_communication[2];
+	if (!(threshold > 0.0f))
+		return FALSE;
+	prop = prop_get(actor->target.target_prop_index);
+	if (prop->unit_index == NONE || prop->visibility <= _actor_perception_none ||
+		!(target = (struct unit_datum *)object_try_and_get(prop->unit_index)) || TEST_FLAG(target->object.damage_flags, _object_dead_bit) ||
+		(target->object.type != _object_type_biped && target->object.type != _object_type_vehicle))
+	{
+		return FALSE;
+	}
+	difference = unit_scariness(prop->unit_index) - unit_scariness(actor->meta.unit_index);
+	if (difference < threshold)
+		return FALSE;
+	/* (the target facing it: 0xaa7da0) */
+	vector_from_points3d(&prop->body_position, &actor->input.position.body_position, &to_me);
+	distance = normalize3d(&to_me);
+	c = dot_product3d(&target->unit.aiming_vector, &to_me);
+	lateral = c <= 0.0f ? 1.0e30f : c >= 1.0f ? 0.0f : (real)sqrt(1.0f - c * c) * distance;
+	if (!(c > 0.9063f || lateral < 1.5f))
+		return FALSE;
+	if (!h2_ai_behaviour_enabled(actor_index, 0x38) || !h2_ai_behaviour_enabled(actor_index, 0x3d))
+		return FALSE;
+	rt.scary_retreats++;
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+	{
+		void h2_range_stat(long actor_index, char const *key, long value);
+
+		h2_range_stat(actor_index, "scary_target_retreat", (long)(difference * 100.0f));
+	}
+#endif
+	return TRUE;
+}
+
 /* (actor_stimulus.c) whether a Halo 2 level's peer deaths are h2_ai.c's (peer_dead_retreat) */
 H2_ALIGN boolean h2_ai_peer_deaths_own(
 	void)
@@ -9169,6 +9593,21 @@ H2_ALIGN static boolean deck_link(short encounter_index, short index, struct fir
 		return TRUE;
 	}
 	return FALSE;
+}
+
+/* (encounter_order_page_in) firing position `index` of the encounter written over: no longer carried */
+H2_ALIGN static void deck_unlink(short encounter_index, short index)
+{
+	short l;
+
+	for (l = 0; l < rt_deck.link_count; l++)
+	{
+		if (rt_deck.links[l].encounter == encounter_index && rt_deck.links[l].position == index)
+		{
+			rt_deck.links[l] = rt_deck.links[--rt_deck.link_count];
+			return;
+		}
+	}
 }
 
 /* (h2_ai_update, every third tick) the linked firing positions put where
