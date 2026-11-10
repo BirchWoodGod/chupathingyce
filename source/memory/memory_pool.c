@@ -329,6 +329,12 @@ void memory_pool_compact(
 	instead (render_epoch.c). This was the "corrupted object" class. */
 	if (halo_epoch_compaction_defer(pool))
 		return;
+	{
+		/* (ptick.h) the pending speculations' snapshots name addresses that move */
+		extern void halo_ptick_pool_compacted(void);
+
+		halo_ptick_pool_compacted();
+	}
 #endif
 	block = pool->first_block;
 	if (block)

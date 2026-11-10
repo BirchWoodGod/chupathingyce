@@ -843,6 +843,7 @@ boolean collision_test_vector(
 			point_value = *point;
 			vector_value = *vector;
 			use_bounds_cache = object_bounds_cache_usable();
+			halo_ptick_query_segment(point, vector); /* (ptick.h) a speculative run's query volume */
 #endif
 			for (leaf_index = 0; leaf_index < bsp_result.leaf_count; leaf_index++)
 			{
@@ -908,6 +909,9 @@ boolean collision_test_vector(
 							mostly bipeds, weapons and projectiles, each object read
 							and written for nothing) */
 							object_index = objects[object_slot];
+							/* (ptick.h) a candidate passed over by its table entry or
+							packed sphere is a read of it all the same */
+							HALO_PTICK_READ(object_index);
 							if (table)
 							{
 								header = NULL;
@@ -1454,6 +1458,7 @@ boolean collision_get_features_in_sphere(
 			/* (port) the center read once for the objects' sphere tests below
 			(as collision_test_vector's): the same values */
 			center_value = *center;
+			halo_ptick_query_sphere(center, radius); /* (ptick.h) a speculative run's query volume */
 			use_bounds_cache = object_bounds_cache_usable();
 #endif
 			for (leaf_reference_index = 0;
@@ -1491,6 +1496,7 @@ boolean collision_get_features_in_sphere(
 							object_get_features_in_sphere would pass over at its
 							first tests passed over without the call) */
 							object_index = object_indices[object_slot];
+							HALO_PTICK_READ(object_index); /* (ptick.h: a candidate passed over is read all the same) */
 							/* (an object out of the sphere's reach by its
 							bounding sphere's packed copy passed over without
 							reading it: below it would be marked, then passed

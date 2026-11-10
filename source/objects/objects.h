@@ -210,8 +210,27 @@ enum
 
 /* ---------- macros */
 
+#ifdef HALO_LINUX
+/* (port, perf/parallel-tick: ptick.h) every header lookup noted in a
+speculative run's read log - a load and a branch when nothing speculates */
+#include "ptick.h"
+extern struct data_array *object_header_data;
+static __inline struct object_header_datum *object_header_get_noted(long index)
+{
+	HALO_PTICK_READ(index);
+	return (struct object_header_datum *)datum_get(object_header_data, index);
+}
+static __inline struct object_header_datum *object_header_try_and_get_noted(long index)
+{
+	HALO_PTICK_READ(index);
+	return (struct object_header_datum *)datum_try_and_get(object_header_data, index);
+}
+#define object_header_get(index)			object_header_get_noted(index)
+#define object_header_try_and_get(index)	object_header_try_and_get_noted(index)
+#else
 #define object_header_get(index)			((struct object_header_datum*)datum_get(object_header_data, (index)))
 #define object_header_try_and_get(index)	((struct object_header_datum*)datum_try_and_get(object_header_data, (index)))
+#endif
 
 #define object_get(index)			((struct object_datum*)object_get_and_verify_type(index, _object_mask_all))
 #define object_try_and_get(index)	((struct object_datum*)object_try_and_get_and_verify_type(index, _object_mask_all))
