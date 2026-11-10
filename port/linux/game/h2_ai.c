@@ -15217,7 +15217,8 @@ void h2_ai_range_describe(long actor_index, char *out, size_t size)
 					(int)prop->line_of_sight, (double)prop->distance);
 		}
 		if (used < size)
-			snprintf(out + used, size - used, " dormant=%d clump=%d", (int)actor->meta.dormant, (int)clump_of_actor(actor_index));
+			snprintf(out + used, size - used, " dormant=%d clump=%d fp=%d", (int)actor->meta.dormant, (int)clump_of_actor(actor_index),
+				(int)actor->firing_positions.current_position_index);
 	}
 }
 
