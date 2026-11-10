@@ -5347,7 +5347,15 @@ extern int mkdir(const char *path, unsigned int mode);
 #define localtime_r(now, local) (localtime_s((local), (now)) ? NULL : (local))
 #endif
 static volatile int screenshot_key_pending;
-#define screenshot_key_wanted() (screenshot_key_pending)
+/* (Ark Editor's start window, halo_editor_keys.h d3d8_gl_frame_capture: its
+maps' pictures) a function handed the next frame's pixels, once */
+static void (*volatile frame_capture_taker)(const unsigned char *bgra, unsigned long width, unsigned long height);
+#define screenshot_key_wanted() (screenshot_key_pending || frame_capture_taker != NULL)
+
+void d3d8_gl_frame_capture(void (*taker)(const unsigned char *bgra, unsigned long width, unsigned long height))
+{
+	frame_capture_taker = taker;
+}
 
 /* (sdl_platform.c, on F10) one shot per half second */
 void d3d8_gl_screenshot_request(void)
@@ -5502,6 +5510,24 @@ static void write_screenshot_texture(GLuint texture, unsigned long width, unsign
 	unsigned char *pixels;
 
 #ifndef HALO_NOT_DESKTOP
+	/* (the editor's picture of the frame: its own function takes the pixels,
+	rows from the top as read; then the others' as before) */
+	if (frame_capture_taker)
+	{
+		void (*taker)(const unsigned char *bgra, unsigned long width, unsigned long height) = frame_capture_taker;
+		unsigned char *frame = malloc(width * height * 4);
+
+		frame_capture_taker = NULL;
+		if (frame)
+		{
+			glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_get(texture, 0));
+			glReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_BGRA, GL_UNSIGNED_BYTE, frame);
+			taker(frame, width, height);
+			free(frame);
+		}
+		if (!screenshot_key_pending && !halo_screenshot_name[0] && !config_integer("debug.screenshot_every"))
+			return;
+	}
 	/* (the F10 key's shot: a PNG of its own, then the test shots' as before) */
 	if (screenshot_key_pending)
 	{

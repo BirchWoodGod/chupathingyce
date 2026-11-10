@@ -957,6 +957,15 @@ static void editor_text_key(const SDL_KeyboardEvent *event)
 	editor_text_queue[(editor_text_head + editor_text_count++) % EDITOR_TEXT_QUEUE_SIZE] = code;
 }
 
+/* (halo_editor_keys.h) who is asked when the window's close button is
+pressed */
+static int (*editor_close_handler)(void);
+
+void halo_linux_editor_close_handler(int (*handler)(void))
+{
+	editor_close_handler = handler;
+}
+
 long halo_linux_editor_text_take(char *buffer, long size)
 {
 	long count = 0;
@@ -1885,6 +1894,13 @@ void platform_pump_events(void)
 			break;
 #endif
 		case SDL_EVENT_QUIT:
+			/* (Ark Editor with unsaved edits asks first, halo_editor_keys.h
+			halo_linux_editor_close_handler: nonzero keeps the window) */
+			if (editor_close_handler && editor_close_handler())
+			{
+				platform_log("window close: asked of the editor first");
+				break;
+			}
 			pthread_mutex_unlock(&input_lock);
 			platform_log("window closed");
 			exit(EXIT_SUCCESS);
@@ -2297,6 +2313,9 @@ void platform_test_mouse_event(const char *words)
 		platform_log("test window: asked %dx%d, now %dx%d pixels", (int)a, (int)b, width, height);
 		return;
 	}
+	/* ("close": the window's close button) */
+	else if (!strcmp(words, "close"))
+		event.type = SDL_EVENT_QUIT;
 	else
 	{
 		platform_log("test mouse: no such words \"%s\"", words);

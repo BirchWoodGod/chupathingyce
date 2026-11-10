@@ -128,4 +128,15 @@ long halo_linux_editor_text_take(char *buffer, long size);
 void halo_linux_editor_clipboard_set(char const *text);
 long halo_linux_editor_clipboard_get(char *buffer, long size);
 
+/* (step 5) the window's close button: a function asked first, on the event
+loop's thread (it should only note the request) - nonzero keeps the window
+open (the editor then asks about its unsaved edits), zero or no function
+closes it as before */
+void halo_linux_editor_close_handler(int (*handler)(void));
+
+/* (step 5: the start window's map pictures; d3d8_gl.c, desktop) the next
+frame the game presents handed to a function, once, on the render thread:
+its pixels as BGRA, rows from the top, the back buffer's size */
+void d3d8_gl_frame_capture(void (*taker)(const unsigned char *bgra, unsigned long width, unsigned long height));
+
 #endif
