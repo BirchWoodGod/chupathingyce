@@ -5943,6 +5943,57 @@ static char const *const command_armory_items[COMMAND_ARMORY_ITEMS] =
 #define COMMAND_PELICAN_CARGO_MARKER "cargo"
 
 static long command_bay[NUMBER_OF_COMMAND_SIDES][COMMAND_BAY_VEHICLES];
+
+/* (the match's lag, Ben's insider.7 report: a 16-minute AI-against-AI
+match made 6 -> 18 vehicles, the tick 0.5 -> 1.0 ms on the PC: a bay
+vehicle driven off is made again, each Pelican brings a Warthog, and the
+wrecks stay) each side's vehicles of Command's making, at most
+COMMAND_SIDE_VEHICLES_LIVING living: a new one only in a free place, a
+wreck let go (deleted) to make one */
+#define COMMAND_SIDE_VEHICLES 8
+#define COMMAND_SIDE_VEHICLES_LIVING 4
+static long command_side_vehicles[NUMBER_OF_COMMAND_SIDES][COMMAND_SIDE_VEHICLES];
+
+static boolean command_side_vehicle_room(
+	short side)
+{
+	short index, living = 0;
+
+	for (index = 0; index < COMMAND_SIDE_VEHICLES; index++)
+	{
+		long vehicle_index = command_side_vehicles[side][index];
+		struct object_datum *object = vehicle_index != NONE ? object_try_and_get(vehicle_index) : NULL;
+
+		if (!object)
+			command_side_vehicles[side][index] = NONE;
+		else if (TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+		{
+			object_delete(vehicle_index);
+			command_side_vehicles[side][index] = NONE;
+		}
+		else
+			living++;
+	}
+	return living < COMMAND_SIDE_VEHICLES_LIVING;
+}
+
+static void command_side_vehicle_add(
+	short side,
+	long vehicle_index)
+{
+	short index;
+
+	if (vehicle_index == NONE)
+		return;
+	for (index = 0; index < COMMAND_SIDE_VEHICLES; index++)
+	{
+		if (command_side_vehicles[side][index] == NONE)
+		{
+			command_side_vehicles[side][index] = vehicle_index;
+			return;
+		}
+	}
+}
 static long command_crates[NUMBER_OF_COMMAND_SIDES][COMMAND_CRATES];
 static long command_armory[NUMBER_OF_COMMAND_SIDES][COMMAND_ARMORY_ITEMS];
 
@@ -6088,8 +6139,15 @@ static void command_upgrade_objects_update(
 				continue;
 			}
 			spot.z += command_bay_objects[index].lift;
+			if (!command_side_vehicle_room(side))
+			{
+				platform_log("command: vehicle bay: %s has %d vehicles out: no %s made", command_side_names[side],
+					COMMAND_SIDE_VEHICLES_LIVING, command_bay_objects[index].suffix + 1);
+				continue;
+			}
 			command_bay[side][index] = command_object_place(command_tag_find(command_bay_objects[index].group,
 				command_bay_objects[index].suffix), &spot, &forward, side);
+			command_side_vehicle_add(side, command_bay[side][index]);
 			platform_log("command: vehicle bay: %s's %s %s at %.2f %.2f %.2f", command_side_names[side],
 				command_bay_objects[index].suffix + 1, command_bay[side][index] != NONE ? "made" : "NOT made", spot.x, spot.y, spot.z);
 		}
@@ -6152,10 +6210,13 @@ static long command_pelican_cargo(
 		platform_log("command: the Pelican has no \"%s\" marker: no Warthog under it", COMMAND_PELICAN_CARGO_MARKER);
 		return NONE;
 	}
+	if (!command_side_vehicle_room(side))
+		return NONE;
 	object_get_origin(pelican_index, &at);
 	warthog = command_object_place(tag_index, &at, &forward, side);
 	if (warthog == NONE)
 		return NONE;
+	command_side_vehicle_add(side, warthog);
 	object_attach_to_marker(pelican_index, COMMAND_PELICAN_CARGO_MARKER, warthog, "");
 	platform_log("command: the Pelican carries a Warthog (%lx)", (unsigned long)warthog);
 	return warthog;
@@ -7684,6 +7745,8 @@ static void command_game_begin(
 
 			for (index = 0; index < COMMAND_BAY_VEHICLES; index++)
 				command_bay[0][index] = command_bay[1][index] = NONE;
+			for (index = 0; index < COMMAND_SIDE_VEHICLES; index++)
+				command_side_vehicles[0][index] = command_side_vehicles[1][index] = NONE;
 			for (index = 0; index < COMMAND_CRATES; index++)
 				command_crates[0][index] = command_crates[1][index] = NONE;
 			for (index = 0; index < COMMAND_ARMORY_ITEMS; index++)
