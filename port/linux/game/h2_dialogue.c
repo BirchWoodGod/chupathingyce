@@ -2399,8 +2399,12 @@ void h2_dialogue_update(void)
 		if (state->damage_major_timer > 0)
 			state->damage_major_timer--;
 		/* a fleeing one yelps as it runs (its flee vocalization's repeat delay
-		and skip fraction space them) */
-		if (actor->state.action == _actor_action_flee && !actor->meta.dormant && state->voice != -2)
+		and skip fraction space them). Not one in a Halo 2 retreat (our flee with the leader-dead or
+		peer-dead panic, 8 / 3: h2_ai.c): Halo 2's retreat runs to cover and cowers - the cower behaviour
+		voices it (action_guard.c) -; the real engine's 05a Grunts retreating from their shot Elites said
+		0-1 flee a watch, ours 6-11 */
+		if (actor->state.action == _actor_action_flee && !actor->meta.dormant && state->voice != -2 &&
+			actor->state.action_data.flee.panic_type != 8 && actor->state.action_data.flee.panic_type != 3)
 		{
 			if (state->flee_time == 0 || now - state->flee_time >= TICKS_PER_SECOND)
 			{
