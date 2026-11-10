@@ -319,6 +319,7 @@ typedef char actor_firing_position_last_discard_point_offset_assert[
 
 #ifdef HALO_LINUX
 extern boolean h2_ai_firing_position_allowed(long actor_index, struct firing_position_definition const *position);
+extern boolean h2_ai_firing_position_search_area(struct firing_position_definition const *position);
 #endif
 
 static void firing_position_store_evaluation_debug(
@@ -2568,6 +2569,10 @@ short actor_select_firing_position(
 #ifdef HALO_LINUX
 					/* port: a Halo 2 follow order keeps to the areas near what it follows (h2_ai.c) */
 					&& h2_ai_firing_position_allowed(actor_index, firing_position_definition)
+					/* port: a Halo 2 order's search areas only while searching (h2_ai.c) */
+					&& (evaluation_context->evaluation_mode==_firing_point_evaluation_mode_pursue ||
+						evaluation_context->evaluation_mode==_firing_point_evaluation_mode_uncover ||
+						!h2_ai_firing_position_search_area(firing_position_definition))
 #endif
 					)
 				{

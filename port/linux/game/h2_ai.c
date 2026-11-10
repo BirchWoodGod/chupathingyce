@@ -2188,6 +2188,7 @@ struct rt_area
 {
 	real_point3d centre;
 	real radius;
+	short type;           /* (the order's area type: 0 default, 1 search, 2 goal) */
 };
 
 struct rt_order
@@ -3661,6 +3662,7 @@ H2_ALIGN void h2_ai_map_loaded(
 							rt.orders[i].areas[a].centre.z = getf(block + 0x2C);
 							rt.orders[i].areas[a].radius = getf(block + 0x34);
 						}
+						rt.orders[i].areas[a].type = entry ? get16(entry) : 0;
 						rt.orders[i].area_count = (short)(a + 1);
 					}
 				}
@@ -8431,6 +8433,36 @@ H2_ALIGN boolean h2_ai_firing_position_allowed(
 		return TRUE;
 	}
 	return (rt.squads[s].active_areas >> position->unresolved[1]) & 1;
+}
+
+/* (actor_firing_position.c) whether a firing position is in one of its
+order's SEARCH areas (the order's area set, type 1): Halo 2 picks an actor's
+fighting and guarding positions in its order's default and goal areas, its
+search areas only while searching (05a: the ledge Grunts placed in search
+areas 10, 11 and 36 of lz_enemies_ledge_01 walk to firing positions of its
+default areas 4, 5 and 6 and fight from there - real/lctrl-1 rows end within
+0.2 wu of positions 47, 52, 68, 69). An order with no other areas keeps them
+all (HALO_H2_SEARCH_AREAS_ANY=1: every area, as before) */
+H2_ALIGN boolean h2_ai_firing_position_search_area(
+	struct firing_position_definition const *position)
+{
+	short order, area, a;
+	static int any = -1;
+
+	if (any < 0)
+		any = getenv("HALO_H2_SEARCH_AREAS_ANY") && atoi(getenv("HALO_H2_SEARCH_AREAS_ANY"));
+	if (any || !rt.loaded || position->unresolved[0] != (byte)(H2_AI_ORDER_MARK & 0xFF))
+		return FALSE;
+	order = (short)(position->unresolved[2] | (position->unresolved[3] << 8)) - 1;
+	area = position->unresolved[1];
+	if (order < 0 || order >= rt.order_count || area >= rt.orders[order].area_count || rt.orders[order].areas[area].type != 1)
+		return FALSE;
+	for (a = 0; a < rt.orders[order].area_count; a++)
+	{
+		if (rt.orders[order].areas[a].type != 1)
+			return TRUE;
+	}
+	return FALSE;
 }
 
 boolean h2_ai_vehicle_reserved(long vehicle_index);
