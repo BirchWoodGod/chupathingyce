@@ -3692,8 +3692,8 @@ void decal_new(
 		}
 
 		match_assert("c:\\halo\\SOURCE\\effects\\decals.c", 1550,
-			(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-		if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+			(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+		if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 			_collision_user_decals;
 
 #ifdef HALO_LINUX
@@ -3733,8 +3733,8 @@ void decal_new(
 		}
 
 		match_assert("c:\\halo\\SOURCE\\effects\\decals.c", 1586,
-			(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-		if (!halo_epoch_threaded) --global_current_collision_user_depth;
+			(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+		if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 		if (permanent)
 		{

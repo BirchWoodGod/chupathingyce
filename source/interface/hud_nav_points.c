@@ -734,8 +734,8 @@ short hud_get_nav_point_render_type(
 	long player_unit_index;
 	short render_type;
 
-	match_assert("c:\\halo\\SOURCE\\interface\\hud_nav_points.c", 510, (halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = 20;
+	match_assert("c:\\halo\\SOURCE\\interface\\hud_nav_points.c", 510, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = 20;
 
 	player_unit_index = local_player_get_player_index(local_player_index)==NONE ?
 		NONE :
@@ -756,8 +756,8 @@ short hud_get_nav_point_render_type(
 		render_type = 0;
 	}
 
-	match_assert("c:\\halo\\SOURCE\\interface\\hud_nav_points.c", 528, (halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+	match_assert("c:\\halo\\SOURCE\\interface\\hud_nav_points.c", 528, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	return render_type;
 }

@@ -247,7 +247,7 @@ void collision_log_initialize(
 {
 	memset(&collision_usage_buffer, 0, sizeof(collision_usage_buffer));
 
-	match_assert("c:\\halo\\SOURCE\\physics\\collision_usage.c", 150, (halo_epoch_threaded || global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH));
+	match_assert("c:\\halo\\SOURCE\\physics\\collision_usage.c", 150, (HALO_COLLISION_USERS_SHARED || global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH));
 
 	global_current_collision_users[global_current_collision_user_depth] = 0;
 	global_current_collision_user_depth = global_current_collision_user_depth + 1;

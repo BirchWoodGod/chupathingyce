@@ -101,6 +101,7 @@ symbols in this file:
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #include "h2_objanim.h" /* port: Halo 2 machines' sounds, port/linux/game/h2_objanim.c */
 #include "h2_object_sleep.h" /* port: Halo 2's object sleep */
+#include "ptick.h" /* port: the parallel tick's guards (device groups are shared across devices) */
 
 /* ---------- constants */
 
@@ -440,6 +441,14 @@ boolean device_update(
 	struct device_definition *definition = device_definition_get(device->definition_index);
 	boolean changed = FALSE;
 
+#ifdef HALO_LINUX
+	/* (ptick.h) a device group's value is written by controls, scripts and
+	the other devices of the group, outside this device's tree and unlogged:
+	a device in a group is updated serially */
+	if ((device->device.power_group_index != NONE || device->device.position_group_index != NONE) &&
+		HALO_PTICK_GUARDED(_ptick_abort_other, "device group"))
+		return FALSE;
+#endif
 	if (device->device.power_group_index != NONE)
 	{
 		struct device_group_datum *group = datum_get(
@@ -612,6 +621,10 @@ void device_group_set_actual_value(
 	struct device_datum *device;
 	struct object_iterator iterator;
 
+#ifdef HALO_LINUX
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "device group"))
+		return;
+#endif
 	if (actual_value < 0.0f)
 		actual_value = 0.0f;
 	else if (actual_value > 1.0f)
@@ -712,6 +725,10 @@ boolean device_group_set_desired_value(
 	/* port: on a co-op client only the host moves devices (network_coop.c) */
 	if (network_coop_devices_remote())
 		return FALSE;
+#ifdef HALO_LINUX
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "device group"))
+		return FALSE;
+#endif
 
 	return device_group_change(group_index, desired_value);
 }

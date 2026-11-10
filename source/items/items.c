@@ -386,8 +386,8 @@ void item_accelerate(
 	match_assert(
 		"c:\\halo\\SOURCE\\items\\items.c",
 		536,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 		_collision_user_items;
 
 	if (item->object.parent_object_index == NONE)
@@ -532,8 +532,8 @@ void item_accelerate(
 	match_assert(
 		"c:\\halo\\SOURCE\\items\\items.c",
 		651,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	return;
 }
@@ -626,8 +626,8 @@ boolean item_update(
 	match_assert(
 		"c:\\halo\\SOURCE\\items\\items.c",
 		174,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 		_collision_user_items;
 
 	if (TEST_FLAG(item->object.flags, _object_connected_to_map_bit) &&
@@ -1066,8 +1066,8 @@ boolean item_update(
 	match_assert(
 		"c:\\halo\\SOURCE\\items\\items.c",
 		468,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 	profile_exit(item_update_section);
 
 	return TRUE;

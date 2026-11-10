@@ -915,6 +915,11 @@ boolean collision_test_vector(
 							/* (ptick.h) a candidate passed over by its table entry or
 							packed sphere is a read of it all the same */
 							HALO_PTICK_READ(object_index);
+							/* (ptick.h, P3) a candidate a helper's torn walk reached through a stale
+							reference may be gone: passed over (the walk's end invalidates the item);
+							a serial walk never meets one */
+							if (!object_header_try_and_get(object_index))
+								continue;
 							if (table)
 							{
 								header = NULL;
@@ -1510,6 +1515,11 @@ boolean collision_get_features_in_sphere(
 							first tests passed over without the call) */
 							object_index = object_indices[object_slot];
 							HALO_PTICK_READ(object_index); /* (ptick.h: a candidate passed over is read all the same) */
+							/* (ptick.h, P3) a candidate a helper's torn walk reached through a stale
+							reference may be gone: passed over (the walk's end invalidates the item);
+							a serial walk never meets one */
+							if (!object_header_try_and_get(object_index))
+								continue;
 							/* (an object out of the sphere's reach by its
 							bounding sphere's packed copy passed over without
 							reading it: below it would be marked, then passed
@@ -1531,7 +1541,9 @@ boolean collision_get_features_in_sphere(
 									continue;
 								}
 							}
-							object = object_get(object_index);
+							object = object_try_and_get(object_index);
+							if (!object)
+								continue;
 							/* (perf/parallel-tick-2: as above) */
 							if (halo_thread_object_marks_active)
 							{
@@ -1650,8 +1662,8 @@ boolean collision_fix_pill(
 	match_assert(
 		"c:\\halo\\SOURCE\\physics\\collisions.c",
 		0x4F8,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 		_collision_user_bipeds;
 
 	{
@@ -1757,8 +1769,8 @@ boolean collision_fix_pill(
 	match_assert(
 		"c:\\halo\\SOURCE\\physics\\collisions.c",
 		0x562,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	HALO_OBJECTS_PHASE_POP();
 	return result;
@@ -2205,8 +2217,8 @@ short collision_move_pill(
 	struct collision_feature_list features;
 	real_point3d center;
 
-	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1214, (halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = 7;
+	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1214, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = 7;
 
 	center.x = position->x + velocity->i * 0.5f;
 	center.y = position->y + velocity->j * 0.5f;
@@ -2239,8 +2251,8 @@ short collision_move_pill(
 		*clipped_velocity = *velocity;
 	}
 
-	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1230, (halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1230, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	HALO_OBJECTS_PHASE_POP();
 	return result;

@@ -88,6 +88,12 @@ static struct
 	join (halo_mt_spin_join_wait) wait for it, before any slot is reused
 	and before the epoch's sweep frees what it may read */
 	int end_wait;
+	/* HALO_MT_SPIN_PHASE_ONLY=1: a helper spins only while a phase is open
+	(woken by its begin: one semaphore wake-up, 40+ us on the Vita) and
+	sleeps the rest of the tick's window - for helpers at the game threads'
+	own priority (HALO_MT_SPIN_PRIORITY_DELTA=0), which must not hold a core
+	the render needs while there is nothing to do */
+	int phase_only;
 	/* the tick's window */
 	volatile int tick_open;
 	/* each helper's semaphore (its sleep outside the window or past its
@@ -101,6 +107,8 @@ static struct
 	int (*take)(void *context, int thread);
 	void *context;
 	volatile int inside;
+	/* (halo_mt_spin_pause) nonzero while the helpers must take nothing */
+	volatile int paused;
 	pthread_t owner;
 	unsigned long long began_us;
 	volatile int first_taken;
@@ -135,11 +143,11 @@ static void helper_phase(int index)
 	void *context;
 	unsigned long taken = 0;
 
-	if (!generation)
+	if (!generation || __atomic_load_n(&spin.paused, __ATOMIC_SEQ_CST))
 		return;
 	__atomic_add_fetch(&spin.inside, 1, __ATOMIC_SEQ_CST);
-	/* (ended meanwhile, or another begun: not this helper's) */
-	if (__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST) != generation)
+	/* (ended meanwhile, or another begun, or paused: not this helper's) */
+	if (__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST) != generation || __atomic_load_n(&spin.paused, __ATOMIC_SEQ_CST))
 	{
 		__atomic_sub_fetch(&spin.inside, 1, __ATOMIC_SEQ_CST);
 		return;
@@ -147,7 +155,7 @@ static void helper_phase(int index)
 	take = spin.take;
 	context = spin.context;
 	halo_epoch_tick_view = 1;
-	while (__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST) == generation)
+	while (__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST) == generation && !__atomic_load_n(&spin.paused, __ATOMIC_SEQ_CST))
 	{
 		if (taken == 0 && !__atomic_exchange_n(&spin.first_taken, 1, __ATOMIC_ACQ_REL) && spin.began_us)
 		{
@@ -248,11 +256,13 @@ static void *helper(void *argument)
 		unsigned long long woke = now_us();
 		unsigned long spins = 0;
 
-		/* outside the window: asleep */
-		while (!__atomic_load_n(&spin.tick_open, __ATOMIC_SEQ_CST) && !__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST))
+		/* outside the window: asleep (phases only: asleep until a phase) */
+		while (!__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST) &&
+			(spin.phase_only || !__atomic_load_n(&spin.tick_open, __ATOMIC_SEQ_CST)))
 			helper_sleep(index);
 		/* inside: spinning on the phase word, within the budget */
-		while (__atomic_load_n(&spin.tick_open, __ATOMIC_SEQ_CST) || __atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST))
+		while (__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST) ||
+			(!spin.phase_only && __atomic_load_n(&spin.tick_open, __ATOMIC_SEQ_CST)))
 		{
 			if (__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST))
 			{
@@ -321,6 +331,7 @@ int halo_mt_spin_workers(void)
 		spin.budget_us = getenv("HALO_MT_SPIN_BUDGET_US") ? (unsigned long)atol(getenv("HALO_MT_SPIN_BUDGET_US")) : 60000UL;
 		spin.log = getenv("HALO_MT_SPIN_LOG") && atoi(getenv("HALO_MT_SPIN_LOG"));
 		spin.end_wait = !(getenv("HALO_MT_SPIN_END_WAIT") && atoi(getenv("HALO_MT_SPIN_END_WAIT")) == 0);
+		spin.phase_only = getenv("HALO_MT_SPIN_PHASE_ONLY") && atoi(getenv("HALO_MT_SPIN_PHASE_ONLY"));
 		bench_start = getenv("HALO_MT_BENCH_SPIN") && atoi(getenv("HALO_MT_BENCH_SPIN"));
 		bench_tick = getenv("HALO_MT_BENCH_TICK") ? atoi(getenv("HALO_MT_BENCH_TICK")) : 0;
 		for (k = 0; k < wanted; k++)
@@ -341,8 +352,8 @@ int halo_mt_spin_workers(void)
 		}
 		if (wanted || spin.count)
 			platform_log("spin helpers: %d (HALO_MT_SPIN_WORKERS; cores %d,%d,%d; priority +%d; budget %lu us a wake-up; "
-				"end %s)", spin.count, spin.cores[0], spin.cores[1], spin.cores[2], spin.priority_delta, spin.budget_us,
-				spin.end_wait ? "waits" : "does not wait");
+				"end %s%s)", spin.count, spin.cores[0], spin.cores[1], spin.cores[2], spin.priority_delta, spin.budget_us,
+				spin.end_wait ? "waits" : "does not wait", spin.phase_only ? "; spinning in phases only" : "");
 		if (spin.count && bench_start)
 			spin_bench("at the start");
 	}
@@ -391,15 +402,29 @@ void halo_mt_spin_stats_tick(void)
 
 /* ---------- the phase */
 
-/* (mt_pool.c: one of the two pools at a time) */
-extern int halo_mt_pool_busy_take(void);
-extern void halo_mt_pool_busy_release(void);
+/* ---------- (tick_thread.c, the join) the helpers kept out while the epoch's
+sweep frees what a tick deleted: a phase open across the frame (ai_rays.c's
+cast-ahead of the next tick's rays) goes on afterwards */
+void halo_mt_spin_pause(void)
+{
+	if (!spin.count)
+		return;
+	__atomic_store_n(&spin.paused, 1, __ATOMIC_SEQ_CST);
+	halo_mt_spin_join_wait();
+}
+
+void halo_mt_spin_resume(void)
+{
+	if (!spin.count)
+		return;
+	__atomic_store_n(&spin.paused, 0, __ATOMIC_SEQ_CST);
+	if (__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST))
+		helpers_wake();
+}
 
 int halo_ptick_workers_begin(int (*take)(void *context, int thread), void *context)
 {
-	if (!spin.count || spin.phase)
-		return 0;
-	if (!halo_mt_pool_busy_take())
+	if (!spin.count || spin.phase || __atomic_load_n(&spin.paused, __ATOMIC_SEQ_CST))
 		return 0;
 	/* (the last phase's stragglers out before its slots are reused) */
 	halo_mt_spin_join_wait();
@@ -411,7 +436,7 @@ int halo_ptick_workers_begin(int (*take)(void *context, int thread), void *conte
 	spin.began_us = now_us();
 	/* (the markers locked and the tick's caches the caller's alone from
 	here: render_epoch.h) */
-	__atomic_store_n(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
+	__atomic_add_fetch(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
 	if (++spin.generation == 0)
 		spin.generation = 1;
 	__atomic_store_n(&spin.phase, spin.generation, __ATOMIC_SEQ_CST);
@@ -444,8 +469,7 @@ void halo_ptick_workers_end(void)
 		if (waited > stats.end_wait_max_us)
 			stats.end_wait_max_us = waited;
 	}
-	__atomic_store_n(&halo_mt_parallel, 0, __ATOMIC_SEQ_CST);
-	halo_mt_pool_busy_release();
+	__atomic_sub_fetch(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
 }
 
 /* (the tick's join, tick_thread.c, and a phase's begin) the helpers' items

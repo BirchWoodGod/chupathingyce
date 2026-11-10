@@ -2531,8 +2531,8 @@ boolean biped_fix_position(
 	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 893,
 		final_position || !dont_teleport);
 	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 895,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 		_collision_user_bipeds;
 
 	if (biped_index != NONE || line_of_sight_object_index != NONE)
@@ -2742,8 +2742,8 @@ boolean biped_fix_position(
 	}
 
 	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 1080,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	return fixed;
 }
@@ -2887,8 +2887,8 @@ static long biped_find_ground_surface(
 	real_point3d origin;
 	struct collision_bsp_test_vector_result result;
 
-	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 1146, (halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = _collision_user_bipeds;
+	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 1146, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = _collision_user_bipeds;
 
 	object_get_origin(object_index, &origin);
 	/* Preserve January's inline schedule without owning point_from_line3d here. */
@@ -2922,8 +2922,8 @@ static long biped_find_ground_surface(
 			*normal = result.plane->n;
 	}
 
-	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 1168, (halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 1168, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	return surface_index;
 }
@@ -3472,6 +3472,13 @@ static void biped_update_dead(
 			relaxed++;
 		}
 #endif
+#ifdef HALO_LINUX
+		/* (ptick.h) the relaxation's scratch (biped_limp_noodle.c: the feature
+		list, the last positions, the remembered tests) is one set: a helper
+		speculating a body leaves it to the serial run on the tick's thread */
+		if (halo_ptick_speculating && halo_ptick_guard_on_helper(_ptick_abort_other, "limp body"))
+			return;
+#endif
 		if (!debug_biped_limp_body_disable)
 			biped_limp_noodle_relax_nodes_onto_environment(biped_index);
 		biped_verify_object_vectors(biped_index, "post-limp-noodle");
@@ -3512,8 +3519,8 @@ static void biped_make_footstep(
 	struct biped_datum *biped = biped_get(biped_index);
 	struct biped_definition *definition = biped_definition_get(biped->definition_index);
 
-	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 3965, (halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = _collision_user_bipeds;
+	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 3965, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = _collision_user_bipeds;
 
 	if (contact_point_index<definition->biped.contact_points.count &&
 		definition->biped.material_effects.index!=NONE &&
@@ -3535,8 +3542,8 @@ static void biped_make_footstep(
 		}
 	}
 
-	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 3982, (halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 3982, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	return;
 }
@@ -3901,8 +3908,8 @@ static void biped_find_nearby_support_surface(
 
 	biped_get_physics_pill(biped_index, &base, &height, &width);
 
-	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 3999, (halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = _collision_user_bipeds;
+	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 3999, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = _collision_user_bipeds;
 
 	if (collision_bsp_test_sphere(
 		collision_bsp,
@@ -3947,8 +3954,8 @@ static void biped_find_nearby_support_surface(
 		}
 	}
 
-	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 4034, (halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+	match_assert("c:\\halo\\SOURCE\\units\\bipeds.c", 4034, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	return;
 }
@@ -5803,8 +5810,8 @@ static void biped_update_moving(
 			match_assert(
 				"c:\\halo\\SOURCE\\units\\bipeds.c",
 				0x87A,
-				(halo_epoch_threaded || global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH));
-			if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+				(HALO_COLLISION_USERS_SHARED || global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH));
+			if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 				_collision_user_bipeds;
 
 			vector_from_points3d(
@@ -5867,8 +5874,8 @@ static void biped_update_moving(
 			match_assert(
 				"c:\\halo\\SOURCE\\units\\bipeds.c",
 				0x8A5,
-				(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-			if (!halo_epoch_threaded) --global_current_collision_user_depth;
+				(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+			if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 		}
 
 		biped_bumped_object(

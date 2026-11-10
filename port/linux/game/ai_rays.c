@@ -5,6 +5,10 @@ spinning helpers (ai_rays.h). */
 
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+#if defined(__linux__) && !defined(HALO_VITA)
+#include <execinfo.h>
+#endif
 
 #include "cseries.h"
 #include "ai/actors.h"
@@ -69,7 +73,28 @@ static struct
 	int helpers;
 	/* (=3) the slots cast by the tick at the start */
 	int tick_cast;
+	/* the open phase was begun at the last tick's end (ai_rays_prefetch) */
+	int prefetched;
+	/* (any thread) the collision world changed under the phase: every slot is
+	a miss, the phase ends at the next begin */
+	volatile int invalidated;
 } rays;
+
+static int ai_rays_ahead_setting(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static int ahead = 1;
+
+	if (seen != halo_settings_generation)
+	{
+		const char *value = getenv("HALO_PTICK_AI_LOS_AHEAD");
+
+		seen = halo_settings_generation;
+		ahead = !(value && atoi(value) == 0);
+	}
+	return ahead;
+}
 
 static unsigned long ai_rays_hash(struct ai_ray_query const *query)
 {
@@ -84,6 +109,9 @@ static unsigned long ai_rays_hash(struct ai_ray_query const *query)
 static struct
 {
 	unsigned long phases, predicted, pushed, lookups, hits, claimed, again, misses, checks, differ, overflows, world_changes;
+	unsigned long prefetches, prefetch_used, invalidations;
+	/* the world-change hooks by site (disconnect, reconnect, node matrices, delete), the tick's then other threads' */
+	unsigned long site[8];
 	unsigned long long helper_us, helper_rays, predict_us;
 } stats;
 
@@ -243,22 +271,18 @@ static void ai_rays_predict_actor(long actor_index, struct actor_datum *actor)
 	}
 }
 
-void ai_rays_phase_begin(void)
+/* the prediction and the phase's opening (both entries) */
+static void ai_rays_open(int prefetch)
 {
 	struct actor_iterator iterator;
 	struct actor_datum *actor;
 	unsigned long long from;
 	long k;
 
-	/* (the thread that runs the tick: the tick thread when there is one, else
-	the game's; the helpers made at the first phase when no tick thread made
-	them) */
-	if (rays.open || !ai_rays_setting() || (halo_epoch_threaded && !halo_epoch_on_mutator()) || !halo_mt_spin_workers() ||
-		ai_debug.render_lineofsight)
-		return;
 	from = now_us();
 	rays.count = 0;
 	rays.next = 0;
+	rays.invalidated = 0;
 	for (k = 0; k < AI_RAYS_BUCKETS; k++)
 		rays.buckets[k] = NONE;
 	actor_iterator_new(&iterator, TRUE);
@@ -269,6 +293,7 @@ void ai_rays_phase_begin(void)
 	}
 	if (from)
 		stats.predict_us += now_us() - from;
+	rays.prefetched = prefetch;
 	if (ai_rays_setting() == 3)
 	{
 		/* (=3: the experiment that tells time from threads - the TICK casts
@@ -303,14 +328,88 @@ void ai_rays_phase_begin(void)
 	}
 	rays.open = 1;
 	ai_rays_phase_open = rays.helpers;
+}
+
+static int ai_rays_may_open(void)
+{
+	/* (the thread that runs the tick: the tick thread when there is one, else
+	the game's; the helpers made at the first phase when no tick thread made
+	them) */
+	return ai_rays_setting() && !(halo_epoch_threaded && !halo_epoch_on_mutator()) && halo_mt_spin_workers() &&
+		!ai_debug.render_lineofsight;
+}
+
+void ai_rays_phase_begin(void)
+{
+	if (rays.open && rays.prefetched && !__atomic_load_n(&rays.invalidated, __ATOMIC_SEQ_CST) && ai_rays_may_open())
+	{
+		/* (the last tick's end predicted and the helpers have been casting
+		since: the phase goes on into this ai_update) */
+		rays.prefetched = 0;
+		stats.prefetch_used++;
+		stats.phases++;
+		return;
+	}
+	if (rays.open)
+		ai_rays_phase_end();
+	if (!ai_rays_may_open())
+		return;
+	ai_rays_open(0);
 	stats.phases++;
 }
 
-void ai_rays_world_changed_slow(void)
+void ai_rays_prefetch(void)
+{
+	if (rays.open)
+		ai_rays_phase_end();
+	if (!ai_rays_ahead_setting() || ai_rays_setting() == 3 || !ai_rays_may_open())
+		return;
+	ai_rays_open(1);
+	stats.prefetches++;
+}
+
+void ai_rays_discard(void)
 {
 	long index;
 
-	if (!rays.open || !rays.helpers || (halo_epoch_threaded && !halo_epoch_on_mutator()))
+	__atomic_store_n(&rays.invalidated, 1, __ATOMIC_SEQ_CST);
+	for (index = 0; index < rays.count; index++)
+		rays.slots[index].state = _ai_ray_claimed_by_tick;
+}
+
+void ai_rays_world_changed_slow(int site)
+{
+	long index;
+
+	if (!rays.open || !rays.helpers)
+		return;
+	if (site >= 0 && site < 4)
+		stats.site[site + (halo_epoch_threaded && !halo_epoch_on_mutator() ? 4 : 0)]++;
+#if defined(__linux__) && !defined(HALO_VITA)
+	/* (HALO_PTICK_AI_LOS_TRACE=1: the first few other-thread changes' callers) */
+	if (halo_epoch_threaded && !halo_epoch_on_mutator() && getenv("HALO_PTICK_AI_LOS_TRACE"))
+	{
+		static int traced[4];
+
+		if (traced[site & 3]++ < 3)
+		{
+			void *frames[12];
+			int count = backtrace(frames, 12), k;
+			char line[400];
+			int at = snprintf(line, sizeof(line), "ai rays trace site %d thread %d (tick view %d):", site, halo_thread_index(), halo_epoch_tick_view);
+
+			for (k = 0; k < count && at < (int)sizeof(line) - 12; k++)
+				at += snprintf(line + at, sizeof(line) - at, " %p", frames[k]);
+			platform_log("%s", line);
+		}
+	}
+#endif
+	/* (another thread's change - the game thread's deferred calls at the
+	join, a map change: the slots are all misses from here and the phase ends
+	at the tick's next begin; the tick's own change ends it now) */
+	__atomic_store_n(&rays.invalidated, 1, __ATOMIC_SEQ_CST);
+	stats.invalidations++;
+	if (halo_epoch_threaded && !halo_epoch_on_mutator())
 		return;
 	stats.world_changes++;
 	halo_ptick_workers_end();
@@ -334,9 +433,13 @@ void ai_rays_phase_end(void)
 	{
 		platform_log("ai rays: %lu phases: %lu predicted + %lu pushed; %lu lookups: %lu from a helper, %lu claimed by the "
 			"tick, %lu under way (cast again), %lu misses; helpers cast %llu rays, %.1f us each; prediction %.1f us a phase; "
-			"%lu overflows, %lu world changes%s", stats.phases, stats.predicted, stats.pushed, stats.lookups, stats.hits, stats.claimed,
-			stats.again, stats.misses, stats.helper_rays, stats.helper_rays ? (double)stats.helper_us / stats.helper_rays : 0.0,
-			(double)stats.predict_us / stats.phases, stats.overflows, stats.world_changes, stats.checks ? " (check mode)" : "");
+			"%lu overflows, %lu world changes; cast ahead: %lu tick ends, %lu used, %lu invalidated%s", stats.phases, stats.predicted,
+			stats.pushed, stats.lookups, stats.hits, stats.claimed, stats.again, stats.misses, stats.helper_rays,
+			stats.helper_rays ? (double)stats.helper_us / stats.helper_rays : 0.0, (double)stats.predict_us / stats.phases,
+			stats.overflows, stats.world_changes, stats.prefetches, stats.prefetch_used, stats.invalidations,
+			stats.checks ? " (check mode)" : "");
+		platform_log("ai rays world changes by site (disconnect/reconnect/nodes/delete): tick %lu/%lu/%lu/%lu, others %lu/%lu/%lu/%lu",
+			stats.site[0], stats.site[1], stats.site[2], stats.site[3], stats.site[4], stats.site[5], stats.site[6], stats.site[7]);
 		if (stats.checks)
 			platform_log("ai rays check: %lu answers compared, %lu differ", stats.checks, stats.differ);
 	}
@@ -354,7 +457,7 @@ int ai_rays_lookup(struct ai_ray_query const *query, short *answer, short *first
 {
 	short index;
 
-	if (!rays.open || (!rays.helpers && !rays.tick_cast))
+	if (!rays.open || (!rays.helpers && !rays.tick_cast) || __atomic_load_n(&rays.invalidated, __ATOMIC_SEQ_CST))
 		return 0;
 	stats.lookups++;
 	for (index = rays.buckets[ai_rays_hash(query) & (AI_RAYS_BUCKETS - 1)]; index != NONE; index = rays.slots[index].next_in_bucket)

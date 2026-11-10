@@ -429,8 +429,8 @@ static void biped_limp_noodle_move_relax_and_constrain_positions(
 	match_assert(
 		"c:\\halo\\SOURCE\\units\\biped_limp_noodle.c",
 		319,
-		(halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] =
 		_collision_user_limp_body_physics;
 #ifdef HALO_LINUX
 	/* (port) a new call: nothing remembered (limp_noodle_test_vector) */
@@ -708,8 +708,8 @@ collision_user_end:
 	match_assert(
 		"c:\\halo\\SOURCE\\units\\biped_limp_noodle.c",
 		530,
-		(halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	return;
 }

@@ -121,7 +121,11 @@ static long reference_list_walk_next(
 
 	if (*reference_index == NONE)
 		return NONE;
-	reference = (struct data_reference *)datum_get(array, *reference_index);
+	/* (try: datum_get asserts on a node freed or reused under the walk - a
+	helper's walk torn by the committer's relink (ptick.h; without the
+	epoch's tombstones the node is reused at once) ends here and its item
+	is invalid; a serial walk never meets one) */
+	reference = (struct data_reference *)datum_try_and_get(array, *reference_index);
 	if (!reference)
 	{
 		static unsigned long missed;

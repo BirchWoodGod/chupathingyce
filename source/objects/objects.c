@@ -570,7 +570,7 @@ void object_set_garbage(
 #ifdef HALO_LINUX
 	/* (ptick.h) the garbage list is the objects' global state: a speculative
 	run that would change it stops */
-	if (HALO_PTICK_GUARDED(_ptick_abort_other, "garbage list") || halo_ptick_speculating)
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "garbage list") || HALO_PTICK_SPECULATING())
 		return;
 #endif
 	for (garbage_object_index = object_globals->first_garbage_object_index;
@@ -631,7 +631,7 @@ void garbage_collect_now(
 	void)
 {
 #ifdef HALO_LINUX
-	if (HALO_PTICK_GUARDED(_ptick_abort_other, "garbage collect now") || halo_ptick_speculating)
+	if (HALO_PTICK_GUARDED(_ptick_abort_other, "garbage collect now") || HALO_PTICK_SPECULATING())
 		return;
 #endif
 	object_globals->force_garbage_collection = TRUE;
@@ -1013,6 +1013,7 @@ static boolean thread_object_marker_begin(void)
 	}
 	thread_object_marker.stamp++;
 	halo_thread_object_marks_active = 1;
+	halo_ptick_walk_begin(); /* (ptick.h) a helper's list walk begins */
 	return TRUE;
 }
 #endif
@@ -1039,6 +1040,7 @@ void object_marker_end(
 #ifdef HALO_LINUX
 	if (halo_thread_object_marks_active)
 	{
+		halo_ptick_walk_end(); /* (ptick.h) the walk ends: torn if a relink ran meanwhile */
 		halo_thread_object_marks_active = 0;
 		return;
 	}
@@ -1094,6 +1096,15 @@ int halo_ptick_object_globals_merge(const void *start, const void *end)
 /* (ptick.c) a marker session a speculative run's longjmp left open */
 void halo_ptick_object_marker_cleanup(void)
 {
+	/* (a helper's session is its thread-local one; nothing of the tick's
+	is its to end) */
+	if (halo_thread_object_marks_active)
+	{
+		object_marker_end();
+		return;
+	}
+	if (halo_epoch_tick_view && !halo_epoch_on_mutator_inline())
+		return;
 	if (object_globals->object_marker_initialized)
 		object_marker_end();
 }
@@ -1747,6 +1758,7 @@ void object_disconnect_from_map_list_half(
 
 	/* (ptick.h) the sphere it leaves the lists with, for the pending speculations' validation */
 	halo_ptick_relink_event(&object->object.bounding_sphere_center, object->object.bounding_sphere_radius);
+	halo_ptick_relink_begin();
 	cluster_partition_disconnect(
 		(TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ?
 			&collideable_object_cluster_partition :
@@ -1754,6 +1766,7 @@ void object_disconnect_from_map_list_half(
 		),
 		object_index,
 		&object->object.first_cluster_reference_index);
+	halo_ptick_relink_end();
 }
 #endif
 
@@ -1764,7 +1777,7 @@ void object_disconnect_from_map(
 	struct object_datum *object = header->datum;
 
 #ifdef HALO_LINUX
-	ai_rays_world_changed();
+	ai_rays_world_changed_at(0);
 #endif
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 957, DATUM_INDEX_TO_IDENTIFIER(object_index));
@@ -2386,7 +2399,7 @@ static void object_delete_initial_recursive(
 	}
 
 #ifdef HALO_LINUX
-	ai_rays_world_changed();
+	ai_rays_world_changed_at(1);
 #endif
 	SET_FLAG(header->flags, _object_header_being_deleted_bit, TRUE);
 
@@ -2406,7 +2419,7 @@ void object_delete(
 #ifdef HALO_LINUX
 	/* (ptick.h) a speculative run deletes only in its own tree (the flags written
 	are the snapshot's); the serial side's deletion of an object is a write into it */
-	if (halo_ptick_speculating && !halo_ptick_in_tree(object_index))
+	if (HALO_PTICK_SPECULATING() && !halo_ptick_in_tree(object_index))
 		halo_ptick_guard(_ptick_abort_other, "delete other");
 	halo_ptick_touch(object_index);
 #endif
@@ -2495,6 +2508,7 @@ void object_reconnect_to_map_list_half(
 
 	/* (ptick.h) the sphere it enters the lists with, for the pending speculations' validation */
 	halo_ptick_relink_event(center, radius);
+	halo_ptick_relink_begin();
 	cluster_partition_reconnect(
 		(TEST_FLAG(object_get(object_index)->object.flags, _object_has_collision_model_bit) ?
 			&collideable_object_cluster_partition :
@@ -2505,6 +2519,7 @@ void object_reconnect_to_map_list_half(
 		center,
 		radius,
 		location);
+	halo_ptick_relink_end();
 }
 #endif
 
@@ -2516,7 +2531,7 @@ void object_reconnect_to_map(
 	struct object_datum *object = header->datum;
 
 #ifdef HALO_LINUX
-	ai_rays_world_changed();
+	ai_rays_world_changed_at(2);
 #endif
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 879, DATUM_INDEX_TO_IDENTIFIER(object_index));
@@ -3238,7 +3253,7 @@ void object_compute_node_matrices(
 {
 	real_orientation cannot_interpolate_node_orientations_storage[MAXIMUM_NODES_PER_MODEL];
 #ifdef HALO_LINUX
-	ai_rays_world_changed();
+	ai_rays_world_changed_at(3);
 #endif
 	short node_stack[MAXIMUM_NODES_PER_MODEL];
 	real_matrix4x3 center_matrix;
@@ -4218,7 +4233,7 @@ static void attachments_new(
 #ifdef HALO_LINUX
 		/* (ptick.h) an attachment made on an object outside the speculating tree
 		(the datum guard stops the making first; this is the net) */
-		if (halo_ptick_speculating && !halo_ptick_in_tree(object_index))
+		if (HALO_PTICK_SPECULATING() && !halo_ptick_in_tree(object_index))
 			halo_ptick_guard(_ptick_abort_other, "attach to other");
 		halo_ptick_touch(object_index);
 #endif
@@ -4593,7 +4608,7 @@ void object_attach_to_node(
 #ifdef HALO_LINUX
 	/* (ptick.h) an attach writes the parent and the child: a speculative run
 	may do it inside its own tree only; the serial side's is a write into both */
-	if (halo_ptick_speculating && (!halo_ptick_in_tree(parent_object_index) || !halo_ptick_in_tree(child_object_index)))
+	if (HALO_PTICK_SPECULATING() && (!halo_ptick_in_tree(parent_object_index) || !halo_ptick_in_tree(child_object_index)))
 		halo_ptick_guard(_ptick_abort_other, "attach other");
 	halo_ptick_touch(parent_object_index);
 	halo_ptick_touch(child_object_index);
@@ -4692,8 +4707,8 @@ boolean object_force_inside_bsp(
 	struct object_datum *object = object_get(object_index);
 	boolean result = FALSE;
 
-	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2365, (halo_epoch_threaded || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] = 19;
+	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2365, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
+	if (!HALO_COLLISION_USERS_SHARED) global_current_collision_users[global_current_collision_user_depth++] = 19;
 	
 	if (collision_test_line(_collision_test_for_projectiles_flags, known_good_point, &object->object.position, NONE, &collision) ||
 		object->object.location.cluster_index==NONE)
@@ -4710,8 +4725,8 @@ boolean object_force_inside_bsp(
 		result = TRUE;
 	}
 
-	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2387, (halo_epoch_threaded || ( global_current_collision_user_depth > 1)));
-	if (!halo_epoch_threaded) --global_current_collision_user_depth;
+	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2387, (HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
 	return result;
 }
@@ -4803,7 +4818,7 @@ static boolean objects_resting_lights_unchanged(
 
 	/* (ptick.h) a speculative run leaves the table alone: the commit, or
 	the serial run, decides and records */
-	if (halo_ptick_speculating)
+	if (HALO_PTICK_SPECULATING())
 		return FALSE;
 	resting = game_engine_running() &&
 		TEST_FLAG(object->object.flags, _object_has_attached_lights_bit) &&
@@ -5173,7 +5188,7 @@ void object_attach_to_marker(
 
 #ifdef HALO_LINUX
 	/* (ptick.h) as object_attach_to_node's: before the child's disconnect is deferred */
-	if (halo_ptick_speculating && (!halo_ptick_in_tree(parent_object_index) || !halo_ptick_in_tree(child_object_index)))
+	if (HALO_PTICK_SPECULATING() && (!halo_ptick_in_tree(parent_object_index) || !halo_ptick_in_tree(child_object_index)))
 		halo_ptick_guard(_ptick_abort_other, "attach other");
 #endif
 	object_get_marker_by_name(parent_object_index, parent_marker_name, &parent_marker, 1);
@@ -6264,7 +6279,7 @@ void objects_update(
 	look-ahead waits where Halo 2's object sleep brackets each update */
 	objects_update_dont_update_object = dont_update_object;
 	objects_update_sleep_rule = objects_sleep_rule;
-	halo_ptick_objects_update_begin(!objects_sleep_rule);
+	halo_ptick_objects_update_begin(!objects_sleep_rule, objects_update_root_wanted, object_update_for_ptick);
 #endif
 	object_header = (struct object_header_datum *)object_header_data->data;
 	for (i = 0; i<object_header_data->count; ++object_header)
@@ -6344,6 +6359,14 @@ void objects_update(
 		}
 		++i;
 	}
+#ifdef HALO_LINUX
+	/* (port, ptick.h) the look-ahead window closed and the helpers' phase
+	ended HERE, before the pass below updates the roots created this tick,
+	deletes and collects garbage: those relink objects serially, and a
+	pending speculation's snapshot restored after them put an old cluster
+	reference head back over references they had freed (a50's first tick) */
+	halo_ptick_objects_update_end();
+#endif
 
 	object_header = (struct object_header_datum *)object_header_data->data;
 	for (i = 0; i<object_header_data->count; ++object_header)
@@ -6388,7 +6411,6 @@ void objects_update(
 	profile_exit(section);
 #ifdef HALO_LINUX
 	halo_objects_phases_end();
-	halo_ptick_objects_update_end();
 	objects_hitch_end(hitch_lock_wait, hitch_read);
 #endif
 

@@ -33,6 +33,12 @@ struct memory_pool;
 extern volatile int halo_epoch_active;
 /* nonzero once the tick has a thread of its own (HALO_TICK_THREAD=1) */
 extern int halo_epoch_threaded;
+/* (ptick.c, P3) the collision users' stack (collision_usage.c: a profiling
+stack, no simulation state) is left alone whenever more than one thread
+runs game code: the tick beside the render, or the tick's helpers inside a
+phase (halo_mt_parallel, below) */
+extern volatile int halo_mt_parallel;
+#define HALO_COLLISION_USERS_SHARED (halo_epoch_threaded || halo_mt_parallel)
 
 /* the tick thread, on itself, before its first tick */
 void halo_epoch_register_mutator(void);
