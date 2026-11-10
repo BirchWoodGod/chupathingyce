@@ -1881,9 +1881,14 @@ H2_ALIGN void h2_range_update(void)
 	{
 		/* (the level's first seconds are its own: the lab starts 5 s in) */
 		if (!player_unit_get() || game_time_get() < 5 * RANGE_TICKS_PER_SECOND)
+		{
+			if (game_time_get() % (10 * RANGE_TICKS_PER_SECOND) == 0)
+				platform_log("range: waiting to start (tick %ld, player unit %s)", (long)game_time_get(), player_unit_get() ? "yes" : "none");
 			return;
+		}
 		R.env_started = TRUE;
 		R.trigger = -1.0f;
+		platform_log("range: started at tick %ld", (long)game_time_get());
 		if (getenv("HALO_H2_RANGE"))
 		{
 			char line[260];
@@ -1895,7 +1900,11 @@ H2_ALIGN void h2_range_update(void)
 			script_file_add(getenv("HALO_H2_RANGE_SCRIPT"));
 	}
 	if (!player_unit_get())
+	{
+		if (game_time_get() % (10 * RANGE_TICKS_PER_SECOND) == 0)
+			platform_log("range: no player unit at tick %ld (%ld lines waiting)", (long)game_time_get(), (long)R.line_count);
 		return;
+	}
 	if (R.busy)
 	{
 		if (!line_update())

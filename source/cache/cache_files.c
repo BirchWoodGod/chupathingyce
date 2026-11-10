@@ -642,7 +642,9 @@ void scenario_tags_unload(
 	(port/linux/game/h2_sound.c), after the sound cache and before the tags */
 	{
 		extern void h2_sounds_unloaded(void);
+		extern void h2_dialogue_dispose(void);
 
+		h2_dialogue_dispose();
 		h2_sounds_unloaded();
 	}
 #endif
@@ -2184,6 +2186,7 @@ long scenario_tags_load(
 				h2_sounds_map_loaded(stripped_scenario_name);
 				h2_load_step("the sounds");
 			}
+
 			/* port: a Halo 2 level's bitmaps full size on the PC, from the
 			sidecar beside its file (port/linux/game/h2_texture_sidecar.c) */
 			{

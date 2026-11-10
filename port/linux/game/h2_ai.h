@@ -141,6 +141,30 @@ object_cannot_die): hurt to nothing, not killed */
 boolean h2_ai_object_cannot_die(
 	long object_index);
 
+/* (h2_dialogue.c) whether the runtime has a level; an actor that may speak
+its combat lines (a command script's only if cs_enable_dialogue says so),
+by its actor or its unit */
+boolean h2_ai_running(
+	void);
+boolean h2_ai_actor_may_speak(
+	long actor_index);
+boolean h2_ai_actor_may_speak_unit(
+	long unit_index);
+/* (h2_dialogue.c) a campaign character's unit: its Halo 2 biped's tag path
+and the model variant it shows ("" none) */
+boolean h2_ai_object_character(
+	long object_index,
+	char *biped_path,
+	long path_size,
+	char *variant,
+	long variant_size);
+/* (h2_dialogue.c) whether an actor's squad follows the player (its order),
+and whether it is its squad's leader (the leader type among them - an Elite
+with Grunts -, else its first living actor) */
+boolean h2_ai_actor_follows_player(
+	long actor_index);
+boolean h2_ai_actor_is_leader(
+	long actor_index);
 void h2_ai_dispose_from_old_map(
 	void);
 

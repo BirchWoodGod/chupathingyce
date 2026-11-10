@@ -577,6 +577,9 @@ symbols in this file:
 #include "tag_files/tag_files.h"
 #include "units/dialogue_definitions.h"
 #include "units/units.h"
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_dialogue.h"
+#endif
 
 /* ---------- constants */
 
@@ -5958,6 +5961,12 @@ void ai_communication_event(
 	short team_index;
 	short priority;
 	short distance_group;
+
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's characters speak Halo 2's dialogue (h2_dialogue.c) */
+	if (h2_dialogue_communication(communication_type, subject_unit_index, cause_unit_index, hostility, damage_type))
+		return;
+#endif
 
 	match_assert(
 		"c:\\halo\\SOURCE\\ai\\ai_communication.c",
