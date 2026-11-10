@@ -1677,7 +1677,7 @@ void object_disconnect_from_map(
 	struct object_datum *object = header->datum;
 
 #ifdef HALO_LINUX
-	ai_rays_world_changed();
+	ai_rays_world_changed_at(0);
 #endif
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 957, DATUM_INDEX_TO_IDENTIFIER(object_index));
@@ -2303,7 +2303,7 @@ static void object_delete_initial_recursive(
 	}
 
 #ifdef HALO_LINUX
-	ai_rays_world_changed();
+	ai_rays_world_changed_at(1);
 #endif
 	SET_FLAG(header->flags, _object_header_being_deleted_bit, TRUE);
 
@@ -2397,7 +2397,7 @@ void object_reconnect_to_map(
 	struct object_datum *object = header->datum;
 
 #ifdef HALO_LINUX
-	ai_rays_world_changed();
+	ai_rays_world_changed_at(2);
 #endif
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 879, DATUM_INDEX_TO_IDENTIFIER(object_index));
@@ -3119,7 +3119,7 @@ void object_compute_node_matrices(
 {
 	real_orientation cannot_interpolate_node_orientations_storage[MAXIMUM_NODES_PER_MODEL];
 #ifdef HALO_LINUX
-	ai_rays_world_changed();
+	ai_rays_world_changed_at(3);
 #endif
 	short node_stack[MAXIMUM_NODES_PER_MODEL];
 	real_matrix4x3 center_matrix;

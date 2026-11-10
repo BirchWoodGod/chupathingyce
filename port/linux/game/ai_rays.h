@@ -48,6 +48,19 @@ int ai_rays_setting(void);
 void ai_rays_phase_begin(void);
 void ai_rays_phase_end(void);
 
+/* (game.c, a tick's end) the NEXT tick's perception rays predicted from the
+state now - the units' poses after objects_update are the ones its ai_update
+reads - and the phase opened for the helpers to cast them in the frame's idle
+time (the render worker's core from ~12 ms into the frame, the game thread's
+from ~23; the whole second tick of a two-tick frame); it stays open across
+the join (the helpers paused for the epoch's sweep) until that ai_update ends.
+HALO_PTICK_AI_LOS_AHEAD=0 turns it off (the rays then begin at ai_update) */
+void ai_rays_prefetch(void);
+
+/* (render_epoch.c halo_epoch_discard) the game state replaced: every slot
+dropped */
+void ai_rays_discard(void);
+
 /* (ai.c, the tick) an answer for exactly this query from a helper's slot:
 1 and the answers when one is done, 0 when the tick must cast it itself.
 Besides the full answer: the first ray's classification alone and whether
@@ -64,12 +77,14 @@ during the phase: every answer so far is dropped and the helpers stop for
 the rest of it (none of these runs in ai_update as a rule: a census counts
 them) */
 extern int ai_rays_phase_open;
-void ai_rays_world_changed_slow(void);
-static __inline__ void ai_rays_world_changed(void)
+void ai_rays_world_changed_slow(int site);
+/* the sites: 0 disconnect, 1 reconnect, 2 node matrices, 3 delete */
+static __inline__ void ai_rays_world_changed_at(int site)
 {
 	if (ai_rays_phase_open)
-		ai_rays_world_changed_slow();
+		ai_rays_world_changed_slow(site);
 }
+#define ai_rays_world_changed() ai_rays_world_changed_at(0)
 
 /* (the tick, during the phase) a request the helpers may take: a query
 the actor is about to ask (a firing position's lines) */

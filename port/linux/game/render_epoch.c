@@ -632,6 +632,12 @@ unsigned long halo_map_generation = 1;
 
 void halo_epoch_discard(void)
 {
+	/* (perf/parallel-tick-2) the AI rays cast ahead refer to the state going */
+	{
+		extern void ai_rays_discard(void);
+
+		ai_rays_discard();
+	}
 	unsigned long slot;
 
 	halo_map_generation++;
