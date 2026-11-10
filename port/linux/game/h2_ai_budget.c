@@ -132,6 +132,22 @@ void h2_ai_budget_tick_assign(
 
 	if (count == 0)
 		return;
+	/* (Halo 2 walks its actor array in index order; this engine's actor
+	iterator walks encounter by encounter, each one's own list - the cursor
+	below counts on index order: without it the same 5 actors past the
+	cursor took every slice and the rest never refreshed a prop status
+	again - 05a ledge Grunts' player props frozen 30 s, audit5 pt-2) */
+	for (i = 1; i < count; i++)
+	{
+		long key = budget_indices[i], j = i - 1;
+
+		while (j >= 0 && DATUM_INDEX_TO_ABSOLUTE_INDEX(budget_indices[j]) > DATUM_INDEX_TO_ABSOLUTE_INDEX(key))
+		{
+			budget_indices[j + 1] = budget_indices[j];
+			j--;
+		}
+		budget_indices[j + 1] = key;
+	}
 	if (count <= AI_BUDGET_PERCEPTION_SLICE_ACTORS)
 	{
 		for (i = 0; i < count; i++)
