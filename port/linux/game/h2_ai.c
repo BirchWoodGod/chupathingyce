@@ -15343,6 +15343,16 @@ static short range_variant_find(char const *character, char const *weapon)
 	return NONE;
 }
 
+/* (the mode layouts, forge_modes_h2.inc) whether this level's palette has a
+character (its tag's last name) with a weapon (a part of its tag's name;
+"*" any) - what h2_ai_range_spawn could make */
+boolean h2_ai_range_variant_exists(char const *character, char const *weapon)
+{
+	if (!rt.loaded || !table_build() || !character || !weapon)
+		return FALSE;
+	return range_variant_find(character, weapon) != NONE;
+}
+
 /* an actor of the level's palette made at a place: a carrier squad's (one with a starting location, no
 orders matter - the actor is braindead or given orders after) location 0 rewritten and that location
 placed. Returns its unit (NONE and why in `why` if not) */

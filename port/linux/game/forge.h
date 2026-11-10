@@ -288,6 +288,10 @@ them); the campaign missions Ark Editor builds Firefight layouts on follow
 level path, or NONE */
 short forge_map_lobby_count(
 	void);
+/* (step 3) whether a map is a Halo 2 mission (made in memory from the
+player's MCC map; the editor's when that folder is there) */
+boolean forge_map_halo2(
+	short map_index);
 boolean forge_map_campaign(
 	short map_index);
 short forge_map_of_word(
@@ -883,6 +887,9 @@ boolean forge_editor_back(
 
 /* whether the session's map is a campaign mission (forge_campaign.inc) */
 boolean forge_editor_campaign_map(
+	void);
+/* (step 3) whether the session's map is a Halo 2 mission */
+boolean forge_editor_halo2_map(
 	void);
 
 /* the mode settings a layout carries (Firefight's: sets, rounds, waves,

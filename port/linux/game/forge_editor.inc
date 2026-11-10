@@ -674,6 +674,14 @@ boolean forge_editor_campaign_map(
 	return forge_campaign_map();
 }
 
+boolean forge_editor_halo2_map(
+	void)
+{
+	if (!forge_globals.game_active || global_scenario_index == NONE || !tag_get_name(global_scenario_index))
+		return FALSE;
+	return forge_map_halo2(forge_map_of_level(tag_get_name(global_scenario_index)));
+}
+
 /* the Firefight settings' rows (forge_files.h struct forge_file_firefight_settings) */
 static char const *const forge_editor_difficulty_names[] = { N_("EASY"), N_("NORMAL"), N_("HEROIC"), N_("LEGENDARY") };
 static char const *const forge_editor_ramp_names[] = { N_("OFF"), N_("EACH SET"), N_("EACH ROUND") };
@@ -762,6 +770,9 @@ short forge_editor_squad_missing(
 		missing[0] = 0;
 	if (global_scenario_index == NONE || squad < 0 || squad >= NUMBER_OF_FORGE_MODE_SQUADS)
 		return 0;
+	/* (a Halo 2 mission: its own characters, forge_modes_h2.inc's names) */
+	if (forge_editor_halo2_map())
+		return forge_modes_h2_composition_missing(forge_modes_squads[squad].composition, missing, size);
 	/* (a character the map lacks that a Firefight's mode pack brings as the
 	game starts - mode_covenant's grunts, jackals, elites and hunters - is
 	not missing: the pack is not loaded in the editor's own session) */
@@ -1249,6 +1260,11 @@ static void forge_editor_reach_update(
 		forge_editor_reach.layout_hash = hash;
 		forge_editor_reach.pair_count = 0;
 		forge_editor_reach.tested = 0;
+		/* (a Halo 2 mission's level has no Halo CE pathfinding surfaces to
+		speak of - its AI walks Halo 2's own navigation mesh, h2_ai.c -: no
+		pairs, nothing said) */
+		if (forge_editor_halo2_map())
+			start = NULL;
 		for (index = 0; start && index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE &&
 			forge_editor_reach.pair_count < FORGE_EDITOR_REACH_PAIRS; index++)
 		{
