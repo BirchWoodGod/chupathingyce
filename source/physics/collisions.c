@@ -96,6 +96,7 @@ symbols in this file:
 #include "cseries.h"
 #ifdef HALO_LINUX
 #include "render_epoch.h"
+#include "native_switch.h"
 #else
 #define halo_epoch_threaded 0
 #endif
@@ -1361,6 +1362,134 @@ boolean collision_test_vector_exit(
 }
 
 #ifdef HALO_LINUX
+/* (perf/vita-native) A biped that stands where it stood asks the level's
+bsp for the same sphere again each tick (collision_move_pill's features:
+collision_bsp_test_sphere is 2.8% of a Zanzibar tick on the PC, the larger
+half of a biped's "collision" phase, 3.5-5 ms a tick on the Vita). The
+walk's answer - the surfaces, edges, vertices and leaves in the sphere, in
+its order - is a function of the bsp (the pointer and
+halo_structure_bsp_generation), which surfaces are broken
+(halo_breakable_surfaces_serial; the game state replaced:
+halo_map_generation), the centre and the radius. Kept by the asking object
+(the query's ignore object: the biped itself) while all of those are the
+same bits; a short answer only (COLLISION_SPHERE_MEMO_LIST each).
+HALO_COLLISION_SPHERE_MEMO=0: walked every time, as before; =2: walked
+too and compared (the log names a difference); _LOG=1: the census. */
+#define COLLISION_SPHERE_MEMO_ENTRIES 48
+#define COLLISION_SPHERE_MEMO_LIST 40
+struct collision_sphere_memo_entry
+{
+	long object_index;
+	struct collision_bsp const *bsp;
+	unsigned long structure_bsp_generation, map_generation, broken_serial;
+	real_point3d center;
+	real radius;
+	boolean found;
+	short surface_count, edge_count, vertex_count, leaf_count;
+	long surface_indices[COLLISION_SPHERE_MEMO_LIST];
+	long edge_indices[COLLISION_SPHERE_MEMO_LIST];
+	long vertex_indices[COLLISION_SPHERE_MEMO_LIST];
+	long leaf_indices[COLLISION_SPHERE_MEMO_LIST];
+};
+unsigned long collision_sphere_memo_census[4]; /* kept, walked, too long to keep, mismatches */
+
+static boolean collision_sphere_memo_test(
+	struct collision_bsp const *bsp,
+	real_point3d const *center,
+	real radius,
+	long object_index,
+	struct collision_bsp_test_sphere_result *result)
+{
+	extern unsigned long halo_structure_bsp_generation;
+	extern volatile unsigned long halo_breakable_surfaces_serial;
+	static int mode = -1, log_on = -1;
+	static unsigned long mode_seen;
+	static struct collision_sphere_memo_entry *entries;
+	struct collision_sphere_memo_entry *entry;
+	boolean found;
+
+	/* (native_switch.h; its entries hold what they were asked with: good under any value) */
+	halo_native_switch("HALO_COLLISION_SPHERE_MEMO", &mode, &mode_seen);
+	if (log_on < 0)
+		log_on = getenv("HALO_COLLISION_SPHERE_MEMO_LOG") != NULL;
+	if (mode && !entries)
+		entries = (struct collision_sphere_memo_entry *)calloc(COLLISION_SPHERE_MEMO_ENTRIES, sizeof(*entries));
+	/* (the tick's own thread and a query with an asking object only) */
+	if (!mode || !entries || object_index == NONE || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
+	{
+		return collision_bsp_test_sphere(bsp, MAXIMUM_BREAKABLE_SURFACES_PER_MAP, breakable_surface_flags_get(), center, radius, result);
+	}
+	if (log_on && (collision_sphere_memo_census[0] + collision_sphere_memo_census[1]) % 20000 == 19999)
+		platform_log("collision sphere memo: %lu kept, %lu walked (%lu too long to keep), %lu mismatches",
+			collision_sphere_memo_census[0], collision_sphere_memo_census[1], collision_sphere_memo_census[2],
+			collision_sphere_memo_census[3]);
+	entry = &entries[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) % COLLISION_SPHERE_MEMO_ENTRIES];
+	if (entry->object_index == object_index && entry->bsp == bsp &&
+		entry->structure_bsp_generation == halo_structure_bsp_generation &&
+		entry->map_generation == halo_map_generation &&
+		entry->broken_serial == halo_breakable_surfaces_serial &&
+		!memcmp(&entry->center, center, sizeof(entry->center)) &&
+		!memcmp(&entry->radius, &radius, sizeof(radius)))
+	{
+		collision_sphere_memo_census[0]++;
+		if (mode == 2)
+		{
+			found = collision_bsp_test_sphere(bsp, MAXIMUM_BREAKABLE_SURFACES_PER_MAP, breakable_surface_flags_get(), center, radius, result);
+			if (found != entry->found || result->surface_count != entry->surface_count || result->edge_count != entry->edge_count ||
+				result->vertex_count != entry->vertex_count || result->leaf_count != entry->leaf_count ||
+				memcmp(result->surface_indices, entry->surface_indices, entry->surface_count * sizeof(long)) ||
+				memcmp(result->edge_indices, entry->edge_indices, entry->edge_count * sizeof(long)) ||
+				memcmp(result->vertex_indices, entry->vertex_indices, entry->vertex_count * sizeof(long)) ||
+				memcmp(result->leaf_indices, entry->leaf_indices, entry->leaf_count * sizeof(long)))
+			{
+				if (collision_sphere_memo_census[3]++ < 8)
+					platform_log("collision sphere memo: object 0x%08lx kept %d surfaces %d leaves, the walk found %ld and %ld",
+						(unsigned long)object_index, (int)entry->surface_count, (int)entry->leaf_count,
+						(long)result->surface_count, (long)result->leaf_count);
+			}
+			return found;
+		}
+		result->surface_count = entry->surface_count;
+		result->edge_count = entry->edge_count;
+		result->vertex_count = entry->vertex_count;
+		result->leaf_count = entry->leaf_count;
+		memcpy(result->surface_indices, entry->surface_indices, entry->surface_count * sizeof(long));
+		memcpy(result->edge_indices, entry->edge_indices, entry->edge_count * sizeof(long));
+		memcpy(result->vertex_indices, entry->vertex_indices, entry->vertex_count * sizeof(long));
+		memcpy(result->leaf_indices, entry->leaf_indices, entry->leaf_count * sizeof(long));
+		return entry->found;
+	}
+	collision_sphere_memo_census[1]++;
+	found = collision_bsp_test_sphere(bsp, MAXIMUM_BREAKABLE_SURFACES_PER_MAP, breakable_surface_flags_get(), center, radius, result);
+	if (result->surface_count <= COLLISION_SPHERE_MEMO_LIST && result->edge_count <= COLLISION_SPHERE_MEMO_LIST &&
+		result->vertex_count <= COLLISION_SPHERE_MEMO_LIST && result->leaf_count <= COLLISION_SPHERE_MEMO_LIST &&
+		result->surface_count >= 0 && result->edge_count >= 0 && result->vertex_count >= 0 && result->leaf_count >= 0)
+	{
+		entry->object_index = object_index;
+		entry->bsp = bsp;
+		entry->structure_bsp_generation = halo_structure_bsp_generation;
+		entry->map_generation = halo_map_generation;
+		entry->broken_serial = halo_breakable_surfaces_serial;
+		entry->center = *center;
+		entry->radius = radius;
+		entry->found = found;
+		entry->surface_count = (short)result->surface_count;
+		entry->edge_count = (short)result->edge_count;
+		entry->vertex_count = (short)result->vertex_count;
+		entry->leaf_count = (short)result->leaf_count;
+		memcpy(entry->surface_indices, result->surface_indices, result->surface_count * sizeof(long));
+		memcpy(entry->edge_indices, result->edge_indices, result->edge_count * sizeof(long));
+		memcpy(entry->vertex_indices, result->vertex_indices, result->vertex_count * sizeof(long));
+		memcpy(entry->leaf_indices, result->leaf_indices, result->leaf_count * sizeof(long));
+	}
+	else
+	{
+		collision_sphere_memo_census[2]++;
+		entry->object_index = NONE;
+	}
+	return found;
+}
+
 static boolean collision_get_features_in_sphere_body(
 	unsigned long flags,
 	real_point3d const *center,
@@ -1445,6 +1574,15 @@ boolean collision_get_features_in_sphere(
 		collision_log_start_time(&collision_usage_times.features);
 		radius += 0.0625f;
 
+#ifdef HALO_LINUX
+		if (collision_sphere_memo_test(
+			collision_bsp,
+			center,
+			radius,
+			ignore_object_index,
+			&result) &&
+			structure_flags)
+#else
 		if (collision_bsp_test_sphere(
 			collision_bsp,
 			MAXIMUM_BREAKABLE_SURFACES_PER_MAP,
@@ -1453,6 +1591,7 @@ boolean collision_get_features_in_sphere(
 			radius,
 			&result) &&
 			structure_flags)
+#endif
 		{
 			collision_bsp_get_features_in_sphere(
 				collision_bsp,

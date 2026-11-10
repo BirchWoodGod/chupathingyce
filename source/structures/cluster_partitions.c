@@ -106,6 +106,7 @@ static long *code_00180fa0(
 
 #ifdef HALO_LINUX
 #include "render_epoch.h"
+#include "native_switch.h"
 void platform_log(const char *format, ...);
 /* reference_list_get_next_datum_index, ending the walk at a node the caller
 cannot get instead of loading through NULL: a node freed under the walk
@@ -217,13 +218,119 @@ static void list_tail_forget(long *head)
 		list_tails[slot].head = NULL;
 }
 
-static void cluster_list_add_last(
+/* (perf/vita-native) cluster_partition_disconnect's walk, saved: taking a
+datum out of a cluster's list walked the list from its head to the datum's
+node (reference_list_remove), a cache miss a node on the Vita - and a datum
+that relinks every tick (a turning gear, a door moving: ~37 machines a tick
+on Cairo Station, "machine map" 1.4 ms a tick there) is the list's LAST node
+each time, behind every prop of its room. Two side tables, outside the game
+state, say where the node is and which node is before it:
+- unlink_nodes, by the absolute index of the datum's cluster reference (the
+  node of its own list of clusters): that reference's identifier and the
+  datum's node in that cluster's list, written when the pair is made
+  (cluster_partition_reconnect_to_clusters, the only place either is made);
+- unlink_previous, by the absolute index of a list node: the node's
+  identifier and the node before it (identifier 0: it is the list's first),
+  written when it is appended and when the node before it is taken out.
+Nothing is trusted: the node must be alive under the recorded identifier
+and name this datum, and the node before it must be alive and point at it
+(or the list's head must) - a live node pointing at it IS the node before
+it, each node being in one list. Anything else walks as before (and the
+walk leaves the tables right). The list after it is the same list: the
+same node deleted, the same link rewritten, the same remembered tail.
+The tables are forgotten with the remembered tails (list_tail_generation,
+halo_map_generation). HALO_LIST_UNLINK=0: the walk, as before; =2: both,
+compared (the log names a difference). */
+#define UNLINK_TABLE_PARTITIONS 4
+#define UNLINK_TABLE_ENTRIES 4096
+struct unlink_node { unsigned short reference_identifier, node_absolute, node_identifier; };
+struct unlink_previous { unsigned short node_identifier, previous_absolute, previous_identifier; };
+static struct
+{
+	struct data_array const *array; /* the partition's list nodes (data_reference_data) */
+	struct unlink_node *nodes;
+	struct unlink_previous *previous;
+	unsigned long generation;
+	unsigned long map_generation;
+} unlink_tables[UNLINK_TABLE_PARTITIONS];
+static int unlink_mode = -1;
+static unsigned long unlink_mode_seen;
+unsigned long cluster_list_unlink_census[3]; /* fast, walked, mismatches (=2) */
+
+static int unlink_table_get(struct data_array const *array, boolean create)
+{
+	int index;
+
+	/* (native_switch.h; turned on again: what the tables say is from
+	before it was off, when they were not kept - forgotten) */
+	if (halo_native_switch("HALO_LIST_UNLINK", &unlink_mode, &unlink_mode_seen) && unlink_mode)
+	{
+		for (index = 0; index < UNLINK_TABLE_PARTITIONS; index++)
+		{
+			if (unlink_tables[index].array)
+				unlink_tables[index].generation = 0;
+		}
+	}
+	if (!unlink_mode || !halo_epoch_mutator_alone_inline())
+		return NONE;
+	for (index = 0; index < UNLINK_TABLE_PARTITIONS; index++)
+	{
+		if (unlink_tables[index].array == array || !unlink_tables[index].array)
+			break;
+	}
+	if (index == UNLINK_TABLE_PARTITIONS || (!unlink_tables[index].array && !create))
+		return NONE;
+	if (!unlink_tables[index].array)
+	{
+		struct unlink_node *nodes = (struct unlink_node *)calloc(UNLINK_TABLE_ENTRIES, sizeof(*nodes));
+		struct unlink_previous *previous = (struct unlink_previous *)calloc(UNLINK_TABLE_ENTRIES, sizeof(*previous));
+
+		if (!nodes || !previous)
+		{
+			free(nodes);
+			free(previous);
+			return NONE;
+		}
+		unlink_tables[index].nodes = nodes;
+		unlink_tables[index].previous = previous;
+		unlink_tables[index].array = array;
+		unlink_tables[index].generation = list_tail_generation;
+		unlink_tables[index].map_generation = halo_map_generation;
+	}
+	if (unlink_tables[index].generation != list_tail_generation ||
+		unlink_tables[index].map_generation != halo_map_generation)
+	{
+		memset(unlink_tables[index].nodes, 0, UNLINK_TABLE_ENTRIES * sizeof(*unlink_tables[index].nodes));
+		memset(unlink_tables[index].previous, 0, UNLINK_TABLE_ENTRIES * sizeof(*unlink_tables[index].previous));
+		unlink_tables[index].generation = list_tail_generation;
+		unlink_tables[index].map_generation = halo_map_generation;
+	}
+	return index;
+}
+
+/* (the node before a list node, NONE: it is the list's first) */
+static void unlink_previous_set(int table, long node_index, long previous_index)
+{
+	unsigned long absolute = (unsigned long)node_index & 0xFFFF;
+
+	if (table != NONE && node_index != NONE && absolute < UNLINK_TABLE_ENTRIES)
+	{
+		struct unlink_previous *entry = &unlink_tables[table].previous[absolute];
+
+		entry->node_identifier = (unsigned short)((unsigned long)node_index >> 16);
+		entry->previous_absolute = (unsigned short)((unsigned long)previous_index & 0xFFFF);
+		entry->previous_identifier = previous_index == NONE ? 0 : (unsigned short)((unsigned long)previous_index >> 16);
+	}
+}
+
+static long cluster_list_add_last(
 	struct data_array *array,
 	long *first_reference_index,
 	long datum_index)
 {
 	unsigned long slot = list_tail_slot(first_reference_index);
 	long reference_index = datum_new(array);
+	long previous_index = NONE;
 
 	if (reference_index != NONE)
 	{
@@ -240,7 +347,10 @@ static void cluster_list_add_last(
 			struct data_reference *last = (struct data_reference *)datum_try_and_get(array, list_tails[slot].tail);
 
 			if (last && last != reference && last->next_reference_index == NONE)
+			{
 				link = &last->next_reference_index;
+				previous_index = list_tails[slot].tail;
+			}
 		}
 		if (!link)
 		{
@@ -251,12 +361,15 @@ static void cluster_list_add_last(
 
 				if (!last)
 					break;
+				previous_index = *link;
 				link = &last->next_reference_index;
 			}
 		}
 		__atomic_thread_fence(__ATOMIC_RELEASE);
 		halo_epoch_datum_ready(array, reference_index & 0xFFFF);
 		*link = reference_index;
+		/* (perf/vita-native: the node before it, for its unlink) */
+		unlink_previous_set(unlink_table_get(array, TRUE), reference_index, previous_index);
 		list_tails[slot].head = first_reference_index;
 		list_tails[slot].tail = reference_index;
 		list_tails[slot].generation = list_tail_generation;
@@ -273,6 +386,7 @@ static void cluster_list_add_last(
 		if (dropped++ < 8)
 			error(_error_silent, "WARNING: maximum %ss per map (%d) exceeded.", array->name, array->maximum_count);
 	}
+	return reference_index;
 }
 #endif
 
@@ -304,6 +418,9 @@ void reference_list_remove(
 				else
 					list_tails[slot].head = NULL;
 			}
+			/* (perf/vita-native: the node after it now follows the node before it) */
+			if (reference->next_reference_index != NONE)
+				unlink_previous_set(unlink_table_get(array, FALSE), reference->next_reference_index, previous_index);
 #endif
 			datum_delete(array, *reference_index);
 			*reference_index = reference->next_reference_index;
@@ -362,6 +479,113 @@ void reference_list_copy(
 
 	return;
 }
+
+#ifdef HALO_LINUX
+/* (HALO_LIST_UNLINK_LOG=1: the census every 20000 unlinks) */
+static void cluster_list_unlink_log(void)
+{
+	static int log_on = -1;
+
+	if (log_on < 0)
+		log_on = getenv("HALO_LIST_UNLINK_LOG") != NULL;
+	if (log_on && (cluster_list_unlink_census[0] + cluster_list_unlink_census[1]) % 20000 == 0)
+		platform_log("list unlink: %lu without the walk, %lu walked, %lu mismatches",
+			cluster_list_unlink_census[0], cluster_list_unlink_census[1], cluster_list_unlink_census[2]);
+}
+
+/* (perf/vita-native) reference_list_remove for a cluster's list, without
+the walk where the side tables know the datum's node and the node before
+it (above); cluster_reference_index is the datum's reference to the cluster */
+static void cluster_list_unlink(
+	struct data_array *array,
+	long *first_reference_index,
+	long datum_index,
+	long cluster_reference_index)
+{
+	int table = unlink_table_get(array, TRUE);
+	unsigned long reference_absolute = (unsigned long)cluster_reference_index & 0xFFFF;
+
+	if (table != NONE && reference_absolute < UNLINK_TABLE_ENTRIES)
+	{
+		struct unlink_node const *known = &unlink_tables[table].nodes[reference_absolute];
+		long node_index = (long)(((unsigned long)known->node_identifier << 16) | known->node_absolute);
+
+		if (known->reference_identifier && known->node_identifier &&
+			known->reference_identifier == (unsigned short)((unsigned long)cluster_reference_index >> 16) &&
+			known->node_absolute < UNLINK_TABLE_ENTRIES)
+		{
+			struct data_reference *node = (struct data_reference *)datum_try_and_get(array, node_index);
+			struct unlink_previous const *before = &unlink_tables[table].previous[known->node_absolute];
+
+			if (node && node->datum_index == datum_index && before->node_identifier == known->node_identifier)
+			{
+				long previous_index = before->previous_identifier ?
+					(long)(((unsigned long)before->previous_identifier << 16) | before->previous_absolute) : NONE;
+				long *link = NULL;
+
+				if (previous_index == NONE)
+				{
+					if (*first_reference_index == node_index)
+						link = first_reference_index;
+				}
+				else
+				{
+					struct data_reference *previous = (struct data_reference *)datum_try_and_get(array, previous_index);
+
+					if (previous && previous->next_reference_index == node_index)
+						link = &previous->next_reference_index;
+				}
+				if (link && unlink_mode == 2)
+				{
+					/* (the walk's answer: the first node of the list naming the datum) */
+					long walk = *first_reference_index, walk_previous = NONE;
+
+					while (walk != NONE)
+					{
+						struct data_reference *walked = (struct data_reference *)datum_get(array, walk);
+
+						if (!walked || walked->datum_index == datum_index)
+							break;
+						walk_previous = walk;
+						walk = walked->next_reference_index;
+					}
+					if (walk != node_index || walk_previous != previous_index)
+					{
+						if (cluster_list_unlink_census[2]++ < 8)
+							platform_log("%s: unlink of 0x%08lx: tables say node 0x%08lx after 0x%08lx, the walk 0x%08lx after 0x%08lx",
+								array->name, (unsigned long)datum_index, (unsigned long)node_index, (unsigned long)previous_index,
+								(unsigned long)walk, (unsigned long)walk_previous);
+						link = NULL;
+					}
+				}
+				if (link)
+				{
+					/* (reference_list_remove's own steps, at the node) */
+					unsigned long slot = list_tail_slot(first_reference_index);
+
+					if (list_tails[slot].head == first_reference_index && list_tails[slot].tail == node_index)
+					{
+						if (previous_index != NONE && node->next_reference_index == NONE)
+							list_tails[slot].tail = previous_index;
+						else
+							list_tails[slot].head = NULL;
+					}
+					if (node->next_reference_index != NONE)
+						unlink_previous_set(table, node->next_reference_index, previous_index);
+					datum_delete(array, node_index);
+					*link = node->next_reference_index;
+					cluster_list_unlink_census[0]++;
+					cluster_list_unlink_log();
+					return;
+				}
+			}
+		}
+	}
+	cluster_list_unlink_census[1]++;
+	reference_list_remove(array, first_reference_index, datum_index);
+	cluster_list_unlink_log();
+}
+#endif
 
 void cluster_partition_new(
 	struct cluster_partition *partition,
@@ -643,14 +867,33 @@ void cluster_partition_reconnect_to_clusters(
 	{
 		short const cluster_index = cluster_indices[cluster_index_index];
 
+		long reference_before = *first_cluster_reference;
+		long node_index;
+
 		reference_list_add(
 			partition->cluster_reference_data,
 			first_cluster_reference,
 			cluster_index);
-		cluster_list_add_last(
+		node_index = cluster_list_add_last(
 			partition->data_reference_data,
 			code_00180fa0(partition, cluster_index),
 			datum_index);
+		/* (perf/vita-native: the datum's reference to the cluster and its
+		node in the cluster's list, for cluster_list_unlink) */
+		if (*first_cluster_reference != reference_before)
+		{
+			int table = unlink_table_get(partition->data_reference_data, TRUE);
+			unsigned long reference_absolute = (unsigned long)*first_cluster_reference & 0xFFFF;
+
+			if (table != NONE && reference_absolute < UNLINK_TABLE_ENTRIES)
+			{
+				struct unlink_node *known = &unlink_tables[table].nodes[reference_absolute];
+
+				known->reference_identifier = (unsigned short)((unsigned long)*first_cluster_reference >> 16);
+				known->node_absolute = (unsigned short)((unsigned long)node_index & 0xFFFF);
+				known->node_identifier = node_index == NONE ? 0 : (unsigned short)((unsigned long)node_index >> 16);
+			}
+		}
 	}
 
 	return;
@@ -754,10 +997,18 @@ void cluster_partition_disconnect(
 
 		datum_delete(partition->cluster_reference_data, cluster_reference_index);
 
+#ifdef HALO_LINUX
+		cluster_list_unlink(
+			partition->data_reference_data,
+			code_00180fa0(partition, cluster_index),
+			datum_index,
+			cluster_reference_index);
+#else
 		reference_list_remove(
 			partition->data_reference_data,
 			code_00180fa0(partition, cluster_index),
 			datum_index);
+#endif
 
 		cluster_reference_index = cluster_reference->next_reference_index;
 	}
