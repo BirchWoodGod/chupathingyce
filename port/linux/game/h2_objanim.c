@@ -67,6 +67,8 @@ void platform_log(char const *format, ...);
 enum
 {
 	/* Halo 2's */
+	OBJECT_BOUNDING_RADIUS = 0x04,
+	OBJECT_BOUNDING_OFFSET = 0x08,
 	OBJECT_MODEL = 0x34,
 	OBJECT_APPLY_COLLISION_DAMAGE_SCALE = 0x6C,
 	DEVICE_FLAGS = 0xBC,
@@ -211,6 +213,8 @@ builder's heap; Halo CE's tag keeps two words each) */
 	short machine_type;
 	unsigned short machine_flags;
 	float door_open_time;
+	/* (Halo 2's object bounding radius and offset: a door's sphere) */
+	float bounding_radius, bounding_offset[3];
 	short collision_response, elevator_node;
 	/* (the object's "apply collision damage scale": Terminal's train's
 	100 - what its moving collision meets dies) */
@@ -1299,6 +1303,9 @@ H2_ALIGN struct h2_objanim *h2_objanim_make(
 		anim->machine_type = read16(p + MACHINE_TYPE);
 		anim->machine_flags = (unsigned short)read16(p + MACHINE_FLAGS);
 		anim->door_open_time = readf(p + MACHINE_DOOR_OPEN_TIME);
+		anim->bounding_radius = readf(p + OBJECT_BOUNDING_RADIUS);
+		for (k = 0; k < 3; k++)
+			anim->bounding_offset[k] = readf(p + OBJECT_BOUNDING_OFFSET + 4 * k);
 		anim->collision_response = read16(p + MACHINE_COLLISION_RESPONSE);
 		anim->elevator_node = read16(p + MACHINE_ELEVATOR_NODE);
 		anim->collision_damage_scale = readf(p + OBJECT_APPLY_COLLISION_DAMAGE_SCALE);
@@ -1634,6 +1641,12 @@ H2_ALIGN void h2_objanim_write_device(
 		/* (the first of the machine's unused words: h2_machine_riders.c's
 		collision damage) */
 		writef(o + CE_MACHINE + 0x08, anim->collision_damage_scale);
+		/* (the next: Halo 2's own bounding sphere, radius then offset - this
+		engine's object sphere is the geometry's, h2_level.c; Halo 2's door
+		looks for units in the definition's, device_machines.c) */
+		writef(o + CE_MACHINE + 0x0C, anim->bounding_radius);
+		for (k = 0; k < 3; k++)
+			writef(o + CE_MACHINE + 0x10 + 4 * k, anim->bounding_offset[k]);
 	}
 	else
 	{
@@ -1690,12 +1703,13 @@ H2_ALIGN void h2_objanim_placement_write(
 	{
 		/* does not operate automatically, one-sided, never appears locked,
 		opened by melee attack: the same bits; Halo 2's bit 5 "does not close
-		automatically" this engine's bit 4 (devices.h). Every device here
+		automatically" this engine's bit 4, its bit 4 "one-sided for player"
+		this engine's bit 5 (devices.h). Every device here
 		has a position group (a runtime one when the scenario gives none),
 		so a door-type machine closed again door_open_time after it opened
 		unless the bit was kept: Cairo's gun racks, opened by 1st_mission,
 		shut 2 s later (owner's report: the gun holders never animate) */
-		o[0x30] = (unsigned char)((placement->flags & 0x0F) | ((placement->flags >> 5) & 1) << 4);
+		o[0x30] = (unsigned char)((placement->flags & 0x0F) | ((placement->flags >> 5) & 1) << 4 | ((placement->flags >> 4) & 1) << 5);
 	}
 }
 

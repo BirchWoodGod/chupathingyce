@@ -131,6 +131,9 @@ void control_place(
 	if (TEST_FLAG(scenario_control->flags, 4))
 		control->control.flags |= FLAG(1);
 	control->control.custom_name_index = scenario_control->custom_name_index - 1;
+#ifdef HALO_LINUX
+	device_h2_placement_scale(control_index, scenario_control);
+#endif
 
 	return;
 }

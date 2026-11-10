@@ -43,6 +43,7 @@ The measurements are the same ones the real engine's scripts produce (tools/h2ra
 #include "items/projectiles.h"
 #include "items/projectile_definitions.h"
 #include "math/real_math.h"
+#include "devices/devices.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -1373,6 +1374,7 @@ struct test_watch
 	boolean have_last;
 };
 static struct test_watch W;
+static struct { long object_index; int every; char name[48]; } DL = { NONE, 0, "" };
 static FILE *track_file;
 
 static void track_line(char const *format, ...) __attribute__((format(printf, 1, 2)));
@@ -2161,6 +2163,25 @@ static boolean line_start(char const *line)
 		}
 		return FG.count > 0;
 	}
+	if (!strcmp(word, "devlog"))
+	{
+		/* "devlog NAME [EVERY]" (audit13): a "dev" row to range-track.tsv every EVERY ticks (1) - the named scenario
+		object's device position and the player's origin (the door probe: tests/door_*.txt); "devlog off" stops */
+		char name[48] = "";
+
+		DL.every = 1;
+		sscanf(line, "%*s %47s %d", name, &DL.every);
+		DL.object_index = NONE;
+		if (strcmp(name, "off"))
+		{
+			short n = scenario_object_name_index_from_string(global_scenario_get(), name);
+
+			DL.object_index = n != NONE ? object_index_from_name_index(n) : NONE;
+			snprintf(DL.name, sizeof(DL.name), "%s", name);
+			platform_log("range: devlog %s -> object %ld", name, (long)DL.object_index);
+		}
+		return FALSE;
+	}
 	if (!strcmp(word, "hs"))
 	{
 		/* "hs LINE": a console line (ours: the script compiler's; the real runner sends it to the tag test's console) */
@@ -2357,6 +2378,42 @@ static boolean line_update(void)
 	return FALSE;
 }
 
+static void devlog_update(void)
+{
+	real_point3d at = { 0 };
+	long now = game_time_get();
+
+	if (DL.object_index == NONE || DL.every <= 0 || now % DL.every)
+		return;
+	if (!object_try_and_get(DL.object_index))
+	{
+		short n = scenario_object_name_index_from_string(global_scenario_get(), DL.name);
+
+		/* (made later: a BSP's objects come with the BSP) */
+		DL.object_index = n != NONE ? object_index_from_name_index(n) : NONE;
+		if (DL.object_index == NONE || !object_try_and_get(DL.object_index))
+			return;
+	}
+	if (player_unit_get())
+		object_get_origin(R.player_unit, &at);
+	{
+		struct machine_datum *m = (struct machine_datum *)object_get(DL.object_index);
+
+		track_line("dev\t%ld\t%s\t%.4f\t%.2f %.2f %.2f\tpower %.2f group %d mflags %lx open_ticks %ld sphere %.2f %.2f %.2f r %.2f fwd %.2f %.2f scale %.3f",
+			now, DL.name, (double)device_get_position(DL.object_index), (double)at.x, (double)at.y, (double)at.z,
+			(double)m->device.power, (int)m->device.position_group_index, (unsigned long)m->machine.flags, (long)m->machine.door_open_ticks,
+			(double)m->object.bounding_sphere_center.x, (double)m->object.bounding_sphere_center.y, (double)m->object.bounding_sphere_center.z,
+			(double)m->object.bounding_sphere_radius, (double)m->object.forward.i, (double)m->object.forward.j, (double)m->object.scale);
+		if (player_unit_get())
+		{
+			struct object_datum *p = object_get(R.player_unit);
+
+			track_line("devp\t%ld\tplayer sphere %.2f %.2f %.2f r %.2f", now, (double)p->object.bounding_sphere_center.x,
+				(double)p->object.bounding_sphere_center.y, (double)p->object.bounding_sphere_center.z, (double)p->object.bounding_sphere_radius);
+		}
+	}
+}
+
 /* every tick (main.c) */
 H2_ALIGN void h2_range_update(void)
 {
@@ -2401,6 +2458,7 @@ H2_ALIGN void h2_range_update(void)
 			platform_log("range: no player unit at tick %ld (%ld lines waiting)", (long)game_time_get(), (long)R.line_count);
 		return;
 	}
+	devlog_update();
 	if (R.busy)
 	{
 		if (!line_update())

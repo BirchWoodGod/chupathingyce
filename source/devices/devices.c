@@ -843,6 +843,32 @@ static boolean device_group_change(
 	return changed;
 }
 
+#ifdef HALO_LINUX
+/* port: a Halo 2 level's machine or control its placement's scale - Halo
+2's, which the level builder writes at 0x38 of the placement, a word the
+placement does not use (port/linux/game/h2_level.c): 06a's qz_door at 0.65
+- drawn, colliding and looking for units at that size, as Halo 2's. Its
+node matrices and bounds again, scaled (scenery_place's way) */
+void device_h2_placement_scale(
+	long device_index,
+	void const *scenario_device)
+{
+	extern boolean h2_rules_level(void);
+	real scale;
+
+	memcpy(&scale, (byte const *)scenario_device + 0x38, sizeof(scale));
+	if (h2_rules_level() && scale > 0.05f && scale < 20.f && scale != 1.f)
+	{
+		struct object_datum *object = object_get(device_index);
+
+		object_disconnect_from_map(device_index);
+		object->object.scale = scale;
+		object_compute_node_matrices(device_index);
+		object_reconnect_to_map(device_index, NULL);
+	}
+}
+#endif
+
 void device_one_sided_set(
 	long device_index,
 	boolean one_sided)

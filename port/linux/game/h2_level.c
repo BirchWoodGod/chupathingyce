@@ -25052,6 +25052,10 @@ H2_ALIGN static boolean level_make(
 					o[0x24] = 0xFF;
 					/* (a machine's or control's groups: Halo 2's, h2_objanim.c) */
 					h2_objanim_placement_write(&p->device, kind == 2, o);
+					/* (its Halo 2 scale at 0x38, a word the placement does not
+					use - device_h2_placement_scale; 06a's qz_door 0.65) */
+					if (p->scale > 0.0f && p->scale != 1.0f && !getenv("HALO_H2_NO_OBJECT_SCALE"))
+						writef(o + 0x38, p->scale);
 					/* (a control's prompt: its string in the custom object names, + 1) */
 					if (kind == 2 && object_names_index != NONE && h2_objanim_has_action_text(build->objects[p->object].anim))
 					{
