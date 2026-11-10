@@ -388,7 +388,7 @@ static struct
 	unsigned long long kept_us, rerun_us, spec_us;
 	unsigned long ahead, at_point, invalid[NUMBER_OF_INVALID_REASONS];
 	unsigned long reads, queries, events, pending_max, ring_full;
-	unsigned long check_verified, check_mismatches;
+	unsigned long check_verified, check_mismatches, check_tree, check_seeds, check_globals, check_result;
 } census;
 
 static const char *const abort_names[NUMBER_OF_PTICK_ABORTS] = {
@@ -471,7 +471,8 @@ static void census_report(int mode)
 				APPEND(" %s %.2f", invalid_names[k], census.invalid[k] / 300.0);
 		APPEND("; reads %.0f/tick, queries %.1f, relink events %.1f", census.reads / 300.0, census.queries / 300.0, census.events / 300.0);
 		if (census.check_verified)
-			APPEND("; check: %lu kept results verified, %lu would have differed", census.check_verified, census.check_mismatches);
+			APPEND("; check: %lu kept results verified, %lu would have differed (tree %lu, seeds %lu, globals %lu, result %lu)",
+				census.check_verified, census.check_mismatches, census.check_tree, census.check_seeds, census.check_globals, census.check_result);
 		platform_log("%s", line);
 		n = 0;
 		APPEND("ptick-keep datum_new arrays:");
@@ -1872,7 +1873,9 @@ serial result stands. Returns the serial update's result */
 static int item_verify(struct ptick_item *item, short type, int (*update)(long object_index))
 {
 	int k, result, differ = 0;
-	static int reports;
+	static int reports_seeds, reports_globals, reports_result;
+	unsigned long seeds_before[2];
+	unsigned char globals_before[PTICK_GLOBALS_MAXIMUM];
 
 	if (!spec_copy)
 		spec_copy = (unsigned char *)malloc(PTICK_RING_BYTES);
@@ -1886,30 +1889,47 @@ static int item_verify(struct ptick_item *item, short type, int (*update)(long o
 		}
 	snapshot_restore(item);
 	tree_gen_move(item, 2);
+	seeds_before[0] = get_random_seed();
+	seeds_before[1] = *get_global_local_random_seed_address();
+	if (item->globals_size)
+		memcpy(globals_before, run.globals_real, item->globals_size);
 	serial_begin(item->object_index);
 	result = update(item->object_index);
 	serial_end(item->object_index);
 	if (spec_copy)
-		differ += spec_compare(item, spec_copy, item->object_index, type, "kept and the serial");
-	if (get_random_seed() != item->seeds_end[0] || *get_global_local_random_seed_address() != item->seeds_end[1])
 	{
-		differ++;
-		if (reports++ < 40)
-			platform_log("ptick-check: tick %ld root %lx %s: the serial run's random draws differ from the kept speculation's (global %08lx vs %08lx, local %08lx vs %08lx)",
-				game_time_get(), (unsigned long)item->object_index, type_names[type & (CENSUS_TYPES - 1)], get_random_seed(), item->seeds_end[0],
-				*get_global_local_random_seed_address(), item->seeds_end[1]);
+		k = spec_compare(item, spec_copy, item->object_index, type, "kept and the serial");
+		differ += k;
+		census.check_tree += k > 0;
 	}
-	if (item->globals_size && memcmp(run.globals_real, item->globals_end, item->globals_size) != 0)
+	/* the seeds: a run that drew must leave them where the speculation did
+	(the chain was valid: it started where the real ones were); one that did
+	not must leave them alone */
+	if (item->drew ? (get_random_seed() != item->seeds_end[0] || *get_global_local_random_seed_address() != item->seeds_end[1]) :
+		(get_random_seed() != seeds_before[0] || *get_global_local_random_seed_address() != seeds_before[1]))
 	{
 		differ++;
-		if (reports++ < 40)
-			platform_log("ptick-check: tick %ld root %lx %s: the units' globals differ after the serial run from the kept speculation's",
-				game_time_get(), (unsigned long)item->object_index, type_names[type & (CENSUS_TYPES - 1)]);
+		census.check_seeds++;
+		if (reports_seeds++ < 40)
+			platform_log("ptick-check: tick %ld root %lx %s: the serial run's random draws differ from the kept speculation's (%s; global %08lx vs %08lx, local %08lx vs %08lx)",
+				game_time_get(), (unsigned long)item->object_index, type_names[type & (CENSUS_TYPES - 1)], item->drew ? "it drew" : "it drew nothing",
+				get_random_seed(), item->drew ? item->seeds_end[0] : seeds_before[0],
+				*get_global_local_random_seed_address(), item->drew ? item->seeds_end[1] : seeds_before[1]);
+	}
+	if (item->globals_size && (item->globals_changed ? memcmp(run.globals_real, item->globals_end, item->globals_size) != 0 :
+		memcmp(run.globals_real, globals_before, item->globals_size) != 0))
+	{
+		differ++;
+		census.check_globals++;
+		if (reports_globals++ < 40)
+			platform_log("ptick-check: tick %ld root %lx %s: the units' globals differ after the serial run from the kept speculation's (%s)",
+				game_time_get(), (unsigned long)item->object_index, type_names[type & (CENSUS_TYPES - 1)], item->globals_changed ? "it changed them" : "it left them");
 	}
 	if (result != item->result)
 	{
 		differ++;
-		if (reports++ < 40)
+		census.check_result++;
+		if (reports_result++ < 40)
 			platform_log("ptick-check: tick %ld root %lx %s: the update's result differs (kept %d, serial %d)",
 				game_time_get(), (unsigned long)item->object_index, type_names[type & (CENSUS_TYPES - 1)], item->result, result);
 	}
