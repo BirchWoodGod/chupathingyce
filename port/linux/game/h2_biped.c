@@ -3784,6 +3784,56 @@ materials name */
 			platform_log("h2 bipeds: %s: damage regions: %d of its model's regions, their damage sections' %s", biped->name,
 				(int)region_total, "thresholds");
 		}
+		else if (!getenv("HALO_H2_SHIELD_REGION_OFF"))
+		{
+			/* (a node of a region past the stock model's regions - the
+			Jackal's shield, region 1, its collision by permutation above -
+			needs that region in the resistance, or the tag's check takes its
+			index to none and no shot ever meets the shield (all 27 Marine
+			rounds that struck a crouched, facing Jackal hit its body): the
+			model's regions, the stock first one kept, the others without a
+			damage threshold (never destroyed: Halo 2's shield section only
+			absorbs, damage.c) */
+			short r, needed = 0, region_total;
+			long stock = (long)read32(host->at(c, root + offsetof(struct collision_model, resistance.regions)));
+
+			for (i = 0; i < MAXIMUM_NODES; i++)
+			{
+				if (node_bsps[i] && node_multi[i] && node_region[i] + 1 > needed)
+					needed = (short)(node_region[i] + 1);
+			}
+			region_total = (short)MIN(MIN(biped->region_count, CE_DAMAGE_REGIONS), MAX(needed, 0));
+			if (region_total > stock && stock >= 1)
+			{
+				unsigned long field = root + offsetof(struct collision_model, resistance.regions);
+				unsigned long old = read32(host->at(c, field + 4));
+				unsigned char first[CE_DAMAGE_REGION_SIZE];
+				unsigned long out;
+
+				out = 0;
+				if (old >= host->link)
+				{
+					memcpy(first, host->at(c, old - host->link), CE_DAMAGE_REGION_SIZE);
+					out = host->block(c, field, region_total, CE_DAMAGE_REGION_SIZE);
+				}
+				for (r = 0; out && r < region_total && !host->failed(c); r++)
+				{
+					unsigned char *o = host->at(c, out + CE_DAMAGE_REGION_SIZE * r);
+
+					if (r == 0)
+					{
+						memcpy(o, first, CE_DAMAGE_REGION_SIZE);
+						continue;
+					}
+					name_copy(o, biped->regions[r].name);
+					writef(o + 0x28, 0.0f);
+					host->reference(c, out + CE_DAMAGE_REGION_SIZE * r + 0x38, 'effe', 0xFFFFFFFFUL);
+					host->block(c, out + CE_DAMAGE_REGION_SIZE * r + 0x48, 0, 0x34);
+				}
+				platform_log("h2 bipeds: %s: resistance regions: %d (the stock model's %ld): its collision's regions", biped->name,
+					(int)region_total, stock);
+			}
+		}
 	}
 	/* (a stub: nothing of its nodes, BSPs and spheres - h2_biped.h) */
 	if (host->collision_stub)
