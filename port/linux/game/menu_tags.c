@@ -2423,6 +2423,9 @@ made:
 
 /* the pictures and the text of the player's, and the PNGs: the first time
 the screens open */
+/* (frame_timing.c) the Vita watchdog: the menus' pictures decode and upload for seconds without a present */
+void halo_progress_heartbeat(void);
+
 static boolean menu_tags_art_load(void)
 {
 	struct menu_resource_file bitmaps, locale;
@@ -2452,11 +2455,20 @@ static boolean menu_tags_art_load(void)
 	side_before = platform_contiguous_side_usage(NULL);
 	platform_contiguous_side_begin();
 	for (index = 0; index < menu_tags.bitmap_resource_count && success; index++)
+	{
 		success = menu_resource_bitmap_load(&bitmaps, &menu_tags.bitmap_resources[index]);
+		halo_progress_heartbeat();
+	}
 	for (index = 0; index < menu_tags.string_resource_count && success; index++)
+	{
 		success = menu_resource_strings_load(&locale, &menu_tags.string_resources[index]);
+		halo_progress_heartbeat();
+	}
 	for (index = 0; index < menu_tags.png_frame_count && success; index++)
+	{
 		success = menu_png_frame_load(&menu_tags.png_frames[index]);
+		halo_progress_heartbeat();
+	}
 	platform_contiguous_side_end();
 	side_after = platform_contiguous_side_usage(NULL);
 	menu_resource_close(&bitmaps, TRUE);

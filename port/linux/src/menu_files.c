@@ -81,6 +81,9 @@ static void folder_find(void)
 		snprintf(folder + strlen(folder), sizeof(folder) - strlen(folder), "/");
 }
 
+/* (frame_timing.c) the Vita watchdog's "a load is moving": each menu file read counts */
+void halo_progress_heartbeat(void);
+
 unsigned char *halo_menus_file_read(char const *path, unsigned long *size)
 {
 	char full[1200];
@@ -93,6 +96,7 @@ unsigned char *halo_menus_file_read(char const *path, unsigned long *size)
 	folder_find();
 	snprintf(full, sizeof(full), "%s%s", folder, path);
 	data = config_file_read(full, &length);
+	halo_progress_heartbeat();
 	if (!data)
 		return NULL;
 	if (length > MAXIMUM_FILE_BYTES)
