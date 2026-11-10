@@ -9791,6 +9791,10 @@ H2_ALIGN static boolean deck_walk(long actor_index, struct actor_datum *actor, s
 	actor->output.throttle.i = to.i * actor->input.facing_vector.i + to.j * actor->input.facing_vector.j;
 	actor->output.throttle.j = to.i * left.i + to.j * left.j;
 	actor->output.throttle.k = 0.0f;
+	/* (a unit direction's dot with a facing not quite unit can round past 1:
+	actors.c's throttle check halted 01b FAST at 11:22 once) */
+	actor->output.throttle.i = MAX(-1.0f, MIN(1.0f, actor->output.throttle.i));
+	actor->output.throttle.j = MAX(-1.0f, MIN(1.0f, actor->output.throttle.j));
 	if (getenv("HALO_H2_DECK_LOG") && atoi(getenv("HALO_H2_DECK_LOG")) >= 2 && now % 15 == 0)
 		platform_log("h2 ai: deck: %lx %.2f wu from position %d, throttle %.2f %.2f, speed %.2f wu/s, action %d", (unsigned long)actor_index,
 			distance, (int)rt_deck.links[goal].position, actor->output.throttle.i, actor->output.throttle.j,
