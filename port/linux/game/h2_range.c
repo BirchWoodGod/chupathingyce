@@ -2167,6 +2167,29 @@ static boolean line_start(char const *line)
 		hs_compile_and_evaluate(line + 3);
 		return FALSE;
 	}
+	if (!strcmp(word, "regions"))
+	{
+		/* "regions NAME" (ours, debug): the layout object's 16 regions - permutation, damage (of 255) and destroyed flag */
+		char name[32], buf[512];
+		struct range_thing *t;
+		struct object_datum *object;
+		int n = 0;
+		short r;
+
+		name[0] = 0;
+		sscanf(line, "%*s %31s", name);
+		if ((t = thing_find(name)) != NULL && (object = object_try_and_get(t->object_index)) != NULL)
+		{
+			for (r = 0; r < OBJECT_REGIONS_WITH_STATE; r++)
+				n += snprintf(buf + n, sizeof(buf) - n, " %d:%d/%d%s", r, (int)object_region_permutation_get(t->object_index, r),
+					(int)object_region_damage_get(t->object_index, r), TEST_FLAG(object->object.regions_destroyed_flags, r) ? "D" : "");
+			rounds_line("regions\t%ld\t%s\tdestroyed=%04x\t%s", (long)game_time_get(), name, (unsigned)object->object.regions_destroyed_flags, buf);
+			platform_log("range: regions %s destroyed=%04x%s", name, (unsigned)object->object.regions_destroyed_flags, buf);
+		}
+		else
+			platform_log("range: regions %s: no such object", name);
+		return FALSE;
+	}
 	if (!strcmp(word, "heal"))
 	{
 		char name[32];
