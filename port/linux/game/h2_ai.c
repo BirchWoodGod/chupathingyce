@@ -15451,32 +15451,9 @@ H2_ALIGN void h2_ai_update(
 	flood_update();
 }
 
-#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
-/* ---------- the test range (port/linux/game/h2_range.c; test builds only) */
-
-/* the tags of the level's actor palette: "i: actor tag | unit tag | weapon tag" logged; the
-count returned */
-long h2_ai_range_variants(char const *filter)
-{
-	short n, count = global_scenario_get()->ai_actor_palette.count;
-
-	for (n = 0; n < count; n++)
-	{
-		struct tag_reference const *reference = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_actor_palette, n, struct tag_reference);
-		struct actor_variant_definition const *v;
-		char line[400];
-
-		if (reference->index == NONE)
-			continue;
-		v = actor_variant_definition_get(reference->index);
-		snprintf(line, sizeof(line), "%s | %s | %s", v->actor_reference.index != NONE ? tag_get_name(v->actor_reference.index) : "-",
-			v->unit_reference.index != NONE ? tag_get_name(v->unit_reference.index) : "-",
-			v->ranged_combat.reference.index != NONE ? tag_get_name(v->ranged_combat.reference.index) : "-");
-		if (!filter || !*filter || strstr(line, filter))
-			platform_log("range: variant %d: %s | %s", (int)n, tag_get_name(reference->index), line);
-	}
-	return count;
-}
+/* ---------- the actors of the level's palette made at a place (the test range,
+h2_range.c, and the mode layouts' Firefight squads on a Halo 2 mission,
+forge_modes_h2.inc: every build) */
 
 /* the level's actor variant whose actor tag name has `character` and (not "*") whose weapon tag has
 `weapon`; the first so named, NONE if there is none */
@@ -15511,83 +15488,14 @@ static short range_variant_find(char const *character, char const *weapon)
 	return NONE;
 }
 
-/* an actor of the level's palette made at a place: a carrier squad's (one with a starting location, no
-orders matter - the actor is braindead or given orders after) location 0 rewritten and that location
-placed. Returns its unit (NONE and why in `why` if not) */
-/* (test range, "watch @SQUAD") a level squad by name: placed (place 1), killed (2, as ai_kill), erased (3, as ai_erase); its
-living actors */
-short h2_ai_range_squad(char const *name, int place, long *actors, short maximum)
+/* (the mode layouts, forge_modes_h2.inc) whether this level's palette has a
+character (its tag's last name) with a weapon (a part of its tag's name;
+"*" any) - what h2_ai_range_spawn could make */
+boolean h2_ai_range_variant_exists(char const *character, char const *weapon)
 {
-	short i, squad = NONE;
-
-	if (!rt.loaded)
-		return -1;
-	for (i = 0; i < rt.squad_count; i++)
-	{
-		if (!strcmp(rt.squads[i].name, name))
-			squad = i;
-	}
-	/* (audit14, "watch quiet=GROUP": a squad group erased - each squad in it) */
-	if (squad == NONE && place == 3)
-	{
-		short g, n = 0;
-
-		for (g = 0; g < rt.group_count; g++)
-		{
-			if (strcmp(rt.groups[g].name, name))
-				continue;
-			for (i = 0; i < rt.squad_count; i++)
-			{
-				if (group_contains(g, i) && squad_reference(i) != NONE)
-				{
-					ai_scripting_erase(squad_reference(i));
-					squad_vehicles_erase(i);
-					n++;
-				}
-			}
-			return n;
-		}
-	}
-	if (squad == NONE)
-		return -1;
-	if (place == 1)
-		squad_place(squad, NONE, NONE);
-	else if (place >= 2 && squad_reference(squad) != NONE)
-	{
-		if (place == 2)
-			ai_scripting_kill(squad_reference(squad));
-		else
-		{
-			ai_scripting_erase(squad_reference(squad));
-			squad_vehicles_erase(squad);
-		}
-	}
-	return actors_of(squad, actors, maximum);
-}
-
-/* (test range, h2_range.c "watch orders=") a squad given an order by names, as ai_set_orders does (the console
-cannot name an order: the scripts' calls are resolved when the level is read); FALSE when either is unknown */
-boolean h2_ai_range_set_orders(char const *squad_name, char const *order_name)
-{
-	short i, squad = NONE, order = NONE;
-
-	if (!rt.loaded)
+	if (!rt.loaded || !table_build() || !character || !weapon)
 		return FALSE;
-	for (i = 0; i < rt.squad_count; i++)
-	{
-		if (!strcmp(rt.squads[i].name, squad_name))
-			squad = i;
-	}
-	for (i = 0; i < rt.order_count; i++)
-	{
-		if (!strcmp(rt.orders[i].name, order_name))
-			order = i;
-	}
-	if (squad == NONE || order == NONE)
-		return FALSE;
-	if (squad_order_set(squad, order))
-		rt.orders_set++;
-	return TRUE;
+	return range_variant_find(character, weapon) != NONE;
 }
 
 /* (test range, h2_range.c "watch") the player made known to one actor, as ai_magically_see_object does */
@@ -15603,75 +15511,6 @@ void h2_ai_range_see(long actor_index, long unit_index)
 	prop_index = prop_get_base_by_unit_index(actor_index, unit_index, TRUE, FALSE);
 	if (prop_index != NONE)
 		actor_handle_unit_effect(actor_index, prop_index, 3);   /* (_ai_unit_effect_magic_sight, ai.c) */
-}
-
-/* (test range, "watch") one actor now: its animation (name, frame), action, combat status, target, fire state and
-emotions, tab separated */
-void h2_ai_range_describe(long actor_index, char *out, size_t size)
-{
-	static char const *const actions[] = { "none", "sleep", "alert", "fight", "flee", "uncover", "guard", "search", "wait", "vehicle",
-		"charge", "obey", "converse", "avoid" };
-	struct actor_datum *actor = actor_try_and_get(actor_index);
-	struct object_datum *unit = actor && actor->meta.unit_index != NONE ? object_try_and_get(actor->meta.unit_index) : NULL;
-	char const *animation = "-";
-	short frame = -1;
-
-	out[0] = 0;
-	if (!actor || !unit)
-		return;
-	if (unit->object.type == _object_type_biped || unit->object.type == _object_type_vehicle)
-	{
-		struct animation_graph *graph = unit->object.animation.animation_graph_index != NONE ?
-			animation_graph_definition_get(unit->object.animation.animation_graph_index) : NULL;
-		short index = unit->object.animation.state.index;
-
-		if (graph && index >= 0 && index < graph->animations.count)
-		{
-			animation = TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation)->name;
-			frame = unit->object.animation.state.frame_index;
-		}
-	}
-	snprintf(out, size, "%s\t%d\t%s\t%d\t%d\t%d\tberserk=%d crouch=%d flee_panic=%d dead=%d body=%.2f shield=%.2f",
-		animation, (int)frame, (int)actor->state.action < (int)NUMBEROF(actions) && actor->state.action >= 0 ? actions[actor->state.action] : "?",
-		(int)actor_combat_status(actor_index), (int)actor->target.target_type, (int)actor->control.fire_state,
-		(int)actor->emotions.berserk, (int)(actor->emotions.defensive_crouch || actor->orders.move.stationary_crouch || actor->orders.move.moving_crouch),
-		actor->state.action == _actor_action_flee ? (int)actor->state.action_data.flee.panic_type : -1,
-		TEST_FLAG(unit->object.damage_flags, _object_dead_bit) != 0, unit->object.body_vitality, unit->object.shield_vitality);
-	/* (the player as this actor knows it: its prop's state, visibility, line of sight, distance - the placement perception) */
-	{
-		struct prop_iterator props;
-		struct prop_datum *prop;
-		size_t used = strlen(out);
-
-		prop_iterator_new(&props, actor_index);
-		while ((prop = prop_iterator_next(&props)) != NULL)
-		{
-			if (prop->player && used < size)
-				used += snprintf(out + used, size - used, " player=st%d,vis%d,los%d,%.1fwu", (int)prop->state, (int)prop->visibility,
-					(int)prop->line_of_sight, (double)prop->distance);
-		}
-		if (used < size)
-			snprintf(out + used, size - used, " dormant=%d clump=%d fp=%d", (int)actor->meta.dormant, (int)clump_of_actor(actor_index),
-				(int)actor->firing_positions.current_position_index);
-	}
-}
-
-/* (the range's animation log) the names of the animations an actor's unit plays in its base and action channels ("-": none) */
-void h2_ai_range_animations(long actor_index, char *base, char *action, size_t size)
-{
-	struct actor_datum *actor = actor_try_and_get(actor_index);
-	struct unit_datum *unit = actor && actor->meta.unit_index != NONE ? (struct unit_datum *)object_try_and_get(actor->meta.unit_index) : NULL;
-	struct animation_graph *graph;
-
-	snprintf(base, size, "-");
-	snprintf(action, size, "-");
-	if (!unit || unit->object.type != _object_type_biped || unit->object.animation.animation_graph_index == NONE)
-		return;
-	graph = animation_graph_definition_get(unit->object.animation.animation_graph_index);
-	if (unit->object.animation.state.index >= 0 && unit->object.animation.state.index < graph->animations.count)
-		snprintf(base, size, "%s", TAG_BLOCK_GET_ELEMENT(&graph->animations, unit->object.animation.state.index, struct animation)->name);
-	if (unit->unit.animation.action_animation.index >= 0 && unit->unit.animation.action_animation.index < graph->animations.count)
-		snprintf(action, size, "%s", TAG_BLOCK_GET_ELEMENT(&graph->animations, unit->unit.animation.action_animation.index, struct animation)->name);
 }
 
 long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d const *position, real facing, short team,
@@ -15767,6 +15606,185 @@ long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d c
 	snprintf(why, why_size, "the carrier squad %s placed no one", rt.squads[carrier].name);
 	return NONE;
 }
+
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+/* ---------- the test range (port/linux/game/h2_range.c; test builds only) */
+
+/* the tags of the level's actor palette: "i: actor tag | unit tag | weapon tag" logged; the
+count returned */
+long h2_ai_range_variants(char const *filter)
+{
+	short n, count = global_scenario_get()->ai_actor_palette.count;
+
+	for (n = 0; n < count; n++)
+	{
+		struct tag_reference const *reference = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_actor_palette, n, struct tag_reference);
+		struct actor_variant_definition const *v;
+		char line[400];
+
+		if (reference->index == NONE)
+			continue;
+		v = actor_variant_definition_get(reference->index);
+		snprintf(line, sizeof(line), "%s | %s | %s", v->actor_reference.index != NONE ? tag_get_name(v->actor_reference.index) : "-",
+			v->unit_reference.index != NONE ? tag_get_name(v->unit_reference.index) : "-",
+			v->ranged_combat.reference.index != NONE ? tag_get_name(v->ranged_combat.reference.index) : "-");
+		if (!filter || !*filter || strstr(line, filter))
+			platform_log("range: variant %d: %s | %s", (int)n, tag_get_name(reference->index), line);
+	}
+	return count;
+}
+
+
+
+/* an actor of the level's palette made at a place: a carrier squad's (one with a starting location, no
+orders matter - the actor is braindead or given orders after) location 0 rewritten and that location
+placed. Returns its unit (NONE and why in `why` if not) */
+/* (test range, "watch @SQUAD") a level squad by name: placed (place 1), killed (2, as ai_kill), erased (3, as ai_erase); its
+living actors */
+short h2_ai_range_squad(char const *name, int place, long *actors, short maximum)
+{
+	short i, squad = NONE;
+
+	if (!rt.loaded)
+		return -1;
+	for (i = 0; i < rt.squad_count; i++)
+	{
+		if (!strcmp(rt.squads[i].name, name))
+			squad = i;
+	}
+	/* (audit14, "watch quiet=GROUP": a squad group erased - each squad in it) */
+	if (squad == NONE && place == 3)
+	{
+		short g, n = 0;
+
+		for (g = 0; g < rt.group_count; g++)
+		{
+			if (strcmp(rt.groups[g].name, name))
+				continue;
+			for (i = 0; i < rt.squad_count; i++)
+			{
+				if (group_contains(g, i) && squad_reference(i) != NONE)
+				{
+					ai_scripting_erase(squad_reference(i));
+					squad_vehicles_erase(i);
+					n++;
+				}
+			}
+			return n;
+		}
+	}
+	if (squad == NONE)
+		return -1;
+	if (place == 1)
+		squad_place(squad, NONE, NONE);
+	else if (place >= 2 && squad_reference(squad) != NONE)
+	{
+		if (place == 2)
+			ai_scripting_kill(squad_reference(squad));
+		else
+		{
+			ai_scripting_erase(squad_reference(squad));
+			squad_vehicles_erase(squad);
+		}
+	}
+	return actors_of(squad, actors, maximum);
+}
+
+/* (test range, h2_range.c "watch orders=") a squad given an order by names, as ai_set_orders does (the console
+cannot name an order: the scripts' calls are resolved when the level is read); FALSE when either is unknown */
+boolean h2_ai_range_set_orders(char const *squad_name, char const *order_name)
+{
+	short i, squad = NONE, order = NONE;
+
+	if (!rt.loaded)
+		return FALSE;
+	for (i = 0; i < rt.squad_count; i++)
+	{
+		if (!strcmp(rt.squads[i].name, squad_name))
+			squad = i;
+	}
+	for (i = 0; i < rt.order_count; i++)
+	{
+		if (!strcmp(rt.orders[i].name, order_name))
+			order = i;
+	}
+	if (squad == NONE || order == NONE)
+		return FALSE;
+	if (squad_order_set(squad, order))
+		rt.orders_set++;
+	return TRUE;
+}
+
+
+/* (test range, "watch") one actor now: its animation (name, frame), action, combat status, target, fire state and
+emotions, tab separated */
+void h2_ai_range_describe(long actor_index, char *out, size_t size)
+{
+	static char const *const actions[] = { "none", "sleep", "alert", "fight", "flee", "uncover", "guard", "search", "wait", "vehicle",
+		"charge", "obey", "converse", "avoid" };
+	struct actor_datum *actor = actor_try_and_get(actor_index);
+	struct object_datum *unit = actor && actor->meta.unit_index != NONE ? object_try_and_get(actor->meta.unit_index) : NULL;
+	char const *animation = "-";
+	short frame = -1;
+
+	out[0] = 0;
+	if (!actor || !unit)
+		return;
+	if (unit->object.type == _object_type_biped || unit->object.type == _object_type_vehicle)
+	{
+		struct animation_graph *graph = unit->object.animation.animation_graph_index != NONE ?
+			animation_graph_definition_get(unit->object.animation.animation_graph_index) : NULL;
+		short index = unit->object.animation.state.index;
+
+		if (graph && index >= 0 && index < graph->animations.count)
+		{
+			animation = TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation)->name;
+			frame = unit->object.animation.state.frame_index;
+		}
+	}
+	snprintf(out, size, "%s\t%d\t%s\t%d\t%d\t%d\tberserk=%d crouch=%d flee_panic=%d dead=%d body=%.2f shield=%.2f",
+		animation, (int)frame, (int)actor->state.action < (int)NUMBEROF(actions) && actor->state.action >= 0 ? actions[actor->state.action] : "?",
+		(int)actor_combat_status(actor_index), (int)actor->target.target_type, (int)actor->control.fire_state,
+		(int)actor->emotions.berserk, (int)(actor->emotions.defensive_crouch || actor->orders.move.stationary_crouch || actor->orders.move.moving_crouch),
+		actor->state.action == _actor_action_flee ? (int)actor->state.action_data.flee.panic_type : -1,
+		TEST_FLAG(unit->object.damage_flags, _object_dead_bit) != 0, unit->object.body_vitality, unit->object.shield_vitality);
+	/* (the player as this actor knows it: its prop's state, visibility, line of sight, distance - the placement perception) */
+	{
+		struct prop_iterator props;
+		struct prop_datum *prop;
+		size_t used = strlen(out);
+
+		prop_iterator_new(&props, actor_index);
+		while ((prop = prop_iterator_next(&props)) != NULL)
+		{
+			if (prop->player && used < size)
+				used += snprintf(out + used, size - used, " player=st%d,vis%d,los%d,%.1fwu", (int)prop->state, (int)prop->visibility,
+					(int)prop->line_of_sight, (double)prop->distance);
+		}
+		if (used < size)
+			snprintf(out + used, size - used, " dormant=%d clump=%d fp=%d", (int)actor->meta.dormant, (int)clump_of_actor(actor_index),
+				(int)actor->firing_positions.current_position_index);
+	}
+}
+
+/* (the range's animation log) the names of the animations an actor's unit plays in its base and action channels ("-": none) */
+void h2_ai_range_animations(long actor_index, char *base, char *action, size_t size)
+{
+	struct actor_datum *actor = actor_try_and_get(actor_index);
+	struct unit_datum *unit = actor && actor->meta.unit_index != NONE ? (struct unit_datum *)object_try_and_get(actor->meta.unit_index) : NULL;
+	struct animation_graph *graph;
+
+	snprintf(base, size, "-");
+	snprintf(action, size, "-");
+	if (!unit || unit->object.type != _object_type_biped || unit->object.animation.animation_graph_index == NONE)
+		return;
+	graph = animation_graph_definition_get(unit->object.animation.animation_graph_index);
+	if (unit->object.animation.state.index >= 0 && unit->object.animation.state.index < graph->animations.count)
+		snprintf(base, size, "%s", TAG_BLOCK_GET_ELEMENT(&graph->animations, unit->object.animation.state.index, struct animation)->name);
+	if (unit->unit.animation.action_animation.index >= 0 && unit->unit.animation.action_animation.index < graph->animations.count)
+		snprintf(action, size, "%s", TAG_BLOCK_GET_ELEMENT(&graph->animations, unit->unit.animation.action_animation.index, struct animation)->name);
+}
+
 #endif
 
 /* (debug, HALO_H2_AI_DEBUG_LOS: what a blocked line of sight to an enemy

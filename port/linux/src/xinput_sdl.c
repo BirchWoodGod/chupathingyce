@@ -790,6 +790,15 @@ static void keyboard_gamepad(const struct platform_input_state *input, XINPUT_GA
 			for (digit = 0; digit < 9; digit++)
 				if (k[SDL_SCANCODE_1 + digit])
 					held |= 1ULL << (40 + digit);
+			/* (typed numbers: 0, minus, period, backspace - bits 49 to 52,
+			halo_editor_keys.h; the keypad's digits and signs count too) */
+			if (k[SDL_SCANCODE_0] || k[SDL_SCANCODE_KP_0]) held |= 1ULL << 49;
+			if (k[SDL_SCANCODE_MINUS] || k[SDL_SCANCODE_KP_MINUS]) held |= 1ULL << 50;
+			if (k[SDL_SCANCODE_PERIOD] || k[SDL_SCANCODE_KP_PERIOD]) held |= 1ULL << 51;
+			if (k[SDL_SCANCODE_BACKSPACE]) held |= 1ULL << 52;
+			for (digit = 1; digit <= 9; digit++)
+				if (k[SDL_SCANCODE_KP_1 + (digit - 1)])
+					held |= 1ULL << (40 + digit - 1);
 		}
 		editor_keys_held = held;
 	}

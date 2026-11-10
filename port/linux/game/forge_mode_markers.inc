@@ -143,6 +143,37 @@ static unsigned short forge_mode_base_letters(
 	return letters;
 }
 
+/* (command.c, step 3: Command on a layout) the layout's home base of a team
+(0 red, 1 blue): its Base marker with HOME BASE yes and that owner, else
+any base of that owner; its point and radius. FALSE when the layout has
+none */
+boolean forge_mode_home_base(
+	short team,
+	real_point3d *point,
+	real *radius)
+{
+	short index;
+	struct forge_spawn const *best = NULL;
+
+	if (!forge_globals.game_active)
+		return FALSE;
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
+	{
+		struct forge_spawn const *spawn = &forge_globals.spawns[index];
+
+		if (spawn->kind != _forge_mode_marker_base || spawn->team != team)
+			continue;
+		if (!best || ((spawn->mode.flags & FORGE_MODE_FLAG_HOME) && !(best->mode.flags & FORGE_MODE_FLAG_HOME)))
+			best = spawn;
+	}
+	if (!best)
+		return FALSE;
+	*point = best->home.position;
+	if (radius)
+		*radius = forge_mode_marker_radius(best);
+	return TRUE;
+}
+
 /* (a core's team: one a team) whether the team has a core but one's */
 static boolean forge_mode_core_of_team(
 	signed char team,

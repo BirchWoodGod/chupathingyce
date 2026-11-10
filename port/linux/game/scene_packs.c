@@ -2568,6 +2568,29 @@ boolean scene_packs_recipe_covered(
 	return covered;
 }
 
+boolean scene_packs_recipe_has_tag_named(
+	char const *name,
+	char const *tag_name)
+{
+	struct scene_pack_recipe *recipe = malloc(sizeof(*recipe));
+	boolean has = FALSE;
+	short index;
+
+	if (recipe && tag_name && tag_name[0] && recipe_read(name, recipe))
+	{
+		for (index = 0; index < recipe->root_count && !has; index++)
+		{
+			char const *path = recipe->roots[index].path;
+			char const *slash = strrchr(path, '\\');
+
+			has = !_stricmp(slash ? slash + 1 : path, tag_name);
+		}
+	}
+	if (recipe)
+		free(recipe);
+	return has;
+}
+
 boolean scene_packs_file_current(
 	char const *name)
 {

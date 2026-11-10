@@ -567,6 +567,8 @@ enum
 	_function_hub_remind,
 	_function_hub_default,
 	_function_hub_ask_back,
+	/* (the mode layouts, step 3: the Forge menu's FIREFIGHT STARTER LAYOUT) */
+	_function_forge_template,
 };
 
 /* in port_game_data_input_names' order */
@@ -26574,6 +26576,10 @@ boolean pc_menu_event_function_invoke(
 		return TRUE;
 	case _function_forge_all_ai:
 		forge_ai_all_request();
+		return TRUE;
+	case _function_forge_template:
+		platform_log("menus: forge: the Firefight starter layout asked for");
+		forge_template_request();
 		return TRUE;
 	/* (the multiplayer pause's PARTY: on the Vita the settings panel's
 	Party page, its chat and quick chat) */

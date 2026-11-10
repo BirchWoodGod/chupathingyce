@@ -270,6 +270,7 @@ Each logs what it did ("forge: ...").
 #include "forge_modes.h"
 #include "command_squads.h"
 #include "h2_skulls.h"
+#include "h2_level.h"
 #include "command_hud.h"
 #include "carnage_report.h"
 #include "forge_blocks.h"
@@ -283,6 +284,7 @@ Each logs what it did ("forge: ...").
 #include "../src/lang.h"
 #include "map_checks.h"
 #include "../src/forge_store.h"
+#include "../src/p2p_fileshare.h"
 #include "ark_editor_hook.h"
 
 #include <stdarg.h>
@@ -504,6 +506,10 @@ static struct
 	char const *name;
 	/* a campaign mission (the mode layouts): not one of the lobby's */
 	boolean campaign;
+	/* (step 3) a Halo 2 mission: made in memory from the player's MCC map
+	as it loads (h2_level.c); its path the scenario's, as the console's
+	map_name takes it */
+	boolean halo2;
 } const forge_maps[] =
 {
 	{ "levels\\test\\beavercreek\\beavercreek", N_("Battle Creek") },
@@ -536,6 +542,22 @@ static struct
 	{ "levels\\c40\\c40", N_("Two Betrayals"), TRUE },
 	{ "levels\\d20\\d20", N_("Keyes"), TRUE },
 	{ "levels\\d40\\d40", N_("The Maw"), TRUE },
+	/* (step 3) Halo 2's missions, in its order (h2_campaign.c; no 00a, a
+	cinematic): the editor's when the player's MCC maps are there */
+	{ "scenarios\\solo\\01a_tutorial\\01a_tutorial", N_("The Armory"), TRUE, TRUE },
+	{ "scenarios\\solo\\01b_spacestation\\01b_spacestation", N_("Cairo Station"), TRUE, TRUE },
+	{ "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa", N_("Outskirts"), TRUE, TRUE },
+	{ "scenarios\\solo\\03b_newmombasa\\03b_newmombasa", N_("Metropolis"), TRUE, TRUE },
+	{ "scenarios\\solo\\04a_gasgiant\\04a_gasgiant", N_("The Arbiter"), TRUE, TRUE },
+	{ "scenarios\\solo\\04b_floodlab\\04b_floodlab", N_("The Oracle"), TRUE, TRUE },
+	{ "scenarios\\solo\\05a_deltaapproach\\05a_deltaapproach", N_("Delta Halo"), TRUE, TRUE },
+	{ "scenarios\\solo\\05b_deltatowers\\05b_deltatowers", N_("Regret"), TRUE, TRUE },
+	{ "scenarios\\solo\\06a_sentinelwalls\\06a_sentinelwalls", N_("Sacred Icon"), TRUE, TRUE },
+	{ "scenarios\\solo\\06b_floodzone\\06b_floodzone", N_("Quarantine Zone"), TRUE, TRUE },
+	{ "scenarios\\solo\\07a_highcharity\\07a_highcharity", N_("Gravemind"), TRUE, TRUE },
+	{ "scenarios\\solo\\08a_deltacliffs\\08a_deltacliffs", N_("Uprising"), TRUE, TRUE },
+	{ "scenarios\\solo\\07b_forerunnership\\07b_forerunnership", N_("High Charity"), TRUE, TRUE },
+	{ "scenarios\\solo\\08b_deltacontrol\\08b_deltacontrol", N_("The Great Journey"), TRUE, TRUE },
 };
 #define FORGE_LOBBY_MAPS 13
 
@@ -983,6 +1005,9 @@ static struct
 	once the player has spawned (round_pending), the monitor again where it
 	was if it flew (round_monitor, round_camera) */
 	volatile boolean round_requested;
+	/* (the Forge menu's FIREFIGHT STARTER LAYOUT: placed at the next
+	forge_update around the camera, forge_editor_template_firefight) */
+	volatile boolean template_requested;
 	boolean round_resetting;
 	boolean round_pending;
 	boolean round_monitor;
@@ -5176,6 +5201,12 @@ boolean forge_map_campaign(
 	return map_index >= 0 && map_index < forge_map_count() && forge_maps[map_index].campaign;
 }
 
+boolean forge_map_halo2(
+	short map_index)
+{
+	return map_index >= 0 && map_index < forge_map_count() && forge_maps[map_index].halo2;
+}
+
 short forge_map_of_word(
 	char const *word)
 {
@@ -5207,6 +5238,8 @@ char const *forge_map_path(
 
 	if (map_index < 0 || map_index >= forge_map_count())
 		return NULL;
+	if (forge_maps[map_index].halo2)
+		return forge_maps[map_index].path;
 	if (map_check(forge_maps[map_index].path, NULL, 0) == _map_check_missing &&
 		map_check_mcc_level(forge_maps[map_index].path, mcc_levels[map_index], sizeof(mcc_levels[map_index])))
 	{
@@ -5226,6 +5259,16 @@ static short forge_map_of_level(
 	{
 		if (!_stricmp(level_name, forge_maps[map_index].path) || !_stricmp(level_name, forge_map_path(map_index)))
 			return map_index;
+		/* (a Halo 2 mission: by its name - the level made in memory is
+		named by it, "levels\03a_oldmombasa", and so is its scenario) */
+		if (forge_maps[map_index].halo2)
+		{
+			char const *slash = strrchr(level_name, '\\');
+			char const *own = strrchr(forge_maps[map_index].path, '\\');
+
+			if (!_stricmp(slash ? slash + 1 : level_name, own ? own + 1 : forge_maps[map_index].path))
+				return map_index;
+		}
 	}
 	return NONE;
 }
@@ -5247,6 +5290,21 @@ short forge_map_state(
 		return _map_check_missing;
 	if (forge_maps[map_index].campaign && !ark_editor_enabled())
 		return _map_check_missing;
+	/* (a Halo 2 mission: there when the player's MCC maps folder has it) */
+	if (forge_maps[map_index].halo2)
+	{
+		char name[FORGE_FILE_MAP_NAME_SIZE];
+
+		/* (its folder: Halo 2's own, else the maps folder - h2_level.h) */
+		if (forge_map_short_name(forge_maps[map_index].path, name, sizeof(name)) &&
+			h2_level_is_halo2_map(h2_maps_directory_of(name), name))
+		{
+			return _map_check_playable;
+		}
+		if (why && why_size > 0)
+			snprintf(why, (size_t)why_size, "%s", T("Your MCC Halo 2 maps were not found"));
+		return _map_check_missing;
+	}
 	/* (looked at once a run, map_checks.c: the lobby and its map picker ask
 	every frame, and each look was an fopen of the map - on Ben's insider.17
 	Vita the lobby ran at 10 frames a second, its game thread waiting on the
@@ -5756,6 +5814,12 @@ void forge_ai_all_request(
 	forge_globals.ai_all_requested = TRUE;
 }
 
+void forge_template_request(
+	void)
+{
+	forge_globals.template_requested = TRUE;
+}
+
 short forge_ai_all_state(
 	void)
 {
@@ -5878,6 +5942,7 @@ void forge_map_reset(
 	forge_globals.clear_ai_requested = _forge_clear_ai_none;
 	forge_globals.delete_group_requested = 0;
 	forge_globals.round_requested = FALSE;
+	forge_globals.template_requested = FALSE;
 	forge_globals.round_resetting = FALSE;
 	/* (the spawn points kept; a new round's first spawns at its initial
 	spawns again) */
@@ -5925,6 +5990,7 @@ void forge_map_loaded(
 	forge_globals.deleted_count = 0;
 	forge_globals.notice[0] = 0;
 	forge_globals.round_requested = FALSE;
+	forge_globals.template_requested = FALSE;
 	forge_globals.round_resetting = FALSE;
 	forge_globals.round_pending = FALSE;
 	forge_globals.ai_all_requested = FALSE;
@@ -5958,8 +6024,13 @@ void forge_map_loaded(
 			forge_globals.playing = forge_net_client_playing();
 		}
 	}
+	/* (the map asked for is the one loaded: by its path; a Halo 2 mission
+	by its name - asked as scenarios\solo\<name>\<name>, its level made in
+	memory is h2\<name>) */
 	forge_globals.game_active = forge_globals.game_requested && scenario_name &&
-		!_stricmp(scenario_name, forge_globals.game_map);
+		(!_stricmp(scenario_name, forge_globals.game_map) ||
+			(forge_map_of_level(forge_globals.game_map) != NONE && forge_map_halo2(forge_map_of_level(forge_globals.game_map)) &&
+				forge_map_of_level(scenario_name) == forge_map_of_level(forge_globals.game_map)));
 	if (forge_globals.game_requested && !forge_globals.game_active)
 		platform_log("forge: a Forge game of %s was asked for, but %s loaded", forge_globals.game_map,
 			scenario_name ? scenario_name : "nothing");
@@ -6429,6 +6500,27 @@ void forge_update(
 	if (forge_globals.game_active && forge_globals.ai_shots_counted)
 		forge_ai_shots_update();
 #endif
+	/* (the Forge menu's FIREFIGHT STARTER LAYOUT: the starter layout around
+	the monitor's camera - the layout's own markers, saved with the map
+	variant as every placed marker is) */
+	if (forge_globals.template_requested)
+	{
+		real_point3d position;
+		real_vector3d forward;
+
+		forge_globals.template_requested = FALSE;
+		if (forge_net_client())
+			forge_notice("%s", T("Only the host can place the starter layout"));
+		else if (forge_camera_get(&position, &forward))
+		{
+			short placed = forge_editor_template_firefight(&position, &forward);
+
+			if (placed)
+				forge_notice(T("Firefight starter layout placed: %d markers. Move them, then play FIREFIGHT on this map variant"), placed);
+			else
+				forge_notice("%s", T("No room in the layout for the starter layout"));
+		}
+	}
 	/* (ALL AI, CLEAR AI, NEW ROUND in a network game: the host's to make; a
 	client asks it, the host checks and makes it and says what came of it -
 	a host of insider.21 or before takes none: only the host can then) */
@@ -7938,6 +8030,12 @@ boolean forge_command(
 	/* ("editor ...": Ark Editor's own commands, ark_editor_hook.h) */
 	if (!strcmp(word, "editor"))
 		return ark_editor_command(rest);
+	/* ("template": the Forge menu's FIREFIGHT STARTER LAYOUT, as the menu asks it) */
+	if (!strcmp(word, "template"))
+	{
+		forge_template_request();
+		return TRUE;
+	}
 	platform_log("forge: unknown command %s", word);
 	return FALSE;
 }
@@ -7954,6 +8052,7 @@ boolean forge_command(
 #include "forge_mode_markers.inc"
 /* (the host clock: vita_host.c) */
 unsigned long long vita_host_time_us(void);
+#include "forge_modes_h2.inc"
 #include "forge_modes.inc"
 #include "forge_campaign.inc"
 /* (the layout editor's API: after the modes' and the campaign's, whose statics it reads) */

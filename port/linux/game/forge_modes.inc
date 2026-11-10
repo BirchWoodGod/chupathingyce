@@ -753,7 +753,7 @@ static void forge_modes_register(
 	long units[COMMAND_SQUADS_MEMBERS];
 	short index, other;
 
-	command_squad_units(squad->handle, units);
+	forge_modes_squad_units(squad->handle, units);
 	for (index = 0; index < COMMAND_SQUADS_MEMBERS; index++)
 	{
 		struct forge_modes_unit *unit;
@@ -880,7 +880,7 @@ static boolean forge_modes_spawn(
 			short ship;
 
 			forge_modes_drop_point(pending, &place, &yaw, &ship);
-			handle = command_squad_send_by_air(team, composition, &place, yaw, ship);
+			handle = forge_modes_squad_send_by_air(team, composition, &place, yaw, ship);
 			if (handle == NONE)
 				platform_log("forge modes: a squad of %s cannot come by dropship to %.2f %.2f %.2f: on the ground", composition,
 					place.x, place.y, place.z);
@@ -903,7 +903,7 @@ static boolean forge_modes_spawn(
 				}
 				return FALSE;
 			}
-			handle = command_squad_spawn_team(team, composition, &place);
+			handle = forge_modes_squad_spawn_team(team, composition, &place);
 		}
 	}
 	if (handle == NONE)
@@ -1407,24 +1407,24 @@ static void forge_modes_targets_update(
 
 		if (squad->handle == NONE)
 			continue;
-		if (command_squad_living_count(squad->handle) <= 0)
+		if (forge_modes_squad_living_count(squad->handle) <= 0)
 		{
-			command_squad_release(squad->handle);
+			forge_modes_squad_release(squad->handle);
 			squad->handle = NONE;
 			continue;
 		}
 		/* (a squad by dropship: down, its members the seats had no room for
 		counted; its orders from now) */
-		if (squad->flying && !command_squad_airborne(squad->handle))
+		if (squad->flying && !forge_modes_squad_airborne(squad->handle))
 		{
 			squad->flying = FALSE;
 			squad->next_target_time = 0;
 			forge_modes_register(slot, 1.f);
-			if (command_squad_middle(squad->handle, &middle))
+			if (forge_modes_squad_middle(squad->handle, &middle))
 				platform_log("forge modes: a squad down from its dropship at %.2f %.2f %.2f (%d of it)", middle.x, middle.y, middle.z,
-					command_squad_living_count(squad->handle));
+					forge_modes_squad_living_count(squad->handle));
 		}
-		if (squad->flying || now < squad->next_target_time || !command_squad_middle(squad->handle, &middle))
+		if (squad->flying || now < squad->next_target_time || !forge_modes_squad_middle(squad->handle, &middle))
 			continue;
 		squad->next_target_time = now + FORGE_MODES_TARGET_TICKS;
 		data_iterator_new(&iterator, player_data);
@@ -1453,19 +1453,19 @@ static void forge_modes_targets_update(
 				object_get_origin(best, &at);
 				at.x += (middle.x - at.x) * 4.f / best_distance;
 				at.y += (middle.y - at.y) * 4.f / best_distance;
-				command_squad_order_hosted(squad->handle, _command_squad_move, &at, NONE);
+				forge_modes_squad_order_hosted(squad->handle, _command_squad_move, &at, NONE);
 			}
 			continue;
 		}
 		if (best != NONE && best != squad->target_unit_index)
 		{
-			if (command_squad_order_hosted(squad->handle, _command_squad_attack, NULL, best))
+			if (forge_modes_squad_order_hosted(squad->handle, _command_squad_attack, NULL, best))
 				squad->target_unit_index = best;
 		}
 		else if (best == NONE && squad->target_unit_index != NONE)
 		{
 			squad->target_unit_index = NONE;
-			command_squad_order_hosted(squad->handle, _command_squad_hold, NULL, NONE);
+			forge_modes_squad_order_hosted(squad->handle, _command_squad_hold, NULL, NONE);
 		}
 	}
 }
@@ -2151,6 +2151,8 @@ static void forge_modes_begin(
 {
 	short index;
 
+	/* (a Halo 2 mission's squads of the last game: forgotten) */
+	forge_modes_h2_clear();
 	forge_modes.pending = _forge_mode_none;
 	forge_modes.running = _forge_mode_firefight;
 	forge_modes.over = FALSE;
@@ -2228,6 +2230,14 @@ static void forge_modes_build_out(
 	char const *wanted[8];
 	short count = 0;
 	short index;
+
+	/* (a Halo 2 mission: its squads are its own characters, forge_modes_h2.inc;
+	the Halo CE mode packs would bring nothing it can use) */
+	if (forge_map_halo2(forge_map_of_level(forge_globals.game_map)))
+	{
+		platform_log("forge modes: build-out: a Halo 2 mission: its own characters, no mode packs");
+		return;
+	}
 
 	/* (each zone's and boss's recipe, once; Blood Gulch's own the Covenant's) */
 	for (index = -1; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)

@@ -509,6 +509,42 @@ boolean forge_editor_play_firefight(
 	return TRUE;
 }
 
+static void forge_editor_reach_update(
+	char (*lines)[FORGE_EDITOR_CHECK_SIZE],
+	short capacity,
+	short *count);
+
+boolean forge_editor_play_command(
+	char const *file_name,
+	char *why,
+	int why_size)
+{
+	short map_index;
+	char file[FORGE_FILE_NAME_SIZE];
+
+	if (why_size > 0)
+		why[0] = 0;
+	snprintf(file, sizeof(file), "%s", file_name ? file_name : "");
+	map_index = forge_map_of_short(forge_editor_map_short());
+	if (map_index == NONE)
+	{
+		snprintf(why, (size_t)why_size, "%s", "this map is not one of the lobby's");
+		return FALSE;
+	}
+	if (!file[0])
+	{
+		snprintf(why, (size_t)why_size, "%s", "save the layout first");
+		return FALSE;
+	}
+	/* (the lobby's START COMMAND: the next Forge game a Command game) */
+	forge_modes_game_request(FORGE_MODE_REQUEST_NONE);
+	command_game_request();
+	if (!forge_game_start(map_index, file, why, why_size))
+		return FALSE;
+	platform_log("forge editor: play from here: a COMMAND game of %s on %s", forge_editor_map_short(), file);
+	return TRUE;
+}
+
 short forge_editor_checks(
 	char (*lines)[FORGE_EDITOR_CHECK_SIZE],
 	short capacity)
@@ -581,6 +617,25 @@ short forge_editor_checks(
 		}
 	}
 #define FORGE_EDITOR_CHECK(...) do { if (count < capacity) snprintf(lines[count++], FORGE_EDITOR_CHECK_SIZE, __VA_ARGS__); } while (0)
+	/* (step 3: drop points with no open sky; the AI's paths from the first
+	spawn, one tested each time) */
+	{
+		short blocked = 0;
+
+		for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
+		{
+			char why[64];
+
+			if (forge_globals.spawns[index].kind == _forge_mode_marker_drop_point &&
+				!forge_editor_drop_point_clear(forge_globals.spawns[index].id, why, sizeof(why)))
+			{
+				blocked++;
+			}
+		}
+		if (blocked)
+			FORGE_EDITOR_CHECK("%d %s", blocked, "drop point(s) have no open sky: the dropship cannot come down.");
+	}
+	forge_editor_reach_update(lines, capacity, &count);
 	for (index = 0; index < squads_missing; index++)
 		FORGE_EDITOR_CHECK("%s %s", "This map has no", squad_missing_names[index]);
 	if (spawns_in_boundaries)
@@ -648,6 +703,14 @@ boolean forge_editor_campaign_map(
 	void)
 {
 	return forge_campaign_map();
+}
+
+boolean forge_editor_halo2_map(
+	void)
+{
+	if (!forge_globals.game_active || global_scenario_index == NONE || !tag_get_name(global_scenario_index))
+		return FALSE;
+	return forge_map_halo2(forge_map_of_level(tag_get_name(global_scenario_index)));
 }
 
 /* the Firefight settings' rows (forge_files.h struct forge_file_firefight_settings) */
@@ -738,7 +801,41 @@ short forge_editor_squad_missing(
 		missing[0] = 0;
 	if (global_scenario_index == NONE || squad < 0 || squad >= NUMBER_OF_FORGE_MODE_SQUADS)
 		return 0;
-	return command_squad_composition_missing(forge_modes_squads[squad].composition, missing, size);
+	/* (a Halo 2 mission: its own characters, forge_modes_h2.inc's names) */
+	if (forge_editor_halo2_map())
+		return forge_modes_h2_composition_missing(forge_modes_squads[squad].composition, missing, size);
+	/* (a character the map lacks that a Firefight's mode pack brings as the
+	game starts - mode_covenant's grunts, jackals, elites and hunters - is
+	not missing: the pack is not loaded in the editor's own session) */
+	{
+		char text[256];
+		char *part;
+		char *next = NULL;
+		short count = 0;
+
+		snprintf(text, sizeof(text), "%s", forge_modes_squads[squad].composition ? forge_modes_squads[squad].composition : "");
+		for (part = strtok_r(text, ",", &next); part; part = strtok_r(NULL, ",", &next))
+		{
+			char *colon = strchr(part, ':');
+			if (colon)
+				*colon = 0;
+			while (*part == ' ')
+				part++;
+			if (!*part || !command_squad_composition_missing(part, NULL, 0))
+				continue;
+			/* (command.c firefight_mode_packs: the Covenant pack brings the characters) */
+			if (scene_packs_recipe_has_tag_named("mode_covenant", part))
+				continue;
+			if (size > 0)
+			{
+				size_t length = strlen(missing);
+
+				snprintf(missing + length, (size_t)size - length, "%s%s", length ? ", " : "", part);
+			}
+			count++;
+		}
+		return count;
+	}
 }
 
 char const *forge_editor_squad_name(
@@ -1072,5 +1169,337 @@ boolean forge_editor_lobby_camera_get(
 	forward->i = spawn->home.forward.i * cosine(pitch);
 	forward->j = spawn->home.forward.j * cosine(pitch);
 	forward->k = sine(pitch);
+	return TRUE;
+}
+
+/* ---------- step 3 (Nov 10 2026): AI reachability, drop point clearance,
+the starter layout */
+
+#include "ai/path.h"
+
+#define FORGE_EDITOR_REACH_PAIRS 32
+#define FORGE_EDITOR_REACH_BOUNDS 300.f
+#define FORGE_EDITOR_REACH_RADIUS 3.f
+
+/* the reachability tests: a pair for every enemy zone and drop point from
+the layout's first player spawn, tested one each time the checks run (a
+path search is a few milliseconds); forgotten when the layout's walked
+markers change (their hash) */
+static struct
+{
+	unsigned long layout_hash;
+	short pair_count;
+	short tested;
+	struct
+	{
+		long from_id, to_id;
+		/* NONE untested, 0 no, 1 yes */
+		short result;
+	} pairs[FORGE_EDITOR_REACH_PAIRS];
+} forge_editor_reach;
+
+/* (82 KB: not the stack's) */
+static struct path_state forge_editor_path_state;
+
+/* the pathfinding point and surface under a marker's position */
+static boolean forge_editor_pathfinding_point(
+	real_point3d const *at,
+	real_point3d *point,
+	long *surface_index)
+{
+	real_point3d from = *at;
+	real_vector3d down;
+	struct collision_result collision;
+
+	from.z += 1.f;
+	down.i = 0.f;
+	down.j = 0.f;
+	down.k = -6.f;
+	if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit), &from, &down, NONE,
+		&collision))
+	{
+		return FALSE;
+	}
+	*point = collision.point;
+	*surface_index = collision.surface_index;
+	return TRUE;
+}
+
+/* whether the AI can walk from one point to another (the map's pathfinding
+surfaces, a small biped's radius) */
+static boolean forge_editor_reachable(
+	real_point3d const *from,
+	real_point3d const *to)
+{
+	struct path_input input;
+	real_point3d p0, p1;
+	long s0, s1;
+
+	if (!forge_editor_pathfinding_point(from, &p0, &s0) || !forge_editor_pathfinding_point(to, &p1, &s1))
+		return FALSE;
+	path_input_new(&input, 0.2f, FALSE, NONE);
+	path_input_set_start(&input, &p0, s0);
+	path_input_set_search_bounds(&input, FORGE_EDITOR_REACH_BOUNDS);
+	path_state_new(&input, &forge_editor_path_state, NULL);
+	path_state_destination(&forge_editor_path_state, &p1, s1, FORGE_EDITOR_REACH_RADIUS);
+	return path_state_find(&forge_editor_path_state);
+}
+
+static unsigned long forge_editor_hash_real(
+	unsigned long hash,
+	real value)
+{
+	long fixed = (long)(value * 16.f);
+
+	return (hash ^ (unsigned long)fixed) * 16777619UL;
+}
+
+/* the pairs rebuilt when the walked markers changed; one untested pair
+tested. The lines it adds to the checks */
+static void forge_editor_reach_update(
+	char (*lines)[FORGE_EDITOR_CHECK_SIZE],
+	short capacity,
+	short *count)
+{
+	unsigned long hash = 2166136261UL;
+	struct forge_spawn const *start = NULL;
+	short index;
+	short unreachable = 0;
+
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
+	{
+		struct forge_spawn const *spawn = &forge_globals.spawns[index];
+
+		if (spawn->kind != _forge_spawn_respawn && spawn->kind != _forge_spawn_initial && spawn->kind != _forge_mode_marker_ai_zone &&
+			spawn->kind != _forge_mode_marker_bonus_round && spawn->kind != _forge_mode_marker_drop_point &&
+			spawn->kind != _forge_mode_marker_base)
+		{
+			continue;
+		}
+		hash = (hash ^ (unsigned long)spawn->kind) * 16777619UL;
+		hash = (hash ^ (unsigned long)spawn->id) * 16777619UL;
+		hash = forge_editor_hash_real(hash, spawn->home.position.x);
+		hash = forge_editor_hash_real(hash, spawn->home.position.y);
+		hash = forge_editor_hash_real(hash, spawn->home.position.z);
+		if ((spawn->kind == _forge_spawn_initial && (!start || start->kind != _forge_spawn_initial)) ||
+			(spawn->kind == _forge_spawn_respawn && !start))
+		{
+			start = spawn;
+		}
+	}
+	if (hash != forge_editor_reach.layout_hash)
+	{
+		forge_editor_reach.layout_hash = hash;
+		forge_editor_reach.pair_count = 0;
+		forge_editor_reach.tested = 0;
+		/* (a Halo 2 mission's level has no Halo CE pathfinding surfaces to
+		speak of - its AI walks Halo 2's own navigation mesh, h2_ai.c -: no
+		pairs, nothing said) */
+		if (forge_editor_halo2_map())
+			start = NULL;
+		for (index = 0; start && index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE &&
+			forge_editor_reach.pair_count < FORGE_EDITOR_REACH_PAIRS; index++)
+		{
+			struct forge_spawn const *spawn = &forge_globals.spawns[index];
+
+			if (spawn->kind != _forge_mode_marker_ai_zone && spawn->kind != _forge_mode_marker_bonus_round &&
+				spawn->kind != _forge_mode_marker_drop_point && spawn->kind != _forge_mode_marker_base)
+			{
+				continue;
+			}
+			forge_editor_reach.pairs[forge_editor_reach.pair_count].from_id = start->id;
+			forge_editor_reach.pairs[forge_editor_reach.pair_count].to_id = spawn->id;
+			forge_editor_reach.pairs[forge_editor_reach.pair_count].result = NONE;
+			forge_editor_reach.pair_count++;
+		}
+	}
+	/* (one pair tested) */
+	for (index = 0; index < forge_editor_reach.pair_count; index++)
+	{
+		if (forge_editor_reach.pairs[index].result == NONE)
+		{
+			struct forge_spawn *from = forge_editor_spawn(forge_editor_reach.pairs[index].from_id);
+			struct forge_spawn *to = forge_editor_spawn(forge_editor_reach.pairs[index].to_id);
+
+			forge_editor_reach.pairs[index].result = from && to && forge_editor_reachable(&from->home.position, &to->home.position) ? 1 : 0;
+			forge_editor_reach.tested++;
+			if (!forge_editor_reach.pairs[index].result)
+			{
+				char name[64] = "?";
+
+				if (to)
+					forge_mode_marker_name(to, name, sizeof(name));
+				platform_log("forge editor: the AI cannot walk from #%ld to #%ld (%s)", forge_editor_reach.pairs[index].from_id,
+					forge_editor_reach.pairs[index].to_id, name);
+			}
+			break;
+		}
+	}
+	for (index = 0; index < forge_editor_reach.pair_count; index++)
+		if (forge_editor_reach.pairs[index].result == 0)
+			unreachable++;
+#define FORGE_EDITOR_CHECK(...) do { if (*count < capacity) snprintf(lines[(*count)++], FORGE_EDITOR_CHECK_SIZE, __VA_ARGS__); } while (0)
+	if (unreachable)
+		FORGE_EDITOR_CHECK("%d %s", unreachable, "zone(s)/drop point(s)/base(s) the AI cannot walk to from the first spawn.");
+	if (forge_editor_reach.tested < forge_editor_reach.pair_count)
+		FORGE_EDITOR_CHECK("%s %d/%d", "Checking the AI's paths...", forge_editor_reach.tested, forge_editor_reach.pair_count);
+#undef FORGE_EDITOR_CHECK
+}
+
+short forge_editor_marker_reachable(
+	long id)
+{
+	short index;
+
+	for (index = 0; index < forge_editor_reach.pair_count; index++)
+		if (forge_editor_reach.pairs[index].to_id == id)
+			return forge_editor_reach.pairs[index].result;
+	return NONE;
+}
+
+boolean forge_editor_drop_point_clear(
+	long id,
+	char *why,
+	int why_size)
+{
+	struct forge_spawn const *spawn = forge_editor_spawn(id);
+	/* (the ship comes down from COMMAND_PATH_APPROACH over the spot, and is
+	wide: straight up, and four ways out and up) */
+	static real_vector3d const rays[] = { { 0.f, 0.f, 12.f }, { 6.f, 0.f, 9.f }, { -6.f, 0.f, 9.f }, { 0.f, 6.f, 9.f }, { 0.f, -6.f, 9.f } };
+	real_point3d from;
+	struct collision_result collision;
+	size_t ray;
+
+	if (why_size > 0)
+		why[0] = 0;
+	if (!spawn || spawn->kind != _forge_mode_marker_drop_point)
+		return TRUE;
+	from = spawn->home.position;
+	from.z += 0.5f;
+	for (ray = 0; ray < NUMBEROF(rays); ray++)
+	{
+		if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit), &from, &rays[ray],
+			NONE, &collision))
+		{
+			snprintf(why, (size_t)why_size, "the map is %.1f wu %s", (double)(rays[ray].k * collision.t), ray == 0 ? "over it" : "over its side");
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+short forge_editor_template_firefight(
+	real_point3d const *position,
+	real_vector3d const *forward_in)
+{
+	real_vector3d forward = *forward_in, left;
+	real yaw;
+	short step;
+	short placed = 0;
+
+	if (!forge_editor_active())
+		return 0;
+	forward.k = 0.f;
+	if (normalize3d(&forward) < 0.001f)
+		forward = *global_forward3d;
+	left.i = -forward.j;
+	left.j = forward.i;
+	left.k = 0.f;
+	yaw = RADIANS_TO_DEGREES((real)atan2(forward.j, forward.i));
+	for (step = -1; step <= 1; step++)
+	{
+		real_point3d where = *position;
+
+		where.x += left.i * 3.f * (real)step;
+		where.y += left.j * 3.f * (real)step;
+		if (!forge_editor_ground(&where))
+			where.z -= 1.f;
+		if (forge_editor_marker_add(step == 0 ? _forge_spawn_initial : _forge_spawn_respawn, &where, yaw, TRUE) != NONE)
+			placed++;
+	}
+	for (step = -1; step <= 1; step++)
+	{
+		real_point3d where = *position;
+
+		where.x += forward.i * 30.f + left.i * 12.f * (real)step;
+		where.y += forward.j * 30.f + left.j * 12.f * (real)step;
+		if (!forge_editor_ground(&where))
+			where.z -= 1.f;
+		if (forge_editor_marker_add(_forge_mode_marker_ai_zone, &where, yaw + 180.f, TRUE) != NONE)
+			placed++;
+	}
+	{
+		real_point3d where = *position;
+
+		where.x += forward.i * 45.f;
+		where.y += forward.j * 45.f;
+		if (!forge_editor_ground(&where))
+			where.z -= 1.f;
+		if (forge_editor_marker_add(_forge_mode_marker_drop_point, &where, yaw + 180.f, TRUE) != NONE)
+			placed++;
+	}
+	platform_log("forge editor: the Firefight starter layout placed at %.1f %.1f %.1f: %d markers", position->x, position->y, position->z, placed);
+	return placed;
+}
+
+/* ---------- File Share (step 3) */
+
+boolean forge_editor_shared(
+	void)
+{
+	if (!forge_editor_active() || !forge_globals.variant_file[0])
+		return FALSE;
+	return p2p_fileshare_marked(P2P_FILESHARE_KIND_MAP_VARIANT, forge_editor_map_short(), forge_globals.variant_file) != 0;
+}
+
+boolean forge_editor_share(
+	boolean on,
+	char *why,
+	int why_size)
+{
+	int outcome;
+
+	if (why_size > 0)
+		why[0] = 0;
+	if (!forge_editor_active())
+		return FALSE;
+	if (!forge_globals.variant_file[0])
+	{
+		snprintf(why, (size_t)why_size, "%s", "save the layout first");
+		return FALSE;
+	}
+	outcome = p2p_fileshare_mark(P2P_FILESHARE_KIND_MAP_VARIANT, forge_editor_map_short(), forge_globals.variant_file, on ? 1 : 0);
+	if (outcome != P2P_FILESHARE_DONE)
+	{
+		snprintf(why, (size_t)why_size, "%s", p2p_fileshare_outcome_text(outcome));
+		return FALSE;
+	}
+	platform_log("forge editor: %s/%s %s with friends (File Share)", forge_editor_map_short(), forge_globals.variant_file,
+		on ? "shared" : "no longer shared");
+	return TRUE;
+}
+
+boolean forge_editor_export(
+	char *path,
+	int path_size,
+	char *why,
+	int why_size)
+{
+	if (why_size > 0)
+		why[0] = 0;
+	if (path_size > 0)
+		path[0] = 0;
+	if (!forge_editor_active())
+		return FALSE;
+	if (!forge_globals.variant_file[0])
+	{
+		snprintf(why, (size_t)why_size, "%s", "save the layout first");
+		return FALSE;
+	}
+	/* (forge_store.c: the port's own files, outside the game's path
+	translation) */
+	if (!forge_store_export(forge_editor_map_short(), forge_globals.variant_file, path, path_size, why, why_size))
+		return FALSE;
+	platform_log("forge editor: exported %s", path);
 	return TRUE;
 }

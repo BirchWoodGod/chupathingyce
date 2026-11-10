@@ -288,6 +288,17 @@ them); the campaign missions Ark Editor builds Firefight layouts on follow
 level path, or NONE */
 short forge_map_lobby_count(
 	void);
+/* (step 3, command.c) the layout's home base of a team (0 red, 1 blue): its
+point and radius, FALSE when the layout has none */
+boolean forge_mode_home_base(
+	short team,
+	real_point3d *point,
+	real *radius);
+
+/* (step 3) whether a map is a Halo 2 mission (made in memory from the
+player's MCC map; the editor's when that folder is there) */
+boolean forge_map_halo2(
+	short map_index);
 boolean forge_map_campaign(
 	short map_index);
 short forge_map_of_word(
@@ -432,6 +443,9 @@ enum
 forge_update: off when the row shows ON or MIXED, on when it shows OFF;
 the characters placed after it get the same, those the game spawns too
 (a carrier's infection forms) */
+/* (the Forge menu's FIREFIGHT STARTER LAYOUT) */
+void forge_template_request(
+	void);
 void forge_ai_all_request(
 	void);
 short forge_ai_all_state(
@@ -850,6 +864,12 @@ char const *forge_editor_map_short(
 /* "play from here": a FIREFIGHT game of this map started on the map
 variant file (saved first by the caller), as the Forge lobby's START
 FIREFIGHT starts one; FALSE with why */
+/* (step 3) the same as a Command game (the lobby's START COMMAND): its
+sides' bases the layout's home bases (forge_mode_home_base) */
+boolean forge_editor_play_command(
+	char const *file_name,
+	char *why,
+	int why_size);
 boolean forge_editor_play_firefight(
 	char const *file_name,
 	char *why,
@@ -880,6 +900,9 @@ boolean forge_editor_back(
 
 /* whether the session's map is a campaign mission (forge_campaign.inc) */
 boolean forge_editor_campaign_map(
+	void);
+/* (step 3) whether the session's map is a Halo 2 mission */
+boolean forge_editor_halo2_map(
 	void);
 
 /* the mode settings a layout carries (Firefight's: sets, rounds, waves,
@@ -969,5 +992,42 @@ long forge_editor_lobby_camera_set(
 boolean forge_editor_lobby_camera_get(
 	real_point3d *position,
 	real_vector3d *forward);
+
+/* ---------- step 3 (Nov 10 2026): AI reachability, drop point clearance,
+the Firefight starter layout */
+
+/* whether the AI can walk from the layout's Initial Spawn (its first player
+spawn) to a marker, by the map's pathfinding: 1 yes, 0 no, NONE not known
+yet (the checks test one pair each time they run) or not a walked-to kind */
+short forge_editor_marker_reachable(
+	long id);
+/* whether a drop point has open sky over it for a dropship to come down
+(FALSE with why: what is in the way) */
+boolean forge_editor_drop_point_clear(
+	long id,
+	char *why,
+	int why_size);
+/* the Firefight starter layout around a point looking a way: an initial
+spawn there, a respawn either side, three enemy zones and a drop point
+ahead, all on the ground (Ark Editor's "Firefight on this map"; Forge's
+menu). How many markers were placed */
+short forge_editor_template_firefight(
+	real_point3d const *position,
+	real_vector3d const *forward);
+/* File Share: whether the layout's saved file is marked shared with
+friends; marked or unmarked (FALSE with why); and the saved file copied
+to the Forge folder's export/ as <map>_<file> (its path in path), for a
+card, a mail, a File Share of another kind */
+boolean forge_editor_shared(
+	void);
+boolean forge_editor_share(
+	boolean on,
+	char *why,
+	int why_size);
+boolean forge_editor_export(
+	char *path,
+	int path_size,
+	char *why,
+	int why_size);
 
 #endif

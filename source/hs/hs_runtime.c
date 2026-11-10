@@ -2051,9 +2051,24 @@ long hs_runtime_end_all_threads(
 		hs_runtime_globals.initialized && thread_index != NONE;
 		thread_index = next)
 	{
+		struct hs_thread_datum *thread = hs_thread_get(thread_index);
+
 		next = data_next_index(hs_thread_data, thread_index);
-		hs_runtime_thread_end(thread_index);
-		count++;
+		if (thread->type == _hs_thread_type_console_command)
+		{
+			/* (a console command's: let go, as hs_runtime_thread_end does) */
+			hs_runtime_thread_end(thread_index);
+			count++;
+			continue;
+		}
+		/* (a script's thread - startup, dormant, continuous: never deleted
+		by the engine, which hs_runtime_thread_end honours - made dormant,
+		as sleep_forever does (sleep NONE-1: the scheduler never runs it,
+		and nothing is left to wake it): counted when it could still run) */
+		if (thread->sleep_until >= 0 || TEST_FLAG(thread->flags, _hs_thread_sleeping_bit))
+			count++;
+		SET_FLAG(thread->flags, _hs_thread_sleeping_bit, FALSE);
+		thread->sleep_until = NONE-1;
 	}
 	return count;
 }
