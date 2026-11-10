@@ -2540,7 +2540,7 @@ long sound_new_impulse(
 	{
 		/* (perf/parallel-tick, ptick.h) a speculative run of an object update stops here, or passes
 		the side effect over (HALO_PTICK_SOFT) */
-		extern __thread int halo_ptick_speculating;
+		extern int halo_ptick_speculating;
 		extern int halo_ptick_guard(int reason, const char *name);
 
 		if (halo_ptick_speculating && halo_ptick_guard(7, "impulse sound"))

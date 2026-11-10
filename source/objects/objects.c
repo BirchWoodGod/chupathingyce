@@ -877,6 +877,9 @@ static void object_header_delete(
 		memory_pool_block_free(object_memory_pool, (void**)&object_header->datum);
 	}
 
+#ifdef HALO_LINUX
+	halo_ptick_object_deleted(object_index); /* (ptick.h) */
+#endif
 	datum_delete(data, object_index);
 #ifdef HALO_LINUX
 	/* a tick overlapping a render: the render may still draw the object
@@ -1596,6 +1599,9 @@ void objects_dispose_from_old_map(
 				memory_pool_block_free(object_memory_pool, (void**)&header->datum);
 			}
 
+#ifdef HALO_LINUX
+			halo_ptick_object_deleted(i); /* (ptick.h) */
+#endif
 			datum_delete(data, i);
 			header->datum = NULL;
 			header->flags = 0;
@@ -1736,6 +1742,8 @@ void object_disconnect_from_map_list_half(
 	struct object_header_datum *header = object_header_get(object_index);
 	struct object_datum *object = header->datum;
 
+	/* (ptick.h) the sphere it leaves the lists with, for the pending speculations' validation */
+	halo_ptick_relink_event(&object->object.bounding_sphere_center, object->object.bounding_sphere_radius);
 	cluster_partition_disconnect(
 		(TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ?
 			&collideable_object_cluster_partition :
@@ -2392,6 +2400,13 @@ void object_delete(
 	if (!network_objects_may_delete(object_index))
 		return;
 #endif
+#ifdef HALO_LINUX
+	/* (ptick.h) a speculative run deletes only in its own tree (the flags written
+	are the snapshot's); the serial side's deletion of an object is a write into it */
+	if (halo_ptick_speculating && !halo_ptick_in_tree(object_index))
+		halo_ptick_guard(_ptick_abort_other, "delete other");
+	halo_ptick_touch(object_index);
+#endif
 	object_delete_initial_recursive(object_index, FALSE);
 
 	return;
@@ -2475,6 +2490,8 @@ void object_reconnect_to_map_list_half(
 	struct object_header_datum *header = object_header_get(object_index);
 	struct object_datum *object = header->datum;
 
+	/* (ptick.h) the sphere it enters the lists with, for the pending speculations' validation */
+	halo_ptick_relink_event(center, radius);
 	cluster_partition_reconnect(
 		(TEST_FLAG(object_get(object_index)->object.flags, _object_has_collision_model_bit) ?
 			&collideable_object_cluster_partition :
@@ -2923,6 +2940,10 @@ short objects_in_sphere(
 {
 	long temporary_object_indices[MAXIMUM_OBJECTS_PER_MAP];
 	short cluster_indices[MAXIMUM_CLUSTERS_PER_STRUCTURE];
+
+#ifdef HALO_LINUX
+	halo_ptick_query_sphere(center, radius); /* (ptick.h) a speculative run's query volume */
+#endif
 
 	short cluster_count;
 	short object_count_in_clusters;
@@ -4191,6 +4212,13 @@ static void attachments_new(
 			break;
 		}
 
+#ifdef HALO_LINUX
+		/* (ptick.h) an attachment made on an object outside the speculating tree
+		(the datum guard stops the making first; this is the net) */
+		if (halo_ptick_speculating && !halo_ptick_in_tree(object_index))
+			halo_ptick_guard(_ptick_abort_other, "attach to other");
+		halo_ptick_touch(object_index);
+#endif
 		object->object.attachment_types[attachment_num] = attachment_type;
 		object->object.attachment_indices[attachment_num] = attachment_index;
 	}
@@ -4543,6 +4571,10 @@ long object_new(
 	halo_epoch_scope_ready(epoch_scope);
 #endif
 	OBJECT_STEP_END();
+#ifdef HALO_LINUX
+	if (object_index != NONE)
+		halo_ptick_object_created(object_index); /* (ptick.h) */
+#endif
 	return object_index;
 }
 
@@ -4554,6 +4586,15 @@ void object_attach_to_node(
 {
 	long object_index;
 	struct object_datum *object;
+
+#ifdef HALO_LINUX
+	/* (ptick.h) an attach writes the parent and the child: a speculative run
+	may do it inside its own tree only; the serial side's is a write into both */
+	if (halo_ptick_speculating && (!halo_ptick_in_tree(parent_object_index) || !halo_ptick_in_tree(child_object_index)))
+		halo_ptick_guard(_ptick_abort_other, "attach other");
+	halo_ptick_touch(parent_object_index);
+	halo_ptick_touch(child_object_index);
+#endif
 	void *(*get_object)(
 		long,
 		unsigned long) = object_get_and_verify_type;
@@ -5127,6 +5168,11 @@ void object_attach_to_marker(
 
 	struct object_datum *child_object = object_get(child_object_index);
 
+#ifdef HALO_LINUX
+	/* (ptick.h) as object_attach_to_node's: before the child's disconnect is deferred */
+	if (halo_ptick_speculating && (!halo_ptick_in_tree(parent_object_index) || !halo_ptick_in_tree(child_object_index)))
+		halo_ptick_guard(_ptick_abort_other, "attach other");
+#endif
 	object_get_marker_by_name(parent_object_index, parent_marker_name, &parent_marker, 1);
 	object_get_marker_by_name(child_object_index, child_marker_name, &child_marker, 1);
 	object_disconnect_from_map(child_object_index);
@@ -5936,6 +5982,39 @@ static int object_update_for_ptick(long object_index)
 	return object_update(object_index);
 }
 
+/* (ptick.c) the loop's own test of a header slot, for the look-ahead: would
+the loop update this root? (its conditions below, in their order; the two
+loop-wide flags kept here for it) */
+static boolean objects_update_dont_update_object, objects_update_sleep_rule;
+
+static int objects_update_root_wanted(long absolute_index, long *object_index_out, short *type_out)
+{
+	struct object_header_datum *header;
+	long object_index;
+
+	if (absolute_index < 0 || absolute_index >= object_header_data->count)
+		return 0;
+	header = (struct object_header_datum *)((char *)object_header_data->data + object_header_data->size * absolute_index);
+	if (!(header->identifier &&
+		TEST_FLAG(header->flags, _object_header_active_bit) &&
+		!TEST_FLAG(header->flags, _object_header_being_created_bit) &&
+		OBJECT_HEADER_LIVE(header, absolute_index)))
+		return 0;
+	object_index = DATUM_INDEX_NEW(absolute_index, header->identifier);
+	if (!header->datum || header->datum->object.parent_object_index != NONE)
+		return 0;
+	if (objects_update_dont_update_object &&
+		!(TEST_FLAG(_object_mask_unit, header->type) && unit_get(object_index)->unit.player_index != NONE))
+		return 0;
+	if (objects_scenery_update_skipped((short)absolute_index, header) || objects_remote_lod_skipped((short)absolute_index, header))
+		return 0;
+	if (objects_update_sleep_rule && !h2_object_sleep_awake(object_index))
+		return 0;
+	*object_index_out = object_index;
+	*type_out = header->type;
+	return 1;
+}
+
 /* one object's update: its time, and the waits and reads in it */
 static boolean objects_hitch_object_update(long object_index, short type)
 {
@@ -5950,9 +6029,14 @@ static boolean objects_hitch_object_update(long object_index, short type)
 		int kept_result;
 
 		if (halo_ptick_speculate_commit(object_index, type, object_update_for_ptick, &kept_result))
-			return (boolean)kept_result;
-		active = object_update(object_index);
-		halo_ptick_rerun_done(object_index, type);
+			active = (boolean)kept_result;
+		else
+		{
+			active = object_update(object_index);
+			halo_ptick_rerun_done(object_index, type);
+		}
+		/* the roots ahead of this one speculated (HALO_PTICK_LOOKAHEAD) */
+		halo_ptick_lookahead(object_index, objects_update_root_wanted, object_update_for_ptick);
 		return active;
 	}
 	/* (port) HALO_PTICK=1: the speculative DRY run before the update (ptick.h) */
@@ -6154,11 +6238,29 @@ void objects_update(
 			}
 		}
 	}
+	/* (port, ptick.h) the parallel tick's loop state for this tick; the
+	look-ahead waits where Halo 2's object sleep brackets each update */
+	objects_update_dont_update_object = dont_update_object;
+	objects_update_sleep_rule = objects_sleep_rule;
+	halo_ptick_objects_update_begin(!objects_sleep_rule);
 #endif
 	object_header = (struct object_header_datum *)object_header_data->data;
 	for (i = 0; i<object_header_data->count; ++object_header)
 	{
 #ifdef HALO_LINUX
+		/* (port, ptick.h) a root speculated ahead is taken as the loop would
+		have found it then: its own run may have deactivated it */
+		{
+			long pending_index;
+			short pending_type;
+
+			if (halo_ptick_pending_root(i, &pending_index, &pending_type))
+			{
+				objects_hitch_object_update(pending_index, pending_type);
+				++i;
+				continue;
+			}
+		}
 		/* (port) the header's own flags before the liveness test, which asks
 		the render epoch about the slot (a call for every object in the game,
 		twice a tick): the same objects pass, in the same order */
