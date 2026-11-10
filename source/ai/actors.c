@@ -3654,6 +3654,11 @@ void actor_handle_unit_effect(
 		deaf = TRUE;
 	}
 
+#ifdef HALO_LINUX
+	short previous_unit_effect = prop->unit_effect;
+	short previous_unit_effect_decay_ticks = prop->unit_effect_decay_ticks;
+#endif
+
 	if (prop->unit_effect == NONE || prop->unit_effect <= effect_type)
 	{
 		prop->unit_effect = effect_type;
@@ -3700,6 +3705,28 @@ void actor_handle_unit_effect(
 		break;
 
 	case _ai_unit_effect_magic_sight:
+#ifdef HALO_LINUX
+		/* port: on a Halo 2 level ai_magically_see is no sight
+		(h2_ai_magic_sight_begin, h2_ai.c: halo2-upstream-work
+		function_273d30/273ac0 mark the prop for 5 s, and the actor comes to
+		remember the object's place - an uninspected orphan - without
+		perceiving it) */
+		{
+			extern boolean h2_ai_magic_sight_begin(long actor_index, long unit_index);
+
+			if (!prop->ignore && h2_ai_magic_sight_begin(actor_index, prop->unit_index))
+			{
+				/* (no sight effect on the prop: actor_perception.c's) */
+				prop->unit_effect = previous_unit_effect;
+				prop->unit_effect_decay_ticks = previous_unit_effect_decay_ticks;
+				if (prop->player)
+				{
+					actor_set_dormant(actor_index, FALSE);
+				}
+				break;
+			}
+		}
+#endif
 		if (!prop->ignore)
 		{
 			prop->ineffability = _actor_perception_unmistakable;
@@ -4554,6 +4581,15 @@ static void actor_update(
 		{
 #endif
 		{ HALO_DETAIL_BEGIN(); actor_perception_update(actor_index); HALO_DETAIL_END("ai:perception"); }
+#ifdef HALO_LINUX
+		/* port: Halo 2's ai_magically_see marks, after the perception
+		(h2_ai.c; nothing otherwise) */
+		{
+			extern void h2_ai_magic_sight_update(long actor_index);
+
+			h2_ai_magic_sight_update(actor_index);
+		}
+#endif
 		{ HALO_DETAIL_BEGIN(); actor_situation_update(actor_index); HALO_DETAIL_END("ai:situation"); }
 		{ HALO_DETAIL_BEGIN(); actor_emotion_update(actor_index); HALO_DETAIL_END("ai:emotion"); }
 #ifdef HALO_LINUX

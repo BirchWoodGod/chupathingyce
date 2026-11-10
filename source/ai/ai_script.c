@@ -3723,7 +3723,19 @@ void ai_scripting_magically_see_unit(
 			if (actor->meta.encounter_index != NONE)
 				encounter_force_activate(actor->meta.encounter_index);
 
+#ifdef HALO_LINUX
+			/* port: on a Halo 2 level only a prop the actor already has
+			(halo2-upstream-work function_273ac0 / 273d30 walk the clump's
+			props of the object and mark those; none is made - a squad made
+			aware of one just placed in the same tick learns nothing) */
+			{
+				extern boolean h2_ai_magic_sight_on(void);
+
+				prop_index = prop_get_base_by_unit_index(iterator.actor_index, unit_index, !h2_ai_magic_sight_on(), FALSE);
+			}
+#else
 			prop_index = prop_get_base_by_unit_index(iterator.actor_index, unit_index, TRUE, FALSE);
+#endif
 			if (prop_index != NONE)
 				actor_handle_unit_effect(iterator.actor_index, prop_index, _ai_unit_effect_magic_sight);
 		}

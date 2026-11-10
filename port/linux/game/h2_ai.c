@@ -8579,6 +8579,163 @@ H2_ALIGN static short clump_of_actor(long actor_index)
 	return absolute >= 0 && absolute < RT_MAXIMUM_ACTORS ? (short)(rt.clump_of[absolute] - 1) : NONE;
 }
 
+/* Halo 2's ai_magically_see / ai_magically_see_object (halo2-upstream-work
+unknown_272b70.cpp function_273ac0 / function_273d30; the H2EK's 0xa4f110 ->
+0xa71260 alike): no sight. Each of the squad's prop_refs of the object gets
++0x1c = 3 and +0x1e = 5 s of ticks (function_263670 counts it down, then
++0x1c = NONE). While it is 3, function_25cca0 gives the prop_ref priority 3
+(function_264330: +0x26 = the larger of what the actor perceives and 3; +0x27,
+what it perceives, stays 0), and the perception loop (function_262ba0) then:
+- state 0 (not noticed): awareness (+0x10) grows by function_2683f0 at
+  priority 3 - g_44ae58[situation][3]: an actor at combat status 3 or more
+  (function_263d30's situation 2) at once, else at its perception entry's
+  non-combat awareness time - and at 1 notices it (function_25c230) and,
+  perceiving nothing (+0x27 < 1), remembers it (function_25c860: state 3);
+- state 1-2 (perceived): left to the perception;
+- state 3 (remembered): function_264330 brings the remembered place up to the
+  object's (function_25ccd0) each tick the mark lasts.
+A remembered object is what ai_combat_status calls an uninspected orphan (4:
+the H2EK's status names 0xec5bac), and the real engine's 03a e8 Grunts read 4
+within 2.6 s of the see, then search/uncover at once (behaviour stack at 3 s)
+and see the player - 8 - by 7 s (audit16 perceive_03a_see). Here: the
+remembered place is this engine's uninspected orphan of the unit, not
+definitely located (definitely_located would be Halo 2's definite orphan, 5),
+made when the awareness is full and moved to the unit each tick of the 5 s.
+Before (HALO_H2_MAGIC_SIGHT_OLD=1): acknowledged with partial sight for 5 s -
+status 6, a fight in place with no line of sight, the target lost after 5 s,
+presearch, then uncover: "visible" ~19 s after the see. As Halo 2's, only a
+prop the actor already has is marked (ai_script.c: none is made for it) */
+#define H2_MAGIC_SIGHT_TICKS 150   /* (ai_seconds_to_ticks_round(5.0f)) */
+static struct
+{
+	long actor_index, unit_index;
+	long start, last;
+	real awareness;
+	boolean unseen;   /* (made by the mark, the unit never in sight since) */
+} magic_sight[64];
+
+static int magic_sight_find(long actor_index, long unit_index, boolean make)
+{
+	int k, oldest = 0;
+
+	for (k = 0; k < (int)NUMBEROF(magic_sight); k++)
+	{
+		if (magic_sight[k].actor_index == actor_index && magic_sight[k].unit_index == unit_index &&
+			actor_index != NONE && magic_sight[k].start)
+		{
+			return k;
+		}
+		if (magic_sight[k].start < magic_sight[oldest].start)
+			oldest = k;
+	}
+	if (!make)
+		return -1;
+	memset(&magic_sight[oldest], 0, sizeof(magic_sight[oldest]));
+	magic_sight[oldest].actor_index = actor_index;
+	magic_sight[oldest].unit_index = unit_index;
+	return oldest;
+}
+
+/* (ai_script.c, ai_scripting_magically_see_unit) whether a Halo 2 level's
+magic sight is the mark above: only a prop the actor has is marked */
+H2_ALIGN boolean h2_ai_magic_sight_on(void)
+{
+	static int old = -1;
+
+	if (old < 0)
+		old = getenv("HALO_H2_MAGIC_SIGHT_OLD") && atoi(getenv("HALO_H2_MAGIC_SIGHT_OLD")) != 0;
+	return rt.loaded && !old;
+}
+
+/* (actors.c, actor_handle_unit_effect: the magic sight effect) TRUE: a Halo 2
+level's, marked here - the prop gets no sight */
+H2_ALIGN boolean h2_ai_magic_sight_begin(
+	long actor_index,
+	long unit_index)
+{
+	int k;
+
+	if (!h2_ai_magic_sight_on() || unit_index == NONE || !actor_try_and_get(actor_index))
+		return FALSE;
+	k = magic_sight_find(actor_index, unit_index, TRUE);
+	magic_sight[k].start = game_time_get() + 1;   /* (+1: never 0, the free mark) */
+	magic_sight[k].last = game_time_get();
+	if (getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: magic sight: actor %lx unit %lx at %ld (awareness %.2f)", (unsigned long)actor_index,
+			(unsigned long)unit_index, (long)game_time_get(), (double)magic_sight[k].awareness);
+	return TRUE;
+}
+
+/* (actors.c, each actor's update after its perception) the marks of an actor */
+H2_ALIGN void h2_ai_magic_sight_update(
+	long actor_index)
+{
+	long now = game_time_get(), prop_index;
+	struct prop_datum *prop;
+	int k;
+
+	if (!rt.loaded)
+		return;
+	for (k = 0; k < (int)NUMBEROF(magic_sight); k++)
+	{
+		if (magic_sight[k].actor_index != actor_index || !magic_sight[k].start)
+			continue;
+		if (!object_try_and_get_and_verify_type(magic_sight[k].unit_index, _object_mask_unit) ||
+			(prop_index = prop_get_base_by_unit_index(actor_index, magic_sight[k].unit_index, FALSE, FALSE)) == NONE)
+		{
+			magic_sight[k].start = 0;
+			continue;
+		}
+		prop = prop_get(prop_index);
+		/* (perceived - Halo 2's state 1-2 - or seen since: the perception's) */
+		if (prop->last_visible_time != NONE || (prop->state >= _prop_state_becoming_acknowledged && prop->state <= _prop_state_acknowledged))
+			magic_sight[k].unseen = FALSE;
+		if (now - (magic_sight[k].start - 1) >= H2_MAGIC_SIGHT_TICKS)
+			continue;   /* (the mark is over: the remembered place stays where it was) */
+		if (prop->state >= _prop_state_becoming_acknowledged && prop->state <= _prop_state_acknowledged)
+		{
+			magic_sight[k].last = now;
+			continue;
+		}
+		if (prop->orphan_prop_index == NONE)
+		{
+			/* (not noticed: the awareness at priority 3) */
+			real const *entry = h2_ai_perception(actor_index);
+			struct actor_definition const *definition = actor_definition_get(actor_get(actor_index)->meta.definition_index);
+			real rate = actor_combat_status(actor_index) >= 3 ? 1.0f :
+				entry ? entry[10] : definition->perception.runtime_awareness_delta_non_combat;
+
+			magic_sight[k].awareness += rate * (real)MAX(1, now - magic_sight[k].last);
+			magic_sight[k].last = now;
+			if (magic_sight[k].awareness < 1.0f)
+				continue;
+			magic_sight[k].awareness = 1.0f;
+			if (prop->last_visible_time == NONE)
+				magic_sight[k].unseen = TRUE;
+		}
+		magic_sight[k].last = now;
+		/* (remembered: its place brought up to the unit's) */
+		if (actor_perception_create_orphan_from_friend(actor_index, magic_sight[k].unit_index, NONE, NONE) &&
+			prop->orphan_prop_index != NONE)
+		{
+			struct prop_datum *orphan = prop_get(prop->orphan_prop_index);
+
+			orphan->definitely_located = FALSE;
+			orphan->ticks_since_definitely_located = NONE;
+			orphan->definite_knowledge_source_actor = NONE;
+		}
+	}
+}
+
+/* (h2_ai_presearch_hold) whether an actor's orphan of a unit is one a magic
+sight made and the unit has not been in its sight since */
+static boolean magic_sight_unseen(long actor_index, long unit_index)
+{
+	int k = magic_sight_find(actor_index, unit_index, FALSE);
+
+	return k >= 0 && magic_sight[k].unseen;
+}
+
 /* (actions.c, the lost-target choice before uncover and search) whether an
 actor holds where it is in Halo 2's PRESEARCH (the H2EK tag test's
 behavior_presearch.inl, 0xa175c0; engage.presearch.guard in the real 05a
@@ -8634,6 +8791,17 @@ H2_ALIGN boolean h2_ai_presearch_hold(
 		if (getenv("HALO_H2_AI_DEBUG") && presearch[absolute].target_unit_index != NONE)
 			platform_log("h2 ai: presearch reset: actor %lx at %ld (prop state %d unit %lx)", (unsigned long)actor_index, now,
 				(int)prop->state, (unsigned long)prop->unit_index);
+		presearch[absolute].target_unit_index = NONE;
+		return FALSE;
+	}
+	/* (a place it only remembers from ai_magically_see, the unit never in its
+	sight: the real engine's 03a e8 Grunts search and uncover at once - stack
+	engage/search/uncover 1 s after the see -, no presearch. INFERENCE from
+	that run and 0x1b4680's H2EK twin 0xa18f80 - presearch only for a
+	remembered prop whose view +0x69 is clear -: which flag keeps it out is
+	not read) */
+	if (magic_sight_unseen(actor_index, prop->unit_index))
+	{
 		presearch[absolute].target_unit_index = NONE;
 		return FALSE;
 	}
