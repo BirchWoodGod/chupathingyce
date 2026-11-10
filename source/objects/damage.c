@@ -1065,6 +1065,13 @@ static void object_damage_shield(
 			{
 				damage_material_type_error(damage_resistance->shield_material_type);
 			}
+#ifdef HALO_LINUX
+			if (getenv("HALO_LOG_SHIELD_DAMAGE"))
+				platform_log("shield damage: %08lx total %.3f shield %.3f x material %.3f, class %d type %d -> %.3f of %.1f",
+					(unsigned long)object_index, total_damage + shield_damage, shield_damage, damage_material->shield_damage_multiplier,
+					(int)damage_resistance->pad0 - 1, (int)damage_resistance->shield_material_type, actual_shield_damage,
+					object_get_maximum_shield_vitality(object_index, ignore_difficulty));
+#endif
 			if (actual_shield_damage < _real_epsilon)
 				negligible_damage = TRUE;
 
