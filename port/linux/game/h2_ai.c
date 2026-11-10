@@ -194,6 +194,11 @@ enum
 	(kept + 1; 0 none) */
 	H2_AI_ORDER_MARK = 0x4F72,  /* 'Or' */
 	H2_PRESEARCH_MARK = 0x68327073UL,  /* 'h2ps' */
+	H2_SCARINESS_MARK = 0x68327363UL,  /* 'h2sc' */
+	/* (a weapon's "AI scariness" in MCC's layout: after its sideways movement penalty 0x234, before its light
+	power-on and power-off times and effects - the tag test's 0x328; battle rifle 4, needler 6) */
+	H2_WEAPON_AI_SCARINESS = 0x238,
+	RT_MAXIMUM_WEAPON_SCARINESS = 128,
 };
 
 /* ---------- structures */
@@ -1344,6 +1349,18 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		a->unused[0] = r ? H2_PRESEARCH_MARK : 0;
 		memcpy(&a->unused[1], values, sizeof(values));
 	}
+	/* (its scariness - general properties 0x08 - and its retreat's scary target threshold 0x08: the
+	communication block's unused words 1 and 2, h2_ai_scary_target_retreat) */
+	{
+		real values[2];
+
+		values[0] = readf_or(cache, c->general ? c->general + 0x08 : 0, 0.0f);
+		values[1] = readf_or(cache, c->retreat ? c->retreat + 0x08 : 0, 0.0f);
+		a->communication.unused_communication[0] = H2_SCARINESS_MARK;
+		if (getenv("HALO_H2_AI_DEBUG_WEAPONS"))
+			platform_log("h2 ai: character %s: scariness %.3f, scary target threshold %.3f", c->name, values[0], values[1]);
+		memcpy(&a->communication.unused_communication[1], values, sizeof(values));
+	}
 	/* berserk (Halo 2's charge: melee) */
 	{
 		unsigned long g = c->charge;
@@ -2449,6 +2466,12 @@ static struct
 	short zone_total;
 	boolean pool_owned[128];
 	long orders_paged, orders_unpaged;
+	/* (h2_ai_scary_target_retreat) the AI globals' player and berserking actor scariness (0x160, 0x164 in
+	MCC's layout), each weapon's AI scariness by its name, this engine's weapon tag (NONE: not matched yet) */
+	real player_scariness, berserk_scariness;
+	short weapon_scariness_count;
+	struct { char name[96]; real value; long ce_tag; } weapon_scariness[RT_MAXIMUM_WEAPON_SCARINESS];
+	long scary_retreats;
 	/* an actor's (by absolute index) starting location (NONE) */
 	short actor_location[RT_MAXIMUM_ACTORS];
 	/* (h2_ai_vocalization_gesture) the dialogue globals' vocalizations with a gesture: their names and animation impulses */
@@ -3896,6 +3919,41 @@ H2_ALIGN void h2_ai_map_loaded(
 	frames_read(cache, scenario.address);
 	deck_read(cache, scenario.address);
 	zone_positions_read(cache, scenario.address);
+	/* (each weapon's AI scariness: h2_ai_scary_target_retreat) */
+	{
+		long n = h2_cache_tag_count(cache), k;
+
+		for (k = 0; k < n && rt.weapon_scariness_count < RT_MAXIMUM_WEAPON_SCARINESS; k++)
+		{
+			struct h2_cache_tag t;
+			char const *name;
+
+			if (!h2_cache_tag_get(cache, k, &t) || t.group_tag != 'weap' || !(name = h2_cache_tag_name(cache, k)))
+				continue;
+			snprintf(rt.weapon_scariness[rt.weapon_scariness_count].name, sizeof(rt.weapon_scariness[0].name), "%s", name);
+			rt.weapon_scariness[rt.weapon_scariness_count].value = readf(cache, t.address + H2_WEAPON_AI_SCARINESS);
+			if (!(rt.weapon_scariness[rt.weapon_scariness_count].value >= 0.0f && rt.weapon_scariness[rt.weapon_scariness_count].value < 100.0f))
+				rt.weapon_scariness[rt.weapon_scariness_count].value = 0.0f;
+			rt.weapon_scariness[rt.weapon_scariness_count].ce_tag = NONE;
+			if (getenv("HALO_H2_AI_DEBUG_WEAPONS"))
+			{
+				unsigned char const *raw = h2_cache_at(cache, t.address + 0x220, 0x30);
+				char hex[200] = "";
+				int b;
+
+				for (b = 0; raw && b < 0x30; b++)
+					snprintf(hex + strlen(hex), sizeof(hex) - strlen(hex), "%02x", raw[b]);
+				platform_log("h2 ai: weapon raw %s 0x220: %s", name, hex);
+			}
+			if (getenv("HALO_H2_AI_DEBUG"))
+				platform_log("h2 ai: weapon %s: AI scariness %.3f (0x238 %.3f 0x23C %.3f 0x240 %.3f 0x244 %.3f)", name,
+					rt.weapon_scariness[rt.weapon_scariness_count].value, readf(cache, t.address + 0x238), readf(cache, t.address + 0x23C),
+					readf(cache, t.address + 0x240), readf(cache, t.address + 0x244));
+			rt.weapon_scariness_count++;
+		}
+		platform_log("h2 ai: %s: player scariness %.2f, berserking actor %.2f, %d weapons' AI scariness", map_name,
+			rt.player_scariness, rt.berserk_scariness, (int)rt.weapon_scariness_count);
+	}
 	nav_read(cache);
 	flood_read(cache);
 	flood_feign_read(cache);
@@ -3973,6 +4031,19 @@ H2_ALIGN void h2_ai_map_loaded(
 				if (!(rt.dangers[d] >= 0.0f && rt.dangers[d] < 100.0f) || (d && rt.dangers[d] < rt.dangers[d - 1]))
 					sane = FALSE;
 			}
+		}
+		if (sane)
+		{
+			if (getenv("HALO_H2_AI_DEBUG_WEAPONS"))
+				platform_log("h2 ai: ai globals 0x150..0x168: %.3f %.3f %.3f %.3f %.3f %.3f", readf(cache, ai_globals + 0x150),
+					readf(cache, ai_globals + 0x154), readf(cache, ai_globals + 0x158), readf(cache, ai_globals + 0x15C),
+					readf(cache, ai_globals + 0x160), readf(cache, ai_globals + 0x164));
+			rt.player_scariness = readf(cache, ai_globals + 0x160);
+			rt.berserk_scariness = readf(cache, ai_globals + 0x164);
+			if (!(rt.player_scariness >= 0.0f && rt.player_scariness < 100.0f))
+				rt.player_scariness = 0.0f;
+			if (!(rt.berserk_scariness >= 0.0f && rt.berserk_scariness < 100.0f))
+				rt.berserk_scariness = 0.0f;
 		}
 		if (!sane)
 			memcpy(rt.dangers, defaults, sizeof(defaults));
@@ -8673,6 +8744,120 @@ H2_ALIGN static void peer_dead_retreat(long dead_unit_index, short dead_type, sh
 #endif
 		}
 	}
+}
+
+H2_ALIGN boolean h2_ai_behaviour_enabled(long actor_index, short behaviour);
+
+/* a weapon object's AI scariness (its Halo 2 tag's, by name) */
+H2_ALIGN static real weapon_scariness(long weapon_index)
+{
+	struct object_datum *weapon = weapon_index != NONE ? object_try_and_get(weapon_index) : NULL;
+	char const *name;
+	short k;
+
+	if (!weapon)
+		return 0.0f;
+	for (k = 0; k < rt.weapon_scariness_count; k++)
+	{
+		if (rt.weapon_scariness[k].ce_tag == weapon->definition_index)
+			return rt.weapon_scariness[k].value;
+	}
+	name = tag_get_name(weapon->definition_index);
+	name = strncmp(name, "h2\\", 3) ? name : name + 3;
+	for (k = 0; k < rt.weapon_scariness_count; k++)
+	{
+		if (rt.weapon_scariness[k].ce_tag == NONE && !strcmp(rt.weapon_scariness[k].name, name))
+		{
+			rt.weapon_scariness[k].ce_tag = weapon->definition_index;
+			return rt.weapon_scariness[k].value;
+		}
+	}
+	return 0.0f;
+}
+
+/* a unit's scariness (tag test 0xaa3a20): its character's (an actor's) or the AI globals' player scariness (a
+player's), its weapon's AI scariness, the berserking actor scariness while berserk. Not ported: the vehicle seat's
+scariness and a second (dual wielded) weapon's */
+H2_ALIGN static real unit_scariness(long unit_index)
+{
+	struct unit_datum *unit = unit_index != NONE ? (struct unit_datum *)object_try_and_get(unit_index) : NULL;
+	struct actor_datum *actor;
+	real scariness = 0.0f;
+
+	if (!unit || (unit->object.type != _object_type_biped && unit->object.type != _object_type_vehicle))
+		return 0.0f;
+	actor = unit->unit.actor_index != NONE ? actor_try_and_get(unit->unit.actor_index) : NULL;
+	if (actor && actor->meta.definition_index != NONE)
+	{
+		struct actor_definition const *definition = actor_definition_get(actor->meta.definition_index);
+
+		if (definition->communication.unused_communication[0] == H2_SCARINESS_MARK)
+			scariness = *(real const *)&definition->communication.unused_communication[1];
+	}
+	else if (unit->unit.player_index != NONE)
+		scariness = rt.player_scariness;
+	if (unit->unit.current_weapon_index >= 0 && unit->unit.current_weapon_index < MAXIMUM_WEAPONS_PER_UNIT)
+		scariness += weapon_scariness(unit->unit.weapon_object_indices[unit->unit.current_weapon_index]);
+	if (actor && actor->emotions.berserk)
+		scariness += rt.berserk_scariness;
+	return scariness;
+}
+
+/* (actions.c) Halo 2's scary target retreat (impulse 0x3d, tag test 0xa22a40): an actor whose target is
+scarier than it by the character's retreat scary target threshold or more (target scariness minus its own, the
+prop's tracking 0x60: 0xaa6500) and is facing it - the tracking's 0x54 at 0.8: seen, and the target's aim
+within 25 degrees of it or passing within 1.5 wu (0xaa7da0's classes 0 and 1) - retreats from it (behaviour
+0x38, dialogue retreat_from_scary_target). A threshold of 0 never does. 05a: the ridge Grunts placed without
+their Elites face two ODSTs with battle rifles and run (tag test ridge-n1..n5: 5-15 flee lines in 2.5 s) */
+H2_ALIGN boolean h2_ai_scary_target_retreat(
+	long actor_index)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+	struct actor_definition const *definition;
+	struct prop_datum *prop;
+	struct unit_datum *target;
+	real threshold, difference, c, distance, lateral;
+	real_vector3d to_me;
+
+	if (!rt.loaded || actor->meta.definition_index == NONE || actor->target.target_prop_index == NONE ||
+		actor->meta.unit_index == NONE || getenv("HALO_H2_NO_SCARY_RETREAT"))
+	{
+		return FALSE;
+	}
+	definition = actor_definition_get(actor->meta.definition_index);
+	if (definition->communication.unused_communication[0] != H2_SCARINESS_MARK)
+		return FALSE;
+	threshold = *(real const *)&definition->communication.unused_communication[2];
+	if (!(threshold > 0.0f))
+		return FALSE;
+	prop = prop_get(actor->target.target_prop_index);
+	if (prop->unit_index == NONE || prop->visibility <= _actor_perception_none ||
+		!(target = (struct unit_datum *)object_try_and_get(prop->unit_index)) || TEST_FLAG(target->object.damage_flags, _object_dead_bit) ||
+		(target->object.type != _object_type_biped && target->object.type != _object_type_vehicle))
+	{
+		return FALSE;
+	}
+	difference = unit_scariness(prop->unit_index) - unit_scariness(actor->meta.unit_index);
+	if (difference < threshold)
+		return FALSE;
+	/* (the target facing it: 0xaa7da0) */
+	vector_from_points3d(&prop->body_position, &actor->input.position.body_position, &to_me);
+	distance = normalize3d(&to_me);
+	c = dot_product3d(&target->unit.aiming_vector, &to_me);
+	lateral = c <= 0.0f ? 1.0e30f : c >= 1.0f ? 0.0f : (real)sqrt(1.0f - c * c) * distance;
+	if (!(c > 0.9063f || lateral < 1.5f))
+		return FALSE;
+	if (!h2_ai_behaviour_enabled(actor_index, 0x38) || !h2_ai_behaviour_enabled(actor_index, 0x3d))
+		return FALSE;
+	rt.scary_retreats++;
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+	{
+		void h2_range_stat(long actor_index, char const *key, long value);
+
+		h2_range_stat(actor_index, "scary_target_retreat", (long)(difference * 100.0f));
+	}
+#endif
+	return TRUE;
 }
 
 /* (actor_stimulus.c) whether a Halo 2 level's peer deaths are h2_ai.c's (peer_dead_retreat) */

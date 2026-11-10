@@ -381,6 +381,7 @@ struct encounter_actor_iterator
 extern boolean h2_player_physics_level(void);
 /* (h2_ai.c: whether an actor's Halo 2 styles let it use a behaviour, by its retail index) */
 extern boolean h2_ai_behaviour_enabled(long actor_index, short behaviour);
+extern boolean h2_ai_scary_target_retreat(long actor_index);
 #endif
 
 /* port: the test range's behaviour log (port/linux/game/h2_range.c; test builds only) */
@@ -1468,6 +1469,14 @@ boolean actor_action_handle_panic_from_damage(
 			actor->stimuli.panic_type = _actor_panic_damage;
 			actor->stimuli.panic_prop_index = actor->target.target_prop_index;
 			RANGE_STAT(actor_index, "danger_retreat", (long)(actor->emotions.perceived_danger * 10.0f));
+			result = TRUE;
+		}
+		/* (and its scary target retreat: h2_ai.c) */
+		else if (actor->target.target_prop_index != NONE && actor->stimuli.panic_type == _actor_panic_none &&
+			actor->state.action != _actor_action_flee && h2_ai_scary_target_retreat(actor_index))
+		{
+			actor->stimuli.panic_type = _actor_panic_damage;
+			actor->stimuli.panic_prop_index = actor->target.target_prop_index;
 			result = TRUE;
 		}
 		return result;
