@@ -1089,13 +1089,16 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		SET_FLAG(a->flags, _actor_definition_always_charge_bit, TRUE);
 	/* (Halo 2's swarm characters - its general properties' flags, bit 0:
 	the infection forms - this engine's swarm actors; a carrier's infection
-	forms are made only so) */
+	forms are made only so. Not forced to charge: Halo 2's swarms hold
+	their order's areas (swarm_root / guard) and go for a target the
+	swarm behaviour takes on - 04b's lab swarms stayed put, all alive, with
+	the player on a ledge 13 wu off; HALO_H2_AI_SWARM_CHARGE=1 = the old
+	always-charge, every form chasing it off the ledge) */
 	if (c->general && (read32(cache, c->general) & 1))
 	{
-		/* (a swarm fights by charging - this engine's swarms have no fight
-		action: the stock infection forms always charge) */
 		SET_FLAG(a->flags, _actor_definition_swarm_actor_bit, TRUE);
-		SET_FLAG(a->flags, _actor_definition_always_charge_bit, TRUE);
+		if (getenv("HALO_H2_AI_SWARM_CHARGE"))
+			SET_FLAG(a->flags, _actor_definition_always_charge_bit, TRUE);
 	}
 	/* (a Flood carrier walks up to its target and bursts there, as this
 	engine's carrier form's suicidal melee does) */
