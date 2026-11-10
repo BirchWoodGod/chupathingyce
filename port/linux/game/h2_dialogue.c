@@ -419,12 +419,15 @@ static struct
 	/* the lane's tunables (NOTES.md: measured against the H2EK) */
 	real minor_damage_chance;
 	real strike_chance;
+	/* the unit whose death line is being spoken (dead already; NONE) */
+	long dying_unit_index;
 	long events, spoken, skipped, dropped;
 } dlg;
 
 /* ---------- private prototypes */
 
 static void speak(long unit_index, short vocalization, short pattern, long listener_unit_index, boolean from_pending);
+static boolean vocalize_named(long unit_index, char const *name);
 
 /* ---------- helpers */
 
@@ -495,12 +498,16 @@ static struct unit_state *unit_state(long unit_index)
 	return state;
 }
 
-static boolean unit_alive(long unit_index)
+static boolean unit_exists(long unit_index)
 {
 	struct object_datum *object = unit_index != NONE ? object_try_and_get(unit_index) : NULL;
 
-	return object && (object->object.type == _object_type_biped || object->object.type == _object_type_vehicle) &&
-		!TEST_FLAG(object->object.damage_flags, _object_dead_bit);
+	return object && (object->object.type == _object_type_biped || object->object.type == _object_type_vehicle);
+}
+
+static boolean unit_alive(long unit_index)
+{
+	return unit_exists(unit_index) && !TEST_FLAG(object_get(unit_index)->object.damage_flags, _object_dead_bit);
 }
 
 static long unit_actor(long unit_index)
@@ -1052,6 +1059,7 @@ void h2_dialogue_map_loaded(char const *map_name)
 	}
 	models_read(cache);
 	dlg.minor_damage_chance = getenv("HALO_H2_DIALOGUE_MINOR_CHANCE") ? (real)atof(getenv("HALO_H2_DIALOGUE_MINOR_CHANCE")) : 0.45f;
+	dlg.dying_unit_index = NONE;
 	dlg.strike_chance = getenv("HALO_H2_DIALOGUE_STRIKE_CHANCE") ? (real)atof(getenv("HALO_H2_DIALOGUE_STRIKE_CHANCE")) : 0.012f;
 	dlg.loaded = TRUE;
 	{
@@ -1235,8 +1243,12 @@ static void speak(long unit_index, short vocalization, short pattern, long liste
 	short current, play_type = _unit_play_speech_none;
 	short voice;
 
-	if (!state || !unit_alive(unit_index) || (voice = h2_dialogue_unit_voice(unit_index)) == NONE)
+	/* (a death line is the dead one's) */
+	if (!state || !(unit_index == dlg.dying_unit_index ? unit_exists(unit_index) : unit_alive(unit_index)) ||
+		(voice = h2_dialogue_unit_voice(unit_index)) == NONE)
+	{
 		return;
+	}
 	unit = unit_get(unit_index);
 	/* the pre delay: waited here, then spoken */
 	if (!from_pending && v->pre_delay > 0.0f)
@@ -1289,7 +1301,7 @@ static void speak(long unit_index, short vocalization, short pattern, long liste
 		return;
 	}
 	memset(&item, 0, sizeof(item));
-	item.priority = ce_priority(v->priority);
+	item.priority = unit_index == dlg.dying_unit_index ? _unit_speech_death : ce_priority(v->priority);
 	item.vocalization_type = (short)(H2_DIALOGUE_VOCALIZATION_BASE + vocalization);
 	item.sound_definition_index = NONE;
 	item.delay_time = 0;
@@ -1774,12 +1786,12 @@ boolean h2_dialogue_communication(short communication_type, long subject, long c
 	switch (communication_type)
 	{
 	case _ai_communication_death:
-		/* (the dead one's own line is its involuntary death: unit_dialogue.c.
-		The death event's lines - the killer's cheer, the praise, the scold, the
-		lament - are the player's deaths and kills: the H2EK's fights, some 15
-		AI killed by AI, said none of them) */
-		if (unit_is_player(subject) || (cause != NONE && unit_is_player(cause)))
-			h2_dialogue_event(_h2_dialogue_death, subject, cause, h2_damage_type(damage_category));
+		/* (the dead one's own line is its involuntary death: unit_dialogue.c;
+		the event's lines - the killer's cheer, the praise, the scold, the
+		lament - are rare in the H2EK's fights: one chr_kllfoe_blt in three,
+		no lament - the lament's conditions keep out a speaker with a dangerous
+		foe) */
+		h2_dialogue_event(_h2_dialogue_death, subject, cause, h2_damage_type(damage_category));
 		break;
 	case _ai_communication_hurt:
 	case _ai_communication_damage:
@@ -1873,14 +1885,20 @@ boolean h2_dialogue_communication(short communication_type, long subject, long c
 		h2_dialogue_involuntary(subject, _h2_involuntary_surprise);
 		break;
 	case _ai_communication_berserk:
-		h2_dialogue_event(_h2_dialogue_charging, subject, cause, 0);
+		if (!vocalize_named(subject, "brsrk"))
+			vocalize_named(subject, "charge");
 		break;
 	case _ai_communication_melee:
+		/* (the H2EK's fights: melee 2 - the roar as the blow lands) */
+		vocalize_named(subject, "melee");
+		break;
 	case _ai_communication_leap:
-		/* (a melee is no charge: the H2EK's fights say no charge line) */
+		vocalize_named(subject, "meleeleap");
 		break;
 	case _ai_communication_dive:
-		h2_dialogue_event(_h2_dialogue_dive, subject, cause, 0);
+		/* (this engine's dive is Halo 2's evade: its dodge) */
+		if (!vocalize_named(subject, "dodge"))
+			vocalize_named(subject, "dive");
 		break;
 	case _ai_communication_vehicle_entry:
 		h2_dialogue_event(_h2_dialogue_vehicle_enter, subject, cause, 0);
@@ -1926,6 +1944,23 @@ void h2_dialogue_squad_order(long unit_index, short ending_dialogue_type)
 	if (!dlg.loaded || ending_dialogue_type < 1 || ending_dialogue_type > 11)
 		return;
 	h2_dialogue_event((short)(_h2_dialogue_new_order_advance + ending_dialogue_type - 1), unit_index, NONE, 0);
+}
+
+/* a vocalization the behaviours speak by name (melee, charge, dive, dodge,
+brsrk, roar: no pattern names them) */
+static boolean vocalize_named(long unit_index, char const *name)
+{
+	short vocalization = vocalization_by_name(name), line;
+
+	if (vocalization == NONE || !speaker_may(unit_index, vocalization, &line, 0))
+		return FALSE;
+	if (skipped(&dlg.vocalizations[line], FALSE))
+	{
+		dlg.skipped++;
+		return FALSE;
+	}
+	speak(unit_index, line, NONE, NONE, FALSE);
+	return TRUE;
 }
 
 /* ---------- involuntary vocalizations */
@@ -1989,7 +2024,9 @@ boolean h2_dialogue_damage(long unit_index, boolean died, boolean died_instantly
 
 			if (vocalization != NONE && (line = voice_line(voice, vocalization)) != NONE)
 			{
+				dlg.dying_unit_index = unit_index;
 				speak(unit_index, line, NONE, NONE, TRUE);
+				dlg.dying_unit_index = NONE;
 				*spoke = TRUE;
 			}
 		}
@@ -2044,6 +2081,21 @@ long h2_dialogue_speech_play(long unit_index, short vocalization_type, real *sec
 	sound = h2_sound_voice_play(v->tag, v->sound[vocalization], unit_index, &v->last_permutation[vocalization],
 		v->last_time[vocalization], (long)(dlg.vocalizations[vocalization].sound_repetition_delay * 60.0f * TICKS_PER_SECOND), seconds);
 	v->last_time[vocalization] = game_time_get();
+	/* (its lips: the face animation of the line's permutation, h2_cinematics.c) */
+	if (sound != NONE)
+	{
+		extern boolean h2_cinematics_face_start(long object_index, char const *sound_name);
+		struct h2_cache *cache = h2_scripts_cache();
+		char const *name = cache ? h2_cache_tag_name(cache, v->sound[vocalization]) : NULL;
+
+		if (name && name[0])
+		{
+			char line[160];
+
+			snprintf(line, sizeof(line), "%s#%d", !strncmp(name, "sound\\", 6) ? name + 6 : name, (int)v->last_permutation[vocalization]);
+			h2_cinematics_face_start(unit_index, line);
+		}
+	}
 	return sound;
 }
 
