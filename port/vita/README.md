@@ -848,6 +848,28 @@ The results are `build/vita/eboot.bin` and `build/vita/halo.vpk`. Run
   Direct3D device over a GPU that draws nothing. It runs on x86 and ARM Linux
   and measures the Vita render path's CPU cost without the hardware.
 
+### Profile-guided optimisation (a trial, not in releases)
+
+The clang side can be optimised with a profile (`configure.py --pgo use
+--pgo-profile PROFDATA`). A profile of the Vita's own code is recorded by a
+training build:
+
+1. `configure.py --release --vita-pgo-generate DIR ...` where DIR is
+   compiler-rt's `lib/profile` folder of an LLVM checkout whose raw profile
+   version matches the build's clang. The clang side is instrumented
+   (`-fprofile-instr-generate`) and linked with that runtime;
+   `port/vita/platform/vita_pgo.c` writes the counters so far to
+   `HALO_PGO_FILE` every `HALO_PGO_EVERY` frame-timing lines (it needs
+   `HALO_FRAME_TIMING`). The build is bigger (about 7.5 MB more code and
+   counters) and slower: for training only.
+2. Play what should be fast (on a Vita or in Vita3K: the counts are the
+   same program's), pull the files, `llvm-profdata merge -o vita.profdata
+   *.profraw` (`-weighted-input` to balance runs of different lengths).
+3. `configure.py --pgo use --pgo-profile vita.profdata ...` (with `--lto
+   full` or not). Code the training never ran is treated as cold.
+
+Floating point is unchanged by it: no fast-math, `-ffp-contract=off`.
+
 ### The shipped shaders
 
 The GPU programs are Cg the port writes from the game's combiner and vertex

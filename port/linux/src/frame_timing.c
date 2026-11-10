@@ -25,6 +25,10 @@ builds only: the render worker's share, appended) */
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 void halo_render_worker_report(char *out, unsigned long size);
 #endif
+#ifdef HALO_VITA_PGO_GENERATE
+/* (port/vita/platform/vita_pgo.c, the PGO training build's: the profile written) */
+void halo_vita_pgo_report(void);
+#endif
 #ifdef HALO_VITA
 /* (port/vita/host/vita_fourth_core.c: the threads' run times and the
 cores' load since the last line) */
@@ -203,6 +207,9 @@ void halo_frame_timing(int event, unsigned long game_ticks)
 			halo_jolt_timing_report();
 #ifdef HALO_VITA
 		vita_host_thread_times_report(frame_timing_frames);
+#endif
+#ifdef HALO_VITA_PGO_GENERATE
+		halo_vita_pgo_report();
 #endif
 		frame_timing_frames = 0;
 		frame_timing_ticks_start = frame_timing_ticks_last;
