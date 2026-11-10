@@ -1377,6 +1377,9 @@ struct test_watch
 	char orders[48];
 	int move_count, move_next;
 	struct { float t, x, y, z; } moves[16];
+	/* (audit14) quiet=GROUP: that squad group erased each second of the watch (a quiet test: the level's scripts go on
+	placing its squads) */
+	char quiet[48];
 };
 static struct test_watch W;
 static struct { long object_index; int every; char name[48]; } DL = { NONE, 0, "" };
@@ -1469,15 +1472,16 @@ static boolean test_watch_squad_update(void)
 		W.start = now;
 		R.step = 1;
 		track_line("start\t%ld\t0\t%s\t%d actors", (long)now, W.name, (int)count);
-		if (W.orders[0])
-		{
-			char set[120];
-
-			snprintf(set, sizeof(set), "ai_set_orders %s %s", W.name + 1, W.orders);
-			hs_compile_and_evaluate(set);
-			track_line("event\t%ld\t0\t%s\torders %s", (long)now, W.name, W.orders);
-		}
 		W.move_next = 0;
+	}
+	/* (the orders two ticks after the placing: the placed squad takes its initial order on its first tick) */
+	if (W.orders[0] && now == W.start + 2)
+	{
+		extern boolean h2_ai_range_set_orders(char const *squad_name, char const *order_name);
+		boolean set = h2_ai_range_set_orders(W.name + 1, W.orders);
+
+		track_line("event\t%ld\t%.2f\t%s\torders %s%s", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name, W.orders,
+			set ? "" : " (unknown)");
 	}
 	while (W.move_next < W.move_count && (real)(now - W.start) >= W.moves[W.move_next].t * RANGE_TICKS_PER_SECOND && player_unit_get())
 	{
@@ -1489,6 +1493,8 @@ static boolean test_watch_squad_update(void)
 			(double)at.x, (double)at.y, (double)at.z);
 		W.move_next++;
 	}
+	if (W.quiet[0] && on_second)
+		h2_ai_range_squad(W.quiet, 3, NULL, 0);
 	if (W.move_count && on_second && player_unit_get())
 	{
 		real_point3d at;
@@ -2179,6 +2185,8 @@ static boolean line_start(char const *line)
 			W.every = atoi(k);
 		if ((k = (char *)arg_value(line, "orders=")) != NULL)
 			sscanf(k, "%47s", W.orders);
+		if ((k = (char *)arg_value(line, "quiet=")) != NULL)
+			sscanf(k, "%47s", W.quiet);
 		if ((k = (char *)arg_value(line, "moves=")) != NULL)
 		{
 			char const *m = k;
@@ -2229,6 +2237,26 @@ static boolean line_start(char const *line)
 			DL.object_index = n != NONE ? object_index_from_name_index(n) : NONE;
 			snprintf(DL.name, sizeof(DL.name), "%s", name);
 			platform_log("range: devlog %s -> object %ld", name, (long)DL.object_index);
+		}
+		return FALSE;
+	}
+	if (!strcmp(word, "bipeds"))
+	{
+		/* "bipeds" (audit14, ours): a "biped" row to range-track.tsv for each living biped but the player's - its tag,
+		where it is, its actor and team (what a quiet test left alive) */
+		struct object_iterator iterator;
+		struct object_datum *object;
+
+		object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
+		while ((object = object_iterator_next(&iterator)) != NULL)
+		{
+			struct unit_datum const *unit = (struct unit_datum const *)object;
+
+			if (TEST_FLAG(object->object.damage_flags, _object_dead_bit) || iterator.index == R.player_unit)
+				continue;
+			track_line("biped\t%ld\t%s\t%.2f\t%.2f\t%.2f\tactor %lx\tteam %d", (long)game_time_get(), tag_get_name(object->definition_index),
+				(double)object->object.position.x, (double)object->object.position.y, (double)object->object.position.z,
+				(unsigned long)unit->unit.actor_index, (int)object->object.owner_team_index);
 		}
 		return FALSE;
 	}
