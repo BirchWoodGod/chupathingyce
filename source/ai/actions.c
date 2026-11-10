@@ -1443,6 +1443,33 @@ boolean actor_action_handle_panic_from_damage(
 		actor_definition_get(actor->meta.definition_index);
 	boolean result = FALSE;
 
+#ifdef HALO_LINUX
+	/* port: Halo 2's danger retreat (impulse 0x40, retail 0x1b50e0), not
+	this engine's panic on damage: with a target, once its danger (Halo
+	2's, actor_perception.c) reaches the character's retreat danger
+	threshold (a Grunt's 9.5: body damage kept up; 0: never) it retreats
+	- to cover, a cower, back to the fight (action_flee.c, action_guard.c).
+	This engine's rule with Halo 2's threshold of 0 sent every actor whose
+	body was hurt at all fleeing. The threshold rides in the definition's
+	panic block (h2_ai.c: its unused word 2) */
+	if (h2_player_physics_level())
+	{
+		real threshold = *(real const *)&definition->panic.unused[2];
+
+		actor->stimuli.was_damaged = FALSE;
+		if (threshold > 0.0f && actor->emotions.perceived_danger >= threshold &&
+			h2_ai_behaviour_enabled(actor_index, 0x38) && h2_ai_behaviour_enabled(actor_index, 0x40) &&
+			actor->target.target_prop_index != NONE && actor->stimuli.panic_type == _actor_panic_none &&
+			actor->state.action != _actor_action_flee)
+		{
+			actor->stimuli.panic_type = _actor_panic_damage;
+			actor->stimuli.panic_prop_index = actor->target.target_prop_index;
+			RANGE_STAT(actor_index, "danger_retreat", (long)(actor->emotions.perceived_danger * 10.0f));
+			result = TRUE;
+		}
+		return result;
+	}
+#endif
 	if (actor->stimuli.was_damaged &&
 		((game_connection() == _game_connection_local &&
 			ai_debug.flee_always) ||

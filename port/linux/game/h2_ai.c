@@ -1251,8 +1251,12 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		{
 			real timeout_lower = readf_or(cache, r ? r + 0x1C : 0, 5.0f), timeout_upper = readf_or(cache, r ? r + 0x20 : 0, 7.0f);
 
+			real danger = readf_or(cache, r ? r + 0x0C : 0, 0.0f);
+
 			memcpy(&a->panic.unused[0], &timeout_lower, sizeof(real));
 			memcpy(&a->panic.unused[1], &timeout_upper, sizeof(real));
+			/* (and its danger threshold: unused word 2 - actions.c's Halo 2 danger retreat) */
+			memcpy(&a->panic.unused[2], &danger, sizeof(real));
 		}
 	}
 	/* defensive (Halo 2's cover and evasion) */

@@ -405,8 +405,9 @@ void h2_range_stat(long actor_index, char const *key, long value);
 #ifdef HALO_LINUX
 extern boolean h2_player_physics_level(void);
 
-/* port: Halo 2's retreat from a dead leader (leader_dead_retreat, retail
-0x1b52a0, into the retreat behaviour 0x38: its flee 0x3a, then its cower
+/* port: Halo 2's retreat - from a dead leader (leader_dead_retreat, retail
+0x1b52a0) or from danger (0x1b50e0, panic type 1 here: actions.c) - into
+the retreat behaviour 0x38: its flee 0x3a, then its cower
 0x3b, action_guard.c): the H2EK tag test's leaderless Grunts run 7-11 wu
 and cower ("cower" lines); this engine's fled to the end of the fight. The
 flee ends where it gets to by the character's cower timeout (Grunt 5-7 s:
@@ -423,8 +424,11 @@ static void action_flee_h2_retreat_begin(
 	real forced, timeout;
 
 	state_data->h2_retreat = FALSE;
-	if (!h2_player_physics_level() || state_data->panic_type != _actor_panic_friend_leader_type_killed)
+	if (!h2_player_physics_level() ||
+		(state_data->panic_type != _actor_panic_friend_leader_type_killed && state_data->panic_type != 1 /* (danger: actions.c) */))
+	{
 		return;
+	}
 	forced = real_seed_random_range(get_global_random_seed_address(),
 		definition->panic.cower_time_lower_bound, definition->panic.cower_time_upper_bound);
 	timeout = real_seed_random_range(get_global_random_seed_address(), timeout_lower, timeout_upper);
@@ -433,6 +437,7 @@ static void action_flee_h2_retreat_begin(
 	state_data->h2_retreat = TRUE;
 	state_data->h2_retreat_forced_ticks = (short)(forced * 30.0f);
 	state_data->h2_retreat_timeout_ticks = (short)(timeout * 30.0f);
+
 	RANGE_STAT(actor_index, "retreat_begin", state_data->h2_retreat_timeout_ticks);
 }
 #endif
