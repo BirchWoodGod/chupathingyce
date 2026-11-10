@@ -243,12 +243,13 @@ enum
 	_invalid_space,
 	_invalid_identity,
 	_invalid_skipped,
+	_invalid_serial_touch,
 	NUMBER_OF_INVALID_REASONS
 };
 
 static const char *const invalid_names[NUMBER_OF_INVALID_REASONS] = {
 	"valid", "aborted", "compacted", "reads_full", "queries_full", "events_full", "seed_chain", "globals_chain",
-	"tree_hash", "read", "space", "identity", "skipped"
+	"tree_hash", "read", "space", "identity", "skipped", "serial_touch"
 };
 
 struct ptick_item
@@ -274,6 +275,10 @@ struct ptick_item
 	unsigned long seeds_start[2], seeds_end[2];
 	unsigned char globals_start[PTICK_GLOBALS_MAXIMUM], globals_end[PTICK_GLOBALS_MAXIMUM];
 	long globals_size;
+	/* the run drew from the seed chain / changed the units' globals: only then
+	does its validity depend on the chain's value at its serial point, and only
+	then does the commit move the chain */
+	int drew, globals_changed;
 	short garbage;
 	/* the validation's logs */
 	struct read_entry reads[PTICK_READS_MAXIMUM];
@@ -329,6 +334,7 @@ objects made during it */
 static struct
 {
 	int open;
+	int logging;
 	long object_index;
 	int count;
 	unsigned short absolute_indices[PTICK_TREE_MAXIMUM];
@@ -716,13 +722,26 @@ int halo_ptick_defer_object(int what, long index)
 
 /* ---------- the validation's logs */
 
+static void serial_touches(unsigned long absolute_index);
+
 void halo_ptick_read_note(long object_index)
 {
 	struct ptick_item *item = run.item;
 	unsigned long absolute_index = absolute_of(object_index);
 
-	if (!item || !halo_ptick_speculating || absolute_index >= table_count)
+	if (absolute_index >= table_count)
 		return;
+	if (!item || !halo_ptick_speculating)
+	{
+		/* a SERIAL run on the committer reads live memory: an object of a
+		pending speculation (a higher root, speculated ahead) would be read
+		after its update where the serial order has it before - that item is
+		dropped here, its tree put back, before the read goes on (the same for
+		a write into it: every writer reads first) */
+		if (serial.logging && own_stamp[absolute_index])
+			serial_touches(absolute_index);
+		return;
+	}
 	if (own_stamp[absolute_index] == item->id || logged_stamp[absolute_index] == item->id)
 		return;
 	logged_stamp[absolute_index] = item->id;
@@ -884,7 +903,11 @@ static int tree_add(struct ptick_item *item, long object_index, unsigned long li
 		long size = 0;
 		int kind = _snapshot_array_datum;
 
-		if (index == NONE)
+		/* (an unused slot: NONE, or an index with no identifier - datum_try_and_get
+		does not refuse an asked identifier of 0, so "light 0" would read as the
+		live light #0 and join every tree: restored later, its old cluster
+		reference head pointed to freed references) */
+		if (index == NONE || (index & 0xFFFF0000L) == 0)
 			continue;
 		switch (object->object.attachment_types[k])
 		{
@@ -934,19 +957,28 @@ static int snapshot_take(struct ptick_item *item, long object_index)
 	item->ring_offset = start;
 	if (!tree_add(item, object_index, limit))
 	{
-		if (other_limit <= limit)
+		static int reports;
+		int entries_full = item->count >= PTICK_TREE_MAXIMUM;
+
+		if (!entries_full && other_limit > limit)
 		{
-			census.ring_full += item_count > 0;
-			return 0;
+			item->count = 0;
+			item->used = 0;
+			item->ring_offset = other_start;
+			if (tree_add(item, object_index, other_limit))
+			{
+				ring_tail = item->ring_offset + item->used;
+				return 1;
+			}
+			entries_full = item->count >= PTICK_TREE_MAXIMUM;
 		}
-		item->count = 0;
-		item->used = 0;
-		item->ring_offset = other_start;
-		if (!tree_add(item, object_index, other_limit))
-		{
-			census.ring_full += item_count > 0;
-			return 0;
-		}
+		if (!entries_full)
+			census.ring_full++;
+		if (log_enabled() && reports++ < 10)
+			platform_log("ptick-ring: tick %ld root %lx: snapshot %s (entries %d, %lu bytes so far; ring head %lu tail %lu, %d pending, limits %lu/%lu)",
+				game_time_get(), (unsigned long)object_index, entries_full ? "has too many entries" : "does not fit the ring",
+				item->count, item->used, ring_head, ring_tail, item_count, limit, other_limit);
+		return 0;
 	}
 	ring_tail = item->ring_offset + item->used;
 	return 1;
@@ -1094,11 +1126,24 @@ static struct ptick_item *item_push(void)
 	return item;
 }
 
+/* an item's objects no longer stamped as its own (a nonzero stamp means
+"in a pending speculation's tree") */
+static void item_unstamp(struct ptick_item *item)
+{
+	int k;
+
+	for (k = 0; k < item->count; k++)
+		if (item->entries[k].kind == _snapshot_object && absolute_of(item->entries[k].index) < table_count &&
+			own_stamp[absolute_of(item->entries[k].index)] == item->id)
+			own_stamp[absolute_of(item->entries[k].index)] = 0;
+}
+
 /* the oldest item freed (the ring's head moves to the next one) */
 static void item_pop_head(void)
 {
 	if (!item_count)
 		return;
+	item_unstamp(item_at(0));
 	item_at(0)->state = _item_free;
 	item_head = (item_head + 1) % PTICK_ITEMS_MAXIMUM;
 	item_count--;
@@ -1116,6 +1161,7 @@ static void item_pop_tail(void)
 	if (!item_count)
 		return;
 	item = item_at(item_count - 1);
+	item_unstamp(item);
 	item->state = _item_free;
 	ring_tail = item->ring_offset;
 	item_count--;
@@ -1129,26 +1175,46 @@ static void item_pop_tail(void)
 as predicted - the newest pending speculation's end, or the real values */
 static void chains_begin(struct ptick_item *item)
 {
-	struct ptick_item *previous = item_count >= 2 && item_at(item_count - 1) == item ? item_at(item_count - 2) : NULL;
+	struct ptick_item *seed_source = NULL, *globals_source = NULL;
 	long size;
+	int k;
 
+	/* the chain's value at this item's serial point, as predicted: the real
+	value moved by the pending items before it that will move it - the
+	newest one's end (a pending item that drew nothing leaves the chain as
+	it found it; an aborted one is rerun serially, its draws unknown: the
+	prediction then stands on what came before it) */
+	if (item_count >= 1 && item_at(item_count - 1) == item)
+		for (k = item_count - 2; k >= 0 && (!seed_source || !globals_source); k--)
+		{
+			struct ptick_item *pending = item_at(k);
+
+			if (pending->state != _item_speculated)
+				continue;
+			if (!seed_source && pending->drew)
+				seed_source = pending;
+			if (!globals_source && pending->globals_changed)
+				globals_source = pending;
+		}
 	run.globals_real = halo_ptick_unit_globals(&size);
 	run.globals_size = size <= PTICK_GLOBALS_MAXIMUM ? size : 0;
 	item->globals_size = run.globals_size;
 	item->garbage = 0;
-	if (previous && previous->state == _item_speculated)
+	item->drew = item->globals_changed = 0;
+	if (seed_source)
 	{
-		item->seeds_start[0] = previous->seeds_end[0];
-		item->seeds_start[1] = previous->seeds_end[1];
-		memcpy(item->globals_start, previous->globals_end, PTICK_GLOBALS_MAXIMUM);
+		item->seeds_start[0] = seed_source->seeds_end[0];
+		item->seeds_start[1] = seed_source->seeds_end[1];
 	}
 	else
 	{
 		item->seeds_start[0] = get_random_seed();
 		item->seeds_start[1] = *get_global_local_random_seed_address();
-		if (run.globals_size)
-			memcpy(item->globals_start, run.globals_real, run.globals_size);
 	}
+	if (globals_source)
+		memcpy(item->globals_start, globals_source->globals_end, PTICK_GLOBALS_MAXIMUM);
+	else if (run.globals_size)
+		memcpy(item->globals_start, run.globals_real, run.globals_size);
 	run.seeds[0] = item->seeds_start[0];
 	run.seeds[1] = item->seeds_start[1];
 	if (run.globals_size)
@@ -1166,26 +1232,43 @@ static void chains_end(struct ptick_item *item)
 	{
 		halo_ptick_unit_globals_set(run.globals_real);
 		memcpy(item->globals_end, run.globals_copy, run.globals_size);
+		item->globals_changed = memcmp(item->globals_start, item->globals_end, run.globals_size) != 0;
 	}
 	item->seeds_end[0] = run.seeds[0];
 	item->seeds_end[1] = run.seeds[1];
+	item->drew = run.soft_counts[_ptick_abort_random] || run.soft_counts[_ptick_abort_local_random];
 }
 
 /* at the commit: are the real values where the run started from? */
+/* (a run that drew nothing is the same whatever the seeds; a unit's run
+reads the units' globals - the time budget - whether or not it changes them,
+so every unit is checked against them; the others never read them) */
 static int chains_valid(struct ptick_item *item)
 {
-	if (get_random_seed() != item->seeds_start[0] || *get_global_local_random_seed_address() != item->seeds_start[1])
+	static int reports;
+
+	if (item->drew && (get_random_seed() != item->seeds_start[0] || *get_global_local_random_seed_address() != item->seeds_start[1]))
+	{
+		if (log_enabled() && reports++ < 10)
+			platform_log("ptick-chain: tick %ld root %lx: seeds %08lx/%08lx at the point, the run started from %08lx/%08lx",
+				game_time_get(), (unsigned long)item->object_index, get_random_seed(), *get_global_local_random_seed_address(),
+				item->seeds_start[0], item->seeds_start[1]);
 		return _invalid_chain_seed;
-	if (item->globals_size && memcmp(item->globals_start, run.globals_real, item->globals_size) != 0)
+	}
+	if (item->globals_size && (item->globals_changed || item->type == 0 || item->type == 1) &&
+		memcmp(item->globals_start, run.globals_real, item->globals_size) != 0)
 		return _invalid_chain_globals;
 	return _invalid_none;
 }
 
 static void chains_apply(struct ptick_item *item)
 {
-	*get_global_random_seed_address() = item->seeds_end[0];
-	*get_global_local_random_seed_address() = item->seeds_end[1];
-	if (item->globals_size)
+	if (item->drew)
+	{
+		*get_global_random_seed_address() = item->seeds_end[0];
+		*get_global_local_random_seed_address() = item->seeds_end[1];
+	}
+	if (item->globals_size && item->globals_changed)
 		memcpy(run.globals_real, item->globals_end, item->globals_size);
 	if (item->garbage)
 		halo_ptick_garbage_add(item->garbage);
@@ -1605,6 +1688,36 @@ static void serial_begin(long object_index)
 	serial.count = tree_list(object_index, serial.absolute_indices, 0, PTICK_TREE_MAXIMUM);
 	for (k = 0; k < serial.count; k++)
 		foreign_move(serial.absolute_indices[k], 1);
+	serial.logging = item_count > 0;
+	halo_ptick_logging = serial.logging;
+}
+
+/* (the read hook, during a serial run) the pending item whose tree holds the
+object is dropped in place: restored, marked for its own serial run */
+static void serial_touches(unsigned long absolute_index)
+{
+	unsigned id = own_stamp[absolute_index];
+	int k;
+
+	for (k = 0; k < item_count; k++)
+	{
+		struct ptick_item *item = item_at(k);
+
+		if (item->id != id)
+			continue;
+		if (item->state == _item_speculated)
+		{
+			snapshot_restore(item);
+			tree_gen_move(item, 2);
+			item->state = _item_aborted;
+			item->outcome = _ptick_abort_other;
+			item->abort_name = "serial touch";
+		}
+		item_unstamp(item);
+		return;
+	}
+	/* (no pending item has it: a stale stamp) */
+	own_stamp[absolute_index] = 0;
 }
 
 static void serial_end(long object_index)
@@ -1615,6 +1728,8 @@ static void serial_end(long object_index)
 	if (!lookahead || !serial.open)
 		return;
 	serial.open = 0;
+	serial.logging = 0;
+	halo_ptick_logging = 0;
 	for (k = 0; k < serial.count; k++)
 	{
 		foreign_move(serial.absolute_indices[k], 1);
@@ -1646,7 +1761,7 @@ static int item_validate(struct ptick_item *item, long object_index)
 	int k, e, reason;
 
 	if (item->state != _item_speculated)
-		return _invalid_aborted;
+		return item->abort_name && !strcmp(item->abort_name, "serial touch") ? _invalid_serial_touch : _invalid_aborted;
 	if (item->object_index != object_index)
 		return _invalid_identity;
 	if (item->compacted)
@@ -1713,7 +1828,9 @@ static void item_drop(struct ptick_item *item, int reason)
 		tree_gen_move(item, 2);
 	}
 	census.invalid[reason]++;
-	if (item->state == _item_aborted)
+	if (item->state == _item_aborted && item->abort_name != NULL && !strcmp(item->abort_name, "serial touch"))
+		last_drop = "serial_touch";
+	else if (item->state == _item_aborted)
 	{
 		census.aborts[item->outcome]++;
 		last_drop = abort_names[item->outcome];
@@ -1856,6 +1973,7 @@ int halo_ptick_speculate_commit(long object_index, short type, int (*update)(lon
 			item_pop_head();
 		else
 		{
+			item_unstamp(item);
 			ring_tail = tail_before;
 			ring_head = head_before;
 		}
@@ -1876,6 +1994,7 @@ int halo_ptick_speculate_commit(long object_index, short type, int (*update)(lon
 		item_pop_head();
 	else
 	{
+		item_unstamp(item);
 		ring_tail = tail_before;
 		ring_head = head_before;
 	}
