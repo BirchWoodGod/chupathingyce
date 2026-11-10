@@ -99,8 +99,11 @@ plus 2.5 MB, the emulator down); a real Vita in a campaign level had 8 MB
 of user RAM free and no contiguous main memory, and 05a's packed tree's
 reserve stopped the game (Nov 6) - video memory had 57 MB free. Jolt does
 not check what it is given: an allocation nothing could give is said and
-the game stops there, not a wild write */
-const size_t OWN_BLOCK_FROM = 64 * 1024;
+the game stops there, not a wild write. (From 16 KB, not 64: the dev
+Vita's 01b, Nov 9, stopped on 64912 bytes the C heap refused with 22 MB of
+user RAM free - a block's page rounding costs at most a quarter of one so
+small, and only when the C heap has said no) */
+const size_t OWN_BLOCK_FROM = 16 * 1024;
 
 void *raw_allocate(size_t bytes)
 {
@@ -112,9 +115,9 @@ void *raw_allocate(size_t bytes)
 		static unsigned long said;
 
 		block = h2_any_block_alloc_named("halo_jolt", (unsigned long)bytes, &where);
-		if (block && where && said++ < 8)
-			platform_log("jolt: %lu KB in %s: the C heap and user RAM had no room", (unsigned long)bytes / 1024,
-				where == 1 ? "contiguous main memory" : "video memory");
+		if (block && said++ < 8)
+			platform_log("jolt: %lu KB in %s: the C heap had no room", (unsigned long)bytes / 1024,
+				where == 0 ? "a user RAM block of its own" : where == 1 ? "contiguous main memory" : "video memory");
 	}
 	if (!block)
 	{
