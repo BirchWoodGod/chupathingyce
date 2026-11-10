@@ -8610,10 +8610,13 @@ H2_ALIGN static void stuck_report(void)
 	}
 }
 
-/* brute.style's last_man_berserk: the last Brute of a squad of more, with an
-enemy, goes berserk (no code of it is decompiled: the name and the style's
-list are all there is; brute_no_berserk's orders and Tartarus are not told
-apart from the plain style but for Tartarus himself) */
+/* brute.style's last_man_berserk (retail 0x1a9bc0, halo2-upstream-work unknown_1a9b50.cpp): an actor of its
+squad with no other LIVING actor of its type left in that squad goes berserk (0x1e4650). The impulse tests nothing
+else; ours asks for an enemy known (Halo 2 combat status above 2), the impulse living under the engage
+behaviours. The Brute pair on 08a with one shot dead: the real survivor's "brsrk" line, ours none - the dead one
+still counted (a dead unit's actor stays in the squad's list a while) and a current target asked for. Brutes only:
+the other styles that list it (elite, marine, sentinels...) are not measured (brute_no_berserk's orders and Tartarus
+are not told apart from the plain style but for Tartarus himself) */
 H2_ALIGN static void brutes_last_man_update(void)
 {
 	struct data_iterator iterator;
@@ -8625,16 +8628,26 @@ H2_ALIGN static void brutes_last_man_update(void)
 		char const *name = actor->meta.definition_index != NONE ? tag_get_name(actor->meta.definition_index) : "";
 		short squad;
 
-		if (!strstr(name, "\\brute") || strstr(name, "tartarus") || actor->meta.swarm)
+		if (!strstr(name, "\\brute") || strstr(name, "tartarus") || actor->meta.swarm || !actor_alive(iterator.datum_index))
 			continue;
 		squad = actor_h2_squad(iterator.datum_index);
 		if (squad != NONE && squad < MAXIMUM_SQUADS)
 		{
 			long others[RT_MAXIMUM_ACTORS];
-			short count = actors_of(squad, others, RT_MAXIMUM_ACTORS);
+			short count = actors_of(squad, others, RT_MAXIMUM_ACTORS), k, alike = 0, living = 0;
 
-			rt.squad_peak[squad] = MAX(rt.squad_peak[squad], count);
-			if (count == 1 && rt.squad_peak[squad] > 1 && !actor->emotions.berserk && actor->target.target_prop_index != NONE)
+			for (k = 0; k < count; k++)
+			{
+				struct actor_datum *other = actor_try_and_get(others[k]);
+
+				if (!other || !actor_alive(others[k]))
+					continue;
+				living++;
+				if (others[k] != iterator.datum_index && other->meta.type == actor->meta.type)
+					alike++;
+			}
+			rt.squad_peak[squad] = MAX(rt.squad_peak[squad], living);
+			if (!alike && rt.squad_peak[squad] > 1 && !actor->emotions.berserk && actor_combat_status(iterator.datum_index) > 2)
 			{
 				actor_berserk(iterator.datum_index, TRUE);
 				rt.last_men++;
