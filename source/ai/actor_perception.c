@@ -2614,6 +2614,13 @@ short actor_visibility_at_point(
 				system_exit(-1);
 				break;
 			}
+#ifdef HALO_LINUX
+			/* port: Halo 2's sight has no knowledge factor (the H2EK tag
+			test's 0xaa71b0 never reads its knowledge argument: the
+			perception entry's distance whole, whatever the actor knows) */
+			if (h2_perception)
+				knowledge_factor = 1.0f;
+#endif
 			maximum_distance *= knowledge_factor;
 		}
 
