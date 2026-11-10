@@ -493,6 +493,16 @@ static int lookahead;
 static long scan_absolute_index;
 static unsigned long update_serial;
 
+/* (cluster_object_types.c) the object loop runs with speculation (DRY or
+KEEP): the clusters' cached type tables are not used meanwhile - a table
+holds each object's "child" header bit as it was when the table was made,
+valid until the partition lists change; a speculation attaches or detaches
+its objects in the header at once and in the lists only at its commit, so a
+table made while it ran (or while its tree was parked) outlives a restore
+unnoticed. Zanzibar's spawning bots (a weapon attached in the update) were
+passed over as candidates by the serial run after a dropped speculation. */
+int halo_ptick_loop_open;
+
 /* the helpers' phase */
 static int helpers_on;
 static unsigned long long loop_started_us, serial_started_us;
@@ -3086,6 +3096,7 @@ void halo_ptick_objects_update_begin(int allow_lookahead,
 	end: the render that follows on this thread keeps its own view) */
 	adapt_decide();
 	loop_started_us = vita_host_time_us();
+	halo_ptick_loop_open = halo_ptick_mode() != 0;
 	if (base_mode() != 0 && !halo_epoch_threaded && !halo_mutator_stack_low)
 	{
 		thread_register(0);
@@ -4204,6 +4215,8 @@ static void mutator_release(void)
 void halo_ptick_objects_update_end(void)
 {
 	int mode = halo_ptick_mode();
+
+	halo_ptick_loop_open = 0;
 
 	/* no more claims (the stop under the lock: a claim under way completes
 	before it and is settled below); the items the loop never reached
