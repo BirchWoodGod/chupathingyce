@@ -107,6 +107,8 @@ void ai_disconnect_from_structure_bsp(
 	void);
 void ai_reconnect_to_structure_bsp(
 	void);
+boolean ai_globals_dialogue_triggers_are_enabled(
+	void);
 void ai_globals_dialogue_triggers_enabled(
 	boolean enabled);
 void ai_update_team_status(

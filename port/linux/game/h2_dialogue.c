@@ -50,7 +50,9 @@ every event and decision.
 #include "h2_biped.h"
 #include "h2_cache.h"
 #include "h2_sound.h"
+#include "ai/ai.h"
 #include "ai/actors.h"
+#include "cutscene/cinematics.h"
 #include "ai/actor_types.h"
 #include "ai/ai_communication.h"
 #include "ai/props.h"
@@ -439,6 +441,14 @@ static boolean logging(void)
 	if (state < 0)
 		state = getenv("HALO_H2_DIALOGUE_LOG") != NULL;
 	return state != 0;
+}
+
+/* no combat dialogue in a cinematic, nor with the triggers off (ai_dialogue_enable
+false, a command script's cs_suppress_dialogue_global); the scripted lines
+are not this file's */
+static boolean suppressed(void)
+{
+	return cinematic_in_progress() || !ai_globals_dialogue_triggers_are_enabled();
 }
 
 static real random_unit(void)
@@ -1246,7 +1256,7 @@ static void speak(long unit_index, short vocalization, short pattern, long liste
 	short voice;
 
 	/* (a death line is the dead one's) */
-	if (!state || !(unit_index == dlg.dying_unit_index ? unit_exists(unit_index) : unit_alive(unit_index)) ||
+	if (!state || suppressed() || !(unit_index == dlg.dying_unit_index ? unit_exists(unit_index) : unit_alive(unit_index)) ||
 		(voice = h2_dialogue_unit_voice(unit_index)) == NONE)
 	{
 		return;
@@ -1645,7 +1655,7 @@ void h2_dialogue_event(short type, long subject, long cause, short damage_catego
 	real total = 0.0f, pick;
 	long chosen = NONE;
 
-	if (!dlg.loaded || type < 0 || type >= NUMBER_OF_H2_DIALOGUE_TYPES)
+	if (!dlg.loaded || type < 0 || type >= NUMBER_OF_H2_DIALOGUE_TYPES || suppressed())
 		return;
 	dlg.events++;
 	start = dlg.type_start[type];
@@ -1980,7 +1990,7 @@ boolean h2_dialogue_involuntary(long unit_index, short involuntary_type)
 	short vocalization, line, voice;
 	struct unit_state *state;
 
-	if (!dlg.loaded || involuntary_type < 0 || involuntary_type >= NUMBER_OF_H2_INVOLUNTARY_TYPES)
+	if (!dlg.loaded || involuntary_type < 0 || involuntary_type >= NUMBER_OF_H2_INVOLUNTARY_TYPES || suppressed())
 		return FALSE;
 	vocalization = dlg.involuntary[involuntary_type];
 	if (vocalization == NONE || (voice = h2_dialogue_unit_voice(unit_index)) == NONE || !(state = unit_state(unit_index)))
