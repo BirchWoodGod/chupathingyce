@@ -161,6 +161,8 @@ Each logs what it did ("command: ...").
 #include <string.h>
 
 void platform_log(const char *format, ...);
+/* (h2_scripts.c) whether the level is a Halo 2 mission's, made in memory */
+boolean h2_scripts_level(void);
 int halo_linux_mouse_look(short gamepad_index, float *yaw, float *pitch);
 unsigned long halo_linux_forge_keys(float *wheel_notches);
 long hud_get_font_index(void);
@@ -564,6 +566,9 @@ static struct
 /* (tests: "aiside", HALO_TEST_COMMAND_NO_AI) a side's AI commander kept from
 buying and ordering */
 static boolean command_ai_test_off[NUMBER_OF_COMMAND_SIDES];
+/* ("aiside <side> play": the AI commander plays a side with its human
+commander above it - AI against AI, the lag's measures) */
+static boolean command_ai_test_play[NUMBER_OF_COMMAND_SIDES];
 #endif
 
 /* each side's Spartan (the AI commander's and a human side's alike: made
@@ -1075,6 +1080,47 @@ static boolean command_ground(
 	real_vector3d down = { 0.f, 0.f, 0.f };
 	short attempt;
 
+	/* (a Halo 2 mission: much of its ground is its instanced geometry - the
+	level's sceneries here, h2_level.c - which a structure-only ray goes
+	through, finding a floor far under the level: Delta Halo's beach, 83 wu
+	down. The ground the instances' too; the path surface the structure's
+	under it, as Halo 2's own points' (h2_ai.c point_resolve)) */
+	if (h2_scripts_level())
+	{
+		for (attempt = 0; attempt < 3; attempt++)
+		{
+			static real const above[3] = { 0.5f, 3.f, 30.f };
+
+			start = *point;
+			start.z += above[attempt];
+			down.k = attempt == 2 ? -80.f : -12.f;
+			if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_bit) |
+					FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_front_facing_surfaces_bit), &start, &down, NONE,
+					&collision))
+			{
+				*ground = collision.point;
+				if (surface_index)
+				{
+					*surface_index = collision.type == _collision_result_structure ? collision.surface_index : NONE;
+					if (*surface_index == NONE)
+					{
+						real_point3d under = *ground;
+						real_vector3d floor_down = { 0.f, 0.f, -4.f };
+						struct collision_result floor;
+
+						under.z += 0.5f;
+						if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+								&under, &floor_down, NONE, &floor))
+						{
+							*surface_index = floor.surface_index;
+						}
+					}
+				}
+				return TRUE;
+			}
+		}
+		return FALSE;
+	}
 	/* (near the point first - under an overhang the ground, not the rock
 	above; in a base its floor, not its roof a little over the point -,
 	then from higher, then from high over it) */
@@ -1488,6 +1534,12 @@ static long command_actor_variant_find(
 	return NONE;
 }
 
+/* (a Halo 2 mission, forge_modes_h2.inc: its AI is Halo 2's, on Halo 2's
+navigation; a member is made by the Halo 2 spawner from a Halo CE variant's
+name - "marine assault rifle" a Marine with a battle rifle - and steered by
+the same orders, command_actor_orders, after Halo 2's own) */
+long forge_modes_h2_member_spawn(char const *variant_name, real_point3d const *where, real facing, short team);
+
 /* (command_squads.h) a hosted squad's engine team while it is made (NONE:
 the side's, every Command squad's) */
 static short command_spawn_team = NONE;
@@ -1555,6 +1607,8 @@ static struct command_squad *command_squad_spawn(
 	char *part;
 	char *saved = NULL;
 	char const *leaf;
+	boolean halo2 = h2_scripts_level();
+	char names[COMMAND_SQUAD_SIZE][48];
 
 	snprintf(text, sizeof(text), "%s", composition);
 	for (part = strtok_r(text, ",", &saved); part && members < COMMAND_SQUAD_SIZE; part = strtok_r(NULL, ",", &saved))
@@ -1570,14 +1624,17 @@ static struct command_squad *command_squad_spawn(
 		}
 		while (*part == ' ')
 			part++;
-		variant = command_actor_variant_find(part);
-		if (variant == NONE)
+		variant = halo2 ? NONE : command_actor_variant_find(part);
+		if (variant == NONE && !halo2)
 		{
 			platform_log("command: spawn: no actor variant named like \"%s\" (the map's tags and the packs loaded)", part);
 			return NULL;
 		}
 		for (index = 0; index < part_count && members < COMMAND_SQUAD_SIZE; index++)
+		{
+			snprintf(names[members], sizeof(names[members]), "%s", part);
 			variants[members++] = variant;
+		}
 	}
 	if (!members)
 		return NULL;
@@ -1605,9 +1662,14 @@ static struct command_squad *command_squad_spawn(
 	squad->side = side;
 	squad->number = ++command_globals.next_number;
 	squad->actor_variant_index = variants[0];
-	leaf = strrchr(tag_get_name(variants[0]), '\\');
-	snprintf(squad->name, sizeof(squad->name), "%s%s", leaf ? leaf + 1 : tag_get_name(variants[0]),
-		variants[members - 1] != variants[0] ? " +" : "");
+	if (halo2)
+		snprintf(squad->name, sizeof(squad->name), "%s%s", names[0], strcmp(names[members - 1], names[0]) ? " +" : "");
+	else
+	{
+		leaf = strrchr(tag_get_name(variants[0]), '\\');
+		snprintf(squad->name, sizeof(squad->name), "%s%s", leaf ? leaf + 1 : tag_get_name(variants[0]),
+			variants[members - 1] != variants[0] ? " +" : "");
+	}
 	squad->target_index = NONE;
 	squad->point = *at;
 	if (command_ground(at, &ground, &surface_index))
@@ -1621,8 +1683,36 @@ static struct command_squad *command_squad_spawn(
 		real_point3d place = squad->places[index];
 
 		place.z += 0.5f;
-		squad->units[index] = command_unit_spawn(variants[index], side, &place,
-			(real)index * 0.7f + (side == _command_side_red ? 0.f : _pi));
+		if (halo2)
+		{
+			short team = command_spawn_team != NONE ? command_spawn_team : command_side_team(side);
+			struct unit_datum *unit;
+
+			squad->units[index] = forge_modes_h2_member_spawn(names[index], &place,
+				(real)index * 0.7f + (side == _command_side_red ? 0.f : _pi), team);
+			unit = command_living_unit(squad->units[index]);
+			if (unit)
+				unit->object.owner_team_index = team;
+			if (unit && unit->unit.actor_index != NONE)
+			{
+				struct actor_datum *actor = actor_get(unit->unit.actor_index);
+
+				actor->meta.force_active = TRUE;
+				actor_set_dormant(unit->unit.actor_index, FALSE);
+				squad->member_variants[index] = actor->meta.variant_definition_index;
+				if (squad->actor_variant_index == NONE)
+					squad->actor_variant_index = actor->meta.variant_definition_index;
+			}
+		}
+		else
+			squad->units[index] = command_unit_spawn(variants[index], side, &place,
+				(real)index * 0.7f + (side == _command_side_red ? 0.f : _pi));
+	}
+	if (halo2 && command_squad_living(squad) == 0)
+	{
+		platform_log("command: spawn: this Halo 2 mission could make none of \"%s\"", composition);
+		squad->used = FALSE;
+		return NULL;
 	}
 	ai_update_team_status();
 	platform_log("command: squad %d (%s, %s) of %d spawned at %.2f %.2f %.2f, team %d", squad->number, squad->name,
@@ -2380,6 +2470,11 @@ static void command_humans_update(
 		/* (its commander gone from the game) */
 		if (slot != NONE && command_player_of_slot(slot) == NONE)
 			command_unpossess(side, "the player is gone");
+#ifndef HALO_RELEASE
+		/* (tests: "aiside <side> play") */
+		if (command_ai_test_play[side])
+			humans[side] = FALSE;
+#endif
 		if (command_ai[side].plays == humans[side])
 		{
 			command_ai[side].plays = !humans[side];
@@ -7722,6 +7817,31 @@ static void command_where_scores(
 		command_objectives.scores[0], command_objectives.scores[1], command_objectives.score_limit, command_globals.resources[0],
 		command_globals.resources[1], command_ai_alive(_command_side_red), command_ai_alive(_command_side_blue),
 		command_ai_squad_count(_command_side_red), command_ai_squad_count(_command_side_blue));
+	/* (the match's lag, Ben's report: what piles up - bodies, dropped
+	weapons, projectiles - counted by type) */
+	{
+		struct object_iterator iterator;
+		struct object_datum *object;
+		long counts[NUMBER_OF_OBJECT_TYPES];
+		long dead = 0, total = 0;
+		short type;
+
+		csmemset(counts, 0, sizeof(counts));
+		object_iterator_new(&iterator, _object_mask_all, 0);
+		while ((object = object_iterator_next(&iterator)) != NULL)
+		{
+			type = object->object.type;
+			if (type >= 0 && type < NUMBER_OF_OBJECT_TYPES)
+				counts[type]++;
+			if (type == _object_type_biped && TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+				dead++;
+			total++;
+		}
+		platform_log("command: where: objects %ld: bipeds %ld (%ld dead), vehicles %ld, weapons %ld, equipment %ld, garbage %ld, projectiles %ld, scenery %ld, devices %ld",
+			total, counts[_object_type_biped], dead, counts[_object_type_vehicle], counts[_object_type_weapon],
+			counts[_object_type_equipment], counts[_object_type_garbage], counts[_object_type_projectile],
+			counts[_object_type_scenery], counts[_object_type_machine] + counts[_object_type_control] + counts[_object_type_light_fixture]);
+	}
 }
 
 /* (the Command lobby's AI COMMANDER row, C13) the AI commander's
@@ -8380,7 +8500,10 @@ Legendary's), and the AI commander's level */
 		if (sscanf(text, "%15s %7s", side_word, state) != 2)
 			return FALSE;
 		side = !strcmp(side_word, "blue") ? _command_side_blue : _command_side_red;
-		command_ai_test_off[side] = strcmp(state, "on") != 0;
+		command_ai_test_off[side] = strcmp(state, "on") != 0 && strcmp(state, "play") != 0;
+		/* ("play": the AI commander plays the side even with its human
+		commander above it - an AI against AI match, the lag measures) */
+		command_ai_test_play[side] = !strcmp(state, "play");
 		command_ai[side].next_think_time = game_time_get();
 		platform_log("command: AI commander of %s %s (test)", command_side_names[side], command_ai_test_off[side] ? "off" : "on");
 		return TRUE;
@@ -8515,6 +8638,26 @@ Legendary's), and the AI commander's level */
 		platform_log("command: objectives: %s", command_objectives_log_names[command_objectives.objectives & 3]);
 		return TRUE;
 	}
+#ifndef HALO_RELEASE
+	/* (tests) "list": every unit, weapon and device of the level with its
+	place (a mode's spots on a new map) */
+	if (!strcmp(word, "list"))
+	{
+		struct object_iterator iterator;
+		struct object_datum *object;
+
+		object_iterator_new(&iterator, _object_mask_unit | _object_mask_weapon | _object_mask_device, 0);
+		while ((object = object_iterator_next(&iterator)) != NULL)
+		{
+			real_point3d origin;
+
+			object_get_origin(iterator.index, &origin);
+			platform_log("command: list: %s at %.2f %.2f %.2f%s", tag_get_name(object->definition_index), origin.x, origin.y,
+				origin.z, TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "");
+		}
+		return TRUE;
+	}
+#endif
 	if (!strcmp(word, "score") || !strcmp(word, "time"))
 	{
 		long value = atol(text);

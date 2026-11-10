@@ -299,7 +299,37 @@ static boolean forge_modes_h2_middle(
 	return TRUE;
 }
 
-/* (forge_modes.inc's calls, Halo CE's command squads or Halo 2's) */
+/* (command.c's squads on a Halo 2 mission: Command's own and the modes'
+hosted ones, ordered by command_actor_orders as on Halo CE's maps) one member
+of a composition's part made at a place: its unit, NONE if this mission
+cannot make it */
+long forge_modes_h2_member_spawn(
+	char const *variant_name,
+	real_point3d const *where,
+	real facing,
+	short team)
+{
+	char const *character, *weapon;
+	long actor_index = NONE;
+	long unit_index;
+	char why[160];
+
+	if (!forge_modes_h2_resolve(variant_name, &character, &weapon))
+	{
+		platform_log("forge modes: h2: this mission has no %s", variant_name);
+		return NONE;
+	}
+	unit_index = h2_ai_range_spawn(character, weapon, where, facing, team, 0, FALSE, &actor_index, why, sizeof(why));
+	if (unit_index == NONE)
+		platform_log("forge modes: h2: %s (%s) not made: %s", variant_name, character, why);
+	return unit_index;
+}
+
+/* (forge_modes.inc's calls, Halo CE's command squads or Halo 2's: on a
+Halo 2 mission Command's table carries them too, so that their orders -
+MOVE, ADVANCE, HOLD at a point - are carried out; this file's own squads,
+seen to their targets and left to Halo 2's AI where they stand, when the
+table cannot) */
 
 static long forge_modes_squad_spawn_team(
 	short team,
@@ -307,7 +337,11 @@ static long forge_modes_squad_spawn_team(
 	real_point3d const *at)
 {
 	if (forge_modes_h2_level())
-		return forge_modes_h2_spawn(team, composition, at);
+	{
+		long handle = command_squad_spawn_team(team, composition, at);
+
+		return handle != NONE ? handle : forge_modes_h2_spawn(team, composition, at);
+	}
 	return command_squad_spawn_team(team, composition, at);
 }
 
@@ -321,7 +355,7 @@ static long forge_modes_squad_send_by_air(
 	/* (no Halo CE dropship on a Halo 2 mission: the squad is made at the
 	drop point, on the ground) */
 	if (forge_modes_h2_level())
-		return forge_modes_h2_spawn(team, composition, at);
+		return forge_modes_squad_spawn_team(team, composition, at);
 	return command_squad_send_by_air(team, composition, at, yaw, ship);
 }
 
