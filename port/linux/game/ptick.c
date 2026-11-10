@@ -1022,6 +1022,18 @@ int halo_ptick_defer_object(int what, long index)
 	item = t->run.item;
 	if (what >= 0 && what < NUMBER_OF_PTICK_DEFERRALS)
 		item->deferred_counts[what]++;
+	{
+		static int reports;
+
+		if (game_time_get() <= 2 && reports++ < 12 && (what == _ptick_deferred_disconnect || what == _ptick_deferred_reconnect))
+		{
+			struct object_datum *o = index != NONE ? object_try_and_get(index) : NULL;
+
+			platform_log("ptick-defer: tick %ld root %lx (slot %d): %s of %lx, head now %lx", game_time_get(), (unsigned long)item->object_index,
+				t->index, what == _ptick_deferred_disconnect ? "disconnect" : "reconnect", (unsigned long)index,
+				o ? (unsigned long)o->object.first_cluster_reference_index : 0xbadUL);
+		}
+	}
 	if (item->deferred_count >= PTICK_DEFERRED_MAXIMUM)
 		halo_ptick_guard(_ptick_abort_other, "deferred log full");
 	item->deferred[item->deferred_count].what = (short)what;
@@ -1146,6 +1158,18 @@ void halo_ptick_relink_event(const void *center, float radius)
 
 void halo_ptick_relink_begin(void)
 {
+	struct ptick_thread *t;
+	static int reports;
+
+	if (!halo_ptick_speculating)
+		return;
+	t = thread_here();
+	/* (diagnostics) a list half run while a speculation may be on: by whom? */
+	if ((!t || t->index != 0 || t->speculating) && reports++ < 20)
+		platform_log("ptick-relink: tick %ld: a list half runs on %s (slot %d, speculating %d, item %lx, frame %lx)",
+			game_time_get(), t ? (t->index ? "a HELPER" : "the committer") : "an UNREGISTERED thread", t ? t->index : -1,
+			t ? t->speculating : -1, t && t->run.item ? (unsigned long)t->run.item->object_index : 0UL,
+			(unsigned long)(uintptr_t)__builtin_frame_address(0));
 	if (!helpers_on)
 		return;
 	__atomic_add_fetch(&relink_seq, 1, __ATOMIC_SEQ_CST);

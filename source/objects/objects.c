@@ -6337,6 +6337,14 @@ void objects_update(
 		}
 		++i;
 	}
+#ifdef HALO_LINUX
+	/* (port, ptick.h) the look-ahead window closed and the helpers' phase
+	ended HERE, before the pass below updates the roots created this tick,
+	deletes and collects garbage: those relink objects serially, and a
+	pending speculation's snapshot restored after them put an old cluster
+	reference head back over references they had freed (a50's first tick) */
+	halo_ptick_objects_update_end();
+#endif
 
 	object_header = (struct object_header_datum *)object_header_data->data;
 	for (i = 0; i<object_header_data->count; ++object_header)
@@ -6381,7 +6389,6 @@ void objects_update(
 	profile_exit(section);
 #ifdef HALO_LINUX
 	halo_objects_phases_end();
-	halo_ptick_objects_update_end();
 	objects_hitch_end(hitch_lock_wait, hitch_read);
 #endif
 
