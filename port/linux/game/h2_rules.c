@@ -1003,6 +1003,11 @@ static long h2_item_spawn(struct scenario_netgame_equipment const *equipment)
 	return object_index;
 }
 
+/* (forge_canvas.inc) the mode layout's canvas over the level's item spawns */
+extern boolean forge_canvas_item_removed(long equipment_index);
+extern boolean forge_canvas_item_due(long equipment_index);
+extern void forge_canvas_item_made(long equipment_index, long object_index);
+
 /* (once a second for each) Halo 2's netgame equipment, function_15ae70 */
 static void h2_items_update(void)
 {
@@ -1021,18 +1026,32 @@ static void h2_items_update(void)
 
 		if (!h2_match_game_type(NUMBEROF(equipment->game_type), equipment->game_type))
 			continue;
+		/* (an item spawn the mode layout's canvas takes away places nothing:
+		forge_canvas.inc, Ark Editor's BLANK CANVAS) */
+		if (forge_canvas_item_removed(k))
+		{
+			state->object_index = NONE;
+			state->timer = 0;
+			continue;
+		}
 		/* (the game's first tick: every item placed) */
 		if (!h2_rules.started)
 		{
 			state->object_index = h2_item_spawn(equipment);
 			state->timer = 0;
+			forge_canvas_item_made(k, state->object_index);
 			continue;
 		}
 		if ((k % TICKS_PER_SECOND) != (now % TICKS_PER_SECOND))
 			continue;
 		object = state->object_index != NONE ? object_try_and_get(state->object_index) : NULL;
 		if (!object)
+		{
 			state->object_index = NONE;
+			/* (one the layout editor just put back: here within the second) */
+			if (forge_canvas_item_due(k))
+				state->timer = 1;
+		}
 		/* (one lying where it was placed, never taken, stays: this engine
 		takes away items no one has owned for 30 s, game_engine.c
 		game_engine_update_purge; Halo 2's wait to be picked up) */
@@ -1075,6 +1094,7 @@ static void h2_items_update(void)
 				object_delete(state->object_index);
 			}
 			state->object_index = h2_item_spawn(equipment);
+			forge_canvas_item_made(k, state->object_index);
 			h2_rules_item_log("h2 rules: item %ld (%s) back: %08lx", k,
 				equipment->item_collection.index != NONE ? tag_get_name(equipment->item_collection.index) : "none",
 				(unsigned long)state->object_index);

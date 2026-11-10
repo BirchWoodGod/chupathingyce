@@ -88,6 +88,7 @@ static float forge_wheel_pending = 0.0f;
 static unsigned long forge_keys_held = 0;
 /* (Ark Editor: port/linux/include/halo_editor_keys.h) */
 static unsigned long long editor_keys_held = 0;
+static unsigned long long editor_keys2_held = 0;
 /* the wheel's switch (wheel_update): when the wheel last moved, until when
 Y is held, and whether a scroll is under way */
 static Uint64 wheel_moved_ms = 0;
@@ -761,6 +762,7 @@ static void keyboard_gamepad(const struct platform_input_state *input, XINPUT_GA
 		keyboard_actions_held = 0;
 		forge_keys_held = 0;
 		editor_keys_held = 0;
+		editor_keys2_held = 0;
 		return;
 	}
 #endif
@@ -801,6 +803,22 @@ static void keyboard_gamepad(const struct platform_input_state *input, XINPUT_GA
 					held |= 1ULL << (40 + digit - 1);
 		}
 		editor_keys_held = held;
+		/* (the second set, halo_editor_keys.h: the letters, then the rest) */
+		{
+			static const int editor_scancodes2[] = { SDL_SCANCODE_F3, SDL_SCANCODE_F4, SDL_SCANCODE_F6, SDL_SCANCODE_F7,
+				SDL_SCANCODE_F8, SDL_SCANCODE_F9, SDL_SCANCODE_F10, SDL_SCANCODE_F11, SDL_SCANCODE_F12, SDL_SCANCODE_INSERT,
+				SDL_SCANCODE_END, SDL_SCANCODE_EQUALS, SDL_SCANCODE_COMMA, SDL_SCANCODE_SLASH, SDL_SCANCODE_GRAVE,
+				SDL_SCANCODE_SPACE };
+			unsigned long long held2 = 0;
+
+			for (bit = 0; bit < 26; bit++)
+				if (k[SDL_SCANCODE_A + bit])
+					held2 |= 1ULL << bit;
+			for (bit = 0; bit < sizeof(editor_scancodes2) / sizeof(editor_scancodes2[0]); bit++)
+				if (k[editor_scancodes2[bit]])
+					held2 |= 1ULL << (26 + bit);
+			editor_keys2_held = held2;
+		}
 	}
 	keyboard_menus(pad);
 	keyboard_play(pad);
@@ -853,6 +871,15 @@ unsigned long long halo_linux_editor_keys(void)
 	return 0;
 #else
 	return console_is_active() ? 0 : editor_keys_held;
+#endif
+}
+
+unsigned long long halo_linux_editor_keys2(void)
+{
+#ifdef HALO_VITA
+	return 0;
+#else
+	return console_is_active() ? 0 : editor_keys2_held;
 #endif
 }
 

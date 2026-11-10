@@ -5330,6 +5330,18 @@ long object_new_from_scenario(
 	
 	long result = NONE;
 
+#ifdef HALO_LINUX
+	/* port: a placement the mode layout's canvas takes away is not made
+	(port/linux/game/forge_canvas.inc: Ark Editor's BLANK CANVAS; idle, one
+	test, in any game without such a layout) */
+	{
+		extern boolean forge_canvas_placement_removed(struct scenario_object_datum const *placement);
+
+		if (forge_canvas_placement_removed(scenario_object))
+			return NONE;
+	}
+#endif
+
 	/* port: a palette entry the scenario has (a map's index; retail's are
 	all NONE or in range) */
 	if (VALID_INDEX(scenario_object->palette_entry_index, palette->count) &&
@@ -5365,6 +5377,15 @@ long object_new_from_scenario(
 					{
 						object_name_list_new(result, scenario_object->name_index);
 					}
+#ifdef HALO_LINUX
+					/* port: (forge_canvas.inc) the placement's object, for the
+					layout editor's list of the map's own things */
+					{
+						extern void forge_canvas_placement_made(struct scenario_object_datum const *placement, long object_index);
+
+						forge_canvas_placement_made(scenario_object, result);
+					}
+#endif
 				}
 			}
 		}

@@ -267,6 +267,14 @@ float halo_ui_pixel_scale(void)
 	return screen_scale[1];
 }
 
+/* (Ark Editor's pixel-exact panels) the display's pixels per column of
+the interface's width (halo_screen_width) */
+float halo_ui_pixel_scale_x(void)
+{
+	halo_screen_width();
+	return screen_scale[0];
+}
+
 void halo_screen_ui_offset(unsigned char centered)
 {
 	ui_offset = centered ? (halo_screen_width() - 640) / 2 : 0;

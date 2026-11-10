@@ -129,6 +129,26 @@ fields' radius as degrees up from level plus FORGE_FILE_CAMERA_PITCH_OFFSET
 (0 to 2 * FORGE_FILE_CAMERA_PITCH_OFFSET: straight down to straight up),
 nothing else; one a layout at most. A layout with one is written as version
 10, and a version 10 file has one.
+
+Version 11 (Nov 10 2026, the mode layouts step 4: Ark Editor's BLANK CANVAS)
+adds the CANVAS: which of the map's OWN placed things the layout takes away
+while it is played or edited - the scenario's scenery (a Halo 2 level's
+crates with it), bipeds, vehicles, weapons, equipment, machines, controls,
+light fixtures, sound scenery and a multiplayer map's item spawns (netgame
+equipment). Nothing of the map is in the file and the map's file is never
+changed: the placements are named by their category and their index in the
+scenario's own blocks, and are simply not made (forge_canvas.inc) in a game
+of the layout. Header flag bit 2 (FORGE_FILE_FLAG_CANVAS): a block between
+the mode settings and the meta - its version u8 (FORGE_FILE_CANVAS_VERSION),
+a zero, the categories taken away whole u16 (a bit each, _forge_canvas_*),
+the entries' count u16 (at most FORGE_FILE_MAXIMUM_CANVAS_ENTRIES), a zero
+u16; then the entries, 4 bytes each: category u8, kept u8, index u16 (at
+most FORGE_FILE_CANVAS_MAXIMUM_INDEX). An entry of a category taken away
+whole is one placement KEPT (restored one by one; kept 1); an entry of any
+other category is one placement taken away (kept 0). The entries ascend
+strictly (category, then index): one way to write a canvas. A layout with a
+canvas is written as version 11; a version 11 file has one that takes
+something away or keeps something.
 */
 
 #ifndef __FORGE_FILES_H
@@ -138,7 +158,7 @@ nothing else; one a layout at most. A layout with one is written as version
 
 #define FORGE_FILE_EXTENSION ".hmv"
 /* the version written when a layout needs it, and the oldest read */
-#define FORGE_FILE_VERSION 10
+#define FORGE_FILE_VERSION 11
 #define FORGE_FILE_FIRST_VERSION 1
 #define FORGE_FILE_HEADER_SIZE 64
 #define FORGE_FILE_MAXIMUM_SIZE 65536
@@ -217,8 +237,11 @@ enum
 	FORGE_FILE_FLAG_NETGAME_SPAWNS = 1 << 0,
 	/* (version 8) the mode settings block follows the records */
 	FORGE_FILE_FLAG_MODE_SETTINGS = 1 << 1,
+	/* (version 11) the canvas block follows the mode settings */
+	FORGE_FILE_FLAG_CANVAS = 1 << 2,
 	FORGE_FILE_FLAGS_VERSION_7 = FORGE_FILE_FLAG_NETGAME_SPAWNS,
-	FORGE_FILE_FLAGS_KNOWN = FORGE_FILE_FLAG_NETGAME_SPAWNS | FORGE_FILE_FLAG_MODE_SETTINGS,
+	FORGE_FILE_FLAGS_VERSION_10 = FORGE_FILE_FLAG_NETGAME_SPAWNS | FORGE_FILE_FLAG_MODE_SETTINGS,
+	FORGE_FILE_FLAGS_KNOWN = FORGE_FILE_FLAG_NETGAME_SPAWNS | FORGE_FILE_FLAG_MODE_SETTINGS | FORGE_FILE_FLAG_CANVAS,
 };
 
 /* a record's flags */
@@ -431,6 +454,33 @@ half height a byte's), and the most of them in a layout */
 pitch + this in its radius byte; one a layout */
 #define FORGE_FILE_CAMERA_PITCH_OFFSET 90
 #define FORGE_FILE_MAXIMUM_CAMERAS 1
+/* (version 11) the canvas: the categories of the map's own placements (ids
+saved in files: stable, new ones at the end), its block's sizes and ranges */
+enum
+{
+	_forge_canvas_scenery = 0,
+	_forge_canvas_bipeds,
+	_forge_canvas_vehicles,
+	_forge_canvas_weapons,
+	_forge_canvas_equipment,
+	_forge_canvas_machines,
+	_forge_canvas_controls,
+	_forge_canvas_light_fixtures,
+	_forge_canvas_sound_scenery,
+	/* a multiplayer map's item spawns (the scenario's netgame equipment) */
+	_forge_canvas_items,
+	NUMBER_OF_FORGE_CANVAS_CATEGORIES
+};
+#define FORGE_FILE_CANVAS_VERSION 1
+#define FORGE_FILE_CANVAS_HEADER_SIZE 8
+#define FORGE_FILE_CANVAS_ENTRY_SIZE 4
+#define FORGE_FILE_MAXIMUM_CANVAS_ENTRIES 1024
+#define FORGE_FILE_CANVAS_MAXIMUM_INDEX 8191
+#define FORGE_FILE_CANVAS_CATEGORIES_MASK ((1 << NUMBER_OF_FORGE_CANVAS_CATEGORIES) - 1)
+/* what BLANK CANVAS takes away unless told otherwise: all but the doors and
+machines, the controls, the light fixtures and the sound scenery */
+#define FORGE_FILE_CANVAS_DEFAULT ((1 << _forge_canvas_scenery) | (1 << _forge_canvas_bipeds) | (1 << _forge_canvas_vehicles) | \
+	(1 << _forge_canvas_weapons) | (1 << _forge_canvas_equipment) | (1 << _forge_canvas_items))
 
 /* why a file was refused (forge_file_decode), in the order checked */
 enum
@@ -581,6 +631,20 @@ struct forge_file_mode_settings
 	unsigned short skulls;
 };
 
+/* (version 11) the canvas: the categories taken away whole, and the single
+placements kept of those or taken away of the others */
+struct forge_file_canvas_entry
+{
+	unsigned char category;
+	unsigned char kept;
+	unsigned short index;
+};
+struct forge_file_canvas
+{
+	unsigned short categories;
+	short entry_count;
+	struct forge_file_canvas_entry entries[FORGE_FILE_MAXIMUM_CANVAS_ENTRIES];
+};
 /* a map variant, as read or to be written */
 struct forge_file_layout
 {
@@ -602,6 +666,8 @@ struct forge_file_layout
 	char date[FORGE_FILE_DATE_SIZE];
 	/* (version 8, with FORGE_FILE_FLAG_MODE_SETTINGS; else zeros) */
 	struct forge_file_mode_settings modes;
+	/* (version 11, with FORGE_FILE_FLAG_CANVAS; else zeros) */
+	struct forge_file_canvas canvas;
 };
 
 /* ---------- prototypes/FORGE_FILES.C */
@@ -640,7 +706,7 @@ int forge_file_layout_check(
 	char const *expected_map);
 
 /* the version a layout is written as: its own when set, else the lowest
-that holds it (9 with a boundary, 8 with a mode marker or the mode settings, 7 with an object's physics, 6 with a game type object, 5 with a teleporter, 4 with a player spawn, 3 with a
+that holds it (11 with a canvas, 10 with a lobby camera, 9 with a boundary, 8 with a mode marker or the mode settings, 7 with an object's physics, 6 with a game type object, 5 with a teleporter, 4 with a player spawn, 3 with a
 respawning character, 2 when a record has an AI setting) */
 int forge_file_layout_version(
 	struct forge_file_layout const *layout);

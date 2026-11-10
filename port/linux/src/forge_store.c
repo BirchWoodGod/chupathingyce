@@ -693,3 +693,44 @@ int forge_store_export(
 	snprintf(path, (size_t)path_size, "%s", to);
 	return 1;
 }
+
+int forge_store_editor_settings_read(
+	char *text,
+	int size)
+{
+	char root[FORGE_STORE_PATH_SIZE], path[FORGE_STORE_PATH_SIZE + 32];
+	FILE *file;
+	size_t got;
+
+	if (size <= 0)
+		return 0;
+	text[0] = 0;
+	if (!forge_store_root(root, sizeof(root)))
+		return 0;
+	snprintf(path, sizeof(path), "%s/editor.ini", root);
+	file = fopen(path, "rb");
+	if (!file)
+		return 0;
+	got = fread(text, 1, (size_t)size - 1, file);
+	fclose(file);
+	text[got] = 0;
+	return (int)got;
+}
+
+int forge_store_editor_settings_write(
+	char const *text)
+{
+	char root[FORGE_STORE_PATH_SIZE], path[FORGE_STORE_PATH_SIZE + 32];
+	FILE *file;
+
+	if (!text || !forge_store_root(root, sizeof(root)))
+		return 0;
+	posix_make_directory(root);
+	snprintf(path, sizeof(path), "%s/editor.ini", root);
+	file = fopen(path, "wb");
+	if (!file)
+		return 0;
+	fwrite(text, 1, strlen(text), file);
+	fclose(file);
+	return 1;
+}

@@ -1030,4 +1030,112 @@ boolean forge_editor_export(
 	char *why,
 	int why_size);
 
+/* ---------- step 4 (Nov 10 2026): the CANVAS - the map's own placed things
+taken away in memory (forge_canvas.inc; forge_files.h version 11). The
+map's files are never changed: a placement taken away is not made in a game
+of the layout, and comes back the moment it is restored */
+
+struct forge_file_canvas;
+
+struct forge_editor_map_object
+{
+	/* _forge_canvas_* (forge_files.h) and its index in the scenario's block */
+	short category;
+	long index;
+	boolean removed;
+	/* the map itself makes it at its start (not a script's to make) */
+	boolean automatic;
+	/* the object it made (when asked for and living), or NONE */
+	long object_index;
+	long tag_index;
+	real_point3d position;
+	real yaw;
+	char name[FORGE_NAME_SIZE];
+};
+struct forge_editor_cost
+{
+	/* the layout's markers and placed objects; the map's own placements
+	and how many the layout takes away; the objects living now of the most
+	a map may have, and the object memory in use (0 to 1) */
+	short markers;
+	short placed;
+	long map_total;
+	long map_removed;
+	long objects_alive;
+	long objects_maximum;
+	real object_memory_used;
+};
+char const *forge_editor_canvas_category_name(
+	short category);
+long forge_editor_map_object_count(
+	short category);
+void forge_editor_canvas_counts(
+	short category,
+	long *total,
+	long *removed);
+boolean forge_editor_map_object_get(
+	short category,
+	long index,
+	boolean find_object,
+	struct forge_editor_map_object *object);
+/* one placement taken away (its object deleted) or put back (made again);
+FALSE when it already is so */
+boolean forge_editor_map_object_remove(
+	short category,
+	long index,
+	boolean removed);
+/* a whole category taken away or put back: how many placements changed */
+long forge_editor_canvas_category_set(
+	short category,
+	boolean removed);
+/* the canvas as a layout file holds it (undo's snapshots; FALSE when the
+single entries do not fit), and set from one: the world follows */
+boolean forge_editor_canvas_get(
+	struct forge_file_canvas *canvas);
+void forge_editor_canvas_set(
+	struct forge_file_canvas const *canvas);
+/* the map's own object a ray meets first (direction: its reach), with its
+category and index */
+boolean forge_editor_map_object_pick(
+	real_point3d const *origin,
+	real_vector3d const *direction,
+	real *distance,
+	short *category,
+	long *index);
+void forge_editor_cost_get(
+	struct forge_editor_cost *cost);
+/* the layouts saved for this map (forge_store_list): at most capacity file
+names and titles; how many */
+#define FORGE_EDITOR_FILE_SIZE 40
+#define FORGE_EDITOR_TITLE_SIZE 32
+short forge_editor_layouts(
+	char (*files)[FORGE_EDITOR_FILE_SIZE],
+	char (*titles)[FORGE_EDITOR_TITLE_SIZE],
+	short capacity);
+/* a Forge session begun on another map (a lobby index, forge_map_*), with
+one of its layouts or a new one */
+boolean forge_editor_open_map(
+	short map_index,
+	char const *file_name,
+	char *why,
+	int why_size);
+/* the layout made a new, unsaved one: no file, no title (its markers and
+objects are the caller's to delete) */
+void forge_editor_new(
+	void);
+/* the editor's view only (nothing of the layout changes): a marker not
+drawn, every one drawn again, the boundaries' boxes drawn or not */
+boolean forge_editor_marker_hidden(
+	long id);
+void forge_editor_marker_hide(
+	long id,
+	boolean hidden);
+void forge_editor_view_reset(
+	void);
+void forge_editor_boundaries_show(
+	boolean shown);
+/* the program ended (File > Quit) */
+void forge_editor_quit(
+	void);
+
 #endif

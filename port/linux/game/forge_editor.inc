@@ -442,6 +442,9 @@ boolean forge_editor_load(
 	forge_spawns_clear();
 	forge_spawns_from_layout(layout);
 	forge_mode_markers_from_layout(layout);
+	/* (its canvas: the map's own things it takes away go, the others come back) */
+	forge_canvas_from_file(&layout->canvas);
+	forge_canvas_apply(NULL, NULL);
 	snprintf(forge_globals.variant_title, sizeof(forge_globals.variant_title), "%s", layout->title);
 	snprintf(forge_globals.variant_file, sizeof(forge_globals.variant_file), "%s", file_name);
 	platform_log("forge editor: layout \"%s\" loaded from %s/%s: %d markers (%d before), version %d", layout->title, map_name,
@@ -1502,4 +1505,137 @@ boolean forge_editor_export(
 		return FALSE;
 	platform_log("forge editor: exported %s", path);
 	return TRUE;
+}
+
+/* ---------- step 4 (Nov 10 2026): the layouts' list, another map, a new
+layout, the end */
+
+short forge_editor_layouts(
+	char (*files)[FORGE_EDITOR_FILE_SIZE],
+	char (*titles)[FORGE_EDITOR_TITLE_SIZE],
+	short capacity)
+{
+	static struct forge_store_entry entries[32];
+	int count;
+	short index;
+	short listed = 0;
+
+	if (!forge_editor_active() || !forge_editor_map_short()[0])
+		return 0;
+	count = forge_store_list(forge_editor_map_short(), entries, (int)NUMBEROF(entries));
+	for (index = 0; index < count && listed < capacity; index++)
+	{
+		if (entries[index].damaged)
+			continue;
+		snprintf(files[listed], FORGE_EDITOR_FILE_SIZE, "%s", entries[index].file_name);
+		snprintf(titles[listed], FORGE_EDITOR_TITLE_SIZE, "%s", entries[index].title);
+		listed++;
+	}
+	return listed;
+}
+
+boolean forge_editor_open_map(
+	short map_index,
+	char const *file_name,
+	char *why,
+	int why_size)
+{
+	char file[FORGE_FILE_NAME_SIZE];
+
+	if (why_size > 0)
+		why[0] = 0;
+	snprintf(file, sizeof(file), "%s", file_name ? file_name : "");
+	if (map_index < 0 || map_index >= forge_map_count() || !forge_map_available(map_index))
+	{
+		snprintf(why, (size_t)why_size, "%s", "that map is not here");
+		return FALSE;
+	}
+	forge_modes_game_request(FORGE_MODE_REQUEST_NONE);
+	if (!forge_game_start(map_index, file, why, why_size))
+		return FALSE;
+	platform_log("forge editor: a Forge session of %s on %s", forge_map_path(map_index), file[0] ? file : "a new layout");
+	return TRUE;
+}
+
+void forge_editor_new(
+	void)
+{
+	forge_globals.variant_title[0] = 0;
+	forge_globals.variant_file[0] = 0;
+}
+
+void forge_editor_quit(
+	void)
+{
+	platform_log("forge editor: quit asked for: exiting");
+	exit(EXIT_SUCCESS);
+}
+
+/* the editor's view: markers not drawn (hidden one by one, or every
+boundary); nothing of the layout changes */
+#define FORGE_EDITOR_HIDDEN_MOST 64
+static struct
+{
+	long ids[FORGE_EDITOR_HIDDEN_MOST];
+	short count;
+	boolean boundaries_off;
+} forge_editor_view;
+
+static boolean forge_editor_spawn_hidden(
+	struct forge_spawn const *spawn)
+{
+	short index;
+
+	if (!forge_editor_view.count && !forge_editor_view.boundaries_off)
+		return FALSE;
+	if (!ark_editor_active())
+		return FALSE;
+	if (forge_editor_view.boundaries_off && spawn->kind == _forge_mode_marker_boundary)
+		return TRUE;
+	for (index = 0; index < forge_editor_view.count; index++)
+		if (forge_editor_view.ids[index] == spawn->id)
+			return TRUE;
+	return FALSE;
+}
+
+boolean forge_editor_marker_hidden(
+	long id)
+{
+	short index;
+
+	for (index = 0; index < forge_editor_view.count; index++)
+		if (forge_editor_view.ids[index] == id)
+			return TRUE;
+	return FALSE;
+}
+
+void forge_editor_marker_hide(
+	long id,
+	boolean hidden)
+{
+	short index;
+
+	for (index = 0; index < forge_editor_view.count; index++)
+	{
+		if (forge_editor_view.ids[index] == id)
+		{
+			if (!hidden)
+				forge_editor_view.ids[index] = forge_editor_view.ids[--forge_editor_view.count];
+			return;
+		}
+	}
+	if (hidden && forge_editor_view.count < FORGE_EDITOR_HIDDEN_MOST)
+		forge_editor_view.ids[forge_editor_view.count++] = id;
+}
+
+void forge_editor_view_reset(
+	void)
+{
+	forge_editor_view.count = 0;
+}
+
+void forge_editor_boundaries_show(
+	boolean shown)
+{
+	forge_editor_view.boundaries_off = !shown;
 }
