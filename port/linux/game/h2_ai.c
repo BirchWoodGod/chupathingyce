@@ -9009,6 +9009,10 @@ H2_ALIGN static void squad_follow_update(short h2_squad)
 	}
 	if (!count && nearest != NONE)
 		active = 1UL << nearest;
+	/* (HALO_H2_FOLLOW_LOG=1: each update - the audit's follow test) */
+	if (getenv("HALO_H2_FOLLOW_LOG"))
+		platform_log("h2 ai: follow: tick %ld squad %d order %d at %.1f %.1f %.1f active %08lx (%d) nearest %d",
+			(long)game_time_get(), (int)h2_squad, (int)s->order, (double)at.x, (double)at.y, (double)at.z, active, (int)count, (int)nearest);
 	if (active != s->active_areas || s->follow_order != s->order)
 	{
 		long actors[RT_MAXIMUM_ACTORS];
@@ -15170,6 +15174,31 @@ short h2_ai_range_squad(char const *name, int place, long *actors, short maximum
 		}
 	}
 	return actors_of(squad, actors, maximum);
+}
+
+/* (test range, h2_range.c "watch orders=") a squad given an order by names, as ai_set_orders does (the console
+cannot name an order: the scripts' calls are resolved when the level is read); FALSE when either is unknown */
+boolean h2_ai_range_set_orders(char const *squad_name, char const *order_name)
+{
+	short i, squad = NONE, order = NONE;
+
+	if (!rt.loaded)
+		return FALSE;
+	for (i = 0; i < rt.squad_count; i++)
+	{
+		if (!strcmp(rt.squads[i].name, squad_name))
+			squad = i;
+	}
+	for (i = 0; i < rt.order_count; i++)
+	{
+		if (!strcmp(rt.orders[i].name, order_name))
+			order = i;
+	}
+	if (squad == NONE || order == NONE)
+		return FALSE;
+	if (squad_order_set(squad, order))
+		rt.orders_set++;
+	return TRUE;
 }
 
 /* (test range, h2_range.c "watch") the player made known to one actor, as ai_magically_see_object does */

@@ -1469,15 +1469,16 @@ static boolean test_watch_squad_update(void)
 		W.start = now;
 		R.step = 1;
 		track_line("start\t%ld\t0\t%s\t%d actors", (long)now, W.name, (int)count);
-		if (W.orders[0])
-		{
-			char set[120];
-
-			snprintf(set, sizeof(set), "ai_set_orders %s %s", W.name + 1, W.orders);
-			hs_compile_and_evaluate(set);
-			track_line("event\t%ld\t0\t%s\torders %s", (long)now, W.name, W.orders);
-		}
 		W.move_next = 0;
+	}
+	/* (the orders two ticks after the placing: the placed squad takes its initial order on its first tick) */
+	if (W.orders[0] && now == W.start + 2)
+	{
+		extern boolean h2_ai_range_set_orders(char const *squad_name, char const *order_name);
+		boolean set = h2_ai_range_set_orders(W.name + 1, W.orders);
+
+		track_line("event\t%ld\t%.2f\t%s\torders %s%s", (long)now, (double)(now - W.start) / RANGE_TICKS_PER_SECOND, W.name, W.orders,
+			set ? "" : " (unknown)");
 	}
 	while (W.move_next < W.move_count && (real)(now - W.start) >= W.moves[W.move_next].t * RANGE_TICKS_PER_SECOND && player_unit_get())
 	{
