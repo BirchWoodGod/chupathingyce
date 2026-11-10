@@ -63,6 +63,9 @@ symbols in this file:
 #include "interface/terminal.h"
 #include "math/real_math.h"
 
+/* (port: Ark Editor, port/linux/game/ark_editor_hook.h) */
+extern boolean ark_editor_active(void);
+
 /* ---------- constants */
 
 enum
@@ -499,7 +502,9 @@ boolean console_update(
 			}
 		}
 	}
-	else if (input_key_is_down(_key_backquote) == TRUE && !console_globals.active)
+	/* (port: while Ark Editor is on, the ~ key is its own console panel's,
+	port/linux/game/ark_editor_hook.h; never without the editor) */
+	else if (input_key_is_down(_key_backquote) == TRUE && !console_globals.active && !ark_editor_active())
 	{
 		console_globals.input_state.result[0] = '\0';
 		console_globals.active = terminal_gets_begin(&console_globals.input_state);

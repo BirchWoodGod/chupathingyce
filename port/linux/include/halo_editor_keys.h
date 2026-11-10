@@ -96,4 +96,47 @@ enum
 };
 unsigned long long halo_linux_editor_keys2(void);
 
+/* (step 5) the mouse's right and middle buttons above are the buttons as
+they are, whether the editor's free pointer or the game's aim has the mouse.
+The wheel's notches since the last call (away from the user positive), and
+whether the pointer comes back where it left when a look ends */
+float halo_linux_editor_wheel(void);
+void halo_linux_editor_pointer_keep(int keep);
+
+/* (step 5: the editor's console, its command line) the keys as TYPED since
+the last call, oldest first, a byte each: a character (32 to 126, with Shift
+and Caps Lock as the keyboard gives them, the key's repeats too), '\r'
+Return, '\b' Backspace, '\t' Tab, 27 Escape, or one of the codes below;
+Ctrl with a letter is HALO_EDITOR_TEXT_CTRL + the letter's place (0: a).
+How many were written (the buffer is not ended with a zero). Whoever reads
+must read every frame: the queue keeps the last 64. */
+enum
+{
+	HALO_EDITOR_TEXT_LEFT = 0x80,
+	HALO_EDITOR_TEXT_RIGHT,
+	HALO_EDITOR_TEXT_UP,
+	HALO_EDITOR_TEXT_DOWN,
+	HALO_EDITOR_TEXT_HOME,
+	HALO_EDITOR_TEXT_END,
+	HALO_EDITOR_TEXT_PAGE_UP,
+	HALO_EDITOR_TEXT_PAGE_DOWN,
+	HALO_EDITOR_TEXT_DELETE,
+	HALO_EDITOR_TEXT_CTRL = 0xA0
+};
+long halo_linux_editor_text_take(char *buffer, long size);
+/* the system's clipboard: set, and read (the bytes written, ended with a zero) */
+void halo_linux_editor_clipboard_set(char const *text);
+long halo_linux_editor_clipboard_get(char *buffer, long size);
+
+/* (step 5) the window's close button: a function asked first, on the event
+loop's thread (it should only note the request) - nonzero keeps the window
+open (the editor then asks about its unsaved edits), zero or no function
+closes it as before */
+void halo_linux_editor_close_handler(int (*handler)(void));
+
+/* (step 5: the start window's map pictures; d3d8_gl.c, desktop) the next
+frame the game presents handed to a function, once, on the render thread:
+its pixels as BGRA, rows from the top, the back buffer's size */
+void d3d8_gl_frame_capture(void (*taker)(const unsigned char *bgra, unsigned long width, unsigned long height));
+
 #endif

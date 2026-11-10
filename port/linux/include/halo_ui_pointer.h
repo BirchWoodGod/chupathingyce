@@ -24,6 +24,8 @@ struct halo_ui_pointer
 	/* a finger on the touch screen (the Vita's; the tests' drags): a drag's
 	frames, until it lifts (a mouse's button: 0) */
 	unsigned char held;
+	/* where the latest right click was (Ark Editor's context menu) */
+	short right_x, right_y;
 };
 
 /* frees the mouse for the menus while menus_active, and captures it again

@@ -59,6 +59,8 @@ struct platform_ui_pointer
 	float click_x, click_y;
 	BOOL moved;
 	int left_clicks, right_clicks;
+	/* where the latest right click was */
+	float right_x, right_y;
 	int wheel_steps;
 	/* the left button is down (a drag across the menus, as a finger's) */
 	BOOL left_down;
@@ -66,7 +68,12 @@ struct platform_ui_pointer
 void platform_ui_pointer_set_active(BOOL active);
 BOOL platform_ui_pointer_read(struct platform_ui_pointer *pointer);
 void platform_video_window_size(int *width, int *height);
+void platform_ui_pointer_keep_place(BOOL keep);
 #endif
+/* (Ark Editor) the mouse's buttons held now whoever has the mouse (a bit
+each, SDL's numbers), the wheel's notches since the last call */
+unsigned long platform_mouse_buttons_raw(void);
+float platform_mouse_wheel_raw_take(void);
 BOOL platform_next_keystroke(struct platform_keystroke *keystroke);
 
 #endif

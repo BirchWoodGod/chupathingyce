@@ -56,4 +56,13 @@ void ark_editor_pointer_update(
 	struct halo_ui_pointer const *pointer,
 	boolean present);
 
+/* (terminal.c terminal_printf) a line the game's console prints - a
+script's answer, an error -, for the editor's own console panel; the colour
+may be NULL (the console's grey). TRUE when the editor took it: the game
+then does not draw the line over the view itself */
+union real_argb_color;
+boolean ark_editor_console_output(
+	char const *text,
+	union real_argb_color const *color);
+
 #endif

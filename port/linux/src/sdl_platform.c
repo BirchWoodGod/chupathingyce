@@ -50,7 +50,16 @@ static unsigned char mouse_pressed[PLATFORM_MOUSE_BUTTON_COUNT];
 /* the menus' pointer (platform_ui_pointer_set_active), under input_lock */
 static struct platform_ui_pointer ui_pointer;
 static float ui_pointer_wheel;
+/* (Ark Editor: platform_ui_pointer_keep_place) where the pointer was when it
+was last given up, to put it back there instead of at the window's centre */
+static BOOL ui_pointer_keep, ui_pointer_kept;
+static float ui_pointer_kept_x, ui_pointer_kept_y;
 #endif
+/* (Ark Editor: platform_mouse_buttons_raw) the mouse's buttons as they are,
+whoever has the mouse - the menus' pointer takes the clicks from
+input_state.mouse_buttons -, and the wheel's notches not yet taken */
+static unsigned char mouse_raw_buttons[PLATFORM_MOUSE_BUTTON_COUNT];
+static float mouse_raw_wheel;
 static pthread_mutex_t input_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* debug keyboard queue */
@@ -902,6 +911,98 @@ static void queue_keystroke(const SDL_KeyboardEvent *event)
 	keystroke->ascii = event->down ? ascii_from_key(event->key, event->mod) : 0;
 	keystroke->flags = flags;
 	keystroke_count++;
+}
+
+/* (Ark Editor's console, halo_editor_keys.h halo_linux_editor_text_take) the
+keys as typed: a ring of the last 64, a byte each */
+#define EDITOR_TEXT_QUEUE_SIZE 64
+static unsigned char editor_text_queue[EDITOR_TEXT_QUEUE_SIZE];
+static unsigned long editor_text_head, editor_text_count;
+
+/* (under input_lock, the event loop) a key down, its repeats too */
+static void editor_text_key(const SDL_KeyboardEvent *event)
+{
+	unsigned char code = 0;
+
+	if (!event->down || (event->mod & (SDL_KMOD_ALT | SDL_KMOD_GUI)))
+		return;
+	switch (event->scancode)
+	{
+	case SDL_SCANCODE_LEFT: code = 0x80; break;
+	case SDL_SCANCODE_RIGHT: code = 0x81; break;
+	case SDL_SCANCODE_UP: code = 0x82; break;
+	case SDL_SCANCODE_DOWN: code = 0x83; break;
+	case SDL_SCANCODE_HOME: code = 0x84; break;
+	case SDL_SCANCODE_END: code = 0x85; break;
+	case SDL_SCANCODE_PAGEUP: code = 0x86; break;
+	case SDL_SCANCODE_PAGEDOWN: code = 0x87; break;
+	case SDL_SCANCODE_DELETE: code = 0x88; break;
+	default:
+		if (event->mod & SDL_KMOD_CTRL)
+		{
+			if (event->key >= 'a' && event->key <= 'z')
+				code = (unsigned char)(0xA0 + (event->key - 'a'));
+		}
+		else
+			code = (unsigned char)ascii_from_key(event->key, event->mod);
+		break;
+	}
+	if (!code)
+		return;
+	if (editor_text_count == EDITOR_TEXT_QUEUE_SIZE)
+	{
+		editor_text_head = (editor_text_head + 1) % EDITOR_TEXT_QUEUE_SIZE;
+		editor_text_count--;
+	}
+	editor_text_queue[(editor_text_head + editor_text_count++) % EDITOR_TEXT_QUEUE_SIZE] = code;
+}
+
+/* (halo_editor_keys.h) who is asked when the window's close button is
+pressed */
+static int (*editor_close_handler)(void);
+
+void halo_linux_editor_close_handler(int (*handler)(void))
+{
+	editor_close_handler = handler;
+}
+
+long halo_linux_editor_text_take(char *buffer, long size)
+{
+	long count = 0;
+
+	pthread_mutex_lock(&input_lock);
+	while (editor_text_count && count < size)
+	{
+		buffer[count++] = (char)editor_text_queue[editor_text_head];
+		editor_text_head = (editor_text_head + 1) % EDITOR_TEXT_QUEUE_SIZE;
+		editor_text_count--;
+	}
+	pthread_mutex_unlock(&input_lock);
+	return count;
+}
+
+void halo_linux_editor_clipboard_set(char const *text)
+{
+	if (text)
+		SDL_SetClipboardText(text);
+}
+
+long halo_linux_editor_clipboard_get(char *buffer, long size)
+{
+	char *text = SDL_GetClipboardText();
+	long length = 0;
+
+	if (size <= 0)
+		return 0;
+	buffer[0] = 0;
+	if (text)
+	{
+		length = (long)SDL_strlcpy(buffer, text, (size_t)size);
+		if (length >= size)
+			length = size - 1;
+		SDL_free(text);
+	}
+	return length;
 }
 
 BOOL platform_next_keystroke(struct platform_keystroke *keystroke)
@@ -1793,6 +1894,13 @@ void platform_pump_events(void)
 			break;
 #endif
 		case SDL_EVENT_QUIT:
+			/* (Ark Editor with unsaved edits asks first, halo_editor_keys.h
+			halo_linux_editor_close_handler: nonzero keeps the window) */
+			if (editor_close_handler && editor_close_handler())
+			{
+				platform_log("window close: asked of the editor first");
+				break;
+			}
 			pthread_mutex_unlock(&input_lock);
 			platform_log("window closed");
 			exit(EXIT_SUCCESS);
@@ -1824,6 +1932,7 @@ void platform_pump_events(void)
 					keys_pressed[event.key.scancode] = 1;
 			}
 			queue_keystroke(&event.key);
+			editor_text_key(&event.key);
 #ifndef HALO_NOT_DESKTOP
 			if (event.key.down)
 				platform_input_device_used(_halo_input_device_keyboard);
@@ -1887,6 +1996,8 @@ void platform_pump_events(void)
 #ifndef HALO_NOT_DESKTOP
 			if (event.button.down)
 				platform_input_device_used(_halo_input_device_keyboard);
+			if (event.button.button < PLATFORM_MOUSE_BUTTON_COUNT)
+				mouse_raw_buttons[event.button.button] = event.button.down;
 			/* clicks in the menus go to the pointer; a button held down
 			when the menu closes stays up until pressed again, so the click
 			that resumes the game does not also fire */
@@ -1903,6 +2014,8 @@ void platform_pump_events(void)
 				else if (event.button.down && event.button.button == SDL_BUTTON_RIGHT)
 				{
 					ui_pointer.right_clicks++;
+					ui_pointer.right_x = event.button.x;
+					ui_pointer.right_y = event.button.y;
 				}
 				break;
 			}
@@ -1925,6 +2038,7 @@ void platform_pump_events(void)
 #endif
 #ifndef HALO_NOT_DESKTOP
 			platform_input_device_used(_halo_input_device_keyboard);
+			mouse_raw_wheel += event.wheel.y;
 			if (input_state.ui_pointer)
 			{
 				/* whole notches: smooth-scrolling wheels send fractions */
@@ -1947,6 +2061,7 @@ void platform_pump_events(void)
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
 			memset(input_state.keys, 0, sizeof(input_state.keys));
 			memset(input_state.mouse_buttons, 0, sizeof(input_state.mouse_buttons));
+			memset(mouse_raw_buttons, 0, sizeof(mouse_raw_buttons));
 			input_state.focused = FALSE;
 			break;
 		case SDL_EVENT_WINDOW_FOCUS_GAINED:
@@ -2003,6 +2118,12 @@ void platform_ui_pointer_set_active(BOOL active)
 	if (!platform_window || (active != FALSE) == (input_state.ui_pointer != FALSE))
 		return;
 	pthread_mutex_lock(&input_lock);
+	if (!active)
+	{
+		ui_pointer_kept = TRUE;
+		ui_pointer_kept_x = ui_pointer.x;
+		ui_pointer_kept_y = ui_pointer.y;
+	}
 	input_state.ui_pointer = active;
 	memset(&ui_pointer, 0, sizeof(ui_pointer));
 	ui_pointer_wheel = 0.0f;
@@ -2016,14 +2137,31 @@ void platform_ui_pointer_set_active(BOOL active)
 	if (active)
 	{
 		int width, height;
+		float x, y;
 
 		SDL_GetWindowSize(platform_window, &width, &height);
-		SDL_WarpMouseInWindow(platform_window, width * 0.5f, height * 0.5f);
+		x = width * 0.5f;
+		y = height * 0.5f;
+		/* (Ark Editor's look let go: the pointer back where it was) */
+		if (ui_pointer_keep && ui_pointer_kept && ui_pointer_kept_x >= 0.0f && ui_pointer_kept_y >= 0.0f &&
+			ui_pointer_kept_x < (float)width && ui_pointer_kept_y < (float)height)
+		{
+			x = ui_pointer_kept_x;
+			y = ui_pointer_kept_y;
+		}
+		SDL_WarpMouseInWindow(platform_window, x, y);
 		pthread_mutex_lock(&input_lock);
-		ui_pointer.x = width * 0.5f;
-		ui_pointer.y = height * 0.5f;
+		ui_pointer.x = x;
+		ui_pointer.y = y;
 		pthread_mutex_unlock(&input_lock);
 	}
+}
+
+/* (Ark Editor, whose look takes the mouse and gives it back many times a
+minute) the pointer comes back where it left instead of at the centre */
+void platform_ui_pointer_keep_place(BOOL keep)
+{
+	ui_pointer_keep = keep;
 }
 
 /* what the pointer did since the last call; FALSE when it is not active */
@@ -2048,6 +2186,34 @@ void platform_video_window_size(int *width, int *height)
 }
 
 #endif
+/* (Ark Editor, xinput_sdl.c halo_linux_editor_keys) the mouse's buttons held
+now, a bit each by SDL's number (1 left, 2 middle, 3 right), whether the
+menus' pointer or the aim has the mouse; and the wheel's notches since the
+last call */
+unsigned long platform_mouse_buttons_raw(void)
+{
+	unsigned long held = 0;
+	int button;
+
+	pthread_mutex_lock(&input_lock);
+	for (button = 0; button < PLATFORM_MOUSE_BUTTON_COUNT; button++)
+		if (mouse_raw_buttons[button])
+			held |= 1UL << button;
+	pthread_mutex_unlock(&input_lock);
+	return held;
+}
+
+float platform_mouse_wheel_raw_take(void)
+{
+	float wheel;
+
+	pthread_mutex_lock(&input_lock);
+	wheel = mouse_raw_wheel;
+	mouse_raw_wheel = 0.0f;
+	pthread_mutex_unlock(&input_lock);
+	return wheel;
+}
+
 #ifndef HALO_VITA
 /* (main.c's "@aim angles") whether the mouse aims now: the menus' pointer,
 F12's release, SDL's relative mode, the window's focus */
@@ -2087,6 +2253,76 @@ void platform_test_mouse_motion(float dx, float dy)
 	event.motion.yrel = dy;
 	if (!SDL_PushEvent(&event))
 		platform_log("test mouse: the motion was not queued: %s", SDL_GetError());
+}
+
+/* (tests only, main.c's "@ptr x y", "@btn left|middle|right down|up",
+"@wheel notches", "@winsize w h") the mouse's pointer put at a point of the
+WINDOW, a button pressed or let go there, the wheel turned - each pushed
+into SDL's queue as a real mouse's events arrive, so the whole path from the
+event loop to the menus' pointer and Ark Editor's is the one a player's
+mouse takes -, and the window resized as a window manager resizes it */
+void platform_test_mouse_event(const char *words)
+{
+	static float at_x, at_y;
+	SDL_Event event;
+	char what[16] = "", how[16] = "";
+	float a = 0.f, b = 0.f;
+
+	memset(&event, 0, sizeof(event));
+	if (!platform_window)
+		return;
+	if (sscanf(words, "ptr %f %f", &a, &b) == 2)
+	{
+		event.type = SDL_EVENT_MOUSE_MOTION;
+		event.motion.timestamp = SDL_GetTicksNS();
+		event.motion.windowID = SDL_GetWindowID(platform_window);
+		event.motion.x = a;
+		event.motion.y = b;
+		event.motion.xrel = a - at_x;
+		event.motion.yrel = b - at_y;
+		at_x = a;
+		at_y = b;
+	}
+	else if (sscanf(words, "btn %15s %15s", what, how) == 2)
+	{
+		event.type = !strcmp(how, "down") ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+		event.button.timestamp = SDL_GetTicksNS();
+		event.button.windowID = SDL_GetWindowID(platform_window);
+		event.button.button = !strcmp(what, "right") ? SDL_BUTTON_RIGHT : !strcmp(what, "middle") ? SDL_BUTTON_MIDDLE : SDL_BUTTON_LEFT;
+		event.button.down = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+		event.button.clicks = 1;
+		event.button.x = at_x;
+		event.button.y = at_y;
+	}
+	else if (sscanf(words, "wheel %f", &a) == 1)
+	{
+		event.type = SDL_EVENT_MOUSE_WHEEL;
+		event.wheel.timestamp = SDL_GetTicksNS();
+		event.wheel.windowID = SDL_GetWindowID(platform_window);
+		event.wheel.y = a;
+		event.wheel.mouse_x = at_x;
+		event.wheel.mouse_y = at_y;
+	}
+	else if (sscanf(words, "winsize %f %f", &a, &b) == 2)
+	{
+		int width = 0, height = 0;
+
+		SDL_SetWindowSize(platform_window, (int)a, (int)b);
+		SDL_SyncWindow(platform_window);
+		SDL_GetWindowSizeInPixels(platform_window, &width, &height);
+		platform_log("test window: asked %dx%d, now %dx%d pixels", (int)a, (int)b, width, height);
+		return;
+	}
+	/* ("close": the window's close button) */
+	else if (!strcmp(words, "close"))
+		event.type = SDL_EVENT_QUIT;
+	else
+	{
+		platform_log("test mouse: no such words \"%s\"", words);
+		return;
+	}
+	if (!SDL_PushEvent(&event))
+		platform_log("test mouse: the event was not queued: %s", SDL_GetError());
 }
 #endif
 

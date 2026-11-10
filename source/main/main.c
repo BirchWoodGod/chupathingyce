@@ -5756,6 +5756,17 @@ static void main_test_commands_update(
 			sscanf(commands[index].command + 7, "%f %f", &dx, &dy);
 			platform_test_mouse_motion(dx, dy);
 		}
+		/* (@ptr x y, @btn left|middle|right down|up, @wheel n, @winsize w h:
+		the mouse's pointer, buttons and wheel at a point of the window and
+		the window resized, through the same path: Ark Editor's pointer
+		tests) */
+		else if (!strncmp(commands[index].command, "@ptr ", 5) || !strncmp(commands[index].command, "@btn ", 5) ||
+			!strncmp(commands[index].command, "@wheel ", 7) || !strncmp(commands[index].command, "@winsize ", 9))
+		{
+			void platform_test_mouse_event(char const *words);
+
+			platform_test_mouse_event(commands[index].command + 1);
+		}
 		/* (@key name: a key pressed and let go through the same path,
 		"Escape", "ctrl+V" ...) */
 		else if (!strncmp(commands[index].command, "@key ", 5))
