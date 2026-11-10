@@ -2462,6 +2462,7 @@ void hs_runtime_update(
 		long thread_index;
 
 #ifdef HALO_LINUX
+		h2_scripts_split_mark(-1);
 		/* port (Halo 2 levels): Halo 2 makes every startup, dormant and
 		continuous script's thread at map start in script order and keeps it
 		when the script ends (halo2-decompiled unknown_209520.cpp 0x2090a0,
@@ -2500,10 +2501,14 @@ void hs_runtime_update(
 #endif
 		}
 
+#ifdef HALO_LINUX
+		h2_scripts_split_mark(_hs_split_threads);
+#endif
 		object_list_gc();
 		if (!console_command_running && game_time_get()%16==0)
 			hs_node_gc();
 #ifdef HALO_LINUX
+		h2_scripts_split_mark(_hs_split_list_gc);
 		/* port: a Halo 2 level's script counts (h2_scripts.c) */
 		h2_scripts_update();
 #endif

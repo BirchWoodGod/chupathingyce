@@ -69,6 +69,74 @@ volatile unsigned long long halo_tick_sound_us;
 volatile unsigned long halo_tick_sound_ticks;
 unsigned long long vita_host_time_us(void);
 
+/* (perf/h2-tick-gap) HALO_TICK_PROFILE: the update's time on this thread
+by step, every 300 updates as "tick-thread (ms/tick)": what the tick's
+sections (game.c), tick-run and tick-run-after (game_time.c) leave out -
+the epoch's begin, game_time_update as a whole, the lights' and decals'
+upkeep, the poses' capture, the sound manager, and the publish to the
+game's thread. ms a game tick, as the frame-timing line's "ms/tick" */
+enum { _split_epoch, _split_update, _split_lights, _split_decals, _split_poses, _split_sound, _split_publish,
+	NUMBER_OF_TICK_SPLITS };
+static const char *const tick_split_names[NUMBER_OF_TICK_SPLITS] = { "epoch_begin", "game_time_update",
+	"lights_unattached", "decals_update", "poses_capture", "sound_render", "publish" };
+static unsigned long long tick_split_us[NUMBER_OF_TICK_SPLITS], tick_split_last;
+static unsigned long tick_split_updates, tick_split_ticks;
+static int tick_split_enabled = -1;
+/* the thread's own run time over the same updates (the kernel's: the
+Vita's runClocks, Linux's thread CPU clock): the wall time over it is time
+another thread had this core - the "preempted" figure */
+unsigned long long vita_host_thread_run_us(void) __attribute__((weak));
+static unsigned long long tick_split_run_us, tick_split_run_last;
+
+static void tick_split_mark(int step)
+{
+	unsigned long long now;
+
+	if (tick_split_enabled < 0)
+	{
+		const char *setting = getenv("HALO_TICK_PROFILE");
+
+		tick_split_enabled = setting && atoi(setting) != 0 && vita_host_time_us != NULL;
+	}
+	if (tick_split_enabled <= 0)
+		return;
+	now = vita_host_time_us();
+	if (step >= 0)
+		tick_split_us[step] += now - tick_split_last;
+	else if (vita_host_thread_run_us)
+		tick_split_run_last = vita_host_thread_run_us();
+	if (step == NUMBER_OF_TICK_SPLITS - 1 && vita_host_thread_run_us)
+		tick_split_run_us += vita_host_thread_run_us() - tick_split_run_last;
+	tick_split_last = now;
+}
+
+static void tick_split_report(unsigned long ticks)
+{
+	if (tick_split_enabled <= 0)
+		return;
+	tick_split_ticks += ticks;
+	if (++tick_split_updates >= 300)
+	{
+		char line[384];
+		int n = 0, step;
+		double per = tick_split_ticks ? (double)tick_split_ticks : 1.0;
+		unsigned long long total = 0;
+
+		for (step = 0; step < NUMBER_OF_TICK_SPLITS; step++)
+		{
+			n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %.3f", tick_split_names[step], tick_split_us[step] / 1000.0 / per);
+			total += tick_split_us[step];
+			tick_split_us[step] = 0;
+		}
+		platform_log("tick-thread (ms/tick): %lu updates %lu ticks | total %.3f, run %.3f, preempted %.3f |%s",
+			tick_split_updates, tick_split_ticks, total / 1000.0 / per,
+			vita_host_thread_run_us ? tick_split_run_us / 1000.0 / per : -1.0,
+			vita_host_thread_run_us && total > tick_split_run_us ? (total - tick_split_run_us) / 1000.0 / per : 0.0, line);
+		tick_split_updates = tick_split_ticks = 0;
+		tick_split_run_us = 0;
+	}
+}
+
 /* (port) The waits between the game's thread and the tick (Sierra-III's
 handoff, Oct 21 2026, for the battery): a short spin for the near misses,
 then asleep until the other side's publish wakes it, so an idle core rests
@@ -324,7 +392,9 @@ static void *tick_thread(void *unused)
 		tick_wait(tick_requested, 500, "the tick waiting for work", TICK_WAITER);
 		delta = pending_delta;
 		tick_began_us = tick_clock_us();
+		tick_split_mark(-1);
 		halo_epoch_begin();
+		tick_split_mark(_split_epoch);
 		{
 			unsigned long long before = vita_host_time_us ? vita_host_time_us() : 0;
 			unsigned long long ticks_us_before = halo_game_ticks_us;
@@ -337,15 +407,19 @@ static void *tick_thread(void *unused)
 			halo_mt_spin_tick_begin();
 			game_time_update(delta);
 			halo_mt_spin_tick_end();
+			tick_split_mark(_split_update);
 			/* (what lights_preprocess_scene and rasterizer_frame_begin do
 			unthreaded: the render deleting the retired lights crashed the
 			tick walking them, and its decal deletes raced the tick's
 			inserts) */
 			lights_update_unattached();
+			tick_split_mark(_split_lights);
 			rasterizer_decals_update_for_frame();
+			tick_split_mark(_split_decals);
 			finished_elapsed = halo_game_time_last_elapsed();
 			finished_fraction = game_time_get_tick_fraction();
 			render_tick_poses_capture();
+			tick_split_mark(_split_poses);
 			if (halo_trace_active && halo_trace_active())
 				platform_log("trace: tick updated");
 			/* the sound manager's frame update, with the game state it
@@ -378,9 +452,12 @@ static void *tick_thread(void *unused)
 			}
 		}
 		tick_finished_us = tick_clock_us();
+		tick_split_mark(_split_sound);
 		tick_publish_begin();
 		__atomic_store_n(&finished, finished + 1, __ATOMIC_RELEASE);
 		tick_publish_end(GAME_WAITER);
+		tick_split_mark(_split_publish);
+		tick_split_report((unsigned long)(finished_elapsed > 0 ? finished_elapsed : 0));
 	}
 	return NULL;
 }

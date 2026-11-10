@@ -4840,13 +4840,64 @@ boolean h2_scripts_object_hidden(
 	return FALSE;
 }
 
+/* (perf/h2-tick-gap) HALO_TICK_PROFILE: hs_update's time by part - the
+script threads' walk and the lists' collection (hs_runtime.c), then this
+update's Halo 2 systems - every 300 ticks, "hs-split (ms/tick)" */
+static const char *const hs_split_names[NUMBER_OF_HS_SPLITS] = { "threads", "list_gc", "h2_ai", "dialogue",
+	"kill_volumes", "devices", "out_of_world", "triggers", "skulls", "cinematics", "variables", "rest" };
+static unsigned long long hs_split_us[NUMBER_OF_HS_SPLITS], hs_split_last;
+static unsigned long hs_split_ticks;
+static int hs_split_enabled = -1;
+
+void h2_scripts_split_mark(int step)
+{
+	unsigned long long now;
+
+	if (hs_split_enabled < 0)
+	{
+		const char *setting = getenv("HALO_TICK_PROFILE");
+
+		hs_split_enabled = setting && atoi(setting) != 0;
+	}
+	if (hs_split_enabled <= 0)
+		return;
+	now = vita_host_time_us();
+	if (step >= 0 && step < NUMBER_OF_HS_SPLITS)
+		hs_split_us[step] += now - hs_split_last;
+	hs_split_last = now;
+}
+
+static void hs_split_report(void)
+{
+	if (hs_split_enabled <= 0)
+		return;
+	if (++hs_split_ticks >= 300)
+	{
+		char line[400];
+		int n = 0, step;
+		unsigned long long total = 0;
+
+		for (step = 0; step < NUMBER_OF_HS_SPLITS; step++)
+		{
+			n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %.3f", hs_split_names[step], hs_split_us[step] / 1000.0 / hs_split_ticks);
+			total += hs_split_us[step];
+			hs_split_us[step] = 0;
+		}
+		platform_log("hs-split (ms/tick): total %.3f |%s", total / 1000.0 / hs_split_ticks, line);
+		hs_split_ticks = 0;
+	}
+}
+
 void h2_scripts_update(void)
 {
 	long time;
 
 	/* (the AI's orders and command scripts: h2_ai.c; its dialogue's delays, h2_dialogue.c) */
+	h2_scripts_split_mark(-1);
 	h2_ai_update();
+	h2_scripts_split_mark(_hs_split_h2_ai);
 	h2_dialogue_update();
+	h2_scripts_split_mark(_hs_split_dialogue);
 	/* (the scenario's kill triggers: a level with no scripts has them too -
 	Lockout's pit) */
 	kill_volumes_defaults();
@@ -4854,23 +4905,32 @@ void h2_scripts_update(void)
 	{
 		if (h2_scripts_globals.kill_volume_count)
 			kill_volumes_update();
+		h2_scripts_split_mark(_hs_split_kill_volumes);
+		hs_split_report();
 		return;
 	}
 	device_animations_update();
+	h2_scripts_split_mark(_hs_split_devices);
 	/* (a campaign level's: a multiplayer game's rules keep their own) */
 	if (!game_engine_running())
 		players_out_of_world_update();
+	h2_scripts_split_mark(_hs_split_out_of_world);
 	/* (tests, HALO_NAMES_LOG: what the scripts make and destroy, a local
 	game's - a network game's host logs it as it sends it) */
 	if (game_connection() == _game_connection_local && getenv("HALO_NAMES_LOG") && game_time_get() % 15 == 0)
 		network_coop_names_log("local");
 	if (h2_scripts_globals.kill_volume_count)
 		kill_volumes_update();
+	h2_scripts_split_mark(_hs_split_kill_volumes);
 	held_triggers_update();
+	h2_scripts_split_mark(_hs_split_triggers);
 	h2_skulls_update();
+	h2_scripts_split_mark(_hs_split_skulls);
 	h2_cinematics_update();
+	h2_scripts_split_mark(_hs_split_cinematics);
 	if (h2_scripts_globals.variable_count)
 		object_variables_update();
+	h2_scripts_split_mark(_hs_split_variables);
 	if (h2_scripts_globals.hud_fade_pending && game_time_get() >= h2_scripts_globals.hud_fade_at)
 	{
 		h2_scripts_globals.hud_fade_pending = FALSE;
@@ -4886,6 +4946,8 @@ void h2_scripts_update(void)
 			report("so far");
 		}
 	}
+	h2_scripts_split_mark(_hs_split_rest);
+	hs_split_report();
 }
 
 void h2_scripts_dispose_from_old_map(void)

@@ -145,6 +145,7 @@ as silence.
 #include "../src/h2_sound_codec.h"
 #include "../src/fsb_celt.h"
 #include "h2_sound.h"
+#include "frame_timing.h"
 #include "mcc_sound.h"
 #include "../src/port_config.h"
 
@@ -1814,6 +1815,27 @@ static boolean waiting_ready(long index)
 	return TRUE;
 }
 
+/* (with the lock held) whether the background's prefill waits for the game:
+the game runs over its frame budget (the last 30 frames' average,
+frame_timing.c) and there is prefill work left; see the decoder's loop */
+void vita_host_sleep_us(unsigned long microseconds) __attribute__((weak));
+static boolean prefill_busy(void)
+{
+	static long busy_ms = -1;
+	float frame_ms, tick_ms, render_ms;
+
+	if (busy_ms < 0)
+		busy_ms = setting_get("HALO_SOUND_CACHE_PREFILL_BUSY_MS", 34);
+	if (busy_ms <= 0 || !vita_host_sleep_us || custom_edition_sounds_globals.cache_state != _sound_cache_open ||
+		!custom_edition_sounds_globals.writable || custom_edition_sounds_globals.stopping ||
+		custom_edition_sounds_globals.background_cursor >= custom_edition_sounds_globals.entry_count)
+	{
+		return FALSE;
+	}
+	halo_frame_timing_recent(&frame_ms, &tick_ms, &render_ms);
+	return frame_ms > (float)busy_ms;
+}
+
 /* (with the lock held) the background's next permutation: the shortest
 whose entry is empty and that has not failed */
 static boolean background_next(struct waiting_sound *sound)
@@ -1905,6 +1927,23 @@ static void *decoder_thread(void *parameter)
 		}
 		if (custom_edition_sounds_globals.waiting_count == 0)
 		{
+			/* (perf/h2-tick-gap) the background's prefill held while the
+			game runs over its frame budget: on the dev Vita it decoded
+			27-62 ms of CPU a frame through Cairo's fights (894 of 2212
+			permutations held), beside the render worker or the tick on
+			their cores, sharing their memory bus and the card. What a
+			sound needs now (the waiting list) is never held. Looked at
+			again every 250 ms. HALO_SOUND_CACHE_PREFILL_BUSY_MS=<ms> (the
+			recent frame's average over which it waits; default 34 = under
+			~29 fps; 0: as before, whatever the frame) */
+			if (prefill_busy())
+			{
+				pthread_mutex_unlock(&custom_edition_sounds_globals.lock);
+				if (vita_host_sleep_us)
+					vita_host_sleep_us(250000);
+				pthread_mutex_lock(&custom_edition_sounds_globals.lock);
+				continue;
+			}
 			if (!background_next(&sound))
 			{
 				halo_cond_wait(&custom_edition_sounds_globals.wake, &custom_edition_sounds_globals.lock);

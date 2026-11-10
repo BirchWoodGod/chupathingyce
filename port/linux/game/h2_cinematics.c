@@ -2632,6 +2632,42 @@ void h2_cinematics_update(void)
 		}
 	}
 
+	/* (perf/h2-tick-gap, HALO_TICK_PROFILE) every 300 ticks: the animated
+	objects, how many are looped / device-driven / active (objects_update
+	recomputes an active object's node matrices after this), the
+	set_positions a tick, and objects.c's node matrix computes a tick with
+	the repeats within a tick */
+	{
+		extern unsigned long object_node_compute_census[2];
+		static int census_on = -1;
+		static unsigned long ticks, positions, looped, driven, active, animated;
+
+		if (census_on < 0)
+			census_on = getenv("HALO_TICK_PROFILE") && atoi(getenv("HALO_TICK_PROFILE"));
+		if (census_on > 0)
+		{
+			for (i = 0; i < h2_cine.object_count; i++)
+			{
+				struct object_animation *a = &h2_cine.objects[i];
+				struct object_header_datum *header = object_try_and_get(a->object_index) ? object_header_get(a->object_index) : NULL;
+
+				animated++;
+				looped += a->loop != 0;
+				driven += a->device_driven != 0;
+				active += header && TEST_FLAG(header->flags, _object_header_active_bit);
+				positions += !a->device_driven;
+			}
+			if (++ticks >= 300)
+			{
+				platform_log("h2 cinematics census (a tick): %.1f animated objects (%.1f looped, %.1f device-driven, %.1f active), "
+					"%.1f set_positions | node matrix computes %.1f, %.1f of them an object's second this tick",
+					animated / 300.0, looped / 300.0, driven / 300.0, active / 300.0, positions / 300.0,
+					object_node_compute_census[0] / 300.0, object_node_compute_census[1] / 300.0);
+				ticks = positions = looped = driven = active = animated = 0;
+				object_node_compute_census[0] = object_node_compute_census[1] = 0;
+			}
+		}
+	}
 	for (i = 0; i < h2_cine.object_count;)
 	{
 		struct object_animation *a = &h2_cine.objects[i];
