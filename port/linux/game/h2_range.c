@@ -1355,7 +1355,7 @@ struct test_watch
 {
 	char name[32];
 	int seconds, every;
-	int see, flee, unflee, kill, kill2, shoot2, shoot;
+	int see, flee, unflee, kill, kill2, shoot2, shoot, shootn, shot;
 	char other[48];
 	long start;
 	real_point3d last;
@@ -1494,8 +1494,9 @@ static boolean test_watch_squad_update(void)
 				struct actor_datum *leader = (struct actor_datum *)datum_try_and_get(actor_data, others[k]);
 				struct object_datum *unit = leader && leader->meta.unit_index != NONE ? object_try_and_get(leader->meta.unit_index) : NULL;
 
-				if (unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+				if (unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit) && (W.shootn < 0 || W.shot < W.shootn))
 				{
+					W.shot++;
 					object_deplete_shield(leader->meta.unit_index);
 					object_deplete_body(leader->meta.unit_index);
 					break;
@@ -2022,7 +2023,8 @@ static boolean line_start(char const *line)
 		memset(&W, 0, sizeof(W));
 		W.seconds = 20;
 		W.every = 3;
-		W.see = W.flee = W.unflee = W.kill = W.kill2 = W.shoot2 = W.shoot = -1;
+		W.see = W.flee = W.unflee = W.kill = W.kill2 = W.shoot2 = W.shoot = W.shootn = -1;
+		W.shot = 0;
 		if (sscanf(line, "%*s %31s %d", W.name, &W.seconds) < 1)
 			return FALSE;
 		if ((k = (char *)arg_value(line, "see=")) != NULL)
@@ -2039,6 +2041,8 @@ static boolean line_start(char const *line)
 			W.shoot2 = atoi(k);
 		if ((k = (char *)arg_value(line, "shoot=")) != NULL)
 			W.shoot = atoi(k);
+		if ((k = (char *)arg_value(line, "shootn=")) != NULL)
+			W.shootn = atoi(k);
 		if ((k = (char *)arg_value(line, "other=")) != NULL)
 			sscanf(k, "%47s", W.other);
 		if ((k = (char *)arg_value(line, "every=")) != NULL && atoi(k) > 0)
