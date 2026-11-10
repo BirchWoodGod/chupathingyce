@@ -627,6 +627,7 @@ struct object_made
 	recharge times (0x94-0x9C) - the Enforcer's frontal shields' 50, 7 s, 1 s) */
 	float shield_vitality, shield_minimum_stun_damage, shield_stun_time, shield_recharge_time;
 	unsigned long shield_material;
+	boolean unit_child;         /* (a character variant's child object - the Enforcer's frontal shields) */
 	boolean explosive;
 	/* (an explosive's stages, h2_explosive_port: read in object_read) */
 	float stage_health[3], stage_fuse[3], death_delay;
@@ -11779,6 +11780,17 @@ permutation's BSPs of each region; a BSP of a node Halo 2 rotates from
 the object's frame left out (its 2D BSPs would not hold), one it moves
 moved (the render model's node, the inverse of its inverse at 0x2C) */
 H2_ALIGN static void explosive_port_write(struct region *r, unsigned long root, struct object_made const *object);
+/* (whether a level object carries its Halo 2 shield: the characters' variant
+child objects - the Enforcer's frontal shields. Every other shielded object
+(06a's door piston and plug absorbers, 50 points; antennae, a Phantom's
+interior) only with HALO_H2_OBJECT_SHIELDS_ALL=1: 06a's pistons open when a
+switch is pressed or their absorber's shield is down (open_piston_ins), and
+the campaign harness presses no switches - without a shield the absorbers
+read 0 and the doors open, as before) */
+H2_ALIGN static boolean object_shielded(struct object_made const *object)
+{
+	return object->shield_vitality > 0.0f && (object->unit_child || getenv("HALO_H2_OBJECT_SHIELDS_ALL"));
+}
 
 H2_ALIGN static long variant_permutation_index(struct h2_cache *cache, struct object_made const *variant, unsigned long region,
 	unsigned long permutations, long permutation_count, unsigned long size);
@@ -11841,7 +11853,7 @@ H2_ALIGN static boolean object_collision_write(struct build *build, struct regio
 	stunned 7 s after a hit and recharge in 1 s; their sections absorb body
 	damage, so spent they still stop rounds. Its depleted (and damaged,
 	recharging) effect: h2_effects.c. HALO_H2_NO_OBJECT_SHIELDS: none) */
-	if (object->shield_vitality > 0.0f)
+	if (object_shielded(object))
 	{
 		char material[64];
 		short type = NONE;
@@ -16041,9 +16053,12 @@ H2_ALIGN static void objects_gather(struct build *build)
 					long child = h2_cache_reference(cache, children + 0x10 * (unsigned long)c + 8);
 					struct h2_cache_tag ct;
 
+					long made = NONE;
+
 					if (child != NONE && h2_cache_tag_get(cache, child, &ct) && ct.group_tag == 'scen' &&
-						object_for(build, child, FALSE, 0) != NONE)
+						(made = object_for(build, child, FALSE, 0)) != NONE)
 					{
+						build->objects[made].unit_child = TRUE;
 						platform_log("h2 level: %s's variant child object %s made", h2_bipeds_source_name(b),
 							h2_cache_tag_name(cache, child));
 					}
