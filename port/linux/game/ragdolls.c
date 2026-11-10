@@ -1795,6 +1795,14 @@ static void ragdoll_release(
 	if (VALID_INDEX(absolute_index, MAXIMUM_OBJECTS_PER_MAP) && ragdoll_slot_by_object[absolute_index] == slot + 1)
 		ragdoll_slot_by_object[absolute_index] = 0;
 	ragdoll_jolt_release(ragdoll);
+	/* (its body drawn by its animation again: woken, if Halo 2's object
+	sleep had it asleep on the ragdoll's pose) */
+	if (reason != _ragdoll_released_map && object_try_and_get(ragdoll->object_index))
+	{
+		extern void h2_object_sleep_wake(long object_index);
+
+		h2_object_sleep_wake(ragdoll->object_index);
+	}
 	ragdoll->state = _ragdoll_free;
 	ragdoll->object_index = NONE;
 	ragdoll_stats.released[reason]++;
@@ -3666,6 +3674,11 @@ void ragdolls_note_damage(
 			ragdoll->awake_ticks = 0;
 			ragdoll->woken = ++ragdoll_sequence;
 			ragdoll_stats.woken++;
+			{
+				extern void h2_object_sleep_wake(long object_index);
+
+				h2_object_sleep_wake(object_index);
+			}
 			for (index = 0; index < ragdoll->particle_count; index++)
 				ragdoll->particles[index].previous = ragdoll->particles[index].position;
 			if (ragdolls_log_level())
@@ -3876,6 +3889,11 @@ void ragdolls_tick(
 			ragdoll->awake_ticks = 0;
 			ragdoll->woken = ++ragdoll_sequence;
 			ragdoll_stats.woken++;
+			{
+				extern void h2_object_sleep_wake(long object_index);
+
+				h2_object_sleep_wake(ragdoll->object_index);
+			}
 			if (ragdolls_log_level())
 				platform_log("ragdolls: %08lx woken by something moving", (unsigned long)ragdoll->object_index);
 		}
@@ -3952,6 +3970,17 @@ boolean ragdolls_object_has_pose(
 {
 	/* (a moving physics prop too: its poses copied, ragdolls_props.c) */
 	return ragdoll_of_object(object_index) != NULL || ragdolls_props_object_moving(object_index);
+}
+
+/* (Halo 2's object sleep, h2_object_sleep.c: a dead biped is woken while
+its havok bodies are active (0xbc5e0 clears physics_disabled) - here, while
+its ragdoll is awake; a kept one asleep holds its pose with no update) */
+boolean ragdolls_object_awake(
+	long object_index)
+{
+	struct ragdoll const *ragdoll = ragdoll_of_object(object_index);
+
+	return (ragdoll && ragdoll->state == _ragdoll_awake) || ragdolls_props_object_moving(object_index);
 }
 
 boolean ragdolls_pose_override(
