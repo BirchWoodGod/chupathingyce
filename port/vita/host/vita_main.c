@@ -155,6 +155,20 @@ void vita_host_thread_priority_set(int priority)
 }
 
 /* (mt_spin.c) the calling thread's priority now (64..191), -1 unknown */
+/* (mt_spin.c) the calling thread's id, and another thread's priority set by
+it: the tick raises a helper it waits for to its own priority until the
+helper's item ends (ptick.c) */
+long vita_host_thread_self_id(void)
+{
+	return (long)sceKernelGetThreadId();
+}
+
+void vita_host_thread_priority_set_other(long id, int priority)
+{
+	if (priority >= 64 && priority <= 191)
+		sceKernelChangeThreadPriority((SceUID)id, priority);
+}
+
 int vita_host_thread_priority_get(void)
 {
 	SceKernelThreadInfo info;

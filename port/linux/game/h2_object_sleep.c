@@ -47,6 +47,7 @@ HALO_H2_OBJECT_SLEEP=0: the old behaviour (every root updated). */
 #include "game/game.h"
 #include "h2_rules.h"
 #include "h2_object_sleep.h"
+#include "ptick.h" /* (port) the parallel tick: the slot is tree state */
 #include "ragdolls.h"
 
 #include <stdlib.h>
@@ -225,12 +226,51 @@ void h2_object_sleep_wake(
 	long object_index)
 {
 	struct sleep_slot *slot;
+	long root;
 
 	if (object_index == NONE || !h2_object_sleep_active())
 		return;
-	slot = sleep_slot_get(sleep_root_of(object_index));
+	root = sleep_root_of(object_index);
+	/* (ptick.h) the root's slot is its tree's state: a speculating thread may
+	wake its own root only (a wake of another is a write into that tree); the
+	serial side's wake of a root with a pending speculation drops that
+	speculation first (the read hook's lazy flush), as any write into it */
+	if (halo_ptick_speculating)
+	{
+		if (HALO_PTICK_SPECULATING())
+		{
+			if (!halo_ptick_in_tree(root))
+				halo_ptick_guard(_ptick_abort_other, "sleep wake other");
+		}
+		else
+			halo_ptick_read_note(root);
+	}
+	slot = sleep_slot_get(root);
 	if (slot)
 		slot->flags |= FLAG(_sleep_awake_bit) | FLAG(_sleep_woken_bit);
+}
+
+/* (ptick.c) a root's sleep slot, for the tree's snapshot: NULL when the rule
+is off or the object has none */
+void *halo_ptick_sleep_slot(long object_index, long *size)
+{
+	struct sleep_slot *slot;
+
+	*size = 0;
+	if (object_index == NONE || !h2_object_sleep_active())
+		return NULL;
+	slot = sleep_slot_get(object_index);
+	if (slot)
+		*size = sizeof(*slot);
+	return slot;
+}
+
+/* (ptick.c) the serial loop's bracket before a root's update, done again
+before a speculation's run and before a serial rerun after a restore */
+void halo_ptick_sleep_begin(long object_index)
+{
+	if (object_index != NONE && h2_object_sleep_active())
+		h2_object_sleep_begin(object_index);
 }
 
 boolean h2_object_sleep_woken(

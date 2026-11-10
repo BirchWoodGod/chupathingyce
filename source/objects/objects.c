@@ -5186,6 +5186,11 @@ static boolean object_update(
 			if (header->type == _object_type_machine)
 			{
 				extern void ragdolls_props_swing_nodes_apply(long object_index);
+
+				/* (ptick.h) the props world is one (ragdolls_props.c): a helper
+				leaves a prop's swing to the serial run on the tick's thread */
+				if (halo_ptick_speculating && halo_ptick_guard_on_helper(_ptick_abort_other, "props swing"))
+					return FALSE;
 				extern void h2_machine_riders_end(long machine_index);
 
 				/* (a swinging prop's nodes where it is drawn: its collision
@@ -6465,7 +6470,16 @@ void objects_update(
 
 			if (halo_ptick_pending_root(i, &pending_index, &pending_type))
 			{
-				objects_hitch_object_update(pending_index, pending_type);
+				/* (Halo 2's object sleep: begin ran at the speculation; a rerun
+				does it again inside; the decision at this, its serial point) */
+				if (objects_sleep_rule)
+				{
+					boolean pending_active = objects_hitch_object_update(pending_index, pending_type);
+
+					h2_object_sleep_end(pending_index, pending_active);
+				}
+				else
+					objects_hitch_object_update(pending_index, pending_type);
 				++i;
 				continue;
 			}

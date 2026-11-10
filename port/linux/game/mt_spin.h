@@ -53,6 +53,10 @@ void halo_mt_spin_join_wait(void);
 void halo_mt_spin_pause(void);
 void halo_mt_spin_resume(void);
 
+/* (ptick.c) a helper the phase's owner waits for, raised to the owner's
+priority (on) and put back (off); nothing on a host without the primitive */
+void halo_mt_spin_helper_boost(int thread_index, int on);
+
 /* HALO_MT_SPIN_LOG=1: the phases' counts logged every 300 ticks */
 void halo_mt_spin_stats_tick(void);
 
