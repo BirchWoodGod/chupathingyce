@@ -11444,6 +11444,31 @@ static struct unit_h2_overlays *unit_h2_overlays_get(
 	return overlays;
 }
 
+/* (ptick.c) a unit's overlays entry, for its tree's snapshot: the overlays
+are advanced by the unit's update every tick and kept HERE, outside the game
+state - a speculative update of the unit that is not kept must put them
+back with the rest of the tree (01b parted from the serial tick at the
+first melee whose legs animation a dropped speculation had advanced once
+more). NULL for a unit whose graph has no Halo 2 overlays: nothing is ever
+made for it. */
+void *halo_ptick_unit_overlays_slot(long object_index, long *size)
+{
+	long absolute_index = object_index != NONE ? DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) : NONE;
+	struct object_datum *object;
+
+	*size = 0;
+	if (absolute_index < 0 || absolute_index >= UNIT_H2_OVERLAYS_MAXIMUM_UNITS)
+		return NULL;
+	object = object_try_and_get(object_index);
+	if (!object || !TEST_FLAG(_object_mask_unit, object->object.type))
+		return NULL;
+	if (unit_h2_overlays[absolute_index].unit_index != object_index &&
+		!unit_h2_graph(unit_definition_get(object->definition_index)->object.animation_graph.index))
+		return NULL;
+	*size = sizeof(unit_h2_overlays[absolute_index]);
+	return &unit_h2_overlays[absolute_index];
+}
+
 /* whether a graph is a made Halo 2 level's player graph (h2_biped.c's
 "h2\\characters\\<name>_mp\\<name>") */
 static boolean unit_h2_graph(
