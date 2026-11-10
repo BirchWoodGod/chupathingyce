@@ -2186,6 +2186,8 @@ struct rt_squad
 	unsigned long active_areas;
 	long follow_time;
 	short follow_order;
+	boolean secondary;    /* (squad +0x60: its order's secondary area set is its areas) */
+	boolean active_secondary; /* (the set active_areas was made from) */
 	long ending_true_since[RT_MAXIMUM_ENDINGS];
 	/* (Halo 2's squad +0x62/+0x64/+0x66: an order an ending chose that waits
 	for its delay - the order, its countdown in ticks (less two seconds each
@@ -2279,6 +2281,15 @@ struct rt_order
 	real follow_radius;
 	short area_count;     /* (its primary area set's) */
 	struct rt_area areas[RT_MAXIMUM_ORDER_AREAS];
+	/* (its secondary area set, 0x5C, and the trigger that moves its squad to
+	it, 0x64 - combination, dialogue type, triggers: halo2-decompiled
+	unknown_2003a0.cpp 0x202be0; a squad's areas then the secondary ones,
+	squad +0x60, until it is given an order again, 0x202e90) */
+	short area2_count;
+	struct rt_area areas2[RT_MAXIMUM_ORDER_AREAS];
+	short secondary_combination, secondary_dialogue, secondary_trigger_count;
+	short secondary_triggers[RT_MAXIMUM_ENDING_TRIGGERS];
+	unsigned long secondary_trigger_flags[RT_MAXIMUM_ENDING_TRIGGERS];
 	short ending_count;
 	struct rt_ending endings[RT_MAXIMUM_ENDINGS];
 };
@@ -2542,7 +2553,7 @@ static struct
 	short actor_bsp[RT_MAXIMUM_ACTORS];
 	long actor_bsp_datum[RT_MAXIMUM_ACTORS];
 	long go_to_arrived, go_to_timed_out, go_to_glides;
-	long turrets_deployed, script_grenades, units_attached, follow_updates, follow_positions_cleared, player_vehicle_boardings;
+	long turrets_deployed, script_grenades, units_attached, follow_updates, follow_positions_cleared, secondary_sets, player_vehicle_boardings;
 	long actor_index_counts, actor_index_actions; /* (calls naming one actor: ai_index_names_actor) */
 	/* (HALO_H2_AI_STUCK: actors on foot that mean to move and do not, by place) */
 	struct { real_point3d at; long time; short stuck; } stuck_watch[RT_MAXIMUM_ACTORS];
@@ -3315,10 +3326,10 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 		stuck_report();
 	if (rt.loaded)
 		platform_log("h2 ai: %s left: %ld squads placed, %ld died (%ld by players, %ld by the AI), players killed %ld, %ld command scripts run, %ld orders given (%ld unknown), %ld orders ended, "
-			"cs_go_to %ld arrived %ld failed (no path), %ld waited past 30 s; %ld charge berserks; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates (%ld positions let go), %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard; one-actor ai indices: %ld counts, %ld actions; disposal: %ld actors, %ld vehicles erased, %ld kept a pass; ai_erase: %ld squad vehicles",
+			"cs_go_to %ld arrived %ld failed (no path), %ld waited past 30 s; %ld charge berserks; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates (%ld positions let go), %ld secondary area sets, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard; one-actor ai indices: %ld counts, %ld actions; disposal: %ld actors, %ld vehicles erased, %ld kept a pass; ai_erase: %ld squad vehicles",
 			rt.map_name, rt.placed, rt.deaths, rt.kills_by_player, rt.kills_by_ai, rt.player_deaths,
 			rt.command_scripts_run, rt.orders_set, rt.orders_unknown,
-			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.go_to_long_waits, rt.charge_berserks, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.follow_positions_cleared, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
+			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.go_to_long_waits, rt.charge_berserks, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.follow_positions_cleared, rt.secondary_sets, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
 			rt_dialogue.played, rt_dialogue.not_played, rt.actor_index_counts, rt.actor_index_actions, rt.disposed_actors, rt.disposed_vehicles, rt.disposal_kept, rt.squad_vehicles_erased);
 	if (rt.loaded && rt.cs_in_actor)
 		platform_log("h2 ai: %s left: command scripts in their actor's update: %ld thread runs (%ld of actors this engine did not update), %ld scripts returned there, %ld aborted there, %ld due threads left unrun; "
@@ -3730,8 +3741,9 @@ H2_ALIGN void h2_ai_map_loaded(
 			and its areas: h2_ai_firing_position_allowed) */
 			{
 				unsigned char const *order = h2_cache_at(cache, elements + H2_ORDER_SIZE * i, H2_ORDER_SIZE);
-				long area_count = 0, a, zone_count = 0;
-				unsigned long areas = 0, zones = 0;
+				long area_count = 0, a, zone_count = 0, trigger_count = 0, t;
+				unsigned long areas = 0, zones = 0, triggers = 0;
+				int set;
 
 				if (order)
 				{
@@ -3741,9 +3753,12 @@ H2_ALIGN void h2_ai_map_loaded(
 					rt.orders[i].follow_squad = get16(order + 0x4E);
 					rt.orders[i].follow_radius = getf(order + 0x50);
 				}
-				if (h2_cache_block(cache, elements + H2_ORDER_SIZE * i + 0x54, 8, &area_count, &areas) &&
+				for (set = 0; set < 2; set++)
+				if (h2_cache_block(cache, elements + H2_ORDER_SIZE * i + (set ? 0x5C : 0x54), 8, &area_count, &areas) &&
 					h2_cache_block(cache, scenario.address + H2S_ZONES, H2_ZONE_SIZE, &zone_count, &zones))
 				{
+					struct rt_area *out = set ? rt.orders[i].areas2 : rt.orders[i].areas;
+
 					for (a = 0; a < area_count && a < RT_MAXIMUM_ORDER_AREAS; a++)
 					{
 						unsigned char const *entry = h2_cache_at(cache, areas + 8 * a, 8);
@@ -3757,18 +3772,45 @@ H2_ALIGN void h2_ai_map_loaded(
 							area >= 0 && area < zone_area_count &&
 							(block = h2_cache_at(cache, zone_areas + H2_AREA_SIZE * area, H2_AREA_SIZE)) != NULL)
 						{
-							rt.orders[i].areas[a].centre.x = getf(block + 0x24);
-							rt.orders[i].areas[a].centre.y = getf(block + 0x28);
-							rt.orders[i].areas[a].centre.z = getf(block + 0x2C);
-							rt.orders[i].areas[a].radius = getf(block + 0x34);
+							out[a].centre.x = getf(block + 0x24);
+							out[a].centre.y = getf(block + 0x28);
+							out[a].centre.z = getf(block + 0x2C);
+							out[a].radius = getf(block + 0x34);
 						}
-						rt.orders[i].areas[a].type = entry ? get16(entry) : 0;
-						rt.orders[i].areas[a].zone = zone;
-						rt.orders[i].areas[a].area = area;
-						rt.orders[i].area_count = (short)(a + 1);
+						out[a].type = entry ? get16(entry) : 0;
+						out[a].zone = zone;
+						out[a].area = area;
+						if (set)
+							rt.orders[i].area2_count = (short)(a + 1);
+						else
+							rt.orders[i].area_count = (short)(a + 1);
 					}
 					if (area_count > RT_MAXIMUM_ORDER_AREAS)
 						platform_log("h2 ai: order %s has %ld areas (%d kept)", rt.orders[i].name, area_count, (int)RT_MAXIMUM_ORDER_AREAS);
+				}
+				/* (the secondary set's trigger: its first element - 0xC: combination,
+				dialogue type, triggers (8: flags, trigger) -, 0x202be0) */
+				if (h2_cache_block(cache, elements + H2_ORDER_SIZE * i + 0x64, 0x0C, &trigger_count, &triggers) && trigger_count > 0)
+				{
+					unsigned char const *head = h2_cache_at(cache, triggers, 0x0C);
+					long count;
+					unsigned long list;
+
+					if (head)
+					{
+						rt.orders[i].secondary_combination = get16(head);
+						rt.orders[i].secondary_dialogue = get16(head + 2);
+						count = (long)get32(head + 4);
+						list = get32(head + 8);
+						rt.orders[i].secondary_trigger_count = (short)MAX(0, MIN(count, (long)RT_MAXIMUM_ENDING_TRIGGERS));
+						for (t = 0; t < rt.orders[i].secondary_trigger_count; t++)
+						{
+							unsigned char const *r = h2_cache_at(cache, list + 8 * t, 8);
+
+							rt.orders[i].secondary_trigger_flags[t] = r ? get32(r) : 0;
+							rt.orders[i].secondary_triggers[t] = r ? get16(r + 4) : NONE;
+						}
+					}
 				}
 			}
 			if (!h2_cache_block(cache, elements + H2_ORDER_SIZE * i + 0x74, H2_ORDER_ENDING_SIZE, &ending_count, &endings))
@@ -5352,7 +5394,7 @@ old order's positions - Halo 2's ridge Marines move to allies_lz_entry_ledge's a
 Its positions are written, with a free letter, over those of orders no squad of the encounter holds now (and
 past its count): the letter, NONE when none is free or the order has no positions. Each paged-out position
 left gets FIRING_POSITION_PAGED_OUT_LETTER and order 0 ("none") */
-H2_ALIGN static short encounter_order_page_in(short encounter_index, short order)
+H2_ALIGN static short encounter_order_page_in(short encounter_index, short order, boolean secondary, short given_letter)
 {
 	struct scenario *scenario = global_scenario_get();
 	struct encounter_definition *encounter;
@@ -5375,7 +5417,8 @@ H2_ALIGN static short encounter_order_page_in(short encounter_index, short order
 	{
 		short o = rt.squads[x].order != NONE ? rt.squads[x].order : rt.squads[x].initial_order;
 
-		if (rt.squads[x].encounter == encounter_index && o >= 0 && o < rt.order_count && o != order)
+		/* (its secondary set paged in: the order's own positions are held too) */
+		if (rt.squads[x].encounter == encounter_index && o >= 0 && o < rt.order_count && (o != order || secondary))
 			held[o / 32] |= 1UL << (o % 32);
 	}
 	for (k = 0; k < count; k++)
@@ -5391,6 +5434,8 @@ H2_ALIGN static short encounter_order_page_in(short encounter_index, short order
 	}
 	for (letter = 0; letter < MAXIMUM_ORDERS_PER_SQUAD && (letters_used & (1UL << letter)); letter++)
 		;
+	if (given_letter != NONE)
+		letter = given_letter;
 	if (letter >= MAXIMUM_ORDERS_PER_SQUAD)
 		return NONE;
 	/* (the free places: past the count first, then the paged-out and unheld ones from the last back - the
@@ -5420,9 +5465,10 @@ H2_ALIGN static short encounter_order_page_in(short encounter_index, short order
 		rt.pool_owned[encounter_index] = TRUE;
 	}
 	/* (the order's areas' positions, in its areas' order - as the builder's order_positions) */
-	for (a = 0; a < rt.orders[order].area_count && used < slot_count; a++)
+	for (a = 0; a < (secondary ? rt.orders[order].area2_count : rt.orders[order].area_count) && used < slot_count; a++)
 	{
-		short zone = rt.orders[order].areas[a].zone, area = rt.orders[order].areas[a].area;
+		struct rt_area const *set = secondary ? rt.orders[order].areas2 : rt.orders[order].areas;
+		short zone = set[a].zone, area = set[a].area;
 
 		if (zone < 0 || zone >= rt.zone_total)
 			continue;
@@ -5443,7 +5489,8 @@ H2_ALIGN static short encounter_order_page_in(short encounter_index, short order
 			o->cluster_index = NONE;
 			o->surface_index = NONE;
 			o->unresolved[0] = (byte)(H2_AI_ORDER_MARK & 0xFF);
-			o->unresolved[1] = (byte)MIN(a, 255);
+			/* (which of the set's areas; 0x80 the secondary set's) */
+			o->unresolved[1] = (byte)(MIN(a, 0x7F) | (secondary ? 0x80 : 0));
 			o->unresolved[2] = (byte)((order + 1) & 0xFF);
 			o->unresolved[3] = (byte)((order + 1) >> 8);
 			if (index >= encounter->firing_positions.count)
@@ -5511,7 +5558,7 @@ static boolean squad_order_set(short h2_squad, short order)
 	/* (one the encounter has no positions for: paged in) */
 	if (letter == NONE)
 	{
-		letter = encounter_order_page_in(s->encounter, order);
+		letter = encounter_order_page_in(s->encounter, order, FALSE, NONE);
 		if (letter == NONE)
 			rt.orders_unpaged++;
 	}
@@ -5522,6 +5569,7 @@ static boolean squad_order_set(short h2_squad, short order)
 	NONE at creation) */
 	s->order = order;
 	s->order_time = game_time_get();
+	s->secondary = FALSE;
 	memset(s->ending_true_since, 0xFF, sizeof(s->ending_true_since));
 	s->pending_order = NONE;
 	s->pending_ending = NONE;
@@ -8998,6 +9046,8 @@ H2_ALIGN static void squad_follow_update(short h2_squad)
 {
 	struct rt_squad *s = &rt.squads[h2_squad];
 	struct rt_order const *o;
+	struct rt_area const *set;
+	short set_count;
 	real_point3d at;
 	unsigned long active = 0;
 	short a, count = 0, nearest = NONE;
@@ -9007,7 +9057,10 @@ H2_ALIGN static void squad_follow_update(short h2_squad)
 	if (s->order < 0 || s->order >= rt.order_count)
 		return;
 	o = &rt.orders[s->order];
-	if (!(o->flags & (H2_ORDER_FOLLOW_CLOSEST_PLAYER | H2_ORDER_FOLLOW_SQUAD)) || o->area_count <= 0)
+	/* (the squad's area set: the secondary one once its trigger held - 0x204450 reads squad +0x60) */
+	set = s->secondary ? o->areas2 : o->areas;
+	set_count = s->secondary ? o->area2_count : o->area_count;
+	if (!(o->flags & (H2_ORDER_FOLLOW_CLOSEST_PLAYER | H2_ORDER_FOLLOW_SQUAD)) || set_count <= 0)
 		return;
 	/* (0x203360: again when more than 2 s went by) */
 	if (s->follow_order == s->order && game_time_get() - s->follow_time <= RT_FOLLOW_TICKS)
@@ -9028,11 +9081,11 @@ H2_ALIGN static void squad_follow_update(short h2_squad)
 	if (unit == NONE || !object_try_and_get(unit))
 		return;
 	object_get_origin(unit, &at);
-	for (a = 0; a < o->area_count && count < RT_MAXIMUM_ACTIVE_AREAS; a++)
+	for (a = 0; a < set_count && count < RT_MAXIMUM_ACTIVE_AREAS; a++)
 	{
-		real distance = (real)sqrt(distance_squared(&o->areas[a].centre, &at));
+		real distance = (real)sqrt(distance_squared(&set[a].centre, &at));
 
-		if (o->areas[a].radius + o->follow_radius > distance)
+		if (set[a].radius + o->follow_radius > distance)
 		{
 			active |= 1UL << a;
 			count++;
@@ -9052,6 +9105,7 @@ H2_ALIGN static void squad_follow_update(short h2_squad)
 	if (active != s->active_areas || s->follow_order != s->order)
 		rt.follow_updates++;
 	s->active_areas = active;
+	s->active_secondary = s->secondary;
 	s->follow_order = s->order;
 	s->follow_time = game_time_get();
 	/* (0x204450's end, each update: an actor whose firing position is not in
@@ -9075,6 +9129,7 @@ H2_ALIGN boolean h2_ai_firing_position_allowed(
 {
 	short s;
 	short order;
+	boolean set;
 
 	if (!rt.loaded || position->unresolved[0] != (byte)(H2_AI_ORDER_MARK & 0xFF))
 		return TRUE;
@@ -9082,14 +9137,22 @@ H2_ALIGN boolean h2_ai_firing_position_allowed(
 	if (s == NONE)
 		return TRUE;
 	order = rt.squads[s].order;
-	if (order < 0 || order >= rt.order_count || rt.squads[s].follow_order != order ||
-		(short)(position->unresolved[2] | (position->unresolved[3] << 8)) != order + 1 ||
-		!(rt.orders[order].flags & (H2_ORDER_FOLLOW_CLOSEST_PLAYER | H2_ORDER_FOLLOW_SQUAD)) ||
-		position->unresolved[1] >= 32)
-	{
+	if (order < 0 || order >= rt.order_count || (short)(position->unresolved[2] | (position->unresolved[3] << 8)) != order + 1)
 		return TRUE;
+	set = (position->unresolved[1] & 0x80) != 0;
+	/* (a follow order's: those of the areas active now - the list 0x204450
+	made from the squad's set at its last update, 0x205010) */
+	if (rt.squads[s].follow_order == order && (rt.orders[order].flags & (H2_ORDER_FOLLOW_CLOSEST_PLAYER | H2_ORDER_FOLLOW_SQUAD)))
+	{
+		if (set != (rt.squads[s].active_secondary != FALSE))
+			return FALSE;
+		if ((position->unresolved[1] & 0x7F) >= 32)
+			return TRUE;
+		return (rt.squads[s].active_areas >> (position->unresolved[1] & 0x7F)) & 1;
 	}
-	return (rt.squads[s].active_areas >> position->unresolved[1]) & 1;
+	/* (any other order's: those of the squad's area set - the primary set's,
+	or the secondary's once its trigger held, squad +0x60) */
+	return set == (rt.squads[s].secondary != FALSE);
 }
 
 /* (actor_firing_position.c) whether a firing position is in one of its
@@ -9103,7 +9166,8 @@ all (HALO_H2_SEARCH_AREAS_ANY=1: every area, as before) */
 H2_ALIGN boolean h2_ai_firing_position_search_area(
 	struct firing_position_definition const *position)
 {
-	short order, area, a;
+	short order, area, a, set_count;
+	struct rt_area const *set;
 	static int any = -1;
 
 	if (any < 0)
@@ -9111,12 +9175,17 @@ H2_ALIGN boolean h2_ai_firing_position_search_area(
 	if (any || !rt.loaded || position->unresolved[0] != (byte)(H2_AI_ORDER_MARK & 0xFF))
 		return FALSE;
 	order = (short)(position->unresolved[2] | (position->unresolved[3] << 8)) - 1;
-	area = position->unresolved[1];
-	if (order < 0 || order >= rt.order_count || area >= rt.orders[order].area_count || rt.orders[order].areas[area].type != 1)
+	area = position->unresolved[1] & 0x7F;
+	if (order < 0 || order >= rt.order_count)
 		return FALSE;
-	for (a = 0; a < rt.orders[order].area_count; a++)
+	/* (the set the position is of: 0x80 the secondary) */
+	set = (position->unresolved[1] & 0x80) ? rt.orders[order].areas2 : rt.orders[order].areas;
+	set_count = (position->unresolved[1] & 0x80) ? rt.orders[order].area2_count : rt.orders[order].area_count;
+	if (area >= set_count || set[area].type != 1)
+		return FALSE;
+	for (a = 0; a < set_count; a++)
 	{
-		if (rt.orders[order].areas[a].type != 1)
+		if (set[a].type != 1)
 			return TRUE;
 	}
 	return FALSE;
@@ -11619,6 +11688,8 @@ H2_ALIGN static void ai_trigger_test_evaluate(short function_index, long thread_
 
 /* a squad's order's endings tested: the first whose triggers hold (for its
 delay) gives the squad its next order */
+H2_ALIGN static void squad_secondary_update(short h2_squad);
+
 H2_ALIGN static void squad_endings_update(short h2_squad)
 {
 	struct rt_squad *s = &rt.squads[h2_squad];
@@ -11782,6 +11853,82 @@ H2_ALIGN static void squad_endings_update(short h2_squad)
 			squad_order_set(h2_squad, ending->next_order);
 			return;
 		}
+	}
+}
+
+/* (0x202be0's end) a squad on an order with a secondary area set: once the
+set's trigger holds (no order waiting, not already on it) the squad's areas
+are the secondary set's until it is given an order again - squad +0x60 -,
+each actor takes its order again (0x1e4570) and the squad says the set's
+dialogue (type + 0x6e, 0x1fb8a0). The trigger's rule: OR one of its triggers,
+AND all of them, each "not" by its flag bit 0 (as an ending's) */
+H2_ALIGN static void squad_secondary_update(short h2_squad)
+{
+	struct rt_squad *s = &rt.squads[h2_squad];
+	struct rt_order const *order;
+	short t, count = 0, needed, letter = NONE;
+
+	if (order_timer_old() || s->order < 0 || s->order >= rt.order_count || s->pending_order != NONE || s->secondary)
+		return;
+	order = &rt.orders[s->order];
+	if (order->area2_count <= 0 || order->secondary_trigger_count <= 0)
+		return;
+	needed = order->secondary_combination == 0 ? 1 : order->secondary_trigger_count;
+	for (t = 0; t < order->secondary_trigger_count && count < needed; t++)
+	{
+		if (order->secondary_triggers[t] != NONE &&
+			trigger_test(order->secondary_triggers[t], h2_squad) != ((order->secondary_trigger_flags[t] & 1) != 0))
+		{
+			count++;
+		}
+	}
+	if (count < needed)
+		return;
+	s->secondary = TRUE;
+	rt.secondary_sets++;
+	/* (the secondary set's firing positions, the order's letter: paged in once) */
+	if (s->encounter != NONE)
+	{
+		struct encounter_definition *encounter = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters, s->encounter,
+			struct encounter_definition);
+		boolean have = FALSE;
+		long f;
+
+		for (f = 0; f < encounter->firing_positions.count && !have; f++)
+		{
+			struct firing_position_definition const *p = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, f,
+				struct firing_position_definition);
+
+			if (p->unresolved[0] == (byte)(H2_AI_ORDER_MARK & 0xFF) && (short)(p->unresolved[2] | (p->unresolved[3] << 8)) == s->order + 1)
+			{
+				if (p->unresolved[1] & 0x80)
+					have = TRUE;
+				else if (letter == NONE)
+					letter = p->group_index;
+			}
+		}
+		if (!have && letter != NONE && encounter_order_page_in(s->encounter, s->order, TRUE, letter) == NONE)
+			rt.orders_unpaged++;
+	}
+	if (getenv("HALO_H2_AI_DEBUG") || getenv("HALO_H2_COUNT_LOG"))
+		platform_log("h2 ai: %ld %s: order %d %s: its secondary areas (%d)", (long)game_time_get(), s->name, s->order, order->name,
+			(int)order->area2_count);
+	{
+		long actors[RT_MAXIMUM_ACTORS];
+		short n = actors_of(h2_squad, actors, RT_MAXIMUM_ACTORS), k;
+		long first = NONE;
+
+		for (k = 0; k < n; k++)
+		{
+			struct actor_datum *actor = actor_get(actors[k]);
+
+			if (!command_script_of_actor(actors[k]))
+				actor_guard_refresh(actors[k]);
+			if (actor->meta.unit_index != NONE && actor_alive(actors[k]) && (first == NONE || h2_ai_actor_is_leader(actors[k])))
+				first = actor->meta.unit_index;
+		}
+		if (order->secondary_dialogue > 0 && first != NONE)
+			h2_dialogue_squad_order(first, order->secondary_dialogue);
 	}
 }
 
@@ -15009,7 +15156,10 @@ H2_ALIGN void h2_ai_update(
 		for (i = 0; i < rt.squad_count; i++)
 		{
 			if (rt.squads[i].placed && rt.squads[i].living_seen > 0 && rt.squads[i].order != NONE)
+			{
 				squad_endings_update(i);
+				squad_secondary_update(i);
+			}
 		}
 	}
 	for (i = 0; i < rt.squad_count; i++)
