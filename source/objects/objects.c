@@ -980,6 +980,12 @@ void halo_ptick_object_globals_set(void *block)
 	object_globals = (struct object_globals *)block;
 }
 
+/* (ptick.c) a kept speculation's garbage count added */
+void halo_ptick_garbage_add(short count)
+{
+	object_globals->active_garbage_object_count += count;
+}
+
 /* (ptick.c) a speculation's private copy folded into the real block at its
 commit: the active garbage count is a sum (its increments added), the
 rest must not have changed meanwhile. Returns 0 when the speculation is
@@ -4726,6 +4732,10 @@ static boolean object_update(
 #endif
 		if (TEST_FLAG(object->object.flags, _object_garbage_bit))
 		{
+#ifdef HALO_LINUX
+			/* (ptick.h) a speculative run counts its own, added at the commit */
+			if (!halo_ptick_garbage_counted())
+#endif
 			++object_globals->active_garbage_object_count;
 		}
 

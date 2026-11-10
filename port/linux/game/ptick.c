@@ -44,9 +44,7 @@ void halo_game_state_range(void **base, unsigned long *size);
 extern short global_current_collision_user_depth;
 /* (objects.c, units.c) the global blocks every root's update reads and
 writes, their private copies while speculating, and the merge at commit */
-void *halo_ptick_object_globals(long *size);
-void halo_ptick_object_globals_set(void *block);
-int halo_ptick_object_globals_merge(const void *start, const void *end);
+void halo_ptick_garbage_add(short count);
 void *halo_ptick_unit_globals(long *size);
 void halo_ptick_unit_globals_set(void *block);
 int halo_ptick_unit_globals_merge(const void *start, const void *end);
@@ -187,6 +185,7 @@ static __thread struct
 	unsigned soft_hits;
 	unsigned long soft_counts[NUMBER_OF_PTICK_ABORTS];
 	unsigned long seeds_start[2], seeds[2];
+	short garbage;
 	/* the global blocks: the real pointers, the start copies and the
 	private copies the run works on */
 	struct { void *real; long size; unsigned char *start, *copy; } globals[2];
@@ -427,6 +426,14 @@ unsigned long *halo_ptick_soft_random_seed(int local)
 	return &run.seeds[local ? 1 : 0];
 }
 
+int halo_ptick_garbage_counted(void)
+{
+	if (!halo_ptick_speculating)
+		return 0;
+	run.garbage++;
+	return 1;
+}
+
 int halo_ptick_defer(int what)
 {
 	return halo_ptick_defer_object(what, NONE);
@@ -578,8 +585,12 @@ static void globals_begin(void)
 	long size;
 	unsigned long offset = 0;
 
-	run.globals[0].real = halo_ptick_object_globals(&size);
-	run.globals[0].size = size;
+	/* (the objects' globals are NOT copied: the render thread reads their marker
+	flag under the marker lock; their one per-update write, the garbage count,
+	is counted by the run instead) */
+	run.globals[0].real = NULL;
+	run.globals[0].size = 0;
+	run.garbage = 0;
 	run.globals[1].real = halo_ptick_unit_globals(&size);
 	run.globals[1].size = size;
 	if (!globals_storage)
@@ -599,8 +610,6 @@ static void globals_begin(void)
 		memcpy(run.globals[k].copy, run.globals[k].real, run.globals[k].size);
 	}
 	/* the run works on the private copies */
-	if (run.globals[0].real)
-		halo_ptick_object_globals_set(run.globals[0].copy);
 	if (run.globals[1].real)
 		halo_ptick_unit_globals_set(run.globals[1].copy);
 	run.seeds_start[0] = run.seeds[0] = get_random_seed();
@@ -610,8 +619,6 @@ static void globals_begin(void)
 /* the real pointers back (always, after the run) */
 static void globals_end(void)
 {
-	if (run.globals[0].real)
-		halo_ptick_object_globals_set(run.globals[0].real);
 	if (run.globals[1].real)
 		halo_ptick_unit_globals_set(run.globals[1].real);
 }
@@ -629,11 +636,6 @@ static int chains_commit(void)
 		census.chain_conflicts[0]++;
 		return 0;
 	}
-	if (run.globals[0].real && !halo_ptick_object_globals_merge(run.globals[0].start, run.globals[0].copy))
-	{
-		census.chain_conflicts[1]++;
-		return 0;
-	}
 	if (run.globals[1].real && !halo_ptick_unit_globals_merge(run.globals[1].start, run.globals[1].copy))
 	{
 		census.chain_conflicts[2]++;
@@ -641,6 +643,8 @@ static int chains_commit(void)
 	}
 	*get_global_random_seed_address() = run.seeds[0];
 	*local_seed = run.seeds[1];
+	if (run.garbage)
+		halo_ptick_garbage_add(run.garbage);
 	return 1;
 }
 

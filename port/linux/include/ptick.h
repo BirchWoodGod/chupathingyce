@@ -104,6 +104,9 @@ void halo_ptick_dry_note_time(long object_index, unsigned long long us);
 kept when valid - returns nonzero then, with the update's result; zero when
 the caller must run the normal update */
 int halo_ptick_speculate_commit(long object_index, short type, int (*update)(long object_index), int *result);
+/* (objects.c) a garbage object met by a speculative run: counted by the run (nonzero), added
+at its commit; zero when the caller counts as before */
+int halo_ptick_garbage_counted(void);
 /* (objects.c) a dropped speculation's serial rerun finished (the root trace) */
 void halo_ptick_rerun_done(long object_index, short type);
 /* (objects.c) objects_update's end: the census */
