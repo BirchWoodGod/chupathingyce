@@ -2499,6 +2499,21 @@ void WINAPI D3DDevice_GetVertexShaderSize(DWORD handle, UINT *size)
 	*size = object ? object->instruction_count : 0;
 }
 
+/* (port) a Halo 2 PRT model's cluster constants (rasterizer_xbox_models.c):
+nothing here yet - the GXM vertex programs (nv2a_vsh_cg.c) carry no PRT
+lighting, a PRT model takes the even lighting of its environment */
+void WINAPI D3DDevice_SetPrtConstants(CONST float *data, DWORD count)
+{
+	(void)data;
+	(void)count;
+}
+
+void WINAPI D3DDevice_SetPrtPalette(CONST float *rgb, DWORD count)
+{
+	(void)rgb;
+	(void)count;
+}
+
 void WINAPI D3DDevice_SetVertexShaderConstant(INT reg, CONST void *constant_data, DWORD constant_count)
 {
 	long first = reg + XGPU_VERTEX_CONSTANT_BIAS;

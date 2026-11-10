@@ -1844,8 +1844,17 @@ void render_model(
 		flags 0x40000000, h2_level.c): bit 30 - rasterizer_xbox_models.c
 		gives its vertex shader the lighting in the model's frame, nv2a_vsh.c
 		lights each vertex by its transfer */
-		if (model->flags & 0x40000000UL)
-			model_parameters.geometry_flags |= 0x40000000UL;
+		{
+			extern void rasterizer_model_prt_basis_set(float const *basis, long count);
+			struct tag_block const *basis = (struct tag_block const *)&model->unused2[0];
+
+			if (model->flags & 0x40000000UL)
+				model_parameters.geometry_flags |= 0x40000000UL;
+			/* (and its CPCA basis, a block of floats in the model's unused
+			words at 0x38 - h2_level.c) */
+			rasterizer_model_prt_basis_set((model->flags & 0x40000000UL) && basis->count > 4 ? (float const *)basis->address : NULL,
+				basis->count);
+		}
 #endif
 
 		if (TEST_FLAG(flags, _render_model_shadow_bit))
