@@ -9224,6 +9224,120 @@ static short main_test_ce_kill_enemies(
 }
 #endif
 
+/* (@autoplay) how near (world units) the player is to a switch to press it
+as the player passing it would */
+#define MAIN_TEST_CONTROL_REACH 25.f
+
+/* (@autoplay) the usable control in the loaded BSP (or attached to an
+object there) that sets device group `group`, nearest the player (NONE:
+none), and its distance */
+static long main_test_group_control(
+	short group,
+	real *distance)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+	long best = NONE;
+	real_point3d here = { 0.f, 0.f, 0.f };
+	boolean have_player = local_player_get_player_index(0) != NONE &&
+		player_get(local_player_get_player_index(0))->unit_index != NONE;
+
+	*distance = 1.0e9f;
+	if (have_player)
+		object_get_origin(player_get(local_player_get_player_index(0))->unit_index, &here);
+	object_iterator_new(&iterator, _object_mask_control, 0);
+	while ((object = object_iterator_next(&iterator)) != NULL)
+	{
+		struct device_datum *device = (struct device_datum *)object;
+		long root = iterator.index;
+		real_point3d at;
+		real d;
+
+		if (device->device.position_group_index != group || TEST_FLAG(device->device.flags, 1) /* (devices.c's _device_not_usable_bit) */ ||
+			(device->device.power_group_index != NONE && datum_try_and_get(device_groups_data, device->device.power_group_index) &&
+				device_group_get_value(device->device.power_group_index) != 1.f))
+		{
+			continue;
+		}
+		/* (an attached one - 06a's switches on their piston -: its parent's
+		place in the BSP) */
+		while (object_get(root)->object.parent_object_index != NONE)
+			root = object_get(root)->object.parent_object_index;
+		if (object_get(root)->object.location.cluster_index == NONE)
+			continue;
+		object_get_origin(iterator.index, &at);
+		d = have_player ? sqrtf(distance_squared3d(&here, &at)) : 0.f;
+		if (d < *distance)
+			*distance = d, best = iterator.index;
+	}
+	return best;
+}
+
+/* (@autoplay) control `control` used by the player, as the player's action
+on it does (players.c: device_touched), the player stood beside it first
+when not within reach; the group set as wanted when the press leaves it
+short (a toggle already on) */
+static void main_test_press_control(
+	long control,
+	short group,
+	real value,
+	char const *script)
+{
+	long unit_index = local_player_get_player_index(0) != NONE ?
+		player_get(local_player_get_player_index(0))->unit_index : NONE;
+	real before = device_group_get_value(group), after;
+	real_point3d at, here;
+	boolean stood = FALSE;
+
+	if (unit_index == NONE)
+		return;
+	object_get_origin(control, &at);
+	object_get_origin(unit_index, &here);
+	if (sqrtf(distance_squared3d(&here, &at)) > 3.f)
+	{
+		int turn;
+
+		/* (the floor a metre from it) */
+		for (turn = 0; turn < 8; turn++)
+		{
+			real_point3d from = at;
+			real_vector3d down = { 0.f, 0.f, -4.f };
+			struct collision_result collision;
+
+			from.x += 1.2f * cosf(turn * (real)_pi / 4.f);
+			from.y += 1.2f * sinf(turn * (real)_pi / 4.f);
+			from.z += 0.5f;
+			if (scenario_leaf_index_from_point(&from) != NONE &&
+				collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+					&from, &down, NONE, &collision))
+			{
+				real_point3d floor = collision.point;
+
+				floor.z += 0.1f;
+				main_test_move_player_unit(unit_index, &floor);
+				stood = TRUE;
+				break;
+			}
+		}
+	}
+	device_touched(control, unit_index);
+	after = device_group_get_value(group);
+	{
+		short name_index = object_get(control)->object.name_index;
+		struct scenario *scenario = global_scenario_get();
+
+		platform_log("autoplay: %s waits for device group %d's value %.3f: pressed %s%s (%.2f -> %.2f)", script ? script : "",
+			(int)group, (double)value, name_index >= 0 && name_index < scenario->object_names.count ?
+			TAG_BLOCK_GET_ELEMENT(&scenario->object_names, name_index, struct scenario_object_name)->name :
+			tag_get_name(object_get(control)->definition_index), stood ? ", stood beside it" : "", (double)before, (double)after);
+	}
+	if ((value > before && after < value) || (value < before && after > value))
+	{
+		platform_log("autoplay:   device group %d still %.2f: set", (int)group, (double)after);
+		device_group_set_desired_value(group, value);
+	}
+}
+
 /* (@autoplay: a scripted playthrough's next step) the players stood in a
 trigger volume a sleeping script waits for them in (hs_runtime.c), the one
 least often gone to, the mission's own threads first; one outside the loaded
@@ -9241,6 +9355,11 @@ static void main_test_autoplay(
 	short volumes[64];
 	char const *scripts[64];
 	long count = hs_runtime_waited_volumes(volumes, scripts, 64), k, best = NONE, best_score = 0x7FFFFFFF;
+	/* (a device group waited for whose control is far from the player:
+	pressed when nothing else is left to do) */
+	short far_group = NONE;
+	real far_group_value = 0.f;
+	char const *far_group_script = NULL;
 	struct scenario *scenario = global_scenario_get();
 
 	if (generation != main_test_maps_loaded)
@@ -9308,12 +9427,36 @@ static void main_test_autoplay(
 			{
 				/* (a group this engine made: 04b's elev_go named one past
 				them, 366, and halted in datum_get) */
+				/* (a group a control in the loaded BSP sets - 06a's group_ins,
+				its ins_switch_a..d on piston_ins -: pressed as the player
+				presses it, standing beside it, the first time the player is near;
+				one farther off, or one pressed before, waits for the step that has
+				nothing else to do (the piston loops wait on their groups again
+				after every opening: pressing them each step took every step);
+				none: set, as its control's press would) */
 				if (names[n] + 1024 < (short)sizeof(object_tries) && datum_try_and_get(device_groups_data, names[n]) &&
-					object_tries[names[n] + 1024]++ < 12)
+					object_tries[names[n] + 1024] < 12)
 				{
-					platform_log("autoplay: %s waits for device group %d's value %.3f: set", object_scripts[n], (int)names[n],
-						(double)values[n]);
-					device_group_set_desired_value(names[n], values[n]);
+					real distance;
+					long control = main_test_group_control(names[n], &distance);
+
+					/* (pressed once already: the piston loop waits again after
+					every opening - pressed again only when nothing else is left) */
+					if (control != NONE && (distance > MAIN_TEST_CONTROL_REACH || object_tries[names[n] + 1024] > 0))
+					{
+						if (far_group == NONE)
+							far_group = names[n], far_group_value = values[n], far_group_script = object_scripts[n];
+						continue;
+					}
+					object_tries[names[n] + 1024]++;
+					if (control != NONE)
+						main_test_press_control(control, names[n], values[n], object_scripts[n]);
+					else
+					{
+						platform_log("autoplay: %s waits for device group %d's value %.3f: set", object_scripts[n], (int)names[n],
+							(double)values[n]);
+						device_group_set_desired_value(names[n], values[n]);
+					}
 					return;
 				}
 				continue;
@@ -9344,6 +9487,55 @@ static void main_test_autoplay(
 			object_index = object_index_from_name_index(names[n]);
 			object = object_index != NONE ? object_try_and_get(object_index) : NULL;
 			object_name = TAG_BLOCK_GET_ELEMENT(&scenario->object_names, names[n], struct scenario_object_name)->name;
+			/* (an object Halo 2 places only in a BSP not loaded - 06a's
+			qz_door, a door of BSP 2 standing in tv_qz_initial, which a step
+			reached while BSP 1 was still loaded: the player walking there
+			passes the switch trigger first -: toward its BSP, as the
+			player's walk would go, before it is given up as not there) */
+			if (!object && names[n] < 1024 && object_tries[names[n]] < 12)
+			{
+				struct scenario_object_name const *entry = TAG_BLOCK_GET_ELEMENT(&scenario->object_names, names[n],
+					struct scenario_object_name);
+				boolean h2_campaign_placement_bsps(struct scenario_object_datum const *placement, unsigned short *bsps);
+				unsigned short bsps = 0;
+				short wanted = NONE, b;
+
+				if (entry->runtime_object_type >= 0 && entry->runtime_object_type < NUMBER_OF_OBJECT_TYPES &&
+					object_type_definition_get(entry->runtime_object_type)->placement_tag_block_offset != NONE)
+				{
+					long element_size;
+					struct tag_block *datums = scenario_get_object_type_scenario_datums(scenario, entry->runtime_object_type,
+						&element_size);
+
+					struct scenario_object_datum const *placement = entry->runtime_scenario_datum_index >= 0 &&
+						entry->runtime_scenario_datum_index < datums->count ? (struct scenario_object_datum const *)
+						tag_block_get_element_with_size(datums, entry->runtime_scenario_datum_index, element_size) : NULL;
+
+					/* (one placed automatically: a script's own (object_create) is
+					the script's to make) */
+					if (placement && !TEST_FLAG(placement->placement_flags, _scenario_object_placement_not_automatic_bit) &&
+						h2_campaign_placement_bsps(placement, &bsps) && !TEST_FLAG(bsps, global_structure_bsp_index_get()))
+					{
+						for (b = 0; b < scenario->structure_bsp_references.count && b < 16; b++)
+						{
+							if (TEST_FLAG(bsps, b) && (wanted == NONE || main_test_bsp_distance(scenario, global_structure_bsp_index_get(), b) <
+								main_test_bsp_distance(scenario, global_structure_bsp_index_get(), wanted)))
+							{
+								wanted = b;
+							}
+						}
+					}
+				}
+				if (wanted != NONE)
+				{
+					char why[96];
+
+					object_tries[names[n]]++;
+					snprintf(why, sizeof(why), "%s (on %s, placed in BSPs %x)", object_scripts[n], object_name, (unsigned)bsps);
+					main_test_autoplay_toward_bsp(scenario, wanted, why);
+					return;
+				}
+			}
 			if (!object && names[n] < 1024 && object_tries[names[n]] == 0)
 			{
 				object_tries[names[n]] = 12;
@@ -9578,6 +9770,20 @@ static void main_test_autoplay(
 			;
 		if (k < count)
 			best = NONE;
+	}
+	/* (only housekeeping volumes left, or none: a device group waited for
+	whose control is far off - walked to and pressed) */
+	if (far_group != NONE && (best == NONE || best_score >= 250))
+	{
+		real distance;
+		long control = main_test_group_control(far_group, &distance);
+
+		if (control != NONE && far_group + 1024 < (short)sizeof(object_tries))
+		{
+			object_tries[far_group + 1024]++;
+			main_test_press_control(control, far_group, far_group_value, far_group_script);
+			return;
+		}
 	}
 	if (best == NONE)
 	{

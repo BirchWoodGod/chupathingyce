@@ -3524,6 +3524,48 @@ void _rasterizer_model_draw(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port) a Halo 2 level's model drawn with a modifier shader (its shield
+damaged shader - the Enforcer's frontal shields, whose own parts are all
+transparent): its transparent parts drawn over by it too, as Halo 2 draws an
+object's shield damaged shader over its whole render model; the modifier's
+intensity source at zero draws nothing, as for an opaque part. Halo CE's
+levels: only opaque parts, as Halo CE did */
+void rasterizer_model_transparent_modifier_submit(
+	short shader_permutation_index,
+	struct triangle_buffer const *triangle_buffer,
+	long dynamic_triangle_buffer_index,
+	long triangle_count,
+	struct vertex_buffer const *vertex_buffer,
+	long dynamic_vertex_buffer_index)
+{
+	extern boolean h2_scripts_level(void);
+	short source = NONE;
+	struct transparent_geometry_group *group;
+
+	if (!local_parameters || !local_parameters->effect.shader || !h2_scripts_level() ||
+		local_model_effect_type != _render_model_effect_type_none)
+	{
+		return;
+	}
+	if (local_parameters->effect.shader->base.type == _shader_type_transparent_plasma)
+	{
+		source = ((struct shader_transparent_plasma_definition const *)shader_get_and_verify_type(
+			local_parameters->effect.shader, _shader_type_transparent_plasma))->intensity_exponent_source;
+	}
+	if (source >= 1 && source <= NUMBER_OF_SHADER_ANIMATION_FUNCTIONS && local_parameters->effect.animation.values &&
+		local_parameters->effect.animation.values[source - 1] == 0.0f)
+	{
+		return;
+	}
+	group = _rasterizer_model_transparent_geometry_submit(local_parameters->effect.shader, shader_permutation_index,
+		triangle_buffer, dynamic_triangle_buffer_index, triangle_count, vertex_buffer, dynamic_vertex_buffer_index,
+		&local_parameters->centroid, NULL);
+	if (group)
+		group->animation = rasterizer_memory_alloc(&local_parameters->effect.animation, sizeof(struct render_animation));
+}
+#endif
+
 struct transparent_geometry_group *_rasterizer_model_transparent_geometry_submit(
 	struct shader *shader,
 	short shader_permutation_index,
