@@ -2542,7 +2542,7 @@ static struct
 	short actor_bsp[RT_MAXIMUM_ACTORS];
 	long actor_bsp_datum[RT_MAXIMUM_ACTORS];
 	long go_to_arrived, go_to_timed_out, go_to_glides;
-	long turrets_deployed, script_grenades, units_attached, follow_updates, player_vehicle_boardings;
+	long turrets_deployed, script_grenades, units_attached, follow_updates, follow_positions_cleared, player_vehicle_boardings;
 	long actor_index_counts, actor_index_actions; /* (calls naming one actor: ai_index_names_actor) */
 	/* (HALO_H2_AI_STUCK: actors on foot that mean to move and do not, by place) */
 	struct { real_point3d at; long time; short stuck; } stuck_watch[RT_MAXIMUM_ACTORS];
@@ -3315,10 +3315,10 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 		stuck_report();
 	if (rt.loaded)
 		platform_log("h2 ai: %s left: %ld squads placed, %ld died (%ld by players, %ld by the AI), players killed %ld, %ld command scripts run, %ld orders given (%ld unknown), %ld orders ended, "
-			"cs_go_to %ld arrived %ld failed (no path), %ld waited past 30 s; %ld charge berserks; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard; one-actor ai indices: %ld counts, %ld actions; disposal: %ld actors, %ld vehicles erased, %ld kept a pass; ai_erase: %ld squad vehicles",
+			"cs_go_to %ld arrived %ld failed (no path), %ld waited past 30 s; %ld charge berserks; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates (%ld positions let go), %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard; one-actor ai indices: %ld counts, %ld actions; disposal: %ld actors, %ld vehicles erased, %ld kept a pass; ai_erase: %ld squad vehicles",
 			rt.map_name, rt.placed, rt.deaths, rt.kills_by_player, rt.kills_by_ai, rt.player_deaths,
 			rt.command_scripts_run, rt.orders_set, rt.orders_unknown,
-			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.go_to_long_waits, rt.charge_berserks, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
+			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.go_to_long_waits, rt.charge_berserks, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.follow_positions_cleared, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
 			rt_dialogue.played, rt_dialogue.not_played, rt.actor_index_counts, rt.actor_index_actions, rt.disposed_actors, rt.disposed_vehicles, rt.disposal_kept, rt.squad_vehicles_erased);
 	if (rt.loaded && rt.cs_in_actor)
 		platform_log("h2 ai: %s left: command scripts in their actor's update: %ld thread runs (%ld of actors this engine did not update), %ld scripts returned there, %ld aborted there, %ld due threads left unrun; "
@@ -8953,6 +8953,42 @@ H2_ALIGN boolean h2_ai_leader_killed(
 	return TRUE;
 }
 
+H2_ALIGN boolean h2_ai_firing_position_allowed(long actor_index, struct firing_position_definition const *position);
+
+/* (squad_follow_update) whether an actor's firing position is one of its
+follow order's areas active now: else it is let go and the actor looks
+again (function_204450's actor loop, 0x2628f0) */
+H2_ALIGN static void actor_follow_position_check(long actor_index)
+{
+	struct actor_datum *actor;
+	struct encounter_definition *encounter;
+	boolean guard_position;
+	short index;
+
+	if (!actor_alive(actor_index))
+		return;
+	actor = actor_get(actor_index);
+	guard_position = actor->state.action == _actor_action_guard && actor->state.action_data.guard.guard_location_type == 3;
+	index = guard_position ? actor->state.action_data.guard.guard_firing_position_index : actor->firing_positions.current_position_index;
+	if (index != NONE && actor->meta.encounter_index != NONE)
+	{
+		encounter = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters,
+			DATUM_INDEX_TO_ABSOLUTE_INDEX(actor->meta.encounter_index), struct encounter_definition);
+		if (index >= 0 && index < encounter->firing_positions.count)
+		{
+			struct firing_position_definition const *p = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, index,
+				struct firing_position_definition);
+
+			if (p->unresolved[0] == (byte)(H2_AI_ORDER_MARK & 0xFF) && h2_ai_firing_position_allowed(actor_index, p))
+				return;
+		}
+	}
+	rt.follow_positions_cleared++;
+	actor->firing_positions.current_position_index = NONE;
+	if (actor->state.action == _actor_action_guard && !command_script_of_actor(actor_index))
+		actor->state.action_data.guard.find_new_guard_position = TRUE;
+}
+
 /* a squad's follow order brought up to date (function_204450, each two
 seconds, function_203bf0): what it follows - the closest player, or the follow
 squad's first actor -, its areas whose centre is within radius + follow radius
@@ -9014,17 +9050,21 @@ H2_ALIGN static void squad_follow_update(short h2_squad)
 		platform_log("h2 ai: follow: tick %ld squad %d order %d at %.1f %.1f %.1f active %08lx (%d) nearest %d",
 			(long)game_time_get(), (int)h2_squad, (int)s->order, (double)at.x, (double)at.y, (double)at.z, active, (int)count, (int)nearest);
 	if (active != s->active_areas || s->follow_order != s->order)
+		rt.follow_updates++;
+	s->active_areas = active;
+	s->follow_order = s->order;
+	s->follow_time = game_time_get();
+	/* (0x204450's end, each update: an actor whose firing position is not in
+	one of the areas active now - or that has none - loses it (0x2628f0) and
+	looks again (actor +0x227 = 0); one whose position is still in them keeps
+	it) */
 	{
 		long actors[RT_MAXIMUM_ACTORS];
 		short n = actors_of(h2_squad, actors, RT_MAXIMUM_ACTORS), k;
 
-		rt.follow_updates++;
 		for (k = 0; k < n; k++)
-			actor_guard_refresh(actors[k]);
+			actor_follow_position_check(actors[k]);
 	}
-	s->active_areas = active;
-	s->follow_order = s->order;
-	s->follow_time = game_time_get();
 }
 
 /* (actor_firing_position.c) whether a firing position is one an actor may
@@ -10330,7 +10370,11 @@ H2_ALIGN void h2_ai_actor_output(
 				struct firing_position_definition const *fp = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, f, struct firing_position_definition);
 				real d;
 
-				if (!TEST_FLAG(squad_of->firing_position_groups[0], fp->group_index))
+				/* (a follow order's: only those of its areas active now, as the
+				positions it may take - h2_ai_firing_position_allowed; any other
+				led 05a's LZ Marines on allies_lz_all to a place they could not
+				leave while the real ones followed the player) */
+				if (!TEST_FLAG(squad_of->firing_position_groups[0], fp->group_index) || !h2_ai_firing_position_allowed(actor_index, fp))
 					continue;
 				d = distance_squared(&fp->position, &unit->object.position);
 				if (d < best)
@@ -10432,7 +10476,7 @@ H2_ALIGN void h2_ai_actor_output(
 					struct firing_position_definition const *fp = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, f, struct firing_position_definition);
 					real d;
 
-					if (!TEST_FLAG(squad_of->firing_position_groups[0], fp->group_index))
+					if (!TEST_FLAG(squad_of->firing_position_groups[0], fp->group_index) || !h2_ai_firing_position_allowed(actor_index, fp))
 						continue;
 					d = distance_squared(&fp->position, &prop->body_position);
 					if (d < best - 1.0f && d >= lower * lower)
@@ -15158,6 +15202,27 @@ short h2_ai_range_squad(char const *name, int place, long *actors, short maximum
 	{
 		if (!strcmp(rt.squads[i].name, name))
 			squad = i;
+	}
+	/* (audit14, "watch quiet=GROUP": a squad group erased - each squad in it) */
+	if (squad == NONE && place == 3)
+	{
+		short g, n = 0;
+
+		for (g = 0; g < rt.group_count; g++)
+		{
+			if (strcmp(rt.groups[g].name, name))
+				continue;
+			for (i = 0; i < rt.squad_count; i++)
+			{
+				if (group_contains(g, i) && squad_reference(i) != NONE)
+				{
+					ai_scripting_erase(squad_reference(i));
+					squad_vehicles_erase(i);
+					n++;
+				}
+			}
+			return n;
+		}
 	}
 	if (squad == NONE)
 		return -1;
