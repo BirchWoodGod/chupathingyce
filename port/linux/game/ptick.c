@@ -598,7 +598,7 @@ static struct
 	unsigned long reads, queries, events, pending_max, ring_full;
 	unsigned long check_verified, check_mismatches, check_tree, check_seeds, check_globals, check_result;
 	/* (P3) the helpers' items, the committer's steals and waits */
-	unsigned long helper_items, stolen, waits, torn, phases, phases_refused, boosts;
+	unsigned long helper_items, stolen, waits, torn, phases, phases_refused, boosts, point_serial;
 	unsigned long long wait_us, wait_max_us;
 	/* the committer's own time by part (the Vita's question: where the loop's
 	wall time goes once the helpers speculate) */
@@ -691,11 +691,12 @@ static void census_report(int mode)
 		n = 0;
 		if (census.phases || census.phases_refused)
 		{
-			APPEND("ptick-keep helpers: phases %lu (refused %lu), helper items %.1f/tick, stolen %.2f, committer waits %.2f/tick (%.1f us each, max %llu us, %.3f ms/tick; boosted %.2f), torn walks %.2f, far %d; committer ms/tick: validate %.2f replay %.2f at-point %.2f drops %.2f pending-scan %.2f",
+			APPEND("ptick-keep helpers: phases %lu (refused %lu), helper items %.1f/tick, stolen %.2f, committer waits %.2f/tick (%.1f us each, max %llu us, %.3f ms/tick; boosted %.2f), torn walks %.2f, far %d; committer ms/tick: validate %.2f replay %.2f at-point %.2f drops %.2f pending-scan %.2f; serial at point %.1f/tick, v4 %d",
 				census.phases, census.phases_refused, census.helper_items / 300.0, census.stolen / 300.0, census.waits / 300.0,
 				census.waits ? (double)census.wait_us / (double)census.waits : 0.0, census.wait_max_us, census.wait_us / 300000.0,
 				census.boosts / 300.0, census.torn / 300.0, far_window,
-				census.validate_us / 300000.0, census.replay_us / 300000.0, census.point_us / 300000.0, census.drop_us / 300000.0, census.pending_us / 300000.0);
+				census.validate_us / 300000.0, census.replay_us / 300000.0, census.point_us / 300000.0, census.drop_us / 300000.0, census.pending_us / 300000.0,
+				census.point_serial / 300.0, v4_wanted());
 			platform_log("%s", line);
 			n = 0;
 		}
@@ -1617,6 +1618,30 @@ static void item_pop_head(void)
 
 /* a claimed item (nothing touched) is stolen: the helper backs off; a
 started one is waited for (bounded by one item's run - and a preemption) */
+/* HALO_PTICK_V4=0: no own-tree hash (V4) - the serial side's lazy flush
+drops a pending item at the first read of any of its objects, and every
+writer reads first; V4 was the belt to that brace (4.7 ms/tick of FNV on the
+Vita). HALO_PTICK_POINT=0: a root no helper claimed runs serially at its point
+instead of being speculated there (with helpers on, the at-point speculation
+is overhead: snapshot, validate, no reordering gained) */
+static int v4_wanted(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0)
+		wanted = !(getenv("HALO_PTICK_V4") && atoi(getenv("HALO_PTICK_V4")) == 0);
+	return wanted;
+}
+
+static int point_wanted(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0)
+		wanted = !(getenv("HALO_PTICK_POINT") && atoi(getenv("HALO_PTICK_POINT")) == 0);
+	return wanted;
+}
+
 static int boost_wanted(void)
 {
 	static int wanted = -1;
@@ -1968,7 +1993,7 @@ static int speculate(struct ptick_thread *t, struct ptick_item *item, int (*upda
 		chains_end(t, item);
 		item->relink_at_end = relink_seq;
 		item->serial_at_end = serial_seq;
-		if (lookahead > 0)
+		if (lookahead > 0 && v4_wanted())
 			item->tree_hash = tree_hash(item);
 		FENCE();
 		tree_gen_move(item, 1);
@@ -2588,7 +2613,7 @@ static int item_validate(struct ptick_item *item, long object_index)
 	if (!lookahead)
 		return _invalid_none;
 	/* V4: nothing wrote into the tree since the run */
-	if (tree_hash(item) != item->tree_hash)
+	if (v4_wanted() && tree_hash(item) != item->tree_hash)
 		return _invalid_tree_hash;
 	/* V2: every object read outside the tree is in the serial order's state:
 	no serial write into it since (foreign); the bytes of a speculation seen
@@ -2817,6 +2842,16 @@ int halo_ptick_speculate_commit(long object_index, short type, int (*update)(lon
 			item = NULL;
 			from_ring = 0;
 		}
+	}
+	if (!item && helpers_on && !point_wanted())
+	{
+		/* (helpers on, HALO_PTICK_POINT=0) no speculation at the point: the
+		root runs serially, as the loop would */
+		census.point_serial++;
+		last_drop = "point";
+		halo_ptick_sleep_begin(object_index);
+		serial_begin(object_index);
+		return 0;
 	}
 	if (!item)
 	{

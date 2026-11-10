@@ -121,6 +121,24 @@ static __thread int spin_thread_index;
 static long helper_ids[4];
 static int helper_priorities[4], owner_priority;
 static unsigned long boosts;
+/* HALO_PTICK_HELPER_PRIO=render|above|<delta>: inside a phase the helpers run
+at the owner's priority + delta (render = 0: the render worker's and the game
+threads' level; above = -1: one above it), back to their base (+8) at the
+phase's end; raised, a helper never spins on "nothing now" (it sleeps 20 us:
+no starving of an equal-priority holder on its core). Off when unset. */
+static int phase_delta = 0x7fff, phase_raised;
+static unsigned long phases_raised;
+
+static int helper_level(int index)
+{
+	int priority = phase_raised ? owner_priority + phase_delta : helper_priorities[index];
+
+	if (priority > 191)
+		priority = 191;
+	if (priority < 64)
+		priority = 64;
+	return priority;
+}
 
 /* (ptick.c) the phase's owner waits for a helper's item: that helper raised
 to the owner's priority (it then preempts the render worker and finishes
@@ -134,7 +152,7 @@ void halo_mt_spin_helper_boost(int thread_index, int on)
 	if (!vita_host_thread_priority_set_other || index < 0 || index >= 4 || !helper_ids[index] || !owner_priority ||
 		!helper_priorities[index] || owner_priority >= helper_priorities[index])
 		return;
-	vita_host_thread_priority_set_other(helper_ids[index], on ? owner_priority : helper_priorities[index]);
+	vita_host_thread_priority_set_other(helper_ids[index], on ? owner_priority : helper_level(index));
 	if (on)
 		boosts++;
 }
@@ -195,6 +213,8 @@ static void helper_phase(int index)
 				break;
 			if (result == 0)
 				taken++;
+			else if (phase_raised && vita_host_sleep_us)
+				vita_host_sleep_us(20);
 			else
 				spin_relax();
 		}
@@ -359,6 +379,16 @@ int halo_mt_spin_workers(void)
 		spin.log = getenv("HALO_MT_SPIN_LOG") && atoi(getenv("HALO_MT_SPIN_LOG"));
 		spin.end_wait = !(getenv("HALO_MT_SPIN_END_WAIT") && atoi(getenv("HALO_MT_SPIN_END_WAIT")) == 0);
 		spin.phase_only = getenv("HALO_MT_SPIN_PHASE_ONLY") && atoi(getenv("HALO_MT_SPIN_PHASE_ONLY"));
+		{
+			const char *prio = getenv("HALO_PTICK_HELPER_PRIO");
+
+			if (prio && !strcmp(prio, "render"))
+				phase_delta = 0;
+			else if (prio && !strcmp(prio, "above"))
+				phase_delta = -1;
+			else if (prio && *prio)
+				phase_delta = atoi(prio);
+		}
 		bench_start = getenv("HALO_MT_BENCH_SPIN") && atoi(getenv("HALO_MT_BENCH_SPIN"));
 		bench_tick = getenv("HALO_MT_BENCH_TICK") ? atoi(getenv("HALO_MT_BENCH_TICK")) : 0;
 		for (k = 0; k < wanted; k++)
@@ -463,6 +493,16 @@ int halo_ptick_workers_begin(int (*take)(void *context, int thread), void *conte
 	spin.began_us = now_us();
 	if (!owner_priority && vita_host_thread_priority_get)
 		owner_priority = vita_host_thread_priority_get();
+	if (phase_delta != 0x7fff && owner_priority && vita_host_thread_priority_set_other)
+	{
+		int index;
+
+		phase_raised = 1;
+		for (index = 0; index < spin.count && index < 4; index++)
+			if (helper_ids[index] && helper_priorities[index])
+				vita_host_thread_priority_set_other(helper_ids[index], helper_level(index));
+		phases_raised++;
+	}
 	/* (the markers locked and the tick's caches the caller's alone from
 	here: render_epoch.h) */
 	__atomic_add_fetch(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
@@ -488,6 +528,15 @@ void halo_ptick_workers_end(void)
 		halo_mt_spin_join_wait();
 	else if (__atomic_load_n(&spin.inside, __ATOMIC_SEQ_CST))
 		stats.stragglers++;
+	if (phase_raised)
+	{
+		int index;
+
+		phase_raised = 0;
+		for (index = 0; index < spin.count && index < 4; index++)
+			if (helper_ids[index] && helper_priorities[index])
+				vita_host_thread_priority_set_other(helper_ids[index], helper_priorities[index]);
+	}
 	if (spin.first_taken)
 		stats.helped_phases++;
 	if (from)
