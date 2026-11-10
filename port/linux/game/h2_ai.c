@@ -8417,6 +8417,22 @@ H2_ALIGN void h2_ai_fire_log_hit(
 		object->object.shield_vitality * object->object.maximum_shield_vitality, body_before * object->object.maximum_body_vitality,
 		object->object.body_vitality * object->object.maximum_body_vitality,
 		TEST_FLAG(object->object.damage_flags, _object_dead_bit) || object->object.body_vitality <= 0.0f ? " (dead)" : "");
+	/* (the victim's facing toward its attacker - cos, 1 face on - and its crouch: whether a shield could be between) */
+	if (owner)
+	{
+		real_vector3d to;
+		struct unit_datum *u = (struct unit_datum *)object;
+		real facing;
+
+		vector_from_points3d(&a, &b, &to);
+		to.k = 0.0f;
+		facing = normalize3d(&to) > 0.0f ? (u->object.forward.i * to.i + u->object.forward.j * to.j) /
+			MAX(0.001f, (real)sqrt(u->object.forward.i * u->object.forward.i + u->object.forward.j * u->object.forward.j)) : 0.0f;
+		platform_log("h2 fire: hit %ld facing %.2f aiming %.2f crouch %.2f", (long)game_time_get(), facing,
+			(real)((u->unit.aiming_vector.i * to.i + u->unit.aiming_vector.j * to.j) /
+			MAX(0.001f, (real)sqrt(u->unit.aiming_vector.i * u->unit.aiming_vector.i + u->unit.aiming_vector.j * u->unit.aiming_vector.j))),
+			u->unit.actor_index != NONE && actor_try_and_get(u->unit.actor_index) ? (real)actor_get(u->unit.actor_index)->control.crouching : -1.0f);
+	}
 }
 
 /* (actors.c) the vitality an actor of a Halo 2 level is placed with, by
