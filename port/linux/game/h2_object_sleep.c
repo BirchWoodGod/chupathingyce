@@ -329,6 +329,30 @@ static boolean sleep_weapon_busy(
 	return FALSE;
 }
 
+boolean ragdolls_object_awake(long object_index);
+
+static boolean sleep_corpse_rule(
+	void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long settings_seen;
+	static int enabled = -1;
+
+	if (enabled < 0 || settings_seen != halo_settings_generation)
+	{
+		char const *setting = getenv("HALO_H2_CORPSE_SLEEP");
+		int was = enabled;
+
+		settings_seen = halo_settings_generation;
+		enabled = setting ? atoi(setting) != 0 : 1;
+		/* (switched off in a run, @set: every object awake again, the
+		corpses asleep on a kept pose among them) */
+		if (was == 1 && !enabled)
+			h2_object_sleep_reset();
+	}
+	return enabled;
+}
+
 boolean h2_object_sleep_type_activity(
 	long object_index,
 	short type,
@@ -340,11 +364,14 @@ boolean h2_object_sleep_type_activity(
 	{
 	case _object_type_biped:
 		/* 0xdd360: a live biped is woken every tick; a dead one while its
-		animation runs or its body moves */
+		animation runs (0x113e40) or its body moves - its havok bodies active
+		(0xbc5e0: physics_disabled clear) = here its ragdoll awake; a kept
+		ragdoll asleep sleeps with it (HALO_H2_CORPSE_SLEEP=0: awake while it
+		has any ragdoll pose, as before) */
 		if (!TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
 			!TEST_FLAG(object->object.flags, _object_at_rest_bit) ||
 			object->object.idle_ticks < SLEEP_CORPSE_REST_TICKS ||
-			ragdolls_object_has_pose(object_index))
+			(sleep_corpse_rule() ? ragdolls_object_awake(object_index) : ragdolls_object_has_pose(object_index)))
 		{
 			h2_object_sleep_wake(object_index);
 			return TRUE;
