@@ -531,10 +531,12 @@ void halo_tick_thread_join(void)
 		void game_sound_obstruction_wait(void);
 
 		game_sound_obstruction_wait();
-		/* (perf/parallel-tick-2) the spin helpers' stragglers likewise */
-		halo_mt_spin_join_wait();
+		/* (perf/parallel-tick-2) the spin helpers' stragglers likewise, and
+		a phase open across the frame paused for the sweep */
+		halo_mt_spin_pause();
 	}
 	halo_epoch_end();
+	halo_mt_spin_resume();
 	if (deferred_call_count)
 	{
 		unsigned long index, count = deferred_call_count;

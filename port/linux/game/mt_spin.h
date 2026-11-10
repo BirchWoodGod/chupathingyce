@@ -49,6 +49,9 @@ void halo_mt_spin_run(long count, void (*function)(void *context, long index), v
 still under way finished - HALO_MT_SPIN_END_WAIT=0 lets a phase end without
 waiting for a preempted helper */
 void halo_mt_spin_join_wait(void);
+/* (the join) the helpers kept out of a phase while the epoch's sweep runs */
+void halo_mt_spin_pause(void);
+void halo_mt_spin_resume(void);
 
 /* HALO_MT_SPIN_LOG=1: the phases' counts logged every 300 ticks */
 void halo_mt_spin_stats_tick(void);

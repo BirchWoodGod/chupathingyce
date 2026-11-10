@@ -16,7 +16,8 @@ worker's), whose spare time they take. */
 #include "mt_pool.h"
 #include "render_epoch.h"
 
-/* (render_epoch.h) */
+/* (render_epoch.h; perf/parallel-tick-2: a count - this pool's batch and
+mt_spin.c's phase may be under way at once) */
 volatile int halo_mt_parallel;
 
 void platform_log(const char *format, ...);
@@ -184,7 +185,7 @@ void halo_mt_run(long count, void (*function)(void *context, long index), void *
 	}
 	/* (the markers locked and the tick's caches the caller's alone from
 here: render_epoch.h) */
-	__atomic_store_n(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
+	__atomic_add_fetch(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
 	pthread_mutex_lock(&pool.lock);
 	pool.function = function;
 	pool.context = context;
@@ -201,7 +202,7 @@ here: render_epoch.h) */
 	while (__atomic_load_n(&pool.done, __ATOMIC_ACQUIRE) < count || pool.workers_in)
 		pthread_cond_wait(&pool.finished, &pool.lock);
 	pthread_mutex_unlock(&pool.lock);
-	__atomic_store_n(&halo_mt_parallel, 0, __ATOMIC_SEQ_CST);
+	__atomic_sub_fetch(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
 	__atomic_store_n(&pool_busy, 0, __ATOMIC_RELEASE);
 }
 
@@ -248,7 +249,7 @@ void halo_mt_start(long count, void (*function)(void *context, long index), void
 			function(context, index);
 		return;
 	}
-	__atomic_store_n(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
+	__atomic_add_fetch(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
 	pthread_mutex_lock(&pool.lock);
 	pool.function = function;
 	pool.context = context;
@@ -274,7 +275,7 @@ void halo_mt_wait(void)
 		pthread_cond_wait(&pool.finished, &pool.lock);
 	started_batch = 0;
 	pthread_mutex_unlock(&pool.lock);
-	__atomic_store_n(&halo_mt_parallel, 0, __ATOMIC_SEQ_CST);
+	__atomic_sub_fetch(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
 	__atomic_store_n(&pool_busy, 0, __ATOMIC_RELEASE);
 }
 
@@ -375,7 +376,7 @@ int halo_mt_futures_begin(long count, void (*function)(void *context, long index
 		futures.state[index] = 0;
 	/* (the markers locked and the tick's caches the caller's alone from
 	here: render_epoch.h) */
-	__atomic_store_n(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
+	__atomic_add_fetch(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
 	if (++futures.generation == 0)
 		futures.generation = 1;
 	__atomic_store_n(&futures.open, futures.generation, __ATOMIC_SEQ_CST);
@@ -452,7 +453,7 @@ void halo_mt_futures_end(void)
 			"(%lu run again by the tick), %lu waited for; %.1f us a end", futures_stats.ends, futures_stats.items,
 			futures_stats.tick, futures_stats.game, futures_stats.worker, futures_stats.again, futures_stats.waited,
 			(double)futures_stats.end_wait_us / futures_stats.ends);
-	__atomic_store_n(&halo_mt_parallel, 0, __ATOMIC_SEQ_CST);
+	__atomic_sub_fetch(&halo_mt_parallel, 1, __ATOMIC_SEQ_CST);
 	__atomic_store_n(&pool_busy, 0, __ATOMIC_RELEASE);
 }
 
