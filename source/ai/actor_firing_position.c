@@ -176,6 +176,8 @@ symbols in this file:
 /* (HALO_AI_PATH_STATE_VERIFY) the nearby test's search made when needed, checked (path_state_verify.c) */
 #include "path_state_verify.h"
 #include "mt_pool.h"
+#include "ai_rays.h" /* (perf/parallel-tick-2) */
+#include <string.h>
 #include "render_epoch.h"
 #endif
 
@@ -1558,6 +1560,142 @@ static boolean firing_position_line_of_sight_needed(
 expand-source mode's extra lines go uncast when neither answer they can give
 would make the candidate the best: its line of sight is then NONE and the
 selection does not post-evaluate it (firing_position_line_of_sight_needed) */
+#ifdef HALO_LINUX
+/* (perf/parallel-tick-2) the query firing_position_compute_line_of_sight
+casts for this candidate - the same values, computed the same way - for the
+helpers to cast ahead (ai_rays.c); FALSE when no ray is cast (pursue mode's
+far candidates). `mode_out` the mode, `pursue_near` the pursue case */
+static boolean firing_position_line_of_sight_query(
+	long actor_index,
+	struct firing_position_evaluation_context *evaluation_context,
+	struct firing_position *firing_position,
+	struct ai_ray_query *query)
+{
+	struct actor_datum *actor= actor_get(actor_index);
+
+	memset(query, 0, sizeof(*query));
+	if (evaluation_context->evaluation_mode==_firing_point_evaluation_mode_pursue)
+	{
+		real_point3d estimated_position;
+
+		if (firing_position->path_distance_from_actor>=6.0f)
+		{
+			return FALSE;
+		}
+		unit_estimate_position(
+			actor->meta.unit_index,
+			_unit_estimate_head_standing,
+			&firing_position->definition->position,
+			NULL,
+			NULL,
+			&estimated_position);
+		query->p0= actor->input.position.head_position;
+		query->p0_cluster_index= actor->input.position.body_location.cluster_index;
+		query->p1= estimated_position;
+		query->p1_cluster_index= firing_position->definition->cluster_index;
+		query->mode= _ai_line_of_sight_normal;
+		query->test_line_of_fire= FALSE;
+		query->ignore_object_index= NONE;
+		query->ignore_vehicles= actor->input.vehicle_index!=NONE;
+		return TRUE;
+	}
+	else
+	{
+		long line_of_sight_mode= _ai_line_of_sight_normal;
+		long estimate_mode;
+		real_vector3d *desired_facing;
+		real_vector3d *desired_gun_offset;
+		real_vector3d facing;
+		real_point3d estimated_position;
+
+		if (evaluation_context->evaluation_mode==_firing_point_evaluation_mode_panic ||
+			evaluation_context->evaluation_mode==_firing_point_evaluation_mode_cover)
+		{
+			estimate_mode= _unit_estimate_head_crouching;
+			desired_facing= NULL;
+			desired_gun_offset= NULL;
+		}
+		else if (evaluation_context->has_gun_offset_stand)
+		{
+			estimate_mode= _unit_estimate_gun_position;
+			desired_gun_offset= &evaluation_context->gun_offset_stand;
+			vector_from_points3d(
+				&firing_position->definition->position,
+				&evaluation_context->target_head_position,
+				&facing);
+			if (normalize2d((real_vector2d *)&facing)>0.0f)
+			{
+				facing.k= 0.0f;
+				desired_facing= &facing;
+			}
+			else
+			{
+				desired_facing= &actor->input.facing_vector;
+			}
+		}
+		else
+		{
+			estimate_mode= _unit_estimate_head_standing;
+			desired_facing= NULL;
+			desired_gun_offset= NULL;
+		}
+
+		unit_estimate_position(
+			actor->meta.unit_index,
+			estimate_mode,
+			&firing_position->definition->position,
+			desired_facing,
+			desired_gun_offset,
+			&estimated_position);
+		{
+			long evaluation_mode= evaluation_context->evaluation_mode;
+
+			if (evaluation_mode>_firing_point_evaluation_mode_fight &&
+				evaluation_mode<=_firing_point_evaluation_mode_uncover)
+			{
+				line_of_sight_mode= _ai_line_of_sight_expand_source;
+			}
+		}
+		query->p0= estimated_position;
+		query->p0_cluster_index= firing_position->definition->cluster_index;
+		query->p1= evaluation_context->target_line_of_sight_position;
+		query->p1_cluster_index= evaluation_context->target_cluster_index;
+		query->mode= (short)line_of_sight_mode;
+		query->test_line_of_fire= TRUE;
+		query->ignore_object_index= evaluation_context->target_vehicle_index;
+		query->ignore_vehicles= actor->input.vehicle_index!=NONE;
+		return TRUE;
+	}
+}
+
+/* the selection's candidates, in the walk's order, pushed for the helpers
+(HALO_PTICK_AI_LOS; nothing unless the AI phase runs with helpers) */
+static void firing_position_push_rays(
+	long actor_index,
+	struct firing_position_evaluation_context *evaluation_context,
+	struct firing_position *firing_positions,
+	long const *sorted_indices,
+	short firing_position_count)
+{
+	short index;
+
+	if (!ai_rays_phase_open || !evaluation_context->has_target)
+	{
+		return;
+	}
+	for (index= 0; index<firing_position_count; index++)
+	{
+		struct firing_position *candidate= &firing_positions[sorted_indices[index]];
+		struct ai_ray_query query;
+
+		if (candidate->valid && firing_position_line_of_sight_query(actor_index, evaluation_context, candidate, &query))
+		{
+			ai_rays_push(actor_index, &query);
+		}
+	}
+}
+#endif
+
 static void firing_position_compute_line_of_sight(
 	long actor_index,
 	struct firing_position_evaluation_context *evaluation_context,
@@ -2768,6 +2906,8 @@ short actor_select_firing_position(
 					}
 					futures_lines= future_count>1 && halo_mt_futures_begin(future_count, firing_los_future_cast, &futures);
 				}
+				firing_position_push_rays(actor_index, evaluation_context, firing_positions, sorted_indices,
+					(short)firing_position_count);
 #endif
 
 				for (index= 0; index<firing_position_count; index++)

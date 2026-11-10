@@ -273,10 +273,36 @@ void structures_dispose(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (perf/parallel-tick-2) a helper thread's cluster marks are its own
+(objects.c's object marks likewise): no marker lock, nothing of the tick's
+touched */
+#include "render_epoch.h"
+static __thread struct
+{
+	unsigned long stamp;
+	unsigned long stamps[MAXIMUM_CLUSTERS_PER_STRUCTURE];
+	int active;
+} thread_cluster_marker;
+
+/* (a helper running one of the tick's items, as objects.c) */
+int halo_thread_marks_wanted(void);
+static __inline__ int thread_cluster_marker_here(void)
+{
+	return halo_epoch_tick_view && !halo_epoch_on_mutator_inline() && halo_thread_marks_wanted();
+}
+#endif
+
 void structure_cluster_marker_begin(
 	void)
 {
 #ifdef HALO_LINUX
+	if (thread_cluster_marker_here())
+	{
+		thread_cluster_marker.stamp++;
+		thread_cluster_marker.active = 1;
+		return;
+	}
 	halo_marker_lock(_halo_marker_cluster);
 #endif
 	match_assert(
@@ -292,6 +318,13 @@ void structure_cluster_marker_begin(
 void structure_cluster_marker_end(
 	void)
 {
+#ifdef HALO_LINUX
+	if (thread_cluster_marker.active)
+	{
+		thread_cluster_marker.active = 0;
+		return;
+	}
+#endif
 	match_assert(
 		"c:\\halo\\SOURCE\\structures\\structures.c",
 		0x130,
@@ -307,6 +340,14 @@ void structure_cluster_marker_end(
 boolean structure_cluster_unmarked(
 	short cluster_index)
 {
+#ifdef HALO_LINUX
+	if (thread_cluster_marker.active)
+	{
+		if (cluster_index < 0 || cluster_index >= MAXIMUM_CLUSTERS_PER_STRUCTURE)
+			return FALSE;
+		return (boolean)(thread_cluster_marker.stamps[cluster_index] != thread_cluster_marker.stamp);
+	}
+#endif
 	match_assert(
 		"c:\\halo\\SOURCE\\structures\\structures.c",
 		0x10e,
@@ -339,6 +380,19 @@ void halo_ptick_cluster_marker_cleanup(void)
 boolean structure_cluster_mark(
 	short cluster_index)
 {
+#ifdef HALO_LINUX
+	if (thread_cluster_marker.active)
+	{
+		if (cluster_index < 0 || cluster_index >= MAXIMUM_CLUSTERS_PER_STRUCTURE)
+			return FALSE;
+		if (thread_cluster_marker.stamps[cluster_index] != thread_cluster_marker.stamp)
+		{
+			thread_cluster_marker.stamps[cluster_index] = thread_cluster_marker.stamp;
+			return TRUE;
+		}
+		return FALSE;
+	}
+#endif
 	match_assert(
 		"c:\\halo\\SOURCE\\structures\\structures.c",
 		0x11e,
