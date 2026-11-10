@@ -2973,6 +2973,12 @@ static struct ptick_item *claim_ready(struct ptick_thread *t)
 
 		for (;;)
 		{
+			{
+				long point = __atomic_load_n(&committer_abs, __ATOMIC_SEQ_CST);
+
+				if (scan_absolute_index <= point)
+					scan_absolute_index = point + 1;
+			}
 			if (scan_absolute_index >= object_header_data->count)
 			{
 				absolute_index = NONE;
@@ -3018,8 +3024,16 @@ static struct ptick_item *claim_ready(struct ptick_thread *t)
 		item->ring = t->ring;
 		item->ring_size = t->ring_size;
 		item->ring_start = item->ring_end = t->ring_tail;
-		/* (the committer may have stolen it at its point meanwhile) */
+		/* (the committer may have stolen it at its point meanwhile; or passed
+		its slot as this claim was made - its point moves without the lock -:
+		the item is given up, the loop drops it) */
 		if (!item_state_cas(item, _item_reserved, _item_claimed))
+		{
+			item->ring_start = item->ring_end = 0;
+			item = NULL;
+		}
+		else if ((long)(unsigned short)item->absolute_index <= __atomic_load_n(&committer_abs, __ATOMIC_SEQ_CST) &&
+			item_state_cas(item, _item_claimed, _item_stolen))
 		{
 			item->ring_start = item->ring_end = 0;
 			item = NULL;
@@ -3929,11 +3943,12 @@ int halo_ptick_speculate_commit(long object_index, short type, int (*update)(lon
 	/* (the helpers' scan moved past this root: none claims it from here) */
 	if (helpers_on)
 	{
-		items_lock_take();
-		committer_abs = (long)absolute_index;
-		if (scan_absolute_index <= (long)absolute_index)
-			scan_absolute_index = (long)absolute_index + 1;
-		items_lock_give();
+		/* (no lock: the claims move their scan past the point themselves,
+		claim_ready. On the dev Vita the committer waited 2.4 ms a tick for the
+		items' lock, taken here at every root while a helper scanned under it.
+		A slot claimed just as the committer passes it is safe as it was: its
+		tree stamped, the serial run that looks its objects up steals the item) */
+		__atomic_store_n(&committer_abs, (long)absolute_index, __ATOMIC_SEQ_CST);
 		__atomic_add_fetch(&gate_epoch, 1, __ATOMIC_RELEASE);
 	}
 	if (items_pending() && (unsigned long)(unsigned short)item_at(0)->absolute_index == absolute_index)
