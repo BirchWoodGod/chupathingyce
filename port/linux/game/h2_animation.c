@@ -1841,6 +1841,22 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 				memcpy(class->aiming, b, 24);
 			}
 		}
+		/* (an aim overlay with no blend screen is not aimed: Halo 2's unit
+		node preprocess, 0x8bb5a0, takes the aiming and looking screens of
+		the unit's aim overlays (0x550e20: NULL for a blend screen index of
+		NONE) and skips the aim when it has none. This engine applied such an
+		overlay through an all-zero screen - its frame 0, a corner of the
+		grid: the Sentinel Enforcer's (combat:any:any:aim_still_up, 9 frames,
+		no screen) twisted its torso 20 degrees right and 19 down while it
+		aimed straight ahead, its left shield generator in front of its right.
+		HALO_H2_AIM_UNSCREENED=1: as before) */
+		else if (type_any && type_find(graph, type_any, "aim_still_up", &g, &index) && g >= 0 && g < graph->graph_count &&
+			(e = h2_cache_at(cache, graph->graphs[g].animations + JMAD_ANIMATION_SIZE * index, JMAD_ANIMATION_SIZE)) != NULL &&
+			!getenv("HALO_H2_AIM_UNSCREENED"))
+		{
+			class->animations[25] = NONE;
+			class->animations[26] = NONE;
+		}
 	}
 	/* (a seat's own grenade throw - Halo 2's in the mode's "any any", the
 	Warthog passenger's - baked over this class's idle: the standing

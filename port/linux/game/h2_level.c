@@ -73,6 +73,8 @@ const char *cache_files_map_directory(void);
 #include "h2_shadows.h"
 #include "h2_load_tags.h"
 #include "h2_world.h"
+#include "tag_files/tag_files.h"
+#include "objects/damage_resistances.h"
 #include "h2_campaign.h"
 
 #include "tag_relocate.h"
@@ -621,6 +623,11 @@ struct object_made
 	float vitality;
 	unsigned long damage_flags; /* (Halo 2's damage info flags: bit 4 parent never takes body damage for us - the Enforcer's shields) */
 	boolean absorbs_body;       /* (its damage sections all absorb body damage: its materials' body damage x0) */
+	/* (Halo 2's damage info's shield: its vitality (0x8C), global material (0x90), minimum stun damage, stun and
+	recharge times (0x94-0x9C) - the Enforcer's frontal shields' 50, 7 s, 1 s) */
+	float shield_vitality, shield_minimum_stun_damage, shield_stun_time, shield_recharge_time;
+	unsigned long shield_material;
+	boolean unit_child;         /* (a character variant's child object - the Enforcer's frontal shields) */
 	boolean explosive;
 	/* (an explosive's stages, h2_explosive_port: read in object_read) */
 	float stage_health[3], stage_fuse[3], death_delay;
@@ -11773,6 +11780,17 @@ permutation's BSPs of each region; a BSP of a node Halo 2 rotates from
 the object's frame left out (its 2D BSPs would not hold), one it moves
 moved (the render model's node, the inverse of its inverse at 0x2C) */
 H2_ALIGN static void explosive_port_write(struct region *r, unsigned long root, struct object_made const *object);
+/* (whether a level object carries its Halo 2 shield: the characters' variant
+child objects - the Enforcer's frontal shields. Every other shielded object
+(06a's door piston and plug absorbers, 50 points; antennae, a Phantom's
+interior) only with HALO_H2_OBJECT_SHIELDS_ALL=1: 06a's pistons open when a
+switch is pressed or their absorber's shield is down (open_piston_ins), and
+the campaign harness presses no switches - without a shield the absorbers
+read 0 and the doors open, as before) */
+H2_ALIGN static boolean object_shielded(struct object_made const *object)
+{
+	return object->shield_vitality > 0.0f && (object->unit_child || getenv("HALO_H2_OBJECT_SHIELDS_ALL"));
+}
 
 H2_ALIGN static long variant_permutation_index(struct h2_cache *cache, struct object_made const *variant, unsigned long region,
 	unsigned long permutations, long permutation_count, unsigned long size);
@@ -11830,6 +11848,40 @@ H2_ALIGN static boolean object_collision_write(struct build *build, struct regio
 	resistance flag 4, the same) */
 	if (object->damage_flags & 0x10)
 		write32(region_at(r, root), read32(region_at(r, root)) | 0x10);
+	/* (its shield, Halo 2's damage info's: the Enforcer's frontal shields
+	take 50 points - a battle rifle round's 6 x their material's -, are
+	stunned 7 s after a hit and recharge in 1 s; their sections absorb body
+	damage, so spent they still stop rounds. Its depleted (and damaged,
+	recharging) effect: h2_effects.c. HALO_H2_NO_OBJECT_SHIELDS: none) */
+	if (object_shielded(object))
+	{
+		char material[64];
+		short type = NONE;
+
+		writef(region_at(r, root + offsetof(struct damage_resistance, maximum_shield_vitality)), object->shield_vitality);
+		writef(region_at(r, root + offsetof(struct damage_resistance, minimum_shield_stun_damage)), object->shield_minimum_stun_damage);
+		writef(region_at(r, root + offsetof(struct damage_resistance, shield_stun_time)), object->shield_stun_time);
+		writef(region_at(r, root + offsetof(struct damage_resistance, shield_recharge_time)), object->shield_recharge_time);
+		writef(region_at(r, root + offsetof(struct damage_resistance, runtime_shield_recharge_velocity)),
+			object->shield_recharge_time > 0.0f ? 1.0f / (object->shield_recharge_time * 30.0f) : 0.0f);
+		writef(region_at(r, root + offsetof(struct damage_resistance, shield_failure_threshold)), 0.0f);
+		writef(region_at(r, root + offsetof(struct damage_resistance, maximum_shield_failure)), 0.0f);
+		if (object->shield_material && h2_cache_string(cache, object->shield_material, material, sizeof(material)) && material[0])
+			type = collision_global_material_type(build, material);
+		if (type != NONE)
+			write16(region_at(r, root + offsetof(struct damage_resistance, shield_material_type)), type);
+		/* (and Halo 2's damage table's armor class of its shield material,
+		damage.c's per-class multiplier, as a character's shield has) */
+		{
+			short shield_class = object->shield_material ? h2_damage_armor_class(cache, object->shield_material) : NONE;
+
+			if (shield_class != NONE)
+				write16(region_at(r, root + offsetof(struct damage_resistance, pad0)), (unsigned short)(shield_class + 1));
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 level: object %s: shield %.0f, stun %.1f s, recharge %.1f s, material type %d, armor class %d\n",
+					object->name, object->shield_vitality, object->shield_stun_time, object->shield_recharge_time, (int)type, (int)shield_class);
+		}
+	}
 	/* (an explosive: Halo 2's body vitality, destroyed the moment it is
 	used up, the explosion (its effect's damage the area's) then) */
 	if (object->explosive)
@@ -15535,6 +15587,16 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine,
 		{
 			o->vitality = readf((unsigned char const *)h2_cache_at(cache, info + 0x28, 4));
 			o->damage_flags = h2_cache_read32(cache, info);
+			if (!getenv("HALO_H2_NO_OBJECT_SHIELDS"))
+			{
+				o->shield_vitality = readf((unsigned char const *)h2_cache_at(cache, info + 0x8C, 4));
+				o->shield_material = h2_cache_read32(cache, info + 0x90);
+				o->shield_minimum_stun_damage = readf((unsigned char const *)h2_cache_at(cache, info + 0x94, 4));
+				o->shield_stun_time = readf((unsigned char const *)h2_cache_at(cache, info + 0x98, 4));
+				o->shield_recharge_time = readf((unsigned char const *)h2_cache_at(cache, info + 0x9C, 4));
+				if (!(o->shield_vitality > 0.0f && o->shield_vitality < 100000.0f))
+					o->shield_vitality = 0.0f;
+			}
 			if (h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
 			{
 				/* (every damage section "absorbs body damage" (its flags at 4, bit 0):
@@ -15991,9 +16053,12 @@ H2_ALIGN static void objects_gather(struct build *build)
 					long child = h2_cache_reference(cache, children + 0x10 * (unsigned long)c + 8);
 					struct h2_cache_tag ct;
 
+					long made = NONE;
+
 					if (child != NONE && h2_cache_tag_get(cache, child, &ct) && ct.group_tag == 'scen' &&
-						object_for(build, child, FALSE, 0) != NONE)
+						(made = object_for(build, child, FALSE, 0)) != NONE)
 					{
+						build->objects[made].unit_child = TRUE;
 						platform_log("h2 level: %s's variant child object %s made", h2_bipeds_source_name(b),
 							h2_cache_tag_name(cache, child));
 					}

@@ -2780,6 +2780,21 @@ boolean actor_action_handle_combat_selection(
 		{
 			desires_charge = TRUE;
 		}
+#ifdef HALO_LINUX
+		/* (port, Halo 2) a swarm has no fight: Halo 2's swarm_root runs
+		swarm_attack (behaviour 0x73: active whenever the actor has a target,
+		0xa181d0) - this engine's charge; CE's swarms got it from "always
+		charge", which Halo 2's swarm characters no longer carry (h2_ai.c).
+		Without a target it keeps what it is doing. 06a's plugholder infection
+		forms reached fight here: the !actor->meta.swarm halt */
+		if (actor->meta.swarm && h2_player_physics_level())
+		{
+			desires_charge = actor->target.target_prop_index != NONE &&
+				!actor->external_orders.disable_charging;
+			if (!desires_charge)
+				return action_changed;
+		}
+#endif
 
 		if (actor->state.action == _actor_action_charge)
 		{
@@ -2872,6 +2887,11 @@ boolean actor_action_handle_combat_selection(
 			}
 		}
 
+#ifdef HALO_LINUX
+		/* (port, Halo 2) nor when its charge could not start */
+		if (actor->meta.swarm && h2_player_physics_level() && !desires_charge)
+			return action_changed;
+#endif
 		if (!desires_charge &&
 			!action_changed &&
 			actor->state.action != _actor_action_fight)
@@ -3096,7 +3116,10 @@ boolean actor_action_handle_lost_contact(
 				controlling_group_pursuit,
 				controlled_by_group_pursuit,
 				should_return_to_idle,
-				actor->emotions.forced_to_charge,
+				/* (port, Halo 2) a swarm never uncovers (no uncover under
+				swarm_root; action_uncover_perform halts on one): CE's swarms
+				were always forced to charge, which shuts it */
+				actor->emotions.forced_to_charge || actor->meta.swarm,
 				&allow_target_uncover,
 				&allow_indefinite_target_uncover,
 				&allow_target_search,
@@ -5399,7 +5422,14 @@ try_avoid_action:
 	if (!result && within_escape_radius &&
 		(actor_path_at_destination(actor_index) ||
 			!actor->control.moving || path_re_enters_danger) &&
-		!actor->emotions.forced_to_charge)
+		!actor->emotions.forced_to_charge
+#ifdef HALO_LINUX
+		/* (port, Halo 2) a swarm never avoids (no avoid under swarm_root;
+		CE's swarms were always forced to charge, so never got here, and
+		action_avoid_setup halts on one) */
+		&& !actor->meta.swarm
+#endif
+		)
 	{
 		struct action_state_data action_data;
 		short action_class = actor_action_class(actor_index);

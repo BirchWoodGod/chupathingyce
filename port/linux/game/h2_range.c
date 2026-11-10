@@ -2190,6 +2190,75 @@ static boolean line_start(char const *line)
 			platform_log("range: regions %s: no such object", name);
 		return FALSE;
 	}
+	if (!strcmp(word, "markers"))
+	{
+		/* "markers NAME MARKER..." (ours, debug): each instance of the named markers - node, world position, and
+		the position in the object's own frame (forward, left, up from its origin) */
+		char name[32], marker_names[4][48];
+		struct range_thing *t;
+		int count, k;
+
+		name[0] = 0;
+		count = sscanf(line, "%*s %31s %47s %47s %47s %47s", name, marker_names[0], marker_names[1], marker_names[2], marker_names[3]) - 1;
+		if ((t = thing_find(name)) != NULL && object_try_and_get(t->object_index) != NULL)
+		{
+			struct object_datum *object = object_get(t->object_index);
+			real_matrix4x3 frame, *root = &frame;
+			short node_count = object->object.node_matrices.size / (short)sizeof(real_matrix4x3), j;
+
+			frame.scale = 1.0f;
+			frame.forward = object->object.forward;
+			frame.up = object->object.up;
+			cross_product3d(&frame.up, &frame.forward, &frame.left);
+			frame.position = object->object.position;
+			if (object->object.type <= _object_type_vehicle)
+			{
+				struct unit_datum *unit = (struct unit_datum *)object;
+				real_vector3d const *v[3] = { &unit->unit.desired_facing_vector, &unit->unit.aiming_vector, &unit->unit.looking_vector };
+				real_point3d player = { 0 };
+
+				if (R.player_unit != NONE && object_try_and_get(R.player_unit))
+				{
+					real_vector3d d;
+
+					object_get_origin(R.player_unit, &player);
+					vector_from_points3d(&root->position, &player, &d);
+					rounds_line("player\t%ld\t%s\tlocal(f,l,u)=%.3f %.3f %.3f", (long)game_time_get(), name,
+						dot_product3d(&d, &root->forward), dot_product3d(&d, &root->left), dot_product3d(&d, &root->up));
+				}
+				for (j = 0; j < 3; j++)
+					rounds_line("vector\t%ld\t%s\t%s\tlocal(f,l,u)=%.3f %.3f %.3f", (long)game_time_get(), name, j == 0 ? "facing" : j == 1 ? "aiming" : "looking",
+						dot_product3d(v[j], &root->forward), dot_product3d(v[j], &root->left), dot_product3d(v[j], &root->up));
+			}
+			for (j = 0; j < node_count; j++)
+			{
+				real_point3d const *w = &object_get_node_matrix(t->object_index, j)->position;
+				real_vector3d d;
+
+				vector_from_points3d(&root->position, w, &d);
+				rounds_line("node\t%ld\t%s\t%d\tlocal(f,l,u)=%.3f %.3f %.3f", (long)game_time_get(), name, j,
+					dot_product3d(&d, &root->forward), dot_product3d(&d, &root->left), dot_product3d(&d, &root->up));
+			}
+
+			for (k = 0; k < count; k++)
+			{
+				struct object_marker markers[8];
+				short n = object_get_marker_by_name(t->object_index, marker_names[k], markers, 8), i;
+
+				for (i = 0; i < n; i++)
+				{
+					real_point3d const *w = &markers[i].matrix.position;
+					real_vector3d d;
+
+					vector_from_points3d(&root->position, w, &d);
+					rounds_line("marker\t%ld\t%s\t%s\t#%d\tnode=%d\tworld=%.3f %.3f %.3f\tlocal(f,l,u)=%.3f %.3f %.3f", (long)game_time_get(), name,
+						marker_names[k], i, markers[i].node_index, w->x, w->y, w->z,
+						dot_product3d(&d, &root->forward), dot_product3d(&d, &root->left), dot_product3d(&d, &root->up));
+				}
+			}
+		}
+		return FALSE;
+	}
 	if (!strcmp(word, "heal"))
 	{
 		char name[32];

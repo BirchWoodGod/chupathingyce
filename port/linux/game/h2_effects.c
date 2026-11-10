@@ -187,7 +187,8 @@ enum h2fx_target_kind
 	_h2fx_target_biped_shield,          /* a biped's collision model's shield damaged (material 0), depleted (1), recharging (2) effect */
 	_h2fx_target_biped_region,          /* a biped's collision model's region (marker: its name) destroyed effect */
 	_h2fx_target_object_stage,          /* a level object's damage stage's looping effect (material: the stage) */
-	_h2fx_target_object_destroyed       /* a level object's collision model's body destroyed effect (an explosive's) */
+	_h2fx_target_object_destroyed,      /* a level object's collision model's body destroyed effect (an explosive's) */
+	_h2fx_target_object_shield          /* a level object's collision model's shield damaged (material 0), depleted (1), recharging (2) effect */
 };
 
 /* this engine's material types and Halo 2's material names that stand for
@@ -3884,6 +3885,40 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 			}
 		}
 	}
+	/* (the level's shielded objects - the Enforcer's frontal shields: their
+	damage info's shield damaged, depleted and recharging effects (0xA4,
+	0xAC, 0xB4) on "h2\\objects\\NAME collision" - the shield's pop,
+	effects\\objects\\characters\\jackal\\shield_depletion) */
+	if (!getenv("HALO_H2_NO_OBJECT_SHIELDS"))
+	{
+		long i, k;
+
+		for (i = 0; i < build->object_count; i++)
+		{
+			struct h2_cache_tag ot, mt;
+			long model, info_count;
+			unsigned long info;
+			char object_name[96];
+
+			if (!object_shielded(&build->objects[i]) || build->objects[i].collision == NONE ||
+				!h2_cache_tag_get(cache, build->objects[i].h2_tag, &ot) || (model = h2_cache_reference(cache, ot.address + 0x34)) == NONE ||
+				!h2_cache_tag_get(cache, model, &mt) || !h2_cache_block(cache, mt.address + 0x60, 0xF8, &info_count, &info) || info_count < 1)
+			{
+				continue;
+			}
+			snprintf(object_name, sizeof(object_name), "h2\\objects\\%s collision", build->objects[i].name);
+			for (k = 0; k < 3; k++)
+			{
+				long effect = h2_cache_reference(cache, info + 0xA4 + 8 * (unsigned long)k);
+				short made = effect != NONE ? h2fx_effect_for(build, effect, NONE) : NONE;
+
+				if (getenv("HALO_H2_DEBUG"))
+					fprintf(stderr, "h2 effects: %s shield effect %ld: %ld -> %d\n", object_name, k, effect, made);
+				if (made != NONE)
+					h2fx_target_add(_h2fx_target_object_shield, (short)k, object_name, 'coll', made);
+			}
+		}
+	}
 	/* (the level's objects' own attachments - the teleporters' plasma
 	drift: on h2\objects\NAME, looping while it stands) */
 	if (!getenv("HALO_H2_NO_OBJECT_ATTACHMENTS"))
@@ -5343,6 +5378,12 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 		case _h2fx_target_object_destroyed:
 			if (root)
 				fields[field_count++] = root + H2FX_COLLISION_BODY_DESTROYED_EFFECT;
+			break;
+		case _h2fx_target_object_shield:
+			if (root)
+				fields[field_count++] = root + H2FX_COLLISION_RESISTANCE + (t->material == 0 ? offsetof(struct damage_resistance, shield_damaged_effect) :
+					t->material == 1 ? offsetof(struct damage_resistance, shield_depleted_effect) :
+					offsetof(struct damage_resistance, shield_recharging_effect));
 			break;
 		case _h2fx_target_object_stage:
 			if (root)
