@@ -378,6 +378,28 @@ void forge_editor_camera_set(
 	director_forge_camera(forge_globals.local_player_index, TRUE, position, forward);
 }
 
+/* the camera moved by delta; its facing is the flying camera's own (what the
+mouse has turned it to), not the last frame's. Not flying yet: put up at the
+observer's place and facing, then moved */
+void forge_editor_camera_move(
+	real_vector3d const *delta)
+{
+	extern boolean director_forge_camera_move(short local_player_index, real_vector3d const *delta);
+	real_point3d position;
+	real_vector3d forward;
+
+	if (!forge_globals.active)
+		return;
+	if (director_forge_camera_move(forge_globals.local_player_index, delta))
+		return;
+	if (!forge_camera_get(&position, &forward))
+		return;
+	position.x += delta->i;
+	position.y += delta->j;
+	position.z += delta->k;
+	director_forge_camera(forge_globals.local_player_index, TRUE, &position, &forward);
+}
+
 boolean forge_editor_save(
 	char const *title,
 	char const *author,

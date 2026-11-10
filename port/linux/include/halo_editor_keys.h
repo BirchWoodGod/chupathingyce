@@ -103,6 +103,11 @@ whether the pointer comes back where it left when a look ends */
 float halo_linux_editor_wheel(void);
 void halo_linux_editor_pointer_keep(int keep);
 
+/* the editor's look sensitivity (1 = the game's default turn per pixel of
+the mouse, raw motion, no acceleration), 0 to give the mouse back to the
+game's own setting (the editor off) */
+void halo_linux_editor_look_sensitivity(float sensitivity);
+
 /* (step 5: the editor's console, its command line) the keys as TYPED since
 the last call, oldest first, a byte each: a character (32 to 126, with Shift
 and Caps Lock as the keyboard gives them, the key's repeats too), '\r'

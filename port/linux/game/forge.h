@@ -833,6 +833,10 @@ void forge_editor_camera_set(
 	real_point3d const *position,
 	real_vector3d const *forward);
 
+/* the editing camera moved by delta, its facing (the mouse's look) kept */
+void forge_editor_camera_move(
+	real_vector3d const *delta);
+
 /* the layout saved now as a map variant titled title (the session's own
 file replaced when the title is its, else a new file); its file name in
 saved; FALSE with why */
