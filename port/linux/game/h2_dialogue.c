@@ -344,6 +344,7 @@ struct model
 
 struct unit_state
 {
+	long unit_index;                        /* whose (a datum's slot is reused: another unit starts afresh) */
 	short voice;                            /* NONE: not looked up; -2: none */
 	short memory_next;
 	short memory_vocalization[UNIT_MEMORY];
@@ -478,10 +479,20 @@ static short vocalization_by_name(char const *name)
 static struct unit_state *unit_state(long unit_index)
 {
 	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index);
+	struct unit_state *state;
 
 	if (!dlg.units || absolute < 0 || absolute >= MAXIMUM_UNITS)
 		return NULL;
-	return &dlg.units[absolute];
+	state = &dlg.units[absolute];
+	if (state->unit_index != unit_index)
+	{
+		memset(state, 0, sizeof(*state));
+		state->unit_index = unit_index;
+		state->voice = NONE;
+		state->speaking = NONE;
+		state->listener_unit_index = NONE;
+	}
+	return state;
 }
 
 static boolean unit_alive(long unit_index)
@@ -686,6 +697,29 @@ static boolean unit_has_ai_type(long unit_index, char const *type)
 			return TRUE;
 	}
 	return FALSE;
+}
+
+/* a unit first seen here: when, and whether it was placed within sight of
+its foes (40 wu) - then it knows of them from the start, as the H2EK's
+placed squads do, whose fights call out no foe; one placed out of their
+sight calls the first it sees */
+static void state_first_seen(struct unit_state *state, long unit_index)
+{
+	struct data_iterator others;
+	struct actor_datum *other;
+
+	if (state->created)
+		return;
+	state->created = game_time_get();
+	data_iterator_new(&others, actor_data);
+	while (!state->first_sighting_done && (other = (struct actor_datum *)data_iterator_next(&others)) != NULL)
+	{
+		if (other->meta.unit_index != NONE && other->meta.unit_index != unit_index && unit_alive(other->meta.unit_index) &&
+			relation(unit_index, other->meta.unit_index) == _hostility_enemy && units_distance(unit_index, other->meta.unit_index) < 40.0f)
+		{
+			state->first_sighting_done = TRUE;
+		}
+	}
 }
 
 /* whether an actor sees (or saw within the last two seconds) a unit */
@@ -1011,13 +1045,14 @@ void h2_dialogue_map_loaded(char const *map_name)
 	}
 	for (i = 0; i < MAXIMUM_UNITS; i++)
 	{
+		dlg.units[i].unit_index = NONE;
 		dlg.units[i].voice = NONE;
 		dlg.units[i].speaking = NONE;
 		dlg.units[i].listener_unit_index = NONE;
 	}
 	models_read(cache);
 	dlg.minor_damage_chance = getenv("HALO_H2_DIALOGUE_MINOR_CHANCE") ? (real)atof(getenv("HALO_H2_DIALOGUE_MINOR_CHANCE")) : 0.45f;
-	dlg.strike_chance = getenv("HALO_H2_DIALOGUE_STRIKE_CHANCE") ? (real)atof(getenv("HALO_H2_DIALOGUE_STRIKE_CHANCE")) : 0.03f;
+	dlg.strike_chance = getenv("HALO_H2_DIALOGUE_STRIKE_CHANCE") ? (real)atof(getenv("HALO_H2_DIALOGUE_STRIKE_CHANCE")) : 0.012f;
 	dlg.loaded = TRUE;
 	{
 		long lines = 0;
@@ -1695,8 +1730,7 @@ boolean h2_dialogue_communication(short communication_type, long subject, long c
 
 		if (state)
 		{
-			if (!state->created)
-				state->created = now;
+			state_first_seen(state, subject);
 			switch (communication_type)
 			{
 			case _ai_communication_sighted_enemy:
@@ -1704,8 +1738,13 @@ boolean h2_dialogue_communication(short communication_type, long subject, long c
 			case _ai_communication_unexpected_enemy:
 			case _ai_communication_alert_noncombat:
 				/* (a unit just placed among its enemies does not call them out:
-				the H2EK's placed squads say srprs, never seefoe) */
+				the H2EK's placed squads say srprs, never seefoe; nor does one
+				whose order forces its combat status - "Combat" on every order of
+				05a's landing zone, which is why the real fights there call out
+				no foe: its status never rose because it saw one) */
 				if (now - state->created < 3 * TICKS_PER_SECOND)
+					return TRUE;
+				if (actor_index != NONE && h2_ai_actor_forced_combat_status(actor_index) >= 4)
 					return TRUE;
 				break;
 			case _ai_communication_flee_idle:
@@ -1735,12 +1774,19 @@ boolean h2_dialogue_communication(short communication_type, long subject, long c
 	switch (communication_type)
 	{
 	case _ai_communication_death:
-		/* (the dead one's own line is its involuntary death: unit_dialogue.c) */
-		h2_dialogue_event(_h2_dialogue_death, subject, cause, h2_damage_type(damage_category));
+		/* (the dead one's own line is its involuntary death: unit_dialogue.c.
+		The death event's lines - the killer's cheer, the praise, the scold, the
+		lament - are the player's deaths and kills: the H2EK's fights, some 15
+		AI killed by AI, said none of them) */
+		if (unit_is_player(subject) || (cause != NONE && unit_is_player(cause)))
+			h2_dialogue_event(_h2_dialogue_death, subject, cause, h2_damage_type(damage_category));
 		break;
 	case _ai_communication_hurt:
 	case _ai_communication_damage:
-		h2_dialogue_event(_h2_dialogue_damage, subject, cause, h2_damage_type(damage_category));
+		/* (Halo 2's damage event is a friend's fire - the whine, the scold of the
+		player -: the H2EK's fights, Marines shot throughout, whined 0 times) */
+		if (communication_type == _ai_communication_damage || (cause != NONE && relation(cause, subject) == _hostility_friend))
+			h2_dialogue_event(_h2_dialogue_damage, subject, cause, h2_damage_type(damage_category));
 		/* (and the one who struck: Halo 2's strike, its taunts and curses in answer) */
 		if (cause != NONE && cause != subject && unit_actor(cause) != NONE && relation(cause, subject) == _hostility_enemy &&
 			random_unit() < dlg.strike_chance)
@@ -2116,25 +2162,7 @@ void h2_dialogue_update(void)
 
 		if (!state || !unit_alive(unit))
 			continue;
-		if (!state->created)
-		{
-			struct data_iterator others;
-			struct actor_datum *other;
-
-			state->created = now;
-			/* (placed within sight of its foes - 40 wu -: it knows of them from
-			the start, as the H2EK's placed squads do, whose fights call out no
-			foe; one placed out of their sight calls the first it sees) */
-			data_iterator_new(&others, actor_data);
-			while (!state->first_sighting_done && (other = (struct actor_datum *)data_iterator_next(&others)) != NULL)
-			{
-				if (other->meta.unit_index != NONE && other->meta.unit_index != unit && unit_alive(other->meta.unit_index) &&
-					relation(unit, other->meta.unit_index) == _hostility_enemy && units_distance(unit, other->meta.unit_index) < 40.0f)
-				{
-					state->first_sighting_done = TRUE;
-				}
-			}
-		}
+		state_first_seen(state, unit);
 		if (!state->first_sighting_done && (actor->situation.known_enemies > 0 || actor->state.had_visible_enemy) &&
 			now - state->created < 3 * TICKS_PER_SECOND)
 		{

@@ -1813,6 +1813,13 @@ static boolean line_update(void)
 				return TRUE;
 			hs_runtime_end_all_threads();
 			hs_compile_and_evaluate("ai_erase_all");
+			/* (HALO_H2_RANGE_SEED=n: another sample of a deterministic run) */
+			if (getenv("HALO_H2_RANGE_SEED"))
+			{
+				extern void set_random_seed(unsigned long seed);
+
+				set_random_seed((unsigned long)atol(getenv("HALO_H2_RANGE_SEED")));
+			}
 			hs_compile_and_evaluate("cheat_deathless_player 1");
 			hs_compile_and_evaluate("cheat_infinite_ammo 1");
 			if (!R.origin_fixed)

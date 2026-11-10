@@ -165,6 +165,10 @@ boolean h2_ai_actor_follows_player(
 	long actor_index);
 boolean h2_ai_actor_is_leader(
 	long actor_index);
+/* (h2_dialogue.c) the combat status an actor's order forces on it (0 none,
+1 asleep, 2 idle, 3 alert, 4 combat) */
+short h2_ai_actor_forced_combat_status(
+	long actor_index);
 void h2_ai_dispose_from_old_map(
 	void);
 

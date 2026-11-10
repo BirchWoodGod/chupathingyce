@@ -8432,6 +8432,20 @@ H2_ALIGN boolean h2_ai_actor_follows_player(
 	return (rt.orders[s->order].flags & H2_ORDER_FOLLOW_CLOSEST_PLAYER) != 0;
 }
 
+H2_ALIGN short h2_ai_actor_forced_combat_status(
+	long actor_index)
+{
+	short h2_squad = rt.loaded ? actor_h2_squad(actor_index) : NONE;
+	struct rt_squad const *s;
+
+	if (h2_squad == NONE)
+		return 0;
+	s = &rt.squads[h2_squad];
+	if (s->order < 0 || s->order >= rt.order_count)
+		return 0;
+	return rt.orders[s->order].force_status;
+}
+
 H2_ALIGN boolean h2_ai_actor_is_leader(
 	long actor_index)
 {
