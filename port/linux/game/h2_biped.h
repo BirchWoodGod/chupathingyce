@@ -307,6 +307,11 @@ void h2_bipeds_overshields_map_loaded(void);
 /* (cache_files.c) the level's globals' player values Halo 2's again from
 its MCC map (HALO_H2_BIPED_VALUES_READER=0: the level's own) */
 void h2_bipeds_globals_map_loaded(char const *map_name);
+/* Halo 2's variant child objects (the Enforcer's frontal shields): made
+and attached as a unit is created; one goes when the region that takes it
+is destroyed (h2_biped.c) */
+void h2_bipeds_children_create(long object_index);
+void h2_bipeds_children_region_destroyed(long object_index, char const *region_name);
 
 long h2_bipeds_made_from(
 	struct h2_cache *cache,
