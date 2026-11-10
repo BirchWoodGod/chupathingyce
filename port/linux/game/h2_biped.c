@@ -4082,7 +4082,21 @@ H2_ALIGN static void biped_values_write(struct h2_cache *cache, struct made_bipe
 				writef(o + offsetof(struct biped_definition, biped.crouching_camera_height), camera_crouching);
 			}
 			if (bounding > 0.1f && bounding < 8.0f)
+			{
+				int k;
+
 				writef(o + offsetof(struct biped_definition, object.bounding_radius), bounding);
+				/* (and its bounding offset, 8: Halo 2's sphere centre is its root
+				node - the pelvis - times this offset, 0xbdef0, as this engine's
+				objects.c does with node 0; this engine's stock biped's offset
+				put the centre 0.4 up) */
+				for (k = 0; k < 3; k++)
+				{
+					float v = readf(h + 8 + 4 * k);
+
+					writef(o + offsetof(struct biped_definition, object.bounding_offset) + 4 * k, v > -20.0f && v < 20.0f ? v : 0.0f);
+				}
+			}
 			/* (a creature's own flags, the word at its creature fields' start 0xBC: bit 2 "immune to falling damage" - the
 			infection forms, the Sentinel constructor -: this engine's biped flag; 04b's swarms had died of the drops they
 			leap down, the real engine's taking none) */

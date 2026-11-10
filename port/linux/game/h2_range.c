@@ -2247,6 +2247,17 @@ static boolean line_start(char const *line)
 		struct object_iterator iterator;
 		struct object_datum *object;
 
+		if (player_unit_get())
+		{
+			struct object_datum const *p = object_get(R.player_unit);
+			real_matrix4x3 const *nodes = (real_matrix4x3 const *)object_get_node_matrices(R.player_unit);
+
+			track_line("biped\t%ld\tplayer\torigin %.3f %.3f %.3f\tnode0 %.3f %.3f %.3f\tsphere %.3f %.3f %.3f r %.3f", (long)game_time_get(),
+				(double)p->object.position.x, (double)p->object.position.y, (double)p->object.position.z,
+				nodes ? (double)nodes[0].position.x : 0.0, nodes ? (double)nodes[0].position.y : 0.0, nodes ? (double)nodes[0].position.z : 0.0,
+				(double)p->object.bounding_sphere_center.x, (double)p->object.bounding_sphere_center.y,
+				(double)p->object.bounding_sphere_center.z, (double)p->object.bounding_sphere_radius);
+		}
 		object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
 		while ((object = object_iterator_next(&iterator)) != NULL)
 		{

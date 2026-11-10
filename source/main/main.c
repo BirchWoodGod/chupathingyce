@@ -8381,13 +8381,17 @@ static boolean main_test_trigger_volume(
 						if (collision_test_vector(FLAG(_collision_test_structure_bit), &world, &up, NONE, &collision))
 							continue;
 						world.z -= 0.1f;
-						/* (the unit's middle, about 0.6 over its feet, must be
-						in the volume for volume_test_objects; else a little
-						higher) */
+						/* (the unit's middle must be in the volume for
+						volume_test_objects; else a little higher. A Halo 2
+						biped's middle is its pelvis, about 0.35 over its feet
+						- the H2EK tag test reads a player on 03a's floor at
+						-8.7 outside tv_e12_cov_inf0_5_begin, whose bottom is
+						0.42 over it -, Halo CE's about 0.6) */
 						{
 							real_point3d middle = world;
+							boolean h2_rules_level(void);
 
-							middle.z += 0.6f;
+							middle.z += h2_rules_level() ? 0.3f : 0.6f;
 							if (!scenario_trigger_volume_test_point(index, &middle))
 							{
 								middle.z += 0.5f;
