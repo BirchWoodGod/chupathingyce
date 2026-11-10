@@ -57,6 +57,8 @@ and its tree is final (that result was kept, in order). */
 
 void platform_log(const char *format, ...);
 unsigned long long vita_host_time_us(void);
+/* (game_time.h) the tick */
+long game_time_get(void);
 /* (objects_phases.c) the phase stack's depth, to unwind after a longjmp */
 int halo_objects_phases_mark(void);
 void halo_objects_phases_unwind(int mark);
@@ -548,7 +550,13 @@ static int tables_ensure(void)
 		return 0;
 	if (count != table_count)
 	{
-		free(gen); free(foreign); free(own_stamp); free(logged_stamp); free(touched_at); free(final_at);
+		/* (the port's free asserts on NULL: the first call has nothing to free) */
+		if (gen) free(gen);
+		if (foreign) free(foreign);
+		if (own_stamp) free(own_stamp);
+		if (logged_stamp) free(logged_stamp);
+		if (touched_at) free(touched_at);
+		if (final_at) free(final_at);
 		gen = (unsigned *)calloc(count, sizeof(*gen));
 		foreign = (unsigned *)calloc(count, sizeof(*foreign));
 		own_stamp = (unsigned *)calloc(count, sizeof(*own_stamp));
