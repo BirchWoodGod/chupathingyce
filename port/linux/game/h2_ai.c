@@ -195,6 +195,7 @@ enum
 	H2_AI_ORDER_MARK = 0x4F72,  /* 'Or' */
 	H2_PRESEARCH_MARK = 0x68327073UL,  /* 'h2ps' */
 	H2_SCARINESS_MARK = 0x68327363UL,  /* 'h2sc' */
+	H2_DANGER_CROUCH_MARK = 0x68326463UL,  /* 'h2dc' */
 	/* (a weapon's "AI scariness" in MCC's layout: after its sideways movement penalty 0x234, before its light
 	power-on and power-off times and effects - the tag test's 0x328; battle rifle 4, needler 6) */
 	H2_WEAPON_AI_SCARINESS = 0x238,
@@ -1314,6 +1315,24 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 
 			memcpy(&a->defensive.unused[0], &proximity, sizeof(real));
 			memcpy(&a->defensive.unused[1], &chance, sizeof(real));
+		}
+		/* (its engage properties' crouch and stand danger thresholds - tag test
+		character_engage_properties, 0x10 a element: flags, crouch +4, stand +8,
+		fight danger move +0xC - and its movement flags - 0x24 an element, flags
+		+0: 1 "danger crouch allow movement", 0x40 "disallow crouch" -, which
+		this engine's definition has no field for: its unused firing position
+		words - h2_ai_danger_crouch. A character with no engage properties in
+		its chain is never crouched by danger: the getter, 0xa05800, gives none) */
+		memset(a->firing_position.unused_firing_position, 0, sizeof(a->firing_position.unused_firing_position));
+		if (c->engage)
+		{
+			real crouch = readf_or(cache, c->engage + 0x04, 10.0f), stand = readf_or(cache, c->engage + 0x08, 10.0f);
+			unsigned long movement_flags = c->movement ? h2_cache_read32(cache, c->movement) : 0;
+
+			a->firing_position.unused_firing_position[0] = H2_DANGER_CROUCH_MARK;
+			memcpy(&a->firing_position.unused_firing_position[1], &crouch, sizeof(real));
+			memcpy(&a->firing_position.unused_firing_position[2], &stand, sizeof(real));
+			a->firing_position.unused_firing_position[3] = movement_flags;
 		}
 		a->defensive.cover_max_distance = 10.0f;
 		a->defensive.cover_damage_threshold = readf_or(cache, v ? v + 0x0C : 0, 0.5f);
@@ -15337,3 +15356,53 @@ char const *h2_ai_actor_order_name(long actor_index)
 	return rt.orders[rt.squads[h2_squad].order].name;
 }
 
+/* (actor_moving.c) Halo 2's danger crouch impulse (behaviour 0x31, the H2EK
+tag test's 0xa20070): never chosen, it sets the actor's crouch orders each
+time it is tested - an actor standing crouches when its danger (actor
++0x3E0, this engine's perceived danger on Halo 2's scale) is over its engage
+properties' crouch danger threshold; one crouching (+0x5DC, the crouch last
+put on its unit) stands once the danger is under the stand threshold. Both
+its stationary and its moving crouch (+0x451, +0x452) are set to that; the
+behaviours after it only ever set them (the fight's partial cover, a friend's
+line of fire), never clear them. A character without "danger crouch allow
+movement" crouching so is also held (+0x488; not ported: what holds it is
+not traced, and no campaign character but the Monitor - 0 and 0, flying - can
+pass a threshold of its generic 10). TRUE: crouch */
+H2_ALIGN boolean h2_ai_danger_crouch(
+	long actor_index)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+	struct actor_definition const *definition;
+	real crouch_threshold, stand_threshold, danger;
+
+	static int off = -1;
+
+	/* (HALO_H2_DANGER_CROUCH_OFF=1: none, as before - for A/B runs) */
+	if (off < 0)
+		off = getenv("HALO_H2_DANGER_CROUCH_OFF") && atoi(getenv("HALO_H2_DANGER_CROUCH_OFF")) != 0;
+	if (off || !rt.loaded || actor->meta.definition_index == NONE)
+		return FALSE;
+	definition = actor_definition_get(actor->meta.definition_index);
+	if (definition->firing_position.unused_firing_position[0] != H2_DANGER_CROUCH_MARK)
+		return FALSE;
+	memcpy(&crouch_threshold, &definition->firing_position.unused_firing_position[1], sizeof(real));
+	memcpy(&stand_threshold, &definition->firing_position.unused_firing_position[2], sizeof(real));
+	danger = actor->emotions.perceived_danger;
+	if (!actor->control.crouching)
+		return danger > crouch_threshold;
+	return !(stand_threshold > danger);
+}
+
+/* (actor_moving.c) Halo 2's "disallow crouch" movement flag (0x40): such an
+actor's unit is never crouched (0xa6d5c2, as its orders are put on it) */
+H2_ALIGN boolean h2_ai_crouch_disallowed(
+	long actor_index)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+	struct actor_definition const *definition;
+
+	if (!rt.loaded || actor->meta.definition_index == NONE)
+		return FALSE;
+	definition = actor_definition_get(actor->meta.definition_index);
+	return definition->firing_position.unused_firing_position[0] == H2_DANGER_CROUCH_MARK && (definition->firing_position.unused_firing_position[3] & 0x40) != 0;
+}
