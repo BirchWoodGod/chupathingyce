@@ -3410,6 +3410,12 @@ if (!valid_real_matrix4x3(matrix)) \
 	ocnm_parent_matrix_internal(file, line, matrix, string); \
 }
 
+#ifdef HALO_LINUX
+/* (perf/h2-tick-gap) [0] node matrix computes, [1] of them repeats within
+a tick, since the last census (h2_cinematics.c) */
+unsigned long object_node_compute_census[2];
+#endif
+
 void object_compute_node_matrices(
 	long object_index)
 {
@@ -3906,6 +3912,22 @@ void object_compute_node_matrices(
 
 		h2_cinematics_node_matrices(object_index, object_nodes,
 			(short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3)));
+	}
+	/* (perf/h2-tick-gap, HALO_TICK_PROFILE) the computes a tick, and those
+	of an object whose matrices this tick had computed already
+	(h2_cinematics.c's census line) */
+	{
+		static long computed_tick[MAXIMUM_OBJECTS_PER_MAP];
+		long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+		long tick = game_time_get();
+
+		object_node_compute_census[0]++;
+		if (absolute_index >= 0 && absolute_index < MAXIMUM_OBJECTS_PER_MAP)
+		{
+			if (computed_tick[absolute_index] == tick + 1)
+				object_node_compute_census[1]++;
+			computed_tick[absolute_index] = tick + 1;
+		}
 	}
 #endif
 	matrix4x3_transform_point(object_nodes, &object_definition->object.bounding_offset, &object->object.bounding_sphere_center);
