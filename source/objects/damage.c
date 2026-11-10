@@ -1611,7 +1611,7 @@ static void object_damage_body(
 	(a map's collision node region, or a client's report; past them are the
 	permutations and the change colors; retail's are 0-4) */
 	if (region_index != NONE &&
-		!VALID_INDEX(region_index, MIN(damage_resistance->regions.count, MAXIMUM_REGIONS_PER_OBJECT)))
+		!VALID_INDEX(region_index, MIN(damage_resistance->regions.count, OBJECT_REGIONS_WITH_STATE)))
 	{
 		static boolean region_index_reported = FALSE;
 
@@ -1635,9 +1635,13 @@ static void object_damage_body(
 			region_index,
 			struct damage_region);
 
-		object->object.region_damage[region_index] = (byte)(actual_damage*255.f + object->object.region_damage[region_index]);
+		/* port: its damage the datum's, or the side table's past its
+		MAXIMUM_REGIONS_PER_OBJECT (objects.h: the Enforcer's right shield
+		generator and thruster, regions 8 and 9) */
+		object_region_damage_set(object_index, region_index,
+			(byte)(actual_damage*255.f + object_region_damage_get(object_index, region_index)));
 		if (region->damage_threshold > 0.f &&
-			object->object.region_damage[region_index]*(1.f/255.f) > region->damage_threshold)
+			object_region_damage_get(object_index, region_index)*(1.f/255.f) > region->damage_threshold)
 		{
 			object_destroy_region(object_index, region_index);
 			SET_FLAG(*being_damaged_flags, _object_being_damaged_region_destroyed_bit, TRUE);
@@ -1716,7 +1720,7 @@ static void object_damage_body(
 				/* port: no more regions than the object holds (a map's count;
 				retail has up to 5) */
 				for (dying_region_index = 0;
-					dying_region_index < MIN(damage_resistance->regions.count, MAXIMUM_REGIONS_PER_OBJECT);
+					dying_region_index < MIN(damage_resistance->regions.count, OBJECT_REGIONS_WITH_STATE);
 					dying_region_index++)
 				{
 					struct damage_region const *region = TAG_BLOCK_GET_ELEMENT(
@@ -1880,7 +1884,7 @@ void object_cause_damage(
 		"c:\\halo\\SOURCE\\objects\\damage.c",
 		0x338,
 		region_index==NONE ||
-			(region_index>=0 && region_index<MAXIMUM_REGIONS_PER_OBJECT));
+			(region_index>=0 && region_index<OBJECT_REGIONS_WITH_STATE));
 
 	if (damage->owner_player_index != NONE)
 		global_debug_damage_object_index = object_index;
@@ -2955,7 +2959,7 @@ static void object_destroy_region(
 		match_assert(
 			"c:\\halo\\SOURCE\\objects\\damage.c",
 			1818,
-			region_index>=0 && region_index<MAXIMUM_REGIONS_PER_OBJECT);
+			region_index>=0 && region_index<OBJECT_REGIONS_WITH_STATE);
 
 		if (!TEST_FLAG(object->object.regions_destroyed_flags, region_index))
 		{
@@ -3326,7 +3330,7 @@ static void object_permutation_shield_regions(
 	map's count; past them are the change colors and the node blocks; retail
 	has up to 5) */
 	for (region_index = 0;
-		region_index < MIN(collision_model->resistance.regions.count, MAXIMUM_REGIONS_PER_OBJECT);
+		region_index < MIN(collision_model->resistance.regions.count, OBJECT_REGIONS_WITH_STATE);
 		region_index++)
 	{
 		struct damage_region *region = TAG_BLOCK_GET_ELEMENT(
@@ -3337,7 +3341,7 @@ static void object_permutation_shield_regions(
 		if (TEST_FLAG(region->flags, _object_region_missing_when_shield_is_zero_bit) &&
 			region->permutations.count > 1)
 		{
-			object->object.region_permutations[region_index] = !active;
+			object_region_permutation_set(object_index, region_index, (byte)!active);
 		}
 	}
 

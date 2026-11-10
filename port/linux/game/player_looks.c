@@ -205,7 +205,7 @@ static struct
 
 static real_matrix4x3 drawn_nodes[MAXIMUM_DRAWN_NODES];
 static real_rgb_color drawn_colors[NUMBER_OF_OBJECT_CHANGE_COLORS];
-static char drawn_permutations[MAXIMUM_REGIONS_PER_OBJECT];
+static char drawn_permutations[OBJECT_REGIONS_WITH_STATE]; /* (all an object's regions: render_model reads them) */
 
 typedef char verify_drawn_permutations[H3_SPARTAN_MAXIMUM_SLOTS <= MAXIMUM_REGIONS_PER_OBJECT ? 1 : -1];
 

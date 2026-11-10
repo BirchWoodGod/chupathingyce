@@ -3064,7 +3064,10 @@ H2_ALIGN void h2_ai_object_variant(
 						draw -= v->regions[r].state_chances[k][q];
 					}
 				}
-				object->object.region_permutations[v->regions[r].region] = (byte)permutation;
+				/* (a region past the datum's 8 - a Marine's ninth, a Flood
+				Elite's 9-12 - in the side table, objects.h: written here it ran
+				into the object's change colours) */
+				object_region_permutation_set(object_index, v->regions[r].region, (byte)permutation);
 			}
 		}
 		/* (not the players' Spartan and Elite: their colours the players') */
@@ -7000,7 +7003,7 @@ H2_ALIGN static void object_set_permutation_evaluate(short function_index, long 
 			((char const *)a[2])[0] ? (char const *)a[2] : "none") : NONE;
 
 		if (permutation != NONE)
-			object->object.region_permutations[region] = (byte)permutation;
+			object_region_permutation_set(a[0], region, (byte)permutation);
 	}
 	hs_return(thread_index, 0);
 	(void)function_index;
@@ -7035,7 +7038,7 @@ H2_ALIGN static void object_set_region_state_evaluate(short function_index, long
 			if (permutation == NONE && (short)a[2] == 4)
 				permutation = model_permutation_find(r, "none");
 			if (permutation != NONE)
-				object->object.region_permutations[region] = (byte)permutation;
+				object_region_permutation_set(a[0], region, (byte)permutation);
 		}
 	}
 	hs_return(thread_index, 0);

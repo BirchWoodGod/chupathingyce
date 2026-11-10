@@ -355,11 +355,12 @@ H2_ALIGN void h2_range_damage(long object_index, struct damage_data const *damag
 		if (!T.kill_tick)
 			T.kill_tick = game_time_get();
 	}
-	rounds_line("damage\t%ld\t%s\tshield %.2f->%.2f\tbody %.2f->%.2f\tregion=%s\tmaterial=%s\t%s", (long)game_time_get(),
+	rounds_line("damage\t%ld\t%s\tshield %.2f->%.2f\tbody %.2f->%.2f\tregion=%s\tmaterial=%s\t%s\tregion_damage=%d\tdestroyed=%04x", (long)game_time_get(),
 		damage->definition_index != NONE ? tag_short(damage->definition_index) : "-",
 		(double)(shield_before * object->object.maximum_shield_vitality), (double)(object->object.shield_vitality * object->object.maximum_shield_vitality),
 		(double)(body_before * object->object.maximum_body_vitality), (double)(object->object.body_vitality * object->object.maximum_body_vitality),
-		region_name(object_index, region_index), material_name(object_index, material_index), direct ? "direct" : "parent");
+		region_name(object_index, region_index), material_name(object_index, material_index), direct ? "direct" : "parent",
+		region_index >= 0 ? (int)object_region_damage_get(object_index, region_index) : -1, (unsigned)object->object.regions_destroyed_flags);
 }
 
 H2_ALIGN real h2_range_trigger_override(void)
@@ -822,6 +823,15 @@ static void aim_point_of(struct range_thing const *thing, char const *aim, real_
 	struct object_datum *object = object_get(thing->object_index);
 
 	*point = object->object.bounding_sphere_center;
+	/* (aim=m:MARKER: at one of its markers - the Enforcer's r_shield_gen_target) */
+	if (!strncmp(aim, "m:", 2))
+	{
+		struct object_marker marker;
+
+		if (object_get_marker_by_name(thing->object_index, aim + 2, &marker, 1) > 0)
+			*point = marker.matrix.position;
+		return;
+	}
 	if (!strcmp(aim, "head"))
 		point->z += 0.45f * object->object.bounding_sphere_radius;
 	else if (!strcmp(aim, "feet"))
@@ -841,7 +851,7 @@ per-round log in AI mode) */
 #define FIRE_MAXIMUM_PULLS 64
 struct test_fire
 {
-	char weapon[48], target[32], mode[8], aim[16];
+	char weapon[48], target[32], mode[8], aim[40];
 	int pulls, interval, done_pulls;
 	long next_pull, trigger_off, end_tick;
 	int kill_pull;           /* the pull in whose window the target died (0: it did not) */
@@ -2076,7 +2086,7 @@ static boolean line_start(char const *line)
 		if (strstr(line, " ttk"))
 			snprintf(F.mode, sizeof(F.mode), "ttk");
 		if ((k = (char *)arg_value(line, "aim=")) != NULL)
-			sscanf(k, "%15s", F.aim);
+			sscanf(k, "%39s", F.aim);
 		if ((k = (char *)arg_value(line, "interval=")) != NULL)
 			F.interval = atoi(k);
 		return TRUE;

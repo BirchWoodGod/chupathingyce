@@ -1157,8 +1157,8 @@ short model_get_marker_by_name(
 
 			/* port: a marker on a region or node the model doesn't have is
 			skipped (a map's indices); the permutations passed in are an
-			object's (retail's markers are on regions 5 at most) */
-			if ((region_permutations && instance->region_index>=MAXIMUM_REGIONS_PER_OBJECT) ||
+			object's, all OBJECT_REGIONS_WITH_STATE of them (retail's markers are on regions 5 at most) */
+			if ((region_permutations && instance->region_index>=OBJECT_REGIONS_WITH_STATE) ||
 				instance->node_index>=MIN(model->nodes.count, MAXIMUM_NODES_PER_MODEL))
 			{
 				model_data_error(model, "marker");
@@ -1530,9 +1530,10 @@ void render_model(
 		short geometry_detail_level_index;
 		short node_index;
 		/* port: how many regions the permutations passed in hold (an
-		object's; the default's otherwise) */
+		object's, its side table's with them: OBJECT_REGIONS_WITH_STATE,
+		objects.h; the default's otherwise) */
 		short region_permutation_count = region_permutation_indices ?
-			MAXIMUM_REGIONS_PER_OBJECT :
+			OBJECT_REGIONS_WITH_STATE :
 			MAXIMUM_REGIONS_PER_MODEL;
 		/* port: no more nodes than relative_node_matrices holds (a map's count) */
 		short node_count = (short)MIN(model->nodes.count, MAXIMUM_NODES_PER_MODEL);

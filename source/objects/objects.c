@@ -2058,7 +2058,7 @@ void object_permute_region(
 		
 		/* port: no more regions than the object's region_permutations holds
 		(a map's count; retail has up to 8) */
-		for (region_index = 0; region_index<MIN(model->regions.count, MAXIMUM_REGIONS_PER_OBJECT); region_index++)
+		for (region_index = 0; region_index<MIN(model->regions.count, OBJECT_REGIONS_WITH_STATE); region_index++)
 		{
 			if (desired_region_index==NONE || desired_region_index==region_index)
 			{
@@ -2080,7 +2080,7 @@ void object_permute_region(
 					
 					if (!_stricmp(permutation->name, permutation_name))
 					{
-						object->object.region_permutations[region_index] = active_flag ? permutation_index : 0;
+						object_region_permutation_set(object_index, region_index, (byte)(active_flag ? permutation_index : 0));
 						break;
 					}
 				}
@@ -2089,6 +2089,114 @@ void object_permute_region(
 	}
 
 	return;
+}
+
+/* port: the side table of an object's regions past its datum's
+MAXIMUM_REGIONS_PER_OBJECT (objects.h): one entry per absolute object index,
+valid for the object index (its identifier) that wrote it last - a new object
+in the slot reads permutation 0 and no damage until its creation chooses its
+regions (object_select_random_region_permutations_by_variant). Not in the game
+state: a saved game's extra regions come back whole. */
+enum { OBJECT_EXTRA_REGIONS = OBJECT_REGIONS_WITH_STATE - MAXIMUM_REGIONS_PER_OBJECT };
+static struct object_extra_regions
+{
+	long object_index;
+	byte region_damage[OBJECT_EXTRA_REGIONS];
+	byte region_permutations[OBJECT_EXTRA_REGIONS];
+} object_extra_regions[HALO_PORT_MAXIMUM_OBJECTS_PER_MAP];
+
+static struct object_extra_regions *object_extra_regions_get(
+	long object_index,
+	boolean create)
+{
+	long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+	struct object_extra_regions *extra;
+
+	if (object_index == NONE || absolute_index < 0 || absolute_index >= HALO_PORT_MAXIMUM_OBJECTS_PER_MAP)
+		return NULL;
+	extra = &object_extra_regions[absolute_index];
+	if (extra->object_index != object_index)
+	{
+		if (!create)
+			return NULL;
+		csmemset(extra, 0, sizeof(*extra));
+		extra->object_index = object_index;
+	}
+	return extra;
+}
+
+byte object_region_permutation_get(
+	long object_index,
+	short region_index)
+{
+	struct object_extra_regions *extra;
+
+	if (region_index >= 0 && region_index < MAXIMUM_REGIONS_PER_OBJECT)
+		return object_get(object_index)->object.region_permutations[region_index];
+	if (region_index < MAXIMUM_REGIONS_PER_OBJECT || region_index >= OBJECT_REGIONS_WITH_STATE)
+		return 0;
+	extra = object_extra_regions_get(object_index, FALSE);
+	return extra ? extra->region_permutations[region_index - MAXIMUM_REGIONS_PER_OBJECT] : 0;
+}
+
+void object_region_permutation_set(
+	long object_index,
+	short region_index,
+	byte permutation_index)
+{
+	struct object_extra_regions *extra;
+
+	if (region_index >= 0 && region_index < MAXIMUM_REGIONS_PER_OBJECT)
+		object_get(object_index)->object.region_permutations[region_index] = permutation_index;
+	else if (region_index >= MAXIMUM_REGIONS_PER_OBJECT && region_index < OBJECT_REGIONS_WITH_STATE &&
+		(extra = object_extra_regions_get(object_index, TRUE)) != NULL)
+	{
+		extra->region_permutations[region_index - MAXIMUM_REGIONS_PER_OBJECT] = permutation_index;
+	}
+}
+
+byte object_region_damage_get(
+	long object_index,
+	short region_index)
+{
+	struct object_extra_regions *extra;
+
+	if (region_index >= 0 && region_index < MAXIMUM_REGIONS_PER_OBJECT)
+		return object_get(object_index)->object.region_damage[region_index];
+	if (region_index < MAXIMUM_REGIONS_PER_OBJECT || region_index >= OBJECT_REGIONS_WITH_STATE)
+		return 0;
+	extra = object_extra_regions_get(object_index, FALSE);
+	return extra ? extra->region_damage[region_index - MAXIMUM_REGIONS_PER_OBJECT] : 0;
+}
+
+void object_region_damage_set(
+	long object_index,
+	short region_index,
+	byte damage)
+{
+	struct object_extra_regions *extra;
+
+	if (region_index >= 0 && region_index < MAXIMUM_REGIONS_PER_OBJECT)
+		object_get(object_index)->object.region_damage[region_index] = damage;
+	else if (region_index >= MAXIMUM_REGIONS_PER_OBJECT && region_index < OBJECT_REGIONS_WITH_STATE &&
+		(extra = object_extra_regions_get(object_index, TRUE)) != NULL)
+	{
+		extra->region_damage[region_index - MAXIMUM_REGIONS_PER_OBJECT] = damage;
+	}
+}
+
+byte *object_region_permutations_all(
+	long object_index,
+	byte *out)
+{
+	struct object_extra_regions *extra = object_extra_regions_get(object_index, FALSE);
+
+	csmemcpy(out, object_get(object_index)->object.region_permutations, MAXIMUM_REGIONS_PER_OBJECT);
+	if (extra)
+		csmemcpy(out + MAXIMUM_REGIONS_PER_OBJECT, extra->region_permutations, OBJECT_EXTRA_REGIONS);
+	else
+		csmemset(out + MAXIMUM_REGIONS_PER_OBJECT, 0, OBJECT_EXTRA_REGIONS);
+	return out;
 }
 
 boolean object_get_function_value(
@@ -2692,11 +2800,16 @@ short object_get_marker_by_name(
 	struct object_datum *matrix_object = object_get(object_index);
 	real_matrix4x3 const *matrices = (real_matrix4x3 *)object_header_block_get(object_index,
 		&matrix_object->object.node_matrices);
+	/* port: all its regions' permutations, a side table's past the datum's
+	(objects.h: the Enforcer's right shield generator's marker, region 8) */
+	byte region_permutations[OBJECT_REGIONS_WITH_STATE];
+
+	object_region_permutations_all(object_index, region_permutations);
 
 	marker = model_get_marker_by_name(
 		object_definition->object.model.index,
 		name,
-		object->object.region_permutations,
+		region_permutations,
 		FALSE,
 		NONE,
 		matrices,
@@ -2721,7 +2834,7 @@ short object_get_marker_by_name(
 		marker = model_get_marker_by_name(
 			object_definition->object.model.index,
 			spaced,
-			object->object.region_permutations,
+			region_permutations,
 			FALSE,
 			NONE,
 			matrices,
@@ -6754,7 +6867,7 @@ static boolean object_select_random_region_permutations_by_variant(
 	/* port: no more regions than the object's region_permutations holds (a
 	map's count; past them are the change colors and the node blocks; retail
 	has up to 8) */
-	for (region_index =0; region_index<MIN(model->regions.count, MAXIMUM_REGIONS_PER_OBJECT); region_index++)
+	for (region_index =0; region_index<MIN(model->regions.count, OBJECT_REGIONS_WITH_STATE); region_index++)
 	{
 		struct model_region *region = TAG_BLOCK_GET_ELEMENT(&model->regions, region_index, struct model_region);
 		short permutation_index = object_find_region_permutations_available_with_variant(region, variant_number, available_permutation_indices);
@@ -6766,13 +6879,13 @@ static boolean object_select_random_region_permutations_by_variant(
 
 		if (!permutation_index)
 		{
-			object->object.region_permutations[region_index] = 0;
+			object_region_permutation_set(object_index, region_index, 0);
 			result = FALSE;
 		}
 		else
 		{
 			short permutation_num = permutation_index==1 ? 0 : random_range(0, permutation_index);
-			object->object.region_permutations[region_index] = available_permutation_indices[permutation_num];
+			object_region_permutation_set(object_index, region_index, (byte)available_permutation_indices[permutation_num]);
 		}
 	}
 

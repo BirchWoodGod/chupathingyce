@@ -479,6 +479,18 @@ struct location *object_get_location(long object_index, struct location *locatio
 void object_start_interpolation(long object_index, short frame_count);
 void object_offset_interpolation(long object_index, real_vector3d *offset);
 void object_permute_region(long object_index, char *permutation_name, short desired_region_index, boolean active_flag);
+/* port: an object's regions past the MAXIMUM_REGIONS_PER_OBJECT its datum
+holds (a Halo 2 model's: the Enforcer's 10 - its right shield generator and
+right thruster are regions 8 and 9) keep their permutation and damage in a
+side table (objects.c), the datum's layout - network, saves - untouched: the
+accessors below read and write any region below OBJECT_REGIONS_WITH_STATE
+(the datum's for 0-7; object_definitions.h) */
+byte object_region_permutation_get(long object_index, short region_index);
+void object_region_permutation_set(long object_index, short region_index, byte permutation_index);
+byte object_region_damage_get(long object_index, short region_index);
+void object_region_damage_set(long object_index, short region_index, byte damage);
+/* (all of them: OBJECT_REGIONS_WITH_STATE into out, the datum's first) */
+byte *object_region_permutations_all(long object_index, byte *out);
 boolean object_get_function_value(long object_index, short function_index, real *value_reference);
 short objects_in_clusters_by_indices(unsigned long class_flags, short cluster_count, short const *cluster_indices, short maximum_object_count, long *object_indices);
 long object_index_from_name_index(short name_index);
