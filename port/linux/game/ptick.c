@@ -65,6 +65,7 @@ serial reader sees the same before or after). */
 #include "objects/objects.h"
 #include "render_epoch.h"
 #include "object_bounds_cache.h"
+#include "structures/cluster_partitions.h"
 #include "mt_spin.h"
 #include "ptick.h"
 
@@ -414,6 +415,8 @@ static unsigned long update_serial;
 
 /* the helpers' phase */
 static int helpers_on;
+/* the loop's thread registered as the epoch's mutator for this loop (cleared at its end) */
+static int mutator_registered;
 static volatile int phase_stop;
 static int (*helper_wanted)(long absolute_index, long *object_index, short *type);
 static int (*helper_update)(long object_index);
@@ -510,6 +513,8 @@ static void thread_register(int index)
 	t->stack_low = low;
 	t->stack_high = high;
 	t->index = index;
+	if (log_enabled())
+		platform_log("ptick: thread slot %d registered: stack %lx..%lx (frame %lx)", index, (unsigned long)low, (unsigned long)high, (unsigned long)here);
 	if (index >= thread_count)
 		__atomic_store_n(&thread_count, index + 1, __ATOMIC_RELEASE);
 	else
@@ -1728,6 +1733,25 @@ static void deferred_replay(struct ptick_item *item)
 			if (entry->index != NONE && object_header_try_and_get(entry->index))
 			{
 				int e;
+				struct object_datum *object = object_get(entry->index);
+				extern struct cluster_partition collideable_object_cluster_partition, noncollideable_object_cluster_partition;
+				struct cluster_partition *partition = TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ?
+					&collideable_object_cluster_partition : &noncollideable_object_cluster_partition;
+
+				/* (diagnostics) a head pointing at a reference already freed: the
+				replay would assert in the walk; named and passed over */
+				if (object->object.first_cluster_reference_index != NONE &&
+					!datum_try_and_get(partition->cluster_reference_data, object->object.first_cluster_reference_index))
+				{
+					static int reports;
+
+					if (reports++ < 20)
+						platform_log("ptick-replay: tick %ld item root %lx (abs %d, thread %d, state %d, id %u): object %lx's cluster reference head %lx is stale at the deferred disconnect (entry %d of %d): skipped",
+							game_time_get(), (unsigned long)item->object_index, (int)item->absolute_index, item->thread, item_state(item), item->id,
+							(unsigned long)entry->index, (unsigned long)object->object.first_cluster_reference_index, k, item->deferred_count);
+					object->object.first_cluster_reference_index = NONE;
+					break;
+				}
 
 				for (e = 0; e < item->count; e++)
 					if (item->entries[e].kind == _snapshot_object && item->entries[e].index == entry->index)
@@ -2206,6 +2230,10 @@ static int helper_take(void *context, int thread)
 			return 1;
 		}
 		absolute_index = scan_absolute_index++;
+		/* (a root that is in a pending item's tree already - a weapon a unit's
+		speculation dropped - is left to its serial point: one item per object) */
+		if ((unsigned long)absolute_index < table_count && own_stamp[absolute_index])
+			continue;
 		if (helper_wanted(absolute_index, &object_index, &type))
 			break;
 	}
@@ -2238,6 +2266,30 @@ void halo_ptick_objects_update_begin(int allow_lookahead,
 	const char *setting;
 	int k;
 
+	/* (no tick thread: the loop's thread is the epoch's MUTATOR for the
+	loop - in both modes, so a DRY side and a KEEP side of a pair agree: while
+	a helpers' phase is open (halo_mt_parallel) a thread that is neither the
+	mutator nor a helper with the tick view reads the render's view of the
+	game state and none of the tick's caches, so the committer's serial
+	reruns must count as the tick; and the tick's own render-coupled tests
+	(object_drawn_within, the sleep rule) must answer as they do with a tick
+	thread, where the tick is the mutator throughout. Cleared at the loop's
+	end: the render that follows on this thread keeps its own view) */
+	if (halo_ptick_mode() != 0 && !halo_epoch_threaded && !halo_mutator_stack_low)
+	{
+		thread_register(0);
+		if (threads[0].stack_high)
+		{
+			static int said;
+
+			halo_mutator_stack_low = threads[0].stack_low;
+			halo_mutator_stack_high = threads[0].stack_high;
+			mutator_registered = 1;
+			if (!said++)
+				platform_log("ptick: the object loop's thread is the epoch's mutator for the loop (no tick thread): stack %lx..%lx",
+					(unsigned long)halo_mutator_stack_low, (unsigned long)halo_mutator_stack_high);
+		}
+	}
 	if (halo_ptick_mode() != 2)
 	{
 		lookahead = 0;
@@ -2265,18 +2317,6 @@ void halo_ptick_objects_update_begin(int allow_lookahead,
 		lookahead = 0;
 	thread_register(0);
 	thread_tables_ensure(committer());
-	/* (no tick thread: the loop's thread is the mutator for the epoch's
-	tests - while a helpers' phase is open (halo_mt_parallel) a thread that
-	is neither the mutator nor a helper with the tick view reads the render's
-	view of the game state and none of the tick's caches: the committer's
-	serial reruns must read as the tick does) */
-	if (!halo_epoch_threaded && !halo_mutator_stack_low && threads[0].stack_high)
-	{
-		halo_mutator_stack_low = threads[0].stack_low;
-		halo_mutator_stack_high = threads[0].stack_high;
-		platform_log("ptick: the object loop's thread is the epoch's mutator (no tick thread): stack %lx..%lx",
-			(unsigned long)halo_mutator_stack_low, (unsigned long)halo_mutator_stack_high);
-	}
 	for (k = 0; k < thread_count; k++)
 		if (threads[k].ring)
 			threads[k].ring_head = threads[k].ring_tail = 0;
@@ -2756,6 +2796,11 @@ void halo_ptick_lookahead(long object_index, int (*wanted)(long absolute_index, 
 		long index;
 		short type;
 
+		if ((unsigned long)scan_absolute_index < table_count && own_stamp[scan_absolute_index])
+		{
+			scan_absolute_index++;
+			continue;
+		}
 		if (wanted(scan_absolute_index, &index, &type))
 		{
 			struct ptick_item *item = item_slot();
@@ -2807,7 +2852,16 @@ int halo_ptick_pending_root(long absolute_index, long *object_index, short *type
 			return 1;
 		}
 		if ((long)(unsigned short)item->absolute_index > absolute_index)
-			return 0;
+			break;
+	}
+	/* no pending item has this slot as its root, but one holds it in its TREE
+	(a child its speculation detached - a dropped weapon - which the loop would
+	now see as a root): that item is dropped in place, its tree put back, so
+	the loop tests the slot as the serial order has it (still a child) */
+	if ((unsigned long)absolute_index < table_count && own_stamp[absolute_index])
+	{
+		census.invalid[_invalid_serial_touch]++;
+		serial_touches((unsigned long)absolute_index);
 	}
 	return 0;
 }
@@ -2843,6 +2897,15 @@ void halo_ptick_rerun_done(long object_index, short type)
 }
 
 /* (objects.c, as objects_update ends) */
+static void mutator_release(void)
+{
+	if (mutator_registered)
+	{
+		halo_mutator_stack_low = halo_mutator_stack_high = 0;
+		mutator_registered = 0;
+	}
+}
+
 void halo_ptick_objects_update_end(void)
 {
 	int mode = halo_ptick_mode();
@@ -2869,6 +2932,7 @@ void halo_ptick_objects_update_end(void)
 	}
 	halo_ptick_speculating = 0;
 	halo_ptick_logging = 0;
+	mutator_release();
 	census.events += event_count;
 	census_merge();
 	/* HALO_PTICK_SEED_TRACE=<file>: the two random seeds after every objects_update
