@@ -160,6 +160,11 @@ speculated, up to HALO_PTICK_LOOKAHEAD pending. wanted: the loop's own test
 of a header slot (nonzero with the root's index and type when the loop would
 update it) */
 void halo_ptick_lookahead(long object_index, int (*wanted)(long absolute_index, long *object_index, short *type), int (*update)(long object_index));
+/* (objects.c, the loop) a header slot whose root has a pending speculation: the
+loop takes it as it would have found it at that root's speculation (the run may
+have deactivated it; a lower root's serial change to it dropped the item) -
+nonzero with the root's index and type */
+int halo_ptick_pending_root(long absolute_index, long *object_index, short *type);
 /* (objects.c) a garbage object met by a speculative run: counted by the run (nonzero), added
 at its commit; zero when the caller counts as before */
 int halo_ptick_garbage_counted(void);

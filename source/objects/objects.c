@@ -6132,6 +6132,19 @@ void objects_update(
 	for (i = 0; i<object_header_data->count; ++object_header)
 	{
 #ifdef HALO_LINUX
+		/* (port, ptick.h) a root speculated ahead is taken as the loop would
+		have found it then: its own run may have deactivated it */
+		{
+			long pending_index;
+			short pending_type;
+
+			if (halo_ptick_pending_root(i, &pending_index, &pending_type))
+			{
+				objects_hitch_object_update(pending_index, pending_type);
+				++i;
+				continue;
+			}
+		}
 		/* (port) the header's own flags before the liveness test, which asks
 		the render epoch about the slot (a call for every object in the game,
 		twice a tick): the same objects pass, in the same order */

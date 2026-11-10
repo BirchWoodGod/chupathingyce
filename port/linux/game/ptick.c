@@ -2069,6 +2069,30 @@ void halo_ptick_lookahead(long object_index, int (*wanted)(long absolute_index, 
 	}
 }
 
+int halo_ptick_pending_root(long absolute_index, long *object_index, short *type)
+{
+	int k;
+
+	if (!lookahead || !item_count)
+		return 0;
+	for (k = 0; k < item_count; k++)
+	{
+		struct ptick_item *item = item_at(k);
+
+		if ((long)(unsigned short)item->absolute_index == absolute_index)
+		{
+			if (item->state != _item_speculated)
+				return 0;
+			*object_index = item->object_index;
+			*type = item->type;
+			return 1;
+		}
+		if ((long)(unsigned short)item->absolute_index > absolute_index)
+			return 0;
+	}
+	return 0;
+}
+
 /* (objects.c) a root run serially (its speculation dropped, or none), once the run is done */
 void halo_ptick_rerun_done(long object_index, short type)
 {

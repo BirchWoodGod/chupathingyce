@@ -3229,6 +3229,16 @@ void ai_handle_spatial_effect(
 	short volume,
 	short count)
 {
+#ifdef HALO_LINUX
+	{
+		/* (perf/parallel-tick, ptick.h) the spatial effects list is the AI's: a speculative object update stops here */
+		extern int halo_ptick_speculating;
+		extern int halo_ptick_guard(int reason, const char *name);
+
+		if (halo_ptick_speculating && halo_ptick_guard(9, "ai"))
+			return;
+	}
+#endif
 	if (ai_globals->ai_initialized_for_map)
 	{
 		long now = game_time_get();
