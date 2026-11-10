@@ -3039,6 +3039,40 @@ short actor_select_firing_position(
 				}
 #endif
 
+#ifdef HALO_LINUX
+				/* port (debug): HALO_H2_FP_LOG=1 - each selection's mode,
+				target, choice and its best candidates (sorted), for the Halo 2
+				firing position audit */
+				{
+					static int fp_log= -1;
+
+					if (fp_log<0)
+					{
+						fp_log= getenv("HALO_H2_FP_LOG") ? 1 : 0;
+					}
+					if (fp_log)
+					{
+						char line[600];
+						int at= 0;
+						short shown;
+
+						at+= snprintf(line+at, sizeof(line)-at, "fp: t %ld actor %lx mode %d target %d lineopt %d n %d best %d %.2f |",
+							(long)game_time_get(), (unsigned long)actor_index, (int)evaluation_context->evaluation_mode,
+							(int)evaluation_context->has_target, (int)evaluation_context->target_line_of_sight_optional,
+							(int)firing_position_count, best_index!=NONE ? (int)firing_positions[best_index].original_index : -1,
+							best_evaluation);
+						for (shown= 0; shown<firing_position_count && shown<8 && at<(int)sizeof(line)-60; shown++)
+						{
+							struct firing_position const *candidate= &firing_positions[sorted_indices[shown]];
+
+							at+= snprintf(line+at, sizeof(line)-at, " %d:%.1f/%.1f l%d%s%s a%d", (int)candidate->original_index,
+								candidate->pre_evaluation, candidate->evaluation, (int)candidate->line_of_sight,
+								candidate->valid ? "" : "x", candidate->rejected ? "r" : "", (int)candidate->definition->group_index);
+						}
+						platform_log("%s", line);
+					}
+				}
+#endif
 				if (debug_evaluation)
 				{
 					for (index= 0; index<firing_position_count; index++)
