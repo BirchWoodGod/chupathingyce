@@ -108,6 +108,11 @@ static int layouts_equal(struct forge_file_layout const *a, struct forge_file_la
 	{
 		return 0;
 	}
+	if (a->canvas.categories != b->canvas.categories || a->canvas.entry_count != b->canvas.entry_count ||
+		memcmp(a->canvas.entries, b->canvas.entries, sizeof(a->canvas.entries[0]) * (size_t)(a->canvas.entry_count > 0 ? a->canvas.entry_count : 0)))
+	{
+		return 0;
+	}
 	for (index = 0; index < a->pack_count; index++)
 	{
 		if (memcmp(a->packs[index].recipe, b->packs[index].recipe, sizeof(a->packs[index].recipe)) ||
@@ -1434,6 +1439,10 @@ static void test_version_7(void)
 
 static unsigned char good8[FORGE_FILE_MAXIMUM_SIZE];
 static int good8_size;
+/* (version 11) the canvas: the map's own placements a layout takes away */
+static unsigned char good11[FORGE_FILE_MAXIMUM_SIZE];
+static int good11_size;
+
 
 static struct forge_file_record *add_marker(struct forge_file_layout *layout, int kind, float x, float y, int team, int variant)
 {
@@ -1919,8 +1928,12 @@ static void fuzz(long iterations)
 		{
 			/* (the version 1 sample, the version 2 one, or the version 4
 			one with player spawns) */
-			switch (next_random() % 7)
+			switch (next_random() % 8)
 			{
+			case 7:
+				size = good11_size;
+				memcpy(work, good11, (size_t)size);
+				break;
 			case 6:
 				size = good8_size;
 				memcpy(work, good8, (size_t)size);
@@ -2116,6 +2129,189 @@ static int dump(char const *path)
 	return 0;
 }
 
+
+static void sample_layout_11(struct forge_file_layout *layout)
+{
+	sample_layout_8(layout);
+	layout->flags |= FORGE_FILE_FLAG_CANVAS;
+	/* (the scenery and the vehicles whole but scenery 3 and 40 and vehicle
+	1 kept; weapon 2 and item spawns 0 and 8191 alone) */
+	layout->canvas.categories = (1 << _forge_canvas_scenery) | (1 << _forge_canvas_vehicles);
+	layout->canvas.entry_count = 6;
+	layout->canvas.entries[0].category = _forge_canvas_scenery; layout->canvas.entries[0].kept = 1; layout->canvas.entries[0].index = 3;
+	layout->canvas.entries[1].category = _forge_canvas_scenery; layout->canvas.entries[1].kept = 1; layout->canvas.entries[1].index = 40;
+	layout->canvas.entries[2].category = _forge_canvas_vehicles; layout->canvas.entries[2].kept = 1; layout->canvas.entries[2].index = 1;
+	layout->canvas.entries[3].category = _forge_canvas_weapons; layout->canvas.entries[3].kept = 0; layout->canvas.entries[3].index = 2;
+	layout->canvas.entries[4].category = _forge_canvas_items; layout->canvas.entries[4].kept = 0; layout->canvas.entries[4].index = 0;
+	layout->canvas.entries[5].category = _forge_canvas_items; layout->canvas.entries[5].kept = 0; layout->canvas.entries[5].index = FORGE_FILE_CANVAS_MAXIMUM_INDEX;
+}
+
+static void test_version_11(void)
+{
+	struct forge_file_layout layout;
+	int result = -1;
+	int canvas;
+	int offset;
+
+	sample_layout_11(&layout);
+	CHECK(forge_file_layout_version(&layout) == 11, "a canvas needs version 11");
+	good11_size = forge_file_encode(&layout, good11, sizeof(good11), &result);
+	if (good11_size <= 0)
+		printf("  (refused: %s)\n", forge_file_result_name(result));
+	CHECK(good11_size == good8_size + FORGE_FILE_CANVAS_HEADER_SIZE + 6 * FORGE_FILE_CANVAS_ENTRY_SIZE && result == _forge_file_ok &&
+		good11[4] == 11 && good11[5] == 0, "written as version 11, the canvas block 8 bytes and 4 an entry");
+	CHECK(decode(good11, good11_size, "bloodgulch") == _forge_file_ok && decoded.version == 11, "read back as version 11");
+	layout.version = 11;
+	CHECK(layouts_equal(&layout, &decoded), "the canvas reads back the same");
+	CHECK(decoded.canvas.categories == ((1 << _forge_canvas_scenery) | (1 << _forge_canvas_vehicles)) && decoded.canvas.entry_count == 6 &&
+		decoded.canvas.entries[1].index == 40 && decoded.canvas.entries[1].kept == 1 && decoded.canvas.entries[3].category == _forge_canvas_weapons &&
+		decoded.canvas.entries[5].index == FORGE_FILE_CANVAS_MAXIMUM_INDEX, "the categories, the kept ones and the single ones");
+	CHECK(forge_file_encode(&decoded, work, sizeof(work), &result) == good11_size && !memcmp(work, good11, (size_t)good11_size),
+		"a version 11 file writes back as itself");
+	/* (a canvas alone, on the plain sample: version 11; categories alone) */
+	sample_layout(&layout);
+	layout.flags |= FORGE_FILE_FLAG_CANVAS;
+	layout.canvas.categories = FORGE_FILE_CANVAS_DEFAULT;
+	CHECK(forge_file_layout_version(&layout) == 11 && forge_file_encode(&layout, work, sizeof(work), &result) > 0 && work[4] == 11,
+		"the default blank canvas alone: version 11");
+	/* (no canvas: as before, byte for byte) */
+	sample_layout_8(&layout);
+	CHECK(forge_file_layout_version(&layout) == 8 && forge_file_encode(&layout, work, sizeof(work), &result) == good8_size &&
+		!memcmp(work, good8, (size_t)good8_size), "a layout without a canvas is written as version 8, as before");
+	/* (the writer's refusals) */
+	sample_layout_11(&layout);
+	layout.canvas.categories = 0; layout.canvas.entry_count = 0;
+	CHECK(encode_refused(&layout), "the canvas flag with an empty canvas: refused");
+	sample_layout_11(&layout);
+	layout.flags &= ~(unsigned int)FORGE_FILE_FLAG_CANVAS;
+	CHECK(encode_refused(&layout), "a canvas without its flag: refused");
+	sample_layout_11(&layout);
+	layout.canvas.categories |= 1 << NUMBER_OF_FORGE_CANVAS_CATEGORIES;
+	CHECK(encode_refused(&layout), "a category past the last: refused");
+	sample_layout_11(&layout);
+	layout.canvas.entries[3].category = NUMBER_OF_FORGE_CANVAS_CATEGORIES;
+	CHECK(encode_refused(&layout), "an entry of a category past the last: refused");
+	sample_layout_11(&layout);
+	layout.canvas.entries[5].index = FORGE_FILE_CANVAS_MAXIMUM_INDEX + 1;
+	CHECK(encode_refused(&layout), "an index past the most: refused");
+	sample_layout_11(&layout);
+	layout.canvas.entries[0].kept = 0;
+	CHECK(encode_refused(&layout), "an entry taken away of a category taken away whole: refused");
+	sample_layout_11(&layout);
+	layout.canvas.entries[3].kept = 1;
+	CHECK(encode_refused(&layout), "an entry kept of a category not taken away: refused");
+	sample_layout_11(&layout);
+	layout.canvas.entries[1].index = 3;
+	CHECK(encode_refused(&layout), "the same entry twice: refused");
+	sample_layout_11(&layout);
+	layout.canvas.entries[0].index = 41;
+	CHECK(encode_refused(&layout), "entries out of order: refused");
+	sample_layout_11(&layout);
+	layout.canvas.entry_count = FORGE_FILE_MAXIMUM_CANVAS_ENTRIES + 1;
+	CHECK(encode_refused(&layout), "more entries than the most: refused");
+	sample_layout_11(&layout);
+	layout.version = 10;
+	CHECK(encode_refused(&layout), "a canvas in a layout called version 10: refused");
+	/* (the most entries: written and read back) */
+	sample_layout(&layout);
+	layout.flags |= FORGE_FILE_FLAG_CANVAS;
+	layout.canvas.entry_count = FORGE_FILE_MAXIMUM_CANVAS_ENTRIES;
+	for (offset = 0; offset < FORGE_FILE_MAXIMUM_CANVAS_ENTRIES; offset++)
+	{
+		layout.canvas.entries[offset].category = _forge_canvas_scenery;
+		layout.canvas.entries[offset].index = (unsigned short)(offset * 2);
+	}
+	result = forge_file_encode(&layout, work, sizeof(work), NULL);
+	layout.version = 11;
+	CHECK(result > 0 && decode(work, result, "bloodgulch") == _forge_file_ok && layouts_equal(&layout, &decoded),
+		"the most entries written and read back");
+	/* (the reader's: the block's own fields, checksum right) */
+	canvas = good11_size - (FORGE_FILE_CANVAS_HEADER_SIZE + 6 * FORGE_FILE_CANVAS_ENTRY_SIZE) -
+		(int)(strlen(decoded.title) + strlen(decoded.author) + strlen(decoded.description) + strlen(decoded.date) + 4);
+	decode(good11, good11_size, "bloodgulch");
+	canvas = good11_size - (FORGE_FILE_CANVAS_HEADER_SIZE + 6 * FORGE_FILE_CANVAS_ENTRY_SIZE) -
+		(int)(strlen(decoded.title) + strlen(decoded.author) + strlen(decoded.description) + strlen(decoded.date) + 4);
+	CHECK(good11[canvas] == FORGE_FILE_CANVAS_VERSION && good11[canvas + 4] == 6, "the canvas block is where it is expected");
+	{
+		static struct
+		{
+			int at;
+			unsigned char value;
+			char const *name;
+		} const cases[] =
+		{
+			{ 0, 2, "the block's version 2" },
+			{ 0, 0, "the block's version 0" },
+			{ 1, 1, "the block's zero byte set" },
+			{ 3, 0x80, "a category bit past the last" },
+			{ 4, 7, "one more entry than there are" },
+			{ 4, 5, "one entry fewer than there are" },
+			{ 5, 0x10, "more entries than the most" },
+			{ 6, 1, "the block's last zero set" },
+			{ 8, 9, "an entry's category out of order" },
+			{ 8, 200, "an entry's category past the last" },
+			{ 9, 0, "a kept entry not kept" },
+			{ 9, 2, "an entry's kept byte 2" },
+			{ 11, 0x20, "an index past the most" },
+			{ 14, 3, "the same index twice" },
+			{ 8 + 12 + 1, 1, "a single entry kept" },
+		};
+		int index;
+
+		for (index = 0; index < (int)(sizeof(cases) / sizeof(cases[0])); index++)
+		{
+			memcpy(work, good11, (size_t)good11_size);
+			work[canvas + cases[index].at] = cases[index].value;
+			fix_checksum(work, good11_size);
+			if (decode(work, good11_size, "bloodgulch") == _forge_file_ok)
+				printf("  (%s)\n", cases[index].name);
+			CHECK(decode(work, good11_size, "bloodgulch") != _forge_file_ok, "a bad canvas block: refused");
+		}
+	}
+	/* (called version 10: its flag is not that version's; its flag cleared:
+	the block is read as the meta; a version 8 file called 11 or with the flag) */
+	memcpy(work, good11, (size_t)good11_size);
+	put_u16(work, 4, 10);
+	fix_checksum(work, good11_size);
+	CHECK(decode(work, good11_size, "bloodgulch") == _forge_file_bad_flags, "version 11's canvas in a file called version 10: refused");
+	memcpy(work, good11, (size_t)good11_size);
+	put_u32(work, 8, FORGE_FILE_FLAG_NETGAME_SPAWNS | FORGE_FILE_FLAG_MODE_SETTINGS);
+	fix_checksum(work, good11_size);
+	CHECK(decode(work, good11_size, "bloodgulch") != _forge_file_ok, "version 11 with the canvas' flag cleared: refused");
+	memcpy(work, good8, (size_t)good8_size);
+	put_u16(work, 4, 11);
+	fix_checksum(work, good8_size);
+	CHECK(decode(work, good8_size, "bloodgulch") == _forge_file_bad_version, "a version 8 file called version 11: refused");
+	memcpy(work, good8, (size_t)good8_size);
+	put_u32(work, 8, FORGE_FILE_FLAG_NETGAME_SPAWNS | FORGE_FILE_FLAG_MODE_SETTINGS | FORGE_FILE_FLAG_CANVAS);
+	fix_checksum(work, good8_size);
+	CHECK(decode(work, good8_size, "bloodgulch") != _forge_file_ok, "a version 8 file with the canvas' flag: refused");
+	/* (cut short anywhere: refused) */
+	for (offset = canvas; offset < good11_size; offset++)
+	{
+		memcpy(work, good11, (size_t)offset);
+		put_u32(work, 56, (unsigned int)(offset - FORGE_FILE_HEADER_SIZE));
+		fix_checksum(work, offset);
+		CHECK(decode(work, offset, "bloodgulch") != _forge_file_ok, "a version 11 file cut short: refused");
+	}
+	/* (every bit flipped: refused but for the map hash) */
+	for (offset = 0; offset < good11_size; offset++)
+	{
+		int bit;
+
+		for (bit = 0; bit < 8; bit++)
+		{
+			memcpy(work, good11, (size_t)good11_size);
+			work[offset] ^= (unsigned char)(1 << bit);
+			if (decode(work, good11_size, "bloodgulch") == _forge_file_ok && !(offset >= 44 && offset < 48))
+			{
+				printf("  (version 11: byte %d bit %d)\n", offset, bit);
+				CHECK(0, "a flipped bit of a version 11 file was taken");
+			}
+		}
+	}
+}
+
 int main(int argc, char **argv)
 {
 	long iterations = 200000;
@@ -2137,6 +2333,7 @@ int main(int argc, char **argv)
 	test_version_6();
 	test_version_7();
 	test_version_8();
+	test_version_11();
 	test_names();
 	fuzz(iterations);
 	printf("%d checks, %d failed\n", checks, failures);

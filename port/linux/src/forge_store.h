@@ -106,6 +106,14 @@ int forge_store_export(
 	int path_size,
 	char *why,
 	int why_size);
+/* (Ark Editor's own settings: its panels' sizes, its recent layouts) a
+small text kept in the Forge folder as editor.ini: read (its length, 0
+none) and written whole (1, or 0) */
+int forge_store_editor_settings_read(
+	char *text,
+	int size);
+int forge_store_editor_settings_write(
+	char const *text);
 /* whether a map variant's file is there */
 int forge_store_exists(
 	char const *map_name,

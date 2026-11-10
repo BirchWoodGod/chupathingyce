@@ -8630,6 +8630,14 @@ static long random_item(
 	long item_collection_index);
 
 #ifdef HALO_LINUX
+/* port: (port/linux/game/forge_canvas.inc) the mode layout's canvas over
+the map's item spawns */
+extern boolean forge_canvas_item_removed(long equipment_index);
+extern boolean forge_canvas_item_due(long equipment_index);
+extern void forge_canvas_item_made(long equipment_index, long object_index);
+#endif
+
+#ifdef HALO_LINUX
 /* port: (h2_rules.c) an item collection's random item */
 long game_engine_random_item(
 	long item_collection_index)
@@ -8699,6 +8707,12 @@ static void game_engine_update_item_spawn(
 				&scenario->netgame_equipment,
 				equipment_index,
 				struct scenario_netgame_equipment);
+#ifdef HALO_LINUX
+		/* port: an item spawn the mode layout's canvas takes away places
+		nothing (port/linux/game/forge_canvas.inc) */
+		if (forge_canvas_item_removed(equipment_index))
+			continue;
+#endif
 		if (match_game_type(
 			game_engine_get_type(),
 			NUMBEROF(equipment->game_type),
@@ -8725,7 +8739,12 @@ static void game_engine_update_item_spawn(
 				respawn_period = respawn_time * TICKS_PER_SECOND;
 			}
 
-			if (game_time_get() % respawn_period == 0)
+			/* port: (forge_canvas.inc) or one the layout editor just put back */
+			if (game_time_get() % respawn_period == 0
+#ifdef HALO_LINUX
+				|| forge_canvas_item_due(equipment_index)
+#endif
+				)
 			{
 				long definition_index =
 					random_item(equipment->item_collection.index);
@@ -8751,6 +8770,9 @@ static void game_engine_update_item_spawn(
 					}
 					item->item.last_owned_time +=
 						respawn_period - 30 * TICKS_PER_SECOND;
+#ifdef HALO_LINUX
+					forge_canvas_item_made(equipment_index, object_index);
+#endif
 				}
 			}
 		}

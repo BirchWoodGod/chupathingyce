@@ -232,6 +232,8 @@ int halo_menu_style_original(void);
 /* (the renderer: d3d8_gl.c, d3d8_gxm.c) the display's pixels per unit of the
 640x480 interface, where the menus are drawn (the Vita's 960x544: 1.13) */
 float halo_ui_pixel_scale(void);
+float halo_ui_pixel_scale_x(void);
+void halo_window_title_set(const char *title);
 /* the same begun on a thread of its own (once), which halo_menus_load waits
 for */
 void halo_menus_preload(void);

@@ -558,6 +558,22 @@ static struct
 	{ "scenarios\\solo\\08a_deltacliffs\\08a_deltacliffs", N_("Uprising"), TRUE, TRUE },
 	{ "scenarios\\solo\\07b_forerunnership\\07b_forerunnership", N_("High Charity"), TRUE, TRUE },
 	{ "scenarios\\solo\\08b_deltacontrol\\08b_deltacontrol", N_("The Great Journey"), TRUE, TRUE },
+	/* (step 4) Halo 2's multiplayer maps (the player's MCC maps, made in
+	memory as the missions are; the ones whose file name no Halo CE map has -
+	a layout's folder is the map's file name): the editor's, for Forge,
+	Firefight and Command layouts on them; their own names, as MCC has them */
+	{ "scenarios\\multi\\zanzibar\\zanzibar", "Zanzibar", FALSE, TRUE },
+	{ "scenarios\\multi\\coagulation\\coagulation", "Coagulation", FALSE, TRUE },
+	{ "scenarios\\multi\\lockout\\lockout", "Lockout", FALSE, TRUE },
+	{ "scenarios\\multi\\midship\\midship", "Midship", FALSE, TRUE },
+	{ "scenarios\\multi\\ascension\\ascension", "Ascension", FALSE, TRUE },
+	{ "scenarios\\multi\\cyclotron\\cyclotron", "Ivory Tower", FALSE, TRUE },
+	{ "scenarios\\multi\\colossus\\colossus", "Colossus", FALSE, TRUE },
+	{ "scenarios\\multi\\headlong\\headlong", "Headlong", FALSE, TRUE },
+	{ "scenarios\\multi\\waterworks\\waterworks", "Waterworks", FALSE, TRUE },
+	{ "scenarios\\multi\\burial_mounds\\burial_mounds", "Burial Mounds", FALSE, TRUE },
+	{ "scenarios\\multi\\foundation\\foundation", "Foundation", FALSE, TRUE },
+	{ "scenarios\\multi\\containment\\containment", "Containment", FALSE, TRUE },
 };
 #define FORGE_LOBBY_MAPS 13
 
@@ -1184,6 +1200,13 @@ static boolean forge_modes_running(void);
 static boolean forge_modes_asked(void);
 static void forge_modes_update(void);
 static void forge_modes_draw(short local_player_index);
+/* (forge_editor.inc) */
+static boolean forge_editor_spawn_hidden(struct forge_spawn const *spawn);
+/* (forge_canvas.inc) */
+static void forge_canvas_map_loaded(struct forge_file_layout const *layout);
+static boolean forge_canvas_capture(struct forge_file_layout *layout, char *why, int why_size);
+static void forge_canvas_from_file(struct forge_file_canvas const *canvas);
+static void forge_canvas_apply(long *deleted_count, long *made_count);
 /* (forge_campaign.inc) */
 static void forge_campaign_map_loaded(void);
 static boolean forge_campaign_map(void);
@@ -4541,6 +4564,9 @@ static boolean forge_variant_capture(
 		skipped = (short)(skipped + forge_spawns_capture(layout));
 		/* (the game modes' markers and settings, version 5's: a save's) */
 		skipped = (short)(skipped + forge_mode_markers_capture(layout));
+		/* (the canvas, version 11: the map's own placements taken away) */
+		if (!forge_canvas_capture(layout, why, why_size))
+			return FALSE;
 	}
 	if (skipped)
 		platform_log("forge: %d placed objects left out of the map variant", skipped);
@@ -5288,7 +5314,8 @@ short forge_map_state(
 		why[0] = 0;
 	if (map_index < 0 || map_index >= forge_map_count())
 		return _map_check_missing;
-	if (forge_maps[map_index].campaign && !ark_editor_enabled())
+	/* (the missions and Halo 2's multiplayer maps after the lobby's own: the editor's) */
+	if ((forge_maps[map_index].campaign || map_index >= FORGE_LOBBY_MAPS) && !ark_editor_enabled())
 		return _map_check_missing;
 	/* (a Halo 2 mission: there when the player's MCC maps folder has it) */
 	if (forge_maps[map_index].halo2)
@@ -6043,6 +6070,9 @@ void forge_map_loaded(
 		forge_spawns_from_layout(&forge_variant_layout);
 		forge_mode_markers_from_layout(&forge_variant_layout);
 	}
+	/* (the layout's canvas: which of the map's own placements this game
+	does not make - forge_canvas.inc -, before the map's objects are placed) */
+	forge_canvas_map_loaded(forge_globals.game_active && forge_globals.variant_pending ? &forge_variant_layout : NULL);
 	/* (its teleporters the engine's netgame flags as its game starts:
 	forge_netgame.inc; any other game's the map's own) */
 	forge_netgame_changed();
@@ -8055,5 +8085,6 @@ unsigned long long vita_host_time_us(void);
 #include "forge_modes_h2.inc"
 #include "forge_modes.inc"
 #include "forge_campaign.inc"
+#include "forge_canvas.inc"
 /* (the layout editor's API: after the modes' and the campaign's, whose statics it reads) */
 #include "forge_editor.inc"

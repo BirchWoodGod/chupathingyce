@@ -29,6 +29,13 @@ and the debug keyboard that the game's console reads.
 #include <string.h>
 
 static SDL_Window *platform_window;
+
+/* (Ark Editor: the layout's name and its unsaved mark in the window's title) */
+void halo_window_title_set(const char *title)
+{
+	if (platform_window && title)
+		SDL_SetWindowTitle(platform_window, title);
+}
 static SDL_GLContext platform_gl_context;
 static SDL_ThreadID platform_event_thread;
 static BOOL platform_sdl_started = FALSE;

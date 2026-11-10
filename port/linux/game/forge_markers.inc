@@ -698,6 +698,9 @@ static void forge_markers_render(
 		struct forge_marker marker;
 		real_vector3d to_marker;
 
+		/* (the layout editor's view: a marker hidden there, the boundaries off) */
+		if (forge_editor_spawn_hidden(spawn))
+			continue;
 		csmemset(&marker, 0, sizeof(marker));
 		marker.kind = _forge_marker_player_spawn;
 		/* (an initial spawn's, a teleporter sender's: a second ring and a

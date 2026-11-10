@@ -70,4 +70,30 @@ enum
 /* the keys held at the last poll (none while the console has the keyboard) */
 unsigned long long halo_linux_editor_keys(void);
 
+/* (step 4: the menus' shortcuts and typed names) a second set: the letters
+a to z (bit 0: a), then these */
+enum
+{
+	HALO_EDITOR_KEY2_A = 0,
+	HALO_EDITOR_KEY2_Z = 25,
+	HALO_EDITOR_KEY2_F3,
+	HALO_EDITOR_KEY2_F4,
+	HALO_EDITOR_KEY2_F6,
+	HALO_EDITOR_KEY2_F7,
+	HALO_EDITOR_KEY2_F8,
+	HALO_EDITOR_KEY2_F9,
+	HALO_EDITOR_KEY2_F10,
+	HALO_EDITOR_KEY2_F11,
+	HALO_EDITOR_KEY2_F12,
+	HALO_EDITOR_KEY2_INSERT,
+	HALO_EDITOR_KEY2_END,
+	HALO_EDITOR_KEY2_EQUALS,
+	HALO_EDITOR_KEY2_COMMA,
+	HALO_EDITOR_KEY2_SLASH,
+	HALO_EDITOR_KEY2_GRAVE,
+	HALO_EDITOR_KEY2_SPACE,
+	NUMBER_OF_HALO_EDITOR_KEYS2
+};
+unsigned long long halo_linux_editor_keys2(void);
+
 #endif

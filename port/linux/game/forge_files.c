@@ -804,6 +804,8 @@ int forge_file_layout_version(
 		return layout->version;
 	if (layout->flags & FORGE_FILE_FLAG_MODE_SETTINGS)
 		version = 8;
+	if (layout->flags & FORGE_FILE_FLAG_CANVAS)
+		version = 11;
 	/* (the highest any record needs) */
 	for (index = 0; index < layout->record_count && index < FORGE_FILE_MAXIMUM_RECORDS; index++)
 	{
@@ -916,6 +918,40 @@ int forge_file_layout_check(
 			return _forge_file_bad_record;
 		}
 	}
+	/* (the canvas: version 11's alone, taking something away or keeping
+	something, its entries in range and ascending; none, zeros) */
+	if (layout->flags & FORGE_FILE_FLAG_CANVAS)
+	{
+		struct forge_file_canvas const *canvas = &layout->canvas;
+
+		if (version < 11)
+			return _forge_file_bad_flags;
+		if ((canvas->categories & ~FORGE_FILE_CANVAS_CATEGORIES_MASK) || canvas->entry_count < 0 ||
+			canvas->entry_count > FORGE_FILE_MAXIMUM_CANVAS_ENTRIES || (!canvas->categories && !canvas->entry_count))
+		{
+			return _forge_file_bad_record;
+		}
+		for (index = 0; index < canvas->entry_count; index++)
+		{
+			struct forge_file_canvas_entry const *entry = &canvas->entries[index];
+
+			if (entry->category >= NUMBER_OF_FORGE_CANVAS_CATEGORIES || entry->index > FORGE_FILE_CANVAS_MAXIMUM_INDEX ||
+				entry->kept != ((canvas->categories >> entry->category) & 1))
+			{
+				return _forge_file_bad_record;
+			}
+			if (index > 0 && (entry[-1].category > entry->category ||
+				(entry[-1].category == entry->category && entry[-1].index >= entry->index)))
+			{
+				return _forge_file_bad_record;
+			}
+		}
+	}
+	else
+	{
+		if (layout->canvas.categories || layout->canvas.entry_count)
+			return _forge_file_bad_record;
+	}
 	for (index = 0; index < layout->record_count; index++)
 	{
 		struct forge_file_record const *record = &layout->records[index];
@@ -984,7 +1020,7 @@ int forge_file_layout_check(
 	if ((version == 3 && !respawning) || (version == 4 && !player_spawns) || (version == 5 && !teleporters) ||
 		(version == 6 && !game_objects) || (version == 7 && !physics) ||
 		(version == 8 && !mode_markers && !(layout->flags & FORGE_FILE_FLAG_MODE_SETTINGS)) || (version == 9 && !boundaries) ||
-		(version == 10 && !cameras))
+		(version == 10 && !cameras) || (version == 11 && !(layout->flags & FORGE_FILE_FLAG_CANVAS)))
 	{
 		return _forge_file_bad_version;
 	}
@@ -1206,7 +1242,7 @@ static int forge_file_decode_checked(
 	if (header_size != FORGE_FILE_HEADER_SIZE)
 		return forge_file_refused(_forge_file_bad_header_size, why, why_size, NULL);
 	layout->flags = read_u32(&reader);
-	if (layout->flags & ~(version >= 8 ? FORGE_FILE_FLAGS_KNOWN : FORGE_FILE_FLAGS_VERSION_7))
+	if (layout->flags & ~(version >= 11 ? FORGE_FILE_FLAGS_KNOWN : version >= 8 ? FORGE_FILE_FLAGS_VERSION_10 : FORGE_FILE_FLAGS_VERSION_7))
 		return forge_file_refused(_forge_file_bad_flags, why, why_size, NULL);
 	/* (the map's name, zeros after it) */
 	memcpy(layout->map_name, bytes + reader.offset, FORGE_FILE_MAP_NAME_SIZE);
@@ -1366,6 +1402,33 @@ static int forge_file_decode_checked(
 			return forge_file_refused(_forge_file_bad_record, why, why_size, "the mode settings");
 		reader.offset += FORGE_FILE_MODE_SETTINGS_SIZE;
 	}
+	/* (version 11) the canvas: its header, then its entries */
+	if (layout->flags & FORGE_FILE_FLAG_CANVAS)
+	{
+		unsigned int block_version, zero, categories, count, zero2;
+
+		if (size - reader.offset < FORGE_FILE_CANVAS_HEADER_SIZE)
+			return forge_file_refused(_forge_file_bad_payload_size, why, why_size, "the canvas");
+		block_version = read_u8(&reader);
+		zero = read_u8(&reader);
+		categories = read_u16(&reader);
+		count = read_u16(&reader);
+		zero2 = read_u16(&reader);
+		if (block_version != FORGE_FILE_CANVAS_VERSION || zero || zero2 || count > FORGE_FILE_MAXIMUM_CANVAS_ENTRIES)
+			return forge_file_refused(_forge_file_bad_record, why, why_size, "the canvas");
+		if (size - reader.offset < (int)count * FORGE_FILE_CANVAS_ENTRY_SIZE)
+			return forge_file_refused(_forge_file_bad_payload_size, why, why_size, "the canvas");
+		layout->canvas.categories = (unsigned short)categories;
+		layout->canvas.entry_count = (short)count;
+		for (index = 0; index < (int)count; index++)
+		{
+			layout->canvas.entries[index].category = (unsigned char)read_u8(&reader);
+			layout->canvas.entries[index].kept = (unsigned char)read_u8(&reader);
+			layout->canvas.entries[index].index = (unsigned short)read_u16(&reader);
+		}
+		if (reader.failed)
+			return forge_file_refused(_forge_file_bad_payload_size, why, why_size, "the canvas");
+	}
 	/* the meta: four texts, each ended by a zero, filling it exactly */
 	if ((unsigned int)(size - reader.offset) != meta_size || meta_size < 4)
 		return forge_file_refused(_forge_file_bad_payload_size, why, why_size, "the meta");
@@ -1523,6 +1586,20 @@ int forge_file_encode(
 
 		forge_file_mode_settings_write(&layout->modes, block);
 		write_text(&writer, (char const *)block, FORGE_FILE_MODE_SETTINGS_SIZE);
+	}
+	if (layout->flags & FORGE_FILE_FLAG_CANVAS)
+	{
+		write_bytes(&writer, FORGE_FILE_CANVAS_VERSION, 1);
+		write_bytes(&writer, 0, 1);
+		write_bytes(&writer, layout->canvas.categories, 2);
+		write_bytes(&writer, (unsigned int)layout->canvas.entry_count, 2);
+		write_bytes(&writer, 0, 2);
+		for (index = 0; index < layout->canvas.entry_count; index++)
+		{
+			write_bytes(&writer, layout->canvas.entries[index].category, 1);
+			write_bytes(&writer, layout->canvas.entries[index].kept, 1);
+			write_bytes(&writer, layout->canvas.entries[index].index, 2);
+		}
 	}
 	write_text(&writer, layout->title, (int)strlen(layout->title) + 1);
 	write_text(&writer, layout->author, (int)strlen(layout->author) + 1);
