@@ -600,6 +600,9 @@ static struct
 	/* (P3) the helpers' items, the committer's steals and waits */
 	unsigned long helper_items, stolen, waits, torn, phases, phases_refused, boosts;
 	unsigned long long wait_us, wait_max_us;
+	/* the committer's own time by part (the Vita's question: where the loop's
+	wall time goes once the helpers speculate) */
+	unsigned long long validate_us, replay_us, point_us, drop_us, pending_us;
 } census;
 
 static const char *const abort_names[NUMBER_OF_PTICK_ABORTS] = {
@@ -688,10 +691,11 @@ static void census_report(int mode)
 		n = 0;
 		if (census.phases || census.phases_refused)
 		{
-			APPEND("ptick-keep helpers: phases %lu (refused %lu), helper items %.1f/tick, stolen %.2f, committer waits %.2f/tick (%.1f us each, max %llu us, %.3f ms/tick; boosted %.2f), torn walks %.2f, far %d",
+			APPEND("ptick-keep helpers: phases %lu (refused %lu), helper items %.1f/tick, stolen %.2f, committer waits %.2f/tick (%.1f us each, max %llu us, %.3f ms/tick; boosted %.2f), torn walks %.2f, far %d; committer ms/tick: validate %.2f replay %.2f at-point %.2f drops %.2f pending-scan %.2f",
 				census.phases, census.phases_refused, census.helper_items / 300.0, census.stolen / 300.0, census.waits / 300.0,
 				census.waits ? (double)census.wait_us / (double)census.waits : 0.0, census.wait_max_us, census.wait_us / 300000.0,
-				census.boosts / 300.0, census.torn / 300.0, far_window);
+				census.boosts / 300.0, census.torn / 300.0, far_window,
+				census.validate_us / 300000.0, census.replay_us / 300000.0, census.point_us / 300000.0, census.drop_us / 300000.0, census.pending_us / 300000.0);
 			platform_log("%s", line);
 			n = 0;
 		}
@@ -2662,8 +2666,10 @@ applied, the tree final */
 static void item_commit(struct ptick_item *item, short type)
 {
 	int k;
+	unsigned long long t0 = vita_host_time_us();
 
 	deferred_replay(item);
+	census.replay_us += vita_host_time_us() - t0;
 	chains_apply(item);
 	tree_final(item);
 	for (k = 0; k < NUMBER_OF_PTICK_DEFERRALS; k++)
@@ -2821,8 +2827,13 @@ int halo_ptick_speculate_commit(long object_index, short type, int (*update)(lon
 		item->id = ++next_item_id;
 		tail_before = t->ring_tail;
 		census.at_point++;
-		if (speculate(t, item, update, RANDOM_BITS, 0) == _ptick_abort_tree_too_big)
 		{
+			unsigned long long t0 = vita_host_time_us();
+			int outcome = speculate(t, item, update, RANDOM_BITS, 0);
+
+			census.point_us += vita_host_time_us() - t0;
+			if (outcome == _ptick_abort_tree_too_big)
+			{
 			t->tally.trees_too_big++;
 			t->ring_tail = tail_before;
 			census.rerun++;
@@ -2830,12 +2841,21 @@ int halo_ptick_speculate_commit(long object_index, short type, int (*update)(lon
 			halo_ptick_sleep_begin(object_index);
 			serial_begin(object_index);
 			return 0;
+			}
 		}
 	}
-	reason = item_validate(item, object_index);
+	{
+		unsigned long long t0 = vita_host_time_us();
+
+		reason = item_validate(item, object_index);
+		census.validate_us += vita_host_time_us() - t0;
+	}
 	if (reason != _invalid_none)
 	{
+		unsigned long long t0 = vita_host_time_us();
+
 		item_drop(item, reason);
+		census.drop_us += vita_host_time_us() - t0;
 		if (from_ring)
 			item_pop_head();
 		else
@@ -2928,6 +2948,7 @@ int halo_ptick_pending_root(long absolute_index, long *object_index, short *type
 
 	if (!lookahead || !(count = items_pending()))
 		return 0;
+	census.pending_us += 0; /* (the scan below is short: counted by its callers' timing elsewhere) */
 	for (k = 0; k < count; k++)
 	{
 		struct ptick_item *item = item_at(k);
