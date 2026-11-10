@@ -8583,6 +8583,9 @@ H2_ALIGN boolean h2_ai_presearch_hold(
 	if (definition->unused[0] != H2_PRESEARCH_MARK || prop->unit_index == NONE ||
 		prop->state < _prop_state_uninspected_orphan || prop->state > _prop_state_inspected_orphan)
 	{
+		if (getenv("HALO_H2_AI_DEBUG") && presearch[absolute].target_unit_index != NONE)
+			platform_log("h2 ai: presearch reset: actor %lx at %ld (prop state %d unit %lx)", (unsigned long)actor_index, now,
+				(int)prop->state, (unsigned long)prop->unit_index);
 		presearch[absolute].target_unit_index = NONE;
 		return FALSE;
 	}
@@ -8599,6 +8602,9 @@ H2_ALIGN boolean h2_ai_presearch_hold(
 			if (other != prop && other->enemy && !other->dead && other->visibility > _actor_perception_none &&
 				other->state < _prop_state_uninspected_orphan)
 			{
+				if (getenv("HALO_H2_AI_DEBUG") && now % 15 == 0)
+					platform_log("h2 ai: presearch not: actor %lx at %ld sees another enemy (unit %lx)", (unsigned long)actor_index, now,
+						(unsigned long)other->unit_index);
 				return FALSE;
 			}
 		}
@@ -8646,6 +8652,9 @@ H2_ALIGN boolean h2_ai_presearch_hold(
 		if (distance_squared3d(&at, &prop->body_position) > bounds[4] * bounds[4])
 			presearch[absolute].over = TRUE;
 	}
+	if (presearch[absolute].over && getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: presearch over: actor %lx at %ld (%ld ticks after its start)", (unsigned long)actor_index, now,
+			now - presearch[absolute].start);
 	return !presearch[absolute].over;
 }
 

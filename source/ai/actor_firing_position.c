@@ -3056,11 +3056,13 @@ short actor_select_firing_position(
 						int at= 0;
 						short shown;
 
-						at+= snprintf(line+at, sizeof(line)-at, "fp: t %ld actor %lx mode %d target %d lineopt %d n %d best %d %.2f |",
+						at+= snprintf(line+at, sizeof(line)-at, "fp: t %ld actor %lx mode %d target %d lineopt %d n %d best %d %.2f at %.1f,%.1f,%.1f |",
 							(long)game_time_get(), (unsigned long)actor_index, (int)evaluation_context->evaluation_mode,
 							(int)evaluation_context->has_target, (int)evaluation_context->target_line_of_sight_optional,
 							(int)firing_position_count, best_index!=NONE ? (int)firing_positions[best_index].original_index : -1,
-							best_evaluation);
+							best_evaluation, best_index!=NONE ? firing_positions[best_index].definition->position.x : 0.0f,
+							best_index!=NONE ? firing_positions[best_index].definition->position.y : 0.0f,
+							best_index!=NONE ? firing_positions[best_index].definition->position.z : 0.0f);
 						for (shown= 0; shown<firing_position_count && shown<8 && at<(int)sizeof(line)-60; shown++)
 						{
 							struct firing_position const *candidate= &firing_positions[sorted_indices[shown]];
