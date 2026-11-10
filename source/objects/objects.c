@@ -961,7 +961,9 @@ int halo_thread_marks_wanted(void)
 
 static __inline__ int thread_object_marker_here(void)
 {
-	return halo_mt_parallel && halo_epoch_tick_view && !halo_epoch_on_mutator_inline() && halo_thread_marks_wanted();
+	/* (the tick view is set on a helper only while it runs an item, and
+	stays through an item that outlives its phase) */
+	return halo_epoch_tick_view && !halo_epoch_on_mutator_inline() && halo_thread_marks_wanted();
 }
 
 static __inline__ unsigned long *thread_object_marker_slot(long object_index)

@@ -51,6 +51,8 @@ int vita_host_wake_create(const char *name) __attribute__((weak));
 int vita_host_wake_wait(int id, unsigned long timeout_us) __attribute__((weak));
 void vita_host_wake_signal(int id) __attribute__((weak));
 void vita_host_sleep_us(unsigned long microseconds) __attribute__((weak));
+/* (vita_fourth_core.c) the calling thread onto core 3 whatever the setting: 3 when it moved */
+int vita_host_fourth_core_move(const char *role) __attribute__((weak));
 
 #define SPIN_MAXIMUM_HELPERS 3
 
@@ -78,6 +80,14 @@ static struct
 	int priority_delta;
 	unsigned long budget_us;
 	int log;
+	/* HALO_MT_SPIN_END_WAIT (1 by default): a phase's end waits for the
+	helpers' items under way; 0: it does not - a helper preempted mid-item
+	(the render worker's or the game thread's core taken back) kept the
+	tick waiting ~2 ms a phase on the dev Vita (max 40 ms). The straggler's
+	answer lands in its slot unused; the next phase's begin and the tick's
+	join (halo_mt_spin_join_wait) wait for it, before any slot is reused
+	and before the epoch's sweep frees what it may read */
+	int end_wait;
 	/* the tick's window */
 	volatile int tick_open;
 	/* each helper's semaphore (its sleep outside the window or past its
@@ -101,7 +111,8 @@ static __thread int spin_thread_index;
 /* the counts (HALO_MT_SPIN_LOG=1: logged every 300 ticks) */
 static struct
 {
-	unsigned long phases, items_helpers, items_owner, helped_phases, ticks, woken_sleeping;
+	unsigned long phases, items_helpers, items_owner, helped_phases, ticks, woken_sleeping, stragglers;
+	unsigned long long join_wait_us, join_wait_max_us;
 	unsigned long long first_us, first_max_us, end_wait_us, end_wait_max_us;
 	unsigned long long helper_spin_us, helper_sleeps, helper_budget_outs;
 } stats;
@@ -209,7 +220,18 @@ static void *helper(void *argument)
 	int index = (int)(long)argument;
 
 	spin_thread_index = index + 1;
-	if (vita_host_pin_current_thread && spin.cores[index] >= 0)
+	if (spin.cores[index] == 3)
+	{
+		/* (the Vita's fourth core, where a kernel plugin allows it: the
+		dev Vita has CapUnlocker; else the render worker's core) */
+		if (!(vita_host_fourth_core_move && vita_host_fourth_core_move("spin helper") == 3))
+		{
+			spin.cores[index] = 1;
+			if (vita_host_pin_current_thread)
+				vita_host_pin_current_thread(1);
+		}
+	}
+	else if (vita_host_pin_current_thread && spin.cores[index] >= 0)
 		vita_host_pin_current_thread(spin.cores[index]);
 	if (vita_host_thread_priority_set && vita_host_thread_priority_get && spin.priority_delta)
 	{
@@ -298,6 +320,7 @@ int halo_mt_spin_workers(void)
 		spin.priority_delta = getenv("HALO_MT_SPIN_PRIORITY_DELTA") ? atoi(getenv("HALO_MT_SPIN_PRIORITY_DELTA")) : 8;
 		spin.budget_us = getenv("HALO_MT_SPIN_BUDGET_US") ? (unsigned long)atol(getenv("HALO_MT_SPIN_BUDGET_US")) : 60000UL;
 		spin.log = getenv("HALO_MT_SPIN_LOG") && atoi(getenv("HALO_MT_SPIN_LOG"));
+		spin.end_wait = !(getenv("HALO_MT_SPIN_END_WAIT") && atoi(getenv("HALO_MT_SPIN_END_WAIT")) == 0);
 		bench_start = getenv("HALO_MT_BENCH_SPIN") && atoi(getenv("HALO_MT_BENCH_SPIN"));
 		bench_tick = getenv("HALO_MT_BENCH_TICK") ? atoi(getenv("HALO_MT_BENCH_TICK")) : 0;
 		for (k = 0; k < wanted; k++)
@@ -317,8 +340,9 @@ int halo_mt_spin_workers(void)
 			spin.count++;
 		}
 		if (wanted || spin.count)
-			platform_log("spin helpers: %d (HALO_MT_SPIN_WORKERS; cores %d,%d,%d; priority +%d; budget %lu us a wake-up)",
-				spin.count, spin.cores[0], spin.cores[1], spin.cores[2], spin.priority_delta, spin.budget_us);
+			platform_log("spin helpers: %d (HALO_MT_SPIN_WORKERS; cores %d,%d,%d; priority +%d; budget %lu us a wake-up; "
+				"end %s)", spin.count, spin.cores[0], spin.cores[1], spin.cores[2], spin.priority_delta, spin.budget_us,
+				spin.end_wait ? "waits" : "does not wait");
 		if (spin.count && bench_start)
 			spin_bench("at the start");
 	}
@@ -356,12 +380,12 @@ void halo_mt_spin_stats_tick(void)
 	{
 		platform_log("spin helpers: %lu ticks, %lu phases (%lu helped): items %lu on the helpers, %lu on the owner; "
 			"first item %.1f us after begin (max %.1f), end wait %.1f us a phase (max %.1f); helpers spun %.1f ms a tick, "
-			"%llu sleeps (%llu budget), %lu wake-ups",
+			"%llu sleeps (%llu budget), %lu wake-ups; %lu stragglers, join/begin waits %.1f us a tick (max %.1f)",
 			stats.ticks, stats.phases, stats.helped_phases, stats.items_helpers, stats.items_owner,
 			stats.helped_phases ? (double)stats.first_us / stats.helped_phases : 0.0, (double)stats.first_max_us,
 			(double)stats.end_wait_us / stats.phases, (double)stats.end_wait_max_us,
 			(double)stats.helper_spin_us / 1000.0 / stats.ticks, stats.helper_sleeps, stats.helper_budget_outs,
-			stats.woken_sleeping);
+			stats.woken_sleeping, stats.stragglers, (double)stats.join_wait_us / stats.ticks, (double)stats.join_wait_max_us);
 	}
 }
 
@@ -377,6 +401,8 @@ int halo_ptick_workers_begin(int (*take)(void *context, int thread), void *conte
 		return 0;
 	if (!halo_mt_pool_busy_take())
 		return 0;
+	/* (the last phase's stragglers out before its slots are reused) */
+	halo_mt_spin_join_wait();
 	spin.take = take;
 	spin.context = context;
 	spin.inside = 0;
@@ -402,9 +428,12 @@ void halo_ptick_workers_end(void)
 		return;
 	from = now_us();
 	__atomic_store_n(&spin.phase, 0, __ATOMIC_SEQ_CST);
-	/* (the items under way finished: they read what the tick changes next) */
-	while (__atomic_load_n(&spin.inside, __ATOMIC_SEQ_CST))
-		spin_relax();
+	/* (the items under way finished: they read what the tick changes next -
+	unless HALO_MT_SPIN_END_WAIT=0, above) */
+	if (spin.end_wait)
+		halo_mt_spin_join_wait();
+	else if (__atomic_load_n(&spin.inside, __ATOMIC_SEQ_CST))
+		stats.stragglers++;
 	if (spin.first_taken)
 		stats.helped_phases++;
 	if (from)
@@ -417,6 +446,27 @@ void halo_ptick_workers_end(void)
 	}
 	__atomic_store_n(&halo_mt_parallel, 0, __ATOMIC_SEQ_CST);
 	halo_mt_pool_busy_release();
+}
+
+/* (the tick's join, tick_thread.c, and a phase's begin) the helpers' items
+still under way finished */
+void halo_mt_spin_join_wait(void)
+{
+	unsigned long long from;
+
+	if (!spin.count || !__atomic_load_n(&spin.inside, __ATOMIC_SEQ_CST))
+		return;
+	from = now_us();
+	while (__atomic_load_n(&spin.inside, __ATOMIC_SEQ_CST))
+		spin_relax();
+	if (from)
+	{
+		unsigned long long waited = now_us() - from;
+
+		stats.join_wait_us += waited;
+		if (waited > stats.join_wait_max_us)
+			stats.join_wait_max_us = waited;
+	}
 }
 
 /* ---------- a batch on the phase */

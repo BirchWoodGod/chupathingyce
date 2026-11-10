@@ -45,6 +45,11 @@ caller waits for the helpers' items under way, bounded by one item); the
 caller alone when there are no helpers */
 void halo_mt_spin_run(long count, void (*function)(void *context, long index), void *context);
 
+/* (tick_thread.c, at the join before the epoch's sweep) the helpers' items
+still under way finished - HALO_MT_SPIN_END_WAIT=0 lets a phase end without
+waiting for a preempted helper */
+void halo_mt_spin_join_wait(void);
+
 /* HALO_MT_SPIN_LOG=1: the phases' counts logged every 300 ticks */
 void halo_mt_spin_stats_tick(void);
 

@@ -531,6 +531,8 @@ void halo_tick_thread_join(void)
 		void game_sound_obstruction_wait(void);
 
 		game_sound_obstruction_wait();
+		/* (perf/parallel-tick-2) the spin helpers' stragglers likewise */
+		halo_mt_spin_join_wait();
 	}
 	halo_epoch_end();
 	if (deferred_call_count)

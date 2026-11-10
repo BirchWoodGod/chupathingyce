@@ -289,7 +289,7 @@ static __thread struct
 int halo_thread_marks_wanted(void);
 static __inline__ int thread_cluster_marker_here(void)
 {
-	return halo_mt_parallel && halo_epoch_tick_view && !halo_epoch_on_mutator_inline() && halo_thread_marks_wanted();
+	return halo_epoch_tick_view && !halo_epoch_on_mutator_inline() && halo_thread_marks_wanted();
 }
 #endif
 
