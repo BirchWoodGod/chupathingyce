@@ -15298,3 +15298,42 @@ long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d c
 	return NONE;
 }
 #endif
+
+/* (debug, HALO_H2_AI_DEBUG_LOS: what a blocked line of sight to an enemy
+met - actor_perception.c) */
+void h2_ai_debug_los(long actor_index, long unit_index, real_point3d const *from, real_point3d const *to,
+	long ignore_object_index, short result, short visibility, real awareness)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+	real_vector3d vector;
+	struct collision_result collision;
+	boolean hit;
+	char text[64];
+	struct unit_datum *u = actor->meta.unit_index != NONE ? unit_get(actor->meta.unit_index) : NULL;
+
+	vector_from_points3d(from, to, &vector);
+	hit = result != _ai_line_of_sight_clear && collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_back_facing_surfaces_bit) | FLAG(_collision_test_structure_bit) |
+		FLAG(_collision_test_objects_bit) | _collision_test_objects_sight_blocking_flags |
+		FLAG(_collision_test_ignore_two_sided_surfaces_bit), from, &vector, ignore_object_index, &collision);
+	describe_object(hit && collision.type == _collision_result_object ? collision.object_index : NONE, text, sizeof(text));
+	platform_log("h2 ai los: t %ld actor %lx unit %lx (base seat %d, seat power %.2f %.2f) eye %.2f %.2f %.2f -> %lx at %.2f %.2f %.2f: los %d vis %d awareness %.2f, "
+		"met %s t %.3f (%.2f wu) type %d object %s surface %ld at %.2f %.2f %.2f normal %.2f %.2f %.2f",
+		game_time_get(), actor_index, actor->meta.unit_index, u ? u->unit.animation.base_seat_index : -1, u ? u->unit.seat_power[0] : -1.0f, u ? u->unit.seat_power[1] : -1.0f,
+		from->x, from->y, from->z, unit_index, to->x, to->y, to->z, result, visibility, awareness, hit ? "yes" : "no", hit ? collision.t : 1.0f,
+		hit ? collision.t * magnitude3d(&vector) : 0.0f, hit ? collision.type : -1, hit ? text : "",
+		hit ? collision.surface_index : NONE, hit ? collision.point.x : 0.0f, hit ? collision.point.y : 0.0f,
+		hit ? collision.point.z : 0.0f, hit ? collision.plane.n.i : 0.0f, hit ? collision.plane.n.j : 0.0f,
+		hit ? collision.plane.n.k : 0.0f);
+}
+
+/* (tests: the h2 squad's current order's name, for the range's pos rows) */
+char const *h2_ai_actor_order_name(long actor_index)
+{
+	short h2_squad = rt.loaded ? actor_h2_squad(actor_index) : NONE;
+
+	if (h2_squad == NONE || rt.squads[h2_squad].order < 0 || rt.squads[h2_squad].order >= rt.order_count)
+		return "-";
+	return rt.orders[rt.squads[h2_squad].order].name;
+}
+

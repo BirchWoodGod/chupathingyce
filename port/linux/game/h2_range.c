@@ -1840,9 +1840,18 @@ static boolean test_fight_update(void)
 				/* (its action and combat status) */
 				if (strchr(action, '\t') && strchr(strchr(action, '\t') + 1, '\t'))
 					*strchr(strchr(action, '\t') + 1, '\t') = 0;
-				track_line("pos\t%ld\t%.2f\t%s/%d\t%.3f\t%.3f\t%.3f\t%s", (long)now, (double)(now - FG.start) / RANGE_TICKS_PER_SECOND,
-					FG.squads[i], k, (double)a->input.position.body_position.x, (double)a->input.position.body_position.y,
-					(double)a->input.position.body_position.z, action);
+				{
+					/* (then its firing position, its path's destination and its squad's order) */
+					extern char const *h2_ai_actor_order_name(long actor_index);
+
+					track_line("pos\t%ld\t%.2f\t%s/%d\t%.3f\t%.3f\t%.3f\t%s\tfp %d\tdest %.1f %.1f %.1f\t%s\tdanger %.1f crouch %d", (long)now,
+						(double)(now - FG.start) / RANGE_TICKS_PER_SECOND,
+						FG.squads[i], k, (double)a->input.position.body_position.x, (double)a->input.position.body_position.y,
+						(double)a->input.position.body_position.z, action, (int)a->firing_positions.current_position_index,
+						(double)a->control.path.destination.point.x, (double)a->control.path.destination.point.y,
+						(double)a->control.path.destination.point.z, h2_ai_actor_order_name(actors[k]),
+						(double)a->emotions.perceived_danger, (int)a->control.crouching);
+				}
 			}
 		}
 	}
