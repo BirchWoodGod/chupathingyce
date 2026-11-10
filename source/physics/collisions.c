@@ -915,6 +915,11 @@ boolean collision_test_vector(
 							/* (ptick.h) a candidate passed over by its table entry or
 							packed sphere is a read of it all the same */
 							HALO_PTICK_READ(object_index);
+							/* (ptick.h, P3) a candidate a helper's torn walk reached through a stale
+							reference may be gone: passed over (the walk's end invalidates the item);
+							a serial walk never meets one */
+							if (!object_header_try_and_get(object_index))
+								continue;
 							if (table)
 							{
 								header = NULL;
@@ -1510,6 +1515,11 @@ boolean collision_get_features_in_sphere(
 							first tests passed over without the call) */
 							object_index = object_indices[object_slot];
 							HALO_PTICK_READ(object_index); /* (ptick.h: a candidate passed over is read all the same) */
+							/* (ptick.h, P3) a candidate a helper's torn walk reached through a stale
+							reference may be gone: passed over (the walk's end invalidates the item);
+							a serial walk never meets one */
+							if (!object_header_try_and_get(object_index))
+								continue;
 							/* (an object out of the sphere's reach by its
 							bounding sphere's packed copy passed over without
 							reading it: below it would be marked, then passed
@@ -1531,7 +1541,9 @@ boolean collision_get_features_in_sphere(
 									continue;
 								}
 							}
-							object = object_get(object_index);
+							object = object_try_and_get(object_index);
+							if (!object)
+								continue;
 							/* (perf/parallel-tick-2: as above) */
 							if (halo_thread_object_marks_active)
 							{
