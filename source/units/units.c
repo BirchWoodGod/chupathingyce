@@ -7050,7 +7050,9 @@ boolean unit_update(
 		boolean h2_scripts_level(void);
 		char const *name = h2_scripts_level() ? tag_get_name(unit->definition_index) : NULL;
 
-		if (name && strstr(name, "\\elite_mp"))
+		/* (ptick.h: the camouflage's meter is kept in a static, four slots
+		shared by the players - such a unit is not speculated) */
+		if (name && strstr(name, "\\elite_mp") && !HALO_PTICK_GUARDED(_ptick_abort_other, "arbiter camo"))
 		{
 			short slot = (short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(unit->unit.player_index) & 3);
 			struct player_datum *player = player_get(unit->unit.player_index);
