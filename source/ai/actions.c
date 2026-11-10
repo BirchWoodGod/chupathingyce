@@ -2965,6 +2965,41 @@ boolean actor_action_handle_lost_contact(
 		wants_postcombat_guard = TRUE;
 	}
 
+#ifdef HALO_LINUX
+	/* port: Halo 2 has no encounter stand-down - an actor whose target is
+	lost (an orphan it has not abandoned) goes into its presearch, uncover and
+	search (h2_ai.c, h2_ai_presearch_hold) whether or not its squad ever saw
+	that target: on 05a's ledge the Grunts that knew of the player but had
+	not seen it stood guarding for 5-6 s (the squad stood down) before their
+	presearch began. HALO_H2_ORPHAN_STAND_DOWN=1: as before */
+	if (should_return_to_idle && actor->target.target_prop_index != NONE)
+	{
+		extern boolean h2_ai_running(void);
+		static int stand_down_kept = -1;
+		struct prop_datum *target_prop = prop_get(actor->target.target_prop_index);
+
+		if (stand_down_kept < 0)
+			stand_down_kept = getenv("HALO_H2_ORPHAN_STAND_DOWN") ? 1 : 0;
+		if (!stand_down_kept && h2_ai_running() && target_prop->enemy && !target_prop->dead && !target_prop->abandoned_search &&
+			target_prop->state >= _prop_state_uninspected_orphan && target_prop->state <= _prop_state_inspected_orphan)
+		{
+			should_return_to_idle = FALSE;
+		}
+	}
+#endif
+
+#ifdef HALO_LINUX
+	if (getenv("HALO_H2_AI_DEBUG") && game_time_get()%15==0)
+	{
+		void platform_log(const char *format, ...);
+		struct prop_datum *debug_prop = actor->target.target_prop_index == NONE ? NULL : prop_get(actor->target.target_prop_index);
+
+		platform_log("ai: lost contact: actor %lx t %ld action %d mode %d status %d prop state %d vis %d idle %d postcombat %d (type %d) abandoned %d", (unsigned long)actor_index,
+			(long)game_time_get(), (int)actor->state.action, (int)actor->state.mode, (int)actor->state.combat_status,
+			debug_prop ? (int)debug_prop->state : -1, debug_prop ? (int)debug_prop->visibility : -1, (int)should_return_to_idle,
+			(int)wants_postcombat_guard, (int)actor->external_orders.postcombat_type, debug_prop ? (int)debug_prop->abandoned_search : -1);
+	}
+#endif
 	if (actor->state.mode < 3 && !actor_action_class(actor_index))
 		handled = TRUE;
 
@@ -3095,6 +3130,15 @@ boolean actor_action_handle_lost_contact(
 				}
 				handled = TRUE;
 			}
+		}
+#endif
+#ifdef HALO_LINUX
+		if (!handled && getenv("HALO_H2_AI_DEBUG") && game_time_get()%15==0)
+		{
+			void platform_log(const char *format, ...);
+
+			platform_log("ai: lost target: actor %lx t %ld action %d uncover %d search %d pursuit %d", (unsigned long)actor_index,
+				(long)game_time_get(), (int)actor->state.action, (int)allow_target_uncover, (int)allow_target_search, (int)allow_pursuit);
 		}
 #endif
 		if (!handled &&

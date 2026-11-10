@@ -116,7 +116,7 @@ enum
 	CE_COLLISION_SIZE = 0x298,
 	CE_COLLISION_NODE_SIZE = 0x40,
 	CE_DAMAGE_REGION_SIZE = 0x54,
-	CE_DAMAGE_REGIONS = 8,      /* (an object's: MAXIMUM_REGIONS_PER_OBJECT) */
+	CE_DAMAGE_REGIONS = OBJECT_REGIONS_WITH_STATE, /* (the regions an object keeps state of: the Enforcer's 10) */
 	CE_COLLISION_BSP_SIZE = 0x60,
 	CE_PATHFINDING_SPHERE_SIZE = 0x20,
 	VERTEX_SIZE = 32,
@@ -3769,7 +3769,11 @@ materials name */
 		}
 		if (damage_regions)
 		{
-			short r, region_total = (short)MIN(biped->region_count, CE_DAMAGE_REGIONS);
+			/* (HALO_H2_EXTRA_REGIONS_OFF=1: only the object's datum's 8, as
+			before the side table - the Enforcer's right shield generator and
+			thruster, regions 8 and 9, never collide) */
+			short r, region_total = (short)MIN(biped->region_count,
+				getenv("HALO_H2_EXTRA_REGIONS_OFF") ? MAXIMUM_REGIONS_PER_OBJECT : CE_DAMAGE_REGIONS);
 			unsigned long out = host->block(c, root + offsetof(struct collision_model, resistance.regions), region_total, CE_DAMAGE_REGION_SIZE);
 
 			for (r = 0; r < region_total && !host->failed(c); r++)
@@ -3802,7 +3806,7 @@ materials name */
 				if (node_bsps[i] && node_multi[i] && node_region[i] + 1 > needed)
 					needed = (short)(node_region[i] + 1);
 			}
-			region_total = (short)MIN(MIN(biped->region_count, CE_DAMAGE_REGIONS), MAX(needed, 0));
+			region_total = (short)MIN(MIN(biped->region_count, getenv("HALO_H2_EXTRA_REGIONS_OFF") ? MAXIMUM_REGIONS_PER_OBJECT : CE_DAMAGE_REGIONS), MAX(needed, 0));
 			if (region_total > stock && stock >= 1)
 			{
 				unsigned long field = root + offsetof(struct collision_model, resistance.regions);

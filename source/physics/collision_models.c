@@ -69,6 +69,18 @@ static boolean collision_node_region_valid(
 static boolean warned_about_collision_model_nodes;
 static boolean warned_about_collision_model_regions;
 
+/* port: the permutation an object shows of a region - its datum's for the
+first MAXIMUM_REGIONS_PER_OBJECT, the side table's past them (objects.h: the
+Enforcer's right shield generator and thruster, regions 8 and 9) */
+static byte collision_instance_region_permutation(
+	struct collision_model_instance const *instance,
+	short region_index)
+{
+	if (region_index < MAXIMUM_REGIONS_PER_OBJECT)
+		return instance->region_permutation_indices[region_index];
+	return object_region_permutation_get(instance->object_index, region_index);
+}
+
 /* ---------- public code */
 
 boolean collision_model_instance_new(
@@ -135,7 +147,7 @@ boolean collision_model_test_sphere(
 
 		if (collision_node_region_valid(collision_node))
 		{
-			perm = instance->region_permutation_indices[collision_node->region_index];
+			perm = collision_instance_region_permutation(instance, collision_node->region_index);
 
 			if (perm != NONE && collision_node->bsps.count > 0)
 			{
@@ -172,7 +184,7 @@ boolean collision_model_test_point(
 
 		if (collision_node_region_valid(collision_node))
 		{
-			perm = instance->region_permutation_indices[collision_node->region_index];
+			perm = collision_instance_region_permutation(instance, collision_node->region_index);
 
 			if (perm != NONE && collision_node->bsps.count > 0)
 			{
@@ -458,7 +470,7 @@ boolean collision_model_test_vector(
 
 		if (collision_node_region_valid(collision_node))
 		{
-			short perm = instance->region_permutation_indices[collision_node->region_index];
+			short perm = collision_instance_region_permutation(instance, collision_node->region_index);
 
 			if (perm != NONE && collision_node->bsps.count > 0)
 			{
@@ -552,7 +564,7 @@ boolean collision_model_test_pill(
 
 		if (collision_node_region_valid(collision_node))
 		{
-			perm = instance->region_permutation_indices[collision_node->region_index];
+			perm = collision_instance_region_permutation(instance, collision_node->region_index);
 
 			if (perm != NONE && collision_node->bsps.count > 0)
 			{
@@ -626,7 +638,7 @@ boolean collision_model_get_features_in_sphere(
 
 		if (collision_node_region_valid(collision_node))
 		{
-			perm = instance->region_permutation_indices[collision_node->region_index];
+			perm = collision_instance_region_permutation(instance, collision_node->region_index);
 
 			if (perm != NONE && collision_node->bsps.count > 0)
 			{
@@ -711,7 +723,7 @@ void render_debug_collision_model(
 
 		if (collision_node_region_valid(collision_node))
 		{
-			perm = instance->region_permutation_indices[collision_node->region_index];
+			perm = collision_instance_region_permutation(instance, collision_node->region_index);
 
 			if (perm != NONE && collision_node->bsps.count > 0)
 			{
@@ -732,7 +744,8 @@ void render_debug_collision_model(
 
 /* port: whether a collision node is tested: one of no region (NONE) is
 not, as before, nor is one whose region (from the map) is none of an
-object's MAXIMUM_REGIONS_PER_OBJECT (the retail ones are at most 4) */
+object's OBJECT_REGIONS_WITH_STATE (its datum's 8 and a side table's,
+objects.h; the retail ones are at most 4) */
 static boolean collision_node_region_valid(
 	struct collision_node const *collision_node)
 {
@@ -741,13 +754,13 @@ static boolean collision_node_region_valid(
 		return FALSE;
 	}
 	if (collision_node->region_index < 0 ||
-		collision_node->region_index >= MAXIMUM_REGIONS_PER_OBJECT)
+		collision_node->region_index >= OBJECT_REGIONS_WITH_STATE)
 	{
 		if (!warned_about_collision_model_regions)
 		{
 			error(_error_silent, "a collision node's region #%d is not one of an object's %d",
 				collision_node->region_index,
-				MAXIMUM_REGIONS_PER_OBJECT);
+				OBJECT_REGIONS_WITH_STATE);
 			warned_about_collision_model_regions = TRUE;
 		}
 		return FALSE;

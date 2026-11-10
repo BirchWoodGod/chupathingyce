@@ -503,8 +503,9 @@ static struct tag_schema_field const damage_resistance_fields[] =
 	TAG_SCHEMA_REFERENCE(struct damage_resistance, shield_recharging_effect, TAG_SCHEMA_GROUPS('effe')),
 	TAG_SCHEMA_BLOCK(struct damage_resistance, materials, damage_resistance_material_schema,
 		MAXIMUM_MATERIALS_PER_COLLISION_MODEL),
-	/* (an object's region permutations hold MAXIMUM_REGIONS_PER_OBJECT) */
-	TAG_SCHEMA_BLOCK(struct damage_resistance, regions, damage_region_schema, MAXIMUM_REGIONS_PER_OBJECT),
+	/* (the regions an object keeps state of: its datum's
+	MAXIMUM_REGIONS_PER_OBJECT and a side table's, object_definitions.h) */
+	TAG_SCHEMA_BLOCK(struct damage_resistance, regions, damage_region_schema, OBJECT_REGIONS_WITH_STATE),
 	TAG_SCHEMA_END
 };
 

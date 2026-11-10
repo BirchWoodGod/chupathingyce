@@ -3064,7 +3064,10 @@ H2_ALIGN void h2_ai_object_variant(
 						draw -= v->regions[r].state_chances[k][q];
 					}
 				}
-				object->object.region_permutations[v->regions[r].region] = (byte)permutation;
+				/* (a region past the datum's 8 - a Marine's ninth, a Flood
+				Elite's 9-12 - in the side table, objects.h: written here it ran
+				into the object's change colours) */
+				object_region_permutation_set(object_index, v->regions[r].region, (byte)permutation);
 			}
 		}
 		/* (not the players' Spartan and Elite: their colours the players') */
@@ -7000,7 +7003,7 @@ H2_ALIGN static void object_set_permutation_evaluate(short function_index, long 
 			((char const *)a[2])[0] ? (char const *)a[2] : "none") : NONE;
 
 		if (permutation != NONE)
-			object->object.region_permutations[region] = (byte)permutation;
+			object_region_permutation_set(a[0], region, (byte)permutation);
 	}
 	hs_return(thread_index, 0);
 	(void)function_index;
@@ -7035,7 +7038,7 @@ H2_ALIGN static void object_set_region_state_evaluate(short function_index, long
 			if (permutation == NONE && (short)a[2] == 4)
 				permutation = model_permutation_find(r, "none");
 			if (permutation != NONE)
-				object->object.region_permutations[region] = (byte)permutation;
+				object_region_permutation_set(a[0], region, (byte)permutation);
 		}
 	}
 	hs_return(thread_index, 0);
@@ -8580,6 +8583,9 @@ H2_ALIGN boolean h2_ai_presearch_hold(
 	if (definition->unused[0] != H2_PRESEARCH_MARK || prop->unit_index == NONE ||
 		prop->state < _prop_state_uninspected_orphan || prop->state > _prop_state_inspected_orphan)
 	{
+		if (getenv("HALO_H2_AI_DEBUG") && presearch[absolute].target_unit_index != NONE)
+			platform_log("h2 ai: presearch reset: actor %lx at %ld (prop state %d unit %lx)", (unsigned long)actor_index, now,
+				(int)prop->state, (unsigned long)prop->unit_index);
 		presearch[absolute].target_unit_index = NONE;
 		return FALSE;
 	}
@@ -8596,6 +8602,9 @@ H2_ALIGN boolean h2_ai_presearch_hold(
 			if (other != prop && other->enemy && !other->dead && other->visibility > _actor_perception_none &&
 				other->state < _prop_state_uninspected_orphan)
 			{
+				if (getenv("HALO_H2_AI_DEBUG") && now % 15 == 0)
+					platform_log("h2 ai: presearch not: actor %lx at %ld sees another enemy (unit %lx)", (unsigned long)actor_index, now,
+						(unsigned long)other->unit_index);
 				return FALSE;
 			}
 		}
@@ -8643,6 +8652,9 @@ H2_ALIGN boolean h2_ai_presearch_hold(
 		if (distance_squared3d(&at, &prop->body_position) > bounds[4] * bounds[4])
 			presearch[absolute].over = TRUE;
 	}
+	if (presearch[absolute].over && getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: presearch over: actor %lx at %ld (%ld ticks after its start)", (unsigned long)actor_index, now,
+			now - presearch[absolute].start);
 	return !presearch[absolute].over;
 }
 
@@ -15217,7 +15229,8 @@ void h2_ai_range_describe(long actor_index, char *out, size_t size)
 					(int)prop->line_of_sight, (double)prop->distance);
 		}
 		if (used < size)
-			snprintf(out + used, size - used, " dormant=%d clump=%d", (int)actor->meta.dormant, (int)clump_of_actor(actor_index));
+			snprintf(out + used, size - used, " dormant=%d clump=%d fp=%d", (int)actor->meta.dormant, (int)clump_of_actor(actor_index),
+				(int)actor->firing_positions.current_position_index);
 	}
 }
 

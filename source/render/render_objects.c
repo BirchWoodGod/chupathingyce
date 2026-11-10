@@ -1227,7 +1227,9 @@ static void render_object_list(
 					{
 						long drawn_model = definition->object.model.index;
 						real_matrix4x3 const *drawn_nodes = legs ? node_matrices : object_get_node_matrices(object_index);
-						char const *drawn_permutations = (char const *)object->object.region_permutations;
+						/* (all its regions': a side table's past the datum's, objects.h) */
+						byte all_permutations[OBJECT_REGIONS_WITH_STATE];
+						char const *drawn_permutations = (char const *)object_region_permutations_all(object_index, all_permutations);
 						real_rgb_color const *drawn_colors = object->object.outgoing_change_colors;
 
 						player_looks_draw(object_index, &drawn_model, &drawn_nodes, &drawn_permutations, &drawn_colors);
@@ -1289,7 +1291,9 @@ static void render_object_list(
 #ifdef HALO_LINUX
 					long drawn_model = definition->object.model.index;
 					real_matrix4x3 const *drawn_nodes = object_get_node_matrices(object_index);
-					char const *drawn_permutations = (char const *)object->object.region_permutations;
+					/* (all its regions': a side table's past the datum's, objects.h) */
+					byte all_permutations[OBJECT_REGIONS_WITH_STATE];
+					char const *drawn_permutations = (char const *)object_region_permutations_all(object_index, all_permutations);
 					real_rgb_color const *drawn_colors = object->object.outgoing_change_colors;
 
 					player_looks_draw(object_index, &drawn_model, &drawn_nodes, &drawn_permutations, &drawn_colors);
