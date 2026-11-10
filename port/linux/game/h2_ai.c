@@ -11467,7 +11467,7 @@ enum
 H2_ALIGN static boolean condition_test(struct rt_condition const *c, short self)
 {
 	short squads[MAXIMUM_SQUADS], squad_count = condition_squads(c, self, squads, MAXIMUM_SQUADS), i;
-	short living = 0, fighting = 0, status = 0, arrived = 0, in_vehicle = 0, total = 0;
+	short living = 0, fighting = 0, status = 0, arrived = 0, in_vehicle = 0, total = 0, members = 0;
 	real strength = 0.0f, nearest_player = 1.0e9f;
 	long players[16];
 	short player_count = player_units(players, 16), k;
@@ -11481,6 +11481,7 @@ H2_ALIGN static boolean condition_test(struct rt_condition const *c, short self)
 
 		if (reference == NONE)
 			continue;
+		members += rt.squads[squads[i]].actor_count;
 		ai_index_actor_iterator_new(reference, &iterator);
 		while ((actor = ai_index_actor_iterator_next(&iterator)) != NULL)
 		{
@@ -11494,15 +11495,15 @@ H2_ALIGN static boolean condition_test(struct rt_condition const *c, short self)
 			living++;
 			strength += unit->object.body_vitality;
 			if (actor->state.action == _actor_action_fight)
-			{
 				fighting++;
-				level = actor->target.target_prop_index != NONE ? 7 : 3;
-			}
-			else if (actor->state.action == _actor_action_alert || actor->state.action == _actor_action_search ||
-				actor->state.action == _actor_action_uncover)
-			{
-				level = 2;
-			}
+			/* (the squad's combat status, +0x26: the highest of its actors'
+			that track a target - halo2-decompiled unknown_2003a0.cpp 0x203360,
+			actor +0x86 -, the actors' status as ai_combat_status reads it
+			(actor_combat_status); one with no target adds nothing. Before: 7
+			for any fighting actor with a target - 03a's e8_cov_inf0 retreated
+			to its secondary areas 1.6 s after it saw the player, the real
+			squad reads 4 until its target is visible) */
+			level = actor->target.target_type != _actor_target_none ? actor_combat_status(iterator.actor_index) : 0;
 			if (level > status)
 				status = level;
 			arrived += actor->control.path.at_destination || !actor->control.moving;
@@ -11529,11 +11530,16 @@ H2_ALIGN static boolean condition_test(struct rt_condition const *c, short self)
 	case _rule_a_or_fewer_alive:
 		result = living <= c->a;
 		break;
+	/* (the squad's strength, +0x10: its living actors' body vitality summed
+	over its actor count, the dead kept in that count - halo2-decompiled
+	unknown_2003a0.cpp 0x203360, as ai_strength; a group's the same over its
+	squads. Before: over the living only, so a squad shot down to one
+	unhurt actor stayed at strength 1 - 03a's e1_cov_inf0_2 never fell back) */
 	case _rule_x_or_greater_strength:
-		result = living > 0 && strength / living >= c->x;
+		result = members > 0 && strength / members >= c->x;
 		break;
 	case _rule_x_or_less_strength:
-		result = living == 0 || strength / living <= c->x;
+		result = members <= 0 || strength / members <= c->x;
 		break;
 	case _rule_if_enemy_sighted:
 	case _rule_sighted_player:

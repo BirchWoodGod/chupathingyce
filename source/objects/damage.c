@@ -169,7 +169,8 @@ void network_damage_aftermath(long object_index, struct damage_data const *damag
 	short region_index, short material_index, long victim_player_index);
 /* port/linux/game/h2_damage.c's: a Halo 2 level's damage rules */
 boolean h2_damage_rules(void);
-void unit_damage_mark(long unit_index, struct damage_definition const *damage_definition, real_point3d const *epicenter);
+void unit_damage_mark(long unit_index, struct damage_definition const *damage_definition, real_point3d const *epicenter, real_vector3d const *direction);
+boolean unit_unsuspecting_h2(long unit_index, real_vector3d const *direction);
 void h2_damage_body_damaged(long object_index, real damage);
 void h2_damage_body_update(long object_index);
 void h2_damage_log(long object_index, long definition_index, real shield_before, real body_before);
@@ -1212,7 +1213,7 @@ static void object_damage_aftermath(
 		(!TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
 			TEST_FLAG(being_damaged_flags, _object_being_damaged_body_depleted_bit)))
 	{
-		unit_damage_mark(object_index, &damage_effect->damage, &damage->epicenter);
+		unit_damage_mark(object_index, &damage_effect->damage, &damage->epicenter, &damage->direction);
 		if (getenv("HALO_H2_EVENT_LOG"))
 			platform_log("h2 hud: blow on %08lx by %s (%08lx, upper %.0f, body %.1f): category %d flags %lx side effect %d -> marks %x, dead %d", (unsigned long)object_index,
 				tag_get_name(damage->definition_index), (unsigned long)damage->definition_index, (double)damage_effect->damage.damage_upper_bound, (double)object->object.body_vitality, (int)damage_effect->damage.category, (unsigned long)damage_effect->damage.flags,
@@ -2255,7 +2256,23 @@ void object_cause_damage(
 
 				if (damage_definition->side_effect ==
 						_damage_side_effect_lethal_to_the_unsuspecting &&
+#ifdef HALO_LINUX
+					/* port: (a Halo 2 level) Halo 2's rule, halo2-decompiled
+					damage.cpp near 0xd7b80's object loop: the unit hit itself,
+					not one riding in a vehicle, unsuspecting of the damage's
+					direction (unit_unsuspecting_h2, 0xcc010), and - a biped or
+					vehicle - of a team the damage's owner is not at peace with
+					(0x1df560) */
+					(h2_damage_rules()
+						? current_object->object.parent_object_index == NONE &&
+							unit_unsuspecting_h2(current_object_index, &damage->direction) &&
+							(!TEST_FLAG(_object_mask_unit, current_object->object.type) ||
+								damage->owner_team_index == NONE || current_object->object.owner_team_index == NONE ||
+								game_team_is_enemy(current_object->object.owner_team_index, damage->owner_team_index))
+						: unit_unsuspecting(current_object_index, &damage->epicenter)) &&
+#else
 					unit_unsuspecting(current_object_index, &damage->epicenter) &&
+#endif
 					!TEST_FLAG(
 						current_object->object.damage_flags,
 						_object_cannot_take_damage_bit))

@@ -888,7 +888,8 @@ void unit_flame_to_death(
 boolean unit_unsuspecting(
 	long unit_index,
 	real_point3d const *point);
-void unit_damage_mark(long unit_index, struct damage_definition const *damage_definition, real_point3d const *epicenter);
+void unit_damage_mark(long unit_index, struct damage_definition const *damage_definition, real_point3d const *epicenter, real_vector3d const *direction);
+boolean unit_unsuspecting_h2(long unit_index, real_vector3d const *direction);
 void unit_impact_melee_damage(
 	long unit_index,
 	long target_object_index,
@@ -7992,7 +7993,7 @@ void unit_damage_aftermath(
 			damage's type and modifier) */
 			if (!TEST_FLAG(unit->object.damage_flags, _object_dead_bit) || !unit->unit.last_damage_category)
 			{
-				unit_damage_mark(unit_index, damage_definition, &damage_data->epicenter);
+				unit_damage_mark(unit_index, damage_definition, &damage_data->epicenter, &damage_data->direction);
 			}
 			unit->unit.delayed_damage_timer = 45;
 			if (vitality < unit->unit.delayed_damage_peak)
@@ -14172,18 +14173,51 @@ static void unit_running_blind(
 void unit_damage_mark(
 	long unit_index,
 	struct damage_definition const *damage_definition,
-	real_point3d const *epicenter)
+	real_point3d const *epicenter,
+	real_vector3d const *direction)
 {
 	struct unit_datum *unit = unit_get(unit_index);
 
 	unit->unit.last_damage_category = damage_definition->category;
 	if (TEST_FLAG(damage_definition->flags, 20))
 		unit->unit.last_damage_category |= 0x100;
+	extern boolean h2_damage_rules(void);
+
 	if (damage_definition->side_effect == 2 && damage_definition->category == 6 &&
-		unit_unsuspecting(unit_index, epicenter))
+		(h2_damage_rules() && direction ? unit_unsuspecting_h2(unit_index, direction) : unit_unsuspecting(unit_index, epicenter)))
 	{
 		unit->unit.last_damage_category |= 0x200;
 	}
+}
+
+/* port: (a Halo 2 level) Halo 2's test, halo2-decompiled unit_object_type.cpp
+0xcc010: a biped whose definition is not "never unsuspecting" is unsuspecting
+of damage along DIRECTION when it plays its asleep animation, else when its
+look (+0x18c) and the damage's direction point the same way across the
+ground - the sign of their i, j dot product; not where the damage came from
+nor how high (this engine's test below: the epicenter to the unit's sphere
+centre in three dimensions - a melee's epicenter is its attacker's sphere
+centre, so a unit looking down at a taller attacker in front of it was
+taken from behind once the bipeds' centres were Halo 2's, the pelvis: 06a
+hall_c's Flood killed the deathless harness player through its cheat) */
+boolean unit_unsuspecting_h2(
+	long unit_index,
+	real_vector3d const *direction)
+{
+	struct unit_datum *unit = unit_try_and_get(unit_index);
+
+	if (unit != NULL && unit->object.type == _object_type_biped)
+	{
+		struct unit_definition *unit_definition = unit_definition_get(unit->definition_index);
+
+		if (!TEST_FLAG(unit_definition->unit.flags, _unit_never_unsuspecting_bit))
+		{
+			if (csstrcmp(base_seat_labels[_unit_base_seat_asleep], unit_get_seat_label(unit_index)) == 0)
+				return TRUE;
+			return unit->unit.looking_vector.j * direction->j + direction->i * unit->unit.looking_vector.i > 0.0f;
+		}
+	}
+	return FALSE;
 }
 
 boolean unit_unsuspecting(
