@@ -9344,6 +9344,55 @@ static void main_test_autoplay(
 			object_index = object_index_from_name_index(names[n]);
 			object = object_index != NONE ? object_try_and_get(object_index) : NULL;
 			object_name = TAG_BLOCK_GET_ELEMENT(&scenario->object_names, names[n], struct scenario_object_name)->name;
+			/* (an object Halo 2 places only in a BSP not loaded - 06a's
+			qz_door, a door of BSP 2 standing in tv_qz_initial, which a step
+			reached while BSP 1 was still loaded: the player walking there
+			passes the switch trigger first -: toward its BSP, as the
+			player's walk would go, before it is given up as not there) */
+			if (!object && names[n] < 1024 && object_tries[names[n]] < 12)
+			{
+				struct scenario_object_name const *entry = TAG_BLOCK_GET_ELEMENT(&scenario->object_names, names[n],
+					struct scenario_object_name);
+				boolean h2_campaign_placement_bsps(struct scenario_object_datum const *placement, unsigned short *bsps);
+				unsigned short bsps = 0;
+				short wanted = NONE, b;
+
+				if (entry->runtime_object_type >= 0 && entry->runtime_object_type < NUMBER_OF_OBJECT_TYPES &&
+					object_type_definition_get(entry->runtime_object_type)->placement_tag_block_offset != NONE)
+				{
+					long element_size;
+					struct tag_block *datums = scenario_get_object_type_scenario_datums(scenario, entry->runtime_object_type,
+						&element_size);
+
+					struct scenario_object_datum const *placement = entry->runtime_scenario_datum_index >= 0 &&
+						entry->runtime_scenario_datum_index < datums->count ? (struct scenario_object_datum const *)
+						tag_block_get_element_with_size(datums, entry->runtime_scenario_datum_index, element_size) : NULL;
+
+					/* (one placed automatically: a script's own (object_create) is
+					the script's to make) */
+					if (placement && !TEST_FLAG(placement->placement_flags, _scenario_object_placement_not_automatic_bit) &&
+						h2_campaign_placement_bsps(placement, &bsps) && !TEST_FLAG(bsps, global_structure_bsp_index_get()))
+					{
+						for (b = 0; b < scenario->structure_bsp_references.count && b < 16; b++)
+						{
+							if (TEST_FLAG(bsps, b) && (wanted == NONE || main_test_bsp_distance(scenario, global_structure_bsp_index_get(), b) <
+								main_test_bsp_distance(scenario, global_structure_bsp_index_get(), wanted)))
+							{
+								wanted = b;
+							}
+						}
+					}
+				}
+				if (wanted != NONE)
+				{
+					char why[96];
+
+					object_tries[names[n]]++;
+					snprintf(why, sizeof(why), "%s (on %s, placed in BSPs %x)", object_scripts[n], object_name, (unsigned)bsps);
+					main_test_autoplay_toward_bsp(scenario, wanted, why);
+					return;
+				}
+			}
 			if (!object && names[n] < 1024 && object_tries[names[n]] == 0)
 			{
 				object_tries[names[n]] = 12;
