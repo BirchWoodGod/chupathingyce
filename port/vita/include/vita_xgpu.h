@@ -119,6 +119,16 @@ be drawn from a lower level of its own while it decodes in the background
 const struct vgxm_texture *vita_texture_get(const DWORD *resource, const D3DCOLOR *palette,
 	struct xgpu_texture_description *description, int streamed);
 void vita_texture_cache_begin_frame(void);
+/* (precomputed draws, d3d8_gxm.c) the cache's entry of the texture the last
+vita_texture_get returned, a handle for the worker (NULL: one not to keep -
+a texture the game fills at run time); and that entry's texture as it stands
+now, touched as vita_texture_get touches it (its pool segment kept from
+recycling, its background decode polled, its detail asked for): NULL when
+it is no longer decoded as it was - forgotten, moved, due again - and the
+caller gets it with vita_texture_get. The control words may still differ
+from the bake's (a decode or more detail landed): the caller compares */
+const void *vita_texture_last_entry(void);
+const struct vgxm_texture *vita_texture_entry_touch(const void *handle, int streamed);
 /* forgets the textures decoded into size bytes at base (a texture pool
 segment moved between CDRAM and user RAM: vgxm_pool_demote/promote), each
 decoded again when next used; with the render worker idle. The count */

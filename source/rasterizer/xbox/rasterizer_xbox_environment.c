@@ -608,6 +608,49 @@ static boolean rasterizer_vita_environment_diffuse_texture_draw(struct shader co
 
 /* ---------- public code */
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (port, precomputed draws) the environment passes' keys, and whether a
+material's Direct3D calls depend on time - its texture animation (an offset
+of game time: a non-zero scale), its self-illumination (colours and plasma of
+game time) - or on a debug mode: such a draw is never baked */
+static boolean environment_draw_volatile(struct shader_environment_definition const *shader_environment,
+	boolean lightmap_pass)
+{
+	if (rasterizer_debug_options.drawing_mode != _rasterizer_drawing_mode_normal ||
+		rasterizer_globals.lightmap_mode != _rasterizer_lightmap_mode_normal)
+	{
+		return TRUE;
+	}
+	{
+		/* (the texture animation at 0xE4 of the diffuse properties, as
+		shaders.c reads it: this file's struct has the bytes reserved) */
+		struct environment_texture_animation
+		{
+			short u_function, pad0;
+			real u_period, u_scale;
+			short v_function, pad1;
+			real v_period, v_scale;
+		};
+		typedef char verify_environment_diffuse_size[sizeof(struct shader_environment_diffuse_properties) == 0x114 ? 1 : -1];
+		const struct environment_texture_animation *animation =
+			(const struct environment_texture_animation *)((const byte *)&shader_environment->environment.diffuse + 0xE4);
+
+		/* (periodic_function_evaluate: the function "one" (0) is 1 at any
+		time, as is a type the tables lack - Halo 2's materials come with a
+		scale of 1 and that function: a constant offset; any other function
+		with a scale moves the coordinates with game time) */
+		if ((animation->u_scale != 0.0f && animation->u_function > 0 && animation->u_function < 12) ||
+			(animation->v_scale != 0.0f && animation->v_function > 0 && animation->v_function < 12))
+		{
+			return TRUE;
+		}
+	}
+	if (lightmap_pass && shader_environment->environment.self_illumination.map.index != NONE)
+		return TRUE;
+	return FALSE;
+}
+#endif
+
 void _rasterizer_environment_lightmap_draw(
 	struct shader const *shader,
 	short bitmap_index,
@@ -850,6 +893,14 @@ void _rasterizer_environment_lightmap_draw(
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 		if (rasterizer_vita_environment_lightmap_draw(shader, shader_environment, bitmap_index,
 			dynamic_triangle_buffer_index, first_triangle_index, triangle_count, vertex_buffer))
+		{
+			return;
+		}
+		if (rasterizer_precomputed_dynamic_triangles(
+			rasterizer_precomputed_key(_precomputed_pass_lightmap, shader, bitmap_index, vertex_buffer,
+				rasterizer_environment_globals.lightmap_missing),
+			environment_draw_volatile(shader_environment, TRUE), dynamic_triangle_buffer_index, first_triangle_index,
+			triangle_count, vertex_buffer, vertex_buffer + !rasterizer_environment_globals.lightmap_missing))
 		{
 			return;
 		}
@@ -1168,6 +1219,9 @@ void _rasterizer_environment_lightmap_draw(
 					triangle_count);
 		}
 	}
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	rasterizer_precomputed_draw_done();
+#endif
 	return;
 }
 
@@ -1752,6 +1806,13 @@ void _rasterizer_environment_diffuse_texture_draw(
 		{
 			return;
 		}
+		if (rasterizer_precomputed_dynamic_triangles(
+			rasterizer_precomputed_key(_precomputed_pass_diffuse, shader, bitmap_index, vertex_buffer, 0),
+			environment_draw_volatile(shader_environment, FALSE), dynamic_triangle_buffer_index, first_triangle_index,
+			triangle_count, vertex_buffer, NULL))
+		{
+			return;
+		}
 #endif
 
 		rasterizer_set_vertex_shader_permutation(
@@ -2019,6 +2080,9 @@ void _rasterizer_environment_diffuse_texture_draw(
 			}
 		}
 	}
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	rasterizer_precomputed_draw_done();
+#endif
 	return;
 }
 
@@ -2554,6 +2618,15 @@ void _rasterizer_environment_specular_lightmap_draw(
 			shader);
 		shader_environment = (struct shader_environment_definition *)
 			shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		if (rasterizer_precomputed_dynamic_triangles(
+			rasterizer_precomputed_key(_precomputed_pass_specular, shader, bitmap_index, vertex_buffer, 0),
+			environment_draw_volatile(shader_environment, FALSE), dynamic_triangle_buffer_index, first_triangle_index,
+			triangle_count, vertex_buffer, vertex_buffer + 1))
+		{
+			return;
+		}
+#endif
 
 		/* (port: a Halo 2 level's material, its specular as Halo 2's lightmap
 		pass draws it - h2_materials.h) */
@@ -2675,6 +2748,9 @@ void _rasterizer_environment_specular_lightmap_draw(
 			}
 		}
 	}
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	rasterizer_precomputed_draw_done();
+#endif
 	return;
 }
 
