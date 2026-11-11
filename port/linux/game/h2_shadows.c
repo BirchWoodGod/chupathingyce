@@ -253,6 +253,17 @@ short h2_shadows_tier(
 			tier = _h2_shadows_cheap;
 		else if (setting && !strcmp(setting, "off"))
 			tier = _h2_shadows_off;
+		else if (setting && !strcmp(setting, "auto"))
+		{
+			/* (the Vita's default: the graphics profile's Object shadows row
+			(HALO_VITA_SHADOWS: 0 none, 1 near only, 2 all) decides for a
+			Halo 2 level as it does for a Halo CE map - none, else this
+			engine's own, the cheap tier; the row's near-only distance
+			(render_objects.c) applies to both) */
+			char const *row = getenv("HALO_VITA_SHADOWS");
+
+			tier = row && *row && atoi(row) <= 0 ? _h2_shadows_off : _h2_shadows_cheap;
+		}
 		else
 		{
 			/* (the desktop's GL renderer alone, until the Vita's GXM, its

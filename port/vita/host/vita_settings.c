@@ -643,6 +643,10 @@ static struct setting settings[] = {
 	beside Faster shaders: the Detail page is full) */
 	{ "Halo 2 materials", "HALO_H2_MATERIALS", 0, 2, { "full", "cheap" }, { "Full", "Cheap" },
 		"Halo 2 maps: bumps and shine (Cheap: faster)", 0, PAGE_GRAPHICS_PERFORMANCE },
+	/* (perf/h2-render-cost: the Halo 2 world's specular lightmap pass left out of ranges wholly past this distance, world units)
+	Live; a profile row */
+	{ "Far shine", "HALO_H2_FAR_SPECULAR", 0, 3, { "0", "40", "20" }, { "Everywhere", "Past 40", "Past 20" },
+		"Halo 2 maps: no shine on the far structure", 1, PAGE_GRAPHICS_PERFORMANCE },
 	/* (the menus: Halo CE's own, or the Halo 3-style ones over the same
 	animated Halo ring - port/vita/app0/menus/halo3, menu_tags.c, which
 	reads it each time a screen opens: live) */
@@ -1269,13 +1273,18 @@ the rows that cost much and show little (Full particles in big fights,
 sound occlusion every tick, all lights, Full shadows' extra targets,
 scenery and lighting every tick: the old Quality) */
 #define PROFILE_CUSTOM 3
-#define PROFILE_ROWS 15
+#define PROFILE_ROWS 17
 
 static const char *const profile_variables[PROFILE_ROWS] = {
 	"HALO_RENDER_SCALE", "HALO_MODEL_LOD_SCALE", "HALO_MIN_OBJECT_PIXELS", "HALO_SCENERY_UPDATE_DIVISOR",
 	"HALO_LIGHTING_REFRESH_DIVISOR", "HALO_SOUND_OBSTRUCTION_TICKS", "HALO_SUN_RAYS",
 	"HALO_VITA_SHADOWS", "HALO_MAX_SCENE_LIGHTS", "HALO_VITA_EFFECTS_QUALITY", "HALO_PARTICLE_RENDER_DIVISOR",
 	"HALO_AI_THINK_DIVISOR", "HALO_SOUND_MANAGER_DIVISOR", "HALO_PARTICLE_BUDGET", "HALO_DYNAMIC_RES_MIN",
+	/* (Halo 2 maps' bumps and shine: Cheap in Performance, as its effects
+	quality takes the specular passes off) */
+	"HALO_H2_MATERIALS",
+	/* (Halo 2 maps' far structure without its specular highlight: world units, 0 off) */
+	"HALO_H2_FAR_SPECULAR",
 };
 
 /* (a settings.txt saved with a profile takes the profile's values as this
@@ -1285,21 +1294,21 @@ static const char *const profile_values[PROFILE_CUSTOM][PROFILE_ROWS] = {
 	Every 6th, no sun rays; no object shadows, 4 lights, Performance
 	effects, half the particles drawn, Adaptive AI, sound every 2nd frame;
 	Reduced particles */
-	{ "dynamic", "0.5", "8", "4", "3", "6", "0", "0", "4", "1", "2", "0", "2", "reduced", "0.5" },
+	{ "dynamic", "0.5", "8", "4", "3", "6", "0", "0", "4", "1", "2", "0", "2", "reduced", "0.5", "cheap", "20" },
 	/* Balanced (the release's defaults): Performance's scenes and nearly its
 	CPU (Pi +1-5%), with Dynamic resolution from 63%, Medium models, sound
 	occlusion every 3rd tick, Full effects (reflections, specular, grass)
 	and every particle drawn: Small, Quarter, Third, no sun rays, no object
 	shadows, 4 lights, Adaptive AI, sound every 2nd frame, Reduced
 	particles */
-	{ "dynamic", "0.75", "8", "4", "3", "3", "0", "0", "4", "2", "1", "0", "2", "reduced", "0.625" },
+	{ "dynamic", "0.75", "8", "4", "3", "3", "0", "0", "4", "2", "1", "0", "2", "reduced", "0.625", "full", "40" },
 	/* Quality: Balanced with shadows near, sun rays, High models, 8 lights,
 	Tiny, Half, Half and sound every frame (Pi CPU +3-12%, its scenes the
 	old Balanced's); Dynamic resolution from 75%, sound occlusion every 3rd
 	tick, Adaptive AI, Reduced particles (Full: +16% more in a 15-bot
 	Chill Out fight, +30% in all). The Xbox's every row (Custom) was too
 	slow on both chips */
-	{ "dynamic", "1", "4", "2", "2", "3", "1", "1", "8", "2", "1", "0", "1", "reduced", "0.75" },
+	{ "dynamic", "1", "4", "2", "2", "3", "1", "1", "8", "2", "1", "0", "1", "reduced", "0.75", "full", "0" },
 };
 
 /* the variables the performance logging switch sets, and their values */

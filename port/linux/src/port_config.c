@@ -103,7 +103,7 @@ Vita moves fewer at once */
 /* Halo 2 levels' objects' shadows (port/linux/game/h2_shadows.h): the
 desktop's GL renderer alone draws them so far */
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL) || defined(HALO_ANDROID)
-#define H2_SHADOWS_DEFAULT "\"off\""
+#define H2_SHADOWS_DEFAULT "\"auto\""
 #else
 #define H2_SHADOWS_DEFAULT "\"full\""
 #endif
@@ -213,7 +213,8 @@ static const struct config_setting config_settings[] =
 	{ "graphics.h2_shadows", _config_string, H2_SHADOWS_DEFAULT, "HALO_H2_SHADOWS", _environment_value, _platform_all,
 		"Objects' shadows on a Halo 2 level: \"full\" as Halo 2 casts them (from\n"
 		"the sun, as long as its height makes them), \"cheap\" Halo CE's own (the\n"
-		"lightmap's direction, short), \"off\" none." },
+		"lightmap's direction, short), \"off\" none. \"auto\" (the Vita's): follows\n"
+		"the graphics profile's shadows row (Halo CE's: none, Cheap when it is on)." },
 
 	{ "audio.enabled", _config_boolean, "true", "HALO_NO_AUDIO", _environment_set_is_false, _platform_all,
 		"Play sound." },
