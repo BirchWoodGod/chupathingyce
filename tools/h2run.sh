@@ -17,6 +17,7 @@
 #   LIMIT=seconds              the game time a mission gets (fast 2700, real 3600)
 #   SPEED=240                  the frame cap on a fixed tick (8x real time at 240)
 #   CMDS="L600:@shot x;..."    more test commands (tick:command, see main.c)
+#   CE_MCC=1                   Halo CE levels from the MCC content folder (mods\\mcc_a10 ...)
 #   MCC=... CE_MAPS=...        MCC's halo2 maps folder; a folder of Halo CE maps
 #   ENVX="A=1 B=2"             more environment for the game
 #   DIFFICULTY=0..3            the level's difficulty (default the profile's: Normal; a10 Heroic - its tutorial)
@@ -56,6 +57,9 @@ run_pc() {
 		# resource files too - and Halo CE's path; the next level is in it)
 		for f in "$CE_MAPS"/*.dat; do [ -f "$f" ] && ln -sf "$f" "$dir/data/maps/"; done
 		load="levels\\$m\\$m"
+		# CE_MCC=1: the player's MCC (Halo content folder) level, "mods\\mcc_<m>"; CE_MAPS stays the Xbox
+		# folder (its ui.map); the game finds MCC by itself
+		[ -n "${CE_MCC:-}" ] && load="mods\\mcc_$m"
 	else
 		for f in $m $nx shared single_player_shared mainmenu; do [ -f "$MCC/$f.map" ] && ln -sf "$MCC/$f.map" "$dir/data/maps/"; done
 		for f in textures.dat sounds_neutral.dat sounds_en.dat; do ln -sf "$MCC/$f" "$dir/data/maps/"; done
