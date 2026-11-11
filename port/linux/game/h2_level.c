@@ -605,6 +605,10 @@ struct model_made
 	long prt_basis_count;
 	unsigned long prt_palette[256];         /* (a PRT model's) its vertices' baked lightmap colours (BGRA), index 0 black: the tangent's z names one */
 	long prt_palette_count;
+	/* (a level object's) its Halo 2 model's (hlmt 0x28, 0x2C) disappear and
+	begin fade distances, world units, 0 none: written in the model tag's
+	unused words (H2_MODEL_DISTANCES_*, render_objects.c) */
+	float h2_disappear, h2_begin_fade;
 };
 
 enum { OBJECT_VARIANT_REGIONS = 8 };
@@ -15502,6 +15506,21 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine,
 			fprintf(stderr, "h2 level: object %s: no model drawn\n", h2_cache_tag_name(cache, tag));
 		return NONE;
 	}
+	/* (Halo 2's own distances the object is drawn to: its model's disappear
+	distance, 0x28, and begin fade, 0x2C - the largest of the objects sharing
+	the model) */
+	{
+		unsigned char const *distances = h2_cache_at(cache, model_tag.address + 0x28, 8);
+		float disappear = distances ? readf(distances) : 0.0f, fade = distances ? readf(distances + 4) : 0.0f;
+
+		if (!(disappear > 0.0f && disappear < 100000.0f))
+			build->models[model].h2_disappear = -1.0f; /* (one sharer never disappears: none) */
+		else if (build->models[model].h2_disappear >= 0.0f && disappear > build->models[model].h2_disappear)
+		{
+			build->models[model].h2_disappear = disappear;
+			build->models[model].h2_begin_fade = fade > 0.0f && fade <= disappear ? fade : disappear;
+		}
+	}
 	grown = realloc(build->objects, (build->object_count + 1) * sizeof(*grown));
 	if (!grown)
 		return NONE;
@@ -21719,6 +21738,14 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 
 	writef(region_at(r, root + 0x30), model->scale);
 	writef(region_at(r, root + 0x34), model->scale);
+	/* (a level object's Halo 2 disappear and begin fade distances: the model's
+	unused words at 0x88, after the PRT basis's block) */
+	if (model->h2_disappear > 0.0f)
+	{
+		write32(region_at(r, root + 0x88), 0x68326C64UL); /* 'h2ld' */
+		writef(region_at(r, root + 0x8C), model->h2_disappear);
+		writef(region_at(r, root + 0x90), model->h2_begin_fade);
+	}
 	/* (a PRT model's CPCA basis: a block of floats in the model's unused
 	words at 0x38 - models.c hands it to rasterizer_xbox_models.c) */
 	if (model->prt_basis && model->prt_basis_count > 4 && model->prt_vertices && !getenv("HALO_H2_NO_PRT_LIGHT"))

@@ -655,6 +655,95 @@ static long render_cluster_get_next_noncollideable_object(long *iterator)
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (port, perf/h2-render-cost) Halo 2's disappear distance: a Halo 2 level's
+scenery, crate or machine whose Halo 2 model (hlmt) gives one (0x28; its
+begin fade 0x2C - h2_level.c writes both in the model tag's unused words at
+0x88, 'h2ld') is not drawn past it, as Halo 2 draws it: faded out by then.
+Only an object standing alone (no parent, no children: a vehicle's riders
+are its children, a crate has none). The distance from the camera, scaled
+down by a zoom (the view's vertical field of view narrower than the widest
+seen: a scope sees as far as its magnification, never less far than
+unzoomed). HALO_H2_DISAPPEAR=0 off (drawn at every distance, as before),
+1 (default) on, 2 counted only: "h2 disappear" every 300 frames */
+static int render_h2_disappear_mode(void)
+{
+	static int mode = -1;
+	static unsigned long settings_seen;
+	extern volatile unsigned long halo_settings_generation;
+
+	if (mode < 0 || settings_seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_H2_DISAPPEAR");
+
+		settings_seen = halo_settings_generation;
+		mode = setting && *setting ? atoi(setting) : 1;
+	}
+	return mode;
+}
+
+static unsigned long h2_disappear_frames, h2_disappear_found, h2_disappear_with, h2_disappear_past, h2_disappear_fading;
+static real h2_disappear_widest_tangent;
+
+static boolean render_object_past_h2_disappear(
+	long object_index)
+{
+	struct object_datum const *object;
+	struct object_definition const *definition;
+	struct model const *model;
+	unsigned long const *words;
+	real disappear, begin_fade, distance, tangent;
+	real_vector3d to;
+	int mode = render_h2_disappear_mode();
+
+	if (mode <= 0 || render.camera.mirrored)
+		return FALSE;
+	h2_disappear_found++;
+	object = object_try_and_get(object_index);
+	if (!object || object->object.parent_object_index != NONE || object->object.first_child_object_index != NONE)
+		return FALSE;
+	definition = object_definition_get(object->definition_index);
+	if (!definition || definition->object.model.index == NONE)
+		return FALSE;
+	model = model_definition_get(definition->object.model.index);
+	words = (unsigned long const *)model->unused2;
+	if (words[20] != 0x68326C64UL)
+		return FALSE;
+	disappear = ((real const *)words)[21];
+	begin_fade = ((real const *)words)[22];
+	if (!(disappear > 0.0f))
+		return FALSE;
+	h2_disappear_with++;
+	to.i = object->object.bounding_sphere_center.x - render.camera.position.x;
+	to.j = object->object.bounding_sphere_center.y - render.camera.position.y;
+	to.k = object->object.bounding_sphere_center.z - render.camera.position.z;
+	distance = (real)sqrt(to.i * to.i + to.j * to.j + to.k * to.k);
+	tangent = (real)tan(0.5f * render.camera.vertical_field_of_view);
+	if (tangent > h2_disappear_widest_tangent)
+		h2_disappear_widest_tangent = tangent;
+	if (h2_disappear_widest_tangent > 0.0f && tangent < h2_disappear_widest_tangent)
+		distance *= tangent / h2_disappear_widest_tangent;
+	if (distance > begin_fade && distance <= disappear)
+		h2_disappear_fading++;
+	if (distance <= disappear)
+		return FALSE;
+	h2_disappear_past++;
+	return mode == 1;
+}
+
+static void render_object_h2_disappear_report(
+	void)
+{
+	if (render_h2_disappear_mode() <= 0 || ++h2_disappear_frames < 300)
+		return;
+	platform_log("h2 disappear (a frame, mode %d): %.1f objects found, %.1f with Halo 2's distance, %.1f past it (%s), %.1f fading; view %.1f degrees high (widest %.1f)",
+		render_h2_disappear_mode(), h2_disappear_found / 300.0, h2_disappear_with / 300.0, h2_disappear_past / 300.0,
+		render_h2_disappear_mode() == 1 ? "not drawn" : "drawn", h2_disappear_fading / 300.0,
+		render.camera.vertical_field_of_view * 57.29578f, 2.0f * (real)atan(h2_disappear_widest_tangent) * 57.29578f);
+	h2_disappear_frames = h2_disappear_found = h2_disappear_with = h2_disappear_past = h2_disappear_fading = 0;
+}
+#endif
+
 static void find_rendered_objects(
 	void)
 {
@@ -719,10 +808,12 @@ static void find_rendered_objects(
 
 		for (from = 0, to = 0; from < render_object_globals.rendered_object_count; from++)
 		{
-			if (!h2_scripts_object_hidden(render_object_globals.rendered_object_indices[from]))
+			if (!h2_scripts_object_hidden(render_object_globals.rendered_object_indices[from]) &&
+				!render_object_past_h2_disappear(render_object_globals.rendered_object_indices[from]))
 				render_object_globals.rendered_object_indices[to++] = render_object_globals.rendered_object_indices[from];
 		}
 		render_object_globals.rendered_object_count = to;
+		render_object_h2_disappear_report();
 	}
 	/* (perf/vita-native-2) what is drawn: the tick samples the render-only
 	nodes of these (port/linux/game/h2_render_only.c) */
