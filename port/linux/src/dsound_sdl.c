@@ -889,6 +889,10 @@ came over 25 ms apart (SDL asks for 512 frames, 10.7 ms: a gap past two of
 those has let the device's queue run dry, heard as a crackle) */
 static volatile unsigned long long statistics_callback_gap_us;
 static volatile unsigned long statistics_callbacks_late;
+/* (the run) device calls and those over 25 ms after the one before, by
+HALO_FADE_DEFER as it was (perf/vita-audio-hw: tails made in the mixer's call) */
+static unsigned long long calls_by_fade_mode[3], late_by_fade_mode[3];
+static int fade_defer_now(void);
 
 static unsigned long long statistics_now(void)
 {
@@ -2146,6 +2150,13 @@ static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream, int 
 				statistics_callback_gap_us = gap;
 			if (gap > 25000)
 				statistics_callbacks_late++;
+			{
+				int mode = fade_defer_now();
+
+				calls_by_fade_mode[mode]++;
+				if (gap > 25000)
+					late_by_fade_mode[mode]++;
+			}
 			if (gap > 25000)
 				mixer_fourth_core_late(now, gap);
 			if (chant.heard)
@@ -2600,6 +2611,11 @@ static unsigned long fade_deferred, fade_compared, fade_different, fade_state_di
 /* (the flushes that faded a voice: their wall time on the stopping thread, by HALO_FADE_DEFER) */
 static unsigned long long fade_flush_us[3], fade_flushes[3];
 
+static int fade_defer_now(void)
+{
+	return fade_defer >= 0 && fade_defer <= 2 ? fade_defer : 1;
+}
+
 /* the stream moved on as mix_voice would move it mixing frames frames with
 parameters, without mixing or decoding: the frames a run takes from a
 packet are those whose index (the position's high word, stepping in 32.32
@@ -3014,6 +3030,9 @@ VOID WINAPI DirectSoundDoWork(void)
 				"1 %.0f (%llu) | 2 %.0f (%llu)", fade_flushes[0] ? (double)fade_flush_us[0] / fade_flushes[0] : 0.0, fade_flushes[0],
 				fade_flushes[1] ? (double)fade_flush_us[1] / fade_flushes[1] : 0.0, fade_flushes[1],
 				fade_flushes[2] ? (double)fade_flush_us[2] / fade_flushes[2] : 0.0, fade_flushes[2]);
+			platform_log("fade tails: device calls over 25 ms late (the run), by HALO_FADE_DEFER: 0 %llu of %llu | 1 %llu of %llu "
+				"| 2 %llu of %llu", late_by_fade_mode[0], calls_by_fade_mode[0], late_by_fade_mode[1], calls_by_fade_mode[1],
+				late_by_fade_mode[2], calls_by_fade_mode[2]);
 		}
 		if (limiter_compared)
 			platform_log("limiter fast path: %lu mixes compared, %lu at rest, %lu different", limiter_compared, limiter_rested,
