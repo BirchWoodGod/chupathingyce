@@ -1522,6 +1522,11 @@ void rasterizer_vita_merge_resolve(
 			vita_merge.kept_runs++;
 			continue;
 		}
+		{
+			void structure_render_merge_run_buffer(long dynamic_triangle_buffer_index);
+
+			structure_render_merge_run_buffer(run->dynamic_triangle_buffer_index);
+		}
 		partition(run->first_triangle_index, run->triangle_count, touched, &touched_count, vita_merge.scratch,
 			&untouched_count);
 		/* (untouched_count without the lists: the run untouched whole - its
