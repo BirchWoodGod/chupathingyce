@@ -35,6 +35,8 @@ void vita_host_log(const char *message);
 unsigned long long vita_host_time_us(void);
 void dsound_sdl_bench(int voices, int mixes, unsigned long frames, unsigned long long (*thread_us)(void),
 	double *wall_ms, double *cpu_ms, double *magnitude);
+double dsound_sdl_bench_decode(int passes);
+void dsound_sdl_bench_pcm(int pcm);
 
 /* ---------- the firmware's NGS (SceNgsUser, libngs.suprx) */
 
@@ -452,6 +454,8 @@ void vita_ngs_bench(void)
 	sceKernelDelayThread(1000);
 	spare_start();
 	spare_calibrate();
+	logf_line("ngs bench: Xbox ADPCM decoding alone: %.2f us a 64-sample block (%.1f ns a sample)",
+		dsound_sdl_bench_decode(200), dsound_sdl_bench_decode(200) * 1000.0 / 64.0);
 	loaded = sceSysmoduleLoadModule(SCE_SYSMODULE_NGS);
 	logf_line("ngs bench: load SCE_SYSMODULE_NGS 0x%08x; thread on cpu mask 0x%x", (unsigned)loaded,
 		(unsigned)sceKernelGetThreadCpuAffinityMask(sceKernelGetThreadId()));
@@ -464,6 +468,15 @@ void vita_ngs_bench(void)
 		from = vita_host_time_us();
 		dsound_sdl_bench(counts[index], updates, BENCH_GRANULARITY, thread_run_us, &wall, &cpu, &magnitude);
 		spare_report("our mixer", spare_before, vita_host_time_us() - from);
+		{
+			/* (the same voices as 16-bit PCM: the mixing without the decoding) */
+			double pcm_wall = 0, pcm_cpu = 0, pcm_magnitude = 0;
+
+			dsound_sdl_bench_pcm(1);
+			dsound_sdl_bench(counts[index], updates, BENCH_GRANULARITY, thread_run_us, &pcm_wall, &pcm_cpu, &pcm_magnitude);
+			dsound_sdl_bench_pcm(0);
+			logf_line("ngs bench: OUR MIXER %d voices as 16-bit PCM (no decoding): 1 s in %.2f ms wall", counts[index], pcm_wall);
+		}
 		logf_line("ngs bench: OUR MIXER %d voices (xbox adpcm 22 kHz, 3D, pitch): 1 s of audio in %.2f ms wall, %.2f ms "
 			"thread run (%.1f%% of a core), output %.1f", counts[index], wall, cpu, cpu / 10.0, magnitude);
 		if (loaded < 0)

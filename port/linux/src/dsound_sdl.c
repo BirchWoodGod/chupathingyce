@@ -3218,6 +3218,40 @@ mix() exactly as the device's thread would, before any game stream exists
 (vita_ngs.c, at the start, compares the Vita's NGS on the same load). The
 wall and the thread's own run time (thread_us) of the mixes, and the
 output's sum of magnitudes, so a silent mix shows */
+static int bench_pcm_voices;
+
+/* (bench) the decoder alone: blocks of the bench's ADPCM decoded `passes` times, wall us a block */
+double dsound_sdl_bench_decode(int passes)
+{
+	static unsigned char adpcm[XBOX_ADPCM_BLOCK_BYTES * 256];
+	static short samples[XBOX_ADPCM_BLOCK_SAMPLES * 256];
+	unsigned long long from;
+	unsigned long index;
+	int pass;
+	uint32_t seed = 12345;
+
+	ima_build_tables();
+	for (index = 0; index < sizeof(adpcm); index++)
+	{
+		seed = seed * 1103515245u + 12345u;
+		adpcm[index] = (unsigned char)(seed >> 16);
+		if (index % XBOX_ADPCM_BLOCK_BYTES == 2)
+			adpcm[index] = (unsigned char)((seed >> 16) % 60);
+		if (index % XBOX_ADPCM_BLOCK_BYTES == 3)
+			adpcm[index] = 0;
+	}
+	from = statistics_now();
+	for (pass = 0; pass < passes; pass++)
+		decode_adpcm_blocks(adpcm, 1, samples, 0, 256);
+	return (double)(statistics_now() - from) / ((double)passes * 256.0);
+}
+
+/* (bench) the same voices as 16-bit PCM instead of Xbox ADPCM (no decoding) */
+void dsound_sdl_bench_pcm(int pcm)
+{
+	bench_pcm_voices = pcm;
+}
+
 void dsound_sdl_bench(int voices, int mixes, unsigned long frames, unsigned long long (*thread_us)(void),
 	double *wall_ms, double *cpu_ms, double *magnitude)
 {
@@ -3259,7 +3293,7 @@ void dsound_sdl_bench(int voices, int mixes, unsigned long frames, unsigned long
 
 		memset(&description, 0, sizeof(description));
 		memset(&format, 0, sizeof(format));
-		format.wFormatTag = WAVE_FORMAT_XBOX_ADPCM;
+		format.wFormatTag = bench_pcm_voices ? WAVE_FORMAT_PCM : WAVE_FORMAT_XBOX_ADPCM;
 		format.nChannels = 1;
 		format.nSamplesPerSec = 22050;
 		description.dwFlags = DSSTREAMCAPS_CTRL3D;
