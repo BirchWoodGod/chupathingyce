@@ -3958,6 +3958,7 @@ static void test_tab_layouts(void)
 		{ PAGE_GRAPHICS_PERFORMANCE, "Battery saver in menus", "HALO_CLOCK_GOVERNOR", "1|0", 0, "1" },
 		{ PAGE_GRAPHICS_PERFORMANCE, "Faster shaders", "HALO_FRAG_RANGE_CLAMPS", "1|0", 1, "1" },
 		{ PAGE_GRAPHICS_PERFORMANCE, "Halo 2 materials", "HALO_H2_MATERIALS", "full|cheap", 0, "full" },
+		{ PAGE_GRAPHICS_PERFORMANCE, "Far shine", "HALO_H2_FAR_SPECULAR", "0|40|20", 0, "40" },
 	};
 	static const struct layout_row sound[] = {
 		/* (1.2.0 menu rework: the volumes, the menus' SETTINGS > SOUND's too) */
@@ -4239,7 +4240,7 @@ static void test_variables_kept(void)
 		/* (1.2.0: Project Ark's game hub) */
 		"HALO_HUB_START", "HALO_HUB_LAST", "HALO_H2_SKULLS",
 		/* (1.2.0: the Halo 2 materials tier, Full on the Vita too) */
-		"HALO_H2_MATERIALS",
+		"HALO_H2_MATERIALS", "HALO_H2_FAR_SPECULAR",
 		/* (1.2.0: ask before following the party leader, the security review) */
 		"HALO_PARTY_FOLLOW_ASK",
 		/* (1.2.0 menu rework: the volumes) */
@@ -6325,7 +6326,8 @@ int main(void)
 		!strcmp(menu_line(5, line, sizeof(line)), "Fourth core helpers*\x02< All async  ") &&
 		!strcmp(menu_line(6, line, sizeof(line)), "Battery saver in menus\x02  On >") &&
 		!strcmp(menu_line(7, line, sizeof(line)), "Faster shaders*\x02  On >") &&
-		!strcmp(menu_line(8, line, sizeof(line)), "Halo 2 materials\x02  Full >") && menu_rows() == 7 &&
+		!strcmp(menu_line(8, line, sizeof(line)), "Halo 2 materials\x02  Full >") &&
+		!strcmp(menu_line(9, line, sizeof(line)), "Far shine\x02< Past 40 >") && menu_rows() == 8 &&
 		menu_fits() && menu_height_fits() && !strstr(menu, "Scenery updates*") && !strstr(menu, "AI think rate*"),
 		"Video, Performance: scenery (Quarter), lighting (Third), AI think rate (Adaptive), fourth core helpers "
 		"(All async, after a restart), battery saver in menus (On), faster shaders (On, after a restart), Halo 2 materials (Full)");
