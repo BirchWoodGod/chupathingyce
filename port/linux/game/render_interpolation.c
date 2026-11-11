@@ -61,6 +61,7 @@ capture). Whether the frames between ticks are drawn at all is main.c's
 #include "render/render.h"
 #include "render/render_cameras_internal.h"
 #include "ragdolls.h"
+#include "h2_render_nodes.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -681,6 +682,12 @@ void render_interpolation_frame_begin(void)
 	tick_pose_frame_begin();
 }
 
+/* (h2_render_nodes.c) the frames drawn, counted */
+unsigned long render_interpolation_frame_number(void)
+{
+	return (unsigned long)interpolation_frame;
+}
+
 void render_interpolation_frame_end(void)
 {
 	frame_drawing = FALSE;
@@ -962,6 +969,16 @@ struct tick_pose_entry
 	moved the object by since the capture before */
 	struct interpolation_correction correction;
 	real_vector3d shift;
+	/* (perf/h2-render-nodes) its Halo 2 render-only subtrees' matrices,
+	which the tick left to the render (h2_render_nodes.c): their
+	definition's handle (NONE: none), their orientations and kept parents
+	in the buffer's copies, made yet, and whether only compared (the
+	check: the tick made them) */
+	short render_nodes;
+	boolean render_nodes_made;
+	boolean render_nodes_check;
+	long first_render_orientation;
+	long first_render_parent;
 };
 
 /* a cluster partition's object lists as the tick left them: per cluster,
@@ -984,6 +1001,12 @@ struct tick_pose_buffer
 	/* (interpolation) the matrices' rotations, found by the render */
 	struct interpolation_rotation *rotations;
 	long matrix_capacity;
+	/* (perf/h2-render-nodes) the deferred nodes' orientations and their
+	subtrees' kept parents (h2_render_nodes_capture) */
+	real_orientation *render_orientations;
+	long render_orientation_capacity;
+	real_matrix4x3 *render_parents;
+	long render_parent_capacity;
 	unsigned long capture;
 	unsigned long map_generation;
 	/* the ticks run before the capture (interpolation_tick) and the game
@@ -1391,7 +1414,7 @@ static void tick_poses_capture(int which)
 	struct object_iterator iterator;
 	struct object_datum *object;
 	boolean corrections = halo_interpolation_enabled();
-	long used = 0;
+	long used = 0, render_orientations_used = 0, render_parents_used = 0;
 	short local_player_index;
 
 	if (!buffer->entries)
@@ -1472,7 +1495,53 @@ static void tick_poses_capture(int which)
 		entry->radius = object->object.bounding_sphere_radius;
 		/* (a dead body's ragdoll: its pose drawn, the game's kept;
 		ragdolls.c, which this thread steps) */
-		ragdolls_pose_override(iterator.index, buffer->matrices + used, node_count, &entry->center, &entry->radius);
+		entry->render_nodes = NONE;
+		if (!ragdolls_pose_override(iterator.index, buffer->matrices + used, node_count, &entry->center, &entry->radius))
+		{
+			/* (perf/h2-render-nodes) the matrices the tick left to the
+			render: what makes them, copied */
+			if (render_orientations_used + MAXIMUM_INTERPOLATED_NODES > buffer->render_orientation_capacity)
+			{
+				long capacity = buffer->render_orientation_capacity ? buffer->render_orientation_capacity * 2 : 1024;
+				real_orientation *larger = (realloc)(buffer->render_orientations, capacity * sizeof(real_orientation));
+
+				if (larger)
+				{
+					buffer->render_orientations = larger;
+					buffer->render_orientation_capacity = capacity;
+				}
+			}
+			if (render_parents_used + RENDER_NODES_PARENTS_MAXIMUM > buffer->render_parent_capacity)
+			{
+				long capacity = buffer->render_parent_capacity ? buffer->render_parent_capacity * 2 : 256;
+				real_matrix4x3 *larger = (realloc)(buffer->render_parents, capacity * sizeof(real_matrix4x3));
+
+				if (larger)
+				{
+					buffer->render_parents = larger;
+					buffer->render_parent_capacity = capacity;
+				}
+			}
+			if (render_orientations_used + MAXIMUM_INTERPOLATED_NODES <= buffer->render_orientation_capacity &&
+				render_parents_used + RENDER_NODES_PARENTS_MAXIMUM <= buffer->render_parent_capacity)
+			{
+				short handle, count;
+				boolean check;
+
+				if (h2_render_nodes_capture(iterator.index, &handle, &check,
+						buffer->render_orientations + render_orientations_used, MAXIMUM_INTERPOLATED_NODES,
+						buffer->render_parents + render_parents_used, &count))
+				{
+					entry->render_nodes = handle;
+					entry->render_nodes_made = FALSE;
+					entry->render_nodes_check = check;
+					entry->first_render_orientation = render_orientations_used;
+					entry->first_render_parent = render_parents_used;
+					render_orientations_used += count;
+					render_parents_used += RENDER_NODES_PARENTS_MAXIMUM;
+				}
+			}
+		}
 		if (corrections && object_corrections && object_corrections[absolute_index].object_index == iterator.index)
 		{
 			entry->correction = object_corrections[absolute_index].drawn;
@@ -1607,6 +1676,18 @@ static void tick_pose_frame_end(void)
 	}
 }
 
+/* (perf/h2-render-nodes) the render's first read of an entry: the matrices
+the tick left to it made (h2_render_nodes.c) */
+static void tick_pose_entry_render_nodes(struct tick_pose_buffer *buffer, struct tick_pose_entry *entry)
+{
+	if (entry->render_nodes == NONE || entry->render_nodes_made)
+		return;
+	h2_render_nodes_fill(entry->render_nodes, buffer->matrices + entry->first_matrix, entry->node_count,
+		buffer->render_orientations + entry->first_render_orientation, buffer->render_parents + entry->first_render_parent,
+		entry->render_nodes_check);
+	entry->render_nodes_made = TRUE;
+}
+
 /* the object's entry in the poses the render draws, NULL when it is drawn
 live (no tick running, the tick's own reads, an object not kept) */
 static struct tick_pose_entry *tick_pose_entry_get(long object_index)
@@ -1640,6 +1721,7 @@ static struct tick_pose_entry *tick_pose_buffer_entry(struct tick_pose_buffer *b
 	entry = &buffer->entries[absolute_index];
 	if (entry->capture != buffer->capture || entry->object_index != object_index)
 		return NULL;
+	tick_pose_entry_render_nodes(buffer, entry);
 	return entry;
 }
 
@@ -1805,7 +1887,19 @@ static boolean ragdoll_live_drawn(long object_index)
 
 static real_matrix4x3 *ragdoll_live_node_matrices(long object_index)
 {
-	return ragdoll_live_drawn(object_index) ? ragdolls_live_node_matrices(object_index) : NULL;
+	real_matrix4x3 *matrices = ragdoll_live_drawn(object_index) ? ragdolls_live_node_matrices(object_index) : NULL;
+	struct object_datum *object;
+
+	/* (perf/h2-render-nodes) the render drawing the live matrices: those
+	the tick left to it made in a copy (h2_render_nodes.c) */
+	if (matrices || !frame_drawing || object_index == NONE || halo_epoch_sees_tick() ||
+		!(object = object_try_and_get(object_index)))
+	{
+		return matrices;
+	}
+	return h2_render_nodes_live(object_index,
+		(real_matrix4x3 const *)object_header_block_get(object_index, &object->object.node_matrices),
+		(short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3)));
 }
 
 /* the object's nodes as the frame draws them: the threaded tick's poses,
@@ -1917,6 +2011,10 @@ static real_matrix4x3 *tick_pose_node_matrices(long object_index)
 
 	if (!entry)
 		return NULL;
+	/* (the matrices read: those the tick left to the render made now - not
+	at a bounding sphere's lookup, which every object in view's clusters
+	gets) */
+	tick_pose_entry_render_nodes(buffer, entry);
 	if (tick_pose_stats.wanted)
 	{
 		/* (a racy read of the live matrices, for the count alone) */

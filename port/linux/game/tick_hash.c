@@ -175,7 +175,9 @@ static int mask = -1;
 static int mask_free = -1;
 static int mask_frames = -1;
 static int mask_render_only = -1;
+static int mask_render_nodes = -1;
 void h2_render_only_hash(int restore);
+void h2_render_nodes_hash(int restore);
 #define MAXIMUM_SAVED_PARTICLE_FRAMES 8192
 static long saved_particle_frames[MAXIMUM_SAVED_PARTICLE_FRAMES];
 
@@ -383,6 +385,13 @@ void halo_tick_hash_after_tick(void)
 		mask_render_only = getenv("HALO_TICK_HASH_MASK_RENDER_ONLY") ? atoi(getenv("HALO_TICK_HASH_MASK_RENDER_ONLY")) : 0;
 	if (mask_render_only)
 		h2_render_only_hash(0);
+	/* (perf/h2-render-nodes) HALO_TICK_HASH_MASK_RENDER_NODES=1: the
+	matrices Halo 2's render-only subtrees leave to the render hashed as
+	zeros (h2_render_nodes.c): stale in the tick with HALO_H2_RENDER_NODES */
+	if (mask_render_nodes < 0)
+		mask_render_nodes = getenv("HALO_TICK_HASH_MASK_RENDER_NODES") ? atoi(getenv("HALO_TICK_HASH_MASK_RENDER_NODES")) : 0;
+	if (mask_render_nodes)
+		h2_render_nodes_hash(0);
 	halo_game_state_range(&base, &size);
 	halo_game_state_gpu_range(&gpu_base, &gpu_size);
 	time = game_time_get();
@@ -519,6 +528,8 @@ void halo_tick_hash_after_tick(void)
 		halo_tick_hash_object_render_states(saved_render_states, saved_render_state_count, 1);
 		halo_tick_hash_light_render_fields(saved_light_fields, saved_light_field_count, 1);
 	}
+	if (mask_render_nodes)
+		h2_render_nodes_hash(1);
 	if (mask_render_only)
 		h2_render_only_hash(1);
 	if ((time & 63) == 0)

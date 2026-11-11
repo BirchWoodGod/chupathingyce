@@ -26,6 +26,7 @@ objects_phases.h) */
 #include "object_bounds_cache.h"
 #include "native_switch.h"
 #include "h2_render_only.h"
+#include "h2_render_nodes.h"
 #include <stdlib.h>
 void platform_log(const char *format, ...);
 #define OBJECT_STEP_BEGIN(phase) HALO_OBJECTS_PHASE_PUSH(phase)
@@ -3627,6 +3628,8 @@ void object_compute_node_matrices(
 {
 	real_orientation cannot_interpolate_node_orientations_storage[MAXIMUM_NODES_PER_MODEL];
 #ifdef HALO_LINUX
+	/* (perf/h2-render-nodes, h2_render_nodes.c: none until the tree asks) */
+	struct h2_render_nodes_compute render_nodes_compute = { NONE, 0 };
 	ai_rays_world_changed_at(3);
 #endif
 	short node_stack[MAXIMUM_NODES_PER_MODEL];
@@ -3658,6 +3661,9 @@ void object_compute_node_matrices(
 		short node_count;
 		short node_index;
 		long unknown_var;
+#ifdef HALO_LINUX
+		unsigned long long deferred_nodes;
+#endif
 
 		struct object_type_definition *object_type_definition = object_type_definition_get(object->object.type);
 		
@@ -3862,6 +3868,11 @@ void object_compute_node_matrices(
 		node_count = 1;
 		unknown_var = 0;
 		node_stack[0] = 0;
+#ifdef HALO_LINUX
+		/* (perf/h2-render-nodes) Halo 2's render-only subtrees' matrices
+		left to the render (h2_render_nodes.c) */
+		deferred_nodes = h2_render_nodes_begin(object_index, object->definition_index, &render_nodes_compute);
+#endif
 
 		while (TRUE)
 		{
@@ -3869,6 +3880,21 @@ void object_compute_node_matrices(
 			short next_sibling_node_index;
 			struct model_node *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_stack_index, struct model_node);
 			
+#ifdef HALO_LINUX
+			/* (a deferred node: neither it nor anything below it made here -
+			all below it deferred too; its siblings as ever) */
+			if (deferred_nodes && node_stack_index < 64 && (deferred_nodes >> node_stack_index & 1))
+			{
+				if (node->next_sibling_node_index != NONE && VALID_INDEX(node->next_sibling_node_index, model_node_count) &&
+					node_count < MAXIMUM_NODES_PER_MODEL)
+				{
+					node_stack[node_count++] = node->next_sibling_node_index;
+				}
+				if (node_index == node_count)
+					break;
+				continue;
+			}
+#endif
 			if (node_stack_index==0)
 			{
 				matrix4x3_from_orientation(&node_matrix, node_orientations);
@@ -4116,6 +4142,9 @@ void object_compute_node_matrices(
 				break;
 			}
 		}
+#ifdef HALO_LINUX
+		(void)deferred_nodes;
+#endif
 		OBJECT_STEP_END();
 	}
 	else
@@ -4136,6 +4165,9 @@ void object_compute_node_matrices(
 		h2_cinematics_node_matrices(object_index, object_nodes,
 			(short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3)));
 	}
+	/* (perf/h2-render-nodes) the deferred subtrees' parents kept as the
+	tree made them, before any postprocess (h2_render_nodes.c) */
+	h2_render_nodes_end(object_index, &render_nodes_compute, object_nodes);
 	/* (perf/h2-tick-gap, HALO_TICK_PROFILE) the computes a tick, and those
 	of an object whose matrices this tick had computed already
 	(h2_cinematics.c's census line) */
