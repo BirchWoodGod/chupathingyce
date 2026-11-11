@@ -2329,7 +2329,7 @@ static short sound_find_channel(
 				summary.like_source_channels,
 				summary.like_source_count);
 
-			if (getenv("HALO_SOUND_TRACE") && atoi(getenv("HALO_SOUND_TRACE")))
+			if (HALO_ENV_ONCE("HALO_SOUND_TRACE") && atoi(HALO_ENV_ONCE("HALO_SOUND_TRACE")))
 			{
 				platform_log("sound trace: %s from the same object: %d playing of %d an object, channel %d %s %ld ms into it",
 					tag_get_name(sound_get(sound_index)->definition_index), summary.like_source_count,
