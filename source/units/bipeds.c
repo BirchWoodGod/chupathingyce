@@ -3986,7 +3986,9 @@ biped moves every other tick when ALL of: no player owns it, it rides
 nothing, stands on the ground (not airborne, slipping, flying, climbing, in a
 melee move, on an elevator), its actor is not in combat, the render has not
 drawn it (or what it is attached to) in the last frames, and every player's
-unit is farther than that distance (campaign only, not network co-op). The
+unit is farther than that distance (campaign only, not network co-op).
+HALO_BIPED_FAR_CUT_COMBAT=1 lets actors in combat in too (their AI and
+aiming still run every tick: only the body's move is every other tick). The
 tick it is left out it keeps its place and its velocity; the next tick it
 moves both ticks' worth in one swept move (collision_move_pill with twice
 the velocity: it slides and stops as one move would, never through a wall
@@ -4003,6 +4005,7 @@ boolean biped_far_cut_skip(long biped_index, struct biped_physics *physics)
 	extern volatile unsigned long halo_settings_generation;
 	static unsigned long generation = (unsigned long)-1;
 	static real distance;
+	static int combat;
 	long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(biped_index);
 	struct biped_datum *biped = biped_get(biped_index);
 	boolean was_skipped;
@@ -4014,6 +4017,8 @@ boolean biped_far_cut_skip(long biped_index, struct biped_physics *physics)
 
 		generation = halo_settings_generation;
 		distance = setting ? (real)atof(setting) : 0.f;
+		setting = getenv("HALO_BIPED_FAR_CUT_COMBAT");
+		combat = setting && atoi(setting) != 0;
 	}
 	if (absolute_index < 0 || absolute_index >= MAXIMUM_OBJECTS_PER_MAP)
 		return FALSE;
@@ -4053,7 +4058,7 @@ boolean biped_far_cut_skip(long biped_index, struct biped_physics *physics)
 		struct actor_datum *actor = actor_get(biped->unit.actor_index);
 
 		/* (asleep 0, alert 1, combat 2: actions.c global_actor_mode_names) */
-		eligible = actor->state.mode < 2;
+		eligible = actor->state.mode < 2 || combat;
 		if (!eligible)
 			biped_far_cut_why[1]++;
 	}
