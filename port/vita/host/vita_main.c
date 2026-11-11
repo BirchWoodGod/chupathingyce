@@ -1422,6 +1422,20 @@ thread has its own. */
 volatile void *halo_tls_pthread_cancel;
 static __thread int tls_probe;
 
+/* (perf/cairo-tick) every __thread access is a call here (emulated TLS):
+counted, all threads together (a plain count: close, not exact), and a
+call's cost measured at the start - "tick-detail" and the log's
+"threads: emulated TLS" line say how much of the tick they take */
+void *__real___emutls_get_address(void *object);
+volatile unsigned long halo_emutls_calls;
+double halo_emutls_call_us;
+
+void *__wrap___emutls_get_address(void *object)
+{
+	halo_emutls_calls++;
+	return __real___emutls_get_address(object);
+}
+
 static void *tls_probe_thread(void *unused)
 {
 	(void)unused;
@@ -1443,6 +1457,22 @@ static void tls_check(void)
 	pthread_join(thread, NULL);
 	vita_host_log(tls_probe == 1 ? "threads: thread-local storage: each thread its own" :
 		"threads: thread-local storage SHARED by every thread: file calls, errors and copies will cross threads");
+	{
+		/* (perf/cairo-tick) a __thread read's cost: 20000 of them */
+		unsigned long long before = vita_host_time_us(), after;
+		volatile int sink = 0;
+		int index;
+		char line[128];
+
+		for (index = 0; index < 20000; index++)
+			sink += *(volatile int *)&tls_probe;
+		after = vita_host_time_us();
+		halo_emutls_call_us = (double)(after - before) / 20000.0;
+		snprintf(line, sizeof(line), "threads: emulated TLS: %.3f us a __thread access (%lu so far)", halo_emutls_call_us,
+			halo_emutls_calls);
+		vita_host_log(line);
+		(void)sink;
+	}
 }
 
 static int game_thread(SceSize arguments_size, void *arguments_data)

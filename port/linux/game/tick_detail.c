@@ -15,7 +15,7 @@ numbers include some of their own cost. */
 unsigned long long vita_host_time_us(void) __attribute__((weak));
 void platform_log(const char *format, ...);
 
-#define DETAIL_SLOTS 32
+#define DETAIL_SLOTS 64
 
 static int enabled = -1;
 static const char *names[DETAIL_SLOTS];
@@ -58,10 +58,16 @@ void halo_tick_detail_end(const char *name, unsigned long long started)
 	}
 }
 
+#ifndef HALO_VITA
+/* (the Vita's: vita_main.c; native TLS elsewhere, nothing counted) */
+volatile unsigned long halo_emutls_calls;
+double halo_emutls_call_us;
+#endif
+
 /* once a tick (game.c) */
 void halo_tick_detail_report(void)
 {
-	char line[1280];
+	char line[2560];
 	int n = 0, slot;
 	/* (per timed tick: fine_profile.h) */
 	static struct halo_fine_mark mark;
@@ -78,6 +84,21 @@ void halo_tick_detail_report(void)
 			(double)counts[slot] / timed);
 		totals[slot] = 0;
 		counts[slot] = 0;
+	}
+	{
+		/* (perf/cairo-tick, Vita) emulated TLS calls, all threads, a tick (vita_main.c) */
+		extern volatile unsigned long halo_emutls_calls;
+		extern double halo_emutls_call_us;
+		static unsigned long last_calls;
+
+		if (halo_emutls_call_us > 0.0)
+		{
+			unsigned long now = halo_emutls_calls;
+
+			n += snprintf(line + n, sizeof(line) - n, " | emutls %.0f calls/tick (all threads) ~%.2f ms/tick",
+				(double)(now - last_calls) / 300.0, (double)(now - last_calls) / 300.0 * halo_emutls_call_us / 1000.0);
+			last_calls = now;
+		}
 	}
 	platform_log("tick-detail (ms/tick, calls/tick):%s | %s", line, mark.note);
 }

@@ -6284,6 +6284,17 @@ boolean unit_update(
 	boolean jetpack_cheat_active = FALSE;
 	boolean light_change_state = FALSE;
 	boolean allow_integrated_lights = game_engine_allow_integrated_lights(unit_index);
+#ifdef HALO_LINUX
+	/* (perf/cairo-tick, HALO_TICK_PROFILE=3) unit_update's parts timed (tick_detail.c) */
+	unsigned long long halo_tick_detail_begin(void);
+	void halo_tick_detail_end(const char *name, unsigned long long started);
+	unsigned long long detail_at;
+#define UNIT_DETAIL_BEGIN() (detail_at = halo_tick_detail_begin())
+#define UNIT_DETAIL_END(name) halo_tick_detail_end(name, detail_at)
+#else
+#define UNIT_DETAIL_BEGIN() ((void)0)
+#define UNIT_DETAIL_END(name) ((void)0)
+#endif
 
 	profile_enter(unit_update_section);
 
@@ -6295,12 +6306,15 @@ boolean unit_update(
 		extern void h2_vehicle_boost_update(long unit_index);
 		extern void h2_vehicle_boost_local_update(long unit_index);
 
+		UNIT_DETAIL_BEGIN();
 		h2_vehicle_wreck_update(unit_index);
 		/* (port/linux/game/h2_vehicle_boost.c: Halo 2's Ghost boost) */
 		h2_vehicle_boost_update(unit_index);
 		h2_vehicle_boost_local_update(unit_index);
+		UNIT_DETAIL_END("unit:h2_vehicle");
 	}
 
+	UNIT_DETAIL_BEGIN();
 	++unit->unit.timer;
 
 	if (UNIT_GLOBALS()->used_time!=0 || unit->unit.timer <= UNIT_GLOBALS()->next_timer)
@@ -6656,7 +6670,9 @@ boolean unit_update(
 			h2_vehicle_seat_aim_limits(unit_index);
 		}
 
+		UNIT_DETAIL_END("unit:pre_aim");
 		unit_verify_vectors(unit_index, "unit-update-prevectors");
+		UNIT_DETAIL_BEGIN();
 
 		if (unit->unit.aiming_speed==_unit_aiming_speed_casual)
 		{
@@ -6774,6 +6790,7 @@ boolean unit_update(
 		match_assert_valid_real_normal3d("c:\\halo\\SOURCE\\units\\units.c", 1076, &unit->unit.looking_vector);
 
 		unit_verify_vectors(unit_index, "unit-update-postvector");
+		UNIT_DETAIL_END("unit:aim");
 
 		if (!jetpack_cheat_active)
 		{
@@ -6866,11 +6883,15 @@ boolean unit_update(
 				SET_FLAG(flags, _weapon_control_user_switching_weapons_bit, TRUE);
 			}
 
+			UNIT_DETAIL_BEGIN();
 			weapon_owner_update(unit_get_current_weapon_index(unit_index), flags, primary_trigger);
+			UNIT_DETAIL_END("unit:weapon_owner");
 		}
 		/* port: a left weapon's (Halo 2's dual wielding) */
+		UNIT_DETAIL_BEGIN();
 		dual_wield_unit_update(unit_index);
 		unit_dual_wield_label_update(unit_index);
+		UNIT_DETAIL_END("unit:dual_wield");
 	}
 
 
@@ -6967,8 +6988,12 @@ boolean unit_update(
 		}
 	}
 
+	UNIT_DETAIL_BEGIN();
 	unit_cause_continuous_melee_damage(unit_index);
+	UNIT_DETAIL_END("unit:melee");
+	UNIT_DETAIL_BEGIN();
 	unit_dialogue_update(unit_index);
+	UNIT_DETAIL_END("unit:dialogue");
 
 	if (used_time || unit->unit.player_index!=NONE)
 	{
