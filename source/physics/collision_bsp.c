@@ -121,6 +121,59 @@ enum contents
 
 /* ---------- structures */
 
+#ifdef HALO_LINUX
+/* (perf/vita-collision-flat) a collision bsp's surfaces flattened: each
+surface's ring of edges and their vertices copied into one record (below,
+collision_bsp_flat_surfaces), read by the surface tests in the ring's order
+with the ring's values - so the same answers - from one run of memory
+instead of a surface, its edges and their vertices scattered over three
+blocks (on the Vita two cache misses an edge). NULL: the tag's blocks */
+struct collision_flat_vertex
+{
+	real_point3d point;
+	long vertex_index;
+	long edge_index;
+};
+
+struct collision_flat_surface
+{
+	long plane_designator;
+	long first_edge_index;
+	byte flags;
+	byte breakable_surface_index;
+	short material_index;
+	long count;
+	struct collision_flat_vertex vertices[1];
+};
+
+struct collision_flat_surfaces
+{
+	long surface_count;
+	/* (a surface's record's byte offset in records, or FLAT_NONE) */
+	unsigned long const *offsets;
+	byte const *records;
+};
+#define FLAT_NONE (~0UL)
+
+static struct collision_flat_surfaces const *collision_bsp_flat_lookup(
+	struct collision_bsp const *bsp);
+static int collision_flat_mode(void);
+
+static __inline__ struct collision_flat_surface const *collision_flat_surface_get(
+	struct collision_flat_surfaces const *flat,
+	long surface_index)
+{
+	unsigned long offset;
+
+	if (!flat || surface_index < 0 || surface_index >= flat->surface_count)
+		return NULL;
+	offset = flat->offsets[surface_index];
+	if (offset == FLAT_NONE)
+		return NULL;
+	return (struct collision_flat_surface const *)(flat->records + offset);
+}
+#endif
+
 struct collision_bsp_test_pill_new_context
 {
 	struct collision_bsp const *bsp;
@@ -136,10 +189,16 @@ struct collision_bsp_test_pill_new_context
 	byte last_contents;
 	byte pad2[3];
 	long last_plane_designator;
+#ifdef HALO_LINUX
+	/* (perf/vita-collision-flat: collision_bsp_packed_nodes; NULL: the tag's) */
+	struct collision_bsp_packed_node const *packed;
+#endif
 };
 
+#ifndef HALO_LINUX
 typedef char collision_bsp_test_pill_new_context_size_assert[
 	sizeof(struct collision_bsp_test_pill_new_context) == 0x2C ? 1 : -1];
+#endif
 
 struct collision_bsp_test_pill_context
 {
@@ -155,10 +214,18 @@ struct collision_bsp_test_pill_context
 	byte pad;
 	real_point2d point2d;
 	real_vector2d vector2d;
+#ifdef HALO_LINUX
+	/* (perf/vita-collision-flat: the packed nodes and the flat surfaces;
+	NULL: the tag's) */
+	struct collision_bsp_packed_node const *packed;
+	struct collision_flat_surfaces const *flat;
+#endif
 };
 
+#ifndef HALO_LINUX
 typedef char collision_bsp_test_pill_context_size_assert[
 	sizeof(struct collision_bsp_test_pill_context) == 0x22C ? 1 : -1];
+#endif
 
 struct collision_bsp_test_sphere_context
 {
@@ -178,6 +245,8 @@ struct collision_bsp_test_sphere_context
 #ifdef HALO_LINUX
 	/* (perf/cairo-30fps-2: collision_bsp_packed_nodes; NULL: the tag's) */
 	struct collision_bsp_packed_node const *packed;
+	/* (perf/vita-collision-flat; NULL: the tag's) */
+	struct collision_flat_surfaces const *flat;
 #endif
 };
 
@@ -228,6 +297,8 @@ struct collision_bsp_test_vector_context
 	/* (port, perf/cairo-30fps-2) the level's nodes with their planes, one
 	cache line each (collision_bsp_packed_nodes, below); NULL: the tag's */
 	struct collision_bsp_packed_node const *packed;
+	/* (perf/vita-collision-flat; NULL: the tag's) */
+	struct collision_flat_surfaces const *flat;
 #endif
 };
 
@@ -281,6 +352,9 @@ struct collision_bsp_usage_times
 
 static boolean collision_surface_test_point(
 	struct collision_bsp const *bsp,
+#ifdef HALO_LINUX
+	struct collision_flat_surfaces const *flat,
+#endif
 	short breakable_surface_count,
 	byte const *breakable_surface_flags,
 	long surface_index,
@@ -294,6 +368,9 @@ static boolean collision_bsp_test_pill_new_recursive(
 	real t1);
 static long collision_leaf_test_vector(
 	struct collision_bsp const *bsp,
+#ifdef HALO_LINUX
+	struct collision_flat_surfaces const *flat,
+#endif
 	short breakable_surface_count,
 	byte const *breakable_surface_flags,
 	real_point3d const *point,
@@ -457,6 +534,50 @@ short collision_surface_polygon(
 	first_edge_index = surface->first_edge_index;
 	edge_index = first_edge_index;
 
+#ifdef HALO_LINUX
+	/* (perf/vita-collision-flat) the surface's record: the same points in
+	the ring's order (mode 2: the ring walked too, compared) */
+	{
+		struct collision_flat_surface const *flat = collision_flat_surface_get(collision_bsp_flat_lookup(bsp), surface_index);
+
+		if (flat)
+		{
+			long index;
+
+			for (index = 0; index < flat->count && index < MAXIMUM_VERTICES_PER_COLLISION_SURFACE; index++)
+				points[index] = flat->vertices[index].point;
+			point_count = (short)index;
+			if (collision_flat_mode() != 2 || !halo_epoch_mutator_alone_inline())
+				return point_count;
+			{
+				static unsigned long checks, differ;
+				real_point3d ring[MAXIMUM_VERTICES_PER_COLLISION_SURFACE];
+				short ring_count = 0;
+
+				do
+				{
+					struct collision_edge const *edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, struct collision_edge);
+					boolean const reverse = edge->surface_indices[1] == surface_index;
+
+					if (ring_count >= MAXIMUM_VERTICES_PER_COLLISION_SURFACE)
+						break;
+					ring[ring_count++] = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[reverse], struct collision_vertex)->point;
+					edge_index = edge->edge_indices[reverse];
+				}
+				while (edge_index != first_edge_index);
+				checks++;
+				if (ring_count != point_count || memcmp(ring, points, point_count * sizeof(points[0])))
+				{
+					if (differ++ < 8)
+						platform_log("collision flat check: a polygon differs (%lu of %lu)", differ, checks);
+				}
+				if (checks % 20000 == 0)
+					platform_log("collision flat check: %lu polygons, %lu differ", checks, differ);
+			}
+			return point_count;
+		}
+	}
+#endif
 	do
 	{
 		struct collision_edge const *edge = TAG_BLOCK_GET_ELEMENT(
@@ -1046,6 +1167,35 @@ boolean collision_bsp_test_pill_new(
 	context.last_plane_designator = NONE;
 	*t = REAL_MAX;
 
+#ifdef HALO_LINUX
+	/* (perf/vita-collision-flat) the packed nodes; mode 2: the tag's walk
+	beside, compared */
+	context.packed = collision_flat_mode() ? collision_bsp_packed_nodes(bsp) : NULL;
+	if (context.packed && collision_flat_mode() == 2 && halo_epoch_mutator_alone_inline())
+	{
+		static unsigned long checks, differ;
+		struct collision_bsp_test_pill_new_context tag_context = context;
+		real tag_t = REAL_MAX;
+		real_vector3d tag_normal;
+		boolean hit, tag_hit;
+
+		tag_context.packed = NULL;
+		tag_context.t = &tag_t;
+		tag_context.normal = &tag_normal;
+		hit = collision_bsp_test_pill_new_recursive(&context, 0, 0.f, 1.f);
+		tag_hit = collision_bsp_test_pill_new_recursive(&tag_context, 0, 0.f, 1.f);
+		checks++;
+		if (hit != tag_hit || memcmp(t, &tag_t, sizeof(*t)) ||
+			(hit && memcmp(normal, &tag_normal, sizeof(*normal))))
+		{
+			if (differ++ < 8)
+				platform_log("collision flat check: a new pill's answer differs (%lu of %lu)", differ, checks);
+		}
+		if (checks % 500 == 0)
+			platform_log("collision flat check: %lu new pills, %lu differ", checks, differ);
+		return hit;
+	}
+#endif
 	return collision_bsp_test_pill_new_recursive(&context, 0, 0.f, 1.f);
 }
 
@@ -1068,6 +1218,39 @@ boolean collision_bsp_test_pill(
 	result->t = maximum_t < 0.f ? 0.f : maximum_t;
 	result->leaf_count = 0;
 
+#ifdef HALO_LINUX
+	/* (perf/vita-collision-flat) the packed nodes and the flat surfaces;
+	mode 2: the tag's walk beside, compared */
+	context.packed = collision_flat_mode() ? collision_bsp_packed_nodes(bsp) : NULL;
+	context.flat = context.packed ? collision_bsp_flat_lookup(bsp) : NULL;
+	if ((context.packed || context.flat) && collision_flat_mode() == 2 && halo_epoch_mutator_alone_inline())
+	{
+		static unsigned long checks, differ;
+		static struct collision_bsp_test_pill_result tag_result;
+		struct collision_bsp_test_pill_context tag_context = context;
+		boolean hit, tag_hit;
+
+		tag_context.packed = NULL;
+		tag_context.flat = NULL;
+		tag_context.result = &tag_result;
+		tag_result.t = result->t;
+		tag_result.leaf_count = 0;
+		hit = bsp3d_test_pill_recursive(&context, 0);
+		tag_hit = bsp3d_test_pill_recursive(&tag_context, 0);
+		checks++;
+		if (hit != tag_hit || memcmp(&tag_result.t, &result->t, sizeof(real)) || tag_result.leaf_count != result->leaf_count ||
+			memcmp(tag_result.leaf_indices, result->leaf_indices, MIN(result->leaf_count, 256) * sizeof(long)) ||
+			(hit && (memcmp(&tag_result.plane, &result->plane, sizeof(result->plane)) ||
+				tag_result.surface_index != result->surface_index || tag_result.material_index != result->material_index)))
+		{
+			if (differ++ < 8)
+				platform_log("collision flat check: a pill's answer differs (%lu of %lu)", differ, checks);
+		}
+		if (checks % 500 == 0)
+			platform_log("collision flat check: %lu pills, %lu differ", checks, differ);
+		return hit;
+	}
+#endif
 	return bsp3d_test_pill_recursive(&context, 0);
 }
 
@@ -1094,6 +1277,7 @@ boolean collision_bsp_test_sphere(
 	context.stack_depth = 0;
 #ifdef HALO_LINUX
 	context.packed = collision_bsp_packed_nodes(bsp);
+	context.flat = context.packed ? collision_bsp_flat_lookup(bsp) : NULL;
 #endif
 	result->leaf_count = 0;
 	result->surface_count = 0;
@@ -1101,7 +1285,33 @@ boolean collision_bsp_test_sphere(
 	result->vertex_count = 0;
 
 #ifdef HALO_LINUX
-	if (context.packed && packed_bsp_mode() == 2 && halo_epoch_mutator_alone_inline())
+	if (context.flat && collision_flat_mode() == 2 && halo_epoch_mutator_alone_inline())
+	{
+		/* (perf/vita-collision-flat, mode 2: the tag's surfaces beside, compared) */
+		static unsigned long checks, differ;
+		static struct collision_bsp_test_sphere_result tag_result;
+		struct collision_bsp_test_sphere_context tag_context = context;
+
+		tag_result.leaf_count = tag_result.surface_count = tag_result.edge_count = tag_result.vertex_count = 0;
+		tag_context.result = &tag_result;
+		tag_context.flat = NULL;
+		tag_context.stack_depth = 0;
+		bsp3d_test_sphere_recursive(&context, 0);
+		bsp3d_test_sphere_recursive(&tag_context, 0);
+		checks++;
+#define SPHERE_LIST_DIFFERS(count, list) (tag_result.count != result->count || \
+	memcmp(tag_result.list, result->list, MIN(result->count, 256) * sizeof(long)))
+		if (SPHERE_LIST_DIFFERS(leaf_count, leaf_indices) || SPHERE_LIST_DIFFERS(surface_count, surface_indices) ||
+			SPHERE_LIST_DIFFERS(edge_count, edge_indices) || SPHERE_LIST_DIFFERS(vertex_count, vertex_indices))
+		{
+			if (differ++ < 8)
+				platform_log("collision flat check: a sphere's answer differs (%lu of %lu)", differ, checks);
+		}
+#undef SPHERE_LIST_DIFFERS
+		if (checks % 20000 == 0)
+			platform_log("collision flat check: %lu spheres, %lu differ", checks, differ);
+	}
+	else if (context.packed && packed_bsp_mode() == 2 && halo_epoch_mutator_alone_inline())
 	{
 		/* (HALO_PACKED_BSP_CHECK=1: the tag's walk beside, compared) */
 		static unsigned long checks, differ;
@@ -1113,6 +1323,7 @@ boolean collision_bsp_test_sphere(
 		tag_result.leaf_count = tag_result.surface_count = tag_result.edge_count = tag_result.vertex_count = 0;
 		tag_context.result = &tag_result;
 		tag_context.packed = NULL;
+		tag_context.flat = NULL;
 		tag_context.stack_depth = 0;
 		if (checks & 1)
 		{
@@ -1202,14 +1413,68 @@ static struct
 	signed char bounded;
 	real_point3d bound_center;
 	real bound_radius;
+	/* (perf/vita-collision-flat) the bsp's surfaces flattened (records
+	NULL: not) */
+	struct collision_flat_surfaces flat;
 } packed_bsp_slots[PACKED_BSP_SLOTS];
 static unsigned long packed_bsp_generation = ~0UL;
 static volatile int packed_bsp_lock;
 static void *packed_bsp_level_allocation[4];
+static int packed_bsp_level_block[4];
 static void *packed_bsp_arena_allocation;
 static struct collision_bsp_packed_node *packed_bsp_arena;
 static long packed_bsp_arena_used;
 static long packed_bsp_count, packed_bsp_nodes, packed_bsp_bounded;
+/* (perf/vita-collision-flat) the models' flat surfaces, from one arena */
+#define FLAT_MODEL_ARENA_BYTES (1536 * 1024)
+static void *flat_model_arena_allocation;
+static int flat_model_arena_block = -1;
+static byte *flat_model_arena;
+static long flat_model_arena_used;
+static long flat_count, flat_surfaces, flat_bytes, flat_left_out;
+
+/* (perf/vita-collision-flat) the level's packed nodes and flat surfaces
+live in a memory block of their own on the Vita (vita_host_block_alloc:
+user RAM outside the C heap, which a Halo 2 level's HUD fills to within
+3 MB; the C heap when the system has no block to give), the C heap's
+malloc elsewhere */
+#ifdef HALO_VITA
+void *vita_host_block_alloc(const char *name, unsigned long size, int *uid);
+void vita_host_block_free(int uid);
+#endif
+
+static void *packed_memory_alloc(const char *name, unsigned long bytes, int *uid)
+{
+	void *memory = NULL;
+
+	*uid = -1;
+#ifdef HALO_VITA
+	memory = vita_host_block_alloc(name, (bytes + 4095UL) & ~4095UL, uid);
+#else
+	(void)name;
+#endif
+	if (!memory)
+	{
+		*uid = -1;
+		memory = (malloc)(bytes);
+	}
+	return memory;
+}
+
+static void packed_memory_free(void *memory, int uid)
+{
+#ifdef HALO_VITA
+	if (uid >= 0)
+	{
+		vita_host_block_free(uid);
+		return;
+	}
+#else
+	(void)uid;
+#endif
+	if (memory)
+		(free)(memory);
+}
 
 extern int halo_line_ab_off;
 
@@ -1406,6 +1671,176 @@ static unsigned long packed_bsp_slot(struct collision_bsp const *bsp)
 	return (key ^ (key >> 15)) % PACKED_BSP_SLOTS;
 }
 
+/* (perf/vita-collision-flat) HALO_COLLISION_FLAT (native_switch.h: 0 the
+tag's blocks, 1 the flat surfaces and the pill walks on the packed nodes, 2
+both, compared; HALO_NATIVE_TICK=0 off) */
+#include "native_switch.h"
+
+static int collision_flat_mode(void)
+{
+	static int mode = -1;
+	static unsigned long seen;
+
+	halo_native_switch("HALO_COLLISION_FLAT", &mode, &seen);
+	return mode;
+}
+
+/* a surface's ring of edges (from the map) walked as the surface tests
+walk it - the edge's vertex on the surface's side first, on to the edge
+after it on that side - its vertices' points and the vertex and edge indices
+written to `vertices` (when given); the ring's length, or NONE for a ring
+the tests may not read the same way from a record: one that leaves the
+bsp's blocks, does not close within a surface's most edges, has fewer than
+three edges, or whose edges' far vertices are not the next edge's near one
+(a record holds each vertex once: the test's vertex1 is the next entry) */
+static long collision_flat_surface_ring(
+	struct collision_bsp const *bsp,
+	long surface_index,
+	struct collision_flat_vertex *vertices)
+{
+	struct collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index, struct collision_surface);
+	long first_edge_index = surface->first_edge_index;
+	long edge_index = first_edge_index;
+	long count = 0, first_vertex = NONE, previous_far = NONE;
+
+	do
+	{
+		struct collision_edge const *edge;
+		long near_vertex, far_vertex;
+		boolean reverse;
+
+		if (edge_index < 0 || edge_index >= bsp->edges.count || count >= MAXIMUM_EDGES_PER_COLLISION_SURFACE)
+			return NONE;
+		edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, struct collision_edge);
+		reverse = edge->surface_indices[1] == surface_index;
+		near_vertex = edge->vertex_indices[reverse];
+		far_vertex = edge->vertex_indices[!reverse];
+		if (near_vertex < 0 || near_vertex >= bsp->vertices.count || far_vertex < 0 || far_vertex >= bsp->vertices.count)
+			return NONE;
+		if (count == 0)
+			first_vertex = near_vertex;
+		else if (near_vertex != previous_far)
+			return NONE;
+		if (vertices)
+		{
+			vertices[count].point = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, near_vertex, struct collision_vertex)->point;
+			vertices[count].vertex_index = near_vertex;
+			vertices[count].edge_index = edge_index;
+		}
+		previous_far = far_vertex;
+		count++;
+		edge_index = edge->edge_indices[reverse];
+	}
+	while (edge_index != first_edge_index);
+	if (count < 3 || previous_far != first_vertex)
+		return NONE;
+	return count;
+}
+
+#define FLAT_RECORD_BYTES(count) ((long)offsetof(struct collision_flat_surface, vertices) + (count) * (long)sizeof(struct collision_flat_vertex))
+
+/* the bytes the bsp's flat surfaces take (the offsets table and the
+records), 0 for a bsp with none to flatten */
+static long collision_flat_surfaces_size(
+	struct collision_bsp const *bsp)
+{
+	long surface_index, bytes;
+
+	if (bsp->surfaces.count <= 0 || !bsp->surfaces.address || !bsp->edges.address || !bsp->vertices.address ||
+		bsp->surfaces.count > MAXIMUM_SURFACES_PER_COLLISION_BSP)
+	{
+		return 0;
+	}
+	bytes = ((long)bsp->surfaces.count * (long)sizeof(unsigned long) + 31) & ~31L;
+	for (surface_index = 0; surface_index < bsp->surfaces.count; surface_index++)
+	{
+		long count = collision_flat_surface_ring(bsp, surface_index, NULL);
+
+		if (count != NONE)
+			bytes += (FLAT_RECORD_BYTES(count) + 3) & ~3L;
+	}
+	return bytes;
+}
+
+/* the bsp's flat surfaces made in `memory` (collision_flat_surfaces_size
+bytes of it, 32-byte aligned); FALSE when the map changed under it */
+static boolean collision_flat_surfaces_make(
+	struct collision_bsp const *bsp,
+	byte *memory,
+	long bytes,
+	struct collision_flat_surfaces *flat)
+{
+	unsigned long *offsets = (unsigned long *)memory;
+	long surface_index, used;
+
+	used = ((long)bsp->surfaces.count * (long)sizeof(unsigned long) + 31) & ~31L;
+	for (surface_index = 0; surface_index < bsp->surfaces.count; surface_index++)
+	{
+		struct collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index, struct collision_surface);
+		struct collision_flat_surface *record = (struct collision_flat_surface *)(memory + used);
+		long count;
+
+		offsets[surface_index] = FLAT_NONE;
+		if (used + FLAT_RECORD_BYTES(MAXIMUM_EDGES_PER_COLLISION_SURFACE) > bytes)
+		{
+			count = collision_flat_surface_ring(bsp, surface_index, NULL);
+			if (count == NONE)
+				continue;
+			if (used + FLAT_RECORD_BYTES(count) > bytes)
+				return FALSE;
+		}
+		count = collision_flat_surface_ring(bsp, surface_index, record->vertices);
+		if (count == NONE)
+			continue;
+		record->plane_designator = surface->plane_designator;
+		record->first_edge_index = surface->first_edge_index;
+		record->flags = surface->flags;
+		record->breakable_surface_index = surface->breakable_surface_index;
+		record->material_index = surface->material_index;
+		record->count = count;
+		offsets[surface_index] = (unsigned long)used;
+		used += (FLAT_RECORD_BYTES(count) + 3) & ~3L;
+	}
+	flat->surface_count = bsp->surfaces.count;
+	flat->offsets = offsets;
+	flat->records = memory;
+	return TRUE;
+}
+
+/* the flat surfaces of a packed bsp (looked up, never made: after
+collision_bsp_packed_nodes), NULL when it has none or the switch is off */
+static struct collision_flat_surfaces const *collision_bsp_flat_lookup(
+	struct collision_bsp const *bsp)
+{
+	unsigned long slot, probe;
+
+	if (!bsp || !collision_flat_mode() ||
+		__atomic_load_n(&packed_bsp_generation, __ATOMIC_ACQUIRE) != halo_map_generation)
+	{
+		return NULL;
+	}
+	slot = packed_bsp_slot(bsp);
+	for (probe = 0; probe < PACKED_BSP_SLOTS; probe++, slot = (slot + 1) % PACKED_BSP_SLOTS)
+	{
+		struct collision_bsp const *kept = __atomic_load_n(&packed_bsp_slots[slot].bsp, __ATOMIC_ACQUIRE);
+
+		if (kept == bsp)
+		{
+			if (packed_bsp_slots[slot].flat.records && packed_bsp_slots[slot].nodes &&
+				packed_bsp_slots[slot].nodes_address == bsp->bsp3d.nodes.address &&
+				packed_bsp_slots[slot].node_count == bsp->bsp3d.nodes.count &&
+				packed_bsp_slots[slot].flat.surface_count == bsp->surfaces.count)
+			{
+				return &packed_bsp_slots[slot].flat;
+			}
+			return NULL;
+		}
+		if (!kept)
+			break;
+	}
+	return NULL;
+}
+
 /* the packed nodes of the bsp, NULL when it has none (yet) */
 static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 	struct collision_bsp const *bsp)
@@ -1414,7 +1849,10 @@ static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 	long index, plane_count, node_count;
 	struct collision_bsp_packed_node *nodes;
 	void *allocation = NULL;
-	boolean level;
+	int allocation_block = -1;
+	boolean level, flat_wanted;
+	long flat_size;
+	byte *flat_memory = NULL;
 
 	if (!bsp || (node_count = bsp->bsp3d.nodes.count) < PACKED_BSP_MINIMUM_NODES || !packed_bsp_mode())
 		return NULL;
@@ -1455,11 +1893,14 @@ static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 		for (index = 0; index < (long)NUMBEROF(packed_bsp_level_allocation); index++)
 		{
 			if (packed_bsp_level_allocation[index])
-				(free)(packed_bsp_level_allocation[index]);
+				packed_memory_free(packed_bsp_level_allocation[index], packed_bsp_level_block[index]);
 			packed_bsp_level_allocation[index] = NULL;
+			packed_bsp_level_block[index] = -1;
 		}
 		packed_bsp_arena_used = 0;
 		packed_bsp_count = packed_bsp_nodes = 0;
+		flat_model_arena_used = 0;
+		flat_count = flat_surfaces = flat_bytes = flat_left_out = 0;
 		__atomic_store_n(&packed_bsp_generation, halo_map_generation, __ATOMIC_RELEASE);
 	}
 	slot = packed_bsp_slot(bsp);
@@ -1474,14 +1915,18 @@ static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 	nodes = NULL;
 	plane_count = bsp->bsp3d.planes.count;
 	level = bsp == global_collision_bsp;
+	flat_wanted = collision_flat_mode() != 0;
+	flat_size = flat_wanted ? collision_flat_surfaces_size(bsp) : 0;
 	if (level)
 	{
 		for (index = 0; index < (long)NUMBEROF(packed_bsp_level_allocation) && packed_bsp_level_allocation[index]; index++)
 			;
 		if (index < (long)NUMBEROF(packed_bsp_level_allocation) && bsp->bsp3d.nodes.address &&
-			(allocation = (malloc)((size_t)node_count * sizeof(*nodes) + 32)) != NULL)
+			(allocation = packed_memory_alloc("halo collision flat", (unsigned long)node_count * sizeof(*nodes) + 32 + flat_size + 32,
+				&allocation_block)) != NULL)
 		{
 			nodes = (struct collision_bsp_packed_node *)(((unsigned long)(size_t)allocation + 31) & ~31UL);
+			flat_memory = (byte *)(((unsigned long)(size_t)(nodes + node_count) + 31) & ~31UL);
 		}
 	}
 	else
@@ -1518,7 +1963,8 @@ static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 			/* (a plane index out of the block: the tag's walk, as before) */
 			nodes = NULL;
 			if (allocation)
-				(free)(allocation);
+				packed_memory_free(allocation, allocation_block);
+			flat_memory = NULL;
 		}
 		else if (level)
 		{
@@ -1527,6 +1973,7 @@ static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 			for (free_index = 0; packed_bsp_level_allocation[free_index]; free_index++)
 				;
 			packed_bsp_level_allocation[free_index] = allocation;
+			packed_bsp_level_block[free_index] = allocation_block;
 			platform_log("collision: the level's bsp packed (%ld nodes, %ld KB; HALO_PACKED_BSP=0 off)",
 				node_count, (long)(node_count * (long)sizeof(*nodes) / 1024));
 		}
@@ -1537,6 +1984,44 @@ static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 			packed_bsp_count++;
 			packed_bsp_nodes += node_count;
 		}
+	}
+	/* (perf/vita-collision-flat) the flat surfaces beside the nodes: the
+	level's in its block, a model's from the arena (one it has no room for
+	left as the tag's) */
+	packed_bsp_slots[slot].flat.surface_count = 0;
+	packed_bsp_slots[slot].flat.offsets = NULL;
+	packed_bsp_slots[slot].flat.records = NULL;
+	if (nodes && flat_size > 0)
+	{
+		if (!level)
+		{
+			if (!flat_model_arena_allocation &&
+				(flat_model_arena_allocation = packed_memory_alloc("halo collision flat models", FLAT_MODEL_ARENA_BYTES + 32,
+					&flat_model_arena_block)) != NULL)
+			{
+				flat_model_arena = (byte *)(((unsigned long)(size_t)flat_model_arena_allocation + 31) & ~31UL);
+			}
+			flat_memory = NULL;
+			if (flat_model_arena && flat_model_arena_used + flat_size <= FLAT_MODEL_ARENA_BYTES)
+				flat_memory = flat_model_arena + flat_model_arena_used;
+		}
+		if (flat_memory && collision_flat_surfaces_make(bsp, flat_memory, flat_size, &packed_bsp_slots[slot].flat))
+		{
+			if (!level)
+				flat_model_arena_used += (flat_size + 31) & ~31L;
+			flat_count++;
+			flat_surfaces += bsp->surfaces.count;
+			flat_bytes += flat_size;
+			if (level)
+				platform_log("collision: the level's surfaces flattened (%ld surfaces, %ld KB; HALO_COLLISION_FLAT=0 off)",
+					(long)bsp->surfaces.count, flat_size / 1024);
+		}
+		else
+			flat_left_out++;
+		if (!level && collision_flat_mode() == 2)
+			platform_log("collision flat: %ld bsps flattened (%ld surfaces, %ld KB), %ld left out; arena %ld of %ld KB",
+				flat_count, flat_surfaces, flat_bytes / 1024, flat_left_out, flat_model_arena_used / 1024,
+				(long)(FLAT_MODEL_ARENA_BYTES / 1024));
 	}
 	/* (a model's: its lines' bound) */
 	packed_bsp_slots[slot].bounded = (signed char)(!level && nodes ?
@@ -1690,6 +2175,38 @@ boolean collision_bsp_test_vector(
 	t = PIN(maximum_t, 0.f, 1.f);
 #ifdef HALO_LINUX
 	context.packed = collision_bsp_packed_nodes(bsp);
+	context.flat = context.packed ? collision_bsp_flat_lookup(bsp) : NULL;
+	if (context.flat && collision_flat_mode() == 2 && halo_epoch_mutator_alone_inline())
+	{
+		/* (perf/vita-collision-flat, mode 2: the tag's surfaces beside, compared) */
+		static unsigned long checks, differ;
+		static struct collision_bsp_test_vector_result tag_result;
+		struct collision_bsp_test_vector_context tag_context = context;
+		boolean tag_return;
+
+		tag_result.t = result->t;
+		tag_result.leaf_count = 0;
+		tag_context.result = &tag_result;
+		tag_context.flat = NULL;
+		return_value = collision_bsp_test_vector_recursive(&context, 0, 0.f, t);
+		tag_return = collision_bsp_test_vector_recursive(&tag_context, 0, 0.f, t);
+		checks++;
+		if (tag_return != return_value || memcmp(&tag_result.t, &result->t, sizeof(real)) || tag_result.leaf_count != result->leaf_count ||
+			memcmp(tag_result.leaf_indices, result->leaf_indices, MIN(result->leaf_count, 256) * sizeof(long)) ||
+			tag_context.last_plane_index != context.last_plane_index ||
+			(return_value && (tag_result.plane != result->plane || tag_result.surface_index != result->surface_index ||
+				tag_result.plane_designator != result->plane_designator || tag_result.flags != result->flags ||
+				tag_result.breakable_surface_index != result->breakable_surface_index ||
+				tag_result.material_index != result->material_index)))
+		{
+			if (differ++ < 8)
+				platform_log("collision flat check: a line's answer differs (%lu of %lu)", differ, checks);
+		}
+		if (checks % 20000 == 0)
+			platform_log("collision flat check: %lu lines, %lu differ", checks, differ);
+		collision_log_end_time(collision_function, collision_bsp_usage_times.vector.QuadPart);
+		return return_value;
+	}
 	if (context.packed && packed_bsp_mode() == 2)
 	{
 		/* (HALO_PACKED_BSP_CHECK=1: the tag's walk beside, compared) */
@@ -1704,6 +2221,7 @@ boolean collision_bsp_test_vector(
 			tag_result.leaf_count = 0;
 			tag_context.result = &tag_result;
 			tag_context.packed = NULL;
+			tag_context.flat = NULL;
 			{
 				unsigned long long from, to;
 				int level = bsp == global_collision_bsp;
@@ -1835,6 +2353,86 @@ static void collision_surface_test_sphere(
 
 	radius_squared = data->radius * data->radius;
 #ifdef HALO_LINUX
+	/* (perf/vita-collision-flat) the surface's record: the ring's vertices
+	in its order, the next entry the edge's far vertex (the first after the
+	last), the same arithmetic */
+	{
+		struct collision_flat_surface const *flat = collision_flat_surface_get(data->flat, surface_index);
+
+		if (flat)
+		{
+			struct collision_flat_vertex const *vertices = flat->vertices;
+			long count = flat->count, index;
+
+			for (index = 0; index < count; index++)
+			{
+				struct collision_flat_vertex const *vertex0 = &vertices[index];
+				struct collision_flat_vertex const *vertex1 = &vertices[index + 1 < count ? index + 1 : 0];
+				real delta_x = vertex0->point.x - data->center->x;
+				real delta_y = vertex0->point.y - data->center->y;
+				real delta_z = vertex0->point.z - data->center->z;
+				real distance_squared =
+					delta_x * delta_x +
+					delta_y * delta_y +
+					delta_z * delta_z;
+				real_vector3d edge_vector;
+
+				if (distance_squared <= radius_squared)
+				{
+					add_feature(
+						&data->result->vertex_count,
+						data->result->vertex_indices,
+						vertex0->vertex_index);
+					hit_feature = TRUE;
+				}
+				vector_from_points3d(&vertex0->point, &vertex1->point, &edge_vector);
+				if (collision_vector_intersects_sphere(
+					&vertex0->point,
+					&edge_vector,
+					data->center,
+					data->radius))
+				{
+					add_feature(
+						&data->result->edge_count,
+						data->result->edge_indices,
+						vertex0->edge_index);
+					hit_feature = TRUE;
+				}
+			}
+			if (!hit_feature)
+			{
+				for (index = 0; index < count; index++)
+				{
+					struct collision_flat_vertex const *vertex0 = &vertices[index];
+					struct collision_flat_vertex const *vertex1 = &vertices[index + 1 < count ? index + 1 : 0];
+					real_point2d point0;
+					real_point2d point1;
+					real_vector2d vector0;
+					real_vector2d vector1;
+
+					project_point3d(
+						&vertex0->point,
+						data->projection_axis,
+						data->projection_sign,
+						&point0);
+					project_point3d(
+						&vertex1->point,
+						data->projection_axis,
+						data->projection_sign,
+						&point1);
+					vector_from_points2d(&data->center2d, &point0, &vector0);
+					vector_from_points2d(&data->center2d, &point1, &vector1);
+					if (cross_product2d(&vector0, &vector1) < 0.f)
+						return;
+				}
+			}
+			add_feature(
+				&data->result->surface_count,
+				data->result->surface_indices,
+				surface_index);
+			return;
+		}
+	}
 	/* (port) the vertex and the edge tests in one walk round the surface:
 	the vertices go to their list and the edges to theirs in the same order
 	as two walks put them, with the same values; the edge test is
@@ -2015,6 +2613,9 @@ static void collision_surface_test_sphere(
 
 static boolean collision_surface_test_point(
 	struct collision_bsp const *bsp,
+#ifdef HALO_LINUX
+	struct collision_flat_surfaces const *flat_surfaces,
+#endif
 	short breakable_surface_count,
 	byte const *breakable_surface_flags,
 	long surface_index,
@@ -2041,6 +2642,38 @@ static boolean collision_surface_test_point(
 		}
 	}
 
+#ifdef HALO_LINUX
+	/* (perf/vita-collision-flat) the surface's record (above) */
+	{
+		struct collision_flat_surface const *flat = collision_flat_surface_get(flat_surfaces, surface_index);
+
+		if (flat)
+		{
+			long count = flat->count, index;
+
+			for (index = 0; index < count; index++)
+			{
+				struct collision_flat_vertex const *vertex0 = &flat->vertices[index];
+				struct collision_flat_vertex const *vertex1 = &flat->vertices[index + 1 < count ? index + 1 : 0];
+				real_point2d point0;
+				real_point2d point1;
+				real_vector2d vector0;
+				real_vector2d vector1;
+
+				project_point3d(&vertex0->point, projection, sign, &point0);
+				project_point3d(&vertex1->point, projection, sign, &point1);
+				vector_from_points2d(&point0, point, &vector0);
+				vector_from_points2d(&point0, &point1, &vector1);
+
+				if (cross_product2d(&vector0, &vector1) > 0.f)
+				{
+					return FALSE;
+				}
+			}
+			return TRUE;
+		}
+	}
+#endif
 	edge_index = surface->first_edge_index;
 	do
 	{
@@ -2126,8 +2759,43 @@ static boolean collision_bsp_test_pill_new_recursive(
 	real t0,
 	real t1)
 {
+#ifdef HALO_LINUX
+	/* (perf/vita-collision-flat) the packed nodes, as bsp3d_test_pill_recursive */
+	struct collision_bsp_packed_node const *packed = data->packed;
+#endif
+
 	while (!(node_index & LONG_MIN))
 	{
+#ifdef HALO_LINUX
+		/* (the node's values read into locals: the packed node's or the
+		tag's, the walk below the same) */
+		struct { long plane_designator; long children[2]; } node_value, const *node = &node_value;
+		real distance, dot;
+
+		if (packed)
+		{
+			struct collision_bsp_packed_node const *packed_node = &packed[node_index];
+			real_point3d const *point = data->point;
+			real_vector3d const *vector = data->vector;
+
+			node_value.plane_designator = packed_node->plane_designator;
+			node_value.children[0] = packed_node->children[0];
+			node_value.children[1] = packed_node->children[1];
+			distance = (point->x*packed_node->n_i + point->y*packed_node->n_j + point->z*packed_node->n_k) - packed_node->d;
+			dot = vector->i*packed_node->n_i + vector->j*packed_node->n_j + vector->k*packed_node->n_k;
+		}
+		else
+		{
+			struct bsp3d_node const *tag_node = TAG_BLOCK_GET_ELEMENT(&data->bsp->bsp3d.nodes, node_index, struct bsp3d_node);
+			real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(&data->bsp->bsp3d.planes, tag_node->plane_designator, real_plane3d);
+
+			node_value.plane_designator = tag_node->plane_designator;
+			node_value.children[0] = tag_node->children[0];
+			node_value.children[1] = tag_node->children[1];
+			distance = plane3d_distance_to_point(plane, data->point);
+			dot = dot_product3d(data->vector, &plane->n);
+		}
+#else
 		struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(
 			&data->bsp->bsp3d.nodes,
 			node_index,
@@ -2138,6 +2806,7 @@ static boolean collision_bsp_test_pill_new_recursive(
 			real_plane3d);
 		real distance = plane3d_distance_to_point(plane, data->point);
 		real dot = dot_product3d(data->vector, &plane->n);
+#endif
 		real distance0 = dot*t0 + distance;
 		real distance1 = dot*t1 + distance;
 		boolean reaches_back =
@@ -2231,9 +2900,29 @@ static void bsp2d_test_sphere_recursive(
 			&data->bsp->bsp2d.nodes,
 			child_index,
 			struct bsp2d_node);
-		real distance = plane2d_distance_to_point(&node->plane, &data->center2d);
-		boolean reaches_first_child = distance <= data->radius;
-		boolean reaches_second_child = distance >= -data->radius;
+		real distance;
+		boolean reaches_first_child, reaches_second_child;
+
+#ifdef HALO_LINUX
+		/* (perf/vita-collision-flat) a hint: a child that is a node asked
+		for, a child that is a surface its record */
+		{
+			long child;
+
+			for (child = 0; child < 2; child++)
+			{
+				long index = node->child_indices[child];
+
+				if (!(index & LONG_MIN))
+					__builtin_prefetch(TAG_BLOCK_GET_ELEMENT(&data->bsp->bsp2d.nodes, index, struct bsp2d_node));
+				else if (index != NONE && data->flat)
+					__builtin_prefetch(collision_flat_surface_get(data->flat, index & LONG_MAX));
+			}
+		}
+#endif
+		distance = plane2d_distance_to_point(&node->plane, &data->center2d);
+		reaches_first_child = distance <= data->radius;
+		reaches_second_child = distance >= -data->radius;
 
 		if (reaches_first_child)
 			bsp2d_test_sphere_recursive(data, node->child_indices[0]);
@@ -2250,6 +2939,9 @@ static void bsp2d_test_sphere_recursive(
 
 static long collision_leaf_test_vector(
 	struct collision_bsp const *bsp,
+#ifdef HALO_LINUX
+	struct collision_flat_surfaces const *flat,
+#endif
 	short breakable_surface_count,
 	byte const *breakable_surface_flags,
 	real_point3d const *point,
@@ -2309,6 +3001,9 @@ static long collision_leaf_test_vector(
 			if (!test_surface ||
 				collision_surface_test_point(
 					bsp,
+#ifdef HALO_LINUX
+					flat,
+#endif
 					breakable_surface_count,
 					breakable_surface_flags,
 					surface_index,
@@ -2427,9 +3122,18 @@ static void bsp3d_test_sphere_recursive(
 	{
 		struct collision_bsp_packed_node const *node = &packed[node_index];
 		real_point3d const *center = data->center;
-		real distance = (center->x*node->n_i + center->y*node->n_j + center->z*node->n_k) - node->d;
-		boolean reaches_second_child = distance < data->radius;
-		boolean child_index = distance > -data->radius;
+		real distance;
+		boolean reaches_second_child, child_index;
+
+		/* (perf/vita-collision-flat) the children asked for while the plane
+		is measured (a hint: the vector walk's) */
+		if (node->children[0] >= 0)
+			__builtin_prefetch(&packed[node->children[0]]);
+		if (node->children[1] >= 0)
+			__builtin_prefetch(&packed[node->children[1]]);
+		distance = (center->x*node->n_i + center->y*node->n_j + center->z*node->n_k) - node->d;
+		reaches_second_child = distance < data->radius;
+		child_index = distance > -data->radius;
 
 		if (child_index && reaches_second_child)
 		{
@@ -2814,6 +3518,9 @@ static boolean collision_bsp_test_vector_recursive(
 		{
 			long surface_index = collision_leaf_test_vector(
 				data->bsp,
+#ifdef HALO_LINUX
+				data->flat,
+#endif
 				data->breakable_surface_count,
 				data->breakable_surface_flags,
 				data->point,
@@ -2881,9 +3588,36 @@ static boolean collision_surface_test_pill(
 		surface_index,
 		struct collision_surface);
 	long edge_index = surface->first_edge_index;
+#ifdef HALO_LINUX
+	/* (perf/vita-collision-flat) the surface's record (above): each entry's
+	edge tested as the ring's edge would be, with its values; the ring's
+	walk (below) when the surface has no record. The loop is the ring's
+	do-while: with a record, edge_index counts the record's entries and the
+	walk ends after the last */
+	struct collision_flat_surface const *flat = collision_flat_surface_get(data->flat, surface_index);
+	long flat_index = 0;
+#endif
 
 	do
 	{
+#ifdef HALO_LINUX
+		struct collision_edge const *edge = NULL;
+		boolean reverse = FALSE;
+		real_point3d const *point0, *point1;
+
+		if (flat)
+		{
+			point0 = &flat->vertices[flat_index].point;
+			point1 = &flat->vertices[flat_index + 1 < flat->count ? flat_index + 1 : 0].point;
+		}
+		else
+		{
+			edge = TAG_BLOCK_GET_ELEMENT(&data->bsp->edges, edge_index, struct collision_edge);
+			reverse = edge->surface_indices[1] == surface_index;
+			point0 = &TAG_BLOCK_GET_ELEMENT(&data->bsp->vertices, edge->vertex_indices[reverse], struct collision_vertex)->point;
+			point1 = &TAG_BLOCK_GET_ELEMENT(&data->bsp->vertices, edge->vertex_indices[!reverse], struct collision_vertex)->point;
+		}
+#else
 		struct collision_edge const *edge = TAG_BLOCK_GET_ELEMENT(
 			&data->bsp->edges,
 			edge_index,
@@ -2897,13 +3631,15 @@ static boolean collision_surface_test_pill(
 			&data->bsp->vertices,
 			edge->vertex_indices[!reverse],
 			struct collision_vertex);
+		real_point3d const *point0 = point0, *point1 = point1;
+#endif
 		real_vector3d edge_vector;
 		real t;
 		real edge_t;
 
-		vector_from_points3d(&vertex0->point, &vertex1->point, &edge_vector);
+		vector_from_points3d(point0, point1, &edge_vector);
 		if (pill_test_vector(
-				&vertex0->point,
+				point0,
 				&edge_vector,
 				data->radius,
 				data->point,
@@ -2916,9 +3652,9 @@ static boolean collision_surface_test_pill(
 			real_point3d pill_point;
 
 			data->result->t = t;
-			edge_point.x = edge_vector.i*edge_t + vertex0->point.x;
-			edge_point.y = edge_vector.j*edge_t + vertex0->point.y;
-			edge_point.z = edge_vector.k*edge_t + vertex0->point.z;
+			edge_point.x = edge_vector.i*edge_t + point0->x;
+			edge_point.y = edge_vector.j*edge_t + point0->y;
+			edge_point.z = edge_vector.k*edge_t + point0->z;
 			pill_point.x = data->vector->i*t + data->point->x;
 			pill_point.y = data->vector->j*t + data->point->y;
 			pill_point.z = data->vector->k*t + data->point->z;
@@ -2945,9 +3681,23 @@ static boolean collision_surface_test_pill(
 			hit = TRUE;
 		}
 
+#ifdef HALO_LINUX
+		if (flat)
+		{
+			/* (the next entry; the loop's test below ends the walk after the
+			last: edge_index left at the ring's first) */
+			if (++flat_index >= flat->count)
+				break;
+			continue;
+		}
+#endif
 		edge_index = edge->edge_indices[reverse];
 	}
-	while (edge_index != surface->first_edge_index);
+	while (edge_index != surface->first_edge_index
+#ifdef HALO_LINUX
+		|| flat
+#endif
+		);
 
 	return hit;
 }
@@ -2998,6 +3748,61 @@ static boolean bsp3d_test_pill_recursive(
 {
 	boolean hit = FALSE;
 
+#ifdef HALO_LINUX
+	/* (perf/vita-collision-flat) the packed nodes (collision_bsp_packed_nodes):
+	the same walk, each node and its plane in one line, the distance and the
+	dot product plane3d_distance_to_point's and dot_product3d's operations in
+	their order; the one child a node's reach stays on taken as the loop's
+	next turn */
+	struct collision_bsp_packed_node const *packed = data->packed;
+
+	while (packed && !(node_index & LONG_MIN))
+	{
+		struct collision_bsp_packed_node const *node = &packed[node_index];
+		real_point3d const *point = data->point;
+		real_vector3d const *vector = data->vector;
+		real distance0, dot, distance1;
+		boolean reaches_back, reaches_front;
+
+		if (node->children[0] >= 0)
+			__builtin_prefetch(&packed[node->children[0]]);
+		if (node->children[1] >= 0)
+			__builtin_prefetch(&packed[node->children[1]]);
+		distance0 = (point->x*node->n_i + point->y*node->n_j + point->z*node->n_k) - node->d;
+		dot = vector->i*node->n_i + vector->j*node->n_j + vector->k*node->n_k;
+		distance1 = dot + distance0;
+		reaches_back =
+			distance0 <= data->radius + BSP3D_TEST_PILL_EPSILON ||
+			distance1 <= data->radius + BSP3D_TEST_PILL_EPSILON;
+		reaches_front =
+			distance0 >= -data->radius - BSP3D_TEST_PILL_EPSILON ||
+			distance1 >= -data->radius - BSP3D_TEST_PILL_EPSILON;
+
+		if (reaches_back && reaches_front)
+		{
+			boolean front = dot > 0.f;
+
+			match_assert(
+				"c:\\halo\\SOURCE\\physics\\collision_bsp.c",
+				0x498,
+				data->stack_depth>=0 && data->stack_depth<MAXIMUM_BSP3D_DEPTH);
+			data->plane_stack[data->stack_depth++] = front ?
+				(node->plane_designator | LONG_MIN) :
+				(node->plane_designator & LONG_MAX);
+			if (bsp3d_test_pill_recursive(data, node->children[!front]))
+			{
+				hit = TRUE;
+			}
+			data->stack_depth--;
+			if (bsp3d_test_pill_recursive(data, node->children[front]))
+			{
+				hit = TRUE;
+			}
+			return hit;
+		}
+		node_index = node->children[reaches_front];
+	}
+#endif
 	if (!(node_index & LONG_MIN))
 	{
 		struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(
@@ -3126,6 +3931,9 @@ static boolean bsp3d_test_pill_recursive(
 							reference->root_index);
 						if (collision_surface_test_point(
 							data->bsp,
+#ifdef HALO_LINUX
+							data->flat,
+#endif
 							0,
 							NULL,
 							surface_index,
