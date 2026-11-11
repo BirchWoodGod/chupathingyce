@@ -4150,7 +4150,9 @@ void object_compute_node_matrices(
 			short next_sibling_node_index;
 #ifdef HALO_LINUX
 			/* (the node's three links: the packed copy's, or the tag's) */
-			struct model_node *node = node_links ? NULL : TAG_BLOCK_GET_ELEMENT(&model->nodes, node_stack_index, struct model_node);
+			/* (the tag node's address only - not read under packed links; kept non-NULL so a
+			merged reader of node-> still gets the right values) */
+			struct model_node *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_stack_index, struct model_node);
 			short node_parent = node_links ? node_links[node_stack_index][0] : node->parent_node_index;
 			short node_next_sibling = node_links ? node_links[node_stack_index][1] : node->next_sibling_node_index;
 			short node_first_child = node_links ? node_links[node_stack_index][2] : node->first_child_node_index;
