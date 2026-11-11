@@ -38,6 +38,11 @@ be played (mcc_content.h), looked at once a run: TRUE, and its level name
 (levels\test\mcc_bloodgulch\mcc_bloodgulch) in `mcc_level` (may be NULL).
 FALSE for any other name, or no such file. */
 boolean map_check_mcc_level(char const *level_name, char *mcc_level, long mcc_level_size);
+/* (1.2.0, owner Nov 11) the level to play for the Xbox multiplayer level `level_name`: MCC's copy of it when the
+Halo content folder has it and can play it - first, whatever the maps folder has -, unless paths.content_prefer is
+"xbox" (the 1.1 order), when MCC's copy stands in only for an Xbox map the maps folder lacks. TRUE and the MCC level
+in `mcc_level` (may be NULL); FALSE: the Xbox's level is played (or is missing, map_check) */
+boolean map_check_use_mcc(char const *level_name, char *mcc_level, long mcc_level_size);
 /* (cache_files.c) the Xbox level's file failed to load for its own fault -
 cut short past its header, damaged -: unusable from now on in the lists */
 void map_checks_unusable(char const *level_name);

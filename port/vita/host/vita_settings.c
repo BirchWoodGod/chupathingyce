@@ -211,6 +211,9 @@ them, the multiplayer maps first among the custom maps); there is no
 switch, and without one the Xbox maps alone. The page's lines say where
 the content is read from and what of it is played
 (port/linux/game/mcc_content.c, docs/mcc_cea_maps.md).
+"Files first" (HALO_CONTENT_PREFER, MCC by default): with both the MCC
+folder and the Xbox maps folder, MCC's files are used for everything it
+provides and the Xbox maps for what it lacks; "Xbox maps" is the order of 1.1.
 "PC map vehicles" (HALO_PC_MAP_VEHICLES, shown while PC maps is on): a
 Custom Edition map's vehicles in a game of this Vita's alone (split screen,
 offline, with or without bots; never a network game's): Xbox, the default,
@@ -1178,6 +1181,10 @@ static struct setting settings[] = {
 	{ "Halo content folder", "HALO_CONTENT_ROOT", 0, 4, { "auto", "ux0:data/mcc", "uma0:data/mcc", "imc0:data/mcc" },
 		{ "Found by itself", "ux0:data/mcc", "uma0:data/mcc", "imc0:data/mcc" },
 		"Your MCC folder with halo1 in it; only read. Default: project-ark/mcc", 0, PAGE_MAPS },
+	/* (1.2.0, owner Nov 11: with the Xbox maps folder and the MCC folder both there, MCC's files come first;
+	"Xbox maps" is the order of 1.1: custom_edition_cache_prefer_xbox) */
+	{ "Files first", "HALO_CONTENT_PREFER", 0, 2, { "mcc", "xbox" }, { "MCC", "Xbox maps" },
+		"With both folders: MCC's maps first, the Xbox maps for what it lacks", 0, PAGE_MAPS },
 	/* (a mod's Halo: CE Anniversary maps in ux0:data/haloce-vita/mods,
 	offered after the campaign's levels and played alone, offline:
 	port/linux/game/custom_edition_mods.c; off by default, and shown only

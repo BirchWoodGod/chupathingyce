@@ -5342,8 +5342,7 @@ static char const *h3_mp_xbox_level(short index)
 
 	if (index < 0 || index >= H3_MAP_COUNT)
 		return "";
-	if (map_check(h3_map_paths[index], NULL, 0) == _map_check_missing &&
-		map_check_mcc_level(h3_map_paths[index], mcc_levels[index], sizeof(mcc_levels[index])))
+	if (map_check_use_mcc(h3_map_paths[index], mcc_levels[index], sizeof(mcc_levels[index])))
 	{
 		return mcc_levels[index];
 	}

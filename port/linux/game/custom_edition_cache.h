@@ -219,6 +219,10 @@ void custom_edition_load_progress_set(
 /* whether the map loaded is MCC's own ui.map (an MCC-only install's menus) */
 boolean custom_edition_cache_mcc_menus(
 	void);
+/* whether the player wants the Xbox maps folder's files before MCC's (paths.content_prefer, HALO_CONTENT_PREFER
+"xbox"); the default, 1.2.0: MCC's first */
+boolean custom_edition_cache_prefer_xbox(
+	void);
 boolean custom_edition_cache_tags_loaded(
 	void);
 /* (port) whether scene packs (scene_packs.c) may be put beside the map

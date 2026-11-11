@@ -1520,7 +1520,7 @@ char **custom_edition_maps_level_list(
 	}
 	/* (port: an install from MCC alone - the Vita's Setup, automatic mode;
 	the recommended one - has none of the Xbox's multiplayer maps: each Xbox
-	level whose file is not there but whose MCC copy is (map_check_mcc_level,
+	level whose MCC copy is there (map_check_use_mcc: first, 1.2.0; with paths.content_prefer "xbox" only when its file is not,
 	as Forge, Command and FIREFIGHT play it) is that copy, in the Xbox
 	level's place - its name, picture and description the Xbox's -, and the
 	copy is not listed again after them; the Xbox layout's list is as it was) */
@@ -1533,8 +1533,7 @@ char **custom_edition_maps_level_list(
 		{
 			char mcc_level[64];
 
-			if (!globals->levels[level_index] || map_check(globals->levels[level_index], NULL, 0) != _map_check_missing ||
-				!map_check_mcc_level(globals->levels[level_index], mcc_level, sizeof(mcc_level)))
+			if (!globals->levels[level_index] || !map_check_use_mcc(globals->levels[level_index], mcc_level, sizeof(mcc_level)))
 			{
 				continue;
 			}

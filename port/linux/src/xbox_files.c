@@ -873,9 +873,20 @@ static int mcc_write_refused(const char *host_path)
 	return 1;
 }
 
+/* (port) paths.content_prefer / HALO_CONTENT_PREFER: TRUE for "xbox", the 1.1 order (the Xbox maps folder
+first); 1.2.0's default is MCC's files first (owner, Nov 11) */
+int platform_content_prefer_xbox(void)
+{
+	const char *setting = getenv("HALO_CONTENT_PREFER");
+
+	if (!setting)
+		setting = config_string("paths.content_prefer");
+	return setting && !strcasecmp(setting, "xbox");
+}
+
 /* (port) The Halo PC files the Halo 3 and OpenCE menus and Custom Edition
-maps read (bitmaps.map, loc.map, sounds.map): the maps folder's <name>.map
-when it is there, else the Halo content folder's own copy,
+maps read (bitmaps.map, loc.map, sounds.map): the Halo content folder's own copy,
+(MCC's first since 1.2.0; the maps folder's <name>.map with paths.content_prefer "xbox")
 halo1\maps\custom_edition\<name>.map (NOT halo1\maps\bitmaps.map, which is
 another file of the same name: MCC's own maps' pixels). `maps_directory` is
 the Xbox-style maps folder ("d:\maps\"). Into `path` (Xbox-style, the
@@ -890,14 +901,18 @@ int platform_halo_pc_resource_map(const char *maps_directory, const char *name, 
 		return 0;
 	snprintf(path, path_size, "%s%s.map", maps_directory ? maps_directory : "", name);
 	platform_translate_path(path, host, sizeof(host));
-	if (posix_stat(host, &information) == 0)
+	if (platform_content_prefer_xbox() && posix_stat(host, &information) == 0)
 		return 1;
 	if (!platform_mcc_root(NULL, 0))
-		return 0;
+		return posix_stat(host, &information) == 0;
 	snprintf(content, sizeof(content), "d:\\mcc\\halo1\\maps\\custom_edition\\%s.map", name);
 	platform_translate_path(content, host, sizeof(host));
 	if (posix_stat(host, &information) != 0)
-		return 0;
+	{
+		/* (MCC lacks it: the maps folder's, the fallback) */
+		platform_translate_path(path, host, sizeof(host));
+		return posix_stat(host, &information) == 0;
+	}
 	snprintf(path, path_size, "%s", content);
 	{
 		/* (said once for each file) */
@@ -909,7 +924,7 @@ int platform_halo_pc_resource_map(const char *maps_directory, const char *name, 
 		if (slot < 8 && !said[slot][0])
 		{
 			snprintf(said[slot], sizeof(said[slot]), "%s", name);
-			platform_log("content: Halo PC file %s.map: not in the maps folder, the Halo content folder's custom_edition one", name);
+			platform_log("content: Halo PC file %s.map: the Halo content folder's custom_edition one (MCC first; paths.content_prefer)", name);
 		}
 	}
 	return 1;

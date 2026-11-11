@@ -177,22 +177,32 @@ static void test_menu_source(void)
 	char path[64];
 	char stem[MCC_CONTENT_STEM_BYTES];
 
-	/* (no setting: the Xbox's when it is there, else MCC's, else the Xbox's error) */
-	CHECK(mcc_content_menu_source_choose(NULL, 1, 1, &reason) == _mcc_content_menu_source_xbox && reason);
-	CHECK(mcc_content_menu_source_choose("", 1, 0, NULL) == _mcc_content_menu_source_xbox);
-	CHECK(mcc_content_menu_source_choose("auto", 0, 1, &reason) == _mcc_content_menu_source_mcc && reason);
-	CHECK(mcc_content_menu_source_choose("AUTO", 1, 1, NULL) == _mcc_content_menu_source_xbox);
-	CHECK(mcc_content_menu_source_choose("", 0, 0, &reason) == _mcc_content_menu_source_xbox && reason);
+	/* (no setting, 1.2.0: MCC's when it is there and the Menu style plays on it, unless the Xbox order is asked
+	for; the Xbox's when MCC's is not there; with no Xbox one, MCC's whatever the style) args: setting, xbox_ui,
+	mcc_ui, prefer_xbox, mcc_menus_ok */
+	CHECK(mcc_content_menu_source_choose(NULL, 1, 1, 0, 1, &reason) == _mcc_content_menu_source_mcc && reason);
+	CHECK(mcc_content_menu_source_choose("", 1, 1, 0, 0, NULL) == _mcc_content_menu_source_xbox);
+	CHECK(mcc_content_menu_source_choose("", 1, 1, 1, 1, NULL) == _mcc_content_menu_source_xbox);
+	CHECK(mcc_content_menu_source_choose("", 1, 0, 0, 1, NULL) == _mcc_content_menu_source_xbox);
+	CHECK(mcc_content_menu_source_choose("auto", 0, 1, 0, 0, &reason) == _mcc_content_menu_source_mcc && reason);
+	CHECK(mcc_content_menu_source_choose("auto", 0, 1, 1, 0, NULL) == _mcc_content_menu_source_mcc);
+	CHECK(mcc_content_menu_source_choose("AUTO", 1, 1, 0, 1, NULL) == _mcc_content_menu_source_mcc);
+	CHECK(mcc_content_menu_source_choose("", 0, 0, 0, 1, &reason) == _mcc_content_menu_source_xbox && reason);
 	/* (xbox: never MCC's; mcc: MCC's when it is there, even with the Xbox's) */
-	CHECK(mcc_content_menu_source_choose("xbox", 0, 1, NULL) == _mcc_content_menu_source_xbox);
-	CHECK(mcc_content_menu_source_choose("xbox", 1, 1, NULL) == _mcc_content_menu_source_xbox);
-	CHECK(mcc_content_menu_source_choose("mcc", 1, 1, NULL) == _mcc_content_menu_source_mcc);
-	CHECK(mcc_content_menu_source_choose("MCC", 0, 1, NULL) == _mcc_content_menu_source_mcc);
-	CHECK(mcc_content_menu_source_choose("mcc", 1, 0, &reason) == _mcc_content_menu_source_xbox && reason);
-	CHECK(mcc_content_menu_source_choose("mcc", 0, 0, NULL) == _mcc_content_menu_source_xbox);
+	CHECK(mcc_content_menu_source_choose("xbox", 0, 1, 0, 1, NULL) == _mcc_content_menu_source_xbox);
+	CHECK(mcc_content_menu_source_choose("xbox", 1, 1, 0, 1, NULL) == _mcc_content_menu_source_xbox);
+	CHECK(mcc_content_menu_source_choose("mcc", 1, 1, 1, 0, NULL) == _mcc_content_menu_source_mcc);
+	CHECK(mcc_content_menu_source_choose("MCC", 0, 1, 0, 1, NULL) == _mcc_content_menu_source_mcc);
+	CHECK(mcc_content_menu_source_choose("mcc", 1, 0, 0, 1, &reason) == _mcc_content_menu_source_xbox && reason);
+	CHECK(mcc_content_menu_source_choose("mcc", 0, 0, 0, 1, NULL) == _mcc_content_menu_source_xbox);
 	/* (a setting that is nothing of these is auto) */
-	CHECK(mcc_content_menu_source_choose("what", 0, 1, NULL) == _mcc_content_menu_source_mcc);
-	CHECK(mcc_content_menu_source_choose("what", 1, 1, NULL) == _mcc_content_menu_source_xbox);
+	CHECK(mcc_content_menu_source_choose("what", 0, 1, 0, 0, NULL) == _mcc_content_menu_source_mcc);
+	CHECK(mcc_content_menu_source_choose("what", 1, 1, 0, 1, NULL) == _mcc_content_menu_source_mcc);
+	CHECK(mcc_content_menu_source_choose("what", 1, 1, 1, 1, NULL) == _mcc_content_menu_source_xbox);
+	/* (paths.content_prefer: "xbox" is the 1.1 order, anything else MCC first) */
+	CHECK(mcc_content_prefer_xbox_choose("xbox") && mcc_content_prefer_xbox_choose("XBOX"));
+	CHECK(!mcc_content_prefer_xbox_choose(NULL) && !mcc_content_prefer_xbox_choose("") && !mcc_content_prefer_xbox_choose("mcc") &&
+		!mcc_content_prefer_xbox_choose("auto") && !mcc_content_prefer_xbox_choose("what"));
 	/* (the bare name) */
 	CHECK(mcc_content_name_is_menu("ui") && mcc_content_name_is_menu("UI") && mcc_content_name_is_menu("d:\\maps\\ui"));
 	CHECK(!mcc_content_name_is_menu("ui2") && !mcc_content_name_is_menu("mcc_ui") && !mcc_content_name_is_menu("") &&

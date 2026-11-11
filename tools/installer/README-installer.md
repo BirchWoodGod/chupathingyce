@@ -66,7 +66,9 @@ right. Cancel asks first.
    - **Manual**: your Xbox disc image or game folder, the Halo Custom Edition
      installer or folder (required on the Vita, optional on PC), and on the
      Vita whether to convert the disc's movies. If MCC is not found, Manual is
-     selected and the page says why.
+     selected and the page says why. The game plays MCC's files first when
+     both are there (1.2.0; `paths.content_prefer`), so Manual is for players
+     without MCC, or who want the Xbox maps as the fallback beside it.
 5. **Destination.**
    - **Vita:** its address, as VitaShell shows it, with **Test connection**;
      the VPK; the folder the files are gathered in on their way (about 2.5 GB).
@@ -215,7 +217,7 @@ Files page; on the command line, the commands below.
      mcc/halo1/maps/a10.map ... d40.map         the campaign
      mcc/halo1/maps/beavercreek.map ...         the 19 multiplayer maps
      mcc/halo1/maps/bitmaps.map                 their pixels (MCC's own, 186 MB)
-     mcc/halo1/maps/ui.map                      MCC's menus (used only with no Xbox ui.map)
+     mcc/halo1/maps/ui.map                      MCC's menus (the ElDewrito/Halo 3 menus' map, the Xbox ui.map the fallback)
      mcc/halo1/maps/custom_edition/             Halo PC's bitmaps.map, loc.map, sounds.map
      mcc/halo1/sound/pc/sounds_adpcm.fsb        the classic sound effects (88 MB)
      mcc/halo1/sound/pc/lst/sounds_*.lst.bin    which sounds they are (the adpcm list is

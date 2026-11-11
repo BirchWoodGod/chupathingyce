@@ -5270,8 +5270,7 @@ char const *forge_map_path(
 		return NULL;
 	if (forge_maps[map_index].halo2)
 		return forge_maps[map_index].path;
-	if (map_check(forge_maps[map_index].path, NULL, 0) == _map_check_missing &&
-		map_check_mcc_level(forge_maps[map_index].path, mcc_levels[map_index], sizeof(mcc_levels[map_index])))
+	if (map_check_use_mcc(forge_maps[map_index].path, mcc_levels[map_index], sizeof(mcc_levels[map_index])))
 	{
 		return mcc_levels[map_index];
 	}
@@ -5344,7 +5343,7 @@ short forge_map_state(
 		short state = map_check(forge_maps[map_index].path, why, why_size);
 
 		/* (port: or MCC's own copy of it, forge_map_path) */
-		if (state == _map_check_missing && map_check_mcc_level(forge_maps[map_index].path, NULL, 0))
+		if (map_check_use_mcc(forge_maps[map_index].path, NULL, 0))
 		{
 			if (why && why_size > 0)
 				why[0] = 0;

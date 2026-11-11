@@ -29,6 +29,7 @@ over FTP while the game runs, which the next run sees.
 
 void platform_log(char const *format, ...);
 int halo_file_identity(const char *xbox_path, unsigned long *size, unsigned long *seconds, unsigned long *nanoseconds);
+int halo_content_library_found(void);
 
 /* (an Xbox map's header, cache_files_windows.c's struct cache_file_header) */
 #define MAP_CHECK_HEADER_SIZE 0x800UL
@@ -180,6 +181,18 @@ boolean map_check_mcc_level(char const *level_name, char *mcc_level, long mcc_le
 		return TRUE;
 	}
 	return FALSE;
+}
+
+/* (1.2.0, owner Nov 11: MCC's maps first, the Xbox maps folder the fallback) */
+boolean map_check_use_mcc(char const *level_name, char *mcc_level, long mcc_level_size)
+{
+	if (mcc_level && mcc_level_size > 0)
+		mcc_level[0] = 0;
+	if (!halo_content_library_found())
+		return FALSE;
+	if (!custom_edition_cache_prefer_xbox())
+		return map_check_mcc_level(level_name, mcc_level, mcc_level_size);
+	return map_check(level_name, NULL, 0) == _map_check_missing && map_check_mcc_level(level_name, mcc_level, mcc_level_size);
 }
 
 void map_checks_forget(void)

@@ -90,11 +90,13 @@ If the game finds no MCC (with `"auto"`), the log tells you, and the main
 menu shows "Halo MCC not found" (the Halo 3 menu: below the title; the
 original menu: in the corner, in turn with the version).
 
-The Xbox `maps/` folder and MCC can be used together. Priority, from first
-to last: the settings in `config.toml` (`paths.data`, `paths.content`,
-`paths.menu_source`), then the files of the Xbox `maps/` folder (`ui.map`
-for the menus, the Halo PC files), then the files of MCC. MCC's levels are
-always added to the lists. Refer to `docs/mcc_cea_maps.md`.
+The Xbox `maps/` folder and MCC can be used together. Priority since 1.2.0,
+from first to last: the settings in `config.toml` (`paths.data`,
+`paths.content`, `paths.menu_source`), then the files of MCC (its campaign
+and multiplayer maps, the Halo PC files, `ui.map` for the ElDewrito and
+Halo 3 menu styles), then the files of the Xbox `maps/` folder, for what MCC
+lacks. `paths.content_prefer = "xbox"` (`HALO_CONTENT_PREFER=xbox`) brings
+back the 1.1 order. Refer to `docs/mcc_cea_maps.md`.
 
 ### No game data
 

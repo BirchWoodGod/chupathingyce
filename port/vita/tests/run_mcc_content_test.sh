@@ -34,9 +34,13 @@
 #                 the Halo 3 menu reads are the content folder's
 #                 halo1/maps/custom_edition/ ones (not halo1/maps/bitmaps.map,
 #                 another file of the same name): the Halo 3 main menu comes up
-#      priority   both ui.maps there: the Xbox's is the menus' map; with
-#                 HALO_MENU_SOURCE=mcc (paths.menu_source) MCC's, and the
-#                 campaign still starts the Xbox's a10; with "xbox" and no
+#      priority   both ui.maps there (1.2.0, MCC first): Classic+ keeps the
+#      priomcc    Xbox's as the menus' map, ElDewrito (online) plays on MCC's
+#      prioxbox   HALO_CONTENT_PREFER=xbox: the Xbox's again
+#      stockmcc   both there: CAMPAIGN starts MCC's a10 (mods\mcc_a10)
+#      stockxbox  with HALO_CONTENT_PREFER=xbox the Xbox's a10
+#                 with HALO_MENU_SOURCE=mcc (paths.menu_source) MCC's, and the
+#                 campaign starts MCC's a10; with "xbox" and no
 #                 Xbox ui.map the menus' map is missing, not MCC's
 #      mccmenu    no Xbox file at all: MCC's ui.map is the menus' map
 #                 (menu_tags_loaded after it), the classic menu's six rows
@@ -239,7 +243,7 @@ case " $parts " in *" menu "*)
 				HALO_SAVE_ROOT="$dir/save" HALO_NO_VSYNC=1 HALO_FRAME_CAP=30 HALO_EXIT_AFTER="$run_seconds" \
 				HALO_FULLSCREEN=0 HALO_HIDDEN_WINDOW=1 HALO_NO_AUDIO=1 HALO_UPDATE_AUTO=false HALO_NET_ONLINE=false \
 				HALO_CONTENT_ROOT="$out/mccmenu_content" HALO_MENUS_FOLDER="$menus_folder" HALO_UI_LOG=2 \
-				HALO_TICK_THREAD=1 HALO_FRAME_TIMING=300 HALO_SCREENSHOT_DIR="$dir/shots" HALO_SCREENSHOT_EVERY=60 "$@" \
+				HALO_TICK_THREAD=1 HALO_HUB_START=last HALO_FRAME_TIMING=300 HALO_SCREENSHOT_DIR="$dir/shots" HALO_SCREENSHOT_EVERY=60 "$@" \
 				timeout -k 5 $((run_seconds + 120)) "$binary" > "$dir/run.log" 2>&1)
 			local code=$?
 			[ "$code" = 0 ] || fail "$name: the harness exited with $code ($dir/run.log)"
@@ -273,8 +277,8 @@ PY
 			! grep -aq "menus: Halo 3 screen h3/main/screen for ui.shell.main_menu.main_menu" "$(menu_log pcfiles)" ||
 			! grep -aq "ui: screen pc.h3.main.screen" "$(menu_log pcfiles)"; then
 			fail "pcfiles: the Halo 3 menu did not come up from the content folder's custom_edition files ($out/pcfiles)"
-		elif ! grep -aq "content: Halo PC file bitmaps.map: not in the maps folder, the Halo content folder's custom_edition one" "$(menu_log pcfiles)" ||
-			! grep -aq "content: Halo PC file loc.map: not in the maps folder, the Halo content folder's custom_edition one" "$(menu_log pcfiles)"; then
+		elif ! grep -aq "content: Halo PC file bitmaps.map: the Halo content folder's custom_edition one (MCC first; paths.content_prefer)" "$(menu_log pcfiles)" ||
+			! grep -aq "content: Halo PC file loc.map: the Halo content folder's custom_edition one (MCC first; paths.content_prefer)" "$(menu_log pcfiles)"; then
 			fail "pcfiles: bitmaps.map and loc.map were not the content folder's custom_edition ones ($out/pcfiles)"
 		elif ! picture_drawn "$out/pcfiles"; then
 			fail "pcfiles: no picture drawn ($out/pcfiles)"
@@ -282,23 +286,61 @@ PY
 			echo "pcfiles: the Xbox's ui.map and the Halo 3 menu, its Halo PC files MCC's custom_edition ones"
 		fi
 
-		# priority: both ui.maps there
+		# priority (1.2.0: MCC first): both ui.maps there. Classic+ cannot play on MCC's yet, so the Xbox's is the
+		# menus'; the ElDewrito and Halo 3 styles play on MCC's; HALO_CONTENT_PREFER=xbox is the 1.1 order
 		mrun priority 20 yes HALO_MENU_STYLE=classic "HALO_TEST_PAD=wait:150:3000"
 		if ! grep -aq "menus: the menu map is the Xbox's ui.map" "$(menu_debug priority)" ||
 			grep -aq "custom edition: loading 'd:.mcc.halo1.maps.ui.map'" "$(menu_debug priority)"; then
-			fail "priority: with both, the Xbox's ui.map was not the menus' ($out/priority)"
+			fail "priority: with both and Classic+, the Xbox's ui.map was not the menus' ($out/priority)"
 		else
-			echo "priority: both ui.maps there, the Xbox's is the menus'"
+			echo "priority: both ui.maps there, Classic+: the Xbox's is the menus'"
+		fi
+		mrun priomcc 20 yes HALO_MENU_STYLE=online "HALO_TEST_PAD=wait:150:3000"
+		if ! grep -aq "menus: the menu map is MCC's halo1.maps.ui.map (MCC's ui.map comes first" "$(menu_debug priomcc)" ||
+			! grep -aq "custom edition: loading 'd:.mcc.halo1.maps.ui.map'" "$(menu_debug priomcc)" ||
+			! grep -aq "content: MCC's files first, the Xbox maps folder's for what MCC lacks" "$(menu_debug priomcc)"; then
+			fail "priomcc: with both and ElDewrito, MCC's ui.map was not the menus' ($out/priomcc)"
+		elif ! picture_drawn "$out/priomcc"; then
+			fail "priomcc: no picture drawn ($out/priomcc)"
+		else
+			echo "priomcc: both ui.maps there, ElDewrito: MCC's is the menus' and a picture is drawn"
+		fi
+		mrun prioxbox 20 yes HALO_MENU_STYLE=online HALO_CONTENT_PREFER=xbox "HALO_TEST_PAD=wait:150:3000"
+		if ! grep -aq "menus: the menu map is the Xbox's ui.map" "$(menu_debug prioxbox)" ||
+			grep -aq "custom edition: loading 'd:.mcc.halo1.maps.ui.map'" "$(menu_debug prioxbox)" ||
+			! grep -aq "content: the Xbox maps folder's files first, MCC's for what it lacks" "$(menu_debug prioxbox)"; then
+			fail "prioxbox: HALO_CONTENT_PREFER=xbox did not give the Xbox's ui.map ($out/prioxbox)"
+		else
+			echo "prioxbox: HALO_CONTENT_PREFER=xbox: the Xbox's ui.map, the 1.1 order"
+		fi
+
+		# stock: both there, the campaign's a10 started by its Xbox name is MCC's (1.2.0); with
+		# HALO_CONTENT_PREFER=xbox the Xbox's
+		mrun stockmcc 40 yes HALO_MENU_STYLE=classic \
+			"HALO_TEST_PAD=wait:150:3000 a wait:150:4000 a wait:150:4000 a wait:150:5000 wait:150:25000"
+		if ! grep -aq "memory: loaded mods.mcc_a10" "$(menu_log stockmcc)" ||
+			grep -aq "memory: loaded levels.a10.a10" "$(menu_log stockmcc)"; then
+			fail "stockmcc: with both, Campaign did not start MCC's a10 ($out/stockmcc)"
+		else
+			echo "stockmcc: both there: CAMPAIGN starts MCC's a10 (mods\\mcc_a10), not the Xbox's"
+		fi
+		mrun stockxbox 40 yes HALO_MENU_STYLE=classic HALO_CONTENT_PREFER=xbox \
+			"HALO_TEST_PAD=wait:150:3000 a wait:150:4000 a wait:150:4000 a wait:150:5000 wait:150:25000"
+		if ! grep -aq "memory: loaded levels.a10.a10" "$(menu_log stockxbox)" ||
+			grep -aq "memory: loaded mods.mcc_a10" "$(menu_log stockxbox)"; then
+			fail "stockxbox: HALO_CONTENT_PREFER=xbox did not start the Xbox's a10 ($out/stockxbox)"
+		else
+			echo "stockxbox: HALO_CONTENT_PREFER=xbox: CAMPAIGN starts the Xbox's a10"
 		fi
 		mrun forced 40 yes HALO_MENU_SOURCE=mcc HALO_MENU_STYLE=classic \
 			"HALO_TEST_PAD=wait:150:3000 a wait:150:4000 a wait:150:4000 a wait:150:5000 wait:150:25000"
 		if ! grep -aq "menus: the menu map is MCC's halo1.maps.ui.map (paths.menu_source is mcc)" "$(menu_debug forced)" ||
 			! grep -aq "custom edition: loading 'd:.mcc.halo1.maps.ui.map'" "$(menu_debug forced)"; then
 			fail "forced: paths.menu_source=mcc did not make MCC's ui.map the menus' ($out/forced)"
-		elif ! grep -aq "memory: loaded levels.a10.a10" "$(menu_log forced)"; then
-			fail "forced: Campaign, the difficulty did not start the Xbox's a10 ($out/forced)"
+		elif ! grep -aq "memory: loaded mods.mcc_a10" "$(menu_log forced)"; then
+			fail "forced: Campaign, the difficulty did not start MCC's a10 ($out/forced)"
 		else
-			echo "forced: paths.menu_source=mcc with the Xbox's files there: MCC's menus, the Xbox's a10 started from them"
+			echo "forced: paths.menu_source=mcc with the Xbox's files there: MCC's menus, MCC's a10 started from them"
 		fi
 		mrun xboxonly 15 no HALO_MENU_SOURCE=xbox HALO_MENU_STYLE=classic
 		if grep -aq "custom edition: loading 'd:.mcc.halo1.maps.ui.map'" "$(menu_debug xboxonly)" ||
