@@ -8115,6 +8115,13 @@ H2_ALIGN void h2_ai_actor_orders(
 		actor->orders.combat.use_manual_target_point = TRUE;
 		actor->orders.combat.target_point = c->look_point;
 		actor->orders.combat.throw_grenade = FALSE;
+		/* (aimed at the fire target, as this engine's command lists' shoot-at
+		(action_obey.c): actor_combat.c fires only while the look is on the
+		target - looking at the point it held fire as "wrong target", and
+		08b's Johnson never fired the shots that take Tartarus's shield
+		down: the last fight could not be won) */
+		actor->orders.look.primary_priority = _primary_priority_locked_aiming;
+		actor->orders.look.primary_direction.type = _direction_specification_target;
 	}
 	else if ((c->flags & CS_SHOOT) && (c->flags & CS_TARGETING))
 		actor->orders.combat.shoot_at_target = TRUE;
