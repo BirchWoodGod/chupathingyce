@@ -841,10 +841,32 @@ extern void qsort(void *base, size_t count, size_t size, int (*compare)(const vo
 extern double atof(const char *text);
 extern double floor(double value);
 
+/* (perf/vita-gpu-effects) HALO_RENDER_PROFILE=1: the decal passes' split,
+every 300 frames - each cluster's sort, the decals' loop (state, vertices
+gathered), the batches' draws - and the cluster lists walked */
+unsigned long long vita_host_time_us(void);
+static int decal_split_enabled = -1;
+static unsigned long long decal_split_us[3];
+static unsigned long decal_split_calls, decal_split_frames;
+#define DECAL_SPLIT_NOW() (decal_split_enabled > 0 ? vita_host_time_us() : 0)
+
 void halo_decal_stats_frame(void)
 {
 	static int enabled = -1;
 
+	if (decal_split_enabled < 0)
+	{
+		const char *setting = getenv("HALO_RENDER_PROFILE");
+
+		decal_split_enabled = setting && atoi(setting) && vita_host_time_us;
+	}
+	if (decal_split_enabled > 0 && ++decal_split_frames % 300 == 0)
+	{
+		platform_log("decals-split (ms/frame): sort %.3f decals %.3f draws %.3f; %.1f cluster lists a frame",
+			decal_split_us[0] / 300000.0, decal_split_us[1] / 300000.0, decal_split_us[2] / 300000.0, decal_split_calls / 300.0);
+		memset(decal_split_us, 0, sizeof(decal_split_us));
+		decal_split_calls = 0;
+	}
 	if (enabled < 0)
 	{
 		const char *setting = getenv("HALO_DECAL_STATS");
@@ -1102,6 +1124,8 @@ static long decal_sort_cluster(long decal_index)
 
 static void decal_batch_flush(void)
 {
+	unsigned long long split_at = decal_batch_quads > 0 ? DECAL_SPLIT_NOW() : 0;
+
 	if (decal_batch_quads > 0)
 	{
 		decal_stats_draws++;
@@ -1128,6 +1152,8 @@ static void decal_batch_flush(void)
 			rasterizer_frame_statistics.decal_draw_count++;
 	}
 	decal_batch_quads = 0;
+	if (split_at)
+		decal_split_us[2] += vita_host_time_us() - split_at;
 }
 
 static void decal_batch_ensure(void)
@@ -1186,11 +1212,22 @@ void _rasterizer_decals_draw(
 
 	decal_index = decal_get_first_decal_index(cluster_index, local_layer);
 #ifdef HALO_LINUX
+	unsigned long long split_at = decal_index != NONE ? DECAL_SPLIT_NOW() : 0;
+	unsigned long long split_draws = decal_split_us[2];
+
+	decal_split_calls++;
 	/* the cluster's decals in batch order (decal_sort_cluster) */
 	decal_sorted_count = decal_sort_cluster(decal_index);
 	decal_sorted_cursor = 0;
 	if (decal_sorted_count > 0)
 		decal_index = decal_sorted[0].decal_index;
+	if (split_at)
+	{
+		unsigned long long now = vita_host_time_us();
+
+		decal_split_us[0] += now - split_at;
+		split_at = now;
+	}
 #endif
 	while (decal_index != NONE)
 	{
@@ -1530,6 +1567,9 @@ void _rasterizer_decals_draw(
 #ifdef HALO_LINUX
 	decal_batch_flush();
 	decal_batch_open = FALSE;
+	/* (the loop's time less the draws made in it) */
+	if (split_at)
+		decal_split_us[1] += vita_host_time_us() - split_at - (decal_split_us[2] - split_draws);
 #endif
 
 	return;
