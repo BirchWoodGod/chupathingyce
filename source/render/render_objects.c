@@ -444,6 +444,12 @@ enum
 	_objects_profile_lighting,
 	_objects_profile_widgets,
 	_objects_profile_shadow_pass,
+	/* (perf/ce-fights-30) the shadow pass's parts: each shadow's begin (its
+	target and states), the structure's surfaces found and drawn under it,
+	and the end (the shadow map's blur, rasterizer_environment_shadow_end) */
+	_objects_profile_shadow_begin,
+	_objects_profile_shadow_structure,
+	_objects_profile_shadow_end,
 	NUMBER_OF_OBJECTS_PROFILE_SLOTS
 };
 static unsigned long long objects_profile_us[NUMBER_OF_OBJECTS_PROFILE_SLOTS];
@@ -530,12 +536,14 @@ void render_objects(
 		long long walk = (long long)objects_profile_us[_objects_profile_objects] - (long long)objects_profile_us[_objects_profile_models] -
 			(long long)objects_profile_us[_objects_profile_lighting] - (long long)objects_profile_us[_objects_profile_widgets];
 
-		platform_log("objects-profile (ms/frame): find %.2f first_person %.2f objects %.2f (models %.2f, lighting %.2f, widgets %.2f, walk %.2f; light refresh in both passes %.2f) | shadow pass %.2f (models %.2f) | %.1f objects, %.1f models, %.1f shadow models a frame | %s",
+		platform_log("objects-profile (ms/frame): find %.2f first_person %.2f objects %.2f (models %.2f, lighting %.2f, widgets %.2f, walk %.2f; light refresh in both passes %.2f) | shadow pass %.2f (models %.2f, begins %.2f, structure %.2f, ends %.2f) | %.1f objects, %.1f models, %.1f shadow models a frame | %s",
 			objects_profile_us[_objects_profile_find] * per, objects_profile_us[_objects_profile_first_person] * per,
 			objects_profile_us[_objects_profile_objects] * per, objects_profile_us[_objects_profile_models] * per,
 			objects_profile_us[_objects_profile_lighting] * per, objects_profile_us[_objects_profile_widgets] * per, walk * per,
 			objects_profile_us[_objects_profile_refresh] * per,
 			objects_profile_us[_objects_profile_shadow_pass] * per, objects_profile_us[_objects_profile_shadow_models] * per,
+			objects_profile_us[_objects_profile_shadow_begin] * per, objects_profile_us[_objects_profile_shadow_structure] * per,
+			objects_profile_us[_objects_profile_shadow_end] * per,
 			timed ? (double)objects_profile_objects / timed : 0.0, timed ? (double)objects_profile_models / timed : 0.0,
 			timed ? (double)objects_profile_shadow_models / timed : 0.0, mark.note);
 		memset(objects_profile_us, 0, sizeof(objects_profile_us));
@@ -1752,14 +1760,26 @@ static void render_object_shadow_end(
 	shadow_volume_bounds.z1 = shadow_volume_bounds.z1 * data->shadow_bounding_radius +
 		data->shadow_matrix.position.z;
 
+#ifdef HALO_LINUX
+	{
+	unsigned long long before = objects_profile_now();
+#endif
 	structure_render_shadow(
 		&data->shadow_matrix.position,
 		data->shadow_bounding_radius * 4.f,
 		&shadow_volume_bounds,
 		NUMBER_OF_SHADOW_VOLUME_PLANES,
 		shadow_volume_planes);
+#ifdef HALO_LINUX
+	OBJECTS_PROFILE_ADD(_objects_profile_shadow_structure, before);
+	before = objects_profile_now();
+#endif
 
 	rasterizer_environment_shadow_end();
+#ifdef HALO_LINUX
+	OBJECTS_PROFILE_ADD(_objects_profile_shadow_end, before);
+	}
+#endif
 
 	return;
 }
@@ -2133,7 +2153,15 @@ static void render_object(
 				size_fraction = PIN(size_fraction, 0.f, 1.f);
 				darkness_fraction = PIN(darkness_fraction, 0.f, 1.f);
 
+#ifdef HALO_LINUX
+				unsigned long long shadow_begin_before = objects_profile_now();
+				boolean shadow_begun = render_object_shadow_begin(data, darkness_fraction * size_fraction);
+
+				OBJECTS_PROFILE_ADD(_objects_profile_shadow_begin, shadow_begin_before);
+				if (shadow_begun)
+#else
 				if (render_object_shadow_begin(data, darkness_fraction * size_fraction))
+#endif
 				{
 					render_object_list(data, NULL, data->object_index);
 					render_object_shadow_end(data);
