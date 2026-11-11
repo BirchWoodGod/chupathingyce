@@ -25,6 +25,7 @@ objects_phases.h) */
 (object_bounds_cache.c) */
 #include "object_bounds_cache.h"
 #include "native_switch.h"
+#include "h2_render_only.h"
 #include <stdlib.h>
 void platform_log(const char *format, ...);
 #define OBJECT_STEP_BEGIN(phase) HALO_OBJECTS_PHASE_PUSH(phase)
@@ -3654,6 +3655,11 @@ void object_compute_node_matrices(
 
 		world_relative = FALSE;
 
+#ifdef HALO_LINUX
+		/* (perf/vita-native-2) an object not drawn: its render-only nodes'
+		keyframes not decoded, here to the interpolation (h2_render_only.c) */
+		h2_render_only_begin(object_index, object->definition_index);
+#endif
 		OBJECT_STEP_BEGIN(_objects_phase_nodes_anim);
 		if (object->object.animation.animation_graph_index!=NONE)
 		{
@@ -3794,6 +3800,9 @@ void object_compute_node_matrices(
 				object->object.animation.interpolation_frame_index,
 				object->object.animation.interpolation_frame_count);
 		}
+#ifdef HALO_LINUX
+		h2_render_only_end();
+#endif
 
 		if (!world_relative)
 		{

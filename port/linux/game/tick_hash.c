@@ -174,6 +174,8 @@ int halo_tick_hash_light_render_fields(long *saved, int maximum, int restore);
 static int mask = -1;
 static int mask_free = -1;
 static int mask_frames = -1;
+static int mask_render_only = -1;
+void h2_render_only_hash(int restore);
 #define MAXIMUM_SAVED_PARTICLE_FRAMES 8192
 static long saved_particle_frames[MAXIMUM_SAVED_PARTICLE_FRAMES];
 
@@ -373,6 +375,14 @@ void halo_tick_hash_after_tick(void)
 		saved_render_state_count = halo_tick_hash_object_render_states(saved_render_states, MAXIMUM_SAVED_MARKS, 0);
 		saved_light_field_count = halo_tick_hash_light_render_fields(saved_light_fields, MAXIMUM_SAVED_LIGHT_FIELDS, 0);
 	}
+	/* (perf/vita-native-2) HALO_TICK_HASH_MASK_RENDER_ONLY=1: the objects'
+	Halo 2 render-only nodes (orientations and matrices) hashed as zeros -
+	what HALO_H2_RENDER_ONLY leaves unsampled for objects not drawn, and
+	nothing else reads (h2_render_only.c) */
+	if (mask_render_only < 0)
+		mask_render_only = getenv("HALO_TICK_HASH_MASK_RENDER_ONLY") ? atoi(getenv("HALO_TICK_HASH_MASK_RENDER_ONLY")) : 0;
+	if (mask_render_only)
+		h2_render_only_hash(0);
 	halo_game_state_range(&base, &size);
 	halo_game_state_gpu_range(&gpu_base, &gpu_size);
 	time = game_time_get();
@@ -509,6 +519,8 @@ void halo_tick_hash_after_tick(void)
 		halo_tick_hash_object_render_states(saved_render_states, saved_render_state_count, 1);
 		halo_tick_hash_light_render_fields(saved_light_fields, saved_light_field_count, 1);
 	}
+	if (mask_render_only)
+		h2_render_only_hash(1);
 	if ((time & 63) == 0)
 	{
 		fflush(file);

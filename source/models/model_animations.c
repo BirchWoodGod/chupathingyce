@@ -153,6 +153,14 @@ symbols in this file:
 #include "models/models.h"
 #include "models/model_definitions.h"
 #include "objects/objects.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h"
+#include "h2_render_only.h"
+#define RENDER_ONLY_SKIPPED(node_index) \
+	(h2_render_only_skip_mask && (node_index) > 0 && (node_index) < 64 && \
+	(h2_render_only_skip_mask >> (node_index) & 1) && halo_epoch_mutator_alone_inline() && \
+	(h2_render_only_census[2]++, 1))
+#endif
 
 /* ---------- constants */
 
@@ -1916,6 +1924,7 @@ static struct aiming_frame_block const *aiming_frame_block_get(
 	struct aiming_frame_block *block;
 	unsigned long slot, rotation_flags = 0;
 	short node_index, rotation_index = 0;
+	unsigned long long skip_mask;
 
 	if (!aiming_keyframe_cache_mode() || !aiming_frame_blocks_on() || aiming_ab_off || !halo_epoch_mutator_alone_inline())
 		return NULL;
@@ -1931,6 +1940,9 @@ static struct aiming_frame_block const *aiming_frame_block_get(
 		return block;
 	block->valid = 0;
 	memset(block->kept, 0, sizeof(block->kept));
+	/* (perf/vita-native-2) a block is every object's: decoded whole */
+	skip_mask = h2_render_only_skip_mask;
+	h2_render_only_skip_mask = 0;
 	for (node_index = 0; node_index<animation->node_count; node_index++)
 	{
 		if (!(node_index&(LONG_BITS-1)))
@@ -1940,7 +1952,10 @@ static struct aiming_frame_block const *aiming_frame_block_get(
 			real_quaternion *rotation;
 
 			if (rotation_index >= AIMING_FRAME_ROTATIONS)
+			{
+				h2_render_only_skip_mask = skip_mask;
 				return NULL;
+			}
 			rotation = &block->rotation[rotation_index];
 			animation_get_keyframe_rotation(animation, (real)frame, rotation_index, node_index, rotation);
 			if (!(rotation->v.i == 0.0f && rotation->v.j == 0.0f && rotation->v.k == 0.0f && rotation->w == 1.0f))
@@ -1949,6 +1964,7 @@ static struct aiming_frame_block const *aiming_frame_block_get(
 		}
 		rotation_flags >>= 1;
 	}
+	h2_render_only_skip_mask = skip_mask;
 	block->animation = animation;
 	block->frame = frame;
 	block->generation = halo_map_generation;
@@ -2458,6 +2474,16 @@ static void animation_get_keyframe_rotation(
 	short node_index,
 	real_quaternion *rotation)
 {
+#ifdef HALO_LINUX
+	/* (perf/vita-native-2) a render-only node of an object not drawn: not
+	decoded (h2_render_only.c; an identity, which no cache here keeps) */
+	if (RENDER_ONLY_SKIPPED(node_index))
+	{
+		rotation->v.i = rotation->v.j = rotation->v.k = 0.0f;
+		rotation->w = 1.0f;
+		return;
+	}
+#endif
 	byte *data = tag_data_get_pointer(&animation->data, animation->compressed_data_offset, 0);
 	struct compressed_animation_header const *header = (struct compressed_animation_header const *)data;
 	struct compressed_quaternion_6byte const *default_rotations;
@@ -2606,6 +2632,15 @@ static void animation_get_keyframe_translation(
 	short node_index,
 	real_point3d *translation)
 {
+#ifdef HALO_LINUX
+	/* (perf/vita-native-2) a render-only node of an object not drawn: not
+	decoded (h2_render_only.c; an identity, which no cache here keeps) */
+	if (RENDER_ONLY_SKIPPED(node_index))
+	{
+		translation->x = translation->y = translation->z = 0.0f;
+		return;
+	}
+#endif
 	byte *data = tag_data_get_pointer(&animation->data, animation->compressed_data_offset, 0);
 	struct compressed_animation_header const *header = (struct compressed_animation_header const *)data;
 	real_point3d const *default_translations;
@@ -2745,6 +2780,15 @@ static void animation_get_keyframe_scale(
 	short node_index,
 	real *scale)
 {
+#ifdef HALO_LINUX
+	/* (perf/vita-native-2) a render-only node of an object not drawn: not
+	decoded (h2_render_only.c; an identity, which no cache here keeps) */
+	if (RENDER_ONLY_SKIPPED(node_index))
+	{
+		*scale = 1.0f;
+		return;
+	}
+#endif
 	byte *data = tag_data_get_pointer(&animation->data, animation->compressed_data_offset, 0);
 	struct compressed_animation_header const *header = (struct compressed_animation_header const *)data;
 	real const *default_scales;

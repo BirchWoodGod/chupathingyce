@@ -643,8 +643,10 @@ void scenario_tags_unload(
 	{
 		extern void h2_sounds_unloaded(void);
 		extern void h2_dialogue_dispose(void);
+		extern void h2_render_only_dispose(void);
 
 		h2_dialogue_dispose();
+		h2_render_only_dispose();
 		h2_sounds_unloaded();
 	}
 #endif

@@ -724,6 +724,17 @@ static void find_rendered_objects(
 		}
 		render_object_globals.rendered_object_count = to;
 	}
+	/* (perf/vita-native-2) what is drawn: the tick samples the render-only
+	nodes of these (port/linux/game/h2_render_only.c) */
+	{
+		extern void h2_render_only_frame_begin(void);
+		extern void h2_render_only_drawn(long object_index);
+		short index;
+
+		h2_render_only_frame_begin();
+		for (index = 0; index < render_object_globals.rendered_object_count; index++)
+			h2_render_only_drawn(render_object_globals.rendered_object_indices[index]);
+	}
 #endif
 
 	if (render_object_globals.rendered_object_count == MAXIMUM_RENDERED_OBJECTS &&
