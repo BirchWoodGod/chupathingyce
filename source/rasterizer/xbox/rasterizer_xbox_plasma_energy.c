@@ -41,6 +41,9 @@ symbols in this file:
  * Keep the stock D3DINLINE definition: the real calls below make VC7 emit
  * the target's complete wrapper bodies. */
 #include <xtl.h>
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 /* ---------- constants */
 
@@ -410,7 +413,7 @@ void rasterizer_plasma_energy_draw(
 			unsigned long magic;
 
 			csmemcpy(&magic, tag + 0x40, sizeof(magic));
-			if (magic == 0x48325053UL && halo_custom_fragment_program && !getenv("HALO_H2_PLASMA_SHIELD_OFF"))
+			if (magic == 0x48325053UL && halo_custom_fragment_program && !HALO_ENV_ONCE("HALO_H2_PLASMA_SHIELD_OFF"))
 			{
 				float uniforms[4][4];
 				float color[3], glancing[3];
@@ -459,10 +462,10 @@ void rasterizer_plasma_energy_draw(
 						}
 					}
 				}
-				uniforms[3][0] = getenv("HALO_H2_PLASMA_SHIELD_DEBUG") ? (float)atoi(getenv("HALO_H2_PLASMA_SHIELD_DEBUG")) : 0.0f;
+				uniforms[3][0] = HALO_ENV_ONCE("HALO_H2_PLASMA_SHIELD_DEBUG") ? (float)atoi(HALO_ENV_ONCE("HALO_H2_PLASMA_SHIELD_DEBUG")) : 0.0f;
 				uniforms[3][1] = 1.0f;
-				uniforms[3][2] = getenv("HALO_H2_PLASMA_SHIELD_ALPHA") ? 0.0f : 1.0f;
-				if (getenv("HALO_H2_PLASMA_SHIELD_LOG"))
+				uniforms[3][2] = HALO_ENV_ONCE("HALO_H2_PLASMA_SHIELD_ALPHA") ? 0.0f : 1.0f;
+				if (HALO_ENV_ONCE("HALO_H2_PLASMA_SHIELD_LOG"))
 				{
 					static long logged = 0;
 

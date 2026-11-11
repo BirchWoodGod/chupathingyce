@@ -112,6 +112,9 @@ symbols in this file:
 #include <stddef.h>
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
+#ifdef HALO_LINUX
 boolean h2_damage_rules(void); /* port: port/linux/game/h2_damage.c */
 #endif
 
@@ -1282,7 +1285,7 @@ void player_effect_start(
 			cut flashed the whole frame red - 01b's intro; Halo CE's levels
 			unchanged) */
 			if (h2_damage_rules() && cinematic_in_progress() &&
-				!getenv("HALO_H2_CINEMATIC_DAMAGE_FLASH"))
+				!HALO_ENV_ONCE("HALO_H2_CINEMATIC_DAMAGE_FLASH"))
 			{
 				screen_flash = NULL;
 			}

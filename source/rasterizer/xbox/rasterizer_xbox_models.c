@@ -1042,7 +1042,7 @@ static void rasterizer_model_prt_constants(
 	constants[3] = 1.0f;
 	D3DDevice_SetVertexShaderConstant(50 - 96, constants, 1);
 	rasterizer_model_prt_on = TRUE;
-	if (getenv("HALO_H2_DEBUG_PRT"))
+	if (HALO_ENV_ONCE("HALO_H2_DEBUG_PRT"))
 	{
 		static long logged = 0;
 

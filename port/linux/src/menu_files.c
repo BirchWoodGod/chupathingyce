@@ -31,6 +31,9 @@ file and line, and then no file is used: the game keeps its own menus.
 #ifndef HALO_VITA
 #include <unistd.h>
 #endif
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 #define MAXIMUM_DEPTH 32
 /* (the platform's clock, in microseconds: the Vita's host, posix_profile.c) */
@@ -1152,7 +1155,7 @@ void halo_menus_preload(void)
 default since 1.1.1, the owner's call) */
 int halo_menu_style_halo3(void)
 {
-	char const *style = getenv("HALO_MENU_STYLE");
+	char const *style = HALO_ENV_ONCE("HALO_MENU_STYLE");
 
 	return !style || (strcmp(style, "classic") != 0 && strcmp(style, "original") != 0);
 }
@@ -1163,7 +1166,7 @@ features. Classic, "original": the Xbox menus as they shipped, the port's
 features in the settings panel alone; owner, insider.25) */
 int halo_menu_style_classic_plus(void)
 {
-	char const *style = getenv("HALO_MENU_STYLE");
+	char const *style = HALO_ENV_ONCE("HALO_MENU_STYLE");
 
 	/* (1.2.0, owner Nov 5: Classic, "original", is no choice any more - a saved one is Classic+, written so
 	once at the main menu: menu_functions.c menu_style_update) */
@@ -1181,8 +1184,8 @@ int halo_menu_style_original(void)
 place of those it has, menu_tags.c menu_tags_online) */
 int halo_menu_style_online(void)
 {
-	char const *style = getenv("HALO_MENU_STYLE");
-	char const *halo3 = getenv("HALO_MENU_HALO3");
+	char const *style = HALO_ENV_ONCE("HALO_MENU_STYLE");
+	char const *halo3 = HALO_ENV_ONCE("HALO_MENU_HALO3");
 
 	/* (ElDewrito replaced the Halo 3 style, insider.25: the default; the
 	Halo 3 set's own look only as HALO_MENU_STYLE=halo3 says outright - a

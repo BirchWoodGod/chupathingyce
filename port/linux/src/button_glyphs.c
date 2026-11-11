@@ -32,6 +32,9 @@ type, a PlayStation's), "keyboard", "xbox", "xbox_one" or "playstation".
 
 #include <stdlib.h>
 #include <string.h>
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 int halo_button_glyph(short gamepad_button, int menus);
 
@@ -162,7 +165,7 @@ int halo_button_icons_shown(void)
 {
 	/* (the file's value, read once; the variable each time: @set) */
 	static const char *configured;
-	const char *value = getenv("HALO_BUTTON_ICONS");
+	const char *value = HALO_ENV_ONCE("HALO_BUTTON_ICONS");
 
 	if (!value || !*value)
 	{

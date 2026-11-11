@@ -1083,7 +1083,7 @@ static long biped_melee_find_target(
 			continue;
 		}
 		biped_melee_measure(biped_index, player->unit_index, &biped->unit.aiming_vector, &yaw, &pitch, &gap);
-		if (getenv("HALO_LOG_LUNGES"))
+		if (HALO_ENV_ONCE("HALO_LOG_LUNGES"))
 		{
 			void platform_log(char const *format, ...);
 
@@ -1154,7 +1154,7 @@ static void biped_melee_move_begin(
 		return;
 	/* (debug, a comparison: HALO_H2_NO_MELEE_SLIDE=1, a melee does not
 	slide - the lunge still moves) */
-	if (!fast && getenv("HALO_H2_NO_MELEE_SLIDE"))
+	if (!fast && HALO_ENV_ONCE("HALO_H2_NO_MELEE_SLIDE"))
 		return;
 	csmemset(&biped_melees[slot].move, 0, sizeof(biped_melees[slot].move));
 	biped_melees[slot].move.fast = fast;
@@ -1319,7 +1319,7 @@ static boolean biped_melee_move_velocity(
 	biped_melees[slot].move_done = melee_move_plan(&biped_melees[slot].move, measured, &target_velocity, &target_point, gap,
 		&biped->unit.aiming_vector, &current, &position, &result);
 	scale_vector3d(&result, MELEE_MOVE_SECONDS_PER_TICK, velocity);
-	if (getenv("HALO_LOG_LUNGES"))
+	if (HALO_ENV_ONCE("HALO_LOG_LUNGES"))
 	{
 		void platform_log(char const *format, ...);
 
@@ -1353,7 +1353,7 @@ static void biped_melee_move_finish(
 	{
 		return;
 	}
-	if (getenv("HALO_LOG_LUNGES"))
+	if (HALO_ENV_ONCE("HALO_LOG_LUNGES"))
 	{
 		void platform_log(char const *format, ...);
 
@@ -1546,7 +1546,7 @@ static void biped_lunge_begin(
 		biped_melees[slot].variant = NONE;
 		biped_melees[slot].airborne = FALSE;
 	}
-	if (getenv("HALO_LOG_LUNGES"))
+	if (HALO_ENV_ONCE("HALO_LOG_LUNGES"))
 	{
 		void platform_log(char const *format, ...);
 
@@ -1589,7 +1589,7 @@ static boolean biped_h2_melee_begin(
 		target_index = biped_lunge_find_target(biped_index, weapon_definition, &distance);
 		if (target_index!=NONE && distance<=BIPED_LUNGE_MINIMUM_DISTANCE)
 			target_index = NONE;
-		if (getenv("HALO_LOG_LUNGES"))
+		if (HALO_ENV_ONCE("HALO_LOG_LUNGES"))
 		{
 			void platform_log(char const *format, ...);
 			short local_player_index = unit_get_local_player_index(biped_index);
@@ -1664,7 +1664,7 @@ static boolean biped_h2_melee_begin(
 	}
 	biped->biped.player_melee_ticks = (char)ticks;
 	biped->biped.player_melee_attack_tick = (char)attack;
-	if (getenv("HALO_LOG_LUNGES"))
+	if (HALO_ENV_ONCE("HALO_LOG_LUNGES"))
 	{
 		void platform_log(char const *format, ...);
 

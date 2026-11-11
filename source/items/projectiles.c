@@ -806,7 +806,7 @@ boolean projectile_update(
 	}
 
 	if (projectile_grenade_log == 0)
-		projectile_grenade_log = getenv("HALO_H2_GRENADE_LOG") ? 1 : -1;
+		projectile_grenade_log = HALO_ENV_ONCE("HALO_H2_GRENADE_LOG") ? 1 : -1;
 	if (projectile_grenade_log > 0 && definition->projectile.timer_upper_bound > 0.0f)
 		platform_log("grenade: trace projectile %ld tick %ld pos %.3f %.3f %.3f vel %.4f %.4f %.4f%s%s", projectile_index, (long)game_time_get(),
 			projectile->object.position.x, projectile->object.position.y, projectile->object.position.z,
