@@ -143,17 +143,253 @@ static unsigned short forge_mode_base_letters(
 	return letters;
 }
 
-/* (command.c, step 3: Command on a layout) the layout's home base of a team
-(0 red, 1 blue): its Base marker with HOME BASE yes and that owner, else
-any base of that owner; its point and radius. FALSE when the layout has
-none */
+/* (command.c, step 3: Command on a layout; editor6, Nov 10: the owner's
+bases had no owner set) the layout's home base marker of a team (0 red, 1
+blue): its Base marker with HOME BASE yes and that owner, else any base of
+that owner; else, when no base has that owner, the bases with no owner by
+their letters - red the first (Base A), blue the next (Base B, or Base A
+when red has a base of its own) - so that a layout's Base A and Base B are
+the two sides' homes as the editor's first two bases are (*by_letter set).
+NULL when the layout has none */
+static struct forge_spawn const *forge_mode_home_spawn(
+	short team,
+	boolean *by_letter)
+{
+	short index;
+	struct forge_spawn const *best = NULL;
+	struct forge_spawn const *unowned[FORGE_FILE_MAXIMUM_BASES];
+	short unowned_count = 0;
+	boolean other_owned = FALSE;
+	short slot;
+
+	if (by_letter)
+		*by_letter = FALSE;
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
+	{
+		struct forge_spawn const *spawn = &forge_globals.spawns[index];
+
+		if (spawn->kind != _forge_mode_marker_base)
+			continue;
+		if (spawn->team == team)
+		{
+			if (!best || ((spawn->mode.flags & FORGE_MODE_FLAG_HOME) && !(best->mode.flags & FORGE_MODE_FLAG_HOME)))
+				best = spawn;
+		}
+		else if (spawn->team == (team == 0 ? 1 : 0))
+			other_owned = TRUE;
+		else if (spawn->team < 0 && unowned_count < FORGE_FILE_MAXIMUM_BASES)
+		{
+			/* (in their letters' order) */
+			short at = unowned_count++;
+
+			while (at > 0 && unowned[at - 1]->mode.index > spawn->mode.index)
+			{
+				unowned[at] = unowned[at - 1];
+				at--;
+			}
+			unowned[at] = spawn;
+		}
+	}
+	if (best)
+		return best;
+	slot = team == 0 || other_owned ? 0 : 1;
+	if (slot >= unowned_count)
+		return NULL;
+	if (by_letter)
+		*by_letter = TRUE;
+	return unowned[slot];
+}
+
 boolean forge_mode_home_base(
 	short team,
 	real_point3d *point,
 	real *radius)
 {
+	struct forge_spawn const *best;
+
+	if (!forge_globals.game_active)
+		return FALSE;
+	best = forge_mode_home_spawn(team, NULL);
+	if (!best)
+		return FALSE;
+	*point = best->home.position;
+	if (radius)
+		*radius = forge_mode_marker_radius(best);
+	return TRUE;
+}
+
+/* (editor6, command.c: Command played on the layout as the editor shows it)
+how many of a kind the session's layout has (NONE: its game mode markers
+of any kind) */
+short forge_mode_layout_count(
+	short kind)
+{
+	if (!forge_globals.game_active)
+		return 0;
+	return kind == NONE ? forge_mode_markers_count() : forge_mode_markers_of_kind(kind);
+}
+
+/* the layout's home base of a team as a whole: its letter ('A'...), its
+owner as the layout has it (NONE: taken by its letter), its point, radius
+and capture time */
+boolean forge_mode_home_area(
+	short team,
+	struct forge_mode_area *area)
+{
+	boolean by_letter;
+	struct forge_spawn const *spawn;
+
+	if (!forge_globals.game_active || !(spawn = forge_mode_home_spawn(team, &by_letter)))
+		return FALSE;
+	csmemset(area, 0, sizeof(*area));
+	area->center = spawn->home.position;
+	area->radius = forge_mode_marker_radius(spawn);
+	area->seconds = spawn->mode.seconds;
+	area->owner = by_letter ? NONE : spawn->team;
+	area->letter = (char)('A' + spawn->mode.index % FORGE_FILE_MAXIMUM_BASES);
+	area->id = spawn->id;
+	return TRUE;
+}
+
+/* the layout's bases that are not a side's home (Command's territories, the
+supply points), in their letters' order: each one's point, radius, capture
+time, owner at the start (NONE neutral), letter; how many */
+short forge_mode_command_territories(
+	struct forge_mode_area *areas,
+	short capacity)
+{
+	struct forge_spawn const *homes[2];
+	short index;
+	short count = 0;
+
+	if (!forge_globals.game_active)
+		return 0;
+	homes[0] = forge_mode_home_spawn(0, NULL);
+	homes[1] = forge_mode_home_spawn(1, NULL);
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE && count < capacity; index++)
+	{
+		struct forge_spawn const *spawn = &forge_globals.spawns[index];
+		struct forge_mode_area *area;
+		short at;
+
+		if (spawn->kind != _forge_mode_marker_base || spawn == homes[0] || spawn == homes[1])
+			continue;
+		at = count++;
+		while (at > 0 && areas[at - 1].letter > (char)('A' + spawn->mode.index % FORGE_FILE_MAXIMUM_BASES))
+		{
+			areas[at] = areas[at - 1];
+			at--;
+		}
+		area = &areas[at];
+		csmemset(area, 0, sizeof(*area));
+		area->center = spawn->home.position;
+		area->radius = forge_mode_marker_radius(spawn);
+		area->seconds = spawn->mode.seconds;
+		area->owner = spawn->team;
+		area->letter = (char)('A' + spawn->mode.index % FORGE_FILE_MAXIMUM_BASES);
+		area->id = spawn->id;
+	}
+	return count;
+}
+
+/* the layout's objectives for Command (its objective territories): its
+Firefight objectives of a zone's kind (DEFEND ZONE, HOLD ZONE) and its King
+of the Hill hill points, in the layout's order, lettered A, B, C...; each
+one's point, radius (a hill point's the objectives' own: 0) and time; how
+many */
+short forge_mode_command_objectives(
+	struct forge_mode_area *areas,
+	short capacity)
+{
+	short index;
+	short count = 0;
+
+	if (!forge_globals.game_active)
+		return 0;
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE && count < capacity; index++)
+	{
+		struct forge_spawn const *spawn = &forge_globals.spawns[index];
+		struct forge_mode_area *area;
+
+		if (!(spawn->kind == _forge_mode_marker_ff_objective && (spawn->variant == _forge_mode_objective_defend_zone ||
+			spawn->variant == _forge_mode_objective_hold_zone)) && spawn->kind != _forge_spawn_hill)
+		{
+			continue;
+		}
+		area = &areas[count];
+		csmemset(area, 0, sizeof(*area));
+		area->center = spawn->home.position;
+		area->radius = spawn->kind == _forge_spawn_hill ? 0.f : forge_mode_marker_radius(spawn);
+		area->seconds = spawn->kind == _forge_spawn_hill ? 0 : spawn->mode.seconds;
+		area->owner = NONE;
+		area->letter = (char)('A' + count);
+		area->id = spawn->id;
+		count++;
+	}
+	return count;
+}
+
+/* the layout's drop point for a side's ships: one of its side, else of the
+ones of no side the nearest its base of those nearer its base than the
+other side's home (each side its own half), else the nearest of no side;
+FALSE when the layout has none for it */
+boolean forge_mode_drop_point(
+	short team,
+	real_point3d const *base,
+	real_point3d *point,
+	real *yaw)
+{
 	short index;
 	struct forge_spawn const *best = NULL;
+	short best_rank = 0;
+	real best_distance = 0.f;
+	struct forge_spawn const *other = forge_mode_home_spawn(team == 0 ? 1 : 0, NULL);
+
+	if (!forge_globals.game_active)
+		return FALSE;
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
+	{
+		struct forge_spawn const *spawn = &forge_globals.spawns[index];
+		short rank;
+		real dx, dy, distance;
+
+		if (spawn->kind != _forge_mode_marker_drop_point || (spawn->team >= 0 && spawn->team != team))
+			continue;
+		dx = base ? spawn->home.position.x - base->x : 0.f;
+		dy = base ? spawn->home.position.y - base->y : 0.f;
+		distance = dx * dx + dy * dy;
+		/* (2 its side's, 1 of no side on its half, 0 of no side) */
+		if (spawn->team == team)
+			rank = 2;
+		else
+		{
+			real ox = other ? spawn->home.position.x - other->home.position.x : 0.f;
+			real oy = other ? spawn->home.position.y - other->home.position.y : 0.f;
+
+			rank = !other || distance <= ox * ox + oy * oy ? 1 : 0;
+		}
+		if (!best || rank > best_rank || (rank == best_rank && distance < best_distance))
+		{
+			best = spawn;
+			best_rank = rank;
+			best_distance = distance;
+		}
+	}
+	if (!best)
+		return FALSE;
+	*point = best->home.position;
+	if (yaw)
+		*yaw = (real)atan2(best->home.forward.j, best->home.forward.i);
+	return TRUE;
+}
+
+/* the layout's CTF flag spot of a team (a game type object of the
+OBJECTIVES category); FALSE when the layout has none */
+boolean forge_mode_layout_flag(
+	short team,
+	real_point3d *point)
+{
+	short index;
 
 	if (!forge_globals.game_active)
 		return FALSE;
@@ -161,17 +397,39 @@ boolean forge_mode_home_base(
 	{
 		struct forge_spawn const *spawn = &forge_globals.spawns[index];
 
-		if (spawn->kind != _forge_mode_marker_base || spawn->team != team)
-			continue;
-		if (!best || ((spawn->mode.flags & FORGE_MODE_FLAG_HOME) && !(best->mode.flags & FORGE_MODE_FLAG_HOME)))
-			best = spawn;
+		if (spawn->kind == _forge_spawn_flag && spawn->channel == team)
+		{
+			*point = spawn->home.position;
+			return TRUE;
+		}
 	}
-	if (!best)
-		return FALSE;
-	*point = best->home.position;
-	if (radius)
-		*radius = forge_mode_marker_radius(best);
-	return TRUE;
+	return FALSE;
+}
+
+/* the layout's placed objects of a tag (a Shade turret's: command.c): the
+nth one alive, its object index (NONE past them) and its team (NONE none) */
+long forge_mode_layout_object(
+	long tag_index,
+	short nth,
+	short *team)
+{
+	short index;
+
+	if (!forge_globals.game_active || tag_index == NONE)
+		return NONE;
+	for (index = 0; index < forge_globals.placed_count && index < FORGE_MAXIMUM_OBJECTS; index++)
+	{
+		struct forge_placed const *placed = &forge_globals.placed[index];
+
+		if (placed->tag_index != tag_index || !object_try_and_get(placed->object_index))
+			continue;
+		if (nth-- > 0)
+			continue;
+		if (team)
+			*team = placed->team;
+		return placed->object_index;
+	}
+	return NONE;
 }
 
 /* (a core's team: one a team) whether the team has a core but one's */
@@ -266,6 +524,13 @@ static void forge_mode_marker_defaults(
 		for (letter = 0; letter < FORGE_FILE_MAXIMUM_BASES - 1 && (letters & (1 << letter)); letter++)
 			;
 		spawn->mode.index = letter;
+		/* (editor6: Base A red's home, Base B blue's - Command's two sides,
+		as the owner places them - the others neutral territories) */
+		if (letter < 2)
+		{
+			spawn->team = (signed char)letter;
+			spawn->mode.flags |= FORGE_MODE_FLAG_HOME;
+		}
 		spawn->mode.radius = 8 * FORGE_FILE_MODE_RADIUS_UNITS;
 		spawn->mode.seconds = 10;
 		break;

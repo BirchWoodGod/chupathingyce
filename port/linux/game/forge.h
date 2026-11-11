@@ -295,6 +295,49 @@ boolean forge_mode_home_base(
 	real_point3d *point,
 	real *radius);
 
+/* (editor6, Nov 10: Command plays the layout as the editor shows it) a
+layout's area for Command: a base (a territory, a home) or an objective */
+struct forge_mode_area
+{
+	real_point3d center;
+	real radius;
+	short seconds;
+	/* NONE neutral (a home base taken by its letter: NONE) */
+	short owner;
+	char letter;
+	long id;
+};
+/* how many markers of a kind the session's layout has (NONE: of the game
+modes' kinds) */
+short forge_mode_layout_count(
+	short kind);
+boolean forge_mode_home_area(
+	short team,
+	struct forge_mode_area *area);
+/* the bases that are no side's home, in their letters' order */
+short forge_mode_command_territories(
+	struct forge_mode_area *areas,
+	short capacity);
+/* the Firefight objectives of a zone's kind and the hill points */
+short forge_mode_command_objectives(
+	struct forge_mode_area *areas,
+	short capacity);
+/* a side's drop point: its own, else the nearest of no side to its base */
+boolean forge_mode_drop_point(
+	short team,
+	real_point3d const *base,
+	real_point3d *point,
+	real *yaw);
+/* the layout's CTF flag spot of a team */
+boolean forge_mode_layout_flag(
+	short team,
+	real_point3d *point);
+/* the layout's placed objects of a tag, the nth one alive (NONE past them) */
+long forge_mode_layout_object(
+	long tag_index,
+	short nth,
+	short *team);
+
 /* (step 3) whether a map is a Halo 2 mission (made in memory from the
 player's MCC map; the editor's when that folder is there) */
 boolean forge_map_halo2(
@@ -875,6 +918,31 @@ boolean forge_editor_play_firefight(
 	char *why,
 	int why_size);
 
+/* (editor6) the map's game's multiplayer game types the editor plays the
+layout in (Halo CE's or Halo 2's): how many, the nth one's word and name,
+one by its word (NONE), its check (what it takes of the layout and of the
+map, what it lacks: 0 when it cannot be played), and its game started -
+the layout as a map variant played, bots as many as asked (back puts the
+bots' setting as it was) */
+short forge_editor_game_type_count(
+	void);
+boolean forge_editor_game_type_get(
+	short nth,
+	char const **word,
+	char const **name);
+short forge_editor_game_type_of_word(
+	char const *word);
+short forge_editor_game_type_check(
+	short nth,
+	char *text,
+	int size);
+boolean forge_editor_play_game(
+	short nth,
+	short bots,
+	char const *file_name,
+	char *why,
+	int why_size);
+
 /* the layout's checks (the editor's and Forge's live checks, the same
 list): each as a line of text, how many (at most capacity); 0 when the
 layout is sound */
@@ -889,6 +957,11 @@ the squads, the objects, the lobby camera */
 /* whether a game of the layout is playing (play from here's FIREFIGHT, or
 a map variant played): the editor hides meanwhile and may come back */
 boolean forge_editor_game_playing(
+	void);
+
+/* (editor6) whether a game of the layout is played from Ark Editor (the
+pause menus' BACK TO EDITOR shown) */
+boolean forge_editor_back_offered(
 	void);
 
 /* "back to the editor": the editing session started again on the game's

@@ -884,6 +884,10 @@ static struct
 	boolean game_requested;
 	char game_map[256];
 	boolean game_active;
+	/* (editor6) a game asked for from within a game (Ark Editor's play and
+	back): the map loads again first - the session never starts on the
+	map still loaded, which may be the same one (forge_map_loaded clears it) */
+	boolean reload_pending;
 	/* the monitor */
 	boolean active;
 	short local_player_index;
@@ -4823,7 +4827,7 @@ static void forge_session_update(
 {
 	long player_index;
 
-	if (!forge_globals.game_active)
+	if (!forge_globals.game_active || forge_globals.reload_pending)
 		return;
 	/* (a local game, or a network Forge game's host or client:
 	forge_net.inc; a map variant played, any game this machine hosts -
@@ -5466,6 +5470,7 @@ boolean forge_game_start(
 	csstrncpy(forge_globals.game_map, forge_maps[map_index].path, sizeof(forge_globals.game_map) - 1);
 	forge_globals.game_map[sizeof(forge_globals.game_map) - 1] = 0;
 	forge_globals.game_requested = TRUE;
+	forge_globals.reload_pending = forge_globals.game_active;
 	platform_log("forge: a Forge game of %s asked for%s", forge_globals.game_map,
 		forge_map_path(map_index) != forge_maps[map_index].path ? " (MCC's own copy of the map)" : "");
 	/* (as "main menu switch to solo game": the map loads after the main
@@ -6054,6 +6059,7 @@ void forge_map_loaded(
 	/* (the map asked for is the one loaded: by its path; a Halo 2 mission
 	by its name - asked as scenarios\solo\<name>\<name>, its level made in
 	memory is h2\<name>) */
+	forge_globals.reload_pending = FALSE;
 	forge_globals.game_active = forge_globals.game_requested && scenario_name &&
 		(!_stricmp(scenario_name, forge_globals.game_map) ||
 			(forge_map_of_level(forge_globals.game_map) != NONE && forge_map_halo2(forge_map_of_level(forge_globals.game_map)) &&
@@ -6967,6 +6973,24 @@ void forge_draw(
 
 	/* (a FIREFIGHT game's HUD: forge_modes.inc) */
 	forge_modes_draw(local_player_index);
+	/* (editor6, the owner's playtest: "there wasn't a way to go back to the
+	editor") a game played from Ark Editor says the way back, at the top,
+	under every mode's HUD */
+	if (forge_editor_back_offered() && local_player_index == 0 && !ark_editor_active())
+	{
+		long hint_font = forge_globals.hud_font_looked_up && forge_globals.hud_label_font_index != NONE ?
+			forge_globals.hud_label_font_index : hud_get_font_index();
+
+		if (hint_font != NONE)
+		{
+			rectangle2d hint = render.camera.window_bounds;
+
+			/* (the middle of the top: the modes' HUDs keep its corners) */
+			hint.y0 = (short)(hint.y0 + 4);
+			hint.y1 = (short)(hint.y0 + forge_font_height(hint_font));
+			forge_draw_line(hint_font, &hint, 2, 1.f, 0.86f, 0.42f, T("F2 or Pause > BACK TO EDITOR"));
+		}
+	}
 	/* (Ark Editor: its own window in place of the monitor's HUD) */
 	if (ark_editor_active())
 	{

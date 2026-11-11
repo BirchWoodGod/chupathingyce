@@ -655,6 +655,17 @@ short forge_editor_checks(
 		FORGE_EDITOR_CHECK("%s", "No enemy spawn zone: Firefight has nothing to send.");
 	if (dropship_zones && !drops)
 		FORGE_EDITOR_CHECK("%d %s", dropship_zones, "zone(s) come by dropship but there is no Drop Point.");
+	/* (editor6: Command's - what Play Command takes of the layout) */
+	{
+		short bases = forge_mode_markers_of_kind(_forge_mode_marker_base);
+
+		if (bases == 1)
+			FORGE_EDITOR_CHECK("%s", "Command needs two bases: Base A (red's home) and Base B (blue's).");
+		else if (bases >= 2 && (!forge_mode_home_spawn(0, NULL) || !forge_mode_home_spawn(1, NULL)))
+			FORGE_EDITOR_CHECK("%s", "Command: a side has no home base (a base's OWNER red or blue).");
+		if (bases >= 2 && !drops)
+			FORGE_EDITOR_CHECK("%s", "Command: no Drop Point - the ships land before each base.");
+	}
 	if (floating)
 		FORGE_EDITOR_CHECK("%d %s", floating, "marker(s) have no ground under them.");
 	if (forge_globals.spawn_count > FORGE_SPAWN_TABLE - 4)
@@ -666,11 +677,406 @@ short forge_editor_checks(
 /* ---------- step 2 (Nov 9 2026): campaign maps, play and back, the
 settings, the squads, the objects, the lobby camera */
 
+/* (the editor's play of a game type, restored by back) the settings it
+sets for its game as they were before: HALO_BOTS (the bots' count),
+HALO_NETWORK_TEST_MAP_VARIANT (the layout played), HALO_H2_LOBBY (no
+lobby to wait in) */
+static char const *const forge_editor_play_variables[] =
+{
+	"HALO_BOTS", "HALO_NETWORK_TEST_MAP_VARIANT", "HALO_H2_LOBBY",
+};
+#define FORGE_EDITOR_PLAY_VARIABLES 3
+static struct
+{
+	boolean saved;
+	boolean had[FORGE_EDITOR_PLAY_VARIABLES];
+	char value[FORGE_EDITOR_PLAY_VARIABLES][FORGE_FILE_NAME_SIZE];
+	/* a game type's play asked for, the game not up yet (the main menu
+	between): the editor waits, as for a game playing */
+	boolean pending;
+	unsigned long pending_since;
+	/* the layout's map and file, for back (the Forge session's globals go
+	with the network game) */
+	char map[128];
+	char file[FORGE_FILE_NAME_SIZE];
+} forge_editor_play;
+
+static void forge_editor_play_variables_restore(
+	void)
+{
+	short index;
+
+	if (!forge_editor_play.saved)
+		return;
+	for (index = 0; index < FORGE_EDITOR_PLAY_VARIABLES; index++)
+	{
+		if (forge_editor_play.had[index])
+			setenv(forge_editor_play_variables[index], forge_editor_play.value[index], 1);
+		else
+			unsetenv(forge_editor_play_variables[index]);
+	}
+	forge_editor_play.saved = FALSE;
+}
+
 boolean forge_editor_game_playing(
 	void)
 {
+	/* (editor6, the owner's playtest: a Command game is one too - the editor
+	came on over it, then went off for good as command mode took the
+	monitor, and F2 was never read) */
+	/* (a game type's play on its way: the main menu, its local game's
+	lobby - at most 30 s) */
+	if (forge_editor_play.pending)
+	{
+		if (forge_globals.game_active && forge_globals.playing)
+			forge_editor_play.pending = FALSE;
+		else if (system_milliseconds() - forge_editor_play.pending_since > 30000UL)
+		{
+			forge_editor_play.pending = FALSE;
+			platform_log("forge editor: the game type's game did not come up in 30 s");
+		}
+		else
+			return TRUE;
+	}
 	return forge_globals.game_active && (forge_globals.playing || forge_modes.pending != _forge_mode_none ||
-		forge_modes.running != _forge_mode_none || forge_modes.requested != _forge_mode_none);
+		forge_modes.running != _forge_mode_none || forge_modes.requested != _forge_mode_none || command_game_playing());
+}
+
+/* ---- editor6 (Nov 10 2026, the owner: "the ark editor should let me play
+normal modes too"): the map's game's own multiplayer game types played on
+the layout - a map variant played (forge_play_local_request: its spawns,
+its objects, its game type objects in place of the map's of their type,
+forge_netgame.inc), the stock game type's variant, bots as many as asked */
+
+struct game_variant *build_game_variant_team_slayer(struct game_variant *variant);
+struct game_variant *build_game_variant_ctf(struct game_variant *variant);
+struct game_variant *build_game_variant_invasion(struct game_variant *variant);
+struct game_variant *build_game_variant_king(struct game_variant *variant);
+struct game_variant *build_game_variant_team_king(struct game_variant *variant);
+struct game_variant *build_game_variant_oddball(struct game_variant *variant);
+struct game_variant *build_game_variant_team_oddball(struct game_variant *variant);
+struct game_variant *build_game_variant_race(struct game_variant *variant);
+struct game_variant *build_game_variant_juggernaut(struct game_variant *variant);
+struct game_variant *build_game_variant_territories(struct game_variant *variant);
+
+/* what a game type needs of the map or the layout */
+enum
+{
+	_forge_editor_needs_spawns = 0,
+	_forge_editor_needs_flags,
+	_forge_editor_needs_hills,
+	_forge_editor_needs_balls,
+	_forge_editor_needs_race,
+	_forge_editor_needs_territories,
+};
+
+/* the games a type is offered for */
+#define FORGE_EDITOR_GAME_CE 1
+#define FORGE_EDITOR_GAME_H2 2
+
+static struct
+{
+	char const *word;
+	char const *name;
+	struct game_variant *(*build)(struct game_variant *);
+	unsigned char games;
+	unsigned char needs;
+} const forge_editor_game_types[] =
+{
+	{ "slayer", N_("Slayer"), build_game_variant_slayer, FORGE_EDITOR_GAME_CE | FORGE_EDITOR_GAME_H2, _forge_editor_needs_spawns },
+	{ "team_slayer", N_("Team Slayer"), build_game_variant_team_slayer, FORGE_EDITOR_GAME_CE | FORGE_EDITOR_GAME_H2, _forge_editor_needs_spawns },
+	{ "ctf", N_("Capture the Flag"), build_game_variant_ctf, FORGE_EDITOR_GAME_CE | FORGE_EDITOR_GAME_H2, _forge_editor_needs_flags },
+	{ "assault", N_("Assault"), build_game_variant_invasion, FORGE_EDITOR_GAME_H2, _forge_editor_needs_flags },
+	{ "territories", N_("Territories"), build_game_variant_territories, FORGE_EDITOR_GAME_H2, _forge_editor_needs_territories },
+	{ "king", N_("King of the Hill"), build_game_variant_king, FORGE_EDITOR_GAME_CE | FORGE_EDITOR_GAME_H2, _forge_editor_needs_hills },
+	{ "team_king", N_("Team King"), build_game_variant_team_king, FORGE_EDITOR_GAME_CE | FORGE_EDITOR_GAME_H2, _forge_editor_needs_hills },
+	{ "oddball", N_("Oddball"), build_game_variant_oddball, FORGE_EDITOR_GAME_CE | FORGE_EDITOR_GAME_H2, _forge_editor_needs_balls },
+	{ "team_oddball", N_("Team Oddball"), build_game_variant_team_oddball, FORGE_EDITOR_GAME_CE | FORGE_EDITOR_GAME_H2, _forge_editor_needs_balls },
+	{ "race", N_("Race"), build_game_variant_race, FORGE_EDITOR_GAME_CE, _forge_editor_needs_race },
+	{ "juggernaut", N_("Juggernaut"), build_game_variant_juggernaut, FORGE_EDITOR_GAME_CE | FORGE_EDITOR_GAME_H2, _forge_editor_needs_spawns },
+};
+
+static unsigned char forge_editor_game_of_session(
+	void)
+{
+	short map_index = forge_map_of_short(forge_editor_map_short());
+
+	return map_index != NONE && forge_map_halo2(map_index) ? FORGE_EDITOR_GAME_H2 : FORGE_EDITOR_GAME_CE;
+}
+
+short forge_editor_game_type_count(
+	void)
+{
+	unsigned char game = forge_editor_game_of_session();
+	short index;
+	short count = 0;
+
+	for (index = 0; index < (short)NUMBEROF(forge_editor_game_types); index++)
+		count += (forge_editor_game_types[index].games & game) ? 1 : 0;
+	return count;
+}
+
+/* the session's map's game's nth game type: its index in the table */
+static short forge_editor_game_type_table(
+	short nth)
+{
+	unsigned char game = forge_editor_game_of_session();
+	short index;
+
+	for (index = 0; index < (short)NUMBEROF(forge_editor_game_types); index++)
+	{
+		if (!(forge_editor_game_types[index].games & game))
+			continue;
+		if (nth-- == 0)
+			return index;
+	}
+	return NONE;
+}
+
+short forge_editor_game_type_of_word(
+	char const *word)
+{
+	short nth;
+
+	for (nth = 0; nth < forge_editor_game_type_count(); nth++)
+	{
+		if (!_stricmp(forge_editor_game_types[forge_editor_game_type_table(nth)].word, word))
+			return nth;
+	}
+	return NONE;
+}
+
+boolean forge_editor_game_type_get(
+	short nth,
+	char const **word,
+	char const **name)
+{
+	short index = forge_editor_game_type_table(nth);
+
+	if (index == NONE)
+		return FALSE;
+	if (word)
+		*word = forge_editor_game_types[index].word;
+	if (name)
+		*name = T(forge_editor_game_types[index].name);
+	return TRUE;
+}
+
+/* the map's own netgame flags of a type (a CTF flag's of a team: index its
+team; NONE any), the layout's left out */
+static short forge_editor_map_flags(
+	short type,
+	short index)
+{
+	struct scenario *scenario = global_scenario_try_and_get();
+	struct tag_block const *block;
+	short count = 0;
+	long flag_index;
+
+	if (!scenario)
+		return 0;
+	block = scenario->netgame_flags.address == (void *)forge_netgame.flags ? &forge_netgame.original : &scenario->netgame_flags;
+	for (flag_index = 0; flag_index < block->count; flag_index++)
+	{
+		struct scenario_netgame_flag const *flag = TAG_BLOCK_GET_ELEMENT(block, flag_index, struct scenario_netgame_flag);
+
+		if (flag->type == type && (index == NONE || flag->team_index == index))
+			count++;
+	}
+	return count;
+}
+
+/* the layout's game type objects of a kind (a CTF flag's of a team) */
+static short forge_editor_layout_objectives(
+	short kind,
+	short channel)
+{
+	short index;
+	short count = 0;
+
+	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
+	{
+		if (forge_globals.spawns[index].kind == kind && (channel == NONE || forge_globals.spawns[index].channel == channel))
+			count++;
+	}
+	return count;
+}
+
+short forge_editor_game_type_check(
+	short nth,
+	char *text,
+	int size)
+{
+	short index = forge_editor_game_type_table(nth);
+	short layout_spawns = forge_editor_layout_objectives(_forge_spawn_respawn, NONE) +
+		forge_editor_layout_objectives(_forge_spawn_initial, NONE);
+	int used = 0;
+	short state = 1;
+
+#define FORGE_EDITOR_SAY(...) do { if (used < size) used += snprintf(text + used, (size_t)(size - used), __VA_ARGS__); } while (0)
+	if (size > 0)
+		text[0] = 0;
+	if (index == NONE)
+		return 0;
+	if (forge_editor_campaign_map())
+	{
+		FORGE_EDITOR_SAY("%s", "A campaign mission has no multiplayer game types: Firefight plays on it.");
+		return 0;
+	}
+	switch (forge_editor_game_types[index].needs)
+	{
+	case _forge_editor_needs_flags:
+	{
+		short team;
+
+		for (team = 0; team < 2; team++)
+		{
+			short layout = forge_editor_layout_objectives(_forge_spawn_flag, team);
+			short own = forge_editor_map_flags(_netgame_flag_ctf_flag, team);
+
+			if (!layout && !own)
+			{
+				FORGE_EDITOR_SAY("%s needs %s flag stand (Place > CTF Flag, %s). ", forge_editor_game_types[index].name,
+					team ? "a blue" : "a red", team ? "team blue" : "team red");
+				state = 0;
+			}
+			else if (!layout)
+				FORGE_EDITOR_SAY("%s flag: the map's own stand (the layout has none). ", team ? "Blue" : "Red");
+		}
+		break;
+	}
+	case _forge_editor_needs_hills:
+		if (!forge_editor_layout_objectives(_forge_spawn_hill, NONE))
+		{
+			if (forge_editor_map_flags(_netgame_flag_hill, NONE))
+				FORGE_EDITOR_SAY("%s", "Hills: the map's own (the layout has no Hill Point). ");
+			else
+			{
+				FORGE_EDITOR_SAY("%s", "King of the Hill needs a hill: Place > Hill Point. ");
+				state = 0;
+			}
+		}
+		break;
+	case _forge_editor_needs_balls:
+		if (!forge_editor_layout_objectives(_forge_spawn_oddball, NONE))
+		{
+			if (forge_editor_map_flags(_netgame_flag_oddball_ball_spawn, NONE))
+				FORGE_EDITOR_SAY("%s", "Ball: the map's own spawn (the layout has no Oddball Spawn). ");
+			else
+			{
+				FORGE_EDITOR_SAY("%s", "Oddball needs a ball spawn: Place > Oddball Spawn. ");
+				state = 0;
+			}
+		}
+		break;
+	case _forge_editor_needs_race:
+		if (forge_editor_layout_objectives(_forge_spawn_race, NONE) < 2)
+		{
+			if (forge_editor_map_flags(_netgame_flag_race_track, NONE) >= 2)
+				FORGE_EDITOR_SAY("%s", "Race track: the map's own (the layout has fewer than two Race Checkpoints). ");
+			else
+			{
+				FORGE_EDITOR_SAY("%s", "Race needs two checkpoints or more: Place > Race Checkpoint. ");
+				state = 0;
+			}
+		}
+		break;
+	case _forge_editor_needs_territories:
+		FORGE_EDITOR_SAY("%s", "Territories: the map's own (a layout cannot move them yet). ");
+		break;
+	}
+	if (!layout_spawns)
+		FORGE_EDITOR_SAY("%s", "Spawns: the map's own (the layout has no Respawn Point or Initial Spawn).");
+	else
+		FORGE_EDITOR_SAY("Spawns: the layout's %d.", layout_spawns);
+#undef FORGE_EDITOR_SAY
+	return state;
+}
+
+boolean forge_editor_play_game(
+	short nth,
+	short bots,
+	char const *file_name,
+	char *why,
+	int why_size)
+{
+	short index = forge_editor_game_type_table(nth);
+	short map_index;
+	char file[FORGE_FILE_NAME_SIZE];
+	struct game_variant variant;
+	char check[256];
+
+	if (why_size > 0)
+		why[0] = 0;
+	snprintf(file, sizeof(file), "%s", file_name ? file_name : "");
+	map_index = forge_map_of_short(forge_editor_map_short());
+	if (index == NONE || map_index == NONE)
+	{
+		snprintf(why, (size_t)why_size, "%s", index == NONE ? "no such game type for this map's game" : "this map is not one of the lobby's");
+		return FALSE;
+	}
+	if (!file[0])
+	{
+		snprintf(why, (size_t)why_size, "%s", "save the layout first");
+		return FALSE;
+	}
+	if (!forge_editor_game_type_check(nth, check, sizeof(check)))
+	{
+		snprintf(why, (size_t)why_size, "%s", check);
+		return FALSE;
+	}
+	forge_modes_game_request(FORGE_MODE_REQUEST_NONE);
+	/* (as Multiplayer > Split Screen starts a local game - its server adds
+	the bots the settings ask for, network_server_manager.c - on this map
+	with the game type, the layout its map variant played: network_test.c's
+	"local:" game, which Halo 2's menu starts its local games with; from
+	the main menu, so this session is left first) */
+	if (!forge_editor_play.saved)
+	{
+		short variable;
+
+		for (variable = 0; variable < FORGE_EDITOR_PLAY_VARIABLES; variable++)
+		{
+			char const *value = getenv(forge_editor_play_variables[variable]);
+
+			forge_editor_play.had[variable] = value != NULL;
+			snprintf(forge_editor_play.value[variable], sizeof(forge_editor_play.value[variable]), "%s", value ? value : "");
+		}
+		forge_editor_play.saved = TRUE;
+	}
+	{
+		char count[16];
+
+		snprintf(count, sizeof(count), "%d", PIN(bots, 0, 15));
+		setenv("HALO_BOTS", count, 1);
+	}
+	setenv("HALO_NETWORK_TEST_MAP_VARIANT", file, 1);
+	setenv("HALO_H2_LOBBY", "0", 1);
+	snprintf(forge_editor_play.map, sizeof(forge_editor_play.map), "%s", forge_maps[map_index].path);
+	snprintf(forge_editor_play.file, sizeof(forge_editor_play.file), "%s", file);
+	forge_editor_play.pending = TRUE;
+	forge_editor_play.pending_since = system_milliseconds();
+	{
+		void network_test_request(char const *map, char const *variant, int local);
+
+		network_test_request(forge_maps[map_index].path, !strcmp(forge_editor_game_types[index].word, "assault") ? "invasion" :
+			forge_editor_game_types[index].word, 1);
+	}
+	csmemset(&variant, 0, sizeof(variant));
+	forge_editor_game_types[index].build(&variant);
+	main_goto_main_menu();
+	platform_log("forge editor: play from here: a %s game (%s) of %s on %s, %d bots, a local game from the main menu; %s",
+		forge_editor_game_types[index].name, variant.universal_variant.teams ? "teams" : "free for all", forge_editor_map_short(), file,
+		(int)PIN(bots, 0, 15), check);
+	return TRUE;
+}
+
+/* (editor6, the pause menus' BACK TO EDITOR) whether a game is played from
+Ark Editor and it can come back */
+boolean forge_editor_back_offered(
+	void)
+{
+	return ark_editor_enabled() && forge_editor_game_playing() && (forge_globals.game_map[0] || forge_editor_play.map[0]);
 }
 
 boolean forge_editor_back(
@@ -682,20 +1088,34 @@ boolean forge_editor_back(
 
 	if (why_size > 0)
 		why[0] = 0;
-	if (!forge_globals.game_active || !forge_globals.game_map[0])
+	if ((!forge_globals.game_active || !forge_globals.game_map[0]) && !forge_editor_play.map[0])
 	{
 		snprintf(why, (size_t)why_size, "%s", "no game of a layout is playing");
 		return FALSE;
 	}
-	map_index = forge_map_of_word(forge_globals.game_map);
+	map_index = forge_map_of_word(forge_globals.game_active && forge_globals.game_map[0] ? forge_globals.game_map :
+		forge_editor_play.map);
 	if (map_index == NONE)
 	{
 		snprintf(why, (size_t)why_size, "%s", "this map is not one of the lobby's");
 		return FALSE;
 	}
 	/* (copied: the game's start clears the global) */
-	snprintf(file, sizeof(file), "%s", forge_globals.variant_file);
+	snprintf(file, sizeof(file), "%s", forge_globals.variant_file[0] ? forge_globals.variant_file : forge_editor_play.file);
 	forge_modes_game_request(FORGE_MODE_REQUEST_NONE);
+	/* (editor6: a game type's local game - its server and client let go,
+	as leaving a split screen game does - and its settings as they were) */
+	forge_editor_play_variables_restore();
+	forge_editor_play.pending = FALSE;
+	forge_editor_play.map[0] = 0;
+	forge_editor_play.file[0] = 0;
+	if (game_connection() != _game_connection_local)
+	{
+		platform_log("forge editor: back from a local game: its server and client let go");
+		dispose_global_network_game_server();
+		dispose_global_network_game_client();
+		game_connection_set(_game_connection_local);
+	}
 	if (!forge_game_start(map_index, file, why, why_size))
 		return FALSE;
 	platform_log("forge editor: back to the editor: a Forge session of %s on %s", forge_globals.game_map, file[0] ? file : "a new layout");

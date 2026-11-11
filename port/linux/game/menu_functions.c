@@ -569,6 +569,8 @@ enum
 	_function_hub_ask_back,
 	/* (the mode layouts, step 3: the Forge menu's FIREFIGHT STARTER LAYOUT) */
 	_function_forge_template,
+	/* (editor6) the pause menus' BACK TO EDITOR: a game played from Ark Editor */
+	_function_forge_editor_back,
 };
 
 /* in port_game_data_input_names' order */
@@ -4861,6 +4863,37 @@ static void h3_forge_title_update(struct widget_instance *widget)
 	text_show(named(screen, "toggle"), text);
 	snprintf(text, sizeof(text), "%s", command_active() ? T("LEAVE COMMAND") : T(COMMAND_MODE_NAME));
 	text_show(named(screen, "command"), text);
+	/* (editor6) BACK TO EDITOR: shown in a game played from Ark Editor (a
+	Command or Firefight game of its layout), the rows under it up a row
+	when it is not - the list's first two rows never move, so their
+	spacing is the list's */
+	{
+		struct widget_instance *list = named(screen, "list");
+		struct widget_instance *child;
+		boolean offered = forge_editor_back_offered();
+
+		if (list && list->child && list->child->next && list->child->next->name &&
+			strstr(list->child->next->name, "editor"))
+		{
+			short base = list->child->vertical_offset;
+			short spacing = (short)(list->child->next->vertical_offset - base);
+			short shown = 0;
+
+			for (child = list->child; child; child = child->next)
+			{
+				boolean visible = child != list->child->next || offered;
+
+				if (child == list->child->next && offered)
+					text_show(child, T("BACK TO EDITOR"));
+				widget_instance_set_visibility_recursive(child, visible);
+				child->disabled = !visible;
+				if (child != list->child && child != list->child->next && visible)
+					child->vertical_offset = (short)(base + shown * spacing);
+				if (visible)
+					shown++;
+			}
+		}
+	}
 }
 
 /* the Forge menu's controls: the Vita's buttons; on the desktop the
@@ -11547,6 +11580,8 @@ for the Xbox's 1p_pause_game; its quit is the Xbox's own function */
 enum
 {
 	_h3_mp_pause_resume,
+	/* (editor6) BACK TO EDITOR: a game played from Ark Editor's */
+	_h3_mp_pause_editor,
 	_h3_mp_pause_players,
 	_h3_mp_pause_settings,
 	_h3_mp_pause_party,
@@ -11637,7 +11672,13 @@ static void h3_mp_pause_update(struct widget_instance *list)
 	{
 		boolean visible = row != _h3_mp_pause_party || in_party;
 
-		if (row == _h3_mp_pause_leave)
+		if (row == _h3_mp_pause_editor)
+		{
+			visible = forge_editor_back_offered();
+			if (visible)
+				text_show(child, T("BACK TO EDITOR"));
+		}
+		else if (row == _h3_mp_pause_leave)
 			visible = !host;
 		else if (row == _h3_mp_pause_end)
 			visible = host;
@@ -11649,11 +11690,14 @@ static void h3_mp_pause_update(struct widget_instance *list)
 	if ((child = named(screen, "column_4")) != NULL)
 		widget_instance_set_visibility_recursive(child, shown <= 4);
 	if ((child = named(screen, "column_5")) != NULL)
-		widget_instance_set_visibility_recursive(child, shown > 4);
+		widget_instance_set_visibility_recursive(child, shown == 5);
+	if ((child = named(screen, "column_6")) != NULL)
+		widget_instance_set_visibility_recursive(child, shown > 5);
 	/* (said once each time it changes: the tests read it) */
-	snprintf(line, sizeof(line), "%s on %s, %s, %s, %d players; rows: resume, players, settings%s, %s", name, map,
+	snprintf(line, sizeof(line), "%s on %s, %s, %s, %d players; rows: resume%s, players, settings%s, %s", name, map,
 		game && game->variant.universal_variant.teams ? "teams" : "free for all", host ? "the host" : "joined",
-		game ? game->player_count : 0, in_party ? ", party" : "", host ? "end game" : "leave game");
+		game ? game->player_count : 0, forge_editor_back_offered() ? ", back to editor" : "", in_party ? ", party" : "",
+		host ? "end game" : "leave game");
 	if (strcmp(line, h3_mp_pause.said))
 	{
 		snprintf(h3_mp_pause.said, sizeof(h3_mp_pause.said), "%s", line);
@@ -26581,6 +26625,15 @@ boolean pc_menu_event_function_invoke(
 		platform_log("menus: forge: the Firefight starter layout asked for");
 		forge_template_request();
 		return TRUE;
+	case _function_forge_editor_back:
+	{
+		char why[160];
+
+		platform_log("menus: BACK TO EDITOR");
+		if (!forge_editor_back(why, (int)sizeof(why)))
+			platform_log("menus: not back to the editor: %s", why);
+		return TRUE;
+	}
 	/* (the multiplayer pause's PARTY: on the Vita the settings panel's
 	Party page, its chat and quick chat) */
 	/* (Menu style Halo CE's additions: menus/classic) */

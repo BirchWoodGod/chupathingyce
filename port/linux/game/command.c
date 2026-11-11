@@ -4117,7 +4117,42 @@ static void command_shades_update(
 	}
 	for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
 	{
-		for (shade = 0; shade < command_shades_wanted(side); shade++)
+		/* (editor6: a layout with Shades of its own - its Shade turrets placed
+		in the editor - has those manned, each its side's (its team, else the
+		nearer base's), and no others made; the bases' own Shades only for a
+		layout with none) */
+		long layout_shades[COMMAND_SHADES_PER_BASE];
+		short layout_total = 0;
+		short layout_count = 0;
+		short wanted;
+
+		{
+			short nth;
+			long found;
+			short team;
+			real_point3d bases[NUMBER_OF_COMMAND_SIDES];
+			boolean bases_valid = command_base_point(_command_side_red, &bases[0]) &&
+				command_base_point(_command_side_blue, &bases[1]);
+
+			for (nth = 0; (found = forge_mode_layout_object(tag_index, nth, &team)) != NONE && nth < 64; nth++)
+			{
+				short owner = team == 0 ? _command_side_red : team == 1 ? _command_side_blue : NONE;
+
+				layout_total++;
+				if (owner == NONE && bases_valid)
+				{
+					real_point3d at;
+
+					object_get_origin(found, &at);
+					owner = command_distance2d(&at, &bases[0]) <= command_distance2d(&at, &bases[1]) ? _command_side_red :
+						_command_side_blue;
+				}
+				if (owner == side && layout_count < COMMAND_SHADES_PER_BASE)
+					layout_shades[layout_count++] = found;
+			}
+		}
+		wanted = layout_total > 0 ? layout_count : command_shades_wanted(side);
+		for (shade = 0; shade < wanted; shade++)
 		{
 			long *object_index = &command_globals.shades[side][shade];
 			struct object_datum *object = object_try_and_get(*object_index);
@@ -4126,6 +4161,19 @@ static void command_shades_update(
 			struct command_squad *crew;
 			short seat;
 
+			if ((!object || TEST_FLAG(object->object.damage_flags, _object_dead_bit)) && layout_total > 0)
+			{
+				struct object_datum *placed = object_try_and_get(layout_shades[shade]);
+
+				if (!placed || TEST_FLAG(placed->object.damage_flags, _object_dead_bit))
+					continue;
+				*object_index = layout_shades[shade];
+				placed->object.owner_team_index = command_side_team(side);
+				object_get_origin(*object_index, &spot);
+				platform_log("command: shades: %s's Shade %d is the layout's (%lx) at %.2f %.2f %.2f", command_side_names[side],
+					shade + 1, (unsigned long)*object_index, spot.x, spot.y, spot.z);
+				object = placed;
+			}
 			if (!object || TEST_FLAG(object->object.damage_flags, _object_dead_bit))
 			{
 				struct object_placement_data placement;
@@ -4302,6 +4350,8 @@ struct command_path
 	same backwards */
 	real_point3d points[COMMAND_PATH_POINTS];
 	real length;
+	/* (editor6) whether the landing is the layout's drop point */
+	boolean layout_landing;
 };
 
 struct command_flight
@@ -4501,8 +4551,25 @@ static void command_path_build(
 		return;
 	dx /= length;
 	dy /= length;
+	/* (editor6: the layout's drop point of the side - its own, else the
+	nearest of no side - is where its ships land, as placed) */
+	if (forge_mode_drop_point(side == _command_side_red ? 0 : 1, &base, &path->landing, NULL))
+	{
+		if (command_ground(&path->landing, &ground, NULL) && fabs(ground.z - path->landing.z) < 3.f)
+			path->landing = ground;
+		path->layout_landing = TRUE;
+		platform_log("command: path: %s's ships land at the layout's drop point %.2f %.2f %.2f", command_side_names[side],
+			path->landing.x, path->landing.y, path->landing.z);
+	}
+	else
+	{
+		path->layout_landing = FALSE;
+		if (forge_mode_layout_count(NONE) > 0)
+			platform_log("command: path: the layout has no drop point for %s: its ships land before its base", command_side_names[side]);
+	}
 	/* (to one side of the rally point: ground about as high, nothing over
 	it) */
+	if (!path->layout_landing)
 	{
 		real_point3d rally = path->landing;
 		static real const asides[] = { COMMAND_LANDING_ASIDE, -COMMAND_LANDING_ASIDE, 1.4f * COMMAND_LANDING_ASIDE,
@@ -5281,6 +5348,10 @@ struct command_territory
 	objective territories, its letter */
 	boolean objective;
 	char letter;
+	/* (editor6: a layout's base or objective) its capture time, seconds
+	(0: COMMAND_CAPTURE_SECONDS), and whether it is the layout's */
+	short capture_seconds;
+	boolean layout;
 };
 
 static struct command_territory command_territories[COMMAND_TERRITORIES];
@@ -5536,6 +5607,45 @@ static void command_territories_build(
 	long index;
 
 	command_territory_count = 0;
+	/* (editor6, the owner's playtest: a layout played - its bases that are
+	no side's home are the territories, as the editor shows them, with their
+	radius, capture time and owner; the map's hills only when it has none) */
+	{
+		struct forge_mode_area areas[COMMAND_TERRITORIES];
+		short count = forge_mode_command_territories(areas, COMMAND_TERRITORIES);
+
+		if (count > 0)
+		{
+			for (index = 0; index < count; index++)
+			{
+				struct command_territory *territory = &command_territories[command_territory_count++];
+				real_point3d ground;
+
+				csmemset(territory, 0, sizeof(*territory));
+				territory->center = areas[index].center;
+				if (command_ground(&territory->center, &ground, NULL) && fabs(ground.z - territory->center.z) < 3.f)
+					territory->center = ground;
+				territory->radius = areas[index].radius > 0.5f ? areas[index].radius : COMMAND_TERRITORY_RADIUS_MINIMUM;
+				/* (a hill number of its own: kept as a supply point, never one of the map's) */
+				territory->hill = (short)(1000 + index);
+				territory->owner = areas[index].owner == 0 ? _command_side_red : areas[index].owner == 1 ? _command_side_blue :
+					NONE;
+				territory->taker = NONE;
+				territory->capture_seconds = areas[index].seconds;
+				territory->layout = TRUE;
+				territory->letter = areas[index].letter;
+				platform_log("command: territory %d: the layout's Base %c (#%ld) at %.2f %.2f %.2f, %.1f wu across, "
+					"taken in %d s, held by %s", (int)index + 1, areas[index].letter, areas[index].id, territory->center.x,
+					territory->center.y, territory->center.z, territory->radius,
+					territory->capture_seconds > 0 ? territory->capture_seconds : COMMAND_CAPTURE_SECONDS,
+					territory->owner == NONE ? "no one" : command_side_names[territory->owner]);
+			}
+			platform_log("command: %d supply points (the layout's bases)", command_territory_count);
+			return;
+		}
+		if (forge_mode_layout_count(NONE) > 0)
+			platform_log("command: the layout has no bases but its two homes: the map's own hills are the territories");
+	}
 	for (index = 0; scenario && index < scenario->netgame_flags.count; index++)
 	{
 		struct scenario_netgame_flag *flag = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, index, struct scenario_netgame_flag);
@@ -5700,7 +5810,8 @@ static void command_territories_update(
 			territory->taker = leader;
 			territory->taking_since = game_time_get();
 		}
-		else if (game_time_get() - territory->taking_since >= COMMAND_CAPTURE_SECONDS * TICKS_PER_SECOND)
+		else if (game_time_get() - territory->taking_since >=
+			(territory->capture_seconds > 0 ? territory->capture_seconds : COMMAND_CAPTURE_SECONDS) * TICKS_PER_SECOND)
 		{
 			territory->owner = leader;
 			territory->taker = NONE;
@@ -6532,6 +6643,40 @@ static void command_objective_territories_choose(
 	{
 		return;
 	}
+	/* (editor6: the layout's objectives - its Firefight objectives of a
+	zone's kind and its hill points - are the objective territories, as
+	placed; chosen here only when it has none) */
+	{
+		struct forge_mode_area areas[COMMAND_TERRITORIES];
+		short count = forge_mode_command_objectives(areas, COMMAND_TERRITORIES);
+
+		if (count > 0)
+		{
+			for (index = 0; index < count && command_territory_count < COMMAND_TERRITORIES; index++)
+			{
+				struct command_territory *territory = &command_territories[command_territory_count++];
+				real_point3d ground;
+
+				csmemset(territory, 0, sizeof(*territory));
+				territory->center = areas[index].center;
+				if (command_ground(&territory->center, &ground, NULL) && fabs(ground.z - territory->center.z) < 3.f)
+					territory->center = ground;
+				territory->radius = areas[index].radius > 0.5f ? areas[index].radius : COMMAND_OBJECTIVE_RADIUS;
+				territory->hill = NONE;
+				territory->owner = NONE;
+				territory->taker = NONE;
+				territory->objective = TRUE;
+				territory->layout = TRUE;
+				territory->letter = areas[index].letter;
+				platform_log("command: objective territory %c (territory %d): the layout's objective #%ld at %.2f %.2f %.2f, "
+					"%.1f wu across", territory->letter, command_territory_count, areas[index].id, territory->center.x,
+					territory->center.y, territory->center.z, territory->radius);
+			}
+			return;
+		}
+		if (forge_mode_layout_count(NONE) > 0)
+			platform_log("command: the layout has no objectives (Firefight objective zones, hill points): chosen between the bases");
+	}
 	middle.x = (bases[0].x + bases[1].x) / 2.f;
 	middle.y = (bases[0].y + bases[1].y) / 2.f;
 	middle.z = (bases[0].z + bases[1].z) / 2.f;
@@ -6630,13 +6775,21 @@ static boolean command_flag_stand(
 {
 	struct scenario *scenario = global_scenario_try_and_get();
 	long index;
+	short team = side == _command_side_red ? 0 : 1;
 
+	/* (editor6: the layout's own CTF flag of the side, else its home base -
+	the flag at the base the editor shows -, the map's stands only for a
+	layout with neither) */
+	if (forge_mode_layout_flag(team, point))
+		return TRUE;
+	if (forge_mode_home_base(team, point, NULL))
+		return TRUE;
 	for (index = 0; scenario && index < scenario->netgame_flags.count; index++)
 	{
 		struct scenario_netgame_flag *flag = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, index,
 			struct scenario_netgame_flag);
 
-		if (flag->type == _netgame_flag_ctf_flag && flag->team_index == (side == _command_side_red ? 0 : 1))
+		if (flag->type == _netgame_flag_ctf_flag && flag->team_index == team)
 		{
 			*point = flag->position;
 			return TRUE;
@@ -7776,6 +7929,26 @@ static void command_game_begin(
 			command_globals.side_waves[side] = 0;
 		}
 		command_globals.next_income_time = game_time_get() + COMMAND_INCOME_SECONDS * TICKS_PER_SECOND;
+		/* (editor6: what of the layout the game takes, said once) */
+		{
+			short markers = forge_mode_layout_count(NONE);
+
+			for (side = 0; side < NUMBER_OF_COMMAND_SIDES; side++)
+			{
+				struct forge_mode_area home;
+
+				if (forge_mode_home_area(side == _command_side_red ? 0 : 1, &home))
+				{
+					platform_log("command: layout: %s's home base is the layout's Base %c (#%ld) at %.2f %.2f %.2f, %.1f wu across%s",
+						command_side_names[side], home.letter, home.id, home.center.x, home.center.y, home.center.z, home.radius,
+						home.owner == NONE ? " (no owner set: taken by its letter)" : "");
+				}
+				else if (markers > 0)
+					platform_log("command: layout: no base for %s in the layout: the map's own (its flag stand)", command_side_names[side]);
+			}
+			if (markers == 0)
+				platform_log("command: layout: none (no game mode markers): the map's own bases, hills and landings");
+		}
 		command_territories_build();
 		{
 			short index;
@@ -7888,6 +8061,12 @@ boolean command_game_running(
 	void)
 {
 	return command_globals.game_running;
+}
+
+boolean command_game_playing(
+	void)
+{
+	return command_globals.game_requested || command_globals.game_pending || command_globals.game_running;
 }
 
 char const *command_objective_text(
@@ -10822,7 +11001,7 @@ static void command_hud_score(
 
 		char next;
 
-		for (next = 'A'; next < 'A' + COMMAND_OBJECTIVE_TERRITORIES; next++)
+		for (next = 'A'; next < 'A' + COMMAND_TERRITORIES; next++)
 		for (index = 0; index < command_territory_count; index++)
 		{
 			struct command_territory const *territory = &command_territories[index];

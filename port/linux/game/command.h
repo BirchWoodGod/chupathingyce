@@ -51,6 +51,10 @@ void command_map_loaded(
 /* whether a Command game is played */
 boolean command_game_running(
 	void);
+/* (editor6, Ark Editor's play) whether a Command game is asked for, on its
+way or played */
+boolean command_game_playing(
+	void);
 
 /* whether the commander's mode runs (its camera, or a unit dropped into) */
 boolean command_active(

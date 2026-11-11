@@ -174,8 +174,8 @@
 	<widget name="online/forge/pause/title" type="text" left="36" top="59" width="540" height="26" font="online/font_item" color="#FFF4F4F4">
 		<data input="port forge title" />
 	</widget>
-	<widget name="online/forge/pause/column" left="28" top="122" width="236" height="278" bitmap="online/f_panel" />
-	<widget name="online/forge/pause/status" type="text" left="36" top="404" width="508" height="34" font="online/font_small" color="#FF9FD8FF" />
+	<widget name="online/forge/pause/column" left="28" top="122" width="236" height="300" bitmap="online/f_panel" />
+	<widget name="online/forge/pause/status" type="text" left="36" top="426" width="508" height="34" font="online/font_small" color="#FF9FD8FF" />
 	<widget name="online/forge/pause/controls_panel" left="280" top="150" width="320" height="224" bitmap="online/f_panel" />
 	<widget name="online/forge/pause/controls_caption" type="text" left="292" top="156" width="296" height="16" font="online/font_small" color="#FF9FB6CC" string_list="h3/forge_menu" string_index="6" />
 	<widget name="online/forge/pause/controls_rule" left="292" top="174" width="296" height="2" bitmap="online/f_rule" />
@@ -184,20 +184,25 @@
 	</widget>
 	<widget name="online/forge/pause/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<child widget="online/forge/pause/resume" x="0" y="0" />
-		<child widget="online/forge/pause/toggle" x="0" y="22" />
-		<child widget="online/forge/pause/save" x="0" y="44" />
-		<child widget="online/forge/pause/undo" x="0" y="66" />
-		<child widget="online/forge/pause/redo" x="0" y="88" />
-		<child widget="online/forge/pause/snap" x="0" y="110" />
-		<child widget="online/forge/pause/allai" x="0" y="132" />
-		<child widget="online/forge/pause/cleardead" x="0" y="154" />
-		<child widget="online/forge/pause/clearall" x="0" y="176" />
-		<child widget="online/forge/pause/deleteall" x="0" y="198" />
-		<child widget="online/forge/pause/newround" x="0" y="220" />
-		<child widget="online/forge/pause/leave" x="0" y="242" />
+		<child widget="online/forge/pause/editor" x="0" y="22" />
+		<child widget="online/forge/pause/toggle" x="0" y="44" />
+		<child widget="online/forge/pause/save" x="0" y="66" />
+		<child widget="online/forge/pause/undo" x="0" y="88" />
+		<child widget="online/forge/pause/redo" x="0" y="110" />
+		<child widget="online/forge/pause/snap" x="0" y="132" />
+		<child widget="online/forge/pause/allai" x="0" y="154" />
+		<child widget="online/forge/pause/cleardead" x="0" y="176" />
+		<child widget="online/forge/pause/clearall" x="0" y="198" />
+		<child widget="online/forge/pause/deleteall" x="0" y="220" />
+		<child widget="online/forge/pause/newround" x="0" y="242" />
+		<child widget="online/forge/pause/leave" x="0" y="264" />
 	</widget>
 	<widget name="online/forge/pause/resume" type="text" width="220" height="20" bitmap="online/f_item" font="online/font_item" color="#FFE6ECF2" text_x="8" text_y="3" string_list="h3/forge_menu" string_index="4">
 		<on event="a" close="all" />
+	</widget>
+	<!-- (Ark Editor, editor6: BACK TO EDITOR in a game played from the editor - its words and whether it is shown, port forge title) -->
+	<widget name="online/forge/pause/editor" type="text" width="220" height="20" bitmap="online/f_item" font="online/font_item" color="#FFE6ECF2" text_x="8" text_y="3">
+		<on event="a" run="port forge editor back" close="all"/>
 	</widget>
 	<widget name="online/forge/pause/toggle" type="text" width="220" height="20" bitmap="online/f_item" font="online/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
 		<on event="a" run="port forge toggle" close="all" />
