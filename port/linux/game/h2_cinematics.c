@@ -1104,6 +1104,155 @@ H2_ALIGN static long face_graph(struct h2_cache *cache, long object_index)
 
 /* the sound's lip-sync read (its English extra info, from sounds_en.dat)
 into the face; FALSE if it has none */
+/* (perf/cairo-tick, HALO_H2_FACE_MEMO) what face_sound_read looked up the
+same way every time, kept: the cache's sound gestalt (found by walking every
+tag), sounds_en.dat open (an open of a file on the Vita's memory card every
+line), and the blocks it read from it by place (the lines of one sound -
+its permutations, its next speakers - share one block). Same bytes, same
+answers; the dev Vita's Cairo fight spent 2-10 ms a tick in these reads */
+static struct
+{
+	struct h2_cache *cache;
+	unsigned long generation;
+	long gestalt;
+	FILE *file;
+	char path[512];
+} face_kept = { NULL, 0, NONE, NULL, "" };
+
+#define FACE_BLOCK_ENTRIES 48
+#define FACE_BLOCK_BYTES (384UL * 1024UL)
+
+static struct face_block
+{
+	unsigned long generation, offset, size, last_used;
+	unsigned char *data;
+	char path[512];
+} face_blocks[FACE_BLOCK_ENTRIES];
+static unsigned long face_block_clock, face_block_bytes, face_block_hits, face_block_checked, face_block_different;
+
+static long face_gestalt(struct h2_cache *cache)
+{
+	long i, gestalt = NONE;
+	struct h2_cache_tag t;
+
+	if (face_memo_setting() && face_kept.cache == cache && face_kept.generation == halo_map_generation)
+		return face_kept.gestalt;
+	for (i = 0; i < h2_cache_tag_count(cache) && gestalt == NONE; i++)
+	{
+		if (h2_cache_tag_get(cache, i, &t) && t.group_tag == 'ugh!')
+			gestalt = i;
+	}
+	face_kept.cache = cache;
+	face_kept.generation = halo_map_generation;
+	face_kept.gestalt = gestalt;
+	return gestalt;
+}
+
+/* size bytes at offset of the file at path, in a block of the caller's
+(malloc; free it): kept ones copied, else read (FALSE: the open or the read
+failed, *opened saying whether the file opened) */
+static unsigned char *face_file_read(char const *path, unsigned long offset, unsigned long size, boolean *opened)
+{
+	int setting = face_memo_setting();
+	unsigned char *raw;
+	FILE *file;
+	long i;
+	struct face_block *oldest = NULL, *found = NULL;
+
+	*opened = FALSE;
+	if (setting)
+	{
+		face_block_clock++;
+		for (i = 0; i < FACE_BLOCK_ENTRIES; i++)
+		{
+			struct face_block *b = &face_blocks[i];
+
+			if (b->data && b->generation == halo_map_generation && b->offset == offset && b->size == size && !strcmp(b->path, path))
+			{
+				face_block_hits++;
+				if (setting == 2)
+				{
+					/* (the check: read again below, compared) */
+					found = b;
+					break;
+				}
+				raw = (unsigned char *)malloc(size);
+				if (!raw)
+					break;
+				memcpy(raw, b->data, size);
+				b->last_used = face_block_clock;
+				*opened = TRUE;
+				return raw;
+			}
+		}
+	}
+	if (setting && face_kept.file && !strcmp(face_kept.path, path))
+	{
+		file = face_kept.file;
+	}
+	else
+	{
+		file = fopen(path, "rb");
+		if (setting && file && strlen(path) < sizeof(face_kept.path))
+		{
+			if (face_kept.file)
+				fclose(face_kept.file);
+			face_kept.file = file;
+			strcpy(face_kept.path, path);
+		}
+	}
+	raw = file ? (unsigned char *)malloc(size) : NULL;
+	*opened = file != NULL;
+	if (raw && !(fseek(file, (long)offset, SEEK_SET) == 0 && fread(raw, 1, size, file) == size))
+	{
+		/* (as before: a short read reads as no block) */
+		memset(raw, 0, 4);
+	}
+	if (file && file != face_kept.file)
+		fclose(file);
+	if (found)
+	{
+		face_block_checked++;
+		if (!raw || memcmp(raw, found->data, size))
+			face_block_different++;
+		return raw;
+	}
+	if (raw && setting && size <= FACE_BLOCK_BYTES / 4 && strlen(path) < sizeof(face_blocks[0].path) && !memcmp(raw, "hklb", 4))
+	{
+		/* (kept: room made from the least used) */
+		while (face_block_bytes + size > FACE_BLOCK_BYTES || !oldest)
+		{
+			oldest = NULL;
+			for (i = 0; i < FACE_BLOCK_ENTRIES; i++)
+				if (!face_blocks[i].data || !oldest || (oldest->data && face_blocks[i].last_used < oldest->last_used))
+					oldest = &face_blocks[i];
+			if (!oldest->data || face_block_bytes + size <= FACE_BLOCK_BYTES)
+				break;
+			face_block_bytes -= oldest->size;
+			free(oldest->data);
+			oldest->data = NULL;
+		}
+		if (oldest->data)
+		{
+			face_block_bytes -= oldest->size;
+			free(oldest->data);
+			oldest->data = NULL;
+		}
+		oldest->data = (unsigned char *)malloc(size);
+		if (oldest->data)
+		{
+			memcpy(oldest->data, raw, size);
+			oldest->generation = halo_map_generation;
+			oldest->offset = offset;
+			oldest->size = size;
+			oldest->last_used = face_block_clock;
+			strcpy(oldest->path, path);
+			face_block_bytes += size;
+		}
+	}
+	return raw;
+}
+
 H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *sound_name, long permutation, struct face *face)
 {
 	long sound = h2_cache_tag_find(cache, 'snd!', sound_name), gestalt = NONE, i, count, resource_count;
@@ -1112,7 +1261,6 @@ H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *soun
 	unsigned short extra;
 	unsigned char *raw = NULL;
 	char path[512];
-	FILE *file;
 	boolean read = FALSE;
 
 	/* (the scripts' names leave "sound\\" off) */
@@ -1133,11 +1281,7 @@ H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *soun
 	face->seconds = (float)h2_cache_read32(cache, t.address + 0x10) / 1000.0f;
 	if (extra == 0xFFFF)
 		return FALSE;
-	for (i = 0; i < h2_cache_tag_count(cache) && gestalt == NONE; i++)
-	{
-		if (h2_cache_tag_get(cache, i, &t) && t.group_tag == 'ugh!')
-			gestalt = i;
-	}
+	gestalt = face_gestalt(cache);
 	if (gestalt == NONE || !h2_cache_tag_get(cache, gestalt, &t) ||
 		!h2_cache_block(cache, t.address + 8 * FACE_EXTRA_INFOS, FACE_EXTRA_INFO_SIZE, &count, &infos) || extra >= count)
 	{
@@ -1151,9 +1295,12 @@ H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *soun
 	if (!size || size > 1024 * 1024 || 8 + section_size > size || !h2_cache_block(cache, record + 0x10, 16, &resource_count, &resources))
 		return FALSE;
 	snprintf(path, sizeof(path), "%ssounds_en.dat", h2_resource_directory(h2_level_maps_directory(), "sounds_en.dat"));
-	file = fopen(path, "rb");
-	raw = file ? malloc(size) : NULL;
-	if (raw && fseek(file, (long)offset, SEEK_SET) == 0 && fread(raw, 1, size, file) == size && !memcmp(raw, "hklb", 4))
+	{
+		boolean opened;
+
+		raw = face_file_read(path, offset, size, &opened);
+	}
+	if (raw && !memcmp(raw, "hklb", 4))
 	{
 		unsigned long encoded = 0, encoded_size = 0, lipsync = 0, lipsync_size = 0;
 
@@ -1183,8 +1330,6 @@ H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *soun
 	else if (HALO_ENV_ONCE("HALO_H2_FACE_LOG"))
 		platform_log("h2 faces: %s: extra info %u: no block at %lx of %s", sound_name, (unsigned)extra, offset, path);
 	free(raw);
-	if (file)
-		fclose(file);
 	return read;
 }
 
@@ -1275,9 +1420,10 @@ H2_ALIGN static boolean face_sound_read_kept(struct h2_cache *cache, char const 
 			report = getenv("HALO_TICK_PROFILE") && atoi(getenv("HALO_TICK_PROFILE")) != 0;
 		if (report && face_memo_clock % 16 == 0)
 			platform_log("h2 faces memo: %lu lines: %lu from the memo, %lu read; check: %lu compared, %lu different | phonemes "
-				"decoded: %lu from the memo, %lu decoded; check: %lu compared, %lu different", face_memo_clock, face_memo_hits,
+				"decoded: %lu from the memo, %lu decoded; check: %lu compared, %lu different | sound blocks: %lu kept answered, "
+				"%lu KB kept; check: %lu compared, %lu different", face_memo_clock, face_memo_hits,
 				face_memo_misses, face_memo_checked, face_memo_different, face_decode_hits, face_decode_misses, face_decode_checked,
-				face_decode_different);
+				face_decode_different, face_block_hits, face_block_bytes / 1024, face_block_checked, face_block_different);
 	}
 	for (i = 0; i < FACE_MEMO_ENTRIES; i++)
 	{
