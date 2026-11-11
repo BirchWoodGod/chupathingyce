@@ -2188,12 +2188,16 @@ static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream, int 
 		if (!frames)
 			frames = 1;
 		mix(buffer, frames);
+#ifdef HALO_VITA
 		{
 			unsigned long long put_from = statistics_now();
 
 			SDL_PutAudioStreamData(stream, buffer, (int)(frames * OUTPUT_CHANNELS * sizeof(float)));
 			put_us += statistics_now() - put_from;
 		}
+#else
+		SDL_PutAudioStreamData(stream, buffer, (int)(frames * OUTPUT_CHANNELS * sizeof(float)));
+#endif
 		additional_amount -= (int)(frames * OUTPUT_CHANNELS * sizeof(float));
 	}
 	chant_update();
