@@ -1442,6 +1442,9 @@ static int good8_size;
 /* (version 11) the canvas: the map's own placements a layout takes away */
 static unsigned char good11[FORGE_FILE_MAXIMUM_SIZE];
 static int good11_size;
+/* (versions 9 and 10) the boundaries and the lobby camera */
+static unsigned char good10[FORGE_FILE_MAXIMUM_SIZE];
+static int good10_size;
 
 
 static struct forge_file_record *add_marker(struct forge_file_layout *layout, int kind, float x, float y, int team, int variant)
@@ -1928,8 +1931,12 @@ static void fuzz(long iterations)
 		{
 			/* (the version 1 sample, the version 2 one, or the version 4
 			one with player spawns) */
-			switch (next_random() % 8)
+			switch (next_random() % 9)
 			{
+			case 8:
+				size = good10_size;
+				memcpy(work, good10, (size_t)size);
+				break;
 			case 7:
 				size = good11_size;
 				memcpy(work, good11, (size_t)size);
@@ -2130,6 +2137,144 @@ static int dump(char const *path)
 }
 
 
+/* ---------- versions 9 and 10 (sec120): the boundary and the lobby camera,
+as a file from another player reads them */
+
+
+/* the version 8 sample, a wall and a kill zone (records 18, 19), then the
+lobby camera (record 20) */
+static void sample_layout_10(struct forge_file_layout *layout)
+{
+	struct forge_file_record *record;
+
+	sample_layout_8(layout);
+	record = add_marker(layout, _forge_record_boundary, 70.f, -110.f, FORGE_MODE_TEAM_NONE, 0);
+	record->mode.points = 40;
+	record->mode.seconds = FORGE_FILE_BOUNDARY_MAXIMUM_HALF_UNITS;
+	record->mode.radius = 255;
+	record = add_marker(layout, _forge_record_boundary, 71.f, -111.f, FORGE_MODE_TEAM_NONE, NUMBER_OF_FORGE_FILE_BOUNDARY_KINDS - 1);
+	record->mode.points = 1;
+	record->mode.seconds = 1;
+	record->mode.radius = 1;
+	record = add_marker(layout, _forge_record_camera, 72.f, -112.f, FORGE_MODE_TEAM_NONE, 0);
+	record->mode.radius = 2 * FORGE_FILE_CAMERA_PITCH_OFFSET;
+}
+
+/* a byte of a record's of the file in bytes (no canvas), the checksum made
+right again */
+static void record_byte_set(unsigned char *bytes, int size, int record_count, int records_from_end_of, int record, int at,
+	unsigned char value)
+{
+	int records_at = records_from_end_of - record_count * FORGE_FILE_RECORD_SIZE;
+
+	bytes[records_at + record * FORGE_FILE_RECORD_SIZE + at] = value;
+	fix_checksum(bytes, size);
+}
+
+static void test_version_10(void)
+{
+	struct forge_file_layout layout;
+	int result = -1;
+	int meta_size;
+	int records_end;
+	int record_count;
+
+	sample_layout_10(&layout);
+	CHECK(forge_file_layout_version(&layout) == 10, "a lobby camera needs version 10");
+	good10_size = forge_file_encode(&layout, good10, sizeof(good10), &result);
+	if (good10_size <= 0)
+		printf("  (refused: %s)\n", forge_file_result_name(result));
+	CHECK(good10_size > 0 && result == _forge_file_ok && good10[4] == 10, "written as version 10");
+	CHECK(decode(good10, good10_size, "bloodgulch") == _forge_file_ok && decoded.version == 10, "read back as version 10");
+	layout.version = 10;
+	CHECK(layouts_equal(&layout, &decoded), "the boundaries and the camera read back the same");
+	/* (a boundary alone: version 9) */
+	sample_layout_10(&layout);
+	layout.record_count--;
+	CHECK(forge_file_layout_version(&layout) == 9 && forge_file_encode(&layout, work, sizeof(work), &result) > 0 && work[4] == 9,
+		"the boundaries without the camera: version 9");
+	/* (the writer refuses what the reader must refuse) */
+	sample_layout_10(&layout);
+	layout.records[20].mode.radius = 2 * FORGE_FILE_CAMERA_PITCH_OFFSET + 1;
+	CHECK(encode_refused(&layout), "a camera's pitch past straight up: refused");
+	sample_layout_10(&layout);
+	layout.records[layout.record_count] = layout.records[20];
+	layout.record_count++;
+	CHECK(encode_refused(&layout), "two lobby cameras: refused");
+	sample_layout_10(&layout);
+	layout.records[20].game_types = 1;
+	CHECK(encode_refused(&layout), "a camera with game types: refused");
+	sample_layout_10(&layout);
+	layout.records[18].mode.points = 0;
+	CHECK(encode_refused(&layout), "a boundary no length: refused");
+	sample_layout_10(&layout);
+	layout.records[18].mode.seconds = FORGE_FILE_BOUNDARY_MAXIMUM_HALF_UNITS + 1;
+	CHECK(encode_refused(&layout), "a boundary past the most across: refused");
+	sample_layout_10(&layout);
+	layout.records[18].mode.radius = 0;
+	CHECK(encode_refused(&layout), "a boundary no height: refused");
+	sample_layout_10(&layout);
+	layout.records[19].variant = NUMBER_OF_FORGE_FILE_BOUNDARY_KINDS;
+	CHECK(encode_refused(&layout), "a boundary of an unknown kind: refused");
+	sample_layout_10(&layout);
+	layout.records[19].team = FORGE_MODE_TEAM_RED;
+	CHECK(encode_refused(&layout), "a boundary of a side: refused");
+	sample_layout_10(&layout);
+	layout.records[19].angles[1] = 0.5f;
+	CHECK(encode_refused(&layout), "a boundary pitched: refused");
+	sample_layout_10(&layout);
+	/* (two there, then as many more as the most less one, and one past it) */
+	while (layout.record_count < 21 + FORGE_FILE_MAXIMUM_BOUNDARIES - 2 && layout.record_count < FORGE_FILE_MAXIMUM_RECORDS)
+	{
+		layout.records[layout.record_count] = layout.records[18];
+		layout.records[layout.record_count].position[0] += (float)layout.record_count;
+		layout.record_count++;
+	}
+	result = -1;
+	if (forge_file_encode(&layout, work, sizeof(work), &result) <= 0)
+		printf("  (the most boundaries refused: %s, %d records)\n", forge_file_result_name(result), layout.record_count);
+	CHECK(result == _forge_file_ok, "the most boundaries: taken");
+	layout.records[layout.record_count] = layout.records[18];
+	layout.record_count++;
+	CHECK(encode_refused(&layout), "more boundaries than the most: refused");
+	/* (the bytes of another player's file: each refused by the reader) */
+	sample_layout_10(&layout);
+	meta_size = (int)(strlen(layout.title) + strlen(layout.author) + strlen(layout.description) + strlen(layout.date)) + 4;
+	records_end = good10_size - meta_size - FORGE_FILE_MODE_SETTINGS_SIZE;
+	record_count = layout.record_count;
+	memcpy(work, good10, (size_t)good10_size);
+	record_byte_set(work, good10_size, record_count, records_end, 20, 36, 2 * FORGE_FILE_CAMERA_PITCH_OFFSET + 1);
+	CHECK(decode(work, good10_size, NULL) == _forge_file_bad_record, "a file's camera pitch past straight up: refused");
+	memcpy(work, good10, (size_t)good10_size);
+	record_byte_set(work, good10_size, record_count, records_end, 18, 39, 0);
+	record_byte_set(work, good10_size, record_count, records_end, 18, 40, 0);
+	CHECK(decode(work, good10_size, NULL) == _forge_file_bad_record, "a file's boundary no length: refused");
+	memcpy(work, good10, (size_t)good10_size);
+	record_byte_set(work, good10_size, record_count, records_end, 19, 33, NUMBER_OF_FORGE_FILE_BOUNDARY_KINDS);
+	CHECK(decode(work, good10_size, NULL) == _forge_file_bad_record, "a file's boundary of an unknown kind: refused");
+	memcpy(work, good10, (size_t)good10_size);
+	record_byte_set(work, good10_size, record_count, records_end, 18, 47, 1);
+	CHECK(decode(work, good10_size, NULL) == _forge_file_bad_record, "a file's boundary, its last byte set: refused");
+	/* (a newer record in an older file: refused) */
+	memcpy(work, good10, (size_t)good10_size);
+	work[4] = 9;
+	fix_checksum(work, good10_size);
+	CHECK(decode(work, good10_size, NULL) != _forge_file_ok, "a camera in a file called version 9: refused");
+	memcpy(work, good10, (size_t)good10_size);
+	work[4] = 8;
+	fix_checksum(work, good10_size);
+	CHECK(decode(work, good10_size, NULL) != _forge_file_ok, "a boundary in a file called version 8: refused");
+	/* (a camera turned into another mode marker's kind, its fields a camera's:
+	refused as that kind) */
+	memcpy(work, good10, (size_t)good10_size);
+	record_byte_set(work, good10_size, record_count, records_end, 20, 2, _forge_record_base);
+	CHECK(decode(work, good10_size, NULL) != _forge_file_ok, "a camera's fields as a base's: refused");
+	memcpy(work, good10, (size_t)good10_size);
+	record_byte_set(work, good10_size, record_count, records_end, 20, 2, NUMBER_OF_FORGE_RECORD_KINDS);
+	CHECK(decode(work, good10_size, NULL) != _forge_file_ok, "a record of an unknown kind: refused");
+}
+
+
 static void sample_layout_11(struct forge_file_layout *layout)
 {
 	sample_layout_8(layout);
@@ -2312,6 +2457,41 @@ static void test_version_11(void)
 	}
 }
 
+/* (sec120) each version's sample, its first byte 3 (net_fuzz_forge_file.c:
+the payload size and the checksum made right), the network fuzz target's
+seeds (net_fuzz_cases/forge_file) */
+static int write_seeds(char const *folder)
+{
+	static unsigned char const *const samples[] = { good, good2, good4, good5, good6, good7, good8, good10, good11 };
+	int const *const sizes[] = { &good_size, &good2_size, &good4_size, &good5_size, &good6_size, &good7_size, &good8_size,
+		&good10_size, &good11_size };
+	static unsigned char seed[FORGE_FILE_MAXIMUM_SIZE + 1];
+	int index;
+	int status = 0;
+
+	test_round_trip();
+	test_version_2();
+	test_version_4();
+	test_version_5();
+	test_version_6();
+	test_version_7();
+	test_version_8();
+	test_version_10();
+	test_version_11();
+	for (index = 0; index < (int)(sizeof(samples) / sizeof(samples[0])); index++)
+	{
+		char name[32];
+
+		if (*sizes[index] <= 0)
+			return 1;
+		seed[0] = 3;
+		memcpy(seed + 1, samples[index], (size_t)*sizes[index]);
+		snprintf(name, sizeof(name), "seed-v%d", samples[index][4]);
+		status |= write_file(folder, name, seed, *sizes[index] + 1);
+	}
+	return status || failures;
+}
+
 int main(int argc, char **argv)
 {
 	long iterations = 200000;
@@ -2320,6 +2500,8 @@ int main(int argc, char **argv)
 		return write_samples(argv[2]);
 	if (argc == 3 && !strcmp(argv[1], "--write-teleport"))
 		return write_teleport_sample(argv[2]);
+	if (argc == 3 && !strcmp(argv[1], "--write-seeds"))
+		return write_seeds(argv[2]);
 	if (argc == 3 && !strcmp(argv[1], "--dump"))
 		return dump(argv[2]);
 	if (argc == 2)
@@ -2333,6 +2515,7 @@ int main(int argc, char **argv)
 	test_version_6();
 	test_version_7();
 	test_version_8();
+	test_version_10();
 	test_version_11();
 	test_names();
 	fuzz(iterations);
