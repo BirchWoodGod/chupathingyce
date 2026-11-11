@@ -2023,23 +2023,28 @@ Cairo's fights, a third at 0,0) applies what the first one worked out, in
 the same order with the same operations: the same bits. The tick's own
 thread only; one worked out while render-only nodes are skipped is not kept
 (h2_render_only.c). HALO_AIMING_MEMO=0 as before, 2 both and compared. */
-#define AIMING_MEMO_ENTRIES 64
+#define AIMING_MEMO_WAYS 4
+#define AIMING_MEMO_SETS 32
+#define AIMING_MEMO_ROTATIONS 40
+#define AIMING_MEMO_TRANSLATIONS 16
 struct aiming_memo_entry
 {
 	struct animation const *animation;
 	struct animation_aiming_screen_bounds const *bounds;
 	unsigned long generation;
 	unsigned long yaw_bits, pitch_bits;
+	unsigned long used;
 	short valid;
-	short reached;
+	short reached; /* (1 the body's loop ran, 2 more than the entry holds) */
 	short rotation_count, translation_count;
-	unsigned char rotation_node[MAXIMUM_NODES_PER_ANIMATION];
-	unsigned char translation_node[MAXIMUM_NODES_PER_ANIMATION];
-	real_quaternion rotation[MAXIMUM_NODES_PER_ANIMATION];
-	real_vector3d translation[MAXIMUM_NODES_PER_ANIMATION];
+	unsigned char rotation_node[AIMING_MEMO_ROTATIONS];
+	unsigned char translation_node[AIMING_MEMO_TRANSLATIONS];
+	real_quaternion rotation[AIMING_MEMO_ROTATIONS];
+	real_vector3d translation[AIMING_MEMO_TRANSLATIONS];
 };
 /* (static, not the C heap's: the Vita's C heap is the tight one) */
-static struct aiming_memo_entry aiming_memo[AIMING_MEMO_ENTRIES];
+static struct aiming_memo_entry aiming_memo[AIMING_MEMO_SETS][AIMING_MEMO_WAYS];
+static unsigned long aiming_memo_clock;
 static struct aiming_memo_entry *aiming_memo_record;
 static unsigned long aiming_memo_census[4]; /* asked, kept answers used, compared, different */
 
@@ -2135,8 +2140,30 @@ void aiming_screen_apply(
 				memcpy(&yaw_bits, &yaw, sizeof(yaw_bits));
 				memcpy(&pitch_bits, &pitch, sizeof(pitch_bits));
 				slot = ((unsigned long)(__SIZE_TYPE__)animation >> 2) * 2654435761UL ^ yaw_bits * 40503UL ^ pitch_bits * 9973UL;
-				entry = &aiming_memo[(slot ^ (slot >> 15)) % AIMING_MEMO_ENTRIES];
+				{
+					struct aiming_memo_entry *set = aiming_memo[(slot ^ (slot >> 15)) % AIMING_MEMO_SETS];
+					short way;
+
+					/* (a set of four: the one asked with these, else the least lately used) */
+					entry = &set[0];
+					for (way = 0; way < AIMING_MEMO_WAYS; way++)
+					{
+						struct aiming_memo_entry *candidate = &set[way];
+
+						if (candidate->valid && candidate->animation == animation && candidate->yaw_bits == yaw_bits &&
+							candidate->pitch_bits == pitch_bits && candidate->bounds == aiming_screen_bounds)
+						{
+							entry = candidate;
+							break;
+						}
+						if (!candidate->valid ? entry->valid : (entry->valid && candidate->used < entry->used))
+							entry = candidate;
+					}
+				}
+				entry->used = ++aiming_memo_clock;
 				aiming_memo_census[0]++;
+				if ((aiming_memo_census[0] & 0x3fff) == 0 && getenv("HALO_AIMING_MEMO_LOG"))
+					platform_log("aiming memo: %lu asked, %lu answered from what was kept", aiming_memo_census[0], aiming_memo_census[1]);
 				if (entry->valid && entry->animation == animation && entry->bounds == aiming_screen_bounds &&
 					entry->generation == halo_map_generation && entry->yaw_bits == yaw_bits && entry->pitch_bits == pitch_bits)
 				{
@@ -2170,7 +2197,7 @@ void aiming_screen_apply(
 				aiming_screen_apply_body(animation, aiming_screen_bounds, yaw, pitch, node_orientations);
 				aiming_memo_record = NULL;
 				/* (a screen that changed nothing - its frames not there - is worked out each time) */
-				if (entry->reached)
+				if (entry->reached == 1)
 				{
 					entry->animation = animation;
 					entry->bounds = aiming_screen_bounds;
@@ -2388,8 +2415,13 @@ void aiming_screen_apply(
 #ifdef HALO_LINUX
 			if (aiming_memo_record)
 			{
-				aiming_memo_record->rotation_node[aiming_memo_record->rotation_count] = (unsigned char)node_index;
-				aiming_memo_record->rotation[aiming_memo_record->rotation_count++] = rotation;
+				if (aiming_memo_record->rotation_count < AIMING_MEMO_ROTATIONS)
+				{
+					aiming_memo_record->rotation_node[aiming_memo_record->rotation_count] = (unsigned char)node_index;
+					aiming_memo_record->rotation[aiming_memo_record->rotation_count++] = rotation;
+				}
+				else
+					aiming_memo_record->reached = 2;
 			}
 #endif
 			quaternions_multiply(&rotation, &orientation->rotation, &orientation->rotation);
@@ -2436,10 +2468,15 @@ void aiming_screen_apply(
 
 				if (aiming_memo_record)
 				{
-					aiming_memo_record->translation_node[aiming_memo_record->translation_count] = (unsigned char)node_index;
-					aiming_memo_record->translation[aiming_memo_record->translation_count].i = dx;
-					aiming_memo_record->translation[aiming_memo_record->translation_count].j = dy;
-					aiming_memo_record->translation[aiming_memo_record->translation_count++].k = dz;
+					if (aiming_memo_record->translation_count < AIMING_MEMO_TRANSLATIONS)
+					{
+						aiming_memo_record->translation_node[aiming_memo_record->translation_count] = (unsigned char)node_index;
+						aiming_memo_record->translation[aiming_memo_record->translation_count].i = dx;
+						aiming_memo_record->translation[aiming_memo_record->translation_count].j = dy;
+						aiming_memo_record->translation[aiming_memo_record->translation_count++].k = dz;
+					}
+					else
+						aiming_memo_record->reached = 2;
 				}
 				orientation->translation.x += dx;
 				orientation->translation.y += dy;
