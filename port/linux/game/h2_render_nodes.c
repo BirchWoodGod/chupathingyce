@@ -71,7 +71,7 @@ readers). HALO_H2_RENDER_NODES_LOG=1: each definition's deferred nodes.
 
 void platform_log(const char *format, ...);
 extern boolean h2_cinematics_poses_object(long object_index);
-extern boolean ragdolls_object_has_pose(long object_index);
+extern boolean ragdolls_object_ragdolled(long object_index);
 
 #define RENDER_NODES_DEFINITIONS 256
 #define RENDER_NODES_SLOTS 256
@@ -412,18 +412,14 @@ static struct render_nodes_slot *slot_new(long object_index, short definition)
 	return slot;
 }
 
-/* the definition of the compute running (one compute at a time per thread) */
-static __thread short compute_definition = NONE;
-static __thread unsigned long long compute_mask;
-
-unsigned long long h2_render_nodes_begin(long object_index, long definition_index)
+unsigned long long h2_render_nodes_begin(long object_index, long definition_index, struct h2_render_nodes_compute *compute)
 {
 	struct object_datum *object;
 	int mode;
 	short d;
 
-	compute_definition = NONE;
-	compute_mask = 0;
+	compute->definition = NONE;
+	compute->mask = 0;
 	if (!definition_count)
 		return 0;
 	mode = h2_render_nodes_mode();
@@ -439,29 +435,28 @@ unsigned long long h2_render_nodes_begin(long object_index, long definition_inde
 	object = object_get(object_index);
 	/* (not when anything poses the matrices after the tree, or reads every
 	node of them: a cinematic or a speaking face, a dead body, a ragdoll) */
-	if (TEST_FLAG(object->object.flags, _object_dead_bit) || h2_cinematics_poses_object(object_index) ||
-		ragdolls_object_has_pose(object_index))
+	if (TEST_FLAG(object->object.flags, _object_dead_bit) || ragdolls_object_ragdolled(object_index) ||
+		h2_cinematics_poses_object(object_index))
 	{
 		if (slot_get(object_index))
 			slot_get(object_index)->deferred = 0;
 		return 0;
 	}
-	compute_definition = d;
-	compute_mask = definitions[d].mask;
+	compute->definition = d;
+	compute->mask = definitions[d].mask;
 	/* (the check: every matrix made, as before) */
-	return mode == 2 ? 0 : compute_mask;
+	return mode == 2 ? 0 : compute->mask;
 }
 
-void h2_render_nodes_end(long object_index, real_matrix4x3 const *matrices)
+void h2_render_nodes_end(long object_index, struct h2_render_nodes_compute const *compute, real_matrix4x3 const *matrices)
 {
 	struct render_nodes_definition const *d;
 	struct render_nodes_slot *slot;
 	short k;
 
-	if (compute_definition == NONE)
+	if (compute->definition == NONE)
 		return;
-	d = &definitions[compute_definition];
-	compute_definition = NONE;
+	d = &definitions[compute->definition];
 	slot = halo_epoch_mutator_alone_inline() ? slot_new(object_index, (short)(d - definitions)) : slot_get(object_index);
 	if (!slot)
 	{
@@ -481,7 +476,7 @@ void h2_render_nodes_end(long object_index, real_matrix4x3 const *matrices)
 	}
 	for (k = 0; k < d->kept_count; k++)
 		slot->kept[k] = matrices[d->kept[k]];
-	slot->deferred = compute_mask;
+	slot->deferred = compute->mask;
 	slot->made_all = h2_render_nodes_mode() == 2;
 	census.deferred_computes++;
 	census.nodes_deferred += d->order_count;

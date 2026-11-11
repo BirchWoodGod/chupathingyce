@@ -3969,6 +3969,15 @@ void ragdolls_tick(
 
 /* ---------- the render's poses */
 
+/* (h2_render_nodes.c) a body with a ragdoll of its own: O(1), for every
+biped's node compute (ragdolls_object_has_pose's props part walks the
+swinging props: a biped is never one) */
+boolean ragdolls_object_ragdolled(
+	long object_index)
+{
+	return ragdoll_of_object(object_index) != NULL;
+}
+
 boolean ragdolls_object_has_pose(
 	long object_index)
 {

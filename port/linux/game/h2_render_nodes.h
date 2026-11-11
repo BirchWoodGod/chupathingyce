@@ -9,11 +9,19 @@ void h2_render_nodes_map_loaded(void);
 void h2_render_nodes_dispose(void);
 
 /* (objects.c, object_compute_node_matrices) before the matrices: the nodes
-whose matrices the tick leaves to the render (bit n: node n; 0: none) */
-unsigned long long h2_render_nodes_begin(long object_index, long definition_index);
+whose matrices the tick leaves to the render (bit n: node n; 0: none), and
+what the compute's end needs in *compute (on the caller's stack: no
+thread-local storage, which the Vita's toolchain reaches through a call) */
+struct h2_render_nodes_compute
+{
+	short definition;
+	unsigned long long mask;
+};
+unsigned long long h2_render_nodes_begin(long object_index, long definition_index, struct h2_render_nodes_compute *compute);
 /* ... and after them (the cinematics' poses included, before any
 postprocess): what the render needs kept (the deferred subtrees' parents) */
-void h2_render_nodes_end(long object_index, struct real_matrix4x3 const *matrices);
+void h2_render_nodes_end(long object_index, struct h2_render_nodes_compute const *compute,
+	struct real_matrix4x3 const *matrices);
 
 /* (render_interpolation.c) a capture: the object's deferred nodes now (0:
 none), with their orientations and their parents' matrices copied to

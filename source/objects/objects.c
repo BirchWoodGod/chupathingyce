@@ -3607,6 +3607,8 @@ void object_compute_node_matrices(
 {
 	real_orientation cannot_interpolate_node_orientations_storage[MAXIMUM_NODES_PER_MODEL];
 #ifdef HALO_LINUX
+	/* (perf/h2-render-nodes, h2_render_nodes.c: none until the tree asks) */
+	struct h2_render_nodes_compute render_nodes_compute = { NONE, 0 };
 	ai_rays_world_changed_at(3);
 #endif
 	short node_stack[MAXIMUM_NODES_PER_MODEL];
@@ -3848,7 +3850,7 @@ void object_compute_node_matrices(
 #ifdef HALO_LINUX
 		/* (perf/h2-render-nodes) Halo 2's render-only subtrees' matrices
 		left to the render (h2_render_nodes.c) */
-		deferred_nodes = h2_render_nodes_begin(object_index, object->definition_index);
+		deferred_nodes = h2_render_nodes_begin(object_index, object->definition_index, &render_nodes_compute);
 #endif
 
 		while (TRUE)
@@ -4144,7 +4146,7 @@ void object_compute_node_matrices(
 	}
 	/* (perf/h2-render-nodes) the deferred subtrees' parents kept as the
 	tree made them, before any postprocess (h2_render_nodes.c) */
-	h2_render_nodes_end(object_index, object_nodes);
+	h2_render_nodes_end(object_index, &render_nodes_compute, object_nodes);
 	/* (perf/h2-tick-gap, HALO_TICK_PROFILE) the computes a tick, and those
 	of an object whose matrices this tick had computed already
 	(h2_cinematics.c's census line) */
