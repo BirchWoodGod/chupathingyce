@@ -24243,8 +24243,17 @@ H2_ALIGN static boolean level_make(
 
 					if (!h || (read32(h + 4) & H2_PLACEMENT_NEVER_PLACED))
 						continue;
-					if (entry < 0 || entry >= palette_count || stand_in_of[entry] == NONE)
+					if (entry < 0 || entry >= palette_count || stand_in_of[entry] < 0)
 					{
+						/* (which: each kind named once) */
+						if (entry >= 0 && entry < palette_count && stand_in_of[entry] == NONE)
+						{
+							long tag = h2_cache_reference(build->cache, h2_palette + 0x28 * entry);
+
+							stand_in_of[entry] = -2;
+							platform_log("h2 level: %s left out: %s", item_kinds[kind].name,
+								tag != NONE ? h2_cache_tag_name(build->cache, tag) : "(none)");
+						}
 						left_out++;
 						continue;
 					}
@@ -24277,7 +24286,7 @@ H2_ALIGN static boolean level_make(
 					memcpy(h, source, item_kinds[kind].h2_size);
 					entry = read16(h);
 					if ((read32(h + 4) & H2_PLACEMENT_NEVER_PLACED) || entry < 0 || entry >= palette_count ||
-						stand_in_of[entry] == NONE)
+						stand_in_of[entry] < 0)
 					{
 						continue;
 					}

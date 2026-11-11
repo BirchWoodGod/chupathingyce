@@ -231,6 +231,27 @@ void h2_machine_rider_no_contact(
 	}
 }
 
+/* (device_machines.c) whether a biped rides the machine here, this tick: its
+elevator carry then leaves him to these (an elevator's node moved him once,
+these again - 06b's Key, an elevator, slid its riders off its front at
+twice its speed - and only these turn him with a node that turns: the Key's
+transform) */
+boolean h2_machine_rider_carries(
+	long biped_index,
+	long machine_index)
+{
+	long k;
+
+	if (!enabled())
+		return FALSE;
+	for (k = 0; k < MAXIMUM_RIDERS; k++)
+	{
+		if (riders[k].ticks > 0 && riders[k].biped_index == biped_index && riders[k].machine_index == machine_index)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 void h2_machine_riders_begin(
 	long machine_index)
 {
@@ -421,10 +442,11 @@ void h2_machine_riders_end(
 			moved.z = biped->object.position.z + delta.k * t;
 		}
 		if (logging())
-			platform_log("h2 machine riders: %08lx on %08lx node %d carried %.3f %.3f %.3f to %.2f %.2f %.2f",
+			platform_log("h2 machine riders: %08lx on %08lx node %d carried %.3f %.3f %.3f to %.2f %.2f %.2f (its velocity %.3f %.3f %.3f, tick %ld)",
 				(unsigned long)riders[k].biped_index, (unsigned long)machine_index, (int)riders[k].node_index,
 				moved.x - biped->object.position.x, moved.y - biped->object.position.y, moved.z - biped->object.position.z,
-				moved.x, moved.y, moved.z);
+				moved.x, moved.y, moved.z, biped->object.translational_velocity.i, biped->object.translational_velocity.j,
+				biped->object.translational_velocity.k, (long)game_time_get());
 		riders[k].carried.i = moved.x - biped->object.position.x;
 		riders[k].carried.j = moved.y - biped->object.position.y;
 		riders[k].carried.k = moved.z - biped->object.position.z;

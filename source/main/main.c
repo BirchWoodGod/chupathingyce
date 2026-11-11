@@ -8246,6 +8246,16 @@ static void main_test_move_player_unit(
 	if (root != unit_index)
 		platform_log("test command: the player's vehicle %s moved there", tag_get_name(object_get(root)->definition_index));
 	object_set_position(root, point, NULL, NULL);
+	/* (and stopped: 04b's Banshee kept its flight's speed, left
+	vol_arm_01_return before the mission's wait saw it, ten steps running) */
+	if (root != unit_index)
+	{
+		struct object_datum *vehicle = object_get(root);
+
+		vehicle->object.translational_velocity.i = vehicle->object.translational_velocity.j =
+			vehicle->object.translational_velocity.k = 0.0f;
+		vehicle->object.angular_velocity.i = vehicle->object.angular_velocity.j = vehicle->object.angular_velocity.k = 0.0f;
+	}
 }
 
 static boolean main_test_trigger_volume(
@@ -9353,6 +9363,20 @@ static void main_test_press_control(
 	}
 }
 
+/* (the campaign auto-run) a Halo 2 encounter thread's number - e12_cov_inf0_main:
+12 -; -1 for a thread not named so (01b's 1st_waves, mission_*) */
+static int main_test_encounter_number(
+	char const *script)
+{
+	int n = 0, digits = 0;
+
+	if (!script || script[0] != 'e')
+		return -1;
+	for (script++; *script >= '0' && *script <= '9' && digits < 3; script++, digits++)
+		n = n * 10 + (*script - '0');
+	return digits && *script == '_' ? n : -1;
+}
+
 /* (@autoplay: a scripted playthrough's next step) the players stood in a
 trigger volume a sleeping script waits for them in (hs_runtime.c), the one
 least often gone to, the mission's own threads first; one outside the loaded
@@ -9457,7 +9481,15 @@ static void main_test_autoplay(
 
 					/* (pressed once already: the piston loop waits again after
 					every opening - pressed again only when nothing else is left) */
-					if (control != NONE && (distance > MAIN_TEST_CONTROL_REACH || object_tries[names[n] + 1024] > 0))
+					/* (a group a level's progression thread - <area>_start -
+					waits on, never pressed yet: walked to and pressed now, far or
+					not - 05b's gondola_01_switch was left for later, the steps
+					went on to tower 2's and tower 3's volumes and both gondola
+					rides were never taken) */
+					boolean progression = object_scripts[n] && main_test_ends_with(object_scripts[n], "_start") &&
+						object_tries[names[n] + 1024] == 0;
+
+					if (control != NONE && !progression && (distance > MAIN_TEST_CONTROL_REACH || object_tries[names[n] + 1024] > 0))
 					{
 						if (far_group == NONE)
 							far_group = names[n], far_group_value = values[n], far_group_script = object_scripts[n];
@@ -9575,7 +9607,11 @@ static void main_test_autoplay(
 			the cable room - has no location of its own: its parent's) */
 			if (!object || (object->object.location.cluster_index == NONE && object->object.parent_object_index == NONE &&
 				kinds[n] != 1) || names[n] >= 1024 ||
-				object_tries[names[n]] >= 12 || strstr(object_scripts[n] ? object_scripts[n] : "", "kill"))
+				object_tries[names[n]] >= 12 || strstr(object_scripts[n] ? object_scripts[n] : "", "kill") ||
+				/* (a wait of a thread that is no script - an actor's command
+				script, a console command -: twice at most; 03b's e22_door3 push
+				to 0.02 took every step for 12 minutes, the script never saw it) */
+				(object_scripts[n] && !object_scripts[n][0] && object_tries[names[n]] >= 2))
 			{
 				continue;
 			}
@@ -9680,6 +9716,9 @@ static void main_test_autoplay(
 		/* (only the mission's own threads: housekeeping loops - kill
 		volumes, music, breadcrumbs - wait on every BSP in turn) */
 		if (volumes[k] > -2 || volumes[k] <= -100 || wanted == global_structure_bsp_index_get() || !scripts[k] ||
+			/* (a thread that is no script - an actor's command script: 08b's took every
+			other step back to BSP 1, e5_main's to BSP 0 the others, 4 minutes) */
+			!scripts[k][0] ||
 			strstr(scripts[k], "kill") || strstr(scripts[k], "breadcrumb") || strstr(scripts[k], "music") ||
 			strstr(scripts[k], "save") || strstr(scripts[k], "flavor") || strstr(scripts[k], "spawner") ||
 			strstr(scripts[k], "reminder") ||
@@ -9940,6 +9979,81 @@ static void main_test_autoplay(
 		platform_log("autoplay: nothing waited for (%ld volumes)", count);
 		return;
 	}
+#ifndef HALO_RELEASE
+	/* (the campaign auto-run, Halo 2 levels: a step to a later encounter's
+	volume - eN_ - while an earlier one's thread - eM_, M < N - still sleeps
+	on its squads is held, the earlier fight's waited squads killed instead,
+	for five minutes of game time per encounter at most: 03a's once-a-minute move went to
+	tv_e3_main_begin0 while the rooftop's waves still came, the Pelican never
+	came for e1_cov_inf4_1 and the Hunters (e2) were never woken) */
+	if (main_h2run_mode && scripts[best])
+	{
+		boolean h2_scripts_level(void);
+		static long holds[100];
+		static unsigned long holds_generation = (unsigned long)-1;
+		long hs_runtime_waited_ai(long *ai, char const **scripts, long maximum);
+		short h2_ai_harness_kill(long ai_index);
+		long ai[32];
+		char const *ai_scripts[32];
+		long n, waited = hs_runtime_waited_ai(ai, ai_scripts, 32);
+		int wanted = main_test_encounter_number(scripts[best]), earliest = 100;
+		short killed = 0;
+
+		static unsigned char bsp_tries[100];
+
+		if (holds_generation != main_test_maps_loaded)
+		{
+			holds_generation = main_test_maps_loaded;
+			memset(holds, 0, sizeof(holds));
+			memset(bsp_tries, 0, sizeof(bsp_tries));
+		}
+		/* (an earlier encounter's thread waits for another BSP - 08a's e2_main
+		for BSP 1, the interior's cylinder room -: that BSP first, three tries;
+		the step went to e6's ghost ledge in BSP 0 and e2-e5 never played) */
+		for (n = 0; n < count && wanted >= 0; n++)
+		{
+			int e = scripts[n] ? main_test_encounter_number(scripts[n]) : -1;
+			short bsp = (short)(-2 - volumes[n]);
+
+			if (volumes[n] <= -2 && volumes[n] > -100 && e >= 0 && e < wanted && bsp != global_structure_bsp_index_get() &&
+				bsp_tries[e] < 3 && h2_scripts_level())
+			{
+				bsp_tries[e]++;
+				h2_run_log("harness", "step to BSP %d first: e%d's %s waits for it, not %s's %s", (int)bsp, e, scripts[n],
+					scripts[best], TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes, volumes[best],
+					struct scenario_trigger_volume)->name);
+				main_test_autoplay_toward_bsp(scenario, bsp, scripts[n]);
+				return;
+			}
+		}
+		for (n = 0; n < waited; n++)
+		{
+			int e = ai_scripts[n] && !strstr(ai_scripts[n], "music") && !strstr(ai_scripts[n], "breadcrumb") ?
+				main_test_encounter_number(ai_scripts[n]) : -1;
+
+			/* (holds[e]: the tick of its first hold, 0 none; after a revert,
+			from now) */
+			if (e >= 0 && e < 100 && holds[e] > game_time_get())
+				holds[e] = MAX(game_time_get(), 1);
+			if (e >= 0 && e < earliest && (!holds[e] || game_time_get() - holds[e] < 300 * 30))
+				earliest = e;
+		}
+		if (wanted >= 0 && earliest < wanted && h2_scripts_level())
+		{
+			if (!holds[earliest])
+				holds[earliest] = MAX(game_time_get(), 1);
+			for (n = 0; n < waited; n++)
+			{
+				if (ai_scripts[n] && main_test_encounter_number(ai_scripts[n]) == earliest)
+					killed += h2_ai_harness_kill(ai[n]);
+			}
+			h2_run_log("harness", "step held: e%d's threads still wait on their squads (%d squads killed), not %s's %s (%ld s)",
+				earliest, (int)killed, scripts[best], TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes, volumes[best],
+				struct scenario_trigger_volume)->name, (game_time_get() - holds[earliest]) / 30);
+			return;
+		}
+	}
+#endif
 	{
 		struct scenario_trigger_volume *volume = TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes, volumes[best],
 			struct scenario_trigger_volume);
@@ -10421,7 +10535,10 @@ static void main_test_h2run_update(
 			/* (a script waits for the player to look at someone - a10's
 			tech -: the look-at input turns to them; a step now would take
 			the player into the next BSP, where they are not - held, 8 times) */
-			if (hs_runtime_waited_looks(look_targets, look_kinds, 4) > 0 && look_holds < 8)
+			/* (Halo 2: twice - 04a's always_get_banshee loops wait for the
+			players NOT to see their flags all through the dogfight: the 8 holds
+			cost 8 minutes) */
+			if (hs_runtime_waited_looks(look_targets, look_kinds, 4) > 0 && look_holds < (h2_scripts_level() ? 2 : 8))
 			{
 				look_holds++;
 				h2_run_log("harness", "step held: a script waits for the player to look at something (%d)", look_holds);

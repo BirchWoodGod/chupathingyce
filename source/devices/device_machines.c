@@ -340,7 +340,13 @@ void machine_elevator_carry_end(
 			long biped_index = rider_indices[index];
 			struct biped_datum *biped = biped_get(biped_index);
 
+#ifdef HALO_LINUX
+			extern boolean h2_machine_rider_carries(long biped_index, long machine_index);
+
+			if (biped->biped.elevator_object_index == machine_index && !h2_machine_rider_carries(biped_index, machine_index))
+#else
 			if (biped->biped.elevator_object_index == machine_index)
+#endif
 			{
 				real_point3d new_position;
 
@@ -783,7 +789,14 @@ boolean machine_update(
 					long biped_index = *elevator_object_index;
 					struct biped_datum *biped = biped_get(biped_index);
 
+#ifdef HALO_LINUX
+					/* (port) a Halo 2 level's machine rider: h2_machine_riders.c's to carry */
+					extern boolean h2_machine_rider_carries(long biped_index, long machine_index);
+
+					if (biped->biped.elevator_object_index == machine_index && !h2_machine_rider_carries(biped_index, machine_index))
+#else
 					if (biped->biped.elevator_object_index == machine_index)
+#endif
 					{
 						add_vectors3d(&elevator_offset, (real_vector3d const *)&biped->object.position, (real_vector3d *)&new_position);
 						object_translate(biped_index, &new_position, NULL);

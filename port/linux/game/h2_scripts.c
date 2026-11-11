@@ -2490,6 +2490,29 @@ static long damage_tag_loaded(long handle)
 		if (!strncmp(candidate_leaf, leaf, length) && !candidate_leaf[length])
 			return tag_index;
 	}
+	/* (a grenade's explosion - 01b's scripted blasts, damage_new
+	frag_grenade_explosion at a flag -: the kit's grenade explosion, which
+	h2_weapons.c gives Halo 2's grenade's values) */
+	{
+		static char const *const grenades[][2] =
+		{
+			{ "frag_grenade_explosion", "weapons\\frag grenade\\explosion" },
+			{ "plasma_grenade_explosion", "weapons\\plasma grenade\\explosion" },
+		};
+		int g;
+
+		for (g = 0; g < (int)(sizeof(grenades) / sizeof(grenades[0])); g++)
+		{
+			if (strncmp(leaf, grenades[g][0], length) || grenades[g][0][length])
+				continue;
+			tag_iterator_new(&iterator, 'jpt!');
+			while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+			{
+				if (!strcmp(tag_get_name(tag_index), grenades[g][1]))
+					return tag_index;
+			}
+		}
+	}
 	platform_log("h2 scripts: no loaded damage effect %s", name);
 	return NONE;
 }
