@@ -2575,9 +2575,12 @@ short ai_test_line_of_sight_unless_moot(
 	boolean blocked;
 	short result;
 #ifdef HALO_LINUX
+	/* (ai_rays.h's __thread flag: on the Vita every read is an emulated-TLS
+	call - read once a call, not at each of the counters below) */
+	int const helper_casting = ai_rays_helper_casting;
 	unsigned long long lines_started = halo_lines_now();
 
-	if (!ai_rays_helper_casting) halo_lines_stats.ai_los_calls++;
+	if (!helper_casting) halo_lines_stats.ai_los_calls++;
 #endif
 
 	if (ai_debug.render_lineofsight)
@@ -2587,13 +2590,13 @@ short ai_test_line_of_sight_unless_moot(
 		"c:\\halo\\SOURCE\\ai\\ai.c",
 		0x349,
 		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)));
-	if (!HALO_COLLISION_USERS_SHARED && !ai_rays_helper_casting) global_current_collision_users[global_current_collision_user_depth++] =
+	if (!HALO_COLLISION_USERS_SHARED && !helper_casting) global_current_collision_users[global_current_collision_user_depth++] =
 		_collision_user_ai_lineofsight;
 	ai_profile.meters[_ai_meter_line_of_sight].accumulator++;
 #ifdef HALO_LINUX
 	/* (perf/parallel-tick-2) HALO_PTICK_AI_LOS: an answer a helper cast ahead
 	for exactly this query, during the AI phase (ai_rays.c) */
-	if (!ai_rays_helper_casting && (!halo_epoch_threaded || halo_epoch_on_mutator_inline()) && ai_rays_setting())
+	if (!helper_casting && (!halo_epoch_threaded || halo_epoch_on_mutator_inline()) && ai_rays_setting())
 	{
 		struct ai_ray_query query;
 		short ahead, ahead_first, ahead_moot;
@@ -2677,7 +2680,7 @@ short ai_test_line_of_sight_unless_moot(
 	{
 		real_vector3d vector;
 
-		if (!ai_rays_helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
+		if (!helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
 		vector_from_points3d(p0, p1, &vector);
 
 		if (!collision_test_vector(
@@ -2695,13 +2698,18 @@ short ai_test_line_of_sight_unless_moot(
 			collision_t = collision.t;
 		}
 #ifdef HALO_LINUX
-		if (!ai_rays_helper_casting) halo_lines_stats.ai_los_rays++;
-		if (!clear_line_of_sight)
+		/* (stats only; the else bound to the helper test before, so the
+		structure hits were never counted: "0% the structure") */
+		if (!helper_casting)
 		{
-			if (collision.type == _collision_result_object)
-				if (!ai_rays_helper_casting) halo_lines_stats.ai_los_object_hits++;
-			else
-				if (!ai_rays_helper_casting) halo_lines_stats.ai_los_other_hits++;
+			halo_lines_stats.ai_los_rays++;
+			if (!clear_line_of_sight)
+			{
+				if (collision.type == _collision_result_object)
+					halo_lines_stats.ai_los_object_hits++;
+				else
+					halo_lines_stats.ai_los_other_hits++;
+			}
 		}
 #endif
 	}
@@ -2725,7 +2733,7 @@ short ai_test_line_of_sight_unless_moot(
 #ifdef HALO_LINUX
 	/* (ai_rays.c: a helper's cast records the first ray's answer and that
 	the question point was reached, for the moot variant's callers) */
-	if (ai_rays_helper_casting && mode == _ai_line_of_sight_expand_source)
+	if (helper_casting && mode == _ai_line_of_sight_expand_source)
 	{
 		ai_rays_cast_moot_reached = 1;
 		if (clear_line_of_sight)
@@ -2799,9 +2807,9 @@ short ai_test_line_of_sight_unless_moot(
 			p0b.y = p0->y - perpendicular.j * 0.25f;
 			p0b.z = p0->z - perpendicular.k * 0.25f;
 
-			if (!ai_rays_helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
+			if (!helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
 #ifdef HALO_LINUX
-			if (!ai_rays_helper_casting) halo_lines_stats.ai_los_extra_lines++;
+			if (!helper_casting) halo_lines_stats.ai_los_extra_lines++;
 #endif
 			if (clear_line_of_sight)
 			{
@@ -2814,9 +2822,9 @@ short ai_test_line_of_sight_unless_moot(
 
 				if (!blocked)
 				{
-					if (!ai_rays_helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
+					if (!helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
 #ifdef HALO_LINUX
-					if (!ai_rays_helper_casting) halo_lines_stats.ai_los_extra_lines++;
+					if (!helper_casting) halo_lines_stats.ai_los_extra_lines++;
 #endif
 					blocked = AI_EXTRA_LINE(
 						collision_flags,
@@ -2837,9 +2845,9 @@ short ai_test_line_of_sight_unless_moot(
 
 				if (!blocked)
 				{
-					if (!ai_rays_helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
+					if (!helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
 #ifdef HALO_LINUX
-					if (!ai_rays_helper_casting) halo_lines_stats.ai_los_extra_lines++;
+					if (!helper_casting) halo_lines_stats.ai_los_extra_lines++;
 #endif
 					blocked = !AI_EXTRA_LINE(
 						collision_flags,
@@ -2863,9 +2871,9 @@ short ai_test_line_of_sight_unless_moot(
 			point_from_line3d(p1, &perpendicular, -0.1f, &p1b);
 			point_from_line3d(p1, global_down3d, 0.1f, &p1c);
 
-			if (!ai_rays_helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
+			if (!helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
 #ifdef HALO_LINUX
-			if (!ai_rays_helper_casting) halo_lines_stats.ai_los_extra_lines++;
+			if (!helper_casting) halo_lines_stats.ai_los_extra_lines++;
 #endif
 			blocked = AI_EXTRA_LINE(
 				collision_flags,
@@ -2876,9 +2884,9 @@ short ai_test_line_of_sight_unless_moot(
 
 			if (!blocked)
 			{
-				if (!ai_rays_helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
+				if (!helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
 #ifdef HALO_LINUX
-				if (!ai_rays_helper_casting) halo_lines_stats.ai_los_extra_lines++;
+				if (!helper_casting) halo_lines_stats.ai_los_extra_lines++;
 #endif
 				blocked = AI_EXTRA_LINE(
 					collision_flags,
@@ -2890,9 +2898,9 @@ short ai_test_line_of_sight_unless_moot(
 
 			if (!blocked)
 			{
-				if (!ai_rays_helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
+				if (!helper_casting) ai_profile.meters[_ai_meter_collisions].accumulator++;
 #ifdef HALO_LINUX
-				if (!ai_rays_helper_casting) halo_lines_stats.ai_los_extra_lines++;
+				if (!helper_casting) halo_lines_stats.ai_los_extra_lines++;
 #endif
 				blocked = AI_EXTRA_LINE(
 					collision_flags,
@@ -2942,13 +2950,13 @@ occluded:
 finish:
 #ifdef HALO_LINUX
 	if (lines_started)
-		if (!ai_rays_helper_casting) halo_lines_stats.ai_los_us += halo_lines_now() - lines_started;
+		if (!helper_casting) halo_lines_stats.ai_los_us += halo_lines_now() - lines_started;
 #endif
 	match_assert(
 		"c:\\halo\\SOURCE\\ai\\ai.c",
 		0x3F0,
-		(HALO_COLLISION_USERS_SHARED || ai_rays_helper_casting || ( global_current_collision_user_depth > 1)));
-	if (!HALO_COLLISION_USERS_SHARED && !ai_rays_helper_casting) --global_current_collision_user_depth;
+		(HALO_COLLISION_USERS_SHARED || helper_casting || ( global_current_collision_user_depth > 1)));
+	if (!HALO_COLLISION_USERS_SHARED && !helper_casting) --global_current_collision_user_depth;
 
 	return result;
 }
