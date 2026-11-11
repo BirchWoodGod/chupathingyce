@@ -18,7 +18,7 @@
 #                folder, say its sounds are silent, tick on, and log no
 #                assertion or exception
 #      won       mcc_b30 won goes on to mcc_b40, MCC's next level
-#      mp        mcc_bloodgulch, an offline game with HALO_TEST_MCC_BOTS (6)
+#      mp        (also: the ten MCC campaign entries not listed beside the Xbox names) mcc_bloodgulch, an offline game with HALO_TEST_MCC_BOTS (6)
 #                bots (the network test's local: game, in a namespace with no
 #                network), HALO_TEST_MCC_MP_SECONDS (60): the bots must score
 #      xbox      no content folder (HALO_CONTENT_ROOT=none): the Xbox maps
@@ -178,6 +178,8 @@ case " $parts " in *" harness "*)
 		kills=$(grep -a "network test: tick" "$log" | tail -1 | grep -aoE " k[0-9]+" | tr -d ' k' | awk '{s+=$1} END {print s+0}')
 		if ! grep -aq "custom edition: loading 'd:\\\\mcc\\\\halo1\\\\maps\\\\bloodgulch.map'" "$out/mp/data/debug.txt"; then
 			fail "mp: MCC's bloodgulch was not loaded ($out/mp)"
+		elif [ "$(grep -ac "MCC's campaign 'mcc_[a-d][0-9]*' is not listed twice" "$out/mp/data/debug.txt")" != 10 ]; then
+			fail "mp: with both folders, MCC's ten campaign entries were listed beside the Xbox names ($out/mp)"
 		elif ! grep -aq "network test: starting the game" "$log"; then
 			fail "mp: the game did not start ($out/mp)"
 		elif [ "${kills:-0}" -lt 1 ]; then

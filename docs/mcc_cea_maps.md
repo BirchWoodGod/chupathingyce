@@ -66,6 +66,8 @@ content, custom maps that live there). In detail, with both there:
   (which stand in for the Xbox screens it lacks), the Xbox's in Classic+
   (whose Xbox screens do not all work on Halo PC's menu file yet), and
   MCC's with no Xbox `ui.map`; `paths.menu_source` still forces either;
+- the classic campaign list shows the ten Xbox names only (they play MCC's copy); MCC's own
+  "(MCC)" entries are left out as duplicates (`paths.content_prefer` `"xbox"` keeps them);
 - a map only the Xbox folder has (a stock map MCC lacks, a custom map) is
   played from there as before.
 

@@ -958,6 +958,19 @@ static void custom_edition_mods_maps_add(
 				MAXIMUM_CUSTOM_EDITION_MAPS);
 			break;
 		}
+		/* (1.2.0, owner Nov 11: MCC's files first - with the Xbox's level in the maps folder too, the Xbox name
+		already plays MCC's copy (custom_edition_cache_campaign_level_translate), so MCC's own entry would be the
+		same level twice; paths.content_prefer "xbox" keeps both) */
+		{
+			char mcc_stem[MCC_CONTENT_STEM_BYTES];
+
+			if (mcc_content_name_stem(name, mcc_stem) == _mcc_content_campaign && !custom_edition_cache_prefer_xbox() &&
+				map_check(mcc_stem, NULL, 0) != _map_check_missing)
+			{
+				error(_error_silent, "custom edition: MCC's campaign '%s' is not listed twice: the Xbox name plays MCC's copy", name);
+				continue;
+			}
+		}
 		map = &globals->maps[globals->map_count++];
 		csmemset(map, 0, sizeof(*map));
 		map->campaign = TRUE;
