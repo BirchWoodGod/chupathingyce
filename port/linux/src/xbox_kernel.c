@@ -1286,6 +1286,330 @@ void free(void *pointer)
 	heap_census_remove(pointer);
 	__libc_free(pointer);
 }
+#elif defined(HALO_VITA) && defined(HALO_VITA_HEAP_CENSUS)
+/* (harness, debug: a build configured with VITA_HEAP_CENSUS=1 in the
+environment, tools/vita_build.py - its malloc, calloc, realloc, memalign
+and free wrapped)
+HALO_HEAP_CENSUS=1 on the Vita: from the first memory log on (the main
+menu's load), every allocation of newlib's C heap remembered with the four
+callers above it - the frame pointer chain (r7, Thumb) - and each memory log
+(and h2 load step) lists who holds the most and who grew: what a level
+leaves in the 48 MB C heap. Its tables are a user RAM block of their own */
+#include <psp2/kernel/sysmem.h>
+
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+void *__real_realloc(void *pointer, size_t size);
+void *__real_memalign(size_t alignment, size_t size);
+void __real_free(void *pointer);
+extern char _init[], _fini[];
+
+#define VITA_CENSUS_FRAMES 4
+#define VITA_CENSUS_BUCKETS (1 << 16)
+#define VITA_CENSUS_NODES (196608)
+#define VITA_CENSUS_SITES (1 << 13)
+
+struct vita_census_node
+{
+	void *pointer;
+	unsigned int size;
+	unsigned int site;
+	unsigned int next; /* (node index + 1, 0 none) */
+};
+
+struct vita_census_site
+{
+	void *frames[VITA_CENSUS_FRAMES];
+	unsigned long bytes, count, reported_bytes;
+};
+
+static struct
+{
+	volatile int state; /* 0 not asked, 1 on, -1 off */
+	volatile int lock;
+	unsigned int *buckets;
+	struct vita_census_node *nodes;
+	unsigned int free_nodes, nodes_used;
+	struct vita_census_site *sites;
+	unsigned long site_count, lost;
+} vita_census;
+
+static void vita_census_lock(void)
+{
+	while (__atomic_exchange_n(&vita_census.lock, 1, __ATOMIC_ACQUIRE))
+		;
+}
+
+static void vita_census_unlock(void)
+{
+	__atomic_store_n(&vita_census.lock, 0, __ATOMIC_RELEASE);
+}
+
+static unsigned int vita_census_bucket(const void *pointer)
+{
+	return (unsigned int)(((unsigned long)pointer >> 3) * 2654435761UL) % VITA_CENSUS_BUCKETS;
+}
+
+__attribute__((noinline)) static void vita_census_frames(void **frames)
+{
+	unsigned long *fp = (unsigned long *)__builtin_frame_address(0);
+	unsigned long low = (unsigned long)_init, high = (unsigned long)_fini + 0x10000;
+	int index, skip = 1; /* (this one's return: into the wrapper) */
+
+	memset(frames, 0, VITA_CENSUS_FRAMES * sizeof(void *));
+	for (index = 0; fp && index < VITA_CENSUS_FRAMES + skip; index++)
+	{
+		unsigned long *next = (unsigned long *)fp[0], lr = fp[1];
+
+		if (lr < low || lr >= high)
+			break;
+		if (index >= skip)
+			frames[index - skip] = (void *)(lr & ~1UL);
+		if (((unsigned long)next & 3) || next <= fp || (unsigned long)next - (unsigned long)fp > 0x10000)
+			break;
+		fp = next;
+	}
+}
+
+static void vita_census_add(void *pointer, size_t size, void **frames)
+{
+	unsigned long hash = 0, site;
+	unsigned int node_index;
+	int index;
+
+	if (!pointer || vita_census.state <= 0)
+		return;
+	for (index = 0; index < VITA_CENSUS_FRAMES; index++)
+		hash = (hash ^ (unsigned long)frames[index]) * 16777619UL;
+	vita_census_lock();
+	for (site = hash % VITA_CENSUS_SITES;; site = (site + 1) % VITA_CENSUS_SITES)
+	{
+		struct vita_census_site *entry = &vita_census.sites[site];
+
+		if (!entry->frames[0] && !entry->bytes && !entry->count)
+		{
+			if (vita_census.site_count + 1 >= VITA_CENSUS_SITES)
+			{
+				vita_census.lost++;
+				vita_census_unlock();
+				return;
+			}
+			memcpy(entry->frames, frames, sizeof(entry->frames));
+			if (!entry->frames[0])
+				entry->frames[0] = (void *)1;
+			vita_census.site_count++;
+			break;
+		}
+		if (!memcmp(entry->frames, frames, sizeof(entry->frames)) ||
+			(!frames[0] && entry->frames[0] == (void *)1 && !memcmp(entry->frames + 1, frames + 1, sizeof(entry->frames) - sizeof(void *))))
+			break;
+	}
+	node_index = vita_census.free_nodes;
+	if (node_index)
+		vita_census.free_nodes = vita_census.nodes[node_index - 1].next;
+	else if (vita_census.nodes_used < VITA_CENSUS_NODES)
+		node_index = ++vita_census.nodes_used;
+	if (node_index)
+	{
+		struct vita_census_node *node = &vita_census.nodes[node_index - 1];
+		unsigned int bucket = vita_census_bucket(pointer);
+
+		node->pointer = pointer;
+		node->size = (unsigned int)size;
+		node->site = (unsigned int)site;
+		node->next = vita_census.buckets[bucket];
+		vita_census.buckets[bucket] = node_index;
+		vita_census.sites[site].bytes += size;
+		vita_census.sites[site].count++;
+	}
+	else
+		vita_census.lost++;
+	vita_census_unlock();
+}
+
+static void vita_census_remove(void *pointer)
+{
+	unsigned int *link, node_index;
+
+	if (!pointer || vita_census.state <= 0)
+		return;
+	vita_census_lock();
+	for (link = &vita_census.buckets[vita_census_bucket(pointer)]; (node_index = *link) != 0;
+		link = &vita_census.nodes[node_index - 1].next)
+	{
+		struct vita_census_node *node = &vita_census.nodes[node_index - 1];
+
+		if (node->pointer == pointer)
+		{
+			*link = node->next;
+			vita_census.sites[node->site].bytes -= node->size;
+			vita_census.sites[node->site].count--;
+			node->next = vita_census.free_nodes;
+			vita_census.free_nodes = node_index;
+			break;
+		}
+	}
+	vita_census_unlock();
+}
+
+void *__wrap_malloc(size_t size)
+{
+	void *pointer = __real_malloc(size);
+
+	if (vita_census.state > 0 && pointer)
+	{
+		void *frames[VITA_CENSUS_FRAMES];
+
+		vita_census_frames(frames);
+		vita_census_add(pointer, size, frames);
+	}
+	return pointer;
+}
+
+void *__wrap_calloc(size_t count, size_t size)
+{
+	void *pointer = __real_calloc(count, size);
+
+	if (vita_census.state > 0 && pointer)
+	{
+		void *frames[VITA_CENSUS_FRAMES];
+
+		vita_census_frames(frames);
+		vita_census_add(pointer, count * size, frames);
+	}
+	return pointer;
+}
+
+void *__wrap_memalign(size_t alignment, size_t size)
+{
+	void *pointer = __real_memalign(alignment, size);
+
+	if (vita_census.state > 0 && pointer)
+	{
+		void *frames[VITA_CENSUS_FRAMES];
+
+		vita_census_frames(frames);
+		vita_census_add(pointer, size, frames);
+	}
+	return pointer;
+}
+
+void *__wrap_realloc(void *pointer, size_t size)
+{
+	void *result = __real_realloc(pointer, size);
+
+	if (vita_census.state > 0 && (result || !size))
+	{
+		void *frames[VITA_CENSUS_FRAMES];
+
+		vita_census_remove(pointer);
+		vita_census_frames(frames);
+		vita_census_add(result, size, frames);
+	}
+	return result;
+}
+
+void __wrap_free(void *pointer)
+{
+	vita_census_remove(pointer);
+	__real_free(pointer);
+}
+
+static void *vita_census_block(const char *name, unsigned long size)
+{
+	SceUID uid = sceKernelAllocMemBlock(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, (size + 0xFFFFF) & ~0xFFFFFUL, NULL);
+	void *base = NULL;
+
+	if (uid < 0 || sceKernelGetMemBlockBase(uid, &base) < 0)
+		return NULL;
+	memset(base, 0, size);
+	return base;
+}
+
+void platform_heap_census_log(const char *when)
+{
+	enum { TOP = 24 };
+	static struct vita_census_site copy[2][TOP];
+	unsigned long top[TOP], grown[TOP], index, slot, total = 0, lost;
+	long growth_total = 0;
+	int list, counts[2] = { 0, 0 };
+
+	if (vita_census.state == 0)
+	{
+		const char *setting = getenv("HALO_HEAP_CENSUS");
+
+		vita_census.state = -1;
+		if (setting && atoi(setting))
+		{
+			vita_census.buckets = vita_census_block("heap census buckets", VITA_CENSUS_BUCKETS * sizeof(unsigned int));
+			vita_census.nodes = vita_census_block("heap census nodes", VITA_CENSUS_NODES * sizeof(struct vita_census_node));
+			vita_census.sites = vita_census_block("heap census sites", VITA_CENSUS_SITES * sizeof(struct vita_census_site));
+			if (vita_census.buckets && vita_census.nodes && vita_census.sites)
+				__atomic_store_n(&vita_census.state, 1, __ATOMIC_RELEASE);
+			platform_log("heap census: %s (from %s on: what was allocated before is not counted)",
+				vita_census.state > 0 ? "on" : "no memory for its tables", when);
+		}
+		return;
+	}
+	if (vita_census.state <= 0)
+		return;
+	memset(top, 0xff, sizeof(top));
+	memset(grown, 0xff, sizeof(grown));
+	vita_census_lock();
+	for (index = 0; index < VITA_CENSUS_SITES; index++)
+	{
+		struct vita_census_site *site = &vita_census.sites[index];
+		long growth = (long)site->bytes - (long)site->reported_bytes;
+
+		if (!site->frames[0])
+			continue;
+		total += site->bytes;
+		growth_total += growth;
+		for (slot = 0; slot < TOP; slot++)
+		{
+			if (top[slot] == ~0UL || vita_census.sites[top[slot]].bytes < site->bytes)
+			{
+				memmove(top + slot + 1, top + slot, (TOP - slot - 1) * sizeof(top[0]));
+				top[slot] = index;
+				break;
+			}
+		}
+		for (slot = 0; growth > 0 && slot < TOP; slot++)
+		{
+			if (grown[slot] == ~0UL ||
+				(long)vita_census.sites[grown[slot]].bytes - (long)vita_census.sites[grown[slot]].reported_bytes < growth)
+			{
+				memmove(grown + slot + 1, grown + slot, (TOP - slot - 1) * sizeof(grown[0]));
+				grown[slot] = index;
+				break;
+			}
+		}
+	}
+	for (list = 0; list < 2; list++)
+	{
+		unsigned long *sites = list ? grown : top;
+
+		for (slot = 0; slot < TOP && sites[slot] != ~0UL; slot++)
+			copy[list][counts[list]++] = vita_census.sites[sites[slot]];
+	}
+	for (index = 0; index < VITA_CENSUS_SITES; index++)
+		vita_census.sites[index].reported_bytes = vita_census.sites[index].bytes;
+	lost = vita_census.lost;
+	vita_census_unlock();
+	platform_log("heap census %s: %lu KB in %lu sites, %+ld KB since the last census (%lu not counted)", when, total / 1024,
+		vita_census.site_count, growth_total / 1024, lost);
+	for (list = 0; list < 2; list++)
+	{
+		for (slot = 0; slot < (unsigned long)counts[list]; slot++)
+		{
+			struct vita_census_site *site = &copy[list][slot];
+
+			platform_log("heap census %s %s: %lu KB (%+ld KB) in %lu: %p %p %p %p", when, list ? "grew" : "holds",
+				site->bytes / 1024, ((long)site->bytes - (long)site->reported_bytes) / 1024, site->count,
+				site->frames[0], site->frames[1], site->frames[2], site->frames[3]);
+		}
+	}
+}
 #else
 void platform_heap_census_log(const char *when)
 {

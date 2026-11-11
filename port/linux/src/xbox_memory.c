@@ -617,12 +617,12 @@ void platform_memory_log(const char *when, const char *map_name)
 	platform_log("memory: %s %s: C heap %lu KB in use (of %lu KB), window %lu KB in use, %lu KB free%s%s", when,
 		map_name && *map_name ? map_name : "-", heap_used / 1024, heap_capacity / 1024, window_used / 1024,
 		window_free / 1024, renderer[0] ? "; " : "", renderer);
-#ifndef HALO_VITA
 	{
 		void platform_heap_census_log(const char *when);
 
 		platform_heap_census_log(when);
 	}
+#ifndef HALO_VITA
 	platform_contiguous_census(when);
 #endif
 }

@@ -49,6 +49,9 @@ heap's, not the C heap's - h2_build_heap.h) */
 #define H2_BUILD_HEAP_WRAP
 #include "h2_build_heap.h"
 
+int halo_thread_index(void);
+int halo_game_thread_index(void);
+
 /* (the game's callers' stacks are aligned to 4 bytes, as the Xbox's were;
 this file's SSE moves want 16: every function realigns its own) */
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
@@ -74,6 +77,9 @@ enum
 	H2_MCC_CACHE_VERSION = 13,
 	H2_MCC_HEADER_SIZE = 0x380,
 	H2_MCC_CHUNK_SIZE = 0x40000,
+	/* (a piece this large or more a user RAM block ahead of the C heap
+	outside a build: mcc_bytes) */
+	H2_MCC_USER_BLOCK_PIECE = 0x20000,
 	H2_TEXTURE_CHUNK_BYTES = 0x40000,   /* (textures.dat: each chunk's inflated bytes, the last chunk's the rest) */
 	H2_CACHE_CHUNKS_KEPT = 8,         /* (the most; chunks_kept_count: 2 on a small C heap) */
 	H2_MCC_MAXIMUM_BYTES = 256 * 1024 * 1024,
@@ -1104,6 +1110,17 @@ H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long o
 		segment->stress = (segment->data = cache_stress_alloc(segment->size ? segment->size : 1)) != NULL;
 	if (!segment->data)
 		segment->data = cache->segment_alloc ? cache->segment_alloc(segment->size ? segment->size : 1) : NULL;
+#if H2_BUILD_HEAP
+	/* (no room in the window and no build on - the load's steps after the
+	make, the play's reads -: a large piece a user RAM block of its own
+	before the C heap. The AI's step of a level's load inflated 9-23 MB of
+	pieces into the Vita's 48 MB C heap with the window full: 04a after 03b
+	"out of memory" at shared.map, 04b's AI step 2.5 MB short of it. The
+	game thread's alone: the derive workers' pieces are their arena's) */
+	if (!segment->data && segment->size >= H2_MCC_USER_BLOCK_PIECE && !h2_build_heap_active() &&
+		halo_thread_index() == halo_game_thread_index())
+		segment->data = h2_user_block_alloc(segment->size);
+#endif
 	if (!segment->data)
 		segment->data = malloc(segment->size ? segment->size : 1);
 	/* (neither the window nor the C heap had room - the owner's Vita after

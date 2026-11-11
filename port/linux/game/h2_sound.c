@@ -2477,9 +2477,26 @@ void h2_sounds_map_loaded(
 		platform_log("h2 sound: %s.map cannot be read: %s", map_name, why);
 		goto done;
 	}
+	/* (the map's pieces in the memory window now, before shared.map opens:
+	the load's kept open still held what the AI's step inflated - some 9 MB
+	of 04a's, in the C heap when the window had no room - and the switch
+	below let them go only after shared.map's open, which then found the C
+	heap at its peak: the Vita's 04a after 03b, "out of memory", its sounds
+	not found. The same pieces let go, earlier) */
+	if (setting("HALO_H2_SOUND_WINDOW", H2_SOUND_SEGMENT_KB_DEFAULT != 0))
+		h2_cache_segment_memory(caches.cache[0], h2_level_window_alloc, h2_level_window_free);
 	caches.cache[1] = strcmp(map_name, "shared") ? h2_cache_open(directory, "shared", why, sizeof(why)) : NULL;
 	if (!caches.cache[1] && strcmp(map_name, "shared"))
-		platform_log("h2 sound: shared.map cannot be read (its sounds, the weapons' and vehicles', are not found): %s", why);
+	{
+		void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
+		void platform_heap_census_log(const char *when);
+		unsigned long in_use = 0, capacity = 0;
+
+		platform_heap_usage(&in_use, &capacity);
+		platform_log("h2 sound: shared.map cannot be read (its sounds, the weapons' and vehicles', are not found): %s "
+			"(C heap %lu KB in use of %lu KB)", why, in_use >> 10, capacity >> 10);
+		platform_heap_census_log("shared.map not opened");
+	}
 	/* (the Vita: the maps' inflated pieces kept to a budget, in the memory
 	window - kept whole, shared.map's sound tags and gestalt came to more than
 	the 48 MB C heap had free with a level loaded (some 13 MB): past it each
