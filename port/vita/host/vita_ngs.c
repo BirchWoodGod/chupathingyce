@@ -532,7 +532,7 @@ struct ngs_player_states
 	int32_t bytes_since_key_on;
 	int32_t samples_total;
 	int32_t bytes_total;
-	int32_t reserved[26];
+	/* (exactly this size: the firmware gives nothing for another, dev Vita Nov 11) */
 };
 
 static struct
