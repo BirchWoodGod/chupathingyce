@@ -7819,7 +7819,10 @@ takes that snapshot - the same bytes in the frame's ring, which lasts the
 frame - instead of a copy (Cairo's start view: 320 chunk B snapshots a
 frame, the part's texture animation and tint, 236 of them a recent one's;
 C1 63, 49). The values compared are a copy of what was copied, in cached
-memory. 0: a copy each time, as before (re-read at @set); 2 (check): the
+memory. OFF BY DEFAULT: on the dev Vita (Cairo start view, perf-dcb) the
+compares cost the game's thread more than the copies they save (the draw
+profile's constants step 3.4 -> 4.2 us a draw, render the same): 1 on, 0
+a copy each time, as before (re-read at @set); 2 (check): the
 copy made, and the snapshot that would have been taken compared with it
 (chunk reuse line in the GPU stats; logged at a difference). */
 #define CHUNK_REUSE_RECENT 8
@@ -7837,14 +7840,14 @@ static int chunk_reuse_mode(void)
 {
 	extern volatile unsigned long halo_settings_generation;
 	static unsigned long seen = ~0UL;
-	static int mode = 1;
+	static int mode = 0;
 
 	if (seen != halo_settings_generation)
 	{
 		const char *setting = getenv("HALO_CHUNK_REUSE");
 
 		seen = halo_settings_generation;
-		mode = setting ? atoi(setting) : 1;
+		mode = setting ? atoi(setting) : 0;
 	}
 	return mode;
 }
