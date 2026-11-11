@@ -4097,6 +4097,9 @@ static unsigned long prioritize_counts[6];
 the channel searches, the stops of sounds whose channel is taken, the other
 stops; microseconds) */
 static unsigned long long prioritize_us[4];
+/* (perf/vita-audio-hw) cache requests answered [0] and not [1]: their time and count */
+static unsigned long long prioritize_request_us[2];
+static unsigned long prioritize_request_counts[2];
 unsigned long long vita_host_time_us(void) __attribute__((weak));
 #define PRIORITIZE_NOW() (prioritize_timed ? vita_host_time_us() : 0ULL)
 static int prioritize_timed;
@@ -4127,6 +4130,31 @@ static void prioritize_sounds(
 #endif
 		if (sound->start_time <= sound_manager_globals.render_time)
 		{
+#ifdef HALO_LINUX
+			/* (perf/vita-audio-hw) the request's own time, answered or not:
+			"requests" on the sound-split line */
+			boolean requested = sound->playing_channel_index != NONE;
+
+			if (!requested)
+			{
+				unsigned long long request_from = prioritize_timed ? vita_host_time_us() : 0;
+
+				requested = _sound_cache_sound_request(
+					sound_permutation_get(
+						sound->definition_index,
+						sound->pitch_range_index,
+						sound->permutation_index),
+					FALSE,
+					TRUE,
+					TRUE);
+				if (prioritize_timed)
+				{
+					prioritize_request_us[requested ? 0 : 1] += vita_host_time_us() - request_from;
+					prioritize_request_counts[requested ? 0 : 1]++;
+				}
+			}
+			if (requested)
+#else
 			if (sound->playing_channel_index != NONE ||
 				_sound_cache_sound_request(
 					sound_permutation_get(
@@ -4136,6 +4164,7 @@ static void prioritize_sounds(
 					FALSE,
 					TRUE,
 					TRUE))
+#endif
 			{
 				short channel_index;
 
@@ -4520,7 +4549,7 @@ static void sound_split_report(void)
 {
 	static const char *const names[8] =
 		{ "begin_scene", "classes+listener", "looping", "refresh", "prioritize", "channels", "end_scene", "cache_idle" };
-	char line[768];
+	char line[1024];
 	int n = 0, i;
 
 	if (sound_split_enabled <= 0 || ++sound_split_calls % 300)
@@ -4539,6 +4568,25 @@ static void sound_split_report(void)
 		prioritize_us[0] / 1000.0 / 300.0, prioritize_us[1] / 1000.0 / 300.0, prioritize_us[2] / 1000.0 / 300.0, prioritize_us[3] / 1000.0 / 300.0);
 	for (i = 0; i < 4; i++)
 		prioritize_us[i] = 0;
+	{
+		/* (perf/vita-audio-hw) every cache request's time, and the start of
+		a load's parts (xbox_sound_cache.c: block, decoder queue, disk read) */
+		extern unsigned long long sound_cache_start_stats[8];
+
+		n += snprintf(line + n, sizeof(line) - n, " | requests (ms/call): answered %.2f (%.1f), not %.2f (%.1f);"
+			" load starts %.1f a call: block %.3f queue %.3f read %.3f ms each, %.1f evictions",
+			prioritize_request_us[0] / 1000.0 / 300.0, prioritize_request_counts[0] / 300.0,
+			prioritize_request_us[1] / 1000.0 / 300.0, prioritize_request_counts[1] / 300.0,
+			sound_cache_start_stats[0] / 300.0,
+			sound_cache_start_stats[0] ? sound_cache_start_stats[1] / 1000.0 / sound_cache_start_stats[0] : 0.0,
+			sound_cache_start_stats[0] ? sound_cache_start_stats[2] / 1000.0 / sound_cache_start_stats[0] : 0.0,
+			sound_cache_start_stats[0] ? sound_cache_start_stats[3] / 1000.0 / sound_cache_start_stats[0] : 0.0,
+			sound_cache_start_stats[4] / 300.0);
+		for (i = 0; i < 2; i++)
+			prioritize_request_us[i] = 0, prioritize_request_counts[i] = 0;
+		for (i = 0; i < 8; i++)
+			sound_cache_start_stats[i] = 0;
+	}
 	{
 		/* (lruv_cache.c: the sound cache's searches for a new sound's block) */
 		extern unsigned long long lruv_sound_search_stats[4];

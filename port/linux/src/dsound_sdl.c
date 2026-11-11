@@ -74,6 +74,9 @@ struct voice_packet
 	BOOL finished;            /* played out by the mixer, not yet completed */
 	BOOL decoded;             /* samples made from packet.pvBuffer (mix_voice_packet) */
 	unsigned long decoded_frames; /* the frames decoded so far (ADPCM: as the mixer reaches them) */
+#ifdef HALO_VITA
+	BOOL ngs_given;           /* (HALO_VITA_NGS) a buffer of the stream's NGS voice */
+#endif
 };
 
 struct sdl_stream
@@ -120,6 +123,14 @@ struct sdl_stream
 	BOOL gains_valid;
 	/* the mix pass that last mixed this voice (mix) */
 	unsigned long mix_pass;
+#ifdef HALO_VITA
+	/* (HALO_VITA_NGS: ngs_sync) the NGS voice playing this stream (-1: none),
+	whether it plays now, paused, whether NGS mixes the stream this granule,
+	and the flushes since it last looked */
+	int ngs_voice;
+	BOOL ngs_playing, ngs_paused, ngs_active;
+	unsigned long ngs_flushes, ngs_flushes_seen;
+#endif
 };
 
 static pthread_mutex_t mixer_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -878,6 +889,10 @@ came over 25 ms apart (SDL asks for 512 frames, 10.7 ms: a gap past two of
 those has let the device's queue run dry, heard as a crackle) */
 static volatile unsigned long long statistics_callback_gap_us;
 static volatile unsigned long statistics_callbacks_late;
+/* (the run) device calls and those over 25 ms after the one before, by
+HALO_FADE_DEFER as it was (perf/vita-audio-hw: tails made in the mixer's call) */
+static unsigned long long calls_by_fade_mode[3], late_by_fade_mode[3];
+static int fade_defer_now(void);
 
 static unsigned long long statistics_now(void)
 {
@@ -994,11 +1009,21 @@ void dsound_sdl_stream_set_radio(LPDIRECTSOUNDSTREAM stream, int radio)
 	}
 }
 
+static void mix_one_voice_with(struct sdl_stream *stream, struct voice_mix_parameters parameters, float *output,
+	unsigned long frames);
+
 static void mix_one_voice(struct sdl_stream *stream, float *output, unsigned long frames)
 {
 	struct voice_mix_parameters parameters;
 
 	voice_mix_parameters(stream, &parameters);
+	mix_one_voice_with(stream, parameters, output, frames);
+}
+
+/* (a fade tail made later: fade_job) the voice mixed with the parameters it had */
+static void mix_one_voice_with(struct sdl_stream *stream, struct voice_mix_parameters parameters, float *output,
+	unsigned long frames)
+{
 	if (stream->radio && !getenv("HALO_H2_NO_RADIO_FILTER"))
 	{
 		static float radio_voice[RADIO_CHUNK * OUTPUT_CHANNELS];
@@ -1118,9 +1143,167 @@ struct limiter
 /* the output's, and HALO_AUDIO_VERIFY's reference mix's */
 static struct limiter output_limiter, verify_limiter;
 
+static void limit_frames(struct limiter *limiter, float *output, unsigned long frames);
+
+/* (perf/vita-audio-hw) The limiter at rest, the same to the bit at a
+fraction of the cost. It rests when every frame of a mix needs no reduction
+(no sample over the ceiling) and its state cannot move: the queue is one
+entry needing 1, held is where its release no longer changes it (1, or -
+after any limiting - the float just under 1 where (1 - held) * release
+rounds away: it stays there for good), and the last LIMITER_LOOKAHEAD gains
+all equal held. Then each frame of limit_frames pops and pushes the queue's
+one slot (its gain 1 >= 1), keeps held, writes held over held into the gains
+and adds held - held = 0 to their sum, so every frame's gain is the same
+(float)(sum / LIMITER_LOOKAHEAD), and the output is the input
+LIMITER_LOOKAHEAD - 1 frames late times that gain - as limit_rested makes
+it, leaving the state as limit_frames would (the queue's slot holding the
+last frame). On the dev Vita limit_frames took 179 us of each 10.7 ms mix
+(1.7% of a core, whatever played): ~155 cycles a frame of float and double
+chains, almost always at rest. HALO_LIMITER_FAST=0: limit_frames always;
+=2: both from the same state every mix, the output limit_frames' ("limiter
+fast path" lines count mixes, rests and differences) */
+static int limiter_fast = -1;
+static unsigned long limiter_compared, limiter_rested, limiter_different;
+
+static float limiter_release(void)
+{
+	return 1.0f - expf(-1.0f / (LIMITER_RELEASE_SECONDS * OUTPUT_RATE));
+}
+
+/* the gain of every frame of the mix when the limiter rests through it, else 0 */
+static float limiter_at_rest(const struct limiter *limiter, const float *output, unsigned long frames)
+{
+	float release = limiter_release(), held = limiter->held, moved = held;
+	unsigned long index;
+
+	if (!limiter->initialized || limiter->queue_count != 1 || limiter->queue_gains[limiter->queue_head] != 1.0f ||
+		!(held <= 1.0f))
+	{
+		return 0.0f;
+	}
+	/* (limit_frames' own step from it, lowest being 1) */
+	if (1.0f < moved)
+		moved = 1.0f;
+	else
+		moved += (1.0f - moved) * release;
+	if (moved != held)
+		return 0.0f;
+	for (index = 0; index < LIMITER_LOOKAHEAD; index++)
+		if (limiter->history[index] != held)
+			return 0.0f;
+	{
+		const aligned_float *samples = (const aligned_float *)output;
+		int over = 0;
+
+		/* (no early exit: a branch a sample cost more than the scan) */
+		for (index = 0; index < frames * OUTPUT_CHANNELS; index++)
+			over |= fabsf(samples[index]) > LIMITER_CEILING;
+		if (over)
+			return 0.0f;
+	}
+	return (float)(limiter->history_sum / LIMITER_LOOKAHEAD);
+}
+
+/* (at rest) the mix LIMITER_LOOKAHEAD - 1 frames late, times gain: frame k
+is the delay's k-th oldest for k < LIMITER_LOOKAHEAD - 1, else the input's
+frame k - (LIMITER_LOOKAHEAD - 1); the delay left holding the last inputs
+where limit_frames would have written them (frame k at position + k). The
+same multiplications, in another order. (aligned_float: the Vita build
+moves plain float loads through integer registers) */
+static void limit_rested(struct limiter *limiter, float *mix_output, unsigned long frames, float gain)
+{
+	enum { LATE = LIMITER_LOOKAHEAD - 1 };
+	aligned_float *output = (aligned_float *)mix_output;
+	aligned_float oldest[LATE * OUTPUT_CHANNELS];
+	unsigned long position = limiter->position, k, first;
+
+	if (!frames)
+		return;
+	/* the delay's oldest LATE frames, oldest first */
+	for (k = 0; k < LATE; k++)
+	{
+		const aligned_float *slot = (const aligned_float *)limiter->delay[(position + 1 + k) % LIMITER_LOOKAHEAD];
+
+		oldest[k * 2] = slot[0];
+		oldest[k * 2 + 1] = slot[1];
+	}
+	/* the inputs the delay keeps: the last LIMITER_LOOKAHEAD at most */
+	first = frames > LIMITER_LOOKAHEAD ? frames - LIMITER_LOOKAHEAD : 0;
+	for (k = first; k < frames; k++)
+	{
+		aligned_float *slot = (aligned_float *)limiter->delay[(position + k) % LIMITER_LOOKAHEAD];
+
+		slot[0] = output[k * 2];
+		slot[1] = output[k * 2 + 1];
+	}
+	/* the output, from the end (in place: frame k reads the input's k - LATE) */
+	for (k = frames; k-- > LATE;)
+	{
+		output[k * 2] = output[(k - LATE) * 2] * gain;
+		output[k * 2 + 1] = output[(k - LATE) * 2 + 1] * gain;
+	}
+	for (k = 0; k < frames && k < LATE; k++)
+	{
+		output[k * 2] = oldest[k * 2] * gain;
+		output[k * 2 + 1] = oldest[k * 2 + 1] * gain;
+	}
+	limiter->position = (position + frames) % LIMITER_LOOKAHEAD;
+	limiter->frame += frames;
+	limiter->queue_frames[limiter->queue_head] = limiter->frame - 1;
+}
+
 static void limit(struct limiter *limiter, float *output, unsigned long frames)
 {
-	float release = 1.0f - expf(-1.0f / (LIMITER_RELEASE_SECONDS * OUTPUT_RATE));
+	float gain;
+
+	static unsigned long calls;
+
+	/* (read again every 64 mixes: @set HALO_LIMITER_FAST in a test run) */
+	if (limiter_fast < 0 || !(++calls & 63))
+	{
+		limiter_fast = getenv("HALO_LIMITER_FAST") ? atoi(getenv("HALO_LIMITER_FAST")) : 1;
+		if (limiter_fast < 0 || limiter_fast > 2)
+			limiter_fast = 1;
+	}
+	if (limiter_fast == 2 && frames <= MIX_CHUNK_FRAMES)
+	{
+		static struct limiter copy;
+		static float rested[MIX_CHUNK_FRAMES * OUTPUT_CHANNELS];
+
+		gain = limiter_at_rest(limiter, output, frames);
+		limiter_compared++;
+		if (gain > 0.0f)
+		{
+			copy = *limiter;
+			memcpy(rested, output, frames * OUTPUT_CHANNELS * sizeof(float));
+			limit_rested(&copy, rested, frames, gain);
+		}
+		limit_frames(limiter, output, frames);
+		if (gain > 0.0f)
+		{
+			limiter_rested++;
+			if (memcmp(rested, output, frames * OUTPUT_CHANNELS * sizeof(float)) ||
+				memcmp(&copy.delay, &limiter->delay, sizeof(copy.delay)) || copy.held != limiter->held ||
+				memcmp(copy.history, limiter->history, sizeof(copy.history)) || copy.history_sum != limiter->history_sum ||
+				copy.position != limiter->position || copy.frame != limiter->frame || copy.queue_head != limiter->queue_head ||
+				copy.queue_count != limiter->queue_count ||
+				copy.queue_frames[copy.queue_head] != limiter->queue_frames[limiter->queue_head] ||
+				copy.queue_gains[copy.queue_head] != limiter->queue_gains[limiter->queue_head])
+			{
+				limiter_different++;
+			}
+		}
+		return;
+	}
+	if (limiter_fast && (gain = limiter_at_rest(limiter, output, frames)) > 0.0f)
+		limit_rested(limiter, output, frames, gain);
+	else
+		limit_frames(limiter, output, frames);
+}
+
+static void limit_frames(struct limiter *limiter, float *output, unsigned long frames)
+{
+	float release = limiter_release();
 	unsigned long frame, index, channel;
 
 	if (!limiter->initialized)
@@ -1201,6 +1384,448 @@ static unsigned long stream_list_generation;
 static unsigned long mix_pass;
 static void mix_buffers(float *output, unsigned long frames);
 static void fade_tails_mix(float *output, unsigned long frames);
+static int frame_locked_mixing_now(void);
+struct fade_job;
+static struct fade_job *fade_jobs;
+static void fade_jobs_make(void);
+
+/* ---------- (Vita, HALO_VITA_NGS=1) the voices on the Vita's NGS audio engine
+
+perf/vita-audio-hw: NGS's own processing does the resampling, the gains and
+the sum of the voices it plays, off cores 0-2 (on the dev Vita, Nov 10: its
+update's thread sleeps through most of it, and counting threads on cores
+0-2 lose only that thread's own time; vita_ngs.c's bench: 20-54 ms of cores
+0-2 a second of audio for 8-48 voices against this mixer's 50-197). What
+stays here, NGS not doing it as this mixer does: decoding Xbox ADPCM (its
+players read 16-bit PCM and Sony's own ADPCM only), Halo 2's radio lines
+(their filter), the fade tails of stopped voices, the loading screen's
+chant, and the limiter over the whole (NGS's master gives 16-bit samples,
+clipped: the voices go to it NGS_HEADROOM down and come back up here, so
+the limiter sees the sum as it would). A stream NGS cannot play (radio, more
+than four packets, no voice free) is mixed here; one moves between the two
+at a granule's start from where it is (HALO_VITA_NGS can change at any
+time: @set HALO_VITA_NGS 0/1).
+
+The mixer's thread runs NGS's update outside mixer_lock (it takes 1-3 ms,
+mostly waiting): the game's threads never wait for it. So the packets'
+samples NGS may be reading stay allocated until the update running when
+they were completed has ended (ngs_graveyard), and a flushed or released
+stream's voice is stopped at the next granule's start. Its progress (the
+packets played out, the place in the one playing) is read at the start of
+each granule, from the update before. */
+#ifdef HALO_VITA
+#define NGS_GRANULE 512
+#define NGS_MAXIMUM_VOICES 64
+#define NGS_HEADROOM 0.25f
+#define NGS_GRAVEYARD 1024
+
+int vita_ngs_open(int voices) __attribute__((weak));
+int vita_ngs_voice_start(int voice, int channels, float frequency, const void *const data[4], const int bytes[4],
+	const int next[4], int first, int start_bytes) __attribute__((weak));
+int vita_ngs_voice_chain(int voice, int slot, const void *data, int bytes, int previous, float frequency) __attribute__((weak));
+float vita_ngs_voice_frequency(int voice) __attribute__((weak));
+int vita_ngs_voice_gains(int voice, int channels, float left, float right) __attribute__((weak));
+void vita_ngs_voice_stop(int voice) __attribute__((weak));
+void vita_ngs_voice_pause(int voice, int pause) __attribute__((weak));
+int vita_ngs_voice_where(int voice, int *slot, int *byte_position) __attribute__((weak));
+int vita_ngs_update(int16_t *output) __attribute__((weak));
+void vita_ngs_statistics(unsigned long long *update_us, unsigned long long *updates) __attribute__((weak));
+unsigned long long vita_ngs_thread_run_us(void) __attribute__((weak));
+
+/* (the A/B: what a mix costs the mixer's thread with and without NGS) the
+thread's own run time between two device calls - it blocks between them,
+so its run clock is current at each call - put down to the state (NGS on or
+off) and the voices playing of the call before, by how many voices; over
+the whole run, so the two states are compared at the same voice counts
+whatever the route did while either was on */
+#define COST_BUCKETS 7
+static const unsigned long cost_bucket_low[COST_BUCKETS] = { 0, 1, 4, 8, 12, 16, 24 };
+static unsigned long long cost_us[2][COST_BUCKETS], cost_mixes[2][COST_BUCKETS];
+static unsigned long last_mix_voices;
+/* (wall, microseconds, the whole run) mix()'s stages: the voices, the
+buffers and tails, NGS's update, the limiter (the thread's cost a mix less
+these: SDL's and the device's part of a call) */
+static unsigned long long stage_us[4], stage_mixes;
+/* (the limiter's wall time a mix by HALO_LIMITER_FAST 0 1 2, the run) */
+static unsigned long long limiter_mode_us[3], limiter_mode_mixes[3];
+/* (wall, the run) the device calls' own time, SDL_PutAudioStreamData's in it, and the calls */
+static unsigned long long callback_us, put_us, callbacks;
+/* the call before's: its state, voices, and the run clock at its start */
+static int cost_previous_state = -1;
+static unsigned long cost_previous_voices;
+static unsigned long long cost_previous_run;
+
+static void cost_call_ended(void);
+static unsigned long long callback_started;
+
+static int cost_bucket(unsigned long voices)
+{
+	int bucket = COST_BUCKETS - 1;
+
+	while (bucket > 0 && voices < cost_bucket_low[bucket])
+		bucket--;
+	return bucket;
+}
+
+static struct
+{
+	/* voices NGS gave (0: not open; -1: it would not open) */
+	int voices;
+	/* HALO_VITA_NGS now; (HALO_VITA_NGS_AB) set instead of it, -1 not */
+	int on, forced;
+	unsigned long checked;
+	struct sdl_stream *voice_stream[NGS_MAXIMUM_VOICES];
+	BOOL voice_orphan[NGS_MAXIMUM_VOICES];
+	/* the voices NGS mixes this granule */
+	unsigned long active;
+	/* the updates begun; the samples let go meanwhile, with the update then */
+	unsigned long serial;
+	void *graveyard[NGS_GRAVEYARD];
+	unsigned long graveyard_serial[NGS_GRAVEYARD];
+	unsigned long graveyard_count;
+	int16_t output[NGS_GRANULE * OUTPUT_CHANNELS];
+	/* (the sound mixer's line) voices a granule */
+	unsigned long long voices_mixed;
+} ngs = { .forced = -1 };
+
+/* (the end of a device call) what it was, for the next to account */
+static void cost_call_ended(void)
+{
+	cost_previous_state = ngs.on ? 1 : 0;
+	cost_previous_voices = last_mix_voices;
+	if (callback_started)
+	{
+		callback_us += statistics_now() - callback_started;
+		callbacks++;
+	}
+}
+
+/* (mixer_lock held) samples NGS may read: freed once the update running now has ended */
+static BOOL ngs_bury(void *samples)
+{
+	if (ngs.voices <= 0 || !samples)
+		return FALSE;
+	if (ngs.graveyard_count == NGS_GRAVEYARD)
+	{
+		/* (never seen: more packets completed in one update than this
+		holds) the oldest kept a little longer rather than freed early */
+		return FALSE;
+	}
+	ngs.graveyard[ngs.graveyard_count] = samples;
+	ngs.graveyard_serial[ngs.graveyard_count] = ngs.serial;
+	ngs.graveyard_count++;
+	return TRUE;
+}
+
+/* (mixer_lock held) the samples let go before update `serial` ended */
+static void ngs_graveyard_free(unsigned long serial)
+{
+	unsigned long index, kept = 0;
+
+	for (index = 0; index < ngs.graveyard_count; index++)
+	{
+		if ((long)(ngs.graveyard_serial[index] - serial) <= 0)
+			free(ngs.graveyard[index]);
+		else
+		{
+			ngs.graveyard[kept] = ngs.graveyard[index];
+			ngs.graveyard_serial[kept] = ngs.graveyard_serial[index];
+			kept++;
+		}
+	}
+	ngs.graveyard_count = kept;
+}
+
+static unsigned long ngs_frame_bytes(const struct sdl_stream *stream)
+{
+	return stream->channels * sizeof(short);
+}
+
+/* (mixer_lock held) a stream's packets as its voice has played them, from the update before */
+static void ngs_progress(struct sdl_stream *stream)
+{
+	int slot = -1, byte_position = 0, playing;
+	unsigned long position;
+
+	if (stream->ngs_voice < 0 || !stream->ngs_playing)
+		return;
+	if (stream->ngs_flushes != stream->ngs_flushes_seen)
+	{
+		/* (flushed since: its packets are gone, its cursor 0) */
+		vita_ngs_voice_stop(stream->ngs_voice);
+		stream->ngs_playing = FALSE;
+		stream->ngs_paused = FALSE;
+		stream->ngs_flushes_seen = stream->ngs_flushes;
+		for (position = 0; position < stream->packet_count; position++)
+			stream->packets[(stream->packet_head + position) % MAXIMUM_STREAM_PACKETS].ngs_given = FALSE;
+		return;
+	}
+	playing = vita_ngs_voice_where(stream->ngs_voice, &slot, &byte_position);
+	for (position = 0; position < stream->packet_count; position++)
+	{
+		unsigned long ring = (stream->packet_head + position) % MAXIMUM_STREAM_PACKETS;
+		struct voice_packet *packet = &stream->packets[ring];
+
+		if (packet->finished || !packet->ngs_given)
+			continue;
+		if (playing && (int)(ring % 4) == slot)
+		{
+			stream->cursor = (double)((unsigned long)byte_position / ngs_frame_bytes(stream));
+			break;
+		}
+		/* (played out: the chain is in the packets' order) */
+		if (packet->frames)
+		{
+			unsigned long last = packet->frames - 1;
+
+			stream->previous[0] = packet_sample(packet, last, 0, stream->channels);
+			stream->previous[1] = packet_sample(packet, last, stream->channels - 1, stream->channels);
+		}
+		packet->finished = TRUE;
+		stream->cursor = 0.0;
+	}
+	if (!playing)
+	{
+		stream->ngs_playing = FALSE;
+		stream->ngs_paused = FALSE;
+		stream->cursor = 0.0;
+	}
+}
+
+/* (mixer_lock held) the stream's voice off NGS: the mixer here plays on from its place */
+static void ngs_release_voice(struct sdl_stream *stream)
+{
+	unsigned long position;
+
+	if (stream->ngs_voice < 0)
+		return;
+	if (stream->ngs_playing)
+		vita_ngs_voice_stop(stream->ngs_voice);
+	stream->ngs_playing = FALSE;
+	stream->ngs_paused = FALSE;
+	for (position = 0; position < stream->packet_count; position++)
+		stream->packets[(stream->packet_head + position) % MAXIMUM_STREAM_PACKETS].ngs_given = FALSE;
+	ngs.voice_stream[stream->ngs_voice] = NULL;
+	stream->ngs_voice = -1;
+}
+
+/* (mixer_lock held) a packet's samples whole, for NGS; FALSE: none */
+static BOOL ngs_packet_ready(struct sdl_stream *stream, struct voice_packet *packet)
+{
+	if (!packet->decoded)
+		voice_packet_decode(stream, packet);
+	if (!packet->samples || !packet->frames)
+		return FALSE;
+	if (stream->adpcm)
+		voice_packet_decoded(stream, packet, packet->frames);
+	return TRUE;
+}
+
+/* (mixer_lock held) one stream for this granule: NGS's or the mixer's here */
+static void ngs_sync_stream(struct sdl_stream *stream)
+{
+	struct voice_mix_parameters parameters;
+	unsigned long position;
+	BOOL eligible;
+	int voice;
+
+	stream->ngs_active = FALSE;
+	ngs_progress(stream);
+	eligible = ngs.on && !stream->radio && stream->sample_rate && stream->packet_count <= 4 &&
+		(stream->channels == 1 || stream->channels == 2);
+	if (!eligible)
+	{
+		ngs_release_voice(stream);
+		return;
+	}
+	if (stream->ngs_voice < 0)
+	{
+		if (!stream->packet_count)
+			return;
+		for (voice = 0; voice < ngs.voices; voice++)
+			if (!ngs.voice_stream[voice] && !ngs.voice_orphan[voice])
+				break;
+		if (voice == ngs.voices)
+			return;
+		ngs.voice_stream[voice] = stream;
+		stream->ngs_voice = voice;
+		stream->ngs_playing = FALSE;
+		stream->ngs_flushes_seen = stream->ngs_flushes;
+	}
+	voice = stream->ngs_voice;
+	stream->ngs_active = TRUE;
+	voice_mix_parameters(stream, &parameters);
+	if (!parameters.playing)
+	{
+		/* (paused, or nothing queued) */
+		if (stream->ngs_playing && stream->paused && !stream->ngs_paused)
+		{
+			vita_ngs_voice_pause(voice, 1);
+			stream->ngs_paused = TRUE;
+		}
+		return;
+	}
+	if (stream->ngs_paused)
+	{
+		vita_ngs_voice_pause(voice, 0);
+		stream->ngs_paused = FALSE;
+	}
+	{
+		float frequency = (float)(parameters.step * OUTPUT_RATE);
+
+		if (!stream->ngs_playing)
+		{
+			/* the chain from the first packet not played out, from the cursor in it */
+			const void *data[4] = { NULL, NULL, NULL, NULL };
+			int bytes[4] = { 0, 0, 0, 0 }, next[4] = { -1, -1, -1, -1 }, first = -1, previous = -1, start_bytes = 0;
+
+			for (position = 0; position < stream->packet_count; position++)
+			{
+				unsigned long ring = (stream->packet_head + position) % MAXIMUM_STREAM_PACKETS;
+				struct voice_packet *packet = &stream->packets[ring];
+				int slot = (int)(ring % 4);
+
+				if (packet->finished)
+					continue;
+				if (!ngs_packet_ready(stream, packet))
+				{
+					/* (no samples: played out at once, as mix_voice_packet does) */
+					if (first < 0)
+					{
+						packet->finished = TRUE;
+						stream->cursor = 0.0;
+					}
+					continue;
+				}
+				if (first < 0)
+				{
+					unsigned long whole = stream->cursor > 0.0 ? (unsigned long)stream->cursor : 0;
+
+					if (whole >= packet->frames)
+						whole = packet->frames - 1;
+					first = slot;
+					start_bytes = (int)(whole * ngs_frame_bytes(stream));
+				}
+				data[slot] = packet->samples;
+				bytes[slot] = (int)(packet->frames * ngs_frame_bytes(stream));
+				if (previous >= 0)
+					next[previous] = slot;
+				previous = slot;
+				packet->ngs_given = TRUE;
+			}
+			if (first < 0)
+			{
+				stream->ngs_active = TRUE;
+				return;
+			}
+			if (vita_ngs_voice_start(voice, (int)stream->channels, frequency, data, bytes, next, first, start_bytes) < 0)
+			{
+				ngs_release_voice(stream);
+				return;
+			}
+			stream->ngs_playing = TRUE;
+			stream->ngs_flushes_seen = stream->ngs_flushes;
+		}
+		else
+		{
+			/* packets queued since: onto the chain's end */
+			int previous = -1;
+			BOOL written = FALSE;
+
+			for (position = 0; position < stream->packet_count; position++)
+			{
+				unsigned long ring = (stream->packet_head + position) % MAXIMUM_STREAM_PACKETS;
+				struct voice_packet *packet = &stream->packets[ring];
+
+				if (packet->ngs_given)
+				{
+					previous = (int)(ring % 4);
+					continue;
+				}
+				if (packet->finished || !ngs_packet_ready(stream, packet))
+					continue;
+				vita_ngs_voice_chain(voice, (int)(ring % 4), packet->samples, (int)(packet->frames * ngs_frame_bytes(stream)),
+					previous, frequency);
+				packet->ngs_given = TRUE;
+				previous = (int)(ring % 4);
+				written = TRUE;
+			}
+			if (!written && frequency != vita_ngs_voice_frequency(voice))
+				vita_ngs_voice_chain(voice, -1, NULL, 0, -1, frequency);
+		}
+		vita_ngs_voice_gains(voice, (int)stream->channels, parameters.target_left * NGS_HEADROOM,
+			parameters.target_right * NGS_HEADROOM);
+		/* (where a fade tail made here, or the mixer here taking over, starts its gains) */
+		stream->current_left = parameters.target_left;
+		stream->current_right = parameters.target_right;
+		stream->gains_valid = TRUE;
+		ngs.active++;
+	}
+}
+
+/* (the mixer's thread, before mixer_lock: NGS's opening runs ~20 updates of
+its own checks, which the game must not wait for) HALO_VITA_NGS looked at
+every 50 granules */
+static void ngs_setting(void)
+{
+	if (ngs.forced >= 0)
+	{
+		ngs.on = ngs.forced && ngs.voices > 0;
+		return;
+	}
+	if (++ngs.checked % 50 == 1)
+	{
+		const char *setting = getenv("HALO_VITA_NGS");
+		int on = setting && atoi(setting) != 0;
+
+		if (on && !ngs.voices)
+		{
+			ngs.voices = vita_ngs_open ? vita_ngs_open(NGS_MAXIMUM_VOICES) : 0;
+			if (ngs.voices <= 0)
+			{
+				ngs.voices = -1;
+				platform_log("sound mixer: NGS not available: every voice mixed here");
+			}
+			else
+				platform_log("sound mixer: NGS mixes the voices it can (%d voices)", ngs.voices);
+		}
+		if (on != ngs.on && ngs.voices > 0)
+			platform_log("sound mixer: HALO_VITA_NGS %d", on);
+		ngs.on = on && ngs.voices > 0;
+	}
+}
+
+/* (mixer_lock held, the mixer's thread) every stream for this granule */
+static void ngs_sync(void)
+{
+	struct sdl_stream *stream;
+	int voice;
+
+	ngs.active = 0;
+	if (ngs.voices <= 0)
+		return;
+	for (voice = 0; voice < ngs.voices; voice++)
+	{
+		if (ngs.voice_orphan[voice])
+		{
+			vita_ngs_voice_stop(voice);
+			ngs.voice_orphan[voice] = FALSE;
+		}
+	}
+	for (stream = streams; stream; stream = stream->next)
+		ngs_sync_stream(stream);
+}
+
+/* the game's stream let go (stream_release, mixer_lock held): its voice stopped at the next granule */
+static void ngs_stream_gone(struct sdl_stream *stream)
+{
+	if (stream->ngs_voice < 0)
+		return;
+	ngs.voice_orphan[stream->ngs_voice] = TRUE;
+	ngs.voice_stream[stream->ngs_voice] = NULL;
+	stream->ngs_voice = -1;
+}
+#endif
 
 static void mix(float *output, unsigned long frames)
 {
@@ -1221,7 +1846,20 @@ static void mix(float *output, unsigned long frames)
 	the tick thread spent waiting. Letting go and taking the lock again
 	at once is not enough (the mixer takes it back before the waiter
 	wakes): the mixer waits, briefly, until the waiter has it */
+#ifdef HALO_VITA
+	if (frames == NGS_GRANULE && !frame_locked_mixing_now())
+		ngs_setting();
+#endif
 	pthread_mutex_lock(&mixer_lock);
+#ifdef HALO_VITA
+	if (frames == NGS_GRANULE && !frame_locked_mixing_now())
+		ngs_sync();
+	else
+		ngs.active = 0;
+#endif
+	/* (stopped voices' tails kept by the flush: made first, as at the stop) */
+	if (fade_jobs)
+		fade_jobs_make();
 	mix_pass++;
 	generation = stream_list_generation;
 	stream = streams;
@@ -1234,6 +1872,10 @@ static void mix(float *output, unsigned long frames)
 			stream->mix_pass = mix_pass;
 			if (stream->packet_count && !stream->paused)
 				voices++;
+#ifdef HALO_VITA
+			/* (NGS's this granule: ngs_sync) */
+			if (!(ngs.active && stream->ngs_active))
+#endif
 			mix_one_voice(stream, output, frames);
 			next = stream->next;
 			if (__atomic_load_n(&game_lock_wanted, __ATOMIC_SEQ_CST))
@@ -1259,13 +1901,61 @@ static void mix(float *output, unsigned long frames)
 		}
 		stream = next;
 	}
+#ifdef HALO_VITA
+	unsigned long long stage_mark = statistics_now();
+
+	stage_us[0] += stage_mark - started;
+#endif
 	mix_buffers(output, frames);
 	fade_tails_mix(output, frames);
+#ifdef HALO_VITA
+	stage_us[1] += statistics_now() - stage_mark;
+	stage_mark = statistics_now();
+	if (ngs.active)
+	{
+		/* NGS's granule, outside the lock (the game's threads never wait for
+		it), then its voices added to the rest, back up from their headroom */
+		unsigned long serial = ++ngs.serial, index;
+		int result;
+
+		ngs.voices_mixed += ngs.active;
+		pthread_mutex_unlock(&mixer_lock);
+		result = vita_ngs_update(ngs.output);
+		pthread_mutex_lock(&mixer_lock);
+		ngs_graveyard_free(serial);
+		pthread_mutex_unlock(&mixer_lock);
+		if (result >= 0)
+			for (index = 0; index < NGS_GRANULE * OUTPUT_CHANNELS; index++)
+				output[index] += (float)ngs.output[index] * (1.0f / (32768.0f * NGS_HEADROOM));
+	}
+	else
+	{
+		/* (no update to come: nothing reads what was let go) */
+		if (ngs.graveyard_count)
+			ngs_graveyard_free(ngs.serial + 1);
+		pthread_mutex_unlock(&mixer_lock);
+	}
+#else
 	pthread_mutex_unlock(&mixer_lock);
+#endif
 	statistics_mix_us += statistics_now() - started;
 	statistics_mixes++;
 	statistics_voices += voices;
+#ifdef HALO_VITA
+	last_mix_voices = voices;
+	stage_us[2] += statistics_now() - stage_mark;
+	stage_mark = statistics_now();
+#endif
 	limit(&output_limiter, output, frames);
+#ifdef HALO_VITA
+	stage_us[3] += statistics_now() - stage_mark;
+	stage_mixes++;
+	if (limiter_fast >= 0 && limiter_fast <= 2)
+	{
+		limiter_mode_us[limiter_fast] += statistics_now() - stage_mark;
+		limiter_mode_mixes[limiter_fast]++;
+	}
+#endif
 	{
 		/* (debug) HALO_AUDIO_DUMP=<file>: the mix as it goes to the device,
 		raw 32-bit float stereo at 48 kHz, for listening to and measuring
@@ -1287,6 +1977,16 @@ static void mix(float *output, unsigned long frames)
 static SDL_AudioStream *audio_stream;
 static BOOL audio_started = FALSE;
 static BOOL frame_locked_mixing = FALSE;
+
+/* (ngs_sync: NGS only for the device's mixes) */
+static int frame_locked_mixing_now(void)
+{
+#ifdef HALO_VITA
+	if (ngs.forced >= 0)
+		return FALSE;
+#endif
+	return frame_locked_mixing || !audio_stream;
+}
 
 void vita_host_pin_current_thread(int core) __attribute__((weak));
 #ifdef HALO_VITA
@@ -1389,6 +2089,20 @@ static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream, int 
 
 	(void)userdata;
 	(void)total_amount;
+#ifdef HALO_VITA
+	callback_started = statistics_now();
+	if (vita_ngs_thread_run_us)
+	{
+		unsigned long long run = vita_ngs_thread_run_us();
+
+		if (cost_previous_state >= 0 && run >= cost_previous_run && run - cost_previous_run < 100000ull)
+		{
+			cost_us[cost_previous_state][cost_bucket(cost_previous_voices)] += run - cost_previous_run;
+			cost_mixes[cost_previous_state][cost_bucket(cost_previous_voices)]++;
+		}
+		cost_previous_run = run;
+	}
+#endif
 	if (!pinned)
 	{
 		/* (Vita) SDL starts its audio thread on any core, above the
@@ -1436,6 +2150,13 @@ static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream, int 
 				statistics_callback_gap_us = gap;
 			if (gap > 25000)
 				statistics_callbacks_late++;
+			{
+				int mode = fade_defer_now();
+
+				calls_by_fade_mode[mode]++;
+				if (gap > 25000)
+					late_by_fade_mode[mode]++;
+			}
 			if (gap > 25000)
 				mixer_fourth_core_late(now, gap);
 			if (chant.heard)
@@ -1448,6 +2169,43 @@ static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream, int 
 		}
 		previous_call = now;
 	}
+#ifdef HALO_VITA
+	if (ngs.voices > 0 || getenv("HALO_VITA_NGS"))
+	{
+		/* (HALO_VITA_NGS) whole granules of NGS_GRANULE frames, what the
+		device takes of one at a time, the rest kept for its next call */
+		static float granule[NGS_GRANULE * OUTPUT_CHANNELS];
+		static unsigned long granule_left, granule_at;
+
+		while (additional_amount > 0)
+		{
+			unsigned long frames = (unsigned long)additional_amount / (OUTPUT_CHANNELS * sizeof(float));
+
+			if (!frames)
+				frames = 1;
+			if (!granule_left)
+			{
+				mix(granule, NGS_GRANULE);
+				granule_left = NGS_GRANULE;
+				granule_at = 0;
+			}
+			if (frames > granule_left)
+				frames = granule_left;
+			{
+				unsigned long long put_from = statistics_now();
+
+				SDL_PutAudioStreamData(stream, granule + granule_at * OUTPUT_CHANNELS, (int)(frames * OUTPUT_CHANNELS * sizeof(float)));
+				put_us += statistics_now() - put_from;
+			}
+			granule_at += frames;
+			granule_left -= frames;
+			additional_amount -= (int)(frames * OUTPUT_CHANNELS * sizeof(float));
+		}
+		chant_update();
+		cost_call_ended();
+		return;
+	}
+#endif
 	while (additional_amount > 0)
 	{
 		unsigned long frames = (unsigned long)additional_amount / (OUTPUT_CHANNELS * sizeof(float));
@@ -1457,10 +2215,22 @@ static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream, int 
 		if (!frames)
 			frames = 1;
 		mix(buffer, frames);
+#ifdef HALO_VITA
+		{
+			unsigned long long put_from = statistics_now();
+
+			SDL_PutAudioStreamData(stream, buffer, (int)(frames * OUTPUT_CHANNELS * sizeof(float)));
+			put_us += statistics_now() - put_from;
+		}
+#else
 		SDL_PutAudioStreamData(stream, buffer, (int)(frames * OUTPUT_CHANNELS * sizeof(float)));
+#endif
 		additional_amount -= (int)(frames * OUTPUT_CHANNELS * sizeof(float));
 	}
 	chant_update();
+#ifdef HALO_VITA
+	cost_call_ended();
+#endif
 }
 
 /* without a device, drain voices in real time */
@@ -1534,6 +2304,10 @@ static void audio_start(void)
 
 static void packet_release(struct voice_packet *entry)
 {
+#ifdef HALO_VITA
+	/* (NGS may be reading them: ngs_bury) */
+	if (!ngs_bury(entry->samples))
+#endif
 	free(entry->samples);
 	entry->samples = NULL;
 }
@@ -1651,6 +2425,9 @@ static ULONG STDMETHODCALLTYPE stream_release(IDirectSoundStream *object)
 		}
 	}
 	stream_list_generation++;
+#ifdef HALO_VITA
+	ngs_stream_gone(stream);
+#endif
 	pthread_mutex_unlock(&mixer_lock);
 	free(stream);
 	return 0;
@@ -1703,6 +2480,9 @@ static HRESULT STDMETHODCALLTYPE stream_process(IDirectSoundStream *object, LPCX
 	entry->decoded = FALSE;
 	entry->frames = frames;
 	entry->finished = FALSE;
+#ifdef HALO_VITA
+	entry->ngs_given = FALSE;
+#endif
 	if (input->pdwStatus)
 		*input->pdwStatus = XMEDIAPACKET_STATUS_PENDING;
 	if (input->pdwCompletedSize)
@@ -1754,7 +2534,8 @@ void dsound_fade_next_stop(unsigned long milliseconds, char const *name)
 }
 
 /* (mixer_lock held) */
-static void fade_tail_make(struct sdl_stream *stream, unsigned long frames)
+static struct fade_tail *fade_tail_make(struct sdl_stream *stream, unsigned long frames,
+	const struct voice_mix_parameters *parameters, const char *name)
 {
 	struct fade_tail *tail = NULL;
 	unsigned long i;
@@ -1766,11 +2547,11 @@ static void fade_tail_make(struct sdl_stream *stream, unsigned long frames)
 			tail = &fade_tails[i];
 	}
 	if (!tail)
-		return;
+		return NULL;
 	if (!tail->samples && !(tail->samples = malloc(FADE_TAIL_MAXIMUM_FRAMES * OUTPUT_CHANNELS * sizeof(float))))
-		return;
+		return NULL;
 	memset(tail->samples, 0, frames * OUTPUT_CHANNELS * sizeof(float));
-	mix_one_voice(stream, tail->samples, frames);
+	mix_one_voice_with(stream, *parameters, tail->samples, frames);
 	for (i = 0; i < frames; i++)
 	{
 		float gain = 0.5f + 0.5f * cosf(3.14159265f * (float)i / (float)frames);
@@ -1780,7 +2561,7 @@ static void fade_tail_make(struct sdl_stream *stream, unsigned long frames)
 		tail->samples[OUTPUT_CHANNELS * i] *= gain;
 		tail->samples[OUTPUT_CHANNELS * i + 1] *= gain;
 	}
-	snprintf(tail->name, sizeof(tail->name), "%s", fade_next_stop_name);
+	snprintf(tail->name, sizeof(tail->name), "%s", name);
 	tail->frames = frames;
 	tail->position = 0;
 	if (fade_trace < 0)
@@ -1788,6 +2569,231 @@ static void fade_tail_make(struct sdl_stream *stream, unsigned long frames)
 	if (fade_trace)
 		platform_log("sound trace: fade start: %s out over %lu ms (its level %.3f at the stop)", tail->name,
 			frames / (OUTPUT_RATE / 1000), peak);
+	return tail;
+}
+
+/* ---------- (perf/vita-audio-hw) fade tails made on the mixer's thread
+
+A stopped voice's tail (fade_tail_make: its next frames mixed, ~120 ms) was
+made by the flush, on the thread that stops the sound - the tick's on the
+Vita, inside sound_render: on a Halo 2 level each sound that takes a
+playing channel cost the tick ~0.5 ms ("stops of taken channels" 0.6-2 ms a
+call in Zanzibar's fights with 15 bots, dev Vita Nov 11). Now the flush
+keeps what the tail is made from - a copy of the stream (its packets, its
+place), the packets' samples handed over and their undecoded bytes copied
+(the game may reuse its memory once the packets complete), and the gains
+and pitch it had - and the mixer's thread makes the same tail with the same
+code at the start of its next mix, before any tail is mixed: where the
+tail made at the stop would have begun too. The stream itself moves on as
+the tail's mixing would have moved it (fade_tail_advance: the packets the
+tail plays through finish, so they complete as before - the game queues
+more on a finished packet, not on a flushed one). HALO_FADE_DEFER=0: made
+at the stop as before; =2: both, compared (the tail's samples and the
+packets finished), the old one used; "fade tails" lines count them */
+
+struct fade_job
+{
+	struct fade_job *next;
+	struct sdl_stream snapshot;
+	struct voice_mix_parameters parameters;
+	unsigned long frames;
+	char name[48];
+	/* the packets whose samples are the job's, and copies of undecoded bytes */
+	BOOL owned[MAXIMUM_STREAM_PACKETS];
+	void *bytes[MAXIMUM_STREAM_PACKETS];
+	/* (HALO_FADE_DEFER=2) the tail made at the stop */
+	float *expected;
+};
+
+static struct fade_job **fade_jobs_end = &fade_jobs;
+static int fade_defer = -1;
+static unsigned long fade_deferred, fade_compared, fade_different, fade_state_different, fade_no_slot;
+/* (the flushes that faded a voice: their wall time on the stopping thread, by HALO_FADE_DEFER) */
+static unsigned long long fade_flush_us[3], fade_flushes[3];
+
+static int fade_defer_now(void)
+{
+	return fade_defer >= 0 && fade_defer <= 2 ? fade_defer : 1;
+}
+
+/* the stream moved on as mix_voice would move it mixing frames frames with
+parameters, without mixing or decoding: the frames a run takes from a
+packet are those whose index (the position's high word, stepping in 32.32
+fixed point) stays inside it, as mix_run counts them */
+static void fade_tail_advance(struct sdl_stream *stream, const struct voice_mix_parameters *parameters, unsigned long frames)
+{
+	double step = parameters->step;
+	uint64_t fixed_step;
+	unsigned long frame = 0;
+
+	if (!parameters->playing)
+		return;
+	fixed_step = (uint64_t)(step * 4294967296.0 + 0.5);
+	while (frame < frames)
+	{
+		struct voice_packet *packet = NULL;
+		unsigned long position_index, mixed, run = frames - frame;
+		uint32_t whole;
+		uint64_t position, end;
+		double cursor;
+
+		/* (mix_voice_packet: the first not played out, those passed finished) */
+		for (;;)
+		{
+			unsigned long index;
+
+			packet = NULL;
+			for (index = 0; index < stream->packet_count; index++)
+			{
+				struct voice_packet *candidate = &stream->packets[(stream->packet_head + index) % MAXIMUM_STREAM_PACKETS];
+
+				if (!candidate->finished)
+				{
+					packet = candidate;
+					break;
+				}
+			}
+			if (!packet || stream->cursor < (double)packet->frames)
+				break;
+			stream->cursor -= (double)packet->frames;
+			packet->finished = TRUE;
+		}
+		if (!packet)
+			break;
+		cursor = stream->cursor;
+		whole = (uint32_t)cursor;
+		position = ((uint64_t)whole << 32) | (uint32_t)((cursor - (double)whole) * 4294967296.0);
+		end = (uint64_t)packet->frames << 32;
+		position_index = (unsigned long)(position >> 32);
+		if (position_index >= packet->frames)
+			mixed = 0;
+		else if (!fixed_step)
+			mixed = run;
+		else
+		{
+			uint64_t inside = (end - position + fixed_step - 1) / fixed_step;
+
+			mixed = inside < (uint64_t)run ? (unsigned long)inside : run;
+		}
+		stream->cursor = cursor + (double)mixed * step;
+		frame += mixed;
+		if (!mixed)
+			break;
+	}
+}
+
+/* (mixer_lock held, the flush) the tail kept for the mixer's thread; own:
+the samples handed over (else the job decodes its own from copies of the
+bytes, the stream keeping its samples: HALO_FADE_DEFER=2) */
+static struct fade_job *fade_job_queue(struct sdl_stream *stream, unsigned long frames, const char *name, BOOL own)
+{
+	struct fade_job *job = calloc(1, sizeof(*job));
+	unsigned long index;
+
+	if (!job)
+		return NULL;
+	job->snapshot = *stream;
+	job->snapshot.next = NULL;
+	voice_mix_parameters(stream, &job->parameters);
+	job->frames = frames;
+	snprintf(job->name, sizeof(job->name), "%s", name);
+	for (index = 0; index < stream->packet_count; index++)
+	{
+		unsigned long ring = (stream->packet_head + index) % MAXIMUM_STREAM_PACKETS;
+		struct voice_packet *original = &stream->packets[ring], *copy = &job->snapshot.packets[ring];
+
+		if (original->finished)
+		{
+			/* (never read: the tail starts past it) */
+			copy->samples = NULL;
+			continue;
+		}
+		job->owned[ring] = TRUE;
+		if (own)
+		{
+			/* its samples the job's (the flush's completion frees nothing) */
+			original->samples = NULL;
+		}
+		else
+		{
+			/* (decoded again by the job from the bytes) */
+			copy->samples = NULL;
+			copy->decoded = FALSE;
+			copy->decoded_frames = 0;
+		}
+		if ((!copy->decoded || (stream->adpcm && copy->decoded_frames < copy->frames)) && copy->packet.pvBuffer &&
+			copy->packet.dwMaxSize)
+		{
+			job->bytes[ring] = malloc(copy->packet.dwMaxSize);
+			if (job->bytes[ring])
+				memcpy(job->bytes[ring], copy->packet.pvBuffer, copy->packet.dwMaxSize);
+			else if (!copy->decoded)
+				copy->frames = 0;
+			copy->packet.pvBuffer = job->bytes[ring];
+		}
+	}
+	*fade_jobs_end = job;
+	fade_jobs_end = &job->next;
+	fade_deferred++;
+	return job;
+}
+
+/* (mixer_lock held, mix()) the tails kept, made in their order */
+static void fade_jobs_make(void)
+{
+	while (fade_jobs)
+	{
+		struct fade_job *job = fade_jobs;
+		struct fade_tail *tail;
+		unsigned long index;
+
+		fade_jobs = job->next;
+		if (!fade_jobs)
+			fade_jobs_end = &fade_jobs;
+		tail = fade_tail_make(&job->snapshot, job->frames, &job->parameters, job->name);
+		if (job->expected)
+		{
+			fade_compared++;
+			/* (=2 only: the tail made at the stop held a slot for a moment, so a
+			later stop's could take the one this job finds free) */
+			if (!tail)
+				fade_no_slot++;
+			else if (memcmp(tail->samples, job->expected, job->frames * OUTPUT_CHANNELS * sizeof(float)))
+			{
+				unsigned long first = 0, count = 0, sample;
+				double largest = 0.0;
+
+				for (sample = 0; sample < job->frames * OUTPUT_CHANNELS; sample++)
+					if (memcmp(&tail->samples[sample], &job->expected[sample], sizeof(float)))
+					{
+						double difference = fabs((double)tail->samples[sample] - (double)job->expected[sample]);
+
+						if (!count)
+							first = sample;
+						count++;
+						if (difference > largest)
+							largest = difference;
+					}
+				fade_different++;
+				if (fade_different <= 5)
+					platform_log("fade tails: DIFFERENT %s: %lu of %lu samples from %lu, largest %.3g (%s, %lu ch, radio %d, "
+						"packets %lu, cursor %.3f, step %.4f)", job->name, count, job->frames * OUTPUT_CHANNELS, first, largest,
+						job->snapshot.adpcm ? "adpcm" : "pcm", job->snapshot.channels, job->snapshot.radio,
+						job->snapshot.packet_count, job->snapshot.cursor, job->parameters.step);
+			}
+			/* (=2: the tail made at the stop plays) */
+			if (tail)
+				memcpy(tail->samples, job->expected, job->frames * OUTPUT_CHANNELS * sizeof(float));
+		}
+		for (index = 0; index < MAXIMUM_STREAM_PACKETS; index++)
+		{
+			if (job->owned[index])
+				free(job->snapshot.packets[index].samples);
+			free(job->bytes[index]);
+		}
+		free(job->expected);
+		free(job);
+	}
 }
 
 /* (mixer_lock held) the tails added to the mix */
@@ -1816,8 +2822,71 @@ static HRESULT STDMETHODCALLTYPE stream_flush(IDirectSoundStream *object)
 	struct sdl_stream *stream = stream_from_interface(object);
 
 	game_lock();
+#ifdef HALO_VITA
+	/* (its NGS voice stopped at the next granule: ngs_progress) */
+	stream->ngs_flushes++;
+#endif
 	if (fade_next_stop_frames && stream->packet_count && !stream->paused)
-		fade_tail_make(stream, fade_next_stop_frames);
+	{
+		struct voice_mix_parameters parameters;
+		unsigned long long fade_from = statistics_now();
+
+		static unsigned long flushes;
+
+		/* (read again every 32 fades: @set HALO_FADE_DEFER in a test run) */
+		if (fade_defer < 0 || !(++flushes & 31))
+		{
+			fade_defer = getenv("HALO_FADE_DEFER") ? atoi(getenv("HALO_FADE_DEFER")) : 1;
+			if (fade_defer < 0 || fade_defer > 2)
+				fade_defer = 1;
+		}
+		voice_mix_parameters(stream, &parameters);
+		if (fade_defer == 1)
+		{
+			fade_job_queue(stream, fade_next_stop_frames, fade_next_stop_name, TRUE);
+			fade_tail_advance(stream, &parameters, fade_next_stop_frames);
+		}
+		else if (fade_defer == 2)
+		{
+			/* both: the job from the stream as it is (its own decoding), the
+			stream moved on by fade_tail_advance and by the tail made now (which
+			plays), compared */
+			static struct sdl_stream advanced;
+			struct fade_job *job = fade_job_queue(stream, fade_next_stop_frames, fade_next_stop_name, FALSE);
+			struct fade_tail *tail;
+			unsigned long index;
+			BOOL same = TRUE;
+
+			advanced = *stream;
+			fade_tail_advance(&advanced, &parameters, fade_next_stop_frames);
+			tail = fade_tail_make(stream, fade_next_stop_frames, &parameters, fade_next_stop_name);
+			if (job && tail && (job->expected = malloc(fade_next_stop_frames * OUTPUT_CHANNELS * sizeof(float))))
+				memcpy(job->expected, tail->samples, fade_next_stop_frames * OUTPUT_CHANNELS * sizeof(float));
+			/* (its slot free again: the job's tail, made first at the next mix, plays this one's samples) */
+			if (tail && job && job->expected)
+				tail->position = tail->frames;
+			if (job && !job->expected)
+				fade_compared++, fade_different++;
+			for (index = 0; index < stream->packet_count; index++)
+			{
+				unsigned long ring = (stream->packet_head + index) % MAXIMUM_STREAM_PACKETS;
+
+				if (advanced.packets[ring].finished != stream->packets[ring].finished)
+					same = FALSE;
+			}
+			if (advanced.cursor != stream->cursor)
+				same = FALSE;
+			if (!same)
+				fade_state_different++;
+		}
+		else
+			fade_tail_make(stream, fade_next_stop_frames, &parameters, fade_next_stop_name);
+		if (fade_defer >= 0 && fade_defer <= 2)
+		{
+			fade_flush_us[fade_defer] += statistics_now() - fade_from;
+			fade_flushes[fade_defer]++;
+		}
+	}
 	fade_next_stop_frames = 0;
 	while (stream->packet_count)
 	{
@@ -1907,11 +2976,67 @@ VOID WINAPI DirectSoundDoWork(void)
 			mixes ? (double)statistics_voices / (double)mixes : 0.0,
 			(double)statistics_wait_us / 1000.0 / (double)frames, statistics_waits,
 			(double)statistics_callback_gap_us / 1000.0, statistics_callbacks_late);
+#ifdef HALO_VITA
+		if (ngs.voices > 0 && vita_ngs_statistics)
+		{
+			/* (the mix's time above includes NGS's update, mostly its waiting:
+			thread-times' "sound mixer" is the thread's own) */
+			unsigned long long update_us = 0, updates = 0;
+
+			vita_ngs_statistics(&update_us, &updates);
+			platform_log("sound mixer: NGS %s: %.1f of the voices a mix, its update %.2f ms (wall) a mix, %llu updates",
+				ngs.on ? "on" : "off", mixes ? (double)ngs.voices_mixed / (double)mixes : 0.0,
+				updates ? (double)update_us / 1000.0 / (double)updates : 0.0, updates);
+			ngs.voices_mixed = 0;
+		}
+		if (vita_ngs_thread_run_us)
+		{
+			/* (the run so far) the mixer thread's own microseconds a mix, by voices */
+			char line[512];
+			int n = 0, state, bucket;
+
+			for (state = 0; state < 2; state++)
+			{
+				n += snprintf(line + n, sizeof(line) - n, "%s%s:", state ? " | " : "", state ? "NGS" : "CPU");
+				for (bucket = 0; bucket < COST_BUCKETS; bucket++)
+					if (cost_mixes[state][bucket])
+						n += snprintf(line + n, sizeof(line) - n, " %lu+ %.0f (%llu)", cost_bucket_low[bucket],
+							(double)cost_us[state][bucket] / (double)cost_mixes[state][bucket], cost_mixes[state][bucket]);
+			}
+			platform_log("sound mixer cost (its thread's us a mix by voices playing, mixes): %s", line);
+			if (stage_mixes)
+				platform_log("sound mixer stages (wall us a mix, the run): voices %.0f, buffers+tails %.0f, NGS update %.0f, "
+					"limiter %.0f (%llu mixes)", (double)stage_us[0] / stage_mixes, (double)stage_us[1] / stage_mixes,
+					(double)stage_us[2] / stage_mixes, (double)stage_us[3] / stage_mixes, stage_mixes);
+			if (callbacks)
+				platform_log("sound mixer: device calls (wall us a call, the run): %.0f, SDL_PutAudioStreamData %.0f of it (%llu calls)",
+					(double)callback_us / callbacks, (double)put_us / callbacks, callbacks);
+			platform_log("limiter (wall us a mix, the run, by HALO_LIMITER_FAST): 0 %.1f (%llu) | 1 %.1f (%llu) | 2 %.1f (%llu)",
+				limiter_mode_mixes[0] ? (double)limiter_mode_us[0] / limiter_mode_mixes[0] : 0.0, limiter_mode_mixes[0],
+				limiter_mode_mixes[1] ? (double)limiter_mode_us[1] / limiter_mode_mixes[1] : 0.0, limiter_mode_mixes[1],
+				limiter_mode_mixes[2] ? (double)limiter_mode_us[2] / limiter_mode_mixes[2] : 0.0, limiter_mode_mixes[2]);
+		}
+#endif
 		calls = 0;
 		statistics_callback_gap_us = 0;
 		statistics_callbacks_late = 0;
 		statistics_mix_us = statistics_wait_us = 0;
 		statistics_mixes = statistics_voices = statistics_waits = 0;
+		if (fade_deferred || fade_flushes[0])
+		{
+			platform_log("fade tails: %lu made on the mixer's thread; compared %lu, different %lu, no slot (=2 only) %lu, "
+				"stream state different %lu", fade_deferred, fade_compared, fade_different, fade_no_slot, fade_state_different);
+			platform_log("fade tails: the stopping thread's us a fading flush (the run), by HALO_FADE_DEFER: 0 %.0f (%llu) | "
+				"1 %.0f (%llu) | 2 %.0f (%llu)", fade_flushes[0] ? (double)fade_flush_us[0] / fade_flushes[0] : 0.0, fade_flushes[0],
+				fade_flushes[1] ? (double)fade_flush_us[1] / fade_flushes[1] : 0.0, fade_flushes[1],
+				fade_flushes[2] ? (double)fade_flush_us[2] / fade_flushes[2] : 0.0, fade_flushes[2]);
+			platform_log("fade tails: device calls over 25 ms late (the run), by HALO_FADE_DEFER: 0 %llu of %llu | 1 %llu of %llu "
+				"| 2 %llu of %llu", late_by_fade_mode[0], calls_by_fade_mode[0], late_by_fade_mode[1], calls_by_fade_mode[1],
+				late_by_fade_mode[2], calls_by_fade_mode[2]);
+		}
+		if (limiter_compared)
+			platform_log("limiter fast path: %lu mixes compared, %lu at rest, %lu different", limiter_compared, limiter_rested,
+				limiter_different);
 		if (audio_verify > 0)
 			platform_log("audio verify: %lu voice mixes, largest difference from the reference %.3g (%lu samples differ), "
 				"cursor %.3g, %lu with packets finished differently", verify_voices, verify_largest_difference,
@@ -2049,6 +3174,9 @@ HRESULT WINAPI IDirectSound_CreateSoundStream(LPDIRECTSOUND sound, LPCDSSTREAMDE
 	stream->minimum_distance = DS3D_DEFAULTMINDISTANCE;
 	stream->maximum_distance = DS3D_DEFAULTMAXDISTANCE;
 	stream->i3dl2_gain = 1.0f;
+#ifdef HALO_VITA
+	stream->ngs_voice = -1;
+#endif
 	game_lock();
 	stream->next = streams;
 	streams = stream;
@@ -2409,3 +3537,353 @@ HRESULT WINAPI IDirectSoundBuffer_SetVolume(LPDIRECTSOUNDBUFFER buffer, LONG vol
 	pthread_mutex_unlock(&parameter_lock);
 	return DS_OK;
 }
+
+/* ---------- (perf/vita-audio-hw) HALO_VITA_NGS_BENCH: this mixer's cost
+
+voices made-up Xbox ADPCM streams (mono, 22050 Hz, 3D, each its own pitch,
+position and distance, as a fight's), mixed mixes times frames frames by
+mix() exactly as the device's thread would, before any game stream exists
+(vita_ngs.c, at the start, compares the Vita's NGS on the same load). The
+wall and the thread's own run time (thread_us) of the mixes, and the
+output's sum of magnitudes, so a silent mix shows */
+static int bench_pcm_voices;
+
+/* (bench) the decoder alone: blocks of the bench's ADPCM decoded `passes` times, wall us a block */
+double dsound_sdl_bench_decode(int passes)
+{
+	static unsigned char adpcm[XBOX_ADPCM_BLOCK_BYTES * 256];
+	static short samples[XBOX_ADPCM_BLOCK_SAMPLES * 256];
+	unsigned long long from;
+	unsigned long index;
+	int pass;
+	uint32_t seed = 12345;
+
+	ima_build_tables();
+	for (index = 0; index < sizeof(adpcm); index++)
+	{
+		seed = seed * 1103515245u + 12345u;
+		adpcm[index] = (unsigned char)(seed >> 16);
+		if (index % XBOX_ADPCM_BLOCK_BYTES == 2)
+			adpcm[index] = (unsigned char)((seed >> 16) % 60);
+		if (index % XBOX_ADPCM_BLOCK_BYTES == 3)
+			adpcm[index] = 0;
+	}
+	from = statistics_now();
+	for (pass = 0; pass < passes; pass++)
+		decode_adpcm_blocks(adpcm, 1, samples, 0, 256);
+	return (double)(statistics_now() - from) / ((double)passes * 256.0);
+}
+
+/* (bench) the same voices as 16-bit PCM instead of Xbox ADPCM (no decoding) */
+void dsound_sdl_bench_pcm(int pcm)
+{
+	bench_pcm_voices = pcm;
+}
+
+void dsound_sdl_bench(int voices, int mixes, unsigned long frames, unsigned long long (*thread_us)(void),
+	double *wall_ms, double *cpu_ms, double *magnitude)
+{
+	enum { BENCH_VOICES = 64 };
+	static unsigned char adpcm[96 * 1024];
+	static float buffer[MIX_CHUNK_FRAMES * OUTPUT_CHANNELS];
+	LPDIRECTSOUNDSTREAM bench[BENCH_VOICES];
+	unsigned long long wall, cpu;
+	unsigned long index;
+	int voice, pass;
+	double sum = 0.0;
+
+	ima_build_tables();
+	if (voices > BENCH_VOICES)
+		voices = BENCH_VOICES;
+	if (frames > MIX_CHUNK_FRAMES)
+		frames = MIX_CHUNK_FRAMES;
+	{
+		/* (blocks of an ADPCM whose header is a valid predictor/index and
+		whose nibbles wander: what the decoder does is the same whatever
+		they are) */
+		uint32_t seed = 12345;
+
+		for (index = 0; index < sizeof(adpcm); index++)
+		{
+			seed = seed * 1103515245u + 12345u;
+			adpcm[index] = (unsigned char)(seed >> 16);
+			if (index % XBOX_ADPCM_BLOCK_BYTES == 2)
+				adpcm[index] = (unsigned char)((seed >> 16) % 60);
+			if (index % XBOX_ADPCM_BLOCK_BYTES == 3)
+				adpcm[index] = 0;
+		}
+	}
+	for (voice = 0; voice < voices; voice++)
+	{
+		DSSTREAMDESC description;
+		WAVEFORMATEX format;
+		XMEDIAPACKET packet;
+
+		memset(&description, 0, sizeof(description));
+		memset(&format, 0, sizeof(format));
+		format.wFormatTag = bench_pcm_voices ? WAVE_FORMAT_PCM : WAVE_FORMAT_XBOX_ADPCM;
+		format.nChannels = 1;
+		format.nSamplesPerSec = 22050;
+		description.dwFlags = DSSTREAMCAPS_CTRL3D;
+		description.lpwfxFormat = &format;
+		bench[voice] = NULL;
+		if (IDirectSound_CreateSoundStream(NULL, &description, &bench[voice], NULL) != DS_OK)
+			continue;
+		IDirectSoundStream_SetFrequency(bench[voice], 22050 + voice * 397 % 4000 - 2000);
+		IDirectSoundStream_SetVolume(bench[voice], -(LONG)(voice * 37 % 1200));
+		IDirectSoundStream_SetMinDistance(bench[voice], 1.0f, 0);
+		IDirectSoundStream_SetMaxDistance(bench[voice], 40.0f, 0);
+		IDirectSoundStream_SetPosition(bench[voice], (float)(voice % 7) - 3.0f, 0.5f, (float)(voice % 5) + 1.0f, 0);
+		memset(&packet, 0, sizeof(packet));
+		packet.pvBuffer = adpcm;
+		packet.dwMaxSize = sizeof(adpcm) / XBOX_ADPCM_BLOCK_BYTES * XBOX_ADPCM_BLOCK_BYTES;
+		stream_process(&((struct sdl_stream *)bench[voice])->object, &packet, NULL);
+	}
+	wall = statistics_now();
+	cpu = thread_us ? thread_us() : 0;
+	for (pass = 0; pass < mixes; pass++)
+	{
+		mix(buffer, frames);
+		if (pass == mixes / 2)
+			for (index = 0; index < frames * OUTPUT_CHANNELS; index++)
+				sum += fabsf(buffer[index]);
+	}
+	*wall_ms = (double)(statistics_now() - wall) / 1000.0;
+	*cpu_ms = thread_us ? (double)(thread_us() - cpu) / 1000.0 : 0.0;
+	*magnitude = sum;
+	for (voice = 0; voice < voices; voice++)
+		if (bench[voice])
+			stream_release(&((struct sdl_stream *)bench[voice])->object);
+	/* (the limiter's state back to a fresh one for the game) */
+	memset(&output_limiter, 0, sizeof(output_limiter));
+	statistics_mix_us = 0;
+	statistics_mixes = statistics_voices = 0;
+}
+
+#ifdef HALO_VITA
+/* ---------- (perf/vita-audio-hw) HALO_VITA_NGS_AB=1: the same sound through
+both, at the start
+
+Six made-up streams, as the game's (16-bit PCM packets of 4096 frames, four
+queued at most, completed as they play out): a 440 Hz tone at 22 kHz in the
+middle, a 1 kHz one at 22 kHz going round the listener in 3D, a 44 kHz
+stereo one (220 Hz left, 3 kHz right), a 7 kHz one at 22 kHz whose pitch
+sweeps 0.8 to 1.25, a 44 kHz chirp 100 Hz to 15 kHz, a 2 kHz one at 22 kHz
+fading in and out. Three seconds of them mixed here (HALO_VITA_NGS off),
+then again by NGS from the same start; halo.log says how alike the two are
+(the lag that matches them best, the level of NGS's against this mixer's,
+the difference's level under the signal), and both are written to
+<directory>/ngs-ab-cpu.f32 and ngs-ab-ngs.f32 (32-bit float stereo 48 kHz:
+sox -t f32 -r 48000 -c 2). The ADPCM decoding is the same code either way,
+so PCM shows what differs: the resampling, the gains, the sum. */
+
+#define AB_STREAMS 6
+#define AB_PACKET_FRAMES 4096
+#define AB_GRANULES (3 * OUTPUT_RATE / NGS_GRANULE)
+
+struct ab_stream
+{
+	LPDIRECTSOUNDSTREAM stream;
+	DWORD rate;
+	int channels;
+	double phase[2];
+	unsigned long frames_made;
+	short *buffers[4];
+	DWORD status[4];
+	int next;
+};
+
+static double ab_tone(int index, int channel, double t)
+{
+	switch (index)
+	{
+	case 0: return 440.0;
+	case 1: return 1000.0;
+	case 2: return channel ? 3000.0 : 220.0;
+	case 3: return 7000.0;
+	case 4: return 100.0 * pow(150.0, t / 3.0);
+	default: return 2000.0;
+	}
+}
+
+/* a packet's worth of samples made and queued wherever a buffer is free */
+static void ab_fill(struct ab_stream *ab, int index)
+{
+	int tries;
+
+	for (tries = 0; tries < 4; tries++)
+	{
+		int slot = ab->next;
+		XMEDIAPACKET packet;
+		unsigned long frame;
+
+		if (ab->status[slot] == XMEDIAPACKET_STATUS_PENDING)
+			return;
+		for (frame = 0; frame < AB_PACKET_FRAMES; frame++)
+		{
+			double t = (double)(ab->frames_made + frame) / (double)ab->rate;
+			int channel;
+
+			for (channel = 0; channel < ab->channels; channel++)
+			{
+				ab->phase[channel] += 2.0 * 3.14159265358979 * ab_tone(index, channel, t) / (double)ab->rate;
+				ab->buffers[slot][frame * ab->channels + channel] = (short)(sin(ab->phase[channel]) * 0.15 * 32767.0);
+			}
+		}
+		ab->frames_made += AB_PACKET_FRAMES;
+		memset(&packet, 0, sizeof(packet));
+		packet.pvBuffer = ab->buffers[slot];
+		packet.dwMaxSize = AB_PACKET_FRAMES * ab->channels * sizeof(short);
+		packet.pdwStatus = &ab->status[slot];
+		stream_process(&((struct sdl_stream *)ab->stream)->object, &packet, NULL);
+		ab->next = (slot + 1) % 4;
+	}
+}
+
+static void ab_render(float *out, int use_ngs)
+{
+	static const DWORD rates[AB_STREAMS] = { 22050, 22050, 44100, 22050, 44100, 22050 };
+	struct ab_stream ab[AB_STREAMS];
+	int index, granule, slot;
+
+	memset(ab, 0, sizeof(ab));
+	memset(&output_limiter, 0, sizeof(output_limiter));
+	IDirectSound_SetPosition(NULL, 0.0f, 0.0f, 0.0f, 0);
+	IDirectSound_SetOrientation(NULL, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0);
+	for (index = 0; index < AB_STREAMS; index++)
+	{
+		DSSTREAMDESC description;
+		WAVEFORMATEX format;
+
+		memset(&description, 0, sizeof(description));
+		memset(&format, 0, sizeof(format));
+		format.wFormatTag = WAVE_FORMAT_PCM;
+		format.nChannels = index == 2 ? 2 : 1;
+		format.nSamplesPerSec = rates[index];
+		description.dwFlags = index == 1 ? DSSTREAMCAPS_CTRL3D : 0;
+		description.lpwfxFormat = &format;
+		ab[index].rate = rates[index];
+		ab[index].channels = format.nChannels;
+		for (slot = 0; slot < 4; slot++)
+		{
+			ab[index].buffers[slot] = malloc(AB_PACKET_FRAMES * 2 * sizeof(short));
+			ab[index].status[slot] = XMEDIAPACKET_STATUS_SUCCESS;
+		}
+		IDirectSound_CreateSoundStream(NULL, &description, &ab[index].stream, NULL);
+		if (index == 1)
+		{
+			IDirectSoundStream_SetMinDistance(ab[index].stream, 1.0f, 0);
+			IDirectSoundStream_SetMaxDistance(ab[index].stream, 40.0f, 0);
+		}
+		ab_fill(&ab[index], index);
+	}
+	ngs.forced = use_ngs;
+	for (granule = 0; granule < AB_GRANULES; granule++)
+	{
+		double t = (double)granule * NGS_GRANULE / OUTPUT_RATE;
+		double angle = t * 2.0 * 3.14159265358979 / 3.0;
+
+		/* (the game's updates, a granule at a time) */
+		IDirectSoundStream_SetPosition(ab[1].stream, (float)(4.0 * sin(angle)), 0.0f, (float)(4.0 * cos(angle)), 0);
+		IDirectSoundStream_SetFrequency(ab[3].stream, (DWORD)(22050.0 * (0.8 + 0.45 * t / 3.0)));
+		IDirectSoundStream_SetVolume(ab[5].stream, (LONG)(-3000.0 * (0.5 + 0.5 * cos(angle * 2.0))));
+		mix(out + (size_t)granule * NGS_GRANULE * OUTPUT_CHANNELS, NGS_GRANULE);
+		streams_complete_finished();
+		for (index = 0; index < AB_STREAMS; index++)
+			ab_fill(&ab[index], index);
+	}
+	for (index = 0; index < AB_STREAMS; index++)
+	{
+		stream_release(&((struct sdl_stream *)ab[index].stream)->object);
+	}
+	/* (the voices' samples NGS may hold go with the next mix's graveyard) */
+	pthread_mutex_lock(&mixer_lock);
+	ngs_graveyard_free(ngs.serial + 1);
+	pthread_mutex_unlock(&mixer_lock);
+	for (index = 0; index < AB_STREAMS; index++)
+		for (slot = 0; slot < 4; slot++)
+			free(ab[index].buffers[slot]);
+	ngs.forced = -1;
+	ngs.on = 0;
+	ngs.checked = 0;
+	memset(&output_limiter, 0, sizeof(output_limiter));
+}
+
+static void ab_write(const char *directory, const char *name, const float *samples, size_t count)
+{
+	char path[256];
+	FILE *file;
+
+	snprintf(path, sizeof(path), "%s/%s", directory, name);
+	file = fopen(path, "wb");
+	if (!file)
+	{
+		platform_log("ngs a/b: cannot write %s", path);
+		return;
+	}
+	fwrite(samples, sizeof(float), count, file);
+	fclose(file);
+	platform_log("ngs a/b: %s written (%lu frames)", path, (unsigned long)(count / OUTPUT_CHANNELS));
+}
+
+void dsound_sdl_ngs_ab(const char *directory)
+{
+	size_t count = (size_t)AB_GRANULES * NGS_GRANULE * OUTPUT_CHANNELS, index;
+	float *cpu = malloc(count * sizeof(float)), *ngs_out = malloc(count * sizeof(float));
+	int lag, best_lag = 0, skip = OUTPUT_RATE / 10;
+	double best = -1.0e30, signal = 0.0, error = 0.0, level = 0.0;
+
+	if (!cpu || !ngs_out)
+	{
+		free(cpu);
+		free(ngs_out);
+		return;
+	}
+	ima_build_tables();
+	if (!ngs.voices)
+	{
+		ngs.voices = vita_ngs_open ? vita_ngs_open(NGS_MAXIMUM_VOICES) : 0;
+		if (ngs.voices <= 0)
+			ngs.voices = -1;
+	}
+	ab_render(cpu, 0);
+	ab_render(ngs_out, 1);
+	if (ngs.voices <= 0)
+	{
+		platform_log("ngs a/b: NGS did not open: nothing to compare");
+		free(cpu);
+		free(ngs_out);
+		return;
+	}
+	/* the lag (in frames) at which NGS's matches best, past the first tenth of a second */
+	for (lag = -64; lag <= 64; lag++)
+	{
+		double sum = 0.0;
+		size_t frame;
+
+		for (frame = (size_t)skip; frame + 64 < count / OUTPUT_CHANNELS; frame += 3)
+		{
+			size_t other = (size_t)((long)frame + lag);
+
+			sum += (double)cpu[frame * 2] * ngs_out[other * 2] + (double)cpu[frame * 2 + 1] * ngs_out[other * 2 + 1];
+		}
+		if (sum > best)
+			best = sum, best_lag = lag;
+	}
+	for (index = (size_t)skip * 2; index + 128 * 2 < count; index++)
+	{
+		double a = cpu[index], b = ngs_out[(size_t)((long)index + best_lag * 2)];
+
+		signal += a * a;
+		level += b * b;
+		error += (a - b) * (a - b);
+	}
+	platform_log("ngs a/b: 3 s of 6 voices: NGS's matches best %d frames %s, its level %+.2f dB against this mixer's, "
+		"the difference %.1f dB under the signal", best_lag < 0 ? -best_lag : best_lag, best_lag < 0 ? "early" : "late",
+		10.0 * log10(level / (signal > 0.0 ? signal : 1.0)), 10.0 * log10(signal / (error > 0.0 ? error : 1.0e-30)));
+	ab_write(directory, "ngs-ab-cpu.f32", cpu, count);
+	ab_write(directory, "ngs-ab-ngs.f32", ngs_out, count);
+	free(cpu);
+	free(ngs_out);
+}
+#endif
