@@ -522,6 +522,222 @@ boolean sphere_intersects_cluster_portal(
 	return FALSE;
 }
 
+#ifdef HALO_LINUX
+#include "native_switch.h"
+/* (perf/vita-data-layout-2) the cluster portals' first test packed:
+structure_clusters_in_sphere (every object's and light's cluster reconnect,
+~180 a tick in Cairo's fights) walks the clusters through their portals, and
+each portal it tries read the cluster's portal index block, the portal's
+64-byte tag element and its plane from the collision BSP's plane array (four
+lines in four places - on the Vita cache misses each, the walk's stall). The
+same values copied once per BSP into a 32-byte line a portal (its plane, its
+centroid and bounding radius: the test that rejects nearly every portal), the
+portals' clusters and each cluster's portal list beside: the same arithmetic
+on the same floats, in the same order. A portal that passes goes on as
+before (its normal and vertices from the tag); one the original rejects for
+its plane or vertex count is left to the original. Built by the tick's
+thread, used by it alone (render or helper threads ask the tag), kept by the
+BSP's address, counts and the map's generation. HALO_PORTAL_PACK=0 the tag's
+as before, 1 packed (default), 2 both, each answer compared ("portal pack
+check" lines). */
+#define PORTAL_PACK_MAXIMUM 4096
+#define PORTAL_PACK_INDICES 16384
+static struct portal_pack_entry
+{
+	real_plane3d plane;
+	real_point3d centroid;
+	real bounding_radius;
+} portal_pack_entries[PORTAL_PACK_MAXIMUM] __attribute__((aligned(32)));
+static struct
+{
+	struct structure_bsp const *structure;
+	void const *portals_data, *clusters_data, *planes_data;
+	long portal_count, cluster_count, plane_count;
+	unsigned long generation;
+	boolean valid;
+	/* (a portal the original rejects itself: its plane or its vertex count) */
+	unsigned char original_only[PORTAL_PACK_MAXIMUM];
+	short clusters[PORTAL_PACK_MAXIMUM][2];
+	/* (each cluster's portal list: its first entry in indices, its count) */
+	unsigned short first[MAXIMUM_CLUSTERS_PER_STRUCTURE];
+	short count[MAXIMUM_CLUSTERS_PER_STRUCTURE];
+	short indices[PORTAL_PACK_INDICES];
+} portal_pack;
+static int portal_pack_mode = -1;
+static unsigned long portal_pack_seen, portal_pack_census[3]; /* builds, compared, differ */
+
+/* the packed table for this BSP, built when it is not (FALSE: the tag's walk) */
+static boolean portal_pack_usable(struct structure_bsp *structure)
+{
+	struct tag_block const *planes;
+	long index, at;
+
+	if (halo_native_switch("HALO_PORTAL_PACK", &portal_pack_mode, &portal_pack_seen))
+		portal_pack.valid = FALSE;
+	if (!portal_pack_mode || !halo_epoch_mutator_alone_inline())
+		return FALSE;
+	planes = &TAG_BLOCK_GET_ELEMENT(&structure->collision_bsp, 0, struct collision_bsp)->bsp3d.planes;
+	if (portal_pack.valid && portal_pack.structure == structure && portal_pack.generation == halo_map_generation &&
+		portal_pack.portals_data == structure->cluster_portals.address &&
+		portal_pack.portal_count == structure->cluster_portals.count &&
+		portal_pack.clusters_data == structure->clusters.address &&
+		portal_pack.cluster_count == structure->clusters.count &&
+		portal_pack.planes_data == planes->address && portal_pack.plane_count == planes->count)
+	{
+		return TRUE;
+	}
+	portal_pack.valid = FALSE;
+	if (structure->cluster_portals.count < 0 || structure->cluster_portals.count > PORTAL_PACK_MAXIMUM ||
+		structure->clusters.count < 0 || structure->clusters.count > MAXIMUM_CLUSTERS_PER_STRUCTURE)
+	{
+		return FALSE;
+	}
+	for (index = 0; index < structure->cluster_portals.count; index++)
+	{
+		struct structure_cluster_portal const *portal = TAG_BLOCK_GET_ELEMENT(
+			&structure->cluster_portals, index, struct structure_cluster_portal);
+		struct portal_pack_entry *entry = &portal_pack_entries[index];
+
+		portal_pack.clusters[index][0] = portal->cluster_indices[0];
+		portal_pack.clusters[index][1] = portal->cluster_indices[1];
+		portal_pack.original_only[index] = portal->plane_index < 0 || portal->plane_index >= planes->count ||
+			portal->vertices.count < 0 || portal->vertices.count > MAXIMUM_VERTICES_PER_CLUSTER_PORTAL;
+		memset(entry, 0, sizeof(*entry));
+		if (!portal_pack.original_only[index])
+			entry->plane = *TAG_BLOCK_GET_ELEMENT(planes, portal->plane_index, real_plane3d);
+		entry->centroid = portal->centroid;
+		entry->bounding_radius = portal->bounding_radius;
+	}
+	for (index = 0, at = 0; index < structure->clusters.count; index++)
+	{
+		struct structure_cluster_graph const *cluster = TAG_BLOCK_GET_ELEMENT(
+			&structure->clusters, index, struct structure_cluster_graph);
+		long k;
+
+		if (cluster->portal_indices.count < 0 || at + cluster->portal_indices.count > PORTAL_PACK_INDICES)
+			return FALSE;
+		portal_pack.first[index] = (unsigned short)at;
+		portal_pack.count[index] = (short)cluster->portal_indices.count;
+		for (k = 0; k < cluster->portal_indices.count; k++)
+			portal_pack.indices[at++] = *TAG_BLOCK_GET_ELEMENT(&cluster->portal_indices, k, short);
+	}
+	portal_pack.structure = structure;
+	portal_pack.generation = halo_map_generation;
+	portal_pack.portals_data = structure->cluster_portals.address;
+	portal_pack.portal_count = structure->cluster_portals.count;
+	portal_pack.clusters_data = structure->clusters.address;
+	portal_pack.cluster_count = structure->clusters.count;
+	portal_pack.planes_data = planes->address;
+	portal_pack.plane_count = planes->count;
+	portal_pack.valid = TRUE;
+	portal_pack_census[0]++;
+	return TRUE;
+}
+
+/* sphere_intersects_cluster_portal's answer, its first test on the packed
+line (portal_index valid: the walk checked it) */
+static boolean portal_pack_sphere_intersects(
+	struct structure_bsp *structure,
+	short portal_index,
+	real_point3d const *position,
+	real radius)
+{
+	struct portal_pack_entry const *entry = &portal_pack_entries[portal_index];
+	real plane_distance;
+
+	if (portal_pack.original_only[portal_index])
+		return sphere_intersects_cluster_portal(structure, portal_index, position, radius);
+	plane_distance = plane3d_distance_to_point(&entry->plane, position);
+	if (fabs(plane_distance) < radius &&
+		distance_squared3d(position, &entry->centroid) <
+			(entry->bounding_radius + radius) * (entry->bounding_radius + radius))
+	{
+		/* (the rest as before, from the tag: it repeats the first test on
+		the same values) */
+		return sphere_intersects_cluster_portal(structure, portal_index, position, radius);
+	}
+	return FALSE;
+}
+
+/* structure_clusters_in_sphere_recursive on the packed table */
+static short structure_clusters_in_sphere_packed(
+	struct structure_bsp *structure,
+	short cluster_index,
+	real_point3d const *position,
+	real radius,
+	short maximum_count,
+	short *intersected_indices)
+{
+	short cluster_count;
+	short portal_list_index;
+	short const *portal_indices = &portal_pack.indices[portal_pack.first[cluster_index]];
+	short portal_list_count = portal_pack.count[cluster_index];
+
+	if (maximum_count-- > 0)
+	{
+		*intersected_indices++ = cluster_index;
+	}
+
+	structure_cluster_mark(cluster_index);
+	cluster_count = 1;
+
+	for (portal_list_index = 0;
+		portal_list_index < portal_list_count;
+		portal_list_index++)
+	{
+		short portal_index = portal_indices[portal_list_index];
+		short adjacent_cluster_index;
+		boolean intersects;
+
+		if (portal_index < 0 || portal_index >= portal_pack.portal_count)
+		{
+			continue;
+		}
+		adjacent_cluster_index =
+			portal_pack.clusters[portal_index][0] == cluster_index
+				? portal_pack.clusters[portal_index][1]
+				: portal_pack.clusters[portal_index][0];
+
+		if (!(adjacent_cluster_index < structure->clusters.count &&
+			structure_cluster_unmarked(adjacent_cluster_index)))
+		{
+			continue;
+		}
+		intersects = portal_pack_sphere_intersects(structure, portal_index, position, radius);
+		if (portal_pack_mode == 2)
+		{
+			boolean by_tag = sphere_intersects_cluster_portal(structure, portal_index, position, radius);
+
+			portal_pack_census[1]++;
+			if (by_tag != intersects && ++portal_pack_census[2] <= 8)
+				platform_log("portal pack check: portal %d differs (tag %d, packed %d)", (int)portal_index,
+					(int)by_tag, (int)intersects);
+			if ((portal_pack_census[1] & 0xfffff) == 0)
+				platform_log("portal pack check: %lu answers compared, %lu differ, %lu builds", portal_pack_census[1],
+					portal_pack_census[2], portal_pack_census[0]);
+			intersects = by_tag;
+		}
+		if (intersects)
+		{
+			short added_count = structure_clusters_in_sphere_packed(
+				structure,
+				adjacent_cluster_index,
+				position,
+				radius,
+				maximum_count,
+				intersected_indices);
+
+			cluster_count += added_count;
+			maximum_count -= added_count;
+			/* BUG (original, kept): as structure_clusters_in_sphere_recursive */
+			intersected_indices += added_count;
+		}
+	}
+
+	return cluster_count;
+}
+#endif
+
 static short structure_clusters_in_sphere_recursive(
 	short cluster_index,
 	real_point3d const *position,
@@ -530,13 +746,27 @@ static short structure_clusters_in_sphere_recursive(
 	short *intersected_indices)
 {
 	struct structure_bsp *structure = global_structure_bsp_get();
-	struct structure_cluster_graph *cluster = TAG_BLOCK_GET_ELEMENT(
-		&structure->clusters,
-		cluster_index,
-		struct structure_cluster_graph);
+	struct structure_cluster_graph *cluster;
 	short cluster_count;
 	short portal_list_index;
 
+#ifdef HALO_LINUX
+	/* (the packed portals, above) */
+	if (portal_pack_usable(structure))
+	{
+		return structure_clusters_in_sphere_packed(
+			structure,
+			cluster_index,
+			position,
+			radius,
+			maximum_count,
+			intersected_indices);
+	}
+#endif
+	cluster = TAG_BLOCK_GET_ELEMENT(
+		&structure->clusters,
+		cluster_index,
+		struct structure_cluster_graph);
 	if (maximum_count-- > 0)
 	{
 		*intersected_indices++ = cluster_index;

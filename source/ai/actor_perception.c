@@ -5541,11 +5541,8 @@ static void actor_perception_refresh_test_object(
 		current_object = (struct object_datum *)header->datum;
 		halo_lines_stats.perception_refresh_objects++;
 		perception_verify_refresh_object_type(object_type, current_object->object.type);
-		newly_marked = current_object->object.magic_number != global_object_marker;
-		if (newly_marked)
-		{
-			current_object->object.magic_number = global_object_marker;
-		}
+		/* (the stamp beside it: objects.h object_mark_stamp) */
+		newly_marked = object_mark_stamp(object_index, current_object);
 
 		if (newly_marked)
 		{
@@ -6059,8 +6056,10 @@ static __inline void actor_perception_prefetch_object_datum(
 
 		if (datum)
 		{
-			/* (the marker stamp; the child and sibling links) */
-			__builtin_prefetch(datum + offsetof(struct object_datum, object.magic_number), 1);
+			/* (the marker stamp - the datum's, unless beside it: objects.h -;
+			the child and sibling links) */
+			if (object_marks_mode != 1)
+				__builtin_prefetch(datum + offsetof(struct object_datum, object.magic_number), 1);
 			__builtin_prefetch(datum + offsetof(struct object_datum, object.next_object_index));
 			__builtin_prefetch(datum + offsetof(struct object_datum, object.parent_object_index));
 		}
