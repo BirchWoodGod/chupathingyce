@@ -1437,6 +1437,8 @@ void particles_update(
 #ifdef HALO_LINUX
 	long unrendered_free;
 	int split_on = halo_lines_profile_enabled() && vita_host_time_us;
+	int halo_vita_gpu_particles(void);
+	int prefetch = halo_vita_gpu_particles();
 	unsigned long split_counter = 0;
 #endif
 
@@ -1466,6 +1468,19 @@ void particles_update(
 		particle_index = data_next_index(particle_data, particle_index))
 	{
 #ifdef HALO_LINUX
+		/* (perf/vita-gpu-effects: the slots two and three ahead asked of
+		memory now - the walk's next particles, a cache miss a line on the
+		Vita; HALO_VITA_GPU_PARTICLES=0 none) */
+		if (prefetch)
+		{
+			char const *ahead = (char const *)particle_data->data + particle_data->size *
+				(DATUM_INDEX_TO_ABSOLUTE_INDEX(particle_index) + 2);
+
+			__builtin_prefetch(ahead);
+			__builtin_prefetch(ahead + 32);
+			__builtin_prefetch(ahead + 64);
+			__builtin_prefetch(ahead + 96);
+		}
 		int split_this = split_on && (split_counter++ & 7) == 0;
 		unsigned long long split_at = split_this ? vita_host_time_us() : 0, split_now;
 #endif

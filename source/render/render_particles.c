@@ -536,13 +536,35 @@ void render_particles(
 					while (particle_count-- > 0)
 					{
 #ifdef HALO_LINUX
+						/* (the particle two ahead asked of memory now: the
+						sorted list visits the pool out of order, a cache miss
+						a line on the Vita) */
+						if (particle_count >= 2 && halo_vita_gpu_particles())
+						{
+							char const *ahead = (char const *)particle_data->data + particle_data->size *
+								DATUM_INDEX_TO_ABSOLUTE_INDEX(rendered_particle[2].particle_index);
+
+							__builtin_prefetch(ahead);
+							__builtin_prefetch(ahead + 32);
+							__builtin_prefetch(ahead + 64);
+							__builtin_prefetch(ahead + 96);
+						}
 						unsigned long long split_at = particles_profile_enabled > 0 &&
 							(built_particle_count & 7) == 0 ? vita_host_time_us() : 0;
 #endif
 						struct particle_datum *particle =
 							particle_get(rendered_particle->particle_index);
+#ifdef HALO_LINUX
+						/* (particle_get_radius's arithmetic on the particle and
+						definition in hand: it looked both up again) */
+						real radius = halo_vita_gpu_particles() ?
+							((definition->radius_upper_bound - definition->radius_lower_bound) *
+								(particle->age / particle->lifespan) + definition->radius_lower_bound) * particle->radius :
+							particle_get_radius(rendered_particle->particle_index);
+#else
 						real radius =
 							particle_get_radius(rendered_particle->particle_index);
+#endif
 
 						if (particle->object_index != NONE)
 						{
