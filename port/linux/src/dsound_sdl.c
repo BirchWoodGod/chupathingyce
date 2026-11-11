@@ -2597,6 +2597,8 @@ struct fade_job
 static struct fade_job **fade_jobs_end = &fade_jobs;
 static int fade_defer = -1;
 static unsigned long fade_deferred, fade_compared, fade_different, fade_state_different;
+/* (the flushes that faded a voice: their wall time on the stopping thread, by HALO_FADE_DEFER) */
+static unsigned long long fade_flush_us[3], fade_flushes[3];
 
 /* the stream moved on as mix_voice would move it mixing frames frames with
 parameters, without mixing or decoding: the frames a run takes from a
@@ -2786,6 +2788,7 @@ static HRESULT STDMETHODCALLTYPE stream_flush(IDirectSoundStream *object)
 	if (fade_next_stop_frames && stream->packet_count && !stream->paused)
 	{
 		struct voice_mix_parameters parameters;
+		unsigned long long fade_from = statistics_now();
 
 		static unsigned long flushes;
 
@@ -2837,6 +2840,11 @@ static HRESULT STDMETHODCALLTYPE stream_flush(IDirectSoundStream *object)
 		}
 		else
 			fade_tail_make(stream, fade_next_stop_frames, &parameters, fade_next_stop_name);
+		if (fade_defer >= 0 && fade_defer <= 2)
+		{
+			fade_flush_us[fade_defer] += statistics_now() - fade_from;
+			fade_flushes[fade_defer]++;
+		}
 	}
 	fade_next_stop_frames = 0;
 	while (stream->packet_count)
@@ -2973,9 +2981,15 @@ VOID WINAPI DirectSoundDoWork(void)
 		statistics_callbacks_late = 0;
 		statistics_mix_us = statistics_wait_us = 0;
 		statistics_mixes = statistics_voices = statistics_waits = 0;
-		if (fade_deferred)
+		if (fade_deferred || fade_flushes[0])
+		{
 			platform_log("fade tails: %lu made on the mixer's thread; compared %lu, different %lu, stream state different %lu",
 				fade_deferred, fade_compared, fade_different, fade_state_different);
+			platform_log("fade tails: the stopping thread's us a fading flush (the run), by HALO_FADE_DEFER: 0 %.0f (%llu) | "
+				"1 %.0f (%llu) | 2 %.0f (%llu)", fade_flushes[0] ? (double)fade_flush_us[0] / fade_flushes[0] : 0.0, fade_flushes[0],
+				fade_flushes[1] ? (double)fade_flush_us[1] / fade_flushes[1] : 0.0, fade_flushes[1],
+				fade_flushes[2] ? (double)fade_flush_us[2] / fade_flushes[2] : 0.0, fade_flushes[2]);
+		}
 		if (limiter_compared)
 			platform_log("limiter fast path: %lu mixes compared, %lu at rest, %lu different", limiter_compared, limiter_rested,
 				limiter_different);
