@@ -26,7 +26,8 @@ stages as the Direct3D draw binds them; no other Direct3D state is changed.
 
 Not native (drawn the Direct3D way): the debug drawing modes, the lightmap
 modes other than normal, a missing lightmap, a Halo 2 level's
-self-illuminated shaders and its full tier's relief, a self-illumination
+self-illuminated shaders (its full tier's relief is native since
+perf/h2-render-cost: HALO_NATIVE_H2_RELIEF), a self-illumination
 map's far-reaching coordinates, the lightmap's bump off, an alpha test
 other than GREATER, a stage whose texture is a render target or linear.
 */
@@ -127,6 +128,9 @@ enum
 	_vita_lightmap_halo1 = 0,
 	_vita_lightmap_halo2_cheap,
 	_vita_lightmap_self_illuminated,
+	/* (perf/h2-render-cost) a Halo 2 level's lightmap on the full tier, its
+	relief (h2_material_lightmap_program's four combiners) */
+	_vita_lightmap_halo2_relief,
 	NUMBER_OF_VITA_LIGHTMAP_KINDS
 };
 
@@ -374,6 +378,66 @@ static void vita_lightmap_fragment_body(char *fragment, int size, int *length, s
 			"\thalf3 fD = (r0.rgb);\n"
 			"\thalf4 result = half4(fA * fB + fD, (t0.a));\n");
 	}
+	else if (kind == _vita_lightmap_halo2_relief)
+	{
+		/* (h2_material_lightmap_program, full tier: the device's translation
+		of its four combiners - nv2a_psh_cg.c - with the terms the program
+		makes zero or one left out) combiner 0: r1.rgb = clamp(dot(expand(t0),
+		expand(t3))), r0.a = expand(t3.b); 1: r1.a = clamp(r1.b - r0.a); 2:
+		r1.a = clamp(v0.a * r1.a * relief); 3: r0.rgb = clamp(t2 + t2 * r1.a);
+		the final: clamp(r0, 0, 1) * c, alpha t0.a */
+		int relief = h2_material_level_relief();
+
+		f += snprintf(fragment + f, size - f,
+			"\thalf4 v0 = xD0;\n"
+			"\thalf4 t3 = texCUBE(tex3, (xT3).xyz);\n"
+			"\thalf4 r0 = half4(0.0, 0.0, 0.0, t0.a);\n"
+			"\thalf4 r1 = half4(0.0);\n"
+			"\t{\n"
+			"\t\thalf3 cA = (2.0h * t0.rgb - 1.0h);\n"
+			"\t\thalf3 cB = (2.0h * t3.rgb - 1.0h);\n"
+			"\t\thalf3 cAB = (half3)(dot(cA, cB));\n"
+			"\t\tcAB = clamp((cAB), -1.0h, 1.0h);\n"
+			"\t\thalf aA = (2.0h * t3.b - 1.0h);\n"
+			"\t\thalf aB = (1.0h - half4(0.0h).b);\n"
+			"\t\thalf aAB = aA * aB;\n"
+			"\t\tr1.rgb = cAB;\n"
+			"\t\tr0.a = aAB;\n"
+			"\t}\n"
+			"\t{\n"
+			"\t\thalf aA = (r1.b);\n"
+			"\t\thalf aB = (1.0h - half4(0.0h).b);\n"
+			"\t\thalf aC = (-r0.a);\n"
+			"\t\thalf aD = (1.0h - half4(0.0h).b);\n"
+			"\t\thalf aAB = aA * aB;\n"
+			"\t\thalf aCD = aC * aD;\n"
+			"\t\thalf aSUM = aAB + aCD;\n"
+			"\t\taSUM = clamp((aSUM), -1.0h, 1.0h);\n"
+			"\t\tr1.a = aSUM;\n"
+			"\t}\n"
+			"\t{\n"
+			"\t\thalf aA = (v0.a);\n"
+			"\t\thalf aB = (r1.a);\n"
+			"\t\thalf aAB = aA * aB;\n"
+			"\t\taAB = clamp((%s), -1.0h, 1.0h);\n"
+			"\t\tr1.a = aAB;\n"
+			"\t}\n"
+			"\t{\n"
+			"\t\thalf3 cA = (t2.rgb);\n"
+			"\t\thalf3 cB = (1.0h - half4(0.0h).rgb);\n"
+			"\t\thalf3 cC = (t2.rgb);\n"
+			"\t\thalf3 cD = ((float3)(r1.a));\n"
+			"\t\thalf3 cAB = cA * cB;\n"
+			"\t\thalf3 cCD = cC * cD;\n"
+			"\t\thalf3 cSUM = cAB + cCD;\n"
+			"\t\tcSUM = clamp((cSUM), -1.0h, 1.0h);\n"
+			"\t\tr0.rgb = cSUM;\n"
+			"\t}\n"
+			"\thalf3 fA = clamp(r0.rgb, 0.0h, 1.0h);\n"
+			"\thalf3 fB = (fuA[0].rgb);\n"
+			"\thalf4 result = half4(fA * fB, (t0.a));\n",
+			relief >= 4 ? "aAB * 4.0h" : relief >= 2 ? "aAB * 2.0h" : "aAB");
+	}
 	else if (bumped)
 	{
 		/* combiner 0: t0.rgb = clamp(dot(expand(t0), expand(t3))) (r0.rgb =
@@ -473,7 +537,8 @@ static struct halo_native_program *vita_lightmap_program(
 		static char names[VITA_LIGHTMAP_VARIANTS][80];
 
 		snprintf(names[variant], sizeof(names[variant]), "lightmap %s%s%s packed %lx",
-			kind == _vita_lightmap_halo1 ? "bumped" : illuminated ? "self-illuminated" : "halo2 cheap", alpha_tested ? " alpha tested" : "",
+			kind == _vita_lightmap_halo1 ? "bumped" : illuminated ? "self-illuminated" : kind == _vita_lightmap_halo2_relief ? "halo2 relief" :
+			"halo2 cheap", alpha_tested ? " alpha tested" : "",
 			bump_wrapped ? " wrapped" : "", program_packed);
 		vita_lightmap_programs[variant] = vita_native_program_make(names[variant], vertex, fragment, program_packed);
 	}
@@ -484,6 +549,25 @@ static struct halo_native_program *vita_lightmap_program(
 		vita_lightmap_program_failed[variant] = TRUE;
 	}
 	return vita_lightmap_programs[variant];
+}
+
+/* (perf/h2-render-cost) HALO_NATIVE_H2_RELIEF: a Halo 2 level's full-tier
+lightmap (its relief) drawn natively when the lightmap pass is (default 1) -
+so the merged pass reaches Halo 2's levels at their default tier */
+static boolean vita_native_h2_relief_enabled(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static int on = -1;
+
+	if (on < 0 || seen != halo_settings_generation)
+	{
+		char const *setting = getenv("HALO_NATIVE_H2_RELIEF");
+
+		seen = halo_settings_generation;
+		on = !setting || !*setting || atoi(setting) != 0;
+	}
+	return on > 0;
 }
 
 /* the lightmap pass's draw (_rasterizer_environment_lightmap_draw's normal
@@ -539,9 +623,11 @@ static boolean rasterizer_vita_environment_lightmap_draw(
 	else if (h2_extension)
 	{
 		/* (h2_material_lightmap_program: the cheap tier's program alone) */
-		if (h2_materials_tier() != _h2_materials_cheap && (h2_extension->flags & _h2_material_relative_bump_bit))
+		kind = h2_materials_tier() != _h2_materials_cheap && (h2_extension->flags & _h2_material_relative_bump_bit) ?
+			_vita_lightmap_halo2_relief : _vita_lightmap_halo2_cheap;
+		/* (HALO_NATIVE_H2_RELIEF=0: the full tier's relief the Direct3D way, as before) */
+		if (kind == _vita_lightmap_halo2_relief && !vita_native_h2_relief_enabled())
 			return FALSE;
-		kind = _vita_lightmap_halo2_cheap;
 	}
 	else
 		kind = _vita_lightmap_halo1;
@@ -1318,7 +1404,8 @@ static struct halo_native_program *vita_merged_program(
 		static char names[VITA_MERGED_PROGRAMS][96];
 
 		snprintf(names[vita_merged_programs.count], sizeof(names[0]), "merged %s%s%s + diffuse %d/%d/%d/%lx%s%s",
-			key->kind == _vita_lightmap_halo1 ? "bumped" : illuminated ? "self-illuminated" : "halo2 cheap",
+			key->kind == _vita_lightmap_halo1 ? "bumped" : illuminated ? "self-illuminated" :
+				key->kind == _vita_lightmap_halo2_relief ? "halo2 relief" : "halo2 cheap",
 			key->alpha_tested ? " alpha tested" : "", key->bump_wrapped ? " wrapped" : "", key->diffuse.type,
 			key->diffuse.detail_function, key->diffuse.micro_detail_function, key->diffuse.wrapped_stages,
 			key->overbright ? " doubled" : "", key->alpha_written ? "" : " (rgb)");
@@ -1386,7 +1473,7 @@ static void vita_native_all_variants(
 							key.kind = kind;
 							key.alpha_tested = alpha;
 							key.packed = packed ? 0x8eUL : 0;
-							key.overbright = kind == _vita_lightmap_halo2_cheap;
+							key.overbright = kind == _vita_lightmap_halo2_cheap || kind == _vita_lightmap_halo2_relief;
 							key.alpha_written = rasterizer_debug_options.environment_specular_mask_enabled;
 							key.diffuse.type = type;
 							key.diffuse.detail_function = detail;

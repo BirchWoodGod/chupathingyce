@@ -199,6 +199,22 @@ struct h2_material_extension const *h2_material_extension_get(
 	return extension;
 }
 
+/* the level lightmap relief's scale, 1, 2 or 4 (H2_LEVEL_RELIEF,
+HALO_H2_LEVEL_RELIEF): the combiner's output scale - the native renderer's
+program (rasterizer_vita_environment.c) bakes the same */
+int h2_material_level_relief(void)
+{
+	static int relief = -1;
+
+	if (relief < 0)
+	{
+		char const *setting = getenv("HALO_H2_LEVEL_RELIEF");
+
+		relief = setting ? atoi(setting) : H2_LEVEL_RELIEF;
+	}
+	return relief;
+}
+
 /* the lightmap pass's program (lightmap present, no self-illumination) for a
 shader with the extension: TRUE written to pixel_shader; material_color its
 colour (the final combiner's constant 0) */
@@ -241,14 +257,8 @@ boolean h2_material_lightmap_program(
 	/* (the relief's strength: times H2_LEVEL_RELIEF, the combiner's output
 	scale - HALO_H2_LEVEL_RELIEF 1, 2 or 4) */
 	{
-		static int relief = -1;
+		int relief = h2_material_level_relief();
 
-		if (relief < 0)
-		{
-			char const *setting = getenv("HALO_H2_LEVEL_RELIEF");
-
-			relief = setting ? atoi(setting) : H2_LEVEL_RELIEF;
-		}
 		if (relief >= 4)
 			ps->alpha_outputs[2] |= OUT_SCALE_4;
 		else if (relief >= 2)
