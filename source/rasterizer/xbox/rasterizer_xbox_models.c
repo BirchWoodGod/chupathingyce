@@ -148,12 +148,14 @@ static unsigned long h2_pass_profile_calls, h2_pass_profile_draws;
 extern unsigned char halo_texture_bind_profile;
 extern unsigned long long halo_texture_bind_us[3];
 extern unsigned long halo_texture_bind_counts[5];
+extern unsigned long halo_texture_bind_fast_hits;
 void halo_model_part_profile_report(unsigned long frames)
 {
 	if (model_part_profile_on > 0 && frames)
 	{
-		platform_log("texture binds (all passes, a frame; times from 1 bind in 16, x16): rasterizer_set_texture %.1f calls %.2f ms (model parts' %.2f) | by bitmap %.2f ms: %.1f bound already this frame, %.1f looked up (streamed path %.2f ms: %.1f resident outside the cache, %.1f other)",
-			(double)halo_texture_bind_counts[0] / frames, halo_texture_bind_us[0] * 16 / 1000.0 / frames,
+		platform_log("texture binds (all passes, a frame; times from 1 bind in 16, x16): rasterizer_set_texture %.1f calls (%.1f from the bind table) %.2f ms (model parts' %.2f) | by bitmap %.2f ms: %.1f bound already this frame, %.1f looked up (streamed path %.2f ms: %.1f resident outside the cache, %.1f other)",
+			(double)halo_texture_bind_counts[0] / frames, (double)halo_texture_bind_fast_hits / frames,
+			halo_texture_bind_us[0] * 16 / 1000.0 / frames,
 			model_part_profile_us[5] * 16 / 1000.0 / frames,
 			halo_texture_bind_us[1] * 16 / 1000.0 / frames, (double)halo_texture_bind_counts[1] / frames,
 			(double)halo_texture_bind_counts[2] / frames, halo_texture_bind_us[2] * 16 / 1000.0 / frames,
@@ -183,6 +185,7 @@ void halo_model_part_profile_report(unsigned long frames)
 		}
 		memset(halo_texture_bind_us, 0, sizeof(halo_texture_bind_us));
 		memset(halo_texture_bind_counts, 0, sizeof(halo_texture_bind_counts));
+		halo_texture_bind_fast_hits = 0;
 		platform_log("model part split (ms/frame over %.1f parts/frame): textures+states %.2f shader+math %.2f constants %.2f pre-draw %.2f draw %.2f",
 			(double)model_part_profile_parts / frames, model_part_profile_us[0] / 1000.0 / frames, model_part_profile_us[1] / 1000.0 / frames,
 			model_part_profile_us[2] / 1000.0 / frames, model_part_profile_us[3] / 1000.0 / frames, model_part_profile_us[4] / 1000.0 / frames);
