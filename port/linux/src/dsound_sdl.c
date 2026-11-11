@@ -2596,7 +2596,7 @@ struct fade_job
 
 static struct fade_job **fade_jobs_end = &fade_jobs;
 static int fade_defer = -1;
-static unsigned long fade_deferred, fade_compared, fade_different, fade_state_different;
+static unsigned long fade_deferred, fade_compared, fade_different, fade_state_different, fade_no_slot;
 /* (the flushes that faded a voice: their wall time on the stopping thread, by HALO_FADE_DEFER) */
 static unsigned long long fade_flush_us[3], fade_flushes[3];
 
@@ -2738,8 +2738,33 @@ static void fade_jobs_make(void)
 		if (job->expected)
 		{
 			fade_compared++;
-			if (!tail || memcmp(tail->samples, job->expected, job->frames * OUTPUT_CHANNELS * sizeof(float)))
+			/* (=2 only: the tail made at the stop held a slot for a moment, so a
+			later stop's could take the one this job finds free) */
+			if (!tail)
+				fade_no_slot++;
+			else if (memcmp(tail->samples, job->expected, job->frames * OUTPUT_CHANNELS * sizeof(float)))
+			{
+				unsigned long first = 0, count = 0, sample;
+				double largest = 0.0;
+
+				for (sample = 0; sample < job->frames * OUTPUT_CHANNELS; sample++)
+					if (memcmp(&tail->samples[sample], &job->expected[sample], sizeof(float)))
+					{
+						double difference = fabs((double)tail->samples[sample] - (double)job->expected[sample]);
+
+						if (!count)
+							first = sample;
+						count++;
+						if (difference > largest)
+							largest = difference;
+					}
 				fade_different++;
+				if (fade_different <= 5)
+					platform_log("fade tails: DIFFERENT %s: %lu of %lu samples from %lu, largest %.3g (%s, %lu ch, radio %d, "
+						"packets %lu, cursor %.3f, step %.4f)", job->name, count, job->frames * OUTPUT_CHANNELS, first, largest,
+						job->snapshot.adpcm ? "adpcm" : "pcm", job->snapshot.channels, job->snapshot.radio,
+						job->snapshot.packet_count, job->snapshot.cursor, job->parameters.step);
+			}
 			/* (=2: the tail made at the stop plays) */
 			if (tail)
 				memcpy(tail->samples, job->expected, job->frames * OUTPUT_CHANNELS * sizeof(float));
@@ -2983,8 +3008,8 @@ VOID WINAPI DirectSoundDoWork(void)
 		statistics_mixes = statistics_voices = statistics_waits = 0;
 		if (fade_deferred || fade_flushes[0])
 		{
-			platform_log("fade tails: %lu made on the mixer's thread; compared %lu, different %lu, stream state different %lu",
-				fade_deferred, fade_compared, fade_different, fade_state_different);
+			platform_log("fade tails: %lu made on the mixer's thread; compared %lu, different %lu, no slot (=2 only) %lu, "
+				"stream state different %lu", fade_deferred, fade_compared, fade_different, fade_no_slot, fade_state_different);
 			platform_log("fade tails: the stopping thread's us a fading flush (the run), by HALO_FADE_DEFER: 0 %.0f (%llu) | "
 				"1 %.0f (%llu) | 2 %.0f (%llu)", fade_flushes[0] ? (double)fade_flush_us[0] / fade_flushes[0] : 0.0, fade_flushes[0],
 				fade_flushes[1] ? (double)fade_flush_us[1] / fade_flushes[1] : 0.0, fade_flushes[1],
