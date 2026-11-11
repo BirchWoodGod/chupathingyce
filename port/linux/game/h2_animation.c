@@ -738,7 +738,7 @@ H2_ALIGN static boolean decode(struct h2_graph *graph, short graph_index, long i
 			}
 		}
 	}
-	if (getenv("HALO_H2_DEBUG_ROOT"))
+	if (HALO_ENV_ONCE("HALO_H2_DEBUG_ROOT"))
 	{
 		struct h2_animation_pose const *p0 = &out->poses[0];
 		char text[96];
@@ -990,7 +990,7 @@ H2_ALIGN static boolean animation_compress(struct h2_graph *graph, struct h2_ani
 		graph->report.keys += total_keys[0] + total_keys[1] + total_keys[2];
 		/* (HALO_H2_DEBUG: read back as model_animations.c reads it, against
 		the poses it was made from) */
-		if (getenv("HALO_H2_DEBUG"))
+		if (HALO_ENV_ONCE("HALO_H2_DEBUG"))
 		{
 			float worst_rotation = 0.0f, worst_translation = 0.0f, scale_low = 1.0f, scale_high = 1.0f;
 			long worst_node = NONE;
@@ -2339,7 +2339,7 @@ H2_ALIGN static short source_make_one(struct h2_graph *graph, short graph_index,
 	string(graph, d.name_id, name, sizeof(name));
 	/* (this engine's names: 31 characters) */
 	snprintf(a->name, sizeof(a->name), "%.31s", name);
-	if (getenv("HALO_H2_DEBUG") && atoi(getenv("HALO_H2_DEBUG")) >= 2)
+	if (HALO_ENV_ONCE("HALO_H2_DEBUG") && atoi(HALO_ENV_ONCE("HALO_H2_DEBUG")) >= 2)
 		platform_log("h2 animation: %d '%s' (Halo 2's %s, made %d)", (int)result, a->name, name, (int)make);
 	a->type = type;
 	a->frame_count = d.frame_count;

@@ -93,5 +93,10 @@ void ai_rays_push(long actor_index, struct ai_ray_query const *query);
 /* nonzero on a helper casting a slot's ray (ai.c leaves the profile meters
 and the port's statistics to the tick) */
 extern __thread int ai_rays_helper_casting;
+/* (perf/engine-cleanup) the flag read only when some thread casts (ai_rays.c) */
+extern volatile int ai_rays_helper_casting_threads;
+int ai_rays_helper_casting_read(void);
+void ai_rays_note_first_answer(short answer);
+#define AI_RAYS_HELPER_CASTING() (ai_rays_helper_casting_threads && ai_rays_helper_casting_read())
 
 #endif

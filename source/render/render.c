@@ -371,6 +371,9 @@ struct rendered_cluster *rendered_cluster_get(
 (as game.c's tick profile) */
 #include <stdlib.h>
 #include "fine_profile.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 static int render_profile_enabled = -1;
 static unsigned long long render_phase_started, render_phase_us[56];
 /* the draws each phase records (d3d8_gxm.c), stream and immediate */
@@ -1151,7 +1154,7 @@ static void render_player_frame(
 	structure_get_planar_fog((short)render.cluster_index, &render.fog);
 #ifdef HALO_LINUX
 	/* (port) HALO_H2_FOG_LOG: the camera's cluster's planar fog, a frame */
-	if (getenv("HALO_H2_FOG_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_FOG_LOG"))
 		platform_log("fog: cluster %ld planar mode %d density %.2f distance %.2f depth %.2f colour %.2f %.2f %.2f plane %.2f %.2f %.2f %.2f",
 			(long)render.cluster_index, (int)render.fog.planar_mode, render.fog.planar_maximum_density, render.fog.planar_maximum_distance,
 			render.fog.planar_maximum_depth, render.fog.planar_color.red, render.fog.planar_color.green, render.fog.planar_color.blue,

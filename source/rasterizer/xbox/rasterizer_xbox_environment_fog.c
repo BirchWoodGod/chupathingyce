@@ -152,6 +152,9 @@ symbols in this file:
 #include "rasterizer_xbox_draw_primitives.h"
 #endif
 #include "rasterizer_xbox_water.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 /* ---------- constants */
 
@@ -814,7 +817,7 @@ void _rasterizer_environment_fog_begin(
 		whole bay. The pass at less-or-equal depth there (the opaque
 		environment's own fragments pass, those behind it fail as before);
 		Halo CE's levels keep the equal test. HALO_H2_FOG_EQUAL=1: as before */
-		if (h2_rules_level() && !getenv("HALO_H2_FOG_EQUAL"))
+		if (h2_rules_level() && !HALO_ENV_ONCE("HALO_H2_FOG_EQUAL"))
 			IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
 #endif
 		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZWRITEENABLE, FALSE);

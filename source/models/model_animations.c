@@ -2285,7 +2285,7 @@ void aiming_screen_apply(
 				}
 				entry->used = ++aiming_memo_clock;
 				aiming_memo_census[0]++;
-				if ((aiming_memo_census[0] & 0x3fff) == 0 && getenv("HALO_AIMING_MEMO_LOG"))
+				if ((aiming_memo_census[0] & 0x3fff) == 0 && HALO_ENV_ONCE("HALO_AIMING_MEMO_LOG"))
 					platform_log("aiming memo: %lu asked, %lu answered from what was kept", aiming_memo_census[0], aiming_memo_census[1]);
 				if (entry->valid && entry->animation == animation && entry->bounds == aiming_screen_bounds &&
 					entry->generation == halo_map_generation && entry->yaw_bits == yaw_bits && entry->pitch_bits == pitch_bits)

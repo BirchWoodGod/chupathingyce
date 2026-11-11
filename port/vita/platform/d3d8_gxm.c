@@ -62,6 +62,9 @@ static void precomputed_flush(const char *why, BOOL wait);
 static int precomputed_pending_draw(void);
 static int precomputed_slot_ready(const struct precomputed_slot *slot);
 #include "../../linux/src/xgpu_stage_dump.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 void d3d8_surface_initialize(D3DSurface *surface, D3DFORMAT format, unsigned long width, unsigned long height);
 void d3d8_surface_resize(D3DSurface *surface, D3DFORMAT format, unsigned long width, unsigned long height);
@@ -102,7 +105,7 @@ laid out for: the default 16:9's, which they are then exactly as in it */
 
 static long screen_width_wanted(void)
 {
-	const char *display = getenv("HALO_DISPLAY_WIDTH");
+	const char *display = HALO_ENV_ONCE("HALO_DISPLAY_WIDTH");
 	long width = config_integer("display.screen_width");
 
 	if (width <= 0)
@@ -7062,7 +7065,7 @@ static int cdram_census_level(void)
 
 static unsigned long cdram_census_frame(void)
 {
-	const char *setting = getenv("HALO_CDRAM_CENSUS");
+	const char *setting = HALO_ENV_ONCE("HALO_CDRAM_CENSUS");
 
 	return setting && atol(setting) > 1 ? (unsigned long)atol(setting) : 900;
 }

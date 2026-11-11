@@ -24,6 +24,9 @@ threads, asynchronous procedure calls, time, memory and debug output.
 #endif
 #include <time.h>
 #include <unistd.h>
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 #define PLATFORM_HANDLE_SIGNATURE 0x686e646cUL /* 'hndl' */
 
@@ -908,7 +911,7 @@ void platform_heap_usage(unsigned long *in_use, unsigned long *capacity)
 	*capacity = _newlib_heap_size_user;
 #elif defined(__GLIBC__)
 	struct c_heap_information heap = c_heap_information();
-	const char *setting = getenv("HALO_HEAP_LIMIT_KB");
+	const char *setting = HALO_ENV_ONCE("HALO_HEAP_LIMIT_KB");
 
 	*in_use = heap.uordblks + heap.hblkhd;
 	*capacity = setting ? (unsigned long)atol(setting) * 1024 : 0;

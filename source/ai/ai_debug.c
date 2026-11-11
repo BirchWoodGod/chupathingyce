@@ -41,6 +41,9 @@ AI_DEBUG.C
 #include "units/biped_definitions.h"
 #include "units/units.h"
 #include "units/unit_definitions.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 /* ---------- constants */
 
@@ -310,7 +313,7 @@ void ai_debug_initialize(
 
 	{
 		/* (port: the full arrays only under HALO_AI_DEBUG=1; see actor_debug_info_get) */
-		boolean full = getenv("HALO_AI_DEBUG") != NULL && atoi(getenv("HALO_AI_DEBUG")) != 0;
+		boolean full = HALO_ENV_ONCE("HALO_AI_DEBUG") != NULL && atoi(HALO_ENV_ONCE("HALO_AI_DEBUG")) != 0;
 
 		if (actor_debug_array==NULL)
 		{

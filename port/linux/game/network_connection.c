@@ -61,6 +61,9 @@ behind).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 void platform_log(char const *format, ...);
 unsigned long system_milliseconds(void);
@@ -308,7 +311,7 @@ static void connection_test_census(void)
 
 short network_connection_wanted(void)
 {
-	return connection_of(getenv("HALO_VITA_NETWORK"));
+	return connection_of(HALO_ENV_ONCE("HALO_VITA_NETWORK"));
 }
 
 short network_connection_running(void)

@@ -980,7 +980,7 @@ __attribute__((noinline)) int halo_thread_object_marks_read(void)
 	return thread_object_marks_on;
 }
 
-static void thread_object_marks_set(int value)
+static __attribute__((noinline)) void thread_object_marks_set(int value)
 {
 	if (value)
 	{
@@ -1022,8 +1022,33 @@ static __inline__ unsigned long *thread_object_marker_slot(long object_index)
 	return &thread_object_marker.stamps[absolute];
 }
 
+/* (perf/engine-cleanup) a helper's own mark and unmarked test, out of line:
+the compiler hoists a thread-local address (on the Vita an emulated-TLS call)
+to its function's entry and out of loops, above the tests guarding it -
+inlined into object_mark_function's callers (objects_in_clusters_by_indices,
+find_objects_from_point_vector) it was computed on every call, helpers off */
+static __attribute__((noinline)) boolean thread_object_mark(long object_index)
+{
+	unsigned long *slot = thread_object_marker_slot(object_index);
+
+	if (slot && *slot != thread_object_marker.stamp)
+	{
+		*slot = thread_object_marker.stamp;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static __attribute__((noinline)) boolean thread_object_unmarked(long object_index)
+{
+	unsigned long *slot = thread_object_marker_slot(object_index);
+
+	return slot ? *slot != thread_object_marker.stamp : FALSE;
+}
+
 /* (a helper's marker lock) */
-static boolean thread_object_marker_begin(void)
+/* (out of line: the thread-local table's address never on the common path) */
+static __attribute__((noinline)) boolean thread_object_marker_begin(void)
 {
 	long count = object_header_data ? object_header_data->maximum_count : 0;
 
@@ -1051,7 +1076,7 @@ void object_marker_begin(
 	void)
 {
 #ifdef HALO_LINUX
-	if (thread_object_marker_begin())
+	if (thread_object_marker_here() && thread_object_marker_begin())
 		return;
 	halo_marker_lock(_halo_marker_object);
 #endif
@@ -1147,11 +1172,7 @@ boolean object_unmarked_function(
 
 #ifdef HALO_LINUX
 	if (halo_thread_object_marks_active)
-	{
-		unsigned long *slot = thread_object_marker_slot(object_index);
-
-		return slot ? *slot != thread_object_marker.stamp : FALSE;
-	}
+		return thread_object_unmarked(object_index);
 #endif
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 3526, object_globals->object_marker_initialized);
 
@@ -1305,16 +1326,7 @@ boolean object_mark_function(
 
 #ifdef HALO_LINUX
 	if (halo_thread_object_marks_active)
-	{
-		unsigned long *slot = thread_object_marker_slot(object_index);
-
-		if (slot && *slot != thread_object_marker.stamp)
-		{
-			*slot = thread_object_marker.stamp;
-			return TRUE;
-		}
-		return FALSE;
-	}
+		return thread_object_mark(object_index);
 #endif
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 3543, object_globals->object_marker_initialized);
 
@@ -1834,7 +1846,7 @@ void object_disconnect_from_map(
 	{
 		/* (port, ptick.h: the partition half now, or at the commit; the
 		deactivation now in both cases) */
-		if (!halo_ptick_defer_object(_ptick_deferred_disconnect, object_index))
+		if (!(halo_ptick_speculating && halo_ptick_defer_object(_ptick_deferred_disconnect, object_index)))
 			object_disconnect_from_map_list_half(object_index);
 		if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
 		{
@@ -2971,7 +2983,8 @@ void object_reconnect_to_map(
 		SET_FLAG(header->flags, _object_header_child_bit, FALSE);
 
 		/* (port, ptick.h) the shared-list half: now, or recorded for the commit */
-		if (!halo_ptick_defer_reconnect(object_index, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius, &object->object.location))
+		/* (the global's test first, as every ptick guard: nothing speculates -> no call) */
+		if (!(halo_ptick_speculating && halo_ptick_defer_reconnect(object_index, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius, &object->object.location)))
 			object_reconnect_to_map_list_half(object_index, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius, &object->object.location);
 
 		/* (the activation runs now in both cases: it reads the header's cluster and the

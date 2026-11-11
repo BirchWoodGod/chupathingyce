@@ -1078,7 +1078,7 @@ static void object_damage_shield(
 				damage_material_type_error(damage_resistance->shield_material_type);
 			}
 #ifdef HALO_LINUX
-			if (getenv("HALO_LOG_SHIELD_DAMAGE"))
+			if (HALO_ENV_ONCE("HALO_LOG_SHIELD_DAMAGE"))
 				platform_log("shield damage: %08lx total %.3f shield %.3f x material %.3f, class %d type %d -> %.3f of %.1f",
 					(unsigned long)object_index, total_damage + shield_damage, shield_damage, damage_material->shield_damage_multiplier,
 					(int)damage_resistance->pad0 - 1, (int)damage_resistance->shield_material_type, actual_shield_damage,
@@ -1225,7 +1225,7 @@ static void object_damage_aftermath(
 			TEST_FLAG(being_damaged_flags, _object_being_damaged_body_depleted_bit)))
 	{
 		unit_damage_mark(object_index, &damage_effect->damage, &damage->epicenter, &damage->direction);
-		if (getenv("HALO_H2_EVENT_LOG"))
+		if (HALO_ENV_ONCE("HALO_H2_EVENT_LOG"))
 			platform_log("h2 hud: blow on %08lx by %s (%08lx, upper %.0f, body %.1f): category %d flags %lx side effect %d -> marks %x, dead %d", (unsigned long)object_index,
 				tag_get_name(damage->definition_index), (unsigned long)damage->definition_index, (double)damage_effect->damage.damage_upper_bound, (double)object->object.body_vitality, (int)damage_effect->damage.category, (unsigned long)damage_effect->damage.flags,
 				(int)damage_effect->damage.side_effect, (unsigned)unit_get(object_index)->unit.last_damage_category,
@@ -1491,7 +1491,7 @@ static void object_damage_body(
 	}
 
 	maximum_body_vitality = object_get_maximum_body_vitality(object_index, ignore_difficulty);
-	if (object->object.type == _object_type_vehicle && getenv("HALO_LOG_VEHICLE_DAMAGE"))
+	if (object->object.type == _object_type_vehicle && HALO_ENV_ONCE("HALO_LOG_VEHICLE_DAMAGE"))
 		platform_log("vehicle damage: %08lx %s by %s: total %.2f material x%.2f -> %.2f of %.1f (body %.3f)", (unsigned long)object_index,
 			tag_get_name(object->definition_index), damage->definition_index != NONE ? tag_get_name(damage->definition_index) : "(none)",
 			total_damage, damage_material->body_damage_multiplier, damage_amount, maximum_body_vitality, object->object.body_vitality);
@@ -1545,7 +1545,7 @@ static void object_damage_body(
 	}
 #ifdef HALO_LINUX
 	/* (HALO_H2_DAMAGE_LOG=2: a biped's body damage's material, its scales) */
-	if (object->object.type == _object_type_biped && getenv("HALO_H2_DAMAGE_LOG") && atoi(getenv("HALO_H2_DAMAGE_LOG")) >= 2)
+	if (object->object.type == _object_type_biped && HALO_ENV_ONCE("HALO_H2_DAMAGE_LOG") && atoi(HALO_ENV_ONCE("HALO_H2_DAMAGE_LOG")) >= 2)
 		platform_log("h2 damage body: %08lx %s by %s: region %d node %d material '%s' type %d%s, total %.2f x%.2f x%.2f (modifier) -> %.2f of %.0f",
 			(unsigned long)object_index, tag_get_name(object->definition_index),
 			damage->definition_index != NONE ? tag_get_name(damage->definition_index) : "(none)", (int)region_index, (int)node_index,
@@ -1954,7 +1954,7 @@ void object_cause_damage(
 		infection_melee_kills(get_player_index_from_object_or_parents(damage->owner_object_index),
 			get_player_index_from_object_or_parents(object_index)))
 	{
-		if (getenv("HALO_INFECTION_TRACE"))
+		if (HALO_ENV_ONCE("HALO_INFECTION_TRACE"))
 			platform_log("infection: trace: zombie melee kills player %ld (shield %.2f)",
 				(long)get_player_index_from_object_or_parents(object_index),
 				object_get(object_index)->object.shield_vitality);
@@ -2074,7 +2074,7 @@ void object_cause_damage(
 					if (scale > 0.f)
 					{
 						damage->multiplier = scale;
-						if (getenv("HALO_H2_DAMAGE_LOG"))
+						if (HALO_ENV_ONCE("HALO_H2_DAMAGE_LOG"))
 							platform_log("h2 damage: %08lx's rider %08lx takes x%.2f of %s", (unsigned long)object_index,
 								(unsigned long)child_object_index, scale, tag_get_name(damage->definition_index));
 						object_cause_damage(damage, child_object_index, NONE, NONE, NONE, NULL);
@@ -2165,7 +2165,7 @@ void object_cause_damage(
 		}
 	}
 
-	if (getenv("HALO_LOG_VEHICLE_DAMAGE") && object_try_and_get(object_index) &&
+	if (HALO_ENV_ONCE("HALO_LOG_VEHICLE_DAMAGE") && object_try_and_get(object_index) &&
 		object_get(object_index)->object.type == _object_type_vehicle)
 		platform_log("vehicle damage: %08lx total %.2f, %ld objects", (unsigned long)object_index, total_damage, (long)damaged_object_count);
 #ifdef HALO_LINUX
@@ -2323,7 +2323,7 @@ void object_cause_damage(
 				in Halo 2, which cannot die from damage - is not its body's */
 				if (h2_child_hit && current_object_index == object_index)
 				{
-					if (getenv("HALO_LOG_VEHICLE_DAMAGE"))
+					if (HALO_ENV_ONCE("HALO_LOG_VEHICLE_DAMAGE"))
 						platform_log("vehicle damage: %08lx's turret struck (node %d): its body takes none", (unsigned long)object_index, (int)node_index);
 					total_damage = 0.f;
 				}
@@ -2577,7 +2577,7 @@ void area_of_effect_cause_damage(
 				network_damage_player_effect(player_index, &shake_damage, -1.0f);
 				if (!network_damage_replaying_kill())
 					player_effect_start(player_index, &shake_damage, &shake_damage.direction, shake_scale, -1.0f);
-				if (getenv("HALO_H2_SHAKE_LOG"))
+				if (HALO_ENV_ONCE("HALO_H2_SHAKE_LOG"))
 				{
 					void platform_log(char const *format, ...);
 
@@ -3259,14 +3259,14 @@ static void area_of_effect_cause_damage_to_object(
 			boolean ragdolls_h2_closest_point(long object_index, real_point3d const *origin, real_point3d *point);
 			real_point3d nearest;
 
-			boolean to_shape = h2_damage_rules() && !getenv("HALO_H2_AREA_TO_CENTRE") &&
+			boolean to_shape = h2_damage_rules() && !HALO_ENV_ONCE("HALO_H2_AREA_TO_CENTRE") &&
 				ragdolls_h2_closest_point(object_index, epicenter, &nearest);
 
 			if (to_shape)
 				vector_from_points3d(epicenter, &nearest, &damage->direction);
 			else
 				vector_from_points3d(epicenter, &object->object.bounding_sphere_center, &damage->direction);
-			if (getenv("HALO_LOG_AREA_DISTANCE"))
+			if (HALO_ENV_ONCE("HALO_LOG_AREA_DISTANCE"))
 			{
 				void platform_log(char const *format, ...);
 

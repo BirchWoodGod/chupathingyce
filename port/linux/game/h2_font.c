@@ -33,6 +33,9 @@ the left and its middle 190 down.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 #undef malloc
 #undef free
@@ -501,7 +504,7 @@ void hud_print_message(short local_player_index, wchar_t const *message);
 static void h2f_test_message(void)
 {
 	static unsigned long last;
-	char const *text = getenv("HALO_H2_FONT_TEST");
+	char const *text = HALO_ENV_ONCE("HALO_H2_FONT_TEST");
 	unsigned long now = system_milliseconds();
 	wchar_t wide[128];
 	long k;
@@ -538,7 +541,7 @@ void h2_font_ensure(void)
 
 	fonts[0] = hud_get_font_index();
 	fonts[1] = interface_get_tag_index(_interface_font_terminal);
-	if (getenv("HALO_H2_FONT") && !strcmp(getenv("HALO_H2_FONT"), "0"))
+	if (HALO_ENV_ONCE("HALO_H2_FONT") && !strcmp(HALO_ENV_ONCE("HALO_H2_FONT"), "0"))
 		return;
 	for (k = 0; k < H2F_FONTS; k++)
 	{

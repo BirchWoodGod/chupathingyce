@@ -2321,9 +2321,9 @@ boolean h2_cinematics_camera_frame(real_point3d *position, real_vector3d *forwar
 	tangent 640/848 of the script's. HALO_H2_CINEMATIC_FOV_WIDE: ours) */
 	*field_of_view = degrees * 3.14159265f / 180.0f;
 	{
-		char const *display = getenv("HALO_DISPLAY_WIDTH");
+		char const *display = HALO_ENV_ONCE("HALO_DISPLAY_WIDTH");
 
-		if (!getenv("HALO_H2_CINEMATIC_FOV_WIDE") && !(display && atol(display) == 640))
+		if (!HALO_ENV_ONCE("HALO_H2_CINEMATIC_FOV_WIDE") && !(display && atol(display) == 640))
 			*field_of_view = 2.0f * atanf(tanf(*field_of_view * 0.5f) * (640.0f / 848.0f));
 	}
 	return valid_real_vector3d_axes2(forward, up) &&
@@ -3024,7 +3024,7 @@ void h2_cinematics_update(void)
 	looped, on the first player's unit where it stands) */
 	{
 		static long tested_time = NONE;
-		char const *test = getenv("HALO_H2_CINEMATIC_TEST");
+		char const *test = HALO_ENV_ONCE("HALO_H2_CINEMATIC_TEST");
 		struct h2_cache *cache = h2_scripts_cache();
 
 		/* (again after a checkpoint is reverted to) */

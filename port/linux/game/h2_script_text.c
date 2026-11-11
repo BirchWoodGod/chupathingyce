@@ -39,6 +39,9 @@ Nothing of Halo 2's text is kept in the code: it is read at run time.
 #include <string.h>
 #include <wchar.h>
 #include "h2_menu.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 #undef malloc
 #undef free
@@ -833,7 +836,7 @@ void h2_script_text_draw(short local_player_index)
 	/* (a test: HALO_H2_TITLE_AT="tick:title" shows that title then) */
 	{
 		static long shown_at = NONE;
-		char const *test = getenv("HALO_H2_TITLE_AT");
+		char const *test = HALO_ENV_ONCE("HALO_H2_TITLE_AT");
 		long tick, title;
 
 		if (test && shown_at == NONE && sscanf(test, "%ld:%ld", &tick, &title) == 2 && now >= tick)

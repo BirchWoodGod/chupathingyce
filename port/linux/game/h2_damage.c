@@ -34,6 +34,9 @@ damage effect, shield and body before and after).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
 
@@ -507,7 +510,7 @@ H2_ALIGN boolean h2_damage_modifiers_write(struct h2_cache *cache, long damage_t
 			long fixed = (long)(multiplier * 1024.0f + 0.5f);
 
 			classes[k] = (unsigned short)(fixed < 0 ? 0 : fixed > 65535 ? 65535 : fixed);
-			if (getenv("HALO_H2_DEBUG"))
+			if (HALO_ENV_ONCE("HALO_H2_DEBUG"))
 				platform_log("h2 damage: %s on class %ld (%s): x%.2f", h2_cache_tag_name(cache, damage_tag), k, h2d_class_materials[k], multiplier);
 		}
 		written = TRUE;

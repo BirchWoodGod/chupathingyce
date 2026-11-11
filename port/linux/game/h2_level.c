@@ -113,6 +113,9 @@ heap's, not the C heap's - h2_build_heap.h) */
 #define H2_BUILD_HEAP_WRAP
 #include "h2_build_heap.h"
 #include "mt_pool.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
 
 /* (the game's callers' stacks are aligned to 4 bytes, as the Xbox's were;
@@ -1103,11 +1106,11 @@ H2_ALIGN static void *window_alloc(unsigned long size)
 	size = (size + BYTES_WINDOW_PAGE - 1) & ~(unsigned long)(BYTES_WINDOW_PAGE - 1);
 	/* (harness) HALO_H2_WINDOW_LIMIT_KB: the window's room as the Vita's
 	(about 32 MB free with the menus resident): past it, the C heap */
-	if (getenv("HALO_H2_WINDOW_LIMIT_KB") && bytes_window_in_use + size > (unsigned long)atol(getenv("HALO_H2_WINDOW_LIMIT_KB")) * 1024)
+	if (HALO_ENV_ONCE("HALO_H2_WINDOW_LIMIT_KB") && bytes_window_in_use + size > (unsigned long)atol(HALO_ENV_ONCE("HALO_H2_WINDOW_LIMIT_KB")) * 1024)
 		return NULL;
 	/* (0xFFFFFFFF: anywhere; 4: PAGE_READWRITE) */
 	p = platform_contiguous_alloc(size, BYTES_WINDOW_PAGE, 0xFFFFFFFFUL, 4);
-	if (p && getenv("HALO_H2_WINDOW_TRACE"))
+	if (p && HALO_ENV_ONCE("HALO_H2_WINDOW_TRACE"))
 		fprintf(stderr, "WT+ %p %lu %p\n", p, size, __builtin_return_address(0));
 	if (p)
 	{
@@ -1124,7 +1127,7 @@ H2_ALIGN static void window_free(void *p, unsigned long size)
 	{
 		/* (the block's own size: a caller may not know it) */
 		size = platform_contiguous_block_size(p);
-		if (getenv("HALO_H2_WINDOW_TRACE"))
+		if (HALO_ENV_ONCE("HALO_H2_WINDOW_TRACE"))
 			fprintf(stderr, "WT- %p\n", p);
 		platform_contiguous_free(p);
 		bytes_window_in_use = bytes_window_in_use > size ? bytes_window_in_use - size : 0;
@@ -1944,7 +1947,7 @@ H2_ALIGN static boolean section_read_made(struct build *build, unsigned long geo
 			world_inventory.buffer_count[descriptors[32 * i]]++;
 		}
 	}
-	if (getenv("HALO_H2_DEBUG_SECTION_BUFFERS"))
+	if (HALO_ENV_ONCE("HALO_H2_DEBUG_SECTION_BUFFERS"))
 	{
 		char text[600] = "";
 
@@ -2009,7 +2012,7 @@ H2_ALIGN static boolean section_read_made(struct build *build, unsigned long geo
 		unsigned long bs = buffer_sizes[i];
 		long n;
 
-		if (getenv("HALO_H2_DEBUG_BUFFERS"))
+		if (HALO_ENV_ONCE("HALO_H2_DEBUG_BUFFERS"))
 			platform_log("h2 level: section buffer %ld: type %02x stride %d bytes %lu", i, type, descriptors[32 * i + 1], bs);
 
 		if (!b)
@@ -6019,7 +6022,7 @@ H2_ALIGN static int shader_specular_made_image(struct build *build, struct shade
 				{
 					for (u = 0; u < cw; u++)
 					{
-						unsigned long index = getenv("HALO_H2_MASK_SWIZZLED") ?
+						unsigned long index = HALO_ENV_ONCE("HALO_H2_MASK_SWIZZLED") ?
 							(u / m + (v / m) * (cw / m)) * m * m + morton(u % m, v % m) : v * cw + u;
 
 						memcpy(argb + 4 * (v * cw + u), cc + 4 * index, 4);
@@ -9851,7 +9854,7 @@ one when it is nearly full, else a dozen (HALO_H2_PAGE_BATCH sets any) */
 H2_ALIGN static long page_tile_batch(void)
 {
 	unsigned long in_use = 0, capacity = 0;
-	char const *setting = getenv("HALO_H2_PAGE_BATCH");
+	char const *setting = HALO_ENV_ONCE("HALO_H2_PAGE_BATCH");
 
 	if (setting)
 		return atol(setting) > 0 ? atol(setting) : 1;
@@ -10656,7 +10659,7 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 		boolean incident_normal, incident_directions;
 
 		/* opaque parts (2, 3) and transparent ones of shaders drawn so */
-		if (getenv("HALO_H2_DEBUG_PARTS"))
+		if (HALO_ENV_ONCE("HALO_H2_DEBUG_PARTS"))
 			fprintf(stderr, "h2 level: cluster %d part %ld type %d material %d shader %s\n", cluster, p, part->type, part->material,
 				part->material >= 0 && part->material < build->material_count && build->material_shader[part->material] != NONE ?
 					build->shaders[build->material_shader[part->material]].path : "(none)");
@@ -10718,7 +10721,7 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 		a world-from-map level's make, whose BSPs are stubs - its materials'
 		counts are all it reads of them, the world made at load: 21 MB of
 		03a's first BSP not filled) */
-		if (build->world_counting || (!build->world_loading && world_from_map() && !getenv("HALO_H2_GEOMETRY_KEPT")))
+		if (build->world_counting || (!build->world_loading && world_from_map() && !HALO_ENV_ONCE("HALO_H2_GEOMETRY_KEPT")))
 		{
 			long whole = 0;
 
@@ -10751,7 +10754,7 @@ H2_ALIGN static void geometry_add_whole(struct build *build, struct section cons
 			}
 			/* (the switches the vertices' loop reads, read once a part: three
 			getenv a vertex were most of a BSP's fill on the Vita) */
-			incident_normal = getenv("HALO_H2_INCIDENT_NORMAL") != NULL;
+			incident_normal = HALO_ENV_ONCE("HALO_H2_INCIDENT_NORMAL") != NULL;
 			incident_directions = h2_lighting_incident_directions();
 			for (n = 0; n < s->vertex_count; n++)
 			{
@@ -12313,7 +12316,7 @@ H2_ALIGN static long cluster_fog_sky(struct build *build, unsigned char const *h
 	unsigned char const *e;
 	float fog[6];
 
-	if (getenv("HALO_H2_NO_CLUSTER_FOG") || !h2)
+	if (HALO_ENV_ONCE("HALO_H2_NO_CLUSTER_FOG") || !h2)
 		return NONE;
 	if (entry < 0)
 	{
@@ -17334,7 +17337,7 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		/* (HALO_H2_DEBUG: each instance, its definition, scale and whether a
 		collision object of its definition's exists - the invisible walls'
 		census) */
-		if (getenv("HALO_H2_DEBUG"))
+		if (HALO_ENV_ONCE("HALO_H2_DEBUG"))
 			platform_log("h2 level: instance %ld: definition %d scale %.3f at %.2f %.2f %.2f, collision object %s", i, (int)definition,
 				matrix[12], matrix[9], matrix[10], matrix[11], build->definition_scenery && build->definition_scenery[definition] != NONE ? "yes" : "none");
 		/* its centre, and the cluster around it */
@@ -17412,7 +17415,7 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		}
 		/* (HALO_H2_ALIGN_DUMP: each instance's matrix and its
 		definition's drawn vertices, tools/h2/collision_align.py's) */
-		if (getenv("HALO_H2_ALIGN_DUMP"))
+		if (HALO_ENV_ONCE("HALO_H2_ALIGN_DUMP"))
 		{
 			FILE *dump = fopen(H2_LEVEL_FOLDER "\\align.txt", "a");
 
@@ -20543,7 +20546,7 @@ H2_ALIGN static void bitmap_limit_dimensions(struct build const *build, struct b
 	}
 	if (reduced)
 		*reduced = FALSE;
-	if (h2_cache_is_mcc(build->cache) && b->type != 2 && !getenv("HALO_H2_NO_PRESKIP"))
+	if (h2_cache_is_mcc(build->cache) && b->type != 2 && !HALO_ENV_ONCE("HALO_H2_NO_PRESKIP"))
 	{
 
 		while ((b->width > limit || b->height > limit) && b->width > 4 && b->height > 4 && b->mipmaps > 0)

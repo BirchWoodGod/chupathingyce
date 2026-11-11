@@ -44,6 +44,9 @@ static int backtrace(void **frames, int size)
 #endif
 #endif
 #endif
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 void platform_log(char const *format, ...);
 
@@ -1001,7 +1004,7 @@ void *h2_build_heap_malloc(size_t size)
 	name) */
 	{
 		static __thread long seen;
-		char const *fail = getenv("HALO_H2_BUILD_HEAP_FAIL");
+		char const *fail = HALO_ENV_ONCE("HALO_H2_BUILD_HEAP_FAIL");
 		char const *comma = fail ? strrchr(fail, ',') : NULL;
 
 		char text[96];
@@ -1036,7 +1039,7 @@ void *h2_build_heap_malloc(size_t size)
 	room for one of 4 MB or more (with HALO_H2_BUILD_HEAP_TRACE=1) */
 	{
 		static int traced;
-		char const *at = getenv("HALO_H2_BUILD_HEAP_TRACE_AT_KB");
+		char const *at = HALO_ENV_ONCE("HALO_H2_BUILD_HEAP_TRACE_AT_KB");
 
 		if (!traced && at && active && ((p && atol(at) > 0 && build_heap_state.in_use / 1024 >= (unsigned long)atol(at)) ||
 			(!p && atol(at) == 0 && size >= BUILD_HEAP_C_HEAP_MOST)))

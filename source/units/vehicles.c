@@ -2754,7 +2754,7 @@ boolean vehicle_update(
 				physics_variable_speed_update_seek(
 					&vehicle->vehicle.speed, speed_parameters, vehicle->unit.throttle.i * h2_vehicle_boost_scale(vehicle_index),
 					h2_vehicle_boost_scale(vehicle_index));
-				if (getenv("HALO_H2_BOOST_LOG") && h2_vehicle_boost_scale(vehicle_index) > 1.0f && (game_time_get() % 15) == 0)
+				if (HALO_ENV_ONCE("HALO_H2_BOOST_LOG") && h2_vehicle_boost_scale(vehicle_index) > 1.0f && (game_time_get() % 15) == 0)
 					platform_log("h2 boost: %08lx vehicle speed %.4f (of %.4f x %.2f), thrust %.2f", (unsigned long)vehicle_index,
 						vehicle->vehicle.speed, definition->unknown2f8, h2_vehicle_boost_scale(vehicle_index), vehicle->vehicle.thrust);
 			}

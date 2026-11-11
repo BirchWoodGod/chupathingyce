@@ -85,6 +85,9 @@ HALO_H2_EFFECTS_DEBUG=1 logs each one, and each emitter left out and why.
 #include <errno.h>
 
 #include <math.h>
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 void h2_level_folder_create(void);
 
@@ -1488,8 +1491,8 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	snprintf(m->name, sizeof(m->name), "%s", tag_short_name(h2_cache_tag_name(cache, prt3)));
 	/* (HALO_H2_SKIP_EMITTERS=name[,name...]: particles so named left out;
 	HALO_H2_ONLY_EMITTERS=name[,name...]: those alone - tests) */
-	if (h2fx_name_listed(m->name, getenv("HALO_H2_SKIP_EMITTERS")) ||
-		(getenv("HALO_H2_ONLY_EMITTERS") && !h2fx_name_listed(m->name, getenv("HALO_H2_ONLY_EMITTERS"))))
+	if (h2fx_name_listed(m->name, HALO_ENV_ONCE("HALO_H2_SKIP_EMITTERS")) ||
+		(HALO_ENV_ONCE("HALO_H2_ONLY_EMITTERS") && !h2fx_name_listed(m->name, HALO_ENV_ONCE("HALO_H2_ONLY_EMITTERS"))))
 	{
 		return h2fx_emitter_refused = 2, FALSE;
 	}
@@ -1553,7 +1556,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	shrapnel and puff as they die, the blood's splash as it lands -: the
 	effects alone, h2fx_particle_effects; sounds and material effects not.
 	HALO_H2_NO_PARTICLE_EFFECTS none) */
-	if (m->mesh == NONE && !getenv("HALO_H2_NO_PARTICLE_EFFECTS"))
+	if (m->mesh == NONE && !HALO_ENV_ONCE("HALO_H2_NO_PARTICLE_EFFECTS"))
 	{
 		struct h2_cache_tag et;
 		long death = h2_cache_reference(cache, p.address + 0x74), collision = h2_cache_reference(cache, p.address + 0x6C);
@@ -1890,7 +1893,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 		if (m->camera_mode < 0 || m->camera_mode > 3)
 			m->camera_mode = 0;
 		m->attached = coordinates == 1 && !h2fx_world_particles;
-		if (getenv("HALO_H2_SKIP_CAMERA") && m->camera_mode == atoi(getenv("HALO_H2_SKIP_CAMERA")))
+		if (HALO_ENV_ONCE("HALO_H2_SKIP_CAMERA") && m->camera_mode == atoi(HALO_ENV_ONCE("HALO_H2_SKIP_CAMERA")))
 			m->count[0] = m->count[1] = 0;
 	}
 	m->style.flags |= H2_PARTICLE_STYLE_SCALE | H2_PARTICLE_STYLE_ALPHA | H2_PARTICLE_STYLE_COLOR;
@@ -1918,7 +1921,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 		}
 	}
 	/* (HALO_H2_EFFECTS_DUMP=name: the emitters of the effects so named, as made) */
-	if (getenv("HALO_H2_EFFECTS_DUMP") && strstr(h2_cache_tag_name(cache, e->sources[0]), getenv("HALO_H2_EFFECTS_DUMP")))
+	if (HALO_ENV_ONCE("HALO_H2_EFFECTS_DUMP") && strstr(h2_cache_tag_name(cache, e->sources[0]), HALO_ENV_ONCE("HALO_H2_EFFECTS_DUMP")))
 	{
 		fprintf(stderr, "h2 effects: %s event %d: %s blend %d orient %d seq %d+%d fps %.1f%s life %.2f-%.2f count %d-%d dist %d "
 			"radius %.3f-%.3f velocity %.2f-%.2f cone %.2f emission %.2f-%.2f tint a%.2f/%.2f rgb %.2f %.2f %.2f / %.2f %.2f %.2f "
@@ -1944,7 +1947,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	entry in any event (event NONE), kept in this particle's tag for
 	particles.c to emit from each particle alive. One deep: a child's own
 	are not made. HALO_H2_NO_ATTACHED_SYSTEMS: none, as before) */
-	if (m->mesh == NONE && !h2fx_child_depth && !getenv("HALO_H2_NO_ATTACHED_SYSTEMS"))
+	if (m->mesh == NONE && !h2fx_child_depth && !HALO_ENV_ONCE("HALO_H2_NO_ATTACHED_SYSTEMS"))
 	{
 		long self = h2fx.emitter_count - 1, systems_count;
 		unsigned long systems;

@@ -1055,7 +1055,7 @@ boolean collision_test_vector(
 						for (object_slot = 0; object_slot < object_count; object_slot++)
 						{
 							struct object_datum *object;
-							struct object_header_datum const *header;
+							struct object_header_datum const *header, *candidate;
 							long type;
 							boolean child;
 
@@ -1079,8 +1079,10 @@ boolean collision_test_vector(
 							HALO_PTICK_READ_CANDIDATE(object_index, 2);
 							/* (ptick.h, P3) a candidate a helper's torn walk reached through a stale
 							reference may be gone: passed over (the walk's end invalidates the item);
-							a serial walk never meets one */
-							if (!datum_try_and_get(object_header_data, object_index))
+							a serial walk never meets one. Its header is the one the
+							lookups below would find: kept, not looked up again) */
+							candidate = (struct object_header_datum const *)datum_try_and_get(object_header_data, object_index);
+							if (!candidate)
 								continue;
 							if (table)
 							{
@@ -1090,7 +1092,7 @@ boolean collision_test_vector(
 							}
 							else
 							{
-								header = (struct object_header_datum const *)datum_get(object_header_data, object_index);
+								header = candidate;
 								type = header->type;
 								child = TEST_FLAG(header->flags, _object_header_child_bit);
 							}
@@ -1126,7 +1128,8 @@ boolean collision_test_vector(
 							HALO_PTICK_READ(object_index);
 							if (!header)
 							{
-								header = object_header_get(object_index);
+								HALO_PTICK_READ(object_index); /* (object_header_get's note) */
+								header = candidate;
 							}
 							object = header->datum;
 							/* (perf/parallel-tick-2) a helper thread's marks are its
@@ -1817,12 +1820,16 @@ boolean collision_get_features_in_sphere(
 							once, and a top-level object without siblings that
 							object_get_features_in_sphere would pass over at its
 							first tests passed over without the call) */
+							struct object_header_datum const *candidate;
+
 							object_index = object_indices[object_slot];
 							HALO_PTICK_READ_CANDIDATE(object_index, 1); /* (ptick.h: a candidate, passed over by its sphere or - below - read) */
 							/* (ptick.h, P3) a candidate a helper's torn walk reached through a stale
 							reference may be gone: passed over (the walk's end invalidates the item);
-							a serial walk never meets one */
-							if (!datum_try_and_get(object_header_data, object_index))
+							a serial walk never meets one. Its header is the one the lookups below
+							would find: kept, not looked up twice more) */
+							candidate = (struct object_header_datum const *)datum_try_and_get(object_header_data, object_index);
+							if (!candidate)
 								continue;
 							/* (an object out of the sphere's reach by its
 							bounding sphere's packed copy passed over without
@@ -1832,7 +1839,7 @@ boolean collision_get_features_in_sphere(
 							second visit in this query passes it over again.
 							object_bounds_cache.c) */
 							if (use_bounds_cache &&
-								!TEST_FLAG(((struct object_header_datum const *)datum_get(object_header_data, object_index))->flags, _object_header_child_bit))
+								!TEST_FLAG(candidate->flags, _object_header_child_bit))
 							{
 								struct object_bounds const *bounds = object_bounds_cache_get(object_index);
 
@@ -1847,7 +1854,9 @@ boolean collision_get_features_in_sphere(
 							}
 							/* (ptick.h: looked at from here on - a read) */
 							HALO_PTICK_READ(object_index);
-							object = object_try_and_get(object_index);
+							/* (object_try_and_get on the kept header: its note, its type test) */
+							HALO_PTICK_READ(object_index);
+							object = TEST_FLAG(_object_mask_all, candidate->type) ? (struct object_datum *)candidate->datum : NULL;
 							if (!object)
 								continue;
 							/* (perf/parallel-tick-2: as above) */

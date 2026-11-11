@@ -647,10 +647,10 @@ void decals_initialize_for_new_map(
 		char const *scenario_name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
 		short i;
 
-		decals_h2_rules = scenario_name && !strncmp(scenario_name, "h2\\", 3) && !getenv("HALO_H2_STOCK_DECALS");
-		decals_h2_log = decals_h2_rules && getenv("HALO_H2_DECAL_LOG") != NULL;
-		decal_object_lift = getenv("HALO_H2_DECAL_LIFT") ? (real)atof(getenv("HALO_H2_DECAL_LIFT")) : 0.0f;
-		decal_object_winding_flip = getenv("HALO_H2_DECAL_WIND") && atoi(getenv("HALO_H2_DECAL_WIND")) != 0;
+		decals_h2_rules = scenario_name && !strncmp(scenario_name, "h2\\", 3) && !HALO_ENV_ONCE("HALO_H2_STOCK_DECALS");
+		decals_h2_log = decals_h2_rules && HALO_ENV_ONCE("HALO_H2_DECAL_LOG") != NULL;
+		decal_object_lift = HALO_ENV_ONCE("HALO_H2_DECAL_LIFT") ? (real)atof(HALO_ENV_ONCE("HALO_H2_DECAL_LIFT")) : 0.0f;
+		decal_object_winding_flip = HALO_ENV_ONCE("HALO_H2_DECAL_WIND") && atoi(HALO_ENV_ONCE("HALO_H2_DECAL_WIND")) != 0;
 		for (i = 0; i < H2_DECAL_RECENT_COUNT; i++)
 			decal_recent[i].definition_index = NONE;
 		decal_object_bsp = NULL;
