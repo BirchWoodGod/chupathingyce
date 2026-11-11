@@ -249,8 +249,27 @@ void *halo_custom_edition_tag_cache_acquire(unsigned long bytes)
 	custom_edition_allocation = vita_host_block_alloc("halo_custom_edition", bytes, &custom_edition_block);
 #else
 	{
-		void *result = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+		/* (perf/vita-data-layout) at the Custom Edition window's address when it
+		is free, as the Xbox maps' tags always sit at the same place: the game
+		state keeps raw pointers into the tags (a recorded animation's event
+		stream, the HUD's messages, script threads), so an address that moved
+		with the system's mmap randomisation made two runs of one build differ
+		in the tick hash on MCC's maps - and a saved game would point into a
+		tag cache that is no longer there. Anywhere else when it is taken. */
+		void *result = MAP_FAILED;
 
+		if (bytes <= CUSTOM_EDITION_TAG_CACHE_BYTES_UPGRADED)
+		{
+			result = mmap((void *)CUSTOM_EDITION_TAG_CACHE_ADDRESS, bytes, PROT_READ | PROT_WRITE,
+				MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+			if (result != MAP_FAILED && result != (void *)CUSTOM_EDITION_TAG_CACHE_ADDRESS)
+			{
+				munmap(result, bytes);
+				result = MAP_FAILED;
+			}
+		}
+		if (result == MAP_FAILED)
+			result = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 		if (result != MAP_FAILED)
 		{
 			custom_edition_allocation = result;
