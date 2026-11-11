@@ -1129,9 +1129,138 @@ struct limiter
 /* the output's, and HALO_AUDIO_VERIFY's reference mix's */
 static struct limiter output_limiter, verify_limiter;
 
+static void limit_frames(struct limiter *limiter, float *output, unsigned long frames);
+
+/* (perf/vita-audio-hw) The limiter at rest, the same to the bit at a
+fraction of the cost. It rests when every frame of a mix needs no reduction
+(no sample over the ceiling) and its state cannot move: the queue is one
+entry needing 1, held is where its release no longer changes it (1, or -
+after any limiting - the float just under 1 where (1 - held) * release
+rounds away: it stays there for good), and the last LIMITER_LOOKAHEAD gains
+all equal held. Then each frame of limit_frames pops and pushes the queue's
+one slot (its gain 1 >= 1), keeps held, writes held over held into the gains
+and adds held - held = 0 to their sum, so every frame's gain is the same
+(float)(sum / LIMITER_LOOKAHEAD), and the output is the input
+LIMITER_LOOKAHEAD - 1 frames late times that gain - as limit_rested makes
+it, leaving the state as limit_frames would (the queue's slot holding the
+last frame). On the dev Vita limit_frames took 179 us of each 10.7 ms mix
+(1.7% of a core, whatever played): ~155 cycles a frame of float and double
+chains, almost always at rest. HALO_LIMITER_FAST=0: limit_frames always;
+=2: both from the same state every mix, the output limit_frames' ("limiter
+fast path" lines count mixes, rests and differences) */
+static int limiter_fast = -1;
+static unsigned long limiter_compared, limiter_rested, limiter_different;
+
+static float limiter_release(void)
+{
+	return 1.0f - expf(-1.0f / (LIMITER_RELEASE_SECONDS * OUTPUT_RATE));
+}
+
+/* the gain of every frame of the mix when the limiter rests through it, else 0 */
+static float limiter_at_rest(const struct limiter *limiter, const float *output, unsigned long frames)
+{
+	float release = limiter_release(), held = limiter->held, moved = held;
+	unsigned long index;
+
+	if (!limiter->initialized || limiter->queue_count != 1 || limiter->queue_gains[limiter->queue_head] != 1.0f ||
+		!(held <= 1.0f))
+	{
+		return 0.0f;
+	}
+	/* (limit_frames' own step from it, lowest being 1) */
+	if (1.0f < moved)
+		moved = 1.0f;
+	else
+		moved += (1.0f - moved) * release;
+	if (moved != held)
+		return 0.0f;
+	for (index = 0; index < LIMITER_LOOKAHEAD; index++)
+		if (limiter->history[index] != held)
+			return 0.0f;
+	for (index = 0; index < frames * OUTPUT_CHANNELS; index++)
+		if (fabsf(output[index]) > LIMITER_CEILING)
+			return 0.0f;
+	return (float)(limiter->history_sum / LIMITER_LOOKAHEAD);
+}
+
+static void limit_rested(struct limiter *limiter, float *output, unsigned long frames, float gain)
+{
+	unsigned long frame, channel, position = limiter->position;
+
+	for (frame = 0; frame < frames; frame++)
+	{
+		float *sample = output + frame * OUTPUT_CHANNELS;
+		unsigned long oldest = (position + 1) % LIMITER_LOOKAHEAD;
+
+		for (channel = 0; channel < OUTPUT_CHANNELS; channel++)
+		{
+			float in = sample[channel];
+
+			limiter->delay[position][channel] = in;
+			sample[channel] = limiter->delay[oldest][channel] * gain;
+		}
+		position = oldest;
+	}
+	limiter->position = position;
+	if (frames)
+	{
+		limiter->frame += frames;
+		limiter->queue_frames[limiter->queue_head] = limiter->frame - 1;
+	}
+}
+
 static void limit(struct limiter *limiter, float *output, unsigned long frames)
 {
-	float release = 1.0f - expf(-1.0f / (LIMITER_RELEASE_SECONDS * OUTPUT_RATE));
+	float gain;
+
+	static unsigned long calls;
+
+	/* (read again every 64 mixes: @set HALO_LIMITER_FAST in a test run) */
+	if (limiter_fast < 0 || !(++calls & 63))
+	{
+		limiter_fast = getenv("HALO_LIMITER_FAST") ? atoi(getenv("HALO_LIMITER_FAST")) : 1;
+		if (limiter_fast < 0 || limiter_fast > 2)
+			limiter_fast = 1;
+	}
+	if (limiter_fast == 2 && frames <= MIX_CHUNK_FRAMES)
+	{
+		static struct limiter copy;
+		static float rested[MIX_CHUNK_FRAMES * OUTPUT_CHANNELS];
+
+		gain = limiter_at_rest(limiter, output, frames);
+		limiter_compared++;
+		if (gain > 0.0f)
+		{
+			copy = *limiter;
+			memcpy(rested, output, frames * OUTPUT_CHANNELS * sizeof(float));
+			limit_rested(&copy, rested, frames, gain);
+		}
+		limit_frames(limiter, output, frames);
+		if (gain > 0.0f)
+		{
+			limiter_rested++;
+			if (memcmp(rested, output, frames * OUTPUT_CHANNELS * sizeof(float)) ||
+				memcmp(&copy.delay, &limiter->delay, sizeof(copy.delay)) || copy.held != limiter->held ||
+				memcmp(copy.history, limiter->history, sizeof(copy.history)) || copy.history_sum != limiter->history_sum ||
+				copy.position != limiter->position || copy.frame != limiter->frame || copy.queue_head != limiter->queue_head ||
+				copy.queue_count != limiter->queue_count ||
+				copy.queue_frames[copy.queue_head] != limiter->queue_frames[limiter->queue_head] ||
+				copy.queue_gains[copy.queue_head] != limiter->queue_gains[limiter->queue_head])
+			{
+				limiter_different++;
+			}
+		}
+		return;
+	}
+	if (limiter_fast && (gain = limiter_at_rest(limiter, output, frames)) > 0.0f)
+		limit_rested(limiter, output, frames, gain);
+	else
+		limit_frames(limiter, output, frames);
+}
+
+static void limit_frames(struct limiter *limiter, float *output, unsigned long frames)
+{
+	float release = limiter_release();
 	unsigned long frame, index, channel;
 
 	if (!limiter->initialized)
@@ -1271,6 +1400,8 @@ static unsigned long last_mix_voices;
 buffers and tails, NGS's update, the limiter (the thread's cost a mix less
 these: SDL's and the device's part of a call) */
 static unsigned long long stage_us[4], stage_mixes;
+/* (the limiter's wall time a mix by HALO_LIMITER_FAST 0 1 2, the run) */
+static unsigned long long limiter_mode_us[3], limiter_mode_mixes[3];
 /* the call before's: its state, voices, and the run clock at its start */
 static int cost_previous_state = -1;
 static unsigned long cost_previous_voices;
@@ -1762,6 +1893,11 @@ static void mix(float *output, unsigned long frames)
 #ifdef HALO_VITA
 	stage_us[3] += statistics_now() - stage_mark;
 	stage_mixes++;
+	if (limiter_fast >= 0 && limiter_fast <= 2)
+	{
+		limiter_mode_us[limiter_fast] += statistics_now() - stage_mark;
+		limiter_mode_mixes[limiter_fast]++;
+	}
 #endif
 	{
 		/* (debug) HALO_AUDIO_DUMP=<file>: the mix as it goes to the device,
@@ -2508,6 +2644,10 @@ VOID WINAPI DirectSoundDoWork(void)
 				platform_log("sound mixer stages (wall us a mix, the run): voices %.0f, buffers+tails %.0f, NGS update %.0f, "
 					"limiter %.0f (%llu mixes)", (double)stage_us[0] / stage_mixes, (double)stage_us[1] / stage_mixes,
 					(double)stage_us[2] / stage_mixes, (double)stage_us[3] / stage_mixes, stage_mixes);
+			platform_log("limiter (wall us a mix, the run, by HALO_LIMITER_FAST): 0 %.1f (%llu) | 1 %.1f (%llu) | 2 %.1f (%llu)",
+				limiter_mode_mixes[0] ? (double)limiter_mode_us[0] / limiter_mode_mixes[0] : 0.0, limiter_mode_mixes[0],
+				limiter_mode_mixes[1] ? (double)limiter_mode_us[1] / limiter_mode_mixes[1] : 0.0, limiter_mode_mixes[1],
+				limiter_mode_mixes[2] ? (double)limiter_mode_us[2] / limiter_mode_mixes[2] : 0.0, limiter_mode_mixes[2]);
 		}
 #endif
 		calls = 0;
@@ -2515,6 +2655,9 @@ VOID WINAPI DirectSoundDoWork(void)
 		statistics_callbacks_late = 0;
 		statistics_mix_us = statistics_wait_us = 0;
 		statistics_mixes = statistics_voices = statistics_waits = 0;
+		if (limiter_compared)
+			platform_log("limiter fast path: %lu mixes compared, %lu at rest, %lu different", limiter_compared, limiter_rested,
+				limiter_different);
 		if (audio_verify > 0)
 			platform_log("audio verify: %lu voice mixes, largest difference from the reference %.3g (%lu samples differ), "
 				"cursor %.3g, %lu with packets finished differently", verify_voices, verify_largest_difference,
