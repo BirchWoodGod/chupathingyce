@@ -2727,6 +2727,25 @@ H2_ALIGN void *h2_cache_texture_read_options(
 	return texture_read(cache, reference, size, out_size, FALSE, options, 0);
 }
 
+/* (as h2_cache_texture_read) bytes skip .. skip + most of the entry's
+inflated bytes alone: the chunks before them passed over by arithmetic, the
+ones past them not inflated - a band of a big bitmap's rows, in the heap
+(never the memory window) */
+H2_ALIGN void *h2_cache_texture_read_span(
+	struct h2_cache *cache,
+	unsigned long reference,
+	unsigned long size,
+	unsigned long skip,
+	unsigned long most,
+	unsigned long *out_size)
+{
+	struct h2_cache_texture_options options;
+
+	memset(&options, 0, sizeof(options));
+	options.skip = skip;
+	return texture_read(cache, reference, size, out_size, FALSE, &options, most);
+}
+
 H2_ALIGN void *h2_cache_texture_read_window(
 	struct h2_cache *cache,
 	unsigned long reference,
