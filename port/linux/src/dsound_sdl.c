@@ -1177,36 +1177,65 @@ static float limiter_at_rest(const struct limiter *limiter, const float *output,
 	for (index = 0; index < LIMITER_LOOKAHEAD; index++)
 		if (limiter->history[index] != held)
 			return 0.0f;
-	for (index = 0; index < frames * OUTPUT_CHANNELS; index++)
-		if (fabsf(output[index]) > LIMITER_CEILING)
+	{
+		const aligned_float *samples = (const aligned_float *)output;
+		int over = 0;
+
+		/* (no early exit: a branch a sample cost more than the scan) */
+		for (index = 0; index < frames * OUTPUT_CHANNELS; index++)
+			over |= fabsf(samples[index]) > LIMITER_CEILING;
+		if (over)
 			return 0.0f;
+	}
 	return (float)(limiter->history_sum / LIMITER_LOOKAHEAD);
 }
 
-static void limit_rested(struct limiter *limiter, float *output, unsigned long frames, float gain)
+/* (at rest) the mix LIMITER_LOOKAHEAD - 1 frames late, times gain: frame k
+is the delay's k-th oldest for k < LIMITER_LOOKAHEAD - 1, else the input's
+frame k - (LIMITER_LOOKAHEAD - 1); the delay left holding the last inputs
+where limit_frames would have written them (frame k at position + k). The
+same multiplications, in another order. (aligned_float: the Vita build
+moves plain float loads through integer registers) */
+static void limit_rested(struct limiter *limiter, float *mix_output, unsigned long frames, float gain)
 {
-	unsigned long frame, channel, position = limiter->position;
+	enum { LATE = LIMITER_LOOKAHEAD - 1 };
+	aligned_float *output = (aligned_float *)mix_output;
+	aligned_float oldest[LATE * OUTPUT_CHANNELS];
+	unsigned long position = limiter->position, k, first;
 
-	for (frame = 0; frame < frames; frame++)
+	if (!frames)
+		return;
+	/* the delay's oldest LATE frames, oldest first */
+	for (k = 0; k < LATE; k++)
 	{
-		float *sample = output + frame * OUTPUT_CHANNELS;
-		unsigned long oldest = (position + 1) % LIMITER_LOOKAHEAD;
+		const aligned_float *slot = (const aligned_float *)limiter->delay[(position + 1 + k) % LIMITER_LOOKAHEAD];
 
-		for (channel = 0; channel < OUTPUT_CHANNELS; channel++)
-		{
-			float in = sample[channel];
-
-			limiter->delay[position][channel] = in;
-			sample[channel] = limiter->delay[oldest][channel] * gain;
-		}
-		position = oldest;
+		oldest[k * 2] = slot[0];
+		oldest[k * 2 + 1] = slot[1];
 	}
-	limiter->position = position;
-	if (frames)
+	/* the inputs the delay keeps: the last LIMITER_LOOKAHEAD at most */
+	first = frames > LIMITER_LOOKAHEAD ? frames - LIMITER_LOOKAHEAD : 0;
+	for (k = first; k < frames; k++)
 	{
-		limiter->frame += frames;
-		limiter->queue_frames[limiter->queue_head] = limiter->frame - 1;
+		aligned_float *slot = (aligned_float *)limiter->delay[(position + k) % LIMITER_LOOKAHEAD];
+
+		slot[0] = output[k * 2];
+		slot[1] = output[k * 2 + 1];
 	}
+	/* the output, from the end (in place: frame k reads the input's k - LATE) */
+	for (k = frames; k-- > LATE;)
+	{
+		output[k * 2] = output[(k - LATE) * 2] * gain;
+		output[k * 2 + 1] = output[(k - LATE) * 2 + 1] * gain;
+	}
+	for (k = 0; k < frames && k < LATE; k++)
+	{
+		output[k * 2] = oldest[k * 2] * gain;
+		output[k * 2 + 1] = oldest[k * 2 + 1] * gain;
+	}
+	limiter->position = (position + frames) % LIMITER_LOOKAHEAD;
+	limiter->frame += frames;
+	limiter->queue_frames[limiter->queue_head] = limiter->frame - 1;
 }
 
 static void limit(struct limiter *limiter, float *output, unsigned long frames)
