@@ -1402,12 +1402,15 @@ these: SDL's and the device's part of a call) */
 static unsigned long long stage_us[4], stage_mixes;
 /* (the limiter's wall time a mix by HALO_LIMITER_FAST 0 1 2, the run) */
 static unsigned long long limiter_mode_us[3], limiter_mode_mixes[3];
+/* (wall, the run) the device calls' own time, SDL_PutAudioStreamData's in it, and the calls */
+static unsigned long long callback_us, put_us, callbacks;
 /* the call before's: its state, voices, and the run clock at its start */
 static int cost_previous_state = -1;
 static unsigned long cost_previous_voices;
 static unsigned long long cost_previous_run;
 
 static void cost_call_ended(void);
+static unsigned long long callback_started;
 
 static int cost_bucket(unsigned long voices)
 {
@@ -1444,6 +1447,11 @@ static void cost_call_ended(void)
 {
 	cost_previous_state = ngs.on ? 1 : 0;
 	cost_previous_voices = last_mix_voices;
+	if (callback_started)
+	{
+		callback_us += statistics_now() - callback_started;
+		callbacks++;
+	}
 }
 
 /* (mixer_lock held) samples NGS may read: freed once the update running now has ended */
@@ -2033,6 +2041,7 @@ static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream, int 
 	(void)userdata;
 	(void)total_amount;
 #ifdef HALO_VITA
+	callback_started = statistics_now();
 	if (vita_ngs_thread_run_us)
 	{
 		unsigned long long run = vita_ngs_thread_run_us();
@@ -2126,7 +2135,12 @@ static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream, int 
 			}
 			if (frames > granule_left)
 				frames = granule_left;
-			SDL_PutAudioStreamData(stream, granule + granule_at * OUTPUT_CHANNELS, (int)(frames * OUTPUT_CHANNELS * sizeof(float)));
+			{
+				unsigned long long put_from = statistics_now();
+
+				SDL_PutAudioStreamData(stream, granule + granule_at * OUTPUT_CHANNELS, (int)(frames * OUTPUT_CHANNELS * sizeof(float)));
+				put_us += statistics_now() - put_from;
+			}
 			granule_at += frames;
 			granule_left -= frames;
 			additional_amount -= (int)(frames * OUTPUT_CHANNELS * sizeof(float));
@@ -2145,7 +2159,12 @@ static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream, int 
 		if (!frames)
 			frames = 1;
 		mix(buffer, frames);
-		SDL_PutAudioStreamData(stream, buffer, (int)(frames * OUTPUT_CHANNELS * sizeof(float)));
+		{
+			unsigned long long put_from = statistics_now();
+
+			SDL_PutAudioStreamData(stream, buffer, (int)(frames * OUTPUT_CHANNELS * sizeof(float)));
+			put_us += statistics_now() - put_from;
+		}
 		additional_amount -= (int)(frames * OUTPUT_CHANNELS * sizeof(float));
 	}
 	chant_update();
@@ -2644,6 +2663,9 @@ VOID WINAPI DirectSoundDoWork(void)
 				platform_log("sound mixer stages (wall us a mix, the run): voices %.0f, buffers+tails %.0f, NGS update %.0f, "
 					"limiter %.0f (%llu mixes)", (double)stage_us[0] / stage_mixes, (double)stage_us[1] / stage_mixes,
 					(double)stage_us[2] / stage_mixes, (double)stage_us[3] / stage_mixes, stage_mixes);
+			if (callbacks)
+				platform_log("sound mixer: device calls (wall us a call, the run): %.0f, SDL_PutAudioStreamData %.0f of it (%llu calls)",
+					(double)callback_us / callbacks, (double)put_us / callbacks, callbacks);
 			platform_log("limiter (wall us a mix, the run, by HALO_LIMITER_FAST): 0 %.1f (%llu) | 1 %.1f (%llu) | 2 %.1f (%llu)",
 				limiter_mode_mixes[0] ? (double)limiter_mode_us[0] / limiter_mode_mixes[0] : 0.0, limiter_mode_mixes[0],
 				limiter_mode_mixes[1] ? (double)limiter_mode_us[1] / limiter_mode_mixes[1] : 0.0, limiter_mode_mixes[1],
