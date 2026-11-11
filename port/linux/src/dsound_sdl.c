@@ -1267,6 +1267,10 @@ whatever the route did while either was on */
 static const unsigned long cost_bucket_low[COST_BUCKETS] = { 0, 1, 4, 8, 12, 16, 24 };
 static unsigned long long cost_us[2][COST_BUCKETS], cost_mixes[2][COST_BUCKETS];
 static unsigned long last_mix_voices;
+/* (wall, microseconds, the whole run) mix()'s stages: the voices, the
+buffers and tails, NGS's update, the limiter (the thread's cost a mix less
+these: SDL's and the device's part of a call) */
+static unsigned long long stage_us[4], stage_mixes;
 /* the call before's: its state, voices, and the run clock at its start */
 static int cost_previous_state = -1;
 static unsigned long cost_previous_voices;
@@ -1709,9 +1713,16 @@ static void mix(float *output, unsigned long frames)
 		}
 		stream = next;
 	}
+#ifdef HALO_VITA
+	unsigned long long stage_mark = statistics_now();
+
+	stage_us[0] += stage_mark - started;
+#endif
 	mix_buffers(output, frames);
 	fade_tails_mix(output, frames);
 #ifdef HALO_VITA
+	stage_us[1] += statistics_now() - stage_mark;
+	stage_mark = statistics_now();
 	if (ngs.active)
 	{
 		/* NGS's granule, outside the lock (the game's threads never wait for
@@ -1744,8 +1755,14 @@ static void mix(float *output, unsigned long frames)
 	statistics_voices += voices;
 #ifdef HALO_VITA
 	last_mix_voices = voices;
+	stage_us[2] += statistics_now() - stage_mark;
+	stage_mark = statistics_now();
 #endif
 	limit(&output_limiter, output, frames);
+#ifdef HALO_VITA
+	stage_us[3] += statistics_now() - stage_mark;
+	stage_mixes++;
+#endif
 	{
 		/* (debug) HALO_AUDIO_DUMP=<file>: the mix as it goes to the device,
 		raw 32-bit float stereo at 48 kHz, for listening to and measuring
@@ -2487,6 +2504,10 @@ VOID WINAPI DirectSoundDoWork(void)
 							(double)cost_us[state][bucket] / (double)cost_mixes[state][bucket], cost_mixes[state][bucket]);
 			}
 			platform_log("sound mixer cost (its thread's us a mix by voices playing, mixes): %s", line);
+			if (stage_mixes)
+				platform_log("sound mixer stages (wall us a mix, the run): voices %.0f, buffers+tails %.0f, NGS update %.0f, "
+					"limiter %.0f (%llu mixes)", (double)stage_us[0] / stage_mixes, (double)stage_us[1] / stage_mixes,
+					(double)stage_us[2] / stage_mixes, (double)stage_us[3] / stage_mixes, stage_mixes);
 		}
 #endif
 		calls = 0;
