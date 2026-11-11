@@ -368,6 +368,17 @@ H2_ALIGN static unsigned long property_find(struct h2_cache *cache, long const *
 	return 0;
 }
 
+/* a style's special movement (0x4C, a block of longs: its first; NONE: empty) */
+H2_ALIGN static long style_special_movement(struct h2_cache *cache, struct h2_cache_tag const *style)
+{
+	long count = 0;
+	unsigned long elements = 0;
+
+	if (h2_cache_block(cache, style->address + 0x4C, 4, &count, &elements) && count > 0)
+		return (long)h2_cache_read32(cache, elements);
+	return NONE;
+}
+
 /* this engine's actor type for Halo 2's (its first 16 are this engine's) */
 static short ce_actor_type(short h2_type)
 {
@@ -2275,6 +2286,7 @@ struct rt_order
 {
 	char name[32];
 	short style;          /* (its style: the scenario's style palette's, NONE) */
+	long special;         /* (its special movement 0x6C: the block's first long, NONE: empty) */
 	unsigned long flags;
 	short force_status;   /* (Force combat status: 0 none, .. 4 combat: its actors' least) */
 	short follow_squad;   /* (NONE) */
@@ -2336,16 +2348,36 @@ struct rt_nav_link
 };
 
 /* (a pathfinding hint a route may take between sectors no link joins, 0x14 each
-at pathfinding data 0x38: type, next, 8 shorts. Jump link (1): vertices 0 1 the
-top edge, 2 3 the bottom one. Hoist link (5): 0 a sector, vertices 1 the bottom,
-2 the top, 3 the facing; 4 its height, 2 or 4) */
-enum { RT_HOP_JUMP = 1, RT_HOP_HOIST = 5 };
+at pathfinding data 0x38: type, next, 8 shorts. Jump link (1, a wall jump 6):
+vertices 0 1 the top edge, 2 3 the bottom one, byte 0x0C its flags, 0x0D the
+jump heights it takes (bit 0 down, 1 step, 2 crouch, 3 stand, 4 storey, 5 tower),
+0x0E the sector it lands in. Hoist link (5): 0 the sector on top, vertices 1 the
+bottom, 2 the top, 3 the facing; byte 0x0C its height, bit 0 step, 1 crouch, 2
+stand. Halo 2 (path.cpp 0x272020) takes a hint from the sector that owns it
+only: a jump goes down, a hoist up) */
+enum { RT_HOP_JUMP = 1, RT_HOP_HOIST = 5, RT_HOP_WALL_JUMP = 6 };
 
 struct rt_nav_hop
 {
 	long from, to, next;
 	real_point3d a, e;
 	short type;
+	unsigned char hint_type;  /* (the hint's: 1 jump, 5 hoist, 6 wall jump) */
+	unsigned char flags;      /* (byte 0x0C: a hoist's height bits) */
+	unsigned char heights;    /* (byte 0x0D: a jump's height bits) */
+};
+
+/* what an actor's route may take (Halo 2's path settings, unknown_1f9240.cpp
+0x1f9240): the hint types (bit k: type k; bit 0 the sectors' own links), the
+jump heights (a mask; any: its jump height is infinite) and its movement hints
+(0x400 hoist step, 0x800 hoist crouch, 0x1000 hoist stand) */
+struct rt_path_settings
+{
+	unsigned long hint_types;
+	unsigned long jump_heights;
+	boolean jump_any;
+	unsigned long movement_hints;
+	real radius;              /* (its pathfinding radius: movement properties 0x04) */
 };
 
 struct rt_nav
@@ -2355,9 +2387,13 @@ struct rt_nav
 	long *first_hop;
 	struct rt_nav_hop *hops;
 	boolean use_hops;         /* (a route on foot: not a driver's) */
+	boolean filter_hops;      /* (and only the hops its actor's settings allow) */
+	boolean foot_rules_old;   /* (HALO_H2_FOOT_RULES_OLD=1: a route on foot crosses no link narrower than 1 wu, as before) */
+	struct rt_path_settings settings;
 	long search_limit;        /* (sectors a search may take, then the nearest reached; 0: all) */
 	unsigned char kinds[64];  /* (the last route's: a hop's type at its take-off) */
 	long *first_link;
+	unsigned short *sector_flags; /* (bit 0: a sector a route may enter - path.cpp 0x271630) */
 	struct rt_nav_link *links;
 	real_point3d *vertices;
 	float *bounds;            /* each sector's x0 y0 x1 y1 z0 z1 */
@@ -2397,7 +2433,7 @@ static void nav_grid_make(struct rt_nav *n);
 H2_ALIGN static void flood_read(struct h2_cache *cache);
 H2_ALIGN static void flood_feign_read(struct h2_cache *cache);
 static void flood_ready(void);
-static void foot_route_search(struct rt_nav *n, struct rt_route *r, real_point3d const *from);
+static void foot_route_search(long actor_index, struct rt_nav *n, struct rt_route *r, real_point3d const *from);
 static boolean flier_line_blocked(real_point3d const *from, real_vector3d const *line, long ignore);
 
 /* a blocking cs_ function's action (command_script_action_evaluate): the
@@ -2605,8 +2641,15 @@ static struct
 	struct { boolean used; short team; short count; real_point3d center; } clumps[RT_MAXIMUM_ACTORS];
 	/* (h2_ai_behaviour_enabled) the scenario's style palette and the characters' own styles: each style's five
 	behaviour bitfields (bit n: the behaviour of retail index n, re/behaviour names 0x46f0c8) */
-	struct { unsigned long bits[5]; boolean valid; } styles[16];
+	struct { unsigned long bits[5]; boolean valid; long special; } styles[16];
 	struct { char name[40]; unsigned long bits[5]; boolean valid; } character_styles[64];
+	/* (the path settings of each character, by name: its own style's special
+	movement (style 0x4C, a block of longs: bit 0 jump, 1 climb, 2 vault, 3
+	mount, 4 hoist, 5 wall jump; NONE: no style), its movement properties' jump
+	height (0x1A: 0 none, 1 down, 2 step, 3 crouch, 4 stand, 5 storey, 6 tower,
+	7 infinite) and movement hints (0x1C)) */
+	struct { char name[40]; long special; short jump_height; unsigned long movement_hints; real radius; } path_characters[96];
+	short path_character_count;
 	short character_style_count;
 	/* (h2_ai_danger_values) the AI globals' dangers: broadly facing, shooting near, shooting at, extremely close,
 	shield damage, extended shield damage, body damage, extended body damage */
@@ -3799,6 +3842,14 @@ H2_ALIGN void h2_ai_map_loaded(
 					rt.orders[i].follow_squad = get16(order + 0x4E);
 					rt.orders[i].follow_radius = getf(order + 0x50);
 				}
+				{
+					long special_count = 0;
+					unsigned long specials = 0;
+
+					rt.orders[i].special = NONE;
+					if (h2_cache_block(cache, elements + H2_ORDER_SIZE * i + 0x6C, 4, &special_count, &specials) && special_count > 0)
+						rt.orders[i].special = (long)read32(cache, specials);
+				}
 				for (set = 0; set < 2; set++)
 				if (h2_cache_block(cache, elements + H2_ORDER_SIZE * i + (set ? 0x5C : 0x54), 8, &area_count, &areas) &&
 					h2_cache_block(cache, scenario.address + H2S_ZONES, H2_ZONE_SIZE, &zone_count, &zones))
@@ -4091,10 +4142,12 @@ H2_ALIGN void h2_ai_map_loaded(
 					for (b = 0; b < 5; b++)
 						rt.styles[k].bits[b] = read32(cache, t.address + 0x38 + 4 * b);
 					rt.styles[k].valid = TRUE;
+					rt.styles[k].special = style_special_movement(cache, &t);
 				}
 			}
 		}
 		rt.character_style_count = 0;
+		rt.path_character_count = 0;
 		for (k = 0; k < count && rt.character_style_count < (short)NUMBEROF(rt.character_styles); k++)
 		{
 			struct h2_cache_tag t, st;
@@ -4103,6 +4156,41 @@ H2_ALIGN void h2_ai_map_loaded(
 
 			if (!h2_cache_tag_get(cache, k, &t) || t.group_tag != 'char')
 				continue;
+			/* (its path settings: its own style - not its parent's, 0x1f9240 reads the
+			character's -, the movement properties up its chain) */
+			if (rt.path_character_count < (short)NUMBEROF(rt.path_characters))
+			{
+				long own = h2_cache_tag_from_handle(cache, read32(cache, t.address + 0x1C + 4)), chain[MAXIMUM_INHERITANCE], at = k;
+				short chain_length = 0;
+				unsigned long movement;
+				struct h2_cache_tag ot;
+
+				while (at != NONE && chain_length < MAXIMUM_INHERITANCE)
+				{
+					struct h2_cache_tag pt;
+					short q;
+
+					for (q = 0; q < chain_length && chain[q] != at; q++)
+						;
+					if (q < chain_length || !h2_cache_tag_get(cache, at, &pt) || pt.group_tag != 'char')
+						break;
+					chain[chain_length++] = at;
+					at = h2_cache_reference(cache, pt.address + H2C_PARENT);
+				}
+				movement = property_find(cache, chain, chain_length, H2C_MOVEMENT, H2C_MOVEMENT_SIZE);
+				snprintf(rt.path_characters[rt.path_character_count].name, sizeof(rt.path_characters[0].name), "%s",
+					last_part(h2_cache_tag_name(cache, k)));
+				rt.path_characters[rt.path_character_count].special = own != NONE && h2_cache_tag_get(cache, own, &ot) && ot.group_tag == 'styl' ?
+					(style_special_movement(cache, &ot) == NONE ? 0 : (long)((unsigned long)style_special_movement(cache, &ot) << 1)) : 0xFF;
+				rt.path_characters[rt.path_character_count].jump_height = movement ? (short)(h2_cache_read32(cache, movement + 0x18) >> 16) : 0;
+				rt.path_characters[rt.path_character_count].movement_hints = movement ? h2_cache_read32(cache, movement + 0x1C) : 0;
+				rt.path_characters[rt.path_character_count].radius = readf_or(cache, movement ? movement + 0x04 : 0, 0.25f);
+				if (getenv("HALO_H2_AI_DEBUG"))
+					platform_log("h2 ai: path settings %s: special %lx jump height %d hints %lx", rt.path_characters[rt.path_character_count].name,
+						(unsigned long)rt.path_characters[rt.path_character_count].special, (int)rt.path_characters[rt.path_character_count].jump_height,
+						rt.path_characters[rt.path_character_count].movement_hints);
+				rt.path_character_count++;
+			}
 			for (depth = 0; depth < 4 && c != NONE && style == NONE; depth++)
 			{
 				struct h2_cache_tag ct;
@@ -10652,7 +10740,7 @@ H2_ALIGN void h2_ai_actor_output(
 					struct rt_route *r = rt.routes[absolute];
 
 					r->target = move->move_point;
-					foot_route_search(n, r, &unit->object.position);
+					foot_route_search(actor_index, n, r, &unit->object.position);
 					if (r->count >= 1)
 					{
 						rt.foot_route_until[absolute] = game_time_get() + 60;
@@ -10703,7 +10791,7 @@ H2_ALIGN void h2_ai_actor_output(
 					struct rt_route *r = rt.routes[absolute];
 
 					r->target = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, chosen, struct firing_position_definition)->position;
-					foot_route_search(n, r, &unit->object.position);
+					foot_route_search(actor_index, n, r, &unit->object.position);
 					if (r->count >= 1)
 					{
 						rt.foot_route_until[absolute] = game_time_get() + 240;
@@ -10742,7 +10830,7 @@ H2_ALIGN void h2_ai_actor_output(
 					struct rt_route *r = rt.routes[absolute];
 
 					r->target = prop->body_position;
-					foot_route_search(n, r, &unit->object.position);
+					foot_route_search(actor_index, n, r, &unit->object.position);
 					if (r->count >= 1)
 					{
 						rt.foot_route_until[absolute] = game_time_get() + 90;
@@ -10803,7 +10891,7 @@ H2_ALIGN void h2_ai_actor_output(
 						struct rt_route *r = rt.routes[absolute];
 
 						r->target = TAG_BLOCK_GET_ELEMENT(&encounter->firing_positions, chosen, struct firing_position_definition)->position;
-						foot_route_search(n, r, &unit->object.position);
+						foot_route_search(actor_index, n, r, &unit->object.position);
 						if (r->count > 1)
 						{
 							rt.foot_route_until[absolute] = game_time_get() + 240;
@@ -10886,7 +10974,7 @@ H2_ALIGN void h2_ai_actor_output(
 					struct rt_route *r = rt.routes[absolute];
 
 					r->target = actor->control.path.destination.point;
-					foot_route_search(n, r, &unit->object.position);
+					foot_route_search(actor_index, n, r, &unit->object.position);
 					if (r->count > 1)
 					{
 						rt.foot_route_until[absolute] = game_time_get() + 150;
@@ -13300,6 +13388,7 @@ static void nav_free(struct rt_nav *n)
 	free(n->parent);
 	free(n->heap);
 	free(n->state);
+	free(n->sector_flags);
 	free(n);
 }
 
@@ -13364,7 +13453,9 @@ H2_ALIGN static void nav_read(struct h2_cache *cache)
 		n->parent = malloc(sizeof(long) * (size_t)sector_count);
 		n->heap = malloc(sizeof(long) * (size_t)sector_count);
 		n->state = malloc((size_t)sector_count);
-		if (!n->first_link || !n->links || !n->vertices || !n->bounds || !n->cost || !n->parent || !n->heap || !n->state)
+		n->sector_flags = malloc(sizeof(unsigned short) * (size_t)sector_count);
+		if (!n->sector_flags ||
+			!n->first_link || !n->links || !n->vertices || !n->bounds || !n->cost || !n->parent || !n->heap || !n->state)
 		{
 			nav_free(n);
 			continue;
@@ -13374,6 +13465,7 @@ H2_ALIGN static void nav_read(struct h2_cache *cache)
 			unsigned char const *p = h2_cache_at(cache, sectors + 8 * (unsigned long)k, 8);
 
 			n->first_link[k] = p ? (long)get32(p + 4) : -1;
+			n->sector_flags[k] = p ? (unsigned short)get16(p) : 0;
 		}
 		for (k = 0; k < link_count; k++)
 		{
@@ -13420,6 +13512,7 @@ H2_ALIGN static void nav_read(struct h2_cache *cache)
 		{
 			long hint_count = 0, hop_room = 0, h;
 			unsigned long hints = 0;
+			boolean hops_old = getenv("HALO_H2_HOPS_OLD") != NULL;
 
 			n->first_hop = malloc(sizeof(long) * (size_t)sector_count);
 			if (n->first_hop)
@@ -13430,7 +13523,7 @@ H2_ALIGN static void nav_read(struct h2_cache *cache)
 				{
 					unsigned char const *p = h2_cache_at(cache, hints + 0x14 * (unsigned long)h, 0x14);
 
-					if (p && (get16(p) == RT_HOP_JUMP || get16(p) == RT_HOP_HOIST))
+					if (p && (get16(p) == RT_HOP_JUMP || get16(p) == RT_HOP_WALL_JUMP || get16(p) == RT_HOP_HOIST))
 						hop_room += 2;
 				}
 				n->hops = hop_room ? malloc(sizeof(*n->hops) * (size_t)hop_room) : NULL;
@@ -13441,7 +13534,7 @@ H2_ALIGN static void nav_read(struct h2_cache *cache)
 					real_point3d bottom, top;
 					long sectors_of[2];
 
-					if (type == RT_HOP_JUMP)
+					if (type == RT_HOP_JUMP || type == RT_HOP_WALL_JUMP)
 					{
 						long v[4];
 						short q;
@@ -13472,11 +13565,14 @@ H2_ALIGN static void nav_read(struct h2_cache *cache)
 					sectors_of[0] = nav_locate(n, &top), sectors_of[1] = nav_locate(n, &bottom);
 					if (sectors_of[0] == NONE || sectors_of[1] == NONE || sectors_of[0] == sectors_of[1])
 						continue;
-					/* (a jump goes down; a hoist goes up, and down) */
+					/* (a jump goes down; a hoist goes up - Halo 2's only way: before, a hoist
+					was also taken down as a jump, HALO_H2_HOPS_OLD=1) */
+					if (type != RT_HOP_HOIST || hops_old)
 					{
 						struct rt_nav_hop *hop = &n->hops[n->hop_count];
 
 						hop->from = sectors_of[0], hop->to = sectors_of[1], hop->a = top, hop->e = bottom, hop->type = RT_HOP_JUMP;
+						hop->hint_type = (unsigned char)(type == RT_HOP_HOIST ? RT_HOP_JUMP : type), hop->flags = p[0x0C], hop->heights = type == RT_HOP_HOIST ? 0xFF : p[0x0D];
 						hop->next = n->first_hop[hop->from], n->first_hop[hop->from] = n->hop_count++;
 					}
 					if (type == RT_HOP_HOIST)
@@ -13484,8 +13580,12 @@ H2_ALIGN static void nav_read(struct h2_cache *cache)
 						struct rt_nav_hop *hop = &n->hops[n->hop_count];
 
 						hop->from = sectors_of[1], hop->to = sectors_of[0], hop->a = bottom, hop->e = top, hop->type = RT_HOP_HOIST;
+						hop->hint_type = RT_HOP_HOIST, hop->flags = p[0x0C], hop->heights = 0;
 						hop->next = n->first_hop[hop->from], n->first_hop[hop->from] = n->hop_count++;
 					}
+					if (getenv("HALO_H2_AI_DEBUG"))
+						platform_log("h2 ai: bsp %ld hint %ld type %d flags %02x heights %02x sector %d from %.1f %.1f %.1f to %.1f %.1f %.1f", b, h, (int)type,
+							(unsigned)p[0x0C], (unsigned)p[0x0D], (int)(type == RT_HOP_HOIST ? get16(p + 4) : get16(p + 0x0E)), top.x, top.y, top.z, bottom.x, bottom.y, bottom.z);
 				}
 			}
 			if (HALO_ENV_ONCE("HALO_H2_AI_DEBUG"))
@@ -13501,7 +13601,16 @@ H2_ALIGN static void nav_read(struct h2_cache *cache)
 					hinted++;
 				by_flag[n->links[k].flags & 15]++;
 			}
-			platform_log("h2 ai: bsp %ld: %ld links hinted; flags 0-3 %ld %ld %ld %ld", b, hinted, by_flag[0], by_flag[1], by_flag[2], by_flag[3]);
+			long narrow = 0, closed = 0;
+
+			for (k = 0; k < link_count; k++)
+				narrow += (n->links[k].flags & 0x80) != 0;
+			long steps = 0;
+
+			for (k = 0; k < sector_count; k++)
+				closed += !(n->sector_flags[k] & 1), steps += (n->sector_flags[k] & 0x1000) != 0;
+			platform_log("h2 ai: bsp %ld: %ld links hinted; flags 0-3 %ld %ld %ld %ld; %ld links of flag 0x80, %ld sectors without bit 0, %ld steps", b, hinted,
+				by_flag[0], by_flag[1], by_flag[2], by_flag[3], narrow, closed, steps);
 		}
 		platform_log("h2 ai: bsp %ld: navigation mesh of %ld sectors (%ld broken rings), %ld links, %ld vertices", b, sector_count, broken,
 			link_count, vertex_count);
@@ -13730,6 +13839,7 @@ static short nav_path_search(struct rt_nav *n, real_point3d const *from, real_po
 	real_point3d end = *to;
 	long taken = 0;
 	short count = 0, crossed_count = 0, q;
+	boolean cut_short = FALSE;
 
 	if (start == NONE || goal == NONE)
 		return 0;
@@ -13745,7 +13855,10 @@ static short nav_path_search(struct rt_nav *n, real_point3d const *from, real_po
 		real_point3d here, goal_center;
 
 		if (n->search_limit && ++taken > n->search_limit)
+		{
+			cut_short = TRUE;
 			break;
+		}
 
 		/* (a linear pick: the meshes' open sets stay small) */
 		nav_center(n, goal, &goal_center);
@@ -13789,7 +13902,23 @@ static short nav_path_search(struct rt_nav *n, real_point3d const *from, real_po
 					continue;
 				nav_link_ends(n, current, ring[q], &a, &e);
 				length = (real)sqrt((a.x - e.x) * (a.x - e.x) + (a.y - e.y) * (a.y - e.y));
-				if (length < width || fabsf(a.z - e.z) > 2.0f)
+				/* (on foot, Halo 2's rules (path.cpp 0x271630): a sector whose flags
+				lack bit 0 (walkable) is not entered, nor a step sector (0x1000) from
+				another; an edge of flag 0x80 narrower than the
+				actor's diameter (its pathfinding radius, at least 0.2) is not
+				crossed; any other is. A driver's: no link narrower than its
+				vehicle, nor one 2 wu out of level) */
+				if (n->use_hops && !n->foot_rules_old)
+				{
+					real diameter = 2.0f * MAX(0.2f, n->settings.radius);
+
+					if (!(n->sector_flags[other] & 1) || ((n->sector_flags[current] & 0x1000) && (n->sector_flags[other] & 0x1000)) || ((l->flags & 0x80) &&
+						(a.x - e.x) * (a.x - e.x) + (a.y - e.y) * (a.y - e.y) + (a.z - e.z) * (a.z - e.z) < diameter * diameter))
+					{
+						continue;
+					}
+				}
+				else if (length < width || fabsf(a.z - e.z) > 2.0f)
 					continue;
 				nav_center(n, other, &there);
 				cost = n->cost[current] + (real)sqrt((there.x - here.x) * (there.x - here.x) + (there.y - here.y) * (there.y - here.y));
@@ -13816,6 +13945,26 @@ static short nav_path_search(struct rt_nav *n, real_point3d const *from, real_po
 
 				if (n->state[hop->to] == 2)
 					continue;
+				/* (path.cpp 0x272020: the hint's type in the actor's settings; a jump
+				of a height it takes - or any, an infinite jumper's; a hoist of a
+				height its movement hints have) */
+				if (n->filter_hops)
+				{
+					struct rt_path_settings const *ps = &n->settings;
+
+					if (!n->foot_rules_old && (n->sector_flags[current] & 0x1000) && (n->sector_flags[hop->to] & 0x1000))
+						continue;
+
+					if (!(ps->hint_types & (1UL << hop->hint_type)))
+						continue;
+					if (hop->hint_type != RT_HOP_HOIST && !ps->jump_any && !(ps->jump_heights & hop->heights))
+						continue;
+					if (hop->hint_type == RT_HOP_HOIST && !(((ps->movement_hints & 0x400) && (hop->flags & 1)) ||
+						((ps->movement_hints & 0x800) && (hop->flags & 2)) || ((ps->movement_hints & 0x1000) && (hop->flags & 4))))
+					{
+						continue;
+					}
+				}
 				cost = n->cost[current] + 2.0f + (real)sqrt((hop->a.x - here.x) * (hop->a.x - here.x) + (hop->a.y - here.y) * (hop->a.y - here.y)) +
 					(real)sqrt((hop->a.x - hop->e.x) * (hop->a.x - hop->e.x) + (hop->a.y - hop->e.y) * (hop->a.y - hop->e.y));
 				if (n->state[hop->to] == 1 && cost >= n->cost[hop->to])
@@ -13834,6 +13983,12 @@ static short nav_path_search(struct rt_nav *n, real_point3d const *from, real_po
 	route's end) */
 	if (current != goal)
 	{
+		/* (on foot, a goal no search reaches has no route - Halo 2's path,
+		0x270930, ends at the nearest node only within the destination's
+		radius: a Marine whose position no route reaches stays. A search
+		cut short by its limit - the Vita's - still walks the nearest) */
+		if (n->use_hops && !n->foot_rules_old && !cut_short)
+			return 0;
 		if (closest == NONE || closest == start)
 			return 0;
 		goal = closest;
@@ -13916,7 +14071,56 @@ static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d c
 most so many a tick, and fewer on the Vita tier (the harness: 18-23 us a search,
 the worst 250 us, 11 in a tick; x60 on the Vita, whose Outskirts tick is 31 ms):
 one past its share gets no route and asks again when its actor's turn comes */
-static void foot_route_search(struct rt_nav *n, struct rt_route *r, real_point3d const *from)
+/* an actor's path settings (Halo 2's 0x1f9240): its character's own style's
+special movement (no style: every hint type), cut by its squad's order's special
+movement, else that order's style's; the sectors' own links always; the jump
+heights below its character's jump height; its movement hints. (A command
+script's style, 0x1f9240's first cut, is not read: this engine's command
+scripts carry none.) FALSE: no Halo 2 character - every hop allowed */
+static boolean actor_path_settings(long actor_index, struct rt_path_settings *settings)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+	char const *name;
+	short c, e, squad, order;
+	long special = NONE;
+
+	settings->hint_types = 0xFF, settings->jump_heights = 0xFF, settings->jump_any = TRUE, settings->movement_hints = 0xFFFFFFFF;
+	settings->radius = 0.25f;
+	if (actor->meta.definition_index == NONE || getenv("HALO_H2_HOPS_OLD"))
+		return FALSE;
+	name = tag_get_name(actor->meta.definition_index);
+	name = strncmp(name, "h2\\ai\\", 6) ? name : name + 6;
+	for (c = 0; c < rt.path_character_count && strcmp(rt.path_characters[c].name, name); c++)
+		;
+	if (c >= rt.path_character_count)
+		return FALSE;
+	settings->hint_types = (unsigned long)rt.path_characters[c].special;
+	e = actor->meta.encounter_index != NONE ? (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(actor->meta.encounter_index) : NONE;
+	squad = e >= 0 && e < 128 && actor->meta.squad_index >= 0 && actor->meta.squad_index < MAXIMUM_SQUADS_PER_ENCOUNTER_H2 ?
+		rt.squad_of[e][actor->meta.squad_index] : NONE;
+	order = squad != NONE && squad < rt.squad_count ? rt.squads[squad].order : NONE;
+	if (order != NONE && order < rt.order_count)
+	{
+		special = rt.orders[order].special;
+		if (special == NONE && rt.orders[order].style >= 0 && rt.orders[order].style < (short)NUMBEROF(rt.styles) && rt.styles[rt.orders[order].style].valid)
+			special = rt.styles[rt.orders[order].style].special;
+		if (special != NONE)
+			settings->hint_types &= (unsigned long)special << 1;
+	}
+	settings->hint_types |= 1;
+	settings->jump_heights = 0;
+	settings->jump_any = FALSE;
+	if (rt.path_characters[c].jump_height > 0)
+	{
+		settings->jump_heights = (1UL << MIN(rt.path_characters[c].jump_height, 6)) - 1;
+		settings->jump_any = rt.path_characters[c].jump_height >= 7;
+	}
+	settings->movement_hints = rt.path_characters[c].movement_hints;
+	settings->radius = rt.path_characters[c].radius;
+	return TRUE;
+}
+
+static void foot_route_search(long actor_index, struct rt_nav *n, struct rt_route *r, real_point3d const *from)
 {
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 	boolean tight = TRUE;
@@ -13942,11 +14146,28 @@ static void foot_route_search(struct rt_nav *n, struct rt_route *r, real_point3d
 	r->index = 0;
 	r->failed = FALSE;
 	n->use_hops = TRUE;
+	n->filter_hops = actor_path_settings(actor_index, &n->settings);
+	n->foot_rules_old = getenv("HALO_H2_FOOT_RULES_OLD") != NULL;
 	n->search_limit = tight ? 96 : 0;
 	r->count = nav_path(n, from, &r->target, 1.0f, r->points, RT_ROUTE_POINTS);
 	n->search_limit = 0;
 	n->use_hops = FALSE;
+	n->filter_hops = FALSE;
 	memcpy(r->kinds, n->kinds, sizeof(r->kinds));
+	/* (HALO_H2_ROUTE_LOG=1: each foot route, its points and hops) */
+	if (HALO_ENV_ONCE("HALO_H2_ROUTE_LOG"))
+	{
+		char line[1024];
+		int at = 0;
+		short q;
+
+		for (q = 0; q < r->count && at < (int)sizeof(line) - 48; q++)
+			at += snprintf(line + at, sizeof(line) - (size_t)at, " %.1f,%.1f,%.1f%s", r->points[q].x, r->points[q].y, r->points[q].z,
+				q < 64 && r->kinds[q] ? (r->kinds[q] == RT_HOP_HOIST ? "H" : "J") : "");
+		platform_log("h2 ai: route tick %ld actor %x types %lx jumps %lx hints %lx from %.1f %.1f %.1f to %.1f %.1f %.1f:%s", (long)game_time_get(),
+			(unsigned)actor_index, n->settings.hint_types, n->settings.jump_heights, n->settings.movement_hints, from->x, from->y, from->z,
+			r->target.x, r->target.y, r->target.z, r->count ? line : " none");
+	}
 }
 
 /* (h2_scripts.c's vehicle_load_magic) the vehicles of the list carried by
