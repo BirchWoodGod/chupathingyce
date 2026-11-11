@@ -2038,7 +2038,8 @@ struct aiming_memo_entry
 	real_quaternion rotation[MAXIMUM_NODES_PER_ANIMATION];
 	real_vector3d translation[MAXIMUM_NODES_PER_ANIMATION];
 };
-static struct aiming_memo_entry *aiming_memo;
+/* (static, not the C heap's: the Vita's C heap is the tight one) */
+static struct aiming_memo_entry aiming_memo[AIMING_MEMO_ENTRIES];
 static struct aiming_memo_entry *aiming_memo_record;
 static unsigned long aiming_memo_census[4]; /* asked, kept answers used, compared, different */
 
@@ -2130,9 +2131,6 @@ void aiming_screen_apply(
 			unsigned long yaw_bits, pitch_bits, slot;
 			struct aiming_memo_entry *entry;
 
-			if (!aiming_memo)
-				aiming_memo = (struct aiming_memo_entry *)calloc(AIMING_MEMO_ENTRIES, sizeof(*aiming_memo));
-			if (aiming_memo)
 			{
 				memcpy(&yaw_bits, &yaw, sizeof(yaw_bits));
 				memcpy(&pitch_bits, &pitch, sizeof(pitch_bits));
