@@ -5925,8 +5925,23 @@ static long active_garbage_limit(
 	long limit_per_16_players)
 {
 	long player_count = player_data ? player_data->actual_count : 0;
+	/* (perf/vita-preset-cuts) HALO_GARBAGE_SCALE, 1 (the Xbox's amounts) down to 0.2: the dead and dropped
+	things kept while a player is near (bodies, spent weapons) are collected from this fraction of the
+	Xbox's trigger and target on - 50 and 30 active - when no player sees them; a body in view stays */
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen;
+	static real scale = 1.f;
 
-	return limit_per_16_players * MAX(16, player_count) / 16;
+	if (seen != halo_settings_generation + 1)
+	{
+		const char *setting = getenv("HALO_GARBAGE_SCALE");
+
+		seen = halo_settings_generation + 1;
+		scale = setting && *setting ? (real)atof(setting) : 1.f;
+		if (scale < 0.2f || scale > 1.f)
+			scale = 1.f;
+	}
+	return (long)(limit_per_16_players * scale * MAX(16, player_count) / 16);
 }
 
 /* port: whether a collection of active garbage may be tried
