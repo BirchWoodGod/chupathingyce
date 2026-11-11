@@ -61,6 +61,15 @@ int steam_net_http_open(struct steam_http *http, const char *base_url, char *err
 	return 0;
 }
 
+/* (steam_job.c's CM directory, phase 2: no network either) */
+int posix_https_get(const char *url, const char *user_agent, char *body, int capacity, char *error, int error_size)
+{
+	(void)url, (void)user_agent, (void)body, (void)capacity;
+	if (error && error_size > 0)
+		error[0] = 0;
+	return -1;
+}
+
 static const uint8_t fuzz_key[32] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
 	24, 25, 26, 27, 28, 29, 30, 31, 32 };
 
