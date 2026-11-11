@@ -1407,7 +1407,7 @@ unsigned long long vita_host_time_us(void);
 int halo_lines_profile_enabled(void);
 static unsigned long long particles_split_us[4];
 static unsigned long particles_split_timed, particles_split_live, particles_split_slots, particles_split_calls;
-static unsigned long particles_split_physics_timed;
+static unsigned long particles_split_physics_timed, particles_split_structure, particles_split_water;
 
 static void particles_split_report(void)
 {
@@ -1415,15 +1415,18 @@ static void particles_split_report(void)
 	double calls = (double)particles_split_calls;
 
 	platform_log("particles-update-split: %.0f live %.0f slots walked a call; us a particle: check+age %.2f frame %.2f "
-		"physics %.2f (%.0f%% of them moved) children %.2f; est. ms a call %.3f",
+		"physics %.2f (%.0f%% of them moved: %.0f%% colliding with the structure, %.0f%% with water) children %.2f; est. ms a call %.3f",
 		particles_split_live / calls, particles_split_slots / calls,
 		particles_split_us[0] / timed, particles_split_us[1] / timed, particles_split_us[2] / timed,
-		100.0 * particles_split_physics_timed / timed, particles_split_us[3] / timed,
+		100.0 * particles_split_physics_timed / timed,
+		particles_split_physics_timed ? 100.0 * particles_split_structure / particles_split_physics_timed : 0.0,
+		particles_split_physics_timed ? 100.0 * particles_split_water / particles_split_physics_timed : 0.0,
+		particles_split_us[3] / timed,
 		(particles_split_us[0] + particles_split_us[1] + particles_split_us[2] + particles_split_us[3]) / timed *
 			(particles_split_live / calls) / 1000.0);
 	memset(particles_split_us, 0, sizeof(particles_split_us));
 	particles_split_timed = particles_split_live = particles_split_slots = particles_split_calls = 0;
-	particles_split_physics_timed = 0;
+	particles_split_physics_timed = particles_split_structure = particles_split_water = 0;
 }
 #endif
 
@@ -1514,6 +1517,14 @@ void particles_update(
 						split_at = split_now;
 						particles_split_physics_timed += !TEST_FLAG(particle->flags, _particle_datum_at_rest_bit) &&
 							particle->object_index == NONE;
+						if (!TEST_FLAG(particle->flags, _particle_datum_at_rest_bit) && particle->object_index == NONE &&
+							definition->physics.index != NONE)
+						{
+							unsigned long physics_flags = point_physics_definition_get(definition->physics.index)->flags;
+
+							particles_split_structure += TEST_FLAG(physics_flags, _point_physics_structure_collisions_bit) != 0;
+							particles_split_water += TEST_FLAG(physics_flags, _point_physics_water_collisions_bit) != 0;
+						}
 					}
 					particle_update_physics(particle_index, dt);
 					if (split_this)
