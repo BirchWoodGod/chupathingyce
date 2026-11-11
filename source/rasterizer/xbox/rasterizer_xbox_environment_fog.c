@@ -913,6 +913,9 @@ void _rasterizer_environment_fog_draw(
 		}
 	}
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	rasterizer_precomputed_draw_done();
+#endif
 	return;
 }
 

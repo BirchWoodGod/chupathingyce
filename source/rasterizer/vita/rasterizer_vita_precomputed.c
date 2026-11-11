@@ -63,9 +63,12 @@ boolean rasterizer_precomputed_dynamic_triangles(unsigned long long key, boolean
 	index_buffer = DYNAMIC_TRIANGLES_INDEX_BUFFER(dynamic_triangle_buffer);
 	if (!index_buffer || !index_buffer->Data)
 		return FALSE;
-	/* (the streams are the bake's: a different buffer is another key) */
-	key = rasterizer_precomputed_key((unsigned long)(size_t)vertex_buffer0->hardware_format, vertex_buffer1,
-		vertex_buffer1 ? (long)(size_t)vertex_buffer1->hardware_format : 0, index_buffer, (unsigned long)key) ^ (key >> 7);
+	/* (the streams are the bake's: another buffer, or one moved, is another key) */
+	key = rasterizer_precomputed_key((unsigned long)((D3DVertexBuffer *)vertex_buffer0->hardware_format)->Data, vertex_buffer1,
+		vertex_buffer1 ? (long)((D3DVertexBuffer *)vertex_buffer1->hardware_format)->Data : 0, index_buffer, (unsigned long)key) ^ (key >> 7);
+	indices = (unsigned short const *)index_buffer->Data +
+		NUMBER_OF_VERTICES_PER_TRIANGLE * (first_triangle_index + dynamic_triangle_buffer->triangle_start_index);
+	halo_precomputed_expect(indices, (unsigned long)(NUMBER_OF_VERTICES_PER_TRIANGLE * triangle_count));
 	{
 		/* (debug) HALO_PRECOMPUTED_TRACE=<call>: ~600 hooks from that call on,
 		each with its pass, outcome and the stage states that moved */
@@ -109,8 +112,6 @@ boolean rasterizer_precomputed_dynamic_triangles(unsigned long long key, boolean
 		return FALSE;
 	}
 replay:
-	indices = (unsigned short const *)index_buffer->Data +
-		NUMBER_OF_VERTICES_PER_TRIANGLE * (first_triangle_index + dynamic_triangle_buffer->triangle_start_index);
 	while (triangle_count > 0)
 	{
 		long local_triangle_count = MIN(triangle_count, RASTERIZER_MAXIMUM_PRIMITIVES_PER_DRAW_COMMAND);
@@ -121,4 +122,10 @@ replay:
 	}
 	halo_precomputed_end();
 	return TRUE;
+}
+
+/* (the end of a hooked draw function, on its plain path) */
+void rasterizer_precomputed_draw_done(void)
+{
+	halo_precomputed_done();
 }

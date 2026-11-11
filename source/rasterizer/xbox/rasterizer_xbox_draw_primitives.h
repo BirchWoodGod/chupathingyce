@@ -100,6 +100,7 @@ unsigned long long rasterizer_precomputed_key(unsigned long pass, void const *sh
 boolean rasterizer_precomputed_dynamic_triangles(unsigned long long key, boolean volatile_draw,
 	long dynamic_triangle_buffer_index, long first_triangle_index, long triangle_count,
 	struct vertex_buffer const *vertex_buffer0, struct vertex_buffer const *vertex_buffer1);
+void rasterizer_precomputed_draw_done(void);
 #endif
 
 #endif // __RASTERIZER_XBOX_DRAW_PRIMITIVES_H

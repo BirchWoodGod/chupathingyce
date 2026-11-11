@@ -44,7 +44,6 @@ Slots are dropped at a BSP switch and at map unload. */
 #define PRECOMPUTED_ENTRIES_PER_LIST 256
 #define PRECOMPUTED_PROBES 8
 #define PRECOMPUTED_SLOTS_DEFAULT 4096
-#define PRECOMPUTED_UNDO_MAX 160
 
 enum
 {
@@ -55,6 +54,8 @@ enum
 	/* never baked: a blend of passes, a render target sampled, the bake failed */
 	_precomputed_slot_refused,
 };
+
+struct precomputed_material;
 
 struct precomputed_slot
 {
@@ -80,6 +81,12 @@ struct precomputed_slot
 	const D3DCOLOR *palette[D3DTSS_MAXSTAGES];
 	DWORD sampler_state[D3DTSS_MAXSTAGES][6];
 	unsigned char texture_bound[D3DTSS_MAXSTAGES];
+	/* (the game's thread, at the draw's record) the Direct3D texture objects
+	the draw bound and their texture cache datum generations: the bitmap
+	the object holds may be evicted and the datum reused (xbox_texture_cache.c
+	halo_texture_cache_object_generation) */
+	const void *texture_object[D3DTSS_MAXSTAGES];
+	unsigned long texture_generation[D3DTSS_MAXSTAGES];
 	/* the vertex constant writes between the hook and the draw */
 	struct
 	{
@@ -87,7 +94,63 @@ struct precomputed_slot
 	} constant_write[PRECOMPUTED_CONSTANT_WRITES];
 	float constant_values[PRECOMPUTED_CONSTANT_REGISTERS][4];
 	struct vgxm_precomputed *baked;
+	struct precomputed_material *material;
 };
+
+/* a material by the caller's key: the stages its program samples, known
+from its first bake. The pre-state hash covers only those stages' texture
+states and textures: what other passes leave on the stages the draw does
+not sample (a light's address modes on stage 1, a model's texture) is no
+part of what it draws, and on a Halo CE level it changed every frame */
+#define PRECOMPUTED_MATERIALS 1024
+#define PRECOMPUTED_LEFTOVERS 64
+/* the device's words a draw may leave besides the states (precomputed_device_word):
+the vertex program, its slot and address, the indices and their base, streams 0-3
+(data, stride, in place), the blend-alpha-single flag, the game's vertex shader
+runtime state (rasterizer_xbox_vertex_shaders_runtime.c: the shader it believes
+is set - a draw sets its own only when that differs - and the packed shaders, 7
+words); then three that are only watched (a draw that changes them is never
+replayed): the simple fragment, the stream attribute register, the custom
+fragment. Words 0-2 and the runtime state are always in the pre-state hash: what
+a draw leaves there depends on them */
+#define PRECOMPUTED_VS_RUNTIME_FIRST 18
+#define PRECOMPUTED_VS_RUNTIME_WORDS 7
+#define PRECOMPUTED_DEVICE_APPLIED 25
+#define PRECOMPUTED_DEVICE_WORDS 28
+struct precomputed_material
+{
+	unsigned long long caller;
+	volatile unsigned char sampled_mask, known;
+	/* the leftovers below are known (a plain draw of the material ended);
+	the material is never replayed (its draw left more words than kept, or
+	wrote vertex constants after its draw call, or a watched device word) */
+	unsigned char leftovers_known, replay_refused;
+	/* the words the draw's own setters change (learned from the plain
+	draws' diffs, growing): the pre-state is what it inherits - the rest */
+	unsigned long written_render[(D3DRS_MAX + 31) / 32];
+	unsigned long written_stage[D3DTSS_MAXSTAGES];
+	unsigned long written_device;
+	unsigned char written_texture, written_palette;
+	unsigned short leftover_count;
+	/* the pre-state hash's state part, kept while the state serial stands */
+	unsigned long prestate_serial;
+	unsigned long long prestate_hash;
+	/* what the draw leaves (the value of every word it writes, as its
+	plain draw left it at the end of the caller's draw function): set again
+	at each replay, so the state after a replay is the state after the
+	Direct3D draw - for the draws that follow, hooked or not
+	(precomputed_leftover_code: kind << 13 | stage << 11 | index) */
+	unsigned short leftover_code[PRECOMPUTED_LEFTOVERS];
+	DWORD leftover_value[PRECOMPUTED_LEFTOVERS];
+};
+
+/* the texture stage states the device reads for a draw (the rest - W
+addressing, anisotropy, coordinate index, colour key - it never does):
+ADDRESSU/V, the filters, the LOD bias, COLORSIGN, ALPHAKILL, the bump
+matrix, BORDERCOLOR, the port's wrap-coordinates word */
+#define PRECOMPUTED_STAGE_STATES_READ ((1UL << 10) | (1UL << 11) | (1UL << 13) | (1UL << 14) | (1UL << 15) | (1UL << 16) | \
+	(1UL << 20) | (1UL << 21) | (1UL << 22) | (1UL << 23) | (1UL << 24) | (1UL << 25) | (1UL << 26) | (1UL << 27) | \
+	(1UL << 29) | (1UL << 31))
 
 struct precomputed_entry
 {
@@ -105,7 +168,8 @@ static struct
 	unsigned long settings_seen;
 	unsigned long slot_count, slot_mask;
 	struct precomputed_slot *slots;
-	unsigned long slots_used;
+	struct precomputed_material *materials;
+	unsigned long slots_used, materials_used;
 	/* (the game's thread) the slot the next draw record bakes into, or
 	checks against; the constant writes logged meanwhile */
 	struct precomputed_slot *pending;
@@ -120,7 +184,7 @@ static struct
 	float check_values[PRECOMPUTED_CONSTANT_REGISTERS][4];
 	/* the pre-state hash, cached while the state serial stands */
 	unsigned long prestate_serial;
-	unsigned long long prestate_hash;
+	unsigned long long prestate_hash, prestate_stage_hash[D3DTSS_MAXSTAGES];
 	int prestate_valid;
 	/* the held list record, its entries appended in the frame's arena */
 	struct render_record *held;
@@ -139,28 +203,36 @@ static struct
 		ring_full, rehashes, evicted;
 	unsigned long check_compared, check_different, check_differences[8], check_constants, check_constants_different;
 	unsigned long check_stale, check_fallback_different, check_logged[8];
+	/* (check mode) the plain draws' leftovers against what the replay sets */
+	unsigned long check_leftovers, check_leftovers_different;
 	unsigned long frames;
 	unsigned long logged_differences;
 	/* (halo_precomputed_structure_bsp_switched, the tick's thread) a flush
 	asked for: done on the game's thread at its next hook */
 	volatile int flush_requested;
 	int last_outcome;
-	/* a plain hooked draw's own leftovers (vita_precomputed.h: the pre-
-	state): the state before it, and after its draw call the words it
-	changed, set back at the next hook where nothing changed them since */
-	int plain_pending;
+	struct precomputed_material *begin_material;
+	/* a plain hooked draw, from its hook to the end of the caller's draw
+	function (halo_precomputed_done): the state before it, to learn what it
+	writes and what it leaves; the hook's index range (a draw record outside
+	it is not the hook's draw); the slot it checks against (check mode) */
+	int plain_open, plain_foreign, plain_tail_constants, plain_drew;
+	const unsigned short *expect_indices;
+	unsigned long expect_count;
+	struct precomputed_slot *check_slot;
 	DWORD before_render_state[D3DRS_MAX];
 	DWORD before_texture_state[D3DTSS_MAXSTAGES][D3DTSS_MAX];
 	D3DBaseTexture *before_textures[D3DTSS_MAXSTAGES];
 	D3DPalette *before_palettes[D3DTSS_MAXSTAGES];
-	struct
-	{
-		unsigned char kind, stage;
-		unsigned short index;
-		DWORD before, after;
-	} undo[PRECOMPUTED_UNDO_MAX];
-	unsigned long undo_count, undos, undo_words;
-	unsigned long nothing_drawn;
+	DWORD before_device[PRECOMPUTED_DEVICE_WORDS];
+	/* leftovers set at the replays (words changed), plain regions ended,
+	materials refused */
+	unsigned long leftover_words, plains_ended, foreign_draws, materials_refused;
+	unsigned long nothing_drawn, texture_moves, orphans, ring_streams, stand_ins;
+	/* (slot eviction, the game's thread) bakes of evicted slots, freed by
+	the worker: it owns the free list */
+	struct vgxm_precomputed *orphan[64];
+	volatile unsigned long orphan_put, orphan_take;
 } pc;
 
 int halo_precomputed_last_outcome(void)
@@ -168,8 +240,10 @@ int halo_precomputed_last_outcome(void)
 	return pc.last_outcome;
 }
 
-static void precomputed_plain_recorded(void);
-static void precomputed_plain_undo(void);
+static BOOL precomputed_slots_make(void);
+static void precomputed_stats_line(unsigned long frames);
+static DWORD precomputed_device_word(int index);
+static void precomputed_plain_end(void);
 static void precomputed_plain_snapshot(void);
 static void precomputed_slot_fill(struct precomputed_slot *slot, const struct render_command *command,
 	const struct vgxm_draw *draw, struct vgxm_precomputed *baked);
@@ -200,10 +274,18 @@ int halo_precomputed_mode(void)
 			pc.slot_count = power;
 			pc.slot_mask = power - 1;
 		}
+		if (mode != pc.mode && pc.slots && pc.mode)
+			precomputed_stats_line(pc.frames % 300 ? pc.frames % 300 : 300);
 		if (mode != pc.mode && pc.slots)
-			platform_log("precomputed draws: mode %d -> %d", pc.mode, mode);
+			platform_log("precomputed draws: mode %d -> %d (since the last line: %lu replays in %lu lists, %lu plain, %lu bakes so far)",
+				pc.mode, mode, pc.replays, pc.lists, pc.normal, pc.bakes);
 		pc.mode = mode;
 		pc.settings_seen = halo_settings_generation ? halo_settings_generation : 1;
+		/* (debug) HALO_PRECOMPUTED_ALLOC=1: the slots allocated with the mode
+		off too, so an A/B of the draw hash has the same memory layout on
+		both sides (uninitialised bytes a vertex format pads with) */
+		if (!mode && getenv("HALO_PRECOMPUTED_ALLOC") && atoi(getenv("HALO_PRECOMPUTED_ALLOC")))
+			precomputed_slots_make();
 	}
 	return pc.mode;
 }
@@ -215,9 +297,10 @@ static BOOL precomputed_slots_make(void)
 	if (pc.slots)
 		return TRUE;
 	pc.slots = lasting_alloc(pc.slot_count * sizeof(*pc.slots), "precomputed slots");
+	pc.materials = lasting_alloc(PRECOMPUTED_MATERIALS * sizeof(*pc.materials), "precomputed materials");
 	for (index = 0; index < 3; index++)
 		pc.arenas[index] = lasting_alloc(PRECOMPUTED_ENTRIES_PER_FRAME * sizeof(struct precomputed_entry), "precomputed entries");
-	if (!pc.slots || !pc.arenas[0] || !pc.arenas[1] || !pc.arenas[2])
+	if (!pc.slots || !pc.materials || !pc.arenas[0] || !pc.arenas[1] || !pc.arenas[2])
 	{
 		platform_log("precomputed draws: no memory for %lu slots: off", pc.slot_count);
 		pc.mode = 0;
@@ -231,6 +314,31 @@ static BOOL precomputed_slots_make(void)
 static int precomputed_pending_draw(void)
 {
 	return pc.pending != NULL;
+}
+
+unsigned long halo_texture_cache_object_generation(const void *hardware_format);
+
+/* (the game's thread) the slot's textures as bound now, and their datum
+generations; whether any datum moved on since */
+static void precomputed_textures_note_bound(struct precomputed_slot *slot)
+{
+	int stage;
+
+	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+	{
+		slot->texture_object[stage] = device.textures[stage];
+		slot->texture_generation[stage] = device.textures[stage] ? halo_texture_cache_object_generation(device.textures[stage]) : 0;
+	}
+}
+
+static BOOL precomputed_textures_moved(const struct precomputed_slot *slot)
+{
+	int stage;
+
+	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+		if (slot->texture_object[stage] && halo_texture_cache_object_generation(slot->texture_object[stage]) != slot->texture_generation[stage])
+			return TRUE;
+	return FALSE;
 }
 
 static int precomputed_slot_ready(const struct precomputed_slot *slot)
@@ -249,31 +357,54 @@ static unsigned long long precomputed_hash64(unsigned long long hash, const void
 	return hash;
 }
 
-static unsigned long long precomputed_prestate_hash(void)
+static unsigned long long precomputed_prestate_hash(struct precomputed_material *material)
 {
 	unsigned long long hash;
-	unsigned long words[D3DTSS_MAXSTAGES * 4 + 8];
+	unsigned long words[D3DTSS_MAXSTAGES * 6 + 8 + 3 + PRECOMPUTED_VS_RUNTIME_WORDS];
+	unsigned long stage_mask = material && material->known ? material->sampled_mask : 0xf;
 	int stage, count = 0;
 
-	if (!pc.prestate_valid || pc.prestate_serial != d3d_state_serial)
+	if (!material)
+		return 0;
+	if (material->prestate_serial != d3d_state_serial || !material->prestate_hash)
 	{
+		/* the render states the draw inherits, and the read states of the
+		stages it samples that it inherits */
+		unsigned long state;
+
 		hash = 1469598103934665603ull;
-		hash = precomputed_hash64(hash, D3D__RenderState, sizeof(DWORD) * D3DRS_MAX);
-		hash = precomputed_hash64(hash, D3D__TextureState, sizeof(DWORD) * D3DTSS_MAXSTAGES * D3DTSS_MAX);
-		pc.prestate_hash = hash;
-		pc.prestate_serial = d3d_state_serial;
-		pc.prestate_valid = 1;
+		for (state = 0; state < D3DRS_MAX; state++)
+			if (!(material->written_render[state / 32] & (1UL << (state % 32))))
+				hash = (hash ^ D3D__RenderState[state]) * 1099511628211ull;
+		for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+		{
+			unsigned long read = PRECOMPUTED_STAGE_STATES_READ & ~material->written_stage[stage];
+
+			if (!(stage_mask & (1UL << stage)))
+				continue;
+			hash = (hash ^ (unsigned long)(stage + 1)) * 1099511628211ull;
+			for (state = 0; state < D3DTSS_MAX; state++)
+				if (read & (1UL << state))
+					hash = (hash ^ D3D__TextureState[stage][state]) * 1099511628211ull;
+		}
+		material->prestate_hash = hash ? hash : 1;
+		material->prestate_serial = d3d_state_serial;
 		pc.rehashes++;
 	}
-	hash = pc.prestate_hash;
+	hash = material->prestate_hash;
 	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
 	{
 		const D3DBaseTexture *texture = device.textures[stage];
 
+		if (!(stage_mask & (1UL << stage)) || (material->written_texture & (1UL << stage)))
+			continue;
+		words[count++] = (unsigned long)stage;
 		words[count++] = texture ? texture->Data : 0;
 		words[count++] = texture ? texture->Format : 0;
 		words[count++] = texture ? texture->Size : 0;
-		words[count++] = device.palettes[stage] ? device.palettes[stage]->Data : 0;
+		words[count++] = texture ? halo_texture_cache_object_generation(texture) : 0;
+		if (!(material->written_palette & (1UL << stage)))
+			words[count++] = device.palettes[stage] ? device.palettes[stage]->Data : 0;
 	}
 	words[count++] = device.render_target ? device.render_target->Data : 0;
 	words[count++] = device.depth_stencil ? device.depth_stencil->Data : 0;
@@ -283,7 +414,42 @@ static unsigned long long precomputed_prestate_hash(void)
 	words[count++] = (unsigned long)(size_t)custom_fragment_current.body;
 	words[count++] = (unsigned long)device_sky_depth;
 	words[count++] = (unsigned long)device.base_vertex_index;
+	{
+		/* (always: a draw sets its vertex shader only when the game's belief
+		differs - what it leaves depends on both) */
+		int word;
+
+		words[count++] = precomputed_device_word(0);
+		words[count++] = precomputed_device_word(1);
+		words[count++] = precomputed_device_word(2);
+		for (word = 0; word < PRECOMPUTED_VS_RUNTIME_WORDS; word++)
+			words[count++] = precomputed_device_word(PRECOMPUTED_VS_RUNTIME_FIRST + word);
+	}
 	return precomputed_hash64(hash, words, count * sizeof(words[0]));
+}
+
+/* ---------- the materials (by the caller's key) */
+
+static struct precomputed_material *precomputed_material_find(unsigned long long caller)
+{
+	unsigned long index = (unsigned long)(caller ^ (caller >> 23)) & (PRECOMPUTED_MATERIALS - 1), probe;
+
+	for (probe = 0; probe < PRECOMPUTED_PROBES; probe++, index = (index + 1) & (PRECOMPUTED_MATERIALS - 1))
+	{
+		struct precomputed_material *material = &pc.materials[index];
+
+		if (material->caller == caller)
+			return material;
+		if (!material->caller)
+		{
+			material->caller = caller;
+			material->known = 0;
+			material->sampled_mask = 0xf;
+			pc.materials_used++;
+			return material;
+		}
+	}
+	return NULL;
 }
 
 /* ---------- the slots */
@@ -320,9 +486,20 @@ static struct precomputed_slot *precomputed_slot_find(unsigned long long key, BO
 	}
 	if (!make || !oldest)
 		return NULL;
-	/* (full here: the slot drawn from longest ago gives way) */
+	/* (full here: the slot drawn from longest ago gives way; its bake is
+	the worker's to free) */
 	if (oldest->baked)
-		vgxm_precomputed_free(oldest->baked);
+	{
+		unsigned long put = pc.orphan_put;
+
+		if (put - pc.orphan_take < 64)
+		{
+			pc.orphan[put % 64] = oldest->baked;
+			__atomic_store_n(&pc.orphan_put, put + 1, __ATOMIC_RELEASE);
+		}
+		else
+			pc.orphans++;
+	}
 	memset(oldest, 0, sizeof(*oldest));
 	oldest->key = key;
 	oldest->last_frame = device.frame;
@@ -352,6 +529,9 @@ is pending: logged for the replay (values as written: the device compares
 them with the registers at the replay as it did here) */
 static void precomputed_constants_note(unsigned long first, const void *data, unsigned long count)
 {
+	/* (a write after the hook's draw call: its replay could not make it) */
+	if (pc.plain_open && pc.plain_drew)
+		pc.plain_tail_constants = 1;
 	if (!pc.pending || pc.pending_check || pc.pending_overflow)
 		return;
 	if (pc.write_count >= PRECOMPUTED_CONSTANT_WRITES || pc.register_count + count > PRECOMPUTED_CONSTANT_REGISTERS)
@@ -368,12 +548,29 @@ static void precomputed_constants_note(unsigned long first, const void *data, un
 
 /* (draw_indexed_common, the game's thread) the draw record made while a
 slot was pending: tagged to bake into it, or to be checked against it */
-static void precomputed_record_tag(struct render_record *record)
+static void precomputed_record_tag(struct render_record *record, const WORD *index_data)
 {
 	struct precomputed_slot *slot = pc.pending;
 
-	if (pc.plain_pending)
-		precomputed_plain_recorded();
+	if (!pc.plain_open)
+		return;
+	if (!index_data || index_data < pc.expect_indices || index_data >= pc.expect_indices + pc.expect_count)
+	{
+		/* not the hook's draw (its indices are not the hook's range): the
+		caller's function drew something else - nothing is learned from
+		this region, and its slot is not baked from this record */
+		pc.plain_foreign = 1;
+		pc.foreign_draws++;
+		if (slot && !pc.pending_check && slot->state == _precomputed_slot_baking)
+			slot->state = _precomputed_slot_empty;
+		pc.pending = NULL;
+		pc.pending_check = 0;
+		pc.pending_overflow = 0;
+		pc.write_count = 0;
+		pc.register_count = 0;
+		return;
+	}
+	pc.plain_drew = 1;
 	if (!slot)
 		return;
 	record->draw.precomputed = slot;
@@ -393,6 +590,39 @@ static void precomputed_record_tag(struct render_record *record)
 			index += count;
 		}
 		pc.check_constants++;
+		{
+			/* (diagnostic) the textures the draw binds now against the bake's:
+			another object, or the same object with its header rewritten */
+			static unsigned long logged;
+			int stage;
+
+			for (stage = 0; stage < D3DTSS_MAXSTAGES && logged < 8; stage++)
+			{
+				const D3DBaseTexture *texture = device.textures[stage];
+
+				if (!slot->texture_bound[stage])
+					continue;
+				if (texture != slot->texture_object[stage])
+				{
+					logged++;
+					platform_log("precomputed check: key %016llx stage %d: another texture object %p (gen %lu) than the bake's %p (gen %lu, now %lu): header %08lx vs %08lx",
+						slot->key, stage, (const void *)texture, texture ? halo_texture_cache_object_generation(texture) : 0,
+						slot->texture_object[stage], slot->texture_generation[stage],
+						slot->texture_object[stage] ? halo_texture_cache_object_generation(slot->texture_object[stage]) : 0,
+						texture ? (unsigned long)texture->Data : 0, (unsigned long)slot->texture_header[stage][1]);
+				}
+				else if (texture && (texture->Data != slot->texture_header[stage][1] || texture->Format != slot->texture_header[stage][3] ||
+					texture->Size != slot->texture_header[stage][4]))
+				{
+					logged++;
+					platform_log("precomputed check: key %016llx stage %d: the texture object %p's header rewritten: %08lx/%08lx/%08lx was %08lx/%08lx/%08lx (gen %lu, now %lu)",
+						slot->key, stage, (const void *)texture, (unsigned long)texture->Data, (unsigned long)texture->Format,
+						(unsigned long)texture->Size, (unsigned long)slot->texture_header[stage][1], (unsigned long)slot->texture_header[stage][3],
+						(unsigned long)slot->texture_header[stage][4], slot->texture_generation[stage],
+						halo_texture_cache_object_generation(texture));
+				}
+			}
+		}
 		if (failed)
 		{
 			pc.check_constants_different++;
@@ -404,6 +634,28 @@ static void precomputed_record_tag(struct render_record *record)
 		pc.pending = NULL;
 		pc.pending_check = 0;
 		return;
+	}
+	{
+		/* a stage bound to a stand-in while its bitmap loads (rasterizer_xbox.c):
+		the bake would keep the stand-in - asked again later */
+		int stage;
+
+		for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+		{
+			const D3DBaseTexture *texture = device.textures[stage];
+
+			if (texture && texture >= &d3d_stand_in_textures[0] && texture < &d3d_stand_in_textures[d3d_stand_in_texture_count])
+			{
+				slot->state = _precomputed_slot_empty;
+				pc.stand_ins++;
+				record->draw.precomputed = NULL;
+				pc.pending = NULL;
+				pc.pending_overflow = 0;
+				pc.write_count = 0;
+				pc.register_count = 0;
+				return;
+			}
+		}
 	}
 	if (pc.pending_overflow)
 	{
@@ -418,12 +670,29 @@ static void precomputed_record_tag(struct render_record *record)
 		slot->constant_register_count = pc.register_count;
 		memcpy(slot->constant_write, pc.write, sizeof(slot->constant_write));
 		memcpy(slot->constant_values, pc.values, sizeof(slot->constant_values));
+		precomputed_textures_note_bound(slot);
 		pc.baking++;
 	}
 	pc.pending = NULL;
 	pc.pending_overflow = 0;
 	pc.write_count = 0;
 	pc.register_count = 0;
+}
+
+/* (draw_indexed_common) a tagged record whose streams are ring copies: its
+slot is refused for good, the record drawn as any other */
+static void precomputed_record_untag(struct render_record *record)
+{
+	struct precomputed_slot *slot = record->draw.precomputed;
+
+	if (!slot)
+		return;
+	if (slot->state == _precomputed_slot_baking || slot->state == _precomputed_slot_ready)
+	{
+		slot->state = _precomputed_slot_refused;
+		pc.ring_streams++;
+	}
+	record->draw.precomputed = NULL;
 }
 
 /* ---------- the list records (the game's thread) */
@@ -477,131 +746,410 @@ static struct render_record *replay_list_begin(void)
 	return record;
 }
 
-/* the state before a plain hooked draw, for its leftovers */
+/* ---------- a plain hooked draw: what it writes, what it leaves (the game's thread) */
+
+void *halo_vertex_shader_runtime_state(unsigned long *bytes);
+
+/* the game's vertex shader runtime state, as bytes */
+static unsigned char *precomputed_vs_runtime(void)
+{
+	static unsigned char *state;
+
+	if (!state)
+	{
+		unsigned long bytes = 0;
+		unsigned char *pointer = halo_vertex_shader_runtime_state(&bytes);
+
+		if (bytes != PRECOMPUTED_VS_RUNTIME_WORDS * 4)
+			platform_log("precomputed draws: the vertex shader runtime state is %lu bytes, not %d", bytes, PRECOMPUTED_VS_RUNTIME_WORDS * 4);
+		state = pointer;
+	}
+	return state;
+}
+
+/* the device's words besides the states (PRECOMPUTED_DEVICE_WORDS) */
+static DWORD precomputed_device_word(int index)
+{
+	switch (index)
+	{
+	case 0: return (DWORD)(size_t)device.vertex_shader;
+	case 1: return (DWORD)device.program_address;
+	case 2: return (DWORD)(size_t)device.program_slots[0];
+	case 3: return (DWORD)device.base_vertex_index;
+	case 4: return (DWORD)(size_t)D3D__IndexData;
+	case 17: return (DWORD)halo_blend_alpha_single;
+	case 25: return (DWORD)simple_fragment;
+	case 26: return (DWORD)device.extra_attribute_reg;
+	case 27: return (DWORD)(size_t)custom_fragment_current.body;
+	case 18: case 19: case 20: case 21: case 22: case 23: case 24:
+	{
+		DWORD word;
+
+		memcpy(&word, precomputed_vs_runtime() + (index - PRECOMPUTED_VS_RUNTIME_FIRST) * 4, 4);
+		return word;
+	}
+	default:
+	{
+		int stream = (index - 5) / 3;
+
+		switch ((index - 5) % 3)
+		{
+		case 0: return device.streams[stream].data;
+		case 1: return (DWORD)device.streams[stream].stride;
+		default: return (DWORD)device.streams[stream].in_place;
+		}
+	}
+	}
+}
+
+static void precomputed_device_word_set(int index, DWORD value)
+{
+	switch (index)
+	{
+	case 0: device.vertex_shader = (struct vertex_shader_object *)(size_t)value; break;
+	case 1: device.program_address = value; break;
+	case 2: device.program_slots[0] = (struct vertex_shader_object *)(size_t)value; break;
+	case 3: device.base_vertex_index = value; break;
+	case 4: D3D__IndexData = (WORD *)(size_t)value; break;
+	case 17: halo_blend_alpha_single = (unsigned char)value; break;
+	case 18: case 19: case 20: case 21: case 22: case 23: case 24:
+		memcpy(precomputed_vs_runtime() + (index - PRECOMPUTED_VS_RUNTIME_FIRST) * 4, &value, 4);
+		break;
+	default:
+		if (index >= 5 && index < 17)
+		{
+			int stream = (index - 5) / 3;
+
+			switch ((index - 5) % 3)
+			{
+			case 0: device.streams[stream].data = value; break;
+			case 1: device.streams[stream].stride = value; break;
+			default: device.streams[stream].in_place = (BOOL)value; break;
+			}
+		}
+		break;
+	}
+}
+
+enum
+{
+	_leftover_render,
+	_leftover_stage,
+	_leftover_texture,
+	_leftover_palette,
+	_leftover_device,
+};
+
+static DWORD precomputed_leftover_current(unsigned short code)
+{
+	unsigned long kind = code >> 13, stage = (code >> 11) & 3, index = code & 0x7ff;
+
+	switch (kind)
+	{
+	case _leftover_render: return D3D__RenderState[index];
+	case _leftover_stage: return D3D__TextureState[stage][index];
+	case _leftover_texture: return (DWORD)(size_t)device.textures[stage];
+	case _leftover_palette: return (DWORD)(size_t)device.palettes[stage];
+	default: return precomputed_device_word((int)index);
+	}
+}
+
+static DWORD precomputed_leftover_before(unsigned short code)
+{
+	unsigned long kind = code >> 13, stage = (code >> 11) & 3, index = code & 0x7ff;
+
+	switch (kind)
+	{
+	case _leftover_render: return pc.before_render_state[index];
+	case _leftover_stage: return pc.before_texture_state[stage][index];
+	case _leftover_texture: return (DWORD)(size_t)pc.before_textures[stage];
+	case _leftover_palette: return (DWORD)(size_t)pc.before_palettes[stage];
+	default: return pc.before_device[index];
+	}
+}
+
+/* (a replay) the material's leftovers set, through the stores the setters
+use (a changed word marks the state dirty and moves the state serial) */
+static void precomputed_leftovers_apply(const struct precomputed_material *material)
+{
+	unsigned long index;
+
+	for (index = 0; index < material->leftover_count; index++)
+	{
+		unsigned short code = material->leftover_code[index];
+		unsigned long kind = code >> 13, stage = (code >> 11) & 3, word = code & 0x7ff;
+		DWORD value = material->leftover_value[index];
+
+		if (precomputed_leftover_current(code) == value)
+			continue;
+		pc.leftover_words++;
+		switch (kind)
+		{
+		case _leftover_render:
+			render_state_store(word, value);
+			break;
+		case _leftover_stage: texture_state_store(stage, word, value); break;
+		case _leftover_texture: device.textures[stage] = (D3DBaseTexture *)(size_t)value; break;
+		case _leftover_palette: device.palettes[stage] = (D3DPalette *)(size_t)value; break;
+		default: precomputed_device_word_set((int)word, value); break;
+		}
+	}
+}
+
+/* the state before a plain hooked draw */
 static void precomputed_plain_snapshot(void)
 {
+	int index;
+
 	memcpy(pc.before_render_state, D3D__RenderState, sizeof(pc.before_render_state));
 	memcpy(pc.before_texture_state, D3D__TextureState, sizeof(pc.before_texture_state));
 	memcpy(pc.before_textures, device.textures, sizeof(pc.before_textures));
 	memcpy(pc.before_palettes, device.palettes, sizeof(pc.before_palettes));
-	pc.plain_pending = 1;
-	pc.undo_count = 0;
+	for (index = 0; index < PRECOMPUTED_DEVICE_WORDS; index++)
+		pc.before_device[index] = precomputed_device_word(index);
+	pc.plain_open = 1;
+	pc.plain_foreign = 0;
+	pc.plain_tail_constants = 0;
+	pc.plain_drew = 0;
 }
 
-/* (precomputed_record_tag: the plain draw's draw call) the words its
-setters changed, kept with what they were */
-static void precomputed_plain_recorded(void)
+/* (halo_precomputed_done: the caller's draw function ended) what the plain
+draw wrote joins the material's written words; what it left is the
+material's leftovers (check mode: compared first with what the replay
+would have left) */
+static void precomputed_plain_end(void)
 {
-	unsigned long index, count = 0;
+	struct precomputed_material *material = pc.begin_material;
+	unsigned long index;
 	int stage;
 
-	pc.plain_pending = 0;
-	for (index = 0; index < D3DRS_MAX; index++)
+	if (!pc.plain_open)
+		return;
+	pc.plain_open = 0;
+	pc.plains_ended++;
+	if (pc.pending)
+		precomputed_pending_clear();
+	if (!material || pc.plain_foreign || !pc.plain_drew)
 	{
-		if (D3D__RenderState[index] != pc.before_render_state[index])
-		{
-			if (count >= PRECOMPUTED_UNDO_MAX)
-				goto overflow;
-			pc.undo[count].kind = 0;
-			pc.undo[count].stage = 0;
-			pc.undo[count].index = (unsigned short)index;
-			pc.undo[count].before = pc.before_render_state[index];
-			pc.undo[count].after = D3D__RenderState[index];
-			count++;
-		}
+		pc.check_slot = NULL;
+		return;
 	}
+	/* (the words this draw changed: its own from now on) */
+	for (index = 0; index < D3DRS_MAX; index++)
+		if (D3D__RenderState[index] != pc.before_render_state[index])
+			material->written_render[index / 32] |= 1UL << (index % 32);
 	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
 	{
 		for (index = 0; index < D3DTSS_MAX; index++)
-		{
 			if (D3D__TextureState[stage][index] != pc.before_texture_state[stage][index])
+				material->written_stage[stage] |= 1UL << index;
+		if (device.textures[stage] != pc.before_textures[stage])
+			material->written_texture |= (unsigned char)(1 << stage);
+		if (device.palettes[stage] != pc.before_palettes[stage])
+			material->written_palette |= (unsigned char)(1 << stage);
+	}
+	for (index = 0; index < PRECOMPUTED_DEVICE_WORDS; index++)
+		if (precomputed_device_word((int)index) != pc.before_device[index])
+			material->written_device |= 1UL << index;
+	material->prestate_serial = 0;
+	if (pc.plain_tail_constants || (material->written_device >> PRECOMPUTED_DEVICE_APPLIED))
+	{
+		if (!material->replay_refused)
+			pc.materials_refused++;
+		material->replay_refused = 1;
+	}
+	if (pc.check_slot && material->leftovers_known)
+	{
+		/* (check mode) what the replay would have left: the leftovers set
+		on the state before - against what the draw left */
+		unsigned long different = 0, kept;
+		unsigned short code;
+
+		pc.check_leftovers++;
+		for (index = 0; index < D3DRS_MAX + D3DTSS_MAXSTAGES * (D3DTSS_MAX + 2) + PRECOMPUTED_DEVICE_APPLIED; index++)
+		{
+			DWORD replayed;
+
+			if (index < D3DRS_MAX)
+				code = (unsigned short)((_leftover_render << 13) | index);
+			else if (index < D3DRS_MAX + D3DTSS_MAXSTAGES * D3DTSS_MAX)
+				code = (unsigned short)((_leftover_stage << 13) | (((index - D3DRS_MAX) / D3DTSS_MAX) << 11) |
+					((index - D3DRS_MAX) % D3DTSS_MAX));
+			else if (index < D3DRS_MAX + D3DTSS_MAXSTAGES * (D3DTSS_MAX + 1))
+				code = (unsigned short)((_leftover_texture << 13) | ((index - D3DRS_MAX - D3DTSS_MAXSTAGES * D3DTSS_MAX) << 11));
+			else if (index < D3DRS_MAX + D3DTSS_MAXSTAGES * (D3DTSS_MAX + 2))
+				code = (unsigned short)((_leftover_palette << 13) | ((index - D3DRS_MAX - D3DTSS_MAXSTAGES * (D3DTSS_MAX + 1)) << 11));
+			else
+				code = (unsigned short)((_leftover_device << 13) | (index - D3DRS_MAX - D3DTSS_MAXSTAGES * (D3DTSS_MAX + 2)));
+			replayed = precomputed_leftover_before(code);
+			for (kept = 0; kept < material->leftover_count; kept++)
+				if (material->leftover_code[kept] == code)
+				{
+					replayed = material->leftover_value[kept];
+					break;
+				}
+			if (replayed != precomputed_leftover_current(code))
 			{
-				if (count >= PRECOMPUTED_UNDO_MAX)
-					goto overflow;
-				pc.undo[count].kind = 1;
-				pc.undo[count].stage = (unsigned char)stage;
-				pc.undo[count].index = (unsigned short)index;
-				pc.undo[count].before = pc.before_texture_state[stage][index];
-				pc.undo[count].after = D3D__TextureState[stage][index];
-				count++;
+				if (!different++ && pc.logged_differences++ < 8)
+					platform_log("precomputed check: key %016llx: the leftovers differ (frame %lu): kind %u stage %u word %u: replay %08lx, draw %08lx",
+						pc.check_slot->key, device.frame, code >> 13, (code >> 11) & 3, code & 0x7ff, (unsigned long)replayed,
+						(unsigned long)precomputed_leftover_current(code));
 			}
 		}
-		if (device.textures[stage] != pc.before_textures[stage])
-		{
-			if (count >= PRECOMPUTED_UNDO_MAX)
-				goto overflow;
-			pc.undo[count].kind = 2;
-			pc.undo[count].stage = (unsigned char)stage;
-			pc.undo[count].index = 0;
-			pc.undo[count].before = (DWORD)(size_t)pc.before_textures[stage];
-			pc.undo[count].after = (DWORD)(size_t)device.textures[stage];
-			count++;
-		}
-		if (device.palettes[stage] != pc.before_palettes[stage])
-		{
-			if (count >= PRECOMPUTED_UNDO_MAX)
-				goto overflow;
-			pc.undo[count].kind = 3;
-			pc.undo[count].stage = (unsigned char)stage;
-			pc.undo[count].index = 0;
-			pc.undo[count].before = (DWORD)(size_t)pc.before_palettes[stage];
-			pc.undo[count].after = (DWORD)(size_t)device.palettes[stage];
-			count++;
-		}
+		if (different)
+			pc.check_leftovers_different++;
 	}
-	pc.undo_count = count;
-	return;
-overflow:
-	pc.undo_count = 0;
+	pc.check_slot = NULL;
+	{
+		/* the leftovers: every word the material writes, as it is now */
+		unsigned long count = 0;
+
+#define LEFTOVER_ADD(code_value) \
+		do { \
+			if (count >= PRECOMPUTED_LEFTOVERS) \
+				goto too_many; \
+			material->leftover_code[count] = (unsigned short)(code_value); \
+			material->leftover_value[count] = precomputed_leftover_current((unsigned short)(code_value)); \
+			count++; \
+		} while (0)
+		for (index = 0; index < D3DRS_MAX; index++)
+			if (material->written_render[index / 32] & (1UL << (index % 32)))
+				LEFTOVER_ADD((_leftover_render << 13) | index);
+		for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+		{
+			for (index = 0; index < D3DTSS_MAX; index++)
+				if (material->written_stage[stage] & (1UL << index))
+					LEFTOVER_ADD((_leftover_stage << 13) | (stage << 11) | index);
+			if (material->written_texture & (1 << stage))
+				LEFTOVER_ADD((_leftover_texture << 13) | (stage << 11));
+			if (material->written_palette & (1 << stage))
+				LEFTOVER_ADD((_leftover_palette << 13) | (stage << 11));
+		}
+		for (index = 0; index < PRECOMPUTED_DEVICE_APPLIED; index++)
+			if (material->written_device & (1UL << index))
+				LEFTOVER_ADD((_leftover_device << 13) | index);
+#undef LEFTOVER_ADD
+		material->leftover_count = (unsigned short)count;
+		material->leftovers_known = 1;
+		return;
+too_many:
+		if (!material->replay_refused)
+			pc.materials_refused++;
+		material->replay_refused = 1;
+		material->leftover_count = 0;
+	}
 }
 
-/* (the next hook) the plain draw's leftovers set back, through the
-setters, where nothing changed them since */
-static void precomputed_plain_undo(void)
+/* (the caller: its draw function's end, on the plain path) */
+void halo_precomputed_done(void)
 {
-	unsigned long index;
+	if (pc.plain_open)
+		precomputed_plain_end();
+}
 
-	for (index = 0; index < pc.undo_count; index++)
+/* (the caller: before halo_precomputed_begin) the indices the hook's draw
+reads: a draw record outside them is not the hook's */
+void halo_precomputed_expect(const unsigned short *indices, unsigned long count)
+{
+	pc.expect_indices = indices;
+	pc.expect_count = count;
+}
+
+/* (debug) HALO_PRECOMPUTED_LOG_MISSES set: a material met under a new key
+names the hashed words that moved since its last key (64 lines) */
+#define PRECOMPUTED_LOG_WORDS (D3DRS_MAX + D3DTSS_MAXSTAGES * (D3DTSS_MAX + 6) + 8 + 3 + PRECOMPUTED_VS_RUNTIME_WORDS)
+static void precomputed_log_miss(struct precomputed_material *material, unsigned long long key)
+{
+	static DWORD *seen;
+	static unsigned long long *seen_key, *seen_signature;
+	static unsigned long logged, from_frame = (unsigned long)-1;
+	unsigned long long signature;
+	DWORD words[PRECOMPUTED_LOG_WORDS];
+	unsigned long count = 0, index, stage_mask = material->known ? material->sampled_mask : 0xf, slot_index;
+	DWORD *last;
+	int stage;
+
+	if (!seen)
 	{
-		unsigned char kind = pc.undo[index].kind, stage = pc.undo[index].stage;
-		unsigned short word = pc.undo[index].index;
-		DWORD before = pc.undo[index].before, after = pc.undo[index].after;
+		seen = lasting_alloc(PRECOMPUTED_MATERIALS * PRECOMPUTED_LOG_WORDS * sizeof(DWORD), "precomputed debug");
+		seen_key = lasting_alloc(PRECOMPUTED_MATERIALS * sizeof(*seen_key), "precomputed debug");
+		seen_signature = lasting_alloc(PRECOMPUTED_MATERIALS * sizeof(*seen_signature), "precomputed debug");
+		if (!seen || !seen_key || !seen_signature)
+			return;
+		memset(seen_key, 0, PRECOMPUTED_MATERIALS * sizeof(*seen_key));
+		from_frame = (unsigned long)atol(getenv("HALO_PRECOMPUTED_LOG_MISSES"));
+	}
+	/* (what the material hashes - its written words, its stages: a key that
+	moves with it is the learning, not a miss) */
+	signature = precomputed_hash64(1469598103934665603ull, material->written_render, sizeof(material->written_render));
+	signature = precomputed_hash64(signature, material->written_stage, sizeof(material->written_stage));
+	signature ^= ((unsigned long long)material->written_texture << 8) | ((unsigned long long)material->written_palette << 16) |
+		((unsigned long long)stage_mask << 24) | ((unsigned long long)material->written_device << 32);
+	/* (the words as precomputed_prestate_hash takes them; one not hashed is 0) */
+	for (index = 0; index < D3DRS_MAX; index++)
+		words[count++] = (material->written_render[index / 32] & (1UL << (index % 32))) ? 0 : D3D__RenderState[index];
+	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+	{
+		unsigned long read = (stage_mask & (1UL << stage)) ? PRECOMPUTED_STAGE_STATES_READ & ~material->written_stage[stage] : 0;
+		const D3DBaseTexture *texture = device.textures[stage];
+		int textured = (stage_mask & (1UL << stage)) && !(material->written_texture & (1UL << stage));
 
-		switch (kind)
+		for (index = 0; index < D3DTSS_MAX; index++)
+			words[count++] = (read & (1UL << index)) ? D3D__TextureState[stage][index] : 0;
+		words[count++] = textured && texture ? texture->Data : 0;
+		words[count++] = textured && texture ? texture->Format : 0;
+		words[count++] = textured && texture ? texture->Size : 0;
+		words[count++] = textured && texture ? halo_texture_cache_object_generation(texture) : 0;
+		words[count++] = textured && !(material->written_palette & (1UL << stage)) && device.palettes[stage] ? device.palettes[stage]->Data : 0;
+		words[count++] = 0;
+	}
+	words[count++] = device.render_target ? device.render_target->Data : 0;
+	words[count++] = device.depth_stencil ? device.depth_stencil->Data : 0;
+	words[count++] = (DWORD)halo_blend_alpha_single;
+	words[count++] = (DWORD)simple_fragment;
+	words[count++] = (DWORD)device.extra_attribute_reg;
+	words[count++] = (DWORD)(size_t)custom_fragment_current.body;
+	words[count++] = (DWORD)device_sky_depth;
+	words[count++] = (DWORD)device.base_vertex_index;
+	words[count++] = precomputed_device_word(0);
+	words[count++] = precomputed_device_word(1);
+	words[count++] = precomputed_device_word(2);
+	for (index = 0; index < PRECOMPUTED_VS_RUNTIME_WORDS; index++)
+		words[count++] = precomputed_device_word(PRECOMPUTED_VS_RUNTIME_FIRST + (int)index);
+	slot_index = (unsigned long)(material - pc.materials);
+	last = &seen[slot_index * PRECOMPUTED_LOG_WORDS];
+	if (seen_key[slot_index] && seen_key[slot_index] != key && seen_signature[slot_index] == signature && device.frame >= from_frame)
+	{
+		struct precomputed_slot *slot = precomputed_slot_find(key, FALSE);
+
+		if ((!slot || slot->state == _precomputed_slot_empty) && logged < 96)
 		{
-		case 0:
-			if (D3D__RenderState[word] == after)
-			{
-				D3DDevice_SetRenderState((D3DRENDERSTATETYPE)word, before);
-				pc.undo_words++;
-			}
-			break;
-		case 1:
-			if (D3D__TextureState[stage][word] == after)
-			{
-				texture_state_store(stage, word, before);
-				pc.undo_words++;
-			}
-			break;
-		case 2:
-			if ((DWORD)(size_t)device.textures[stage] == after)
-			{
-				device.textures[stage] = (D3DBaseTexture *)(size_t)before;
-				pc.undo_words++;
-			}
-			break;
-		case 3:
-			if ((DWORD)(size_t)device.palettes[stage] == after)
-			{
-				device.palettes[stage] = (D3DPalette *)(size_t)before;
-				pc.undo_words++;
-			}
-			break;
+			char list[512];
+			unsigned long length = 0;
+
+			logged++;
+			list[0] = 0;
+			for (index = 0; index < count && length < sizeof(list) - 48; index++)
+				if (words[index] != last[index])
+				{
+					const char *part = index < D3DRS_MAX ? "rs" : index < D3DRS_MAX + D3DTSS_MAXSTAGES * (D3DTSS_MAX + 6) ? "stage" : "misc";
+					unsigned long at = index < D3DRS_MAX ? index : index < D3DRS_MAX + D3DTSS_MAXSTAGES * (D3DTSS_MAX + 6) ?
+						index - D3DRS_MAX : index - D3DRS_MAX - D3DTSS_MAXSTAGES * (D3DTSS_MAX + 6);
+
+					if (index >= D3DRS_MAX && index < D3DRS_MAX + D3DTSS_MAXSTAGES * (D3DTSS_MAX + 6))
+						length += (unsigned long)snprintf(list + length, sizeof(list) - length, " stage%lu.%lu %lx->%lx",
+							at / (D3DTSS_MAX + 6), at % (D3DTSS_MAX + 6), (unsigned long)last[index], (unsigned long)words[index]);
+					else
+						length += (unsigned long)snprintf(list + length, sizeof(list) - length, " %s%lu %lx->%lx", part, at,
+							(unsigned long)last[index], (unsigned long)words[index]);
+				}
+			platform_log("precomputed miss: material %016llx (frame %lu, stages %x):%s", material->caller, device.frame,
+				(unsigned)stage_mask, list);
 		}
 	}
-	if (pc.undo_count)
-		pc.undos++;
-	pc.undo_count = 0;
+	seen_key[slot_index] = key;
+	seen_signature[slot_index] = signature;
+	memcpy(last, words, count * sizeof(DWORD));
 }
 
 int halo_precomputed_begin(unsigned long long key, int volatile_draw)
@@ -610,6 +1158,13 @@ int halo_precomputed_begin(unsigned long long key, int volatile_draw)
 	int mode = halo_precomputed_mode();
 
 	pc.replaying = NULL;
+	pc.begin_material = NULL;
+	/* (a plain region the caller never ended: nothing learned from it) */
+	if (pc.plain_open)
+	{
+		pc.plain_foreign = 1;
+		precomputed_plain_end();
+	}
 	if (pc.pending)
 		precomputed_pending_clear();
 	if (__atomic_load_n(&pc.flush_requested, __ATOMIC_ACQUIRE))
@@ -621,109 +1176,30 @@ int halo_precomputed_begin(unsigned long long key, int volatile_draw)
 		return 0;
 	if (!pc.slots && !precomputed_slots_make())
 		return 0;
-	/* (a plain draw whose draw call never came: its snapshot dropped) */
-	pc.plain_pending = 0;
-	if (pc.undo_count)
-		precomputed_plain_undo();
 	if (volatile_draw || custom_fragment_current.body || device.extra_attribute_reg >= 0 || device.visibility_test_active ||
 		command_hold || !device.render_target)
 	{
 		pc.volatile_draws++;
 		pc.last_outcome = 3;
-		precomputed_plain_snapshot();
 		return 0;
 	}
 	{
-		/* (debug) HALO_PRECOMPUTED_LOG_MISSES set: a caller's key met before
-		under another pre-state names the part of the state that moved */
+		struct precomputed_material *material = precomputed_material_find(key);
 		static int log_on = -1;
-		struct precomputed_seen
-		{
-			unsigned long long caller;
-			unsigned long long parts[5];
-			DWORD texture_state[D3DTSS_MAXSTAGES][D3DTSS_MAX];
-			DWORD render_state[D3DRS_MAX];
-		};
-		static struct precomputed_seen *seen;
-		unsigned long long caller = key;
 
 		if (log_on < 0)
-		{
 			log_on = getenv("HALO_PRECOMPUTED_LOG_MISSES") != NULL;
-			if (log_on)
-				seen = lasting_alloc(256 * sizeof(*seen), "precomputed debug");
-		}
-		key = precomputed_hash64(precomputed_prestate_hash(), &key, sizeof(key));
-		if (log_on && seen)
+		if (!material || material->replay_refused)
 		{
-			unsigned long long parts[5];
-			unsigned long index = (unsigned long)(caller ^ (caller >> 17)) & 255, words[D3DTSS_MAXSTAGES * 4], count = 0;
-			int stage;
-
-			parts[0] = precomputed_hash64(1469598103934665603ull, D3D__RenderState, sizeof(DWORD) * D3DRS_MAX);
-			parts[1] = precomputed_hash64(1469598103934665603ull, D3D__TextureState, sizeof(DWORD) * D3DTSS_MAXSTAGES * D3DTSS_MAX);
-			for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
-			{
-				const D3DBaseTexture *texture = device.textures[stage];
-
-				words[count++] = texture ? texture->Data : 0;
-				words[count++] = texture ? texture->Format : 0;
-				words[count++] = texture ? texture->Size : 0;
-				words[count++] = device.palettes[stage] ? device.palettes[stage]->Data : 0;
-			}
-			parts[2] = precomputed_hash64(1469598103934665603ull, words, count * sizeof(words[0]));
-			parts[3] = ((unsigned long long)(device.render_target ? device.render_target->Data : 0) << 32) |
-				(device.depth_stencil ? device.depth_stencil->Data : 0);
-			parts[4] = ((unsigned long long)halo_blend_alpha_single << 40) | ((unsigned long long)(simple_fragment & 0xff) << 32) |
-				((unsigned long)device.extra_attribute_reg & 0xffff) | ((unsigned long)device_sky_depth << 16) |
-				((unsigned long)device.base_vertex_index << 24);
-			if (seen[index].caller == caller)
-			{
-				static unsigned long logged;
-				int part, changed = 0;
-
-				for (part = 0; part < 5; part++)
-					if (seen[index].parts[part] != parts[part])
-						changed |= 1 << part;
-				if (changed && logged++ < 64)
-				{
-					unsigned long state;
-
-					platform_log("precomputed pre-state moved for key %016llx: %s%s%s%s%s", caller,
-						changed & 1 ? "render states " : "", changed & 2 ? "stage states " : "", changed & 4 ? "textures " : "",
-						changed & 8 ? "targets " : "", changed & 16 ? "misc" : "");
-					if (changed & 1)
-					{
-						int named = 0;
-
-						for (state = 0; state < D3DRS_MAX && named < 8; state++)
-							if (seen[index].render_state[state] != D3D__RenderState[state])
-							{
-								platform_log("  render state %lu: %08lx -> %08lx", state, (unsigned long)seen[index].render_state[state],
-									(unsigned long)D3D__RenderState[state]);
-								named++;
-							}
-					}
-					if (changed & 2)
-					{
-						int named = 0, s2;
-
-						for (s2 = 0; s2 < D3DTSS_MAXSTAGES; s2++)
-							for (state = 0; state < D3DTSS_MAX && named < 8; state++)
-								if (seen[index].texture_state[s2][state] != D3D__TextureState[s2][state])
-								{
-									platform_log("  stage %d state %lu: %08lx -> %08lx", s2, state,
-										(unsigned long)seen[index].texture_state[s2][state], (unsigned long)D3D__TextureState[s2][state]);
-									named++;
-								}
-					}
-				}
-			}
-			seen[index].caller = caller;
-			memcpy(seen[index].parts, parts, sizeof(parts));
-			memcpy(seen[index].texture_state, D3D__TextureState, sizeof(seen[index].texture_state));
-			memcpy(seen[index].render_state, D3D__RenderState, sizeof(seen[index].render_state));
+			pc.normal++;
+			pc.last_outcome = 3;
+			return 0;
 		}
+		(void)__atomic_load_n(&material->known, __ATOMIC_ACQUIRE);
+		key = precomputed_hash64(precomputed_prestate_hash(material), &key, sizeof(key));
+		pc.begin_material = material;
+		if (log_on)
+			precomputed_log_miss(material, key);
 	}
 	if (!key)
 		key = 1;
@@ -737,19 +1213,35 @@ int halo_precomputed_begin(unsigned long long key, int volatile_draw)
 	pc.last_outcome = slot->state == _precomputed_slot_empty ? 1 : slot->state == _precomputed_slot_ready ? 0 :
 		slot->state == _precomputed_slot_baking ? 2 : 3;
 	slot->last_frame = device.frame;
+	slot->material = pc.begin_material;
 	if (slot->state == _precomputed_slot_baking && device.frame > slot->baking_frame + 8)
 		slot->state = _precomputed_slot_empty;
+	if (slot->state == _precomputed_slot_ready && precomputed_textures_moved(slot))
+	{
+		slot->state = _precomputed_slot_empty;
+		pc.texture_moves++;
+	}
+	if (slot->state == _precomputed_slot_ready && (!pc.begin_material->leftovers_known || pc.begin_material->replay_refused))
+	{
+		/* (what the draw leaves is not known yet: drawn the plain way, which
+		learns it) */
+		pc.normal++;
+		precomputed_plain_snapshot();
+		return 0;
+	}
 	if (slot->state == _precomputed_slot_ready)
 	{
 		if (mode == 2)
 		{
 			/* checked: the draw goes the Direct3D way, compared on the
-			worker; the constant writes it makes compared here */
+			worker; the constant writes it makes compared here, what it
+			leaves at its end (precomputed_plain_end) */
 			pc.pending = slot;
 			pc.pending_check = 1;
 			memcpy(pc.check_values, slot->constant_values, sizeof(pc.check_values));
 			pc.normal++;
 			precomputed_plain_snapshot();
+			pc.check_slot = slot;
 			return 0;
 		}
 		{
@@ -763,6 +1255,8 @@ int halo_precomputed_begin(unsigned long long key, int volatile_draw)
 				index += slot->constant_write[write].count;
 			}
 		}
+		/* what the draw would have left, for the draws that follow */
+		precomputed_leftovers_apply(pc.begin_material);
 		pc.replaying = slot;
 		return 1;
 	}
@@ -850,6 +1344,28 @@ void halo_precomputed_end(void)
 	pc.replaying = NULL;
 }
 
+/* the "precomputed:" line: per-frame rates over FRAMES, then the rates restart */
+static void precomputed_stats_line(unsigned long frames)
+{
+	if (!frames)
+		frames = 1;
+	{
+		unsigned long bakes_alive = 0, bytes = vgxm_precomputed_bytes(&bakes_alive);
+
+		platform_log("precomputed: mode %d: %lu replays/frame in %lu lists, %lu plain (%lu volatile, %lu baking); slots "
+			"%lu/%lu (%lu materials), %lu bakes %lu rebakes %lu refused (%lu drew nothing, %lu ring streams, %lu stand-ins) %lu evicted, %lu fallback draws, %lu skipped, %lu ring-full, "
+			"%lu rehashes/frame, %lu leftover words/frame, %lu foreign draws, %lu materials refused, %lu texture moves; bakes alive %lu, %lu KB; check %lu compared %lu different (%lu %lu %lu %lu %lu %lu %lu), "
+			"constants %lu/%lu different; %lu stale (fallback %lu different); leftovers %lu/%lu different",
+			pc.mode, pc.replays / frames, pc.lists / frames, pc.normal / frames, pc.volatile_draws / frames,
+			pc.baking / frames, pc.slots_used, pc.slot_count, pc.materials_used, pc.bakes, pc.rebakes, pc.refused, pc.nothing_drawn, pc.ring_streams, pc.stand_ins, pc.evicted, pc.fallbacks,
+			pc.skipped, pc.ring_full, pc.rehashes / frames, pc.leftover_words / frames, pc.foreign_draws, pc.materials_refused, pc.texture_moves, bakes_alive, bytes / 1024, pc.check_compared, pc.check_different,
+			pc.check_differences[0], pc.check_differences[1], pc.check_differences[2], pc.check_differences[3],
+			pc.check_differences[4], pc.check_differences[5], pc.check_differences[6], pc.check_constants_different,
+			pc.check_constants, pc.check_stale, pc.check_fallback_different, pc.check_leftovers_different, pc.check_leftovers);
+	}
+	pc.replays = pc.lists = pc.normal = pc.volatile_draws = pc.baking = pc.rehashes = pc.leftover_words = 0;
+}
+
 /* (record_state_frame_end) */
 static void precomputed_frame_end(void)
 {
@@ -857,26 +1373,14 @@ static void precomputed_frame_end(void)
 	precomputed_pending_clear();
 	pc.replaying = NULL;
 	pc.entries_used = 0;
-	pc.plain_pending = 0;
-	pc.undo_count = 0;
+	if (pc.plain_open)
+	{
+		pc.plain_foreign = 1;
+		precomputed_plain_end();
+	}
 	pc.frames++;
 	if (pc.mode && pc.frames % 300 == 0)
-	{
-		unsigned long bakes_alive = 0, bytes = vgxm_precomputed_bytes(&bakes_alive);
-		unsigned long frames = pc.frames ? 300 : 1;
-
-		platform_log("precomputed: mode %d: %lu replays/frame in %lu lists, %lu plain (%lu volatile, %lu baking); slots "
-			"%lu/%lu, %lu bakes %lu rebakes %lu refused (%lu drew nothing) %lu evicted, %lu fallback draws, %lu skipped, %lu ring-full, "
-			"%lu rehashes/frame, %lu undos/frame (%lu words); bakes alive %lu, %lu KB; check %lu compared %lu different (%lu %lu %lu %lu %lu %lu %lu), "
-			"constants %lu/%lu different; %lu stale (fallback %lu different)",
-			pc.mode, pc.replays / frames, pc.lists / frames, pc.normal / frames, pc.volatile_draws / frames,
-			pc.baking / frames, pc.slots_used, pc.slot_count, pc.bakes, pc.rebakes, pc.refused, pc.nothing_drawn, pc.evicted, pc.fallbacks,
-			pc.skipped, pc.ring_full, pc.rehashes / frames, pc.undos / frames, pc.undo_words / frames, bakes_alive, bytes / 1024, pc.check_compared, pc.check_different,
-			pc.check_differences[0], pc.check_differences[1], pc.check_differences[2], pc.check_differences[3],
-			pc.check_differences[4], pc.check_differences[5], pc.check_differences[6], pc.check_constants_different,
-			pc.check_constants, pc.check_stale, pc.check_fallback_different);
-		pc.replays = pc.lists = pc.normal = pc.volatile_draws = pc.baking = pc.rehashes = pc.undos = pc.undo_words = 0;
-	}
+		precomputed_stats_line(300);
 }
 
 /* every slot dropped (a BSP or a map gone); with wait, after the worker has
@@ -903,7 +1407,9 @@ static void precomputed_flush(const char *why, BOOL wait)
 		}
 	}
 	memset(pc.slots, 0, pc.slot_count * sizeof(*pc.slots));
+	memset(pc.materials, 0, PRECOMPUTED_MATERIALS * sizeof(*pc.materials));
 	pc.slots_used = 0;
+	pc.materials_used = 0;
 	pc.prestate_valid = 0;
 	if (alive)
 		platform_log("precomputed draws: %lu bakes dropped (%s)", alive, why);
@@ -997,7 +1503,6 @@ static void precomputed_check(struct render_command *command, const struct vgxm_
 			}
 			if ((fresh = vgxm_precomputed_bake(draw)) != NULL)
 			{
-				vgxm_precomputed_free(slot->baked);
 				precomputed_slot_fill(slot, command, draw, fresh);
 				slot->rebakes++;
 				pc.rebakes++;
@@ -1068,6 +1573,36 @@ static void precomputed_check(struct render_command *command, const struct vgxm_
 				baked->vertex_shader, baked->fragment_shader, draw->streams[0], draw->streams[1], baked->streams[0], baked->streams[1],
 				draw->textures[0] != NULL, draw->textures[1] != NULL, draw->textures[2] != NULL, draw->textures[3] != NULL,
 				slot->texture_bound[0], slot->texture_bound[1], slot->texture_bound[2], slot->texture_bound[3]);
+			for (index = 0; index < 2; index++)
+			{
+				const float *copy = vgxm_precomputed_uniforms(slot->baked, index), *now = draw->fragment_uniforms[index];
+				unsigned long rows = index == 0 ? 18 : 15, row;
+				char list[160];
+				unsigned long length = 0;
+
+				list[0] = 0;
+				for (row = 0; copy && now && row < rows && length < sizeof(list) - 60; row++)
+					if (memcmp(copy + row * 4, now + row * 4, 16))
+						length += (unsigned long)snprintf(list + length, sizeof(list) - length, " %lu (%g %g %g %g -> %g %g %g %g)", row,
+							copy[row * 4], copy[row * 4 + 1], copy[row * 4 + 2], copy[row * 4 + 3],
+							now[row * 4], now[row * 4 + 1], now[row * 4 + 2], now[row * 4 + 3]);
+				if (length)
+					platform_log("  fragment uniforms %d rows differing:%s (combiners %lu, modes %08lx, stage 0 %08lx)", index, list,
+						(unsigned long)(command->key.combiner_state[D3DRS_PSCOMBINERCOUNT] & 0xff),
+						(unsigned long)command->key.texture_modes, (unsigned long)command->texture_header[0][1]);
+			}
+			for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+			{
+				if (!draw->textures[stage] && !slot->texture_bound[stage])
+					continue;
+				platform_log("  stage %d: header %08lx/%08lx/%08lx vs %08lx/%08lx/%08lx, object %p gen %lu (now %lu), control %08lx.. vs %08lx..",
+					stage, (unsigned long)command->texture_header[stage][1], (unsigned long)command->texture_header[stage][3],
+					(unsigned long)command->texture_header[stage][4], (unsigned long)slot->texture_header[stage][1],
+					(unsigned long)slot->texture_header[stage][3], (unsigned long)slot->texture_header[stage][4],
+					slot->texture_object[stage], slot->texture_generation[stage],
+					slot->texture_object[stage] ? halo_texture_cache_object_generation(slot->texture_object[stage]) : 0,
+					draw->textures[stage] ? draw->textures[stage]->control[2] : 0, slot->sampled_control[stage][2]);
+			}
 		}
 	}
 }
@@ -1094,7 +1629,24 @@ static void precomputed_slot_fill(struct precomputed_slot *slot, const struct re
 		slot->palette[stage] = command->palette[stage];
 		memcpy(slot->sampler_state[stage], command->sampler_state[stage], sizeof(slot->sampler_state[stage]));
 	}
+	if (slot->baked && slot->baked != baked)
+		vgxm_precomputed_free(slot->baked);
 	slot->baked = baked;
+	if (slot->material)
+	{
+		unsigned char mask = 0;
+
+		for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+			if (command->key.sampler_type[stage] != _xgpu_sampler_none)
+				mask |= (unsigned char)(1 << stage);
+		slot->material->sampled_mask = mask;
+		__atomic_store_n(&slot->material->known, 1, __ATOMIC_RELEASE);
+	}
+	while (pc.orphan_take != __atomic_load_n(&pc.orphan_put, __ATOMIC_ACQUIRE))
+	{
+		vgxm_precomputed_free(pc.orphan[pc.orphan_take % 64]);
+		pc.orphan_take++;
+	}
 }
 
 /* (execute_draw, after the draw was issued) the draw baked into its slot */
@@ -1227,6 +1779,7 @@ static void replay_entry(const struct render_record *record, const struct precom
 			slot->rebakes++;
 			pc.rebakes++;
 		}
+		/* (the entry's textures as rebuilt: the bake's now) */
 	}
 }
 

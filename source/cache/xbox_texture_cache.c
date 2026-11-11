@@ -382,6 +382,45 @@ static const long bitmap_d3d_format_tables
  * listing's cached bitmaps */
 static struct bitmap_data *texture_cache_debug_bitmaps[XBOX_TEXTURE_CACHE_PAGE_COUNT];
 static struct xbox_texture_cache_globals xbox_texture_cache_globals;
+
+#ifdef HALO_LINUX
+/* (port, precomputed draws: port/vita/platform/d3d8_gxm_precomputed.inc) each
+texture datum's generation, bumped when a bitmap is read into it and when
+its bitmap is evicted: a draw baked with the datum's hardware texture asks
+whether it still holds the bitmap it was baked with (the datum's memory is
+reused for the next bitmap, under the same Direct3D texture object) */
+static unsigned long texture_cache_generations[XBOX_TEXTURE_CACHE_PAGE_COUNT];
+
+static long texture_cache_object_index(const void *hardware_format)
+{
+	struct data_array *array = xbox_texture_cache_globals.textures;
+	long offset, index;
+
+	if (!array || !array->data || !hardware_format)
+		return NONE;
+	offset = (long)((const byte *)hardware_format -
+		((const byte *)array->data + offsetof(struct xbox_texture_cache_texture, hardware_format)));
+	if (offset < 0 || !array->size || offset % array->size)
+		return NONE;
+	index = offset / array->size;
+	return index < array->maximum_count && index < XBOX_TEXTURE_CACHE_PAGE_COUNT ? index : NONE;
+}
+
+static void texture_cache_generation_bump(const struct xbox_texture_cache_texture *texture)
+{
+	long index = texture_cache_object_index(&texture->hardware_format);
+
+	if (index != NONE)
+		texture_cache_generations[index]++;
+}
+
+unsigned long halo_texture_cache_object_generation(const void *hardware_format)
+{
+	long index = texture_cache_object_index(hardware_format);
+
+	return index == NONE ? 0 : texture_cache_generations[index] + 1;
+}
+#endif
 struct texture_cache_debug_options texture_cache_debug_options = {0};
 boolean debug_texture_cache = FALSE;
 static unsigned long texture_cache_last_failure_time = 0;
@@ -805,6 +844,7 @@ static void texture_cache_delete_block_proc(
 	texture->bitmap->base_address = NULL;
 #ifdef HALO_LINUX
 	halo_texture_cache_evictions++;
+	texture_cache_generation_bump(texture);
 #endif
 	datum_delete(
 		xbox_texture_cache_globals.textures,
@@ -1103,6 +1143,7 @@ static boolean texture_cache_start_loading_bitmap(
 #ifdef HALO_LINUX
 		halo_texture_cache_loads++;
 		halo_texture_cache_load_bytes += bitmap->pixels_size;
+		texture_cache_generation_bump(texture);
 		{
 			/* (debug) HALO_TEXTURE_CACHE_LOG=1: each bitmap read into the
 			cache, named, with its size (which textures a map's churn reads
