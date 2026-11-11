@@ -77,6 +77,7 @@ int vita_host_fourth_core_step_aside(int aside);
 void vita_host_thread_watch(const char *role);
 /* with each frame-timing line: the watched threads' and the cores' times */
 void vita_host_thread_times_report(unsigned long frames);
+void vita_host_tick_core_guard(void);
 /* the frame-hitch line's cores and threads, sampled at each frame's end (main.c) */
 int vita_host_frame_cores(char *line, int size, int describe);
 

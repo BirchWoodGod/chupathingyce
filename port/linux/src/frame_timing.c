@@ -33,6 +33,7 @@ void halo_vita_pgo_report(void);
 /* (port/vita/host/vita_fourth_core.c: the threads' run times and the
 cores' load since the last line) */
 void vita_host_thread_times_report(unsigned long frames);
+void vita_host_tick_core_guard(void);
 #endif
 
 /* (the Vita's watchdog, vita_main.c) work the game thread waits on that is
@@ -126,6 +127,10 @@ void halo_frame_timing(int event, unsigned long game_ticks)
 			frame_timing_mark[_frame_timing_render_end] - frame_timing_mark[_frame_timing_render_start] : 0;
 		recent_index = (recent_index + 1) % RECENT_FRAMES;
 		recent_count++;
+#ifdef HALO_VITA
+		/* (vita_fourth_core.c: the tick's core kept for the tick) */
+		vita_host_tick_core_guard();
+#endif
 	}
 	if (!frame_timing_every)
 	{
