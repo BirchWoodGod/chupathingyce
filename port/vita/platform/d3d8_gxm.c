@@ -3332,19 +3332,21 @@ writes to uncached memory - only at every n-th record, and at every urgent
 one (a present, a flush) and at the end of a hold: a worker asleep wakes
 only for WORKER_WAKE_BATCH records or an urgent one, so it is woken at most
 n-1 records later than it could be - the same records, in the same order
-(1: every commit, as before) */
+(1: every commit, as before). (perf/vita-draw-cost-2) 16 by default: the
+fence was ~10% of the render on x86 (c32's census; the Vita's "commit"
+2.0 us a draw) */
 static unsigned long commit_wake_every(void)
 {
 	extern volatile unsigned long halo_settings_generation;
-	static unsigned long seen = ~0UL, every = 1;
+	static unsigned long seen = ~0UL, every = 16;
 
 	if (seen != halo_settings_generation)
 	{
 		const char *setting = getenv("HALO_COMMIT_WAKE_EVERY");
-		long value = setting ? atol(setting) : 1;
+		long value = setting ? atol(setting) : 16;
 
 		seen = halo_settings_generation;
-		every = value >= 1 && value <= 32 ? (unsigned long)value : 1;
+		every = value >= 1 && value <= 32 ? (unsigned long)value : 16;
 	}
 	return every;
 }
