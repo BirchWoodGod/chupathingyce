@@ -1103,7 +1103,133 @@ static struct
 	boolean all_clusters;
 	struct render_frustum frustum;
 	unsigned long visible_cluster_flags[MAXIMUM_CLUSTERS_PER_STRUCTURE / LONG_BITS];
+	/* (perf/vita-draw-cost-2: world_pass_live_build, made with the kept
+	visibility) the runs in the passes' order with a shader that the kept
+	visibility leaves anything of - a range in view, or no ranges - with
+	their draws' runs of ranges and their ranges in view; and every run with
+	a shader, in the same order, for an atlas's begin */
+	struct world_live_group
+	{
+		struct h2_world_group *group;
+		struct shader *shader;
+		long index;
+		long runs_first, runs_count;
+		long ranges_first, ranges_count;
+		long triangles;
+		short atlas, breakable_surface_index;
+		boolean transparent;
+	} *live;
+	struct world_live_candidate
+	{
+		short atlas, breakable_surface_index;
+		boolean transparent;
+	} *candidates;
+	struct world_live_run
+	{
+		long first, count;
+	} *runs;
+	long *ranges_in_view;
+	long live_count, candidate_count, run_count, range_count;
+	long live_allocated, range_allocated;
+	boolean live_valid;
 } world_pass_cache;
+
+/* (perf/vita-draw-cost-2) HALO_H2_WORLD_LIVE: a pass walks only the runs
+the kept visibility leaves anything of (~14 passes a frame walked all of
+Cairo's 142 runs and 996 ranges; the view sees a few dozen): the others had
+no range in view, drew nothing and changed nothing that a pass reads - the
+same draws in the same order. An atlas none of whose kept runs begins it
+is walked whole, as before, for its begin and end (a pass that begins an
+atlas and draws nothing in it). 0: every run walked, as before (re-read at
+@set); 2 (check): every run walked, and each run that draws counted against
+the kept list (h2 world live check lines). */
+static int world_pass_live_force = -1;
+
+static int world_pass_live_mode(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static int mode = 1;
+
+	if (world_pass_live_force >= 0)
+		return world_pass_live_force;
+
+	if (seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_H2_WORLD_LIVE");
+
+		seen = halo_settings_generation;
+		mode = setting ? atoi(setting) : 1;
+	}
+	return mode;
+}
+
+/* (check mode) a pass's calls - begins, draws with all their arguments,
+ends - folded into a hash and counted, by world_pass_record_* standing for
+the pass's own functions */
+static struct
+{
+	unsigned long long hash;
+	unsigned long calls;
+} world_pass_record;
+
+static void world_pass_record_words(unsigned long tag, void const *words, unsigned long size)
+{
+	unsigned char const *bytes = (unsigned char const *)words;
+	unsigned long n;
+
+	world_pass_record.hash = (world_pass_record.hash ^ tag) * 1099511628211ULL;
+	for (n = 0; n < size; n++)
+		world_pass_record.hash = (world_pass_record.hash ^ bytes[n]) * 1099511628211ULL;
+	world_pass_record.calls++;
+}
+
+static void world_pass_record_begin(struct bitmap_data const *lightmap_bitmap)
+{
+	world_pass_record_words(1, &lightmap_bitmap, sizeof(lightmap_bitmap));
+}
+
+static void world_pass_record_draw(struct shader const *shader, short shader_permutation_index, long dynamic_triangle_buffer_index,
+	long first_triangle_index, long triangle_count, struct vertex_buffer const *vertex_buffer)
+{
+	void const *words[6];
+
+	words[0] = shader;
+	words[1] = (void const *)(long)shader_permutation_index;
+	words[2] = (void const *)dynamic_triangle_buffer_index;
+	words[3] = (void const *)first_triangle_index;
+	words[4] = (void const *)triangle_count;
+	words[5] = vertex_buffer;
+	world_pass_record_words(2, words, sizeof(words));
+}
+
+static void world_pass_record_end(void)
+{
+	world_pass_record_words(3, NULL, 0);
+}
+
+static void world_pass_record_transparent(struct shader const *shader, short shader_permutation_index,
+	struct bitmap_data const *lightmap, long dynamic_triangle_buffer_index, long first_triangle_index, long triangle_count,
+	struct vertex_buffer const *vertex_buffers, real_point3d const *centroid, real_plane3d const *plane,
+	real_vector3d const *offset, void const *lighting, unsigned long geometry_flags)
+{
+	void const *words[10];
+
+	words[0] = shader;
+	words[1] = (void const *)(long)shader_permutation_index;
+	words[2] = lightmap;
+	words[3] = (void const *)dynamic_triangle_buffer_index;
+	words[4] = (void const *)first_triangle_index;
+	words[5] = (void const *)triangle_count;
+	words[6] = vertex_buffers;
+	words[7] = offset;
+	words[8] = lighting;
+	words[9] = (void const *)geometry_flags;
+	world_pass_record_words(4, words, sizeof(words));
+	world_pass_record_words(5, centroid, sizeof(*centroid));
+	if (plane)
+		world_pass_record_words(6, plane, sizeof(*plane));
+}
 
 static boolean world_pass_cache_on(void)
 {
@@ -1158,6 +1284,7 @@ static boolean world_pass_cache_order(long count, short atlases)
 	}
 	world_pass_cache.order_count = 0;
 	world_pass_cache.visible_valid = FALSE;
+	world_pass_cache.live_valid = FALSE;
 	if (count > world_pass_cache.order_allocated)
 	{
 		long *order = (long *)realloc(world_pass_cache.order, (size_t)count * sizeof(long));
@@ -1219,6 +1346,7 @@ static boolean world_pass_cache_visible_holds(boolean all_clusters)
 		return TRUE;
 	}
 	world_pass_cache.visible_valid = FALSE;
+	world_pass_cache.live_valid = FALSE;
 	world_pass_cache.scene_index = render.scene_index;
 	world_pass_cache.all_clusters = all_clusters;
 	memcpy(&world_pass_cache.frustum, &render.frustum, sizeof(render.frustum));
@@ -1256,6 +1384,284 @@ static boolean structure_render_world_range_in_filter(struct h2_world_range cons
 	return !(dx * dx + dy * dy + dz * dz > reach * reach);
 }
 
+static real structure_render_far_specular(void);
+
+/* (structure_render_world_pass) the pass is the specular lightmap pass:
+set from its own draw function, so the check's recorders walk it as it */
+static boolean world_pass_specular;
+
+/* (perf/vita-draw-cost-2) a range in view the pass draws from: the walk's
+per-pass tests - a light's reach (the filter) and the far specular trim
+(structure_render_far_specular, the specular lightmap pass only) */
+static boolean world_pass_live_range_kept(struct h2_world_range const *range, real far_specular)
+{
+	if (!structure_render_world_range_in_filter(range))
+		return FALSE;
+	if (far_specular > 0.0f)
+	{
+		real dx = range->center[0] - render.camera.position.x;
+		real dy = range->center[1] - render.camera.position.y;
+		real dz = range->center[2] - render.camera.position.z;
+		real reach = far_specular + range->radius;
+
+		if (dx * dx + dy * dy + dz * dz > reach * reach)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* (perf/vita-draw-cost-2) the kept runs (world_pass_cache.live) made from
+the kept order and visibility: FALSE when there is no memory for them (the
+whole walk then) */
+static boolean world_pass_live_build(void)
+{
+	long k, groups = world_pass_cache.order_count, ranges = 0;
+
+	for (k = 0; k < groups; k++)
+		ranges += h2_world_group_get(world_pass_cache.order[k])->range_count;
+	if (groups > world_pass_cache.live_allocated)
+	{
+		struct world_live_group *live = (struct world_live_group *)realloc(world_pass_cache.live, (size_t)groups * sizeof(*live));
+		struct world_live_candidate *candidates = (struct world_live_candidate *)realloc(world_pass_cache.candidates,
+			(size_t)groups * sizeof(*candidates));
+
+		if (live)
+			world_pass_cache.live = live;
+		if (candidates)
+			world_pass_cache.candidates = candidates;
+		if (!live || !candidates)
+			return FALSE;
+		world_pass_cache.live_allocated = groups;
+	}
+	if (ranges > world_pass_cache.range_allocated)
+	{
+		struct world_live_run *runs = (struct world_live_run *)realloc(world_pass_cache.runs, (size_t)ranges * sizeof(*runs));
+		long *in_view = (long *)realloc(world_pass_cache.ranges_in_view, (size_t)ranges * sizeof(*in_view));
+
+		if (runs)
+			world_pass_cache.runs = runs;
+		if (in_view)
+			world_pass_cache.ranges_in_view = in_view;
+		if (!runs || !in_view)
+			return FALSE;
+		world_pass_cache.range_allocated = ranges;
+	}
+	world_pass_cache.live_count = world_pass_cache.candidate_count = 0;
+	world_pass_cache.run_count = world_pass_cache.range_count = 0;
+	for (k = 0; k < groups; k++)
+	{
+		long index = world_pass_cache.order[k], offset = world_pass_cache.range_offset[index], r;
+		struct h2_world_group *group = h2_world_group_get(index);
+		struct world_live_candidate *candidate;
+		struct world_live_group *live;
+		struct shader *shader;
+
+		if (group->shader_tag == NONE || group->shader_tag == -2)
+			continue;
+		shader = shader_definition_get(group->shader_tag);
+		candidate = &world_pass_cache.candidates[world_pass_cache.candidate_count++];
+		candidate->atlas = group->atlas;
+		candidate->breakable_surface_index = group->breakable_surface_index;
+		candidate->transparent = shader_type_is_transparent(shader->base.type);
+		for (r = 0; r < group->range_count && !world_pass_cache.visible[offset + r]; r++)
+			;
+		if (group->range_count && r == group->range_count)
+			continue;
+		live = &world_pass_cache.live[world_pass_cache.live_count++];
+		live->group = group;
+		live->shader = shader;
+		live->index = index;
+		live->atlas = group->atlas;
+		live->breakable_surface_index = group->breakable_surface_index;
+		live->transparent = candidate->transparent;
+		live->triangles = 0;
+		live->ranges_first = world_pass_cache.range_count;
+		live->runs_first = world_pass_cache.run_count;
+		/* (the ranges in view, and their runs as the walk draws them: a
+		draw each run of them in a row) */
+		r = 0;
+		while (r < group->range_count)
+		{
+			struct world_live_run *run;
+
+			while (r < group->range_count && !world_pass_cache.visible[offset + r])
+				r++;
+			if (r >= group->range_count)
+				break;
+			run = &world_pass_cache.runs[world_pass_cache.run_count++];
+			run->first = group->ranges[r].first;
+			run->count = 0;
+			while (r < group->range_count && world_pass_cache.visible[offset + r])
+			{
+				world_pass_cache.ranges_in_view[world_pass_cache.range_count++] = r;
+				live->triangles += group->ranges[r].count;
+				run->count += group->ranges[r++].count;
+			}
+		}
+		live->ranges_count = world_pass_cache.range_count - live->ranges_first;
+		live->runs_count = world_pass_cache.run_count - live->runs_first;
+	}
+	world_pass_cache.live_valid = TRUE;
+	return TRUE;
+}
+
+/* (perf/vita-draw-cost-2, HALO_H2_WORLD_LIVE) the pass by the kept runs: the
+whole walk's calls - each atlas begun at its first run with a shader that
+this pass draws from (in view or not; begin_lightmap only when that run is
+not transparent) and ended, the kept runs' draws between, in the same
+order, with the same arguments. A light's pass (the filter) tests its reach
+on the ranges in view and draws the runs of those it reaches, as the walk */
+static void structure_render_world_pass_live(
+	void (*begin_lightmap)(struct bitmap_data const *lightmap_bitmap),
+	void (*draw_triangles)(
+		struct shader const *shader,
+		short shader_permutation_index,
+		long dynamic_triangle_buffer_index,
+		long first_triangle_index,
+		long triangle_count,
+		struct vertex_buffer const *vertex_buffer),
+	void (*end_lightmap)(void),
+	void (*draw_transparent_triangles)(
+		struct shader const *shader,
+		short shader_permutation_index,
+		struct bitmap_data const *lightmap,
+		long dynamic_triangle_buffer_index,
+		long first_triangle_index,
+		long triangle_count,
+		struct vertex_buffer const *vertex_buffers,
+		real_point3d const *centroid,
+		real_plane3d const *plane,
+		real_vector3d const *offset,
+		void const *lighting,
+		unsigned long geometry_flags),
+	struct render_lighting const *world_lighting)
+{
+	short atlas, atlases = world_pass_cache.atlas_count;
+	long candidate = 0, walk = 0;
+	/* (a range test of the pass's own: a light's reach, or the far
+	specular trim) */
+	real far_specular = world_pass_specular ? structure_render_far_specular() : 0.0f;
+	boolean filter = structure_render_world_filter.on || far_specular > 0.0f;
+
+	for (atlas = -1; atlas < atlases; atlas++)
+	{
+		boolean begun = FALSE;
+
+		while (candidate < world_pass_cache.candidate_count && world_pass_cache.candidates[candidate].atlas < atlas)
+			candidate++;
+		for (; candidate < world_pass_cache.candidate_count && world_pass_cache.candidates[candidate].atlas == atlas; candidate++)
+		{
+			struct world_live_candidate const *c = &world_pass_cache.candidates[candidate];
+
+			if (c->breakable_surface_index != NONE && !breakable_surface_extant(c->breakable_surface_index))
+				continue;
+			if (c->transparent ? !draw_transparent_triangles : !draw_triangles)
+				continue;
+			if (begin_lightmap && !c->transparent)
+				begin_lightmap(h2_world_atlas_bitmap(atlas));
+			begun = TRUE;
+			break;
+		}
+		while (walk < world_pass_cache.live_count && world_pass_cache.live[walk].atlas < atlas)
+			walk++;
+		for (; walk < world_pass_cache.live_count && world_pass_cache.live[walk].atlas == atlas; walk++)
+		{
+			struct world_live_group const *live = &world_pass_cache.live[walk];
+			struct h2_world_group *group = live->group;
+			long triangles_index, triangles = live->triangles;
+
+			if (live->breakable_surface_index != NONE && !breakable_surface_extant(live->breakable_surface_index))
+				continue;
+			if (live->transparent ? !draw_transparent_triangles : !draw_triangles)
+				continue;
+			if (group->triangles_frame != render.scene_index + 1)
+			{
+				group->triangles_frame = render.scene_index + 1;
+				group->triangles_index = rasterizer_dynamic_triangles_static(group->index_buffer, group->triangle_count);
+			}
+			if (filter && group->range_count)
+			{
+				long k;
+
+				triangles = 0;
+				for (k = 0; k < live->ranges_count; k++)
+				{
+					struct h2_world_range const *range = &group->ranges[world_pass_cache.ranges_in_view[live->ranges_first + k]];
+
+					if (world_pass_live_range_kept(range, far_specular))
+						triangles += range->count;
+				}
+			}
+			triangles_index = group->triangles_index;
+			if (triangles_index == NONE || (group->range_count && !triangles))
+				continue;
+			if (live->transparent)
+			{
+				real_point3d centroid;
+				real_plane3d plane;
+				boolean water = live->shader->base.type == 7 /* _shader_type_transparent_water */;
+
+				centroid.x = group->centroid[0];
+				centroid.y = group->centroid[1];
+				centroid.z = group->centroid[2];
+				plane.n.i = 0.0f;
+				plane.n.j = 0.0f;
+				plane.n.k = 1.0f;
+				plane.d = centroid.z;
+				draw_transparent_triangles(live->shader, 0, h2_world_atlas_bitmap(atlas), triangles_index, 0, group->triangle_count,
+					group->buffers, &centroid, water ? &plane : NULL, global_zero_vector3d, world_lighting, 0);
+			}
+			else if (!group->range_count)
+				draw_triangles(live->shader, 0, triangles_index, 0, group->triangle_count, group->buffers);
+			else if (!filter)
+			{
+				long k;
+
+				for (k = 0; k < live->runs_count; k++)
+				{
+					struct world_live_run const *run = &world_pass_cache.runs[live->runs_first + k];
+
+					draw_triangles(live->shader, 0, triangles_index, run->first, run->count, group->buffers);
+				}
+			}
+			else
+			{
+				/* (the ranges in view the light reaches, a draw each run of
+				them in a row - consecutive ranges) */
+				long k = 0;
+
+				while (k < live->ranges_count)
+				{
+					long r, first, count;
+
+					for (; k < live->ranges_count; k++)
+					{
+						r = world_pass_cache.ranges_in_view[live->ranges_first + k];
+						if (world_pass_live_range_kept(&group->ranges[r], far_specular))
+							break;
+					}
+					if (k >= live->ranges_count)
+						break;
+					first = group->ranges[r].first;
+					count = group->ranges[r].count;
+					for (k++; k < live->ranges_count; k++)
+					{
+						long next = world_pass_cache.ranges_in_view[live->ranges_first + k];
+
+						if (next != r + 1 || !world_pass_live_range_kept(&group->ranges[next], far_specular))
+							break;
+						count += group->ranges[next].count;
+						r = next;
+					}
+					draw_triangles(live->shader, 0, triangles_index, first, count, group->buffers);
+				}
+			}
+		}
+		if (begun && end_lightmap)
+			end_lightmap();
+	}
+}
+
 /* (port) h2_world.h: the world's runs drawn by the pass's own functions, a
 lightmap atlas at a time, each run's triangles as the view's surfaces' are
 (the dynamic triangles). Not yet: the clusters' visibility (every run), the
@@ -1283,7 +1689,92 @@ static real structure_render_far_specular(void)
 	return distance;
 }
 
+static void structure_render_world_pass_walk(
+	void (*begin_lightmap)(struct bitmap_data const *lightmap_bitmap),
+	void (*draw_triangles)(
+		struct shader const *shader,
+		short shader_permutation_index,
+		long dynamic_triangle_buffer_index,
+		long first_triangle_index,
+		long triangle_count,
+		struct vertex_buffer const *vertex_buffer),
+	void (*end_lightmap)(void),
+	void (*draw_transparent_triangles)(
+		struct shader const *shader,
+		short shader_permutation_index,
+		struct bitmap_data const *lightmap,
+		long dynamic_triangle_buffer_index,
+		long first_triangle_index,
+		long triangle_count,
+		struct vertex_buffer const *vertex_buffers,
+		real_point3d const *centroid,
+		real_plane3d const *plane,
+		real_vector3d const *offset,
+		void const *lighting,
+		unsigned long geometry_flags));
+
+/* (perf/vita-draw-cost-2) HALO_H2_WORLD_LIVE=2: the pass's calls made by the
+whole walk and by the kept runs - to recorders, not drawn - compared; then
+the pass as before (the whole walk) */
 static void structure_render_world_pass(
+	void (*begin_lightmap)(struct bitmap_data const *lightmap_bitmap),
+	void (*draw_triangles)(
+		struct shader const *shader,
+		short shader_permutation_index,
+		long dynamic_triangle_buffer_index,
+		long first_triangle_index,
+		long triangle_count,
+		struct vertex_buffer const *vertex_buffer),
+	void (*end_lightmap)(void),
+	void (*draw_transparent_triangles)(
+		struct shader const *shader,
+		short shader_permutation_index,
+		struct bitmap_data const *lightmap,
+		long dynamic_triangle_buffer_index,
+		long first_triangle_index,
+		long triangle_count,
+		struct vertex_buffer const *vertex_buffers,
+		real_point3d const *centroid,
+		real_plane3d const *plane,
+		real_vector3d const *offset,
+		void const *lighting,
+		unsigned long geometry_flags))
+{
+	world_pass_specular = draw_triangles == rasterizer_environment_specular_lightmap_draw;
+	if (world_pass_live_mode() == 2)
+	{
+		static unsigned long checks, differ, filtered;
+		unsigned long long hash[2];
+		unsigned long calls[2];
+		int way;
+
+		for (way = 0; way < 2; way++)
+		{
+			world_pass_record.hash = 14695981039346656037ULL;
+			world_pass_record.calls = 0;
+			world_pass_live_force = way;
+			structure_render_world_pass_walk(begin_lightmap ? world_pass_record_begin : NULL,
+				draw_triangles ? world_pass_record_draw : NULL, end_lightmap ? world_pass_record_end : NULL,
+				draw_transparent_triangles ? world_pass_record_transparent : NULL);
+			hash[way] = world_pass_record.hash;
+			calls[way] = world_pass_record.calls;
+		}
+		world_pass_live_force = 0;
+		checks++;
+		filtered += structure_render_world_filter.on;
+		if ((hash[0] != hash[1] || calls[0] != calls[1]) && differ++ < 8)
+			platform_log("h2 world live check: a pass's calls differ (%lu and %lu calls; %lu of %lu)", calls[0], calls[1],
+				differ, checks);
+		if (checks % 10000 == 0)
+			platform_log("h2 world live check: %lu passes compared (%lu a light's), %lu different", checks, filtered, differ);
+		structure_render_world_pass_walk(begin_lightmap, draw_triangles, end_lightmap, draw_transparent_triangles);
+		world_pass_live_force = -1;
+		return;
+	}
+	structure_render_world_pass_walk(begin_lightmap, draw_triangles, end_lightmap, draw_transparent_triangles);
+}
+
+static void structure_render_world_pass_walk(
 	void (*begin_lightmap)(struct bitmap_data const *lightmap_bitmap),
 	void (*draw_triangles)(
 		struct shader const *shader,
@@ -1313,8 +1804,18 @@ static void structure_render_world_pass(
 	static boolean world_lighting_known;
 	long count = h2_world_group_count(), i;
 	short atlas, atlases = h2_world_atlas_count();
+	/* (perf/vita-draw-cost-2) the runs' shaders all found (none NONE): kept
+	while the world is the one they were found in - the walk below changes
+	only NONE */
+	static struct h2_world_group *resolved_first;
+	static long resolved_count = -1;
+	static unsigned long resolved_generation;
+	extern unsigned long halo_structure_bsp_generation;
+	struct h2_world_group *first_group = count > 0 ? h2_world_group_get(0) : NULL;
+	boolean resolved = world_pass_live_mode() == 1 && resolved_count == count && resolved_first == first_group &&
+		resolved_generation == halo_structure_bsp_generation;
 
-	for (i = 0; i < count; i++)
+	for (i = 0; i < count && !resolved; i++)
 	{
 		struct h2_world_group *group = h2_world_group_get(i);
 
@@ -1339,6 +1840,12 @@ static void structure_render_world_pass(
 			}
 
 		}
+	}
+	if (!resolved)
+	{
+		resolved_count = count;
+		resolved_first = first_group;
+		resolved_generation = halo_structure_bsp_generation;
 	}
 	if (!world_lighting_known)
 	{
@@ -1395,6 +1902,13 @@ static void structure_render_world_pass(
 						(unsigned char)structure_render_world_range_visible_unfiltered(&group->ranges[r], all_clusters_cached != 0);
 			}
 			world_pass_cache.visible_valid = TRUE;
+		}
+		if (cached && world_pass_live_mode() == 1 && !world_pass_cache_check() &&
+			(world_pass_cache.live_valid || world_pass_live_build()))
+		{
+			structure_render_world_pass_live(begin_lightmap, draw_triangles, end_lightmap, draw_transparent_triangles,
+				&world_lighting);
+			return;
 		}
 	for (atlas = -1; atlas < atlases; atlas++)
 	{
@@ -1470,7 +1984,7 @@ static void structure_render_world_pass(
 					out of the ranges past HALO_H2_FAR_SPECULAR world units -
 					structure_render_far_specular) */
 					if (group->ranges[r].pad_visible && far_specular > 0.0f &&
-						draw_triangles == rasterizer_environment_specular_lightmap_draw)
+						world_pass_specular)
 					{
 						real dx = group->ranges[r].center[0] - render.camera.position.x;
 						real dy = group->ranges[r].center[1] - render.camera.position.y;

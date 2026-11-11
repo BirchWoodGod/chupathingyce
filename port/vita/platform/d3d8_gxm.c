@@ -6340,6 +6340,77 @@ static void small_target_wave(struct render_record *command)
 wrote and the lines they span */
 static unsigned long merge_census_same[64], merge_census_other[64], merge_census_contiguous[3], merge_census_apart[3];
 
+/* (perf/vita-draw-cost-2) what blocks a merge: the masks of what differs
+between consecutive draws of a phase (record_census_draw) */
+enum
+{
+	BLOCK_FULL = 1 << 0, BLOCK_MATERIAL = 1 << 1, BLOCK_VALUES = 1 << 2, BLOCK_TEXTURES = 1 << 3, BLOCK_CULL = 1 << 4,
+	BLOCK_PROGRAM = 1 << 5, BLOCK_TARGET_VIEW = 1 << 6, BLOCK_KIND = 1 << 7, BLOCK_LAYOUT = 1 << 8, BLOCK_STREAMS = 1 << 9,
+	BLOCK_VISIBILITY = 1 << 10, BLOCK_TEXTURE_VERSION = 1 << 11, BLOCK_CHUNK_A = 1 << 12 /* .. 1 << 17 */
+};
+static const char *const block_names[18] = { "full", "mat", "val", "tex", "cull", "prog", "tgt", "kind", "layout", "strm",
+	"vis", "tver", "cA", "cB", "cC1", "cC2", "cD", "cE" };
+#define BLOCK_SLOTS 512
+static unsigned long block_census_draws[64], block_census_mask[BLOCK_SLOTS], block_census_hits[BLOCK_SLOTS], block_census_bit[18];
+
+static void block_census_count(unsigned long mask)
+{
+	unsigned long slot = ((mask * 2654435761UL) >> 23) & (BLOCK_SLOTS - 1), probe;
+	int bit;
+
+	for (bit = 0; bit < 18; bit++)
+		if (mask & (1UL << bit))
+			block_census_bit[bit]++;
+	mask &= ~0UL;
+	for (probe = 0; probe < BLOCK_SLOTS; probe++, slot = (slot + 1) & (BLOCK_SLOTS - 1))
+	{
+		if (block_census_hits[slot] && block_census_mask[slot] != mask)
+			continue;
+		block_census_mask[slot] = mask;
+		block_census_hits[slot]++;
+		return;
+	}
+}
+
+static void block_census_report(double frames)
+{
+	char line[3072];
+	int n = 0, shown, bit;
+
+	line[0] = 0;
+	for (bit = 0; bit < 18; bit++)
+		n += snprintf(line + n, sizeof(line) - n, " %s %.1f", block_names[bit], block_census_bit[bit] / frames);
+	platform_log("merge blockers (per frame, draws after a draw of their phase, by what differs):%s", line);
+	n = 0;
+	line[0] = 0;
+	for (shown = 0; shown < 24; shown++)
+	{
+		unsigned long best = 0, slot, best_slot = 0;
+
+		for (slot = 0; slot < BLOCK_SLOTS; slot++)
+			if (block_census_hits[slot] > best)
+				best = block_census_hits[slot], best_slot = slot;
+		if (!best)
+			break;
+		{
+			extern const char *halo_render_phase_names[64];
+			const char *name = halo_render_phase_names[block_census_mask[best_slot] >> 18];
+
+			n += snprintf(line + n, sizeof(line) - n, " | %s %.1f:", name ? name : "?", best / frames);
+		}
+		for (bit = 0; bit < 18; bit++)
+			if (block_census_mask[best_slot] & (1UL << bit))
+				n += snprintf(line + n, sizeof(line) - n, "%s%s", block_names[bit], "+");
+		if (!(block_census_mask[best_slot] & ((1UL << 18) - 1)))
+			n += snprintf(line + n, sizeof(line) - n, "none");
+		block_census_hits[best_slot] = 0;
+	}
+	platform_log("merge blockers, masks seen most (per frame):%s", line);
+	memset(block_census_hits, 0, sizeof(block_census_hits));
+	memset(block_census_bit, 0, sizeof(block_census_bit));
+	memset(block_census_draws, 0, sizeof(block_census_draws));
+}
+
 static void record_census_draw(const struct render_record *command)
 {
 	unsigned long offset = (unsigned long)((const unsigned char *)command - (const unsigned char *)commands), span;
@@ -6417,6 +6488,65 @@ static void record_census_draw(const struct render_record *command)
 		}
 		last = *command;
 		have_last = 1;
+	}
+	{
+		/* (perf/vita-draw-cost-2 census) what differs between a draw and the
+		draw before it in the same phase: a mask of BLOCK_* bits, counted by
+		phase and by mask (the masks seen most, in the GPU stats) */
+		static struct render_record before;
+		static int have_before;
+
+		if (have_before && before.kind == _command_draw && before.phase == command->phase && command->phase >= 0 &&
+			command->phase < 64)
+		{
+			unsigned long mask = 0;
+			int chunk, stage;
+
+			if (before.draw.state != command->draw.state)
+			{
+				const struct record_state *a = before.draw.state, *b = command->draw.state;
+
+				if (!a || !b)
+					mask |= BLOCK_FULL;
+				else
+				{
+					if (a->material != b->material)
+						mask |= BLOCK_MATERIAL;
+					if (a->values != b->values)
+						mask |= BLOCK_VALUES;
+					for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+						if (a->texture[stage] != b->texture[stage])
+							mask |= BLOCK_TEXTURES;
+				}
+			}
+			if (before.cull != command->cull)
+				mask |= BLOCK_CULL;
+			if (before.draw.program != command->draw.program || before.draw.provided_mask != command->draw.provided_mask ||
+				before.draw.packed_mask != command->draw.packed_mask || before.draw.color_mask != command->draw.color_mask)
+				mask |= BLOCK_PROGRAM;
+			if (before.targets != command->targets || before.draw.view != command->draw.view)
+				mask |= BLOCK_TARGET_VIEW;
+			if (before.primitive != command->primitive || before.immediate != command->immediate || command->draw.custom ||
+				command->draw.native || before.draw.custom || before.draw.native)
+				mask |= BLOCK_KIND;
+			if (before.draw.layout != command->draw.layout || before.stream_count != command->stream_count ||
+				before.draw.vertex_uniforms != command->draw.vertex_uniforms)
+				mask |= BLOCK_LAYOUT;
+			for (stage = 0; stage < command->stream_count; stage++)
+				if (before.draw.streams[stage] != command->draw.streams[stage] || before.draw.strides[stage] != command->draw.strides[stage])
+					mask |= BLOCK_STREAMS;
+			if (before.visibility_index != command->visibility_index)
+				mask |= BLOCK_VISIBILITY;
+			if (memcmp(before.texture_version, command->texture_version, sizeof(before.texture_version)))
+				mask |= BLOCK_TEXTURE_VERSION;
+			for (chunk = 0; chunk < VITA_VC_CHUNKS; chunk++)
+				if (before.draw.vertex_chunks[chunk] != command->draw.vertex_chunks[chunk])
+					mask |= BLOCK_CHUNK_A << chunk;
+			block_census_draws[command->phase]++;
+			block_census_count(mask | (unsigned long)command->phase << 18);
+		}
+		before = *command;
+		have_before = 1;
 	}
 }
 
@@ -11868,6 +11998,7 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 					merge_census_apart[0] / frames, merge_census_apart[1] / frames, merge_census_apart[2] / frames);
 				memset(merge_census_contiguous, 0, sizeof(merge_census_contiguous));
 				memset(merge_census_apart, 0, sizeof(merge_census_apart));
+				block_census_report(frames);
 			}
 			platform_log("record census per frame: new state blocks %lu, equal to one of the last 8 %.0f, 64 %.0f; new values blocks %lu, equal to one of the last 8 %.0f, 64 %.0f; draws the draw before made but for the cull mode and chunk B %.0f",
 				stats.state_new / stats.presents, stats.state_dup8 / frames, stats.state_dup64 / frames,
