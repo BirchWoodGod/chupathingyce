@@ -2494,6 +2494,61 @@ void lights_render_specular(
 	short cluster_indices[MAXIMUM_CLUSTERS_PER_LIGHT];
 	short light_index;
 
+#ifdef HALO_LINUX
+	/* (port, perf/ce-fights-30: a preset cut) HALO_SPECULAR_LIGHTS=n: the
+	dynamic lights' specular pass (each light another pass over the
+	structure it reaches: plasma bolts in Halo CE's fights, 10-20 ms of the
+	Vita's GPU in b30's interior) drawn for the n lights nearest the camera
+	(their sphere's edge), the first-person weapon's always; -1 (the
+	default) every light, as the Xbox. Their diffuse pass is untouched.
+	Drawing only. Read again when a setting changes (@set) */
+	static int specular_cap = -2;
+	static unsigned long specular_settings_seen;
+	extern volatile unsigned long halo_settings_generation;
+	unsigned char specular_chosen[NUMBEROF(lights_globals.scene_point_lights)];
+	short chosen_count = 0;
+
+	if (specular_cap < -1 || specular_settings_seen != halo_settings_generation)
+	{
+		char const *setting = getenv("HALO_SPECULAR_LIGHTS");
+
+		specular_settings_seen = halo_settings_generation;
+		specular_cap = setting && *setting ? atoi(setting) : -1;
+		if (specular_cap < -1)
+			specular_cap = -1;
+	}
+	memset(specular_chosen, specular_cap < 0, sizeof(specular_chosen));
+	if (specular_cap >= 0 && should_render_lights())
+	{
+		real distances[NUMBEROF(lights_globals.scene_point_lights)];
+		short count = SCENE_LIGHT_COUNT() < (short)NUMBEROF(lights_globals.scene_point_lights) ? SCENE_LIGHT_COUNT() :
+			(short)NUMBEROF(lights_globals.scene_point_lights);
+
+		for (light_index = 0; light_index < count; light_index++)
+		{
+			struct light_datum *light = light_get(lights_globals.scene_point_lights[light_index]);
+			real_point3d center;
+			real radius;
+
+			light_compute_bounding_sphere(lights_globals.scene_point_lights[light_index], FALSE, TRUE, FALSE, &center, &radius);
+			distances[light_index] = (real)sqrt(distance_squared3d(&center, &render.camera.position)) - radius;
+			if (TEST_FLAG(light->flags, _point_light_attached_to_first_person_weapon_bit))
+				specular_chosen[light_index] = 1;
+		}
+		while (chosen_count < specular_cap)
+		{
+			short best = NONE;
+
+			for (light_index = 0; light_index < count; light_index++)
+				if (!specular_chosen[light_index] && (best == NONE || distances[light_index] < distances[best]))
+					best = light_index;
+			if (best == NONE)
+				break;
+			specular_chosen[best] = 1;
+			chosen_count++;
+		}
+	}
+#endif
 	rasterizer_environment_specular_lights_begin();
 	if (should_render_lights())
 	{
@@ -2506,6 +2561,9 @@ void lights_render_specular(
 
 			if (TEST_FLAG(light->flags, _point_light_dynamic_bit)
 				&& light->rasterizer_light_index != NONE
+#ifdef HALO_LINUX
+				&& (light_index >= (short)NUMBEROF(lights_globals.scene_point_lights) || specular_chosen[light_index])
+#endif
 				&& !TEST_FLAG(light_definition_get(light->definition_index)->flags,
 					_light_definition_no_specular_bit))
 			{
