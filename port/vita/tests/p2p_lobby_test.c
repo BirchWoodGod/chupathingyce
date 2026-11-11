@@ -38,6 +38,9 @@ with the platform layer's flags (HALO_VITA: the Vitas' topics and label).
 /* (the XDK headers' inline functions' state, never used: a sanitized build
 keeps them) */
 DWORD D3D__RenderState[D3DRS_MAX];
+/* (and its state-compare switch, xdk_d3d8.h: a data symbol, which the loader
+must find even though the function is never called) */
+unsigned char halo_d3d_set_compare;
 
 pthread_mutex_t p2p_lock = PTHREAD_MUTEX_INITIALIZER;
 

@@ -30,6 +30,9 @@ no 32-bit libFuzzer); -DUSE_LIBFUZZER builds LLVMFuzzerTestOneInput alone.
 
 /* (the XDK headers' inline functions' state, never used) */
 DWORD D3D__RenderState[D3DRS_MAX];
+/* (and its state-compare switch, xdk_d3d8.h: a data symbol, which the loader
+must find even though the function is never called) */
+unsigned char halo_d3d_set_compare;
 
 /* ---------- stand-ins */
 
