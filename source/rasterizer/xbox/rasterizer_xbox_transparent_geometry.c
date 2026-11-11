@@ -1392,9 +1392,45 @@ static void transparent_geometry_layer_draw(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (perf/vita-draw-cost, HALO_RENDER_PROFILE) the transparent groups' draw
+calls: counted, and 1 in 8 timed (the model part report prints them; the
+rest of tg_groups is the groups' setup) */
+#include "fine_profile.h"
+unsigned long halo_tg_draw_calls, halo_tg_draw_timed;
+unsigned long long halo_tg_draw_us;
+extern unsigned char halo_texture_bind_profile;
+static void rasterizer_transparent_geometry_group_draw__untimed(
+	struct transparent_geometry_group const *group,
+	boolean has_lightmap);
+
 void rasterizer_transparent_geometry_group_draw__internal(
 	struct transparent_geometry_group const *group,
 	boolean has_lightmap)
+{
+	if (halo_texture_bind_profile && halo_fine_render_on)
+	{
+		if (!(++halo_tg_draw_calls & 7))
+		{
+			unsigned long long from = halo_fine_render_now();
+
+			rasterizer_transparent_geometry_group_draw__untimed(group, has_lightmap);
+			halo_tg_draw_us += halo_fine_render_now() - from;
+			halo_tg_draw_timed++;
+			return;
+		}
+	}
+	rasterizer_transparent_geometry_group_draw__untimed(group, has_lightmap);
+}
+
+static void rasterizer_transparent_geometry_group_draw__untimed(
+	struct transparent_geometry_group const *group,
+	boolean has_lightmap)
+#else
+void rasterizer_transparent_geometry_group_draw__internal(
+	struct transparent_geometry_group const *group,
+	boolean has_lightmap)
+#endif
 {
 	match_assert(
 		"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_transparent_geometry.c",
