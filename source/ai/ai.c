@@ -2577,7 +2577,7 @@ short ai_test_line_of_sight_unless_moot(
 #ifdef HALO_LINUX
 	/* (ai_rays.h's __thread flag: on the Vita every read is an emulated-TLS
 	call - read once a call, not at each of the counters below) */
-	int const helper_casting = ai_rays_helper_casting;
+	int const helper_casting = AI_RAYS_HELPER_CASTING();
 	unsigned long long lines_started = halo_lines_now();
 
 	if (!helper_casting) halo_lines_stats.ai_los_calls++;
@@ -2735,24 +2735,26 @@ short ai_test_line_of_sight_unless_moot(
 	the question point was reached, for the moot variant's callers) */
 	if (helper_casting && mode == _ai_line_of_sight_expand_source)
 	{
-		ai_rays_cast_moot_reached = 1;
+		short first_answer;
+
 		if (clear_line_of_sight)
 		{
-			ai_rays_cast_first_answer = _ai_line_of_sight_clear;
+			first_answer = _ai_line_of_sight_clear;
 		}
 		else
 		{
 			real distance = distance3d(p0, p1);
 
 			if (distance < 1.0f)
-				ai_rays_cast_first_answer = _ai_line_of_sight_obstructed;
+				first_answer = _ai_line_of_sight_obstructed;
 			else if (distance * collision_t < 1.0f)
-				ai_rays_cast_first_answer = _ai_line_of_sight_from_cover;
+				first_answer = _ai_line_of_sight_from_cover;
 			else if ((1.0f - collision_t) * distance < 4.0f)
-				ai_rays_cast_first_answer = _ai_line_of_sight_to_cover;
+				first_answer = _ai_line_of_sight_to_cover;
 			else
-				ai_rays_cast_first_answer = _ai_line_of_sight_obstructed;
+				first_answer = _ai_line_of_sight_obstructed;
 		}
+		ai_rays_note_first_answer(first_answer);
 	}
 #endif
 	if (answer_needed && mode == _ai_line_of_sight_expand_source)

@@ -38,6 +38,25 @@ struct actor_iterator
 
 __thread int ai_rays_helper_casting;
 __thread short ai_rays_cast_first_answer, ai_rays_cast_moot_reached;
+
+/* (perf/engine-cleanup, ai_rays.h AI_RAYS_HELPER_CASTING) as render_epoch.h's
+tick view: a plain count of the threads casting for the tick, read first; the
+thread-local flag (a call on the Vita, emulated TLS) through a call the
+compiler cannot hoist, only when some thread casts */
+volatile int ai_rays_helper_casting_threads;
+
+__attribute__((noinline)) int ai_rays_helper_casting_read(void)
+{
+	return ai_rays_helper_casting;
+}
+
+/* (a helper's first-ray answer written out of line: no thread-local address
+hoisted into ai_test_line_of_sight's entry) */
+__attribute__((noinline)) void ai_rays_note_first_answer(short answer)
+{
+	ai_rays_cast_moot_reached = 1;
+	ai_rays_cast_first_answer = answer;
+}
 int ai_rays_phase_open;
 
 #define AI_RAYS_MAXIMUM_SLOTS 1024
@@ -158,6 +177,7 @@ static int ai_rays_take(void *context, int thread)
 	if (!__atomic_compare_exchange_n(&slot->state, &expected, _ai_ray_taken_by_helper, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return 0;
 	from = now_us();
+	__atomic_add_fetch(&ai_rays_helper_casting_threads, 1, __ATOMIC_SEQ_CST);
 	ai_rays_helper_casting = 1;
 	ai_rays_cast_first_answer = NONE;
 	ai_rays_cast_moot_reached = 0;
@@ -167,6 +187,7 @@ static int ai_rays_take(void *context, int thread)
 	slot->first_answer = ai_rays_cast_first_answer;
 	slot->moot_reached = ai_rays_cast_moot_reached;
 	ai_rays_helper_casting = 0;
+	__atomic_sub_fetch(&ai_rays_helper_casting_threads, 1, __ATOMIC_SEQ_CST);
 	__atomic_store_n(&slot->state, _ai_ray_done, __ATOMIC_RELEASE);
 	if (from)
 		__atomic_add_fetch(&stats.helper_us, now_us() - from, __ATOMIC_RELAXED);
@@ -314,6 +335,7 @@ static void ai_rays_open(int prefetch)
 		{
 			struct ai_ray_slot *slot = &rays.slots[index];
 
+			__atomic_add_fetch(&ai_rays_helper_casting_threads, 1, __ATOMIC_SEQ_CST);
 			ai_rays_helper_casting = 1;
 			ai_rays_cast_first_answer = NONE;
 			ai_rays_cast_moot_reached = 0;
@@ -323,6 +345,7 @@ static void ai_rays_open(int prefetch)
 			slot->first_answer = ai_rays_cast_first_answer;
 			slot->moot_reached = ai_rays_cast_moot_reached;
 			ai_rays_helper_casting = 0;
+			__atomic_sub_fetch(&ai_rays_helper_casting_threads, 1, __ATOMIC_SEQ_CST);
 			slot->state = _ai_ray_done;
 		}
 		rays.helpers = 0;
@@ -507,6 +530,7 @@ int ai_rays_lookup(struct ai_ray_query const *query, short *answer, short *first
 				short again, again_first, again_moot;
 
 				/* (the tick's own cast, no lookup inside it) */
+				__atomic_add_fetch(&ai_rays_helper_casting_threads, 1, __ATOMIC_SEQ_CST);
 				ai_rays_helper_casting = 1;
 				ai_rays_cast_first_answer = NONE;
 				ai_rays_cast_moot_reached = 0;
@@ -516,6 +540,7 @@ int ai_rays_lookup(struct ai_ray_query const *query, short *answer, short *first
 				again_first = ai_rays_cast_first_answer;
 				again_moot = ai_rays_cast_moot_reached;
 				ai_rays_helper_casting = 0;
+				__atomic_sub_fetch(&ai_rays_helper_casting_threads, 1, __ATOMIC_SEQ_CST);
 				stats.checks++;
 				if (again != *answer || again_first != *first_answer || again_moot != *moot_reached)
 				{

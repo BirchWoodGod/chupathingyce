@@ -294,6 +294,27 @@ static __attribute__((noinline)) int thread_cluster_marks_read(void)
 	return thread_cluster_marker.active;
 }
 #define THREAD_CLUSTER_MARKS_ON() (thread_cluster_marks_threads && thread_cluster_marks_read())
+/* (perf/engine-cleanup) a helper's own mark and unmarked test out of line:
+the compiler hoists the thread-local block's address (an emulated-TLS call
+on the Vita) to the entry of the cluster walks they are inlined into */
+static __attribute__((noinline)) boolean thread_cluster_unmarked(short cluster_index)
+{
+	if (cluster_index < 0 || cluster_index >= MAXIMUM_CLUSTERS_PER_STRUCTURE)
+		return FALSE;
+	return (boolean)(thread_cluster_marker.stamps[cluster_index] != thread_cluster_marker.stamp);
+}
+
+static __attribute__((noinline)) boolean thread_cluster_mark(short cluster_index)
+{
+	if (cluster_index < 0 || cluster_index >= MAXIMUM_CLUSTERS_PER_STRUCTURE)
+		return FALSE;
+	if (thread_cluster_marker.stamps[cluster_index] != thread_cluster_marker.stamp)
+	{
+		thread_cluster_marker.stamps[cluster_index] = thread_cluster_marker.stamp;
+		return TRUE;
+	}
+	return FALSE;
+}
 
 /* (a helper running one of the tick's items, as objects.c) */
 int halo_thread_marks_wanted(void);
@@ -303,15 +324,30 @@ static __inline__ int thread_cluster_marker_here(void)
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (perf/engine-cleanup) a helper's session begun out of line (no hoisted
+thread-local address in the marker's begin) */
+static __attribute__((noinline)) void thread_cluster_marker_session_begin(void)
+{
+	thread_cluster_marker.stamp++;
+	__atomic_add_fetch(&thread_cluster_marks_threads, 1, __ATOMIC_SEQ_CST);
+	thread_cluster_marker.active = 1;
+}
+
+static __attribute__((noinline)) void thread_cluster_marker_session_end(void)
+{
+	thread_cluster_marker.active = 0;
+	__atomic_sub_fetch(&thread_cluster_marks_threads, 1, __ATOMIC_SEQ_CST);
+}
+#endif
+
 void structure_cluster_marker_begin(
 	void)
 {
 #ifdef HALO_LINUX
 	if (thread_cluster_marker_here())
 	{
-		thread_cluster_marker.stamp++;
-		__atomic_add_fetch(&thread_cluster_marks_threads, 1, __ATOMIC_SEQ_CST);
-		thread_cluster_marker.active = 1;
+		thread_cluster_marker_session_begin();
 		return;
 	}
 	halo_marker_lock(_halo_marker_cluster);
@@ -332,8 +368,7 @@ void structure_cluster_marker_end(
 #ifdef HALO_LINUX
 	if (THREAD_CLUSTER_MARKS_ON())
 	{
-		thread_cluster_marker.active = 0;
-		__atomic_sub_fetch(&thread_cluster_marks_threads, 1, __ATOMIC_SEQ_CST);
+		thread_cluster_marker_session_end();
 		return;
 	}
 #endif
@@ -354,11 +389,7 @@ boolean structure_cluster_unmarked(
 {
 #ifdef HALO_LINUX
 	if (THREAD_CLUSTER_MARKS_ON())
-	{
-		if (cluster_index < 0 || cluster_index >= MAXIMUM_CLUSTERS_PER_STRUCTURE)
-			return FALSE;
-		return (boolean)(thread_cluster_marker.stamps[cluster_index] != thread_cluster_marker.stamp);
-	}
+		return thread_cluster_unmarked(cluster_index);
 #endif
 	match_assert(
 		"c:\\halo\\SOURCE\\structures\\structures.c",
@@ -402,16 +433,7 @@ boolean structure_cluster_mark(
 {
 #ifdef HALO_LINUX
 	if (THREAD_CLUSTER_MARKS_ON())
-	{
-		if (cluster_index < 0 || cluster_index >= MAXIMUM_CLUSTERS_PER_STRUCTURE)
-			return FALSE;
-		if (thread_cluster_marker.stamps[cluster_index] != thread_cluster_marker.stamp)
-		{
-			thread_cluster_marker.stamps[cluster_index] = thread_cluster_marker.stamp;
-			return TRUE;
-		}
-		return FALSE;
-	}
+		return thread_cluster_mark(cluster_index);
 #endif
 	match_assert(
 		"c:\\halo\\SOURCE\\structures\\structures.c",
