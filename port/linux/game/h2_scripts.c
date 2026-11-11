@@ -4508,6 +4508,20 @@ when none is so named) */
 	h2_scripts_runtime_cache_open();
 	/* (a campaign level's AI dialogue, read from that map: h2_dialogue.c) */
 	h2_dialogue_map_loaded(h2_scripts_globals.map_name);
+	/* (and what its walk over every model's and voice's tag inflated let go,
+	as the text's: the dialogue copies what it keeps. Those pieces - up to
+	the open's 8 MB budget, the C heap's - stayed through the level's start:
+	the dev Vita's 01b, C heap 'world done' -> 'loaded' +10.5 MB with the
+	dialogue vs +3.2 without, and Jolt's level mesh, made next, found no
+	room (Nov 9: 'jolt: no memory for 64912 bytes', Balanced and Quality)) */
+	if (runtime_cache)
+	{
+		unsigned long held = h2_cache_segment_bytes(runtime_cache);
+
+		h2_cache_trim(runtime_cache);
+		platform_log("h2 scripts: the level's map: %lu KB of its pieces read for the text and the dialogue let go (%lu KB kept)",
+			held / 1024, h2_cache_segment_bytes(runtime_cache) / 1024);
+	}
 	/* (marked: the nodes are this engine's now) */
 	snprintf(c.syntax->name, sizeof(c.syntax->name), "h2 script node");
 	platform_log("h2 scripts: %s: %ld nodes; calls given this engine's functions %ld, Halo 2's of h2_scripts.c %ld, "
