@@ -2068,6 +2068,25 @@ void D3DFASTCALL D3DDevice_SetRenderState_Simple(DWORD method, DWORD value)
 	}
 }
 
+/* (xdk_d3d8.h) equal render and texture stage states not passed on:
+HALO_D3D_SET_COMPARE (default 1; 0 every call passed on), re-read at a
+present after an @set (d3d_set_compare_refresh) */
+unsigned char halo_d3d_set_compare = 1;
+
+static void d3d_set_compare_refresh(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+
+	if (seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_D3D_SET_COMPARE");
+
+		seen = halo_settings_generation;
+		halo_d3d_set_compare = !setting || atoi(setting) != 0;
+	}
+}
+
 void D3DFASTCALL D3DDevice_SetRenderState_SimpleIndex(DWORD state, DWORD value)
 {
 	/* (D3DDevice_SetRenderState_Simple and the caller's store: the state
@@ -3332,19 +3351,21 @@ writes to uncached memory - only at every n-th record, and at every urgent
 one (a present, a flush) and at the end of a hold: a worker asleep wakes
 only for WORKER_WAKE_BATCH records or an urgent one, so it is woken at most
 n-1 records later than it could be - the same records, in the same order
-(1: every commit, as before) */
+(1: every commit, as before). (perf/vita-draw-cost-2) 16 by default: the
+fence was ~10% of the render on x86 (c32's census; the Vita's "commit"
+2.0 us a draw) */
 static unsigned long commit_wake_every(void)
 {
 	extern volatile unsigned long halo_settings_generation;
-	static unsigned long seen = ~0UL, every = 1;
+	static unsigned long seen = ~0UL, every = 16;
 
 	if (seen != halo_settings_generation)
 	{
 		const char *setting = getenv("HALO_COMMIT_WAKE_EVERY");
-		long value = setting ? atol(setting) : 1;
+		long value = setting ? atol(setting) : 16;
 
 		seen = halo_settings_generation;
-		every = value >= 1 && value <= 32 ? (unsigned long)value : 1;
+		every = value >= 1 && value <= 32 ? (unsigned long)value : 16;
 	}
 	return every;
 }
@@ -6340,6 +6361,77 @@ static void small_target_wave(struct render_record *command)
 wrote and the lines they span */
 static unsigned long merge_census_same[64], merge_census_other[64], merge_census_contiguous[3], merge_census_apart[3];
 
+/* (perf/vita-draw-cost-2) what blocks a merge: the masks of what differs
+between consecutive draws of a phase (record_census_draw) */
+enum
+{
+	BLOCK_FULL = 1 << 0, BLOCK_MATERIAL = 1 << 1, BLOCK_VALUES = 1 << 2, BLOCK_TEXTURES = 1 << 3, BLOCK_CULL = 1 << 4,
+	BLOCK_PROGRAM = 1 << 5, BLOCK_TARGET_VIEW = 1 << 6, BLOCK_KIND = 1 << 7, BLOCK_LAYOUT = 1 << 8, BLOCK_STREAMS = 1 << 9,
+	BLOCK_VISIBILITY = 1 << 10, BLOCK_TEXTURE_VERSION = 1 << 11, BLOCK_CHUNK_A = 1 << 12 /* .. 1 << 17 */
+};
+static const char *const block_names[18] = { "full", "mat", "val", "tex", "cull", "prog", "tgt", "kind", "layout", "strm",
+	"vis", "tver", "cA", "cB", "cC1", "cC2", "cD", "cE" };
+#define BLOCK_SLOTS 512
+static unsigned long block_census_draws[64], block_census_mask[BLOCK_SLOTS], block_census_hits[BLOCK_SLOTS], block_census_bit[18];
+
+static void block_census_count(unsigned long mask)
+{
+	unsigned long slot = ((mask * 2654435761UL) >> 23) & (BLOCK_SLOTS - 1), probe;
+	int bit;
+
+	for (bit = 0; bit < 18; bit++)
+		if (mask & (1UL << bit))
+			block_census_bit[bit]++;
+	mask &= ~0UL;
+	for (probe = 0; probe < BLOCK_SLOTS; probe++, slot = (slot + 1) & (BLOCK_SLOTS - 1))
+	{
+		if (block_census_hits[slot] && block_census_mask[slot] != mask)
+			continue;
+		block_census_mask[slot] = mask;
+		block_census_hits[slot]++;
+		return;
+	}
+}
+
+static void block_census_report(double frames)
+{
+	char line[3072];
+	int n = 0, shown, bit;
+
+	line[0] = 0;
+	for (bit = 0; bit < 18; bit++)
+		n += snprintf(line + n, sizeof(line) - n, " %s %.1f", block_names[bit], block_census_bit[bit] / frames);
+	platform_log("merge blockers (per frame, draws after a draw of their phase, by what differs):%s", line);
+	n = 0;
+	line[0] = 0;
+	for (shown = 0; shown < 24; shown++)
+	{
+		unsigned long best = 0, slot, best_slot = 0;
+
+		for (slot = 0; slot < BLOCK_SLOTS; slot++)
+			if (block_census_hits[slot] > best)
+				best = block_census_hits[slot], best_slot = slot;
+		if (!best)
+			break;
+		{
+			extern const char *halo_render_phase_names[64];
+			const char *name = halo_render_phase_names[block_census_mask[best_slot] >> 18];
+
+			n += snprintf(line + n, sizeof(line) - n, " | %s %.1f:", name ? name : "?", best / frames);
+		}
+		for (bit = 0; bit < 18; bit++)
+			if (block_census_mask[best_slot] & (1UL << bit))
+				n += snprintf(line + n, sizeof(line) - n, "%s%s", block_names[bit], "+");
+		if (!(block_census_mask[best_slot] & ((1UL << 18) - 1)))
+			n += snprintf(line + n, sizeof(line) - n, "none");
+		block_census_hits[best_slot] = 0;
+	}
+	platform_log("merge blockers, masks seen most (per frame):%s", line);
+	memset(block_census_hits, 0, sizeof(block_census_hits));
+	memset(block_census_bit, 0, sizeof(block_census_bit));
+	memset(block_census_draws, 0, sizeof(block_census_draws));
+}
+
 static void record_census_draw(const struct render_record *command)
 {
 	unsigned long offset = (unsigned long)((const unsigned char *)command - (const unsigned char *)commands), span;
@@ -6417,6 +6509,65 @@ static void record_census_draw(const struct render_record *command)
 		}
 		last = *command;
 		have_last = 1;
+	}
+	{
+		/* (perf/vita-draw-cost-2 census) what differs between a draw and the
+		draw before it in the same phase: a mask of BLOCK_* bits, counted by
+		phase and by mask (the masks seen most, in the GPU stats) */
+		static struct render_record before;
+		static int have_before;
+
+		if (have_before && before.kind == _command_draw && before.phase == command->phase && command->phase >= 0 &&
+			command->phase < 64)
+		{
+			unsigned long mask = 0;
+			int chunk, stage;
+
+			if (before.draw.state != command->draw.state)
+			{
+				const struct record_state *a = before.draw.state, *b = command->draw.state;
+
+				if (!a || !b)
+					mask |= BLOCK_FULL;
+				else
+				{
+					if (a->material != b->material)
+						mask |= BLOCK_MATERIAL;
+					if (a->values != b->values)
+						mask |= BLOCK_VALUES;
+					for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+						if (a->texture[stage] != b->texture[stage])
+							mask |= BLOCK_TEXTURES;
+				}
+			}
+			if (before.cull != command->cull)
+				mask |= BLOCK_CULL;
+			if (before.draw.program != command->draw.program || before.draw.provided_mask != command->draw.provided_mask ||
+				before.draw.packed_mask != command->draw.packed_mask || before.draw.color_mask != command->draw.color_mask)
+				mask |= BLOCK_PROGRAM;
+			if (before.targets != command->targets || before.draw.view != command->draw.view)
+				mask |= BLOCK_TARGET_VIEW;
+			if (before.primitive != command->primitive || before.immediate != command->immediate || command->draw.custom ||
+				command->draw.native || before.draw.custom || before.draw.native)
+				mask |= BLOCK_KIND;
+			if (before.draw.layout != command->draw.layout || before.stream_count != command->stream_count ||
+				before.draw.vertex_uniforms != command->draw.vertex_uniforms)
+				mask |= BLOCK_LAYOUT;
+			for (stage = 0; stage < command->stream_count; stage++)
+				if (before.draw.streams[stage] != command->draw.streams[stage] || before.draw.strides[stage] != command->draw.strides[stage])
+					mask |= BLOCK_STREAMS;
+			if (before.visibility_index != command->visibility_index)
+				mask |= BLOCK_VISIBILITY;
+			if (memcmp(before.texture_version, command->texture_version, sizeof(before.texture_version)))
+				mask |= BLOCK_TEXTURE_VERSION;
+			for (chunk = 0; chunk < VITA_VC_CHUNKS; chunk++)
+				if (before.draw.vertex_chunks[chunk] != command->draw.vertex_chunks[chunk])
+					mask |= BLOCK_CHUNK_A << chunk;
+			block_census_draws[command->phase]++;
+			block_census_count(mask | (unsigned long)command->phase << 18);
+		}
+		before = *command;
+		have_before = 1;
 	}
 }
 
@@ -7662,6 +7813,73 @@ static void chunk_census(int chunk, const float (*values)[4], unsigned long coun
 	last_count[chunk] = count;
 }
 
+/* (perf/vita-draw-cost-2) HALO_CHUNK_REUSE: a chunk's new snapshot (not D)
+whose registers equal one of the chunk's last 8 snapshots of this frame
+takes that snapshot - the same bytes in the frame's ring, which lasts the
+frame - instead of a copy (Cairo's start view: 320 chunk B snapshots a
+frame, the part's texture animation and tint, 236 of them a recent one's;
+C1 63, 49). The values compared are a copy of what was copied, in cached
+memory. OFF BY DEFAULT: on the dev Vita (Cairo start view, perf-dcb) the
+compares cost the game's thread more than the copies they save (the draw
+profile's constants step 3.4 -> 4.2 us a draw, render the same): 1 on, 0
+a copy each time, as before (re-read at @set); 2 (check): the
+copy made, and the snapshot that would have been taken compared with it
+(chunk reuse line in the GPU stats; logged at a difference). */
+#define CHUNK_REUSE_RECENT 8
+#define CHUNK_REUSE_REGISTERS 32
+static struct
+{
+	unsigned long frame, count;
+	const void *snapshot;
+	float values[CHUNK_REUSE_REGISTERS][4];
+} chunk_recent[VITA_VC_CHUNKS][CHUNK_REUSE_RECENT];
+static unsigned long chunk_recent_next[VITA_VC_CHUNKS];
+static unsigned long chunk_reuse_taken, chunk_reuse_checked, chunk_reuse_differed;
+
+static int chunk_reuse_mode(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static int mode = 0;
+
+	if (seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_CHUNK_REUSE");
+
+		seen = halo_settings_generation;
+		mode = setting ? atoi(setting) : 0;
+	}
+	return mode;
+}
+
+/* this frame's snapshot of the chunk with these registers, or NULL */
+static const void *chunk_reuse_find(int chunk, const float (*values)[4], unsigned long count)
+{
+	int index;
+
+	for (index = 0; index < CHUNK_REUSE_RECENT; index++)
+	{
+		const void *recent = chunk_recent[chunk][index].snapshot;
+
+		if (recent && chunk_recent[chunk][index].frame == device.frame && chunk_recent[chunk][index].count == count &&
+			!memcmp(chunk_recent[chunk][index].values, values, count * sizeof(values[0])))
+		{
+			return recent;
+		}
+	}
+	return NULL;
+}
+
+static void chunk_reuse_keep(int chunk, const float (*values)[4], unsigned long count, const void *snapshot)
+{
+	unsigned long slot = chunk_recent_next[chunk]++ % CHUNK_REUSE_RECENT;
+
+	chunk_recent[chunk][slot].frame = device.frame;
+	chunk_recent[chunk][slot].count = count;
+	chunk_recent[chunk][slot].snapshot = snapshot;
+	memcpy(chunk_recent[chunk][slot].values, values, count * sizeof(values[0]));
+}
+
 /* the program's constants in the ring: a snapshot per chunk it reads, each
 serving later draws until a register of it changes. Chunk D (the node
 matrices) is copied up to the highest register written this frame or the
@@ -7710,6 +7928,44 @@ static BOOL constants_snapshot(const struct vertex_shader_object *program, struc
 				count = 3;
 			if (device.chunk_snapshot[chunk] && device.d_snapshot_count < count)
 				device.chunk_snapshot[chunk] = NULL;
+		}
+		if (!device.chunk_snapshot[chunk] && chunk != VITA_VC_D && count <= CHUNK_REUSE_REGISTERS)
+		{
+			int reuse = chunk_reuse_mode();
+
+			if (reuse)
+			{
+				const void *recent = chunk_reuse_find(chunk, (const float (*)[4])&device.constants[first], count);
+
+				if (reuse == 1 && recent)
+				{
+					device.chunk_snapshot[chunk] = recent;
+					chunk_reuse_taken++;
+				}
+				else
+				{
+					unsigned char *snapshot = vgxm_ring_alloc(count * sizeof(device.constants[0]), 16);
+
+					if (!snapshot)
+						return FALSE;
+					memcpy(snapshot, device.constants[first], count * sizeof(device.constants[0]));
+					if (gpu_stats_on > 0)
+						chunk_census(chunk, &device.constants[first], count);
+					stats.copied_bytes += count * sizeof(device.constants[0]);
+					stats.vertex_snapshots++;
+					stats.copied_uniforms += count * sizeof(device.constants[0]);
+					stats.copied_chunk[chunk] += count * sizeof(device.constants[0]);
+					if (recent)
+					{
+						chunk_reuse_checked++;
+						if (memcmp(recent, snapshot, count * sizeof(device.constants[0])) && chunk_reuse_differed++ < 8)
+							platform_log("chunk reuse check: chunk %d's kept snapshot differs from its copy (frame %lu)", chunk,
+								device.frame);
+					}
+					chunk_reuse_keep(chunk, (const float (*)[4])&device.constants[first], count, snapshot);
+					device.chunk_snapshot[chunk] = snapshot;
+				}
+			}
 		}
 		if (!device.chunk_snapshot[chunk])
 		{
@@ -9593,6 +9849,13 @@ static struct
 } held_stream;
 
 static unsigned long draw_merge_merged, draw_merge_held, draw_merge_checked, draw_merge_differed;
+/* (HALO_GPU_STATS) draws not held: 0 not an indexed list (or custom,
+native...), 1 a blend of passes, 2 a render target read, 3 streams in the
+ring; and a held draw's next one not joined: 4 inputs differ (by the first
+input that differs: 5 serial 6 constants 7 attributes 8 program/declaration
+9 targets/view/scissor 10 phase/sky/ui/logicop 11 D extent 12 textures 13
+streams) */
+static unsigned long merge_refused[14];
 
 static int draw_merge_mode(void)
 {
@@ -9615,6 +9878,33 @@ static BOOL stream_merge_inputs_same(void)
 {
 	int stage;
 
+	if (gpu_stats_on > 0)
+	{
+		int reason = held_stream.serial != d3d_state_serial ? 5 : held_stream.constants != constant_generation ? 6 :
+			device.vertex_attributes_changed ? 7 :
+			held_stream.program != current_program() || held_stream.declaration != device.vertex_shader ? 8 :
+			held_stream.render_target != device.render_target || held_stream.depth_stencil != device.depth_stencil ||
+				held_stream.scissor_on != device_scissor_on || memcmp(&held_stream.viewport, &device.viewport, sizeof(device.viewport)) ? 9 :
+			held_stream.phase != halo_render_phase || held_stream.sky_depth != device_sky_depth ||
+				held_stream.ui_offset != ui_offset || held_stream.logicop != D3D__RenderState[D3DRS_LOGICOP] ||
+				held_stream.blend_alpha_single != halo_blend_alpha_single ? 10 :
+			held_stream.d_extent_frame != device.d_extent_frame || held_stream.d_last_object_extent != device.d_last_object_extent ? 11 : 0;
+
+		if (!reason)
+		{
+			int stage;
+
+			for (stage = 0; stage < D3DTSS_MAXSTAGES && !reason; stage++)
+				if (held_stream.textures[stage] != device.textures[stage] || held_stream.palettes[stage] != device.palettes[stage])
+					reason = 12;
+			for (stage = 0; stage < 16 && !reason; stage++)
+				if (held_stream.stream_data[stage] != device.streams[stage].data ||
+					held_stream.stream_stride[stage] != device.streams[stage].stride)
+					reason = 13;
+		}
+		if (reason)
+			merge_refused[reason]++;
+	}
 	if (held_stream.serial != d3d_state_serial || held_stream.constants != constant_generation ||
 		device.vertex_attributes_changed || held_stream.program != current_program() ||
 		held_stream.declaration != device.vertex_shader || held_stream.render_target != device.render_target ||
@@ -9696,12 +9986,14 @@ static BOOL stream_hold(struct render_record *command)
 	if (command->kind != _command_draw || command->primitive != D3DPT_TRIANGLELIST || command->draw.custom ||
 		command->draw.native || command->segment_count > 1 || device.extra_attribute_reg >= 0)
 	{
+		merge_refused[0]++;
 		return FALSE;
 	}
 	/* (a blend made of passes runs each pass over the whole draw) */
 	if (rs[D3DRS_ALPHABLENDENABLE] && blend_constant_plan(rs[D3DRS_SRCBLEND], rs[D3DRS_DESTBLEND], rs[D3DRS_BLENDOP],
 		rs[D3DRS_COLORWRITEENABLE], rs[D3DRS_BLENDCOLOR], &plan))
 	{
+		merge_refused[1]++;
 		return FALSE;
 	}
 	/* (not a draw that samples a render target: their versions move as
@@ -9711,7 +10003,10 @@ static BOOL stream_hold(struct render_record *command)
 		const D3DBaseTexture *texture = device.textures[stage];
 
 		if (command->texture_version[stage] || (texture && render_target_entry_find(texture->Data)))
+		{
+			merge_refused[2]++;
 			return FALSE;
+		}
 		held_stream.textures[stage] = device.textures[stage];
 		held_stream.palettes[stage] = device.palettes[stage];
 		if (texture)
@@ -9924,6 +10219,8 @@ static int draw_indexed_common(const struct halo_native_draw *native, D3DPRIMITI
 		stream_merge_check(check_held, command);
 	/* (held only with its vertex streams where the game keeps them: a
 	stream copied into the ring holds only this draw's vertices) */
+	if (merge_mode && !native && !streams_static)
+		merge_refused[3]++;
 	if (!(merge_mode && !native && streams_static && stream_hold(command)))
 		command_commit(command);
 	DRAW_PROFILE_ADD(10, profile_from);
@@ -11620,6 +11917,7 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 		present_wait_time += frame_drain_us;
 		timing_game_present_us += frame_drain_us;
 		timing_frames++;
+		d3d_set_compare_refresh();
 		/* the next frame's ring: every snapshot is written anew */
 		vgxm_ring_next(device.frame + 1);
 		index_reuse_frame_end();
@@ -11868,6 +12166,17 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 					merge_census_apart[0] / frames, merge_census_apart[1] / frames, merge_census_apart[2] / frames);
 				memset(merge_census_contiguous, 0, sizeof(merge_census_contiguous));
 				memset(merge_census_apart, 0, sizeof(merge_census_apart));
+				block_census_report(frames);
+				platform_log("draw merge refusals (per frame): not a list %.1f, blend of passes %.1f, target read %.1f, ring streams %.1f | "
+					"next differs: serial %.1f constants %.1f attributes %.1f program %.1f target/view %.1f phase/misc %.1f D extent %.1f "
+					"textures %.1f streams %.1f", merge_refused[0] / frames, merge_refused[1] / frames, merge_refused[2] / frames,
+					merge_refused[3] / frames, merge_refused[5] / frames, merge_refused[6] / frames, merge_refused[7] / frames,
+					merge_refused[8] / frames, merge_refused[9] / frames, merge_refused[10] / frames, merge_refused[11] / frames,
+					merge_refused[12] / frames, merge_refused[13] / frames);
+				memset(merge_refused, 0, sizeof(merge_refused));
+				platform_log("chunk reuse (per frame): %.1f snapshots taken from this frame's (HALO_CHUNK_REUSE); checked %lu, %lu different",
+					chunk_reuse_taken / frames, chunk_reuse_checked, chunk_reuse_differed);
+				chunk_reuse_taken = 0;
 			}
 			platform_log("record census per frame: new state blocks %lu, equal to one of the last 8 %.0f, 64 %.0f; new values blocks %lu, equal to one of the last 8 %.0f, 64 %.0f; draws the draw before made but for the cull mode and chunk B %.0f",
 				stats.state_new / stats.presents, stats.state_dup8 / frames, stats.state_dup64 / frames,

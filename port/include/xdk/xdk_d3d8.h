@@ -368,17 +368,27 @@ game sets 6500 simple states a frame on b30, most to the value they had,
 and each call site is smaller) */
 void D3DFASTCALL D3DDevice_SetRenderState_SimpleIndex(DWORD state, DWORD value);
 
+/* (perf/vita-draw-cost-2) nonzero: a simple or deferred render state, or a
+deferred texture stage state, set to the value it has is not passed on -
+the platforms' setters do nothing then (d3d8_gxm.c, d3d8_gl.c: the value
+stored again or the change not marked), and the game makes thousands of
+such calls a frame (b30: 6500 simple states, most to their value). The
+device's (HALO_D3D_SET_COMPARE=0: every call passed on, as before) */
+extern unsigned char halo_d3d_set_compare;
+
 /* declared in xdk_pdb.h; __forceinline (not D3DINLINE) marks it for the
 Linux build's list of pick-any inline functions */
 __forceinline void __stdcall D3DDevice_SetRenderState(D3DRENDERSTATETYPE state, DWORD value)
 {
 	if (state < D3DRS_SIMPLE_MAX)
 	{
-		D3DDevice_SetRenderState_SimpleIndex(state, value);
+		if (!halo_d3d_set_compare || D3D__RenderState[state] != value)
+			D3DDevice_SetRenderState_SimpleIndex(state, value);
 	}
 	else if (state < D3DRS_DEFERRED_MAX)
 	{
-		D3DDevice_SetRenderState_Deferred(state, value);
+		if (!halo_d3d_set_compare || D3D__RenderState[state] != value)
+			D3DDevice_SetRenderState_Deferred(state, value);
 	}
 	else
 	{
@@ -420,7 +430,10 @@ __forceinline void __stdcall D3DDevice_SetRenderState(D3DRENDERSTATETYPE state, 
 D3DINLINE void __stdcall D3DDevice_SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD value)
 {
 	if (type < D3DTSS_DEFERRED_MAX)
-		D3DDevice_SetTextureState_Deferred(stage, type, value);
+	{
+		if (!halo_d3d_set_compare || stage >= D3DTSS_MAXSTAGES || D3D__TextureState[stage][type] != value)
+			D3DDevice_SetTextureState_Deferred(stage, type, value);
+	}
 	else if (type == D3DTSS_TEXCOORDINDEX)
 		D3DDevice_SetTextureState_TexCoordIndex(stage, value);
 	else if (type == D3DTSS_BORDERCOLOR)
