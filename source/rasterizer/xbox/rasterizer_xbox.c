@@ -1143,26 +1143,30 @@ void rasterizer_set_pixel_shader(
 		D3DDevice_SetRenderState(
 			D3DRS_PSFINALCOMBINERCONSTANT1,
 			pixel_shader->final_combiner_constant_1);
+		/* (port, perf/vita-draw-cost-2) the combiners' states are simple
+		ones: D3DDevice_SetRenderState passes on only a changed value
+		(xdk_d3d8.h), which is all D3DDevice_SetRenderStateNotInline did with
+		one; most draws set the combiners the draw before set */
 		for (combiner_index = 0; combiner_index < combiner_count; combiner_index++)
 		{
-			D3DDevice_SetRenderStateNotInline(
+			D3DDevice_SetRenderState(
 				D3DRS_PSALPHAINPUTS0 + combiner_index,
 				pixel_shader->alpha_inputs[combiner_index]);
-			D3DDevice_SetRenderStateNotInline(
+			D3DDevice_SetRenderState(
 				D3DRS_PSALPHAOUTPUTS0 + combiner_index,
 				pixel_shader->alpha_outputs[combiner_index]);
-			D3DDevice_SetRenderStateNotInline(
+			D3DDevice_SetRenderState(
 				D3DRS_PSRGBINPUTS0 + combiner_index,
 				pixel_shader->rgb_inputs[combiner_index]);
-			D3DDevice_SetRenderStateNotInline(
+			D3DDevice_SetRenderState(
 				D3DRS_PSRGBOUTPUTS0 + combiner_index,
 				pixel_shader->rgb_outputs[combiner_index]);
 			if (unique_constant_0 || combiner_index == 0)
-				D3DDevice_SetRenderStateNotInline(
+				D3DDevice_SetRenderState(
 					D3DRS_PSCONSTANT0_0 + combiner_index,
 					pixel_shader->constant_0[combiner_index]);
 			if (unique_constant_1 || combiner_index == 0)
-				D3DDevice_SetRenderStateNotInline(
+				D3DDevice_SetRenderState(
 					D3DRS_PSCONSTANT1_0 + combiner_index,
 					pixel_shader->constant_1[combiner_index]);
 		}
