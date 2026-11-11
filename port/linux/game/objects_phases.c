@@ -55,7 +55,8 @@ static const char *const type_names[TYPES + 1] = {
 	"light_fixture", "placeholder", "sound_scenery", "corpse", "corpse_rest", "t14", "t15", "loop"
 };
 static const char *const phase_names[NUMBER_OF_OBJECTS_PHASES] = {
-	"object", "type", "collision", "physics", "map", "nodes", "lights", "damage", "functions", "create"
+	"object", "type", "collision", "physics", "map", "nodes", "lights", "damage", "functions", "create",
+	"anim", "prep", "tree"
 };
 
 /* the time since the last read, to the entry on top */

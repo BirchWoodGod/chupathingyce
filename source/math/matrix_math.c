@@ -926,17 +926,105 @@ real_plane3d *matrix4x3_inverse_transform_plane(
 	return result;
 }
 
-void matrix4x3_multiply(
+#if defined(HALO_LINUX) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#include <string.h>
+#include "native_switch.h"
+
+/* (perf/vita-native-2) HALO_NEON_MATRIX: 1 (default) NEON, 0 scalar, 2 both
+(the scalar answer kept, a difference counted and logged) */
+static int matrix4x3_neon_mode = -1;
+static unsigned long matrix4x3_neon_mode_seen;
+static unsigned long matrix4x3_neon_census[2]; /* compared, different */
+
+static __inline int matrix4x3_multiply_neon_mode(void)
+{
+	if (halo_native_switch("HALO_NEON_MATRIX", &matrix4x3_neon_mode, &matrix4x3_neon_mode_seen))
+	{
+		/* NEON flushes denormals to zero; the scalar unit too when FPSCR's
+		FZ bit (24) is set - then the two answers are the same bits */
+		unsigned long fpscr;
+
+		__asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+		platform_log("neon matrix: HALO_NEON_MATRIX %d (fpscr %08lx: flush to zero %s)", matrix4x3_neon_mode,
+			fpscr, (fpscr >> 24) & 1 ? "on, the scalar unit's too" : "OFF: a denormal can differ");
+	}
+	return matrix4x3_neon_mode;
+}
+
+/* the scalar code's order: ((b0*a0 + b1*a3) + b2*a6), the position row
+then * a's scale + a's position; NEON multiplies and adds round each step
+as the scalar ones do (no fused multiply-add on the Vita's Cortex-A9) */
+static void matrix4x3_multiply_neon(
 	real_matrix4x3 const *a,
 	real_matrix4x3 const *b,
 	real_matrix4x3 *result)
 {
-	real const *a_elements = a->n[0];
-	real const *b_elements = b->n[0];
-	real *result_elements = result->n[0];
-	real const *a_scale = &a->scale;
+	float const *ae = a->n[0];
+	float const *be = b->n[0];
+	float *re = result->n[0];
+	float32x4_t a0 = vld1q_f32(ae + 0);
+	float32x4_t a1 = vld1q_f32(ae + 3);
+	float32x4_t a2 = vld1q_f32(ae + 6);
+	float32x4_t a8 = vld1q_f32(ae + 8);
+	float32x4_t b0 = vld1q_f32(be + 0);
+	float32x4_t b4 = vld1q_f32(be + 4);
+	float32x4_t b8 = vld1q_f32(be + 8);
+	float32x2_t b0l = vget_low_f32(b0), b0h = vget_high_f32(b0);
+	float32x2_t b4l = vget_low_f32(b4), b4h = vget_high_f32(b4);
+	float32x2_t b8l = vget_low_f32(b8), b8h = vget_high_f32(b8);
+	float32x4_t position = vextq_f32(a8, a8, 1); /* a9 a10 a11 (a8) */
+	float32x4_t r0, r1, r2, r3;
+	float scale = a->scale;
+
+	/* row 0: b0 b1 b2; row 1: b3 b4 b5; row 2: b6 b7 b8; row 3: b9 b10 b11 */
+	r0 = vmulq_lane_f32(a0, b0l, 0);
+	r1 = vmulq_lane_f32(a0, b0h, 1);
+	r2 = vmulq_lane_f32(a0, b4h, 0);
+	r3 = vmulq_lane_f32(a0, b8l, 1);
+	r0 = vaddq_f32(r0, vmulq_lane_f32(a1, b0l, 1));
+	r1 = vaddq_f32(r1, vmulq_lane_f32(a1, b4l, 0));
+	r2 = vaddq_f32(r2, vmulq_lane_f32(a1, b4h, 1));
+	r3 = vaddq_f32(r3, vmulq_lane_f32(a1, b8h, 0));
+	r0 = vaddq_f32(r0, vmulq_lane_f32(a2, b0h, 0));
+	r1 = vaddq_f32(r1, vmulq_lane_f32(a2, b4l, 1));
+	r2 = vaddq_f32(r2, vmulq_lane_f32(a2, b8l, 0));
+	r3 = vaddq_f32(r3, vmulq_lane_f32(a2, b8h, 1));
+	r3 = vaddq_f32(vmulq_n_f32(r3, scale), position);
+	/* (everything read: result may be a or b) */
+	vst1q_f32(re + 0, r0);
+	vst1q_f32(re + 3, r1);
+	vst1q_f32(re + 6, r2);
+	vst1_f32(re + 9, vget_low_f32(r3));
+	vst1q_lane_f32(re + 11, r3, 2);
+}
+
+static void matrix4x3_multiply_compare(
+	real_matrix4x3 const *neon_result,
+	real_matrix4x3 const *result)
+{
+	matrix4x3_neon_census[0]++;
+	if (memcmp(neon_result->n, result->n, sizeof(result->n)))
+	{
+		if (matrix4x3_neon_census[1]++ < 8)
+			platform_log("neon matrix: a difference (%lu of %lu compared): scalar %08x %08x %08x %08x, neon %08x %08x %08x %08x",
+				matrix4x3_neon_census[1], matrix4x3_neon_census[0],
+				((unsigned const *)result->n[0])[0], ((unsigned const *)result->n[0])[4],
+				((unsigned const *)result->n[0])[8], ((unsigned const *)result->n[0])[11],
+				((unsigned const *)neon_result->n[0])[0], ((unsigned const *)neon_result->n[0])[4],
+				((unsigned const *)neon_result->n[0])[8], ((unsigned const *)neon_result->n[0])[11]);
+	}
+	if ((matrix4x3_neon_census[0] & 0x3ffff) == 0)
+		platform_log("neon matrix: %lu compared, %lu different", matrix4x3_neon_census[0], matrix4x3_neon_census[1]);
+}
+#endif
 
 #ifdef HALO_LINUX
+static void matrix4x3_multiply_scalar(
+	real const *a_elements,
+	real const *b_elements,
+	real const *a_scale,
+	real *result_elements)
 	{
 		/* the SSE block below: rows of b combine the rows of a, and the
 		position is scaled by a's scale before a's own is added */
@@ -959,6 +1047,43 @@ void matrix4x3_multiply(
 		for (row = 0; row < 12; row++)
 			result_elements[row] = product[row];
 	}
+#endif
+
+void matrix4x3_multiply(
+	real_matrix4x3 const *a,
+	real_matrix4x3 const *b,
+	real_matrix4x3 *result)
+{
+	real const *a_elements = a->n[0];
+	real const *b_elements = b->n[0];
+	real *result_elements = result->n[0];
+	real const *a_scale = &a->scale;
+
+#ifdef HALO_LINUX
+#if defined(__ARM_NEON)
+	/* (perf/vita-native-2) the same products and sums, four lanes at a
+	time (NEON's; HALO_NEON_MATRIX=0 the scalar code, 2 both and compared) */
+	switch (matrix4x3_multiply_neon_mode())
+	{
+	case 0:
+		matrix4x3_multiply_scalar(a_elements, b_elements, a_scale, result_elements);
+		break;
+	case 2:
+	{
+		real_matrix4x3 neon_result;
+
+		matrix4x3_multiply_neon(a, b, &neon_result);
+		matrix4x3_multiply_scalar(a_elements, b_elements, a_scale, result_elements);
+		matrix4x3_multiply_compare(&neon_result, result);
+		break;
+	}
+	default:
+		matrix4x3_multiply_neon(a, b, result);
+		break;
+	}
+#else
+	matrix4x3_multiply_scalar(a_elements, b_elements, a_scale, result_elements);
+#endif
 #else
 	__asm
 	{
@@ -1039,6 +1164,26 @@ void matrix4x3_multiply(
 	result->scale = a->scale * b->scale;
 
 	return;
+}
+
+void matrix4x3_multiply_orientation(
+	real_matrix4x3 const *parent,
+	real_orientation const *orientation,
+	real_matrix4x3 *result)
+{
+#if defined(HALO_LINUX) && defined(__ARM_NEON)
+	if (parent != result && matrix4x3_multiply_neon_mode() == 1)
+	{
+		real_matrix4x3 local;
+
+		matrix4x3_from_orientation(&local, orientation);
+		matrix4x3_multiply_neon(parent, &local, result);
+		result->scale = parent->scale * local.scale;
+		return;
+	}
+#endif
+	matrix4x3_from_orientation(result, orientation);
+	matrix4x3_multiply(parent, result, result);
 }
 
 real

@@ -849,6 +849,10 @@ real_vector3d *matrix4x3_inverse_transform_vector(real_matrix4x3 const *matrix, 
 real_vector3d *matrix4x3_inverse_transform_normal(real_matrix4x3 const *matrix, real_vector3d const *normal, real_vector3d *result);
 real_plane3d *matrix4x3_inverse_transform_plane(real_matrix4x3 const *matrix, real_plane3d const *plane, real_plane3d *result);
 void matrix4x3_multiply(real_matrix4x3 const *a, real_matrix4x3 const *b, real_matrix4x3 *result);
+/* (perf/vita-native-2) matrix4x3_from_orientation into result, then
+matrix4x3_multiply(parent, result, result): the same bits, the NEON build
+without the local matrix's trip through memory (parent may not be result) */
+void matrix4x3_multiply_orientation(real_matrix4x3 const *parent, real_orientation const *orientation, real_matrix4x3 *result);
 real_matrix3x3 *matrix3x3_transpose(
 	real_matrix3x3 const *matrix,
 	real_matrix3x3 *result);
