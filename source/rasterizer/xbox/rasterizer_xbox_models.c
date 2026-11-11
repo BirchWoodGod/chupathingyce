@@ -158,6 +158,7 @@ void halo_model_part_profile_report(unsigned long frames)
 			halo_texture_bind_us[1] / 1000.0 / frames, (double)halo_texture_bind_counts[1] / frames,
 			(double)halo_texture_bind_counts[2] / frames, halo_texture_bind_us[2] / 1000.0 / frames,
 			(double)halo_texture_bind_counts[3] / frames, (double)halo_texture_bind_counts[4] / frames);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 		{
 			/* (port/linux/game/h2_hud.c: the stroke font's time and its kept strings) */
 			extern unsigned long long h2_hud_text_stats_us __attribute__((weak));
@@ -172,6 +173,7 @@ void halo_model_part_profile_report(unsigned long frames)
 				h2_hud_text_stats_us = 0;
 			}
 		}
+#endif
 		{
 			extern unsigned long halo_texture_bind_memo_checked, halo_texture_bind_memo_differed;
 
