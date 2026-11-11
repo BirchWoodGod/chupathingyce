@@ -1513,6 +1513,61 @@ void build_sprite(
 						rectangle[1] = sprite->bounds.y0;
 						rectangle[2] = sprite->bounds.x1;
 						rectangle[3] = sprite->bounds.y1;
+						/* (perf/vita-gpu-effects: the small test first - most
+						particle sprites are under the size, and the fog test
+						transforms four corners; either one leaves the quad
+						whole, so the same quads. HALO_VITA_GPU_PARTICLES=0 the
+						fog first, as before) */
+						boolean small_first = halo_vita_gpu_particles();
+
+						if (small_first)
+						{
+							if (resource)
+							{
+								/* (only sprites at least HALO_SPRITE_TRIM_MIN_PIXELS
+								across on screen, default 32, in front of the near
+								plane: a small sprite's cut corners land on the
+								GPU's sub-pixel grid apart from where its texels
+								map, and its edge pixels sample a little elsewhere;
+								small sprites are little of the fill) */
+								struct build_sprite_vertex const *corners =
+									&((struct build_sprite_vertex *)group->vertices)[first_vertex_index];
+								real x0 = 1.0e30f, x1 = -1.0e30f, y0 = 1.0e30f, y1 = -1.0e30f;
+								short corner;
+
+								for (corner = 0; corner < NUMBER_OF_VERTICES_PER_QUADRILATERAL; corner++)
+								{
+									real depth = -corners[corner].point.z;
+									real x, y;
+
+									if (depth <= render.frustum.z_near)
+									{
+										x0 = y0 = 0.f;
+										x1 = y1 = -1.f;
+										break;
+									}
+									x = corners[corner].point.x*render.frustum.projection_world_to_screen.i/depth;
+									y = corners[corner].point.y*render.frustum.projection_world_to_screen.j/depth;
+									x0 = MIN(x0, x); x1 = MAX(x1, x);
+									y0 = MIN(y0, y); y1 = MAX(y1, y);
+								}
+								if (x1 - x0 < sprite_trim_minimum_pixels || y1 - y0 < sprite_trim_minimum_pixels)
+								{
+									resource = NULL;
+									sprite_trim_small++;
+								}
+							}
+							/* (only where the cut quad's corners get the fog the
+							whole quad interpolates to there) */
+							if (resource && !sprite_trim_fog_linear(
+								&((struct build_sprite_vertex *)group->vertices)[first_vertex_index]))
+							{
+								resource = NULL;
+								sprite_trim_fogged++;
+							}
+						}
+						else
+						{
 						/* (only where the cut quad's corners get the fog the
 						whole quad interpolates to there) */
 						if (resource && !sprite_trim_fog_linear(
@@ -1555,6 +1610,7 @@ void build_sprite(
 								resource = NULL;
 								sprite_trim_small++;
 							}
+						}
 						}
 						if (resource && memo && memo->polygon_known)
 						{
