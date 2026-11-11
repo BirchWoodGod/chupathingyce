@@ -1321,6 +1321,20 @@ void *_texture_cache_bitmap_get_hardware_format(
 {
 	void *hardware_format = NULL;
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	{
+		/* (port, precomputed draws) a cache call of a hooked draw's plain
+		region that is not inside a bind it noted: a replay could not make
+		it again - the material is never replayed
+		(rasterizer_xbox.c rasterizer_precomputed_noting) */
+		extern int rasterizer_precomputed_noting;
+		int halo_epoch_on_mutator(void);
+		void halo_precomputed_bind_unnoted(void);
+
+		if (rasterizer_precomputed_noting == 1 && !halo_epoch_on_mutator())
+			halo_precomputed_bind_unnoted();
+	}
+#endif
 #ifdef HALO_LINUX
 	{
 		/* (port) a Halo 2 level's texture whose base is resident outside

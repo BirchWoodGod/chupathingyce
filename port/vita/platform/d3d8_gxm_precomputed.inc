@@ -123,6 +123,15 @@ words); then three that are only watched (a draw that changes them is never
 replayed): the simple fragment, the stream attribute register, the custom
 fragment. Words 0-2 and the runtime state are always in the pre-state hash: what
 a draw leaves there depends on them */
+/* the texture binds a material's plain draw makes (vita_precomputed.h):
+made again at each replay */
+#define PRECOMPUTED_BINDS 6
+struct precomputed_bind
+{
+	long definition;
+	short type, usage, sequence;
+	unsigned char kind, stage;
+};
 #define PRECOMPUTED_VS_RUNTIME_FIRST 18
 #define PRECOMPUTED_VS_RUNTIME_WORDS 7
 #define PRECOMPUTED_DEVICE_APPLIED 25
@@ -135,6 +144,10 @@ struct precomputed_material
 	the material is never replayed (its draw left more words than kept, or
 	wrote vertex constants after its draw call, or a watched device word) */
 	unsigned char leftovers_known, replay_refused;
+	/* its plain draw's texture binds known (binds_known), how many, and
+	the stages they bind */
+	unsigned char binds_known, bind_count, bind_stages, pad;
+	struct precomputed_bind binds[PRECOMPUTED_BINDS];
 	/* the words the draw's own setters change (learned from the plain
 	draws' diffs, growing): the pre-state is what it inherits - the rest */
 	unsigned long written_render[(D3DRS_MAX + 31) / 32];
@@ -227,6 +240,10 @@ static struct
 	writes and what it leaves; the hook's index range (a draw record outside
 	it is not the hook's draw); the slot it checks against (check mode) */
 	int plain_open, plain_foreign, plain_tail_constants, plain_drew;
+	/* the plain region's texture binds (halo_precomputed_bind_note) */
+	struct precomputed_bind plain_binds[PRECOMPUTED_BINDS];
+	unsigned char plain_bind_count, plain_bind_overflow, plain_unnoted;
+	unsigned long rebinds, rebinds_moved, binds_refused;
 	const unsigned short *expect_indices;
 	unsigned long expect_count;
 	struct precomputed_slot *check_slot, *begin_slot;
@@ -926,6 +943,47 @@ static void precomputed_plain_snapshot(void)
 	pc.plain_foreign = 0;
 	pc.plain_tail_constants = 0;
 	pc.plain_drew = 0;
+	pc.plain_bind_count = 0;
+	pc.plain_bind_overflow = 0;
+	pc.plain_unnoted = 0;
+}
+
+int halo_precomputed_noting(void)
+{
+	return pc.plain_open && !pc.plain_foreign;
+}
+
+void halo_precomputed_bind_note(int kind, int stage, int type, int usage, long definition, int sequence)
+{
+	struct precomputed_bind *bind;
+
+	if (!pc.plain_open || pc.plain_foreign || pc.plain_drew)
+	{
+		/* (a bind after the hook's draw call: its replay makes the binds
+		before - not one to replay) */
+		if (pc.plain_open && pc.plain_drew)
+			pc.plain_unnoted = 1;
+		return;
+	}
+	if (pc.plain_bind_count >= PRECOMPUTED_BINDS || stage < 0 || stage >= D3DTSS_MAXSTAGES)
+	{
+		pc.plain_bind_overflow = 1;
+		return;
+	}
+	bind = &pc.plain_binds[pc.plain_bind_count++];
+	memset(bind, 0, sizeof(*bind));
+	bind->kind = (unsigned char)kind;
+	bind->stage = (unsigned char)stage;
+	bind->type = (short)type;
+	bind->usage = (short)usage;
+	bind->definition = definition;
+	bind->sequence = (short)sequence;
+}
+
+void halo_precomputed_bind_unnoted(void)
+{
+	if (pc.plain_open)
+		pc.plain_unnoted = 1;
 }
 
 /* (halo_precomputed_done: the caller's draw function ended) what the plain
@@ -972,6 +1030,31 @@ static void precomputed_plain_end(void)
 		if (!material->replay_refused)
 			pc.materials_refused++;
 		material->replay_refused = 1;
+	}
+	/* its texture binds: learned the first time, the same every time after
+	(a function of the material) - else, or a cache call outside a bind,
+	never replayed */
+	if (pc.plain_bind_overflow || pc.plain_unnoted ||
+		(material->binds_known && (material->bind_count != pc.plain_bind_count ||
+			memcmp(material->binds, pc.plain_binds, pc.plain_bind_count * sizeof(pc.plain_binds[0])))))
+	{
+		if (!material->replay_refused)
+		{
+			pc.materials_refused++;
+			pc.binds_refused++;
+		}
+		material->replay_refused = 1;
+	}
+	else if (!material->binds_known)
+	{
+		material->bind_count = pc.plain_bind_count;
+		material->bind_stages = 0;
+		for (index = 0; index < pc.plain_bind_count; index++)
+		{
+			material->binds[index] = pc.plain_binds[index];
+			material->bind_stages |= (unsigned char)(1 << pc.plain_binds[index].stage);
+		}
+		material->binds_known = 1;
 	}
 	if (pc.check_slot && material->leftovers_known)
 	{
@@ -1257,7 +1340,7 @@ int halo_precomputed_begin(unsigned long long key, int volatile_draw)
 		pc.texture_moves++;
 	}
 	if (slot->state == _precomputed_slot_ready && (!pc.begin_material->leftovers_known || pc.begin_material->replay_refused ||
-		!slot->keyed_known))
+		!pc.begin_material->binds_known || !slot->keyed_known))
 	{
 		/* (what the draw leaves is not known yet: drawn the plain way, which
 		learns it) */
@@ -1279,6 +1362,33 @@ int halo_precomputed_begin(unsigned long long key, int volatile_draw)
 			precomputed_plain_snapshot();
 			pc.check_slot = slot;
 			return 0;
+		}
+		{
+			/* the texture binds the draw would have made (the game's texture
+			cache touched and loading as for the plain draw); a texture they
+			bind now that is not the bake's (a bitmap evicted and read again,
+			a stand-in while it loads): drawn the plain way, which binds
+			them again - the same binds within the frame - and baked again */
+			struct precomputed_material *material = pc.begin_material;
+			int bind, stage;
+
+			for (bind = 0; bind < material->bind_count; bind++)
+				rasterizer_precomputed_rebind(material->binds[bind].kind, material->binds[bind].stage, material->binds[bind].type,
+					material->binds[bind].usage, material->binds[bind].definition, material->binds[bind].sequence);
+			pc.rebinds += material->bind_count;
+			for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+				if ((material->bind_stages & (1 << stage)) && (const void *)device.textures[stage] != slot->texture_object[stage])
+					break;
+			if (stage < D3DTSS_MAXSTAGES)
+			{
+				slot->state = _precomputed_slot_empty;
+				pc.rebinds_moved++;
+				pc.normal++;
+				pc.last_outcome = 3;
+				precomputed_plain_snapshot();
+				pc.plain_foreign = 1;
+				return 0;
+			}
 		}
 		{
 			/* the constant writes the draw would have made */
@@ -1401,15 +1511,17 @@ static void precomputed_stats_line(unsigned long frames)
 		platform_log("precomputed: mode %d: %lu replays/frame in %lu lists, %lu plain (%lu volatile, %lu baking); slots "
 			"%lu/%lu (%lu materials), %lu bakes %lu rebakes %lu refused (%lu drew nothing, %lu ring streams, %lu stand-ins) %lu evicted, %lu fallback draws, %lu skipped, %lu ring-full, "
 			"%lu rehashes/frame, %lu leftover words/frame, %lu foreign draws, %lu materials refused, %lu texture moves; bakes alive %lu, %lu KB; check %lu compared %lu different (%lu %lu %lu %lu %lu %lu %lu), "
-			"constants %lu/%lu different; %lu stale (fallback %lu different); leftovers %lu/%lu different",
+			"constants %lu/%lu different; %lu stale (fallback %lu different); leftovers %lu/%lu different; texture binds made again "
+			"%lu/frame (%lu moved), %lu materials refused for their binds",
 			pc.mode, pc.replays / frames, pc.lists / frames, pc.normal / frames, pc.volatile_draws / frames,
 			pc.baking / frames, pc.slots_used, pc.slot_count, pc.materials_used, pc.bakes, pc.rebakes, pc.refused, pc.nothing_drawn, pc.ring_streams, pc.stand_ins, pc.evicted, pc.fallbacks,
 			pc.skipped, pc.ring_full, pc.rehashes / frames, pc.leftover_words / frames, pc.foreign_draws, pc.materials_refused, pc.texture_moves, bakes_alive, bytes / 1024, pc.check_compared, pc.check_different,
 			pc.check_differences[0], pc.check_differences[1], pc.check_differences[2], pc.check_differences[3],
 			pc.check_differences[4], pc.check_differences[5], pc.check_differences[6], pc.check_constants_different,
-			pc.check_constants, pc.check_stale, pc.check_fallback_different, pc.check_leftovers_different, pc.check_leftovers);
+			pc.check_constants, pc.check_stale, pc.check_fallback_different, pc.check_leftovers_different, pc.check_leftovers,
+			pc.rebinds / frames, pc.rebinds_moved, pc.binds_refused);
 	}
-	pc.replays = pc.lists = pc.normal = pc.volatile_draws = pc.baking = pc.rehashes = pc.leftover_words = 0;
+	pc.replays = pc.lists = pc.normal = pc.volatile_draws = pc.baking = pc.rehashes = pc.leftover_words = pc.rebinds = 0;
 }
 
 /* (record_state_frame_end) */
